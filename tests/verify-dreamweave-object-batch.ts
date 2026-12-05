@@ -30,7 +30,7 @@ import { OBJECT_BATCH_DREAMWEAVE_DEFAULT, installObjectBatch, objectBatchOn } fr
 import { EMPTY_CLASS_FRAMES, ObjectBatchRegistry, trimmedGeometry } from '../packages/renderer/src/dreamweave/perf/objectBatch/ObjectBatchRegistry.js';
 import { OBJECT_BATCH_PROXY_LAYER, enableProxyLayer, proxyLayerInUse, restoreProxyLayers } from '../packages/renderer/src/dreamweave/perf/objectBatch/proxyLayer.js';
 import { patchBatchFragment, patchBatchVertex } from '../packages/renderer/src/dreamweave/perf/objectBatch/batchShader.js';
-import { MAX_GROUP_BYTES, MAX_LAYERS, TextureArrayGroup, maxLayersFor } from '../packages/renderer/src/dreamweave/perf/objectBatch/textureArrayGroup.js';
+import { MAX_GROUP_BYTES, MAX_LAYERS, MAX_REGISTRY_ARRAY_BYTES, TextureArrayGroup, maxLayersFor } from '../packages/renderer/src/dreamweave/perf/objectBatch/textureArrayGroup.js';
 import { cloneForExamine } from '../packages/renderer/src/ui/examineFigureBase.js';
 import { flagScene, resolveCasters } from '../packages/renderer/src/dreamweave/gfx/shadows/casters.js';
 import { textureVerdict } from '../packages/renderer/src/dreamweave/perf/objectBatch/eligibility.js';
@@ -880,5 +880,50 @@ describe('object batch: nothing runs with the flag off (F8)', () => {
     r.registry.dispose();
     r.registry.dispose();
     expect(proxyLayerInUse()).toBe(false);
+  });
+});
+
+describe('object batch: registry-wide array budget and a safe dispose', () => {
+  it('a new array that would take the registry past MAX_REGISTRY_ARRAY_BYTES is refused with its reason; arrays already made keep working', () => {
+    const per = 12 * 1024 * 1024 * 4; // a 1024x1024 array's start capacity: 12 layers (the per-array budget)
+    expect(MAX_REGISTRY_ARRAY_BYTES).toBe(128 * 1024 * 1024);
+    expect(per * 2).toBeLessThanOrEqual(MAX_REGISTRY_ARRAY_BYTES);
+    expect(per * 3).toBeGreaterThan(MAX_REGISTRY_ARRAY_BYTES);
+    const r = rig();
+    const big = (seed: number, wrap: THREE.Wrapping): THREE.Mesh => {
+      const t = dataTexture(new Uint8Array(1024 * 1024 * 4).fill(seed), 1024, 1024);
+      t.wrapS = t.wrapT = wrap; // a different wrap is a different texture group, so a different array
+      return new THREE.Mesh(box(), sharedLambert(t));
+    };
+    const a = big(1, THREE.RepeatWrapping), b = big(2, THREE.ClampToEdgeWrapping), c = big(3, THREE.MirroredRepeatWrapping);
+    addObject(r, [a, b, c]);
+    frame(r);
+    // Parts are met in tree-stack order, so which one is refused is not the point: two arrays fit, the third group does not.
+    const parts = [a, b, c];
+    const refused = parts.filter((m) => r.registry.reasonOf(m) === 'array-budget');
+    expect(refused).toHaveLength(1);
+    expect(parts.filter((m) => r.registry.isBatched(m))).toHaveLength(2);
+    expect(refused[0].layers.mask).toBe(1);
+    expect(r.registry.stats().textureArrays).toBe(2);
+  });
+
+  it('dispose() after a failed registry whose releases throw does not throw, and leaves the proxy layer unused and every part on the world layer', () => {
+    const scene = new THREE.Scene();
+    const roots: Array<{ mesh: THREE.Object3D }> = [];
+    let boom = false;
+    const registry = new ObjectBatchRegistry({ scene, roots: () => { if (boom) throw new Error('walk'); return roots; }, isActive: () => true });
+    const mesh = new THREE.Mesh(box(), sharedLambert(dataTexture(image(16, 16, 70), 16, 16)));
+    const root = new THREE.Group(); root.add(mesh); scene.add(root); roots.push({ mesh: root });
+    registry.beginFrame();
+    const cls = [...registry.batchClasses.values()][0];
+    cls.mesh.deleteInstance = () => { throw new Error('release'); };
+    cls.material.dispose = () => { throw new Error('material'); };
+    const errors = console.error; console.error = () => {};
+    try { boom = true; registry.beginFrame(); } finally { console.error = errors; }
+    expect(registry.isFailed).toBe(true);
+    expect(() => registry.dispose()).not.toThrow();
+    expect(proxyLayerInUse()).toBe(false);
+    expect(mesh.layers.mask).toBe(1);
+    expect(registry.batchClasses.size).toBe(0);
   });
 });

@@ -19,6 +19,14 @@ const START_LAYERS = 16;
 /** CPU bytes one array may hold (its GPU size is about 1.33x with mips). A texture whose single layer exceeds it is refused. */
 export const MAX_GROUP_BYTES = 48 * 1024 * 1024;
 
+/** CPU bytes all of a registry's arrays may hold together; a new array that would pass it is refused (ObjectBatchRegistry.groupFor). */
+export const MAX_REGISTRY_ARRAY_BYTES = 128 * 1024 * 1024;
+
+/** The bytes a new array of `width` x `height` allocates up front. */
+export function startBytesFor(width: number, height: number): number {
+  return width * height * 4 * Math.min(START_LAYERS, maxLayersFor(width, height));
+}
+
 /** How many layers an array of `width` x `height` RGBA8 images may hold; 0 when one layer is over budget. */
 export function maxLayersFor(width: number, height: number): number {
   return Math.min(MAX_LAYERS, Math.floor(MAX_GROUP_BYTES / (width * height * 4)));
@@ -61,6 +69,8 @@ export class TextureArrayGroup {
 
   get layerCount(): number { return this.byImage.size; }
   get capacityLayers(): number { return this.capacity; }
+  /** The CPU bytes the array holds now. */
+  get cpuBytes(): number { return this.bytes.length; }
   get gpuBytesWithMips(): number {
     let total = 0;
     for (let w = this.width, h = this.height; ; w = Math.max(1, w >> 1), h = Math.max(1, h >> 1)) { total += w * h * 4; if (w === 1 && h === 1) break; }

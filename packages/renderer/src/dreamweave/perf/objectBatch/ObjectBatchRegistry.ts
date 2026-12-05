@@ -29,7 +29,7 @@ import {
 } from './eligibility.js';
 import { createBatchMaterial } from './batchShader.js';
 import { OBJECT_BATCH_PROXY_LAYER, PROXY_ONLY_MASK, acquireProxyLayer, releaseProxyLayer } from './proxyLayer.js';
-import { TextureArrayGroup, type LayerRecord } from './textureArrayGroup.js';
+import { MAX_REGISTRY_ARRAY_BYTES, TextureArrayGroup, startBytesFor, type LayerRecord } from './textureArrayGroup.js';
 
 /** A frame count: an entry not met for this many frames is released (its object is gone, or hidden for good). */
 export const RELEASE_AFTER_UNSEEN_FRAMES = 120;
@@ -503,8 +503,9 @@ export class ObjectBatchRegistry {
     e.mapData = tv?.data ?? null;
     if (reason === null) {
       const group = this.groupFor(tv!.groupKey, map!, tv!.width, tv!.height);
-      const layer = group.acquire(tv!.data!);
-      if (layer === null) reason = 'array-full';
+      const layer = group === null ? null : group.acquire(tv!.data!);
+      if (group === null) reason = 'array-budget';
+      else if (layer === null) reason = 'array-full';
       else {
         // Same class: update the instance in place (a geometry swap, a texture swap inside the group).
         if (e.cls !== null && e.cls.key === key) {
@@ -543,9 +544,16 @@ export class ObjectBatchRegistry {
       && sameIndex(g.index!.array, rec.index));
   }
 
-  private groupFor(key: string, sample: THREE.Texture, w: number, h: number): TextureArrayGroup {
+  /** The array for a texture group, made on first use; null when a new one would take the registry past MAX_REGISTRY_ARRAY_BYTES. */
+  private groupFor(key: string, sample: THREE.Texture, w: number, h: number): TextureArrayGroup | null {
     let g = this.groups.get(key);
-    if (!g) { g = new TextureArrayGroup(key, sample, w, h); this.groups.set(key, g); }
+    if (!g) {
+      let total = 0;
+      for (const o of this.groups.values()) total += o.cpuBytes;
+      if (total + startBytesFor(w, h) > MAX_REGISTRY_ARRAY_BYTES) return null;
+      g = new TextureArrayGroup(key, sample, w, h);
+      this.groups.set(key, g);
+    }
     return g;
   }
 
@@ -652,9 +660,11 @@ export class ObjectBatchRegistry {
     if (this.disposed) return;
     this.disposed = true;
     releaseProxyLayer();
-    this.releaseAll();
-    for (const c of this.classes.values()) c.dispose();
-    for (const g of this.groups.values()) g.dispose();
+    // Never throws (the install path calls it): each release is tried on its own, and a part left registered gets its mask back.
+    try { this.releaseAll(); } catch { for (const e of this.live) e.mesh.layers.mask = e.origMask; }
+    for (const c of this.classes.values()) { try { c.dispose(); } catch { /* the rest still go */ } }
+    for (const g of this.groups.values()) { try { g.dispose(); } catch { /* the rest still go */ } }
+    this.live.clear();
     this.classes.clear();
     this.groups.clear();
   }
