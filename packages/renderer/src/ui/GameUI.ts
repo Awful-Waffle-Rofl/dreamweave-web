@@ -562,6 +562,7 @@ import {
 import {
   CHAT_TAB_STRIP_HEIGHT, buildChatTabStripEntries, createChatTabStrip, type ChatTabStrip,
 } from '../dreamweave/ui/chatTabs/strip.js';
+import { CHAT_POPUP_CHANNELS, createChatTabPopup, type ChatTabPopup } from '../dreamweave/ui/chatTabs/popup.js';
 import { captureScroll, restoreScroll, unrestoredScroll, type ScrollSnapshot } from './ScrollKeep.js';
 
 /* ------------------------------------------------------------------ */
@@ -656,6 +657,9 @@ function buildChatChannelDefaults(): Record<string, boolean> {
   for (const [, suffix] of CHAT_CHANNELS) {
     out[`chatMainWindow${suffix}`] = suffix !== 'Errors' && suffix !== 'Society';
   }
+  // Chat tabs: Main's Gameplay checkbox. Its default is ON - the main filter's own default already carries every
+  // Gameplay bit - so the key is a no-op for retail routing; only the DreamWeave Options page renders it.
+  out.chatMainWindowGameplay = true;
   for (let w = 1; w <= 4; w++) {
     const onSet = new Set(CHAT_WINDOW_DEFAULT_ON[w]);
     out[`chatWindow${w}Gameplay`] = false;
@@ -2196,6 +2200,8 @@ export class GameUI {
   private chatTabsHosted = false;
   private chatTabsState: ChatTabsState = createChatTabsState();
   private chatTabStrip: ChatTabStrip | null = null;
+  /** The right-click "Tab settings" popup (created on first use, closed with the HUD). */
+  private chatTabPopup: ChatTabPopup | null = null;
   /** #chat-messages as found by mountChatTabs (chatMessages itself is assigned one build step later). */
   private chatTabMainLog: HTMLElement | null = null;
   /** Logs that received text while scrolled up (the new-text indicator state of a log that is not the visible one). */
@@ -12753,6 +12759,7 @@ export class GameUI {
     // Chat tabs: the old strip and hosted logs went with the layer; a fresh build starts on Main.
     this.chatTabStrip?.dispose();
     this.chatTabStrip = null;
+    this.chatTabPopup?.dispose();
     this.chatTabsHosted = false;
     this.chatTabMainLog = null;
     this.chatTabMainFloaty = null; // its panel went with the layer; its log is the old main log
@@ -16749,6 +16756,8 @@ export class GameUI {
     }
     this.chatTabCarry.clear();
     this.chatTabStrip.flushNow();
+    // The strip's right click opens the tab settings popup (a test or another module may replace the hook).
+    this.onChatTabContextMenu ??= (id, x, y) => this.openChatTabPopup(id, x, y);
   }
 
   /**
@@ -16761,6 +16770,7 @@ export class GameUI {
   private unhostChatTabs(): void {
     this.chatTabStrip?.dispose();
     this.chatTabStrip = null;
+    this.chatTabPopup?.dispose();
     this.chatTabsHosted = false;
     this.chatTabMainLog = null;
     this.chatTabsState = createChatTabsState();
@@ -16947,6 +16957,69 @@ export class GameUI {
   private syncChatTabNameState(id: ChatTabId, name: string | undefined): void {
     this.chatTabsState = chatTabRename(this.chatTabsState, id, name ?? '');
     this.chatTabStrip?.markDirty();
+    if (this.optionsPanelVisible && this.optionsTab === 'chat') this.renderOptionsPanel(); // its section headers carry the tab names
+  }
+
+  /** The Options-key suffixes' bit masks: the 12 channel checkboxes plus Gameplay. */
+  private static chatChannelMask(suffix: string): bigint {
+    return suffix === 'Gameplay' ? GAMEPLAY_FILTER_MASK : CHAT_FILTER_CHANNELS.find((c) => c.suffix === suffix)?.mask ?? 0n;
+  }
+
+  /** Effective state of one channel checkbox of a chat window (the stored key, else the window's default). */
+  chatChannelOn(windowKey: ChatTabId, suffix: string): boolean {
+    const filter = computeChatWindowFilter(
+      (key) => typeof this.optionsSettings[key] === 'boolean' ? this.optionsSettings[key] as boolean : undefined,
+      windowKey,
+    );
+    return (filter & GameUI.chatChannelMask(suffix)) !== 0n;
+  }
+
+  /**
+   * THE one writer of a chat window's channel checkbox (the Options panel's Chat tab rows and the tab settings
+   * popup both call it): stores the key, saves the settings, marks the chat options dirty (the server copy follows),
+   * re-renders the Options panel if it is open and refreshes the popup if it is open. Routing reads the keys per
+   * line, so the next line already follows. `defer` lets a batch (Reset) write many keys and sync once.
+   */
+  setChatChannel(windowKey: ChatTabId, suffix: string, on: boolean, defer = false): void {
+    this.optionsSettings[windowKey === 'main' ? `chatMainWindow${suffix}` : `chatWindow${windowKey}${suffix}`] = on;
+    if (!defer) this.syncChatChannelChange();
+  }
+
+  private syncChatChannelChange(): void {
+    this.saveOptionsSettings();
+    this.markChatOptionsDirty(); // CORE.3.f - option 0x1000007f
+    if (this.optionsPanelVisible) this.renderOptionsPanel();
+    this.chatTabPopup?.refresh();
+  }
+
+  /** Reset a tab: its name to the default and its channels to its window's default filter. */
+  resetChatTab(id: ChatTabId): void {
+    this.renameChatTab(id, '');
+    const defaults = computeChatWindowFilter(() => undefined, id);
+    for (const ch of CHAT_POPUP_CHANNELS) {
+      this.setChatChannel(id, ch.suffix, (defaults & GameUI.chatChannelMask(ch.suffix)) !== 0n, true);
+    }
+    this.syncChatChannelChange();
+  }
+
+  /** Open the tab settings popup for a tab at a screen point (the strip's right click). No-op with chat tabs off. */
+  openChatTabPopup(id: ChatTabId, clientX: number, clientY: number): void {
+    if (!this.chatTabsHosted) return;
+    if (!this.chatTabPopup) {
+      this.chatTabPopup = createChatTabPopup({
+        doc: document,
+        renderLabel: (text, color) => this.renderACText(text, color),
+        tabName: (tab) => this.chatTabName(tab),
+        rename: (tab, raw) => this.renameChatTab(tab, raw),
+        channelOn: (tab, suffix) => this.chatChannelOn(tab, suffix),
+        setChannel: (tab, suffix, on) => this.setChatChannel(tab, suffix, on),
+        reset: (tab) => this.resetChatTab(tab),
+        isPoppedOut: (tab) => this.isChatTabPoppedOut(tab),
+        canTogglePop: (tab) => this.isChatTabPoppedOut(tab) || this.chatTabsState.tabs.filter((t) => !t.poppedOut).length > 1,
+        togglePop: (tab) => (this.isChatTabPoppedOut(tab) ? this.dockChatTab(tab) : this.popOutChatTab(tab)),
+      });
+    }
+    this.chatTabPopup.open(id, clientX, clientY);
   }
 
   /**
@@ -17086,7 +17159,8 @@ export class GameUI {
       for (const { suffix, mask } of CHAT_FILTER_CHANNELS) {
         this.optionsSettings[`${keyBase}${suffix}`] = (opts.filter & mask) !== 0n;
       }
-      if (keyBase !== 'chatMainWindow') {
+      // Main's Gameplay checkbox exists only with chat tabs (retail's main window keeps those bits always on).
+      if (keyBase !== 'chatMainWindow' || this.chatTabsWanted()) {
         this.optionsSettings[`${keyBase}Gameplay`] = (opts.filter & GAMEPLAY_FILTER_MASK) !== 0n;
       }
     }
@@ -31187,13 +31261,16 @@ export class GameUI {
       // NO-DEAD-ENDS — no TurbineChat room filters on a world without it.
       const eraHiddenFilters = hiddenBy(FEATURE_CHAT_FILTERS, this.eraUnsupported);
       const chatChannels = CHAT_CHANNELS.filter(([, suffix]) => !eraHiddenFilters.has(suffix));
-      this.addSectionHeader(content, chatSectionHeader('main'));
+      // Chat tabs: each section is named by its tab, and Main gets the Gameplay row the floaty windows have.
+      const tabsNamed = this.chatTabsHosted;
+      this.addSectionHeader(content, tabsNamed ? this.chatTabName('main') : chatSectionHeader('main'));
+      if (tabsNamed) this.addToggleRow(content, chatFilterLabel('Gameplay'), 'chatMainWindowGameplay');
       for (const [, suffix] of chatChannels) {
         this.addToggleRow(content, chatFilterLabel(suffix as ChatFilterSuffix), `chatMainWindow${suffix}`);
       }
 
       for (const w of [1, 2, 3, 4] as const) {
-        this.addSectionHeader(content, chatSectionHeader(w));
+        this.addSectionHeader(content, tabsNamed ? this.chatTabName(w) : chatSectionHeader(w));
         this.addToggleRow(content, chatFilterLabel('Gameplay'), `chatWindow${w}Gameplay`);
         for (const [, suffix] of chatChannels) {
           this.addToggleRow(content, chatFilterLabel(suffix as ChatFilterSuffix), `chatWindow${w}${suffix}`);
@@ -32861,6 +32938,12 @@ export class GameUI {
       this.loadFontRenderer(OPTIONS_TEXT_STYLES.label.font),
     ));
     row.addEventListener('click', () => {
+      // A Chat-tab channel checkbox goes through the one chat-channel setter (shared with the tab settings popup).
+      const channel = /^chat(?:MainWindow|Window([1-4]))(.+)$/.exec(key);
+      if (channel && chatFilterSuffixForKey(key)) {
+        this.setChatChannel(channel[1] ? Number(channel[1]) as ChatTabId : 'main', channel[2], !this.optionsSettings[key]);
+        return;
+      }
       this.optionsSettings[key] = !this.optionsSettings[key];
       this.saveOptionsSettings(); // FAITHFUL.432
       // FAITHFUL.372 — for toggles that map to a server-side ACE
