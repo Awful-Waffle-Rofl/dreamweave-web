@@ -116,6 +116,12 @@ export interface BridgeConfig {
    * a server that doesn't would read the header as a broken packet.
    */
   spp: { pinned: boolean; servers: Set<string> };
+  /**
+   * BRIDGE_STATUS_PROBE: pinned mode answers GET /status and /relay/status by pinging the game server on demand
+   * (upstreamStatus.ts). On by default; `off` (also 0/false/no) turns it off, and both paths then answer 404.
+   * Not part of the SPP fail-closed list: it serves no automation, it only sends one tracker login.
+   */
+  statusProbe: boolean;
   limits: BridgeLimits;
   /** Multi mode: allow targets that resolve to private/loopback/link-local
    *  addresses (BRIDGE_ALLOW_PRIVATE_TARGETS=1; local development only). */
@@ -436,6 +442,7 @@ export function resolveBridgeConfig(
       pinned: sppPinned,
       servers: new Set((env.BRIDGE_SPP_SERVERS ?? '').split(',').map(x => x.trim().toLowerCase()).filter(Boolean)),
     },
+    statusProbe: !/^(off|0|false|no)$/i.test((env.BRIDGE_STATUS_PROBE ?? '').trim()),
     limits: {
       maxSessionsPerIp: positiveInt(env.BRIDGE_MAX_SESSIONS_PER_IP, d.maxSessionsPerIp),
       connectRatePerIp: positiveInt(env.BRIDGE_CONNECT_RATE_PER_IP, d.connectRatePerIp),
