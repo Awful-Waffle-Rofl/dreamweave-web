@@ -173,6 +173,12 @@ export class CharacterAnimController {
   /** CommandInterpreter::PlayerIsDead @ 006b3d70 for the local player. */
   get dead(): boolean { return this.isDead; }
 
+  /**
+   * update() and syncCommands() ignore the keys: dead by our own Health = 0 or by the server's Dead motion
+   * (their first early return, exactly). The airborne early return is `airborne`.
+   */
+  get suspended(): boolean { return this.isDead || this.mm.isDead; }
+
   /** CPhysicsObj::motions_pending: an action, substate link or style change still playing. */
   get motionsPending(): boolean {
     return this.mm.motionsPending || this.mm.isChangingStyle || this.holdsServerSubstate;
@@ -661,6 +667,25 @@ export class CharacterAnimController {
       return;
     }
 
+    this.applyCommands(input);
+  }
+
+  /**
+   * Put the held keys into the motion table NOW, without the rest of update():
+   * no clock, no jump charge, nothing the dead and airborne early returns do
+   * not already skip. Retail's key handler runs the motion command into the
+   * table when the key goes down, before that frame's UpdatePositionInternal
+   * (CSequence::apply_physics @ 00524ab0 turns the body by the table's omega);
+   * our controller updates after the camera, so the camera calls this first
+   * (player/LocalSequenceStep.createLocalTurnOmega). The per-frame diff makes
+   * the later update() a no-op for what this applied.
+   */
+  syncCommands(input: CameraController): void {
+    if (this.suspended || this._airborne) return;
+    this.applyCommands(input);
+  }
+
+  private applyCommands(input: CameraController): void {
     // An action (a windup, a swing, an emote) or a style change playing does
     // not hold the commands back: GetObjectSequence keeps the playing links
     // and appends the new substate after them (remove_cyclic_anims;

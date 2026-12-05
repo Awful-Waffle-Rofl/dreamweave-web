@@ -20,9 +20,10 @@
  * 7.45 m in retail, 13.2 m when the body moved at the run cycle's averaged
  * velocity from the first frame.
  *
- * Heading stays with CameraController (the turn rate there matches the
- * capture); the sequence's omega is left out so the offset is pure
- * translation in the player's frame.
+ * Heading stays with CameraController (its keyboard turn takes the rate from
+ * the motion table's omega, createLocalTurnOmega below); the sequence's omega is
+ * left out of the step so the offset is pure translation in the player's
+ * frame.
  */
 import type { SequenceMotion } from '../animation/SequenceFrame.js';
 import { identityFrame } from '../animation/SequenceFrame.js';
@@ -56,4 +57,65 @@ export function localSequenceStep(body: SequencedBody, dt: number, st: Interpret
   const motion: SequenceMotion = { frame: identityFrame(), velocity: physics.velocity, omega: { x: 0, y: 0, z: 0 } };
   body.update(dt, motion);
   return { x: motion.frame.origin.x * scale, y: motion.frame.origin.y * scale };
+}
+
+/** The turn flags of the input the controller reads (CameraController, or a server MoveTo's approachAnimInput view of it). */
+export interface TurnInput { readonly isTurningLeft: boolean; readonly isTurningRight: boolean }
+
+/** What createLocalTurnOmega needs of the animation controller (CharacterAnimController). */
+export interface TurnOmegaAnim<I extends TurnInput> {
+  readonly airborne: boolean;
+  /** update() / syncCommands() ignore the keys (dead, by our Health or the server's Dead motion). */
+  readonly suspended: boolean;
+  syncCommands(input: I): void;
+}
+
+/**
+ * The local player's turn rate, rad/s about the vertical axis in the motion
+ * table's sign (TurnRight is negative), from the sequence omega the motion
+ * table's own state holds - or null when there is no table state to ask (no
+ * motion table loaded yet) or the controller is not following the keys (in
+ * the air or dead). CameraController.turnOmega is this function; main.ts and
+ * the movement harnesses build it here, so the tests run the shipped wiring.
+ *
+ * Retail turns the body by the sequence's omega: CSequence::apply_physics
+ * @ 00524ab0 rotates the offset frame by omega * quantum on every
+ * UpdatePositionInternal @ 00512c30. The table state is the record of which
+ * held turns the motion table kept: a turn pressed after a sidestep that a
+ * backward step then demoted to a modifier is dropped by re_modify @ 005222e0
+ * (MotionTableState), so Z, D, X held is a straight fast strafe in retail,
+ * where a constant-rate turn would go on turning.
+ *
+ * When a turn is at stake (a turn is held, or the table still turns) the table
+ * is brought up to the keys held right now before it is read (anim.syncCommands
+ * with `input()`, the same input the real update gets - a server MoveTo's own
+ * while one drives): retail's key handler runs the motion command into the
+ * table when the key goes down, before the same frame's UpdatePositionInternal,
+ * while our controller updates after the camera, so without it every turn would
+ * start a frame late (about 2 degrees at the run turn rate, measured against
+ * the retail sweep).
+ *
+ * Syncing on EVERY frame was tried and rejected: it keeps the retail golden and
+ * sweep scenarios green with identical final headings, but moves 98 of the 172
+ * scenarios' end positions (up to 0.26 m, the sequence step then sees the
+ * table the keys just changed) against 29 (up to 0.13 m) for the turn-gated
+ * sync, and it pulls the pre-fix counterfactual in
+ * verify-bug-remote-running-jump-snapback.ts under its 0.7 m floor (0.68 m).
+ *
+ * In the air, dead, and while a server move drives, the keys are not read (CharacterAnimController returns
+ * before them), so the table state does not follow them and its last omega
+ * would go on for good; the held key's constant rate stays in charge there.
+ */
+export function createLocalTurnOmega<I extends TurnInput>(mm: MotionManager, anim: TurnOmegaAnim<I>, input: () => I, serverDriven: () => boolean = () => false): () => number | null {
+  return () => {
+    // A server MoveTo / TurnTo (or use approach) turns the body itself (main.ts), and its turn is in the table too:
+    // the table's omega on top would turn twice. `serverDriven` is read before this frame's drive is recomputed, so
+    // on the frame a key hands control back it is still true: that one frame turns at the held key's constant rate.
+    if (serverDriven()) return null;
+    if (anim.airborne || anim.suspended) return null;
+    const keys = input();
+    if (keys.isTurningLeft || keys.isTurningRight || (mm.motionTableState?.omega.z ?? 0) !== 0) anim.syncCommands(keys);
+    const state = mm.motionTableState;
+    return state ? state.physics().omega.z : null;
+  };
 }
