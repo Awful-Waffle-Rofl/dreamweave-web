@@ -85,7 +85,9 @@ Read `NOTICE.md` for what this fork is and is not.
   available for new work: to make wiring in `main.ts` testable, extract the logic into a function and call it.
 - After moving code out of `main.ts` or `GameUI.ts`, run `tests/verify-orphan-imports-dropped.ts` locally before
   pushing: it fails on any import the move left unused, and `tsc --noEmit` does not catch that
-  [obs dreamweave-web#227, CI test (1) on 14f02ba1].
+  [obs dreamweave-web#227, CI test (1) on 14f02ba1]. It is a vitest file, so run it with
+  `npx vitest run tests/verify-orphan-imports-dropped.ts`; `npx tsx` on it fails with `__dirname is not defined`
+  (`tests/verify-orphan-imports-dropped.ts:18`) [obs `npx tsx tests/verify-orphan-imports-dropped.ts`, 2026-12-05].
 - `tests/verify-no-random-in-gameplay.ts` scans source lines for `Math.random`, so even a COMMENT containing
   that token trips it outside the approved directories.
 - `tests/verify-bridge-egress.ts` "late reply to an earlier socket" is timing-sensitive under load; rerun it
