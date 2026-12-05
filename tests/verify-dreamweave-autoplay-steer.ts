@@ -13,7 +13,7 @@
  *   every plain outdoor circular route leg (and to no dungeon tour leg), and a stop gives the API its stock steering back.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { AgentApi, compassToYaw, yawToCompass } from '../packages/renderer/src/agent/AgentApi.ts';
+import { AgentApi, compassToYaw, parseMapCoords, yawToCompass } from '../packages/renderer/src/agent/AgentApi.ts';
 import { mapCoordsText } from '../packages/renderer/src/agent/RoutineEngine.ts';
 import {
   ROLL_HOLD_MS, ROLL_LEAD_S, ROLL_MAX_M, ROLL_SPEED_FALLBACK_MPS, STEER_MAX_DT_S, STEER_NOMINAL_DT_S, STEER_TURN_FIRST_DEG,
@@ -372,12 +372,12 @@ describe('the wiring: profile -> engine -> walk', () => {
   beforeEach(() => { vi.useFakeTimers(); host = new FakeHost(); api = new AgentApi(host); vi.spyOn(console, 'log').mockImplementation(() => {}); });
   afterEach(() => { api.routine.stop(); vi.useRealTimers(); });
 
-  it('the auto profile steers every walk, and rolls an outdoor route only (a route with heights is a dungeon tour)', () => {
+  it('the auto profile steers every walk, and rolls a patrol route (a route with heights is a dungeon tour: rolled where legRolls allows)', () => {
     expect(buildAutoProfile(loadout).settings).toMatchObject({ DreamWeaveSteerTurn: true, DreamWeaveRollingRoute: false });
     expect(buildAutoProfile(loadout, ringRoute(anchor)).settings).toMatchObject({ DreamWeaveSteerTurn: true, DreamWeaveRollingRoute: true });
     const tour = tourRoute([{ x: 10, y: 10, z: 0 }, { x: 20, y: 10, z: 0 }], 0xa9b40100);
     expect(tour.z).toBeDefined();
-    expect(buildAutoProfile(loadout, tour).settings).toMatchObject({ DreamWeaveSteerTurn: true, DreamWeaveRollingRoute: false });
+    expect(buildAutoProfile(loadout, tour).settings).toMatchObject({ DreamWeaveSteerTurn: true, DreamWeaveRollingRoute: true });
   });
 
   it('a run that dies in the engine\'s tick fault path, even when stop() itself throws, leaves the API with its stock steering', () => {
@@ -402,15 +402,15 @@ describe('the wiring: profile -> engine -> walk', () => {
     expect(api.steerTurns).toBe(false);
   });
 
-  it('the ring\'s legs are walked rolling; the tour\'s legs (heights) and a profile without the setting are not', async () => {
-    const seen: Array<{ rolling?: boolean }> = [];
-    const walk = vi.spyOn(api, 'walkTo').mockImplementation(async (_t, opts) => { seen.push({ rolling: opts?.rolling }); return { ok: true, message: 'arrived' }; });
+  it('the ring\'s legs are walked rolling; a tour\'s legs (heights) only through a straight point on one storey, and a profile without the setting never', async () => {
+    const seen: Array<{ rolling?: boolean; x?: number }> = [];
+    const walk = vi.spyOn(api, 'walkTo').mockImplementation(async (t, opts) => { seen.push({ rolling: opts?.rolling, x: Math.round((parseMapCoords(String(t))?.x ?? 0) - OX) }); return { ok: true, message: 'arrived' }; });
     host.me.x = 96; host.me.y = 96;
     const legs = async (profile: ReturnType<typeof buildAutoProfile>): Promise<void> => {
       seen.length = 0;
       walk.mockClear();
       api.routine.start(profile, 'player');
-      for (let t = 0; t < 6000 && seen.length < 2; t += 100) { host.t += 100; vi.advanceTimersByTime(100); api.tick(); await vi.advanceTimersByTimeAsync(0); }
+      for (let t = 0; t < 6000 && seen.length < 4; t += 100) { host.t += 100; vi.advanceTimersByTime(100); api.tick(); await vi.advanceTimersByTimeAsync(0); }
       api.routine.stop();
     };
     await legs(buildAutoProfile(loadout, ringRoute(anchor)));
@@ -421,11 +421,19 @@ describe('the wiring: profile -> engine -> walk', () => {
     await legs(off);
     expect(seen.length).toBeGreaterThan(0);
     expect(seen.every((s) => s.rolling === undefined), JSON.stringify(seen)).toBe(true);
+    // A two-point tour doubles back at each point (180 degrees): a stop at each, as is a point whose next is a storey up.
     const tour = tourRoute([{ x: 96, y: 96, z: 94 }, { x: 110, y: 96, z: 94 }], HOLTBURG);
     api.routine.routeNoDrops = true;
     await legs(buildAutoProfile(loadout, tour));
     expect(seen.length).toBeGreaterThan(0);
     expect(seen.every((s) => s.rolling === undefined), JSON.stringify(seen)).toBe(true);
+    const upstairs = tourRoute([{ x: 96, y: 96, z: 94 }, { x: 110, y: 96, z: 94 }, { x: 124, y: 96, z: 101 }, { x: 138, y: 96, z: 101 }], HOLTBURG);
+    await legs(buildAutoProfile(loadout, upstairs));
+    // Heights 94, 94, 101, 101 at x 96, 110, 124, 138. The first point (96) doubles back on the last (180 degrees) and the second
+    // (110) has the next one 7 m up: stopped at. The third (124: straight on, the next on its floor) is rolled; the fourth (138:
+    // the next, round the loop, is 7 m down) is stopped at.
+    expect(seen.length).toBeGreaterThanOrEqual(4);
+    expect(new Map(seen.map((s) => [s.x, s.rolling])), JSON.stringify(seen)).toEqual(new Map([[96, undefined], [110, undefined], [124, true], [138, undefined]]));
     // The engine's own guard, with the profile's switch forced on: a route with heights, or a no-drops run, is never rolled.
     const forced = buildAutoProfile(loadout, tour);
     forced.settings!.DreamWeaveRollingRoute = true;

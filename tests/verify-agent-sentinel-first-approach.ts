@@ -64,6 +64,8 @@ class SentFrameHost extends FakeHost {
   sentFrame = { x: this.me.x, y: this.me.y };
   lastSendAt = 0;
   teleported = false;
+  /** A portal that does nothing on touch (level-gated, refused): the server's sweep never teleports. */
+  inert = false;
   closest = Infinity;
   /** The stop link still playing: metres left and the pace it plays at. */
   coastLeft = 0;
@@ -109,7 +111,7 @@ class SentFrameHost extends FakeHost {
     const a = this.sentFrame, b = { x: this.me.x, y: this.me.y };
     const dx = b.x - a.x, dy = b.y - a.y, l2 = dx * dx + dy * dy;
     const t = l2 > 0 ? Math.max(0, Math.min(1, ((PORTAL_AT.x - a.x) * dx + (PORTAL_AT.y - a.y) * dy) / l2)) : 0;
-    if (Math.hypot(a.x + dx * t - PORTAL_AT.x, a.y + dy * t - PORTAL_AT.y) < SERVER_REACH) this.teleported = true;
+    if (Math.hypot(a.x + dx * t - PORTAL_AT.x, a.y + dy * t - PORTAL_AT.y) < SERVER_REACH && !this.inert) this.teleported = true;
     this.sentFrame = b;
     this.lastSendAt = this.t;
   }
@@ -214,6 +216,34 @@ describe('(no DAT) the sentinel on a first approach: reach unknown, self() the l
       host.closest = Infinity;
     }
   });
+
+  for (const speed of [4, 7, 11]) {
+    it(`a walk sent into a portal that does nothing on touch, ${speed} m/s: it ends within its time, turning back at most twice and not hopping the arrival disk`, async () => {
+      host.inert = true;
+      host.meshBuilt = true;
+      host.speed = speed;
+      host.me.x = 80; host.me.y = 20;
+      host.sentFrame = { x: 80, y: 20 };
+      const log: string[] = [];
+      vi.spyOn(console, 'log').mockImplementation((...a: unknown[]) => { log.push(a.join(' ')); });
+      let r: AgentResult | null = null;
+      void api.walkTo(PORTAL, { within: 0.5, enterPortal: true, timeoutMs: 20_000 }).then((x) => { r = x; });
+      const dists: number[] = [];
+      for (let t = 0; t < 25_000 && !r; t += 100) {
+        run(api, host, 100); await vi.advanceTimersByTimeAsync(0);
+        dists.push(Math.hypot(host.me.x - PORTAL_AT.x, host.me.y - PORTAL_AT.y));
+      }
+      expect(r, 'the walk ended').not.toBeNull();
+      expect(host.teleported).toBe(false);
+      expect(log.filter((l) => /turning back for it/.test(l)).length).toBeLessThanOrEqual(2);
+      // Neither orbiting nor hopping: it comes in once, so the distance never rises by more than a tick's stride (0.1 s at speed) after the closest point.
+      const at = dists.indexOf(Math.min(...dists));
+      expect(Math.max(0, ...dists.slice(at).map((d) => d - dists[at]))).toBeLessThan(speed * 0.1 + 0.5 + 3);
+      // It ended on the portal's middle (within 1 m), not at its reach's edge, and said so.
+      expect(r).toMatchObject({ ok: true });
+      expect(dists[dists.length - 1]).toBeLessThan(1);
+    });
+  }
 
   it('the inverse: a run past the portal 4 m off, reach unknown, is not slowed or stopped', async () => {
     host.speed = 7;

@@ -638,7 +638,8 @@ export interface WalkOptions {
    * DreamWeave fork (auto-play Patrol outdoors): a leg of a route that goes on to the next point. A point to map
    * coordinates on the landscape counts as reached within a run's reach (steer.ts rollingRadius), is never turned back for
    * after being run past, is not slowed to a walk for, and the keys are left held on arrival (released by tick() after
-   * ROLL_HOLD_MS unless a walk takes over). Ignored indoors, on a drop or leap, for a following walk and for an object goal.
+   * ROLL_HOLD_MS unless a walk takes over). Indoors (a dungeon tour's points) only while the way to the point is straight, with
+   * no doorway or detour left. Ignored on a drop or leap, for a following walk and for an object goal.
    */
   rolling?: boolean;
   /**
@@ -10711,7 +10712,7 @@ export class AgentApi {
     }
     const offset = typeof target === 'string' && !coords ? parseOffset(target) : null;
     const cellTarget = !coords && !offset ? this.cellTargetOf(target) : null;
-    const meNow = offset ? this.me() : null;
+    const meNow = offset ? this.liveMe() : null;
     if (offset && !meNow) return Promise.resolve({ ok: false, message: 'not in the world' });
     // A short step asked for ("1m north": a line-of-fire hint's spot) is a step, not "within 2 m of it": the default
     // reach answered "arrived (1.0 m away)" without a step taken, so the next cast met the same wall (Arcanist, Daiklos,
@@ -10735,8 +10736,8 @@ export class AgentApi {
         const at = this.storeyCellNear(to, meNow.s.z);
         goalLocal = () => {
           // No room near the point (an offset into rock): the cell you are in now, never the one you started in.
-          const cell = at ? at.cell : this.host.self()?.cell ?? meNow.s.cell, o = toGlobal(cell, 0, 0);
-          return { guid: 0, name: String(target), itemType: 0, objectDescFlags: 0, cell, x: to.x - o.x, y: to.y - o.y, z: at ? at.z : this.host.self()?.z ?? meNow.s.z };
+          const cell = at ? at.cell : this.liveMe()?.s.cell ?? meNow.s.cell, o = toGlobal(cell, 0, 0);
+          return { guid: 0, name: String(target), itemType: 0, objectDescFlags: 0, cell, x: to.x - o.x, y: to.y - o.y, z: at ? at.z : this.liveMe()?.s.z ?? meNow.s.z };
         };
       }
       label = `walking ${offset.dist} m ${compassPoint(b)}`;
@@ -10747,7 +10748,7 @@ export class AgentApi {
       let at: ReturnType<AgentApi['coordsCell']> = null;
       let atLb = -1;
       const where = (): { cell: number; x: number; y: number; z: number } | null => {
-        const s = this.host.self();
+        const s = (this.liveMe()?.s ?? null);
         const lb = s?.cell ? (s.cell & 0xffff0000) >>> 0 : 0;
         if (lb !== atLb) { atLb = lb; at = this.coordsCell(coords, opts.z); }
         return typeof at === 'object' ? at : null;
@@ -10766,12 +10767,12 @@ export class AgentApi {
       // A cell id: a room (its floor under its middle) or an outdoor cell (its middle), in any landblock. A room in another
       // landblock is walked to by the landscape and then its building's doorways (each stretch plans the route again).
       const hex = `0x${cellTarget.toString(16).toUpperCase().padStart(8, '0')}`;
-      const myCell = this.host.self()?.cell ?? 0;
+      const myCell = this.liveMe()?.s.cell ?? 0;
       const sameLb = ((myCell ^ cellTarget) & 0xffff0000) === 0;
       const outdoorCell = (cellTarget & 0xffff) < 0x100;
       const lbOrigin = toGlobal(cellTarget, 0, 0);
       const placeOf = (): { x: number; y: number; z: number } | null => {
-        if (outdoorCell) { const m = AgentApi.outdoorCellMiddle(cellTarget); return { ...m, z: this.host.self()?.z ?? 0 }; }
+        if (outdoorCell) { const m = AgentApi.outdoorCellMiddle(cellTarget); return { ...m, z: this.liveMe()?.s.z ?? 0 }; }
         return this.host.cellPoint?.(cellTarget) ?? null;
       };
       let pt = placeOf();
@@ -10836,7 +10837,11 @@ export class AgentApi {
         const r = this.host.objectReach?.(g) ?? 0;
         const isPortal = (o ? classify(o, false) : this.places.get(g)?.kind) === 'portal';
         if (r <= reachKnown + 0.01 && (!isPortal || portalKnown)) return;
-        const w = isPortal && !opts.enterPortal ? Math.max(baseWithin + r, (r || AgentApi.PORTAL_REACH_UNKNOWN_M) + AgentApi.PORTAL_CLEARANCE_M + 0.7) : baseWithin + r;
+        // A walk INTO a portal (enterPortal) goes to `baseWithin` of its middle, inside its touch, and is taken through on the way:
+        // not stopped at its reach's edge. It only seemed to go through while arrival was noticed a second late (the body ran on
+        // into the portal on the sent frame's lag); judged from the live body it stood outside, at 2.4 m, and the use that was to
+        // follow had nothing to finish (verify-agent-sentinel-first-approach, "a walk sent into the portal").
+        const w = isPortal && opts.enterPortal ? baseWithin : isPortal ? Math.max(baseWithin + r, (r || AgentApi.PORTAL_REACH_UNKNOWN_M) + AgentApi.PORTAL_CLEARANCE_M + 0.7) : baseWithin + r;
         if (reachKnown >= 0 && w > within + 0.01) this.trace(`walk: ${this.nameOf(g)}'s reach is known now (${r.toFixed(2)} m${isPortal ? ', a portal' : ''}): arriving within ${w.toFixed(1)} m of its middle, not ${within.toFixed(1)}`);
         reachKnown = Math.max(reachKnown, r);
         portalKnown ||= isPortal;
@@ -10866,7 +10871,7 @@ export class AgentApi {
       // A dungeon is its own space: its cells sit at made-up landblock coordinates, so a goal in another landblock (the
       // landscape, a town, another dungeon) is no walk at all. Arcanist walked for "Holtburg Dungeon Directions" (a sign
       // outside, by the portal) from inside the dungeon and stalled six times "34360 m short" (2026-10-12).
-      const me0 = this.me();
+      const me0 = this.liveMe();
       const tc = coords ? null : goalLocal()?.cell ?? null;
       // Map coordinates in your own dungeon's landblock are that dungeon (coordsCell); anywhere else they are the landscape.
       const ca = coords ? coordsAt() : null;
@@ -10926,7 +10931,7 @@ export class AgentApi {
             if (dc >= keep) continue;
             // Out along the line from the portal to the goal; a goal on its centre, out toward you.
             let ux = p.x - dk.x, uy = p.y - dk.y, l = Math.hypot(ux, uy);
-            if (l < 0.5) { const me = this.me(); if (me) { ux = me.g.x - dk.x; uy = me.g.y - dk.y; l = Math.hypot(ux, uy); } }
+            if (l < 0.5) { const me = this.liveMe(); if (me) { ux = me.g.x - dk.x; uy = me.g.y - dk.y; l = Math.hypot(ux, uy); } }
             if (l < 1e-6) { ux = 0; uy = -1; l = 1; }
             portalGoal = { label: dk.label, guid: dk.guid, dist: dc };
             return { ...p, x: dk.x + (ux / l) * keep, y: dk.y + (uy / l) * keep };
@@ -10937,7 +10942,7 @@ export class AgentApi {
     }
     const portalGoalText = (): string => {
       if (!portalGoal) return '';
-      const o = this.host.object(portalGoal.guid), me = this.me();
+      const o = this.host.object(portalGoal.guid), me = this.liveMe();
       const now = o && o.cell && me ? Math.hypot(toGlobal(o.cell, o.x, o.y).x - me.g.x, toGlobal(o.cell, o.x, o.y).y - me.g.y) : null;
       return `; that point is ${portalGoal.dist.toFixed(1)} m from ${portalGoal.label} #${portalGoal.guid.toString(16)}, a portal, so the walk stopped outside its edge${now !== null ? ` (${now.toFixed(1)} m from it)` : ''}: stepping into a portal takes you through it. ac_use it to go through`;
     };
@@ -10970,7 +10975,7 @@ export class AgentApi {
     // No time limit given: long enough for the distance (a 1.4 km walk took 90 s for 300 m in a headless
     // window, with its searches, and "timed out" read as a failure, 2026-10-11).
     if (opts.timeoutMs === undefined) {
-      const me = this.me(), g0 = goal();
+      const me = this.liveMe(), g0 = goal();
       if (me && g0) timeoutMs = Math.min(Math.max(timeoutMs, (Math.hypot(g0.x - me.g.x, g0.y - me.g.y) / AgentApi.WALK_BUDGET_MPS + 30) * 1000), AgentApi.WALK_MAX_MS);
     }
     // Following: the duration is the limit (standing beside the leader is not running out of time).
@@ -11013,7 +11018,7 @@ export class AgentApi {
     let leapMissed: { width: number; x: number; y: number; z: number } | null = null;
     const leapMissedText = (): string => {
       if (!leapMissed) return '';
-      const me = this.me();
+      const me = this.liveMe();
       const off = me ? Math.hypot(leapMissed.x - me.g.x, leapMissed.y - me.g.y) : 0;
       return `the only doorway route there leaps a ${leapMissed.width.toFixed(1)} m gap over open air, and your jump across it came down short (${me && off >= 1 ? `${off.toFixed(0)} m ${compassPoint(bearing(me.g, leapMissed))} of you, ` : 'here, '}z ${leapMissed.z.toFixed(1)}), so the leap the planner counted on doesn't carry for you here`;
     };
@@ -11049,7 +11054,7 @@ export class AgentApi {
     // A walk at a fellow's pace (opts.stayWith): when the wait for them began, and the time spent waiting.
     const stayWithin = opts.stayWithin ?? AgentApi.STAY_WITH_M;
     // The floor the walk sets off from (stay_with: a fellow left on it counts by the doorways once the way leaves it).
-    const startZ = this.me()?.s.z;
+    const startZ = this.liveMe()?.s.z;
     let waitingSince = 0;
     let waited = 0;
     // stay_with: the fellow the walk went on without because you were being hit (no stand-still wait under attack).
@@ -11064,22 +11069,22 @@ export class AgentApi {
     // Where your fellows were when the walk began: one left far behind is named in the result.
     const fellowsAtStart = new Map(this.fellowsAt().filter((f) => f.dist !== undefined).map((f) => [f.name, f.dist!]));
     // The cell the walk set off from: a walk that ends in another space went through a portal (a use's walk into one).
-    const startCell = this.host.self()?.cell ?? 0;
+    const startCell = this.liveMe()?.s.cell ?? 0;
     // Where the body was last tick: a portal (or any teleport) moves it tens of metres or more at once;
     // walking over a landblock's edge outdoors, or out through a building's doorway, never does.
-    let lastAt = this.me()?.g ?? null;
+    let lastAt = this.liveMe()?.g ?? null;
     const startAt = lastAt;
     // The body's run between the last two looks while running (m), and whether the walk held Shift last tick (strideSlow).
     let runStride = 0;
     let wasSlow = false;
     // The way this walk has come (global m, feet height), a point every TRAIL_STEP_M: stay_with's fellow standing on it
     // is on your way (they can come the way you came), not in another branch of the rooms.
-    const wayCame: Array<{ x: number; y: number; z: number }> = startAt ? [{ x: startAt.x, y: startAt.y, z: this.host.self()?.z ?? 0 }] : [];
+    const wayCame: Array<{ x: number; y: number; z: number }> = startAt ? [{ x: startAt.x, y: startAt.y, z: this.liveMe()?.s.z ?? 0 }] : [];
     // The landblock the body was in last tick: crossing into another one plans the doorway route again.
-    let walkLb = ((this.host.self()?.cell ?? 0) & 0xffff0000) >>> 0;
+    let walkLb = ((this.liveMe()?.s.cell ?? 0) & 0xffff0000) >>> 0;
     // Whether the body stood in a building's rooms (an interior cell of a landscape landblock) last tick: a far walk's
     // stretch that leads in through an open door is planned out again by the doorways (below).
-    let walkIndoors = ((c) => (c & 0xffff) >= 0x100 && !this.inDungeon(c))(this.host.self()?.cell ?? 0);
+    let walkIndoors = ((c) => (c & 0xffff) >= 0x100 && !this.inDungeon(c))(this.liveMe()?.s.cell ?? 0);
     // How far the body has moved in all (a follow that never got moving says so).
     let travelled = 0;
     // Being attacked, or losing health, ends the walk (unless the caller fights its way on).
@@ -11093,7 +11098,7 @@ export class AgentApi {
     // Monsters already coming at you when the walk was asked for: you walked knowing, so they don't stop it (stopOnAggro).
     // Those coming at you a moment ago and out of your sight now count too (comingSeen): the same chase, known. A held Dread
     // out of Bulwark's view when his walk set off came back into it "running at you" and stopped the walk (2026-10-18 02:28:26Z).
-    const aggroAtStart = new Set(((me0) => (me0 ? this.comingAt(me0.s.guid).map((c) => c.guid) : []))(this.me()));
+    const aggroAtStart = new Set(((me0) => (me0 ? this.comingAt(me0.s.guid).map((c) => c.guid) : []))(this.liveMe()));
     for (const [k, t] of this.comingSeen) if (k.endsWith(':me') && this.host.now() - t <= AgentApi.AGGRO_STALL_KEEP_MS) aggroAtStart.add(Number(k.slice(0, -3)));
     // Newcomers of unknown level coming at you, and when the walk first saw them (stopOnAggro waits on their level).
     const levelWait = new Map<number, number>();
@@ -11110,7 +11115,7 @@ export class AgentApi {
       // to wake or not: they go first, and you stopping short of it keeps nothing asleep. Arcanist's follow stopped 1.7 m
       // from Bulwark for two Innocent Dolls 21–22 m off that he stood as near to (Aerbax Haven, 2026-10-18 05:11:26Z).
       // On your floor only: a leader a storey down among sleepers (Hollow Lair's pit) is no measure of your way down to them.
-      const me0 = this.me(), lead0 = follow ? goal() : null;
+      const me0 = this.liveMe(), lead0 = follow ? goal() : null;
       const lead = lead0 && me0 && (lead0.z === undefined || Math.abs(lead0.z - me0.s.z) < AgentApi.FLOOR_APART_M) ? lead0 : null;
       const fresh = this.sleepersNear(at, targetGuid).filter(({ o, d: dd }) => {
         if (this.harmlessKind(o.name)) return false;
@@ -11171,7 +11176,7 @@ export class AgentApi {
     // A door on your storey (or the doorway's, `z`): its origin (the sill) within DOOR_STOREY_M. The Holtburg scriveners'
     // balcony door #7a9b3006 stands 3 m over the ground floor's doorways, and a 2D match sent Arcanist to Use it six
     // times from below, each Use swinging it the other way (landblock 0xA9B3, 2026-10-16).
-    const onStorey = (o: AgentObject, z?: number): boolean => { const me = this.me(); return !me || Math.abs(me.s.z + o.dz - (z ?? me.s.z)) < AgentApi.DOOR_STOREY_M; };
+    const onStorey = (o: AgentObject, z?: number): boolean => { const me = this.liveMe(); return !me || Math.abs(me.s.z + o.dz - (z ?? me.s.z)) < AgentApi.DOOR_STOREY_M; };
     // The doors the doorway route leaves out: a door left shut as a door (not a doorway something stands in) stops
     // counting once it stands open (a partner pulled its lever), so the route goes through it again.
     const shutNow = (): Array<{ x: number; y: number; z: number }> => doorsShut.filter((c) => c.guid === undefined || !isOpenNow(c.guid));
@@ -11217,8 +11222,8 @@ export class AgentApi {
     // Only this landblock's: a door is a wall only where it stands. Every locked door of the session went into doorsTried,
     // so a walk stuck in a Dryreach building (0xDA750108) answered "tried the door #701d2021, which stayed shut" for
     // Mountain Keep's vault door, found locked the day before in landblock 0x01D2 (Bulwark, 2026-10-17 11:12:42Z).
-    const lbAtStart = ((this.host.self()?.cell ?? 0) & 0xffff0000) >>> 0;
-    for (const d of this.lockedClosed(this.me()?.g)) {
+    const lbAtStart = ((this.liveMe()?.s.cell ?? 0) & 0xffff0000) >>> 0;
+    for (const d of this.lockedClosed(this.liveMe()?.g)) {
       if (((d.cell & 0xffff0000) >>> 0) !== lbAtStart) continue;
       lockedAtStart.add(d.guid);
       doorsTried.add(d.guid); doorsLocked.add(d.guid); keysTried.add(d.guid); lastTries.add(d.guid);
@@ -11337,7 +11342,7 @@ export class AgentApi {
     };
     /** The walk's "stuck" answer: what the searches found, the doors tried, the drops and leaps that didn't work. */
     const stuckResult = (d: number): AgentResult => {
-      const me = this.me(), gl = goal();
+      const me = this.liveMe(), gl = goal();
       // A goal a storey over or under you: walls round you on your floor are not what keeps you from it.
       const storey = me && gl && gl.z !== undefined && Math.abs(gl.z - me.s.z) >= AgentApi.FLOOR_APART_M ? gl.z - me.s.z : null;
       // Only doors that stayed shut are named as not letting you through: one that opened did its part (a "stuck"
@@ -11393,7 +11398,7 @@ export class AgentApi {
     const portals = (): PortalDisk[] => {
       const now = this.host.now();
       if (portalCache && now - portalCache.at < 1000) return portalCache.disks;
-      const me = this.me();
+      const me = this.liveMe();
       const disks: PortalDisk[] = [];
       // In a ring of portals round the walk's own goal portal, the others are kept out of at their touch (where the body's
       // sphere meets the portal's widest part, and STEP_CLEAR_M past: the sentinel's own disk), not the wider clearance:
@@ -11443,7 +11448,7 @@ export class AgentApi {
       if (!avoidOn || underAttack) return [];
       const now = this.host.now();
       if (monsterCache && now - monsterCache.at < 500) return monsterCache.disks;
-      const me = this.me(), gl = goal();
+      const me = this.liveMe(), gl = goal();
       const disks: Array<AvoidDisk & { guid: number; label: string }> = [];
       // Outdoors only: in a dungeon's or building's corridors no way keeps 10 m clear, and every search for one would be
       // seconds standing still among the monsters.
@@ -11471,7 +11476,7 @@ export class AgentApi {
     const npcDisks = (): AvoidDisk[] => {
       const now = this.host.now();
       if (npcCache && now - npcCache.at < 1000) return npcCache.disks;
-      const me = this.me(), gl = goal();
+      const me = this.liveMe(), gl = goal();
       const disks: AvoidDisk[] = [];
       if (me) {
         for (const o of this.host.objects()) {
@@ -11495,7 +11500,7 @@ export class AgentApi {
     // the Surface portal searched round its 0.35 m spheres' disk, stalled six times against the box and ended "stuck
     // 97.2 m short … (blocked)" naming nothing, with no other doorway route there (Bulwark, 2026-10-18 16:57:41Z).
     const doorwayStander = (r0: { x: number; y: number; z?: number }): AgentHostObject | null => {
-      const me = this.me();
+      const me = this.liveMe();
       if (!me) return null;
       const z = r0.z ?? me.s.z;
       for (const o of this.host.objects()) {
@@ -11513,7 +11518,7 @@ export class AgentApi {
     let standerMet: { o: AgentHostObject; at: { x: number; y: number; z?: number } } | null = null;
     // The walk's end when the only doorway route there is through a doorway such a creature stands in.
     const standerResult = (d: number, o: AgentHostObject): AgentResult => {
-      const me = this.me();
+      const me = this.liveMe();
       const g = toGlobal(o.cell!, o.x, o.y);
       const at = me ? ` ${Math.hypot(g.x - me.g.x, g.y - me.g.y).toFixed(0)} m ${compassPoint(bearing(me.g, g))} of you` : '';
       return { ok: false, message: `stuck ${d.toFixed(1)} m short (${o.name} #${(o.guid >>> 0).toString(16)} stands in the doorway${at} (cell 0x${(o.cell! >>> 0).toString(16).toUpperCase().padStart(8, '0')}), and its body blocks the opening: the doorway route there goes only through that doorway, no other doorway leads there, and it is not a door a walk opens)${featText()}. ac_appraise or ac_look at it and at what else is in the room, or ac_map for the room and its exits; or try another target.` };
@@ -11604,7 +11609,7 @@ export class AgentApi {
       legs = [];
       search = null;
       tier = 0;
-      const me = this.me();
+      const me = this.liveMe();
       const aim = legAim();
       if (!probe || !me || !aim) return;
       const from = { x: me.g.x, y: me.g.y, z: me.s.z };
@@ -11753,7 +11758,7 @@ export class AgentApi {
     };
     // The first doorway route's climb above both ends (plan), for the answer.
     let routeClimb: { up: number; down: number; drops: number; dropM: number } | null = null;
-    const me0z = this.host.self()?.z ?? null;
+    const me0z = this.liveMe()?.s.z ?? null;
     const plan = (): void => {
       const gl = goal();
       route = gl && !directWide ? this.planRoute(gl, goalLocal(), shutNow(), dropsFailed, false, noDropFirst) : [];
@@ -11782,7 +11787,7 @@ export class AgentApi {
       cutOff = route.length || !gl || directWide || follow || lockedOnly || this.barrierNote(goalLocal()?.cell ?? undefined) ? null : this.cutOffNote();
       // A doorway route far longer than the straight distance (round by a rift and down the ramps of the doll dungeon,
       // ~300 m for a goal 40 m off): time for it, unless a time was given. Following, the duration is the limit.
-      const me = this.me();
+      const me = this.liveMe();
       if (route.length && me && opts.timeoutMs === undefined && !follow) {
         let len = 0, p0: { x: number; y: number } = me.g;
         for (const q of route) { len += Math.hypot(q.x - p0.x, q.y - p0.y); p0 = q; }
@@ -11795,7 +11800,7 @@ export class AgentApi {
     // plan yet, both ends on the landscape: a stretch there is planned 35 m at a time anyway).
     const leaderShift = (): { moved: number; room: boolean } | null => {
       if (!tracks || !leaderPlanned) return null;
-      const gl = goal(), lo = goalLocal(), s = this.host.self();
+      const gl = goal(), lo = goalLocal(), s = (this.liveMe()?.s ?? null);
       if (!gl || !lo?.cell || !s?.cell) return null;
       if ((s.cell & 0xffff) < 0x100 && (lo.cell & 0xffff) < 0x100) return null;
       const moved = Math.hypot(gl.x - leaderPlanned.x, gl.y - leaderPlanned.y, (gl.z ?? lo.z) - leaderPlanned.z);
@@ -11870,7 +11875,7 @@ export class AgentApi {
           : '';
         // How far from the first hit you stand at the end, not the farthest you ever got: a hemmed-in step back or a
         // server correction can take back what the run made.
-        const meEnd = this.me();
+        const meEnd = this.liveMe();
         const nowM = underAttackFrom && meEnd ? Math.hypot(meEnd.g.x - underAttackFrom.x, meEnd.g.y - underAttackFrom.y) : fledM;
         const back = fledM - nowM > AgentApi.FLED_MIN_M ? ` (${fledM.toFixed(0)} m at the farthest; you stand ${nowM.toFixed(0)} m from where the first hit came now)` : '';
         notes.push(nowM >= AgentApi.FLED_MIN_M
@@ -11889,7 +11894,7 @@ export class AgentApi {
       // A map coordinate's scale with the distance left: 240 m to the unit. "stopped 741 m short" for "0.7N, 51.4E" read
       // as impossible to a player who had it "just N" of 2.3S, 50.6E (Arcanist, 2026-10-16); it was right: 3.0 units
       // north and 0.8 east, 745 m. And "1489 m short" of Daiklos from Holtburg's lifestone (8.4 S, 4.4 W: 2.3 km).
-      const meC = this.me();
+      const meC = this.liveMe();
       if (coords && !r.ok && meC && !this.inDungeon(meC.s.cell)) {
         const left = Math.hypot(coords.x - meC.g.x, coords.y - meC.g.y);
         if (left >= AgentApi.COORDS_SCALE_NOTE_M) {
@@ -11919,14 +11924,14 @@ export class AgentApi {
         // You went through a portal on the way (a use of one walks into it): they are where you left, not behind you.
         // "Claude Bulwark is 213 m away now (was 5 m): they fell behind" after Arcanist took the Aerbax Haven portal
         // first; Bulwark stood where she had left him, and came through 10 s later (2026-10-18 18:56:20Z).
-        const nowCell = this.host.self()?.cell ?? 0;
+        const nowCell = this.liveMe()?.s.cell ?? 0;
         if (f.dist === undefined && startCell && nowCell && this.apartSpaces(startCell, nowCell)) {
           notes.push(`${f.name} is still in the place you left (${was.toFixed(0)} m from you when this walk set off; you went through a portal and they haven't come through yet): wait for them at the arrival, or tell them in /f`);
           continue;
         }
         if (f.dist === undefined) {
           const fg = (this.host.fellows?.() ?? []).find((x) => x.name === f.name)?.guid;
-          const lo = fg !== undefined ? this.host.object(fg) : null, meL = this.me();
+          const lo = fg !== undefined ? this.host.object(fg) : null, meL = this.liveMe();
           // Placed last in another space (through a portal, a recall): that, not "last seen 32352 m E of you" (Arcanist, after
           // Bulwark took the Mountain Keep Surface portal, 2026-10-17 05:49Z).
           const away = lo && lo.cell && meL ? this.elsewhereText(meL.s.cell, lo) : null;
@@ -11943,7 +11948,7 @@ export class AgentApi {
       // its drop edge was found and the leader had only left her sight (2026-10-17 20:29:42Z).
       if (follow && !r.ok && floorApartSaid && floorApartAt && !r.lostFellow && !/^stopped following: /.test(r.message)) {
         // The way to their floor wasn't found: say where they are and that no way up (down) was found, first.
-        const lo = this.host.object(targetGuid), me = this.me();
+        const lo = this.host.object(targetGuid), me = this.liveMe();
         const dz = lo && me ? lo.z - me.s.z : 0;
         if (Math.abs(dz) >= AgentApi.FLOOR_APART_M) {
           r = { ...r, message: `${this.nameOf(targetGuid)} is ${Math.abs(dz).toFixed(0)} m ${dz > 0 ? 'above you on a ledge or upper floor' : 'below you on a lower floor'}; no way ${dz > 0 ? 'up' : 'down'} to them was found from here (${r.message}). Ask them to come back to you, or find the ramp or stairs (ac_map, ac_trace for their way)` };
@@ -11952,7 +11957,7 @@ export class AgentApi {
       // The same dead end again: a walk toward (about) the same goal that ends stuck where an earlier one did. Arcanist's
       // walks, follows and uses toward the Arwic Mines portal ended in one wall corner six times in 15 minutes, each
       // answer as fresh as the first (2026-10-15).
-      const meEnd = this.me(), glEnd = goal();
+      const meEnd = this.liveMe(), glEnd = goal();
       if (!r.ok && /^stuck /.test(r.message) && meEnd && glEnd) {
         const now = this.host.now();
         this.deadEnds = this.deadEnds.filter((e) => now - e.at < AgentApi.DEAD_END_MS);
@@ -11967,7 +11972,7 @@ export class AgentApi {
     };
     /** Already within `within` of the goal across and on its floor: no route is needed to get there (a refusal is wrong). */
     const reachedAlready = (): boolean => {
-      const g = goal(), m = this.me();
+      const g = goal(), m = this.liveMe();
       if (!g || !m || follow) return false;
       return Math.hypot(g.x - m.g.x, g.y - m.g.y) <= within && (g.z === undefined || Math.abs(m.s.z - g.z) < AgentApi.FLOOR_APART_M);
     };
@@ -11982,19 +11987,19 @@ export class AgentApi {
       // Keep 0x01D2029E, 2026-10-17 21:34:15Z): his cell was another than hers, and the route to it ran through the door.
       if (lockedOnly && !route.length && lockedOnly.every((g) => lockedAtStart.has(g)) && !reachedAlready()) {
         release();
-        const gl0 = goal(), me0 = this.me();
+        const gl0 = goal(), me0 = this.liveMe();
         const d0 = gl0 && me0 ? Math.hypot(gl0.x - me0.g.x, gl0.y - me0.g.y) : 0;
         const keyNear = !this.host.inventory().some((i) => /\bkey\b/i.test(i.name)) ? this.nearby(40).find((o) => /\bkey\b/i.test(o.name) && (o.kind === 'item' || o.kind === 'other')) : undefined;
         return { ok: false, message: `stopped ${d0.toFixed(1)} m short: the only doorway route there goes through ${this.lockedDoorsText(lockedOnly)}, found locked this session, and no other way leads there from here. ${keyNear ? `A ${keyNear.name} lies ${keyNear.dist.toFixed(0)} m away: pick it up (ac_pick_up) and use it on the door (ac_use_on). ` : ''}Pick another goal (or meet on this side), have someone open it from the other side (it counts as a way again once it is seen open), or use the right key on it (ac_use_on)${featText()}` };
       }
       if (cutOff && !route.length && !reachedAlready()) {
         release();
-        const gl0 = goal(), me0 = this.me();
+        const gl0 = goal(), me0 = this.liveMe();
         const d0 = gl0 && me0 ? Math.hypot(gl0.x - me0.g.x, gl0.y - me0.g.y) : 0;
         this.trace(`walk: no way on foot to the goal from this part of the dungeon (routeCutOff); ending at once`);
         return { ok: false, message: `stopped ${d0.toFixed(1)} m short: ${cutOff}${featText()}` };
       }
-      const me = this.me();
+      const me = this.liveMe();
       if (follow && me) {
         if (now - start >= follow.durationMs) {
           release();
@@ -12609,6 +12614,7 @@ export class AgentApi {
       // At the counter a goal stands behind (a shopkeeper in his booth): as near as a body gets; use works across it.
       if (!follow && !jumping && route.length === 1 && route[0].across && Math.hypot(route[0].x - me.g.x, route[0].y - me.g.y) < 0.9) {
         release();
+        this.host.reportPosition?.();
         return { ok: true, message: `arrived at the counter: it is across it, ${d.toFixed(1)} m away (a counter or window between you; ac_use works across it, as with a shopkeeper in his booth)${featText()}` };
       }
       if (partial && !jumping && onTheWay(partial) < 1) {
@@ -12627,7 +12633,11 @@ export class AgentApi {
       // report, Mountain Keep, 2026-10-17 08:15Z).
       // A rolling leg on the landscape (WalkOptions.rolling) reaches its point a run's reach early (steer.ts rollingRadius), so the
       // turn toward the next point is made before it, and the run is never turned back for it or slowed to a walk for it.
-      const rolls = rolling && !jumping && !feats.drops.length && !feats.jumps && (me.s.cell & 0xffff) < 0x100 && ((goalLocal()?.cell ?? me.s.cell) & 0xffff) < 0x100;
+      // Indoors (a dungeon tour, WalkOptions.rolling) only straight in: no doorway, detour, leg or take-off left before the point,
+      // so the reach cuts no wall; a doorway ahead is a stop the walk makes as it always did.
+      const meIn = (me.s.cell & 0xffff) >= 0x100, goalIn = ((goalLocal()?.cell ?? me.s.cell) & 0xffff) >= 0x100;
+      const straightIn = !legs.length && !route.length && !doorDetour && !farRoute.length && !partial && !stretch;
+      const rolls = rolling && !jumping && !feats.drops.length && !feats.jumps && (meIn === goalIn) && (!meIn || straightIn);
       const arriveWithin = rolls ? rollingRadius(within, rollSpeed) : within;
       let arrivedNow = rangedWithin && !goalIsPlayer ? Math.hypot(near, dz) <= within : near <= arriveWithin && Math.abs(dz) < AgentApi.FLOOR_APART_M;
       // Gone well past it between two looks (a slow frame at a run, or it walking toward you): turn back for it, not
@@ -12700,6 +12710,9 @@ export class AgentApi {
         const lineText = opts.line && targetGuid && this.host.lineOfFire ? (lineNote ? `${lineNote}${lineCloser ? ` (closed in ${lineCloser} time${lineCloser === 1 ? '' : 's'} looking for an open line; beside it now)` : ''}${meleeNote}` : `; the line of fire to it is open${lineCloser ? ` (closed in ${lineCloser} time${lineCloser === 1 ? '' : 's'} round the wall for it)` : ''}`)
           : lineNote ? `${lineNote}${meleeNote}${!opts.line && !rangedWithin ? ' (walk_to … line=true keeps going until the line is open)' : ''}` : '';
         const unhittable = meleeNote ? ', but it can\'t be hit from here' : '';
+        // The routine reads where you stand through self(), the last position SENT (a stop's MoveToState restarts the 1 s window
+        // without refreshing it), so it would see the arrival ~1 s late and send the approach again: report where the body stands now.
+        if (!rolls) this.host.reportPosition?.();
         return { ok: true, ...(meleeNote ? { noLine: true } : {}), message: `arrived (${shown.toFixed(1)} m from ${arrivedFrom()}${floor}${past})${unhittable}${lineText}${portalGoalText()}${featText()}` };
       }
       if (settleAt && fallFrom === null && me.s.z < settleAt.z - 1) settleAt = null; // slid off: on with the walk (the fall is in featText)
@@ -13662,7 +13675,7 @@ export class AgentApi {
       ...(opts.enterPortal ? { enterPortal: () => targetGuid } : {}),
       // The straight distance and direction left to the goal (not along the route): what a player reads off the map.
       progress: () => {
-        const me = this.me(), g = goal();
+        const me = this.liveMe(), g = goal();
         if (!me || !g) return null;
         const d = Math.hypot(g.x - me.g.x, g.y - me.g.y);
         return d < 1 ? null : `${d.toFixed(0)} m ${compassPoint(bearing(me.g, g))} to go`;
@@ -14225,7 +14238,7 @@ export class AgentApi {
    * plan the drop, none).
    */
   private planRoute(gl: { x: number; y: number }, o: AgentHostObject | null, closed: Array<{ x: number; y: number; z: number }> = [], avoid: Array<{ x: number; y: number; z: number }> = [], quiet = false, noDropFirst: boolean | 'never' = false): RouteStep[] {
-    const s = this.host.self();
+    const s = (this.liveMe()?.s ?? null);
     this.lastNoRoute = null;
     if (!s || !s.cell) return [];
     const interior = (c: number): boolean => (c & 0xffff) >= 0x100;
@@ -14303,7 +14316,7 @@ export class AgentApi {
    * reaches it" from the height alone, while walk_to reached Bulwark 6 m down (Mountain Keep, 2026-10-16).
    */
   floorRoute(o: AgentHostObject, noDropFirst = false): { len: number; drops: number; dropM: number; dropLandZ?: number; leaps: number; lowZ?: number } | 'none' | { locked: string } | null {
-    const s = this.host.self();
+    const s = (this.liveMe()?.s ?? null);
     if (!s?.cell || !o.cell || ((s.cell ^ o.cell) & 0xffff0000) !== 0 || (o.cell & 0xffff) < 0x100 || (s.cell & 0xffff) < 0x100) return null;
     const saved = this.lastNoRoute;
     try {
@@ -16065,17 +16078,18 @@ export class AgentApi {
   private portalReach(guid: number): number {
     return this.host.objectReach?.(guid) || AgentApi.PORTAL_REACH_UNKNOWN_M;
   }
-  /**
-   * The body for the sentinel: self() with its place taken from AgentHost.bodyPosition. self() is the last position
-   * the client SENT, and inside the 1 s position-event window a run sends none (no cell change, the same contact
-   * plane), so a run's first metres all read as the standing start and every stride was measured from there
-   * (BUG.agent-sentinel-first-approach).
-   */
   /** The agent's own forward key runs the body: W held, and Shift (the hold-run key) not flipping RunAsDefaultMovement. */
   private agentKeysRun(): boolean {
     return this.agentKeys.has('KeyW') && this.agentKeys.has('ShiftLeft') !== this.paceShift(true);
   }
-  private sentinelMe(): ReturnType<AgentApi['me']> {
+  /**
+   * The body as it stands this frame: self() with its place taken from AgentHost.bodyPosition. self() is the last position
+   * the client SENT, and inside the 1 s position-event window (MovementSync.shouldSendPositionEvent) a run sends none, so a
+   * run's first metres all read as the standing start and every stride was measured from there
+   * (BUG.agent-sentinel-first-approach). The portal sentinel reads this, and so does a walk: arrival and steering judged
+   * from the sent frame noticed a point up to a second of running late (11 m at a buffed run), past it, and turned back.
+   */
+  private liveMe(): ReturnType<AgentApi['me']> {
     const me = this.me();
     const b = me ? this.host.bodyPosition?.() : null;
     if (!me || !b || !b.cell) return me;
@@ -16166,7 +16180,7 @@ export class AgentApi {
    * overran a leg end into Aerbax Haven #7029e002 between two looks.
    */
   private enforcePortalSentinel(now: number, look: boolean): void {
-    const me = this.sentinelMe();
+    const me = this.liveMe();
     if (!me || me.s.dead || this.host.screen() !== 'world') { if (look) { this.sentinel = null; this.sentinelReportedAt = null; } return; }
     const here = { x: me.g.x, y: me.g.y, z: me.s.z };
     let vx = 0, vy = 0;

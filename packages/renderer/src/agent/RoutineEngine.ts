@@ -16,6 +16,7 @@ import {
   type LootRule, type PropTest, type Route, type RoutineAction, type RoutineCondition, type RoutineProfile, type RoutineRule, type VtVcsCategory,
 } from '@ac/shared';
 import { AgentApi, MAP_COORD_ORIGIN, parseMapCoords, type LootDecision } from './AgentApi.ts';
+import { legRolls, routeTurnDeg } from '../dreamweave/autoplay/steer.ts';
 import { VtMacro, vtAttackHeight } from './macro/vtMacro.ts';
 import { matchMonsterRow } from './macro/combatPlan.ts';
 import { autoAttackPower, powerItemsToExamine, swingElement, wieldedPair, type PowerItem } from './macro/attackPower.ts';
@@ -1986,9 +1987,13 @@ export class RoutineEngine {
       // VTank's height (map units: metres / 240) says which storey of a dungeon the point is on.
       const hz = route.z?.length === route.points.length ? route.z[i] : null;
       const from = this.api.self()?.pos ?? null;
-      // DreamWeave fork (auto-play profile DreamWeaveRollingRoute): a plain point of a circular outdoor route is rolled
-      // through (WalkOptions.rolling), not stopped at: no turning back for it, the run held on into the next leg.
-      const rolling = truthySetting(st.DreamWeaveRollingRoute) && route.mode === 'circular' && !this.routeNoDrops && typeof hz !== 'number' && !stopsAt(route, i).length;
+      // DreamWeave fork (auto-play profile DreamWeaveRollingRoute): a plain point of a circular route is rolled through
+      // (WalkOptions.rolling), not stopped at: no turning back for it, the run held on into the next leg. Outdoors every point; in
+      // a dungeon tour a point whose next one is on its storey too (steer.ts legRolls), and the walk rolls it only while straight.
+      const nz = route.points.length;
+      const nextZ = route.z?.length === nz ? route.z[(i + 1) % nz] ?? undefined : undefined;
+      const turnDeg = ((c0, c1, c2) => (c0 && c1 && c2 ? routeTurnDeg(c0, c1, c2) : 0))(parseMapCoords(route.points[(i + nz - 1) % nz]), parseMapCoords(pt), parseMapCoords(route.points[(i + 1) % nz]));
+      const rolling = truthySetting(st.DreamWeaveRollingRoute) && legRolls({ circular: route.mode === 'circular', noDrops: this.routeNoDrops, z: typeof hz === 'number' ? hz : undefined, nextZ, turnDeg, stops: stopsAt(route, i).length > 0 });
       const r = await this.api.walkTo(pt, { within, timeoutMs: 90_000, ...(typeof hz === 'number' ? { z: hz * 240 } : {}), ...(this.routeNoDrops ? { noDrops: true } : {}), ...(rolling ? { rolling: true } : {}) });
       const said = r.message.split('\n')[0];
       this.note(`route "${route.name}" point ${i + 1}: ${said}`);
