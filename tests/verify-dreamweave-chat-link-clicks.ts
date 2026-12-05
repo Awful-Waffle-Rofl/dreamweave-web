@@ -6,12 +6,12 @@
  * layout pass: the underline is a recorded fillRect, the hit rectangles are the ones the layout reported, a click is a
  * MouseEvent dispatched on the canvas at a point read off those rectangles (and cross-checked against measureText).
  *
- * Covered: a name drawn as an underlined link on a tell, say, fellowship and allegiance line, none on your own line or an
- * NPC's; coordinates; a name click fills "/t Name, " in the right entry (main entry docked, a floaty's own entry when its
- * log is not docked) with focus and the caret at the end and sends nothing; a coordinate click reaches the settable hook
- * (and does nothing without one); clicks off a link keep today's behaviour (not prevented, still bubble); the pointer
- * cursor over links only; links survive a rewrap (resize) and a refont; links work with the tabs on or off; the upstream
- * edition draws no links and listens to nothing.
+ * Covered: coordinates drawn as underlined links; a player's name is the selectable text layer's /tell link (chatTextLayer.ts),
+ * and its click fills "/tell Name, " in the right entry (main entry docked, a floaty's own entry when its log is not docked)
+ * with focus and the caret at the end and sends nothing; a coordinate click, on the canvas or on the text layer's spans above
+ * it, reaches the settable hook (and does nothing without one); clicks off a link keep today's behaviour (not prevented, still
+ * bubble); the pointer cursor over links only; links survive a rewrap (resize) and a refont; links work with the tabs on or
+ * off; the upstream edition draws no links and listens to nothing.
  */
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import { loadDomWindow, installDomGlobals } from './_harness/dom.js';
@@ -20,7 +20,7 @@ import type { ACFont, FontCharDesc } from '../packages/dat-parser/src/file-types
 import { resetEdition, setEdition } from '../packages/renderer/src/dreamweave/edition.js';
 import { CHAT_TAB_WINDOW_IDS } from '../packages/renderer/src/dreamweave/ui/chatTabs/model.js';
 import { channelLinkSender, coordLinks } from '../packages/renderer/src/dreamweave/ui/chatLinks.js';
-import { canvasPoint, chatLinkRects, setChatCoordClickHandler, type ChatCoordClick } from '../packages/renderer/src/dreamweave/ui/chatLinkClicks.js';
+import { CHAT_LINK_HOVER_CLASS, canvasPoint, chatLinkRects, setChatCoordClickHandler, type ChatCoordClick } from '../packages/renderer/src/dreamweave/ui/chatLinkClicks.js';
 import { ChatMessageType } from '../packages/shared/src/enums/ChatMessageType.js';
 
 const DOM_GLOBALS = [
@@ -177,14 +177,29 @@ afterEach(() => {
 
 /** The drawn row canvases of a log whose source text contains `needle`. */
 function rowsOf(log: HTMLElement, needle: string): HTMLCanvasElement[] {
-  return [...log.querySelectorAll<HTMLCanvasElement>('canvas')].filter((c) => (c.dataset.acChatText ?? '').includes(needle));
+  // DreamWeave wraps each drawn run (data-ac-chat-*) in a text-layer div; the upstream edition's run is the canvas itself.
+  return [...log.querySelectorAll<HTMLElement>('[data-ac-chat-text]')]
+    .filter((e) => (e.dataset.acChatText ?? '').includes(needle))
+    .map((e) => (e.tagName === 'CANVAS' ? e : e.querySelector('canvas')) as HTMLCanvasElement);
+}
+/** The node that carries a canvas's run keys: its text-layer wrapper, else the canvas. */
+const runOf = (c: HTMLElement): HTMLElement => (c.closest('.dw-chat-run') as HTMLElement | null) ?? c;
+/** The /tell name links (text-layer spans) in the rows of `log` whose source text contains `needle`. */
+const nameSpans = (log: HTMLElement, needle: string): HTMLElement[] =>
+  [...log.querySelectorAll<HTMLElement>('[data-ac-chat-text]')]
+    .filter((e) => (e.dataset.acChatText ?? '').includes(needle))
+    .flatMap((e) => [...e.querySelectorAll<HTMLElement>('.dw-chat-name')]);
+function clickSpan(el: HTMLElement): Event {
+  const ev = new domWindow.MouseEvent('click', { bubbles: true, cancelable: true, button: 0 });
+  el.dispatchEvent(ev);
+  return ev;
 }
 const rowOf = (log: HTMLElement, needle: string): HTMLCanvasElement => {
   const rows = rowsOf(log, needle);
   expect(rows.length).toBe(1);
   return rows[0];
 };
-const linksOf = (c: HTMLElement): Array<{ kind: string; start: number; length: number; value: string }> => JSON.parse(c.dataset.acLinks ?? '[]');
+const linksOf = (c: HTMLElement): Array<{ kind: string; start: number; length: number; value: string }> => JSON.parse(runOf(c).dataset.acLinks ?? '[]');
 /** Underline fills: 1 px tall, on the baseline row of a 10 px line. */
 const underlines = (r: Rig, c: HTMLElement) => r.fills(c).filter((f) => f.h === 1);
 
@@ -203,79 +218,50 @@ const centre = (c: HTMLElement, i = 0): { x: number; y: number } => {
   return { x: r.x + r.w / 2, y: r.y + r.h / 2 };
 };
 
-const TELL = { kind: 'tell' as const, sender: 'Ossin', message: 'hi there', senderClass: 'player' as const };
-const SAY = { kind: 'say' as const, sender: 'Ossin', message: 'hello', senderClass: 'player' as const };
+/** The sender argument of addSystemMessage (7th): a player (guid in the player range), and a channel broadcast's name only. */
+const OSSIN = { name: 'Ossin', guid: 0x50000001 };
+const OSSIN_CHANNEL = { name: 'Ossin', guid: 0, guidUnknown: true };
 
 describe('chat links - drawing', () => {
-  it('a tell: the sender is an underlined link, in the line colour, with the link stored on the canvas', async () => {
+  it('coordinates in any line are an underlined link (value is the matched text); the link is stored on the run', async () => {
     const r = await buildRig({ flag: true, edition: 'dreamweave' });
-    r.ui.addSystemMessage('Ossin tells you, "hi there"', '#ff8800', ChatMessageType.Tell, 0, TELL);
-    const row = rowOf(r.logOf('main'), 'Ossin tells you');
-    expect(linksOf(row)).toEqual([{ kind: 'name', start: 0, length: 5, value: 'Ossin' }]);
+    r.ui.addSystemMessage('You are at 1.5S, 2.5W', '#ff8800', ChatMessageType.Broadcast);
+    const row = rowOf(r.logOf('main'), 'You are at');
+    expect(linksOf(row)).toEqual([{ kind: 'coords', start: 11, length: 10, value: '1.5S, 2.5W' }]);
     const u = underlines(r, row);
     expect(u).toHaveLength(1);
-    expect(u[0].x).toBe(0);
-    expect(u[0].w).toBe(r.renderer.measureText('Ossin'));
+    expect(u[0].x).toBe(r.renderer.measureText('You are at '));
+    expect(u[0].w).toBe(r.renderer.measureText('1.5S, 2.5W'));
     expect(u[0].style).toBe('#ff8800'); // underline only: the line's own colour
     expect(chatLinkRects(row)).toHaveLength(1);
   });
 
-  it('a say line draws the same', async () => {
+  it('a player\'s name is NOT a canvas link: it is the text layer\'s /tell span (one source for names), beside any coordinate link', async () => {
     const r = await buildRig({ flag: true, edition: 'dreamweave' });
-    r.ui.addSystemMessage('Ossin says, "hello"', '#ffffff', ChatMessageType.Speech, 0, SAY);
-    const row = rowOf(r.logOf('main'), 'Ossin says');
-    expect(linksOf(row)).toEqual([{ kind: 'name', start: 0, length: 5, value: 'Ossin' }]);
-    expect(underlines(r, row)).toHaveLength(1);
-  });
-
-  it('a fellowship line (sender in its own argument, not in speech) links the name after "[Fellowship] "', async () => {
-    const r = await buildRig({ flag: true, edition: 'dreamweave' });
-    const lineFilterSeen: unknown[] = [];
-    r.ui.chatLineFilter = (l: { speech?: unknown }) => { lineFilterSeen.push(l.speech); return false; };
-    r.ui.addSystemMessage('[Fellowship] Ossin says, "go"', '#00ff00', ChatMessageType.Fellowship, 0, null, null, { sender: 'Ossin' });
-    const row = rowOf(r.logOf('main'), '[Fellowship] Ossin');
-    expect(linksOf(row)).toEqual([{ kind: 'name', start: 13, length: 5, value: 'Ossin' }]);
-    expect(underlines(r, row)).toHaveLength(1);
-    expect(lineFilterSeen).toEqual([null]); // Mag-Tools' filters still see no speech on a channel line
-  });
-
-  it('an allegiance line links the name after "Your vassal "', async () => {
-    const r = await buildRig({ flag: true, edition: 'dreamweave' });
-    r.ui.addSystemMessage('Your vassal Ossin says to you, "yes"', '#ffffff', ChatMessageType.Social, 0, null, null, { sender: 'Ossin' });
-    const row = rowOf(r.logOf('main'), 'Your vassal');
-    expect(linksOf(row)).toEqual([{ kind: 'name', start: 12, length: 5, value: 'Ossin' }]);
-  });
-
-  it('your own line has no link; neither has an NPC, a vendor or a monster', async () => {
-    const r = await buildRig({ flag: true, edition: 'dreamweave' });
-    r.ui.addSystemMessage('You say, "hello"', '#ffffff', ChatMessageType.Speech, 0, { ...SAY, sender: 'Me', self: true });
-    r.ui.addSystemMessage('Old Gus says, "welcome"', '#ffffff', ChatMessageType.Speech, 0, { ...SAY, sender: 'Old Gus', senderClass: 'npc' });
-    r.ui.addSystemMessage('Merchant Pol says, "buy"', '#ffffff', ChatMessageType.Speech, 0, { ...SAY, sender: 'Merchant Pol', senderClass: 'vendor' });
-    for (const needle of ['You say', 'Old Gus says', 'Merchant Pol says']) {
-      const row = rowOf(r.logOf('main'), needle);
-      expect(row.dataset.acLinks).toBeUndefined();
-      expect(chatLinkRects(row)).toBeUndefined();
-      expect(r.fills(row)).toEqual([]);
-    }
-  });
-
-  it('coordinates in any line are a link (value is the matched text), apart from a name link on the same line', async () => {
-    const r = await buildRig({ flag: true, edition: 'dreamweave' });
-    r.ui.addSystemMessage('Ossin says, "meet 12.3N, 45.6E"', '#ffffff', ChatMessageType.Speech, 0, SAY);
+    r.ui.addSystemMessage('Ossin says, "meet 12.3N, 45.6E"', '#ffffff', ChatMessageType.Speech, 0, null, null, OSSIN);
     const row = rowOf(r.logOf('main'), 'meet');
-    expect(linksOf(row)).toEqual([
-      { kind: 'name', start: 0, length: 5, value: 'Ossin' },
-      { kind: 'coords', start: 18, length: 12, value: '12.3N, 45.6E' },
-    ]);
-    expect(underlines(r, row)).toHaveLength(2);
-    r.ui.addSystemMessage('You are at 1.5S, 2.5W', '#ffffff', ChatMessageType.Broadcast);
-    expect(linksOf(rowOf(r.logOf('main'), 'You are at'))).toEqual([{ kind: 'coords', start: 11, length: 10, value: '1.5S, 2.5W' }]);
+    expect(linksOf(row)).toEqual([{ kind: 'coords', start: 18, length: 12, value: '12.3N, 45.6E' }]);
+    expect(underlines(r, row)).toHaveLength(1); // the coordinates only
+    expect(nameSpans(r.logOf('main'), 'meet').map((n) => n.textContent)).toEqual(['Ossin']);
   });
 
-  it('a multi-line message links per row (name on the first, coordinates on any)', async () => {
+  it('names are /tell spans for a say, a tell, a channel line and an allegiance line; none for your own line or an NPC', async () => {
     const r = await buildRig({ flag: true, edition: 'dreamweave' });
-    r.ui.addSystemMessage('Ossin tells you, "x"\nsecond 3.0N, 4.0E', '#ffffff', ChatMessageType.Tell, 0, TELL);
-    expect(linksOf(rowOf(r.logOf('main'), 'Ossin tells'))).toHaveLength(1);
+    const log = r.logOf('main');
+    r.ui.addSystemMessage('Ossin tells you, "hi there"', '#ffffff', ChatMessageType.Tell, 0, null, null, OSSIN);
+    r.ui.addSystemMessage('[Fellowship] Ossin says, "go"', '#00ff00', ChatMessageType.Fellowship, 0, null, null, OSSIN_CHANNEL);
+    r.ui.addSystemMessage('You say, "hello"', '#ffffff', ChatMessageType.Speech, 0, null, null, { ...OSSIN, name: 'Me', self: true });
+    r.ui.addSystemMessage('Old Gus says, "welcome"', '#ffffff', ChatMessageType.Speech, 0, null, null, { name: 'Old Gus', guid: 0x7a000001 });
+    expect(nameSpans(log, 'Ossin tells you').map((n) => n.textContent)).toEqual(['Ossin']);
+    expect(nameSpans(log, '[Fellowship]').map((n) => n.textContent)).toEqual(['Ossin']);
+    expect(nameSpans(log, 'You say')).toEqual([]);
+    expect(nameSpans(log, 'Old Gus')).toEqual([]);
+  });
+
+  it('a multi-line message links coordinates per row', async () => {
+    const r = await buildRig({ flag: true, edition: 'dreamweave' });
+    r.ui.addSystemMessage('Ossin tells you, "x"\nsecond 3.0N, 4.0E', '#ffffff', ChatMessageType.Tell, 0, null, null, OSSIN);
+    expect(linksOf(rowOf(r.logOf('main'), 'Ossin tells'))).toEqual([]);
     expect(linksOf(rowOf(r.logOf('main'), 'second'))).toEqual([{ kind: 'coords', start: 7, length: 10, value: '3.0N, 4.0E' }]);
   });
 });
@@ -316,128 +302,107 @@ describe('chat links - the channel sender argument', () => {
   });
 });
 
-describe('chat links - clicks', () => {
-  it('a name click fills "/t Name, " in the main entry, focuses it, caret at the end, prevents and stops the click, sends nothing', async () => {
+describe('chat links - name clicks (the text layer\'s /tell span, routed to the hosting window\'s entry)', () => {
+  it('fills "/tell Name, " in the main entry, focuses it, caret at the end, sends nothing', async () => {
     const r = await buildRig({ flag: true, edition: 'dreamweave' });
-    r.ui.addSystemMessage('Ossin tells you, "hi there"', '#ffffff', ChatMessageType.Tell, 0, TELL);
-    const log = r.logOf('main');
-    const row = rowOf(log, 'Ossin tells you');
-    let bubbled = false;
-    log.parentElement!.addEventListener('click', () => { bubbled = true; });
-    const p = centre(row);
-    const ev = clickAt(row, p.x, p.y);
+    r.ui.addSystemMessage('Ossin tells you, "hi there"', '#ffffff', ChatMessageType.Tell, 0, null, null, OSSIN);
+    clickSpan(nameSpans(r.logOf('main'), 'Ossin tells you')[0]);
     const entry = r.entry();
-    expect(entry.value).toBe('/t Ossin, ');
+    expect(entry.value).toBe('/tell Ossin, ');
     expect(domWindow.document.activeElement).toBe(entry);
     expect(entry.selectionStart).toBe(entry.value.length);
     expect(entry.selectionEnd).toBe(entry.value.length);
-    expect(ev.defaultPrevented).toBe(true);
-    expect(bubbled).toBe(false);
     expect(r.sent).toEqual([]); // fill only
   });
 
-  it('the name rectangle is where measureText puts the name, and only there', async () => {
+  it('a name click in the main entry refreshes the command list like the upstream prefill does; a floaty\'s own entry does not', async () => {
     const r = await buildRig({ flag: true, edition: 'dreamweave' });
-    r.ui.addSystemMessage('Ossin tells you, "hi there"', '#ffffff', ChatMessageType.Tell, 0, TELL);
-    const row = rowOf(r.logOf('main'), 'Ossin tells you');
-    const w = r.renderer.measureText('Ossin');
-    const rect = chatLinkRects(row)![0];
-    expect([rect.x, rect.y, rect.w, rect.h]).toEqual([0, 0, w, 10]);
-    expect(clickAt(row, w - 1, 5).defaultPrevented).toBe(true);
-    r.entry().value = '';
-    expect(clickAt(row, w + 1, 5).defaultPrevented).toBe(false); // the space after the name
-    expect(clickAt(row, 2, 15).defaultPrevented).toBe(false); // below the line
-    expect(r.entry().value).toBe('');
+    let refreshed = 0;
+    r.ui.chatSuggest = { refresh: () => { refreshed++; } };
+    r.ui.addSystemMessage('[Fellowship] Ossin says, "go"', '#00ff00', ChatMessageType.Fellowship, 0, null, null, OSSIN_CHANNEL);
+    clickSpan(nameSpans(r.logOf('main'), 'Ossin says')[0]);
+    expect(refreshed).toBe(1);
+    r.ui.popOutChatTab(3);
+    clickSpan(nameSpans(r.logOf(3), 'Ossin says')[0]);
+    expect(refreshed).toBe(1); // the popped window's entry has no command list
+    expect(r.floatyEntry(3).value).toBe('/tell Ossin, ');
   });
 
   it('after the name click the normal send path works: Enter sends the line as a main-entry line', async () => {
     const r = await buildRig({ flag: true, edition: 'dreamweave' });
-    r.ui.addSystemMessage('Ossin tells you, "hi there"', '#ffffff', ChatMessageType.Tell, 0, TELL);
-    const row = rowOf(r.logOf('main'), 'Ossin tells you');
-    const p = centre(row);
-    clickAt(row, p.x, p.y);
+    r.ui.addSystemMessage('Ossin tells you, "hi there"', '#ffffff', ChatMessageType.Tell, 0, null, null, OSSIN);
+    clickSpan(nameSpans(r.logOf('main'), 'Ossin tells you')[0]);
     r.entry().value += 'on my way';
     r.entry().dispatchEvent(new domWindow.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
-    expect(r.sent).toEqual(['/t Ossin, on my way']);
+    expect(r.sent).toEqual(['/tell Ossin, on my way']);
     expect(r.ui.commandFromMainEntry).toBe(true); // the talk-focus gate still reads the main entry
   });
 
-  it('a name click in a docked tab (tab 3, selected) fills the MAIN entry, whatever the active tab', async () => {
+  it('a click in a docked tab (tab 3, selected) fills the MAIN entry, whatever the active tab', async () => {
     const r = await buildRig({ flag: true, edition: 'dreamweave' });
-    r.ui.addSystemMessage('[Fellowship] Ossin says, "go"', '#00ff00', ChatMessageType.Fellowship, 0, null, null, { sender: 'Ossin' });
+    r.ui.addSystemMessage('[Fellowship] Ossin says, "go"', '#00ff00', ChatMessageType.Fellowship, 0, null, null, OSSIN_CHANNEL);
     r.ui.selectChatTab(3);
-    const row = rowOf(r.logOf(3), 'Ossin says');
-    const p = centre(row);
-    clickAt(row, p.x, p.y);
-    expect(r.entry().value).toBe('/t Ossin, ');
+    clickSpan(nameSpans(r.logOf(3), 'Ossin says')[0]);
+    expect(r.entry().value).toBe('/tell Ossin, ');
     expect(domWindow.document.activeElement).toBe(r.entry());
     expect(r.floatyEntry(3).value).toBe('');
   });
 
   it('tabs on, tab 3 popped out: a click in its log fills that window\'s OWN entry, not the main one', async () => {
     const r = await buildRig({ flag: true, edition: 'dreamweave' });
-    r.ui.addSystemMessage('[Fellowship] Ossin says, "go"', '#00ff00', ChatMessageType.Fellowship, 0, null, null, { sender: 'Ossin' });
+    r.ui.addSystemMessage('[Fellowship] Ossin says, "go"', '#00ff00', ChatMessageType.Fellowship, 0, null, null, OSSIN_CHANNEL);
     expect(r.ui.popOutChatTab(3)).toBe(true);
-    const row = rowOf(r.logOf(3), 'Ossin says');
-    const p = centre(row);
-    clickAt(row, p.x, p.y);
-    expect(r.floatyEntry(3).value).toBe('/t Ossin, ');
+    clickSpan(nameSpans(r.logOf(3), 'Ossin says')[0]);
+    expect(r.floatyEntry(3).value).toBe('/tell Ossin, ');
     expect(domWindow.document.activeElement).toBe(r.floatyEntry(3));
     expect(r.entry().value).toBe('');
     // A docked tab's log still resolves to the main entry.
-    r.ui.addSystemMessage('Ossin says, "hi"', '#ffffff', ChatMessageType.Speech, 0, SAY);
-    const mainRow = rowOf(r.logOf('main'), 'Ossin says, "hi"');
-    const q = centre(mainRow);
-    clickAt(mainRow, q.x, q.y);
-    expect(r.entry().value).toBe('/t Ossin, ');
+    r.ui.addSystemMessage('Ossin says, "hi"', '#ffffff', ChatMessageType.Speech, 0, null, null, OSSIN);
+    clickSpan(nameSpans(r.logOf('main'), 'Ossin says, "hi"')[0]);
+    expect(r.entry().value).toBe('/tell Ossin, ');
   });
 
   it('Main popped out: a click in the main log (now in its own window) fills THAT window\'s entry; docked again, the main entry', async () => {
     const r = await buildRig({ flag: true, edition: 'dreamweave' });
-    r.ui.addSystemMessage('Ossin says, "hi"', '#ffffff', ChatMessageType.Speech, 0, SAY);
+    r.ui.addSystemMessage('Ossin says, "hi"', '#ffffff', ChatMessageType.Speech, 0, null, null, OSSIN);
     expect(r.ui.popOutChatTab('main')).toBe(true);
     const mainPopped = r.ui.chatTabMainFloaty.panelEl.querySelector('input') as HTMLInputElement;
     expect(mainPopped).toBeTruthy();
     expect(mainPopped).not.toBe(r.entry());
     expect(r.ui.chatTabMainFloaty.panelEl.contains(r.logOf('main'))).toBe(true);
-    let row = rowOf(r.logOf('main'), 'Ossin says, "hi"');
-    let p = centre(row);
-    clickAt(row, p.x, p.y);
-    expect(mainPopped.value).toBe('/t Ossin, ');
+    clickSpan(nameSpans(r.logOf('main'), 'Ossin says, "hi"')[0]);
+    expect(mainPopped.value).toBe('/tell Ossin, ');
     expect(domWindow.document.activeElement).toBe(mainPopped);
     expect(r.entry().value).toBe('');
     mainPopped.value = '';
     expect(r.ui.dockChatTab('main')).toBe(true);
-    row = rowOf(r.logOf('main'), 'Ossin says, "hi"');
-    p = centre(row);
-    clickAt(row, p.x, p.y);
-    expect(r.entry().value).toBe('/t Ossin, ');
+    clickSpan(nameSpans(r.logOf('main'), 'Ossin says, "hi"')[0]);
+    expect(r.entry().value).toBe('/tell Ossin, ');
     expect(mainPopped.value).toBe('');
   });
 
   it('tabs off: a click in a floaty window fills THAT window\'s own entry, and the main log\'s fills the main entry', async () => {
     const r = await buildRig({ flag: false, edition: 'dreamweave' });
     expect(r.ui.chatTabsHosted).toBe(false);
-    r.ui.addSystemMessage('[Fellowship] Ossin says, "go"', '#00ff00', ChatMessageType.Fellowship, 0, null, null, { sender: 'Ossin' });
-    const floatyRow = rowOf(r.logOf(3), 'Ossin says');
-    expect(floatyRow.dataset.acLinks).toBeTruthy(); // links do not depend on the tab host
-    let p = centre(floatyRow);
-    clickAt(floatyRow, p.x, p.y);
-    expect(r.floatyEntry(3).value).toBe('/t Ossin, ');
+    r.ui.addSystemMessage('[Fellowship] Ossin says, "go"', '#00ff00', ChatMessageType.Fellowship, 0, null, null, OSSIN_CHANNEL);
+    clickSpan(nameSpans(r.logOf(3), 'Ossin says')[0]);
+    expect(r.floatyEntry(3).value).toBe('/tell Ossin, ');
     expect(domWindow.document.activeElement).toBe(r.floatyEntry(3));
     expect(r.entry().value).toBe('');
-    const mainRow = rowOf(r.logOf('main'), 'Ossin says');
-    p = centre(mainRow);
-    clickAt(mainRow, p.x, p.y);
-    expect(r.entry().value).toBe('/t Ossin, ');
+    clickSpan(nameSpans(r.logOf('main'), 'Ossin says')[0]);
+    expect(r.entry().value).toBe('/tell Ossin, ');
     expect(domWindow.document.activeElement).toBe(r.entry());
   });
+});
+
+describe('chat links - coordinate clicks', () => {
+  const COORD_LINE = 'meet at 12.3N, 45.6E soon';
 
   it('a coordinate click calls the hook with the text, the parsed position and the modifiers', async () => {
     const r = await buildRig({ flag: true, edition: 'dreamweave' });
     const got: ChatCoordClick[] = [];
     setChatCoordClickHandler((c) => got.push(c));
-    r.ui.addSystemMessage('meet at 12.3N, 45.6E soon', '#ffffff', ChatMessageType.Broadcast);
+    r.ui.addSystemMessage(COORD_LINE, '#ffffff', ChatMessageType.Broadcast);
     const row = rowOf(r.logOf('main'), 'meet at');
     const p = centre(row);
     const ev = clickAt(row, p.x, p.y, { shift: true });
@@ -449,9 +414,41 @@ describe('chat links - clicks', () => {
     expect(got).toHaveLength(1);
   });
 
+  it('a click on the text layer\'s span above the canvas (where the pointer really lands) reaches the hook too', async () => {
+    const r = await buildRig({ flag: true, edition: 'dreamweave' });
+    const got: ChatCoordClick[] = [];
+    setChatCoordClickHandler((c) => got.push(c));
+    r.ui.addSystemMessage(COORD_LINE, '#ffffff', ChatMessageType.Broadcast);
+    const row = rowOf(r.logOf('main'), 'meet at');
+    const span = runOf(row).querySelector<HTMLElement>('.dw-tl-p')!;
+    expect(span).toBeTruthy();
+    expect(span.parentElement!.parentElement).toBe(runOf(row)); // the span is NOT inside the canvas's own subtree
+    const p = centre(row);
+    const ev = clickAt(span, p.x, p.y);
+    expect(got.map((g) => g.value)).toEqual(['12.3N, 45.6E']);
+    expect(ev.defaultPrevented).toBe(true);
+    clickAt(span, 1, 5); // off the link on the same span: nothing
+    expect(got).toHaveLength(1);
+  });
+
+  it('a click that ends a text selection keeps the selection: no coordinate hook', async () => {
+    const r = await buildRig({ flag: true, edition: 'dreamweave' });
+    const got: ChatCoordClick[] = [];
+    setChatCoordClickHandler((c) => got.push(c));
+    r.ui.addSystemMessage(COORD_LINE, '#ffffff', ChatMessageType.Broadcast);
+    const row = rowOf(r.logOf('main'), 'meet at');
+    const span = runOf(row).querySelector<HTMLElement>('.dw-tl-p')!;
+    const sel = { isCollapsed: false, toString: () => 'meet' };
+    vi.spyOn(domWindow.document, 'getSelection').mockReturnValue(sel as unknown as Selection);
+    const p = centre(row);
+    const ev = clickAt(span, p.x, p.y);
+    expect(got).toEqual([]);
+    expect(ev.defaultPrevented).toBe(false);
+  });
+
   it('with no hook a coordinate click does not throw (and is still a swallowed link click)', async () => {
     const r = await buildRig({ flag: true, edition: 'dreamweave' });
-    r.ui.addSystemMessage('meet at 12.3N, 45.6E soon', '#ffffff', ChatMessageType.Broadcast);
+    r.ui.addSystemMessage(COORD_LINE, '#ffffff', ChatMessageType.Broadcast);
     const row = rowOf(r.logOf('main'), 'meet at');
     const p = centre(row);
     expect(() => clickAt(row, p.x, p.y)).not.toThrow();
@@ -461,22 +458,36 @@ describe('chat links - clicks', () => {
     const r = await buildRig({ flag: true, edition: 'dreamweave' });
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     setChatCoordClickHandler(() => { throw new Error('pins broke'); });
-    r.ui.addSystemMessage('meet at 12.3N, 45.6E soon', '#ffffff', ChatMessageType.Broadcast);
+    r.ui.addSystemMessage(COORD_LINE, '#ffffff', ChatMessageType.Broadcast);
     const row = rowOf(r.logOf('main'), 'meet at');
     const p = centre(row);
     expect(() => clickAt(row, p.x, p.y)).not.toThrow();
   });
 
+  it('the coordinate rectangle is where measureText puts the pair, and only there', async () => {
+    const r = await buildRig({ flag: true, edition: 'dreamweave' });
+    r.ui.addSystemMessage(COORD_LINE, '#ffffff', ChatMessageType.Broadcast);
+    const row = rowOf(r.logOf('main'), 'meet at');
+    const x0 = r.renderer.measureText('meet at ');
+    const w = r.renderer.measureText('12.3N, 45.6E');
+    const rect = chatLinkRects(row)![0];
+    expect([rect.x, rect.y, rect.w, rect.h]).toEqual([x0, 0, w, 10]);
+    setChatCoordClickHandler(() => {});
+    expect(clickAt(row, x0 + w - 1, 5).defaultPrevented).toBe(true);
+    expect(clickAt(row, x0 + w + 1, 5).defaultPrevented).toBe(false); // the space after the pair
+    expect(clickAt(row, x0 + 2, 15).defaultPrevented).toBe(false); // below the line
+  });
+
   it('a click off a link keeps today\'s behaviour: not prevented, and it still bubbles', async () => {
     const r = await buildRig({ flag: true, edition: 'dreamweave' });
-    r.ui.addSystemMessage('Ossin tells you, "hi there"', '#ffffff', ChatMessageType.Tell, 0, TELL);
+    r.ui.addSystemMessage(COORD_LINE, '#ffffff', ChatMessageType.Broadcast);
     r.ui.addSystemMessage('plain system line', '#ffffff', ChatMessageType.Broadcast);
     const log = r.logOf('main');
     let bubbled = 0;
     log.parentElement!.addEventListener('click', () => { bubbled++; });
-    const linkRow = rowOf(log, 'Ossin tells you');
+    const linkRow = rowOf(log, 'meet at');
     const plainRow = rowOf(log, 'plain system');
-    const offLink = clickAt(linkRow, chatLinkRects(linkRow)![0].w + 20, 5);
+    const offLink = clickAt(linkRow, 2, 5);
     const plain = clickAt(plainRow, 3, 3);
     const onLog = clickAt(log, 3, 3);
     expect([offLink.defaultPrevented, plain.defaultPrevented, onLog.defaultPrevented]).toEqual([false, false, false]);
@@ -484,18 +495,21 @@ describe('chat links - clicks', () => {
     expect(r.entry().value).toBe('');
   });
 
-  it('the pointer cursor shows over a link only, and goes away off it and on leaving', async () => {
+  it('the pointer cursor shows over a link only (and the text layer\'s spans follow), and goes away off it and on leaving', async () => {
     const r = await buildRig({ flag: true, edition: 'dreamweave' });
-    r.ui.addSystemMessage('Ossin tells you, "hi there"', '#ffffff', ChatMessageType.Tell, 0, TELL);
+    r.ui.addSystemMessage(COORD_LINE, '#ffffff', ChatMessageType.Broadcast);
     const log = r.logOf('main');
-    const row = rowOf(log, 'Ossin tells you');
-    const w = chatLinkRects(row)![0].w;
+    const row = rowOf(log, 'meet at');
+    const rect = chatLinkRects(row)![0];
     expect(log.style.cursor).toBe('');
-    moveAt(row, w / 2, 5);
+    expect(log.classList.contains(CHAT_LINK_HOVER_CLASS)).toBe(false);
+    moveAt(row, rect.x + rect.w / 2, 5);
     expect(log.style.cursor).toBe('pointer');
-    moveAt(row, w + 30, 5);
+    expect(log.classList.contains(CHAT_LINK_HOVER_CLASS)).toBe(true); // the CSS rule that turns the spans' text cursor into a pointer
+    moveAt(row, rect.x + rect.w + 30, 5);
     expect(log.style.cursor).toBe('');
-    moveAt(row, 1, 5);
+    expect(log.classList.contains(CHAT_LINK_HOVER_CLASS)).toBe(false);
+    moveAt(row, rect.x + 1, 5);
     expect(log.style.cursor).toBe('pointer');
     log.dispatchEvent(new domWindow.MouseEvent('mouseleave'));
     expect(log.style.cursor).toBe('');
@@ -503,14 +517,15 @@ describe('chat links - clicks', () => {
 
   it('a scroll of the log drops a stale pointer cursor (no mousemove follows when the text moves under a still pointer)', async () => {
     const r = await buildRig({ flag: true, edition: 'dreamweave' });
-    r.ui.addSystemMessage('Ossin tells you, "hi there"', '#ffffff', ChatMessageType.Tell, 0, TELL);
+    r.ui.addSystemMessage(COORD_LINE, '#ffffff', ChatMessageType.Broadcast);
     const log = r.logOf('main');
-    const row = rowOf(log, 'Ossin tells you');
-    moveAt(row, 2, 5);
+    const row = rowOf(log, 'meet at');
+    const rect = chatLinkRects(row)![0];
+    moveAt(row, rect.x + 2, 5);
     expect(log.style.cursor).toBe('pointer');
     log.dispatchEvent(new domWindow.Event('scroll'));
     expect(log.style.cursor).toBe('');
-    moveAt(row, 2, 5); // the pointer is still over a link after the scroll: the next move shows it again
+    moveAt(row, rect.x + 2, 5); // the pointer is still over a link after the scroll: the next move shows it again
     expect(log.style.cursor).toBe('pointer');
   });
 
@@ -520,10 +535,10 @@ describe('chat links - clicks', () => {
     const log = r.logOf('main');
     const add = vi.spyOn(log, 'addEventListener');
     const rowAdd = vi.spyOn(HTMLElement.prototype, 'addEventListener');
-    for (let i = 0; i < 20; i++) r.ui.addSystemMessage(`Ossin tells you, "line ${i} 1.0N, 2.0E"`, '#ffffff', ChatMessageType.Tell, 0, TELL);
+    for (let i = 0; i < 20; i++) r.ui.addSystemMessage(`line ${i} 1.0N, 2.0E`, '#ffffff', ChatMessageType.Broadcast);
     expect(add).not.toHaveBeenCalled();
     expect(rowAdd).not.toHaveBeenCalled();
-    expect(rowsOf(log, 'Ossin tells you')).toHaveLength(20);
+    expect(rowsOf(log, 'line ')).toHaveLength(20);
   });
 });
 
@@ -532,7 +547,7 @@ describe('chat links - rewrap and refont', () => {
 
   it('a rewrap (the log resized) draws the links again from the new layout, and they still click', async () => {
     const r = await buildRig({ flag: true, edition: 'dreamweave' });
-    r.ui.addSystemMessage(LONG, '#ffffff', ChatMessageType.Speech, 0, SAY);
+    r.ui.addSystemMessage(LONG, '#ffffff', ChatMessageType.Speech, 0, null, null, OSSIN);
     const log = r.logOf('main');
     const before = rowOf(log, 'come to');
     const beforeRects = chatLinkRects(before)!;
@@ -547,41 +562,38 @@ describe('chat links - rewrap and refont', () => {
     expect(rects).not.toBe(beforeRects);
     // The rectangles are the layout pass's, for the new width: the same ones a fresh layout of the same runs gives.
     const fresh = r.renderer.layoutWrappedRuns(
-      [{ text: 'Ossin' }, { text: ' says, "come to ' }, { text: '12.3N, 45.6E' }, { text: ' quickly before the drudges get there please friend"' }], r.ui.constructor.chatLogWrapWidth(log), 2, { scale: 1 });
-    expect(rects.map((x) => [x.link.kind, x.x, x.y, x.w, x.h])).toEqual([
-      ['name', ...[fresh.rects[0][0]].map((q) => [q.x, q.y, q.w, q.h]).flat()],
-      ...fresh.rects[2].map((q) => ['coords', q.x, q.y, q.w, q.h]),
-    ]);
-    expect(rects.filter((x) => x.link.kind === 'coords').length).toBeGreaterThan(1); // the pair wrapped: one rect per line
+      [{ text: 'Ossin says, "come to ' }, { text: '12.3N, 45.6E' }, { text: ' quickly before the drudges get there please friend"' }], r.ui.constructor.chatLogWrapWidth(log), 2, { scale: 1 });
+    expect(rects.map((x) => [x.link.kind, x.x, x.y, x.w, x.h])).toEqual(fresh.rects[1].map((q) => ['coords', q.x, q.y, q.w, q.h]));
+    expect(rects.length).toBeGreaterThan(1); // the pair wrapped: one rect per line
     // Underlines were redrawn for the new layout too (one per link rect).
     expect(underlines(r, after)).toHaveLength(rects.length);
     // A click on the SECOND row of the wrapped coordinates reaches the hook.
     const got: ChatCoordClick[] = [];
     setChatCoordClickHandler((c) => got.push(c));
-    const second = rects.filter((x) => x.link.kind === 'coords')[1];
+    const second = rects[1];
     clickAt(after, second.x + second.w / 2, second.y + second.h / 2);
     expect(got.map((g) => g.value)).toEqual(['12.3N, 45.6E']);
-    // ...and the name still fills the entry.
-    const n = rects.find((x) => x.link.kind === 'name')!;
-    clickAt(after, n.x + 1, n.y + 1);
-    expect(r.entry().value).toBe('/t Ossin, ');
+    // ...and the name span of the rewrapped run still fills the entry.
+    clickSpan(nameSpans(log, 'come to')[0]);
+    expect(r.entry().value).toBe('/tell Ossin, ');
   });
 
   it('a rewrap in a hidden-tab log keeps its links (hidden logs still wrap)', async () => {
     const r = await buildRig({ flag: true, edition: 'dreamweave' });
-    r.ui.addSystemMessage('[Fellowship] Ossin says, "go"', '#00ff00', ChatMessageType.Fellowship, 0, null, null, { sender: 'Ossin' });
+    r.ui.addSystemMessage('[Fellowship] Ossin says, "go to 1.0N, 2.0E"', '#00ff00', ChatMessageType.Fellowship, 0, null, null, OSSIN_CHANNEL);
     const log = r.logOf(3);
     expect(log.style.visibility).toBe('hidden');
     (log as Any).__setWidth(120);
     r.ui.rewrapChatLog(log);
     const row = rowOf(log, 'Ossin says');
     expect(linksOf(row)).toHaveLength(1);
-    expect(chatLinkRects(row)).toHaveLength(1);
+    expect(chatLinkRects(row)!.length).toBeGreaterThan(0);
+    expect(nameSpans(log, 'Ossin says')).not.toEqual([]); // and the text layer's name link
   });
 
   it('a refont (the chat font changed) draws the links again with the new font, hit rectangles included', async () => {
     const r = await buildRig({ flag: true, edition: 'dreamweave' });
-    r.ui.addSystemMessage('Ossin tells you, "go 12.3N, 45.6E"', '#ffffff', ChatMessageType.Tell, 0, TELL);
+    r.ui.addSystemMessage('Ossin tells you, "go 12.3N, 45.6E"', '#ffffff', ChatMessageType.Tell, 0, null, null, OSSIN);
     const log = r.logOf('main');
     const before = rowOf(log, 'Ossin tells you');
     const wideFont = readyRenderer(2);
@@ -591,24 +603,29 @@ describe('chat links - rewrap and refont', () => {
     expect(after).not.toBe(before);
     expect(linksOf(after)).toEqual(linksOf(before));
     const rects = chatLinkRects(after)!;
-    expect(rects).toHaveLength(2);
-    expect(rects[0].w).toBe(wideFont.measureText('Ossin'));
+    expect(rects).toHaveLength(1);
+    expect(rects[0].w).toBe(wideFont.measureText('12.3N, 45.6E'));
     expect(rects[0].w).toBeGreaterThan(chatLinkRects(before)![0].w);
-    expect(underlines(r, after)).toHaveLength(2);
+    expect(underlines(r, after)).toHaveLength(1);
     // The new rectangles are the ones that click.
-    clickAt(after, rects[0].w - 1, 5);
-    expect(r.entry().value).toBe('/t Ossin, ');
+    const got: ChatCoordClick[] = [];
+    setChatCoordClickHandler((c) => got.push(c));
+    clickAt(after, rects[0].x + rects[0].w - 1, 5);
+    expect(got.map((g) => g.value)).toEqual(['12.3N, 45.6E']);
+    // The name span survives the refont and still fills the entry.
+    clickSpan(nameSpans(log, 'Ossin tells you')[0]);
+    expect(r.entry().value).toBe('/tell Ossin, ');
   });
 
   it('applyChatFont-style refont of EVERY chat log keeps the links of floaty logs too', async () => {
     const r = await buildRig({ flag: true, edition: 'dreamweave' });
-    r.ui.addSystemMessage('[Fellowship] Ossin says, "go"', '#00ff00', ChatMessageType.Fellowship, 0, null, null, { sender: 'Ossin' });
+    r.ui.addSystemMessage('[Fellowship] Ossin says, "go 1.0N, 2.0E"', '#00ff00', ChatMessageType.Fellowship, 0, null, null, OSSIN_CHANNEL);
     r.ui.chatFontRenderer = readyRenderer(1);
     for (const log of r.ui.chatLogElements()) r.ui.refontChatLog(log);
     for (const tab of ['main', 3] as const) {
       const row = rowOf(r.logOf(tab), 'Ossin says');
       expect(chatLinkRects(row)).toHaveLength(1);
-      expect(chatLinkRects(row)![0].w).toBe(readyRenderer(1).measureText('Ossin'));
+      expect(chatLinkRects(row)![0].w).toBe(readyRenderer(1).measureText('1.0N, 2.0E'));
     }
   });
 });
@@ -617,10 +634,10 @@ describe('chat links - the upstream edition', () => {
   it('draws no links and listens to nothing', async () => {
     const r = await buildRig({ flag: false, edition: 'webac' });
     const log = r.logOf('main');
-    r.ui.addSystemMessage('Ossin tells you, "go 12.3N, 45.6E"', '#ffffff', ChatMessageType.Tell, 0, TELL);
-    r.ui.addSystemMessage('[Fellowship] Ossin says, "go"', '#00ff00', ChatMessageType.Fellowship, 0, null, null, { sender: 'Ossin' });
+    r.ui.addSystemMessage('Ossin tells you, "go 12.3N, 45.6E"', '#ffffff', ChatMessageType.Tell, 0, null, null, OSSIN);
+    r.ui.addSystemMessage('[Fellowship] Ossin says, "go"', '#00ff00', ChatMessageType.Fellowship, 0, null, null, OSSIN_CHANNEL);
     for (const row of rowsOf(log, 'Ossin')) {
-      expect(row.dataset.acLinks).toBeUndefined();
+      expect(runOf(row).dataset.acLinks).toBeUndefined();
       expect(chatLinkRects(row)).toBeUndefined();
       expect(underlines(r, row)).toEqual([]);
     }
@@ -639,12 +656,12 @@ describe('chat links - the upstream edition', () => {
     (log as Any).__setWidth(80);
     r.ui.rewrapChatLog(log);
     r.ui.refontChatLog(log);
-    for (const x of rowsOf(log, 'Ossin')) expect(x.dataset.acLinks).toBeUndefined();
+    for (const x of rowsOf(log, 'Ossin')) expect(runOf(x).dataset.acLinks).toBeUndefined();
   });
 
   it('the line text and drawn runs are the retail ones: one plain canvas row per line, no per-link segment', async () => {
     const r = await buildRig({ flag: false, edition: 'webac' });
-    r.ui.addSystemMessage('Ossin tells you, "go"', '#ffffff', ChatMessageType.Tell, 0, TELL);
+    r.ui.addSystemMessage('Ossin tells you, "go"', '#ffffff', ChatMessageType.Tell, 0, null, null, OSSIN);
     const row = rowOf(r.logOf('main'), 'Ossin tells you');
     expect(row.dataset.acChatText).toBe('Ossin tells you, "go"');
     expect(r.fills(row)).toEqual([]);

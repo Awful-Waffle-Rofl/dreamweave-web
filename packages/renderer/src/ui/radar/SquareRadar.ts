@@ -38,12 +38,12 @@ export const RADAR_FRAME_WIDTH = 5;
  * skipped by the frame's inset). Unlocked: the interactive Dragbar/Resizebar edge (0x0600612a-d), a double bar.
  * Locked: the plain locked art (0x060074bf-c2), a single bar.
  */
-const FRAME_ROWS_UNLOCKED = ['#907854', '#67553b', '#907854', '#000000'] as const;
-const FRAME_ROWS_LOCKED = ['#67553b', '#907854', '#000000'] as const;
+export const FRAME_ROWS_UNLOCKED = ['#907854', '#67553b', '#907854', '#000000'] as const;
+export const FRAME_ROWS_LOCKED = ['#67553b', '#907854', '#000000'] as const;
 /** The unlocked frame's corner knob (0x06006129): face, highlight, shade. */
-const KNOB_FACE = '#a38455';
-const KNOB_LIGHT = '#b2956a';
-const KNOB_SHADE = '#231e17';
+export const KNOB_FACE = '#a38455';
+export const KNOB_LIGHT = '#b2956a';
+export const KNOB_SHADE = '#231e17';
 
 /** The strip's top above the square's bottom edge: clear of the frame and of a compass letter on the bottom edge. */
 export const RADAR_STRIP_TOP_FROM_BOTTOM = RADAR_FRAME_WIDTH + 14 + 14;
@@ -54,16 +54,16 @@ const HOVER_STROKE = '#ffffff';
 const LABEL_FILL = '#f2e6b3';
 const LABEL_FONT_PX = 11;
 
-const FRAME_BORDER = '#8a7235';
-const FRAME_FILL = 'rgba(10,16,24,0.88)';
+export const FRAME_BORDER = '#8a7235';
+export const FRAME_FILL = 'rgba(10,16,24,0.88)';
 const FOV_STROKE = 'rgba(232,217,160,0.28)';
 const RING_STROKE = 'rgba(127,214,255,0.55)'; // #7fd6ff at 0.55
 /** Half the field-of-view wedge's opening, radians (the lines always point up). */
 const FOV_HALF_ANGLE = Math.PI / 6;
-const GRIP_SIZE = 16;
-const CORNERS = ['tl', 'tr', 'bl', 'br'] as const;
+export const GRIP_SIZE = 16;
+export const CORNERS = ['tl', 'tr', 'bl', 'br'] as const;
 
-function frameShadow(rows: readonly string[]): string {
+export function frameShadow(rows: readonly string[]): string {
   return rows.map((c, i) => `inset 0 0 0 ${i + 1}px ${c}`).join(', ');
 }
 const LETTER_BOX = 14; // CSS px; also twice the compass inset
@@ -112,6 +112,25 @@ function clamp(v: number, lo: number, hi: number): number {
 
 interface Hit { x: number; y: number; guid: number; name: string }
 
+/** Draw mode for a dot: `visible` = projects inside the square and clear of the frame band. Only edge dots escape the cull. */
+export function shouldDrawBlip(edge: boolean, visible: boolean): 'blip' | 'arrow' | 'cull' {
+  return visible ? 'blip' : edge ? 'arrow' : 'cull';
+}
+
+/**
+ * Where an off-radar dot's arrow sits: on the square inset by `inset` px, along the dot's bearing from the centre, with
+ * `angle` the screen direction (radians, 0 = right, y down). False when the dot is on the player (no bearing).
+ */
+export function edgeArrowInto(
+  out: { x: number; y: number; angle: number }, dx: number, dz: number,
+  headingRad: number, half: number, inset: number,
+): boolean {
+  if (dx === 0 && dz === 0) return false;
+  compassEdgeInto(out, dx, dz, headingRad, half, inset);
+  out.angle = Math.atan2(out.y - half, out.x - half);
+  return true;
+}
+
 export class SquareRadar {
   readonly root: HTMLDivElement;
   readonly canvas: HTMLCanvasElement;
@@ -158,6 +177,8 @@ export class SquareRadar {
   // The hover label's font (per dpr) and measured width (per name), so a held hover allocates nothing per frame.
   private labelFont = '';
   private labelFontDpr = -1;
+  private edgeArrowFont = '';
+  private edgeArrowFontDpr = -1;
   private labelName: string | null = null;
   private labelWidth = 0;
   // Scratch results for projectBlipRotatedInto / compassEdgeInto, and the dungeon layer's view (reused every frame).
@@ -615,12 +636,18 @@ export class SquareRadar {
     const sprites = this.sprites;
     for (let i = 0; i < dots.length; i++) {
       const dot = dots[i]!;
-      if (!projectBlipRotatedInto(proj, dot.dx, dot.dz, cosH, sinH, ppm, half)) continue;
+      const inSquare = projectBlipRotatedInto(proj, dot.dx, dot.dz, cosH, sinH, ppm, half);
       const x = proj.x;
       const y = proj.y;
       // Dots whose sprite would reach the frame band are not drawn, hovered or clickable (the frame sits above the
       // canvas, so a sprite there would show cut off). The sprite spans 3 retail px left/up and 4 right/down.
-      if (x < inner || x > size - inner - scale / dpr || y < inner || y > size - inner - scale / dpr) continue;
+      const clear = inSquare && !(x < inner || x > size - inner - scale / dpr || y < inner || y > size - inner - scale / dpr);
+      const mode = shouldDrawBlip(dot.edge === true, clear);
+      if (mode === 'cull') continue;
+      if (mode === 'arrow') {
+        if (edgeArrowInto(this.arrow, dot.dx, dot.dz, heading, half, inner + 5 * scale / dpr)) this.drawEdgeArrow(ctx, this.arrow, dot, dpr);
+        continue;
+      }
       const dy = dot.dy ?? 0;
       const dx = Math.round(x * dpr) - off;
       const dyp = Math.round(y * dpr) - off;
@@ -654,6 +681,37 @@ export class SquareRadar {
     // 7. the hovered blip: a ring round it and its name beside it, on top of everything.
     const hover = this.updateHover();
     if (hover) this.drawHover(ctx, hover, dpr, scale);
+  }
+
+  private readonly arrow = { x: 0, y: 0, angle: 0 };
+
+  /** A pin dot off the radar: a small triangle on the border pointing along its bearing, with its label inside. */
+  private drawEdgeArrow(ctx: CanvasRenderingContext2D, a: { x: number; y: number; angle: number }, dot: RadarDot, dpr: number): void {
+    const px = a.x * dpr, py = a.y * dpr, r = 5 * dpr;
+    ctx.save();
+    ctx.translate(px, py);
+    ctx.rotate(a.angle);
+    ctx.fillStyle = dot.color;
+    ctx.strokeStyle = '#000';
+    ctx.lineWidth = Math.max(1, dpr);
+    ctx.beginPath();
+    ctx.moveTo(r, 0); ctx.lineTo(-r, -r * 0.8); ctx.lineTo(-r, r * 0.8); ctx.closePath();
+    ctx.fill(); ctx.stroke();
+    ctx.restore();
+    if (dot.label) {
+      // Left and right edge arrows put the label inward, so it never leaves the canvas; top and bottom centre it.
+      const side = a.x < this.size * 0.25 ? 1 : a.x > this.size * 0.75 ? -1 : 0;
+      const ty = side !== 0 ? py : py + 12 * dpr * (a.y > this.size / 2 ? -1 : 1);
+      const tx = px + side * 8 * dpr;
+      if (this.edgeArrowFontDpr !== dpr) { this.edgeArrowFontDpr = dpr; this.edgeArrowFont = `${Math.round(9 * dpr)}px sans-serif`; }
+      ctx.font = this.edgeArrowFont;
+      ctx.textAlign = side > 0 ? 'left' : side < 0 ? 'right' : 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = '#000';
+      ctx.fillText(dot.label, tx + dpr, ty + dpr);
+      ctx.fillStyle = dot.color;
+      ctx.fillText(dot.label, tx, ty);
+    }
   }
 
   private drawHover(ctx: CanvasRenderingContext2D, h: Hit, dpr: number, scale: number): void {

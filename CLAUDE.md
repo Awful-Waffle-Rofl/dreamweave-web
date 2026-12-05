@@ -16,8 +16,15 @@ Read `NOTICE.md` for what this fork is and is not.
   own server and outside git, only the portal.dat entries the character creator's paper doll reads
   (heritage and body setups, starter clothing, hair, face and skin palettes and their textures), built by
   the chargen set tool from the pinned portal.dat. The client fetches each piece on demand while the
-  player uses the creator. No world data (cell.dat, landblocks, environments, regions, sounds) and no
-  other portal.dat entry is ever hosted, and the set is never committed to this repository.
+  player uses the creator. Apart from the world map set below, no world data (cell.dat, landblocks,
+  environments, regions, sounds) and no other portal.dat entry is ever hosted, and the set is never
+  committed to this repository.
+- A second owner-approved exception (2026-12-04): the world map set. DreamWeave hosts, on its own server
+  and outside git, one baked picture of the landscape (a 4080 px JPEG and a 1020 px overview), rendered
+  by the world map tool (`npm run world-map`) from the pinned cell.dat and portal.dat. It holds pixels
+  only: no landblock, terrain, height, object or texture data a client could parse back into world files.
+  It is fetched when the Map panel or World Map window opens, and is never committed to this repository
+  (`docs/world-map-set.md`). Nothing else derived from cell.dat is hosted.
 - In-game automation is allowed in the DreamWeave edition, except inside Threads, where it must be off
   (owner ruling 2026-12-01; the server rules ban automation in Threads only). It ships through the auto-play
   switch (Auto Fight and Patrol, design: `docs/superpowers/specs/2026-12-01-autoplay-mvp-design.md`), which
@@ -55,6 +62,15 @@ Read `NOTICE.md` for what this fork is and is not.
 - Every vitest run passes a machine-wide lock and a free-memory gate (`tests/_harness/suite-guard.ts`), so
   even a single-file run can wait behind another session's full run. `ACJS_TEST_LOCK=0` skips both; use it
   only for targeted single files, never for full runs on a shared machine.
+  The lock is not a queue: a waiting run polls once a second with no deadline (`suite-guard.ts:87-94`), so a
+  `timeout` around `npm test` counts the wait too. Two agents on dreamweave-web#205 and #213 (2026-12-04) each
+  lost full runs to exit 124 right after getting the lock, after waiting about 45 minutes. Budget a full run as
+  wait plus run, or check `/tmp/acjs-vitest.lock/owner.json` first. When the full baseline cannot get the lock,
+  rerun only the branch's failing files at the base commit: an identical failing set there is the comparison.
+- `mountGameUI()` replaces the global `Event` with happy-dom's, so dispatch `new H.win.Event(...)`, not a bare
+  `new Event`. A test that focuses `#chat-input` (for example through `startTell`) must blur it in `afterEach`:
+  a focused entry silently disables `CameraController` key handling and keyboard-field guards in later tests
+  [obs dreamweave-web#213 friction reports].
 - `tests/verify-test-suite-hygiene.ts` forbids NEW tests that read `packages/**/*.ts` source text (existing
   ones are grandfathered in `tests/source-grep-baseline.json`, which may only shrink). Source-pin tests are not
   available for new work: to make wiring in `main.ts` testable, extract the logic into a function and call it.
@@ -122,6 +138,12 @@ Read `NOTICE.md` for what this fork is and is not.
   Node render of the same scene is not deterministic unless the clock is virtual: two draw-census runs differed by
   1-2 `dw-horizon-sector` draws until `tools/lib/draw-census-lib.ts` replaced `performance.now` during a run [obs
   draw-census build, 2026-12-03]. Any new Node tool that renders and compares counts needs the same clock.
+- happy-dom does no hit-testing, so a test that calls `dispatchEvent` cannot see a CSS `pointer-events` bug.
+  `LayoutRenderer` sets `pointer-events: none` on its root and on every DAT element
+  (`packages/renderer/src/ui/LayoutRenderer.ts:825`, `:1652-1659`), and the value is inherited: anything built by hand
+  inside a DAT pane must set `pointerEvents: 'auto'` on its own root, as retail's map `contentArea` does. Pin it with
+  a stub pane carrying `none` and assert the nearest ancestor with a non-empty value is `auto` [obs world map panel
+  review, dreamweave-web worldmap-panel 8d063ec2: every control was dead in headless Edge, all tests green].
 
 ## Enhanced graphics (dreamweave/gfx)
 

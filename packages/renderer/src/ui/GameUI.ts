@@ -67,10 +67,14 @@ import { renderVvsText, vvsFieldStyle, VVS_COLORS, VVS_TAB_PX } from './automati
 import { renderUbMainWindow, UB_MAIN_SIZE, type UbMainSource } from './automation/UbMainWindow.js';
 import { renderVvsBar, VVS_BAR, type VvsBarEntry } from './automation/VvsBar.js';
 import { automationAllowed, brandText, isDreamWeave } from '../dreamweave/edition.js';
+import { attachMapPinPlacement, clearPinMapIcons, decorateChatRowWithPin, pinMapMarkers, renderPinMapIcons, type PinsMapHost } from '../dreamweave/pins/pinMapChat.js';
 import { addTierButtons, gfxDefaultsStep, gfxResetStep, gfxSwitchSchedulerFor, runTierChange, updateTierButtons, type TierButtonsHost } from '../dreamweave/gfx/tierButtons.js';
 import { visibleTierRows } from '../dreamweave/gfx/qualityTiers.js';
 import { gfxUiEnabled } from '../dreamweave/gfx/GfxSettings.js';
 import type { GfxController, GfxPreset } from '../dreamweave/gfx/contract.js';
+import { isEnhancedMapEnabled, setEnhancedMapEnabled, enhancedMapActive, onEnhancedMapChange, MAP_OPTION_KEY, MAP_OPTION_LABEL } from '../dreamweave/map/enhancedMapSetting.js';
+import { enhancedMapRecentlyFailed, mountEnhancedMapPanel, type EnhancedMapPanel, type EnhancedMapHost } from '../dreamweave/map/EnhancedMapPanel.js';
+import { worldMapImage } from '../dreamweave/map/worldMapImage.js';
 import { notify as tipsNotify, resetTips, setTipsEnabled, tipsEnabled, TIPS_OPTION_KEY, TIPS_OPTION_LABEL, TIPS_RESET_LABEL } from '../dreamweave/tips/index.js';
 import { DECAL_PLUGINS_LABEL, DECAL_PLUGINS_OPTION_KEY, readDecalPlugins, writeDecalPlugins } from './automation/DecalPlugins.js';
 import { eraCharacterPageDefaults, readEraOptionValues, writeEraOptionValues, type OptionsEra } from './EraOptionPrefs.js';
@@ -194,6 +198,7 @@ import { AC1999_SPELLBAR_DRAG_SCROLL, DragScrollClock, dragScrollRegion, layoutD
 import { isUseTargetCompatible, spellFormulaTargetingType, inqSpellTargetType } from '@ac/shared';
 import { buildCharacterInfoReport } from './CharacterInfoReport.js';
 import type { CharacterInfoSource } from './CharacterInfoReport.js';
+import { AUG_IDS, charInfoAugsApply, mountCharInfoAugs, isAugPropertyId, type AugListHandle } from '../dreamweave/ui/charInfoAugs/index.js';
 import { buildVitaePanelText, vitaePenaltyPercent, VITAE_STRING_IDS } from './VitaePanelText.js';
 import type { VitaePanelSource } from './VitaePanelText.js';
 import { buildLinkStatusPanelText, linkStatusPanelTitle } from './LinkStatusPanelText.js';
@@ -249,6 +254,7 @@ import {
   setLiveWindowOptions, windowsFromLiveModule, clampWindowPosition,
 } from './FloatyWindowModel.js';
 import type { FloatyWindowState, PowerBarMode } from './FloatyWindowModel.js';
+import { pinsHiddenKeybindActions, worldMapHiddenKeybindActions } from '../input/KeybindClientActions.js';
 import { runtimeDDDStatusFill, runtimeDDDStatusText } from './RuntimeDDDStatusText.js';
 import { fellowshipOpennessButtonLabel } from './FellowshipOpenness.js';
 import { FPS_ELEMENT_ID, placeFramerateMeter } from './FramerateMeter.js';
@@ -544,11 +550,12 @@ import { datMissEpoch, noDatMissSince, onDatMissResolved } from '@ac/dat-parser/
 import { PanelPressGuard } from './PanelPressGuard.js';
 import { sharedDoubleClick } from './DoubleClickAcrossRedraw.js';
 import { isShimDragActive } from '../dreamweave/input/PointerDragShim.js';
+import { findNameInLines, markChatStamp, parseNameRange, senderLinkName, wrapChatRun, type ChatSender, type NameRange } from '../dreamweave/ui/chatTextLayer.js';
 import { transactionDockZ } from '../dreamweave/hud/transactionDockZ.js';
 import { SPELLBOOK_SEARCH_HEIGHT, createSpellbookSearchField, spellMatchesSearch, spellbookDoubleClickAction } from '../dreamweave/ui/spellbookSearch.js';
 import { createSpellbookVirtualList, type SpellbookVirtualList } from '../dreamweave/ui/spellbookVirtualList.js';
 import { CHAT_TABS_ENABLED } from '../dreamweave/ui/chatTabs/flag.js';
-import { chatLinksFor, linkHitRects, splitRunsForLinks, type ChatLink, type ChatLinkSender } from '../dreamweave/ui/chatLinks.js';
+import { chatLinksFor, linkHitRects, splitRunsForLinks, type ChatLink } from '../dreamweave/ui/chatLinks.js';
 import { installChatLinkListeners, parseChatLinks, setChatLinkRects } from '../dreamweave/ui/chatLinkClicks.js';
 import {
   applyRecord as chatTabApplyRecord, chatTabWindowId, createChatTabsState, dock as chatTabDock,
@@ -565,6 +572,8 @@ import {
   CHAT_TAB_STRIP_HEIGHT, buildChatTabStripEntries, createChatTabStrip, type ChatTabStrip,
 } from '../dreamweave/ui/chatTabs/strip.js';
 import { CHAT_POPUP_CHANNELS, createChatTabPopup, type ChatTabPopup } from '../dreamweave/ui/chatTabs/popup.js';
+import { attachChatCommandSuggest, type ChatSuggestHandle } from '../dreamweave/ui/chatCommandSuggestView.js';
+import type { SuggestCommand } from '../dreamweave/ui/chatCommandSuggest.js';
 import { captureScroll, restoreScroll, unrestoredScroll, type ScrollSnapshot } from './ScrollKeep.js';
 
 /* ------------------------------------------------------------------ */
@@ -1217,6 +1226,10 @@ export interface GameUICallbacks {
   /** gmFriendsUI Remove: CM_Social::Event_RemoveFriend(id). */
   onRemoveFriend?: (guid: number) => void;
   onChatSend?: (message: string) => void;
+  /** DreamWeave chat command suggestions: the client's own command rows (dreamweave/chat/clientCommandInfo.ts), read when the popup opens. */
+  chatSuggestClientCommands?: () => readonly SuggestCommand[];
+  /** DreamWeave chat command suggestions: the server's command rows (dreamweave/chat/commandList.ts), empty until it answers. */
+  chatSuggestServerCommands?: () => readonly SuggestCommand[];
   /** Link Status panel (gmLinkStatusUI) — send a PingRequest
    *  (CM_Character::Event_RequestPing, GameAction 0x01E9). The matching
    *  PingResponse comes back through `recvLinkStatusPing`. */
@@ -2094,6 +2107,8 @@ export class GameUI {
   ];
   private vitalsContainer: HTMLDivElement | null = null;
   private indicatorsContainer: HTMLDivElement | null = null;
+  /** The built strip's real width (150 minus 20 per hidden icon); the position clamps and the framerate meter use it. */
+  private indicatorsStripWidth = INDICATORS_STRIP_WIDTH;
   private radarContainer: HTMLDivElement | null = null;
   // CORE.5.b.c — live geometry of the non-chat floaty windows (vitals
   // clusters 11/17, indicator strip 12, radar 14), keyed by DAT WindowID
@@ -2267,6 +2282,8 @@ export class GameUI {
   // key once a character actually enters the world.
   private chatHistoryState: ChatHistoryState = ChatHistoryState.loadFrom(pageStorage('local'));
   private chatHistoryIndex = -1;
+  /** DreamWeave: the command suggestion popup on the main chat input (rebuilt with the input). */
+  private chatSuggest: ChatSuggestHandle | null = null;
   /** BUG.chat-history-leaks-across-characters — re-scope the chat recall
    *  buffer to this account+character's own storage key so it doesn't
    *  carry over another character's history from earlier in the same
@@ -2627,6 +2644,14 @@ export class GameUI {
   spellTargetModeClick: ((spellId: number) => boolean) | null = null;
   /** PlayerDesc::PlayerIsPSR — the map's click-to-teleport is live. */
   mapTeleportAllowed: (() => boolean) | null = null;
+  /** DreamWeave world pins: placing from the map and chat, and the map's pin icons (main.ts sets it). */
+  pinsMap: PinsMapHost | null = null;
+  private readonly pinsMapHost: PinsMapHost = {
+    active: () => !!this.pinsMap?.active(),
+    place: (ns, ew) => { this.pinsMap?.place(ns, ew); },
+    entries: () => this.pinsMap?.entries() ?? [],
+    version: () => this.pinsMap?.version() ?? 0,
+  };
   /** CM_Advocate::Event_Teleport("", cell at MAP_TELEPORT_ORIGIN, heading 0). */
   onMapTeleport: ((cell: number) => void) | null = null;
   // FAITHFUL.452 — restored from optionsSettings in the constructor
@@ -2958,6 +2983,11 @@ export class GameUI {
   /** CORE.17.k.b.b.a.g.d — the house icon 0x100001ee (0x06004d11, 8x8) and the coordinate line 0x100001ef. */
   private mapHouseIcon: HTMLImageElement | null = null;
   private mapCoordsText: HTMLElement | null = null;
+  /** The enhanced (DreamWeave) map page's controller, kept across a rebuild so its zoom survives; null on the retail page. */
+  private mapEnhanced: EnhancedMapPanel | null = null;
+  private mapEnhancedSettingUnsub: (() => void) | null = null;
+  /** The pop-out World Map window's toggle (registerWorldMap); null while no window is registered. */
+  private worldMapToggle: (() => void) | null = null;
   // Social panel
   private socialPanel: HTMLDivElement | null = null;
   private socialPanelHandle: PanelHandle | null = null;
@@ -3059,6 +3089,8 @@ export class GameUI {
   private charInfoTextPanelHandle: PanelHandle | null = null;
   private charInfoTextPanelVisible = false;
   characterInfoSource: (() => CharacterInfoSource) | null = null;
+  /** DreamWeave: the augmentation list under the Character Information text (null elsewhere and while the panel is shut). */
+  private charInfoAugList: AugListHandle | null = null;
 
   // Vitae panel (gmVitaeUI, element class 0x10000020, layout 0x21000020 —
   // CORE.5.b.a). A 300x362 window whose body is one text element
@@ -5892,15 +5924,23 @@ export class GameUI {
    * with its source so ChangeExistingTextToNewFont (refontChatLogs) can redraw
    * it when the pref changes. Wrapped runs also carry the acWrap* dataset.
    */
-  private renderChatText(text: string, color?: string, scale = 1, maxWidth?: number, links?: ReadonlyArray<ChatLink>): HTMLElement {
-    const el = this.renderACText(text, color, scale, maxWidth, this.chatRenderer(), undefined, undefined, links);
+  private renderChatText(text: string, color?: string, scale = 1, maxWidth?: number, nameRange?: NameRange | null, links?: ReadonlyArray<ChatLink>): HTMLElement {
+    const renderer = this.chatRenderer();
+    const el = this.renderACText(text, color, scale, maxWidth, renderer, undefined, undefined, links);
     el.dataset.acFont = 'chat';
     el.dataset.acChatText = text;
     el.dataset.acChatColor = color ?? AC_COLORS.goldLight;
     el.dataset.acChatScale = String(scale);
-    // The link spans, kept so a rewrap or a font change draws them again (and their hit rectangles).
-    if (links?.length) el.dataset.acLinks = JSON.stringify(links);
-    return el;
+    // DreamWeave: a drawn (canvas) run gets a selectable text layer and, for a player's name, a /tell link.
+    // The link spans (coordinates) go on whatever node stands for the run, so a rewrap or a font change draws them again.
+    const run = isDreamWeave() && renderer?.isReady && el.tagName === 'CANVAS'
+      ? wrapChatRun(el, {
+        text, scale, wrapWidth: maxWidth, metrics: renderer, name: nameRange,
+        onName: (name, from) => this.startTellFromLog(name, from),
+      })
+      : el;
+    if (links?.length) run.dataset.acLinks = JSON.stringify(links);
+    return run;
   }
 
   /**
@@ -6003,6 +6043,7 @@ export class GameUI {
           run.dataset.acWrapColor,
           parseFloat(run.dataset.acWrapScale ?? '1') || 1,
           wrapWidth,
+          parseNameRange(run.dataset.dwChatName),
           parseChatLinks(run.dataset.acLinks),
         )
         : this.renderACText(
@@ -6035,6 +6076,7 @@ export class GameUI {
         run.dataset.acChatColor,
         parseFloat(run.dataset.acChatScale ?? '1') || 1,
         wrap !== undefined && wrap > 0 ? wrap : undefined,
+        parseNameRange(run.dataset.dwChatName),
         parseChatLinks(run.dataset.acLinks),
       );
       run.replaceWith(fresh);
@@ -6694,7 +6736,7 @@ export class GameUI {
     if (!this.chatMessages || this.pendingSystemMessages.length === 0) return;
     const pending = this.pendingSystemMessages;
     this.pendingSystemMessages = [];
-    for (const { text, color, type, targetWindowId, speech, preset, linkSender } of pending) this.addSystemMessage(text, color, type, targetWindowId, speech ?? null, preset ?? null, linkSender ?? null);
+    for (const { text, color, type, targetWindowId, speech, preset, sender } of pending) this.addSystemMessage(text, color, type, targetWindowId, speech ?? null, preset ?? null, sender ?? null);
   }
 
   /**
@@ -11580,7 +11622,7 @@ export class GameUI {
     const handle = lr.render(0x2100000f, host, { subtreeElementId: 0x10000037, omitChildIds: omit, width: W, height: H });
     if (!handle) { host.remove(); return; }
     handle.resizeSubtree?.(W, H);
-    placeFramerateMeter(handle); // out from under the indicator strip; the reflow resets it, so after every one
+    placeFramerateMeter(handle, this.indicatorsStripWidth); // out from under the indicator strip; the reflow resets it, so after every one
     for (const el of host.querySelectorAll<HTMLElement>('*')) el.style.pointerEvents = 'none';
     handle.setVisible(FPS_ELEMENT_ID, this.framerateText !== null);
     if (this.framerateText !== null) handle.setText(FPS_ELEMENT_ID, this.framerateText);
@@ -11609,7 +11651,7 @@ export class GameUI {
     const h = this.viewportFrameHandle;
     if (!h) return;
     h.resizeSubtree?.(this.hudLogicalWidth(), this.hudLogicalHeight());
-    placeFramerateMeter(h);
+    placeFramerateMeter(h, this.indicatorsStripWidth);
   }
 
   private hudLogicalWidth(): number {
@@ -12431,9 +12473,9 @@ export class GameUI {
     // only — its root 0x10000610 has min = max = 150x30). Default (0,0).
     const geo = this.getFloatyWindowGeometry(INDICATORS_WINDOW_ID);
     const hasPos = typeof geo.x === 'number' && typeof geo.y === 'number';
-    const x = hasPos ? Math.max(0, Math.min(Math.round(geo.x!), this.hudLogicalWidth() - INDICATORS_STRIP_WIDTH)) : 0;
+    // x is clamped once the collapsed width is known (below), not against the full 150.
+    const x = hasPos ? Math.max(0, Math.round(geo.x!)) : 0;
     const y = hasPos ? Math.max(0, Math.min(Math.round(geo.y!), this.hudLogicalHeight() - 30)) : 0;
-    if (hasPos) this.floatyWindowGeometry.set(INDICATORS_WINDOW_ID, { x, y });
 
     const container = document.createElement('div');
     container.id = 'hud-indicators';
@@ -12471,6 +12513,9 @@ export class GameUI {
     const eraHiddenIndicators = hiddenBy(FEATURE_INDICATORS, this.eraUnsupported);
     // SWEEP1999.magic MAG-4 — one magic indicator in an era with one effects window.
     if (this.clientRules.combinedEffectsTitle !== null) eraHiddenIndicators.add('effects-harmful');
+    // DreamWeave (owner ruling 2026-12-04): no mini-game (chess) icon in any era; the strip
+    // collapses over its slot like an era-hidden icon.
+    eraHiddenIndicators.add('minigame');
     for (const ind of indicatorDefs) {
       const icon = this.indicatorsHandle?.elements.get(ind.elementId);
       if (!icon) continue;
@@ -12502,6 +12547,14 @@ export class GameUI {
       stripW -= collapseHiddenElements(strip, hiddenIcons, 'x', { shrinkSpanning: true });
     }
     if (stripW !== 150) container.style.width = `${stripW}px`;
+    this.indicatorsStripWidth = stripW;
+    if (hasPos) {
+      const cx = Math.max(0, Math.min(x, this.hudLogicalWidth() - stripW));
+      container.style.left = `${cx}px`;
+      this.floatyWindowGeometry.set(INDICATORS_WINDOW_ID, { x: cx, y });
+    }
+    // The meter sits 2 px right of the strip; a viewport frame built before the strip was placed for the full width.
+    if (this.viewportFrameHandle) placeFramerateMeter(this.viewportFrameHandle, stripW);
     // A rebuilt strip starts on the dark defaults — repaint the burden
     // state from the current load.
     this.burdenIndicatorState = -1;
@@ -13200,11 +13253,20 @@ export class GameUI {
     if (this.chatMessages && this.pendingSystemMessages.length > 0) {
       const pending = this.pendingSystemMessages;
       this.pendingSystemMessages = [];
-      for (const { text, color, type, targetWindowId, speech, preset, linkSender } of pending) this.addSystemMessage(text, color, type, targetWindowId, speech ?? null, preset ?? null, linkSender ?? null);
+      for (const { text, color, type, targetWindowId, speech, preset, sender } of pending) this.addSystemMessage(text, color, type, targetWindowId, speech ?? null, preset ?? null, sender ?? null);
     }
 
     const chatInput = document.getElementById('chat-input') as HTMLInputElement;
     if (chatInput) {
+      // DreamWeave: the command suggestion popup. Attached BEFORE the keydown handler below so it sees the keys first.
+      this.chatSuggest?.destroy();
+      this.chatSuggest = isDreamWeave()
+        ? attachChatCommandSuggest(chatInput, {
+          clientCommands: () => this.callbacks.chatSuggestClientCommands?.() ?? [],
+          serverCommands: () => this.callbacks.chatSuggestServerCommands?.() ?? [],
+          zIndex: zLayer(ZLayer.CONTEXT_MENU),
+        })
+        : null;
       chatInput.addEventListener('focus', () => {
         this.uiManager.inputFocused = true;
         this.applyMainChatOpacity(true);
@@ -15020,7 +15082,7 @@ export class GameUI {
   // Wait..." addSystemMessage() call would otherwise be silently dropped on
   // the single most common path. Queue calls that arrive before the chat
   // log exists and flush them once renderHUD() wires it up.
-  private pendingSystemMessages: Array<{ text: string; color: string; type?: number; targetWindowId?: number; speech?: MtChatSpeech | null; preset?: { plugin: string; category: string } | null; linkSender?: ChatLinkSender | null }> = [];
+  private pendingSystemMessages: Array<{ text: string; color: string; type?: number; targetWindowId?: number; speech?: MtChatSpeech | null; preset?: { plugin: string; category: string } | null; sender?: ChatSender | null }> = [];
 
   /**
    * BUG.main-chat-shows-error-lines-in-retail — retail
@@ -15091,41 +15153,41 @@ export class GameUI {
    * in every window whose type filter passes; a window id = shown in THAT
    * window whatever its filter, and in no other.
    */
-  addSystemMessage(text: string, color = AC_COLORS.white, type: number = ChatMessageType.Broadcast, targetWindowId = 0, speech: MtChatSpeech | null = null, preset: { plugin: string; category: string } | null = null, linkSender: ChatLinkSender | null = null): void {
+  addSystemMessage(text: string, color = AC_COLORS.white, type: number = ChatMessageType.Broadcast, targetWindowId = 0, speech: MtChatSpeech | null = null, preset: { plugin: string; category: string } | null = null, sender: ChatSender | null = null): void {
     // Mag-Tools' chat filters (preview UI): a hidden line still reaches the sniffers (the combat tracker reads evades).
     if (this.chatLineFilter?.({ text, type, speech })) { this.callbacks.onChatLine?.(text); return; }
-    if (!this.chatMessages) { this.pendingSystemMessages.push({ text, color, type, targetWindowId, speech, preset, linkSender }); return; }
+    if (!this.chatMessages) { this.pendingSystemMessages.push({ text, color, type, targetWindowId, speech, preset, sender }); return; }
     // Virindi Chat System (preview UI): after Mag-Tools has hidden what it hides. `preset` is a plugin line's
     // VCS category; unset, the plugin's own window and colour stand.
-    if (this.vcsHandle(text, color, type, targetWindowId, speech, preset, linkSender)) return;
-    this.showSystemLine(text, color, type, targetWindowId, true, speech ?? linkSender);
+    if (this.vcsHandle(text, color, type, targetWindowId, speech, preset, sender)) return;
+    this.showSystemLine(text, color, type, targetWindowId, true, sender);
   }
 
   /**
-   * Chat links (DreamWeave only): the clickable spans of each text row of a line - the sender's name on the first
-   * row (from `speech`, which says who spoke and whether it is you or an NPC) and any coordinates. Computed once
-   * per line at append, shared by every log the line lands in; null when nothing is clickable or in another edition.
+   * Chat links (DreamWeave only): the clickable coordinate spans of each text row of a line. Computed once per line
+   * at append, shared by every log the line lands in; null when nothing is clickable or in another edition. (A
+   * player's name is the text layer's /tell link, chatTextLayer.ts, not a link span.)
    */
-  private chatRowLinks(text: string, speech: ChatLinkSender | null): ChatLink[][] | null {
+  private chatRowLinks(text: string): ChatLink[][] | null {
     if (!isDreamWeave()) return null;
     const rows = trimChatMessageNewlines(text).split('\n');
     let any = false;
-    const out = rows.map((row, i) => {
-      const links = chatLinksFor(row, i === 0 ? speech : null);
+    const out = rows.map((row) => {
+      const links = chatLinksFor(row, null);
       if (links.length) any = true;
       return links;
     });
     return any ? out : null;
   }
 
-  /** Show a line (retail's AddTextToScroll routing); `sniff` hands it to onChatLine. `linkSpeech` names the sender for the name link. */
-  private showSystemLine(text: string, color: string, type: number, targetWindowId: number, sniff: boolean, linkSpeech: ChatLinkSender | null = null): void {
+  /** Show a line (retail's AddTextToScroll routing); `sniff` hands it to onChatLine. */
+  private showSystemLine(text: string, color: string, type: number, targetWindowId: number, sniff: boolean, sender: ChatSender | null = null): void {
     if (!this.chatMessages) return;
-    const rowLinks = this.chatRowLinks(text, linkSpeech);
+    const rowLinks = this.chatRowLinks(text);
     if (targetWindowId !== 0 && targetWindowId !== MAIN_CHAT_WINDOW_ID) {
       const inst = this.floatyChatInstances.find((i) => i.def.windowId === targetWindowId);
       if (inst) {
-        this.appendLineToTab(inst.def.windowId, (log) => this.buildSystemChatLine(text, color, type, GameUI.chatLogWrapWidth(log), rowLinks));
+        this.appendLineToTab(inst.def.windowId, (log) => this.buildSystemChatLine(text, color, type, GameUI.chatLogWrapWidth(log), sender, rowLinks));
         if (sniff) this.callbacks.onChatLine?.(text);
         return;
       }
@@ -15133,7 +15195,7 @@ export class GameUI {
     }
     // CORE.3.d — main window (id 8) text-type filter, same as addChatMessage.
     if (targetWindowId === MAIN_CHAT_WINDOW_ID || this.mainChatTypeVisible(type)) {
-      this.appendLineToTab(MAIN_CHAT_WINDOW_ID, (log) => this.buildSystemChatLine(text, color, type, GameUI.chatLogWrapWidth(log), rowLinks));
+      this.appendLineToTab(MAIN_CHAT_WINDOW_ID, (log) => this.buildSystemChatLine(text, color, type, GameUI.chatLogWrapWidth(log), sender, rowLinks));
     }
     // FAITHFUL.270 — emit sniffer line for /logging dump (no-op if unsubscribed).
     if (sniff) this.callbacks.onChatLine?.(text);
@@ -15141,7 +15203,7 @@ export class GameUI {
     if (targetWindowId === MAIN_CHAT_WINDOW_ID) return;
     // CORE.3.c — route into floating chat windows by text type
     // (ChatInterface::TypeIsActive against each window's filter).
-    this.appendToFloatyChatLogs(type, (log) => this.buildSystemChatLine(text, color, type, GameUI.chatLogWrapWidth(log), rowLinks));
+    this.appendToFloatyChatLogs(type, (log) => this.buildSystemChatLine(text, color, type, GameUI.chatLogWrapWidth(log), sender, rowLinks));
   }
 
   /**
@@ -15152,7 +15214,7 @@ export class GameUI {
    * rendered each line as one unwrapped canvas and the log clipped it at
    * the scrollbar column.
    */
-  private buildSystemChatLine(text: string, color: string, type: number = ChatMessageType.Broadcast, wrapWidth?: number, rowLinks: ChatLink[][] | null = null): HTMLElement {
+  private buildSystemChatLine(text: string, color: string, type: number = ChatMessageType.Broadcast, wrapWidth?: number, sender: ChatSender | null = null, rowLinks: ChatLink[][] | null = null): HTMLElement {
     // CORE.17.s.a — ClientSystem::AddTextToScroll @ 00563c50 trims "\n" off
     // both ends of every message before it reaches the log (ACE's welcome
     // ends in "\n" — WorldManager.cs:267 — and retail shows no empty row
@@ -15181,6 +15243,7 @@ export class GameUI {
       const mm = now.getMinutes().toString().padStart(2, '0');
       const ss = now.getSeconds().toString().padStart(2, '0');
       const stampEl = this.renderChatText(`[${hh}:${mm}:${ss}] `, AC_COLORS.textDim);
+      markChatStamp(stampEl);
       msg.appendChild(stampEl);
     }
     // FAITHFUL.511 — Multi-line server messages keep their line breaks.
@@ -15197,11 +15260,17 @@ export class GameUI {
     // points…"). Split on "\n" and append a separate canvas per line;
     // canvases use `display: block` so they stack vertically.
     const lines = text.split('\n');
+    // DreamWeave: a player's speech row remembers who spoke, and the first standalone occurrence of the
+    // name in it becomes a /tell link (chatTextLayer.ts).
+    const linkName = isDreamWeave() ? senderLinkName(sender, this.charInfo.name) : null;
+    const nameAt = linkName ? findNameInLines(lines, linkName) : null;
+    if (linkName) msg.dataset.chatSender = linkName;
     for (let i = 0; i < lines.length; i++) {
       // Render empty lines as a placeholder so consecutive "\n\n"
       // produces a visible vertical gap (matches retail behavior).
-      msg.appendChild(this.renderChatText(lines[i] || ' ', color, 1, wrapWidth, rowLinks?.[i]));
+      msg.appendChild(this.renderChatText(lines[i] || ' ', color, 1, wrapWidth, nameAt && nameAt.line === i ? nameAt.range : null, rowLinks?.[i]));
     }
+    if (isDreamWeave() && this.pinsMap) decorateChatRowWithPin(msg, text, this.pinsMap);
     return msg;
   }
 
@@ -17313,7 +17382,7 @@ export class GameUI {
     if (this.indicatorsContainer) {
       const g = this.getFloatyWindowGeometry(INDICATORS_WINDOW_ID);
       if (typeof g.x === 'number' && typeof g.y === 'number') {
-        const x = Math.max(0, Math.min(Math.round(g.x), this.hudLogicalWidth() - 150));
+        const x = Math.max(0, Math.min(Math.round(g.x), this.hudLogicalWidth() - this.indicatorsStripWidth));
         const y = Math.max(0, Math.min(Math.round(g.y), this.hudLogicalHeight() - 30));
         this.indicatorsContainer.style.left = `${x}px`;
         this.indicatorsContainer.style.top = `${y}px`;
@@ -17526,15 +17595,24 @@ export class GameUI {
   }
 
   /**
-   * A player name was clicked in `log`: put "/t Name, " in that log's entry, focus it, caret at the end. Only fills
+   * A player name was clicked in a log: put "/tell Name, " in that log's entry, focus it, caret at the end. Only fills
    * the entry - sending is the normal path, so talk focus is untouched (the main entry keeps its own source flag).
    */
-  private startTellFromLog(name: string, log: HTMLElement): void {
-    const entry = this.chatEntryForLog(log);
+  private startTellFromLog(name: string, from: HTMLElement): void {
+    const entry = this.chatEntryForLog(this.chatLogContaining(from) ?? from);
     if (!entry) return;
-    entry.value = `/t ${name}, `;
+    const text = `/tell ${name}, `;
+    if (entry.id === 'chat-input') { this.beginChatWith(text); return; } // the main entry also refreshes its command list
+    entry.value = text;
     entry.focus();
     entry.setSelectionRange(entry.value.length, entry.value.length);
+  }
+
+  /** The chat log `el` sits in (itself included): the main log or one of the floaty logs; null for anything else. */
+  private chatLogContaining(el: HTMLElement): HTMLElement | null {
+    const logs = new Set<HTMLElement | null>([this.chatMessages, this.chatTabMainLog, ...this.floatyChatInstances.map((i) => i.logEl)]);
+    for (let n: HTMLElement | null = el; n; n = n.parentElement) if (logs.has(n)) return n;
+    return null;
   }
 
   /** The log element of a chat window id (8 = main). */
@@ -25069,6 +25147,7 @@ export class GameUI {
       this.mapPanel = null;
       this.mapPlayerMarker = null; this.mapHouseIcon = null; this.mapCoordsText = null;
       this.panelsWindowFrameHandle = null;
+      this.closeEnhancedMap();
     }
   }
 
@@ -25083,6 +25162,54 @@ export class GameUI {
     if (c.x === cellX && c.y === cellY && c.outside === outside) return;
     this.playerMapCell = { x: cellX, y: cellY, outside };
     this.updateMapMarkers();
+  }
+
+  /**
+   * The enhanced Map page's player marker, in VIEW cells (dreamweave/map/mapCells.ts worldToMapCell: x = world x / 24,
+   * y = 2040 - world z / 24, both fractional) and the compass heading in radians clockwise from north. The page draws
+   * a ring, so it ignores the heading. Clamped to the map like setPlayerMapCell. A no-op unless the page is mounted.
+   */
+  setPlayerMapPose(cellX: number, cellY: number, headingRad: number, outside: boolean): void {
+    this.mapEnhanced?.setPlayerPose(Math.max(0, Math.min(2040, cellX)), Math.max(0, Math.min(2040, cellY)), headingRad, outside);
+  }
+
+  /** The pop-out World Map window registers its toggle here; the Map page's pop-out button calls toggleWorldMap. */
+  registerWorldMap(toggle: (() => void) | null): void { this.worldMapToggle = toggle; }
+
+  /** Open or close the pop-out World Map window; nothing happens while none is registered. */
+  toggleWorldMap(): void { this.worldMapToggle?.(); }
+
+  /** Drop the enhanced Map page: its view releases the image store and every listener. */
+  private closeEnhancedMap(): void {
+    this.mapEnhanced?.close();
+    this.mapEnhanced = null;
+    this.mapEnhancedSettingUnsub?.();
+    this.mapEnhancedSettingUnsub = null;
+  }
+
+  /** What the enhanced page hands back to GameUI (kept narrow: EnhancedMapHost). */
+  private enhancedMapHost(): EnhancedMapHost {
+    return {
+      loreDateTime: (block) => this.startLoreDateTime(block),
+      coordsElement: () => {
+        const el = this.makeMapCoords(0, 0);
+        this.mapCoordsText = el;
+        this.updateMapMarkers();
+        return el;
+      },
+      textureUrl: (media) => this.getTexURL(media),
+      tooltip: (el, text) => {
+        this.tagHudTooltip(el, text, MAP_NOTE_TOOLTIP_ROOT);
+        el.dataset.acTooltipDelay = `${MAP_NOTE_TOOLTIP_DELAY_SECONDS}`;
+      },
+      houseLabel: () => getString(MAP_HOUSE_ICON_TOOLTIP_STRING) ?? 'Your House',
+      teleportToCell: (gid) => {
+        if (!this.mapTeleportAllowed?.()) return;
+        this.onMapTeleport?.(gid);
+      },
+      toggleWorldMap: () => this.toggleWorldMap(),
+      fallbackToRetail: () => { if (this.mapPanelVisible) this.renderMapPanel(); },
+    };
   }
 
   /**
@@ -25103,6 +25230,40 @@ export class GameUI {
 
   getMapHousePosition(): Readonly<CellPosition> | null {
     return this.mapHousePosition;
+  }
+
+  /**
+   * The World panel's Date/Time lines (retail and enhanced pages share it): renders into `dtBlock` now and
+   * every second thereafter (the ticker is mapTimeInterval, cleared on a rebuild or close).
+   */
+  private startLoreDateTime(dtBlock: HTMLElement): void {
+    let shownDateTime: string | null = null;
+    const renderLoreTime = (): void => {
+      const gt = this.calendarGameTime;
+      const cal = gt && this.calendarClock ? calendarFromClock(this.calendarClock(), gt) : null;
+      // No GameTime: retail prints a blank string after each prefix.
+      const date = cal && gt ? formatCalendarDate(cal, gt) : 'Date:  ';
+      const time = cal && gt ? formatCalendarTime(cal, gt) : 'Time:  ';
+      if (`${date}\n${time}` === shownDateTime) return;
+      shownDateTime = `${date}\n${time}`;
+      dtBlock.textContent = '';
+      // VISUAL3.76 — goldLight (correct on the dark leather panels) reads as
+      // near-invisible low-contrast text on the new light parchment fill.
+      // map-panel.jpg's Date/Time lines sample near-black ink (darkest text
+      // pixels ~rgb(17,0,0)) printed directly on the parchment, not gold.
+      // VISUAL.map-coord-label — the lines draw in 0x100001eb's own style
+      // (base 0x2100003f:0x10000391's font + ink, p20 = p21 = 1 centred):
+      // the default font at 0.9 scale dropped the 1-px ':' and '.' glyphs
+      // ("Date Leafdawning 13, 121 P.Y" vs retail "Date: … P.Y.").
+      const dtRef = descRef(0x21000026, 0x100001eb);
+      const dtStyled = this.datTextStyleFor(dtRef) !== null;
+      for (const line of [date, time]) {
+        dtBlock.appendChild(dtStyled ? this.renderDatText(line, dtRef) : this.renderACText(line, AC_COLORS.black, 0.9));
+      }
+    };
+    renderLoreTime();
+    if (this.mapTimeInterval !== null) clearInterval(this.mapTimeInterval);
+    this.mapTimeInterval = window.setInterval(renderLoreTime, 1_000);
   }
 
   /** Render the map panel using LayoutDesc 0x2100001a (standard panel frame).
@@ -25157,6 +25318,7 @@ export class GameUI {
         this.mapPanel = null;
         this.panelsWindowFrameHandle = null;
         if (this.mapTimeInterval !== null) { clearInterval(this.mapTimeInterval); this.mapTimeInterval = null; }
+        this.closeEnhancedMap();
         this.setPanelsWindowPanel(WORLD_PANEL, false);
       },
     });
@@ -25164,7 +25326,7 @@ export class GameUI {
 
     this.mapPanelHandle = handle;
     this.mapPanel = handle.root.parentElement as HTMLDivElement;
-    this.mountInPanelsWindow(handle, at);
+    const bodyH = this.mountInPanelsWindow(handle, at);
     this.mapPanel.style.pointerEvents = 'auto';
     this.clearPanelsWindowWrapper(this.mapPanel);
 
@@ -25228,6 +25390,20 @@ export class GameUI {
     handle.setVisible(0x100001f6, !houseOpen);
     handle.setVisible(0x100001f7, houseOpen);
     if (houseOpen) this.renderHousePage(handle);
+    // DreamWeave: the enhanced (zoomable) map page replaces the retail picture (dreamweave/map/EnhancedMapPanel.ts).
+    if (isDreamWeave()) {
+      this.mapEnhancedSettingUnsub ??= onEnhancedMapChange(() => { if (this.mapPanelVisible) this.renderMapPanel(); });
+      if (enhancedMapActive({ era: this.optionsEra, imageAvailable: worldMapImage.state !== 'unavailable' && !enhancedMapRecentlyFailed() })) {
+        this.mapPlayerMarker = null; this.mapHouseIcon = null;
+        // The pane is the body below the 25 px tab strip.
+        this.mapEnhanced = mountEnhancedMapPanel(pane, this.enhancedMapHost(), this.mapEnhanced,
+          { w: PANELS_WINDOW.bodyRect.w, h: bodyH - 25 }, !houseOpen);
+        this.updateMapMarkers();
+        return;
+      }
+      this.mapEnhanced?.close();
+      this.mapEnhanced = null;
+    }
     // The custom content is appended INSIDE the DAT block element
     // 0x100001ea ((0,135) 300x330, edges T3/B3 = vertically centered — 135
     // is just (600-330)/2 in authored space) so the resizeSubtree reflow
@@ -25256,33 +25432,7 @@ export class GameUI {
       display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center',
       overflow: 'hidden', pointerEvents: 'none',
     });
-    let shownDateTime: string | null = null;
-    const renderLoreTime = (): void => {
-      const gt = this.calendarGameTime;
-      const cal = gt && this.calendarClock ? calendarFromClock(this.calendarClock(), gt) : null;
-      // No GameTime: retail prints a blank string after each prefix.
-      const date = cal && gt ? formatCalendarDate(cal, gt) : 'Date:  ';
-      const time = cal && gt ? formatCalendarTime(cal, gt) : 'Time:  ';
-      if (`${date}\n${time}` === shownDateTime) return;
-      shownDateTime = `${date}\n${time}`;
-      dtBlock.textContent = '';
-      // VISUAL3.76 — goldLight (correct on the dark leather panels) reads as
-      // near-invisible low-contrast text on the new light parchment fill.
-      // map-panel.jpg's Date/Time lines sample near-black ink (darkest text
-      // pixels ~rgb(17,0,0)) printed directly on the parchment, not gold.
-      // VISUAL.map-coord-label — the lines draw in 0x100001eb's own style
-      // (base 0x2100003f:0x10000391's font + ink, p20 = p21 = 1 centred):
-      // the default font at 0.9 scale dropped the 1-px ':' and '.' glyphs
-      // ("Date Leafdawning 13, 121 P.Y" vs retail "Date: … P.Y.").
-      const dtRef = descRef(0x21000026, 0x100001eb);
-      const dtStyled = this.datTextStyleFor(dtRef) !== null;
-      for (const line of [date, time]) {
-        dtBlock.appendChild(dtStyled ? this.renderDatText(line, dtRef) : this.renderACText(line, AC_COLORS.black, 0.9));
-      }
-    };
-    renderLoreTime();
-    if (this.mapTimeInterval !== null) clearInterval(this.mapTimeInterval);
-    this.mapTimeInterval = window.setInterval(renderLoreTime, 1_000);
+    this.startLoreDateTime(dtBlock);
     contentArea.appendChild(dtBlock);
 
     // VISUAL.76 — map image is 257x267 (DAT 0x21000026 el 0x100001ec), NOT a
@@ -25335,6 +25485,7 @@ export class GameUI {
         (e.clientX - rect.left) * (mapW / rect.width), (e.clientY - rect.top) * (mapH / rect.height), map.placement);
       if (cell) this.onMapTeleport?.(cell);
     });
+    if (isDreamWeave()) attachMapPinPlacement(mapCanvas, { width: mapW, height: mapH, map: () => ({ area: this.clientRules.mapPanel.markerArea, placement: this.clientRules.mapPanel.placement }) }, this.pinsMapHost);
     contentArea.appendChild(mapCanvas);
     this.renderMapNotes(contentArea, 21, 36);
     // CORE.17.k.b.b.a.g.d — the two icons 0x100001ed / 0x100001ee over the
@@ -25416,12 +25567,7 @@ export class GameUI {
     house.style.zIndex = '4';
     this.tagHudTooltip(house, getString(MAP_HOUSE_ICON_TOOLTIP_STRING) ?? 'Your House', MAP_NOTE_TOOLTIP_ROOT);
     house.dataset.acTooltipDelay = `${MAP_NOTE_TOOLTIP_DELAY_SECONDS}`;
-    const coords = document.createElement('div');
-    coords.dataset.mapCoords = '';
-    Object.assign(coords.style, {
-      position: 'absolute', left: `${mapLeft}px`, top: `${mapTop + 267}px`, width: '257px', height: '20px',
-      display: 'flex', alignItems: 'center', justifyContent: 'center', overflow: 'hidden', pointerEvents: 'none',
-    });
+    const coords = this.makeMapCoords(mapLeft, mapTop);
     container.appendChild(player);
     container.appendChild(house);
     container.appendChild(coords);
@@ -25433,7 +25579,34 @@ export class GameUI {
     return { player, house, coords };
   }
 
+  /** The coordinate line 0x100001ef's element (retail: under the 267 px map at (mapLeft, mapTop); the enhanced page re-places it). */
+  private makeMapCoords(mapLeft: number, mapTop: number): HTMLElement {
+    const coords = document.createElement('div');
+    coords.dataset.mapCoords = '';
+    Object.assign(coords.style, {
+      position: 'absolute', left: `${mapLeft}px`, top: `${mapTop + 267}px`, width: '257px', height: '20px',
+      display: 'flex', alignItems: 'center', justifyContent: 'center', overflow: 'hidden', pointerEvents: 'none',
+    });
+    return coords;
+  }
+
   private mapMarkerOrigin = { left: 21, top: 36 };
+
+  private pinMapOn: boolean | null = null;
+  private pinMapVersion = -1;
+  /** DreamWeave pins: re-draws the map's pin icons when the store changed (or `force`), removes them when the feature is off. Cheap when the map is closed. */
+  refreshPinMapIcons(force = false): void {
+    const box = this.mapPlayerMarker?.parentElement;
+    if (!box || !isDreamWeave() || !this.pinsMap) return;
+    const on = this.pinsMap.active();
+    const version = this.pinsMap.version();
+    if (!force && on === this.pinMapOn && version === this.pinMapVersion) return;
+    this.pinMapOn = on;
+    this.pinMapVersion = version;
+    if (!on) { clearPinMapIcons(box); return; }
+    const map = this.clientRules.mapPanel;
+    renderPinMapIcons(box, this.mapMarkerOrigin, pinMapMarkers(this.pinsMap.entries(), map.markerArea, map.placement));
+  }
 
   /** The map picture missed a streamed file: load it again when files land (onStreamedFilesArrived). */
   private mapImageMissed = false;
@@ -25518,6 +25691,7 @@ export class GameUI {
           : this.renderACText(player.text, AC_COLORS.black, 0.9));
       }
     }
+    this.refreshPinMapIcons(true);
     if (this.mapHouseIcon) {
       const house = houseIconPlacement(map.markerArea, this.mapHousePosition, map.placement);
       if (house) {
@@ -25528,6 +25702,7 @@ export class GameUI {
         this.mapHouseIcon.style.display = 'none';
       }
     }
+    this.mapEnhanced?.setHousePosition(this.mapHousePosition);
   }
 
   /* ================================================================ */
@@ -26234,7 +26409,7 @@ export class GameUI {
 
   /** The Character Information report's lines as the panel renders them ([] without a source) — for live probes. */
   characterInfoReportLines(): string[] {
-    return this.characterInfoSource ? buildCharacterInfoReport(this.characterInfoSource(), this.characterInfoMode) : [];
+    return this.characterInfoSource ? buildCharacterInfoReport(this.characterInfoSource(), this.characterInfoMode, this.charInfoAugsOn() ? AUG_IDS : undefined) : [];
   }
 
   /** Show / hide the character-info panel in its panels-window slot (setPanelsWindowPanel drives it). */
@@ -26245,12 +26420,24 @@ export class GameUI {
     } else {
       if (this.charInfoTextPanelHandle) { this.charInfoTextPanelHandle.close(); this.charInfoTextPanelHandle = null; }
       if (this.charInfoTextPanel) { this.charInfoTextPanel.remove(); this.charInfoTextPanel = null; }
+      this.disposeCharInfoAugs();
       this.panelsWindowFrameHandle = null;
       this.sweepDatScrollbarBindings();
     }
   }
 
+  /** DreamWeave edition, end-of-retail text: the augmentation list replaces the retail luminance and gem lines. */
+  private charInfoAugsOn(): boolean { return isDreamWeave() && charInfoAugsApply(this.characterInfoMode); }
+
+  private disposeCharInfoAugs(): void { this.charInfoAugList?.dispose(); this.charInfoAugList = null; }
+
+  /** A property value arrived: the augmentation list (when shown) redraws if it is one of its counts. */
+  charInfoAugPropertyChanged(id: number): void {
+    if (this.charInfoAugList && isAugPropertyId(id)) this.charInfoAugList.refresh();
+  }
+
   private renderCharacterInfoTextPanel(): void {
+    this.disposeCharInfoAugs();
     if (this.charInfoTextPanelHandle) { this.charInfoTextPanelHandle.close(); this.charInfoTextPanelHandle = null; }
     if (this.charInfoTextPanel) this.charInfoTextPanel.remove();
     if (!this.layoutRenderer || !this.characterInfoSource) return;
@@ -26274,6 +26461,7 @@ export class GameUI {
       closeButtonId: 0x100000fc,
       onClose: () => {
         this.charInfoTextPanelVisible = false;
+        this.disposeCharInfoAugs();
         this.charInfoTextPanelHandle = null;
         this.charInfoTextPanel = null;
         this.panelsWindowFrameHandle = null;
@@ -26315,7 +26503,7 @@ export class GameUI {
     // Word-wrap to the text element's width (0x1000011d is 262 px wide) so
     // long sentences wrap inside it, as retail's multiline text element does.
     const WRAP_W = 262;
-    const lines = buildCharacterInfoReport(this.characterInfoSource(), this.characterInfoMode);
+    const lines = buildCharacterInfoReport(this.characterInfoSource(), this.characterInfoMode, this.charInfoAugsOn() ? AUG_IDS : undefined);
     if (lines.length === 0) {
       content.appendChild(this.renderACText('No character information available.', AC_COLORS.textDim, 1, WRAP_W));
     } else {
@@ -26328,6 +26516,15 @@ export class GameUI {
           content.appendChild(row);
         }
       }
+    }
+    if (this.charInfoAugsOn()) {
+      const source = this.characterInfoSource;
+      this.charInfoAugList = mountCharInfoAugs(content, {
+        doc: document, source,
+        renderText: (t, c) => this.renderACText(t, c),
+        measureText: (t) => (this.fontRenderer?.isReady ? this.fontRenderer.measureText(t) : null),
+        zIndex: zLayer(ZLayer.TOOLTIP), width: WRAP_W,
+      });
     }
     body.appendChild(viewport);
     const bar = handle.elements.get(0x1000011e);
@@ -26744,18 +26941,18 @@ export class GameUI {
    * VCS's choke point (where the automation is): after Mag-Tools' filters, a line with a set preset, or one a
    * pattern matches, is routed, recoloured or hidden here and its action fired. True when VCS handled it.
    */
-  private vcsHandle(text: string, color: string, type: number, targetWindowId: number, speech: MtChatSpeech | null, preset: { plugin: string; category: string } | null, linkSender: ChatLinkSender | null = null): boolean {
+  private vcsHandle(text: string, color: string, type: number, targetWindowId: number, speech: MtChatSpeech | null, preset: { plugin: string; category: string } | null, sender: ChatSender | null = null): boolean {
     if (!this.automationAvailable) return false;
     const r = this.vcs.route({ text, color, preset: preset ?? vcsAcPreset(text, type, speech) });
     if (!r) return false;
     if (r.action) this.vcsActions.fire(r.action, text, type, speech);
     if (r.hide) { this.callbacks.onChatLine?.(text); return true; }
-    if (!r.windows.length) { this.showSystemLine(text, r.color, type, targetWindowId, true, speech ?? linkSender); return true; }
+    if (!r.windows.length) { this.showSystemLine(text, r.color, type, targetWindowId, true, sender); return true; }
     for (const w of r.windows) {
       const id = w === VCS_MAIN ? MAIN_CHAT_WINDOW_ID : w;
       // A floating window that isn't built shows nothing (a targeted line never falls back to every window here).
       if (id !== MAIN_CHAT_WINDOW_ID && !this.floatyChatInstances.some((i) => i.def.windowId === id)) continue;
-      this.showSystemLine(text, r.color, type, id, false, speech ?? linkSender);
+      this.showSystemLine(text, r.color, type, id, false, sender);
     }
     this.callbacks.onChatLine?.(text);
     return true;
@@ -28639,6 +28836,8 @@ export class GameUI {
     const sections = buildKeyboardSections(this.keybindRegistry, cls, undefined,
       keyboardHiddenActions(new Set([
         ...hiddenBy(FEATURE_KEYBIND_ACTIONS, this.eraUnsupported),
+        ...pinsHiddenKeybindActions(isDreamWeave()), // DreamWeave world pins: no command without the feature
+        ...worldMapHiddenKeybindActions(isDreamWeave()), // the pop-out World Map is a DreamWeave window: same rule
         // BUG.ac1999-spell-tabs — the spell-tab commands on a one-tab bar and the quick slots past the toolbar's.
         ...clientRuleHiddenActions({ spellBarTabs: this.spellBarTabCount, shortcutSlots: this.itemShortcutSlotCount, spellResearch: this.spellResearchEnabled, combinedEffectsTitle: this.clientRules.combinedEffectsTitle, characterOptionsPage: this.clientRules.characterOptionsPage }),
       ])));
@@ -29576,6 +29775,7 @@ export class GameUI {
     chatInput.value = text;
     chatInput.focus();
     chatInput.setSelectionRange(chatInput.value.length, chatInput.value.length);
+    this.chatSuggest?.refresh(); // DreamWeave: the "/" key opens chat prefilled with the prefix, which opens the command list
   }
 
   /**
@@ -31154,6 +31354,8 @@ export class GameUI {
   private setOptionsPanelShown(show: boolean): void {
     this.optionsPanelVisible = show;
     if (show) {
+      // Enhanced map lives in its own store: seed it first so the Reset baseline already holds its value.
+      if (isDreamWeave()) this.optionsSettings[MAP_OPTION_KEY] = isEnhancedMapEnabled();
       // VISUAL.24 — capture the baseline for the footer "Reset" button.
       this.optionsSnapshot = { ...this.optionsSettings };
       this.gfxSnapshotChosen = this.gfxUiOn() ? this.gfxController!.get().chosen : null;
@@ -31704,6 +31906,9 @@ export class GameUI {
         this.optionsSettings[TIPS_OPTION_KEY] = tipsEnabled();
         this.addToggleRow(content, TIPS_OPTION_LABEL, TIPS_OPTION_KEY, (on) => setTipsEnabled(on));
         this.addActionRow(content, TIPS_RESET_LABEL, () => resetTips());
+        // Enhanced map: kept in its own store (dreamweave/map/enhancedMapSetting.ts), not in the shared options save.
+        this.optionsSettings[MAP_OPTION_KEY] = isEnhancedMapEnabled();
+        this.addToggleRow(content, MAP_OPTION_LABEL, MAP_OPTION_KEY, (on) => setEnhancedMapEnabled(on));
       }
       content.appendChild(this.buildOptionsSeparator()); // InitOptions' closing AddSeperator
     }
@@ -31869,6 +32074,7 @@ export class GameUI {
     const defaults: Record<string, boolean | number | string> = {
       ...GameUI.OPTIONS_DEFAULTS, ...rules.optionDefaults, ...rules.configDefaultsValues,
       [DECAL_PLUGINS_OPTION_KEY]: rules.decalPlugins,
+      ...(isDreamWeave() ? { [MAP_OPTION_KEY]: true } : {}), // Enhanced map defaults ON
     };
     for (const k of rules.configDefaultsKeep) {
       if (this.optionsSettings[k] !== undefined) defaults[k] = this.optionsSettings[k];
@@ -31913,6 +32119,8 @@ export class GameUI {
     // (Reset/Defaults reach them through UIOption_Slider::Apply).
     this.applyChatOpacityFromOptions();
     this.applyDecalPlugins(); // webac#18 — Reset / Defaults on the Config page
+    // Enhanced map is kept in its own store, so Reset / Defaults must write it back there.
+    if (isDreamWeave() && MAP_OPTION_KEY in target) setEnhancedMapEnabled(!!this.optionsSettings[MAP_OPTION_KEY]);
     this.saveOptionsSettings();
     // Only re-render the page while the panel is open: Reset/Defaults live
     // in its footer, but probes call this with the panel closed and an
@@ -32537,7 +32745,7 @@ export class GameUI {
   ): void {
     try {
       // Enable Decal Plugins is kept per era (automation/DecalPlugins.ts), not in this every-era blob.
-      const { [DECAL_PLUGINS_OPTION_KEY]: _perEra, [TIPS_OPTION_KEY]: _tips, ...shared } = settings;
+      const { [DECAL_PLUGINS_OPTION_KEY]: _perEra, [TIPS_OPTION_KEY]: _tips, [MAP_OPTION_KEY]: _map, ...shared } = settings;
       // BUG.ac1999-environment-detail-default — so are the era-defaulted keys (ui/EraOptionPrefs.ts):
       // the blob keeps only what an earlier build wrote for them, for an era not yet visited. A page
       // that never learned its era (tools, a GameUI before setOptionsEra) keeps them here as before.
@@ -37082,6 +37290,7 @@ export class GameUI {
     handle.setState(0x100001f4, houseOpen ? UIState.Open : UIState.Closed);
     handle.setVisible(0x100001f6, !houseOpen);
     handle.setVisible(0x100001f7, houseOpen);
+    this.mapEnhanced?.setActive(!houseOpen);
     if (houseOpen) this.renderHousePage(handle);
   }
 

@@ -1,3 +1,6 @@
+import { isDreamWeave } from '../dreamweave/edition.js';
+import { chatContextMenuAllowed } from '../dreamweave/ui/chatSelection.js';
+
 /**
  * The keys a browser scrolls the page (or the last-clicked scroll container)
  * with. Retail panels never take keyboard focus: every key goes to the game's
@@ -49,6 +52,9 @@ export function suppressesBrowserKeyDefault(
  */
 export function suppressPageContextMenu(target: Pick<Document, 'addEventListener'>): void {
   target.addEventListener('contextmenu', (e) => {
-    if (!isKeyboardField(e.target as Element | null)) e.preventDefault();
+    const target = e.target as Element | null;
+    // DreamWeave: right-click on selected chat text keeps the browser's menu (Copy).
+    if (isDreamWeave() && chatContextMenuAllowed(target, (target?.ownerDocument ?? document) as Document)) return;
+    if (!isKeyboardField(target)) e.preventDefault();
   });
 }

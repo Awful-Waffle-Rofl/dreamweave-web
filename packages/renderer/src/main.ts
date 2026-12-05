@@ -171,7 +171,6 @@ import { wireActionRootMotion } from './dreamweave/world/actionRootMotion.js';
 import { wireRemoteCorrection } from './dreamweave/world/remoteCorrection.js';
 import { wireSpellLightTint } from './dreamweave/gfx/lights/spellLightTint.js';
 import { createHudFirstBuild } from './dreamweave/ui/HudFirstBuild.js';
-import { channelLinkSender } from './dreamweave/ui/chatLinks.js';
 import { createDrainSlicer, drainDebugReadings } from './dreamweave/perf/DrainSlice.js';
 import { drainSliceOn, warmCensusOn, warmSliceOn } from './dreamweave/perf/perfSwitch.js';
 import { perfViewChatHandled, readCaptureState } from './dreamweave/perf/scenarioCapture.js';
@@ -237,7 +236,16 @@ import { TidyPass, clearBugged } from './agent/macro/inventoryUpkeep.js';
 import { gatherLoadout, type LoadoutGame } from './agent/macro/defaultLoadout.js';
 import { NavLinesOverlay, routeNavPoints } from './scene/NavLines.js';
 import { QuestStatusFeed } from './dreamweave/quests/questStatusFeed.js';
+import { wirePins, type PinsSession } from './dreamweave/pins/wirePins.js';
+import { PinOp } from './dreamweave/pins/pinWire.js';
+import { PinBeamOverlay } from './dreamweave/pins/PinBeamOverlay.js';
+import { pinBeamsActive, pinViewerIndoors } from './dreamweave/pins/pinViewer.js';
+import { feedPinRadar, type PinRadarFeed } from './dreamweave/pins/pinRadar.js';
+import { PinsPanel } from './dreamweave/pins/PinsPanel.js';
+import { pinSelectedTarget, pinsPanelRows, type PinsPanelRow } from './dreamweave/pins/pinsPanelModel.js';
+import { loadFloatyWindowStates, saveFloatyWindowState, PINS_WINDOW_ID } from './ui/FloatyWindowModel.js';
 import { ThreadZoneFeed } from './dreamweave/autoplay/threadZone.js';
+import { wireCommandList } from './dreamweave/chat/commandListWiring.js';
 import { AutoPlayController, type RoutePoint } from './dreamweave/autoplay/controller.js';
 import { routePointsToRender } from './dreamweave/autoplay/routeRender.js';
 import { PatrolMarkerOverlay, createPatrolScratch } from './dreamweave/autoplay/PatrolMarkerOverlay.js';
@@ -307,6 +315,8 @@ import { BusyCount, ExamineAwait, InventoryRequestBusy, TeleportBusy } from './u
 import { installTargetModeLeave } from './input/TargetModeLeave.js';
 import { WorldTargetModeController, isOneClickMode, oneClickPressRoute, swallowPress, fellowRowPress } from './input/WorldTargetMode.js';
 import { isKeyboardField, suppressPageContextMenu } from './input/BrowserDefaults.js';
+import { textFocusedFor } from './dreamweave/ui/chatSelection.js';
+import type { ChatSender } from './dreamweave/ui/chatTextLayer.js';
 import { bindHeldInputRelease } from './input/HeldInputRelease.js';
 import { installDragShim, isShimDragEvent } from './dreamweave/input/PointerDragShim.js';
 import { ACFontRenderer } from './ui/ACFontRenderer.js';
@@ -507,6 +517,7 @@ import { LastOutsideDeathState } from './session/LastOutsideDeathState.js';
 import { buildCharacterDelete, buildCharacterRestore } from '../../network/src/MessageSerializer.js';
 import { ABSENT_1999, buildFriendsCommand1999, friendsCommand1999Plan, getString16Wire, setString16Wire, loginWireCredentials } from '@ac/network';
 import { CELL_LENGTH, MAP_TELEPORT_ORIGIN, mapCoordinateText, mapCoordsOfCell } from './ui/MapMarkers.js';
+import { MAP_HOUSE_ICON_TOOLTIP_STRING } from './ui/HudTooltips.js';
 import { tradeReceiveContainsIn } from './inventory/TradeReceiveContainId.js';
 import { buildSpellExamineModel, inqSkillLevel, spellRangeMeters } from './ui/examine/SpellExamine.js';
 import { SpellCharge1999, spellChargeText1999 } from './magic/SpellCharge1999.js';
@@ -519,7 +530,11 @@ import { FramerateMeter, framerateMeterTemplate } from './ui/FramerateMeter.js';
 import { framerateStartsShown } from './dreamweave/framerateDefault.js';
 import { string2command } from './chat/commands/RetailCommandStrings.js';
 import { RETAIL_VERBOSE_VERSION } from './chat/commands/EmoteStatusCommands.js';
-import { type RuntimeConfig, assetUrl, loadRuntimeConfig, resolveRuntimeConfig } from './config/RuntimeConfig.js';
+import { type RuntimeConfig, assetUrl, loadRuntimeConfig, resolveRuntimeConfig, worldMapBaseUrl } from './config/RuntimeConfig.js';
+import { worldMapImage } from './dreamweave/map/worldMapImage.js';
+import { worldToMapCell } from './dreamweave/map/mapCells.js';
+import { installWorldMap, worldMapHouse, hudDesignScale, worldMapSessionEnd } from './dreamweave/map/worldMapHost.js';
+import type { WorldMapWindow } from './dreamweave/map/WorldMapWindow.js';
 import { startWeenieSideTables, skippedWeenieSideTables, wieldLocationFromMask as wieldLocationFor } from './boot/WeenieSideTables.js';
 import { accountBannedText, connectionFailureRecovery } from './session/AccountBoot.js';
 import { characterMessageAccount } from './session/ServerAccountName.js';
@@ -593,6 +608,22 @@ import { GameplayUiShow } from './session/GameplayUiShow.js';
 import { skyObjectRoots } from './dat/streaming/DatClosure.js';
 import { appearanceRoots, arrivalCellOf, queuedObjectRoots, worldSessionLive } from './dat/streaming/ArrivalEvents.js';
 import { CASE_VERBATIM_RETRY_DELAY_MS, RESUME_HEALTHY_MS, RESUME_PAGE_CAP, RESUME_PAGE_CAP_WINDOW_MS, RESUME_SILENT_AGAIN_WINDOW_MS } from './session/RetryPolicy.js';
+/** DreamWeave world pins session (dreamweave/pins); null until the connection is built. Later pin UI reads its store and sends through its feed. */
+let pinsSession: PinsSession | null = null;
+/** The Pins panel (built on first use) and the per-character scope its window position is saved under. */
+let pinsPanel: PinsPanel | null = null;
+let pinsPanelScope = '';
+const pinRadarFeed: PinRadarFeed = {
+  isDreamWeave: false, store: null, viewer: { x: 0, y: 0, z: 0 }, playerInDungeon: false, dungeonLandblockId: 0, currentSurfaceCellId: 0,
+};
+/** The panel's per-version row builder, hoisted so no closure is allocated per frame. Reads the feed set just before it. */
+const pinsPanelBuild = (): { rows: PinsPanelRow[]; enabled: boolean } => {
+  const st = pinsSession!.store;
+  return {
+    rows: pinsPanelRows(st.entries(), st.enabled, pinRadarFeed.viewer, pinViewerIndoors(pinRadarFeed.playerInDungeon, pinRadarFeed.currentSurfaceCellId)),
+    enabled: st.enabled,
+  };
+};
 
 // BUG.ui-text-blank-iosurface-exhaustion — CPU-backed 2D canvases before any UI exists.
 installCpuBacked2dCanvases();
@@ -1018,6 +1049,8 @@ function refusalWithDetail<T>(detail: () => RefusalDetail | null, f: () => T): T
 // One era's DATs per page load. main() resolves the boot era before any DAT
 // is fetched; until then this is end of retail with the end-of-retail URLs.
 let activeEra: EraProfile = eraProfile(EOR_ERA_ID)!;
+/** DreamWeave's pop-out World Map (dreamweave/map/WorldMapWindow.ts), built once the HUD exists. */
+let worldMapWindow: WorldMapWindow | null = null;
 // BUG.chat-nonascii-question-mark — the strings we send in the form this era's server reads them.
 setString16Wire(activeEra.stringWire ?? 'windows-1252');
 /** The page's era for a read of the options (its era-defaulted keys: EraClientRules.optionDefaults). */
@@ -3796,6 +3829,8 @@ async function main() {
   let animController: CharacterAnimController | null = null;
   // Player world position — authoritative, camera follows behind at
   // cameraController.cameraDistance (mouse-wheel zoom; 0 = first person).
+  /** worldToMapCell's scratch for the per-frame map feed (nothing allocated per frame). */
+  const mapFeedCell = { x: 0, y: 0 };
   let playerWorldX = 0;
   // CORE.18.b — the character's feet height as of the last frame (the
   // camera rides a pivot boom now, so camera.y − EYE_HEIGHT is not the feet).
@@ -5801,6 +5836,8 @@ async function main() {
   const magToolsReleased = (obj: { guid: number; worldX: number; worldY: number; worldZ: number }): void => {
     magTools?.objectReleased(obj.guid, Math.hypot(obj.worldX - playerWorldX, obj.worldY - playerFeetY, obj.worldZ - playerWorldZ));
   };
+  /** DreamWeave: who spoke, for the chat log's click-a-name-to-/tell link (GameUI.addSystemMessage's `sender`; chatTextLayer.ts decides what is a player). */
+  const chatSender = (name: string, guid: number, guidUnknown = false): ChatSender | null => (isDreamWeave() ? { name, guid, guidUnknown, self: guid !== 0 && guid === aceCharGuid } : null);
   /** A speech line's sender and words for Mag-Tools' chat filters (GameUI.addSystemMessage's `speech`). */
   const chatSpeech = (kind: MtChatSpeech['kind'], sender: string, message: string, senderGuid: number): MtChatSpeech => {
     const o = serverObjectManager?.getObject(senderGuid);
@@ -6815,8 +6852,10 @@ async function main() {
     // DreamWeave tips: the next session's level comes from its own PlayerDescription (sent BEFORE PlayerCreate), so the
     // flag is cleared where a session ends, not where one starts.
     playerDescLevelKnown = false;
+    if (isDreamWeave()) { pinsSession?.teardown(); pinsPanel?.close(); }
     if (isDreamWeave()) questStatusFeed.reset(); // the quest markers' feed ends with the session; the next one subscribes again
     if (autoPlayAllowed()) threadZoneFeed.reset(); // auto-play's Thread zone is unknown again until the next session's answer
+    commandList.onTeardown(); // the chat popup's server command list is the next session's to ask for
     autoPlay?.sessionEnded(); // DreamWeave fork: a held portal line is not said after a logout
     if (isDreamWeave()) { closeWebPagePanel(); closeReportIssueForm(); reportIssueSender?.reset(); } // DreamWeave fork: the previous character's signed-in market page and open report form go with the session
     // RELEASE.first-minute — every way out of the world comes through here; the call sites
@@ -6852,6 +6891,7 @@ async function main() {
     radarWeapons.reset(); // the radar's weapon-profile cache and its appraisal requests are per character session
     radarDungeonReset?.(); // and its dungeon layer and any build in flight
     gameUI.resetSquareRadarInputs(); // the HUD's ring and map input: the next session's HUD starts from the defaults
+    worldMapSessionEnd(worldMapWindow); // the pop-out World Map: the HUD sweep would leave it open as a ghost
     if (playerModel) {
       // ~CPhysicsObj takes its scripts and emitters with it (the Hidden
       // script's login bubbles when a session ends before UnHide), and its
@@ -7263,6 +7303,16 @@ async function main() {
   // BUG.ac1999-environment-detail-default — the era-defaulted preferences (Environment Detail
   // Textures: off in 1999) from this era's own entry, else its client's default.
   gameUI.setOptionsEra(activeEra.id);
+  // The enhanced Map page's image set: where the config says it is hosted (same origin by default).
+  if (isDreamWeave()) worldMapImage.configure({ baseUrl: worldMapBaseUrl(runtimeConfig.worldMapUrl) });
+  if (isDreamWeave()) worldMapWindow = installWorldMap({
+    parent: gameUI['hudContainer'], storage: pageStorage('local'), scope: () => gameUI['floatyChatScope'],
+    screen: () => ({ w: gameUI['hudLogicalWidth'](), h: gameUI['hudLogicalHeight']() }),
+    pointerScale: () => hudDesignScale(gameUI['hudContainer']),
+    era: () => activeEra.id,
+    textureUrl: (id) => gameUI['getTexURL'](id), houseLabel: () => getString(MAP_HOUSE_ICON_TOOLTIP_STRING) ?? 'Your House',
+    register: (fn) => gameUI.registerWorldMap(fn),
+  });
 
   // FAITHFUL.270 — restore the persisted logging-on state's HUD indicator.
   // (gameUI exists now; setIndicatorActive is a no-op until indicators are
@@ -9708,6 +9758,22 @@ async function main() {
   });
   // Only the session end here; updates go through the gated session-event handler (onSessionEvent) in order with DeleteObject.
   aceConnection.on((e) => { if (isDreamWeave() && e.type === 'disconnected') questStatusFeed.onConnectionEvent(e as { type: string }); });
+  aceConnection.on((e) => { if (isDreamWeave() && e.type === 'disconnected') pinsSession?.onConnectionEvent(e as { type: string }); });
+  // DreamWeave world pins (dreamweave/pins): the per-character pin feed, subscribed at LoginComplete beside the quest feed.
+  pinsSession = wirePins({
+    send: (bytes) => { aceConnection.sendMessage(bytes, GameMessageGroup.UIQueue); },
+    log: (text) => console.warn(`[AC] ${text}`),
+  });
+  // DreamWeave world pins: the map panel's right-click, chat pin buttons and map icons (dreamweave/pins/pinMapChat.ts).
+  if (isDreamWeave()) {
+    const session = pinsSession;
+    gameUI.pinsMap = {
+      active: () => isDreamWeave() && !!session && session.store.enabled,
+      place: (ns, ew) => { session?.feed.request({ op: PinOp.SetMap, northSouth: ns, eastWest: ew }); },
+      entries: () => session?.store.entries() ?? [],
+      version: () => (session?.store.version ?? 0) * 2 + (session?.store.enabled ? 1 : 0),
+    };
+  }
   // DreamWeave auto-play (Auto Fight): the server's Thread zone (dreamweave/autoplay/threadZone.ts), subscribed at LoginComplete
   // beside the quest feed; unknown until it answers, so auto-play refuses to start until then.
   const threadZoneFeed = new ThreadZoneFeed({
@@ -9715,6 +9781,15 @@ async function main() {
     log: (text) => console.warn(`[AC] ${text}`),
   });
   aceConnection.on((e) => { if (autoPlayAllowed() && e.type === 'disconnected') threadZoneFeed.onConnectionEvent(e as { type: string }); });
+  // DreamWeave chat command suggestions: the server's command list (dreamweave/chat/commandList.ts), asked for once at LoginComplete.
+  // Without an answer the popup lists the client's own commands only.
+  const commandList = wireCommandList({
+    isDreamWeave,
+    send: (bytes) => { aceConnection.sendMessage(bytes, GameMessageGroup.UIQueue); },
+    log: (text) => console.warn(`[AC] ${text}`),
+  });
+  // Only the session end here; the response goes through the 'message' case below.
+  aceConnection.on((e) => { if (e.type === 'disconnected') commandList.onEvent(e as { type: string }); });
   if (autoPlayAllowed()) {
     const engageRangeM = cachedFor(ENGAGE_CACHE_MS, () => performance.now(), () => (autoPlayRuntime ? currentEngageRangeM(agentRangeInput(autoPlayRuntime.agent)) : 10));
     autoPlay = new AutoPlayController({
@@ -9791,7 +9866,9 @@ async function main() {
       console.log('[AC] Sent LoginComplete (teleport animation finished)');
       chatOptionsRepair.loginCompleteSent();
       if (isDreamWeave()) questStatusFeed.subscribeOnce();
+      if (isDreamWeave()) pinsSession?.onLoginComplete();
       if (autoPlayAllowed()) threadZoneFeed.subscribeOnce();
+      commandList.onLoginComplete();
       questTracker.loginComplete(String(aceCharGuid ?? worldCharacterName ?? ''));
       // Mag-Tools' On Login Complete commands and Open Main Pack On Login (once per login).
       magTools?.loginComplete();
@@ -11401,7 +11478,7 @@ async function main() {
         // the cast-completion handshake below still runs.
         if ((!localChatGate || localChatGate.hears(data.senderGuid)) && speakerHeard(data.senderGuid)) gameUI.addSystemMessage(
           formatSpeechLine(senderName, data.message, data.senderGuid === aceCharGuid),
-          color, data.chatType, 0, chatSpeech('say', senderName, data.message, data.senderGuid));
+          color, data.chatType, 0, chatSpeech('say', senderName, data.message, data.senderGuid), null, chatSender(senderName, data.senderGuid));
         // FAITHFUL.219 — when the server echoes our own HearSpeech, that's
         // the canonical "your cast completed" event: consume one pending
         // cast. BUG.spell-projectile-physics — no projectile is drawn from
@@ -11458,7 +11535,7 @@ async function main() {
         // ACE's only sender is an NPC's ranged Say emote (EmoteManager.cs:1127,
         // chat type Emote) — FAITHFUL.342's bare "X msg" form was wrong;
         // player emotes (/e, *wave*) arrive as EmoteText, not here.
-        gameUI.addSystemMessage(formatSpeechLine(senderName, data.message, data.senderGuid === aceCharGuid), color, data.chatType, 0, chatSpeech('say', senderName, data.message, data.senderGuid));
+        gameUI.addSystemMessage(formatSpeechLine(senderName, data.message, data.senderGuid === aceCharGuid), color, data.chatType, 0, chatSpeech('say', senderName, data.message, data.senderGuid), null, chatSender(senderName, data.senderGuid));
       },
       onTurbineChat: (data: TurbineChatData) => {
         if (data.isSystemMessage) {
@@ -11502,7 +11579,7 @@ async function main() {
             : data.channelId !== 0 && data.channelId === playerSocietyChannelId
               ? 0x20
               : turbineChannelMessageType(data.channelId);
-          gameUI.addSystemMessage(formatTurbineChatLine(label, data.senderName, data.message), chatColorFor(turbineType), turbineType, 0, chatSpeech('channel', data.senderName, data.message, data.senderGuid));
+          gameUI.addSystemMessage(formatTurbineChatLine(label, data.senderName, data.message), chatColorFor(turbineType), turbineType, 0, chatSpeech('channel', data.senderName, data.message, data.senderGuid), null, chatSender(data.senderName, data.senderGuid));
         }
       },
       onEmoteText: (data) => {
@@ -11578,7 +11655,7 @@ async function main() {
         // and the original client picked the color from this field. Fall
         // back to Tell when 0 (the ACE default for vanilla player tells).
         const tellColor = resolveChatType(data.chatType, ChatMessageType.Tell);
-        gameUI.addSystemMessage(`${senderName} tells you, "${data.message}"`, chatColorFor(tellColor), tellColor, 0, chatSpeech('tell', senderName, data.message, data.senderGuid));
+        gameUI.addSystemMessage(`${senderName} tells you, "${data.message}"`, chatColorFor(tellColor), tellColor, 0, chatSpeech('tell', senderName, data.message, data.senderGuid), null, chatSender(senderName, data.senderGuid));
         // BUG.nonpositional-human-table-sounds — no tell chime: the retail
         // client plays nothing on a tell (audio/RetailLocalSounds).
       },
@@ -12258,6 +12335,7 @@ async function main() {
         // A removed quality (GDLE 0x01D1) leaves the mirror, as retail's
         // CBaseQualities::RemoveInt drops the key (InqInt then fails).
         playerState.applyServerIntProp(data.key, val, data.removed);
+        if (isDreamWeave()) gameUI.charInfoAugPropertyChanged(data.key); // the Character Information augmentation list
         // CORE.17.d — the radar's Threat blip shape compares the local
         // player's own PK / PKLite bits against each object's.
         if (data.key === PropertyInt.PlayerKillerStatus) playerPKStatus = val;
@@ -13688,8 +13766,8 @@ async function main() {
         else if (replyTo === 'patron') lastAtPatronUserName = data.senderName;
         // SWEEP1999.commands — the era client's wording (1999: "X says to your fellowship, …").
         const line = channelBroadcastToShow(data, squelchedNames, [], eraRules.socialLineText);
-        // The sender goes in its own argument for the name link (DreamWeave chat links), NOT in `speech` (see channelLinkSender).
-        if (line) gameUI.addSystemMessage(line.text, chatColorFor(line.type), line.type, 0, null, null, channelLinkSender(data.senderName));
+        // DreamWeave: a broadcast names its sender only by name (guid unknown, 0), enough for a /tell link.
+        if (line) gameUI.addSystemMessage(line.text, chatColorFor(line.type), line.type, 0, null, null, chatSender(data.senderName, 0, true));
       },
 
       // ── InventoryServerSaveFailed (item drop/equip error) ──
@@ -14156,6 +14234,7 @@ async function main() {
         // "House status: …" system line would have greeted every login.
         console.log(`[AC] HouseStatus: weenieError 0x${data.weenieError.toString(16)}`);
         gameUI.clearMapHousePosition();
+        worldMapWindow?.setHouse(null);
         // CORE.17.k.b.b.c.c.a — gmHouseUI::Update(ulong) @ 004a3460 drops its
         // HouseData: the House page reads "You do not currently own a house."
         gameUI.clearHouseData();
@@ -14233,6 +14312,7 @@ async function main() {
         // CORE.17.k.b.b.a.g.d — gmMapUI::RecvNotice_UpdateHouseData @ 004a1870:
         // the map's house icon follows the position (an Apartment clears it).
         gameUI.setMapHousePosition(data.houseType, data.position);
+        worldMapWindow?.setHouse(worldMapHouse(data.houseType, data.position));
       },
       onHouseUpdateHAR: (data) => {
         // Handle_House__Recv_UpdateHAR @ 00585b80: HAR::Dump to the main chat, type 0.
@@ -15654,6 +15734,7 @@ async function main() {
       // recall buffer to this character before any chat can be sent,
       // since GameUI outlives character switches within one session.
       gameUI.setChatHistoryScope(aceAccount, slot.name);
+      pinsPanelScope = `${aceAccount}:${slot.name}`; // DreamWeave pins panel: its window position is per character
       worldCharacterName = slot.name;
       // (noteEnterWorldRequested above also remembers the choice for a
       // reconnect resume and clears any pending logout intent.)
@@ -16189,6 +16270,8 @@ async function main() {
       sendGameAction?.(GameActionType.RemoveFriend, buildRemoveFriendPayload(guid));
     };
 
+    // DreamWeave chat command suggestions: the active command table, and the server's list when it has answered.
+    commandList.installCallbacks(gameUI.callbacks, () => retailCommands.entries());
     gameUI.callbacks.onChatSend = (message: string) => {
       // AGENT.automation-panel — /automation opens the (non-retail) Automation panel where this
       // client has one; it never enters the retail command table, so elsewhere it is retail's
@@ -19658,7 +19741,7 @@ async function main() {
       relaySurface.status = () => ({ ...agentApi.status(), control: claudeControl.paused ? 'paused' : claudeControl.control });
       const addSystemMessage = gameUI.addSystemMessage.bind(gameUI);
       // Lines raised before the chat window exists are queued and re-sent through addSystemMessage: count them once, on replay.
-      gameUI.addSystemMessage = (text, color, type, targetWindowId, speech, preset, linkSender) => {
+      gameUI.addSystemMessage = (text, color, type, targetWindowId, speech, preset, sender) => {
         if (gameUI['chatMessages']) {
           // A plugin's print (its VCS preset: Mag-Tools' item info) is tagged, so no action's reply reads it.
           agentApi.pushChat(text, type, preset?.plugin);
@@ -19667,7 +19750,7 @@ async function main() {
           // DreamWeave fork: auto-play's routine counts as an agent running, but nothing reads the console then (agentChatConsoleLine).
           if (agentChatConsoleLine(agentApiExposed, agentApi.agentRunning())) console.log(`[AC:Chat] ${text.replace(/\s+$/, '')}`);
         }
-        addSystemMessage(text, color, type, targetWindowId, speech, preset, linkSender);
+        addSystemMessage(text, color, type, targetWindowId, speech, preset, sender);
       };
       agentLoginTap = { loggedOut: () => agentApi.routine.loggedOut(), enteredWorld: (c, resumed) => agentApi.routine.enteredWorld(c, resumed) };
       agentAttackDoneTap = (code) => agentApi.pushAttackDone(code);
@@ -20538,7 +20621,9 @@ async function main() {
           // (GameEvents are handled by the dedicated 'gameEvent' path above)
           const gameMsg = event.data as GameMessage;
           if (isDreamWeave()) questStatusFeed.onConnectionEvent(event as { type: string; data?: unknown }); // quest markers: in order with DeleteObject
+          if (isDreamWeave()) pinsSession?.onConnectionEvent(event as { type: string; data?: unknown }); // world pins
           if (autoPlayAllowed()) threadZoneFeed.onConnectionEvent(event as { type: string; data?: unknown }); // auto-play's Thread zone
+          commandList.onEvent(event as { type: string; data?: unknown }); // the chat popup's server command list
           if (gameMsg && gameMsg.type !== 'event') {
             serverMessageHandler.handleMessage(gameMsg);
           }
@@ -20979,7 +21064,30 @@ async function main() {
   // BUG.keybind-use-closest-corpse — the command table lives in input/ActionDispatch.ts (tests run
   // it against every bindable command); this host is what only main.ts can reach.
   let mouseLookKeyHeld = false;
+  // DreamWeave world pins (dreamweave/pins): the panel and its two keybinds. Built on first use; null outside DreamWeave.
+  const getPinsPanel = (): PinsPanel | null => {
+    if (!isDreamWeave() || !pinsSession) return null;
+    const feed = pinsSession.feed;
+    return pinsPanel ??= new PinsPanel(document, document.body, {
+      request: (r) => feed.request(r),
+      selectedGuid: () => selectedObjectId(),
+      say: (t) => gameUI.addSystemMessage(t, chatColorFor(ChatMessageType.System), ChatMessageType.System),
+      loadPosition: () => { const s = loadFloatyWindowStates(pageStorage('local'), pinsPanelScope)[PINS_WINDOW_ID]; return s && typeof s.x === 'number' && typeof s.y === 'number' ? { x: s.x, y: s.y } : null; },
+      savePosition: (p) => saveFloatyWindowState(pageStorage('local'), pinsPanelScope, PINS_WINDOW_ID, p),
+    });
+  };
   const actionHost: ActionHost = {
+    togglePinsPanel: () => { getPinsPanel()?.toggle(); },
+    pinSelectedTarget: () => {
+      if (!isDreamWeave() || !pinsSession) return;
+      const feed = pinsSession.feed;
+      const store = pinsSession.store;
+      pinSelectedTarget({
+        enabled: () => store.enabled,
+        selectedGuid: () => selectedObjectId(), request: (r) => feed.request(r),
+        say: (t) => gameUI.addSystemMessage(t, chatColorFor(ChatMessageType.System), ChatMessageType.System),
+      });
+    },
     ui: gameUI,
     camera: cameraController,
     emoteMotion: (id) => emoteMotionForAction.get(id),
@@ -21136,7 +21244,8 @@ async function main() {
     // runs only what retail repeats (a held cast key casts once), a movement
     // key is CameraController's, and the rest is dispatched once per press.
     const route = routeGameKeyDown(e, {
-      textFocused: () => gameUI.ui.inputFocused || isKeyboardField(document.activeElement),
+      // DreamWeave: Ctrl/Cmd+C over selected chat text is the browser's copy, not a game key (C is Strafe Right).
+      textFocused: () => textFocusedFor(e, document, gameUI.ui.inputFocused || isKeyboardField(document.activeElement), isDreamWeave()),
       automationHotkey: (code, repeat) => gameUI.automationHotkey(code, repeat),
       syncMaps: syncActiveInputMaps,
       resolve: (code) => keybinds.resolveOrBare(code),
@@ -21433,6 +21542,35 @@ async function main() {
     sceneManager.scene.add(warm);
     rendererWarmup?.precompile(warm);
   }
+  // DreamWeave world pins (dreamweave/pins): light beams over the player's pins, updated every frame (a beam's width and a far
+  // beam's place follow the camera) under the quest markers' gate. Hidden while the viewer is indoors; no pins draws nothing.
+  const pinBeams = new PinBeamOverlay(sceneManager.scene);
+  {
+    // Compile the additive beam and mapped sprite programs with the other warmed ones, not mid-frame at the first pin.
+    if (isDreamWeave()) {
+      const warm = pinBeams.warmupObject();
+      sceneManager.scene.add(warm);
+      rendererWarmup?.precompile(warm);
+    }
+  }
+  const pinViewer = { x: 0, y: 0, z: 0 };
+  const pinViewerTmp = new THREE.Vector3();
+  function updatePinBeams(): void {
+    const store = pinsSession?.store;
+    if (!store || !serverObjectManager || !pinBeamsActive({
+      isDreamWeave: isDreamWeave(), hasStore: true, storeEnabled: store.enabled, gameStarted, hasObjects: true,
+      worldHiddenByPortalSpace: gameUI.worldHiddenByPortalSpace, teleportBusy: teleportBusy.value,
+    })) { pinBeams.clear(); return; }
+    const selfMesh = serverObjectManager.getObject(aceCharGuid ?? myPlayerGuid ?? 0)?.mesh;
+    if (selfMesh) {
+      selfMesh.getWorldPosition(pinViewerTmp);
+      pinViewer.x = pinViewerTmp.x; pinViewer.y = pinViewerTmp.y; pinViewer.z = pinViewerTmp.z;
+    } else { pinViewer.x = playerWorldX; pinViewer.y = playerFeetY; pinViewer.z = playerWorldZ; }
+    const indoors = pinViewerIndoors(playerInDungeon, currentSurfaceCellId);
+    pinBeams.update(store.entries(), pinViewer, indoors, sceneManager.camera);
+  }
+  // The map panel's pin icons follow the store (re-drawn only when its version changes).
+  function updatePinMapIcons(): void { if (isDreamWeave()) gameUI.refreshPinMapIcons(); }
   // Auto-play Patrol's ground markers (dreamweave/autoplay/PatrolMarkerOverlay.ts): the route's next points, placed at
   // most four times a second in render axes (the agentNav toWorld math), on the terrain outdoors or the route's own height.
   const patrolMarkers = new PatrolMarkerOverlay(sceneManager.scene);
@@ -21520,7 +21658,7 @@ async function main() {
     const now = frameClock.next(frameTime, workStart);
     if (draw) updateNavLines(now);
     framePhases.mark(PHASE.nav);
-    if (draw) { updateNametags(now); updateQuestMarkers(now); updatePatrolMarkers(now); goArrow?.frame(); }
+    if (draw) { updateNametags(now); updateQuestMarkers(now); updatePinBeams(); updatePinMapIcons(); updatePatrolMarkers(now); goArrow?.frame(); }
     framePhases.mark(PHASE.tags);
     // The automation tick marks its own phases (agent, routine, ub, mag).
     if (agentFrameTick && now - agentTickAt >= 100) { agentTickAt = now; agentFrameTick(frameMark, frameRoutineParts); }
@@ -22600,6 +22738,11 @@ async function main() {
           Math.max(0, Math.min(2039, Math.floor(playerWorldZ / 24))),
           !gameUI.hudState.isIndoors,
         );
+        // ONE per-frame feed for the world map's windows (view cells, y south-down; the heading is the radar's, set above).
+        worldToMapCell(playerWorldX, playerWorldZ, mapFeedCell);
+        gameUI.setPlayerMapPose(mapFeedCell.x, mapFeedCell.y, gameUI.hudState.heading, !gameUI.hudState.isIndoors);
+        // The pop-out World Map joins the same feed.
+        worldMapWindow?.setPlayerPose(mapFeedCell.x, mapFeedCell.y, gameUI.hudState.heading, !gameUI.hudState.isIndoors);
 
         // Populate radar dots from nearby server objects.
         // Radar range: 25m indoors, 75m outdoors (ACE Player.cs MaxRadarRange_*)
@@ -22634,6 +22777,15 @@ async function main() {
         radarVisibility.beginFrame(performance.now() / 1000);
         radarSelectedGuid = selectedObjectId();
         gameUI.hudState.radarDots = radarDotFeed.build(serverObjectManager.getAllObjects().values(), radarFeedCtx);
+        // World pins: appended to the feed's reused array (retail has none; pinned places show as dots / border arrows).
+        pinRadarFeed.isDreamWeave = isDreamWeave(); pinRadarFeed.store = pinsSession?.store;
+        pinRadarFeed.viewer.x = playerWorldX; pinRadarFeed.viewer.y = playerFeetY; pinRadarFeed.viewer.z = playerWorldZ;
+        pinRadarFeed.playerInDungeon = playerInDungeon; pinRadarFeed.dungeonLandblockId = dungeonLandblockId;
+        pinRadarFeed.currentSurfaceCellId = currentSurfaceCellId;
+        feedPinRadar(gameUI.hudState.radarDots, pinRadarFeed);
+        if (pinsPanel?.isOpen && pinsSession) {
+          pinsPanel.update(performance.now(), pinsSession.store.version, pinsPanelBuild);
+        }
         if (squareViewRadius !== null) {
           // The weapon ring (a missing profile is appraised once, silently) and, in a dungeon, its map under the dots. Both read
           // cached state: the ring rechecks the wielded items twice a second, the cell's flags are read when the cell changes.

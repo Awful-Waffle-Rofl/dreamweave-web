@@ -69,20 +69,36 @@ export function canvasPoint(
   return { x: (clientX - box.left) * sx, y: (clientY - box.top) * sy };
 }
 
+/**
+ * The canvas that carries link rectangles for `el`: `el` itself, or - when the run sits in the selectable text
+ * layer's wrapper (div.dw-chat-run, chatTextLayer.ts) - the wrapper's canvas, since the pointer then lands on the
+ * transparent text spans above it, not on the canvas.
+ */
+function linkCanvasOf(el: HTMLElement): HTMLCanvasElement | null {
+  if (rectsByCanvas.has(el)) return el as HTMLCanvasElement;
+  if (el.classList?.contains('dw-chat-run')) {
+    const canvas = el.querySelector('canvas');
+    if (canvas && rectsByCanvas.has(canvas)) return canvas;
+  }
+  return null;
+}
+
 /** The link under the pointer for `ev` inside `log`, with the canvas it is on. */
 function linkUnder(log: HTMLElement, ev: MouseEvent): ChatLink | null {
   let el = ev.target as HTMLElement | null;
   while (el && el !== log) {
-    const rects = rectsByCanvas.get(el);
-    if (rects) {
-      const canvas = el as HTMLCanvasElement;
-      const p = canvasPoint(el.getBoundingClientRect(), canvas.width, canvas.height, ev.clientX, ev.clientY);
-      return linkAt(rects, p.x, p.y);
+    const canvas = linkCanvasOf(el);
+    if (canvas) {
+      const p = canvasPoint(canvas.getBoundingClientRect(), canvas.width, canvas.height, ev.clientX, ev.clientY);
+      return linkAt(rectsByCanvas.get(canvas)!, p.x, p.y);
     }
     el = el.parentElement;
   }
   return null;
 }
+
+/** The class a log carries while the pointer is over a link: the text layer's spans (cursor: text) then show the pointer too. */
+export const CHAT_LINK_HOVER_CLASS = 'dw-chat-link-hover';
 
 const installed = new WeakSet<HTMLElement>();
 
@@ -100,6 +116,7 @@ export function installChatLinkListeners(log: HTMLElement, onName: (name: string
     if (on === cursorSet) return;
     cursorSet = on;
     if (on) { savedCursor = log.style.cursor; log.style.cursor = 'pointer'; } else log.style.cursor = savedCursor;
+    log.classList.toggle(CHAT_LINK_HOVER_CLASS, on);
   };
   log.addEventListener('mousemove', (ev) => setCursor(linkUnder(log, ev) !== null));
   log.addEventListener('mouseleave', () => setCursor(false));
@@ -108,6 +125,9 @@ export function installChatLinkListeners(log: HTMLElement, onName: (name: string
   log.addEventListener('click', (ev) => {
     const link = linkUnder(log, ev);
     if (!link) return;
+    // A click that ends a text selection drag keeps the selection (the text layer makes chat text selectable).
+    const sel = log.ownerDocument.getSelection?.();
+    if (sel && !sel.isCollapsed && sel.toString() !== '') return;
     ev.preventDefault();
     ev.stopPropagation();
     if (link.kind === 'name') onName(link.value, log);

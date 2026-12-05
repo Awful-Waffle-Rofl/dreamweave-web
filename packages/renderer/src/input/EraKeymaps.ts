@@ -6,12 +6,16 @@
 import { DEFAULT_KEYBINDS } from './KeybindDefaults.js';
 import { KEYBIND_DEFAULTS_1999 } from './KeyMap1999.js';
 import { KeybindRegistry } from './KeybindRegistry.js';
+import { WORLD_MAP_ACTION } from './KeybindClientActions.js';
+import { isDreamWeave } from '../dreamweave/edition.js';
 
 export type EraKeymap = 'eor' | 'ac1999';
 
 /** The built-in default bindings (actionId → up to 3 codes) for `keymap`. */
 export function keybindDefaultsFor(keymap: EraKeymap): Record<number, string[]> {
-  return keymap === 'ac1999' ? { ...KEYBIND_DEFAULTS_1999 } : DEFAULT_KEYBINDS;
+  if (keymap === 'ac1999') return { ...KEYBIND_DEFAULTS_1999 };
+  // The DreamWeave edition's pop-out World Map (the command is hidden in the other editions).
+  return isDreamWeave() ? { ...DEFAULT_KEYBINDS, [WORLD_MAP_ACTION]: ['Ctrl+KeyM'] } : DEFAULT_KEYBINDS;
 }
 
 /**
