@@ -518,7 +518,8 @@ import { FramerateMeter, framerateMeterTemplate } from './ui/FramerateMeter.js';
 import { framerateStartsShown } from './dreamweave/framerateDefault.js';
 import { string2command } from './chat/commands/RetailCommandStrings.js';
 import { RETAIL_VERBOSE_VERSION } from './chat/commands/EmoteStatusCommands.js';
-import { type RuntimeConfig, assetUrl, loadRuntimeConfig, resolveRuntimeConfig } from './config/RuntimeConfig.js';
+import { type RuntimeConfig, assetUrl, loadRuntimeConfig, resolveRuntimeConfig, worldMapBaseUrl } from './config/RuntimeConfig.js';
+import { worldMapImage } from './dreamweave/map/worldMapImage.js';
 import { startWeenieSideTables, skippedWeenieSideTables, wieldLocationFromMask as wieldLocationFor } from './boot/WeenieSideTables.js';
 import { accountBannedText, connectionFailureRecovery } from './session/AccountBoot.js';
 import { characterMessageAccount } from './session/ServerAccountName.js';
@@ -7262,6 +7263,8 @@ async function main() {
   // BUG.ac1999-environment-detail-default — the era-defaulted preferences (Environment Detail
   // Textures: off in 1999) from this era's own entry, else its client's default.
   gameUI.setOptionsEra(activeEra.id);
+  // The enhanced Map page's image set: where the config says it is hosted (same origin by default).
+  if (isDreamWeave()) worldMapImage.configure({ baseUrl: worldMapBaseUrl(runtimeConfig.worldMapUrl) });
 
   // FAITHFUL.270 — restore the persisted logging-on state's HUD indicator.
   // (gameUI exists now; setIndicatorActive is a no-op until indicators are
@@ -22598,6 +22601,8 @@ async function main() {
           Math.max(0, Math.min(2039, Math.floor(playerWorldZ / 24))),
           !gameUI.hudState.isIndoors,
         );
+        // DreamWeave's enhanced Map page: the same cell as a fraction, and the compass heading the radar reads.
+        gameUI.setPlayerMapPose(playerWorldX / 24, playerWorldZ / 24, radarHeadingRadians(cameraController), !gameUI.hudState.isIndoors);
 
         // Populate radar dots from nearby server objects.
         // Radar range: 25m indoors, 75m outdoors (ACE Player.cs MaxRadarRange_*)

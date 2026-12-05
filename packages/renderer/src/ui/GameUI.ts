@@ -71,7 +71,9 @@ import { addTierButtons, gfxDefaultsStep, gfxResetStep, gfxSwitchSchedulerFor, r
 import { visibleTierRows } from '../dreamweave/gfx/qualityTiers.js';
 import { gfxUiEnabled } from '../dreamweave/gfx/GfxSettings.js';
 import type { GfxController, GfxPreset } from '../dreamweave/gfx/contract.js';
-import { isEnhancedMapEnabled, setEnhancedMapEnabled, MAP_OPTION_KEY, MAP_OPTION_LABEL } from '../dreamweave/map/enhancedMapSetting.js';
+import { isEnhancedMapEnabled, setEnhancedMapEnabled, enhancedMapActive, onEnhancedMapChange, MAP_OPTION_KEY, MAP_OPTION_LABEL } from '../dreamweave/map/enhancedMapSetting.js';
+import { mountEnhancedMapPanel, type EnhancedMapPanel, type EnhancedMapHost } from '../dreamweave/map/EnhancedMapPanel.js';
+import { worldMapImage } from '../dreamweave/map/worldMapImage.js';
 import { notify as tipsNotify, resetTips, setTipsEnabled, tipsEnabled, TIPS_OPTION_KEY, TIPS_OPTION_LABEL, TIPS_RESET_LABEL } from '../dreamweave/tips/index.js';
 import { DECAL_PLUGINS_LABEL, DECAL_PLUGINS_OPTION_KEY, readDecalPlugins, writeDecalPlugins } from './automation/DecalPlugins.js';
 import { eraCharacterPageDefaults, readEraOptionValues, writeEraOptionValues, type OptionsEra } from './EraOptionPrefs.js';
@@ -2893,6 +2895,13 @@ export class GameUI {
   /** CORE.17.k.b.b.a.g.d — the house icon 0x100001ee (0x06004d11, 8x8) and the coordinate line 0x100001ef. */
   private mapHouseIcon: HTMLImageElement | null = null;
   private mapCoordsText: HTMLElement | null = null;
+  /** The enhanced (DreamWeave) map page's controller, kept across a rebuild so its zoom survives; null on the retail page. */
+  private mapEnhanced: EnhancedMapPanel | null = null;
+  /** The enhanced page fell back to retail (its image store is unavailable) until the panel closes or the setting changes. */
+  private mapEnhancedFailed = false;
+  private mapEnhancedSettingUnsub: (() => void) | null = null;
+  /** The pop-out World Map window's toggle (registerWorldMap); null while no window is registered. */
+  private worldMapToggle: (() => void) | null = null;
   // Social panel
   private socialPanel: HTMLDivElement | null = null;
   private socialPanelHandle: PanelHandle | null = null;
@@ -24223,6 +24232,7 @@ export class GameUI {
       this.mapPanel = null;
       this.mapPlayerMarker = null; this.mapHouseIcon = null; this.mapCoordsText = null;
       this.panelsWindowFrameHandle = null;
+      this.closeEnhancedMap();
     }
   }
 
@@ -24237,6 +24247,58 @@ export class GameUI {
     if (c.x === cellX && c.y === cellY && c.outside === outside) return;
     this.playerMapCell = { x: cellX, y: cellY, outside };
     this.updateMapMarkers();
+  }
+
+  /**
+   * The enhanced Map page's player marker: the landscape cell as a FRACTION (x east, y north, as
+   * setPlayerMapCell's, e.g. world x / 24) and the compass heading in radians clockwise from north
+   * (radarHeadingRadians). A no-op unless the enhanced page is mounted.
+   */
+  setPlayerMapPose(cellX: number, cellY: number, headingRad: number, outside: boolean): void {
+    this.mapEnhanced?.setPlayerPose(Math.max(0, Math.min(2040, cellX)), Math.max(0, Math.min(2040, cellY)), headingRad, outside);
+  }
+
+  /** The pop-out World Map window registers its toggle here; the Map page's pop-out button calls toggleWorldMap. */
+  registerWorldMap(toggle: (() => void) | null): void { this.worldMapToggle = toggle; }
+
+  /** Open or close the pop-out World Map window; nothing happens while none is registered. */
+  toggleWorldMap(): void { this.worldMapToggle?.(); }
+
+  /** Drop the enhanced Map page: its view releases the image store and every listener, and the failure memo resets. */
+  private closeEnhancedMap(): void {
+    this.mapEnhanced?.close();
+    this.mapEnhanced = null;
+    this.mapEnhancedFailed = false;
+    this.mapEnhancedSettingUnsub?.();
+    this.mapEnhancedSettingUnsub = null;
+  }
+
+  /** What the enhanced page hands back to GameUI (kept narrow: EnhancedMapHost). */
+  private enhancedMapHost(): EnhancedMapHost {
+    return {
+      loreDateTime: (block) => this.startLoreDateTime(block),
+      coordsElement: () => {
+        const el = this.makeMapCoords(0, 0);
+        this.mapCoordsText = el;
+        this.updateMapMarkers();
+        return el;
+      },
+      textureUrl: (media) => this.getTexURL(media),
+      tooltip: (el, text) => {
+        this.tagHudTooltip(el, text, MAP_NOTE_TOOLTIP_ROOT);
+        el.dataset.acTooltipDelay = `${MAP_NOTE_TOOLTIP_DELAY_SECONDS}`;
+      },
+      houseLabel: () => getString(MAP_HOUSE_ICON_TOOLTIP_STRING) ?? 'Your House',
+      teleportToCell: (gid) => {
+        if (!this.mapTeleportAllowed?.()) return;
+        this.onMapTeleport?.(gid);
+      },
+      toggleWorldMap: () => this.toggleWorldMap(),
+      fallbackToRetail: () => {
+        this.mapEnhancedFailed = true;
+        if (this.mapPanelVisible) this.renderMapPanel();
+      },
+    };
   }
 
   /**
@@ -24257,6 +24319,40 @@ export class GameUI {
 
   getMapHousePosition(): Readonly<CellPosition> | null {
     return this.mapHousePosition;
+  }
+
+  /**
+   * The World panel's Date/Time lines (retail and enhanced pages share it): renders into `dtBlock` now and
+   * every second thereafter (the ticker is mapTimeInterval, cleared on a rebuild or close).
+   */
+  private startLoreDateTime(dtBlock: HTMLElement): void {
+    let shownDateTime: string | null = null;
+    const renderLoreTime = (): void => {
+      const gt = this.calendarGameTime;
+      const cal = gt && this.calendarClock ? calendarFromClock(this.calendarClock(), gt) : null;
+      // No GameTime: retail prints a blank string after each prefix.
+      const date = cal && gt ? formatCalendarDate(cal, gt) : 'Date:  ';
+      const time = cal && gt ? formatCalendarTime(cal, gt) : 'Time:  ';
+      if (`${date}\n${time}` === shownDateTime) return;
+      shownDateTime = `${date}\n${time}`;
+      dtBlock.textContent = '';
+      // VISUAL3.76 — goldLight (correct on the dark leather panels) reads as
+      // near-invisible low-contrast text on the new light parchment fill.
+      // map-panel.jpg's Date/Time lines sample near-black ink (darkest text
+      // pixels ~rgb(17,0,0)) printed directly on the parchment, not gold.
+      // VISUAL.map-coord-label — the lines draw in 0x100001eb's own style
+      // (base 0x2100003f:0x10000391's font + ink, p20 = p21 = 1 centred):
+      // the default font at 0.9 scale dropped the 1-px ':' and '.' glyphs
+      // ("Date Leafdawning 13, 121 P.Y" vs retail "Date: … P.Y.").
+      const dtRef = descRef(0x21000026, 0x100001eb);
+      const dtStyled = this.datTextStyleFor(dtRef) !== null;
+      for (const line of [date, time]) {
+        dtBlock.appendChild(dtStyled ? this.renderDatText(line, dtRef) : this.renderACText(line, AC_COLORS.black, 0.9));
+      }
+    };
+    renderLoreTime();
+    if (this.mapTimeInterval !== null) clearInterval(this.mapTimeInterval);
+    this.mapTimeInterval = window.setInterval(renderLoreTime, 1_000);
   }
 
   /** Render the map panel using LayoutDesc 0x2100001a (standard panel frame).
@@ -24311,6 +24407,7 @@ export class GameUI {
         this.mapPanel = null;
         this.panelsWindowFrameHandle = null;
         if (this.mapTimeInterval !== null) { clearInterval(this.mapTimeInterval); this.mapTimeInterval = null; }
+        this.closeEnhancedMap();
         this.setPanelsWindowPanel(WORLD_PANEL, false);
       },
     });
@@ -24318,7 +24415,7 @@ export class GameUI {
 
     this.mapPanelHandle = handle;
     this.mapPanel = handle.root.parentElement as HTMLDivElement;
-    this.mountInPanelsWindow(handle, at);
+    const bodyH = this.mountInPanelsWindow(handle, at);
     this.mapPanel.style.pointerEvents = 'auto';
     this.clearPanelsWindowWrapper(this.mapPanel);
 
@@ -24382,6 +24479,20 @@ export class GameUI {
     handle.setVisible(0x100001f6, !houseOpen);
     handle.setVisible(0x100001f7, houseOpen);
     if (houseOpen) this.renderHousePage(handle);
+    // DreamWeave: the enhanced (zoomable) map page replaces the retail picture (dreamweave/map/EnhancedMapPanel.ts).
+    if (isDreamWeave()) {
+      this.mapEnhancedSettingUnsub ??= onEnhancedMapChange(() => { this.mapEnhancedFailed = false; if (this.mapPanelVisible) this.renderMapPanel(); });
+      if (enhancedMapActive({ era: this.optionsEra, imageAvailable: !this.mapEnhancedFailed && worldMapImage.state !== 'unavailable' })) {
+        this.mapPlayerMarker = null; this.mapHouseIcon = null;
+        // The pane is the body below the 25 px tab strip.
+        this.mapEnhanced = mountEnhancedMapPanel(pane, this.enhancedMapHost(), this.mapEnhanced,
+          { w: PANELS_WINDOW.bodyRect.w, h: bodyH - 25 }, !houseOpen);
+        this.updateMapMarkers();
+        return;
+      }
+      this.mapEnhanced?.close();
+      this.mapEnhanced = null;
+    }
     // The custom content is appended INSIDE the DAT block element
     // 0x100001ea ((0,135) 300x330, edges T3/B3 = vertically centered — 135
     // is just (600-330)/2 in authored space) so the resizeSubtree reflow
@@ -24410,33 +24521,7 @@ export class GameUI {
       display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center',
       overflow: 'hidden', pointerEvents: 'none',
     });
-    let shownDateTime: string | null = null;
-    const renderLoreTime = (): void => {
-      const gt = this.calendarGameTime;
-      const cal = gt && this.calendarClock ? calendarFromClock(this.calendarClock(), gt) : null;
-      // No GameTime: retail prints a blank string after each prefix.
-      const date = cal && gt ? formatCalendarDate(cal, gt) : 'Date:  ';
-      const time = cal && gt ? formatCalendarTime(cal, gt) : 'Time:  ';
-      if (`${date}\n${time}` === shownDateTime) return;
-      shownDateTime = `${date}\n${time}`;
-      dtBlock.textContent = '';
-      // VISUAL3.76 — goldLight (correct on the dark leather panels) reads as
-      // near-invisible low-contrast text on the new light parchment fill.
-      // map-panel.jpg's Date/Time lines sample near-black ink (darkest text
-      // pixels ~rgb(17,0,0)) printed directly on the parchment, not gold.
-      // VISUAL.map-coord-label — the lines draw in 0x100001eb's own style
-      // (base 0x2100003f:0x10000391's font + ink, p20 = p21 = 1 centred):
-      // the default font at 0.9 scale dropped the 1-px ':' and '.' glyphs
-      // ("Date Leafdawning 13, 121 P.Y" vs retail "Date: … P.Y.").
-      const dtRef = descRef(0x21000026, 0x100001eb);
-      const dtStyled = this.datTextStyleFor(dtRef) !== null;
-      for (const line of [date, time]) {
-        dtBlock.appendChild(dtStyled ? this.renderDatText(line, dtRef) : this.renderACText(line, AC_COLORS.black, 0.9));
-      }
-    };
-    renderLoreTime();
-    if (this.mapTimeInterval !== null) clearInterval(this.mapTimeInterval);
-    this.mapTimeInterval = window.setInterval(renderLoreTime, 1_000);
+    this.startLoreDateTime(dtBlock);
     contentArea.appendChild(dtBlock);
 
     // VISUAL.76 — map image is 257x267 (DAT 0x21000026 el 0x100001ec), NOT a
@@ -24570,12 +24655,7 @@ export class GameUI {
     house.style.zIndex = '4';
     this.tagHudTooltip(house, getString(MAP_HOUSE_ICON_TOOLTIP_STRING) ?? 'Your House', MAP_NOTE_TOOLTIP_ROOT);
     house.dataset.acTooltipDelay = `${MAP_NOTE_TOOLTIP_DELAY_SECONDS}`;
-    const coords = document.createElement('div');
-    coords.dataset.mapCoords = '';
-    Object.assign(coords.style, {
-      position: 'absolute', left: `${mapLeft}px`, top: `${mapTop + 267}px`, width: '257px', height: '20px',
-      display: 'flex', alignItems: 'center', justifyContent: 'center', overflow: 'hidden', pointerEvents: 'none',
-    });
+    const coords = this.makeMapCoords(mapLeft, mapTop);
     container.appendChild(player);
     container.appendChild(house);
     container.appendChild(coords);
@@ -24585,6 +24665,17 @@ export class GameUI {
     this.mapMarkerOrigin = { left: mapLeft, top: mapTop };
     this.updateMapMarkers();
     return { player, house, coords };
+  }
+
+  /** The coordinate line 0x100001ef's element (retail: under the 267 px map at (mapLeft, mapTop); the enhanced page re-places it). */
+  private makeMapCoords(mapLeft: number, mapTop: number): HTMLElement {
+    const coords = document.createElement('div');
+    coords.dataset.mapCoords = '';
+    Object.assign(coords.style, {
+      position: 'absolute', left: `${mapLeft}px`, top: `${mapTop + 267}px`, width: '257px', height: '20px',
+      display: 'flex', alignItems: 'center', justifyContent: 'center', overflow: 'hidden', pointerEvents: 'none',
+    });
+    return coords;
   }
 
   private mapMarkerOrigin = { left: 21, top: 36 };
@@ -24682,6 +24773,7 @@ export class GameUI {
         this.mapHouseIcon.style.display = 'none';
       }
     }
+    this.mapEnhanced?.setHousePosition(this.mapHousePosition);
   }
 
   /* ================================================================ */
@@ -36235,6 +36327,7 @@ export class GameUI {
     handle.setState(0x100001f4, houseOpen ? UIState.Open : UIState.Closed);
     handle.setVisible(0x100001f6, !houseOpen);
     handle.setVisible(0x100001f7, houseOpen);
+    this.mapEnhanced?.setActive(!houseOpen);
     if (houseOpen) this.renderHousePage(handle);
   }
 
