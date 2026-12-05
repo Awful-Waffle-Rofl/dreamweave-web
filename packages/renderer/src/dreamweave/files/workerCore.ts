@@ -9,7 +9,8 @@
  * removing the browser copy, cancel with discard, and the work-directory sweep.
  */
 import { isStorageLocked } from './errors.js';
-import { MegaDownload, discardPartialDownloads, type MegaDownloadDeps } from './megaDownload.js';
+import { discardPartialDownloads } from './megaDownload.js';
+import { MirrorRun, type MirrorHandle, type MirrorRunDeps } from './mirrorFallback.js';
 import { importLocalFiles } from './localImport.js';
 import { sweepWorkDir } from './sweep.js';
 import { moveBrowserCopyToFolder, removeBrowserCopy, type MoveDeps, type RemoveCopyDeps } from './folderMove.js';
@@ -44,7 +45,7 @@ export interface WorkerCoreDeps {
   /** Test seams of "Remove browser copy" (folderMove.ts); default vouch = datSource.vouchesForBrowserCopy. */
   removeCopy?: RemoveCopyDeps;
   /** Test seams of the mega download (a synthetic archive, a resolve, short bounds); the worker uses the defaults. */
-  mega?: Partial<Omit<MegaDownloadDeps, 'store' | 'fetch' | 'estimate' | 'onProgress' | 'gate'>>;
+  mega?: Partial<Omit<MirrorRunDeps, 'store' | 'fetch' | 'estimate' | 'onProgress' | 'gate'>>;
 }
 
 const busyJob = (): AcquisitionResult => ({ ok: false, status: 'error', error: BUSY_MESSAGE, perFile: [], state: null, busy: true });
@@ -60,7 +61,7 @@ export function createWorkerCore(deps: WorkerCoreDeps): (msg: ToWorker) => Promi
    */
   let spent = false;
   const spentRefusal = <T extends object>(r: T): T => ({ ...r, error: WORKER_SPENT_MESSAGE, busy: true, handlesHeld: true });
-  interface Job { abort: AbortController; mega: MegaDownload | null; gate: PauseGate; done: Promise<void> }
+  interface Job { abort: AbortController; mega: MirrorHandle | null; gate: PauseGate; done: Promise<void> }
   let job: Job | null = null;
   const getStore = () => (store ??= deps.openStore().catch((e) => { store = null; throw e; }));
 
@@ -111,7 +112,8 @@ export function createWorkerCore(deps: WorkerCoreDeps): (msg: ToWorker) => Promi
       case 'import-local': {
         await runJob<AcquisitionResult>(msg.id, async (s, mine, onProgress) => {
           if (msg.type === 'start-mega') {
-            const mega = new MegaDownload({ ...deps.mega, store: s, fetch: deps.fetch, estimate: deps.estimate, onProgress, gate: mine.gate, ...(msg.owner ? { owner: msg.owner } : {}) }, msg.options);
+            // Mega first, archive.org as the fallback, all inside this one job and lock hold (mirrorFallback.ts).
+            const mega = new MirrorRun({ ...deps.mega, store: s, fetch: deps.fetch, estimate: deps.estimate, onProgress, gate: mine.gate, ...(msg.owner ? { owner: msg.owner } : {}) }, msg.options);
             mine.mega = mega;
             return mega.run(mine.abort.signal, msg.storagePersisted);
           }
