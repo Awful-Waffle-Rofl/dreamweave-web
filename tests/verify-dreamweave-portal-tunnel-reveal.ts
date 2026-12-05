@@ -161,6 +161,64 @@ describe('GameUI.portalTunnelRevealPending (main.ts holds the renderer warm-up o
     H.ui.setUIHost({ gameFov: 90, setViewDistanceRatio: () => {} });
   });
 
+  const beginMsgs = (): Array<{ type: string; clock?: unknown; animStartMs?: number }> =>
+    rig.side.inbox.map((x: { msg: unknown }) => x.msg as { type: string; clock?: unknown; animStartMs?: number }).filter((m: { type: string }) => m.type === 'begin');
+
+  it('pinPortalSpace on a login host: no overlay until the first tick, and the tunnel begins on the pinned clock', () => {
+    const ui = H.ui;
+    H.ui.setUIHost({ gameFov: 90, setViewDistanceRatio: () => {}, worldFramePresented: () => false });
+    ui.pinPortalSpace(1.8, 7);
+    expect(overlay()).toBeNull(); // no mount ahead of the pass: the clock is not pinned inside showPortalSpace
+    expect(beginMsgs()).toHaveLength(0);
+    ui.teleportTick(ui.portalClock());
+    expect(overlay()).not.toBeNull();
+    const begins = beginMsgs();
+    expect(begins).toHaveLength(1);
+    expect(begins[0].clock).toEqual({ kind: 'pinned', ms: 1_001_800 });
+    expect(begins[0].animStartMs).toBe(1_001_800);
+    H.ui.setUIHost({ gameFov: 90, setViewDistanceRatio: () => {} });
+  });
+
+  it('hidePortalSpace before the first loop pass, then a fresh showPortalSpace: exactly one overlay', () => {
+    const ui = H.ui;
+    H.ui.setUIHost({ gameFov: 90, setViewDistanceRatio: () => {}, worldFramePresented: () => false });
+    ui.showPortalSpace();
+    expect(overlay()).not.toBeNull();
+    ui.hidePortalSpace();
+    expect(overlay()).toBeNull();
+    ui.showPortalSpace();
+    ui.teleportTick(performance.now() / 1000);
+    expect(document.querySelectorAll('#portal-space-tunnel')).toHaveLength(1);
+    H.ui.setUIHost({ gameFov: 90, setViewDistanceRatio: () => {} });
+  });
+
+  it('a stale ahead-mount flag never swallows the next teleport\'s mount (hide, then a teleport over a presented frame)', () => {
+    const ui = H.ui;
+    H.ui.setUIHost({ gameFov: 90, setViewDistanceRatio: () => {}, worldFramePresented: () => false });
+    ui.showPortalSpace(); // mounts ahead
+    ui.hidePortalSpace(); // before any pass: the flag must go with the overlay
+    H.ui.setUIHost({ gameFov: 90, setViewDistanceRatio: () => {}, worldFramePresented: () => true });
+    ui.showPortalSpace(); // a frame exists now: no mount ahead
+    expect(overlay()).toBeNull();
+    ui.teleportTick(performance.now() / 1000);
+    expect(overlay()).not.toBeNull(); // the pass mounts it
+    H.ui.setUIHost({ gameFov: 90, setViewDistanceRatio: () => {} });
+  });
+
+  it('a second showPortalSpace while the overlay is up: still exactly one overlay and one tunnel canvas', () => {
+    const ui = H.ui;
+    H.ui.setUIHost({ gameFov: 90, setViewDistanceRatio: () => {}, worldFramePresented: () => false });
+    ui.showPortalSpace();
+    const first = overlay();
+    ui.showPortalSpace();
+    expect(overlay()).toBe(first);
+    ui.teleportTick(performance.now() / 1000);
+    expect(overlay()).toBe(first);
+    expect(document.querySelectorAll('#portal-space-tunnel')).toHaveLength(1);
+    expect(rig.canvases).toHaveLength(1);
+    H.ui.setUIHost({ gameFov: 90, setViewDistanceRatio: () => {} });
+  });
+
   it('an in-game teleport: showPortalSpace mounts nothing until the loop pass', () => {
     const ui = H.ui;
     H.ui.setUIHost({ gameFov: 90, setViewDistanceRatio: () => {}, worldFramePresented: () => true });
