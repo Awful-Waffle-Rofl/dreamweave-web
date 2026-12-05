@@ -173,6 +173,7 @@ import { wireSpellLightTint } from './dreamweave/gfx/lights/spellLightTint.js';
 import { createHudFirstBuild } from './dreamweave/ui/HudFirstBuild.js';
 import { createDrainSlicer, drainDebugReadings } from './dreamweave/perf/DrainSlice.js';
 import { drainSliceOn, warmCensusOn, warmSliceOn } from './dreamweave/perf/perfSwitch.js';
+import { syncNpcLodFrame } from './dreamweave/perf/npcLod.js';
 import { perfViewChatHandled, readCaptureState } from './dreamweave/perf/scenarioCapture.js';
 import { applyStaffFlagsFromDesc, clearStaffFlags } from './dreamweave/staffFlags.js';
 import { installWarmCensus, type CensusRenderer } from './dreamweave/perf/WarmCensus.js';
@@ -22808,6 +22809,9 @@ async function main() {
     // every registered per-object part (Render::viewer_pos = the camera).
     sceneManager.camera.getWorldPosition(datLightViewerPos);
     degradeLod.tick(dt);
+    // DreamWeave perf (?npclod=): creatures cap the Degrade Distance shift (dreamweave/perf/npcLod.ts); the player, the selected target
+    // and what the player holds are never marked. Off: the cap is null and no object is touched.
+    syncNpcLodFrame(degradeLod, serverObjectManager, selectedObjectId());
     // BUG.chargen-preview-after-sweep — only the world scene's parts take the
     // world camera's distance; the UI viewports' own scenes stay at level 0.
     degradeLod.updateParts(datLightViewerPos, sceneManager.scene);

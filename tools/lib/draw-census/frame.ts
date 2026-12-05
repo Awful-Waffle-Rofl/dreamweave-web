@@ -15,6 +15,7 @@ import { setCellStencilClip } from '../../../packages/renderer/src/world/PortalP
 import { DoorwayRectCull, doorwayCullConditions, doorwayCullEnabled } from '../../../packages/renderer/src/dreamweave/world/doorwayRectCull.js';
 import { syncFurnitureClip } from '../../../packages/renderer/src/dreamweave/world/furnitureClip.js';
 import { syncObjectClip, type ObjectClipObject } from '../../../packages/renderer/src/dreamweave/world/objectClip.js';
+import { syncNpcLodFrame } from '../../../packages/renderer/src/dreamweave/perf/npcLod.js';
 import type { CensusWorld } from './world.js';
 
 /** A camera pose: the default retail rig behind a player at (x, z) facing `yaw`, or a recorded live camera. */
@@ -32,7 +33,7 @@ export interface FrameState {
   /** The replayed server objects (ServerObjectManager), or null when none are modeled. */
   objects?: {
     updateInteriorVisibility(cellDrawn: (objCellId: number) => boolean | undefined): void;
-    getAllObjects(): Map<number, ObjectClipObject>;
+    getAllObjects(): Map<number, ObjectClipObject & { itemType: number; wielderId?: number }>;
     ownGuids(): readonly number[];
   } | null;
   /** The DreamWeave doorway-rectangle wall cull (main.ts:22528); default on, as the DreamWeave edition ships it. */
@@ -41,6 +42,10 @@ export interface FrameState {
   furnitureClip?: boolean;
   /** The DreamWeave server-object clip (main.ts applyDoorwayRectCull's safeSyncObjectClip); default on. */
   objectClip?: boolean;
+  /** DreamWeave ?npclod=: override the page switch and cap (tools/probe-npc-lod.ts sweeps caps in one world). Default: the page's switch. */
+  npcLod?: { on: boolean; capM: number };
+  /** The selected target's guid (main.ts selectedObjectId); 0 = none. */
+  selectedGuid?: number;
 }
 
 /** main.ts:3115-3136 feedTerrainCollision, into a collision of the census's own (the player's ground height). */
@@ -171,6 +176,8 @@ export function frameStep(world: CensusWorld, st: FrameState, dt = 1 / 60): void
 
   // main.ts:22486-22498 - degrade levels from the camera position.
   world.degradeLod.tick(dt);
+  // DreamWeave ?npclod=: creatures cap the Degrade Distance shift. Off in the census (no edition set): the cap is null, nothing is marked.
+  syncNpcLodFrame(world.degradeLod, st.objects ?? null, st.selectedGuid ?? 0, st.npcLod?.on, st.npcLod?.capM);
   world.degradeLod.updateParts(viewerPos, world.sceneManager.scene);
   world.sceneryPool.updateLod(viewerPos);
   world.staticsPool.updateLod(viewerPos);

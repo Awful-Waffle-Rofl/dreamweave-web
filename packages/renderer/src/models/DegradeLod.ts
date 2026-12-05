@@ -480,10 +480,11 @@ const _ws = new THREE.Vector3();
 const _bq = new THREE.Quaternion();
 const _inv = new THREE.Quaternion();
 const _op = new THREE.Vector3();
-/** updateParts ancestor-walk bits (per-parent memo). */
+/** updateParts ancestor-walk bits (per-parent memo). ANC_NPC_LOD: an ancestor carries NPC_LOD_KEY (read only while npcDegradeCap is set). */
 const ANC_IN_SCENE = 1;
 const ANC_EXCLUDED = 2;
 const ANC_LAND_CELL = 4;
+const ANC_NPC_LOD = 8;
 
 /**
  * PERF.integrated-gpu-cpu-bound — the `scale.y` Matrix4.decompose would give
@@ -530,6 +531,8 @@ export class DegradeLod {
    *  viewer distance (RenderDeviceD3D::UpdateObjCell). Unset = an env-cell
    *  object, always the per-object distance. */
   static readonly LAND_CELL_KEY = 'acLandCell';
+  /** DreamWeave perf (`?npclod=`, dreamweave/perf/npcLod.ts): marks an object root whose parts take `npcDegradeCap`. */
+  static readonly NPC_LOD_KEY = 'acNpcLod';
 
   readonly controller = new DegMulController();
   private _prefs: DegradePrefs = { ...RETAIL_DEGRADE_PREFS };
@@ -537,6 +540,12 @@ export class DegradeLod {
   forceLevel = -1;
   /** SmartBox::DisableDegrades / degrades_disabled. */
   disabled = false;
+  /**
+   * DreamWeave perf-lab candidate 9 (dreamweave/perf/npcLod.ts, `?npclod=`): the cap in metres on the Degrade Distance preference for the
+   * parts of an object marked `NPC_LOD_KEY`, so a distant creature takes its dats' own lower levels sooner than the tier's shift would let
+   * it. null = off: every part takes the preference as retail does (the only value outside the DreamWeave edition).
+   */
+  npcDegradeCap: number | null = null;
 
   private chains = new LruMap<number, DegradeChain | null>(4096);
   private parts = new Set<PartEntry>();
@@ -594,9 +603,11 @@ export class DegradeLod {
     return this.degradeDistanceShift ? this._prefs.degradeDistance : 0;
   }
 
-  /** Select a level for one part at `distance` (already divided by scale z). */
-  levelFor(chain: DegradeChain, distance: number): number {
-    return selectDegradeLevel(chain.degrades, distance, this.effectiveDegradeDistance, this.bias, this.forceLevel, this.disabled);
+  /** Select a level for one part at `distance` (already divided by scale z). `npc`: the part belongs to a marked creature (npcDegradeCap). */
+  levelFor(chain: DegradeChain, distance: number, npc: boolean = false): number {
+    let shift = this.effectiveDegradeDistance;
+    if (npc && this.npcDegradeCap !== null && this.npcDegradeCap < shift) shift = this.npcDegradeCap;
+    return selectDegradeLevel(chain.degrades, distance, shift, this.bias, this.forceLevel, this.disabled);
   }
 
   /** Render::object_distance_2dsq as the controller currently holds it. */
@@ -736,6 +747,7 @@ export class DegradeLod {
           while (true) {
             if (root.userData[DegradeLod.NO_DEGRADE_KEY]) bits |= ANC_EXCLUDED;
             if (root.userData[DegradeLod.LAND_CELL_KEY]) bits |= ANC_LAND_CELL;
+            if (root.userData[DegradeLod.NPC_LOD_KEY]) bits |= ANC_NPC_LOD;
             if (!root.parent) break;
             root = root.parent;
           }
@@ -774,7 +786,7 @@ export class DegradeLod {
           _d.copy(entry.chain.sortCenter).applyMatrix4(part.matrixWorld);
           dist = _d.distanceTo(viewerPos) / scaleZ;
         }
-        level = this.levelFor(entry.chain, dist);
+        level = this.levelFor(entry.chain, dist, (bits & ANC_NPC_LOD) !== 0);
       }
       if (level !== entry.level) this.applyLevel(entry, level);
       const mode = entry.chain.degrades[entry.level]?.degradeMode ?? DegradeMode.Normal;
