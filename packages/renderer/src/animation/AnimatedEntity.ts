@@ -97,6 +97,20 @@ export class AnimatedEntity {
   }
 
   /**
+   * Pose the parts from the sequence's CURRENT frame without advancing it: no step, no hooks, no root motion.
+   * Retail does this on every `CPhysicsObj::set_frame` / `add_obj_to_cell` / `InitObjectEnd` (`CPartArray::SetFrame @ 00519310`
+   * -> `UpdateParts @ 005190f0` reads `CSequence::get_curr_animframe @ 00524970`, the placement frame only when the sequence has
+   * no animation), and `DoObjDescChanges @ 00519210` swaps the parts but leaves the sequence, so a rebuilt part shows the
+   * pose the object already had. An object the 96 m activity gate holds inactive never reaches `update()`, so the creation and
+   * the appearance rebuild pose it through this.
+   */
+  poseCurrent(): void {
+    const transforms = this.motionManager.getPartTransforms();
+    if (transforms.length === 0) return;
+    this.applyPartTransforms(transforms);
+  }
+
+  /**
    * Apply per-part Frame transforms to Three.js child objects.
    * Converts AC coordinate system (Z-up) to Three.js (Y-up).
    */

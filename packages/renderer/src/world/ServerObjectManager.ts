@@ -2100,7 +2100,12 @@ export class ServerObjectManager {
           // AnimatedEntity moves to the new group (the local player's is
           // re-collected in place by main.ts, not rebuilt here).
           const animated = this.animatedObjects.get(obj.guid);
-          if (animated && obj.guid !== this.localPlayerGuid && obj.mesh instanceof THREE.Group) animated.rebind(obj.mesh);
+          if (animated && obj.guid !== this.localPlayerGuid && obj.mesh instanceof THREE.Group) {
+            animated.rebind(obj.mesh);
+            // The new parts hold the object's current pose (retail DoObjDescChanges keeps the sequence), also while the
+            // activity gate keeps the object from stepping (dreamweave/perf/activityGate.ts).
+            animated.poseCurrent();
+          }
         }
       } catch (err) {
         obj.mesh = null;
@@ -3877,6 +3882,9 @@ export class ServerObjectManager {
       const animated = new AnimatedEntity(obj.mesh, this.portalDb);
       const ok = animated.initFromMotionTable(motionTableId);
       if (ok) {
+        // InitObjectEnd / set_frame pose the parts from the default state's first frame (CPartArray::SetFrame @ 00519310),
+        // not the placement frame: an object created beyond the activity gate's range never steps to get it.
+        animated.poseCurrent();
         this.animatedObjects.set(obj.guid, animated);
         this.onAnimatedObjectReady?.(obj, animated.motionManager);
         // CSequence::execute_hooks → CAnimHook::Execute on this object; the

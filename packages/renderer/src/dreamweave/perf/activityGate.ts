@@ -6,7 +6,9 @@
  * What retail does (decomp, re-read with `decomp.mjs show`):
  *  - `CPhysicsObj::update_object @ 00515d10` measures the 3D distance from the object to the PLAYER object (not the camera). At 96.0 m
  *    or less (`<= 96.0`) it calls `set_active(1)`; beyond it, it clears the active bit (transient_state 0x80). An object with no cell,
- *    or a parented one, is never active.
+ *    a parented one, or one in the Frozen state (state bit 0x1000000) is never active. Two clauses are deliberate non-ports: the
+ *    `|| obj_maint->is_active == 0` that activates everything (`SmartBox` test mode only, never in play), and the Frozen skip (this
+ *    client already skips the no-cell and parented objects, and has never treated a Frozen one differently here).
  *  - `CPhysicsObj::UpdateObjectInternal @ 005156b0` does its work only while that bit is set: UpdatePositionInternal (the sequence's
  *    root motion, the velocity quanta, the interpolation / sticky / constraint offsets), `CPartArray::Update` (the animation sequence
  *    and its hooks, the part pose), the transition (collision) step, `MovementManager::UseTime` (MoveTo), the detection / targeting
@@ -14,6 +16,10 @@
  *    `ScriptManager::UpdateScripts`, which are separate loops here (nothing this gate skips feeds them).
  *  - `CPhysicsObj::set_active @ 0050fc40` re-stamps `update_time` when an object turns active, and update_object itself advances
  *    `update_time` every call, so reactivation never catches up: no burst of steps, no burst of hooks.
+ *  - A creature or part posed while inactive keeps what `CPartArray::SetFrame @ 00519310` gave it: `set_frame`, `add_obj_to_cell` and
+ *    `InitObjectEnd @ 0050ffe0` pose the parts from `CSequence::get_curr_animframe @ 00524970` (the default state's first frame once the
+ *    motion table is initialised, the placement frame before), and `CPartArray::DoObjDescChanges @ 00519210` swaps parts without
+ *    touching the sequence. AnimatedEntity.poseCurrent does that for a creation and an appearance rebuild (no step, no hooks).
  *  - `CPhysicsObj::MoveOrTeleport @ 00516330` (a received position) interpolates only when the object's CACHED `player_distance`
  *    (the value update_object measured, from where the object stands now) is under 96 m, and otherwise snaps with
  *    `SetPositionSimple`. world/RemotePhysics.ts already ports that rule (MAX_PHYSICS_DISTANCE).
@@ -23,8 +29,12 @@
  *
  * What ServerObjectManager.updateAnimations does with it: an object that is more than 96 m from the player skips its whole update
  * (the MoveTo step, the sequence step and part pose, the physics step and the mesh sync); a position received for it still reaches the
- * mesh (a snap is placed at once, applyPositionUpdate). Time is the frame's `dt` everywhere in that path, so the first frame back
- * inside the range is an ordinary single step.
+ * mesh (a snap is placed at once, applyPositionUpdate). Time is the frame's `dt` in the animation, physics and interpolation paths, so
+ * the first frame back inside the range is an ordinary single step. The absolute clocks are the sticky timeout, the placement wait
+ * and `MoveToManager.checkProgressMade` (performance.now); retail's `MoveToManager::CheckProgressMade @ 005290f0` also reads the
+ * absolute `Timer::cur_time` (previous_distance_time, original_distance_time) and runs only under `MovementManager::UseTime`, which
+ * an inactive object skips, so a MoveTo that was inactive for seconds sees the same stale progress timestamps in retail: a
+ * retail-matching delay of its arrival check, not a bug.
  *
  * Not ported: missiles (`updateProjectiles` flies them on their own loop) and the default-animation loop (see animate_static_object).
  *
@@ -39,6 +49,15 @@ export const ACTIVITY_GATE_DREAMWEAVE_DEFAULT = true;
 
 /** `?activitygate=`: objects beyond the retail activity range are not stepped (ServerObjectManager.activityGate). */
 export const activityGateOn: () => boolean = pagePerfSwitch('activitygate', ACTIVITY_GATE_DREAMWEAVE_DEFAULT);
+
+/**
+ * Install the gate on a ServerObjectManager: main.ts calls this once, with the page's switch. A function (not a bare assignment in
+ * main.ts) so a test sees what the runtime receives. Returns the value set.
+ */
+export function installActivityGate(som: { activityGate: boolean }, on: boolean = activityGateOn()): boolean {
+  som.activityGate = on;
+  return on;
+}
 
 /** `update_object @ 00515d10`: the range in metres, inclusive (the same constant `MoveOrTeleport @ 00516330` uses). */
 export const ACTIVITY_RANGE_M = MAX_PHYSICS_DISTANCE;

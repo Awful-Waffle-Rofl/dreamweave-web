@@ -17,7 +17,7 @@ import { ServerObjectManager } from '../packages/renderer/src/world/ServerObject
 import { MotionManager } from '../packages/renderer/src/animation/MotionManager.js';
 import { MotionCommand } from '../packages/renderer/src/animation/MotionCommands.js';
 import { AnimatedEntity } from '../packages/renderer/src/animation/AnimatedEntity.js';
-import { ACTIVITY_GATE_DREAMWEAVE_DEFAULT, ACTIVITY_RANGE_M, physicsActive } from '../packages/renderer/src/dreamweave/perf/activityGate.js';
+import { ACTIVITY_GATE_DREAMWEAVE_DEFAULT, ACTIVITY_RANGE_M, installActivityGate, physicsActive } from '../packages/renderer/src/dreamweave/perf/activityGate.js';
 import { MAX_PHYSICS_DISTANCE } from '../packages/renderer/src/world/RemotePhysics.js';
 import { perfSwitchOn } from '../packages/renderer/src/dreamweave/perf/perfSwitch.js';
 import { PhysicsState } from '@ac/shared';
@@ -75,9 +75,9 @@ function newManager(group: () => THREE.Group = () => new THREE.Group()): ServerO
   return som;
 }
 
-function createAt(som: ServerObjectManager, guid: number, x = 100, y = 100): void {
+function createAt(som: ServerObjectManager, guid: number, x = 100, y = 100, motionTableId = 0): void {
   som.createObject({
-    guid, name: 'Far Walker', weenieClassId: 1, itemType: 0x10, setupId: 0x02000001, motionTableId: 0,
+    guid, name: 'Far Walker', weenieClassId: 1, itemType: 0x10, setupId: 0x02000001, motionTableId,
     position: { landblock: LB, x, y, z: 10, rw: 1, rx: 0, ry: 0, rz: 0 },
     physicsState: PhysicsState.Gravity, timestamps: [1, 1, 1, 1, 1, 1, 1, 1, 1],
     subPalettes: [], textureChanges: [], animPartChanges: [], objScale: 1, useRadius: 0.6,
@@ -223,6 +223,96 @@ describe('ServerObjectManager.updateAnimations - the 96 m activity gate', () => 
   });
 });
 
+describe('installActivityGate - what main.ts hands the manager', () => {
+  it('on: an object 96.1 m from the player is not stepped; off: the same object is stepped (the manager default is off)', () => {
+    for (const [on, steps] of [[true, 0], [false, 30]] as const) {
+      const som = newManager();
+      createAt(som, GUID);
+      const fake = fakeEntity();
+      som.registerAnimatedEntity(GUID, fake.ent as never);
+      const obj = som.getObject(GUID)!;
+      playerAt(som, obj, { d: 96.1 });
+      expect(som.activityGate).toBe(false);
+      expect(installActivityGate(som, on)).toBe(on);
+      expect(som.activityGate).toBe(on);
+      for (let i = 0; i < 30; i++) som.updateAnimations(1 / 60);
+      expect(fake.calls.length, `on=${on}`).toBe(steps);
+    }
+  });
+});
+
+describe('a position received with the gate on follows MoveOrTeleport @ 00516330', () => {
+  const grounded = 0x4;
+  const base = 0xA9 * 192;
+  const pos = (x: number, seq: number) => ({
+    guid: GUID, flags: grounded, landblock: LB, x, y: 100, z: 10, rw: 1, rx: 0, ry: 0, rz: 0,
+    instanceSequence: 1, positionSequence: seq, teleportSequence: 1, forcePositionSequence: 0,
+  });
+  it('an active object (50 m) given a spot 5 m from where it stands slides there over frames: interpolate, not snap', () => {
+    const r = rig(true); r.st.d = 50; r.run(2);
+    r.som.updatePosition(pos(105, 2));
+    expect(r.obj.mesh!.position.x).toBeCloseTo(base + 100, 4); // not placed at once
+    r.run(1);
+    expect(r.obj.mesh!.position.x).toBeGreaterThan(base + 100);
+    expect(r.obj.mesh!.position.x).toBeLessThan(base + 105);
+  });
+  it('a near object (50 m from the player) given a spot 150 m from the player still interpolates: the distance is from where the body stands', () => {
+    // x = 0 is 100 m west of the body, so 150 m from the player 50 m east of it; player_distance is the cached 50 m (< 96).
+    const r = rig(true); r.st.d = 50; r.run(2);
+    r.som.updatePosition(pos(0, 2));
+    expect(r.obj.mesh!.position.x).toBeCloseTo(base + 100, 4); // not snapped to base + 0
+    r.run(1);
+    expect(r.obj.mesh!.position.x).toBeLessThan(base + 100);
+    expect(r.obj.mesh!.position.x).toBeGreaterThan(base + 0);
+  });
+  it('an inactive object (150 m) given a spot 150 m from the player snaps, as before', () => {
+    const r = rig(true); r.st.d = 150; r.run(2);
+    r.som.updatePosition(pos(0, 2));
+    expect(r.obj.mesh!.position.x).toBeCloseTo(base + 0, 4);
+  });
+});
+
+describe('an object posed while inactive keeps the pose retail gives it', () => {
+  const GUID3 = 0x50000003;
+  const twoParts = () => {
+    const g = new THREE.Group();
+    for (let i = 0; i < 2; i++) { const p = new THREE.Group(); p.name = `part_${i}`; g.add(p); }
+    return g;
+  };
+  const frames = [0, 1].map((i) => ({ origin: { x: 0, y: 0, z: 1 + i }, orientation: { w: 1, x: 0, y: 0, z: 0 } }));
+  const desc = (seq: number) => ({ guid: GUID3, basePalette: 0, subPalettes: [], textureChanges: [], animPartChanges: [], visualDescSequence: seq } as never);
+  it('an appearance rebuild beyond 96 m poses the new parts from the sequence at once, without stepping it', () => {
+    const smr = { createSetupMeshWithOverrides: twoParts, loadSetupModel: () => null };
+    const som = new ServerObjectManager(smr as never, { loadPaletteColors: () => null } as never, new THREE.Scene());
+    const obj = som.createObject({
+      guid: GUID3, name: 'Far Partner', weenieClassId: 1, itemType: 0x10, position: { landblock: LB, x: 100, y: 100, z: 10, rw: 1, rx: 0, ry: 0, rz: 0 }, setupId: 0x02000001,
+      motionTableId: 0, iconId: 0, physicsState: 0, objectDescFlags: 0, radarColor: 0, radarBehavior: 0,
+      basePalette: 0, subPalettes: [], textureChanges: [], animPartChanges: [], containerId: 0,
+      wielderId: 0, currentWieldedLocation: 0, parentLocation: 0, validLocations: 0, stackSize: 0,
+      maxStackSize: 0, value: 0, burden: 0, uiEffects: 0, usable: 0, velocityX: 0, velocityY: 0,
+      velocityZ: 0, soundTableId: 0, objScale: 1, translucency: 0, defaultScript: 0,
+      defaultScriptIntensity: 1, iconOverlayId: 0, iconUnderlayId: 0,
+    } as never)!;
+    const animated = new AnimatedEntity(obj.mesh as THREE.Group, {} as never);
+    const steps = { n: 0 };
+    animated.motionManager.update = () => { steps.n++; };
+    animated.motionManager.getPartTransforms = () => frames as never;
+    som.registerAnimatedEntity(GUID3, animated);
+    som.activityGate = true;
+    playerAt(som, obj, { d: 200 });
+    const old = obj.mesh!;
+    som.updateAppearance(desc(1));
+    expect(obj.mesh).not.toBe(old);
+    const parts = () => obj.mesh!.children.filter((c) => /^part_\d$/.test(c.name));
+    expect(parts().map((p) => p.position.y)).toEqual([1, 2]);
+    expect(steps.n).toBe(0);
+    for (let i = 0; i < 10; i++) som.updateAnimations(1 / 60);
+    expect(som.inactiveLastFrame).toBe(1);
+    expect(steps.n).toBe(0); // and it is still not stepped
+    expect(parts().map((p) => p.position.y)).toEqual([1, 2]);
+  });
+});
+
 describe('switch off is identical to no gate', () => {
   /** What an observer sees of the creature after each frame: update count, body, mesh. */
   const trace = (r: ReturnType<typeof rig>, frames: number, d: number) => {
@@ -300,6 +390,45 @@ describe.skipIf(!hasDat)('real motion table 0x09000001 - an inactive running cre
     expect(spy).toHaveBeenCalledTimes(1);
     expect(spy.mock.calls[0][0]).toBe(1 / 60);
     expect(poseOf(w.e)).not.toEqual(pose);
+  });
+
+  it('poseCurrent poses the parts from the sequence frame without a step, a hook or a frame change', () => {
+    const { e, n } = counted();
+    const rest = poseOf(e);
+    const frame = e.motionManager.animationPlayer.currentFrameIndex;
+    e.poseCurrent();
+    expect(poseOf(e)).not.toEqual(rest); // the idle cycle's first frame is not the identity pose
+    expect(e.motionManager.animationPlayer.currentFrameIndex).toBe(frame);
+    expect(n.hooks).toBe(0);
+    // It is the pose update(0) would give, and a rebuilt group takes the same pose.
+    const g2 = new THREE.Group();
+    for (let i = 0; i < 34; i++) { const p = new THREE.Object3D(); p.name = `part_${i}`; g2.add(p); }
+    const pose = poseOf(e);
+    e.rebind(g2);
+    e.poseCurrent();
+    expect(poseOf(e)).toEqual(pose);
+    expect(n.hooks).toBe(0);
+  });
+
+  it('an object created beyond 96 m is posed from its default state on creation, with no hook fired and no step', () => {
+    const group = new THREE.Group();
+    for (let i = 0; i < 34; i++) { const p = new THREE.Object3D(); p.name = `part_${i}`; group.add(p); }
+    const rest = poseOf({ group } as AnimatedEntity);
+    const som = newManager(() => group);
+    som.setPortalDb(openDat(DAT_PATHS.portal));
+    som.activityGate = true;
+    som.localPlayerPosition = () => ({ x: 0xA9 * 192 + 100 + 300, z: 0xB4 * 192 + 100, y: 10, radius: 0.45, height: 1.8 });
+    createAt(som, GUID, 100, 100, 0x09000001);
+    const made = som.getAnimated(GUID);
+    expect(made).toBeDefined();
+    // The manager built its own AnimatedEntity on the group `buildMesh` returned: its parts are posed, not at rest.
+    expect(poseOf({ group } as AnimatedEntity)).not.toEqual(rest);
+    const hooks = { n: 0 };
+    made!.motionManager.onHook(() => { hooks.n++; });
+    for (let i = 0; i < 30; i++) som.updateAnimations(1 / 60);
+    expect(som.inactiveLastFrame).toBe(1);
+    expect(made!.motionManager.animationPlayer.currentFrameIndex).toBe(0);
+    expect(hooks.n).toBe(0);
   });
 
   it('reactivation fires exactly the hooks a creature that never went inactive fires: no burst of frames or hooks', () => {
