@@ -11,7 +11,8 @@
  */
 import { getOutsideCellId, gidToLcoord, MAP_HOUSE_ICON_MEDIA, positionIsValid, type CellPosition } from '../../ui/MapMarkers.ts';
 import { houseToMapHouse } from './mapCells.ts';
-import { MapView } from './MapView.ts';
+import { MapView, type MapPin } from './MapView.ts';
+import { applyMapCursor } from '../pins/pinCursor.ts';
 import { panelZ, type Cell, type MapView as MapViewState } from './mapViewModel.ts';
 import { loadWorldMapMarkers } from './worldMapMarkers.ts';
 import { RETRY_MIN_MS, worldMapImage, type WorldMapImageStore } from './worldMapImage.ts';
@@ -46,6 +47,14 @@ export interface EnhancedMapHost {
   houseLabel(): string;
   /** A PSR's click on a cell: GameUI gates it and sends the teleport. */
   teleportToCell(gid: number): void;
+  /** True when a click on the map teleports (a PSR or admin): then the click never opens the add-pin popover. */
+  teleportAllowed?(): boolean;
+  /** DreamWeave world pins: a click that does not teleport. GameUI opens the add-pin popover when pins are on. */
+  pinAtCell?(gid: number, at: { clientX: number; clientY: number }): void;
+  /** True while the map shows the pin cursor: DreamWeave, pins on, and the click does not teleport. */
+  pinCursor?(): boolean;
+  /** The pins to draw now (read when the view is created; later changes arrive through setPins). */
+  pins?(): readonly MapPin[];
   /** The pop-out button. */
   toggleWorldMap(): void;
   /** The image store is unavailable: GameUI rebuilds the page as retail. */
@@ -120,6 +129,8 @@ export class EnhancedMapPanel {
 
   private pose: { x: number; y: number; outside: boolean } | null = null;
   private houseCell: Cell | null = null;
+  private pinsLatest: readonly MapPin[] | null = null;
+  private dragging = false;
   private readonly icons = new Map<number, HTMLImageElement>();
 
   constructor(host: EnhancedMapHost) {
@@ -228,6 +239,12 @@ export class EnhancedMapPanel {
     this.view?.setPlayerPose(p.x, p.y, 0, outside);
   }
 
+  /** The world pins to draw (the host passes a new list only when the pin store changed). */
+  setPins(pins: readonly MapPin[]): void {
+    this.pinsLatest = pins;
+    this.view?.setPins(pins);
+  }
+
   /** The house position (gmMapUI's m_HousePosition) or null; the icon sits on its outside cell's centre. */
   setHousePosition(position: CellPosition | null): void {
     this.houseCell = null;
@@ -267,10 +284,21 @@ export class EnhancedMapPanel {
     this.view = view;
     view.callbacks = {
       onHover: (text) => { if (this.view) this.host.tooltip(this.view.canvas, text); },
-      onClickCell: (gid) => { if (gid !== null) this.host.teleportToCell(gid); },
+      onClickCell: (gid, at) => {
+        if (gid === null) return;
+        // A user who can teleport gets the teleport and never the popover.
+        if (this.host.teleportAllowed?.()) this.host.teleportToCell(gid);
+        else if (this.host.pinAtCell) this.host.pinAtCell(gid, at);
+        else this.host.teleportToCell(gid);
+      },
       onViewChange: () => this.refreshChrome(),
+      onDragChange: (d) => { this.dragging = d; this.refreshChrome(); },
     };
     view.canvas.dataset.acTooltipDelay = '0';
+    // The pin cursor follows the host's answer, which can change at any time (the feature, a PSR grant): ask on entry.
+    view.canvas.addEventListener('pointerenter', () => this.refreshChrome());
+    const pins = this.pinsLatest ?? this.host.pins?.();
+    if (pins) view.setPins(pins);
     this.unsubStore = this.store.onChange(() => this.checkStore());
     if (this.pose) view.setPlayerPose(this.pose.x, this.pose.y, 0, this.pose.outside);
     if (this.houseCell) view.setHouse({ cell: this.houseCell, iconId: MAP_HOUSE_ICON_MEDIA });
@@ -324,7 +352,7 @@ export class EnhancedMapPanel {
       this.readout.textContent = `${z.toFixed(1)}x${v.locked ? ' - locked' : ''}`;
     }
     this.lockBtn?.setAttribute('aria-pressed', v.locked ? 'true' : 'false');
-    view.canvas.style.cursor = zoomed ? 'grab' : 'default';
+    applyMapCursor(view.canvas, { zoomed, dragging: this.dragging, pin: !!this.host.pinCursor?.(), base: 'default' });
   }
 }
 

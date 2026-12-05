@@ -1,13 +1,14 @@
-/** DreamWeave world pins: placing from the map panel (right-click) and from coordinates in chat, and drawing pins on the map. */
+/** DreamWeave world pins: map pixels to pin coordinates, and drawing pins on the map (the map's click is in verify-dreamweave-pins-map-popover.ts). */
 import { describe, expect, it } from 'vitest';
 import { loadDomWindow } from './_harness/dom.js';
 import { MAP_MARKER_AREA, MAP_MARKER_AREA_1999, placeMarkerOnMap } from '../packages/renderer/src/ui/MapMarkers.js';
 import { PinFlag, PinOp, type PinEntry } from '../packages/renderer/src/dreamweave/pins/pinWire.js';
 import { PIN_COLORS } from '../packages/renderer/src/dreamweave/pins/pinPlacement.js';
 import {
-  PIN_MAP_ICON_SIZE, attachMapPinPlacement, chatTextPinCoords, decorateChatRowWithPin, mapPixelToPinCoords,
-  pinMapMarkers, renderPinMapIcons, type PinsMapHost,
+  PIN_MAP_ICON_SIZE, mapPixelToPinCoords,
+  pinMapMarkers, renderPinMapIcons,
 } from '../packages/renderer/src/dreamweave/pins/pinMapChat.js';
+import { pinsToMapPins } from '../packages/renderer/src/dreamweave/pins/pinMapView.js';
 
 const A = MAP_MARKER_AREA;
 function pin(over: Partial<PinEntry> = {}): PinEntry {
@@ -47,71 +48,28 @@ describe('mapPixelToPinCoords', () => {
   });
 });
 
-describe('chatTextPinCoords', () => {
-  it('chatText_findsCoordsInSentence', () => {
-    expect(chatTextPinCoords('Meet at 42.1N, 33.6E now')).toEqual({ ns: 42.1, ew: 33.6 });
-    expect(chatTextPinCoords('Go 12.5S 7.5W, or 40N 40E')).toEqual({ ns: -12.5, ew: -7.5 });
-  });
-  it('chatText_noCoords_null', () => {
-    expect(chatTextPinCoords('hello there')).toBeNull();
-    expect(chatTextPinCoords('')).toBeNull();
-  });
-});
-
-function host(over: Partial<PinsMapHost> = {}) {
-  const placed: Array<{ ns: number; ew: number }> = [];
-  const h: PinsMapHost = { active: () => true, place: (ns, ew) => { placed.push({ ns, ew }); }, entries: () => [], version: () => 0, ...over };
-  return { h, placed };
-}
-
-describe('attachMapPinPlacement', () => {
-  async function canvasIn() {
-    const win = await loadDomWindow();
-    const canvas = win.document.createElement('canvas') as HTMLCanvasElement;
-    canvas.getBoundingClientRect = () => ({ left: 10, top: 20, width: 257, height: 267, right: 267, bottom: 287, x: 10, y: 20, toJSON() { return {}; } }) as DOMRect;
-    return { win, canvas };
-  }
-  const cfg = { width: 257, height: 267, map: () => ({ area: A, placement: 'eor' as const }) };
-  const down = (win: any, canvas: HTMLCanvasElement, button: number, x: number, y: number) =>
-    canvas.dispatchEvent(new win.MouseEvent('pointerdown', { button, clientX: x, clientY: y, bubbles: true }));
-
-  it('mapRightClick_sendsSetMapWithClickedCoords', async () => {
-    const { win, canvas } = await canvasIn();
-    const { h, placed } = host();
-    attachMapPinPlacement(canvas, cfg, h);
-    down(win, canvas, 2, 10 + (A.x0 + A.x1 + 1) / 2, 20 + (A.y0 + A.y1 + 1) / 2);
-    expect(placed).toHaveLength(1);
-    expect(Math.abs(placed[0].ew)).toBeLessThanOrEqual(0.15);
-  });
-
-  it('mapRightClick_nonDreamWeave_noop', async () => {
-    const { win, canvas } = await canvasIn();
-    const { h, placed } = host({ active: () => false });
-    attachMapPinPlacement(canvas, cfg, h);
-    down(win, canvas, 2, 10 + 100, 20 + 100);
-    expect(placed).toEqual([]);
-  });
-
-  it('mapLeftClick_isNotAPin_andOutsideAreaIsIgnored', async () => {
-    const { win, canvas } = await canvasIn();
-    const { h, placed } = host();
-    attachMapPinPlacement(canvas, cfg, h);
-    down(win, canvas, 0, 10 + 100, 20 + 100);
-    down(win, canvas, 2, 10 + 1, 20 + 1); // outside the marker box
-    expect(placed).toEqual([]);
-  });
-});
-
 describe('pinMapMarkers / renderPinMapIcons', () => {
-  it('markers_skipHiddenIndoorOtherRealm_andUseSlotColours', () => {
+  it('markers_sameRuleAsTheEnhancedMap_indoorAtOutdoorCell_noCellSkipped', () => {
+    const set = [
+      pin({ slot: 1 }),
+      pin({ slot: 2, flags: PinFlag.Indoor, cellId: 0xa9b40105, x: 100, y: 100, label: 'Inn' }),
+      pin({ slot: 3, flags: PinFlag.Indoor, cellId: 0 }),
+      pin({ slot: 4, flags: PinFlag.Hidden }), pin({ slot: 5, flags: PinFlag.OtherRealm }),
+    ];
+    const markers = pinMapMarkers(set, A, 'eor');
+    expect(markers.map((x) => x.label)).toEqual(pinsToMapPins(set).map((x) => x.label));
+    expect(markers.map((x) => x.slot)).toEqual([1, 2]);
+  });
+
+  it('markers_skipHiddenOtherRealm_drawIndoor_andUseSlotColours', () => {
     const m = pinMapMarkers([
       pin({ slot: 1 }), pin({ slot: 2, flags: PinFlag.Hidden }), pin({ slot: 3, flags: PinFlag.Indoor }),
       pin({ slot: 4, flags: PinFlag.OtherRealm }), pin({ slot: 5, flags: PinFlag.Quest, label: 'Q' }),
     ], A, 'eor');
-    expect(m.map((x) => x.slot)).toEqual([1, 5]);
+    expect(m.map((x) => x.slot)).toEqual([1, 3, 5]);
     expect(m[0].colour).toBe(PIN_COLORS[0]);
-    expect(m[1].colour).toBe(PIN_COLORS[4]);
-    expect(m[1].label).toBe('Q');
+    expect(m[2].colour).toBe(PIN_COLORS[4]);
+    expect(m[2].label).toBe('Q');
     // the icon sits inside the map box
     expect(m[0].x).toBeGreaterThanOrEqual(A.x0 - PIN_MAP_ICON_SIZE);
     expect(m[0].x).toBeLessThanOrEqual(A.x1);
@@ -132,36 +90,6 @@ describe('pinMapMarkers / renderPinMapIcons', () => {
     expect(el.style.pointerEvents).toBe('none');
     renderPinMapIcons(box, { left: 21, top: 36 }, []);
     expect(box.querySelectorAll('[data-pin-map]')).toHaveLength(0);
-  });
-});
-
-describe('decorateChatRowWithPin', () => {
-  async function row(text: string) {
-    const win = await loadDomWindow();
-    const el = win.document.createElement('div') as HTMLElement;
-    return { win, el, text };
-  }
-
-  it('chatRow_withCoords_getsButtonThatSendsFirstPair', async () => {
-    const { win, el } = await row('x');
-    const { h, placed } = host();
-    decorateChatRowWithPin(el, 'Meet at 42.1N, 33.6E or 10N 10E', h);
-    const btn = el.querySelector('[data-pin-chat]') as HTMLElement;
-    expect(btn).not.toBeNull();
-    btn.dispatchEvent(new win.MouseEvent('click', { bubbles: true }));
-    expect(placed).toEqual([{ ns: 42.1, ew: 33.6 }]);
-  });
-
-  it('chatRow_noCoords_noButton', async () => {
-    const { el } = await row('x');
-    decorateChatRowWithPin(el, 'nothing here', host().h);
-    expect(el.querySelector('[data-pin-chat]')).toBeNull();
-  });
-
-  it('chatRow_inactiveHost_noButton_andClickGuarded', async () => {
-    const { el } = await row('x');
-    decorateChatRowWithPin(el, '1N 1E', host({ active: () => false }).h);
-    expect(el.querySelector('[data-pin-chat]')).toBeNull();
   });
 });
 

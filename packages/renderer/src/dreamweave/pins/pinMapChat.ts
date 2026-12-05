@@ -1,12 +1,10 @@
 /**
- * DreamWeave world pins: placing from the map panel and from chat, and drawing pins on the map panel.
+ * DreamWeave world pins: drawing pins on the map panel.
  *
- * GameUI keeps three one-line hooks (a right-click listener on the map canvas, the icon sync in updateMapMarkers,
- * the chat row decoration); everything else lives here so it can be tested without the panel. The host (main.ts)
- * answers `active()` (DreamWeave and the feature on), turns `place` into a SetMap request and lends the store's entries.
- * The retail left-click (PSR teleport) path is not touched.
+ * GameUI keeps one hook (the icon sync in updateMapMarkers); everything else lives here so it can be tested without the
+ * panel. The host (main.ts) answers `active()` (DreamWeave and the feature on) and lends the store's entries. The map's left-click (the popover, or the PSR
+ * teleport) is in GameUI and pinMapView.ts.
  */
-import { parseMapCoordsText } from '@ac/shared';
 import {
   gidToLcoord, getOutsideLcoord, mapClickTeleportCell, mapCoordsOfCell, placeMarkerAtCell,
   type MapMarkerArea, type MapPlacement,
@@ -17,8 +15,6 @@ import { PinFlag, type PinEntry } from './pinWire.js';
 export interface PinsMapHost {
   /** DreamWeave edition with the pins feature on for this character. */
   active(): boolean;
-  /** Sends a SetMap request for these map coordinates (north and east positive). */
-  place(ns: number, ew: number): void;
   entries(): readonly PinEntry[];
   /** Changes whenever the entries (or the feature flag) change; lets the per-frame refresh skip an unchanged store. */
   version(): number;
@@ -48,19 +44,15 @@ export function mapPixelToPinCoords(area: MapMarkerArea, px: number, py: number,
   return { ns: round1(ns), ew: round1(ew) };
 }
 
-/** The first coordinate pair in a line of chat text, or null. */
-export function chatTextPinCoords(text: string): { ns: number; ew: number } | null {
-  return parseMapCoordsText(text);
-}
-
 export interface PinMapMarker { slot: number; colour: string; label: string; x: number; y: number }
 
-/** The pins the map panel draws: outdoor ones in the viewer's realm that are not hidden, at their landscape cell. */
+/** The pins the map panel draws: those not hidden or in another realm, at their landscape cell (an indoor pin at its landblock's outdoor cell). */
 export function pinMapMarkers(entries: readonly PinEntry[], area: MapMarkerArea, placement: MapPlacement): PinMapMarker[] {
   const out: PinMapMarker[] = [];
   for (const e of entries) {
-    if (e.flags & (PinFlag.Hidden | PinFlag.Indoor | PinFlag.OtherRealm)) continue;
-    const l = getOutsideLcoord({ cell: e.cellId, x: e.x, y: e.y }) ?? gidToLcoord(e.cellId);
+    if (e.flags & (PinFlag.Hidden | PinFlag.OtherRealm)) continue;
+    // The same rule as the enhanced map and the World Map window (pinsToMapPins): an indoor pin sits at its landblock's outdoor cell.
+    const l = gidToLcoord(e.cellId) ?? getOutsideLcoord({ cell: e.cellId, x: e.x, y: e.y });
     if (!l) continue;
     const at = placeMarkerAtCell(area, { width: PIN_MAP_ICON_SIZE, height: PIN_MAP_ICON_SIZE }, l.x, l.y, placement);
     out.push({ slot: e.slot, colour: PIN_COLORS[e.slot - 1] ?? PIN_COLORS[0]!, label: e.label, x: at.x, y: at.y });
@@ -82,55 +74,6 @@ export function renderPinMapIcons(container: HTMLElement, origin: { left: number
     });
     container.appendChild(el);
   }
-}
-
-export interface MapPinPlacementConfig {
-  /** The canvas's own pixel size (the map art), for scaling the pointer. */
-  width: number;
-  height: number;
-  map: () => { area: MapMarkerArea; placement: MapPlacement };
-}
-
-/** DreamWeave right-click (pointerdown, button 2) on the map canvas: SetMap at the clicked coordinates. */
-export function attachMapPinPlacement(canvas: HTMLElement, cfg: MapPinPlacementConfig, host: PinsMapHost): void {
-  canvas.addEventListener('pointerdown', (e) => {
-    if (e.button !== 2 || !host.active()) return;
-    const rect = canvas.getBoundingClientRect();
-    if (rect.width <= 0 || rect.height <= 0) return;
-    const { area, placement } = cfg.map();
-    const c = mapPixelToPinCoords(area, (e.clientX - rect.left) * (cfg.width / rect.width), (e.clientY - rect.top) * (cfg.height / rect.height), placement);
-    if (!c) return;
-    e.preventDefault();
-    host.place(c.ns, c.ew);
-  });
-}
-
-/** A hover pin button on a chat row whose text holds coordinates; clicking it pins the first pair. */
-export function decorateChatRowWithPin(row: HTMLElement, text: string, host: PinsMapHost): void {
-  if (!host.active() || !chatTextPinCoords(text)) return;
-  const doc = row.ownerDocument;
-  const btn = doc.createElement('button');
-  btn.type = 'button';
-  btn.dataset.pinChat = '';
-  btn.textContent = 'Pin';
-  btn.title = 'Place a pin at these coordinates';
-  Object.assign(btn.style, {
-    position: 'absolute', right: '2px', top: '0', display: 'none', padding: '0 4px', fontSize: '10px',
-    lineHeight: '14px', cursor: 'pointer',
-  });
-  if (!row.style.position) row.style.position = 'relative';
-  const show = (on: boolean) => { btn.style.display = on ? 'block' : 'none'; };
-  row.addEventListener('mouseenter', () => show(true));
-  row.addEventListener('mouseleave', () => show(false));
-  // Never steal focus from the chat entry.
-  btn.addEventListener('mousedown', (e) => e.preventDefault());
-  btn.addEventListener('click', (e) => {
-    e.stopPropagation();
-    if (!host.active()) return;
-    const c = chatTextPinCoords(text);
-    if (c) host.place(c.ns, c.ew);
-  });
-  row.appendChild(btn);
 }
 
 /** Removes every pin icon from `container` (the feature went off). */

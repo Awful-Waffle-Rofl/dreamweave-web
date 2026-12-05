@@ -290,7 +290,7 @@ describe('doorway-rectangle wall cull: synthetic cases', () => {
     const far = cell(5, 7, -1, 1, 10);
     const reg = block([far.group], [DOOR()]);
     const cull = new DoorwayRectCull();
-    const on = { pageSwitch: true, debugOn: true, clipEnabled: true, landscapeVisible: true, indoorView: null, renderer };
+    const on = { pageSwitch: true, debugOn: true, clipEnabled: true, landscapeVisible: true, indoorView: null, renderer, cullCastersPage: true, cullCastersDebug: true };
     runDoorwayRectCull(cull, on, reg, cam());
     expect(far.wall.visible).toBe(false);
     // Each input that turns the cull off releases it on the next frame.

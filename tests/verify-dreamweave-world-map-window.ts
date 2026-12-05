@@ -27,6 +27,13 @@ import { WORLD_MAP_ACTION, PINS_PANEL_ACTION, PIN_TARGET_ACTION, worldMapHiddenK
 import { ACT } from '../packages/renderer/src/input/KeybindDefaults.ts';
 import { loadEraKeybinds } from '../packages/renderer/src/input/EraKeymaps.ts';
 import { GameUI } from '../packages/renderer/src/ui/GameUI.ts';
+import * as pinPopover from '../packages/renderer/src/dreamweave/pins/PinPopover.ts';
+import { openMapPopover } from '../packages/renderer/src/dreamweave/pins/pinMapView.ts';
+import { PIN_CURSOR } from '../packages/renderer/src/dreamweave/pins/pinCursor.ts';
+import { cellToScreen } from '../packages/renderer/src/dreamweave/map/mapViewModel.ts';
+
+// The add-pin popover is the host's: here it is a spy, so a test reads the anchor and the place a map click asks for.
+vi.mock('../packages/renderer/src/dreamweave/pins/PinPopover.ts', async (orig) => ({ ...(await orig<typeof import('../packages/renderer/src/dreamweave/pins/PinPopover.ts')>()), openPinPopover: vi.fn() }));
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const domWindow: any = await loadDomWindow({ innerWidth: 1024, innerHeight: 768 });
@@ -692,5 +699,121 @@ describe('Ctrl+M keybind', () => {
     const withTaken = loadEraKeybinds('eor', { getItem: () => JSON.stringify(taken), setItem: () => undefined });
     expect(withTaken.resolve('Ctrl+KeyM')).toBe(ACT.SelectNextFellow);
     expect(withTaken.getMappings(WORLD_MAP_ACTION)).toEqual([null, null, null]);
+  });
+});
+
+describe('world pins on the pop-out map', () => {
+  const clickAt = (f: Fixture, x: number, y: number): void => {
+    f.win.mapView!.canvas.dispatchEvent(new domWindow.MouseEvent('click', { clientX: x, clientY: y, bubbles: true }));
+  };
+  const open = vi.mocked(pinPopover.openPinPopover);
+  beforeEach(() => { open.mockClear(); });
+
+  it('worldMapWindow_click_opensPopover', async () => {
+    const f = fx = fixture({ pinAtCell: (gid, at) => openMapPopover(gid, at) });
+    f.win.open();
+    await settle();
+    const view = f.win.mapView!;
+    const cell = coordsToCell(33.6, 42.0);
+    view.setView({ cx: cell.x, cy: cell.y, s: 8, locked: false });
+    const p = cellToScreen(view.getContext(), view.getView(), cell.x, cell.y);
+    clickAt(f, p.x, p.y);
+    expect(open).toHaveBeenCalledTimes(1);
+    const [anchor, place] = open.mock.calls[0]!;
+    expect(anchor).toEqual({ left: p.x - 4, top: p.y - 4, width: 8, height: 8 });
+    expect(place.label).toBe('42.0N, 33.6E');
+    expect(place.northSouth).toBe(42);
+    expect(place.eastWest).toBe(33.6);
+  });
+
+  it('worldMapWindow_click_admin_opensPopover', async () => {
+    // The window has no teleport: a PSR's click opens the popover like any player's.
+    const f = fx = fixture({ pinAtCell: (gid, at) => openMapPopover(gid, at) });
+    f.win.open();
+    await settle();
+    clickAt(f, 300, 200);
+    expect(open).toHaveBeenCalledTimes(1);
+  });
+
+  it('worldMapWindow_click_dragNoPopover', async () => {
+    const f = fx = fixture({ pinAtCell: (gid, at) => openMapPopover(gid, at) });
+    f.win.open();
+    await settle();
+    const c = f.win.mapView!.canvas;
+    const fire = (type: string, x: number): void => { c.dispatchEvent(new domWindow.MouseEvent(type, { clientX: x, clientY: 200, bubbles: true })); };
+    fire('pointerdown', 300); fire('pointermove', 310); fire('pointerup', 310); fire('click', 310);
+    expect(open).not.toHaveBeenCalled();
+  });
+
+  it('cursor_pin_followsPinsEnabled (pop-out), whatever the teleport permission', async () => {
+    const pinsOn = { v: true };
+    const f = fx = fixture({ pinCursor: () => pinsOn.v });
+    f.win.open();
+    await settle();
+    const view = f.win.mapView!;
+    view.setView({ cx: 1020, cy: 1020, s: 0.34, locked: false }); // the minimum zoom: not zoomed in
+    const c = view.canvas;
+    c.dispatchEvent(new domWindow.Event('pointerenter'));
+    expect(c.style.cursor).toBe(PIN_CURSOR);
+    pinsOn.v = false;
+    c.dispatchEvent(new domWindow.Event('pointerenter'));
+    expect(c.style.cursor).toBe('grab');
+  });
+
+  it('cursor_zoomedPopout_showsGrab_unzoomedShowsPin_andClickStillOpens', async () => {
+    const f = fx = fixture({ pinCursor: () => true, pinAtCell: (gid, at) => openMapPopover(gid, at) });
+    f.win.open();
+    await settle();
+    const view = f.win.mapView!;
+    const c = view.canvas;
+    view.setView({ cx: 1020, cy: 1020, s: 0.34, locked: false }); // the minimum zoom: not zoomed in
+    c.dispatchEvent(new domWindow.Event('pointerenter'));
+    expect(c.style.cursor).toBe(PIN_CURSOR);
+    view.setView({ cx: 1020, cy: 1020, s: 8, locked: false });
+    c.dispatchEvent(new domWindow.Event('pointerenter'));
+    expect(c.style.cursor).toBe('grab');
+    const ev = (type: string, x: number): void => { c.dispatchEvent(new domWindow.MouseEvent(type, { clientX: x, clientY: 200, bubbles: true })); };
+    ev('pointerdown', 300); ev('pointermove', 310);
+    expect(c.style.cursor).toBe('grabbing');
+    ev('pointerup', 310);
+    expect(c.style.cursor).toBe('grab');
+    vi.spyOn(performance, 'now').mockReturnValue(performance.now() + 10_000); // past the drag's own click suppression
+    clickAt(f, 300, 300);
+    vi.restoreAllMocks();
+    expect(open).toHaveBeenCalledTimes(1);
+  });
+
+  it('closing the window mid-drag does not leave the next open on grabbing', async () => {
+    const f = fx = fixture({ pinCursor: () => true });
+    f.win.open();
+    await settle();
+    let view = f.win.mapView!;
+    view.setView({ cx: 1020, cy: 1020, s: 8, locked: false });
+    const ev = (type: string, x: number): void => { view.canvas.dispatchEvent(new domWindow.MouseEvent(type, { clientX: x, clientY: 200, bubbles: true })); };
+    ev('pointerdown', 300); ev('pointermove', 310);
+    expect(view.canvas.style.cursor).toBe('grabbing');
+    f.win.close();
+    f.win.open();
+    await settle();
+    view = f.win.mapView!;
+    view.setView({ cx: 1020, cy: 1020, s: 8, locked: false });
+    view.canvas.dispatchEvent(new domWindow.Event('pointerenter'));
+    expect(view.canvas.style.cursor).toBe('grab');
+  });
+
+  it('draws the host\'s pins at open and takes new ones through setPins', async () => {
+    const pin = { cell: coordsToCell(33.6, 42.0), color: '#ff4a4a', label: 'Camp' };
+    const f = fx = fixture({ pins: () => [pin] });
+    f.win.open();
+    await settle();
+    const view = f.win.mapView!;
+    const seen: Array<string | null> = [];
+    view.callbacks.onHover = (t) => seen.push(t);
+    view.setView({ cx: pin.cell.x, cy: pin.cell.y, s: 8, locked: false });
+    const p = cellToScreen(view.getContext(), view.getView(), pin.cell.x, pin.cell.y);
+    view.canvas.dispatchEvent(Object.assign(new domWindow.Event('pointermove'), { clientX: p.x, clientY: p.y }));
+    expect(seen).toEqual(['Camp']);
+    f.win.setPins([]);
+    expect(seen).toEqual(['Camp', null]);
   });
 });

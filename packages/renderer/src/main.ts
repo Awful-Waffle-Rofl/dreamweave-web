@@ -164,7 +164,8 @@ import { loadTierMeta } from './dreamweave/gfx/tierMeta.js';
 import { agentChatConsoleLine, automationChatHandled, connectScreenOrigin, guardBridgeListener, guardPairingChat, guardStartAgent, guardStartAutoPlay, pluginSurfacesAllowed } from './dreamweave/automationEntry.js';
 import { dreamweaveWorld, loadDirectoryFor } from './dreamweave/world.js';
 import { createArrivalRing } from './dreamweave/world/ArrivalRing.js';
-import { DoorwayRectCull, doorwayCullOn, runDoorwayRectCull } from './dreamweave/world/doorwayRectCull.js';
+import { DoorwayRectCull, cullCastersOn, cullCastersToggle, doorwayCullOn, runDoorwayRectCull } from './dreamweave/world/doorwayRectCull.js';
+import { cullHiddenCasters, sunShadowsLive } from './dreamweave/gfx/shadows/live.js';
 import { furnitureClipOn, safeSyncFurnitureClip } from './dreamweave/world/furnitureClip.js';
 import { objectClipOn, safeSyncObjectClip } from './dreamweave/world/objectClip.js';
 import { wireActionRootMotion } from './dreamweave/world/actionRootMotion.js';
@@ -173,6 +174,7 @@ import { wireSpellLightTint } from './dreamweave/gfx/lights/spellLightTint.js';
 import { createHudFirstBuild } from './dreamweave/ui/HudFirstBuild.js';
 import { createDrainSlicer, drainDebugReadings } from './dreamweave/perf/DrainSlice.js';
 import { drainSliceOn, warmCensusOn, warmSliceOn } from './dreamweave/perf/perfSwitch.js';
+import { animFreezeConfigFromPage } from './dreamweave/perf/animFreeze.js';
 import { perfViewChatHandled, readCaptureState } from './dreamweave/perf/scenarioCapture.js';
 import { applyStaffFlagsFromDesc, clearStaffFlags } from './dreamweave/staffFlags.js';
 import { installWarmCensus, type CensusRenderer } from './dreamweave/perf/WarmCensus.js';
@@ -237,11 +239,13 @@ import { gatherLoadout, type LoadoutGame } from './agent/macro/defaultLoadout.js
 import { NavLinesOverlay, routeNavPoints } from './scene/NavLines.js';
 import { QuestStatusFeed } from './dreamweave/quests/questStatusFeed.js';
 import { wirePins, type PinsSession } from './dreamweave/pins/wirePins.js';
-import { PinOp } from './dreamweave/pins/pinWire.js';
 import { PinBeamOverlay } from './dreamweave/pins/PinBeamOverlay.js';
 import { pinBeamsActive, pinViewerIndoors } from './dreamweave/pins/pinViewer.js';
 import { feedPinRadar, type PinRadarFeed } from './dreamweave/pins/pinRadar.js';
 import { PinsPanel } from './dreamweave/pins/PinsPanel.js';
+import { installPinPopover } from './dreamweave/pins/PinPopover.js';
+import { installChatPinLinks, teardownPinEntryPoints } from './dreamweave/pins/pinChatLink.js';
+import { MapPinSource, openMapPopover } from './dreamweave/pins/pinMapView.js';
 import { pinSelectedTarget, pinsPanelRows, type PinsPanelRow } from './dreamweave/pins/pinsPanelModel.js';
 import { loadFloatyWindowStates, saveFloatyWindowState, PINS_WINDOW_ID } from './ui/FloatyWindowModel.js';
 import { ThreadZoneFeed } from './dreamweave/autoplay/threadZone.js';
@@ -1053,6 +1057,8 @@ function refusalWithDetail<T>(detail: () => RefusalDetail | null, f: () => T): T
 let activeEra: EraProfile = eraProfile(EOR_ERA_ID)!;
 /** DreamWeave's pop-out World Map (dreamweave/map/WorldMapWindow.ts), built once the HUD exists. */
 let worldMapWindow: WorldMapWindow | null = null;
+/** DreamWeave world pins as the two maps draw them (set where the popover host is installed). */
+let mapPinSource: MapPinSource | null = null;
 // BUG.chat-nonascii-question-mark — the strings we send in the form this era's server reads them.
 setString16Wire(activeEra.stringWire ?? 'windows-1252');
 /** The page's era for a read of the options (its era-defaulted keys: EraClientRules.optionDefaults). */
@@ -2980,6 +2986,7 @@ async function main() {
   let doorwayRectCullDebugOn = true; // acDebug.setDoorwayRectCull A/B toggle
   let furnitureClipDebugOn = true; // acDebug.setFurnitureClip A/B toggle (dreamweave/world/furnitureClip.ts)
   let objectClipDebugOn = true; // acDebug.setObjectClip A/B toggle (dreamweave/world/objectClip.ts)
+  let cullCastersDebugOn = true; // acDebug.setCullCasters A/B toggle (the caster rule in dreamweave/world/doorwayRectCull.ts)
   function applyDoorwayRectCull(): void {
     safeSyncFurnitureClip(furnitureClipOn() && furnitureClipDebugOn, surfaceCellRegistry);
     // After serverObjectManager.updateInteriorVisibility (this frame's live object cells); none before it exists.
@@ -2988,6 +2995,7 @@ async function main() {
     runDoorwayRectCull(doorwayRectCull, {
       pageSwitch: doorwayCullOn(), debugOn: doorwayRectCullDebugOn, clipEnabled: surfaceCellClipEnabled,
       landscapeVisible: landblockObjects.landscapeVisible, indoorView: sceneManager.indoorView, renderer: sceneManager.renderer,
+      cullCastersPage: cullCastersOn(), cullCastersDebug: cullCastersDebugOn,
     }, surfaceCellRegistry, sceneManager.camera);
   }
   /** No punch draws while the landscape is hidden: release every clip so no cell is held to an empty stencil. */
@@ -6856,7 +6864,7 @@ async function main() {
     // DreamWeave tips: the next session's level comes from its own PlayerDescription (sent BEFORE PlayerCreate), so the
     // flag is cleared where a session ends, not where one starts.
     playerDescLevelKnown = false;
-    if (isDreamWeave()) { pinsSession?.teardown(); pinsPanel?.close(); }
+    if (isDreamWeave()) { pinsSession?.teardown(); pinsPanel?.close(); teardownPinEntryPoints(); }
     if (isDreamWeave()) questStatusFeed.reset(); // the quest markers' feed ends with the session; the next one subscribes again
     if (autoPlayAllowed()) threadZoneFeed.reset(); // auto-play's Thread zone is unknown again until the next session's answer
     commandList.onTeardown(); // the chat popup's server command list is the next session's to ask for
@@ -7316,6 +7324,10 @@ async function main() {
     era: () => activeEra.id,
     textureUrl: (id) => gameUI['getTexURL'](id), houseLabel: () => getString(MAP_HOUSE_ICON_TOOLTIP_STRING) ?? 'Your House',
     register: (fn) => gameUI.registerWorldMap(fn),
+    // World pins: a click opens the add-pin popover (this window has no teleport, so a PSR gets it too).
+    pinAtCell: (gid, at) => { if (isDreamWeave() && pinsSession?.store.enabled) openMapPopover(gid, at); },
+    pinCursor: () => isDreamWeave() && !!pinsSession?.store.enabled,
+    pins: () => mapPinSource?.pins ?? [],
   });
 
   // FAITHFUL.270 — restore the persisted logging-on state's HUD indicator.
@@ -9778,15 +9790,30 @@ async function main() {
     send: (bytes) => { aceConnection.sendMessage(bytes, GameMessageGroup.UIQueue); },
     log: (text) => console.warn(`[AC] ${text}`),
   });
-  // DreamWeave world pins: the map panel's right-click, chat pin buttons and map icons (dreamweave/pins/pinMapChat.ts).
+  // DreamWeave world pins: the add-pin popover host, its three entry points and the map pins (dreamweave/pins/).
   if (isDreamWeave()) {
     const session = pinsSession;
     gameUI.pinsMap = {
       active: () => isDreamWeave() && !!session && session.store.enabled,
-      place: (ns, ew) => { session?.feed.request({ op: PinOp.SetMap, northSouth: ns, eastWest: ew }); },
       entries: () => session?.store.entries() ?? [],
       version: () => (session?.store.version ?? 0) * 2 + (session?.store.enabled ? 1 : 0),
     };
+    // The one add-pin popover host (dreamweave/pins/PinPopover.ts); the map, augmentation rows and chat links open it.
+    if (session) {
+      installPinPopover({
+        store: session.store, feed: session.feed, root: document.body,
+        viewer: () => ({ pos: pinRadarFeed.viewer, indoors: pinViewerIndoors(pinRadarFeed.playerInDungeon, pinRadarFeed.currentSurfaceCellId) }),
+      });
+      // Chat coordinate links: a click opens the popover at the link, and the hover cursor is the pin while pins are on.
+      installChatPinLinks(() => isDreamWeave() && session.store.enabled);
+      // The world map's pins (the enhanced panel and the World Map window): redrawn only when the store's version moves.
+      mapPinSource?.dispose();
+      const source = new MapPinSource(session.store);
+      mapPinSource = source;
+      gameUI.setMapPins(source.pins);
+      worldMapWindow?.setPins(source.pins);
+      source.onChange((pins) => { gameUI.setMapPins(pins); worldMapWindow?.setPins(pins); });
+    }
   }
   // DreamWeave auto-play (Auto Fight): the server's Thread zone (dreamweave/autoplay/threadZone.ts), subscribed at LoginComplete
   // beside the quest feed; unknown until it answers, so auto-play refuses to start until then.
@@ -9988,6 +10015,8 @@ async function main() {
     // webac#16 — the era's action-stamp test (1999: a plain less-than).
     if (eraRules.actionStampCompare === 'ac1999') serverObjectManager.actionStampIsNewer = isServerActionNewer1999;
     serverObjectManager.setPortalDb(worldPortalDb);
+    // DreamWeave perf-lab anim-freeze-far (dreamweave/perf/animFreeze.ts): far idle creatures hold their pose. ?animfreeze=0 turns it off.
+    serverObjectManager.animFreeze = animFreezeConfigFromPage(() => sceneManager.camera.position, () => selectedObjectId());
     {
       const som = serverObjectManager;
       radarMotionOf = (guid) => som.getAnimated(guid)?.motionManager;
@@ -17700,6 +17729,14 @@ async function main() {
       /** DreamWeave - A/B: clipped cells' furniture held to the doorway punch (default on); re-applied at once. */
       setFurnitureClip: (on: boolean) => { furnitureClipDebugOn = !!on; applyDoorwayRectCull(); return { on: furnitureClipDebugOn, ...doorwayRectCull.stats }; },
       setObjectClip: (on: boolean) => { objectClipDebugOn = !!on; applyDoorwayRectCull(); return { on: objectClipDebugOn, ...doorwayRectCull.stats }; },
+      /** DreamWeave perf - A/B: cull clipped furniture and object parts that cast a sun shadow, the shadow pass drawing them from its list (default on; `?cullcasters=0` is the page switch); re-applied at once. */
+      setCullCasters: (on?: boolean) => {
+        const t = cullCastersToggle(cullCastersDebugOn, on); // no argument: report only (the perf-ablate fingerprint and revert read it)
+        cullCastersDebugOn = t.next;
+        if (t.reapply) applyDoorwayRectCull();
+        // castersHidden: the shadow casters this update hid for the draw (what the toggle changes); shadowsLive: whether the effects in force carry shadows (the old rule only keeps a caster then).
+        return { on: cullCastersDebugOn, ...doorwayRectCull.stats, castersHidden: cullHiddenCasters.length, shadowsLive: sunShadowsLive.on };
+      },
       /** CORE.14.b.1 — deterministic camera yaw for perf/visual captures. */
       setPlayerYaw: (yaw: number) => {
         cameraController.playerYaw = yaw;
