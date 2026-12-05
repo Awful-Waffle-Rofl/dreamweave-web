@@ -459,7 +459,7 @@ import { tracksCombatTarget, isObjectAttackable } from './input/InteractionSyste
 import { selectionQueryFor } from './ui/ToolbarSelection.js';
 import { PHYSICS_STATE_KEY, fadedMaterialVariant } from './models/ObjectTranslucency.js';
 import { resolveUseAction, type UseSubjectSources } from './input/UseSubjectFor.js';
-import { decideUseObject, BF_VENDOR, usingItemEffects, USAGE_CONFIRMATION_TEXT, type UseSubject, COMPONENT_PACKS_DID_MAPPER_ID } from './input/UseObject.js';
+import { BF_VENDOR, USAGE_CONFIRMATION_TEXT, COMPONENT_PACKS_DID_MAPPER_ID } from './input/UseObject.js';
 import { targetCompatibleWithObject } from './input/TargetCompatible.js';
 import { resolveUseTarget, type UseTargetObject, type UseTargetRecord } from './input/UseTargetObject.js';
 import { WorldRightClick } from './ui/WorldRightClick.js';
