@@ -78,9 +78,11 @@ export interface FloorFile {
   /** Pairwise A/A pixel diffs (percent of pixels) and their p95; null/empty when no pixels were captured or too few pairs. */
   pixelPairDiffs: number[];
   pixelAaFloorPct: number | null;
+  /** The pool reached the size `--aa` was asked for (its --pool). A run cut short (budget, signal, kill) saves its partial pool with `false`: the floor value exists from about 7 sessions but is not trusted until the pool is full. Absent in older files: complete when the pool holds DEFAULT_AA_POOL sessions. */
+  complete?: boolean;
 }
 
-export type FloorState = 'missing' | 'stale' | 'fresh';
+export type FloorState = 'missing' | 'stale' | 'short' | 'fresh';
 export interface FloorStatus { state: FloorState; ageDays: number | null; reason: string }
 
 export interface MachineParts {
@@ -134,12 +136,16 @@ export function floorKey(p: FloorKeyParts): string {
   return `${p.machine}-${p.scenario}-${p.settingsHash}-${p.buildEnv}-n${p.sessionsPerArm}`;
 }
 
+/** True when the pool is full: the recorded `complete`, else (older files) whether it holds DEFAULT_AA_POOL sessions. */
+export function floorComplete(f: FloorFile): boolean { return f.complete ?? f.sessions.length >= DEFAULT_AA_POOL; }
+
 export function floorStatus(f: FloorFile | null, now: Date, maxAgeDays = FLOOR_MAX_AGE_DAYS): FloorStatus {
   if (!f) return { state: 'missing', ageDays: null, reason: 'no noise floor stored for this machine, scenario, settings and sessions-per-arm (build one with --aa)' };
   const ageDays = (now.getTime() - new Date(f.startedAt).getTime()) / DAY_MS;
   if (!Number.isFinite(ageDays)) return { state: 'stale', ageDays: null, reason: 'floor has no readable date' };
   if (f.floor === null) return { state: 'missing', ageDays, reason: `floor pool holds ${f.sessions.length} session(s), too few for ${DEFAULT_MIN_AA_PAIRS} distinct A/A pairs (extend it with --aa)` };
   if (ageDays > maxAgeDays) return { state: 'stale', ageDays, reason: `floor stale (${ageDays.toFixed(1)} days old, limit ${maxAgeDays}; rebuild with --aa)` };
+  if (!floorComplete(f)) return { state: 'short', ageDays, reason: `floor pool incomplete (${f.sessions.length} sessions, a full pool is ${DEFAULT_AA_POOL}); extend it with --aa` };
   return { state: 'fresh', ageDays, reason: 'fresh' };
 }
 
@@ -214,6 +220,8 @@ export function buildFloorFile(args: {
   origin: string;
   /** Body wall ms of each new session (the stored sessionWallMs is the median over the pool's walls). */
   wallMs?: number[];
+  /** The pool size --aa was asked for: `complete` is recorded as (sessions >= poolTarget). */
+  poolTarget?: number;
 }): FloorFile {
   const key = floorKey(args.parts);
   const keep = args.existing && floorStatus(args.existing, args.now, args.maxAgeDays).state !== 'stale' ? args.existing : null;
@@ -229,5 +237,6 @@ export function buildFloorFile(args: {
     ...mergeWall(keep, args.wallMs ?? []),
     pixelPairDiffs: args.pixelPairDiffs,
     pixelAaFloorPct: pixelFloorFromPairs(args.pixelPairDiffs),
+    ...(args.poolTarget === undefined ? {} : { complete: sessions.length >= args.poolTarget }),
   };
 }

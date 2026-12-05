@@ -101,10 +101,18 @@ export interface PreflightResult { ok: boolean; reasons: string[]; errors: strin
 // -- Child process groups die with the runner ---------------------------------------------------------------------------
 // A detached child (own process group, so a timeout or failure can kill it and its descendants) no longer shares the runner's fate: a SIGTERM or Ctrl-C
 // of the runner would leave it behind. So while any group is registered, one exit handler and one SIGINT/SIGTERM handler kill them all; the signal
-// handler removes itself and re-raises the signal, so the runner still dies of it. The handlers are removed when the last group is untracked.
+// handler removes itself and re-raises the signal ONLY when no other listener for it remains (the others then own the exit and their graceful cleanup runs once); the runner still dies of the signal. The handlers are removed when the last group is untracked.
 const trackedGroups = new Set<number>();
 function killTracked(): void { for (const g of trackedGroups) { try { process.kill(-g, 'SIGKILL'); } catch { /* gone */ } } }
-const onSignal = (sig: NodeJS.Signals): void => { killTracked(); uninstallHandlers(); process.kill(process.pid, sig); };
+const onSignal = (sig: NodeJS.Signals): void => {
+  killTracked();
+  // Other handlers for this signal (account-lock's last-listener re-raise, temp-profile's graceful Edge cleanup, the runner's own) must get to run: re-raise
+  // only when ours is the LAST listener; otherwise they own the exit. Re-raising unconditionally fired them twice and cut graceful cleanup short.
+  const others = process.listenerCount(sig) - 1;
+  trackedGroups.clear();
+  uninstallHandlers();
+  if (others <= 0) process.kill(process.pid, sig);
+};
 const onSigint = (): void => onSignal('SIGINT');
 const onSigterm = (): void => onSignal('SIGTERM');
 function installHandlers(): void { process.on('exit', killTracked); process.on('SIGINT', onSigint); process.on('SIGTERM', onSigterm); }
@@ -401,7 +409,7 @@ function takeFlock(file: string, waitSecs: number, log: (s: string) => void, pro
       }
     });
     child.once('error', (e) => { clearInterval(ticker); untrack(); reject(e); });
-    child.once('exit', (code) => { clearInterval(ticker); if (!got) { killGroup(); untrack(); reject(new LockWaitTimeout(`could not take ${file} within ${waitSecs} s (flock exit ${code})`)); } });
+    child.once('exit', (code) => { clearInterval(ticker); if (!got) { killGroup(); untrack(); reject(code === 1 ? new LockWaitTimeout(`could not take ${file} within ${waitSecs} s (flock exit 1)`) : new Error(`could not take ${file}: flock exited ${code ?? 'without a code'} (not a wait timeout: the lock file is unusable)`)); } });
   });
 }
 

@@ -15,7 +15,7 @@ import {
   runWallEstimateMin, seriesOfFrames, sessionWallEstimateS,
   type ScreenDeps, type SessionRequest, type SessionRun, type SessionRunner, type SessionScenarioData,
 } from '../tools/lib/perf-ab-lib.ts';
-import { DEFAULT_AA_POOL, buildEnvHash, buildFloorFile, dirFloorStore, floorKey, floorStatus, memoryFloorStore, pixelFloorFromPairs, realGpuNames, settingsHash, uniqueTmpName, machineFingerprint, type FloorFile } from '../tools/lib/perf-floor.ts';
+import { DEFAULT_AA_POOL, buildEnvHash, buildFloorFile, dirFloorStore, floorComplete, floorKey, floorStatus, memoryFloorStore, pixelFloorFromPairs, realGpuNames, settingsHash, uniqueTmpName, machineFingerprint, type FloorFile } from '../tools/lib/perf-floor.ts';
 import { releaseDirLock, tryTakeDirLock, withDirLock } from '../tools/lib/file-lock.ts';
 import { ensureBuild, resolveSha, withPriority, type Exec } from '../tools/lib/build-cache.ts';
 import { resolveRequest, startStaticServer } from '../tools/lib/static-server.ts';
@@ -46,7 +46,7 @@ function makeFloor(name: string, ageDays = 0, n = START_SESSIONS): FloorFile {
   const rnd = mulberry32(4242);
   const sessions = Array.from({ length: 10 }, () => ({ median: median(recorded(14, gauss(rnd), 1 + Math.floor(rnd() * 1e6)).workFrames), at: NOW.toISOString(), sha: 'b' }));
   const sc = SC.find((s) => s.name === name)!;
-  const f = buildFloorFile({ parts: { machine: 'm', scenario: name, settingsHash: settingsHash(sc), buildEnv: 'be', sessionsPerArm: n }, existing: null, now: NOW, newSessions: sessions, pixelPairDiffs: [], seed: 5, origin: ORIGIN });
+  const f = buildFloorFile({ parts: { machine: 'm', scenario: name, settingsHash: settingsHash(sc), buildEnv: 'be', sessionsPerArm: n }, existing: null, now: NOW, newSessions: sessions, pixelPairDiffs: [], seed: 5, origin: ORIGIN, poolTarget: 10 });
   if (ageDays) { f.startedAt = new Date(NOW.getTime() - ageDays * 86_400_000).toISOString(); }
   return f;
 }
@@ -421,6 +421,55 @@ describe('--aa', () => {
     const key = floorKey({ machine: 'm', scenario: SC[0].name, settingsHash: settingsHash(SC[0]), buildEnv: 'be', sessionsPerArm: 3 });
     expect(store.read(key)!.floor).toBeNull();
     expect(floorStatus(store.read(key)!, NOW).state).toBe('missing');
+  });
+
+  it('R1: a run cut short saves an INCOMPLETE pool (a floor value but complete=false, exit 3); runAb calls it "floor short"; the next --aa extends it to complete', async () => {
+    const store = aaStore();
+    const key = floorKey({ machine: 'm', scenario: SC[0].name, settingsHash: settingsHash(SC[0]), buildEnv: 'be', sessionsPerArm: 3 });
+    const cut = await runAa({ ...AA, budgetMs: 850_000 }, aaDeps(fake([0, 0], { wallMs: 100_000 }), store));
+    const partial = store.read(key)!;
+    expect(partial.sessions.length).toBeGreaterThanOrEqual(7);
+    expect(partial.sessions.length).toBeLessThan(10);
+    expect(partial.floor).not.toBeNull(); // enough for a value ...
+    expect(partial.complete).toBe(false); // ... but not a full pool
+    expect(cut.exitCode).toBe(3);
+    expect(cut.result.floors[SC[0].name].complete).toBe(false);
+    expect(floorStatus(partial, NOW).state).toBe('short');
+    const ab = await runAb(CFG, { ...deps(fake([0, 0])), floors: store });
+    expect(ab.result.scenarios[SC[0].name].verdict).toBe('not-comparable');
+    expect(ab.result.scenarios[SC[0].name].reason).toMatch(/floor short: floor pool incomplete/);
+    // the night runner's --aa extends it
+    const done = await runAa(AA, aaDeps(fake([0, 0]), store));
+    expect(done.exitCode).toBe(0);
+    expect(store.read(key)!.sessions).toHaveLength(10);
+    expect(store.read(key)!.complete).toBe(true);
+    expect(store.read(key)!.startedAt).toBe(partial.startedAt);
+    const ab2 = await runAb(CFG, { ...deps(fake([0, 0])), floors: store });
+    expect(ab2.result.scenarios[SC[0].name].reason ?? '').not.toMatch(/floor short/);
+  });
+
+  it('R1: an older floor file without the field is complete when it holds a full pool (DEFAULT_AA_POOL), short otherwise', () => {
+    const full = { ...FLOORS[0], complete: undefined, sessions: Array.from({ length: 20 }, () => FLOORS[0].sessions[0]) } as FloorFile;
+    expect(floorStatus(full, NOW).state).toBe('fresh');
+    expect(floorComplete(full)).toBe(true);
+    const small = { ...full, sessions: full.sessions.slice(0, 10) } as FloorFile;
+    expect(floorComplete(small)).toBe(false);
+    expect(floorStatus(small, NOW).state).toBe('short');
+    expect(floorStatus({ ...small, complete: true } as FloorFile, NOW).state).toBe('fresh');
+  });
+
+  it('R1: pixel pairs are compared incrementally: a pool of 10 costs C(10,2)=45 comparisons in total, not a re-compare of the whole pool after every session', async () => {
+    const store = aaStore();
+    let calls = 0;
+    const d = { ...aaDeps(fake([0, 0]), store), comparePixels: (a: Buffer, b: Buffer) => { calls++; return a.equals(b) ? 0 : 2; } };
+    await runAa({ ...AA, noPixels: false }, d);
+    expect(calls).toBe(2 * 45); // two scenarios
+    const key = floorKey({ machine: 'm', scenario: SC[0].name, settingsHash: settingsHash(SC[0]), buildEnv: 'be', sessionsPerArm: 3 });
+    expect(store.read(key)!.pixelPairDiffs).toHaveLength(45);
+    calls = 0;
+    await runAa({ ...AA, pool: 12, noPixels: false }, d);
+    expect(store.read(key)!.pixelPairDiffs).toHaveLength(66);
+    expect(calls).toBe(2 * (66 - 45));
   });
 
   it('with pixels, every A session captures and the pairwise diffs give the pixel floor', async () => {

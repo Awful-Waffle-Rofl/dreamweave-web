@@ -6,7 +6,7 @@ import { copyFileSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync
 import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterAll, afterEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import { formatBacklog, writeBacklogAtomic } from '../tools/lib/perf-lab-backlog.ts';
 import { BACKLOG_FILE, readBacklog, realNames, validateBacklog } from '../tools/lib/perf-lab-backlog.ts';
 import {
@@ -152,6 +152,21 @@ const FLOOR_LABEL = `night-2026-12-04-floor-originmain-${createHash('sha1').upda
 const isFloor = (args: string[]): boolean => args.includes('--aa');
 const aaResult = (scenario: string, measured: number, extended = false) => ({ kind: 'aa', sessions: Array.from({ length: measured }, (_, i) => ({ index: i, wallMs: 1 })), floors: { [scenario]: { key: 'k', sessions: 20, floor: { value: 0.42, pairs: 100 }, extended } } });
 const run = (r: Rig, stop?: () => boolean) => runNight(r.o, { spawn: r.spawn, clock: r.clock, log: (s) => r.log.push(s), stop: stop ?? (() => false) });
+
+describe('realSpawner per-call budget', () => {
+  it('a spawn with {budgetMin} arms its hard-kill timer at (budget + 25) min, one without at the spawner default', async () => {
+    const delays: number[] = [];
+    const real = globalThis.setTimeout;
+    const spy = vi.spyOn(globalThis, 'setTimeout').mockImplementation(((fn: () => void, ms?: number, ...a: unknown[]) => { if (typeof ms === 'number' && ms >= 60_000) delays.push(ms); return real(fn, ms, ...a); }) as typeof setTimeout);
+    try {
+      const sp = realSpawner(CANDIDATE_BUDGET_MIN, { quiet: true });
+      await sp('true', []);
+      await sp('true', [], { budgetMin: 70 });
+    } finally { spy.mockRestore(); }
+    expect(delays.filter((d) => d === 60 * 60_000)).toHaveLength(1);
+    expect(delays.filter((d) => d === 95 * 60_000)).toHaveLength(1);
+  });
+});
 
 describe('night floors', () => {
   const withFloors = (entries: object[], script: Parameters<typeof rig>[1], opts: Partial<NightOptions> = {}) => rig(entries, script, { noFloors: false, ...opts });

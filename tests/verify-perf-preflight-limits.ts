@@ -5,7 +5,7 @@
  * fake clock (vi fake timers; a hand-driven now/sleep pair for the vitest-lock loop). The one real command is a `sh` that forks a `sleep`.
  */
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -345,4 +345,61 @@ describe.skipIf(!LINUX)('F4: detached children die with the runner on SIGTERM', 
       expect(await pidGone(sleepPid)).toBe(true);
     } finally { try { if (sleepPid) process.kill(sleepPid, 'SIGKILL'); } catch { /* gone */ } s.proc.kill('SIGKILL'); }
   }, 40_000);
+});
+
+describe.skipIf(!LINUX)('B1: the signal tracker does not double-fire other handlers', () => {
+  async function until(f: () => boolean, ms = 20_000): Promise<void> { const t = Date.now(); while (!f()) { if (Date.now() - t > ms) throw new Error('timed out waiting'); await new Promise((r) => setTimeout(r, 50)); } }
+  it('with a graceful once-handler and an account-lock-style last-listener hook beside a tracked group, SIGTERM runs the graceful cleanup to the end and the group is dead', async () => {
+    const dir = tmp();
+    const marker = join(dir, 'graceful.done');
+    const pidFile = join(dir, 'sleep.pid');
+    const file = join(dir, 'script.mts');
+    const pf = pathToFileURL(join(REPO, 'tools/lib/perf-preflight.ts')).href;
+    writeFileSync(file, `import { writeFileSync } from 'node:fs';
+import { defaultRun } from '${pf}';
+// temp-profile style: graceful cleanup that takes 500 ms, then exit
+process.once('SIGTERM', () => { setTimeout(() => { writeFileSync(${JSON.stringify(marker)}, 'done'); process.exit(0); }, 500); });
+// account-lock style: re-raise only when this is the last listener
+const hook = (): void => { if (process.listenerCount('SIGTERM') === 1) { process.removeListener('SIGTERM', hook); process.kill(process.pid, 'SIGTERM'); } };
+process.on('SIGTERM', hook);
+await defaultRun('sh', ['-c', 'sleep 60 & echo $! > ${pidFile}; wait'], 120000);
+`);
+    const tsx = pathToFileURL(join(REPO, 'node_modules/tsx/dist/esm/index.mjs')).href;
+    const proc = spawn(process.execPath, ['--import', tsx, file], { stdio: 'ignore', cwd: REPO });
+    const exited = new Promise<{ code: number | null; sig: string | null }>((r) => proc.once('exit', (code, sig) => r({ code, sig })));
+    let sleepPid = 0;
+    try {
+      await until(() => existsSync(pidFile) && readFileSync(pidFile, 'utf8').trim() !== '');
+      sleepPid = Number(readFileSync(pidFile, 'utf8').trim());
+      process.kill(sleepPid, 0);
+      proc.kill('SIGTERM');
+      const res = await exited;
+      expect(readFileSync(marker, 'utf8')).toBe('done'); // the graceful cleanup finished
+      expect(res).toEqual({ code: 0, sig: null }); // and it, not a re-raised signal, ended the process
+      expect(await pidGone(sleepPid)).toBe(true);
+    } finally { try { if (sleepPid) process.kill(sleepPid, 'SIGKILL'); } catch { /* gone */ } proc.kill('SIGKILL'); }
+  }, 40_000);
+});
+
+describe.skipIf(!LINUX || process.getuid?.() === 0)('B2: an unusable lock file is an error, not a lock-wait timeout', () => {
+  it('flock exiting 66 (cannot open the file) throws a plain Error from withLiveLock, and runLive does not turn it into exit 10', async () => {
+    const d = tmp();
+    const ro = join(d, 'ro');
+    mkdirSync(ro);
+    chmodSync(ro, 0o500);
+    const lo = { flockFile: join(ro, 'live.lock'), vitestLockDir: join(d, 'v.lock'), waitSecs: 5, log: () => undefined };
+    try {
+      const err = await withLiveLock(async () => 0, lo).then(() => null, (e: Error) => e);
+      expect(err).toBeInstanceOf(Error);
+      expect(err).not.toBeInstanceOf(LockWaitTimeout);
+      expect(err!.message).toMatch(/flock exited 66/);
+      const code = await runLive(async () => 0, { ...lo, run: runner(), health }).then((c) => ({ c }), (e: Error) => ({ e }));
+      expect('e' in code).toBe(true); // propagates (perf-ab exits 2), never 10
+      // and a real wait timeout is still the LockWaitTimeout that maps to 10
+      chmodSync(ro, 0o700);
+      const holder = spawn('flock', [join(ro, 'live.lock'), 'sleep', '5'], { stdio: 'ignore' });
+      await new Promise((r) => setTimeout(r, 300));
+      try { expect(await withLiveLock(async () => 0, { ...lo, waitSecs: 1 }).then(() => null, (e: Error) => e)).toBeInstanceOf(LockWaitTimeout); } finally { holder.kill('SIGKILL'); }
+    } finally { chmodSync(ro, 0o700); }
+  }, 20_000);
 });
