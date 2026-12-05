@@ -24,6 +24,7 @@ import type { GfxFrameContext } from '../GfxPipeline.js';
 import type { GfxFeatureInstaller } from '../runtime.js';
 import { skyDetailTargets } from '../skydetail/index.js';
 import { clearSkyLayer, setSkyLayer } from '../skydetail/patchStack.js';
+import { clearCloudGlow, writeCloudGlow } from './clouds.js';
 import { createSunsetColours, deriveSunsetColours, overrideFactor, sunsetStrength, weatherFactor } from './model.js';
 import { patchSunsetFragment, type SunsetPatchKind } from './shader.js';
 import { createSunsetSun, sunsetSun } from './sunState.js';
@@ -103,6 +104,9 @@ export function createSunsetInstaller(onCreated?: (f: SunsetFeature) => void): G
     // Per material: the dome and the disc patch separately, and one's success must not erase the other's failure.
     const errors = new Map<THREE.Material, string | null>();
     const firstError = (): string | null => { for (const e of errors.values()) if (e !== null) return e; return null; };
+    const cloudTouched = new Set<THREE.Material>();
+    let cloudS = 0;
+    let cloudCount = 0;
     let lastReason = 'off';
     let probe = 0;
     let sunMix = SUNSET_SUN_MIX;
@@ -130,6 +134,9 @@ export function createSunsetInstaller(onCreated?: (f: SunsetFeature) => void): G
       patched.clear();
       errors.clear();
       effective = 0;
+      cloudS = 0;
+      cloudCount = 0;
+      clearCloudGlow(cloudTouched);
     };
 
     const patch = (m: THREE.Material, kind: SunsetPatchKind): Patched => {
@@ -179,8 +186,9 @@ export function createSunsetInstaller(onCreated?: (f: SunsetFeature) => void): G
       frame++;
       if (!wanted || !ctx.effects.sunset) {
         // Wanted but the frame's effects say off: draw retail, never leave the last values live.
-        lastReason = 'off'; effective = 0;
+        lastReason = 'off'; effective = 0; cloudS = 0; cloudCount = 0;
         patched.forEach(zeroDrawn);
+        clearCloudGlow(cloudTouched);
         return;
       }
       const env = ctx.env;
@@ -192,6 +200,7 @@ export function createSunsetInstaller(onCreated?: (f: SunsetFeature) => void): G
 
       let s = 0;
       let w = 1;
+      let ov = 1;
       let reason = 'day';
       // Always asked (it answers sealed / no group itself), so the report's elevation never goes stale.
       viewer.setFromMatrixPosition(ctx.camera.matrixWorld);
@@ -202,7 +211,7 @@ export function createSunsetInstaller(onCreated?: (f: SunsetFeature) => void): G
       else if (!sun.arc) reason = 'no-arc';
       else {
         s = sunsetStrength(sun.elevationDeg);
-        const ov = overrideFactor(env.fogOverrideActive(), env.fogOverrideTransition());
+        ov = overrideFactor(env.fogOverrideActive(), env.fogOverrideTransition());
         w = weatherFactor(groupName) * ov;
         if (s > 0 && ov === 0) reason = 'override';
         else if (s * w > 0) {
@@ -220,6 +229,8 @@ export function createSunsetInstaller(onCreated?: (f: SunsetFeature) => void): G
       last.s = s;
       last.w = w;
       effective = reason === 'drawn' ? s * w : 0;
+      // Clouds keep their colour on an overcast day: S x override factor, no weather factor (sunset/clouds.ts).
+      cloudS = reason === 'drawn' ? s * ov : 0;
 
       for (let i = 0; i < domes.length; i++) drive(patched.get(domes[i]) ?? patch(domes[i], 'dome'));
       for (let i = 0; i < suns.length; i++) {
@@ -230,6 +241,8 @@ export function createSunsetInstaller(onCreated?: (f: SunsetFeature) => void): G
       sweepFrame = frame;
       patched.forEach(sweepStale);
       lastReason = reason;
+      if (ctx.effects.clouds) cloudCount = writeCloudGlow(group, cloudS, sun.azimuth, cols, cloudTouched);
+      else { cloudCount = 0; clearCloudGlow(cloudTouched); }
     };
 
     rt.pipeline.addFrameHook({ id: SUNSET_HOOK_ID, before });
@@ -250,6 +263,7 @@ export function createSunsetInstaller(onCreated?: (f: SunsetFeature) => void): G
       s: last.s, w: last.w, effective, elevationDeg: last.elevationDeg,
       azimuthDeg: (Math.atan2(sun.azimuth.x, sun.azimuth.z) * R2D + 360) % 360,
       group: groupName,
+      cloudGlowS: cloudS, cloudMaterials: cloudCount,
       domes: countKind('dome'),
       suns: countKind('disc'),
       sunMix, fogPull, beltMix,

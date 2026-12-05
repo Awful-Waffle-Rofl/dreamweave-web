@@ -9,7 +9,8 @@
  *   dome          skydetail + sunset on the base dome
  *   dome-sunset   sunset alone (skydetail off)
  *   sun-disc      skydetail's and sunset's disc layers on the additive sun disc
- * 2 variants x 3 programs = 6 programs.
+ *   clouds        the cloud layer (clouds' own patch, whose sunset glow branch is part of it; sunset is not a layer there)
+ * 2 variants x 4 programs = 8 programs.
  */
 import * as THREE from 'three';
 import { applyRetailLighting, setRetailShaderExtension } from '../../packages/renderer/src/models/RetailLighting.js';
@@ -18,12 +19,14 @@ import { SKYDETAIL_DISC_KEY, SKYDETAIL_DOME_KEY, skyUniformsOf } from '../../pac
 import { setSkyLayer } from '../../packages/renderer/src/dreamweave/gfx/skydetail/patchStack.js';
 import { patchSkyFragment } from '../../packages/renderer/src/dreamweave/gfx/skydetail/shader.js';
 import { SUNSET_DISC_KEY, SUNSET_DOME_KEY, sunsetUniformsOf } from '../../packages/renderer/src/dreamweave/gfx/sunset/index.js';
+import { cloudUniformsOf } from '../../packages/renderer/src/dreamweave/gfx/clouds/index.js';
+import { patchCloudFragment } from '../../packages/renderer/src/dreamweave/gfx/clouds/shader.js';
 import { patchSunsetFragment } from '../../packages/renderer/src/dreamweave/gfx/sunset/shader.js';
 import { createStubRenderer } from '../../tests/_harness/stubGl.ts';
 import type { GlslProgram, GlslProgramProvider } from './glsl-check.ts';
 
 const VARIANTS = ['retail', 'scaffold'] as const;
-type Kind = 'dome' | 'dome-sunset' | 'sun-disc';
+type Kind = 'dome' | 'dome-sunset' | 'sun-disc' | 'clouds';
 
 function skyMaterial(kind: Kind): THREE.MeshLambertMaterial {
   const data = new Uint8Array(8 * 8 * 4).fill(200);
@@ -37,6 +40,17 @@ function skyMaterial(kind: Kind): THREE.MeshLambertMaterial {
       : { blending: THREE.NormalBlending }),
   });
   applyRetailLighting(m, 'sky');
+  if (kind === 'clouds') {
+    // The clouds installer's own compile wrap (clouds/index.ts patch()): retail hook first, then the cloud patch, same uniform objects.
+    const prev = m.onBeforeCompile;
+    const uniforms = cloudUniformsOf(m);
+    m.onBeforeCompile = function (this: THREE.Material, shader, r) {
+      prev.call(this, shader, r);
+      shader.fragmentShader = patchCloudFragment(shader.fragmentShader);
+      Object.assign(shader.uniforms, uniforms);
+    };
+    return m;
+  }
   const throwing = (err: unknown): never => { throw err instanceof Error ? err : new Error(String(err)); };
   if (kind !== 'dome-sunset') {
     const detail = kind === 'dome' ? 'dome' : 'disc';
@@ -58,7 +72,7 @@ export function skyPrograms(): GlslProgram[] {
   for (const variant of VARIANTS) {
     try {
       if (variant === 'scaffold') { const reg = createRetailShaderRegistry(); setRetailShaderExtension(reg.extension(), reg.cacheKey()); }
-      for (const kind of ['dome', 'dome-sunset', 'sun-disc'] as const) {
+      for (const kind of ['dome', 'dome-sunset', 'sun-disc', 'clouds'] as const) {
         const { renderer, stub } = createStubRenderer(64, 64);
         const sink: string[] = [];
         (stub.gl as unknown as { shaderSource: (s: unknown, src: string) => void }).shaderSource = (_s, src) => { sink.push(src); };
@@ -83,6 +97,6 @@ export function skyPrograms(): GlslProgram[] {
 
 export const SKY_PROVIDER: GlslProgramProvider = {
   id: 'sky',
-  description: 'Enhanced sky patches: the base dome (skydetail + sunset layers) and the sun disc (skydetail + sunset), retail and Enhanced scaffold',
+  description: 'Enhanced sky patches: the base dome (skydetail + sunset layers), the sun disc (skydetail + sunset) and the cloud layer (cloud detail with the sunset glow branch), retail and Enhanced scaffold',
   programs: skyPrograms,
 };

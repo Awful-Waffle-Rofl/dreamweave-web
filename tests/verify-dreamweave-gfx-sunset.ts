@@ -13,6 +13,7 @@ import { presetEffects } from '../packages/renderer/src/dreamweave/gfx/GfxSettin
 import { NULL_ENV, type GfxWorldEnv } from '../packages/renderer/src/dreamweave/gfx/env.js';
 import type { GfxFrameContext, GfxFrameHook } from '../packages/renderer/src/dreamweave/gfx/GfxPipeline.js';
 import type { GfxFeatureInstaller } from '../packages/renderer/src/dreamweave/gfx/runtime.js';
+import { cloudUniformsOf, createCloudsInstaller } from '../packages/renderer/src/dreamweave/gfx/clouds/index.js';
 import { createSkyDetailInstaller, installSkyDetail, SKYDETAIL_DISC_KEY, SKYDETAIL_DOME_KEY } from '../packages/renderer/src/dreamweave/gfx/skydetail/index.js';
 import { skyLayerIds } from '../packages/renderer/src/dreamweave/gfx/skydetail/patchStack.js';
 import {
@@ -68,6 +69,8 @@ interface Rig {
   group: THREE.Group;
   sunMesh: THREE.Mesh;
   dome: ReturnType<typeof domePivot>;
+  /** The cloud layer's material (a retail-lit sky material with a 256 x 256 map), when the rig was built with clouds. */
+  cloudMat: SkyMat;
   env: GfxWorldEnv;
   st: SunsetEnvState;
   sunLight: THREE.DirectionalLight;
@@ -82,7 +85,7 @@ interface Rig {
   info(): Record<string, unknown>;
 }
 
-function rig(o: { preset?: GfxPreset; t?: number; group?: string; skydetail?: boolean; sunMaterial?: 'lambert' } = {}): Rig {
+function rig(o: { preset?: GfxPreset; t?: number; group?: string; skydetail?: boolean; sunMaterial?: 'lambert'; clouds?: boolean } = {}): Rig {
   const host = { scene: new THREE.Scene(), camera: cameraAt(VIEWER), frameHook: null, frameShed: null } as GfxSceneHost & { scene: THREE.Scene };
   const ctrl = fakeController(o.preset ?? 'low');
   if (o.skydetail === false) ctrl.setEffects({ skydetail: false });
@@ -93,7 +96,15 @@ function rig(o: { preset?: GfxPreset; t?: number; group?: string; skydetail?: bo
   if (o.sunMaterial === 'lambert') sunMesh.material = skyMaterial(dataTex(32, 32), { additive: true });
   const dome = { current: domePivot(0x010015ee) };
   group.add(dome.current.pivot);
+  const cloudMat = skyMaterial(dataTex(256, 256));
+  if (o.clouds) {
+    const cloudPivot = new THREE.Group();
+    cloudPivot.userData.skyCloud = true;
+    cloudPivot.add(new THREE.Mesh(new THREE.BufferGeometry(), cloudMat));
+    group.add(cloudPivot);
+  }
   const sunLight = new THREE.DirectionalLight(0xffffff, 1);
+  sunLight.position.set(0, 200, 50);
   raw(CLOUDY_SUN, sunLight.color);
   const amb = new THREE.AmbientLight(0xffffff, 1);
   raw(CLOUDY_AMB, amb.color);
@@ -118,13 +129,13 @@ function rig(o: { preset?: GfxPreset; t?: number; group?: string; skydetail?: bo
   const bag: Record<string, unknown> = {};
   installEnhancedGraphics({
     sceneManager: host, controller: ctrl, setShaderExtension: () => {}, env, debugBag: bag,
-    features: [capture(createSkyDetailInstaller({ bakeDeps: { makeWorker: () => null } })), capture(createSunsetInstaller((f) => { feature = f; }))],
+    features: [...(o.clouds ? [capture(createCloudsInstaller())] : []), capture(createSkyDetailInstaller({ bakeDeps: { makeWorker: () => null } })), capture(createSunsetInstaller((f) => { feature = f; }))],
   });
   const renderer = { capabilities: { getMaxAnisotropy: () => 16 } } as unknown as THREE.WebGLRenderer;
   const debug = bag[GFX_DEBUG_TOOLS] as GfxDebugTools;
   let n = 0;
   return {
-    ctrl, group, sunMesh, get dome() { return dome.current; }, env, st, sunLight, amb, fog, debug,
+    ctrl, group, sunMesh, cloudMat, get dome() { return dome.current; }, env, st, sunLight, amb, fog, debug,
     feature: () => feature!,
     rebuild() {
       group.remove(dome.current.pivot);
@@ -671,6 +682,153 @@ describe('sunset: report and hygiene (Task 4 review minors)', () => {
     expect(r.info().error).toMatch(/colorspace_fragment/);
     compileWith(m);
     expect(r.info().error).toBeNull();
+  });
+});
+
+// ---------------------------------------------------------------- clouds
+
+const cloudFragment = (r: Rig): string => compileWith(r.cloudMat).fragmentShader;
+
+describe('sunset: clouds', () => {
+  it('consumer: with sunset and clouds on at 0.88, the cloud program in use carries dwCloudGlowS = S x override (no W) and the live tints', () => {
+    const draw = programSim();
+    const r = rig({ t: 0.88, group: 'Clear', clouds: true });
+    r.frame();
+    const u = draw(r.cloudMat);
+    expect(u.dwCloudGlowS).toBe(cloudUniformsOf(r.cloudMat).dwCloudGlowS);
+    expect(u.dwCloudGlowS.value).toBeGreaterThan(0.9);
+    expect(u.dwCloudGlowS.value).toBeCloseTo(r.feature().last.s, 9);   // S x override, NOT x W
+    const sun = sunsetSun(r.env, VIEWER, createSunsetSun());
+    const want = createSunsetColours();
+    deriveSunsetColours({ sun: r.sunLight.color, fog: r.fog, ambient: r.amb.color }, sunsetStrength(sun.elevationDeg), want);
+    expect((u.dwCloudGlow.value as THREE.Color).equals(want.tint)).toBe(true);
+    expect((u.dwCloudUpper.value as THREE.Color).equals(want.upperTint)).toBe(true);
+    expect(want.tint.r + want.tint.g + want.tint.b).toBeGreaterThan(0);
+    expect((u.dwCloudGlowAz.value as THREE.Vector3).toArray()).toEqual(sun.azimuth.toArray());
+    expect(r.info().cloudMaterials).toBe(1);
+    expect(r.info().cloudGlowS).toBe(u.dwCloudGlowS.value);
+    // Read every frame, not cached.
+    r.sunLight.color.setRGB(1, 0.5, 0.5); r.frame();
+    expect((u.dwCloudGlow.value as THREE.Color).equals(want.tint)).toBe(false);
+  });
+
+  it('overcast: on Cloudy the cloud glow keeps full S while the dome takes S x 0.35 (spec: clouds still carry the colour)', () => {
+    const draw = programSim();
+    const r = rig({ t: 0.88, group: 'Clear', clouds: true });
+    r.frame();
+    const uc = draw(r.cloudMat);
+    const ud = draw(r.dome.mats[0]);
+    const clearCloud = uc.dwCloudGlowS.value as number;
+    const clearDome = ud.dwSunsetS.value as number;
+    expect(clearCloud).toBeGreaterThan(0.9);
+    expect(clearCloud).toBeCloseTo(clearDome, 9);
+    r.st.name = 'Cloudy'; r.frame();
+    expect(uc.dwCloudGlowS.value).toBeCloseTo(clearCloud, 9);
+    expect(ud.dwSunsetS.value).toBeCloseTo(clearDome * 0.35, 9);
+    r.st.name = 'Rainy'; r.frame();
+    expect(uc.dwCloudGlowS.value).toBeCloseTo(clearCloud, 9);
+    // The override factor still applies to the clouds (half way: x0.5).
+    r.st.override = true; r.st.transition = 0.5; r.frame();
+    expect(uc.dwCloudGlowS.value).toBeCloseTo(clearCloud * 0.5, 9);
+  });
+
+  it('sunset off (clouds on): dwCloudGlowS 0 on every cloud material it wrote; clouds off (sunset on): no cloud patch, no error', () => {
+    const draw = programSim();
+    const r = rig({ t: 0.88, clouds: true });
+    r.frame();
+    const u = draw(r.cloudMat);
+    expect(u.dwCloudGlowS.value).toBeGreaterThan(0.9);
+    // A frame whose effects say sunset off.
+    r.frame({ ...r.ctrl.get().effects, sunset: false });
+    expect(u.dwCloudGlowS.value).toBe(0);
+    r.frame();
+    expect(u.dwCloudGlowS.value).toBeGreaterThan(0.9);
+    // The override turning the effect off clears it too, and the cloud layer itself stays patched.
+    r.ctrl.setEffects({ sunset: false });
+    expect(u.dwCloudGlowS.value).toBe(0);
+    expect(r.cloudMat.customProgramCacheKey()).toContain('|dwClouds');
+    r.ctrl.setEffects({ sunset: true });
+    r.frame();
+    expect(u.dwCloudGlowS.value).toBeGreaterThan(0.9);
+    // Clouds off, sunset on: the cloud material carries no patch, the sunset report has no error, the dome is still patched.
+    r.ctrl.setEffects({ clouds: false });
+    r.frame();
+    expect(cloudUniformsOf(r.cloudMat).dwCloudGlowS.value).toBe(0);
+    expect(r.cloudMat.customProgramCacheKey()).not.toContain('|dwClouds');
+    expect(compileWith(r.cloudMat).fragmentShader).not.toContain('dwCloudGlowS');
+    expect(r.info().error).toBeNull();
+    expect(r.info().cloudMaterials).toBe(0);
+    expect(r.info().lastReason).toBe('drawn');
+    expect(skyLayerIds(r.dome.mats[0])).toContain('sunset');
+  });
+
+  it('cloud patch: the glow branch sits inside dwCloudOn > 0.5 behind dwCloudGlowS > 0.0; dwCloudGlowSide evaluates to sunsetSide (glslEval)', () => {
+    const r = rig({ t: 0.88, clouds: true });
+    r.frame();
+    const fs = cloudFragment(r);
+    const on = fs.indexOf('if ( dwCloudOn > 0.5 ) {\n\t\tfloat dwMu');
+    const glow = fs.indexOf('if ( dwCloudGlowS > 0.0 ) {');
+    const scatter = fs.indexOf('diffuseColor.rgb *= 1.0 +');
+    const opaque = fs.indexOf('gl_FragColor.rgb = vec3( 1.0, 0.0, 1.0 )');
+    expect(on).toBeGreaterThan(0);
+    expect(scatter).toBeGreaterThan(on);
+    expect(glow).toBeGreaterThan(scatter);                // after the scatter line
+    expect(glow).toBeLessThan(opaque);
+    // The glow branch closes before the dwCloudOn block does: its braces nest inside it.
+    const tail = fs.slice(glow);
+    const closeGlow = tail.indexOf('\n\t\t}\n\t}');
+    expect(closeGlow).toBeGreaterThan(0);
+    expect(tail.slice(0, closeGlow)).toContain('diffuseColor.rgb *= mix( vec3( 1.0 ), dwCgTint');
+    expect(tail.slice(0, closeGlow)).toContain('dwCloudGlowSide(');
+    // Exactly one glow branch, one multiply of the cloud colour by the tint, and the probe still comes last.
+    expect(fs.split('if ( dwCloudGlowS > 0.0 )')).toHaveLength(2);
+    // The helper the branch calls is the shipped text, evaluated against the TS mirror.
+    const side = /float dwCloudGlowSide\( float x \) \{[^}]*\}/.exec(fs);
+    expect(side).not.toBeNull();
+    const fn = glslFunction(side![0]);
+    for (const c of [-1, -0.5, 0, 0.34, 0.5, 0.94, 1]) expect(Math.abs((fn(c) as number) - sunsetSide(c))).toBeLessThan(1e-6);
+    // The uniforms the branch reads are declared by the patch.
+    for (const name of ['dwCloudGlowS', 'dwCloudGlow', 'dwCloudUpper', 'dwCloudGlowAz']) expect(fs).toMatch(new RegExp(`uniform (float|vec3) ${name};`));
+  });
+
+  it('noon: dwCloudGlowS exactly 0', () => {
+    const draw = programSim();
+    const r = rig({ t: 0.88, clouds: true });
+    r.frame();
+    const u = draw(r.cloudMat);
+    expect(u.dwCloudGlowS.value).toBeGreaterThan(0.9);
+    r.st.t = 0.5; r.frame();
+    expect(u.dwCloudGlowS.value).toBe(0);
+    r.st.t = 0.02; r.frame();
+    expect(u.dwCloudGlowS.value).toBe(0);
+    r.st.t = 0.88; r.frame();
+    expect(u.dwCloudGlowS.value).toBeGreaterThan(0.9);
+  });
+
+  it('environs override at transition 1 and sealed: dwCloudGlowS 0', () => {
+    const draw = programSim();
+    const r = rig({ t: 0.88, clouds: true });
+    r.frame();
+    const u = draw(r.cloudMat);
+    const full = u.dwCloudGlowS.value as number;
+    r.st.override = true; r.st.transition = 1; r.frame();
+    expect(r.info().lastReason).toBe('override');
+    expect(u.dwCloudGlowS.value).toBe(0);
+    r.st.transition = 1.2; r.frame();
+    expect(u.dwCloudGlowS.value).toBe(0);
+    r.st.override = false; r.frame();
+    expect(u.dwCloudGlowS.value).toBeCloseTo(full, 9);
+    r.st.sealed = true; r.frame();
+    expect(r.info().lastReason).toBe('sealed');
+    expect(u.dwCloudGlowS.value).toBe(0);
+    r.st.sealed = false; r.frame();
+    expect(u.dwCloudGlowS.value).toBeCloseTo(full, 9);
+  });
+
+  it('cloud glow writes allocate nothing per frame after the first', () => {
+    const r = rig({ t: 0.88, clouds: true });
+    r.frame(); r.frame();
+    expect(mathObjectsMadeBy(() => { for (let i = 0; i < 5; i++) r.frame(); })).toEqual({ vector3: 0, color: 0, matrix4: 0 });
   });
 });
 

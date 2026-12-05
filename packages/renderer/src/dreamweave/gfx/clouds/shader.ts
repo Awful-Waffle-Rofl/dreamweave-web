@@ -13,9 +13,16 @@
  * 3. Forward scatter: thin cloud (4 a (1 - a)) toward the sun is brightened by at most CLOUD_SCATTER_GAIN, a tight
  *    lobe (cos^CLOUD_SCATTER_POWER of the angle to the sun), faded out as the sun sets.
  *
+ * 4. Sunset glow (only with the `sunset` effect too): inside the same `dwCloudOn` block, behind `dwCloudGlowS > 0.0`, the
+ *    cloud colour is multiplied by a warm tint toward the sun (sunset/clouds.ts writes the uniforms): the glow tint on the
+ *    sun's side of the sky, the upper tint elsewhere. At `dwCloudGlowS` 0 the branch is not taken: retail cloud detail.
+ *
  * `dwCloudProbe` (gfx-ab `fx:clouds-probe`) paints every fragment this patch shades flat magenta, keeping its alpha,
  * so a capture proves the patched program reaches the frame.
  */
+
+import { sunsetHelpersGlsl } from '../sunset/shader.js';
+import { SUNSET_CLOUD_GLOW_GAIN, SUNSET_CLOUD_GLOW_MIX, SUNSET_CLOUD_UPPER_MIX } from '../sunset/tuning.js';
 
 /** Noise frequency relative to the cloud uv. */
 export const CLOUD_NOISE_FREQ = 8;
@@ -94,7 +101,11 @@ uniform sampler2D dwCloudNoise;
 uniform vec2 dwCloudDrift;
 uniform vec3 dwCloudSunDir;
 uniform float dwCloudSun;
-${bicubicGlsl('dwCloudBicubic', 'dwCloudTexel', biased)}float dwCloudErode( float a, float n ) {
+uniform float dwCloudGlowS;
+uniform vec3 dwCloudGlow;
+uniform vec3 dwCloudUpper;
+uniform vec3 dwCloudGlowAz;
+${sunsetHelpersGlsl('dwCloudGlow')}${bicubicGlsl('dwCloudBicubic', 'dwCloudTexel', biased)}float dwCloudErode( float a, float n ) {
 	return clamp( a - ${glslFloat(CLOUD_EROSION)} * a * ( 1.0 - a ) * ( 2.0 * n - ${glslFloat(CLOUD_EROSION_BIAS)} ), 0.0, 1.0 );
 }
 `;
@@ -131,6 +142,14 @@ export function patchCloudFragment(fs: string): string {
 	if ( dwCloudOn > 0.5 ) {
 		float dwMu = max( dot( normalize( - vViewPosition ), mat3( viewMatrix ) * dwCloudSunDir ), 0.0 );
 		diffuseColor.rgb *= 1.0 + ${glslFloat(CLOUD_SCATTER_GAIN)} * dwCloudSun * dwCloudThin * pow( dwMu, ${glslFloat(CLOUD_SCATTER_POWER)} );
+		if ( dwCloudGlowS > 0.0 ) {
+			vec3 dwCgRay = transpose( mat3( viewMatrix ) ) * normalize( - vViewPosition );
+			vec3 dwCgFlat = vec3( dwCgRay.x, 0.0, dwCgRay.z );
+			float dwCgLen = length( dwCgFlat );
+			float dwCgSide = dwCloudGlowSide( dwCgLen > 1e-4 ? dot( dwCgFlat / dwCgLen, dwCloudGlowAz ) : 0.0 );
+			vec3 dwCgTint = mix( dwCloudUpper, dwCloudGlow * ( 1.0 + ${SUNSET_CLOUD_GLOW_GAIN.toFixed(9)} ), dwCgSide );
+			diffuseColor.rgb *= mix( vec3( 1.0 ), dwCgTint, dwCloudGlowS * mix( ${SUNSET_CLOUD_UPPER_MIX.toFixed(9)}, ${SUNSET_CLOUD_GLOW_MIX.toFixed(9)}, dwCgSide ) );
+		}
 	}`;
   const probe = `${OPAQUE}
 	if ( dwCloudOn > 0.5 && dwCloudProbe > 0.5 ) gl_FragColor.rgb = vec3( 1.0, 0.0, 1.0 );`;

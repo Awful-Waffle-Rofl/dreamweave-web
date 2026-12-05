@@ -17,6 +17,9 @@
  * - Effects without `clouds` (NO_EFFECTS on the way back to Classic, and an override turning it off): every patched
  *   material gets its own onBeforeCompile, customProgramCacheKey and map anisotropy back exactly, recompiles, and the
  *   noise texture is disposed.
+ * - Sunset glow: the patch also carries a warm-tint branch the `sunset` effect drives (sunset/clouds.ts writes the four
+ *   `dwCloudGlow*` uniforms of these same per-material objects); this installer never writes them, and at `dwCloudGlowS` 0
+ *   (their default) the branch is not taken.
  * Classic never attaches the pipeline, so none of this runs there (install.ts).
  */
 import * as THREE from 'three';
@@ -54,6 +57,12 @@ export interface CloudUniforms {
   dwCloudDrift: { value: THREE.Vector2 };
   dwCloudSunDir: { value: THREE.Vector3 };
   dwCloudSun: { value: number };
+  /** Sunset glow strength (S x override factor, no weather factor), written by sunset/clouds.ts; 0 = no glow branch. */
+  dwCloudGlowS: { value: number };
+  dwCloudGlow: { value: THREE.Color };
+  dwCloudUpper: { value: THREE.Color };
+  /** World unit horizontal azimuth of the sun. */
+  dwCloudGlowAz: { value: THREE.Vector3 };
 }
 
 const materialUniforms = new WeakMap<THREE.Material, CloudUniforms>();
@@ -66,6 +75,8 @@ export function cloudUniformsOf(m: THREE.Material): CloudUniforms {
       dwCloudOn: { value: 0 }, dwCloudProbe: { value: 0 }, dwCloudTexel: { value: new THREE.Vector4(1 / 256, 1 / 256, 256, 256) },
       dwCloudNoise: { value: null }, dwCloudDrift: { value: new THREE.Vector2() }, dwCloudSunDir: { value: new THREE.Vector3(0, 1, 0) },
       dwCloudSun: { value: 0 },
+      dwCloudGlowS: { value: 0 }, dwCloudGlow: { value: new THREE.Color(1, 1, 1) }, dwCloudUpper: { value: new THREE.Color(1, 1, 1) },
+      dwCloudGlowAz: { value: new THREE.Vector3(0, 0, 1) },
     };
     materialUniforms.set(m, u);
   }
