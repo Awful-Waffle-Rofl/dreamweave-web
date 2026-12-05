@@ -36,6 +36,7 @@ if [ -n "${ACJS_ENV:-}" ]; then
   [ -n "${ACJS_SOURCE_URL:-}" ] || ACJS_SOURCE_URL="$(env_str "$ENV_FILE" sourceUrl)"
   [ -n "${ACJS_CHARGEN_CATALOG_URL:-}" ] || ACJS_CHARGEN_CATALOG_URL="$(env_str "$ENV_FILE" chargenCatalogUrl)"
   [ -n "${ACJS_CHARGEN_SET_URL:-}" ] || ACJS_CHARGEN_SET_URL="$(env_str "$ENV_FILE" chargenSetUrl)"
+  [ -n "${ACJS_WORLD_MAP_URL:-}" ] || ACJS_WORLD_MAP_URL="$(env_str "$ENV_FILE" worldMapUrl)"
   # The front door is opt-in: `"frontDoor": true` in the env file (ACJS_FRONT_DOOR=1 also turns it on).
   [ -n "${ACJS_FRONT_DOOR:-}" ] || { grep -q '^ *"frontDoor": *true' "$ENV_FILE" && ACJS_FRONT_DOOR=1 || true; }
   # The FPS meter starts shown only where the env file says `"showFramerate": true` (the stage env); no ACJS_* variable.
@@ -117,6 +118,16 @@ if [ -n "$CHARGEN_SET_URL" ]; then
     || { echo "ACJS_CHARGEN_SET_URL must be a /path ending chargen/v1/" >&2; exit 2; }
   CHARGEN_SET_JSON=",\"chargenSetUrl\":\"$(json_escape "$CHARGEN_SET_URL")\""
 fi
+# DreamWeave fork: where the world map fetches its baked picture set (docs/world-map-set.md): a same-origin path ending
+# /worldmap/v1/ (same pattern as RuntimeConfig.ts WORLD_MAP_PATH). Absent = /worldmap/v1/ on the page's own origin.
+WORLD_MAP_URL="${ACJS_WORLD_MAP_URL:-}"
+WORLD_MAP_JSON=""
+if [ -n "$WORLD_MAP_URL" ]; then
+  case "$WORLD_MAP_URL" in *[[:space:]]*) echo "ACJS_WORLD_MAP_URL must be a /path ending worldmap/v1/" >&2; exit 2 ;; esac
+  printf '%s\n' "$WORLD_MAP_URL" | grep -Eq '^/([^/"\\;][^"\\;]*)?worldmap/v1/$|^/worldmap/v1/$' \
+    || { echo "ACJS_WORLD_MAP_URL must be a /path ending worldmap/v1/" >&2; exit 2; }
+  WORLD_MAP_JSON=",\"worldMapUrl\":\"$(json_escape "$WORLD_MAP_URL")\""
+fi
 FRONT_DOOR_JSON=""
 SHOW_FRAMERATE_JSON=""
 [ "${SHOW_FRAMERATE:-}" != "1" ] || SHOW_FRAMERATE_JSON=',"showFramerate":true'
@@ -124,8 +135,8 @@ SHOW_FRAMERATE_JSON=""
 if [ "$EDITION" = "dreamweave" ]; then
   # DreamWeave fork: one world, no automation (features.automation false), no webAC site pages, and no game-data
   # host of any kind: the asset base, DAT sets and era maps are written empty whatever the environment says.
-  printf '{"assetBase":"","bridgeUrl":"%s","datSet":null,"sourceUrl":%s,"siteLinks":false,"eraAssetBases":{},"eraDatSets":{},"edition":"dreamweave","features":{"automation":false},"chargenCatalogUrl":%s%s%s%s}\n' \
-    "$(json_escape "$BRIDGE_URL")" "$SOURCE_JSON" "$CHARGEN_JSON" "$FRONT_DOOR_JSON" "$CHARGEN_SET_JSON" "$SHOW_FRAMERATE_JSON" > /srv/config.json
+  printf '{"assetBase":"","bridgeUrl":"%s","datSet":null,"sourceUrl":%s,"siteLinks":false,"eraAssetBases":{},"eraDatSets":{},"edition":"dreamweave","features":{"automation":false},"chargenCatalogUrl":%s%s%s%s%s}\n' \
+    "$(json_escape "$BRIDGE_URL")" "$SOURCE_JSON" "$CHARGEN_JSON" "$FRONT_DOOR_JSON" "$CHARGEN_SET_JSON" "$WORLD_MAP_JSON" "$SHOW_FRAMERATE_JSON" > /srv/config.json
 else
   printf '{"assetBase":"%s","bridgeUrl":"%s","datSet":%s,"sourceUrl":%s,"siteLinks":true,"eraAssetBases":%s,"eraDatSets":%s}\n' \
     "$(json_escape "$ASSET_BASE")" "$(json_escape "$BRIDGE_URL")" "$DAT_SET_JSON" "$SOURCE_JSON" "$ERA_ASSET_BASES_JSON" "$ERA_DAT_SETS_JSON" > /srv/config.json
