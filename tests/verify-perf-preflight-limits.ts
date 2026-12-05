@@ -10,7 +10,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
-import { IDLE_MIN_ENV, IDLE_MIN_SECS, LockWaitTimeout, defaultRun, idleMinSecsFrom, preflight, runLive, withLiveLock, type HealthProbe, type PreflightOpts, type LockOpts, type Runner } from '../tools/lib/perf-preflight.ts';
+import { IDLE_MIN_ENV, IDLE_MIN_SECS, LockWaitTimeout, defaultRun, idleMinSecsFrom, idleOverrideProblem, preflight, runLive, withLiveLock, type HealthProbe, type PreflightOpts, type LockOpts, type Runner } from '../tools/lib/perf-preflight.ts';
 import { resetLiveOpts } from '../tools/perf-world-reset.ts';
 
 const tmps: string[] = [];
@@ -431,6 +431,13 @@ describe(`${IDLE_MIN_ENV}: an adjustable idle minimum (an owner-present daytime 
     for (const bad of ['', '  ', 'abc', '-1', 'NaN', 'Infinity', '-Infinity', '12s']) {
       expect(() => idleMinSecsFrom({ [IDLE_MIN_ENV]: bad }), JSON.stringify(bad)).toThrow(new RegExp(`${IDLE_MIN_ENV}=.*non-negative number of seconds`));
     }
+  });
+
+  it('idleOverrideProblem is the CLI-start check: null for unset and valid values, the throw message for a bad one', () => {
+    expect(idleOverrideProblem({})).toBeNull();
+    expect(idleOverrideProblem({ [IDLE_MIN_ENV]: '0' })).toBeNull();
+    expect(idleOverrideProblem({ [IDLE_MIN_ENV]: 'soon' })).toMatch(/PERF_IDLE_MIN_SECS="soon" is not a valid idle minimum/);
+    expect(idleOverrideProblem({ [IDLE_MIN_ENV]: '' })).not.toBeNull();
   });
 
   it('the preflight reads it: owner idle 100 s skips by default, passes at 0 and at 50, skips at 200 naming the 200 s bar, and logs the override', async () => {

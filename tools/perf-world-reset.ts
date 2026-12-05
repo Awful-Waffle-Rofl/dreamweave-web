@@ -22,7 +22,7 @@
  * crowd (the expectation minus the spawned counts).
  */
 import { loadScenario } from './lib/perf-scenario.ts';
-import { runLive, type LockOpts, type PreflightOpts } from './lib/perf-preflight.ts';
+import { idleOverrideProblem, runLive, type LockOpts, type PreflightOpts } from './lib/perf-preflight.ts';
 import { preflightPorts } from './perf-ablate.ts';
 import { settleAndGate } from './lib/population.ts';
 import { PROBE_SPAWN_WCIDS } from './lib/probe-spawns.ts';
@@ -113,6 +113,8 @@ export function resetLiveOpts(args: string[] = argv, env: NodeJS.ProcessEnv = pr
 }
 
 async function main(): Promise<number> {
+  const idleBad = idleOverrideProblem();
+  if (idleBad) { console.error(`perf-world-reset: ${idleBad}`); return 2; }
   const crowd = arg('--crowd');
   if (crowd) {
     loadScenario(crowd); // a bad name fails before the preflight and the lock
