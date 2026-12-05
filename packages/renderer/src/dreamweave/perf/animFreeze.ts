@@ -3,16 +3,22 @@
  * would be a large gain. NPC animations in particular are just slow up/down breathing and would be entirely unnoticeable if halted at
  * 20+m"). A FIDELITY TRADE, not a transparent saving.
  *
- * A server-object creature that stands in the plain Ready (idle) cycle, still, out of combat, more than `animfreezem` metres (default
- * 20) from the camera, and that is neither our own character nor the selected target, stops advancing its animation: its parts hold
+ * A server-object CREATURE (ItemType.Creature: never a bindstone, lifestone, fountain or other scenery) that stands in the plain Ready
+ * (idle) cycle, still, out of combat, more than `animfreezem` metres (default 20) from the camera, and that is neither our own character
+ * nor the selected target, stops advancing its animation: its parts hold
  * the pose they last showed and ServerObjectManager.updateAnimations skips AnimatedEntity.update for it (the sequence step, the part
  * transform copy and the per-part position / quaternion writes). It resumes on the next frame it comes inside the range, is selected,
  * or its motion changes (a walk, an action, a style change, death): the decision is re-made every frame from live state.
  *
- * What is NOT skipped: the object's physics (body.update, interpolation to the server's position, corrections, the mesh sync) runs as
- * before, so a far NPC is still placed and still moves when the server moves it; only the idle breathing stops.
- * What is lost: the frozen cycle's animation hooks (an idle cycle has none that matter), and the pose drifts out of phase with the
- * cycle: a frozen NPC resumes from the frame it stopped on, it does not catch up.
+ * What is NOT skipped: the object's physics (body.update, corrections, the mesh sync) runs as before, so a far NPC is still placed and
+ * still moves when the server moves it; only the idle breathing stops. A creature still interpolating toward a server position is not
+ * frozen (it animates until it arrives).
+ * What is lost, and the owner chose to keep it (option a, 2026-12-04):
+ *  - the frozen cycle's animation HOOKS. Ready cycles do carry them: 140 of the 338 motion tables have sound hooks on some cycle, the
+ *    human table fires a SoundTable Speak1 hook at frame 0 of its idle, and 3 tables toggle Ethereal from an idle cycle. A frozen
+ *    creature fires none: distant idle creatures go silent, and an Ethereal-toggling idle holds the collision state it had when it
+ *    froze. Nothing is replayed on thaw (the sequence resumes from the held frame, one normal step per frame, no burst).
+ *  - phase: a frozen NPC resumes from the frame it stopped on, it does not catch up.
  *
  * Switch: `pagePerfSwitch('animfreeze', true)` (this is the candidate's default, so the lab's candidate build differs from its base by
  * the default alone); `?animfreeze=0` turns it off everywhere. `?animfreezem=<metres>` sets the range where URL overrides are honoured.
@@ -70,6 +76,8 @@ export function animFreezeConfigFromPage(camera: AnimFreezeConfig['camera'], sel
 /** One creature as the decision reads it, all measured by the manager this frame. */
 export interface AnimFreezeSubject {
   guid: number;
+  /** ItemType.Creature: only creatures freeze (a bindstone, lifestone or fountain on an idle cycle does not). */
+  isCreature: boolean;
   /** Our own character (playerGuid / localPlayerGuid). */
   isLocalPlayer: boolean;
   /** Squared distance from the camera in metres, three.js axes. */
@@ -80,20 +88,21 @@ export interface AnimFreezeSubject {
   styleId: number;
   /** The interpreted motion state asks for nothing but Ready: no forward, sidestep or turn command (undefined state counts as Ready). */
   stateReady: boolean;
-  /** The body stands still on the ground: no velocity, no omega, in contact, no MoveTo / TurnTo in progress. */
+  /** The body stands still on the ground: no velocity, no omega, in contact, no MoveTo / TurnTo in progress, not interpolating toward a server position. */
   stillOnGround: boolean;
 }
 
-export type AnimFreezeVerdict = 'freeze' | 'near' | 'local-player' | 'selected' | 'not-idle' | 'combat' | 'moving';
+export type AnimFreezeVerdict = 'freeze' | 'not-creature' | 'near' | 'local-player' | 'selected' | 'not-idle' | 'combat' | 'moving';
 
 /**
  * Whether `s` holds its pose this frame, and if not why not (pure). The order is the order the reasons are cheapest to read; every
  * reason independently keeps the animation running, so the verdict is `freeze` only when none holds.
  */
-export function animFreezeVerdict(s: AnimFreezeSubject, cfg: { rangeM: number; selectedGuid: number }): AnimFreezeVerdict {
+export function animFreezeVerdict(s: AnimFreezeSubject, rangeM: number, selectedGuid: number): AnimFreezeVerdict {
+  if (!s.isCreature) return 'not-creature';
   if (s.isLocalPlayer) return 'local-player';
-  if (cfg.selectedGuid !== 0 && s.guid === cfg.selectedGuid) return 'selected';
-  if (!(s.distSq > cfg.rangeM * cfg.rangeM)) return 'near';
+  if (selectedGuid !== 0 && s.guid === selectedGuid) return 'selected';
+  if (!(s.distSq > rangeM * rangeM)) return 'near';
   if (s.styleId !== ANIM_FREEZE_STYLE) return 'combat';
   if (!s.idleFreezable || !s.stateReady) return 'not-idle';
   if (!s.stillOnGround) return 'moving';

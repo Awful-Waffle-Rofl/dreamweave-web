@@ -26,40 +26,45 @@ import type { CreateObjectData } from '@ac/network';
 import { DAT_PATHS, openDat } from './_harness/dat.js';
 
 const CFG = { rangeM: 20, selectedGuid: 0 };
+const verdict = (s: AnimFreezeSubject, cfg: { rangeM: number; selectedGuid: number }) => animFreezeVerdict(s, cfg.rangeM, cfg.selectedGuid);
 const base = (over: Partial<AnimFreezeSubject> = {}): AnimFreezeSubject => ({
-  guid: 0x50000099, isLocalPlayer: false, distSq: 30 * 30, idleFreezable: true, styleId: ANIM_FREEZE_STYLE, stateReady: true, stillOnGround: true, ...over,
+  guid: 0x50000099, isCreature: true, isLocalPlayer: false, distSq: 30 * 30, idleFreezable: true, styleId: ANIM_FREEZE_STYLE, stateReady: true, stillOnGround: true, ...over,
 });
 
 describe('animFreezeVerdict - the freeze decision', () => {
   it('a far, idle, still, non-combat creature freezes', () => {
-    expect(animFreezeVerdict(base(), CFG)).toBe('freeze');
+    expect(verdict(base(), CFG)).toBe('freeze');
+  });
+  it('only creatures freeze: a far, idle, still non-creature (a bindstone, a fountain) keeps animating', () => {
+    expect(verdict(base({ isCreature: false }), CFG)).toBe('not-creature');
+    expect(verdict(base({ isCreature: false, distSq: 1e6 }), CFG)).toBe('not-creature');
   });
   it('our own character never freezes, however far the camera', () => {
-    expect(animFreezeVerdict(base({ isLocalPlayer: true, distSq: 1e6 }), CFG)).toBe('local-player');
+    expect(verdict(base({ isLocalPlayer: true, distSq: 1e6 }), CFG)).toBe('local-player');
   });
   it('the selected target never freezes; another selection does not protect it', () => {
-    expect(animFreezeVerdict(base(), { ...CFG, selectedGuid: 0x50000099 })).toBe('selected');
-    expect(animFreezeVerdict(base(), { ...CFG, selectedGuid: 0x50000001 })).toBe('freeze');
+    expect(verdict(base(), { ...CFG, selectedGuid: 0x50000099 })).toBe('selected');
+    expect(verdict(base(), { ...CFG, selectedGuid: 0x50000001 })).toBe('freeze');
   });
   it('within the range it keeps animating; the range edge itself is near; just past it freezes', () => {
-    expect(animFreezeVerdict(base({ distSq: 5 * 5 }), CFG)).toBe('near');
-    expect(animFreezeVerdict(base({ distSq: 20 * 20 }), CFG)).toBe('near');
-    expect(animFreezeVerdict(base({ distSq: 20.01 * 20.01 }), CFG)).toBe('freeze');
-    expect(animFreezeVerdict(base({ distSq: 30 * 30 }), { ...CFG, rangeM: 40 })).toBe('near');
+    expect(verdict(base({ distSq: 5 * 5 }), CFG)).toBe('near');
+    expect(verdict(base({ distSq: 20 * 20 }), CFG)).toBe('near');
+    expect(verdict(base({ distSq: 20.01 * 20.01 }), CFG)).toBe('freeze');
+    expect(verdict(base({ distSq: 30 * 30 }), { ...CFG, rangeM: 40 })).toBe('near');
   });
   it('a NaN distance is near, never frozen', () => {
-    expect(animFreezeVerdict(base({ distSq: NaN }), CFG)).toBe('near');
+    expect(verdict(base({ distSq: NaN }), CFG)).toBe('near');
   });
   it('a combat or magic style keeps animating', () => {
-    expect(animFreezeVerdict(base({ styleId: 0x8000003e }), CFG)).toBe('combat');
-    expect(animFreezeVerdict(base({ styleId: 0 }), CFG)).toBe('combat');
+    expect(verdict(base({ styleId: 0x8000003e }), CFG)).toBe('combat');
+    expect(verdict(base({ styleId: 0 }), CFG)).toBe('combat');
   });
   it('anything but the plain idle cycle keeps animating (motion, action, rebuilt parts)', () => {
-    expect(animFreezeVerdict(base({ idleFreezable: false }), CFG)).toBe('not-idle');
-    expect(animFreezeVerdict(base({ stateReady: false }), CFG)).toBe('not-idle');
+    expect(verdict(base({ idleFreezable: false }), CFG)).toBe('not-idle');
+    expect(verdict(base({ stateReady: false }), CFG)).toBe('not-idle');
   });
   it('a creature that is moving, falling or being walked keeps animating', () => {
-    expect(animFreezeVerdict(base({ stillOnGround: false }), CFG)).toBe('moving');
+    expect(verdict(base({ stillOnGround: false }), CFG)).toBe('moving');
   });
 });
 
@@ -98,15 +103,18 @@ const LB = 0xA9B40017;
 function fakeEntity(over: { idleFreezable?: boolean; styleId?: number } = {}) {
   const calls: Array<{ dt: number; hasMotion: boolean }> = [];
   const mm = { activeMotionTable: null, currentStyleId: over.styleId ?? STYLE, isPlayingAction: false, motion: 0, animationPlayer: undefined, isDead: false, removeLinkAnimations: () => {}, setForwardMotion: () => true };
+  const reads = { n: 0 };
   const ent = {
     motionManager: mm,
-    idleFreezable: over.idleFreezable ?? true,
+    _idle: over.idleFreezable ?? true,
+    get idleFreezable(): boolean { reads.n++; return this._idle; },
+    set idleFreezable(v: boolean) { this._idle = v; },
     update: (dt: number, motion?: unknown) => { calls.push({ dt, hasMotion: motion !== undefined }); },
   };
-  return { ent, mm, calls };
+  return { ent, mm, calls, reads };
 }
 
-function rig(config: 'off' | 'freeze' | 'never-freeze', over: { idleFreezable?: boolean; styleId?: number } = {}) {
+function rig(config: 'off' | 'freeze' | 'never-freeze', over: { idleFreezable?: boolean; styleId?: number; itemType?: number } = {}) {
   const som = new ServerObjectManager({ loadSetupModel: () => ({ radius: 0.5, height: 1.8, cylSpheres: [], spheres: [] }) } as never, {} as never, { add: () => {}, remove: () => {} } as never);
   (som as unknown as { buildMesh: () => THREE.Group }).buildMesh = () => new THREE.Group();
   som.setPlayerGuid(0x50000001);
@@ -114,7 +122,7 @@ function rig(config: 'off' | 'freeze' | 'never-freeze', over: { idleFreezable?: 
   som.localPlayerPosition = () => ({ x: 0xa9 * 192 + 100, z: 0xb4 * 192 + 110, y: 10, radius: 0.45, height: 1.8 });
   const guid = 0x50000099;
   som.createObject({
-    guid, name: 'Far Idler', weenieClassId: 1, itemType: 0x10, setupId: 0x02000001, motionTableId: 0,
+    guid, name: 'Far Idler', weenieClassId: 1, itemType: over.itemType ?? 0x10, setupId: 0x02000001, motionTableId: 0,
     position: { landblock: LB, x: 100, y: 100, z: 10, rw: 1, rx: 0, ry: 0, rz: 0 },
     physicsState: PhysicsState.Gravity, timestamps: [1, 1, 1, 1, 1, 1, 1, 1, 1],
     subPalettes: [], textureChanges: [], animPartChanges: [], objScale: 1, useRadius: 0.6,
@@ -139,6 +147,12 @@ describe('ServerObjectManager.updateAnimations - a far idle creature holds its p
     const r = rig('freeze'); r.camAt(30); r.run(60);
     expect(r.calls.length).toBe(0);
   });
+  it('inside the range the decision reads nothing else of the creature (the cheap early return)', () => {
+    const r = rig('freeze'); r.camAt(5); r.reads.n = 0; r.run(30);
+    expect(r.reads.n).toBe(0);
+    r.camAt(30); r.run(1);
+    expect(r.reads.n).toBeGreaterThan(0); // control: a far creature does read it
+  });
   it('keeps animating inside the range: one update per frame', () => {
     const r = rig('freeze'); r.camAt(5); r.run(60);
     expect(r.calls.length).toBe(60);
@@ -147,6 +161,20 @@ describe('ServerObjectManager.updateAnimations - a far idle creature holds its p
   it('the selected target keeps animating however far', () => {
     const r = rig('freeze'); r.camAt(30); r.st.selected = r.guid; r.run(30);
     expect(r.calls.length).toBe(30);
+  });
+  it('a far, idle, still NON-creature (scenery on an idle cycle) keeps one update per frame', () => {
+    const r = rig('freeze', { itemType: 0x80 }); r.camAt(30); r.run(60);
+    expect(r.calls.length).toBe(60);
+  });
+  it('a creature still interpolating toward a server position keeps animating until it arrives', () => {
+    const r = rig('freeze'); r.camAt(30); r.run(5);
+    expect(r.calls.length).toBe(0);
+    const p = r.obj.physics!;
+    expect(p.interpolating).toBe(false);
+    expect(p.receivePosition({ cell: p.cell, pos: { x: p.pos.x + 3, y: p.pos.y, z: p.pos.z }, orient: { ...p.orient }, contact: true }, 10)).toBe('interpolate');
+    expect(p.interpolating).toBe(true);
+    r.run(1);
+    expect(r.calls.length).toBe(1);
   });
   it('a combat style keeps animating', () => {
     const r = rig('freeze', { styleId: 0x8000003e }); r.camAt(30); r.run(30);
@@ -181,6 +209,7 @@ describe('ServerObjectManager.updateAnimations - a far idle creature holds its p
     expect(r.calls.length).toBe(0);
     r.camAt(19); r.run(1);
     expect(r.calls.length).toBe(1);
+    expect(r.calls[0].dt).toBe(1 / 60); // one normal step, no catch-up of the frozen time
     r.run(9);
     expect(r.calls.length).toBe(10);
     r.camAt(21); r.run(20);
@@ -298,10 +327,60 @@ describe.skipIf(!hasDat)('real motion table 0x09000001 - what freezes and what r
     paused.motionManager.animationPlayer.pause();
     expect(paused.idleFreezable).toBe(false);
   });
-  it('a creature that died is not freezable', () => {
+  it('a creature that died is not freezable, during the fall or on the Dead hold', () => {
     const e = makeEntity(); e.update(1 / 60);
-    e.motionManager.playDeath?.(1);
+    expect(e.idleFreezable).toBe(true);
+    expect(e.motionManager.playDeath(MotionCommand.Dead & 0xFFFF)).toBe(true);
+    expect(e.motionManager.isDead).toBe(true);
+    expect(e.idleFreezable).toBe(false); // the fall
+    for (let i = 0; i < 900; i++) e.update(1 / 60); // 15 s: the fall is over, the Dead cycle holds
+    expect(e.motionManager.isDead).toBe(true);
     expect(e.idleFreezable).toBe(false);
+  });
+  it('animation hooks: a frozen creature fires none, and thawing replays none (no catch-up burst)', () => {
+    const rigFor = (e: AnimatedEntity) => {
+      const som = new ServerObjectManager({ loadSetupModel: () => ({ radius: 0.5, height: 1.8, cylSpheres: [], spheres: [] }) } as never, {} as never, { add: () => {}, remove: () => {} } as never);
+      (som as unknown as { buildMesh: () => THREE.Group }).buildMesh = () => e.group;
+      som.setPlayerGuid(0x50000001);
+      som.setTerrainCollision({ getHeightAt: () => 10 } as never);
+      som.createObject({
+        guid: 0x50000099, name: 'Hook Idler', weenieClassId: 1, itemType: 0x10, setupId: 0x02000001, motionTableId: 0,
+        position: { landblock: LB, x: 100, y: 100, z: 10, rw: 1, rx: 0, ry: 0, rz: 0 },
+        physicsState: PhysicsState.Gravity, timestamps: [1, 1, 1, 1, 1, 1, 1, 1, 1],
+        subPalettes: [], textureChanges: [], animPartChanges: [], objScale: 1, useRadius: 0.6,
+      } as unknown as CreateObjectData);
+      som.registerAnimatedEntity(0x50000099, e);
+      const cam = { x: 0, y: 0, z: 0 };
+      som.animFreeze = { rangeM: 20, camera: () => cam, selectedGuid: () => 0 };
+      const obj = som.getObject(0x50000099)!;
+      const at = (d: number) => { cam.x = obj.worldX + d; cam.y = obj.worldY; cam.z = obj.worldZ; };
+      return { som, at };
+    };
+    const counted = () => { const e = makeEntity(); const n = { hooks: 0 }; e.motionManager.onHook(() => { n.hooks++; }); return { e, n }; };
+    const A = counted(), B = counted(), C = counted();
+    // Control: the idle cycle really fires hooks (otherwise "0 while frozen" proves nothing).
+    for (let i = 0; i < 200; i++) C.e.update(1 / 60);
+    expect(C.n.hooks).toBeGreaterThan(0);
+    // A (through the manager) and B (updated by hand) reach the same state, then A is frozen 4 s while B is untouched.
+    const { som, at } = rigFor(A.e);
+    at(5); som.updateAnimations(1 / 60);
+    for (let i = 0; i < 4; i++) { som.updateAnimations(1 / 60); }
+    for (let i = 0; i < 5; i++) B.e.update(1 / 60);
+    A.n.hooks = 0; B.n.hooks = 0;
+    at(30);
+    for (let i = 0; i < 240; i++) som.updateAnimations(1 / 60);
+    expect(A.n.hooks).toBe(0);
+    expect(A.e.idleFreezable).toBe(true);
+    // Thaw: the first frames fire what B (the same state, never frozen) fires, not 4 s of hooks.
+    at(5);
+    const firstThree = (): number => A.n.hooks;
+    for (let i = 0; i < 3; i++) som.updateAnimations(1 / 60);
+    const aFirst = firstThree();
+    for (let i = 0; i < 3; i++) B.e.update(1 / 60);
+    expect(aFirst).toBe(B.n.hooks);
+    for (let i = 0; i < 77; i++) { som.updateAnimations(1 / 60); B.e.update(1 / 60); }
+    expect(A.n.hooks).toBe(B.n.hooks);
+    expect(A.n.hooks).toBeGreaterThan(0); // a whole cycle ran: the window held at least one hook, so the comparison is not vacuous
   });
   it('through the real manager, a frozen real entity holds its parts and a motion change resumes them next frame', () => {
     const som = new ServerObjectManager({ loadSetupModel: () => ({ radius: 0.5, height: 1.8, cylSpheres: [], spheres: [] }) } as never, {} as never, { add: () => {}, remove: () => {} } as never);
@@ -330,7 +409,11 @@ describe.skipIf(!hasDat)('real motion table 0x09000001 - what freezes and what r
     expect(e.motionManager.animationPlayer.currentFrameIndex).toBe(frameBefore);
     // Come inside the range: the idle cycle advances (33 frames at 30 fps, 90 frames of 1/60 s is 45 cycle frames).
     cam.x = obj.worldX + 5;
-    for (let i = 0; i < 20; i++) som.updateAnimations(1 / 60);
+    const thaw = vi.spyOn(e, 'update');
+    som.updateAnimations(1 / 60);
+    expect(thaw.mock.calls[0][0]).toBe(1 / 60); // the first frame after thawing is one normal step
+    thaw.mockRestore();
+    for (let i = 0; i < 19; i++) som.updateAnimations(1 / 60);
     expect(e.motionManager.animationPlayer.currentFrameIndex).not.toBe(frameBefore);
     // Far again, then a motion change while frozen resumes the entity.
     cam.x = obj.worldX + 30;
