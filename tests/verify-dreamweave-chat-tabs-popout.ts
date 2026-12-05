@@ -298,6 +298,14 @@ describe('chat tabs pop-out - tabs 1-4', () => {
     input.dispatchEvent(new r.win.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
     expect(r.ui.commandSourceWindowId).toBe(CHAT_TAB_WINDOW_IDS['2']);
     expect(r.sent).toEqual(['hello']);
+    expect(r.ui.commandFromMainEntry).toBe(false); // retail: a floaty entry has no talk focus
+    // Main's popped-out entry is still the main entry: source 8 and talk focus.
+    r.ui.popOutChatTab('main');
+    const mainInput = r.inst('main').panelEl.querySelector('input') as HTMLInputElement;
+    mainInput.value = 'from main';
+    mainInput.dispatchEvent(new r.win.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    expect(r.ui.commandSourceWindowId).toBe(8);
+    expect(r.ui.commandFromMainEntry).toBe(true);
   });
 
   it('options round trip through the real codec: visible, x/y/w/h and title of a popped-out tab', async () => {
@@ -475,6 +483,43 @@ describe('chat tabs pop-out - Main', () => {
     expect(r.storedRecord().mainTitle).toBe('');
     const r3 = await buildRig({ server: viaCodec(cleared) });
     expect(r3.ui.chatTabName('main')).toBe('Main');
+  });
+
+  it('unhosting (the failure fallback) puts popped-out tabs and Main back: retail layout, nothing lost', async () => {
+    const r = await buildRig();
+    r.ui.addSystemMessage('kept', '#ffffff', ChatMessageType.Speech, 8);
+    r.ui.popOutChatTab(2);
+    r.ui.popOutChatTab('main');
+    const mainLog = r.logOf('main');
+    const mainPanel = r.inst('main').panelEl as HTMLElement;
+    r.ui.unhostChatTabs();
+    expect(r.ui.chatTabsHosted).toBe(false);
+    expect(r.ui.chatTabMainFloaty).toBeNull();
+    expect(mainPanel.isConnected).toBe(false); // Main's fifth panel is not part of the retail layout
+    expect(r.textEl().contains(mainLog)).toBe(true); // the main log is back in the main window
+    expect(text(mainLog)).toContain('kept');
+    expect(mainLog.style.visibility).toBe('');
+    // The popped-out tab 2 is simply the retail window 3: open, its log in its own panel.
+    const inst = r.inst(2);
+    expect(inst.panelEl.style.display).toBe('');
+    expect(inst.logHostEl.contains(r.logOf(2))).toBe(true);
+    // A docked tab goes home too.
+    expect(r.inst(3).logHostEl.contains(r.logOf(3))).toBe(true);
+    expect(r.inst(3).panelEl.style.display).toBe('none');
+    expect(r.win.document.getElementById('chat-tab-strip')).toBeNull();
+    // Retail toggling works again.
+    r.ui.toggleFloatyChatWindow(3);
+    expect(r.ui.isFloatyChatWindowOpen(3)).toBe(true);
+  });
+
+  it('a re-render that cannot rebuild the windows unhosts with Main popped out', async () => {
+    const r = await buildRig();
+    r.ui.popOutChatTab('main');
+    const mainLog = r.logOf('main');
+    r.ui.layoutRenderer = null;
+    r.ui.setServerChatWindowOptions(blob([[8, { x: 5, y: 500 }]]));
+    expect(r.ui.chatTabsHosted).toBe(false);
+    expect(r.textEl().contains(mainLog)).toBe(true); // not stranded in the removed pop-out panel
   });
 
   it('flag off: no fifth panel, no Dock control, no window 8 title, the retail toggle unchanged', async () => {

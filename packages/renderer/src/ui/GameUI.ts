@@ -16505,7 +16505,8 @@ export class GameUI {
             if (inst.historyState.push(msg)) inst.historyState.saveTo(pageStorage('local'));
             inst.historyIndex = -1;
           }
-          this.sendTypedChat(msg, def.windowId);
+          // Main's popped-out entry IS the main window's entry: it keeps retail's source id 8 AND main talk focus.
+          this.sendTypedChat(msg, def.windowId, isMain);
           input.value = '';
           if (!this.optionsSettings.stayInChatMode) input.blur();
         };
