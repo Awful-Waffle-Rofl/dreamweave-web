@@ -86,6 +86,7 @@ function parse(bytes: Uint8Array): PinUpdateParse {
     if (len < MIN_ENTRY_BYTES) return bad('entry', `entry ${i}: length ${len} below ${MIN_ENTRY_BYTES}`);
     if (end > bytes.length) return bad('truncated', `entry ${i}: needs ${len} bytes, ${bytes.length - start} remain`);
     const slot = dv.getUint8(start);
+    if (slot < 1 || slot > MAX_ENTRIES) return bad('entry', `entry ${i}: slot ${slot} outside 1..${MAX_ENTRIES}`);
     const flags = dv.getUint8(start + 1);
     const cellId = dv.getUint32(start + 2, true) >>> 0;
     const x = dv.getFloat32(start + 6, true);

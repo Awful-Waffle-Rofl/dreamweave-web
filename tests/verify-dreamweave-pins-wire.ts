@@ -78,6 +78,13 @@ describe('pins v1: parse', () => {
       expect(r.ok).toBe(false);
     }
   });
+  it('parse_slotOutOfRange_isEntryError', () => {
+    for (const slot of [0, 6, 255]) {
+      const r = parsePinUpdate(Uint8Array.from([...header(0, 1), ...entry(entryBody(slot, 'a'))]));
+      expect(r.ok).toBe(false);
+      if (!r.ok) expect(r.error.reason).toBe('entry');
+    }
+  });
   it('parse_badKindAndCount_areErrors', () => {
     const kind = parsePinUpdate(Uint8Array.from(header(1, 0)));
     expect(kind.ok).toBe(false);
@@ -107,17 +114,23 @@ describe('pins v1: PinRequest builder', () => {
   });
   it('buildRequest_truncatesLabelOnCharBoundary', () => {
     // 10 x 3-byte characters = 30 bytes, plus a 4-byte emoji would reach 34: cut before the emoji, never mid-character.
-    const label = 'ab'.repeat(0) + '€'.repeat(10) + '\u{1F600}';
+    const label = '€'.repeat(10) + '\u{1F600}';
     const msg = buildPinRequestMessage({ op: PinOp.SetHere, label });
     const len = msg[24] | (msg[25] << 8);
     expect(len).toBe(30);
     expect(msg.length).toBe(4 + 22 + 30);
     expect(new TextDecoder('utf-8', { fatal: true }).decode(msg.subarray(26))).toBe('€'.repeat(10));
-    // 11 x 3-byte characters = 33 bytes: the 11th does not fit, so 32 bytes cannot be reached; the cut is at 30.
+    // 11 x 3-byte characters = 33 bytes: the 11th would end at 33, past the 32 cap, so the cut is at 30.
     const m2 = buildPinRequestMessage({ op: PinOp.SetHere, label: '€'.repeat(11) });
     expect(m2[24] | (m2[25] << 8)).toBe(30);
-    // exactly 32 ASCII bytes pass through unchanged
+    // longer ASCII is cut to 32 bytes
     const m3 = buildPinRequestMessage({ op: PinOp.SetHere, label: 'x'.repeat(40) });
     expect(m3[24] | (m3[25] << 8)).toBe(32);
+    // exactly 32 bytes stays 32
+    const m4 = buildPinRequestMessage({ op: PinOp.SetHere, label: 'x'.repeat(32) });
+    expect(m4[24] | (m4[25] << 8)).toBe(32);
+    // 31 + a 2-byte character would be 33: the character is dropped, leaving 31
+    const m5 = buildPinRequestMessage({ op: PinOp.SetHere, label: 'x'.repeat(31) + '\u00e9' });
+    expect(m5[24] | (m5[25] << 8)).toBe(31);
   });
 });
