@@ -109,6 +109,19 @@ function isTransparentColor(color: string): boolean {
   return c === 'transparent' || /^rgba\(.*,\s*0*(\.0*)?\s*\)$/.test(c) || /^#[0-9a-f]{3}0$/.test(c) || /^#[0-9a-f]{6}00$/.test(c);
 }
 
+/** One coloured run of a wrapped text; `underline` draws a 1px line in the run's colour under its glyphs. */
+export interface WrappedRun { text: string; color?: string; underline?: boolean }
+export interface WrappedRunSegment { run: number; text: string; x: number; y: number; width: number }
+export interface WrappedRunRect { x: number; y: number; w: number; h: number }
+export interface WrappedRunsLayout {
+  lines: string[];
+  segments: WrappedRunSegment[];
+  /** Per run, in input order: the rectangle on each line it covers (empty when it drew nothing). */
+  rects: WrappedRunRect[][];
+  width: number;
+  height: number;
+}
+
 export class ACFontRenderer {
   /**
    * Least time between rebuilds of a sheet that came back blank: each try
@@ -577,8 +590,15 @@ export class ACFontRenderer {
    * line between separately-laid-out blocks), and each glyph keeps its run's
    * colour.
    */
-  renderWrappedRunsToCanvas(runs: ReadonlyArray<{ text: string; color?: string }>, maxWidth: number, scale = 1, outlineColor?: string, hJustify: number = 2): HTMLCanvasElement {
-    const text = runs.map(r => r.text).join('');
+  renderWrappedRunsToCanvas(runs: ReadonlyArray<WrappedRun>, maxWidth: number, scale = 1, outlineColor?: string, hJustify: number = 2): HTMLCanvasElement {
+    return this.renderWrappedRunsToCanvasWithLayout(runs, maxWidth, scale, outlineColor, hJustify).canvas;
+  }
+
+  /**
+   * renderWrappedRunsToCanvas, plus the layout it drew from (one layout pass): `layout.rects` are in the
+   * canvas's own pixels (scale and outline padding applied), so a hit test on them matches what was drawn.
+   */
+  renderWrappedRunsToCanvasWithLayout(runs: ReadonlyArray<WrappedRun>, maxWidth: number, scale = 1, outlineColor?: string, hJustify: number = 2): { canvas: HTMLCanvasElement; layout: WrappedRunsLayout } {
     // CORE.17.s.a — the row pitch is the font's maxCharHeight and nothing
     // more: Glyph::SetFont @ 004749a0 gives every glyph m_height =
     // Font::maxCharHeight, GlyphList::Recalculate @ 00473800 closes each
@@ -587,9 +607,43 @@ export class ACFontRenderer {
     // former "+2px line spacing" made 16px chat rows 18px, 4 rows in the
     // 73px log where retail fits 4 full + a clipped fifth).
     const lineHeight = this.lineHeight;
-    const effectiveMax = maxWidth / scale;
-    const lines = this.wrapText(text, effectiveMax);
-    const pad = outlineColor ? this.outlinePadding : { x: 0, y: 0 };
+    const layout = this.layoutWrappedRuns(runs, maxWidth / scale, hJustify, { outline: !!outlineColor, scale });
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.ceil(layout.width * scale));
+    canvas.height = Math.max(1, Math.ceil(layout.height * scale));
+    const ctx = canvas.getContext('2d')!;
+
+    if (scale !== 1) {
+      ctx.scale(scale, scale);
+    }
+
+    if (this.isReady) {
+      for (const seg of layout.segments) {
+        this.renderToCanvas(ctx, seg.text, seg.x, seg.y, runs[seg.run].color, outlineColor);
+        if (runs[seg.run].underline && seg.width > 0) {
+          ctx.fillStyle = runs[seg.run].color || '#ffffff';
+          ctx.fillRect(seg.x, seg.y + lineHeight - 1, seg.width, 1);
+        }
+      }
+    }
+
+    return { canvas, layout };
+  }
+
+  /**
+   * The layout renderWrappedRunsToCanvas draws from: the wrapped lines, one
+   * drawn segment per (run, line) with its position in layout units (before
+   * `scale`), and for every run the rectangle(s) it covers (several when it
+   * wraps across lines). `maxWidth` is the wrap width in layout units;
+   * `width` / `height` are the canvas size in those units; `rects` are in
+   * canvas pixels at `scale` (default 1), outline padding included.
+   */
+  layoutWrappedRuns(runs: ReadonlyArray<WrappedRun>, maxWidth: number, hJustify: number = 2, opts: { outline?: boolean; scale?: number } = {}): WrappedRunsLayout {
+    const text = runs.map(r => r.text).join('');
+    const lineHeight = this.lineHeight;
+    const scale = opts.scale ?? 1;
+    const lines = this.wrapText(text, maxWidth);
+    const pad = opts.outline ? this.outlinePadding : { x: 0, y: 0 };
 
     // Calculate total dimensions using layoutText for accuracy
     const totalHeight = lines.length * lineHeight;
@@ -600,44 +654,40 @@ export class ACFontRenderer {
       lineWidths.push(layout.width);
       if (layout.width > totalWidth) totalWidth = layout.width;
     }
-    const avail = Math.max(totalWidth, effectiveMax);
+    const avail = Math.max(totalWidth, maxWidth);
 
-    // Use maxWidth as minimum canvas width to prevent clipping
-    const canvasWidth = Math.max(1, Math.ceil((Math.max(totalWidth, effectiveMax) + 2 * pad.x) * scale));
+    const segments: WrappedRunSegment[] = [];
+    const rects: WrappedRunRect[][] = runs.map(() => []);
+    const spans = lineSourceSpans(text, lines);
+    // Run boundaries in the concatenated text: runs[k] covers [ends[k-1], ends[k]).
+    const ends: number[] = [];
+    let acc = 0;
+    for (const r of runs) { acc += r.text.length; ends.push(acc); }
+    let y = pad.y;
+    lines.forEach((line, i) => {
+      const x0 = pad.x + calcJustification(Math.floor(lineWidths[i]), avail, avail, hJustify);
+      const start = spans[i];
+      let k = 0;
+      let off = 0;
+      while (off < line.length) {
+        while (k < ends.length - 1 && start + off >= ends[k]) k++;
+        const segEnd = Math.min(line.length, ends[k] - start);
+        const seg = line.slice(off, segEnd > off ? segEnd : line.length);
+        const x = x0 + this.measureText(line.slice(0, off));
+        const width = this.measureText(seg);
+        segments.push({ run: k, text: seg, x, y, width });
+        rects[k].push({ x: x * scale, y: y * scale, w: width * scale, h: lineHeight * scale });
+        off += seg.length;
+      }
+      y += lineHeight;
+    });
 
-    const canvas = document.createElement('canvas');
-    canvas.width = canvasWidth;
-    canvas.height = Math.max(1, Math.ceil((totalHeight + 2 * pad.y) * scale));
-    const ctx = canvas.getContext('2d')!;
-
-    if (scale !== 1) {
-      ctx.scale(scale, scale);
-    }
-
-    if (this.isReady) {
-      const spans = lineSourceSpans(text, lines);
-      // Run boundaries in the concatenated text: runs[k] covers [ends[k-1], ends[k]).
-      const ends: number[] = [];
-      let acc = 0;
-      for (const r of runs) { acc += r.text.length; ends.push(acc); }
-      let y = pad.y;
-      lines.forEach((line, i) => {
-        const x0 = pad.x + calcJustification(Math.floor(lineWidths[i]), avail, avail, hJustify);
-        const start = spans[i];
-        let k = 0;
-        let off = 0;
-        while (off < line.length) {
-          while (k < ends.length - 1 && start + off >= ends[k]) k++;
-          const segEnd = Math.min(line.length, ends[k] - start);
-          const seg = line.slice(off, segEnd > off ? segEnd : line.length);
-          this.renderToCanvas(ctx, seg, x0 + this.measureText(line.slice(0, off)), y, runs[k].color, outlineColor);
-          off += seg.length;
-        }
-        y += lineHeight;
-      });
-    }
-
-    return canvas;
+    return {
+      lines, segments, rects,
+      // Use maxWidth as minimum canvas width to prevent clipping
+      width: Math.max(totalWidth, maxWidth) + 2 * pad.x,
+      height: totalHeight + 2 * pad.y,
+    };
   }
 
   /**

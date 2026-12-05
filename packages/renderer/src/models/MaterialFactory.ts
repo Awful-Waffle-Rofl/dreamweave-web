@@ -389,13 +389,13 @@ function samePalette(a: number[] | undefined, b: number[] | undefined): boolean 
 /** PERF.override-material-share — the content key of an override material (MaterialFactory.getMaterial). */
 export function overrideCacheKey(
   surfaceId: number, paletteOverride: number | undefined, textureOverrides: Map<number, number> | undefined,
-  paletteColors: number[] | undefined, frontSide: boolean, clampUV: boolean,
+  paletteColors: number[] | undefined, frontSide: boolean, clampUV: boolean, splitVariant = false,
 ): string {
   let tex = '';
   if (textureOverrides && textureOverrides.size > 0) {
     tex = [...textureOverrides].sort((x, y) => x[0] - y[0]).map(([k, v]) => `${k.toString(36)}>${v.toString(36)}`).join(',');
   }
-  return `o:${surfaceId}:${paletteOverride ?? 0}${frontSide ? ':f' : ''}${clampUV ? ':c' : ''}|t:${tex}|p:${paletteColors ? paletteHash(paletteColors) : '-'}`;
+  return `o:${surfaceId}:${paletteOverride ?? 0}${frontSide ? ':f' : ''}${clampUV ? ':c' : ''}${splitVariant ? ':d' : ''}|t:${tex}|p:${paletteColors ? paletteHash(paletteColors) : '-'}`;
 }
 
 export class MaterialFactory {
@@ -426,6 +426,11 @@ export class MaterialFactory {
     frontSide = false,
     /** TEXADDRESS_CLAMP sampling — a batch with no stippled polygon (GfxObjGeometry.clampUV). */
     clampUV = false,
+    /**
+     * DreamWeave perf (oneProgramMesh.ts): a converted double-sided sub-mesh's own material, apart from the
+     * one-sided group of the same surface (its own cache key), so the two keep their draw order.
+     */
+    splitVariant = false,
   ): THREE.Material {
     // When overrides are present the Material INSTANCE must stay unique:
     // applyTranslucency (ServerObjectManager.ts) mutates materials in place
@@ -452,11 +457,11 @@ export class MaterialFactory {
     if (textureOverrides || paletteColors) {
       const mat = this.buildOverrideMaterial(surfaceId, paletteOverride, textureOverrides, paletteColors, frontSide, clampUV);
       const scope = this.buildScopes[this.buildScopes.length - 1];
-      if (scope) scope.calls.push({ key: overrideCacheKey(surfaceId, paletteOverride, textureOverrides, paletteColors, frontSide, clampUV), palette: paletteColors, mat });
+      if (scope) scope.calls.push({ key: overrideCacheKey(surfaceId, paletteOverride, textureOverrides, paletteColors, frontSide, clampUV, splitVariant), palette: paletteColors, mat });
       return mat;
     }
 
-    const cacheKey = `${surfaceId}:${paletteOverride ?? 0}${frontSide ? ':f' : ''}${clampUV ? ':c' : ''}`;
+    const cacheKey = `${surfaceId}:${paletteOverride ?? 0}${frontSide ? ':f' : ''}${clampUV ? ':c' : ''}${splitVariant ? ':d' : ''}`;
     const cached = this.materialCache.get(cacheKey);
     if (cached) return cached;
 

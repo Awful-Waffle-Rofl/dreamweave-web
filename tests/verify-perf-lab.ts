@@ -29,7 +29,7 @@ describe('backlog validator', () => {
   it('accepts a good entry and the committed backlog', () => {
     expect(validateBacklog(file(good()), NAMES)).toEqual([]);
     expect(validateBacklog(JSON.parse(readFileSync(BACKLOG_FILE, 'utf8')), realNames())).toEqual([]);
-    expect(readBacklog().entries[0].id).toBe('town-object-draw-submit');
+    expect(readBacklog().entries.length).toBeGreaterThan(0); // the committed queue changes nightly: pin validity, not its contents
   });
   const bad = (patch: Record<string, unknown>, match: RegExp) => {
     const p = validateBacklog(file({ ...good(), ...patch }), NAMES);

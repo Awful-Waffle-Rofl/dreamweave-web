@@ -22,6 +22,7 @@ The look and every player-facing string come from the owner-approved design (`dw
 | `creator/` | The one-screen character creator (see "The creator" below) |
 | `skillCopy.ts` | One-sentence skill descriptions by skill id for the creator's popover (all from the owner: the design and the 2026-11-29 skill-copy draft) |
 | `frontDoor.ts` | The shell and the router/state API |
+| `serverStatus.ts` | The server status poller behind the header pill (see "Server status pill" below) |
 | `handoff.ts` | The hand-off to the engine: Play enters the world, logout / Exit Game come back to select (see "Hand-off" below) |
 | `index.ts` | `mountFrontDoor` with the real services |
 | `dev/` | `dev/select.html` (the select screen; see below) and `dev/index.html` under `vite`: the screen with fake services (`?files=choose|downloading|ready&account=created|wrong|unreachable|returning|busy&tip=account|remember|files`) |
@@ -201,6 +202,26 @@ bonus, last played and Play.
   `state.play` is `{ phase: 'handed' }`; the hand-off step clears it by disposing the door (and, as noted above,
   `setFrontDoorActive(false)`).
 
+## Server status pill
+
+`serverStatus.ts` asks the relay's same-origin `GET <bridge>/status` (a cached silent ping of ACE; see the relay's
+README) and the header shows one of: `Server online`, `Server offline`, `Checking...`, `Status unavailable`, or nothing.
+The status URL comes from the bridge URL (`statusUrl`: `wss:` -> `https:`, `ws:` -> `http:`, path kept, query and
+fragment dropped, `/status` appended). The poller (`createServerStatusPoller`, fetch, timers, clock and visibility all
+injectable) polls every 30 s while online and 15 s otherwise, nothing while the tab is hidden (a tab shown after a stale
+result fetches at once), one request in flight, a 5 s deadline. A 404 means the relay predates the feature or has the
+probe off: the pill hides and the relay is asked again every 5 min. A network error, another HTTP status or a body that
+is not `{"server":"online"|"offline"|"unknown"}` reads `unknown`.
+
+- **Lifecycle.** `frontDoor.ts` starts the poller on mount and `resume()`, stops it in `suspend()` and `dispose()`:
+  never polled in the world. `resume()` sets the pill to `Checking...` (the pre-world value is stale) in the same update
+  that sets the banner.
+- **No poller.** With no usable bridge URL (not `ws(s)://`) or `serverStatus: null`, the door starts `hidden`, never
+  `Checking...` forever.
+- **Header.** `status` is patched in place and kept out of `headerShape`, so a status change never rebuilds the header.
+  The pill sits right of the nav links in both header variants.
+- The state of the pill also drives the "server is back" line (see "Lost in the world" under "Hand-off").
+
 ## Hand-off
 
 `handoff.ts` (`frontDoorHandoff`, one per page) connects the door to the engine. bootEntry.ts attaches the mounted door
@@ -234,4 +255,26 @@ flag off it runs unchanged.
   While the door holds the screen (`holdsScreen()`), the closing session's late CharacterList and ServerName are dropped
   and a second leave does nothing. A list after the world that is not the engine's resume of a drop for a character
   still listed (the Disconnected screen's Quit Game relaunch, or a resume whose character is gone) goes back to the door.
+- **Lost in the world.** With the door attached, main.ts `raiseServerDied` no longer shows the engine's Disconnected
+  screen (not for a connection the automatic resume gave up on, nor for an account-level end: another tab or login took
+  the account, a boot, a ban). `routeLossToDoor` (handoff.ts) records the end and leaves for the door, which comes back
+  on the select screen with the loss text as an error banner (`doorBannerText` cuts the "pick another world" advice: the
+  door has one world, and joins the paragraphs with a space). Rules of this route:
+  - `makeDoorLossSteps` runs raiseServerDied's bookkeeping (resume off, `worldSession.left` with the REAL `endCause` and
+    network diagnostics, ping reset, connection indicator off) BEFORE `leaveForLauncher`, because the world telemetry
+    keeps only the first `left` of a session and leaveForLauncher's own would say `local`.
+  - **`noRelist`**: `leaving(text, { noRelist: true })` makes `backToDoor` skip the 3 s re-list. The door keeps its
+    cached list and the banner and starts no headless session by itself: a re-list would log the same account in
+    behind the player's back (booting another tab that took it, retrying "account in use" for up to 130 s) and a
+    failing one would overwrite the banner. Play still logs in fresh. A pre-world refusal keeps its re-list.
+  - **No reload**: `hookLeaveMayReload` skips the pending-update reload here (it would lose the banner and the reloaded
+    page could list the account headlessly); the update waits for the next natural break.
+  - **Leave reasons** (`PreworldReporter.LAUNCHER_LEAVE_REASONS`): `connection_lost` for a lost connection,
+    `account_ended` for an account-level end, `refused` before the world.
+  - **Cause marker and "server is back"**: a connection-loss banner (not an account-level end) is handed to the door
+    with `cause: 'connection_lost'` (`LeaveOptions.cause` -> `HandoffDoor.resume`). The door remembers that banner's
+    text; when the status poller answers offline or unknown while it is up and then online, it replaces the banner
+    with the info line `SELECT_COPY.serverBack` ("The server is back. Press Play to return."). Online answers with no
+    down answer before (a blip; the value left from before the world is not an answer) change nothing. The marker ends
+    on any other notice, on Play, on suspend and on swap. The swap only edits text: it never starts a session.
 - **URL login / era reload.** Not the door's: `abandon()` disposes it and the page runs as before.

@@ -19,7 +19,7 @@ import { cmdCheck, cmdImport, cmdList } from '../tools/perf-scenario.ts';
 import { CrowdTargetError } from '../tools/lib/crowd-spawn.ts';
 import { farLimitBoom } from '../packages/renderer/src/dreamweave/perf/cameraFarLimit.ts';
 
-const SEEDS = ['a9b4-census', 'crowd-npcs', 'dungeon-1', 'holtburg-away', 'holtburg-town-view', 'town-40fps'];
+const SEEDS = ['a9b4-census', 'crowd-npcs', 'dungeon-1', 'holtburg-away', 'holtburg-town-view', 'town-40fps', 'town-noon'];
 const seed = (): PerfScenario => JSON.parse(readFileSync(join(SCENARIO_DIR, 'holtburg-town-view.json'), 'utf8')) as PerfScenario;
 const clone = <T,>(v: T): T => JSON.parse(JSON.stringify(v)) as T;
 const bad = (mut: (s: Record<string, any>) => void): string[] => { const s = clone(seed()) as unknown as Record<string, any>; mut(s); return validateScenario(s); };
@@ -32,12 +32,12 @@ describe('seeds', () => {
       expect(serializeScenario(s)).toBe(readFileSync(join(SCENARIO_DIR, `${n}.json`), 'utf8'));
     }
   });
-  it('sets: smoke has 2, town is the two holtburg views plus town-40fps, nightly is an explicit list WITHOUT the spawned crowd, crowd is its own set', () => {
+  it('sets: smoke has 2, town is the two holtburg views plus town-40fps and its noon twin town-noon, nightly is an explicit list WITHOUT the spawned crowd, crowd is its own set', () => {
     expect(loadSet('smoke')).toHaveLength(2);
-    expect(loadSet('town')).toEqual(['holtburg-town-view', 'holtburg-away', 'town-40fps']);
+    expect(loadSet('town')).toEqual(['holtburg-town-view', 'holtburg-away', 'town-40fps', 'town-noon']);
     expect(loadSet('crowd')).toEqual(['crowd-npcs']);
     // nightly is a plain list: a scenario that spawns server objects (and so needs the local server, a Developer account and a cleanup) is never in it by accident
-    expect(readSets().sets.nightly).toEqual(['holtburg-town-view', 'holtburg-away', 'town-40fps', 'a9b4-census', 'dungeon-1']);
+    expect(readSets().sets.nightly).toEqual(['holtburg-town-view', 'holtburg-away', 'town-40fps', 'town-noon', 'a9b4-census', 'dungeon-1']);
     expect(loadSet('nightly')).not.toContain('crowd-npcs');
     expect([...loadSet('nightly'), ...loadSet('crowd')].sort()).toEqual(SEEDS);
     for (const n of loadSet('nightly')) expect(loadScenario(n).population.spawn, n).toBeUndefined();
@@ -80,6 +80,15 @@ describe('seeds', () => {
       const compass = (((-acHeadingFromQuaternion(q.w, q.x, q.y, q.z) * 180) / Math.PI) + 720) % 360;
       expect(circ(compass, s.heading), n).toBeLessThanOrEqual(0.5);
     }
+  });
+  it('town-noon is town-40fps except for its name, notes and the two time pins', () => {
+    const strip = (n: string): Record<string, any> => {
+      const s = JSON.parse(JSON.stringify(loadScenario(n))) as Record<string, any>;
+      delete s.name; delete s.notes; delete s.pins.timeOfDay; delete s.pins.dayGroup;
+      return s;
+    };
+    expect(strip('town-noon')).toEqual(strip('town-40fps'));
+    expect(loadScenario('town-noon').pins.timeOfDay).toBe(0.5);
   });
   it('the a9b4 seed sits on the census park spot (global x 32532, north 34567)', () => {
     const m = /^@teleloc 0x([0-9A-F]{4})([0-9A-F]{4}) \[(\S+) (\S+) (\S+)\]/.exec(loadScenario('a9b4-census').teleport)!;

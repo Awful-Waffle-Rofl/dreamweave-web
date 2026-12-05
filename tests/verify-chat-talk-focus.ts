@@ -40,7 +40,7 @@ function routedThrough(m: ChatTalkFocusModel) {
     nowSeconds: () => turbine.length * 10,
   } as unknown as CoreCommandContext, { get: (t, k) => (t as never)[k] ?? (() => undefined) });
   const sys = new CommandSystem(ctx, []);
-  return { say: (line: string) => sys.onChatCommand(line, 1), sent, turbine, rooms };
+  return { say: (line: string, source = 1, fromMainEntry?: boolean) => sys.onChatCommand(line, source, fromMainEntry), sent, turbine, rooms };
 }
 import { loadDomWindow, installDomGlobals, restoreDomGlobals } from './_harness/dom.js';
 
@@ -98,6 +98,28 @@ describe('ChatTalkFocusModel', () => {
     m.setEnabled(TalkFocus.General, true);
     expect(m.itemState(gen)).toBe(ITEM_STATE.normal);
     expect(m.itemState(gen, true)).toBe(ITEM_STATE.disabled);
+  });
+
+  it('chat tabs: a line typed in the MAIN entry takes the focus whatever tab (source window) is visible', () => {
+    const m = new ChatTalkFocusModel();
+    m.setEnabled(TalkFocus.General, true);
+    m.handleSelection(TalkFocus.General);
+    // Source 3 = tab "2"'s window; the entry is still the main one.
+    const tab = routedThrough(m);
+    tab.say('hello', 3, true);
+    expect(tab.turbine).toEqual([tab.rooms.general]);
+    expect(tab.sent).toEqual([]);
+    // Retail: a floaty window's own entry (source 3, not the main entry) is say-only.
+    const floaty = routedThrough(m);
+    floaty.say('hello', 3, false);
+    expect(floaty.turbine).toEqual([]);
+    expect(floaty.sent).toEqual([{ type: GameActionType.Talk }]);
+    // The default (no flag) is the retail rule: source decides.
+    const dflt = routedThrough(m);
+    dflt.say('hello', 3);
+    expect(dflt.turbine).toEqual([]);
+    dflt.say('hello', 8);
+    expect(dflt.turbine).toEqual([dflt.rooms.general]);
   });
 
   it('only plain lines take the focus: / @ : ; lines are commands (OnChatCommand)', () => {

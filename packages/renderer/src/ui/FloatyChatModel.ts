@@ -428,8 +428,8 @@ export const CHAT_FILTER_CHANNELS: ReadonlyArray<{ suffix: string; mask: bigint 
 /**
  * "Gameplay" channel mask — Broadcast | System | Advancement | Appraisal |
  * WorldBroadcast | Recall | Craft | Salvaging | AdminTell. Only the floaty
- * windows get this checkbox (main chat keeps the bits always-on via its
- * 0xfbffffff default).
+ * windows get this checkbox by default (main chat keeps the bits always-on via its
+ * 0xfbffffff default unless chatMainWindowGameplay is set false).
  */
 export const GAMEPLAY_FILTER_MASK = 0x83912021n;
 
@@ -459,7 +459,8 @@ export function computeChatWindowFilter(
     filter = on ? filter | mask : filter & ~mask;
   };
   for (const { suffix, mask } of CHAT_FILTER_CHANNELS) apply(suffix, mask);
-  if (window !== 'main') apply('Gameplay', GAMEPLAY_FILTER_MASK);
+  // Main honours the key too (chat tabs); unset it keeps its always-on default bits.
+  apply('Gameplay', GAMEPLAY_FILTER_MASK);
   return filter;
 }
 

@@ -4,7 +4,7 @@
  * omitAugLines) and this list, appended to the same scrolling viewport, replaces them.
  */
 import { gemLines, luminanceLines, type CharacterInfoSource } from '../../../ui/CharacterInfoReport.js';
-import { mountAugList, type AugListHandle } from './augPanel.js';
+import { mountAugList, type AugListDeps, type AugListHandle } from './augPanel.js';
 import { AUG_GROUPS } from './augTable.js';
 
 export { type AugListHandle } from './augPanel.js';
@@ -37,6 +37,8 @@ export interface CharInfoAugsHost {
   measureText: (text: string) => number | null;
   zIndex: string;
   width: number;
+  /** World pins hooks (DreamWeave only), passed through to the list. */
+  pin?: Pick<AugListDeps, 'pinNpc' | 'isPinnable' | 'viewer'>;
 }
 
 /** Build the list and append it to `parent` (the panel's text column). */
@@ -49,6 +51,7 @@ export function mountCharInfoAugs(parent: HTMLElement, host: CharInfoAugsHost): 
     measureText: host.measureText,
     zIndex: host.zIndex,
     width: host.width,
+    ...host.pin,
   });
   parent.appendChild(handle.el);
   return handle;

@@ -149,6 +149,12 @@ export function makeHttpHandler(
     clientErrors?: ((body: unknown, req: IncomingMessage) => number) | null;
     /** RELEASE.preworld-outcomes — POST /client-preworld, the same contract (clientPreworld.ts). */
     clientPreworld?: ((body: unknown, req: IncomingMessage) => number) | null;
+    /**
+     * GET /status and /relay/status (upstreamStatus.ts): the pinned game server's state for the front door's
+     * pill, the body of `{server, checkedAt, since}`. Absent = both paths answer 404 (multi mode, or
+     * BRIDGE_STATUS_PROBE=off). `/relay/` is the prefix the reverse proxy forwards without stripping.
+     */
+    status?: (() => Promise<unknown>) | null;
   },
 ): (req: IncomingMessage, res: ServerResponse) => void {
   return (req, res) => {
@@ -185,6 +191,13 @@ export function makeHttpHandler(
     if (req.method !== 'GET' && req.method !== 'HEAD') return send(405, 'text/plain', 'method not allowed\n');
     if (url.pathname === '/healthz') {
       return send(200, 'application/json', JSON.stringify(healthzBody(snapshot())), cors);
+    }
+    if ((url.pathname === '/status' || url.pathname === '/relay/status') && opts.status) {
+      opts.status().then(
+        (body) => send(200, 'application/json', JSON.stringify(body), cors),
+        () => send(500, 'text/plain', 'status unavailable\n'),
+      );
+      return;
     }
     if (url.pathname === '/servers') {
       const body = JSON.stringify(opts.servers ? opts.servers() : { mode: snapshot().mode, updatedAt: null, servers: [] });

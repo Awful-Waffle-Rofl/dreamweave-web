@@ -108,15 +108,36 @@ export interface LocalStepFrame {
   /** AnimationPlayer.nodeEpoch after the step. */
   epoch?: number;
   /**
-   * The body moved by its sequence this frame: on the ground all frame, not
-   * sliding, not carried by a server MoveTo (those move it by continuous
-   * velocity, which needs no smoothing).
+   * The body moved by its sequence this frame: on the ground all frame and not
+   * sliding (localStepSequenceDriven). A server MoveTo's walk is the sequence's
+   * too, so it is smoothed like keyboard movement.
    */
   sequenceDriven: boolean;
   /** The simulated position before / after the frame (x, feet height, z). */
   before: { x: number; y: number; z: number };
   after: { x: number; y: number; z: number };
   dt: number;
+}
+
+/** What decides whether the local player's body moved by its sequence this frame (main.ts reads these). */
+export interface LocalStepDrivenInput {
+  /** The player's animation player exists (a model with a motion table; without one the body moves by a constant velocity). */
+  hasSequencePlayer: boolean;
+  /** Airborne at the start of the frame, or at its end. */
+  airborneAtStart: boolean;
+  airborneAtEnd: boolean;
+  /** Sliding off a steep face at the start of the frame, or in contact with one at its end (its slide velocity set). */
+  slidingAtStart: boolean;
+  sliding: boolean;
+}
+
+/**
+ * Whether the draw smoother follows the sequence's whole-frame steps this frame. A server MoveTo's walk does
+ * not clear it: the MoveTo moves the body through the same sequence as the keys (player/ServerMoveBody.ts),
+ * in the same whole-animation-frame steps, which drew as a staircase unsmoothed.
+ */
+export function localStepSequenceDriven(i: LocalStepDrivenInput): boolean {
+  return i.hasSequencePlayer && !i.airborneAtStart && !i.airborneAtEnd && !i.slidingAtStart && !i.sliding;
 }
 
 /** The local player's draw lag this frame (subtract it from the simulated position to draw the body and aim the camera). */

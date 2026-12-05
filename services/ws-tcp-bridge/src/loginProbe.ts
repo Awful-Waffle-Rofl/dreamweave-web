@@ -28,6 +28,8 @@ const FLAG_LOGIN_REQUEST = 0x00010000;
 const FLAG_BLOB_FRAGMENTS = 0x00000004;
 const HEADER_SIZE = 20;
 const FRAGMENT_HEADER_SIZE = 16;
+/** NetAuthType.Account (ACE NetAuthType.cs): a login with no password block; ACE reads none for it. */
+export const NET_AUTH_ACCOUNT = 1;
 const NET_AUTH_ACCOUNT_PASSWORD = 2;
 const OPCODE_ACCOUNT_BOOT = 0xf7dc;
 const OPCODE_CHARACTER_ERROR = 0xf659;
@@ -52,17 +54,21 @@ function string16(s: string): Buffer {
 }
 
 /**
- * A complete LoginRequest datagram (header + payload), auth type 2 with an
- * empty password, laid out as ClientConnection.sendLoginRequest lays it out.
+ * A complete LoginRequest datagram (header + payload), laid out as
+ * ClientConnection.sendLoginRequest lays it out. Auth type 2 (the default)
+ * carries an empty password; auth type 1 (NET_AUTH_ACCOUNT) carries no
+ * password block at all, as PacketInboundLoginRequest reads none for it.
  */
-export function buildProbeLoginRequest(version: string, account: string): Buffer {
+export function buildProbeLoginRequest(version: string, account: string, authType: number = NET_AUTH_ACCOUNT_PASSWORD): Buffer {
   const head = Buffer.alloc(12);
-  head.writeUInt32LE(NET_AUTH_ACCOUNT_PASSWORD, 0);
+  head.writeUInt32LE(authType, 0);
   head.writeUInt32LE(0, 4); // AuthFlags
   head.writeUInt32LE(0, 8); // timestamp
   // Password String32L: length 1, packed-word length 0, then zero padding to 4.
   const password = Buffer.from([1, 0, 0, 0, 0, 0, 0, 0]);
-  const rest = Buffer.concat([head, string16(account), string16(''), password]);
+  const parts = [head, string16(account), string16('')];
+  if (authType === NET_AUTH_ACCOUNT_PASSWORD) parts.push(password);
+  const rest = Buffer.concat(parts);
   const len = Buffer.alloc(4);
   len.writeUInt32LE(rest.length, 0);
   const payload = Buffer.concat([string16(version), len, rest]);

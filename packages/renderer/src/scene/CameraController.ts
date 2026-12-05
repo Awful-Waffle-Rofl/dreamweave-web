@@ -202,6 +202,14 @@ export class CameraController {
 
   /** Run rate multiplier from character's Run skill (default 1.0 = 0 Run skill). */
   runRate: number = 1.0;
+  /**
+   * Set only on a server MoveTo's input view (controllers/MoveToManager.approachAnimInput): the forward command's
+   * speed the MoveToManager's _DoMotion produced (adjust_motion: run rate and the MoveTo's speed folded in).
+   * Undefined on the real controller: the keys' own speed stands.
+   */
+  declare readonly moveToForwardSpeed?: number;
+  /** Likewise the MoveTo's turn command's signed speed (TurnRight positive, a left turn negative), as _DoMotion adjusted it. */
+  declare readonly moveToTurnSpeed?: number;
 
   /**
    * CommandInterpreter::auto_run — the run lock (Autorun, ActionMap 0x30).
@@ -395,7 +403,11 @@ export class CameraController {
   /** The browser button holding mouse-look (the Toggle Mouselook control), or null. */
   private mouseLookButton: number | null = null;
   /** Browser button → the bound control its press started (a movement code or a command's mouse code). */
-  private mouseButtonHeld = new Map<number, { code: string; movement: boolean }>();
+  /**
+   * `live` is false once releaseAllKeys let go of a movement press whose mouseup then never arrived (the button came
+   * up outside the window): the entry stays so that mouseup still routes here, but it no longer holds its action.
+   */
+  private mouseButtonHeld = new Map<number, { code: string; movement: boolean; live: boolean }>();
 
   // ── Camera zoom (mouse wheel) — CORE.18.b retail rig ───────────────
   // The 3rd-person viewer sits on a boom from the pivot (CAMERA_DEFAULT_PIVOT_Z
@@ -932,8 +944,38 @@ export class CameraController {
       if (!repeat) this.toggleAutoRun(trusted ? 'autorun' : 'synthetic_autorun');
       return true;
     }
+    // BUG.key-repeat-retranslation: a key's release belongs to the action it matched when it went DOWN
+    // (CInputManager_WIN32::FireInputEvent @ 00688800 → CInputManager::DeactivateActionKey @ 00432530), and
+    // only toggle-type-4 actions repeat (CInputManager::UseTime @ 00431bc0; the movement actions are type 1).
+    // So a key already down (an OS repeat of it, flagged or not) is never translated again: the Alt flag of a
+    // later event must not turn a held D into a turn on top of its strafe (or the reverse), nor overwrite the
+    // recorded press. ActionState::AddKeyPress @ 00431e00 treats a key it already holds as an update of the same
+    // entry. A repeat of a key with NO live record is still a press: a window blur, a Cmd release or the end of
+    // a native drag released it while it stayed physically down (BUG.drag-swallows-key-release), and its next
+    // repeat re-engages it, as the owner asked.
+    if (this.isPhysicalHeld(physical)) return false;
     this.keyTranslations.set(physical, code);
     this.pressKey(code, trusted ? 'key_down' : 'synthetic_key_down');
+    return false;
+  }
+
+  /**
+   * The physical key went down and its press is still live: its recorded action is still held. A record whose
+   * action was released by something else (simulateKeyUp, a mouse button, blur) is stale and does not count.
+   */
+  private isPhysicalHeld(physical: string): boolean {
+    const code = this.keyTranslations.get(physical);
+    return code !== undefined && this.keys.has(code);
+  }
+
+  /**
+   * Another physical key or a bound mouse button still holds this canonical action. ActionState::RemoveKeyPress
+   * @ 00431420 reports the action stopped only when no key remains, so the release waits for the last one
+   * (CInputManager::DeactivateActionKey @ 00432530 fires on that stop only).
+   */
+  private isCodeHeldElsewhere(code: string): boolean {
+    for (const c of this.keyTranslations.values()) if (c === code) return true;
+    for (const h of this.mouseButtonHeld.values()) if (h.movement && h.live && h.code === code) return true;
     return false;
   }
 
@@ -951,7 +993,7 @@ export class CameraController {
     }
     const code = this.keyTranslations.get(physical) ?? this.keyTranslator(physical);
     this.keyTranslations.delete(physical);
-    if (code !== null) this.releaseKey(code, trusted ? 'key_up' : 'synthetic_key_up');
+    if (code !== null && !this.isCodeHeldElsewhere(code)) this.releaseKey(code, trusted ? 'key_up' : 'synthetic_key_up');
   }
 
   /**
@@ -994,12 +1036,12 @@ export class CameraController {
         const bare = baseOfCode(code);
         const movement = this.keyTranslator(bare);
         if (movement !== null && movement !== bare) {
-          this.mouseButtonHeld.set(e.button, { code: movement, movement: true });
+          this.mouseButtonHeld.set(e.button, { code: movement, movement: true, live: true });
           this.pressKey(movement, 'mouse_button_down');
           return;
         }
         if (this.mouseControlHandler?.(code, true)) {
-          this.mouseButtonHeld.set(e.button, { code, movement: false });
+          this.mouseButtonHeld.set(e.button, { code, movement: false, live: true });
           return;
         }
       }
@@ -1017,7 +1059,7 @@ export class CameraController {
       const held = this.mouseButtonHeld.get(e.button);
       if (held) {
         this.mouseButtonHeld.delete(e.button);
-        if (held.movement) this.releaseKey(held.code, 'mouse_button_up');
+        if (held.movement) { if (held.live && !this.isCodeHeldElsewhere(held.code)) this.releaseKey(held.code, 'mouse_button_up'); }
         else this.mouseControlHandler?.(held.code, false);
         return;
       }
@@ -1445,6 +1487,8 @@ export class CameraController {
     this.forwardStopped = false;
     this.keys.clear();
     this.keyTranslations.clear();
+    // A bound mouse button's movement press is released too, but its entry stays so a later mouseup still routes.
+    for (const h of this.mouseButtonHeld.values()) if (h.movement) h.live = false;
     this.substateList.length = 0;
     this.turnList.length = 0;
     this.sidestepList.length = 0;
@@ -1455,6 +1499,8 @@ export class CameraController {
    * Simulate key release (for testing).
    */
   simulateKeyUp(code: string, by: SimulatedKeyBy = 'player'): void {
+    // An explicit release of the action: no physical key still records it as held.
+    for (const [physical, c] of this.keyTranslations) if (c === code) this.keyTranslations.delete(physical);
     this.releaseKey(code, by === 'agent' ? 'agent_key_up' : 'key_up');
   }
 
@@ -1507,8 +1553,23 @@ export class CameraController {
     const keyTurnLeft = turnHead === 'KeyA';
     const keyTurnRight = turnHead === 'KeyD';
     if (keyTurnLeft || keyTurnRight || this.mouseTurn) this.headTurnRemaining = 0;
-    if (keyTurnLeft) this.playerYaw -= turnRate * dt;
-    if (keyTurnRight) this.playerYaw += turnRate * dt;
+    // Retail turns the body by the sequence's omega (CSequence::apply_physics
+    // @ 00524ab0): a held turn the motion table dropped (re_modify @ 005222e0:
+    // Z, D, X) turns nothing, a doubled one turns twice as fast. Owner ruling
+    // 2026-12-04: only WHILE a turn key is held. The table keeps its own state
+    // (MotionTableState) whatever the heading does, so a modifier it keeps
+    // after the key went up (a ghost) steers nothing, and a turn key pressed
+    // later picks up the table's real omega. The table's rate decides while
+    // the table state exists and no server move or TurnToHeading (their own
+    // turn below / in main.ts) is in charge; the constant key rate stands in
+    // without one. The mouse turn (its own rate, below) makes the table turn
+    // too, so the table's omega must not be added on top of it.
+    if (keyTurnLeft || keyTurnRight) {
+      const omega = this._controlledByServer || this.headTurnRemaining !== 0 || this.mouseTurn ? null : this.turnOmega?.() ?? null;
+      if (omega !== null) this.playerYaw -= omega * dt;
+      else if (keyTurnLeft) this.playerYaw -= turnRate * dt;
+      else this.playerYaw += turnRate * dt;
+    }
     if (this.mouseTurn) {
       // MovePlayer(turn, 1, speed, 1, 1): hold key Run (param_5 = 1), so the
       // run turn factor applies at the mouse speed.
@@ -1582,6 +1643,17 @@ export class CameraController {
    * the body), a null result = no sequence this frame.
    */
   sequenceStep: ((dt: number, st: LocalInterpretedMotion) => { x: number; y: number } | null) | null = null;
+
+  /**
+   * The keyboard turn rate the player's motion table holds, rad/s about the
+   * vertical axis in the table's sign (TurnRight negative): the sequence
+   * omega CSequence::apply_physics @ 00524ab0 turns the body by (see
+   * player/LocalSequenceStep.createLocalTurnOmega), read only while a turn key
+   * is held (owner ruling 2026-12-04). null = no table state yet (or in the
+   * air, or dead): the held turn key's constant BASE_TURN_RATE stands in. The mouse turn, TurnToHeading
+   * and a server move keep their own rates.
+   */
+  turnOmega: (() => number | null) | null = null;
 
   /**
    * The CommandList heads as the motion interpreter holds them

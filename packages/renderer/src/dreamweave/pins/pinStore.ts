@@ -11,6 +11,7 @@ export class PinStore {
   private held: PinEntry[] = [];
   private on = true;
   private ver = 0;
+  private listeners: Array<() => void> = [];
 
   /** False after a Disabled message: the server has the feature off for this character. */
   get enabled(): boolean { return this.on; }
@@ -20,6 +21,17 @@ export class PinStore {
 
   entries(): readonly PinEntry[] { return this.held; }
 
+  /** Calls `fn` after every change (the moment `version` bumps). Returns the unsubscribe. */
+  subscribe(fn: () => void): () => void {
+    this.listeners.push(fn);
+    return () => { this.listeners = this.listeners.filter((l) => l !== fn); };
+  }
+
+  private changed(): void {
+    this.ver++;
+    for (const l of this.listeners.slice()) l();
+  }
+
   apply(msg: PinUpdateMsg): void {
     if (msg.kind === 'disabled') {
       this.held = [];
@@ -28,7 +40,7 @@ export class PinStore {
       this.held = msg.entries.slice();
       this.on = true;
     }
-    this.ver++;
+    this.changed();
   }
 
   /** The session ended: drop everything and return to the enabled default. A no-op (no bump) when already empty. */
@@ -36,6 +48,6 @@ export class PinStore {
     if (this.held.length === 0 && this.on) return;
     this.held = [];
     this.on = true;
-    this.ver++;
+    this.changed();
   }
 }

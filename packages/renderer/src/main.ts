@@ -111,7 +111,7 @@ import { WavePrefetch, setWavePrefetch } from './audio/WavePrefetch.js';
 import { setAnimationPrefetch, storeAnimationPrefetch } from './animation/AnimationPrefetch.js';
 import { MotionManager } from './animation/MotionManager.js';
 import { AnimatedEntity } from './animation/AnimatedEntity.js';
-import { StepSmoother, updateLocalStepLag } from './animation/StepSmoother.js';
+import { StepSmoother, updateLocalStepLag, localStepSequenceDriven } from './animation/StepSmoother.js';
 import { FrameClock } from './scene/FrameClock.js';
 import { CharacterAnimController, createLocalPlayerAnimController, jumpChargeSeconds } from './animation/CharacterAnimController.js';
 import { MotionCommand, MotionStance, isSubstateCommand } from './animation/MotionCommands.js';
@@ -178,7 +178,7 @@ import { perfViewChatHandled, readCaptureState } from './dreamweave/perf/scenari
 import { applyStaffFlagsFromDesc, clearStaffFlags } from './dreamweave/staffFlags.js';
 import { installWarmCensus, type CensusRenderer } from './dreamweave/perf/WarmCensus.js';
 import { installHudPrewarm } from './dreamweave/perf/HudPrewarm.js';
-import { HANDOFF_COPY, frontDoorHandoff, hookDropSessionEvent, hookLogOffLeaves, hookPreWorldFailureToDoor, hookSkipsDoor } from './dreamweave/frontdoor/handoff.js';
+import { HANDOFF_COPY, frontDoorHandoff, type LeaveOptions, hookDropSessionEvent, hookLogOffLeaves, hookPreWorldFailureToDoor, hookSkipsDoor, hookLeaveMayReload, makeDoorLossSteps, routeLossToDoor } from './dreamweave/frontdoor/handoff.js';
 import { returnFilesReady, returnHideBanner, returnLauncherShown, returnLoginAccepted, returnLoginFailed, returnPrefillAccount, returnRefreshBanner, returnTakeAutoLogin } from './dreamweave/return/wiring.js';
 import { AgentApi, agentApiEnabled, agentStopMovingNeeded, automationUiEnabled, doorFacing, fixtureReach, parseMapCoords, toGlobal as agentToGlobal, yawToCompass, type AgentHost, type AgentHostObject, type AgentPlacementSent } from './agent/AgentApi.js';
 import { createHostAttack } from './agent/hostAttack.js';
@@ -238,11 +238,13 @@ import { gatherLoadout, type LoadoutGame } from './agent/macro/defaultLoadout.js
 import { NavLinesOverlay, routeNavPoints } from './scene/NavLines.js';
 import { QuestStatusFeed } from './dreamweave/quests/questStatusFeed.js';
 import { wirePins, type PinsSession } from './dreamweave/pins/wirePins.js';
-import { PinOp } from './dreamweave/pins/pinWire.js';
 import { PinBeamOverlay } from './dreamweave/pins/PinBeamOverlay.js';
 import { pinBeamsActive, pinViewerIndoors } from './dreamweave/pins/pinViewer.js';
 import { feedPinRadar, type PinRadarFeed } from './dreamweave/pins/pinRadar.js';
 import { PinsPanel } from './dreamweave/pins/PinsPanel.js';
+import { installPinPopover } from './dreamweave/pins/PinPopover.js';
+import { installChatPinLinks, teardownPinEntryPoints } from './dreamweave/pins/pinChatLink.js';
+import { MapPinSource, openMapPopover } from './dreamweave/pins/pinMapView.js';
 import { pinSelectedTarget, pinsPanelRows, type PinsPanelRow } from './dreamweave/pins/pinsPanelModel.js';
 import { loadFloatyWindowStates, saveFloatyWindowState, PINS_WINDOW_ID } from './ui/FloatyWindowModel.js';
 import { ThreadZoneFeed } from './dreamweave/autoplay/threadZone.js';
@@ -334,6 +336,7 @@ import { clearWieldOnContainIn, containInLeavesPlayer, removeItemLeavingPlayer }
 import { dropDeletedOwnedItem, releaseOwnedItem } from './player/deletedOwnedItem.js';
 import { orderSidePacks } from './player/sidePackOrder.js';
 import { BODY_LIVE_MS, livePlace } from './agent/livePlace.js';
+import { serverMoveBodyStep, type MoveToDrive } from './player/ServerMoveBody.js';
 import { stepPlayerMovement, stepMoveToMotion, type MovementServices, type MovementCreatureObstacles } from './player/OutdoorMovement.js';
 import { addCreatureObstacles } from './world/CreatureCollision.js';
 import { jumpLaunchVelocity } from './player/JumpLaunch.js';
@@ -343,9 +346,9 @@ import { WORLD_SELECT_EVENT, isWorldSelectPress, releaseChatFocus, selectionAfte
 import { escapeAction } from './controllers/EscapeAction.js';
 import { maybeStopCompletely as maybeStopCompletelyImpl, stopCompletely as stopCompletelyImpl, type StopCompletelyDeps } from './controllers/StopCompletely.js';
 import { GameLoop } from './GameLoop.js';
-import { MoveToManager, MoveType, performServerMovement, serverMovementStarts, serverMovementTarget, approachAnimInput, PLAYER_TURN_OMEGA, type MoveToHost } from './controllers/MoveToManager.js';
+import { MoveToManager, MoveType, performServerMovement, serverMovementStarts, serverMovementTarget, approachAnimInput, type MoveToHost } from './controllers/MoveToManager.js';
 import { adjustMotion, applyInterpretedMotion, removeInterpretedMotion, readyMotion, HoldKey, sequenceRootVelocity, maxSpeed as motionMaxSpeed } from './world/RemoteMotion.js';
-import { localSequenceStep } from './player/LocalSequenceStep.js';
+import { createLocalSequenceStep, createLocalTurnOmega } from './player/LocalSequenceStep.js';
 import { headingForYaw, yawForHeading } from './world/Heading.js';
 import { LocalPlayerSticky, applyStickStep } from './player/LocalSticky.js';
 import { AttackRequestController, attackHeightForAction, attackDoneEndsChain, DUAL_WIELD_COMBAT_STYLE, type AttackHeightName } from './controllers/AttackRequest.js';
@@ -459,7 +462,8 @@ import { PendingCombatMode, playerInReadyPosition, getAttackTarget, incompatible
 import { tracksCombatTarget, isObjectAttackable } from './input/InteractionSystem.js';
 import { selectionQueryFor } from './ui/ToolbarSelection.js';
 import { PHYSICS_STATE_KEY, fadedMaterialVariant } from './models/ObjectTranslucency.js';
-import { decideUseObject, BF_VENDOR, usingItemEffects, USAGE_CONFIRMATION_TEXT, type UseSubject, COMPONENT_PACKS_DID_MAPPER_ID, isComponentPack, containedUseSubject, ownedUseSubject, type OwnedUseItem } from './input/UseObject.js';
+import { resolveUseAction, type UseSubjectSources } from './input/UseSubjectFor.js';
+import { BF_VENDOR, USAGE_CONFIRMATION_TEXT, COMPONENT_PACKS_DID_MAPPER_ID } from './input/UseObject.js';
 import { targetCompatibleWithObject } from './input/TargetCompatible.js';
 import { resolveUseTarget, type UseTargetObject, type UseTargetRecord } from './input/UseTargetObject.js';
 import { WorldRightClick } from './ui/WorldRightClick.js';
@@ -1052,6 +1056,8 @@ function refusalWithDetail<T>(detail: () => RefusalDetail | null, f: () => T): T
 let activeEra: EraProfile = eraProfile(EOR_ERA_ID)!;
 /** DreamWeave's pop-out World Map (dreamweave/map/WorldMapWindow.ts), built once the HUD exists. */
 let worldMapWindow: WorldMapWindow | null = null;
+/** DreamWeave world pins as the two maps draw them (set where the popover host is installed). */
+let mapPinSource: MapPinSource | null = null;
 // BUG.chat-nonascii-question-mark — the strings we send in the form this era's server reads them.
 setString16Wire(activeEra.stringWire ?? 'windows-1252');
 /** The page's era for a read of the options (its era-defaulted keys: EraClientRules.optionDefaults). */
@@ -3884,7 +3890,9 @@ async function main() {
   /** The body in the MoveToManager's frame (its host's position()). */
   const playerMovePoint = () => ({ x: playerWorldX, y: playerWorldZ, z: playerFeetY });
   // The locomotion the MoveTo drives this frame (null = the player's own input).
-  let playerMoveToDrive: { forward: boolean; running: boolean; turn: 'left' | 'right' | null } | null = null;
+  let playerMoveToDrive: MoveToDrive | null = null;
+  // The input CharacterAnimController reads: a server MoveTo's own while one drives, else the keys.
+  const playerAnimInput = (): CameraController => (playerMoveToDrive ? approachAnimInput(cameraController, playerMoveToDrive) : cameraController);
   // ── Dungeon state ──
   let playerInDungeon = false;
   /** CORE.17.h.g.c.c.b probe hook: force the viewer light's active state (null = retail rule). */
@@ -6853,7 +6861,7 @@ async function main() {
     // DreamWeave tips: the next session's level comes from its own PlayerDescription (sent BEFORE PlayerCreate), so the
     // flag is cleared where a session ends, not where one starts.
     playerDescLevelKnown = false;
-    if (isDreamWeave()) { pinsSession?.teardown(); pinsPanel?.close(); }
+    if (isDreamWeave()) { pinsSession?.teardown(); pinsPanel?.close(); teardownPinEntryPoints(); }
     if (isDreamWeave()) questStatusFeed.reset(); // the quest markers' feed ends with the session; the next one subscribes again
     if (autoPlayAllowed()) threadZoneFeed.reset(); // auto-play's Thread zone is unknown again until the next session's answer
     commandList.onTeardown(); // the chat popup's server command list is the next session's to ask for
@@ -7313,6 +7321,10 @@ async function main() {
     era: () => activeEra.id,
     textureUrl: (id) => gameUI['getTexURL'](id), houseLabel: () => getString(MAP_HOUSE_ICON_TOOLTIP_STRING) ?? 'Your House',
     register: (fn) => gameUI.registerWorldMap(fn),
+    // World pins: a click opens the add-pin popover (this window has no teleport, so a PSR gets it too).
+    pinAtCell: (gid, at) => { if (isDreamWeave() && pinsSession?.store.enabled) openMapPopover(gid, at); },
+    pinCursor: () => isDreamWeave() && !!pinsSession?.store.enabled,
+    pins: () => mapPinSource?.pins ?? [],
   });
 
   // FAITHFUL.270 — restore the persisted logging-on state's HUD indicator.
@@ -9558,11 +9570,11 @@ async function main() {
    * World box, the char-select EXIT epilogue and Options → Exit Game (after
    * its logoff has played out) all land here.
    */
-  const leaveForLauncher = (why: LauncherLeaveReason, refusal?: string): void => {
+  const leaveForLauncher = (why: LauncherLeaveReason, refusal?: string, opts?: LeaveOptions): void => {
     console.log(`[AC] ACE: ${why} — leaving this world for the launcher`);
     // DreamWeave front door: the door is the launcher, and a refusal is its banner (not a dialog under it). Already
     // up with no engine session (a second leave for the same end): nothing to do, never a second runLauncher.
-    const doorLeave = frontDoorHandoff.leaving(refusal);
+    const doorLeave = frontDoorHandoff.leaving(refusal, opts);
     if (doorLeave === 'already') return;
     const doorTakesOver = doorLeave === 'door';
     // BUG.resume-silent-launcher — every return to the server select says why (a resume
@@ -9592,7 +9604,8 @@ async function main() {
       gameUI.showRefusalDialog(refusal, () => { reloadIfUpdatePending(); });
       return;
     }
-    if (reloadIfUpdatePending()) return;
+    // An in-world loss on the door route reloads nothing here (handoff.ts hookLeaveMayReload).
+    if (hookLeaveMayReload(doorTakesOver, opts) && reloadIfUpdatePending()) return;
     void runLauncher().then(() => {
       aceConnection.setUrl(preworldReporter?.tagUrl(connectUrl) ?? connectUrl);
       syncLoginProfile();
@@ -9626,8 +9639,17 @@ async function main() {
     text: string = connectionLostText(), endCause?: WorldEndCause, net?: NetDiagnostics, cause: DisconnectedCause = 'connection_lost',
   ): void => {
     if (serverDiedShown || gameUI.disconnectedScreenShown) return;
-    // DreamWeave front door: before the world the door is still up; the failure is its banner on the select screen.
-    if (hookPreWorldFailureToDoor(frontDoorHandoff)) { leaveForLauncher('refused', text); return; }
+    // DreamWeave front door: the door replaces the Disconnected screen, before the world (a failed enter) and in it (a
+    // lost connection or an ended account session): the loss is its banner on the select screen, and the player presses
+    // Play again. recordEnd runs first so the world telemetry keeps the real end cause (handoff.ts routeLossToDoor).
+    if (routeLossToDoor(frontDoorHandoff, { text, account: cause === 'account' }, makeDoorLossSteps({
+      clearResumePending: () => { worldResumePending = false; },
+      worldSession,
+      drop: endCause ? { endCause, net } : undefined,
+      pingLatencyTracker,
+      connectionIndicatorOff: () => gameUI.setIndicatorActive('connection', false),
+      leaveForLauncher,
+    }))) return;
     serverDiedShown = true;
     cancelProvenLoginRetry();
     worldResumePending = false;
@@ -9765,15 +9787,30 @@ async function main() {
     send: (bytes) => { aceConnection.sendMessage(bytes, GameMessageGroup.UIQueue); },
     log: (text) => console.warn(`[AC] ${text}`),
   });
-  // DreamWeave world pins: the map panel's right-click, chat pin buttons and map icons (dreamweave/pins/pinMapChat.ts).
+  // DreamWeave world pins: the add-pin popover host, its three entry points and the map pins (dreamweave/pins/).
   if (isDreamWeave()) {
     const session = pinsSession;
     gameUI.pinsMap = {
       active: () => isDreamWeave() && !!session && session.store.enabled,
-      place: (ns, ew) => { session?.feed.request({ op: PinOp.SetMap, northSouth: ns, eastWest: ew }); },
       entries: () => session?.store.entries() ?? [],
       version: () => (session?.store.version ?? 0) * 2 + (session?.store.enabled ? 1 : 0),
     };
+    // The one add-pin popover host (dreamweave/pins/PinPopover.ts); the map, augmentation rows and chat links open it.
+    if (session) {
+      installPinPopover({
+        store: session.store, feed: session.feed, root: document.body,
+        viewer: () => ({ pos: pinRadarFeed.viewer, indoors: pinViewerIndoors(pinRadarFeed.playerInDungeon, pinRadarFeed.currentSurfaceCellId) }),
+      });
+      // Chat coordinate links: a click opens the popover at the link, and the hover cursor is the pin while pins are on.
+      installChatPinLinks(() => isDreamWeave() && session.store.enabled);
+      // The world map's pins (the enhanced panel and the World Map window): redrawn only when the store's version moves.
+      mapPinSource?.dispose();
+      const source = new MapPinSource(session.store);
+      mapPinSource = source;
+      gameUI.setMapPins(source.pins);
+      worldMapWindow?.setPins(source.pins);
+      source.onChange((pins) => { gameUI.setMapPins(pins); worldMapWindow?.setPins(pins); });
+    }
   }
   // DreamWeave auto-play (Auto Fight): the server's Thread zone (dreamweave/autoplay/threadZone.ts), subscribed at LoginComplete
   // beside the quest feed; unknown until it answers, so auto-play refuses to start until then.
@@ -15122,30 +15159,15 @@ async function main() {
     const portalUseHeld = (guid: number, held: PortalUseHeld): void => {
       portalUseReporter?.useAttempt(guid, serverObjectManager?.getObject(guid), false, held);
     };
-    /** The PublicWeenieDesc UseObject reads, from whichever record holds the object. */
-    const useSubjectFor = (guid: number): UseSubject | null => {
-      const owned = playerState.equipment.getAll().find((e) => e.id === guid) ?? playerState.inventory.getItem(guid);
-      if (owned) return ownedUseSubject(guid, owned as OwnedUseItem, aceCharGuid ?? 0);
-      // A carried item we stored in a chest: the same weenie, now in that container.
-      const stored = storedItemStash.get(guid);
-      if (stored) return containedUseSubject(guid, stored as OwnedUseItem, stored.containerId ?? 0);
-      const o = serverObjectManager?.getObject(guid);
-      // BUG.ac1999-placement-item-not-valid sweep — the object table's third part: an object created
-      // without a world record (a Stuck or creature-typed object in a chest) is known to UseObject too.
-      const src = worldObjectRecords.sourceOf(guid) ?? nonWorldRecords.get(guid) ?? null;
-      if (!o && !src) return null;
-      const flags = o?.objectDescFlags ?? src?.objectDescFlags ?? 0;
-      return {
-        guid, name: o?.name ?? src?.name ?? '', containerId: src?.containerId ?? 0, wielderId: o?.wielderId ?? 0,
-        bitfield: flags, itemsCapacity: o?.itemsCapacity ?? src?.itemsCapacity ?? 0,
-        containersCapacity: o?.containersCapacity ?? 0,
-        itemType: o?.itemType ?? src?.itemType ?? 0, combatUse: src?.combatUse ?? 0,
-        validLocations: src?.validLocations ?? 0, location: o?.wieldedLocation ?? 0,
-        useability: o?.usable ?? src?.usable ?? 0, ownedByPlayer: guid === aceCharGuid,
-        isPlayer: (flags & 0x8) !== 0, // ObjectDescriptionFlag.Player
-        componentPack: isComponentPack(o?.weenieClassId ?? src?.weenieClassId ?? 0, componentPackWcids),
-      };
-    };
+    /** The records UseObject reads a subject from (input/UseSubjectFor.ts). */
+    const useSubjectSources = (): UseSubjectSources => ({
+      playerGuid: aceCharGuid, playerName: playerState.name || '',
+      ownedItem: (g) => playerState.equipment.getAll().find((e) => e.id === g) ?? playerState.inventory.getItem(g),
+      storedItem: (g) => storedItemStash.get(g),
+      worldObject: (g) => serverObjectManager?.getObject(g),
+      record: (g) => worldObjectRecords.sourceOf(g) ?? nonWorldRecords.get(g),
+      componentPackWcids,
+    });
     // Wire up double-click Use action for ACE server
     sendUseActionNow = (guid: number) => {
       // GAP.88 — mirror Player_Use.cs:210-214's silent target-resolution
@@ -15179,28 +15201,31 @@ async function main() {
         portalUseHeld(guid, 'busy');
         return;
       }
-      const subject = useSubjectFor(guid);
-      if (!subject) { sendUseEvent(guid); return; }
-      const useTarget = serverObjectManager?.getObject(guid);
-      const useCtx = {
-        playerGuid: aceCharGuid ?? 0,
-        groundObject: openContainerGuid ?? 0,
-        allowSelection: false,
-        skipDetermine: false,
-        selectedGuid: currentTargetGuid ?? 0,
-        attackable: !!useTarget && isObjectAttackable(useTarget, serverObjectManager?.playerDescFlags ?? 0),
-        peaceMode: !combatController.isInCombat,
-        confirmVolatileRare: characterOptionIsSet(0x2d /* ConfirmVolatileRareUse */, currentCharacterOptions1 ?? 0, currentCharacterOptions2 ?? 0),
-        selectionCompatible: false,
-        // SWEEP1999.commands (HC-12) — the stance the 1999 attack / Cast hints read (eraRules.useObject).
-        combatStance: combatController.mode === CombatMode.Magic ? 'magic' as const
-          : combatController.mode === CombatMode.Melee ? 'melee' as const
-            : combatController.mode === CombatMode.Missile ? 'missile' as const : null,
-        advancedCombatUI: !!gameUI.optionsSettings.advancedCombatUI,
-        autoCreateShortcuts: gameUI.optionOn('autoCreateShortcuts'),
-      };
+      // The lookup, the context and the decision are UseSubjectFor.ts's resolveUseAction (tests drive it): a guid no record
+      // holds is a blind send; our own guid resolves to the player's subject, so no Use of ourselves goes out.
+      const action = resolveUseAction(guid, useSubjectSources(), (subject) => {
+        const useTarget = serverObjectManager?.getObject(guid);
+        return {
+          playerGuid: aceCharGuid ?? 0,
+          groundObject: openContainerGuid ?? 0,
+          allowSelection: false,
+          skipDetermine: false,
+          selectedGuid: currentTargetGuid ?? 0,
+          attackable: !!useTarget && isObjectAttackable(useTarget, serverObjectManager?.playerDescFlags ?? 0),
+          peaceMode: !combatController.isInCombat,
+          confirmVolatileRare: characterOptionIsSet(0x2d /* ConfirmVolatileRareUse */, currentCharacterOptions1 ?? 0, currentCharacterOptions2 ?? 0),
+          selectionCompatible: false,
+          // SWEEP1999.commands (HC-12) - the stance the 1999 attack / Cast hints read (eraRules.useObject).
+          combatStance: combatController.mode === CombatMode.Magic ? 'magic' as const
+            : combatController.mode === CombatMode.Melee ? 'melee' as const
+              : combatController.mode === CombatMode.Missile ? 'missile' as const : null,
+          advancedCombatUI: !!gameUI.optionsSettings.advancedCombatUI,
+          autoCreateShortcuts: gameUI.optionOn('autoCreateShortcuts'),
+        };
+      }, eraRules.useObject);
+      if (action.kind === 'blind') { sendUseEvent(guid); return; }
+      const { subject, decision, usingItem } = action;
       // SWEEP1999.messages VTE-4 / INV-7 — the era client's UseObject (1999: cases 0-4, its own wording).
-      const decision = decideUseObject(subject, useCtx, eraRules.useObject);
       console.log(`[AC] UseObject 0x${guid.toString(16)} "${subject.name}": ${JSON.stringify(decision)}`);
       if (decision.kind !== 'use' && decision.kind !== 'confirm') portalUseHeld(guid, 'decided');
       // CPlayerSystem::UsingItem @ 00562f70's client-side tail on every path
@@ -15208,7 +15233,6 @@ async function main() {
       // opens in the inventory (SendNotice_OpenContainedContainer) — the Use
       // still goes out, as retail's Event_UseEvent does — and a WieldLeft
       // item's DetermineUseResult case 8 is AutoWield(SLOT_SIDE_LEFT).
-      const usingItem = usingItemEffects(subject, useCtx, eraRules.useObject);
       if (usingItem?.openContainer) gameUI.openContainedContainer(guid);
       // SWEEP1999.character (INV-10) — Automatically Create Shortcuts: quietly (no notice).
       if (usingItem?.createShortcut) itemShortcutRestorer.createShortcutToItem(guid, -1, shortcutTargetOf(guid), false, true);
@@ -16320,7 +16344,7 @@ async function main() {
           return true;
         },
       })) return;
-      retailCommands.onChatCommand(message, gameUI.commandSourceWindowId ?? MAIN_CHAT_WINDOW_ID);
+      retailCommands.onChatCommand(message, gameUI.commandSourceWindowId ?? MAIN_CHAT_WINDOW_ID, gameUI.commandFromMainEntry);
     };
 
     const acDebugEnabled = pageDebugToolsEnabled(window.location.search);
@@ -19744,7 +19768,7 @@ async function main() {
       relaySurface.status = () => ({ ...agentApi.status(), control: claudeControl.paused ? 'paused' : claudeControl.control });
       const addSystemMessage = gameUI.addSystemMessage.bind(gameUI);
       // Lines raised before the chat window exists are queued and re-sent through addSystemMessage: count them once, on replay.
-      gameUI.addSystemMessage = (text, color, type, targetWindowId, speech, preset) => {
+      gameUI.addSystemMessage = (text, color, type, targetWindowId, speech, preset, sender) => {
         if (gameUI['chatMessages']) {
           // A plugin's print (its VCS preset: Mag-Tools' item info) is tagged, so no action's reply reads it.
           agentApi.pushChat(text, type, preset?.plugin);
@@ -19753,7 +19777,7 @@ async function main() {
           // DreamWeave fork: auto-play's routine counts as an agent running, but nothing reads the console then (agentChatConsoleLine).
           if (agentChatConsoleLine(agentApiExposed, agentApi.agentRunning())) console.log(`[AC:Chat] ${text.replace(/\s+$/, '')}`);
         }
-        addSystemMessage(text, color, type, targetWindowId, speech, preset);
+        addSystemMessage(text, color, type, targetWindowId, speech, preset, sender);
       };
       agentLoginTap = { loggedOut: () => agentApi.routine.loggedOut(), enteredWorld: (c, resumed) => agentApi.routine.enteredWorld(c, resumed) };
       agentAttackDoneTap = (code) => agentApi.pushAttackDone(code);
@@ -20533,16 +20557,14 @@ async function main() {
                     // offset its sequence produces each physics step (start /
                     // stop links included), as retail's UpdatePositionInternal
                     // moves it; the physics step advances the sequence, so the
-                    // object manager no longer does. A server MoveTo moves us
-                    // itself (below): the sequence still plays, its offset is
-                    // not applied.
+                    // object manager no longer does. A server MoveTo's
+                    // commands reach the same sequence (approachAnimInput), so
+                    // its walk moves the body the same way (ServerMoveBody).
                     const sequenced = playerAnimated;
                     // DreamWeave: attack and cast nodes do not move the body (owner ruling 2026-12-01).
                     wireActionRootMotion(isDreamWeave(), { localPlayer: sequenced.motionManager });
-                    cameraController.sequenceStep = (dt, st) => {
-                      const step = localSequenceStep(sequenced, dt, st, playerModel?.scale.z ?? 1);
-                      return step && playerMoveToDrive ? { x: 0, y: 0 } : step;
-                    };
+                    cameraController.sequenceStep = createLocalSequenceStep(sequenced, () => playerModel?.scale.z ?? 1);
+                    cameraController.turnOmega = createLocalTurnOmega(sequenced.motionManager, animController!, playerAnimInput, () => playerMoveToDrive !== null);
                     cameraController.rootMotion = (st) => {
                       const pm = sequenced.motionManager;
                       const table = pm.activeMotionTable;
@@ -21812,11 +21834,12 @@ async function main() {
       }
 
       // ── Server MoveTo / TurnTo (controllers/MoveToManager.ts) ──
-      // MoveToManager::UseTime steps the move; its motions move us: the
-      // forward command at its speed (RunForward: run_anim_speed × run rate,
-      // WalkForward: walk_anim_speed) along our heading, a turn at the turn
-      // cycle's omega × its speed. Manual movement input takes the controls
-      // back (the player's own motions carry CancelMoveTo).
+      // MoveToManager::UseTime steps the move and issues motion commands; the
+      // body moves by its sequence like any other motion (the substeps above:
+      // the walk cycle's root motion for the stance, run x run rate, start and
+      // stop links), a turn by the heading step below (PLAYER_TURN_OMEGA x its
+      // speed). Manual movement input takes the controls back (the player's own
+      // motions carry CancelMoveTo).
       // CommandInterpreter::UseTime @ 006b3bf0: the server's motions done and no
       // MoveTo running, held keys (or autorun) take control back — silently.
       cameraController.useTime(animController?.motionsPending ?? false, playerMoveTo?.isMovingTo() ?? false);
@@ -21828,31 +21851,28 @@ async function main() {
         // (LoseControlToServer turned autorun off).
         {
           playerMoveTo.useTime();
-          const st = playerMoveToMotion;
-          const forward = st.forward === MotionCommand.RunForward || st.forward === MotionCommand.WalkForward;
-          if (st.turn) cameraController.playerYaw += PLAYER_TURN_OMEGA * st.turnSpeed * physDt;
-          if (forward) {
-            const speed = (st.forward === MotionCommand.RunForward ? RUN_ANIM_SPEED : WALK_ANIM_SPEED) * st.forwardSpeed;
-            // Collided like keyed movement (OutdoorMovement.stepMoveToMotion).
-            const moved = stepMoveToMotion(
-              {
-                x: playerWorldX, z: playerWorldZ, floorY: lastFloorAwareGroundY,
-                inDungeon: playerInDungeon, airborne: isPlayerAirborne,
-                jumpVelocityX, jumpVelocityZ,
-                slideVelocity: isPlayerAirborne ? null : slopeContact.velocity,
-              },
-              cameraController.playerYaw, speed, physSteps, movementServices,
-            );
-            playerWorldX = moved.x;
-            playerWorldZ = moved.z;
+          // The turn here; the forward walk is the sequence's (the substeps above), the constant-speed walk only
+          // the fallback with no motion table yet (player/ServerMoveBody.ts).
+          const body = serverMoveBodyStep({
+            st: playerMoveToMotion,
+            sequenced: playerAnimated?.motionManager.activeMotionTable != null,
+            yaw: cameraController.playerYaw,
+            physDt,
+            state: {
+              x: playerWorldX, z: playerWorldZ, floorY: lastFloorAwareGroundY,
+              inDungeon: playerInDungeon, airborne: isPlayerAirborne,
+              jumpVelocityX, jumpVelocityZ,
+              slideVelocity: isPlayerAirborne ? null : slopeContact.velocity,
+            },
+            steps: physSteps,
+            services: movementServices,
+          });
+          cameraController.playerYaw = body.yaw;
+          if (body.moved) {
+            playerWorldX = body.moved.x;
+            playerWorldZ = body.moved.z;
           }
-          if (forward || st.turn) {
-            playerMoveToDrive = {
-              forward,
-              running: st.forward === MotionCommand.RunForward,
-              turn: st.turn ? (st.turnSpeed >= 0 ? 'right' : 'left') : null,
-            };
-          }
+          playerMoveToDrive = body.drive;
         }
       }
 
@@ -22214,8 +22234,10 @@ async function main() {
         steps: seqPlayer?.takeSteps() ?? 0,
         phase: seqPlayer?.stepPhase ?? null,
         epoch: seqPlayer?.nodeEpoch,
-        sequenceDriven: !!seqPlayer && !frameStartAirborne && !isPlayerAirborne && !frameStartSliding
-          && slopeContact.velocity === null && playerMoveToDrive === null,
+        sequenceDriven: localStepSequenceDriven({
+          hasSequencePlayer: !!seqPlayer, airborneAtStart: frameStartAirborne, airborneAtEnd: isPlayerAirborne,
+          slidingAtStart: frameStartSliding, sliding: slopeContact.velocity !== null,
+        }),
         before: { x: prePhysicsPlayerX + frameCoastX, y: playerFeetY, z: prePhysicsPlayerZ + frameCoastZ },
         after: { x: playerWorldX, y: characterFeetY, z: playerWorldZ },
         dt: physDt,
@@ -22240,7 +22262,7 @@ async function main() {
           // A server MoveTo or a use approach moves us without input: the
           // character runs (walks inside the move's WalkRunThreshold) like
           // retail's MoveToManager, instead of sliding in the Ready pose.
-          animController.update(dt, playerMoveToDrive ? approachAnimInput(cameraController, playerMoveToDrive) : cameraController, now / 1000);
+          animController.update(dt, playerAnimInput(), now / 1000);
         }
         // playerAnimated is now updated by serverObjectManager.updateAnimations(dt)
         // since it's registered in animatedObjects — don't update it twice.
