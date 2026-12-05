@@ -551,6 +551,7 @@ import { datMissEpoch, noDatMissSince, onDatMissResolved } from '@ac/dat-parser/
 import { PanelPressGuard } from './PanelPressGuard.js';
 import { sharedDoubleClick } from './DoubleClickAcrossRedraw.js';
 import { isShimDragActive } from '../dreamweave/input/PointerDragShim.js';
+import { findNameInLines, markChatStamp, parseNameRange, senderLinkName, wrapChatRun, type ChatSender, type NameRange } from '../dreamweave/ui/chatTextLayer.js';
 import { transactionDockZ } from '../dreamweave/hud/transactionDockZ.js';
 import { SPELLBOOK_SEARCH_HEIGHT, createSpellbookSearchField, spellMatchesSearch, spellbookDoubleClickAction } from '../dreamweave/ui/spellbookSearch.js';
 import { createSpellbookVirtualList, type SpellbookVirtualList } from '../dreamweave/ui/spellbookVirtualList.js';
@@ -5849,12 +5850,20 @@ export class GameUI {
    * with its source so ChangeExistingTextToNewFont (refontChatLogs) can redraw
    * it when the pref changes. Wrapped runs also carry the acWrap* dataset.
    */
-  private renderChatText(text: string, color?: string, scale = 1, maxWidth?: number): HTMLElement {
-    const el = this.renderACText(text, color, scale, maxWidth, this.chatRenderer());
+  private renderChatText(text: string, color?: string, scale = 1, maxWidth?: number, nameRange?: NameRange | null): HTMLElement {
+    const renderer = this.chatRenderer();
+    const el = this.renderACText(text, color, scale, maxWidth, renderer);
     el.dataset.acFont = 'chat';
     el.dataset.acChatText = text;
     el.dataset.acChatColor = color ?? AC_COLORS.goldLight;
     el.dataset.acChatScale = String(scale);
+    // DreamWeave: a drawn (canvas) run gets a selectable text layer and, for a player's name, a /tell link.
+    if (isDreamWeave() && renderer?.isReady && el.tagName === 'CANVAS') {
+      return wrapChatRun(el, {
+        text, scale, wrapWidth: maxWidth, metrics: renderer, name: nameRange,
+        onName: (name) => this.startTell(name),
+      });
+    }
     return el;
   }
 
@@ -5946,6 +5955,7 @@ export class GameUI {
           run.dataset.acWrapColor,
           parseFloat(run.dataset.acWrapScale ?? '1') || 1,
           wrapWidth,
+          parseNameRange(run.dataset.dwChatName),
         )
         : this.renderACText(
           run.dataset.acWrapText ?? '',
@@ -5977,6 +5987,7 @@ export class GameUI {
         run.dataset.acChatColor,
         parseFloat(run.dataset.acChatScale ?? '1') || 1,
         wrap !== undefined && wrap > 0 ? wrap : undefined,
+        parseNameRange(run.dataset.dwChatName),
       );
       run.replaceWith(fresh);
       n++;
@@ -6635,7 +6646,7 @@ export class GameUI {
     if (!this.chatMessages || this.pendingSystemMessages.length === 0) return;
     const pending = this.pendingSystemMessages;
     this.pendingSystemMessages = [];
-    for (const { text, color, type, targetWindowId, speech, preset } of pending) this.addSystemMessage(text, color, type, targetWindowId, speech ?? null, preset ?? null);
+    for (const { text, color, type, targetWindowId, speech, preset, sender } of pending) this.addSystemMessage(text, color, type, targetWindowId, speech ?? null, preset ?? null, sender ?? null);
   }
 
   /**
@@ -13078,7 +13089,7 @@ export class GameUI {
     if (this.chatMessages && this.pendingSystemMessages.length > 0) {
       const pending = this.pendingSystemMessages;
       this.pendingSystemMessages = [];
-      for (const { text, color, type, targetWindowId, speech, preset } of pending) this.addSystemMessage(text, color, type, targetWindowId, speech ?? null, preset ?? null);
+      for (const { text, color, type, targetWindowId, speech, preset, sender } of pending) this.addSystemMessage(text, color, type, targetWindowId, speech ?? null, preset ?? null, sender ?? null);
     }
 
     const chatInput = document.getElementById('chat-input') as HTMLInputElement;
@@ -14915,7 +14926,7 @@ export class GameUI {
   // Wait..." addSystemMessage() call would otherwise be silently dropped on
   // the single most common path. Queue calls that arrive before the chat
   // log exists and flush them once renderHUD() wires it up.
-  private pendingSystemMessages: Array<{ text: string; color: string; type?: number; targetWindowId?: number; speech?: MtChatSpeech | null; preset?: { plugin: string; category: string } | null }> = [];
+  private pendingSystemMessages: Array<{ text: string; color: string; type?: number; targetWindowId?: number; speech?: MtChatSpeech | null; preset?: { plugin: string; category: string } | null; sender?: ChatSender | null }> = [];
 
   /**
    * BUG.main-chat-shows-error-lines-in-retail — retail
@@ -14959,23 +14970,23 @@ export class GameUI {
    * in every window whose type filter passes; a window id = shown in THAT
    * window whatever its filter, and in no other.
    */
-  addSystemMessage(text: string, color = AC_COLORS.white, type: number = ChatMessageType.Broadcast, targetWindowId = 0, speech: MtChatSpeech | null = null, preset: { plugin: string; category: string } | null = null): void {
+  addSystemMessage(text: string, color = AC_COLORS.white, type: number = ChatMessageType.Broadcast, targetWindowId = 0, speech: MtChatSpeech | null = null, preset: { plugin: string; category: string } | null = null, sender: ChatSender | null = null): void {
     // Mag-Tools' chat filters (preview UI): a hidden line still reaches the sniffers (the combat tracker reads evades).
     if (this.chatLineFilter?.({ text, type, speech })) { this.callbacks.onChatLine?.(text); return; }
-    if (!this.chatMessages) { this.pendingSystemMessages.push({ text, color, type, targetWindowId, speech, preset }); return; }
+    if (!this.chatMessages) { this.pendingSystemMessages.push({ text, color, type, targetWindowId, speech, preset, sender }); return; }
     // Virindi Chat System (preview UI): after Mag-Tools has hidden what it hides. `preset` is a plugin line's
     // VCS category; unset, the plugin's own window and colour stand.
     if (this.vcsHandle(text, color, type, targetWindowId, speech, preset)) return;
-    this.showSystemLine(text, color, type, targetWindowId, true);
+    this.showSystemLine(text, color, type, targetWindowId, true, sender);
   }
 
   /** Show a line (retail's AddTextToScroll routing); `sniff` hands it to onChatLine. */
-  private showSystemLine(text: string, color: string, type: number, targetWindowId: number, sniff: boolean): void {
+  private showSystemLine(text: string, color: string, type: number, targetWindowId: number, sniff: boolean, sender: ChatSender | null = null): void {
     if (!this.chatMessages) return;
     if (targetWindowId !== 0 && targetWindowId !== MAIN_CHAT_WINDOW_ID) {
       const inst = this.floatyChatInstances.find((i) => i.def.windowId === targetWindowId);
       if (inst) {
-        this.appendLineToFloaty(inst, (log) => this.buildSystemChatLine(text, color, type, GameUI.chatLogWrapWidth(log)));
+        this.appendLineToFloaty(inst, (log) => this.buildSystemChatLine(text, color, type, GameUI.chatLogWrapWidth(log), sender));
         if (sniff) this.callbacks.onChatLine?.(text);
         return;
       }
@@ -14984,7 +14995,7 @@ export class GameUI {
     // CORE.3.d — main window (id 8) text-type filter, same as addChatMessage.
     if (targetWindowId === MAIN_CHAT_WINDOW_ID || this.mainChatTypeVisible(type)) {
       const wasAtBottom = this.chatWasAtBottom();
-      const msg = this.buildSystemChatLine(text, color, type, GameUI.chatLogWrapWidth(this.chatMessages));
+      const msg = this.buildSystemChatLine(text, color, type, GameUI.chatLogWrapWidth(this.chatMessages), sender);
       this.chatMessages.appendChild(msg);
       // FAITHFUL.267 — cap the chat log (pre-fix it grew without bound over
       // long sessions). The era's cap (EraWorldRules.chatHistory): end of
@@ -14999,7 +15010,7 @@ export class GameUI {
     if (targetWindowId === MAIN_CHAT_WINDOW_ID) return;
     // CORE.3.c — route into floating chat windows by text type
     // (ChatInterface::TypeIsActive against each window's filter).
-    this.appendToFloatyChatLogs(type, (log) => this.buildSystemChatLine(text, color, type, GameUI.chatLogWrapWidth(log)));
+    this.appendToFloatyChatLogs(type, (log) => this.buildSystemChatLine(text, color, type, GameUI.chatLogWrapWidth(log), sender));
   }
 
   /**
@@ -15010,7 +15021,7 @@ export class GameUI {
    * rendered each line as one unwrapped canvas and the log clipped it at
    * the scrollbar column.
    */
-  private buildSystemChatLine(text: string, color: string, type: number = ChatMessageType.Broadcast, wrapWidth?: number): HTMLElement {
+  private buildSystemChatLine(text: string, color: string, type: number = ChatMessageType.Broadcast, wrapWidth?: number, sender: ChatSender | null = null): HTMLElement {
     // CORE.17.s.a — ClientSystem::AddTextToScroll @ 00563c50 trims "\n" off
     // both ends of every message before it reaches the log (ACE's welcome
     // ends in "\n" — WorldManager.cs:267 — and retail shows no empty row
@@ -15039,6 +15050,7 @@ export class GameUI {
       const mm = now.getMinutes().toString().padStart(2, '0');
       const ss = now.getSeconds().toString().padStart(2, '0');
       const stampEl = this.renderChatText(`[${hh}:${mm}:${ss}] `, AC_COLORS.textDim);
+      markChatStamp(stampEl);
       msg.appendChild(stampEl);
     }
     // FAITHFUL.511 — Multi-line server messages keep their line breaks.
@@ -15055,10 +15067,15 @@ export class GameUI {
     // points…"). Split on "\n" and append a separate canvas per line;
     // canvases use `display: block` so they stack vertically.
     const lines = text.split('\n');
+    // DreamWeave: a player's speech row remembers who spoke, and the first standalone occurrence of the
+    // name in it becomes a /tell link (chatTextLayer.ts).
+    const linkName = isDreamWeave() ? senderLinkName(sender, this.charInfo.name) : null;
+    const nameAt = linkName ? findNameInLines(lines, linkName) : null;
+    if (linkName) msg.dataset.chatSender = linkName;
     for (let i = 0; i < lines.length; i++) {
       // Render empty lines as a placeholder so consecutive "\n\n"
       // produces a visible vertical gap (matches retail behavior).
-      msg.appendChild(this.renderChatText(lines[i] || ' ', color, 1, wrapWidth));
+      msg.appendChild(this.renderChatText(lines[i] || ' ', color, 1, wrapWidth, nameAt && nameAt.line === i ? nameAt.range : null));
     }
     if (isDreamWeave() && this.pinsMap) decorateChatRowWithPin(msg, text, this.pinsMap);
     return msg;
