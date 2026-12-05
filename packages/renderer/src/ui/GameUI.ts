@@ -21630,7 +21630,7 @@ export class GameUI {
    */
   private reclampFloatyWindowsToScreen(): void {
     const sw = this.hudLogicalWidth(), sh = this.hudLogicalHeight();
-    const place = (el: HTMLElement | null | undefined, windowId: number | null): void => {
+    const place = (el: HTMLElement | null | undefined, windowId: number | null, minTop = 0): void => {
       if (!el || !el.style.left.endsWith('px') || !el.style.top.endsWith('px')) return;
       const geo = windowId === null ? {} : (this.floatyWindowGeometry.get(windowId) ?? this.getFloatyWindowGeometry(windowId));
       const x0 = typeof geo.x === 'number' ? geo.x : parseInt(el.style.left, 10);
@@ -21638,8 +21638,10 @@ export class GameUI {
       const w = parseInt(el.style.width, 10) || el.offsetWidth || 0;
       const h = parseInt(el.style.height, 10) || el.offsetHeight || 0;
       if (!Number.isFinite(x0) || !Number.isFinite(y0)) return;
-      const { x, y } = clampWindowPosition(x0, y0, w, h, sw, sh);
-      el.style.left = `${x}px`;
+      const clamped = clampWindowPosition(x0, y0, w, h, sw, sh);
+      // The main chat window keeps its tab strip on screen (chat tabs): never above minTop.
+      const y = minTop > 0 ? Math.min(Math.max(clamped.y, minTop), Math.max(minTop, sh - h)) : clamped.y;
+      el.style.left = `${clamped.x}px`;
       el.style.top = `${y}px`;
     };
     place(this.combatBar, COMBAT_WINDOW.windowId);
@@ -21651,7 +21653,7 @@ export class GameUI {
     place(this.indicatorsContainer, INDICATORS_WINDOW_ID);
     place(this.hudContainer.querySelector<HTMLElement>('#hud-toolbar-window'), TOOLBAR_WINDOW_ID);
     place(this.powerBarContainer, POWERBAR_WINDOW_ID);
-    place(this.chatContainer, MAIN_CHAT_WINDOW_ID);
+    place(this.chatContainer, MAIN_CHAT_WINDOW_ID, this.mainChatMinTop());
     for (const inst of this.floatyChatInstances) place(inst.panelEl, inst.def.windowId);
     // Main's pop-out has no options geometry of its own (window 8's is the docked window's): keep its own rect on screen.
     if (this.chatTabMainFloaty) place(this.chatTabMainFloaty.panelEl, null);

@@ -598,6 +598,31 @@ describe('chat tabs host - the mounted strip and logs', () => {
   });
 });
 
+describe('chat tabs host - a screen-size re-clamp keeps the strip on screen', () => {
+  const put = (r: Rig, y: number): void => {
+    const c = r.ui.chatContainer as HTMLElement;
+    Object.assign(c.style, { left: '10px', top: `${y}px`, width: '410px', height: '100px', bottom: '', right: '' });
+    r.ui.floatyWindowGeometry.set(8, { x: 10, y, w: 410, h: 100 });
+  };
+
+  it('the main chat window is clamped to the strip height, not to 0', async () => {
+    const r = await buildRig({ flag: true, edition: 'dreamweave' });
+    put(r, 0);
+    r.ui.reclampFloatyWindowsToScreen();
+    expect(parseInt(r.ui.chatContainer.style.top)).toBe(CHAT_TAB_STRIP_HEIGHT);
+    put(r, 300);
+    r.ui.reclampFloatyWindowsToScreen();
+    expect(parseInt(r.ui.chatContainer.style.top)).toBe(300); // a window already below the strip stays
+  });
+
+  it('flag off: the main chat window may sit at 0 (retail clamp)', async () => {
+    const r = await buildRig({ flag: false, edition: 'dreamweave' });
+    put(r, 0);
+    r.ui.reclampFloatyWindowsToScreen();
+    expect(parseInt(r.ui.chatContainer.style.top)).toBe(0);
+  });
+});
+
 describe('chat tabs host - the main window geometry is untouched with the flag off', () => {
   it('restore at y=0 stays at 0 and maximise may reach the screen top', async () => {
     const r = await buildRig({ flag: false, edition: 'dreamweave' });
