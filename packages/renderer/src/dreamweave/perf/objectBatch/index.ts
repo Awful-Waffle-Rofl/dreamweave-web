@@ -9,7 +9,7 @@ export { ObjectBatchRegistry, type BatchRoot, type ObjectBatchStats } from './Ob
 export { OBJECT_BATCH_PROXY_LAYER, enableProxyLayer, restoreProxyLayers, isProxy } from './proxyLayer.js';
 
 /** Default OFF: a spike behind a URL flag until a live A/B decides (docs/perf-lab.md). `?objbatch=1` turns it on where URL overrides are honoured. */
-export const OBJECT_BATCH_DREAMWEAVE_DEFAULT = false;
+export const OBJECT_BATCH_DREAMWEAVE_DEFAULT = true;
 /** `?objbatch=`: draw eligible server-object parts through BatchedMesh batches (default off). */
 export const objectBatchOn: () => boolean = pagePerfSwitch('objbatch', OBJECT_BATCH_DREAMWEAVE_DEFAULT);
 
