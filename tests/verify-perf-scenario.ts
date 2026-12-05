@@ -18,22 +18,22 @@ import {
 import { cmdCheck, cmdImport, cmdList } from '../tools/perf-scenario.ts';
 import { farLimitBoom } from '../packages/renderer/src/dreamweave/perf/cameraFarLimit.ts';
 
-const SEEDS = ['a9b4-census', 'dungeon-1', 'holtburg-away', 'holtburg-town-view'];
+const SEEDS = ['a9b4-census', 'dungeon-1', 'holtburg-away', 'holtburg-town-view', 'town-40fps'];
 const seed = (): PerfScenario => JSON.parse(readFileSync(join(SCENARIO_DIR, 'holtburg-town-view.json'), 'utf8')) as PerfScenario;
 const clone = <T,>(v: T): T => JSON.parse(JSON.stringify(v)) as T;
 const bad = (mut: (s: Record<string, any>) => void): string[] => { const s = clone(seed()) as unknown as Record<string, any>; mut(s); return validateScenario(s); };
 
 describe('seeds', () => {
-  it('ship exactly the four seed scenarios and each validates and is in canonical form', () => {
+  it('ship exactly the seed scenarios (the four built here plus the owner stage capture town-40fps) and each validates and is in canonical form', () => {
     expect(listScenarioNames()).toEqual(SEEDS);
     for (const n of SEEDS) {
       const s = loadScenario(n);
       expect(serializeScenario(s)).toBe(readFileSync(join(SCENARIO_DIR, `${n}.json`), 'utf8'));
     }
   });
-  it('sets: smoke has 2, town is the two holtburg views, nightly is all', () => {
+  it('sets: smoke has 2, town is the two holtburg views plus town-40fps, nightly is all', () => {
     expect(loadSet('smoke')).toHaveLength(2);
-    expect(loadSet('town')).toEqual(['holtburg-town-view', 'holtburg-away']);
+    expect(loadSet('town')).toEqual(['holtburg-town-view', 'holtburg-away', 'town-40fps']);
     expect(loadSet('nightly')).toEqual(SEEDS);
     expect(() => loadSet('nope')).toThrow(/no set/);
   });
