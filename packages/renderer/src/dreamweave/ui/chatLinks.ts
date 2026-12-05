@@ -9,8 +9,11 @@ import type { WrappedRun, WrappedRunRect } from '../../ui/ACFontRenderer.js';
 /** One clickable span of a chat line. `value` is the player's name or the matched coordinate text. */
 export interface ChatLink { kind: 'name' | 'coords'; start: number; length: number; value: string }
 
-/** The optional "[Room] " prefix the channel lines carry ("[Fellowship] Ossin says, ..."). */
-const ROOM_PREFIX = /^\[[^\]]+\] /;
+/**
+ * The optional prefix a channel line carries: "[Room] " ("[Fellowship] Ossin says, ...") or the allegiance
+ * forms "Your follower|vassal|patron " (ChannelBroadcastLine.ts).
+ */
+const ROOM_PREFIX = /^(?:\[[^\]]+\] |Your (?:follower|vassal|patron) )/;
 
 /**
  * The sender's name as a link when it opens the line or follows a "[Room] " prefix. None for your own
@@ -25,14 +28,18 @@ export function senderLinkSpan(text: string, speech: Pick<MtChatSpeech, 'sender'
   const start = prefix ? prefix[0].length : 0;
   const name = speech.sender;
   if (!text.startsWith(name, start)) return null;
-  // "Ossin" must not match the front of "Ossinwen".
-  if (/[A-Za-z0-9'-]/.test(text.charAt(start + name.length))) return null;
+  // "Ossin" must not match the front of "Ossinwen" (an apostrophe is fine: "Ossin's lantern flickers.").
+  if (/[A-Za-z0-9-]/.test(text.charAt(start + name.length))) return null;
   return { kind: 'name', start, length: name.length, value: name };
 }
 
-/** Every coordinate pair in the line, found by GoArrow's matcher (`findGoCoords`). */
+/**
+ * Every coordinate pair in the line, found by GoArrow's matcher (`findGoCoords`), minus chat false positives:
+ * a match that starts inside a longer number ("1234.5N, 67.8E" matching from "234.5N") and a pair with no
+ * decimal point at all ("Cooldown 15s 2e remaining").
+ */
 export function coordLinks(text: string): ChatLink[] {
-  return findGoCoords(text).map(m => ({ kind: 'coords' as const, start: m.index, length: m.length, value: m.text }));
+  return findGoCoords(text).filter(m => !/[\d.]/.test(text.charAt(m.index - 1)) && m.text.includes('.')).map(m => ({ kind: 'coords' as const, start: m.index, length: m.length, value: m.text }));
 }
 
 /** Name link (if any) plus coordinate links, in line order, with any overlapping link dropped. */

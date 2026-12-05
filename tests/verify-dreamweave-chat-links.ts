@@ -74,6 +74,18 @@ const GOLDEN_RUNS: Array<{ name: string; runs: WrappedRun[]; maxWidth: number; s
     maxWidth: 50, scale: 2, hJustify: 2, outline: '#000',
     expect: { w: 64, h: 84, calls: [['x yy', 1, 1, 'red'], ['zzz', 1, 11, 'red'], ['wwww', 1, 21, 'blue'], ['vvvvv', 1, 31, 'blue']] },
   },
+  {
+    name: 'overlong unsplittable word, centred (justify uses the widest line, not maxWidth)',
+    runs: [{ text: 'ab ', color: 'red' }, { text: 'W'.repeat(36), color: 'blue' }, { text: ' cd', color: 'red' }],
+    maxWidth: 40, scale: 1, hJustify: 1,
+    expect: { w: 180, h: 30, calls: [['ab', 84, 0, 'red'], ['W'.repeat(36), 0, 10, 'blue'], ['cd', 85, 20, 'red']] },
+  },
+  {
+    name: 'overlong unsplittable word, far edge',
+    runs: [{ text: 'ab ', color: 'red' }, { text: 'W'.repeat(36), color: 'blue' }, { text: ' cd', color: 'red' }],
+    maxWidth: 40, scale: 1, hJustify: 3,
+    expect: { w: 180, h: 30, calls: [['ab', 167, 0, 'red'], ['W'.repeat(36), 0, 10, 'blue'], ['cd', 169, 20, 'red']] },
+  },
 ];
 
 describe('renderWrappedRunsToCanvas - no behaviour change (goldens from origin/main)', () => {
@@ -106,6 +118,21 @@ describe('layoutWrappedRuns / underline', () => {
     expect(l.rects[1][1].y).toBeGreaterThan(l.rects[1][0].y);
   });
 
+  it('renderWrappedRunsToCanvasWithLayout returns the layout it drew from: rects match layoutWrappedRuns at scale 2 with outline', () => {
+    const runs: WrappedRun[] = [{ text: 'go to ', color: 'white' }, { text: '12.3N, 45.6E', color: 'gold', underline: true }, { text: ' now please', color: 'white' }];
+    const r = renderer();
+    vi.spyOn(r, 'renderToCanvas').mockImplementation((_c, t) => r.layoutText(t));
+    const { canvas, layout } = r.renderWrappedRunsToCanvasWithLayout(runs, 90, 2, '#000', 2);
+    const separate = renderer().layoutWrappedRuns(runs, 45, 2, { outline: true, scale: 2 });
+    expect(layout.rects).toEqual(separate.rects);
+    const unscaled = renderer().layoutWrappedRuns(runs, 45, 2, { outline: true });
+    expect(layout.rects[1][0].x).toBe(unscaled.rects[1][0].x * 2); // scale applied
+    expect(canvas.width).toBe(Math.ceil(layout.width * 2));
+    expect(canvas.height).toBe(Math.ceil(layout.height * 2));
+    // and renderWrappedRunsToCanvas is the same canvas size
+    expect(r.renderWrappedRunsToCanvas(runs, 90, 2, '#000', 2).width).toBe(canvas.width);
+  });
+
   it('scale multiplies the rects but not the layout width', () => {
     const r = renderer();
     const a = r.layoutWrappedRuns([{ text: 'ab cd' }], 100, 2);
@@ -130,6 +157,19 @@ describe('senderLinkSpan', () => {
   it('a [Room] prefix is skipped', () => {
     expect(senderLinkSpan('[Fellowship] Ossin says, "hi"', sp())).toEqual({ kind: 'name', start: 13, length: 5, value: 'Ossin' });
   });
+  it('the allegiance prefixes (ChannelBroadcastLine forms) are skipped too', () => {
+    for (const [prefix, text] of [
+      ['Your follower ', 'Your follower Ossin says to you, "hi"'],
+      ['Your vassal ', 'Your vassal Ossin says to you, "hi"'],
+      ['Your patron ', 'Your patron Ossin says to you, "hi"'],
+      ['[Co-Vassals] ', '[Co-Vassals] Ossin says, "hi"'],
+      ['[Allegiance Broadcast] ', '[Allegiance Broadcast] Ossin says, "hi"'],
+    ]) expect(senderLinkSpan(text, sp())).toEqual({ kind: 'name', start: prefix.length, length: 5, value: 'Ossin' });
+  });
+  it('a possessive emote links the name; a longer word still does not', () => {
+    expect(senderLinkSpan("Ossin's lantern flickers.", sp())).toEqual({ kind: 'name', start: 0, length: 5, value: 'Ossin' });
+    expect(senderLinkSpan("Ossinwen's lantern flickers.", sp())).toBeNull();
+  });
   it('unknown class counts as a player', () => {
     expect(senderLinkSpan('Ossin says, "hi"', sp({ senderClass: null }))).not.toBeNull();
     expect(senderLinkSpan('Ossin says, "hi"', sp({ senderClass: undefined }))).not.toBeNull();
@@ -151,6 +191,13 @@ describe('coordLinks / chatLinksFor / splitRunsForLinks', () => {
     const links = coordLinks(text);
     expect(links).toEqual([{ kind: 'coords', start: 8, length: 12, value: '12.3N, 45.6E' }]);
     expect(text.slice(links[0].start, links[0].start + links[0].length)).toBe(links[0].value);
+  });
+  it('normal coordinates link; non-coordinate chat and mid-number matches do not', () => {
+    expect(coordLinks('at 10.7N, 52.3E').map(l => l.value)).toEqual(['10.7N, 52.3E']);
+    expect(coordLinks('at 0.5S 33.1W').map(l => l.value)).toEqual(['0.5S 33.1W']);
+    expect(coordLinks('Cooldown 15s 2e remaining')).toEqual([]);
+    expect(coordLinks('1234.5N, 67.8E')).toEqual([]);
+    expect(coordLinks('12.5.5N, 67.8E')).toEqual([]); // would start right after a '.'
   });
   it('a line with a name and coordinates yields both, in order', () => {
     const text = 'Ossin says, "come to 12.3N, 45.6E"';

@@ -591,6 +591,14 @@ export class ACFontRenderer {
    * colour.
    */
   renderWrappedRunsToCanvas(runs: ReadonlyArray<WrappedRun>, maxWidth: number, scale = 1, outlineColor?: string, hJustify: number = 2): HTMLCanvasElement {
+    return this.renderWrappedRunsToCanvasWithLayout(runs, maxWidth, scale, outlineColor, hJustify).canvas;
+  }
+
+  /**
+   * renderWrappedRunsToCanvas, plus the layout it drew from (one layout pass): `layout.rects` are in the
+   * canvas's own pixels (scale and outline padding applied), so a hit test on them matches what was drawn.
+   */
+  renderWrappedRunsToCanvasWithLayout(runs: ReadonlyArray<WrappedRun>, maxWidth: number, scale = 1, outlineColor?: string, hJustify: number = 2): { canvas: HTMLCanvasElement; layout: WrappedRunsLayout } {
     // CORE.17.s.a - the row pitch is the font's maxCharHeight and nothing
     // more: Glyph::SetFont @ 004749a0 gives every glyph m_height =
     // Font::maxCharHeight, GlyphList::Recalculate @ 00473800 closes each
@@ -599,7 +607,7 @@ export class ACFontRenderer {
     // former "+2px line spacing" made 16px chat rows 18px, 4 rows in the
     // 73px log where retail fits 4 full + a clipped fifth).
     const lineHeight = this.lineHeight;
-    const layout = this.layoutWrappedRuns(runs, maxWidth / scale, hJustify, { outline: !!outlineColor });
+    const layout = this.layoutWrappedRuns(runs, maxWidth / scale, hJustify, { outline: !!outlineColor, scale });
     const canvas = document.createElement('canvas');
     canvas.width = Math.max(1, Math.ceil(layout.width * scale));
     canvas.height = Math.max(1, Math.ceil(layout.height * scale));
@@ -619,7 +627,7 @@ export class ACFontRenderer {
       }
     }
 
-    return canvas;
+    return { canvas, layout };
   }
 
   /**
