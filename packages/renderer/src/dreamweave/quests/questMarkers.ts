@@ -72,6 +72,28 @@ export function addHintMarkers(
   return [...choices.slice(0, room), ...extra];
 }
 
+/** Whether the marker pass runs: DreamWeave in a started, visible world, with quest statuses to show or an NPC hint. */
+export function questMarkersActive(g: {
+  isDreamWeave: boolean; gameStarted: boolean; hasObjects: boolean; statusCount: number; hintWcid: number | null;
+  worldHiddenByPortalSpace: boolean; teleportBusy: boolean;
+}): boolean {
+  return g.isDreamWeave && g.gameStarted && g.hasObjects && (g.statusCount > 0 || g.hintWcid !== null)
+    && !g.worldHiddenByPortalSpace && !g.teleportBusy;
+}
+
+/** The part of a server object the hint scan reads. */
+export interface HintScanObject { guid: number; weenieClassId: number; wielderId?: number; mesh?: { visible: boolean } | null }
+
+/** The objects that may carry the NPC hint: the hinted wcid, drawn (mesh visible) and not wielded. Range is the caller's, since it measures the position. */
+export function hintCandidates<T extends HintScanObject>(objects: Iterable<T>, wcid: number): T[] {
+  const out: T[] = [];
+  for (const o of objects) {
+    if (o.weenieClassId >>> 0 !== wcid || !o.mesh?.visible || o.wielderId) continue;
+    out.push(o);
+  }
+  return out;
+}
+
 export function chooseQuestMarkers(
   store: QuestMarkerSource,
   objects: ReadonlyMap<number, QuestMarkerObject>,

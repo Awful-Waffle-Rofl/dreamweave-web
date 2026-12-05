@@ -183,4 +183,42 @@ describe.skipIf(!hasDats)('pins on the map panel and chat (GameUI wiring)', () =
     ui.toggleMapPanel();
     expect(document.querySelectorAll('[data-pin-map]')).toHaveLength(1);
   });
+
+  describe('quest pin on the map panel', () => {
+    const qpin = { mode: 'beam' as const, gated: false, routeWaypoint: false, otherRealm: false, cellId: 0xa9b40001, x: 100, y: 100, z: 50, realmId: 0, label: 'Greeter', place: '' };
+    function host(state: { pin: typeof qpin | null; version: number }) {
+      setEdition(DW);
+      ui.pinsMap = { active: () => false, entries: () => [], version: () => 0, questPin: () => state.pin, questPinVersion: () => state.version };
+      ui.setPlayerMapCell(1000, 1000, true);
+      if (!ui.mapPanelVisible) ui.toggleMapPanel();
+    }
+    const icons = () => document.querySelectorAll('[data-pin-map="quest"]').length;
+    const state0 = () => { expect(icons()).toBe(1); };
+
+    it('draws with the player pins off, clears when the pin is hidden, and redraws on a version bump', () => {
+      const state = { pin: qpin as typeof qpin | null, version: 1 };
+      host(state);
+      ui.refreshPinMapIcons();
+      expect(icons()).toBe(1);
+      expect(document.querySelectorAll('[data-pin-map]:not([data-pin-map="quest"])')).toHaveLength(0);
+      const node = document.querySelector('[data-pin-map="quest"]');
+      ui.refreshPinMapIcons();
+      expect(document.querySelector('[data-pin-map="quest"]')).toBe(node); // unchanged version: no rebuild
+      state.pin = null; state.version = 2; // Hide pin
+      ui.refreshPinMapIcons();
+      expect(icons()).toBe(0);
+      state.pin = { ...qpin, mode: 'unreachable' } as never; state.version = 3;
+      ui.refreshPinMapIcons();
+      expect(document.querySelectorAll('[data-pin-map="quest-x"]')).toHaveLength(1);
+    });
+    it('a non-DreamWeave edition draws nothing', () => {
+      host({ pin: qpin, version: 1 });
+      ui.refreshPinMapIcons(true);
+      state0();
+      setEdition(WEBAC);
+      ui.toggleMapPanel(); ui.toggleMapPanel();
+      ui.refreshPinMapIcons(true);
+      expect(icons()).toBe(0);
+    });
+  });
 });

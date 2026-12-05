@@ -8,7 +8,7 @@ import { loadDomWindow } from './_harness/dom.js';
 import type { TrackerPin, TrackerQuest, TrackerStep } from '../packages/renderer/src/dreamweave/quests/questTracker.js';
 import type { TrackerState } from '../packages/renderer/src/dreamweave/quests/questTrackerStore.js';
 import {
-  QUEST_PIN_COLOR, QUEST_PIN_UNREACHABLE_TEXT, currentStepNpcWcid, effectiveQuestPin, npcHintGuids, parsePinHidden, questPinDecision, questPinLine,
+  QUEST_PIN_COLOR, QUEST_PIN_UNREACHABLE_TEXT, QuestPinWatch, currentStepNpcWcid, effectiveQuestPin, npcHintGuids, parsePinHidden, questPinDecision, questPinLine,
 } from '../packages/renderer/src/dreamweave/quests/questPin.js';
 import { PIN_BEAM_NAME, PIN_SLOT_COUNT, PinBeamOverlay } from '../packages/renderer/src/dreamweave/pins/PinBeamOverlay.js';
 import { PIN_COLORS, pinWorld } from '../packages/renderer/src/dreamweave/pins/pinPlacement.js';
@@ -18,10 +18,11 @@ import { MAP_MARKER_AREA } from '../packages/renderer/src/ui/MapMarkers.js';
 import { pinMapMarkers, renderPinMapIcons } from '../packages/renderer/src/dreamweave/pins/pinMapChat.js';
 import { combineMapPins, pinsToMapPins, questMapPin } from '../packages/renderer/src/dreamweave/pins/pinMapView.js';
 import type { RadarDot } from '../packages/renderer/src/ui/RadarBlips.js';
+import { pinWorldGate, type PinWorldGateInput } from '../packages/renderer/src/dreamweave/pins/pinViewer.js';
 import { buildTrackerView } from '../packages/renderer/src/dreamweave/quests/questTrackerPanelModel.js';
 import { QuestTrackerPanel } from '../packages/renderer/src/dreamweave/quests/QuestTrackerPanel.js';
 import { QuestMarkerOverlay } from '../packages/renderer/src/dreamweave/quests/QuestMarkerOverlay.js';
-import { QUEST_MARKER_HINT_SCALE, addHintMarkers, type QuestMarkerObject } from '../packages/renderer/src/dreamweave/quests/questMarkers.js';
+import { QUEST_MARKER_HINT_SCALE, addHintMarkers, hintCandidates, questMarkersActive, type QuestMarkerObject } from '../packages/renderer/src/dreamweave/quests/questMarkers.js';
 import { QuestStatus } from '../packages/renderer/src/dreamweave/quests/questStatus.js';
 
 const OUTDOOR = 0xa9b40021;
@@ -364,5 +365,111 @@ describe('NPC hint marker for an NPC with no quest status', () => {
     const out = addHintMarkers(many, new Map([[99, obj(3)]]), me, 4);
     expect(out).toHaveLength(4);
     expect(out.some((c) => c.guid === 99)).toBe(true);
+  });
+});
+
+describe('QuestPinWatch: the effective pin main.ts draws from', () => {
+  async function rig(tracker: TrackerState | null = null) {
+    const win = await loadDomWindow();
+    const doc: Document = win.document;
+    const loads = { ui: 0, pin: 0 };
+    let scope = 'A';
+    const saved: Record<string, boolean> = { A: false, B: true };
+    const panel = new QuestTrackerPanel(doc, doc.body, {
+      untrack: () => {}, random: () => {}, openLog: () => {}, openUrl: () => {}, dockBottom: () => 0, loadPosition: () => null, savePosition: () => {},
+      loadUi: () => { loads.ui++; return { closed: false, collapsed: false }; }, saveUi: () => {},
+      loadPinHidden: () => { loads.pin++; return saved[scope]!; }, savePinHidden: () => {}, isDisabled: () => false,
+    });
+    const store = { tracker, disabled: false };
+    let dw = true;
+    const watch = new QuestPinWatch({ isDreamWeave: () => dw, store, panel });
+    return { panel, store, watch, loads, setScope: (s: string) => { scope = s; }, setDw: (v: boolean) => { dw = v; } };
+  }
+
+  it('reads no saved state while there is no tracker (the character scope may not exist yet)', async () => {
+    const r = await rig(null);
+    for (let i = 0; i < 5; i++) expect(r.watch.get()).toBeNull();
+    expect(r.loads).toEqual({ ui: 0, pin: 0 });
+    r.store.disabled = true;
+    expect(r.watch.get()).toBeNull();
+    expect(r.loads).toEqual({ ui: 0, pin: 0 });
+  });
+  it('after endSession() the next read uses the new scope: character B inherits nothing from A', async () => {
+    const r = await rig(tstate(qpin()));
+    expect(r.watch.get()).not.toBeNull(); // scope A: shown
+    expect(r.loads.pin).toBe(1);
+    r.panel.endSession();
+    r.store.tracker = null; // teardown clears the store
+    r.setScope('B');
+    expect(r.watch.get()).toBeNull();
+    expect(r.loads.pin).toBe(1); // still no read before B's tracker
+    r.store.tracker = tstate(qpin());
+    expect(r.watch.get()).toBeNull(); // B saved hidden
+    expect(r.loads.pin).toBe(2);
+  });
+  it('is null outside DreamWeave without reading anything, and its version moves only when the pin changes', async () => {
+    const t = tstate(qpin());
+    const r = await rig(t);
+    r.setDw(false);
+    expect(r.watch.get()).toBeNull();
+    expect(r.loads.pin).toBe(0);
+    r.setDw(true);
+    r.watch.get();
+    const v = r.watch.version;
+    r.watch.get(); r.watch.get();
+    expect(r.watch.version).toBe(v); // the same pin object: no change
+    r.store.tracker = { ...t }; // a Log reply or any other store change keeping the same pin object
+    r.watch.get();
+    expect(r.watch.version).toBe(v);
+    r.store.tracker = tstate(qpin({ x: 5 }));
+    r.watch.get();
+    expect(r.watch.version).toBe(v + 1);
+    r.panel.setPinHidden(true);
+    expect(r.watch.get()).toBeNull();
+    expect(r.watch.version).toBe(v + 2);
+  });
+});
+
+describe('pinWorldGate and the marker gate', () => {
+  const base: PinWorldGateInput = { isDreamWeave: true, playerPinsOn: false, gameStarted: true, hasObjects: true, worldHiddenByPortalSpace: false, teleportBusy: false };
+  it('the quest pin draws with the player pins off; the player pins need their store; the world gate closes both', () => {
+    expect(pinWorldGate(base)).toEqual({ playerPins: false, questPin: true });
+    expect(pinWorldGate({ ...base, playerPinsOn: true })).toEqual({ playerPins: true, questPin: true });
+    for (const off of [{ isDreamWeave: false }, { gameStarted: false }, { hasObjects: false }, { worldHiddenByPortalSpace: true }, { teleportBusy: true }]) {
+      expect(pinWorldGate({ ...base, playerPinsOn: true, ...off })).toEqual({ playerPins: false, questPin: false });
+    }
+    expect(pinWorldGate(base)).toBe(pinWorldGate({ ...base })); // shared objects: no per-frame allocation
+  });
+  it('questMarkersActive runs with a status or a hint, and not outside the world gate', () => {
+    const g = { isDreamWeave: true, gameStarted: true, hasObjects: true, statusCount: 0, hintWcid: null as number | null, worldHiddenByPortalSpace: false, teleportBusy: false };
+    expect(questMarkersActive(g)).toBe(false);
+    expect(questMarkersActive({ ...g, statusCount: 2 })).toBe(true);
+    expect(questMarkersActive({ ...g, hintWcid: 30991 })).toBe(true);
+    expect(questMarkersActive({ ...g, hintWcid: 30991, teleportBusy: true })).toBe(false);
+    expect(questMarkersActive({ ...g, hintWcid: 30991, isDreamWeave: false })).toBe(false);
+  });
+  it('hintCandidates keeps only the hinted wcid that is drawn and not wielded', () => {
+    const o = (guid: number, weenieClassId: number, visible = true, wielderId = 0) => ({ guid, weenieClassId, wielderId, mesh: { visible } });
+    const out = hintCandidates([o(1, 30991), o(2, 5), o(3, 30991, false), o(4, 30991, true, 77), { guid: 5, weenieClassId: 30991, mesh: null }, o(6, 30991)], 30991);
+    expect(out.map((x) => x.guid)).toEqual([1, 6]);
+  });
+});
+
+describe('quest pin per-frame allocations and the indoor label', () => {
+  it('questPinDecision returns shared objects for the same answer', () => {
+    const p = qpin();
+    expect(questPinDecision(p, false, OUTDOOR)).toBe(questPinDecision(qpin({ x: 3 }), false, OUTDOOR));
+    expect(questPinDecision(null, false, 0)).toBe(questPinDecision(null, true, 5));
+    expect(Object.isFrozen(questPinDecision(p, false, OUTDOOR))).toBe(true);
+  });
+  it('the indoor label reads whole metres under 10 m and tens beyond', () => {
+    const drawn: string[] = [];
+    const overlay = new PinBeamOverlay(new THREE.Scene(), (text) => { drawn.push(text); return { texture: new THREE.Texture(), width: 100, height: 50 }; });
+    const camera = new THREE.PerspectiveCamera(60, 1, 0.1, 4000);
+    const ind = qpin({ mode: 'indoor', cellId: INDOOR });
+    const w = pinWorld(ind);
+    overlay.updateQuest(ind, { x: w.x - 5, y: w.y, z: w.z }, true, INDOOR, camera);
+    overlay.updateQuest(ind, { x: w.x - 34, y: w.y, z: w.z }, true, INDOOR, camera);
+    expect(drawn).toEqual(['Academy Greeter 5 m', 'Academy Greeter 30 m']);
   });
 });

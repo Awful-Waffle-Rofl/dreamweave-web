@@ -23,8 +23,6 @@ export const PIN_BEAM_HEIGHT = 400;
 export const PIN_LABEL_RANGE = 60;
 /** The pool: one entry per slot. */
 export const PIN_SLOT_COUNT = 5;
-/** The quest pin's pool entry: one past the player slots (it never takes one of them), gold. */
-export const QUEST_PIN_SLOT = PIN_SLOT_COUNT + 1;
 /** The quest pin's indoor marker radius, metres. */
 const INDOOR_COLUMN_RADIUS = 0.15;
 /** Name of every beam mesh (top-level scene child). */
@@ -252,7 +250,9 @@ export class PinBeamOverlay {
     this.show(s.beam, true);
     s.ring.position.set(p.x, p.y + RING_LIFT, p.z);
     this.show(s.ring, true);
-    this.label(s, e, { ...p, y: p.y + QUEST_PIN_INDOOR_COLUMN - LABEL_LIFT }, camDist);
+    const at = this.indoorAt;
+    at.x = p.x; at.y = p.y + QUEST_PIN_INDOOR_COLUMN - LABEL_LIFT; at.z = p.z; at.distance = p.distance;
+    this.label(s, e, at, camDist, true);
   }
 
   private place(s: Slot, e: PinPoint, viewer: Vec3, camera: THREE.PerspectiveCamera): void {
@@ -277,8 +277,12 @@ export class PinBeamOverlay {
     }
   }
 
-  private label(s: Slot, e: PinPoint, p: { x: number; y: number; z: number; distance: number }, camDist: number): void {
-    const dist10 = Math.round(p.distance / 10) * 10;
+  /** Reused label anchor of the indoor marker (no per-frame object). */
+  private readonly indoorAt = { x: 0, y: 0, z: 0, distance: 0 };
+
+  /** `fine`: under 10 m the distance reads in whole metres (an indoor marker is close, "0 m" says nothing). */
+  private label(s: Slot, e: PinPoint, p: { x: number; y: number; z: number; distance: number }, camDist: number, fine = false): void {
+    const dist10 = fine && p.distance < 10 ? Math.round(p.distance) : Math.round(p.distance / 10) * 10;
     const mat = s.label.material;
     if (dist10 !== s.labelDist10 || e.label !== s.labelName) {
       s.labelDist10 = dist10;

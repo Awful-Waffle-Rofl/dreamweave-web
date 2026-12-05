@@ -49,7 +49,15 @@ export interface QuestPinDecision {
   map: QuestPinMapKind | null;
 }
 
-const NONE: QuestPinDecision = { beam: false, indoorMarker: false, radar: false, map: null };
+/** The decisions are shared frozen objects (one per reachable combination), so the per-frame callers allocate nothing. */
+const DECISIONS = new Map<number, QuestPinDecision>();
+function decision(beam: boolean, indoorMarker: boolean, radar: boolean, map: QuestPinMapKind | null): QuestPinDecision {
+  const key = (beam ? 1 : 0) | (indoorMarker ? 2 : 0) | (radar ? 4 : 0) | (map === 'dot' ? 8 : map === 'x' ? 16 : 0);
+  let d = DECISIONS.get(key);
+  if (!d) { d = Object.freeze({ beam, indoorMarker, radar, map }); DECISIONS.set(key, d); }
+  return d;
+}
+const NONE = decision(false, false, false, null);
 
 /** The viewer's landblock-form id: a cell id's high 16 bits. Same-landblock test of the pins server rule (Player_Pins). */
 const sameLandblock = (a: number, b: number): boolean => (a >>> 16) === (b >>> 16);
@@ -61,15 +69,41 @@ const sameLandblock = (a: number, b: number): boolean => (a >>> 16) === (b >>> 1
  */
 export function questPinDecision(pin: TrackerPin | null, viewerIndoors: boolean, viewerCellId: number): QuestPinDecision {
   if (!pin) return NONE;
-  if (pin.mode === 'unreachable') return { beam: false, indoorMarker: false, radar: false, map: pin.cellId !== 0 ? 'x' : null };
+  if (pin.mode === 'unreachable') return decision(false, false, false, pin.cellId !== 0 ? 'x' : null);
   const pinIndoor = pin.mode === 'indoor';
   const lbOk = sameLandblock(pin.cellId, viewerCellId);
-  return {
-    beam: pin.mode === 'beam' && !viewerIndoors,
-    indoorMarker: pinIndoor && viewerIndoors && lbOk,
-    radar: !((pinIndoor || viewerIndoors) && !lbOk) && !(pinIndoor && !viewerIndoors),
-    map: 'dot',
-  };
+  return decision(
+    pin.mode === 'beam' && !viewerIndoors,
+    pinIndoor && viewerIndoors && lbOk,
+    !((pinIndoor || viewerIndoors) && !lbOk) && !(pinIndoor && !viewerIndoors),
+    'dot',
+  );
+}
+
+/** What main.ts hands the watch: the edition test and the two stores' state. `pinHidden` is read ONLY while a tracker exists. */
+export interface QuestPinWatchDeps {
+  isDreamWeave(): boolean;
+  store: { readonly tracker: TrackerState | null; readonly disabled: boolean };
+  /** The tracker panel: its `pinHidden` getter loads the saved UI state, which needs the character's scope, so it is not touched without a tracker. */
+  panel: { readonly pinHidden: boolean };
+}
+
+/**
+ * The effective quest pin for the world, radar and map, with a `version` that moves only when the pin itself changes (a different pin
+ * object, or it appearing or going), so the maps redraw on a pin change and not on every Log reply. A tracker only exists in a session,
+ * after the character's scope is set, so no saved choice is read before then (a read too early would pin the previous character's choice).
+ */
+export class QuestPinWatch {
+  version = 0;
+  private last: TrackerPin | null = null;
+  constructor(private readonly deps: QuestPinWatchDeps) {}
+
+  get(): TrackerPin | null {
+    const t = this.deps.store.tracker;
+    const pin = this.deps.isDreamWeave() && t ? effectiveQuestPin(t, this.deps.store.disabled, this.deps.panel.pinHidden) : null;
+    if (pin !== this.last) { this.last = pin; this.version++; }
+    return pin;
+  }
 }
 
 /** The wcid of the current step's NPC, or null when that step has no Npc flag (or no current step). A Hidden step carries none. */
