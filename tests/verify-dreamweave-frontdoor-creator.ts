@@ -42,7 +42,7 @@ import type { PreviewStatus, SwatchRef } from '../packages/renderer/src/dreamwea
 import { createCreatorView } from '../packages/renderer/src/dreamweave/frontdoor/creator/creatorView.js';
 import type { PreviewLike } from '../packages/renderer/src/dreamweave/frontdoor/creator/creatorView.js';
 import { CREATOR_COPY } from '../packages/renderer/src/dreamweave/onboarding/copy.js';
-import { CHARGEN_SET_PATH, resolveRuntimeConfig } from '../packages/renderer/src/config/RuntimeConfig.js';
+import { CHARGEN_SET_PATH, WORLD_MAP_PATH, resolveRuntimeConfig, worldMapBaseUrl } from '../packages/renderer/src/config/RuntimeConfig.js';
 import { resetEdition, setEdition } from '../packages/renderer/src/dreamweave/edition.js';
 import { resetReturnWiring } from '../packages/renderer/src/dreamweave/return/wiring.js';
 import type { FilesClientLike } from '../packages/renderer/src/dreamweave/frontdoor/filesFlow.js';
@@ -894,6 +894,29 @@ describe('model: skills and look', () => {
     // Round 4: the Gear Knight's Face and Hair are one Colors list (owner, 2026-11-30); still no clothes tab.
     expect(lookTabs(c)).toEqual(['colors']);
     expect(lookRows(c, 'clothes')).toEqual([]);
+  });
+});
+
+describe('runtime config: worldMapUrl', () => {
+  it('only a same-origin path ending worldmap/v1/, only in the DreamWeave edition', () => {
+    const ok = ['/worldmap/v1/', '/assets/worldmap/v1/'];
+    const bad = ['https://x.example/worldmap/v1/', '//x.example/worldmap/v1/', '/worldmap/v1', '/worldmap/v2/', '/chargen/v1/', '/a b/worldmap/v1/', '/a\tb/worldmap/v1/', '/a"/worldmap/v1/', '/a\\b/worldmap/v1/', '/x;/worldmap/v1/', 'worldmap/v1/'];
+    for (const v of ok) {
+      expect(WORLD_MAP_PATH.test(v), v).toBe(true);
+      expect(resolveRuntimeConfig({ edition: 'dreamweave', worldMapUrl: v }, '', false).worldMapUrl, v).toBe(v);
+      expect(resolveRuntimeConfig({ worldMapUrl: v }, '', false).worldMapUrl).toBeUndefined();
+    }
+    for (const v of bad) {
+      expect(WORLD_MAP_PATH.test(v), v).toBe(false);
+      expect(resolveRuntimeConfig({ edition: 'dreamweave', worldMapUrl: v }, '', false).worldMapUrl, v).toBeUndefined();
+    }
+    expect(resolveRuntimeConfig({ edition: 'dreamweave' }, '', false)).not.toHaveProperty('worldMapUrl');
+  });
+  it('the base pointerUrl() takes: the directory above worldmap/v1/, same origin "/" when absent', () => {
+    expect(worldMapBaseUrl(undefined)).toBe('/');
+    expect(worldMapBaseUrl(null)).toBe('/');
+    expect(worldMapBaseUrl('/worldmap/v1/')).toBe('/');
+    expect(worldMapBaseUrl('/assets/worldmap/v1/')).toBe('/assets/');
   });
 });
 

@@ -93,6 +93,12 @@ export interface RuntimeConfig {
    * page's own origin. Same-origin only on purpose: the CSP's connect-src needs no new host for it.
    */
   chargenSetUrl?: string;
+  /**
+   * DreamWeave fork: where the world map's baked picture set is hosted (docs/world-map-set.md): a same-origin path ending
+   * `/worldmap/v1/`, config.json only, same shape as `chargenSetUrl`. Absent = `/worldmap/v1/` on the page's own origin.
+   * Same-origin only on purpose: the CSP needs no new host for it. Hand `worldMapBaseUrl(worldMapUrl)` to pointerUrl().
+   */
+  worldMapUrl?: string;
 }
 
 export const DEV_RUNTIME_CONFIG: Readonly<RuntimeConfig> = Object.freeze({
@@ -138,6 +144,13 @@ export const CHARGEN_CATALOG_HTTPS = /^https:\/\/[A-Za-z0-9.-]+(:[0-9]+)?(\/[^"\
 export const CHARGEN_CATALOG_PATH = /^\/(?!\/)[^"\\\s;]*$/;
 /** A same-origin path to the set's `chargen/v1/` directory (shared with entrypoint.sh and web-release.mjs). */
 export const CHARGEN_SET_PATH = /^\/(?!\/)[^"\\\s;]*chargen\/v1\/$/;
+/** A same-origin path to the world map set's `worldmap/v1/` directory (shared with entrypoint.sh and web-release.mjs). */
+export const WORLD_MAP_PATH = /^\/(?!\/)[^"\\\s;]*worldmap\/v1\/$/;
+/** The base URL worldMapFormat's pointerUrl/imageUrl take (they append `worldmap/v1/...` themselves) from `worldMapUrl`; same origin '/' when absent. */
+export function worldMapBaseUrl(url: string | null | undefined): string {
+  const m = typeof url === 'string' ? /^(.*\/)worldmap\/v1\/$/.exec(url) : null;
+  return m ? m[1] : '/';
+}
 function isChargenCatalogUrl(v: string): boolean {
   return CHARGEN_CATALOG_HTTPS.test(v) || CHARGEN_CATALOG_PATH.test(v);
 }
@@ -191,6 +204,8 @@ export function resolveRuntimeConfig(file: unknown, search: string, allowOverrid
     if (dreamweave && (file as Record<string, unknown>).showFramerate === true) cfg.showFramerate = true;
     const setUrl = (file as Record<string, unknown>).chargenSetUrl;
     if (dreamweave && typeof setUrl === 'string' && CHARGEN_SET_PATH.test(setUrl)) cfg.chargenSetUrl = setUrl;
+    const mapUrl = (file as Record<string, unknown>).worldMapUrl;
+    if (dreamweave && typeof mapUrl === 'string' && WORLD_MAP_PATH.test(mapUrl)) cfg.worldMapUrl = mapUrl;
   }
   if (file && typeof file === 'object') {
     const bases = (file as Record<string, unknown>).eraAssetBases;

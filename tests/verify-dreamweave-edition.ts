@@ -234,6 +234,18 @@ describe('the DreamWeave CSP', () => {
       }
     });
 
+    it('the world map path: absent by default; written from ACJS_WORLD_MAP_URL, identical to the static release; a bad path is refused', () => {
+      expect(run({ ACJS_ENV: 'dreamweave' }).config).not.toHaveProperty('worldMapUrl');
+      const on = run({ ACJS_ENV: 'dreamweave', ACJS_WORLD_MAP_URL: '/assets/worldmap/v1/' }).config;
+      expect(on.worldMapUrl).toBe('/assets/worldmap/v1/');
+      expect(on).toEqual(buildConfig({ ...readJson('deploy/web/env/dreamweave.json'), worldMapUrl: '/assets/worldmap/v1/' }));
+      expect(resolveRuntimeConfig(on, '', false).worldMapUrl).toBe('/assets/worldmap/v1/');
+      for (const bad of ['https://x.example/worldmap/v1/', '//x.example/worldmap/v1/', '/worldmap/v1', '/chargen/v1/', '/a b/worldmap/v1/', '/x;/worldmap/v1/', '/a"/worldmap/v1/']) {
+        expect(() => run({ ACJS_ENV: 'dreamweave', ACJS_WORLD_MAP_URL: bad }), bad).toThrow();
+        expect(() => buildConfig({ edition: 'dreamweave', bridgeUrl: 'wss://x.example/relay', worldMapUrl: bad }), bad).toThrow();
+      }
+    });
+
     it('an unknown ACJS_ENV is refused', () => {
       expect(() => run({ ACJS_ENV: 'nope' })).toThrow();
     });
