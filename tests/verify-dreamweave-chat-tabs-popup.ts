@@ -491,6 +491,81 @@ describe('chat tabs popup - Pop out / Dock', () => {
   });
 });
 
+describe('chat tabs popup - a popped-out window reaches its settings', () => {
+  const TITLE_BAR = '[data-element-id="0x10000529"]';
+  const gear = (r: Rig, tab: TabKey): HTMLElement | null => (r.inst(tab).panelEl as HTMLElement).querySelector('[data-chat-tab-settings]');
+  const titleBar = (r: Rig, tab: TabKey): HTMLElement => (r.inst(tab).panelEl as HTMLElement).querySelector(TITLE_BAR) as HTMLElement;
+
+  it('the title bar has a settings button beside Dock; clicking it opens that tab\'s popup at the pointer', async () => {
+    const r = await buildRig();
+    r.ui.popOutChatTab(2);
+    const g = gear(r, 2)!;
+    expect(g).toBeTruthy();
+    expect(g.dataset.chatTabSettings).toBe('2');
+    expect(g.title).toBeTruthy();
+    expect(g.querySelector('svg')).toBeTruthy(); // the inline stroke icon
+    expect((r.inst(2).panelEl as HTMLElement).querySelector('[data-chat-tab-dock="2"]')).toBeTruthy();
+    expect(popupEl()).toBeNull();
+    g.dispatchEvent(new r.win.MouseEvent('click', { bubbles: true, cancelable: true, clientX: 420, clientY: 200 }));
+    const p = popupEl()!;
+    expect(p.dataset.chatTabPopup).toBe('2');
+    expect(parseInt(p.style.left)).toBe(420);
+    expect(action('pop').dataset.chatPopupPop).toBe('dock'); // it is the popped-out tab's popup
+    expect(nameField().value).toBe('2');
+  });
+
+  it('a right click on the title bar opens the same popup (and the browser menu is suppressed)', async () => {
+    const r = await buildRig();
+    r.ui.popOutChatTab(3);
+    const ev = new r.win.MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 500, clientY: 150 });
+    titleBar(r, 3).dispatchEvent(ev);
+    expect(ev.defaultPrevented).toBe(true);
+    const p = popupEl()!;
+    expect(p.dataset.chatTabPopup).toBe('3');
+    expect(parseInt(p.style.left)).toBe(500);
+  });
+
+  it('Main popped out has both: its own gear and title bar open Main\'s popup', async () => {
+    const r = await buildRig();
+    expect(r.ui.popOutChatTab('main')).toBe(true);
+    const g = gear(r, 'main')!;
+    expect(g.dataset.chatTabSettings).toBe('main');
+    g.dispatchEvent(new r.win.MouseEvent('click', { bubbles: true, cancelable: true, clientX: 300, clientY: 120 }));
+    expect(popupEl()!.dataset.chatTabPopup).toBe('main');
+    expect(nameField().value).toBe('Main');
+    click(r, action('done'));
+    expect(popupEl()).toBeNull();
+    titleBar(r, 'main').dispatchEvent(new r.win.MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 310, clientY: 130 }));
+    expect(popupEl()!.dataset.chatTabPopup).toBe('main');
+  });
+
+  it('the settings are the live ones: a channel toggled from a popped-out window\'s popup routes the next line there', async () => {
+    const r = await buildRig();
+    r.ui.popOutChatTab(2);
+    titleBar(r, 2).dispatchEvent(new r.win.MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 300, clientY: 100 }));
+    expect(checked('Combat')).toBe(false);
+    r.ui.addSystemMessage('combat before', '#fff', ChatMessageType.Combat);
+    expect(text(r.logOf(2))).not.toContain('combat before'); // control: the log shows lines (below) and not this one yet
+    click(r, box('Combat'));
+    expect(checked('Combat')).toBe(true);
+    r.ui.addSystemMessage('combat after', '#fff', ChatMessageType.Combat);
+    expect(text(r.logOf(2))).toContain('combat after');
+  });
+
+  it('chat tabs off (flag off, or retail): no settings button and no title bar menu', async () => {
+    for (const opts of [{ flag: false }, { retail: true }]) {
+      const r = await buildRig(opts);
+      // With tabs off the retail window 2 is a plain floaty window; open it and look.
+      r.ui.toggleFloatyChatWindow(1, true);
+      expect(gear(r, 1)).toBeNull();
+      const ev = new r.win.MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 300, clientY: 100 });
+      titleBar(r, 1).dispatchEvent(ev);
+      expect(popupEl()).toBeNull();
+      expect(ev.defaultPrevented).toBe(false);
+    }
+  });
+});
+
 describe('chat tabs - Options panel Chat tab (DreamWeave)', () => {
   it('sections are labelled by tab name; Main gets a Gameplay row; a rename updates an open page', async () => {
     const r = await buildRig();

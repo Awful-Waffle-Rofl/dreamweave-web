@@ -16303,6 +16303,15 @@ export class GameUI {
       if (titleBar) {
         titleBar.style.pointerEvents = 'auto';
         titleBar.style.cursor = 'move';
+        // Chat tabs: a popped-out tab reaches its settings by right-clicking its title bar, as a docked tab does on the strip.
+        if (this.chatTabsWanted()) {
+          const tabId = tabIdForFloatyIndex(def.index);
+          titleBar.addEventListener('contextmenu', (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            this.openChatTabPopup(tabId, e.clientX, e.clientY);
+          });
+        }
         titleBar.addEventListener('mousedown', (e) => {
           if (LayoutRenderer.isUILocked()) return;
           const startX = e.clientX, startY = e.clientY;
@@ -16345,7 +16354,10 @@ export class GameUI {
         else this.toggleFloatyChatWindow(def.index, false);
       });
       // Chat tabs: the title bar's Dock control (same action as the close box, spelled out).
-      if (this.chatTabsWanted()) this.addChatTabDockControl(panelEl, tabIdForFloatyIndex(def.index));
+      if (this.chatTabsWanted()) {
+        this.addChatTabDockControl(panelEl, tabIdForFloatyIndex(def.index));
+        this.addChatTabSettingsControl(panelEl, tabIdForFloatyIndex(def.index));
+      }
 
       // CORE.3.d — the 8 UIElement_Resizebar edge/corner handles (element
       // class 9). Direction comes from the handles' OWN DAT props (p43=left,
@@ -16869,6 +16881,39 @@ export class GameUI {
     btn.appendChild(this.renderACText('Dock', AC_COLORS.textMed));
     btn.addEventListener('mousedown', (e) => e.stopPropagation());
     btn.addEventListener('click', () => this.dockChatTab(id));
+    panelEl.appendChild(btn);
+  }
+
+  /**
+   * The title bar's settings control (a small gear, left of Dock): opens the tab settings popup at the pointer, the same
+   * popup the strip's right click opens. A popped-out tab has no strip entry, so this and the title bar's right click
+   * are how it reaches its settings. Only exists with chat tabs wanted.
+   */
+  private addChatTabSettingsControl(panelEl: HTMLElement, id: ChatTabId): void {
+    const btn = document.createElement('div');
+    btn.dataset.chatTabSettings = String(id);
+    btn.title = 'Settings for this chat tab';
+    Object.assign(btn.style, {
+      position: 'absolute', right: '58px', top: '6px', width: '14px', height: '14px', cursor: 'pointer',
+      pointerEvents: 'auto', zIndex: '5', userSelect: 'none',
+    } as Partial<CSSStyleDeclaration>);
+    const NS = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(NS, 'svg');
+    svg.setAttribute('viewBox', '0 0 14 14');
+    svg.setAttribute('width', '14');
+    svg.setAttribute('height', '14');
+    svg.setAttribute('fill', 'none');
+    svg.setAttribute('stroke', AC_COLORS.textMed);
+    svg.setAttribute('stroke-width', '1.4');
+    svg.setAttribute('stroke-linecap', 'round');
+    const hub = document.createElementNS(NS, 'circle');
+    hub.setAttribute('cx', '7'); hub.setAttribute('cy', '7'); hub.setAttribute('r', '2.4');
+    const teeth = document.createElementNS(NS, 'path');
+    teeth.setAttribute('d', 'M7 1v2M7 11v2M1 7h2M11 7h2M2.8 2.8l1.4 1.4M9.8 9.8l1.4 1.4M2.8 11.2l1.4-1.4M9.8 4.2l1.4-1.4');
+    svg.append(hub, teeth);
+    btn.appendChild(svg);
+    btn.addEventListener('mousedown', (e) => e.stopPropagation());
+    btn.addEventListener('click', (e) => { e.stopPropagation(); this.openChatTabPopup(id, e.clientX, e.clientY); });
     panelEl.appendChild(btn);
   }
 
