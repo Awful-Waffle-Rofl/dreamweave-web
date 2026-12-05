@@ -23,7 +23,7 @@ import { dispatchGameAction, type ActionHost } from '../packages/renderer/src/in
 import { routeGameKeyDown } from '../packages/renderer/src/input/GameKeyDown.ts';
 import { isKeyboardField } from '../packages/renderer/src/input/BrowserDefaults.ts';
 import { MapView } from '../packages/renderer/src/dreamweave/map/MapView.ts';
-import { WORLD_MAP_ACTION } from '../packages/renderer/src/input/KeybindClientActions.ts';
+import { WORLD_MAP_ACTION, PINS_PANEL_ACTION, PIN_TARGET_ACTION, worldMapHiddenKeybindActions, pinsHiddenKeybindActions } from '../packages/renderer/src/input/KeybindClientActions.ts';
 import { ACT } from '../packages/renderer/src/input/KeybindDefaults.ts';
 import { loadEraKeybinds } from '../packages/renderer/src/input/EraKeymaps.ts';
 import { GameUI } from '../packages/renderer/src/ui/GameUI.ts';
@@ -633,6 +633,14 @@ describe('host glue', () => {
 });
 
 describe('Ctrl+M keybind', () => {
+  it('has its own id, free of the pins and spell research commands, and is hidden outside DreamWeave like the pins ones', () => {
+    expect(WORLD_MAP_ACTION).toBe(0x1000f004);
+    expect(new Set([WORLD_MAP_ACTION, PINS_PANEL_ACTION, PIN_TARGET_ACTION, 0x1000f001]).size).toBe(4);
+    expect(worldMapHiddenKeybindActions(false)).toEqual([WORLD_MAP_ACTION]);
+    expect(worldMapHiddenKeybindActions(true)).toEqual([]);
+    expect(pinsHiddenKeybindActions(false)).toEqual([PINS_PANEL_ACTION, PIN_TARGET_ACTION]);
+  });
+
   const press = (reg: ReturnType<typeof loadEraKeybinds>, code: string, ctrl: boolean, host: ActionHost) => routeGameKeyDown(
     { code, ctrlKey: ctrl, repeat: false },
     {
@@ -677,7 +685,6 @@ describe('Ctrl+M keybind', () => {
     const old = loadEraKeybinds('eor', null);
     const oldSave = JSON.parse(old.serialize()) as Record<string, unknown>;
     delete oldSave[String(WORLD_MAP_ACTION)];
-    delete oldSave[String(0x1000f002)];
     const withOldSave = loadEraKeybinds('eor', { getItem: () => JSON.stringify(oldSave), setItem: () => undefined });
     expect(withOldSave.resolve('Ctrl+KeyM')).toBe(WORLD_MAP_ACTION);
 

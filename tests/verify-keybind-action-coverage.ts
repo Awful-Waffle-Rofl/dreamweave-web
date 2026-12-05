@@ -262,8 +262,8 @@ describe('every command the Keyboard Config lets a player bind does something', 
     expect(HIDDEN_DEAD_END_ACTIONS.has(0x1000001e)).toBe(true);
   });
 
-  it('Show/Hide World Map (DreamWeave, 0x1000f002) is a listed client command that the dispatcher handles', () => {
-    expect(WORLD_MAP_ACTION).toBe(0x1000f002);
+  it('Show/Hide World Map (DreamWeave, 0x1000f004) is a listed client command that the dispatcher handles', () => {
+    expect(WORLD_MAP_ACTION).toBe(0x1000f004);
     expect(CLIENT_KEYBIND_ACTIONS.some((a) => a.id === WORLD_MAP_ACTION && a.name === 'Show/Hide World Map')).toBe(true);
     expect(coverage(WORLD_MAP_ACTION)).toBe('handled');
     const { host, calls } = recordingHost();

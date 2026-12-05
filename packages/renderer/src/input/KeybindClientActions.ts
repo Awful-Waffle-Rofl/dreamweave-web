@@ -14,11 +14,22 @@ import type { KeybindAction } from './KeybindActions.generated.js';
 /** Show/Hide Spell Research Page (1999 SpellResearchPanel). Not an ActionMap id. */
 export const SPELL_RESEARCH_PAGE_ACTION = 0x1000f001;
 
-/**
- * Show/Hide World Map (DreamWeave pop-out map window, default Ctrl+M). Not an ActionMap id. Free: no other
- * id in 0x1000f000 and up is defined, and Ctrl+KeyM is bound to nothing (bare KeyM is Select Next Fellow).
- */
-export const WORLD_MAP_ACTION = 0x1000f002;
+/** DreamWeave world pins (dreamweave/pins): Toggle pins panel, and Pin selected target. Client-only, unbound by default. */
+export const PINS_PANEL_ACTION = 0x1000f002;
+export const PIN_TARGET_ACTION = 0x1000f003;
+
+/** The pins commands the Keyboard Config must not list: all of them outside DreamWeave (no dead-end UI). */
+export function pinsHiddenKeybindActions(dreamWeave: boolean): number[] {
+  return dreamWeave ? [] : [PINS_PANEL_ACTION, PIN_TARGET_ACTION];
+}
+
+/** DreamWeave pop-out World Map window (default Ctrl+M in DreamWeave, set in EraKeymaps). Not an ActionMap id. */
+export const WORLD_MAP_ACTION = 0x1000f004;
+
+/** The world map command the Keyboard Config must not list outside DreamWeave (no dead-end UI), built like the pins one. */
+export function worldMapHiddenKeybindActions(dreamWeave: boolean): number[] {
+  return dreamWeave ? [] : [WORLD_MAP_ACTION];
+}
 
 /** The UI input map (ClientUISystem::OnBeginCharacterSession's 0x10000009). */
 const UI_INPUT_MAP = 0x10000009;
@@ -29,6 +40,14 @@ export const CLIENT_KEYBIND_ACTIONS: readonly KeybindAction[] = Object.freeze([
     desc: 'Opens or closes the Create Spell page of the magic panel.',
   },
   {
+    id: PINS_PANEL_ACTION, cls: ActionClass.UI, name: 'Toggle pins panel',
+    desc: 'Opens or closes the world pins panel (DreamWeave).',
+  },
+  {
+    id: PIN_TARGET_ACTION, cls: ActionClass.UI, name: 'Pin selected target',
+    desc: 'Drops a world pin on the selected target (DreamWeave).',
+  },
+  {
     id: WORLD_MAP_ACTION, cls: ActionClass.UI, name: 'Show/Hide World Map',
     desc: 'Opens or closes the pop-out World Map window.',
   },
@@ -37,6 +56,8 @@ export const CLIENT_KEYBIND_ACTIONS: readonly KeybindAction[] = Object.freeze([
 /** actionId → its input map, as ACTION_INPUT_MAP for the ActionMap's commands. */
 export const CLIENT_ACTION_INPUT_MAP: Readonly<Record<number, number>> = Object.freeze({
   [SPELL_RESEARCH_PAGE_ACTION]: UI_INPUT_MAP,
+  [PINS_PANEL_ACTION]: UI_INPUT_MAP,
+  [PIN_TARGET_ACTION]: UI_INPUT_MAP,
   [WORLD_MAP_ACTION]: UI_INPUT_MAP,
 });
 

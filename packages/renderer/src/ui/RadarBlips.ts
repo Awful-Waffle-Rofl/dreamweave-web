@@ -586,6 +586,10 @@ export function radarIsIndoors(playerInDungeon: boolean, surfaceCellId: number):
 export interface RadarDot {
   dx: number; dz: number; dy: number;
   color: string; guid: number; shape: RadarBlipShape; name: string;
+  /** DreamWeave pins: off the square, draw an arrow on the border instead of culling. */
+  edge?: boolean;
+  /** Text beside an edge arrow (a pin's distance). */
+  label?: string;
 }
 
 /** The server-object fields the radar populate reads. */
