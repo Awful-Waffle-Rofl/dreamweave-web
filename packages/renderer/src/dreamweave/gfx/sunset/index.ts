@@ -124,7 +124,11 @@ export function createSunsetInstaller(onCreated?: (f: SunsetFeature) => void): G
       setSkyLayer(m, {
         id: 'sunset',
         suffix: SUNSET_DOME_KEY,
-        patch: (fs) => patchSunsetFragment(fs, 'dome'),
+        patch: (fs) => {
+          const out = patchSunsetFragment(fs, 'dome');
+          lastError = null;   // a patch that applies clears the error an earlier failed one left
+          return out;
+        },
         uniforms,
         // Unpatched means retail: record why and draw the retail program.
         onError: (err) => { lastError = err instanceof Error ? err.message : String(err); },
@@ -133,9 +137,21 @@ export function createSunsetInstaller(onCreated?: (f: SunsetFeature) => void): G
       return p;
     };
 
+    // Hoisted so the per-frame sweeps allocate nothing (no iterator, no entry arrays).
+    const zeroDrawn = (p: Patched): void => { p.uniforms.dwSunsetS.value = 0; };
+    let sweepFrame = 0;
+    const sweepStale = (p: Patched, m: THREE.Material): void => {
+      if (p.seen !== sweepFrame) { restoreMaterial(p); patched.delete(m); }
+    };
+
     const before = (ctx: GfxFrameContext): void => {
       frame++;
-      if (!wanted || !ctx.effects.sunset) { lastReason = 'off'; effective = 0; return; }
+      if (!wanted || !ctx.effects.sunset) {
+        // Wanted but the frame's effects say off: draw retail, never leave the last values live.
+        lastReason = 'off'; effective = 0;
+        patched.forEach(zeroDrawn);
+        return;
+      }
       const env = ctx.env;
       const group = env.skyObjects();
       const domes = skyDetailTargets(group).domes;
@@ -144,26 +160,27 @@ export function createSunsetInstaller(onCreated?: (f: SunsetFeature) => void): G
       let s = 0;
       let w = 1;
       let reason = 'day';
+      // Always asked (it answers sealed / no group itself), so the report's elevation never goes stale.
+      viewer.setFromMatrixPosition(ctx.camera.matrixWorld);
+      sunsetSun(env, viewer, sun);
+      last.elevationDeg = sun.elevationDeg;
       if (!group) reason = 'no-sky';
       else if (env.sealedInterior()) reason = 'sealed';
+      else if (!sun.arc) reason = 'no-arc';
       else {
-        viewer.setFromMatrixPosition(ctx.camera.matrixWorld);
-        sunsetSun(env, viewer, sun);
-        last.elevationDeg = sun.elevationDeg;
-        if (!sun.arc) reason = 'no-arc';
-        else {
-          s = sunsetStrength(sun.elevationDeg);
-          w = weatherFactor(groupName) * overrideFactor(env.fogOverrideActive(), env.fogOverrideTransition());
-          if (s * w > 0) {
-            const sunLight = env.sun();
-            const ambient = env.ambient();
-            const sky = env.skyColors();
-            if (!sunLight || !ambient || !sky) { reason = 'no-sky'; s = 0; }
-            else {
-              inp.sun.copy(sunLight.color); inp.fog.copy(sky.horizon); inp.ambient.copy(ambient.color);
-              if (deriveSunsetColours(inp, s, cols, clamp01(fogPull))) reason = 'drawn';
-              else { reason = 'no-sky'; s = 0; }
-            }
+        s = sunsetStrength(sun.elevationDeg);
+        const ov = overrideFactor(env.fogOverrideActive(), env.fogOverrideTransition());
+        w = weatherFactor(groupName) * ov;
+        if (s > 0 && ov === 0) reason = 'override';
+        else if (s * w > 0) {
+          const sunLight = env.sun();
+          const ambient = env.ambient();
+          const sky = env.skyColors();
+          if (!sunLight || !ambient || !sky) { reason = 'no-sky'; s = 0; }
+          else {
+            inp.sun.copy(sunLight.color); inp.fog.copy(sky.horizon); inp.ambient.copy(ambient.color);
+            if (deriveSunsetColours(inp, s, cols, clamp01(fogPull))) reason = 'drawn';
+            else { reason = 'no-sky'; s = 0; }
           }
         }
       }
@@ -189,7 +206,8 @@ export function createSunsetInstaller(onCreated?: (f: SunsetFeature) => void): G
         }
       }
       // A material that left the group (a day-group rebuild) is restored and forgotten.
-      for (const [m, p] of patched) if (p.seen !== frame) { restoreMaterial(p); patched.delete(m); }
+      sweepFrame = frame;
+      patched.forEach(sweepStale);
       lastReason = reason;
     };
 

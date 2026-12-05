@@ -8,7 +8,7 @@
 import { describe, expect, it } from 'vitest';
 import * as THREE from 'three';
 import { GFX_DEBUG_TOOLS, GFX_FEATURES, installEnhancedGraphics, type GfxDebugTools, type GfxSceneHost } from '../packages/renderer/src/dreamweave/gfx/install.js';
-import { NO_EFFECTS, type GfxController, type GfxPreset, type GfxState } from '../packages/renderer/src/dreamweave/gfx/contract.js';
+import { NO_EFFECTS, type GfxController, type GfxEffects, type GfxPreset, type GfxState } from '../packages/renderer/src/dreamweave/gfx/contract.js';
 import { presetEffects } from '../packages/renderer/src/dreamweave/gfx/GfxSettings.js';
 import { NULL_ENV, type GfxWorldEnv } from '../packages/renderer/src/dreamweave/gfx/env.js';
 import type { GfxFrameContext, GfxFrameHook } from '../packages/renderer/src/dreamweave/gfx/GfxPipeline.js';
@@ -77,7 +77,7 @@ interface Rig {
   /** Replace the dome pivot (a day-group rebuild); returns the new one. */
   rebuild(): ReturnType<typeof domePivot>;
   /** Run every captured frame hook's `before`, in install order. */
-  frame(): void;
+  frame(effects?: Readonly<GfxEffects>): void;
   info(): Record<string, unknown>;
 }
 
@@ -128,8 +128,8 @@ function rig(o: { preset?: GfxPreset; t?: number; group?: string; skydetail?: bo
       group.add(dome.current.pivot);
       return dome.current;
     },
-    frame() {
-      const ctx: GfxFrameContext = { renderer, scene: host.scene, camera: host.camera, effects: ctrl.get().effects, env, frame: ++n };
+    frame(effects) {
+      const ctx: GfxFrameContext = { renderer, scene: host.scene, camera: host.camera, effects: effects ?? ctrl.get().effects, env, frame: ++n };
       for (const h of hooks) h.before?.(ctx);
     },
     info: () => debug.info().sunset as Record<string, unknown>,
@@ -530,6 +530,54 @@ describe('sunset: debug switch and report', () => {
     expect(shader.uniforms.dwSkyOn).toBeDefined();
     expect(shader.uniforms.dwSunsetS).toBeUndefined();
     expect(r.info().error).toMatch(/colorspace_fragment/);
+  });
+});
+
+// ---------------------------------------------------------------- report and frame hygiene
+
+describe('sunset: report and hygiene (Task 4 review minors)', () => {
+  it('M2: a frame whose effects say sunset off zeroes the live uniforms instead of leaving the last values', () => {
+    const draw = programSim();
+    const r = rig({ t: 0.88 });
+    r.frame();
+    const u = draw(r.dome.mats[0]);
+    expect(u.dwSunsetS.value).toBeGreaterThan(0.9);
+    r.frame({ ...r.ctrl.get().effects, sunset: false });
+    expect(u.dwSunsetS.value).toBe(0);
+    expect(r.info().lastReason).toBe('off');
+    r.frame();
+    expect(u.dwSunsetS.value).toBeGreaterThan(0.9);
+  });
+
+  it('M3: the report says override when the override factor zeroes a positive S; day at noon stays day', () => {
+    const r = rig({ t: 0.88 });
+    r.st.override = true; r.st.transition = 1; r.frame();
+    expect(r.info().lastReason).toBe('override');
+    expect(r.info().s as number).toBeGreaterThan(0.9);
+    expect(r.info().effective).toBe(0);
+    r.st.transition = 0.5; r.frame();
+    expect(r.info().lastReason).toBe('drawn');
+    r.st.t = 0.5; r.st.transition = 1; r.frame();
+    expect(r.info().lastReason).toBe('day');
+  });
+
+  it('M4: the reported elevation follows the sun while sealed and drops to -90 with no sky; lastError clears after a patch applies', () => {
+    const r = rig({ t: 0.88 });
+    r.frame();
+    const el = r.info().elevationDeg as number;
+    expect(el).toBeLessThan(0);
+    r.st.sealed = true; r.frame();
+    expect(r.info().lastReason).toBe('sealed');
+    expect(r.info().elevationDeg).toBe(-90);
+    r.st.sealed = false; r.frame();
+    expect(r.info().elevationDeg).toBeCloseTo(el, 9);
+    // A failed patch records the error; the next successful compile clears it.
+    const m = r.dome.mats[0];
+    const bad = { uniforms: {} as Record<string, THREE.IUniform>, vertexShader: THREE.ShaderLib.lambert.vertexShader, fragmentShader: THREE.ShaderLib.lambert.fragmentShader.replace('#include <colorspace_fragment>', '') };
+    m.onBeforeCompile(bad as never, null as never);
+    expect(r.info().error).toMatch(/colorspace_fragment/);
+    compileWith(m);
+    expect(r.info().error).toBeNull();
   });
 });
 
