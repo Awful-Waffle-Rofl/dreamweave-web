@@ -27,6 +27,8 @@ import { ServerObjectManager } from '../packages/renderer/src/world/ServerObject
 import { DatReader } from '../packages/dat-parser/src/DatReader.js';
 import { Animation } from '../packages/dat-parser/src/file-types/Animation.js';
 import { elidePart, partOrMaterialize } from '../packages/renderer/src/models/ElidedParts.js';
+import { EXAMINE_HEADING_DEG, examineCameraPosition, headingToModelYaw, threeBoxToAc } from '../packages/renderer/src/ui/CreatureViewCamera.js';
+import { cloneForExamine } from '../packages/renderer/src/ui/examineFigureBase.js';
 import { DAT_PATHS, openDat } from './_harness/dat.js';
 
 const HUMAN = 0x02000001;
@@ -217,5 +219,73 @@ describe.skipIf(!existsSync(DAT_PATHS.portal))('never-drawn parts on the real da
     som.updateAnimations(5 / 30);
     expect(node.position.x).toBeCloseTo(frame(15).origin.x, 5);
     expect(node.position.y).toBeCloseTo(frame(15).origin.z, 5);
+  });
+
+  it('a failed motion-table start does not leave a dead sequence as the part host of an object on a DefaultAnimation loop', () => {
+    const FROST_BOLT_ANIM = 0x03000623;
+    const anim = new Animation(new DatReader(portal.getFileData(FROST_BOLT_ANIM)!));
+    const setup = { defaultAnimation: FROST_BOLT_ANIM, defaultMotionTable: 0, lights: undefined };
+    const som = new ServerObjectManager({ loadSetupModel: () => setup } as never, {} as never, { add: () => {}, remove: () => {} } as never);
+    const last = anim.numParts - 1;
+    (som as unknown as { buildMesh: () => THREE.Group }).buildMesh = () => {
+      const g = new THREE.Group();
+      for (let i = 0; i < last; i++) { const p = new THREE.Group(); p.name = `part_${i}`; g.add(p); }
+      elidePart(g, last, { gfxObjId: PLACEHOLDER, position: new THREE.Vector3(-9, -9, -9), quaternion: new THREE.Quaternion(), scale: null });
+      return g;
+    };
+    som.setPortalDb(portal);
+    const o = som.createObject({
+      guid: 0x7402, name: 'Bolt', weenieClassId: 1, itemType: 0x80,
+      position: { landblock: 0xA9B40017, x: 100, y: 120, z: 12, rw: 1, rx: 0, ry: 0, rz: 0 },
+      setupId: 0x02000999, motionTableId: 0, iconId: 0, physicsState: 0, objectDescFlags: 0, radarColor: 0, radarBehavior: 0,
+      basePalette: 0, subPalettes: [], textureChanges: [], animPartChanges: [],
+      containerId: 0, wielderId: 0, currentWieldedLocation: 0, parentLocation: 0,
+      validLocations: 0, stackSize: 0, maxStackSize: 0, value: 0, burden: 0, uiEffects: 0, usable: 0, useRadius: 0.6,
+      velocityX: 0, velocityY: 0, velocityZ: 0, soundTableId: 0, objScale: 1, translucency: 0, defaultScript: 0, defaultScriptIntensity: 1,
+      iconOverlayId: 0, iconUnderlayId: 0, cooldownId: 0, cooldownDuration: 0, timestamps: [1, 1, 1, 1, 1, 1, 1, 1, 5],
+    } as never)!;
+    // an appearance rebuild's tryInitAnimation: its AnimatedEntity registers as the part host, then the table does not load
+    (o as { motionTableId: number }).motionTableId = 0x09ffffff;
+    (som as unknown as { tryInitAnimation: (x: unknown) => void }).tryInitAnimation(o);
+    expect(som.getAnimated(0x7402)).toBeUndefined();
+    som.updateAnimations(10 / 30);
+    const frame = (n: number) => anim.partFrames[n].frames[last];
+    const node = partOrMaterialize(o.mesh!, last)!;
+    expect(node.position.x).toBeCloseTo(frame(10).origin.x, 5);
+    expect(node.position.y).toBeCloseTo(frame(10).origin.z, 5);
+    som.updateAnimations(5 / 30);
+    expect(node.position.x).toBeCloseTo(frame(15).origin.x, 5);
+    expect(node.position.y).toBeCloseTo(frame(15).origin.z, 5);
+  });
+
+  describe('examine framing (CPartArray::GetBoundingBox @ 00518ef0 grows the box over every part)', () => {
+    /** GameUI's examine figure: rotate the clone to the examine heading, box it seeded at the origin, fit the camera. */
+    function examineCamera(figure: THREE.Group): [number, number, number] {
+      figure.rotation.set(0, headingToModelYaw(EXAMINE_HEADING_DEG), 0);
+      figure.updateMatrixWorld(true);
+      const box = new THREE.Box3().setFromObject(figure).expandByPoint(new THREE.Vector3(0, 0, 0));
+      const { min, max } = threeBoxToAc(box);
+      return examineCameraPosition(min, max, 300, 265);
+    }
+    // 0x02000d7d moves 1.57 m, 0x02000be5 0.83 m, 0x02000f2f 0.64 m without the dormant parts; the human does not move.
+    for (const setup of [HUMAN, 0x02000be5, 0x02000d7d, 0x02000f2f, 0x020015b3]) {
+      it(`setup 0x${setup.toString(16)}: the figure cloned from an elided mesh frames like the old build's`, () => {
+        const on = arm(portal), off = arm(portal);
+        const lazy = on.smr.createSetupMeshWithOverrides(setup, PLACEMENT_RESTING, undefined, undefined, undefined, false, true, true)!;
+        const full = off.smr.createSetupMeshWithOverrides(setup, PLACEMENT_RESTING, undefined, undefined, undefined, false, true, false)!;
+        expect(elidedPartIndices(lazy).length, 'the setup has dormant parts').toBeGreaterThan(0);
+        const want = examineCamera(full.clone(true));
+        const bare = examineCamera(lazy.clone(true));
+        const n = elidedPartIndices(lazy).length;
+        const restored = cloneForExamine(lazy, on.smr);
+        expect(restored.children.length).toBe(lazy.children.length + n);
+        const got = examineCamera(restored);
+        for (let i = 0; i < 3; i++) expect(Math.abs(got[i] - want[i]), `axis ${i}`).toBeLessThan(0.01);
+        if (setup !== HUMAN) {
+          // positive control: without the restore the camera is somewhere else, so the equality above can fail
+          expect(Math.max(...bare.map((v, i) => Math.abs(v - want[i])))).toBeGreaterThan(0.05);
+        }
+      });
+    }
   });
 });

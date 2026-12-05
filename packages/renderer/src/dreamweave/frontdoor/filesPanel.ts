@@ -35,7 +35,11 @@ export function createFilesPanel(doc: Document, files: FilesFlow): FilesPanel {
     const toFolder = files.savesToFolder();
     const browserDl = button(doc, C.browserDownloadButton, { kind: 'ghost', disabled: true, onClick: () => { void files.startBrowserDownload(); } });
     if (toFolder) dl.append(h(doc, 'p', 'dwfd-download-folder-text', C.downloadFolderText));
-    dl.append(consent.label, toFolder ? h(doc, 'div', 'dwfd-own-actions', start, browserDl) : start);
+    // After mega stopped working with no switch (FilesState.archiveOffer): the same download, from archive.org only.
+    const archiveBtn = button(doc, C.archiveRetryButton, { kind: 'ghost', disabled: true, onClick: () => { void files.startDownload('archive'); } });
+    archiveBtn.hidden = true;
+    dl.append(consent.label, toFolder ? h(doc, 'div', 'dwfd-own-actions', start, browserDl, archiveBtn) : start);
+    if (!toFolder) dl.append(archiveBtn);
     // A download into a folder that stopped for a folder reason: its line, and for a folder that already has game
     // files, "Use these files" (read them in place) or "Choose a different folder" (pick again, then download).
     const dlNotice = h(doc, 'div', 'dwfd-download-notice');
@@ -72,7 +76,8 @@ export function createFilesPanel(doc: Document, files: FilesFlow): FilesPanel {
     return (f) => {
       if (f.kind !== 'choose') return;
       if (consent.input.checked !== f.consent) consent.input.checked = f.consent;
-      start.disabled = browserDl.disabled = otherDl.disabled = !f.consent;
+      start.disabled = browserDl.disabled = otherDl.disabled = archiveBtn.disabled = !f.consent;
+      archiveBtn.hidden = !f.archiveOffer;
       dlNotice.replaceChildren(...(f.download && f.error ? [message(doc, 'error', f.error), ...(f.download.useFiles ? [dlActions] : [])] : []));
       folder.disabled = choose.disabled = !!f.scanning;
       reconnect.hidden = f.folder?.phase !== 'reconnect';
@@ -95,7 +100,12 @@ export function createFilesPanel(doc: Document, files: FilesFlow): FilesPanel {
     const restart = button(doc, C.restartDownload, { kind: 'secondary', onClick: () => { void files.restartDownload(); } });
     const stalledNote = h(doc, 'div');
     const keepGoing = message(doc, 'info', C.keepGoing);
-    wrap.append(h(doc, 'div', 'dwfd-progress-top', pct, detail), bar, list, keepGoing, stalledNote, h(doc, 'div', 'dwfd-own-actions', restart, cancel));
+    // Which mirror the bytes come from, why it changed, and the button to change it by hand (filesFlow.switchMirror).
+    const sourceLine = h(doc, 'p', 'dwfd-source-line');
+    sourceLine.setAttribute('role', 'status');
+    const fellNote = h(doc, 'div');
+    const switchBtn = button(doc, C.switchToArchive, { kind: 'ghost', onClick: () => { void files.switchMirror(); } });
+    wrap.append(h(doc, 'div', 'dwfd-progress-top', pct, detail), bar, sourceLine, list, fellNote, keepGoing, stalledNote, h(doc, 'div', 'dwfd-own-actions', restart, switchBtn, cancel));
     filesHost.replaceChildren(wrap);
     return (f) => {
       if (f.kind !== 'downloading') return;
@@ -107,6 +117,17 @@ export function createFilesPanel(doc: Document, files: FilesFlow): FilesPanel {
       const minutes = Math.max(1, Math.floor((f.idleSeconds ?? 0) / 60));
       stalledNote.replaceChildren(...(stalled ? [message(doc, 'error', fill(C.downloadStalled, { time: `${minutes} min` }))] : []));
       keepGoing.hidden = !!f.stalled;
+      // Only a download has mirrors; a copy of the player's own files shows neither the line nor the button.
+      const fromMega = f.source === 'mega';
+      const onArchive = f.mirror === 'archive';
+      sourceLine.hidden = !fromMega;
+      const sourceText = f.probing ? C.probingArchive : onArchive ? C.sourceArchive : C.sourceMega;
+      // A live region: identical text is not written again, so a screen reader is not told the same thing four times a second.
+      if (sourceLine.textContent !== sourceText) sourceLine.textContent = sourceText;
+      fellNote.replaceChildren(...(fromMega && f.fellBack === 'fault' ? [message(doc, 'info', C.switchedToArchive)] : []));
+      switchBtn.hidden = !fromMega;
+      switchBtn.textContent = onArchive ? C.switchToMega : C.switchToArchive;
+      switchBtn.disabled = !!f.stopping;
       restart.hidden = !stalled;
       cancel.textContent = f.stopping ? C.stoppingDownload : C.cancelDownload;
       cancel.disabled = !!f.stopping;

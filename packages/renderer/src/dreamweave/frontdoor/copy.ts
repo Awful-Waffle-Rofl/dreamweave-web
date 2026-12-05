@@ -8,6 +8,7 @@
  * Templates use {name} holes, filled with `fill`.
  */
 import { FOLDER_COPY } from '../files/folderCopy.js';
+import { MIRROR_COPY } from '../files/mirrorCopy.js';
 
 export const fill = (template: string, vars: Record<string, string | number>): string =>
   template.replace(/\{(\w+)\}/g, (m, k: string) => (k in vars ? String(vars[k]) : m));
@@ -76,11 +77,12 @@ export const START_COPY = {
   filesTipLabel: 'About game files',
   downloadHeading: 'Download them for me',
   recommended: 'Recommended',
-  downloadText: 'About 500 MB from the community archive on mega.nz. Needs about 1.7 GB of free space while it downloads.',
-  consent: 'I\'m OK downloading the original game files from mega.nz',
+  downloadText: 'About 500 MB from the community archive on mega.nz, or from its copy on archive.org if mega is unavailable or slow. Needs about 1.7 GB of free space while it downloads.',
+  consent: 'I\'m OK downloading the original game files from mega.nz or archive.org',
   startDownload: 'Start download',
   ownHeading: 'I already have Asheron\'s Call',
   ...FOLDER_COPY, // ownText, ownTextNoMemory, chooseFolderButton, copyFilesButton, reconnect*, allowButton, otherFolderButton, folderProblemText, reasons
+  ...MIRROR_COPY, // switchToArchive, switchToMega, sourceMega, sourceArchive, probingArchive, switchedToArchive, bothMirrorsFailed, archiveRetryButton
   filesProgressLabel: 'Game files',
   rowLanguage: 'Language file',
   rowWorld: 'World map',

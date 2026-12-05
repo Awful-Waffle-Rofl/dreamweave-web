@@ -15,6 +15,7 @@ import { cssFromArgb } from '../../ui/DatTextStyle.js';
 import { DEFAULT_TEXT_OUTLINE_ARGB } from '../../ui/TextOutline.js';
 import { pickGameFiles } from './GameFilesClient.js';
 import { FOLDER_COPY } from './folderCopy.js';
+import { MIRROR_COPY } from './mirrorCopy.js';
 import {
   allowAccess, bindPickedFolder, canRememberFolder, detectFolderScreen, pickDownloadFolder, startFolderDownload, useFolderFiles,
   type FolderDownloadOutcome, type FolderRouteDeps, type FolderScreen,
@@ -32,8 +33,8 @@ export const FIRST_RUN_COPY = {
   title: 'Get the game files',
   intro: 'DreamWeave plays in your browser using the original Asheron\'s Call game files. They are not part of DreamWeave, so you either download them once or use a copy you already have.',
   downloadHeading: 'Download them for me',
-  downloadText: 'About 500 MB from the community archive of the original game files, hosted on mega.nz, not by DreamWeave. You need about 1.7 GB of free disk space while it downloads, and 1.3 GB once it is done.',
-  consentLabel: 'Download the original game files from the community archive on mega.nz.',
+  downloadText: 'About 500 MB from the community archive of the original game files, hosted on mega.nz with a copy on archive.org, not by DreamWeave. You need about 1.7 GB of free disk space while it downloads, and 1.3 GB once it is done.',
+  consentLabel: 'Download the original game files from the community archive on mega.nz or archive.org.',
   startButton: 'Start download',
   ownHeading: 'Use my own files',
   ...FOLDER_COPY, // ownText, ownTextNoMemory, chooseFolderButton, copyFilesButton, reconnect*, allowButton, otherFolderButton, folderProblemText, reasons
@@ -58,6 +59,11 @@ export function progressLine(p: AcquisitionProgress): string {
   const pct = p.bytesTotal > 0 ? Math.min(100, Math.floor((p.bytesDone / p.bytesTotal) * 100)) : 0;
   const sizes = `${fmtSize(p.bytesDone)} of ${fmtSize(p.bytesTotal)}`;
   if (p.source === 'local') return `Copying game files: ${pct}% (${sizes}).`;
+  // This screen has no mirror button; a switch (mirrorFallback.ts) happens by itself and is only named here.
+  if (p.mirror === 'archive') {
+    const lead = p.fellBack === 'fault' ? `${MIRROR_COPY.switchedToArchive} ` : '';
+    return `${lead}${MIRROR_COPY.sourceArchive}: ${pct}% (${sizes})${p.etaSeconds === null ? '.' : `, about ${fmtEta(p.etaSeconds)} left.`}`;
+  }
   return p.etaSeconds === null
     ? `Downloading game files: ${pct}% (${sizes}).`
     : `Downloading game files: ${pct}% (${sizes}), about ${fmtEta(p.etaSeconds)} left.`;

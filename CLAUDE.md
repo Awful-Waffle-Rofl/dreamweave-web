@@ -10,8 +10,11 @@ Read `NOTICE.md` for what this fork is and is not.
 - `gh` defaults to the UPSTREAM repo here. Every `gh pr create` / `gh pr view` / `gh pr merge` must pass
   `--repo Awful-Waffle-Rofl/dreamweave-web` (and `--base main` on create), or it targets jakemmarsh/webac.
 - DreamWeave never hosts, streams or bundles the game's dat files, and never uses webAC's dat CDN. Players
-  either download the community archive from mega.nz in their own browser after consenting, or pick their
-  own files. No dat or game-file request before that consent.
+  either download the community archive in their own browser after consenting (from mega.nz, or from its
+  copy at archive.org when mega fails or is slow), or pick their own files. No dat or game-file request
+  before that consent. The archive.org copy is read in full by one GET that is cancelled at
+  `MEGA_ARCHIVE.forbiddenFromOffset`: no byte at or past it may reach any buffer that is written, hashed or
+  kept (`files/archiveStream.ts`).
 - One owner-approved exception (2026-11-29): the character-creation preview set. DreamWeave hosts, on its
   own server and outside git, only the portal.dat entries the character creator's paper doll reads
   (heritage and body setups, starter clothing, hair, face and skin palettes and their textures), built by

@@ -19,7 +19,7 @@ import {
 import type { FolderTargetHandle } from '../files/outputTarget.js';
 import { cancelMove, moveOffered, moveProgressLine, pickMoveFolder, removeCheckingLine, removeCopy, startMove, type MoveRouteDeps } from '../files/moveRoute.js';
 import type { GameFilesClient } from '../files/GameFilesClient.js';
-import type { AcquisitionProgress, AcquisitionResult, FileProgress, LocalImportResult } from '../files/types.js';
+import type { AcquisitionProgress, AcquisitionResult, FileProgress, LocalImportResult, Mirror } from '../files/types.js';
 import { TODO_COPY, fill } from './copy.js';
 import { pickFromFolderList, pickGameFolder, type FolderPick } from './folderPicker.js';
 import type { FileRole, FileRow, FileRowState, FilesState, MoveView, Store } from './state.js';
@@ -59,7 +59,7 @@ export interface FilesFlowDeps {
 const RESTART_RETRY_MS = [250, 500, 1000] as const;
 
 /** The route of the running download, kept so "Restart download" can run the same one without a new consent tick. */
-type Route = { kind: 'mega' } | { kind: 'folder'; handle: FolderTargetHandle } | { kind: 'local'; files: File[] };
+type Route = { kind: 'mega'; mirror?: Mirror } | { kind: 'folder'; handle: FolderTargetHandle; mirror?: Mirror } | { kind: 'local'; files: File[] };
 
 const ROLE_ORDER: readonly FileRole[] = ['local', 'cell', 'portal'];
 
@@ -79,11 +79,14 @@ export function rowsFrom(perFile: readonly FileProgress[]): FileRow[] {
 
 export function downloadingFrom(p: AcquisitionProgress): FilesState {
   const pct = p.bytesTotal > 0 ? Math.min(100, Math.floor((p.bytesDone / p.bytesTotal) * 100)) : 0;
-  return { kind: 'downloading', source: p.source, pct, bytesDone: p.bytesDone, bytesTotal: p.bytesTotal, etaSeconds: p.etaSeconds, rows: rowsFrom(p.perFile), rateBps: p.rateBps };
+  return {
+    kind: 'downloading', source: p.source, pct, bytesDone: p.bytesDone, bytesTotal: p.bytesTotal, etaSeconds: p.etaSeconds, rows: rowsFrom(p.perFile), rateBps: p.rateBps,
+    ...(p.mirror ? { mirror: p.mirror } : {}), ...(p.probing ? { probing: true } : {}), ...(p.fellBack ? { fellBack: p.fellBack } : {}),
+  };
 }
 
-const startingDownload = (source: 'mega' | 'local'): FilesState =>
-  ({ kind: 'downloading', source, pct: 0, bytesDone: 0, bytesTotal: 0, etaSeconds: null, rows: rowsFrom([]) });
+const startingDownload = (source: 'mega' | 'local', mirror?: Mirror): FilesState =>
+  ({ kind: 'downloading', source, pct: 0, bytesDone: 0, bytesTotal: 0, etaSeconds: null, rows: rowsFrom([]), ...(mirror ? { mirror } : {}) });
 
 export class FilesFlow {
   private busy = false;
@@ -276,50 +279,53 @@ export class FilesFlow {
    * "Start download" (also "Choose a different folder" after a folder refusal): needs the consent box. Where the browser
    * has a directory picker it opens FIRST, inside the click (nothing is awaited before it), and the download goes into
    * the chosen folder; elsewhere this is the browser download. The picker being cancelled changes nothing.
+   * `mirror` 'archive' ("Try archive.org" after a mega fault) reads from archive.org only; absent, mega first with the
+   * worker's own fallback.
    */
-  async startDownload(): Promise<void> {
+  async startDownload(mirror?: Mirror): Promise<void> {
     if (!this.canDownload()) return;
     const picking = pickDownloadFolder(this.deps.win ?? globalThis);
-    if (!picking) { await this.runDownload(); return; }
+    if (!picking) { await this.runDownload(mirror); return; }
     this.busy = true;
     const p = await picking;
     this.busy = false;
     if (p.kind === 'cancelled') return;
     const f = this.store.get().files;
     if (p.kind === 'failed') { if (f.kind === 'choose') this.set({ kind: 'choose', consent: f.consent, error: p.text, ...(f.folder ? { folder: f.folder } : {}) }); return; }
-    await this.runFolderDownload(p.handle);
+    await this.runFolderDownload(p.handle, mirror);
   }
 
   /** "Download into this browser instead": the browser download, as before folders. Needs the consent box. */
-  async startBrowserDownload(): Promise<void> {
-    if (this.canDownload()) await this.runDownload();
+  async startBrowserDownload(mirror?: Mirror): Promise<void> {
+    if (this.canDownload()) await this.runDownload(mirror);
   }
 
   /** The ONLY place a mega start into the browser is sent. */
-  private async runDownload(): Promise<void> {
+  private async runDownload(mirror?: Mirror): Promise<void> {
     this.busy = true;
-    this.beginRun({ kind: 'mega' });
+    this.beginRun({ kind: 'mega', ...(mirror ? { mirror } : {}) });
     this.stopPoll();
-    this.set(startingDownload('mega'));
+    this.set(startingDownload('mega', mirror));
     const client = this.deps.client();
     this.unsub = client.onProgress((p) => this.progress(p));
     try {
-      const r = await client.start({ source: 'mega', consent: true });
+      const r = await client.start({ source: 'mega', consent: true, ...(mirror ? { mirror } : {}) });
       this.finish(r, r.status === 'cancelled' ? null : r.error ?? null);
     } finally { this.unsub?.(); this.unsub = null; this.busy = false; this.endRun(); }
   }
 
   /** The download into the folder the player picked (folderRoute.startFolderDownload). A folder refusal keeps the consent. */
-  private async runFolderDownload(handle: FolderTargetHandle): Promise<void> {
+  private async runFolderDownload(handle: FolderTargetHandle, mirror?: Mirror): Promise<void> {
     this.busy = true;
-    this.beginRun({ kind: 'folder', handle });
+    this.beginRun({ kind: 'folder', handle, ...(mirror ? { mirror } : {}) });
     this.stopPoll();
     const client = this.deps.client();
     try {
       const out = await startFolderDownload(client, handle, {
         deps: this.deps.route,
+        ...(mirror ? { mirror } : {}),
         onStarting: () => {
-          this.set(startingDownload('mega'));
+          this.set(startingDownload('mega', mirror));
           this.unsub = client.onProgress((p) => this.progress(p));
         },
       });
@@ -447,8 +453,28 @@ export class FilesFlow {
    */
   async restartDownload(): Promise<void> {
     const f = this.store.get().files;
+    if (f.kind !== 'downloading' || !f.stalled) return;
+    await this.rerun(null);
+  }
+
+  /**
+   * "Download from archive.org instead" / "Download from mega.nz instead" (offered while a download runs): the same
+   * stop-and-start as "Restart download", without the stall, on the other mirror and with the consent already given.
+   * Everything either mirror finished stays (the next run picks it up), so only the unfinished part moves.
+   */
+  async switchMirror(): Promise<void> {
+    const f = this.store.get().files;
     const route = this.route;
-    if (f.kind !== 'downloading' || !f.stalled || this.stopping || this.restarting || !route || !this.runActive) return;
+    if (f.kind !== 'downloading' || f.source !== 'mega' || !route || route.kind === 'local') return;
+    await this.rerun((f.mirror ?? route.mirror ?? 'mega') === 'archive' ? 'mega' : 'archive');
+  }
+
+  /** Stop the worker, wait for the run to unwind, and run the same route again (on `mirror` when given); resumes from the kept progress. */
+  private async rerun(mirror: Mirror | null): Promise<void> {
+    const f = this.store.get().files;
+    const current = this.route;
+    if (f.kind !== 'downloading' || this.stopping || this.restarting || !current || !this.runActive) return;
+    const route: Route = mirror && current.kind !== 'local' ? { ...current, mirror } : current;
     this.restarting = true;
     this.forced = 'restart';
     this.set({ ...f, stopping: true });
@@ -465,8 +491,8 @@ export class FilesFlow {
       if (this.restartAbandoned) return;
       this.retryable = attempt < RESTART_RETRY_MS.length;
       this.retryNeeded = false;
-      if (route.kind === 'mega') await this.runDownload();
-      else if (route.kind === 'folder') await this.runFolderDownload(route.handle);
+      if (route.kind === 'mega') await this.runDownload(route.mirror);
+      else if (route.kind === 'folder') await this.runFolderDownload(route.handle, route.mirror);
       else await this.runLocal(route.files);
       this.retryable = false;
       if (!this.retryNeeded || this.restartAbandoned) return;
@@ -507,7 +533,8 @@ export class FilesFlow {
   private progress(p: AcquisitionProgress): void {
     const prev = this.store.get().files;
     if (prev.kind !== 'downloading') return;
-    const key = `${p.bytesDone}/${p.perFile.reduce((n, f) => n + f.written, 0)}`;
+    // The archive.org stream re-reads what is already on disk before it finds new bytes, so for it the bytes received count as progress too.
+    const key = `${p.bytesDone}/${p.perFile.reduce((n, f) => n + f.written, 0)}${p.mirror === 'archive' ? `/${p.networkBytes}` : ''}`;
     const resumed = this.paused && p.status !== 'paused';
     this.paused = p.status === 'paused';
     const advanced = key !== this.lastKey || resumed;
@@ -535,7 +562,9 @@ export class FilesFlow {
     if (this.stopping && (r.busy || r.errorCode === 'storage-locked')) { this.set({ kind: 'choose', consent: false, error: null }); return; } // Cancel pressed meanwhile
     if (this.retryable && !this.stopping && (r.busy || r.errorCode === 'storage-locked')) { this.retryNeeded = true; return; }
     if (this.forced === 'cancel') { this.set({ kind: 'choose', consent: false, error: null }); return; } // the player asked to stop
-    this.set({ kind: 'choose', consent: false, error: r.status === 'cancelled' ? null : error ?? TODO_COPY.filesFailed });
+    // Mega stopped working and nothing moved to archive.org (autoSwitch off, say): offer it by hand.
+    const offer = r.mirrorFault === true && r.mirror !== 'archive';
+    this.set({ kind: 'choose', consent: false, error: r.status === 'cancelled' ? null : error ?? TODO_COPY.filesFailed, ...(offer ? { archiveOffer: true } : {}) });
     if (r.busy) this.startPoll();
   }
 

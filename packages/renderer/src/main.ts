@@ -90,6 +90,7 @@ import { TeleportAnimState } from './effects/PortalSpaceModel.js';
 import { pickRetailTableSound, retailCompassHeading, resolveAnchorSoundTable, resolveServerSound, SOUND_TABLE_KEY, type ServerSoundOutcome } from './audio/RetailSound.js';
 import { setObjectLightSink, syncObjectLights, releaseObjectLightsIn, stripClonedObjectLights } from './effects/ObjectLights.js';
 import { ExamineFigurePoser } from './ui/ExamineFigurePose.js';
+import { cloneForExamine } from './ui/examineFigureBase.js';
 import { gateObjectHandlers, createObjectBlobGate } from './world/ObjectBlobGate.js';
 import { attachOnItemCreate, heldItemsOf } from './world/WieldAttach.js';
 import { resolveEmitterSprite } from './effects/EmitterSprite.js';
@@ -174,7 +175,7 @@ import { wireSpellLightTint } from './dreamweave/gfx/lights/spellLightTint.js';
 import { createHudFirstBuild } from './dreamweave/ui/HudFirstBuild.js';
 import { createDrainSlicer, drainDebugReadings } from './dreamweave/perf/DrainSlice.js';
 import { drainSliceOn, warmCensusOn, warmSliceOn } from './dreamweave/perf/perfSwitch.js';
-import { animFreezeConfigFromPage } from './dreamweave/perf/animFreeze.js';
+import { installActivityGate } from './dreamweave/perf/activityGate.js';
 import { perfViewChatHandled, readCaptureState } from './dreamweave/perf/scenarioCapture.js';
 import { applyStaffFlagsFromDesc, clearStaffFlags } from './dreamweave/staffFlags.js';
 import { installWarmCensus, type CensusRenderer } from './dreamweave/perf/WarmCensus.js';
@@ -10015,8 +10016,8 @@ async function main() {
     // webac#16 — the era's action-stamp test (1999: a plain less-than).
     if (eraRules.actionStampCompare === 'ac1999') serverObjectManager.actionStampIsNewer = isServerActionNewer1999;
     serverObjectManager.setPortalDb(worldPortalDb);
-    // DreamWeave perf-lab anim-freeze-far (dreamweave/perf/animFreeze.ts): far idle creatures hold their pose. ?animfreeze=0 turns it off.
-    serverObjectManager.animFreeze = animFreezeConfigFromPage(() => sceneManager.camera.position, () => selectedObjectId());
+    // The retail 96 m physics-activity gate (CPhysicsObj::update_object @ 00515d10, dreamweave/perf/activityGate.ts). ?activitygate=0 turns it off.
+    installActivityGate(serverObjectManager);
     {
       const som = serverObjectManager;
       radarMotionOf = (guid) => som.getAnimated(guid)?.motionManager;
@@ -10025,7 +10026,7 @@ async function main() {
     let examineFigurePoser: ExamineFigurePoser | null = null;
     /** The examination viewport's figure: a clone of the live world mesh, normalized and posed. */
     const examineFigureClone = (mesh: THREE.Object3D, motionTableId: number): THREE.Group => {
-      const previewMesh = mesh.clone(true) as THREE.Group;
+      const previewMesh = cloneForExamine(mesh, setupModelRenderer);
       // CPhysicsObj::makeObject @ 005144b0 → MorphToExistingObject @ 0050fab0
       // copies the part array only: the figure holds no weapon, shield or
       // torch (as the paperdoll, stripHeldCopies).

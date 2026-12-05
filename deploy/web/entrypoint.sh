@@ -158,10 +158,11 @@ ERA_ORIGINS="$(printf '%s %s' "$ERA_ASSET_BASES_JSON" "$ERA_DAT_SETS_JSON" | gre
 # wss: stays open so a player can point "Custom…" at a server's own bridge.
 CONNECT="'self' wss: $BRIDGE_ORIGIN $BRIDGE_HTTP_ORIGIN $ASSET_ORIGIN $DAT_SET_ORIGIN $ERA_ORIGINS"
 if [ "$EDITION" = "dreamweave" ]; then
-  # DreamWeave fork: exactly 'self', the relay's wss origin, mega, and the character catalog's origin when it is on
+  # DreamWeave fork: exactly 'self', the relay's wss origin, mega, archive.org (the fallback copy of the game-file
+  # zip), and the character catalog's origin when it is on
   # another host (tools/lib/web-release.mjs dreamweaveConnect lists the same hosts for the static release;
   # tests/verify-dreamweave-edition.ts pins both).
-  CONNECT="'self' $BRIDGE_ORIGIN https://g.api.mega.co.nz https://*.userstorage.mega.co.nz"
+  CONNECT="'self' $BRIDGE_ORIGIN https://g.api.mega.co.nz https://*.userstorage.mega.co.nz https://archive.org"
   CHARGEN_ORIGIN="$(origin_of "$CHARGEN_CATALOG_URL")"
   [ -z "$CHARGEN_ORIGIN" ] || CONNECT="$CONNECT $CHARGEN_ORIGIN"
 fi

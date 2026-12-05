@@ -35,8 +35,8 @@ import { parseMovementData, PhysicsTimestamp } from '@ac/network';
 import { CreatureCorrectionLog } from './CreatureCorrectionLog.js';
 import { DW_DIAG_BUILD } from '../dreamweave/diagBuild.js';
 import { pickPrefilterEnabled, rootMayBeHit } from '../dreamweave/perf/pickRootPrefilter.js';
-import { animFreezeVerdict, type AnimFreezeConfig, type AnimFreezeSubject } from '../dreamweave/perf/animFreeze.js';
 import { elidePartsOn, oneProgOn } from '../dreamweave/perf/perfSwitch.js';
+import { physicsActive } from '../dreamweave/perf/activityGate.js';
 import { setPartHost, type PartHost } from '../models/ElidedParts.js';
 import type { DatDatabase } from '@ac/dat-parser/DatDatabase.js';
 import type { SetupModelRenderer } from '../models/SetupModelRenderer.js';
@@ -1934,8 +1934,15 @@ export class ServerObjectManager {
     const reentering = !!obj.outOfWorld;
     if (reentering) body.inCell = false;
     const me = this.localPlayerPosition?.();
-    // CPhysicsObj::player_distance — the 3-D offset from the player (update_object @ 00515d10).
-    const playerDistance = me ? Math.hypot(me.x - newX, me.z - newZ, (me.y ?? z) - z) : 0;
+    // CPhysicsObj::player_distance - the 3-D offset from the player (update_object @ 00515d10). MoveOrTeleport
+    // @ 00516330 reads the value update_object cached, which is measured from where the object STANDS, not from the
+    // position being received. With the activity gate on the body has not moved while it was inactive, so a far
+    // object given a near position must snap (it would never step toward an interpolation node); without the gate
+    // the position received stands in, as before.
+    const from = this.activityGate && !reentering && body.inCell
+      ? { x: body.pos.x, y: body.pos.y, z: body.pos.z }
+      : { x: newX, y: newZ, z };
+    const playerDistance = me ? Math.hypot(me.x - from.x, me.z - from.y, (me.y ?? from.z) - from.z) : 0;
     const clientWas = { ...body.pos };
     const r = body.receivePosition({
       cell, pos: { x: newX, y: newZ, z }, orient: { w: rw, x: rx, y: ry, z: rz },
@@ -2105,7 +2112,12 @@ export class ServerObjectManager {
           // AnimatedEntity moves to the new group (the local player's is
           // re-collected in place by main.ts, not rebuilt here).
           const animated = this.animatedObjects.get(obj.guid);
-          if (animated && obj.guid !== this.localPlayerGuid && obj.mesh instanceof THREE.Group) animated.rebind(obj.mesh);
+          if (animated && obj.guid !== this.localPlayerGuid && obj.mesh instanceof THREE.Group) {
+            animated.rebind(obj.mesh);
+            // The new parts hold the object's current pose (retail DoObjDescChanges keeps the sequence), also while the
+            // activity gate keeps the object from stepping (dreamweave/perf/activityGate.ts).
+            animated.poseCurrent();
+          }
         }
       } catch (err) {
         obj.mesh = null;
@@ -3273,8 +3285,9 @@ export class ServerObjectManager {
     const now = performance.now() / 1000;
     const env = this.physicsEnv;
     const stepped = new Set<number>();
-    // dreamweave/perf/animFreeze.ts: this frame's camera and selection, read once (null = the switch is off).
-    const freeze = this.animFreeze ? { cfg: this.animFreeze, cam: this.animFreeze.camera(), selected: this.animFreeze.selectedGuid() } : null;
+    // dreamweave/perf/activityGate.ts: the player's position, read once (null = the gate is off, or there is no player yet).
+    const gateMe = this.activityGate ? this.localPlayerPosition?.() ?? null : null;
+    let inactive = 0;
     for (const obj of this.objects.values()) {
       if (!obj.mesh) continue;
       // BUG.teleport-leaves-stale-objects — CPhysicsObj::update_object
@@ -3284,6 +3297,14 @@ export class ServerObjectManager {
       const body = obj.physics;
       // A carried / wielded object is placed by its parent, not by physics.
       if (!body || !body.inCell || obj.wielderId) continue;
+      // CPhysicsObj::update_object @ 00515d10: an object more than 96 m from the player is not active, and
+      // UpdateObjectInternal @ 005156b0 does nothing for it (no MoveTo step, no sequence / hooks, no physics step).
+      // A position received for it is still placed (applyPositionUpdate). Our own character is never gated.
+      if (gateMe && this.beyondActivityRange(obj, body, gateMe)) {
+        inactive++;
+        stepped.add(obj.guid); // the catch-all loop below must not advance its sequence either
+        continue;
+      }
       // UpdateObjectInternal @ 005156b0: a held object (CHECK_ETHEREAL)
       // tries set_ethereal(0) again before it moves.
       if (obj.checkEthereal) this.setEthereal(obj, false);
@@ -3291,10 +3312,7 @@ export class ServerObjectManager {
       const anim = this.animatedObjects.get(obj.guid);
       let offset = null;
       let seqStep: SequenceStepInfo | undefined;
-      if (anim && obj.guid !== this.localPlayerGuid && freeze && this.animFrozen(obj, anim, freeze)) {
-        // A far idle creature holds its pose: no sequence step, no part writes (its body below still runs, with no sequence offset).
-        stepped.add(obj.guid);
-      } else if (anim && obj.guid !== this.localPlayerGuid) {
+      if (anim && obj.guid !== this.localPlayerGuid) {
         const mm = anim.motionManager;
         const physics = sequencePhysicsFor(mm.activeMotionTable, mm.currentStyleId, this.appliedMotionState(obj));
         const motion = { frame: identityFrame(), velocity: physics.velocity, omega: physics.omega };
@@ -3332,39 +3350,29 @@ export class ServerObjectManager {
       if (o?.lostCell || o?.outOfWorld) continue;
       anim.update(deltaTime);
     }
+    this.inactiveLastFrame = inactive;
   }
 
   /**
-   * DreamWeave perf-lab `anim-freeze-far` (dreamweave/perf/animFreeze.ts): set by main.ts when `?animfreeze` is on, null (the
-   * default) = every animated object advances every frame, as before.
+   * The retail 96 m physics-activity gate (dreamweave/perf/activityGate.ts): set by main.ts from `?activitygate`
+   * (on by default in DreamWeave); false (the default) = every object is stepped every frame, as before.
    */
-  animFreeze: AnimFreezeConfig | null = null;
+  activityGate = false;
+  /** How many objects the last updateAnimations left inactive (beyond 96 m of the player): diagnostics and tests. */
+  inactiveLastFrame = 0;
 
-  /** Whether `obj` holds its pose this frame (animFreezeVerdict over what the manager knows of it). */
-  private animFrozen(obj: ServerObject, anim: AnimatedEntity, f: { cfg: AnimFreezeConfig; cam: { x: number; y: number; z: number } | null; selected: number }): boolean {
-    if (!f.cam) return false;
-    const dx = obj.worldX - f.cam.x, dy = obj.worldY - f.cam.y, dz = obj.worldZ - f.cam.z;
-    const distSq = dx * dx + dy * dy + dz * dz;
-    // Inside the range (the common case for most of the world) nothing else is read: it animates.
-    if (!(distSq > f.cfg.rangeM * f.cfg.rangeM)) return false;
-    const body = obj.physics;
-    const st = obj.motionState;
-    const s = this.animFreezeSubject;
-    s.guid = obj.guid;
-    s.isCreature = (obj.itemType & ItemType.Creature) !== 0;
-    s.isLocalPlayer = obj.guid === this.localPlayerGuid || obj.guid === this.playerGuid;
-    s.distSq = distSq;
-    s.idleFreezable = anim.idleFreezable;
-    s.styleId = anim.motionManager.currentStyleId;
-    s.stateReady = !st || (st.forward === MotionCommand.Ready && !st.sidestep && !st.turn);
-    s.stillOnGround = !!body && body.contact && !body.interpolating && !body.velocity.x && !body.velocity.y && !body.velocity.z
-      && !body.omega.x && !body.omega.y && !body.omega.z && !obj.moveTo?.isMovingTo();
-    return animFreezeVerdict(s, f.cfg.rangeM, f.selected) === 'freeze';
+  /**
+   * `CPhysicsObj::update_object @ 00515d10`: whether `obj` is past the activity range. The distance is the 3-D offset from
+   * the player to the object's body (`me` is THREE axes: x, z horizontal, y the feet; the body is AC axes), the same offset
+   * `applyPositionUpdate` and `transitionFor` measure. Our own character is never beyond it.
+   */
+  private beyondActivityRange(
+    obj: ServerObject, body: RemotePhysicsObject, me: { x: number; z: number; y?: number },
+  ): boolean {
+    if (obj.guid === this.localPlayerGuid || obj.guid === this.playerGuid) return false;
+    const dx = me.x - body.pos.x, dy = me.z - body.pos.y, dz = (me.y ?? body.pos.z) - body.pos.z;
+    return !physicsActive(dx * dx + dy * dy + dz * dz);
   }
-  /** animFrozen's one reusable subject (no per-object allocation). */
-  private readonly animFreezeSubject: AnimFreezeSubject = {
-    guid: 0, isCreature: false, isLocalPlayer: false, distSq: 0, idleFreezable: false, styleId: 0, stateReady: false, stillOnGround: false,
-  };
 
   /** Copy an object's physics position (AC axes) onto its world coordinates and mesh (THREE axes). */
   private syncBodyToMesh(obj: ServerObject): void {
@@ -3895,12 +3903,20 @@ export class ServerObjectManager {
       const animated = new AnimatedEntity(obj.mesh, this.portalDb);
       const ok = animated.initFromMotionTable(motionTableId);
       if (ok) {
+        // InitObjectEnd / set_frame pose the parts from the default state's first frame (CPartArray::SetFrame @ 00519310),
+        // not the placement frame: an object created beyond the activity gate's range never steps to get it.
+        animated.poseCurrent();
         this.animatedObjects.set(obj.guid, animated);
         this.onAnimatedObjectReady?.(obj, animated.motionManager);
         // CSequence::execute_hooks → CAnimHook::Execute on this object; the
         // group is read at fire time (an appearance rebuild rebinds it).
         const guid = obj.guid;
         animated.motionManager.onHook((hook) => this.runObjectHook(guid, hook, animated.group));
+      } else {
+        // The entity's constructor registered itself as the mesh's part host; it is discarded, so the host goes back to
+        // the DefaultAnimation loop's (or none) instead of a dead sequence's.
+        const loop = this.defaultAnims.get(obj.guid);
+        setPartHost(obj.mesh, loop && loop.mesh === obj.mesh ? defaultAnimPartHost(loop) : null);
       }
     } catch {
       // Animation init failure is non-fatal
