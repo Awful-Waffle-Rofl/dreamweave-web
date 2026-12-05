@@ -20,7 +20,7 @@ function stubWindow(c: Calls, drop: string[] = []): Record<string, unknown> {
   const stats = { furnitureCulled: 3, objectPartsCulled: 4 };
   const acDebug: Record<string, unknown> = {
     setDoorwayRectCull: (b: boolean) => { c.log.push(`cull ${b}`); return stats; },
-    setCullCasters: (b?: boolean) => { c.log.push(`casters ${b}`); return { on: b, ...stats }; },
+    setCullCasters: (b?: boolean) => { c.log.push(`casters ${b}`); return { on: b, ...stats, castersHidden: b ? 5 : 0, shadowsLive: true }; },
     setPlayerYaw: () => undefined,
     freezeTimeOfDay: (t: number | null) => { c.log.push(`time ${t}`); },
   };
@@ -29,8 +29,8 @@ function stubWindow(c: Calls, drop: string[] = []): Record<string, unknown> {
     acDebug,
     __ac: {
       sceneManager: { indoorView: null },
-      gfx: { setPreset: (p: string) => { c.log.push(`preset ${p}`); }, get: () => ({ active: 'high' }) },
-      gfxDebug: { set: (k: string, v: unknown) => { c.log.push(`gfxDebug ${k} ${String(v)}`); } },
+      gfx: { setPreset: (p: string) => { c.log.push(`preset ${p}`); }, get: () => ({ active: 'high', effects: { shadows: true } }) },
+      gfxDebug: { set: (k: string, v: unknown) => { c.log.push(`gfxDebug ${k} ${String(v)}`); }, info: () => ({ shadows: { active: true, strength: 0.8 } }) },
     },
   };
 }
@@ -62,7 +62,9 @@ describe('probe-doorway-cull-ab page scripts run with nothing but window', () =>
       set(true); set(false);
       if (casters) {
         expect(c.log).toEqual(['casters true', 'casters false']);
-        expect(win.__abLog).toEqual([{ on: true, culled: 7 }, { on: false, culled: 7 }]);
+        // Each switch is logged with the counts it answered and the state it was answered in (preset, its shadow effect, the shadow gate).
+        const state = { shadowsLive: true, active: 'high', shadowsEffect: true, gate: true, strength: 0.8 };
+        expect(win.__abLog).toEqual([{ on: true, culled: 7, casters: 5, ...state }, { on: false, culled: 7, casters: 0, ...state }]);
         expect(inPage(READ_AB_LOG_SCRIPT, win)).toEqual(win.__abLog);
         inPage(RESET_AB_LOG_SCRIPT, win);
         expect(win.__abLog).toEqual([]);
@@ -71,6 +73,16 @@ describe('probe-doorway-cull-ab page scripts run with nothing but window', () =>
       }
     });
   }
+
+  it('a page whose gfx handles throw still logs the switch (the state fields read null)', () => {
+    const c: Calls = { log: [] };
+    const win = stubWindow(c);
+    (win.__ac as Record<string, unknown>).gfx = {};
+    (win.__ac as Record<string, unknown>).gfxDebug = {};
+    inPage(abSetScript(true), win);
+    (win.__abSet as (b: boolean) => unknown)(true);
+    expect(win.__abLog).toEqual([{ on: true, culled: 7, casters: 5, shadowsLive: true, active: null, shadowsEffect: null, gate: null, strength: null }]);
+  });
 
   it('the preset script sets the preset unless the scenario pinned its own, and always sets the mirror rate', () => {
     for (const setPreset of [true, false]) {
@@ -97,6 +109,16 @@ describe('probe-doorway-cull-ab page scripts run with nothing but window', () =>
     const src = readFileSync(resolve(__dirname, '../tools/probe-doorway-cull-ab.ts'), 'utf8');
     expect(src.match(/page\.evaluate\(\s*`/g)).toBeNull();
     expect(src.match(/page\.evaluate\(\s*'/g)).toBeNull();
+  });
+
+  it('the probe opens AB=casters with the pinned URL, reports failing pins with want and got, and writes through probeOutFile', () => {
+    const src = readFileSync(resolve(__dirname, '../tools/probe-doorway-cull-ab.ts'), 'utf8');
+    expect(src).toContain('url: pinnedSessionUrl(townScenario)');
+    expect(src).toContain('failedPinLines(g.report!)');
+    expect(src).toContain('summarizeAbLog(abLog, preset)');
+    expect(src).toContain('rendersBeforeGrab: CASTERS ? CASTER_RENDERS_BEFORE_GRAB : 0');
+    expect(src).toContain('probeOutFile({');
+    expect(src).not.toContain("verification/perf'");
   });
 
   it('a script that uses a Node identifier bare fails here with a ReferenceError (the guard works)', () => {

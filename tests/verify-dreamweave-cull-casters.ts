@@ -9,8 +9,6 @@
  * One frame is main.ts's order: cull.update, then the render with the shadow pass inside it ahead of the world draw, then
  * cull.afterRender.
  */
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as THREE from 'three';
 import { portalPunchMarkMaterial, setCellStencilClip } from '../packages/renderer/src/world/PortalPunch.js';
@@ -20,7 +18,6 @@ import {
   DOORWAY_CULLED_KEY, DoorwayRectCull, cullCastersInput, cullCastersToggle, markWallDrawn, runDoorwayRectCull, type DoorwayCullBlock, type RunDoorwayCullInputs,
 } from '../packages/renderer/src/dreamweave/world/doorwayRectCull.js';
 import { cullHiddenCasters, sunShadowsLive } from '../packages/renderer/src/dreamweave/gfx/shadows/live.js';
-import { SH_FAR_EVERY } from '../packages/renderer/src/dreamweave/gfx/shadows/constants.js';
 import { ShadowFrame } from '../packages/renderer/src/dreamweave/gfx/shadows/pass.js';
 import { NO_EFFECTS, type GfxEffects } from '../packages/renderer/src/dreamweave/gfx/contract.js';
 import { NULL_ENV } from '../packages/renderer/src/dreamweave/gfx/env.js';
@@ -346,10 +343,6 @@ describe('doorway cull casters: the main.ts wiring', () => {
   });
 
   // main.ts itself cannot be imported, and the hygiene ratchet bans a test that reads it. What pins its call is the type: DoorwayCullInputs makes both
-  // cullCasters fields required, so deleting main.ts's line is a tsc error (the PR body records the run).
-  it('probe-doorway-cull-ab AB=casters renders SH_FAR_EVERY frames before each capture, so the far cascade is drawn under the side being compared', () => {
-    const probe = readFileSync(resolve(__dirname, '../tools/probe-doorway-cull-ab.ts'), 'utf8').replace(/\s+/g, ' ');
-    expect(probe).toContain('rendersBeforeGrab: CASTERS ? SH_FAR_EVERY : 0');
-    expect(SH_FAR_EVERY).toBe(4);
-  });
+  // cullCasters fields required, so deleting main.ts's line is a tsc error (the PR body records the run). The probe's capture length (a whole number of
+  // SH_FAR_EVERY renders) is pinned in tests/verify-probe-doorway-cull-session.ts.
 });

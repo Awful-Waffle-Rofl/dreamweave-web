@@ -1,0 +1,88 @@
+/**
+ * Node-side helpers of tools/probe-doorway-cull-ab.ts, kept out of the probe so tests can run them: the pinned page URL, the readable pin failures, the
+ * per-switch log summary and the output path. (The page-side scripts are in doorway-cull-ab-scripts.ts.)
+ */
+import { homedir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { gameUrl, paramArgs, withToolDiagnostics } from './game-session.ts';
+import type { PerfScenario, PinReport } from './perf-scenario.ts';
+import { SH_FAR_EVERY } from '../../packages/renderer/src/dreamweave/gfx/shadows/constants.ts';
+
+/**
+ * Renders before each capture's own: a capture is SH_FAR_EVERY renders in all, so the far shadow cascade (it redraws every SH_FAR_EVERY renders) runs once in every
+ * capture and the capture's far map has the same age whichever side it is. With any other count the age moves by one per capture: A, B and the repeat would hold
+ * maps of different ages.
+ */
+export const CASTER_RENDERS_BEFORE_GRAB = SH_FAR_EVERY - 1;
+
+/**
+ * The page URL for a session whose pins must hold: the scenario's two URL switches, `?degmul=` and `?renderAdapt=`, are read once at page load
+ * (perf-scenario.ts applyPinsJs), so a session that was opened without them can never pin the scenario, whatever applyPinsTask writes afterwards.
+ * Built the way perf-ablate's openLiveSession builds its URL (tools/perf-ablate.ts) and perf-ab's liveSessionBody (tools/lib/perf-ab-session.ts).
+ * Without `renderAdapt=0` the dynamic-resolution controller runs: it sheds the gfx preset (SceneManager.ts adaptPixelRatio -> frameShed.shed, which
+ * drops the shadow effect) and lowers the draw distance (onDrawDistanceSteps), the frame-time-driven state a pixel A/B must not have.
+ */
+export function pinnedSessionUrl(s: Pick<PerfScenario, 'pins'>, env: NodeJS.ProcessEnv = process.env, argv: string[] = process.argv.slice(2)): string {
+  const base = gameUrl({ params: [], env });
+  const params = withToolDiagnostics(base, [['degmul', String(s.pins.degmul)], ['renderAdapt', String(s.pins.renderAdapt)], ...paramArgs(argv)]);
+  return gameUrl({ params, env });
+}
+
+/** One line per failing pin of a scenario report, with the value the scenario wants and the value the page holds. */
+export function failedPinLines(report: PinReport): string[] {
+  return report.checks.filter((c) => !c.ok).map((c) => `pin ${c.pin}: want ${JSON.stringify(c.want)} got ${JSON.stringify(c.got)}${c.reason ? ` (${c.reason})` : ''}`);
+}
+
+/** One entry of `window.__abLog` (doorway-cull-ab-scripts.ts abSetScript): the state a switch answered. */
+export interface AbLogEntry {
+  on: boolean; culled: number; casters?: number; shadowsLive?: boolean | null; active?: string | null; shadowsEffect?: boolean | null; gate?: boolean | null; strength?: number | null;
+}
+
+export interface AbLogSummary {
+  /** Casters the toggle hid for the world draw, the largest count on each side (A = old rule, B = casters culled). */
+  casterCulled: { a: number; b: number };
+  /** Furniture + object parts culled in all, the largest count on each side. */
+  culledTotal: { a: number; b: number };
+  /** Switches whose state makes the toggle a no-op or the capture a different preset (empty when the run is clean). */
+  problems: string[];
+  /** Switches answered while the shadow pass gate was off (the caster rule's shadow half is not exercised then). */
+  gateOff: number;
+  switches: number;
+}
+
+/**
+ * What the switches of one row say. The old rule only keeps a caster while the effects in force carry shadows, so a switch answered with the
+ * shadow effect off (a frame-time shed of the gfx preset) made A hide the casters too: the toggle then changed nothing and a diff of 0 proved nothing.
+ */
+export function summarizeAbLog(log: readonly AbLogEntry[], preset: string): AbLogSummary {
+  const side = (on: boolean, f: (e: AbLogEntry) => number): number => Math.max(0, ...log.filter((e) => e.on === on).map(f));
+  const problems: string[] = [];
+  const noShadow = log.filter((e) => e.shadowsLive === false || e.shadowsEffect === false).length;
+  if (noShadow > 0) problems.push(`the shadow effect was off at ${noShadow} of ${log.length} switches: the old rule then culls casters too, so the toggle changes nothing`);
+  const wrong = log.filter((e) => e.active !== undefined && e.active !== null && e.active !== preset);
+  if (wrong.length > 0) problems.push(`the active preset was ${[...new Set(wrong.map((e) => e.active))].join(',')} (not ${preset}) at ${wrong.length} of ${log.length} switches: the controller shed it`);
+  return {
+    casterCulled: { a: side(false, (e) => e.casters ?? 0), b: side(true, (e) => e.casters ?? 0) },
+    culledTotal: { a: side(false, (e) => e.culled), b: side(true, (e) => e.culled) },
+    problems, gateOff: log.filter((e) => e.gate === false).length, switches: log.length,
+  };
+}
+
+/** A row's diff against its own A-vs-A repeat: the count that is left once the scene's own noise is taken off (a count, not a bound). */
+export function noiseLine(p: { yaw: number; diff: number; sameModeRepeatDiff: number }): string {
+  return `yaw ${p.yaw}: diff ${p.diff}, same-mode repeat ${p.sameModeRepeatDiff}, diff minus repeat ${Math.max(0, p.diff - p.sameModeRepeatDiff)}`;
+}
+
+/**
+ * Where the probe writes its JSON: `--out <dir-or-.json file>` (or PROBE_OUT) when given, else ~/perf-lab/probes/. Outside the repo on purpose: a run's
+ * output is scratch, and a file under verification/perf shows up as untracked in the worktree it ran from. A name ending in .json is the file itself.
+ */
+export function probeOutFile(o: { argv?: string[]; env?: NodeJS.ProcessEnv; home?: string; stamp: string; tag: string }): string {
+  const argv = o.argv ?? process.argv.slice(2), env = o.env ?? process.env;
+  const i = argv.indexOf('--out');
+  const given = i > -1 ? argv[i + 1] : env.PROBE_OUT;
+  if (i > -1 && (given === undefined || given.startsWith('--'))) throw new Error('--out needs a directory or a .json file path');
+  const name = `doorway-cull-ab-${o.stamp}-${o.tag}.json`;
+  if (!given) return join(o.home ?? homedir(), 'perf-lab', 'probes', name);
+  return /\.json$/i.test(given) ? resolve(given) : join(resolve(given), name);
+}

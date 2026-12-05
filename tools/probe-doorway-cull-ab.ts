@@ -33,11 +33,18 @@
  * exists there), TIMES=0.5,0.9533 (noon, and the dusk of the town-40fps capture; one pass of the outdoor pose per time of
  * day), no indoor pose, and one more pose, the town-40fps scenario (perf-lab/scenarios/town-40fps.json, pinned by
  * gotoScenarioTask, run once at the scenario's own time of day). Pass, per row: diff 0 and sameModeRepeatDiff 0; and at
- * the town pose the toggle must have taken effect (B's furnitureCulled + objectPartsCulled above A's, read from the stats
- * the toggle answers): without that a no-op toggle would pass on diff 0. The park pose logs the two counts only. Each capture
- * is preceded by SH_FAR_EVERY renders under its side (pixelAB `rendersBeforeGrab`): the far shadow cascade redraws only every
- * SH_FAR_EVERY renders, and the 5 renders of a plain capture could leave it holding the other side's map. Not run
+ * the town pose the toggle must have taken effect (B hid more casters than A: `castersHidden`, read from the stats
+ * the toggle answers): without that a no-op toggle would pass on diff 0. The park pose logs the counts only. The page is opened with the town
+ * scenario's URL switches (?degmul=, ?renderAdapt=; pinnedSessionUrl), so the degrade controller is pinned and dynamic resolution is off for every pose: with it
+ * on, a frame-time shed lowers the gfx preset (the shadow effect goes, and the old rule then culls casters too) and the draw distance, so a pose can run
+ * with a no-op toggle or a different scene (live 2026-12-05: noon A and B culled the same count while the draw calls differed, the town pins failed). Every switch
+ * logs the preset in force, its shadow effect and the shadow gate; a row fails when a switch ran with the shadow effect off or a preset other than the row's.
+ * Each capture is 4 renders (SH_FAR_EVERY, pixelAB `rendersBeforeGrab` SH_FAR_EVERY - 1 plus the capture's own): the far shadow cascade redraws every
+ * SH_FAR_EVERY renders, so every capture, A, B and the repeat, holds a far map drawn under its own side and of the same age. A row with a diff or a repeat also
+ * logs `diff minus repeat`; the pass rule is unchanged (both must be 0). Not run
  * from CI or by the builder of the candidate: a live run, like the rest of this tool.
+ *
+ * Output: ~/perf-lab/probes/doorway-cull-ab-<utc>-<TAG>.json, outside the repo (`--out <dir or .json file>` or PROBE_OUT overrides).
  *
  * Usage (env): AC_URL / AC_BASE / AC_ACCOUNT as tools/lib/game-session.ts; TELE; INDOOR_TELE ('' skips the indoor
  * pose); YAWS; PRESETS='classic,high'; TIME_OF_DAY=0.5; TIMES (AB=casters); AB=cull|casters; SETTLE_MS=30000; FREEZE=1; LOCATE=1; CONTROL=nulls; PARTICLES=hide|show; TAG names the output
@@ -46,15 +53,15 @@
  *   AB=casters npx tsx tools/probe-doorway-cull-ab.ts
  */
 import { mkdirSync, writeFileSync } from 'node:fs';
-import { resolve } from 'node:path';
-import { REPO, adminCommand, enterWorld, sessionArgs } from './lib/game-session.ts';
+import { dirname } from 'node:path';
+import { adminCommand, enterWorld, sessionArgs } from './lib/game-session.ts';
 import { hideParticlesTask, pixelAB, restoreParticlesTask, type PixelResult } from './lib/inline-ab.ts';
 import { DOORWAY_CULLED_KEY } from '../packages/renderer/src/dreamweave/world/doorwayRectCull.ts';
-import { SH_FAR_EVERY } from '../packages/renderer/src/dreamweave/gfx/shadows/constants.ts';
 import {
   ACTIVE_PRESET_SCRIPT, AFTER_ROW_SCRIPT, READ_AB_LOG_SCRIPT, REMOVE_NULL_DRAWS_SCRIPT, RESET_AB_LOG_SCRIPT, RESTORE_PAGE_SCRIPT, abSetScript, freezeTimeScript, hookCheckScript, presetScript,
 } from './lib/doorway-cull-ab-scripts.ts';
 import { buildNullDrawsTask } from './lib/doorway-cull-control.ts';
+import { CASTER_RENDERS_BEFORE_GRAB, failedPinLines, noiseLine, pinnedSessionUrl, probeOutFile, summarizeAbLog, type AbLogEntry } from './lib/doorway-cull-ab-session.ts';
 import { gotoScenarioTask, loadScenario, yawForCompass, type PerfScenario } from './lib/perf-scenario.ts';
 
 const AB = process.env.AB ?? 'cull';
@@ -85,10 +92,13 @@ if (CONTROL !== '' && CONTROL !== 'nulls') throw new Error(`CONTROL=${CONTROL}: 
 if (CASTERS && CONTROL) throw new Error('AB=casters has no CONTROL variant');
 
 
-interface Row { preset: string; pose: 'outdoor' | 'indoor' | 'town'; time: number | null; casterCulled?: { a: number; b: number }; indoorView: boolean; cullStats: unknown; pixels: PixelResult[]; pass: boolean; why: string[]; particlesHidden: Record<number, number>; control?: string; nullDraws?: Record<number, number> }
+interface Row { preset: string; pose: 'outdoor' | 'indoor' | 'town'; time: number | null; casterCulled?: { a: number; b: number }; culledTotal?: { a: number; b: number }; abLog?: AbLogEntry[]; noise?: string[]; indoorView: boolean; cullStats: unknown; pixels: PixelResult[]; pass: boolean; why: string[]; particlesHidden: Record<number, number>; control?: string; nullDraws?: Record<number, number> }
 
+// AB=casters opens the page with the town scenario's two URL switches (?degmul=, ?renderAdapt=), so the whole session, the park poses included, runs with the
+// degrade controller pinned and dynamic resolution off, and the scenario's pins can hold at the town pose (they are read once at page load).
+const townScenario = CASTERS ? loadScenario('town-40fps') : null;
 // --attach [endpoint] / AC_ATTACH attach to a running browser (the live-stack Edge); otherwise launch on the GPU.
-const { browser, page } = await enterWorld({ gpu: true, attach: sessionArgs().attach, timeoutMs: 420000 });
+const { browser, page } = await enterWorld({ gpu: true, attach: sessionArgs().attach, timeoutMs: 420000, ...(townScenario ? { url: pinnedSessionUrl(townScenario) } : {}) });
 const rows: Row[] = [];
 let code = 0;
 try {
@@ -108,7 +118,7 @@ try {
     }
     if (CASTERS) {
       // The owner's captured town view (perf-lab/scenarios/town-40fps.json): its own preset, tier rows and time of day, pinned by gotoScenarioTask.
-      const sc = loadScenario('town-40fps');
+      const sc = townScenario!;
       runs.push({ pose: 'town', tele: sc.teleport, yaws: [(yawForCompass(sc.heading) * 180) / Math.PI], time: sc.pins.timeOfDay, scenario: sc });
     }
     let lastTele = '';
@@ -117,10 +127,11 @@ try {
         const g = await gotoScenarioTask(page, scenario);
         lastTele = '';
         if (!g.arrived || !g.report?.held) {
-          const bad = !g.arrived ? 'the teleport never landed' : g.report!.checks.filter((c) => !c.ok).map((c) => c.pin).join(', ');
-          console.log(`[town] FAIL scenario ${scenario.name} not pinned: ${bad}`);
+          const lines = !g.arrived ? ['the teleport never landed'] : failedPinLines(g.report!);
+          console.log(`[town] FAIL scenario ${scenario.name} not pinned:`);
+          for (const l of lines) console.log(`[town]   ${l}`);
           code = 1;
-          rows.push({ preset: scenario.preset, pose, time, indoorView: false, cullStats: null, pixels: [], pass: false, why: [`scenario ${scenario.name} not pinned: ${bad}`], particlesHidden: {} });
+          rows.push({ preset: scenario.preset, pose, time, indoorView: false, cullStats: null, pixels: [], pass: false, why: [`scenario ${scenario.name} not pinned`, ...lines], particlesHidden: {} });
           continue;
         }
       } else {
@@ -136,7 +147,7 @@ try {
         const nullCounts = new Map<number, number>();
         const particlesHidden = new Map<number, number>();
         const pixels = await pixelAB(page, yaws, (s) => console.log(`[${preset} ${pose}${time === null ? '' : ' ' + time}] ${s}`), {
-          freeze: FREEZE, locate: LOCATE, rendersBeforeGrab: CASTERS ? SH_FAR_EVERY : 0, locateHiddenKey: CONTROL ? undefined : DOORWAY_CULLED_KEY,
+          freeze: FREEZE, locate: LOCATE, rendersBeforeGrab: CASTERS ? CASTER_RENDERS_BEFORE_GRAB : 0, locateHiddenKey: CONTROL ? undefined : DOORWAY_CULLED_KEY,
           beforeCapture: async (yaw) => {
             if (PARTICLES === 'hide') particlesHidden.set(yaw, await page.evaluate(hideParticlesTask()) as number);
             if (!CONTROL) return;
@@ -161,19 +172,23 @@ try {
             else if (p.callsB - p.callsA < n) why.push(`yaw ${p.yaw}: control callsB - callsA = ${p.callsB - p.callsA}, expected at least ${n} (null draws not drawn)`);
           }
         } else if (!CASTERS && pose === 'outdoor' && !pixels.some((p) => p.callsB < p.callsA)) why.push('outdoor: callsB < callsA at no heading (the cull removed nothing)');
-        let casterCulled: { a: number; b: number } | undefined;
+        let casterCulled: { a: number; b: number } | undefined, culledTotal: { a: number; b: number } | undefined, abLog: AbLogEntry[] | undefined, noise: string[] | undefined;
         if (CASTERS) {
-          // What the toggle took out of the world draw, as the stats it answered on each switch (the cull's last update on that side).
-          const log = await page.evaluate(READ_AB_LOG_SCRIPT) as Array<{ on: boolean; culled: number }>;
-          casterCulled = { a: Math.max(0, ...log.filter((l) => !l.on).map((l) => l.culled)), b: Math.max(0, ...log.filter((l) => l.on).map((l) => l.culled)) };
-          console.log(`[${preset} ${pose} ${time}] casters: furniture + object parts culled A (old rule) ${casterCulled.a}, B ${casterCulled.b}`);
-          if (pose === 'town' && !(casterCulled.b > casterCulled.a)) why.push(`town: B culled ${casterCulled.b} casters, A ${casterCulled.a} (the toggle changed nothing, so diff 0 proves nothing)`);
+          // What the toggle took out of the world draw, from the stats each switch answered (the cull's update on that side), and the state it was answered in.
+          abLog = await page.evaluate(READ_AB_LOG_SCRIPT) as AbLogEntry[];
+          const sum = summarizeAbLog(abLog, preset);
+          casterCulled = sum.casterCulled; culledTotal = sum.culledTotal;
+          console.log(`[${preset} ${pose} ${time}] casters hidden for the world draw: A (old rule) ${casterCulled.a}, B ${casterCulled.b}; furniture + object parts culled in all: A ${culledTotal.a}, B ${culledTotal.b}; ${sum.switches} switches, shadow gate off at ${sum.gateOff}`);
+          for (const pr of sum.problems) why.push(pr);
+          if (pose === 'town' && !(casterCulled.b > casterCulled.a)) why.push(`town: B hid ${casterCulled.b} casters, A ${casterCulled.a} (the toggle changed nothing, so diff 0 proves nothing)`);
+          noise = pixels.filter((p) => p.diff !== 0 || p.sameModeRepeatDiff !== 0).map(noiseLine);
+          for (const n of noise) console.log(`[${preset} ${pose} ${time}] noise ${n}`);
         }
         if (pose === 'indoor' && !after.indoorView) why.push('indoor pose: the indoor view is not active (the camera is not in a cell that sees outside); move INDOOR_TELE');
         const pass = why.length === 0;
         if (!pass) code = 1;
         console.log(`[${preset} ${pose}${time === null ? '' : ' ' + time}] ${pass ? 'PASS' : 'FAIL'} ${why.join('; ')} stats ${JSON.stringify(after.stats)}`);
-        rows.push({ preset, pose, time, ...(casterCulled ? { casterCulled } : {}), indoorView: after.indoorView, cullStats: after.stats, pixels, pass, why, particlesHidden: Object.fromEntries(particlesHidden), ...(CONTROL ? { control: CONTROL, nullDraws: Object.fromEntries(nullCounts) } : {}) });
+        rows.push({ preset, pose, time, ...(casterCulled ? { casterCulled, culledTotal, abLog, noise } : {}), indoorView: after.indoorView, cullStats: after.stats, pixels, pass, why, particlesHidden: Object.fromEntries(particlesHidden), ...(CONTROL ? { control: CONTROL, nullDraws: Object.fromEntries(nullCounts) } : {}) });
       }
     }
   }
@@ -182,8 +197,8 @@ try {
   await page.evaluate(RESTORE_PAGE_SCRIPT).catch(() => {});
   await browser.close();
 }
-mkdirSync(resolve(REPO, 'verification/perf'), { recursive: true });
-const file = resolve(REPO, `verification/perf/doorway-cull-ab-${new Date().toISOString().replace(/[:.]/g, '-')}-${TAG}.json`);
+const file = probeOutFile({ stamp: new Date().toISOString().replace(/[:.]/g, '-'), tag: TAG });
+mkdirSync(dirname(file), { recursive: true });
 writeFileSync(file, JSON.stringify({ ab: AB, times: TIMES, tele: TELE, indoorTele: INDOOR_TELE, yaws: YAWS, presets: PRESETS, timeOfDay: TIME_OF_DAY, freeze: FREEZE, locate: LOCATE, control: CONTROL || null, particles: PARTICLES, rows }, null, 1) + '\n');
 console.log('wrote', file, code === 0 ? 'ALL PASS' : code === 1 ? 'FAILED' : 'NO HOOKS');
 process.exit(code);

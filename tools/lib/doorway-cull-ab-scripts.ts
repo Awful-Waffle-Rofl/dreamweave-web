@@ -19,11 +19,25 @@ export function hookCheckScript(casters: boolean): string {
 
 /**
  * Installs `window.__abSet(b)`, the switch pixelAB flips between its A (false) and B (true) renders. AB=casters: the cull stays on, the toggle is
- * `acDebug.setCullCasters`, and every switch is logged with the culled count it answered (`window.__abLog`). Otherwise the toggle is the cull itself.
+ * `acDebug.setCullCasters`, and every switch is logged (`window.__abLog`) with the counts it answered (culled, casters hidden) and the state it was answered in. Otherwise the toggle is the cull itself.
  */
 export function abSetScript(casters: boolean): string {
   return casters
-    ? `(() => { window.acDebug.setDoorwayRectCull(true); window.__abLog = []; window.__abSet = (b) => { const r = window.acDebug.setCullCasters(!!b); window.__abLog.push({ on: !!b, culled: (r.furnitureCulled | 0) + (r.objectPartsCulled | 0) }); return r; }; })()`
+    ? `(() => {
+        window.acDebug.setDoorwayRectCull(true); window.__abLog = [];
+        // What the page holds when a switch is answered: the preset in force and whether it carries shadows (a frame-time shed lowers both), the shadow pass gate.
+        const state = () => {
+          const ac = window.__ac, out = { active: null, shadowsEffect: null, gate: null, strength: null };
+          try { const g = ac.gfx.get(); out.active = g.active; out.shadowsEffect = g.effects.shadows === true; } catch (_) {}
+          try { const i = ac.gfxDebug.info(); if (i && i.shadows) { out.gate = i.shadows.active === true; out.strength = i.shadows.strength; } } catch (_) {}
+          return out;
+        };
+        window.__abSet = (b) => {
+          const r = window.acDebug.setCullCasters(!!b);
+          window.__abLog.push({ on: !!b, culled: (r.furnitureCulled | 0) + (r.objectPartsCulled | 0), casters: r.castersHidden | 0, shadowsLive: r.shadowsLive === undefined ? null : r.shadowsLive === true, ...state() });
+          return r;
+        };
+      })()`
     : `window.__abSet = (b) => window.acDebug.setDoorwayRectCull(b)`;
 }
 
