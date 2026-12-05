@@ -346,3 +346,45 @@ export function hookPreWorldFailureToDoor(h: Controller): boolean {
 export function hookSkipsDoor(pendingEraLogin: boolean, urlAutoLogin: boolean, h: Controller): boolean {
   return h.inCharge() && (pendingEraLogin || urlAutoLogin);
 }
+
+/**
+ * The door's banner for a lost connection or an ended account session. The engine's Disconnected texts end with a
+ * next-step line that sends the player to another world (RETRY_OR_OTHER_WORLD_HINT and kin in ui/ConnectionNotices.ts);
+ * the DreamWeave door has one world, so that clause is cut: "Try again in a minute, or pick another world." becomes
+ * "Try again in a minute.", and a line that is only that advice goes. When nothing is left the text stays as it was.
+ * TODO(owner copy): the banner is the engine's own text minus the clause, not door copy.
+ */
+export function doorBannerText(text: string): string {
+  const kept = text.split('\n\n')
+    .map((p) => p.replace(/,?\s+or pick another world\b/gi, ''))
+    .filter((p) => !/pick another world/i.test(p));
+  const out = kept.join('\n\n').trim();
+  return out === '' ? text : out;
+}
+
+/** What the engine lost when it reached the door route: `account` = the server or another login ended the session. */
+export interface DoorLoss { readonly text: string; readonly account: boolean }
+
+/** The two steps routeLossToDoor orders: close the world's telemetry and state, then leave for the door. */
+export interface DoorLossSteps {
+  /** The bookkeeping raiseServerDied does for a dead session, naming the REAL end cause. Runs first. */
+  recordEnd(): void;
+  /** main.ts leaveForLauncher. */
+  leave(why: 'refused' | 'connection_lost' | 'account_ended', banner: string): void;
+}
+
+/**
+ * raiseServerDied with the door attached (in the world or before it): the door replaces the engine's Disconnected
+ * screen, with the loss text as its banner, and the player presses Play again (no automatic login). False with no
+ * door: main.ts takes its old path. `recordEnd` runs before `leave` because the world telemetry keeps only the FIRST
+ * `left` of a session (WorldReporter.left returns at once once enterAt is null): leaveForLauncher's own
+ * `endCause: 'local'` would otherwise replace the real cause. While the door already holds the screen (a second loss
+ * event for the same end) nothing is recorded again; `leave` itself answers 'already'.
+ */
+export function routeLossToDoor(h: Controller, loss: DoorLoss, steps: DoorLossSteps): boolean {
+  if (!h.inCharge()) return false;
+  const preWorld = h.preWorld();
+  if (!h.holdsScreen()) steps.recordEnd();
+  steps.leave(preWorld ? 'refused' : loss.account ? 'account_ended' : 'connection_lost', doorBannerText(loss.text));
+  return true;
+}

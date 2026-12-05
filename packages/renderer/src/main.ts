@@ -177,7 +177,7 @@ import { perfViewChatHandled, readCaptureState } from './dreamweave/perf/scenari
 import { applyStaffFlagsFromDesc, clearStaffFlags } from './dreamweave/staffFlags.js';
 import { installWarmCensus, type CensusRenderer } from './dreamweave/perf/WarmCensus.js';
 import { installHudPrewarm } from './dreamweave/perf/HudPrewarm.js';
-import { HANDOFF_COPY, frontDoorHandoff, hookDropSessionEvent, hookLogOffLeaves, hookPreWorldFailureToDoor, hookSkipsDoor } from './dreamweave/frontdoor/handoff.js';
+import { HANDOFF_COPY, frontDoorHandoff, hookDropSessionEvent, hookLogOffLeaves, hookPreWorldFailureToDoor, hookSkipsDoor, routeLossToDoor } from './dreamweave/frontdoor/handoff.js';
 import { returnFilesReady, returnHideBanner, returnLauncherShown, returnLoginAccepted, returnLoginFailed, returnPrefillAccount, returnRefreshBanner, returnTakeAutoLogin } from './dreamweave/return/wiring.js';
 import { AgentApi, agentApiEnabled, agentStopMovingNeeded, automationUiEnabled, doorFacing, fixtureReach, parseMapCoords, toGlobal as agentToGlobal, yawToCompass, type AgentHost, type AgentHostObject, type AgentPlacementSent } from './agent/AgentApi.js';
 import { createHostAttack } from './agent/hostAttack.js';
@@ -9625,8 +9625,18 @@ async function main() {
     text: string = connectionLostText(), endCause?: WorldEndCause, net?: NetDiagnostics, cause: DisconnectedCause = 'connection_lost',
   ): void => {
     if (serverDiedShown || gameUI.disconnectedScreenShown) return;
-    // DreamWeave front door: before the world the door is still up; the failure is its banner on the select screen.
-    if (hookPreWorldFailureToDoor(frontDoorHandoff)) { leaveForLauncher('refused', text); return; }
+    // DreamWeave front door: the door replaces the Disconnected screen, before the world (a failed enter) and in it (a
+    // lost connection or an ended account session): the loss is its banner on the select screen, and the player presses
+    // Play again. recordEnd runs first so the world telemetry keeps the real end cause (handoff.ts routeLossToDoor).
+    if (routeLossToDoor(frontDoorHandoff, { text, account: cause === 'account' }, {
+      recordEnd: () => {
+        worldResumePending = false;
+        worldSession.left('disconnected', endCause ? { endCause, net } : undefined);
+        pingLatencyTracker.reset();
+        gameUI.setIndicatorActive('connection', false);
+      },
+      leave: leaveForLauncher,
+    })) return;
     serverDiedShown = true;
     cancelProvenLoginRetry();
     worldResumePending = false;

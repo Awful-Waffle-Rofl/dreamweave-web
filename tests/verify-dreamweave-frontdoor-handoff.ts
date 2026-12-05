@@ -12,9 +12,11 @@ import { loadDomWindow } from './_harness/dom.js';
 import type { HeadlessListOptions, ListOutcome } from '../packages/renderer/src/dreamweave/onboarding/headlessSession.js';
 import { createFrontDoor, SESSION_WATCHDOG_MS, type FrontDoor } from '../packages/renderer/src/dreamweave/frontdoor/frontDoor.js';
 import {
-  ACE_RELEASE_MS, FrontDoorHandoff, hookDropSessionEvent, hookLogOffLeaves, hookPreWorldFailureToDoor, hookSkipsDoor,
+  ACE_RELEASE_MS, FrontDoorHandoff, hookDropSessionEvent, hookLogOffLeaves, hookPreWorldFailureToDoor, hookSkipsDoor, doorBannerText, routeLossToDoor,
   type EngineSlot, type HandoffDoor, type HandoffLogin,
 } from '../packages/renderer/src/dreamweave/frontdoor/handoff.js';
+import { WorldReporter, type WorldEvent } from '../packages/renderer/src/telemetry/WorldReporter.js';
+import { WorldSession } from '../packages/renderer/src/dreamweave/worldSession.js';
 import { HANDOFF_COPY, SELECT_COPY } from '../packages/renderer/src/dreamweave/frontdoor/copy.js';
 import type { LookPreviewLike } from '../packages/renderer/src/dreamweave/frontdoor/select/selectView.js';
 import type { FilesClientLike } from '../packages/renderer/src/dreamweave/frontdoor/filesFlow.js';
@@ -339,6 +341,94 @@ describe('the hand-off controller: back from the world', () => {
     ask(h);
     expect(h.holdsScreen()).toBe(true);
     expect(h.characterList(ENGINE_LIST, { resuming: false })).toEqual({ kind: 'ignore' });
+  });
+});
+
+describe('a lost connection or an ended account session in the world goes back to the door', () => {
+  const RETAIL = 'The server has disconnected. Please try again in a few minutes.\n\nTry again in a minute, or pick another world.';
+
+  /** main.ts's wiring: recordEnd closes the world session with the real cause, leave is leaveForLauncher's door half. */
+  function wiring(h: FrontDoorHandoff, ws: WorldSession, real: { endCause: 'socket_closed' }) {
+    const calls: string[] = [];
+    const steps = {
+      recordEnd: () => { calls.push('recordEnd'); ws.left('disconnected', real); },
+      leave: (why: string, banner: string) => {
+        calls.push(`leave:${why}`);
+        expect(h.leaving(banner)).not.toBe('old');
+        ws.left('disconnected', { endCause: 'local' }); // leaveForLauncher's own, after the real one
+      },
+    };
+    return { calls, steps };
+  }
+
+  function worldTelemetry() {
+    const events: WorldEvent[] = [];
+    const r = new WorldReporter({
+      endpoint: 'http://x/client-preworld', build: 'abc1234', trace: 'feedc0de12345678', era: () => 'eor', server: () => 'dreamweave',
+      now: () => 0, send: (_u, b) => { events.push(JSON.parse(b) as WorldEvent); },
+    });
+    return { r, events };
+  }
+
+  it('door off: nothing is routed and nothing is recorded (main.ts shows the Disconnected screen)', () => {
+    const { h } = rig();
+    const calls: string[] = [];
+    expect(routeLossToDoor(h, { text: RETAIL, account: false }, { recordEnd: () => calls.push('recordEnd'), leave: () => calls.push('leave') })).toBe(false);
+    expect(calls).toEqual([]);
+  });
+
+  it('in the world: recordEnd runs before leave, and the real end cause survives leaveForLauncher\'s own local one', async () => {
+    const { h, door } = await inWorld();
+    const { r, events } = worldTelemetry();
+    const ws = new WorldSession(() => r);
+    ws.enteredWorld();
+    const { calls, steps } = wiring(h, ws, { endCause: 'socket_closed' });
+    expect(routeLossToDoor(h, { text: RETAIL, account: false }, steps)).toBe(true);
+    expect(calls).toEqual(['recordEnd', 'leave:connection_lost']);
+    const lefts = events.filter((e) => e.outcome === 'first_minute' || e.outcome === 'world_left');
+    expect(lefts).toHaveLength(1); // the 'local' left after it reported nothing
+    expect(lefts[0]).toMatchObject({ exit: 'disconnected', endCause: 'socket_closed' });
+    expect(ws.inWorld).toBe(false);
+    // The door comes back on select with the loss as its banner, and nothing logs in by itself.
+    const a = ask(h);
+    expect(door.resumes).toEqual(['The server has disconnected. Please try again in a few minutes.\n\nTry again in a minute.']);
+    expect(a.got).toBeNull();
+    expect(h.state()).toBe('door');
+  });
+
+  it('an account-level end names account_ended; a second loss event for the same end records nothing and leaves nothing', async () => {
+    const { h, door } = await inWorld();
+    const ws = new WorldSession(() => null);
+    const { calls, steps } = wiring(h, ws, { endCause: 'socket_closed' });
+    expect(routeLossToDoor(h, { text: 'This account is signed in somewhere else.', account: true }, steps)).toBe(true);
+    ask(h);
+    expect(calls).toEqual(['recordEnd', 'leave:account_ended']);
+    // The door is up now: a late second loss is routed to the door too (never the Disconnected screen), as a no-op.
+    expect(routeLossToDoor(h, { text: 'late', account: false }, steps)).toBe(true);
+    expect(calls).toEqual(['recordEnd', 'leave:account_ended', 'leave:connection_lost']);
+    expect(door.resumes).toEqual(['This account is signed in somewhere else.']);
+  });
+
+  it('before the world it keeps its reason: refused', async () => {
+    const { h, door, clock } = rig();
+    h.attach(door);
+    h.onPlay(slotOf(TALMOR, "Tal'mor"), session());
+    ask(h);
+    await clock.advance(0);
+    expect(h.preWorld()).toBe(true);
+    const ws = new WorldSession(() => null);
+    const { calls, steps } = wiring(h, ws, { endCause: 'socket_closed' });
+    expect(routeLossToDoor(h, { text: 'It broke.', account: false }, steps)).toBe(true);
+    expect(calls).toEqual(['recordEnd', 'leave:refused']);
+  });
+
+  it('doorBannerText cuts the other-world advice and keeps the rest', () => {
+    expect(doorBannerText(RETAIL)).toBe('The server has disconnected. Please try again in a few minutes.\n\nTry again in a minute.');
+    expect(doorBannerText('Server Full\n\nWait a few minutes and try again, or pick another world.')).toBe('Server Full\n\nWait a few minutes and try again.');
+    expect(doorBannerText('The server is full. Please try again later.\n\nIf it keeps happening, pick another world.')).toBe('The server is full. Please try again later.');
+    expect(doorBannerText('The connection to the server has been lost!')).toBe('The connection to the server has been lost!');
+    expect(doorBannerText('Try again in a minute, or pick another world.')).toBe('Try again in a minute.');
+    expect(doorBannerText('Pick another world')).toBe('Pick another world'); // nothing left: unchanged
   });
 });
 
