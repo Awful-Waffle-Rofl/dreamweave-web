@@ -238,7 +238,7 @@ import { NavLinesOverlay, routeNavPoints } from './scene/NavLines.js';
 import { QuestStatusFeed } from './dreamweave/quests/questStatusFeed.js';
 import { wirePins, type PinsSession } from './dreamweave/pins/wirePins.js';
 import { PinBeamOverlay } from './dreamweave/pins/PinBeamOverlay.js';
-import { isInteriorCell } from './dreamweave/pins/pinPlacement.js';
+import { pinBeamsActive, pinViewerIndoors } from './dreamweave/pins/pinViewer.js';
 import { ThreadZoneFeed } from './dreamweave/autoplay/threadZone.js';
 import { AutoPlayController, type RoutePoint } from './dreamweave/autoplay/controller.js';
 import { routePointsToRender } from './dreamweave/autoplay/routeRender.js';
@@ -21449,18 +21449,26 @@ async function main() {
   // DreamWeave world pins (dreamweave/pins): light beams over the player's pins, updated every frame (a beam's width and a far
   // beam's place follow the camera) under the quest markers' gate. Hidden while the viewer is indoors; no pins draws nothing.
   const pinBeams = new PinBeamOverlay(sceneManager.scene);
+  {
+    // Compile the additive beam and mapped sprite programs with the other warmed ones, not mid-frame at the first pin.
+    const warm = pinBeams.warmupObject();
+    sceneManager.scene.add(warm);
+    rendererWarmup?.precompile(warm);
+  }
   const pinViewer = { x: 0, y: 0, z: 0 };
   const pinViewerTmp = new THREE.Vector3();
   function updatePinBeams(): void {
     const store = pinsSession?.store;
-    if (!isDreamWeave() || !store || !store.enabled || !gameStarted || !serverObjectManager
-      || gameUI.worldHiddenByPortalSpace || teleportBusy.value) { pinBeams.clear(); return; }
+    if (!store || !serverObjectManager || !pinBeamsActive({
+      isDreamWeave: isDreamWeave(), hasStore: true, storeEnabled: store.enabled, gameStarted, hasObjects: true,
+      worldHiddenByPortalSpace: gameUI.worldHiddenByPortalSpace, teleportBusy: teleportBusy.value,
+    })) { pinBeams.clear(); return; }
     const selfMesh = serverObjectManager.getObject(aceCharGuid ?? myPlayerGuid ?? 0)?.mesh;
     if (selfMesh) {
       selfMesh.getWorldPosition(pinViewerTmp);
       pinViewer.x = pinViewerTmp.x; pinViewer.y = pinViewerTmp.y; pinViewer.z = pinViewerTmp.z;
     } else { pinViewer.x = playerWorldX; pinViewer.y = playerFeetY; pinViewer.z = playerWorldZ; }
-    const indoors = playerInDungeon || isInteriorCell(currentSurfaceCellId >>> 0);
+    const indoors = pinViewerIndoors(playerInDungeon, currentSurfaceCellId);
     pinBeams.update(store.entries(), pinViewer, indoors, sceneManager.camera);
   }
   // Auto-play Patrol's ground markers (dreamweave/autoplay/PatrolMarkerOverlay.ts): the route's next points, placed at

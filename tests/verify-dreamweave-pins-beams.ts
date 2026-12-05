@@ -9,6 +9,7 @@ import {
   PIN_BEAM_HEIGHT, PIN_LABEL_RANGE, PIN_BEAM_NAME, PinBeamOverlay,
 } from '../packages/renderer/src/dreamweave/pins/PinBeamOverlay.js';
 import { PinStore } from '../packages/renderer/src/dreamweave/pins/pinStore.js';
+import { pinBeamsActive, pinViewerIndoors, type PinBeamGateInput } from '../packages/renderer/src/dreamweave/pins/pinViewer.js';
 
 const pin = (over: Partial<PinEntry> = {}): PinEntry => ({
   slot: 1, flags: 0, cellId: 0xa9b4ffff, x: 10, y: 20, z: 30, realmId: 0, label: 'Camp', place: '', ...over,
@@ -199,5 +200,85 @@ describe('PinBeamOverlay', () => {
     store.apply({ kind: 'snapshot', serverNowUnix: 0, entries: [pin({ slot: 2 })] });
     overlay.update(store.entries(), { x: 0, y: 0, z: 0 }, false, camera);
     expect(shown(scene)).toHaveLength(1);
+  });
+
+  it('label_factoryFails_oldTextNotReshown_noRetryPerFrame', () => {
+    const scene = new THREE.Scene();
+    let fail = false;
+    let calls = 0;
+    const overlay = new PinBeamOverlay(scene, () => {
+      calls++;
+      return fail ? null : { texture: new THREE.Texture(), width: 100, height: 50 };
+    });
+    const camera = new THREE.PerspectiveCamera(60, 1, 0.1, 4000);
+    const a = pin();
+    overlay.update([a], near(a, 41), false, camera);
+    const label = overlay.labelOf(1)!;
+    expect(label.visible).toBe(true);
+    expect(label.material.map).not.toBeNull();
+    fail = true;
+    overlay.update([a], near(a, 51), false, camera); // text changes to 50 m, the build fails
+    expect(label.visible).toBe(false);
+    expect(label.material.map).toBeNull();
+    const before = calls;
+    overlay.update([a], near(a, 52), false, camera);
+    overlay.update([a], near(a, 53), false, camera);
+    expect(calls).toBe(before);
+    expect(label.visible).toBe(false);
+    expect(overlay.beamOf(1)!.visible).toBe(true);
+    fail = false;
+    overlay.update([a], near(a, 21), false, camera); // next text change draws again
+    expect(label.visible).toBe(true);
+  });
+
+  it('warmupObject_usesOverlayMaterials', () => {
+    const { scene, overlay, camera } = setup();
+    const warm = overlay.warmupObject();
+    expect(overlay.warmupObject()).toBe(warm);
+    const meshes: THREE.Mesh[] = [];
+    const sprites2: THREE.Sprite[] = [];
+    warm.traverse((o) => {
+      if ((o as THREE.Mesh).isMesh) meshes.push(o as THREE.Mesh);
+      if ((o as THREE.Sprite).isSprite) sprites2.push(o as THREE.Sprite);
+    });
+    expect(meshes).toHaveLength(1);
+    expect(sprites2).toHaveLength(1);
+    expect(meshes[0].material).toBe(overlay.beamOf(1)!.material);
+    expect(meshes[0].geometry).toBe(overlay.beamOf(1)!.geometry);
+    expect(sprites2[0].material).toBe(overlay.labelOf(1)!.material);
+    expect(sprites2[0].material.map).not.toBeNull(); // the mapped sprite program
+    expect(meshes[0].position.y).toBeLessThan(-1000);
+    // Never pickable, and a real label replaces the placeholder map.
+    expect(meshes[0].raycast).not.toBe(THREE.Mesh.prototype.raycast);
+    const a = pin();
+    const placeholder = sprites2[0].material.map;
+    overlay.update([a], near(a, 20), false, camera);
+    expect(sprites2[0].material.map).not.toBe(placeholder);
+    scene.add(warm);
+    overlay.dispose();
+    expect(warm.parent).toBeNull();
+  });
+});
+
+describe('pinViewer', () => {
+  const on: PinBeamGateInput = {
+    isDreamWeave: true, hasStore: true, storeEnabled: true, gameStarted: true, hasObjects: true,
+    worldHiddenByPortalSpace: false, teleportBusy: false,
+  };
+  it('pinBeamsActive_allConditionsMet', () => {
+    expect(pinBeamsActive(on)).toBe(true);
+  });
+  it('pinBeamsActive_eachConditionGates', () => {
+    for (const k of ['isDreamWeave', 'hasStore', 'storeEnabled', 'gameStarted', 'hasObjects'] as const) {
+      expect(pinBeamsActive({ ...on, [k]: false }), k).toBe(false);
+    }
+    expect(pinBeamsActive({ ...on, worldHiddenByPortalSpace: true })).toBe(false);
+    expect(pinBeamsActive({ ...on, teleportBusy: true })).toBe(false);
+  });
+  it('pinViewerIndoors_matchesRadar', () => {
+    expect(pinViewerIndoors(false, 0)).toBe(false);
+    expect(pinViewerIndoors(false, 0xa9b40021)).toBe(false); // outdoor cell
+    expect(pinViewerIndoors(false, 0xa9b40100)).toBe(true); // a building cell
+    expect(pinViewerIndoors(true, 0)).toBe(true); // a dungeon
   });
 });

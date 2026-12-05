@@ -6,8 +6,8 @@
  *
  * Every object is a top-level scene child (so the indoor two-pass draw can place it by its position) with
  * userData.indoorAnchor, raycast disabled (never under the mouse) and fog off. Beams never draw while the viewer is
- * indoors. Nothing is allocated per frame once warmed: label textures are rebuilt only when their text changes
- * (distance rounded to 10 m) and the pin's world position is cached per entry.
+ * indoors. Label textures are rebuilt only when their text changes (distance rounded to 10 m) and the pin's world
+ * position is cached per entry. The one per-frame allocation left is beamPlacement's small result object: up to 5 a frame.
  */
 import * as THREE from 'three';
 import { nametagTextCanvas, nametagTextureFromCanvas, type NametagTextureFactory } from '../../scene/Nametags.js';
@@ -101,6 +101,9 @@ export class PinBeamOverlay {
   private readonly beamGeo = pinBeamGeometry();
   private readonly ringGeo = pinRingGeometry();
   private readonly added = new Set<THREE.Object3D>();
+  /** Per update: which slots have a pin to draw (reused, so a frame allocates no flag array). */
+  private readonly live = new Uint8Array(PIN_SLOT_COUNT);
+  private warm: THREE.Object3D | null = null;
   /** Label textures built since construction (tests: unchanged text builds nothing). */
   textureDraws = 0;
 
@@ -162,16 +165,17 @@ export class PinBeamOverlay {
    * `camera` gives the far plane (haze may shorten it) and the distance a far beam's width is scaled by.
    */
   update(entries: readonly PinEntry[], viewer: Vec3, viewerIndoors: boolean, camera: THREE.PerspectiveCamera): void {
-    const live = [false, false, false, false, false];
+    const live = this.live;
+    live.fill(0);
     if (!viewerIndoors) {
       for (const e of entries) {
         const i = e.slot - 1;
         if (!(i >= 0 && i < PIN_SLOT_COUNT) || !beamVisible(e, false)) continue;
-        live[i] = true;
+        live[i] = 1;
         this.place(this.slots[i], e, viewer, camera);
       }
     }
-    for (let i = 0; i < PIN_SLOT_COUNT; i++) if (!live[i]) this.hide(this.slots[i]);
+    for (let i = 0; i < PIN_SLOT_COUNT; i++) if (live[i] === 0) this.hide(this.slots[i]);
   }
 
   private place(s: Slot, e: PinEntry, viewer: Vec3, camera: THREE.PerspectiveCamera): void {
@@ -205,7 +209,16 @@ export class PinBeamOverlay {
       const text = e.label ? `${e.label} ${d}` : d;
       if (text !== s.text) {
         const t = this.textures(text, PIN_COLORS[e.slot - 1]);
-        if (!t) { s.label.visible = false; return; }
+        if (!t) {
+          // Cannot draw (no 2D canvas): show nothing rather than the previous text, and do not retry every frame
+          // (the key above is already recorded, so the next try is when the text next changes).
+          mat.map?.dispose();
+          mat.map = null;
+          mat.needsUpdate = true;
+          s.text = '';
+          s.label.visible = false;
+          return;
+        }
         this.textureDraws++;
         mat.map?.dispose();
         mat.map = t.texture;
@@ -221,12 +234,39 @@ export class PinBeamOverlay {
     this.show(s.label, true);
   }
 
+  /**
+   * A throwaway beam and label far below the world that use the SHARED slot-1 material, geometry and label material,
+   * for RendererWarmup.precompile: the additive vertex-colour material and the mapped sprite are new programs, and
+   * without it the first pin shown would compile them mid-frame. The caller adds the returned group to the scene;
+   * dispose() removes it. The label material gets a 1x1 placeholder map here (its first real label replaces it).
+   */
+  warmupObject(): THREE.Object3D {
+    if (!this.warm) {
+      const s = this.slots[0];
+      const group = new THREE.Group();
+      group.name = 'pin-beam-warmup';
+      const beam = new THREE.Mesh(this.beamGeo, s.beam.material);
+      const label = new THREE.Sprite(s.label.material);
+      if (!label.material.map) {
+        const px = new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1);
+        px.needsUpdate = true;
+        label.material.map = px;
+      }
+      for (const o of [beam, label]) { o.raycast = () => {}; o.position.set(0, -1e5, 0); }
+      group.add(beam, label);
+      this.warm = group;
+    }
+    return this.warm;
+  }
+
   /** Every beam hidden (the pool and its textures stay). */
   clear(): void {
     for (const s of this.slots) { this.hide(s); s.entry = null; }
   }
 
   dispose(): void {
+    this.warm?.removeFromParent();
+    this.warm = null;
     for (const s of this.slots) {
       this.hide(s);
       for (const o of [s.beam, s.ring, s.label]) o.removeFromParent();
