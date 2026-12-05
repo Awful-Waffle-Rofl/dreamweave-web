@@ -160,6 +160,7 @@ export function cellToGid(x: number, y: number): number | null {
 
 /** The landscape cell id under a screen point. */
 export function screenToGid(ctx: ViewContext, v: ViewState, sx: number, sy: number): number | null {
+  if (!validContext(ctx) || !finitePos(v.s) || !Number.isFinite(sx) || !Number.isFinite(sy)) return null;
   const c = screenToCell(ctx, v, sx, sy);
   return cellToGid(c.x, c.y);
 }
@@ -212,16 +213,19 @@ export function panBy(ctx: ViewContext, v: MapView, dx: number, dy: number): Map
 /** Lock on: centre on the pose and raise the scale to the lock minimum. Lock off: just release. */
 export function toggleLock(ctx: ViewContext, v: MapView, pose: Cell): MapView {
   if (v.locked) return { ...v, locked: false };
+  if (!Number.isFinite(pose.x) || !Number.isFinite(pose.y)) return v;
   return clampView(ctx, { cx: pose.x, cy: pose.y, s: Math.max(v.s, lockMinScale(ctx)), locked: true });
 }
 
 /** A pose update: when locked the centre tracks the player. */
 export function follow(ctx: ViewContext, v: MapView, pose: Cell): MapView {
+  if (!Number.isFinite(pose.x) || !Number.isFinite(pose.y)) return v;
   return v.locked ? clampView(ctx, { ...v, cx: pose.x, cy: pose.y }) : v;
 }
 
 /** Centre on a cell (a search hit or a marker click): releases the lock; the pop-out raises s to its search minimum. */
 export function centerOn(ctx: ViewContext, v: MapView, cell: Cell, minS?: number): MapView {
+  if (!Number.isFinite(cell.x) || !Number.isFinite(cell.y)) return v;
   const floor = minS ?? (ctx.mode === 'popout' ? POPOUT_BANDS.searchMinS : 0);
   return clampView(ctx, { cx: cell.x, cy: cell.y, s: Math.max(v.s, floor), locked: false });
 }

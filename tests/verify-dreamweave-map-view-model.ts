@@ -130,6 +130,28 @@ describe('NaN and zero-size guards (F1)', () => {
   });
 });
 
+describe('screenToGid and pose guards (N1, N2)', () => {
+  it('screenToGid is null on a collapsed panel, a 0x0 viewport, a bad scale or a non-finite point', () => {
+    const v: MapView = { cx: 1100.5, cy: 900.5, s: 2, locked: false };
+    expect(screenToGid(popout, v, 450, 300)).not.toBeNull();
+    expect(screenToGid({ mode: 'panel', vp: { w: 284, h: 352 }, mapW: 0 }, v, 142, 176)).toBeNull();
+    expect(screenToGid({ mode: 'popout', vp: { w: 0, h: 0 } }, v, 0, 0)).toBeNull();
+    for (const s of [NaN, 0, -1]) expect(screenToGid(popout, { ...v, s }, 450, 300)).toBeNull();
+    expect(screenToGid(popout, v, NaN, 300)).toBeNull();
+    expect(screenToGid(popout, v, 450, Infinity)).toBeNull();
+  });
+  it('a non-finite pose or target leaves the view unchanged', () => {
+    const v: MapView = { cx: 1500, cy: 700, s: 3, locked: false };
+    const l: MapView = { ...v, locked: true };
+    for (const bad of [{ x: NaN, y: 5 }, { x: 5, y: Infinity }]) {
+      expect(toggleLock(popout, v, bad)).toBe(v);
+      expect(follow(popout, l, bad)).toBe(l);
+      expect(centerOn(popout, v, bad)).toBe(v);
+    }
+    expect(toggleLock(popout, l, { x: NaN, y: NaN })).toEqual({ ...l, locked: false });
+  });
+});
+
 describe('panel resize (F2)', () => {
   it('keeps z across a mapW change', () => {
     const v: MapView = { cx: 1400, cy: 800, s: panelScale(2, 284), locked: false };
