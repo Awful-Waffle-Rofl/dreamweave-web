@@ -45,14 +45,17 @@ export function senderLinkSpan(text: string, speech: ChatLinkSender | null | und
   return { kind: 'name', start, length: name.length, value: name };
 }
 
+/** Both numbers of a pair written with a decimal point ("12.3N, 45.6E", ".5S 3.1W"): game coordinates always are. */
+const BOTH_DECIMAL = /^\d*\.\d+\s*[ns][;/, ]{0,4}\d*\.\d+\s*[ew]$/i;
+
 /**
  * Every coordinate pair in the line, found by GoArrow's matcher (`findGoCoords`), minus chat false positives:
- * a match that starts inside a longer number ("1234.5N, 67.8E" matching from "234.5N") and a pair with no
- * decimal point at all ("Cooldown 15s 2e remaining"), and a match with a letter or digit straight after it
- * ("1.5N, 2.5East": the pattern has no trailing word boundary).
+ * a match that starts inside a longer number ("1234.5N, 67.8E" matching from "234.5N"), a pair whose numbers
+ * do not BOTH have a decimal point ("Cooldown 15s 2e remaining", "Cooldown 1.5s 2e remaining", "12.3N, 45E"),
+ * and a match with a letter or digit straight after it ("1.5N, 2.5East": the pattern has no trailing word boundary).
  */
 export function coordLinks(text: string): ChatLink[] {
-  return findGoCoords(text).filter(m => !/[\d.]/.test(text.charAt(m.index - 1)) && !/[A-Za-z0-9]/.test(text.charAt(m.index + m.length)) && m.text.includes('.')).map(m => ({ kind: 'coords' as const, start: m.index, length: m.length, value: m.text }));
+  return findGoCoords(text).filter(m => !/[\d.]/.test(text.charAt(m.index - 1)) && !/[A-Za-z0-9]/.test(text.charAt(m.index + m.length)) && BOTH_DECIMAL.test(m.text)).map(m => ({ kind: 'coords' as const, start: m.index, length: m.length, value: m.text }));
 }
 
 /** Name link (if any) plus coordinate links, in line order, with any overlapping link dropped. */

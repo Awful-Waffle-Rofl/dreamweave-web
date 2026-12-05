@@ -196,6 +196,11 @@ describe('coordLinks / chatLinksFor / splitRunsForLinks', () => {
     expect(coordLinks('at 10.7N, 52.3E').map(l => l.value)).toEqual(['10.7N, 52.3E']);
     expect(coordLinks('at 0.5S 33.1W').map(l => l.value)).toEqual(['0.5S 33.1W']);
     expect(coordLinks('Cooldown 15s 2e remaining')).toEqual([]);
+    // Game coordinates carry a decimal point on BOTH numbers (owner decision, 2026-12-04).
+    expect(coordLinks('Cooldown 1.5s 2e remaining')).toEqual([]);
+    expect(coordLinks('at 12.3N, 45E')).toEqual([]);
+    expect(coordLinks('at 12N, 45.6E')).toEqual([]);
+    expect(coordLinks('at .5S 3.1W').map(l => l.value)).toEqual(['.5S 3.1W']);
     expect(coordLinks('1234.5N, 67.8E')).toEqual([]);
     expect(coordLinks('12.5.5N, 67.8E')).toEqual([]); // would start right after a '.'
   });

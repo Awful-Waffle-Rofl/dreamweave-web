@@ -299,6 +299,8 @@ describe('chat links - coordinate matches', () => {
     expect(values('(12.3N, 45.6E).')).toEqual(['12.3N, 45.6E']);
     expect(values('go 12.3N, 45.6E, then')).toEqual(['12.3N, 45.6E']);
     // No trailing word boundary in the pattern: the East of "2.5East" would otherwise be a link end.
+    expect(values('Cooldown 1.5s 2e remaining')).toEqual([]);
+    expect(values('at 12.3N, 45E')).toEqual([]);
     expect(values('1.5N, 2.5East')).toEqual([]);
     expect(values('1.5N, 2.5Ex')).toEqual([]);
     expect(values('1.5N, 2.5E2')).toEqual([]);
