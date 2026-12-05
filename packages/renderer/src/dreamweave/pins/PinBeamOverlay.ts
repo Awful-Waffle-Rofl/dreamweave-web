@@ -6,7 +6,7 @@
  *
  * Every object is a top-level scene child (so the indoor two-pass draw can place it by its position) with
  * userData.indoorAnchor, raycast disabled (never under the mouse) and fog off. Beams never draw while the viewer is
- * indoors. Label textures are rebuilt only when their text changes (distance rounded to 10 m) and the pin's world
+ * indoors. A FAR beam (beamPlacement clamps it to <= 1500 m) is drawn at far-plane depth, see patchFarBeamDepth. Label textures are rebuilt only when their text changes (distance rounded to 10 m) and the pin's world
  * position is cached per entry. The one per-frame allocation left is beamPlacement's small result object: up to 5 a frame.
  */
 import * as THREE from 'three';
@@ -39,6 +39,30 @@ const LABEL_SIZE_PER_METRE = 0.027;
 const LABEL_SIZE_MIN = 0.45;
 const LABEL_SIZE_MAX = 1.6;
 const SEGMENTS = 12;
+
+/** The vertex-shader uniform that marks a far beam, and the material.userData key holding that uniform's `{ value }`. */
+export const PIN_FAR_DEPTH_UNIFORM = 'uPinFar';
+export const PIN_FAR_DEPTH_KEY = 'pinFarDepth';
+/** Clip z/w of a far beam: 1 - 1e-6, i.e. behind everything the far plane lets be drawn (24-bit depth steps are about 6e-8). */
+export const PIN_FAR_DEPTH_Z_SCALE = 1 - 1e-6;
+/** Program cache key suffix: the patched program is shared by every slot and the warmup beam. */
+const PIN_FAR_PROGRAM_KEY = 'dwPinFar';
+const PROJECT_VERTEX_ANCHOR = '#include <project_vertex>';
+
+/**
+ * Pin a far beam to the far plane. beamPlacement draws a pin beyond its limit at that limit (<= 1500 m) along the real
+ * bearing, so with real depth any hill, mountain or horizon-ring terrain beyond 1500 m would fail the depth test against the
+ * beam and the beam would show in front of land the pin is really behind. With the flag set the clip z becomes w * (1 - 1e-6),
+ * which any drawn geometry beats; depth test stays on (so it is hidden by them) and depth write stays off (so it hides
+ * nothing). The flag is a uniform, not a define, so near and far share one program. Throws when three's anchor moved.
+ */
+export function patchFarBeamDepth(vertexShader: string): string {
+  if (!vertexShader.includes(PROJECT_VERTEX_ANCHOR)) throw new Error('pins: the beam vertex shader lost its project_vertex anchor');
+  return `uniform float ${PIN_FAR_DEPTH_UNIFORM};\n` + vertexShader.replace(
+    PROJECT_VERTEX_ANCHOR,
+    `${PROJECT_VERTEX_ANCHOR}\n  if ( ${PIN_FAR_DEPTH_UNIFORM} > 0.5 ) gl_Position.z = gl_Position.w * ${PIN_FAR_DEPTH_Z_SCALE.toFixed(7)};`,
+  );
+}
 
 /** A tube of `radius` 1 and PIN_BEAM_HEIGHT, from vertex colour `bottom` to black at the top (additive: black adds nothing). */
 function addTube(pos: number[], col: number[], idx: number[], radius: number, bottom: number): void {
@@ -118,8 +142,16 @@ export class PinBeamOverlay {
     const css = PIN_COLORS[i];
     const mat = new THREE.MeshBasicMaterial({
       color: css, vertexColors: true, transparent: true, blending: THREE.AdditiveBlending,
-      depthWrite: false, fog: false, side: THREE.DoubleSide,
+      depthTest: true, depthWrite: false, fog: false, side: THREE.DoubleSide,
     });
+    // Far beams (and only they) are drawn at far-plane depth. One uniform object per material, written in place().
+    const farFlag = { value: 0 };
+    mat.userData[PIN_FAR_DEPTH_KEY] = farFlag;
+    mat.onBeforeCompile = (shader) => {
+      shader.uniforms[PIN_FAR_DEPTH_UNIFORM] = farFlag;
+      shader.vertexShader = patchFarBeamDepth(shader.vertexShader);
+    };
+    mat.customProgramCacheKey = () => PIN_FAR_PROGRAM_KEY;
     const beam = new THREE.Mesh(this.beamGeo, mat);
     beam.name = PIN_BEAM_NAME;
     const ring = new THREE.Mesh(this.ringGeo, mat);
@@ -185,6 +217,7 @@ export class PinBeamOverlay {
     const camDist = Math.hypot(p.x - cp.x, p.y - cp.y, p.z - cp.z);
     // Constant on-screen width where the beam is far: the radius grows with the camera's distance.
     const radius = Math.max(PIN_BEAM_RADIUS, camDist * PIN_BEAM_RADIUS_PER_METRE);
+    (s.beam.material as THREE.Material).userData[PIN_FAR_DEPTH_KEY].value = p.far ? 1 : 0;
     s.beam.position.set(p.x, p.y, p.z);
     s.beam.scale.set(radius, 1, radius);
     this.show(s.beam, true);
