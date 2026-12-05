@@ -158,6 +158,17 @@ Read `NOTICE.md` for what this fork is and is not.
   inside a DAT pane must set `pointerEvents: 'auto'` on its own root, as retail's map `contentArea` does. Pin it with
   a stub pane carrying `none` and assert the nearest ancestor with a non-empty value is `auto` [obs world map panel
   review, dreamweave-web worldmap-panel 8d063ec2: every control was dead in headless Edge, all tests green].
+- On the real host `AgentHost.self()` is the last SENT movement frame (`main.ts:19048-19050`, `movementSync.lastSentFrame`),
+  not where the body is: `MovementSync.shouldSendPositionEvent` (`packages/renderer/src/network/MovementSync.ts:224-234`)
+  sends at most once a second within a cell, so `self()` can lag a run by up to about a second (4-11 m). Code that
+  judges distance, arrival or steering must read the live body (`AgentHost.bodyPosition`, `main.ts:19356`; in
+  AgentApi, `liveMe()` at `packages/renderer/src/agent/AgentApi.ts:16092`), never `self()` or `me()` [obs
+  dreamweave-web#257: Patrol ran 4-11 m past every point and turned back because `walkTo` judged arrival from `self()`].
+- A test or sim that models where `self()` is must drive the real `shouldSendPositionEvent`, including the timer
+  restart on every key press or release (`MovementSync.ts:691`, `sendMoveToState` sets `lastSentTime` without moving
+  `lastSentPosition`) and the immediate send on a cell change. A free-running 1 Hz timer understates the lag after a
+  stop and hides the bug [obs dreamweave-web#257 review: two findings were invisible to the first `patrolSim`
+  for this reason; `tests/_harness/patrolSim.ts:61` now drives the real rule].
 
 ## Enhanced graphics (dreamweave/gfx)
 
