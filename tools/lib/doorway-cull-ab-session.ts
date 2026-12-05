@@ -86,3 +86,39 @@ export function probeOutFile(o: { argv?: string[]; env?: NodeJS.ProcessEnv; home
   if (!given) return join(o.home ?? homedir(), 'perf-lab', 'probes', name);
   return /\.json$/i.test(given) ? resolve(given) : join(resolve(given), name);
 }
+
+/**
+ * The pixel half of a row's verdict. The A-vs-B diff always fails a row. The same-mode repeat (A against A, no B between) fails it only where
+ * `repeatJudged` (AB=cull, whose contract is diff 0 and repeat 0); AB=casters judges the diff alone (owner decision 2026-12-05: two live runs failed only on a 1 px
+ * repeat at noon yaw 150 with the A-vs-B diff 0 or equal to its own repeat) and carries the repeat as information (`noiseLine`, the JSON's sameModeRepeatDiff).
+ */
+export function pixelWhy(pixels: ReadonlyArray<{ yaw: number; diff: number; maxD: number; sameModeRepeatDiff: number }>, repeatJudged: boolean): string[] {
+  const why: string[] = [];
+  for (const p of pixels) {
+    if (p.diff !== 0) why.push(`yaw ${p.yaw}: diff ${p.diff} (maxD ${p.maxD})`);
+    if (repeatJudged && p.sameModeRepeatDiff !== 0) why.push(`yaw ${p.yaw}: sameModeRepeatDiff ${p.sameModeRepeatDiff} (scene not still)`);
+  }
+  return why;
+}
+
+/**
+ * Whether a row exercised the shadow half of the caster rule: every switch had the shadow gate on (the pass drew its maps from the revealed casters) and B
+ * actually hid casters. A gate that was off (dusk, a sealed interior) makes the row a test of the world draw alone; a page that does not report the gate is unknown, so not exercised.
+ */
+export function shadowHalfExercised(sum: Pick<AbLogSummary, 'casterCulled' | 'gateOff' | 'switches'>, log: readonly AbLogEntry[]): boolean {
+  return sum.switches > 0 && sum.gateOff === 0 && log.some((e) => e.gate === true) && sum.casterCulled.b > 0;
+}
+
+export interface ShadowHalfSummary { exercised: number; total: number; ok: boolean; line: string }
+
+/** The run's answer to "did any row test the shadow half?": a run where none did proves nothing about the shadow pass, so it fails. Rows with no flag (a pose that never ran) are not counted. */
+export function summarizeShadowHalf(rows: ReadonlyArray<{ preset: string; pose: string; time: number | null; shadowHalfExercised?: boolean }>): ShadowHalfSummary {
+  const flagged = rows.filter((r) => r.shadowHalfExercised !== undefined);
+  const yes = flagged.filter((r) => r.shadowHalfExercised === true);
+  const name = (r: { preset: string; pose: string; time: number | null }): string => `${r.preset} ${r.pose}${r.time === null ? '' : ' ' + r.time}`;
+  const ok = yes.length > 0;
+  return {
+    exercised: yes.length, total: flagged.length, ok,
+    line: `shadow half exercised in ${yes.length} of ${flagged.length} rows${yes.length ? ` (${yes.map(name).join(', ')})` : ''}${ok ? '' : ': NO row did, so this run says nothing about the shadow pass'}`,
+  };
+}

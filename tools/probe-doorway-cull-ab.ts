@@ -32,7 +32,9 @@
  * (dreamweave/gfx/shadows/live.ts cullHiddenCasters). Defaults change for this mode: PRESETS=high (the shadow pass only
  * exists there), TIMES=0.5,0.9533 (noon, and the dusk of the town-40fps capture; one pass of the outdoor pose per time of
  * day), no indoor pose, and one more pose, the town-40fps scenario (perf-lab/scenarios/town-40fps.json, pinned by
- * gotoScenarioTask, run once at the scenario's own time of day). Pass, per row: diff 0 and sameModeRepeatDiff 0; and at
+ * gotoScenarioTask, run once at the scenario's own time of day). Pass, per row: diff 0 (the A-vs-B diff alone: the
+ * same-mode repeat and the pure repeat are logged and written as information, not judged; owner decision 2026-12-05 after two live runs failed only on a
+ * 1 px repeat at noon yaw 150; AB=cull keeps diff 0 and repeat 0); and at
  * the town pose the toggle must have taken effect (B hid more casters than A: `castersHidden`, read from the stats
  * the toggle answers): without that a no-op toggle would pass on diff 0. The park pose logs the counts only. The page is opened with the town
  * scenario's URL switches (?degmul=, ?renderAdapt=; pinnedSessionUrl), so the degrade controller is pinned and dynamic resolution is off for every pose: with it
@@ -41,7 +43,8 @@
  * logs the preset in force, its shadow effect and the shadow gate; a row fails when a switch ran with the shadow effect off or a preset other than the row's.
  * Each capture is 4 renders (SH_FAR_EVERY, pixelAB `rendersBeforeGrab` SH_FAR_EVERY - 1 plus the capture's own): the far shadow cascade redraws every
  * SH_FAR_EVERY renders, so every capture, A, B and the repeat, holds a far map drawn under its own side and of the same age. A row with a diff or a repeat also
- * logs `diff minus repeat`; the pass rule is unchanged (both must be 0). Not run
+ * logs `diff minus repeat` as information. Each row also reports `shadowHalfExercised` (every switch had the shadow gate on and B hid casters); the run summary
+ * states how many rows did, and a run where none did fails (it would say nothing about the shadow pass). Not run
  * from CI or by the builder of the candidate: a live run, like the rest of this tool.
  *
  * Output: ~/perf-lab/probes/doorway-cull-ab-<utc>-<TAG>.json, outside the repo (`--out <dir or .json file>` or PROBE_OUT overrides).
@@ -61,7 +64,7 @@ import {
   ACTIVE_PRESET_SCRIPT, AFTER_ROW_SCRIPT, READ_AB_LOG_SCRIPT, REMOVE_NULL_DRAWS_SCRIPT, RESET_AB_LOG_SCRIPT, RESTORE_PAGE_SCRIPT, abSetScript, freezeTimeScript, hookCheckScript, presetScript,
 } from './lib/doorway-cull-ab-scripts.ts';
 import { buildNullDrawsTask } from './lib/doorway-cull-control.ts';
-import { CASTER_RENDERS_BEFORE_GRAB, failedPinLines, noiseLine, pinnedSessionUrl, probeOutFile, summarizeAbLog, type AbLogEntry } from './lib/doorway-cull-ab-session.ts';
+import { CASTER_RENDERS_BEFORE_GRAB, failedPinLines, noiseLine, pinnedSessionUrl, pixelWhy, probeOutFile, shadowHalfExercised, summarizeAbLog, summarizeShadowHalf, type AbLogEntry } from './lib/doorway-cull-ab-session.ts';
 import { gotoScenarioTask, loadScenario, yawForCompass, type PerfScenario } from './lib/perf-scenario.ts';
 
 const AB = process.env.AB ?? 'cull';
@@ -159,10 +162,9 @@ try {
         if (PARTICLES === 'hide') await page.evaluate(restoreParticlesTask());
         if (CONTROL) await page.evaluate(REMOVE_NULL_DRAWS_SCRIPT);
         const after = await page.evaluate(AFTER_ROW_SCRIPT) as { indoorView: boolean; stats: unknown };
-        const why: string[] = [];
+        // AB=casters judges the A-vs-B diff only (the repeat is information); AB=cull keeps its contract, diff 0 and repeat 0.
+        const why: string[] = pixelWhy(pixels, !CASTERS);
         for (const p of pixels) {
-          if (p.diff !== 0) why.push(`yaw ${p.yaw}: diff ${p.diff} (maxD ${p.maxD})`);
-          if (p.sameModeRepeatDiff !== 0) why.push(`yaw ${p.yaw}: sameModeRepeatDiff ${p.sameModeRepeatDiff} (scene not still)`);
           if (pose === 'indoor' && p.callsB !== p.callsA) why.push(`yaw ${p.yaw}: indoor callsB ${p.callsB} != callsA ${p.callsA}`);
         }
         if (CONTROL) {
@@ -172,23 +174,24 @@ try {
             else if (p.callsB - p.callsA < n) why.push(`yaw ${p.yaw}: control callsB - callsA = ${p.callsB - p.callsA}, expected at least ${n} (null draws not drawn)`);
           }
         } else if (!CASTERS && pose === 'outdoor' && !pixels.some((p) => p.callsB < p.callsA)) why.push('outdoor: callsB < callsA at no heading (the cull removed nothing)');
-        let casterCulled: { a: number; b: number } | undefined, culledTotal: { a: number; b: number } | undefined, abLog: AbLogEntry[] | undefined, noise: string[] | undefined;
+        let shadowHalf: boolean | undefined, casterCulled: { a: number; b: number } | undefined, culledTotal: { a: number; b: number } | undefined, abLog: AbLogEntry[] | undefined, noise: string[] | undefined;
         if (CASTERS) {
           // What the toggle took out of the world draw, from the stats each switch answered (the cull's update on that side), and the state it was answered in.
           abLog = await page.evaluate(READ_AB_LOG_SCRIPT) as AbLogEntry[];
           const sum = summarizeAbLog(abLog, preset);
           casterCulled = sum.casterCulled; culledTotal = sum.culledTotal;
-          console.log(`[${preset} ${pose} ${time}] casters hidden for the world draw: A (old rule) ${casterCulled.a}, B ${casterCulled.b}; furniture + object parts culled in all: A ${culledTotal.a}, B ${culledTotal.b}; ${sum.switches} switches, shadow gate off at ${sum.gateOff}`);
+          shadowHalf = shadowHalfExercised(sum, abLog);
+          console.log(`[${preset} ${pose} ${time}] casters hidden for the world draw: A (old rule) ${casterCulled.a}, B ${casterCulled.b}; furniture + object parts culled in all: A ${culledTotal.a}, B ${culledTotal.b}; ${sum.switches} switches, shadow gate off at ${sum.gateOff}; shadowHalfExercised ${shadowHalf}`);
           for (const pr of sum.problems) why.push(pr);
           if (pose === 'town' && !(casterCulled.b > casterCulled.a)) why.push(`town: B hid ${casterCulled.b} casters, A ${casterCulled.a} (the toggle changed nothing, so diff 0 proves nothing)`);
           noise = pixels.filter((p) => p.diff !== 0 || p.sameModeRepeatDiff !== 0).map(noiseLine);
-          for (const n of noise) console.log(`[${preset} ${pose} ${time}] noise ${n}`);
+          for (const n of noise) console.log(`[${preset} ${pose} ${time}] info (not judged) ${n}`);
         }
         if (pose === 'indoor' && !after.indoorView) why.push('indoor pose: the indoor view is not active (the camera is not in a cell that sees outside); move INDOOR_TELE');
         const pass = why.length === 0;
         if (!pass) code = 1;
         console.log(`[${preset} ${pose}${time === null ? '' : ' ' + time}] ${pass ? 'PASS' : 'FAIL'} ${why.join('; ')} stats ${JSON.stringify(after.stats)}`);
-        rows.push({ preset, pose, time, ...(casterCulled ? { casterCulled, culledTotal, abLog, noise } : {}), indoorView: after.indoorView, cullStats: after.stats, pixels, pass, why, particlesHidden: Object.fromEntries(particlesHidden), ...(CONTROL ? { control: CONTROL, nullDraws: Object.fromEntries(nullCounts) } : {}) });
+        rows.push({ preset, pose, time, ...(casterCulled ? { casterCulled, culledTotal, abLog, noise, shadowHalfExercised: shadowHalf } : {}), indoorView: after.indoorView, cullStats: after.stats, pixels, pass, why, particlesHidden: Object.fromEntries(particlesHidden), ...(CONTROL ? { control: CONTROL, nullDraws: Object.fromEntries(nullCounts) } : {}) });
       }
     }
   }
@@ -197,8 +200,14 @@ try {
   await page.evaluate(RESTORE_PAGE_SCRIPT).catch(() => {});
   await browser.close();
 }
+// AB=casters: did any row test the shadow half (gate on, casters hidden and revealed)? None did = the run proves nothing about the shadow pass, so it fails.
+const shadowHalf = CASTERS && code !== 2 ? summarizeShadowHalf(rows) : null;
+if (shadowHalf) {
+  console.log(`[summary] ${shadowHalf.line}`);
+  if (!shadowHalf.ok) code = 1;
+}
 const file = probeOutFile({ stamp: new Date().toISOString().replace(/[:.]/g, '-'), tag: TAG });
 mkdirSync(dirname(file), { recursive: true });
-writeFileSync(file, JSON.stringify({ ab: AB, times: TIMES, tele: TELE, indoorTele: INDOOR_TELE, yaws: YAWS, presets: PRESETS, timeOfDay: TIME_OF_DAY, freeze: FREEZE, locate: LOCATE, control: CONTROL || null, particles: PARTICLES, rows }, null, 1) + '\n');
+writeFileSync(file, JSON.stringify({ ab: AB, times: TIMES, tele: TELE, indoorTele: INDOOR_TELE, yaws: YAWS, presets: PRESETS, timeOfDay: TIME_OF_DAY, freeze: FREEZE, locate: LOCATE, control: CONTROL || null, particles: PARTICLES, ...(shadowHalf ? { shadowHalf } : {}), rows }, null, 1) + '\n');
 console.log('wrote', file, code === 0 ? 'ALL PASS' : code === 1 ? 'FAILED' : 'NO HOOKS');
 process.exit(code);

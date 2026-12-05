@@ -118,6 +118,10 @@ describe('probe-doorway-cull-ab page scripts run with nothing but window', () =>
     expect(src).toContain('summarizeAbLog(abLog, preset)');
     expect(src).toContain('rendersBeforeGrab: CASTERS ? CASTER_RENDERS_BEFORE_GRAB : 0');
     expect(src).toContain('probeOutFile({');
+    expect(src).toContain('pixelWhy(pixels, !CASTERS)');
+    expect(src).toContain('summarizeShadowHalf(rows)');
+    expect(src).toContain('if (!shadowHalf.ok) code = 1;');
+    expect(src).toContain('shadowHalfExercised(sum, abLog)');
     expect(src).not.toContain("verification/perf'");
   });
 

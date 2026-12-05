@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { SH_FAR_EVERY } from '../packages/renderer/src/dreamweave/gfx/shadows/constants.ts';
 import {
-  CASTER_RENDERS_BEFORE_GRAB, failedPinLines, noiseLine, pinnedSessionUrl, probeOutFile, summarizeAbLog, type AbLogEntry,
+  CASTER_RENDERS_BEFORE_GRAB, failedPinLines, noiseLine, pinnedSessionUrl, pixelWhy, probeOutFile, shadowHalfExercised, summarizeAbLog, summarizeShadowHalf, type AbLogEntry,
 } from '../tools/lib/doorway-cull-ab-session.ts';
 import { judgePins, loadScenario, type PinState } from '../tools/lib/perf-scenario.ts';
 
@@ -115,6 +115,48 @@ describe('noiseLine', () => {
     expect(noiseLine({ yaw: 180, diff: 2, sameModeRepeatDiff: 2 })).toBe('yaw 180: diff 2, same-mode repeat 2, diff minus repeat 0');
     expect(noiseLine({ yaw: 210, diff: 5, sameModeRepeatDiff: 2 })).toBe('yaw 210: diff 5, same-mode repeat 2, diff minus repeat 3');
     expect(noiseLine({ yaw: 150, diff: 0, sameModeRepeatDiff: 3 })).toBe('yaw 150: diff 0, same-mode repeat 3, diff minus repeat 0');
+  });
+});
+
+describe('pixelWhy: the A-vs-B diff always fails a row; the same-mode repeat fails it only where it is judged', () => {
+  const px = (yaw: number, diff: number, rep: number) => ({ yaw, diff, maxD: diff ? 1 : 0, sameModeRepeatDiff: rep });
+  it('AB=casters (repeat not judged): a repeat alone passes, a diff fails, a diff equal to its repeat still fails', () => {
+    expect(pixelWhy([px(150, 0, 1)], false)).toEqual([]); // the live noon yaw 150 case
+    expect(pixelWhy([px(150, 2, 0)], false)).toEqual(['yaw 150: diff 2 (maxD 1)']);
+    expect(pixelWhy([px(180, 2, 2)], false)).toEqual(['yaw 180: diff 2 (maxD 1)']);
+  });
+  it('AB=cull (repeat judged): its contract is unchanged, diff 0 and repeat 0', () => {
+    expect(pixelWhy([px(150, 0, 1)], true)).toEqual(['yaw 150: sameModeRepeatDiff 1 (scene not still)']);
+    expect(pixelWhy([px(180, 2, 2)], true)).toEqual(['yaw 180: diff 2 (maxD 1)', 'yaw 180: sameModeRepeatDiff 2 (scene not still)']);
+    expect(pixelWhy([px(150, 0, 0)], true)).toEqual([]);
+  });
+});
+
+describe('shadowHalfExercised and summarizeShadowHalf: a run that never drew the shadow pass from the revealed casters proves nothing about it', () => {
+  const e = (gate: boolean | null): AbLogEntry => ({ on: true, culled: 1, casters: 3, shadowsLive: true, active: 'high', shadowsEffect: true, gate });
+  const sum = (log: AbLogEntry[]) => summarizeAbLog(log, 'high');
+  it('true only when every switch had the gate on and B hid casters', () => {
+    const on = [{ ...e(true), on: false, casters: 0 }, e(true)];
+    expect(shadowHalfExercised(sum(on), on)).toBe(true);
+    const mixed = [{ ...e(true), on: false, casters: 0 }, e(false)];
+    expect(shadowHalfExercised(sum(mixed), mixed)).toBe(false); // gate off at one switch
+    const unknown = [{ ...e(null), on: false, casters: 0 }, e(null)];
+    expect(shadowHalfExercised(sum(unknown), unknown)).toBe(false); // the page does not report the gate
+    const none = [{ ...e(true), on: false, casters: 0 }, { ...e(true), casters: 0 }];
+    expect(shadowHalfExercised(sum(none), none)).toBe(false); // B hid no caster: nothing for the pass to reveal
+    expect(shadowHalfExercised(sum([]), [])).toBe(false);
+  });
+  const row = (pose: string, time: number | null, x?: boolean) => ({ preset: 'high', pose, time, ...(x === undefined ? {} : { shadowHalfExercised: x }) });
+  it('the run is ok when any row exercised it, and says which', () => {
+    const s = summarizeShadowHalf([row('outdoor', 0.5, true), row('outdoor', 0.9533, false), row('town', 0.9533, false)]);
+    expect(s).toMatchObject({ exercised: 1, total: 3, ok: true });
+    expect(s.line).toBe('shadow half exercised in 1 of 3 rows (high outdoor 0.5)');
+  });
+  it('the run fails when no row did, and rows that never ran are not counted', () => {
+    const s = summarizeShadowHalf([row('outdoor', 0.5, false), row('town', null)]);
+    expect(s).toMatchObject({ exercised: 0, total: 1, ok: false });
+    expect(s.line).toMatch(/0 of 1 rows: NO row did/);
+    expect(summarizeShadowHalf([]).ok).toBe(false);
   });
 });
 
