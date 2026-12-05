@@ -2591,23 +2591,35 @@ export class ServerObjectManager {
    * server speaks of it again (UpdatePosition, a movement, a vector, a state,
    * an ObjDesc): the server still counts it as known and sends no new
    * CreateObject. Taken once; null when the guid was never let go (or the
-   * server deleted it since, or it is held again). A message stamped with an
-   * OLDER instance than the record's is for an object that is gone
-   * (NETBLOB_OLD_INSTANCE): it takes nothing and leaves the record.
+   * server deleted it since, or it is held again). Only a message of the
+   * record's own instance (or one with no stamp) takes it: an OLDER one is for
+   * an object that is gone (NETBLOB_OLD_INSTANCE), a NEWER one is for an
+   * instance whose CreateObject is still to come (retail queues it, as
+   * HandleVectorUpdate @ 00453480 does for an older object). Both leave the
+   * record.
    */
   takeReleasedRecord(guid: number, messageInstance?: number): CreateObjectData | null {
     const g = guid >>> 0;
     const rec = this.maintReleased.get(g);
     if (!rec) return null;
     const recInstance = rec.timestamps?.[PhysicsTimestamp.Instance];
-    if (messageInstance !== undefined && recInstance !== undefined && isSequenceNewer(recInstance, messageInstance)) return null;
+    if (messageInstance !== undefined && recInstance !== undefined && (messageInstance & 0xffff) !== (recInstance & 0xffff)) return null;
     this.maintReleased.delete(g);
     return this.objects.has(guid) ? null : rec;
   }
 
-  /** The server deleted `guid` (a DeleteObject): a copy ObjectMaint let go is not to come back. */
-  forgetReleased(guid: number): void {
-    this.maintReleased.delete(guid >>> 0);
+  /**
+   * The server deleted `guid` (a DeleteObject): a copy ObjectMaint let go is not
+   * to come back. A delete stamped with an OLDER instance than the record's is
+   * for an object that is already gone and leaves the newer record.
+   */
+  forgetReleased(guid: number, messageInstance?: number): void {
+    const g = guid >>> 0;
+    const rec = this.maintReleased.get(g);
+    if (!rec) return;
+    const recInstance = rec.timestamps?.[PhysicsTimestamp.Instance];
+    if (messageInstance !== undefined && recInstance !== undefined && isSequenceNewer(recInstance, messageInstance)) return;
+    this.maintReleased.delete(g);
   }
 
   /** The released records of the items `holderGuid` held (they went with it): re-made with it. */

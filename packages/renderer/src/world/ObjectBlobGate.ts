@@ -124,12 +124,13 @@ export interface ObjectBlobGateDeps {
   /**
    * Re-make an object ObjectMaint let go of (and the items it held) through the
    * create path, so it has a world record again; true when one was made.
-   * `instanceSequence` is the message's stamp: an older one than the kept
-   * record's re-makes nothing. Absent: no revive.
+   * `instanceSequence` is the message's stamp: one that differs from the kept
+   * record's (older, or newer and so waiting for its own create) re-makes
+   * nothing. Absent: no revive.
    */
   reviveReleased?(guid: number, instanceSequence?: number): boolean;
-  /** Drop the kept record of a released object (the server deleted it). Absent: nothing kept. */
-  forgetReleased?(guid: number): void;
+  /** Drop the kept record of a released object (the server deleted it; an older instance's delete keeps it). Absent: nothing kept. */
+  forgetReleased?(guid: number, instanceSequence?: number): void;
   isNewer(a: number, b: number): boolean;
   now(): number;
   /** A message dropped as NETBLOB_OLD_INSTANCE (its stamp, the object's) — logged by the owner. */
@@ -150,7 +151,8 @@ export function createObjectBlobGate(deps: ObjectBlobGateDeps): ObjectBlobGate {
       let instance = deps.worldInstance(guid);
       if (instance === null) {
         if (deps.knownWithoutWorldRecord(guid)) return false;
-        if (onUnknown === 'forget') deps.forgetReleased?.(guid);
+        // The delete itself still queues below, as retail's QueueBlobForObject does: only the kept record goes.
+        if (onUnknown === 'forget') deps.forgetReleased?.(guid, instanceSequence);
         // The revive runs the create path, whose replay of what was queued
         // for the guid comes first, so the order of arrival holds.
         else if (onUnknown === 'revive' && deps.reviveReleased?.(guid, instanceSequence)) instance = deps.worldInstance(guid);

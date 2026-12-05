@@ -72,6 +72,8 @@ function client() {
   const queue = new PendingPlayScripts();
   let now = 0;
   const revived: number[] = [];
+  /** main.ts knownWithoutWorldRecord: our pack, an open chest's contents. */
+  const knownElsewhere = new Set<number>();
   const handleCreate = (data: CreateObjectData): void => {
     if (data.physicsParentId && gate.deferUntilKnown(data.physicsParentId, () => handleCreate(data))) return;
     som.createObject(data);
@@ -80,12 +82,12 @@ function client() {
   const gate = createObjectBlobGate({
     queue,
     worldInstance: (guid) => { const o = som.getObject(guid); return o ? o.instanceSequence : null; },
-    knownWithoutWorldRecord: () => false,
+    knownWithoutWorldRecord: (guid) => knownElsewhere.has(guid),
     isNewer: isSequenceNewer,
     now: () => now,
     // main.ts: the same two lines, over its handleObjectCreateOrUpdate.
     reviveReleased: (guid, instanceSequence) => som.reviveReleased(guid, (rec) => { revived.push(rec.guid >>> 0); handleCreate(rec); }, instanceSequence),
-    forgetReleased: (guid) => som.forgetReleased(guid),
+    forgetReleased: (guid, instanceSequence) => som.forgetReleased(guid, instanceSequence),
   });
   const applied: string[] = [];
   const handlers = gateObjectHandlers({
@@ -99,7 +101,7 @@ function client() {
   }, gate);
   const pump = (): void => queue.pump(now, (g) => !!som.getObject(g));
   return {
-    som, queue, handlers, handleCreate, applied, revived, pump,
+    som, queue, handlers, handleCreate, applied, revived, pump, knownElsewhere,
     /** ObjectMaint's upkeep at `t` seconds, `loaded` naming the cells in view. */
     maint: (loaded: (cell: number) => boolean, t: number) => { now = t * 1000; som.updateObjectMaint(loaded, t); },
     at: (t: number) => { now = t * 1000; },
@@ -226,9 +228,54 @@ describe('BUG.released-object-revive-behind-gate', () => {
     c.handlers.onObjectDelete!({ guid: BULWARK, instanceSequence: 5 });
     expect(c.som.releasedRecordCount).toBe(0);
     expect(c.revived).toEqual([]);
+    // Deliberate: the delete itself still queues, as retail's QueueBlobForObject does; only the record goes.
+    expect(c.queue.size).toBe(1);
     c.handlers.onUpdatePosition!(posMsg(BULWARK, CELL_NEAR, 9));
     expect(c.som.getObject(BULWARK)).toBeUndefined();
     expect(c.revived).toEqual([]);
+  });
+
+  it('a DeleteObject of an OLDER instance keeps the newer record; one of its own instance drops it', () => {
+    const c = releasedFellow(); // record instance 5
+    c.handlers.onObjectDelete!({ guid: BULWARK, instanceSequence: 3 });
+    expect(c.som.releasedRecordCount).toBe(1);
+    c.handlers.onObjectDelete!({ guid: BULWARK, instanceSequence: 5 });
+    expect(c.som.releasedRecordCount).toBe(0);
+  });
+
+  it('a message for a NEWER instance than the record queues for that instance\'s create and keeps the record (no stale ghost)', () => {
+    const c = releasedFellow(); // record instance 5
+    c.handlers.onUpdatePosition!(posMsg(BULWARK, CELL_NEAR, 9, 6));
+    expect(c.som.getObject(BULWARK)).toBeUndefined();
+    expect(c.revived).toEqual([]);
+    expect(c.queue.size).toBe(1);
+    expect(c.som.releasedRecordCount).toBe(1);
+    // its own create arrives: the queued position applies to the new instance, and the old record goes
+    c.handleCreate(createData(BULWARK, { name: 'Claude Bulwark', timestamps: stamps({ Instance: 6 }) }));
+    expect(c.som.getObject(BULWARK)?.instanceSequence).toBe(6);
+    expect(c.applied).toEqual([`position ${BULWARK.toString(16)}`]);
+    expect(c.som.releasedRecordCount).toBe(0);
+  });
+
+  it('an object the client knows without a world record is not revived from a stale record', () => {
+    const c = releasedFellow();
+    c.knownElsewhere.add(BULWARK);
+    c.handlers.onUpdatePosition!(posMsg(BULWARK, CELL_NEAR, 9));
+    expect(c.revived).toEqual([]);
+    expect(c.som.getObject(BULWARK)).toBeUndefined();
+    expect(c.som.releasedRecordCount).toBe(1);
+    expect(c.applied).toEqual([`position ${BULWARK.toString(16)}`]); // applied as for any known-elsewhere guid
+  });
+
+  it('a ParentEvent with both the holder\'s and the item\'s records kept re-makes the item once, with the holder', () => {
+    const c = releasedFellow(true);
+    c.handlers.onParentEvent!({ creatureGuid: BULWARK, wieldedGuid: SWORD, parentLocation: 1, placement: 0, instanceSequence: 5, positionSequence: 2 } as never);
+    expect(c.revived).toEqual([BULWARK, SWORD]);
+    expect(c.applied).toEqual([`parent ${BULWARK.toString(16)}`]);
+    expect([...c.som.getAllObjects().keys()].sort()).toEqual([BULWARK, SWORD].sort());
+    expect(c.som.getObject(SWORD)?.wielderId).toBe(BULWARK);
+    expect(c.som.releasedRecordCount).toBe(0);
+    expect(c.queue.size).toBe(0);
   });
 
   it('a position, then a delete: re-made, then removed, in arrival order', () => {

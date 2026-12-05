@@ -10659,7 +10659,7 @@ async function main() {
       queue: pendingPlayScripts,
       // BUG.released-object-revive-behind-gate - the gate asks before it queues (see reviveReleased below).
       reviveReleased: (guid, instanceSequence) => reviveReleased(guid, instanceSequence),
-      forgetReleased: (guid) => serverObjectManager?.forgetReleased(guid),
+      forgetReleased: (guid, instanceSequence) => serverObjectManager?.forgetReleased(guid, instanceSequence),
       worldInstance: (guid) => {
         const o = serverObjectManager?.getObject(guid);
         return o ? o.instanceSequence : null;
