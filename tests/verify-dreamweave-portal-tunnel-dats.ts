@@ -266,7 +266,9 @@ describe.skipIf(!HAS_PORTAL)('worker tunnel over the real DATs: material parity 
       expect(W.sampler.textureSamplerPrefs.values).toEqual({ textureFiltering: 1, landscapeTextureDetail: 2, environmentTextureDetail: 1 });
       expect(W.lighting.currentObjectAmbientScale()).toBe(1);
       const { r: worker, out } = workerTunnel(W, state, assets, ambient);
-      expect(out).toEqual([{ type: 'ready' }]); // no miss, no failure: the warm draw and the first view drew
+      // No miss, no failure: the warm draw and the first view drew. 'drawn' (dreamweave-web #123, 5edc1b22)
+      // follows 'ready' once the mount's first frame is drawn and passed the miss check; this begin sends no mount number.
+      expect(out).toEqual([{ type: 'ready' }, { type: 'drawn' }]);
       expect(W.state.captureTunnelRenderState()).toEqual(state);
       expect(W.lighting.currentObjectAmbientScale()).toBe(ambient);
       // The main thread's tunnel at the same pinned time.
