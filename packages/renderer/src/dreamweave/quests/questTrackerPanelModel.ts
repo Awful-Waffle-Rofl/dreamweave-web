@@ -12,6 +12,7 @@ export const TRACKER_EMPTY_HINT = 'Pick a random quest, or choose one from the q
 export const TRACKER_GUIDE_MISSING_TEXT = 'This quest has no step guide yet.';
 export const TRACKER_COMPLETE_TEXT = 'Complete';
 export const TRACKER_HIDDEN_STEP_TEXT = '?';
+export const TRACKER_MARK_COMPLETE_TEXT = 'Mark complete';
 
 export type TrackerMode = 'disabled' | 'empty' | 'quest';
 export type TrackerMark = 'done' | 'current' | 'todo' | 'hidden';
@@ -33,6 +34,8 @@ export interface TrackerView {
   exclusive: boolean;
   complete: boolean;
   guideMissing: boolean;
+  /** True while the guide finishes manually and is not complete: the overlay shows "Mark complete". */
+  manualFinish: boolean;
   /** "Available again in 14h 5m" when the Cooldown flag is set, else null. */
   cooldownText: string | null;
   /** "Source: <attribution>" when the Attributed flag is set and the server sent one, else null. */
@@ -45,7 +48,7 @@ export interface TrackerView {
 }
 
 const EMPTY_VIEW: TrackerView = {
-  mode: 'empty', title: '', questId: '', exclusive: false, complete: false, guideMissing: false,
+  mode: 'empty', title: '', questId: '', exclusive: false, complete: false, guideMissing: false, manualFinish: false,
   cooldownText: null, attributionText: null, wikiUrl: '', rows: [], pinLine: null,
 };
 
@@ -128,7 +131,7 @@ export function buildTrackerView(state: TrackerState | null, disabled: boolean, 
     };
   });
   return {
-    mode: 'quest', title: q.title, questId: q.questId, exclusive: q.exclusive, complete: q.complete, guideMissing: q.guideMissing,
+    mode: 'quest', title: q.title, questId: q.questId, exclusive: q.exclusive, complete: q.complete, guideMissing: q.guideMissing, manualFinish: q.manualFinish && !q.complete,
     wikiUrl: safeWikiUrl(q.wikiUrl), rows, pinLine: questPinLine(state, disabled), ...questFlagsView(q, state, localNowMs),
   };
 }

@@ -12,7 +12,7 @@
  *  - wireQuestTrackerSession(): the main.ts call sites (login complete, teardown, events) behind the edition gate.
  */
 import {
-  OP_LOG, OP_RANDOM, OP_TRACK, OP_UNTRACK, QUEST_TRACKER_REQUEST, QUEST_TRACKER_SUBSCRIBE, QUEST_TRACKER_UPDATE, QUEST_TRACKER_VERSION,
+  OP_DONE, OP_LOG, OP_RANDOM, OP_TRACK, OP_UNTRACK, QUEST_TRACKER_REQUEST, QUEST_TRACKER_SUBSCRIBE, QUEST_TRACKER_UPDATE, QUEST_TRACKER_VERSION,
   buildRequest, buildSubscribe, parseQuestTrackerUpdate, type QuestTrackerOp,
 } from './questTracker.js';
 import { buildOpcodeMessage } from './feedMessage.js';
@@ -86,6 +86,8 @@ export class QuestTrackerFeed {
   track(questId: string): boolean { return this.request(OP_TRACK, 0, questId); }
   /** Stop tracking the primary quest. The reply is a Tracker update. */
   untrack(): boolean { return this.request(OP_UNTRACK, 0, ''); }
+  /** Finish the tracked guide by hand (op 5). Only while the quest's ManualFinish flag is set. The reply is a Tracker update. */
+  done(): boolean { return this.request(OP_DONE, 0, ''); }
   /** Ask the server to pick a quest. The reply is a Tracker update. */
   random(): boolean { return this.request(OP_RANDOM, 0, ''); }
   /** Ask for a zero-based page of the quest log. The reply is a Log update. */

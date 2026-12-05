@@ -19,6 +19,8 @@ for (const line of readFileSync(resolve(__dirname, 'fixtures/dreamweave-quest-tr
   if (m) GOLDEN[m[1]] = fromHex(m[2]);
 }
 const NOW = 1795000000;
+/** The quest block's flags byte: 12-byte header, then the u16 block length. */
+const HEADER_FLAGS_AT = 14;
 
 const ok = (b: Uint8Array): QuestTrackerUpdate => {
   const r = parseQuestTrackerUpdate(b);
@@ -59,6 +61,10 @@ describe('quest tracker v1: constants and encoders', () => {
     expect(Array.from(buildRequest(3))).toEqual([1, 0, 0, 0, 3, 0, 0, 0, 0, 0]);
     expect(Array.from(buildRequest(4, 258))).toEqual([1, 0, 0, 0, 4, 0, 2, 1, 0, 0]);
   });
+  it('request body: Done (op 5) is the doc golden, with an empty questId', () => {
+    expect(Array.from(buildRequest(5))).toEqual(Array.from(GOLDEN.requestDone));
+    expect(Array.from(buildRequest(5))).toEqual([1, 0, 0, 0, 5, 0, 0, 0, 0, 0]);
+  });
   it('request message carries the opcode', () => {
     expect(Array.from(buildRequestMessage(4, 1)).slice(0, 8)).toEqual([0x0e, 0, 0x57, 0x44, 1, 0, 0, 0]);
   });
@@ -85,7 +91,7 @@ describe('quest tracker v1: golden messages', () => {
     expect(m.kind).toBe('tracker');
     expect(m.serverNowUnix).toBe(NOW);
     expect(m.quest).toEqual({
-      hasQuest: true, exclusive: false, complete: false, cooldown: false, attributed: true, guideMissing: false,
+      hasQuest: true, exclusive: false, complete: false, cooldown: false, attributed: true, guideMissing: false, manualFinish: false,
       tier: 1, currentStep: 0, availableAtUnix: 0,
       questId: 'TrainingAcademy', title: 'Training Academy', wikiUrl: 'https://wiki.example/Training_Academy', attribution: 'Fandom',
     });
@@ -129,13 +135,30 @@ describe('quest tracker v1: golden messages', () => {
       { primary: false, started: false, complete: true, cooldown: true, exclusive: false, eligible: false, tier: 2, levelMin: 40, levelMax: 60, availableAtUnix: 1795003600, questId: 'Mite_Maze', title: 'Mite Maze' },
     ]);
   });
+  it('Tracker, ManualFinish (flags 0x41): bit6 read, Complete clear; after Done (0x05): Complete set, ManualFinish clear', () => {
+    expect(GOLDEN.trackerManualFinish[HEADER_FLAGS_AT]).toBe(0x41);
+    expect(GOLDEN.trackerManualFinishDone[HEADER_FLAGS_AT]).toBe(0x05);
+    const before = ok(GOLDEN.trackerManualFinish) as QuestTrackerTracker;
+    expect(before.quest).toMatchObject({ hasQuest: true, complete: false, manualFinish: true, tier: 2, currentStep: 0, questId: 'Walk_About', title: 'Walk About' });
+    expect(before.steps).toEqual([{ state: 'current', optional: false, manual: true, counter: null, npcWcid: null, text: 'Walk the old road' }]);
+    expect(before.pin).toBeNull();
+    const after = ok(GOLDEN.trackerManualFinishDone) as QuestTrackerTracker;
+    expect(after.quest).toMatchObject({ hasQuest: true, complete: true, manualFinish: false, currentStep: null });
+    expect(after.steps).toEqual([{ state: 'done', optional: false, manual: true, counter: null, npcWcid: null, text: 'Walk the old road' }]);
+  });
+  it('an unknown flag bit (bit7) is ignored and bit6 alone does not set Complete', () => {
+    const b = Uint8Array.from(GOLDEN.trackerManualFinish);
+    b[HEADER_FLAGS_AT] = 0xc1;
+    const m = ok(b) as QuestTrackerTracker;
+    expect(m.quest).toMatchObject({ hasQuest: true, manualFinish: true, complete: false });
+  });
   it('Disabled', () => {
     expect(ok(GOLDEN.disabled)).toEqual({ version: 1, kind: 'disabled', serverNowUnix: NOW });
   });
   // The six goldens below are the server's pins from WaffleACE #2530 (c681550b3). Expected values are the server test's builders.
   const HIVE_URL = 'https://wiki.example/Hive_Cleanup';
   const hiveQuest = (over: Record<string, unknown> = {}) => ({
-    hasQuest: true, exclusive: false, complete: false, cooldown: false, attributed: false, guideMissing: false, tier: 1, currentStep: 0, availableAtUnix: 0,
+    hasQuest: true, exclusive: false, complete: false, cooldown: false, attributed: false, guideMissing: false, manualFinish: false, tier: 1, currentStep: 0, availableAtUnix: 0,
     questId: 'Hive_Cleanup', title: 'Hive Cleanup', wikiUrl: HIVE_URL, attribution: '', ...over,
   });
   it('IndoorMarker pin: mode, no flags, the indoor cell, the Foreman label, a Done step and the Npc step', () => {
@@ -173,7 +196,7 @@ describe('quest tracker v1: golden messages', () => {
   it('GuideMissing: no tier, the id, title and wiki URL kept, no steps, no pin', () => {
     const m = ok(GOLDEN.trackerGuideMissing) as QuestTrackerTracker;
     expect(m.quest).toEqual({
-      hasQuest: true, exclusive: false, complete: false, cooldown: false, attributed: false, guideMissing: true, tier: 0, currentStep: null, availableAtUnix: 0,
+      hasQuest: true, exclusive: false, complete: false, cooldown: false, attributed: false, guideMissing: true, manualFinish: false, tier: 0, currentStep: null, availableAtUnix: 0,
       questId: 'Old_Quest', title: 'Old Quest', wikiUrl: 'https://wiki.example/Old_Quest', attribution: '',
     });
     expect(m.steps).toEqual([]);
@@ -479,18 +502,22 @@ describe('quest tracker v1: feed', () => {
     expect(feed.untrack()).toBe(false);
     expect(feed.random()).toBe(false);
     expect(feed.log(2)).toBe(false);
+    expect(feed.done()).toBe(false);
     expect(sent.length).toBe(0);
     feed.subscribeOnce();
     expect(feed.track('Mite_Maze')).toBe(true);
     expect(feed.untrack()).toBe(true);
     expect(feed.random()).toBe(true);
     expect(feed.log(2)).toBe(true);
+    expect(feed.done()).toBe(true);
     expect(sent.slice(1).map((b) => Array.from(b))).toEqual([
       Array.from(buildRequestMessage(1, 0, 'Mite_Maze')),
       Array.from(buildRequestMessage(2)),
       Array.from(buildRequestMessage(3)),
       Array.from(buildRequestMessage(4, 2)),
+      Array.from(buildRequestMessage(5)),
     ]);
+    expect(Array.from(sent[sent.length - 1].subarray(4))).toEqual(Array.from(GOLDEN.requestDone));
   });
   it('request limiter: the 9th Request inside 2 s is refused and sends nothing; the window rolls', () => {
     let t = 10_000;
