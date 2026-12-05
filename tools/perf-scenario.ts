@@ -65,7 +65,7 @@ async function cmdGoto(name: string): Promise<number> {
   const base = gameUrl({ role: 'perf', cb: 'perf-scenario', params: [] });
   const params = withToolDiagnostics(base, [['degmul', String(s.pins.degmul)], ['renderAdapt', String(s.pins.renderAdapt)], ...paramArgs()]);
   const url = gameUrl({ role: 'perf', cb: 'perf-scenario', params });
-  // A scenario with population.spawn sends @createliveops / @teleloc / @delete: local server only, never attached, no override (before any login).
+  // A scenario with population.spawn sends @createliveops / @teleloc / @delete: local server only, no override. The URL is judged here, before any login; the page's own connection (an attached browser included) is judged after it, before the first command.
   if (hasCrowd(s)) {
     try { assertLocalCrowdTarget(url); } catch (e) {
       if (e instanceof CrowdTargetError) { console.error(`[perf-scenario] ${name}: refused: ${e.message}`); return 2; }

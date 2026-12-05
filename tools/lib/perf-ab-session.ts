@@ -63,6 +63,24 @@ export function populationDriftOf(before: Fingerprint | null, after: Fingerprint
   return comparable(before, after, s.population.expect?.tolerancePct ?? DEFAULT_POP_TOLERANCE_PCT, DEFAULT_MIN_ABS, Object.keys(s.population.expect?.byWcid ?? {})).reasons;
 }
 
+/** The pause before the confirming read when the post-window fingerprint differs (a creature momentarily out of view is not drift). */
+export const DRIFT_CONFIRM_GAP_MS = 1500;
+
+/**
+ * The drift verdict for a recorder window: read the end fingerprint; when it differs from `before`, wait DRIFT_CONFIRM_GAP_MS and read ONCE more, and flag
+ * drift only if that still differs (an expected wcid that is gone for one read, a scenario like town-40fps that expects 8 wcids at exactly 1 each, must not
+ * drop a healthy session). Returns the confirming read's fingerprint as `after`. `readAfter` answers null when the population cannot be read.
+ */
+export async function confirmedWindowDrift(
+  before: Fingerprint | null, readAfter: () => Promise<Fingerprint | null>, s: Pick<PerfScenario, 'population'>, sleep: (ms: number) => Promise<void>, gapMs: number = DRIFT_CONFIRM_GAP_MS,
+): Promise<{ drift: string[]; after: Fingerprint | null }> {
+  const first = await readAfter();
+  if (populationDriftOf(before, first, s).length === 0) return { drift: [], after: first };
+  await sleep(gapMs);
+  const second = await readAfter();
+  return { drift: populationDriftOf(before, second, s), after: second };
+}
+
 /**
  * Refuse a session that would spawn a crowd anywhere but the LOCAL server: when any scenario has population.spawn, the game URL must pass
  * assertLocalCrowdTarget (loopback bridge, no override; an attached browser is fine, the page's own connection is checked after the login by
@@ -110,9 +128,8 @@ async function measureScenario(page: Page, s: PerfScenario, req: SessionRequest,
   }
   if (!rec || rec.frames.length === 0) throw new RunStop(3, `${s.name}: the frame recorder recorded no frames`);
   // One more fingerprint now the window is over: a crowd that wandered off, expired (lifespan) or was joined by a stranger while it recorded is a different scene.
-  let after: Fingerprint | null = null;
-  try { const p = await readPopulationTask(pp); if (p.center) after = fingerprint(p.objects, p.center, radius); } catch { /* unreadable = drift, below */ }
-  const populationDrift = populationDriftOf(settled.fingerprint, after, s);
+  const readAfter = async (): Promise<Fingerprint | null> => { try { const p = await readPopulationTask(pp); return p.center ? fingerprint(p.objects, p.center, radius) : null; } catch { return null; /* unreadable = drift, below */ } };
+  const { drift: populationDrift, after } = await confirmedWindowDrift(settled.fingerprint, readAfter, s, (ms) => page.waitForTimeout(ms));
   if (populationDrift.length) log(`[perf-ab] ${s.name}: the population drifted during the recorder window (${populationDrift.join('; ')}); the scenario is marked drifted`);
   const crowd = spawned as CrowdSpawnResult | null;
   const data: SessionScenarioData = {

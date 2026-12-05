@@ -18,7 +18,7 @@
  *    crowd is meant to outlive a session), so a crashed run cannot leave a crowd behind for more than that.
  *  - `@delete` (Envoy), through the game: the session's cleanup (cleanupCrowdTask) and `perf-world-reset --crowd <scenario>`.
  *
- * LOCAL ONLY, NO OVERRIDE. assertLocalCrowdTarget refuses any non-loopback target and any --attach / AC_ATTACH, and AC_ALLOW_REMOTE is NOT honoured
+ * LOCAL ONLY, NO OVERRIDE. assertLocalCrowdTarget refuses any non-loopback target, and AC_ALLOW_REMOTE is NOT honoured
  * (owner rule: spawning is local only). Every tool that spawns calls it before enterWorld (a source-scan test pins that).
  *
  * THE LEDGER. Each confirmed spawn's guid is written to /home/danie/perf-lab/crowd/<scenario>.json BEFORE the next spot, and cleanup deletes only
@@ -62,7 +62,7 @@ export const DEFAULT_CROWD_LEDGER_DIR = join(homedir(), 'perf-lab', 'crowd');
 export class CrowdSpawnError extends Error {
   constructor(message: string) { super(message); this.name = 'CrowdSpawnError'; }
 }
-/** The target is not the local server (or the tool is attached to someone else's browser): nothing is sent. */
+/** The target is not provably the local server (the URL, or the bridge the page actually holds): nothing is sent. */
 export class CrowdTargetError extends Error {
   constructor(message: string) { super(message); this.name = 'CrowdTargetError'; }
 }
@@ -94,22 +94,31 @@ export function bridgeTargetJs(): string {
 
 export interface BridgeTargetRead { bridge: string | null; href: string | null }
 
-/** Why the page's connection is not provably local (a message), or null when it is. The held bridge URL decides; with none, the page URL's bridge= (else its host); with neither, it cannot be verified and is refused. Pure. */
+/**
+ * Why the page's connection is not provably local (a message), or null when it is. The held bridge URL decides. With none, the page URL's `bridge=` must be
+ * present, non-empty, parseable and loopback: an empty or unparseable `bridge=` (or none at all) proves nothing, so it is refused, never read as the
+ * page's own host. With no URL either, it cannot be verified and is refused. Pure.
+ */
 export function crowdBridgeError(read: BridgeTargetRead | null): string | null {
   if (read && read.bridge) {
     const t = targetOfHost(read.bridge);
     return t === 'local' ? null : `the page's session connection points at ${JSON.stringify(t)} (${read.bridge})`;
   }
   if (read && read.href) {
-    const t = serverTargetOf(read.href);
-    return t === 'local' ? null : `the page holds no session connection and its URL points at ${JSON.stringify(t)}`;
+    let param: string | null = null;
+    try { param = new URL(read.href).searchParams.get('bridge'); } catch { return 'the page holds no session connection and its URL is not parseable, so where its chat goes cannot be verified'; }
+    if (!param) return 'the page holds no session connection and its URL names no bridge= (an empty or missing bridge= proves nothing), so where its chat goes cannot be verified';
+    try { new URL(param); } catch { return `the page holds no session connection and its URL's bridge= is not parseable (${param})`; }
+    const t = targetOfHost(param);
+    return t === 'local' ? null : `the page holds no session connection and its URL's bridge= points at ${JSON.stringify(t)}`;
   }
   return 'the page reports neither a session connection (window.__aceConnection.bridgeUrl) nor its URL, so where its chat goes cannot be verified';
 }
 
 /**
  * The page-side half of the local-only rule: read what the page actually connects to and refuse (CrowdTargetError) unless it is loopback. Call after the
- * login and BEFORE the first command is sent (the scenario's @teleloc, a spawn's @createliveops, a cleanup's @delete). No override, attached or not.
+ * login and BEFORE the first command is sent (the scenario's @teleloc, a spawn's @createliveops, a cleanup's @delete). No override; an attached browser
+ * is judged by the same read.
  */
 export async function assertLocalCrowdPage(page: PerfPage): Promise<void> {
   const read = (await page.evaluate(bridgeTargetJs())) as BridgeTargetRead | null;

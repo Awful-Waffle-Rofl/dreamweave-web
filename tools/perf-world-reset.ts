@@ -17,7 +17,7 @@
  * them at its end. When a run died first, or by hand: this logs in, teleports to the scenario WITHOUT spawning, and deletes what the LEDGER
  * (~/perf-lab/crowd/<name>.json, one guid per confirmed spawn) lists and the client still holds with the same wcid. An object nobody's ledger lists survives.
  * `--sweep` is the wide net: every dynamic object of the scenario's spawn wcids within the crowd radius of the scenario position (never world content, never
- * another wcid), ledger or not, so it also removes an object somebody else placed. Local server only: any other target, or --attach, exits 2 with nothing
+ * another wcid), ledger or not, so it also removes an object somebody else placed. Local server only: a target (the URL, or the bridge the page really holds) that is not loopback exits 2 with nothing
  * sent (no override). Exit 0 nothing is left, 3 some are still listed (the lifespan expires them) or the teleport never arrived. `--scenario` on a scenario that spawns gates the world BEFORE the
  * crowd (the expectation minus the spawned counts).
  */
@@ -67,7 +67,7 @@ async function reset(): Promise<number> {
   }
 }
 
-/** True (after printing why) when the crowd tooling must not run against this URL: not the local server, or attached. No override. */
+/** True (after printing why) when the crowd tooling must not run against this URL: not the local server (the page's own connection is checked again after the login). No override. */
 function refuseNonLocal(name: string, url: string): boolean {
   try { assertLocalCrowdTarget(url); return false; } catch (e) {
     if (e instanceof CrowdTargetError) { console.error(`[perf-world-reset] ${name}: refused: ${e.message}`); return true; }

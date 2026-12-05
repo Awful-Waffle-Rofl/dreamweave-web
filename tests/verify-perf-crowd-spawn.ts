@@ -570,6 +570,28 @@ describe('assertLocalCrowdPage (what the page actually connects to, attached or 
     expect(crowdBridgeError({ bridge: null, href: null })).toMatch(/cannot be verified/);
     expect(crowdBridgeError(null)).toMatch(/cannot be verified/);
   });
+  it('the page-URL fallback needs an explicit, non-empty, parseable bridge=: an empty, missing or unparseable one is refused, never read as the page host', () => {
+    const f = (href: string): string | null => crowdBridgeError({ bridge: null, href });
+    expect(f('http://localhost:3000/?ace&bridge=ws://localhost:9090')).toBeNull();
+    expect(f('http://localhost:3000/?ace&bridge=')).toMatch(/names no bridge=/);
+    expect(f('http://localhost:3000/?ace&bridge')).toMatch(/names no bridge=/);
+    expect(f('http://localhost:3000/?ace')).toMatch(/names no bridge=/);
+    expect(f('http://localhost:3000/?ace&bridge=not%20a%20url')).toMatch(/bridge= is not parseable/);
+    expect(f('http://localhost:3000/?ace&bridge=localhost:9090')).not.toBeNull(); // no scheme: parses as a "localhost:" URL, whose host is empty, so it is not loopback
+    expect(f('http://localhost:3000/?ace&bridge=wss://stage.example.com/ws')).toMatch(/bridge= points at "stage\.example\.com"/);
+    expect(f('::not a url::')).toMatch(/not parseable/);
+  });
+  const SPOOFS = ['ws://127.0.0.1.evil.com', 'ws://localhost.example', 'ws://localhost@evil.com', 'wss://127.0.0.1.evil.com:9090/ws', 'ws://evil.com#@localhost'];
+  it('spoofed loopback hosts are refused by the URL guard and by the page check (the held bridge and the fallback)', () => {
+    for (const bad of SPOOFS) {
+      expect(() => assertLocalCrowdTarget(`http://localhost:3000/?ace&bridge=${encodeURIComponent(bad)}&account=perf&password=pw`), bad).toThrow(CrowdTargetError);
+      expect(() => assertLocalCrowdTarget(`${bad.replace(/^ws/, 'http')}/?ace&account=perf&password=pw`), `page host ${bad}`).toThrow(CrowdTargetError);
+      expect(crowdBridgeError({ bridge: bad, href: null }), `held ${bad}`).not.toBeNull();
+      expect(crowdBridgeError({ bridge: null, href: `http://localhost:3000/?ace&bridge=${encodeURIComponent(bad)}` }), `fallback ${bad}`).not.toBeNull();
+    }
+    // the genuine loopback spellings still pass
+    for (const good of ['ws://127.0.0.1:9090', 'ws://localhost:9090', 'ws://[::1]:9090']) expect(crowdBridgeError({ bridge: good, href: null }), good).toBeNull();
+  });
   const REMOTE = 'wss://stage.example.com/ws';
   it('an ATTACHED session whose page reports a remote bridge is refused before any command: spawn, cleanup, sweep and delete all send nothing', async () => {
     const s = small();
@@ -682,7 +704,7 @@ describe('wiring (source scans: the live tools cannot drift from the rules)', ()
   it('perf-ab: the drift fingerprint is taken after the recorder window, and spawnMs / cleanupMs reach the session context', () => {
     const src = toolFiles().find((f) => f.rel === 'lib/perf-ab-session.ts')!.text;
     expect(src.indexOf('readFrameRecorderTask()')).toBeGreaterThan(-1);
-    expect(src.indexOf('populationDriftOf(settled.fingerprint, after, s)')).toBeGreaterThan(src.indexOf('readFrameRecorderTask()'));
+    expect(src.indexOf('confirmedWindowDrift(settled.fingerprint, readAfter, s')).toBeGreaterThan(src.indexOf('readFrameRecorderTask()'));
     expect(src).toMatch(/spawnMs: crowd\.ms/);
     expect(src).toMatch(/\.cleanupMs = cleaned\.ms/);
   });
@@ -822,6 +844,39 @@ describe('plan soundness (landblock edge, spawn radius)', () => {
 });
 
 describe('perf-ab session helpers', () => {
+  it('confirmedWindowDrift: an expected wcid absent for ONE read and back at the confirming read is no drift; still absent is drift; an unchanged first read takes no second read', async () => {
+    const { confirmedWindowDrift } = await import('../tools/lib/perf-ab-session.ts');
+    const { fingerprint } = await import('../tools/lib/population.ts');
+    // town-40fps-like: eight expected wcids at exactly 1 each
+    const s = clone(crowd()); s.population.expect = { radiusM: 60, byWcid: Object.fromEntries([1, 2, 3, 4, 5, 6, 7, 8].map((w) => [String(w), 1])), tolerancePct: 10 };
+    const objs = (skip: number[] = []) => [1, 2, 3, 4, 5, 6, 7, 8].filter((w) => !skip.includes(w)).map((w) => ({ guid: 0x80000000 + w, wcid: w, x: w, z: 0 }));
+    const fp = (skip: number[] = []) => fingerprint(objs(skip), { x: 0, z: 0 }, 60);
+    const seq = (...reads: (ReturnType<typeof fp> | null)[]) => { let i = 0; const slept: number[] = []; return { read: async () => reads[Math.min(i++, reads.length - 1)], slept, sleep: async (ms: number) => { slept.push(ms); }, count: () => i }; };
+    // the rule alone WOULD flag a single missing expected wcid (the premise of the confirming read)
+    const { populationDriftOf } = await import('../tools/lib/perf-ab-session.ts');
+    expect(populationDriftOf(fp(), fp([5]), s).length).toBeGreaterThan(0);
+    const blip = seq(fp([5]), fp());
+    expect((await confirmedWindowDrift(fp(), blip.read, s, blip.sleep)).drift).toEqual([]);
+    expect(blip.slept).toEqual([1500]);
+    expect(blip.count()).toBe(2);
+    const gone = seq(fp([5]), fp([5]));
+    const r = await confirmedWindowDrift(fp(), gone.read, s, gone.sleep);
+    expect(r.drift.join(';')).toMatch(/wcid 5: 1 vs 0/);
+    const steady = seq(fp());
+    expect((await confirmedWindowDrift(fp(), steady.read, s, steady.sleep)).drift).toEqual([]);
+    expect(steady.slept).toEqual([]);
+    expect(steady.count()).toBe(1);
+    // unreadable first, readable on the confirm: fine; unreadable twice: drift
+    const flaky = seq(null, fp());
+    expect((await confirmedWindowDrift(fp(), flaky.read, s, flaky.sleep)).drift).toEqual([]);
+    const dead = seq(null, null);
+    expect((await confirmedWindowDrift(fp(), dead.read, s, dead.sleep)).drift).toEqual(['the population could not be read after the recorder window']);
+  });
+  it('measureScenario takes the drift verdict through confirmedWindowDrift (source scan)', () => {
+    const src = toolFiles().find((f) => f.rel === 'lib/perf-ab-session.ts')!.text;
+    expect(src).toMatch(/await confirmedWindowDrift\(settled\.fingerprint, readAfter, s,/);
+    expect(src).not.toMatch(/populationDriftOf\(settled\.fingerprint, after, s\)/);
+  });
   it('populationDriftOf: the same crowd is no drift; a crowd that lost most of a wcid, or an unreadable end read, is', async () => {
     const { populationDriftOf } = await import('../tools/lib/perf-ab-session.ts');
     const { fingerprint } = await import('../tools/lib/population.ts');

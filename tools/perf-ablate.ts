@@ -349,7 +349,7 @@ async function openLiveSession(s: PerfScenario): Promise<LiveSession> {
   const base = gameUrl({ role: 'perf', cb: 'perf-ablate', params: [] });
   const params = withToolDiagnostics(base, [['degmul', String(s.pins.degmul)], ['renderAdapt', String(s.pins.renderAdapt)], ...paramArgs()]);
   const url = gameUrl({ role: 'perf', cb: 'perf-ablate', params });
-  // A scenario with population.spawn sends @createliveops / @teleloc / @delete: local server only, never attached, no override (throws CrowdTargetError before any login).
+  // A scenario with population.spawn sends @createliveops / @teleloc / @delete: local server only, no override (throws CrowdTargetError before any login; the page's own connection is judged after it, before the first command).
   if (hasCrowd(s)) assertLocalCrowdTarget(url);
   const { browser, page } = await enterWorld({ url, role: 'perf', cb: 'perf-ablate', needsStaff: true, timing: true, viewport: { width: 1568, height: 775 }, ...sessionArgs() });
   closeOwnPageWithBrowser(browser, page);
