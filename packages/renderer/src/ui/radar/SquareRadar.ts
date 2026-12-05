@@ -112,8 +112,10 @@ export interface SquareRadarDeps {
    * `cancel` (blur, pointer cancel, the radar disposed), which gives the radar its snapped rect or puts it back.
    */
   snapDrag?: () => SnapDrag | null;
-  /** Window snapping: a resize placed the radar at `r` (design px); returns the rect to use (the snapped position). */
-  onResize?: (r: Rect) => Rect;
+  /** Window snapping: a resize placed the radar at `r` (design px); returns the rect to use (the snapped position), or null when snapping is off. */
+  onResize?: (r: Rect) => Rect | null;
+  /** Window snapping: a move drag was abandoned and the radar put back; the owner re-places it on the current screen. */
+  onDragAborted?: () => void;
 }
 
 function clamp(v: number, lo: number, hi: number): number {
@@ -532,6 +534,7 @@ export class SquareRadar {
       this.left = anchored;
       this.top = startTop;
       this.layout();
+      this.deps.onDragAborted?.();
     };
     this.dragCleanup = snap ? abort : cleanup;
     document.addEventListener('mousemove', onMove);
@@ -551,6 +554,7 @@ export class SquareRadar {
     const snapTo = (): void => {
       if (!this.deps.onResize) return;
       const at = this.deps.onResize({ x: this.left ?? Math.max(0, this.screen().w - this.size), y: this.top, w: this.size, h: this.windowHeight });
+      if (!at) return;
       this.left = at.x;
       this.top = at.y;
       this.layout();

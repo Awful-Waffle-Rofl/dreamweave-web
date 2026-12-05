@@ -14,6 +14,7 @@ import { createSnapGuides } from '../packages/renderer/src/dreamweave/ui/snap/sn
 import { UI_LAYOUT_RESET_LABEL } from '../packages/renderer/src/dreamweave/ui/snap/snapLabels.js';
 import { SquareRadar, type SquareRadarDeps } from '../packages/renderer/src/ui/radar/SquareRadar.js';
 import { beginSnapDrag } from '../packages/renderer/src/dreamweave/ui/snap/snapDrag.js';
+import { TOOLBAR_DEFAULT_ANCHOR, POWERBAR_DEFAULT_POS } from '../packages/renderer/src/ui/FloatyWindowModel.js';
 
 const ROOT = 0x10000610;
 
@@ -186,6 +187,23 @@ describe('DreamWeave UI snap: GameUI hook sites', () => {
     expect(H.ui.getFloatyWindowGeometry(12).x).toBeUndefined();
   });
 
+  it('blur after the browser shrank mid-drag leaves the window on the new screen', () => {
+    const { hooks, calls } = fakeHooks();
+    H.ui.windowSnap = hooks;
+    const { container, bar } = moveRig();
+    H.ui.indicatorsContainer = container;
+    container.style.left = '900px';
+    bar.dispatchEvent(mouse('mousedown', 500, 400));
+    H.win.document.dispatchEvent(mouse('mousemove', 520, 400));
+    H.win.innerWidth = 900;
+    H.win.dispatchEvent(new H.win.Event('blur'));
+    expect(calls.cancel).toEqual([12]);
+    expect(calls.screenResized).toBe(1);
+    expect(H.ui.hudLogicalWidth()).toBe(900);
+    expect(parseInt(container.style.left, 10)).toBeLessThanOrEqual(900 - 150);
+    expect(parseInt(container.style.left, 10)).toBeGreaterThanOrEqual(0);
+  });
+
   it('a window that cannot snap (the examine window, 7) never reaches the hooks', () => {
     const { hooks, calls } = fakeHooks();
     H.ui.windowSnap = hooks;
@@ -348,31 +366,81 @@ describe('DreamWeave UI snap: GameUI hook sites', () => {
     expect(H.ui.hudScreen()).toEqual({ w: H.ui.hudLogicalWidth(), h: H.ui.hudLogicalHeight() });
   });
 
-  it('resetSnapWindowGeometry([10]) drops the stored x/y and puts the toolbar where a fresh one sits', async () => {
-    const make = (ui: Any, doc: Any) => {
-      const el = doc.createElement('div');
-      el.id = 'hud-toolbar-window';
-      Object.assign(el.style, { position: 'absolute', right: '0px', bottom: '0px', width: '310px', height: '100px' });
-      ui.hudContainer.appendChild(el);
-      return el;
-    };
-    const fresh = await mountGameUI({ size: { innerWidth: 1024, innerHeight: 768 } });
-    const freshEl = make(fresh.ui, fresh.win.document);
-    const want = [freshEl.style.left, freshEl.style.top, freshEl.style.right, freshEl.style.bottom];
-    fresh.teardown();
-    // happy-dom globals now point at the first mount again
-    H = await mountGameUI({ size: { innerWidth: 1024, innerHeight: 768 } });
-    dragHost = H.ui.hudContainer;
-    const el = make(H.ui, H.win.document);
-    Object.assign(el.style, { left: '300px', top: '200px', right: '', bottom: '' });
+  it('resetSnapWindowGeometry([10]) drops the stored x/y and puts the toolbar at the authored default anchor', () => {
+    const el = H.win.document.createElement('div');
+    el.id = 'hud-toolbar-window';
+    Object.assign(el.style, { position: 'absolute', left: '300px', top: '200px', width: '310px', height: '100px' });
+    dragHost.appendChild(el);
     H.ui.persistFloatyWindowGeometry(10, { x: 300, y: 200 });
     expect(H.ui.getFloatyWindowGeometry(10)).toMatchObject({ x: 300, y: 200 });
     H.ui.resetSnapWindowGeometry([10]);
     const g = H.ui.getFloatyWindowGeometry(10);
     expect(g.x).toBeUndefined();
     expect(g.y).toBeUndefined();
-    expect([el.style.left, el.style.top, el.style.right, el.style.bottom]).toEqual(want);
+    expect([el.style.left, el.style.top, el.style.right, el.style.bottom])
+      .toEqual(['', '', TOOLBAR_DEFAULT_ANCHOR.right, TOOLBAR_DEFAULT_ANCHOR.bottom]);
     expect(H.ui.storedWindowPosition(10)).toBeNull();
+  });
+
+  it('resetSnapWindowGeometry([13]) puts the power bar at the authored default position', () => {
+    const el = H.win.document.createElement('div');
+    Object.assign(el.style, { position: 'absolute', left: '300px', top: '200px', width: '610px', height: '25px' });
+    dragHost.appendChild(el);
+    H.ui.powerBarContainer = el;
+    H.ui.persistFloatyWindowGeometry(13, { x: 300, y: 200 });
+    H.ui.resetSnapWindowGeometry([13]);
+    expect([el.style.left, el.style.top]).toEqual([`${POWERBAR_DEFAULT_POS.x}px`, `${POWERBAR_DEFAULT_POS.y}px`]);
+    expect(H.ui.storedWindowPosition(13)).toBeNull();
+  });
+
+  /** Counts the geometry writes applySnapPositions makes (each one also dirties the options blob). */
+  function spyPersists(): { geometry: number; dirty: number; chat: number[] } {
+    const n = { geometry: 0, dirty: 0, chat: [] as number[] };
+    const g = H.ui.persistFloatyWindowGeometry.bind(H.ui);
+    H.ui.persistFloatyWindowGeometry = (...a: unknown[]) => { n.geometry++; return g(...a); };
+    const d = H.ui.markChatOptionsDirty.bind(H.ui);
+    H.ui.markChatOptionsDirty = () => { n.dirty++; d(); };
+    const c = H.ui.persistFloatyChatState.bind(H.ui);
+    H.ui.persistFloatyChatState = (i: number) => { n.chat.push(i); c(i); };
+    return n;
+  }
+
+  it('applySnapPositions: a call that changes nothing writes nothing (the controller runs it on every browser resize)', () => {
+    const strip = H.win.document.createElement('div');
+    Object.assign(strip.style, { position: 'absolute', left: '5px', top: '6px', width: '150px', height: '30px' });
+    dragHost.appendChild(strip);
+    H.ui.indicatorsContainer = strip;
+    H.ui.applySnapPositions(new Map([[12, { x: 40, y: 50 }]]));
+    const n = spyPersists();
+    H.ui.applySnapPositions(new Map([[12, { x: 40, y: 50 }]]));
+    expect([n.geometry, n.dirty, n.chat.length]).toEqual([0, 0, 0]);
+    expect([strip.style.left, strip.style.top]).toEqual(['40px', '50px']);
+  });
+
+  it('applySnapPositions: the square radar persists once for a new position, never for a repeat, and still moves', () => {
+    const proto = H.win.HTMLCanvasElement.prototype;
+    const realCtx = proto.getContext;
+    proto.getContext = () => new Proxy({}, { get: () => () => ({ width: 0 }) });
+    try {
+      H.ui.showGame();
+      expect(H.ui.squareRadar).toBeTruthy();
+      const root = H.ui.squareRadar.element;
+      expect(root.isConnected).toBe(true);
+      const n = spyPersists();
+      H.ui.applySnapPositions(new Map([[14, { x: 700, y: 20 }]]));
+      expect(n.geometry).toBe(1);
+      expect(H.ui.storedWindowPosition(14)).toEqual({ x: 700, y: 20 });
+      expect([root.style.left, root.style.top]).toEqual(['700px', '20px']);
+      const dirtyAfterFirst = n.dirty;
+      H.ui.applySnapPositions(new Map([[14, { x: 700, y: 20 }]]));
+      expect(n.geometry).toBe(1);
+      expect(n.dirty).toBe(dirtyAfterFirst);
+      // The repeat still applies the geometry: a radar knocked elsewhere is put back.
+      root.style.left = '5px';
+      H.ui.applySnapPositions(new Map([[14, { x: 700, y: 20 }]]));
+      expect(root.style.left).toBe('700px');
+      expect(n.geometry).toBe(1);
+    } finally { proto.getContext = realCtx; }
   });
 
   it('the DreamWeave Options block has a Reset row that calls resetLayout', () => {
@@ -473,6 +541,33 @@ describe('DreamWeave UI snap: floaty chat title drag', () => {
     expect(calls.cancel).toEqual([2]);
     expect(calls.drop).toHaveLength(0);
     expect([panel().style.left, panel().style.top]).toEqual([x0, y0]);
+  });
+
+  it('drag: blur after the browser shrank mid-drag leaves the chat window on the new screen', () => {
+    const { hooks, calls } = fakeHooks();
+    H.ui.windowSnap = hooks;
+    panel().style.left = '900px';
+    titleBar().dispatchEvent(mouse('mousedown', 100, 100));
+    H.win.document.dispatchEvent(mouse('mousemove', 120, 100));
+    H.win.innerWidth = 900;
+    H.win.dispatchEvent(new H.win.Event('blur'));
+    expect(calls.cancel).toEqual([2]);
+    expect(calls.screenResized).toBe(1);
+    const w = parseInt(panel().style.width, 10);
+    expect(parseInt(panel().style.left, 10)).toBeLessThanOrEqual(900 - w);
+  });
+
+  it('applySnapPositions on a chat window goes through the chat persist path, once, and not again for a repeat', () => {
+    const chat: number[] = [];
+    const orig = H.ui.persistFloatyChatState.bind(H.ui);
+    H.ui.persistFloatyChatState = (i: number) => { chat.push(i); orig(i); };
+    H.ui.applySnapPositions(new Map([[2, { x: 300, y: 400 }]]));
+    expect(chat).toEqual([1]);
+    expect([panel().style.left, panel().style.top]).toEqual(['300px', '400px']);
+    expect(H.ui.serverChatOptions.chatWindows.get(2)).toMatchObject({ x: 300, y: 400 });
+    expect(H.ui.storedWindowPosition(2)).toEqual({ x: 300, y: 400 });
+    H.ui.applySnapPositions(new Map([[2, { x: 300, y: 400 }]]));
+    expect(chat).toEqual([1]);
   });
 
   it('drag: a move that nets to none cancels; with no hooks the drag still moves and persists', () => {
@@ -627,6 +722,52 @@ describe('SquareRadar hook sites', () => {
     expect(seen[0]).toMatchObject({ w: 200, h: 200 });
     expect(radar.root.style.left).toBe(`${seen[1].x - 3}px`);
     expect(saved[saved.length - 1]).toMatchObject({ x: seen[1].x - 3, w: 200 });
+  });
+
+  it('resize: an onResize that answers null (snapping off) leaves the plain resize untouched', () => {
+    const plain = build();
+    plain.radar.grip.dispatchEvent(mouse('mousedown', 500, 300));
+    H.win.document.dispatchEvent(mouse('mousemove', 480, 300));
+    H.win.document.dispatchEvent(mouse('mouseup', 480, 300));
+    const off = build({ onResize: () => null });
+    off.radar.grip.dispatchEvent(mouse('mousedown', 500, 300));
+    H.win.document.dispatchEvent(mouse('mousemove', 480, 300));
+    H.win.document.dispatchEvent(mouse('mouseup', 480, 300));
+    expect(off.radar.root.style.left).toBe(plain.radar.root.style.left);
+    expect(off.radar.root.style.top).toBe(plain.radar.root.style.top);
+    expect(off.saved).toEqual(plain.saved);
+  });
+
+  it('move: an abort reports onDragAborted so the owner can re-place the radar', () => {
+    const { hooks } = fakeHooks();
+    let aborted = 0;
+    const { radar } = build({ snapDrag: () => beginSnapDrag(hooks, 14), onDragAborted: () => { aborted++; } });
+    radar.moveButton.dispatchEvent(mouse('mousedown', 500, 300));
+    H.win.document.dispatchEvent(mouse('mousemove', 460, 330));
+    H.win.dispatchEvent(new H.win.Event('blur'));
+    expect(aborted).toBe(1);
+  });
+
+  it('GameUI radar: blur after the browser shrank mid-drag leaves the radar on the new screen', () => {
+    const proto = H.win.HTMLCanvasElement.prototype;
+    const realCtx = proto.getContext;
+    proto.getContext = () => new Proxy({}, { get: () => () => ({ width: 0 }) });
+    try {
+      const ui: Any = H.ui;
+      ui.showGame();
+      const radar = ui.squareRadar;
+      const { hooks, calls } = fakeHooks();
+      ui.windowSnap = hooks;
+      ui.persistFloatyWindowGeometry(14, { x: 1100, y: 40, w: 150, h: 150 });
+      radar.applyGeometry();
+      expect(radar.root.style.left).toBe('1100px');
+      radar.moveButton.dispatchEvent(mouse('mousedown', 500, 300));
+      H.win.document.dispatchEvent(mouse('mousemove', 480, 300));
+      H.win.innerWidth = 900;
+      H.win.dispatchEvent(new H.win.Event('blur'));
+      expect(calls.cancel).toEqual([14]);
+      expect(parseInt(radar.root.style.left, 10)).toBeLessThanOrEqual(900 - 150);
+    } finally { proto.getContext = realCtx; }
   });
 
   it('with none of the snap deps, move and resize behave as before', () => {

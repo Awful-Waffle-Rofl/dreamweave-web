@@ -254,7 +254,7 @@ import {
   VITALS_STACKED_WINDOW_ID, VITALS_SIDE_BY_SIDE_WINDOW_ID,
   INDICATORS_WINDOW_ID, INDICATORS_STRIP_WIDTH, RADAR_WINDOW_ID,
   loadFloatyWindowStates, saveFloatyWindowState, FLOATY_LOCKED_BORDER_TEXTURES,
-  TOOLBAR_WINDOW_ID, POWERBAR_WINDOW_ID, POWER_BAR_STATES, POWERBAR_ELEMENTS,
+  TOOLBAR_WINDOW_ID, POWERBAR_WINDOW_ID, POWER_BAR_STATES, POWERBAR_ELEMENTS, TOOLBAR_DEFAULT_ANCHOR, POWERBAR_DEFAULT_POS,
   setLiveWindowOptions, windowsFromLiveModule, clampWindowPosition,
 } from './FloatyWindowModel.js';
 import type { FloatyWindowState, PowerBarMode } from './FloatyWindowModel.js';
@@ -11754,6 +11754,16 @@ export class GameUI {
     return { w: this.hudLogicalWidth(), h: this.hudLogicalHeight() };
   }
 
+  /**
+   * A drag was abandoned (blur, pointer cancel) and its window put back where the press found it. The browser may
+   * have been resized meanwhile (the resize reflow skipped this window while it was dragged), so bring it onto the
+   * current screen: the clamp for a window at a stored place, then the layout for a stuck one.
+   */
+  private replaceAfterAbortedDrag(): void {
+    this.reclampFloatyWindowsToScreen();
+    this.windowSnap?.screenResized();
+  }
+
   /** The persisted x/y of a window, WITHOUT the snap overlay (the snap controller's fallback); null when it has none. */
   storedWindowPosition(windowId: number): { x: number; y: number } | null {
     const g = this.storedFloatyWindowGeometry(windowId);
@@ -11818,7 +11828,7 @@ export class GameUI {
         continue;
       }
       if (this.squareRadar && el === this.squareRadar.element) {
-        this.persistFloatyWindowGeometry(id, { ...stored, x: p.x, y: p.y });
+        if (differs) this.persistFloatyWindowGeometry(id, { ...stored, x: p.x, y: p.y });
         this.squareRadar.applyGeometry();
         continue;
       }
@@ -11853,11 +11863,11 @@ export class GameUI {
     const ids = new Set(windowIds);
     const toolbar = this.hudContainer.querySelector<HTMLElement>('#hud-toolbar-window');
     if (ids.has(TOOLBAR_WINDOW_ID) && toolbar) {
-      Object.assign(toolbar.style, { left: '', top: '', right: '0px', bottom: '0px' });
+      Object.assign(toolbar.style, { left: '', top: '', ...TOOLBAR_DEFAULT_ANCHOR });
     }
     if ((ids.has(VITALS_STACKED_WINDOW_ID) || ids.has(VITALS_SIDE_BY_SIDE_WINDOW_ID)) && this.vitalsContainer) this.reanchorVitalsCluster();
     if (ids.has(POWERBAR_WINDOW_ID) && this.powerBarContainer) {
-      Object.assign(this.powerBarContainer.style, { left: '95px', top: '400px' });
+      Object.assign(this.powerBarContainer.style, { left: `${POWERBAR_DEFAULT_POS.x}px`, top: `${POWERBAR_DEFAULT_POS.y}px` });
     }
     if (ids.has(COMBAT_WINDOW.windowId) && this.layoutRenderer && (this.combatBar || this.spellBarPanelEl)) this.rerenderCombatWindowPage();
   }
@@ -11980,6 +11990,7 @@ export class GameUI {
           finish();
           snap?.cancel();
           Object.assign(container.style, { left: l0, top: t0, right: r0, bottom: b0, marginLeft: m0 });
+          this.replaceAfterAbortedDrag();
         };
         const onUp = (ue: MouseEvent) => {
           finish();
@@ -12362,8 +12373,8 @@ export class GameUI {
     const w = typeof geo.w === 'number' ? Math.max(50, Math.min(810, Math.round(geo.w))) : defaultW;
     const h = authoredH;
     const hasPos = typeof geo.x === 'number' && typeof geo.y === 'number';
-    const x = hasPos ? Math.max(0, Math.min(Math.round(geo.x!), this.hudLogicalWidth() - w)) : 95;
-    const y = hasPos ? Math.max(0, Math.min(Math.round(geo.y!), this.hudLogicalHeight() - h)) : 400;
+    const x = hasPos ? Math.max(0, Math.min(Math.round(geo.x!), this.hudLogicalWidth() - w)) : POWERBAR_DEFAULT_POS.x;
+    const y = hasPos ? Math.max(0, Math.min(Math.round(geo.y!), this.hudLogicalHeight() - h)) : POWERBAR_DEFAULT_POS.y;
     if (hasPos || typeof geo.w === 'number') {
       const seeded: FloatyWindowState = hasPos ? { x, y } : {};
       if (typeof geo.w === 'number') { seeded.w = w; seeded.h = h; }
@@ -12803,7 +12814,8 @@ export class GameUI {
       },
       renderCoords: (canvas, text) => this.renderACTextToCanvas(canvas, text, AC_COLORS.white, 'center'),
       snapDrag: () => beginSnapDrag(this.windowSnap, RADAR_WINDOW_ID),
-      onResize: (r) => this.windowSnap?.adjustResize(RADAR_WINDOW_ID, r) ?? r,
+      onResize: (r) => this.windowSnap?.adjustResize(RADAR_WINDOW_ID, r) ?? null,
+      onDragAborted: () => { this.reclampFloatyWindowsToScreen(); this.windowSnap?.screenResized(); },
     });
     this.squareRadar = radar;
     this.radarContainer = radar.root;
@@ -13607,7 +13619,7 @@ export class GameUI {
       position: 'absolute',
       ...(tbHasPos
         ? { left: `${tbX}px`, top: `${tbY}px` }
-        : { right: '0px', bottom: '0px' }),   // authored bottom-right flush
+        : TOOLBAR_DEFAULT_ANCHOR),   // authored bottom-right flush
       width: `${TB_W}px`, height: `${tbH}px`,
       pointerEvents: 'auto',
       // VISUAL.4 — above the chat window (DAT root zLevel 0x2100006f el
@@ -16637,6 +16649,7 @@ export class GameUI {
             snap?.cancel();
             panelEl.style.left = `${panelStartX}px`;
             panelEl.style.top = `${panelStartY}px`;
+            this.replaceAfterAbortedDrag();
           };
           const onUp = (ue: MouseEvent) => {
             finish();

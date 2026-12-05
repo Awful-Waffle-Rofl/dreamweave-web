@@ -55,6 +55,8 @@ export const RADAR_WINDOW_ID = 14;
  * row of the inherited classic content (0x21000016:0x10000191, 300x122).
  */
 export const TOOLBAR_WINDOW_ID = 10;
+/** The toolbar's authored placement with nothing stored: flush to the HUD's bottom-right corner (no left/top). */
+export const TOOLBAR_DEFAULT_ANCHOR = { right: '0px', bottom: '0px' } as const;
 export const VITALS_SIDE_BY_SIDE_WINDOW_ID = 17;
 /**
  * CORE.16 — the shared jump/melee/missile power bar (root HUD child
@@ -63,6 +65,8 @@ export const VITALS_SIDE_BY_SIDE_WINDOW_ID = 17;
  * 50..810 (p63/p61) at fixed height 25 (p62=p60).
  */
 export const POWERBAR_WINDOW_ID = 13;
+/** The power bar's authored left/top (design px) with nothing stored. */
+export const POWERBAR_DEFAULT_POS = { x: 95, y: 400 } as const;
 /** DreamWeave world pins panel (dreamweave/pins/PinsPanel): our own window id, position persistence only. Unused by retail's layouts. */
 export const PINS_WINDOW_ID = 20;
 
