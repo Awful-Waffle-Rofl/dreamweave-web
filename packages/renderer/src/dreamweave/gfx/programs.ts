@@ -12,7 +12,8 @@ import type * as THREE from 'three';
  * retail uniforms) -> patched again (a HIT) the patched program would run with the retail uniform set, and the patch's
  * uniforms would never be uploaded (GL default 0: silently retail). With the programs dropped, the next patch is a
  * miss again.
- * Used by the sky patches (clouds/index.ts, skydetail/index.ts), whose materials are SkyboxRenderer's own: no cache
+ * Used by the sky patches (clouds/index.ts, skydetail/index.ts, and skydetail/patchStack.ts, the stack that owns every
+ * sky material's compile hooks), whose materials are SkyboxRenderer's own: no cache
  * listens to their dispose (MaterialFactory's evict listeners are on its own cached materials only).
  */
 export function forgetPrograms(m: THREE.Material): void {
