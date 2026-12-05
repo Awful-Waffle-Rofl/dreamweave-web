@@ -67,6 +67,7 @@ import { renderVvsText, vvsFieldStyle, VVS_COLORS, VVS_TAB_PX } from './automati
 import { renderUbMainWindow, UB_MAIN_SIZE, type UbMainSource } from './automation/UbMainWindow.js';
 import { renderVvsBar, VVS_BAR, type VvsBarEntry } from './automation/VvsBar.js';
 import { automationAllowed, brandText, isDreamWeave } from '../dreamweave/edition.js';
+import { attachMapPinPlacement, decorateChatRowWithPin, pinMapMarkers, renderPinMapIcons, type PinsMapHost } from '../dreamweave/pins/pinMapChat.js';
 import { addTierButtons, gfxDefaultsStep, gfxResetStep, gfxSwitchSchedulerFor, runTierChange, updateTierButtons, type TierButtonsHost } from '../dreamweave/gfx/tierButtons.js';
 import { visibleTierRows } from '../dreamweave/gfx/qualityTiers.js';
 import { gfxUiEnabled } from '../dreamweave/gfx/GfxSettings.js';
@@ -2565,6 +2566,13 @@ export class GameUI {
   spellTargetModeClick: ((spellId: number) => boolean) | null = null;
   /** PlayerDesc::PlayerIsPSR — the map's click-to-teleport is live. */
   mapTeleportAllowed: (() => boolean) | null = null;
+  /** DreamWeave world pins: placing from the map and chat, and the map's pin icons (main.ts sets it). */
+  pinsMap: PinsMapHost | null = null;
+  private readonly pinsMapHost: PinsMapHost = {
+    active: () => !!this.pinsMap?.active(),
+    place: (ns, ew) => { this.pinsMap?.place(ns, ew); },
+    entries: () => this.pinsMap?.entries() ?? [],
+  };
   /** CM_Advocate::Event_Teleport("", cell at MAP_TELEPORT_ORIGIN, heading 0). */
   onMapTeleport: ((cell: number) => void) | null = null;
   // FAITHFUL.452 — restored from optionsSettings in the constructor
@@ -15043,6 +15051,7 @@ export class GameUI {
       // produces a visible vertical gap (matches retail behavior).
       msg.appendChild(this.renderChatText(lines[i] || ' ', color, 1, wrapWidth));
     }
+    if (isDreamWeave() && this.pinsMap) decorateChatRowWithPin(msg, text, this.pinsMap);
     return msg;
   }
 
@@ -24505,6 +24514,7 @@ export class GameUI {
         (e.clientX - rect.left) * (mapW / rect.width), (e.clientY - rect.top) * (mapH / rect.height), map.placement);
       if (cell) this.onMapTeleport?.(cell);
     });
+    if (isDreamWeave()) attachMapPinPlacement(mapCanvas, { width: mapW, height: mapH, map: () => ({ area: this.clientRules.mapPanel.markerArea, placement: this.clientRules.mapPanel.placement }) }, this.pinsMapHost);
     contentArea.appendChild(mapCanvas);
     this.renderMapNotes(contentArea, 21, 36);
     // CORE.17.k.b.b.a.g.d — the two icons 0x100001ed / 0x100001ee over the
@@ -24687,6 +24697,9 @@ export class GameUI {
           ? this.renderDatText(player.text, ref)
           : this.renderACText(player.text, AC_COLORS.black, 0.9));
       }
+    }
+    if (isDreamWeave() && this.pinsMap?.active() && this.mapPlayerMarker?.parentElement) {
+      renderPinMapIcons(this.mapPlayerMarker.parentElement, this.mapMarkerOrigin, pinMapMarkers(this.pinsMap.entries(), map.markerArea, map.placement));
     }
     if (this.mapHouseIcon) {
       const house = houseIconPlacement(map.markerArea, this.mapHousePosition, map.placement);

@@ -237,6 +237,7 @@ import { gatherLoadout, type LoadoutGame } from './agent/macro/defaultLoadout.js
 import { NavLinesOverlay, routeNavPoints } from './scene/NavLines.js';
 import { QuestStatusFeed } from './dreamweave/quests/questStatusFeed.js';
 import { wirePins, type PinsSession } from './dreamweave/pins/wirePins.js';
+import { PinOp } from './dreamweave/pins/pinWire.js';
 import { PinBeamOverlay } from './dreamweave/pins/PinBeamOverlay.js';
 import { pinBeamsActive, pinViewerIndoors } from './dreamweave/pins/pinViewer.js';
 import { feedPinRadar, type PinRadarFeed } from './dreamweave/pins/pinRadar.js';
@@ -9729,6 +9730,15 @@ async function main() {
     send: (bytes) => { aceConnection.sendMessage(bytes, GameMessageGroup.UIQueue); },
     log: (text) => console.warn(`[AC] ${text}`),
   });
+  // DreamWeave world pins: the map panel's right-click, chat pin buttons and map icons (dreamweave/pins/pinMapChat.ts).
+  if (isDreamWeave()) {
+    const session = pinsSession;
+    gameUI.pinsMap = {
+      active: () => isDreamWeave() && !!session && session.store.enabled,
+      place: (ns, ew) => { session?.feed.request({ op: PinOp.SetMap, northSouth: ns, eastWest: ew }); },
+      entries: () => session?.store.entries() ?? [],
+    };
+  }
   // DreamWeave auto-play (Auto Fight): the server's Thread zone (dreamweave/autoplay/threadZone.ts), subscribed at LoginComplete
   // beside the quest feed; unknown until it answers, so auto-play refuses to start until then.
   const threadZoneFeed = new ThreadZoneFeed({
