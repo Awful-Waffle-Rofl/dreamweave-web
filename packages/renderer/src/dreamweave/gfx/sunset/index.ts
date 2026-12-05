@@ -100,7 +100,9 @@ export function createSunsetInstaller(onCreated?: (f: SunsetFeature) => void): G
   return (rt) => {
     let wanted = false;
     let frame = 0;
-    let lastError: string | null = null;
+    // Per material: the dome and the disc patch separately, and one's success must not erase the other's failure.
+    const errors = new Map<THREE.Material, string | null>();
+    const firstError = (): string | null => { for (const e of errors.values()) if (e !== null) return e; return null; };
     let lastReason = 'off';
     let probe = 0;
     let sunMix = SUNSET_SUN_MIX;
@@ -118,6 +120,7 @@ export function createSunsetInstaller(onCreated?: (f: SunsetFeature) => void): G
     const restoreMaterial = (p: Patched): void => {
       // The stack restores the material's own hooks once the last layer is gone and drops the programs on every change.
       clearSkyLayer(p.material, 'sunset');
+      errors.delete(p.material);
       p.uniforms.dwSunsetS.value = 0;
       p.uniforms.dwSunsetProbe.value = 0;
     };
@@ -125,6 +128,7 @@ export function createSunsetInstaller(onCreated?: (f: SunsetFeature) => void): G
     const restoreAll = (): void => {
       for (const p of patched.values()) restoreMaterial(p);
       patched.clear();
+      errors.clear();
       effective = 0;
     };
 
@@ -136,12 +140,12 @@ export function createSunsetInstaller(onCreated?: (f: SunsetFeature) => void): G
         suffix: kind === 'dome' ? SUNSET_DOME_KEY : SUNSET_DISC_KEY,
         patch: (fs) => {
           const out = patchSunsetFragment(fs, kind);
-          lastError = null;   // a patch that applies clears the error an earlier failed one left
+          errors.set(m, null);   // a patch that applies clears the error an earlier failed patch of THIS material left
           return out;
         },
         uniforms,
         // Unpatched means retail: record why and draw the retail program.
-        onError: (err) => { lastError = err instanceof Error ? err.message : String(err); },
+        onError: (err) => { errors.set(m, err instanceof Error ? err.message : String(err)); },
       });
       patched.set(m, p);
       return p;
@@ -242,7 +246,7 @@ export function createSunsetInstaller(onCreated?: (f: SunsetFeature) => void): G
     rt.debugValue?.(SUNSET_DEBUG_VALUES.beltMix, (v) => { beltMix = clamp01(v); });
     const countKind = (kind: SunsetPatchKind): number => { let n = 0; patched.forEach((p) => { if (p.kind === kind) n++; }); return n; };
     rt.debugInfo(SUNSET_DEBUG_INFO, () => ({
-      wanted, lastReason, error: lastError, probe: probe === 1,
+      wanted, lastReason, error: firstError(), probe: probe === 1,
       s: last.s, w: last.w, effective, elevationDeg: last.elevationDeg,
       azimuthDeg: (Math.atan2(sun.azimuth.x, sun.azimuth.z) * R2D + 360) % 360,
       group: groupName,

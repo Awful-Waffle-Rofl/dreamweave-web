@@ -537,6 +537,21 @@ describe('sunset: debug switch and report', () => {
   });
 });
 
+describe('sunset: errors are per material', () => {
+  it('a dome that failed to patch keeps the report error when the disc compiles clean', () => {
+    const r = rig({ t: 0.88, sunMaterial: 'lambert' });
+    r.frame();
+    const bad = { uniforms: {} as Record<string, THREE.IUniform>, vertexShader: THREE.ShaderLib.lambert.vertexShader, fragmentShader: THREE.ShaderLib.lambert.fragmentShader.replace('#include <colorspace_fragment>', '') };
+    r.dome.mats[0].onBeforeCompile(bad as never, null as never);
+    expect(r.info().error).toMatch(/colorspace_fragment/);
+    const disc = r.sunMesh.material as THREE.Material;
+    expect(compileWith(disc).fragmentShader).toContain(SUNSET_PATCH_MARK);   // the disc patch applied
+    expect(r.info().error).toMatch(/colorspace_fragment/);                   // ...and did not erase the dome's failure
+    compileWith(r.dome.mats[0]);                                             // the dome now patches: the error goes
+    expect(r.info().error).toBeNull();
+  });
+});
+
 // ---------------------------------------------------------------- the disc
 
 describe('sunset: the disc', () => {
@@ -639,7 +654,7 @@ describe('sunset: report and hygiene (Task 4 review minors)', () => {
     expect(r.info().lastReason).toBe('day');
   });
 
-  it('M4: the reported elevation follows the sun while sealed and drops to -90 with no sky; lastError clears after a patch applies', () => {
+  it('M4: the reported elevation resets to -90 while sealed and resumes the sun value after; the error clears after a patch applies', () => {
     const r = rig({ t: 0.88 });
     r.frame();
     const el = r.info().elevationDeg as number;
