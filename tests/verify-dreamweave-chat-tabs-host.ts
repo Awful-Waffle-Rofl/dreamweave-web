@@ -50,6 +50,8 @@ interface Rig {
   btn(i: number): HTMLElement;
   /** Floaty subtree element ids whose render returns null (a layout that failed to build). */
   failSubtrees: Set<number>;
+  /** The options each window passed to wireFloatyWindowBorders, by WindowID (the main chat's resize-drag callbacks). */
+  borderOpts: Map<number, Any>;
 }
 
 // Warm happy-dom's module cache while the real globals are untouched; later windows are built fresh per rig.
@@ -112,10 +114,13 @@ async function buildRig(opts: { flag?: boolean; edition: 'dreamweave' | 'webac';
   ui.chatTabsRequestFrame = (cb: () => void) => { frames.push(cb); };
   if (opts.flag !== undefined) ui.chatTabsFlag = opts.flag; // undefined: the shipped code flag, untouched
   ui.setChatHistoryScope('acct', 'TabsChar');
+  const borderOpts = new Map<number, Any>();
+  const wireBorders = ui.wireFloatyWindowBorders.bind(ui);
+  ui.wireFloatyWindowBorders = (o: Any) => { borderOpts.set(o.windowId, o); return wireBorders(o); };
   ui.renderHUD();
 
   const rig: Rig = {
-    ui, win: domWindow, sent, frames, failSubtrees,
+    ui, win: domWindow, sent, frames, failSubtrees, borderOpts,
     runFrames() { const q = frames.splice(0); for (const f of q) f(); },
     textEl: () => ui.chatHandle.elements.get(TEXT_EL) as HTMLElement,
     logOf(tab) {
@@ -451,6 +456,68 @@ describe('chat tabs host - the mounted strip and logs', () => {
     r.ui.onMainChatResized();
     expect(r.logOf(2).scrollTop).toBe(0);
     expect(r.logOf(3).scrollTop).toBe(1000);
+  });
+
+  it('a resize re-pins the hidden docked Main log too (a rewrap that grows the text keeps an at-end log at its end)', () => {
+    click(r.tabEl('3')); // Main is now the hidden log
+    expect(r.logOf('main').style.visibility).toBe('hidden');
+    const heights = new Map<HTMLElement, number>();
+    const grow = (log: HTMLElement, h: number): void => {
+      heights.set(log, h);
+      Object.defineProperty(log, 'scrollHeight', { get: () => heights.get(log), configurable: true });
+    };
+    for (const t of ['main', 2, 3] as const) fakeScroll(r.logOf(t), 1000, 100, t === 2 ? 0 : 900);
+    // The rewrap changes the layout: every log gets taller.
+    const orig = r.ui.rewrapChatLog.bind(r.ui);
+    r.ui.rewrapChatLog = (log: HTMLElement) => { grow(log, 1500); return orig(log); };
+    r.ui.onMainChatResized();
+    expect(r.logOf('main').scrollTop).toBe(1500); // hidden Main, at its end: re-pinned
+    expect(r.logOf(3).scrollTop).toBe(1500); // the visible log
+    expect(r.logOf(2).scrollTop).toBe(0); // scrolled up: keeps its place
+  });
+
+  it('a resize does not re-wrap or re-pin a Main that is popped out (its own window does that)', () => {
+    r.ui.popOutChatTab('main');
+    expect(r.ui.isChatTabPoppedOut('main')).toBe(true);
+    const wrapped: HTMLElement[] = [];
+    const orig = r.ui.rewrapChatLog.bind(r.ui);
+    r.ui.rewrapChatLog = (log: HTMLElement) => { wrapped.push(log); return orig(log); };
+    r.ui.onMainChatResized();
+    expect(wrapped).not.toContain(r.logOf('main'));
+    expect(wrapped.length).toBeGreaterThan(0); // the docked tabs still re-wrap
+  });
+
+  it('a width-resize drag re-wraps only the visible log on each move; the other docked logs re-wrap once when it ends', () => {
+    click(r.tabEl('3'));
+    const opts = r.borderOpts.get(8)!;
+    expect(opts).toBeTruthy();
+    const wrapped: HTMLElement[] = [];
+    const orig = r.ui.rewrapChatLog.bind(r.ui);
+    r.ui.rewrapChatLog = (log: HTMLElement) => { wrapped.push(log); return orig(log); };
+    const heights = new Map<HTMLElement, number>();
+    for (const t of ['main', 1, 2, 3, 4] as const) {
+      const log = r.logOf(t);
+      fakeScroll(log, 1000, 100, t === 2 ? 0 : 900); // 2 scrolled up, the rest at their end
+      heights.set(log, 1000);
+      Object.defineProperty(log, 'scrollHeight', { get: () => heights.get(log), configurable: true });
+    }
+    opts.onResizeStart();
+    // Each move: only the visible (tab 3) log, three moves.
+    for (let i = 0; i < 3; i++) {
+      for (const log of heights.keys()) heights.set(log, 1500);
+      opts.onResize(300 + i, 100);
+    }
+    expect(wrapped).toEqual([r.logOf(3), r.logOf(3), r.logOf(3)]);
+    expect(r.logOf('main').scrollTop).toBe(900); // not touched yet
+    // The drag ends: every OTHER docked log re-wraps once, still pinned or placed as before.
+    wrapped.length = 0;
+    opts.onResizeEnd(302, 100);
+    expect(wrapped.length).toBe(4);
+    expect(new Set(wrapped)).toEqual(new Set([r.logOf('main'), r.logOf(1), r.logOf(2), r.logOf(4)]));
+    expect(r.logOf('main').scrollTop).toBe(1500);
+    expect(r.logOf(1).scrollTop).toBe(1500);
+    expect(r.logOf(4).scrollTop).toBe(1500);
+    expect(r.logOf(2).scrollTop).toBe(0);
   });
 
   it('a right click suppresses the browser menu and calls the T4 hook (no-op by default)', () => {

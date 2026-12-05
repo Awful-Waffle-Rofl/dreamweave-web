@@ -11696,6 +11696,8 @@ export class GameUI {
     defaultW: number;
     defaultH: number;
     onResize?: (w: number, h: number) => void;
+    /** A resize drag begins (before the first size change). */
+    onResizeStart?: () => void;
     /** After a resize drag ends (the rect already persisted). */
     onResizeEnd?: (w: number, h: number) => void;
     /** A lower height cap than the root's p60 (an era with fewer rows to reveal). */
@@ -11711,7 +11713,7 @@ export class GameUI {
     /** Lowest top edge a move or resize may reach (default 0): the main chat keeps its tab strip on screen. */
     minTop?: () => number;
   }): void {
-    const { handle, container, windowId, rootElId, defaultW, defaultH, onResize, onResizeEnd } = opts;
+    const { handle, container, windowId, rootElId, defaultW, defaultH, onResize, onResizeStart, onResizeEnd } = opts;
     const rootDesc = handle.descs?.get(rootElId);
     const propInt = (pid: number, fallback: number): number =>
       rootDesc?.properties?.get(pid)?.valueInt ?? fallback;
@@ -11815,6 +11817,7 @@ export class GameUI {
           e.preventDefault();
           e.stopPropagation();
           opts.onPress?.();
+          onResizeStart?.();
           const startMX = e.clientX, startMY = e.clientY;
           const start = currentRect();
           const onMove = (me: MouseEvent) => {
@@ -11912,6 +11915,7 @@ export class GameUI {
     const c = this.chatContainer;
     if (!c) return;
     const wasAtEnd = this.chatWasAtBottom();
+    const ends = this.captureDockedLogEnds();
     c.style.bottom = '';
     c.style.left = `${Math.round(rect.x)}px`;
     c.style.top = `${Math.round(rect.y)}px`;
@@ -11921,33 +11925,54 @@ export class GameUI {
       this.chatHandle.root.style.height = `${Math.round(rect.h)}px`;
       this.chatHandle.resizeSubtree?.(Math.round(rect.w), Math.round(rect.h));
     }
-    this.onMainChatResized(wasAtEnd);
+    this.onMainChatResized(wasAtEnd, 'all', ends);
   }
+
+  /**
+   * Every chat log that sits in the main window's text area: the main log (unless Main is popped out, whose own
+   * window resizes it) and, with chat tabs hosted, each floaty log whose tab is docked.
+   */
+  private dockedChatLogs(): HTMLElement[] {
+    const logs: HTMLElement[] = [];
+    if (this.chatMessages && !(this.chatTabsHosted && this.isChatTabPoppedOut('main'))) logs.push(this.chatMessages);
+    if (this.chatTabsHosted) {
+      for (const inst of this.floatyChatInstances) {
+        if (!this.chatTabPoppedOut(inst.def.windowId)) logs.push(inst.logEl);
+      }
+    }
+    return logs;
+  }
+
+  /** Which docked logs sit at their end right now (taken before a resize changes the viewport). */
+  private captureDockedLogEnds(): Map<HTMLElement, boolean> {
+    return new Map(this.dockedChatLogs().map((log) => [log, this.chatWasAtBottom(log)] as const));
+  }
+
+  /** At-end state of the main window's logs when a resize drag began (the viewport changes over the drag). */
+  private mainChatDragEnds: Map<HTMLElement, boolean> | null = null;
 
   /**
    * ChatInterface::ResizeTo's log half, also run after a grip resize: the
    * log text re-wraps at the new width (CORE.17.g.b — UIElement_Text::
    * ResizeTo @ 00467a30 dirties the whole element) and, when it sat at its
    * end before the resize, is pinned there again.
+   * With chat tabs every docked log (Main's included) shares the text area and re-wraps (a hidden log keeps its
+   * layout, visibility:hidden - never display:none); a hidden log that sat at its end stays pinned there and one
+   * the reader had scrolled up keeps its place. `scope` 'active' (each move of a drag) re-wraps only the visible
+   * log, 'rest' (the drag's end) the other docked ones, 'all' every one. `ends` is the at-end state taken before
+   * the resize; a log without an entry is measured now.
    */
-  private onMainChatResized(wasAtEnd?: boolean): void {
+  private onMainChatResized(wasAtEnd?: boolean, scope: 'all' | 'active' | 'rest' = 'all', ends?: ReadonlyMap<HTMLElement, boolean>): void {
     if (!this.chatMessages) return;
-    this.rewrapChatLog(this.chatMessages);
-    if (this.chatTabsHosted) {
-      // Chat tabs: every docked log shares the main text area, so they all re-wrap at the new width
-      // (a hidden log keeps its layout, visibility:hidden - never display:none). A hidden log that sat at
-      // its end stays pinned there; one the reader had scrolled up keeps its place.
-      for (const inst of this.floatyChatInstances) {
-        // A popped-out log is in its own window, whose own resize re-wraps it.
-        if (this.chatTabPoppedOut(inst.def.windowId)) continue;
-        const log = inst.logEl;
-        const wasAtEndBefore = this.chatWasAtBottom(log);
-        this.rewrapChatLog(log);
-        if (this.activeChatLog() !== log && wasAtEndBefore) log.scrollTop = log.scrollHeight;
-      }
+    const active = this.activeChatLog();
+    const logs = this.chatTabsHosted ? this.dockedChatLogs() : [this.chatMessages];
+    for (const log of logs) {
+      if (scope === 'active' && log !== active) continue;
+      if (scope === 'rest' && log === active) continue;
+      const atEnd = log === active ? (wasAtEnd ?? true) : (ends?.get(log) ?? this.chatWasAtBottom(log));
+      this.rewrapChatLog(log);
+      if (atEnd) log.scrollTop = log.scrollHeight;
     }
-    const log = this.activeChatLog();
-    if (log && (wasAtEnd ?? true)) log.scrollTop = log.scrollHeight;
   }
 
   /**
@@ -12920,7 +12945,13 @@ export class GameUI {
           rootElId: MAIN_CHAT_WINDOW.rootElementId,
           defaultW: MAIN_CHAT_WINDOW.width,
           defaultH: MAIN_CHAT_WINDOW.height,
-          onResize: () => this.onMainChatResized(),
+          // A drag re-wraps only the visible log; the other docked logs wait for the drag's end.
+          onResizeStart: () => { this.mainChatDragEnds = this.captureDockedLogEnds(); },
+          onResize: () => this.onMainChatResized(undefined, 'active'),
+          onResizeEnd: () => {
+            this.onMainChatResized(undefined, 'rest', this.mainChatDragEnds ?? undefined);
+            this.mainChatDragEnds = null;
+          },
           minTop: () => this.mainChatMinTop(),
         });
         // gmFloatyMainChatUI::UpdateFromPlayerModule @ 004d2970 — restore
