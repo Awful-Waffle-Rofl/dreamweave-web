@@ -172,14 +172,23 @@ export function ledgerCheck(query: string, opts: { retry?: boolean; why?: string
   return { code: EXIT_CHECK_FAILED, blocking, message: `refused: ${blocking.map((e) => `${e.id} was ${e.decision} on ${e.date}: ${e.reason || '(no reason)'}`).join(' | ')} (use --retry --why "<reason>" to run it again)` };
 }
 
-/** ledgerCheck plus perf-lab/backlog.json: a shelved backlog entry blocks like a ledger one (3), any other backlog entry reports as already filed (4, unless a retry was accepted). */
+/**
+ * ledgerCheck plus perf-lab/backlog.json: a shelved backlog entry blocks like a ledger one (3; --retry --why lifts it), and any idea, queued or done
+ * entry that matches is reported with 4 even when a retry lifted a shelved match, because --retry only lifts blocks, never the already-filed report.
+ * An unreadable or malformed backlog.json is EXIT_USAGE: the check cannot be trusted without it.
+ */
 export function ledgerBacklogCheck(query: string, opts: { retry?: boolean; why?: string; dir?: string; exact?: boolean; backlogFile?: string } = {}): CheckResult & { filed: BacklogEntry[] } {
   const led = ledgerCheck(query, opts);
   if (!query.trim()) return { ...led, filed: [] };
-  let entries: BacklogEntry[] = [];
-  try { entries = readBacklog(opts.backlogFile).entries; } catch (e) { console.error(`[perf-lab] backlog: unreadable ${opts.backlogFile ?? BACKLOG_FILE}: ${(e as Error).message}`); }
+  const file = opts.backlogFile ?? BACKLOG_FILE;
+  let entries: BacklogEntry[];
+  try {
+    const raw = readBacklog(file) as Partial<BacklogFile> | null;
+    if (!raw || !Array.isArray(raw.entries)) throw new Error('no entries array');
+    entries = raw.entries;
+  } catch (e) { return { code: EXIT_USAGE, blocking: [], filed: [], message: `backlog unreadable: ${file}: ${(e as Error).message}` }; }
   const q = query.toLowerCase();
-  const hits = entries.filter((e) => e.id === query || (!opts.exact && e.statement.toLowerCase().includes(q)));
+  const hits = entries.filter((e) => e.id === query || (!opts.exact && typeof e.statement === 'string' && e.statement.toLowerCase().includes(q)));
   if (hits.length === 0) return { ...led, filed: [] };
   const describe = (e: BacklogEntry): string => `${e.id} is in the backlog as ${e.status} (branch ${e.branch ?? 'n/a'}, PR ${e.pr ?? 'n/a'})`;
   const shelved = hits.filter((e) => e.status === 'shelved');
@@ -189,8 +198,14 @@ export function ledgerBacklogCheck(query: string, opts: { retry?: boolean; why?:
   if (led.code === EXIT_CHECK_FAILED) return { ...led, filed, message: `${led.message} | ${note}` };
   if (shelved.length && !opts.retry) return { code: EXIT_CHECK_FAILED, blocking: led.blocking, filed, message: `refused: ${note} (use --retry --why "<reason>" to run it again)` };
   if (shelved.length && !opts.why?.trim()) return { code: EXIT_USAGE, blocking: led.blocking, filed, message: '--retry needs --why "<reason>"' };
-  if (shelved.length || led.blocking.length) return { code: 0, blocking: led.blocking, filed, message: `${led.message}; ${note}` };
-  return { code: EXIT_ALREADY_FILED, blocking: led.blocking, filed, message: `already filed: ${note}; ledger: ${led.message}` };
+  const retried = shelved.length || led.blocking.length ? `retrying (${opts.why}); ` : '';
+  if (filed.length) {
+    const advice = filed.every((e) => e.status === 'done')
+      ? 'already built and measured (see its PR/ledger verdict); file a new idea only with a reason the earlier run did not have (retryWhy)'
+      : 'already filed; extend that entry instead of filing a duplicate';
+    return { code: EXIT_ALREADY_FILED, blocking: led.blocking, filed, message: `${retried}${advice}: ${note}; ledger: ${led.message}` };
+  }
+  return { code: 0, blocking: led.blocking, filed, message: `retrying (${opts.why}); prior: ${note}` };
 }
 
 export function ledgerDecide(id: string, decision: string, reason: string, dir = LEDGER_DIR): { code: number; message: string } {

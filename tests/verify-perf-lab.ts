@@ -167,6 +167,35 @@ describe('ledger check also reads the backlog', () => {
     expect(a.code).toBe(EXIT_ALREADY_FILED);
     expect(a.message).toContain('o/r#4');
   });
+  it('an unreadable or malformed backlog.json fails the gate loudly instead of passing it', () => {
+    const dir = tmp();
+    const bad = join(tmp(), 'backlog.json');
+    writeFileSync(bad, '{bad');
+    const noEntries = join(tmp(), 'backlog.json');
+    writeFileSync(noEntries, '{"schema":1}');
+    for (const f of [bad, noEntries, join(tmp(), 'missing.json')]) {
+      const r = ledgerBacklogCheck('anything', { dir, backlogFile: f });
+      expect(r.code).toBe(EXIT_USAGE);
+      expect(r.message).toContain(f);
+    }
+  });
+  it('--retry lifts a shelved match but never the already-filed report for a live match', () => {
+    const dir = tmp();
+    const both = backlog([bEntry({ id: 'sa', statement: 'shared words', status: 'shelved' }), bEntry({ id: 'qb', statement: 'shared words', status: 'queued', branch: 'origin/perf/qb', base: 'abc' })]);
+    const r = ledgerBacklogCheck('shared words', { dir, backlogFile: both, retry: true, why: 'new data' });
+    expect(r.code).toBe(EXIT_ALREADY_FILED);
+    expect(r.message).toContain('qb');
+    expect(r.message).toContain('retrying (new data)');
+    const only = backlog([bEntry({ id: 'live', status: 'idea' })]);
+    expect(ledgerBacklogCheck('live', { dir, backlogFile: only, retry: true, why: 'w' }).code).toBe(EXIT_ALREADY_FILED);
+    const done = ledgerBacklogCheck('d1', { dir, backlogFile: backlog([bEntry({ id: 'd1', status: 'done', pr: 'o/r#9' })]) });
+    expect(done.message).toContain('already built and measured');
+    expect(done.message).toContain('retryWhy');
+    const shelvedOnly = ledgerBacklogCheck('sa', { dir, backlogFile: backlog([bEntry({ id: 'sa', status: 'shelved' })]), retry: true, why: 'because' });
+    expect(shelvedOnly.code).toBe(0);
+    expect(shelvedOnly.message).toContain('retrying (because)');
+    expect(shelvedOnly.message).not.toContain('no prior entry');
+  });
   it('the CLI uses the backlog file it is given and exits 4 for a filed idea', async () => {
     const backlogFile = backlog([bEntry({ id: 'cli' })]);
     const lines: string[] = [];
