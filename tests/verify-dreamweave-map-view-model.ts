@@ -8,7 +8,7 @@ import { describe, expect, it } from 'vitest';
 import {
   PANEL_BANDS, POPOUT_BANDS, centerOn, cellToGid, cellToScreen, coordsToCell, follow, hitTestMarker, iconSize, imageLevel,
   initialView, isPixelated, labelVisible, layoutMarkers, lockMinScale, markerVisible, nearestTown, panBy, panelScale, panelZ,
-  clampView, imageRect, labelFont, rescalePanel, scaleLimits, screenToCell, screenToGid, searchTowns, setScale, toggleLock, zoomAt, type MapMarker, type MapView, type ViewContext,
+  clampView, imageRect, imageSourceRect, labelFont, rescalePanel, scaleLimits, screenToCell, screenToGid, searchTowns, setScale, toggleLock, zoomAt, type MapMarker, type MapView, type ViewContext,
 } from '../packages/renderer/src/dreamweave/map/mapViewModel.ts';
 import { coordsToPixel, pixelToCoords } from '../packages/renderer/src/ui/maps/landscapeMapModel.ts';
 import { getOutsideCellId, getOutsideLcoord, lcoordToGid, mapCoordsOfCell, gidToLcoord } from '../packages/renderer/src/ui/MapMarkers.ts';
@@ -431,5 +431,38 @@ describe('label geometry and culling (F4)', () => {
     expect(tl.y).toBeCloseTo(300 + 12, 9);
     const sl = shown.find((m) => m.marker.kind === 'Lifestone')!.label;
     expect(sl === null || sl.y !== tl.y || sl.x !== tl.x).toBe(true);
+  });
+});
+
+describe('imageSourceRect (the visible source rect for drawImage)', () => {
+  it('the whole image when the map fits the viewport', () => {
+    const big: ViewContext = { mode: 'popout', vp: { w: 1000, h: 800 } };
+    const q = imageSourceRect(big, { cx: 1020, cy: 1020, s: 0.34 }, 4080)!;
+    expect(q.sx).toBe(0); expect(q.sy).toBe(0);
+    expect(q.sw).toBeCloseTo(4080, 6); expect(q.sh).toBeCloseTo(4080, 6);
+    expect(q.dw).toBeCloseTo(2040 * 0.34, 6);
+    expect(q.dx).toBeCloseTo(500 - 1020 * 0.34, 6);
+  });
+  it('at s = 8 the destination stays inside the viewport and the source is the visible window', () => {
+    for (const c of [{ cx: 1020, cy: 1020 }, { cx: 3, cy: 2030 }, { cx: 2039, cy: 5 }]) {
+      const q = imageSourceRect(popout, { ...c, s: 8 }, 4080)!;
+      expect(q.dx).toBeGreaterThanOrEqual(0); expect(q.dy).toBeGreaterThanOrEqual(0);
+      expect(q.dx + q.dw).toBeLessThanOrEqual(900 + 1); expect(q.dy + q.dh).toBeLessThanOrEqual(600 + 1);
+      expect(q.sx).toBeGreaterThanOrEqual(0); expect(q.sx + q.sw).toBeLessThanOrEqual(4080 + 1e-9);
+      // source and destination agree on the scale: image px per screen px = 4080 / (2040 * 8)
+      expect(q.sw / q.dw).toBeCloseTo(4080 / (2040 * 8), 9);
+    }
+    const mid = imageSourceRect(popout, { cx: 1020, cy: 1020, s: 8 }, 4080)!;
+    expect([mid.dx, mid.dy, mid.dw, mid.dh]).toEqual([0, 0, 900, 600]);
+    expect(mid.sw).toBeCloseTo(225, 9); expect(mid.sh).toBeCloseTo(150, 9);
+    expect(mid.sx).toBeCloseTo(2040 - 112.5, 9);
+  });
+  it('scales the source to the bitmap, and is null off the map or on bad input', () => {
+    const a = imageSourceRect(popout, { cx: 1020, cy: 1020, s: 8 }, 1020)!;
+    expect(a.sw).toBeCloseTo(225 / 4, 9);
+    expect(imageSourceRect(popout, { cx: -5000, cy: 0, s: 1 }, 4080)).toBeNull();
+    expect(imageSourceRect(popout, { cx: 1020, cy: 1020, s: 0 }, 4080)).toBeNull();
+    expect(imageSourceRect(popout, { cx: Number.NaN, cy: 1020, s: 1 }, 4080)).toBeNull();
+    expect(imageSourceRect(popout, { cx: 1020, cy: 1020, s: 1 }, 0)).toBeNull();
   });
 });

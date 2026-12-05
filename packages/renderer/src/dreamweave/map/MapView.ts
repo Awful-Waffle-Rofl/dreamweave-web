@@ -12,7 +12,7 @@
 import type { LandscapeMarker } from '../../ui/maps/landscapeMapModel.ts';
 import { wheelNotches } from '../../ui/wheelScroll.ts';
 import {
-  POPOUT_BANDS, PANEL_BANDS, cellToScreen, centerOn as vmCenterOn, clampView, follow, hitTestMarker, imageLevel, imageRect,
+  POPOUT_BANDS, PANEL_BANDS, cellToScreen, centerOn as vmCenterOn, clampView, follow, hitTestMarker, imageLevel, imageSourceRect,
   initialView, isPixelated, layoutMarkers, mapMarkers, markerVisible, panBy, rescalePanel, screenToGid, toggleLock, zoomAt,
   type Cell, type MapMarker, type MapView as MapViewState, type ScreenMarker, type ViewContext,
 } from './mapViewModel.ts';
@@ -52,14 +52,21 @@ export interface MapViewCallbacks {
 
 // ---- sprites, built once ----
 
+/** The town keep icon (16x16 viewBox), from the owner-approved mockup. */
+export const TOWN_SPRITE_PATHS = {
+  body: 'M2.5 15V6H4V3.5h2V6h1.2V3.5h1.6V6H10V3.5h2V6h1.5V15Z',
+  door: 'M6.6 15v-3a1.4 1.4 0 0 1 2.8 0v3Z',
+  pennant: 'M8 3.5V0.6l3 1.2-3 1.2',
+} as const;
+
 interface Sprites { body: Path2D; door: Path2D; pennant: Path2D }
 let sprites: Sprites | null | undefined;
 function getSprites(): Sprites | null {
   if (sprites !== undefined) return sprites;
   sprites = typeof Path2D === 'undefined' ? null : {
-    body: new Path2D('M2.5 15V6H4V3.5h2V6h1.2V3.5h1.6V6H10V3.5h2V6h1.5V15Z'),
-    door: new Path2D('M6.6 15v-3a1.4 1.4 0 0 1 2.8 0v3Z'),
-    pennant: new Path2D('M8 3.5V0.6l3 1.2-3 1.2'),
+    body: new Path2D(TOWN_SPRITE_PATHS.body),
+    door: new Path2D(TOWN_SPRITE_PATHS.door),
+    pennant: new Path2D(TOWN_SPRITE_PATHS.pennant),
   };
   return sprites;
 }
@@ -73,12 +80,14 @@ const sameView = (a: MapViewState, b: MapViewState): boolean => a.cx === b.cx &&
 export class MapView {
   readonly canvas: HTMLCanvasElement;
   callbacks: MapViewCallbacks = {};
+  private readonly fonts = new Map<number, string>();
 
   private ctx: ViewContext;
   private view: MapViewState;
   private markers: MapMarker[];
   private readonly deps: MapViewDeps;
-  private readonly dpr: number;
+  private dpr: number;
+  private active = true;
   private readonly nowFn: () => number;
   private readonly rafFn: (cb: () => void) => number;
   private readonly cafFn: (id: number) => void;
@@ -106,7 +115,7 @@ export class MapView {
     this.deps = deps;
     this.markers = mapMarkers(deps.markers);
     this.view = initialView(ctx);
-    this.dpr = deps.dpr && deps.dpr > 0 ? deps.dpr : (typeof window !== 'undefined' && window.devicePixelRatio) || 1;
+    this.dpr = this.readDpr();
     this.nowFn = deps.now ?? (() => performance.now());
     this.rafFn = deps.raf ?? ((cb) => requestAnimationFrame(() => cb()));
     this.cafFn = deps.caf ?? ((id) => cancelAnimationFrame(id));
@@ -132,20 +141,33 @@ export class MapView {
   getView(): MapViewState { return this.view; }
   getContext(): ViewContext { return this.ctx; }
 
-  zoomIn(): void { this.applyView(zoomAt(this.ctx, this.view, this.buttonFactor())); }
-  zoomOut(): void { this.applyView(zoomAt(this.ctx, this.view, 1 / this.buttonFactor())); }
+  /**
+   * An inactive view (a hidden panel, a closed pop-out) books no frames and does not need the full image, so
+   * the store can release it. Active again, it redraws.
+   */
+  setActive(active: boolean): void {
+    if (this.disposed || active === this.active) return;
+    this.active = active;
+    if (active) this.markDirty();
+    else this.deps.store.setNeedsFull(this, false);
+  }
+
+  zoomIn(): void { if (this.disposed) return; this.applyView(zoomAt(this.ctx, this.view, this.buttonFactor())); }
+  zoomOut(): void { if (this.disposed) return; this.applyView(zoomAt(this.ctx, this.view, 1 / this.buttonFactor())); }
 
   /** Lock follow on (centred on the player) or off. Locking needs an outdoor pose. */
   toggleLock(): void {
+    if (this.disposed) return;
     if (!this.view.locked && !(this.pose && this.pose.outside)) return;
     this.applyView(toggleLock(this.ctx, this.view, this.pose ?? { x: this.view.cx, y: this.view.cy }));
   }
 
   /** Centre on a cell (a search hit); releases the lock. */
-  centerOn(cell: Cell, minS?: number): void { this.applyView(vmCenterOn(this.ctx, this.view, cell, minS)); }
+  centerOn(cell: Cell, minS?: number): void { if (this.disposed) return; this.applyView(vmCenterOn(this.ctx, this.view, cell, minS)); }
 
   /** Set the view (restoring a saved one), clamped. Does not fire onViewChange. */
   setView(v: MapViewState): void {
+    if (this.disposed) return;
     this.view = clampView(this.ctx, v, this.view);
     this.invalidate();
   }
@@ -155,6 +177,8 @@ export class MapView {
    * unless `mapW` says otherwise).
    */
   resize(w: number, h: number, mapW?: number): void {
+    if (this.disposed) return;
+    this.dpr = this.readDpr();
     const old = this.ctx;
     this.ctx = old.mode === 'panel' ? { mode: 'panel', vp: { w, h }, mapW: mapW ?? w } : { mode: 'popout', vp: { w, h } };
     if (old.mode === 'panel') this.view = rescalePanel(old.mapW, this.ctx, this.view);
@@ -165,11 +189,13 @@ export class MapView {
   }
 
   setMarkers(markers: readonly LandscapeMarker[]): void {
+    if (this.disposed) return;
     this.markers = mapMarkers(markers);
     this.invalidate();
   }
 
   setHouse(house: MapHouse | null): void {
+    if (this.disposed) return;
     this.house = house;
     this.markDirty();
   }
@@ -202,11 +228,17 @@ export class MapView {
     this.listeners.length = 0;
     if (this.rafId !== null) { this.cafFn(this.rafId); this.rafId = null; }
     this.unsubStore();
+    this.callbacks = {};
     this.deps.store.setNeedsFull(this, false);
     this.deps.store.release();
   }
 
   // ---- internals ----
+
+  private readDpr(): number {
+    const d = this.deps.dpr;
+    return d && d > 0 ? d : (typeof window !== 'undefined' && window.devicePixelRatio) || 1;
+  }
 
   private buttonFactor(): number {
     return this.ctx.mode === 'panel' ? PANEL_BANDS.buttonFactor : POPOUT_BANDS.buttonFactor;
@@ -229,6 +261,7 @@ export class MapView {
   private applyView(next: MapViewState): void {
     if (sameView(next, this.view)) return;
     this.view = next;
+    this.setHover(null);
     this.invalidate();
     this.notifyView();
   }
@@ -238,13 +271,14 @@ export class MapView {
   private markDirty(): void {
     if (this.disposed) return;
     this.dirty = true;
+    if (!this.active) return;
     if (this.rafId !== null) return;
     this.rafId = this.rafFn(() => this.frame());
   }
 
   private frame(): void {
     this.rafId = null;
-    if (this.disposed || !this.dirty) return;
+    if (this.disposed || !this.active || !this.dirty) return;
     this.dirty = false;
     this.draw();
   }
@@ -254,8 +288,11 @@ export class MapView {
   }
 
   private local(e: MouseEvent): { x: number; y: number } {
+    // CSS px in the viewport's own space: a canvas laid out scaled (a zoomed or transformed host) maps back.
     const r = this.canvas.getBoundingClientRect();
-    return { x: e.clientX - r.left, y: e.clientY - r.top };
+    const kx = r.width > 0 ? this.ctx.vp.w / r.width : 1;
+    const ky = r.height > 0 ? this.ctx.vp.h / r.height : 1;
+    return { x: (e.clientX - r.left) * kx, y: (e.clientY - r.top) * ky };
   }
 
   // ---- input ----
@@ -340,9 +377,11 @@ export class MapView {
 
     const bm = store.bitmapFor(imageLevel(view.s, this.dpr));
     if (bm) {
-      const r = imageRect(ctx, view);
-      g.imageSmoothingEnabled = !(ctx.mode === 'popout' && isPixelated(view.s));
-      g.drawImage(bm, r.x, r.y, r.w, r.w);
+      const q = imageSourceRect(ctx, view, bm.width);
+      if (q) {
+        g.imageSmoothingEnabled = !(ctx.mode === 'popout' && isPixelated(view.s));
+        g.drawImage(bm, q.sx, q.sy, q.sw, q.sh, q.dx, q.dy, q.dw, q.dh);
+      }
     }
 
     const shown = this.getLayout();
@@ -391,7 +430,9 @@ export class MapView {
 
   private drawLabel(g: CanvasRenderingContext2D, sm: ScreenMarker): void {
     const l = sm.label!;
-    g.font = `${l.size}px sans-serif`;
+    let font = this.fonts.get(l.size);
+    if (font === undefined) { font = `${l.size}px sans-serif`; this.fonts.set(l.size, font); }
+    g.font = font;
     g.textAlign = 'center';
     g.textBaseline = 'middle';
     g.lineJoin = 'round';

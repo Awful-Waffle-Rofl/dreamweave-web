@@ -244,6 +244,27 @@ export function imageRect(ctx: ViewContext, v: ViewState): { x: number; y: numbe
   return { x: ctx.vp.w / 2 - v.cx * v.s, y: ctx.vp.h / 2 - v.cy * v.s, w: TERRAIN_MAP_SIZE * v.s };
 }
 
+/** The part of the baked image on screen: a source rect in image px and its destination rect in screen px. */
+export interface ImageSourceRect { sx: number; sy: number; sw: number; sh: number; dx: number; dy: number; dw: number; dh: number }
+
+/**
+ * The visible part of an `imagePx`-square baked image, for the 9-argument drawImage: the image's screen rect
+ * (imageRect) clipped to the viewport, with the matching source rect. The destination stays inside the viewport
+ * (a fractional source rect is exact; rounding it out would draw past the edge by up to a source pixel, 4 screen
+ * px at the pop-out's top zoom). Null when none of the image is visible or an input is unusable.
+ */
+export function imageSourceRect(ctx: ViewContext, v: ViewState, imagePx: number): ImageSourceRect | null {
+  if (!validContext(ctx) || !finitePos(v.s) || !finitePos(imagePx) || !Number.isFinite(v.cx) || !Number.isFinite(v.cy)) return null;
+  const r = imageRect(ctx, v);
+  const x0 = Math.max(0, r.x);
+  const y0 = Math.max(0, r.y);
+  const x1 = Math.min(ctx.vp.w, r.x + r.w);
+  const y1 = Math.min(ctx.vp.h, r.y + r.w);
+  if (!(x1 > x0) || !(y1 > y0)) return null;
+  const k = imagePx / r.w;
+  return { sx: (x0 - r.x) * k, sy: (y0 - r.y) * k, sw: (x1 - x0) * k, sh: (y1 - y0) * k, dx: x0, dy: y0, dw: x1 - x0, dh: y1 - y0 };
+}
+
 // ---- markers ----
 
 const KIND_OF: Partial<Record<LandscapeMarkerType, MarkerKind>> = { Town: 'Town', Outpost: 'Outpost', Lifestone: 'Lifestone', Portal: 'Portal' };

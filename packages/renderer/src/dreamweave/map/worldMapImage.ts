@@ -16,16 +16,19 @@ export type WorldMapLevel = 'overview' | 'full';
 
 /** The full bitmap is closed this long after the last view stopped needing it. */
 export const FULL_IDLE_MS = 60_000;
+/** retry() restarts an unavailable store at most this often. */
+export const RETRY_MIN_MS = 30_000;
 
 export interface WorldMapImageDeps {
   /** The directory ABOVE worldmap/v1/ (worldMapBaseUrl(RuntimeConfig.worldMapUrl)); default '/' (same origin). */
   baseUrl: string;
-  fetchFn: (url: string, init?: { cache?: 'no-cache' | 'default' }) => Promise<{ ok: boolean; status: number; text(): Promise<string>; blob(): Promise<Blob> }>;
+  fetchFn: (url: string, init?: { cache?: 'no-cache' | 'default'; signal?: AbortSignal }) => Promise<{ ok: boolean; status: number; text(): Promise<string>; blob(): Promise<Blob> }>;
   decode: (blob: Blob) => Promise<ImageBitmap>;
   pins: { cell: string; portal: string };
   setTimer: (fn: () => void, ms: number) => unknown;
   clearTimer: (h: unknown) => void;
   log: (msg: string) => void;
+  now: () => number;
 }
 
 function defaultDeps(): WorldMapImageDeps {
@@ -37,6 +40,7 @@ function defaultDeps(): WorldMapImageDeps {
     setTimer: (fn, ms) => setTimeout(fn, ms),
     clearTimer: (h) => clearTimeout(h as ReturnType<typeof setTimeout>),
     log: (msg) => console.warn(`[worldmap] ${msg}`),
+    now: () => performance.now(),
   };
 }
 
@@ -52,6 +56,10 @@ export class WorldMapImageStore {
   private overview: ImageBitmap | null = null;
   private full: ImageBitmap | null = null;
   private fullLoading = false;
+  /** The full picture failed to load this generation: keep the overview and do not retry on every draw. */
+  private fullFailed = false;
+  private abort: AbortController | null = null;
+  private lastRetryAt = -Infinity;
   private needFull = new Set<object>();
   private idleTimer: unknown = null;
   private listeners = new Set<() => void>();
@@ -69,6 +77,7 @@ export class WorldMapImageStore {
   /** Why the store is 'unavailable' (for logs); '' otherwise. */
   get reason(): string { return this.why; }
   get refCount(): number { return this.refs; }
+  get listenerCount(): number { return this.listeners.size; }
 
   /** A change event: an image landed or was released, or the state changed. Returns the unsubscribe. */
   onChange(fn: () => void): () => void {
@@ -85,6 +94,19 @@ export class WorldMapImageStore {
     if (this.refs === 0) return;
     this.refs--;
     if (this.refs === 0) this.stop();
+  }
+
+  /**
+   * Try again after 'unavailable' (the UI's "Map unavailable" retry): restarts the load, at most once per
+   * RETRY_MIN_MS. Returns whether it restarted.
+   */
+  retry(): boolean {
+    if (this.st !== 'unavailable' || this.refs === 0) return false;
+    const t = this.deps.now();
+    if (t - this.lastRetryAt < RETRY_MIN_MS) return false;
+    this.lastRetryAt = t;
+    this.start();
+    return true;
   }
 
   /** The best bitmap for a level: the full one when asked for it and loaded, else the overview, else null. */
@@ -131,6 +153,9 @@ export class WorldMapImageStore {
 
   private stop(): void {
     this.gen++;
+    this.abort?.abort();
+    this.abort = null;
+    this.fullFailed = false;
     this.closeBitmaps();
     this.pointer = null;
     this.st = 'idle';
@@ -140,6 +165,9 @@ export class WorldMapImageStore {
 
   private start(): void {
     const gen = ++this.gen;
+    this.abort?.abort();
+    this.abort = new AbortController();
+    this.fullFailed = false;
     this.st = 'loading';
     this.why = '';
     this.emit();
@@ -147,7 +175,7 @@ export class WorldMapImageStore {
   }
 
   private async fetchBitmap(url: string): Promise<ImageBitmap> {
-    const r = await this.deps.fetchFn(url);
+    const r = await this.deps.fetchFn(url, { signal: this.abort?.signal });
     if (!r.ok) throw new Error(`${url}: HTTP ${r.status}`);
     return this.deps.decode(await r.blob());
   }
@@ -155,7 +183,7 @@ export class WorldMapImageStore {
   private async loadOverview(gen: number): Promise<void> {
     try {
       const base = this.deps.baseUrl;
-      const r = await this.deps.fetchFn(pointerUrl(base), { cache: 'no-cache' });
+      const r = await this.deps.fetchFn(pointerUrl(base), { cache: 'no-cache', signal: this.abort?.signal });
       if (!r.ok) throw new Error(`pointer: HTTP ${r.status}`);
       const pointer = parseWorldMapPointer(await r.text(), this.deps.pins);
       if (gen !== this.gen) return;
@@ -175,7 +203,7 @@ export class WorldMapImageStore {
     if (this.st !== 'ready' || !this.pointer) return;
     if (this.needFull.size > 0) {
       this.clearIdle();
-      if (!this.full && !this.fullLoading) void this.loadFull(this.gen, this.pointer);
+      if (!this.full && !this.fullLoading && !this.fullFailed) void this.loadFull(this.gen, this.pointer);
     } else if (this.full && this.idleTimer === null) {
       this.idleTimer = this.deps.setTimer(() => {
         this.idleTimer = null;
@@ -198,7 +226,11 @@ export class WorldMapImageStore {
       this.emit();
       this.syncFull(); // nobody may need it any more: start the idle clock
     } catch (e) {
-      this.fail(gen, errText(e));
+      // The overview stays: only the pointer and the overview are fatal.
+      if (gen !== this.gen) return;
+      this.fullLoading = false;
+      this.fullFailed = true;
+      this.deps.log(`full image unavailable: ${errText(e)}`);
     }
   }
 }

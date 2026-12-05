@@ -7,8 +7,8 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { loadDomWindow, installDomGlobals, restoreDomGlobals } from './_harness/dom.js';
 import { DAT_PINS } from '../packages/renderer/src/dreamweave/files/pins.ts';
-import { MapView, DRAG_START_PX } from '../packages/renderer/src/dreamweave/map/MapView.ts';
-import { FULL_IDLE_MS, WorldMapImageStore } from '../packages/renderer/src/dreamweave/map/worldMapImage.ts';
+import { MapView, DRAG_START_PX, TOWN_SPRITE_PATHS } from '../packages/renderer/src/dreamweave/map/MapView.ts';
+import { FULL_IDLE_MS, RETRY_MIN_MS, WorldMapImageStore } from '../packages/renderer/src/dreamweave/map/worldMapImage.ts';
 import { imageUrl, pointerUrl, serializeWorldMapPointer, type WorldMapPointer } from '../packages/renderer/src/dreamweave/map/worldMapFormat.ts';
 import { cellToScreen, coordsToCell, screenToGid, type ViewContext } from '../packages/renderer/src/dreamweave/map/mapViewModel.ts';
 import type { LandscapeMarker } from '../packages/renderer/src/ui/maps/landscapeMapModel.ts';
@@ -17,15 +17,18 @@ import type { LandscapeMarker } from '../packages/renderer/src/ui/maps/landscape
 const domWindow: any = await loadDomWindow({ innerWidth: 1024, innerHeight: 768 });
 const DOM_GLOBALS = ['window', 'document', 'Event', 'MouseEvent', 'HTMLElement'] as const;
 const saved: Record<string, unknown> = {};
-let hadPath2D = true;
+const path2dBuilt: Array<string | undefined> = [];
+let prevPath2D: unknown;
 beforeAll(() => {
   installDomGlobals(domWindow, DOM_GLOBALS, saved);
-  hadPath2D = typeof (globalThis as Record<string, unknown>).Path2D !== 'undefined';
-  if (!hadPath2D) (globalThis as Record<string, unknown>).Path2D = class { constructor(public d?: string) {} };
+  const g = globalThis as Record<string, unknown>;
+  prevPath2D = g.Path2D;
+  g.Path2D = class { constructor(d?: string) { path2dBuilt.push(d); } };
 });
 afterAll(() => {
   restoreDomGlobals(DOM_GLOBALS, saved);
-  if (!hadPath2D) delete (globalThis as Record<string, unknown>).Path2D;
+  const g = globalThis as Record<string, unknown>;
+  if (prevPath2D === undefined) delete g.Path2D; else g.Path2D = prevPath2D;
 });
 
 const H = (c: string): string => c.repeat(64);
@@ -38,32 +41,44 @@ const POINTER: WorldMapPointer = {
 const POINTER_JSON = serializeWorldMapPointer(POINTER);
 const settle = async (): Promise<void> => { for (let i = 0; i < 30; i++) await Promise.resolve(); };
 
-interface FakeBitmap { tag: string; close: ReturnType<typeof vi.fn> }
-function makeStore(routes: Record<string, () => { status: number; body?: string }> = {}) {
+interface FakeBitmap { width: number; close: ReturnType<typeof vi.fn> }
+const OV_BODY = 'o'.repeat(1020);
+const FULL_BODY = 'f'.repeat(4080);
+function deferred() {
+  let resolve!: () => void;
+  const promise = new Promise<void>((r) => { resolve = r; });
+  return { promise, resolve };
+}
+function makeStore(routes: Record<string, () => { status: number; body?: string }> = {}, gates: Record<string, Promise<void>> = {}, clock: { t: number } = { t: 0 }) {
   const requested: string[] = [];
+  const inits: Array<{ url: string; signal?: AbortSignal }> = [];
   const bitmaps: FakeBitmap[] = [];
   const all: Record<string, () => { status: number; body?: string }> = {
     [pointerUrl('')]: () => ({ status: 200, body: POINTER_JSON }),
-    [imageUrl(POINTER.overview.hash)]: () => ({ status: 200, body: 'ov' }),
-    [imageUrl(POINTER.full.hash)]: () => ({ status: 200, body: 'fu' }),
+    [imageUrl(POINTER.overview.hash)]: () => ({ status: 200, body: OV_BODY }),
+    [imageUrl(POINTER.full.hash)]: () => ({ status: 200, body: FULL_BODY }),
     ...routes,
   };
   const store = new WorldMapImageStore({
     baseUrl: '',
     pins: PINS,
     log: () => undefined,
-    fetchFn: async (url) => {
+    now: () => clock.t,
+    fetchFn: async (url, init) => {
       requested.push(url);
+      inits.push({ url, signal: init?.signal });
+      const gate = gates[url] as Promise<void> | undefined;
+      if (gate) await gate;
       const r = (all[url] ?? (() => ({ status: 404 })))();
       return { ok: r.status >= 200 && r.status < 300, status: r.status, text: async () => r.body ?? '', blob: async () => new Blob([r.body ?? '']) };
     },
     decode: async (blob) => {
-      const b: FakeBitmap = { tag: String(blob.size), close: vi.fn() };
+      const b: FakeBitmap = { width: blob.size, close: vi.fn() };
       bitmaps.push(b);
       return b as unknown as ImageBitmap;
     },
   });
-  return { store, requested, bitmaps, imageReqs: () => requested.filter((u) => u.endsWith('.jpg')) };
+  return { store, requested, inits, bitmaps, imageReqs: () => requested.filter((u) => u.endsWith('.jpg')) };
 }
 
 describe('WorldMapImageStore', () => {
@@ -210,6 +225,124 @@ describe('WorldMapImageStore', () => {
   });
 });
 
+describe('WorldMapImageStore lifecycle', () => {
+  it('closes a late overview that lands after the last release', async () => {
+    const gate = deferred();
+    const { store, bitmaps } = makeStore({}, { [imageUrl(POINTER.overview.hash)]: gate.promise });
+    store.acquire();
+    await settle();
+    store.release();
+    gate.resolve();
+    await settle();
+    expect(bitmaps).toHaveLength(1);
+    expect(bitmaps[0]!.close).toHaveBeenCalledTimes(1);
+    expect(store.bitmapFor('overview')).toBeNull();
+    expect(store.state).toBe('idle');
+  });
+
+  it('closes a late full image that lands after the last release', async () => {
+    const gate = deferred();
+    const { store, bitmaps } = makeStore({}, { [imageUrl(POINTER.full.hash)]: gate.promise });
+    store.acquire();
+    await settle();
+    store.setNeedsFull({}, true);
+    await settle();
+    expect(bitmaps).toHaveLength(1); // the full fetch is held open
+    store.release();
+    gate.resolve();
+    await settle();
+    expect(bitmaps).toHaveLength(2);
+    expect(bitmaps[1]!.close).toHaveBeenCalledTimes(1);
+    expect(store.hasFull()).toBe(false);
+    expect(store.bitmapFor('full')).toBeNull();
+  });
+
+  it('aborts the in-flight fetches of a released generation', async () => {
+    const gate = deferred();
+    const { store, inits } = makeStore({}, { [imageUrl(POINTER.overview.hash)]: gate.promise });
+    store.acquire();
+    await settle();
+    const signals = inits.map((i) => i.signal);
+    expect(signals.length).toBe(2);
+    expect(signals.every((sg) => sg !== undefined && !sg.aborted)).toBe(true);
+    store.release();
+    expect(signals.every((sg) => sg!.aborted)).toBe(true);
+    gate.resolve();
+    await settle();
+  });
+
+  describe('timers', () => {
+    beforeEach(() => { vi.useFakeTimers(); });
+    afterEach(() => { vi.useRealTimers(); });
+
+    it('the last release cancels the pending idle timer', async () => {
+      const { store } = makeStore();
+      store.acquire();
+      await settle();
+      const owner = {};
+      store.setNeedsFull(owner, true);
+      await settle();
+      store.setNeedsFull(owner, false);
+      expect(vi.getTimerCount()).toBe(1);
+      store.release();
+      expect(vi.getTimerCount()).toBe(0);
+    });
+  });
+
+  it('a full image failure keeps the overview, stays ready, and is requested once', async () => {
+    const clock = { t: 0 };
+    const { store, bitmaps, requested } = makeStore({ [imageUrl(POINTER.full.hash)]: () => ({ status: 404 }) }, {}, clock);
+    store.acquire();
+    await settle();
+    const owner = {};
+    for (let i = 0; i < 4; i++) { store.setNeedsFull(owner, true); store.setNeedsFull(owner, false); store.setNeedsFull(owner, true); await settle(); }
+    const fullReqs = (): number => requested.filter((u) => u === imageUrl(POINTER.full.hash)).length;
+    expect(fullReqs()).toBe(1);
+    expect(store.state).toBe('ready');
+    expect(store.bitmapFor('full')).toBe(store.bitmapFor('overview'));
+    expect(store.bitmapFor('overview')).not.toBeNull();
+    expect(bitmaps[0]!.close).not.toHaveBeenCalled();
+    // a fresh generation forgets the failure
+    store.release();
+    store.acquire();
+    await settle();
+    store.setNeedsFull(owner, true);
+    await settle();
+    expect(fullReqs()).toBe(2);
+  });
+
+  it('retry() restarts an unavailable store, at most once per 30 s', async () => {
+    const clock = { t: 100_000 };
+    const { store, requested } = makeStore({ [pointerUrl('')]: () => ({ status: 404 }) }, {}, clock);
+    expect(store.retry()).toBe(false); // nothing acquired
+    store.acquire();
+    await settle();
+    expect(store.state).toBe('unavailable');
+    const pointerReqs = (): number => requested.filter((u) => u === pointerUrl('')).length;
+    expect(pointerReqs()).toBe(1);
+    expect(store.retry()).toBe(true);
+    await settle();
+    expect(pointerReqs()).toBe(2);
+    expect(store.state).toBe('unavailable');
+    clock.t += RETRY_MIN_MS - 1;
+    expect(store.retry()).toBe(false);
+    await settle();
+    expect(pointerReqs()).toBe(2);
+    clock.t += 1;
+    expect(store.retry()).toBe(true);
+    await settle();
+    expect(pointerReqs()).toBe(3);
+  });
+
+  it('retry() does nothing unless unavailable', async () => {
+    const { store, requested } = makeStore();
+    store.acquire();
+    await settle();
+    expect(store.retry()).toBe(false);
+    expect(requested.filter((u) => u === pointerUrl('')).length).toBe(1);
+  });
+});
+
 // ---- MapView ----
 
 const MARKERS: LandscapeMarker[] = [
@@ -220,29 +353,37 @@ const POPOUT: ViewContext = { mode: 'popout', vp: { w: 900, h: 600 } };
 
 function fakeGfx() {
   const calls: string[] = [];
+  const draws: unknown[][] = [];
+  const transforms: number[][] = [];
   const g = new Proxy({} as Record<string, unknown>, {
-    get: (t, k: string) => (k in t ? t[k] : (...a: unknown[]) => { calls.push(`${k}`); void a; }),
+    get: (t, k: string) => {
+      if (k in t) return t[k];
+      if (k === 'drawImage') return (...a: unknown[]) => { calls.push(k); draws.push(a); };
+      if (k === 'setTransform') return (...a: number[]) => { calls.push(k); transforms.push(a); };
+      return () => { calls.push(k); };
+    },
     set: (t, k: string, v) => { t[k] = v; return true; },
   });
-  return { g, calls };
+  return { g, calls, draws, transforms };
 }
 
-function rig(ctx: ViewContext = POPOUT, stateOf: 'ready' | 'idle' = 'ready') {
-  const { store } = makeStore();
+interface RigOpts { ctx?: ViewContext; dpr?: number; store?: WorldMapImageStore; rect?: { left: number; top: number; width: number; height: number } }
+function rig(o: RigOpts = {}) {
+  const store = o.store ?? makeStore().store;
   const gfx = fakeGfx();
   const canvas = domWindow.document.createElement('canvas') as HTMLCanvasElement;
   (canvas as unknown as { getContext: () => unknown }).getContext = () => gfx.g;
+  if (o.rect) (canvas as unknown as { getBoundingClientRect: () => unknown }).getBoundingClientRect = () => o.rect;
   const queue: Array<() => void> = [];
   let clock = 0;
-  const view = new MapView(ctx, {
-    store, markers: MARKERS, dpr: 1,
+  const view = new MapView(o.ctx ?? POPOUT, {
+    store, markers: MARKERS, dpr: o.dpr ?? 1,
     makeCanvas: () => canvas,
     now: () => clock,
     raf: (cb) => { queue.push(cb); return queue.length; },
     caf: () => { queue.length = 0; },
   });
   const flush = (): void => { const q = queue.splice(0); for (const cb of q) cb(); };
-  void stateOf;
   return { view, canvas, store, gfx, queue, flush, setClock: (t: number) => { clock = t; } };
 }
 
@@ -333,9 +474,8 @@ describe('MapView drawing cadence', () => {
     expect(view.getView().locked).toBe(false);
   });
 
-  it('draws the image and a player only outdoors', () => {
-    const { view, flush, gfx, store } = rig();
-    void store;
+  it('draws a player only outdoors', () => {
+    const { view, flush, gfx } = rig();
     view.setPlayerPose(1000, 1000, 0, true);
     flush();
     expect(gfx.calls).toContain('rotate'); // the pop-out's heading arrow
@@ -343,6 +483,108 @@ describe('MapView drawing cadence', () => {
     view.setPlayerPose(1000, 1000, 0, false);
     flush();
     expect(gfx.calls).not.toContain('rotate');
+  });
+});
+
+describe('MapView image drawing', () => {
+  it('draws the overview at s 0.4 and the full image at s 2, and only the visible source rect', async () => {
+    const { view, flush, gfx, store } = rig();
+    view.setView({ cx: 1000, cy: 1000, s: 0.4, locked: false });
+    flush();
+    await settle();
+    flush();
+    const ov = store.bitmapFor('overview');
+    expect(ov).not.toBeNull();
+    expect(gfx.draws.at(-1)![0]).toBe(ov);
+    expect(store.hasFull()).toBe(false);
+    gfx.draws.length = 0;
+
+    view.setView({ cx: 1000, cy: 1000, s: 2, locked: false });
+    flush();
+    await settle(); // the full image loads
+    expect(store.hasFull()).toBe(true);
+    flush();
+    const full = store.bitmapFor('full');
+    expect(full).not.toBe(ov);
+    const last = gfx.draws.at(-1)!;
+    expect(last[0]).toBe(full);
+    expect(last).toHaveLength(9);
+    // centre cell 1000 at 2 screen px per cell: the 900 x 600 viewport spans cells 775..1225 x 850..1150, which is
+    // image px (2 per cell) 1550 x 1700 and a 900 x 600 window, drawn 1:1 over the whole viewport
+    expect(last.slice(1)).toEqual([1550, 1700, 900, 600, 0, 0, 900, 600]);
+  });
+
+  it('while the full image is loading it draws the overview in its place', async () => {
+    const { view, flush, gfx, store } = rig();
+    view.setView({ cx: 1000, cy: 1000, s: 2, locked: false });
+    flush();
+    expect(store.state).toBe('loading');
+    await settle();
+    flush();
+    // the store emitted when the overview landed, before the full one did
+    expect(gfx.draws.length).toBeGreaterThan(0);
+  });
+});
+
+describe('MapView dpr and input mapping', () => {
+  it('sizes the backing store by dpr, draws in CSS px, and levels the image by dpr', async () => {
+    const { view, canvas, flush, gfx, store } = rig({ dpr: 2 });
+    expect(canvas.width).toBe(1800);
+    expect(canvas.height).toBe(1200);
+    expect(canvas.style.width).toBe('900px');
+    expect(canvas.style.height).toBe('600px');
+    view.setView({ cx: 1000, cy: 1000, s: 0.3, locked: false }); // 0.3 * 2 = 0.6 > 0.5: full
+    flush();
+    expect(gfx.transforms.at(-1)).toEqual([2, 0, 0, 2, 0, 0]);
+    await settle();
+    expect(store.hasFull()).toBe(true);
+    // a click maps CSS px to a cell through screenToGid, not device px
+    const got: Array<number | null> = [];
+    view.callbacks.onClickCell = (g) => got.push(g);
+    click(canvas, 300, 200);
+    expect(got).toEqual([screenToGid(POPOUT, view.getView(), 300, 200)]);
+    expect(got[0]).not.toBeNull();
+    // at dpr 1 the same scale is still the overview
+    const one = rig({ dpr: 1 });
+    one.view.setView({ cx: 1000, cy: 1000, s: 0.3, locked: false });
+    one.flush();
+    await settle();
+    expect(one.store.hasFull()).toBe(false);
+  });
+
+  it('re-reads dpr on resize', () => {
+    const w = domWindow as { devicePixelRatio: number };
+    const prev = w.devicePixelRatio;
+    const canvas = domWindow.document.createElement('canvas') as HTMLCanvasElement;
+    (canvas as unknown as { getContext: () => unknown }).getContext = () => fakeGfx().g;
+    (globalThis as Record<string, unknown>).window = domWindow;
+    try {
+      w.devicePixelRatio = 1;
+      const view = new MapView(POPOUT, { store: makeStore().store, markers: MARKERS, makeCanvas: () => canvas, raf: () => 1, caf: () => undefined });
+      expect(canvas.width).toBe(900);
+      w.devicePixelRatio = 2;
+      view.resize(900, 600);
+      expect(canvas.width).toBe(1800);
+      view.dispose();
+    } finally { w.devicePixelRatio = prev; }
+  });
+
+  it('maps a click through the canvas rect offset', () => {
+    const { view, canvas } = rig({ rect: { left: 50, top: 20, width: 900, height: 600 } });
+    const got: Array<number | null> = [];
+    view.callbacks.onClickCell = (g) => got.push(g);
+    click(canvas, 350, 220); // local (300, 200)
+    expect(got).toEqual([screenToGid(POPOUT, view.getView(), 300, 200)]);
+    expect(got[0]).not.toBe(screenToGid(POPOUT, view.getView(), 350, 220));
+  });
+
+  it('maps a click through a rect at half scale', () => {
+    const { view, canvas } = rig({ rect: { left: 10, top: 0, width: 450, height: 300 } });
+    const got: Array<number | null> = [];
+    view.callbacks.onClickCell = (g) => got.push(g);
+    click(canvas, 110, 100); // local ((110 - 10) * 2, 100 * 2) = (200, 200)
+    expect(got).toEqual([screenToGid(POPOUT, view.getView(), 200, 200)]);
+    expect(got[0]).not.toBe(screenToGid(POPOUT, view.getView(), 110, 100));
   });
 });
 
@@ -402,9 +644,22 @@ describe('MapView input', () => {
     expect(texts).toEqual(['Holtburg', 'Fort Test (Outpost)', null]);
   });
 
+  it('a view change clears a stale hover', () => {
+    const { view, canvas, flush } = rig();
+    const town = coordsToCell(33.6, 42.0);
+    view.setView({ cx: town.x, cy: town.y, s: 8, locked: false });
+    flush();
+    const texts: Array<string | null> = [];
+    view.callbacks.onHover = (t) => texts.push(t);
+    const tp = cellToScreen(POPOUT, view.getView(), town.x, town.y);
+    move(canvas, tp.x, tp.y);
+    view.zoomOut();
+    expect(texts).toEqual(['Holtburg', null]);
+  });
+
   it('the panel rescales through rescalePanel on resize, keeping z', () => {
     const panel: ViewContext = { mode: 'panel', vp: { w: 284, h: 352 }, mapW: 284 };
-    const { view } = rig(panel);
+    const { view } = rig({ ctx: panel });
     view.zoomIn(); view.zoomIn(); view.zoomIn();
     const z0 = view.getView().s / (284 / 2040);
     view.resize(400, 400);
@@ -412,18 +667,30 @@ describe('MapView input', () => {
   });
 });
 
+describe('MapView town sprite', () => {
+  it('builds the keep icon from the mockup\'s exact three paths', () => {
+    expect(TOWN_SPRITE_PATHS).toEqual({
+      body: 'M2.5 15V6H4V3.5h2V6h1.2V3.5h1.6V6H10V3.5h2V6h1.5V15Z',
+      door: 'M6.6 15v-3a1.4 1.4 0 0 1 2.8 0v3Z',
+      pennant: 'M8 3.5V0.6l3 1.2-3 1.2',
+    });
+    const { view, flush } = rig();
+    const town = coordsToCell(33.6, 42.0);
+    view.setView({ cx: town.x, cy: town.y, s: 8, locked: false });
+    flush();
+    expect(path2dBuilt).toEqual([TOWN_SPRITE_PATHS.body, TOWN_SPRITE_PATHS.door, TOWN_SPRITE_PATHS.pennant]);
+  });
+});
+
 describe('MapView dispose', () => {
   it('removes every listener it added, with the capture flag it added them with', () => {
     const { view, canvas, flush } = rig();
-    const added: Array<[string, unknown]> = [];
     const removed: Array<[string, unknown]> = [];
-    // The listeners were attached at construction: observe the removals, and check behaviour after.
     const origRemove = canvas.removeEventListener.bind(canvas);
     (canvas as unknown as { removeEventListener: unknown }).removeEventListener = (t: string, f: EventListener, o?: unknown) => {
       removed.push([t, o]);
       origRemove(t, f, o as boolean);
     };
-    void added;
     const clicks: Array<number | null> = [];
     view.callbacks.onClickCell = (g) => clicks.push(g);
     click(canvas, 100, 100);
@@ -442,18 +709,32 @@ describe('MapView dispose', () => {
     expect(view.getView().cx).toBe(1020);
   });
 
-  it('releases the store and stops drawing', async () => {
+  it('unsubscribes from the store, releases it, stops drawing, ignores mutators, and drops its callbacks', () => {
     const { view, store, flush } = rig();
     expect(store.refCount).toBe(1);
+    expect(store.listenerCount).toBe(1);
+    const hovers: Array<string | null> = [];
+    const changes: number[] = [];
+    view.callbacks.onHover = (t) => hovers.push(t);
+    view.callbacks.onViewChange = (v) => changes.push(v.s);
     view.zoomIn();
+    expect(changes).toHaveLength(1);
     view.dispose();
     expect(store.refCount).toBe(0);
+    expect(store.listenerCount).toBe(0);
     flush();
     const n = view.drawCount;
-    view.zoomIn();
-    view.setPlayerPose(5, 5, 0, true);
+    const v0 = view.getView();
+    view.zoomIn(); view.zoomOut(); view.toggleLock(); view.setView({ cx: 5, cy: 5, s: 3, locked: false });
+    view.resize(100, 100); view.setMarkers([]); view.setHouse({ cell: { x: 1, y: 1 }, iconId: 1 }); view.centerOn({ x: 9, y: 9 });
+    view.setPlayerPose(5, 5, 0, true); view.setActive(true);
     flush();
     expect(view.drawCount).toBe(n);
+    expect(view.getView()).toBe(v0);
+    expect(view.getContext().vp).toEqual({ w: 900, h: 600 });
+    expect(changes).toHaveLength(1);
+    expect(hovers).toEqual([]);
+    expect(view.callbacks).toEqual({});
     view.dispose(); // idempotent
     expect(store.refCount).toBe(0);
   });
@@ -473,5 +754,51 @@ describe('MapView full image demand', () => {
     await settle();
     expect(store.hasFull()).toBe(true);
     view.dispose();
+  });
+
+  describe('release across views', () => {
+    beforeEach(() => { vi.useFakeTimers(); });
+    afterEach(() => { vi.useRealTimers(); });
+
+    it('disposing the view that needed the full image lets it close after 60 s, with another view still open', async () => {
+      const { store, bitmaps } = makeStore();
+      const a = rig({ store });
+      const b = rig({ store });
+      a.view.setView({ cx: 1000, cy: 1000, s: 2, locked: false });
+      b.view.setView({ cx: 1000, cy: 1000, s: 0.4, locked: false });
+      a.flush(); b.flush();
+      await settle();
+      expect(store.hasFull()).toBe(true);
+      const full = bitmaps[1]!;
+      a.view.dispose();
+      expect(store.refCount).toBe(1);
+      await vi.advanceTimersByTimeAsync(FULL_IDLE_MS - 1);
+      expect(full.close).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(full.close).toHaveBeenCalledTimes(1);
+      expect(store.hasFull()).toBe(false);
+      b.view.dispose();
+    });
+
+    it('a view set inactive stops needing the full image and books no frames', async () => {
+      const { store, bitmaps } = makeStore();
+      const { view, flush, queue } = rig({ store });
+      view.setView({ cx: 1000, cy: 1000, s: 2, locked: false });
+      flush();
+      await settle();
+      expect(store.hasFull()).toBe(true);
+      flush();
+      view.setActive(false);
+      const n = view.drawCount;
+      view.zoomIn();
+      expect(queue).toHaveLength(0);
+      flush();
+      expect(view.drawCount).toBe(n);
+      await vi.advanceTimersByTimeAsync(FULL_IDLE_MS);
+      expect(bitmaps[1]!.close).toHaveBeenCalledTimes(1);
+      view.setActive(true);
+      flush();
+      expect(view.drawCount).toBe(n + 1);
+    });
   });
 });
