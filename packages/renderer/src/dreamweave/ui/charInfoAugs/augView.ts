@@ -132,7 +132,7 @@ export interface AugTooltipView {
 }
 
 function npcWhere(n: AugNpc): string {
-  return n.coords ? `${n.town} \u00b7 ${n.coords}` : n.town;
+  return n.coords ? `${n.town} \u00b7 ${n.approx ? 'about ' : ''}${n.coords}` : n.town;
 }
 
 /** The tooltip for one row. `retailLines` is what the retail report says about it (shown only when owned). */

@@ -13,6 +13,8 @@ export interface AugNpc {
   town: string;
   /** Map coordinates as the retail map reads them ('95.6N, 57.1W'); null where the NPC has none. */
   coords: string | null;
+  /** True when the coordinates are a landblock-centre guess (indoor cell), so the tooltip says "about". */
+  approx?: boolean;
   /** Free-form qualifier such as 'Levels 1-5'; '' when there is none. */
   note: string;
 }
@@ -107,7 +109,7 @@ export const AUG_GROUPS: readonly AugGroup[] = [
       { id: 297, name: 'Infused War Magic', max: 1, desc: 'Using this gem will remove your need to use a focus for War Magic.', cost: '2 billion XP',
         npcs: [{ name: 'Raphel Detante', town: 'Silyun', coords: '87.3N, 70.5W', note: '' }] },
       { id: 328, name: 'Infused Void Magic', max: 1, desc: 'Using this gem will remove your need to use a focus for Void Magic.', cost: '2 billion XP',
-        npcs: [{ name: 'Morathe', town: 'Wilderness', coords: '88.0S, 67.2W', note: '' }] },
+        npcs: [{ name: 'Morathe', town: 'Wilderness', coords: '88.0S, 67.2W', approx: true, note: '' }] },
       { id: 238, name: 'Archmage\'s Endurance', max: 5, desc: 'Using this gem will grant you 20% extra duration on the spells you cast.', cost: '1 billion XP',
         npcs: [{ name: 'Nawamara Ujio', town: 'Mayoi', coords: '61.8S, 81.9E', note: '' }] },
       { id: 232, name: 'Enduring Enchantment', max: 1, desc: 'After using this gem, spells that were cast on you prior to death will remain in effect when you resurrect at your Lifestone.', cost: '4 billion XP',
@@ -163,25 +165,25 @@ export const AUG_GROUPS: readonly AugGroup[] = [
     name: 'Auras', kind: 'lum',
     items: [
       { id: 333, name: 'Aura of Valor', max: 10, desc: '+1 damage rating per level.', cost: '100,000 to 550,000 luminance per level',
-        npcs: [{ name: 'Nalicana', town: 'Asheron\'s Castle', coords: '21.0N, 69.2E', note: 'Levels 1-5' }, { name: 'Token-Steward Ilsaneth', town: 'Asheron\'s Castle', coords: '20.9N, 69.2E', note: 'Aura tokens' }, { name: 'Liam of Gelid', town: 'Wilderness', coords: '27.2S, 100.8W', note: 'Levels 6-10 (Seer)' }, { name: 'Ka\'hiri', town: 'Wilderness', coords: '27.2S, 48.8E', note: 'Levels 6-10 (Seer)' }] },
+        npcs: [{ name: 'Nalicana', town: 'Asheron\'s Castle', coords: '21.0N, 69.2E', note: 'Levels 1-5' }, { name: 'Token-Steward Ilsaneth', town: 'Asheron\'s Castle', coords: '20.9N, 69.2E', note: 'Aura tokens' }, { name: 'Liam of Gelid', town: 'Wilderness', coords: '27.2S, 100.8W', approx: true, note: 'Levels 6-10 (Seer)' }, { name: 'Ka\'hiri', town: 'Wilderness', coords: '27.2S, 48.8E', approx: true, note: 'Levels 6-10 (Seer)' }] },
       { id: 334, name: 'Aura of Protection', max: 10, desc: '+1 damage reduction rating per level.', cost: '100,000 to 550,000 luminance per level',
-        npcs: [{ name: 'Nalicana', town: 'Asheron\'s Castle', coords: '21.0N, 69.2E', note: 'Levels 1-5' }, { name: 'Token-Steward Ilsaneth', town: 'Asheron\'s Castle', coords: '20.9N, 69.2E', note: 'Aura tokens' }, { name: 'Shade of Lady Adja', town: 'Wilderness', coords: '82.4S, 93.5E', note: 'Levels 6-10 (Seer)' }, { name: 'Lord Tyragar', town: 'Silyun', coords: '87.3N, 70.4W', note: 'Levels 6-10 (Seer)' }] },
+        npcs: [{ name: 'Nalicana', town: 'Asheron\'s Castle', coords: '21.0N, 69.2E', note: 'Levels 1-5' }, { name: 'Token-Steward Ilsaneth', town: 'Asheron\'s Castle', coords: '20.9N, 69.2E', note: 'Aura tokens' }, { name: 'Shade of Lady Adja', town: 'Wilderness', coords: '82.4S, 93.5E', approx: true, note: 'Levels 6-10 (Seer)' }, { name: 'Lord Tyragar', town: 'Silyun', coords: '87.3N, 70.4W', note: 'Levels 6-10 (Seer)' }] },
       { id: 335, name: 'Aura of Glory', max: 10, desc: '+1 critical damage rating per level.', cost: '100,000 to 550,000 luminance per level',
-        npcs: [{ name: 'Nalicana', town: 'Asheron\'s Castle', coords: '21.0N, 69.2E', note: 'Levels 1-5' }, { name: 'Token-Steward Ilsaneth', town: 'Asheron\'s Castle', coords: '20.9N, 69.2E', note: 'Aura tokens' }, { name: 'Liam of Gelid', town: 'Wilderness', coords: '27.2S, 100.8W', note: 'Levels 6-10 (Seer)' }] },
+        npcs: [{ name: 'Nalicana', town: 'Asheron\'s Castle', coords: '21.0N, 69.2E', note: 'Levels 1-5' }, { name: 'Token-Steward Ilsaneth', town: 'Asheron\'s Castle', coords: '20.9N, 69.2E', note: 'Aura tokens' }, { name: 'Liam of Gelid', town: 'Wilderness', coords: '27.2S, 100.8W', approx: true, note: 'Levels 6-10 (Seer)' }] },
       { id: 336, name: 'Aura of Temperance', max: 10, desc: '+1 critical damage reduction rating per level.', cost: '100,000 to 550,000 luminance per level',
         npcs: [{ name: 'Nalicana', town: 'Asheron\'s Castle', coords: '21.0N, 69.2E', note: 'Levels 1-5' }, { name: 'Token-Steward Ilsaneth', town: 'Asheron\'s Castle', coords: '20.9N, 69.2E', note: 'Aura tokens' }, { name: 'Lord Tyragar', town: 'Silyun', coords: '87.3N, 70.4W', note: 'Levels 6-10 (Seer)' }] },
-      { id: 338, name: 'Aura of Aetheric Vision', max: 5, desc: '+1 surge chance rating per level.', cost: '100,000 to 300,000 luminance per level',
+      { id: 338, name: 'Aura of Aetheric Vision', max: 5, desc: '+0.1% Aetheria surge chance per level.', cost: '100,000 to 300,000 luminance per level',
         npcs: [{ name: 'Nalicana', town: 'Asheron\'s Castle', coords: '21.0N, 69.2E', note: 'Levels 1-5' }, { name: 'Token-Steward Ilsaneth', town: 'Asheron\'s Castle', coords: '20.9N, 69.2E', note: 'Aura tokens' }] },
-      { id: 339, name: 'Aura of Mana Flow', max: 5, desc: 'Your items use 5% less mana per level.', cost: '100,000 to 300,000 luminance per level',
+      { id: 339, name: 'Aura of Mana Flow', max: 5, desc: 'Your items burn about 5% less mana per level.', cost: '100,000 to 300,000 luminance per level',
         npcs: [{ name: 'Nalicana', town: 'Asheron\'s Castle', coords: '21.0N, 69.2E', note: 'Levels 1-5' }, { name: 'Token-Steward Ilsaneth', town: 'Asheron\'s Castle', coords: '20.9N, 69.2E', note: 'Aura tokens' }] },
-      { id: 340, name: 'Aura of Mana Infusion', max: 5, desc: 'Mana you give your items is 5% higher per level.', cost: '100,000 to 300,000 luminance per level',
+      { id: 340, name: 'Aura of Mana Infusion', max: 5, desc: 'Mana stones give your items 5% more mana per level.', cost: '100,000 to 300,000 luminance per level',
         npcs: [{ name: 'Nalicana', town: 'Asheron\'s Castle', coords: '21.0N, 69.2E', note: 'Levels 1-5' }, { name: 'Token-Steward Ilsaneth', town: 'Asheron\'s Castle', coords: '20.9N, 69.2E', note: 'Aura tokens' }] },
       { id: 342, name: 'Aura of Purity', max: 5, desc: '+1 healing rating per level.', cost: '100,000 to 300,000 luminance per level',
         npcs: [{ name: 'Nalicana', town: 'Asheron\'s Castle', coords: '21.0N, 69.2E', note: 'Levels 1-5' }, { name: 'Token-Steward Ilsaneth', town: 'Asheron\'s Castle', coords: '20.9N, 69.2E', note: 'Aura tokens' }] },
-      { id: 343, name: 'Aura of the Craftsman', max: 5, desc: '+1 to your trade skills per level.', cost: '100,000 to 300,000 luminance per level',
+      { id: 343, name: 'Aura of the Craftsman', max: 5, desc: '+1 to your crafting skill checks per level.', cost: '100,000 to 300,000 luminance per level',
         npcs: [{ name: 'Nalicana', town: 'Asheron\'s Castle', coords: '21.0N, 69.2E', note: 'Levels 1-5' }, { name: 'Token-Steward Ilsaneth', town: 'Asheron\'s Castle', coords: '20.9N, 69.2E', note: 'Aura tokens' }] },
       { id: 344, name: 'Aura of Specialization', max: 5, desc: '+2 to your specialized skills per level.', cost: '350,000 to 550,000 luminance per level',
-        npcs: [{ name: 'Ka\'hiri', town: 'Wilderness', coords: '27.2S, 48.8E', note: 'Levels 6-10 (Seer)' }, { name: 'Shade of Lady Adja', town: 'Wilderness', coords: '82.4S, 93.5E', note: 'Levels 6-10 (Seer)' }] },
+        npcs: [{ name: 'Ka\'hiri', town: 'Wilderness', coords: '27.2S, 48.8E', approx: true, note: 'Levels 6-10 (Seer)' }, { name: 'Shade of Lady Adja', town: 'Wilderness', coords: '82.4S, 93.5E', approx: true, note: 'Levels 6-10 (Seer)' }] },
       { id: 365, name: 'Aura of the World', max: 10, desc: '+1 to all skills per level.', cost: '100,000 to 1,000,000 luminance per level',
         npcs: [{ name: 'Nalicana', town: 'Asheron\'s Castle', coords: '21.0N, 69.2E', note: 'Levels 1-5' }, { name: 'Token-Steward Ilsaneth', town: 'Asheron\'s Castle', coords: '20.9N, 69.2E', note: 'Aura tokens' }] },
     ],

@@ -116,6 +116,16 @@ describe('augmentation table', () => {
     }
   });
 
+  it('marks exactly the four landblock-centre guesses as approximate and words the corrected luminance text', () => {
+    const approx = new Set<string>();
+    for (const e of all) for (const n of e.npcs) if (n.approx) approx.add(n.name);
+    expect([...approx].sort()).toEqual(["Ka'hiri", 'Liam of Gelid', 'Morathe', 'Shade of Lady Adja']);
+    expect(findAugEntry(338)!.desc).toBe('+0.1% Aetheria surge chance per level.');
+    expect(findAugEntry(339)!.desc).toBe('Your items burn about 5% less mana per level.');
+    expect(findAugEntry(340)!.desc).toBe('Mana stones give your items 5% more mana per level.');
+    expect(findAugEntry(343)!.desc).toBe('+1 to your crafting skill checks per level.');
+  });
+
   it('uses only the first sentence of an XP description', () => {
     expect(findAugEntry(218)!.desc).toBe('Using this gem will grant you 5 extra points to your innate Strength attribute.');
     expect(findAugEntry(9062)!.desc.endsWith('shared across every character you own.')).toBe(true);
@@ -221,7 +231,8 @@ describe('tooltip content', () => {
     expect(t.npcs.map((n) => [n.name, n.note])).toEqual([
       ['Nalicana', 'Levels 1-5'], ['Token-Steward Ilsaneth', 'Aura tokens'], ['Liam of Gelid', 'Levels 6-10 (Seer)'], ["Ka'hiri", 'Levels 6-10 (Seer)'],
     ]);
-    expect(t.npcs[2]!.where).toBe('Wilderness \u00b7 27.2S, 100.8W');
+    expect(t.npcs[2]!.where).toBe('Wilderness \u00b7 about 27.2S, 100.8W');
+    expect(t.npcs[0]!.where).toBe("Asheron's Castle \u00b7 21.0N, 69.2E");
   });
 
   it('DreamWeave row: uncapped status, Blank Augmentation Gem price, location without coordinates', () => {
