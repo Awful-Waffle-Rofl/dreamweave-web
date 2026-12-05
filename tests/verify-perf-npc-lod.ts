@@ -18,6 +18,7 @@ import {
 import {
   NPC_LOD_DEFAULT_CAP_M, NPC_LOD_DREAMWEAVE_DEFAULT, NPC_LOD_MAX_CAP_M, npcLodCapFromSearch, npcLodEligible, syncNpcLod, syncNpcLodFrame, type NpcLodObject, type NpcLodSource,
 } from '../packages/renderer/src/dreamweave/perf/npcLod.js';
+import { attachHeldChild } from '../packages/renderer/src/models/WieldedItemVisual.js';
 import { perfSwitchOn } from '../packages/renderer/src/dreamweave/perf/perfSwitch.js';
 
 const GFX = 0x01000001;
@@ -202,6 +203,30 @@ describe('the exclusions', () => {
     expect(levelOf(w, 310)).toBe(3);
     expect(levelOf(w, PLAYER * 10)).toBe(0);
   });
+  it('a wielded_* copy attached the way attachHeldChild does follows its holder: marked NPC -> capped level, player -> level 0, then selecting the NPC hands it full detail', () => {
+    const lod = newLod();
+    const w = world(lod, [{ guid: 61, x: 60, itemType: ItemType.Creature }, { guid: PLAYER, x: 60, itemType: ItemType.Creature, noDegrade: true }]);
+    const copies = new Map<number, THREE.Group>();
+    for (const [holder, wielded] of [[61, 0x70000001], [PLAYER, 0x70000002]] as const) {
+      const itemMesh = new THREE.Group(); // buildWieldedItemMesh's root: the item's own setup, one registered part
+      const itemPart = new THREE.Group(); itemPart.name = 'part_0';
+      itemPart.add(new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshBasicMaterial()));
+      itemMesh.add(itemPart);
+      expect(lod.attachPart(itemPart, GFX, () => new THREE.Group())).toBe(true);
+      attachHeldChild(w.roots.get(holder)!, w.parts.get(holder)!, itemMesh, 1, wielded);
+      expect(itemMesh.name).toBe('wielded_1');
+      expect(itemMesh.parent).toBe(w.parts.get(holder));
+      copies.set(holder, itemPart as unknown as THREE.Group);
+    }
+    w.scene.updateMatrixWorld(true);
+    syncNpcLod(lod, true, 20, w.objects, [PLAYER], 0);
+    lod.updateParts(VIEWER, w.scene);
+    expect(copies.get(61)!.userData.acDegrade.level).toBe(3);
+    expect(copies.get(PLAYER)!.userData.acDegrade.level).toBe(0);
+    syncNpcLod(lod, true, 20, w.objects, [PLAYER], 61);
+    lod.updateParts(VIEWER, w.scene);
+    expect(copies.get(61)!.userData.acDegrade.level).toBe(0);
+  });
 });
 
 describe('the frame call', () => {
@@ -219,6 +244,14 @@ describe('the frame call', () => {
     expect(empty.npcDegradeCap).toBe(35);
     syncNpcLodFrame(empty, null, 0, false, 35);
     expect(empty.npcDegradeCap).toBeNull();
+    // off: the manager is never read (no iterator built, ownGuids() not called)
+    let reads = 0;
+    const counting: NpcLodSource = { getAllObjects: () => { reads++; return new Map(); }, ownGuids: () => { reads++; return []; } };
+    syncNpcLodFrame(empty, counting, 0, false, 20);
+    expect(reads).toBe(0);
+    expect(empty.npcDegradeCap).toBeNull();
+    syncNpcLodFrame(empty, counting, 0, true, 20);
+    expect(reads).toBe(2);
     // the page's own switch is off outside the DreamWeave edition (this process sets none): the defaults give a null cap
     syncNpcLodFrame(empty, som, 0);
     expect(empty.npcDegradeCap).toBeNull();

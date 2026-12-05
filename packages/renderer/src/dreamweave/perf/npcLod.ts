@@ -23,6 +23,10 @@
  *  - every non-creature object (doors, chests, signs, lifestones, forges that are not creatures).
  * A creature that holds something (an NPC's sword) is marked as a whole, so its held copy follows its holder's detail.
  *
+ * Picking is unchanged: a degraded creature stays clickable. Level meshes are visual only; the pick raycasts every mesh under the object's root
+ * (ServerObjectManager.ts:2763-2766 checks the root's `visible`, not a part's), and the hidden level-0 meshes stay in it, so the full-detail
+ * geometry still answers the ray.
+ *
  * `?npclod=0` turns it off on every build; `1` turns it on where URL overrides are honoured; otherwise the DreamWeave edition's default
  * (on in this candidate, which is how perf-ab measures it) and off in the upstream edition. `?npclodm=<metres>` sets the cap, honoured
  * only where URL overrides are (the same rule as the switch's `1`).
@@ -74,16 +78,19 @@ export interface NpcLodObject {
  */
 export function npcLodEligible(o: Pick<NpcLodObject, 'guid' | 'itemType' | 'wielderId'>, ownGuids: readonly number[], selectedGuid: number): boolean {
   if ((o.itemType & ItemType.Creature) === 0) return false;
+  // Defensive: this clause cannot fire today (ServerObjectManager.ts:1290 never creates the player as a server object, so its guid is
+  // never in the object map this reads). It keeps the rule true if a player record is ever added.
   if (ownGuids.includes(o.guid)) return false;
   if (selectedGuid !== 0 && o.guid === selectedGuid) return false;
+  // Defensive as well: held items are not creatures, so the creature test above already drops a player's sword. Kept for the same reason.
   if (o.wielderId && ownGuids.includes(o.wielderId)) return false;
   return true;
 }
 
 /**
  * Once per frame before DegradeLod.updateParts: set the cap and mark each object root eligible or not. With the switch off the cap is
- * null (DegradeLod ignores every mark) and no object is touched, so the off path costs one assignment. A root whose mark is already right
- * is not written. Allocation-free.
+ * null (DegradeLod ignores every mark) and no object is touched. A root whose mark is already right is not written. The loop itself does
+ * not allocate; the caller builds `objects` (syncNpcLodFrame returns before building it when the switch is off).
  */
 export function syncNpcLod(
   lod: Pick<DegradeLod, 'npcDegradeCap'>, on: boolean, capM: number,
@@ -114,5 +121,7 @@ export function syncNpcLodFrame(
   lod: Pick<DegradeLod, 'npcDegradeCap'>, som: NpcLodSource | null, selectedGuid: number,
   on: boolean = npcLodOn(), capM: number = npcLodCapM(),
 ): void {
+  // Off: one assignment and nothing else. Return before building the arguments (a Map iterator, and ownGuids() rewrites its list).
+  if (!on) { lod.npcDegradeCap = null; return; }
   syncNpcLod(lod, on, capM, som ? som.getAllObjects().values() : [], som ? som.ownGuids() : [], selectedGuid);
 }
