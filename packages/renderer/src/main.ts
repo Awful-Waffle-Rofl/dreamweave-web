@@ -260,6 +260,8 @@ import { wireCommandList } from './dreamweave/chat/commandListWiring.js';
 import { AutoPlayController, type RoutePoint } from './dreamweave/autoplay/controller.js';
 import { routePointsToRender } from './dreamweave/autoplay/routeRender.js';
 import { PatrolMarkerOverlay, createPatrolScratch } from './dreamweave/autoplay/PatrolMarkerOverlay.js';
+import { RoutePathPlanner } from './dreamweave/autoplay/routePath.js';
+import { updatePatrolRibbon } from './dreamweave/autoplay/patrolRibbonUpdate.js';
 import { createAutoPlayHud, type AutoPlayHud } from './dreamweave/autoplay/AutoPlayHud.js';
 import { createAutoGear } from './dreamweave/autoplay/gear.js';
 import { WebLaunchCode, launchUrl, pageUrl, type WebPage } from './dreamweave/webpages/launchCode.js';
@@ -4345,6 +4347,8 @@ async function main() {
   let patrolRoute: ReadonlyArray<RoutePoint> = [];
   let patrolNext = 0;
   let patrolMarkersAt = -Infinity;
+  // The dungeon cell graph the route ribbon's legs follow (set where the agent's graphs are built; null before).
+  let patrolCellGraph: ((landblock: number) => CellGraph) | null = null;
   /** The upper-left Automations icon (Fight toggle, circling light); shown in the world, hidden in portal space. */
   let autoPlayHud: AutoPlayHud | null = null;
   let reportIssueSender: ReportIssueSender | null = null; // for teardownWorldState (the const below is declared later)
@@ -18904,6 +18908,7 @@ async function main() {
         if (!g) { g = loadCellGraph(cellDb, worldPortalDb, lb, { landHeightTable }); if (g.complete !== false) agentCellGraphs.set(lb, g); }
         return g;
       };
+      patrolCellGraph = agentCellGraph;
       const showExamination = gameUI.showExaminationWindow.bind(gameUI);
       // PERF.long-session-record-caps — the newest EXAMINED_CAP examinations (2-5 quiet ones a kill in a macro session).
       gameUI.showExaminationWindow = (view) => { setBounded(examined, view.guid, examineText(view), EXAMINED_CAP); showExamination(view); };
@@ -21720,6 +21725,8 @@ async function main() {
   // most four times a second in render axes (the agentNav toWorld math), on the terrain outdoors or the route's own height.
   const patrolMarkers = new PatrolMarkerOverlay(sceneManager.scene);
   const patrolScratch: RoutePoint[] = createPatrolScratch();
+  // The route's legs, planned once per route (a dungeon's along the walk's own doorways), and drawn as a ground ribbon.
+  const patrolPath = new RoutePathPlanner();
   function updatePatrolMarkers(now: number): void {
     if (now - patrolMarkersAt < 250) return;
     patrolMarkersAt = now;
@@ -21728,11 +21735,16 @@ async function main() {
     const inDungeon = playerInDungeon;
     const lbX = ((dungeonLandblockId >>> 24) & 0xff) * 192, lbY = ((dungeonLandblockId >>> 16) & 0xff) * 192;
     const off = inDungeon ? dungeonRenderer.worldToLocal(0, 0) : { localX: 0, localY: 0 };
-    const count = routePointsToRender(patrolRoute, patrolNext, {
+    const ctx = {
       inDungeon, lbX, lbY, offX: off.localX, offY: off.localY, feetY: playerFeetY,
-      groundY: (x, z) => (inDungeon ? movementServices.dungeonGroundAt?.(x, z, playerFeetY + 1) ?? null : terrainCollision.getHeightAt(x, z)),
-    }, patrolScratch);
+      groundY: (x: number, z: number) => (inDungeon ? movementServices.dungeonGroundAt?.(x, z, playerFeetY + 1) ?? null : terrainCollision.getHeightAt(x, z)),
+    };
+    const count = routePointsToRender(patrolRoute, patrolNext, ctx, patrolScratch);
     patrolMarkers.setPoints(count === patrolScratch.length ? patrolScratch : patrolScratch.slice(0, count), 0);
+    updatePatrolRibbon(patrolPath, patrolMarkers, {
+      route: patrolRoute, next: patrolNext, inDungeon, dungeonCellId: dungeonLandblockId, ctx, now,
+      feetX: playerWorldX, feetY: playerFeetY, feetZ: playerWorldZ, graph: (cell) => patrolCellGraph?.(cell) ?? null,
+    });
   }
   let questMarkersAt = 0;
   let questMarkersOn = false;

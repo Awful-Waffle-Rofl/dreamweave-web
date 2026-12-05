@@ -1,22 +1,22 @@
 /**
  * DreamWeave fork, auto-play: Patrol's ground markers (design "Patrol"). The next PATROL_MARKERS_SHOWN points of the
  * route the character will run to are drawn as glowing rings lying on the ground; the next one is brighter and larger,
- * and they all go when Patrol stops. A line joins the next PATROL_LINE_POINTS points in walk order (owner 2026-12-04). Modelled on quests/QuestMarkerOverlay: a pool of meshes in one Group, built once
+ * and they all go when Patrol stops. The whole route loop is drawn between them as a ground ribbon (routePath.ts, owner 2026-12-05; a 1 px GL line was invisible in play). Modelled on quests/QuestMarkerOverlay: a pool of meshes in one Group, built once
  * and reused, geometry and materials shared, so an update allocates nothing and a marker costs one draw. Nothing is
  * read from the dats. Points are in render-world axes (x east, y height, z north); main.ts places them, at most every
  * 250 ms.
  */
 import * as THREE from 'three';
+import { RibbonBuffers } from './routePath.js';
 
 /** How many upcoming points are shown, the next one first. */
 export const PATROL_MARKERS_SHOWN = 3;
-/** How many upcoming points the connecting line runs through (the rings stay PATROL_MARKERS_SHOWN). */
-export const PATROL_LINE_POINTS = 6;
-export const PATROL_LINE_OPACITY = 0.5;
+/** Opacity of the route ribbon (its bright and dim parts differ in colour, not opacity). */
+export const PATROL_RIBBON_OPACITY = 0.8;
 
-/** The reusable render-frame point buffer main.ts fills each update (one slot per point the line runs through). */
+/** The reusable render-frame point buffer main.ts fills each update (one slot per ring). */
 export function createPatrolScratch(): Array<{ x: number; y: number; z: number }> {
-  return Array.from({ length: PATROL_LINE_POINTS }, () => ({ x: 0, y: 0, z: 0 }));
+  return Array.from({ length: PATROL_MARKERS_SHOWN }, () => ({ x: 0, y: 0, z: 0 }));
 }
 /** Opacity of the next point's ring and of the later ones. */
 export const PATROL_NEXT_OPACITY = 0.95;
@@ -34,24 +34,31 @@ export class PatrolMarkerOverlay {
     color: COLOR_LATER, transparent: true, opacity: PATROL_LATER_OPACITY, depthWrite: false, side: THREE.DoubleSide, fog: false,
   });
   private readonly pool: THREE.Mesh[] = [];
-  /** The walk-order line: one fixed-size position buffer, its draw range following the points shown. */
-  private readonly lineGeometry = new THREE.BufferGeometry();
-  private readonly linePositions = new THREE.BufferAttribute(new Float32Array(PATROL_LINE_POINTS * 3), 3);
-  private readonly lineMat = new THREE.LineBasicMaterial({ color: COLOR_LATER, transparent: true, opacity: PATROL_LINE_OPACITY, depthTest: false, depthWrite: false, fog: false });
-  readonly line: THREE.Line;
+  /** The route ribbon: fixed-size position, colour and index buffers, its draw range following the path drawn. */
+  readonly ribbonBuffers = new RibbonBuffers();
+  private readonly ribbonGeometry = new THREE.BufferGeometry();
+  private readonly ribbonPositions = new THREE.BufferAttribute(this.ribbonBuffers.position, 3);
+  private readonly ribbonColors = new THREE.BufferAttribute(this.ribbonBuffers.color, 3);
+  private readonly ribbonMat = new THREE.MeshBasicMaterial({
+    vertexColors: true, transparent: true, opacity: PATROL_RIBBON_OPACITY, depthTest: false, depthWrite: false, side: THREE.DoubleSide, fog: false,
+  });
+  readonly ribbon: THREE.Mesh;
 
   constructor(private readonly scene: THREE.Object3D) {
     this.group.name = 'patrol-markers';
     this.group.visible = false;
-    this.linePositions.setUsage(THREE.DynamicDrawUsage);
-    this.lineGeometry.setAttribute('position', this.linePositions);
-    this.lineGeometry.setDrawRange(0, 0);
-    this.line = new THREE.Line(this.lineGeometry, this.lineMat);
-    this.line.frustumCulled = false; // the buffer moves; a bounding sphere computed once would cull it wrongly
-    this.line.renderOrder = 11;
-    this.line.raycast = () => {};
-    this.line.visible = false;
-    this.group.add(this.line);
+    this.ribbonPositions.setUsage(THREE.DynamicDrawUsage);
+    this.ribbonColors.setUsage(THREE.DynamicDrawUsage);
+    this.ribbonGeometry.setAttribute('position', this.ribbonPositions);
+    this.ribbonGeometry.setAttribute('color', this.ribbonColors);
+    this.ribbonGeometry.setIndex(new THREE.BufferAttribute(this.ribbonBuffers.index, 1));
+    this.ribbonGeometry.setDrawRange(0, 0);
+    this.ribbon = new THREE.Mesh(this.ribbonGeometry, this.ribbonMat);
+    this.ribbon.frustumCulled = false; // the buffer moves; a bounding sphere computed once would cull it wrongly
+    this.ribbon.renderOrder = 11;
+    this.ribbon.raycast = () => {};
+    this.ribbon.visible = false;
+    this.group.add(this.ribbon);
     for (let i = 0; i < PATROL_MARKERS_SHOWN; i++) {
       const m = new THREE.Mesh(this.geometry, this.laterMat);
       m.rotation.x = -Math.PI / 2; // flat on the ground
@@ -78,24 +85,26 @@ export class PatrolMarkerOverlay {
       mesh.scale.setScalar(i === 0 ? NEXT_SCALE : 1);
       mesh.visible = true;
     }
-    // The line: the next PATROL_LINE_POINTS points in walk order, each at its ring's height; fewer than two draws nothing.
-    const lineN = Math.min(PATROL_LINE_POINTS, n);
-    const buf = this.linePositions.array as Float32Array;
-    for (let i = 0; i < lineN; i++) {
-      const p = points[(start + i) % n];
-      buf[i * 3] = p.x; buf[i * 3 + 1] = p.y + LIFT_M; buf[i * 3 + 2] = p.z;
-    }
-    this.linePositions.needsUpdate = true;
-    this.lineGeometry.setDrawRange(0, lineN >= 2 ? lineN : 0);
-    this.line.visible = lineN >= 2;
     this.group.visible = true;
     if (!this.group.parent) this.scene.add(this.group);
   }
 
+  /**
+   * Shows the ribbon RibbonBuffers holds (routePath.buildRibbon wrote it; `vertices` is its return): the draw range follows
+   * the path, and fewer than two path vertices draw nothing.
+   */
+  showRibbon(vertices: number): void {
+    const pathVerts = vertices >> 1;
+    this.ribbonPositions.needsUpdate = true;
+    this.ribbonColors.needsUpdate = true;
+    this.ribbonGeometry.setDrawRange(0, pathVerts >= 2 ? (pathVerts - 1) * 6 : 0);
+    this.ribbon.visible = pathVerts >= 2;
+  }
+
   clear(): void {
     for (const m of this.pool) m.visible = false;
-    this.line.visible = false;
-    this.lineGeometry.setDrawRange(0, 0);
+    this.ribbon.visible = false;
+    this.ribbonGeometry.setDrawRange(0, 0);
     this.group.visible = false;
   }
 
@@ -103,8 +112,8 @@ export class PatrolMarkerOverlay {
     this.clear();
     this.group.removeFromParent();
     this.geometry.dispose();
-    this.lineGeometry.dispose();
-    this.lineMat.dispose();
+    this.ribbonGeometry.dispose();
+    this.ribbonMat.dispose();
     this.nextMat.dispose();
     this.laterMat.dispose();
   }

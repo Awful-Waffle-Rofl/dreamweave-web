@@ -13,14 +13,14 @@ import { AgentApi, parseMapCoords } from '../packages/renderer/src/agent/AgentAp
 import type { LoadoutInput } from '../packages/renderer/src/agent/macro/defaultLoadout.ts';
 import { AutoPlayController, ROUTE_POLL_MS, type RoutePoint } from '../packages/renderer/src/dreamweave/autoplay/controller.ts';
 import { buildAutoProfile } from '../packages/renderer/src/dreamweave/autoplay/profile.ts';
-import { createPatrolScratch, PATROL_LATER_OPACITY, PATROL_LINE_OPACITY, PATROL_LINE_POINTS, PATROL_MARKERS_SHOWN, PATROL_NEXT_OPACITY, PatrolMarkerOverlay } from '../packages/renderer/src/dreamweave/autoplay/PatrolMarkerOverlay.ts';
+import { createPatrolScratch, PATROL_LATER_OPACITY, PATROL_MARKERS_SHOWN, PATROL_RIBBON_OPACITY, PATROL_NEXT_OPACITY, PatrolMarkerOverlay } from '../packages/renderer/src/dreamweave/autoplay/PatrolMarkerOverlay.ts';
 import { routePointsToRender, type RouteRenderCtx } from '../packages/renderer/src/dreamweave/autoplay/routeRender.ts';
 import { outdoorPatrolPlan, patrolRing } from '../packages/renderer/src/dreamweave/autoplay/patrolRing.ts';
 import { AUTO_COPY, AUTO_STATUS } from '../packages/renderer/src/dreamweave/autoplay/copy.ts';
 import { FakeHost } from './_harness/agentFake.ts';
 
 const pts = (n: number) => Array.from({ length: n }, (_, i) => ({ x: i * 10, y: i, z: i * -10 }));
-const meshes = (o: PatrolMarkerOverlay) => o.group.children.filter((c): c is THREE.Mesh => c instanceof THREE.Mesh);
+const meshes = (o: PatrolMarkerOverlay) => o.group.children.filter((c): c is THREE.Mesh => c instanceof THREE.Mesh && c !== o.ribbon);
 const shown = (o: PatrolMarkerOverlay) => meshes(o).filter((m) => m.visible);
 const opacity = (m: THREE.Mesh) => (m.material as THREE.MeshBasicMaterial).opacity;
 
@@ -82,8 +82,8 @@ describe('PatrolMarkerOverlay', () => {
     const mats = new Set(meshes(o).map((m) => m.material as THREE.Material));
     const gd = vi.fn(); geo.addEventListener('dispose', gd);
     const md = vi.fn(); for (const m of mats) m.addEventListener('dispose', md);
-    const ld = vi.fn(); o.line.geometry.addEventListener('dispose', ld);
-    const lmd = vi.fn(); (o.line.material as THREE.Material).addEventListener('dispose', lmd);
+    const ld = vi.fn(); o.ribbon.geometry.addEventListener('dispose', ld);
+    const lmd = vi.fn(); (o.ribbon.material as THREE.Material).addEventListener('dispose', lmd);
     o.dispose();
     expect(gd).toHaveBeenCalledTimes(1);
     expect(md).toHaveBeenCalledTimes(2);
@@ -93,71 +93,57 @@ describe('PatrolMarkerOverlay', () => {
   });
 });
 
-describe('PatrolMarkerOverlay line', () => {
-  const linePts = (o: PatrolMarkerOverlay) => {
-    const a = o.line.geometry.getAttribute('position') as THREE.BufferAttribute;
-    const n = o.line.geometry.drawRange.count;
-    return Array.from({ length: n }, (_, i) => [a.getX(i), a.getY(i), a.getZ(i)]);
-  };
-
-  it('joins the next points in walk order (wrapping), each a little above its height; the draw range follows the count', () => {
-    expect(PATROL_LINE_POINTS).toBeGreaterThanOrEqual(PATROL_MARKERS_SHOWN);
+describe('PatrolMarkerOverlay ribbon', () => {
+  it('is transparent, vertex-coloured, depthWrite and depthTest off, fog off, never raycast; hidden until a ribbon is shown', () => {
     const o = new PatrolMarkerOverlay(new THREE.Group());
-    const p = pts(10);
-    o.setPoints(p, 8);
-    expect(o.line.visible).toBe(true);
-    const v = linePts(o);
-    expect(v).toHaveLength(PATROL_LINE_POINTS);
-    v.forEach((q, i) => {
-      const src = p[(8 + i) % 10];
-      expect([q[0] + 0, q[2] + 0]).toEqual([src.x + 0, src.z + 0]);
-      expect(q[1]).toBeGreaterThan(src.y);
-      expect(q[1]).toBeLessThan(src.y + 0.5);
-    });
-    o.setPoints(pts(4), 0);
-    expect(linePts(o)).toHaveLength(4);
-    o.dispose();
-  });
-
-  it('is transparent, depthWrite off, fog off, never raycast; one point or none draws nothing; clear() hides it', () => {
-    const o = new PatrolMarkerOverlay(new THREE.Group());
-    const mat = o.line.material as THREE.LineBasicMaterial;
+    const mat = o.ribbon.material as THREE.MeshBasicMaterial;
     expect(mat.transparent).toBe(true);
+    expect(mat.vertexColors).toBe(true);
     expect(mat.depthWrite).toBe(false);
-    expect(mat.fog).toBe(false);
     expect(mat.depthTest).toBe(false); // slopes never hide it
-    expect(PATROL_LINE_OPACITY).toBeLessThanOrEqual(0.5);
-    expect(mat.opacity).toBe(PATROL_LINE_OPACITY);
-    o.setPoints(pts(1), 0);
-    expect(o.line.visible).toBe(false);
-    expect(o.line.geometry.drawRange.count).toBe(0);
-    o.setPoints(pts(5), 0);
-    expect(o.line.visible).toBe(true);
-    o.clear();
-    expect(o.line.visible).toBe(false);
-    expect(o.line.geometry.drawRange.count).toBe(0);
-    o.setPoints([], 0);
-    expect(o.line.visible).toBe(false);
+    expect(mat.fog).toBe(false);
+    expect(mat.opacity).toBe(PATROL_RIBBON_OPACITY);
+    expect(o.ribbon.visible).toBe(false);
+    expect(o.ribbon.geometry.drawRange.count).toBe(0);
     o.dispose();
   });
 
-  it('the scratch buffer main.ts fills has one slot per line point', () => {
+  it('showRibbon sets the draw range from the path vertices (6 indices a segment); fewer than two draw nothing; clear() hides it', () => {
+    const o = new PatrolMarkerOverlay(new THREE.Group());
+    o.setPoints(pts(5), 0);
+    o.showRibbon(10); // 5 path vertices
+    expect(o.ribbon.visible).toBe(true);
+    expect(o.ribbon.geometry.drawRange.count).toBe(24);
+    o.showRibbon(2);
+    expect(o.ribbon.visible).toBe(false);
+    expect(o.ribbon.geometry.drawRange.count).toBe(0);
+    o.showRibbon(10);
+    o.clear();
+    expect(o.ribbon.visible).toBe(false);
+    expect(o.ribbon.geometry.drawRange.count).toBe(0);
+    o.dispose();
+  });
+
+  it('the scratch buffer main.ts fills has one slot per ring', () => {
     const b = createPatrolScratch();
-    expect(b).toHaveLength(PATROL_LINE_POINTS);
+    expect(b).toHaveLength(PATROL_MARKERS_SHOWN);
     expect(b[0]).not.toBe(b[1]);
   });
 
-  it('an update reuses the one buffer (no new geometry or attribute)', () => {
+  it('an update reuses the one geometry, attributes and buffers', () => {
     const o = new PatrolMarkerOverlay(new THREE.Group());
     o.setPoints(pts(8), 0);
-    const geo = o.line.geometry;
-    const attr = geo.getAttribute('position');
-    const arr = (attr as THREE.BufferAttribute).array;
+    o.showRibbon(8);
+    const geo = o.ribbon.geometry;
+    const pos = geo.getAttribute('position');
+    const arr = (pos as THREE.BufferAttribute).array;
     o.setPoints(pts(8), 3);
-    expect(o.line.geometry).toBe(geo);
-    expect(geo.getAttribute('position')).toBe(attr);
-    expect((attr as THREE.BufferAttribute).array).toBe(arr);
-    expect(o.group.children.filter((c) => c instanceof THREE.Line)).toHaveLength(1);
+    o.showRibbon(12);
+    expect(o.ribbon.geometry).toBe(geo);
+    expect(geo.getAttribute('position')).toBe(pos);
+    expect((pos as THREE.BufferAttribute).array).toBe(arr);
+    expect(arr).toBe(o.ribbonBuffers.position);
+    expect(o.group.children.filter((c) => c === o.ribbon)).toHaveLength(1);
     o.dispose();
   });
 });
