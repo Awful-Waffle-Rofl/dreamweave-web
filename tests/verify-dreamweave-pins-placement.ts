@@ -19,6 +19,12 @@ describe('pinPlacement', () => {
     expect(pinWorld(e)).toEqual({ x: w.worldX, y: 30, z: w.worldZ });
   });
 
+  it('pinWorld_literalValues', () => {
+    const w = pinWorld(pin({ cellId: 0xa9b4ffff, x: 10, y: 20 }));
+    expect(w.x).toBe(32458);
+    expect(w.z).toBe(34580);
+  });
+
   it('PIN_COLORS_slotsOneToFive', () => {
     expect(PIN_COLORS).toEqual(['#ff4a4a', '#4a9bff', '#46e07a', '#ffc23a', '#b46bff']);
     expect(PIN_FAR_DISTANCE).toBe(1500);
@@ -63,6 +69,7 @@ describe('pinPlacement', () => {
     expect(formatPinDistance(0)).toBe('0 m');
     expect(formatPinDistance(312.4)).toBe('312 m');
     expect(formatPinDistance(999)).toBe('999 m');
+    expect(formatPinDistance(999.6)).toBe('1.0 km');
     expect(formatPinDistance(1000)).toBe('1.0 km');
     expect(formatPinDistance(1400)).toBe('1.4 km');
     expect(formatPinDistance(12300)).toBe('12.3 km');

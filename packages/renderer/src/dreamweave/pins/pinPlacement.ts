@@ -51,7 +51,8 @@ export function beamPlacement(
 
 /** `312 m` under 1000, else `1.4 km`. */
 export function formatPinDistance(metres: number): string {
-  if (metres < 1000) return `${Math.round(metres)} m`;
+  const rounded = Math.round(metres);
+  if (rounded < 1000) return `${rounded} m`;
   return `${(metres / 1000).toFixed(1)} km`;
 }
 
