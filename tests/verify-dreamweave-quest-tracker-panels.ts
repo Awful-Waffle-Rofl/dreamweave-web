@@ -301,6 +301,16 @@ describe('QuestTrackerPanel DOM', () => {
     panel.update(48, 3, () => questView({ manualFinish: true })); // the reply
     expect((btn(root()!, 'Mark complete') as HTMLButtonElement).disabled).toBe(false);
   });
+  it('a click right after the window reopens (open() forgets the drawn revision) stays disabled until a real update', async () => {
+    const { panel, root, doneSends } = await make();
+    panel.update(0, 5, () => questView({ manualFinish: true }));
+    panel.toggle(); // close
+    panel.toggle(); // reopen: lastRevision reset, lastView redrawn
+    click(btn(root()!, 'Mark complete'));
+    expect(doneSends()).toBe(1);
+    panel.update(16, 5, () => questView({ manualFinish: true }));
+    expect((btn(root()!, 'Mark complete') as HTMLButtonElement).disabled).toBe(true);
+  });
   it('the handler refuses a second send while busy, even when a stale button still fires', async () => {
     const { panel, root, doneSends } = await make();
     panel.update(0, 1, () => questView({ manualFinish: true }));
