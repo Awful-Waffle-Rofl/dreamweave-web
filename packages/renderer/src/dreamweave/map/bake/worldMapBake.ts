@@ -7,13 +7,15 @@
  *
  * Ported from the owner-approved prototype (dw-map-mockup scripts/build-hd.mts,
  * STEPS=3). Every number below is the prototype's; changing any of them changes
- * the picture, so bump WORLD_MAP_BAKE_VERSION in tools/build-world-map.ts with it.
+ * the picture, so bump WORLD_MAP_BAKE_VERSION with it (and re-render the DAT test's golden).
  *
  * Geometry: image pixel (px, py) is north-up; landblock (0, 0) is the south-west
  * corner, so landblock row lby covers image rows up to FULL_SIZE - lby * 16.
  */
 import { FULL_SIZE, MAP_CELLS } from '../worldMapFormat.ts';
 
+/** Bumped on any visual change to the bake (any constant here, the tone, the source decoding). */
+export const WORLD_MAP_BAKE_VERSION = 1;
 /** Landblocks a side. */
 export const LANDBLOCKS = 255;
 /** Image pixels per landblock side: 8 cells x FULL_PX_PER_CELL (2). */
