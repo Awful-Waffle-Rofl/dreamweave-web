@@ -549,12 +549,14 @@ describe('object batch: proxies stay reachable', () => {
 
 describe('object batch: the flag', () => {
   const inputs = { search: '', dreamWeave: true, urlOverrides: true, dreamWeaveDefault: OBJECT_BATCH_DREAMWEAVE_DEFAULT };
-  it('is off by default in both editions and on only with ?objbatch=1 where URL overrides are honoured', () => {
-    expect(OBJECT_BATCH_DREAMWEAVE_DEFAULT).toBe(false);
-    expect(perfSwitchOn('objbatch', inputs)).toBe(false);
+  it('is on by default in the DreamWeave edition, off upstream unless ?objbatch=1 where URL overrides are honoured, and ?objbatch=0 turns it off', () => {
+    expect(OBJECT_BATCH_DREAMWEAVE_DEFAULT).toBe(true);
+    expect(perfSwitchOn('objbatch', inputs)).toBe(true);
     expect(perfSwitchOn('objbatch', { ...inputs, dreamWeave: false })).toBe(false);
     expect(perfSwitchOn('objbatch', { ...inputs, search: '?objbatch=1' })).toBe(true);
-    expect(perfSwitchOn('objbatch', { ...inputs, search: '?objbatch=1', urlOverrides: false })).toBe(false);
+    expect(perfSwitchOn('objbatch', { ...inputs, search: '?objbatch=1', urlOverrides: false })).toBe(true);
+    expect(perfSwitchOn('objbatch', { ...inputs, search: '?objbatch=0', urlOverrides: false })).toBe(false);
+    expect(perfSwitchOn('objbatch', { ...inputs, search: '?objbatch=1', dreamWeave: false, urlOverrides: false })).toBe(false);
     expect(perfSwitchOn('objbatch', { ...inputs, search: '?objbatch=1', dreamWeave: false })).toBe(true);
     expect(perfSwitchOn('objbatch', { ...inputs, search: '?objbatch=0' })).toBe(false);
     expect(objectBatchOn()).toBe(false);

@@ -8,9 +8,11 @@ import { ObjectBatchRegistry, type BatchRoot } from './ObjectBatchRegistry.js';
 export { ObjectBatchRegistry, type BatchRoot, type ObjectBatchStats } from './ObjectBatchRegistry.js';
 export { OBJECT_BATCH_PROXY_LAYER, enableProxyLayer, restoreProxyLayers, isProxy } from './proxyLayer.js';
 
-/** Default OFF: a spike behind a URL flag until a live A/B decides (docs/perf-lab.md). `?objbatch=1` turns it on where URL overrides are honoured. */
-export const OBJECT_BATCH_DREAMWEAVE_DEFAULT = false;
-/** `?objbatch=`: draw eligible server-object parts through BatchedMesh batches (default off). */
+/** Default ON in the DreamWeave edition after the live A/B (2026-12-05, RTX 4080 SUPER, 6 sessions per arm): town-40fps -0.70 ms
+ *  work per frame (ci95 -1.0..-0.4), town-noon -0.75 ms (ci95 -1.4..-0.35), pixels inside the A/A floor in both.
+ *  `?objbatch=0` turns it off on every build. */
+export const OBJECT_BATCH_DREAMWEAVE_DEFAULT = true;
+/** `?objbatch=`: draw eligible server-object parts through BatchedMesh batches (DreamWeave default on). */
 export const objectBatchOn: () => boolean = pagePerfSwitch('objbatch', OBJECT_BATCH_DREAMWEAVE_DEFAULT);
 
 /** The part of SceneManager the install reads and hooks. */

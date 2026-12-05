@@ -393,7 +393,7 @@ export class SceneManager {
       this.skipDraw();
       return;
     }
-    // DreamWeave perf (objbatch, default off): the object batch reclassifies parts after the doorway cull and before any pass draws.
+    // DreamWeave perf (objbatch, DreamWeave default on): the object batch reclassifies parts after the doorway cull and before any pass draws.
     if (this.preDrawHook) this.preDrawHook();
     if (this.frameHook && this.renderer) this.frameHook(this.renderer, this.drawWorld);
     else this.drawWorld();

@@ -20,7 +20,7 @@
  *                      4th frame (a one-frame count sees it or not by phase). Counts are the per-frame MEAN over
  *                      the measured frames; a power of two keeps every mean an exact binary fraction
  *   --no-server-objects  do not replay the object fixture (tests/fixtures/draw-census/<spot>-objects.json.gz)
- *   --object-batch     install the object batch (dreamweave/perf/objectBatch, the `?objbatch=1` spike) on the replayed server objects,
+ *   --object-batch     install the object batch (dreamweave/perf/objectBatch, on by default in the DreamWeave edition) on the replayed server objects,
  *                      to count the draws it would save. Counts differ from the baseline by design: it excludes --check,
  *                      --update-baseline and --calibrate (exit 2)
  *   --check            compare with tests/fixtures/draw-census/baseline-<spot>.json; exit 3 on any rise
@@ -220,7 +220,7 @@ async function runRow(spec: CensusRowSpec, spot: { bx: number; by: number; x: nu
     }
     gfx = installCensusGfx(world, spec.preset, () => som);
     if (censusObjectBatch && som) {
-      // The spike's hook, as main.ts installs it (`?objbatch=1`): runs in SceneManager.render before the frame hook.
+      // The spike's hook, as main.ts installs it (DreamWeave default on): runs in SceneManager.render before the frame hook.
       const { installObjectBatch } = await import('../packages/renderer/src/dreamweave/perf/objectBatch/index.js');
       const objects = som;
       installObjectBatch(world.sceneManager, () => objects.getAllObjects().values());
