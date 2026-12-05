@@ -5,8 +5,8 @@
  * spy, so each test reads the anchor and place the click asked for.
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { installChatLinkListeners, setChatCoordClickHandler, setChatCoordCursor, setChatLinkRects, type ChatCoordClick } from '../packages/renderer/src/dreamweave/ui/chatLinkClicks.js';
-import { chatCoordPinCursor, openChatCoordPopover } from '../packages/renderer/src/dreamweave/pins/pinChatLink.ts';
+import { dispatchChatCoordClick, installChatLinkListeners, setChatCoordClickHandler, setChatCoordCursor, setChatLinkRects, type ChatCoordClick } from '../packages/renderer/src/dreamweave/ui/chatLinkClicks.js';
+import { chatCoordPinCursor, installChatPinLinks, openChatCoordPopover, teardownPinEntryPoints } from '../packages/renderer/src/dreamweave/pins/pinChatLink.ts';
 import * as pinPopover from '../packages/renderer/src/dreamweave/pins/PinPopover.ts';
 import { PIN_CURSOR } from '../packages/renderer/src/dreamweave/pins/pinCursor.ts';
 import { loadDomWindow } from './_harness/dom.js';
@@ -103,5 +103,36 @@ describe('chat coordinate cursor', () => {
     expect(log.style.cursor).toBe(PIN_CURSOR);
     clickAt(14);
     expect(open).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('the chat links across a world teardown', () => {
+  it('chatLinks_stillOpenPopover_afterTeardown', () => {
+    let on = true;
+    installChatPinLinks(() => on);
+    dispatchChatCoordClick(click());
+    expect(open).toHaveBeenCalledTimes(1);
+    teardownPinEntryPoints(); // a logout, a character switch or a resume: the install is a one-shot at page load
+    dispatchChatCoordClick(click());
+    expect(open).toHaveBeenCalledTimes(2);
+    on = false;
+    dispatchChatCoordClick(click());
+    expect(open).toHaveBeenCalledTimes(2);
+  });
+  it('chatLinks_cursorStillPin_afterTeardown', async () => {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const win: any = await loadDomWindow();
+    const doc = win.document as Document;
+    const log = doc.createElement('div');
+    const canvas = doc.createElement('canvas');
+    canvas.width = 200; canvas.height = 20;
+    log.appendChild(canvas);
+    doc.body.appendChild(log);
+    setChatLinkRects(canvas, [{ x: 0, y: 0, w: 100, h: 20, link: { kind: 'coords', start: 0, length: 12, value: '12.3N, 45.6E' } }]);
+    installChatLinkListeners(log);
+    installChatPinLinks(() => true);
+    teardownPinEntryPoints();
+    canvas.dispatchEvent(new win.MouseEvent('mousemove', { bubbles: true, clientX: 10, clientY: 5 }));
+    expect(log.style.cursor).toBe(PIN_CURSOR);
   });
 });

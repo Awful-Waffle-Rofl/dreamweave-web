@@ -1,9 +1,8 @@
 /**
- * DreamWeave world pins: placing from the map panel and from chat, and drawing pins on the map panel.
+ * DreamWeave world pins: drawing pins on the map panel.
  *
- * GameUI keeps two one-line hooks (the icon sync in updateMapMarkers, the chat row decoration); everything else lives
- * here so it can be tested without the panel. The host (main.ts) answers `active()` (DreamWeave and the feature on),
- * turns `place` into a SetMap request and lends the store's entries. The map's left-click (the popover, or the PSR
+ * GameUI keeps one hook (the icon sync in updateMapMarkers); everything else lives here so it can be tested without the
+ * panel. The host (main.ts) answers `active()` (DreamWeave and the feature on) and lends the store's entries. The map's left-click (the popover, or the PSR
  * teleport) is in GameUI and pinMapView.ts.
  */
 import {
@@ -47,12 +46,13 @@ export function mapPixelToPinCoords(area: MapMarkerArea, px: number, py: number,
 
 export interface PinMapMarker { slot: number; colour: string; label: string; x: number; y: number }
 
-/** The pins the map panel draws: outdoor ones in the viewer's realm that are not hidden, at their landscape cell. */
+/** The pins the map panel draws: those not hidden or in another realm, at their landscape cell (an indoor pin at its landblock's outdoor cell). */
 export function pinMapMarkers(entries: readonly PinEntry[], area: MapMarkerArea, placement: MapPlacement): PinMapMarker[] {
   const out: PinMapMarker[] = [];
   for (const e of entries) {
-    if (e.flags & (PinFlag.Hidden | PinFlag.Indoor | PinFlag.OtherRealm)) continue;
-    const l = getOutsideLcoord({ cell: e.cellId, x: e.x, y: e.y }) ?? gidToLcoord(e.cellId);
+    if (e.flags & (PinFlag.Hidden | PinFlag.OtherRealm)) continue;
+    // The same rule as the enhanced map and the World Map window (pinsToMapPins): an indoor pin sits at its landblock's outdoor cell.
+    const l = gidToLcoord(e.cellId) ?? getOutsideLcoord({ cell: e.cellId, x: e.x, y: e.y });
     if (!l) continue;
     const at = placeMarkerAtCell(area, { width: PIN_MAP_ICON_SIZE, height: PIN_MAP_ICON_SIZE }, l.x, l.y, placement);
     out.push({ slot: e.slot, colour: PIN_COLORS[e.slot - 1] ?? PIN_COLORS[0]!, label: e.label, x: at.x, y: at.y });

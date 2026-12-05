@@ -242,8 +242,7 @@ import { pinBeamsActive, pinViewerIndoors } from './dreamweave/pins/pinViewer.js
 import { feedPinRadar, type PinRadarFeed } from './dreamweave/pins/pinRadar.js';
 import { PinsPanel } from './dreamweave/pins/PinsPanel.js';
 import { closePinPopover, installPinPopover } from './dreamweave/pins/PinPopover.js';
-import { chatCoordPinCursor, openChatCoordPopover } from './dreamweave/pins/pinChatLink.js';
-import { setChatCoordClickHandler, setChatCoordCursor } from './dreamweave/ui/chatLinkClicks.js';
+import { installChatPinLinks, teardownPinEntryPoints } from './dreamweave/pins/pinChatLink.js';
 import { MapPinSource, openMapPopover } from './dreamweave/pins/pinMapView.js';
 import { pinSelectedTarget, pinsPanelRows, type PinsPanelRow } from './dreamweave/pins/pinsPanelModel.js';
 import { loadFloatyWindowStates, saveFloatyWindowState, PINS_WINDOW_ID } from './ui/FloatyWindowModel.js';
@@ -6859,7 +6858,7 @@ async function main() {
     // DreamWeave tips: the next session's level comes from its own PlayerDescription (sent BEFORE PlayerCreate), so the
     // flag is cleared where a session ends, not where one starts.
     playerDescLevelKnown = false;
-    if (isDreamWeave()) { pinsSession?.teardown(); pinsPanel?.close(); closePinPopover(); setChatCoordClickHandler(null); setChatCoordCursor(null); }
+    if (isDreamWeave()) { pinsSession?.teardown(); pinsPanel?.close(); teardownPinEntryPoints(); }
     if (isDreamWeave()) questStatusFeed.reset(); // the quest markers' feed ends with the session; the next one subscribes again
     if (autoPlayAllowed()) threadZoneFeed.reset(); // auto-play's Thread zone is unknown again until the next session's answer
     commandList.onTeardown(); // the chat popup's server command list is the next session's to ask for
@@ -9775,7 +9774,7 @@ async function main() {
     send: (bytes) => { aceConnection.sendMessage(bytes, GameMessageGroup.UIQueue); },
     log: (text) => console.warn(`[AC] ${text}`),
   });
-  // DreamWeave world pins: the map's add-pin popover host, chat pin buttons and map icons (dreamweave/pins/pinMapChat.ts).
+  // DreamWeave world pins: the add-pin popover host, its three entry points and the map pins (dreamweave/pins/).
   if (isDreamWeave()) {
     const session = pinsSession;
     gameUI.pinsMap = {
@@ -9790,9 +9789,7 @@ async function main() {
         viewer: () => ({ pos: pinRadarFeed.viewer, indoors: pinViewerIndoors(pinRadarFeed.playerInDungeon, pinRadarFeed.currentSurfaceCellId) }),
       });
       // Chat coordinate links: a click opens the popover at the link, and the hover cursor is the pin while pins are on.
-      const chatPinnable = () => isDreamWeave() && session.store.enabled;
-      setChatCoordClickHandler((c) => openChatCoordPopover(c, chatPinnable));
-      setChatCoordCursor(chatCoordPinCursor(chatPinnable));
+      installChatPinLinks(() => isDreamWeave() && session.store.enabled);
       // The world map's pins (the enhanced panel and the World Map window): redrawn only when the store's version moves.
       mapPinSource?.dispose();
       const source = new MapPinSource(session.store);

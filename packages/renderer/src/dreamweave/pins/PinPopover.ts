@@ -31,8 +31,6 @@ export interface PinPlace {
   eastWest: number;
   /** The pin's label: the NPC name, else the coordinate text. */
   label: string;
-  /** The place name shown in tips, e.g. 'Fiun (approximate)'; the pin label stays `label`. */
-  tipPlace?: string;
 }
 
 export interface PinPopoverDeps {

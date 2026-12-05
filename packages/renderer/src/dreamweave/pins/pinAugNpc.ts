@@ -1,8 +1,8 @@
 /**
  * DreamWeave world pins: the augmentation-row entry point. A row in Character Information's augmentation list names the
  * NPCs who grant it; a click pins the nearest one that has map coordinates. The coordinates are the table's text
- * ('88.0S, 67.2W'), read with parseMapCoordsText (north and east positive). The pin's label is the NPC's name; an `approx`
- * NPC gets no marker here, because the popover's tips have no place slot for one (the augmentation tooltip already says "about").
+ * ('88.0S, 67.2W'), read with parseMapCoordsText (north and east positive). The pin's label is the NPC's name. An `approx`
+ * NPC is not marked as approximate in the popover (its tips carry no place name of their own); the augmentation tooltip already says "about".
  */
 import { parseMapCoordsText } from '@ac/shared';
 import type { AugNpc } from '../ui/charInfoAugs/augTable.js';

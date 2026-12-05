@@ -99,7 +99,6 @@ describe('augmentation rows', () => {
     row2(333).dispatchEvent(new w2.MouseEvent('click', { bubbles: true }));
     const place = open.mock.calls[0]![1];
     expect(place.label).toBe("Ka'hiri");
-    expect(place.tipPlace).toBeUndefined();
     void win; void row;
   });
 

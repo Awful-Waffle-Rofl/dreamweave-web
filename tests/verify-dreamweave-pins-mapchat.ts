@@ -8,6 +8,7 @@ import {
   PIN_MAP_ICON_SIZE, mapPixelToPinCoords,
   pinMapMarkers, renderPinMapIcons,
 } from '../packages/renderer/src/dreamweave/pins/pinMapChat.js';
+import { pinsToMapPins } from '../packages/renderer/src/dreamweave/pins/pinMapView.js';
 
 const A = MAP_MARKER_AREA;
 function pin(over: Partial<PinEntry> = {}): PinEntry {
@@ -48,15 +49,27 @@ describe('mapPixelToPinCoords', () => {
 });
 
 describe('pinMapMarkers / renderPinMapIcons', () => {
-  it('markers_skipHiddenIndoorOtherRealm_andUseSlotColours', () => {
+  it('markers_sameRuleAsTheEnhancedMap_indoorAtOutdoorCell_noCellSkipped', () => {
+    const set = [
+      pin({ slot: 1 }),
+      pin({ slot: 2, flags: PinFlag.Indoor, cellId: 0xa9b40105, x: 100, y: 100, label: 'Inn' }),
+      pin({ slot: 3, flags: PinFlag.Indoor, cellId: 0 }),
+      pin({ slot: 4, flags: PinFlag.Hidden }), pin({ slot: 5, flags: PinFlag.OtherRealm }),
+    ];
+    const markers = pinMapMarkers(set, A, 'eor');
+    expect(markers.map((x) => x.label)).toEqual(pinsToMapPins(set).map((x) => x.label));
+    expect(markers.map((x) => x.slot)).toEqual([1, 2]);
+  });
+
+  it('markers_skipHiddenOtherRealm_drawIndoor_andUseSlotColours', () => {
     const m = pinMapMarkers([
       pin({ slot: 1 }), pin({ slot: 2, flags: PinFlag.Hidden }), pin({ slot: 3, flags: PinFlag.Indoor }),
       pin({ slot: 4, flags: PinFlag.OtherRealm }), pin({ slot: 5, flags: PinFlag.Quest, label: 'Q' }),
     ], A, 'eor');
-    expect(m.map((x) => x.slot)).toEqual([1, 5]);
+    expect(m.map((x) => x.slot)).toEqual([1, 3, 5]);
     expect(m[0].colour).toBe(PIN_COLORS[0]);
-    expect(m[1].colour).toBe(PIN_COLORS[4]);
-    expect(m[1].label).toBe('Q');
+    expect(m[2].colour).toBe(PIN_COLORS[4]);
+    expect(m[2].label).toBe('Q');
     // the icon sits inside the map box
     expect(m[0].x).toBeGreaterThanOrEqual(A.x0 - PIN_MAP_ICON_SIZE);
     expect(m[0].x).toBeLessThanOrEqual(A.x1);
