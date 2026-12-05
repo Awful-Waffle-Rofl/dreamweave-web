@@ -548,6 +548,8 @@ import { transactionDockZ } from '../dreamweave/hud/transactionDockZ.js';
 import { SPELLBOOK_SEARCH_HEIGHT, createSpellbookSearchField, spellMatchesSearch, spellbookDoubleClickAction } from '../dreamweave/ui/spellbookSearch.js';
 import { createSpellbookVirtualList, type SpellbookVirtualList } from '../dreamweave/ui/spellbookVirtualList.js';
 import { CHAT_TABS_ENABLED } from '../dreamweave/ui/chatTabs/flag.js';
+import { chatLinksFor, linkHitRects, splitRunsForLinks, type ChatLink, type ChatLinkSender } from '../dreamweave/ui/chatLinks.js';
+import { installChatLinkListeners, parseChatLinks, setChatLinkRects } from '../dreamweave/ui/chatLinkClicks.js';
 import {
   applyRecord as chatTabApplyRecord, chatTabWindowId, createChatTabsState, dock as chatTabDock,
   loadChatTabsRecord, normalizeTabName, onLineDisplayed as chatTabLineDisplayed, popOut as chatTabPopOut,
@@ -5890,12 +5892,14 @@ export class GameUI {
    * with its source so ChangeExistingTextToNewFont (refontChatLogs) can redraw
    * it when the pref changes. Wrapped runs also carry the acWrap* dataset.
    */
-  private renderChatText(text: string, color?: string, scale = 1, maxWidth?: number): HTMLElement {
-    const el = this.renderACText(text, color, scale, maxWidth, this.chatRenderer());
+  private renderChatText(text: string, color?: string, scale = 1, maxWidth?: number, links?: ReadonlyArray<ChatLink>): HTMLElement {
+    const el = this.renderACText(text, color, scale, maxWidth, this.chatRenderer(), undefined, undefined, links);
     el.dataset.acFont = 'chat';
     el.dataset.acChatText = text;
     el.dataset.acChatColor = color ?? AC_COLORS.goldLight;
     el.dataset.acChatScale = String(scale);
+    // The link spans, kept so a rewrap or a font change draws them again (and their hit rectangles).
+    if (links?.length) el.dataset.acLinks = JSON.stringify(links);
     return el;
   }
 
@@ -5909,13 +5913,24 @@ export class GameUI {
    * halo reaches outside it, the way `DrawSelf` draws the halo outside the
    * glyph rects (clipped only by the element's SurfaceWindow).
    */
-  private renderACText(text: string, color?: string, scale = 1, maxWidth?: number, renderer?: ACFontRenderer | null, outlineColor?: string, hJustify?: number): HTMLElement {
+  private renderACText(text: string, color?: string, scale = 1, maxWidth?: number, renderer?: ACFontRenderer | null, outlineColor?: string, hJustify?: number, links?: ReadonlyArray<ChatLink>): HTMLElement {
     let el: HTMLElement;
     const fontRenderer = renderer ?? this.fontRenderer;
+    // Chat links (DreamWeave): a wrapped, drawable line with links draws them underlined and keeps their hit
+    // rectangles from that one layout pass. Unwrapped or font-less lines carry none (nothing to hit-test on).
+    let linkRects: ReturnType<typeof linkHitRects> | null = null;
     if (fontRenderer?.isReady) {
-      const canvas = maxWidth
-        ? fontRenderer.renderWrappedTextToCanvas(text, maxWidth, color ?? AC_COLORS.goldLight, scale, outlineColor, hJustify)
-        : fontRenderer.renderTextToCanvas(text, color ?? AC_COLORS.goldLight, scale, outlineColor);
+      let canvas: HTMLCanvasElement;
+      if (links?.length && maxWidth) {
+        const { runs, runLinks } = splitRunsForLinks(text, color ?? AC_COLORS.goldLight, links);
+        const drawn = fontRenderer.renderWrappedRunsToCanvasWithLayout(runs, maxWidth, scale, outlineColor, hJustify);
+        canvas = drawn.canvas;
+        linkRects = linkHitRects(drawn.layout.rects, runLinks);
+      } else {
+        canvas = maxWidth
+          ? fontRenderer.renderWrappedTextToCanvas(text, maxWidth, color ?? AC_COLORS.goldLight, scale, outlineColor, hJustify)
+          : fontRenderer.renderTextToCanvas(text, color ?? AC_COLORS.goldLight, scale, outlineColor);
+      }
       canvas.style.imageRendering = 'pixelated';
       canvas.style.width = `${canvas.width}px`;
       canvas.style.height = `${canvas.height}px`;
@@ -5953,6 +5968,7 @@ export class GameUI {
     if (outlineColor) el.dataset.acOutline = outlineColor;
     // The run's source text, for the capture harness + tests (a canvas has no textContent).
     el.dataset.acRunText = text;
+    if (linkRects?.length) setChatLinkRects(el, linkRects);
     if (maxWidth) {
       // CORE.17.g.b — a wrapped run keeps its source so a later host resize
       // can lay it out again (rewrapACText), the way retail's UIElement_Text
@@ -5987,6 +6003,7 @@ export class GameUI {
           run.dataset.acWrapColor,
           parseFloat(run.dataset.acWrapScale ?? '1') || 1,
           wrapWidth,
+          parseChatLinks(run.dataset.acLinks),
         )
         : this.renderACText(
           run.dataset.acWrapText ?? '',
@@ -6018,6 +6035,7 @@ export class GameUI {
         run.dataset.acChatColor,
         parseFloat(run.dataset.acChatScale ?? '1') || 1,
         wrap !== undefined && wrap > 0 ? wrap : undefined,
+        parseChatLinks(run.dataset.acLinks),
       );
       run.replaceWith(fresh);
       n++;
@@ -6676,7 +6694,7 @@ export class GameUI {
     if (!this.chatMessages || this.pendingSystemMessages.length === 0) return;
     const pending = this.pendingSystemMessages;
     this.pendingSystemMessages = [];
-    for (const { text, color, type, targetWindowId, speech, preset } of pending) this.addSystemMessage(text, color, type, targetWindowId, speech ?? null, preset ?? null);
+    for (const { text, color, type, targetWindowId, speech, preset, linkSender } of pending) this.addSystemMessage(text, color, type, targetWindowId, speech ?? null, preset ?? null, linkSender ?? null);
   }
 
   /**
@@ -13058,6 +13076,7 @@ export class GameUI {
         }
         textContentEl.style.position = 'relative';
         textContentEl.appendChild(chatMsgs);
+        this.installChatLinks(chatMsgs);
 
         // CORE.3.b — retail chat scrollbar art in the dedicated 0x10000012
         // column (16x68 at 474,6), wired to this viewport. CORE.17.s.a — a
@@ -13146,7 +13165,7 @@ export class GameUI {
     if (this.chatMessages && this.pendingSystemMessages.length > 0) {
       const pending = this.pendingSystemMessages;
       this.pendingSystemMessages = [];
-      for (const { text, color, type, targetWindowId, speech, preset } of pending) this.addSystemMessage(text, color, type, targetWindowId, speech ?? null, preset ?? null);
+      for (const { text, color, type, targetWindowId, speech, preset, linkSender } of pending) this.addSystemMessage(text, color, type, targetWindowId, speech ?? null, preset ?? null, linkSender ?? null);
     }
 
     const chatInput = document.getElementById('chat-input') as HTMLInputElement;
@@ -14966,7 +14985,7 @@ export class GameUI {
   // Wait..." addSystemMessage() call would otherwise be silently dropped on
   // the single most common path. Queue calls that arrive before the chat
   // log exists and flush them once renderHUD() wires it up.
-  private pendingSystemMessages: Array<{ text: string; color: string; type?: number; targetWindowId?: number; speech?: MtChatSpeech | null; preset?: { plugin: string; category: string } | null }> = [];
+  private pendingSystemMessages: Array<{ text: string; color: string; type?: number; targetWindowId?: number; speech?: MtChatSpeech | null; preset?: { plugin: string; category: string } | null; linkSender?: ChatLinkSender | null }> = [];
 
   /**
    * BUG.main-chat-shows-error-lines-in-retail — retail
@@ -15037,23 +15056,41 @@ export class GameUI {
    * in every window whose type filter passes; a window id = shown in THAT
    * window whatever its filter, and in no other.
    */
-  addSystemMessage(text: string, color = AC_COLORS.white, type: number = ChatMessageType.Broadcast, targetWindowId = 0, speech: MtChatSpeech | null = null, preset: { plugin: string; category: string } | null = null): void {
+  addSystemMessage(text: string, color = AC_COLORS.white, type: number = ChatMessageType.Broadcast, targetWindowId = 0, speech: MtChatSpeech | null = null, preset: { plugin: string; category: string } | null = null, linkSender: ChatLinkSender | null = null): void {
     // Mag-Tools' chat filters (preview UI): a hidden line still reaches the sniffers (the combat tracker reads evades).
     if (this.chatLineFilter?.({ text, type, speech })) { this.callbacks.onChatLine?.(text); return; }
-    if (!this.chatMessages) { this.pendingSystemMessages.push({ text, color, type, targetWindowId, speech, preset }); return; }
+    if (!this.chatMessages) { this.pendingSystemMessages.push({ text, color, type, targetWindowId, speech, preset, linkSender }); return; }
     // Virindi Chat System (preview UI): after Mag-Tools has hidden what it hides. `preset` is a plugin line's
     // VCS category; unset, the plugin's own window and colour stand.
-    if (this.vcsHandle(text, color, type, targetWindowId, speech, preset)) return;
-    this.showSystemLine(text, color, type, targetWindowId, true);
+    if (this.vcsHandle(text, color, type, targetWindowId, speech, preset, linkSender)) return;
+    this.showSystemLine(text, color, type, targetWindowId, true, speech ?? linkSender);
   }
 
-  /** Show a line (retail's AddTextToScroll routing); `sniff` hands it to onChatLine. */
-  private showSystemLine(text: string, color: string, type: number, targetWindowId: number, sniff: boolean): void {
+  /**
+   * Chat links (DreamWeave only): the clickable spans of each text row of a line - the sender's name on the first
+   * row (from `speech`, which says who spoke and whether it is you or an NPC) and any coordinates. Computed once
+   * per line at append, shared by every log the line lands in; null when nothing is clickable or in another edition.
+   */
+  private chatRowLinks(text: string, speech: ChatLinkSender | null): ChatLink[][] | null {
+    if (!isDreamWeave()) return null;
+    const rows = trimChatMessageNewlines(text).split('\n');
+    let any = false;
+    const out = rows.map((row, i) => {
+      const links = chatLinksFor(row, i === 0 ? speech : null);
+      if (links.length) any = true;
+      return links;
+    });
+    return any ? out : null;
+  }
+
+  /** Show a line (retail's AddTextToScroll routing); `sniff` hands it to onChatLine. `linkSpeech` names the sender for the name link. */
+  private showSystemLine(text: string, color: string, type: number, targetWindowId: number, sniff: boolean, linkSpeech: ChatLinkSender | null = null): void {
     if (!this.chatMessages) return;
+    const rowLinks = this.chatRowLinks(text, linkSpeech);
     if (targetWindowId !== 0 && targetWindowId !== MAIN_CHAT_WINDOW_ID) {
       const inst = this.floatyChatInstances.find((i) => i.def.windowId === targetWindowId);
       if (inst) {
-        this.appendLineToTab(inst.def.windowId, (log) => this.buildSystemChatLine(text, color, type, GameUI.chatLogWrapWidth(log)));
+        this.appendLineToTab(inst.def.windowId, (log) => this.buildSystemChatLine(text, color, type, GameUI.chatLogWrapWidth(log), rowLinks));
         if (sniff) this.callbacks.onChatLine?.(text);
         return;
       }
@@ -15061,7 +15098,7 @@ export class GameUI {
     }
     // CORE.3.d — main window (id 8) text-type filter, same as addChatMessage.
     if (targetWindowId === MAIN_CHAT_WINDOW_ID || this.mainChatTypeVisible(type)) {
-      this.appendLineToTab(MAIN_CHAT_WINDOW_ID, (log) => this.buildSystemChatLine(text, color, type, GameUI.chatLogWrapWidth(log)));
+      this.appendLineToTab(MAIN_CHAT_WINDOW_ID, (log) => this.buildSystemChatLine(text, color, type, GameUI.chatLogWrapWidth(log), rowLinks));
     }
     // FAITHFUL.270 — emit sniffer line for /logging dump (no-op if unsubscribed).
     if (sniff) this.callbacks.onChatLine?.(text);
@@ -15069,7 +15106,7 @@ export class GameUI {
     if (targetWindowId === MAIN_CHAT_WINDOW_ID) return;
     // CORE.3.c — route into floating chat windows by text type
     // (ChatInterface::TypeIsActive against each window's filter).
-    this.appendToFloatyChatLogs(type, (log) => this.buildSystemChatLine(text, color, type, GameUI.chatLogWrapWidth(log)));
+    this.appendToFloatyChatLogs(type, (log) => this.buildSystemChatLine(text, color, type, GameUI.chatLogWrapWidth(log), rowLinks));
   }
 
   /**
@@ -15080,7 +15117,7 @@ export class GameUI {
    * rendered each line as one unwrapped canvas and the log clipped it at
    * the scrollbar column.
    */
-  private buildSystemChatLine(text: string, color: string, type: number = ChatMessageType.Broadcast, wrapWidth?: number): HTMLElement {
+  private buildSystemChatLine(text: string, color: string, type: number = ChatMessageType.Broadcast, wrapWidth?: number, rowLinks: ChatLink[][] | null = null): HTMLElement {
     // CORE.17.s.a — ClientSystem::AddTextToScroll @ 00563c50 trims "\n" off
     // both ends of every message before it reaches the log (ACE's welcome
     // ends in "\n" — WorldManager.cs:267 — and retail shows no empty row
@@ -15128,7 +15165,7 @@ export class GameUI {
     for (let i = 0; i < lines.length; i++) {
       // Render empty lines as a placeholder so consecutive "\n\n"
       // produces a visible vertical gap (matches retail behavior).
-      msg.appendChild(this.renderChatText(lines[i] || ' ', color, 1, wrapWidth));
+      msg.appendChild(this.renderChatText(lines[i] || ' ', color, 1, wrapWidth, rowLinks?.[i]));
     }
     return msg;
   }
@@ -16586,6 +16623,7 @@ export class GameUI {
           `${ChatHistoryState.STORAGE_KEY}:${this.floatyChatScope}:w${def.index}`,
         );
       const finalLogEl = logEl ?? document.createElement('div');
+      this.installChatLinks(finalLogEl);
       const history = (): ChatHistoryState => historyState ?? this.chatHistoryState;
       const instance: FloatyChatInstance = {
         def, panelEl, logEl: finalLogEl, logHostEl: textArea ?? null, indicatorEl, open,
@@ -17376,6 +17414,41 @@ export class GameUI {
         }
       }
     }
+  }
+
+  /** Chat links (DreamWeave only): the log's one delegated click + mousemove listener. Upstream editions get none. */
+  private installChatLinks(log: HTMLElement): void {
+    if (!isDreamWeave()) return;
+    installChatLinkListeners(log, (name, from) => this.startTellFromLog(name, from));
+  }
+
+  /**
+   * The text entry a click in `log` fills: the main entry for the main log and for every docked tab's log
+   * (the five logs share the main window), the log's own window entry for a floaty log that is not docked
+   * (hosting off, or a tab popped out of the host). Null when the log is not one of ours.
+   */
+  private chatEntryForLog(log: HTMLElement): HTMLInputElement | null {
+    const mainEntry = (): HTMLInputElement | null => document.getElementById('chat-input') as HTMLInputElement | null;
+    if (log === this.chatMessages || log === this.chatTabMainLog) return mainEntry();
+    const inst = this.floatyChatInstances.find((i) => i.logEl === log);
+    if (!inst) return null;
+    if (this.chatTabsHosted) {
+      const tab = this.chatTabsState.tabs.find((t) => t.windowId === inst.def.windowId);
+      if (!tab || !tab.poppedOut) return mainEntry();
+    }
+    return inst.panelEl.querySelector<HTMLInputElement>('input');
+  }
+
+  /**
+   * A player name was clicked in `log`: put "/t Name, " in that log's entry, focus it, caret at the end. Only fills
+   * the entry - sending is the normal path, so talk focus is untouched (the main entry keeps its own source flag).
+   */
+  private startTellFromLog(name: string, log: HTMLElement): void {
+    const entry = this.chatEntryForLog(log);
+    if (!entry) return;
+    entry.value = `/t ${name}, `;
+    entry.focus();
+    entry.setSelectionRange(entry.value.length, entry.value.length);
   }
 
   /** The log element of a chat window id (8 = main). */
@@ -26583,18 +26656,18 @@ export class GameUI {
    * VCS's choke point (where the automation is): after Mag-Tools' filters, a line with a set preset, or one a
    * pattern matches, is routed, recoloured or hidden here and its action fired. True when VCS handled it.
    */
-  private vcsHandle(text: string, color: string, type: number, targetWindowId: number, speech: MtChatSpeech | null, preset: { plugin: string; category: string } | null): boolean {
+  private vcsHandle(text: string, color: string, type: number, targetWindowId: number, speech: MtChatSpeech | null, preset: { plugin: string; category: string } | null, linkSender: ChatLinkSender | null = null): boolean {
     if (!this.automationAvailable) return false;
     const r = this.vcs.route({ text, color, preset: preset ?? vcsAcPreset(text, type, speech) });
     if (!r) return false;
     if (r.action) this.vcsActions.fire(r.action, text, type, speech);
     if (r.hide) { this.callbacks.onChatLine?.(text); return true; }
-    if (!r.windows.length) { this.showSystemLine(text, r.color, type, targetWindowId, true); return true; }
+    if (!r.windows.length) { this.showSystemLine(text, r.color, type, targetWindowId, true, speech ?? linkSender); return true; }
     for (const w of r.windows) {
       const id = w === VCS_MAIN ? MAIN_CHAT_WINDOW_ID : w;
       // A floating window that isn't built shows nothing (a targeted line never falls back to every window here).
       if (id !== MAIN_CHAT_WINDOW_ID && !this.floatyChatInstances.some((i) => i.def.windowId === id)) continue;
-      this.showSystemLine(text, r.color, type, id, false);
+      this.showSystemLine(text, r.color, type, id, false, speech ?? linkSender);
     }
     this.callbacks.onChatLine?.(text);
     return true;

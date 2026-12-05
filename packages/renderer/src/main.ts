@@ -171,6 +171,7 @@ import { wireActionRootMotion } from './dreamweave/world/actionRootMotion.js';
 import { wireRemoteCorrection } from './dreamweave/world/remoteCorrection.js';
 import { wireSpellLightTint } from './dreamweave/gfx/lights/spellLightTint.js';
 import { createHudFirstBuild } from './dreamweave/ui/HudFirstBuild.js';
+import { channelLinkSender } from './dreamweave/ui/chatLinks.js';
 import { createDrainSlicer, drainDebugReadings } from './dreamweave/perf/DrainSlice.js';
 import { drainSliceOn, warmCensusOn, warmSliceOn } from './dreamweave/perf/perfSwitch.js';
 import { perfViewChatHandled, readCaptureState } from './dreamweave/perf/scenarioCapture.js';
@@ -13687,7 +13688,8 @@ async function main() {
         else if (replyTo === 'patron') lastAtPatronUserName = data.senderName;
         // SWEEP1999.commands — the era client's wording (1999: "X says to your fellowship, …").
         const line = channelBroadcastToShow(data, squelchedNames, [], eraRules.socialLineText);
-        if (line) gameUI.addSystemMessage(line.text, chatColorFor(line.type), line.type);
+        // The sender goes in its own argument for the name link (DreamWeave chat links), NOT in `speech` (see channelLinkSender).
+        if (line) gameUI.addSystemMessage(line.text, chatColorFor(line.type), line.type, 0, null, null, channelLinkSender(data.senderName));
       },
 
       // ── InventoryServerSaveFailed (item drop/equip error) ──

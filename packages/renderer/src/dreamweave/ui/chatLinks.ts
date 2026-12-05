@@ -6,6 +6,18 @@
 import { findGoCoords, type MtChatSpeech } from '@ac/shared';
 import type { WrappedRun, WrappedRunRect } from '../../ui/ACFontRenderer.js';
 
+/** Who sent a line, as far as the name link needs: MtChatSpeech's sender fields (a channel line passes just the name). */
+export type ChatLinkSender = Pick<MtChatSpeech, 'sender' | 'senderClass' | 'self'>;
+
+/**
+ * The sender argument a ChannelBroadcast line (fellowship, allegiance, society) hands addSystemMessage for its name
+ * link: just the name, in its own argument and never in `speech` (Mag-Tools' chat filters read `speech`, and a channel
+ * line has never carried one). ACE sends an empty name when it echoes your own message back: no sender, no link.
+ */
+export function channelLinkSender(senderName: string | null | undefined): ChatLinkSender | null {
+  return senderName ? { sender: senderName } : null;
+}
+
 /** One clickable span of a chat line. `value` is the player's name or the matched coordinate text. */
 export interface ChatLink { kind: 'name' | 'coords'; start: number; length: number; value: string }
 
@@ -20,7 +32,7 @@ const ROOM_PREFIX = /^(?:\[[^\]]+\] |Your (?:follower|vassal|patron) )/;
  * lines, for npc / vendor / monster / other senders (an unknown class counts as a player), or when the
  * name is not where a speech line puts it.
  */
-export function senderLinkSpan(text: string, speech: Pick<MtChatSpeech, 'sender' | 'senderClass' | 'self'> | null | undefined): ChatLink | null {
+export function senderLinkSpan(text: string, speech: ChatLinkSender | null | undefined): ChatLink | null {
   if (!speech || speech.self || !speech.sender) return null;
   const cls = speech.senderClass;
   if (cls === 'npc' || cls === 'vendor' || cls === 'monster' || cls === 'other') return null;
@@ -43,7 +55,7 @@ export function coordLinks(text: string): ChatLink[] {
 }
 
 /** Name link (if any) plus coordinate links, in line order, with any overlapping link dropped. */
-export function chatLinksFor(text: string, speech: Pick<MtChatSpeech, 'sender' | 'senderClass' | 'self'> | null | undefined): ChatLink[] {
+export function chatLinksFor(text: string, speech: ChatLinkSender | null | undefined): ChatLink[] {
   const all = coordLinks(text);
   const name = senderLinkSpan(text, speech);
   if (name) all.push(name);
