@@ -8,10 +8,10 @@ import { NULL_ENV, createGfxWorldEnv } from '../packages/renderer/src/dreamweave
 import { SkyboxRenderer } from '../packages/renderer/src/effects/SkyboxRenderer.js';
 import { discDirection, findSunDisc } from '../packages/renderer/src/dreamweave/gfx/shadows/sunAim.js';
 import { SUNSET_EXTRAPOLATE_T, createSunsetSun, sunArcAngle, sunArcDirection, sunsetSun, type SunsetSun } from '../packages/renderer/src/dreamweave/gfx/sunset/sunState.js';
+import { sunsetStrength } from '../packages/renderer/src/dreamweave/gfx/sunset/model.js';
+import { SUNSET_E_END_DEG } from '../packages/renderer/src/dreamweave/gfx/sunset/tuning.js';
 import { DEG, VIEWER, azOf, elOf, skyWithSun, sunAngleAt } from './_harness/sunDisc.js';
 
-// The tuning's S zero elevation (sunset/tuning.ts SUNSET_E_END_DEG, task 1); a literal here so this file stands alone.
-const SUNSET_E_END_DEG = -26;
 
 function sunAt(t: number, opts: { visible?: boolean; angle?: number; window?: [number, number]; angles?: [number, number]; sealed?: boolean; daylight?: boolean } = {}): { s: SunsetSun; pivot: THREE.Group } {
   const { group, pivot } = skyWithSun(VIEWER, opts.angle ?? sunAngleAt(Math.min(0.94, Math.max(0.16, t))), 96.3, {
@@ -59,6 +59,7 @@ describe('sunsetSun', () => {
     const dawn = sunAt((lo + hi) / 2).s;
     expect(dawn.elevationDeg).toBeCloseTo(dusk, 2);
     expect(Math.abs(dawn.elevationDeg - dusk)).toBeLessThan(0.01);
+    expect(Math.abs(sunsetStrength(dawn.elevationDeg) - sunsetStrength(dusk))).toBeLessThan(1e-3);
   });
 
   it('stale held rotation: outside the window the pivot keeps noon\'s angle, elevation still follows t (Review Focus 4)', () => {
