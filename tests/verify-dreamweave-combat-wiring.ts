@@ -2,11 +2,12 @@
  * CombatOverlayWiring: the session glue between toggles, the debuff feed/store, combat events, the chat parser and
  * the name resolver, and CombatOverlay. Real modules throughout; only the host and the wire are faked.
  */
-import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as THREE from 'three';
 import { loadDomWindow } from './_harness/dom.js';
 import { CombatOverlayWiring, type CombatOverlayWiringDeps } from '../packages/renderer/src/dreamweave/combat/CombatOverlayWiring.js';
-import { setCombatTextEnabled, setDebuffIconsEnabled } from '../packages/renderer/src/dreamweave/combat/combatOverlaySettings.js';
+import { listenerCount, setCombatTextEnabled, setDebuffIconsEnabled } from '../packages/renderer/src/dreamweave/combat/combatOverlaySettings.js';
+import { DebuffStore } from '../packages/renderer/src/dreamweave/combat/debuffStore.js';
 import { DEBUFF_SUBSCRIBE, DEBUFF_UPDATE } from '../packages/renderer/src/dreamweave/combat/debuffWire.js';
 import type { NamedObject, Vec3Like } from '../packages/renderer/src/dreamweave/combat/types.js';
 
@@ -88,7 +89,7 @@ beforeEach(() => {
   setCombatTextEnabled(true);
   h = make();
 });
-afterEach(() => { h.wiring.dispose(); });
+afterEach(() => { h.wiring.dispose(); vi.restoreAllMocks(); });
 
 describe('CombatOverlayWiring', () => {
   it('debuff off at login: no subscribe; turned on later: exactly one subscribe', () => {
@@ -229,14 +230,84 @@ describe('CombatOverlayWiring', () => {
     expect(shown()).toBe(1);
   });
 
-  it('prunes expired debuffs at 4 Hz', () => {
+  it('prunes the STORE at 4 Hz: an expired guid is gone, and prune runs once per 250 ms', () => {
+    const spy = vi.spyOn(DebuffStore.prototype, 'prune');
     h.state.selected = 1;
     h.wiring.onLoginComplete();
     h.wiring.onConnectionEvent(updateEvent(0, [{ guid: 1, spells: [[5, 1]] }]));
     h.wiring.frame(0);
-    expect(rows().some((r) => r.style.display !== 'none')).toBe(true);
+    expect(spy).toHaveBeenCalledTimes(1);
+    h.wiring.frame(100); h.wiring.frame(249);
+    expect(spy).toHaveBeenCalledTimes(1);
+    h.wiring.frame(250);
+    expect(spy).toHaveBeenCalledTimes(2);
     h.wiring.frame(1500);
-    expect(rows().some((r) => r.style.display !== 'none')).toBe(false);
+    expect(spy).toHaveBeenCalledTimes(3);
+    // the store itself no longer holds the guid
+    const probe = spy.mock.instances[0] as unknown as DebuffStore;
+    expect(probe.size).toBe(0);
+    expect(probe.entriesOf(1)).toHaveLength(0);
+  });
+
+  it('no prune while both toggles are off', () => {
+    h.wiring.dispose();
+    setDebuffIconsEnabled(false); setCombatTextEnabled(false);
+    h = make();
+    const spy = vi.spyOn(DebuffStore.prototype, 'prune');
+    h.wiring.frame(0); h.wiring.frame(1000);
+    expect(spy).not.toHaveBeenCalled();
+  });
+
+  it('disconnected ends the live session: a toggle flipped before teardown does not subscribe; the next login subscribes once', () => {
+    h.wiring.dispose();
+    setDebuffIconsEnabled(false);
+    h = make();
+    h.wiring.onLoginComplete();
+    h.wiring.onConnectionEvent({ type: 'disconnected' });
+    setDebuffIconsEnabled(true);
+    expect(h.sent).toHaveLength(0);
+    h.wiring.onLoginComplete();
+    expect(h.sent).toHaveLength(1);
+  });
+
+  it('dispose unsubscribes the toggle listener and later calls send nothing', () => {
+    h.wiring.dispose();
+    const base = listenerCount();
+    const h2 = make();
+    expect(listenerCount()).toBe(base + 1);
+    h2.wiring.dispose();
+    expect(listenerCount()).toBe(base);
+    setDebuffIconsEnabled(false); setDebuffIconsEnabled(true);
+    h2.wiring.onLoginComplete();
+    expect(h2.sent).toHaveLength(0);
+  });
+
+  it('debuff icons toggled off mid-session hide rows, the store keeps applying, and on shows them without a new subscribe', () => {
+    h.state.selected = 1;
+    h.wiring.onLoginComplete();
+    h.wiring.onConnectionEvent(updateEvent(0, [{ guid: 1, spells: [[5, -1]] }]));
+    h.wiring.frame(0);
+    const shown = (): number => rows().filter((r) => r.style.display !== 'none').length;
+    expect(shown()).toBe(1);
+    setDebuffIconsEnabled(false);
+    h.wiring.frame(300);
+    expect(shown()).toBe(0);
+    h.wiring.onConnectionEvent(updateEvent(1, [{ guid: 1, spells: [[5, -1], [6, -1]] }]));
+    setDebuffIconsEnabled(true);
+    h.wiring.frame(600);
+    expect(shown()).toBe(1);
+    expect(h.sent).toHaveLength(1);
+  });
+
+  it('combat text toggled off mid-session removes live numbers and later events spawn none', () => {
+    h.wiring.onDefender({ damage: 9, critical: false });
+    h.wiring.frame(0);
+    expect(numbers().filter((e) => e.style.display !== 'none')).toHaveLength(1);
+    setCombatTextEnabled(false);
+    h.wiring.frame(10);
+    h.wiring.onDefender({ damage: 9, critical: false });
+    h.wiring.frame(20);
+    expect(numbers().filter((e) => e.style.display !== 'none')).toHaveLength(0);
   });
 
   it('disconnect resets the feed and re-arms subscribe', () => {

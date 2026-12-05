@@ -37,6 +37,7 @@ export interface CombatOverlayWiringDeps extends CombatOverlayHost {
 export class CombatOverlayWiring {
   private toggles: CombatOverlayToggles;
   private live = false;
+  private disposed = false;
   private lastPruneMs = -Infinity;
   private readonly store = new DebuffStore();
   private readonly feed: DebuffFeed;
@@ -59,11 +60,15 @@ export class CombatOverlayWiring {
   }
 
   onLoginComplete(): void {
+    if (this.disposed) return;
     this.live = true;
     if (this.toggles.debuffIcons) this.feed.subscribeOnce();
   }
 
   onConnectionEvent(e: { type: string; data?: unknown }): void {
+    // The session is over the moment the link drops, even if the host's teardown() comes later: a toggle flipped in
+    // that gap must not subscribe on a dead session and leave the next login thinking it is already subscribed.
+    if (e.type === 'disconnected') this.live = false;
     this.feed.onConnectionEvent(e);
   }
 
@@ -106,7 +111,7 @@ export class CombatOverlayWiring {
   }
 
   frame(nowMs: number): void {
-    if (nowMs - this.lastPruneMs >= CHOOSE_INTERVAL_MS) {
+    if ((this.toggles.debuffIcons || this.toggles.combatText) && nowMs - this.lastPruneMs >= CHOOSE_INTERVAL_MS) {
       this.lastPruneMs = nowMs;
       this.store.prune(nowMs);
     }
@@ -114,6 +119,7 @@ export class CombatOverlayWiring {
   }
 
   dispose(): void {
+    this.disposed = true;
     this.unsubscribe();
     this.overlay.dispose();
     this.feed.reset();
