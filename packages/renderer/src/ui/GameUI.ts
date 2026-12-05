@@ -71,6 +71,7 @@ import { addTierButtons, gfxDefaultsStep, gfxResetStep, gfxSwitchSchedulerFor, r
 import { visibleTierRows } from '../dreamweave/gfx/qualityTiers.js';
 import { gfxUiEnabled } from '../dreamweave/gfx/GfxSettings.js';
 import type { GfxController, GfxPreset } from '../dreamweave/gfx/contract.js';
+import { isEnhancedMapEnabled, setEnhancedMapEnabled, MAP_OPTION_KEY, MAP_OPTION_LABEL } from '../dreamweave/map/enhancedMapSetting.js';
 import { notify as tipsNotify, resetTips, setTipsEnabled, tipsEnabled, TIPS_OPTION_KEY, TIPS_OPTION_LABEL, TIPS_RESET_LABEL } from '../dreamweave/tips/index.js';
 import { DECAL_PLUGINS_LABEL, DECAL_PLUGINS_OPTION_KEY, readDecalPlugins, writeDecalPlugins } from './automation/DecalPlugins.js';
 import { eraCharacterPageDefaults, readEraOptionValues, writeEraOptionValues, type OptionsEra } from './EraOptionPrefs.js';
@@ -194,6 +195,7 @@ import { AC1999_SPELLBAR_DRAG_SCROLL, DragScrollClock, dragScrollRegion, layoutD
 import { isUseTargetCompatible, spellFormulaTargetingType, inqSpellTargetType } from '@ac/shared';
 import { buildCharacterInfoReport } from './CharacterInfoReport.js';
 import type { CharacterInfoSource } from './CharacterInfoReport.js';
+import { AUG_IDS, charInfoAugsApply, mountCharInfoAugs, isAugPropertyId, type AugListHandle } from '../dreamweave/ui/charInfoAugs/index.js';
 import { buildVitaePanelText, vitaePenaltyPercent, VITAE_STRING_IDS } from './VitaePanelText.js';
 import type { VitaePanelSource } from './VitaePanelText.js';
 import { buildLinkStatusPanelText, linkStatusPanelTitle } from './LinkStatusPanelText.js';
@@ -2046,6 +2048,8 @@ export class GameUI {
   ];
   private vitalsContainer: HTMLDivElement | null = null;
   private indicatorsContainer: HTMLDivElement | null = null;
+  /** The built strip's real width (150 minus 20 per hidden icon); the position clamps and the framerate meter use it. */
+  private indicatorsStripWidth = INDICATORS_STRIP_WIDTH;
   private radarContainer: HTMLDivElement | null = null;
   // CORE.5.b.c — live geometry of the non-chat floaty windows (vitals
   // clusters 11/17, indicator strip 12, radar 14), keyed by DAT WindowID
@@ -2993,6 +2997,8 @@ export class GameUI {
   private charInfoTextPanelHandle: PanelHandle | null = null;
   private charInfoTextPanelVisible = false;
   characterInfoSource: (() => CharacterInfoSource) | null = null;
+  /** DreamWeave: the augmentation list under the Character Information text (null elsewhere and while the panel is shut). */
+  private charInfoAugList: AugListHandle | null = null;
 
   // Vitae panel (gmVitaeUI, element class 0x10000020, layout 0x21000020 —
   // CORE.5.b.a). A 300x362 window whose body is one text element
@@ -11498,7 +11504,7 @@ export class GameUI {
     const handle = lr.render(0x2100000f, host, { subtreeElementId: 0x10000037, omitChildIds: omit, width: W, height: H });
     if (!handle) { host.remove(); return; }
     handle.resizeSubtree?.(W, H);
-    placeFramerateMeter(handle); // out from under the indicator strip; the reflow resets it, so after every one
+    placeFramerateMeter(handle, this.indicatorsStripWidth); // out from under the indicator strip; the reflow resets it, so after every one
     for (const el of host.querySelectorAll<HTMLElement>('*')) el.style.pointerEvents = 'none';
     handle.setVisible(FPS_ELEMENT_ID, this.framerateText !== null);
     if (this.framerateText !== null) handle.setText(FPS_ELEMENT_ID, this.framerateText);
@@ -11527,7 +11533,7 @@ export class GameUI {
     const h = this.viewportFrameHandle;
     if (!h) return;
     h.resizeSubtree?.(this.hudLogicalWidth(), this.hudLogicalHeight());
-    placeFramerateMeter(h);
+    placeFramerateMeter(h, this.indicatorsStripWidth);
   }
 
   private hudLogicalWidth(): number {
@@ -12303,9 +12309,9 @@ export class GameUI {
     // only — its root 0x10000610 has min = max = 150x30). Default (0,0).
     const geo = this.getFloatyWindowGeometry(INDICATORS_WINDOW_ID);
     const hasPos = typeof geo.x === 'number' && typeof geo.y === 'number';
-    const x = hasPos ? Math.max(0, Math.min(Math.round(geo.x!), this.hudLogicalWidth() - INDICATORS_STRIP_WIDTH)) : 0;
+    // x is clamped once the collapsed width is known (below), not against the full 150.
+    const x = hasPos ? Math.max(0, Math.round(geo.x!)) : 0;
     const y = hasPos ? Math.max(0, Math.min(Math.round(geo.y!), this.hudLogicalHeight() - 30)) : 0;
-    if (hasPos) this.floatyWindowGeometry.set(INDICATORS_WINDOW_ID, { x, y });
 
     const container = document.createElement('div');
     container.id = 'hud-indicators';
@@ -12343,6 +12349,9 @@ export class GameUI {
     const eraHiddenIndicators = hiddenBy(FEATURE_INDICATORS, this.eraUnsupported);
     // SWEEP1999.magic MAG-4 — one magic indicator in an era with one effects window.
     if (this.clientRules.combinedEffectsTitle !== null) eraHiddenIndicators.add('effects-harmful');
+    // DreamWeave (owner ruling 2026-12-04): no mini-game (chess) icon in any era; the strip
+    // collapses over its slot like an era-hidden icon.
+    eraHiddenIndicators.add('minigame');
     for (const ind of indicatorDefs) {
       const icon = this.indicatorsHandle?.elements.get(ind.elementId);
       if (!icon) continue;
@@ -12374,6 +12383,14 @@ export class GameUI {
       stripW -= collapseHiddenElements(strip, hiddenIcons, 'x', { shrinkSpanning: true });
     }
     if (stripW !== 150) container.style.width = `${stripW}px`;
+    this.indicatorsStripWidth = stripW;
+    if (hasPos) {
+      const cx = Math.max(0, Math.min(x, this.hudLogicalWidth() - stripW));
+      container.style.left = `${cx}px`;
+      this.floatyWindowGeometry.set(INDICATORS_WINDOW_ID, { x: cx, y });
+    }
+    // The meter sits 2 px right of the strip; a viewport frame built before the strip was placed for the full width.
+    if (this.viewportFrameHandle) placeFramerateMeter(this.viewportFrameHandle, stripW);
     // A rebuilt strip starts on the dark defaults — repaint the burden
     // state from the current load.
     this.burdenIndicatorState = -1;
@@ -16560,7 +16577,7 @@ export class GameUI {
     if (this.indicatorsContainer) {
       const g = this.getFloatyWindowGeometry(INDICATORS_WINDOW_ID);
       if (typeof g.x === 'number' && typeof g.y === 'number') {
-        const x = Math.max(0, Math.min(Math.round(g.x), this.hudLogicalWidth() - 150));
+        const x = Math.max(0, Math.min(Math.round(g.x), this.hudLogicalWidth() - this.indicatorsStripWidth));
         const y = Math.max(0, Math.min(Math.round(g.y), this.hudLogicalHeight() - 30));
         this.indicatorsContainer.style.left = `${x}px`;
         this.indicatorsContainer.style.top = `${y}px`;
@@ -25387,7 +25404,7 @@ export class GameUI {
 
   /** The Character Information report's lines as the panel renders them ([] without a source) — for live probes. */
   characterInfoReportLines(): string[] {
-    return this.characterInfoSource ? buildCharacterInfoReport(this.characterInfoSource(), this.characterInfoMode) : [];
+    return this.characterInfoSource ? buildCharacterInfoReport(this.characterInfoSource(), this.characterInfoMode, this.charInfoAugsOn() ? AUG_IDS : undefined) : [];
   }
 
   /** Show / hide the character-info panel in its panels-window slot (setPanelsWindowPanel drives it). */
@@ -25398,12 +25415,24 @@ export class GameUI {
     } else {
       if (this.charInfoTextPanelHandle) { this.charInfoTextPanelHandle.close(); this.charInfoTextPanelHandle = null; }
       if (this.charInfoTextPanel) { this.charInfoTextPanel.remove(); this.charInfoTextPanel = null; }
+      this.disposeCharInfoAugs();
       this.panelsWindowFrameHandle = null;
       this.sweepDatScrollbarBindings();
     }
   }
 
+  /** DreamWeave edition, end-of-retail text: the augmentation list replaces the retail luminance and gem lines. */
+  private charInfoAugsOn(): boolean { return isDreamWeave() && charInfoAugsApply(this.characterInfoMode); }
+
+  private disposeCharInfoAugs(): void { this.charInfoAugList?.dispose(); this.charInfoAugList = null; }
+
+  /** A property value arrived: the augmentation list (when shown) redraws if it is one of its counts. */
+  charInfoAugPropertyChanged(id: number): void {
+    if (this.charInfoAugList && isAugPropertyId(id)) this.charInfoAugList.refresh();
+  }
+
   private renderCharacterInfoTextPanel(): void {
+    this.disposeCharInfoAugs();
     if (this.charInfoTextPanelHandle) { this.charInfoTextPanelHandle.close(); this.charInfoTextPanelHandle = null; }
     if (this.charInfoTextPanel) this.charInfoTextPanel.remove();
     if (!this.layoutRenderer || !this.characterInfoSource) return;
@@ -25427,6 +25456,7 @@ export class GameUI {
       closeButtonId: 0x100000fc,
       onClose: () => {
         this.charInfoTextPanelVisible = false;
+        this.disposeCharInfoAugs();
         this.charInfoTextPanelHandle = null;
         this.charInfoTextPanel = null;
         this.panelsWindowFrameHandle = null;
@@ -25468,7 +25498,7 @@ export class GameUI {
     // Word-wrap to the text element's width (0x1000011d is 262 px wide) so
     // long sentences wrap inside it, as retail's multiline text element does.
     const WRAP_W = 262;
-    const lines = buildCharacterInfoReport(this.characterInfoSource(), this.characterInfoMode);
+    const lines = buildCharacterInfoReport(this.characterInfoSource(), this.characterInfoMode, this.charInfoAugsOn() ? AUG_IDS : undefined);
     if (lines.length === 0) {
       content.appendChild(this.renderACText('No character information available.', AC_COLORS.textDim, 1, WRAP_W));
     } else {
@@ -25481,6 +25511,15 @@ export class GameUI {
           content.appendChild(row);
         }
       }
+    }
+    if (this.charInfoAugsOn()) {
+      const source = this.characterInfoSource;
+      this.charInfoAugList = mountCharInfoAugs(content, {
+        doc: document, source,
+        renderText: (t, c) => this.renderACText(t, c),
+        measureText: (t) => (this.fontRenderer?.isReady ? this.fontRenderer.measureText(t) : null),
+        zIndex: zLayer(ZLayer.TOOLTIP), width: WRAP_W,
+      });
     }
     body.appendChild(viewport);
     const bar = handle.elements.get(0x1000011e);
@@ -30307,6 +30346,8 @@ export class GameUI {
   private setOptionsPanelShown(show: boolean): void {
     this.optionsPanelVisible = show;
     if (show) {
+      // Enhanced map lives in its own store: seed it first so the Reset baseline already holds its value.
+      if (isDreamWeave()) this.optionsSettings[MAP_OPTION_KEY] = isEnhancedMapEnabled();
       // VISUAL.24 — capture the baseline for the footer "Reset" button.
       this.optionsSnapshot = { ...this.optionsSettings };
       this.gfxSnapshotChosen = this.gfxUiOn() ? this.gfxController!.get().chosen : null;
@@ -30854,6 +30895,9 @@ export class GameUI {
         this.optionsSettings[TIPS_OPTION_KEY] = tipsEnabled();
         this.addToggleRow(content, TIPS_OPTION_LABEL, TIPS_OPTION_KEY, (on) => setTipsEnabled(on));
         this.addActionRow(content, TIPS_RESET_LABEL, () => resetTips());
+        // Enhanced map: kept in its own store (dreamweave/map/enhancedMapSetting.ts), not in the shared options save.
+        this.optionsSettings[MAP_OPTION_KEY] = isEnhancedMapEnabled();
+        this.addToggleRow(content, MAP_OPTION_LABEL, MAP_OPTION_KEY, (on) => setEnhancedMapEnabled(on));
       }
       content.appendChild(this.buildOptionsSeparator()); // InitOptions' closing AddSeperator
     }
@@ -31019,6 +31063,7 @@ export class GameUI {
     const defaults: Record<string, boolean | number | string> = {
       ...GameUI.OPTIONS_DEFAULTS, ...rules.optionDefaults, ...rules.configDefaultsValues,
       [DECAL_PLUGINS_OPTION_KEY]: rules.decalPlugins,
+      ...(isDreamWeave() ? { [MAP_OPTION_KEY]: true } : {}), // Enhanced map defaults ON
     };
     for (const k of rules.configDefaultsKeep) {
       if (this.optionsSettings[k] !== undefined) defaults[k] = this.optionsSettings[k];
@@ -31063,6 +31108,8 @@ export class GameUI {
     // (Reset/Defaults reach them through UIOption_Slider::Apply).
     this.applyChatOpacityFromOptions();
     this.applyDecalPlugins(); // webac#18 — Reset / Defaults on the Config page
+    // Enhanced map is kept in its own store, so Reset / Defaults must write it back there.
+    if (isDreamWeave() && MAP_OPTION_KEY in target) setEnhancedMapEnabled(!!this.optionsSettings[MAP_OPTION_KEY]);
     this.saveOptionsSettings();
     // Only re-render the page while the panel is open: Reset/Defaults live
     // in its footer, but probes call this with the panel closed and an
@@ -31687,7 +31734,7 @@ export class GameUI {
   ): void {
     try {
       // Enable Decal Plugins is kept per era (automation/DecalPlugins.ts), not in this every-era blob.
-      const { [DECAL_PLUGINS_OPTION_KEY]: _perEra, [TIPS_OPTION_KEY]: _tips, ...shared } = settings;
+      const { [DECAL_PLUGINS_OPTION_KEY]: _perEra, [TIPS_OPTION_KEY]: _tips, [MAP_OPTION_KEY]: _map, ...shared } = settings;
       // BUG.ac1999-environment-detail-default — so are the era-defaulted keys (ui/EraOptionPrefs.ts):
       // the blob keeps only what an earlier build wrote for them, for an era not yet visited. A page
       // that never learned its era (tools, a GameUI before setOptionsEra) keeps them here as before.

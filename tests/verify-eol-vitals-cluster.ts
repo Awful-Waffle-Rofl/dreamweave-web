@@ -253,9 +253,10 @@ describe.skipIf(!hasDats)('CORE.5.b: renderHUD vitals cluster (behavioral, requi
     expect(strip).toBeTruthy();
     expect(strip.style.top).toBe('0px');
     expect(strip.style.left).toBe('0px');
-    // The 6 role-corrected indicators registered; wrong-premise classic
+    // The 5 visible role-corrected indicators registered (the mini-game icon is hidden in every era); wrong-premise classic
     // ids absent; the vitae + logout elements exist.
-    expect(ui.indicatorTexById.size).toBe(6);
+    expect(ui.indicatorTexById.size).toBe(5);
+    expect(ui.indicatorTexById.has('minigame')).toBe(false);
     expect(ui.indicatorTexById.has('vitae')).toBe(true);
     expect(ui.indicatorTexById.has('combat-toggle')).toBe(false);
     expect(ui.indicatorTexById.has('pk-status')).toBe(false);

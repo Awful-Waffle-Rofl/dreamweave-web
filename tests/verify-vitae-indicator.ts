@@ -15,7 +15,8 @@
  *   0x100000f6 gmUIElement_EffectsIndicator p=2 → 'effects-harmful'
  *   0x100000f4 gmUIElement_VitaeIndicator       → 'vitae'
  *   0x100000f7 gmUIElement_BurdenIndicator      → 'burden'
- *   0x100000f3 gmUIElement_MiniGameIndicator    → 'minigame'
+ *   0x100000f3 gmUIElement_MiniGameIndicator    → (removed from the HUD in every era, owner ruling 2026-12-04;
+ *              the element is built but display:none and registers no indicator)
  *   0x100000fa logout X button (gmIndicatorsUI::ListenToElementMessage
  *              @ 004bfa90 → CM_UI::SendNotice_EndCharacterSession(1))
  * There is NO combat-toggle, pk-status, peace-war, logging or fellowship
@@ -101,11 +102,11 @@ describe('CORE.5.b — indicator strip + setIndicatorActive (behavioral)', () =>
     expect(strip.style.height).toBe('30px');
   });
 
-  it('registers exactly the 6 role-corrected indicators (no invented server-load state)', () => {
+  it('registers exactly the 5 visible role-corrected indicators (no invented server-load state)', () => {
     const ids = [...ui.indicatorTexById.keys()].sort();
     expect(ids).toEqual([
       'burden', 'connection', 'effects-beneficial', 'effects-harmful',
-      'minigame', 'vitae',
+      'vitae',
     ]);
     expect(ui.indicatorActive.has('server-load')).toBe(false);
   });
@@ -122,14 +123,14 @@ describe('CORE.5.b — indicator strip + setIndicatorActive (behavioral)', () =>
   });
 
   it('setIndicatorActive de-dupes same-state calls (FAITHFUL.255)', () => {
-    ui.setIndicatorActive('minigame', true);
-    const mg = domWindow.document.getElementById('hud-indicator-minigame') as HTMLElement;
+    ui.setIndicatorActive('vitae', true);
+    const mg = domWindow.document.getElementById('hud-indicator-vitae') as HTMLElement;
     mg.style.backgroundImage = 'url(sentinel)';
     // Same state again — must not touch the DOM.
-    ui.setIndicatorActive('minigame', true);
+    ui.setIndicatorActive('vitae', true);
     expect(mg.style.backgroundImage).toContain('sentinel');
-    ui.setIndicatorActive('minigame', false);
-    expect(mg.style.backgroundImage).toContain('60074a6');
+    ui.setIndicatorActive('vitae', false);
+    expect(mg.style.backgroundImage).toContain('60074a1');
   });
 
   it('connection drives the LinkStatus element; server-load no longer does (CORE.17.k retail 4-state model)', () => {

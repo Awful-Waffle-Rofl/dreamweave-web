@@ -296,10 +296,23 @@ function emitLum(out: string[], token: string, value: number): void {
   if (f) out.push(interleave(f, [value]).trimEnd());
 }
 
-function augmentations(s: CharacterInfoSource, out: string[]): void {
+function augmentations(s: CharacterInfoSource, out: string[], omitAugIds?: ReadonlySet<number>): void {
   // Masteries (above) then the Luminance Augmentations block.
   masteries(s, out);
+  if (omitAugIds) {
+    // DreamWeave: no header, and the counts the augmentation list shows read as absent.
+    const rest: CharacterInfoSource = { ...s, prop: (i) => (omitAugIds.has(i) ? undefined : s.prop(i)) };
+    luminanceLines(rest, out);
+    gemLines(rest, out);
+    return;
+  }
   pushLine(out, str('ID_CharacterInfo_Luminance_Header'));
+  luminanceLines(s, out);
+  gemLines(s, out);
+}
+
+/** The luminance aura lines (exported for the DreamWeave augmentation list's tooltip). */
+export function luminanceLines(s: CharacterInfoSource, out: string[]): void {
   lumSplit(s, P.LumAugDamageRating, 'ID_CharacterInfo_Luminance_Base_Damage', 'ID_CharacterInfo_Luminance_Spec_Damage', out);
   lumSplit(s, P.LumAugDamageReductionRating, 'ID_CharacterInfo_Luminance_Base_Reduction', 'ID_CharacterInfo_Luminance_Spec_Reduction', out);
   lumSplit(s, P.LumAugCritDamageRating, 'ID_CharacterInfo_Luminance_Base_Crit_Damage', 'ID_CharacterInfo_Luminance_Spec_Crit_Damage', out);
@@ -311,7 +324,10 @@ function augmentations(s: CharacterInfoSource, out: string[]): void {
   lumSingle(s, P.LumAugSkilledCraft, 'ID_CharacterInfo_Luminance_Base_Skilled_Craft', out);
   lumSingle(s, P.LumAugSkilledSpec, 'ID_CharacterInfo_Luminance_Spec_Skilled_Spec', out, 2);
   lumSingle(s, P.LumAugAllSkills, 'ID_CharacterInfo_Luminance_Base_All_Skills', out);
+}
 
+/** The gem augmentation lines (exported for the DreamWeave augmentation list's tooltip). */
+export function gemLines(s: CharacterInfoSource, out: string[]): void {
   // Gem augmentations — each shown only when owned (value > 0).
   for (const aug of GEM_AUGMENTATIONS) {
     const count = s.prop(aug.id) ?? 0;
@@ -389,7 +405,12 @@ function pushLine(out: string[], line: string | null): void {
  * matching the retail client (it only appends a StringInfo when the source
  * value is present and > threshold).
  */
-export function buildCharacterInfoReport(s: CharacterInfoSource, mode: 'eor' | 'ac1999' = 'eor'): string[] {
+export function buildCharacterInfoReport(
+  s: CharacterInfoSource,
+  mode: 'eor' | 'ac1999' = 'eor',
+  /** DreamWeave: drop the luminance header and the lines for these property ids (its augmentation list shows them). */
+  omitAugIds?: ReadonlySet<number>,
+): string[] {
   const out: string[] = [];
   birthAgeDeaths(s, out);
   if (mode === 'ac1999') {
@@ -406,7 +427,7 @@ export function buildCharacterInfoReport(s: CharacterInfoSource, mode: 'eor' | '
   enduranceInfo(s, out);
   innates(s, out);
   fakeSkills(s, out);
-  augmentations(s, out);
+  augmentations(s, out, omitAugIds);
   load(s, out);
   return out;
 }
