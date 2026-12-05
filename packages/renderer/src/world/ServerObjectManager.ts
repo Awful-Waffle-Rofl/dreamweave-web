@@ -1355,7 +1355,12 @@ export class ServerObjectManager {
       blockRadius: 0,
       collisionHeight: 0,
       cellId: data.position ? (data.position.landblock & 0xFFFF) : 0xFFFF,
-      objCellId: data.position ? (data.position.landblock >>> 0) : 0,
+      // A held child has no cell of its own here: retail puts it in its holder's
+      // cell (CPhysicsObj::set_parent @ 00515a90 -> change_cell(parent->cell) ->
+      // enter_cell @ 00510ed0), and we keep no per-child cell, so 0 means "the
+      // holder's". ACE's create for a held item carries a snapshot of the
+      // holder's position at that moment, which goes stale as the holder moves.
+      objCellId: data.position && !data.physicsParentId ? (data.position.landblock >>> 0) : 0,
       // FAITHFUL.581 — public vital state, 0 until first PublicUpdateVital
       // broadcast for this guid.
       healthCurrent: 0, healthMax: 0,
@@ -2499,11 +2504,16 @@ export class ServerObjectManager {
       return null;
     };
     for (const obj of this.objects.values()) {
-      let loaded = placedLoaded(obj);
-      if (loaded === null && obj.wielderId) {
-        const wielder = this.objects.get(obj.wielderId);
-        if (wielder) loaded = placedLoaded(wielder);
-      }
+      // A held item follows its holder alone: its cell is the holder's, and a
+      // child is queued for destruction only with its parent
+      // (CPhysicsObj::prepare_to_leave_visibility @ 00511f40).
+      // Reading its own cell (the holder's, as ACE's create stamped it) let the
+      // item time out and be released while the holder, and the copy drawn on
+      // it, stayed in view: its later DeleteObject then found no record and the
+      // copy stayed in the hand for good.
+      const holder = obj.wielderId ? this.objects.get(obj.wielderId) : undefined;
+      let loaded = holder ? null : placedLoaded(obj);
+      if (loaded === null && holder) loaded = placedLoaded(holder);
       if (loaded === null) continue;
       if (loaded) reenter(obj);
       else leave(obj);
