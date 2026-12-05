@@ -16,7 +16,7 @@ import {
   SCENARIO_DIR, SETS_FILE, readPinsTask, gotoScenarioTask, listScenarioNames, loadScenario, loadSet, parseScenario, readSets, scenarioPath, serializeScenario,
   type PinReport,
 } from './lib/perf-scenario.ts';
-import { CrowdSpawnError, cleanupCrowdIfAny } from './lib/crowd-spawn.ts';
+import { CrowdSpawnError, CrowdTargetError, assertLocalCrowdTarget, cleanupCrowdIfAny, hasCrowd } from './lib/crowd-spawn.ts';
 
 const out = (s: string): void => { console.log(s); };
 
@@ -65,6 +65,13 @@ async function cmdGoto(name: string): Promise<number> {
   const base = gameUrl({ role: 'perf', cb: 'perf-scenario', params: [] });
   const params = withToolDiagnostics(base, [['degmul', String(s.pins.degmul)], ['renderAdapt', String(s.pins.renderAdapt)], ...paramArgs()]);
   const url = gameUrl({ role: 'perf', cb: 'perf-scenario', params });
+  // A scenario with population.spawn sends @createliveops / @teleloc / @delete: local server only, never attached, no override (before any login).
+  if (hasCrowd(s)) {
+    try { assertLocalCrowdTarget(url); } catch (e) {
+      if (e instanceof CrowdTargetError) { console.error(`[perf-scenario] ${name}: refused: ${e.message}`); return 2; }
+      throw e;
+    }
+  }
   const { browser, page } = await enterWorld({ url, role: 'perf', cb: 'perf-scenario', needsStaff: true, timing: true, viewport: { width: 1568, height: 775 }, ...sessionArgs() });
   closeOwnPageWithBrowser(browser, page);
   const perfPage = { evaluate: (js: string) => page.evaluate(js), waitForTimeout: (ms: number) => page.waitForTimeout(ms) };

@@ -20,6 +20,8 @@ import { acHeadingFromQuaternion, acHeadingToYaw } from '../../packages/renderer
 import { cameraZoomToJs } from './camera-pins.ts';
 import { farLimitBoom } from '../../packages/renderer/src/dreamweave/perf/cameraFarLimit.ts';
 import { presetEffects } from '../../packages/renderer/src/dreamweave/gfx/GfxSettings.ts';
+// crowd-spawn imports this file back; every use is inside a function, so the cycle never reads a binding before it exists.
+import { crowdPlanProblems } from './crowd-spawn.ts';
 import { HIDE_SKY_EMITTERS_JS, TIER_OPTIONS_JS, textureTierSettledJs } from './gfx-ab-lib.ts';
 
 export const SCENARIO_SCHEMA = 1;
@@ -264,6 +266,8 @@ export function validateScenario(raw: unknown): string[] {
     num(e, 'measure.throttle', m.throttle, 1, 64);
     if (m.motion !== 'still' && m.motion !== 'turn') e.add('measure.motion', 'must be "still" or "turn"');
   }
+  // The plan checks need the spots themselves, so they run only on a scenario whose own fields are sound (a bad teleport has no origin to plan from).
+  if (e.list.length === 0 && pop && pop.spawn !== undefined) e.list.push(...crowdPlanProblems(raw as unknown as PerfScenario));
   const src = section(e, raw, 'source', ['capturedFrom', 'buildId', 'at']);
   if (src) {
     if (src.capturedFrom !== 'stage' && src.capturedFrom !== 'prod' && src.capturedFrom !== 'local') e.add('source.capturedFrom', 'must be "stage", "prod" or "local"');

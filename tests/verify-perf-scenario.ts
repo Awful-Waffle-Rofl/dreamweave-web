@@ -12,7 +12,7 @@ import { TIER_ROWS } from '../packages/renderer/src/dreamweave/gfx/qualityTiers.
 import { presetEffects } from '../packages/renderer/src/dreamweave/gfx/GfxSettings.ts';
 import { acHeadingFromQuaternion } from '../packages/renderer/src/scene/AcHeading.ts';
 import {
-  SCENARIO_DIR, SETS_FILE, applyPinsJs, applyPinsTask, gotoScenarioTask, judgePins, parseTeleport, readPinsJs, readPinsTask, listScenarioNames, loadScenario, loadSet, parseScenario, quatForCompass,
+  SCENARIO_DIR, SETS_FILE, applyPinsJs, applyPinsTask, gotoScenarioTask, judgePins, parseTeleport, readPinsJs, readPinsTask, listScenarioNames, loadScenario, loadSet, parseScenario, readSets, quatForCompass,
   serializeScenario, telelocFor, validateScenario, yawForCompass, type PerfScenario, type PinState,
 } from '../tools/lib/perf-scenario.ts';
 import { cmdCheck, cmdImport, cmdList } from '../tools/perf-scenario.ts';
@@ -31,11 +31,15 @@ describe('seeds', () => {
       expect(serializeScenario(s)).toBe(readFileSync(join(SCENARIO_DIR, `${n}.json`), 'utf8'));
     }
   });
-  it('sets: smoke has 2, town is the two holtburg views plus town-40fps, nightly is all', () => {
+  it('sets: smoke has 2, town is the two holtburg views plus town-40fps, nightly is an explicit list WITHOUT the spawned crowd, crowd is its own set', () => {
     expect(loadSet('smoke')).toHaveLength(2);
     expect(loadSet('town')).toEqual(['holtburg-town-view', 'holtburg-away', 'town-40fps']);
     expect(loadSet('crowd')).toEqual(['crowd-npcs']);
-    expect(loadSet('nightly')).toEqual(SEEDS);
+    // nightly is a plain list: a scenario that spawns server objects (and so needs the local server, a Developer account and a cleanup) is never in it by accident
+    expect(readSets().sets.nightly).toEqual(['holtburg-town-view', 'holtburg-away', 'town-40fps', 'a9b4-census', 'dungeon-1']);
+    expect(loadSet('nightly')).not.toContain('crowd-npcs');
+    expect([...loadSet('nightly'), ...loadSet('crowd')].sort()).toEqual(SEEDS);
+    for (const n of loadSet('nightly')) expect(loadScenario(n).population.spawn, n).toBeUndefined();
     expect(() => loadSet('nope')).toThrow(/no set/);
   });
   it('holtburg-town-view teleports to the cell the owner\'s map coordinates (43.1N 32.6E) give, facing the Holtburg POI', () => {

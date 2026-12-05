@@ -14,17 +14,17 @@
  * (the plan's "static serving unproven" risk). `--serve dev` is the plan's fallback and is not implemented.
  */
 import { type Page } from 'playwright';
-import { fingerprint, readPopulationTask, settlePopulation } from './population.ts';
+import { DEFAULT_MIN_ABS, comparable, fingerprint, readPopulationTask, settlePopulation, type Fingerprint } from './population.ts';
 import {
   installFrameRecorderTask, readFrameRecorderTask, resetFrameRecorderTask, uninstallFrameRecorderTask, type FrameRecording,
 } from './perf-frame-recorder.ts';
 import { Symbolicator, captureProfile, selfMsPerFrame } from './perf-profile-lib.ts';
 import { capturePixels, encodeCapture } from './perf-pixels.ts';
 import { gotoScenarioTask, type GotoResult, type PerfPage, type PerfScenario } from './perf-scenario.ts';
-import { CrowdSpawnError, cleanupCrowdIfAny } from './crowd-spawn.ts';
+import { CrowdSpawnError, CrowdTargetError, assertLocalCrowdTarget, cleanupCrowdIfAny, hasCrowd, spawnCrowdTask, type CrowdCleanupResult, type CrowdSpawnResult } from './crowd-spawn.ts';
 import { runLive, type LockOpts, type PreflightOpts } from './perf-preflight.ts';
 import {
-  DEFAULT_POP_RADIUS_M, PROFILE_WINDOW_S, RunStop, seriesOfFrames,
+  DEFAULT_POP_RADIUS_M, DEFAULT_POP_TOLERANCE_PCT, PROFILE_WINDOW_S, RunStop, seriesOfFrames,
   type SessionRequest, type SessionRun, type SessionRunner, type SessionScenarioData,
 } from './perf-ab-lib.ts';
 
@@ -51,10 +51,37 @@ async function setThrottle(page: Page, rate: number): Promise<void> {
   try { await cdp.send('Emulation.setCPUThrottlingRate', { rate }); } finally { await cdp.detach().catch(() => undefined); }
 }
 
+/**
+ * Whether the population changed while the recorder ran: the fingerprint taken right after the window against the one taken before it, by the same
+ * rule the cross-session gate uses (perf-ab-lib: the scenario's own tolerance, the expected wcids must not vanish). An unreadable end fingerprint
+ * counts as drift (nothing says the scene held). No `before` = nothing to compare (the session gate already drops a scenario without a fingerprint).
+ * Applies to EVERY scenario: a wandering crowd, a despawning lifespan or a stranger arriving all change what the frames drew.
+ */
+export function populationDriftOf(before: Fingerprint | null, after: Fingerprint | null, s: Pick<PerfScenario, 'population'>): string[] {
+  if (!before) return [];
+  if (!after) return ['the population could not be read after the recorder window'];
+  return comparable(before, after, s.population.expect?.tolerancePct ?? DEFAULT_POP_TOLERANCE_PCT, DEFAULT_MIN_ABS, Object.keys(s.population.expect?.byWcid ?? {})).reasons;
+}
+
+/**
+ * Refuse a session that would spawn a crowd anywhere but the LOCAL server: when any scenario has population.spawn, the game URL must pass
+ * assertLocalCrowdTarget (loopback bridge, no --attach, no override). Called before enterWorld. Throws RunStop(3).
+ */
+export function guardCrowdSession(scenarios: readonly PerfScenario[], url: string, env: NodeJS.ProcessEnv = process.env, argv: string[] = process.argv.slice(2)): void {
+  if (!scenarios.some(hasCrowd)) return;
+  try { assertLocalCrowdTarget(url, env, argv); } catch (e) {
+    if (e instanceof CrowdTargetError) throw new RunStop(3, `refused: ${e.message}`);
+    throw e;
+  }
+}
+
 async function measureScenario(page: Page, s: PerfScenario, req: SessionRequest, symbolicator: Symbolicator, log: (m: string) => void): Promise<SessionScenarioData> {
   const pp = asPerfPage(page);
   let went: GotoResult;
-  try { went = await gotoScenarioTask(pp, s); } catch (e) {
+  let spawned: CrowdSpawnResult | null = null;
+  try {
+    went = await gotoScenarioTask(pp, s, hasCrowd(s) ? { spawn: async (p, sc) => { spawned = await spawnCrowdTask(p, sc, { log: (m) => log(`[perf-ab] ${m}`) }); return spawned; } } : {});
+  } catch (e) {
     if (e instanceof CrowdSpawnError) throw new RunStop(3, `${s.name}: the spawn step failed: ${e.message}`);
     throw e;
   }
@@ -80,7 +107,19 @@ async function measureScenario(page: Page, s: PerfScenario, req: SessionRequest,
     if (s.measure.throttle > 1) await setThrottle(page, 1).catch(() => undefined);
   }
   if (!rec || rec.frames.length === 0) throw new RunStop(3, `${s.name}: the frame recorder recorded no frames`);
-  const data: SessionScenarioData = { ...seriesOfFrames(rec.frames), fingerprint: settled.fingerprint, context: { ...rec.context, populationSettled: settled.settled, frames: rec.frames.length } };
+  // One more fingerprint now the window is over: a crowd that wandered off, expired (lifespan) or was joined by a stranger while it recorded is a different scene.
+  let after: Fingerprint | null = null;
+  try { const p = await readPopulationTask(pp); if (p.center) after = fingerprint(p.objects, p.center, radius); } catch { /* unreadable = drift, below */ }
+  const populationDrift = populationDriftOf(settled.fingerprint, after, s);
+  if (populationDrift.length) log(`[perf-ab] ${s.name}: the population drifted during the recorder window (${populationDrift.join('; ')}); the scenario is marked drifted`);
+  const crowd = spawned as CrowdSpawnResult | null;
+  const data: SessionScenarioData = {
+    ...seriesOfFrames(rec.frames), fingerprint: settled.fingerprint, ...(populationDrift.length ? { populationDrift } : {}),
+    context: {
+      ...rec.context, populationSettled: settled.settled, frames: rec.frames.length, ...(after ? { populationEndTotal: after.total } : {}),
+      ...(crowd ? { crowd: { planned: crowd.planned, spawned: crowd.spawned, spawnMs: crowd.ms, lifespanS: crowd.lifespanS ?? null } } : {}),
+    },
+  };
   if (req.profile) {
     const cap = await captureProfile(page, { ms: PROFILE_WINDOW_S * 1000, throttle: s.measure.throttle });
     data.profile = Object.fromEntries(selfMsPerFrame(cap.profile, cap.frames, { symbolicator }));
@@ -104,6 +143,7 @@ export async function liveSessionBody({ req, dir, deps }: SessionBodyArgs): Prom
   const base = gameUrl({ role: 'perf', cb: 'perf-ab', params: [] });
   const params = withToolDiagnostics(base, [['degmul', String(first.pins.degmul)], ['renderAdapt', String(first.pins.renderAdapt)], ...paramArgs()]);
   const url = gameUrl({ role: 'perf', cb: 'perf-ab', params });
+  guardCrowdSession(req.scenarios, url);
   const { browser, page } = await enterWorld({ url, role: 'perf', cb: 'perf-ab', needsStaff: true, timing: true, viewport: { width: 1568, height: 775 }, ...sessionArgs() });
   closeOwnPageWithBrowser(browser, page);
   try {
@@ -112,7 +152,11 @@ export async function liveSessionBody({ req, dir, deps }: SessionBodyArgs): Prom
     for (const s of req.scenarios) {
       try { scenarios[s.name] = await measureScenario(page, s, req, symbolicator, deps.log); }
       // A scenario with population.spawn: its crowd goes at the end of ITS measurement (also when the measurement threw), before the next scenario or the logout.
-      finally { await cleanupCrowdIfAny(asPerfPage(page), s, (m) => deps.log(`[perf-ab] ${m}`)); }
+      finally {
+        const cleaned: CrowdCleanupResult | null = await cleanupCrowdIfAny(asPerfPage(page), s, (m) => deps.log(`[perf-ab] ${m}`));
+        const ctx = scenarios[s.name]?.context;
+        if (cleaned && ctx && typeof ctx.crowd === 'object' && ctx.crowd) (ctx.crowd as Record<string, unknown>).cleanupMs = cleaned.ms;
+      }
     }
     return { scenarios, wallMs: Date.now() - t0, note: { side: req.side, index: req.index, sha: req.sha } };
   } finally {

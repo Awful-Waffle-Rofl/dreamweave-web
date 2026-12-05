@@ -39,7 +39,7 @@ import { DEFAULT_PORTS, EXIT_PREFLIGHT_ERROR, EXIT_PREFLIGHT_SKIP, runLive, type
 import { MIN_SESSIONS_PER_ARM } from './lib/perf-stats.ts';
 import { formatRenderer, readRenderer, rendererChanges, type RendererRecord } from './lib/perf-renderer.ts';
 import { settleAndGate, type Fingerprint, type SettleGateResult } from './lib/population.ts';
-import { CrowdSpawnError, cleanupCrowdIfAny } from './lib/crowd-spawn.ts';
+import { CrowdSpawnError, CrowdTargetError, assertLocalCrowdTarget, cleanupCrowdIfAny, hasCrowd } from './lib/crowd-spawn.ts';
 import { gotoScenarioTask, loadScenario, readPinsTask, type GotoResult, type PerfPage, type PerfScenario, type PinCheck, type PinReport } from './lib/perf-scenario.ts';
 
 export const DEFAULT_RUNS_DIR = join(homedir(), 'perf-lab', 'runs');
@@ -242,6 +242,9 @@ async function liveBody(opts: AblateOptions, deps: PerfAblateDeps, scenario: Per
   try {
     session = await deps.openSession(scenario);
     return await sessionBody(opts, deps, scenario, pre, session);
+  } catch (e) {
+    if (e instanceof CrowdTargetError) { deps.log(`[perf-ablate] ${scenario.name}: refused: ${e.message}`); return { result: null, exitCode: EXIT_REFUSED }; }
+    throw e;
   } finally {
     try {
       // The spawned crowd goes before the page does (the cleanup deletes through it); a cleanup problem is logged by the cleanup, never thrown over the run's own result.
@@ -346,6 +349,8 @@ async function openLiveSession(s: PerfScenario): Promise<LiveSession> {
   const base = gameUrl({ role: 'perf', cb: 'perf-ablate', params: [] });
   const params = withToolDiagnostics(base, [['degmul', String(s.pins.degmul)], ['renderAdapt', String(s.pins.renderAdapt)], ...paramArgs()]);
   const url = gameUrl({ role: 'perf', cb: 'perf-ablate', params });
+  // A scenario with population.spawn sends @createliveops / @teleloc / @delete: local server only, never attached, no override (throws CrowdTargetError before any login).
+  if (hasCrowd(s)) assertLocalCrowdTarget(url);
   const { browser, page } = await enterWorld({ url, role: 'perf', cb: 'perf-ablate', needsStaff: true, timing: true, viewport: { width: 1568, height: 775 }, ...sessionArgs() });
   closeOwnPageWithBrowser(browser, page);
   // close() closes our page and drops the browser connection, so the lock held by runLive outlives the session.

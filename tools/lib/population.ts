@@ -126,6 +126,8 @@ export interface SettleOpts {
   intervalMs?: number;
   /** Bounded wait, ms. */
   timeoutMs?: number;
+  /** How many CONSECUTIVE equal reads end the wait (default 2). A caller that must not take "not streamed in yet" for "empty" asks for 3. */
+  stable?: number;
 }
 export interface SettleResult { settled: boolean; fingerprint: Fingerprint | null; reads: number }
 
@@ -136,12 +138,15 @@ export interface SettleResult { settled: boolean; fingerprint: Fingerprint | nul
 export async function settlePopulation(o: SettleOpts): Promise<SettleResult> {
   const now = o.now ?? Date.now;
   const deadline = now() + (o.timeoutMs ?? 120_000);
+  const need = Math.max(2, o.stable ?? 2);
   let prev: Fingerprint | null = null;
   let reads = 0;
+  let agree = 1;
   for (;;) {
     const fp = await o.read();
     reads++;
-    if (prev && prev.total === fp.total && JSON.stringify(prev.byWcid) === JSON.stringify(fp.byWcid)) return { settled: true, fingerprint: fp, reads };
+    agree = prev && prev.total === fp.total && JSON.stringify(prev.byWcid) === JSON.stringify(fp.byWcid) ? agree + 1 : 1;
+    if (agree >= need) return { settled: true, fingerprint: fp, reads };
     prev = fp;
     if (now() >= deadline) return { settled: false, fingerprint: fp, reads };
     await o.sleep(o.intervalMs ?? 3000);

@@ -58,7 +58,7 @@ interface Fake {
   runner: SessionRunner;
 }
 /** Sessions whose cand arm is shifted by `effects[i]` (ms) in scenario i; session-to-session wobble is tiny so sizes are relative to the floor. */
-function fake(effects: number[], o: { wallMs?: number; fingerprint?: (req: SessionRequest, scenario: string) => typeof FP | null } = {}): Fake {
+function fake(effects: number[], o: { wallMs?: number; fingerprint?: (req: SessionRequest, scenario: string) => typeof FP | null; populationDrift?: (req: SessionRequest, scenario: string) => string[] | undefined } = {}): Fake {
   const requests: SessionRequest[] = [];
   const runner: SessionRunner = async (req) => {
     requests.push(req);
@@ -67,6 +67,8 @@ function fake(effects: number[], o: { wallMs?: number; fingerprint?: (req: Sessi
       const si = SC.findIndex((x) => x.name === s.name);
       const wobble = (((req.index * 7 + (req.side === 'cand' ? 3 : 0)) % 5) - 2) * 0.03;
       const d: SessionScenarioData = { ...recorded(14, wobble + (req.side === 'cand' ? effects[si] : 0), 100 + req.index + (req.side === 'cand' ? 50 : 0)), fingerprint: o.fingerprint ? o.fingerprint(req, s.name) : FP, context: { serverObjects: 20 } };
+      const during = o.populationDrift?.(req, s.name);
+      if (during) d.populationDrift = during;
       if (req.profile) d.profile = { 'updateAnimations src/x.ts:1': req.side === 'cand' ? 3 : 1 };
       if (req.pixels) d.pixels = { png: Buffer.from(`${req.side}`), maskedPct: 1 };
       scenarios[s.name] = d;
@@ -337,6 +339,14 @@ describe('population gate per session', () => {
     expect(result.scenarios[SC[0].name].reason).toMatch(/population drift in cand session 1/);
     expect(result.scenarios[SC[1].name].verdict).toBe('neutral');
     expect(result.verdict).toBe('not-comparable'); // one scenario is unusable, so the run cannot call itself neutral
+  });
+
+  it('a population that drifted DURING the recorder window drops that scenario (not-comparable) and the other goes on; an empty drift list is no drift', async () => {
+    const during = (req: SessionRequest, name: string): string[] | undefined => (name === SC[0].name && req.side === 'base' && req.index === 1 ? ['total 40 vs 22', 'wcid 31959: 14 vs 3'] : name === SC[1].name ? [] : undefined);
+    const { result } = await runAb(CFG, deps(fake([0, 0], { populationDrift: during })));
+    expect(result.scenarios[SC[0].name].verdict).toBe('not-comparable');
+    expect(result.scenarios[SC[0].name].reason).toMatch(/population drift DURING the recorder window of base session 1: total 40 vs 22; wcid 31959: 14 vs 3/);
+    expect(result.scenarios[SC[1].name].verdict).toBe('neutral');
   });
 
   it('an unreadable population is not-comparable, and a vanished expected wcid is drift even when small', async () => {
@@ -966,6 +976,16 @@ describe('F12: the population gate applies to A/A sessions', () => {
     expect(b.sessions).toBe(10);
     const key = floorKey({ machine: 'm', scenario: SC[0].name, settingsHash: settingsHash(SC[0]), buildEnv: 'be', sessionsPerArm: 3 });
     expect(store.read(key)!.refFingerprint).toEqual(FP);
+  });
+
+  it('drops and flags an A/A session whose population drifted DURING its recorder window', async () => {
+    const store = Object.assign(memoryFloorStore(), { readPng: () => null, writePng: () => undefined });
+    const f = fake([0, 0], { populationDrift: (req, name) => (req.index === 3 && name === SC[0].name ? ['total 40 vs 22'] : undefined) });
+    const { result } = await runAa({ base: 'basesha', label: 'aa', sessionsPerArm: 3, pool: 10, budgetMs: 1e12, noPixels: true, seed: 3 }, { scenarios: SC, runSession: f.runner, floors: store, machine: 'm', buildEnv: 'be', origin: ORIGIN, settingsHash, comparePixels: () => 0, now: () => NOW, log: () => undefined });
+    const a = result.floors[SC[0].name];
+    expect(a.dropped).toHaveLength(1);
+    expect(a.dropped[0]).toMatchObject({ index: 3 });
+    expect(a.dropped[0].reason).toMatch(/population drifted during the recorder window: total 40 vs 22/);
   });
 });
 

@@ -21,7 +21,7 @@ import { compareArms, diffOfMedians, median, noiseFloor, sessionMedians } from '
 import { DEFAULT_SLICES, EXIT_REFUSED, EXIT_USAGE, defaultDeps, formatSummary, liveRunner, ownPorts, parseArgs, preflightPorts, runAblate, type AblateOptions, type LiveRunner, type PerfAblateDeps } from '../tools/perf-ablate.ts';
 import { EXIT_PREFLIGHT_ERROR, EXIT_PREFLIGHT_SKIP, withLiveLock, type PreflightResult } from '../tools/lib/perf-preflight.ts';
 import type { SettleGateResult } from '../tools/lib/population.ts';
-import { CrowdSpawnError } from '../tools/lib/crowd-spawn.ts';
+import { CrowdSpawnError, CrowdTargetError } from '../tools/lib/crowd-spawn.ts';
 import type { PerfScenario, PinReport, PinState } from '../tools/lib/perf-scenario.ts';
 import * as THREE from 'three';
 import { FAKE_COSTS, FAKE_GPU, FULL_WORLD, createFakeWorld, type FakeObject, type WorldSpec } from './_harness/perfAblateWorld.ts';
@@ -471,6 +471,20 @@ describe('perf-ablate CLI', () => {
     expect(logs.join('\n')).toMatch(/the spawn step failed: spot 0\.3 \(wcid 31959\): no new object appeared/);
     expect(events).toContain('cleanup');
     expect(events.indexOf('cleanup')).toBeLessThan(events.findIndex((x) => x.startsWith('close')));
+  });
+  it('a non-local target (or --attach) for a crowd scenario refuses the run (exit 3) with nothing sent: no teleport, no spawn, no cleanup page to delete through', async () => {
+    const w = createFakeWorld(FULL_WORLD);
+    const events: string[] = [];
+    const base = lockOrder(w, events, {
+      openSession: async () => { events.push('open'); throw new CrowdTargetError('crowd spawning is local only: the target is "stage.example.com"'); },
+      goto: async () => { events.push('goto'); return { arrived: true, report: null }; },
+      cleanup: async () => { events.push('cleanup'); },
+    });
+    const logs: string[] = [];
+    expect((await runAblate(opts(), { ...base, log: (m) => logs.push(m) })).exitCode).toBe(EXIT_REFUSED);
+    expect(logs.join('\n')).toMatch(/refused: crowd spawning is local only/);
+    expect(events).not.toContain('goto');
+    expect(events).not.toContain('cleanup');
   });
   it('a cleanup that throws is logged and never replaces the run\'s result', async () => {
     const w = createFakeWorld(FULL_WORLD);

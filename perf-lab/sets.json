@@ -13,6 +13,12 @@
     "crowd": [
       "crowd-npcs"
     ],
-    "nightly": "*"
+    "nightly": [
+      "holtburg-town-view",
+      "holtburg-away",
+      "town-40fps",
+      "a9b4-census",
+      "dungeon-1"
+    ]
   }
 }

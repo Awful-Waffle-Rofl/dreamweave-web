@@ -4,16 +4,18 @@
  * `@createliveops` puts a Creature 5 m in front of the player by Position.InFrontOf (heading = atan2(2 qw qz, 1 - 2 qz^2), dx = -sin(heading) d,
  * dy = cos(heading) d; ACE.Entity/Position.cs:117), so a spot is only filled when the tool stood in the right place facing the right way.
  */
-import { describe, expect, it } from 'vitest';
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { afterAll, beforeEach, describe, expect, it } from 'vitest';
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, relative } from 'node:path';
 import {
-  SCENARIO_DIR, loadScenario, parseTeleport, readPinsJs, serializeScenario, validateScenario, type PerfPage, type PerfScenario, type SpawnEntry,
+  SCENARIO_DIR, loadScenario, parseTeleport, readPinsJs, serializeScenario, telelocFor, validateScenario, type PerfPage, type PerfScenario, type SpawnEntry,
 } from '../tools/lib/perf-scenario.ts';
 import { readPopulationJs } from '../tools/lib/population.ts';
 import {
-  CLEANUP_MARGIN_M, CrowdSpawnError, DEFAULT_LIFESPAN_S, MIN_SPOT_SEPARATION_M, SPAWN_FRONT_M, cleanupCrowdIfAny, cleanupCrowdTask, crowdRadiusM, crowdWcids, expectWithoutSpawn,
-  planShortfall, planSpawns, scenarioOrigin, selectCrowdGuids, spawnCommand, spawnCrowdTask, standPoint, unit, worldToCell,
+  CLEANUP_MARGIN_M, CrowdPlanError, CrowdSpawnError, CrowdTargetError, DEFAULT_LIFESPAN_S, KEEP_LIFESPAN_S, MIN_SPOT_SEPARATION_M, SPAWN_FRONT_M, assertLocalCrowdTarget, cleanupCrowdIfAny,
+  cleanupCrowdTask, crowdLifespanS, crowdPlanProblems, crowdRadiusM, crowdWcids, deleteGuidsTask, expectWithoutSpawn, ledgerDirOf, ledgerPath, planShortfall, planSpawns, readLedger,
+  scenarioOrigin, selectCrowdGuids, spawnCommand, spawnCrowdTask, standPoint, sweepCrowdTask, unit, worldToCell, writeLedger,
 } from '../tools/lib/crowd-spawn.ts';
 
 const clone = <T,>(v: T): T => JSON.parse(JSON.stringify(v)) as T;
@@ -44,6 +46,12 @@ interface FakeOpts {
   statics?: FakeObj[];
   /** Created objects vanish from the client list again (a landblock that drops them). */
   dropCreated?: boolean;
+  /** Objects the server already has but the client has not streamed in yet: each batch appears on the population read after its `afterReads` reads (batches model a staged stream-in). */
+  lateExisting?: { objects: FakeObj[]; afterReads: number }[];
+  /** `identifyObject` lands on THIS guid whatever was asked (the server's appraisal target is not the one the tool selected). */
+  identifyLands?: number;
+  /** The build exposes no examined guid at all. */
+  noExamineApi?: boolean;
 }
 
 class FakeServer {
@@ -55,6 +63,10 @@ class FakeServer {
   private pendingCreate: { guid: number; wcid: number; wx: number; wz: number }[] = [];
   private nextGuid = 0x80000100;
   private appraised: number | null = null;
+  private examined: number | null = null;
+  popReads = 0;
+  /** Every page string the tool sent, in order, shortened to a kind (for ordering tests). */
+  trace: string[] = [];
   deletes: number[] = [];
   constructor(public opts: FakeOpts = {}, start?: string) {
     this.objects.push(...(opts.statics ?? []));
@@ -87,8 +99,13 @@ class FakeServer {
     waitForTimeout: async (ms: number): Promise<void> => { this.tick(ms); },
   };
   private evaluate(js: string): unknown {
+    this.trace.push(js === readPopulationJs() ? 'pop' : js === readPinsJs() ? 'pins' : js.startsWith('window.acDebug.sendChat(') ? (JSON.parse(/^window\.acDebug\.sendChat\((.*)\)$/s.exec(js)![1]) as string).split(' ')[0] : js.includes('identifyObject') ? 'identify' : js.includes("admin('@delete')") ? 'delete' : 'other');
     if (js === readPinsJs()) return { position: this.playerCell ? { cellId: this.playerCell, x: this.playerX, y: this.playerY } : null };
-    if (js === readPopulationJs()) return { center: this.playerCell ? { x: this.playerWorld.wx, z: this.playerWorld.wz } : null, objects: this.objects.map((o) => ({ ...o })) };
+    if (js === readPopulationJs()) {
+      this.popReads++;
+      for (const late of this.opts.lateExisting ?? []) if (this.popReads === late.afterReads + 1) this.objects.push(...late.objects);
+      return { center: this.playerCell ? { x: this.playerWorld.wx, z: this.playerWorld.wz } : null, objects: this.objects.map((o) => ({ ...o })) };
+    }
     if (js.includes('terrainCollision')) {
       if (this.opts.noTerrain) return null;
       const m = /getHeightAt\((-?[\d.]+), (-?[\d.]+)\)/.exec(js)!;
@@ -110,7 +127,8 @@ class FakeServer {
     const present = /getObject\((\d+)\)/.exec(js);
     if (present) return this.objects.some((o) => o.guid === Number(present[1]));
     const ident = /identifyObject\((\d+)\)/.exec(js);
-    if (ident) { this.appraised = Number(ident[1]); return undefined; }
+    if (ident) { this.appraised = this.opts.identifyLands ?? Number(ident[1]); this.examined = this.appraised; return undefined; }
+    if (js.includes('examinedGuid')) return this.opts.noExamineApi ? 'n/a' : this.examined;
     if (js.includes("admin('@delete')")) {
       if (this.appraised !== null) { this.deletes.push(this.appraised); this.objects = this.objects.filter((o) => o.guid !== this.appraised); }
       return undefined;
@@ -119,7 +137,11 @@ class FakeServer {
     throw new Error(`FakeServer: unhandled page string ${js.slice(0, 120)}`);
   }
 }
-const opts = (srv: FakeServer) => ({ now: () => srv.clock, pollMs: 100, log: () => undefined });
+let ledgerDir = '';
+const tmpDirs: string[] = [];
+beforeEach(() => { ledgerDir = mkdtempSync(join(tmpdir(), 'crowd-ledger-')); tmpDirs.push(ledgerDir); });
+afterAll(() => { for (const d of tmpDirs) rmSync(d, { recursive: true, force: true }); });
+const opts = (srv: FakeServer, extra: Record<string, unknown> = {}) => ({ now: () => srv.clock, pollMs: 100, settleMs: 100, ledgerDir, log: () => undefined, env: {}, ...extra });
 const at = (s: PerfScenario) => new FakeServer({}, s.teleport);
 const dyn = (srv: FakeServer) => srv.objects.filter((o) => o.guid >= 0x80000000);
 
@@ -344,11 +366,11 @@ describe('planShortfall / expectWithoutSpawn', () => {
   });
 });
 
-describe('cleanup', () => {
+describe('cleanup (by ledger)', () => {
   const sc = small();
   const o = scenarioOrigin(sc);
   const R = crowdRadiusM(sc);
-  it('selects only dynamic objects of the spawned wcids within the crowd radius of the SCENARIO position', () => {
+  it('selectCrowdGuids (the --sweep selection) takes only dynamic objects of the spawned wcids within the crowd radius of the SCENARIO position', () => {
     const near = { x: o.wx - 14, z: o.wz + 3 };
     const objs = [
       { guid: 0x80000001, wcid: 31959, ...near },                       // spawned wcid, inside: yes
@@ -364,6 +386,28 @@ describe('cleanup', () => {
     const none = clone(sc); delete none.population.spawn;
     expect(selectCrowdGuids(objs, none)).toEqual([]);
   });
+  it('the spawn writes each confirmed guid to the ledger (scenario name, wcid, guid), and a second run adds nothing', async () => {
+    const srv = at(sc);
+    await spawnCrowdTask(srv.page, sc, opts(srv));
+    expect(ledgerPath(sc.name, ledgerDir)).toBe(join(ledgerDir, 'crowd-npcs.json'));
+    const led = readLedger(sc.name, ledgerDir);
+    expect(led.map((e) => e.guid).sort()).toEqual(dyn(srv).map((x) => x.guid).sort());
+    expect(led.every((e) => e.wcid === dyn(srv).find((x) => x.guid === e.guid)!.wcid)).toBe(true);
+    await spawnCrowdTask(srv.page, sc, opts(srv));
+    expect(readLedger(sc.name, ledgerDir)).toHaveLength(5);
+  });
+  it('the ledger is written BEFORE the next spot: a throw on the 3rd spot still leaves the first two guids on disk', async () => {
+    const srv = at(sc);
+    // the third create is ignored: the spawn throws at spot 2, after two confirmed spawns
+    let creates = 0;
+    const page: PerfPage = {
+      evaluate: async (js) => { if (js.includes('@createliveops') && ++creates === 3) return undefined; return srv.page.evaluate(js); },
+      waitForTimeout: srv.page.waitForTimeout,
+    };
+    await expect(spawnCrowdTask(page, sc, opts(srv))).rejects.toThrow(/spot 0\.2/);
+    expect(readLedger(sc.name, ledgerDir).map((e) => e.guid).sort()).toEqual(dyn(srv).map((x) => x.guid).sort());
+    expect(readLedger(sc.name, ledgerDir)).toHaveLength(2);
+  });
   it('removes the spawned crowd through @delete after an appraisal and leaves every other object alone', async () => {
     const srv = at(sc);
     await spawnCrowdTask(srv.page, sc, opts(srv));
@@ -373,37 +417,365 @@ describe('cleanup', () => {
       { guid: 0x80009003, wcid: 31959, x: o.wx + R + 30, z: o.wz },       // far outside the crowd radius
     ];
     srv.objects.push(...keep);
-    const r = await cleanupCrowdTask(srv.page, sc, { log: () => undefined });
-    expect(r).toMatchObject({ removed: 5, remaining: 0 });
+    const r = await cleanupCrowdTask(srv.page, sc, opts(srv));
+    expect(r).toMatchObject({ removed: 5, remaining: 0, unledgered: 0 });
     expect(srv.deletes).toHaveLength(5);
     expect(srv.objects.map((x) => x.guid).sort()).toEqual(keep.map((x) => x.guid).sort());
+    expect(readLedger(sc.name, ledgerDir)).toEqual([]);
+  });
+  it('a same-wcid dynamic object that is NOT in the ledger survives the cleanup (somebody else\'s object), and --sweep is the way to take it', async () => {
+    const srv = at(sc);
+    await spawnCrowdTask(srv.page, sc, opts(srv));
+    // inside the crowd radius, a spawned wcid, a dynamic guid: exactly what the old wcid-plus-radius selection deleted
+    const stranger: FakeObj = { guid: 0x80009004, wcid: 31959, x: o.wx - 12, z: o.wz + 1 };
+    srv.objects.push(stranger);
+    // ... and a ledger entry whose guid was recycled onto a DIFFERENT wcid: guid alone must not be enough
+    const recycled: FakeObj = { guid: 0x80009005, wcid: 7, x: o.wx - 12, z: o.wz + 2 };
+    srv.objects.push(recycled);
+    writeLedger(sc.name, ledgerDir, [...readLedger(sc.name, ledgerDir), { guid: recycled.guid, wcid: 31960 }]);
+    const r = await cleanupCrowdTask(srv.page, sc, opts(srv));
+    expect(r.removed).toBe(5);
+    expect(r.unledgered).toBe(1);
+    expect(srv.objects.map((x) => x.guid)).toContain(stranger.guid);
+    expect(srv.objects.map((x) => x.guid)).toContain(recycled.guid);
+    expect(srv.deletes).not.toContain(stranger.guid);
+    expect(srv.deletes).not.toContain(recycled.guid);
+    const w = await sweepCrowdTask(srv.page, sc, opts(srv));
+    expect(w.removed).toBe(1);
+    expect(srv.objects.map((x) => x.guid)).not.toContain(stranger.guid);
+    expect(srv.objects.map((x) => x.guid)).toContain(recycled.guid); // another wcid: never swept
+  });
+  it('an entry the client no longer holds (expired by its lifespan) is dropped from the ledger, and an empty or missing ledger deletes nothing', async () => {
+    const srv = at(sc);
+    await spawnCrowdTask(srv.page, sc, opts(srv));
+    srv.objects = srv.objects.filter((x) => x.guid < 0x80000000); // every spawn expired
+    const r = await cleanupCrowdTask(srv.page, sc, opts(srv));
+    expect(r).toMatchObject({ removed: 0, remaining: 0 });
+    expect(readLedger(sc.name, ledgerDir)).toEqual([]);
+    expect(readLedger('no-such-scenario', ledgerDir)).toEqual([]);
+    writeFileSync(ledgerPath('broken', ledgerDir), '{not json');
+    expect(() => readLedger('broken', ledgerDir)).toThrow(/ledger is not JSON/);
+    expect(ledgerDirOf({})).toMatch(/perf-lab[\\/]crowd$/);
+    expect(ledgerDirOf({ PERF_CROWD_LEDGER_DIR: '/x/y' })).toBe('/x/y');
   });
   it('teleports back to the scenario first when the player is somewhere else (a run that died part-way)', async () => {
     const srv = at(sc);
     await spawnCrowdTask(srv.page, sc, opts(srv));
-    srv.commands.length = 0;
     await srv.page.evaluate(`window.acDebug.sendChat(${JSON.stringify('@teleloc 0xA9B30012 [120 120 94] 1 0 0 0')})`);
     await srv.page.waitForTimeout(100);
     srv.commands.length = 0;
-    const r = await cleanupCrowdTask(srv.page, sc, { log: () => undefined, now: () => srv.clock, pollMs: 100 });
+    const r = await cleanupCrowdTask(srv.page, sc, opts(srv));
     expect(srv.commands[0]).toBe(sc.teleport);
     expect(r.remaining).toBe(0);
+  });
+  it('settles the crowd area before it reads what to delete (three equal reads), so a late-streaming crowd is not missed', async () => {
+    const srv = at(sc);
+    await spawnCrowdTask(srv.page, sc, opts(srv));
+    const made = dyn(srv);
+    srv.objects = srv.objects.filter((x) => x.guid < 0x80000000); // not streamed back in yet ...
+    srv.opts.lateExisting = [{ objects: made, afterReads: srv.popReads + 2 }]; // ... they arrive 3 reads from now
+    const r = await cleanupCrowdTask(srv.page, sc, opts(srv));
+    expect(r.removed).toBe(5);
   });
   it('reports what it could not remove instead of throwing, and cleanupCrowdIfAny honours PERF_CROWD_KEEP and never throws', async () => {
     const srv = at(sc);
     await spawnCrowdTask(srv.page, sc, opts(srv));
     const stubborn = { evaluate: async (js: string) => (js.includes("admin('@delete')") ? undefined : srv.page.evaluate(js)), waitForTimeout: srv.page.waitForTimeout };
-    const r = await cleanupCrowdTask(stubborn, sc, { log: () => undefined, passes: 1 });
+    const r = await cleanupCrowdTask(stubborn, sc, opts(srv, { passes: 1 }));
     expect(r.removed).toBe(0);
     expect(r.remaining).toBe(5);
     const logs: string[] = [];
-    expect(await cleanupCrowdIfAny(srv.page, sc, (m) => logs.push(m), { PERF_CROWD_KEEP: '1' })).toBeNull();
+    const env = { PERF_CROWD_LEDGER_DIR: ledgerDir };
+    expect(await cleanupCrowdIfAny(srv.page, sc, (m) => logs.push(m), { ...env, PERF_CROWD_KEEP: '1' })).toBeNull();
     expect(dyn(srv)).toHaveLength(5);
     expect(logs.join('\n')).toMatch(/PERF_CROWD_KEEP=1/);
     const boom = { evaluate: async () => { throw new Error('page closed'); }, waitForTimeout: async () => undefined };
-    expect(await cleanupCrowdIfAny(boom, sc, (m) => logs.push(m), {})).toBeNull();
+    expect(await cleanupCrowdIfAny(boom, sc, (m) => logs.push(m), env)).toBeNull();
     expect(logs.join('\n')).toMatch(/the cleanup failed \(page closed\)/);
     const plain = clone(sc); delete plain.population.spawn;
-    expect(await cleanupCrowdIfAny(boom, plain, () => undefined, {})).toBeNull();
+    expect(await cleanupCrowdIfAny(boom, plain, () => undefined, env)).toBeNull();
+  });
+});
+
+describe('deleteGuidsTask confirms the appraisal target before @delete', () => {
+  it('skips a guid whose appraisal landed on another object: no @delete is sent and nothing is deleted', async () => {
+    const sc = small();
+    const srv = at(sc);
+    await spawnCrowdTask(srv.page, sc, opts(srv));
+    const [a, b] = dyn(srv);
+    srv.opts.identifyLands = b.guid; // whatever is asked, the server appraises b
+    const logs: string[] = [];
+    const n = await deleteGuidsTask(srv.page, [a.guid], (m) => logs.push(m));
+    expect(n).toBe(0);
+    expect(srv.deletes).toEqual([]);
+    expect(srv.trace).not.toContain('delete');
+    expect(dyn(srv)).toHaveLength(5);
+    expect(logs.join('\n')).toMatch(/skipped: the appraised object is 0x[0-9a-f]+, not the target \(no @delete sent\)/);
+  });
+  it('deletes when the appraisal is the target, and falls back to the fixed wait (saying so once) when the build exposes no examined guid', async () => {
+    const sc = small();
+    const srv = at(sc);
+    await spawnCrowdTask(srv.page, sc, opts(srv));
+    const [a, b, c] = dyn(srv);
+    expect(await deleteGuidsTask(srv.page, [a.guid])).toBe(1);
+    expect(srv.deletes).toEqual([a.guid]);
+    srv.opts.noExamineApi = true;
+    const logs: string[] = [];
+    expect(await deleteGuidsTask(srv.page, [b.guid, c.guid], (m) => logs.push(m))).toBe(2);
+    expect(logs.filter((m) => /exposes no examined guid/.test(m))).toHaveLength(1);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Review round: safety, idempotence, lifespan, plan soundness
+
+describe('assertLocalCrowdTarget (local only, no override)', () => {
+  const url = (page: string, bridge?: string): string => `${page}?ace${bridge ? `&bridge=${bridge}` : ''}&account=perf&password=secret`;
+  it('accepts a loopback page with a loopback bridge, and a loopback page with none', () => {
+    expect(() => assertLocalCrowdTarget(url('http://localhost:3000/', 'ws://localhost:9090'), {}, [])).not.toThrow();
+    expect(() => assertLocalCrowdTarget(url('http://127.0.0.1:3290/', 'ws://127.0.0.1:9090'), {}, [])).not.toThrow();
+    expect(() => assertLocalCrowdTarget(url('http://localhost:3000/'), {}, [])).not.toThrow();
+  });
+  it('refuses a remote bridge behind a local page, a remote page, and an unparseable URL, with the password redacted', () => {
+    const e = (u: string): Error => { try { assertLocalCrowdTarget(u, {}, []); } catch (x) { return x as Error; } throw new Error('did not throw'); };
+    expect(e(url('http://localhost:3000/', 'wss://stage.example.com/ws'))).toBeInstanceOf(CrowdTargetError);
+    expect(e(url('http://localhost:3000/', 'wss://stage.example.com/ws')).message).toMatch(/local only.*"stage\.example\.com"/);
+    expect(e(url('https://play.example.com/')).message).toMatch(/"play\.example\.com"/);
+    expect(e('not a url').message).toMatch(/"unknown"/);
+    expect(e(url('http://localhost:3000/', 'wss://stage.example.com/ws')).message).not.toContain('secret');
+  });
+  it('AC_ALLOW_REMOTE does NOT override it (owner rule: crowd spawning is local only)', () => {
+    expect(() => assertLocalCrowdTarget(url('http://localhost:3000/', 'wss://stage.example.com/ws'), { AC_ALLOW_REMOTE: '1' }, [])).toThrow(CrowdTargetError);
+  });
+  it('refuses --attach and AC_ATTACH even against a local URL', () => {
+    const local = url('http://localhost:3000/', 'ws://localhost:9090');
+    expect(() => assertLocalCrowdTarget(local, {}, ['--attach'])).toThrow(/does not run attached/);
+    expect(() => assertLocalCrowdTarget(local, {}, ['--attach', 'http://localhost:9222'])).toThrow(CrowdTargetError);
+    expect(() => assertLocalCrowdTarget(local, { AC_ATTACH: 'http://localhost:9222' }, [])).toThrow(CrowdTargetError);
+  });
+});
+
+/** The .ts files under tools/ (relative paths, forward slashes). */
+function toolFiles(): { rel: string; text: string }[] {
+  const root = join(__dirname, '..', 'tools');
+  const out: { rel: string; text: string }[] = [];
+  const walk = (dir: string): void => {
+    for (const n of readdirSync(dir)) {
+      const full = join(dir, n);
+      if (statSync(full).isDirectory()) { if (n !== 'node_modules') walk(full); } else if (n.endsWith('.ts')) out.push({ rel: relative(root, full).split('\\').join('/'), text: readFileSync(full, 'utf8') });
+    }
+  };
+  walk(root);
+  return out;
+}
+const IMPORTS_CROWD = /from '\.{1,2}\/(?:lib\/)?crowd-spawn\.ts'|import\('\.\/crowd-spawn\.ts'\)/;
+/** A CALL of the guard (a definition, `function name(`, is not one). */
+const GUARD = /(?<!function )(?:assertLocalCrowdTarget|guardCrowdSession|refuseNonLocal)\(/g;
+
+describe('wiring (source scans: the live tools cannot drift from the rules)', () => {
+  /** Files that import crowd-spawn but never log in: crowd-spawn itself, and perf-scenario's lib, which only asks crowdPlanProblems for the schema check. */
+  const NEVER_LOGS_IN = ['lib/crowd-spawn.ts', 'lib/perf-scenario.ts'];
+  it('exactly the known tools import crowd-spawn, so a NEW one has to be looked at here', () => {
+    const importers = toolFiles().filter((f) => IMPORTS_CROWD.test(f.text)).map((f) => f.rel).sort();
+    expect(importers).toEqual(['lib/perf-ab-session.ts', 'lib/perf-scenario.ts', 'perf-ablate.ts', 'perf-scenario.ts', 'perf-world-reset.ts']);
+  });
+  it('every tool that imports crowd-spawn and logs in calls the local-target guard, and every enterWorld( is preceded by a guard CALL in the same function', () => {
+    for (const f of toolFiles().filter((x) => IMPORTS_CROWD.test(x.text) && !NEVER_LOGS_IN.includes(x.rel))) {
+      expect(f.text, f.rel).toMatch(/assertLocalCrowdTarget\(/);
+      const worlds = [...f.text.matchAll(/await enterWorld\(/g)].map((m) => m.index!);
+      expect(worlds.length, `${f.rel} has no enterWorld( call`).toBeGreaterThan(0);
+      for (const at of worlds) {
+        const start = Math.max(f.text.lastIndexOf('\nasync function ', at), f.text.lastIndexOf('\nexport async function ', at), f.text.lastIndexOf('\nfunction ', at));
+        expect([...f.text.slice(start, at).matchAll(GUARD)].length, `${f.rel}: the enterWorld( at offset ${at} has no guard call earlier in its function`).toBeGreaterThan(0);
+      }
+    }
+  });
+  it('the guard never reads AC_ALLOW_REMOTE (crowd spawning is local only, no override)', () => {
+    const src = toolFiles().find((f) => f.rel === 'lib/crowd-spawn.ts')!.text;
+    const body = /export function assertLocalCrowdTarget[\s\S]*?\n}\n/.exec(src)![0];
+    expect(body).not.toMatch(/ALLOW_REMOTE/);
+    expect(body).toMatch(/serverTargetOf\(url\) *[!=]==|target !== 'local'/);
+  });
+  const finallyCalls = (text: string, call: RegExp): boolean => [...text.matchAll(/finally \{([\s\S]*?)\n  \}/g)].some((m) => call.test(m[1]));
+  it('each live tool runs its cleanup in a finally: perf-scenario goto, perf-ablate (the session), perf-ab (per scenario)', () => {
+    const by = (rel: string): string => toolFiles().find((f) => f.rel === rel)!.text;
+    expect(finallyCalls(by('perf-scenario.ts'), /cleanupCrowdIfAny\(/)).toBe(true);
+    expect(by('perf-ablate.ts')).toMatch(/finally \{[\s\S]{0,600}deps\.cleanup\(session\.page, scenario\)/);
+    expect(by('perf-ablate.ts')).toMatch(/cleanup: \(p, s\) => cleanupCrowdIfAny\(/);
+    expect(by('lib/perf-ab-session.ts')).toMatch(/finally \{\s*const cleaned[^\n]*await cleanupCrowdIfAny\(/);
+  });
+  it('perf-ab: the drift fingerprint is taken after the recorder window, and spawnMs / cleanupMs reach the session context', () => {
+    const src = toolFiles().find((f) => f.rel === 'lib/perf-ab-session.ts')!.text;
+    expect(src.indexOf('readFrameRecorderTask()')).toBeGreaterThan(-1);
+    expect(src.indexOf('populationDriftOf(settled.fingerprint, after, s)')).toBeGreaterThan(src.indexOf('readFrameRecorderTask()'));
+    expect(src).toMatch(/spawnMs: crowd\.ms/);
+    expect(src).toMatch(/\.cleanupMs = cleaned\.ms/);
+  });
+});
+
+describe('idempotence against a client that has not streamed the area in yet', () => {
+  it('a rerun against a FULL crowd that streams in late sends 0 creates (two equal EMPTY reads must not be taken for an empty area)', async () => {
+    const s = small();
+    const first = at(s);
+    await spawnCrowdTask(first.page, s, opts(first));
+    const crowdNow = dyn(first);
+    // a new session: the server holds the crowd, the client shows it only from its 3rd population read
+    const srv = new FakeServer({ lateExisting: [{ objects: crowdNow, afterReads: 2 }] }, s.teleport);
+    const r = await spawnCrowdTask(srv.page, s, opts(srv));
+    expect(r).toMatchObject({ planned: 5, already: 5, spawned: 0 });
+    expect(srv.commands.filter((c) => c.startsWith('@createliveops'))).toEqual([]);
+    expect(dyn(srv)).toHaveLength(5);
+  });
+  it('a crowd that streams in in STAGES is not doubled: the settle needs three equal reads, so a partial crowd is not planned on', async () => {
+    const s = small();
+    const first = at(s);
+    await spawnCrowdTask(first.page, s, opts(first));
+    const all = dyn(first);
+    // 2 objects at the 3rd population read, the other 3 at the 5th: two equal reads in a row (reads 3 and 4) already show a PARTIAL crowd
+    const srv = new FakeServer({ lateExisting: [{ objects: all.slice(0, 2), afterReads: 2 }, { objects: all.slice(2), afterReads: 4 }] }, s.teleport);
+    const r = await spawnCrowdTask(srv.page, s, opts(srv));
+    expect(r).toMatchObject({ already: 5, spawned: 0 });
+    expect(srv.commands.filter((c) => c.startsWith('@createliveops'))).toEqual([]);
+  });
+  it('a population that never stops changing fails loudly instead of planning on a moving count', async () => {
+    const s = small();
+    const srv = at(s);
+    // every population read brings another dynamic object of a spawned wcid into the crowd area
+    const o = scenarioOrigin(s);
+    let n = 0;
+    const page: PerfPage = { evaluate: async (js) => { if (js === readPopulationJs()) srv.objects.push({ guid: 0x80100000 + n++, wcid: 31959, x: o.wx - 12, z: o.wz }); return srv.page.evaluate(js); }, waitForTimeout: srv.page.waitForTimeout };
+    await expect(spawnCrowdTask(page, s, opts(srv, { settleTimeoutMs: 2000 }))).rejects.toThrow(/before planning: the crowd area never settled/);
+    expect(srv.commands.filter((c) => c.startsWith('@createliveops'))).toEqual([]);
+  });
+  it('settles at the stand point before each "seen" snapshot: at least two population reads separate every stand-point teleport from its create', async () => {
+    const s = small();
+    const srv = at(s);
+    await spawnCrowdTask(srv.page, s, opts(srv));
+    const t = srv.trace;
+    let checked = 0;
+    for (let i = 0; i < t.length; i++) {
+      if (t[i] !== '@createliveops') continue;
+      const tele = t.lastIndexOf('@teleloc', i);
+      expect(t.slice(tele, i).filter((x) => x === 'pop').length, `create at trace ${i}`).toBeGreaterThanOrEqual(3); // 2 settle reads + the snapshot
+      checked++;
+    }
+    expect(checked).toBe(5);
+  });
+  it('the end check is TWO-SIDED: a crowd with one object too many fails, naming the wcid', async () => {
+    const s = small();
+    const srv = at(s);
+    await spawnCrowdTask(srv.page, s, opts(srv));
+    const o = scenarioOrigin(s);
+    srv.objects.push({ guid: 0x80009100, wcid: 31959, x: o.wx - 20, z: o.wz + 2 }); // inside the crowd radius, on no spot
+    const err = await spawnCrowdTask(srv.page, s, opts(srv)).then(() => null, (e: unknown) => e);
+    expect(err).toBeInstanceOf(CrowdSpawnError);
+    expect((err as Error).message).toMatch(/wcid 31959 4\/3 \(too many\)/);
+  });
+});
+
+describe('lifespan', () => {
+  it('crowdLifespanS: the default without KEEP; with KEEP=1 PERF_CROWD_LIFESPAN_S or 28800; a bad value falls back; the override means nothing without KEEP', () => {
+    expect(KEEP_LIFESPAN_S).toBe(28_800);
+    expect(crowdLifespanS({})).toBe(DEFAULT_LIFESPAN_S);
+    expect(crowdLifespanS({ PERF_CROWD_KEEP: '1' })).toBe(28_800);
+    expect(crowdLifespanS({ PERF_CROWD_KEEP: '1', PERF_CROWD_LIFESPAN_S: '7200' })).toBe(7200);
+    expect(crowdLifespanS({ PERF_CROWD_KEEP: '1', PERF_CROWD_LIFESPAN_S: 'soon' })).toBe(28_800);
+    expect(crowdLifespanS({ PERF_CROWD_KEEP: '1', PERF_CROWD_LIFESPAN_S: '-5' })).toBe(28_800);
+    expect(crowdLifespanS({ PERF_CROWD_LIFESPAN_S: '7200' })).toBe(DEFAULT_LIFESPAN_S);
+  });
+  it('with PERF_CROWD_KEEP=1 every create carries the long lifespan, it is logged, and the result reports it', async () => {
+    const s = small();
+    const srv = at(s);
+    const logs: string[] = [];
+    const r = await spawnCrowdTask(srv.page, s, opts(srv, { env: { PERF_CROWD_KEEP: '1' }, log: (m: string) => logs.push(m) }));
+    expect(srv.commands.filter((c) => c.startsWith('@createliveops')).every((c) => c.endsWith(' 1 28800'))).toBe(true);
+    expect(logs.join('\n')).toMatch(/lifespan 28800 s/);
+    expect(r.lifespanS).toBe(28_800);
+    const plain = at(s);
+    await spawnCrowdTask(plain.page, s, opts(plain));
+    expect(plain.commands.filter((c) => c.startsWith('@createliveops')).every((c) => c.endsWith(` 1 ${DEFAULT_LIFESPAN_S}`))).toBe(true);
+  });
+});
+
+describe('plan soundness (landblock edge, spawn radius)', () => {
+  const lb = (v: number): number => Math.floor(v / 192);
+  it('the shipped crowd has 0 landblock crossings (independent arithmetic) and no plan problem', () => {
+    const s = crowd();
+    let crossings = 0;
+    for (const p of planSpawns(s)) {
+      const st = standPoint(p, s.heading);
+      if (lb(st.wx) !== lb(p.wx) || lb(st.wz) !== lb(p.wz)) crossings++;
+    }
+    expect(crossings).toBe(0);
+    expect(crowdPlanProblems(s)).toEqual([]);
+  });
+  /** Facing east at x = 1 with one object 3.5 m ahead: the spot is local x 4.5 and the stand point x -0.5, the landblock to the west. */
+  function edge(): PerfScenario {
+    const s = clone(crowd());
+    s.heading = 90;
+    s.teleport = telelocFor(0xA9B30002, 1, 30, 94, 90);
+    s.population.spawn = [{ wcid: 31959, offsets: [{ eastM: 3.5, northM: 0 }] }];
+    s.population.expect = { radiusM: 60, byWcid: { '31959': 1 }, tolerancePct: 10 };
+    return s;
+  }
+  it('refuses a plan whose stand point is in another landblock than its spot: crowdPlanProblems, validateScenario and spawnCrowdTask (which touches no page)', async () => {
+    const s = edge();
+    const probs = crowdPlanProblems(s);
+    expect(probs).toHaveLength(1);
+    expect(probs[0]).toMatch(/population\.spawn\[0\] object 0 \(wcid 31959\).*different landblocks/);
+    expect(validateScenario(s).some((l) => /different landblocks/.test(l))).toBe(true);
+    const touched: string[] = [];
+    await expect(spawnCrowdTask({ evaluate: async (js) => { touched.push(js); return null; }, waitForTimeout: async () => undefined }, s)).rejects.toThrow(CrowdPlanError);
+    expect(touched).toEqual([]);
+    // the same offset one landblock-width of margin away is fine
+    const ok = edge(); ok.teleport = telelocFor(0xA9B30012, 48, 30, 94, 90);
+    expect(crowdPlanProblems(ok)).toEqual([]);
+  });
+  it('requires every planned spot within population.expect.radiusM: a spot past it is a problem, the edge itself is not', () => {
+    const s = small();
+    s.population.expect = { radiusM: 20, byWcid: { '31959': 3, '31960': 2 }, tolerancePct: 10 };
+    const probs = crowdPlanProblems(s);
+    expect(probs.length).toBeGreaterThan(0);
+    expect(probs.every((l) => /outside population\.expect\.radiusM 20/.test(l))).toBe(true);
+    expect(validateScenario(s).some((l) => /outside population\.expect\.radiusM 20/.test(l))).toBe(true);
+    const far = Math.max(...planSpawns(s).map((p) => Math.hypot(p.eastM, p.northM)));
+    s.population.expect.radiusM = far; // exactly on the edge: inside
+    expect(crowdPlanProblems(s)).toEqual([]);
+    const none = small(); delete none.population.expect;
+    expect(crowdPlanProblems(none)).toEqual([]);
+  });
+});
+
+describe('perf-ab session helpers', () => {
+  it('populationDriftOf: the same crowd is no drift; a crowd that lost most of a wcid, or an unreadable end read, is', async () => {
+    const { populationDriftOf } = await import('../tools/lib/perf-ab-session.ts');
+    const { fingerprint } = await import('../tools/lib/population.ts');
+    const s = crowd();
+    const mk = (n31959: number, n31960: number) => fingerprint([
+      ...Array.from({ length: n31959 }, (_, i) => ({ guid: 0x80000000 + i, wcid: 31959, x: i, z: 0 })),
+      ...Array.from({ length: n31960 }, (_, i) => ({ guid: 0x80001000 + i, wcid: 31960, x: i, z: 3 })),
+    ], { x: 0, z: 0 }, 60);
+    expect(populationDriftOf(mk(14, 14), mk(14, 14), s)).toEqual([]);
+    expect(populationDriftOf(mk(14, 14), mk(13, 14), s)).toEqual([]); // within tolerance and the absolute floor
+    const drift = populationDriftOf(mk(14, 14), mk(3, 14), s);
+    expect(drift.join(';')).toMatch(/wcid 31959: 14 vs 3/);
+    expect(populationDriftOf(mk(14, 14), null, s)).toEqual(['the population could not be read after the recorder window']);
+    expect(populationDriftOf(null, null, s)).toEqual([]);
+    // every scenario, not only crowds: a scenario with no spawn and no expectation drifts the same way
+    const plain = clone(s); delete plain.population.spawn; delete plain.population.expect;
+    expect(populationDriftOf(mk(30, 0), mk(5, 0), plain).length).toBeGreaterThan(0);
+  });
+  it('guardCrowdSession: refuses a remote or attached session when any scenario spawns (RunStop 3), allows a local one, and ignores scenarios with no spawn', async () => {
+    const { guardCrowdSession } = await import('../tools/lib/perf-ab-session.ts');
+    const { RunStop } = await import('../tools/lib/perf-ab-lib.ts');
+    const plain = clone(crowd()); delete plain.population.spawn; delete plain.population.expect;
+    const remote = 'http://localhost:3000/?ace&bridge=wss://stage.example.com/ws&account=perf&password=pw';
+    const local = 'http://127.0.0.1:3290/?ace&bridge=ws://localhost:9090&account=perf&password=pw';
+    expect(() => guardCrowdSession([plain], remote, {}, [])).not.toThrow();
+    expect(() => guardCrowdSession([crowd()], local, {}, [])).not.toThrow();
+    const e = (() => { try { guardCrowdSession([plain, crowd()], remote, { AC_ALLOW_REMOTE: '1' }, []); } catch (x) { return x; } return null; })();
+    expect(e).toBeInstanceOf(RunStop);
+    expect((e as InstanceType<typeof RunStop>).message).toMatch(/refused: crowd spawning is local only/);
+    expect(() => guardCrowdSession([crowd()], local, {}, ['--attach'])).toThrow(RunStop);
   });
 });

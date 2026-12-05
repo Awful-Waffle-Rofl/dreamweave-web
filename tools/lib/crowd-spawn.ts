@@ -14,19 +14,30 @@
  * none of them, so it returns TRUE. Landblock.SaveDB then writes it into the shard `biota` table whenever the landblock saves or unloads, and it
  * comes back on the next activation. So these spawns DO persist until they are removed. Two removals, neither a database write by us:
  *  - `Lifespan` (the third argument): WorldObject.Heartbeat (WorldObject_Tick.cs) calls DeleteObject() once IsLifespanSpent, and Destroy()
- *    removes the biota (RemoveBiotaFromDatabase). Every spawn here carries one (DEFAULT_LIFESPAN_S), so a crashed run cannot leave a crowd behind for
- *    more than that.
+ *    removes the biota (RemoveBiotaFromDatabase). Every spawn here carries one (DEFAULT_LIFESPAN_S; KEEP_LIFESPAN_S under PERF_CROWD_KEEP=1, where the
+ *    crowd is meant to outlive a session), so a crashed run cannot leave a crowd behind for more than that.
  *  - `@delete` (Envoy), through the game: the session's cleanup (cleanupCrowdTask) and `perf-world-reset --crowd <scenario>`.
+ *
+ * LOCAL ONLY, NO OVERRIDE. assertLocalCrowdTarget refuses any non-loopback target and any --attach / AC_ATTACH, and AC_ALLOW_REMOTE is NOT honoured
+ * (owner rule: spawning is local only). Every tool that spawns calls it before enterWorld (a source-scan test pins that).
+ *
+ * THE LEDGER. Each confirmed spawn's guid is written to /home/danie/perf-lab/crowd/<scenario>.json BEFORE the next spot, and cleanup deletes only
+ * what the ledger lists and the client still holds (guid AND wcid must match: ACE recycles dynamic guids). The wcid-plus-radius sweep is the explicit
+ * `perf-world-reset --crowd <name> --sweep`, because it would also delete an object somebody else placed.
  *
  * Everything here is page-string based (PerfPage: evaluate(js) and waitForTimeout), so a fake page tests it and perf-ablate / perf-ab / goto share it.
  * The placement math is pure (planSpawns): a ring is spread over an arc by index and jittered by a hash of (entry, index), never a random draw, so two
  * runs of a scenario put the same crowd in the same spots.
  */
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { dirname, join } from 'node:path';
 import {
   ARRIVE_TOLERANCE_M, atTeleportTarget, parseTeleport, readPinsJs, telelocFor,
   type PerfPage, type PerfScenario, type PinState, type SpawnEntry,
 } from './perf-scenario.ts';
-import { readPopulationTask, type PopObject } from './population.ts';
+import { fingerprint, readPopulationTask, settlePopulation, type Fingerprint, type PopObject } from './population.ts';
+import { serverTargetOf } from './account-lock.ts';
 
 /** How far ahead of the player ACE puts a created Creature: AdminCommands.cs CreateObjectForCommand, `Location.InFrontOf(5f, true)`. */
 export const SPAWN_FRONT_M = 5;
@@ -43,8 +54,46 @@ export const STAND_TOLERANCE_M = 0.75;
 /** Slack the cleanup radius adds beyond the furthest planned spot (an NPC drifts, a spawn is bumped by physics). */
 export const CLEANUP_MARGIN_M = 10;
 
+/** Lifespan, seconds, under PERF_CROWD_KEEP=1 (the crowd must outlive the sessions of a night); PERF_CROWD_LIFESPAN_S overrides it. */
+export const KEEP_LIFESPAN_S = 28_800;
+/** Where each scenario's ledger of confirmed spawns lives. */
+export const DEFAULT_CROWD_LEDGER_DIR = join(homedir(), 'perf-lab', 'crowd');
+
 export class CrowdSpawnError extends Error {
   constructor(message: string) { super(message); this.name = 'CrowdSpawnError'; }
+}
+/** The target is not the local server (or the tool is attached to someone else's browser): nothing is sent. */
+export class CrowdTargetError extends Error {
+  constructor(message: string) { super(message); this.name = 'CrowdTargetError'; }
+}
+/** A scenario's spawn plan cannot be built (a spot and its stand point in different landblocks, no room for a ring). */
+export class CrowdPlanError extends Error {
+  constructor(message: string) { super(message); this.name = 'CrowdPlanError'; }
+}
+
+/** Whether a scenario spawns anything. */
+export const hasCrowd = (s: { population: { spawn?: unknown[] } }): boolean => (s.population.spawn?.length ?? 0) > 0;
+
+/**
+ * Refuse unless the game URL logs into the LOCAL server: `serverTargetOf(url)` (account-lock.ts: the bridge= host, else the page host) must be 'local'.
+ * Also refuses --attach / AC_ATTACH (someone else's browser, which may point anywhere). AC_ALLOW_REMOTE is deliberately NOT read: owner rule 2026-12-04,
+ * crowd spawning is local only, with no override. The pattern is perf-measure-lib's assertLocalTarget, minus its override. Throws CrowdTargetError.
+ */
+export function assertLocalCrowdTarget(url: string, env: NodeJS.ProcessEnv = process.env, argv: string[] = process.argv.slice(2)): void {
+  const target = serverTargetOf(url);
+  if (target !== 'local') {
+    throw new CrowdTargetError(`crowd spawning is local only: the target is ${JSON.stringify(target)} (${url.replace(/password=[^&]*/, 'password=...')}). @createliveops, @teleloc and @delete go to the server in the URL's bridge= (else page host); there is no override.`);
+  }
+  if (argv.includes('--attach') || env.AC_ATTACH) {
+    throw new CrowdTargetError('crowd spawning does not run attached (--attach / AC_ATTACH): an attached browser may point at any server. Launch the tool\'s own browser.');
+  }
+}
+
+/** The lifespan a spawn carries: DEFAULT_LIFESPAN_S, or under PERF_CROWD_KEEP=1 PERF_CROWD_LIFESPAN_S (default KEEP_LIFESPAN_S). */
+export function crowdLifespanS(env: NodeJS.ProcessEnv = process.env): number {
+  if (env.PERF_CROWD_KEEP !== '1') return DEFAULT_LIFESPAN_S;
+  const n = Number(env.PERF_CROWD_LIFESPAN_S);
+  return Number.isInteger(n) && n > 0 ? n : KEEP_LIFESPAN_S;
 }
 
 export interface Origin {
@@ -152,6 +201,35 @@ export function crowdRadiusM(s: Pick<PerfScenario, 'teleport' | 'heading' | 'pop
   return spots.length === 0 ? 0 : Math.max(...spots.map((p) => Math.hypot(p.eastM, p.northM))) + CLEANUP_MARGIN_M;
 }
 
+const landblockOf = (v: number): number => Math.floor(v / 192);
+
+/**
+ * Everything wrong with a scenario's spawn plan that the schema check cannot see (it needs the planned spots): a spot and the point the character
+ * stands on to create it in DIFFERENT landblocks (the terrain height and the teleport are per landblock, and the far one may not be loaded), and a spot
+ * outside `population.expect.radiusM` (the gate would count a crowd the scenario's own expectation does not see). Empty when the plan is sound or
+ * there is no spawn. validateScenario and spawnCrowdTask both call it.
+ */
+export function crowdPlanProblems(s: Pick<PerfScenario, 'teleport' | 'heading' | 'population'>): string[] {
+  if (!s.population.spawn?.length) return [];
+  let spots: SpawnSpot[];
+  try { spots = planSpawns(s); } catch (e) { return [(e as Error).message]; }
+  const out: string[] = [];
+  for (const p of spots) {
+    const st = standPoint(p, s.heading);
+    if (landblockOf(st.wx) !== landblockOf(p.wx) || landblockOf(st.wz) !== landblockOf(p.wz)) {
+      out.push(`population.spawn[${p.entry}] object ${p.index} (wcid ${p.wcid}): the spot (world ${p.wx.toFixed(1)}, ${p.wz.toFixed(1)}) and its stand point (${st.wx.toFixed(1)}, ${st.wz.toFixed(1)}) are in different landblocks (move the scenario or shrink the ring)`);
+    }
+  }
+  const r = s.population.expect?.radiusM;
+  if (r !== undefined) {
+    for (const p of spots) {
+      const d = Math.hypot(p.eastM, p.northM);
+      if (d > r) out.push(`population.spawn[${p.entry}] object ${p.index} (wcid ${p.wcid}): the spot is ${d.toFixed(1)} m from the player, outside population.expect.radiusM ${r} (the gate would not count it)`);
+    }
+  }
+  return out;
+}
+
 /**
  * A scenario's `population.expect` as it stands BEFORE the crowd is spawned (perf-world-reset's gate runs on the world the measurement tool then spawns into):
  * the spawned count of each wcid is taken off its expected count. Undefined when the scenario has no expectation.
@@ -216,6 +294,43 @@ export function planShortfall(s: Pick<PerfScenario, 'teleport' | 'heading' | 'po
   return { missing, need, have, extra };
 }
 
+
+// ---------------------------------------------------------------------------------------------------------------------
+// The ledger: the guids this tool itself confirmed spawning, per scenario
+
+export interface LedgerEntry { guid: number; wcid: number }
+
+/** The ledger directory: PERF_CROWD_LEDGER_DIR (the tests), else ~/perf-lab/crowd. */
+export function ledgerDirOf(env: NodeJS.ProcessEnv = process.env): string { return env.PERF_CROWD_LEDGER_DIR || DEFAULT_CROWD_LEDGER_DIR; }
+export function ledgerPath(name: string, dir: string = DEFAULT_CROWD_LEDGER_DIR): string { return join(dir, `${name}.json`); }
+
+/** The scenario's ledger; [] when there is none. A ledger that cannot be parsed throws: guessing "empty" would leave spawns that no cleanup will ever find. */
+export function readLedger(name: string, dir: string = DEFAULT_CROWD_LEDGER_DIR): LedgerEntry[] {
+  const file = ledgerPath(name, dir);
+  if (!existsSync(file)) return [];
+  let raw: unknown;
+  try { raw = JSON.parse(readFileSync(file, 'utf8')); } catch (e) { throw new CrowdSpawnError(`${file}: the ledger is not JSON (${(e as Error).message}); fix or remove it, then clean up with perf-world-reset --crowd ${name} --sweep`); }
+  const list = (raw as { spawned?: unknown }).spawned;
+  if (!Array.isArray(list) || !list.every((e) => e && Number.isInteger((e as LedgerEntry).guid) && Number.isInteger((e as LedgerEntry).wcid))) {
+    throw new CrowdSpawnError(`${file}: the ledger has no valid "spawned" list; fix or remove it, then clean up with perf-world-reset --crowd ${name} --sweep`);
+  }
+  return list.map((e) => ({ guid: (e as LedgerEntry).guid >>> 0, wcid: (e as LedgerEntry).wcid }));
+}
+
+/** Write the ledger atomically (temp file, then rename), so a crash mid-write never leaves half a file. */
+export function writeLedger(name: string, dir: string, entries: readonly LedgerEntry[]): void {
+  const file = ledgerPath(name, dir);
+  mkdirSync(dirname(file), { recursive: true });
+  const tmp = `${file}.${process.pid}.tmp`;
+  writeFileSync(tmp, `${JSON.stringify({ schema: 1, scenario: name, spawned: entries.map((e) => ({ guid: e.guid, wcid: e.wcid })) }, null, 2)}\n`);
+  renameSync(tmp, file);
+}
+
+/** The ledger entries the client still holds: the same guid AND the same wcid (ACE recycles dynamic guids, so a guid alone could be somebody else's object). */
+export function ledgerPresent(objects: readonly PopObject[], ledger: readonly LedgerEntry[]): LedgerEntry[] {
+  return ledger.filter((e) => isDynamic({ guid: e.guid, wcid: e.wcid, x: 0, z: 0 }) && objects.some((p) => (p.guid >>> 0) === e.guid && p.wcid === e.wcid));
+}
+
 // ---------------------------------------------------------------------------------------------------------------------
 // Page tasks
 
@@ -223,26 +338,38 @@ const sendJs = (cmd: string): string => `window.acDebug.sendChat(${JSON.stringif
 const terrainZJs = (wx: number, wz: number): string => `(() => { const tc = window.__ac && window.__ac.terrainCollision; const h = tc && tc.getHeightAt ? tc.getHeightAt(${wx}, ${wz}) : null; return typeof h === 'number' ? h : null; })()`;
 
 export interface CrowdOpts {
+  /** Lifespan of each spawn, s. Default crowdLifespanS(env). */
   lifespanS?: number;
   arriveTimeoutMs?: number;
   createTimeoutMs?: number;
   pollMs?: number;
+  /** Gap between the population reads of a settle, ms (default 2000), and the cap on one settle (default 20000). */
+  settleMs?: number;
+  settleTimeoutMs?: number;
   log?: (s: string) => void;
   /** Clock for the timeouts (tests with a fake page advance their own). */
   now?: () => number;
+  env?: NodeJS.ProcessEnv;
+  /** Where the ledger lives (default ledgerDirOf(env)). */
+  ledgerDir?: string;
 }
 
-const defaults = (o: CrowdOpts) => ({
-  lifespanS: o.lifespanS ?? DEFAULT_LIFESPAN_S, arriveTimeoutMs: o.arriveTimeoutMs ?? 30_000, createTimeoutMs: o.createTimeoutMs ?? 12_000, pollMs: o.pollMs ?? 500,
-  log: o.log ?? ((s: string) => { console.log(`[crowd-spawn] ${s}`); }), now: o.now ?? Date.now,
-});
+const defaults = (o: CrowdOpts) => {
+  const env = o.env ?? process.env;
+  return {
+    lifespanS: o.lifespanS ?? crowdLifespanS(env), arriveTimeoutMs: o.arriveTimeoutMs ?? 30_000, createTimeoutMs: o.createTimeoutMs ?? 12_000, pollMs: o.pollMs ?? 500,
+    settleMs: o.settleMs ?? 2000, settleTimeoutMs: o.settleTimeoutMs ?? 20_000, ledgerDir: o.ledgerDir ?? ledgerDirOf(env),
+    log: o.log ?? ((s: string) => { console.log(`[crowd-spawn] ${s}`); }), now: o.now ?? Date.now,
+  };
+};
+type Defaults = ReturnType<typeof defaults>;
 
 async function readPosition(page: PerfPage): Promise<PinState['position']> {
   return ((await page.evaluate(readPinsJs())) as PinState).position;
 }
 
 /** Send a `@teleloc` and wait until the server has the player within `tol` of it (same landblock; x / y in the landblock frame). Throws CrowdSpawnError on timeout. */
-async function teleportAndWait(page: PerfPage, cmd: string, what: string, o: ReturnType<typeof defaults>, tol: number): Promise<void> {
+async function teleportAndWait(page: PerfPage, cmd: string, what: string, o: Defaults, tol: number): Promise<void> {
   const t = parseTeleport(cmd);
   await page.evaluate(sendJs(cmd));
   const deadline = o.now() + o.arriveTimeoutMs;
@@ -255,24 +382,48 @@ async function teleportAndWait(page: PerfPage, cmd: string, what: string, o: Ret
   }
 }
 
-export interface CrowdSpawnResult { planned: number; already: number; spawned: number; ms: number }
+/**
+ * Wait until the crowd's own population stops changing: `stable` equal reads in a row (settlePopulation) of the dynamic objects of the spawn wcids within
+ * crowdRadiusM of the scenario position. The client streams objects in AFTER an arrival or a teleport, so a read taken at once sees a crowd that is not
+ * there YET: planning on it would double a crowd that is already standing, and a "seen" snapshot taken on it would mistake an old object for a new one.
+ * Throws CrowdSpawnError when it never settles within settleTimeoutMs.
+ */
+async function settleCrowd(page: PerfPage, s: PerfScenario, o: Defaults, what: string, stable: number): Promise<Fingerprint> {
+  const origin = scenarioOrigin(s);
+  const wcids = new Set(crowdWcids(s));
+  const radius = crowdRadiusM(s);
+  const r = await settlePopulation({
+    read: async () => fingerprint((await readPopulationTask(page)).objects.filter((p) => isDynamic(p) && wcids.has(p.wcid)), { x: origin.wx, z: origin.wz }, radius),
+    sleep: (ms) => page.waitForTimeout(ms), now: o.now, intervalMs: o.settleMs, timeoutMs: o.settleTimeoutMs, stable,
+  });
+  if (!r.settled) throw new CrowdSpawnError(`${what}: the crowd area never settled (its object count kept changing for ${o.settleTimeoutMs} ms)`);
+  return r.fingerprint!;
+}
+
+export interface CrowdSpawnResult { planned: number; already: number; spawned: number; ms: number; lifespanS?: number }
 
 /**
  * Put the scenario's crowd in place. The player must already be at the scenario position (gotoScenarioTask calls this right after the arrival).
- * Reads what is already there first and spawns only the shortfall (planShortfall); every spawn is confirmed by a NEW object of its wcid appearing within
- * NEW_OBJECT_MATCH_M of its spot; the character is returned to the scenario position and the whole plan is verified at the end. Any step that does not
- * happen throws CrowdSpawnError: a crowd that is quietly short would make the measurement about a different scene.
+ * Settles the crowd area first, reads what is already there and spawns only the shortfall (planShortfall); every spawn is confirmed by a NEW object of its
+ * wcid appearing within NEW_OBJECT_MATCH_M of its spot (after a settle at the stand point) and its guid goes into the ledger BEFORE the next spot; the
+ * character is returned to the scenario position and the whole plan is verified at the end, TWO-SIDED (too many is as wrong as too few). Any step that
+ * does not happen throws CrowdSpawnError: a crowd that is quietly short, or quietly doubled, would make the measurement about a different scene.
  */
 export async function spawnCrowdTask(page: PerfPage, s: PerfScenario, opts: CrowdOpts = {}): Promise<CrowdSpawnResult> {
   const o = defaults(opts);
   const t0 = o.now();
+  if (!s.population.spawn?.length) return { planned: 0, already: 0, spawned: 0, ms: 0 };
+  const problems = crowdPlanProblems(s);
+  if (problems.length) throw new CrowdPlanError(`${s.name}: the spawn plan is not sound:\n  ${problems.slice(0, 5).join('\n  ')}${problems.length > 5 ? `\n  (+${problems.length - 5} more)` : ''}`);
   const planned = planSpawns(s);
-  if (planned.length === 0) return { planned: 0, already: 0, spawned: 0, ms: 0 };
+  // Three equal reads: two equal EMPTY reads are what a client that has not streamed the area in yet gives.
+  await settleCrowd(page, s, o, `${s.name}: before planning`, 3);
   const pop = await readPopulationTask(page);
   const sf = planShortfall(s, pop.objects);
   const already = planned.length - sf.missing.length;
-  o.log(`${s.name}: ${planned.length} planned, ${sf.missing.length} to spawn (${Object.entries(sf.have).map(([w, n]) => `wcid ${w}: ${n}/${sf.need[Number(w)]}`).join(', ')})`);
-  for (const [w, n] of Object.entries(sf.extra)) if (n > 0) o.log(`${s.name}: wcid ${w} has ${n} more than planned within the crowd radius (left alone; the cleanup removes them)`);
+  o.log(`${s.name}: ${planned.length} planned, ${sf.missing.length} to spawn (${Object.entries(sf.have).map(([w, n]) => `wcid ${w}: ${n}/${sf.need[Number(w)]}`).join(', ')}); lifespan ${o.lifespanS} s`);
+  for (const [w, n] of Object.entries(sf.extra)) if (n > 0) o.log(`${s.name}: wcid ${w} has ${n} more than planned within the crowd radius (left alone; the end check will fail until they are removed: perf-world-reset --crowd ${s.name} --sweep)`);
+  let ledger = readLedger(s.name, o.ledgerDir);
   let done = 0;
   for (const spot of sf.missing) {
     const label = `${s.name}: spot ${spot.entry}.${spot.index} (wcid ${spot.wcid})`;
@@ -281,13 +432,19 @@ export async function spawnCrowdTask(page: PerfPage, s: PerfScenario, opts: Crow
     if (z === null) throw new CrowdSpawnError(`${label}: no terrain height at the stand point (world ${stand.wx.toFixed(1)}, ${stand.wz.toFixed(1)}): the landblock is not loaded`);
     const c = worldToCell(stand.wx, stand.wz);
     await teleportAndWait(page, telelocFor(c.cell, c.x, c.y, z, s.heading), label, o, STAND_TOLERANCE_M);
+    await settleCrowd(page, s, o, label, 2);
     const seen = new Set((await readPopulationTask(page)).objects.filter((p) => p.wcid === spot.wcid).map((p) => p.guid >>> 0));
     await page.evaluate(sendJs(spawnCommand(spot.wcid, o.lifespanS)));
     const deadline = o.now() + o.createTimeoutMs;
     for (;;) {
       await page.waitForTimeout(o.pollMs);
       const fresh = (await readPopulationTask(page)).objects.find((p) => p.wcid === spot.wcid && isDynamic(p) && !seen.has(p.guid >>> 0) && Math.hypot(p.x - spot.wx, p.z - spot.wz) <= NEW_OBJECT_MATCH_M);
-      if (fresh) break;
+      if (fresh) {
+        // Written NOW, before the next spot: a throw two spots later must not lose the guid (the cleanup deletes what the ledger lists).
+        ledger = [...ledger.filter((e) => e.guid !== (fresh.guid >>> 0)), { guid: fresh.guid >>> 0, wcid: fresh.wcid }];
+        writeLedger(s.name, o.ledgerDir, ledger);
+        break;
+      }
       if (o.now() >= deadline) throw new CrowdSpawnError(`${label}: no new object of wcid ${spot.wcid} appeared within ${NEW_OBJECT_MATCH_M} m of (${spot.wx.toFixed(1)}, ${spot.wz.toFixed(1)}) after ${spawnCommand(spot.wcid, o.lifespanS)} (is the account Developer or Admin, and is the wcid a creature the server may create?)`);
     }
     done++;
@@ -301,32 +458,50 @@ export async function spawnCrowdTask(page: PerfPage, s: PerfScenario, opts: Crow
       if (atTeleportTarget(s.teleport, await readPosition(page))) break;
       if (o.now() >= deadline) throw new CrowdSpawnError(`${s.name}: the teleport back to the scenario position never arrived (within ${ARRIVE_TOLERANCE_M} m of ${s.teleport})`);
     }
+    await settleCrowd(page, s, o, `${s.name}: after spawning`, 2);
   }
-  // The whole plan, verified: the client must hold every planned object (they stream back in after the teleport home).
+  // The whole plan, verified TWO-SIDED: the client must hold every planned object (they stream back in after the teleport home) and no more of them.
   const verifyDeadline = o.now() + o.createTimeoutMs;
   for (;;) {
     const after = planShortfall(s, (await readPopulationTask(page)).objects);
-    if (Object.entries(after.need).every(([w, n]) => after.have[Number(w)] >= n)) break;
-    if (o.now() >= verifyDeadline) throw new CrowdSpawnError(`${s.name}: the crowd is short after spawning: ${Object.entries(after.need).map(([w, n]) => `wcid ${w} ${after.have[Number(w)]}/${n}`).join(', ')}`);
+    const off = Object.keys(after.need).map(Number).filter((w) => after.have[w] !== after.need[w]);
+    if (off.length === 0) break;
+    if (o.now() >= verifyDeadline) throw new CrowdSpawnError(`${s.name}: the crowd is not what the plan says after spawning: ${off.map((w) => `wcid ${w} ${after.have[w]}/${after.need[w]} (${after.have[w] > after.need[w] ? 'too many' : 'too few'})`).join(', ')}`);
     await page.waitForTimeout(o.pollMs);
   }
-  return { planned: planned.length, already, spawned: done, ms: o.now() - t0 };
+  return { planned: planned.length, already, spawned: done, ms: o.now() - t0, lifespanS: o.lifespanS };
 }
 
 const presentJs = (g: number): string => `(() => { const ac = window.__ac; return !!(ac && ((ac.serverObjectManager && ac.serverObjectManager.getObject && ac.serverObjectManager.getObject(${g})) || (ac.playerState && ac.playerState.inventory && ac.playerState.inventory.getItem && ac.playerState.inventory.getItem(${g})))); })()`;
+/** The guid whose examination window is up (GameUI.examinedGuid, set when the server's appraisal for it arrives): a number, null for none, 'n/a' when this build does not expose it. */
+const examinedJs = "(() => { const ui = window.__ac && window.__ac.gameUI; if (!ui || !('examinedGuid' in ui)) return 'n/a'; const g = ui.examinedGuid; return typeof g === 'number' ? g >>> 0 : null; })()";
 
 /**
- * Delete objects through ACE's `@delete` (Envoy), which acts on the APPRAISED object: clear the target, appraise, delete, wait until gone. The string-only
- * form of game-session's deleteObjects (the perf pages only have evaluate(js)). Returns how many left the client's object list.
+ * Delete objects through ACE's `@delete` (Envoy), which acts on the APPRAISED object: clear the target, appraise, CONFIRM the appraisal is for this guid,
+ * delete, wait until gone. A `@delete` that lands on whatever else was appraised would remove the wrong object, so when the examination window does not
+ * show `g` within ~3 s the guid is skipped and nothing is sent. (When the build exposes no examined guid at all - 'n/a' - it falls back to the fixed wait
+ * and says so once.) The string-only form of game-session's deleteObjects (the perf pages only have evaluate(js)). Returns how many left the client's list.
  */
 export async function deleteGuidsTask(page: PerfPage, guids: readonly number[], log: (s: string) => void = () => undefined): Promise<number> {
   let removed = 0;
+  let warnedNa = false;
   for (const g of guids) {
     if (!(await page.evaluate(presentJs(g)))) continue;
     await page.evaluate('(() => { const ui = window.__ac && window.__ac.gameUI; if (ui) { ui.hudState.target = null; ui.updateHUD(); } })()');
     await page.waitForTimeout(400);
     await page.evaluate(`window.__ac && window.__ac.identifyObject && window.__ac.identifyObject(${g})`);
     await page.waitForTimeout(900);
+    let shown: unknown = null;
+    for (let i = 0; i < 6; i++) {
+      shown = await page.evaluate(examinedJs);
+      if (shown === 'n/a' || shown === g) break;
+      await page.waitForTimeout(500);
+    }
+    if (shown === 'n/a') { if (!warnedNa) { log('this build exposes no examined guid: @delete targets the appraisal on the fixed wait alone'); warnedNa = true; } }
+    else if (shown !== g) {
+      log(`0x${g.toString(16)} skipped: the appraised object is ${typeof shown === 'number' ? `0x${shown.toString(16)}` : 'none'}, not the target (no @delete sent)`);
+      continue;
+    }
     await page.evaluate("window.acDebug && window.acDebug.admin && window.acDebug.admin('@delete')");
     for (let i = 0; i < 12 && (await page.evaluate(presentJs(g))); i++) await page.waitForTimeout(500);
     if (await page.evaluate(presentJs(g))) log(`0x${g.toString(16)} still present after @delete`);
@@ -335,20 +510,61 @@ export async function deleteGuidsTask(page: PerfPage, guids: readonly number[], 
   return removed;
 }
 
-export interface CrowdCleanupResult { removed: number; remaining: number; passes: number }
+export interface CrowdCleanupResult { removed: number; remaining: number; passes: number; ms: number; /** Crowd-wcid dynamic objects near the spot that are NOT in the ledger (left alone). */ unledgered: number }
+
+async function returnToScenario(page: PerfPage, s: PerfScenario, o: Defaults): Promise<void> {
+  if (!atTeleportTarget(s.teleport, await readPosition(page))) await teleportAndWait(page, s.teleport, `${s.name}: cleanup`, o, ARRIVE_TOLERANCE_M);
+}
+
+/** Drop the ledger entries the client no longer holds (deleted, or expired by lifespan); returns what is left. */
+function pruneLedger(name: string, dir: string, objects: readonly PopObject[], ledger: readonly LedgerEntry[]): LedgerEntry[] {
+  const left = ledgerPresent(objects, ledger);
+  if (left.length !== ledger.length) writeLedger(name, dir, left);
+  return left;
+}
 
 /**
- * Remove everything the scenario spawns: dynamic objects of the scenario's spawn wcids within crowdRadiusM of the scenario position (selectCrowdGuids).
- * Objects stream in and out as the player moves, so it repeats until a pass finds nothing (at most `passes`). When the player is not at the scenario
- * position (a run that failed part-way) it teleports back first. Returns what it removed and what it still saw at the end; never throws for a
- * stubborn object (the lifespan expires it), it reports `remaining`.
+ * Remove what THIS TOOL spawned: the ledger's guids (written per confirmed spawn) that the client still holds with the same wcid. Nothing else is ever
+ * deleted, so a same-wcid object somebody placed in the area survives (perf-world-reset --crowd <name> --sweep is the explicit way to take those too).
+ * Settles the crowd area first (the client streams objects in after the teleport home), then repeats until a pass finds nothing (at most `passes`).
+ * Teleports back to the scenario first when the player is elsewhere (a run that failed part-way). Never throws for a stubborn object (the lifespan expires
+ * it); it reports `remaining`.
  */
 export async function cleanupCrowdTask(page: PerfPage, s: PerfScenario, opts: CrowdOpts & { passes?: number } = {}): Promise<CrowdCleanupResult> {
   const o = defaults(opts);
-  if (crowdWcids(s).length === 0) return { removed: 0, remaining: 0, passes: 0 };
-  if (!atTeleportTarget(s.teleport, await readPosition(page))) {
-    await teleportAndWait(page, s.teleport, `${s.name}: cleanup`, o, ARRIVE_TOLERANCE_M);
+  const t0 = o.now();
+  if (crowdWcids(s).length === 0) return { removed: 0, remaining: 0, passes: 0, ms: 0, unledgered: 0 };
+  await returnToScenario(page, s, o);
+  await settleCrowd(page, s, o, `${s.name}: cleanup`, 3);
+  let ledger = readLedger(s.name, o.ledgerDir);
+  let removed = 0, passes = 0;
+  const maxPasses = opts.passes ?? 4;
+  for (; passes < maxPasses; passes++) {
+    const objects = (await readPopulationTask(page)).objects;
+    const targets = ledgerPresent(objects, ledger);
+    if (targets.length === 0) break;
+    removed += await deleteGuidsTask(page, targets.map((e) => e.guid), o.log);
+    ledger = pruneLedger(s.name, o.ledgerDir, (await readPopulationTask(page)).objects, ledger);
   }
+  const objects = (await readPopulationTask(page)).objects;
+  ledger = pruneLedger(s.name, o.ledgerDir, objects, ledger);
+  const remaining = ledger.length;
+  const ours = new Set(ledger.map((e) => e.guid));
+  const unledgered = selectCrowdGuids(objects, s).filter((g) => !ours.has(g)).length;
+  o.log(`${s.name}: removed ${removed} spawned object(s) in ${passes} pass(es); ${remaining} still listed${unledgered > 0 ? `; ${unledgered} crowd-wcid object(s) near the spot are not in the ledger and were left alone (perf-world-reset --crowd ${s.name} --sweep removes them)` : ''}`);
+  return { removed, remaining, passes, ms: o.now() - t0, unledgered };
+}
+
+/**
+ * The explicit wide net (perf-world-reset --crowd <name> --sweep): delete EVERY dynamic object of the scenario's spawn wcids within crowdRadiusM of the
+ * scenario position (selectCrowdGuids), ledger or not. It also removes an object somebody else placed, which is why it is never part of a run's cleanup.
+ */
+export async function sweepCrowdTask(page: PerfPage, s: PerfScenario, opts: CrowdOpts & { passes?: number } = {}): Promise<CrowdCleanupResult> {
+  const o = defaults(opts);
+  const t0 = o.now();
+  if (crowdWcids(s).length === 0) return { removed: 0, remaining: 0, passes: 0, ms: 0, unledgered: 0 };
+  await returnToScenario(page, s, o);
+  await settleCrowd(page, s, o, `${s.name}: sweep`, 3);
   let removed = 0, passes = 0;
   const maxPasses = opts.passes ?? 4;
   for (; passes < maxPasses; passes++) {
@@ -356,14 +572,16 @@ export async function cleanupCrowdTask(page: PerfPage, s: PerfScenario, opts: Cr
     if (guids.length === 0) break;
     removed += await deleteGuidsTask(page, guids, o.log);
   }
-  const remaining = selectCrowdGuids((await readPopulationTask(page)).objects, s).length;
-  o.log(`${s.name}: removed ${removed} spawned object(s) in ${passes} pass(es); ${remaining} still listed`);
-  return { removed, remaining, passes };
+  const objects = (await readPopulationTask(page)).objects;
+  const remaining = selectCrowdGuids(objects, s).length;
+  pruneLedger(s.name, o.ledgerDir, objects, readLedger(s.name, o.ledgerDir));
+  o.log(`${s.name}: swept ${removed} object(s) in ${passes} pass(es); ${remaining} still listed`);
+  return { removed, remaining, passes, ms: o.now() - t0, unledgered: 0 };
 }
 
 /** The end-of-run cleanup every perf tool calls: a no-op for a scenario with no spawn or when PERF_CROWD_KEEP=1 (the overnight runner may leave the crowd for the next session; the lifespan expires it). Never throws. */
 export async function cleanupCrowdIfAny(page: PerfPage, s: PerfScenario, log: (s: string) => void = (m) => { console.log(`[crowd-spawn] ${m}`); }, env: NodeJS.ProcessEnv = process.env): Promise<CrowdCleanupResult | null> {
   if (!s.population.spawn?.length) return null;
-  if (env.PERF_CROWD_KEEP === '1') { log(`${s.name}: PERF_CROWD_KEEP=1, the spawned crowd is left standing (it expires after its lifespan)`); return null; }
-  try { return await cleanupCrowdTask(page, s, { log }); } catch (e) { log(`${s.name}: the cleanup failed (${(e as Error).message}); the spawns expire after ${DEFAULT_LIFESPAN_S} s or run perf-world-reset --crowd ${s.name}`); return null; }
+  if (env.PERF_CROWD_KEEP === '1') { log(`${s.name}: PERF_CROWD_KEEP=1, the spawned crowd is left standing (it expires after its lifespan, ${crowdLifespanS(env)} s)`); return null; }
+  try { return await cleanupCrowdTask(page, s, { log, env }); } catch (e) { log(`${s.name}: the cleanup failed (${(e as Error).message}); the spawns expire after ${crowdLifespanS(env)} s or run perf-world-reset --crowd ${s.name}`); return null; }
 }

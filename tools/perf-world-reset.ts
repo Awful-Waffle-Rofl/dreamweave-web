@@ -3,7 +3,8 @@
  * (plan docs/superpowers/specs/2026-12-03-perf-lab-plan.md section 4, PR5; spawn build-up inflated a ratchet run's draws by 60%).
  *
  *   npx tsx tools/perf-world-reset.ts --scenario <name> [--radius m] [--timeout-s 120]
- *   npx tsx tools/perf-world-reset.ts --crowd <name>                       remove everything the scenario's population.spawn created
+ *   npx tsx tools/perf-world-reset.ts --crowd <name>                       remove what the scenario's population.spawn created (the ledger's guids)
+ *   npx tsx tools/perf-world-reset.ts --crowd <name> --sweep               ... and every other crowd-wcid dynamic object near the spot
  *
  * LIVE: logs in as the perf account, teleports to the scenario (the same arrival wait as `perf-scenario goto`, without the settle
  * wait), removes the probe spawns (the cleanup-probe-spawns wcid list) within the radius, then reads the population fingerprint
@@ -13,16 +14,18 @@
  * convention, see lib/perf-preflight.ts). The body runs under runLive(): lock first, then preflight, then the reset.
  *
  * `--crowd <name>`: a scenario with `population.spawn` (tools/lib/crowd-spawn.ts) creates server objects (NPCs) on the LOCAL server and a perf run removes
- * them at its end. When a run died first, or by hand: this logs in, teleports to the scenario WITHOUT spawning, and removes the dynamic objects of the
- * scenario's spawn wcids within the crowd radius of the scenario position (never world content, never another wcid). Exit 0 nothing is left, 3 some
- * are still listed (the 3600 s lifespan expires them) or the teleport never arrived. `--scenario` on a scenario that spawns gates the world BEFORE the
+ * them at its end. When a run died first, or by hand: this logs in, teleports to the scenario WITHOUT spawning, and deletes what the LEDGER
+ * (~/perf-lab/crowd/<name>.json, one guid per confirmed spawn) lists and the client still holds with the same wcid. An object nobody's ledger lists survives.
+ * `--sweep` is the wide net: every dynamic object of the scenario's spawn wcids within the crowd radius of the scenario position (never world content, never
+ * another wcid), ledger or not, so it also removes an object somebody else placed. Local server only: any other target, or --attach, exits 2 with nothing
+ * sent (no override). Exit 0 nothing is left, 3 some are still listed (the lifespan expires them) or the teleport never arrived. `--scenario` on a scenario that spawns gates the world BEFORE the
  * crowd (the expectation minus the spawned counts).
  */
 import { loadScenario } from './lib/perf-scenario.ts';
 import { runLive } from './lib/perf-preflight.ts';
 import { settleAndGate } from './lib/population.ts';
 import { PROBE_SPAWN_WCIDS } from './lib/probe-spawns.ts';
-import { cleanupCrowdTask, expectWithoutSpawn } from './lib/crowd-spawn.ts';
+import { CrowdTargetError, assertLocalCrowdTarget, cleanupCrowdTask, expectWithoutSpawn, hasCrowd, sweepCrowdTask } from './lib/crowd-spawn.ts';
 
 const argv = process.argv.slice(2);
 const arg = (name: string): string | undefined => { const i = argv.indexOf(name); return i >= 0 ? argv[i + 1] : undefined; };
@@ -38,6 +41,7 @@ async function reset(): Promise<number> {
   const { closeOwnPageWithBrowser, deleteSpawnsNear, enterWorld, gameUrl, sessionArgs } = await import('./lib/game-session.ts');
   const { gotoScenarioTask } = await import('./lib/perf-scenario.ts');
   const url = gameUrl({ role: 'perf', cb: 'perf-world-reset' });
+  if (hasCrowd(s) && refuseNonLocal(name, url)) return 2;
   const { browser, page } = await enterWorld({ url, role: 'perf', cb: 'perf-world-reset', needsStaff: true, ...sessionArgs() });
   closeOwnPageWithBrowser(browser, page);
   try {
@@ -60,20 +64,29 @@ async function reset(): Promise<number> {
   }
 }
 
-/** `--crowd <name>`: remove what the scenario's population.spawn created (see the header). */
-async function crowdReset(name: string): Promise<number> {
+/** True (after printing why) when the crowd tooling must not run against this URL: not the local server, or attached. No override. */
+function refuseNonLocal(name: string, url: string): boolean {
+  try { assertLocalCrowdTarget(url); return false; } catch (e) {
+    if (e instanceof CrowdTargetError) { console.error(`[perf-world-reset] ${name}: refused: ${e.message}`); return true; }
+    throw e;
+  }
+}
+
+/** `--crowd <name>`: remove what the scenario's population.spawn created: the ledger's guids (default) or, with `--sweep`, every crowd-wcid dynamic object near the spot (see the header). */
+async function crowdReset(name: string, sweep: boolean): Promise<number> {
   const s = loadScenario(name);
   if (!s.population.spawn?.length) { console.error(`perf-world-reset: scenario ${name} has no population.spawn`); return 2; }
   const { closeOwnPageWithBrowser, enterWorld, gameUrl, sessionArgs } = await import('./lib/game-session.ts');
   const { gotoScenarioTask } = await import('./lib/perf-scenario.ts');
   const url = gameUrl({ role: 'perf', cb: 'perf-world-reset' });
+  if (refuseNonLocal(name, url)) return 2;
   const { browser, page } = await enterWorld({ url, role: 'perf', cb: 'perf-world-reset', needsStaff: true, ...sessionArgs() });
   closeOwnPageWithBrowser(browser, page);
   try {
     const perfPage = { evaluate: (js: string) => page.evaluate(js), waitForTimeout: (ms: number) => page.waitForTimeout(ms) };
     const { arrived } = await gotoScenarioTask(perfPage, s, { settle: false, spawn: false });
     if (!arrived) { console.error(`[perf-world-reset] ${name}: the teleport never reached its target`); return 3; }
-    const r = await cleanupCrowdTask(perfPage, s, { log: (m) => console.log(`[perf-world-reset] ${m}`) });
+    const r = await (sweep ? sweepCrowdTask : cleanupCrowdTask)(perfPage, s, { log: (m) => console.log(`[perf-world-reset] ${m}`) });
     console.log(JSON.stringify({ scenario: name, ...r }, null, 2));
     if (r.remaining > 0) { console.error(`[perf-world-reset] ${name}: ${r.remaining} spawned object(s) are still listed (they expire after their lifespan)`); return 3; }
     return 0;
@@ -86,10 +99,10 @@ async function main(): Promise<number> {
   const crowd = arg('--crowd');
   if (crowd) {
     loadScenario(crowd); // a bad name fails before the preflight and the lock
-    return runLive(() => crowdReset(crowd));
+    return runLive(() => crowdReset(crowd, argv.includes('--sweep')));
   }
   const name = arg('--scenario');
-  if (!name) { console.error('usage: perf-world-reset --scenario <name> [--radius m] [--timeout-s n] | --crowd <name>'); return 2; }
+  if (!name) { console.error('usage: perf-world-reset --scenario <name> [--radius m] [--timeout-s n] | --crowd <name> [--sweep]'); return 2; }
   loadScenario(name); // a bad name fails before the preflight and the lock
   return runLive(reset);
 }
