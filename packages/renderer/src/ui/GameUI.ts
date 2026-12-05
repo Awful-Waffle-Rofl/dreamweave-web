@@ -72,6 +72,10 @@ import { addTierButtons, gfxDefaultsStep, gfxResetStep, gfxSwitchSchedulerFor, r
 import { visibleTierRows } from '../dreamweave/gfx/qualityTiers.js';
 import { gfxUiEnabled } from '../dreamweave/gfx/GfxSettings.js';
 import type { GfxController, GfxPreset } from '../dreamweave/gfx/contract.js';
+import {
+  readCombatOverlayToggles, setDebuffIconsEnabled, setCombatTextEnabled, DEBUFF_ICONS_OPTION_KEY, DEBUFF_ICONS_OPTION_LABEL,
+  COMBAT_TEXT_OPTION_KEY, COMBAT_TEXT_OPTION_LABEL,
+} from '../dreamweave/combat/combatOverlaySettings.js';
 import { isEnhancedMapEnabled, setEnhancedMapEnabled, enhancedMapActive, onEnhancedMapChange, MAP_OPTION_KEY, MAP_OPTION_LABEL } from '../dreamweave/map/enhancedMapSetting.js';
 import type { MapPin } from '../dreamweave/map/MapView.js';
 import { setPinCursor } from '../dreamweave/pins/pinCursor.js';
@@ -31630,6 +31634,7 @@ export class GameUI {
     if (show) {
       // Enhanced map lives in its own store: seed it first so the Reset baseline already holds its value.
       if (isDreamWeave()) this.optionsSettings[MAP_OPTION_KEY] = isEnhancedMapEnabled();
+      if (isDreamWeave()) { const co = readCombatOverlayToggles(); this.optionsSettings[DEBUFF_ICONS_OPTION_KEY] = co.debuffIcons; this.optionsSettings[COMBAT_TEXT_OPTION_KEY] = co.combatText; }
       // VISUAL.24 — capture the baseline for the footer "Reset" button.
       this.optionsSnapshot = { ...this.optionsSettings };
       this.gfxSnapshotChosen = this.gfxUiOn() ? this.gfxController!.get().chosen : null;
@@ -32185,6 +32190,12 @@ export class GameUI {
         // Enhanced map: kept in its own store (dreamweave/map/enhancedMapSetting.ts), not in the shared options save.
         this.optionsSettings[MAP_OPTION_KEY] = isEnhancedMapEnabled();
         this.addToggleRow(content, MAP_OPTION_LABEL, MAP_OPTION_KEY, (on) => setEnhancedMapEnabled(on));
+        // Combat overlays: own store (dreamweave/combat/combatOverlaySettings.ts), every era, not in the shared save.
+        const co = readCombatOverlayToggles();
+        this.optionsSettings[DEBUFF_ICONS_OPTION_KEY] = co.debuffIcons;
+        this.optionsSettings[COMBAT_TEXT_OPTION_KEY] = co.combatText;
+        this.addToggleRow(content, DEBUFF_ICONS_OPTION_LABEL, DEBUFF_ICONS_OPTION_KEY, (on) => setDebuffIconsEnabled(on));
+        this.addToggleRow(content, COMBAT_TEXT_OPTION_LABEL, COMBAT_TEXT_OPTION_KEY, (on) => setCombatTextEnabled(on));
       }
       content.appendChild(this.buildOptionsSeparator()); // InitOptions' closing AddSeperator
     }
@@ -32350,7 +32361,7 @@ export class GameUI {
     const defaults: Record<string, boolean | number | string> = {
       ...GameUI.OPTIONS_DEFAULTS, ...rules.optionDefaults, ...rules.configDefaultsValues,
       [DECAL_PLUGINS_OPTION_KEY]: rules.decalPlugins,
-      ...(isDreamWeave() ? { [MAP_OPTION_KEY]: true } : {}), // Enhanced map defaults ON
+      ...(isDreamWeave() ? { [MAP_OPTION_KEY]: true, [DEBUFF_ICONS_OPTION_KEY]: true, [COMBAT_TEXT_OPTION_KEY]: true } : {}), // Enhanced map and combat overlays default ON
     };
     for (const k of rules.configDefaultsKeep) {
       if (this.optionsSettings[k] !== undefined) defaults[k] = this.optionsSettings[k];
@@ -32397,6 +32408,8 @@ export class GameUI {
     this.applyDecalPlugins(); // webac#18 — Reset / Defaults on the Config page
     // Enhanced map is kept in its own store, so Reset / Defaults must write it back there.
     if (isDreamWeave() && MAP_OPTION_KEY in target) setEnhancedMapEnabled(!!this.optionsSettings[MAP_OPTION_KEY]);
+    if (isDreamWeave() && DEBUFF_ICONS_OPTION_KEY in target) setDebuffIconsEnabled(!!this.optionsSettings[DEBUFF_ICONS_OPTION_KEY]);
+    if (isDreamWeave() && COMBAT_TEXT_OPTION_KEY in target) setCombatTextEnabled(!!this.optionsSettings[COMBAT_TEXT_OPTION_KEY]);
     this.saveOptionsSettings();
     // Only re-render the page while the panel is open: Reset/Defaults live
     // in its footer, but probes call this with the panel closed and an
@@ -33021,7 +33034,7 @@ export class GameUI {
   ): void {
     try {
       // Enable Decal Plugins is kept per era (automation/DecalPlugins.ts), not in this every-era blob.
-      const { [DECAL_PLUGINS_OPTION_KEY]: _perEra, [TIPS_OPTION_KEY]: _tips, [MAP_OPTION_KEY]: _map, ...shared } = settings;
+      const { [DECAL_PLUGINS_OPTION_KEY]: _perEra, [TIPS_OPTION_KEY]: _tips, [MAP_OPTION_KEY]: _map, [DEBUFF_ICONS_OPTION_KEY]: _debuff, [COMBAT_TEXT_OPTION_KEY]: _ctext, ...shared } = settings;
       // BUG.ac1999-environment-detail-default — so are the era-defaulted keys (ui/EraOptionPrefs.ts):
       // the blob keeps only what an earlier build wrote for them, for an era not yet visited. A page
       // that never learned its era (tools, a GameUI before setOptionsEra) keeps them here as before.
