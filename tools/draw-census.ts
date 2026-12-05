@@ -8,7 +8,7 @@
  * Each row (a preset at a draw distance) gets a fresh world; each heading one warm-up and one measured frame.
  *
  *   npx tsx tools/draw-census.ts [0xXXYY] [--headings 12] [--preset all|classic|low|medium|high] [--ldd N]
- *       [--no-server-objects] [--check | --update-baseline] [--label L] [--calibrate <live.json>]
+ *       [--no-server-objects] [--object-batch] [--check | --update-baseline] [--label L] [--calibrate <live.json>]
  *
  *   0xXXYY             spot (default 0xA9B4, measure-perf's Holtburg park spot; another block parks at its centre)
  *   --headings N       camera headings, evenly spaced from yaw 0 (default 12, the ratchet's 30-degree sectors)
@@ -20,6 +20,9 @@
  *                      4th frame (a one-frame count sees it or not by phase). Counts are the per-frame MEAN over
  *                      the measured frames; a power of two keeps every mean an exact binary fraction
  *   --no-server-objects  do not replay the object fixture (tests/fixtures/draw-census/<spot>-objects.json.gz)
+ *   --object-batch     install the object batch (dreamweave/perf/objectBatch, the `?objbatch=1` spike) on the replayed server objects,
+ *                      to count the draws it would save. Counts differ from the baseline by design: it excludes --check,
+ *                      --update-baseline and --calibrate (exit 2)
  *   --check            compare with tests/fixtures/draw-census/baseline-<spot>.json; exit 3 on any rise
  *   --update-baseline  write the run as that baseline
  *   --calibrate F      replay a live recording (tools/draw-census-live.ts) at its recorded camera poses and
@@ -66,12 +69,14 @@ const SETTLE_FRAMES = 60;
 const FRAME_MS = 1000 / 60;
 /** performance.now for the tool's own wall-time report, saved before the virtual clock replaces it. */
 const realNow = performance.now.bind(performance);
+/** `--object-batch`: set by run() before the rows. */
+let censusObjectBatch = false;
 
 export type { LiveRecording } from './lib/draw-census-lib.js';
 
 interface Args {
   spot: number; headings: number; frames: number | null; presets: CensusPreset[]; ldd: number; serverObjects: boolean;
-  check: boolean; updateBaseline: boolean; label: string | null; calibrate: string | null; noWrite: boolean;
+  check: boolean; updateBaseline: boolean; label: string | null; calibrate: string | null; noWrite: boolean; objectBatch: boolean;
 }
 
 function usage(msg: string): never {
@@ -81,7 +86,7 @@ function usage(msg: string): never {
 }
 
 export function parseArgs(argv: string[]): Args {
-  const a: Args = { spot: 0xa9b4, headings: 12, frames: null, presets: [...CENSUS_PRESETS], ldd: RATCHET_LDD, serverObjects: true, check: false, updateBaseline: false, label: null, calibrate: null, noWrite: false };
+  const a: Args = { spot: 0xa9b4, headings: 12, frames: null, presets: [...CENSUS_PRESETS], ldd: RATCHET_LDD, serverObjects: true, check: false, updateBaseline: false, label: null, calibrate: null, noWrite: false, objectBatch: false };
   for (let i = 0; i < argv.length; i++) {
     const k = argv[i];
     const val = (): string => { const v = argv[++i]; if (v === undefined) usage(`${k} needs a value`); return v; };
@@ -91,6 +96,7 @@ export function parseArgs(argv: string[]): Args {
     else if (k === '--preset') { const p = val(); if (p === 'all') a.presets = [...CENSUS_PRESETS]; else if ((CENSUS_PRESETS as readonly string[]).includes(p)) a.presets = [p as CensusPreset]; else usage(`unknown preset ${p}`); }
     else if (k === '--ldd') { a.ldd = Number(val()); if (!Number.isInteger(a.ldd) || a.ldd < 1 || a.ldd > 25) usage('--ldd must be 1..25'); }
     else if (k === '--no-server-objects') a.serverObjects = false;
+    else if (k === '--object-batch') a.objectBatch = true;
     else if (k === '--check') a.check = true;
     else if (k === '--update-baseline') a.updateBaseline = true;
     else if (k === '--label') { a.label = val(); if (!/^[A-Za-z0-9_.-]+$/.test(a.label)) usage('--label: letters, digits, _ . - only'); }
@@ -101,6 +107,7 @@ export function parseArgs(argv: string[]): Args {
   if (a.check && a.updateBaseline) usage('--check and --update-baseline exclude each other');
   if (a.calibrate && (a.check || a.updateBaseline)) usage('--calibrate runs alone');
   if (a.noWrite && !a.calibrate) usage('--no-write applies to --calibrate only');
+  if (a.objectBatch && (a.check || a.updateBaseline || a.calibrate)) usage('--object-batch changes the counts by design: it cannot be combined with --check, --update-baseline or --calibrate');
   return a;
 }
 
@@ -212,6 +219,12 @@ async function runRow(spec: CensusRowSpec, spot: { bx: number; by: number; x: nu
       som = m;
     }
     gfx = installCensusGfx(world, spec.preset, () => som);
+    if (censusObjectBatch && som) {
+      // The spike's hook, as main.ts installs it (`?objbatch=1`): runs in SceneManager.render before the frame hook.
+      const { installObjectBatch } = await import('../packages/renderer/src/dreamweave/perf/objectBatch/index.js');
+      const objects = som;
+      installObjectBatch(world.sceneManager, () => objects.getAllObjects().values());
+    }
     const st = { playerX: spot.x, playerZ: spot.z, feetY, surfaceCellId: 0, objects: som };
     // Enhanced water builds its flow field from the terrain over many frames under a budget; a parked live player
     // has it complete. The game's own `waterFieldSync` debug switch drains it synchronously (water/index.ts).
@@ -264,6 +277,7 @@ async function main(): Promise<number> {
 }
 
 async function run(args: Args, log: (...a: unknown[]) => void): Promise<number> {
+  censusObjectBatch = args.objectBatch;
   const t0 = realNow();
   const bx = (args.spot >> 8) & 0xff, by = args.spot & 0xff;
   let pos = args.spot === 0xa9b4 ? PARK_A9B4 : { x: bx * 192 + 96, z: by * 192 + 96 };

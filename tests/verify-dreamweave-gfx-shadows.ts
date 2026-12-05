@@ -11,6 +11,7 @@ import {
   casterClassOf, casterSwitches, clearNearOnly, CLIP_SHADOW_HOOK, flagCaster, flagScene, meshCasterClass, nearOnlyCasters, pendingCasters, pruneNearOnly, resolveCasters,
   type CharacterSource,
 } from '../packages/renderer/src/dreamweave/gfx/shadows/casters.js';
+import { OBJECT_BATCH_PROXY_LAYER } from '../packages/renderer/src/dreamweave/perf/objectBatch/proxyLayer.js';
 import { ShadowFrame, type ShadowUniforms } from '../packages/renderer/src/dreamweave/gfx/shadows/pass.js';
 import { createShadowsStep, receiverShadow, SHADOWS_FRAGMENT_LIGHT, SHADOWS_FRAGMENT_PARS, type ShadowTap } from '../packages/renderer/src/dreamweave/gfx/shadows/receiver.js';
 import { createShadowsPhase, installShadows, installSunAim, SHADOW_CASTER_HOOK } from '../packages/renderer/src/dreamweave/gfx/shadows/index.js';
@@ -327,6 +328,26 @@ describe('Phase 4: the caster rule', () => {
     runFrame(phase, r, ctxFor(r, 1, { scene }));
     expect(seen.filter((x) => x[0] !== '')).toEqual([['dwShadow.near', true, true], ['dwShadow.far', false, true]]);
     expect(mid.castShadow).toBe(true); // restored after the far pass
+  });
+
+  it('object batch: the caster pass shows the proxy layer to the viewer camera for each cascade draw only (a batched part still casts)', () => {
+    const scene = new THREE.Scene();
+    const part = new THREE.Mesh(box(), mat('object'));
+    part.layers.mask = 1 << OBJECT_BATCH_PROXY_LAYER; // a part a BatchedMesh draws (dreamweave/perf/objectBatch)
+    scene.add(part);
+    flagCaster(part);
+    settle(scene);
+    const r = stubRenderer();
+    const camera = new THREE.PerspectiveCamera(90, 1.8, 0.1, 4000);
+    const before = camera.layers.mask;
+    const seen: boolean[] = [];
+    const render = r.shadowMap.render;
+    r.shadowMap.render = (lights, sc, cam) => { if (lights.length) seen.push(part.layers.test(cam.layers)); render(lights, sc, cam); };
+    runFrame(createShadowsPhase(), r, ctxFor(r, 1, { scene, camera }));
+    expect(seen.length).toBeGreaterThan(0);
+    expect(seen.every((x) => x)).toBe(true); // the caster renderer would draw the part
+    expect(camera.layers.mask).toBe(before); // and the world draw would not
+    expect(part.layers.test(camera.layers)).toBe(false);
   });
 
   it('F1: near-only casters under a removed GROUP are pruned (every SH_PRUNE_EVERY_FRAMES frames, whatever the gate); new entries survive one prune; disable clears', () => {

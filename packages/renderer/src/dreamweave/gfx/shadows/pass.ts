@@ -33,6 +33,7 @@ import {
 } from './cascade.js';
 import { blendAim, sunAimFor } from './sunAim.js';
 import { cullHiddenCasters } from './live.js';
+import { enableProxyLayer } from '../../perf/objectBatch/proxyLayer.js';
 
 const SUN_KEY_HYSTERESIS_RAD = (SH_SUN_KEY_HYSTERESIS_DEG * Math.PI) / 180;
 
@@ -358,7 +359,12 @@ export class ShadowFrame {
     const info = r.info.render;
     const calls = info.calls, tris = info.triangles;
     c.shadow.needsUpdate = true;
-    r.shadowMap.render(c.lights, p.scene!, p.camera!);
+    // Server-object parts a BatchedMesh draws (perf/objectBatch, default off) sit on the proxy layer, which three's caster
+    // renderer tests against the VIEWER camera: show it to the camera for this draw only. A no-op when nothing is batched.
+    const cam = p.camera!;
+    const camMask = cam.layers.mask;
+    enableProxyLayer(cam);
+    try { r.shadowMap.render(c.lights, p.scene!, cam); } finally { cam.layers.mask = camMask; }
     c.stored.copy(c.shadow.matrix);
     c.rendered = true;
     const rep = c.report;

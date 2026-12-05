@@ -176,6 +176,7 @@ import { createHudFirstBuild } from './dreamweave/ui/HudFirstBuild.js';
 import { createDrainSlicer, drainDebugReadings } from './dreamweave/perf/DrainSlice.js';
 import { drainSliceOn, warmCensusOn, warmSliceOn } from './dreamweave/perf/perfSwitch.js';
 import { installActivityGate } from './dreamweave/perf/activityGate.js';
+import { installObjectBatch, objectBatchOn, type ObjectBatchRegistry } from './dreamweave/perf/objectBatch/index.js';
 import { perfViewChatHandled, readCaptureState } from './dreamweave/perf/scenarioCapture.js';
 import { applyStaffFlagsFromDesc, clearStaffFlags } from './dreamweave/staffFlags.js';
 import { installWarmCensus, type CensusRenderer } from './dreamweave/perf/WarmCensus.js';
@@ -3339,6 +3340,7 @@ async function main() {
 
   // ── ACE server state (initialized below) ────────────
   let serverObjectManager: ServerObjectManager | null = null;
+  let objectBatchRegistry: ObjectBatchRegistry | null = null;
   // CORE.17.k.b.b.a.g.b — retail's 3D-view selection feedback is the object's
   // own lighting (UIElement_SmartBoxWrapper::RecvNotice_SmartBoxObjectFound
   // @ 004e5ad0 → CPhysicsObj::SetLighting(LIGHT_HIGH), Global_Loop @ 004e5620's
@@ -10088,6 +10090,13 @@ async function main() {
     serverObjectManager.setPortalDb(worldPortalDb);
     // The retail 96 m physics-activity gate (CPhysicsObj::update_object @ 00515d10, dreamweave/perf/activityGate.ts). ?activitygate=0 turns it off.
     installActivityGate(serverObjectManager);
+    // DreamWeave perf spike (default off, `?objbatch=1`): eligible server-object parts draw through BatchedMeshes (dreamweave/perf/objectBatch).
+    if (objectBatchOn()) {
+      const som = serverObjectManager;
+      (objectBatchRegistry as ObjectBatchRegistry | null)?.dispose();
+      objectBatchRegistry = installObjectBatch(sceneManager, () => som.getAllObjects().values());
+      (globalThis as { __acObjectBatch?: ObjectBatchRegistry }).__acObjectBatch = objectBatchRegistry;
+    }
     {
       const som = serverObjectManager;
       radarMotionOf = (guid) => som.getAnimated(guid)?.motionManager;
