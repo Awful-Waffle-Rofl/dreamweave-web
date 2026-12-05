@@ -90,6 +90,7 @@ import { TeleportAnimState } from './effects/PortalSpaceModel.js';
 import { pickRetailTableSound, retailCompassHeading, resolveAnchorSoundTable, resolveServerSound, SOUND_TABLE_KEY, type ServerSoundOutcome } from './audio/RetailSound.js';
 import { setObjectLightSink, syncObjectLights, releaseObjectLightsIn, stripClonedObjectLights } from './effects/ObjectLights.js';
 import { ExamineFigurePoser } from './ui/ExamineFigurePose.js';
+import { cloneForExamine } from './ui/examineFigureBase.js';
 import { gateObjectHandlers, createObjectBlobGate } from './world/ObjectBlobGate.js';
 import { attachOnItemCreate, heldItemsOf } from './world/WieldAttach.js';
 import { resolveEmitterSprite } from './effects/EmitterSprite.js';
@@ -10025,7 +10026,7 @@ async function main() {
     let examineFigurePoser: ExamineFigurePoser | null = null;
     /** The examination viewport's figure: a clone of the live world mesh, normalized and posed. */
     const examineFigureClone = (mesh: THREE.Object3D, motionTableId: number): THREE.Group => {
-      const previewMesh = mesh.clone(true) as THREE.Group;
+      const previewMesh = cloneForExamine(mesh, setupModelRenderer);
       // CPhysicsObj::makeObject @ 005144b0 → MorphToExistingObject @ 0050fab0
       // copies the part array only: the figure holds no weapon, shield or
       // torch (as the paperdoll, stripHeldCopies).

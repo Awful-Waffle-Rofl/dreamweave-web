@@ -35,8 +35,9 @@ import { parseMovementData, PhysicsTimestamp } from '@ac/network';
 import { CreatureCorrectionLog } from './CreatureCorrectionLog.js';
 import { DW_DIAG_BUILD } from '../dreamweave/diagBuild.js';
 import { pickPrefilterEnabled, rootMayBeHit } from '../dreamweave/perf/pickRootPrefilter.js';
-import { oneProgOn } from '../dreamweave/perf/perfSwitch.js';
+import { elidePartsOn, oneProgOn } from '../dreamweave/perf/perfSwitch.js';
 import { physicsActive } from '../dreamweave/perf/activityGate.js';
+import { setPartHost, type PartHost } from '../models/ElidedParts.js';
 import type { DatDatabase } from '@ac/dat-parser/DatDatabase.js';
 import type { SetupModelRenderer } from '../models/SetupModelRenderer.js';
 import type { AppearanceManager } from '../models/AppearanceManager.js';
@@ -728,6 +729,17 @@ export function applyPublicUpdatePropertyIntToHudTarget(
   if (key === PropertyInt.Level && currentTargetGuid === guid && hudTarget) {
     hudTarget.level = value;
   }
+}
+
+/**
+ * ElidedParts: what poses a mesh's parts while its Setup DefaultAnimation loop drives them (no motion table). A dormant
+ * part that becomes a node joins the loop's part array, posed from the loop's current frame.
+ */
+export function defaultAnimPartHost(d: { player: AnimationPlayer; parts: (THREE.Object3D | null)[] }): PartHost {
+  return {
+    frameOf: (index) => d.player.getPartTransforms()[index],
+    partAdded: (index, node) => { d.parts[index] = node; },
+  };
 }
 
 /** A held object's mesh lifted off its holding part (`part_N`) of a setup group. */
@@ -3324,7 +3336,7 @@ export class ServerObjectManager {
       const o = this.objects.get(guid);
       if (!o?.mesh || this.animatedObjects.has(guid)) { this.defaultAnims.delete(guid); continue; }
       if (o.lostCell || o.outOfWorld) continue;
-      if (d.mesh !== o.mesh) { d.mesh = o.mesh; d.parts = collectPartObjects(o.mesh); }
+      if (d.mesh !== o.mesh) { d.mesh = o.mesh; d.parts = collectPartObjects(o.mesh); setPartHost(o.mesh, defaultAnimPartHost(d)); }
       d.player.update(deltaTime);
       applyPartTransforms(d.parts, d.player.getPartTransforms());
     }
@@ -3861,7 +3873,9 @@ export class ServerObjectManager {
     player.onHook((hook) => { const m = this.objects.get(guid)?.mesh; if (m) this.runObjectHook(guid, hook, m); });
     const parts = collectPartObjects(obj.mesh);
     applyPartTransforms(parts, player.getPartTransforms());
-    this.defaultAnims.set(guid, { player, mesh: obj.mesh, parts });
+    const entry = { player, mesh: obj.mesh, parts };
+    setPartHost(obj.mesh, defaultAnimPartHost(entry));
+    this.defaultAnims.set(guid, entry);
     return true;
   }
 
@@ -3898,6 +3912,11 @@ export class ServerObjectManager {
         // group is read at fire time (an appearance rebuild rebinds it).
         const guid = obj.guid;
         animated.motionManager.onHook((hook) => this.runObjectHook(guid, hook, animated.group));
+      } else {
+        // The entity's constructor registered itself as the mesh's part host; it is discarded, so the host goes back to
+        // the DefaultAnimation loop's (or none) instead of a dead sequence's.
+        const loop = this.defaultAnims.get(obj.guid);
+        setPartHost(obj.mesh, loop && loop.mesh === obj.mesh ? defaultAnimPartHost(loop) : null);
       }
     } catch {
       // Animation init failure is non-fatal
@@ -4404,6 +4423,7 @@ export class ServerObjectManager {
       paletteColors,
       false,
       oneProgOn(),
+      elidePartsOn(),
     );
   }
 }

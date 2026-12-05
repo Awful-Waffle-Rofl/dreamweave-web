@@ -202,6 +202,10 @@ async function runRow(spec: CensusRowSpec, spot: { bx: number; by: number; x: nu
     let som: InstanceType<typeof import('../packages/renderer/src/world/ServerObjectManager.js').ServerObjectManager> | null = null;
     if (objects) {
       const { ServerObjectManager } = await import('../packages/renderer/src/world/ServerObjectManager.js');
+      // The census runs in no edition, so it states what the DreamWeave edition ships: never-drawn placeholder parts stay out of
+      // the graph (?elideparts=, models/ElidedParts.ts). DRAW_CENSUS_ELIDE_PARTS=0 builds them, for an A/B of the node visits.
+      const { setElidePartsOverride } = await import('../packages/renderer/src/dreamweave/perf/perfSwitch.js');
+      setElidePartsOverride(process.env.DRAW_CENSUS_ELIDE_PARTS !== '0');
       const m = new ServerObjectManager(world.setupModelRenderer, world.appearanceManager, world.sceneManager.scene);
       m.setPortalDb(world.dats.portalDb);
       for (const o of objects.objects) m.createObject(o as never);
