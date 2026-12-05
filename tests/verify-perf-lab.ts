@@ -645,7 +645,8 @@ describe('report and backlog formatting review fixes', () => {
     const b = readBacklog(f);
     writeBacklogAtomic(b, f);
     expect(readFileSync(f, 'utf8')).toBe(before);
-    b.entries[0].status = 'done';
+    // A flip to a status the first entry does not already have (the committed file's own statuses move as ideas get decided).
+    b.entries[0].status = b.entries[0].status === 'done' ? 'shelved' : 'done';
     writeBacklogAtomic(b, f);
     const a = before.split('\n'), z = readFileSync(f, 'utf8').split('\n');
     expect(z.length).toBe(a.length);
