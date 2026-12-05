@@ -16317,7 +16317,7 @@ async function main() {
           return true;
         },
       })) return;
-      retailCommands.onChatCommand(message, gameUI.commandSourceWindowId ?? MAIN_CHAT_WINDOW_ID);
+      retailCommands.onChatCommand(message, gameUI.commandSourceWindowId ?? MAIN_CHAT_WINDOW_ID, gameUI.commandFromMainEntry);
     };
 
     const acDebugEnabled = pageDebugToolsEnabled(window.location.search);
@@ -19741,7 +19741,7 @@ async function main() {
       relaySurface.status = () => ({ ...agentApi.status(), control: claudeControl.paused ? 'paused' : claudeControl.control });
       const addSystemMessage = gameUI.addSystemMessage.bind(gameUI);
       // Lines raised before the chat window exists are queued and re-sent through addSystemMessage: count them once, on replay.
-      gameUI.addSystemMessage = (text, color, type, targetWindowId, speech, preset) => {
+      gameUI.addSystemMessage = (text, color, type, targetWindowId, speech, preset, sender) => {
         if (gameUI['chatMessages']) {
           // A plugin's print (its VCS preset: Mag-Tools' item info) is tagged, so no action's reply reads it.
           agentApi.pushChat(text, type, preset?.plugin);
@@ -19750,7 +19750,7 @@ async function main() {
           // DreamWeave fork: auto-play's routine counts as an agent running, but nothing reads the console then (agentChatConsoleLine).
           if (agentChatConsoleLine(agentApiExposed, agentApi.agentRunning())) console.log(`[AC:Chat] ${text.replace(/\s+$/, '')}`);
         }
-        addSystemMessage(text, color, type, targetWindowId, speech, preset);
+        addSystemMessage(text, color, type, targetWindowId, speech, preset, sender);
       };
       agentLoginTap = { loggedOut: () => agentApi.routine.loggedOut(), enteredWorld: (c, resumed) => agentApi.routine.enteredWorld(c, resumed) };
       agentAttackDoneTap = (code) => agentApi.pushAttackDone(code);

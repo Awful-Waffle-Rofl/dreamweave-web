@@ -217,7 +217,7 @@ const CSS = `
 .dw-chat-tl{position:absolute;left:0;top:0}
 .dw-tl-p{position:absolute;pointer-events:auto;white-space:pre;transform-origin:0 0;color:transparent;-webkit-user-select:text;user-select:text;cursor:text;font-family:${FONT_FAMILY}}
 .dw-tl-p::selection{background:rgba(90,140,220,.45);color:transparent}
-.dw-chat-name{cursor:pointer}
+.dw-chat-name,.dw-chat-link-hover .dw-tl-p{cursor:pointer}
 .dw-chat-name:hover{background:rgba(255,255,255,.16);text-decoration:underline;text-decoration-color:rgba(255,255,255,.9)}
 `;
 
@@ -273,8 +273,8 @@ export interface WrapChatRunOptions {
   wrapWidth: number | undefined;
   metrics: ChatMetrics;
   name?: NameRange | null;
-  /** A plain click on the name (no text selected). */
-  onName?: (name: string) => void;
+  /** A plain click on the name (no text selected); `from` is the clicked span, to find the log it sits in. */
+  onName?: (name: string, from: HTMLElement) => void;
   /** Test seam: native text width (default: a shared 2D context). */
   measureNative?: (text: string, fontPx: number) => number;
 }
@@ -331,7 +331,7 @@ export function wrapChatRun(canvas: HTMLElement, o: WrapChatRunOptions): HTMLEle
           if ((e as MouseEvent).button !== 0) return;
           const sel = doc.getSelection?.();
           if (sel && !sel.isCollapsed && sel.toString() !== '') return; // the click ended a drag: keep the selection
-          o.onName?.(name);
+          o.onName?.(name, span);
         });
       }
       layer.appendChild(span);

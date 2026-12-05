@@ -64,11 +64,13 @@ describe('CORE.3.d — computeChatWindowFilter (option 0x1000007f)', () => {
     // Turn Fellowship ON in window 1.
     const w1b = computeChatWindowFilter((k) => (k === 'chatWindow1Fellowship' ? true : undefined), 1);
     expect(w1b).toBe(0x101cn | 0x80000n);
-    // Gameplay checkbox exists only for floaty windows.
+    // Gameplay checkbox: floaty windows, and main since chat tabs (key unset = defaults, see
+    // verify-dreamweave-chat-tabs-model.ts).
     const w2 = computeChatWindowFilter((k) => (k === 'chatWindow2Gameplay' ? true : undefined), 2);
     expect(w2).toBe(0x40c00n | GAMEPLAY_FILTER_MASK);
     const main = computeChatWindowFilter((k) => (k === 'chatMainWindowGameplay' ? false : undefined), 'main');
-    expect(main).toBe(0xfbffffffn); // no such checkbox — Gameplay bits stay on
+    expect(main).toBe(0xfbffffffn & ~GAMEPLAY_FILTER_MASK); // main honours the key now
+    expect(computeChatWindowFilter(noSettings, 'main')).toBe(0xfbffffffn); // unset: unchanged
   });
 
   it('main window: Society is bit 32 and defaults OFF (64-bit default (0xfbffffff, 0))', () => {
