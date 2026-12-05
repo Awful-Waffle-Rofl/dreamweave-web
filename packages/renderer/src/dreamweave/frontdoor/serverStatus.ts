@@ -5,7 +5,7 @@
  *
  * Rules: 30 s while online, 15 s while offline / unknown / checking; nothing while the tab is hidden (a tab that
  * becomes visible fetches at once when the last result is 30 s old or older); at most one request in flight; a 5 s
- * request deadline; 404 = the relay predates the feature, so the pill is hidden and polling ends; a network error,
+ * request deadline; 404 = the relay predates the feature (web deployed first), so the pill is hidden and the check slows to every 5 min; a network error,
  * another HTTP status or a body that is not the contract is `unknown`. `stop()` cancels the pending timer and the
  * request, and a response that arrives afterwards changes nothing.
  */
@@ -16,6 +16,8 @@ export type ServerStatus = 'checking' | 'online' | 'offline' | 'unknown' | 'hidd
 export const STATUS_ONLINE_MS = 30_000;
 export const STATUS_RETRY_MS = 15_000;
 export const STATUS_TIMEOUT_MS = 5_000;
+/** After a 404 the pill stays hidden and the relay is asked again this often (a later valid body shows it). */
+export const STATUS_HIDDEN_RETRY_MS = 300_000;
 
 /**
  * The relay's status URL from the bridge URL: `wss:` becomes `https:` and `ws:` becomes `http:`, a trailing `/` goes,
@@ -61,7 +63,7 @@ export function createServerStatusPoller(d: PollerDeps): ServerStatusPoller {
   let unVis: (() => void) | null = null;
 
   const clearTimer = (): void => { if (timer !== null) { d.clearTimeout(timer); timer = null; } };
-  const interval = (): number => (status === 'online' ? STATUS_ONLINE_MS : STATUS_RETRY_MS);
+  const interval = (): number => (status === 'online' ? STATUS_ONLINE_MS : status === 'hidden' ? STATUS_HIDDEN_RETRY_MS : STATUS_RETRY_MS);
   const schedule = (ms: number): void => {
     clearTimer();
     if (!running || d.visibility.hidden()) return;
@@ -92,15 +94,15 @@ export function createServerStatusPoller(d: PollerDeps): ServerStatusPoller {
     abort = null;
     lastAt = d.now();
     set(next);
-    if (next !== 'hidden') schedule(interval());
+    schedule(interval());
   }
 
   const onVisibility = (): void => {
     if (!running) return;
     if (d.visibility.hidden()) { clearTimer(); return; }
-    if (inFlight || status === 'hidden') return;
+    if (inFlight) return;
     const age = lastAt === null ? Infinity : d.now() - lastAt;
-    if (age >= STATUS_ONLINE_MS) void poll(); else schedule(Math.max(0, interval() - age));
+    if (age >= interval()) void poll(); else schedule(Math.max(0, interval() - age));
   };
 
   return {
@@ -111,7 +113,6 @@ export function createServerStatusPoller(d: PollerDeps): ServerStatusPoller {
       epoch++;
       inFlight = false;
       unVis = d.visibility.onChange(onVisibility);
-      if (status === 'hidden') return;
       if (!d.visibility.hidden()) void poll();
     },
     stop() {

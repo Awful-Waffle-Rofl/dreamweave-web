@@ -11,9 +11,10 @@
 import { describe, expect, it } from 'vitest';
 import { loadDomWindow } from './_harness/dom.js';
 import {
-  createServerStatusPoller, parseStatusBody, statusUrl, STATUS_ONLINE_MS, STATUS_RETRY_MS, STATUS_TIMEOUT_MS,
+  createServerStatusPoller, parseStatusBody, statusUrl, STATUS_HIDDEN_RETRY_MS, STATUS_ONLINE_MS, STATUS_RETRY_MS, STATUS_TIMEOUT_MS,
   type PollerDeps, type ServerStatus, type StatusFetchResponse,
 } from '../packages/renderer/src/dreamweave/frontdoor/serverStatus.js';
+import { mountFrontDoor } from '../packages/renderer/src/dreamweave/frontdoor/index.js';
 import { createFrontDoor, instantClock, type FrontDoor } from '../packages/renderer/src/dreamweave/frontdoor/frontDoor.js';
 import type { FilesClientLike } from '../packages/renderer/src/dreamweave/frontdoor/filesFlow.js';
 import { HEADER_COPY } from '../packages/renderer/src/dreamweave/frontdoor/copy.js';
@@ -182,17 +183,35 @@ describe('the poller: visibility', () => {
 });
 
 describe('the poller: answers', () => {
-  it('404 hides the pill and ends polling, also when the tab is shown again', async () => {
+  it('404 hides the pill and retries every 5 min (visible tab only); a later valid body shows the pill again', async () => {
     const r = rig();
-    r.net.replies = [{ status: 404, body: 'nope' }];
+    r.net.replies = [{ status: 404, body: 'nope' }, body('online')];
     r.poller.start();
     await flush();
     expect(r.seen).toEqual(['hidden']);
-    await r.time.advance(10 * 60_000);
-    r.vis.set(true);
-    r.vis.set(false);
-    await flush();
+    await r.time.advance(STATUS_HIDDEN_RETRY_MS - 1);
     expect(r.net.calls.length).toBe(1);
+    r.vis.set(true); // a hidden tab: no fetch, however long
+    await r.time.advance(60 * 60_000);
+    expect(r.net.calls.length).toBe(1);
+    r.vis.set(false); // shown after a stale result: at once
+    await flush();
+    expect(r.net.calls.length).toBe(2);
+    expect(r.seen).toEqual(['hidden', 'online']);
+    await r.time.advance(STATUS_ONLINE_MS);
+    expect(r.net.calls.length).toBe(3);
+    r.poller.stop();
+  });
+  it('a 404 that persists keeps retrying on the 5 min cadence', async () => {
+    const r = rig();
+    r.net.replies = [{ status: 404 }];
+    r.poller.start();
+    await flush();
+    await r.time.advance(STATUS_HIDDEN_RETRY_MS);
+    expect(r.net.calls.length).toBe(2);
+    await r.time.advance(STATUS_HIDDEN_RETRY_MS);
+    expect(r.net.calls.length).toBe(3);
+    expect(r.seen).toEqual(['hidden', 'hidden', 'hidden']);
     r.poller.stop();
   });
   it('a network error, a non-404 HTTP error, a malformed body and a bad JSON body are all unknown (and retried in 15 s)', async () => {
@@ -245,7 +264,9 @@ describe('the poller: one request at a time, and stop', () => {
     r.poller.start();
     await flush();
     expect(r.time.pollTimers()).toBe(1);
+    expect(r.vis.fns.size).toBe(1);
     r.poller.stop();
+    expect(r.vis.fns.size).toBe(0); // the visibility listener is removed
     expect(r.time.timers.size).toBe(0);
     await r.time.advance(5 * 60_000);
     expect(r.net.calls.length).toBe(1);
@@ -310,6 +331,8 @@ describe('the front door pill', () => {
       r.net.replies = [body('offline'), body('unknown'), { status: 404 }];
       expect(pill(r.doc)).toBe(p);
       expect([p.dataset.status, p.textContent, p.hidden]).toEqual(['online', HEADER_COPY.statusOnline, false]);
+      expect(p.getAttribute('role')).toBe('status');
+      expect(p.hasAttribute('aria-label')).toBe(false); // screen readers read the visible text
       await r.time.advance(STATUS_ONLINE_MS);
       expect([p.dataset.status, p.textContent]).toEqual(['offline', HEADER_COPY.statusOffline]);
       await r.time.advance(STATUS_RETRY_MS);
@@ -333,7 +356,9 @@ describe('the front door pill', () => {
     try {
       await flush();
       expect(r.net.calls.length).toBe(1);
+      expect(r.vis.fns.size).toBe(1);
       r.d.suspend();
+      expect(r.vis.fns.size).toBe(0);
       expect(r.time.timers.size).toBe(0);
       await r.time.advance(10 * 60_000);
       r.vis.set(true); r.vis.set(false);
@@ -343,7 +368,9 @@ describe('the front door pill', () => {
       await flush();
       expect(r.net.calls.length).toBe(2);
       expect(pill(r.doc).dataset.status).toBe('online'); // the rebuilt header carries the state
+      expect(r.vis.fns.size).toBe(1);
       r.d.dispose();
+      expect(r.vis.fns.size).toBe(0);
       expect(r.time.timers.size).toBe(0);
       await r.time.advance(10 * 60_000);
       expect(r.net.calls.length).toBe(2);
@@ -358,5 +385,26 @@ describe('the front door pill', () => {
       prefill: async () => null,
     });
     try { expect(pill(doc).dataset.status).toBe('checking'); } finally { d.dispose(); resetReturnWiring(); }
+  });
+
+  describe('mountFrontDoor derives the status URL from the bridge URL', () => {
+    async function mount(bridgeUrl: string) {
+      const { doc } = await dom();
+      const calls: string[] = [];
+      const win = doc.defaultView as unknown as { fetch: unknown };
+      const prior = win.fetch;
+      win.fetch = async (url: string) => { calls.push(url); return { status: 200, ok: true, json: async () => ({ server: 'online' }) }; };
+      const d = mountFrontDoor({ bridgeUrl, doc, onPlay: () => undefined, overrides: { prefill: async () => null } });
+      await flush();
+      return { d, calls, restore: () => { win.fetch = prior; d.dispose(); resetReturnWiring(); } };
+    }
+    it('wss://dw.test/relay fetches https://dw.test/relay/status first', async () => {
+      const m = await mount('wss://dw.test/relay');
+      try { expect(m.calls[0]).toBe('https://dw.test/relay/status'); } finally { m.restore(); }
+    });
+    it('an empty bridge URL makes no call', async () => {
+      const m = await mount('');
+      try { expect(m.calls).toEqual([]); } finally { m.restore(); }
+    });
   });
 });

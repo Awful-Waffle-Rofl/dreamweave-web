@@ -38,7 +38,6 @@ export const HEADER_COPY = {
   statusOffline: 'Server offline',
   statusChecking: 'Checking...',
   statusUnknown: 'Status unavailable',
-  statusLabel: 'Server status',
   backFromFiles: 'Back',
   closeFiles: 'Close',
 } as const;

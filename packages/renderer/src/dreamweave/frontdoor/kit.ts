@@ -410,11 +410,10 @@ function statusPill(doc: Document, initial: ServerStatus): { el: HTMLElement; pa
   el.dataset.role = 'server-status';
   el.setAttribute('role', 'status');
   const patch = (s: ServerStatus): void => {
-    if (s === 'hidden') { el.hidden = true; el.dataset.status = 'hidden'; label.textContent = ''; el.removeAttribute('aria-label'); return; }
+    if (s === 'hidden') { el.hidden = true; el.dataset.status = 'hidden'; label.textContent = ''; return; }
     el.hidden = false;
     el.dataset.status = s;
     label.textContent = STATUS_LABEL[s];
-    el.setAttribute('aria-label', `${HEADER_COPY.statusLabel}: ${STATUS_LABEL[s]}`);
   };
   patch(initial);
   return { el, patch };
