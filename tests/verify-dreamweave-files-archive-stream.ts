@@ -254,6 +254,32 @@ describe('archive.org source: failures', () => {
     expect(fake.pulled[1]).toBeGreaterThan(stallAt);
   });
 
+  it('stalls that each finish new ranges do not use up the attempts: four progressing stalls, then a good stream, finish the run', async () => {
+    const a = syntheticArchive();
+    const store = new RecordingStore();
+    const cellStart = dataStartOf(a, 'cell');
+    // Each connection gets further than the one before (3, 6, 9 and 12 ranges into the cell entry), then hangs.
+    const stalls = [3, 6, 9, 12].map((k) => cellStart + k * RANGE + 777);
+    const fake = fakeArchiveOrg(sentinelArchive(a), { seed: 14, maxChunk: MAX_CHUNK, stallAfterBytes: (n) => stalls[n] ?? null });
+    const r = await run(deps(a, store, fake, { stallTimeoutMs: 40 }));
+    expect(r.error).toBeUndefined();
+    expect(r.ok).toBe(true);
+    expect(fake.requests).toHaveLength(5);
+    expectAllFilesMatch(a, store);
+  });
+
+  it('control: drops that finish nothing new still give up after maxAttempts (one productive attempt, then four empty ones)', async () => {
+    const a = syntheticArchive();
+    const store = new RecordingStore();
+    const stall = dataStartOf(a, 'cell') + 3 * RANGE + 777;
+    const fake = fakeArchiveOrg(sentinelArchive(a), { seed: 15, maxChunk: MAX_CHUNK, stallAfterBytes: () => stall });
+    const r = await run(deps(a, store, fake, { stallTimeoutMs: 40 }));
+    expect(r.ok).toBe(false);
+    expect(r.error).toMatch(/archive\.org kept failing/);
+    expect(r.mirrorFault).toBe(true);
+    expect(fake.requests).toHaveLength(5);
+  });
+
   it('refuses a copy whose local header is not the pinned entry, before storing any of its data', async () => {
     const a = syntheticArchive();
     const bad = sentinelArchive(a).slice();

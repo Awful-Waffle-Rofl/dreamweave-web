@@ -126,6 +126,8 @@ export interface MegaDownloadDeps {
 const HEADER_PROBE_BYTES = 1024;
 const DEFAULT_STALL_MS = 30_000;
 const DEFAULT_RESOLVE_MS = 60_000;
+/** The most connections one archive.org run opens, however much each one achieved. */
+const ABSOLUTE_STREAM_ATTEMPTS = 20;
 const DEFAULT_CLEANUP_MS = 3000;
 const DEFAULT_ABORT_GRACE_MS = 10_000;
 const INFLATE_CHUNK = 4 * 1024 * 1024;
@@ -668,11 +670,16 @@ export class MegaDownload {
   private async streamAll(ctl: AbortController): Promise<void> {
     const signal = ctl.signal;
     const works = [...this.works].sort((a, b) => a.pin.localOffset - b.pin.localOffset).map((w) => this.streamWork(w, signal));
+    // Attempts that finished no range count against maxAttempts; an attempt that did resets the count (one long stream over a
+    // flaky link makes progress in pieces). ABSOLUTE_STREAM_ATTEMPTS bounds a mirror that serves one range per connection.
     const maxAttempts = this.deps.maxAttempts ?? 4;
+    const missing = () => works.reduce((n, w) => n + w.remaining(), 0);
     let lastErr: unknown = null;
-    for (let attempt = 0; attempt < maxAttempts; attempt++) {
-      if (attempt > 0) await abortableSleep(Math.min(30_000, (this.deps.retryDelayMs ?? 1000) * 2 ** (attempt - 1)), signal);
+    let noProgress = 0;
+    for (let attempt = 0; attempt < ABSOLUTE_STREAM_ATTEMPTS && noProgress < maxAttempts; attempt++) {
+      if (noProgress > 0) await abortableSleep(Math.min(30_000, (this.deps.retryDelayMs ?? 1000) * 2 ** (noProgress - 1)), signal);
       await this.gate.wait(signal);
+      const before = missing();
       try {
         await streamArchiveOnce({
           fetch: this.deps.fetch, url: this.archive.archiveOrgUrl ?? ARCHIVE_ORG_MIRROR.url, size: this.archive.archiveSize ?? MEGA_ARCHIVE.size, limit: this.archive.forbiddenFromOffset,
@@ -686,6 +693,7 @@ export class MegaDownload {
         if (signal.aborted) throw new AbortedError();
         if (isFinalStreamError(e)) throw e;
         lastErr = e;
+        if (missing() < before) noProgress = 0; else noProgress++;
       }
     }
     throw new MirrorError(`The download from archive.org kept failing (${(lastErr as Error)?.message ?? lastErr}). Check the connection and try again.`);
