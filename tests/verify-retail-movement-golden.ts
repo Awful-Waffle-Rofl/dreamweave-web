@@ -28,7 +28,7 @@ import { MotionManager } from '../packages/renderer/src/animation/MotionManager.
 import { CharacterAnimController } from '../packages/renderer/src/animation/CharacterAnimController.js';
 import { MotionStance } from '../packages/renderer/src/animation/MotionCommands.js';
 import { CameraController } from '../packages/renderer/src/scene/CameraController.js';
-import { localSequenceStep, localTurnOmega } from '../packages/renderer/src/player/LocalSequenceStep.js';
+import { localSequenceStep, createLocalTurnOmega } from '../packages/renderer/src/player/LocalSequenceStep.js';
 import { AnimationPlayer } from '../packages/renderer/src/animation/AnimationPlayer.js';
 import { identityFrame, type SequenceMotion } from '../packages/renderer/src/animation/SequenceFrame.js';
 import { RUN_ANIM_SPEED, getClientRunRate } from '@ac/shared';
@@ -92,7 +92,7 @@ function simulate(name: string, style: number, keyTimes: number[], endMs: number
   cam.runRate = runRate;
   cam.sequenceStep = (dt, st) => localSequenceStep({ motionManager: mm, update: (d, m) => mm.update(d, m) }, dt, st);
   // main.ts: the keyboard turn takes its rate from the motion table's omega.
-  cam.turnOmega = (held) => localTurnOmega(mm, anim.airborne || anim.dead, held, () => anim.update(0, cam));
+  cam.turnOmega = createLocalTurnOmega(mm, anim, () => cam);
   const out: SimFrame[] = [];
   const state = (): MovementState => ({ forward: cam.isMovingForward, backward: cam.isMovingBackward, turnLeft: cam.isTurningLeft, turnRight: cam.isTurningRight, strafeLeft: cam.isStrafingLeft, strafeRight: cam.isStrafingRight, running: cam.isRunning });
   // Where the wire is concerned only that the body moves: the start spot plus the scene offset.

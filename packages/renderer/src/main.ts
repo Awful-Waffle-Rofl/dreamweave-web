@@ -333,7 +333,7 @@ import { maybeStopCompletely as maybeStopCompletelyImpl, stopCompletely as stopC
 import { GameLoop } from './GameLoop.js';
 import { MoveToManager, MoveType, performServerMovement, serverMovementStarts, serverMovementTarget, approachAnimInput, PLAYER_TURN_OMEGA, type MoveToHost } from './controllers/MoveToManager.js';
 import { adjustMotion, applyInterpretedMotion, removeInterpretedMotion, readyMotion, HoldKey, sequenceRootVelocity, maxSpeed as motionMaxSpeed } from './world/RemoteMotion.js';
-import { localSequenceStep, localTurnOmega } from './player/LocalSequenceStep.js';
+import { localSequenceStep, createLocalTurnOmega } from './player/LocalSequenceStep.js';
 import { headingForYaw, yawForHeading } from './world/Heading.js';
 import { LocalPlayerSticky, applyStickStep } from './player/LocalSticky.js';
 import { AttackRequestController, attackHeightForAction, attackDoneEndsChain, DUAL_WIELD_COMBAT_STYLE, type AttackHeightName } from './controllers/AttackRequest.js';
@@ -3848,6 +3848,8 @@ async function main() {
   const playerMovePoint = () => ({ x: playerWorldX, y: playerWorldZ, z: playerFeetY });
   // The locomotion the MoveTo drives this frame (null = the player's own input).
   let playerMoveToDrive: { forward: boolean; running: boolean; turn: 'left' | 'right' | null } | null = null;
+  // The input CharacterAnimController reads: a server MoveTo's own while one drives, else the keys.
+  const playerAnimInput = (): CameraController => (playerMoveToDrive ? approachAnimInput(cameraController, playerMoveToDrive) : cameraController);
   // ── Dungeon state ──
   let playerInDungeon = false;
   /** CORE.17.h.g.c.c.b probe hook: force the viewer light's active state (null = retail rule). */
@@ -20453,7 +20455,7 @@ async function main() {
                       const step = localSequenceStep(sequenced, dt, st, playerModel?.scale.z ?? 1);
                       return step && playerMoveToDrive ? { x: 0, y: 0 } : step;
                     };
-                    cameraController.turnOmega = (turnKeyHeld) => localTurnOmega(sequenced.motionManager, (animController?.airborne ?? false) || (animController?.dead ?? false), turnKeyHeld, () => animController?.update(0, cameraController));
+                    cameraController.turnOmega = createLocalTurnOmega(sequenced.motionManager, animController!, playerAnimInput);
                     cameraController.rootMotion = (st) => {
                       const pm = sequenced.motionManager;
                       const table = pm.activeMotionTable;
@@ -22096,7 +22098,7 @@ async function main() {
           // A server MoveTo or a use approach moves us without input: the
           // character runs (walks inside the move's WalkRunThreshold) like
           // retail's MoveToManager, instead of sliding in the Ready pose.
-          animController.update(dt, playerMoveToDrive ? approachAnimInput(cameraController, playerMoveToDrive) : cameraController, now / 1000);
+          animController.update(dt, playerAnimInput(), now / 1000);
         }
         // playerAnimated is now updated by serverObjectManager.updateAnimations(dt)
         // since it's registered in animatedObjects — don't update it twice.

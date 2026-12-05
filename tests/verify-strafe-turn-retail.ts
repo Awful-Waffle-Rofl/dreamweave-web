@@ -11,7 +11,7 @@
  * re-combined: the sequence's omega is 0 while TurnRight is still held.
  * CSequence::apply_physics @ 00524ab0 turns the body by that omega, so the
  * heading holds. MotionTableState models the table; CameraController's keyboard
- * turn takes its rate from the table state's omega (localTurnOmega).
+ * turn takes its rate from the table state's omega (createLocalTurnOmega).
  *
  * X, Z, D (the backward step first) keeps the turn: retail's own capture of it
  * (sweep-triple-XZD-run) ends at heading 311.71.
@@ -32,7 +32,7 @@ import { MotionCommand } from '../packages/renderer/src/animation/MotionCommands
 import { CameraController } from '../packages/renderer/src/scene/CameraController.js';
 import { KeybindRegistry } from '../packages/renderer/src/input/KeybindRegistry.js';
 import { DEFAULT_KEYBINDS, MOVEMENT_CANONICAL, activeInputMaps } from '../packages/renderer/src/input/KeybindDefaults.js';
-import { localSequenceStep, localTurnOmega } from '../packages/renderer/src/player/LocalSequenceStep.js';
+import { localSequenceStep, createLocalTurnOmega } from '../packages/renderer/src/player/LocalSequenceStep.js';
 
 const PEACE = 0x8000003d;
 const RUN_RATE = 1.635;
@@ -100,24 +100,31 @@ describe.skipIf(!haveDat)('MotionTableState: Z, D, X drops the turn and doubles 
   }
 });
 
-describe.skipIf(!haveDat)('the local player\'s heading follows the motion table\'s omega (CameraController.turnOmega <- localTurnOmega)', () => {
-  const rig = (wired = true) => {
-    const mm = new MotionManager(openDat(DAT_PATHS.portal));
-    mm.loadMotionTable(0x09000001);
-    mm.setDefaultStance(1);
-    const anim = new CharacterAnimController(mm);
-    anim.runRate = RUN_RATE;
-    const cam = new CameraController(new THREE.PerspectiveCamera());
-    cam.runRate = RUN_RATE;
-    cam.sequenceStep = (dt, st) => localSequenceStep({ motionManager: mm, update: (d, m) => mm.update(d, m) }, dt, st);
-    if (wired) cam.turnOmega = (held) => localTurnOmega(mm, anim.airborne || anim.dead, held, () => anim.update(0, cam));
-    const keys = new KeybindRegistry(DEFAULT_KEYBINDS);
-    keys.setActiveInputMaps(activeInputMaps(CombatMode.NonCombat));
-    cam.keyTranslator = (code: string) => { const id = keys.resolve(code); return id != null ? MOVEMENT_CANONICAL[id] ?? null : null; };
-    // The main loop's order: CameraController.update, then CharacterAnimController.update.
-    const tick = (n = 1) => { for (let i = 0; i < n; i++) { cam.update(FRAME); anim.update(FRAME, cam); } };
-    return { mm, anim, cam, tick };
-  };
+/**
+ * The shipped wiring on the real controllers: CameraController.turnOmega is createLocalTurnOmega (what main.ts sets),
+ * and the main loop's order runs each frame (CameraController.update, then CharacterAnimController.update with
+ * the frame's clock as nowSeconds, as main.ts passes it).
+ */
+function makeRig(wired = true) {
+  const mm = new MotionManager(openDat(DAT_PATHS.portal));
+  mm.loadMotionTable(0x09000001);
+  mm.setDefaultStance(1);
+  const anim = new CharacterAnimController(mm);
+  anim.runRate = RUN_RATE;
+  const cam = new CameraController(new THREE.PerspectiveCamera());
+  cam.runRate = RUN_RATE;
+  cam.sequenceStep = (dt, st) => localSequenceStep({ motionManager: mm, update: (d, m) => mm.update(d, m) }, dt, st);
+  if (wired) cam.turnOmega = createLocalTurnOmega(mm, anim, () => cam);
+  const keys = new KeybindRegistry(DEFAULT_KEYBINDS);
+  keys.setActiveInputMaps(activeInputMaps(CombatMode.NonCombat));
+  cam.keyTranslator = (code: string) => { const id = keys.resolve(code); return id != null ? MOVEMENT_CANONICAL[id] ?? null : null; };
+  const clock = { now: 100 };
+  const tick = (n = 1, dt = FRAME) => { for (let i = 0; i < n; i++) { clock.now += dt; cam.update(dt); anim.update(dt, cam, clock.now); } };
+  return { mm, anim, cam, tick, clock };
+}
+
+describe.skipIf(!haveDat)('the local player\'s heading follows the motion table\'s omega (CameraController.turnOmega <- createLocalTurnOmega)', () => {
+  const rig = makeRig;
   const deg = (rad: number) => (rad * 180) / Math.PI;
 
   it('Z, D, X held: a fast strafe at a constant heading (the turn is held but dropped by the table)', () => {
@@ -177,8 +184,8 @@ describe.skipIf(!haveDat)('the local player\'s heading follows the motion table\
     tick(30);
     cam.handleKeyUp('KeyD');
     tick(10);
-    // Retail's key handler puts the command into the motion table before the same frame's update; localTurnOmega's
-    // syncTable does the same for our controller, which updates after the camera.
+    // Retail's key handler puts the command into the motion table before the same frame's update; createLocalTurnOmega's
+    // syncCommands does the same for our controller, which updates after the camera.
     expect(cam.playerYaw - y0).toBeCloseTo(TURN_OMEGA * 1.5 * 30 * FRAME, 6);
 
     const z = rig();
@@ -218,19 +225,7 @@ describe.skipIf(!haveDat)('every press order of W, Z, D: what the motion table d
   ];
   for (const [order, down, up] of ORDERS) {
     it(`${order.map((k) => k[3]).join(', ')}: rate after each press ${down.join(' / ')}, after each release ${up.join(' / ')}`, () => {
-      const mm = new MotionManager(openDat(DAT_PATHS.portal));
-      mm.loadMotionTable(0x09000001);
-      mm.setDefaultStance(1);
-      const anim = new CharacterAnimController(mm);
-      anim.runRate = RUN_RATE;
-      const cam = new CameraController(new THREE.PerspectiveCamera());
-      cam.runRate = RUN_RATE;
-      cam.sequenceStep = (dt, st) => localSequenceStep({ motionManager: mm, update: (d, m) => mm.update(d, m) }, dt, st);
-      cam.turnOmega = (held) => localTurnOmega(mm, anim.airborne || anim.dead, held, () => anim.update(0, cam));
-      const keys = new KeybindRegistry(DEFAULT_KEYBINDS);
-      keys.setActiveInputMaps(activeInputMaps(CombatMode.NonCombat));
-      cam.keyTranslator = (code: string) => { const id = keys.resolve(code); return id != null ? MOVEMENT_CANONICAL[id] ?? null : null; };
-      const tick = (n: number) => { for (let i = 0; i < n; i++) { cam.update(FRAME); anim.update(FRAME, cam); } };
+      const { cam, tick } = makeRig();
       const rate = () => { const y = cam.playerYaw; tick(30); return (cam.playerYaw - y) / (30 * FRAME); };
       tick(2);
       const gotDown: number[] = [];
@@ -246,23 +241,13 @@ describe.skipIf(!haveDat)('every press order of W, Z, D: what the motion table d
 describe.skipIf(!haveDat)('a posture or state emote refuses the turn (GetObjectSequence @ 00522860: the substate cycle has bitfield & 1)', () => {
   for (const [name, motion] of [['Crouch', MotionCommand.Crouch], ['Sitting', MotionCommand.Sitting], ['Sleeping', MotionCommand.Sleeping], ['a state emote (ShakeFistState)', MotionCommand.ShakeFistState]] as const) {
     it(`${name} + D / A: the heading does not change`, () => {
-      const mm = new MotionManager(openDat(DAT_PATHS.portal));
-      mm.loadMotionTable(0x09000001);
-      mm.setDefaultStance(1);
-      const anim = new CharacterAnimController(mm);
-      anim.runRate = RUN_RATE;
-      const cam = new CameraController(new THREE.PerspectiveCamera());
-      cam.runRate = RUN_RATE;
-      cam.turnOmega = (held) => localTurnOmega(mm, anim.airborne || anim.dead, held, () => anim.update(0, cam));
-      const keys = new KeybindRegistry(DEFAULT_KEYBINDS);
-      keys.setActiveInputMaps(activeInputMaps(CombatMode.NonCombat));
-      cam.keyTranslator = (code: string) => { const id = keys.resolve(code); return id != null ? MOVEMENT_CANONICAL[id] ?? null : null; };
-      cam.update(FRAME); anim.update(FRAME, cam);
+      const { mm, cam, tick } = makeRig();
+      tick();
       expect(mm.motionTableState!.doMotion(motion >>> 0, 1)).toBe(true);
       const y0 = cam.playerYaw;
       for (const key of ['KeyD', 'KeyA']) {
         cam.handleKeyDown(key, false, false);
-        for (let i = 0; i < 60; i++) { cam.update(FRAME); anim.update(FRAME, cam); }
+        tick(60);
         cam.handleKeyUp(key);
       }
       expect(mm.motionTableState!.substate >>> 0).toBe(motion >>> 0);
@@ -272,11 +257,65 @@ describe.skipIf(!haveDat)('a posture or state emote refuses the turn (GetObjectS
   }
 });
 
-describe('localTurnOmega', () => {
-  it('is null with no table state, and in the air', () => {
-    expect(localTurnOmega({ motionTableState: null } as never, false, true)).toBeNull();
-    const state = { physics: () => ({ velocity: { x: 0, y: 0, z: 0 }, omega: { x: 0, y: 0, z: -2.25 } }) };
-    expect(localTurnOmega({ motionTableState: state } as never, false, true)).toBe(-2.25);
-    expect(localTurnOmega({ motionTableState: state } as never, true, true)).toBeNull();
+describe('createLocalTurnOmega', () => {
+  const omega = (z: number) => ({ physics: () => ({ velocity: { x: 0, y: 0, z: 0 }, omega: { x: 0, y: 0, z } }), omega: { x: 0, y: 0, z } });
+  it('is null with no table state, and in the air or dead; otherwise the table omega, after syncing the keys the update would read when a turn is at stake', () => {
+    const seen: unknown[] = [];
+    const fake = (airborne: boolean, dead: boolean) => ({ airborne, dead, syncCommands: (i: unknown) => { seen.push(i); } });
+    const turning = { isTurningLeft: false, isTurningRight: true };
+    const idle = { isTurningLeft: false, isTurningRight: false };
+    expect(createLocalTurnOmega({ motionTableState: null } as never, fake(false, false), () => turning)()).toBeNull();
+    expect(createLocalTurnOmega({ motionTableState: omega(-2.25) } as never, fake(false, false), () => turning)()).toBe(-2.25);
+    expect(seen).toEqual([turning, turning]);
+    seen.length = 0;
+    // No turn key, but the table still turns: synced (the turn it holds may be a key-up away from ending).
+    expect(createLocalTurnOmega({ motionTableState: omega(-2.25) } as never, fake(false, false), () => idle)()).toBe(-2.25);
+    expect(seen).toEqual([idle]);
+    seen.length = 0;
+    // No turn key and no turn in the table: nothing to sync.
+    expect(createLocalTurnOmega({ motionTableState: omega(0) } as never, fake(false, false), () => idle)()).toBe(0);
+    expect(seen).toEqual([]);
+    expect(createLocalTurnOmega({ motionTableState: omega(-2.25) } as never, fake(true, false), () => turning)()).toBeNull();
+    expect(createLocalTurnOmega({ motionTableState: omega(-2.25) } as never, fake(false, true), () => turning)()).toBeNull();
+    expect(seen).toEqual([]); // not following the keys: nothing synced
+  });
+});
+
+describe.skipIf(!haveDat)('the mouse turn keeps its own rate (the table turns with it, its omega must not be added)', () => {
+  const setMouseTurn = (cam: CameraController, t: { left: boolean; speed: number } | null) => (cam as unknown as { setMouseTurn(t: unknown): void }).setMouseTurn(t);
+  for (const [left, speed] of [[false, 1], [true, 1], [false, 2]] as const) {
+    it(`mouse turn ${left ? 'left' : 'right'} at speed ${speed}: ${(TURN_OMEGA * 1.5 * speed).toFixed(2)} rad/s wired or not, and none after the release`, () => {
+      const rates: number[] = [];
+      for (const wired of [true, false]) {
+        const { cam, tick } = makeRig(wired);
+        tick(2);
+        setMouseTurn(cam, { left, speed });
+        tick(3);
+        const y0 = cam.playerYaw;
+        tick(60);
+        rates.push((cam.playerYaw - y0) / 1);
+        setMouseTurn(cam, null);
+        tick(3);
+        const y1 = cam.playerYaw;
+        tick(60);
+        expect(cam.playerYaw, 'no drift after the release').toBeCloseTo(y1, 9);
+      }
+      const want = (left ? -1 : 1) * TURN_OMEGA * 1.5 * speed;
+      expect(rates[0]).toBeCloseTo(want, 6);
+      expect(rates[1]).toBeCloseTo(want, 6);
+    });
+  }
+});
+
+describe.skipIf(!haveDat)('the early table sync takes no part in the jump charge (CharacterAnimController.syncCommands)', () => {
+  it('Space pressed with D held in a 100 ms frame: the charge starts at the frame\'s own time, power 0', () => {
+    const { cam, anim, tick, clock } = makeRig();
+    cam.handleKeyDown('KeyD', false, false);
+    tick(10);
+    cam.handleKeyDown('Space', false, false);
+    // One 100 ms frame, as main.ts runs it: the camera (and its early sync) first, then update() with the frame's clock.
+    tick(1, 0.1);
+    expect(anim.jumpCharging).toBe(true);
+    expect(anim.jumpPowerAt(clock.now)).toBe(0);
   });
 });

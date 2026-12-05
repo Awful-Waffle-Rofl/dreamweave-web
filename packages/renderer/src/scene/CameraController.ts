@@ -1510,7 +1510,9 @@ export class CameraController {
     // the table state exists and no server move or TurnToHeading (their own
     // turn below / in main.ts) is in charge; the constant key rate stands in
     // without one.
-    const omega = this._controlledByServer || this.headTurnRemaining !== 0 ? null : this.turnOmega?.(keyTurnLeft || keyTurnRight) ?? null;
+    // The mouse turn (its own rate, below) makes the table turn too, so the
+    // table's omega must not be added on top of it.
+    const omega = this._controlledByServer || this.headTurnRemaining !== 0 || this.mouseTurn ? null : this.turnOmega?.() ?? null;
     if (omega !== null) this.playerYaw -= omega * dt;
     else if (keyTurnLeft) this.playerYaw -= turnRate * dt;
     else if (keyTurnRight) this.playerYaw += turnRate * dt;
@@ -1592,12 +1594,12 @@ export class CameraController {
    * The keyboard turn rate the player's motion table holds, rad/s about the
    * vertical axis in the table's sign (TurnRight negative): the sequence
    * omega CSequence::apply_physics @ 00524ab0 turns the body by (see
-   * player/LocalSequenceStep.localTurnOmega), whether or not a turn key is
+   * player/LocalSequenceStep.createLocalTurnOmega), whether or not a turn key is
    * down. null = no table state yet (or in the air, or dead): the held turn
    * key's constant BASE_TURN_RATE stands in. The mouse turn, TurnToHeading
    * and a server move keep their own rates.
    */
-  turnOmega: ((turnKeyHeld: boolean) => number | null) | null = null;
+  turnOmega: (() => number | null) | null = null;
 
   /**
    * The CommandList heads as the motion interpreter holds them

@@ -661,6 +661,25 @@ export class CharacterAnimController {
       return;
     }
 
+    this.applyCommands(input);
+  }
+
+  /**
+   * Put the held keys into the motion table NOW, without the rest of update():
+   * no clock, no jump charge, nothing the dead and airborne early returns do
+   * not already skip. Retail's key handler runs the motion command into the
+   * table when the key goes down, before that frame's UpdatePositionInternal
+   * (CSequence::apply_physics @ 00524ab0 turns the body by the table's omega);
+   * our controller updates after the camera, so the camera calls this first
+   * (player/LocalSequenceStep.createLocalTurnOmega). The per-frame diff makes
+   * the later update() a no-op for what this applied.
+   */
+  syncCommands(input: CameraController): void {
+    if (this.isDead || this.mm.isDead || this._airborne) return;
+    this.applyCommands(input);
+  }
+
+  private applyCommands(input: CameraController): void {
     // An action (a windup, a swing, an emote) or a style change playing does
     // not hold the commands back: GetObjectSequence keeps the playing links
     // and appends the new substate after them (remove_cyclic_anims;

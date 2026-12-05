@@ -18,7 +18,7 @@ import { MotionManager } from '../../packages/renderer/src/animation/MotionManag
 import { CharacterAnimController } from '../../packages/renderer/src/animation/CharacterAnimController.js';
 import { MotionStance } from '../../packages/renderer/src/animation/MotionCommands.js';
 import { CameraController } from '../../packages/renderer/src/scene/CameraController.js';
-import { localSequenceStep, localTurnOmega } from '../../packages/renderer/src/player/LocalSequenceStep.js';
+import { localSequenceStep, createLocalTurnOmega } from '../../packages/renderer/src/player/LocalSequenceStep.js';
 import { maybeStopCompletely } from '../../packages/renderer/src/controllers/StopCompletely.js';
 import { MovementSync, type MovementState, type PlayerPosition } from '../../packages/renderer/src/network/MovementSync.js';
 import { KeybindRegistry } from '../../packages/renderer/src/input/KeybindRegistry.js';
@@ -128,7 +128,7 @@ export function simulateKeys(o: SimOptions): SimResult {
   cam.runRate = o.runRate;
   cam.sequenceStep = (dt, st) => localSequenceStep({ motionManager: mm, update: (d, m) => mm.update(d, m) }, dt, st);
   // main.ts: the keyboard turn takes its rate from the motion table's omega.
-  cam.turnOmega = (held) => localTurnOmega(mm, anim.airborne || anim.dead, held, () => anim.update(0, cam));
+  cam.turnOmega = createLocalTurnOmega(mm, anim, () => cam);
 
   const keybinds = new KeybindRegistry(DEFAULT_KEYBINDS);
   keybinds.setActiveInputMaps(activeInputMaps(o.style === MotionStance.Magic ? CombatMode.Magic : CombatMode.NonCombat));
