@@ -129,8 +129,8 @@ describe('GameUI.portalTunnelRevealPending (main.ts holds the renderer warm-up o
     expect(ui.portalTunnelRevealPending).toBe(false);
   });
 
-  // Login entry gap (owner capture 2026-12-05): the canvas is shown at the end of startGame with nothing
-  // ever drawn into it, so a hidden overlay left the page's #111 behind the built HUD for the whole cap.
+  // Login entry gap (owner capture 2026-12-05): the canvas has never been drawn into (hidden pre-play, or shown but
+  // not yet drawn), so a hidden overlay left the page's #111 behind the built HUD for the whole cap.
   it('a login (the world canvas holds no frame): the overlay is up at the first pass, never hidden', () => {
     const ui = H.ui;
     let presented = false;
@@ -143,6 +143,31 @@ describe('GameUI.portalTunnelRevealPending (main.ts holds the renderer warm-up o
     expect(overlay()?.style.background).toBe('#000');
     expect(ui.portalTunnelRevealPending).toBe(false);
     rig.holdMain = false;
+    H.ui.setUIHost({ gameFov: 90, setViewDistanceRatio: () => {} });
+  });
+
+  it('a login: showPortalSpace mounts the overlay itself, before any tick, and the tick does not mount a second', () => {
+    const ui = H.ui;
+    H.ui.setUIHost({ gameFov: 90, setViewDistanceRatio: () => {}, worldFramePresented: () => false });
+    ui.showPortalSpace();
+    const first = overlay();
+    expect(first).not.toBeNull(); // no frame between the call and the loop's pass shows the page background
+    expect(first?.style.opacity).toBe('');
+    expect(first?.style.background).toBe('#000');
+    ui.teleportTick(performance.now() / 1000);
+    expect(overlay()).toBe(first); // the pass that reports tunnelShown kept the same element
+    expect(document.querySelectorAll('#portal-space-tunnel')).toHaveLength(1);
+    expect(rig.canvases).toHaveLength(1); // one tunnel canvas, not a remount
+    H.ui.setUIHost({ gameFov: 90, setViewDistanceRatio: () => {} });
+  });
+
+  it('an in-game teleport: showPortalSpace mounts nothing until the loop pass', () => {
+    const ui = H.ui;
+    H.ui.setUIHost({ gameFov: 90, setViewDistanceRatio: () => {}, worldFramePresented: () => true });
+    ui.showPortalSpace();
+    expect(overlay()).toBeNull();
+    ui.teleportTick(performance.now() / 1000);
+    expect(overlay()).not.toBeNull();
     H.ui.setUIHost({ gameFov: 90, setViewDistanceRatio: () => {} });
   });
 
@@ -194,6 +219,15 @@ describe('SceneManager.worldFramePresented (the reveal holds the overlay only ov
     expect(draws).toBe(1);
     expect(sm.worldFramePresented).toBe(true);
     sm.setWorldShown(false); // logout
+    expect(sm.worldFramePresented).toBe(false);
+  });
+
+  it('a render with no renderer presents nothing', async () => {
+    const { SceneManager } = await import('../packages/renderer/src/scene/SceneManager.js');
+    const sm = new SceneManager();
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    (sm as any).renderer = null;
+    sm.render();
     expect(sm.worldFramePresented).toBe(false);
   });
 });

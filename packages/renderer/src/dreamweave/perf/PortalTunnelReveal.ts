@@ -64,7 +64,7 @@ export class PortalTunnelReveal {
    * A tunnel mounted in `el`: hide `el` until the tunnel's first frame is drawn, or the cap passes.
    *
    * `worldFrameUp` is whether the world canvas holds a frame to freeze under the hidden overlay.
-   * With none (a login: the canvas was shown at the end of startGame and nothing has drawn into it,
+   * With none (a login: the canvas has never been drawn into, hidden pre-play or shown but not yet drawn,
    * because the world stops drawing the moment the tunnel begins), the overlay shows at once: its
    * opaque black backdrop is all there is to look at, and hiding it put the page's #111 behind the
    * already-built HUD for up to the cap (owner capture 2026-12-05, about 0.38 s).
