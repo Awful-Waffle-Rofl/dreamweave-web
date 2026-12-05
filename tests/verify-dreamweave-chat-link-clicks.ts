@@ -18,9 +18,9 @@ import { loadDomWindow, installDomGlobals } from './_harness/dom.js';
 import { ACFontRenderer } from '../packages/renderer/src/ui/ACFontRenderer.js';
 import type { ACFont, FontCharDesc } from '../packages/dat-parser/src/file-types/ACFont.js';
 import { resetEdition, setEdition } from '../packages/renderer/src/dreamweave/edition.js';
-import { CHAT_TAB_WINDOW_IDS } from '../packages/renderer/src/dreamweave/ui/chatTabs/model.js';
-import { channelLinkSender } from '../packages/renderer/src/dreamweave/ui/chatLinks.js';
-import { chatLinkRects, setChatCoordClickHandler, type ChatCoordClick } from '../packages/renderer/src/dreamweave/ui/chatLinkClicks.js';
+import { CHAT_TAB_WINDOW_IDS, popOut } from '../packages/renderer/src/dreamweave/ui/chatTabs/model.js';
+import { channelLinkSender, coordLinks } from '../packages/renderer/src/dreamweave/ui/chatLinks.js';
+import { canvasPoint, chatLinkRects, setChatCoordClickHandler, type ChatCoordClick } from '../packages/renderer/src/dreamweave/ui/chatLinkClicks.js';
 import { ChatMessageType } from '../packages/shared/src/enums/ChatMessageType.js';
 
 const DOM_GLOBALS = [
@@ -280,6 +280,31 @@ describe('chat links - drawing', () => {
   });
 });
 
+describe('chat links - canvas point', () => {
+  it('maps a client point to canvas pixels through the on-screen box (a HUD scaled to half size)', () => {
+    // 300x10 canvas shown 150x5 at (100, 50): client (175, 52.5) is 75 px right, 2.5 px down = canvas (150, 5).
+    expect(canvasPoint({ left: 100, top: 50, width: 150, height: 5 }, 300, 10, 175, 52.5)).toEqual({ x: 150, y: 5 });
+    // Shown at its pixel size: just the offset.
+    expect(canvasPoint({ left: 100, top: 50, width: 300, height: 10 }, 300, 10, 175, 52.5)).toEqual({ x: 75, y: 2.5 });
+    // No layout (a zero box): 1:1 from the origin.
+    expect(canvasPoint({ left: 0, top: 0, width: 0, height: 0 }, 300, 10, 7, 3)).toEqual({ x: 7, y: 3 });
+  });
+});
+
+describe('chat links - coordinate matches', () => {
+  it('links real pairs, however punctuated, but not one glued to a following letter or digit', () => {
+    const values = (t: string): string[] => coordLinks(t).map((l) => l.value);
+    expect(values('meet at 12.3N, 45.6E')).toEqual(['12.3N, 45.6E']);
+    expect(values('at 0.5S 33.1W now')).toEqual(['0.5S 33.1W']);
+    expect(values('(12.3N, 45.6E).')).toEqual(['12.3N, 45.6E']);
+    expect(values('go 12.3N, 45.6E, then')).toEqual(['12.3N, 45.6E']);
+    // No trailing word boundary in the pattern: the East of "2.5East" would otherwise be a link end.
+    expect(values('1.5N, 2.5East')).toEqual([]);
+    expect(values('1.5N, 2.5Ex')).toEqual([]);
+    expect(values('1.5N, 2.5E2')).toEqual([]);
+  });
+});
+
 describe('chat links - the channel sender argument', () => {
   it('is the bare name, never a speech object; an empty name (your own echo) is no sender', () => {
     expect(channelLinkSender('Ossin')).toEqual({ sender: 'Ossin' });
@@ -345,6 +370,25 @@ describe('chat links - clicks', () => {
     expect(r.entry().value).toBe('/t Ossin, ');
     expect(domWindow.document.activeElement).toBe(r.entry());
     expect(r.floatyEntry(3).value).toBe('');
+  });
+
+  it('tabs on, tab 3 popped out: a click in its log fills that window\'s OWN entry, not the main one', async () => {
+    const r = await buildRig({ flag: true, edition: 'dreamweave' });
+    r.ui.addSystemMessage('[Fellowship] Ossin says, "go"', '#00ff00', ChatMessageType.Fellowship, 0, null, null, { sender: 'Ossin' });
+    r.ui.chatTabsState = popOut(r.ui.chatTabsState, 3);
+    expect(r.ui.chatTabsState.tabs.find((t: Any) => t.id === 3).poppedOut).toBe(true);
+    const row = rowOf(r.logOf(3), 'Ossin says');
+    const p = centre(row);
+    clickAt(row, p.x, p.y);
+    expect(r.floatyEntry(3).value).toBe('/t Ossin, ');
+    expect(domWindow.document.activeElement).toBe(r.floatyEntry(3));
+    expect(r.entry().value).toBe('');
+    // A docked tab's log still resolves to the main entry.
+    r.ui.addSystemMessage('Ossin says, "hi"', '#ffffff', ChatMessageType.Speech, 0, SAY);
+    const mainRow = rowOf(r.logOf('main'), 'Ossin says, "hi"');
+    const q = centre(mainRow);
+    clickAt(mainRow, q.x, q.y);
+    expect(r.entry().value).toBe('/t Ossin, ');
   });
 
   it('tabs off: a click in a floaty window fills THAT window\'s own entry, and the main log\'s fills the main entry', async () => {
@@ -431,6 +475,19 @@ describe('chat links - clicks', () => {
     expect(log.style.cursor).toBe('pointer');
     log.dispatchEvent(new domWindow.MouseEvent('mouseleave'));
     expect(log.style.cursor).toBe('');
+  });
+
+  it('a scroll of the log drops a stale pointer cursor (no mousemove follows when the text moves under a still pointer)', async () => {
+    const r = await buildRig({ flag: true, edition: 'dreamweave' });
+    r.ui.addSystemMessage('Ossin tells you, "hi there"', '#ffffff', ChatMessageType.Tell, 0, TELL);
+    const log = r.logOf('main');
+    const row = rowOf(log, 'Ossin tells you');
+    moveAt(row, 2, 5);
+    expect(log.style.cursor).toBe('pointer');
+    log.dispatchEvent(new domWindow.Event('scroll'));
+    expect(log.style.cursor).toBe('');
+    moveAt(row, 2, 5); // the pointer is still over a link after the scroll: the next move shows it again
+    expect(log.style.cursor).toBe('pointer');
   });
 
   it('one click, one mousemove and one mouseleave listener per log (all five), added at build, none per line', async () => {

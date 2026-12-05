@@ -56,18 +56,28 @@ export function parseChatLinks(json: string | undefined): ChatLink[] {
   } catch { return []; }
 }
 
+/**
+ * A client point as a canvas pixel. The HUD scales uniformly, so a canvas's on-screen box (`box`, from
+ * getBoundingClientRect) can differ from its pixel size: scale by pixels per screen pixel. A zero-sized box
+ * (no layout) maps 1:1.
+ */
+export function canvasPoint(
+  box: { left: number; top: number; width: number; height: number }, canvasW: number, canvasH: number, clientX: number, clientY: number,
+): { x: number; y: number } {
+  const sx = box.width > 0 && canvasW > 0 ? canvasW / box.width : 1;
+  const sy = box.height > 0 && canvasH > 0 ? canvasH / box.height : 1;
+  return { x: (clientX - box.left) * sx, y: (clientY - box.top) * sy };
+}
+
 /** The link under the pointer for `ev` inside `log`, with the canvas it is on. */
 function linkUnder(log: HTMLElement, ev: MouseEvent): ChatLink | null {
   let el = ev.target as HTMLElement | null;
   while (el && el !== log) {
     const rects = rectsByCanvas.get(el);
     if (rects) {
-      const box = el.getBoundingClientRect();
       const canvas = el as HTMLCanvasElement;
-      // The HUD scales uniformly, so a canvas's on-screen size can differ from its pixel size.
-      const sx = box.width > 0 && canvas.width > 0 ? canvas.width / box.width : 1;
-      const sy = box.height > 0 && canvas.height > 0 ? canvas.height / box.height : 1;
-      return linkAt(rects, (ev.clientX - box.left) * sx, (ev.clientY - box.top) * sy);
+      const p = canvasPoint(el.getBoundingClientRect(), canvas.width, canvas.height, ev.clientX, ev.clientY);
+      return linkAt(rects, p.x, p.y);
     }
     el = el.parentElement;
   }
@@ -77,7 +87,7 @@ function linkUnder(log: HTMLElement, ev: MouseEvent): ChatLink | null {
 const installed = new WeakSet<HTMLElement>();
 
 /**
- * One click, one mousemove and one mouseleave listener on `log` (not per line): over a link the cursor is the pointer, and a
+ * One click, one mousemove, one mouseleave and one scroll listener on `log` (not per line): over a link the cursor is the pointer, and a
  * click on a link is stopped (a name goes to `onName`, a coordinate to the settable hook). A click anywhere
  * else is untouched - text selection, focus and drags keep what they do today. Idempotent per element.
  */
@@ -93,6 +103,8 @@ export function installChatLinkListeners(log: HTMLElement, onName: (name: string
   };
   log.addEventListener('mousemove', (ev) => setCursor(linkUnder(log, ev) !== null));
   log.addEventListener('mouseleave', () => setCursor(false));
+  // The text moves under a still pointer when the log scrolls (wheel, scrollbar, a new line): no mousemove follows, so the cursor would go stale.
+  log.addEventListener('scroll', () => setCursor(false));
   log.addEventListener('click', (ev) => {
     const link = linkUnder(log, ev);
     if (!link) return;

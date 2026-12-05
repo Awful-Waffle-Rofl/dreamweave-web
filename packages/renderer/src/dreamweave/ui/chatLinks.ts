@@ -48,10 +48,11 @@ export function senderLinkSpan(text: string, speech: ChatLinkSender | null | und
 /**
  * Every coordinate pair in the line, found by GoArrow's matcher (`findGoCoords`), minus chat false positives:
  * a match that starts inside a longer number ("1234.5N, 67.8E" matching from "234.5N") and a pair with no
- * decimal point at all ("Cooldown 15s 2e remaining").
+ * decimal point at all ("Cooldown 15s 2e remaining"), and a match with a letter or digit straight after it
+ * ("1.5N, 2.5East": the pattern has no trailing word boundary).
  */
 export function coordLinks(text: string): ChatLink[] {
-  return findGoCoords(text).filter(m => !/[\d.]/.test(text.charAt(m.index - 1)) && m.text.includes('.')).map(m => ({ kind: 'coords' as const, start: m.index, length: m.length, value: m.text }));
+  return findGoCoords(text).filter(m => !/[\d.]/.test(text.charAt(m.index - 1)) && !/[A-Za-z0-9]/.test(text.charAt(m.index + m.length)) && m.text.includes('.')).map(m => ({ kind: 'coords' as const, start: m.index, length: m.length, value: m.text }));
 }
 
 /** Name link (if any) plus coordinate links, in line order, with any overlapping link dropped. */
