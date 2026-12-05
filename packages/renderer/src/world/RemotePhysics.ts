@@ -684,6 +684,11 @@ export class RemotePhysicsObject implements PositionHost {
 
   get heading(): number { return headingOfQuat(this.orient); }
 
+  /** The body is still sliding toward a server position (InterpolationManager has nodes queued): a perf freeze must not hold its pose. */
+  get interpolating(): boolean {
+    return this.interp.isInterpolating();
+  }
+
   /** `CPhysicsObj::set_velocity @ 005113f0` — clamped to max_velocity. */
   setVelocity(v: SeqV3): void {
     const l2 = v.x * v.x + v.y * v.y + v.z * v.z;
