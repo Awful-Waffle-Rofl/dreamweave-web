@@ -35,6 +35,23 @@ export const EXIT_PREFLIGHT_SKIP = 10;
 /** A preflight check could not run (an unknown is not a green light). */
 export const EXIT_PREFLIGHT_ERROR = 2;
 export const IDLE_MIN_SECS = 1200;
+/** The env var that lowers (or raises) the idle minimum for one run: `PERF_IDLE_MIN_SECS=0` runs a perf-ab A/B with the owner present (docs/perf-lab.md). */
+export const IDLE_MIN_ENV = 'PERF_IDLE_MIN_SECS';
+/** Why the override in `env` is unusable (the message idleMinSecsFrom throws), or null. A CLI calls this once at start so a bad value stops the run before any lock or login. */
+export function idleOverrideProblem(env: NodeJS.ProcessEnv = process.env): string | null {
+  try { idleMinSecsFrom(env); return null; } catch (e) { return (e as Error).message; }
+}
+/**
+ * The idle minimum in force: `PERF_IDLE_MIN_SECS` when set, else IDLE_MIN_SECS. It must be a plain non-negative finite number of seconds; anything else
+ * (empty, text, negative, NaN, Infinity) throws, because a mistyped override that silently became 0 (`Number('')` is 0) would switch the owner guard off.
+ */
+export function idleMinSecsFrom(env: NodeJS.ProcessEnv = process.env): number {
+  const raw = env[IDLE_MIN_ENV];
+  if (raw === undefined) return IDLE_MIN_SECS;
+  const n = raw.trim() === '' ? NaN : Number(raw);
+  if (!Number.isFinite(n) || n < 0) throw new Error(`${IDLE_MIN_ENV}=${JSON.stringify(raw)} is not a valid idle minimum: give a non-negative number of seconds (0 turns the idle check off for the run), or unset it for the default ${IDLE_MIN_SECS}`);
+  return n;
+}
 export const DEFAULT_PORTS = [3215, 9345];
 export const LIVE_STACK_LOCK = '/tmp/dw-live-stack.lock';
 export const VITEST_LOCK_DIR = '/tmp/acjs-vitest.lock';
@@ -215,7 +232,8 @@ export async function preflight(opts: PreflightOpts = {}): Promise<PreflightResu
   const clock = opts.now ?? Date.now;
   const limitOf = (name: string): number => opts.checkTimeoutMs?.[name] ?? opts.timeoutMs ?? DEFAULT_CHECK_TIMEOUT_MS;
   const overallMs = opts.overallMs ?? DEFAULT_OVERALL_TIMEOUT_MS;
-  const idleMin = opts.idleMinSecs ?? IDLE_MIN_SECS;
+  const idleMin = opts.idleMinSecs ?? idleMinSecsFrom();
+  if (opts.idleMinSecs === undefined && idleMin !== IDLE_MIN_SECS) log(`preflight: idle minimum ${idleMin} s from ${IDLE_MIN_ENV} (default ${IDLE_MIN_SECS} s)`);
   const ports = opts.ports ?? DEFAULT_PORTS;
   const reasons: string[] = [];
   const errors: string[] = [];

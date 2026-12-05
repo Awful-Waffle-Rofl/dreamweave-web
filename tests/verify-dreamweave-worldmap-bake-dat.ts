@@ -12,6 +12,12 @@
  * pass, and of one crop. Changing any bake constant must change these hashes; a new
  * golden must come from a deliberate re-render, with GOLDEN_BAKE_VERSION bumped.
  *
+ *
+ * Bake version 2 (2026-12-05, edge strip fix): the full-map golden below is no longer the prototype's. It was taken
+ * from the module after clampBoundaryTypes; the module at version 1 reproduced the prototype's hash
+ * (80672bcb...), and the two bakes differ in exactly 7235 pixels, all in picture column 0 and rows 4078-4079
+ * (the west and south edge strips). The crop golden is interior and is still the prototype's.
+ *
  * Mutation log (each run against the DAT test, then reverted):
  *   TONE_K 0.82 -> 0.83, SEA_TYPES [18,19,20] -> [18,19], -> [19,20], ROAD_ALPHA 0.85
  *   -> 0.80: each fails the full-map hash.
@@ -25,8 +31,8 @@ import { FULL_SIZE } from '../packages/renderer/src/dreamweave/map/worldMapForma
 import { WORLD_MAP_BAKE_VERSION, bakeWorldMap } from '../packages/renderer/src/dreamweave/map/bake/worldMapBake.ts';
 import { openWorldMapSource } from '../tools/lib/world-map-source.ts';
 
-const GOLDEN_BAKE_VERSION = 1;
-const GOLDEN_FULL_SHA256 = '80672bcbb537726d1b900f43768ae2dfd85ab3462e3a8d775c51e42c2608c132';
+const GOLDEN_BAKE_VERSION = 2;
+const GOLDEN_FULL_SHA256 = '80bd609e2213ea876c9081ad0b39c37d1871ba4df4fdfa4082049d06832ddf30';
 /** 32 x 32 px at (960, 2216): crosses the seam between landblocks x=60 and x=61 (row 115), sea on both sides. */
 const CROP = { x: 960, y: 2216, w: 32, h: 32 };
 const GOLDEN_CROP_SHA256 = 'e19b834bf9cafbfbea464fcef9172b72a0e454d6f46f9fd0a1a3f0577fbdb5f1';
@@ -60,7 +66,7 @@ describe.skipIf(!have)('world map bake against the prototype, whole map', () => 
     expect(GOLDEN_BAKE_VERSION).toBe(WORLD_MAP_BAKE_VERSION);
   });
 
-  it('the full 4080 x 4080 map matches the prototype byte for byte', () => {
+  it('the full 4080 x 4080 map matches the golden byte for byte (the prototype except its edge strips)', () => {
     expect(img.length).toBe(FULL_SIZE * FULL_SIZE * 4);
     expect(createHash('sha256').update(img).digest('hex')).toBe(GOLDEN_FULL_SHA256);
   });

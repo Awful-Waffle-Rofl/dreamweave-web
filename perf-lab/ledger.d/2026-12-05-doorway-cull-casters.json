@@ -1,0 +1,44 @@
+{
+  "id": "doorway-cull-casters",
+  "date": "2026-12-05",
+  "at": "2026-12-05T08:52:57.386Z",
+  "hypothesis": "The doorway rect cull keeps about 300 invisible doorway-held caster parts (NPCs inside shops) in the main pass because of the castShadow keep-rule; hiding them from the main pass while still drawing them into both shadow cascades should cut object draw submission at the town view with no pixel change.",
+  "evidence": [
+    "/home/danie/perf-lab/runs/town-40fps-2/ablate.json objects.hidden -4.95 ms (render.submit -4.675)",
+    "/home/danie/perf-lab/probes/doorway-cull-ab-2026-12-05T01-48-34-024Z-casters-4.json town pose 1317 -> 1022 draws, 295 casters hidden, A-vs-B diff 0"
+  ],
+  "branch": "origin/perf/doorway-cull-casters",
+  "pr": "Awful-Waffle-Rofl/dreamweave-web#197",
+  "base": "8829733c468ecf84fb12fc97b353ef5d2ebf1eff",
+  "cand": "1403cd4c680b39be51a3c3c89d30b474bf79eaef",
+  "result": "runs/night-2026-12-05-doorway-cull-casters/result.json",
+  "label": "night-2026-12-05-doorway-cull-casters",
+  "verdict": "neutral",
+  "perScenario": {
+    "town-40fps": {
+      "verdict": "neutral",
+      "reason": "final look: perf-stats verdict against floor x 1",
+      "deltaMs": -1.6999999284744263,
+      "ci95": [
+        -3.799999952316284,
+        -1.5
+      ],
+      "minDetectableMs": 1.8469646994133355,
+      "sessionsPerArm": 6
+    },
+    "town-noon": {
+      "verdict": "neutral",
+      "reason": "final look: perf-stats verdict against floor x 1",
+      "deltaMs": -1.7249999046325684,
+      "ci95": [
+        -4.099999964237213,
+        -1.4999999403953552
+      ],
+      "minDetectableMs": 2.186348830283496,
+      "sessionsPerArm": 6
+    }
+  },
+  "decision": "accepted",
+  "reason": "owner accepted 2026-12-05: rerun -2.9 ms town-40fps ci95 [-5.0,-2.7] pixels identical; night run -1.7 [-3.8,-1.5]",
+  "exitCode": 0
+}

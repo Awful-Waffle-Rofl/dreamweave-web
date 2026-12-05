@@ -8,6 +8,7 @@ import type { DegradeLod } from './DegradeLod.js';
 import { getPartPlacements, PLACEMENT_RESTING } from './SetupModelGroup.js';
 import { LruMap } from '../utils/LruMap.js';
 import { wavePrefetch } from '../audio/WavePrefetch.js';
+import { elidePart, elidedPartIndices, elidedPartOf } from './ElidedParts.js';
 
 /**
  * SetupModelRenderer — assembles multi-part SetupModel into Three.js Group.
@@ -19,6 +20,9 @@ function poseSetupPart(part: THREE.Object3D, frame: { origin: { x: number; y: nu
   part.position.set(frame.origin.x, frame.origin.z, frame.origin.y);
   part.quaternion.set(-frame.orientation.x, -frame.orientation.z, -frame.orientation.y, frame.orientation.w);
 }
+
+/** Scratch node buildSetupMesh poses a dormant part's placement on (poseSetupPart's maths, no allocation per part). */
+const dormantScratch = new THREE.Object3D();
 
 export class SetupModelRenderer {
   private portalDb: DatDatabase;
@@ -98,16 +102,18 @@ export class SetupModelRenderer {
     buildingPass = false,
     /** DreamWeave perf (ModelRenderer.createMesh `oneProgram`): a server object's opaque double-sided parts draw FrontSide. */
     oneProgram = false,
+    /** DreamWeave perf (ElidedParts, `?elideparts=`): a server object's never-drawn placeholder parts stay out of the scene graph. */
+    elideNeverDrawn = false,
   ): THREE.Group | null {
     // PERF.override-material-share — one object build: an object identical to
     // an earlier one (same override materials in the same order) draws that
     // object's materials, part for part (MaterialFactory.endObjectBuild).
     const factory = (this.modelRenderer as Partial<ModelRenderer>).factory;
-    if ((!perPartTextureOverrides && !paletteColors) || !factory) return this.buildSetupMesh(setupId, placementKey, partChanges, perPartTextureOverrides, paletteColors, buildingPass, oneProgram);
+    if ((!perPartTextureOverrides && !paletteColors) || !factory) return this.buildSetupMesh(setupId, placementKey, partChanges, perPartTextureOverrides, paletteColors, buildingPass, oneProgram, elideNeverDrawn);
     factory.beginObjectBuild();
     let group: THREE.Group | null = null;
     try {
-      group = this.buildSetupMesh(setupId, placementKey, partChanges, perPartTextureOverrides, paletteColors, buildingPass, oneProgram);
+      group = this.buildSetupMesh(setupId, placementKey, partChanges, perPartTextureOverrides, paletteColors, buildingPass, oneProgram, elideNeverDrawn);
     } finally {
       factory.endObjectBuild(group);
     }
@@ -122,6 +128,7 @@ export class SetupModelRenderer {
     paletteColors: number[] | undefined,
     buildingPass: boolean,
     oneProgram: boolean,
+    elideNeverDrawn: boolean,
   ): THREE.Group | null {
     const setup = this.loadSetupModel(setupId);
     if (!setup || setup.parts.length === 0) return null;
@@ -134,9 +141,36 @@ export class SetupModelRenderer {
     // Create a Three.js Object3D for each part
     const partObjects: (THREE.Object3D | null)[] = [];
 
+    // A part the setup hangs something on is never dormant: a held item attaches by holding location
+    // (main.ts attachWieldedToCreature) and a connection point is the same kind of anchor. 380 holding or
+    // connection points in the dat sit on a never-drawn part (setup 0x020006a3's hands, for one).
+    let anchored: Set<number> | null = null;
+    if (elideNeverDrawn && this.degradeLod) {
+      anchored = new Set<number>();
+      for (const loc of setup.holdingLocations.values()) anchored.add(loc.partId);
+      for (const loc of setup.connectionPoints.values()) anchored.add(loc.partId);
+    }
+
     for (const placement of placements) {
       // Check for part replacement via AnimPartChange
       const gfxObjId = partChanges?.get(placement.partIndex) ?? placement.gfxObjId;
+
+      // ElidedParts: a part that can never draw (DegradeLod.neverDrawn) is recorded, not built. No mesh, no
+      // DegradeLod registration, no node for the matrix walk; the node comes from materializePart if an emitter
+      // needs it. The effective GfxObj decides: a placeholder an ObjDesc swaps for a real part is built.
+      if (anchored && !anchored.has(placement.partIndex) && this.degradeLod!.neverDrawn(gfxObjId)) {
+        poseSetupPart(dormantScratch, placement.frame);
+        dormantScratch.scale.set(1, 1, 1);
+        if (placement.scale) dormantScratch.scale.set(placement.scale.x, placement.scale.z, placement.scale.y);
+        elidePart(group, placement.partIndex, {
+          gfxObjId,
+          position: dormantScratch.position.clone(),
+          quaternion: dormantScratch.quaternion.clone(),
+          scale: placement.scale ? dormantScratch.scale.clone() : null,
+        });
+        partObjects.push(null);
+        continue;
+      }
 
       // Get texture overrides for THIS specific part only (per ACE/ACViewer behavior)
       const partTexOverrides = perPartTextureOverrides?.get(placement.partIndex);
@@ -186,6 +220,32 @@ export class SetupModelRenderer {
   }
 
   /**
+   * ElidedParts: give `target` (an Object3D.clone of `source`, which carries no dormant records) the parts `source` holds
+   * dormant, built in full. Retail's CPartArray::GetBoundingBox (@ 00518ef0) grows its box over every non-null part
+   * whatever it draws, and the examine figure frames itself from that box, so a figure cloned from an elided mesh must
+   * hold the same parts the old build had (the examine camera for setup 0x02000d7d moves 1.57 m without them). The
+   * part is not registered with DegradeLod and draws nothing (it never could); the figure's poser poses it like any
+   * `part_N`.
+   */
+  restoreDormantParts(source: THREE.Object3D, target: THREE.Object3D): number {
+    let restored = 0;
+    for (const index of elidedPartIndices(source)) {
+      const rec = elidedPartOf(source, index);
+      if (!rec || target.getObjectByName(`part_${index}`)) continue;
+      const part = this.modelRenderer.createMesh(rec.gfxObjId);
+      if (!part) continue;
+      part.name = `part_${index}`;
+      part.userData.gfxObjId = rec.gfxObjId;
+      part.position.copy(rec.position);
+      part.quaternion.copy(rec.quaternion);
+      if (rec.scale) part.scale.copy(rec.scale);
+      target.add(part);
+      restored++;
+    }
+    return restored;
+  }
+
+  /**
    * CPhysicsObj::SetPlacementFrame on a built setup mesh: every part moves to
    * the placement's frame (a missing placement falls back to Default, as
    * getPartPlacements does). Parts are found by their `part_<index>` names.
@@ -195,7 +255,14 @@ export class SetupModelRenderer {
     if (!setup) return false;
     for (const placement of getPartPlacements(setup, placementKey)) {
       const part = group.getObjectByName(`part_${placement.partIndex}`);
-      if (part && part.parent === group) poseSetupPart(part, placement.frame);
+      if (part && part.parent === group) { poseSetupPart(part, placement.frame); continue; }
+      // A dormant part holds the pose a later materializePart starts from.
+      const rec = elidedPartOf(group, placement.partIndex);
+      if (rec) {
+        poseSetupPart(dormantScratch, placement.frame);
+        rec.position.copy(dormantScratch.position);
+        rec.quaternion.copy(dormantScratch.quaternion);
+      }
     }
     return true;
   }

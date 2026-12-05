@@ -3,8 +3,8 @@
  *
  * - deploy/web/env/dreamweave(-stage).json name no external game-data host, resolve to datSet null,
  *   point sourceUrl at the fork and switch automation off.
- * - The DreamWeave CSP connect-src is exactly 'self', the relay's wss origin, the two mega hosts and (step F4)
- *   the character catalog's origin, from BOTH implementations (the Caddy image's entrypoint.sh and the static
+ * - The DreamWeave CSP connect-src is exactly 'self', the relay's wss origin, the two mega hosts, archive.org (the
+ *   fallback copy of the game-file zip) and (step F4) the character catalog's origin, from BOTH implementations (the Caddy image's entrypoint.sh and the static
  *   release's buildCsp).
  * - The launcher lists DreamWeave only, without probing a bridge, and has no Custom... entry.
  * - With features.automation off, the agent API, the plugin commands (/ub, /vt, /mt, /goarrow,
@@ -42,7 +42,7 @@ const ENVS = [
   { file: 'deploy/web/env/dreamweave-stage.json', relay: 'wss://web-stage.acdreamweave.com/relay', catalog: 'https://www-stage.acdreamweave.com/api/web/chargen' },
 ] as const;
 const FORK = 'https://github.com/Awful-Waffle-Rofl/dreamweave-web';
-const CONNECT_ALLOWLIST = (relay: string, catalog: string) => ["'self'", new URL(relay).origin, 'https://g.api.mega.co.nz', 'https://*.userstorage.mega.co.nz', new URL(catalog).origin];
+const CONNECT_ALLOWLIST = (relay: string, catalog: string) => ["'self'", new URL(relay).origin, 'https://g.api.mega.co.nz', 'https://*.userstorage.mega.co.nz', 'https://archive.org', new URL(catalog).origin];
 const connectOf = (csp: string) => /connect-src ([^;]+);/.exec(csp)![1].split(' ');
 const frameOf = (csp: string) => /frame-src ([^;]+)/.exec(csp)?.[1] ?? null;
 
@@ -118,8 +118,8 @@ describe('the DreamWeave CSP', () => {
     });
   }
 
-  it('the mega hosts are the constants the config module exports', () => {
-    expect(DREAMWEAVE_CONNECT_EXTRA).toEqual(['https://g.api.mega.co.nz', 'https://*.userstorage.mega.co.nz']);
+  it('the mega hosts and archive.org are the constants the config module exports', () => {
+    expect(DREAMWEAVE_CONNECT_EXTRA).toEqual(['https://g.api.mega.co.nz', 'https://*.userstorage.mega.co.nz', 'https://archive.org']);
   });
 
   it('upstream\'s CSP is unchanged (still lists the DAT host and wss:)', () => {
@@ -170,7 +170,7 @@ describe('the DreamWeave CSP', () => {
 
     it('step F4: a same-origin catalog path adds no origin; a non-https or protocol-relative catalog URL is refused', () => {
       const same = run({ ACJS_ENV: 'dreamweave', ACJS_CHARGEN_CATALOG_URL: '/api/web/chargen' });
-      expect(connectOf(same.csp)).toEqual(["'self'", 'wss://web.acdreamweave.com', 'https://g.api.mega.co.nz', 'https://*.userstorage.mega.co.nz']);
+      expect(connectOf(same.csp)).toEqual(["'self'", 'wss://web.acdreamweave.com', 'https://g.api.mega.co.nz', 'https://*.userstorage.mega.co.nz', 'https://archive.org']);
       expect(frameOf(same.csp)).toBeNull(); // a same-origin catalog needs no frame-src
       expect(same.config.chargenCatalogUrl).toBe('/api/web/chargen');
       for (const bad of CATALOG_REFUSED) {

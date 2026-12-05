@@ -14,6 +14,7 @@ import {
   CORNERS, FRAME_BORDER, FRAME_FILL, FRAME_ROWS_UNLOCKED, GRIP_SIZE, KNOB_FACE, KNOB_LIGHT, KNOB_SHADE, RADAR_FRAME_WIDTH, frameShadow,
 } from '../../ui/radar/SquareRadar.ts';
 import { mapCoordinateText } from '../../ui/MapMarkers.ts';
+import { PinMapList, type PinMapListSource } from '../pins/pinMapList.ts';
 import { pixelToCoords, type LandscapeMarker, type LandscapeMarkerType } from '../../ui/maps/landscapeMapModel.ts';
 import { TOWN_SPRITE_PATHS, MapView, type MapHouse, type MapPin, type MapViewDeps } from './MapView.ts';
 import { applyMapCursor } from '../pins/pinCursor.ts';
@@ -146,6 +147,8 @@ export class WorldMapWindow {
   private pose: Pose | null = null;
   private house: MapHouse | null = null;
   private pinsLatest: readonly MapPin[] | null = null;
+  private pinSource: PinMapListSource | null = null;
+  private pinList: PinMapList | null = null;
   private dragging = false;
   private query = '';
   private unsubStore: (() => void) | null = null;
@@ -237,6 +240,7 @@ export class WorldMapWindow {
     this.view = null;
     root.remove();
     this.root = null;
+    this.pinList = null;
     this.els = null;
     this.lastAtText = '';
     this.lastNearText = '';
@@ -261,6 +265,15 @@ export class WorldMapWindow {
     this.pinsLatest = pins;
     this.view?.setPins(pins);
   }
+
+  /** DreamWeave world pins: the sidebar pin list's source (null while there is no pins session). */
+  setPinList(src: PinMapListSource | null): void {
+    this.pinSource = src;
+    this.pinList?.setSource(src);
+  }
+
+  /** Re-reads the pin list; rebuilds only when the source's version moved. */
+  refreshPinList(): void { this.pinList?.update(); }
 
   setHouse(house: MapHouse | null): void {
     this.house = house;
@@ -404,6 +417,11 @@ export class WorldMapWindow {
     hits.dataset.worldMapHits = '';
     findBox.append(search, hits);
     side.appendChild(findBox);
+
+    const pinList = new PinMapList(this.doc, { centreOn: (c) => this.view?.centerOn(c), muted: MUTED });
+    pinList.setSource(this.pinSource);
+    this.pinList = pinList;
+    side.appendChild(pinList.el);
 
     side.appendChild(this.el('div', 'margin-top:auto;font-size:12px;color:#8f7c55;line-height:1.5;', 'Scroll to zoom, drag to pan. Dragging releases the lock.'));
 

@@ -11,7 +11,7 @@
       "fidelity": "transparent",
       "scenarios": ["town-40fps", "town-noon"],
       "screen": "objects.hidden",
-      "status": "queued",
+      "status": "done",
       "branch": "origin/perf/doorway-cull-casters",
       "base": "8829733c",
       "pr": "Awful-Waffle-Rofl/dreamweave-web#197"
@@ -26,14 +26,14 @@
       "fidelity": "transparent",
       "scenarios": ["town-40fps", "town-noon"],
       "screen": "objects.hidden",
-      "status": "queued",
+      "status": "done",
       "branch": "origin/perf/object-one-program",
       "base": "17b41c8c",
       "pr": "Awful-Waffle-Rofl/dreamweave-web#211"
     },
     {
       "id": "npc-lod-earlier",
-      "statement": "Capping the Degrade Distance for creature parts at 20 m drops distant NPCs to lower dat degrade levels sooner, removing about 170 of 578 object draws at the town view (NPCs there are 64-136 m away, 5-12 px tall); a visible fidelity trade.",
+      "statement": "Capping the Degrade Distance for creature parts at 20 m drops distant NPCs to lower dat degrade levels sooner, removing about 170 of 578 object draws at the town view (NPCs there are 64-136 m away, 5-12 px tall); a visible fidelity trade. Shelved 2026-12-05: the night measured neutral (town-40fps -1.60 ms, ci95 [-1.80, 0.40]; crowd-npcs -0.35 ms, ci95 [-0.50, 0.10]; both ranges cross zero) and the owner rejected it; PR #217 closed.",
       "evidence": [
         "/home/danie/perf-lab/runs/town-40fps-2/ablate.json objects.hidden -4.95 ms (render.submit -4.675)",
         "tools/probe-npc-lod.ts on origin/perf/npc-lod-earlier 47ac1729: pass draws 1311 -> 1141 at cap 20 m"
@@ -41,21 +41,21 @@
       "fidelity": "tradeoff",
       "scenarios": ["town-40fps", "crowd-npcs"],
       "screen": "objects.hidden",
-      "status": "queued",
+      "status": "shelved",
       "branch": "origin/perf/npc-lod-earlier",
       "base": "390cc818",
       "pr": "Awful-Waffle-Rofl/dreamweave-web#217"
     },
     {
       "id": "anim-freeze-far",
-      "statement": "Idle (NonCombat Ready) creatures more than 20 m from the camera hold their pose instead of advancing animation; the owner expects distant breathing idles to be unnoticeable. Built at the owner's request although the microbenchmark predicts about 0.1-0.25 ms, likely neutral at the A/B floor; a visible fidelity trade.",
+      "statement": "SUPERSEDED by the retail 96 m activity gate (dreamweave-web#233, dreamweave/perf/activityGate.ts), which removed this 20 m freeze. Was: idle (NonCombat Ready) creatures more than 20 m from the camera hold their pose instead of advancing animation; the owner expects distant breathing idles to be unnoticeable. Built at the owner's request although the microbenchmark predicts about 0.1-0.25 ms, likely neutral at the A/B floor; a visible fidelity trade.",
       "evidence": [
         "tools/bench-anim-idle.ts on origin/perf/anim-freeze-far f21edb8a: 4.21 us per NPC-frame, 0.088 ms for 21 NPCs",
         "/home/danie/perf-lab/runs/town-40fps-1/ablate.json objects.anim work -0.60 ms, neutral"
       ],
       "fidelity": "tradeoff",
       "scenarios": ["crowd-npcs", "town-40fps"],
-      "status": "queued",
+      "status": "shelved",
       "branch": "origin/perf/anim-freeze-far",
       "base": "cb2d9efb",
       "pr": "Awful-Waffle-Rofl/dreamweave-web#221"

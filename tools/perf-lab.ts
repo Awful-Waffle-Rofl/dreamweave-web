@@ -8,7 +8,9 @@
  *   npx tsx tools/perf-lab.ts report --night <yyyy-mm-dd>
  *
  * The runner takes NO live-stack lock and runs no preflight: each perf-ab child does both per session, and a nested flock would
- * deadlock for 600 s (plan section 5). One candidate runs at a time. Exit codes: 0 ok, 3 check failed, 64 usage.
+ * deadlock for 600 s (plan section 5). One candidate runs at a time. Exit codes: 0 ok, 3 check failed, 4 already filed, 64 usage.
+ * ledger check searches ledger.d AND perf-lab/backlog.json: 3 = shelved or rejected (ledger decision, or a backlog entry with status shelved),
+ * 4 = a backlog entry with any other status (idea, queued, done) already holds the idea; the message gives its id, status, branch and PR.
  * night reads each child's result.json for every exit code except 10 (preflight skip: wait --skip-wait-min and retry the same candidate).
  * An attempt is FAILED when there is no readable result (verdict "error"), the run was interrupted, or the verdict is not-comparable or
  * undecidable (nothing was measured about the idea): its ledger entry is written, its backlog entry stays queued for the next night, and
@@ -32,11 +34,12 @@ import { existsSync, linkSync, mkdirSync, readFileSync, readdirSync, renameSync,
 import { homedir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { DEFAULT_AA_BUDGET_MIN, DEFAULT_BUDGET_MIN } from './lib/perf-ab-lib.ts';
-import { EXIT_PREFLIGHT_SKIP } from './lib/perf-preflight.ts';
+import { EXIT_PREFLIGHT_SKIP, IDLE_MIN_ENV } from './lib/perf-preflight.ts';
 import { BACKLOG_FILE, readBacklog, realNames, validateBacklog, writeBacklogAtomic, type BacklogEntry, type BacklogFile } from './lib/perf-lab-backlog.ts';
 import { PERF_LAB_DIR } from './lib/perf-scenario.ts';
 
 export const EXIT_CHECK_FAILED = 3;
+export const EXIT_ALREADY_FILED = 4;
 export const EXIT_USAGE = 64;
 export const LEDGER_DIR = join(PERF_LAB_DIR, 'ledger.d');
 export const LAB_HOME = join(homedir(), 'perf-lab');
@@ -167,6 +170,42 @@ export function ledgerCheck(query: string, opts: { retry?: boolean; why?: string
     return { code: 0, blocking, message: `retrying (${opts.why}); prior: ${blocking.map((e) => `${e.id} ${e.decision} on ${e.date}: ${e.reason}`).join(' | ')}` };
   }
   return { code: EXIT_CHECK_FAILED, blocking, message: `refused: ${blocking.map((e) => `${e.id} was ${e.decision} on ${e.date}: ${e.reason || '(no reason)'}`).join(' | ')} (use --retry --why "<reason>" to run it again)` };
+}
+
+/**
+ * ledgerCheck plus perf-lab/backlog.json: a shelved backlog entry blocks like a ledger one (3; --retry --why lifts it), and any idea, queued or done
+ * entry that matches is reported with 4 even when a retry lifted a shelved match, because --retry only lifts blocks, never the already-filed report.
+ * An unreadable or malformed backlog.json is EXIT_USAGE: the check cannot be trusted without it.
+ */
+export function ledgerBacklogCheck(query: string, opts: { retry?: boolean; why?: string; dir?: string; exact?: boolean; backlogFile?: string } = {}): CheckResult & { filed: BacklogEntry[] } {
+  const led = ledgerCheck(query, opts);
+  if (!query.trim()) return { ...led, filed: [] };
+  const file = opts.backlogFile ?? BACKLOG_FILE;
+  let entries: BacklogEntry[];
+  try {
+    const raw = readBacklog(file) as Partial<BacklogFile> | null;
+    if (!raw || !Array.isArray(raw.entries)) throw new Error('no entries array');
+    entries = raw.entries;
+  } catch (e) { return { code: EXIT_USAGE, blocking: [], filed: [], message: `backlog unreadable: ${file}: ${(e as Error).message}` }; }
+  const q = query.toLowerCase();
+  const hits = entries.filter((e) => e.id === query || (!opts.exact && typeof e.statement === 'string' && e.statement.toLowerCase().includes(q)));
+  if (hits.length === 0) return { ...led, filed: [] };
+  const describe = (e: BacklogEntry): string => `${e.id} is in the backlog as ${e.status} (branch ${e.branch ?? 'n/a'}, PR ${e.pr ?? 'n/a'})`;
+  const shelved = hits.filter((e) => e.status === 'shelved');
+  const filed = hits.filter((e) => e.status !== 'shelved');
+  const note = hits.map(describe).join(' | ');
+  if (led.code === EXIT_USAGE) return { ...led, filed };
+  if (led.code === EXIT_CHECK_FAILED) return { ...led, filed, message: `${led.message} | ${note}` };
+  if (shelved.length && !opts.retry) return { code: EXIT_CHECK_FAILED, blocking: led.blocking, filed, message: `refused: ${note} (use --retry --why "<reason>" to run it again)` };
+  if (shelved.length && !opts.why?.trim()) return { code: EXIT_USAGE, blocking: led.blocking, filed, message: '--retry needs --why "<reason>"' };
+  const retried = shelved.length || led.blocking.length ? `retrying (${opts.why}); ` : '';
+  if (filed.length) {
+    const advice = filed.every((e) => e.status === 'done')
+      ? 'already built and measured (see its PR/ledger verdict); file a new idea only with a reason the earlier run did not have (retryWhy)'
+      : 'already filed; extend that entry instead of filing a duplicate';
+    return { code: EXIT_ALREADY_FILED, blocking: led.blocking, filed, message: `${retried}${advice}: ${note}; ledger: ${led.message}` };
+  }
+  return { code: 0, blocking: led.blocking, filed, message: `retrying (${opts.why}); prior: ${note}` };
 }
 
 export function ledgerDecide(id: string, decision: string, reason: string, dir = LEDGER_DIR): { code: number; message: string } {
@@ -746,7 +785,16 @@ function parseFlags(argv: string[], boolFlags: string[]): { pos: string[]; flags
   return { pos, flags };
 }
 
-export async function main(argv: string[], deps: Partial<NightDeps> = {}, dirs: { backlogFile?: string; ledgerDir?: string; nightsDir?: string } = {}): Promise<number> {
+/**
+ * A night is unattended, so it must not inherit the owner-present idle override: a PERF_IDLE_MIN_SECS left exported from a daytime A/B would switch the owner
+ * guard off for every child of the whole night (they inherit the environment). The night refuses to start while it is set, whatever its value.
+ */
+export function nightIdleOverrideRefusal(env: NodeJS.ProcessEnv = process.env): string | null {
+  if (env[IDLE_MIN_ENV] === undefined) return null;
+  return `refused: ${IDLE_MIN_ENV} is set (${JSON.stringify(env[IDLE_MIN_ENV])}). It lowers the owner-present idle check for one command and would reach every child of this unattended night. Unset it (\`unset ${IDLE_MIN_ENV}\`) and start the night again`;
+}
+
+export async function main(argv: string[], deps: Partial<NightDeps> = {}, dirs: { backlogFile?: string; ledgerDir?: string; nightsDir?: string } = {}, env: NodeJS.ProcessEnv = process.env): Promise<number> {
   const log = deps.log ?? ((s: string) => console.log(s));
   const backlogFile = dirs.backlogFile ?? BACKLOG_FILE;
   const ledgerDir = dirs.ledgerDir ?? LEDGER_DIR;
@@ -762,7 +810,7 @@ export async function main(argv: string[], deps: Partial<NightDeps> = {}, dirs: 
     if (cmd === 'ledger' && rest[0] === 'check') {
       const { pos, flags } = parseFlags(rest.slice(1), ['retry']);
       if (pos.length !== 1) throw new Error('ledger check <id|text>');
-      const r = ledgerCheck(pos[0], { retry: flags.has('retry'), why: typeof flags.get('why') === 'string' ? (flags.get('why') as string) : undefined, dir: ledgerDir });
+      const r = ledgerBacklogCheck(pos[0], { retry: flags.has('retry'), why: typeof flags.get('why') === 'string' ? (flags.get('why') as string) : undefined, dir: ledgerDir, backlogFile });
       log(r.message);
       if (r.code === 0) for (const b of r.blocking) log(JSON.stringify(b, null, 2));
       return r.code;
@@ -775,6 +823,8 @@ export async function main(argv: string[], deps: Partial<NightDeps> = {}, dirs: 
       return r.code;
     }
     if (cmd === 'night') {
+      const refusal = nightIdleOverrideRefusal(env);
+      if (refusal) { log(`perf-lab night: ${refusal}`); return EXIT_USAGE; }
       const { pos, flags } = parseFlags(rest, ['dry-run', 'yes', 'no-floors']);
       if (pos.length) throw new Error(`unexpected argument '${pos[0]}'`);
       const num = (k: string, d: number): number => { const v = flags.get(k); if (v === undefined) return d; const n = Number(v); if (!Number.isFinite(n) || n < 0) throw new Error(`--${k} must be a non-negative number`); return n; };

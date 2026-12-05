@@ -10,8 +10,11 @@ Read `NOTICE.md` for what this fork is and is not.
 - `gh` defaults to the UPSTREAM repo here. Every `gh pr create` / `gh pr view` / `gh pr merge` must pass
   `--repo Awful-Waffle-Rofl/dreamweave-web` (and `--base main` on create), or it targets jakemmarsh/webac.
 - DreamWeave never hosts, streams or bundles the game's dat files, and never uses webAC's dat CDN. Players
-  either download the community archive from mega.nz in their own browser after consenting, or pick their
-  own files. No dat or game-file request before that consent.
+  either download the community archive in their own browser after consenting (from mega.nz, or from its
+  copy at archive.org when mega fails or is slow), or pick their own files. No dat or game-file request
+  before that consent. The archive.org copy is read in full by one GET that is cancelled at
+  `MEGA_ARCHIVE.forbiddenFromOffset`: no byte at or past it may reach any buffer that is written, hashed or
+  kept (`files/archiveStream.ts`).
 - One owner-approved exception (2026-11-29): the character-creation preview set. DreamWeave hosts, on its
   own server and outside git, only the portal.dat entries the character creator's paper doll reads
   (heritage and body setups, starter clothing, hair, face and skin palettes and their textures), built by
@@ -82,7 +85,9 @@ Read `NOTICE.md` for what this fork is and is not.
   available for new work: to make wiring in `main.ts` testable, extract the logic into a function and call it.
 - After moving code out of `main.ts` or `GameUI.ts`, run `tests/verify-orphan-imports-dropped.ts` locally before
   pushing: it fails on any import the move left unused, and `tsc --noEmit` does not catch that
-  [obs dreamweave-web#227, CI test (1) on 14f02ba1].
+  [obs dreamweave-web#227, CI test (1) on 14f02ba1]. It is a vitest file, so run it with
+  `npx vitest run tests/verify-orphan-imports-dropped.ts`; `npx tsx` on it fails with `__dirname is not defined`
+  (`tests/verify-orphan-imports-dropped.ts:18`) [obs `npx tsx tests/verify-orphan-imports-dropped.ts`, 2026-12-05].
 - `tests/verify-no-random-in-gameplay.ts` scans source lines for `Math.random`, so even a COMMENT containing
   that token trips it outside the approved directories.
 - `tests/verify-bridge-egress.ts` "late reply to an earlier socket" is timing-sensitive under load; rerun it

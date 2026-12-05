@@ -3,6 +3,7 @@ import type { DatDatabase } from '@ac/dat-parser/DatDatabase.js';
 import type { Frame } from '@ac/dat-parser/file-types/Frame.js';
 import { MotionManager } from './MotionManager.js';
 import type { SequenceMotion } from './SequenceFrame.js';
+import { setPartHost, type PartHost } from '../models/ElidedParts.js';
 
 /**
  * Collect a setup group's DIRECT `part_N` children, indexed by N (holes are
@@ -61,10 +62,15 @@ export class AnimatedEntity {
   group: THREE.Group;
   readonly motionManager: MotionManager;
   private partObjects: THREE.Object3D[] = [];
-  /** Counts collectParts() calls: the part objects the pose lands on change with it (a rebind, a refresh). */
-  private partsEpoch = 0;
-  /** partsEpoch when update() last posed the parts (-1: never). */
-  private posedEpoch = -1;
+
+  /**
+   * ElidedParts: a dormant part that becomes a node mid-life (an emitter rides it) joins this entity's part array
+   * already posed from the sequence's current frame, so it follows the animation from then on.
+   */
+  private readonly partHost: PartHost = {
+    frameOf: (index) => this.motionManager.getPartTransforms()[index],
+    partAdded: (index, node) => { this.partObjects[index] = node; },
+  };
 
   constructor(group: THREE.Group, portalDb: DatDatabase) {
     this.group = group;
@@ -72,6 +78,7 @@ export class AnimatedEntity {
 
     // Collect part children sorted by part index
     this.collectParts();
+    setPartHost(group, this.partHost);
   }
 
   /**
@@ -93,7 +100,6 @@ export class AnimatedEntity {
    */
   update(deltaTime: number, motion?: SequenceMotion): void {
     this.motionManager.update(deltaTime, motion);
-    this.posedEpoch = this.partsEpoch;
 
     const transforms = this.motionManager.getPartTransforms();
     if (transforms.length === 0) return;
@@ -102,13 +108,17 @@ export class AnimatedEntity {
   }
 
   /**
-   * Whether skipping update() leaves the parts showing the pose the sequence holds: the sequence is the plain idle
-   * (Ready) cycle (MotionManager.isIdleCycle), and the part objects now in the group are the ones update() last posed
-   * (never after a rebind or refreshParts, whose new parts stand in the rest pose until the next update).
-   * dreamweave/perf/animFreeze.ts reads it.
+   * Pose the parts from the sequence's CURRENT frame without advancing it: no step, no hooks, no root motion.
+   * Retail does this on every `CPhysicsObj::set_frame` / `add_obj_to_cell` / `InitObjectEnd` (`CPartArray::SetFrame @ 00519310`
+   * -> `UpdateParts @ 005190f0` reads `CSequence::get_curr_animframe @ 00524970`, the placement frame only when the sequence has
+   * no animation), and `DoObjDescChanges @ 00519210` swaps the parts but leaves the sequence, so a rebuilt part shows the
+   * pose the object already had. An object the 96 m activity gate holds inactive never reaches `update()`, so the creation and
+   * the appearance rebuild pose it through this.
    */
-  get idleFreezable(): boolean {
-    return this.posedEpoch === this.partsEpoch && this.motionManager.isIdleCycle;
+  poseCurrent(): void {
+    const transforms = this.motionManager.getPartTransforms();
+    if (transforms.length === 0) return;
+    this.applyPartTransforms(transforms);
   }
 
   /**
@@ -137,8 +147,10 @@ export class AnimatedEntity {
    * group and the visible character slides around in its rest pose.
    */
   rebind(group: THREE.Group): void {
+    setPartHost(this.group, null);
     this.group = group;
     this.collectParts();
+    setPartHost(group, this.partHost);
   }
 
   /**
@@ -154,6 +166,5 @@ export class AnimatedEntity {
   private collectParts(): void {
     // Parts are named 'part_0', 'part_1', etc.
     this.partObjects = collectPartObjects(this.group).map((p) => p ?? null!);
-    this.partsEpoch++;
   }
 }
