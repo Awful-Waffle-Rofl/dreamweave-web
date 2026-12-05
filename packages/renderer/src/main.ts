@@ -237,6 +237,8 @@ import { gatherLoadout, type LoadoutGame } from './agent/macro/defaultLoadout.js
 import { NavLinesOverlay, routeNavPoints } from './scene/NavLines.js';
 import { QuestStatusFeed } from './dreamweave/quests/questStatusFeed.js';
 import { wirePins, type PinsSession } from './dreamweave/pins/wirePins.js';
+import { PinBeamOverlay } from './dreamweave/pins/PinBeamOverlay.js';
+import { isInteriorCell } from './dreamweave/pins/pinPlacement.js';
 import { ThreadZoneFeed } from './dreamweave/autoplay/threadZone.js';
 import { AutoPlayController, type RoutePoint } from './dreamweave/autoplay/controller.js';
 import { routePointsToRender } from './dreamweave/autoplay/routeRender.js';
@@ -21444,6 +21446,23 @@ async function main() {
     sceneManager.scene.add(warm);
     rendererWarmup?.precompile(warm);
   }
+  // DreamWeave world pins (dreamweave/pins): light beams over the player's pins, updated every frame (a beam's width and a far
+  // beam's place follow the camera) under the quest markers' gate. Hidden while the viewer is indoors; no pins draws nothing.
+  const pinBeams = new PinBeamOverlay(sceneManager.scene);
+  const pinViewer = { x: 0, y: 0, z: 0 };
+  const pinViewerTmp = new THREE.Vector3();
+  function updatePinBeams(): void {
+    const store = pinsSession?.store;
+    if (!isDreamWeave() || !store || !store.enabled || !gameStarted || !serverObjectManager
+      || gameUI.worldHiddenByPortalSpace || teleportBusy.value) { pinBeams.clear(); return; }
+    const selfMesh = serverObjectManager.getObject(aceCharGuid ?? myPlayerGuid ?? 0)?.mesh;
+    if (selfMesh) {
+      selfMesh.getWorldPosition(pinViewerTmp);
+      pinViewer.x = pinViewerTmp.x; pinViewer.y = pinViewerTmp.y; pinViewer.z = pinViewerTmp.z;
+    } else { pinViewer.x = playerWorldX; pinViewer.y = playerFeetY; pinViewer.z = playerWorldZ; }
+    const indoors = playerInDungeon || isInteriorCell(currentSurfaceCellId >>> 0);
+    pinBeams.update(store.entries(), pinViewer, indoors, sceneManager.camera);
+  }
   // Auto-play Patrol's ground markers (dreamweave/autoplay/PatrolMarkerOverlay.ts): the route's next points, placed at
   // most four times a second in render axes (the agentNav toWorld math), on the terrain outdoors or the route's own height.
   const patrolMarkers = new PatrolMarkerOverlay(sceneManager.scene);
@@ -21531,7 +21550,7 @@ async function main() {
     const now = frameClock.next(frameTime, workStart);
     if (draw) updateNavLines(now);
     framePhases.mark(PHASE.nav);
-    if (draw) { updateNametags(now); updateQuestMarkers(now); updatePatrolMarkers(now); goArrow?.frame(); }
+    if (draw) { updateNametags(now); updateQuestMarkers(now); updatePinBeams(); updatePatrolMarkers(now); goArrow?.frame(); }
     framePhases.mark(PHASE.tags);
     // The automation tick marks its own phases (agent, routine, ub, mag).
     if (agentFrameTick && now - agentTickAt >= 100) { agentTickAt = now; agentFrameTick(frameMark, frameRoutineParts); }
