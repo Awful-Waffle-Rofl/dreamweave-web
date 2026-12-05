@@ -18,13 +18,13 @@ import {
 import { cmdCheck, cmdImport, cmdList } from '../tools/perf-scenario.ts';
 import { farLimitBoom } from '../packages/renderer/src/dreamweave/perf/cameraFarLimit.ts';
 
-const SEEDS = ['a9b4-census', 'dungeon-1', 'holtburg-away', 'holtburg-town-view', 'town-40fps'];
+const SEEDS = ['a9b4-census', 'crowd-npcs', 'dungeon-1', 'holtburg-away', 'holtburg-town-view', 'town-40fps'];
 const seed = (): PerfScenario => JSON.parse(readFileSync(join(SCENARIO_DIR, 'holtburg-town-view.json'), 'utf8')) as PerfScenario;
 const clone = <T,>(v: T): T => JSON.parse(JSON.stringify(v)) as T;
 const bad = (mut: (s: Record<string, any>) => void): string[] => { const s = clone(seed()) as unknown as Record<string, any>; mut(s); return validateScenario(s); };
 
 describe('seeds', () => {
-  it('ship exactly the seed scenarios (the four built here plus the owner stage capture town-40fps) and each validates and is in canonical form', () => {
+  it('ship exactly the seed scenarios (the four built here, the spawned-crowd scenario crowd-npcs, and the owner stage capture town-40fps) and each validates and is in canonical form', () => {
     expect(listScenarioNames()).toEqual(SEEDS);
     for (const n of SEEDS) {
       const s = loadScenario(n);
@@ -34,6 +34,7 @@ describe('seeds', () => {
   it('sets: smoke has 2, town is the two holtburg views plus town-40fps, nightly is all', () => {
     expect(loadSet('smoke')).toHaveLength(2);
     expect(loadSet('town')).toEqual(['holtburg-town-view', 'holtburg-away', 'town-40fps']);
+    expect(loadSet('crowd')).toEqual(['crowd-npcs']);
     expect(loadSet('nightly')).toEqual(SEEDS);
     expect(() => loadSet('nope')).toThrow(/no set/);
   });
@@ -210,7 +211,7 @@ describe('import and canonical form', () => {
   });
   it('check passes on the shipped library and fails on a broken file; list prints scenarios and sets', () => {
     expect(cmdCheck('all')).toEqual([]);
-    expect(cmdList().filter((l) => l.startsWith('set '))).toHaveLength(3);
+    expect(cmdList().filter((l) => l.startsWith('set '))).toHaveLength(4);
     const dir = mkdtempSync(join(tmpdir(), 'perf-scn-'));
     const s = clone(seed()) as any; s.pins.degmul = 9;
     writeFileSync(join(dir, 'holtburg-town-view.json'), JSON.stringify(s));
@@ -380,6 +381,27 @@ describe('readPinsTask', () => {
 });
 
 describe('gotoScenarioTask', () => {
+  const crowdSeed = (): PerfScenario => loadScenario('crowd-npcs');
+  it('a scenario with population.spawn runs the spawn step after the arrival and BEFORE the pins; one without never calls it', async () => {
+    const events: string[] = [];
+    const w = fakeWindow({ cell: 0xA9B30012, x: 48, y: 30 });
+    const page = { evaluate: async (js: string) => { events.push(/^window\.acDebug\.sendChat/.test(js) ? 'sendChat' : /setPreset|gfxabTierOptions/.test(js) ? 'pins' : 'read'); return runInNewContext(js, ctx(w)); }, waitForTimeout: async () => {} };
+    const s = crowdSeed();
+    const r = await gotoScenarioTask(page, s, { spawn: async (p, sc) => { events.push(`spawn ${sc.name} samePage=${p === page}`); } });
+    expect(r.arrived).toBe(true);
+    expect(events.filter((e) => e.startsWith('spawn'))).toEqual(['spawn crowd-npcs samePage=true']);
+    expect(events.indexOf('spawn crowd-npcs samePage=true')).toBeGreaterThan(events.indexOf('sendChat'));
+    expect(events.indexOf('spawn crowd-npcs samePage=true')).toBeLessThan(events.indexOf('pins'));
+    const none: string[] = [];
+    await gotoScenarioTask(pageFor(fakeWindow()), seed(), { spawn: async () => { none.push('called'); } });
+    expect(none).toEqual([]);
+  });
+  it('spawn:false skips the step (perf-world-reset removes the crowd instead of making it), and a spawn that throws propagates', async () => {
+    const w = fakeWindow({ cell: 0xA9B30012, x: 48, y: 30 });
+    await gotoScenarioTask(pageFor(w), crowdSeed(), { spawn: false });
+    expect(w.calls.filter((c) => c.startsWith('sendChat'))).toEqual([`sendChat ${crowdSeed().teleport}`]); // the teleport only: no @teleloc to a stand point, no @createliveops
+    await expect(gotoScenarioTask(pageFor(fakeWindow({ cell: 0xA9B30012, x: 48, y: 30 })), crowdSeed(), { spawn: async () => { throw new Error('crowd short'); } })).rejects.toThrow('crowd short');
+  });
   it('sends the teleport, waits for the cell and position, then judges a pure read taken after frames', async () => {
     const s = seed();
     const w = fakeWindow();

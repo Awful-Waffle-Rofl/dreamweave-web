@@ -11,7 +11,7 @@ Fields and units:
 - `heading`: compass degrees clockwise from north (0 N, 90 E, 180 S). The teleport quaternion must be unit length and face the same way (within 0.5 degrees); `check` enforces both.
 - `pitch`: degrees, + looking up, 0 = the retail default view (written to `CameraController.pitch`, read back after frames run).
 - `cameraDistance`: boom in metres. The pin zooms by wheel notches until the boom is at or past the value, so it never lands short; if retail's far limit stops it short, the pin FAILS. 0 = the default boom. `check` refuses a boom past `farLimitBoom(pitch)` (`packages/renderer/src/dreamweave/perf/cameraFarLimit.ts`: 11.007 m at pitch -8, 10.440 m at 0). That is the limit itself: the notches stop at or below it (the first live run's zoom stopped at 10.036 m at pitch -8), so a boom just under the limit can still fall short; the holtburg views use 10.
-- Consumed today: `teleport`, `heading`, `pitch`, `cameraDistance`, `preset`, `tier`, `pins`, `measure.settleMs`. No consumer yet: `population`, `measure.secs` / `throttle` / `motion` and `source` (later PRs read them); `notes` is free text.
+- Consumed today: `teleport`, `heading`, `pitch`, `cameraDistance`, `preset`, `tier`, `pins`, `measure.settleMs`, `population.spawn` and `population.expect` (see "Spawned crowds"). No consumer yet: `measure.secs` / `throttle` / `motion` and `source` (later PRs read them); `notes` is free text.
 
 Live-run prerequisite: the seeds use the `high` preset, whose Very High environment textures need `client_highres.dat` reachable by the page (`highResMounted`). Without it `goto` waits out the 60 s tier settle and exits 3.
 
@@ -27,6 +27,24 @@ npx tsx tools/perf-scenario.ts goto <name>            # LIVE, claims the perf ac
 ```
 
 The `holtburg-town-view` position comes from the owner's map coordinates (43.1N 32.6E) through `goCoordsToCell` (`packages/shared/src/goarrow/coordinates.ts`), with z from the terrain height there; its notes say how. Its pitch and boom are placeholders until a captured view replaces them.
+
+## Spawned crowds (population.spawn)
+
+A scenario can ask the session to create server objects (NPCs) around its position: `population.spawn` is a list of `{ wcid, count, ring: { radiusM, jitterM?, arcDeg? } }` or `{ wcid, offsets: [{ eastM, northM }] }`, with `population.mode` `live`. A ring puts `count` objects `radiusM` +- `jitterM` from the player, spread over `arcDeg` degrees (default 360) centred on the scenario `heading`; the spots are a pure function of the scenario (an index-and-hash jitter, no random draw, never closer than 2 m to each other). `population.expect.byWcid` counts the spawned objects too. The schema version stays 1 (the field is optional).
+
+LOCAL SERVER ONLY. The tools reach the local ACE through the page's chat (the bridge on `ws://127.0.0.1:9090`), as the perf account (a Developer or Admin account; the local ACE makes new accounts Admin), and never touch stage or prod.
+
+- The command: ACE has no create-at-position. `@createliveops <wcid> 1 <lifespanS>` (`AdminCommands.cs` `HandleCreateLiveOps`, Developer) puts a Creature 5 m in front of the player (`CreateObjectForCommand`: `Location.InFrontOf(5f, true)`), so the spawn step teleports (`@teleloc`) to the point 5 m behind each spot, facing it, and creates one object there; the terrain height at that point comes from the page's `__ac.terrainCollision`. After the last spot it teleports back to the scenario and checks the whole crowd is listed.
+- Where: `tools/lib/crowd-spawn.ts` (`spawnCrowdTask`, `cleanupCrowdTask`, `planSpawns`). `gotoScenarioTask` runs the spawn step right after the arrival and before the pins, so `perf-scenario goto`, `perf-ablate` and the `perf-ab` sessions all do it; a failed spawn is a `CrowdSpawnError` (exit 3 / refused run), never a quietly short crowd.
+- Idempotent: it reads the dynamic objects (guid >= 0x80000000: never world content) of each spawned wcid within the crowd radius first and spawns only the shortfall, so a rerun, or a session that finds the crowd from the last one, adds nothing.
+- Persistence: spawns DO persist. A plain admin-created creature passes `WorldObject.IsDynamicThatShouldPersistToShard`, so the landblock writes it to the shard `biota` table on save or unload and it returns on the next activation. Two ways out, neither a database write by us: every spawn carries a 3600 s lifespan (`WorldObject.Heartbeat` deletes it and its biota when the lifespan is spent), and the end-of-run cleanup deletes it with `@delete` (Envoy) through the game.
+- Cleanup: every tool that spawns removes the crowd at the end of its run (also after a failed one): `perf-scenario goto`, `perf-ablate`, `perf-ab` (after each scenario's measurement). It selects only dynamic objects of the scenario's spawn wcids within the crowd radius (the furthest spot plus 10 m) of the scenario position. `PERF_CROWD_KEEP=1` leaves the crowd standing for the next session (the lifespan expires it). By hand, or after a run that died: `npx tsx tools/perf-world-reset.ts --crowd crowd-npcs` (under the lock and the preflight like every live tool). `perf-world-reset --scenario <name>` on a spawning scenario gates the world before the crowd (the expectation minus the spawned counts).
+- `crowd-npcs`: 42 Academy NPCs (wcids 31959, 31960, 31839: humanoid, motion table 0x09000001, Attackable false, no heartbeat emote) west-south-west of the spot 0xA9B30012 [48 30 94], half within 20 m and half at 24-52 m. Its notes say how the spot and the wcids were chosen. It is in `sets.json` as `crowd` (and so in `nightly`, which is every scenario).
+
+```
+npx tsx tools/perf-scenario.ts goto crowd-npcs                 # LIVE: spawns, pins, reports, removes the crowd
+npx tsx tools/perf-world-reset.ts --crowd crowd-npcs           # LIVE: remove what a run left behind
+```
 
 ## Ablations (cost attribution by kind)
 

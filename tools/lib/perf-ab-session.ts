@@ -20,7 +20,8 @@ import {
 } from './perf-frame-recorder.ts';
 import { Symbolicator, captureProfile, selfMsPerFrame } from './perf-profile-lib.ts';
 import { capturePixels, encodeCapture } from './perf-pixels.ts';
-import { gotoScenarioTask, type PerfPage, type PerfScenario } from './perf-scenario.ts';
+import { gotoScenarioTask, type GotoResult, type PerfPage, type PerfScenario } from './perf-scenario.ts';
+import { CrowdSpawnError, cleanupCrowdIfAny } from './crowd-spawn.ts';
 import { runLive, type LockOpts, type PreflightOpts } from './perf-preflight.ts';
 import {
   DEFAULT_POP_RADIUS_M, PROFILE_WINDOW_S, RunStop, seriesOfFrames,
@@ -52,7 +53,12 @@ async function setThrottle(page: Page, rate: number): Promise<void> {
 
 async function measureScenario(page: Page, s: PerfScenario, req: SessionRequest, symbolicator: Symbolicator, log: (m: string) => void): Promise<SessionScenarioData> {
   const pp = asPerfPage(page);
-  const { arrived, report } = await gotoScenarioTask(pp, s);
+  let went: GotoResult;
+  try { went = await gotoScenarioTask(pp, s); } catch (e) {
+    if (e instanceof CrowdSpawnError) throw new RunStop(3, `${s.name}: the spawn step failed: ${e.message}`);
+    throw e;
+  }
+  const { arrived, report } = went;
   if (!arrived || !report) throw new RunStop(3, `${s.name}: the teleport never reached its target cell and position`);
   if (!report.held) throw new RunStop(3, `${s.name}: a pin did not hold (${report.checks.filter((c) => !c.ok).map((c) => c.pin).join(', ')})`);
   const radius = s.population.expect?.radiusM ?? DEFAULT_POP_RADIUS_M;
@@ -103,7 +109,11 @@ export async function liveSessionBody({ req, dir, deps }: SessionBodyArgs): Prom
   try {
     const symbolicator = Symbolicator.fromDir(dir);
     const scenarios: Record<string, SessionScenarioData> = {};
-    for (const s of req.scenarios) scenarios[s.name] = await measureScenario(page, s, req, symbolicator, deps.log);
+    for (const s of req.scenarios) {
+      try { scenarios[s.name] = await measureScenario(page, s, req, symbolicator, deps.log); }
+      // A scenario with population.spawn: its crowd goes at the end of ITS measurement (also when the measurement threw), before the next scenario or the logout.
+      finally { await cleanupCrowdIfAny(asPerfPage(page), s, (m) => deps.log(`[perf-ab] ${m}`)); }
+    }
     return { scenarios, wallMs: Date.now() - t0, note: { side: req.side, index: req.index, sha: req.sha } };
   } finally {
     await browser.close().catch(() => undefined);

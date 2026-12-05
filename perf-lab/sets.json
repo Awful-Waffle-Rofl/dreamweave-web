@@ -10,6 +10,9 @@
       "holtburg-away",
       "town-40fps"
     ],
+    "crowd": [
+      "crowd-npcs"
+    ],
     "nightly": "*"
   }
 }

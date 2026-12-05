@@ -39,6 +39,7 @@ import { DEFAULT_PORTS, EXIT_PREFLIGHT_ERROR, EXIT_PREFLIGHT_SKIP, runLive, type
 import { MIN_SESSIONS_PER_ARM } from './lib/perf-stats.ts';
 import { formatRenderer, readRenderer, rendererChanges, type RendererRecord } from './lib/perf-renderer.ts';
 import { settleAndGate, type Fingerprint, type SettleGateResult } from './lib/population.ts';
+import { CrowdSpawnError, cleanupCrowdIfAny } from './lib/crowd-spawn.ts';
 import { gotoScenarioTask, loadScenario, readPinsTask, type GotoResult, type PerfPage, type PerfScenario, type PinCheck, type PinReport } from './lib/perf-scenario.ts';
 
 export const DEFAULT_RUNS_DIR = join(homedir(), 'perf-lab', 'runs');
@@ -87,6 +88,8 @@ export interface PerfAblateDeps {
   settle: (page: PerfPage, s: PerfScenario) => Promise<SettleGateResult>;
   /** A pure read of the pins (default: readPinsTask). */
   readPins: (page: PerfPage, s: PerfScenario) => Promise<PinReport>;
+  /** End-of-run removal of what the scenario's `population.spawn` created (default: crowd-spawn's cleanupCrowdIfAny; absent = none). Runs before the page closes, also after a failed run. */
+  cleanup?: (page: PerfPage, s: PerfScenario) => Promise<unknown>;
   now: () => Date;
   log: (s: string) => void;
 }
@@ -240,7 +243,12 @@ async function liveBody(opts: AblateOptions, deps: PerfAblateDeps, scenario: Per
     session = await deps.openSession(scenario);
     return await sessionBody(opts, deps, scenario, pre, session);
   } finally {
-    try { await session?.close(); } finally { await deps.closeOwnPages(); }
+    try {
+      // The spawned crowd goes before the page does (the cleanup deletes through it); a cleanup problem is logged by the cleanup, never thrown over the run's own result.
+      if (session && deps.cleanup) await deps.cleanup(session.page, scenario).catch((e: unknown) => deps.log(`[perf-ablate] crowd cleanup failed: ${(e as Error).message}`));
+    } finally {
+      try { await session?.close(); } finally { await deps.closeOwnPages(); }
+    }
   }
 }
 
@@ -258,7 +266,12 @@ async function sessionBody(opts: AblateOptions, deps: PerfAblateDeps, scenario: 
   if (refuseSoftware(rendererAtLogin)) return { result: null, exitCode: EXIT_REFUSED };
   if (rendererAtLogin.gpu === 'unknown') deps.log('[perf-ablate] warning: the context exposes no WEBGL_debug_renderer_info, so the renderer is unverified (a masked renderer is recorded, not refused)');
   if (opts.attended) deps.log('[perf-ablate] ATTENDED: the preflight idle minimum is 0 (the owner is at the machine); every other check still ran');
-  const { arrived, report } = await deps.goto(session.page, scenario);
+  let went: GotoResult;
+  try { went = await deps.goto(session.page, scenario); } catch (e) {
+    if (e instanceof CrowdSpawnError) { deps.log(`[perf-ablate] ${scenario.name}: the spawn step failed: ${e.message}`); return { result: null, exitCode: EXIT_REFUSED }; }
+    throw e;
+  }
+  const { arrived, report } = went;
   if (!arrived || !report) { deps.log(`[perf-ablate] ${scenario.name}: the teleport never reached its target cell and position`); return { result: null, exitCode: EXIT_REFUSED }; }
   for (const c of report.checks.filter((x) => !x.ok)) deps.log(`[perf-ablate] pin FAIL ${c.pin}: want ${JSON.stringify(c.want)} got ${JSON.stringify(c.got)}`);
   if (!report.held) { deps.log(`[perf-ablate] ${scenario.name}: a pin did not hold`); return { result: null, exitCode: EXIT_REFUSED }; }
@@ -356,6 +369,7 @@ export function defaultDeps(log: (s: string) => void, ctx: DefaultDepsContext = 
     openSession: openLiveSession, loadScenario: (n) => loadScenario(n), goto: (p, s) => gotoScenarioTask(p, s),
     settle: (p, s) => settleAndGate(p, s.population.expect, { radiusM: s.population.expect?.radiusM ?? SETTLE_DEFAULT_RADIUS_M, timeoutMs: SETTLE_TIMEOUT_MS }),
     readPins: (p, s) => readPinsTask(p, s), now: () => new Date(), log,
+    cleanup: (p, s) => cleanupCrowdIfAny(p, s, (m) => log(`[perf-ablate] ${m}`)),
   };
 }
 

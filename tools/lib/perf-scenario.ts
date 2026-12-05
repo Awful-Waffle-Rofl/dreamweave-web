@@ -48,11 +48,31 @@ export interface ScenarioPins {
   skyEmitters: 'hidden' | 'shown';
 }
 
-/** NO CONSUMER YET (PR5 reads it). */
+/**
+ * A ring of spawned objects around the scenario position, in compass terms: `radiusM` from the player, +-`jitterM` (deterministic, no random
+ * draw), spread over `arcDeg` degrees centred on the scenario heading (360 = all the way round; default 360).
+ */
+export interface SpawnRing { radiusM: number; jitterM?: number; arcDeg?: number }
+/** A spot in metres from the scenario position: east and north (the compass axes). */
+export interface SpawnOffset { eastM: number; northM: number }
+/**
+ * One group of server objects the perf session creates around the scenario position (tools/lib/crowd-spawn.ts): `count` of weenie `wcid` on a `ring`,
+ * or one per explicit offset. Local server only; they are real (persisted until deleted or expired) creatures, removed by the session's cleanup.
+ */
+export interface SpawnEntry { wcid: number; count?: number; ring?: SpawnRing; offsets?: SpawnOffset[] }
+
+/** `spawn` is read by crowd-spawn (goto / perf-ablate / perf-ab); `expect` by the settle gate (perf-world-reset, perf-ablate --settle-population). */
 export interface ScenarioPopulation {
   mode: 'live' | 'hidden';
+  /** Objects the session spawns after the teleport arrives and before the pins (mode must be 'live'); `expect.byWcid` then counts them too. */
+  spawn?: SpawnEntry[];
   expect?: { radiusM: number; byWcid: Record<string, number>; tolerancePct: number };
 }
+
+/** Most objects one scenario may spawn: every one is a teleport, a command and a delete. */
+export const MAX_SPAWN_TOTAL = 120;
+/** The furthest a spawned object may sit from the scenario position, m (the spawn step reads terrain around the player for its stand points). */
+export const MAX_SPAWN_RADIUS_M = 120;
 
 export interface ScenarioMeasure {
   /** Read by `goto` / gotoScenarioTask. */
@@ -130,6 +150,47 @@ function section(e: Errors, root: Record<string, unknown>, key: string, keys: re
   return v;
 }
 
+function validateSpawn(e: Errors, spawn: unknown, mode: unknown): void {
+  if (!Array.isArray(spawn) || spawn.length === 0) { e.add('population.spawn', 'must be a non-empty list of { wcid, count, ring } or { wcid, offsets }'); return; }
+  if (mode === 'hidden') e.add('population.spawn', 'needs population.mode "live" (a hidden population shows nothing to measure)');
+  let total = 0;
+  spawn.forEach((raw, i) => {
+    const p = `population.spawn[${i}]`;
+    if (!isObj(raw)) { e.add(p, 'must be an object'); return; }
+    checkKeys(e, p, raw, ['wcid', 'count', 'ring', 'offsets']);
+    num(e, `${p}.wcid`, raw.wcid, 1, 0x7fffffff, true);
+    const hasRing = raw.ring !== undefined, hasOffsets = raw.offsets !== undefined;
+    if (hasRing === hasOffsets) { e.add(p, 'needs exactly one of "ring" (with "count") or "offsets"'); return; }
+    if (hasRing) {
+      num(e, `${p}.count`, raw.count, 1, MAX_SPAWN_TOTAL, true);
+      if (isNum(raw.count)) total += raw.count;
+      if (!isObj(raw.ring)) { e.add(`${p}.ring`, 'must be an object { radiusM, jitterM?, arcDeg? }'); return; }
+      checkKeys(e, `${p}.ring`, raw.ring, ['radiusM', 'jitterM', 'arcDeg']);
+      num(e, `${p}.ring.radiusM`, raw.ring.radiusM, 6, MAX_SPAWN_RADIUS_M);
+      if (raw.ring.jitterM !== undefined) {
+        num(e, `${p}.ring.jitterM`, raw.ring.jitterM, 0, 50);
+        if (isNum(raw.ring.jitterM) && isNum(raw.ring.radiusM) && raw.ring.jitterM * 1.5 > raw.ring.radiusM - 1) e.add(`${p}.ring.jitterM`, 'is too large for the radius (the ring would reach the player)');
+        if (isNum(raw.ring.jitterM) && isNum(raw.ring.radiusM) && raw.ring.radiusM + raw.ring.jitterM * 1.12 > MAX_SPAWN_RADIUS_M) e.add(`${p}.ring.radiusM`, `radius plus jitter must stay within ${MAX_SPAWN_RADIUS_M} m`);
+      }
+      if (raw.ring.arcDeg !== undefined) num(e, `${p}.ring.arcDeg`, raw.ring.arcDeg, 10, 360);
+    } else {
+      if (raw.count !== undefined) e.add(`${p}.count`, 'is only for a ring (offsets list their own spots)');
+      if (!Array.isArray(raw.offsets) || raw.offsets.length === 0) { e.add(`${p}.offsets`, 'must be a non-empty list of { eastM, northM }'); return; }
+      total += raw.offsets.length;
+      raw.offsets.forEach((o: unknown, j: number) => {
+        const q = `${p}.offsets[${j}]`;
+        if (!isObj(o)) { e.add(q, 'must be { eastM, northM }'); return; }
+        checkKeys(e, q, o, ['eastM', 'northM']);
+        num(e, `${q}.eastM`, o.eastM, -MAX_SPAWN_RADIUS_M, MAX_SPAWN_RADIUS_M);
+        num(e, `${q}.northM`, o.northM, -MAX_SPAWN_RADIUS_M, MAX_SPAWN_RADIUS_M);
+        if (isNum(o.eastM) && isNum(o.northM) && Math.hypot(o.eastM, o.northM) > MAX_SPAWN_RADIUS_M) e.add(q, `is further than ${MAX_SPAWN_RADIUS_M} m from the scenario position`);
+        if (isNum(o.eastM) && isNum(o.northM) && Math.hypot(o.eastM, o.northM) < 3) e.add(q, 'is within 3 m of the player');
+      });
+    }
+  });
+  if (total > MAX_SPAWN_TOTAL) e.add('population.spawn', `spawns ${total} objects; at most ${MAX_SPAWN_TOTAL}`);
+}
+
 /** Every problem with `raw` as a schema-v1 scenario (empty = valid). */
 export function validateScenario(raw: unknown): string[] {
   const e = new Errors();
@@ -178,9 +239,10 @@ export function validateScenario(raw: unknown): string[] {
     if (!((isNum(g) && Number.isInteger(g) && g >= 0) || (typeof g === 'string' && g.length > 0))) e.add('pins.dayGroup', 'must be a DAT index (integer >= 0) or a non-empty group name');
     if (pins.skyEmitters !== 'hidden' && pins.skyEmitters !== 'shown') e.add('pins.skyEmitters', 'must be "hidden" or "shown"');
   }
-  const pop = section(e, raw, 'population', ['mode', 'expect']);
+  const pop = section(e, raw, 'population', ['mode', 'spawn', 'expect']);
   if (pop) {
     if (pop.mode !== 'live' && pop.mode !== 'hidden') e.add('population.mode', 'must be "live" or "hidden"');
+    if (pop.spawn !== undefined) validateSpawn(e, pop.spawn, pop.mode);
     if (pop.expect !== undefined) {
       if (!isObj(pop.expect)) e.add('population.expect', 'must be an object');
       else {
@@ -220,6 +282,15 @@ export function parseScenario(text: string, what = 'scenario'): PerfScenario {
   return raw as PerfScenario;
 }
 
+function serializeSpawnEntry(e: SpawnEntry): Record<string, unknown> {
+  return {
+    wcid: e.wcid,
+    ...(e.count === undefined ? {} : { count: e.count }),
+    ...(e.ring === undefined ? {} : { ring: { radiusM: e.ring.radiusM, ...(e.ring.jitterM === undefined ? {} : { jitterM: e.ring.jitterM }), ...(e.ring.arcDeg === undefined ? {} : { arcDeg: e.ring.arcDeg }) } }),
+    ...(e.offsets === undefined ? {} : { offsets: e.offsets.map((o) => ({ eastM: o.eastM, northM: o.northM })) }),
+  };
+}
+
 /**
  * The canonical file text: fixed key order, 2-space indent, one trailing newline. A parsed scenario serializes to the
  * same bytes however its source file ordered the keys, so `import` of a committed file is a no-op.
@@ -229,8 +300,11 @@ export function serializeScenario(s: PerfScenario): string {
     schema: s.schema, name: s.name, teleport: s.teleport, heading: s.heading, pitch: s.pitch, cameraDistance: s.cameraDistance, preset: s.preset,
     tier: { landscapeDrawDistance: s.tier.landscapeDrawDistance, degradeDistance: s.tier.degradeDistance, adaptiveDegrade: s.tier.adaptiveDegrade, adaptiveDegradeBias: s.tier.adaptiveDegradeBias },
     pins: { degmul: s.pins.degmul, renderAdapt: s.pins.renderAdapt, timeOfDay: s.pins.timeOfDay, dayGroup: s.pins.dayGroup, skyEmitters: s.pins.skyEmitters },
-    population: s.population.expect === undefined ? { mode: s.population.mode }
-      : { mode: s.population.mode, expect: { radiusM: s.population.expect.radiusM, byWcid: Object.fromEntries(Object.entries(s.population.expect.byWcid).sort(([a], [b]) => Number(a) - Number(b))), tolerancePct: s.population.expect.tolerancePct } },
+    population: {
+      mode: s.population.mode,
+      ...(s.population.spawn === undefined ? {} : { spawn: s.population.spawn.map(serializeSpawnEntry) }),
+      ...(s.population.expect === undefined ? {} : { expect: { radiusM: s.population.expect.radiusM, byWcid: Object.fromEntries(Object.entries(s.population.expect.byWcid).sort(([a], [b]) => Number(a) - Number(b))), tolerancePct: s.population.expect.tolerancePct } }),
+    },
     measure: { settleMs: s.measure.settleMs, secs: s.measure.secs, throttle: s.measure.throttle, motion: s.measure.motion },
     source: { capturedFrom: s.source.capturedFrom, buildId: s.source.buildId, at: s.source.at },
     ...(s.notes === undefined ? {} : { notes: s.notes }),
@@ -512,11 +586,16 @@ export interface GotoResult { arrived: boolean; report: PinReport | null }
  * Teleport to the scenario and wait until the server has the player at the target (the same cell, x and y within ARRIVE_TOLERANCE_M),
  * apply the pins, poll the tier settle (draw-distance restream, HiFi mount), wait `measure.settleMs`, re-apply the sky-emitter pin only
  * (the one pin late spawns undo), let ~500 ms of frames pass, and judge a PURE read: what the page holds after frames ran, not what the
- * setters answered. Returns arrived:false (no report) when the teleport never landed.
+ * setters answered. Returns arrived:false (no report) when the teleport never landed. A scenario with `population.spawn` runs the spawn step
+ * (tools/lib/crowd-spawn.ts) right after the arrival; a spawn that fails throws CrowdSpawnError.
  */
 export async function gotoScenarioTask(
   page: PerfPage, s: PerfScenario,
-  opts: { arriveTimeoutMs?: number; settleTimeoutMs?: number; settle?: boolean } = {},
+  opts: {
+    arriveTimeoutMs?: number; settleTimeoutMs?: number; settle?: boolean;
+    /** The spawn step for a scenario with `population.spawn` (default: crowd-spawn's spawnCrowdTask); `false` skips it (perf-world-reset removes spawns instead). */
+    spawn?: false | ((page: PerfPage, s: PerfScenario) => Promise<unknown>);
+  } = {},
 ): Promise<GotoResult> {
   await page.evaluate(`window.acDebug.sendChat(${JSON.stringify(s.teleport)})`);
   const deadline = Date.now() + (opts.arriveTimeoutMs ?? GOTO_ARRIVE_TIMEOUT_MS);
@@ -527,6 +606,12 @@ export async function gotoScenarioTask(
     if (atTeleportTarget(s.teleport, st.position)) { arrived = true; break; }
   }
   if (!arrived) return { arrived: false, report: null };
+  // Spawned objects (population.spawn) come after the arrival and before the pins: the spawn step teleports around the spot and back, and the pins
+  // (camera, clock, tier) must be the last writes. A dynamic import, because crowd-spawn imports this file.
+  if (s.population.spawn?.length && opts.spawn !== false) {
+    const step = opts.spawn ?? (await import('./crowd-spawn.ts')).spawnCrowdTask;
+    await step(page, s);
+  }
   const applied = (await page.evaluate(applyPinsJs(s))) as PinState;
   const tierDeadline = Date.now() + (opts.settleTimeoutMs ?? GOTO_TIER_SETTLE_TIMEOUT_MS);
   let tierSettled = false;
