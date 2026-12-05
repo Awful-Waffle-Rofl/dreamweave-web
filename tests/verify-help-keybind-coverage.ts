@@ -10,6 +10,7 @@ import { describe, it, expect } from 'vitest';
 import { CombatMode } from '@ac/shared';
 import { KeybindRegistry } from '@ac/renderer/input/KeybindRegistry.js';
 import { ACT, DEFAULT_KEYBINDS, activeInputMaps } from '@ac/renderer/input/KeybindDefaults.js';
+import { WORLD_MAP_ACTION } from '@ac/renderer/input/KeybindClientActions.js';
 
 describe('retail default keys (FAITHFUL.435 / CORE.17.k.b.b.a.g.f)', () => {
   const r = new KeybindRegistry(DEFAULT_KEYBINDS);
@@ -55,5 +56,12 @@ describe('retail default keys (FAITHFUL.435 / CORE.17.k.b.b.a.g.f)', () => {
     expect(r.resolve('KeyX')).toBe(ACT.MoveBackward);
     expect(r.resolve('KeyS')).toBe(ACT.StopMoving);
     expect(r.resolve('KeyQ')).toBe(ACT.Autorun);
+  });
+
+  it('the retail table has no World Map key: Ctrl+M is the DreamWeave edition default only (EraKeymaps), M stays Select Next Fellow', () => {
+    expect(r.resolve('Ctrl+KeyM')).toBeNull();
+    expect(r.resolveOrBare('Ctrl+KeyM')).toBe(ACT.SelectNextFellow);
+    expect(r.getMappings(WORLD_MAP_ACTION)).toEqual([null, null, null]);
+    expect(Object.values(DEFAULT_KEYBINDS).flat()).not.toContain('Ctrl+KeyM');
   });
 });

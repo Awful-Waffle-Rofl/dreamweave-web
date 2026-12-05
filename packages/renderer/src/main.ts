@@ -514,6 +514,7 @@ import { LastOutsideDeathState } from './session/LastOutsideDeathState.js';
 import { buildCharacterDelete, buildCharacterRestore } from '../../network/src/MessageSerializer.js';
 import { ABSENT_1999, buildFriendsCommand1999, friendsCommand1999Plan, getString16Wire, setString16Wire, loginWireCredentials } from '@ac/network';
 import { CELL_LENGTH, MAP_TELEPORT_ORIGIN, mapCoordinateText, mapCoordsOfCell } from './ui/MapMarkers.js';
+import { MAP_HOUSE_ICON_TOOLTIP_STRING } from './ui/HudTooltips.js';
 import { tradeReceiveContainsIn } from './inventory/TradeReceiveContainId.js';
 import { buildSpellExamineModel, inqSkillLevel, spellRangeMeters } from './ui/examine/SpellExamine.js';
 import { SpellCharge1999, spellChargeText1999 } from './magic/SpellCharge1999.js';
@@ -529,6 +530,8 @@ import { RETAIL_VERBOSE_VERSION } from './chat/commands/EmoteStatusCommands.js';
 import { type RuntimeConfig, assetUrl, loadRuntimeConfig, resolveRuntimeConfig, worldMapBaseUrl } from './config/RuntimeConfig.js';
 import { worldMapImage } from './dreamweave/map/worldMapImage.js';
 import { worldToMapCell } from './dreamweave/map/mapCells.js';
+import { installWorldMap, worldMapHouse, hudDesignScale, worldMapSessionEnd } from './dreamweave/map/worldMapHost.js';
+import type { WorldMapWindow } from './dreamweave/map/WorldMapWindow.js';
 import { startWeenieSideTables, skippedWeenieSideTables, wieldLocationFromMask as wieldLocationFor } from './boot/WeenieSideTables.js';
 import { accountBannedText, connectionFailureRecovery } from './session/AccountBoot.js';
 import { characterMessageAccount } from './session/ServerAccountName.js';
@@ -1043,6 +1046,8 @@ function refusalWithDetail<T>(detail: () => RefusalDetail | null, f: () => T): T
 // One era's DATs per page load. main() resolves the boot era before any DAT
 // is fetched; until then this is end of retail with the end-of-retail URLs.
 let activeEra: EraProfile = eraProfile(EOR_ERA_ID)!;
+/** DreamWeave's pop-out World Map (dreamweave/map/WorldMapWindow.ts), built once the HUD exists. */
+let worldMapWindow: WorldMapWindow | null = null;
 // BUG.chat-nonascii-question-mark — the strings we send in the form this era's server reads them.
 setString16Wire(activeEra.stringWire ?? 'windows-1252');
 /** The page's era for a read of the options (its era-defaulted keys: EraClientRules.optionDefaults). */
@@ -6880,6 +6885,7 @@ async function main() {
     radarWeapons.reset(); // the radar's weapon-profile cache and its appraisal requests are per character session
     radarDungeonReset?.(); // and its dungeon layer and any build in flight
     gameUI.resetSquareRadarInputs(); // the HUD's ring and map input: the next session's HUD starts from the defaults
+    worldMapSessionEnd(worldMapWindow); // the pop-out World Map: the HUD sweep would leave it open as a ghost
     if (playerModel) {
       // ~CPhysicsObj takes its scripts and emitters with it (the Hidden
       // script's login bubbles when a session ends before UnHide), and its
@@ -7293,6 +7299,14 @@ async function main() {
   gameUI.setOptionsEra(activeEra.id);
   // The enhanced Map page's image set: where the config says it is hosted (same origin by default).
   if (isDreamWeave()) worldMapImage.configure({ baseUrl: worldMapBaseUrl(runtimeConfig.worldMapUrl) });
+  if (isDreamWeave()) worldMapWindow = installWorldMap({
+    parent: gameUI['hudContainer'], storage: pageStorage('local'), scope: () => gameUI['floatyChatScope'],
+    screen: () => ({ w: gameUI['hudLogicalWidth'](), h: gameUI['hudLogicalHeight']() }),
+    pointerScale: () => hudDesignScale(gameUI['hudContainer']),
+    era: () => activeEra.id,
+    textureUrl: (id) => gameUI['getTexURL'](id), houseLabel: () => getString(MAP_HOUSE_ICON_TOOLTIP_STRING) ?? 'Your House',
+    register: (fn) => gameUI.registerWorldMap(fn),
+  });
 
   // FAITHFUL.270 — restore the persisted logging-on state's HUD indicator.
   // (gameUI exists now; setIndicatorActive is a no-op until indicators are
@@ -14203,6 +14217,7 @@ async function main() {
         // "House status: …" system line would have greeted every login.
         console.log(`[AC] HouseStatus: weenieError 0x${data.weenieError.toString(16)}`);
         gameUI.clearMapHousePosition();
+        worldMapWindow?.setHouse(null);
         // CORE.17.k.b.b.c.c.a — gmHouseUI::Update(ulong) @ 004a3460 drops its
         // HouseData: the House page reads "You do not currently own a house."
         gameUI.clearHouseData();
@@ -14280,6 +14295,7 @@ async function main() {
         // CORE.17.k.b.b.a.g.d — gmMapUI::RecvNotice_UpdateHouseData @ 004a1870:
         // the map's house icon follows the position (an Apartment clears it).
         gameUI.setMapHousePosition(data.houseType, data.position);
+        worldMapWindow?.setHouse(worldMapHouse(data.houseType, data.position));
       },
       onHouseUpdateHAR: (data) => {
         // Handle_House__Recv_UpdateHAR @ 00585b80: HAR::Dump to the main chat, type 0.
@@ -22704,6 +22720,8 @@ async function main() {
         // ONE per-frame feed for the world map's windows (view cells, y south-down; the heading is the radar's, set above).
         worldToMapCell(playerWorldX, playerWorldZ, mapFeedCell);
         gameUI.setPlayerMapPose(mapFeedCell.x, mapFeedCell.y, gameUI.hudState.heading, !gameUI.hudState.isIndoors);
+        // The pop-out World Map joins the same feed.
+        worldMapWindow?.setPlayerPose(mapFeedCell.x, mapFeedCell.y, gameUI.hudState.heading, !gameUI.hudState.isIndoors);
 
         // Populate radar dots from nearby server objects.
         // Radar range: 25m indoors, 75m outdoors (ACE Player.cs MaxRadarRange_*)

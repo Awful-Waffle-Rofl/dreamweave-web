@@ -23,7 +23,7 @@
  */
 import { MotionCommand } from '../animation/MotionCommands.js';
 import { ACT, MINIGAME_PANEL_ACTION } from './KeybindDefaults.js';
-import { PINS_PANEL_ACTION, PIN_TARGET_ACTION, SPELL_RESEARCH_PAGE_ACTION } from './KeybindClientActions.js';
+import { PINS_PANEL_ACTION, PIN_TARGET_ACTION, SPELL_RESEARCH_PAGE_ACTION, WORLD_MAP_ACTION } from './KeybindClientActions.js';
 import { corpseCommand, runCorpseCommand, type CorpseCommandDeps } from './CorpseCommands.js';
 import { SelectionType, type SelectCycle } from '../controllers/SelectNext.js';
 import { attackHeightForAction, type AttackHeightName } from '../controllers/AttackRequest.js';
@@ -47,6 +47,7 @@ export interface ActionUI {
   toggleCharPanel(): void;
   toggleCharacterInfoTextPanel(): void;
   toggleMapPanel(): void;
+  toggleWorldMap(): void;
   toggleWorldPage(tab: 'map' | 'house'): void;
   toggleInventory(): void;
   toggleOptionsPanel(): void;
@@ -242,6 +243,8 @@ export function dispatchGameAction(id: number, h: ActionHost, input: ActionInput
     case ACT.ShowHideSpellComponentsPage: ui.toggleMagicPage('components'); return true;
     // 1999's SpellResearchPanel (F7 in its Default.map): the magic panel's Create Spell tab.
     case SPELL_RESEARCH_PAGE_ACTION: ui.toggleMagicPage('research'); return true;
+    // DreamWeave's pop-out World Map (Ctrl+M).
+    case WORLD_MAP_ACTION: ui.toggleWorldMap(); return true;
     case PINS_PANEL_ACTION: h.togglePinsPanel?.(); return true;
     case PIN_TARGET_ACTION: h.pinSelectedTarget?.(); return true;
     case ACT.ShowHideCharDetailPanel: ui.toggleCharPanel(); return true;

@@ -199,9 +199,9 @@ describe('buildKeyboardSections — InitOptions @ 004dd8b0: one header per input
     // As GameUI builds it for end of retail: the era hides 1999's Spell Research Page (SWEEP1999.input).
     const s = buildKeyboardSections(r, ActionClass.UI, undefined, keyboardHiddenActions(clientRuleHiddenActions(eraClientRules(null))));
     const rows = s.flatMap((x) => x.rows);
-    // Plus DreamWeave's two world pins commands: GameUI hides them outside DreamWeave, this model-level call does not.
-    expect(rows.length).toBe(100);
-    expect(new Set(rows.map((row) => row.id)).size).toBe(100);
+    // Plus DreamWeave's two world pins commands and its Show/Hide World Map (0x1000f004): GameUI hides them outside DreamWeave, this model-level call does not.
+    expect(rows.length).toBe(101);
+    expect(new Set(rows.map((row) => row.id)).size).toBe(101);
     // Open Help, Display Plugin Manager (both KeyStone), Abuse Reporting, Urgent Assistance, Show/Hide Compass
     for (const id of [0x7b, 0x7c, 0x10000003, 0x1000000b, 0x1000001e]) expect(rows.some((row) => row.id === id)).toBe(false);
     expect(s.map((x) => x.header)).toEqual(['Chat', 'Toggle Chat Entry', 'Quickslots', 'Item Selection', 'UI']);
