@@ -36,6 +36,8 @@ function payload(entries: PinEntry[]): Uint8Array {
   }
   return Uint8Array.from(parts);
 }
+/** A Disabled PinUpdate payload: version 1, kind byte 2, no entries. */
+const disabledPayload = (): Uint8Array => Uint8Array.from([1, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0]);
 const msgEvent = (opcode: number, body: Uint8Array) => ({ type: 'message', data: { type: 'direct', opcode, payload: body } });
 
 function makeFeed() {
@@ -118,6 +120,18 @@ describe('pin feed', () => {
     expect(store.entries()).toEqual([]);
     expect(feed.onConnectionEvent(msgEvent(PIN_UPDATE, payload([pin(2, 'camp')])))).toBe(true);
     expect(store.entries().map((e) => e.label)).toEqual(['camp']);
+  });
+
+  it('feed_disabledUpdate_flagsOff_thenSnapshotReenables', () => {
+    const { feed, store } = makeFeed();
+    feed.subscribeOnce();
+    feed.onConnectionEvent(msgEvent(PIN_UPDATE, payload([pin(1)])));
+    expect(feed.onConnectionEvent(msgEvent(PIN_UPDATE, disabledPayload()))).toBe(true);
+    expect(store.enabled).toBe(false);
+    expect(store.entries()).toEqual([]);
+    feed.onConnectionEvent(msgEvent(PIN_UPDATE, payload([pin(2)])));
+    expect(store.enabled).toBe(true);
+    expect(store.entries().map((e) => e.slot)).toEqual([2]);
   });
 
   it('feed_updateBeforeSubscribe_isIgnored', () => {
