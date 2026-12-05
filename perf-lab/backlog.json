@@ -9,10 +9,7 @@
         "/home/danie/perf-lab/probes/doorway-cull-ab-2026-12-05T01-48-34-024Z-casters-4.json town pose 1317 -> 1022 draws, 295 casters hidden, A-vs-B diff 0"
       ],
       "fidelity": "transparent",
-      "scenarios": [
-        "town-40fps",
-        "town-noon"
-      ],
+      "scenarios": ["town-40fps", "town-noon"],
       "screen": "objects.hidden",
       "status": "queued",
       "branch": "origin/perf/doorway-cull-casters",
@@ -27,10 +24,7 @@
         "tools/probe-one-program.ts on origin/perf/object-one-program b264fe18: main-pass program changes 333 -> 229, object draws 578 -> 564"
       ],
       "fidelity": "transparent",
-      "scenarios": [
-        "town-40fps",
-        "town-noon"
-      ],
+      "scenarios": ["town-40fps", "town-noon"],
       "screen": "objects.hidden",
       "status": "queued",
       "branch": "origin/perf/object-one-program",
@@ -45,10 +39,7 @@
         "tools/probe-npc-lod.ts on origin/perf/npc-lod-earlier 47ac1729: pass draws 1311 -> 1141 at cap 20 m"
       ],
       "fidelity": "tradeoff",
-      "scenarios": [
-        "town-40fps",
-        "crowd-npcs"
-      ],
+      "scenarios": ["town-40fps", "crowd-npcs"],
       "screen": "objects.hidden",
       "status": "queued",
       "branch": "origin/perf/npc-lod-earlier",
@@ -63,10 +54,7 @@
         "/home/danie/perf-lab/runs/town-40fps-1/ablate.json objects.anim work -0.60 ms, neutral"
       ],
       "fidelity": "tradeoff",
-      "scenarios": [
-        "crowd-npcs",
-        "town-40fps"
-      ],
+      "scenarios": ["crowd-npcs", "town-40fps"],
       "status": "queued",
       "branch": "origin/perf/anim-freeze-far",
       "base": "cb2d9efb",
@@ -79,9 +67,7 @@
         "/home/danie/perf-lab/runs/town-40fps-2/ablate.json objects.hidden -4.95 ms (render.submit -4.675)"
       ],
       "fidelity": "transparent",
-      "scenarios": [
-        "town-40fps"
-      ],
+      "scenarios": ["town-40fps"],
       "screen": "objects.hidden",
       "status": "idea"
     },
@@ -92,9 +78,7 @@
         "tools/probe-program-sort.ts on perf/main-pass-program-sort cf4bc92 (PR #216, closed): 236 -> 224 at 0xA9B3, 58 -> 49 at 0xA9B4 under the pixel-safe free set"
       ],
       "fidelity": "transparent",
-      "scenarios": [
-        "town-40fps"
-      ],
+      "scenarios": ["town-40fps"],
       "status": "shelved",
       "pr": "Awful-Waffle-Rofl/dreamweave-web#216"
     },
@@ -106,9 +90,7 @@
         "/home/danie/perf-lab/runs/town-40fps-1/ablate.json objects.anim work -0.60 ms, neutral"
       ],
       "fidelity": "tradeoff",
-      "scenarios": [
-        "crowd-npcs"
-      ],
+      "scenarios": ["crowd-npcs"],
       "status": "shelved"
     },
     {
@@ -118,9 +100,7 @@
         "census probe tools/probe-far-casters.ts (uncommitted, /home/danie/repos/dw-web-wt-perf-shadow) at origin/main 30d2b997: near 71 + far 274/4 = 139.5 shadow draws per frame at noon, best non-instanced rule 22"
       ],
       "fidelity": "tradeoff",
-      "scenarios": [
-        "town-noon"
-      ],
+      "scenarios": ["town-noon"],
       "screen": "shadows.off",
       "status": "shelved"
     },
@@ -131,9 +111,7 @@
         "packages/renderer/src/dreamweave/perf/HiddenSubtreeMatrixSkip.ts:64-77 setter returns early when the value is unchanged"
       ],
       "fidelity": "transparent",
-      "scenarios": [
-        "town-40fps"
-      ],
+      "scenarios": ["town-40fps"],
       "status": "shelved"
     }
   ]
