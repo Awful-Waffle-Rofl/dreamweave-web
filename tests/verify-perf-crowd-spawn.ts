@@ -9,12 +9,12 @@ import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, w
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import {
-  SCENARIO_DIR, loadScenario, parseTeleport, readPinsJs, serializeScenario, telelocFor, validateScenario, type PerfPage, type PerfScenario, type SpawnEntry,
+  SCENARIO_DIR, gotoScenarioTask, loadScenario, parseTeleport, readPinsJs, serializeScenario, telelocFor, validateScenario, type PerfPage, type PerfScenario, type SpawnEntry,
 } from '../tools/lib/perf-scenario.ts';
 import { readPopulationJs } from '../tools/lib/population.ts';
 import {
-  CLEANUP_MARGIN_M, CrowdPlanError, CrowdSpawnError, CrowdTargetError, DEFAULT_LIFESPAN_S, KEEP_LIFESPAN_S, MIN_SPOT_SEPARATION_M, SPAWN_FRONT_M, assertLocalCrowdTarget, cleanupCrowdIfAny,
-  cleanupCrowdTask, crowdLifespanS, crowdPlanProblems, crowdRadiusM, crowdWcids, deleteGuidsTask, expectWithoutSpawn, ledgerDirOf, ledgerPath, planShortfall, planSpawns, readLedger,
+  CLEANUP_MARGIN_M, CrowdPlanError, CrowdSpawnError, CrowdTargetError, DEFAULT_LIFESPAN_S, KEEP_LIFESPAN_S, MIN_SPOT_SEPARATION_M, SPAWN_FRONT_M, assertLocalCrowdPage, assertLocalCrowdTarget, bridgeTargetJs, cleanupCrowdIfAny,
+  cleanupCrowdTask, crowdBridgeError, crowdLifespanS, crowdPlanProblems, crowdRadiusM, crowdWcids, deleteGuidsTask, expectWithoutSpawn, ledgerDirOf, ledgerPath, planShortfall, planSpawns, readLedger,
   scenarioOrigin, selectCrowdGuids, spawnCommand, spawnCrowdTask, standPoint, sweepCrowdTask, unit, worldToCell, writeLedger,
 } from '../tools/lib/crowd-spawn.ts';
 
@@ -52,6 +52,10 @@ interface FakeOpts {
   identifyLands?: number;
   /** The build exposes no examined guid at all. */
   noExamineApi?: boolean;
+  /** The bridge URL the page's session connection holds (window.__aceConnection.bridgeUrl); default the local one. `null` = the page has no connection object. */
+  bridge?: string | null;
+  /** The page's own URL (the fallback when there is no connection object). */
+  href?: string | null;
 }
 
 class FakeServer {
@@ -99,7 +103,8 @@ class FakeServer {
     waitForTimeout: async (ms: number): Promise<void> => { this.tick(ms); },
   };
   private evaluate(js: string): unknown {
-    this.trace.push(js === readPopulationJs() ? 'pop' : js === readPinsJs() ? 'pins' : js.startsWith('window.acDebug.sendChat(') ? (JSON.parse(/^window\.acDebug\.sendChat\((.*)\)$/s.exec(js)![1]) as string).split(' ')[0] : js.includes('identifyObject') ? 'identify' : js.includes("admin('@delete')") ? 'delete' : 'other');
+    this.trace.push(js === readPopulationJs() ? 'pop' : js === readPinsJs() ? 'pins' : js === bridgeTargetJs() ? 'bridge' : js.startsWith('window.acDebug.sendChat(') ? (JSON.parse(/^window\.acDebug\.sendChat\((.*)\)$/s.exec(js)![1]) as string).split(' ')[0] : js.includes('identifyObject') ? 'identify' : js.includes("admin('@delete')") ? 'delete' : 'other');
+    if (js === bridgeTargetJs()) return { bridge: this.opts.bridge === undefined ? 'ws://localhost:9090/?bid=abc' : this.opts.bridge, href: this.opts.href ?? null };
     if (js === readPinsJs()) return { position: this.playerCell ? { cellId: this.playerCell, x: this.playerX, y: this.playerY } : null };
     if (js === readPopulationJs()) {
       this.popReads++;
@@ -529,29 +534,80 @@ describe('deleteGuidsTask confirms the appraisal target before @delete', () => {
 // ---------------------------------------------------------------------------------------------------------------------
 // Review round: safety, idempotence, lifespan, plan soundness
 
-describe('assertLocalCrowdTarget (local only, no override)', () => {
+describe('assertLocalCrowdTarget (the URL: local only, no override)', () => {
   const url = (page: string, bridge?: string): string => `${page}?ace${bridge ? `&bridge=${bridge}` : ''}&account=perf&password=secret`;
   it('accepts a loopback page with a loopback bridge, and a loopback page with none', () => {
-    expect(() => assertLocalCrowdTarget(url('http://localhost:3000/', 'ws://localhost:9090'), {}, [])).not.toThrow();
-    expect(() => assertLocalCrowdTarget(url('http://127.0.0.1:3290/', 'ws://127.0.0.1:9090'), {}, [])).not.toThrow();
-    expect(() => assertLocalCrowdTarget(url('http://localhost:3000/'), {}, [])).not.toThrow();
+    expect(() => assertLocalCrowdTarget(url('http://localhost:3000/', 'ws://localhost:9090'))).not.toThrow();
+    expect(() => assertLocalCrowdTarget(url('http://127.0.0.1:3290/', 'ws://127.0.0.1:9090'))).not.toThrow();
+    expect(() => assertLocalCrowdTarget(url('http://localhost:3000/'))).not.toThrow();
   });
   it('refuses a remote bridge behind a local page, a remote page, and an unparseable URL, with the password redacted', () => {
-    const e = (u: string): Error => { try { assertLocalCrowdTarget(u, {}, []); } catch (x) { return x as Error; } throw new Error('did not throw'); };
+    const e = (u: string): Error => { try { assertLocalCrowdTarget(u); } catch (x) { return x as Error; } throw new Error('did not throw'); };
     expect(e(url('http://localhost:3000/', 'wss://stage.example.com/ws'))).toBeInstanceOf(CrowdTargetError);
     expect(e(url('http://localhost:3000/', 'wss://stage.example.com/ws')).message).toMatch(/local only.*"stage\.example\.com"/);
     expect(e(url('https://play.example.com/')).message).toMatch(/"play\.example\.com"/);
     expect(e('not a url').message).toMatch(/"unknown"/);
     expect(e(url('http://localhost:3000/', 'wss://stage.example.com/ws')).message).not.toContain('secret');
   });
-  it('AC_ALLOW_REMOTE does NOT override it (owner rule: crowd spawning is local only)', () => {
-    expect(() => assertLocalCrowdTarget(url('http://localhost:3000/', 'wss://stage.example.com/ws'), { AC_ALLOW_REMOTE: '1' }, [])).toThrow(CrowdTargetError);
+  it('AC_ALLOW_REMOTE does NOT override it (owner rule: crowd spawning is local only): the guard takes no environment at all', () => {
+    const saved = process.env.AC_ALLOW_REMOTE;
+    process.env.AC_ALLOW_REMOTE = '1';
+    try { expect(() => assertLocalCrowdTarget(url('http://localhost:3000/', 'wss://stage.example.com/ws'))).toThrow(CrowdTargetError); } finally { if (saved === undefined) delete process.env.AC_ALLOW_REMOTE; else process.env.AC_ALLOW_REMOTE = saved; }
+    expect(assertLocalCrowdTarget.length).toBe(1);
   });
-  it('refuses --attach and AC_ATTACH even against a local URL', () => {
-    const local = url('http://localhost:3000/', 'ws://localhost:9090');
-    expect(() => assertLocalCrowdTarget(local, {}, ['--attach'])).toThrow(/does not run attached/);
-    expect(() => assertLocalCrowdTarget(local, {}, ['--attach', 'http://localhost:9222'])).toThrow(CrowdTargetError);
-    expect(() => assertLocalCrowdTarget(local, { AC_ATTACH: 'http://localhost:9222' }, [])).toThrow(CrowdTargetError);
+});
+
+describe('assertLocalCrowdPage (what the page actually connects to, attached or not)', () => {
+  it('crowdBridgeError: the held bridge URL decides; the page URL is the fallback; neither is refused', () => {
+    expect(crowdBridgeError({ bridge: 'ws://localhost:9090/?bid=1', href: null })).toBeNull();
+    expect(crowdBridgeError({ bridge: 'wss://[::1]:9090', href: null })).toBeNull();
+    expect(crowdBridgeError({ bridge: 'wss://stage.example.com/ws', href: null })).toMatch(/points at "stage\.example\.com"/);
+    // a local page URL does not vouch for a remote connection (a launcher world switch, or an attached browser's own state)
+    expect(crowdBridgeError({ bridge: 'wss://stage.example.com/ws', href: 'http://localhost:3000/?bridge=ws://localhost:9090' })).not.toBeNull();
+    expect(crowdBridgeError({ bridge: 'not a url', href: 'http://localhost:3000/' })).not.toBeNull();
+    expect(crowdBridgeError({ bridge: null, href: 'http://localhost:3000/?ace&bridge=ws://localhost:9090' })).toBeNull();
+    expect(crowdBridgeError({ bridge: null, href: 'http://localhost:3000/?ace&bridge=wss://stage.example.com/ws' })).toMatch(/holds no session connection/);
+    expect(crowdBridgeError({ bridge: null, href: null })).toMatch(/cannot be verified/);
+    expect(crowdBridgeError(null)).toMatch(/cannot be verified/);
+  });
+  const REMOTE = 'wss://stage.example.com/ws';
+  it('an ATTACHED session whose page reports a remote bridge is refused before any command: spawn, cleanup, sweep and delete all send nothing', async () => {
+    const s = small();
+    const srv = new FakeServer({ bridge: REMOTE }, s.teleport);
+    await expect(spawnCrowdTask(srv.page, s, opts(srv))).rejects.toThrow(CrowdTargetError);
+    await expect(cleanupCrowdTask(srv.page, s, opts(srv))).rejects.toThrow(CrowdTargetError);
+    await expect(sweepCrowdTask(srv.page, s, opts(srv))).rejects.toThrow(CrowdTargetError);
+    await expect(deleteGuidsTask(srv.page, [0x80000001])).rejects.toThrow(CrowdTargetError);
+    await expect(assertLocalCrowdPage(srv.page)).rejects.toThrow(/nothing was sent \(there is no override\)/);
+    expect(srv.commands).toEqual([]);
+    expect(srv.trace.filter((t) => t !== 'bridge')).toEqual([]); // not even a read: the check is the FIRST thing the page is asked
+    expect(srv.deletes).toEqual([]);
+    // cleanupCrowdIfAny logs the refusal and sends nothing (it never throws)
+    const logs: string[] = [];
+    expect(await cleanupCrowdIfAny(srv.page, s, (m) => logs.push(m), { PERF_CROWD_LEDGER_DIR: ledgerDir })).toBeNull();
+    expect(logs.join('\n')).toMatch(/the cleanup failed \(crowd spawning is local only/);
+    expect(srv.commands).toEqual([]);
+  });
+  it('a LOCAL page proceeds (attached or not: the session is never asked how the browser was started), also when its URL is not the held connection', async () => {
+    const s = small();
+    const srv = new FakeServer({ bridge: 'ws://127.0.0.1:9090/?bid=7' }, s.teleport);
+    expect(await spawnCrowdTask(srv.page, s, opts(srv))).toMatchObject({ spawned: 5 });
+    expect(srv.trace[0]).toBe('bridge');
+    const noConn = new FakeServer({ bridge: null, href: 'http://localhost:3000/?ace&bridge=ws://localhost:9090' }, s.teleport);
+    expect(await spawnCrowdTask(noConn.page, s, opts(noConn))).toMatchObject({ spawned: 5 });
+    const noInfo = new FakeServer({ bridge: null }, s.teleport);
+    await expect(spawnCrowdTask(noInfo.page, s, opts(noInfo))).rejects.toThrow(/cannot be verified/);
+    expect(noInfo.commands).toEqual([]);
+  });
+  it('the cleanup checks the page BEFORE its teleport home and before any @delete', async () => {
+    const s = small();
+    const srv = at(s);
+    await spawnCrowdTask(srv.page, s, opts(srv));
+    srv.trace.length = 0;
+    srv.opts.bridge = REMOTE; // the page's connection changed under the run
+    await expect(cleanupCrowdTask(srv.page, s, opts(srv))).rejects.toThrow(CrowdTargetError);
+    expect(srv.trace).toEqual(['bridge']);
+    expect(srv.deletes).toEqual([]);
   });
 });
 
@@ -595,6 +651,25 @@ describe('wiring (source scans: the live tools cannot drift from the rules)', ()
     const body = /export function assertLocalCrowdTarget[\s\S]*?\n}\n/.exec(src)![0];
     expect(body).not.toMatch(/ALLOW_REMOTE/);
     expect(body).toMatch(/serverTargetOf\(url\) *[!=]==|target !== 'local'/);
+    expect(src.match(/ALLOW_REMOTE/g) ?? []).toEqual(['ALLOW_REMOTE', 'ALLOW_REMOTE']); // only the two doc comments say it exists
+    expect(src).not.toMatch(/includes\('--attach'\)|env\.AC_ATTACH/); // an attached browser is judged by what its page connects to, not refused
+  });
+  it('every command-sending task checks the page first: goto before its @teleloc, spawn, cleanup, sweep and delete before anything', () => {
+    const cs = toolFiles().find((f) => f.rel === 'lib/crowd-spawn.ts')!.text;
+    for (const fn of ['spawnCrowdTask', 'cleanupCrowdTask', 'sweepCrowdTask', 'deleteGuidsTask']) {
+      const at = cs.indexOf(`export async function ${fn}(`);
+      expect(at, fn).toBeGreaterThan(-1);
+      const body = cs.slice(at, cs.indexOf('\n}\n', at));
+      const check = body.indexOf('await assertLocalCrowdPage(page)');
+      expect(check, `${fn} has no page check`).toBeGreaterThan(-1);
+      const firstSend = body.search(/sendJs\(|teleportAndWait\(|returnToScenario\(|settleCrowd\(|readPopulationTask\(|page\.evaluate\(/);
+      expect(check, `${fn}: the page check must come before its first page call`).toBeLessThan(firstSend);
+    }
+    const goto = toolFiles().find((f) => f.rel === 'lib/perf-scenario.ts')!.text;
+    const at = goto.indexOf('export async function gotoScenarioTask(');
+    const body = goto.slice(at, goto.indexOf('\n}\n', at));
+    expect(body.indexOf('await assertLocalCrowdPage(page)')).toBeGreaterThan(-1);
+    expect(body.indexOf('await assertLocalCrowdPage(page)')).toBeLessThan(body.indexOf('sendChat'));
   });
   const finallyCalls = (text: string, call: RegExp): boolean => [...text.matchAll(/finally \{([\s\S]*?)\n  \}/g)].some((m) => call.test(m[1]));
   it('each live tool runs its cleanup in a finally: perf-scenario goto, perf-ablate (the session), perf-ab (per scenario)', () => {
@@ -765,17 +840,16 @@ describe('perf-ab session helpers', () => {
     const plain = clone(s); delete plain.population.spawn; delete plain.population.expect;
     expect(populationDriftOf(mk(30, 0), mk(5, 0), plain).length).toBeGreaterThan(0);
   });
-  it('guardCrowdSession: refuses a remote or attached session when any scenario spawns (RunStop 3), allows a local one, and ignores scenarios with no spawn', async () => {
+  it('guardCrowdSession: refuses a remote URL when any scenario spawns (RunStop 3), allows a local one, and ignores scenarios with no spawn', async () => {
     const { guardCrowdSession } = await import('../tools/lib/perf-ab-session.ts');
     const { RunStop } = await import('../tools/lib/perf-ab-lib.ts');
     const plain = clone(crowd()); delete plain.population.spawn; delete plain.population.expect;
     const remote = 'http://localhost:3000/?ace&bridge=wss://stage.example.com/ws&account=perf&password=pw';
     const local = 'http://127.0.0.1:3290/?ace&bridge=ws://localhost:9090&account=perf&password=pw';
-    expect(() => guardCrowdSession([plain], remote, {}, [])).not.toThrow();
-    expect(() => guardCrowdSession([crowd()], local, {}, [])).not.toThrow();
-    const e = (() => { try { guardCrowdSession([plain, crowd()], remote, { AC_ALLOW_REMOTE: '1' }, []); } catch (x) { return x; } return null; })();
+    expect(() => guardCrowdSession([plain], remote)).not.toThrow();
+    expect(() => guardCrowdSession([crowd()], local)).not.toThrow();
+    const e = (() => { try { guardCrowdSession([plain, crowd()], remote); } catch (x) { return x; } return null; })();
     expect(e).toBeInstanceOf(RunStop);
     expect((e as InstanceType<typeof RunStop>).message).toMatch(/refused: crowd spawning is local only/);
-    expect(() => guardCrowdSession([crowd()], local, {}, ['--attach'])).toThrow(RunStop);
   });
 });

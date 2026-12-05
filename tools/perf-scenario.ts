@@ -87,6 +87,7 @@ async function cmdGoto(name: string): Promise<number> {
     return 0;
   } catch (e) {
     if (e instanceof CrowdSpawnError) { console.error(`[perf-scenario] ${name}: ${e.message}`); return 3; }
+    if (e instanceof CrowdTargetError) { console.error(`[perf-scenario] ${name}: refused: ${e.message}`); return 2; }
     throw e;
   } finally {
     // A scenario with population.spawn: take its crowd away again (PERF_CROWD_KEEP=1 leaves it; the 3600 s lifespan expires it either way).

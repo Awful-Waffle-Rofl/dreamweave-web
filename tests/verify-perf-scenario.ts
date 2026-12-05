@@ -16,6 +16,7 @@ import {
   serializeScenario, telelocFor, validateScenario, yawForCompass, type PerfScenario, type PinState,
 } from '../tools/lib/perf-scenario.ts';
 import { cmdCheck, cmdImport, cmdList } from '../tools/perf-scenario.ts';
+import { CrowdTargetError } from '../tools/lib/crowd-spawn.ts';
 import { farLimitBoom } from '../packages/renderer/src/dreamweave/perf/cameraFarLimit.ts';
 
 const SEEDS = ['a9b4-census', 'crowd-npcs', 'dungeon-1', 'holtburg-away', 'holtburg-town-view', 'town-40fps'];
@@ -238,7 +239,7 @@ describe('heading and teleport helpers', () => {
 });
 
 /** A fake window recording every write applyPinsJs makes. */
-interface FakeOpts { sky?: boolean; dayGroupOk?: boolean; urlQuery?: string; highRes?: boolean; stubbornOverride?: boolean; noopSetters?: boolean; cell?: number; x?: number; y?: number }
+interface FakeOpts { sky?: boolean; dayGroupOk?: boolean; urlQuery?: string; highRes?: boolean; stubbornOverride?: boolean; noopSetters?: boolean; cell?: number; x?: number; y?: number; /** The bridge URL the page's session connection holds (default local; null = no connection object). */ bridge?: string | null }
 function fakeWindow(over: FakeOpts = {}) {
   const calls: string[] = [];
   const emitters = [{ object3D: { visible: true } }, { object3D: { visible: true } }];
@@ -282,7 +283,7 @@ function fakeWindow(over: FakeOpts = {}) {
     sendChat: (t: string) => { calls.push(`sendChat ${t}`); },
     collisionState: () => ({ loginComplete: true, cellId: over.cell ?? 0xA8B5000B, serverFrame: { cellId: over.cell ?? 0xA8B5000B, x: over.x ?? 36.5, y: over.y ?? 60.5, z: 28 } }),
   };
-  const win = { __ac: ac, acDebug, location: { search: over.urlQuery ?? '?diag=1&degmul=1&renderAdapt=0' } };
+  const win = { __ac: ac, acDebug, ...(over.bridge === null ? {} : { __aceConnection: { bridgeUrl: over.bridge ?? 'ws://localhost:9090' } }), location: { search: over.urlQuery ?? '?diag=1&degmul=1&renderAdapt=0' } };
   return { win, calls, emitters, gfxState, ac };
 }
 type Fake = ReturnType<typeof fakeWindow>;
@@ -399,6 +400,17 @@ describe('gotoScenarioTask', () => {
     const none: string[] = [];
     await gotoScenarioTask(pageFor(fakeWindow()), seed(), { spawn: async () => { none.push('called'); } });
     expect(none).toEqual([]);
+  });
+  it('a scenario with population.spawn is refused BEFORE its own @teleloc when the page\'s session connection is not local (also with spawn:false, which goes on to @delete); a local one proceeds; a scenario with no spawn never asks', async () => {
+    const remote = fakeWindow({ cell: 0xA9B30012, x: 48, y: 30, bridge: 'wss://stage.example.com/ws' });
+    await expect(gotoScenarioTask(pageFor(remote), crowdSeed(), { spawn: async () => undefined })).rejects.toThrow(CrowdTargetError);
+    await expect(gotoScenarioTask(pageFor(remote), crowdSeed(), { spawn: false })).rejects.toThrow(CrowdTargetError);
+    expect(remote.calls).toEqual([]); // not one sendChat, not one pin
+    const local = fakeWindow({ cell: 0xA9B30012, x: 48, y: 30, bridge: 'ws://127.0.0.1:9090' });
+    expect((await gotoScenarioTask(pageFor(local), crowdSeed(), { spawn: async () => undefined })).arrived).toBe(true);
+    // a scenario with no spawn is not judged, whatever its page connects to
+    const plainRemote = fakeWindow({ bridge: 'wss://stage.example.com/ws' });
+    await expect(gotoScenarioTask(pageFor(plainRemote), seed(), {})).resolves.toBeDefined();
   });
   it('spawn:false skips the step (perf-world-reset removes the crowd instead of making it), and a spawn that throws propagates', async () => {
     const w = fakeWindow({ cell: 0xA9B30012, x: 48, y: 30 });

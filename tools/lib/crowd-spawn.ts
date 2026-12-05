@@ -37,7 +37,7 @@ import {
   type PerfPage, type PerfScenario, type PinState, type SpawnEntry,
 } from './perf-scenario.ts';
 import { fingerprint, readPopulationTask, settlePopulation, type Fingerprint, type PopObject } from './population.ts';
-import { serverTargetOf } from './account-lock.ts';
+import { serverTargetOf, targetOfHost } from './account-lock.ts';
 
 /** How far ahead of the player ACE puts a created Creature: AdminCommands.cs CreateObjectForCommand, `Location.InFrontOf(5f, true)`. */
 export const SPAWN_FRONT_M = 5;
@@ -76,17 +76,45 @@ export const hasCrowd = (s: { population: { spawn?: unknown[] } }): boolean => (
 
 /**
  * Refuse unless the game URL logs into the LOCAL server: `serverTargetOf(url)` (account-lock.ts: the bridge= host, else the page host) must be 'local'.
- * Also refuses --attach / AC_ATTACH (someone else's browser, which may point anywhere). AC_ALLOW_REMOTE is deliberately NOT read: owner rule 2026-12-04,
- * crowd spawning is local only, with no override. The pattern is perf-measure-lib's assertLocalTarget, minus its override. Throws CrowdTargetError.
+ * AC_ALLOW_REMOTE is deliberately NOT read: owner rule 2026-12-04, crowd spawning is local only, with no override. The pattern is perf-measure-lib's
+ * assertLocalTarget, minus its override. This judges the URL the tool built; assertLocalCrowdPage then judges what the page really connected to (an
+ * attached browser, or a launcher that switched worlds, can differ from the URL). Throws CrowdTargetError.
  */
-export function assertLocalCrowdTarget(url: string, env: NodeJS.ProcessEnv = process.env, argv: string[] = process.argv.slice(2)): void {
+export function assertLocalCrowdTarget(url: string): void {
   const target = serverTargetOf(url);
   if (target !== 'local') {
     throw new CrowdTargetError(`crowd spawning is local only: the target is ${JSON.stringify(target)} (${url.replace(/password=[^&]*/, 'password=...')}). @createliveops, @teleloc and @delete go to the server in the URL's bridge= (else page host); there is no override.`);
   }
-  if (argv.includes('--attach') || env.AC_ATTACH) {
-    throw new CrowdTargetError('crowd spawning does not run attached (--attach / AC_ATTACH): an attached browser may point at any server. Launch the tool\'s own browser.');
+}
+
+/** The page expression that answers what the page's session connection points at: the bridge URL it holds, and the page's own URL (the fallback). */
+export function bridgeTargetJs(): string {
+  return "(() => { const c = window.__aceConnection; const b = c && typeof c.bridgeUrl === 'string' ? c.bridgeUrl : null; const l = typeof location !== 'undefined' && location ? location : null; return { bridge: b, href: l && typeof l.href === 'string' ? l.href : null }; })()";
+}
+
+export interface BridgeTargetRead { bridge: string | null; href: string | null }
+
+/** Why the page's connection is not provably local (a message), or null when it is. The held bridge URL decides; with none, the page URL's bridge= (else its host); with neither, it cannot be verified and is refused. Pure. */
+export function crowdBridgeError(read: BridgeTargetRead | null): string | null {
+  if (read && read.bridge) {
+    const t = targetOfHost(read.bridge);
+    return t === 'local' ? null : `the page's session connection points at ${JSON.stringify(t)} (${read.bridge})`;
   }
+  if (read && read.href) {
+    const t = serverTargetOf(read.href);
+    return t === 'local' ? null : `the page holds no session connection and its URL points at ${JSON.stringify(t)}`;
+  }
+  return 'the page reports neither a session connection (window.__aceConnection.bridgeUrl) nor its URL, so where its chat goes cannot be verified';
+}
+
+/**
+ * The page-side half of the local-only rule: read what the page actually connects to and refuse (CrowdTargetError) unless it is loopback. Call after the
+ * login and BEFORE the first command is sent (the scenario's @teleloc, a spawn's @createliveops, a cleanup's @delete). No override, attached or not.
+ */
+export async function assertLocalCrowdPage(page: PerfPage): Promise<void> {
+  const read = (await page.evaluate(bridgeTargetJs())) as BridgeTargetRead | null;
+  const err = crowdBridgeError(read);
+  if (err) throw new CrowdTargetError(`crowd spawning is local only: ${err}; nothing was sent (there is no override)`);
 }
 
 /** The lifespan a spawn carries: DEFAULT_LIFESPAN_S, or under PERF_CROWD_KEEP=1 PERF_CROWD_LIFESPAN_S (default KEEP_LIFESPAN_S). */
@@ -415,6 +443,7 @@ export async function spawnCrowdTask(page: PerfPage, s: PerfScenario, opts: Crow
   if (!s.population.spawn?.length) return { planned: 0, already: 0, spawned: 0, ms: 0 };
   const problems = crowdPlanProblems(s);
   if (problems.length) throw new CrowdPlanError(`${s.name}: the spawn plan is not sound:\n  ${problems.slice(0, 5).join('\n  ')}${problems.length > 5 ? `\n  (+${problems.length - 5} more)` : ''}`);
+  await assertLocalCrowdPage(page); // pure plan check first (it touches no page), then the page's own connection, before the first command
   const planned = planSpawns(s);
   // Three equal reads: two equal EMPTY reads are what a client that has not streamed the area in yet gives.
   await settleCrowd(page, s, o, `${s.name}: before planning`, 3);
@@ -483,6 +512,7 @@ const examinedJs = "(() => { const ui = window.__ac && window.__ac.gameUI; if (!
  * and says so once.) The string-only form of game-session's deleteObjects (the perf pages only have evaluate(js)). Returns how many left the client's list.
  */
 export async function deleteGuidsTask(page: PerfPage, guids: readonly number[], log: (s: string) => void = () => undefined): Promise<number> {
+  if (guids.length > 0) await assertLocalCrowdPage(page);
   let removed = 0;
   let warnedNa = false;
   for (const g of guids) {
@@ -534,6 +564,7 @@ export async function cleanupCrowdTask(page: PerfPage, s: PerfScenario, opts: Cr
   const o = defaults(opts);
   const t0 = o.now();
   if (crowdWcids(s).length === 0) return { removed: 0, remaining: 0, passes: 0, ms: 0, unledgered: 0 };
+  await assertLocalCrowdPage(page);
   await returnToScenario(page, s, o);
   await settleCrowd(page, s, o, `${s.name}: cleanup`, 3);
   let ledger = readLedger(s.name, o.ledgerDir);
@@ -563,6 +594,7 @@ export async function sweepCrowdTask(page: PerfPage, s: PerfScenario, opts: Crow
   const o = defaults(opts);
   const t0 = o.now();
   if (crowdWcids(s).length === 0) return { removed: 0, remaining: 0, passes: 0, ms: 0, unledgered: 0 };
+  await assertLocalCrowdPage(page);
   await returnToScenario(page, s, o);
   await settleCrowd(page, s, o, `${s.name}: sweep`, 3);
   let removed = 0, passes = 0;

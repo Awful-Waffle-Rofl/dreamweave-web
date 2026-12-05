@@ -65,11 +65,12 @@ export function populationDriftOf(before: Fingerprint | null, after: Fingerprint
 
 /**
  * Refuse a session that would spawn a crowd anywhere but the LOCAL server: when any scenario has population.spawn, the game URL must pass
- * assertLocalCrowdTarget (loopback bridge, no --attach, no override). Called before enterWorld. Throws RunStop(3).
+ * assertLocalCrowdTarget (loopback bridge, no override; an attached browser is fine, the page's own connection is checked after the login by
+ * gotoScenarioTask). Called before enterWorld. Throws RunStop(3).
  */
-export function guardCrowdSession(scenarios: readonly PerfScenario[], url: string, env: NodeJS.ProcessEnv = process.env, argv: string[] = process.argv.slice(2)): void {
+export function guardCrowdSession(scenarios: readonly PerfScenario[], url: string): void {
   if (!scenarios.some(hasCrowd)) return;
-  try { assertLocalCrowdTarget(url, env, argv); } catch (e) {
+  try { assertLocalCrowdTarget(url); } catch (e) {
     if (e instanceof CrowdTargetError) throw new RunStop(3, `refused: ${e.message}`);
     throw e;
   }
@@ -83,6 +84,7 @@ async function measureScenario(page: Page, s: PerfScenario, req: SessionRequest,
     went = await gotoScenarioTask(pp, s, hasCrowd(s) ? { spawn: async (p, sc) => { spawned = await spawnCrowdTask(p, sc, { log: (m) => log(`[perf-ab] ${m}`) }); return spawned; } } : {});
   } catch (e) {
     if (e instanceof CrowdSpawnError) throw new RunStop(3, `${s.name}: the spawn step failed: ${e.message}`);
+    if (e instanceof CrowdTargetError) throw new RunStop(3, `${s.name}: refused: ${e.message}`);
     throw e;
   }
   const { arrived, report } = went;

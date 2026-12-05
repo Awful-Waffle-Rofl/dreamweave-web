@@ -486,6 +486,18 @@ describe('perf-ablate CLI', () => {
     expect(events).not.toContain('goto');
     expect(events).not.toContain('cleanup');
   });
+  it('a page whose own connection is not local (an attached browser) refuses the run at the goto, exit 3, and the cleanup still runs on that page', async () => {
+    const w = createFakeWorld(FULL_WORLD);
+    const events: string[] = [];
+    const base = lockOrder(w, events, {
+      goto: async () => { events.push('goto'); throw new CrowdTargetError('crowd spawning is local only: the page\'s session connection points at "stage.example.com"'); },
+      cleanup: async () => { events.push('cleanup'); },
+    });
+    const logs: string[] = [];
+    expect((await runAblate(opts(), { ...base, log: (m) => logs.push(m) })).exitCode).toBe(EXIT_REFUSED);
+    expect(logs.join('\n')).toMatch(/refused: crowd spawning is local only/);
+    expect(events.indexOf('cleanup')).toBeGreaterThan(events.indexOf('goto'));
+  });
   it('a cleanup that throws is logged and never replaces the run\'s result', async () => {
     const w = createFakeWorld(FULL_WORLD);
     const logs: string[] = [];

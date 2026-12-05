@@ -21,7 +21,7 @@ import { cameraZoomToJs } from './camera-pins.ts';
 import { farLimitBoom } from '../../packages/renderer/src/dreamweave/perf/cameraFarLimit.ts';
 import { presetEffects } from '../../packages/renderer/src/dreamweave/gfx/GfxSettings.ts';
 // crowd-spawn imports this file back; every use is inside a function, so the cycle never reads a binding before it exists.
-import { crowdPlanProblems } from './crowd-spawn.ts';
+import { assertLocalCrowdPage, crowdPlanProblems } from './crowd-spawn.ts';
 import { HIDE_SKY_EMITTERS_JS, TIER_OPTIONS_JS, textureTierSettledJs } from './gfx-ab-lib.ts';
 
 export const SCENARIO_SCHEMA = 1;
@@ -601,6 +601,9 @@ export async function gotoScenarioTask(
     spawn?: false | ((page: PerfPage, s: PerfScenario) => Promise<unknown>);
   } = {},
 ): Promise<GotoResult> {
+  // A scenario that spawns (and so sends @createliveops / @teleloc / @delete): the page must be connected to the LOCAL server before the first command, the
+  // scenario's own @teleloc included (also with spawn:false, which goes on to delete). Judged on what the page really connects to, so an attached browser is fine. Throws CrowdTargetError.
+  if (s.population.spawn?.length) await assertLocalCrowdPage(page);
   await page.evaluate(`window.acDebug.sendChat(${JSON.stringify(s.teleport)})`);
   const deadline = Date.now() + (opts.arriveTimeoutMs ?? GOTO_ARRIVE_TIMEOUT_MS);
   let arrived = false;

@@ -59,6 +59,9 @@ async function reset(): Promise<number> {
     if (!r.settled) { console.error(`[perf-world-reset] ${name}: the population did not settle within ${timeoutMs / 1000} s`); return 3; }
     if (!r.ok) { console.error(`[perf-world-reset] ${name}: the settled population does not match the scenario's expectation:\n  ${r.reasons.join('\n  ')}`); return 3; }
     return 0;
+  } catch (e) {
+    if (e instanceof CrowdTargetError) { console.error(`[perf-world-reset] ${name}: refused: ${e.message}`); return 2; }
+    throw e;
   } finally {
     await browser.close().catch(() => undefined);
   }
@@ -90,6 +93,9 @@ async function crowdReset(name: string, sweep: boolean): Promise<number> {
     console.log(JSON.stringify({ scenario: name, ...r }, null, 2));
     if (r.remaining > 0) { console.error(`[perf-world-reset] ${name}: ${r.remaining} spawned object(s) are still listed (they expire after their lifespan)`); return 3; }
     return 0;
+  } catch (e) {
+    if (e instanceof CrowdTargetError) { console.error(`[perf-world-reset] ${name}: refused: ${e.message}`); return 2; }
+    throw e;
   } finally {
     await browser.close().catch(() => undefined);
   }
