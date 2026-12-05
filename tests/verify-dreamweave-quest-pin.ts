@@ -36,7 +36,7 @@ const qpin = (over: Partial<TrackerPin> = {}): TrackerPin => ({
   mode: 'beam', gated: false, routeWaypoint: false, otherRealm: false, cellId: 0xa9b40001, x: 100, y: 100, z: 30, realmId: 0, label: 'Academy Greeter', place: '', ...over,
 });
 const quest = (over: Partial<TrackerQuest> = {}): TrackerQuest => ({
-  hasQuest: true, exclusive: false, complete: false, cooldown: false, attributed: false, guideMissing: false, tier: 1, currentStep: 0,
+  hasQuest: true, exclusive: false, complete: false, cooldown: false, attributed: false, guideMissing: false, manualFinish: false, tier: 1, currentStep: 0,
   availableAtUnix: 0, questId: 'q', title: 'Q', wikiUrl: '', attribution: '', ...over,
 });
 const step = (over: Partial<TrackerStep> = {}): TrackerStep => ({ state: 'todo', optional: false, manual: false, counter: null, npcWcid: null, text: 's', ...over });
@@ -242,7 +242,7 @@ describe('Pin show/hide toggle in the tracker overlay', () => {
     let hidden = initialHidden;
     const saved: boolean[] = [];
     const panel = new QuestTrackerPanel(doc, doc.body, {
-      untrack: () => {}, random: () => {}, openLog: () => {}, openUrl: () => {}, dockBottom: () => 0, loadPosition: () => null, savePosition: () => {},
+      untrack: () => {}, done: () => true, random: () => {}, openLog: () => {}, openUrl: () => {}, dockBottom: () => 0, loadPosition: () => null, savePosition: () => {},
       loadUi: () => ({ closed: false, collapsed: false }), saveUi: () => {},
       loadPinHidden: () => hidden, savePinHidden: (h) => { hidden = h; saved.push(h); }, isDisabled: () => false,
     });
@@ -386,7 +386,7 @@ describe('QuestPinWatch: the effective pin main.ts draws from', () => {
     let scope = 'A';
     const saved: Record<string, boolean> = { A: false, B: true };
     const panel = new QuestTrackerPanel(doc, doc.body, {
-      untrack: () => {}, random: () => {}, openLog: () => {}, openUrl: () => {}, dockBottom: () => 0, loadPosition: () => null, savePosition: () => {},
+      untrack: () => {}, done: () => true, random: () => {}, openLog: () => {}, openUrl: () => {}, dockBottom: () => 0, loadPosition: () => null, savePosition: () => {},
       loadUi: () => { loads.ui++; return { closed: false, collapsed: false }; }, saveUi: () => {},
       loadPinHidden: () => { loads.pin++; return saved[scope]!; }, savePinHidden: () => {}, isDisabled: () => false,
     });

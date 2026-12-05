@@ -28,7 +28,7 @@ const SERVER_NOW = NOW_MS / 1000 + SKEW;
 
 function quest(over: Partial<TrackerQuest> = {}): TrackerQuest {
   return {
-    hasQuest: true, exclusive: false, complete: false, cooldown: false, attributed: false, guideMissing: false, tier: 1,
+    hasQuest: true, exclusive: false, complete: false, cooldown: false, attributed: false, guideMissing: false, manualFinish: false, tier: 1,
     currentStep: 0, availableAtUnix: 0, questId: 'Mite_Maze', title: 'Mite Maze', wikiUrl: 'https://wiki.example/Mite_Maze', attribution: '', ...over,
   };
 }
@@ -192,15 +192,17 @@ describe('QuestTrackerPanel DOM', () => {
     const doc: Document = win.document;
     const calls: string[] = [];
     const urls: string[] = [];
+    let doneSends = 0;
+    let doneResult = true;
     let ui: TrackerUiState = over.ui ?? { closed: false, collapsed: false };
     const saves: TrackerUiState[] = [];
     const panel = new QuestTrackerPanel(doc, doc.body, {
-      untrack: () => calls.push('untrack'), random: () => calls.push('random'), openLog: () => calls.push('log'), openUrl: (u) => urls.push(u),
+      untrack: () => calls.push('untrack'), done: () => { calls.push('done'); doneSends++; return doneResult; }, random: () => calls.push('random'), openLog: () => calls.push('log'), openUrl: (u) => urls.push(u),
       dockBottom: () => 140, loadPosition: () => null, savePosition: () => {}, loadUi: () => ({ ...ui }),
       saveUi: (s) => { ui = { ...s }; saves.push({ ...s }); }, loadPinHidden: () => false, savePinHidden: () => {}, isDisabled: () => false, ...over,
     });
     const root = () => doc.getElementById(QUEST_TRACKER_ROOT_ID);
-    return { doc, panel, calls, urls, saves, root };
+    return { doc, panel, calls, urls, saves, root, doneSends: () => doneSends, failDone: () => { doneResult = false; } };
   }
   const questView = (q: Partial<TrackerQuest> = {}, steps: TrackerStep[] = [step({ state: 'current', text: 'Find the lever', counter: { have: 7, need: 10 } })]) =>
     buildTrackerView(tstate(q, steps), false, NOW_MS);
@@ -247,6 +249,47 @@ describe('QuestTrackerPanel DOM', () => {
     expect(calls).toEqual(['untrack', 'random', 'log']);
     panel.update(0, 2, () => questView({ wikiUrl: 'javascript:alert(1)' }));
     expect(btn(root()!, 'Open wiki')).toBeNull();
+  });
+  it('Mark complete: shown only with ManualFinish, one click sends once, disabled until the next update, gone once complete', async () => {
+    const { panel, root, calls, doneSends } = await make();
+    panel.update(0, 1, () => questView());
+    expect(btn(root()!, 'Mark complete')).toBeNull(); // an old server never sets the bit
+    panel.update(0, 2, () => questView({ manualFinish: true }));
+    const b = btn(root()!, 'Mark complete') as HTMLButtonElement;
+    expect(b.disabled).toBe(false);
+    // Sits beside Untrack, ahead of it.
+    const labels = [...root()!.querySelectorAll('.dwqt-buttons button')].map((x) => x.textContent);
+    expect(labels.indexOf('Mark complete')).toBe(labels.indexOf('Untrack') - 1);
+    click(b);
+    expect(doneSends()).toBe(1);
+    const after = btn(root()!, 'Mark complete') as HTMLButtonElement;
+    expect(after.disabled).toBe(true);
+    click(after); // a disabled button does not fire, and the panel would refuse a second send anyway
+    panel.update(1000, 2, () => questView({ manualFinish: true })); // same revision: no update has arrived
+    expect((btn(root()!, 'Mark complete') as HTMLButtonElement).disabled).toBe(true);
+    expect(doneSends()).toBe(1);
+    // A stale click answered by an unchanged tracker update: enabled again.
+    panel.update(2000, 3, () => questView({ manualFinish: true }));
+    expect((btn(root()!, 'Mark complete') as HTMLButtonElement).disabled).toBe(false);
+    click(btn(root()!, 'Mark complete'));
+    expect(doneSends()).toBe(2);
+    // The complete update removes the button.
+    panel.update(3000, 4, () => questView({ complete: true, manualFinish: false }, [step({ state: 'done' })]));
+    expect(btn(root()!, 'Mark complete')).toBeNull();
+    expect(calls.filter((c) => c === 'done').length).toBe(2);
+  });
+  it('Mark complete is not offered on a complete quest even if the bit lingers', async () => {
+    const { panel, root } = await make();
+    panel.update(0, 1, () => questView({ complete: true, manualFinish: true }, [step({ state: 'done' })]));
+    expect(btn(root()!, 'Mark complete')).toBeNull();
+  });
+  it('Mark complete that was not sent (rate limit) leaves the button live', async () => {
+    const { panel, root, failDone, doneSends } = await make();
+    panel.update(0, 1, () => questView({ manualFinish: true }));
+    failDone();
+    click(btn(root()!, 'Mark complete'));
+    expect(doneSends()).toBe(1);
+    expect((btn(root()!, 'Mark complete') as HTMLButtonElement).disabled).toBe(false);
   });
   it('Complete and GuideMissing states (GuideMissing keeps the wiki link)', async () => {
     const { panel, root } = await make();

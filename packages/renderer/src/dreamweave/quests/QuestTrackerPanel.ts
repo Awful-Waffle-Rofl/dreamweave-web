@@ -6,7 +6,7 @@
 import { clampWindowPosition } from '../../ui/FloatyWindowModel.js';
 import { ZLayer, zLayer } from '../../ui/ZIndexRegistry.js';
 import {
-  QUEST_TRACKER_DOCK_RIGHT, QUEST_TRACKER_WIDTH, TRACKER_COMPLETE_TEXT, TRACKER_EMPTY_HINT, TRACKER_EMPTY_TEXT, TRACKER_GUIDE_MISSING_TEXT, trackerAutoShows, trackerNeedsTick,
+  QUEST_TRACKER_DOCK_RIGHT, QUEST_TRACKER_WIDTH, TRACKER_COMPLETE_TEXT, TRACKER_EMPTY_HINT, TRACKER_EMPTY_TEXT, TRACKER_GUIDE_MISSING_TEXT, TRACKER_MARK_COMPLETE_TEXT, trackerAutoShows, trackerNeedsTick,
   type TrackerRowView, type TrackerUiState, type TrackerView,
 } from './questTrackerPanelModel.js';
 
@@ -21,6 +21,8 @@ const DOCK_RIGHT = QUEST_TRACKER_DOCK_RIGHT;
 
 export interface QuestTrackerPanelDeps {
   untrack(): void;
+  /** Mark complete (op 5): the tracked guide finishes by hand. Called once per click; returns false when the request was not sent (rate limit, unsubscribed). The panel holds the button disabled until the next tracker update. */
+  done(): boolean;
   random(): void;
   openLog(): void;
   openUrl(url: string): void;
@@ -59,10 +61,11 @@ ${r} .dwqt-step.dwqt-hidden .dwqt-text{opacity:.5}
 ${r} .dwqt-tag{color:#b9ae8a;font-size:11px}
 ${r} .dwqt-note{color:#b9ae8a;font-size:12px}
 ${r} .dwqt-status{color:#7fc47f;font-weight:600}
-${r} .dwqt-buttons{display:flex;gap:5px;justify-content:flex-end;margin-top:2px}
+${r} .dwqt-buttons{display:flex;flex-wrap:wrap;gap:5px;justify-content:flex-end;margin-top:2px}
 ${r} .dwqt-pin{display:flex;gap:6px;align-items:center;justify-content:space-between;min-width:0}
 ${r} .dwqt-pin-text{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#e4cc83;font-size:12px}
 ${r} .dwqt-pin-text.dwqt-unreachable{color:#d98b6a}
+${r} .dwqt-btn:disabled{opacity:.5;cursor:default}
 ${r} .dwqt-btn{white-space:nowrap;flex:none;background:#16140a;color:#e4cc83;border:1px solid #c9a04a;border-radius:6px;padding:3px 7px;font:inherit;font-size:12px;cursor:pointer}
 `;
 }
@@ -72,6 +75,9 @@ export class QuestTrackerPanel {
   private ui: TrackerUiState = { closed: false, collapsed: false };
   private uiLoaded = false;
   private pinHiddenNow = false;
+  /** Mark complete was clicked and no tracker update has arrived since (doneRev is the store revision at the click). */
+  private doneBusy = false;
+  private doneRev = -1;
   /** Bumped whenever the Pin show/hide choice changes, so a poller (the map) can compare cheaply. */
   pinRevision = 0;
   private lastView: TrackerView | null = null;
@@ -156,6 +162,7 @@ export class QuestTrackerPanel {
     this.lastView = null;
     this.lastRevision = -1;
     this.lastSig = '';
+    this.doneBusy = false;
   }
 
   /** The window's own close control: the player closed it, so a new tracked quest does not reopen it. */
@@ -185,6 +192,7 @@ export class QuestTrackerPanel {
    */
   update(nowMs: number, revision: number, build: () => TrackerView): void {
     this.applyDock(); // the radar or the Pins panel may have moved, or the window resized, with no store change
+    if (this.doneBusy && revision !== this.doneRev) this.doneBusy = false; // an update arrived: the click was answered
     const changed = revision !== this.lastRevision;
     if (!changed && !(this.root && this.lastView && trackerNeedsTick(this.lastView) && nowMs - this.lastDrawMs >= QUEST_TRACKER_REFRESH_MS)) return;
     const view = build();
@@ -203,7 +211,7 @@ export class QuestTrackerPanel {
     const root = this.root;
     if (!root) return;
     this.loadUiOnce();
-    const sig = `${this.ui.collapsed ? 1 : 0}${this.pinHiddenNow ? 1 : 0}${JSON.stringify(view)}`;
+    const sig = `${this.ui.collapsed ? 1 : 0}${this.pinHiddenNow ? 1 : 0}${this.doneBusy ? 1 : 0}${JSON.stringify(view)}`;
     if (sig === this.lastSig) return;
     this.lastSig = sig;
     const parts: HTMLElement[] = [this.buildTitle(view)];
@@ -273,11 +281,21 @@ export class QuestTrackerPanel {
     if (view.pinLine) out.push(this.buildPinRow(view.pinLine));
     if (view.cooldownText) out.push(this.el('div', 'dwqt-note dwqt-cooldown', view.cooldownText));
     if (view.attributionText) out.push(this.el('div', 'dwqt-note dwqt-attribution', view.attributionText));
-    const btns: Array<[string, () => void]> = [];
+    const btns: Array<[string, () => void, boolean?]> = [];
     if (view.wikiUrl) btns.push(['Open wiki', () => this.deps.openUrl(view.wikiUrl)]);
+    if (view.manualFinish) btns.push([TRACKER_MARK_COMPLETE_TEXT, () => this.sendDone(), this.doneBusy]);
     btns.push(['Untrack', () => this.deps.untrack()], ['Random', () => { this.reveal(); this.deps.random(); }], ['Log', () => this.deps.openLog()]);
     out.push(this.buttons(btns));
     return out;
+  }
+
+  /** One Mark complete click: sends op 5 once, then holds the button disabled until the next tracker update. */
+  private sendDone(): void {
+    if (this.doneBusy) return;
+    this.doneBusy = true;
+    this.doneRev = this.lastRevision;
+    if (!this.deps.done()) this.doneBusy = false; // not sent, so no reply is coming: leave the button live
+    if (this.lastView) this.render(this.lastView);
   }
 
   /** The pin line and its Hide pin / Show pin toggle, on a row of its own so the button row above never wraps. */
@@ -307,13 +325,14 @@ export class QuestTrackerPanel {
     return row;
   }
 
-  private buttons(defs: Array<[string, () => void]>): HTMLElement {
+  private buttons(defs: Array<[string, () => void, boolean?]>): HTMLElement {
     const row = this.el('div', 'dwqt-buttons');
-    for (const [label, fn] of defs) {
+    for (const [label, fn, disabled] of defs) {
       const b = this.doc.createElement('button');
       b.type = 'button';
       b.className = 'dwqt-btn';
       b.textContent = label;
+      if (disabled) b.disabled = true;
       b.addEventListener('click', fn);
       row.appendChild(b);
     }

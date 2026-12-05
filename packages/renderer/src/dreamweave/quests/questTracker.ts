@@ -4,7 +4,7 @@
  * The contract is frozen in the ACE repo at Docs/WebClient/quest-tracker-v1.md:
  *  - C2S 0x4457000C QuestTrackerSubscribe: u32 version, u32 flags (0);
  *  - S2C 0x4457000D QuestTrackerUpdate: a 12-byte header, then a body by kind (0 Tracker, 1 Log, 2 Disabled);
- *  - C2S 0x4457000E QuestTrackerRequest: u32 version, u8 op, u8 reserved, u16 page, string questId.
+ *  - C2S 0x4457000E QuestTrackerRequest: u32 version, u8 op (1 Track, 2 Untrack, 3 Random, 4 Log, 5 Done), u8 reserved, u16 page, string questId.
  * ClientConnection delivers every message it does not know as a generic 'message' event
  * ({ type: 'direct', opcode, payload } with the opcode consumed), so the parser takes the payload only.
  *
@@ -46,6 +46,8 @@ export interface TrackerQuest {
   cooldown: boolean;
   attributed: boolean;
   guideMissing: boolean;
+  /** Quest block bit6: the guide finishes manually and is not complete yet, so the overlay may offer "Mark complete" (op 5). Old servers never set it. */
+  manualFinish: boolean;
   /** 0 none, 1 A (curated), 2 B (imported), 3 C (stub). */
   tier: QuestTier;
   /** Zero-based index into the steps; null when the wire says 0xFF (none). */
@@ -108,11 +110,13 @@ export type QuestTrackerErrorReason = 'too_short' | 'version' | 'kind' | 'count'
 export interface QuestTrackerError { reason: QuestTrackerErrorReason; detail: string }
 export type QuestTrackerParse = { ok: true; msg: QuestTrackerUpdate } | { ok: false; error: QuestTrackerError };
 
-export type QuestTrackerOp = 1 | 2 | 3 | 4;
+export type QuestTrackerOp = 1 | 2 | 3 | 4 | 5;
 export const OP_TRACK = 1;
 export const OP_UNTRACK = 2;
 export const OP_RANDOM = 3;
 export const OP_LOG = 4;
+/** Finishes the tracked guide when its completion is manual. Send it only while the quest block's ManualFinish flag is set: an old server drops it. */
+export const OP_DONE = 5;
 
 /** The C2S Subscribe body (without the opcode): u32 version, u32 flags 0, little-endian. */
 export function buildSubscribe(version = QUEST_TRACKER_VERSION): Uint8Array {
@@ -248,6 +252,7 @@ function parseTracker(dv: DataView, bytes: Uint8Array, count: number, serverNowU
     cooldown: (qflags & 8) !== 0,
     attributed: (qflags & 16) !== 0,
     guideMissing: (qflags & 32) !== 0,
+    manualFinish: (qflags & 64) !== 0,
     tier,
     currentStep: cur === NO_CURRENT_STEP ? null : cur,
     availableAtUnix,
