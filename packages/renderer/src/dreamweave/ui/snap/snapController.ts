@@ -5,17 +5,20 @@
  */
 import {
   SNAPPABLE_WINDOW_IDS, defaultLayout, deriveFromPositions, detectSnap, convertOrphans, isFollow,
-  parseUiLayout, resolveLayout, serializeUiLayout,
+  parseUiLayout, resolveLayout, serializeUiLayout, wouldLoop,
   type Rect, type Screen, type UiLayout, type WindowSnap,
 } from './snapModel.ts';
 
 type Pos = { x: number; y: number };
 type Size = { w: number; h: number };
 
+/** GameUI must end every drag begun with dragMove with exactly one of drop or cancelDrag. */
 export interface WindowSnapHooks {
   placeFor(windowId: number, w?: number, h?: number): Pos | null;
   dragMove(windowId: number, rect: Rect, altKey: boolean): void;
   drop(windowId: number, rect: Rect, altKey: boolean): Rect;
+  /** Ends a drag without a drop (pointer cancel, blur, window closed): clears guides, no save, no move. */
+  cancelDrag(windowId: number): void;
   adjustResize(windowId: number, rect: Rect): Rect;
   screenResized(): void;
   resetLayout(): void;
@@ -104,11 +107,15 @@ export class SnapController implements WindowSnapHooks {
         if (s) windows.set(id, s);
       }
       base = { windows };
-      mustSave = true;
+      mustSave = json === null;
     }
     for (const id of this.touched) {
       const s = this.layout.windows.get(id);
       if (s) base.windows.set(id, s); else base.windows.delete(id);
+    }
+    for (const [id, s] of [...base.windows]) {
+      if (this.touched.has(id) || !isFollow(s)) continue;
+      if (wouldLoop(base, id, s.to)) base.windows.delete(id);
     }
     const before = serializeUiLayout(base);
     this.layout = convertOrphans(base, this.deps.rects(), this.deps.screen());
@@ -154,6 +161,11 @@ export class SnapController implements WindowSnapHooks {
     const changed = JSON.stringify(before ?? null) !== JSON.stringify(after ?? null);
     if (changed && this.isLoaded) this.save();
     return out;
+  }
+
+  cancelDrag(windowId: number): void {
+    this.dragging.delete(windowId);
+    this.deps.showGuides([]);
   }
 
   /** True when `id` follows `leader`, directly or through a chain. */

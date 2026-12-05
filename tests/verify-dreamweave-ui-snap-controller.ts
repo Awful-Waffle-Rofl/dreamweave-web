@@ -134,6 +134,47 @@ describe('SnapController', () => {
     expect(t.saves.at(-1)).toBe('{"v":1,"windows":{"8":{"h":"left","v":"bottom","dx":0,"dy":0},"9":{"h":"right","v":"bottom","dx":0,"dy":100},"12":{"h":"left","v":"top","dx":0,"dy":0},"14":{"h":"right","v":"top","dx":0,"dy":0}}}');
   });
 
+  it('cancelDrag releases the drag without saving or moving', () => {
+    const t = make({ 14: { x: 0, y: 0, w: 150, h: 150 }, 12: { x: 0, y: 0, w: 100, h: 100 } });
+    t.c.onLayoutLoaded('{"v":1,"windows":{"12":{"h":"left","v":"top","dx":0,"dy":0},"14":{"h":"right","v":"top","dx":0,"dy":0}}}');
+    t.c.dragMove(12, { x: 5, y: 5, w: 100, h: 100 }, false);
+    t.saves.length = 0;
+    t.applied.length = 0;
+    t.c.cancelDrag(12);
+    expect(t.c.isDragging(12)).toBe(false);
+    expect(t.guides.at(-1)).toEqual([]);
+    expect(t.saves).toEqual([]);
+    expect(t.applied).toEqual([]);
+    t.c.screenResized();
+    expect(t.applied.at(-1)!.get(12)).toEqual({ x: 0, y: 0 });
+  });
+
+  it('does not overwrite a layout it cannot read', () => {
+    const t = make({ 14: { x: 874, y: 0, w: 150, h: 150 } });
+    t.c.onLayoutLoaded('{"v":2,"windows":{}}');
+    expect(t.saves).toEqual([]);
+    expect(t.c.loaded).toBe(true);
+  });
+
+  it('drops a stored follow that loops with a session follow-snap', () => {
+    const t = make({ 2: { x: 0, y: 110, w: 300, h: 100 }, 8: { x: 0, y: 0, w: 410, h: 100 } });
+    t.c.drop(2, { x: 3, y: 108, w: 300, h: 100 }, false);
+    t.c.onLayoutLoaded('{"v":1,"windows":{"8":{"to":"2","edge":"top","align":"left"}}}');
+    expect(t.saves.length).toBe(1);
+    const doc = JSON.parse(t.saves[0]);
+    expect(doc.windows['2'].to).toBe('8');
+    expect(doc.windows['8']).toBeUndefined();
+  });
+
+  it('a drop with no candidate deletes a snapped entry and saves', () => {
+    const t = make({ 14: { x: 874, y: 0, w: 150, h: 150 } });
+    t.c.onLayoutLoaded(GOLDEN);
+    t.saves.length = 0;
+    t.c.drop(14, { x: 400, y: 300, w: 150, h: 150 }, false);
+    expect(t.saves.length).toBe(1);
+    expect(t.saves[0]).not.toContain('"14"');
+  });
+
   it('teardown clears state', () => {
     const t = make({ 14: { x: 0, y: 0, w: 150, h: 150 } });
     t.c.onLayoutLoaded(GOLDEN);
