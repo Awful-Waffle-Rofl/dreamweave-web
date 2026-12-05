@@ -17,7 +17,6 @@
  */
 import { describe, it, expect, beforeAll } from 'vitest';
 import { existsSync } from 'node:fs';
-import { resolve } from 'node:path';
 import * as THREE from 'three';
 import {
   makePlane, posHitsSphere, collectWalkableFloorHeights, FLOOR_WALKABLE_Z,
@@ -25,7 +24,7 @@ import {
 } from '@ac/shared';
 import { DungeonCollision } from '../packages/renderer/src/world/DungeonCollision.js';
 import { stepMoveToMotion, type MovementServices } from '../packages/renderer/src/player/OutdoorMovement.js';
-import { openDat } from './_harness/dat.js';
+import { DAT_PATHS, openDat } from './_harness/dat.js';
 
 type V = [number, number, number];
 const poly = (...pts: V[]): PhysicsPolygon => {
@@ -103,9 +102,9 @@ describe('BUG.moveto-wall-climb-flying-target — the walkable allowance of a bo
   });
 });
 
-const REPO = resolve(__dirname, '..');
-const PORTAL = resolve(REPO, 'dat/client_portal.dat');
-const CELL = resolve(REPO, 'dat/client_cell_1.dat');
+// The checkout's dat/, or ACJS_DAT_DIR's (the harness's dataPath): a fresh worktree has no dat/ of its own.
+const PORTAL = DAT_PATHS.portal;
+const CELL = DAT_PATHS.cell;
 const datPresent = existsSync(PORTAL) && existsSync(CELL);
 
 describe.skipIf(!datPresent)('BUG.moveto-wall-climb-flying-target — the academy alcove 0x860201E0 (needs DAT files)', () => {

@@ -111,7 +111,7 @@ import { WavePrefetch, setWavePrefetch } from './audio/WavePrefetch.js';
 import { setAnimationPrefetch, storeAnimationPrefetch } from './animation/AnimationPrefetch.js';
 import { MotionManager } from './animation/MotionManager.js';
 import { AnimatedEntity } from './animation/AnimatedEntity.js';
-import { StepSmoother, updateLocalStepLag } from './animation/StepSmoother.js';
+import { StepSmoother, updateLocalStepLag, localStepSequenceDriven } from './animation/StepSmoother.js';
 import { FrameClock } from './scene/FrameClock.js';
 import { CharacterAnimController, createLocalPlayerAnimController, jumpChargeSeconds } from './animation/CharacterAnimController.js';
 import { MotionCommand, MotionStance, isSubstateCommand } from './animation/MotionCommands.js';
@@ -22210,8 +22210,10 @@ async function main() {
         steps: seqPlayer?.takeSteps() ?? 0,
         phase: seqPlayer?.stepPhase ?? null,
         epoch: seqPlayer?.nodeEpoch,
-        sequenceDriven: !!seqPlayer && !frameStartAirborne && !isPlayerAirborne && !frameStartSliding
-          && slopeContact.velocity === null && playerMoveToDrive === null,
+        sequenceDriven: localStepSequenceDriven({
+          hasSequencePlayer: !!seqPlayer, airborneAtStart: frameStartAirborne, airborneAtEnd: isPlayerAirborne,
+          slidingAtStart: frameStartSliding, sliding: slopeContact.velocity !== null,
+        }),
         before: { x: prePhysicsPlayerX + frameCoastX, y: playerFeetY, z: prePhysicsPlayerZ + frameCoastZ },
         after: { x: playerWorldX, y: characterFeetY, z: playerWorldZ },
         dt: physDt,

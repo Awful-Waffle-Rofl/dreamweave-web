@@ -30,7 +30,11 @@ import type { InterpretedMotion } from '../world/RemoteMotion.js';
 import { stepMoveToMotion, type MovementServices, type MovementStepState } from './OutdoorMovement.js';
 
 /** The locomotion a MoveTo is driving this frame (CharacterAnimController's input through approachAnimInput). */
-export interface MoveToDrive { forward: boolean; running: boolean; turn: 'left' | 'right' | null }
+export interface MoveToDrive {
+  forward: boolean; running: boolean; turn: 'left' | 'right' | null;
+  /** The forward command's speed as the MoveToManager issued it (a use-walk 1, a melee charge 1.5 x run rate); set when forward. */
+  forwardSpeed?: number;
+}
 
 export interface ServerMoveBodyResult {
   /** The player's heading after the MoveTo's turn. */
@@ -64,7 +68,7 @@ export function serverMoveBodyStep(a: {
     moved = stepMoveToMotion(a.state, yaw, speed, a.steps, a.services);
   }
   const drive = forward || st.turn
-    ? { forward, running: st.forward === MotionCommand.RunForward, turn: st.turn ? (st.turnSpeed >= 0 ? 'right' as const : 'left' as const) : null }
+    ? { forward, ...(forward ? { forwardSpeed: st.forwardSpeed } : {}), running: st.forward === MotionCommand.RunForward, turn: st.turn ? (st.turnSpeed >= 0 ? 'right' as const : 'left' as const) : null }
     : null;
   return { yaw, moved, drive };
 }

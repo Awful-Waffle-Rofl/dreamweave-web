@@ -721,7 +721,11 @@ export class CharacterAnimController {
     if (sideCmd) this._heldSubstate = 0;
     const turnCmd = input.isTurningLeft ? MotionCommand.TurnLeft : input.isTurningRight ? MotionCommand.TurnRight : 0;
     const fwdRuns = fwdCmd === MotionCommand.WalkForward ? (input.isForwardRunning ?? isRunning) : isRunning;
-    const fwd = MotionManager.adjustMotion(fwdCmd, 1.0, fwdRuns, this.runRate);
+    const fwdAdjusted = MotionManager.adjustMotion(fwdCmd, 1.0, fwdRuns, this.runRate);
+    // A server MoveTo's forward command carries its own speed (the interpreted state's forward_speed, adjust_motion's
+    // result: a melee charge sends 1.5 x the run rate): the sequence moves the body by it (approachAnimInput).
+    const fwd = fwdCmd === MotionCommand.WalkForward && input.moveToForwardSpeed !== undefined
+      ? { motion: fwdAdjusted.motion, speed: input.moveToForwardSpeed } : fwdAdjusted;
     const side = sideCmd ? MotionManager.adjustMotion(sideCmd, 1.0, isRunning, this.runRate) : null;
     const turn = turnCmd ? MotionManager.adjustMotion(turnCmd, 1.0, isRunning, this.runRate) : null;
 

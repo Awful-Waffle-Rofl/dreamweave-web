@@ -202,6 +202,12 @@ export class CameraController {
 
   /** Run rate multiplier from character's Run skill (default 1.0 = 0 Run skill). */
   runRate: number = 1.0;
+  /**
+   * Set only on a server MoveTo's input view (controllers/MoveToManager.approachAnimInput): the forward command's
+   * speed the MoveToManager's _DoMotion produced (adjust_motion: run rate and the MoveTo's speed folded in).
+   * Undefined on the real controller: the keys' own speed stands.
+   */
+  declare readonly moveToForwardSpeed?: number;
 
   /**
    * CommandInterpreter::auto_run — the run lock (Autorun, ActionMap 0x30).

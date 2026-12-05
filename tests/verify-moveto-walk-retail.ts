@@ -30,6 +30,7 @@ import { MotionManager } from '../packages/renderer/src/animation/MotionManager.
 import { CharacterAnimController } from '../packages/renderer/src/animation/CharacterAnimController.js';
 import { MotionCommand, MotionStance } from '../packages/renderer/src/animation/MotionCommands.js';
 import { CameraController } from '../packages/renderer/src/scene/CameraController.js';
+import { StepSmoother, updateLocalStepLag, localStepSequenceDriven } from '../packages/renderer/src/animation/StepSmoother.js';
 import { createLocalSequenceStep, createLocalTurnOmega } from '../packages/renderer/src/player/LocalSequenceStep.js';
 import { serverMoveBodyStep, type MoveToDrive } from '../packages/renderer/src/player/ServerMoveBody.js';
 import {
@@ -115,7 +116,7 @@ function makeRig(stance: number) {
   const run = (seconds: number) => { for (let i = 0; i < Math.round(seconds / FRAME); i++) frame(); };
   anim.setStance(stance);
   run(3); // the style transition's link settles
-  return { mm, anim, cam, st, mgr, frame, run, clock, setSequenced: (v: boolean) => { sequenced = v; } };
+  return { mm, anim, cam, st, mgr, frame, frameAt: frame, run, clock, setSequenced: (v: boolean) => { sequenced = v; } };
 }
 
 function fallbackServices(): MovementServices {
@@ -191,6 +192,22 @@ describe.skipIf(!haveDat)('a server MoveTo walk moves the body by the walk cycle
     expect(speed).toBeLessThan(4 * RUN_RATE * 1.03);
   });
 
+  // ACE sends Speed 1.0 for a use (MoveToParameters.SetDefaults) and 1.5 for a melee charge (Player_Move.cs MoveTo /
+  // GetChargeParameters, CanCharge): retail's _DoMotion hands the speed to the interpreted state, so the charge runs
+  // at 1.5 x the run rate, as the old constant path moved it.
+  it('a melee charge (MoveTo speed 1.5, CanCharge) runs at 1.5 x the run speed', () => {
+    const rig = makeRig(MotionStance.NonCombat);
+    moveAhead(rig, 80, { flags: defaultMovementParams().flags | MoveFlag.CanCharge, speed: 1.5 });
+    rig.run(1.5);
+    expect(rig.st.forward).toBe(MotionCommand.RunForward);
+    expect(rig.st.forwardSpeed).toBeCloseTo(1.5 * RUN_RATE, 5);
+    const a = rig.cam.camera.position.clone();
+    rig.run(2);
+    const speed = rig.cam.camera.position.distanceTo(a) / 2;
+    expect(speed).toBeGreaterThan(4 * RUN_RATE * 1.5 * 0.97);
+    expect(speed).toBeLessThan(4 * RUN_RATE * 1.5 * 1.03);
+  });
+
   for (const [name, stance] of WALK_SPEED.slice(1)) {
     it(`${name}: a slow walk still arrives inside the use radius, with no fail-to-progress`, () => {
       const rig = makeRig(stance);
@@ -243,11 +260,54 @@ describe('the constant-speed walk is only the fallback with no motion table', ()
     const r = call(false);
     expect(r.moved).not.toBeNull();
     expect(Math.hypot(r.moved!.x - (10 * 192 + 40), r.moved!.z - (10 * 192 + 40)) * 60).toBeCloseTo(3.12, 1);
-    expect(r.drive).toEqual({ forward: true, running: false, turn: null });
+    expect(r.drive).toEqual({ forward: true, forwardSpeed: 1, running: false, turn: null });
   });
   it('with a table the step moves nothing itself (the sequence moved the body in the substeps)', () => {
     const r = call(true);
     expect(r.moved).toBeNull();
-    expect(r.drive).toEqual({ forward: true, running: false, turn: null });
+    expect(r.drive).toEqual({ forward: true, forwardSpeed: 1, running: false, turn: null });
   });
+});
+
+describe.skipIf(!haveDat)('a MoveTo walk is drawn smoothed, like keyboard movement (the sequence moves it in whole animation-frame steps)', () => {
+  /** Per-frame drawn movement of a MoveTo walk at `hz`, with the smoother gated by the shipped predicate. */
+  function drawnSteps(hz: number, smooth: boolean) {
+    const rig = makeRig(MotionStance.NonCombat);
+    moveAhead(rig, 60, FAR_WALK);
+    rig.run(1.5);
+    const player = rig.mm.animationPlayer!;
+    const smoother = new StepSmoother();
+    const dt = 1 / hz;
+    const steps: number[] = [];
+    let prevDraw = rig.cam.camera.position.clone();
+    for (let i = 0; i < Math.round(3 * hz); i++) {
+      const before = rig.cam.camera.position.clone();
+      rig.frameAt(dt);
+      const after = rig.cam.camera.position;
+      const driven = smooth && localStepSequenceDriven({
+        hasSequencePlayer: true, airborneAtStart: false, airborneAtEnd: false, slidingAtStart: false, sliding: false,
+      });
+      const lag = updateLocalStepLag(smoother, {
+        steps: player.takeSteps(), phase: player.stepPhase, epoch: player.nodeEpoch, sequenceDriven: driven,
+        before: { x: before.x, y: 0, z: before.z }, after: { x: after.x, y: 0, z: after.z }, dt,
+      });
+      const draw = new THREE.Vector3(after.x - lag.x, 0, after.z - lag.z);
+      steps.push(draw.distanceTo(prevDraw));
+      prevDraw = draw;
+    }
+    return steps;
+  }
+  const mean = (a: number[]) => a.reduce((x, y) => x + y, 0) / a.length;
+
+  for (const hz of [60, 144]) {
+    it(`at ${hz} Hz the drawn walk moves evenly (the unsmoothed staircase is the control)`, () => {
+      const raw = drawnSteps(hz, false);
+      const smooth = drawnSteps(hz, true);
+      // Control: unsmoothed, the whole-frame steps leave some frames still and others far above the mean.
+      expect(Math.max(...raw)).toBeGreaterThan(1.6 * mean(raw));
+      // Smoothed (the predicate a MoveTo drive no longer clears): no frame beyond 1.35x the mean, none still.
+      expect(Math.max(...smooth.slice(2))).toBeLessThan(1.35 * mean(smooth.slice(2)));
+      expect(smooth.slice(2).filter((d) => d < 1e-6).length).toBe(0);
+    });
+  }
 });
