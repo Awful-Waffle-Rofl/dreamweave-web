@@ -60,7 +60,7 @@ describe('chatTextPinCoords', () => {
 
 function host(over: Partial<PinsMapHost> = {}) {
   const placed: Array<{ ns: number; ew: number }> = [];
-  const h: PinsMapHost = { active: () => true, place: (ns, ew) => { placed.push({ ns, ew }); }, entries: () => [], ...over };
+  const h: PinsMapHost = { active: () => true, place: (ns, ew) => { placed.push({ ns, ew }); }, entries: () => [], version: () => 0, ...over };
   return { h, placed };
 }
 
@@ -117,7 +117,7 @@ describe('pinMapMarkers / renderPinMapIcons', () => {
     expect(m[0].x).toBeLessThanOrEqual(A.x1);
   });
 
-  it('render_replacesOldIcons_setsLabelAsText', async () => {
+  it('render_replacesOldIcons_noPointerEvents_noTitle', async () => {
     const win = await loadDomWindow();
     const box = win.document.createElement('div') as HTMLElement;
     const ms = [{ slot: 2, colour: PIN_COLORS[1], label: '<b>x</b>', x: 10, y: 20 }];
@@ -128,8 +128,8 @@ describe('pinMapMarkers / renderPinMapIcons', () => {
     const el = icons[0] as HTMLElement;
     expect(el.style.left).toBe('31px');
     expect(el.style.top).toBe('56px');
-    expect(el.title).toBe('<b>x</b>');
-    expect(el.querySelector('b')).toBeNull();
+    expect(el.title).toBe('');
+    expect(el.style.pointerEvents).toBe('none');
     renderPinMapIcons(box, { left: 21, top: 36 }, []);
     expect(box.querySelectorAll('[data-pin-map]')).toHaveLength(0);
   });

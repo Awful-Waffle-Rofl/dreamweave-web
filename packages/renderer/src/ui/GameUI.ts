@@ -67,7 +67,7 @@ import { renderVvsText, vvsFieldStyle, VVS_COLORS, VVS_TAB_PX } from './automati
 import { renderUbMainWindow, UB_MAIN_SIZE, type UbMainSource } from './automation/UbMainWindow.js';
 import { renderVvsBar, VVS_BAR, type VvsBarEntry } from './automation/VvsBar.js';
 import { automationAllowed, brandText, isDreamWeave } from '../dreamweave/edition.js';
-import { attachMapPinPlacement, decorateChatRowWithPin, pinMapMarkers, renderPinMapIcons, type PinsMapHost } from '../dreamweave/pins/pinMapChat.js';
+import { attachMapPinPlacement, clearPinMapIcons, decorateChatRowWithPin, pinMapMarkers, renderPinMapIcons, type PinsMapHost } from '../dreamweave/pins/pinMapChat.js';
 import { addTierButtons, gfxDefaultsStep, gfxResetStep, gfxSwitchSchedulerFor, runTierChange, updateTierButtons, type TierButtonsHost } from '../dreamweave/gfx/tierButtons.js';
 import { visibleTierRows } from '../dreamweave/gfx/qualityTiers.js';
 import { gfxUiEnabled } from '../dreamweave/gfx/GfxSettings.js';
@@ -2572,6 +2572,7 @@ export class GameUI {
     active: () => !!this.pinsMap?.active(),
     place: (ns, ew) => { this.pinsMap?.place(ns, ew); },
     entries: () => this.pinsMap?.entries() ?? [],
+    version: () => this.pinsMap?.version() ?? 0,
   };
   /** CM_Advocate::Event_Teleport("", cell at MAP_TELEPORT_ORIGIN, heading 0). */
   onMapTeleport: ((cell: number) => void) | null = null;
@@ -24615,6 +24616,20 @@ export class GameUI {
 
   private mapMarkerOrigin = { left: 21, top: 36 };
 
+  private pinMapKey = '';
+  /** DreamWeave pins: re-draws the map's pin icons when the store changed (or `force`), removes them when the feature is off. Cheap when the map is closed. */
+  refreshPinMapIcons(force = false): void {
+    const box = this.mapPlayerMarker?.parentElement;
+    if (!box || !isDreamWeave() || !this.pinsMap) return;
+    const on = this.pinsMap.active();
+    const key = `${on}:${this.pinsMap.version()}`;
+    if (!force && key === this.pinMapKey) return;
+    this.pinMapKey = key;
+    if (!on) { clearPinMapIcons(box); return; }
+    const map = this.clientRules.mapPanel;
+    renderPinMapIcons(box, this.mapMarkerOrigin, pinMapMarkers(this.pinsMap.entries(), map.markerArea, map.placement));
+  }
+
   /** The map picture missed a streamed file: load it again when files land (onStreamedFilesArrived). */
   private mapImageMissed = false;
 
@@ -24698,9 +24713,7 @@ export class GameUI {
           : this.renderACText(player.text, AC_COLORS.black, 0.9));
       }
     }
-    if (isDreamWeave() && this.pinsMap?.active() && this.mapPlayerMarker?.parentElement) {
-      renderPinMapIcons(this.mapPlayerMarker.parentElement, this.mapMarkerOrigin, pinMapMarkers(this.pinsMap.entries(), map.markerArea, map.placement));
-    }
+    this.refreshPinMapIcons(true);
     if (this.mapHouseIcon) {
       const house = houseIconPlacement(map.markerArea, this.mapHousePosition, map.placement);
       if (house) {

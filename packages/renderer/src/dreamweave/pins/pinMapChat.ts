@@ -20,6 +20,8 @@ export interface PinsMapHost {
   /** Sends a SetMap request for these map coordinates (north and east positive). */
   place(ns: number, ew: number): void;
   entries(): readonly PinEntry[];
+  /** Changes whenever the entries (or the feature flag) change; lets the per-frame refresh skip an unchanged store. */
+  version(): number;
 }
 
 /** A pin's icon on the map panel, drawn as a square of this many pixels. */
@@ -66,18 +68,17 @@ export function pinMapMarkers(entries: readonly PinEntry[], area: MapMarkerArea,
   return out;
 }
 
-/** Replaces the pin icons inside `container` (offset by the map's origin in it). Labels are set as text only. */
+/** Replaces the pin icons inside `container` (offset by the map's origin in it). Icons take no pointer events, so a PSR left-click reaches the canvas. */
 export function renderPinMapIcons(container: HTMLElement, origin: { left: number; top: number }, markers: readonly PinMapMarker[]): void {
   container.querySelectorAll('[data-pin-map]').forEach((n) => n.remove());
   const doc = container.ownerDocument;
   for (const m of markers) {
     const el = doc.createElement('div');
     el.dataset.pinMap = String(m.slot);
-    el.title = m.label;
     Object.assign(el.style, {
       position: 'absolute', left: `${origin.left + m.x}px`, top: `${origin.top + m.y}px`,
       width: `${PIN_MAP_ICON_SIZE}px`, height: `${PIN_MAP_ICON_SIZE}px`, boxSizing: 'border-box',
-      background: m.colour, border: '1px solid #000', borderRadius: '50%', pointerEvents: 'auto',
+      background: m.colour, border: '1px solid #000', borderRadius: '50%', pointerEvents: 'none',
     });
     container.appendChild(el);
   }
@@ -115,7 +116,7 @@ export function decorateChatRowWithPin(row: HTMLElement, text: string, host: Pin
   btn.title = 'Place a pin at these coordinates';
   Object.assign(btn.style, {
     position: 'absolute', right: '2px', top: '0', display: 'none', padding: '0 4px', fontSize: '10px',
-    lineHeight: '14px', cursor: 'pointer', 
+    lineHeight: '14px', cursor: 'pointer',
   });
   if (!row.style.position) row.style.position = 'relative';
   const show = (on: boolean) => { btn.style.display = on ? 'block' : 'none'; };
@@ -130,4 +131,9 @@ export function decorateChatRowWithPin(row: HTMLElement, text: string, host: Pin
     if (c) host.place(c.ns, c.ew);
   });
   row.appendChild(btn);
+}
+
+/** Removes every pin icon from `container` (the feature went off). */
+export function clearPinMapIcons(container: HTMLElement): void {
+  container.querySelectorAll('[data-pin-map]').forEach((n) => n.remove());
 }

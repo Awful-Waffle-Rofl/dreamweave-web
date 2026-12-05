@@ -9737,6 +9737,7 @@ async function main() {
       active: () => isDreamWeave() && !!session && session.store.enabled,
       place: (ns, ew) => { session?.feed.request({ op: PinOp.SetMap, northSouth: ns, eastWest: ew }); },
       entries: () => session?.store.entries() ?? [],
+      version: () => (session?.store.version ?? 0) * 2 + (session?.store.enabled ? 1 : 0),
     };
   }
   // DreamWeave auto-play (Auto Fight): the server's Thread zone (dreamweave/autoplay/threadZone.ts), subscribed at LoginComplete
@@ -21513,6 +21514,8 @@ async function main() {
     const indoors = pinViewerIndoors(playerInDungeon, currentSurfaceCellId);
     pinBeams.update(store.entries(), pinViewer, indoors, sceneManager.camera);
   }
+  // The map panel's pin icons follow the store (re-drawn only when its version changes).
+  function updatePinMapIcons(): void { if (isDreamWeave()) gameUI.refreshPinMapIcons(); }
   // Auto-play Patrol's ground markers (dreamweave/autoplay/PatrolMarkerOverlay.ts): the route's next points, placed at
   // most four times a second in render axes (the agentNav toWorld math), on the terrain outdoors or the route's own height.
   const patrolMarkers = new PatrolMarkerOverlay(sceneManager.scene);
@@ -21600,7 +21603,7 @@ async function main() {
     const now = frameClock.next(frameTime, workStart);
     if (draw) updateNavLines(now);
     framePhases.mark(PHASE.nav);
-    if (draw) { updateNametags(now); updateQuestMarkers(now); updatePinBeams(); updatePatrolMarkers(now); goArrow?.frame(); }
+    if (draw) { updateNametags(now); updateQuestMarkers(now); updatePinBeams(); updatePinMapIcons(); updatePatrolMarkers(now); goArrow?.frame(); }
     framePhases.mark(PHASE.tags);
     // The automation tick marks its own phases (agent, routine, ub, mag).
     if (agentFrameTick && now - agentTickAt >= 100) { agentTickAt = now; agentFrameTick(frameMark, frameRoutineParts); }
