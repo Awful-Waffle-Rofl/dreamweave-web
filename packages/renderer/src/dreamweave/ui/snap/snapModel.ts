@@ -316,13 +316,17 @@ export function resolveLayout(
 
 // ---------------------------------------------------------------- orphans / derivation
 
-/** Followers whose leader is not in `visible` become a single screen-edge snap, keeping the current gap. */
+/**
+ * Followers whose leader is not in `visible` become a single screen-edge snap, keeping the current gap.
+ * A follower that is itself not in `visible` is kept unchanged: resolveLayout falls back while the leader
+ * is missing, and a later run with the follower visible converts it.
+ */
 export function convertOrphans(layout: UiLayout, visible: ReadonlyMap<number, Rect>, screen: Screen): UiLayout {
   const windows = new Map<number, WindowSnap>();
   for (const [id, s] of layout.windows) {
     if (!isFollow(s) || (visible.has(s.to) && !isNonLeader(s.to))) { windows.set(id, s); continue; }
     const r = visible.get(id);
-    if (!r) continue;
+    if (!r) { windows.set(id, s); continue; }
     const gaps: Array<[Side, number]> = [
       ['left', r.x], ['right', screen.w - (r.x + r.w)], ['top', r.y], ['bottom', screen.h - (r.y + r.h)],
     ];

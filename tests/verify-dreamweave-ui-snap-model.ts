@@ -65,6 +65,16 @@ describe('snapModel', () => {
   it('converts an orphan to a single screen edge', () => {
     expect(convertOrphans(L({ 2: { to: 9, edge: 'left', align: 'top' } }), new Map([[2, { x: 400, y: 300, w: 300, h: 100 }]]), S).windows.get(2)).toEqual({ v: 'top', dy: 300 });
   });
+  it('keeps a hidden follower unchanged', () => {
+    const snap: WindowSnap = { to: 8, edge: 'top', align: 'left' };
+    expect(convertOrphans(L({ 2: snap }), new Map(), S).windows.get(2)).toEqual(snap);
+  });
+  it('snaps at exactly 12 px from the screen edges (inclusive)', () => {
+    expect(detectSnap(14, { x: 862, y: 12, w: 150, h: 150 }, new Map(), S, L({})).snap).toEqual({ h: 'right', v: 'top', dx: 0, dy: 0 });
+  });
+  it('follows at exactly 12 px from a leader edge (inclusive)', () => {
+    expect(detectSnap(2, { x: 60, y: 556, w: 300, h: 100 }, new Map([[8, { x: 0, y: 668, w: 410, h: 100 }]]), S, L({})).snap).toEqual({ to: 8, edge: 'top', o: 60 });
+  });
   it('derives a first-rollout layout from positions', () => {
     expect(Object.fromEntries(deriveFromPositions(new Map([[14, { x: 867, y: 0, w: 150, h: 150 }], [8, { x: 0, y: 668, w: 410, h: 100 }], [10, { x: 500, y: 300, w: 310, h: 100 }]]), S).windows))
       .toEqual({ 14: { h: 'right', v: 'top', dx: 7, dy: 0 }, 8: { h: 'left', v: 'bottom', dx: 0, dy: 0 } });
