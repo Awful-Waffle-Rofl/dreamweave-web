@@ -240,6 +240,8 @@ import { TidyPass, clearBugged } from './agent/macro/inventoryUpkeep.js';
 import { gatherLoadout, type LoadoutGame } from './agent/macro/defaultLoadout.js';
 import { NavLinesOverlay, routeNavPoints } from './scene/NavLines.js';
 import { QuestStatusFeed } from './dreamweave/quests/questStatusFeed.js';
+import { CombatOverlayWiring } from './dreamweave/combat/CombatOverlayWiring.js';
+import { headLiftM } from './dreamweave/combat/headAnchor.js';
 import { QuestTrackerFeed, wireQuestTrackerSession } from './dreamweave/quests/questTrackerFeed.js';
 import { wirePins, type PinsSession } from './dreamweave/pins/wirePins.js';
 import { wireWindowSnap, type WindowSnapWiring } from './dreamweave/ui/snap/wireWindowSnap.js';
@@ -6887,6 +6889,7 @@ async function main() {
     if (isDreamWeave()) { pinsSession?.teardown(); pinsPanel?.close(); teardownPinEntryPoints(); }
     if (isDreamWeave()) windowSnapWiring?.teardown(); // window snap: a held layout save and the dropped intents must not reach the next character
     if (isDreamWeave()) questStatusFeed.reset(); // the quest markers' feed ends with the session; the next one subscribes again
+    if (isDreamWeave()) combatOverlay?.teardown(); // combat overlays: the numbers and rows end with the session, and the next one subscribes again
     questTrackerSession.onTeardown(); // so does the quest tracker's
     questTrackerPanel.endSession(); questLogPanel.endSession();
     if (autoPlayAllowed()) threadZoneFeed.reset(); // auto-play's Thread zone is unknown again until the next session's answer
@@ -9807,6 +9810,11 @@ async function main() {
   });
   // Only the session end here; updates go through the gated session-event handler (onSessionEvent) in order with DeleteObject.
   aceConnection.on((e) => { if (isDreamWeave() && e.type === 'disconnected') questStatusFeed.onConnectionEvent(e as { type: string }); });
+  // DreamWeave combat overlays (dreamweave/combat): damage numbers and debuff icons over creatures' heads. Built once
+  // the nametag helpers exist (below, where the host closures live); null until then and in the retail edition, where
+  // every hook below is skipped by isDreamWeave() and nothing is ever constructed.
+  let combatOverlay: CombatOverlayWiring | null = null;
+  aceConnection.on((e) => { if (isDreamWeave() && e.type === 'disconnected') combatOverlay?.onConnectionEvent(e as { type: string }); });
   // DreamWeave quest tracker (dreamweave/quests): the primary quest, its steps and pin, and the quest log. Subscribed at
   // LoginComplete beside the quest status feed; the tracker overlay, the quest log, the quest pin and the NPC hint read it (below).
   const questTrackerStore = new QuestTrackerStore(() => Date.now());
@@ -9995,6 +10003,7 @@ async function main() {
       console.log('[AC] Sent LoginComplete (teleport animation finished)');
       chatOptionsRepair.loginCompleteSent();
       if (isDreamWeave()) questStatusFeed.subscribeOnce();
+      if (isDreamWeave()) combatOverlay?.onLoginComplete(); // combat overlays: the debuff subscribe (when its toggle is on)
       questTrackerSession.onLoginComplete();
       if (isDreamWeave()) pinsSession?.onLoginComplete();
       if (isDreamWeave()) windowSnapWiring?.onLoginComplete(); // window snap layout: asked again in case PlayerDescription's request was dropped
@@ -11355,6 +11364,7 @@ async function main() {
         // but doing it first keeps the log message ordering coherent).
         detachWieldedItemFromAnyWielder(data.guid);
         if (isDreamWeave()) questStatusFeed.forgetObject(data.guid);
+        if (isDreamWeave()) combatOverlay?.onObjectDeleted(data.guid); // combat overlays: its rows and numbers go with the object
         serverObjectManager!.deleteObject(data.guid);
         // BUG.deleted-item-stays-in-pack — a deleted held item leaves the
         // pack (ACE's ConsumeItem removal sends no InventoryRemoveObject).
@@ -11818,6 +11828,9 @@ async function main() {
         if (webLaunch.onServerLine(data.message, data.chatType)) return;
         // The quiet @reportissue reply ([ISSUE] ...) is shown in the report form, not the chat, while a report is pending.
         if (reportIssue.onServerLine(data.message, data.chatType)) return;
+        // DreamWeave combat text: a spell hit reaches the client only as this chat line (melee and missile arrive as an
+        // AttackerNotification). Does not return: the line still goes to the chat below.
+        if (isDreamWeave()) combatOverlay?.onServerLine(data.message, data.chatType);
         // SWEEP1999.messages HC-1 / HC-8 — TextboxString @ 0057d3a0 is an AddTextToScroll: type 0x1a
         // goes to the spew box (it showed nowhere before: the main window hides 0x1a). The 1999
         // client paints the raw channel from its own slot table instead, 0x1a a green chat line.
@@ -12655,8 +12668,8 @@ async function main() {
       onPrivateUpdatePropertyInt64: (data: PropertyUpdateData) => {
         gameUI.statQualityChanged(); // AUDIT.ac1999-request-completion — the 1999 UpdateInt fan-out (avail XP rides as Int64 here)
         const val = data.value as bigint;
-        // BUG.floating-damage-numbers-invented — no "+N XP" floats over the
-        // player: retail has no world-anchored text at all (see onAttackerNotification).
+        // No "+N XP" float over the player (BUG.floating-damage-numbers-invented): the combat overlay shows damage,
+        // evade and resist numbers only, not XP (docs/superpowers/specs/2026-12-05-combat-overlays-design.md).
         if (data.key === PropertyInt64.TotalExperience) {
           playerState.totalXp = val;
         } else if (data.key === PropertyInt64.AvailableExperience) playerState.availableXp = val;
@@ -13133,13 +13146,15 @@ async function main() {
 
         // Hit sounds come from server via GameMessageSound (onSound handler)
 
-        // BUG.floating-damage-numbers-invented — no floating number over the
-        // target. Retail's ClientCombatSystem::HandleAttackerNotificationEvent
+        // Retail's ClientCombatSystem::HandleAttackerNotificationEvent
         // @ 0056b420 (and the Defender / EvasionAttacker / EvasionDefender
         // handlers @ 0056c920 / 0056c7a0 / 0056c620) build the chat line and
-        // call ClientSystem::AddTextToScroll — nothing else; the client has no
-        // world-anchored text renderer. The target's health is the selection
-        // health bar (QueryHealth).
+        // call ClientSystem::AddTextToScroll - nothing else; the client has no
+        // world-anchored text renderer (tests/verify-combat-text-overlay-gated.ts).
+        // The DreamWeave edition adds an opt-out number over the target (owner,
+        // 2026-12-05; dreamweave/combat, the 'Floating combat text' option, on in
+        // every era). Retail draws none.
+        if (isDreamWeave()) combatOverlay?.onAttacker(data);
 
         // BUG.invented-portal-burst-and-spell-effects — no local hit flash,
         // recoil, sparks or crit burst: the hit's effect is the Splatter*
@@ -13164,6 +13179,8 @@ async function main() {
 
         // Damage/wound sounds come from server via GameMessageSound (onSound handler)
 
+        // DreamWeave combat text: the number over the player (see onAttackerNotification).
+        if (isDreamWeave()) combatOverlay?.onDefender(data);
       },
       onEvasionAttacker: (data) => {
         lastCombatAt = Date.now();
@@ -13171,6 +13188,8 @@ async function main() {
         addTextToScroll(gameUI, evasionAttackerLine(data.targetName, eraRules.hitLineText));
         // Swoosh sounds come from server via GameMessageSound (onSound handler)
 
+        // DreamWeave combat text: "Evade" over the target (see onAttackerNotification).
+        if (isDreamWeave()) combatOverlay?.onEvasionAttacker(data.targetName);
       },
       onEvasionDefender: (data) => {
         attackRequest?.noteAttacked(); // HandleEvasionDefenderNotificationEvent @ 0056c620
@@ -13179,7 +13198,9 @@ async function main() {
         addTextToScroll(gameUI, evasionDefenderLine(data.attackerName, eraRules.hitLineText));
         // Evasion sounds come from server via GameMessageSound (onSound handler).
         // BUG.invented-portal-burst-and-spell-effects — no local sparkle: an
-        // evade plays no effect (ACE sends none; the client adds none).
+        // evade plays no 3D effect (ACE sends none; the client adds none).
+        // DreamWeave combat text: "Evade" over the player is DOM text, not an effect.
+        if (isDreamWeave()) combatOverlay?.onEvasionDefender();
       },
       // DECOMP.kill-death-chat-lines — Killer (0x1ad) and Victim (0x1ac)
       // both go through HandleVictimNotificationEvent @ 0056c410: the
@@ -20755,6 +20776,7 @@ async function main() {
           // (GameEvents are handled by the dedicated 'gameEvent' path above)
           const gameMsg = event.data as GameMessage;
           if (isDreamWeave()) questStatusFeed.onConnectionEvent(event as { type: string; data?: unknown }); // quest markers: in order with DeleteObject
+          if (isDreamWeave()) combatOverlay?.onConnectionEvent(event as { type: string; data?: unknown }); // combat overlays: debuff updates, in order with DeleteObject
           questTrackerSession.onEvent(event as { type: string; data?: unknown }); // quest tracker
           if (isDreamWeave()) pinsSession?.onConnectionEvent(event as { type: string; data?: unknown }); // world pins
           if (isDreamWeave()) windowSnapWiring?.onConnectionEvent(event as { type: string; data?: unknown }); // window snap layout reply
@@ -21670,6 +21692,86 @@ async function main() {
       nametags.follow(nametagPos); // new tags go to their objects now, not a frame at the origin
     }
     if (nametagsOn) nametags.follow(nametagPos);
+  }
+
+  // DreamWeave combat overlays (dreamweave/combat): damage numbers and debuff icons. Built only in the DreamWeave
+  // edition, so the retail edition never constructs the wiring and every hook that calls it is skipped (isDreamWeave()).
+  // The clock: one source for both sides. deps.now() stamps a number's birth and a debuff's expiry when an event arrives
+  // (outside the frame), and frame() is passed performance.now() too (the frame's `workStart`), never the rAF timestamp.
+  if (isDreamWeave()) {
+    const combatTmp = new THREE.Vector3(); // its own scratch: the nametag helpers' nametagTmp is not shared with this host
+    let combatViewport = { left: 0, top: 0, width: window.innerWidth, height: window.innerHeight };
+    const refreshCombatViewport = (): void => {
+      const el = sceneManager.renderer?.domElement;
+      if (!el) return;
+      const r = el.getBoundingClientRect();
+      combatViewport = { left: r.left, top: r.top, width: r.width, height: r.height };
+    };
+    refreshCombatViewport();
+    window.addEventListener('resize', refreshCombatViewport); // measured here, never inside frame()
+    const combatSelfGuid = (): number => aceCharGuid ?? myPlayerGuid ?? 0;
+    // Our own character is no ServerObject (see resolveDefaultScript): its height is its drawn model's, measured when the
+    // model instance changes (a rebuilt model is a new object, so a stale height is not kept).
+    let combatSelfModel: THREE.Object3D | null = null;
+    let combatSelfHeight = 0;
+    combatOverlay = new CombatOverlayWiring({
+      document,
+      camera: () => sceneManager.camera,
+      viewport: () => combatViewport,
+      selfGuid: combatSelfGuid,
+      selectedGuid: () => selectedObjectId(),
+      isFirstPerson: () => cameraController.isFirstPerson,
+      // The player's feet in the render world, the same frame as every object origin anchorOf and namedObjects read. The
+      // 35 m row gate measures from here to a head anchor, which sits a head's height above that creature's feet.
+      selfPos: (out) => { out.x = playerWorldX; out.y = playerFeetY; out.z = playerWorldZ; return true; },
+      // The head anchor: the object's origin plus the nametag height rule (headLiftM, with heritage) plus the stack of
+      // the nametag shown over it, exactly as the quest markers add it (nametagStack). The player's own model sits at
+      // its DRAWN position (playerModel.position), where the body is, not the simulated one.
+      anchorOf: (guid, out) => {
+        let heritage: number | undefined;
+        let physicsHeight: number | undefined;
+        let drawnHeight: number;
+        if (guid === combatSelfGuid()) {
+          if (!playerModel) return false;
+          if (combatSelfModel !== playerModel) {
+            combatSelfModel = playerModel;
+            nametagBox.setFromObject(playerModel);
+            combatSelfHeight = nametagBox.isEmpty() ? 0 : Math.max(0.3, nametagBox.max.y - playerModel.position.y);
+          }
+          combatTmp.copy(playerModel.position);
+          drawnHeight = combatSelfHeight;
+          heritage = playerState.heritage;
+        } else {
+          const o = serverObjectManager?.getObject(guid);
+          if (!o?.mesh) return false;
+          o.mesh.getWorldPosition(combatTmp);
+          physicsHeight = o.collisionHeight;
+          drawnHeight = nametagMeshHeight(guid, o.mesh);
+          heritage = nametagAppraisal(agentAppraisals.get(guid >>> 0))?.heritage;
+        }
+        const tag = nametags.spritesOf(guid);
+        const nametagStack = tag && tag.tag.visible ? tag.tag.scale.y + (tag.ticker.visible ? tag.ticker.scale.y : 0) : 0;
+        out.x = combatTmp.x;
+        out.y = combatTmp.y + headLiftM(physicsHeight, drawnHeight, heritage) + nametagStack;
+        out.z = combatTmp.z;
+        return true;
+      },
+      iconUrl: (id) => gameUI.getSpellIconURL(id),
+      send: (bytes) => { aceConnection.sendMessage(bytes, GameMessageGroup.UIQueue); },
+      log: (text) => console.warn(`[AC] ${text}`),
+      now: () => performance.now(),
+      // CONTRACT (CombatOverlayWiringDeps.namedObjects): visible, unwielded creatures only, because the name resolver has
+      // no visibility input of its own. It runs only when a combat event names a target and the text toggle is on.
+      namedObjects: function* () {
+        if (!serverObjectManager) return;
+        for (const o of serverObjectManager.getAllObjects().values()) {
+          if (!o.mesh?.visible || o.wielderId || !(o.itemType & ItemType.Creature)) continue;
+          const p = o.mesh.getWorldPosition(combatTmp);
+          yield { guid: o.guid, name: o.name, itemType: o.itemType, x: p.x, y: p.y, z: p.z };
+        }
+      },
+      worldHidden: () => gameUI.worldHiddenByPortalSpace || teleportBusy.value,
+    });
   }
 
   // DreamWeave quest markers (dreamweave/quests): a player feature, so NOT behind automationAvailable. Chosen four
@@ -22990,6 +23092,9 @@ async function main() {
 
       // Render HUD DOM updates. The radar's draw inside it is marked into the radar bucket (the hook is set only for this call:
       // updateHUD also runs between frames, where a mark would charge the idle time to a phase).
+      // DreamWeave combat overlays: numbers and debuff rows follow their targets, after the camera commit. performance.now()
+      // is the clock the wiring's own now() reads (workStart), not the rAF `now`. Its time lands in the hud phase.
+      if (draw && isDreamWeave()) combatOverlay?.frame(workStart);
       gameUI.radarDrawMark = radarDrawMark;
       try { gameUI.updateHUD(); } finally { gameUI.radarDrawMark = null; } // a throwing draw must not leave the hook set for the next call
       framePhases.mark(PHASE.hud);

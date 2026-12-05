@@ -92,6 +92,14 @@ export const ZLayer = {
   HUD_BACKGROUND: 400,
 
   /**
+   * DreamWeave combat overlays (dreamweave/combat): damage numbers and debuff icons over creatures' heads,
+   * screen-space DOM. Over the world canvas; the portal tunnel (PORTAL_TUNNEL) covers it, as it covers every
+   * world-projected overlay, and every HUD window (HUD_CONTENT, the #game-hud stacking context) paints over it.
+   * Retail draws no world-anchored text; this layer is a DreamWeave-edition feature (owner, 2026-12-05).
+   */
+  COMBAT_OVERLAY: 300,
+
+  /**
    * BUG.portal-tunnel-hides-hud — the portal-space tunnel. Retail draws it in
    * the portal-space viewport 0x10000436, a child of the 3D-view layout
    * 0x2100000f, whose region inherits zLevel 9999 in the gameplay screen

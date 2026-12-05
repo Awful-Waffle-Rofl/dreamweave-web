@@ -11,6 +11,7 @@
  */
 import * as THREE from 'three';
 import { NAMETAG_FONT_FACE } from '../../scene/Nametags.js';
+import { ZLayer } from '../../ui/ZIndexRegistry.js';
 import {
   CHOOSE_INTERVAL_MS, CT_COLOR, CT_CRIT_SCALE, CT_FONT_PX, CT_HOLD_FRACTION, CT_LIFE_MS, CT_MAX_PER_TARGET, CT_POOL_MAX,
   CT_POP_MS, CT_RISE_PX, CT_SMALL_FONT_PX, DEBUFF_BLINK_MS, DEBUFF_BLINK_PERIOD_MS, DEBUFF_GAP_PX, DEBUFF_ICON_PX,
@@ -21,8 +22,6 @@ import type { DebuffStore } from './debuffStore.js';
 import { firstPersonAnchor, projectToScreen, type ScreenPoint } from './headAnchor.js';
 import type { CombatTextEvent, DebuffSlot, Vec3Like } from './types.js';
 
-/** Task 9 swaps this for ZLayer.COMBAT_OVERLAY (also 300). */
-const COMBAT_OVERLAY_Z = 300;
 const ROOT_ID = 'dw-combat-overlay';
 /** The player-facing gap: a number over a debuff row starts this far above the anchor the row stands on. */
 const ROW_NUMBER_LIFT_PX = 24;
@@ -267,7 +266,7 @@ export class CombatOverlay {
     s.position = 'fixed';
     s.top = '0'; s.right = '0'; s.bottom = '0'; s.left = '0';
     s.pointerEvents = 'none';
-    s.zIndex = String(COMBAT_OVERLAY_Z);
+    s.zIndex = String(ZLayer.COMBAT_OVERLAY);
     s.overflow = 'hidden';
     s.userSelect = 'none';
     const doc = this.host.document;

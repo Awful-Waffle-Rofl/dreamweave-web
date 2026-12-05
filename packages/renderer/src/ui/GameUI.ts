@@ -1022,9 +1022,11 @@ export const AC_COLORS = {
   // anchors gmVitalsUI/gmIndicatorsUI bind to, and the decompiled client
   // never writes text into them. Coordinates already render under the
   // radar (retail-correct position).
-  // BUG.floating-damage-numbers-invented — the floating combat-text palette
+  // BUG.floating-damage-numbers-invented - the old floating combat-text palette
   // (floatingCrit / DamageTaken / Evade / Magic / Stamina / Mana / Heal) is
-  // gone with FloatingText: retail draws no world-anchored text.
+  // gone with FloatingText: retail draws no world-anchored text. The DreamWeave
+  // combat overlay (dreamweave/combat, owner 2026-12-05) keeps its own colours in
+  // dreamweave/combat/constants.ts (CT_COLOR), not in this retail palette.
 };
 
 
