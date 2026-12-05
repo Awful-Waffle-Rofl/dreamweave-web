@@ -261,6 +261,7 @@ function stubRevert(name: string, holderJs: string, prop: string, extra = ''): s
 const SOM = `window.__ac.serverObjectManager`;
 const GAME_UI = `window.__ac.gameUI`;
 const SM = `window.__ac.sceneManager`;
+const SHADOW_MAP = `window.__ac.sceneManager.renderer.shadowMap`;
 
 const objectsAnim: Ablation = {
   name: 'objects.anim',
@@ -383,6 +384,38 @@ const OBJECTS_HIDDEN_REVERT = `const som = ${SOM};
     if (som && rec.stub) { if (som.applyVisibility === rec.stub) { if (rec.own) som.applyVisibility = rec.fn; else delete som.applyVisibility; } else replaced = true; }
     if (som && typeof som.applyVisibility === 'function') for (const ob of rec.objs) { if (!ob.mesh) continue; const was = ob.mesh.visible; som.applyVisibility(ob); if (ob.mesh.visible !== was) owned.push(ob.mesh.uuid); }`;
 
+/**
+ * Real shadow caster draws per frame: every renderBufferDirect call made while three's `shadowMap.render` is on the stack (the sun pass's cascades,
+ * dreamweave/gfx/shadows/pass.ts drawCascade, and three's own call inside the carrier render both go through that one function). The observation
+ * wraps `shadowMap.render` for CONTROL_FRAMES frames and puts it back, so with the ablation applied it wraps the stub and counts 0; with shadows
+ * inactive (the sun under SH_STRENGTH_FLOOR, a sealed interior, a preset without shadows) nothing calls it and the base reads 0, which judgeControl
+ * refuses as vacuous.
+ */
+const OBSERVE_SHADOW_DRAWS_JS = `(async () => {
+    ${FRAMES_JS}
+    const r = window.__ac.sceneManager.renderer; const sm = r.shadowMap;
+    if (!sm || typeof sm.render !== 'function') throw new Error('observe: renderer.shadowMap.render is missing');
+    const ownSm = Object.prototype.hasOwnProperty.call(sm, 'render'); const origSm = sm.render;
+    const ownR = Object.prototype.hasOwnProperty.call(r, 'renderBufferDirect'); const origR = r.renderBufferDirect;
+    let inShadow = 0, n = 0;
+    sm.render = function () { inShadow++; try { return origSm.apply(this, arguments); } finally { inShadow--; } };
+    r.renderBufferDirect = function () { if (inShadow) n++; return origR.apply(this, arguments); };
+    const start = f0();
+    try { await frames(${CONTROL_FRAMES}); } finally {
+      if (ownSm) sm.render = origSm; else delete sm.render;
+      if (ownR) r.renderBufferDirect = origR; else delete r.renderBufferDirect;
+    }
+    return n / ran(start);
+  })()`;
+
+const shadowsOff: Ablation = {
+  name: 'shadows.off',
+  describe: 'skips the sun shadow caster pass: renderer.shadowMap.render (every cascade render, near and far, and three\'s own call in the carrier render) is replaced by a no-op, so no caster is drawn into either map; the gfx hook, the cascade fit, the receiver sampling and the maps themselves stay (the maps go stale), so the row prices the caster draws only; it reads 0 and is refused when shadows were not active in the base slices (night, sealed interior, a preset without shadows)',
+  apply: stubApply('shadows.off', SHADOW_MAP, 'render', `function () { window.__perfAbl['shadows.off'].swallowed++; }`),
+  revert: stubRevert('shadows.off', SHADOW_MAP, 'render'),
+  control: { quantity: 'shadow caster draws per frame', observe: OBSERVE_SHADOW_DRAWS_JS, expect: { kind: 'zero' } },
+};
+
 /** The v1 catalog, in the plan's order. */
 export const ABLATIONS: readonly Ablation[] = [
   objectsAnim,
@@ -396,6 +429,7 @@ export const ABLATIONS: readonly Ablation[] = [
   particlesHidden,
   hiddenKind('sky.hidden', 'hides the retail sky box and its sky objects (top-level: matrix walk and submit shed) and the Veil sphere and stars (submit only); the scene background colour and fog still apply', SKY_ROOTS_JS),
   hudHidden,
+  shadowsOff,
   renderNull,
 ];
 
@@ -428,6 +462,7 @@ export function fingerprintTask(): string {
       'serverObjectManager.applyVisibility': own(ac.serverObjectManager, 'applyVisibility') ? idOf(ac.serverObjectManager.applyVisibility) : 'proto',
       'gameUI.updateHUD': own(ac.gameUI, 'updateHUD') ? idOf(ac.gameUI.updateHUD) : 'proto',
       'sceneManager.frameHook': idOf(sm.frameHook),
+      'renderer.shadowMap.render': sm.renderer.shadowMap ? (own(sm.renderer.shadowMap, 'render') ? idOf(sm.renderer.shadowMap.render) : 'proto') : 'none',
       'renderer.renderBufferDirect': own(sm.renderer, 'renderBufferDirect') ? idOf(sm.renderer.renderBufferDirect) : 'proto',
       'hudContainer.visibility': c && c.style ? String(c.style.visibility) : 'none',
     };
