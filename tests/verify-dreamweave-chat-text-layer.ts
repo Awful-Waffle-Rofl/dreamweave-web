@@ -8,7 +8,7 @@ import {
   chatTextFromNodes, findNameInLines, findNameRange, formatNameRange, isPlayerGuid, joinCopyTokens, layoutChatRun,
   parseNameRange, senderLinkName, spanScale, wrapChatRun, type ChatMetrics,
 } from '../packages/renderer/src/dreamweave/ui/chatTextLayer.js';
-import { chatContextMenuAllowed, chatCopyChordActive } from '../packages/renderer/src/dreamweave/ui/chatSelection.js';
+import { chatContextMenuAllowed, chatCopyChordActive, chatSelection, textFocusedFor } from '../packages/renderer/src/dreamweave/ui/chatSelection.js';
 
 /** 6 px per character, 16 px rows, greedy word wrap: simple enough to compute expected values by hand. */
 const metrics: ChatMetrics = {
@@ -43,10 +43,11 @@ describe('chat text layer: pure core', () => {
 
   it('senderLinkName: players and guid-less channel senders link; NPCs, yourself and blanks do not', () => {
     expect(senderLinkName({ name: 'Bob', guid: 0x50000123 })).toBe('Bob');
-    expect(senderLinkName({ name: 'Bob', guid: 0 })).toBe('Bob');          // channel broadcast: name only
+    expect(senderLinkName({ name: 'Bob', guid: 0, guidUnknown: true })).toBe('Bob');   // channel broadcast: name only
+    expect(senderLinkName({ name: 'Bob', guid: 0 })).toBeNull();            // guid 0 from say / tell / Turbine is NOT a player
     expect(senderLinkName({ name: 'Bob', guid: 0x7a000001 })).toBeNull();   // an NPC
     expect(senderLinkName({ name: 'Bob', guid: 0x50000123, self: true })).toBeNull();
-    expect(senderLinkName({ name: 'bob', guid: 0 }, 'Bob')).toBeNull();     // own name, any case
+    expect(senderLinkName({ name: 'bob', guid: 0, guidUnknown: true }, 'Bob')).toBeNull();   // own name, any case
     expect(senderLinkName({ name: '  ', guid: 0x50000123 })).toBeNull();
     expect(senderLinkName(null)).toBeNull();
     expect(senderLinkName({ name: '+Admin', guid: 0x50000123 })).toBe('+Admin');
@@ -285,5 +286,67 @@ describe('chat text layer: DOM wrapper', () => {
     doc.dispatchEvent(ev2);
     expect(ev2.defaultPrevented).toBe(false);
     sel.removeAllRanges(); log.remove(); p.remove();
+  });
+
+  it('the injected stylesheet makes the text spans hit-testable even when the log is click-through', () => {
+    wrapChatRun(canvasRun('x'), opts('x'));
+    const css = win.document.getElementById('dw-chat-text-layer-style')?.textContent ?? '';
+    const rule = /\.dw-tl-p\{[^}]*\}/.exec(css)?.[0] ?? '';
+    expect(rule).toContain('pointer-events:auto');
+    expect(rule).toContain('user-select:text');
+  });
+
+  describe('a stale chat selection never takes the keyboard from a field or from a removed row', () => {
+    const ctrlC = { key: 'c', code: 'KeyC', ctrlKey: true };
+    const setup = () => {
+      const doc = win.document as Document;
+      const wrap = wrapChatRun(canvasRun('Bob says hi'), opts('Bob says hi'));
+      doc.body.appendChild(wrap);
+      const input = doc.createElement('input');
+      doc.body.appendChild(input);
+      doc.getSelection()!.selectAllChildren(wrap.querySelector('.dw-chat-tl')!);
+      return { doc, wrap, input };
+    };
+
+    it('input focused + a chat selection left behind: no chord, no selection, the copy event is not prevented', () => {
+      const { doc, wrap, input } = setup();
+      expect(chatSelection(doc)).not.toBeNull();
+      input.focus();
+      expect(doc.activeElement).toBe(input);
+      expect(chatSelection(doc)).toBeNull();
+      expect(chatCopyChordActive(ctrlC, doc)).toBe(false);
+      const ev = new win.Event('copy', { bubbles: true, cancelable: true });
+      (ev as unknown as { clipboardData: unknown }).clipboardData = { setData: () => { throw new Error('must not write'); } };
+      doc.dispatchEvent(ev);
+      expect(ev.defaultPrevented).toBe(false);
+      input.blur();
+      expect(chatSelection(doc)).not.toBeNull();   // control: the guard is the focus, nothing else
+      wrap.remove(); input.remove(); doc.getSelection()!.removeAllRanges();
+    });
+
+    it('a selection whose rows were trimmed away (disconnected) is not a chat selection', () => {
+      const { doc, wrap, input } = setup();
+      const sel = doc.getSelection()!;
+      const range = sel.getRangeAt(0);
+      wrap.remove();                                  // the log trimmed the row; keep the range object
+      sel.removeAllRanges(); sel.addRange(range);
+      if (sel.rangeCount > 0 && !sel.isCollapsed) {
+        expect(range.commonAncestorContainer.isConnected).toBe(false);
+        expect(chatSelection(doc)).toBeNull();
+        expect(chatCopyChordActive(ctrlC, doc)).toBe(false);
+      }
+      input.remove(); sel.removeAllRanges();
+    });
+
+    it('textFocusedFor: the game\'s own text focus, or the copy chord over chat text in DreamWeave only', () => {
+      const { doc, wrap, input } = setup();
+      expect(textFocusedFor(ctrlC, doc, false, true)).toBe(true);
+      expect(textFocusedFor(ctrlC, doc, false, false)).toBe(false);      // upstream edition: never
+      expect(textFocusedFor({ key: 'c', code: 'KeyC' }, doc, false, true)).toBe(false);   // plain C stays the game's
+      expect(textFocusedFor({ key: 'c', code: 'KeyC' }, doc, true, false)).toBe(true);    // a focused field always wins
+      input.focus();
+      expect(textFocusedFor(ctrlC, doc, false, true)).toBe(false);       // stale selection + focused input: not the chord
+      wrap.remove(); input.remove(); doc.getSelection()!.removeAllRanges();
+    });
   });
 });

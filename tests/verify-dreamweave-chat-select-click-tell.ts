@@ -14,7 +14,7 @@ import { CameraController } from '../packages/renderer/src/scene/CameraControlle
 import { resetEdition, setEdition } from '../packages/renderer/src/dreamweave/edition.js';
 import { suppressPageContextMenu } from '../packages/renderer/src/input/BrowserDefaults.js';
 import { routeGameKeyDown } from '../packages/renderer/src/input/GameKeyDown.js';
-import { chatCopyChordActive } from '../packages/renderer/src/dreamweave/ui/chatSelection.js';
+import { textFocusedFor } from '../packages/renderer/src/dreamweave/ui/chatSelection.js';
 
 const dreamweave = (): void => setEdition({ edition: 'dreamweave', features: { automation: false } });
 const upstream = (): void => setEdition({ edition: 'webac', features: { automation: true } });
@@ -89,7 +89,7 @@ describe('DreamWeave chat log: selectable text + click a name to /tell (real Gam
   let log: any;
   beforeAll(async () => { H = await mountChatHud(); log = H.win.document.getElementById('chat-messages'); });
   afterAll(() => { resetEdition(); H.teardown(); });
-  afterEach(() => { resetEdition(); log.replaceChildren(); H.win.document.getSelection()?.removeAllRanges(); H.ui.optionsSettings.displayTimestamps = false; });
+  afterEach(() => { resetEdition(); (H.win.document.activeElement as HTMLElement | null)?.blur?.(); log.replaceChildren(); H.win.document.getSelection()?.removeAllRanges(); H.ui.optionsSettings.displayTimestamps = false; });
 
   const lastRow = () => log.lastElementChild as HTMLElement;
   const layerText = (row: HTMLElement) => Array.from(row.querySelectorAll('.dw-chat-tl')).map((l) => l.textContent).join('\n');
@@ -148,6 +148,19 @@ describe('DreamWeave chat log: selectable text + click a name to /tell (real Gam
     Object.defineProperty(log, 'clientWidth', { value: 0, configurable: true });
   });
 
+  it('a say, tell or Turbine line with guid 0 and no guidUnknown flag is not a player: no link', () => {
+    dreamweave();
+    H.ui.addSystemMessage('Bob says, "hi"', '#fff', 1, 0, null, null, { name: 'Bob', guid: 0 });
+    expect(lastRow().querySelector('.dw-chat-name')).toBeNull();
+  });
+
+  it('the main log is click-through by inheritance but the HUD build opens it (bindDatScrollbarWidget) and the spans open themselves', () => {
+    expect(log.style.pointerEvents).toBe('auto');   // set by bindDatScrollbarWidget for #chat-messages (stub column present)
+    dreamweave();
+    H.ui.addSystemMessage('Bob says, "hi"', '#fff', 1);
+    expect(H.win.document.getElementById('dw-chat-text-layer-style')!.textContent).toContain('.dw-tl-p{position:absolute;pointer-events:auto');
+  });
+
   it('a tell from a player: the name is a link, a click prefills /tell <Name>, and focuses the entry', () => {
     dreamweave();
     H.ui.addSystemMessage('Bob tells you, "hello"', '#fff', 3, 0, null, null, { name: 'Bob', guid: PLAYER });
@@ -163,7 +176,7 @@ describe('DreamWeave chat log: selectable text + click a name to /tell (real Gam
 
   it('a channel line links the sender after the [Label]; an unknown guid (channel broadcast) is a player', () => {
     dreamweave();
-    H.ui.addSystemMessage('[Fellowship] Fellow says, "hi"', '#fff', 1, 0, null, null, { name: 'Fellow', guid: 0 });
+    H.ui.addSystemMessage('[Fellowship] Fellow says, "hi"', '#fff', 1, 0, null, null, { name: 'Fellow', guid: 0, guidUnknown: true });
     const names = Array.from(lastRow().querySelectorAll('.dw-chat-name')) as HTMLElement[];
     expect(names.map((n) => n.textContent)).toEqual(['Fellow']);
     names[0].dispatchEvent(new H.win.MouseEvent('click', { bubbles: true, button: 0 }));
@@ -314,8 +327,8 @@ describe('DreamWeave chat log: selectable text + click a name to /tell (real Gam
       const doc = H.win.document as Document;
       const fired: number[] = [];
       const deps = (e: { key: string; code: string; ctrlKey?: boolean }) => ({
-        // main.ts: textFocused: inputFocused || isKeyboardField(active) || (isDreamWeave() && chatCopyChordActive(e, document))
-        textFocused: () => H.ui.inputFocused || chatCopyChordActive(e, doc),
+        // main.ts calls this exact helper: textFocused: () => textFocusedFor(e, document, inputFocused || isKeyboardField(active), isDreamWeave())
+        textFocused: () => textFocusedFor(e, doc, H.ui.inputFocused, true),
         automationHotkey: () => false,
         syncMaps: () => {},
         resolve: () => 0x2c,   // Strafe Right, as a bare KeyC resolves

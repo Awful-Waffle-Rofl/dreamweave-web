@@ -306,7 +306,7 @@ import { BusyCount, ExamineAwait, InventoryRequestBusy, TeleportBusy } from './u
 import { installTargetModeLeave } from './input/TargetModeLeave.js';
 import { WorldTargetModeController, isOneClickMode, oneClickPressRoute, swallowPress, fellowRowPress } from './input/WorldTargetMode.js';
 import { isKeyboardField, suppressPageContextMenu } from './input/BrowserDefaults.js';
-import { chatCopyChordActive } from './dreamweave/ui/chatSelection.js';
+import { textFocusedFor } from './dreamweave/ui/chatSelection.js';
 import type { ChatSender } from './dreamweave/ui/chatTextLayer.js';
 import { bindHeldInputRelease } from './input/HeldInputRelease.js';
 import { installDragShim, isShimDragEvent } from './dreamweave/input/PointerDragShim.js';
@@ -5803,7 +5803,7 @@ async function main() {
     magTools?.objectReleased(obj.guid, Math.hypot(obj.worldX - playerWorldX, obj.worldY - playerFeetY, obj.worldZ - playerWorldZ));
   };
   /** DreamWeave: who spoke, for the chat log's click-a-name-to-/tell link (GameUI.addSystemMessage's `sender`; chatTextLayer.ts decides what is a player). */
-  const chatSender = (name: string, guid: number): ChatSender | null => (isDreamWeave() ? { name, guid, self: guid !== 0 && guid === aceCharGuid } : null);
+  const chatSender = (name: string, guid: number, guidUnknown = false): ChatSender | null => (isDreamWeave() ? { name, guid, guidUnknown, self: guid !== 0 && guid === aceCharGuid } : null);
   /** A speech line's sender and words for Mag-Tools' chat filters (GameUI.addSystemMessage's `speech`). */
   const chatSpeech = (kind: MtChatSpeech['kind'], sender: string, message: string, senderGuid: number): MtChatSpeech => {
     const o = serverObjectManager?.getObject(senderGuid);
@@ -13689,7 +13689,7 @@ async function main() {
         // SWEEP1999.commands — the era client's wording (1999: "X says to your fellowship, …").
         const line = channelBroadcastToShow(data, squelchedNames, [], eraRules.socialLineText);
         // DreamWeave: a broadcast names its sender only by name (guid unknown, 0), enough for a /tell link.
-        if (line) gameUI.addSystemMessage(line.text, chatColorFor(line.type), line.type, 0, null, null, chatSender(data.senderName, 0));
+        if (line) gameUI.addSystemMessage(line.text, chatColorFor(line.type), line.type, 0, null, null, chatSender(data.senderName, 0, true));
       },
 
       // ── InventoryServerSaveFailed (item drop/equip error) ──
@@ -21138,7 +21138,7 @@ async function main() {
     // key is CameraController's, and the rest is dispatched once per press.
     const route = routeGameKeyDown(e, {
       // DreamWeave: Ctrl/Cmd+C over selected chat text is the browser's copy, not a game key (C is Strafe Right).
-      textFocused: () => gameUI.ui.inputFocused || isKeyboardField(document.activeElement) || (isDreamWeave() && chatCopyChordActive(e, document)),
+      textFocused: () => textFocusedFor(e, document, gameUI.ui.inputFocused || isKeyboardField(document.activeElement), isDreamWeave()),
       automationHotkey: (code, repeat) => gameUI.automationHotkey(code, repeat),
       syncMaps: syncActiveInputMaps,
       resolve: (code) => keybinds.resolveOrBare(code),

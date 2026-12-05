@@ -49,19 +49,21 @@ export function isPlayerGuid(guid: number): boolean {
   return guid >= PLAYER_GUID_MIN && guid <= PLAYER_GUID_MAX;
 }
 
-/** Who spoke, as a row remembers it. `guid` 0 means unknown (a channel broadcast carries only the name). */
-export interface ChatSender { name: string; guid: number; self?: boolean }
+/** Who spoke, as a row remembers it. `guidUnknown` marks the one case where the guid really is not known: a channel broadcast carries only the name. */
+export interface ChatSender { name: string; guid: number; self?: boolean; guidUnknown?: boolean }
 
 /**
- * Whether a row's sender name should become a /tell link: a non-empty name, not you, and either an unknown
- * guid (channel lines, which only players send) or a player guid (an NPC's say or tell is not tellable).
+ * Whether a row's sender name should become a /tell link: a non-empty name, not you, and either a player guid or
+ * an explicitly unknown one (`guidUnknown`: channel lines, which only players send). An NPC's say or tell is not tellable.
  */
 export function senderLinkName(sender: ChatSender | null | undefined, selfName?: string): string | null {
   if (!sender || sender.self) return null;
   const name = (sender.name ?? '').trim();
   if (!name) return null;
   if (selfName && name.toLowerCase() === selfName.trim().toLowerCase()) return null;
-  if (sender.guid !== 0 && !isPlayerGuid(sender.guid)) return null;
+  // An unknown guid is a player only where the caller says so (a channel broadcast carries just a name);
+  // guid 0 from say, tell or Turbine chat is not a player.
+  if (sender.guid === 0 ? !sender.guidUnknown : !isPlayerGuid(sender.guid)) return null;
   return name;
 }
 
@@ -213,7 +215,7 @@ const CSS = `
 .dw-chat-run{position:relative;display:block}
 .dw-chat-run>canvas{-webkit-user-select:none;user-select:none}
 .dw-chat-tl{position:absolute;left:0;top:0}
-.dw-tl-p{position:absolute;white-space:pre;transform-origin:0 0;color:transparent;-webkit-user-select:text;user-select:text;cursor:text;font-family:${FONT_FAMILY}}
+.dw-tl-p{position:absolute;pointer-events:auto;white-space:pre;transform-origin:0 0;color:transparent;-webkit-user-select:text;user-select:text;cursor:text;font-family:${FONT_FAMILY}}
 .dw-tl-p::selection{background:rgba(90,140,220,.45);color:transparent}
 .dw-chat-name{cursor:pointer}
 .dw-chat-name:hover{background:rgba(255,255,255,.16);text-decoration:underline;text-decoration-color:rgba(255,255,255,.9)}
