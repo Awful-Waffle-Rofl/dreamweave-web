@@ -324,7 +324,9 @@ export function createChatTabPopup(host: ChatTabPopupHost): ChatTabPopup {
         // phase and consumes the key, so the game's document key router never also sees it (deselect, toggle Options,
         // "Action interrupted"); only Escape is taken, every other key goes on to the game as usual.
         escapeKey = (e: Event) => {
-          if ((e as KeyboardEvent).key !== 'Escape' || !root) return;
+          const k = e as KeyboardEvent;
+          // A modified Escape is not ours: Shift+Escape is End Character Session and must reach the game.
+          if (k.key !== 'Escape' || !root || k.shiftKey || k.ctrlKey || k.altKey || k.metaKey) return;
           e.preventDefault();
           e.stopPropagation();
           if (nameInput) nameInput.value = openName;

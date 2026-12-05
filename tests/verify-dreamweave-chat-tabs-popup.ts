@@ -687,6 +687,18 @@ describe('chat tabs popup - review fixes', () => {
     expect(popupEl()).toBeNull();
     expect(r.ui.chatTabName(2)).toBe('2');
     expect(routed).toEqual([]);
+    // A modified Escape is not ours either: Shift+Escape (End Character Session) goes on to the game and the popup stays.
+    ctxMenu(r, '2');
+    for (const mod of ['shiftKey', 'ctrlKey', 'altKey', 'metaKey'] as const) {
+      routed.length = 0;
+      const ev = new r.win.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true, [mod]: true });
+      doc().body.dispatchEvent(ev);
+      expect(routed).toEqual(['Escape']);
+      expect(ev.defaultPrevented).toBe(false);
+      expect(popupEl()).not.toBeNull();
+    }
+    routed.length = 0;
+    click(r, action('done'));
     // Only Escape is taken: another key with the popup open still reaches the game's router (control for the checks above).
     ctxMenu(r, '2');
     doc().body.dispatchEvent(new r.win.KeyboardEvent('keydown', { key: 'F3', bubbles: true, cancelable: true }));

@@ -144,9 +144,11 @@ export function fitChatTabLabels(
   let fit = result(cap, TAB_PADDING);
   if (!(available > 0)) return fit;
   for (;;) {
-    // Padding first, widest to narrowest; then a narrower cap at the minimum padding.
+    // The cut texts depend on the cap only: compute them once per cap, then try the paddings, widest to
+    // narrowest; a narrower cap comes next, at the minimum padding.
+    const atCap = cap === CHAT_TAB_LABEL_MAX_WIDTH ? fit : result(cap, TAB_PADDING);
     for (let pad = TAB_PADDING; pad >= TAB_PADDING_MIN; pad--) {
-      fit = result(cap, pad);
+      fit = { texts: atCap.texts, cut: atCap.cut, padding: pad };
       if (widthOf(fit.texts, pad) <= available) return fit;
     }
     if (cap <= CHAT_TAB_LABEL_MIN_WIDTH) return fit;

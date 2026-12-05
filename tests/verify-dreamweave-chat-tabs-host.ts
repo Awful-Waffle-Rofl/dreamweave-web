@@ -15,7 +15,7 @@
  */
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { loadDomWindow, installDomGlobals } from './_harness/dom.js';
-import { FLOATY_CHAT_WINDOWS } from '../packages/renderer/src/ui/FloatyChatModel.js';
+import { FLOATY_CHAT_WINDOWS, MAIN_CHAT_WINDOW } from '../packages/renderer/src/ui/FloatyChatModel.js';
 import { CHAT_TAB_WINDOW_IDS } from '../packages/renderer/src/dreamweave/ui/chatTabs/model.js';
 import { CHAT_TAB_STRIP_HEIGHT } from '../packages/renderer/src/dreamweave/ui/chatTabs/strip.js';
 import { CHAT_TABS_ENABLED } from '../packages/renderer/src/dreamweave/ui/chatTabs/flag.js';
@@ -30,6 +30,8 @@ const DOM_GLOBALS = [
 const BTN_IDS = FLOATY_CHAT_WINDOWS.map((d) => d.buttonElementId);
 const TEXT_EL = 0x10000011;
 const LOG_WIDTH = 300;
+/** The main chat window's test resize grip (right edge). */
+const GRIP_ID = 0x7fff0001;
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Any = any;
@@ -96,6 +98,14 @@ async function buildRig(opts: { flag?: boolean; edition: 'dreamweave' | 'webac';
       close: () => { root.remove(); },
       destroy: () => { root.remove(); },
     };
+    // The main chat window gets a right-edge resize grip (a type-9 desc), so a drag can be driven through the real
+    // wireFloatyWindowBorders; the root carries the p63/p62/p61/p60 size bounds the wiring reads.
+    if (o?.subtreeElementId === MAIN_CHAT_WINDOW.rootElementId) {
+      (handle as Any).descs = new Map<number, Any>([
+        [MAIN_CHAT_WINDOW.rootElementId, { type: 0, properties: new Map([[63, { valueInt: 300 }], [61, { valueInt: 2000 }], [62, { valueInt: 100 }], [60, { valueInt: 2000 }]]) }],
+        [GRIP_ID, { type: 9, properties: new Map([[44, { valueBool: true }]]), states: new Map() }],
+      ]);
+    }
     handles.push(handle);
     return handle;
   };
@@ -569,6 +579,42 @@ describe('chat tabs host - the mounted strip and logs', () => {
     r.ui.onMainChatResized();
     r.runFrames();
     expect(shownLen()).toBeLessThan(wide);
+  });
+
+  describe('a real resize drag on the main chat window grip', () => {
+    /** Mousedown on the grip, one mousemove per clientX, mouseup on the document; returns the log of what happened. */
+    const drag = (moves: number[]): string[] => {
+      click(r.tabEl('3')); // tab 3 is the visible log
+      const c = r.ui.chatContainer as HTMLElement;
+      Object.assign(c.style, { left: '10px', top: '300px', width: '410px', height: '100px', bottom: '', right: '' });
+      const events: string[] = [];
+      const name = (log: HTMLElement): string => (['main', 1, 2, 3, 4] as const).find((t) => r.logOf(t) === log)!.toString();
+      const capture = r.ui.captureDockedLogEnds.bind(r.ui);
+      r.ui.captureDockedLogEnds = () => { events.push('start'); return capture(); };
+      const rewrap = r.ui.rewrapChatLog.bind(r.ui);
+      r.ui.rewrapChatLog = (log: HTMLElement) => { events.push(`wrap:${name(log)}`); return rewrap(log); };
+      const doc = r.win.document;
+      const mouse = (type: string, x: number) => new r.win.MouseEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: 0 });
+      (r.ui.chatHandle.elements.get(GRIP_ID) as HTMLElement).dispatchEvent(mouse('mousedown', 100));
+      for (const x of moves) { events.push('move'); doc.dispatchEvent(mouse('mousemove', x)); }
+      events.push('up');
+      doc.dispatchEvent(mouse('mouseup', moves[moves.length - 1]));
+      return events;
+    };
+
+    it('start, then only the visible log per move, then every other docked log once at the end', () => {
+      const ev = drag([120, 140, 160]);
+      expect(ev.slice(0, 7)).toEqual(['start', 'move', 'wrap:3', 'move', 'wrap:3', 'move', 'wrap:3']);
+      expect(ev[7]).toBe('up');
+      expect(ev.slice(8).sort()).toEqual(['wrap:1', 'wrap:2', 'wrap:4', 'wrap:main']); // each hidden log exactly once
+      expect(parseInt(r.ui.chatContainer.style.width)).toBe(470);
+    });
+
+    it('a drag that ends at its start size rewraps no hidden log (and no stale at-end state is kept)', () => {
+      const ev = drag([100, 100]); // back at the start size
+      expect(ev).toEqual(['start', 'move', 'wrap:3', 'move', 'wrap:3', 'up']);
+      expect(parseInt(r.ui.chatContainer.style.width)).toBe(410);
+    });
   });
 
   it('a right click suppresses the browser menu and calls the replaceable context-menu hook (the tab settings popup by default)', () => {

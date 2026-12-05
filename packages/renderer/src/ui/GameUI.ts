@@ -12947,7 +12947,10 @@ export class GameUI {
           defaultW: MAIN_CHAT_WINDOW.width,
           defaultH: MAIN_CHAT_WINDOW.height,
           // A drag re-wraps only the visible log; the other docked logs wait for the drag's end.
-          onResizeStart: () => { this.mainChatDragEnds = this.captureDockedLogEnds(); },
+          onResizeStart: () => {
+            this.mainChatDragEnds = null; // a drag that ended at its start size never reached onResizeEnd
+            this.mainChatDragEnds = this.captureDockedLogEnds();
+          },
           onResize: () => this.onMainChatResized(undefined, 'active'),
           onResizeEnd: () => {
             this.onMainChatResized(undefined, 'rest', this.mainChatDragEnds ?? undefined);
@@ -16828,7 +16831,7 @@ export class GameUI {
         requestFrame: (cb) => this.chatTabsRequestFrame(cb),
         onSelect: (id) => this.selectChatTab(id),
         onContextMenu: (id, x, y) => this.onChatTabContextMenu?.(id, x, y),
-        measureText: (t) => (this.fontRenderer?.isReady ? this.fontRenderer.layoutText(t).width : t.length * 6),
+        measureText: (t) => (this.fontRenderer?.isReady ? this.fontRenderer.measureText(t) : t.length * 6),
         availableWidth: () => this.mainChatRect().w,
         colors: { normal: AC_COLORS.textMed, active: AC_COLORS.white, unseen: AC_COLORS.gold },
       });
