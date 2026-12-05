@@ -33,7 +33,7 @@ import { FOLDER_COPY } from './folderCopy.js';
 import { folderDownloadInProgress, type FolderTargetHandle } from './outputTarget.js';
 import { DAT_FILE_NAMES, REQUIRED_ROLES } from './pins.js';
 import type { GameFilesClient } from './GameFilesClient.js';
-import type { AcquisitionResult } from './types.js';
+import type { AcquisitionResult, Mirror } from './types.js';
 
 export { FOLDER_COPY };
 
@@ -253,13 +253,13 @@ export function folderDownloadNotice(r: AcquisitionResult, folderName: string): 
 export async function startFolderDownload(
   client: Pick<GameFilesClient, 'start'> & { ownerId?: string },
   handle: FolderTargetHandle,
-  o: { onStarting?: () => void; deps?: FolderRouteDeps } = {},
+  o: { onStarting?: () => void; deps?: FolderRouteDeps; /** Which mirror to read from (absent: mega first, archive.org when it fails or is slow). */ mirror?: Mirror } = {},
 ): Promise<FolderDownloadOutcome> {
   let busy: boolean;
   try { busy = await (o.deps?.inProgress ?? ((h: FolderTargetHandle) => folderDownloadInProgress(h, { exceptOwner: client.ownerId })))(handle); } catch { busy = false; }
   if (busy) return { kind: 'notice', notice: { folderName: handle.name, text: fill(FOLDER_COPY.folderBusy, { name: handle.name }), useFiles: false }, result: null };
   o.onStarting?.();
-  const result = await client.start({ source: 'mega', consent: true, target: { kind: 'folder', handle } });
+  const result = await client.start({ source: 'mega', consent: true, target: { kind: 'folder', handle }, ...(o.mirror ? { mirror: o.mirror } : {}) });
   const notice = folderDownloadNotice(result, handle.name);
   return notice ? { kind: 'notice', notice, result } : { kind: 'result', result };
 }

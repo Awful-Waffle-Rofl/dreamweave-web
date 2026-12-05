@@ -320,6 +320,7 @@ export function syntheticArchive(sizes = { cell: 1_300_000, local: 300_000, port
     config: {
       key: toBase64Url(nodeKey),
       forbiddenFromOffset: byName['acclient.exe'].localOffset,
+      archiveSize: built.zip.length,
       entries: [pin('local', 'client_local_English.dat'), pin('cell', 'client_cell_1.dat'), pin('portal', 'client_portal.dat')],
       pins,
     },
@@ -406,4 +407,146 @@ export function fakeMega(cipher: Uint8Array, opts: FakeMegaOptions = {}): FakeMe
     },
   };
   return self;
+}
+
+/* ---------------- a fake archive.org (one full GET, Range ignored) ---------------- */
+
+/** Seeded generator (mulberry32) so a chunking is reproducible from its seed. */
+export function seededRng(seed: number): () => number {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+/** A recognisable run of bytes: planted where the acclient.exe region is, it must never appear in anything written. */
+export const SENTINEL = new TextEncoder().encode('SENTINEL-acclient.exe-must-never-be-read-or-stored!!');
+
+export function containsBytes(hay: Uint8Array, needle: Uint8Array): boolean {
+  return Buffer.from(hay.buffer, hay.byteOffset, hay.byteLength).includes(Buffer.from(needle));
+}
+
+/** `zip` with every byte from `from` to the end replaced by the sentinel pattern (the acclient.exe region and the central directory). */
+export function withSentinelFrom(zip: Uint8Array, from: number): Uint8Array {
+  const out = zip.slice();
+  for (let i = from; i < out.length; i++) out[i] = SENTINEL[(i - from) % SENTINEL.length];
+  return out;
+}
+
+export interface FakeArchiveOrgOptions {
+  seed?: number;
+  /** Chunks are 1..maxChunk bytes (default 65536). */
+  maxChunk?: number;
+  /** Answer this status with a small body instead of the file, per request number. */
+  status?: (n: number) => number | null;
+  /** The Content-Length header: a number, null for none; default the file's length. */
+  contentLength?: number | null;
+  /** Delay before body chunk `i` of request `n`. */
+  chunkDelayMs?: (n: number, i: number) => number;
+  /** After serving this many body bytes, request `n` hangs until aborted (a stalled connection). */
+  stallAfterBytes?: (n: number) => number | null;
+  /** Called when request `n` arrives. */
+  onRequest?: (n: number, init: RequestInit | undefined) => void;
+}
+
+export interface FakeArchiveOrg {
+  fetch: (url: string, init?: RequestInit) => Promise<Response>;
+  requests: Array<{ url: string; init: RequestInit | undefined; status: number }>;
+  /** Per request: bytes the reader pulled (the body is pull-driven with no read-ahead, so this is what the client read). */
+  pulled: number[];
+  /** Per request: the offset the body was cancelled at (cancel() called), or null. */
+  cancelledAt: Array<number | null>;
+}
+
+export function fakeArchiveOrg(plain: Uint8Array, opts: FakeArchiveOrgOptions = {}): FakeArchiveOrg {
+  const maxChunk = opts.maxChunk ?? 65536;
+  const self: FakeArchiveOrg = { requests: [], pulled: [], cancelledAt: [], fetch: async () => { throw new Error('unset'); } };
+  self.fetch = async (url, init) => {
+    const signal = init?.signal ?? undefined;
+    const n = self.requests.length;
+    if (signal?.aborted) throw new DOMException('aborted', 'AbortError');
+    opts.onRequest?.(n, init);
+    const forced = opts.status?.(n) ?? null;
+    self.requests.push({ url, init, status: forced ?? 200 });
+    self.pulled.push(0);
+    self.cancelledAt.push(null);
+    if (forced !== null) return new Response('nope', { status: forced });
+    const rng = seededRng((opts.seed ?? 1) * 7919 + n);
+    const stallAt = opts.stallAfterBytes?.(n) ?? null;
+    let pos = 0;
+    let chunkIdx = 0;
+    const body = new ReadableStream<Uint8Array>({
+      async pull(ctrl) {
+        const cd = opts.chunkDelayMs?.(n, chunkIdx++) ?? 0;
+        if (cd > 0) await new Promise((r) => setTimeout(r, cd));
+        if (signal?.aborted) { ctrl.error(new DOMException('aborted', 'AbortError')); return; }
+        if (stallAt !== null && pos >= stallAt) {
+          return new Promise<void>((resolve) => {
+            signal?.addEventListener('abort', () => { try { ctrl.error(new DOMException('aborted', 'AbortError')); } catch { /* closed */ } resolve(); }, { once: true });
+          });
+        }
+        if (pos >= plain.length) { ctrl.close(); return; }
+        let size = 1 + Math.floor(rng() * maxChunk);
+        if (stallAt !== null) size = Math.min(size, stallAt - pos);
+        const take = Math.min(size, plain.length - pos);
+        ctrl.enqueue(plain.slice(pos, pos + take));
+        pos += take;
+        self.pulled[n] += take;
+      },
+      cancel() { self.cancelledAt[n] = pos; },
+    }, { highWaterMark: 0 });
+    const cl = opts.contentLength === undefined ? plain.length : opts.contentLength;
+    return new Response(body, { status: 200, headers: cl === null ? {} : { 'content-length': String(cl) } });
+  };
+  return self;
+}
+
+/** A MemoryStore that records every write into a file (path, offset, bytes) and whether the sentinel was ever among them. */
+export class RecordingStore extends MemoryStore {
+  readonly writes: Array<{ path: string; at: number; len: number }> = [];
+  sentinelWritten = false;
+  async open(dir: readonly string[], name: string): Promise<StoredFile> {
+    const f = await super.open(dir, name);
+    const path = [...dir, name].join('/');
+    return {
+      ...f,
+      write: async (src, at) => {
+        this.writes.push({ path, at, len: src.length });
+        if (containsBytes(src, SENTINEL.subarray(0, 24))) this.sentinelWritten = true;
+        return f.write(src, at);
+      },
+    };
+  }
+  writesTo(path: string) { return this.writes.filter((w) => w.path === path); }
+}
+
+/**
+ * A store as an earlier (mega) run left it: `done` roles finished (file and state record); `partial` roles with their first
+ * `ranges` ranges of `rangeSize` in the spool and recorded. The spool bytes are the real compressed bytes of the zip.
+ */
+export function seedStore(a: SyntheticArchive, spec: { done?: Array<'local' | 'cell' | 'portal'>; partial?: Partial<Record<'local' | 'cell' | 'portal', number>> }, rangeSize: number): RecordingStore {
+  const names = { local: 'client_local_English.dat', cell: 'client_cell_1.dat', portal: 'client_portal.dat' } as const;
+  const dats = ['dreamweave', 'dats', 'v1'];
+  const workDir = ['dreamweave', 'dats', 'work-v1'];
+  const store = new RecordingStore();
+  const files: Record<string, unknown> = {};
+  for (const role of spec.done ?? []) {
+    store.set([...dats, names[role]].join('/'), a.dats[role]);
+    files[role] = { name: names[role], size: a.dats[role].length, sha256: a.config.pins[role]!.sha256, pinned: true, source: 'mega', complete: true, resume: null, error: null };
+  }
+  for (const [role, ranges] of Object.entries(spec.partial ?? {}) as Array<[keyof typeof names, number]>) {
+    const pin = a.config.entries.find((e) => e.role === role)!;
+    const start = a.dataStarts[names[role]];
+    store.set([...workDir, `${names[role]}.deflate`].join('/'), a.plainZip.slice(start, start + Math.min(pin.compressedSize, ranges * rangeSize)));
+    files[role] = {
+      name: names[role], size: a.dats[role].length, sha256: null, pinned: false, source: 'mega', complete: false, error: null,
+      resume: { kind: 'mega', dataStart: start, compressedSize: pin.compressedSize, rangeSize, rangesDone: Array.from({ length: ranges }, (_, i) => i) },
+    };
+  }
+  store.set([...dats, 'state.json'].join('/'), new TextEncoder().encode(JSON.stringify({ v: 1, updatedAt: new Date().toISOString(), storagePersisted: null, files }, null, 2)));
+  return store;
 }
