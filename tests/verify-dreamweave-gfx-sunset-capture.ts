@@ -1,7 +1,8 @@
 /**
  * Enhanced Graphics sunset: haze's sky probe and the water sky capture both draw through SkyCaptureView, which borrows
  * the frame's own sky layers (gfx/sky/capture.ts), so they draw the SAME patched dome the frame draws. Pins (no new
- * runtime code): the borrowed base pivot's dome carries the sunset layer and a live S under both option sets; the sunset
+ * runtime code): haze's installer hook and WaterSkyCapture.before, each on its own layer list built from the env, draw both
+ * sunset-patched domes (visible up to the root) with a live S; the sunset
  * uniforms hold no camera state (a cube face camera and the main camera see one glow); the dome ray is built from the
  * DRAWING camera's viewMatrix, so each cube face sees the world-space glow.
  */
@@ -16,12 +17,11 @@ import type { GfxFeatureInstaller } from '../packages/renderer/src/dreamweave/gf
 import { createSkyDetailInstaller } from '../packages/renderer/src/dreamweave/gfx/skydetail/index.js';
 import { createSunsetInstaller, SUNSET_DOME_KEY, sunsetUniformsOf } from '../packages/renderer/src/dreamweave/gfx/sunset/index.js';
 import { patchSunsetFragment, SUNSET_PATCH_MARK } from '../packages/renderer/src/dreamweave/gfx/sunset/shader.js';
-import { SKY_CAPTURE_HAZE, SkyCaptureView, type SkyCaptureOptions } from '../packages/renderer/src/dreamweave/gfx/sky/capture.js';
+import { createHazeInstaller } from '../packages/renderer/src/dreamweave/gfx/haze/index.js';
+import { WaterSkyCapture, type WaterSkySink } from '../packages/renderer/src/dreamweave/gfx/water/skyCapture.js';
 import { compileWith, programSim } from './_harness/programSim.js';
-import { domePivot, type SkyMat } from './_harness/skyMaterials.js';
+import { dataTex, domePivot, skyMaterial, type SkyMat } from './_harness/skyMaterials.js';
 import { cameraAt, skyWithSun, sunAngleAt, VIEWER } from './_harness/sunDisc.js';
-
-const WATER: SkyCaptureOptions = { stars: { pixelRatio: 0.25 }, exclude: true };
 
 function fakeController(chosen: GfxPreset): GfxController {
   const fx = (pp: GfxPreset) => (pp === 'classic' ? NO_EFFECTS : presetEffects(pp));
@@ -70,7 +70,7 @@ function rig(t = 0.88) {
   const renderer = { capabilities: { getMaxAnisotropy: () => 16 } } as unknown as THREE.WebGLRenderer;
   let n = 0;
   return {
-    group, dome, camera, sunLight, amb,
+    group, dome, camera, sunLight, amb, env,
     frame() {
       const ctx: GfxFrameContext = { renderer, scene: host.scene, camera: host.camera, effects: ctrl.get().effects, env, frame: ++n };
       for (const h of hooks) h.before?.(ctx);
@@ -78,48 +78,110 @@ function rig(t = 0.88) {
   };
 }
 
-/** Every material under `root` through its mesh (what a render of `root` would draw), in traversal order. */
-function drawnMaterials(root: THREE.Object3D): THREE.Material[] {
-  const out: THREE.Material[] = [];
-  root.traverse((o) => { if ((o as THREE.Mesh).isMesh) out.push((o as THREE.Mesh).material as THREE.Material); });
-  return out;
+/** Frame the feature hooks need beyond sunset's: what haze's colour half and the water capture read from the env. */
+function captureEnv(r: ReturnType<typeof rig>, base: GfxWorldEnv, t: number): GfxWorldEnv {
+  const gradient = new THREE.Mesh();
+  const bg = new THREE.Color(0xc3c8dc);
+  return {
+    ...base,
+    camera: () => r.camera, skyGradient: () => gradient, skyAmbient: () => r.amb, skyBackground: () => bg,
+    timeOfDay: () => t, dayGroup: () => 4, cloudTime: () => 0, worldFogActive: () => true, distanceFogEnabled: () => true,
+    mapView: () => false, fogHost: () => ({ setFogExtension: () => {} }),
+  };
 }
 
-describe('sunset: haze and water captures draw the patched dome', () => {
-  for (const [name, opts] of [['haze (SKY_CAPTURE_HAZE)', SKY_CAPTURE_HAZE], ['water (exclude on)', WATER]] as const) {
-    it(`the ${name} capture borrows the skyBase pivot whose dome carries the sunset layer and a live S`, () => {
-      const r = rig(0.88);
-      r.frame();
-      const view = new SkyCaptureView();
-      const draw = programSim();
-      let seen: { borrowed: boolean; pivotVisible: boolean; keys: string[]; s: number[]; patched: boolean[]; domesDrawn: number } | null = null;
-      view.withSky({ layers: [r.group], ambient: r.amb, sun: r.sunLight }, (root) => {
-        const bases: THREE.Object3D[] = [];
-        root.traverse((o) => { if (o.userData.skyBase === true) bases.push(o); });
-        const mats = drawnMaterials(root).filter((m) => r.dome.mats.includes(m as SkyMat));
-        seen = {
-          borrowed: root.children.includes(r.group) && bases.includes(r.dome.pivot),
-          pivotVisible: bases.every((b) => b.visible),
-          keys: mats.map((m) => m.customProgramCacheKey()),
-          s: mats.map((m) => draw(m).dwSunsetS.value),
-          patched: mats.map((m) => compileWith(m).fragmentShader.includes(SUNSET_PATCH_MARK)),
-          domesDrawn: mats.length,
-        };
-      }, opts);
-      expect(seen).not.toBeNull();
-      const got = seen!;
-      expect(got.borrowed).toBe(true);
-      expect(got.pivotVisible).toBe(true);
-      expect(got.domesDrawn).toBe(2);
-      for (const k of got.keys) expect(k.endsWith(SUNSET_DOME_KEY)).toBe(true);
-      expect(got.patched).toEqual([true, true]);
-      for (const s of got.s) expect(s).toBeGreaterThan(0.9);
-      // Same uniform objects as the frame's patched dome, and the borrow is released.
-      expect(sunsetUniformsOf(r.dome.mats[0]).dwSunsetS.value).toBeGreaterThan(0.9);
-      expect(r.group.parent).toBeNull();
-      expect(view.root.children).toHaveLength(2);
-    });
-  }
+/** A renderer fake: records, at each render(), the meshes the root draws (visible all the way up to the root). */
+function recordingRenderer() {
+  const clear = new THREE.Color(0x123456);
+  let target: unknown = null, face = 0, mip = 0;
+  const draws: Array<{ root: THREE.Object3D; meshes: THREE.Mesh[]; hiddenAncestor: boolean }> = [];
+  const visibleUp = (o: THREE.Object3D, root: THREE.Object3D): boolean => { for (let p: THREE.Object3D | null = o; p && p !== root; p = p.parent) if (!p.visible) return false; return true; };
+  const r = {
+    autoClear: false, autoClearColor: false, autoClearDepth: true, autoClearStencil: false,
+    coordinateSystem: THREE.WebGLCoordinateSystem, xr: { enabled: false },
+    info: { render: { calls: 0, triangles: 0, points: 0, lines: 0, frame: 0 } },
+    extensions: { has: () => false },
+    getRenderTarget: () => target, getActiveCubeFace: () => face, getActiveMipmapLevel: () => mip,
+    setRenderTarget: (t: unknown, f = 0, m = 0) => { target = t; face = f; mip = m; },
+    getClearColor: (c: THREE.Color) => c.copy(clear), getClearAlpha: () => 1, setClearColor: (c: THREE.Color) => { clear.copy(c); },
+    getDrawingBufferSize: (out: THREE.Vector2) => out.set(1600, 1000), getPixelRatio: () => 1,
+    render(root: THREE.Object3D) {
+      const all: THREE.Mesh[] = [];
+      root.traverse((o) => { if ((o as THREE.Mesh).isMesh) all.push(o as THREE.Mesh); });
+      const meshes = all.filter((m) => visibleUp(m, root));
+      draws.push({ root, meshes, hiddenAncestor: meshes.length !== all.filter((m) => m.visible).length });
+    },
+  };
+  return { r: r as unknown as THREE.WebGLRenderer, draws };
+}
+
+/** What a capture draws, read back: the dome materials among its drawn meshes and what the program in use holds. */
+function domeReport(r: ReturnType<typeof rig>, meshes: THREE.Mesh[]) {
+  const draw = programSim();
+  const mats = meshes.map((m) => m.material as THREE.Material).filter((m) => r.dome.mats.includes(m as SkyMat));
+  return {
+    count: mats.length,
+    distinct: new Set(mats).size,
+    keysEndWithSunset: mats.every((m) => m.customProgramCacheKey().endsWith(SUNSET_DOME_KEY)),
+    patched: mats.map((m) => compileWith(m).fragmentShader.includes(SUNSET_PATCH_MARK)),
+    s: mats.map((m) => draw(m).dwSunsetS.value),
+  };
+}
+
+describe('sunset: haze\'s probe and the water sky capture, driven through their real callers, draw the patched dome', () => {
+  it('haze: createHazeInstaller\'s frame hook (HazeSkyView.withSky on the layers it builds from the env) draws both sunset-patched domes with a live S', () => {
+    const r = rig(0.88);
+    r.frame(); // the sunset hook has run: S is live
+    const env = captureEnv(r, r.env, 0.88);
+    const scene = new THREE.Scene();
+    scene.add(r.camera);
+    type Hook = { id: string; before?: (c: unknown) => void };
+    const hooks: Hook[] = [];
+    let listener: ((e: unknown, env: unknown) => void) | null = null;
+    const rt = {
+      pipeline: { addFrameHook: (h: Hook) => { hooks.push(h); return () => {}; } },
+      shader: { add: () => () => {} },
+      env: () => env, state: () => ({ active: 'low' }),
+      onEffects: (fn: (e: unknown, env: unknown) => void) => { listener = fn; return () => {}; },
+      debugInfo: () => () => {}, debugSwitch: () => () => {},
+    };
+    createHazeInstaller(() => 0)(rt as never);
+    listener!(presetEffects('low'), env);
+    const f = recordingRenderer();
+    for (const h of hooks) h.before?.({ renderer: f.r, scene, camera: r.camera, env, effects: presetEffects('low'), frame: 1 });
+    expect(f.draws).toHaveLength(6); // one probe refresh: six faces
+    for (const d of f.draws) {
+      expect(d.hiddenAncestor).toBe(false);
+      const rep = domeReport(r, d.meshes);
+      expect(rep).toEqual({ count: 2, distinct: 2, keysEndWithSunset: true, patched: [true, true], s: [rep.s[0], rep.s[0]] });
+      expect(rep.s[0]).toBeGreaterThan(0.9);
+    }
+    // The probe's root is the SkyCaptureView root, released after the call.
+    expect(f.draws[0].root.name).toBe('dw_haze_sky_view');
+    expect(f.draws[0].root.children).toHaveLength(2);
+  });
+
+  it('water: WaterSkyCapture.before (its own layer list and sources from the env) draws both sunset-patched domes with a live S, and releases the borrowed layers', () => {
+    const r = rig(0.88);
+    r.frame();
+    const env = captureEnv(r, r.env, 0.88);
+    const scene = new THREE.Scene();
+    scene.add(r.camera);
+    const sink: WaterSkySink = { cube: { value: null }, on: { value: 0 } };
+    const cap = new WaterSkyCapture({ sink, waterPresent: () => true, now: () => 0 });
+    const f = recordingRenderer();
+    cap.before({ renderer: f.r, scene, camera: r.camera, env, effects: presetEffects('low'), frame: 1 }, 2);
+    expect(cap.report().faces).toBe(6);
+    expect(f.draws).toHaveLength(6); // the first capture is a full refresh
+    for (const d of f.draws) {
+      expect(d.hiddenAncestor).toBe(false);
+      const rep = domeReport(r, d.meshes);
+      expect(rep).toEqual({ count: 2, distinct: 2, keysEndWithSunset: true, patched: [true, true], s: [rep.s[0], rep.s[0]] });
+      expect(rep.s[0]).toBeGreaterThan(0.9);
+    }
+    expect(f.draws[0].root).toBe(cap.view.root);
+    expect(cap.view.root.children).toHaveLength(2); // only its own proxy lights: the borrow is released
+  });
 
   it('the sunset uniforms carry no camera state: rotating the main camera 90 deg between two frames at the same t leaves S, azimuth and colours unchanged', () => {
     const r = rig(0.88);
@@ -141,11 +203,9 @@ describe('sunset: haze and water captures draw the patched dome', () => {
   });
 
   it('the dome ray comes from the drawing camera (viewMatrix), so a cube face camera sees the world-space glow', () => {
-    const r = rig(0.88);
-    r.frame();
-    for (const m of r.dome.mats) {
-      const fs = compileWith(m).fragmentShader;
-      expect(patchSunsetFragment(fs, 'dome')).toContain('transpose( mat3( viewMatrix ) )');
-    }
+    const raw = compileWith(skyMaterial(dataTex(8, 8), { base: true })).fragmentShader;
+    expect(raw).not.toContain(SUNSET_PATCH_MARK);
+    expect(raw).not.toContain('viewMatrix ) )');
+    expect(patchSunsetFragment(raw, 'dome')).toContain('transpose( mat3( viewMatrix ) )');
   });
 });
