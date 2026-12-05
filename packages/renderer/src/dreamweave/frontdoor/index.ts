@@ -13,6 +13,7 @@ import { createFrontDoor, type FrontDoor, type FrontDoorDeps } from './frontDoor
 import { offerBrowserCredential } from './accountFlow.js';
 import type { FilesClientLike } from './filesFlow.js';
 import { frontDoorHandoff } from './handoff.js';
+import { statusUrl } from './serverStatus.js';
 import { exposeDebugGlobal } from '../../utils/debugGlobals.js';
 
 export { createFrontDoor, FRONT_DOOR_Z } from './frontDoor.js';
@@ -41,7 +42,7 @@ export interface MountOptions {
    */
   onPlay?: FrontDoorDeps['onPlay'];
   /** Test seams; the defaults are the real ones. */
-  overrides?: Partial<Pick<FrontDoorDeps, 'account' | 'files' | 'prefill' | 'creator' | 'selectPreview' | 'selection'>>;
+  overrides?: Partial<Pick<FrontDoorDeps, 'account' | 'files' | 'prefill' | 'creator' | 'selectPreview' | 'selection' | 'serverStatus'>>;
 }
 
 /** The preview kit's `baseUrl` (where `chargen/v1/` lives) from the runtime config's `chargenSetUrl`; same origin when absent. */
@@ -82,6 +83,8 @@ export function mountFrontDoor(o: MountOptions): FrontDoor {
     // doll also reads worn gear the set lacks from the player's own portal.dat, once their game files are ready.
     selectPreview: o.overrides?.selectPreview ?? (o.catalogUrl || o.chargenSetUrl ? withDollProbe((canvas) => createLookPreview(canvas, { baseUrl: chargenBaseUrl(o.chargenSetUrl), localPortal: createLocalPortal() })) : undefined),
     selection: o.overrides?.selection,
+    // The status pill polls the relay's same-origin /status; no usable bridge URL = no poller. `overrides.serverStatus: null` turns it off.
+    serverStatus: o.overrides && 'serverStatus' in o.overrides ? o.overrides.serverStatus : ((u) => (u ? { url: u } : null))(statusUrl(o.bridgeUrl)),
     onPlay: o.onPlay,
     prefill: o.overrides?.prefill ?? (async () => {
       const r = await getAccount(server);

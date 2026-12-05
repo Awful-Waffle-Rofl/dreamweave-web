@@ -95,6 +95,18 @@ function httpStatus(port: number, method: string, urlPath: string, headers: Reco
   });
 }
 
+function httpGet(port: number, urlPath: string): Promise<{ status: number; headers: http.IncomingHttpHeaders; body: string }> {
+  return new Promise((resolve, reject) => {
+    const req = http.request({ host: '127.0.0.1', port, method: 'GET', path: urlPath, agent: false }, (res) => {
+      const chunks: Buffer[] = [];
+      res.on('data', (c: Buffer) => chunks.push(c));
+      res.on('end', () => resolve({ status: res.statusCode ?? 0, headers: res.headers, body: Buffer.concat(chunks).toString('utf8') }));
+    });
+    req.on('error', reject);
+    req.end();
+  });
+}
+
 describe('dreamweave.env.template', () => {
   const env = templateEnv();
   it('pins the target, turns SPP and the trusted proxy header on, and names the production origin', () => {
@@ -238,6 +250,55 @@ describe('DreamWeave relay pinned to a trusting ACE stand-in', () => {
     expect(await httpStatus(port, 'GET', '/healthz')).toBe(200);
     expect(await httpStatus(port, 'GET', '/metrics')).toBe(401);
     expect(await httpStatus(port, 'GET', '/metrics', { authorization: `Bearer ${TOKEN}` })).toBe(200);
+  });
+
+  it('serves the status pill at /status and /relay/status only: exact body shape, an SPP-wrapped tracker ping, and /relay/metrics, /relay/healthz stay 404', async () => {
+    const ace = await aceStandIn((d) => d);
+    const port = await relay(ace.port);
+    for (const p of ['/status', '/relay/status']) {
+      const res = await httpGet(port, p);
+      expect(res.status, p).toBe(200);
+      expect(res.headers['content-type'], p).toBe('application/json');
+      expect(res.headers['cache-control'], p).toBe('no-store');
+      expect(res.headers['access-control-allow-origin'], p).toBe('*');
+      const body = JSON.parse(res.body);
+      expect(Object.keys(body), p).toEqual(['server', 'checkedAt', 'since']);
+      expect(body.server, p).toBe('online');
+      expect(new Date(body.checkedAt).toISOString(), p).toBe(body.checkedAt);
+      expect(new Date(body.since).toISOString(), p).toBe(body.since);
+    }
+    // One ping served both (20 s cache), and it is a tracker login (auth type 1) behind the SPP header.
+    expect(ace.got.length).toBe(1);
+    const { header, payload } = ace.got[0];
+    expect(header.readUInt16BE(0)).toBe(SPP_MAGIC);
+    expect(header.subarray(2, 18).equals(sppAddressBytes('127.0.0.1'))).toBe(true); // the relay's own address, not a player's
+    expect(header.subarray(18, 34).equals(header.subarray(2, 18))).toBe(true);
+    expect(payload.readUInt32LE(4)).toBe(0x00010000); // LoginRequest
+    expect(payload.readUInt32LE(20 + 8 + 4)).toBe(1); // NetAuthType.Account: no password block
+    expect(payload.toString('latin1')).toContain('acservertracker:jj9h26hcsggc');
+    // The prefix does not open the other routes.
+    expect(await httpStatus(port, 'GET', '/relay/metrics', { authorization: `Bearer ${TOKEN}` })).toBe(404);
+    expect(await httpStatus(port, 'GET', '/relay/healthz')).toBe(404);
+    expect(await httpStatus(port, 'GET', '/relay/servers')).toBe(404);
+  });
+
+  it('leaves the /healthz body exactly as it was (no status field leaks into it) and keeps /metrics behind its token', async () => {
+    const ace = await aceStandIn((d) => d);
+    const port = await relay(ace.port);
+    await httpGet(port, '/relay/status');
+    const health = JSON.parse((await httpGet(port, '/healthz')).body);
+    expect(Object.keys(health).sort()).toEqual(['mode', 'perServer', 'serversList', 'sessions', 'up', 'uptimeSeconds']);
+    expect(health).toMatchObject({ up: true, mode: 'pinned', sessions: 0, serversList: null });
+    expect(await httpStatus(port, 'GET', '/metrics')).toBe(401);
+  });
+
+  it('BRIDGE_STATUS_PROBE=off keeps the SPP relay starting, answers 404 on both status paths and sends ACE nothing', async () => {
+    const ace = await aceStandIn((d) => d);
+    const port = await relay(ace.port, { BRIDGE_STATUS_PROBE: 'off' });
+    expect((await httpGet(port, '/status')).status).toBe(404);
+    expect((await httpGet(port, '/relay/status')).status).toBe(404);
+    await new Promise((r) => setTimeout(r, 100));
+    expect(ace.got.length).toBe(0);
   });
 
   it('answers the in-band `routines` request with no token and the automation and preview flags off', async () => {

@@ -33,6 +33,11 @@ export const HEADER_COPY = {
   // TODO(owner copy): the signed-in header's entry to the game-files screen, and the screen's way back.
   manageFiles: 'Game files',
   manageFilesLabel: 'Manage game files',
+  // TODO(owner copy): the server status pill's four labels (the fifth state, hidden, shows nothing).
+  statusOnline: 'Server online',
+  statusOffline: 'Server offline',
+  statusChecking: 'Checking...',
+  statusUnknown: 'Status unavailable',
   backFromFiles: 'Back',
   closeFiles: 'Close',
 } as const;
@@ -268,6 +273,8 @@ export const CREATOR_FD_COPY = {
  * marked TODO(owner copy).
  */
 export const SELECT_COPY = {
+  // TODO(owner copy): the info line that replaces a lost-connection banner once the server answers again (frontDoor.ts).
+  serverBack: 'The server is back. Press Play to return.',
   heading: 'Welcome back',
   listHeading: 'Your characters',
   stageLabel: 'Selected character',
