@@ -65,12 +65,13 @@
       "statement": "The 534 server-object draws cost about 5 ms of 17 ms per-frame work at the owner's town-40fps view, almost all in render.submit; batching or merging object draws should cut it.",
       "evidence": [
         "/home/danie/perf-lab/runs/town-40fps-2/ablate.json objects.hidden -4.95 ms (render.submit -4.675)",
-        "tools/probe-object-batch.ts on perf/object-batch-probe 88df5526 (/home/danie/perf-lab/probes/object-batch-20261205T180315Z.json): high preset 68-82% of server-object main-pass draws foldable into 21-25 classes, texture layers byte-exact; candidate = #249 BatchedMesh proxy mirror with the switch on by default (perf/object-batch-ab)"
+        "tools/probe-object-batch.ts on perf/object-batch-probe 88df5526 (/home/danie/perf-lab/probes/object-batch-20261205T180315Z.json): high preset 68-82% of server-object main-pass draws foldable into 21-25 classes, texture layers byte-exact; candidate = #249 BatchedMesh proxy mirror with the switch on by default (perf/object-batch-ab)",
+        "/home/danie/perf-lab/runs/ab-2026-12-05-objbatch-noscreen/result.json perf-ab 03044af8 -> f38c5b04 improved: town-40fps -0.70 ms (ci95 -1.0..-0.4, floor 0.37), town-noon -0.75 ms (ci95 -1.4..-0.35, floor 0.62), pixels inside the A/A floor; owner accepted default on 2026-12-05"
       ],
       "fidelity": "transparent",
       "scenarios": ["town-40fps", "town-noon"],
       "screen": "objects.hidden",
-      "status": "queued",
+      "status": "done",
       "branch": "origin/perf/object-batch-ab",
       "base": "03044af8",
       "pr": "Awful-Waffle-Rofl/dreamweave-web#249"
