@@ -317,6 +317,27 @@ describe('analysis (known cost model)', () => {
       expect(base).toBe(SH);
       expect(w.drawsByPrefix('', 1)).toBeGreaterThan(SH); // the frame draws far more than the casters
     });
+    it('a throwing shadowMap.render rejects the control with that error (the fake host loop lets the frame error escape the page task)', async () => {
+      const w = createFakeWorld(NOON);
+      const boom = new Error('shadow boom');
+      w.renderer.shadowMap.render = () => { throw boom; };
+      await expect(w.page.evaluate(ablationByName('shadows.off').control.observe)).rejects.toBe(boom);
+    });
+    it('when the game loop survives a throwing shadowMap.render (as a browser rAF does), the observation still ends with shadowMap.render and renderBufferDirect at their original identity', async () => {
+      const w = createFakeWorld(NOON);
+      const sm = w.renderer.shadowMap; const rbd = w.renderer.renderBufferDirect;
+      const boom = new Error('shadow boom');
+      const thrower = (): never => { throw boom; };
+      sm.render = thrower;
+      const hook = w.sceneManager.frameHook!; const caught: unknown[] = [];
+      w.sceneManager.frameHook = (r, draw) => { try { hook(r, draw); } catch (e) { caught.push(e); } };
+      const n = (await w.page.evaluate(ablationByName('shadows.off').control.observe)) as number;
+      expect(caught.length).toBeGreaterThan(0);
+      expect(caught.every((e) => e === boom)).toBe(true);
+      expect(n).toBe(0);
+      expect(sm.render).toBe(thrower);
+      expect(w.renderer.renderBufferDirect).toBe(rbd);
+    });
     it('apply stubs shadowMap.render as an own property and revert puts the same function back; a game-replaced render refuses the revert', async () => {
       const w = createFakeWorld(NOON);
       const sm = w.renderer.shadowMap; const orig = sm.render;

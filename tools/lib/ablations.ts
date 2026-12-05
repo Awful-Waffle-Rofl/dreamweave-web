@@ -385,8 +385,8 @@ const OBJECTS_HIDDEN_REVERT = `const som = ${SOM};
     if (som && typeof som.applyVisibility === 'function') for (const ob of rec.objs) { if (!ob.mesh) continue; const was = ob.mesh.visible; som.applyVisibility(ob); if (ob.mesh.visible !== was) owned.push(ob.mesh.uuid); }`;
 
 /**
- * Real shadow caster draws per frame: every renderBufferDirect call made while three's `shadowMap.render` is on the stack (the sun pass's cascades,
- * dreamweave/gfx/shadows/pass.ts drawCascade, and three's own call inside the carrier render both go through that one function). The observation
+ * Real shadow caster draws per frame: every renderBufferDirect call made while three's `shadowMap.render` is on the stack (the sun pass's cascades;
+ * every caster draw comes from dreamweave/gfx/shadows/pass.ts drawCascade, and three's own call inside the carrier render draws nothing). The observation
  * wraps `shadowMap.render` for CONTROL_FRAMES frames and puts it back, so with the ablation applied it wraps the stub and counts 0; with shadows
  * inactive (the sun under SH_STRENGTH_FLOOR, a sealed interior, a preset without shadows) nothing calls it and the base reads 0, which judgeControl
  * refuses as vacuous.
@@ -410,7 +410,7 @@ const OBSERVE_SHADOW_DRAWS_JS = `(async () => {
 
 const shadowsOff: Ablation = {
   name: 'shadows.off',
-  describe: 'skips the sun shadow caster pass: renderer.shadowMap.render (every cascade render, near and far, and three\'s own call in the carrier render) is replaced by a no-op, so no caster is drawn into either map; the gfx hook, the cascade fit, the receiver sampling and the maps themselves stay (the maps go stale), so the row prices the caster draws only; it reads 0 and is refused when shadows were not active in the base slices (night, sealed interior, a preset without shadows)',
+  describe: 'skips the sun shadow caster pass: renderer.shadowMap.render, which drawCascade (pass.ts) calls once per cascade render (near and far), is replaced by a no-op, so no caster is drawn into either map (three\'s own call in the carrier render draws nothing); the gfx hook, the cascade fit, the receiver sampling and the maps themselves stay (the maps go stale), so the row prices the caster draws only; after revert the far cascade can be up to SH_FAR_EVERY (4) frames stale, which the per-slice settle (perf-ablate-lib.ts:99, DEFAULT_SETTLE_MS 400 ms at perf-ablate.ts:48, about 16-24 frames) covers; a --settle-ms under about 100 ms would not; it reads 0 and is refused when shadows were not active in the base slices (night, sealed interior, a preset without shadows)',
   apply: stubApply('shadows.off', SHADOW_MAP, 'render', `function () { window.__perfAbl['shadows.off'].swallowed++; }`),
   revert: stubRevert('shadows.off', SHADOW_MAP, 'render'),
   control: { quantity: 'shadow caster draws per frame', observe: OBSERVE_SHADOW_DRAWS_JS, expect: { kind: 'zero' } },

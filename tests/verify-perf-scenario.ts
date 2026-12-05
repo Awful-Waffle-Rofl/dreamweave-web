@@ -81,6 +81,15 @@ describe('seeds', () => {
       expect(circ(compass, s.heading), n).toBeLessThanOrEqual(0.5);
     }
   });
+  it('town-noon is town-40fps except for its name, notes and the two time pins', () => {
+    const strip = (n: string): Record<string, any> => {
+      const s = JSON.parse(JSON.stringify(loadScenario(n))) as Record<string, any>;
+      delete s.name; delete s.notes; delete s.pins.timeOfDay; delete s.pins.dayGroup;
+      return s;
+    };
+    expect(strip('town-noon')).toEqual(strip('town-40fps'));
+    expect(loadScenario('town-noon').pins.timeOfDay).toBe(0.5);
+  });
   it('the a9b4 seed sits on the census park spot (global x 32532, north 34567)', () => {
     const m = /^@teleloc 0x([0-9A-F]{4})([0-9A-F]{4}) \[(\S+) (\S+) (\S+)\]/.exec(loadScenario('a9b4-census').teleport)!;
     const lb = parseInt(m[1], 16);
