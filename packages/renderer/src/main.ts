@@ -306,6 +306,8 @@ import { BusyCount, ExamineAwait, InventoryRequestBusy, TeleportBusy } from './u
 import { installTargetModeLeave } from './input/TargetModeLeave.js';
 import { WorldTargetModeController, isOneClickMode, oneClickPressRoute, swallowPress, fellowRowPress } from './input/WorldTargetMode.js';
 import { isKeyboardField, suppressPageContextMenu } from './input/BrowserDefaults.js';
+import { chatCopyChordActive } from './dreamweave/ui/chatSelection.js';
+import type { ChatSender } from './dreamweave/ui/chatTextLayer.js';
 import { bindHeldInputRelease } from './input/HeldInputRelease.js';
 import { installDragShim, isShimDragEvent } from './dreamweave/input/PointerDragShim.js';
 import { ACFontRenderer } from './ui/ACFontRenderer.js';
@@ -5800,6 +5802,8 @@ async function main() {
   const magToolsReleased = (obj: { guid: number; worldX: number; worldY: number; worldZ: number }): void => {
     magTools?.objectReleased(obj.guid, Math.hypot(obj.worldX - playerWorldX, obj.worldY - playerFeetY, obj.worldZ - playerWorldZ));
   };
+  /** DreamWeave: who spoke, for the chat log's click-a-name-to-/tell link (GameUI.addSystemMessage's `sender`; chatTextLayer.ts decides what is a player). */
+  const chatSender = (name: string, guid: number): ChatSender | null => (isDreamWeave() ? { name, guid, self: guid !== 0 && guid === aceCharGuid } : null);
   /** A speech line's sender and words for Mag-Tools' chat filters (GameUI.addSystemMessage's `speech`). */
   const chatSpeech = (kind: MtChatSpeech['kind'], sender: string, message: string, senderGuid: number): MtChatSpeech => {
     const o = serverObjectManager?.getObject(senderGuid);
@@ -11397,7 +11401,7 @@ async function main() {
         // the cast-completion handshake below still runs.
         if ((!localChatGate || localChatGate.hears(data.senderGuid)) && speakerHeard(data.senderGuid)) gameUI.addSystemMessage(
           formatSpeechLine(senderName, data.message, data.senderGuid === aceCharGuid),
-          color, data.chatType, 0, chatSpeech('say', senderName, data.message, data.senderGuid));
+          color, data.chatType, 0, chatSpeech('say', senderName, data.message, data.senderGuid), null, chatSender(senderName, data.senderGuid));
         // FAITHFUL.219 — when the server echoes our own HearSpeech, that's
         // the canonical "your cast completed" event: consume one pending
         // cast. BUG.spell-projectile-physics — no projectile is drawn from
@@ -11454,7 +11458,7 @@ async function main() {
         // ACE's only sender is an NPC's ranged Say emote (EmoteManager.cs:1127,
         // chat type Emote) — FAITHFUL.342's bare "X msg" form was wrong;
         // player emotes (/e, *wave*) arrive as EmoteText, not here.
-        gameUI.addSystemMessage(formatSpeechLine(senderName, data.message, data.senderGuid === aceCharGuid), color, data.chatType, 0, chatSpeech('say', senderName, data.message, data.senderGuid));
+        gameUI.addSystemMessage(formatSpeechLine(senderName, data.message, data.senderGuid === aceCharGuid), color, data.chatType, 0, chatSpeech('say', senderName, data.message, data.senderGuid), null, chatSender(senderName, data.senderGuid));
       },
       onTurbineChat: (data: TurbineChatData) => {
         if (data.isSystemMessage) {
@@ -11498,7 +11502,7 @@ async function main() {
             : data.channelId !== 0 && data.channelId === playerSocietyChannelId
               ? 0x20
               : turbineChannelMessageType(data.channelId);
-          gameUI.addSystemMessage(formatTurbineChatLine(label, data.senderName, data.message), chatColorFor(turbineType), turbineType, 0, chatSpeech('channel', data.senderName, data.message, data.senderGuid));
+          gameUI.addSystemMessage(formatTurbineChatLine(label, data.senderName, data.message), chatColorFor(turbineType), turbineType, 0, chatSpeech('channel', data.senderName, data.message, data.senderGuid), null, chatSender(data.senderName, data.senderGuid));
         }
       },
       onEmoteText: (data) => {
@@ -11574,7 +11578,7 @@ async function main() {
         // and the original client picked the color from this field. Fall
         // back to Tell when 0 (the ACE default for vanilla player tells).
         const tellColor = resolveChatType(data.chatType, ChatMessageType.Tell);
-        gameUI.addSystemMessage(`${senderName} tells you, "${data.message}"`, chatColorFor(tellColor), tellColor, 0, chatSpeech('tell', senderName, data.message, data.senderGuid));
+        gameUI.addSystemMessage(`${senderName} tells you, "${data.message}"`, chatColorFor(tellColor), tellColor, 0, chatSpeech('tell', senderName, data.message, data.senderGuid), null, chatSender(senderName, data.senderGuid));
         // BUG.nonpositional-human-table-sounds — no tell chime: the retail
         // client plays nothing on a tell (audio/RetailLocalSounds).
       },
@@ -13684,7 +13688,8 @@ async function main() {
         else if (replyTo === 'patron') lastAtPatronUserName = data.senderName;
         // SWEEP1999.commands — the era client's wording (1999: "X says to your fellowship, …").
         const line = channelBroadcastToShow(data, squelchedNames, [], eraRules.socialLineText);
-        if (line) gameUI.addSystemMessage(line.text, chatColorFor(line.type), line.type);
+        // DreamWeave: a broadcast names its sender only by name (guid unknown, 0), enough for a /tell link.
+        if (line) gameUI.addSystemMessage(line.text, chatColorFor(line.type), line.type, 0, null, null, chatSender(data.senderName, 0));
       },
 
       // ── InventoryServerSaveFailed (item drop/equip error) ──
@@ -21132,7 +21137,8 @@ async function main() {
     // runs only what retail repeats (a held cast key casts once), a movement
     // key is CameraController's, and the rest is dispatched once per press.
     const route = routeGameKeyDown(e, {
-      textFocused: () => gameUI.ui.inputFocused || isKeyboardField(document.activeElement),
+      // DreamWeave: Ctrl/Cmd+C over selected chat text is the browser's copy, not a game key (C is Strafe Right).
+      textFocused: () => gameUI.ui.inputFocused || isKeyboardField(document.activeElement) || (isDreamWeave() && chatCopyChordActive(e, document)),
       automationHotkey: (code, repeat) => gameUI.automationHotkey(code, repeat),
       syncMaps: syncActiveInputMaps,
       resolve: (code) => keybinds.resolveOrBare(code),

@@ -15,6 +15,8 @@ import { MotionCommand } from '../animation/MotionCommands.js';
 import { baseOfCode, mouseEventToCode, wheelEventToCode } from '../input/MouseControls.js';
 import { wheelNotches, WheelNotchCounter } from '../ui/wheelScroll.js';
 import { suppressesBrowserKeyDefault } from '../input/BrowserDefaults.js';
+import { isDreamWeave } from '../dreamweave/edition.js';
+import { chatCopyChordActive } from '../dreamweave/ui/chatSelection.js';
 
 /** The local player's interpreted locomotion (InterpretedMotionState's forward / sidestep after adjust_motion). */
 export interface LocalInterpretedMotion {
@@ -961,6 +963,8 @@ export class CameraController {
     element.addEventListener('keydown', (e) => {
       const tag = (document.activeElement as HTMLElement)?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+      // DreamWeave: Ctrl/Cmd+C over selected chat text is the browser's copy; C is Strafe Right.
+      if (isDreamWeave() && chatCopyChordActive(e, document)) return;
       const consumed = this.handleKeyDown(e.code, e.repeat, e.altKey, e.isTrusted !== false);
       // The arrows / Space / Page keys walk and jump; they never also scroll
       // the panel last clicked (retail panels take no keyboard focus).

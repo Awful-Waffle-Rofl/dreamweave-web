@@ -691,6 +691,9 @@ export class ACFontRenderer {
     return lines.length > 0 ? lines : [''];
   }
 
+  /** The visual lines `text` wraps into at `maxWidth` (what renderWrappedTextToCanvas draws; DreamWeave's chat text layer reads them). */
+  wrapLines(text: string, maxWidth: number): string[] { return this.wrapText(text, maxWidth); }
+
   /** Get the number of characters in this font */
   get characterCount(): number { return this.charMap.size; }
 }
