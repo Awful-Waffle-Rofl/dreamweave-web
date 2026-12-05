@@ -38,6 +38,16 @@ export function setChatCoordClickHandler(fn: ((click: ChatCoordClick) => void) |
   coordHandler = fn;
 }
 
+let coordCursor: (() => string | null) | null = null;
+
+/**
+ * What the cursor is over a coordinate link: a CSS cursor value, or a function read on every mouse move over a link (null from
+ * it, or `null` here, means the default pointer). The map-pins feature plugs in the pin cursor while pins are on.
+ */
+export function setChatCoordCursor(css: string | (() => string | null) | null): void {
+  coordCursor = typeof css === 'string' ? () => css : css;
+}
+
 /** Route one coordinate click to the handler (no-op without one). A throwing handler does not break the click path. */
 export function dispatchChatCoordClick(click: ChatCoordClick): void {
   if (!coordHandler) return;
@@ -137,11 +147,18 @@ export function installChatLinkListeners(log: HTMLElement): void {
   if (installed.has(log)) return;
   installed.add(log);
   let cursorSet = false;
+  let appliedCursor = '';
   let savedCursor = '';
+  // Re-evaluated on every mousemove over a link, so a cursor source that goes null (pins turned off) reverts on the next move.
   const setCursor = (on: boolean): void => {
-    if (on === cursorSet) return;
+    const want = on ? (coordCursor?.() ?? 'pointer') : '';
+    if (on === cursorSet && (!on || want === appliedCursor)) return;
+    if (on) {
+      if (!cursorSet) savedCursor = log.style.cursor;
+      log.style.cursor = want;
+      appliedCursor = want;
+    } else log.style.cursor = savedCursor;
     cursorSet = on;
-    if (on) { savedCursor = log.style.cursor; log.style.cursor = 'pointer'; } else log.style.cursor = savedCursor;
     log.classList.toggle(CHAT_LINK_HOVER_CLASS, on);
   };
   log.addEventListener('mousemove', (ev) => setCursor(linkUnder(log, ev) !== null));

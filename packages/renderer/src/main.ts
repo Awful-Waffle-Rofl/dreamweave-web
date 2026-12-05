@@ -243,6 +243,8 @@ import { pinBeamsActive, pinViewerIndoors } from './dreamweave/pins/pinViewer.js
 import { feedPinRadar, type PinRadarFeed } from './dreamweave/pins/pinRadar.js';
 import { PinsPanel } from './dreamweave/pins/PinsPanel.js';
 import { closePinPopover, installPinPopover } from './dreamweave/pins/PinPopover.js';
+import { chatCoordPinCursor, openChatCoordPopover } from './dreamweave/pins/pinChatLink.js';
+import { setChatCoordClickHandler, setChatCoordCursor } from './dreamweave/ui/chatLinkClicks.js';
 import { MapPinSource, openMapPopover } from './dreamweave/pins/pinMapView.js';
 import { pinSelectedTarget, pinsPanelRows, type PinsPanelRow } from './dreamweave/pins/pinsPanelModel.js';
 import { loadFloatyWindowStates, saveFloatyWindowState, PINS_WINDOW_ID } from './ui/FloatyWindowModel.js';
@@ -9789,6 +9791,10 @@ async function main() {
         store: session.store, feed: session.feed, root: document.body,
         viewer: () => ({ pos: pinRadarFeed.viewer, indoors: pinViewerIndoors(pinRadarFeed.playerInDungeon, pinRadarFeed.currentSurfaceCellId) }),
       });
+      // Chat coordinate links: a click opens the popover at the link, and the hover cursor is the pin while pins are on.
+      const chatPinnable = () => isDreamWeave() && session.store.enabled;
+      setChatCoordClickHandler((c) => openChatCoordPopover(c, chatPinnable));
+      setChatCoordCursor(chatCoordPinCursor(chatPinnable));
       // The world map's pins (the enhanced panel and the World Map window): redrawn only when the store's version moves.
       mapPinSource?.dispose();
       const source = new MapPinSource(session.store);

@@ -84,34 +84,6 @@ export function renderPinMapIcons(container: HTMLElement, origin: { left: number
   }
 }
 
-/** A hover pin button on a chat row whose text holds coordinates; clicking it pins the first pair. */
-export function decorateChatRowWithPin(row: HTMLElement, text: string, host: PinsMapHost): void {
-  if (!host.active() || !chatTextPinCoords(text)) return;
-  const doc = row.ownerDocument;
-  const btn = doc.createElement('button');
-  btn.type = 'button';
-  btn.dataset.pinChat = '';
-  btn.textContent = 'Pin';
-  btn.title = 'Place a pin at these coordinates';
-  Object.assign(btn.style, {
-    position: 'absolute', right: '2px', top: '0', display: 'none', padding: '0 4px', fontSize: '10px',
-    lineHeight: '14px', cursor: 'pointer',
-  });
-  if (!row.style.position) row.style.position = 'relative';
-  const show = (on: boolean) => { btn.style.display = on ? 'block' : 'none'; };
-  row.addEventListener('mouseenter', () => show(true));
-  row.addEventListener('mouseleave', () => show(false));
-  // Never steal focus from the chat entry.
-  btn.addEventListener('mousedown', (e) => e.preventDefault());
-  btn.addEventListener('click', (e) => {
-    e.stopPropagation();
-    if (!host.active()) return;
-    const c = chatTextPinCoords(text);
-    if (c) host.place(c.ns, c.ew);
-  });
-  row.appendChild(btn);
-}
-
 /** Removes every pin icon from `container` (the feature went off). */
 export function clearPinMapIcons(container: HTMLElement): void {
   container.querySelectorAll('[data-pin-map]').forEach((n) => n.remove());

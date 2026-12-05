@@ -5,7 +5,7 @@ import { MAP_MARKER_AREA, MAP_MARKER_AREA_1999, placeMarkerOnMap } from '../pack
 import { PinFlag, PinOp, type PinEntry } from '../packages/renderer/src/dreamweave/pins/pinWire.js';
 import { PIN_COLORS } from '../packages/renderer/src/dreamweave/pins/pinPlacement.js';
 import {
-  PIN_MAP_ICON_SIZE, chatTextPinCoords, decorateChatRowWithPin, mapPixelToPinCoords,
+  PIN_MAP_ICON_SIZE, chatTextPinCoords, mapPixelToPinCoords,
   pinMapMarkers, renderPinMapIcons, type PinsMapHost,
 } from '../packages/renderer/src/dreamweave/pins/pinMapChat.js';
 
@@ -94,36 +94,6 @@ describe('pinMapMarkers / renderPinMapIcons', () => {
     expect(el.style.pointerEvents).toBe('none');
     renderPinMapIcons(box, { left: 21, top: 36 }, []);
     expect(box.querySelectorAll('[data-pin-map]')).toHaveLength(0);
-  });
-});
-
-describe('decorateChatRowWithPin', () => {
-  async function row(text: string) {
-    const win = await loadDomWindow();
-    const el = win.document.createElement('div') as HTMLElement;
-    return { win, el, text };
-  }
-
-  it('chatRow_withCoords_getsButtonThatSendsFirstPair', async () => {
-    const { win, el } = await row('x');
-    const { h, placed } = host();
-    decorateChatRowWithPin(el, 'Meet at 42.1N, 33.6E or 10N 10E', h);
-    const btn = el.querySelector('[data-pin-chat]') as HTMLElement;
-    expect(btn).not.toBeNull();
-    btn.dispatchEvent(new win.MouseEvent('click', { bubbles: true }));
-    expect(placed).toEqual([{ ns: 42.1, ew: 33.6 }]);
-  });
-
-  it('chatRow_noCoords_noButton', async () => {
-    const { el } = await row('x');
-    decorateChatRowWithPin(el, 'nothing here', host().h);
-    expect(el.querySelector('[data-pin-chat]')).toBeNull();
-  });
-
-  it('chatRow_inactiveHost_noButton_andClickGuarded', async () => {
-    const { el } = await row('x');
-    decorateChatRowWithPin(el, '1N 1E', host({ active: () => false }).h);
-    expect(el.querySelector('[data-pin-chat]')).toBeNull();
   });
 });
 

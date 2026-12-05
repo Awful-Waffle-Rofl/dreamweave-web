@@ -67,7 +67,7 @@ import { renderVvsText, vvsFieldStyle, VVS_COLORS, VVS_TAB_PX } from './automati
 import { renderUbMainWindow, UB_MAIN_SIZE, type UbMainSource } from './automation/UbMainWindow.js';
 import { renderVvsBar, VVS_BAR, type VvsBarEntry } from './automation/VvsBar.js';
 import { automationAllowed, brandText, isDreamWeave } from '../dreamweave/edition.js';
-import { clearPinMapIcons, mapPixelToPinCoords, decorateChatRowWithPin, pinMapMarkers, renderPinMapIcons, type PinsMapHost } from '../dreamweave/pins/pinMapChat.js';
+import { clearPinMapIcons, mapPixelToPinCoords, pinMapMarkers, renderPinMapIcons, type PinsMapHost } from '../dreamweave/pins/pinMapChat.js';
 import { addTierButtons, gfxDefaultsStep, gfxResetStep, gfxSwitchSchedulerFor, runTierChange, updateTierButtons, type TierButtonsHost } from '../dreamweave/gfx/tierButtons.js';
 import { visibleTierRows } from '../dreamweave/gfx/qualityTiers.js';
 import { gfxUiEnabled } from '../dreamweave/gfx/GfxSettings.js';
@@ -15281,7 +15281,6 @@ export class GameUI {
       // produces a visible vertical gap (matches retail behavior).
       msg.appendChild(this.renderChatText(lines[i] || ' ', color, 1, wrapWidth, nameAt && nameAt.line === i ? nameAt.range : null, rowLinks?.[i]));
     }
-    if (isDreamWeave() && this.pinsMap) decorateChatRowWithPin(msg, text, this.pinsMap);
     return msg;
   }
 

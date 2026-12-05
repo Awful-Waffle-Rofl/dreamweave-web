@@ -118,7 +118,7 @@ describe.skipIf(!hasDats)('pins on the map panel and chat (GameUI wiring)', () =
     ui.mapTeleportAllowed = null;
   });
 
-  it('a non-DreamWeave edition gets neither the map pin hooks nor the chat button', () => {
+  it('a non-DreamWeave edition gets neither the map pin hooks', () => {
     const { requests, canvas } = setup(WEBAC);
     press(canvas, 2);
     press(canvas, 0, 'click');
@@ -126,15 +126,6 @@ describe.skipIf(!hasDats)('pins on the map panel and chat (GameUI wiring)', () =
     expect(open).not.toHaveBeenCalled();
     ui.addSystemMessage('Meet at 42.1N, 33.6E');
     expect(ui.chatMessages.querySelector('[data-pin-chat]')).toBeNull();
-  });
-
-  it('a chat line with coordinates gets a Pin button that sends the first pair', () => {
-    const { requests } = setup(DW);
-    ui.addSystemMessage('Meet at 42.1N, 33.6E');
-    const btns = ui.chatMessages.querySelectorAll('[data-pin-chat]');
-    expect(btns.length).toBeGreaterThan(0);
-    (btns[btns.length - 1] as HTMLElement).dispatchEvent(new (window as any).MouseEvent('click', { bubbles: true }));
-    expect(requests).toEqual([{ op: PinOp.SetMap, northSouth: 42.1, eastWest: 33.6 }]);
   });
 
   it('the retail left-click still teleports a PSR, and a pin icon does not intercept it', () => {
