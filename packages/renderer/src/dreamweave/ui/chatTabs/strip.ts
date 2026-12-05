@@ -12,7 +12,7 @@
 import {
   tabDisplayName, tabLabel, unseenCount,
   type ChatTabId, type ChatTabLabel, type ChatTabsState,
-} from './model';
+} from './model.js';
 
 /** Height of the strip (HUD design px). The main chat window may not be moved above it. */
 export const CHAT_TAB_STRIP_HEIGHT = 18;
