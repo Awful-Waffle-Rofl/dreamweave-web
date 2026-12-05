@@ -33,6 +33,12 @@ export const HEADER_COPY = {
   // TODO(owner copy): the signed-in header's entry to the game-files screen, and the screen's way back.
   manageFiles: 'Game files',
   manageFilesLabel: 'Manage game files',
+  // TODO(owner copy): the server status pill's four labels (the fifth state, hidden, shows nothing).
+  statusOnline: 'Server online',
+  statusOffline: 'Server offline',
+  statusChecking: 'Checking...',
+  statusUnknown: 'Status unavailable',
+  statusLabel: 'Server status',
   backFromFiles: 'Back',
   closeFiles: 'Close',
 } as const;

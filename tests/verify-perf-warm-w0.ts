@@ -334,7 +334,7 @@ describe('the hand-off marks and the rows they give', () => {
     g.window = win;
     setDebugGlobalsEnabledForTest(true);
     try {
-      mountFrontDoor({ bridgeUrl: 'wss://relay.test/relay', doc: win.document as Document, onPlay: () => undefined, overrides: { prefill: async () => null } });
+      mountFrontDoor({ bridgeUrl: 'wss://relay.test/relay', doc: win.document as Document, onPlay: () => undefined, overrides: { prefill: async () => null, serverStatus: null } });
       const published = win.__dwFrontDoor as { marks: Record<string, unknown> } | undefined;
       expect(published).toBeDefined();
       expect(published!.marks).toMatchObject({ playAt: null, releasedAt: null, enterAt: null, worldAt: null });

@@ -7,6 +7,7 @@
  * Fonts are self-hosted (fonts/*.woff2, SIL OFL, NOTICE.md): no request leaves for a third-party host.
  */
 import { HEADER_COPY } from './copy.js';
+import type { ServerStatus } from './serverStatus.js';
 
 export const KIT_STYLE_ID = 'dreamweave-front-door-style';
 export const FRONT_DOOR_ROOT_ID = 'dreamweave-front-door';
@@ -58,7 +59,16 @@ html #${FRONT_DOOR_ROOT_ID} button.dwfd-tip-btn:not(:disabled),html #${FRONT_DOO
 .dwfd-wordmark{font-family:var(--dw-font-display);font-weight:700;font-size:22px;letter-spacing:.06em;color:var(--dw-gold-light)}
 .dwfd-header[data-variant="app"] .dwfd-wordmark{font-size:20px}
 .dwfd-nav{display:flex;flex-wrap:wrap;align-items:center;gap:20px;font-size:14px}
-.dwfd-header[data-variant="app"] .dwfd-nav{margin-right:auto;margin-left:12px}
+.dwfd-header[data-variant="app"] .dwfd-nav{margin-left:12px}
+.dwfd-header[data-variant="app"] .dwfd-status{margin-right:auto}
+.dwfd-header[data-variant="start"] .dwfd-nav{margin-left:auto}
+.dwfd-status{display:inline-flex;align-items:center;gap:8px;padding:4px 12px;border-radius:999px;background:var(--dw-surface-2);border:1px solid var(--dw-border);font-size:13px;color:var(--dw-text-3);white-space:nowrap}
+.dwfd-status[hidden]{display:none}
+.dwfd-status-dot{flex:none;width:8px;height:8px;border-radius:50%;background:var(--dw-text-5)}
+.dwfd-status[data-status="online"]{color:var(--dw-ok-text)}
+.dwfd-status[data-status="online"] .dwfd-status-dot{background:var(--dw-ok)}
+.dwfd-status[data-status="offline"]{color:var(--dw-err-text)}
+.dwfd-status[data-status="offline"] .dwfd-status-dot{background:#e5636f}
 .dwfd-modal{position:fixed;inset:0;z-index:50;display:flex;align-items:center;justify-content:center;padding:16px;box-sizing:border-box;background:rgba(5,9,18,.72);overflow-y:auto}
 .dwfd-files-screen{position:relative;display:flex;flex-direction:column;align-items:flex-start;gap:16px;box-sizing:border-box;width:min(720px,100%);max-height:100%;overflow-y:auto;margin:auto;padding:24px;border-radius:16px;background:var(--dw-surface);border:1px solid var(--dw-border-strong);box-shadow:0 24px 64px rgba(0,0,0,.6)}
 .dwfd-modal-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;align-self:stretch}
@@ -385,6 +395,29 @@ export interface HeaderModel {
   signedIn?: { account: string; onSignOut(): void } | null;
   /** App variant, signed in: the "Game files" entry; `open` = the game-files screen is showing. */
   filesEntry?: { open: boolean; onToggle(): void } | null;
+  /** The server status pill (both variants), right of the nav links. Patched in place, never part of headerShape. Absent = checking. */
+  status?: ServerStatus;
+}
+
+const STATUS_LABEL: Record<Exclude<ServerStatus, 'hidden'>, string> = {
+  online: HEADER_COPY.statusOnline, offline: HEADER_COPY.statusOffline, checking: HEADER_COPY.statusChecking, unknown: HEADER_COPY.statusUnknown,
+};
+
+/** The status pill: a dot and a label. Always in the header (so its identity is stable); `hidden` removes it from view. */
+function statusPill(doc: Document, initial: ServerStatus): { el: HTMLElement; patch(s: ServerStatus): void } {
+  const label = h(doc, 'span', 'dwfd-status-label');
+  const el = h(doc, 'span', 'dwfd-status', h(doc, 'span', 'dwfd-status-dot'), label);
+  el.dataset.role = 'server-status';
+  el.setAttribute('role', 'status');
+  const patch = (s: ServerStatus): void => {
+    if (s === 'hidden') { el.hidden = true; el.dataset.status = 'hidden'; label.textContent = ''; el.removeAttribute('aria-label'); return; }
+    el.hidden = false;
+    el.dataset.status = s;
+    label.textContent = STATUS_LABEL[s];
+    el.setAttribute('aria-label', `${HEADER_COPY.statusLabel}: ${STATUS_LABEL[s]}`);
+  };
+  patch(initial);
+  return { el, patch };
 }
 
 /** The header's links (new tab: a same-tab click would unload the page and kill a running download). */
@@ -416,10 +449,13 @@ export function createHeader(doc: Document, m: HeaderModel): HeaderHandle {
   el.dataset.variant = m.variant;
   el.append(h(doc, 'div', 'dwfd-brand', ICONS.logo(doc, m.variant === 'app' ? 30 : 34), h(doc, 'span', 'dwfd-wordmark', HEADER_COPY.wordmark)));
   if (m.variant === 'start') {
-    el.append(navLinks(doc, [[HEADER_COPY.website, HEADER_COPY.websiteHref], [HEADER_COPY.discord, HEADER_COPY.discordHref, (d) => ICONS.discord(d)], [HEADER_COPY.source, HEADER_COPY.sourceHref]]));
-    return { el, patch: () => undefined };
+    const pill = statusPill(doc, m.status ?? 'checking');
+    el.append(navLinks(doc, [[HEADER_COPY.website, HEADER_COPY.websiteHref], [HEADER_COPY.discord, HEADER_COPY.discordHref, (d) => ICONS.discord(d)], [HEADER_COPY.source, HEADER_COPY.sourceHref]]), pill.el);
+    return { el, patch: (n) => pill.patch(n.status ?? 'checking') };
   }
   el.append(navLinks(doc, [[HEADER_COPY.website, HEADER_COPY.websiteHref], [HEADER_COPY.discord, HEADER_COPY.discordHref, (d) => ICONS.discord(d)]]));
+  const pill = statusPill(doc, m.status ?? 'checking');
+  el.append(pill.el);
   const right = h(doc, 'div', 'dwfd-header-right');
   let patchFiles: (m: HeaderModel) => void = () => undefined;
   let patchEntry: (m: HeaderModel) => void = () => undefined;
@@ -459,7 +495,7 @@ export function createHeader(doc: Document, m: HeaderModel): HeaderHandle {
     right.append(h(doc, 'span', 'dwfd-signed', `${HEADER_COPY.signedInAs} `, h(doc, 'strong', '', m.signedIn.account)), out);
   }
   el.append(right);
-  return { el, patch: (n) => { patchFiles(n); patchEntry(n); } };
+  return { el, patch: (n) => { patchFiles(n); patchEntry(n); pill.patch(n.status ?? 'checking'); } };
 }
 
 export function header(doc: Document, m: HeaderModel): HTMLElement { return createHeader(doc, m).el; }
