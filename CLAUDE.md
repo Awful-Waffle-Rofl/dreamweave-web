@@ -129,6 +129,12 @@ Read `NOTICE.md` for what this fork is and is not.
   Node render of the same scene is not deterministic unless the clock is virtual: two draw-census runs differed by
   1-2 `dw-horizon-sector` draws until `tools/lib/draw-census-lib.ts` replaced `performance.now` during a run [obs
   draw-census build, 2026-12-03]. Any new Node tool that renders and compares counts needs the same clock.
+- happy-dom does no hit-testing, so a test that calls `dispatchEvent` cannot see a CSS `pointer-events` bug.
+  `LayoutRenderer` sets `pointer-events: none` on its root and on every DAT element
+  (`packages/renderer/src/ui/LayoutRenderer.ts:825`, `:1652-1659`), and the value is inherited: anything built by hand
+  inside a DAT pane must set `pointerEvents: 'auto'` on its own root, as retail's map `contentArea` does. Pin it with
+  a stub pane carrying `none` and assert the nearest ancestor with a non-empty value is `auto` [obs world map panel
+  review, dreamweave-web worldmap-panel 8d063ec2: every control was dead in headless Edge, all tests green].
 
 ## Enhanced graphics (dreamweave/gfx)
 
