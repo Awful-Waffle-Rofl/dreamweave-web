@@ -45,6 +45,9 @@ export function onEnhancedMapChange(fn: (enabled: boolean) => void): () => void 
   return () => { listeners.delete(fn); };
 }
 
+/** How many onEnhancedMapChange listeners are live (tests pin that a closed panel leaves none). */
+export function listenerCount(): number { return listeners.size; }
+
 export interface EnhancedMapContext {
   /** The active era id (GameUI's options era); null when not known yet. */
   era: string | null;

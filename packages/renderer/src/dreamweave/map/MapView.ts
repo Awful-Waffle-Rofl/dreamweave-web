@@ -22,6 +22,8 @@ import type { WorldMapImageStore } from './worldMapImage.ts';
 export const DRAG_START_PX = 3;
 /** A click this soon after a drag ended is the drag's own and is swallowed. */
 const CLICK_SUPPRESS_MS = 400;
+/** The house icon (16 px) answers a hover within this distance of its centre. */
+export const HOUSE_HOVER_PX = 8;
 const POSE_MIN_PX = 0.5;
 const POSE_MIN_RAD = Math.PI / 180;
 
@@ -35,6 +37,11 @@ export interface MapViewDeps {
   markers: readonly LandscapeMarker[];
   /** An icon by portal.dat id (the house icon); null while not available. */
   image?: (id: number) => CanvasImageSource | null;
+  /**
+   * The house icon's hover text ("Your House"). With it, hovering within HOUSE_HOVER_PX of the DRAWN house icon reports
+   * this text through onHover, and it wins over a marker beside it. Without it the house has no tooltip.
+   */
+  houseLabel?: () => string;
   makeCanvas?: () => HTMLCanvasElement;
   now?: () => number;
   raf?: (cb: () => void) => number;
@@ -99,6 +106,7 @@ export class MapView {
   private disposed = false;
   private layout: ScreenMarker[] | null = null;
   private hoverText: string | null = null;
+  private hoverIsHouse = false;
 
   private pose: { x: number; y: number; heading: number; outside: boolean } | null = null;
   private house: MapHouse | null = null;
@@ -197,6 +205,7 @@ export class MapView {
   setHouse(house: MapHouse | null): void {
     if (this.disposed) return;
     this.house = house;
+    if (!house && this.hoverIsHouse) this.setHover(null);
     this.markDirty();
   }
 
@@ -350,11 +359,19 @@ export class MapView {
   };
 
   private hover(x: number, y: number): void {
+    const h = this.deps.houseLabel ? this.houseDrawn() : null;
+    if (h && Math.hypot(x - h.x, y - h.y) <= HOUSE_HOVER_PX) {
+      this.hoverIsHouse = true;
+      this.setHover(this.deps.houseLabel!());
+      return;
+    }
+    this.hoverIsHouse = false;
     const hit = hitTestMarker(this.getLayout(), x, y, 8);
     this.setHover(hit ? tooltipText(hit.marker) : null);
   }
 
   private setHover(text: string | null): void {
+    if (text === null) this.hoverIsHouse = false;
     if (text === this.hoverText) return;
     this.hoverText = text;
     this.callbacks.onHover?.(text);
@@ -443,14 +460,20 @@ export class MapView {
     g.fillText(sm.marker.name, l.x + l.w / 2, l.y + l.h / 2);
   }
 
-  private drawHouse(g: CanvasRenderingContext2D): void {
+  /** The house icon as it is drawn now (its image and screen centre), or null where it is not drawn. */
+  private houseDrawn(): { img: CanvasImageSource; x: number; y: number } | null {
     const hs = this.house;
-    if (!hs || !this.deps.image || !markerVisible(this.ctx, this.view.s, 'Outpost')) return;
+    if (!hs || !this.deps.image || !markerVisible(this.ctx, this.view.s, 'Outpost')) return null;
     const img = this.deps.image(hs.iconId);
-    if (!img) return;
+    if (!img) return null;
     const p = cellToScreen(this.ctx, this.view, hs.cell.x, hs.cell.y);
-    if (p.x < -16 || p.y < -16 || p.x > this.ctx.vp.w + 16 || p.y > this.ctx.vp.h + 16) return;
-    g.drawImage(img, p.x - 8, p.y - 8, 16, 16);
+    if (p.x < -16 || p.y < -16 || p.x > this.ctx.vp.w + 16 || p.y > this.ctx.vp.h + 16) return null;
+    return { img, x: p.x, y: p.y };
+  }
+
+  private drawHouse(g: CanvasRenderingContext2D): void {
+    const h = this.houseDrawn();
+    if (h) g.drawImage(h.img, h.x - 8, h.y - 8, 16, 16);
   }
 
   private drawPlayer(g: CanvasRenderingContext2D): void {
