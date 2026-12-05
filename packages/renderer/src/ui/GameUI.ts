@@ -72,7 +72,7 @@ import { visibleTierRows } from '../dreamweave/gfx/qualityTiers.js';
 import { gfxUiEnabled } from '../dreamweave/gfx/GfxSettings.js';
 import type { GfxController, GfxPreset } from '../dreamweave/gfx/contract.js';
 import { isEnhancedMapEnabled, setEnhancedMapEnabled, enhancedMapActive, onEnhancedMapChange, MAP_OPTION_KEY, MAP_OPTION_LABEL } from '../dreamweave/map/enhancedMapSetting.js';
-import { mountEnhancedMapPanel, type EnhancedMapPanel, type EnhancedMapHost } from '../dreamweave/map/EnhancedMapPanel.js';
+import { enhancedMapRecentlyFailed, mountEnhancedMapPanel, type EnhancedMapPanel, type EnhancedMapHost } from '../dreamweave/map/EnhancedMapPanel.js';
 import { worldMapImage } from '../dreamweave/map/worldMapImage.js';
 import { notify as tipsNotify, resetTips, setTipsEnabled, tipsEnabled, TIPS_OPTION_KEY, TIPS_OPTION_LABEL, TIPS_RESET_LABEL } from '../dreamweave/tips/index.js';
 import { DECAL_PLUGINS_LABEL, DECAL_PLUGINS_OPTION_KEY, readDecalPlugins, writeDecalPlugins } from './automation/DecalPlugins.js';
@@ -2897,8 +2897,6 @@ export class GameUI {
   private mapCoordsText: HTMLElement | null = null;
   /** The enhanced (DreamWeave) map page's controller, kept across a rebuild so its zoom survives; null on the retail page. */
   private mapEnhanced: EnhancedMapPanel | null = null;
-  /** The enhanced page fell back to retail (its image store is unavailable) until the panel closes or the setting changes. */
-  private mapEnhancedFailed = false;
   private mapEnhancedSettingUnsub: (() => void) | null = null;
   /** The pop-out World Map window's toggle (registerWorldMap); null while no window is registered. */
   private worldMapToggle: (() => void) | null = null;
@@ -24250,9 +24248,9 @@ export class GameUI {
   }
 
   /**
-   * The enhanced Map page's player marker: the landscape cell as a FRACTION (x east, y north, as
-   * setPlayerMapCell's, e.g. world x / 24) and the compass heading in radians clockwise from north
-   * (radarHeadingRadians). A no-op unless the enhanced page is mounted.
+   * The enhanced Map page's player marker, in VIEW cells (dreamweave/map/mapCells.ts worldToMapCell: x = world x / 24,
+   * y = 2040 - world z / 24, both fractional) and the compass heading in radians clockwise from north. The page draws
+   * a ring, so it ignores the heading. Clamped to the map like setPlayerMapCell. A no-op unless the page is mounted.
    */
   setPlayerMapPose(cellX: number, cellY: number, headingRad: number, outside: boolean): void {
     this.mapEnhanced?.setPlayerPose(Math.max(0, Math.min(2040, cellX)), Math.max(0, Math.min(2040, cellY)), headingRad, outside);
@@ -24264,11 +24262,10 @@ export class GameUI {
   /** Open or close the pop-out World Map window; nothing happens while none is registered. */
   toggleWorldMap(): void { this.worldMapToggle?.(); }
 
-  /** Drop the enhanced Map page: its view releases the image store and every listener, and the failure memo resets. */
+  /** Drop the enhanced Map page: its view releases the image store and every listener. */
   private closeEnhancedMap(): void {
     this.mapEnhanced?.close();
     this.mapEnhanced = null;
-    this.mapEnhancedFailed = false;
     this.mapEnhancedSettingUnsub?.();
     this.mapEnhancedSettingUnsub = null;
   }
@@ -24294,10 +24291,7 @@ export class GameUI {
         this.onMapTeleport?.(gid);
       },
       toggleWorldMap: () => this.toggleWorldMap(),
-      fallbackToRetail: () => {
-        this.mapEnhancedFailed = true;
-        if (this.mapPanelVisible) this.renderMapPanel();
-      },
+      fallbackToRetail: () => { if (this.mapPanelVisible) this.renderMapPanel(); },
     };
   }
 
@@ -24481,8 +24475,8 @@ export class GameUI {
     if (houseOpen) this.renderHousePage(handle);
     // DreamWeave: the enhanced (zoomable) map page replaces the retail picture (dreamweave/map/EnhancedMapPanel.ts).
     if (isDreamWeave()) {
-      this.mapEnhancedSettingUnsub ??= onEnhancedMapChange(() => { this.mapEnhancedFailed = false; if (this.mapPanelVisible) this.renderMapPanel(); });
-      if (enhancedMapActive({ era: this.optionsEra, imageAvailable: !this.mapEnhancedFailed && worldMapImage.state !== 'unavailable' })) {
+      this.mapEnhancedSettingUnsub ??= onEnhancedMapChange(() => { if (this.mapPanelVisible) this.renderMapPanel(); });
+      if (enhancedMapActive({ era: this.optionsEra, imageAvailable: worldMapImage.state !== 'unavailable' && !enhancedMapRecentlyFailed() })) {
         this.mapPlayerMarker = null; this.mapHouseIcon = null;
         // The pane is the body below the 25 px tab strip.
         this.mapEnhanced = mountEnhancedMapPanel(pane, this.enhancedMapHost(), this.mapEnhanced,

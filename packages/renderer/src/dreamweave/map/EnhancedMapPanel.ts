@@ -10,9 +10,11 @@
  * disposes the view, which releases the image store and removes every listener.
  */
 import { getOutsideCellId, gidToLcoord, MAP_HOUSE_ICON_MEDIA, positionIsValid, type CellPosition } from '../../ui/MapMarkers.ts';
+import { houseToMapHouse } from './mapCells.ts';
 import { MapView } from './MapView.ts';
-import { cellToScreen, markerVisible, panelZ, TERRAIN_MAP_SIZE, type Cell, type MapView as MapViewState } from './mapViewModel.ts';
-import { worldMapImage, type WorldMapImageStore } from './worldMapImage.ts';
+import { panelZ, type Cell, type MapView as MapViewState } from './mapViewModel.ts';
+import { loadWorldMapMarkers } from './worldMapMarkers.ts';
+import { RETRY_MIN_MS, worldMapImage, type WorldMapImageStore } from './worldMapImage.ts';
 
 /** Where each piece sits in the pane (pane-relative px). */
 export interface EnhancedMapLayout {
@@ -54,8 +56,14 @@ export interface EnhancedMapHost {
 
 const NOTE_KEY = Symbol.for('dreamweave.enhancedMap.noted');
 type NoteHolder = { [NOTE_KEY]?: boolean };
-/** Test hook: let the one-time console note print again. */
-export function resetEnhancedMapNote(): void { (globalThis as NoteHolder)[NOTE_KEY] = false; }
+/** When the image store last failed (performance.now ms), or null: GameUI skips the enhanced page for RETRY_MIN_MS after it. */
+let failedAt: number | null = null;
+/** True within RETRY_MIN_MS of an unavailable failure: GameUI builds the retail page without trying the store again. */
+export function enhancedMapRecentlyFailed(): boolean {
+  return failedAt !== null && performance.now() - failedAt < RETRY_MIN_MS;
+}
+/** Test hook: forget the last failure and let the one-time console note print again. */
+export function resetEnhancedMapNote(): void { (globalThis as NoteHolder)[NOTE_KEY] = false; failedAt = null; }
 function noteOnce(reason: string): void {
   const g = globalThis as NoteHolder;
   if (g[NOTE_KEY]) return;
@@ -99,8 +107,6 @@ const POPOUT_ICON: ReadonlyArray<[string, Record<string, string>]> = [
   ['path', { d: 'M7 1h5v5M12 1L6 7', fill: 'none', stroke: '#1b1408', 'stroke-width': '1.6' }],
 ];
 
-const HOUSE_HIT_PX = 8;
-
 export class EnhancedMapPanel {
   private readonly host: EnhancedMapHost;
   private readonly store: WorldMapImageStore;
@@ -112,14 +118,9 @@ export class EnhancedMapPanel {
   private unsubStore: (() => void) | null = null;
   private markersRequested = false;
 
-  private pose: { x: number; y: number; heading: number; outside: boolean } | null = null;
-  private housePos: CellPosition | null = null;
+  private pose: { x: number; y: number; outside: boolean } | null = null;
   private houseCell: Cell | null = null;
   private readonly icons = new Map<number, HTMLImageElement>();
-
-  private markerTip: string | null = null;
-  private houseTip = false;
-  private canvasListeners: Array<{ type: string; fn: (e: Event) => void }> = [];
 
   constructor(host: EnhancedMapHost) {
     this.host = host;
@@ -138,7 +139,8 @@ export class EnhancedMapPanel {
 
     const root = doc.createElement('div');
     root.dataset.dwEnhancedMap = '';
-    Object.assign(root.style, { position: 'absolute', left: '0', top: '0', width: `${paneW}px`, height: `${paneH}px`, overflow: 'hidden' });
+    // LayoutRenderer sets pointer-events:none on its panes and every DAT element, and it inherits: say 'auto' here.
+    Object.assign(root.style, { position: 'absolute', left: '0', top: '0', width: `${paneW}px`, height: `${paneH}px`, overflow: 'hidden', pointerEvents: 'auto' });
     const css = doc.createElement('style');
     css.textContent = PB_CSS;
     root.appendChild(css);
@@ -215,25 +217,25 @@ export class EnhancedMapPanel {
   /** The Map tab shown (true) or the House tab (false). */
   setActive(active: boolean): void { this.view?.setActive(active); }
 
-  /** The player's pose in lcoord-style cells (x east, y north, fractional), a compass heading in radians. */
-  setPlayerPose(cellX: number, cellY: number, headingRad: number, outside: boolean): void {
-    // The view's cells run south-down (the picture's rows): y = 2040 - the lcoord y.
+  /**
+   * The player's pose in VIEW cells (x east, y south-down: worldToMapCell). The panel draws a ring, not an arrow, so
+   * the heading is not used: the view gets 0, and turning on the spot never redraws it.
+   */
+  setPlayerPose(cellX: number, cellY: number, _headingRad: number, outside: boolean): void {
     // Called every frame while the page is open: the record is reused.
-    const p = this.pose ?? (this.pose = { x: 0, y: 0, heading: 0, outside: false });
-    p.x = cellX; p.y = TERRAIN_MAP_SIZE - cellY; p.heading = headingRad; p.outside = outside;
-    this.view?.setPlayerPose(p.x, p.y, headingRad, outside);
+    const p = this.pose ?? (this.pose = { x: 0, y: 0, outside: false });
+    p.x = cellX; p.y = cellY; p.outside = outside;
+    this.view?.setPlayerPose(p.x, p.y, 0, outside);
   }
 
   /** The house position (gmMapUI's m_HousePosition) or null; the icon sits on its outside cell's centre. */
   setHousePosition(position: CellPosition | null): void {
-    this.housePos = position;
     this.houseCell = null;
     if (positionIsValid(position)) {
       const l = gidToLcoord(getOutsideCellId(position!));
-      if (l) this.houseCell = { x: l.x + 0.5, y: TERRAIN_MAP_SIZE - 0.5 - l.y };
+      if (l) this.houseCell = houseToMapHouse(l.x, l.y);
     }
     this.view?.setHouse(this.houseCell ? { cell: this.houseCell, iconId: MAP_HOUSE_ICON_MEDIA } : null);
-    if (!this.houseCell && this.houseTip) { this.houseTip = false; this.applyTooltip(); }
   }
 
   close(): void {
@@ -241,8 +243,6 @@ export class EnhancedMapPanel {
     this.disposed = true;
     this.unsubStore?.();
     this.unsubStore = null;
-    for (const l of this.canvasListeners) this.view?.canvas.removeEventListener(l.type, l.fn);
-    this.canvasListeners = [];
     this.view?.dispose();
     this.view = null;
     this.root?.remove();
@@ -262,22 +262,17 @@ export class EnhancedMapPanel {
       store: this.store,
       markers: [],
       image: (id) => this.icon(id),
+      houseLabel: () => this.host.houseLabel(),
     });
     this.view = view;
     view.callbacks = {
-      onHover: (name) => { this.markerTip = name; this.applyTooltip(); },
+      onHover: (text) => { if (this.view) this.host.tooltip(this.view.canvas, text); },
       onClickCell: (gid) => { if (gid !== null) this.host.teleportToCell(gid); },
-      onViewChange: () => { this.houseTip = false; this.applyTooltip(); this.refreshChrome(); },
+      onViewChange: () => this.refreshChrome(),
     };
-    const on = (type: string, fn: (e: Event) => void): void => {
-      view.canvas.addEventListener(type, fn);
-      this.canvasListeners.push({ type, fn });
-    };
-    on('pointermove', (e) => this.onPointer(e as MouseEvent));
-    on('pointerleave', () => { this.houseTip = false; this.applyTooltip(); });
     view.canvas.dataset.acTooltipDelay = '0';
     this.unsubStore = this.store.onChange(() => this.checkStore());
-    if (this.pose) view.setPlayerPose(this.pose.x, this.pose.y, this.pose.heading, this.pose.outside);
+    if (this.pose) view.setPlayerPose(this.pose.x, this.pose.y, 0, this.pose.outside);
     if (this.houseCell) view.setHouse({ cell: this.houseCell, iconId: MAP_HOUSE_ICON_MEDIA });
     void this.loadMarkers(view);
     queueMicrotask(() => this.checkStore());
@@ -287,6 +282,7 @@ export class EnhancedMapPanel {
   private checkStore(): void {
     if (this.disposed || this.store.state !== 'unavailable') return;
     const reason = this.store.reason;
+    failedAt = performance.now();
     noteOnce(reason);
     this.host.fallbackToRetail(reason);
   }
@@ -295,9 +291,8 @@ export class EnhancedMapPanel {
     if (this.markersRequested) return;
     this.markersRequested = true;
     try {
-      const { loadMapTable } = await import('../../ui/maps/ubMapHost.ts');
-      const table = await loadMapTable('eol');
-      if (!this.disposed && this.view === view) view.setMarkers(table.markers);
+      const markers = await loadWorldMapMarkers();
+      if (!this.disposed && this.view === view) view.setMarkers(markers);
     } catch (e) {
       console.warn(`[worldmap] the marker table did not load: ${e instanceof Error ? e.message : String(e)}`);
     }
@@ -315,32 +310,6 @@ export class EnhancedMapPanel {
       this.icons.set(id, img);
     }
     return img.complete && img.naturalWidth > 0 ? img : null;
-  }
-
-  private onPointer(e: MouseEvent): void {
-    const view = this.view;
-    const hs = this.houseCell;
-    let near = false;
-    if (view && hs) {
-      const ctx = view.getContext();
-      if (markerVisible(ctx, view.getView().s, 'Outpost')) {
-        const r = view.canvas.getBoundingClientRect();
-        const kx = r.width > 0 ? ctx.vp.w / r.width : 1;
-        const ky = r.height > 0 ? ctx.vp.h / r.height : 1;
-        const x = (e.clientX - r.left) * kx;
-        const y = (e.clientY - r.top) * ky;
-        const p = cellToScreen(ctx, view.getView(), hs.x, hs.y);
-        near = Math.abs(x - p.x) <= HOUSE_HIT_PX && Math.abs(y - p.y) <= HOUSE_HIT_PX;
-      }
-    }
-    if (near !== this.houseTip) { this.houseTip = near; this.applyTooltip(); }
-  }
-
-  /** The house icon is drawn over the markers, so it wins. */
-  private applyTooltip(): void {
-    const canvas = this.view?.canvas;
-    if (!canvas) return;
-    this.host.tooltip(canvas, this.houseTip ? this.host.houseLabel() : this.markerTip);
   }
 
   private refreshChrome(): void {

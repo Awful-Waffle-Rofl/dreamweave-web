@@ -7,7 +7,7 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { loadDomWindow, installDomGlobals, restoreDomGlobals } from './_harness/dom.js';
 import { DAT_PINS } from '../packages/renderer/src/dreamweave/files/pins.ts';
-import { MapView, DRAG_START_PX, TOWN_SPRITE_PATHS } from '../packages/renderer/src/dreamweave/map/MapView.ts';
+import { MapView, DRAG_START_PX, TOWN_SPRITE_PATHS, type MapViewDeps } from '../packages/renderer/src/dreamweave/map/MapView.ts';
 import { FULL_IDLE_MS, RETRY_MIN_MS, WorldMapImageStore } from '../packages/renderer/src/dreamweave/map/worldMapImage.ts';
 import { imageUrl, pointerUrl, serializeWorldMapPointer, type WorldMapPointer } from '../packages/renderer/src/dreamweave/map/worldMapFormat.ts';
 import { cellToScreen, coordsToCell, screenToGid, type ViewContext } from '../packages/renderer/src/dreamweave/map/mapViewModel.ts';
@@ -367,7 +367,7 @@ function fakeGfx() {
   return { g, calls, draws, transforms };
 }
 
-interface RigOpts { ctx?: ViewContext; dpr?: number; store?: WorldMapImageStore; rect?: { left: number; top: number; width: number; height: number } }
+interface RigOpts { ctx?: ViewContext; dpr?: number; store?: WorldMapImageStore; rect?: { left: number; top: number; width: number; height: number }; deps?: Partial<MapViewDeps> }
 function rig(o: RigOpts = {}) {
   const store = o.store ?? makeStore().store;
   const gfx = fakeGfx();
@@ -378,6 +378,7 @@ function rig(o: RigOpts = {}) {
   let clock = 0;
   const view = new MapView(o.ctx ?? POPOUT, {
     store, markers: MARKERS, dpr: o.dpr ?? 1,
+    ...o.deps,
     makeCanvas: () => canvas,
     now: () => clock,
     raf: (cb) => { queue.push(cb); return queue.length; },
@@ -664,6 +665,55 @@ describe('MapView input', () => {
     const z0 = view.getView().s / (284 / 2040);
     view.resize(400, 400);
     expect(view.getView().s / (400 / 2040)).toBeCloseTo(z0, 9);
+  });
+});
+
+describe('MapView house hover', () => {
+  const ICON = {} as CanvasImageSource;
+  const HOUSE_CELL = coordsToCell(33.6, 42.0); // on Holtburg's marker, so the house must win over the town
+  const houseRig = (deps: Partial<MapViewDeps> = {}) => {
+    const r = rig({ deps: { image: () => ICON, houseLabel: () => 'Your House', ...deps } });
+    r.view.setHouse({ cell: HOUSE_CELL, iconId: 7 });
+    r.view.setView({ cx: HOUSE_CELL.x, cy: HOUSE_CELL.y, s: 8, locked: false });
+    r.flush();
+    const texts: Array<string | null> = [];
+    r.view.callbacks.onHover = (t) => texts.push(t);
+    const p = cellToScreen(POPOUT, r.view.getView(), HOUSE_CELL.x, HOUSE_CELL.y);
+    return { ...r, texts, p };
+  };
+
+  it('names the house within 8 px of its drawn icon, over the marker beside it, and clears off it', () => {
+    const { canvas, texts, p } = houseRig();
+    move(canvas, p.x + 8, p.y);
+    move(canvas, p.x + 8, p.y); // unchanged: no repeat
+    move(canvas, p.x + 8.5, p.y); // outside both the house's and the town's 8 px
+    expect(texts).toEqual(['Your House', null]);
+    move(canvas, p.x, p.y);
+    move(canvas, p.x + 200, p.y + 200);
+    expect(texts).toEqual(['Your House', null, 'Your House', null]);
+  });
+
+  it('is silent without the houseLabel dep, without an icon image, and where the icon is not drawn', () => {
+    const none = houseRig({ houseLabel: undefined });
+    move(none.canvas, none.p.x, none.p.y);
+    expect(none.texts).toEqual(['Holtburg']); // the town under the house, not the house
+    const noImg = houseRig({ image: () => null });
+    move(noImg.canvas, noImg.p.x, noImg.p.y);
+    expect(noImg.texts).toEqual(['Holtburg']);
+    // The pop-out draws Outposts from s 0.6: below it the house is not drawn, so it has no tooltip.
+    const far = houseRig();
+    far.view.setView({ cx: HOUSE_CELL.x, cy: HOUSE_CELL.y, s: 0.5, locked: false });
+    far.texts.length = 0;
+    const fp = cellToScreen(POPOUT, far.view.getView(), HOUSE_CELL.x, HOUSE_CELL.y);
+    move(far.canvas, fp.x, fp.y);
+    expect(far.texts).not.toContain('Your House');
+  });
+
+  it('takes the tooltip away when the house goes', () => {
+    const { view, canvas, texts, p } = houseRig();
+    move(canvas, p.x, p.y);
+    view.setHouse(null);
+    expect(texts).toEqual(['Your House', null]);
   });
 });
 

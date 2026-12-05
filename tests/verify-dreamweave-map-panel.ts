@@ -11,10 +11,12 @@ import { mountGameUI, type GameUIFixture } from './_harness/gameui.js';
 import { resetEdition, setEdition } from '../packages/renderer/src/dreamweave/edition.js';
 import { DAT_PINS } from '../packages/renderer/src/dreamweave/files/pins.ts';
 import { enhancedMapLayout, resetEnhancedMapNote } from '../packages/renderer/src/dreamweave/map/EnhancedMapPanel.ts';
-import { setEnhancedMapEnabled } from '../packages/renderer/src/dreamweave/map/enhancedMapSetting.ts';
+import { listenerCount, setEnhancedMapEnabled } from '../packages/renderer/src/dreamweave/map/enhancedMapSetting.ts';
+import { houseToMapHouse, worldToMapCell } from '../packages/renderer/src/dreamweave/map/mapCells.ts';
+import { loadWorldMapMarkers } from '../packages/renderer/src/dreamweave/map/worldMapMarkers.ts';
 import { cellToScreen, coordsToCell, panelScale, panelZ } from '../packages/renderer/src/dreamweave/map/mapViewModel.ts';
 import { pointerUrl, imageUrl, serializeWorldMapPointer, type WorldMapPointer } from '../packages/renderer/src/dreamweave/map/worldMapFormat.ts';
-import { worldMapImage } from '../packages/renderer/src/dreamweave/map/worldMapImage.ts';
+import { RETRY_MIN_MS, worldMapImage } from '../packages/renderer/src/dreamweave/map/worldMapImage.ts';
 import { MAP_MARKER_AREA, lcoordToGid, mapClickTeleportCell, mapCoordsOfCell, playerMarkerUpdate } from '../packages/renderer/src/ui/MapMarkers.js';
 
 const MAP_IDS = [0x100001f2, 0x100001f3, 0x100001f4, 0x100001f5, 0x100001f6, 0x100001f7, 0x100001ea];
@@ -28,12 +30,15 @@ const POINTER: WorldMapPointer = {
 const settle = async (): Promise<void> => { for (let i = 0; i < 40; i++) await Promise.resolve(); };
 
 /** Point the shared image store at a fake host: `ok` serves the set, else every request is a 404. */
+const fetched: string[] = [];
 function fakeStore(ok: boolean): void {
+  fetched.length = 0;
   worldMapImage.configure({
     baseUrl: '',
     pins: PINS,
     log: () => undefined,
     fetchFn: async (url) => {
+      fetched.push(url);
       const body = url === pointerUrl('') ? serializeWorldMapPointer(POINTER) : 'x'.repeat(64);
       const good = ok && (url === pointerUrl('') || url === imageUrl(POINTER.overview.hash, '') || url === imageUrl(POINTER.full.hash, ''));
       return { ok: good, status: good ? 200 : 404, text: async () => body, blob: async () => new Blob([body]) };
@@ -60,10 +65,12 @@ describe('the enhanced Map panel on the real GameUI', () => {
       renderPanel: (_id: number, parent: HTMLElement, opts?: { onClose?: () => void }) => {
         if (opts?.onClose) opened.onClose = opts.onClose;
         const root = doc.createElement('div');
+        root.style.pointerEvents = 'none'; // LayoutRenderer.ts: the root and every DAT element, inherited
         parent.appendChild(root);
         const elements = new Map<number, HTMLElement>();
         for (const id of MAP_IDS) {
           const el = doc.createElement('div');
+          el.style.pointerEvents = 'none';
           root.appendChild(el);
           elements.set(id, el);
         }
@@ -110,6 +117,12 @@ describe('the enhanced Map panel on the real GameUI', () => {
   };
   const move = (c: HTMLElement, x: number, y: number): void => {
     c.dispatchEvent(new H.win.MouseEvent('pointermove', { clientX: x, clientY: y, bubbles: true }));
+  };
+
+  /** The player standing in the middle of landscape cell (lx east, ly north), fed as main.ts feeds it. */
+  const pose = (lx: number, ly: number, heading: number, outside: boolean): void => {
+    const c = worldToMapCell((lx + 0.5) * 24, (ly + 0.5) * 24, { x: 0, y: 0 });
+    H.ui.setPlayerMapPose(c.x, c.y, heading, outside);
   };
 
   /** Every data-map-* element of the open retail page: tag, data-*, and the placement styles. */
@@ -228,17 +241,17 @@ describe('the enhanced Map panel on the real GameUI', () => {
   it('indoors: no coordinates, no player marker, lock suspended', async () => {
     await open();
     H.ui.setPlayerMapCell(HOLTBURG.x, HOLTBURG.y, true);
-    H.ui.setPlayerMapPose(HOLTBURG.x + 0.5, HOLTBURG.y + 0.5, 0, true);
+    pose(HOLTBURG.x, HOLTBURG.y, 0, true);
     expect((H.ui.mapPanel.querySelector('[data-map-coords]') as HTMLElement).dataset.acText).toBe('42.1N, 33.3E');
     H.ui.setPlayerMapCell(HOLTBURG.x, HOLTBURG.y, false);
-    H.ui.setPlayerMapPose(HOLTBURG.x + 0.5, HOLTBURG.y + 0.5, 0, false);
+    pose(HOLTBURG.x, HOLTBURG.y, 0, false);
     expect((H.ui.mapPanel.querySelector('[data-map-coords]') as HTMLElement).dataset.acText).toBe('');
     // Locked, then the player walks indoors: the centre stays where it was.
-    H.ui.setPlayerMapPose(HOLTBURG.x + 0.5, HOLTBURG.y + 0.5, 0, true);
+    pose(HOLTBURG.x, HOLTBURG.y, 0, true);
     view().toggleLock();
     expect(view().getView().locked).toBe(true);
     const at = { ...view().getView() };
-    H.ui.setPlayerMapPose(HOLTBURG.x + 20, HOLTBURG.y + 20, 0, false);
+    pose(HOLTBURG.x + 20, HOLTBURG.y + 20, 0, false);
     expect(view().getView().cx).toBe(at.cx);
     expect(view().getView().cy).toBe(at.cy);
   });
@@ -248,19 +261,60 @@ describe('the enhanced Map panel on the real GameUI', () => {
     expect(() => H.ui.setPlayerMapPose(100.5, 200.5, 1, true)).not.toThrow();
   });
 
-  it('the pose feeds the view in cell space: lock follows the player, y runs south-down', async () => {
+  it('the pose is view cells (x = world x / 24, y = 2040 - world z / 24): lock follows the player', async () => {
     await open();
-    H.ui.setPlayerMapPose(1352.4, 1440.7, 1.2, true);
+    H.ui.setPlayerMapPose(1352.4, 2040 - 1440.7, 1.2, true);
     view().toggleLock();
     expect(view().getView().cx).toBeCloseTo(1352.4, 6);
     expect(view().getView().cy).toBeCloseTo(2040 - 1440.7, 6);
     expect(view().getView().locked).toBe(true);
-    // A pose in the middle of a cell is that cell's centre in the retail coordinate frame (coordsToPixel).
-    const lx = HOLTBURG.x, ly = HOLTBURG.y;
-    H.ui.setPlayerMapPose(lx + 0.5, ly + 0.5, 0, true);
-    const c = coordsToCell(mapCoordsOfCell(lx, ly).ew, mapCoordsOfCell(lx, ly).ns);
+    // A player in the middle of a cell is that cell's centre in the retail coordinate frame (coordsToPixel).
+    pose(HOLTBURG.x + 40, HOLTBURG.y + 40, 0, true);
+    const c = coordsToCell(mapCoordsOfCell(HOLTBURG.x + 40, HOLTBURG.y + 40).ew, mapCoordsOfCell(HOLTBURG.x + 40, HOLTBURG.y + 40).ns);
     expect(view().getView().cx).toBeCloseTo(c.x, 6);
     expect(view().getView().cy).toBeCloseTo(c.y, 6);
+    // Out-of-range input is clamped like setPlayerMapCell's.
+    const spy = vi.spyOn(view(), 'setPlayerPose');
+    H.ui.setPlayerMapPose(-50, 9999, 0, true);
+    expect(spy.mock.calls[0]!.slice(0, 2)).toEqual([0, 2040]); // the view gets the clamped pose (its own centre clamp would hide this)
+    expect(view().getView().cx).toBe(0);
+    expect(view().getView().cy).toBe(2040);
+  });
+
+  it('the panel draws a ring: the view is always fed heading 0, so turning on the spot books nothing', async () => {
+    await open();
+    const spy = vi.spyOn(view(), 'setPlayerPose');
+    pose(HOLTBURG.x, HOLTBURG.y, 0.3, true);
+    pose(HOLTBURG.x, HOLTBURG.y, 2.1, true);
+    pose(HOLTBURG.x + 1, HOLTBURG.y, -4, false);
+    expect(spy).toHaveBeenCalledTimes(3);
+    expect(spy.mock.calls.map((c) => c[2])).toEqual([0, 0, 0]);
+    // Same spot, turned: the view's own jitter filter drops it, so no frame is booked.
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const v = view() as any;
+    v.dirty = false;
+    pose(HOLTBURG.x + 1, HOLTBURG.y, 1.5, false);
+    expect(v.dirty).toBe(false);
+  });
+
+  it('worldToMapCell and houseToMapHouse: the shared cell arithmetic, allocation-free', () => {
+    const out = { x: -1, y: -1 };
+    expect(worldToMapCell(2400, 4800, out)).toBe(out);
+    expect(out).toEqual({ x: 100, y: 2040 - 200 });
+    worldToMapCell(0, 0, out);
+    expect(out).toEqual({ x: 0, y: 2040 });
+    expect(houseToMapHouse(0, 0)).toEqual({ x: 0.5, y: 2039.5 });
+    expect(houseToMapHouse(2039, 2039)).toEqual({ x: 2039.5, y: 0.5 });
+    // The cell centre is the retail coordinate frame's point for that cell.
+    const c = mapCoordsOfCell(HOLTBURG.x, HOLTBURG.y);
+    const r = coordsToCell(c.ew, c.ns);
+    const h = houseToMapHouse(HOLTBURG.x, HOLTBURG.y);
+    expect([h.x, h.y]).toEqual([r.x, r.y].map((v) => Math.round(v * 1e6) / 1e6));
+  });
+
+  it('the shared marker loader serves the eol table', async () => {
+    const markers = await loadWorldMapMarkers();
+    expect(markers.find((m) => m.name === 'Holtburg')?.type).toBe('Town');
   });
 
   // ---- markers and tooltips ----
@@ -281,32 +335,52 @@ describe('the enhanced Map panel on the real GameUI', () => {
     expect(c.dataset.acTooltipText).toBeUndefined();
   });
 
-  it('the house icon says "Your House" under the mouse and goes when the house goes', async () => {
-    const pos = { cell: 0xa9b40001, x: 50, y: 50, z: 0, rw: 1, rx: 0, ry: 0, rz: 0 };
-    H.ui.setMapHousePosition(1, pos); // set before the page exists: it must show on mount
+  const HOUSE_POS = { cell: 0xa9b40001, x: 50, y: 50, z: 0, rw: 1, rx: 0, ry: 0, rz: 0 };
+  const houseCellView = () => ({ x: 0xa9 * 8 + Math.floor(50 / 24) + 0.5, y: 2039.5 - (0xb4 * 8 + Math.floor(50 / 24)) });
+
+  /** Run `body` with an Image whose picture has loaded (happy-dom never loads one). */
+  const withLoadedImages = async (body: () => Promise<void>): Promise<void> => {
+    const g = globalThis as unknown as { Image: unknown };
+    const real = g.Image;
+    g.Image = class { complete = true; naturalWidth = 16; onload: (() => void) | null = null; src = ''; };
+    try { await body(); } finally { g.Image = real; }
+  };
+
+  it('the house icon says "Your House" under the mouse (MapView does the hit-test) and goes when the house goes', async () => {
+    await withLoadedImages(async () => {
+      H.ui.setMapHousePosition(1, HOUSE_POS); // set before the page exists: it must show on mount
+      await open();
+      const cell = houseCellView();
+      view().setView({ cx: cell.x, cy: cell.y, s: panelScale(8, 284), locked: false });
+      const c = canvas();
+      const at = cellToScreen(view().getContext(), view().getView(), cell.x, cell.y);
+      expect([at.x, at.y]).toEqual([142, 122.5]);
+      move(c, at.x, at.y);
+      expect(c.dataset.acTooltipText).toBe('Your House');
+      expect(c.dataset.acTooltipDelay).toBe('0');
+      move(c, at.x + 40, at.y);
+      expect(c.dataset.acTooltipText).toBeUndefined();
+      // Not drawn below z = 2 (the Outpost rule), so no house tooltip either (the town beside it may still speak).
+      view().setView({ cx: cell.x, cy: cell.y, s: panelScale(1, 284), locked: false });
+      const at1 = cellToScreen(view().getContext(), view().getView(), cell.x, cell.y);
+      move(c, at1.x, at1.y);
+      expect(c.dataset.acTooltipText).not.toBe('Your House');
+      // An apartment clears the house while the mouse rests on it: the tooltip goes with it.
+      view().setView({ cx: cell.x, cy: cell.y, s: panelScale(8, 284), locked: false });
+      move(c, 142, 122.5);
+      expect(c.dataset.acTooltipText).toBe('Your House');
+      H.ui.setMapHousePosition(4, HOUSE_POS);
+      expect(c.dataset.acTooltipText).toBeUndefined();
+    });
+  });
+
+  it('no house tooltip while the icon\'s picture has not loaded (it is not drawn)', async () => {
+    H.ui.setMapHousePosition(1, HOUSE_POS);
     await open();
-    const lx = 0xa9 * 8 + Math.floor(50 / 24);
-    const ly = 0xb4 * 8 + Math.floor(50 / 24);
-    const cell = { x: lx + 0.5, y: 2039.5 - ly };
+    const cell = houseCellView();
     view().setView({ cx: cell.x, cy: cell.y, s: panelScale(8, 284), locked: false });
-    const c = canvas();
-    const at = cellToScreen(view().getContext(), view().getView(), cell.x, cell.y);
-    expect([at.x, at.y]).toEqual([142, 122.5]);
-    move(c, at.x, at.y);
-    expect(c.dataset.acTooltipText).toBe('Your House');
-    expect(c.dataset.acTooltipDelay).toBe('0');
-    move(c, at.x + 40, at.y);
-    expect(c.dataset.acTooltipText).toBeUndefined();
-    // Not drawn below z = 2 (the Outpost rule), so no house tooltip either (the town beside it may still speak).
-    view().setView({ cx: cell.x, cy: cell.y, s: panelScale(1, 284), locked: false });
-    const at1 = cellToScreen(view().getContext(), view().getView(), cell.x, cell.y);
-    move(c, at1.x, at1.y);
-    expect(c.dataset.acTooltipText).not.toBe('Your House');
-    // An apartment clears it.
-    view().setView({ cx: cell.x, cy: cell.y, s: panelScale(8, 284), locked: false });
-    H.ui.setMapHousePosition(4, pos);
-    move(c, 143, 122.5);
-    expect(c.dataset.acTooltipText).not.toBe('Your House');
+    move(canvas(), 142, 122.5);
+    expect(canvas().dataset.acTooltipText).not.toBe('Your House');
   });
 
   // ---- PSR click ----
@@ -337,6 +411,36 @@ describe('the enhanced Map panel on the real GameUI', () => {
         sent.length = 0;
         click(c, at.x, at.y);
         expect(sent, `z ${zoom} pixel ${px},${py}`).toEqual([gid]);
+      }
+    }
+  });
+
+  it('a click maps the corners, the landblock boundaries and points 0.01 and 0.99 inside a cell to that cell', async () => {
+    await open();
+    H.ui.mapTeleportAllowed = () => true;
+    const sent: number[] = [];
+    H.ui.onMapTeleport = (g: number) => { sent.push(g); };
+    const c = canvas();
+    // [lx, ly, fx, fy]: lcoord cell, then the fraction inside it (fy runs down the picture, as the view's y does).
+    const cases: Array<[number, number, number, number]> = [
+      [0, 0, 0.5, 0.5], [2039, 0, 0.5, 0.5], [0, 2039, 0.5, 0.5], [2039, 2039, 0.5, 0.5],
+      [0, 0, 0.01, 0.99], [2039, 2039, 0.99, 0.01], [0, 2039, 0.01, 0.01], [2039, 0, 0.99, 0.99],
+      [7, 100, 0.5, 0.5], [8, 100, 0.5, 0.5], [100, 7, 0.5, 0.5], [100, 8, 0.5, 0.5],
+      [15, 15, 0.99, 0.99], [16, 16, 0.01, 0.01], [2031, 2031, 0.99, 0.99], [2032, 2032, 0.01, 0.01],
+      [1352, 1440, 0.01, 0.01], [1352, 1440, 0.99, 0.99], [1352, 1440, 0.01, 0.99], [1352, 1440, 0.99, 0.01],
+    ];
+    for (const zoom of [8, 24]) {
+      for (const [lx, ly, fx, fy] of cases) {
+        const px = lx + fx;
+        const py = (2039 - ly) + fy;
+        view().setView({ cx: px, cy: py, s: panelScale(zoom, 284), locked: false }); // the map clamps the centre at the edges
+        const at = cellToScreen(view().getContext(), view().getView(), px, py);
+        expect(at.x >= 0 && at.x < 284 && at.y >= 0 && at.y < 245, `on screen ${lx},${ly}`).toBe(true);
+        sent.length = 0;
+        click(c, at.x, at.y);
+        const want = lcoordToGid(lx, ly);
+        expect(want).not.toBe(0);
+        expect(sent, `z ${zoom} cell ${lx},${ly} at ${fx},${fy}`).toEqual([want]);
       }
     }
   });
@@ -386,6 +490,82 @@ describe('the enhanced Map panel on the real GameUI', () => {
     btn('popout').click();
     expect(toggle).toHaveBeenCalledTimes(1);
     H.ui.registerWorldMap(null);
+  });
+
+  // ---- pointer events, intervals and the setting listener ----
+
+  /** The first ancestor (itself included) with a non-empty pointer-events: what the browser's inheritance resolves to. */
+  const effectivePointerEvents = (el: HTMLElement): string => {
+    for (let n: HTMLElement | null = el; n; n = n.parentElement) if (n.style.pointerEvents) return n.style.pointerEvents;
+    return '';
+  };
+
+  it('the page takes pointer events although LayoutRenderer sets none on every pane above it', async () => {
+    await open();
+    const pane = H.ui.mapPanelHandle.elements.get(0x100001f6) as HTMLElement;
+    expect(pane.style.pointerEvents).toBe('none'); // the stub does what LayoutRenderer.ts:825 and :1652 do
+    expect(effectivePointerEvents(canvas())).toBe('auto');
+    const buttons = [...H.ui.mapPanel.querySelectorAll('[data-dw-map-button]')] as HTMLElement[];
+    expect(buttons).toHaveLength(4);
+    for (const b of buttons) expect(effectivePointerEvents(b), b.dataset.dwMapButton).toBe('auto');
+    // Control: the retail page's own content area says 'auto' the same way, and the DAT pane itself does not.
+    expect(effectivePointerEvents(pane)).toBe('none');
+  });
+
+  /** Count live intervals made through window.setInterval, cleared through either clearInterval. */
+  const watchIntervals = () => {
+    const live = new Map<unknown, number>();
+    const periods: number[] = [];
+    const set = H.win.setInterval.bind(H.win) as (fn: () => void, ms: number) => unknown;
+    const clearWin = H.win.clearInterval.bind(H.win) as (id: unknown) => void;
+    const g = globalThis as unknown as { clearInterval: (id: unknown) => void };
+    const clearGlobal = g.clearInterval.bind(globalThis);
+    vi.spyOn(H.win, 'setInterval').mockImplementation(((fn: () => void, ms: number) => {
+      const id = set(fn, ms);
+      live.set(id, ms);
+      periods.push(ms);
+      return id;
+    }) as never);
+    vi.spyOn(H.win, 'clearInterval').mockImplementation(((id: unknown) => { live.delete(id); clearWin(id); }) as never);
+    vi.spyOn(g, 'clearInterval').mockImplementation(((id: unknown) => { live.delete(id); clearGlobal(id); }) as never);
+    return { live, periods };
+  };
+
+  it.each([['enhanced', true], ['retail', false]])('the %s page\'s Date/Time ticker is a 1000 ms interval that open, resize and both closes balance to zero', async (_n, enhanced) => {
+    setEnhancedMapEnabled(enhanced);
+    const w = watchIntervals();
+    await open();
+    expect(w.live.size).toBe(1);
+    H.ui.renderMapPanel(); // a resize rebuild
+    H.ui.renderMapPanel();
+    expect(w.live.size).toBe(1);
+    expect(w.periods.length).toBeGreaterThanOrEqual(3);
+    expect(new Set(w.periods)).toEqual(new Set([1000]));
+    H.ui.toggleMapPanel(); // setMapPanelShown(false)
+    expect(w.live.size).toBe(0);
+    await open();
+    expect(w.live.size).toBe(1);
+    opened.onClose?.(); // the panel's own close button
+    expect(w.live.size).toBe(0);
+  });
+
+  it('closing the panel by either route leaves the setting listener count where it was', async () => {
+    const before = listenerCount();
+    await open();
+    expect(listenerCount()).toBe(before + 1);
+    H.ui.renderMapPanel();
+    expect(listenerCount()).toBe(before + 1);
+    H.ui.toggleMapPanel();
+    expect(listenerCount()).toBe(before);
+    await open();
+    opened.onClose?.();
+    expect(listenerCount()).toBe(before);
+    // The retail page in a DreamWeave build holds it while open too, so a toggle can rebuild it.
+    setEnhancedMapEnabled(false);
+    await open();
+    expect(listenerCount()).toBe(before + 1);
+    H.ui.toggleMapPanel();
+    expect(listenerCount()).toBe(before);
   });
 
   // ---- lifecycle ----
@@ -482,12 +662,47 @@ describe('the enhanced Map panel on the real GameUI', () => {
     expect([H.ui.mapCanvas.width, H.ui.mapCanvas.height]).toEqual([257, 267]);
     expect(worldMapImage.refCount).toBe(0);
     expect(info.mock.calls.filter((a) => String(a[0]).includes('[worldmap]')).length).toBe(1);
-    // Close and reopen: it tries the enhanced page again, fails again, and does not repeat the note.
+    // Close and reopen: the retail page again, no second note.
     H.ui.toggleMapPanel();
     await open();
     await settle();
     expect(H.ui.mapCanvas).toBeTruthy();
     expect(info.mock.calls.filter((a) => String(a[0]).includes('[worldmap]')).length).toBe(1);
+  });
+
+  const pointerFetches = (): number => fetched.filter((u) => u === pointerUrl('')).length;
+
+  it('after an unavailable failure the enhanced page is not tried again for RETRY_MIN_MS: five opens, one fetch', async () => {
+    fakeStore(false);
+    vi.spyOn(console, 'info').mockImplementation(() => undefined);
+    const t0 = performance.now();
+    for (let i = 0; i < 5; i++) {
+      await open();
+      await settle();
+      expect(H.ui.mapEnhanced).toBeNull();
+      expect(H.ui.mapCanvas).toBeTruthy();
+      H.ui.toggleMapPanel();
+    }
+    expect(pointerFetches()).toBe(1);
+    // Just inside the window: still skipped. Past it: one more try, which fails and starts a new window.
+    const now = vi.spyOn(performance, 'now');
+    now.mockReturnValue(t0 + RETRY_MIN_MS - 1000);
+    await open(); await settle(); H.ui.toggleMapPanel();
+    expect(pointerFetches()).toBe(1);
+    now.mockReturnValue(t0 + RETRY_MIN_MS + 1000);
+    await open(); await settle(); H.ui.toggleMapPanel();
+    expect(pointerFetches()).toBe(2);
+    await open(); await settle(); H.ui.toggleMapPanel();
+    expect(pointerFetches()).toBe(2);
+  });
+
+  it('a healthy store is never skipped', async () => {
+    for (let i = 0; i < 3; i++) {
+      await open();
+      expect(H.ui.mapEnhanced).not.toBeNull();
+      H.ui.toggleMapPanel();
+    }
+    expect(pointerFetches()).toBe(3);
   });
 
   it('a store another window already found unavailable goes straight to retail', async () => {
