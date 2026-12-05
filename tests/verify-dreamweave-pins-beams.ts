@@ -6,7 +6,8 @@ import * as THREE from 'three';
 import { PinFlag, type PinEntry } from '../packages/renderer/src/dreamweave/pins/pinWire.js';
 import { PIN_COLORS, pinWorld } from '../packages/renderer/src/dreamweave/pins/pinPlacement.js';
 import {
-  PIN_BEAM_HEIGHT, PIN_LABEL_RANGE, PIN_BEAM_NAME, PinBeamOverlay,
+  PIN_BEAM_HEIGHT, PIN_LABEL_RANGE, PIN_BEAM_NAME, PinBeamOverlay, PIN_FAR_DEPTH_UNIFORM, PIN_FAR_DEPTH_KEY,
+  PIN_FAR_DEPTH_Z_SCALE, patchFarBeamDepth,
 } from '../packages/renderer/src/dreamweave/pins/PinBeamOverlay.js';
 import { PinStore } from '../packages/renderer/src/dreamweave/pins/pinStore.js';
 import { pinBeamsActive, pinViewerIndoors, type PinBeamGateInput } from '../packages/renderer/src/dreamweave/pins/pinViewer.js';
@@ -176,6 +177,84 @@ describe('PinBeamOverlay', () => {
     camera.position.set(n.x, n.y, n.z);
     overlay.update([a], n, false, camera);
     expect(beam.scale.x).toBe(0.5);
+  });
+
+  it('far_beamIsDrawnAtFarPlaneDepth_nearBeamIsNot', () => {
+    // The clamped far beam sits at <= 1500 m, so real depth would put it in front of any hill or mountain beyond that.
+    // It is flagged through the slot material's uniform instead; the vertex shader then pins it to the far plane.
+    const { overlay, camera } = setup();
+    const a = pin();
+    const farViewer = near(a, 3000);
+    camera.position.set(farViewer.x, farViewer.y, farViewer.z);
+    overlay.update([a], farViewer, false, camera);
+    const mat = overlay.beamOf(1)!.material as THREE.MeshBasicMaterial;
+    const flag = mat.userData[PIN_FAR_DEPTH_KEY] as { value: number };
+    expect(flag.value).toBe(1);
+    // Depth is still tested (a drawn mountain hides it) and never written (a beam must not hide anything).
+    expect(mat.depthTest).toBe(true);
+    expect(mat.depthWrite).toBe(false);
+    expect(mat.fog).toBe(false); // haze and fog never tint it
+    // Back in range: the beam stands at its true position with ordinary depth.
+    const n = near(a, 20);
+    camera.position.set(n.x, n.y, n.z);
+    overlay.update([a], n, false, camera);
+    expect(flag.value).toBe(0);
+    // Out again.
+    overlay.update([a], farViewer, false, camera);
+    expect(flag.value).toBe(1);
+  });
+
+  it('far_beamFlagIsPerSlot', () => {
+    // One viewer, one pin beside it and one 4 km away: only the distant slot is drawn at far-plane depth.
+    const { overlay, camera } = setup();
+    const a = pin({ slot: 1 });
+    const b = pin({ slot: 2, x: a.x + 4000 });
+    const v = near(a, 10);
+    camera.position.set(v.x, v.y, v.z);
+    overlay.update([a, b], v, false, camera);
+    const f = (s: number) => ((overlay.beamOf(s)!.material as THREE.Material).userData[PIN_FAR_DEPTH_KEY] as { value: number }).value;
+    expect(overlay.beamOf(2)!.visible).toBe(true);
+    expect(f(1)).toBe(0);
+    expect(f(2)).toBe(1);
+  });
+
+  it('far_beamShaderPinsDepthToFarPlane', () => {
+    const { overlay } = setup();
+    const mat = overlay.beamOf(1)!.material as THREE.MeshBasicMaterial;
+    const shader = {
+      vertexShader: THREE.ShaderLib.basic.vertexShader,
+      fragmentShader: THREE.ShaderLib.basic.fragmentShader,
+      uniforms: {} as Record<string, { value: unknown }>,
+    };
+    mat.onBeforeCompile(shader as unknown as THREE.WebGLProgramParametersWithUniforms, null as never);
+    // The patched program reads the slot's flag uniform (the same object the overlay writes each frame)...
+    expect(shader.uniforms[PIN_FAR_DEPTH_UNIFORM]).toBe(mat.userData[PIN_FAR_DEPTH_KEY]);
+    expect(shader.vertexShader).toContain(`uniform float ${PIN_FAR_DEPTH_UNIFORM};`);
+    // ...and sets the clip z after the projection, so the depth is 1 - epsilon whatever the beam's real distance.
+    const proj = shader.vertexShader.indexOf('#include <project_vertex>');
+    const set = shader.vertexShader.indexOf('gl_Position.z = gl_Position.w *');
+    expect(proj).toBeGreaterThan(-1);
+    expect(set).toBeGreaterThan(proj);
+    expect(PIN_FAR_DEPTH_Z_SCALE).toBeLessThan(1);
+    expect(PIN_FAR_DEPTH_Z_SCALE).toBeGreaterThan(1 - 1e-4); // behind any drawn terrain, still inside the far plane
+    // The flag, not the geometry, picks the branch (the program is shared by near and far).
+    expect(shader.vertexShader).toMatch(new RegExp(`if \\(\\s*${PIN_FAR_DEPTH_UNIFORM}\\s*>`));
+  });
+
+  it('far_beamShaderPatchThrowsWithoutAnchor', () => {
+    expect(() => patchFarBeamDepth('void main() { gl_Position = vec4(0.0); }')).toThrow(/project_vertex/);
+  });
+
+  it('far_beamProgramKeyIsSharedAcrossSlotsAndWarmup', () => {
+    // One program for every slot, so the single warmup beam compiles the one the real beams use.
+    const { overlay } = setup();
+    const keys = [1, 2, 3, 4, 5].map((s) => (overlay.beamOf(s)!.material as THREE.Material).customProgramCacheKey());
+    expect(new Set(keys).size).toBe(1);
+    expect(keys[0]).toContain('dwPinFar');
+    const warm = overlay.warmupObject();
+    let m: THREE.Mesh | null = null;
+    warm.traverse((o) => { if ((o as THREE.Mesh).isMesh) m = o as THREE.Mesh; });
+    expect((m!.material as THREE.Material).customProgramCacheKey()).toBe(keys[0]);
   });
 
   it('clear_hidesAndDispose_releasesGpuObjects', () => {
