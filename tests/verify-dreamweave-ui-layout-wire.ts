@@ -9,7 +9,7 @@ import {
   UI_LAYOUT_REQUEST, UI_LAYOUT_SAVE, UI_LAYOUT_UPDATE, UI_LAYOUT_WIRE_VERSION,
   buildUiLayoutRequestMessage, buildUiLayoutSaveMessage, parseUiLayoutUpdate,
 } from '../packages/renderer/src/dreamweave/ui/snap/uiLayoutWire.js';
-import { SAVE_MIN_INTERVAL_MS, wireUiLayout } from '../packages/renderer/src/dreamweave/ui/snap/uiLayoutSession.js';
+import { REQUEST_MAX_ATTEMPTS, REQUEST_RETRY_MS, SAVE_MIN_INTERVAL_MS, wireUiLayout } from '../packages/renderer/src/dreamweave/ui/snap/uiLayoutSession.js';
 
 const fromHex = (h: string): Uint8Array => Uint8Array.from(h.match(/../g) ?? [], (b) => parseInt(b, 16));
 const GOLDEN: Record<string, Uint8Array> = {};
@@ -99,7 +99,7 @@ describe('ui layout session', () => {
     h.s.request();
     h.s.save('b');
     expect(h.sent.length).toBe(1);
-    expect(h.timers.size).toBe(0);
+    expect(h.timers.size).toBe(1); // the request retry only, no save timer
   });
   it('save after the reply sends', () => {
     const h = harness();
@@ -108,7 +108,7 @@ describe('ui layout session', () => {
     expect(h.sent.length).toBe(2);
     expect(savedJson(h.sent[1])).toBe('a');
   });
-  it('trailing throttle: first sends, later collapse to the latest at 600 ms', () => {
+  it('trailing throttle: first sends, later collapse to the latest at 650 ms', () => {
     const h = harness();
     answer(h);
     h.s.save('a');
@@ -182,5 +182,36 @@ describe('ui layout session', () => {
     const h = harness();
     expect(h.s.onConnectionEvent({ type: 'message', data: { type: 'direct', opcode: 1, payload: new Uint8Array(0) } })).toBe(false);
     expect(h.s.onConnectionEvent({ type: 'connected' })).toBe(false);
+  });
+  it('retries an unanswered request, and stops once answered', () => {
+    const h = harness();
+    h.s.request();
+    h.advance(REQUEST_RETRY_MS);
+    expect(h.sent.length).toBe(2);
+    h.s.onConnectionEvent(h.update(GOLDEN.update));
+    expect(h.timers.size).toBe(0);
+    h.advance(REQUEST_RETRY_MS * 4);
+    expect(h.sent.length).toBe(2);
+  });
+  it('gives up after the max attempts with one log line', () => {
+    const h = harness();
+    h.s.request();
+    h.advance(REQUEST_RETRY_MS * 20);
+    expect(h.sent.length).toBe(REQUEST_MAX_ATTEMPTS);
+    expect(h.logs.length).toBe(1);
+    expect(h.timers.size).toBe(0);
+  });
+  it('a second request() while a retry is pending does not stack a timer', () => {
+    const h = harness();
+    h.s.request(); h.s.request();
+    expect(h.timers.size).toBe(1);
+  });
+  it('teardown stops the retries', () => {
+    const h = harness();
+    h.s.request();
+    h.s.teardown();
+    expect(h.timers.size).toBe(0);
+    h.advance(REQUEST_RETRY_MS * 4);
+    expect(h.sent.length).toBe(1);
   });
 });
