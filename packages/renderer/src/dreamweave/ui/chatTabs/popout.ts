@@ -91,11 +91,23 @@ export function applyWindowStatuses(
   return normalizeTabs({ ...state, tabs });
 }
 
-/** Main's name from the server (option 0x1000008D on window 8) when set, else the stored record's. */
-export function resolveMainName(serverTitle: string | undefined, recordTitle: string): string {
+/**
+ * Main's name. Once the server's blob has arrived it is authoritative, an ABSENT title included (a name
+ * cleared on another browser must not come back from this browser's stale record and be written to the
+ * server again); the localStorage record is the fallback only for characters with no server blob (solo).
+ */
+export function resolveMainName(
+  serverTitle: string | undefined,
+  recordTitle: string,
+  serverAuthoritative = false,
+): string {
   const fromServer = typeof serverTitle === 'string' ? normalizeTabName(serverTitle) : '';
+  if (serverAuthoritative) return fromServer;
   return fromServer || normalizeTabName(recordTitle);
 }
+
+/** The one system line shown when a pop-out would leave no docked tab. */
+export const CHAT_TAB_LAST_DOCKED_NOTICE = 'At least one chat tab must stay in the chat bar.';
 
 /** Rect of a floaty panel from its style values, or null when they are not numbers. */
 export function rectFromPanel(left: string, top: string, width: string, height: string): ChatTabRect | null {

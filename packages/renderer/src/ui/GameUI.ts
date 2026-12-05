@@ -556,7 +556,7 @@ import {
   type ChatTabId, type ChatTabRect, type ChatTabsState,
 } from '../dreamweave/ui/chatTabs/model.js';
 import {
-  MAIN_FLOATY_DEF, applyWindowStatuses, rectFromPanel, resolveMainName, tabIdForFloatyIndex,
+  CHAT_TAB_LAST_DOCKED_NOTICE, MAIN_FLOATY_DEF, applyWindowStatuses, rectFromPanel, resolveMainName, tabIdForFloatyIndex,
   type ChatFloatyDef,
 } from '../dreamweave/ui/chatTabs/popout.js';
 import {
@@ -2234,6 +2234,8 @@ export class GameUI {
    *  authoritative; localStorage remains the fallback for characters
    *  whose server row has no blob yet (and for solo mode). */
   private serverChatOptions: GameplayOptionsData | null = null;
+  /** True once the server's blob arrived for this character (a module created locally by a move is not one). */
+  private serverChatOptionsReceived = false;
   /** CORE.3.f — PlayerModule dirty flag + debounce timer. Retail marks the
    *  CPlayerModule dirty on every option change and CPlayerModule::UseTime
    *  @ 0059a710 ships the save once c_timeUpdateInterval (480.0s — .rdata
@@ -2276,6 +2278,7 @@ export class GameUI {
     // window options must neither show for this one nor ride along in its
     // first save. The module refills from this character's PlayerDescription.
     this.serverChatOptions = null;
+    this.serverChatOptionsReceived = false;
     this.floatyWindowGeometry.clear();
     if (this.chatOptionsSaveTimer !== null) clearTimeout(this.chatOptionsSaveTimer);
     this.chatOptionsSaveTimer = null;
@@ -16159,7 +16162,7 @@ export class GameUI {
         : loadChatTabsRecord(pageStorage('local'), this.floatyChatScope))
       : null;
     const mainName = mainRec
-      ? resolveMainName(this.serverChatOptions?.chatWindows.get(MAIN_CHAT_WINDOW_ID)?.title, mainRec.mainTitle)
+      ? resolveMainName(this.serverChatOptions?.chatWindows.get(MAIN_CHAT_WINDOW_ID)?.title, mainRec.mainTitle, this.serverChatOptionsReceived)
       : '';
     const defs: ChatFloatyDef[] = [...FLOATY_CHAT_WINDOWS, ...(mainLog ? [MAIN_FLOATY_DEF] : [])];
 
@@ -16562,9 +16565,7 @@ export class GameUI {
       // Bring-to-front among the floaty windows.
       panelEl.addEventListener('mousedown', () => {
         let maxZ = 0;
-        for (const inst of this.floatyChatInstances) {
-          maxZ = Math.max(maxZ, parseInt(inst.panelEl.style.zIndex) || 0);
-        }
+        for (const el of this.floatyPanelsForZ()) maxZ = Math.max(maxZ, parseInt(el.style.zIndex) || 0);
         panelEl.style.zIndex = String(maxZ + 1);
       });
 
@@ -16572,11 +16573,16 @@ export class GameUI {
       // CORE.3.d — per-window input history buffer, persisted per
       // account+character+window (retail: each ChatInterface's own
       // m_InputHistory, saved in the per-character client config).
-      const historyState = ChatHistoryState.loadFrom(
-        pageStorage('local'),
-        `${ChatHistoryState.STORAGE_KEY}:${this.floatyChatScope}:w${def.index}`,
-      );
+      // Main's pop-out has no buffer of its own: retail has ONE main input history, so it uses the docked
+      // main entry's (a getter, because setChatHistoryScope replaces that object).
+      const historyState = isMain
+        ? null
+        : ChatHistoryState.loadFrom(
+          pageStorage('local'),
+          `${ChatHistoryState.STORAGE_KEY}:${this.floatyChatScope}:w${def.index}`,
+        );
       const finalLogEl = logEl ?? document.createElement('div');
+      const history = (): ChatHistoryState => historyState ?? this.chatHistoryState;
       const instance: FloatyChatInstance = {
         def, panelEl, logEl: finalLogEl, logHostEl: textArea ?? null, indicatorEl, open,
         dispose: detachLogListeners,
@@ -16588,7 +16594,7 @@ export class GameUI {
         w: typeof persistedW === 'number' ? w : undefined,
         h: typeof persistedH === 'number' ? h : undefined,
         title: storedTitle,
-        historyState,
+        get historyState(): ChatHistoryState { return history(); },
         historyIndex: -1,
         // Retitle (gmFloatyChatUI::SetWindowTitle: sets the 0x100004d9 text
         // + persists chat-window option 0x1000008d).
@@ -16675,6 +16681,7 @@ export class GameUI {
     const mainName = resolveMainName(
       this.serverChatOptions?.chatWindows.get(MAIN_CHAT_WINDOW_ID)?.title,
       state.tabs.find((t) => t.id === 'main')?.name ?? '',
+      this.serverChatOptionsReceived,
     );
     state = chatTabRename(state, 'main', mainName);
     for (const inst of [...this.floatyChatInstances, mainInst]) {
@@ -16783,6 +16790,11 @@ export class GameUI {
         if (btn) btn.style.display = '';
       }
     }
+  }
+
+  /** Every floaty chat panel that competes for the front: the four retail windows and, with chat tabs, Main's pop-out. */
+  private floatyPanelsForZ(): HTMLElement[] {
+    return [...this.floatyChatInstances, ...(this.chatTabMainFloaty ? [this.chatTabMainFloaty] : [])].map((i) => i.panelEl);
   }
 
   /** The floaty window instance behind a tab (Main = the fifth panel); null before the windows are built. */
@@ -16963,8 +16975,12 @@ export class GameUI {
     if (this.chatTabsHosted) {
       const id = tabIdForFloatyIndex(index);
       const popped = this.isChatTabPoppedOut(id);
-      if (open ?? !popped) this.popOutChatTab(id);
-      else this.dockChatTab(id);
+      if (open ?? !popped) {
+        // The model refuses to leave no docked tab: say so once, in the tab being read (it was silent).
+        if (!popped && !this.popOutChatTab(id)) {
+          this.showSystemLine(CHAT_TAB_LAST_DOCKED_NOTICE, AC_COLORS.white, ChatMessageType.Broadcast, chatTabWindowId(this.chatTabsState.activeTab), false);
+        }
+      } else this.dockChatTab(id);
       return;
     }
     const next = open ?? !inst.open;
@@ -17042,6 +17058,7 @@ export class GameUI {
    */
   setServerChatWindowOptions(data: GameplayOptionsData | null): void {
     this.serverChatOptions = data;
+    this.serverChatOptionsReceived = data !== null;
     if (!data) return;
     // CORE.17.h — an option is applied only when the blob carries it
     // (PlayerModule::InqOption miss → the window keeps its constructor

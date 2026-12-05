@@ -22,8 +22,10 @@ import {
   CHAT_TAB_WINDOW_IDS, chatTabsStorageKey, parseChatTabsRecord,
 } from '../packages/renderer/src/dreamweave/ui/chatTabs/model.js';
 import {
-  MAIN_FLOATY_DEF, applyWindowStatuses, resolveMainName,
+  CHAT_TAB_LAST_DOCKED_NOTICE, MAIN_FLOATY_DEF, applyWindowStatuses, resolveMainName,
 } from '../packages/renderer/src/dreamweave/ui/chatTabs/popout.js';
+import { CommandSystem, type CoreCommandContext } from '../packages/renderer/src/chat/commands/CommandSystem.js';
+import { TalkFocus } from '../packages/renderer/src/ui/ChatTalkFocus.js';
 import { createChatTabsState } from '../packages/renderer/src/dreamweave/ui/chatTabs/model.js';
 import { setLiveWindowOptions } from '../packages/renderer/src/ui/FloatyWindowModel.js';
 import { resetEdition, setEdition } from '../packages/renderer/src/dreamweave/edition.js';
@@ -64,6 +66,8 @@ interface Rig {
   /** Click handler the layout handle holds for `elementId` of the window of `tab`. */
   clickLayout(tab: TabKey, elementId: number): void;
   storedRecord(): ReturnType<typeof parseChatTabsRecord>;
+  /** Extra handler for every line the UI sends (the real command system, in the talk-focus test). */
+  onSend: ((msg: string) => void) | null;
 }
 
 await loadDomWindow({ innerWidth: 1024, innerHeight: 768 });
@@ -85,6 +89,7 @@ async function buildRig(opts: {
   const sent: string[] = [];
   const handles: Any[] = [];
   const subtreeRenders: number[] = [];
+  let onSendHook: ((msg: string) => void) | null = null;
   const makeHandle = (layoutId: number, parent: HTMLElement, o?: { subtreeElementId?: number }) => {
     const root = domWindow.document.createElement('div') as HTMLElement;
     parent.appendChild(root);
@@ -120,7 +125,7 @@ async function buildRig(opts: {
   const mod = await import('../packages/renderer/src/ui/GameUI.js');
   const container = domWindow.document.createElement('div');
   domWindow.document.body.appendChild(container);
-  const ui: Any = new mod.GameUI(container, { onChatSend: (msg: string) => sent.push(msg) });
+  const ui: Any = new mod.GameUI(container, { onChatSend: (msg: string) => { sent.push(msg); onSendHook?.(msg); } });
   ui.getTexURL = (id: number) => `tex:0x${id.toString(16)}`;
   ui.layoutRenderer = {
     render: (layoutId: number, parent: HTMLElement, o?: { subtreeElementId?: number }) => makeHandle(layoutId, parent, o),
@@ -165,6 +170,8 @@ async function buildRig(opts: {
       h.clickHandlers.get(elementId)!();
     },
     storedRecord: () => parseChatTabsRecord(domWindow.localStorage.getItem(chatTabsStorageKey(SCOPE))),
+    get onSend() { return onSendHook; },
+    set onSend(fn) { onSendHook = fn; },
   };
   rig.fakeWidths();
   return rig;
@@ -485,6 +492,90 @@ describe('chat tabs pop-out - Main', () => {
     expect(r3.ui.chatTabName('main')).toBe('Main');
   });
 
+  it('bring-to-front includes Main\'s pop-out: either window can be raised above the other', async () => {
+    const r = await buildRig();
+    r.ui.popOutChatTab('main');
+    r.ui.popOutChatTab(2);
+    const z = (t: TabKey): number => parseInt((r.inst(t).panelEl as HTMLElement).style.zIndex) || 0;
+    const down = (t: TabKey): void => { (r.inst(t).panelEl as HTMLElement).dispatchEvent(new r.win.MouseEvent('mousedown', { bubbles: true })); };
+    down('main');
+    down(2);
+    expect(z(2)).toBeGreaterThan(z('main'));
+    down('main');
+    expect(z('main')).toBeGreaterThan(z(2));
+    down(2);
+    expect(z(2)).toBeGreaterThan(z('main'));
+  });
+
+  it('Main popped-out entry goes through the REAL command system with main talk focus (General), a floaty entry does not', async () => {
+    const r = await buildRig();
+    const turbine: number[] = [];
+    const sentTypes: number[] = [];
+    const ctx = new Proxy({
+      print: () => {},
+      send: (type: number) => { sentTypes.push(type); return true; },
+      talkFocus: () => TalkFocus.General,
+      lastSpeakableTarget: () => 0,
+      usingTurbineChat: () => true,
+      turbineRoom: () => 2,
+      sendTurbineChat: (room: number) => { turbine.push(room); return true; },
+      hearsAllegianceChat: () => true,
+      isOlthoi: () => false,
+      chatPose: () => null,
+      nowSeconds: () => turbine.length * 10,
+    } as unknown as CoreCommandContext, { get: (t, k) => (t as never)[k] ?? (() => undefined) });
+    const sys = new CommandSystem(ctx, []);
+    // The wiring main.ts gives the UI: the source window id and whether the line came from the main entry.
+    r.onSend = (msg) => sys.onChatCommand(msg, r.ui.commandSourceWindowId, r.ui.commandFromMainEntry);
+    const typeIn = (input: HTMLInputElement, msg: string): void => {
+      input.value = msg;
+      input.dispatchEvent(new r.win.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    };
+    r.ui.popOutChatTab('main');
+    r.ui.popOutChatTab(2);
+    typeIn(r.inst('main').panelEl.querySelector('input'), 'to general');
+    expect(r.ui.commandSourceWindowId).toBe(8);
+    expect(turbine).toEqual([2]); // routed by the General talk focus
+    typeIn(r.inst(2).panelEl.querySelector('input'), 'to the floaty');
+    expect(r.ui.commandSourceWindowId).toBe(CHAT_TAB_WINDOW_IDS['2']);
+    expect(turbine).toEqual([2]); // a floaty entry has no talk focus: plain Talk, no turbine room
+    expect(sentTypes.length).toBe(1);
+  });
+
+  it('Main\'s popped-out entry shares the docked main entry\'s history (one retail main history, no w0 buffer)', async () => {
+    const r = await buildRig();
+    const docked = r.win.document.getElementById('chat-input') as HTMLInputElement;
+    docked.value = 'recall me';
+    docked.dispatchEvent(new r.win.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    r.ui.popOutChatTab('main');
+    const popped = r.inst('main').panelEl.querySelector('input') as HTMLInputElement;
+    popped.dispatchEvent(new r.win.KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true }));
+    expect(popped.value).toBe('recall me');
+    // A line typed in the popped entry is recalled by the docked one after docking, and no w0 key exists.
+    popped.value = 'typed popped';
+    popped.dispatchEvent(new r.win.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    r.ui.dockChatTab('main');
+    docked.dispatchEvent(new r.win.KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true }));
+    expect(docked.value).toBe('typed popped');
+    const keys = Array.from({ length: r.win.localStorage.length }, (_, i) => r.win.localStorage.key(i) as string);
+    expect(keys.filter((k) => /:w0$/.test(k))).toEqual([]);
+  });
+
+  it('a key press that would leave no docked tab says so once, in the tab being read', async () => {
+    const r = await buildRig();
+    for (const t of ['main', 1, 2, 3] as const) expect(r.ui.popOutChatTab(t)).toBe(true);
+    expect(r.ui.activeChatTab()).toBe(4);
+    const count = (): number => text(r.logOf(4)).split(CHAT_TAB_LAST_DOCKED_NOTICE).length - 1;
+    expect(count()).toBe(0);
+    r.ui.toggleFloatyChatWindow(4);
+    expect(r.ui.isChatTabPoppedOut(4)).toBe(false);
+    expect(count()).toBe(1);
+    // A key that can act (dock tab 1) shows nothing.
+    r.ui.toggleFloatyChatWindow(1);
+    expect(r.ui.isChatTabPoppedOut(1)).toBe(false);
+    expect(count()).toBe(1);
+  });
+
   it('unhosting (the failure fallback) puts popped-out tabs and Main back: retail layout, nothing lost', async () => {
     const r = await buildRig();
     r.ui.addSystemMessage('kept', '#ffffff', ChatMessageType.Speech, 8);
@@ -522,6 +613,26 @@ describe('chat tabs pop-out - Main', () => {
     expect(r.textEl().contains(mainLog)).toBe(true); // not stranded in the removed pop-out panel
   });
 
+  it('the server is authoritative for Main\'s name once its blob arrived: a stale local record is not resurrected', async () => {
+    const stale = JSON.stringify({ mainTitle: 'Old', mainPoppedOut: false, mainRect: null, activeTab: 'main' });
+    const r = await buildRig({
+      seed: { [chatTabsStorageKey(SCOPE)]: stale },
+      server: blob([[8, { x: 5, y: 500, w: 410, h: 100 }]]), // a blob with no window-8 title
+    });
+    expect(r.ui.chatTabName('main')).toBe('Main');
+    const built = r.ui.buildChatWindowOptionsData() as GameplayOptionsData;
+    expect(built.chatWindows.get(8)!.title).toBeUndefined(); // not written back to the server
+    // No blob (solo mode / a character with no server row): the record is the stand-in.
+    const solo = await buildRig({ seed: { [chatTabsStorageKey(SCOPE)]: JSON.stringify({ mainTitle: 'Solo', mainPoppedOut: false, mainRect: null, activeTab: 'main' }) } });
+    expect(solo.ui.chatTabName('main')).toBe('Solo');
+    // ...and a blob that DOES carry the title wins over the record.
+    const both = await buildRig({
+      seed: { [chatTabsStorageKey(SCOPE)]: stale },
+      server: blob([[8, { title: 'Fresh' }]]),
+    });
+    expect(both.ui.chatTabName('main')).toBe('Fresh');
+  });
+
   it('flag off: no fifth panel, no Dock control, no window 8 title, the retail toggle unchanged', async () => {
     const r = await buildRig({ flag: false });
     expect(floatyRenders(r)).toBe(4);
@@ -555,6 +666,8 @@ describe('chat tabs pop-out - pure helpers', () => {
     expect(resolveMainName('Hub', 'Old')).toBe('Hub');
     expect(resolveMainName(undefined, 'Old')).toBe('Old');
     expect(resolveMainName('', '')).toBe('');
+    expect(resolveMainName(undefined, 'Old', true)).toBe(''); // the server blob is in: absent = no name
+    expect(resolveMainName('Hub', 'Old', true)).toBe('Hub');
   });
 
   it('setLiveWindowOptions: an explicit undefined title clears it, an absent key keeps it', () => {
