@@ -238,12 +238,15 @@ export class SetupModelRenderer {
    * reorders coplanar layers). An object with no signature (no overrides, or a build that met a DAT miss) builds
    * as before.
    *
-   * Draw order: that same id sort means the ids of one object's level materials must ascend with the part index,
+   * Draw order: that same id sort means the ids of one object's level materials should ascend with the part index,
    * which is the order the level sets get when an object crosses all its parts in one pass. Parts cross at
    * different distances, so the first object of a family to reach level L could otherwise create part 1's set
-   * before part 0's and hand every twin that order. The first time any part of a family reaches level L, the sets
-   * of ALL the family's parts at L are therefore created in ascending part index (the other parts' meshes are
+   * before part 0's and hand every twin that order. So the ids follow part index for a family's first reach of a
+   * level: the sets of ALL the family's parts at L are created in ascending part index (the other parts' meshes are
    * built only for their materials and dropped; each part builds its own mesh when it gets there, from the set).
+   * That is all it promises: a set later swept (a warmed set no mesh uses goes with the periodic sweep) or missed
+   * during the warm (a streamed DAT not resident yet) is rebuilt above the survivors, as on main, where each
+   * object's order depended on its own crossing order too.
    */
   private buildDegradeLevel(group: THREE.Group, partIndex: number, level: number, levelId: number, create: (levelId: number) => THREE.Object3D | null): THREE.Object3D | null {
     const factory = (this.modelRenderer as Partial<ModelRenderer>).factory;

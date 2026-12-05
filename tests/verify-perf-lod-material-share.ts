@@ -18,6 +18,7 @@ import { cellObjectBaseOf, setCellLighting } from '../packages/renderer/src/mode
 import { setPartMaterialValue } from '../packages/renderer/src/models/PartMaterialState.js';
 import { setObjectTranslucency } from '../packages/renderer/src/models/ObjectTranslucency.js';
 import { applyViewerFade } from '../packages/renderer/src/scene/ViewerFade.js';
+import { noteDatMiss } from '@ac/dat-parser/streaming/DatMiss.js';
 import { Surface } from '@ac/dat-parser/file-types/Surface.js';
 
 const SURFACE = 0x08000123;
@@ -79,7 +80,7 @@ function world(sameGfx = false) {
     scene.updateMatrixWorld(true);
     lod.updateParts(new THREE.Vector3(0, 0, distance), scene);
   };
-  return { mf, sr, lod, build, view };
+  return { mf, sr, lod, build, view, modelRenderer };
 }
 
 /** The meshes of part `partIndex`'s level-`level` holder. */
@@ -176,7 +177,10 @@ describe('PERF.lod-material-share - degrade level meshes draw the shared overrid
     expect(matOf(holderMeshes(b, 1, 1)[0])).toBe(shared);
   });
 
-  it('draw order: a twin draws its level materials in part order however the first object crossed its parts', () => {
+  // Scope: ids follow part index for a family's FIRST reach of a level, whatever order its first object crossed its parts in. A set
+  // later swept (unused warmed sets go with the 60 s sweep) or missed during the warm (a streamed DAT not resident) is rebuilt above
+  // the survivors, as on main, where each object's order was crossing-dependent too; this test does not claim more.
+  it('draw order: on a family\'s first reach of a level a twin draws its level materials in part order, however the first object crossed its parts', () => {
     const { build, view } = world();
     const a = build(palette(8), 0);
     view(65);   // part 1 (10 m threshold) is at lod_1, part 0 (20 m) still at level 0: part 1's level is reached first
@@ -190,6 +194,37 @@ describe('PERF.lod-material-share - degrade level meshes draw the shared overrid
     expect(ids(b)[0]).toBeLessThan(ids(b)[1]);
     expect(matOf(holderMeshes(b, 0, 1)[0])).toBe(matOf(holderMeshes(a, 0, 1)[0]));
     expect(matOf(holderMeshes(b, 1, 1)[0])).toBe(matOf(holderMeshes(a, 1, 1)[0]));
+  });
+
+  it('a warm build that meets a DAT miss makes no set, and its dropped meshes\' owned materials are disposed', () => {
+    const { mf, build, view, modelRenderer } = world();
+    const warmed: THREE.Material[] = [];
+    let disposed = 0;
+    let missed = false;
+    const make = modelRenderer.createMesh;
+    modelRenderer.createMesh = (id: number, tex?: Map<number, number>, pal?: number[]) => {
+      const g = make(id, tex, pal);
+      if (id === LOD_A1 && !missed) {   // part 0's level GfxObj, first built as part 1's warm companion
+        missed = true;
+        noteDatMiss();
+        g.traverse(o => {
+          if (!(o as THREE.Mesh).isMesh) return;
+          const m = matOf(o as THREE.Mesh);
+          warmed.push(m);
+          m.addEventListener('dispose', () => { disposed++; });
+        });
+      }
+      return g;
+    };
+    const a = build(palette(12), 0);
+    const sets = mf.objectSetCount;
+    view(65);   // part 1 reaches lod_1 first: part 0's level is built for its materials only, and misses
+    expect(missed).toBe(true);
+    expect(warmed.length).toBeGreaterThan(0);
+    expect(a.getObjectByName('part_0')!.getObjectByName('lod_1')).toBeUndefined();
+    for (const m of warmed) expect(isSharedMaterial(m)).toBe(false);   // no set was made for the missed build
+    expect(mf.objectSetCount).toBe(sets + 1);                           // part 1's own set only
+    expect(disposed).toBe(warmed.length);                               // the dropped warm meshes did not leak their materials
   });
 
   it('lifetime: tearing one twin down leaves the shared level material; the sweep frees it once no twin draws it', () => {
@@ -220,7 +255,13 @@ describe('PERF.lod-material-share - degrade level meshes draw the shared overrid
     const b = build(palette(10), 10);
     a.position.z = 2; b.position.z = 100;
     view(0);
-    const shared = matOf(holderMeshes(b, 0, 1)[0]);
+    const shared = matOf(holderMeshes(b, 0, 1)[0]) as THREE.MeshLambertMaterial;
+    const state = (m: THREE.MeshLambertMaterial): string => {
+      let userData = '?';
+      try { userData = JSON.stringify(m.userData); } catch { /* a non-JSON value: keys only below */ }
+      return JSON.stringify([m.emissive.getHex(), m.color.getHex(), m.opacity, m.transparent, Object.keys(m.userData).sort(), userData]);
+    };
+    const before = state(shared);
     setCellLighting(a, true, true);      // a stands in a cell while still at level 0
     a.position.z = 100;
     view(0);                             // its lod_1 is built under the cell light set (inheritPartState)
@@ -229,8 +270,10 @@ describe('PERF.lod-material-share - degrade level meshes draw the shared overrid
     expect(cellObjectBaseOf(variant)).toBe(shared);
     expect(isSharedMaterial(variant)).toBe(true);
     expect(matOf(holderMeshes(b, 0, 1)[0])).toBe(shared);
+    expect(state(shared)).toBe(before);  // the shared base was never written
     setCellLighting(a, false, true);     // leaving the cell lands back on the shared base
     expect(matOf(holderMeshes(a, 0, 1)[0])).toBe(shared);
+    expect(state(shared)).toBe(before);
   });
 
   it('a script luminosity set on the part before its level is built lands on a copy, not on the shared material', () => {
