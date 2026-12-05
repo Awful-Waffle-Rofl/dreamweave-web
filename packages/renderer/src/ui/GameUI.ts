@@ -194,7 +194,7 @@ import { AC1999_SPELLBAR_DRAG_SCROLL, DragScrollClock, dragScrollRegion, layoutD
 import { isUseTargetCompatible, spellFormulaTargetingType, inqSpellTargetType } from '@ac/shared';
 import { buildCharacterInfoReport } from './CharacterInfoReport.js';
 import type { CharacterInfoSource } from './CharacterInfoReport.js';
-import { charInfoAugsApply, mountCharInfoAugs, isAugPropertyId, type AugListHandle } from '../dreamweave/ui/charInfoAugs/index.js';
+import { AUG_IDS, charInfoAugsApply, mountCharInfoAugs, isAugPropertyId, type AugListHandle } from '../dreamweave/ui/charInfoAugs/index.js';
 import { buildVitaePanelText, vitaePenaltyPercent, VITAE_STRING_IDS } from './VitaePanelText.js';
 import type { VitaePanelSource } from './VitaePanelText.js';
 import { buildLinkStatusPanelText, linkStatusPanelTitle } from './LinkStatusPanelText.js';
@@ -25390,7 +25390,7 @@ export class GameUI {
 
   /** The Character Information report's lines as the panel renders them ([] without a source) — for live probes. */
   characterInfoReportLines(): string[] {
-    return this.characterInfoSource ? buildCharacterInfoReport(this.characterInfoSource(), this.characterInfoMode, this.charInfoAugsOn()) : [];
+    return this.characterInfoSource ? buildCharacterInfoReport(this.characterInfoSource(), this.characterInfoMode, this.charInfoAugsOn() ? AUG_IDS : undefined) : [];
   }
 
   /** Show / hide the character-info panel in its panels-window slot (setPanelsWindowPanel drives it). */
@@ -25442,6 +25442,7 @@ export class GameUI {
       closeButtonId: 0x100000fc,
       onClose: () => {
         this.charInfoTextPanelVisible = false;
+        this.disposeCharInfoAugs();
         this.charInfoTextPanelHandle = null;
         this.charInfoTextPanel = null;
         this.panelsWindowFrameHandle = null;
@@ -25483,7 +25484,7 @@ export class GameUI {
     // Word-wrap to the text element's width (0x1000011d is 262 px wide) so
     // long sentences wrap inside it, as retail's multiline text element does.
     const WRAP_W = 262;
-    const lines = buildCharacterInfoReport(this.characterInfoSource(), this.characterInfoMode, this.charInfoAugsOn());
+    const lines = buildCharacterInfoReport(this.characterInfoSource(), this.characterInfoMode, this.charInfoAugsOn() ? AUG_IDS : undefined);
     if (lines.length === 0) {
       content.appendChild(this.renderACText('No character information available.', AC_COLORS.textDim, 1, WRAP_W));
     } else {

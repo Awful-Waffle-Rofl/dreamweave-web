@@ -5,13 +5,13 @@
  */
 import { beforeEach, describe, expect, it } from 'vitest';
 import { acStringHash, registerStringTable } from '@ac/dat-parser/file-types/LayoutDesc.js';
-import { buildCharacterInfoReport, characterInfoAugLines, type CharacterInfoSource } from '@ac/renderer/ui/CharacterInfoReport.js';
+import { buildCharacterInfoReport, type CharacterInfoSource } from '@ac/renderer/ui/CharacterInfoReport.js';
 import { AUG_GROUPS } from '../packages/renderer/src/dreamweave/ui/charInfoAugs/augTable.js';
 import {
   AUG_COLORS, augCountText, augStatus, buildAugSections, buildAugTooltip, findAugEntry, resetAugFolds, toggleAugGroup,
 } from '../packages/renderer/src/dreamweave/ui/charInfoAugs/augView.js';
 import { clampTooltipPosition, fitText, mountAugList } from '../packages/renderer/src/dreamweave/ui/charInfoAugs/augPanel.js';
-import { charInfoAugsApply, isAugPropertyId } from '../packages/renderer/src/dreamweave/ui/charInfoAugs/index.js';
+import { AUG_IDS, characterInfoAugLines, charInfoAugsApply, isAugPropertyId } from '../packages/renderer/src/dreamweave/ui/charInfoAugs/index.js';
 import { loadDomWindow } from './_harness/dom.js';
 
 function tok(name: string, strings: string[]) {
@@ -178,14 +178,14 @@ describe('view model', () => {
 });
 
 describe('retail text option', () => {
-  it('leaves upstream output byte-identical (default and explicit false)', () => {
+  it('leaves upstream output byte-identical (default and no omit set)', () => {
     const s = source(GOLDEN_VALUES);
     expect(buildCharacterInfoReport(s, 'eor')).toEqual(GOLDEN_UPSTREAM);
-    expect(buildCharacterInfoReport(s, 'eor', false)).toEqual(GOLDEN_UPSTREAM);
+    expect(buildCharacterInfoReport(s, 'eor', undefined)).toEqual(GOLDEN_UPSTREAM);
   });
 
   it('drops exactly the luminance header, luminance lines and gem lines when asked', () => {
-    const lines = buildCharacterInfoReport(source(GOLDEN_VALUES), 'eor', true);
+    const lines = buildCharacterInfoReport(source(GOLDEN_VALUES), 'eor', AUG_IDS);
     expect(lines).toEqual([
       ...GOLDEN_UPSTREAM.slice(0, 6),
       GOLDEN_UPSTREAM[12],
@@ -340,6 +340,27 @@ describe('augmentation list DOM', () => {
     expect(doc.activeElement).toBe(header());
     header().click();
     expect(row(218)).not.toBeNull();
+  });
+
+  it('keeps keyboard focus on the same row across a refresh', async () => {
+    const { handle, row, state, doc } = await setup({});
+    row(218).focus();
+    expect(doc.activeElement).toBe(row(218));
+    const old = row(218);
+    state[218] = 4;
+    handle.refresh();
+    expect(row(218)).not.toBe(old);
+    expect(doc.activeElement).toBe(row(218));
+  });
+
+  it('refresh() does nothing once the list is disposed', async () => {
+    const { handle, row, state, colors } = await setup({});
+    handle.dispose();
+    const before = colors.length;
+    state[218] = 1;
+    handle.refresh();
+    expect(colors.length).toBe(before);
+    expect(row(218).dataset.owned).toBe('0');
   });
 
   it('redraws the counts when refresh() runs after a property changed', async () => {

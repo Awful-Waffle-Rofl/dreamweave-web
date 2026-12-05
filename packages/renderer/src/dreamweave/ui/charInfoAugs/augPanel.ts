@@ -72,6 +72,7 @@ export function mountAugList(deps: AugListDeps): AugListHandle {
 
   let tip: HTMLElement | null = null;
   let focusKey: string | null = null;
+  let disposed = false;
 
   const hideTip = (): void => { if (tip) { tip.remove(); tip = null; } };
 
@@ -155,7 +156,7 @@ export function mountAugList(deps: AugListDeps): AugListHandle {
     b.appendChild(label(g.tally, AUG_COLORS.dim, '10.5px'));
     b.addEventListener('click', () => {
       toggleAugGroup(g.key);
-      focusKey = g.key;
+      focusKey = `group:${g.key}`;
       hideTip();
       render();
     });
@@ -202,7 +203,14 @@ export function mountAugList(deps: AugListDeps): AugListHandle {
   };
 
   const render = (): void => {
+    if (disposed) return;
     hideTip();
+    // A focused row or header keeps keyboard focus across the rebuild.
+    const active = doc.activeElement as HTMLElement | null;
+    if (active && root.contains(active) && focusKey === null) {
+      if (active.dataset.augId) focusKey = `row:${active.dataset.augId}`;
+      else if (active.dataset.augGroup) focusKey = `group:${active.dataset.augGroup}`;
+    }
     root.textContent = '';
     for (const sec of buildAugSections(deps.prop)) {
       root.appendChild(sectionHeader(sec));
@@ -212,14 +220,16 @@ export function mountAugList(deps: AugListDeps): AugListHandle {
       }
     }
     if (focusKey !== null) {
-      const again = Array.from(root.querySelectorAll<HTMLElement>('[data-aug-group]')).find((el) => el.dataset.augGroup === focusKey);
+      const [kind, key] = [focusKey.slice(0, focusKey.indexOf(':')), focusKey.slice(focusKey.indexOf(':') + 1)];
+      const again = Array.from(root.querySelectorAll<HTMLElement>(kind === 'row' ? '[data-aug-id]' : '[data-aug-group]'))
+        .find((el) => (kind === 'row' ? el.dataset.augId : el.dataset.augGroup) === key);
       focusKey = null;
       again?.focus();
     }
   };
   render();
 
-  return { el: root, refresh: render, dispose: hideTip };
+  return { el: root, refresh: render, dispose: () => { disposed = true; hideTip(); } };
 }
 
 function buildTooltip(doc: Document, v: AugTooltipView, zIndex: string): HTMLElement {

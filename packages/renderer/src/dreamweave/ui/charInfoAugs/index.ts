@@ -3,7 +3,7 @@
  * The retail text drops its luminance and gem lines in this edition (buildCharacterInfoReport's
  * omitAugLines) and this list, appended to the same scrolling viewport, replaces them.
  */
-import { characterInfoAugLines, type CharacterInfoSource } from '../../../ui/CharacterInfoReport.js';
+import { gemLines, luminanceLines, type CharacterInfoSource } from '../../../ui/CharacterInfoReport.js';
 import { mountAugList, type AugListHandle } from './augPanel.js';
 import { AUG_GROUPS } from './augTable.js';
 
@@ -12,7 +12,20 @@ export { type AugListHandle } from './augPanel.js';
 /** The list belongs to the end-of-retail report only: the 1999 era's text has no augmentation lines at all. */
 export function charInfoAugsApply(mode: 'eor' | 'ac1999'): boolean { return mode === 'eor'; }
 
-const AUG_IDS: ReadonlySet<number> = new Set(AUG_GROUPS.flatMap((g) => g.items.map((e) => e.id)));
+/** Every PropertyInt id the list shows; the retail text leaves exactly these out in this edition. */
+export const AUG_IDS: ReadonlySet<number> = new Set(AUG_GROUPS.flatMap((g) => g.items.map((e) => e.id)));
+
+/**
+ * The retail report lines for ONE augmentation property (a luminance aura can give two: base and Seer part),
+ * worded by buildCharacterInfoReport's own helpers. [] when the character does not hold it.
+ */
+export function characterInfoAugLines(s: CharacterInfoSource, id: number): string[] {
+  const only: CharacterInfoSource = { ...s, prop: (i) => (i === id ? s.prop(i) : undefined) };
+  const out: string[] = [];
+  luminanceLines(only, out);
+  gemLines(only, out);
+  return out;
+}
 
 /** True for a PropertyInt id the list shows (its row or count changes with it). */
 export function isAugPropertyId(id: number): boolean { return AUG_IDS.has(id); }

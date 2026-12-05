@@ -58,11 +58,12 @@ describe('Character Information panel, DreamWeave augmentation list (real GameUI
     win.document.body.appendChild(container);
     ui = new mod.GameUI(container);
     ui.layoutRenderer = {
-      renderPanel: (_l: number, parent: HTMLElement) => {
+      renderPanel: (_l: number, parent: HTMLElement, opts?: { closeButtonId?: number; onClose?: () => void }) => {
         const wrapper = win.document.createElement('div');
         const root = win.document.createElement('div');
         wrapper.appendChild(root); parent.appendChild(wrapper);
-        for (const id of [0x1000011c, 0x1000011d, 0x1000011e]) { const d = win.document.createElement('div'); root.appendChild(d); els.set(id, d); }
+        for (const id of [0x1000011c, 0x1000011d, 0x1000011e, opts?.closeButtonId ?? 0x100000fc]) { const d = win.document.createElement('div'); root.appendChild(d); els.set(id, d); }
+        els.get(opts?.closeButtonId ?? 0x100000fc)!.addEventListener('click', () => opts?.onClose?.());
         return { root, elements: els, descs: new Map(), setText() {}, setVisible() {}, close: () => wrapper.remove() };
       },
     };
@@ -100,6 +101,22 @@ describe('Character Information panel, DreamWeave augmentation list (real GameUI
     ui.charInfoAugPropertyChanged(334);
     expect(row().dataset.owned).toBe('1');
     delete values[334];
+  });
+
+  it('the panel close button disposes the list: a later property update rebuilds nothing', () => {
+    setEdition({ edition: 'dreamweave', features: { automation: false, telemetry: false } } as never);
+    const viewport = open();
+    expect(ui.charInfoAugList).not.toBeNull();
+    const rows = viewport.querySelector('[data-char-info-augs]')!;
+    const calls: number[] = [];
+    const real = ui.renderACText.bind(ui);
+    ui.renderACText = (...a: unknown[]) => { calls.push(1); return real(...a); };
+    els.get(0x100000fc)!.click();
+    expect(ui.charInfoAugList).toBeNull();
+    ui.charInfoAugPropertyChanged(334);
+    expect(calls.length).toBe(0);
+    expect(rows.children.length).toBeGreaterThan(0); // the detached list was left alone
+    ui.renderACText = real;
   });
 
   it('upstream edition: no list and the retail luminance and gem lines stay', () => {
