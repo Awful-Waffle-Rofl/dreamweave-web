@@ -548,6 +548,14 @@ import { isShimDragActive } from '../dreamweave/input/PointerDragShim.js';
 import { transactionDockZ } from '../dreamweave/hud/transactionDockZ.js';
 import { SPELLBOOK_SEARCH_HEIGHT, createSpellbookSearchField, spellMatchesSearch, spellbookDoubleClickAction } from '../dreamweave/ui/spellbookSearch.js';
 import { createSpellbookVirtualList, type SpellbookVirtualList } from '../dreamweave/ui/spellbookVirtualList.js';
+import { CHAT_TABS_ENABLED } from '../dreamweave/ui/chatTabs/flag.js';
+import {
+  chatTabWindowId, createChatTabsState, onLineDisplayed as chatTabLineDisplayed, selectTab as chatTabSelect,
+  type ChatTabId, type ChatTabsState,
+} from '../dreamweave/ui/chatTabs/model.js';
+import {
+  CHAT_TAB_STRIP_HEIGHT, buildChatTabStripEntries, createChatTabStrip, type ChatTabStrip,
+} from '../dreamweave/ui/chatTabs/strip.js';
 import { captureScroll, restoreScroll, unrestoredScroll, type ScrollSnapshot } from './ScrollKeep.js';
 
 /* ------------------------------------------------------------------ */
@@ -2146,6 +2154,25 @@ export class GameUI {
   // when a message arrives while the log is scrolled up; hidden again on
   // click or when the user scrolls back to the bottom.
   private chatNewTextIndicator: HTMLElement | null = null;
+  // DreamWeave chat tabs (dreamweave/ui/chatTabs): the five chat windows' logs
+  // stacked as siblings in the main text element, one visible at a time.
+  /** Test seam: production reads the code constant; a test sets it before the HUD builds. */
+  chatTabsFlag: boolean = CHAT_TABS_ENABLED;
+  /** True while the five logs are mounted in the main window (set by mountChatTabs, cleared on a HUD rebuild). */
+  private chatTabsHosted = false;
+  private chatTabsState: ChatTabsState = createChatTabsState();
+  private chatTabStrip: ChatTabStrip | null = null;
+  /** #chat-messages as found by mountChatTabs (chatMessages itself is assigned one build step later). */
+  private chatTabMainLog: HTMLElement | null = null;
+  /** Logs that received text while scrolled up (the new-text indicator state of a log that is not the visible one). */
+  private chatTabNewText = new Set<HTMLElement>();
+  /** Right-click on a tab; T4 installs the popup here. */
+  onChatTabContextMenu: ((id: ChatTabId, clientX: number, clientY: number) => void) | null = null;
+  /** The strip's frame scheduler; a test replaces it with a manual queue. */
+  chatTabsRequestFrame: (cb: () => void) => void = (cb) => {
+    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(() => cb());
+    else setTimeout(cb, 16);
+  };
   // CORE.3.c — floating chat windows (retail gmFloatyChatUI): four
   // ChatInterface instances built from the FloatyChatWindow template
   // (0x100004f7@0x2100005b) hosted as elements 0x10000505/0x1000050e/
@@ -11626,6 +11653,8 @@ export class GameUI {
     moveHandleIds?: readonly number[];
     /** A press on any drag / resize handle (e.g. raise a z-stacked panel). */
     onPress?: () => void;
+    /** Lowest top edge a move or resize may reach (default 0): the main chat keeps its tab strip on screen. */
+    minTop?: () => number;
   }): void {
     const { handle, container, windowId, rootElId, defaultW, defaultH, onResize, onResizeEnd } = opts;
     const rootDesc = handle.descs?.get(rootElId);
@@ -11685,7 +11714,7 @@ export class GameUI {
           let nx = start.x + (me.clientX - startMX) / (sx || 1);
           let ny = start.y + (me.clientY - startMY) / (sy || 1);
           nx = Math.max(0, Math.min(nx, this.hudLogicalWidth() - start.w));
-          ny = Math.max(0, Math.min(ny, this.hudLogicalHeight() - start.h));
+          ny = Math.max(opts.minTop?.() ?? 0, Math.min(ny, this.hudLogicalHeight() - start.h));
           container.style.right = '';
           container.style.bottom = '';
           // A window centred by its HUD edges (the transaction dock) is
@@ -11749,7 +11778,8 @@ export class GameUI {
             if (rTop) {
               nh = clampH(start.h - dy);
               ny = start.y + start.h - nh;
-              if (ny < 0) { ny = 0; nh = start.y + start.h; }
+              const topLimit = opts.minTop?.() ?? 0;
+              if (ny < topLimit) { ny = topLimit; nh = start.y + start.h - topLimit; }
             } else if (rBottom) {
               nh = clampH(start.h + dy);
               nh = Math.min(nh, this.hudLogicalHeight() - start.y);
@@ -11848,7 +11878,17 @@ export class GameUI {
   private onMainChatResized(wasAtEnd?: boolean): void {
     if (!this.chatMessages) return;
     this.rewrapChatLog(this.chatMessages);
-    if (wasAtEnd ?? true) this.chatMessages.scrollTop = this.chatMessages.scrollHeight;
+    if (this.chatTabsHosted) {
+      // Chat tabs: every docked log shares the main text area, so they all re-wrap at the new width
+      // (a hidden log keeps its layout, visibility:hidden - never display:none). A log that is not
+      // the visible one is pinned to its end afterwards.
+      for (const inst of this.floatyChatInstances) {
+        this.rewrapChatLog(inst.logEl);
+        if (this.activeChatLog() !== inst.logEl) inst.logEl.scrollTop = inst.logEl.scrollHeight;
+      }
+    }
+    const log = this.activeChatLog();
+    if (log && (wasAtEnd ?? true)) log.scrollTop = log.scrollHeight;
   }
 
   /**
@@ -11863,6 +11903,9 @@ export class GameUI {
     if (!this.chatContainer || !this.chatHandle) return;
     const screenH = this.hudLogicalHeight();
     const r = toggleMainChatMaximize(this.mainChatRect(), screenH, this.mainChatMaximize);
+    // Chat tabs: the window's top edge stays below the tab strip (the bottom edge stays where it was).
+    const minTop = this.mainChatMinTop();
+    if (r.rect.y < minTop) { r.rect = { ...r.rect, h: r.rect.h - (minTop - r.rect.y), y: minTop }; }
     this.mainChatMaximize = r.state;
     this.chatHandle.setState(MAIN_CHAT_WINDOW.maximizeButtonId, r.buttonState);
     this.applyMainChatGeometry(r.rect);
@@ -11893,7 +11936,7 @@ export class GameUI {
     const w = hasSize ? clampW(Math.round(g.w!)) : cur.w;
     const h = hasSize ? clampH(Math.round(g.h!)) : cur.h;
     const x = hasPos ? Math.max(0, Math.min(Math.round(g.x!), this.hudLogicalWidth() - w)) : cur.x;
-    const y = hasPos ? Math.max(0, Math.min(Math.round(g.y!), this.hudLogicalHeight() - h)) : cur.y;
+    const y = hasPos ? Math.max(this.mainChatMinTop(), Math.min(Math.round(g.y!), this.hudLogicalHeight() - h)) : cur.y;
     // A restored geometry is the window's normal size — m_Maximized is
     // not part of the PlayerModule, so it always comes back un-maximized.
     this.mainChatMaximize = { maximized: false, oldY: 0, oldHeight: 0 };
@@ -12672,6 +12715,13 @@ export class GameUI {
     // The log just emptied out with the layer: until the flush step below finds the new one, lines queue
     // (addSystemMessage) instead of landing in the old, detached log (a re-login, steps run across frames).
     this.chatMessages = null;
+    // Chat tabs: the old strip and hosted logs went with the layer; a fresh build starts on Main.
+    this.chatTabStrip?.dispose();
+    this.chatTabStrip = null;
+    this.chatTabsHosted = false;
+    this.chatTabMainLog = null;
+    this.chatTabsState = createChatTabsState();
+    this.chatTabNewText.clear();
 
     // ASSESS: every text canvas below is recreated blank, so the change-
     // detection caches must reset or updateHUD skips the first redraw -
@@ -12810,6 +12860,7 @@ export class GameUI {
           defaultW: MAIN_CHAT_WINDOW.width,
           defaultH: MAIN_CHAT_WINDOW.height,
           onResize: () => this.onMainChatResized(),
+          minTop: () => this.mainChatMinTop(),
         });
         // gmFloatyMainChatUI::UpdateFromPlayerModule @ 004d2970 — restore
         // the persisted geometry (server blob first, localStorage stand-in
@@ -12845,7 +12896,7 @@ export class GameUI {
             // reasoning: plain talk uses ACE's HearSpeech server-echo
             // round-trip; commands self-emit via their per-handler
             // retail-format chat lines.
-            this.sendTypedChat(msg, MAIN_CHAT_WINDOW_ID);
+            this.sendTypedChat(msg, this.mainEntrySourceWindowId());
             input.value = '';
             // FAITHFUL.514 — Honor the StayInChatModeAfterSendingMessage
             // CharacterOption (0x0B / CharacterOptions1.StayInChatMode)
@@ -12901,8 +12952,10 @@ export class GameUI {
           newTextIndicator.style.pointerEvents = 'auto';
           newTextIndicator.style.cursor = 'pointer';
           newTextIndicator.addEventListener('click', () => {
-            if (this.chatMessages) {
-              this.chatMessages.scrollTop = this.chatMessages.scrollHeight;
+            const log = this.activeChatLog();
+            if (log) {
+              log.scrollTop = log.scrollHeight;
+              this.chatTabNewText.delete(log);
             }
             newTextIndicator.style.display = 'none';
           });
@@ -12919,6 +12972,8 @@ export class GameUI {
         for (const def of FLOATY_CHAT_WINDOWS) {
           const btn = this.chatHandle.elements.get(def.buttonElementId);
           if (!btn) continue;
+          // DreamWeave chat tabs replace the 1-4 buttons (the tab strip selects the window instead).
+          if (this.chatTabsWanted()) { btn.style.display = 'none'; continue; }
           btn.style.pointerEvents = 'auto';
           btn.style.cursor = 'pointer';
           btn.addEventListener('click', () => this.toggleFloatyChatWindow(def.index));
@@ -12971,6 +13026,9 @@ export class GameUI {
         // CORE.3.a — manual scroll back to the bottom also clears the
         // new-text indicator (retail hides it once the text is visible).
         chatMsgs.addEventListener('scroll', () => {
+          if (this.chatTabsHosted && this.chatWasAtBottom(chatMsgs)) this.chatTabNewText.delete(chatMsgs);
+          // Chat tabs: only the visible log drives the shared indicator.
+          if (this.chatTabsHosted && this.activeChatLog() !== chatMsgs) return;
           if (this.chatNewTextIndicator && this.chatWasAtBottom()) {
             this.chatNewTextIndicator.style.display = 'none';
           }
@@ -13076,7 +13134,7 @@ export class GameUI {
           // players INCLUDING the sender, so the server-echo round-
           // trip is the canonical local display path.
           //
-          this.sendTypedChat(msg, MAIN_CHAT_WINDOW_ID);
+          this.sendTypedChat(msg, this.mainEntrySourceWindowId());
           chatInput.value = '';
           // FAITHFUL.265 — blur after send so movement keys re-enable.
           // The document keydown handler short-circuits on
@@ -14769,20 +14827,10 @@ export class GameUI {
    * the latest few lines, keep them anchored to the bottom" cutoff.
    */
   private static SCROLL_STICK_THRESHOLD_PX = 20;
-  private chatWasAtBottom(): boolean {
-    if (!this.chatMessages) return true;
-    const distance = this.chatMessages.scrollHeight
-      - this.chatMessages.scrollTop - this.chatMessages.clientHeight;
+  private chatWasAtBottom(log: HTMLElement | null = this.activeChatLog()): boolean {
+    if (!log) return true;
+    const distance = log.scrollHeight - log.scrollTop - log.clientHeight;
     return distance < GameUI.SCROLL_STICK_THRESHOLD_PX;
-  }
-  private maybeScrollChatToBottom(wasAtBottom: boolean): void {
-    if (wasAtBottom && this.chatMessages) {
-      this.chatMessages.scrollTop = this.chatMessages.scrollHeight;
-    } else if (!wasAtBottom && this.chatNewTextIndicator) {
-      // Text arrived below the reader's viewport — light the retail
-      // new-text indicator (0x1000048c down arrow).
-      this.chatNewTextIndicator.style.display = '';
-    }
   }
 
   /**
@@ -14793,9 +14841,10 @@ export class GameUI {
    * area) — matches retail's behavior of leaving ~1 line of overlap.
    */
   scrollChatPanel(direction: 1 | -1, fraction = 0.9): void {
-    if (!this.chatMessages) return;
-    const delta = Math.max(1, Math.round(this.chatMessages.clientHeight * fraction));
-    this.chatMessages.scrollTop += direction * delta;
+    const log = this.activeChatLog();
+    if (!log) return;
+    const delta = Math.max(1, Math.round(log.clientHeight * fraction));
+    log.scrollTop += direction * delta;
   }
 
   /**
@@ -14848,12 +14897,7 @@ export class GameUI {
     // own text-type filter (default 0xfbffffff, adjusted by the Chat
     // Options "Main Chat Window" checkboxes) — an unchecked channel's
     // lines no longer display in the main log.
-    if (this.mainChatTypeVisible(type)) {
-      const wasAtBottom = this.chatWasAtBottom();
-      this.chatMessages.appendChild(makeLine(this.chatMessages));
-      this.maybeScrollChatToBottom(wasAtBottom);
-      trimChatLog(this.chatMessages, this.clientRules.world.chatHistory);
-    }
+    if (this.mainChatTypeVisible(type)) this.appendLineToTab(MAIN_CHAT_WINDOW_ID, makeLine);
     // CORE.3.c — also route into any floating chat window whose text-type
     // filter carries this message's type bit.
     this.appendToFloatyChatLogs(type, makeLine);
@@ -14900,6 +14944,7 @@ export class GameUI {
    */
   setChatWindowTitle(windowId: number, title: string): void {
     this.floatyChatInstances.find((i) => i.def.windowId === windowId)?.setTitle(title);
+    this.chatTabStrip?.markDirty(); // the tab's tooltip carries the window title
   }
 
   /**
@@ -14941,7 +14986,7 @@ export class GameUI {
     if (targetWindowId !== 0 && targetWindowId !== MAIN_CHAT_WINDOW_ID) {
       const inst = this.floatyChatInstances.find((i) => i.def.windowId === targetWindowId);
       if (inst) {
-        this.appendLineToFloaty(inst, (log) => this.buildSystemChatLine(text, color, type, GameUI.chatLogWrapWidth(log)));
+        this.appendLineToTab(inst.def.windowId, (log) => this.buildSystemChatLine(text, color, type, GameUI.chatLogWrapWidth(log)));
         if (sniff) this.callbacks.onChatLine?.(text);
         return;
       }
@@ -14949,15 +14994,7 @@ export class GameUI {
     }
     // CORE.3.d — main window (id 8) text-type filter, same as addChatMessage.
     if (targetWindowId === MAIN_CHAT_WINDOW_ID || this.mainChatTypeVisible(type)) {
-      const wasAtBottom = this.chatWasAtBottom();
-      const msg = this.buildSystemChatLine(text, color, type, GameUI.chatLogWrapWidth(this.chatMessages));
-      this.chatMessages.appendChild(msg);
-      // FAITHFUL.267 — cap the chat log (pre-fix it grew without bound over
-      // long sessions). The era's cap (EraWorldRules.chatHistory): end of
-      // retail past 10000 glyphs keeps the last ~7500 (TruncateChatLog
-      // @ 004f4290); 1999 keeps 300 lines, trimming to 200.
-      trimChatLog(this.chatMessages, this.clientRules.world.chatHistory);
-      this.maybeScrollChatToBottom(wasAtBottom);
+      this.appendLineToTab(MAIN_CHAT_WINDOW_ID, (log) => this.buildSystemChatLine(text, color, type, GameUI.chatLogWrapWidth(log)));
     }
     // FAITHFUL.270 — emit sniffer line for /logging dump (no-op if unsubscribed).
     if (sniff) this.callbacks.onChatLine?.(text);
@@ -16021,7 +16058,11 @@ export class GameUI {
    * See FloatyChatModel.ts for the decompiled-client ground truth.
    */
   private renderFloatyChatWindows(): void {
-    for (const inst of this.floatyChatInstances) inst.panelEl.remove();
+    for (const inst of this.floatyChatInstances) {
+      // Chat tabs: a hosted log lives in the main text area, not in the panel being removed.
+      if (this.chatTabsHosted) inst.logEl.remove();
+      inst.panelEl.remove();
+    }
     this.floatyChatInstances = [];
     if (!this.hudContainer || !this.layoutRenderer) return;
 
@@ -16438,12 +16479,7 @@ export class GameUI {
         // the command's source window id — targeted messages display there
         // and nowhere else).
         appendLocalLine: (text: string, color: string) => {
-          const log = finalLogEl;
-          const dist = log.scrollHeight - log.scrollTop - log.clientHeight;
-          const wasAtBottom = dist < GameUI.SCROLL_STICK_THRESHOLD_PX;
-          log.appendChild(this.buildSystemChatLine(text, color));
-          trimChatLog(log, this.clientRules.world.chatHistory);
-          if (wasAtBottom) log.scrollTop = log.scrollHeight;
+          this.appendLineToTab(def.windowId, () => this.buildSystemChatLine(text, color));
         },
       });
       // Light the 1-4 button for windows restored open (and un-light on a
@@ -16451,7 +16487,118 @@ export class GameUI {
       // localStorage fallback had open).
       this.chatHandle?.setState?.(def.buttonElementId, open ? 6 : 1);
     }
+    this.mountChatTabs();
   }
+
+  /* ================================================================ */
+  /*  DreamWeave chat tabs - docked host (dreamweave/ui/chatTabs)      */
+  /* ================================================================ */
+
+  /** The DreamWeave chat tabs switch: the code flag AND the DreamWeave edition (either off = retail, byte for byte). */
+  private chatTabsWanted(): boolean {
+    return this.chatTabsFlag && isDreamWeave();
+  }
+
+  /** Lowest top edge the main chat window may take: with chat tabs wanted, the tab strip above it must stay on screen. */
+  private mainChatMinTop(): number {
+    return this.chatTabsWanted() ? CHAT_TAB_STRIP_HEIGHT : 0;
+  }
+
+  /** Retail window title of a tab (a custom /title wins), shown as the strip's tooltip. */
+  private chatTabTooltip(id: ChatTabId): string {
+    if (id === 'main') return 'Main';
+    const inst = this.floatyChatInstances.find((i) => i.def.index === id);
+    if (!inst) return '';
+    return inst.title ?? getString(acStringHash(`ID_Chat_Chat${inst.def.index}_DefaultTitle`)) ?? inst.def.defaultTitle;
+  }
+
+  /**
+   * Host the five chat logs (main + floaty windows 2..5) as stacked siblings in the main text element
+   * 0x10000011 and mount the tab strip above the window frame. Inactive logs are visibility:hidden, never
+   * display:none: a display:none log has no layout width, so its lines would never re-wrap. Windows 2..5 stay
+   * closed (their panels hidden, their saved `open` flag untouched) while their tab is docked.
+   * Runs at the end of every renderFloatyChatWindows (the server option blob re-renders them); idempotent.
+   */
+  private mountChatTabs(): void {
+    if (!this.chatTabsWanted()) return;
+    const textEl = this.chatHandle?.elements.get(0x10000011);
+    const mainLog = this.chatContainer?.querySelector<HTMLElement>('#chat-messages') ?? null;
+    const complete = FLOATY_CHAT_WINDOWS.every((d) => this.floatyChatInstances.some((i) => i.def.index === d.index));
+    if (!textEl || !mainLog || !this.chatContainer || !complete) {
+      // Nothing to host: give the retail 1-4 buttons back (they were hidden up front).
+      this.chatTabsHosted = false;
+      for (const def of FLOATY_CHAT_WINDOWS) {
+        const btn = this.chatHandle?.elements.get(def.buttonElementId);
+        if (btn) btn.style.display = '';
+      }
+      return;
+    }
+    this.chatTabsHosted = true;
+    this.chatTabMainLog = mainLog;
+    for (const inst of this.floatyChatInstances) {
+      const log = inst.logEl;
+      if (log.parentElement !== textEl) textEl.appendChild(log);
+      inst.panelEl.style.display = 'none';
+      log.addEventListener('scroll', () => {
+        if (!this.chatWasAtBottom(log)) return;
+        this.chatTabNewText.delete(log);
+        if (this.activeChatLog() === log && this.chatNewTextIndicator) this.chatNewTextIndicator.style.display = 'none';
+      });
+    }
+    this.applyChatTabVisibility();
+    // A re-render replaced the floaty logs: a bar bound to the old active log's corpse is re-pointed.
+    if (this.chatTabsState.activeTab !== 'main') this.bindChatScrollbarToActiveLog();
+    if (!this.chatTabStrip || this.chatTabStrip.el.parentElement !== this.chatContainer) {
+      this.chatTabStrip?.dispose();
+      const strip = createChatTabStrip({
+        doc: document,
+        renderLabel: (text, color) => this.renderACText(text, color),
+        getEntries: () => buildChatTabStripEntries(this.chatTabsState, (id) => this.chatTabTooltip(id)),
+        requestFrame: (cb) => this.chatTabsRequestFrame(cb),
+        onSelect: (id) => this.selectChatTab(id),
+        onContextMenu: (id, x, y) => this.onChatTabContextMenu?.(id, x, y),
+        colors: { normal: AC_COLORS.textMed, active: AC_COLORS.white, unseen: AC_COLORS.gold },
+      });
+      this.chatContainer.appendChild(strip.el);
+      this.chatTabStrip = strip;
+    }
+    this.chatTabStrip.flushNow();
+  }
+
+  /** Show the active tab's log, hide the rest (visibility, so hidden logs keep their layout and keep wrapping). */
+  private applyChatTabVisibility(): void {
+    const active = this.activeChatLog();
+    for (const tab of this.chatTabsState.tabs) {
+      const log = this.chatLogForWindow(tab.windowId);
+      if (!log) continue;
+      log.style.visibility = log === active ? 'visible' : 'hidden';
+    }
+  }
+
+  /** Left click on a tab: make it the visible log, clear its count, point the scrollbar and indicator at it. */
+  private selectChatTab(id: ChatTabId): void {
+    if (!this.chatTabsHosted) return;
+    const next = chatTabSelect(this.chatTabsState, id);
+    if (next === this.chatTabsState) return;
+    this.chatTabsState = next;
+    this.applyChatTabVisibility();
+    this.bindChatScrollbarToActiveLog();
+    const log = this.activeChatLog();
+    if (this.chatNewTextIndicator) {
+      this.chatNewTextIndicator.style.display = log && this.chatTabNewText.has(log) ? '' : 'none';
+    }
+    this.chatTabStrip?.flushNow();
+  }
+
+  /** The main window's one DAT scrollbar (column 0x10000012) scrolls whichever log is visible. */
+  private bindChatScrollbarToActiveLog(): void {
+    const log = this.activeChatLog();
+    const column = this.chatHandle?.elements.get(0x10000012);
+    if (column && log) this.bindDatScrollbarWidget(column, log, () => chatLogScrollStep(this.chatRenderer()));
+  }
+
+  /** Test/debug hook - the active chat tab ('main' | 1..4). */
+  activeChatTab(): ChatTabId { return this.chatTabsState.activeTab; }
 
   /**
    * Toggle (or force) a floating chat window's visibility and flip its 1-4
@@ -16461,6 +16608,8 @@ export class GameUI {
   toggleFloatyChatWindow(index: number, open?: boolean): void {
     const inst = this.floatyChatInstances.find((i) => i.def.index === index);
     if (!inst) return;
+    // Chat tabs (docked-only host): the window stays closed while its tab is docked; pop-out is a later task.
+    if (this.chatTabsHosted) return;
     const next = open ?? !inst.open;
     if (next === inst.open) return;
     inst.open = next;
@@ -16692,25 +16841,66 @@ export class GameUI {
         inst.def.index,
       );
       if (!floatyTypeIsActive(filter, type)) continue;
-      this.appendLineToFloaty(inst, makeLine);
+      this.appendLineToTab(inst.def.windowId, makeLine);
     }
   }
 
-  /** Append one line to a floating window's log (the era's chat cap, stick-to-bottom, new-text indicator). */
-  private appendLineToFloaty(
-    inst: { logEl: HTMLElement; indicatorEl: HTMLElement | null },
-    makeLine: (log: HTMLElement) => HTMLElement,
-  ): void {
-    const log = inst.logEl;
-    const dist = log.scrollHeight - log.scrollTop - log.clientHeight;
-    const wasAtBottom = dist < GameUI.SCROLL_STICK_THRESHOLD_PX;
+  /**
+   * THE one place a chat line is appended to a chat window's log (main = window 8, floaties 2..5).
+   * Appends, applies the era's chat cap (FAITHFUL.267: EraWorldRules.chatHistory - end of retail past
+   * 10000 glyphs keeps the last ~7500, TruncateChatLog @ 004f4290; 1999 keeps 300 lines, trimming to
+   * 200), keeps a reader at the bottom pinned there and lights the new-text indicator for one who is
+   * not. With chat tabs hosted it also bumps the owning tab's unseen count (model.onLineDisplayed:
+   * counts only while that tab is docked and not the active one) and coalesces the strip redraw.
+   * Retail routing (targeted vs untargeted, per-window filters) is decided by the callers, unchanged.
+   */
+  private appendLineToTab(windowId: number, makeLine: (log: HTMLElement) => HTMLElement): void {
+    const log = this.chatLogForWindow(windowId);
+    if (!log) return;
+    const hosted = this.chatTabsHosted;
+    const visible = !hosted || this.activeChatLog() === log;
+    const wasAtBottom = this.chatWasAtBottom(log);
     log.appendChild(makeLine(log));
     trimChatLog(log, this.clientRules.world.chatHistory);
     if (wasAtBottom) {
       log.scrollTop = log.scrollHeight;
-    } else if (inst.indicatorEl) {
-      inst.indicatorEl.style.display = '';
+    } else if (!hosted) {
+      const indicator = windowId === MAIN_CHAT_WINDOW_ID
+        ? this.chatNewTextIndicator
+        : this.floatyChatInstances.find((i) => i.def.windowId === windowId)?.indicatorEl ?? null;
+      if (indicator) indicator.style.display = '';
+    } else if (visible) {
+      if (this.chatNewTextIndicator) this.chatNewTextIndicator.style.display = '';
+      this.chatTabNewText.add(log);
+    } else {
+      this.chatTabNewText.add(log);
     }
+    if (hosted) {
+      const tab = this.chatTabsState.tabs.find((t) => t.windowId === windowId);
+      if (tab) {
+        this.chatTabsState = chatTabLineDisplayed(this.chatTabsState, tab.id);
+        this.chatTabStrip?.markDirty();
+      }
+    }
+  }
+
+  /** The log element of a chat window id (8 = main). */
+  private chatLogForWindow(windowId: number): HTMLElement | null {
+    // The main log is only assigned to chatMessages a step after the floaty windows build (lines queue until
+    // then); a hosted tab set already knows it.
+    if (windowId === MAIN_CHAT_WINDOW_ID) return this.chatMessages ?? this.chatTabMainLog;
+    return this.floatyChatInstances.find((i) => i.def.windowId === windowId)?.logEl ?? null;
+  }
+
+  /** The log the reader sees: the active tab's with chat tabs hosted, else the main log. */
+  private activeChatLog(): HTMLElement | null {
+    if (!this.chatTabsHosted) return this.chatMessages;
+    return this.chatLogForWindow(chatTabWindowId(this.chatTabsState.activeTab));
+  }
+
+  /** The ChatInterface window id a line typed in the main entry belongs to (retail m_idCurrentCommandSource): the visible tab's. */
+  private mainEntrySourceWindowId(): number {
+    return this.chatTabsHosted ? chatTabWindowId(this.chatTabsState.activeTab) : MAIN_CHAT_WINDOW_ID;
   }
 
   /**

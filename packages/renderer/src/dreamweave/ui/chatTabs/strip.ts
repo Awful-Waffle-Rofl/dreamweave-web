@@ -1,0 +1,224 @@
+/**
+ * Chat tabs - the DOM tab strip (DreamWeave only, behind CHAT_TABS_ENABLED).
+ *
+ * Mounted by GameUI inside #hud-chat, ABOVE the main chat window frame
+ * (top: -CHAT_TAB_STRIP_HEIGHT). Labels are drawn by the caller's bitmap-font
+ * renderer (`renderLabel`, GameUI.renderACText) so they match the rest of the
+ * HUD. The strip holds no tab state: GameUI owns the model state and hands the
+ * strip a `getEntries` snapshot. Redraws are coalesced - any number of
+ * `markDirty()` calls inside one animation frame cost one `flush`, and a label
+ * canvas is only re-drawn when its text or colour changed.
+ */
+import {
+  tabDisplayName, tabLabel, unseenCount,
+  type ChatTabId, type ChatTabLabel, type ChatTabsState,
+} from './model';
+
+/** Height of the strip (HUD design px). The main chat window may not be moved above it. */
+export const CHAT_TAB_STRIP_HEIGHT = 18;
+
+export interface ChatTabStripEntry {
+  id: ChatTabId;
+  label: ChatTabLabel;
+  active: boolean;
+  /** Retail window title, shown as the browser tooltip. */
+  tooltip: string;
+}
+
+export interface ChatTabStripColors {
+  normal: string;
+  active: string;
+  unseen: string;
+}
+
+export interface ChatTabStripOptions {
+  doc: Document;
+  /** Draws one label with the game's bitmap font (falls back to a span without the font). */
+  renderLabel: (text: string, color: string) => HTMLElement;
+  /** Snapshot of the docked tabs, in strip order; read once per flush. */
+  getEntries: () => readonly ChatTabStripEntry[];
+  /** Schedules `cb` for the next animation frame. */
+  requestFrame: (cb: () => void) => void;
+  /** Left click on a tab. */
+  onSelect: (id: ChatTabId) => void;
+  /** Right click on a tab; the browser menu is always suppressed. No-op until T4 supplies one. */
+  onContextMenu?: (id: ChatTabId, clientX: number, clientY: number) => void;
+  colors: ChatTabStripColors;
+}
+
+export interface ChatTabStrip {
+  readonly el: HTMLElement;
+  /** Frames flushed so far (test hook). */
+  readonly flushCount: number;
+  /** Label canvases drawn so far (test hook). */
+  readonly labelDrawCount: number;
+  /** Request a redraw; any number of calls before the next frame cost one flush. */
+  markDirty(): void;
+  /** Redraw now (a click, the first build) and cancel the pending frame's work. */
+  flushNow(): void;
+  /** Replace the right-click hook (T4). */
+  setContextMenuHook(fn: ((id: ChatTabId, clientX: number, clientY: number) => void) | null): void;
+  dispose(): void;
+}
+
+/** Strip entries for the docked tabs of `state`; `tooltipFor` supplies each retail title. */
+export function buildChatTabStripEntries(
+  state: ChatTabsState,
+  tooltipFor: (id: ChatTabId) => string,
+): ChatTabStripEntry[] {
+  const out: ChatTabStripEntry[] = [];
+  for (const tab of state.tabs) {
+    if (tab.poppedOut) continue;
+    const active = tab.id === state.activeTab;
+    out.push({
+      id: tab.id,
+      label: tabLabel(tabDisplayName(tab), unseenCount(state, tab.id), active),
+      active,
+      tooltip: tooltipFor(tab.id),
+    });
+  }
+  return out;
+}
+
+interface TabView {
+  root: HTMLElement;
+  labelHost: HTMLElement;
+  dot: HTMLElement;
+  /** `text|color` of the drawn label; '' = none yet. */
+  drawn: string;
+  active: boolean | null;
+  hasUnseen: boolean | null;
+  tooltip: string | null;
+}
+
+const TAB_BORDER = '#6b5330';
+const TAB_BG = 'linear-gradient(#4a3a22, #2b2112)';
+const TAB_BG_HOVER = 'linear-gradient(#5a4728, #34281a)';
+/** The active tab shares the log's backing colour so it reads as one piece with it. */
+const TAB_BG_ACTIVE = '#1c160d';
+const DOT_COLOR = '#e8c87a';
+
+export function createChatTabStrip(opts: ChatTabStripOptions): ChatTabStrip {
+  const { doc } = opts;
+  const el = doc.createElement('div');
+  el.id = 'chat-tab-strip';
+  el.dataset.chatTabStrip = '1';
+  Object.assign(el.style, {
+    position: 'absolute', top: `${-CHAT_TAB_STRIP_HEIGHT}px`, left: '0',
+    height: `${CHAT_TAB_STRIP_HEIGHT}px`, display: 'flex', alignItems: 'flex-end', gap: '1px',
+    pointerEvents: 'none', userSelect: 'none',
+  } as Partial<CSSStyleDeclaration>);
+
+  const views = new Map<ChatTabId, TabView>();
+  let contextHook = opts.onContextMenu ?? null;
+  let dirty = false;
+  let framePending = false;
+  let disposed = false;
+  let flushCount = 0;
+  let labelDrawCount = 0;
+
+  const makeView = (id: ChatTabId): TabView => {
+    const root = doc.createElement('div');
+    root.dataset.chatTab = String(id);
+    Object.assign(root.style, {
+      position: 'relative', display: 'flex', alignItems: 'center', gap: '3px', boxSizing: 'border-box',
+      padding: '0 8px', minWidth: '22px', cursor: 'pointer', pointerEvents: 'auto',
+      border: `1px solid ${TAB_BORDER}`, borderBottom: 'none', borderRadius: '3px 3px 0 0',
+    } as Partial<CSSStyleDeclaration>);
+    const labelHost = doc.createElement('span');
+    labelHost.style.display = 'block';
+    const dot = doc.createElement('span');
+    dot.dataset.chatTabDot = '1';
+    Object.assign(dot.style, {
+      display: 'none', width: '4px', height: '4px', borderRadius: '50%',
+      background: DOT_COLOR, flex: 'none',
+    } as Partial<CSSStyleDeclaration>);
+    root.appendChild(labelHost);
+    root.appendChild(dot);
+    root.addEventListener('click', (e) => { e.stopPropagation(); opts.onSelect(id); });
+    root.addEventListener('mousedown', (e) => e.stopPropagation());
+    root.addEventListener('contextmenu', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      contextHook?.(id, e.clientX, e.clientY);
+    });
+    root.addEventListener('mouseenter', () => { if (!views.get(id)?.active) root.style.background = TAB_BG_HOVER; });
+    root.addEventListener('mouseleave', () => { if (!views.get(id)?.active) root.style.background = TAB_BG; });
+    return { root, labelHost, dot, drawn: '', active: null, hasUnseen: null, tooltip: null };
+  };
+
+  const flush = (): void => {
+    dirty = false;
+    if (disposed) return;
+    flushCount++;
+    const entries = opts.getEntries();
+    const keep = new Set<ChatTabId>();
+    let prev: HTMLElement | null = null;
+    for (const entry of entries) {
+      keep.add(entry.id);
+      let view = views.get(entry.id);
+      if (!view) { view = makeView(entry.id); views.set(entry.id, view); }
+      // Strip order = entry order.
+      if (view.root.parentElement !== el || (prev ? view.root.previousElementSibling !== prev : el.firstElementChild !== view.root)) {
+        if (prev) prev.after(view.root);
+        else el.insertBefore(view.root, el.firstChild);
+      }
+      prev = view.root;
+
+      const color = entry.active ? opts.colors.active : entry.label.hasUnseen ? opts.colors.unseen : opts.colors.normal;
+      const key = `${entry.label.text}|${color}`;
+      if (view.drawn !== key) {
+        view.drawn = key;
+        labelDrawCount++;
+        view.labelHost.replaceChildren(opts.renderLabel(entry.label.text, color));
+      }
+      view.root.dataset.chatTabLabel = entry.label.text;
+      if (view.active !== entry.active) {
+        view.active = entry.active;
+        const s = view.root.style;
+        s.height = entry.active ? `${CHAT_TAB_STRIP_HEIGHT}px` : `${CHAT_TAB_STRIP_HEIGHT - 3}px`;
+        s.background = entry.active ? TAB_BG_ACTIVE : TAB_BG;
+        s.zIndex = entry.active ? '1' : '0';
+        // The active tab overlaps the strip's bottom edge by one px: merged into the log.
+        s.marginBottom = entry.active ? '-1px' : '0';
+        view.root.dataset.chatTabActive = entry.active ? '1' : '0';
+      }
+      if (view.hasUnseen !== entry.label.hasUnseen) {
+        view.hasUnseen = entry.label.hasUnseen;
+        view.dot.style.display = entry.label.hasUnseen ? 'block' : 'none';
+      }
+      if (view.tooltip !== entry.tooltip) {
+        view.tooltip = entry.tooltip;
+        view.root.title = entry.tooltip;
+      }
+    }
+    for (const [id, view] of [...views]) {
+      if (keep.has(id)) continue;
+      view.root.remove();
+      views.delete(id);
+    }
+  };
+
+  return {
+    el,
+    get flushCount() { return flushCount; },
+    get labelDrawCount() { return labelDrawCount; },
+    markDirty() {
+      if (disposed) return;
+      dirty = true;
+      if (framePending) return;
+      framePending = true;
+      opts.requestFrame(() => {
+        framePending = false;
+        if (dirty) flush();
+      });
+    },
+    flushNow() { flush(); },
+    setContextMenuHook(fn) { contextHook = fn; },
+    dispose() {
+      disposed = true;
+      el.remove();
+      views.clear();
+    },
+  };
+}
