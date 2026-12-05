@@ -1,0 +1,39 @@
+{
+  "id": "object-one-program",
+  "date": "2026-12-04",
+  "at": "2026-12-05T08:27:31.531Z",
+  "hypothesis": "Double-sided opaque sub-meshes of overridden server objects (NPCs) force shader program and cull-state switches inside one object; emitting reversed-winding copies onto one front-side program cuts object program changes 141 -> 37 at the town view for +11.6% object triangles, pixels identical.",
+  "evidence": [
+    "/home/danie/perf-lab/runs/town-40fps-2/ablate.json objects.hidden -4.95 ms (render.submit -4.675)",
+    "tools/probe-one-program.ts on origin/perf/object-one-program b264fe18: main-pass program changes 333 -> 229, object draws 578 -> 564"
+  ],
+  "branch": "origin/perf/object-one-program",
+  "pr": "Awful-Waffle-Rofl/dreamweave-web#211",
+  "base": "17b41c8cccaa243ec0e178baefaeb8cdd6f76139",
+  "cand": "b264fe18ac03b58e94197e78913f6106134d1880",
+  "result": "runs/night-2026-12-04-object-one-program/result.json",
+  "label": "night-2026-12-04-object-one-program",
+  "verdict": "undecided (interrupted)",
+  "perScenario": {
+    "town-40fps": {
+      "verdict": "undecided (interrupted)",
+      "reason": "interrupted: the screening perf-ablate run for town-noon / objects.hidden exited 1 (after 0 sessions per arm)",
+      "minDetectableMs": 0.19999992847442627,
+      "sessionsPerArm": 0
+    },
+    "town-noon": {
+      "verdict": "undecided (interrupted)",
+      "reason": "interrupted: the screening perf-ablate run for town-noon / objects.hidden exited 1 (after 0 sessions per arm)",
+      "minDetectableMs": 0.399999862909317,
+      "sessionsPerArm": 0
+    }
+  },
+  "decision": "pending",
+  "reason": "",
+  "exitCode": 1,
+  "interrupted": {
+    "reason": "the screening perf-ablate run for town-noon / objects.hidden exited 1",
+    "exitCode": 1
+  },
+  "requeued": "interrupted: the screening perf-ablate run for town-noon / objects.hidden exited 1 (exit 1)"
+}
