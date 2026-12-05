@@ -6,8 +6,9 @@
  *
  * Every object is a top-level scene child (so the indoor two-pass draw can place it by its position) with
  * userData.indoorAnchor, raycast disabled (never under the mouse) and fog off. Beams never draw while the viewer is
- * indoors. A FAR beam (beamPlacement clamps it to <= 1500 m) is drawn at far-plane depth, see patchFarBeamDepth. Label textures are rebuilt only when their text changes (distance rounded to 10 m) and the pin's world
- * position is cached per entry. The one per-frame allocation left is beamPlacement's small result object: up to 5 a frame.
+ * indoors. A FAR beam (beamPlacement clamps it to <= 1500 m) is drawn at far-plane depth, see patchFarBeamDepth.
+ * Label textures are rebuilt only when their text changes (distance rounded to 10 m) and the pin's world position
+ * is cached per entry. The one per-frame allocation left is beamPlacement's small result object: up to 5 a frame.
  */
 import * as THREE from 'three';
 import { nametagTextCanvas, nametagTextureFromCanvas, type NametagTextureFactory } from '../../scene/Nametags.js';
@@ -43,7 +44,8 @@ const SEGMENTS = 12;
 /** The vertex-shader uniform that marks a far beam, and the material.userData key holding that uniform's `{ value }`. */
 export const PIN_FAR_DEPTH_UNIFORM = 'uPinFar';
 export const PIN_FAR_DEPTH_KEY = 'pinFarDepth';
-/** Clip z/w of a far beam: 1 - 1e-6, i.e. behind everything the far plane lets be drawn (24-bit depth steps are about 6e-8). */
+/** Clip z/w of a far beam: 1 - 1e-6, i.e. behind all geometry except the last ~2% before the far plane, which fog
+ * already hides (24-bit depth steps are about 6e-8; a smaller margin would be only a step or two). */
 export const PIN_FAR_DEPTH_Z_SCALE = 1 - 1e-6;
 /** Program cache key suffix: the patched program is shared by every slot and the warmup beam. */
 const PIN_FAR_PROGRAM_KEY = 'dwPinFar';
