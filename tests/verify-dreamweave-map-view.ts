@@ -852,3 +852,81 @@ describe('MapView full image demand', () => {
     });
   });
 });
+
+describe('MapView pins', () => {
+  const ICON = {} as CanvasImageSource;
+  const CELL = coordsToCell(33.6, 42.0);
+  const PIN_A = { cell: CELL, color: '#46e07a', label: 'Camp' };
+
+  /** A rig whose canvas records every drawing call in order, with the fillStyle in force at each fill. */
+  function orderedRig(deps: Partial<MapViewDeps> = {}) {
+    const order: string[] = [];
+    const style: { fillStyle: unknown } = { fillStyle: '' };
+    const g = new Proxy({} as Record<string, unknown>, {
+      get: (t, k: string) => {
+        if (k in t) return t[k];
+        if (k === 'drawImage') return (...a: unknown[]) => { if (a.length === 5) order.push(`house:${a[3]}`); };
+        if (k === 'arc') return (...a: unknown[]) => { order.push(`arc:${a[2]}`); };
+        if (k === 'fill') return () => { order.push(`fill:${String(t.fillStyle)}`); };
+        return () => undefined;
+      },
+      set: (t, k: string, v) => { t[k] = v; style.fillStyle = t.fillStyle; return true; },
+    });
+    const canvas = domWindow.document.createElement('canvas') as HTMLCanvasElement;
+    (canvas as unknown as { getContext: () => unknown }).getContext = () => g;
+    const queue: Array<() => void> = [];
+    const view = new MapView(POPOUT, {
+      store: makeStore().store, markers: [], dpr: 1, image: () => ICON, houseLabel: () => 'Your House', ...deps,
+      makeCanvas: () => canvas, now: () => 0, raf: (cb) => { queue.push(cb); return queue.length; }, caf: () => { queue.length = 0; },
+    });
+    view.setHouse({ cell: { x: CELL.x + 3, y: CELL.y }, iconId: 7 });
+    view.setView({ cx: CELL.x, cy: CELL.y, s: 8, locked: false });
+    const flush = (): void => { const q = queue.splice(0); for (const cb of q) cb(); };
+    return { view, canvas, order, flush, queue };
+  }
+
+  it('mapView_setPins_drawsAfterHouse_andHoverReportsLabel', () => {
+    const { view, canvas, order, flush } = orderedRig();
+    view.setPins([PIN_A]);
+    flush();
+    const house = order.findIndex((o) => o.startsWith('house:'));
+    const pinFill = order.indexOf('fill:#46e07a');
+    expect(house).toBeGreaterThanOrEqual(0);
+    expect(pinFill).toBeGreaterThan(house);
+    const texts: Array<string | null> = [];
+    view.callbacks.onHover = (t) => texts.push(t);
+    const p = cellToScreen(POPOUT, view.getView(), CELL.x, CELL.y);
+    move(canvas, p.x + 8, p.y);
+    move(canvas, p.x + 9, p.y); // outside the 8 px
+    expect(texts).toEqual(['Camp', null]);
+    // taking the pins away clears a hover that was on one
+    move(canvas, p.x, p.y);
+    view.setPins([]);
+    expect(texts).toEqual(['Camp', null, 'Camp', null]);
+  });
+
+  it('wins the hover over the house beside it, and is drawn at any zoom (never through setMarkers bands)', () => {
+    const { view, canvas, order, flush } = orderedRig();
+    view.setHouse({ cell: CELL, iconId: 7 });
+    view.setPins([PIN_A]);
+    view.setView({ cx: CELL.x, cy: CELL.y, s: 0.2, locked: false }); // far out: the Outpost band hides the house
+    flush();
+    expect(order).toContain('fill:#46e07a');
+    view.setView({ cx: CELL.x, cy: CELL.y, s: 8, locked: false });
+    const texts: Array<string | null> = [];
+    view.callbacks.onHover = (t) => texts.push(t);
+    const p = cellToScreen(POPOUT, view.getView(), CELL.x, CELL.y);
+    move(canvas, p.x, p.y);
+    expect(texts).toEqual(['Camp']);
+  });
+
+  it('onClickCell carries the click position in client px', () => {
+    const { view, canvas } = rig({ rect: { left: 50, top: 20, width: 900, height: 600 } });
+    const got: Array<{ gid: number | null; at: { clientX: number; clientY: number } }> = [];
+    view.callbacks.onClickCell = (gid, at) => got.push({ gid, at });
+    click(canvas, 350, 220);
+    expect(got).toHaveLength(1);
+    expect(got[0]!.at).toEqual({ clientX: 350, clientY: 220 });
+    expect(got[0]!.gid).toBe(screenToGid(POPOUT, view.getView(), 300, 200));
+  });
+});

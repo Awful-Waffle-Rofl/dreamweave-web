@@ -24,6 +24,10 @@ export const DRAG_START_PX = 3;
 const CLICK_SUPPRESS_MS = 400;
 /** The house icon (16 px) answers a hover within this distance of its centre. */
 export const HOUSE_HOVER_PX = 8;
+/** A world pin answers a hover within this distance of its drawn centre, and wins over the house and the markers beside it. */
+export const PIN_HOVER_PX = 8;
+/** A pin's drawn radius (px). */
+const PIN_RADIUS_PX = 5;
 const POSE_MIN_PX = 0.5;
 const POSE_MIN_RAD = Math.PI / 180;
 
@@ -51,10 +55,16 @@ export interface MapViewDeps {
 
 export interface MapHouse { cell: Cell; iconId: number }
 
+/** A world pin on the map: its cell centre (view cells), slot colour and label (the hover text). */
+export interface MapPin { cell: Cell; color: string; label: string }
+
 export interface MapViewCallbacks {
   onHover?: (text: string | null) => void;
-  onClickCell?: (gid: number | null) => void;
+  /** A click (never a drag's end). `at` is the click's position in client px, for anchoring a popover. */
+  onClickCell?: (gid: number | null, at: { clientX: number; clientY: number }) => void;
   onViewChange?: (view: MapViewState) => void;
+  /** A drag (a press moved past DRAG_START_PX) started or ended: the host shows grabbing while it lasts. */
+  onDragChange?: (dragging: boolean) => void;
 }
 
 // ---- sprites, built once ----
@@ -107,9 +117,11 @@ export class MapView {
   private layout: ScreenMarker[] | null = null;
   private hoverText: string | null = null;
   private hoverIsHouse = false;
+  private hoverIsPin = false;
 
   private pose: { x: number; y: number; heading: number; outside: boolean } | null = null;
   private house: MapHouse | null = null;
+  private pins: readonly MapPin[] = [];
 
   private down: { id: number; x: number; y: number; lastX: number; lastY: number } | null = null;
   private dragging = false;
@@ -210,6 +222,17 @@ export class MapView {
   }
 
   /**
+   * The world pins, drawn after the markers and the house. They stay out of setMarkers, so the zoom bands never hide
+   * them. The caller passes a new list only when the pin store changed.
+   */
+  setPins(pins: readonly MapPin[]): void {
+    if (this.disposed) return;
+    this.pins = pins;
+    if (this.hoverIsPin) this.setHover(null);
+    this.markDirty();
+  }
+
+  /**
    * The player's pose in cell space. Marks the map dirty only when the marker moved at least 0.5 screen px,
    * turned at least 1 degree, or `outside` changed; smaller jitter is dropped without drifting (it is compared
    * with the last ACCEPTED pose). Indoors there is no marker and follow is suspended.
@@ -235,6 +258,8 @@ export class MapView {
     this.disposed = true;
     for (const l of this.listeners) this.canvas.removeEventListener(l.type, l.fn, l.opts);
     this.listeners.length = 0;
+    // A drag in progress ends with the view: the host must not keep showing grabbing.
+    if (this.dragging) { this.dragging = false; this.callbacks.onDragChange?.(false); }
     if (this.rafId !== null) { this.cafFn(this.rafId); this.rafId = null; }
     this.unsubStore();
     this.callbacks = {};
@@ -333,6 +358,7 @@ export class MapView {
       if (Math.hypot(p.x - d.x, p.y - d.y) <= DRAG_START_PX) return;
       this.dragging = true;
       this.setHover(null);
+      this.callbacks.onDragChange?.(true);
     }
     this.applyView(panBy(this.ctx, this.view, p.x - d.lastX, p.y - d.lastY));
     d.lastX = p.x;
@@ -340,12 +366,14 @@ export class MapView {
   };
 
   private endPress(): void {
-    if (this.dragging) this.lastDragEnd = this.nowFn();
+    const wasDragging = this.dragging;
+    if (wasDragging) this.lastDragEnd = this.nowFn();
     this.dragging = false;
     if (this.down) {
       try { this.canvas.releasePointerCapture?.(this.down.id); } catch { /* already released */ }
     }
     this.down = null;
+    if (wasDragging) this.callbacks.onDragChange?.(false);
   }
 
   private onPointerUp = (): void => { this.endPress(); };
@@ -355,10 +383,17 @@ export class MapView {
   private onClick = (e: MouseEvent): void => {
     if (this.nowFn() - this.lastDragEnd < CLICK_SUPPRESS_MS) { this.lastDragEnd = -Infinity; return; }
     const p = this.local(e);
-    this.callbacks.onClickCell?.(screenToGid(this.ctx, this.view, p.x, p.y));
+    this.callbacks.onClickCell?.(screenToGid(this.ctx, this.view, p.x, p.y), { clientX: e.clientX, clientY: e.clientY });
   };
 
   private hover(x: number, y: number): void {
+    const pin = this.pinAt(x, y);
+    if (pin) {
+      this.hoverIsHouse = false;
+      this.hoverIsPin = true;
+      this.setHover(pin.label);
+      return;
+    }
     const h = this.deps.houseLabel ? this.houseDrawn() : null;
     if (h && Math.hypot(x - h.x, y - h.y) <= HOUSE_HOVER_PX) {
       this.hoverIsHouse = true;
@@ -366,12 +401,13 @@ export class MapView {
       return;
     }
     this.hoverIsHouse = false;
+    this.hoverIsPin = false;
     const hit = hitTestMarker(this.getLayout(), x, y, 8);
     this.setHover(hit ? tooltipText(hit.marker) : null);
   }
 
   private setHover(text: string | null): void {
-    if (text === null) this.hoverIsHouse = false;
+    if (text === null) { this.hoverIsHouse = false; this.hoverIsPin = false; }
     if (text === this.hoverText) return;
     this.hoverText = text;
     this.callbacks.onHover?.(text);
@@ -405,6 +441,7 @@ export class MapView {
     for (const sm of shown) this.drawMarker(g, sm);
     for (const sm of shown) if (sm.label) this.drawLabel(g, sm);
     this.drawHouse(g);
+    this.drawPins(g);
     this.drawPlayer(g);
   }
 
@@ -474,6 +511,26 @@ export class MapView {
   private drawHouse(g: CanvasRenderingContext2D): void {
     const h = this.houseDrawn();
     if (h) g.drawImage(h.img, h.x - 8, h.y - 8, 16, 16);
+  }
+
+  /** The topmost pin within PIN_HOVER_PX of a screen point (a later pin is drawn over an earlier one). */
+  private pinAt(x: number, y: number): MapPin | null {
+    for (let i = this.pins.length - 1; i >= 0; i--) {
+      const pin = this.pins[i]!;
+      const p = cellToScreen(this.ctx, this.view, pin.cell.x, pin.cell.y);
+      if (Math.hypot(x - p.x, y - p.y) <= PIN_HOVER_PX) return pin;
+    }
+    return null;
+  }
+
+  private drawPins(g: CanvasRenderingContext2D): void {
+    for (const pin of this.pins) {
+      const p = cellToScreen(this.ctx, this.view, pin.cell.x, pin.cell.y);
+      if (p.x < -PIN_RADIUS_PX || p.y < -PIN_RADIUS_PX || p.x > this.ctx.vp.w + PIN_RADIUS_PX || p.y > this.ctx.vp.h + PIN_RADIUS_PX) continue;
+      g.beginPath(); g.arc(p.x, p.y, PIN_RADIUS_PX, 0, Math.PI * 2);
+      g.fillStyle = pin.color; g.fill();
+      g.lineWidth = 1.5; g.strokeStyle = INK; g.stroke();
+    }
   }
 
   private drawPlayer(g: CanvasRenderingContext2D): void {
