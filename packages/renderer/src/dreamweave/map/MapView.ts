@@ -1,0 +1,434 @@
+/**
+ * DreamWeave world map canvas viewport, shared by the Map panel (mode 'panel') and the pop-out World Map window
+ * (mode 'popout'). All view math (zoom, pan, follow, hit tests, marker layout, image placement) is
+ * mapViewModel.ts; this class only owns the canvas, the input handlers and the drawing.
+ *
+ * It draws ONLY when something changed, at most once per animation frame: every change calls markDirty(), which
+ * books one frame. An idle map costs nothing.
+ *
+ * Heading convention for setPlayerPose: radians clockwise from north (0 = up the screen), as a compass. The
+ * caller converts from the game's heading.
+ */
+import type { LandscapeMarker } from '../../ui/maps/landscapeMapModel.ts';
+import { wheelNotches } from '../../ui/wheelScroll.ts';
+import {
+  POPOUT_BANDS, PANEL_BANDS, cellToScreen, centerOn as vmCenterOn, clampView, follow, hitTestMarker, imageLevel, imageRect,
+  initialView, isPixelated, layoutMarkers, mapMarkers, markerVisible, panBy, rescalePanel, screenToGid, toggleLock, zoomAt,
+  type Cell, type MapMarker, type MapView as MapViewState, type ScreenMarker, type ViewContext,
+} from './mapViewModel.ts';
+import type { WorldMapImageStore } from './worldMapImage.ts';
+
+/** A drag starts once the pointer is more than this far (px) from where it went down. */
+export const DRAG_START_PX = 3;
+/** A click this soon after a drag ended is the drag's own and is swallowed. */
+const CLICK_SUPPRESS_MS = 400;
+const POSE_MIN_PX = 0.5;
+const POSE_MIN_RAD = Math.PI / 180;
+
+const INK = '#2a1c08';
+const HALO = '#f6e9c6';
+const COLOR = { outpost: '#e58a3a', lifestone: '#7fd0ff', portal: '#b77cf0', player: '#ffffff' };
+
+export interface MapViewDeps {
+  store: WorldMapImageStore;
+  /** The era table's markers (Town, Outpost, Lifestone and Portal are drawn; other types are ignored). */
+  markers: readonly LandscapeMarker[];
+  /** An icon by portal.dat id (the house icon); null while not available. */
+  image?: (id: number) => CanvasImageSource | null;
+  makeCanvas?: () => HTMLCanvasElement;
+  now?: () => number;
+  raf?: (cb: () => void) => number;
+  caf?: (id: number) => void;
+  dpr?: number;
+}
+
+export interface MapHouse { cell: Cell; iconId: number }
+
+export interface MapViewCallbacks {
+  onHover?: (text: string | null) => void;
+  onClickCell?: (gid: number | null) => void;
+  onViewChange?: (view: MapViewState) => void;
+}
+
+// ---- sprites, built once ----
+
+interface Sprites { body: Path2D; door: Path2D; pennant: Path2D }
+let sprites: Sprites | null | undefined;
+function getSprites(): Sprites | null {
+  if (sprites !== undefined) return sprites;
+  sprites = typeof Path2D === 'undefined' ? null : {
+    body: new Path2D('M2.5 15V6H4V3.5h2V6h1.2V3.5h1.6V6H10V3.5h2V6h1.5V15Z'),
+    door: new Path2D('M6.6 15v-3a1.4 1.4 0 0 1 2.8 0v3Z'),
+    pennant: new Path2D('M8 3.5V0.6l3 1.2-3 1.2'),
+  };
+  return sprites;
+}
+
+export function tooltipText(m: MapMarker): string {
+  return m.kind === 'Town' ? m.name : `${m.name} (${m.kind})`;
+}
+
+const sameView = (a: MapViewState, b: MapViewState): boolean => a.cx === b.cx && a.cy === b.cy && a.s === b.s && a.locked === b.locked;
+
+export class MapView {
+  readonly canvas: HTMLCanvasElement;
+  callbacks: MapViewCallbacks = {};
+
+  private ctx: ViewContext;
+  private view: MapViewState;
+  private markers: MapMarker[];
+  private readonly deps: MapViewDeps;
+  private readonly dpr: number;
+  private readonly nowFn: () => number;
+  private readonly rafFn: (cb: () => void) => number;
+  private readonly cafFn: (id: number) => void;
+  private g: CanvasRenderingContext2D | null = null;
+
+  private dirty = false;
+  private rafId: number | null = null;
+  private draws = 0;
+  private disposed = false;
+  private layout: ScreenMarker[] | null = null;
+  private hoverText: string | null = null;
+
+  private pose: { x: number; y: number; heading: number; outside: boolean } | null = null;
+  private house: MapHouse | null = null;
+
+  private down: { id: number; x: number; y: number; lastX: number; lastY: number } | null = null;
+  private dragging = false;
+  private lastDragEnd = -Infinity;
+
+  private readonly listeners: Array<{ type: string; fn: (e: Event) => void; opts: AddEventListenerOptions | boolean | undefined }> = [];
+  private readonly unsubStore: () => void;
+
+  constructor(ctx: ViewContext, deps: MapViewDeps) {
+    this.ctx = ctx;
+    this.deps = deps;
+    this.markers = mapMarkers(deps.markers);
+    this.view = initialView(ctx);
+    this.dpr = deps.dpr && deps.dpr > 0 ? deps.dpr : (typeof window !== 'undefined' && window.devicePixelRatio) || 1;
+    this.nowFn = deps.now ?? (() => performance.now());
+    this.rafFn = deps.raf ?? ((cb) => requestAnimationFrame(() => cb()));
+    this.cafFn = deps.caf ?? ((id) => cancelAnimationFrame(id));
+    this.canvas = (deps.makeCanvas ?? (() => document.createElement('canvas')))();
+    this.applyBacking();
+
+    this.listen('wheel', this.onWheel as (e: Event) => void, { passive: false });
+    this.listen('pointerdown', this.onPointerDown as (e: Event) => void);
+    this.listen('pointermove', this.onPointerMove as (e: Event) => void);
+    this.listen('pointerup', this.onPointerUp as (e: Event) => void);
+    this.listen('pointercancel', this.onPointerCancel as (e: Event) => void);
+    this.listen('pointerleave', this.onPointerLeave as (e: Event) => void);
+    this.listen('click', this.onClick as (e: Event) => void);
+
+    deps.store.acquire();
+    this.unsubStore = deps.store.onChange(() => this.markDirty());
+    this.markDirty();
+  }
+
+  // ---- public API ----
+
+  get drawCount(): number { return this.draws; }
+  getView(): MapViewState { return this.view; }
+  getContext(): ViewContext { return this.ctx; }
+
+  zoomIn(): void { this.applyView(zoomAt(this.ctx, this.view, this.buttonFactor())); }
+  zoomOut(): void { this.applyView(zoomAt(this.ctx, this.view, 1 / this.buttonFactor())); }
+
+  /** Lock follow on (centred on the player) or off. Locking needs an outdoor pose. */
+  toggleLock(): void {
+    if (!this.view.locked && !(this.pose && this.pose.outside)) return;
+    this.applyView(toggleLock(this.ctx, this.view, this.pose ?? { x: this.view.cx, y: this.view.cy }));
+  }
+
+  /** Centre on a cell (a search hit); releases the lock. */
+  centerOn(cell: Cell, minS?: number): void { this.applyView(vmCenterOn(this.ctx, this.view, cell, minS)); }
+
+  /** Set the view (restoring a saved one), clamped. Does not fire onViewChange. */
+  setView(v: MapViewState): void {
+    this.view = clampView(this.ctx, v, this.view);
+    this.invalidate();
+  }
+
+  /**
+   * The viewport changed size. The panel keeps its z through rescalePanel (its drawn map width is the new width,
+   * unless `mapW` says otherwise).
+   */
+  resize(w: number, h: number, mapW?: number): void {
+    const old = this.ctx;
+    this.ctx = old.mode === 'panel' ? { mode: 'panel', vp: { w, h }, mapW: mapW ?? w } : { mode: 'popout', vp: { w, h } };
+    if (old.mode === 'panel') this.view = rescalePanel(old.mapW, this.ctx, this.view);
+    else this.view = clampView(this.ctx, this.view, this.view);
+    this.applyBacking();
+    this.notifyView();
+    this.invalidate();
+  }
+
+  setMarkers(markers: readonly LandscapeMarker[]): void {
+    this.markers = mapMarkers(markers);
+    this.invalidate();
+  }
+
+  setHouse(house: MapHouse | null): void {
+    this.house = house;
+    this.markDirty();
+  }
+
+  /**
+   * The player's pose in cell space. Marks the map dirty only when the marker moved at least 0.5 screen px,
+   * turned at least 1 degree, or `outside` changed; smaller jitter is dropped without drifting (it is compared
+   * with the last ACCEPTED pose). Indoors there is no marker and follow is suspended.
+   */
+  setPlayerPose(cellX: number, cellY: number, headingRad: number, outside: boolean): void {
+    if (this.disposed || !Number.isFinite(cellX) || !Number.isFinite(cellY) || !Number.isFinite(headingRad)) return;
+    const p = this.pose;
+    if (p && p.outside === outside) {
+      const movedPx = Math.hypot(cellX - p.x, cellY - p.y) * this.view.s;
+      const turned = Math.abs(((headingRad - p.heading + 3 * Math.PI) % (2 * Math.PI)) - Math.PI);
+      if (movedPx < POSE_MIN_PX && turned < POSE_MIN_RAD) return;
+    }
+    this.pose = { x: cellX, y: cellY, heading: headingRad, outside };
+    if (outside) {
+      const next = follow(this.ctx, this.view, { x: cellX, y: cellY });
+      if (!sameView(next, this.view)) { this.view = next; this.layout = null; this.notifyView(); }
+    }
+    this.markDirty();
+  }
+
+  dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    for (const l of this.listeners) this.canvas.removeEventListener(l.type, l.fn, l.opts);
+    this.listeners.length = 0;
+    if (this.rafId !== null) { this.cafFn(this.rafId); this.rafId = null; }
+    this.unsubStore();
+    this.deps.store.setNeedsFull(this, false);
+    this.deps.store.release();
+  }
+
+  // ---- internals ----
+
+  private buttonFactor(): number {
+    return this.ctx.mode === 'panel' ? PANEL_BANDS.buttonFactor : POPOUT_BANDS.buttonFactor;
+  }
+
+  private listen(type: string, fn: (e: Event) => void, opts?: AddEventListenerOptions): void {
+    this.canvas.addEventListener(type, fn, opts);
+    this.listeners.push({ type, fn, opts });
+  }
+
+  private applyBacking(): void {
+    const { w, h } = this.ctx.vp;
+    this.canvas.width = Math.max(1, Math.round(w * this.dpr));
+    this.canvas.height = Math.max(1, Math.round(h * this.dpr));
+    if (this.canvas.style) { this.canvas.style.width = `${w}px`; this.canvas.style.height = `${h}px`; }
+  }
+
+  private notifyView(): void { this.callbacks.onViewChange?.(this.view); }
+
+  private applyView(next: MapViewState): void {
+    if (sameView(next, this.view)) return;
+    this.view = next;
+    this.invalidate();
+    this.notifyView();
+  }
+
+  private invalidate(): void { this.layout = null; this.markDirty(); }
+
+  private markDirty(): void {
+    if (this.disposed) return;
+    this.dirty = true;
+    if (this.rafId !== null) return;
+    this.rafId = this.rafFn(() => this.frame());
+  }
+
+  private frame(): void {
+    this.rafId = null;
+    if (this.disposed || !this.dirty) return;
+    this.dirty = false;
+    this.draw();
+  }
+
+  private getLayout(): ScreenMarker[] {
+    return this.layout ??= layoutMarkers(this.ctx, this.view, this.markers);
+  }
+
+  private local(e: MouseEvent): { x: number; y: number } {
+    const r = this.canvas.getBoundingClientRect();
+    return { x: e.clientX - r.left, y: e.clientY - r.top };
+  }
+
+  // ---- input ----
+
+  private onWheel = (e: WheelEvent): void => {
+    // Consumed: the wheel over the map zooms the map, never the game camera.
+    e.preventDefault();
+    e.stopPropagation();
+    const notches = wheelNotches(e);
+    if (notches === 0) return;
+    const wf = this.ctx.mode === 'panel' ? PANEL_BANDS.wheelFactor : POPOUT_BANDS.wheelFactor;
+    const p = this.local(e);
+    this.applyView(zoomAt(this.ctx, this.view, wf ** -notches, p.x, p.y));
+  };
+
+  private onPointerDown = (e: PointerEvent): void => {
+    if (e.button !== undefined && e.button !== 0) return;
+    const p = this.local(e);
+    this.down = { id: e.pointerId, x: p.x, y: p.y, lastX: p.x, lastY: p.y };
+    this.dragging = false;
+    try { this.canvas.setPointerCapture?.(e.pointerId); } catch { /* not capturable: drags still work inside the canvas */ }
+  };
+
+  private onPointerMove = (e: PointerEvent): void => {
+    const p = this.local(e);
+    const d = this.down;
+    if (!d) { this.hover(p.x, p.y); return; }
+    if (!this.dragging) {
+      if (Math.hypot(p.x - d.x, p.y - d.y) <= DRAG_START_PX) return;
+      this.dragging = true;
+      this.setHover(null);
+    }
+    this.applyView(panBy(this.ctx, this.view, p.x - d.lastX, p.y - d.lastY));
+    d.lastX = p.x;
+    d.lastY = p.y;
+  };
+
+  private endPress(): void {
+    if (this.dragging) this.lastDragEnd = this.nowFn();
+    this.dragging = false;
+    if (this.down) {
+      try { this.canvas.releasePointerCapture?.(this.down.id); } catch { /* already released */ }
+    }
+    this.down = null;
+  }
+
+  private onPointerUp = (): void => { this.endPress(); };
+  private onPointerCancel = (): void => { this.endPress(); };
+  private onPointerLeave = (): void => { if (!this.down) this.setHover(null); };
+
+  private onClick = (e: MouseEvent): void => {
+    if (this.nowFn() - this.lastDragEnd < CLICK_SUPPRESS_MS) { this.lastDragEnd = -Infinity; return; }
+    const p = this.local(e);
+    this.callbacks.onClickCell?.(screenToGid(this.ctx, this.view, p.x, p.y));
+  };
+
+  private hover(x: number, y: number): void {
+    const hit = hitTestMarker(this.getLayout(), x, y, 8);
+    this.setHover(hit ? tooltipText(hit.marker) : null);
+  }
+
+  private setHover(text: string | null): void {
+    if (text === this.hoverText) return;
+    this.hoverText = text;
+    this.callbacks.onHover?.(text);
+  }
+
+  // ---- drawing ----
+
+  private draw(): void {
+    const g = this.g ??= this.canvas.getContext('2d');
+    if (!g) return;
+    this.draws++;
+    const { ctx, view } = this;
+    const { w, h } = ctx.vp;
+    const store = this.deps.store;
+
+    store.setNeedsFull(this, imageLevel(view.s, this.dpr) === 'full');
+
+    g.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+    g.clearRect(0, 0, w, h);
+
+    const bm = store.bitmapFor(imageLevel(view.s, this.dpr));
+    if (bm) {
+      const r = imageRect(ctx, view);
+      g.imageSmoothingEnabled = !(ctx.mode === 'popout' && isPixelated(view.s));
+      g.drawImage(bm, r.x, r.y, r.w, r.w);
+    }
+
+    const shown = this.getLayout();
+    for (const sm of shown) this.drawMarker(g, sm);
+    for (const sm of shown) if (sm.label) this.drawLabel(g, sm);
+    this.drawHouse(g);
+    this.drawPlayer(g);
+  }
+
+  private drawMarker(g: CanvasRenderingContext2D, sm: ScreenMarker): void {
+    const { x, y, size } = sm;
+    switch (sm.marker.kind) {
+      case 'Town': {
+        const sp = getSprites();
+        if (!sp) { g.fillStyle = '#f2cd5c'; g.fillRect(x - size / 2, y - size / 2, size, size); return; }
+        g.save();
+        g.translate(x - size / 2, y - size / 2);
+        g.scale(size / 16, size / 16);
+        g.fillStyle = '#f2cd5c'; g.strokeStyle = INK; g.lineWidth = 1.3;
+        g.fill(sp.body); g.stroke(sp.body);
+        g.fillStyle = INK;
+        g.fill(sp.door);
+        g.fillStyle = '#b8322a'; g.lineWidth = 0.6;
+        g.fill(sp.pennant); g.stroke(sp.pennant);
+        g.restore();
+        return;
+      }
+      case 'Outpost':
+        g.beginPath(); g.arc(x, y, size / 2, 0, Math.PI * 2);
+        g.fillStyle = COLOR.outpost; g.fill();
+        g.lineWidth = 1; g.strokeStyle = INK; g.stroke();
+        return;
+      case 'Lifestone': {
+        const r = size / 2;
+        g.beginPath(); g.moveTo(x, y - r); g.lineTo(x + r, y); g.lineTo(x, y + r); g.lineTo(x - r, y); g.closePath();
+        g.fillStyle = COLOR.lifestone; g.fill();
+        g.lineWidth = 1; g.strokeStyle = INK; g.stroke();
+        return;
+      }
+      case 'Portal':
+        g.beginPath(); g.arc(x, y, size / 2 - 1, 0, Math.PI * 2);
+        g.lineWidth = 2; g.strokeStyle = COLOR.portal; g.stroke();
+        return;
+    }
+  }
+
+  private drawLabel(g: CanvasRenderingContext2D, sm: ScreenMarker): void {
+    const l = sm.label!;
+    g.font = `${l.size}px sans-serif`;
+    g.textAlign = 'center';
+    g.textBaseline = 'middle';
+    g.lineJoin = 'round';
+    g.lineWidth = 3;
+    g.strokeStyle = HALO;
+    g.strokeText(sm.marker.name, l.x + l.w / 2, l.y + l.h / 2);
+    g.fillStyle = INK;
+    g.fillText(sm.marker.name, l.x + l.w / 2, l.y + l.h / 2);
+  }
+
+  private drawHouse(g: CanvasRenderingContext2D): void {
+    const hs = this.house;
+    if (!hs || !this.deps.image || !markerVisible(this.ctx, this.view.s, 'Outpost')) return;
+    const img = this.deps.image(hs.iconId);
+    if (!img) return;
+    const p = cellToScreen(this.ctx, this.view, hs.cell.x, hs.cell.y);
+    if (p.x < -16 || p.y < -16 || p.x > this.ctx.vp.w + 16 || p.y > this.ctx.vp.h + 16) return;
+    g.drawImage(img, p.x - 8, p.y - 8, 16, 16);
+  }
+
+  private drawPlayer(g: CanvasRenderingContext2D): void {
+    const pl = this.pose;
+    if (!pl || !pl.outside) return;
+    const p = cellToScreen(this.ctx, this.view, pl.x, pl.y);
+    if (p.x < -12 || p.y < -12 || p.x > this.ctx.vp.w + 12 || p.y > this.ctx.vp.h + 12) return;
+    if (this.ctx.mode === 'panel') {
+      g.beginPath(); g.arc(p.x, p.y, 5, 0, Math.PI * 2);
+      g.lineWidth = 2.5; g.strokeStyle = INK; g.stroke();
+      g.lineWidth = 1.5; g.strokeStyle = COLOR.player; g.stroke();
+      return;
+    }
+    g.save();
+    g.translate(p.x, p.y);
+    g.rotate(pl.heading);
+    g.beginPath(); g.moveTo(0, -8); g.lineTo(5.5, 6); g.lineTo(0, 3); g.lineTo(-5.5, 6); g.closePath();
+    g.fillStyle = COLOR.player; g.fill();
+    g.lineWidth = 1.5; g.lineJoin = 'round'; g.strokeStyle = INK; g.stroke();
+    g.restore();
+  }
+}
