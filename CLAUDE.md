@@ -59,6 +59,12 @@ Read `NOTICE.md` for what this fork is and is not.
   THROWAWAY worktree at the same base, run it, and compare the failing-file SETS (not the counts - the JSON
   reporter's suite count differs from the console's file count).
 - Never `git stash` to get a baseline: the stash stack is shared across worktrees and other sessions.
+- Mutation-test in the worktree itself: back up the file with `cp`, mutate, run the test, restore by copy (never
+  `git checkout`). Do not use a scratch copy with a symlinked `node_modules` for it: the `@ac/*` workspace links
+  in `node_modules/@ac/` are relative (`../../packages/<name>`), so through a symlinked `node_modules` every
+  `@ac/*` import resolves to the ORIGINAL worktree's source, and a mutation made in the copy is never loaded.
+  The test then passes and the mutation reads as "survived" (or a missing-wiring check reads as proven) for the
+  wrong reason. A scratch copy is valid only with its own `npm ci`.
 - Every vitest run passes a machine-wide lock and a free-memory gate (`tests/_harness/suite-guard.ts`), so
   even a single-file run can wait behind another session's full run. `ACJS_TEST_LOCK=0` skips both; use it
   only for targeted single files, never for full runs on a shared machine.
