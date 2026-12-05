@@ -207,35 +207,97 @@ describe.skipIf(!haveDat)('the local player\'s heading follows the motion table\
   });
 });
 
-describe.skipIf(!haveDat)('every press order of W, Z, D: what the motion table does to the heading (a MODEL pin, not a retail capture)', () => {
-  // Heading rate (rad/s, + = right) over 30 frames after each key goes down and after each goes up, in press order, run.
-  // These are what MotionTableState (GetObjectSequence @ 00522860 / re_modify @ 005222e0 / StopSequenceMotion @ 00522fc0 as
-  // written) gives; retail's own capture holds only the order W, Z, D (sweep-triple-W?? and X?? orders). A row that
-  // disagrees with a future retail capture of that order means the model has a gap: change the row with the model, not
-  // the other way round. R = the rate of one held run turn (2.25).
+describe.skipIf(!haveDat)('every press order of W, Z, D: the table\'s omega, and the heading that reads it only while a turn key is held (MODEL pins, not retail captures)', () => {
+  // Over 30 frames after each key goes down and after each goes up (in press order), run. R = one held run turn, 2.25 rad/s.
+  //  - TABLE: the motion table's own turn rate (-omega.z, + = right), what MotionTableState (GetObjectSequence @ 00522860 /
+  //    re_modify @ 005222e0 / StopSequenceMotion @ 00522fc0 as written) gives. Retail's own capture holds only the order
+  //    W, Z, D (sweep-triple-W?? and X?? orders); a row that disagrees with a future retail capture of that order means
+  //    the model has a gap: change the row with the model, not the other way round.
+  //  - HEAD: the heading rate. Owner ruling 2026-12-04: the table steers only WHILE a turn key is held, so a turn the
+  //    table keeps after D went up (a ghost) turns nothing. HEAD = TABLE while D is down, 0 after D is released.
   const R = TURN_OMEGA * 1.5;
-  const ORDERS: Array<[string[], number[], number[]]> = [
-    // [press order, rate after each press, rate after each release (in press order)]
-    [['KeyW', 'KeyZ', 'KeyD'], [0, 0, R], [R, R, 0]],
-    [['KeyW', 'KeyD', 'KeyZ'], [0, R, R], [2 * R, R, 0]], // W up: the turn doubles; D up: the turn goes on with no turn key
-    [['KeyD', 'KeyW', 'KeyZ'], [R, R, R], [0, 0, 0]],
-    [['KeyD', 'KeyZ', 'KeyW'], [R, R, 2 * R], [R, R, 0]], // W down: the turn doubles; D and Z up: the turn goes on with no turn key
-    [['KeyZ', 'KeyD', 'KeyW'], [0, R, 0], [0, -R, 0]], // W down: the turn is dropped (the trigger case); D up: the body turns LEFT
-    [['KeyZ', 'KeyW', 'KeyD'], [0, 0, R], [R, R, 0]],
+  type Row = { order: string[]; tableDown: number[]; tableUp: number[]; headUp: number[] };
+  const ORDERS: Row[] = [
+    { order: ['KeyW', 'KeyZ', 'KeyD'], tableDown: [0, 0, R], tableUp: [R, R, 0], headUp: [R, R, 0] },
+    // W up: the table doubles the turn (D still down: heading doubles); D up: the table keeps a turn (heading: none)
+    { order: ['KeyW', 'KeyD', 'KeyZ'], tableDown: [0, R, R], tableUp: [2 * R, R, 0], headUp: [2 * R, 0, 0] },
+    { order: ['KeyD', 'KeyW', 'KeyZ'], tableDown: [R, R, R], tableUp: [0, 0, 0], headUp: [0, 0, 0] },
+    // W down: the table doubles the turn (heading doubles with D down); D and Z up: the table keeps a turn (heading: none)
+    { order: ['KeyD', 'KeyZ', 'KeyW'], tableDown: [R, R, 2 * R], tableUp: [R, R, 0], headUp: [0, 0, 0] },
+    // W down: the table drops the turn (the reported case: heading frozen); D up: the table turns LEFT (heading: none)
+    { order: ['KeyZ', 'KeyD', 'KeyW'], tableDown: [0, R, 0], tableUp: [0, -R, 0], headUp: [0, 0, 0] },
+    { order: ['KeyZ', 'KeyW', 'KeyD'], tableDown: [0, 0, R], tableUp: [R, R, 0], headUp: [R, R, 0] },
   ];
-  for (const [order, down, up] of ORDERS) {
-    it(`${order.map((k) => k[3]).join(', ')}: rate after each press ${down.join(' / ')}, after each release ${up.join(' / ')}`, () => {
-      const { cam, tick } = makeRig();
-      const rate = () => { const y = cam.playerYaw; tick(30); return (cam.playerYaw - y) / (30 * FRAME); };
+  for (const { order, tableDown, tableUp, headUp } of ORDERS) {
+    const name = order.map((k) => k[3]).join(', ');
+    const run = () => {
+      const { mm, cam, tick } = makeRig();
+      const phase = () => { const y = cam.playerYaw; tick(30); return { head: (cam.playerYaw - y) / (30 * FRAME), table: -mm.motionTableState!.omega.z }; };
       tick(2);
-      const gotDown: number[] = [];
-      const gotUp: number[] = [];
-      for (const k of order) { cam.handleKeyDown(k, false, false); tick(3); gotDown.push(rate()); }
-      for (const k of order) { cam.handleKeyUp(k); tick(3); gotUp.push(rate()); }
-      down.forEach((v, i) => expect(gotDown[i], `press ${i + 1}`).toBeCloseTo(v, 3));
-      up.forEach((v, i) => expect(gotUp[i], `release ${i + 1}`).toBeCloseTo(v, 3));
+      const down: Array<{ head: number; table: number }> = [];
+      const up: Array<{ head: number; table: number }> = [];
+      for (const k of order) { cam.handleKeyDown(k, false, false); tick(3); down.push(phase()); }
+      for (const k of order) { cam.handleKeyUp(k); tick(3); up.push(phase()); }
+      return { down, up };
+    };
+    it(`${name}: the table's rate after each press ${tableDown.join(' / ')}, after each release ${tableUp.join(' / ')}`, () => {
+      const { down, up } = run();
+      tableDown.forEach((v, i) => expect(down[i].table, `press ${i + 1}`).toBeCloseTo(v, 3));
+      tableUp.forEach((v, i) => expect(up[i].table, `release ${i + 1}`).toBeCloseTo(v, 3));
+    });
+    it(`${name}: the heading rate after each press ${tableDown.join(' / ')}, after each release ${headUp.join(' / ')}`, () => {
+      const { down, up } = run();
+      tableDown.forEach((v, i) => expect(down[i].head, `press ${i + 1}`).toBeCloseTo(v, 3)); // D is down from its press on, and 0 before it
+      headUp.forEach((v, i) => expect(up[i].head, `release ${i + 1}`).toBeCloseTo(v, 3));
     });
   }
+
+  for (const order of [['KeyZ', 'KeyD', 'KeyW'], ['KeyW', 'KeyD', 'KeyZ']]) {
+    it(`${order.map((k) => k[3]).join(', ')}: after D is released the heading is constant for 120 frames, though the table still turns`, () => {
+      const { mm, cam, tick } = makeRig();
+      tick(2);
+      for (const k of order) { cam.handleKeyDown(k, false, false); tick(3); }
+      // Release in an order that leaves the table's ghost: W first for W, D, Z; just D for Z, D, W.
+      if (order[0] === 'KeyW') cam.handleKeyUp('KeyW');
+      tick(3);
+      cam.handleKeyUp('KeyD');
+      tick(3);
+      expect(Math.abs(mm.motionTableState!.omega.z), 'the table keeps a turn').toBeCloseTo(R, 3);
+      const y = cam.playerYaw;
+      tick(120);
+      expect(cam.isTurningLeft || cam.isTurningRight).toBe(false);
+      expect(cam.playerYaw).toBe(y);
+    });
+  }
+
+  it('Z, D, W, D released, then a jump and a landing: no ghost turn in the air or after the landing', () => {
+    const { mm, anim, cam, tick } = makeRig();
+    tick(2);
+    for (const k of ['KeyZ', 'KeyD', 'KeyW']) { cam.handleKeyDown(k, false, false); tick(3); }
+    cam.handleKeyUp('KeyD');
+    tick(3);
+    const y = cam.playerYaw;
+    anim.leaveGround();
+    tick(30);
+    anim.onLanded();
+    tick(60);
+    expect(cam.playerYaw).toBe(y);
+    expect(mm.motionTableState).not.toBeNull();
+  });
+
+  it('a turn key pressed later picks up the table\'s real omega, not a constant (Z, D, W, D up, D down again)', () => {
+    const { mm, cam, tick } = makeRig();
+    tick(2);
+    for (const k of ['KeyZ', 'KeyD', 'KeyW']) { cam.handleKeyDown(k, false, false); tick(3); }
+    cam.handleKeyUp('KeyD'); tick(3); // the table keeps a left turn, the heading does not read it
+    cam.handleKeyDown('KeyD', false, false); tick(3);
+    const table = -mm.motionTableState!.omega.z;
+    const y = cam.playerYaw;
+    tick(30);
+    const head = (cam.playerYaw - y) / (30 * FRAME);
+    expect(head).toBeCloseTo(table, 3);
+    expect(Math.abs(table), 'the model gives no turn here; a constant rate would give 2.25').toBeLessThan(1e-9);
+  });
 });
 
 describe.skipIf(!haveDat)('a posture or state emote refuses the turn (GetObjectSequence @ 00522860: the substate cycle has bitfield & 1)', () => {

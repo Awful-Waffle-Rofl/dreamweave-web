@@ -1504,18 +1504,22 @@ export class CameraController {
     const keyTurnRight = turnHead === 'KeyD';
     if (keyTurnLeft || keyTurnRight || this.mouseTurn) this.headTurnRemaining = 0;
     // Retail turns the body by the sequence's omega (CSequence::apply_physics
-    // @ 00524ab0) whichever keys are down: a held turn the motion table dropped
-    // (re_modify @ 005222e0: Z, D, X) turns nothing, and a modifier it kept
-    // after its key went up goes on turning. The table's rate decides while
+    // @ 00524ab0): a held turn the motion table dropped (re_modify @ 005222e0:
+    // Z, D, X) turns nothing, a doubled one turns twice as fast. Owner ruling
+    // 2026-12-04: only WHILE a turn key is held. The table keeps its own state
+    // (MotionTableState) whatever the heading does, so a modifier it keeps
+    // after the key went up (a ghost) steers nothing, and a turn key pressed
+    // later picks up the table's real omega. The table's rate decides while
     // the table state exists and no server move or TurnToHeading (their own
     // turn below / in main.ts) is in charge; the constant key rate stands in
-    // without one.
-    // The mouse turn (its own rate, below) makes the table turn too, so the
-    // table's omega must not be added on top of it.
-    const omega = this._controlledByServer || this.headTurnRemaining !== 0 || this.mouseTurn ? null : this.turnOmega?.() ?? null;
-    if (omega !== null) this.playerYaw -= omega * dt;
-    else if (keyTurnLeft) this.playerYaw -= turnRate * dt;
-    else if (keyTurnRight) this.playerYaw += turnRate * dt;
+    // without one. The mouse turn (its own rate, below) makes the table turn
+    // too, so the table's omega must not be added on top of it.
+    if (keyTurnLeft || keyTurnRight) {
+      const omega = this._controlledByServer || this.headTurnRemaining !== 0 || this.mouseTurn ? null : this.turnOmega?.() ?? null;
+      if (omega !== null) this.playerYaw -= omega * dt;
+      else if (keyTurnLeft) this.playerYaw -= turnRate * dt;
+      else this.playerYaw += turnRate * dt;
+    }
     if (this.mouseTurn) {
       // MovePlayer(turn, 1, speed, 1, 1): hold key Run (param_5 = 1), so the
       // run turn factor applies at the mouse speed.
@@ -1594,9 +1598,9 @@ export class CameraController {
    * The keyboard turn rate the player's motion table holds, rad/s about the
    * vertical axis in the table's sign (TurnRight negative): the sequence
    * omega CSequence::apply_physics @ 00524ab0 turns the body by (see
-   * player/LocalSequenceStep.createLocalTurnOmega), whether or not a turn key is
-   * down. null = no table state yet (or in the air, or dead): the held turn
-   * key's constant BASE_TURN_RATE stands in. The mouse turn, TurnToHeading
+   * player/LocalSequenceStep.createLocalTurnOmega), read only while a turn key
+   * is held (owner ruling 2026-12-04). null = no table state yet (or in the
+   * air, or dead): the held turn key's constant BASE_TURN_RATE stands in. The mouse turn, TurnToHeading
    * and a server move keep their own rates.
    */
   turnOmega: (() => number | null) | null = null;
