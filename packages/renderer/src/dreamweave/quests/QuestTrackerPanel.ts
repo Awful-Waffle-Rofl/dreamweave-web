@@ -18,6 +18,8 @@ const WIDTH = QUEST_TRACKER_WIDTH;
 /** Gap under the radar, and the right margin shared with the Pins panel. */
 const DOCK_GAP = 8;
 const DOCK_RIGHT = QUEST_TRACKER_DOCK_RIGHT;
+/** Mark complete re-enables after this long with no tracker update, so a reply that never arrives cannot leave it greyed for good. */
+export const DONE_TIMEOUT_MS = 5000;
 
 export interface QuestTrackerPanelDeps {
   untrack(): void;
@@ -78,6 +80,10 @@ export class QuestTrackerPanel {
   /** Mark complete was clicked and no tracker update has arrived since (doneRev is the store revision at the click). */
   private doneBusy = false;
   private doneRev = -1;
+  private doneAtMs = 0;
+  /** The newest store revision and clock update() has seen, so a click is stamped with what the panel last knew. */
+  private seenRevision = -1;
+  private seenNowMs = 0;
   /** Bumped whenever the Pin show/hide choice changes, so a poller (the map) can compare cheaply. */
   pinRevision = 0;
   private lastView: TrackerView | null = null;
@@ -192,7 +198,13 @@ export class QuestTrackerPanel {
    */
   update(nowMs: number, revision: number, build: () => TrackerView): void {
     this.applyDock(); // the radar or the Pins panel may have moved, or the window resized, with no store change
-    if (this.doneBusy && revision !== this.doneRev) this.doneBusy = false; // an update arrived: the click was answered
+    this.seenRevision = revision;
+    this.seenNowMs = nowMs;
+    // An update arrived (the click was answered), or none did in time (the reply was lost): either way the button is live again.
+    if (this.doneBusy && (revision !== this.doneRev || nowMs - this.doneAtMs >= DONE_TIMEOUT_MS)) {
+      this.doneBusy = false;
+      this.lastRevision = -1; // a timeout changes no store revision: force the redraw that re-enables the button
+    }
     const changed = revision !== this.lastRevision;
     if (!changed && !(this.root && this.lastView && trackerNeedsTick(this.lastView) && nowMs - this.lastDrawMs >= QUEST_TRACKER_REFRESH_MS)) return;
     const view = build();
@@ -293,12 +305,13 @@ export class QuestTrackerPanel {
   private sendDone(): void {
     if (this.doneBusy) return;
     this.doneBusy = true;
-    this.doneRev = this.lastRevision;
+    this.doneRev = this.seenRevision;
+    this.doneAtMs = this.seenNowMs;
     if (!this.deps.done()) this.doneBusy = false; // not sent, so no reply is coming: leave the button live
     if (this.lastView) this.render(this.lastView);
   }
 
-  /** The pin line and its Hide pin / Show pin toggle, on a row of its own so the button row above never wraps. */
+  /** The pin line and its Hide pin / Show pin toggle, on a row of its own so the pin line keeps a row of its own. */
   private buildPinRow(line: { text: string; unreachable: boolean }): HTMLElement {
     const row = this.el('div', 'dwqt-pin');
     const text = this.el('span', `dwqt-pin-text${line.unreachable ? ' dwqt-unreachable' : ''}`, line.text);

@@ -2,6 +2,8 @@
  * DreamWeave quest tracker C2: the overlay's view model (steps, counters, cooldown, states), the quest log's view model
  * (paging, badges), both panels on a happy-dom document, and the two keybinds (Ctrl+K tracker, Ctrl+J log).
  */
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { loadDomWindow } from './_harness/dom.js';
 import type { LogEntry, TrackerQuest, TrackerStep } from '../packages/renderer/src/dreamweave/quests/questTracker.js';
@@ -11,7 +13,7 @@ import {
   ON_COOLDOWN_TEXT, openWikiUrl, parseTrackerUi, safeWikiUrl, trackerAutoShows, type TrackerUiState,
 } from '../packages/renderer/src/dreamweave/quests/questTrackerPanelModel.js';
 import { LOG_LOADING_TEXT, LOG_RETRY_TEXT, buildLogView, levelRangeText, logBadges } from '../packages/renderer/src/dreamweave/quests/questLogPanelModel.js';
-import { QUEST_TRACKER_ROOT_ID, QuestTrackerPanel, type QuestTrackerPanelDeps } from '../packages/renderer/src/dreamweave/quests/QuestTrackerPanel.js';
+import { DONE_TIMEOUT_MS, QUEST_TRACKER_ROOT_ID, QuestTrackerPanel, type QuestTrackerPanelDeps } from '../packages/renderer/src/dreamweave/quests/QuestTrackerPanel.js';
 import { QUEST_LOG_ROOT_ID, QuestLogPanel } from '../packages/renderer/src/dreamweave/quests/QuestLogPanel.js';
 import {
   CLIENT_ACTION_INPUT_MAP, CLIENT_KEYBIND_ACTIONS, PINS_PANEL_ACTION, PIN_TARGET_ACTION, QUEST_LOG_ACTION, QUEST_TRACKER_ACTION,
@@ -277,6 +279,40 @@ describe('QuestTrackerPanel DOM', () => {
     panel.update(3000, 4, () => questView({ complete: true, manualFinish: false }, [step({ state: 'done' })]));
     expect(btn(root()!, 'Mark complete')).toBeNull();
     expect(calls.filter((c) => c === 'done').length).toBe(2);
+  });
+  it('Mark complete re-enables after 5 s with no update (a lost reply), and not before', async () => {
+    const { panel, root, doneSends } = await make();
+    panel.update(1000, 1, () => questView({ manualFinish: true }));
+    click(btn(root()!, 'Mark complete'));
+    expect(doneSends()).toBe(1);
+    panel.update(1000 + DONE_TIMEOUT_MS - 1, 1, () => questView({ manualFinish: true }));
+    expect((btn(root()!, 'Mark complete') as HTMLButtonElement).disabled).toBe(true);
+    panel.update(1000 + DONE_TIMEOUT_MS + 1000, 1, () => questView({ manualFinish: true }));
+    expect((btn(root()!, 'Mark complete') as HTMLButtonElement).disabled).toBe(false);
+  });
+  it('a store change between frames does not clear a click made before the next frame (the click is stamped with the newest revision seen)', async () => {
+    const { panel, root, doneSends } = await make();
+    panel.update(0, 1, () => questView({ manualFinish: true }));
+    panel.update(16, 2, () => questView({ manualFinish: true }));
+    click(btn(root()!, 'Mark complete'));
+    expect(doneSends()).toBe(1);
+    panel.update(32, 2, () => questView({ manualFinish: true })); // same revision as the click: still waiting
+    expect((btn(root()!, 'Mark complete') as HTMLButtonElement).disabled).toBe(true);
+    panel.update(48, 3, () => questView({ manualFinish: true })); // the reply
+    expect((btn(root()!, 'Mark complete') as HTMLButtonElement).disabled).toBe(false);
+  });
+  it('the handler refuses a second send while busy, even when a stale button still fires', async () => {
+    const { panel, root, doneSends } = await make();
+    panel.update(0, 1, () => questView({ manualFinish: true }));
+    const stale = btn(root()!, 'Mark complete') as HTMLButtonElement; // the node a stale listener would belong to
+    click(stale);
+    stale.disabled = false; // as if the DOM node were stale and enabled
+    click(stale);
+    expect(doneSends()).toBe(1);
+  });
+  it('main.ts wires the panel done dep to the feed done() (source pin)', () => {
+    const src = readFileSync(resolve(__dirname, '../packages/renderer/src/main.ts'), 'utf8');
+    expect(src).toContain('done: () => questTrackerFeed.done(),');
   });
   it('Mark complete is not offered on a complete quest even if the bit lingers', async () => {
     const { panel, root } = await make();
