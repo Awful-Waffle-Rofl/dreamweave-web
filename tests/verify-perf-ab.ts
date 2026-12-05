@@ -359,6 +359,25 @@ describe('--aa', () => {
   const aaDeps = (f: Fake, store: ReturnType<typeof aaStore>) => ({ scenarios: SC, runSession: f.runner, floors: store, machine: 'm', buildEnv: 'be', origin: ORIGIN, settingsHash, comparePixels: (a: Buffer, b: Buffer) => (a.equals(b) ? 0 : 2), now: () => NOW, log: () => undefined });
   const AA = { base: 'basesha', label: 'aa', sessionsPerArm: 3, pool: 10, budgetMs: 1e12, noPixels: true, seed: 3 };
 
+  it('saves the pool after EVERY session: a run killed mid-way (the next session never returns) leaves the completed sessions in the floor file, and the final file is unchanged in shape', async () => {
+    const store = aaStore();
+    const key = floorKey({ machine: 'm', scenario: SC[0].name, settingsHash: settingsHash(SC[0]), buildEnv: 'be', sessionsPerArm: 3 });
+    const inner = fake([0, 0]);
+    const stored: number[] = [];
+    const watching = { ...inner, runner: (req: SessionRequest) => { stored.push(store.read(key)?.sessions.length ?? 0); return inner.runner(req); } };
+    const { result } = await runAa(AA, aaDeps(watching as Fake, store));
+    // before session i is requested, sessions 0..i-1 are already in the store
+    expect(stored).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
+    const file = store.read(key)!;
+    expect(file.sessions).toHaveLength(10);
+    expect(file.sessionWalls).toHaveLength(10);
+    expect(new Set(file.sessions.map((x) => x.at)).size).toBe(1);
+    expect(result.floors[SC[0].name].extended).toBe(false);
+    // a second run that extends reports extended from the START state
+    const r2 = await runAa({ ...AA, pool: 12 }, aaDeps(fake([0, 0]), store));
+    expect(r2.result.floors[SC[0].name]).toMatchObject({ sessions: 12, extended: true });
+  });
+
   it('builds a floor from base-vs-base sessions: pool of 10, a real perf-stats floor, every session on the base sha', async () => {
     const f = fake([0, 0]);
     const store = aaStore();
@@ -936,7 +955,8 @@ describe('F10 / F11: locks and floor files', () => {
       lock: async <T,>(k: string, fn: () => Promise<T>): Promise<T> => { held.add(k); try { return await fn(); } finally { held.delete(k); } },
     });
     await runAa({ base: 'basesha', label: 'aa', sessionsPerArm: 3, pool: 10, budgetMs: 1e12, noPixels: true, seed: 3 }, { scenarios: SC, runSession: fake([0, 0]).runner, floors: store, machine: 'm', buildEnv: 'be', origin: ORIGIN, settingsHash, comparePixels: () => 0, now: () => NOW, log: () => undefined });
-    expect(writesWhileHeld).toEqual([true, true]);
+    expect(writesWhileHeld.length).toBeGreaterThanOrEqual(2);
+    expect(writesWhileHeld.every(Boolean)).toBe(true);
   });
 
   it('concurrent --aa runs on one floor lose no update: the read-modify-write runs under the floor lock', async () => {

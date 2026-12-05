@@ -772,6 +772,46 @@ export async function runAa(cfg: AaConfig, deps: Omit<AbDeps, 'screen' | 'compar
   let stoppedBy: AaResult['budget']['stoppedBy'] = 'pool-full';
   let interrupted: Interruption | null = null;
   const sessionsLog: AaResult['sessions'] = [];
+  const lockOf = deps.floors.lock ? deps.floors.lock.bind(deps.floors) : <T,>(_k: string, fn: () => Promise<T>): Promise<T> => fn();
+  // Persist the pool: after EVERY session (a kill or crash then keeps the completed sessions) and once more at the end. Each call stores only what the earlier
+  // calls have not (`savedKept`, `savedWalls`); the read-modify-write of each floor file runs under that floor's lock. `extended` reports the state at the START.
+  const savedKept = new Map<string, number>(sc.map((s) => [s.name, 0]));
+  let savedWalls = 0;
+  const persistAll = async (): Promise<AaResult['floors']> => {
+    const out: AaResult['floors'] = {};
+    // The body wall (`run.wallMs`: login, scenarios, captures) of EVERY session this call ran counts toward the stored median (a dropped one took the time too). The
+    // budget is charged with `took` (lock wait and preflight included) instead; the floor stores only what a session itself costs.
+    const wallMs = fresh.slice(savedWalls).map((r) => r.wallMs);
+    for (const s of sc) {
+      const p = plan.get(s.name)!;
+      const keptIdx = kept.get(s.name)!;
+      const mine = keptIdx.slice(savedKept.get(s.name)!).map((j) => fresh[j]);
+      out[s.name] = await lockOf(p.key, async () => {
+        // Read-modify-write: re-read under the lock, another --aa may have extended the pool since the plan was made.
+        const existing = readSafe(p.key);
+        const keep = !!existing && floorStatus(existing, now).state !== 'stale' && existing.origin === deps.origin;
+        const poolStart = keep ? existing!.sessions.length : 0;
+        if (mine.length === 0 && existing) {
+          return { key: p.key, sessions: existing.sessions.length, floor: existing.floor, pixelAaFloorPct: existing.pixelAaFloorPct, extended: p.keep, impliedSpread: existing.impliedSpread, dropped: dropped.get(s.name)! };
+        }
+        const newSessions = mine.map((r) => ({ median: median(r.scenarios[s.name].workFrames), at: now.toISOString(), sha: cfg.base }));
+        // pixel pairs over every capture in the pool
+        const pngs: (Buffer | null)[] = [];
+        for (let i = 0; i < poolStart; i++) pngs.push(deps.floors.readPng(p.key, i));
+        mine.forEach((r, j) => { const png = r.scenarios[s.name].pixels?.png ?? null; pngs.push(png); if (png) deps.floors.writePng(p.key, poolStart + j, png); });
+        const got = pngs.filter((x): x is Buffer => !!x);
+        const diffs: number[] = [];
+        for (let a = 0; a < got.length; a++) for (let b = a + 1; b < got.length; b++) diffs.push(deps.comparePixels(got[a], got[b]));
+        const file = buildFloorFile({ parts: p.parts, existing: keep ? existing : null, now, newSessions, pixelPairDiffs: diffs, seed: cfg.seed, refFingerprint: ref.get(s.name) ?? null, origin: deps.origin, wallMs });
+        if (newSessions.length > 0 || !existing) deps.floors.write(file);
+        log(`[perf-ab --aa] ${s.name}: ${file.sessions.length} pooled sessions, floor ${file.floor ? file.floor.value.toFixed(3) + ' ms' : 'not yet (needs ' + DEFAULT_MIN_AA_PAIRS + ' distinct splits)'}, pixel floor (p99) ${file.pixelAaFloorPct === null ? 'none' : file.pixelAaFloorPct.toFixed(4) + ' %'}`);
+        return { key: p.key, sessions: file.sessions.length, floor: file.floor, pixelAaFloorPct: file.pixelAaFloorPct, extended: p.keep, impliedSpread: file.impliedSpread, dropped: dropped.get(s.name)! };
+      });
+      savedKept.set(s.name, keptIdx.length);
+    }
+    savedWalls = fresh.length;
+    return out;
+  };
   try {
     if (want > 0) await deps.beforeSessions?.();
     for (let i = 0; i < want; i++) {
@@ -802,42 +842,14 @@ export async function runAa(cfg: AaConfig, deps: Omit<AbDeps, 'screen' | 'compar
         }
         kept.get(s.name)!.push(idx);
       }
+      await persistAll();
     }
   } catch (e) {
     interrupted = interruption(e);
     stoppedBy = 'interrupted';
     log(`[perf-ab --aa] interrupted: ${interrupted.reason}; the sessions measured so far are saved`);
   }
-  const lockOf = deps.floors.lock ? deps.floors.lock.bind(deps.floors) : <T,>(_k: string, fn: () => Promise<T>): Promise<T> => fn();
-  const floorsOut: AaResult['floors'] = {};
-  for (const s of sc) {
-    const p = plan.get(s.name)!;
-    const mine = kept.get(s.name)!.map((j) => fresh[j]);
-    // The body wall (`run.wallMs`: login, scenarios, captures) of EVERY session this call ran counts toward the stored median (a dropped one took the time too). The
-    // budget is charged with `took` (lock wait and preflight included) instead; the floor stores only what a session itself costs.
-    const wallMs = fresh.map((r) => r.wallMs);
-    floorsOut[s.name] = await lockOf(p.key, async () => {
-      // Read-modify-write: re-read under the lock, another --aa may have extended the pool since the plan was made.
-      const existing = readSafe(p.key);
-      const keep = !!existing && floorStatus(existing, now).state !== 'stale' && existing.origin === deps.origin;
-      const poolStart = keep ? existing!.sessions.length : 0;
-      if (mine.length === 0 && existing) {
-        return { key: p.key, sessions: existing.sessions.length, floor: existing.floor, pixelAaFloorPct: existing.pixelAaFloorPct, extended: keep, impliedSpread: existing.impliedSpread, dropped: dropped.get(s.name)! };
-      }
-      const newSessions = mine.map((r) => ({ median: median(r.scenarios[s.name].workFrames), at: now.toISOString(), sha: cfg.base }));
-      // pixel pairs over every capture in the pool
-      const pngs: (Buffer | null)[] = [];
-      for (let i = 0; i < poolStart; i++) pngs.push(deps.floors.readPng(p.key, i));
-      mine.forEach((r, j) => { const png = r.scenarios[s.name].pixels?.png ?? null; pngs.push(png); if (png) deps.floors.writePng(p.key, poolStart + j, png); });
-      const got = pngs.filter((x): x is Buffer => !!x);
-      const diffs: number[] = [];
-      for (let a = 0; a < got.length; a++) for (let b = a + 1; b < got.length; b++) diffs.push(deps.comparePixels(got[a], got[b]));
-      const file = buildFloorFile({ parts: p.parts, existing: keep ? existing : null, now, newSessions, pixelPairDiffs: diffs, seed: cfg.seed, refFingerprint: ref.get(s.name) ?? null, origin: deps.origin, wallMs });
-      if (newSessions.length > 0 || !existing) deps.floors.write(file);
-      log(`[perf-ab --aa] ${s.name}: ${file.sessions.length} pooled sessions, floor ${file.floor ? file.floor.value.toFixed(3) + ' ms' : 'not yet (needs ' + DEFAULT_MIN_AA_PAIRS + ' distinct splits)'}, pixel floor (p99) ${file.pixelAaFloorPct === null ? 'none' : file.pixelAaFloorPct.toFixed(4) + ' %'}`);
-      return { key: p.key, sessions: file.sessions.length, floor: file.floor, pixelAaFloorPct: file.pixelAaFloorPct, extended: keep, impliedSpread: file.impliedSpread, dropped: dropped.get(s.name)! };
-    });
-  }
+  const floorsOut = await persistAll();
   const result: AaResult = { schema: AB_SCHEMA, kind: 'aa', label: cfg.label, base: cfg.base, at: now.toISOString(), origin: deps.origin, floors: floorsOut, sessions: sessionsLog, budget: { budgetMs: cfg.budgetMs, spentMs: spent, stoppedBy }, interrupted };
   return { result, exitCode: interrupted ? interrupted.exitCode : Object.values(floorsOut).every((f) => f.floor) ? 0 : 3 };
 }

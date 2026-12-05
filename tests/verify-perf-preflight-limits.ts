@@ -4,12 +4,13 @@
  * that it is waiting (start, a line per progress interval, the holder when known, acquisition). Injected fakes: a hanging runner and health probe, a
  * fake clock (vi fake timers; a hand-driven now/sleep pair for the vitest-lock loop). The one real command is a `sh` that forks a `sleep`.
  */
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
-import { defaultRun, preflight, runLive, withLiveLock, type HealthProbe, type PreflightOpts, type LockOpts, type Runner } from '../tools/lib/perf-preflight.ts';
+import { LockWaitTimeout, defaultRun, preflight, runLive, withLiveLock, type HealthProbe, type PreflightOpts, type LockOpts, type Runner } from '../tools/lib/perf-preflight.ts';
 
 const tmps: string[] = [];
 const tmp = (): string => { const d = mkdtempSync(join(tmpdir(), 'pf-limits-')); tmps.push(d); return d; };
@@ -29,6 +30,27 @@ function runner(hang: string[] = []): Runner {
   };
 }
 const health: HealthProbe = async () => 1;
+const LINUX = process.platform === 'linux';
+const REPO = resolve(import.meta.dirname, '..');
+/** A hand-driven clock for the lock-wait loop. `sleep` throws once more than 1e9 ms of fake time has passed, so a dropped deadline fails fast instead of hanging. */
+function fakeClock(start = 1_000_000, onSleep?: (t: number) => void): { now: () => number; sleep: (ms: number) => Promise<void> } {
+  let t = start;
+  return {
+    now: () => t,
+    sleep: async (ms) => { t += ms; if (t - start > 1e9) throw new Error('fake clock ran past 1e9 ms: a deadline was dropped'); onSleep?.(t - start); },
+  };
+}
+/** True when `flock -n` on the file succeeds, i.e. nobody holds it. */
+const flockFree = (file: string): boolean => spawnSync('flock', ['-n', file, 'true']).status === 0;
+/** Gone for good: no such pid, or a zombie awaiting reaping. */
+async function pidGone(pid: number, tries = 60): Promise<boolean> {
+  for (let i = 0; i < tries; i++) {
+    try { process.kill(pid, 0); } catch { return true; }
+    try { if (/\) Z /.test(readFileSync(`/proc/${pid}/stat`, 'utf8'))) return true; } catch { return true; }
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  return false;
+}
 const hangingHealth: HealthProbe = () => new Promise<never>(() => undefined);
 
 describe('preflight check time limits', () => {
@@ -88,15 +110,18 @@ describe('preflight check time limits', () => {
 
   it('a hung Windows CPU reading is logged and never an error (it is a fact for the record)', async () => {
     vi.useFakeTimers();
-    const p = preflight({ run: runner(['cpu']), health, log: () => undefined });
+    const lines: string[] = [];
+    const p = preflight({ run: runner(['cpu']), health, log: (l) => lines.push(l) });
     await vi.advanceTimersByTimeAsync(25_000);
     const r = await p;
     expect(r.ok).toBe(true);
     expect(r.facts.windowsCpuPct).toBeNull();
+    expect(lines.some((l) => /^preflight check Windows CPU: UNAVAILABLE \(.*timed out.*not an error\)$/.test(l))).toBe(true);
+    expect(lines.some((l) => /^preflight check Windows CPU: ok/.test(l))).toBe(false);
   });
 });
 
-describe('a timed-out command dies by process group', () => {
+describe.skipIf(!LINUX)('a timed-out command dies by process group', () => {
   it('defaultRun kills the grandchild a shell forked, not just the shell', async () => {
     const dir = tmp();
     const pidFile = join(dir, 'grandchild.pid');
@@ -122,7 +147,7 @@ describe('a timed-out command dies by process group', () => {
   });
 });
 
-describe('the lock is released on every path, including a preflight timeout', () => {
+describe.skipIf(!LINUX)('the lock is released on every path, including a preflight timeout', () => {
   it('runLive with a hanging check returns 2 naming the check, never runs fn, and both locks are free afterwards', async () => {
     const d = tmp();
     const lo: LockOpts & PreflightOpts = { flockFile: join(d, 'live.lock'), vitestLockDir: join(d, 'vitest.lock'), waitSecs: 2, log: () => undefined, run: runner(['tasklist.exe']), health, timeoutMs: 150 };
@@ -141,35 +166,80 @@ describe('the lock is released on every path, including a preflight timeout', ()
   }, 15_000);
 });
 
-describe('lock waits say they are waiting', () => {
+describe.skipIf(!LINUX)('lock waits say they are waiting', () => {
   /** A live process whose pid can own the vitest lock dir for the test. */
   const holderProc = (): { pid: number; stop(): void } => {
     const c = spawn('sleep', ['120'], { stdio: 'ignore' });
     return { pid: c.pid!, stop: () => { c.kill('SIGKILL'); } };
   };
 
-  it('the vitest-lock wait logs its start with the holder, a line every 60 s, and the timeout; the live-stack lock is released', async () => {
+  it('the vitest-lock wait logs its start with the holder, a line every 60 s, and the timeout; the live-stack lock is FREE the whole time (F3)', async () => {
     const d = tmp();
     const vdir = join(d, 'vitest.lock');
+    const live = join(d, 'live.lock');
     const h = holderProc();
     mkdirSync(vdir);
     writeFileSync(join(vdir, 'owner.json'), JSON.stringify({ pid: h.pid, cwd: '/some/other/worktree', started: '2026-12-05T02:06:54.698Z' }));
-    let t = 1_000_000;
     const lines: string[] = [];
+    const freeAt: boolean[] = [];
+    const clock = fakeClock(1_000_000, () => { freeAt.push(flockFree(live)); });
     try {
-      await expect(withLiveLock(async () => 0, { flockFile: join(d, 'live.lock'), vitestLockDir: vdir, waitSecs: 150, log: (l) => lines.push(l), now: () => t, sleep: async (ms) => { t += ms; } })).rejects.toThrow(/could not take the vitest lock .* within 150 s \(holder: pid \d+ \(alive\), cwd \/some\/other\/worktree/);
+      await expect(withLiveLock(async () => 0, { flockFile: live, vitestLockDir: vdir, waitSecs: 150, log: (l) => lines.push(l), ...clock })).rejects.toThrow(LockWaitTimeout);
+      expect(freeAt.length).toBeGreaterThan(100);
+      expect(freeAt.every(Boolean)).toBe(true);
+      expect(lines.filter((l) => /^live-lock: waiting for .*live\.lock/.test(l))).toHaveLength(0);
       expect(lines.filter((l) => /^live-lock: waiting for the vitest lock/.test(l))).toHaveLength(1);
-      expect(lines.find((l) => /^live-lock: waiting for the vitest lock/.test(l))).toMatch(/while HOLDING the live-stack lock\); holder: pid \d+ \(alive\), cwd \/some\/other\/worktree, since 2026-12-05T02:06:54/);
+      expect(lines.find((l) => /^live-lock: waiting for the vitest lock/.test(l))).toMatch(/holding no lock\); holder: pid \d+ \(alive\), cwd \/some\/other\/worktree, since 2026-12-05T02:06:54/);
       const still = lines.filter((l) => /still waiting for the vitest lock/.test(l));
       expect(still).toHaveLength(2);
       expect(still[0]).toMatch(/\(60 s of 150 s\)/);
       expect(still[1]).toMatch(/\(120 s of 150 s\)/);
       expect(readFileSync(join(vdir, 'owner.json'), 'utf8')).toContain('/some/other/worktree'); // not ours: left alone
+      rmSync(vdir, { recursive: true, force: true });
       let again = false;
-      await rm1(d, vdir);
-      await withLiveLock(async () => { again = true; }, { flockFile: join(d, 'live.lock'), vitestLockDir: vdir, waitSecs: 1, log: () => undefined });
+      await withLiveLock(async () => { again = true; }, { flockFile: live, vitestLockDir: vdir, waitSecs: 1, log: () => undefined });
       expect(again).toBe(true);
     } finally { h.stop(); }
+  });
+
+  it('runLive turns a lock-wait timeout into exit 10 (a skip), never an error, and never runs fn (F3)', async () => {
+    const d = tmp();
+    const vdir = join(d, 'vitest.lock');
+    const h = holderProc();
+    mkdirSync(vdir);
+    writeFileSync(join(vdir, 'owner.json'), JSON.stringify({ pid: h.pid, cwd: '/x' }));
+    const errs: string[] = [];
+    const spy = vi.spyOn(console, 'error').mockImplementation((...a: unknown[]) => { errs.push(a.join(' ')); });
+    let ran = false;
+    try {
+      const code = await runLive(async () => { ran = true; return 0; }, { flockFile: join(d, 'live.lock'), vitestLockDir: vdir, waitSecs: 5, log: () => undefined, run: runner(), health, ...fakeClock() });
+      expect(code).toBe(10);
+    } finally { spy.mockRestore(); h.stop(); }
+    expect(ran).toBe(false);
+    expect(errs.join('\n')).toMatch(/preflight: SKIP[\s\S]*could not take the vitest lock/);
+  });
+
+  it('the vitest lock taken while the flock was being waited for: the flock is released, the wait goes round again, and the run then proceeds (F3)', async () => {
+    const d = tmp();
+    const vdir = join(d, 'vitest.lock');
+    const live = join(d, 'live.lock');
+    const h = holderProc();
+    const lines: string[] = [];
+    let created = false;
+    const freeWhileWaiting: boolean[] = [];
+    // the "acquired live.lock" log line is written between taking the flock and trying the vitest lock: a rival takes the vitest lock right then
+    const log = (l: string): void => {
+      lines.push(l);
+      if (!created && /acquired .*live\.lock/.test(l)) { created = true; mkdirSync(vdir); writeFileSync(join(vdir, 'owner.json'), JSON.stringify({ pid: h.pid, cwd: '/rival' })); }
+    };
+    const clock = fakeClock(0, (el) => { freeWhileWaiting.push(flockFree(live)); if (el >= 3000) rmSync(vdir, { recursive: true, force: true }); });
+    let ran = false;
+    try { await withLiveLock(async () => { ran = true; }, { flockFile: live, vitestLockDir: vdir, waitSecs: 60, log, ...clock }); } finally { h.stop(); }
+    expect(ran).toBe(true);
+    expect(lines.some((l) => /was taken while we waited for the live-stack lock/.test(l))).toBe(true);
+    expect(lines.filter((l) => /acquired .*live\.lock/.test(l))).toHaveLength(2);
+    expect(freeWhileWaiting.length).toBeGreaterThan(0);
+    expect(freeWhileWaiting.every(Boolean)).toBe(true);
   });
 
   it('a vitest lock freed mid-wait is acquired and logged', async () => {
@@ -178,11 +248,10 @@ describe('lock waits say they are waiting', () => {
     const h = holderProc();
     mkdirSync(vdir);
     writeFileSync(join(vdir, 'owner.json'), JSON.stringify({ pid: h.pid, cwd: '/x' }));
-    let t = 0;
     const lines: string[] = [];
     try {
       let ran = false;
-      await withLiveLock(async () => { ran = true; }, { flockFile: join(d, 'live.lock'), vitestLockDir: vdir, waitSecs: 600, log: (l) => lines.push(l), now: () => t, sleep: async (ms) => { t += ms; if (t >= 70_000) rmSync(vdir, { recursive: true, force: true }); } });
+      await withLiveLock(async () => { ran = true; }, { flockFile: join(d, 'live.lock'), vitestLockDir: vdir, waitSecs: 600, log: (l) => lines.push(l), ...fakeClock(0, (el) => { if (el >= 70_000) rmSync(vdir, { recursive: true, force: true }); }) });
       expect(ran).toBe(true);
       expect(lines.filter((l) => /still waiting for the vitest lock/.test(l))).toHaveLength(1);
       expect(lines.some((l) => /acquired the vitest lock .* after 70\.0 s/.test(l))).toBe(true);
@@ -200,11 +269,80 @@ describe('lock waits say they are waiting', () => {
       try { await withLiveLock(async () => 0, { ...lo, vitestLockDir: join(d, 'v2.lock'), log: (l) => inner.push(l) }); } catch (e) { innerErr = (e as Error).message; }
     }, { ...lo, log: (l) => outer.push(l) });
     expect(outer.some((l) => /live-lock: acquired .*live\.lock after/.test(l))).toBe(true);
-    expect(inner[0]).toMatch(new RegExp(`live-lock: waiting for .*live\\.lock \\(up to 1 s\\); holder: pid ${process.pid} \\(alive\\)`));
+    expect(inner[0]).toMatch(new RegExp(`live-lock: waiting for .*live\\.lock \\(up to 1 s; flock pid \\d+\\); holder: pid ${process.pid} \\(alive\\)`));
     expect(inner.some((l) => /still waiting for .*live\.lock \(\d+ s of 1 s\); holder: pid /.test(l))).toBe(true);
     expect(innerErr).toMatch(/could not take .*live\.lock within 1 s/);
+    expect(innerErr).toBeTruthy();
     expect(existsSync(`${lo.flockFile}.holder`)).toBe(false);
   }, 15_000);
 });
 
-async function rm1(_d: string, vdir: string): Promise<void> { rmSync(vdir, { recursive: true, force: true }); }
+
+describe.skipIf(!LINUX)('F5: a stale holder sidecar is called stale', () => {
+  it('a .holder file naming a dead pid logs "unknown (stale sidecar from pid N, gone)"; a live one names the pid', async () => {
+    const d = tmp();
+    const live = join(d, 'live.lock');
+    const dead = spawnSync('true');
+    // a pid that is certainly gone: a child that already exited
+    const gonePid = (() => { const c = spawn('true'); const pid = c.pid!; return new Promise<number>((r) => c.once('exit', () => r(pid))); })();
+    const pid = await gonePid;
+    expect(dead.status).toBe(0);
+    writeFileSync(`${live}.holder`, JSON.stringify({ pid, cwd: '/old', started: '2026-12-01T00:00:00Z' }));
+    const holder = spawn('flock', [live, 'sleep', '5'], { stdio: 'ignore' });
+    await new Promise((r) => setTimeout(r, 300));
+    const lines: string[] = [];
+    try {
+      await expect(withLiveLock(async () => 0, { flockFile: live, vitestLockDir: join(d, 'v.lock'), waitSecs: 1, log: (l) => lines.push(l) })).rejects.toThrow(LockWaitTimeout);
+    } finally { holder.kill('SIGKILL'); }
+    expect(lines.find((l) => /^live-lock: waiting for .*live\.lock/.test(l))).toMatch(new RegExp(`holder: unknown \\(stale sidecar from pid ${pid}, gone\\)$`));
+  }, 15_000);
+});
+
+describe.skipIf(!LINUX)('F4: detached children die with the runner on SIGTERM', () => {
+  /** Run a throwaway script in its own node process (the repo's tsx loader, absolute imports) and return it with the stdout seen so far. */
+  function runScript(body: string): { proc: ReturnType<typeof spawn>; out: () => string; dir: string } {
+    const dir = tmp();
+    const file = join(dir, 'script.mts');
+    const pf = pathToFileURL(join(REPO, 'tools/lib/perf-preflight.ts')).href;
+    writeFileSync(file, `import { withLiveLock, defaultRun } from '${pf}';\n${body}\n`);
+    const tsx = pathToFileURL(join(REPO, 'node_modules/tsx/dist/esm/index.mjs')).href;
+    const proc = spawn(process.execPath, ['--import', tsx, file], { stdio: ['ignore', 'pipe', 'inherit'], cwd: REPO });
+    let out = '';
+    proc.stdout!.on('data', (c: Buffer) => { out += c.toString(); });
+    return { proc, out: () => out, dir };
+  }
+  async function until(f: () => boolean, ms = 20_000): Promise<void> { const t = Date.now(); while (!f()) { if (Date.now() - t > ms) throw new Error('timed out waiting'); await new Promise((r) => setTimeout(r, 50)); } }
+
+  it('SIGTERM of a runner that waits for the live-stack lock leaves no `flock -w` child (identified by the pid it logged)', async () => {
+    const d = tmp();
+    const live = join(d, 'live.lock');
+    const holder = spawn('flock', [live, 'sleep', '60'], { stdio: 'ignore' });
+    await new Promise((r) => setTimeout(r, 300));
+    const s = runScript(`await withLiveLock(async () => 0, { flockFile: ${JSON.stringify(live)}, vitestLockDir: ${JSON.stringify(join(d, 'v.lock'))}, waitSecs: 30, log: (l) => console.log(l) });`);
+    let waiterPid = 0;
+    try {
+      await until(() => /flock pid (\d+)/.test(s.out()));
+      waiterPid = Number(/flock pid (\d+)/.exec(s.out())![1]);
+      expect(waiterPid).toBeGreaterThan(1);
+      process.kill(waiterPid, 0); // alive while its parent waits
+      const exited = new Promise<string | null>((r) => s.proc.once('exit', (_c, sig) => r(sig)));
+      s.proc.kill('SIGTERM');
+      expect(await exited).toBe('SIGTERM'); // the runner still dies of the signal
+      expect(await pidGone(waiterPid)).toBe(true);
+    } finally { holder.kill('SIGKILL'); try { if (waiterPid) process.kill(-waiterPid, 'SIGKILL'); } catch { /* gone */ } s.proc.kill('SIGKILL'); }
+  }, 40_000);
+
+  it('SIGTERM of a runner in the middle of a defaultRun command kills that command\'s group', async () => {
+    const d = tmp();
+    const pidFile = join(d, 'sleep.pid');
+    const s = runScript(`console.log('ready'); await defaultRun('sh', ['-c', 'sleep 60 & echo $! > ${pidFile}; wait'], 120000);`);
+    let sleepPid = 0;
+    try {
+      await until(() => existsSync(pidFile) && readFileSync(pidFile, 'utf8').trim() !== '');
+      sleepPid = Number(readFileSync(pidFile, 'utf8').trim());
+      process.kill(sleepPid, 0);
+      s.proc.kill('SIGTERM');
+      expect(await pidGone(sleepPid)).toBe(true);
+    } finally { try { if (sleepPid) process.kill(sleepPid, 'SIGKILL'); } catch { /* gone */ } s.proc.kill('SIGKILL'); }
+  }, 40_000);
+});

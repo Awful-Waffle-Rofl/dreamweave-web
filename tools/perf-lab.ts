@@ -27,6 +27,7 @@
  * The floors are recorded in <nights dir>/<date>-floors.json for the report's Floors section.
  */
 import { spawn as nodeSpawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { existsSync, linkSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
@@ -212,7 +213,11 @@ export function summariseResult(r: AbResultLike): Record<string, ScenarioSummary
 
 // ---------------------------------------------------------------- night
 export interface SpawnResult { code: number; tail: string }
-export type Spawner = (cmd: string, args: string[]) => Promise<SpawnResult>;
+/** `o.budgetMin` is the child's own time budget (a floor run's 70 min): its hard kill is that plus KILL_MARGIN_MIN, not the spawner's default. */
+export type Spawner = (cmd: string, args: string[], o?: { budgetMin?: number }) => Promise<SpawnResult>;
+export const KILL_MARGIN_MIN = 25;
+/** The hard-kill timeout for a child with this budget. */
+export const spawnTimeoutMs = (budgetMin: number): number => (budgetMin + KILL_MARGIN_MIN) * 60_000;
 export interface Clock { now(): Date; sleep(ms: number): Promise<void> }
 
 export interface NightOptions {
@@ -251,7 +256,7 @@ export interface FloorRecord { base: string; scenario: string; label: string; st
 export interface SkippedCandidate { id: string; scenarios: string[]; reason: string }
 export interface FloorsFile { schema: 1; date: string; floors: FloorRecord[]; skippedCandidates: SkippedCandidate[] }
 
-const floorLabel = (date: string, base: string, scenario: string): string => `night-${date}-floor-${base.replace(/[^A-Za-z0-9]/g, '').slice(0, 12) || 'base'}-${scenario}`;
+const floorLabel = (date: string, base: string, scenario: string): string => `night-${date}-floor-${base.replace(/[^A-Za-z0-9]/g, '').slice(0, 12) || 'base'}-${createHash('sha1').update(base).digest('hex').slice(0, 6)}-${scenario}`;
 export function floorArgs(base: string, scenario: string, label: string, runsDir: string): string[] {
   return ['tsx', 'tools/perf-ab.ts', '--aa', '--base', base, '--scenarios', scenario, '--label', label, '--runs-dir', runsDir];
 }
@@ -378,7 +383,7 @@ export async function runNight(o: NightOptions, deps: NightDeps): Promise<NightO
       if (stop()) { out.stopped = 'shutdown signal'; break; }
       if (clock.now().getTime() + floorBudgetMin * 60_000 > deadline.getTime()) { why = `its ${floorBudgetMin} min budget would overrun --until ${o.until}`; break; }
       rmSync(join(o.runsDir, step.label, 'aa.json'), { force: true });
-      res = await deps.spawn('npx', step.args);
+      res = await deps.spawn('npx', step.args, { budgetMin: floorBudgetMin });
       out.spawned++;
       if (stop()) { out.stopped = 'shutdown signal'; res = null; break; }
       if (res.code !== EXIT_PREFLIGHT_SKIP) break;
@@ -522,11 +527,12 @@ export function installSignalHandlers(): void {
 }
 
 export function realSpawner(budgetMin: number, opts: { timeoutMs?: number; killGraceMs?: number; pipeGraceMs?: number; cwd?: string; quiet?: boolean } = {}): Spawner {
-  const timeoutMs = opts.timeoutMs ?? (budgetMin + 25) * 60_000;
+  const defaultTimeoutMs = opts.timeoutMs ?? spawnTimeoutMs(budgetMin);
   const killGrace = opts.killGraceMs ?? KILL_GRACE_MS;
   const pipeGrace = opts.pipeGraceMs ?? PIPE_GRACE_MS;
   if (!stderrGuarded) { stderrGuarded = true; process.stderr.on('error', () => { /* a closed log pipe must not crash a night */ }); }
-  return (cmd, args) => new Promise((resolveRun) => {
+  return (cmd, args, o) => new Promise((resolveRun) => {
+    const timeoutMs = o?.budgetMin !== undefined && opts.timeoutMs === undefined ? spawnTimeoutMs(o.budgetMin) : defaultTimeoutMs;
     if (shutdownSignal) { resolveRun({ code: 130, tail: 'shutdown' }); return; }
     const child = nodeSpawn(cmd, args, { cwd: opts.cwd ?? REPO_ROOT, stdio: ['ignore', 'pipe', 'pipe'], detached: true });
     if (child.pid) liveGroups.add(child.pid);

@@ -3,13 +3,14 @@
  * time budget, and the report. No live stack: the child-process spawner and the clock are injected, and every file lives in a temp dir.
  */
 import { copyFileSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync, existsSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
 import { formatBacklog, writeBacklogAtomic } from '../tools/lib/perf-lab-backlog.ts';
 import { BACKLOG_FILE, readBacklog, realNames, validateBacklog } from '../tools/lib/perf-lab-backlog.ts';
 import {
-  CANDIDATE_BUDGET_MIN, EXIT_CHECK_FAILED, ledgerFromRun, realSpawner, shutdownOnSignal, resetShutdownForTest, isShuttingDown, shutdownCode, ledgerCheck, ledgerDecide, main, parseUntil, readLedger, renderHtml, renderMarkdown, runNight, writeLedgerEntry, writeReport,
+  CANDIDATE_BUDGET_MIN, EXIT_CHECK_FAILED, planFloors, spawnTimeoutMs, ledgerFromRun, realSpawner, shutdownOnSignal, resetShutdownForTest, isShuttingDown, shutdownCode, ledgerCheck, ledgerDecide, main, parseUntil, readLedger, renderHtml, renderMarkdown, runNight, writeLedgerEntry, writeReport,
   type Clock, type LedgerEntry, type NightOptions, type SpawnResult, type Spawner,
 } from '../tools/perf-lab.ts';
 
@@ -122,7 +123,7 @@ function abResult(over: Record<string, unknown> = {}): Record<string, unknown> {
   };
 }
 
-interface Rig { runsDir: string; ledgerDir: string; backlogFile: string; clock: Clock & { t: number }; calls: string[][]; o: NightOptions; spawn: Spawner; log: string[]; home: string }
+interface Rig { spawnOpts: (({ budgetMin?: number }) | undefined)[]; runsDir: string; ledgerDir: string; backlogFile: string; clock: Clock & { t: number }; calls: string[][]; o: NightOptions; spawn: Spawner; log: string[]; home: string }
 function rig(entries: object[], script: (n: number, args: string[]) => { code: number; wallMin?: number; result?: object; aa?: object }, opts: Partial<NightOptions> = {}): Rig {
   const home = tmp();
   const runsDir = join(home, 'runs');
@@ -132,8 +133,10 @@ function rig(entries: object[], script: (n: number, args: string[]) => { code: n
   writeFileSync(backlogFile, JSON.stringify({ schema: 1, entries }));
   const clock = { t: new Date(2026, 11, 4, 22, 0, 0).getTime(), now() { return new Date(this.t); }, sleep(ms: number) { this.t += ms; return Promise.resolve(); } };
   const calls: string[][] = [];
-  const spawn: Spawner = (_cmd, args) => {
+  const spawnOpts: ({ budgetMin?: number } | undefined)[] = [];
+  const spawn: Spawner = (_cmd, args, so) => {
     const n = calls.push(args);
+    spawnOpts.push(so);
     const s = script(n, args);
     clock.t += (s.wallMin ?? 20) * 60_000;
     const label = args[args.indexOf('--label') + 1];
@@ -142,9 +145,10 @@ function rig(entries: object[], script: (n: number, args: string[]) => { code: n
     return Promise.resolve<SpawnResult>({ code: s.code, tail: `tail of attempt ${n}` });
   };
   const o: NightOptions = { until: '07:00', dryRun: false, runsDir, maxCandidates: Infinity, skipWaitMin: 10, budgetMin: CANDIDATE_BUDGET_MIN, backlogFile, ledgerDir, noFloors: true, nightsDir: join(home, 'nights'), ...opts };
-  return { runsDir, ledgerDir, backlogFile, clock, calls, o, spawn, log: [], home };
+  return { spawnOpts, runsDir, ledgerDir, backlogFile, clock, calls, o, spawn, log: [], home };
 }
 const queued = (id: string, over: object = {}) => ({ ...good(), id, status: 'queued', branch: `perf/${id}`, base: 'origin/main', screen: 'objects.hidden', ...over });
+const FLOOR_LABEL = `night-2026-12-04-floor-originmain-${createHash('sha1').update('origin/main').digest('hex').slice(0, 6)}-town-40fps`;
 const isFloor = (args: string[]): boolean => args.includes('--aa');
 const aaResult = (scenario: string, measured: number, extended = false) => ({ kind: 'aa', sessions: Array.from({ length: measured }, (_, i) => ({ index: i, wallMs: 1 })), floors: { [scenario]: { key: 'k', sessions: 20, floor: { value: 0.42, pairs: 100 }, extended } } });
 const run = (r: Rig, stop?: () => boolean) => runNight(r.o, { spawn: r.spawn, clock: r.clock, log: (s) => r.log.push(s), stop: stop ?? (() => false) });
@@ -163,11 +167,46 @@ describe('night floors', () => {
     expect(r.calls.slice(0, 3).every(isFloor)).toBe(true);
     expect(r.calls.slice(3).every((c) => !isFloor(c))).toBe(true);
     expect(floorCalls(r).map((c) => [c[c.indexOf('--base') + 1], c[c.indexOf('--scenarios') + 1]])).toEqual([['origin/main', 'town-40fps'], ['origin/other', 'town-40fps'], ['origin/other', 'holtburg-away']]);
-    expect(floorCalls(r)[0]).toEqual(['tsx', 'tools/perf-ab.ts', '--aa', '--base', 'origin/main', '--scenarios', 'town-40fps', '--label', 'night-2026-12-04-floor-originmain-town-40fps', '--runs-dir', r.runsDir]);
+    expect(floorCalls(r)[0]).toEqual(['tsx', 'tools/perf-ab.ts', '--aa', '--base', 'origin/main', '--scenarios', 'town-40fps', '--label', FLOOR_LABEL, '--runs-dir', r.runsDir]);
     expect(candCalls(r)).toHaveLength(3);
     // the floors file feeds the report
     expect(floorsFile(r).floors.map((f) => f.status)).toEqual(['present', 'present', 'present']);
-    expect(floorsFile(r).floors[0]!.result).toBe('runs/night-2026-12-04-floor-originmain-town-40fps/aa.json');
+    expect(floorsFile(r).floors[0]!.result).toBe(`runs/${FLOOR_LABEL}/aa.json`);
+  });
+  it('F1: a floor run is spawned with its own 70 min budget (hard kill at 95 min), a candidate with the default spawner budget', async () => {
+    const r = withFloors([q('a1')], (_n, args) => (isFloor(args) ? { code: 0, wallMin: 2, aa: aaResult('town-40fps', 0) } : { code: 0, result: abResult() }));
+    await run(r);
+    expect(r.spawnOpts[0]).toEqual({ budgetMin: 70 });
+    expect(r.spawnOpts[1]).toBeUndefined();
+    expect(spawnTimeoutMs(70)).toBe(95 * 60_000);
+    expect(spawnTimeoutMs(CANDIDATE_BUDGET_MIN)).toBe(60 * 60_000);
+    const custom = withFloors([q('a1')], (_n, args) => (isFloor(args) ? { code: 0, wallMin: 2, aa: aaResult('town-40fps', 0) } : { code: 0, result: abResult() }), { floorBudgetMin: 50 });
+    await run(custom);
+    expect(custom.spawnOpts[0]).toEqual({ budgetMin: 50 });
+  });
+  it('F6: two bases whose first 12 alphanumerics agree get different floor labels', () => {
+    const e = (base: string) => ({ ...q('x'), base }) as never;
+    const steps = planFloors([e('refs/heads/feature-x'), e('refs/heads/feature-y')], '2026-12-04', '/runs');
+    expect(steps).toHaveLength(2);
+    expect(steps[0]!.label).not.toBe(steps[1]!.label);
+    expect(steps[0]!.label).toMatch(/^night-2026-12-04-floor-refsheadsfea-[0-9a-f]{6}-town-40fps$/);
+  });
+  it('F7: main(night) wires --no-floors and the nights dir through to runNight', async () => {
+    const mk = (extra: string[]) => {
+      const r = rig([q('a1')], (_n, args) => (isFloor(args) ? { code: 0, wallMin: 2, aa: aaResult('town-40fps', 0) } : { code: 0, result: abResult() }));
+      const lines: string[] = [];
+      const code = main(['night', '--until', '07:00', '--runs-dir', r.runsDir, ...extra], { spawn: r.spawn, clock: r.clock, log: (l) => lines.push(l) }, { backlogFile: r.backlogFile, ledgerDir: r.ledgerDir, nightsDir: join(r.home, 'nights') });
+      return { r, lines, code };
+    };
+    const off = mk(['--no-floors']);
+    expect(await off.code).toBe(0);
+    expect(off.r.calls.some(isFloor)).toBe(false);
+    expect(off.r.calls).toHaveLength(1);
+    expect(JSON.parse(readFileSync(join(off.r.home, 'nights', '2026-12-04-floors.json'), 'utf8')).floors).toEqual([]);
+    const on = mk([]);
+    expect(await on.code).toBe(0);
+    expect(on.r.calls.filter(isFloor)).toHaveLength(1);
+    expect(existsSync(join(on.r.home, 'nights', '2026-12-04-floors.json'))).toBe(true);
   });
   it('--no-floors spawns no floor run', async () => {
     const r = withFloors([q('a1')], () => ({ code: 0, result: abResult() }), { noFloors: true });
@@ -247,8 +286,8 @@ describe('night floors', () => {
   });
   it('a stale floor result.json-style leftover aa.json is removed before the floor run', async () => {
     const r = withFloors([q('a1')], (_n, args) => ({ code: isFloor(args) ? 2 : 0 }));
-    mkdirSync(join(r.runsDir, 'night-2026-12-04-floor-originmain-town-40fps'), { recursive: true });
-    writeFileSync(join(r.runsDir, 'night-2026-12-04-floor-originmain-town-40fps', 'aa.json'), JSON.stringify(aaResult('town-40fps', 5)));
+    mkdirSync(join(r.runsDir, FLOOR_LABEL), { recursive: true });
+    writeFileSync(join(r.runsDir, FLOOR_LABEL, 'aa.json'), JSON.stringify(aaResult('town-40fps', 5)));
     await run(r);
     expect(floorsFile(r).floors[0]!.status).toBe('failed');
   });
@@ -269,7 +308,7 @@ describe('night floors', () => {
     await run(r);
     const w = writeReport('2026-12-04', { ledgerDir: r.ledgerDir, runsDir: r.runsDir, nightsDir: join(r.home, 'nights') });
     const md = readFileSync(w.md, 'utf8');
-    expect(md).toMatch(/## Floors\n\n- origin\/main \/ town-40fps: built; 3 session\(s\) measured, 20 pooled, floor 0\.420 ms; runs\/night-2026-12-04-floor-originmain-town-40fps\/aa\.json/);
+    expect(md).toMatch(/## Floors\n\n- origin\/main \/ town-40fps: built; 3 session\(s\) measured, 20 pooled, floor 0\.420 ms; runs\/night-2026-12-04-floor-originmain-[0-9a-f]{6}-town-40fps\/aa\.json/);
     expect(readFileSync(w.html, 'utf8')).toMatch(/<h2>Floors<\/h2>/);
   });
 });

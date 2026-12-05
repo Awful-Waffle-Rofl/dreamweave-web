@@ -98,16 +98,36 @@ export interface PreflightFacts {
 }
 export interface PreflightResult { ok: boolean; reasons: string[]; errors: string[]; facts: PreflightFacts }
 
+// -- Child process groups die with the runner ---------------------------------------------------------------------------
+// A detached child (own process group, so a timeout or failure can kill it and its descendants) no longer shares the runner's fate: a SIGTERM or Ctrl-C
+// of the runner would leave it behind. So while any group is registered, one exit handler and one SIGINT/SIGTERM handler kill them all; the signal
+// handler removes itself and re-raises the signal, so the runner still dies of it. The handlers are removed when the last group is untracked.
+const trackedGroups = new Set<number>();
+function killTracked(): void { for (const g of trackedGroups) { try { process.kill(-g, 'SIGKILL'); } catch { /* gone */ } } }
+const onSignal = (sig: NodeJS.Signals): void => { killTracked(); uninstallHandlers(); process.kill(process.pid, sig); };
+const onSigint = (): void => onSignal('SIGINT');
+const onSigterm = (): void => onSignal('SIGTERM');
+function installHandlers(): void { process.on('exit', killTracked); process.on('SIGINT', onSigint); process.on('SIGTERM', onSigterm); }
+function uninstallHandlers(): void { process.removeListener('exit', killTracked); process.removeListener('SIGINT', onSigint); process.removeListener('SIGTERM', onSigterm); }
+/** Register a detached child's group; returns the function that unregisters it. */
+export function trackGroup(pid: number | undefined): () => void {
+  if (!pid) return () => undefined;
+  if (trackedGroups.size === 0) installHandlers();
+  trackedGroups.add(pid);
+  return () => { trackedGroups.delete(pid); if (trackedGroups.size === 0) uninstallHandlers(); };
+}
+
 /**
  * Run a command in its OWN process group; on timeout kill the whole group with SIGKILL (a powershell.exe or tasklist.exe wrapper and anything it
  * spawned die together) and reject. execFile's own timeout signalled only the direct child, which left grandchildren holding the pipes.
  */
 export const defaultRun: Runner = (cmd, args, timeoutMs) => new Promise((resolve, reject) => {
   const child = spawn(cmd, args, { stdio: ['ignore', 'pipe', 'ignore'], detached: true });
+  const untrack = trackGroup(child.pid);
   let out = '';
   let done = false;
   const killGroup = (): void => { try { if (child.pid) process.kill(-child.pid, 'SIGKILL'); } catch { /* group already gone */ } };
-  const finish = (f: () => void): void => { if (!done) { done = true; clearTimeout(timer); f(); } };
+  const finish = (f: () => void): void => { if (!done) { done = true; clearTimeout(timer); untrack(); f(); } };
   const timer = setTimeout(() => finish(() => { killGroup(); child.stdout?.destroy(); reject(new Error(`${cmd} timed out after ${timeoutMs} ms`)); }), timeoutMs);
   child.stdout!.on('data', (d: Buffer) => { out += d.toString(); if (out.length > 4 << 20) finish(() => { killGroup(); reject(new Error(`${cmd}: output over 4 MiB`)); }); });
   child.once('error', (e) => finish(() => reject(e)));
@@ -241,11 +261,11 @@ export async function preflight(opts: PreflightOpts = {}): Promise<PreflightResu
       if (explorers[0] !== facts.interactiveSession) throw new Error(`explorer.exe session ${csv} is not the active console session ${active}`);
     },
     async (to) => {
-      // A fact for the session record only: failure to read it is not an error.
-      try {
-        const r = await bounded(run('powershell.exe', ['-NoProfile', '-Command', CPU_PS], to), to + 500, 'Windows CPU');
-        facts.windowsCpuPct = parseDecimal(r.stdout);
-      } catch { facts.windowsCpuPct = null; }
+      // A fact for the session record only: failure to read it is not an error (the wrapper below logs UNAVAILABLE and carries on).
+      const r = await bounded(run('powershell.exe', ['-NoProfile', '-Command', CPU_PS], to), to + 500, 'Windows CPU');
+      const pct = parseDecimal(r.stdout);
+      if (pct === null) throw new Error(`unparseable output ${JSON.stringify(r.stdout.slice(0, 80))}`);
+      facts.windowsCpuPct = pct;
     },
   ];
   // Every check runs under its own hard time limit and logs its duration; the whole preflight has a cap too. A check that hits its limit is an ERROR
@@ -262,6 +282,7 @@ export async function preflight(opts: PreflightOpts = {}): Promise<PreflightResu
       await bounded(c(to), to + 1000, name);
       log(`preflight check ${name}: ok (${secs()} s)`);
     } catch (e) {
+      if (name === 'Windows CPU') { log(`preflight check ${name}: UNAVAILABLE (${(e as Error).message}; a fact for the record only, not an error)`); return; }
       log(`preflight check ${name}: ${/timed out/.test((e as Error).message) ? `TIMED OUT after ${secs()} s (limit ${to / 1000} s)` : `FAILED after ${secs()} s: ${(e as Error).message}`}`);
       throw e;
     } finally { running.delete(name); }
@@ -325,28 +346,47 @@ function releaseVitestLock(dir: string): void {
 }
 
 /** Who holds a lock, as far as it can be known, for the wait log: `pid N (alive|gone), cwd, since T`; null when nothing says. */
-function describeHolder(file: string): string | null {
+function describeHolder(file: string, sidecar = false): string | null {
   try {
     const o = JSON.parse(readFileSync(file, 'utf8')) as { pid?: number; cwd?: string; started?: string; holder?: string };
     if (typeof o.pid !== 'number') return null;
-    return `pid ${o.pid} (${pidAlive(o.pid) ? 'alive' : 'gone'})${o.cwd ? `, cwd ${o.cwd}` : ''}${o.started ? `, since ${o.started}` : ''}${o.holder ? `, ${o.holder}` : ''}`;
+    const alive = pidAlive(o.pid);
+    // a sidecar outlives a holder that was killed: its pid says nothing about who holds the flock now
+    if (sidecar && !alive) return `unknown (stale sidecar from pid ${o.pid}, gone)`;
+    return `pid ${o.pid} (${alive ? 'alive' : 'gone'})${o.cwd ? `, cwd ${o.cwd}` : ''}${o.started ? `, since ${o.started}` : ''}${o.holder ? `, ${o.holder}` : ''}`;
   } catch { return null; }
 }
 
+/** A lock wait ran out of time. runLive turns it into EXIT_PREFLIGHT_SKIP (10): the night waits and retries instead of counting an error. */
+export class LockWaitTimeout extends Error {}
+
+/** True while another process holds the vitest lock (a dead owner, or an ownerless dir older than 30 s, counts as free: takeVitestLock reclaims it). */
+function vitestLockHeld(dir: string): boolean {
+  let st;
+  try { st = statSync(dir); } catch { return false; }
+  let o: { pid: number } | null = null;
+  try { o = JSON.parse(readFileSync(`${dir}/owner.json`, 'utf8')); } catch { /* none */ }
+  if (o) return pidAlive(o.pid);
+  return Date.now() - st.mtimeMs <= 30_000;
+}
+
 /**
- * Hold `flock <file>` via a child that prints LOCKED then blocks on stdin; closing stdin (or our death) releases it. The child runs in its own process
- * group and is killed by group on a failed or timed-out wait. A `<file>.holder` sidecar names the holder (pid, cwd, time) so a waiter can say who it is
- * waiting for; flock itself cannot tell. Logs when the wait starts, every `progressMs` while it lasts, and when the lock is acquired.
+ * Hold `flock <file>` via a child that prints LOCKED then blocks on stdin; closing stdin (or our death) releases it.
+ * The child runs in its own process group (so a failed or timed-out wait kills `flock -w` and its `sh` together) and the group is tracked, so a SIGTERM,
+ * SIGINT or exit of this process kills it too: detached children do not die with their parent, and a `flock -w` left waiting would later take the lock
+ * for a moment. (A SIGKILL of this process cannot be caught: the waiter then lives until its -w timeout.) A `<file>.holder` sidecar names the holder (pid,
+ * cwd, time) so a waiter can say who it is waiting for; flock itself cannot tell. Logs the wait start (with the flock pid), progress, and acquisition.
  */
 function takeFlock(file: string, waitSecs: number, log: (s: string) => void, progressMs: number): Promise<{ release(): Promise<void> }> {
   return new Promise((resolve, reject) => {
     const t0 = Date.now();
     const holderFile = `${file}.holder`;
-    log(`live-lock: waiting for ${file} (up to ${waitSecs} s); holder: ${describeHolder(holderFile) ?? 'unknown'}`);
     const child = spawn('flock', ['-w', String(waitSecs), file, 'sh', '-c', 'echo LOCKED; cat'], { stdio: ['pipe', 'pipe', 'inherit'], detached: true });
+    const untrack = trackGroup(child.pid);
+    log(`live-lock: waiting for ${file} (up to ${waitSecs} s; flock pid ${child.pid}); holder: ${describeHolder(holderFile, true) ?? 'unknown'}`);
     let got = false;
     const exited = new Promise<void>((r) => child.once('exit', () => r()));
-    const ticker = setInterval(() => log(`live-lock: still waiting for ${file} (${Math.round((Date.now() - t0) / 1000)} s of ${waitSecs} s); holder: ${describeHolder(holderFile) ?? 'unknown'}`), progressMs);
+    const ticker = setInterval(() => log(`live-lock: still waiting for ${file} (${Math.round((Date.now() - t0) / 1000)} s of ${waitSecs} s); holder: ${describeHolder(holderFile, true) ?? 'unknown'}`), progressMs);
     const killGroup = (): void => { try { if (child.pid) process.kill(-child.pid, 'SIGKILL'); } catch { /* gone */ } };
     child.stdout!.on('data', (d: Buffer) => {
       if (!got && d.toString().includes('LOCKED')) {
@@ -356,38 +396,60 @@ function takeFlock(file: string, waitSecs: number, log: (s: string) => void, pro
         log(`live-lock: acquired ${file} after ${((Date.now() - t0) / 1000).toFixed(1)} s`);
         resolve({ release: async () => {
           try { if (JSON.parse(readFileSync(holderFile, 'utf8')).pid === process.pid) rmSync(holderFile, { force: true }); } catch { /* not ours */ }
-          child.stdin!.end(); await exited; killGroup();
+          child.stdin!.end(); await exited; killGroup(); untrack();
         } });
       }
     });
-    child.once('error', (e) => { clearInterval(ticker); reject(e); });
-    child.once('exit', (code) => { clearInterval(ticker); if (!got) { killGroup(); reject(new Error(`could not take ${file} within ${waitSecs} s (flock exit ${code})`)); } });
+    child.once('error', (e) => { clearInterval(ticker); untrack(); reject(e); });
+    child.once('exit', (code) => { clearInterval(ticker); if (!got) { killGroup(); untrack(); reject(new LockWaitTimeout(`could not take ${file} within ${waitSecs} s (flock exit ${code})`)); } });
   });
 }
 
-/** Run `fn` holding the live-stack flock and the vitest lock; AC_ACCOUNT_WAIT=600 is set for its children. Everything is released on exit, on every path. */
+/**
+ * Run `fn` holding the live-stack flock and the vitest lock; AC_ACCOUNT_WAIT=600 is set for its children. Everything is released on exit, on every path.
+ * The order never lets a waiter sit on the live-stack lock: wait for the vitest lock to be free with NO flock held (the wait_machine pattern of
+ * tools/live-gate.sh), then take the flock, then try the vitest lock ONCE; if it was taken in between, release the flock and go round again. The whole
+ * thing is bounded by `waitSecs`; running out throws LockWaitTimeout.
+ */
 export async function withLiveLock<T>(fn: () => Promise<T>, opts: LockOpts = {}): Promise<T> {
   const waitSecs = opts.waitSecs ?? ACCOUNT_WAIT_SECS;
   const vdir = opts.vitestLockDir ?? VITEST_LOCK_DIR;
+  const flockFile = opts.flockFile ?? LIVE_STACK_LOCK;
   const log = opts.log ?? defaultLog;
   const progressMs = opts.progressMs ?? LOCK_PROGRESS_MS;
   const now = opts.now ?? Date.now;
   const sleep = opts.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
-  const flock = await takeFlock(opts.flockFile ?? LIVE_STACK_LOCK, waitSecs, log, progressMs);
+  const t0 = now();
+  const deadline = t0 + waitSecs * 1000;
+  const holderOf = (): string => describeHolder(`${vdir}/owner.json`) ?? 'unknown';
+  const timeout = (): LockWaitTimeout => new LockWaitTimeout(`could not take the vitest lock ${vdir} within ${waitSecs} s (holder: ${holderOf()})`);
+  let nextNote = t0 + progressMs;
+  let waited = false;
+  let flock: { release(): Promise<void> } | null = null;
+  for (;;) {
+    // 1. wait for the vitest lock to be free, holding NOTHING
+    while (vitestLockHeld(vdir)) {
+      if (!waited) { waited = true; log(`live-lock: waiting for the vitest lock ${vdir} (up to ${waitSecs} s, holding no lock); holder: ${holderOf()}`); }
+      if (now() > deadline) throw timeout();
+      if (now() >= nextNote) { nextNote += progressMs; log(`live-lock: still waiting for the vitest lock ${vdir} (${Math.round((now() - t0) / 1000)} s of ${waitSecs} s); holder: ${holderOf()}`); }
+      await sleep(1000);
+    }
+    // 2. the live-stack flock, for whatever time is left
+    const left = Math.ceil((deadline - now()) / 1000);
+    if (left < 1) throw timeout();
+    flock = await takeFlock(flockFile, left, log, progressMs);
+    // 3. the vitest lock, once
+    let took = false;
+    try { took = takeVitestLock(vdir); } catch (e) { await flock.release(); throw e; }
+    if (took) break;
+    log(`live-lock: the vitest lock ${vdir} was taken while we waited for the live-stack lock; releasing the live-stack lock and waiting again`);
+    await flock.release();
+    flock = null;
+  }
+  if (waited) log(`live-lock: acquired the vitest lock ${vdir} after ${((now() - t0) / 1000).toFixed(1)} s`);
   const onExit = (): void => releaseVitestLock(vdir);
   const prev = process.env.AC_ACCOUNT_WAIT;
   try {
-    const t0 = now();
-    const deadline = t0 + waitSecs * 1000;
-    let nextNote = t0 + progressMs;
-    let waited = false;
-    while (!takeVitestLock(vdir)) {
-      if (!waited) { waited = true; log(`live-lock: waiting for the vitest lock ${vdir} (up to ${waitSecs} s, while HOLDING the live-stack lock); holder: ${describeHolder(`${vdir}/owner.json`) ?? 'unknown'}`); }
-      if (now() > deadline) throw new Error(`could not take the vitest lock ${vdir} within ${waitSecs} s (holder: ${describeHolder(`${vdir}/owner.json`) ?? 'unknown'})`);
-      if (now() >= nextNote) { nextNote += progressMs; log(`live-lock: still waiting for the vitest lock ${vdir} (${Math.round((now() - t0) / 1000)} s of ${waitSecs} s); holder: ${describeHolder(`${vdir}/owner.json`) ?? 'unknown'}`); }
-      await sleep(1000);
-    }
-    if (waited) log(`live-lock: acquired the vitest lock ${vdir} after ${((now() - t0) / 1000).toFixed(1)} s`);
     process.once('exit', onExit);
     process.env.AC_ACCOUNT_WAIT = String(ACCOUNT_WAIT_SECS);
     return await fn();
@@ -406,6 +468,13 @@ export async function withLiveLock<T>(fn: () => Promise<T>, opts: LockOpts = {})
  * `fn` receives the clean preflight result, so a tool can record the facts it was cleared on.
  */
 export async function runLive(fn: (pf: PreflightResult) => Promise<number>, opts: PreflightOpts & LockOpts = {}): Promise<number> {
+  try { return await runLiveLocked(fn, opts); } catch (e) {
+    // a lock wait that ran out of time is a skip, not an error: the night waits and retries
+    if (e instanceof LockWaitTimeout) { console.error(`preflight: SKIP\n  ${e.message}`); return EXIT_PREFLIGHT_SKIP; }
+    throw e;
+  }
+}
+function runLiveLocked(fn: (pf: PreflightResult) => Promise<number>, opts: PreflightOpts & LockOpts): Promise<number> {
   return withLiveLock(async () => {
     const pf = await preflight(opts);
     if (pf.reasons.length) { console.error(`preflight: SKIP\n  ${pf.reasons.join('\n  ')}`); return EXIT_PREFLIGHT_SKIP; }
