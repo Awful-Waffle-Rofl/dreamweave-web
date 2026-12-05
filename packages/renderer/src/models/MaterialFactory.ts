@@ -357,7 +357,6 @@ export function surfaceRenderOrder(material: THREE.Material): number {
 
 /** userData tag: the magenta stand-in for a surface that is not in the DAT (never cached by content). */
 const MISSING_SURFACE_KEY = 'acMissingSurface';
-/** Probe-only (__acUniqueOverrideMaterials): an object's own material → the shared one it would draw now. */
 /**
  * userData key on an object's root: the signature its whole-object build was
  * keyed by (MaterialFactory.endObjectBuild). Set only when the build recorded
@@ -365,6 +364,7 @@ const MISSING_SURFACE_KEY = 'acMissingSurface';
  */
 export const OBJECT_BUILD_SIG_KEY = 'acObjectBuildSig';
 
+/** Probe-only (__acUniqueOverrideMaterials): an object's own material → the shared one it would draw now. */
 const uniqueToShared = new WeakMap<THREE.Material, THREE.Material>();
 /** A composite palette's hash, per array (one array serves every part of an object). */
 const paletteHashes = new WeakMap<number[], string>();
@@ -413,6 +413,8 @@ export class MaterialFactory {
   private readonly buildScopes: Array<{ calls: Array<{ key: string; palette: number[] | undefined; mat: THREE.Material }>; epoch: number; tag: string }> = [];
   /** PERF.override-material-share — each build sequence's materials, shared by the objects that repeat it. */
   private readonly objectSets = new Map<string, { mats: THREE.Material[]; palettes: Array<number[] | undefined> }>();
+  /** PERF.lod-material-share - the tag (beginObjectBuild) of each tagged set that is alive, so a caller can ask whether a (family, part, level) set exists. */
+  private readonly liveTags = new Map<string, object>();
 
   constructor(portalDb: DatDatabase, textureManager: TextureManager) {
     this.portalDb = portalDb;
@@ -553,11 +555,13 @@ export class MaterialFactory {
     if (set) return; // a palette-hash collision: this object keeps its own (the old behaviour)
     const entry = { mats: scope.calls.map(c => c.mat), palettes: scope.calls.map(c => c.palette) };
     this.objectSets.set(signature, entry);
+    if (scope.tag) this.liveTags.set(scope.tag, entry);
     for (const m of entry.mats) {
       markSharedMaterial(m);
       const evict = (): void => {
         m.removeEventListener('dispose', evict);
         if (this.objectSets.get(signature) === entry) this.objectSets.delete(signature);
+        if (scope.tag && this.liveTags.get(scope.tag) === entry) this.liveTags.delete(scope.tag);
       };
       m.addEventListener('dispose', evict);
     }
@@ -570,6 +574,11 @@ export class MaterialFactory {
    */
   sharedOverrideFor(unique: THREE.Material): THREE.Material | null {
     return uniqueToShared.get(unique) ?? null;
+  }
+
+  /** PERF.lod-material-share - whether the set a build tagged `tag` made is still alive. */
+  hasTaggedSet(tag: string): boolean {
+    return this.liveTags.has(tag);
   }
 
   /** The object material sets held (tests / probes). */

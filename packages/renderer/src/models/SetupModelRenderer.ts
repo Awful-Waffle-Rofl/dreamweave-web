@@ -5,7 +5,8 @@ import { SetupModel } from '@ac/dat-parser/file-types/SetupModel.js';
 import { Animation } from '@ac/dat-parser/file-types/Animation.js';
 import type { ModelRenderer } from './ModelRenderer.js';
 import { OBJECT_BUILD_SIG_KEY } from './MaterialFactory.js';
-import type { DegradeLod } from './DegradeLod.js';
+import { disposeOwnedMaterials } from './MaterialOwnership.js';
+import { INVALID_DID, type DegradeLod } from './DegradeLod.js';
 import { getPartPlacements, PLACEMENT_RESTING } from './SetupModelGroup.js';
 import { LruMap } from '../utils/LruMap.js';
 import { wavePrefetch } from '../audio/WavePrefetch.js';
@@ -39,6 +40,8 @@ export class SetupModelRenderer {
    *  every setup built here register with it (CPhysicsPart::SetPart →
    *  LoadGfxObjArray). Null = every part draws its level 0 only. */
   private degradeLod: DegradeLod | null = null;
+  /** PERF.lod-material-share - each built object's DegradeLod-registered parts: the GfxObj and the level mesh builder (buildDegradeLevel). */
+  private readonly lodParts = new WeakMap<THREE.Group, Map<number, { gfxObjId: number; create: (levelId: number) => THREE.Object3D | null }>>();
 
   constructor(portalDb: DatDatabase, modelRenderer: ModelRenderer) {
     this.portalDb = portalDb;
@@ -193,9 +196,13 @@ export class SetupModelRenderer {
       // the level meshes are built lazily with this part's overrides/palette
       // (the level GfxObjs list the identical surfaces as level 0).
       if (this.degradeLod) {
+        const create = (levelId: number): THREE.Object3D | null =>
+          this.modelRenderer.createMesh(levelId, partTexOverrides, paletteColors, buildingPass, oneProgram);
+        let parts = this.lodParts.get(group);
+        if (!parts) { parts = new Map(); this.lodParts.set(group, parts); }
+        parts.set(placement.partIndex, { gfxObjId, create });
         this.degradeLod.attachPart(partMesh, gfxObjId,
-          (levelId) => this.buildDegradeLevel(group, placement.partIndex, levelId,
-            () => this.modelRenderer.createMesh(levelId, partTexOverrides, paletteColors, buildingPass, oneProgram)));
+          (levelId, level) => this.buildDegradeLevel(group, placement.partIndex, level, levelId, create));
       }
 
       poseSetupPart(partMesh, placement.frame);
@@ -230,17 +237,41 @@ export class SetupModelRenderer {
    * object's parts must not share one: three.js sorts opaque draws by material id first, so a shared material
    * reorders coplanar layers). An object with no signature (no overrides, or a build that met a DAT miss) builds
    * as before.
+   *
+   * Draw order: that same id sort means the ids of one object's level materials must ascend with the part index,
+   * which is the order the level sets get when an object crosses all its parts in one pass. Parts cross at
+   * different distances, so the first object of a family to reach level L could otherwise create part 1's set
+   * before part 0's and hand every twin that order. The first time any part of a family reaches level L, the sets
+   * of ALL the family's parts at L are therefore created in ascending part index (the other parts' meshes are
+   * built only for their materials and dropped; each part builds its own mesh when it gets there, from the set).
    */
-  private buildDegradeLevel(group: THREE.Group, partIndex: number, levelId: number, create: () => THREE.Object3D | null): THREE.Object3D | null {
+  private buildDegradeLevel(group: THREE.Group, partIndex: number, level: number, levelId: number, create: (levelId: number) => THREE.Object3D | null): THREE.Object3D | null {
     const factory = (this.modelRenderer as Partial<ModelRenderer>).factory;
     const sig = group.userData[OBJECT_BUILD_SIG_KEY];
-    if (!factory || typeof sig !== 'string') return create();
-    factory.beginObjectBuild(`${sig}\n#lod:${partIndex}:${levelId.toString(16)}`);
+    if (!factory || typeof sig !== 'string') return create(levelId);
+    const tagOf = (index: number, id: number): string => `${sig}\n#lod:${index}:${level}:${id.toString(16)}`;
+    const scoped = (tag: string, make: () => THREE.Object3D | null): THREE.Object3D | null => {
+      factory.beginObjectBuild(tag);
+      let built: THREE.Object3D | null = null;
+      try {
+        built = make();
+      } finally {
+        factory.endObjectBuild(built);
+      }
+      return built;
+    };
+    const mine = tagOf(partIndex, levelId);
+    const parts = this.lodParts.get(group);
+    if (!this.degradeLod || !parts || factory.hasTaggedSet(mine)) return scoped(mine, () => create(levelId));
+    // First reach of this level by the family: every part's set, in ascending part index, this part's real build in its place.
     let built: THREE.Object3D | null = null;
-    try {
-      built = create();
-    } finally {
-      factory.endObjectBuild(built);
+    for (const index of [...parts.keys()].sort((x, y) => x - y)) {
+      if (index === partIndex) { built = scoped(mine, () => create(levelId)); continue; }
+      const rec = parts.get(index)!;
+      const id = this.degradeLod.chainFor(rec.gfxObjId)?.levelIds[level];
+      if (id === undefined || id === INVALID_DID || factory.hasTaggedSet(tagOf(index, id))) continue;
+      const warm = scoped(tagOf(index, id), () => rec.create(id));
+      if (warm) warm.traverse(o => { if ((o as THREE.Mesh).isMesh) disposeOwnedMaterials((o as THREE.Mesh).material); });
     }
     return built;
   }
