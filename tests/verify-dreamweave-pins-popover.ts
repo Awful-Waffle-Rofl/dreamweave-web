@@ -170,10 +170,104 @@ describe('PinPopover DOM', () => {
     t.store.apply({ kind: 'snapshot', serverNowUnix: 0, entries: [pin({ slot: 3, flags: PinFlag.Quest, label: 'Q' }), pin({ slot: 1 })] });
     expect(t.circle(3).dataset.state).toBe('quest');
     expect(t.circle(1).dataset.state).toBe('used');
+    // (no click on the quest circle here: that would disarm by itself and hide a missing disarm in the view)
+    // the quest pin goes and a player pin lands on slot 3: the old arming must NOT come back
+    t.store.apply({ kind: 'snapshot', serverNowUnix: 0, entries: [pin({ slot: 3, label: 'New' })] });
+    expect(t.circle(3).dataset.state).toBe('used');
     t.click(t.circle(3));
-    expect(t.requests).toHaveLength(0);
+    expect(t.requests).toHaveLength(0); // one click arms, it does not send
+    expect(t.circle(3).dataset.state).toBe('armed');
     t.store.apply({ kind: 'disabled', serverNowUnix: 0, entries: [] });
     expect(t.root()).toBeNull();
+  });
+
+  it('storeChange_clearedThenRefilled_doesNotKeepArming', async () => {
+    const t = await make([pin({ slot: 3, label: 'Mine' })]);
+    openPinPopover(t.anchor, t.place);
+    t.click(t.circle(3));
+    expect(t.circle(3).dataset.state).toBe('armed');
+    t.store.apply({ kind: 'snapshot', serverNowUnix: 0, entries: [] });
+    expect(t.circle(3).dataset.state).toBe('empty');
+    t.store.apply({ kind: 'snapshot', serverNowUnix: 0, entries: [pin({ slot: 3, label: 'Other' })] });
+    expect(t.circle(3).dataset.state).toBe('used');
+    t.click(t.circle(3));
+    expect(t.requests).toHaveLength(0);
+    expect(t.circle(3).dataset.state).toBe('armed');
+  });
+
+  it('armThenOtherUsed_armsTheNew_armThenEmpty_sendsToEmpty', async () => {
+    const t = await make([pin({ slot: 2, label: 'A' }), pin({ slot: 4, label: 'B' })]);
+    openPinPopover(t.anchor, t.place);
+    t.click(t.circle(2));
+    t.click(t.circle(4));
+    expect(t.circle(2).dataset.state).toBe('used');
+    expect(t.circle(4).dataset.state).toBe('armed');
+    expect(t.requests).toHaveLength(0);
+    t.click(t.circle(5));
+    expect(t.requests).toEqual([{ op: PinOp.SetMap, slot: 5, northSouth: 12.3, eastWest: -45.6, label: 'Fiun' }]);
+    expect(t.root()).toBeNull();
+  });
+
+  it('cleanup_listenersPairUp_andStoreSubscriptionReleased', async () => {
+    const t = await make();
+    const added: string[] = [];
+    const removed: string[] = [];
+    const add = t.doc.addEventListener.bind(t.doc);
+    const rem = t.doc.removeEventListener.bind(t.doc);
+    t.doc.addEventListener = ((type: string, ...r: unknown[]) => { added.push(type); return (add as (...a: unknown[]) => void)(type, ...r); }) as typeof t.doc.addEventListener;
+    t.doc.removeEventListener = ((type: string, ...r: unknown[]) => { removed.push(type); return (rem as (...a: unknown[]) => void)(type, ...r); }) as typeof t.doc.removeEventListener;
+    let live = 0;
+    const sub = t.store.subscribe.bind(t.store);
+    t.store.subscribe = (fn: () => void) => { live++; const un = sub(fn); return () => { live--; un(); }; };
+    for (let i = 0; i < 3; i++) {
+      openPinPopover(t.anchor, t.place);
+      expect(live).toBe(1);
+      closePinPopover();
+      expect(live).toBe(0);
+    }
+    expect(added.length).toBeGreaterThan(0);
+    expect([...added].sort()).toEqual([...removed].sort());
+    openPinPopover(t.anchor, t.place); // re-open closes the previous bar first
+    openPinPopover(t.anchor, t.place);
+    expect(live).toBe(1);
+  });
+
+  it('tip_flipsWhenItWouldClipAtTheTop_andStaysOnScreenHorizontally', async () => {
+    const t = await make([pin({ slot: 1, label: 'x'.repeat(32) })]);
+    // 70 px from the top: the bar opens above (y = 70 - 61 = 9) but a tip above it would start above y = 0
+    openPinPopover({ left: 2, top: 70, width: 20, height: 14 }, t.place);
+    t.click(t.circle(1)); // arms: the armed tip shows
+    const tip = t.root()!.querySelector('.dwpp-tip') as HTMLElement;
+    expect(tip.style.display).not.toBe('none');
+    expect(tip.style.top).not.toBe('');
+    expect(tip.style.bottom).toBe('');
+    const bar = t.root()!;
+    const barLeft = parseFloat(bar.style.left);
+    const absLeft = barLeft + 1 + parseFloat(tip.style.left);
+    expect(absLeft).toBeGreaterThanOrEqual(4);
+    // with room above, the tip stays above
+    closePinPopover();
+    openPinPopover({ left: 400, top: 300, width: 20, height: 14 }, t.place);
+    t.click(t.circle(1));
+    const tip2 = t.root()!.querySelector('.dwpp-tip') as HTMLElement;
+    expect(tip2.style.bottom).not.toBe('');
+  });
+
+  it('escape_isConsumed', async () => {
+    const t = await make();
+    openPinPopover(t.anchor, t.place);
+    let reached = 0;
+    t.doc.body.addEventListener('keydown', () => { reached++; });
+    const ev = new t.win.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+    t.doc.body.dispatchEvent(ev);
+    expect(t.root()).toBeNull();
+    expect(ev.defaultPrevented).toBe(true);
+    expect(reached).toBe(0);
+    // with no popover open, Escape is left alone
+    const ev2 = new t.win.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+    t.doc.body.dispatchEvent(ev2);
+    expect(ev2.defaultPrevented).toBe(false);
+    expect(reached).toBe(1);
   });
 
   it('tip_usesTextContent', async () => {

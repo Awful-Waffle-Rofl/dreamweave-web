@@ -21,6 +21,9 @@ const BAR_PAD_PX = 8;
 const BAR_BORDER_PX = 1;
 const BAR_W = 5 * CIRCLE_PX + 4 * CIRCLE_GAP_PX + 2 * (BAR_PAD_PX + BAR_BORDER_PX);
 const BAR_H = CIRCLE_PX + 2 * (BAR_PAD_PX + BAR_BORDER_PX);
+/** Room a tip needs beyond the bar: its height plus the pointer's. */
+const TIP_SPACE_PX = 24 + PIN_POPOVER_POINTER_PX;
+const TIP_EDGE_PX = 4;
 const MOVE_GLYPH = '↺';
 
 export interface PinPlace {
@@ -49,7 +52,7 @@ ${r} .dwpp-c{width:${CIRCLE_PX}px;height:${CIRCLE_PX}px;box-sizing:border-box;bo
 ${r} .dwpp-c.dwpp-empty{background:transparent;border:2px dashed currentColor}
 ${r} .dwpp-c.dwpp-quest{opacity:.3;cursor:default}
 ${r} .dwpp-c.dwpp-armed{box-shadow:0 0 0 2px #1b1712,0 0 0 4px #f3d58e}
-${r} .dwpp-tip{position:absolute;left:50%;transform:translateX(-50%);white-space:nowrap;padding:2px 8px;background:#1b1712;
+${r} .dwpp-tip{position:absolute;white-space:nowrap;padding:2px 8px;background:#1b1712;
   border:1px solid #8a6c34;border-radius:6px;color:#e9e1c8;font:12px/1.3 Inter,system-ui,sans-serif;pointer-events:none}
 ${r} .dwpp-ptr{position:absolute;width:0;height:0;border-left:${PIN_POPOVER_POINTER_PX}px solid transparent;border-right:${PIN_POPOVER_POINTER_PX}px solid transparent}
 `;
@@ -97,8 +100,12 @@ export function openPinPopover(anchor: PinAnchorRect, place: PinPlace): void {
   const tip = doc.createElement('div');
   tip.className = 'dwpp-tip';
   tip.style.display = 'none';
-  // The tip sits on the side of the bar away from the anchor, so it never covers what is being pinned.
-  if (placement.below) tip.style.top = `${BAR_H + PIN_POPOVER_POINTER_PX}px`; else tip.style.bottom = `${BAR_H + PIN_POPOVER_POINTER_PX}px`;
+  // The tip sits on the side of the bar away from the anchor, so it never covers what is being pinned, unless that
+  // side would leave the viewport: then it flips to the other side.
+  let tipAbove = !placement.below;
+  if (tipAbove && placement.y - TIP_SPACE_PX < 0) tipAbove = false;
+  else if (!tipAbove && placement.y + BAR_H + TIP_SPACE_PX > win.innerHeight) tipAbove = true;
+  if (tipAbove) tip.style.bottom = `${BAR_H + PIN_POPOVER_POINTER_PX}px`; else tip.style.top = `${BAR_H + PIN_POPOVER_POINTER_PX}px`;
 
   let armed: number | null = null;
   let hover: number | null = null;
@@ -138,6 +145,11 @@ export function openPinPopover(anchor: PinAnchorRect, place: PinPlace): void {
     const shown = slots.find((s) => s.slot === hover) ?? slots.find((s) => s.state === 'armed');
     tip.textContent = shown ? shown.tip : '';
     tip.style.display = shown ? '' : 'none';
+    if (!shown) return;
+    // Centred on the bar, then clamped into the viewport (a layout-less DOM estimates the width from the text).
+    const w = tip.offsetWidth || tip.textContent!.length * 7 + 18;
+    const abs = Math.max(TIP_EDGE_PX, Math.min(placement.x + BAR_W / 2 - w / 2, win.innerWidth - w - TIP_EDGE_PX));
+    tip.style.left = `${abs - placement.x - BAR_BORDER_PX}px`;
   };
 
   const send = (slot: number): void => {
@@ -160,7 +172,13 @@ export function openPinPopover(anchor: PinAnchorRect, place: PinPlace): void {
     if (ev.target instanceof win.Node && el.contains(ev.target)) return;
     close();
   };
-  const onKey = (ev: KeyboardEvent): void => { if (ev.key === 'Escape') close(); };
+  // Escape is consumed: it only closes the popover, never also the game's own Escape handling.
+  const onKey = (ev: KeyboardEvent): void => {
+    if (ev.key !== 'Escape') return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    close();
+  };
   // A click on the bar's own padding disarms.
   el.addEventListener('click', () => { if (armed !== null) { armed = null; render(); } });
   const unsub = h.store.subscribe(() => { if (!h.store.enabled) close(); else render(); });
