@@ -6,7 +6,6 @@
  * turns `place` into a SetMap request and lends the store's entries. The map's left-click (the popover, or the PSR
  * teleport) is in GameUI and pinMapView.ts.
  */
-import { parseMapCoordsText } from '@ac/shared';
 import {
   gidToLcoord, getOutsideLcoord, mapClickTeleportCell, mapCoordsOfCell, placeMarkerAtCell,
   type MapMarkerArea, type MapPlacement,
@@ -17,8 +16,6 @@ import { PinFlag, type PinEntry } from './pinWire.js';
 export interface PinsMapHost {
   /** DreamWeave edition with the pins feature on for this character. */
   active(): boolean;
-  /** Sends a SetMap request for these map coordinates (north and east positive). */
-  place(ns: number, ew: number): void;
   entries(): readonly PinEntry[];
   /** Changes whenever the entries (or the feature flag) change; lets the per-frame refresh skip an unchanged store. */
   version(): number;
@@ -46,11 +43,6 @@ export function mapPixelToPinCoords(area: MapMarkerArea, px: number, py: number,
   const ew = (((px - area.x0) * 2048) / width - 1024) / 10;
   const ns = ((2047 - ((py - area.y0) * 2048) / height) - 1024) / 10;
   return { ns: round1(ns), ew: round1(ew) };
-}
-
-/** The first coordinate pair in a line of chat text, or null. */
-export function chatTextPinCoords(text: string): { ns: number; ew: number } | null {
-  return parseMapCoordsText(text);
 }
 
 export interface PinMapMarker { slot: number; colour: string; label: string; x: number; y: number }

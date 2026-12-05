@@ -1,12 +1,12 @@
-/** DreamWeave world pins: placing from coordinates in chat (the map's click is in verify-dreamweave-pins-map-popover.ts), and drawing pins on the map. */
+/** DreamWeave world pins: map pixels to pin coordinates, and drawing pins on the map (the map's click is in verify-dreamweave-pins-map-popover.ts). */
 import { describe, expect, it } from 'vitest';
 import { loadDomWindow } from './_harness/dom.js';
 import { MAP_MARKER_AREA, MAP_MARKER_AREA_1999, placeMarkerOnMap } from '../packages/renderer/src/ui/MapMarkers.js';
 import { PinFlag, PinOp, type PinEntry } from '../packages/renderer/src/dreamweave/pins/pinWire.js';
 import { PIN_COLORS } from '../packages/renderer/src/dreamweave/pins/pinPlacement.js';
 import {
-  PIN_MAP_ICON_SIZE, chatTextPinCoords, mapPixelToPinCoords,
-  pinMapMarkers, renderPinMapIcons, type PinsMapHost,
+  PIN_MAP_ICON_SIZE, mapPixelToPinCoords,
+  pinMapMarkers, renderPinMapIcons,
 } from '../packages/renderer/src/dreamweave/pins/pinMapChat.js';
 
 const A = MAP_MARKER_AREA;
@@ -46,23 +46,6 @@ describe('mapPixelToPinCoords', () => {
     expect(mapPixelToPinCoords(MAP_MARKER_AREA_1999, 0, 0, 'ac1999')).toBeNull();
   });
 });
-
-describe('chatTextPinCoords', () => {
-  it('chatText_findsCoordsInSentence', () => {
-    expect(chatTextPinCoords('Meet at 42.1N, 33.6E now')).toEqual({ ns: 42.1, ew: 33.6 });
-    expect(chatTextPinCoords('Go 12.5S 7.5W, or 40N 40E')).toEqual({ ns: -12.5, ew: -7.5 });
-  });
-  it('chatText_noCoords_null', () => {
-    expect(chatTextPinCoords('hello there')).toBeNull();
-    expect(chatTextPinCoords('')).toBeNull();
-  });
-});
-
-function host(over: Partial<PinsMapHost> = {}) {
-  const placed: Array<{ ns: number; ew: number }> = [];
-  const h: PinsMapHost = { active: () => true, place: (ns, ew) => { placed.push({ ns, ew }); }, entries: () => [], version: () => 0, ...over };
-  return { h, placed };
-}
 
 describe('pinMapMarkers / renderPinMapIcons', () => {
   it('markers_skipHiddenIndoorOtherRealm_andUseSlotColours', () => {

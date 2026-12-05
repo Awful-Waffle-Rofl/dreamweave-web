@@ -5,7 +5,7 @@ import { openDat, DAT_PATHS } from './_harness/dat.js';
 import { mountGameUI, type GameUIFixture } from './_harness/gameui.js';
 import { resetEdition, setEdition } from '../packages/renderer/src/dreamweave/edition.js';
 import { wirePins } from '../packages/renderer/src/dreamweave/pins/wirePins.js';
-import { PinOp, type PinEntry, type PinRequestArgs } from '../packages/renderer/src/dreamweave/pins/pinWire.js';
+import { type PinEntry } from '../packages/renderer/src/dreamweave/pins/pinWire.js';
 import { mapPixelToPinCoords } from '../packages/renderer/src/dreamweave/pins/pinMapChat.js';
 import * as pinPopover from '../packages/renderer/src/dreamweave/pins/PinPopover.js';
 import { PIN_CURSOR } from '../packages/renderer/src/dreamweave/pins/pinCursor.js';
@@ -44,12 +44,10 @@ describe.skipIf(!hasDats)('pins on the map panel and chat (GameUI wiring)', () =
 
   function setup(edition: never) {
     setEdition(edition);
-    const requests: PinRequestArgs[] = [];
     const session = wirePins({ send: () => {}, log: () => {} });
     session.feed.subscribeOnce();
     ui.pinsMap = {
       active: () => session.store.enabled,
-      place: (ns: number, ew: number) => { requests.push({ op: PinOp.SetMap, northSouth: ns, eastWest: ew }); },
       entries: () => session.store.entries(),
       version: () => session.store.version * 2 + (session.store.enabled ? 1 : 0),
     };
@@ -59,13 +57,13 @@ describe.skipIf(!hasDats)('pins on the map panel and chat (GameUI wiring)', () =
     const canvas = document.querySelector('canvas[width="257"][height="267"]') as HTMLCanvasElement;
     expect(canvas).toBeTruthy();
     canvas.getBoundingClientRect = () => ({ left: 0, top: 0, width: 257, height: 267, right: 257, bottom: 267, x: 0, y: 0, toJSON() { return {}; } }) as DOMRect;
-    return { requests, session, canvas };
+    return { session, canvas };
   }
   const press = (canvas: HTMLCanvasElement, button: number, type = 'pointerdown') =>
     canvas.dispatchEvent(new (window as any).MouseEvent(type, { button, clientX: 128, clientY: 134, bubbles: true }));
 
   it('retailMap_leftClick_player_opensPopover', () => {
-    const { requests, canvas } = setup(DW);
+    const { canvas } = setup(DW);
     press(canvas, 0, 'click');
     expect(open).toHaveBeenCalledTimes(1);
     const [anchor, place] = open.mock.calls[0]!;
@@ -75,26 +73,23 @@ describe.skipIf(!hasDats)('pins on the map panel and chat (GameUI wiring)', () =
     expect(place.northSouth).toBe(want.ns);
     expect(place.eastWest).toBe(want.ew);
     expect(place.label).toMatch(/^\d+\.\d[NS]?, \d+\.\d[EW]?$/);
-    expect(requests).toEqual([]); // opening the popover sends nothing
   });
 
   it('a right-click is no longer a pin: it neither pins nor opens the popover', () => {
-    const { requests, canvas } = setup(DW);
+    const { canvas } = setup(DW);
     press(canvas, 2);
     press(canvas, 2, 'contextmenu');
-    expect(requests).toEqual([]);
     expect(open).not.toHaveBeenCalled();
   });
 
   it('retailMap_leftClick_admin_teleports', () => {
-    const { requests, canvas } = setup(DW);
+    const { canvas } = setup(DW);
     const cells: number[] = [];
     ui.mapTeleportAllowed = () => true;
     ui.onMapTeleport = (c: number) => cells.push(c);
     press(canvas, 0, 'click');
     expect(cells).toHaveLength(1);
     expect(open).not.toHaveBeenCalled();
-    expect(requests).toEqual([]);
     ui.mapTeleportAllowed = null; ui.onMapTeleport = null;
   });
 
@@ -119,12 +114,18 @@ describe.skipIf(!hasDats)('pins on the map panel and chat (GameUI wiring)', () =
   });
 
   it('a non-DreamWeave edition gets neither the map pin hooks', () => {
-    const { requests, canvas } = setup(WEBAC);
+    const { canvas } = setup(WEBAC);
     press(canvas, 2);
     press(canvas, 0, 'click');
-    expect(requests).toEqual([]);
     expect(open).not.toHaveBeenCalled();
     ui.addSystemMessage('Meet at 42.1N, 33.6E');
+    expect(ui.chatMessages.querySelector('[data-pin-chat]')).toBeNull();
+  });
+
+  it('a DreamWeave chat line with coordinates gets no hover Pin button (the round-1 button is gone)', () => {
+    setup(DW);
+    ui.addSystemMessage('Meet at 42.1N, 33.6E');
+    expect(ui.chatMessages.textContent).toContain('42.1N');
     expect(ui.chatMessages.querySelector('[data-pin-chat]')).toBeNull();
   });
 
@@ -177,7 +178,7 @@ describe.skipIf(!hasDats)('pins on the map panel and chat (GameUI wiring)', () =
     const session = wirePins({ send: () => {}, log: () => {} });
     session.feed.subscribeOnce();
     session.store.apply({ kind: 'snapshot', serverNowUnix: 0, entries: [pin()] });
-    ui.pinsMap = { active: () => true, place: () => {}, entries: () => session.store.entries(), version: () => session.store.version };
+    ui.pinsMap = { active: () => true, entries: () => session.store.entries(), version: () => session.store.version };
     ui.setPlayerMapCell(1000, 1000, true);
     ui.toggleMapPanel();
     expect(document.querySelectorAll('[data-pin-map]')).toHaveLength(1);

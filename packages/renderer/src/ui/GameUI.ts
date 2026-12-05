@@ -2652,7 +2652,6 @@ export class GameUI {
   pinsMap: PinsMapHost | null = null;
   private readonly pinsMapHost: PinsMapHost = {
     active: () => !!this.pinsMap?.active(),
-    place: (ns, ew) => { this.pinsMap?.place(ns, ew); },
     entries: () => this.pinsMap?.entries() ?? [],
     version: () => this.pinsMap?.version() ?? 0,
   };

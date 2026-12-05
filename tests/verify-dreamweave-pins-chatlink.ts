@@ -105,17 +105,3 @@ describe('chat coordinate cursor', () => {
     expect(open).toHaveBeenCalledTimes(1);
   });
 });
-
-describe('round-1 hover button', () => {
-  it('noHoverPinButton_onCoordRows', async () => {
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const win: any = await loadDomWindow();
-    const doc = win.document as Document;
-    const row = doc.createElement('div');
-    row.textContent = 'Meet at 42.1N, 33.6E';
-    doc.body.appendChild(row);
-    const mod = await import('../packages/renderer/src/dreamweave/pins/pinMapChat.ts') as Record<string, unknown>;
-    expect(mod.decorateChatRowWithPin).toBeUndefined();
-    expect(row.querySelector('[data-pin-chat]')).toBeNull();
-  });
-});

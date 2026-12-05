@@ -237,7 +237,6 @@ import { gatherLoadout, type LoadoutGame } from './agent/macro/defaultLoadout.js
 import { NavLinesOverlay, routeNavPoints } from './scene/NavLines.js';
 import { QuestStatusFeed } from './dreamweave/quests/questStatusFeed.js';
 import { wirePins, type PinsSession } from './dreamweave/pins/wirePins.js';
-import { PinOp } from './dreamweave/pins/pinWire.js';
 import { PinBeamOverlay } from './dreamweave/pins/PinBeamOverlay.js';
 import { pinBeamsActive, pinViewerIndoors } from './dreamweave/pins/pinViewer.js';
 import { feedPinRadar, type PinRadarFeed } from './dreamweave/pins/pinRadar.js';
@@ -6860,7 +6859,7 @@ async function main() {
     // DreamWeave tips: the next session's level comes from its own PlayerDescription (sent BEFORE PlayerCreate), so the
     // flag is cleared where a session ends, not where one starts.
     playerDescLevelKnown = false;
-    if (isDreamWeave()) { pinsSession?.teardown(); pinsPanel?.close(); closePinPopover(); }
+    if (isDreamWeave()) { pinsSession?.teardown(); pinsPanel?.close(); closePinPopover(); setChatCoordClickHandler(null); setChatCoordCursor(null); }
     if (isDreamWeave()) questStatusFeed.reset(); // the quest markers' feed ends with the session; the next one subscribes again
     if (autoPlayAllowed()) threadZoneFeed.reset(); // auto-play's Thread zone is unknown again until the next session's answer
     commandList.onTeardown(); // the chat popup's server command list is the next session's to ask for
@@ -9781,7 +9780,6 @@ async function main() {
     const session = pinsSession;
     gameUI.pinsMap = {
       active: () => isDreamWeave() && !!session && session.store.enabled,
-      place: (ns, ew) => { session?.feed.request({ op: PinOp.SetMap, northSouth: ns, eastWest: ew }); },
       entries: () => session?.store.entries() ?? [],
       version: () => (session?.store.version ?? 0) * 2 + (session?.store.enabled ? 1 : 0),
     };

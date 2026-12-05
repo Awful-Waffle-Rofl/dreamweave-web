@@ -153,7 +153,7 @@ describe('the enhanced Map panel click rule', () => {
     H.ui.setOptionsEra('eor');
     H.ui.mapTeleportAllowed = null;
     H.ui.onMapTeleport = null;
-    H.ui.pinsMap = { active: () => true, place: () => undefined, entries: () => [], version: () => 0 };
+    H.ui.pinsMap = { active: () => true, entries: () => [], version: () => 0 };
     H.ui.setMapHousePosition(1, null);
     H.ui.setPlayerMapCell(0, 0, false);
     resetEnhancedMapNote();
@@ -213,7 +213,7 @@ describe('the enhanced Map panel click rule', () => {
     await openPanel();
     const sent: number[] = [];
     H.ui.onMapTeleport = (g: number) => { sent.push(g); };
-    H.ui.pinsMap = { active: () => false, place: () => undefined, entries: () => [], version: () => 0 };
+    H.ui.pinsMap = { active: () => false, entries: () => [], version: () => 0 };
     const p = centreOn(33.6, 42.0);
     fire(canvas(), 'click', p.x, p.y);
     expect(open).not.toHaveBeenCalled();
@@ -238,7 +238,7 @@ describe('the enhanced Map panel click rule', () => {
     expect(c.style.cursor).not.toBe(PIN_CURSOR);
     expect(c.style.cursor).toBe('default');
     H.ui.mapTeleportAllowed = null;
-    H.ui.pinsMap = { active: () => false, place: () => undefined, entries: () => [], version: () => 0 };
+    H.ui.pinsMap = { active: () => false, entries: () => [], version: () => 0 };
     fire(c, 'pointerenter', 5, 5);
     expect(c.style.cursor).toBe('default');
   });
