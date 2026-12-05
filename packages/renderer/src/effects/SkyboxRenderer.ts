@@ -868,6 +868,8 @@ export class SkyboxRenderer {
       pivot.userData.skyBase = isBaseSky;
       // The Enhanced High sun aim (dreamweave/gfx/shadows/sunAim.ts) ramps out over the end of the arc window.
       pivot.userData.skyArcWindow = [skyObj.beginTime, skyObj.endTime];
+      // Enhanced sunset extrapolates the disc past its window (dreamweave/gfx/sunset/sunState.ts).
+      pivot.userData.skyArcAngles = [skyObj.beginAngle, skyObj.endAngle];
       mesh.scale.setScalar(SKY_OBJ_SCALE);
 
       // CORE.9.d — before-sky objects draw in DAT index order (retail's
