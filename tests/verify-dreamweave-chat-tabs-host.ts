@@ -58,7 +58,7 @@ let domWindow: Any;
 let installed = false;
 const saved: Partial<Record<(typeof DOM_GLOBALS)[number], unknown>> = {};
 
-async function buildRig(opts: { flag: boolean; edition: 'dreamweave' | 'webac'; failSubtrees?: number[] }): Promise<Rig> {
+async function buildRig(opts: { flag?: boolean; edition: 'dreamweave' | 'webac'; failSubtrees?: number[] }): Promise<Rig> {
   const failSubtrees = new Set<number>(opts.failSubtrees ?? []);
   domWindow = await loadDomWindow({ innerWidth: 1024, innerHeight: 768 });
   installDomGlobals(domWindow, DOM_GLOBALS, saved);
@@ -110,7 +110,7 @@ async function buildRig(opts: { flag: boolean; edition: 'dreamweave' | 'webac'; 
   };
   const frames: Array<() => void> = [];
   ui.chatTabsRequestFrame = (cb: () => void) => { frames.push(cb); };
-  ui.chatTabsFlag = opts.flag;
+  if (opts.flag !== undefined) ui.chatTabsFlag = opts.flag; // undefined: the shipped code flag, untouched
   ui.setChatHistoryScope('acct', 'TabsChar');
   ui.renderHUD();
 
@@ -159,9 +159,18 @@ afterEach(() => {
 });
 
 describe('chat tabs host - the switch', () => {
-  it('the shipped code flag is off', () => {
-    expect(CHAT_TABS_ENABLED).toBe(false);
-    // ...and a fresh GameUI reads it, so shipped behaviour is retail.
+  it('the shipped code flag is on (T6): a fresh DreamWeave GameUI hosts the tabs, any other edition keeps the retail windows', async () => {
+    expect(CHAT_TABS_ENABLED).toBe(true);
+    const dw = await buildRig({ edition: 'dreamweave' }); // no flag override: the shipped constant
+    expect(dw.ui.chatTabsFlag).toBe(true);
+    expect(dw.strip()).toBeTruthy();
+    expect(dw.ui.chatTabsHosted).toBe(true);
+    for (let i = 0; i < 4; i++) expect(dw.btn(i).style.display).toBe('none');
+    const upstream = await buildRig({ edition: 'webac' });
+    expect(upstream.ui.chatTabsFlag).toBe(true); // the constant is on...
+    expect(upstream.strip()).toBeNull(); // ...but isDreamWeave() keeps every other edition retail
+    expect(upstream.ui.chatTabsHosted).toBe(false);
+    for (let i = 0; i < 4; i++) expect(upstream.btn(i).style.display).not.toBe('none');
   });
 
   it('flag off (DreamWeave): the 1-4 buttons are live, floaty windows keep their own logs, no strip', async () => {
