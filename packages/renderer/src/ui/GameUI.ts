@@ -251,7 +251,7 @@ import {
   setLiveWindowOptions, windowsFromLiveModule, clampWindowPosition,
 } from './FloatyWindowModel.js';
 import type { FloatyWindowState, PowerBarMode } from './FloatyWindowModel.js';
-import { PINS_PANEL_ACTION, PIN_TARGET_ACTION } from '../input/KeybindClientActions.js';
+import { pinsHiddenKeybindActions } from '../input/KeybindClientActions.js';
 import { runtimeDDDStatusFill, runtimeDDDStatusText } from './RuntimeDDDStatusText.js';
 import { fellowshipOpennessButtonLabel } from './FellowshipOpenness.js';
 import { FPS_ELEMENT_ID, placeFramerateMeter } from './FramerateMeter.js';
@@ -27831,7 +27831,7 @@ export class GameUI {
     const sections = buildKeyboardSections(this.keybindRegistry, cls, undefined,
       keyboardHiddenActions(new Set([
         ...hiddenBy(FEATURE_KEYBIND_ACTIONS, this.eraUnsupported),
-        ...(isDreamWeave() ? [] : [PINS_PANEL_ACTION, PIN_TARGET_ACTION]), // DreamWeave world pins: no command without the feature
+        ...pinsHiddenKeybindActions(isDreamWeave()), // DreamWeave world pins: no command without the feature
         // BUG.ac1999-spell-tabs — the spell-tab commands on a one-tab bar and the quick slots past the toolbar's.
         ...clientRuleHiddenActions({ spellBarTabs: this.spellBarTabCount, shortcutSlots: this.itemShortcutSlotCount, spellResearch: this.spellResearchEnabled, combinedEffectsTitle: this.clientRules.combinedEffectsTitle, characterOptionsPage: this.clientRules.characterOptionsPage }),
       ])));

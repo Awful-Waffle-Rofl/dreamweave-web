@@ -194,7 +194,7 @@ describe('buildKeyboardSections — InitOptions @ 004dd8b0: one header per input
     expect(s[0].rows.find((row) => row.id === rot.id)?.codes).toEqual(['Numpad4', null, null]);
   });
 
-  it('the UI tab holds the 103 UI commands less the 5 hidden dead ends (HIDDEN_DEAD_END_ACTIONS) across its sections, with descriptions as tooltips', () => {
+  it('the UI tab holds the 103 UI commands plus the 2 world pins commands, less the 5 hidden dead ends (HIDDEN_DEAD_END_ACTIONS), across its sections, with descriptions as tooltips', () => {
     const r = new KeybindRegistry(DEFAULT_KEYBINDS);
     // As GameUI builds it for end of retail: the era hides 1999's Spell Research Page (SWEEP1999.input).
     const s = buildKeyboardSections(r, ActionClass.UI, undefined, keyboardHiddenActions(clientRuleHiddenActions(eraClientRules(null))));

@@ -18,6 +18,11 @@ export const SPELL_RESEARCH_PAGE_ACTION = 0x1000f001;
 export const PINS_PANEL_ACTION = 0x1000f002;
 export const PIN_TARGET_ACTION = 0x1000f003;
 
+/** The pins commands the Keyboard Config must not list: all of them outside DreamWeave (no dead-end UI). */
+export function pinsHiddenKeybindActions(dreamWeave: boolean): number[] {
+  return dreamWeave ? [] : [PINS_PANEL_ACTION, PIN_TARGET_ACTION];
+}
+
 /** The UI input map (ClientUISystem::OnBeginCharacterSession's 0x10000009). */
 const UI_INPUT_MAP = 0x10000009;
 

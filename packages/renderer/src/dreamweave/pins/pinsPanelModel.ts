@@ -13,7 +13,7 @@ export interface PinsPanelRow {
   slot: number;
   colour: string;
   label: string;
-  /** '1.4 km NE' | '312 m E' | 'inside <place>' | 'another realm' | '' (an empty slot, or an outdoor pin seen from indoors). */
+  /** '1.4 km NE' | '312 m E' | 'inside <place>' | 'another realm' | 'outside' (an outdoor pin seen from indoors) | '' (an empty slot). */
   where: string;
   isQuest: boolean;
   hidden: boolean;
@@ -40,7 +40,7 @@ export function pinsPanelRows(entries: readonly PinEntry[], enabled: boolean, vi
 function pinWhere(e: PinEntry, viewer: Vec3, viewerIndoors: boolean): string {
   if (e.flags & PinFlag.OtherRealm) return 'another realm';
   if (e.flags & PinFlag.Indoor) return `inside ${e.place || 'a dungeon'}`;
-  if (viewerIndoors) return ''; // dungeon coordinates do not relate to the outdoor map: no honest distance
+  if (viewerIndoors) return 'outside'; // dungeon coordinates do not relate to the outdoor map: no honest distance
   const p = pinWorld(e);
   const dx = p.x - viewer.x;
   const dz = p.z - viewer.z;

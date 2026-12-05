@@ -52,6 +52,7 @@ export class PinsPanel {
   private lastRows: PinsPanelRow[] = [];
   private lastEnabled = true;
   private renaming = false;
+  private renameInput: HTMLInputElement | null = null;
   private lastVersion = -1;
   private lastDrawMs = -Infinity;
 
@@ -91,6 +92,7 @@ export class PinsPanel {
     this.root?.remove();
     this.root = null;
     this.renaming = false;
+    this.renameInput = null;
   }
 
   toggle(): void { if (this.root) this.close(); else this.open(); }
@@ -114,6 +116,7 @@ export class PinsPanel {
     const root = this.root;
     if (!root) return;
     this.renaming = false;
+    this.renameInput = null;
     const d = this.doc;
     const used = rows.filter((r) => !r.empty).length;
 
@@ -196,9 +199,11 @@ export class PinsPanel {
     input.type = 'text';
     input.maxLength = LABEL_MAX;
     input.value = row.label;
+    this.renameInput = input;
     const finish = (send: boolean): void => {
-      if (!this.renaming) return;
+      if (!this.renaming || this.renameInput !== input) return;
       this.renaming = false;
+      this.renameInput = null;
       const v = input.value.trim();
       if (send && v && v !== row.label) this.deps.request({ op: PinOp.Rename, slot: row.slot, label: v });
       this.render(this.lastRows, this.lastEnabled);
@@ -207,7 +212,8 @@ export class PinsPanel {
       const k = (e as KeyboardEvent).key;
       if (k === 'Enter') { e.preventDefault(); finish(true); } else if (k === 'Escape') { e.preventDefault(); e.stopPropagation(); finish(false); }
     });
-    input.addEventListener('blur', () => finish(false));
+    // Deferred: a click on a panel button blurs the field first, and re-rendering at once would swallow that click.
+    input.addEventListener('blur', () => { setTimeout(() => finish(false), 0); });
     label.replaceWith(input);
     input.focus();
   }

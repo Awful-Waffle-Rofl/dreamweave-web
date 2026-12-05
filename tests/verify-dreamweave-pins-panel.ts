@@ -6,6 +6,7 @@ import { pinWorld, PIN_COLORS } from '../packages/renderer/src/dreamweave/pins/p
 import {
   PINS_OFF_TEXT, PINS_SELECT_TARGET_TEXT, pinSelectedTarget, pinsPanelActions, pinsPanelRows,
 } from '../packages/renderer/src/dreamweave/pins/pinsPanelModel.js';
+import { pinsHiddenKeybindActions } from '../packages/renderer/src/input/KeybindClientActions.js';
 import { PINS_PANEL_ROOT_ID, PinsPanel } from '../packages/renderer/src/dreamweave/pins/PinsPanel.js';
 import { CLIENT_ACTION_INPUT_MAP, CLIENT_KEYBIND_ACTIONS, PIN_TARGET_ACTION, PINS_PANEL_ACTION } from '../packages/renderer/src/input/KeybindClientActions.js';
 import { dispatchGameAction, type ActionHost } from '../packages/renderer/src/input/ActionDispatch.js';
@@ -52,9 +53,15 @@ describe('pinsPanelRows', () => {
     expect(sw[0].where).toBe('283 m SW');
   });
 
-  it('rows_where_viewerIndoors_outdoorPinHasNoDistance', () => {
+  it('rows_where_viewerIndoors_outdoorPinReadsOutside', () => {
     const o = pin({ slot: 1 });
-    expect(pinsPanelRows([o], true, viewerFor(o, 312, 0), true)[0].where).toBe('');
+    const i = pin({ slot: 2, flags: PinFlag.Indoor, place: 'Mosswart Hold' });
+    const r = pin({ slot: 3, flags: PinFlag.OtherRealm });
+    const rows = pinsPanelRows([o, i, r], true, viewerFor(o, 312, 0), true);
+    expect(rows[0].where).toBe('outside');
+    expect(rows[1].where).toBe('inside Mosswart Hold');
+    expect(rows[2].where).toBe('another realm');
+    expect(rows[3].where).toBe('');
   });
 
   it('rows_disabled_showsOff', () => {
@@ -108,6 +115,13 @@ describe('keybind actions', () => {
     expect(dispatchGameAction(PINS_PANEL_ACTION, host)).toBe(true);
     expect(dispatchGameAction(PIN_TARGET_ACTION, host)).toBe(true);
     expect(calls).toEqual(['toggle', 'pin']);
+  });
+});
+
+describe('pinsHiddenKeybindActions', () => {
+  it('hides both pins commands outside DreamWeave, none inside', () => {
+    expect(pinsHiddenKeybindActions(false).sort()).toEqual([PINS_PANEL_ACTION, PIN_TARGET_ACTION].sort());
+    expect(pinsHiddenKeybindActions(true)).toEqual([]);
   });
 });
 
@@ -197,6 +211,44 @@ describe('PinsPanel DOM', () => {
     const root = doc.getElementById(PINS_PANEL_ROOT_ID)!;
     (root.querySelectorAll('.dwpn-row')[1].querySelector('.dwpn-label') as HTMLElement).click();
     expect(root.querySelector('input.dwpn-rename')).toBeNull();
+  });
+
+  it('update_throttle: builds on a new version or after 1000 ms, never while renaming', async () => {
+    const { doc, panel } = await make();
+    let builds = 0;
+    const build = () => { builds++; return { rows: pinsPanelRows([e1], true, viewerFor(e1, 312, 0), false), enabled: true }; };
+    panel.update(0, 1, build); // closed: nothing
+    expect(builds).toBe(0);
+    panel.open();
+    panel.update(5000, 1, build);
+    expect(builds).toBe(1);
+    panel.update(5000, 1, build);
+    panel.update(5999, 1, build);
+    expect(builds).toBe(1);
+    panel.update(5999, 2, build);
+    expect(builds).toBe(2);
+    panel.update(6998, 2, build);
+    expect(builds).toBe(2);
+    panel.update(6999, 2, build);
+    expect(builds).toBe(3);
+    // an active rename never builds, even for a new version or a due refresh
+    (doc.getElementById(PINS_PANEL_ROOT_ID)!.querySelector('.dwpn-label') as HTMLElement).click();
+    panel.update(9000, 3, build);
+    expect(builds).toBe(3);
+  });
+
+  it('blur during rename does not swallow a click on a panel button', async () => {
+    const { doc, panel, requests } = await make();
+    panel.open();
+    panel.render(pinsPanelRows([e1], true, viewerFor(e1, 312, 0), false), true);
+    const root = doc.getElementById(PINS_PANEL_ROOT_ID)!;
+    (root.querySelector('.dwpn-label') as HTMLElement).click();
+    const input = root.querySelector('input.dwpn-rename') as HTMLInputElement;
+    input.dispatchEvent(new (doc.defaultView as any).Event('blur'));
+    (root.querySelector('button.dwpn-btn') as HTMLElement).click(); // Pin here, before the deferred cancel runs
+    expect(requests).toEqual([{ op: PinOp.SetHere }]);
+    await new Promise((r) => setTimeout(r, 10));
+    expect(root.querySelector('input.dwpn-rename')).toBeNull(); // the cancel still lands
   });
 
   it('open/close/toggle', async () => {
