@@ -11964,6 +11964,7 @@ export class GameUI {
    */
   private onMainChatResized(wasAtEnd?: boolean, scope: 'all' | 'active' | 'rest' = 'all', ends?: ReadonlyMap<HTMLElement, boolean>): void {
     if (!this.chatMessages) return;
+    this.chatTabStrip?.markDirty(); // the tabs refit the window's new width
     const active = this.activeChatLog();
     const logs = this.chatTabsHosted ? this.dockedChatLogs() : [this.chatMessages];
     for (const log of logs) {
@@ -16827,6 +16828,8 @@ export class GameUI {
         requestFrame: (cb) => this.chatTabsRequestFrame(cb),
         onSelect: (id) => this.selectChatTab(id),
         onContextMenu: (id, x, y) => this.onChatTabContextMenu?.(id, x, y),
+        measureText: (t) => (this.fontRenderer?.isReady ? this.fontRenderer.layoutText(t).width : t.length * 6),
+        availableWidth: () => this.mainChatRect().w,
         colors: { normal: AC_COLORS.textMed, active: AC_COLORS.white, unseen: AC_COLORS.gold },
       });
       this.chatContainer.appendChild(strip.el);

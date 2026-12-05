@@ -520,6 +520,57 @@ describe('chat tabs host - the mounted strip and logs', () => {
     expect(r.logOf(2).scrollTop).toBe(0);
   });
 
+  it('five 16-character names with (99+) counts still fit the window: names cut with "...", full text in the tooltip, padding shrinks', () => {
+    const names = { main: 'MainMainMainMain1', 1: 'OneOneOneOneOne12', 2: 'TwoTwoTwoTwoTwo12', 3: 'ThreeThreeThree12', 4: 'FourFourFourFour1' } as const;
+    for (const [t, n] of Object.entries(names)) r.ui.renameChatTab(t === 'main' ? 'main' : Number(t), n);
+    for (const t of [1, 2, 3, 4] as const) {
+      for (let i = 0; i < 100; i++) r.ui.addSystemMessage(`line ${i}`, '#ffff00', ChatMessageType.Fellowship, CHAT_TAB_WINDOW_IDS[String(t)]);
+    }
+    r.runFrames();
+    const tabs = [...r.win.document.querySelectorAll('[data-chat-tab]')] as HTMLElement[];
+    expect(tabs.length).toBe(5);
+    // The widths the strip lays out (the rig has no bitmap font: 6 px per character, as the strip's own fallback).
+    const avail = r.ui.mainChatRect().w;
+    let total = tabs.length - 1;
+    for (const el of tabs) {
+      const shown = el.dataset.chatTabShown!;
+      const pad = parseInt(el.style.padding.split(' ')[1]);
+      total += Math.max(22, shown.length * 6 + 2 * pad + 2 + (el.dataset.chatTabLabel!.includes('(') ? 7 : 0));
+    }
+    expect(total).toBeLessThanOrEqual(avail);
+    // Control: the unfitted strip (full labels, 8 px padding) is far wider than the window.
+    let unfitted = tabs.length - 1;
+    for (const el of tabs) unfitted += el.dataset.chatTabLabel!.length * 6 + 16 + 2;
+    expect(unfitted).toBeGreaterThan(avail);
+    for (const el of tabs) {
+      const full = el.dataset.chatTabLabel!;
+      const shown = el.dataset.chatTabShown!;
+      if (shown !== full) {
+        expect(shown).toContain('...');
+        expect(el.title).toContain(full); // the full name and count in the tooltip
+      }
+      if (full.includes('(99+)')) expect(shown.endsWith(' (99+)')).toBe(true); // the count is never cut
+    }
+    expect(tabs.some((el) => el.dataset.chatTabShown !== el.dataset.chatTabLabel)).toBe(true);
+    // The strip is clipped at the window width as a last resort.
+    expect(r.strip()!.style.maxWidth).toBe('100%');
+  });
+
+  it('the tabs refit when the window is resized narrower', () => {
+    const shownLen = (): number => [...r.win.document.querySelectorAll('[data-chat-tab]')]
+      .reduce((n: number, el: HTMLElement) => n + el.dataset.chatTabShown!.length, 0);
+    r.ui.renameChatTab(1, 'AVeryLongTabName123');
+    r.ui.renameChatTab(2, 'AVeryLongTabName123');
+    r.ui.renameChatTab(3, 'AVeryLongTabName123');
+    r.ui.renameChatTab(4, 'AVeryLongTabName123');
+    r.runFrames();
+    const wide = shownLen();
+    r.ui.chatContainer.style.width = '200px';
+    r.ui.onMainChatResized();
+    r.runFrames();
+    expect(shownLen()).toBeLessThan(wide);
+  });
+
   it('a right click suppresses the browser menu and calls the T4 hook (no-op by default)', () => {
     const seen: Array<[string | number, number, number]> = [];
     const noop = new domWindow.MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 5, clientY: 6 });
