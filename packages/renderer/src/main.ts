@@ -177,7 +177,7 @@ import { perfViewChatHandled, readCaptureState } from './dreamweave/perf/scenari
 import { applyStaffFlagsFromDesc, clearStaffFlags } from './dreamweave/staffFlags.js';
 import { installWarmCensus, type CensusRenderer } from './dreamweave/perf/WarmCensus.js';
 import { installHudPrewarm } from './dreamweave/perf/HudPrewarm.js';
-import { HANDOFF_COPY, frontDoorHandoff, hookDropSessionEvent, hookLogOffLeaves, hookPreWorldFailureToDoor, hookSkipsDoor, routeLossToDoor } from './dreamweave/frontdoor/handoff.js';
+import { HANDOFF_COPY, frontDoorHandoff, type LeaveOptions, hookDropSessionEvent, hookLogOffLeaves, hookPreWorldFailureToDoor, hookSkipsDoor, hookLeaveMayReload, makeDoorLossSteps, routeLossToDoor } from './dreamweave/frontdoor/handoff.js';
 import { returnFilesReady, returnHideBanner, returnLauncherShown, returnLoginAccepted, returnLoginFailed, returnPrefillAccount, returnRefreshBanner, returnTakeAutoLogin } from './dreamweave/return/wiring.js';
 import { AgentApi, agentApiEnabled, agentStopMovingNeeded, automationUiEnabled, doorFacing, fixtureReach, parseMapCoords, toGlobal as agentToGlobal, yawToCompass, type AgentHost, type AgentHostObject, type AgentPlacementSent } from './agent/AgentApi.js';
 import { createHostAttack } from './agent/hostAttack.js';
@@ -9557,11 +9557,11 @@ async function main() {
    * World box, the char-select EXIT epilogue and Options → Exit Game (after
    * its logoff has played out) all land here.
    */
-  const leaveForLauncher = (why: LauncherLeaveReason, refusal?: string): void => {
+  const leaveForLauncher = (why: LauncherLeaveReason, refusal?: string, opts?: LeaveOptions): void => {
     console.log(`[AC] ACE: ${why} — leaving this world for the launcher`);
     // DreamWeave front door: the door is the launcher, and a refusal is its banner (not a dialog under it). Already
     // up with no engine session (a second leave for the same end): nothing to do, never a second runLauncher.
-    const doorLeave = frontDoorHandoff.leaving(refusal);
+    const doorLeave = frontDoorHandoff.leaving(refusal, opts);
     if (doorLeave === 'already') return;
     const doorTakesOver = doorLeave === 'door';
     // BUG.resume-silent-launcher — every return to the server select says why (a resume
@@ -9591,7 +9591,8 @@ async function main() {
       gameUI.showRefusalDialog(refusal, () => { reloadIfUpdatePending(); });
       return;
     }
-    if (reloadIfUpdatePending()) return;
+    // An in-world loss on the door route reloads nothing here (handoff.ts hookLeaveMayReload).
+    if (hookLeaveMayReload(doorTakesOver, opts) && reloadIfUpdatePending()) return;
     void runLauncher().then(() => {
       aceConnection.setUrl(preworldReporter?.tagUrl(connectUrl) ?? connectUrl);
       syncLoginProfile();
@@ -9628,15 +9629,14 @@ async function main() {
     // DreamWeave front door: the door replaces the Disconnected screen, before the world (a failed enter) and in it (a
     // lost connection or an ended account session): the loss is its banner on the select screen, and the player presses
     // Play again. recordEnd runs first so the world telemetry keeps the real end cause (handoff.ts routeLossToDoor).
-    if (routeLossToDoor(frontDoorHandoff, { text, account: cause === 'account' }, {
-      recordEnd: () => {
-        worldResumePending = false;
-        worldSession.left('disconnected', endCause ? { endCause, net } : undefined);
-        pingLatencyTracker.reset();
-        gameUI.setIndicatorActive('connection', false);
-      },
-      leave: leaveForLauncher,
-    })) return;
+    if (routeLossToDoor(frontDoorHandoff, { text, account: cause === 'account' }, makeDoorLossSteps({
+      clearResumePending: () => { worldResumePending = false; },
+      worldSession,
+      drop: endCause ? { endCause, net } : undefined,
+      pingLatencyTracker,
+      connectionIndicatorOff: () => gameUI.setIndicatorActive('connection', false),
+      leaveForLauncher,
+    }))) return;
     serverDiedShown = true;
     cancelProvenLoginRetry();
     worldResumePending = false;

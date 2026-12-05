@@ -12,9 +12,11 @@ import { loadDomWindow } from './_harness/dom.js';
 import type { HeadlessListOptions, ListOutcome } from '../packages/renderer/src/dreamweave/onboarding/headlessSession.js';
 import { createFrontDoor, SESSION_WATCHDOG_MS, type FrontDoor } from '../packages/renderer/src/dreamweave/frontdoor/frontDoor.js';
 import {
-  ACE_RELEASE_MS, FrontDoorHandoff, hookDropSessionEvent, hookLogOffLeaves, hookPreWorldFailureToDoor, hookSkipsDoor, doorBannerText, routeLossToDoor,
+  ACE_RELEASE_MS, FrontDoorHandoff, hookDropSessionEvent, hookLogOffLeaves, hookPreWorldFailureToDoor, hookSkipsDoor, doorBannerText, hookLeaveMayReload, makeDoorLossSteps, routeLossToDoor, REFRESH_DELAY_MS,
   type EngineSlot, type HandoffDoor, type HandoffLogin,
 } from '../packages/renderer/src/dreamweave/frontdoor/handoff.js';
+import { PROXY_REFUSED_HINT, DAT_MISMATCH_HINT } from '../packages/renderer/src/session/AccountBoot.js';
+import { ACCOUNT_ONLINE_ELSEWHERE_HINT } from '../packages/renderer/src/launcher/worldDirectory.js';
 import { WorldReporter, type WorldEvent } from '../packages/renderer/src/telemetry/WorldReporter.js';
 import { WorldSession } from '../packages/renderer/src/dreamweave/worldSession.js';
 import { HANDOFF_COPY, SELECT_COPY } from '../packages/renderer/src/dreamweave/frontdoor/copy.js';
@@ -346,89 +348,170 @@ describe('the hand-off controller: back from the world', () => {
 
 describe('a lost connection or an ended account session in the world goes back to the door', () => {
   const RETAIL = 'The server has disconnected. Please try again in a few minutes.\n\nTry again in a minute, or pick another world.';
+  const REAL = { endCause: 'socket_closed' } as const;
 
-  /** main.ts's wiring: recordEnd closes the world session with the real cause, leave is leaveForLauncher's door half. */
-  function wiring(h: FrontDoorHandoff, ws: WorldSession, real: { endCause: 'socket_closed' }) {
-    const calls: string[] = [];
-    const steps = {
-      recordEnd: () => { calls.push('recordEnd'); ws.left('disconnected', real); },
-      leave: (why: string, banner: string) => {
-        calls.push(`leave:${why}`);
-        expect(h.leaving(banner)).not.toBe('old');
-        ws.left('disconnected', { endCause: 'local' }); // leaveForLauncher's own, after the real one
-      },
-    };
-    return { calls, steps };
-  }
-
-  function worldTelemetry() {
+  /**
+   * main.ts's wiring, through the real makeDoorLossSteps: a real WorldSession over a real WorldReporter, recording
+   * fakes for the rest. `leave` is leaveForLauncher's door half (frontDoorHandoff.leaving, then its own `local` left).
+   */
+  function wiring(h: FrontDoorHandoff, o: { enteredWorld?: boolean } = {}) {
     const events: WorldEvent[] = [];
-    const r = new WorldReporter({
+    const reporter = new WorldReporter({
       endpoint: 'http://x/client-preworld', build: 'abc1234', trace: 'feedc0de12345678', era: () => 'eor', server: () => 'dreamweave',
       now: () => 0, send: (_u, b) => { events.push(JSON.parse(b) as WorldEvent); },
     });
-    return { r, events };
+    const worldSession = new WorldSession(() => reporter);
+    if (o.enteredWorld !== false) worldSession.enteredWorld();
+    const calls: string[] = [];
+    const decisions: string[] = [];
+    const steps = makeDoorLossSteps({
+      clearResumePending: () => calls.push('clearResumePending'),
+      worldSession,
+      drop: REAL,
+      pingLatencyTracker: { reset: () => calls.push('pingReset') },
+      connectionIndicatorOff: () => calls.push('indicatorOff'),
+      leaveForLauncher: (why, banner, opts) => {
+        calls.push(`leave:${why}`);
+        decisions.push(h.leaving(banner, opts));
+        if (decisions[decisions.length - 1] === 'door') worldSession.left('disconnected', { endCause: 'local' }); // leaveForLauncher's own, after the real one
+      },
+    });
+    return { calls, decisions, steps, worldSession, events };
   }
+  const worldLefts = (events: WorldEvent[]) => events.filter((e) => e.outcome === 'first_minute' || e.outcome === 'world_left');
 
   it('door off: nothing is routed and nothing is recorded (main.ts shows the Disconnected screen)', () => {
     const { h } = rig();
-    const calls: string[] = [];
-    expect(routeLossToDoor(h, { text: RETAIL, account: false }, { recordEnd: () => calls.push('recordEnd'), leave: () => calls.push('leave') })).toBe(false);
-    expect(calls).toEqual([]);
+    const w = wiring(h);
+    expect(routeLossToDoor(h, { text: RETAIL, account: false }, w.steps)).toBe(false);
+    expect(w.calls).toEqual([]);
+    expect(worldLefts(w.events)).toEqual([]);
   });
 
-  it('in the world: recordEnd runs before leave, and the real end cause survives leaveForLauncher\'s own local one', async () => {
+  it('in the world: raiseServerDied\'s bookkeeping runs before the leave, and the real end cause survives leaveForLauncher\'s local one', async () => {
     const { h, door } = await inWorld();
-    const { r, events } = worldTelemetry();
-    const ws = new WorldSession(() => r);
-    ws.enteredWorld();
-    const { calls, steps } = wiring(h, ws, { endCause: 'socket_closed' });
-    expect(routeLossToDoor(h, { text: RETAIL, account: false }, steps)).toBe(true);
-    expect(calls).toEqual(['recordEnd', 'leave:connection_lost']);
-    const lefts = events.filter((e) => e.outcome === 'first_minute' || e.outcome === 'world_left');
+    const w = wiring(h);
+    expect(routeLossToDoor(h, { text: RETAIL, account: false }, w.steps)).toBe(true);
+    expect(w.calls).toEqual(['clearResumePending', 'pingReset', 'indicatorOff', 'leave:connection_lost']);
+    expect(w.decisions).toEqual(['door']);
+    const lefts = worldLefts(w.events);
     expect(lefts).toHaveLength(1); // the 'local' left after it reported nothing
     expect(lefts[0]).toMatchObject({ exit: 'disconnected', endCause: 'socket_closed' });
-    expect(ws.inWorld).toBe(false);
+    expect(w.worldSession.inWorld).toBe(false);
     // The door comes back on select with the loss as its banner, and nothing logs in by itself.
     const a = ask(h);
-    expect(door.resumes).toEqual(['The server has disconnected. Please try again in a few minutes.\n\nTry again in a minute.']);
+    expect(door.resumes).toEqual(['The server has disconnected. Please try again in a few minutes. Try again in a minute.']);
     expect(a.got).toBeNull();
     expect(h.state()).toBe('door');
   });
 
-  it('an account-level end names account_ended; a second loss event for the same end records nothing and leaves nothing', async () => {
+  it('an account-level end names account_ended; a second loss event for the same end records nothing and the leave answers "already"', async () => {
     const { h, door } = await inWorld();
-    const ws = new WorldSession(() => null);
-    const { calls, steps } = wiring(h, ws, { endCause: 'socket_closed' });
-    expect(routeLossToDoor(h, { text: 'This account is signed in somewhere else.', account: true }, steps)).toBe(true);
+    const w = wiring(h);
+    expect(routeLossToDoor(h, { text: 'This account is signed in somewhere else.', account: true }, w.steps)).toBe(true);
     ask(h);
-    expect(calls).toEqual(['recordEnd', 'leave:account_ended']);
+    expect(w.calls).toEqual(['clearResumePending', 'pingReset', 'indicatorOff', 'leave:account_ended']);
     // The door is up now: a late second loss is routed to the door too (never the Disconnected screen), as a no-op.
-    expect(routeLossToDoor(h, { text: 'late', account: false }, steps)).toBe(true);
-    expect(calls).toEqual(['recordEnd', 'leave:account_ended', 'leave:connection_lost']);
+    expect(routeLossToDoor(h, { text: 'late', account: false }, w.steps)).toBe(true);
+    expect(w.calls).toEqual(['clearResumePending', 'pingReset', 'indicatorOff', 'leave:account_ended', 'leave:connection_lost']);
+    expect(w.decisions).toEqual(['door', 'already']);
+    expect(worldLefts(w.events)).toHaveLength(1);
     expect(door.resumes).toEqual(['This account is signed in somewhere else.']);
   });
 
-  it('before the world it keeps its reason: refused', async () => {
+  it('before the world it keeps its reason (refused) and its re-list', async () => {
     const { h, door, clock } = rig();
     h.attach(door);
     h.onPlay(slotOf(TALMOR, "Tal'mor"), session());
     ask(h);
     await clock.advance(0);
     expect(h.preWorld()).toBe(true);
-    const ws = new WorldSession(() => null);
-    const { calls, steps } = wiring(h, ws, { endCause: 'socket_closed' });
-    expect(routeLossToDoor(h, { text: 'It broke.', account: false }, steps)).toBe(true);
-    expect(calls).toEqual(['recordEnd', 'leave:refused']);
+    const w = wiring(h, { enteredWorld: false });
+    expect(routeLossToDoor(h, { text: 'It broke.', account: false }, w.steps)).toBe(true);
+    expect(w.calls).toEqual(['clearResumePending', 'pingReset', 'indicatorOff', 'leave:refused']);
+    ask(h);
+    await clock.advance(REFRESH_DELAY_MS + 1);
+    expect(door.calls.filter((c) => c === 'refresh')).toHaveLength(1);
   });
 
-  it('doorBannerText cuts the other-world advice and keeps the rest', () => {
-    expect(doorBannerText(RETAIL)).toBe('The server has disconnected. Please try again in a few minutes.\n\nTry again in a minute.');
-    expect(doorBannerText('Server Full\n\nWait a few minutes and try again, or pick another world.')).toBe('Server Full\n\nWait a few minutes and try again.');
+  describe('an in-world loss never logs the account in again by itself', () => {
+    const refreshes = (door: FakeDoor) => door.calls.filter((c) => c === 'refresh').length;
+
+    it('leaving with noRelist: no re-list after the delay, the banner stays, and Play then logs in fresh', async () => {
+      const { h, door, clock } = await inWorld();
+      expect(h.leaving('The connection was lost.', { noRelist: true })).toBe('door');
+      const a = ask(h);
+      await clock.advance(REFRESH_DELAY_MS + 1);
+      await clock.advance(ACE_RELEASE_MS);
+      expect(refreshes(door)).toBe(0);
+      expect(door.resumes).toEqual(['The connection was lost.']);
+      expect(clock.pending()).toBe(0);
+      h.onPlay(slotOf(AERIN, 'Aerin Vale'), session());
+      await clock.advance(0);
+      expect(a.got).toEqual({ username: 'lanternrunner', password: 'hunter2hunter2', guid: AERIN, name: 'Aerin Vale' });
+    });
+
+    it('control: the same leave without the flag still re-lists (so the check above can fail)', async () => {
+      const { h, door, clock } = await inWorld();
+      expect(h.leaving('The connection was lost.')).toBe('door');
+      ask(h);
+      await clock.advance(REFRESH_DELAY_MS + 1);
+      expect(refreshes(door)).toBe(1);
+    });
+
+    it('the flag is for that one leave: a later logout re-lists as before', async () => {
+      const { h, door, clock } = await inWorld();
+      h.leaving('lost', { noRelist: true });
+      ask(h);
+      await clock.advance(REFRESH_DELAY_MS + 1);
+      h.onPlay(slotOf(AERIN, 'Aerin Vale'), session());
+      await clock.advance(ACE_RELEASE_MS);
+      h.characterList(ENGINE_LIST, { resuming: false });
+      h.worldEntered();
+      door.calls.length = 0;
+      h.leaving();
+      ask(h);
+      await clock.advance(REFRESH_DELAY_MS + 1);
+      expect(refreshes(door)).toBe(1);
+    });
+
+    it('routeLossToDoor sets it for every in-world loss, account-level or not, and not before the world', async () => {
+      const seen: Array<[string, boolean | undefined]> = [];
+      const steps = { recordEnd: () => undefined, leave: (why: string, _b: string, opts?: { noRelist?: boolean }) => { seen.push([why, opts?.noRelist]); } };
+      const inW = await inWorld();
+      routeLossToDoor(inW.h, { text: 'x', account: false }, steps);
+      routeLossToDoor(inW.h, { text: 'x', account: true }, steps);
+      const pre = rig();
+      pre.h.attach(pre.door);
+      pre.h.onPlay(slotOf(TALMOR, "Tal'mor"), session());
+      ask(pre.h);
+      await pre.clock.advance(0);
+      routeLossToDoor(pre.h, { text: 'x', account: false }, steps);
+      expect(seen).toEqual([['connection_lost', true], ['account_ended', true], ['refused', undefined]]);
+    });
+
+    it('no silent reload on that route: a pending update waits for the next break', () => {
+      expect(hookLeaveMayReload(true, { noRelist: true })).toBe(false);
+      expect(hookLeaveMayReload(true)).toBe(true);
+      expect(hookLeaveMayReload(false, { noRelist: true })).toBe(true); // no door: the old path
+    });
+  });
+
+  it('doorBannerText cuts the other-world advice, keeps every explanation, and joins the paragraphs with a space', () => {
+    expect(doorBannerText(RETAIL)).toBe('The server has disconnected. Please try again in a few minutes. Try again in a minute.');
+    expect(doorBannerText('Server Full\n\nWait a few minutes and try again, or pick another world.')).toBe('Server Full Wait a few minutes and try again.');
     expect(doorBannerText('The server is full. Please try again later.\n\nIf it keeps happening, pick another world.')).toBe('The server is full. Please try again later.');
     expect(doorBannerText('The connection to the server has been lost!')).toBe('The connection to the server has been lost!');
     expect(doorBannerText('Try again in a minute, or pick another world.')).toBe('Try again in a minute.');
     expect(doorBannerText('Pick another world')).toBe('Pick another world'); // nothing left: unchanged
+    // The explanation sentences of the advice-bearing hints survive (session/AccountBoot.ts).
+    expect(doorBannerText(PROXY_REFUSED_HINT)).toBe("This world doesn't accept connections that come through a proxy, and webAC connects through one.");
+    expect(doorBannerText(`Banned.\n\n${PROXY_REFUSED_HINT}`)).toBe("Banned. This world doesn't accept connections that come through a proxy, and webAC connects through one.");
+    expect(doorBannerText(DAT_MISMATCH_HINT)).toBe("This world uses game files webAC doesn't have.");
+    expect(doorBannerText(ACCOUNT_ONLINE_ELSEWHERE_HINT)).toBe(
+      'This account may still be logged in somewhere else (another browser or device). Log out there, or wait for it to time out, then try again. If it isn\'t, the server may be down: try again in a minute.',
+    );
+    expect(doorBannerText(ACCOUNT_ONLINE_ELSEWHERE_HINT)).not.toMatch(/pick another world/i);
   });
 });
 

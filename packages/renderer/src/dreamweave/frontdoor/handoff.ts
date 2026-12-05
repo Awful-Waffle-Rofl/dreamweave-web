@@ -26,6 +26,7 @@
  * at no cost to the flag-off bundle.
  */
 import type { CharacterSlot, Session } from './state.js';
+import type { WorldSession } from '../worldSession.js';
 
 /**
  * The hand-off's player-facing text (re-exported by copy.ts, the index of every front door string). It lives here so
@@ -67,6 +68,8 @@ export type HandoffPhase = 'door' | 'pending' | 'connecting' | 'entering' | 'wor
 
 /** What main.ts leaveForLauncher does: its old path, the door takes over, or nothing (the door is already up). */
 export type LeaveDecision = 'old' | 'door' | 'already';
+/** leaving()'s options. */
+export interface LeaveOptions { readonly noRelist?: boolean }
 
 /**
  * Perf marks (tools/perf-login-hitch.ts --door): page times in `performance.now()` ms, null until they happen.
@@ -119,6 +122,8 @@ export class FrontDoorHandoff {
   private gen = 0;
   private deliveringGen = -1;
   private notice: string | null = null;
+  /** The leave under way (in-world loss): the door comes back without the automatic re-list (leaving's noRelist). */
+  private noRelist = false;
   private leftAt = Number.NEGATIVE_INFINITY;
   private enterTimer: unknown = null;
   private refreshTimer: unknown = null;
@@ -237,17 +242,22 @@ export class FrontDoorHandoff {
   /**
    * main.ts leaveForLauncher. 'old': no door, the old path. 'door': the door takes over (the refusal, if any, is its
    * banner). 'already': the door is up with no engine session, so this leave has nothing to do (no second runLauncher).
+   * `noRelist`: the door keeps its cached character list and its banner and starts no headless session by itself
+   * (the re-list would log the SAME account in again behind the player's back, booting another tab that took it and
+   * overwriting the banner when the server is down); the player's Play still logs in fresh.
    */
-  leaving(refusal?: string): LeaveDecision {
+  leaving(refusal?: string, opts?: LeaveOptions): LeaveDecision {
     if (!this.door) return 'old';
     if (this.holdsScreen()) return 'already';
     if (refusal !== undefined) this.notice = refusal;
+    this.noRelist = opts?.noRelist === true;
     this.leftAt = this.now();
     return 'door';
   }
 
   /** A login that does not go through the launcher (URL login, era reload): the door steps aside for the page. */
   abandon(): void {
+    this.noRelist = false;
     this.cancelEnterTimer();
     this.cancelRefresh();
     const d = this.door;
@@ -269,6 +279,10 @@ export class FrontDoorHandoff {
     this.pending = null;
     this.gen++;
     door.resume({ notice, engineEnded });
+    // An in-world loss: no automatic re-list (leaving's noRelist). Play still waits out ACE_RELEASE_MS (deliver).
+    const noRelist = this.noRelist;
+    this.noRelist = false;
+    if (noRelist) return;
     // The account is listed again once the server has let go of the engine's session (ACE_RELEASE_MS).
     const wait = Math.max(this.refreshDelayMs, this.leftAt + this.releaseMs - this.now());
     this.refreshTimer = this.setTimer(() => {
@@ -348,17 +362,22 @@ export function hookSkipsDoor(pendingEraLogin: boolean, urlAutoLogin: boolean, h
 }
 
 /**
- * The door's banner for a lost connection or an ended account session. The engine's Disconnected texts end with a
- * next-step line that sends the player to another world (RETRY_OR_OTHER_WORLD_HINT and kin in ui/ConnectionNotices.ts);
- * the DreamWeave door has one world, so that clause is cut: "Try again in a minute, or pick another world." becomes
- * "Try again in a minute.", and a line that is only that advice goes. When nothing is left the text stays as it was.
- * TODO(owner copy): the banner is the engine's own text minus the clause, not door copy.
+ * The door's banner for a lost connection or an ended account session. The engine's Disconnected texts carry advice
+ * that sends the player to another world (RETRY_OR_OTHER_WORLD_HINT and kin in ui/ConnectionNotices.ts, the proxy and
+ * DAT-mismatch hints in session/AccountBoot.ts); the DreamWeave door has one world, so it is cut sentence by sentence:
+ * ", or pick another world" goes from the sentence it ends ("Try again in a minute, or pick another world." becomes
+ * "Try again in a minute."), and a sentence that is still advice to pick another world goes whole, while the
+ * explanation sentences before it stay. The banner renders through textContent (select/selectView.ts), which collapses
+ * the "\n\n" paragraph break into run-together sentences, so the paragraphs are joined with one space here instead.
+ * When nothing is left the text stays as it was.
+ * TODO(owner copy): the banner is the engine's text minus the advice, not door copy.
  */
 export function doorBannerText(text: string): string {
-  const kept = text.split('\n\n')
-    .map((p) => p.replace(/,?\s+or pick another world\b/gi, ''))
-    .filter((p) => !/pick another world/i.test(p));
-  const out = kept.join('\n\n').trim();
+  const sentences = text.split(/\n\n+/)
+    .flatMap((p) => p.split(/(?<=[.!?])\s+/))
+    .map((x) => x.replace(/,?\s+or pick another world\b/gi, '').trim())
+    .filter((x) => x !== '' && !/\bpick another world\b/i.test(x));
+  const out = sentences.join(' ').trim();
   return out === '' ? text : out;
 }
 
@@ -370,21 +389,62 @@ export interface DoorLossSteps {
   /** The bookkeeping raiseServerDied does for a dead session, naming the REAL end cause. Runs first. */
   recordEnd(): void;
   /** main.ts leaveForLauncher. */
-  leave(why: 'refused' | 'connection_lost' | 'account_ended', banner: string): void;
+  leave(why: 'refused' | 'connection_lost' | 'account_ended', banner: string, opts?: LeaveOptions): void;
+}
+
+/** What main.ts hands makeDoorLossSteps: the pieces raiseServerDied tears down for a dead session. */
+export interface DoorLossDeps {
+  /** The automatic world resume is over (main.ts `worldResumePending = false`). */
+  clearResumePending(): void;
+  worldSession: Pick<WorldSession, 'left'>;
+  /** The caller's real end cause and network diagnostics (raiseServerDied's endCause / net); none for a bare loss. */
+  drop: Parameters<WorldSession['left']>[1];
+  pingLatencyTracker: { reset(): void };
+  /** The connection indicator off (gameUI.setIndicatorActive('connection', false)). */
+  connectionIndicatorOff(): void;
+  /** main.ts leaveForLauncher. */
+  leaveForLauncher: DoorLossSteps['leave'];
+}
+
+/** The steps main.ts gives routeLossToDoor: raiseServerDied's bookkeeping for a dead session, then the leave. */
+export function makeDoorLossSteps(d: DoorLossDeps): DoorLossSteps {
+  return {
+    recordEnd: () => {
+      d.clearResumePending();
+      d.worldSession.left('disconnected', d.drop);
+      d.pingLatencyTracker.reset();
+      d.connectionIndicatorOff();
+    },
+    leave: d.leaveForLauncher,
+  };
 }
 
 /**
  * raiseServerDied with the door attached (in the world or before it): the door replaces the engine's Disconnected
- * screen, with the loss text as its banner, and the player presses Play again (no automatic login). False with no
- * door: main.ts takes its old path. `recordEnd` runs before `leave` because the world telemetry keeps only the FIRST
- * `left` of a session (WorldReporter.left returns at once once enterAt is null): leaveForLauncher's own
- * `endCause: 'local'` would otherwise replace the real cause. While the door already holds the screen (a second loss
- * event for the same end) nothing is recorded again; `leave` itself answers 'already'.
+ * screen, with the loss text as its banner, and the player presses Play again. False with no door: main.ts takes its
+ * old path. `recordEnd` runs before `leave` because the world telemetry keeps only the FIRST `left` of a session
+ * (WorldReporter.left returns at once once enterAt is null): leaveForLauncher's own `endCause: 'local'` would
+ * otherwise replace the real cause. While the door already holds the screen (a second loss event for the same end)
+ * nothing is recorded again; `leave` itself answers 'already'.
+ *
+ * An IN-WORLD loss never triggers an automatic headless login: it leaves with `noRelist`, so the door keeps its cached
+ * list and the banner until Play. After an account-level end (another tab took the account) a re-list would boot that
+ * tab and retry "account in use" for up to 130 s behind accountTabGuard; after a lost connection the server is likely
+ * down and a failing re-list would overwrite the banner. A pre-world refusal keeps its re-list.
  */
 export function routeLossToDoor(h: Controller, loss: DoorLoss, steps: DoorLossSteps): boolean {
   if (!h.inCharge()) return false;
   const preWorld = h.preWorld();
   if (!h.holdsScreen()) steps.recordEnd();
-  steps.leave(preWorld ? 'refused' : loss.account ? 'account_ended' : 'connection_lost', doorBannerText(loss.text));
+  steps.leave(preWorld ? 'refused' : loss.account ? 'account_ended' : 'connection_lost', doorBannerText(loss.text), preWorld ? undefined : { noRelist: true });
   return true;
+}
+
+/**
+ * leaveForLauncher's reload for a pending update: not on the in-world loss route (noRelist). That reload would be
+ * silent (the banner is lost with the page) and the reloaded page could list the account headlessly, so the reload
+ * waits for the next natural break (a logout, a refusal dialog, Quit Game).
+ */
+export function hookLeaveMayReload(doorTakesOver: boolean, opts?: LeaveOptions): boolean {
+  return !(doorTakesOver && opts?.noRelist === true);
 }
