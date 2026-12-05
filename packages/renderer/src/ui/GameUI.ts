@@ -6879,6 +6879,13 @@ export class GameUI {
     this.playUISound(Sound.UI_EnterPortal);
     this.callbacks.onTeleportInProgressChanged?.(true);
     this.startTeleportLoop();
+    // BeginTeleportAnimation hides the SmartBox at once. With no world frame on the canvas (a login) the page's
+    // #111 is all that shows until the loop's next pass mounts the overlay, so mount it now, once; that pass's
+    // tunnelShown then skips its own mount. A pinned still mounts on its own pass, at the pinned time.
+    if (!this.pinningPortalSpace && this.portalSpaceOverlay === null && this.uiHost?.worldFramePresented?.() === false) {
+      this.mountPortalSpaceTunnel();
+      this.tunnelMountedAhead = this.portalSpaceOverlay !== null;
+    }
   }
 
   // ── The logoff fade (session/LogoutFlow.ts) ──
@@ -6943,6 +6950,10 @@ export class GameUI {
   get portalSpaceState(): TeleportAnimState { return this.teleportAnim.state; }
 
   private teleportAnim = new TeleportAnimation();
+  /** pinPortalSpace is inside showPortalSpace: no mount ahead of the loop's pass (the still mounts at the pinned time). */
+  private pinningPortalSpace = false;
+  /** showPortalSpace mounted the overlay itself (a login's tunnel): the pass that reports tunnelShown must not mount again. */
+  private tunnelMountedAhead = false;
   /** Seconds clock for the teleport animation (performance.now; pinned only by pinPortalSpace). */
   private portalClock: () => number = () => performance.now() / 1000;
   private portalClockPinned = false;
@@ -6960,7 +6971,8 @@ export class GameUI {
     const base = 1000;
     this.teleportAnim = new TeleportAnimation(rand);
     this.portalClock = () => base;
-    this.showPortalSpace();
+    this.pinningPortalSpace = true;
+    try { this.showPortalSpace(); } finally { this.pinningPortalSpace = false; }
     this.portalClock = () => base + seconds;
     this.portalClockPinned = true;
   }
@@ -7007,7 +7019,10 @@ export class GameUI {
     // PERF.firefox-cover-compile-stall - an arrival's tunnel waits (up to TELEPORT_ANIM_WARM_HOLD_MAX_TIME, 30 s) for the world's GPU warm; a logoff's never.
     const holdForWarm = !this.logOffFadeRunning && (this.uiHost?.portalTunnelHold?.() ?? false);
     const f = this.teleportAnim.update(now, this.portalSpaceRenderer?.animFrame ?? 0, holdForWarm);
-    if (f.tunnelShown) this.mountPortalSpaceTunnel();
+    if (f.tunnelShown) {
+      if (this.tunnelMountedAhead && this.portalSpaceOverlay !== null) this.tunnelMountedAhead = false;
+      else this.mountPortalSpaceTunnel();
+    }
     if (f.postNotice) this.displayErrorText(PORTAL_SPACE_NOTICE);
     if (this.portalSpaceRenderer && f.tunnelVisible) {
       this.portalSpaceRenderer.setView(f.rollDeg, f.viewDistanceRatio);
@@ -7067,7 +7082,8 @@ export class GameUI {
         if (snd && this.soundPlayer) void this.soundPlayer.playFromCenter(snd.waveId, snd.volume, 'effects');
       };
       psRenderer.startAnimation();
-      this.tunnelReveal.mount(overlay, psRenderer);
+      // No world frame on the canvas yet (a login): nothing to freeze under the overlay, so it shows at once.
+      this.tunnelReveal.mount(overlay, psRenderer, this.uiHost?.worldFramePresented?.() ?? true);
     } catch (err) {
       this.tunnelReveal.unmount();
       console.error('[AC] Portal space renderer failed:', err);
@@ -7078,6 +7094,7 @@ export class GameUI {
   }
 
   private unmountPortalSpaceTunnel(): void {
+    this.tunnelMountedAhead = false;
     this.tunnelReveal.unmount();
     if (this.portalSpaceRenderer) {
       this.portalSpaceRenderer.dispose();

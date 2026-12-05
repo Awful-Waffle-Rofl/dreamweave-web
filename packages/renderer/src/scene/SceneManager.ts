@@ -377,6 +377,14 @@ export class SceneManager {
     else this.renderer?.render(this.scene, this.camera);
   };
 
+  private framePresented = false;
+  /**
+   * The world canvas holds a frame the player has seen or can see: set by a draw, cleared when the
+   * canvas is hidden again. False while the canvas has never been drawn into (hidden pre-play, or
+   * shown at login but not yet drawn), and the portal-space tunnel does not freeze a world there is nothing of (PortalTunnelReveal).
+   */
+  get worldFramePresented(): boolean { return this.framePresented; }
+
   render(): void {
     if (this.renderer?.domElement?.style?.visibility === 'hidden') {
       this.skipDraw();
@@ -384,6 +392,7 @@ export class SceneManager {
     }
     if (this.frameHook && this.renderer) this.frameHook(this.renderer, this.drawWorld);
     else this.drawWorld();
+    if (this.renderer) this.framePresented = true;
     // PERF.integrated-gpu-cpu-bound — debug-only: every drawn node's world
     // matrix against a from-scratch stock recomputation (MatrixInvariant.ts).
     if (this.matrixInvariant) this.matrixInvariant.check(this.scene);
@@ -404,6 +413,7 @@ export class SceneManager {
   setWorldShown(shown: boolean): void {
     const style = this.renderer?.domElement?.style;
     if (style) style.visibility = shown ? 'visible' : 'hidden';
+    if (!shown) this.framePresented = false;
   }
 
   /**
