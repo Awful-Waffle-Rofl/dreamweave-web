@@ -24,6 +24,7 @@ import { setObjectNoDraw } from './ObjectLights.js';
 import { DegradeLod } from '../models/DegradeLod.js';
 import { CELL_LIGHTING_KEY } from '../models/RetailLighting.js';
 import { PART_SCRIPT_MATERIAL_KEY, setPartMaterialValue, type PartScriptMaterial } from '../models/PartMaterialState.js';
+import { partOrMaterialize } from '../models/ElidedParts.js';
 import { TRANSLUCENCY_KEY, DEFAULT_TRANSLUCENCY, carryPartTranslucency, objectPart, objectParts, partMeshes, setObjectTranslucency, setPartTranslucency } from '../models/ObjectTranslucency.js';
 
 /**
@@ -132,7 +133,8 @@ export { PART_SCRIPT_MATERIAL_KEY };
  */
 export function emitterParentNode(anchor: THREE.Object3D, partIndex: number): THREE.Object3D {
   if ((partIndex >>> 0) === NO_PART) return anchor;
-  return objectPart(anchor, partIndex) ?? anchor;
+  // A dormant (never-drawn, elided) part becomes its node here: an emitter is something drawn that rides it.
+  return partOrMaterialize(anchor, partIndex) ?? anchor;
 }
 
 /**
@@ -160,7 +162,7 @@ export function makeEmitterFrameSource(node: THREE.Object3D, offset: { x: number
       node = node === from && PART_NAME_RE.test(from.name) ? to
         : partIndex !== undefined ? emitterParentNode(to, partIndex)
         : node === from ? to
-        : (/^part_\d+$/.test(node.name) ? objectPart(to, Number(node.name.slice(5))) : null) ?? to;
+        : (/^part_\d+$/.test(node.name) ? partOrMaterialize(to, Number(node.name.slice(5))) : null) ?? to;
       wasInScene = inScene();
     },
     getFrame(outPos, outQuat) {

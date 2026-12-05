@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { ownMeshMaterials, ownedCopyOf, releaseRestoredCopies } from './MaterialOwnership.js';
 import { inheritRetailLighting } from './RetailLighting.js';
+import { hasElidedParts } from './ElidedParts.js';
 
 /**
  * DECOMP.transparent-tween-clobbers — an object's translucency, the way
@@ -81,7 +82,9 @@ const AUTHORED_KEY = 'acAuthoredAlpha';
  */
 export function objectParts(root: THREE.Object3D): THREE.Object3D[] {
   const parts = root.children.filter(c => /^part_\d+$/.test(c.name));
-  return parts.length > 0 ? parts : [root];
+  // An object whose every part is dormant (ElidedParts) still has parts: none draws, so there is nothing to write to,
+  // and it must not fall back to treating the whole root (held items included) as its one part.
+  return parts.length > 0 || hasElidedParts(root) ? parts : [root];
 }
 
 /** The object's part `index` (a direct `part_N` child), or null. */

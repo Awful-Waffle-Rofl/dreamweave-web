@@ -85,3 +85,19 @@ export const ONE_PROG_DREAMWEAVE_DEFAULT = true;
 
 /** `?oneprog=`: build a server object's opaque double-sided sub-meshes FrontSide (ModelRenderer.createMesh `oneProgram`). */
 export const oneProgOn: () => boolean = pagePerfSwitch('oneprog', ONE_PROG_DREAMWEAVE_DEFAULT);
+
+/**
+ * Perf-lab candidate (elideparts, models/ElidedParts.ts): a server object's never-drawn placeholder parts (a human's 17 parts of GfxObj 0x010001EC)
+ * stay out of the scene graph and DegradeLod until something needs the node (a particle emitter on the part). Pixels are unchanged: those parts
+ * can never draw. On in DreamWeave; `?elideparts=0` builds every part as before.
+ */
+export const ELIDE_PARTS_DREAMWEAVE_DEFAULT = true;
+
+const elidePartsPage: () => boolean = pagePerfSwitch('elideparts', ELIDE_PARTS_DREAMWEAVE_DEFAULT);
+let elidePartsOverride: boolean | null = null;
+
+/** Tools and tests: force the switch on or off (null: the page's). The draw census runs in no edition, so it forces the DreamWeave default. */
+export function setElidePartsOverride(on: boolean | null): void { elidePartsOverride = on; }
+
+/** `?elideparts=`: a server object's never-drawn parts are dormant (SetupModelRenderer.createSetupMeshWithOverrides `elideNeverDrawn`). */
+export const elidePartsOn: () => boolean = () => elidePartsOverride ?? elidePartsPage();

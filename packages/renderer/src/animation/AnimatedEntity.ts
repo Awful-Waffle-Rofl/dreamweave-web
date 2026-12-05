@@ -3,6 +3,7 @@ import type { DatDatabase } from '@ac/dat-parser/DatDatabase.js';
 import type { Frame } from '@ac/dat-parser/file-types/Frame.js';
 import { MotionManager } from './MotionManager.js';
 import type { SequenceMotion } from './SequenceFrame.js';
+import { setPartHost, type PartHost } from '../models/ElidedParts.js';
 
 /**
  * Collect a setup group's DIRECT `part_N` children, indexed by N (holes are
@@ -66,12 +67,22 @@ export class AnimatedEntity {
   /** partsEpoch when update() last posed the parts (-1: never). */
   private posedEpoch = -1;
 
+  /**
+   * ElidedParts: a dormant part that becomes a node mid-life (an emitter rides it) joins this entity's part array
+   * already posed from the sequence's current frame, so it follows the animation from then on.
+   */
+  private readonly partHost: PartHost = {
+    frameOf: (index) => this.motionManager.getPartTransforms()[index],
+    partAdded: (index, node) => { this.partObjects[index] = node; this.partsEpoch++; },
+  };
+
   constructor(group: THREE.Group, portalDb: DatDatabase) {
     this.group = group;
     this.motionManager = new MotionManager(portalDb);
 
     // Collect part children sorted by part index
     this.collectParts();
+    setPartHost(group, this.partHost);
   }
 
   /**
@@ -137,8 +148,10 @@ export class AnimatedEntity {
    * group and the visible character slides around in its rest pose.
    */
   rebind(group: THREE.Group): void {
+    setPartHost(this.group, null);
     this.group = group;
     this.collectParts();
+    setPartHost(group, this.partHost);
   }
 
   /**
