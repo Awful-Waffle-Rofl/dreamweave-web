@@ -10,53 +10,17 @@
  * --out inside this repository. Deterministic: two runs write identical bytes.
  * Deploying the output is owner-only (see docs/chargen-set.md).
  */
-import { createHash } from 'node:crypto';
-import { createReadStream, existsSync, mkdirSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { dirname, join, relative, resolve, sep } from 'node:path';
-import { execFileSync } from 'node:child_process';
+import { existsSync, mkdirSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { dirname, join, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { DatDatabase } from '../packages/dat-parser/src/DatDatabase.ts';
 import { FileDatBytes } from '../packages/dat-parser/src/node/FileDatBytes.ts';
 import { DAT_PINS } from '../packages/renderer/src/dreamweave/files/pins.ts';
 import { objectPath, packPath, pointerPath } from '../packages/renderer/src/dreamweave/chargenSet/format.ts';
+import { arg, insideGitWorktree, sha256File } from './lib/tool-safety.ts';
 import { buildChargenSet, type SizeReport } from './lib/chargen-set-build.ts';
 
-const ROOT = resolve(import.meta.dirname, '..');
-
-function arg(name: string): string | undefined {
-  const i = process.argv.indexOf(`--${name}`);
-  return i >= 0 ? process.argv[i + 1] : undefined;
-}
-
-export type GitVerdict = 'inside' | 'outside' | 'unknown';
-
-/**
- * Is `p` inside this repository or any git work tree? Fails CLOSED: only
- * git's own "not a git repository" answer (exit 128, C locale) is 'outside';
- * git missing from PATH, a permissions failure or anything else is 'unknown',
- * and the caller refuses on both 'inside' and 'unknown'.
- */
-export function insideGitWorktree(p: string): GitVerdict {
-  let dir = resolve(p);
-  while (!existsSync(dir)) dir = dirname(dir);
-  const real = realpathSync(dir); // symlinks resolved before any prefix test
-  const root = realpathSync(ROOT);
-  if (real === root || real.startsWith(root + sep)) return 'inside';
-  try {
-    execFileSync('git', ['-C', real, 'rev-parse', '--show-toplevel'], { stdio: 'pipe', env: { ...process.env, LC_ALL: 'C' } });
-    return 'inside';
-  } catch (e) {
-    const err = e as { status?: number | null; stderr?: Buffer };
-    return err.status === 128 && /not a git repository/i.test(err.stderr?.toString() ?? '') ? 'outside' : 'unknown';
-  }
-}
-
-function sha256File(path: string): Promise<string> {
-  return new Promise((res, rej) => {
-    const h = createHash('sha256');
-    createReadStream(path).on('data', (c) => h.update(c)).on('error', rej).on('end', () => res(h.digest('hex')));
-  });
-}
+export { insideGitWorktree, type GitVerdict } from './lib/tool-safety.ts';
 
 const kb = (n: number): string => `${(n / 1024).toFixed(0)} KB`;
 const mb = (n: number): string => `${(n / 1048576).toFixed(2)} MB`;
