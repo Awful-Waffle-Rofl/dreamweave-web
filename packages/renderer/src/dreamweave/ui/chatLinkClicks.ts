@@ -1,8 +1,8 @@
 /**
  * Chat link clicks: the hit rectangles each drawn chat line keeps, the ONE delegated
  * click + mousemove listener a chat log carries, and the settable hook a coordinate click goes to.
- * No GameUI import: the host passes what a name click does. DreamWeave only - the host installs nothing in
- * another edition.
+ * Coordinates only: a player's name is the text layer's /tell span (chatTextLayer.ts). DreamWeave only - the
+ * host installs nothing in another edition.
  */
 import { parseGoCoords, type GoCoords } from '@ac/shared';
 import { linkAt, type ChatLink, type LinkRect } from './chatLinks.js';
@@ -51,7 +51,7 @@ export function parseChatLinks(json: string | undefined): ChatLink[] {
   try {
     const v: unknown = JSON.parse(json);
     if (!Array.isArray(v)) return [];
-    return v.filter((l): l is ChatLink => !!l && (l.kind === 'name' || l.kind === 'coords')
+    return v.filter((l): l is ChatLink => !!l && l.kind === 'coords'
       && Number.isInteger(l.start) && Number.isInteger(l.length) && typeof l.value === 'string');
   } catch { return []; }
 }
@@ -104,10 +104,10 @@ const installed = new WeakSet<HTMLElement>();
 
 /**
  * One click, one mousemove, one mouseleave and one scroll listener on `log` (not per line): over a link the cursor is the pointer, and a
- * click on a link is stopped (a name goes to `onName`, a coordinate to the settable hook). A click anywhere
+ * click on a link is stopped and goes to the settable coordinate hook. A click anywhere
  * else is untouched - text selection, focus and drags keep what they do today. Idempotent per element.
  */
-export function installChatLinkListeners(log: HTMLElement, onName: (name: string, log: HTMLElement) => void): void {
+export function installChatLinkListeners(log: HTMLElement): void {
   if (installed.has(log)) return;
   installed.add(log);
   let cursorSet = false;
@@ -130,8 +130,7 @@ export function installChatLinkListeners(log: HTMLElement, onName: (name: string
     if (sel && !sel.isCollapsed && sel.toString() !== '') return;
     ev.preventDefault();
     ev.stopPropagation();
-    if (link.kind === 'name') onName(link.value, log);
-    else dispatchChatCoordClick({
+    dispatchChatCoordClick({
       value: link.value,
       coords: parseGoCoords(link.value),
       modifiers: { shift: ev.shiftKey, ctrl: ev.ctrlKey, alt: ev.altKey, meta: ev.metaKey },

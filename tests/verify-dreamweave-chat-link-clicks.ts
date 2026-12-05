@@ -19,7 +19,7 @@ import { ACFontRenderer } from '../packages/renderer/src/ui/ACFontRenderer.js';
 import type { ACFont, FontCharDesc } from '../packages/dat-parser/src/file-types/ACFont.js';
 import { resetEdition, setEdition } from '../packages/renderer/src/dreamweave/edition.js';
 import { CHAT_TAB_WINDOW_IDS } from '../packages/renderer/src/dreamweave/ui/chatTabs/model.js';
-import { channelLinkSender, coordLinks } from '../packages/renderer/src/dreamweave/ui/chatLinks.js';
+import { coordLinks } from '../packages/renderer/src/dreamweave/ui/chatLinks.js';
 import { CHAT_LINK_HOVER_CLASS, canvasPoint, chatLinkRects, setChatCoordClickHandler, type ChatCoordClick } from '../packages/renderer/src/dreamweave/ui/chatLinkClicks.js';
 import { ChatMessageType } from '../packages/shared/src/enums/ChatMessageType.js';
 
@@ -290,15 +290,6 @@ describe('chat links - coordinate matches', () => {
     expect(values('1.5N, 2.5East')).toEqual([]);
     expect(values('1.5N, 2.5Ex')).toEqual([]);
     expect(values('1.5N, 2.5E2')).toEqual([]);
-  });
-});
-
-describe('chat links - the channel sender argument', () => {
-  it('is the bare name, never a speech object; an empty name (your own echo) is no sender', () => {
-    expect(channelLinkSender('Ossin')).toEqual({ sender: 'Ossin' });
-    expect(channelLinkSender('')).toBeNull();
-    expect(channelLinkSender(undefined)).toBeNull();
-    expect(channelLinkSender('Ossin')).not.toHaveProperty('kind'); // a MtChatSpeech has one; Mag-Tools keys off it
   });
 });
 

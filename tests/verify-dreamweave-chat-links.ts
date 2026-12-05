@@ -2,12 +2,12 @@
  * Chat links - link layout. Part 1 pins renderWrappedRunsToCanvas's output (canvas size + every drawn segment's
  * text / x / y / colour) to values captured from origin/main's implementation BEFORE layoutWrappedRuns existed, so
  * the extraction is proven no-behaviour-change against the old code, not against itself. Part 2 covers the span
- * detection (senderLinkSpan, coordLinks), the underlined run split, the per-run rects and linkAt.
+ * detection (coordLinks), the underlined run split, the per-run rects and linkAt.
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { ACFontRenderer, type WrappedRun } from '../packages/renderer/src/ui/ACFontRenderer.js';
 import type { ACFont, FontCharDesc } from '../packages/dat-parser/src/file-types/ACFont.js';
-import { chatLinksFor, coordLinks, linkAt, linkHitRects, senderLinkSpan, splitRunsForLinks } from '../packages/renderer/src/dreamweave/ui/chatLinks.js';
+import { coordLinks, linkAt, linkHitRects, splitRunsForLinks } from '../packages/renderer/src/dreamweave/ui/chatLinks.js';
 
 /** Synthetic font: printable ASCII, glyph widths 5-7 px (by code point), 10 px rows. */
 function font(): ACFont {
@@ -148,44 +148,7 @@ describe('layoutWrappedRuns / underline', () => {
   });
 });
 
-describe('senderLinkSpan', () => {
-  const sp = (over: Record<string, unknown> = {}) => ({ sender: 'Ossin', senderClass: 'player' as const, self: false, ...over });
-  it('plain say and tell link the leading name', () => {
-    expect(senderLinkSpan('Ossin says, "hi"', sp())).toEqual({ kind: 'name', start: 0, length: 5, value: 'Ossin' });
-    expect(senderLinkSpan('Ossin tells you, "hi"', sp())).toEqual({ kind: 'name', start: 0, length: 5, value: 'Ossin' });
-  });
-  it('a [Room] prefix is skipped', () => {
-    expect(senderLinkSpan('[Fellowship] Ossin says, "hi"', sp())).toEqual({ kind: 'name', start: 13, length: 5, value: 'Ossin' });
-  });
-  it('the allegiance prefixes (ChannelBroadcastLine forms) are skipped too', () => {
-    for (const [prefix, text] of [
-      ['Your follower ', 'Your follower Ossin says to you, "hi"'],
-      ['Your vassal ', 'Your vassal Ossin says to you, "hi"'],
-      ['Your patron ', 'Your patron Ossin says to you, "hi"'],
-      ['[Co-Vassals] ', '[Co-Vassals] Ossin says, "hi"'],
-      ['[Allegiance Broadcast] ', '[Allegiance Broadcast] Ossin says, "hi"'],
-    ]) expect(senderLinkSpan(text, sp())).toEqual({ kind: 'name', start: prefix.length, length: 5, value: 'Ossin' });
-  });
-  it('a possessive emote links the name; a longer word still does not', () => {
-    expect(senderLinkSpan("Ossin's lantern flickers.", sp())).toEqual({ kind: 'name', start: 0, length: 5, value: 'Ossin' });
-    expect(senderLinkSpan("Ossinwen's lantern flickers.", sp())).toBeNull();
-  });
-  it('unknown class counts as a player', () => {
-    expect(senderLinkSpan('Ossin says, "hi"', sp({ senderClass: null }))).not.toBeNull();
-    expect(senderLinkSpan('Ossin says, "hi"', sp({ senderClass: undefined }))).not.toBeNull();
-  });
-  it('no link for your own line, or an npc / vendor / monster / other sender, or no speech', () => {
-    expect(senderLinkSpan('You say, "hi"', sp({ self: true }))).toBeNull();
-    for (const c of ['npc', 'vendor', 'monster', 'other']) expect(senderLinkSpan('Ossin says, "hi"', sp({ senderClass: c }))).toBeNull();
-    expect(senderLinkSpan('Ossin says, "hi"', null)).toBeNull();
-  });
-  it('no link when the name is not where speech puts it, or only prefixes a longer word', () => {
-    expect(senderLinkSpan('You hear Ossin say hi', sp())).toBeNull();
-    expect(senderLinkSpan('Ossinwen says, "hi"', sp())).toBeNull();
-  });
-});
-
-describe('coordLinks / chatLinksFor / splitRunsForLinks', () => {
+describe('coordLinks / splitRunsForLinks', () => {
   it('a coordinate-only line yields one coords link whose value is the matched text', () => {
     const text = 'Meet at 12.3N, 45.6E';
     const links = coordLinks(text);
@@ -204,21 +167,20 @@ describe('coordLinks / chatLinksFor / splitRunsForLinks', () => {
     expect(coordLinks('1234.5N, 67.8E')).toEqual([]);
     expect(coordLinks('12.5.5N, 67.8E')).toEqual([]); // would start right after a '.'
   });
-  it('a line with a name and coordinates yields both, in order', () => {
-    const text = 'Ossin says, "come to 12.3N, 45.6E"';
-    const links = chatLinksFor(text, { sender: 'Ossin', senderClass: 'player', self: false });
-    expect(links.map(l => [l.kind, l.value])).toEqual([['name', 'Ossin'], ['coords', '12.3N, 45.6E']]);
+  it('a speech line links its coordinates only (the sender\'s name is the text layer\'s /tell span)', () => {
+    const links = coordLinks('Ossin says, "come to 12.3N, 45.6E"');
+    expect(links.map(l => [l.kind, l.value])).toEqual([['coords', '12.3N, 45.6E']]);
   });
-  it('no coordinates and no sender yields no links and one plain run', () => {
-    expect(chatLinksFor('You evaded it.', null)).toEqual([]);
+  it('no coordinates yields no links and one plain run', () => {
+    expect(coordLinks('You evaded it.')).toEqual([]);
     expect(splitRunsForLinks('You evaded it.', 'white', [])).toEqual({ runs: [{ text: 'You evaded it.', color: 'white' }], runLinks: [null] });
   });
   it('splitRunsForLinks underlines exactly the link spans and keeps the text intact', () => {
-    const text = 'Ossin says, "come to 12.3N, 45.6E"';
-    const links = chatLinksFor(text, { sender: 'Ossin', senderClass: 'player', self: false });
+    const text = 'Ossin says, "come to 12.3N, 45.6E" and 1.5S, 2.5W';
+    const links = coordLinks(text);
     const { runs, runLinks } = splitRunsForLinks(text, 'white', links);
     expect(runs.map(r => r.text).join('')).toBe(text);
-    expect(runs.filter(r => r.underline).map(r => r.text)).toEqual(['Ossin', '12.3N, 45.6E']);
+    expect(runs.filter(r => r.underline).map(r => r.text)).toEqual(['12.3N, 45.6E', '1.5S, 2.5W']);
     expect(runLinks.filter(Boolean)).toEqual(links);
   });
 });
@@ -226,18 +188,17 @@ describe('coordLinks / chatLinksFor / splitRunsForLinks', () => {
 describe('linkAt over a real layout', () => {
   it('hits the link and misses plain text, padding and out-of-canvas points; a wrapped link is hit on both lines', () => {
     const text = 'Ossin says, go to 12.3N, 45.6E now';
-    const links = chatLinksFor(text, { sender: 'Ossin', senderClass: 'player', self: false });
+    const links = coordLinks(text);
     const { runs, runLinks } = splitRunsForLinks(text, 'white', links);
     const r = renderer();
     const layout = r.layoutWrappedRuns(runs, 90, 2);
     const rects = linkHitRects(layout.rects, runLinks);
-    const nameHits = rects.filter(x => x.link.kind === 'name');
     const coordHits = rects.filter(x => x.link.kind === 'coords');
-    expect(nameHits).toHaveLength(1);
+    expect(rects).toHaveLength(2);
     expect(coordHits).toHaveLength(2); // wrapped across two lines
-    expect(linkAt(rects, 2, 5)?.kind).toBe('name');
+    expect(linkAt(rects, 2, 5)).toBeNull(); // the plain text before the pair
     for (const h of coordHits) expect(linkAt(rects, h.x + h.w / 2, h.y + h.h / 2)?.value).toBe('12.3N, 45.6E');
-    expect(linkAt(rects, nameHits[0].x + nameHits[0].w + 1, 5)).toBeNull(); // plain text right of the name
+    expect(linkAt(rects, coordHits[1].x + coordHits[1].w + 1, coordHits[1].y + 5)).toBeNull(); // plain text right of the pair
     expect(linkAt(rects, -1, 5)).toBeNull();
     expect(linkAt(rects, 2, 9999)).toBeNull();
     expect(linkAt([], 0, 0)).toBeNull();

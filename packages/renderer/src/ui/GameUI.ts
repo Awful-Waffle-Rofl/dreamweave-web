@@ -555,7 +555,7 @@ import { transactionDockZ } from '../dreamweave/hud/transactionDockZ.js';
 import { SPELLBOOK_SEARCH_HEIGHT, createSpellbookSearchField, spellMatchesSearch, spellbookDoubleClickAction } from '../dreamweave/ui/spellbookSearch.js';
 import { createSpellbookVirtualList, type SpellbookVirtualList } from '../dreamweave/ui/spellbookVirtualList.js';
 import { CHAT_TABS_ENABLED } from '../dreamweave/ui/chatTabs/flag.js';
-import { chatLinksFor, linkHitRects, splitRunsForLinks, type ChatLink } from '../dreamweave/ui/chatLinks.js';
+import { coordLinks, linkHitRects, splitRunsForLinks, type ChatLink } from '../dreamweave/ui/chatLinks.js';
 import { installChatLinkListeners, parseChatLinks, setChatLinkRects } from '../dreamweave/ui/chatLinkClicks.js';
 import {
   applyRecord as chatTabApplyRecord, chatTabWindowId, createChatTabsState, dock as chatTabDock,
@@ -15173,7 +15173,7 @@ export class GameUI {
     const rows = trimChatMessageNewlines(text).split('\n');
     let any = false;
     const out = rows.map((row) => {
-      const links = chatLinksFor(row, null);
+      const links = coordLinks(row);
       if (links.length) any = true;
       return links;
     });
@@ -17570,7 +17570,7 @@ export class GameUI {
   /** Chat links (DreamWeave only): the log's one delegated click + mousemove listener. Upstream editions get none. */
   private installChatLinks(log: HTMLElement): void {
     if (!isDreamWeave()) return;
-    installChatLinkListeners(log, (name, from) => this.startTellFromLog(name, from));
+    installChatLinkListeners(log);
   }
 
   /**
