@@ -241,6 +241,7 @@ import { TidyPass, clearBugged } from './agent/macro/inventoryUpkeep.js';
 import { gatherLoadout, type LoadoutGame } from './agent/macro/defaultLoadout.js';
 import { NavLinesOverlay, routeNavPoints } from './scene/NavLines.js';
 import { QuestStatusFeed } from './dreamweave/quests/questStatusFeed.js';
+import { bindCombatPointer } from './dreamweave/combat/combatPointer.js';
 import { CombatOverlayWiring } from './dreamweave/combat/CombatOverlayWiring.js';
 import { headLiftM } from './dreamweave/combat/headAnchor.js';
 import { QuestTrackerFeed, wireQuestTrackerSession } from './dreamweave/quests/questTrackerFeed.js';
@@ -9873,8 +9874,7 @@ async function main() {
   // every hook below is skipped by isDreamWeave() and nothing is ever constructed.
   let combatOverlay: CombatOverlayWiring | null = null;
   // Debuff icon names show from a pointer position, not from the icons taking the pointer (clicks must reach enemies).
-  canvas.addEventListener('mousemove', (e) => { combatOverlay?.setPointer(e.clientX, e.clientY); });
-  canvas.addEventListener('mouseleave', () => { combatOverlay?.clearPointer(); });
+  if (isDreamWeave()) bindCombatPointer(canvas, () => combatOverlay);
   aceConnection.on((e) => { if (isDreamWeave() && e.type === 'disconnected') combatOverlay?.onConnectionEvent(e as { type: string }); });
   // DreamWeave quest tracker (dreamweave/quests): the primary quest, its steps and pin, and the quest log. Subscribed at
   // LoginComplete beside the quest status feed; the tracker overlay, the quest log, the quest pin and the NPC hint read it (below).

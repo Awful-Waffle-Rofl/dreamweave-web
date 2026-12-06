@@ -29,6 +29,8 @@ const ROOT_ID = 'dw-combat-overlay';
 const ROW_NUMBER_LIFT_PX = 24;
 export const Z_RENORMALISE_AT = 1e6;
 const ICON_RETRY_MS = 2000;
+/** Estimated tooltip height (12 px text, 2 px padding, 1 px border), for clamping without a layout read. */
+const TIP_EST_H_PX = 20;
 const ICON_PITCH_PX = DEBUFF_ICON_PX + DEBUFF_GAP_PX;
 const RANGE2 = DEBUFF_RANGE_M * DEBUFF_RANGE_M;
 const NO_URL_BG = '#808080';
@@ -173,7 +175,7 @@ export class CombatOverlay {
       // Nothing left to draw: take the empty layer out of the page too.
       this.root.remove();
       this.root = null;
-      this.tip = null; this.tipShown = false; this.tipText = '';
+      this.dropTip();
       this.rootHidden = false;
     }
   }
@@ -242,6 +244,11 @@ export class CombatOverlay {
     this.hitCount++;
   }
 
+  /** The tooltip element goes with its root; every cache that described it is reset so a rebuilt one is positioned again. */
+  private dropTip(): void {
+    this.tip = null; this.tipShown = false; this.tipText = ''; this.tipX = NaN; this.tipY = NaN;
+  }
+
   private updateTooltip(): void {
     const name = this.ptrOn && !this.rootHidden ? this.hoverName(this.ptrX, this.ptrY) : null;
     if (name === null) {
@@ -267,7 +274,14 @@ export class CombatOverlay {
       this.tip = el;
     }
     if (this.tipText !== name) { this.tip.textContent = name; this.tipText = name; }
-    const tx = Math.round(this.ptrX + 12), ty = Math.round(this.ptrY + 18);
+    // Kept inside the viewport without reading layout: the size is estimated from the text (12 px font, about 7 px a glyph).
+    const estW = name.length * 7 + 14;
+    let tx = Math.round(this.ptrX + 12), ty = Math.round(this.ptrY + 18);
+    const right = this.vpLeft + this.vpW, bottom = this.vpTop + this.vpH;
+    if (tx + estW > right) tx = right - estW;
+    if (tx < this.vpLeft) tx = this.vpLeft;
+    if (ty + TIP_EST_H_PX > bottom) ty = Math.round(this.ptrY - 6 - TIP_EST_H_PX);
+    if (ty < this.vpTop) ty = this.vpTop;
     if (tx !== this.tipX || ty !== this.tipY) { this.tip.style.transform = `translate(${tx}px, ${ty}px)`; this.tipX = tx; this.tipY = ty; this.stats.styleWrites++; }
     if (!this.tipShown) { this.tip.style.display = ''; this.tipShown = true; this.stats.styleWrites++; }
   }
@@ -320,7 +334,7 @@ export class CombatOverlay {
     this.rowPool.length = 0;
     this.root?.remove();
     this.root = null;
-    this.tip = null; this.tipShown = false;
+    this.dropTip();
     this.disposed = true;
   }
 
