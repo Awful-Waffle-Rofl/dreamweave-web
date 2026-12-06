@@ -319,6 +319,16 @@ export class AnimationPlayer {
    */
   update(deltaTime: number, motion?: SequenceMotion): void {
     if (!this.playing || !this.animation) return;
+    try {
+      this.updateInner(deltaTime, motion);
+    } finally {
+      // A hook or completion callback can draw (getPartTransforms) while the update is half done; the pose it
+      // cached is stale once the update's last mutation (atEntry, playing, a loop wrap) lands, so invalidate after it.
+      this.version++;
+    }
+  }
+
+  private updateInner(deltaTime: number, motion?: SequenceMotion): void {
     let time = deltaTime;
     // A looping node wraps onto itself with the overshoot; bound the loop
     // (a long frame hitch over a 1-frame node) — retail recurses unbounded.

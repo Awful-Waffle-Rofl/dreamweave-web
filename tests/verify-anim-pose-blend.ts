@@ -225,6 +225,77 @@ describe('pose blend - AnimationPlayer.getPartTransforms between keyframes', () 
   });
 });
 
+/** A copy of `a` with one Both-direction hook on frame `frame`. */
+function withHook(a: Animation, frame: number): Animation {
+  const partFrames = a.partFrames.map((pf, k) => ({ frames: pf.frames, hooks: k === frame ? [{ direction: 0 }] : [] }));
+  return { ...a, partFrames } as unknown as Animation;
+}
+
+describe('pose blend - the cache is invalidated by every state change', () => {
+  const anim = makeAnim(6);
+
+  /** Run `script` on a player twice, once with a hook that draws (a PhysicsScriptPlayer part lookup) and once without; the final poses must match. */
+  function drawInHookMatchesPlain(script: (pl: AnimationPlayer, anim: Animation) => void): void {
+    const run = (draws: boolean): Frame[] => {
+      const a = withHook(makeAnim(8), 1);
+      const pl = new AnimationPlayer();
+      if (draws) pl.onHook(() => { pl.getPartTransforms(); });
+      script(pl, a);
+      return copy(pl.getPartTransforms());
+    };
+    expectPose(run(true), run(false));
+  }
+
+  it('a hook that draws mid-update (partOrMaterialize -> frameOf) does not leave a half-updated pose cached: a looping node', () => {
+    drawInHookMatchesPlain((pl, a) => {
+      pl.play(a, 0, -1, 1, 1, true);
+      pl.update(0.5);
+      pl.getPartTransforms();
+      pl.update(3.1); // frame 0.5 -> 3.6; the frame-1 hook draws before the update's atEntry change lands
+    });
+  });
+
+  it('... and a non-looping node that ends inside the same update does not stay frozen on the previous node\'s pose', () => {
+    drawInHookMatchesPlain((pl, a) => {
+      pl.play(makeAnim(8, 2, 100), 0, -1, 1, 1, true);
+      pl.update(0.5);
+      pl.getPartTransforms();
+      pl.play(a, 0, -1, 1, 1, false);
+      pl.update(20); // the hook on frame 1 draws, then the node ends and stops playing
+      expect(pl.isPlaying).toBe(false);
+    });
+  });
+
+  it('setSpeed re-derives the pose (the mirrored phase and previous frame)', () => {
+    const pl = playerAt(anim, 3, 0.25);
+    expectPose(copy(pl.getPartTransforms()), expected(anim, 2, 3, 0.25));
+    pl.setSpeed(-1);
+    // Same frame number 3.25 played backwards: 0.75 of the way through the interval, coming from frame 4.
+    expect(pl.stepPhase).toBeCloseTo(0.75, 9);
+    expectPose(pl.getPartTransforms(), expected(anim, 4, 3, 0.75));
+  });
+
+  it('pause shows the exact keyframe and resume the blend again', () => {
+    const pl = playerAt(anim, 3, 0.25);
+    expectPose(copy(pl.getPartTransforms()), expected(anim, 2, 3, 0.25));
+    pl.pause();
+    expect(pl.getPartTransforms()).toEqual(anim.partFrames[3].frames);
+    pl.resume();
+    expectPose(pl.getPartTransforms(), expected(anim, 2, 3, 0.25));
+  });
+
+  it('stop() then play() starts the new node on its first frame with no blend from the stopped node', () => {
+    const other = makeAnim(5, 2, 100);
+    const pl = playerAt(anim, 3, 0.5);
+    pl.getPartTransforms();
+    pl.stop();
+    expect(pl.getPartTransforms()).toEqual([]);
+    pl.play(other, 0, -1, 1, 1, true);
+    pl.update(0.5);
+    expect(pl.getPartTransforms()).toEqual(other.partFrames[0].frames);
+  });
+});
+
 describe('pose blend - cost: no allocation after warm-up, one blend per pose change', () => {
   it('reuses one array and its Frames, blends once per change however many callers ask, and stays flat over 10000 ticks', () => {
     const anim = makeAnim(24, 34);
