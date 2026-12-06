@@ -3,9 +3,8 @@
  * property an end-of-retail ACE server would not send) and ONE shared helper that builds the builder's context
  * for all of them.
  *
- * `itemAppraisalContext` below copies the shape of the context `onIdentifyResponse` hands the builder
- * (`main.ts` examine path: success flag, weenie info, viewer Shield skill, nether flag, resolvers). When the
- * wiring PR extracts that into a shared function this helper should call it instead.
+ * `itemAppraisalContext` below calls `buildItemAppraisalContext`, the function main.ts's `itemAppraisalContext`
+ * hands both the Examine window and the popover (success flag, weenie info, viewer Shield skill, nether flag, resolvers).
  */
 import type { IdentifyResponseData } from '../../packages/renderer/src/network/ServerMessageHandler.js';
 import {
@@ -14,6 +13,7 @@ import {
 import {
   buildItemPopoverModel, type PopoverAdditions, type PopoverModel,
 } from '../../packages/renderer/src/dreamweave/ui/itemPopover/popoverModel.js';
+import { buildItemAppraisalContext } from '../../packages/renderer/src/dreamweave/ui/itemPopover/appraisalContext.js';
 import { aceAppraisal } from './aceAppraisal.js';
 
 type Tables = {
@@ -51,11 +51,10 @@ function item(p: Partial<IdentifyResponseData> & Tables): IdentifyResponseData {
   });
 }
 
-/** The builder context every fixture goes through (copy of the examine path's). */
+/** The builder context every fixture goes through: the SAME function the Examine window and the popover call (main.ts `itemAppraisalContext`). */
 export function itemAppraisalContext(f: PopoverFixture): ItemAppraisalContext {
-  return {
-    appraisalSuccess: f.data.success ?? true,
-    weenie: f.weenie,
+  return buildItemAppraisalContext(f.data, {
+    weenieSources: [f.weenie],
     viewerShieldSkill: f.viewerShieldSkill,
     noNetherDamage: false,
     resolvers: {
@@ -64,7 +63,7 @@ export function itemAppraisalContext(f: PopoverFixture): ItemAppraisalContext {
       creatureTypeName: (id) => (id === 31 ? 'Olthoi' : undefined),
       materialName: (id) => (id === 21 ? 'Steel' : undefined),
     },
-  };
+  });
 }
 
 export function fixtureText(f: PopoverFixture): ItemAppraisalText {

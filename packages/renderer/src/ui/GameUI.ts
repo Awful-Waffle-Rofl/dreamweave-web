@@ -76,6 +76,7 @@ import {
   readCombatOverlayToggles, setDebuffIconsEnabled, setCombatTextEnabled, DEBUFF_ICONS_OPTION_KEY, DEBUFF_ICONS_OPTION_LABEL,
   COMBAT_TEXT_OPTION_KEY, COMBAT_TEXT_OPTION_LABEL,
 } from '../dreamweave/combat/combatOverlaySettings.js';
+import { markItemPopoverCell, itemPopoverReplacesTooltip } from '../dreamweave/ui/itemPopover/markCell.js';
 import {
   getItemPopoverSettings, setItemPopoverEnabled, setItemPopoverDwellMs, ITEM_POPOVER_ENABLED_OPTION_KEY, ITEM_POPOVER_ENABLED_OPTION_LABEL,
   ITEM_POPOVER_DWELL_OPTION_KEY, ITEM_POPOVER_DWELL_OPTION_LABEL, ITEM_POPOVER_DEFAULT_DWELL_MS, ITEM_POPOVER_MIN_DWELL_MS, ITEM_POPOVER_MAX_DWELL_MS,
@@ -18937,6 +18938,7 @@ export class GameUI {
       // base 0x10000445 → 0x10000346) keeps the uses-remaining bar and
       // cooldown decile of a pack cell.
       slotEl.dataset.equipGuid = String(equipped.id);
+      markItemPopoverCell(slotEl, equipped.id, 'paperdoll');
       this.appendItemUseMeters(slotEl, equipped, 32);
       this.applyItemShortcutTag(slotEl, equipped.id);
       this.applyItemWaitingGhost(slotEl, equipped.id);
@@ -19062,6 +19064,7 @@ export class GameUI {
       this.tagHudTooltip(slot, packIdx === 0
         ? (this.inventoryOwnerName || 'Main Pack')
         : (packItem?.name ?? null));
+      if (packItem) markItemPopoverCell(slot, packItem.id, 'sidepack');
     } else {
       this.styleSlotTile(inset, 'empty', 0x06000f6e);
     }
@@ -19389,6 +19392,7 @@ export class GameUI {
     cell.dataset.invGuid = `${item.id}`;
     // BUG.ac1999-eor-ui-values — the era's hover text (1999: the help bar's name line + hint).
     this.tagHudTooltip(cell, itemHoverText({ ...item, selling: this.sellStateGuids().has(item.id) }, 'pack', this.clientRules.itemHoverText));
+    markItemPopoverCell(cell, item.id, 'pack');
 
     cell.draggable = true;
     cell.addEventListener('dragstart', (e) => {
@@ -19878,6 +19882,7 @@ export class GameUI {
     if (arrow) cell.appendChild(arrow);
     // CORE.17.k.b.b.a.g — UIElement_UIItem::UpdateTooltip: the object's name.
     this.tagHudTooltip(cell, name);
+    if (packIdx > 0 && packGuid !== 0) markItemPopoverCell(cell, packGuid, 'sidepack');
     cell.addEventListener('click', () => {
       // CORE.18.c — message 7 on any UIItem first selects its object
       // (ListenToElementMessage @ 004e4d50: ACCWeenieObject::
@@ -20659,6 +20664,7 @@ export class GameUI {
         // name alone, through UIElementManager's machine (no native title);
         // a 1999 world's help-bar text ("Double click to pick up").
         this.tagHudTooltip(cell, itemHoverText(item, 'external', this.clientRules.itemHoverText));
+        markItemPopoverCell(cell, item.guid, 'loot');
 
         // CORE.18.c.a — RenderIcons' composite (type backdrop + effects tint).
         const icon = this.buildItemIconElement(item.iconDid, 32, item.iconOverlayDid, item.iconUnderlayDid,
@@ -34566,6 +34572,7 @@ export class GameUI {
       cell.dataset.acTradeCell = 'item';
       cell.dataset.guid = String(item.guid);
       this.tagHudTooltip(cell, item.name);
+      markItemPopoverCell(cell, item.guid, 'trade');
       // Both trade lists are ItemLists (UIElement_ItemList::ListenToElementMessage
       // @ 004e4d50): a press runs an armed target mode or selects the object,
       // a right-click selects and examines it, the ants follow selectedID.
@@ -35900,6 +35907,7 @@ export class GameUI {
       const idx = i;
       const hover = gestures?.hoverText?.(item, idx);
       if (hover) this.tagHudTooltip(cell, hover);
+      if (item.guid !== undefined) markItemPopoverCell(cell, item.guid, 'vendor');
       cell.addEventListener('click', () => {
         // An armed target mode runs on the cell's object instead (message 7).
         if (item.guid !== undefined && this.itemListTargetedClick(item.guid)) return;
@@ -38683,6 +38691,24 @@ export class GameUI {
   }
 
   /**
+   * True while an Examine window for a creature or character is up: it re-appraises that object every 0.75 s
+   * (examineUseTime), so a quiet look at another object would take ACE's one appraisal target from it. An item page
+   * (or a spell page) never re-appraises, so a look at another item is harmless then. Item hover popover.
+   */
+  get examineHoldsAppraisalTarget(): boolean {
+    return this.examinePanelHandle !== null && (this.examineCurrentPage === 'creature' || this.examineCurrentPage === 'character');
+  }
+
+  /** What the item hover popover wiring needs from the HUD: its container, its scale, and an item's composited icon. */
+  itemPopoverHost(): { root: HTMLElement; hudScale: () => number; iconUrl: (spec: ItemIconSpec) => string | null } {
+    return {
+      root: this.hudContainer,
+      hudScale: () => this.hudScaleFactor(),
+      iconUrl: (spec) => this.getRenderedItemIconURL(spec) ?? (spec.iconDid ? this.getItemIconURL(spec.iconDid) : null),
+    };
+  }
+
+  /**
    * gmExaminationUI::UseTime @ 004ab530 — while the window is up and the
    * player is NOT in peace mode, a creature / character page re-appraises
    * its object every 0.75 s (the fight's health/vitals follow). Returns the
@@ -39700,7 +39726,7 @@ export class GameUI {
         const d = parseFloat(el.dataset.acTooltipDelay ?? '');
         return Number.isFinite(d) ? d : undefined;
       },
-      tooltipOn: (el) => (el.dataset.acTooltipText ?? '') !== '',
+      tooltipOn: (el) => (el.dataset.acTooltipText ?? '') !== '' && !itemPopoverReplacesTooltip(el),
       show: (el, x, y) => this.showHudTooltip(el, x, y),
       hide: () => this.hideHudTooltip(),
     });
