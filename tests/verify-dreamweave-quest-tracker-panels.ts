@@ -33,7 +33,7 @@ function quest(over: Partial<TrackerQuest> = {}): TrackerQuest {
   };
 }
 function step(over: Partial<TrackerStep> = {}): TrackerStep {
-  return { state: 'todo', optional: false, manual: false, markable: false, marked: false, counter: null, npcWcid: null, text: 'Do a thing', ...over };
+  return { state: 'todo', optional: false, manual: false, markable: false, marked: false, earnsStamp: false, counter: null, npcWcid: null, text: 'Do a thing', ...over };
 }
 function tstate(q: Partial<TrackerQuest>, steps: TrackerStep[]): TrackerState {
   return { quest: quest(q), steps, pin: null, serverNowUnix: SERVER_NOW, skewSec: SKEW };
@@ -340,6 +340,27 @@ describe('QuestTrackerPanel DOM', () => {
       step({ state: 'hidden', markable: true, marked: true }),
     ]), false, NOW_MS);
     expect(v.rows.map((r) => [r.markable, r.marked])).toEqual([[true, false], [false, true], [false, false], [false, false]]);
+  });
+  it('the model passes EarnsStamp through, clears it on a hidden row, and two Current steps both stay current', () => {
+    const v = buildTrackerView(tstate({ currentStep: 1 }, [
+      step({ state: 'current', earnsStamp: true }), step({ state: 'current' }), step({ state: 'hidden', earnsStamp: true }),
+    ]), false, NOW_MS);
+    expect(v.rows.map((r) => [r.mark, r.earnsStamp])).toEqual([['current', true], ['current', false], ['hidden', false]]);
+  });
+  it('the stamp icon shows on a todo and a current step, not on a done step or one without the flag; two current steps both render the > glyph', async () => {
+    const { panel, root } = await make();
+    panel.update(0, 1, () => questView({ currentStep: null }, [
+      step({ state: 'done', text: 'a', earnsStamp: true }), step({ state: 'current', text: 'b', earnsStamp: true }),
+      step({ state: 'current', text: 'c' }), step({ state: 'todo', text: 'd', earnsStamp: true }),
+    ]));
+    const rows = [...root()!.querySelectorAll('.dwqt-step')];
+    expect(rows.map((r) => r.querySelectorAll('.dwqt-stamp').length)).toEqual([0, 1, 0, 1]);
+    const icon = rows[1].querySelector('.dwqt-stamp') as HTMLElement;
+    expect(icon.getAttribute('aria-label')).toBe('Earns a quest stamp');
+    expect(icon.title).toBe('Earns a quest stamp');
+    expect(icon.textContent).not.toMatch(/[A-Za-z]/);
+    expect(root()!.querySelectorAll('.dwqt-step.dwqt-current').length).toBe(2);
+    expect([...root()!.querySelectorAll('.dwqt-step.dwqt-current .dwqt-mark')].map((m) => m.textContent)).toEqual(['>', '>']);
   });
   it('Mark done shows only on a Markable step, Unmark only on a Marked one, never on a hidden step or an old server', async () => {
     const { panel, root } = await make();

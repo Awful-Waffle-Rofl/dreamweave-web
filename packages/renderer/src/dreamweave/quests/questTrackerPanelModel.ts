@@ -31,6 +31,8 @@ export interface TrackerRowView {
   markable: boolean;
   /** The player marked this step, so "Unmark" may be offered (never on a hidden step). */
   marked: boolean;
+  /** Finishing this step earns a quest stamp (never on a hidden step). */
+  earnsStamp: boolean;
 }
 
 export interface TrackerView {
@@ -136,6 +138,7 @@ export function buildTrackerView(state: TrackerState | null, disabled: boolean, 
       manual: s.manual,
       markable: mark !== 'hidden' && s.markable,
       marked: mark !== 'hidden' && s.marked,
+      earnsStamp: mark !== 'hidden' && s.earnsStamp,
     };
   });
   return {
