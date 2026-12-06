@@ -17,7 +17,7 @@
  * render can move between them. The pass rule is unchanged. A heading with a nonzero diff or repeat also logs where
  * (pixelAB `locate`; LOCATE=0 off): the changed pixels by 32 px cluster, the meshes drawn there, and a pure-repeat
  * control (A twice with no B between) that tells a scene moving by itself from state the B render left behind.
- * CONTROL=nulls: the same capture with the cull OFF on both sides; B instead ADDS one draw per wall the cull would hide
+ * CONTROL=nulls (AB=flood too: the copies are then only what the flood hides beyond the union cull): the same capture with the cull OFF on both sides; B instead ADDS one draw per wall the cull would hide
  * at this heading, each a copy of that wall (its geometry, its world matrix, a clone of its materials) that cannot write
  * anything: colorWrite, depthWrite and stencilWrite all false (no stencil test either). Those draws change the draw
  * list by the same count and the same programs but provably write no pixel, so a diff here is the GPU/driver
@@ -26,6 +26,11 @@
  * Background (2026-12-03 live runs): at yaw 210 every nonzero diff (1-9 px, maxD 1) came with a nonzero repeat
  * (1-13 px) on both presets, before this freeze. Exit 0 all pass, 1 a row failed, 2 the page lacks the debug hooks.
  *
+ * AB=flood (perf-lab candidate doorway-flood): the cull stays ON on both sides and the A/B is the doorway flood, `acDebug.setDoorwayFlood(false)` against `(true)`
+ * (dreamweave/world/doorwayFlood.ts). Poses: the outdoor park headings (Classic and High), the indoor pose, and the town-40fps and town-noon scenarios
+ * (SCENARIOS=a,b; '' for none; pinned by gotoScenarioTask, run once each at their own preset and time of day). Pass, per row: diff 0 and same-mode repeat 0 (as AB=cull);
+ * a town or park row must hide something with the flood on (floodCulled > 0 on B, 0 on A) and draw fewer calls (callsB < callsA); the indoor pose draws what it draws.
+ * Open the page with `--param debug=1` on a production build (no window.__ac otherwise). CONTROL=nulls with AB=flood is the noise control.
  * AB=casters (perf-lab candidate doorway-cull-casters): the cull stays ON on both sides and the A/B is the caster rule,
  * `acDebug.setCullCasters(off)` against `(on)`: A keeps a clipped furniture mesh or object part that casts a sun shadow in
  * the world draw (the old rule), B hides it for the world draw and lets the shadow pass show it
@@ -93,7 +98,7 @@ const CONTROL = process.env.CONTROL ?? '';
 const PARTICLES = process.env.PARTICLES ?? 'hide';
 if (PARTICLES !== 'hide' && PARTICLES !== 'show') throw new Error(`PARTICLES=${PARTICLES}: use hide or show`);
 if (CONTROL !== '' && CONTROL !== 'nulls') throw new Error(`CONTROL=${CONTROL}: the only control is 'nulls'`);
-if ((CASTERS || FLOOD) && CONTROL) throw new Error(`AB=${AB} has no CONTROL variant`);
+if (CASTERS && CONTROL) throw new Error('AB=casters has no CONTROL variant');
 /** AB=flood and AB=casters run the town scenarios' poses (their own preset, tier rows and time of day, pinned by gotoScenarioTask); the flood default is both town scenarios. */
 const SCENARIOS = (process.env.SCENARIOS ?? (FLOOD ? 'town-40fps,town-noon' : 'town-40fps')).split(',').map((x) => x.trim()).filter(Boolean);
 
@@ -156,7 +161,7 @@ try {
           beforeCapture: async (yaw) => {
             if (PARTICLES === 'hide') particlesHidden.set(yaw, await page.evaluate(hideParticlesTask()) as number);
             if (!CONTROL) return;
-            const n = await page.evaluate(buildNullDrawsTask(DOORWAY_CULLED_KEY)) as number;
+            const n = await page.evaluate(buildNullDrawsTask(DOORWAY_CULLED_KEY, FLOOD)) as number;
             nullCounts.set(yaw, n);
             console.log(`[${preset} ${pose}] CONTROL nulls at ${yaw}: ${n} null draws (B shows them, the cull stays off)`);
           },
@@ -190,7 +195,7 @@ try {
           for (const n of noise) console.log(`[${preset} ${pose} ${time}] info (not judged) ${n}`);
         }
         let floodSum: ReturnType<typeof summarizeFloodLog> | undefined;
-        if (FLOOD) {
+        if (FLOOD && !CONTROL) {
           // What the toggle took out of the draw list, from the stats each switch answered (the cull's update on that side), and the state it was answered in.
           abLog = await page.evaluate(READ_AB_LOG_SCRIPT) as AbLogEntry[];
           // At the town pose and the outdoor park the flood must hide something on side B, and a town row must draw fewer calls with it (the indoor pose stands the cull down: B draws what A draws).

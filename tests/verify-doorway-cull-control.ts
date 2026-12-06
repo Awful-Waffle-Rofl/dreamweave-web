@@ -119,3 +119,25 @@ describe('doorway-cull control: an instanced culled mesh', () => {
     expect(extra.every((d) => !d.color && !d.depth && !d.stencil)).toBe(true);
   });
 });
+
+describe('doorway-cull control: AB=flood copies only what the flood hides beyond the union', () => {
+  it('takes the hidden set with the flood off, then on, and copies the difference; and leaves the flood override off for the control', () => {
+    const { page, outside, outside2 } = setup();
+    const calls: string[] = [];
+    // The union hides `outside` (the setup's punch misses it) and `outside2`; the stand-in flood hides `inside`'s mesh on top, as the real one hides a room the union keeps.
+    const insideWall = (page.__ac as { sceneManager: { scene: THREE.Scene } }).sceneManager.scene.children.find((c) => c !== outside && c !== outside2 && (c as THREE.Group).children.length === 1 && (c as THREE.Group).children[0].userData.cellGeometry) as THREE.Group;
+    const extra = insideWall.children[0] as THREE.Mesh;
+    const dbg = page.acDebug as Record<string, (b?: boolean) => unknown>;
+    const setRect = dbg.setDoorwayRectCull;
+    dbg.setDoorwayFlood = (on?: boolean) => {
+      calls.push(`flood ${on}`);
+      setRect(true);
+      if (on) { extra.visible = false; extra.userData[DOORWAY_CULLED_KEY] = 99; }
+      return {};
+    };
+    const n = run(page, buildNullDrawsTask(DOORWAY_CULLED_KEY, true));
+    expect(calls).toEqual(['flood false', 'flood true', 'flood false']);
+    expect(page.__nullDraws!.map((c) => c.geometry)).toEqual([extra.geometry]);
+    expect(n).toBe(1);
+  });
+});
