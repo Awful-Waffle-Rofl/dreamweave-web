@@ -18,7 +18,7 @@ import {
   memoryFolderBackend, parseFolderBinding, setFolderBinding, setFolderBindingBackend, FOLDER_BINDING_KEY,
   type FolderBindingV1, type FolderDirHandle, type FolderFile, type FolderFileRecord,
 } from '../packages/renderer/src/dreamweave/files/folderBinding.js';
-import { folderFilesReady, folderProblemText, quickCheck, resolveActiveSource } from '../packages/renderer/src/dreamweave/files/datSource.js';
+import { folderFilesReady, folderProblemText, quickCheck, resolveActiveSource, versionVerdict } from '../packages/renderer/src/dreamweave/files/datSource.js';
 import { bindPickedFolder, detectFolderScreen, FOLDER_COPY, folderCheckLine } from '../packages/renderer/src/dreamweave/files/folderRoute.js';
 import { LocalGameFileError, readLocalDat, type LocalDatDir } from '../packages/renderer/src/dreamweave/files/localSource.js';
 import { runBootGate } from '../packages/renderer/src/dreamweave/files/bootGate.js';
@@ -100,26 +100,50 @@ describe('datIteration: the version record through the B-tree, with bounded slic
     }
   });
 
+  /** One directory node (62 branches, entries of [objectId, fileOffset, fileSize]) in the layout the game files use. */
+  const node = (branches: number[], entries: Array<[number, number, number]>): Uint8Array => {
+    const n = new Uint8Array(1716);
+    const dv = new DataView(n.buffer);
+    branches.forEach((b, i) => dv.setUint32(i * 4, b, true));
+    dv.setUint32(62 * 4, entries.length, true);
+    entries.forEach(([id, off, size], i) => { const e = 62 * 4 + 4 + i * 24; dv.setUint32(e + 4, id, true); dv.setUint32(e + 8, off, true); dv.setUint32(e + 12, size, true); });
+    return n;
+  };
+  const versionRecord = (v: number): Uint8Array => { const r = new Uint8Array(8); new DataView(r.buffer).setInt32(0, v, true); return r; };
+
   it('a two-level tree: the walk goes down the branch whose ids hold 0xFFFF0001, not the first leaf', async () => {
     const bs = 0x400;
     const bytes = syntheticDat('portal', 64 * 1024, 5, { iteration: null });
     // root (at 0x400): one entry, id 0x10000000; branch 0 -> leaf A (an unrelated entry), branch 1 -> leaf B (the version).
-    const node = (branches: number[], entries: Array<[number, number, number]>): Uint8Array => {
-      const n = new Uint8Array(1716);
-      const dv = new DataView(n.buffer);
-      branches.forEach((b, i) => dv.setUint32(i * 4, b, true));
-      dv.setUint32(62 * 4, entries.length, true);
-      entries.forEach(([id, off, size], i) => { const e = 62 * 4 + 4 + i * 24; dv.setUint32(e + 4, id, true); dv.setUint32(e + 8, off, true); dv.setUint32(e + 12, size, true); });
-      return n;
-    };
     const leafA = 0x2000, leafB = 0x3000, rec = 0x4000, rootAt = 0x400;
     writeChain(bytes, rootAt, bs, node([leafA, leafB], [[0x10000000, 0, 0]]));
     writeChain(bytes, leafA, bs, node([], [[0x01000001, 0, 0]]));
     writeChain(bytes, leafB, bs, node([], [[0x20000000, 0, 0], [0xffff0001, rec, 8]]));
-    const r = new Uint8Array(8); new DataView(r.buffer).setInt32(0, 777, true);
-    writeChain(bytes, rec, bs, r);
+    writeChain(bytes, rec, bs, versionRecord(777));
     new DataView(bytes.buffer).setUint32(0x160, rootAt, true);
     expect((await read('portal', bytes)).result).toEqual({ ok: true, iteration: 777 });
+  });
+
+  it('a node whose branches point at itself ends at the depth cap with { ok: false }, reading a bounded number of slices', async () => {
+    const bs = 0x400;
+    const bytes = syntheticDat('portal', 64 * 1024, 5, { iteration: null });
+    writeChain(bytes, 0x400, bs, node(new Array(62).fill(0x400), [[0x10000000, 0, 0]])); // every id below the target: always descend, into itself
+    const r = await read('portal', bytes);
+    expect(r.result).toMatchObject({ ok: false, error: expect.stringContaining('too deep') });
+    expect(r.log.slices.length).toBeLessThan(100);
+  });
+
+  it('a leaf whose 62 branches are the 0xCDCDCDCD fill (Dark Destiny style): the record is found when present, refused (not thrown) when absent', async () => {
+    const bs = 0x400;
+    const rec = 0x4000;
+    const fill = new Array(62).fill(0xcdcdcdcd);
+    const present = syntheticDat('portal', 64 * 1024, 5, { iteration: null });
+    writeChain(present, 0x400, bs, node(fill, [[0x01000000, 0, 0], [0xffff0001, rec, 8]]));
+    writeChain(present, rec, bs, versionRecord(2072));
+    expect((await read('portal', present)).result).toEqual({ ok: true, iteration: 2072 });
+    const absent = syntheticDat('portal', 64 * 1024, 5, { iteration: null });
+    writeChain(absent, 0x400, bs, node(fill, [[0x01000000, 0, 0], [0x02000000, 0, 0]]));
+    expect((await read('portal', absent)).result).toMatchObject({ ok: false, error: expect.stringContaining('outside the file') });
   });
 
   it('no version record, an empty or non-positive one, and a pointer outside the file are { ok: false }, never a throw', async () => {
@@ -150,6 +174,25 @@ describe('datIteration: the version record through the B-tree, with bounded slic
         expect(bytes).toBeLessThan(64 * 1024);
       } finally { closeSync(fd); }
     });
+  });
+});
+
+describe('versionVerdict: a record that carries no version is never accepted', () => {
+  const rec = (over: Partial<FolderFileRecord> = {}): FolderFileRecord => ({ size: 5, lastModified: 1, sample: 'a'.repeat(64), pinned: false, ...over });
+
+  it('an unpinned record of a versioned role with no iteration is a refusal at either tier; with the right one it is ok; with another it is "version"', () => {
+    for (const tier of [1, 2] as const) {
+      for (const role of ['portal', 'cell', 'local'] as const) {
+        expect(versionVerdict(role, tier, rec())).toMatchObject({ role, status: 'invalid', error: expect.stringContaining('version was not read') });
+        expect(versionVerdict(role, tier, rec({ iteration: DAT_ITERATIONS[role] }))).toMatchObject({ status: 'ok', tier, pinned: false });
+        expect(versionVerdict(role, tier, rec({ iteration: DAT_ITERATIONS[role] - 1 }))).toMatchObject({ status: 'version', found: DAT_ITERATIONS[role] - 1, expected: DAT_ITERATIONS[role] });
+      }
+    }
+  });
+
+  it('a pinned record and an unpinned highres record need no version', () => {
+    expect(versionVerdict('local', 1, rec({ pinned: true }))).toMatchObject({ status: 'ok', pinned: true });
+    expect(versionVerdict('highres', 1, rec())).toMatchObject({ status: 'ok', pinned: false });
   });
 });
 

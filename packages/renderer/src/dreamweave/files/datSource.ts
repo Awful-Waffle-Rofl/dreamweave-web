@@ -119,12 +119,16 @@ function expectedIteration(role: DatRole): number | null {
   return role === 'highres' ? null : DAT_ITERATIONS[role];
 }
 
-/** The check's verdict for a file whose record carries `iteration` (or whose version does not matter). */
-function versioned(role: DatRole, tier: 1 | 2, record: FolderFileRecord): RoleCheck {
+/**
+ * The check's verdict for a file's record. A pinned file, or one with no expected version (highres), is ok as recorded.
+ * Any other file must carry the version that was read: a record without one is a refusal, never an acceptance, so an
+ * edit to the tier gates below cannot silently reopen "any unpinned file is accepted".
+ */
+export function versionVerdict(role: DatRole, tier: 1 | 2, record: FolderFileRecord): RoleCheck {
   const want = expectedIteration(role);
-  if (record.pinned || want === null || record.iteration === undefined || record.iteration === want) {
-    return { role, status: 'ok', tier, pinned: record.pinned, record };
-  }
+  if (record.pinned || want === null) return { role, status: 'ok', tier, pinned: record.pinned, record };
+  if (record.iteration === undefined) return { role, status: 'invalid', error: `${DAT_FILE_NAMES[role]}: its version was not read` };
+  if (record.iteration === want) return { role, status: 'ok', tier, pinned: false, record };
   return { role, status: 'version', tier, found: record.iteration, expected: want, record };
 }
 
@@ -141,7 +145,7 @@ async function checkRole(handle: FolderDirHandle, role: DatRole, rec: FolderFile
   // Tier i. A pinned file, or one with no expected version, is trusted as recorded; any other needs its recorded
   // version. A record without one (stored before versions were checked) is not trusted: it falls to tier ii.
   if (rec && rec.size === file.size && rec.lastModified === file.lastModified
-    && (rec.pinned || expectedIteration(role) === null || rec.iteration !== undefined)) return versioned(role, 1, rec);
+    && (rec.pinned || expectedIteration(role) === null || rec.iteration !== undefined)) return versionVerdict(role, 1, rec);
   try {
     const head = new Uint8Array(await file.slice(0, DAT_HEADER_PROBE_BYTES).arrayBuffer());
     const h = validateDatHeader(head, file.size, role);
@@ -154,7 +158,7 @@ async function checkRole(handle: FolderDirHandle, role: DatRole, rec: FolderFile
       if (!it.ok) return { role, status: 'invalid', error: `${name}: ${it.error}` };
       record.iteration = it.iteration;
     }
-    return versioned(role, 2, record);
+    return versionVerdict(role, 2, record);
   } catch (e) {
     return { role, status: 'unreadable', error: `${name} could not be read: ${errText(e)}`, errorName: errName(e) };
   }

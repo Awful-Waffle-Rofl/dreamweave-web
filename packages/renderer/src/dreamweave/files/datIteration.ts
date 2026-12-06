@@ -31,6 +31,9 @@ const MAX_DEPTH = 12;
 
 export type DatIterationRead = { ok: true; iteration: number } | { ok: false; error: string };
 
+/** The part of a file this reader uses: its size and byte slices (a DOM File, a folder file, or a stored copy in OPFS). */
+export type DatSlices = Pick<FolderFile, 'size' | 'slice'>;
+
 /** Thrown for a file whose structure is not a DAT's; IO errors from `slice` pass through unchanged. */
 class Malformed extends Error {}
 
@@ -38,7 +41,7 @@ class Malformed extends Error {}
  * `size` bytes starting at the sector `offset`, following the chain's next pointers (DatDatabase.readSectorChainFromBytes).
  * `fileSize` bounds every read.
  */
-async function readChain(file: FolderFile, offset: number, size: number, blockSize: number, fileSize: number): Promise<Uint8Array> {
+async function readChain(file: DatSlices, offset: number, size: number, blockSize: number, fileSize: number): Promise<Uint8Array> {
   const out = new Uint8Array(size);
   const dataPerSector = blockSize - 4;
   const maxHops = Math.ceil(size / dataPerSector) + 2;
@@ -75,7 +78,7 @@ async function readChain(file: FolderFile, offset: number, size: number, blockSi
  * `header` is the validated header (datHeader.validateDatHeader), `file.size` equals its fileSize.
  * An unreadable file (a `slice` that throws) rejects: the caller reports that as unreadable, not as a bad file.
  */
-export async function readDatIteration(file: FolderFile, header: Pick<DatHeaderInfo, 'blockSize' | 'bTreeRoot'>): Promise<DatIterationRead> {
+export async function readDatIteration(file: DatSlices, header: Pick<DatHeaderInfo, 'blockSize' | 'bTreeRoot'>): Promise<DatIterationRead> {
   const fileSize = file.size;
   const bs = header.blockSize;
   try {

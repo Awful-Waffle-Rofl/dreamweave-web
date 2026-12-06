@@ -3,12 +3,15 @@
  * showOpenFilePicker) into dreamweave/dats/v1.
  *
  * Owner decision (plan r2 Q6): a file whose hash differs from the pin is
- * ACCEPTED and recorded `pinned: false`; there is no allowlist. A required
+ * ACCEPTED and recorded `pinned: false`, with one exception: its DAT version (datIteration.ts) must be the one DreamWeave
+ * needs (pins.ts DAT_ITERATIONS), because the server refuses a client whose versions differ; an unpinned file of
+ * another version is refused like a bad header. Pinned files and highres need no version read. A required
  * file (portal, cell, local) that is missing, empty, truncated or unreadable
  * gets a clear per-file error. highres is optional.
  */
-import { ALL_ROLES, DAT_FILE_NAMES, DAT_PINS, OPFS_DATS_DIR, OPFS_WORK_DIR, REQUIRED_ROLES, importNameFor, spoolNameFor, type DatRole } from './pins.js';
-import { DAT_HEADER_PROBE_BYTES, validateDatHeader } from './datHeader.js';
+import { ALL_ROLES, DAT_FILE_NAMES, DAT_ITERATIONS, DAT_PINS, OPFS_DATS_DIR, OPFS_WORK_DIR, REQUIRED_ROLES, importNameFor, spoolNameFor, type DatRole } from './pins.js';
+import { DAT_HEADER_PROBE_BYTES, validateDatHeader, type DatHeaderInfo } from './datHeader.js';
+import { readDatIteration } from './datIteration.js';
 import { Sha256 } from './sha256.js';
 import { matchesPin, type PinTable } from './state.js';
 import { StateKeeper } from './stateKeeper.js';
@@ -62,6 +65,27 @@ export interface LocalImportDeps {
 
 const describeReadError = (e: unknown) => `the file could not be read (${(e as Error)?.message ?? e}); it may have been moved or changed while copying`;
 
+/** Why the copy at work/`tmp` is not the version DreamWeave needs, or null when it is. A read error rethrows (the caller's save-failure path). */
+async function versionRefusal(store: GameFileStore, tmp: string, name: string, role: Exclude<DatRole, 'highres'>, size: number, header: DatHeaderInfo): Promise<string | null> {
+  const f = await store.open(OPFS_WORK_DIR, tmp);
+  try {
+    const read = await readDatIteration({
+      size,
+      slice: (start, end) => ({
+        arrayBuffer: async () => {
+          const dst = new Uint8Array((end ?? size) - (start ?? 0));
+          const n = await f.read(dst, start ?? 0);
+          return dst.slice(0, n).buffer as ArrayBuffer;
+        },
+      }),
+    }, header);
+    if (!read.ok) return `${name}: ${read.error}`;
+    return read.iteration === DAT_ITERATIONS[role] ? null : `${name} is version ${read.iteration}; DreamWeave needs version ${DAT_ITERATIONS[role]}.`;
+  } finally {
+    await f.close().catch(() => {});
+  }
+}
+
 export async function importLocalFiles(files: readonly LocalFileLike[], deps: LocalImportDeps, signal: AbortSignal, storagePersisted?: boolean | null): Promise<LocalImportResult> {
   const pins = deps.pins ?? DAT_PINS;
   const now = deps.now ?? (() => performance.now());
@@ -70,7 +94,7 @@ export async function importLocalFiles(files: readonly LocalFileLike[], deps: Lo
   if (storagePersisted !== undefined) keeper.state.storagePersisted = storagePersisted;
   const { byRole, ignored, duplicates } = mapFilesToRoles(files);
   const outcomes = new Map<DatRole, LocalFileOutcome>();
-  const valid: Array<{ role: DatRole; file: LocalFileLike }> = [];
+  const valid: Array<{ role: DatRole; file: LocalFileLike; header: DatHeaderInfo }> = [];
 
   // 1. Validate every supplied file's header before touching storage.
   for (const role of ALL_ROLES) {
@@ -92,7 +116,7 @@ export async function importLocalFiles(files: readonly LocalFileLike[], deps: Lo
       outcomes.set(role, { role, status: 'invalid', fileName: file.name, error: `${DAT_FILE_NAMES[role]}: ${check.error}` });
       continue;
     }
-    valid.push({ role, file });
+    valid.push({ role, file, header: check.header });
   }
 
   // 2. Free space. Each file is copied beside the one it replaces and swapped in
@@ -164,7 +188,7 @@ export async function importLocalFiles(files: readonly LocalFileLike[], deps: Lo
 
   // 3. Copy each valid file into the work directory, verify it, then move it over
   // the real one. A failed or stopped copy leaves the previous file and its state record intact.
-  for (const [i, { role, file }] of valid.entries()) {
+  for (const [i, { role, file, header }] of valid.entries()) {
     const name = DAT_FILE_NAMES[role];
     const tmp = importNameFor(name);
     const fp = perFile[i];
@@ -225,6 +249,20 @@ export async function importLocalFiles(files: readonly LocalFileLike[], deps: Lo
     const pinned = matchesPin(role, file.size, sha, pins);
     try {
       if ((await store.size(OPFS_WORK_DIR, tmp)) !== file.size) throw new Error('the copy is incomplete');
+      // An unpinned file must be the DAT version DreamWeave needs. Read from the copy that would be kept (a few KB of its directory).
+      const wrongVersion = pinned || role === 'highres' ? null : await versionRefusal(store, tmp, name, role, file.size, header);
+      if (wrongVersion) {
+        await store.remove(OPFS_WORK_DIR, tmp).catch(() => {});
+        fp.phase = 'error';
+        fp.error = wrongVersion;
+        // A previous good copy (and its record) stays as it was; otherwise record why there is none.
+        if (!keeper.state.files[role]?.complete) {
+          keeper.state.files[role] = { name, size: file.size, sha256: null, pinned: false, source: 'local', complete: false, resume: null, error: wrongVersion };
+          await keeper.save();
+        }
+        outcomes.set(role, { role, status: 'invalid', fileName: file.name, error: wrongVersion });
+        continue;
+      }
       // Incomplete while the swap runs, so a crash mid-swap never leaves "complete" over a missing file.
       keeper.state.files[role] = { name, size: file.size, sha256: null, pinned: false, source: 'local', complete: false, resume: null, error: null };
       await keeper.save();

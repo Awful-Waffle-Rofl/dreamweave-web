@@ -5,7 +5,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { importLocalFiles, mapFilesToRoles, type LocalFileLike } from '../packages/renderer/src/dreamweave/files/localImport.js';
-import { DAT_PINS, OPFS_DATS_DIR, OPFS_WORK_DIR, STATE_FILE_NAME, STORAGE_MARGIN_BYTES, importNameFor, type DatPin, type DatRole } from '../packages/renderer/src/dreamweave/files/pins.js';
+import { DAT_ITERATIONS, DAT_PINS, OPFS_DATS_DIR, OPFS_WORK_DIR, STATE_FILE_NAME, STORAGE_MARGIN_BYTES, importNameFor, type DatPin, type DatRole } from '../packages/renderer/src/dreamweave/files/pins.js';
 import { bootReadiness, parseDatState } from '../packages/renderer/src/dreamweave/files/state.js';
 import { MemoryStore, sha256Hex, syntheticDat } from './_harness/dreamweave-files-fixtures.js';
 
@@ -221,3 +221,57 @@ describe('importLocalFiles', () => {
   });
 });
 
+
+describe('importLocalFiles: the DAT version', () => {
+  const run = (files: Array<[string, Uint8Array]>, store = new MemoryStore(), p: Record<DatRole, DatPin | null> = pins) =>
+    importLocalFiles(files.map(([n, b]) => file(n, b)), { store, pins: p }, new AbortController().signal);
+  const oldLocal = syntheticDat('local', 50_000, 3, { iteration: 493 });
+  const base: Array<[string, Uint8Array]> = [['client_portal.dat', portal], ['client_cell_1.dat', cell]];
+
+  it('refuses an UNPINNED file of another version, naming the file and both versions; nothing is stored or left behind', async () => {
+    const store = new MemoryStore();
+    const r = await run([...base, ['client_local_English.dat', oldLocal]], store);
+    expect(r.ok).toBe(false);
+    const out = r.files.find((f) => f.role === 'local')!;
+    expect(out).toMatchObject({ status: 'invalid', error: `client_local_English.dat is version 493; DreamWeave needs version ${DAT_ITERATIONS.local}.` });
+    expect(r.error).toContain('client_local_English.dat is version 493; DreamWeave needs version 994.');
+    expect(store.get(dat('client_local_English.dat'))).toBeUndefined();
+    expect([...store.files.keys()].filter((k) => k.endsWith(importNameFor('client_local_English.dat')))).toEqual([]); // no import copy left
+    expect(store.open_.size).toBe(0);
+    const s = readState(store);
+    expect(s.files.local).toMatchObject({ complete: false, error: expect.stringContaining('is version 493') });
+    expect(bootReadiness(s).ready).toBe(false);
+    // The files that were fine were still imported, so choosing the right language file later completes the set.
+    expect(s.files.portal).toMatchObject({ complete: true });
+  });
+
+  it('a newer file is refused too, and a file whose directory holds no readable version is refused', async () => {
+    const newer = await run([...base, ['client_local_English.dat', syntheticDat('local', 50_000, 3, { iteration: DAT_ITERATIONS.local + 1 })]]);
+    expect(newer.files.find((f) => f.role === 'local')).toMatchObject({ status: 'invalid', error: expect.stringContaining(`is version ${DAT_ITERATIONS.local + 1}`) });
+    const none = await run([...base, ['client_local_English.dat', syntheticDat('local', 50_000, 3, { iteration: null })]]);
+    expect(none.files.find((f) => f.role === 'local')).toMatchObject({ status: 'invalid', error: expect.stringMatching(/^client_local_English\.dat: /) }); // the fixture's directory is noise, not a tree: refused either way
+  });
+
+  it('a wrong-version re-import leaves the previous good copy and its record intact', async () => {
+    const store = new MemoryStore();
+    expect((await run([...base, ['client_local_English.dat', local]], store)).ok).toBe(true);
+    const before = readState(store).files.local;
+    const r = await run([['client_local_English.dat', oldLocal]], store);
+    expect(r.files.find((f) => f.role === 'local')).toMatchObject({ status: 'invalid' });
+    expect(Buffer.from(store.get(dat('client_local_English.dat'))!).equals(Buffer.from(local))).toBe(true);
+    expect(readState(store).files.local).toEqual(before);
+  });
+
+  it('a PINNED file is accepted with no version read (pinned is known-good), even if its version would be wrong', async () => {
+    const store = new MemoryStore();
+    const r = await run([...base, ['client_local_English.dat', oldLocal]], store, { ...pins, local: { size: oldLocal.length, sha256: sha256Hex(oldLocal) } });
+    expect(r.ok).toBe(true);
+    expect(readState(store, { ...pins, local: { size: oldLocal.length, sha256: sha256Hex(oldLocal) } }).files.local).toMatchObject({ complete: true, pinned: true });
+  });
+
+  it('highres has no expected version: any version is accepted', async () => {
+    const r = await run([...base, ['client_local_English.dat', local], ['client_highres.dat', syntheticDat('highres', 90_000, 4, { iteration: 12 })]]);
+    expect(r.ok).toBe(true);
+    expect(r.files.find((f) => f.role === 'highres')).toMatchObject({ status: 'imported' });
+  });
+});
