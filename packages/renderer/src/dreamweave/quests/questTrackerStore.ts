@@ -32,6 +32,7 @@ export class QuestTrackerStore {
   private wireVersionHeld: QuestWireVersion | null = null;
   private stampsState: StampsHeld | null = null;
   private fullLogHeld: LogEntry[] | null = null;
+  private listStalledHeld = false;
   private readonly startedListeners = new Set<QuestStartedListener>();
   private readonly listeners = new Set<QuestTrackerListener>();
 
@@ -50,6 +51,8 @@ export class QuestTrackerStore {
   get stamps(): StampsHeld | null { return this.stampsState; }
   /** The whole quest log as one list (from op 8, or assembled from every op 4 page), or null until a requestList completed. */
   get fullLog(): LogEntry[] | null { return this.fullLogHeld; }
+  /** True while a paged requestList is waiting on the request limiter (or gave up after its retries): the UI can say "retrying". */
+  get listStalled(): boolean { return this.listStalledHeld; }
   /** Bumped on every change, so a poller can compare cheaply. */
   get revision(): number { return this.revisionCount; }
 
@@ -65,6 +68,13 @@ export class QuestTrackerStore {
     return () => { this.startedListeners.delete(fn); };
   }
 
+  /** The feed sets this while a paged list walk is stalled on the limiter. */
+  setListStalled(stalled: boolean): void {
+    if (this.listStalledHeld === stalled) return;
+    this.listStalledHeld = stalled;
+    this.changed();
+  }
+
   /** Holds the assembled full log (the feed calls this when a requestList completes). */
   setFullLog(entries: LogEntry[]): void {
     this.fullLogHeld = entries;
@@ -78,7 +88,7 @@ export class QuestTrackerStore {
       case 'started':
         // An event, not state: nothing the store holds changes, so the revision does not move.
         for (const fn of [...this.startedListeners]) {
-          try { fn(msg.started); } catch { /* one bad listener must not starve the rest */ }
+          try { fn(msg.started); } catch (e) { console.warn('quest tracker: a QuestStarted listener threw', e); } // one bad listener must not starve the rest
         }
         return;
       case 'stamps':
@@ -89,6 +99,7 @@ export class QuestTrackerStore {
         this.logState = null;
         this.stampsState = null;
         this.fullLogHeld = null;
+        this.listStalledHeld = false;
         this.disabledFlag = true;
         break;
       case 'tracker':
@@ -104,13 +115,14 @@ export class QuestTrackerStore {
 
   /** The session ended: forget everything (also clears the disabled flag). */
   clear(): void {
-    const had = this.trackerState || this.logState || this.disabledFlag || this.stampsState || this.fullLogHeld;
+    const had = this.trackerState || this.logState || this.disabledFlag || this.stampsState || this.fullLogHeld || this.listStalledHeld;
     this.wireVersionHeld = null; // a new session negotiates again, even when nothing else was held
     if (!had) return;
     this.trackerState = null;
     this.logState = null;
     this.stampsState = null;
     this.fullLogHeld = null;
+    this.listStalledHeld = false;
     this.disabledFlag = false;
     this.changed();
   }
