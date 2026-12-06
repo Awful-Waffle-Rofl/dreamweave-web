@@ -380,6 +380,32 @@ export class SquareRadar {
     this.stripCanvas.style.width = `${n}px`;
   }
 
+  /** Window snapping: a snapped radar keeps its edge or its leader as the size changes. */
+  private snapAfterResize(): void {
+    if (!this.deps.onResize) return;
+    const at = this.deps.onResize({ x: this.left ?? Math.max(0, this.screen().w - this.size), y: this.top, w: this.size, h: this.windowHeight });
+    if (!at) return;
+    this.left = at.x;
+    this.top = at.y;
+    this.layout();
+  }
+
+  /**
+   * Sets the side as a finished user resize would (clamped, right edge kept, snapped, persisted). Used once for a
+   * brand-new character's default width; the zoom is untouched, so the range follows the size (viewRadius).
+   */
+  setSize(side: number): void {
+    const n = clamp(Math.round(side), RADAR_SIZE_MIN, RADAR_SIZE_MAX);
+    if (n === this.size) return;
+    const s = this.screen();
+    const right = (this.left ?? Math.max(0, s.w - this.size)) + this.size;
+    this.size = n;
+    if (this.left !== null) this.left = Math.max(0, right - n);
+    this.layout();
+    this.snapAfterResize();
+    this.persist();
+  }
+
   private persist(): void {
     const s = this.screen();
     const left = this.left ?? Math.max(0, s.w - this.size);
@@ -550,15 +576,7 @@ export class SquareRadar {
     const s0 = this.screen();
     const start = { left: this.left ?? Math.max(0, s0.w - this.size), top: this.top, size: this.size };
     let moved = false;
-    // Window snapping: a snapped radar keeps its edge or its leader as the size changes.
-    const snapTo = (): void => {
-      if (!this.deps.onResize) return;
-      const at = this.deps.onResize({ x: this.left ?? Math.max(0, this.screen().w - this.size), y: this.top, w: this.size, h: this.windowHeight });
-      if (!at) return;
-      this.left = at.x;
-      this.top = at.y;
-      this.layout();
-    };
+    const snapTo = (): void => this.snapAfterResize();
     const onMove = (me: MouseEvent): void => {
       const sc = this.screen();
       const r = resizeFromBottomLeft(start, (me.clientX - startX) / ps.x, (me.clientY - startY) / ps.y, sc.w, sc.h);

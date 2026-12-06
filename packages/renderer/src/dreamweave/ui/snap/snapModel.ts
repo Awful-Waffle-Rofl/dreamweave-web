@@ -125,7 +125,8 @@ export function defaultLayout(): UiLayout {
   return {
     windows: new Map<number, WindowSnap>([
       [8, { h: 'left', v: 'bottom', dx: 0, dy: 0 }],
-      [9, { h: 'right', v: 'bottom', dx: 0, dy: 100 }],
+      [9, { to: 10, edge: 'top', align: 'right' }],
+      [10, { h: 'right', v: 'bottom', dx: 0, dy: 0 }],
       [12, { h: 'left', v: 'top', dx: 0, dy: 0 }],
       [14, { h: 'right', v: 'top', dx: 0, dy: 0 }],
     ]),

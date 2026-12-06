@@ -12350,6 +12350,10 @@ async function main() {
           console.log(`[PlayerDesc] Restored ${changedOpts.length} character option(s) from server: ${changedOpts.join(', ')}`);
         }
 
+        // New-character HUD defaults: only a character the front door shows as never played, once, and after the
+        // server's own options were restored above so they cannot overwrite it.
+        if (isDreamWeave() && frontDoorHandoff.takeFirstPlay()) gameUI.applyFirstPlayDefaults();
+
         // FAITHFUL.594 — restore the spellbook school/level filter from the
         // server-persisted SpellBookFilterOptions bitmask (ACE writes
         // Character.SpellbookFilters unconditionally at
