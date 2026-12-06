@@ -250,7 +250,17 @@ export async function importLocalFiles(files: readonly LocalFileLike[], deps: Lo
     try {
       if ((await store.size(OPFS_WORK_DIR, tmp)) !== file.size) throw new Error('the copy is incomplete');
       // An unpinned file must be the DAT version DreamWeave needs. Read from the copy that would be kept (a few KB of its directory).
-      const wrongVersion = pinned || role === 'highres' ? null : await versionRefusal(store, tmp, name, role, file.size, header);
+      // Only this read is wrapped: a read that THROWS must not fall to the catch below, which marks the role incomplete
+      // although a previous good copy may still be in place.
+      let wrongVersion: string | null = null;
+      if (!pinned && role !== 'highres') {
+        try {
+          wrongVersion = await versionRefusal(store, tmp, name, role, file.size, header);
+        } catch (e) {
+          if (isStorageLocked(e)) locked = true;
+          wrongVersion = `${name}: its version could not be checked (${storageCauseName(e)}: ${(e as Error)?.message ?? e})`;
+        }
+      }
       if (wrongVersion) {
         await store.remove(OPFS_WORK_DIR, tmp).catch(() => {});
         fp.phase = 'error';

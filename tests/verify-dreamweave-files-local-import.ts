@@ -262,6 +262,44 @@ describe('importLocalFiles: the DAT version', () => {
     expect(readState(store).files.local).toEqual(before);
   });
 
+  it('a version READ that throws keeps the previous good copy and its record (the boot gate must not send the player back)', async () => {
+    const store = new MemoryStore();
+    expect((await run([...base, ['client_local_English.dat', local]], store)).ok).toBe(true);
+    const before = readState(store).files.local;
+    expect(bootReadiness(readState(store)).ready).toBe(true);
+    // The re-import's copy is written fine, but reading its directory back fails (a handle another tab holds, a disk error).
+    const realOpen = store.open.bind(store);
+    let failReads = false;
+    store.open = async (dir, name) => {
+      const f = await realOpen(dir, name);
+      return name.endsWith(importNameFor('client_local_English.dat')) && failReads
+        ? { ...f, read: async () => { throw new DOMException('the file is locked', 'NotReadableError'); } }
+        : f;
+    };
+    const other = syntheticDat('local', 50_000, 77); // unpinned, right version: would be accepted if its version could be read
+    // Fail only the version read: the copy loop never calls read(), it writes.
+    failReads = true;
+    const r = await run([['client_local_English.dat', other]], store);
+    expect(r.files.find((f) => f.role === 'local')).toMatchObject({ status: 'invalid', error: expect.stringContaining('its version could not be checked') });
+    expect(Buffer.from(store.get(dat('client_local_English.dat'))!).equals(Buffer.from(local))).toBe(true);
+    expect(readState(store).files.local).toEqual(before);
+    expect(bootReadiness(readState(store)).ready).toBe(true);
+    expect(store.open_.size).toBe(0);
+    expect([...store.files.keys()].filter((k) => k.endsWith(importNameFor('client_local_English.dat')))).toEqual([]);
+  });
+
+  it('a version read that throws with NO previous copy records the reason and reports the file invalid', async () => {
+    const store = new MemoryStore();
+    const realOpen = store.open.bind(store);
+    store.open = async (dir, name) => {
+      const f = await realOpen(dir, name);
+      return name.endsWith(importNameFor('client_local_English.dat')) ? { ...f, read: async () => { throw new Error('disk error'); } } : f;
+    };
+    const r = await run([...base, ['client_local_English.dat', syntheticDat('local', 50_000, 77)]], store);
+    expect(r.ok).toBe(false);
+    expect(readState(store).files.local).toMatchObject({ complete: false, error: expect.stringContaining('its version could not be checked') });
+  });
+
   it('a PINNED file is accepted with no version read (pinned is known-good), even if its version would be wrong', async () => {
     const store = new MemoryStore();
     const r = await run([...base, ['client_local_English.dat', oldLocal]], store, { ...pins, local: { size: oldLocal.length, sha256: sha256Hex(oldLocal) } });
