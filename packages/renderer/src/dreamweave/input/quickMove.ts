@@ -36,6 +36,15 @@ export type QuickMoveAction =
   | 'containerTake'    // 8: take an item out of the container
   | 'containerStore';  // 9: put a pack item into the container
 
+/**
+ * The actions the client runs today. The resolver covers all nine gestures, but a cell's double-click is vetoed only
+ * for an action that is wired, so an unwired gesture leaves the cell exactly as it was. Each PR adds its actions here.
+ */
+export const QUICK_MOVE_WIRED: ReadonlySet<QuickMoveAction> = new Set<QuickMoveAction>([
+  'buyNow', 'sellListAdd', 'listRemove', 'tradeAdd', 'tradeAddWorn',
+  'containerTake', 'containerStore',
+]);
+
 /** The panel order: the first open panel decides, even when it has nothing for this source (then `none`). */
 export const QUICK_MOVE_PANEL_PRIORITY = ['trade', 'vendor', 'salvage', 'housePayment', 'container'] as const;
 

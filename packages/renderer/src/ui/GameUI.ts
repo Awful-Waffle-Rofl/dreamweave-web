@@ -76,7 +76,7 @@ import {
   readCombatOverlayToggles, setDebuffIconsEnabled, setCombatTextEnabled, DEBUFF_ICONS_OPTION_KEY, DEBUFF_ICONS_OPTION_LABEL,
   COMBAT_TEXT_OPTION_KEY, COMBAT_TEXT_OPTION_LABEL,
 } from '../dreamweave/combat/combatOverlaySettings.js';
-import { resolveQuickMove, quickMoveModifierHeld, type QuickMoveAction, type QuickMovePanels, type QuickMoveSource } from '../dreamweave/input/quickMove.js';
+import { resolveQuickMove, quickMoveModifierHeld, QUICK_MOVE_WIRED, type QuickMoveAction, type QuickMovePanels, type QuickMoveSource } from '../dreamweave/input/quickMove.js';
 import { QuickMoveQueue, realQuickMoveSchedule } from '../dreamweave/input/quickMoveQueue.js';
 import { readQuickMoveEnabled, setQuickMoveEnabled, QUICK_MOVE_OPTION_KEY, QUICK_MOVE_OPTION_LABEL } from '../dreamweave/input/quickMoveSettings.js';
 import { isEnhancedMapEnabled, setEnhancedMapEnabled, enhancedMapActive, onEnhancedMapChange, MAP_OPTION_KEY, MAP_OPTION_LABEL } from '../dreamweave/map/enhancedMapSetting.js';
@@ -17973,16 +17973,25 @@ export class GameUI {
     };
   }
 
+  /** The wired action a ctrl+click on a `source` cell runs now, or `none` (quick move off, no modifier, no panel, or not wired yet). */
+  private quickMoveActionFor(e: Event, source: QuickMoveSource): QuickMoveAction {
+    if (!this.quickMoveOn(e)) return 'none';
+    const action = resolveQuickMove(source, this.quickMovePanels());
+    return QUICK_MOVE_WIRED.has(action) ? action : 'none';
+  }
+
   /**
    * Ctrl+click quick move on a press-selected cell (pack grid, paperdoll, external container): on `click`, resolve the
-   * gesture and hand the action to `run`. Never runs after a press that ran an armed target mode.
+   * gesture and hand the action to `run`. Never runs after a press that ran an armed target mode, and never on the
+   * second click of a double-click (detail >= 2): one gesture, one move.
    */
   private bindQuickMoveClick(cell: HTMLElement, source: () => QuickMoveSource, run: (action: QuickMoveAction) => void): void {
     cell.addEventListener('click', (e) => {
-      if (!this.quickMoveOn(e)) return;
+      const action = this.quickMoveActionFor(e, source());
+      if (action === 'none') return;
       if (this.quickMoveTargetConsumed) { this.quickMoveTargetConsumed = false; return; }
-      const action = resolveQuickMove(source(), this.quickMovePanels());
-      if (action !== 'none') run(action);
+      if (e.detail > 1) return;
+      run(action);
     });
   }
 
@@ -18004,8 +18013,13 @@ export class GameUI {
     this.quickMoveQueue.failed(guid);
   }
 
-  /** A double-click binding's veto: while the quick-move modifier is held the cell's own double-click (Use, Take) must not act. */
-  private readonly quickMoveHeld = (e: Event): boolean => this.quickMoveOn(e);
+  /**
+   * A double-click binding's veto: the cell's own double-click (Use, Take) must not act when a ctrl+click quick move
+   * applies to the cell in the current panel state. With nothing for the cell to do, the double-click is unchanged.
+   */
+  private quickMoveVeto(source: () => QuickMoveSource | null): (e: Event) => boolean {
+    return (e) => { const src = source(); return src !== null && this.quickMoveActionFor(e, src) !== 'none'; };
+  }
 
   /** Select `item` for a whole-stack drop, as the press that starts a drag does (agentVendorSell's setup). */
   private selectForWholeStackDrop(item: InventoryItem): void {
@@ -19013,11 +19027,13 @@ export class GameUI {
     // whose DetermineUseResult case 2 places the worn item in the pack.
     this.dblClick.bind(slotEl, () => (equipped ? `worn:${equipped.id}` : ''), () => {
       if (equipped) this.dragCallbacks.onUseObject?.(equipped.id);
-    }, this.quickMoveHeld);
+    }, this.quickMoveVeto(() => (equipped ? 'worn' : null)));
     // Ctrl+click quick move: a worn item into the open trade (the paperdoll drag's path).
     if (equipped) {
       this.bindQuickMoveClick(slotEl, () => 'worn', (action) => {
-        if (action === 'tradeAddWorn') this.dragCallbacks.onDropEquippedToTrade?.(equipped.slot);
+        if (action !== 'tradeAddWorn') return;
+        this.selectForWholeStackDrop(equipped);
+        this.dragCallbacks.onDropEquippedToTrade?.(equipped.slot);
       });
     }
 
@@ -19435,13 +19451,14 @@ export class GameUI {
 
     this.dblClick.bind(cell, () => `pack:${item.id}`, () => {
       this.dragCallbacks.onUseObject?.(item.id);
-    }, this.quickMoveHeld);
+    }, this.quickMoveVeto(() => (this.selectedPackSlot === 0 ? 'pack' : 'sidePackItem')));
     // Ctrl+click quick move (dreamweave/input/quickMove.ts): the item goes where the open panel would take a drag.
     this.bindQuickMoveClick(cell, () => (this.selectedPackSlot === 0 ? 'pack' : 'sidePackItem'), (action) => {
       if (action === 'sellListAdd') {
         this.selectForWholeStackDrop(item);
         this.acceptVendorSellDrag(this.vendorDragItemOf(item));
       } else if (action === 'tradeAdd') {
+        this.selectForWholeStackDrop(item);
         this.dragCallbacks.onDropToTrade?.(item.id);
       }
     });
@@ -20769,7 +20786,7 @@ export class GameUI {
           // OPENS by a single click on its cell in m_containerList (above);
           // the earlier "double-click opens it" premise had no retail source.
           this.containerCallbacks.onTakeItem?.(item.guid);
-        }, this.quickMoveHeld);
+        }, this.quickMoveVeto(() => 'containerItem'));
         // Ctrl+click quick move (row 8): take the item into the pack, through the queue (one move in flight at a time).
         this.bindQuickMoveClick(cell, () => 'containerItem', (action) => {
           if (action === 'containerTake') this.quickMoveQueue.enqueue({ kind: 'take', guid: item.guid });
@@ -35639,7 +35656,7 @@ export class GameUI {
     // buy-list entry that is ACCWeenieObject::selectedID.
     const buySel = this.containerSelectedGuid();
     const selBuyIdx = buySel !== 0 ? entries.findIndex(x => x.entry.guid === buySel) : -1;
-    // HandleMousePresses: buy list → "Removing %s from shopping list", RemoveProfileFromList(m_buyList, id, 1).
+    // HandleMousePresses: buy list -> "Removing %s from shopping list", RemoveProfileFromList(m_buyList, id, 1).
     const onBuyRemove = (it: { name: string; pluralName?: string }, idx: number): void => {
       const x = entries[idx];
       if (!x) return;
@@ -35766,7 +35783,7 @@ export class GameUI {
     // entry that is ACCWeenieObject::selectedID (picked here or in a pack).
     const sellSel = this.containerSelectedGuid();
     const selSellIdx = sellSel !== 0 ? entries.findIndex(x => x.entry.guid === sellSel) : -1;
-    // HandleMousePresses: sell list → the same notice, VendorItemSetSellState(id, 0) and RemoveProfileFromList(m_sellList, id, -1).
+    // HandleMousePresses: sell list -> the same notice, VendorItemSetSellState(id, 0) and RemoveProfileFromList(m_sellList, id, -1).
     const onSellRemove = (it: { name: string; pluralName?: string }, idx: number): void => {
       const x = entries[idx];
       if (!x) return;
@@ -36010,9 +36027,10 @@ export class GameUI {
         if (item.guid !== undefined && this.itemListTargetedClick(item.guid)) return;
         // Ctrl+click quick move: the resolved action replaces the plain select.
         const qm = gestures?.quickMove;
-        if (qm && this.quickMoveOn(e)) {
-          const action = resolveQuickMove(qm.source, this.quickMovePanels());
-          if (action !== 'none') { qm.run(action, item, idx); return; }
+        const action = qm ? this.quickMoveActionFor(e, qm.source) : 'none';
+        if (qm && action !== 'none') {
+          if (e.detail <= 1) qm.run(action, item, idx); // the second click of a double-click moves nothing
+          return;
         }
         onSelect(item, idx);
       });
@@ -36026,7 +36044,7 @@ export class GameUI {
       }
       if (gestures?.onDoubleClick) {
         const onDoubleClick = gestures.onDoubleClick;
-        this.dblClick.bind(cell, () => `vendorlist:${listElId}:${idx}:${item.guid ?? 0}`, () => onDoubleClick(item, idx), this.quickMoveHeld);
+        this.dblClick.bind(cell, () => `vendorlist:${listElId}:${idx}:${item.guid ?? 0}`, () => onDoubleClick(item, idx), this.quickMoveVeto(() => gestures?.quickMove?.source ?? null));
       }
       if (gestures?.onDragStart) {
         const onDragStart = gestures.onDragStart;

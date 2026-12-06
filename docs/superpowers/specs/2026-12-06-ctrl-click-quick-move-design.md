@@ -34,7 +34,12 @@ Everything else (no panel open, a side-pack item, a selected NPC or player) fall
   still drags.
 - Modifier: `ctrlKey` on Windows/Linux, `metaKey` on macOS (macOS turns Ctrl+click into a right-click = Examine).
 - Does nothing while an armed target mode is waiting (`itemListTargetedClick` consumed the press).
-- While the modifier is held, the cell's double-click binding must not act (pack double-click = Use, which wields).
+- When a quick move applies to a cell in the current panel state (the resolver returns an action that is wired), the
+  cell's double-click binding must not act (pack double-click = Use, which wields). When nothing applies (no panel
+  open, a side-pack item, an action not wired yet), ctrl+double-click behaves as it always did: Use, Take.
+- A quick move acts only on a click with `detail <= 1`. The second click of a double-click does nothing, for every
+  action, because the first click usually re-rendered the list and the second would land on a neighbour.
+- Every quick move moves the whole stack (the sell and trade adds select the item and reset the split first).
 - No new chat text: the reused paths already print their refusals; when nothing applies the click just selects.
 - Options toggle "Ctrl+click quick move", default ON, browser-local, following
   `dreamweave/combat/combatOverlaySettings.ts`.

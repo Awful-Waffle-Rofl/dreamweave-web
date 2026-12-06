@@ -193,6 +193,19 @@ describe('ctrl+click quick move: external container', () => {
     ui.vendorVisible = false;
     expect(takes).toEqual([]);
   });
+  it('ctrl+double-click on a container item is one queued take, never a native Take as well', () => {
+    openChest();
+    ctrl(lootCell(LOOT[0].guid), 1);
+    ctrl(lootCell(LOOT[0].guid), 2);
+    ui.itemRequestAnswered(LOOT[0].guid);
+    expect(takes).toEqual([LOOT[0].guid]);
+  });
+  it('a plain double-click on a container item still takes it (native)', () => {
+    openChest();
+    press(lootCell(LOOT[0].guid), { detail: 1 });
+    press(lootCell(LOOT[0].guid), { detail: 2 });
+    expect(takes).toEqual([LOOT[0].guid]);
+  });
   it('the setting off leaves the container ctrl+click alone', () => {
     openChest();
     setQuickMoveEnabled(false);
