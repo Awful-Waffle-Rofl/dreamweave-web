@@ -9,6 +9,7 @@ import { isKeyboardField } from '../../input/BrowserDefaults.js';
 import { ZLayer, zLayer } from '../../ui/ZIndexRegistry.js';
 import { clampWindowPosition } from '../../ui/FloatyWindowModel.js';
 import { PinOp, type PinRequestArgs } from '../pins/pinWire.js';
+import { pinPlaceOfCoords } from '../pins/pinMapView.js';
 import { PINS_OFF_TEXT, pinSelectedTarget, type PinsPanelRow } from '../pins/pinsPanelModel.js';
 import type { WindowSnapHooks } from '../ui/snap/snapController.js';
 import { placePanel, wireSnapPanelDrag } from '../ui/snap/snapPanelDrag.js';
@@ -25,6 +26,7 @@ import {
   startedSubline, stepsExpanded, visibleSteps, type IndicatorRow, type IndicatorsView, type QpUiState, type StepsView,
 } from './questsPinsModel.js';
 
+const PENDING_SLOT_MS = 5000;
 export const QUESTS_PINS_ROOT_ID = 'dw-quests-pins';
 export const QUEST_TOAST_ROOT_ID = 'dw-quest-started-toast';
 const TRACK_BUSY_TEXT = 'Busy - try again';
@@ -126,7 +128,8 @@ ${r} .dwqp-step.dwqp-current .dwqp-text{color:#e4cc83;font-weight:600}
 ${r} .dwqp-step.dwqp-todo .dwqp-text,${r} .dwqp-step.dwqp-hidden .dwqp-text{opacity:.55}
 ${r} .dwqp-stamppill{display:inline-flex;align-items:center;gap:3px;color:#e4cc83}
 ${r} .dwqp-coord{background:none;border:0;padding:0;color:#e4cc83;font:inherit;text-decoration:underline;cursor:pointer}
-${r} .dwqp-coord:hover,${r} .dwqp-coord:focus-visible{color:#fff2c0;outline:none}
+${r} .dwqp-coord:hover,${r} .dwqp-coord:focus-visible{color:#fff2c0}
+${r} .dwqp-coord:focus-visible{outline:1px solid #c9a04a;outline-offset:1px}
 ${r} .dwqp-stamp{flex:none;color:#e4cc83;font-size:.9em;line-height:inherit}
 ${r} .dwqp-tag{color:#b9ae8a;font-size:11px}
 ${r} .dwqp-note{color:#b9ae8a;font-size:12px}
@@ -191,6 +194,8 @@ export class QuestsPinsPanel {
   private lastInput: QuestsPinsInput | null = null;
   private lastRevision = -1;
   private lastPinVersion = -1;
+  /** Pin slots a coordinate click asked for that the feed has not shown filled yet: slot -> local clock ms it expires. */
+  private readonly pendingSlots = new Map<number, number>();
   private lastDrawMs = -Infinity;
   /** What the window currently shows: an identical redraw is skipped, so scroll, selection and focus survive a tick. */
   private lastSig = '';
@@ -394,6 +399,7 @@ export class QuestsPinsPanel {
 
   render(input: QuestsPinsInput): void {
     this.lastInput = input;
+    for (const r of input.pins.rows) if (!r.empty) this.pendingSlots.delete(r.slot);
     const root = this.root;
     if (!root) return;
     this.loadUiOnce();
@@ -724,9 +730,13 @@ export class QuestsPinsPanel {
   private pinCoords(ns: number, ew: number, label: string): void {
     const pins = this.lastInput?.pins;
     if (!pins || !pins.enabled) return;
-    const free = pins.rows.find((p) => p.empty);
+    // A slot just asked for stays taken until the feed shows it filled (render() clears it) or PENDING_SLOT_MS passes.
+    for (const [slot, until] of this.pendingSlots) if (until <= this.seenNowMs) this.pendingSlots.delete(slot);
+    const free = pins.rows.find((p) => p.empty && !this.pendingSlots.has(p.slot));
     if (!free) { this.deps.say('All pin slots are in use. Clear one in the Indicators list first.'); return; }
-    this.deps.pinRequest({ op: PinOp.SetMap, slot: free.slot, northSouth: ns, eastWest: ew, label });
+    this.pendingSlots.set(free.slot, this.seenNowMs + PENDING_SLOT_MS);
+    const at = pinPlaceOfCoords(ns, ew); // the map-click path's 0.1 rounding
+    this.deps.pinRequest({ op: PinOp.SetMap, slot: free.slot, northSouth: at.northSouth, eastWest: at.eastWest, label });
   }
 
   /** A small gold stamp icon: icon only, labelled for assistive tech and hover. */

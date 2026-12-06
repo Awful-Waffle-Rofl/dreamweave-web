@@ -271,7 +271,18 @@ describe('map coordinates in step text', () => {
     const l = (t: string) => (coords(t)[0] as { label: string }).label;
     expect(l("Go north, then east, to Hagra's Holdfast (48.2N, 88.5W).")).toBe("Hagra's Holdfast");
     expect(l('48.2N, 88.5W')).toBe('48.2N, 88.5W');
+    expect(l("Hagra's Holdfast (48.2N, 88.5W)")).toBe("Hagra's Holdfast");
+    expect(l('at the Inn (12.3N, 4.5E)')).toBe('Inn');
+    expect(l('Speak with Bob at the Inn (12.3N, 4.5E).')).toBe('Inn');
     expect(l('Travel across the whole continent and then keep on walking for a very long while (48.2N, 88.5W)')).toBe('48.2N, 88.5W');
+  });
+  it('falls back to the coordinates when the fragment before them is not a place name', () => {
+    const labels = (t: string) => coords(t).map((p) => (p as { label: string }).label);
+    expect(labels('Meet me at 48.2N, 88.5W')).toEqual(['48.2N, 88.5W']);
+    expect(labels('Go to 0.5S, 0.5E')).toEqual(['0.5S, 0.5E']);
+    expect(labels('From 10.0S, 20.0E go to 30.5N 40.5W')).toEqual(['10.0S, 20.0E', '30.5N 40.5W']);
+    expect(labels('Go north to the tower, then east (48N, 88W)')).toEqual(['48N, 88W']);
+    expect(labels('x(48.2N, 88.5W)y')).toEqual(['48.2N, 88.5W']);
   });
   it('leaves text with no coordinates, or half of a pair, as one plain part', () => {
     expect(splitStepText('Kill 10 drudges')).toEqual([{ kind: 'text', text: 'Kill 10 drudges' }]);

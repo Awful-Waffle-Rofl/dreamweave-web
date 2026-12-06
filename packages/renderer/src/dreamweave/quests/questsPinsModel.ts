@@ -177,9 +177,17 @@ export function coordsPinLabel(before: string, coordsText: string): string {
   let t = before.replace(/[\s(,;:-]+$/, '').replace(/\s+(?:to|at|in|near|by|from)$/i, '').trim();
   const lead = /^.*\b(?:to|at|in|near|by|from|reach|visit|find)\s+(?:the\s+)?/i.exec(t);
   if (lead && lead[0].length < t.length) t = t.slice(lead[0].length);
-  t = t.replace(/^[\s,;:.-]+/, '').trim();
-  if (t.length > 0 && utf8Bytes(t) <= PIN_LABEL_MAX_BYTES && !/[.!?]/.test(t)) return t;
+  t = t.replace(/^[\s,;:.-]+/, '').replace(/^(?:the|to|at|near)\s+/i, '').trim();
+  if (t.length > 0 && utf8Bytes(t) <= PIN_LABEL_MAX_BYTES && !/[.!?,]/.test(t) && /^\p{Lu}/u.test(t) && !startsLikeInstruction(t)) return t;
   return coordsText;
+}
+
+/** A single verb-like word that starts an instruction, never a place name. */
+const VERB_WORD = /^(?:meet|go|from|head|run|walk|return|travel|find|talk|speak|kill|bring|use)$/i;
+/** A verb-like first word with nothing capitalised after it ("Go", "Meet me"); "Return Point" is still a name. */
+function startsLikeInstruction(t: string): boolean {
+  const [first, ...rest] = t.split(/\s+/);
+  return VERB_WORD.test(first!) && !rest.some((w) => /^\p{Lu}/u.test(w));
 }
 
 /**

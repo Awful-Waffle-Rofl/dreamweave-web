@@ -982,6 +982,28 @@ describe('the Quests HUD icon', () => {
       click(coordBtns(root()!)[0]);
       expect(requests).toEqual([{ op: PinOp.SetMap, slot: 2, northSouth: 48.2, eastWest: -88.5, label: "Hagra's Holdfast" }]);
     });
+    it('two quick clicks on two coordinates go to different free slots, and a filled feed or the timeout frees the claim', async () => {
+      const { panel, root, requests } = await make();
+      const two = [step({ state: 'current', text: 'Go to Alpha (1.0N, 2.0E) then Beta (3.0N, 4.0E)' })];
+      panel.update(0, 1, 0, () => questView({}, two));
+      const [a, b] = coordBtns(root()!);
+      click(a); click(b);
+      expect(requests.map((r) => r.slot)).toEqual([1, 2]);
+      // the feed shows slot 1 filled: its claim is dropped, slot 2 still pending
+      panel.update(100, 2, 1, () => ({ ...questView({}, two), pins: input(null, [pinEntry({ slot: 1 })]).pins }));
+      click(coordBtns(root()!)[0]);
+      expect(requests[2].slot).toBe(3);
+      // a claim that never shows in the feed expires
+      panel.update(6000, 3, 2, () => questView({}, two));
+      click(coordBtns(root()!)[0]);
+      expect(requests[3].slot).toBe(1);
+    });
+    it('rounds the coordinates to 0.1 like the map click', async () => {
+      const { panel, root, requests } = await make();
+      panel.update(0, 1, 0, () => questView({}, [step({ state: 'current', text: 'Go to Alpha (48.26N, 88.54W)' })]));
+      click(coordBtns(root()!)[0]);
+      expect(requests[0]).toMatchObject({ northSouth: 48.3, eastWest: -88.5 });
+    });
     it('says so, and sends nothing, when every slot is taken', async () => {
       const said: string[] = [];
       const { panel, root, requests } = await make({ say: (t) => said.push(t) });
