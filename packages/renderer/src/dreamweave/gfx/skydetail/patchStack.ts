@@ -30,7 +30,7 @@ export interface SkyLayer {
   patch(fragmentShader: string): string;
   /** The material's stable uniform objects (a WeakMap per feature), assigned on a successful patch. */
   readonly uniforms: Readonly<Record<string, THREE.IUniform>>;
-  /** A throwing patch: the layer is skipped for this compile (retail for its part); the others still apply. */
+  /** A throwing patch: the layer is skipped for this compile (retail for its part); the others still apply. Must not throw at runtime: a throw escapes the compile hook and skips every later layer. */
   onError(err: unknown): void;
 }
 
