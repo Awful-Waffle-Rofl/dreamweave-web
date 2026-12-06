@@ -11,6 +11,9 @@ import type { QuestKind, QuestReward, QuestStarted } from './questTracker.js';
 import type { TrackerRowView, TrackerView } from './questTrackerPanelModel.js';
 import type { PinsPanelRow } from '../pins/pinsPanelModel.js';
 import { MAP_COORDS_SOURCE, parseMapCoordsText } from '@ac/shared';
+import { NavClearReason, NavStepFlag, NavStepKind } from '../nav/navWire.js';
+import type { NavState } from '../nav/navStore.js';
+import { formatDistance, stepLine } from '../nav/navStepText.js';
 
 export const QP_TITLE = 'Quests & Pins';
 export const QP_EMPTY_TEXT = 'No quest tracked';
@@ -305,6 +308,90 @@ export function indicatorActions(row: IndicatorRow): Array<'eye' | 'rename' | 'c
 /** The slots a "Hide all" or "Show all" press must send an op for: the player pins whose state differs from the wanted one. */
 export function pinSlotsToToggle(rows: readonly IndicatorRow[], hide: boolean): number[] {
   return rows.filter((r) => r.kind === 'pin' && r.hidden !== hide).map((r) => r.slot);
+}
+
+// ---------------------------------------------------------------- nav-to
+
+export const NAV_PENDING_TEXT = 'Planning route...';
+export const NAV_STOP_TEXT = 'Stop';
+
+/** The short line for each Cleared reason; null hides the box (Stopped, and reasons that carry nothing to say). */
+export function navClearedText(reason: number): string | null {
+  switch (reason) {
+    case NavClearReason.NoRoute: return 'No known route by portal.';
+    case NavClearReason.OtherRealm: return 'This pin is in another world.';
+    case NavClearReason.NotHere: return 'Routes are not available here.';
+    case NavClearReason.TargetGone: return 'Target is gone.';
+    case NavClearReason.GraphFailed: return 'Route planner unavailable.';
+    case NavClearReason.Arrived: return 'You have arrived.';
+    default: return null;
+  }
+}
+
+/** The nav indicator number of a row: 0 for the quest pin, the slot (1 to 5) for a player pin. Never the row's position. */
+export function navIndicatorOf(row: Pick<IndicatorRow, 'slot'>): number { return row.slot; }
+
+export interface NavButtonView {
+  /** The row has a Nav button (not while the feature is off, and not on a quest row with no pin). */
+  visible: boolean;
+  /** This row's route is pending or active: the button stops it. */
+  active: boolean;
+  ariaLabel: string;
+}
+
+export function navButtonView(row: IndicatorRow, state: NavState): NavButtonView {
+  if (state.kind === 'disabled' || row.noMarker) return { visible: false, active: false, ariaLabel: '' };
+  const active = (state.kind === 'pending' || state.kind === 'route') && state.indicator === navIndicatorOf(row);
+  return { visible: true, active, ariaLabel: `${active ? 'Stop route to' : 'Route to'} ${row.label}` };
+}
+
+const NAV_KIND_TAG: Record<number, { glyph: string; name: string }> = {
+  [NavStepKind.Walk]: { glyph: 'W', name: 'Walk' },
+  [NavStepKind.Portal]: { glyph: 'P', name: 'Portal' },
+  [NavStepKind.Talk]: { glyph: 'T', name: 'Talk' },
+  [NavStepKind.Recall]: { glyph: 'R', name: 'Recall' },
+  [NavStepKind.Gem]: { glyph: 'G', name: 'Gem' },
+};
+
+export interface NavStepRow {
+  number: number;
+  tag: string;
+  tagName: string;
+  /** The server's label, shown as text only. */
+  text: string;
+  /** "40 m" / "2.3 km", or '' under 1 m. */
+  distance: string;
+  /** The whole display line ("2/3 Take Portal to Holtburg (10 m)"), for the row's tooltip. */
+  line: string;
+  state: 'done' | 'current' | 'ahead';
+  locked: boolean;
+}
+
+export type NavBoxView =
+  | { kind: 'pending'; text: string }
+  | { kind: 'note'; text: string }
+  | { kind: 'route'; rows: NavStepRow[]; footer: string };
+
+/** What sits under the indicator row `indicator`: the steps, the planning line or a no-route note; null when nothing does. */
+export function buildNavBox(indicator: number, state: NavState): NavBoxView | null {
+  if (state.kind === 'none' || state.kind === 'disabled' || state.indicator !== indicator) return null;
+  if (state.kind === 'pending') return { kind: 'pending', text: NAV_PENDING_TEXT };
+  if (state.kind === 'cleared') {
+    const text = navClearedText(state.reason);
+    return text === null ? null : { kind: 'note', text };
+  }
+  const total = state.steps.length;
+  const rows = state.steps.map((s, i): NavStepRow => {
+    const tag = NAV_KIND_TAG[s.kind] ?? { glyph: '?', name: 'Step' };
+    return {
+      number: i + 1, tag: tag.glyph, tagName: tag.name, text: s.label,
+      distance: s.distance >= 1 ? formatDistance(s.distance) : '',
+      line: stepLine(i, total, s.label, s.distance),
+      state: i < state.current ? 'done' : i === state.current ? 'current' : 'ahead',
+      locked: (s.flags & NavStepFlag.Locked) !== 0,
+    };
+  });
+  return { kind: 'route', rows, footer: `Step ${Math.min(state.current + 1, total)} of ${total}` };
 }
 
 // ---------------------------------------------------------------- "Quest started"

@@ -9956,6 +9956,12 @@ async function main() {
     snapHooks: () => gameUI.windowSnap,
     onIconVisible: (v) => { if (questsIcon) setQuestsIconVisible(questsIcon, v); questWindowOptions.onWantedChanged(!v); },
     windowOpacity: questWindowOptions.windowOpacity,
+    nav: {
+      state: () => navSession?.store.state ?? { kind: 'none' },
+      version: () => navSession?.store.version ?? 0,
+      start: (i) => { navSession?.feed.startNav(i); },
+      stop: () => { navSession?.feed.stopNav(); },
+    },
   });
   // The UI Options checkbox is this window's open/closed state; a slider move repaints both quest windows' backgrounds.
   questWindowOptions.attach(questsPinsPanel, questLogPanel, isDreamWeave());
