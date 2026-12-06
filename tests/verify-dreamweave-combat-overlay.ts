@@ -11,6 +11,7 @@ import {
 } from '../packages/renderer/src/dreamweave/combat/CombatOverlay.js';
 import { DebuffStore } from '../packages/renderer/src/dreamweave/combat/debuffStore.js';
 import type { DebuffUpdate } from '../packages/renderer/src/dreamweave/combat/debuffWire.js';
+import { bindCombatPointer } from '../packages/renderer/src/dreamweave/combat/combatPointer.js';
 import type { CombatTextEvent, Vec3Like } from '../packages/renderer/src/dreamweave/combat/types.js';
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -446,6 +447,145 @@ describe('CombatOverlay', () => {
     const all = Array.from(r.querySelectorAll('*')) as HTMLElement[];
     expect(all.length).toBeGreaterThanOrEqual(5); // number, row, chip, two icons
     for (const el of all) expect(el.style.pointerEvents).not.toBe('auto');
+  });
+
+  describe('own icon and name for Hunter\'s Mark and Pocket Sand', () => {
+    const imgsOf = (): HTMLElement[] => shownImgs(rowEls()[0]);
+    /** Top-left of the row, read from what the overlay wrote; icon i sits at x0 + 22 * i. */
+    const rowOrigin = (): { x: number; y: number } => {
+      const m = /translate\((-?\d+)px, (-?\d+)px\)/.exec(rowEls()[0].style.transform)!;
+      return { x: Number(m[1]), y: Number(m[2]) };
+    };
+    const tipEl = (): HTMLElement | null => win.document.querySelector('[data-dw-tip]') as HTMLElement | null;
+
+    it('6324 and 5947 get the override badge, never the borrowed spell icon', () => {
+      const store = new DebuffStore();
+      store.apply(snapshot(1, [[6324, NO_EXPIRY], [5947, NO_EXPIRY]]), 0);
+      overlay.frame(0, store, false);
+      const [mark, sand] = imgsOf();
+      expect(mark.getAttribute('src')!.startsWith('data:image/svg+xml')).toBe(true);
+      expect(sand.getAttribute('src')!.startsWith('data:image/svg+xml')).toBe(true);
+      expect(mark.getAttribute('src')).not.toBe(sand.getAttribute('src'));
+      expect(host.calls.iconUrl).toBe(0);
+    });
+
+    it('hit-test: override names inside an icon rect, host spell name for other ids, null outside', () => {
+      host.spellName = (id) => (id === 21 ? 'Fire Vulnerability Other I' : null);
+      const store = new DebuffStore();
+      store.apply(snapshot(1, [[21, NO_EXPIRY], [6324, NO_EXPIRY], [5947, NO_EXPIRY], [1325, NO_EXPIRY]]), 0);
+      overlay.frame(0, store, false);
+      const { x, y } = rowOrigin();
+      expect(overlay.hoverName(x + 10, y + 10)).toBe('Fire Vulnerability Other I');
+      expect(overlay.hoverName(x + 22 + 10, y + 10)).toBe("Hunter's Mark");
+      expect(overlay.hoverName(x + 44 + 19, y + 19)).toBe('Pocket Sand / Dirty Fighting');
+      expect(overlay.hoverName(x + 66 + 10, y + 10)).toBeNull(); // 1325: the host has no name for it
+      expect(overlay.hoverName(x + 20 + 1, y + 10)).toBeNull(); // the gap between icons
+      expect(overlay.hoverName(x + 10, y + 20)).toBeNull(); // just below
+      expect(overlay.hoverName(x - 1, y + 10)).toBeNull();
+    });
+
+    it('a tooltip rebuilt after the toggles drop the root is positioned again with the pointer unmoved', () => {
+      host.spellName = () => null;
+      const store = new DebuffStore();
+      store.apply(snapshot(1, [[6324, NO_EXPIRY]]), 0);
+      overlay.frame(0, store, false);
+      const { x, y } = rowOrigin();
+      overlay.setPointer(x + 5, y + 5);
+      overlay.frame(16, store, false);
+      expect(tipEl()!.style.transform).toBe(`translate(${x + 17}px, ${y + 23}px)`);
+      overlay.setToggles({ debuffIcons: false, combatText: false });
+      overlay.setToggles(ON);
+      overlay.frame(32, store, false);
+      expect(tipEl()!.style.transform).toBe(`translate(${x + 17}px, ${y + 23}px)`);
+      expect(tipEl()!.style.display).toBe('');
+    });
+
+    it('the tooltip is clamped inside the viewport', () => {
+      host.spellName = () => null;
+      const store = new DebuffStore();
+      store.apply(snapshot(1, [[5947, NO_EXPIRY]]), 0);
+      overlay.frame(0, store, false);
+      // Move the creature toward the bottom right corner, then hover its icon.
+      host.pos.set(1, { x: 4.4, y: -3.2, z: -10 });
+      overlay.frame(32, store, false);
+      const o = rowOrigin();
+      overlay.setPointer(o.x + 5, o.y + 5);
+      overlay.frame(48, store, false);
+      const m = /translate\((-?\d+)px, (-?\d+)px\)/.exec(tipEl()!.style.transform)!;
+      const name = 'Pocket Sand / Dirty Fighting';
+      expect(Number(m[1]) + name.length * 7 + 14).toBeLessThanOrEqual(1000);
+      expect(Number(m[2]) + 20).toBeLessThanOrEqual(800);
+      expect(Number(m[1])).toBeGreaterThanOrEqual(0);
+    });
+
+    it('mousemove and mouseleave on a canvas reach the overlay, with a canvas offset inside the page', () => {
+      host.spellName = () => null;
+      const vp = { left: 40, top: 25, width: 960, height: 760 };
+      host.viewport = () => vp;
+      const store = new DebuffStore();
+      store.apply(snapshot(1, [[6324, NO_EXPIRY]]), 0);
+      overlay.frame(0, store, false);
+      const { x, y } = rowOrigin();
+      expect(x).toBeGreaterThan(400); // the row is drawn offset by the viewport
+      const canvas = win.document.createElement('canvas');
+      win.document.body.appendChild(canvas);
+      bindCombatPointer(canvas, () => overlay);
+      const move = (cx: number, cy: number): void => { canvas.dispatchEvent(new win.MouseEvent('mousemove', { clientX: cx, clientY: cy })); };
+      move(x + 3, y + 3);
+      overlay.frame(16, store, false);
+      expect(tipEl()!.textContent).toBe("Hunter's Mark");
+      move(x + 3 - 40, y + 3 - 25); // the same point minus the offset is NOT over the icon
+      overlay.frame(32, store, false);
+      expect(tipEl()!.style.display).toBe('none');
+      move(x + 3, y + 3);
+      overlay.frame(48, store, false);
+      expect(tipEl()!.style.display).toBe('');
+      canvas.dispatchEvent(new win.MouseEvent('mouseleave'));
+      overlay.frame(64, store, false);
+      expect(tipEl()!.style.display).toBe('none');
+      let live: object | null = null; // the getter is read per event, so a wiring that appears later is used
+      const seen: number[] = [];
+      bindCombatPointer(canvas, () => (live as { setPointer(x: number, y: number): void; clearPointer(): void } | null));
+      move(1, 1); // no wiring yet: nothing throws
+      live = { setPointer: (px: number) => { seen.push(px); }, clearPointer: () => { seen.push(-1); } };
+      move(7, 1);
+      canvas.dispatchEvent(new win.MouseEvent('mouseleave'));
+      expect(seen).toEqual([7, -1]);
+    });
+
+    it('the tooltip follows the pointer, clicks pass through, and it hides when the icon goes', () => {
+      host.spellName = () => null;
+      const store = new DebuffStore();
+      store.apply(snapshot(1, [[6324, NO_EXPIRY]]), 0);
+      overlay.frame(0, store, false);
+      const { x, y } = rowOrigin();
+      overlay.setPointer(x + 5, y + 5);
+      expect(tipEl()).toBeNull(); // only stored; nothing runs until the next frame
+      overlay.frame(16, store, false);
+      const tip = tipEl()!;
+      expect(tip.textContent).toBe("Hunter's Mark");
+      expect(tip.style.display).toBe('');
+      expect(tip.style.pointerEvents).toBe('none');
+      expect(tip.style.transform).toBe(`translate(${x + 17}px, ${y + 23}px)`);
+      overlay.setPointer(x + 400, y + 5);
+      overlay.frame(32, store, false);
+      expect(tip.style.display).toBe('none');
+      overlay.setPointer(x + 5, y + 5);
+      overlay.frame(48, store, false);
+      expect(tip.style.display).toBe('');
+      store.apply(snapshot(1, [[21, NO_EXPIRY]]), 50); // the Hunter's Mark is gone, the pointer has not moved
+      host.spellName = () => null;
+      overlay.frame(64, store, false);
+      expect(tip.style.display).toBe('none');
+      overlay.setPointer(x + 5, y + 5);
+      overlay.frame(80, store, false);
+      overlay.clearPointer();
+      overlay.frame(96, store, false);
+      expect(tip.style.display).toBe('none');
+      const r = root()!;
+      expect(r.style.pointerEvents).toBe('none');
+      for (const el of Array.from(r.querySelectorAll('*')) as HTMLElement[]) expect(el.style.pointerEvents).not.toBe('auto');
+    });
   });
 
   it('frame never reads layout', () => {
