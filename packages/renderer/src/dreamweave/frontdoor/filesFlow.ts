@@ -11,6 +11,7 @@
  */
 import { DATS_LOCK_NAME } from '../files/pins.js';
 import { bootReadiness } from '../files/state.js';
+import { versionNotice } from '../files/storedVersion.js';
 import { folderFilesReady } from '../files/datSource.js';
 import {
   allowAccess as requestFolderAccess, bindPickedFolder, canRememberFolder, detectFolderScreen, pickDownloadFolder, startFolderDownload, useFolderFiles,
@@ -227,8 +228,21 @@ export class FilesFlow {
 
   private async checkBoundFolder(): Promise<void> {
     const screen = await detectFolderScreen(this.deps.route).catch(() => null);
-    if (!screen || this.busy) return;
-    this.applyScreen(screen);
+    if (this.busy) return;
+    if (screen) { this.applyScreen(screen); return; }
+    await this.showVersionNotice();
+  }
+
+  /**
+   * No folder notice applies: when this browser's own copy was refused for its DAT version (storedVersion.ts, saved by
+   * the worker's read-state), say so in the choose state's error line, so the player knows why the files are asked for
+   * again. Only a version verdict is shown, never another error left in state.json.
+   */
+  private async showVersionNotice(): Promise<void> {
+    const text = versionNotice(await this.deps.client().readState().catch(() => null));
+    if (!text || this.busy) return;
+    const f = this.store.get().files;
+    if (f.kind === 'choose' && !f.error) this.set({ ...f, error: text });
   }
 
   private applyScreen(screen: FolderScreen): void {

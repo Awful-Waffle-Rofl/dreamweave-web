@@ -67,6 +67,13 @@ export function createWorkerCore(deps: WorkerCoreDeps): (msg: ToWorker) => Promi
   const spentRefusal = <T extends object>(r: T): T => ({ ...r, error: WORKER_SPENT_MESSAGE, busy: true, handlesHeld: true });
   interface Job { abort: AbortController; mega: MirrorHandle | null; gate: PauseGate; done: Promise<void> }
   let job: Job | null = null;
+  /**
+   * The stored-version settle of a read-state in flight (settleStoredVersions). It holds the files lock for its whole run,
+   * so every message that takes that lock waits for it first: a job sent meanwhile would otherwise be refused as "another
+   * tab" by its own worker.
+   */
+  let settling: Promise<unknown> | null = null;
+  const afterSettle = async (): Promise<void> => { while (settling) await settling; };
   const getStore = () => (store ??= deps.openStore().catch((e) => { store = null; throw e; }));
 
   /** Run under the lock, or return `refused` when another tab holds it. */
@@ -86,6 +93,7 @@ export function createWorkerCore(deps: WorkerCoreDeps): (msg: ToWorker) => Promi
     refused: () => R,
     failed: (error: string, locked: boolean) => R,
   ): Promise<void> {
+    await afterSettle();
     if (spent) { deps.post({ type: 'result', id, result: spentRefusal(refused()) }); return; }
     if (job) { deps.post({ type: 'result', id, result: refused() }); return; }
     const abort = new AbortController();
@@ -119,6 +127,12 @@ export function createWorkerCore(deps: WorkerCoreDeps): (msg: ToWorker) => Promi
    */
   async function settleStoredVersions(state: DatStateV1): Promise<DatStateV1> {
     if (spent || job) return state;
+    const run = settleNow(state);
+    settling = run;
+    try { return await run; } finally { if (settling === run) settling = null; }
+  }
+
+  async function settleNow(state: DatStateV1): Promise<DatStateV1> {
     try {
       const s = await getStore();
       const open = async (role: Parameters<Parameters<typeof recheckStoredVersions>[1]>[0]) => {
@@ -128,7 +142,10 @@ export function createWorkerCore(deps: WorkerCoreDeps): (msg: ToWorker) => Promi
         return { file: storedFileSlices(f, await f.getSize()), close: () => f.close() };
       };
       const settle = async (save: boolean): Promise<DatStateV1> => {
-        const r = await recheckStoredVersions(state, open, deps.versionCache);
+        // Without the lock another tab may be replacing these very files, and an open here is an exclusive handle on them:
+        // open nothing. A verdict already remembered still applies; any other record answers "not checked yet" (incomplete,
+        // this answer only), never "ready" on an unchecked file.
+        const r = await recheckStoredVersions(state, save ? open : async () => { throw new Error('the game files are in use in another tab'); }, deps.versionCache);
         if (save && r.persist) {
           const keeper = await StateKeeper.load(s);
           let changed = false;
@@ -177,6 +194,7 @@ export function createWorkerCore(deps: WorkerCoreDeps): (msg: ToWorker) => Promi
         // A job of its own (it hashes the folder's files first), so cancel stops it and nothing else runs meanwhile.
         let result: RemoveCopyResult;
         const refused = (): RemoveCopyResult => ({ ok: false, busy: true, error: BUSY_MESSAGE });
+        await afterSettle();
         if (spent) result = spentRefusal(refused());
         else if (job) result = refused();
         else {
@@ -202,6 +220,7 @@ export function createWorkerCore(deps: WorkerCoreDeps): (msg: ToWorker) => Promi
       case 'resume': job?.mega?.resume(); job?.gate.resume(); return;
       case 'throttle': job?.mega?.setThrottle(msg.throttle); return;
       case 'cancel': {
+        if (msg.discard) await afterSettle();
         const running = job;
         running?.abort.abort();
         let result: CommandResult = { ok: true };
@@ -224,6 +243,7 @@ export function createWorkerCore(deps: WorkerCoreDeps): (msg: ToWorker) => Promi
         return;
       }
       case 'sweep': {
+        await afterSettle();
         let result: CommandResult;
         if (spent) result = spentRefusal({ ok: false });
         else if (job) result = { ok: false, busy: true, error: BUSY_MESSAGE };
@@ -239,6 +259,7 @@ export function createWorkerCore(deps: WorkerCoreDeps): (msg: ToWorker) => Promi
         return;
       }
       case 'read-state': {
+        await afterSettle(); // a second read waits for the first's saved verdict instead of taking the lock against it
         let state = await deps.readState();
         if (state && needsVersionCheck(state)) state = await settleStoredVersions(state);
         deps.post({ type: 'state', id: msg.id, state });

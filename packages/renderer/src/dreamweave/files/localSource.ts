@@ -51,8 +51,10 @@ async function openForVersion(root: LocalDatDir | undefined, role: DatRole): Pro
   try {
     const file = await (await (await datsDir(root)).getFileHandle(DAT_FILE_NAMES[role])).getFile();
     return { file: file as unknown as DatSlices, close: async () => undefined };
-  } catch {
-    return null;
+  } catch (e) {
+    // Only a file that is not there is "nothing to check" (the size check reports it); a locked or unreadable one fails closed.
+    if ((e as { name?: string })?.name === 'NotFoundError') return null;
+    throw e;
   }
 }
 

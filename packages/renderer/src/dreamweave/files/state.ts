@@ -46,6 +46,12 @@ export interface DatFileStateV1 {
    * a pinned file (known-good) and on a record written before versions were checked, which is read once, then stored.
    */
   iteration?: number;
+  /**
+   * True when `error` is the outcome of the stored-version check (storedVersion.ts): a wrong version, no readable version,
+   * or a check that could not run. The files screen shows only such errors (a download failure left in state.json is not
+   * news to the player), and a fresh import or download writes a new record without it.
+   */
+  versionVerdict?: true;
 }
 
 export interface DatStateV1 {
@@ -99,6 +105,7 @@ export function parseDatState(input: unknown, pins: PinTable = DAT_PINS): ParseR
     if (typeof f.complete !== 'boolean') return err('complete must be boolean');
     if (f.error !== null && typeof f.error !== 'string') return err('error must be string or null');
     if (f.iteration !== undefined && !(isInt(f.iteration) && f.iteration > 0)) return err('iteration must be a positive integer');
+    if (f.versionVerdict !== undefined && f.versionVerdict !== true) return err('versionVerdict must be true when present');
     if (f.complete && f.sha256 === null) return err('a complete file must record its sha256');
     if (f.pinned !== matchesPin(role, f.size, f.sha256 as string | null, pins)) return err('pinned does not agree with the pin for this file');
     if (f.source === 'mega' && f.complete && !f.pinned) return err('a downloaded file is only complete when it matches its pin');
@@ -120,6 +127,7 @@ export function parseDatState(input: unknown, pins: PinTable = DAT_PINS): ParseR
       name: f.name, size: f.size, sha256: f.sha256 as string | null, pinned: f.pinned, source: f.source,
       complete: f.complete, resume, error: f.error as string | null,
       ...(f.iteration !== undefined ? { iteration: f.iteration } : {}),
+      ...(f.versionVerdict === true ? { versionVerdict: true as const } : {}),
     };
   }
   return { ok: true, state: { v: 1, updatedAt: o.updatedAt, storagePersisted: o.storagePersisted as boolean | null, files } };

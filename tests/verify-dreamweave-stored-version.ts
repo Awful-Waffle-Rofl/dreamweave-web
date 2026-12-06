@@ -12,15 +12,22 @@
  *   and is remembered, but state.json is not written.
  * The import writes the version into the records it creates, and readLocalDat applies the same check on the window side.
  */
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { createWorkerCore, type LockManagerLike } from '../packages/renderer/src/dreamweave/files/workerCore.js';
-import { needsVersionCheck, recheckStoredVersions, storedFileSlices, versionMessage, type VersionCache } from '../packages/renderer/src/dreamweave/files/storedVersion.js';
+import { needsVersionCheck, recheckStoredVersions, storedFileSlices, versionMessage, versionNotice, type VersionCache } from '../packages/renderer/src/dreamweave/files/storedVersion.js';
 import { importLocalFiles } from '../packages/renderer/src/dreamweave/files/localImport.js';
 import { LocalGameFileError, readLocalDat, type LocalDatDir } from '../packages/renderer/src/dreamweave/files/localSource.js';
 import { bootReadiness, emptyState, parseDatState, serializeDatState, type DatFileStateV1, type DatStateV1 } from '../packages/renderer/src/dreamweave/files/state.js';
 import { DAT_FILE_NAMES, DAT_ITERATIONS, DAT_PINS, OPFS_DATS_DIR, STATE_FILE_NAME, type DatRole } from '../packages/renderer/src/dreamweave/files/pins.js';
 import type { FromWorker } from '../packages/renderer/src/dreamweave/files/protocol.js';
 import { MemoryStore, sha256Hex, syntheticDat } from './_harness/dreamweave-files-fixtures.js';
+import { loadDomWindow } from './_harness/dom.js';
+import { FilesFlow, type FilesClientLike } from '../packages/renderer/src/dreamweave/frontdoor/filesFlow.js';
+import { createFilesPanel } from '../packages/renderer/src/dreamweave/frontdoor/filesPanel.js';
+import { createStore } from '../packages/renderer/src/dreamweave/frontdoor/state.js';
+import { showFirstRunScreen } from '../packages/renderer/src/dreamweave/files/firstRun.js';
+import { dreamweaveBootGate } from '../packages/renderer/src/dreamweave/files/bootEntry.js';
+import type { GameFilesClient } from '../packages/renderer/src/dreamweave/files/GameFilesClient.js';
 
 const REQ = ['portal', 'cell', 'local'] as const;
 const SIZES: Record<DatRole, number> = { portal: 300_000, cell: 200_000, local: 50_000, highres: 90_000 };
@@ -170,17 +177,32 @@ describe('the worker\'s read-state settles old records once and saves the verdic
     expect(w.opened).toEqual([]);
   });
 
-  it('the lock is held by another tab: the answer still applies and is remembered, but state.json is not written', async () => {
+  it('the lock is held by another tab: no stored file is opened, the answer says "not checked yet", and state.json is not written', async () => {
     const { store } = setup({ local: 493 });
     const before = new TextDecoder().decode(store.get(stateFile)!);
     const w = worker(store, { locked: true });
     const first = await w.readState();
-    expect(bootReadiness(first)).toMatchObject({ ready: false, missing: ['local'] });
-    expect(new TextDecoder().decode(store.get(stateFile)!)).toBe(before);
-    w.opened.length = 0;
-    const second = await w.readState(); // a poll: the verdicts are remembered, nothing is read again
-    expect(bootReadiness(second).ready).toBe(false);
+    // Another tab may be replacing these very files: an open here is an exclusive handle on them, so none is made.
     expect(w.opened).toEqual([]);
+    expect(bootReadiness(first)).toMatchObject({ ready: false, missing: ['portal', 'cell', 'local'] });
+    expect(first!.files.portal!.error).toContain('the game files are in use in another tab');
+    expect(new TextDecoder().decode(store.get(stateFile)!)).toBe(before);
+    expect(bootReadiness(await w.readState()).ready).toBe(false); // a poll tick: same answer, still no open
+    expect(w.opened).toEqual([]);
+  });
+
+  it('a verdict already remembered still applies while the lock is held elsewhere', async () => {
+    const { store } = setup({ local: 493 });
+    const cache: VersionCache = new Map();
+    const free = worker(store, { cache });
+    await free.readState(); // settles and saves, remembering the verdicts
+    // A new record shape for the same files, as if the save had been lost: only the cache can answer now.
+    store.set(stateFile, new TextEncoder().encode(serializeDatState(setup({ local: 493 }).state)));
+    const held = worker(store, { locked: true, cache });
+    const view = await held.readState();
+    expect(held.opened).toEqual([]);
+    expect(view!.files.local).toMatchObject({ complete: false, error: 'client_local_English.dat is version 493; DreamWeave needs version 994.' });
+    expect(view!.files.portal).toMatchObject({ complete: true, iteration: 2072 });
   });
 
   it('a read that fails is not saved: the role is incomplete now, and the next read-state tries again', async () => {
@@ -217,6 +239,48 @@ describe('the worker\'s read-state settles old records once and saves the verdic
     };
     await w.readState();
     expect(stateOnDisk(store).files.local).toMatchObject({ sha256: 'e'.repeat(64), iteration: 994 });
+  });
+});
+
+describe('a job sent while read-state settles is not refused as busy by its own worker', () => {
+  /** navigator.locks semantics: ifAvailable never waits; a held name answers null. */
+  function realLocks(): LockManagerLike {
+    const held = new Set<string>();
+    return {
+      request: async (name, opts, cb) => {
+        if (opts.ifAvailable && held.has(name)) return cb(null);
+        held.add(name);
+        try { return await cb({}); } finally { held.delete(name); }
+      },
+    };
+  }
+
+  it('import-local sent mid-settle waits for it and succeeds', async () => {
+    const { store } = setup();
+    const out: FromWorker[] = [];
+    let release!: () => void;
+    const gate = new Promise<void>((r) => { release = r; });
+    const realOpen = store.open.bind(store);
+    let blocked = false;
+    store.open = async (dir, name) => {
+      if (dir.join('/') === OPFS_DATS_DIR.join('/') && !blocked) { blocked = true; await gate; } // the settle is in flight, holding the lock
+      return realOpen(dir, name);
+    };
+    const handle = createWorkerCore({
+      openStore: async () => store, fetch: async () => new Response(null, { status: 500 }), estimate: async () => null, locks: realLocks(),
+      readState: async () => { const p = parseDatState(new TextDecoder().decode(store.get(stateFile)!)); return p.ok ? p.state : null; },
+      post: (m) => out.push(m), versionCache: new Map(),
+    });
+    const reading = handle({ type: 'read-state', id: 1 });
+    await vi.waitFor(() => expect(blocked).toBe(true));
+    const importing = handle({ type: 'import-local', id: 2, files: [new File([syntheticDat('local', SIZES.local, 9) as BlobPart], 'client_local_English.dat')], storagePersisted: null });
+    await new Promise((r) => setTimeout(r, 20)); // the import is queued behind the settle, not answered yet
+    expect(out.some((m) => m.type === 'result')).toBe(false);
+    release();
+    await Promise.all([reading, importing]);
+    const result = out.find((m) => m.type === 'result') as { result: { ok: boolean; busy?: boolean; error?: string } };
+    expect(result.result).toMatchObject({ ok: true });
+    expect(result.result.busy).toBeUndefined();
   });
 });
 
@@ -264,5 +328,117 @@ describe('readLocalDat applies the same check on the window side', () => {
     expect(err.message).toBe('client_local_English.dat is version 493; DreamWeave needs version 994.');
     expect((await readLocalDat('portal', rootOf(bad.store), null)).byteLength).toBe(SIZES.portal); // the other roles still read
   });
+
+  it('a stored file that cannot be opened (locked, unreadable) fails closed; only a missing one is "nothing to check"', async () => {
+    const { store, state } = setup();
+    // Bytes no other test checked: the window's verdict cache is module-wide and keyed by role, size and sha.
+    const unique = syntheticDat('local', SIZES.local, 4242);
+    store.set(dat('client_local_English.dat'), unique);
+    state.files.local = oldRecord('local', unique);
+    store.set(stateFile, new TextEncoder().encode(serializeDatState(state)));
+    const root = rootOf(store);
+    const failing = (name: string): LocalDatDir => {
+      const wrap = (d: LocalDatDir): LocalDatDir => ({
+        getDirectoryHandle: async (n, o) => wrap(await d.getDirectoryHandle(n, o)),
+        getFileHandle: async (n, o) => {
+          if (n === 'client_local_English.dat') throw new DOMException('the file is locked', name);
+          return d.getFileHandle(n, o);
+        },
+      });
+      return wrap(root);
+    };
+    const locked = await readLocalDat('local', failing('NotReadableError'), null).catch((e) => e);
+    expect(locked).toBeInstanceOf(LocalGameFileError);
+    expect(locked.message).toContain('its version could not be checked');
+  });
 });
 
+
+describe('the player SEES a stored-version refusal (front door and first-run screen)', () => {
+  const VERSION_TEXT = 'client_local_English.dat is version 493; DreamWeave needs version 994.';
+  const refused = (): DatStateV1 => {
+    const { state } = setup({ local: 493 });
+    state.files.local = { ...state.files.local!, complete: false, error: VERSION_TEXT, versionVerdict: true };
+    return state;
+  };
+  /** state.json left by a failed download: incomplete with an error that is NOT a version verdict. */
+  const staleDownloadError = (): DatStateV1 => {
+    const { state } = setup();
+    state.files.local = { ...state.files.local!, complete: false, sha256: null, error: 'a download failed last week', source: 'mega' };
+    return state;
+  };
+  const noFolder = { resolve: async () => ({ kind: 'opfs' as const, folder: null }) };
+
+  async function door(state: DatStateV1 | null) {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const win: any = await loadDomWindow({ innerWidth: 1280, innerHeight: 900 });
+    const store = createStore();
+    const client = { start: vi.fn(), cancel: vi.fn(), readState: vi.fn(async () => state), onProgress: () => () => undefined };
+    const flow = new FilesFlow(store, { client: () => client as unknown as FilesClientLike, pick: async () => [], route: noFolder });
+    const panel = createFilesPanel(win.document as Document, flow);
+    store.subscribe((st) => panel.update(st.files));
+    panel.update(store.get().files);
+    flow.needed();
+    for (let i = 0; i < 10; i++) await new Promise((r) => setTimeout(r, 0));
+    return { text: () => panel.el.textContent ?? '', flow, store };
+  }
+
+  it('the front door\'s files step shows the refusal, with the player wording', async () => {
+    const d = await door(refused());
+    expect(d.text()).toContain(VERSION_TEXT);
+    expect(d.store.get().files).toMatchObject({ kind: 'choose', error: VERSION_TEXT });
+    d.flow.dispose();
+  });
+
+  it('an error left in state.json by something else is not shown as news', async () => {
+    const d = await door(staleDownloadError());
+    expect(d.text()).not.toContain('a download failed last week');
+    expect(d.store.get().files).toMatchObject({ kind: 'choose', error: null });
+    d.flow.dispose();
+  });
+
+  it('nothing to say when the record is fine, or there is no state', async () => {
+    for (const st of [setup().state, null]) {
+      const d = await door(st);
+      expect(d.store.get().files).toMatchObject({ kind: 'choose', error: null });
+      d.flow.dispose();
+    }
+  });
+
+  it('the first-run screen shows it too (the notice comes from the state the boot gate read, never from a read of its own)', async () => {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const win: any = await loadDomWindow({ innerWidth: 1280, innerHeight: 720 });
+    const doc = win.document as Document;
+    const client = { start: vi.fn(), cancel: vi.fn(), pause: vi.fn(), resume: vi.fn(), readState: vi.fn(async () => null), onProgress: () => () => undefined } as unknown as GameFilesClient;
+    void showFirstRunScreen(client, { doc, doneDelayMs: 0, route: noFolder, versionNotice: versionNotice(refused()) });
+    for (let i = 0; i < 10; i++) await new Promise((r) => setTimeout(r, 0));
+    expect([...doc.querySelectorAll('.first-run-error')].map((e) => e.textContent)).toEqual([VERSION_TEXT]);
+    expect(client.readState).not.toHaveBeenCalled();
+    // An unrelated error left in state.json gives no notice, so nothing is shown.
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const win2: any = await loadDomWindow({ innerWidth: 1280, innerHeight: 720 });
+    void showFirstRunScreen(client, { doc: win2.document as Document, doneDelayMs: 0, route: noFolder, versionNotice: versionNotice(staleDownloadError()) });
+    for (let i = 0; i < 10; i++) await new Promise((r) => setTimeout(r, 0));
+    expect((win2.document as Document).querySelectorAll('.first-run-error').length).toBe(0);
+  });
+
+  it('the boot gate hands the state it read to the first-run screen, which gets the notice', async () => {
+    let got: { versionNotice?: string | null } | undefined;
+    await dreamweaveBootGate({
+      makeClient: () => ({ sweep: async () => ({ ok: true }), readState: async () => refused(), dispose: () => undefined }),
+      verifyFiles: async () => [],
+      folderReady: async () => false,
+      showFirstRun: async (_c, o) => { got = o; throw new Error('stop'); },
+    }).catch(() => undefined);
+    expect(got?.versionNotice).toBe(VERSION_TEXT);
+  });
+
+  it('the worker\'s saved verdict carries the marker, so the screen shows it after a real settle', async () => {
+    const { store } = setup({ local: 493 });
+    const w = worker(store);
+    const view = await w.readState();
+    expect(versionNotice(view)).toBe(VERSION_TEXT);
+    expect(versionNotice(stateOnDisk(store))).toBe(VERSION_TEXT);
+    expect(versionNotice(staleDownloadError())).toBeNull();
+  });
+});

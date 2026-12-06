@@ -56,6 +56,18 @@ export async function readFileVersion(file: DatSlices, role: Exclude<DatRole, 'h
 
 const versioned = (role: DatRole): role is Exclude<DatRole, 'highres'> => role !== 'highres';
 
+/**
+ * What the files screen says about a stored file's version: the first required role whose record is incomplete because of
+ * the version check (`versionVerdict`), or null. An error left by anything else (a failed download) is not returned.
+ */
+export function versionNotice(state: DatStateV1 | null): string | null {
+  for (const role of REQUIRED_ROLES) {
+    const f = state?.files[role];
+    if (f && !f.complete && f.versionVerdict === true && f.error) return f.error;
+  }
+  return null;
+}
+
 /** Whether this record is one whose version still has to be read. */
 function needsVersion(role: DatRole, f: DatFileStateV1 | undefined): f is DatFileStateV1 {
   return !!f && versioned(role) && REQUIRED_ROLES.includes(role) && f.complete && !f.pinned && f.iteration === undefined;
@@ -124,7 +136,7 @@ export async function recheckStoredVersions(
       view.files[role] = persist.files[role] = { ...f, iteration: v.iteration };
       save = true;
     } else {
-      const bad = { ...f, complete: false, error: v.message };
+      const bad: DatFileStateV1 = { ...f, complete: false, error: v.message, versionVerdict: true };
       view.files[role] = bad;
       if (v.kind === 'refused') { persist.files[role] = bad; save = true; }
     }
