@@ -314,7 +314,8 @@ import { examineHeldItem, resolveExamineHeader } from './ui/examineHeader.js';
 import { chooseExaminePage, examineTitle, examineInscription, type ExaminationView } from './ui/examine/ExaminationWindow.js';
 import { buildItemAppraisalText, type ItemAppraisalContext } from './ui/examine/ItemAppraisalText.js';
 import { buildItemAppraisalContext } from './dreamweave/ui/itemPopover/appraisalContext.js';
-import { maybeWireItemPopover } from './dreamweave/ui/itemPopover/wireItemPopover.js';
+import { composeItemPopoverInfo, maybeWireItemPopover } from './dreamweave/ui/itemPopover/wireItemPopover.js';
+import { popoverMayRequest, routeAppraisalReply } from './dreamweave/ui/itemPopover/requestRules.js';
 import { viewerSnapshotFrom } from './dreamweave/ui/itemPopover/viewerSnapshot.js';
 import type { ItemPopoverController } from './dreamweave/ui/itemPopover/ItemPopoverController.js';
 import { buildItemAppraisalText1999 } from './ui/examine/ItemAppraisalText1999.js';
@@ -7455,20 +7456,11 @@ async function main() {
   itemPopover = maybeWireItemPopover(eraRules.appraisalText, {
     host: gameUI.itemPopoverHost(),
     context: (data) => itemAppraisalContext(data, appraisedItemSources(data.guid)),
-    item: (guid, data) => {
-      const { obj, held, stock } = appraisedItemSources(guid);
-      const header = resolveExamineHeader(guid, obj, examineHeldItem(guid, held, stock ? [...openContainer.items(), { ...stock, guid }] : openContainer.items()), data?.propertiesString);
-      return {
-        title: examineTitle(header.name, obj?.stackSize ?? held?.stackSize ?? 1, data?.propertiesString),
-        icon: header.iconId ? { iconId: header.iconId, overlayId: header.overlayDid, underlayId: header.underlayDid } : undefined,
-        iconSpec: header.iconId ? { iconDid: header.iconId, overlayDid: header.overlayDid, underlayDid: header.underlayDid, itemType: header.itemType, effects: header.effects } : undefined,
-      };
-    },
+    item: (guid, data) => composeItemPopoverInfo(guid, data, appraisedItemSources(guid), openContainer.items()),
     viewer: () => (playerSkillTable ? viewerSnapshotFrom(playerState, playerSkillTable) : null),
     spellName: (id) => spellTable?.spells.get(id)?.name,
-    // A player's own examine of this guid is already on its way; and an open creature or character Examine window
-    // re-appraises its object every 0.75 s, so a look at another object would take ACE's one appraisal target from it.
-    canRequest: (guid) => !awaitedAppraisals.has(guid >>> 0) && !gameUI.examineHoldsAppraisalTarget,
+    // ACE has one appraisal target: not while an Examine is awaited, nor while a creature or character Examine window re-appraises it.
+    canRequest: (guid) => popoverMayRequest(guid, awaitedAppraisals, gameUI.examineHoldsAppraisalTarget),
     send: (guid) => { quietAppraisals.add(guid >>> 0); sendIdentifyAction?.(guid, true); },
   });
   /** RELEASE.gdle-untested-surfaces — ContainIds that arrived before their item's CreateObject. */
@@ -13547,14 +13539,14 @@ async function main() {
           }) ?? undefined;
         }
         if (data.creatureProfile) gameUI.noteFellowAppraisal(data.guid >>> 0, data.creatureProfile); // S2: a 1999 fellow's vitals
-        const quiet = quietAppraisals.delete(data.guid >>> 0);
-        if (quiet) recordQuietExamine?.(view);
-        else if (awaitedAppraisals.delete(data.guid >>> 0)) { gameUI.showExaminationWindow(view); itemPopover?.examineOpened(); }
+        const route = routeAppraisalReply(data.guid, quietAppraisals, awaitedAppraisals);
+        if (route === 'quiet') recordQuietExamine?.(view);
+        else if (route === 'open') { gameUI.showExaminationWindow(view); itemPopover?.examineOpened(); }
         else gameUI.refreshExaminationWindow(view);
         // Mag-Tools' corpse tracker reads a corpse's LongDesc (PropertyString 16, "Killed by <name>."), quiet appraisals too.
         magTools?.objectAppraised(data.guid >>> 0, data.propertiesString?.get(16) ?? null);
         // Mag-Tools' item info: the player's own examine of the selected object (MtIdentWatcher: selected within 10 s).
-        if (magTools && !quiet) {
+        if (magTools && route !== 'quiet') {
           magTools.appraised({
             guid: data.guid >>> 0, name,
             int: folded.int, float: folded.float,

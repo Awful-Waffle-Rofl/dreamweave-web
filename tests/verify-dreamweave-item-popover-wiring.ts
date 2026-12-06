@@ -176,11 +176,16 @@ describe('item popover controller: dwell, request, render', () => {
     expect(rig.popover()!.getAttribute('data-state')).toBe('failed');
   });
 
-  it('cannotRequestAndNothingCached_showsNothing', () => {
+  it('cannotRequestAndNothingCached_showsTheTitleOnlyCard_andSendsNothing', () => {
     rig.setCanRequest(false);
     rig.hover(rig.cell(0x80000010));
-    expect(rig.popover()).toBeNull();
+    const el = rig.popover()!;
+    expect(el.getAttribute('data-state')).toBe('failed'); // header only: the name tooltip is replaced, so the hover still answers
+    expect(el.querySelector('.dwip-title')!.textContent).toBe('Item 80000010');
+    expect(el.querySelector('.dwip-skel')).toBeNull();
     expect(rig.sent).toEqual([]);
+    rig.clock.advance(ITEM_POPOVER_FAIL_AFTER_MS * 2);
+    expect(rig.sent).toEqual([]); // and no later retry either
   });
 
   it('aCreatureReply_neverDrawsAnItemCard', () => {
@@ -293,6 +298,32 @@ describe('item popover controller: hiding rules', () => {
     rig.move(c);
     rig.clock.advance(250);
     expect(rig.popover()).not.toBeNull();
+  });
+
+  it('aPressOnTheHud_hidesTheCard_andTheNextMoveRearms', () => {
+    const c = rig.cell(0x80000010);
+    rig.ctl.onAppraisal(replyFor(0x80000010));
+    rig.hover(c);
+    expect(rig.popover()).not.toBeNull();
+    // A press whose target is any HUD element (the cell itself, or one a child handler would stop): capture sees it first.
+    c.dispatchEvent(new rig.win.MouseEvent('pointerdown', { bubbles: true }));
+    expect(rig.popover()).toBeNull();
+    c.remove(); // the item was consumed: nothing is left to redraw the card
+    rig.clock.advance(1000);
+    expect(rig.popover()).toBeNull();
+    const c2 = rig.cell(0x80000010);
+    rig.move(c2);
+    rig.clock.advance(250);
+    expect(rig.popover()).not.toBeNull();
+  });
+
+  it('aPressWhoseHandlerStopsPropagation_stillHidesTheCard', () => {
+    const c = rig.cell(0x80000010);
+    c.addEventListener('pointerdown', (e) => e.stopPropagation());
+    rig.ctl.onAppraisal(replyFor(0x80000010));
+    rig.hover(c);
+    c.dispatchEvent(new rig.win.MouseEvent('pointerdown', { bubbles: true }));
+    expect(rig.popover()).toBeNull();
   });
 
   it('mouseLeavingTheWindow_hides', () => {

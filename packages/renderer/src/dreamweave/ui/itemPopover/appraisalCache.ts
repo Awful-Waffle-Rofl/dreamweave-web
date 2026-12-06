@@ -55,6 +55,8 @@ export interface AppraisalRequester {
   /** A reply (or a give-up) for `guid` arrived: the next request may go. */
   settled(guid: number): void;
   clear(): void;
+  /** How many requests are marked in flight (diagnostics and tests). */
+  pending(): number;
 }
 
 export const APPRAISAL_REQUESTS_PER_SECOND = 4;
@@ -74,8 +76,9 @@ export function createAppraisalRequester(deps: {
     request(guid) {
       const key = guid >>> 0;
       const t = deps.now();
-      const since = inflight.get(key);
-      if (since !== undefined && t - since < timeout) return { sent: false, reason: 'inflight' };
+      // A timed-out mark is dropped (its reply is not coming), for every guid, so the map stays as small as the live requests.
+      for (const [g, at] of inflight) if (t - at >= timeout) inflight.delete(g);
+      if (inflight.has(key)) return { sent: false, reason: 'inflight' };
       sentAt = sentAt.filter((s) => t - s < 1000);
       if (sentAt.length >= perSecond) return { sent: false, reason: 'rate', retryInMs: Math.max(1, 1000 - (t - sentAt[0])) };
       sentAt.push(t);
@@ -84,6 +87,7 @@ export function createAppraisalRequester(deps: {
       return { sent: true };
     },
     settled(guid) { inflight.delete(guid >>> 0); },
+    pending() { return inflight.size; },
     clear() { inflight.clear(); sentAt = []; },
   };
 }

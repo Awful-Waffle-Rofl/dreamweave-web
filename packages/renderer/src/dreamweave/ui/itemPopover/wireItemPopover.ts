@@ -9,6 +9,8 @@ import { isDreamWeave } from '../../edition.js';
 import type { IdentifyResponseData } from '../../../network/ServerMessageHandler.js';
 import type { ItemIconSpec } from '../../../ui/ItemIconComposite.js';
 import type { ItemAppraisalContext } from '../../../ui/examine/ItemAppraisalText.js';
+import { examineTitle } from '../../../ui/examine/ExaminationWindow.js';
+import { examineHeldItem, resolveExamineHeader, type ExamineSource, type HeldItemSource } from '../../../ui/examineHeader.js';
 import { createItemPopoverController, type ItemPopoverController } from './ItemPopoverController.js';
 import type { PopoverIcon } from './popoverModel.js';
 import { buildPopoverModel } from './popoverContent.js';
@@ -21,6 +23,31 @@ export interface ItemPopoverItemInfo {
   icon?: PopoverIcon;
   /** The composited icon's inputs, for the host's item-icon renderer. */
   iconSpec?: ItemIconSpec;
+}
+
+/** Where the client holds an item besides the world (main.ts `appraisedItemSources`). */
+export interface ItemPopoverSources {
+  obj?: (ExamineSource & { stackSize?: number }) | null;
+  held?: (HeldItemSource & { stackSize?: number }) | null;
+  /** A shop ware's merchandise row. */
+  stock?: HeldItemSource | null;
+}
+
+/**
+ * The card's name and icon, composed the way the Examine window titles and icons the same item: the world object, else
+ * our pack or gear, else the open container's (or the shop's) row, with the stack count and the appraisal's name.
+ */
+export function composeItemPopoverInfo(
+  guid: number, data: IdentifyResponseData | undefined, src: ItemPopoverSources, containerItems: Array<HeldItemSource & { guid: number }>,
+): ItemPopoverItemInfo {
+  const { obj, held, stock } = src;
+  const rows = stock ? [...containerItems, { ...stock, guid }] : containerItems;
+  const header = resolveExamineHeader(guid, obj, examineHeldItem(guid, held, rows), data?.propertiesString);
+  return {
+    title: examineTitle(header.name, obj?.stackSize ?? held?.stackSize ?? 1, data?.propertiesString),
+    icon: header.iconId ? { iconId: header.iconId, overlayId: header.overlayDid, underlayId: header.underlayDid } : undefined,
+    iconSpec: header.iconId ? { iconDid: header.iconId, overlayDid: header.overlayDid, underlayDid: header.underlayDid, itemType: header.itemType, effects: header.effects } : undefined,
+  };
 }
 
 export interface ItemPopoverWiringDeps {

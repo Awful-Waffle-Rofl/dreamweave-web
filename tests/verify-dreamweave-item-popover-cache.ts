@@ -108,6 +108,19 @@ describe('appraisal requester', () => {
     expect(sent).toEqual([7, 7]);
   });
 
+  it('request_dropsEveryTimedOutMark_notOnlyTheGuidAskedAgain', () => {
+    const { r, at } = make();
+    r.request(1); r.request(2);
+    at(1500);
+    r.request(3);
+    expect(r.pending()).toBe(3);
+    at(APPRAISAL_INFLIGHT_TIMEOUT_MS + 100); // 1 and 2 timed out, 3 has not
+    r.request(4);
+    expect(r.pending()).toBe(2); // 3 and 4
+    r.settled(3); r.settled(4);
+    expect(r.pending()).toBe(0);
+  });
+
   it('request_capsAtFourPerSecondAcrossGuidsAndSaysWhenToRetry', () => {
     const { r, sent, at } = make();
     at(100);

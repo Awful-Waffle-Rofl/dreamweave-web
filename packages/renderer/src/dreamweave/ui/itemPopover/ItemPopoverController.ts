@@ -10,7 +10,7 @@
  *    cache.
  *  - Shift (keydown / keyup / the pointer's shiftKey, cleared on window blur) re-renders expanded. Nothing here consumes
  *    a key: Shift is also the walk key.
- *  - Drag start, window blur and the mouse leaving the window feed the machine; `examineOpened()` is called by the host
+ *  - Drag start, a press on the HUD, window blur and the mouse leaving the window feed the machine; `examineOpened()` is called by the host
  *    when the Examine window shows.
  *
  * Everything the host owns (appraisal sender, model builder, icon, clock) comes in through `deps`, so the whole path
@@ -170,7 +170,8 @@ export function createItemPopoverController(deps: ItemPopoverControllerDeps): It
       ensureRequest();
       return;
     }
-    if (!deps.canRequest(guid)) { detach(); return; }
+    // Refused and nothing cached: the title-only card, so the hover still answers (the name tooltip is replaced).
+    if (!deps.canRequest(guid)) { draw('failed', deps.describe(guid)); return; }
     draw('loading', deps.describe(guid));
     ensureRequest();
     if (!cancelFail) {
@@ -220,10 +221,13 @@ export function createItemPopoverController(deps: ItemPopoverControllerDeps): It
     machine.windowBlur();
   };
   const onDragStart = (): void => { machine.dragStart(); };
+  // A press (a click that consumes or moves the item, the start of a drag) hides the card until the next pointer move.
+  const onPress = (): void => { machine.dragStart(); };
   const onMouseLeftWindow = (): void => { machine.mouseLeftWindow(); };
 
   root.addEventListener('pointermove', onPointerMove);
   root.addEventListener('pointerleave', onPointerLeave);
+  root.addEventListener('pointerdown', onPress, true);
   win.addEventListener('keydown', onKey, true);
   win.addEventListener('keyup', onKey, true);
   win.addEventListener('blur', onBlur, true);
@@ -257,6 +261,7 @@ export function createItemPopoverController(deps: ItemPopoverControllerDeps): It
       unsubscribe();
       root.removeEventListener('pointermove', onPointerMove);
       root.removeEventListener('pointerleave', onPointerLeave);
+      root.removeEventListener('pointerdown', onPress, true);
       win.removeEventListener('keydown', onKey, true);
       win.removeEventListener('keyup', onKey, true);
       win.removeEventListener('blur', onBlur, true);

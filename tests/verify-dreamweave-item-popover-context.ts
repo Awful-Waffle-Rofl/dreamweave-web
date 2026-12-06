@@ -14,6 +14,7 @@ import { PlayerState } from '../packages/renderer/src/player/PlayerState.js';
 import { buildItemAppraisalContext } from '../packages/renderer/src/dreamweave/ui/itemPopover/appraisalContext.js';
 import { buildItemAppraisalText } from '../packages/renderer/src/ui/examine/ItemAppraisalText.js';
 import { viewerSnapshotFrom } from '../packages/renderer/src/dreamweave/ui/itemPopover/viewerSnapshot.js';
+import { composeItemPopoverInfo } from '../packages/renderer/src/dreamweave/ui/itemPopover/wireItemPopover.js';
 import { fixtureByName } from './_harness/itemPopoverFixtures.js';
 
 const lines = (text: ReturnType<typeof buildItemAppraisalText>): string[] => text.runs.map((r) => r.text);
@@ -122,5 +123,33 @@ describe('viewerSnapshotFrom', () => {
     expect(snap.vitae).toBeCloseTo(0.9, 10);
     ps.heritage = 0;
     expect(viewerSnapshotFrom(ps as never, table).heritageGroup).toBeUndefined();
+  });
+});
+
+describe('composeItemPopoverInfo (the card header, as the Examine window composes it)', () => {
+  const G = 0x80000010;
+  it('aWorldObject_winsOverEveryOtherSource_andCarriesItsStackCount', () => {
+    const i = composeItemPopoverInfo(G, undefined,
+      { obj: { name: 'Pyreal', iconId: 0x06001000, stackSize: 250 }, held: { name: 'Held', iconDid: 0x06002000 } }, []);
+    expect(i.title).toBe("250 Pyreal");
+    expect(i.icon).toEqual({ iconId: 0x06001000, overlayId: undefined, underlayId: undefined });
+    expect(i.iconSpec).toMatchObject({ iconDid: 0x06001000 });
+  });
+
+  it('aPackItem_usesTheHeldRecord', () => {
+    const i = composeItemPopoverInfo(G, undefined, { held: { name: 'Steel Sword', iconDid: 0x06002000, itemType: 1 } }, []);
+    expect(i.title).toBe('Steel Sword');
+    expect(i.icon?.iconId).toBe(0x06002000);
+  });
+
+  it('aChestItem_usesTheOpenContainersRow_unlessItsNameIsStillUnknown', () => {
+    expect(composeItemPopoverInfo(G, undefined, {}, [{ guid: G, name: 'Gem', iconDid: 0x06003000 }]).title).toBe('Gem');
+    expect(composeItemPopoverInfo(G, undefined, {}, [{ guid: G, name: '???', iconDid: 0x06003000 }]).icon).toBeUndefined();
+  });
+
+  it('aShopWare_usesItsMerchandiseRow', () => {
+    const i = composeItemPopoverInfo(G, undefined, { stock: { name: 'Mana Charm', iconDid: 0x06004000 } }, []);
+    expect(i.title).toBe('Mana Charm');
+    expect(i.icon?.iconId).toBe(0x06004000);
   });
 });
