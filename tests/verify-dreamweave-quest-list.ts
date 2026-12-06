@@ -7,7 +7,7 @@ import { loadDomWindow } from './_harness/dom.js';
 import type { LogEntry } from '../packages/renderer/src/dreamweave/quests/questTracker.js';
 import { buildLogView } from '../packages/renderer/src/dreamweave/quests/questLogPanelModel.js';
 import {
-  GROUP_LABELS, buildListView, groupOf, parseListPrefs, remainingText, type ListOptions,
+  GROUP_LABELS, LIST_STALLED_TEXT, buildListView, groupOf, parseListPrefs, remainingText, type ListOptions,
 } from '../packages/renderer/src/dreamweave/quests/questListModel.js';
 import { QUEST_LOG_ROOT_ID, QUEST_LIST_WAIT_MS, QuestLogPanel, type ListSource, type QuestLogPanelDeps } from '../packages/renderer/src/dreamweave/quests/QuestLogPanel.js';
 import { SNAPPABLE_WINDOW_IDS } from '../packages/renderer/src/dreamweave/ui/snap/snapModel.js';
@@ -34,6 +34,16 @@ describe('quest list model: grouping', () => {
     expect(groupOf(e({ complete: true, kind: 'once' }))).toBe('complete');
     expect(groupOf(e({ complete: true, kind: 'repeatable', maxSolvesReached: true }))).toBe('complete');
     expect(groupOf(e({ started: true, complete: true, kind: 'once' }))).toBe('complete'); // complete wins over started
+  });
+  it('v1 shapes (kind unknown): a completed quest is Complete unless it carries a cooldown', () => {
+    expect(groupOf(e({ kind: 'unknown', complete: true }))).toBe('complete');
+    expect(groupOf(e({ kind: 'unknown', complete: true, cooldown: true }))).toBe('repeatable');
+    expect(groupOf(e({ kind: 'unknown', complete: true, availableAtUnix: SERVER_NOW + 5 }))).toBe('repeatable');
+    expect(groupOf(e({ kind: 'unknown', started: true }))).toBe('progress');
+    expect(groupOf(e({ kind: 'unknown' }))).toBe('notStarted');
+    const v = buildListView([e({ kind: 'unknown', complete: true, questId: 'done' })], opts({ showCompleted: false }));
+    expect(v.groups).toEqual([]); // hidden by default
+    expect(v.completedCount).toBe(1);
   });
   it('groups come in order with their labels and counts', () => {
     const v = buildListView([
@@ -304,6 +314,49 @@ describe('QuestLogPanel as the Quest List (DOM)', () => {
     expect(sent).toBe(3);
     panel.update(4000, 1, none, false, () => null);
     expect(sent).toBe(3);
+  });
+  it('stalled with no whole log: shows the busy line and a Retry button that asks again; clearing it returns to loading', async () => {
+    const { panel, log, root, none } = await make();
+    panel.open();
+    panel.update(0, 1, none, false, () => null, false);
+    expect(root().textContent).toContain('Loading quests...');
+    panel.update(10, 2, none, false, () => null, true);
+    expect(root().textContent).toContain(LIST_STALLED_TEXT);
+    expect(root().textContent).not.toContain('Loading quests...');
+    expect(log.lists).toBe(1);
+    click(btn(root(), 'Retry'));
+    expect(log.lists).toBe(2);
+    panel.update(20, 3, none, false, () => null, false);
+    expect(root().textContent).toContain('Loading quests...');
+    expect(btn(root(), 'Retry')).toBeUndefined();
+  });
+  it('a walk that gave up before any page keeps the stalled line and Retry past the wait (no endless Loading)', async () => {
+    const { panel, log, root, none } = await make();
+    panel.open();
+    panel.update(0, 1, none, false, () => null, true);
+    panel.update(QUEST_LIST_WAIT_MS + 100, 1, none, false, () => null, true);
+    expect(root().textContent).toContain(LIST_STALLED_TEXT);
+    click(btn(root(), 'Retry'));
+    expect(log.lists).toBe(2);
+  });
+  it('stalled with a page already held: the paged view still takes over after the wait', async () => {
+    const { panel, root } = await make();
+    panel.open();
+    const paged = () => buildLogView({ page: 0, pages: 2, entries: [e({ questId: 'pg', title: 'Paged One' })], serverNowUnix: SERVER_NOW, skewSec: 0 }, SERVER_NOW * 1000);
+    panel.update(0, 1, paged, false, () => null, true);
+    panel.update(QUEST_LIST_WAIT_MS, 1, paged, false, () => null, true);
+    expect(root().textContent).toContain('Paged One');
+  });
+  it('after the wait, an idle loading window is not rebuilt or re-measured every frame', async () => {
+    const { panel, none } = await make();
+    panel.open();
+    let builds = 0;
+    const counted = () => { builds++; return none(); };
+    panel.update(0, 1, counted, false, () => null);
+    panel.update(QUEST_LIST_WAIT_MS, 1, counted, false, () => null); // the one redraw when the wait runs out
+    const after = builds;
+    for (let t = 1; t <= 50; t++) panel.update(QUEST_LIST_WAIT_MS + t * 16, 1, counted, false, () => null);
+    expect(builds).toBe(after);
   });
   it('resize: dragging the grip goes through adjustResize, applies the rect and saves the size', async () => {
     const { win, panel, log, root, src, none } = await make();

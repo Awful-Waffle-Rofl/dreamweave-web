@@ -10,7 +10,7 @@ import type { WindowSnapHooks } from '../ui/snap/snapController.js';
 import { placePanel, wireSnapPanelDrag } from '../ui/snap/snapPanelDrag.js';
 import { LOG_EMPTY_TEXT, LOG_LOADING_TEXT, LOG_RETRY_TEXT, type LogRowView, type LogView } from './questLogPanelModel.js';
 import {
-  DEFAULT_LIST_PREFS, LIST_EMPTY_TEXT, LIST_LOADING_TEXT, buildListView, type ListPrefs, type ListRowView, type ListTab, type ListView,
+  DEFAULT_LIST_PREFS, LIST_EMPTY_TEXT, LIST_LOADING_TEXT, LIST_STALLED_TEXT, buildListView, type ListPrefs, type ListRowView, type ListTab, type ListView,
 } from './questListModel.js';
 import type { LogEntry } from './questTracker.js';
 
@@ -155,6 +155,7 @@ export class QuestLogPanel {
     this.shell = null;
     this.openedMs = null;
     this.waitedOut = false;
+    this.stalled = false;
     this.lastSrc = null;
     this.listView = null;
     this.requestInitial();
@@ -202,8 +203,9 @@ export class QuestLogPanel {
   /**
    * The per-frame hook: redraws when the store changed or a cooldown line is due its once-a-second refresh. Disabled closes it.
    * `source` yields the whole log once it has arrived (null before); without it the window is the old paged one.
+   * `stalled` is the store's listStalled: the whole-log request is stuck behind the rate limit.
    */
-  update(nowMs: number, revision: number, build: () => LogView, disabled: boolean, source?: () => ListSource | null): void {
+  update(nowMs: number, revision: number, build: () => LogView, disabled: boolean, source?: () => ListSource | null, stalled = false): void {
     if (disabled) { this.close(); return; }
     if (!this.root) return;
     if (this.openedMs === null) this.openedMs = nowMs;
@@ -222,17 +224,22 @@ export class QuestLogPanel {
       ? this.listView.groups.some((g) => g.rows.some((r) => r.onCooldown))
       : this.lastView?.rows.some((r) => r.cooldownText !== null) === true;
     const tick = cooling && nowMs - this.lastDrawMs >= QUEST_LOG_REFRESH_MS;
-    const waited = this.mode === 'loading' && nowMs - this.openedMs >= QUEST_LIST_WAIT_MS;
-    if (revision === this.lastRevision && !tick && !levelMoved && !waited) return;
+    // The wait runs out once: that one frame redraws (the paged page may now show), later frames only on a state change.
+    const waitedNow = nowMs - this.openedMs >= QUEST_LIST_WAIT_MS;
+    const waitFlip = this.mode === 'loading' && waitedNow && !this.waitedOut;
+    const stallFlip = stalled !== this.stalled;
+    if (revision === this.lastRevision && !tick && !levelMoved && !waitFlip && !stallFlip) return;
     this.lastRevision = revision;
     this.lastDrawMs = nowMs;
     this.lastLevel = level;
     this.lastSrc = src;
-    this.waitedOut = this.openedMs !== null && nowMs - this.openedMs >= QUEST_LIST_WAIT_MS;
+    this.waitedOut = waitedNow;
+    this.stalled = stalled;
     this.render(build());
   }
 
   private waitedOut = false;
+  private stalled = false;
 
   render(view: LogView): void {
     this.lastView = view;
@@ -283,7 +290,7 @@ export class QuestLogPanel {
   }
 
   private renderPaged(root: HTMLElement, view: LogView, mode: Mode): void {
-    const sig = `${this.pending !== null ? 1 : 0}${mode}${JSON.stringify(view)}`;
+    const sig = `${this.pending !== null ? 1 : 0}${this.stalled ? 1 : 0}${mode}${JSON.stringify(view)}`;
     if (sig === this.lastSig) return;
     this.lastSig = sig;
     const head = this.el('div', 'dwql-head');
@@ -291,7 +298,12 @@ export class QuestLogPanel {
     const parts: HTMLElement[] = [this.titleBar(), head];
     if (mode === 'loading') {
       head.append(this.btn('Random', () => this.deps.random()));
-      parts.push(this.el('div', 'dwql-note', this.pending !== null ? LOG_RETRY_TEXT : LIST_LOADING_TEXT));
+      if (this.stalled) {
+        parts.push(this.el('div', 'dwql-note', LIST_STALLED_TEXT));
+        const retry = this.btn('Retry', () => this.retryList());
+        retry.classList.add('dwql-retry');
+        parts.push(retry);
+      } else parts.push(this.el('div', 'dwql-note', this.pending !== null ? LOG_RETRY_TEXT : LIST_LOADING_TEXT));
     } else {
       head.append(
         this.btn('Random', () => this.deps.random()),
@@ -309,6 +321,12 @@ export class QuestLogPanel {
     }
     parts.push(this.gripEl());
     root.replaceChildren(...parts);
+  }
+
+  /** The Retry button: asks for the whole log again; a dropped request goes onto the one-second retry path. */
+  private retryList(): void {
+    this.requestInitial();
+    this.lastRevision = -1;
   }
 
   private buildRow(r: LogRowView): HTMLElement {
