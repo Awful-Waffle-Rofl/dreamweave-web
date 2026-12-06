@@ -102,11 +102,19 @@ export function unescapeHtmlText(s: string): string {
   return s.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&');
 }
 
+/**
+ * The text of `<pre id="<id>">` in a dumped DOM (`--dump-dom` output), unescaped. Throws (naming `who`) when the element is missing or empty. Shared by the
+ * GLSL compile check and the three-texonly equivalence harness, which both hand a browser a self-contained page and read one result element back.
+ */
+export function extractDumpedText(dom: string, id: string, who = 'glsl-check'): string {
+  const m = new RegExp(`<pre id="${id}">([\\s\\S]*?)</pre>`).exec(dom);
+  if (!m || m[1].trim() === '') throw new Error(`${who}: the page wrote no result (the script did not run, or the browser timed out)`);
+  return unescapeHtmlText(m[1]);
+}
+
 /** The GlslPageResult in a dumped DOM (`--dump-dom` output). Throws when the element is missing or empty. */
 export function parseDumpedDom(dom: string): GlslPageResult {
-  const m = new RegExp(`<pre id="${RESULT_ELEMENT_ID}">([\\s\\S]*?)</pre>`).exec(dom);
-  if (!m || m[1].trim() === '') throw new Error('glsl-check: the page wrote no result (the script did not run, or the browser timed out)');
-  return JSON.parse(unescapeHtmlText(m[1])) as GlslPageResult;
+  return JSON.parse(extractDumpedText(dom, RESULT_ELEMENT_ID)) as GlslPageResult;
 }
 
 // ------------------------------------------------------------------------------------------------ verdict

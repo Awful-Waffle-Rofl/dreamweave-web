@@ -26,6 +26,13 @@ COPY tools/lib/vite-no-reload.ts ./tools/lib/vite-no-reload.ts
 COPY tools/lib/edition-html.mjs ./tools/lib/edition-html.mjs
 # DreamWeave fork: and the diagnostics build define (tools/lib/diag-build.ts).
 COPY tools/lib/diag-build.ts ./tools/lib/diag-build.ts
+# DreamWeave fork: and the env-gated three.js counters transform (inert unless ACJS_THREE_COUNTERS=1) and its runtime.
+COPY tools/lib/three-counters.ts ./tools/lib/three-counters.ts
+COPY tools/lib/three-counters-runtime.js ./tools/lib/three-counters-runtime.js
+# DreamWeave fork: the three.js texture-only refresh patch (always applied, inert until renderer.textureOnlySwitch is set), the anchor engine both three transforms share, and its runtime.
+COPY tools/lib/three-anchors.ts ./tools/lib/three-anchors.ts
+COPY tools/lib/three-texonly.ts ./tools/lib/three-texonly.ts
+COPY tools/lib/three-texonly-runtime.js ./tools/lib/three-texonly-runtime.js
 # --ignore-scripts: the web build needs no native modules (better-sqlite3 is
 # for tools/tests only).
 RUN npm ci --ignore-scripts --no-audit --no-fund

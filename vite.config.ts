@@ -4,6 +4,8 @@ import { existsSync, readFileSync } from 'fs';
 import { headFromStatPlugin } from './tools/lib/vite-head-from-stat';
 import { noReloadClientPlugin, noReloadServerOptions } from './tools/lib/vite-no-reload';
 import { diagBuild, diagBuildConfig, diagHtml } from './tools/lib/diag-build';
+import { threeCountersPlugin } from './tools/lib/three-counters';
+import { threeTexOnlyEsbuildPlugin, threeTexOnlyPlugin } from './tools/lib/three-texonly';
 // @ts-expect-error -- a plain .mjs tool without type declarations
 import { applyEdition } from './tools/lib/edition-html.mjs';
 
@@ -68,10 +70,15 @@ export default defineConfig(({ command }) => {
   // reading all 926 MB through sirv (OPS.vite-head-dat-stall).
   // noReloadClientPlugin: under ACJS_VITE_NO_RELOAD=1, /@vite/client is an inert stand-in with no socket
   // (tools/lib/vite-no-reload.ts), so a no-reload page logs no failed-WebSocket errors.
-  plugins: [emitBuildId(buildId), editionHtml(edition), headFromStatPlugin(), noReloadClientPlugin() as Plugin | null,
+  // threeTexOnlyPlugin: the texture-only refresh patch of three.js, in every build, inert until renderer.textureOnlySwitch is set (tools/lib/three-texonly.ts);
+  // the dev server's pre-bundle gets the same transform through optimizeDeps.esbuildOptions below.
+  // threeCountersPlugin: null unless ACJS_THREE_COUNTERS=1 at build time (a measurement build, tools/lib/three-counters.ts; never shipped).
+  plugins: [emitBuildId(buildId), editionHtml(edition), headFromStatPlugin(), noReloadClientPlugin() as Plugin | null, threeTexOnlyPlugin(), threeCountersPlugin(),
     // DreamWeave fork: index.html says whether this bundle kept diagnostics (tools/lib/diag-build.ts diagHtml).
     { name: 'acjs-diag-html', apply: 'build', transformIndexHtml: (html: string) => diagHtml(html, edition, keepDiag) } as Plugin],
   root: resolve(__dirname, 'packages/renderer'),
+  // Vite's dependency pre-bundle runs esbuild over three and never runs plugin transforms, so the dev server gets the three-texonly patch here.
+  optimizeDeps: { esbuildOptions: { plugins: [threeTexOnlyEsbuildPlugin()] } },
   // Dev serves the DATs (and the weenie side-files) straight out of dat/.
   // A production build must NOT copy them into the bundle (1.4 GB of DATs +
   // world.sqlite): they are hosted separately and reached through the runtime
