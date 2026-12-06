@@ -76,7 +76,7 @@ export interface WorldSpec {
 
 export const FAKE_GPU = 'ANGLE (NVIDIA, NVIDIA GeForce RTX 4070 Direct3D11 vs_5_0 ps_5_0, D3D11)';
 
-export const FAKE_COSTS = { animPerAnimated: 0.4, animBase: 0.1, hud: 0.8, matrixPerNode: 0.0004, draw: 0.03, gfxHook: 0.2 } as const;
+export const FAKE_COSTS = { animPerAnimated: 0.4, animBase: 0.1, hud: 0.8, matrixPerNode: 0.0004, draw: 0.03, gfxHook: 0.2, texOnlySavePerDraw: 0.01 } as const;
 
 export const FULL_WORLD: WorldSpec = { scenery: 5, statics: 3, buildings: 4, terrain: 6, objects: 8, animated: 8, particles: 3, veil: true, heldCasters: 3 };
 
@@ -218,6 +218,11 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
   const canvas = spec.canvas ?? { width: 1568, height: 775 };
   class FakeRenderer {
     info = { render: { calls: 0, triangles: 0 } };
+    /** The three-texonly patch's surface (tools/lib/three-texonly-runtime.js __toInit): with the switch on, every main-scene draw after the first is texture-only and cheaper. */
+    textureOnlySwitch = false;
+    textureOnlyVerify = false;
+    textureOnlyStats = { skipped: 0, full: 0, eligibleVerified: 0, violations: 0, reasons: {} as Record<string, number>, log: [] as unknown[] };
+    resetTextureOnlyStats(): void { this.textureOnlyStats = { skipped: 0, full: 0, eligibleVerified: 0, violations: 0, reasons: {}, log: [] }; }
     /** three's `domElement` (the canvas) and `getContext()`: what the renderer record reads (WEBGL_debug_renderer_info, 0x9246 = UNMASKED_RENDERER_WEBGL). */
     domElement = { width: canvas.width, height: canvas.height };
     getPixelRatio(): number { return spec.dpr ?? 1; }
@@ -244,7 +249,14 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
     render(s: THREE.Scene, cam: THREE.Camera): void {
       this.info.render.calls = 0; this.info.render.triangles = 0;
       s.updateMatrixWorld();
-      s.traverseVisible((o) => { if ((o as THREE.Mesh).isMesh) this.renderBufferDirect(cam, s, (o as THREE.Mesh).geometry, (o as THREE.Mesh).material, o, null); });
+      let first = true;
+      s.traverseVisible((o) => {
+        if (!(o as THREE.Mesh).isMesh) return;
+        this.renderBufferDirect(cam, s, (o as THREE.Mesh).geometry, (o as THREE.Mesh).material, o, null);
+        const st = this.textureOnlyStats as typeof this.textureOnlyStats | undefined; // a test deletes it to model an unpatched three
+        if (this.textureOnlySwitch && !first) { if (st) st.skipped++; advance(-FAKE_COSTS.texOnlySavePerDraw); } else if (st) st.full++;
+        first = false;
+      });
     }
   }
   const renderer = new FakeRenderer();

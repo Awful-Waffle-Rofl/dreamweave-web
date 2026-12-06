@@ -166,6 +166,7 @@ import { loadTierMeta } from './dreamweave/gfx/tierMeta.js';
 import { agentChatConsoleLine, automationChatHandled, connectScreenOrigin, guardBridgeListener, guardPairingChat, guardStartAgent, guardStartAutoPlay, pluginSurfacesAllowed } from './dreamweave/automationEntry.js';
 import { dreamweaveWorld, loadDirectoryFor } from './dreamweave/world.js';
 import { createArrivalRing } from './dreamweave/world/ArrivalRing.js';
+import { setTexOnlyMode, texOnlyReport, type TexOnlyMode, type TexOnlyRenderer } from './dreamweave/perf/texOnly.js';
 import { DoorwayRectCull, cullCastersOn, cullCastersToggle, doorwayCullOn, runDoorwayRectCull } from './dreamweave/world/doorwayRectCull.js';
 import { cullHiddenCasters, sunShadowsLive } from './dreamweave/gfx/shadows/live.js';
 import { furnitureClipOn, safeSyncFurnitureClip } from './dreamweave/world/furnitureClip.js';
@@ -17871,6 +17872,9 @@ async function main() {
         // castersHidden: the shadow casters this update hid for the draw (what the toggle changes); shadowsLive: whether the effects in force carry shadows (the old rule only keeps a caster then).
         return { on: cullCastersDebugOn, ...doorwayRectCull.stats, castersHidden: cullHiddenCasters.length, shadowsLive: sunShadowsLive.on };
       },
+      /** DreamWeave perf - A/B: the three-texonly patch's texture-only material rebind (default off; `?texonly=1|verify` is the page switch). No argument reports the mode and the patch's counters (`reset` true zeroes them after reading). */
+      texOnly: (reset?: boolean) => texOnlyReport((sceneManager.renderer ?? {}) as unknown as TexOnlyRenderer, !!reset),
+      setTexOnly: (mode: TexOnlyMode) => { const r = (sceneManager.renderer ?? {}) as unknown as TexOnlyRenderer; setTexOnlyMode(r, mode); return texOnlyReport(r); },
       /** CORE.14.b.1 — deterministic camera yaw for perf/visual captures. */
       setPlayerYaw: (yaw: number) => {
         cameraController.playerYaw = yaw;

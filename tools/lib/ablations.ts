@@ -41,7 +41,9 @@ export type ControlExpect =
   /** every ablated observation is 0 (the base observations are all above 0). */
   | { kind: 'zero' }
   /** every ablated observation is at most (1 - frac) of the smallest base observation. */
-  | { kind: 'dropBy'; frac: number };
+  | { kind: 'dropBy'; frac: number }
+  /** every base observation is 0 and every ablated one is above 0 (the ablation turns something ON, so the quantity must start at nothing). */
+  | { kind: 'rise' };
 
 export interface AblationControl {
   /** What `observe` measures, per frame (for the report). */
@@ -79,6 +81,13 @@ export interface ControlJudgement { ok: boolean; reason: string }
 export function judgeControl(expect: ControlExpect, base: readonly number[], ablated: readonly number[]): ControlJudgement {
   if (base.length === 0 || ablated.length === 0) return { ok: false, reason: `no observation (base ${base.length}, ablated ${ablated.length})` };
   for (const v of [...base, ...ablated]) if (typeof v !== 'number' || !Number.isFinite(v)) return { ok: false, reason: `non-finite observation ${String(v)}` };
+  if (expect.kind === 'rise') {
+    const maxBase = Math.max(...base), minAbl = Math.min(...ablated);
+    if (!(maxBase === 0)) return { ok: false, reason: `the quantity was already ${maxBase} in a base slice, so the ablation's effect cannot be told from what was there` };
+    return minAbl > 0
+      ? { ok: true, reason: `base 0, ablated >= ${minAbl}` }
+      : { ok: false, reason: `the ablation did not take effect: the quantity stayed ${minAbl} in an ablated slice (base 0)` };
+  }
   const minBase = Math.min(...base);
   if (!(minBase > 0)) return { ok: false, reason: `vacuous: the base quantity was ${minBase} in at least one base slice, so the ablation had nothing to remove` };
   const maxAbl = Math.max(...ablated);
@@ -479,6 +488,54 @@ const shadowsOff: Ablation = {
   control: { quantity: 'shadow caster draws per frame', observe: OBSERVE_SHADOW_DRAWS_JS, expect: { kind: 'zero' } },
 };
 
+/**
+ * three.texonly: the A/B for the three-texonly patch (tools/lib/three-texonly.ts, docs/perf-lab.md section 6). The ablated slices turn the patched
+ * renderer's `textureOnlySwitch` ON (verify mode off); the base slices run with it off. So the delta is ablated minus base like every other row:
+ * NEGATIVE means the patch saves time, and no sign flip is needed (the entry does not carry addsWork: the ablated state is the new behaviour).
+ * It changes no pixel (the equivalence harness is the proof), only which uniform uploads happen.
+ *
+ * Apply records the renderer's previous two flags once and revert puts them back, so a page that already runs with the switch on (`?texonly=1`) is
+ * left that way. The control reads the patch's own counter: texture-only draws per frame (textureOnlyStats.skipped) over CONTROL_FRAMES frames. It
+ * must be 0 in the base slices and above 0 in the ablated ones; a base above 0 (the page already had the switch on) refuses the row as unattributable.
+ * A bundle whose three is not patched refuses at apply, naming the missing property.
+ */
+const TEXONLY_NAME = 'three.texonly';
+const RENDERER_JS = `window.__ac.sceneManager.renderer`;
+
+const threeTexonly: Ablation = {
+  name: TEXONLY_NAME,
+  describe: 'turns the patched three\'s texture-only material rebind ON (renderer.textureOnlySwitch = true, verify off): a draw whose only refresh trigger is a material id switch uploads just the sampler uniforms instead of walking every uniform; the base slices run with it off; a negative delta is the saving; the control is texture-only draws per frame, 0 in base and above 0 ablated',
+  apply: `(() => {
+    const r = (${RENDERER_JS}); if (!r || typeof r.textureOnlySwitch !== 'boolean' || typeof r.resetTextureOnlyStats !== 'function') throw new Error(${JSON.stringify(TEXONLY_NAME)} + ': renderer.textureOnlySwitch is missing (three in this bundle is not patched by tools/lib/three-texonly.ts)');
+    const S = (window.__perfAbl ||= {}); if (S[${JSON.stringify(TEXONLY_NAME)}]) return { already: true, touched: [] };
+    S[${JSON.stringify(TEXONLY_NAME)}] = { sw: r.textureOnlySwitch, vf: r.textureOnlyVerify };
+    r.textureOnlySwitch = true; r.textureOnlyVerify = false;
+    return { was: S[${JSON.stringify(TEXONLY_NAME)}].sw, on: r.textureOnlySwitch, touched: [] };
+  })()`,
+  revert: `(() => {
+    const S = window.__perfAbl; const rec = S && S[${JSON.stringify(TEXONLY_NAME)}]; if (!rec) return { restored: false, replacedByGame: false, gameOwned: [] };
+    const r = (${RENDERER_JS});
+    r.textureOnlySwitch = rec.sw; r.textureOnlyVerify = rec.vf;
+    delete S[${JSON.stringify(TEXONLY_NAME)}];
+    return { restored: r.textureOnlySwitch === rec.sw && r.textureOnlyVerify === rec.vf, replacedByGame: false, gameOwned: [] };
+  })()`,
+  control: {
+    quantity: 'texture-only draws per frame (renderer.textureOnlyStats.skipped)',
+    observe: `(async () => {
+      ${FRAMES_JS}
+      const r = (${RENDERER_JS});
+      if (!r || typeof r.resetTextureOnlyStats !== 'function' || !r.textureOnlyStats) throw new Error('observe: renderer.textureOnlyStats is missing (three in this bundle is not patched)');
+      r.resetTextureOnlyStats();
+      const start = f0();
+      await frames(${CONTROL_FRAMES});
+      const n = r.textureOnlyStats.skipped;
+      r.resetTextureOnlyStats();
+      return n / ran(start);
+    })()`,
+    expect: { kind: 'rise' },
+  },
+};
+
 /** The v1 catalog, in the plan's order. */
 export const ABLATIONS: readonly Ablation[] = [
   objectsAnim,
@@ -495,6 +552,7 @@ export const ABLATIONS: readonly Ablation[] = [
   shadowsOff,
   renderNull,
   objectsCullCastersOff,
+  threeTexonly,
 ];
 
 export const ABLATION_NAMES: readonly string[] = ABLATIONS.map((a) => a.name);
@@ -531,6 +589,7 @@ export function fingerprintTask(): string {
       'renderer.shadowMap.render': sm.renderer.shadowMap ? (own(sm.renderer.shadowMap, 'render') ? idOf(sm.renderer.shadowMap.render) : 'proto') : 'none',
       'renderer.renderBufferDirect': own(sm.renderer, 'renderBufferDirect') ? idOf(sm.renderer.renderBufferDirect) : 'proto',
       'hudContainer.visibility': c && c.style ? String(c.style.visibility) : 'none',
+      'renderer.textureOnlySwitch': typeof sm.renderer.textureOnlySwitch === 'boolean' ? String(sm.renderer.textureOnlySwitch) + '/' + String(sm.renderer.textureOnlyVerify) : 'none',
     };
     return { nodes, handles };
   })()`;

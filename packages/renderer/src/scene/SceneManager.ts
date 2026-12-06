@@ -7,6 +7,7 @@ import { renderPixelRatio, renderAdaptConfig, contextAntialias, minRenderPixelRa
 import { DynamicResolution } from './DynamicResolution.js';
 import { renderIndoorView, type IndoorViewContext } from './IndoorView.js';
 import { installHiddenSubtreeMatrixSkip } from './HiddenSubtreeMatrixSkip.js';
+import { applyPageTexOnly, type TexOnlyRenderer } from '../dreamweave/perf/texOnly.js';
 import type { MatrixInvariant } from './MatrixInvariant.js';
 import { sampleCanvasLuma, type LumaScratch } from './CanvasLuma.js';
 import type { LumaSample } from '../telemetry/WorldReporter.js';
@@ -174,6 +175,7 @@ export class SceneManager {
     // PERF.render-adapt — a software-rendered context has no MSAA (RenderScale.ts).
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: contextAntialias(), stencil: true });
     installMirrorAwareCulling(this.renderer as unknown as MirrorCullingRenderer);
+    applyPageTexOnly(this.renderer as unknown as TexOnlyRenderer); // the three-texonly patch's switch (dreamweave/perf/texOnly.ts); off unless asked
     this.renderer.setClearColor(this.clearColor);
     this.renderer.setPixelRatio(window.devicePixelRatio);
     this.resize(canvas.clientWidth, canvas.clientHeight);

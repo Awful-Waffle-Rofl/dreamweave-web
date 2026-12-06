@@ -43,7 +43,7 @@ describe('catalog', () => {
   it('has the v1 entries, each with apply, revert and a control', () => {
     expect(ABLATION_NAMES).toEqual(expect.arrayContaining([
       'objects.anim', 'objects.anim.remote', 'objects.hidden', 'buildings.hidden', 'scenery.hidden', 'terrain.hidden', 'particles.hidden', 'sky.hidden', 'hud.hidden', 'shadows.off', 'render.null',
-      'objects.cullcasters-off',
+      'objects.cullcasters-off', 'three.texonly',
     ]));
     expect(new Set(ABLATION_NAMES).size).toBe(ABLATION_NAMES.length);
     for (const a of ABLATIONS) {
@@ -109,7 +109,8 @@ describe('controls', () => {
       // Both shadow-pass ablations observe the caster pass, which only runs with `shadows` (FULL_WORLD is a world with no pass: night, interior).
       const w = createFakeWorld(a.name === 'shadows.off' || a.name === 'objects.cullcasters-off' ? { ...FULL_WORLD, shadows: true } : FULL_WORLD);
       const base = (await w.page.evaluate(a.control.observe)) as number;
-      expect(base, `${a.name} base quantity`).toBeGreaterThan(0);
+      if (a.control.expect.kind === 'rise') expect(base, `${a.name} base quantity (an ablation that turns something on starts at 0)`).toBe(0);
+      else expect(base, `${a.name} base quantity`).toBeGreaterThan(0);
       await w.page.evaluate(a.apply);
       const abl = (await w.page.evaluate(a.control.observe)) as number;
       expect(judgeControl(a.control.expect, [base], [abl]).ok, `${a.name}: base ${base} ablated ${abl}`).toBe(true);
@@ -206,6 +207,60 @@ describe('controls', () => {
   });
   it('objects.cullcasters-off tags with the key the cull really writes (DOORWAY_CULLED_KEY)', () => {
     expect(CULL_TAG_KEY).toBe(DOORWAY_CULLED_KEY);
+  });
+  it('three.texonly: apply turns the renderer switch on (verify off), revert puts back what it found, and the control counts texture-only draws', async () => {
+    const a = ablationByName('three.texonly');
+    const w = createFakeWorld(FULL_WORLD);
+    const r = w.renderer as { textureOnlySwitch: boolean; textureOnlyVerify: boolean };
+    expect(await w.page.evaluate(a.control.observe)).toBe(0); // off: nothing is texture-only
+    await w.page.evaluate(a.apply);
+    expect([r.textureOnlySwitch, r.textureOnlyVerify]).toEqual([true, false]);
+    const n = (await w.page.evaluate(a.control.observe)) as number;
+    expect(n).toBeGreaterThan(10); // every main-scene draw but the first of each frame
+    await w.page.evaluate(a.revert);
+    expect([r.textureOnlySwitch, r.textureOnlyVerify]).toEqual([false, false]);
+    // A page that already runs with the switch on (and verify): apply keeps the first record, revert puts both flags back.
+    r.textureOnlySwitch = true; r.textureOnlyVerify = true;
+    await w.page.evaluate(a.apply);
+    expect([r.textureOnlySwitch, r.textureOnlyVerify]).toEqual([true, false]);
+    await w.page.evaluate(a.apply);
+    await w.page.evaluate(a.revert);
+    expect([r.textureOnlySwitch, r.textureOnlyVerify]).toEqual([true, true]);
+  });
+  it('three.texonly: a page whose switch was already on reads above 0 in base, so the row is refused as unattributable', async () => {
+    const a = ablationByName('three.texonly');
+    const w = createFakeWorld(FULL_WORLD);
+    (w.renderer as { textureOnlySwitch: boolean }).textureOnlySwitch = true;
+    const base = (await w.page.evaluate(a.control.observe)) as number;
+    expect(base).toBeGreaterThan(0);
+    const j = judgeControl(a.control.expect, [base], [base]);
+    expect(j.ok).toBe(false);
+    expect(j.reason).toMatch(/already/);
+  });
+  it('three.texonly: a bundle whose three is not patched refuses at apply and at the control, naming the property', async () => {
+    const a = ablationByName('three.texonly');
+    const w = createFakeWorld(FULL_WORLD);
+    delete (w.renderer as Record<string, unknown>).textureOnlySwitch;
+    delete (w.renderer as Record<string, unknown>).textureOnlyStats;
+    await expect(w.page.evaluate(a.apply)).rejects.toThrow(/renderer\.textureOnlySwitch is missing/);
+    await expect(w.page.evaluate(a.control.observe)).rejects.toThrow(/textureOnlyStats is missing/);
+  });
+  it('three.texonly: the row is a NEGATIVE delta of the modelled saving (the patch saves time), with a passing control', async () => {
+    const { records, ablations } = await record(FULL_WORLD, ['three.texonly']);
+    const a = analyze(records, ablations, { cycles: CYCLES, seed: 7 });
+    const row = a.ablations['three.texonly'];
+    expect(row.refused, JSON.stringify(row)).toBe(false);
+    expect(row.work!.deltaMs).toBeLessThan(-0.2); // 10+ draws at 0.01 saved each
+    expect(row.work!.ci95[1]).toBeLessThan(0);
+    expect(row.work!.verdict).toBe('improved');
+  });
+  it('judgeControl: rise needs base 0 everywhere and ablated above 0 everywhere', () => {
+    const rise = { kind: 'rise' } as const;
+    expect(judgeControl(rise, [0, 0], [3, 5]).ok).toBe(true);
+    expect(judgeControl(rise, [0, 0], [3, 0]).ok).toBe(false);
+    expect(judgeControl(rise, [0, 1], [3, 5]).ok).toBe(false);
+    expect(judgeControl(rise, [], [3]).ok).toBe(false);
+    expect(judgeControl(rise, [0], [Number.NaN]).ok).toBe(false);
   });
   it('judgeControl: zero, dropBy, empty and non-finite inputs', () => {
     const zero = { kind: 'zero' } as const;

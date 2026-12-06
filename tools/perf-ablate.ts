@@ -411,7 +411,7 @@ export function defaultDeps(log: (s: string) => void, ctx: DefaultDepsContext = 
 
 export async function main(argv: string[], deps?: PerfAblateDeps): Promise<number> {
   if (argv.includes('--list')) {
-    for (const a of ABLATIONS) console.log(`${a.name.padEnd(18)} ${a.describe}\n${' '.repeat(18)} control: ${a.control.quantity}, must ${a.control.expect.kind === 'zero' ? 'reach 0' : `drop by ${a.control.expect.frac * 100}%`}`);
+    for (const a of ABLATIONS) console.log(`${a.name.padEnd(18)} ${a.describe}\n${' '.repeat(18)} control: ${a.control.quantity}, must ${a.control.expect.kind === 'zero' ? 'reach 0' : a.control.expect.kind === 'rise' ? 'rise from 0' : `drop by ${a.control.expect.frac * 100}%`}`);
     return 0;
   }
   const log = (s: string): void => { console.error(s); };
