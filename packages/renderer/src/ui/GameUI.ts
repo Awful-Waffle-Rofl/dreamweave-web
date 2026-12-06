@@ -11796,10 +11796,19 @@ export class GameUI {
     return typeof g.x === 'number' && typeof g.y === 'number' ? { x: g.x, y: g.y } : null;
   }
 
+  /** Standalone DOM panels on the page body (DreamWeave's Quests & Pins window and Quest List) that take part in window snapping, by WindowID. */
+  private readonly snapPagePanels = new Map<number, () => HTMLElement | null>();
+
+  /** Lets a standalone page panel snap: `get` returns its root while it is open, else null. Registering again replaces the getter. */
+  registerSnapPagePanel(windowId: number, get: () => HTMLElement | null): void {
+    this.snapPagePanels.set(windowId, get);
+  }
+
   /** Every snappable window that is on screen right now, keyed by WindowID (the element list reclampFloatyWindowsToScreen walks). */
   private snapWindowElements(): Map<number, HTMLElement> {
     const out = new Map<number, HTMLElement>();
     const shown = (el: HTMLElement | null | undefined): el is HTMLElement => !!el && el.isConnected && el.style.display !== 'none';
+    for (const [id, get] of this.snapPagePanels) { const el = get(); if (shown(el)) out.set(id, el); }
     for (const inst of this.floatyChatInstances) if (inst.open && shown(inst.panelEl)) out.set(inst.def.windowId, inst.panelEl);
     if (shown(this.chatContainer)) out.set(MAIN_CHAT_WINDOW_ID, this.chatContainer);
     const panels = (this.hudContainer.querySelector('[data-panels-window-frame]') ?? this.screenContainer.querySelector('[data-panels-window-frame]'))

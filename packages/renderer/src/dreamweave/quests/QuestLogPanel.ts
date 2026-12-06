@@ -6,6 +6,8 @@
  */
 import { clampWindowPosition } from '../../ui/FloatyWindowModel.js';
 import { ZLayer, zLayer } from '../../ui/ZIndexRegistry.js';
+import type { WindowSnapHooks } from '../ui/snap/snapController.js';
+import { placePanel, wireSnapPanelDrag } from '../ui/snap/snapPanelDrag.js';
 import { LOG_EMPTY_TEXT, LOG_LOADING_TEXT, LOG_RETRY_TEXT, type LogRowView, type LogView } from './questLogPanelModel.js';
 import {
   DEFAULT_LIST_PREFS, LIST_EMPTY_TEXT, LIST_LOADING_TEXT, buildListView, type ListPrefs, type ListRowView, type ListTab, type ListView,
@@ -41,6 +43,10 @@ export interface QuestLogPanelDeps {
   saveSize?(s: { w: number; h: number }): void;
   /** The snap framework's say on a resize (adjustResize); the window takes the rect it returns. */
   adjustResize?(rect: { x: number; y: number; w: number; h: number }): { x: number; y: number; w: number; h: number };
+  /** The snap hooks for a title-bar drag (window 22); null or absent while snapping is off. */
+  snapHooks?(): WindowSnapHooks | null;
+  /** Where the snap layout puts this window at this size, or null when it has no layout entry. Read once, when the window opens. */
+  placeFor?(w: number, h: number): { x: number; y: number } | null;
 }
 
 function css(): string {
@@ -153,6 +159,8 @@ export class QuestLogPanel {
     this.listView = null;
     this.requestInitial();
     this.render(this.lastView ?? { loaded: false, page: 0, pages: 0, pageText: '', hasPrev: false, hasNext: false, rows: [] });
+    const at = this.deps.placeFor?.(root.offsetWidth || width, root.offsetHeight);
+    if (at) placePanel(root, at.x, at.y);
   }
 
   close(): void {
@@ -457,26 +465,10 @@ export class QuestLogPanel {
   }
 
   private wireDrag(handle: HTMLElement): void {
-    handle.addEventListener('mousedown', (ev) => {
-      const root = this.root;
-      const w = this.doc.defaultView;
-      if (!root || !w || (ev.target as HTMLElement).classList.contains('dwql-x')) return;
-      const r = root.getBoundingClientRect();
-      const offX = ev.clientX - r.left;
-      const offY = ev.clientY - r.top;
-      const move = (m: MouseEvent): void => {
-        const c = clampWindowPosition(m.clientX - offX, m.clientY - offY, r.width, r.height, w.innerWidth, w.innerHeight);
-        root.style.left = `${c.x}px`; root.style.top = `${c.y}px`; root.style.marginLeft = '0';
-      };
-      const up = (): void => {
-        w.removeEventListener('mousemove', move);
-        w.removeEventListener('mouseup', up);
-        const b = root.getBoundingClientRect();
-        this.deps.savePosition({ x: Math.round(b.left), y: Math.round(b.top) });
-      };
-      w.addEventListener('mousemove', move);
-      w.addEventListener('mouseup', up);
-      ev.preventDefault();
+    wireSnapPanelDrag({
+      doc: this.doc, handle, root: () => this.root, windowId: 22, hooks: () => this.deps.snapHooks?.() ?? null,
+      ignore: (t) => t.classList.contains('dwql-x'),
+      moved: (r) => this.deps.savePosition({ x: r.x, y: r.y }),
     });
   }
 }

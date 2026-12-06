@@ -1,0 +1,232 @@
+/**
+ * DreamWeave Quests & Pins window: the pure model (questsPinsModel.ts) - compact and expanded steps, segment states, the
+ * collapsed title, the Indicators section, the reward tooltip, the "Quest started" rules, saved choices and size limits.
+ */
+import { describe, expect, it } from 'vitest';
+import { PinFlag, type PinEntry } from '../packages/renderer/src/dreamweave/pins/pinWire.js';
+import { pinsPanelRows } from '../packages/renderer/src/dreamweave/pins/pinsPanelModel.js';
+import type { QuestStarted, TrackerQuest, TrackerStep } from '../packages/renderer/src/dreamweave/quests/questTracker.js';
+import type { TrackerState } from '../packages/renderer/src/dreamweave/quests/questTrackerStore.js';
+import { buildTrackerView } from '../packages/renderer/src/dreamweave/quests/questTrackerPanelModel.js';
+import { dropLegacyTrackerPosition } from '../packages/renderer/src/dreamweave/quests/questsPinsStorage.js';
+import { loadFloatyWindowStates, saveFloatyWindowState, QUEST_TRACKER_WINDOW_ID } from '../packages/renderer/src/ui/FloatyWindowModel.js';
+import {
+  QP_TITLE, QP_TOAST_MS, StartedNotices, buildIndicators, buildStepsView, clampQpSize, collapsedTitle, indicatorActions, kindPill, levelPill,
+  parseQpUi, pinSlotsToToggle, questsPinsBackgroundAlpha, rewardTip, startedSubline, stepsExpanded, visibleSteps, withoutLegacyPosition,
+} from '../packages/renderer/src/dreamweave/quests/questsPinsModel.js';
+
+function quest(over: Partial<TrackerQuest> = {}): TrackerQuest {
+  return {
+    hasQuest: true, exclusive: false, complete: false, cooldown: false, attributed: false, guideMissing: false, manualFinish: false, tier: 1,
+    currentStep: 0, availableAtUnix: 0, questId: 'Mite_Maze', title: 'Mite Maze', wikiUrl: '', attribution: '', levelMin: 0, levelMax: 0, kind: 'unknown',
+    reward: { status: 'unknown', random: false, varies: false, partial: false, lines: [] }, ...over,
+  };
+}
+const step = (over: Partial<TrackerStep> = {}): TrackerStep =>
+  ({ state: 'todo', optional: false, manual: false, markable: false, marked: false, earnsStamp: false, counter: null, npcWcid: null, text: 'Do a thing', ...over });
+const view = (q: Partial<TrackerQuest>, steps: TrackerStep[], pin: TrackerState['pin'] = null) =>
+  buildTrackerView({ quest: quest(q), steps, pin, serverNowUnix: 1000, skewSec: 0 }, false, 0);
+const FIVE = [
+  step({ state: 'done', text: 'one' }), step({ state: 'done', text: 'two' }), step({ state: 'current', text: 'three' }),
+  step({ state: 'todo', text: 'four' }), step({ state: 'hidden' }),
+];
+
+describe('steps: compact and expanded', () => {
+  it('compact shows only the current step, numbered by its position; the counts and progress text follow the wire order', () => {
+    const v = view({}, FIVE);
+    const s = buildStepsView(v, false);
+    expect([s.currentIndex, s.currentNumber, s.total, s.done, s.ahead]).toEqual([2, 3, 5, 2, 2]);
+    expect(s.progressText).toBe('Step 3 of 5');
+    expect(s.toggleText).toBe('Show all 5 steps (2 done, 2 ahead)');
+    const shown = visibleSteps(v, s, false);
+    expect(shown.map((x) => [x.index, x.number, x.row.text])).toEqual([[2, 3, 'three']]);
+  });
+  it('expanded lists every step in order with its wire index, and the link folds back', () => {
+    const v = view({}, FIVE);
+    const s = buildStepsView(v, true);
+    expect(s.toggleText).toBe('Hide steps');
+    expect(visibleSteps(v, s, true).map((x) => [x.index, x.number, x.row.mark])).toEqual([[0, 1, 'done'], [1, 2, 'done'], [2, 3, 'current'], [3, 4, 'todo'], [4, 5, 'hidden']]);
+  });
+  it('segments: one per step, done green, current gold, everything ahead (todo and hidden) outlined', () => {
+    expect(buildStepsView(view({}, FIVE), false).segments).toEqual(['done', 'done', 'current', 'ahead', 'ahead']);
+  });
+  it('with no step marked current the first unfinished step is the current one; a complete quest has none and says so', () => {
+    const noCurrent = view({ currentStep: null }, [step({ state: 'done' }), step({ state: 'todo' }), step({ state: 'todo' })]);
+    const s = buildStepsView(noCurrent, false);
+    expect([s.currentIndex, s.progressText, s.ahead]).toEqual([1, 'Step 2 of 3', 1]);
+    expect(s.segments).toEqual(['done', 'current', 'ahead']);
+    const complete = view({ complete: true }, [step({ state: 'done' }), step({ state: 'done' })]);
+    const c = buildStepsView(complete, false);
+    expect([c.currentIndex, c.progressText, c.segments]).toEqual([-1, 'All 2 steps done', ['done', 'done']]);
+    expect(visibleSteps(complete, c, false)).toEqual([]);
+  });
+  it('a hidden step keeps today\'s rule: its text is "?" with no controls, wherever it sits', () => {
+    const v = view({}, [step({ state: 'hidden', text: 'secret', markable: true, marked: true })]);
+    expect(v.rows[0]).toMatchObject({ mark: 'hidden', text: '?', markable: false, marked: false });
+  });
+  it('stepsExpanded: the expansion is for ONE quest id, so a different tracked quest is compact again', () => {
+    expect(stepsExpanded({ stepsFor: 'Mite_Maze' }, 'Mite_Maze')).toBe(true);
+    expect(stepsExpanded({ stepsFor: 'Mite_Maze' }, 'Other')).toBe(false);
+    expect(stepsExpanded({ stepsFor: '' }, '')).toBe(false);
+  });
+});
+
+describe('collapsed title', () => {
+  it('"<quest title>  ·  <cur> of <total>", the bare title with no steps, "Quests & Pins" with no quest', () => {
+    expect(collapsedTitle(view({}, FIVE))).toBe('Mite Maze  ·  3 of 5');
+    expect(collapsedTitle(view({}, []))).toBe('Mite Maze');
+    expect(collapsedTitle(buildTrackerView(null, false, 0))).toBe(QP_TITLE);
+    expect(collapsedTitle(buildTrackerView(null, true, 0))).toBe(QP_TITLE);
+    expect(QP_TITLE).toBe('Quests & Pins');
+  });
+  it('a complete quest reads total of total', () => {
+    expect(collapsedTitle(view({ complete: true }, [step({ state: 'done' }), step({ state: 'done' })]))).toBe('Mite Maze  ·  2 of 2');
+  });
+});
+
+describe('header pills and the reward tooltip', () => {
+  it('Lv pill is omitted at 0; the kind pill is omitted when unknown', () => {
+    expect([levelPill(0), levelPill(40), kindPill('unknown'), kindPill('daily'), kindPill('once'), kindPill('repeatable')]).toEqual([null, 'Lv 40+', null, 'Daily', 'Once', 'Repeatable']);
+  });
+  it('reward tooltip text per status', () => {
+    const base = { random: false, varies: false, partial: false };
+    expect(rewardTip({ ...base, status: 'pending', lines: [] })).toEqual({ header: 'Reward', lines: ['Working out the reward...'], dim: false });
+    expect(rewardTip({ ...base, status: 'derived', lines: ['30,000,000 XP', 'Empyrean Sword'] })).toEqual({ header: 'Reward', lines: ['30,000,000 XP', 'Empyrean Sword'], dim: false });
+    expect(rewardTip({ ...base, status: 'unknown', lines: [] })).toEqual({ header: 'Reward', lines: ['Reward not listed - see the wiki'], dim: true });
+    // derived with nothing to show is never "no reward": it reads as unknown.
+    expect(rewardTip({ ...base, status: 'derived', lines: [] }).dim).toBe(true);
+  });
+});
+
+describe('indicators', () => {
+  const pin = (over: Partial<PinEntry> = {}): PinEntry => ({ slot: 1, flags: 0, cellId: 0xa9b40001, x: 100, y: 100, z: 50, realmId: 0, label: 'Camp', place: '', ...over });
+  const rows = (entries: PinEntry[]) => pinsPanelRows(entries, true, { x: 0, y: 0, z: 0 }, false);
+  const withPin = view({}, FIVE, { mode: 'beam', gated: false, routeWaypoint: false, otherRealm: false, cellId: 1, x: 1, y: 1, z: 1, realmId: 0, label: 'Greeter', place: '' });
+
+  it('the quest pin row comes first, then each used pin slot; empty slots are not listed; header counts shown/total', () => {
+    const ind = buildIndicators(withPin, false, rows([pin({ slot: 2, label: 'Home' }), pin({ slot: 4, flags: PinFlag.Hidden, label: 'Far' })]), true);
+    expect(ind.rows.map((r) => [r.kind, r.slot, r.label])).toEqual([['quest', 0, 'Quest: Mite Maze'], ['pin', 2, 'Home'], ['pin', 4, 'Far']]);
+    expect([ind.shown, ind.total, ind.headerText]).toEqual([2, 3, 'Indicators  2/3 shown']);
+    expect(ind.allText).toBe('Show all'); // not everything is shown
+    expect(ind.rows[0].where).toBe('Pin: Greeter');
+  });
+  it('the quest pin eye follows the saved hide choice and counts', () => {
+    const hidden = buildIndicators(withPin, true, [], true);
+    expect([hidden.rows[0].hidden, hidden.shown, hidden.total, hidden.headerText, hidden.allText]).toEqual([true, 0, 1, 'Indicators  0/1 shown', 'Show all']);
+    const shown = buildIndicators(withPin, false, [], true);
+    expect([shown.shown, shown.total, shown.allText]).toEqual([1, 1, 'Hide all']);
+  });
+  it('a quest with no pin says "No marker for this step", has no eye and is not counted', () => {
+    const ind = buildIndicators(view({}, FIVE, null), false, rows([pin()]), true);
+    expect(ind.rows[0]).toMatchObject({ kind: 'quest', where: 'No marker for this step', noMarker: true });
+    expect(indicatorActions(ind.rows[0])).toEqual([]);
+    expect([ind.shown, ind.total]).toEqual([1, 1]);
+  });
+  it('an unreachable pin shows its reason and is flagged', () => {
+    const u = view({}, FIVE, { mode: 'unreachable', gated: false, routeWaypoint: false, otherRealm: false, cellId: 0, x: 0, y: 0, z: 0, realmId: 0, label: '', place: '' });
+    const ind = buildIndicators(u, false, [], true);
+    expect([ind.rows[0].where, ind.rows[0].unreachable]).toEqual(['Not reachable from here', true]);
+  });
+  it('no quest tracked: pins only; pins off: the quest row only and the off flag; nothing at all: no toggle', () => {
+    const none = buildTrackerView(null, false, 0);
+    expect(buildIndicators(none, false, rows([pin()]), true).rows.map((r) => r.kind)).toEqual(['pin']);
+    const off = buildIndicators(withPin, false, rows([pin()]), false);
+    expect([off.rows.map((r) => r.kind), off.pinsOff]).toEqual([['quest'], true]);
+    const empty = buildIndicators(none, false, [], true);
+    expect([empty.total, empty.allText, empty.headerText]).toEqual([0, null, 'Indicators  0/0 shown']);
+  });
+  it('row actions: a player pin has eye, rename and clear; a quest-flag pin eye and lock; the quest pin the eye only', () => {
+    const ind = buildIndicators(withPin, false, rows([pin({ slot: 1 }), pin({ slot: 2, flags: PinFlag.Quest })]), true);
+    expect(ind.rows.map(indicatorActions)).toEqual([['eye'], ['eye', 'rename', 'clear'], ['eye', 'lock']]);
+  });
+  it('Hide all / Show all: the player slots whose state differs, and the label flips when everything is shown', () => {
+    const ind = buildIndicators(withPin, false, rows([pin({ slot: 1 }), pin({ slot: 2, flags: PinFlag.Hidden })]), true);
+    expect(pinSlotsToToggle(ind.rows, true)).toEqual([1]);
+    expect(pinSlotsToToggle(ind.rows, false)).toEqual([2]);
+    const all = buildIndicators(withPin, false, rows([pin({ slot: 1 })]), true);
+    expect(all.allText).toBe('Hide all');
+  });
+});
+
+describe('Quest started notices', () => {
+  const started = (id: string, over: Partial<QuestStarted> = {}): QuestStarted => ({ questId: id, title: `T ${id}`, levelMin: 12, kind: 'daily', ...over });
+
+  it('a started quest gives a toast for 12 s and a Just started row', () => {
+    const n = new StartedNotices();
+    n.onStarted(started('a'), '', 1000);
+    expect(n.row()?.questId).toBe('a');
+    expect(n.toast(1000 + QP_TOAST_MS - 1)?.questId).toBe('a');
+    expect(n.toast(1000 + QP_TOAST_MS)).toBeNull(); // auto-dismissed at 12 s
+    expect(n.row()?.questId).toBe('a'); // the row stays until tracked, dismissed or replaced
+    expect(QP_TOAST_MS).toBe(12000);
+  });
+  it('never for the tracked quest', () => {
+    const n = new StartedNotices();
+    n.onStarted(started('a'), 'a', 0);
+    expect([n.row(), n.toast(0)]).toEqual([null, null]);
+  });
+  it('a newer one replaces the older row and toast', () => {
+    const n = new StartedNotices();
+    n.onStarted(started('a'), '', 0);
+    n.onStarted(started('b'), '', 5);
+    expect([n.row()?.questId, n.toast(6)?.questId]).toEqual(['b', 'b']);
+  });
+  it('tracking the quest clears the row and the toast for good', () => {
+    const n = new StartedNotices();
+    n.onStarted(started('a'), '', 0);
+    n.sync('b'); // another quest tracked: nothing changes
+    expect(n.row()?.questId).toBe('a');
+    n.sync('a');
+    expect([n.row(), n.toast(1)]).toEqual([null, null]);
+    n.sync(''); // untracked again: it does not come back
+    expect(n.row()).toBeNull();
+  });
+  it('dismissing the toast leaves the row, dismissing the row leaves nothing; an empty id is ignored', () => {
+    const n = new StartedNotices();
+    n.onStarted(started('a'), '', 0);
+    n.dismissToast();
+    expect([n.toast(1), n.row()?.questId]).toEqual([null, 'a']);
+    n.dismissRow();
+    expect(n.row()).toBeNull();
+    n.onStarted(started(''), '', 0);
+    expect(n.row()).toBeNull();
+  });
+  it('the second line is "Lv N+" then the kind when known', () => {
+    expect(startedSubline({ levelMin: 12, kind: 'daily' })).toBe('Lv 12+  Daily');
+    expect(startedSubline({ levelMin: 0, kind: 'once' })).toBe('Once');
+    expect(startedSubline({ levelMin: 5, kind: 'unknown' })).toBe('Lv 5+');
+    expect(startedSubline({ levelMin: 0, kind: 'unknown' })).toBe('');
+  });
+});
+
+describe('saved choices, size and opacity', () => {
+  it('parseQpUi reads defensively; the indicators default open', () => {
+    expect(parseQpUi('{"closed":true,"collapsed":true,"indicatorsOpen":false,"stepsFor":"q"}')).toEqual({ closed: true, collapsed: true, indicatorsOpen: false, stepsFor: 'q' });
+    expect(parseQpUi('{"closed":"yes","stepsFor":7}')).toEqual({ closed: false, collapsed: false, indicatorsOpen: true, stepsFor: '' });
+    expect(parseQpUi('{"closed":true,"collapsed":false}')).toEqual({ closed: true, collapsed: false, indicatorsOpen: true, stepsFor: '' }); // a choice the old tracker saved
+    expect(parseQpUi('not json')).toEqual({ closed: false, collapsed: false, indicatorsOpen: true, stepsFor: '' });
+    expect(parseQpUi(null)).toEqual({ closed: false, collapsed: false, indicatorsOpen: true, stepsFor: '' });
+  });
+  it('size: width 290..460 (default 340), height from 140, never past the screen', () => {
+    expect(clampQpSize(100, 50, 1920, 1080)).toEqual({ w: 290, h: 140 });
+    expect(clampQpSize(900, 5000, 1920, 1080)).toEqual({ w: 460, h: 1080 });
+    expect(clampQpSize(340, 300, 1920, 1080)).toEqual({ w: 340, h: 300 });
+    expect(clampQpSize(Number.NaN, Number.NaN, 1920, 1080)).toEqual({ w: 340, h: 140 });
+    expect(clampQpSize(450, 200, 400, 600).w).toBe(400);
+  });
+  it('the background alpha comes from one function and is opaque for now', () => {
+    expect(questsPinsBackgroundAlpha()).toBe(1);
+  });
+  it('the legacy tracker position is dropped once per character and a size survives; a later position is the new window\'s own', () => {
+    const store = new Map<string, string>();
+    const storage = { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => { store.set(k, v); } };
+    saveFloatyWindowState(storage, 'A:Bob', QUEST_TRACKER_WINDOW_ID, { x: 900, y: 150, w: 400 });
+    expect(withoutLegacyPosition({ x: 1, y: 2, w: 3, h: 4 })).toEqual({ w: 3, h: 4 });
+    expect(dropLegacyTrackerPosition(storage, 'A:Bob')).toBe(true);
+    expect(loadFloatyWindowStates(storage, 'A:Bob')[QUEST_TRACKER_WINDOW_ID]).toEqual({ w: 400 });
+    saveFloatyWindowState(storage, 'A:Bob', QUEST_TRACKER_WINDOW_ID, { x: 10, y: 20, w: 340 });
+    expect(dropLegacyTrackerPosition(storage, 'A:Bob')).toBe(false); // once only
+    expect(loadFloatyWindowStates(storage, 'A:Bob')[QUEST_TRACKER_WINDOW_ID]).toEqual({ x: 10, y: 20, w: 340 });
+    expect(dropLegacyTrackerPosition(storage, 'A:Other')).toBe(true); // another character: nothing stored, flag set
+  });
+});

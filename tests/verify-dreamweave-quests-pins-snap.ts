@@ -1,0 +1,119 @@
+/**
+ * DreamWeave Quests & Pins and Quest List snapping: window 21's default dock above the chat (and for characters whose saved
+ * layout predates it), both standalone panels registered with GameUI so they appear in the snap rects and take applied positions.
+ */
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { mountGameUI, type GameUIFixture } from './_harness/gameui.js';
+import { SnapController, type SnapControllerDeps } from '../packages/renderer/src/dreamweave/ui/snap/snapController.ts';
+import {
+  QUESTS_PINS_WINDOW_ID, SNAPPABLE_WINDOW_IDS, defaultLayout, parseUiLayout, resolveLayout, type Rect,
+} from '../packages/renderer/src/dreamweave/ui/snap/snapModel.ts';
+import { QUEST_LOG_WINDOW_ID, QUEST_TRACKER_WINDOW_ID } from '../packages/renderer/src/ui/FloatyWindowModel.js';
+
+const S = { w: 1024, h: 768 };
+const CHAT: Rect = { x: 0, y: 568, w: 410, h: 200 };
+const QP: Rect = { x: 500, y: 100, w: 340, h: 180 };
+/** A layout saved before window 21 existed: it names other windows and never 21. */
+const OLD_LAYOUT = '{"v":1,"windows":{"14":{"h":"right","v":"top","dx":0,"dy":0}}}';
+
+function make(rects: Record<number, Rect>, fallbacks: Record<number, { x: number; y: number }> = {}) {
+  const saves: string[] = [];
+  const applied: Array<Map<number, { x: number; y: number }>> = [];
+  const deps: SnapControllerDeps = {
+    screen: () => S,
+    rects: () => new Map(Object.entries(rects).map(([k, v]) => [Number(k), v] as [number, Rect])),
+    fallback: (id) => fallbacks[id] ?? null,
+    applyPositions: (p) => { applied.push(new Map(p)); },
+    clearGeometry: () => {},
+    showGuides: () => {},
+    save: (j) => { saves.push(j); },
+  };
+  return { c: new SnapController(deps), saves, applied };
+}
+
+describe('window 21 default dock', () => {
+  it('21 and 22 are snappable, and the default layout docks 21 directly above the chat (window 8), left-aligned', () => {
+    expect(SNAPPABLE_WINDOW_IDS).toContain(QUEST_TRACKER_WINDOW_ID);
+    expect(SNAPPABLE_WINDOW_IDS).toContain(QUEST_LOG_WINDOW_ID);
+    expect(QUESTS_PINS_WINDOW_ID).toBe(QUEST_TRACKER_WINDOW_ID);
+    expect(defaultLayout().windows.get(21)).toEqual({ to: 8, edge: 'top', align: 'left' });
+    const sizes = new Map([[8, { w: CHAT.w, h: CHAT.h }], [21, { w: 340, h: 180 }]]);
+    const pos = resolveLayout(defaultLayout(), sizes, new Map(), S);
+    expect(pos.get(8)).toEqual({ x: 0, y: 568 });
+    expect(pos.get(21)).toEqual({ x: 0, y: 568 - 180 }); // its bottom edge on the chat's top edge, left edges flush
+  });
+  it('a taller window keeps its bottom on the chat: the top moves up', () => {
+    const sizes = new Map([[8, { w: CHAT.w, h: CHAT.h }], [21, { w: 340, h: 300 }]]);
+    expect(resolveLayout(defaultLayout(), sizes, new Map(), S).get(21)).toEqual({ x: 0, y: 568 - 300 });
+  });
+  it('a character with no saved layout at all gets the default dock', () => {
+    const t = make({ 8: CHAT, 21: QP });
+    t.c.onLayoutLoaded(null);
+    expect(parseUiLayout(t.saves[0])!.windows.get(21)).toEqual({ to: 8, edge: 'top', align: 'left' });
+    expect(t.applied.at(-1)!.get(21)).toEqual({ x: 0, y: 568 - QP.h });
+  });
+  it('a saved layout from before window 21 (no entry, no stored position) docks it above the chat when it loads', () => {
+    const t = make({ 8: CHAT, 21: QP });
+    t.c.onLayoutLoaded(OLD_LAYOUT);
+    expect(t.applied.at(-1)!.get(21)).toEqual({ x: 0, y: 568 - QP.h });
+    expect(t.c.placeFor(21, 340, 180)).toEqual({ x: 0, y: 568 - 180 });
+    // The default lives in memory until the next save, which then carries it.
+    t.c.drop(14, { x: 800, y: 0, w: 150, h: 150 }, false);
+    expect(parseUiLayout(t.saves.at(-1)!)!.windows.get(21)).toEqual({ to: 8, edge: 'top', align: 'left' });
+  });
+  it('a player who placed it (a stored position) keeps it where they put it', () => {
+    const t = make({ 8: CHAT, 21: QP }, { 21: { x: 500, y: 100 } });
+    t.c.onLayoutLoaded(OLD_LAYOUT);
+    expect(t.applied.at(-1)!.has(21)).toBe(false);
+    expect(t.c.placeFor(21, 340, 180)).toBeNull();
+  });
+  it('a layout that already has an entry for 21 is used as saved', () => {
+    const t = make({ 8: CHAT, 21: QP });
+    t.c.onLayoutLoaded('{"v":1,"windows":{"21":{"h":"right","v":"top","dx":10,"dy":20}}}');
+    expect(t.applied.at(-1)!.get(21)).toEqual({ x: 1024 - 340 - 10, y: 20 });
+  });
+  it('dropping it unsnapped this session is not undone by a layout that arrives afterwards', () => {
+    const t = make({ 8: CHAT, 21: QP });
+    t.c.drop(21, { x: 600, y: 300, w: 340, h: 180 }, true); // Alt: no snap
+    t.c.onLayoutLoaded(OLD_LAYOUT);
+    expect(t.c.placeFor(21, 340, 180)).toBeNull();
+  });
+  it('a resize through adjustResize keeps a docked window on the chat: growing taller moves the top up', () => {
+    const t = make({ 8: CHAT, 21: { x: 0, y: 388, w: 340, h: 180 } });
+    t.c.onLayoutLoaded(OLD_LAYOUT);
+    const r = t.c.adjustResize(21, { x: 0, y: 328, w: 400, h: 240 });
+    expect(r).toEqual({ x: 0, y: 568 - 240, w: 400, h: 240 });
+  });
+});
+
+describe('GameUI takes the two standalone panels into the snap set', () => {
+  let H: GameUIFixture;
+  beforeEach(async () => {
+    H = await mountGameUI({ size: { innerWidth: 1024, innerHeight: 768 } });
+  });
+  afterEach(() => { H.teardown(); });
+
+  it('a registered panel is in snapWindowRects while it is on the page, and gone when it closes', () => {
+    const doc = H.win.document;
+    let el: HTMLElement | null = null;
+    H.ui.registerSnapPagePanel(21, () => el);
+    expect((H.ui.snapWindowRects() as Map<number, Rect>).has(21)).toBe(false);
+    const made = doc.createElement('div');
+    Object.assign(made.style, { position: 'fixed', left: '30px', top: '40px', width: '340px', height: '180px' });
+    doc.body.appendChild(made);
+    el = made;
+    expect((H.ui.snapWindowRects() as Map<number, Rect>).get(21)).toEqual({ x: 30, y: 40, w: 340, h: 180 });
+    made.remove();
+    expect((H.ui.snapWindowRects() as Map<number, Rect>).has(21)).toBe(false);
+  });
+  it('applySnapPositions moves a registered panel (clearing its right and bottom anchors) and stores the position', () => {
+    const doc = H.win.document;
+    const el = doc.createElement('div');
+    Object.assign(el.style, { position: 'fixed', left: '0px', bottom: '220px', width: '340px', height: '180px' });
+    doc.body.appendChild(el);
+    H.ui.registerSnapPagePanel(21, () => el);
+    H.ui.applySnapPositions(new Map([[21, { x: 0, y: 388 }]]));
+    expect([el.style.left, el.style.top, el.style.bottom]).toEqual(['0px', '388px', '']);
+    expect(H.ui.storedWindowPosition(21)).toEqual({ x: 0, y: 388 });
+  });
+});
