@@ -4,7 +4,7 @@
  * The contract is frozen in the ACE repo at Docs/WebClient/quest-tracker-v1.md:
  *  - C2S 0x4457000C QuestTrackerSubscribe: u32 version, u32 flags (0);
  *  - S2C 0x4457000D QuestTrackerUpdate: a 12-byte header, then a body by kind (0 Tracker, 1 Log, 2 Disabled);
- *  - C2S 0x4457000E QuestTrackerRequest: u32 version, u8 op (1 Track, 2 Untrack, 3 Random, 4 Log, 5 Done), u8 reserved, u16 page, string questId.
+ *  - C2S 0x4457000E QuestTrackerRequest: u32 version, u8 op (1 Track, 2 Untrack, 3 Random, 4 Log, 5 Done, 6 MarkStep, 7 UnmarkStep), u8 reserved, u16 page, string questId.
  * ClientConnection delivers every message it does not know as a generic 'message' event
  * ({ type: 'direct', opcode, payload } with the opcode consumed), so the parser takes the payload only.
  *
@@ -63,6 +63,10 @@ export interface TrackerStep {
   state: StepState;
   optional: boolean;
   manual: boolean;
+  /** Step flags bit4: the server would accept op 6 (MarkStep) for this step now. Old servers never set it; never set on a Hidden step. */
+  markable: boolean;
+  /** Step flags bit5: the step is done because the player marked it, so op 7 (UnmarkStep) may be offered. Never set on a Hidden step. */
+  marked: boolean;
   /** Present only when the Counter flag was set. */
   counter: { have: number; need: number } | null;
   /** Unsigned 32-bit wcid; present only when the Npc flag was set. */
@@ -110,13 +114,17 @@ export type QuestTrackerErrorReason = 'too_short' | 'version' | 'kind' | 'count'
 export interface QuestTrackerError { reason: QuestTrackerErrorReason; detail: string }
 export type QuestTrackerParse = { ok: true; msg: QuestTrackerUpdate } | { ok: false; error: QuestTrackerError };
 
-export type QuestTrackerOp = 1 | 2 | 3 | 4 | 5;
+export type QuestTrackerOp = 1 | 2 | 3 | 4 | 5 | 6 | 7;
 export const OP_TRACK = 1;
 export const OP_UNTRACK = 2;
 export const OP_RANDOM = 3;
 export const OP_LOG = 4;
 /** Finishes the tracked guide when its completion is manual. Send it only while the quest block's ManualFinish flag is set: an old server drops it. */
 export const OP_DONE = 5;
+/** Marks one step done by hand: `page` carries the zero-based step index, `questId` the tracked quest. Send it only for a step whose Markable flag (bit4) is set: an old server drops it. */
+export const OP_MARK_STEP = 6;
+/** Takes a player's mark off one step: same fields as op 6. Send it only for a step whose Marked flag (bit5) is set. */
+export const OP_UNMARK_STEP = 7;
 
 /** The C2S Subscribe body (without the opcode): u32 version, u32 flags 0, little-endian. */
 export function buildSubscribe(version = QUEST_TRACKER_VERSION): Uint8Array {
@@ -276,6 +284,7 @@ function parseTracker(dv: DataView, bytes: Uint8Array, count: number, serverNowU
     const hidden = state === 'hidden';
     steps.push({
       state, optional: (flags & 2) !== 0, manual: (flags & 4) !== 0,
+      markable: !hidden && (flags & 16) !== 0, marked: !hidden && (flags & 32) !== 0,
       counter: hidden ? null : counter, npcWcid: hidden ? null : npcWcid, text: hidden ? '' : text,
     });
     pos = sp.end;

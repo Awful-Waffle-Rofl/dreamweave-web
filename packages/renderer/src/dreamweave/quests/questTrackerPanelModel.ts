@@ -13,6 +13,8 @@ export const TRACKER_GUIDE_MISSING_TEXT = 'This quest has no step guide yet.';
 export const TRACKER_COMPLETE_TEXT = 'Complete';
 export const TRACKER_HIDDEN_STEP_TEXT = '?';
 export const TRACKER_MARK_COMPLETE_TEXT = 'Mark complete';
+export const TRACKER_MARK_STEP_TEXT = 'Mark done';
+export const TRACKER_UNMARK_STEP_TEXT = 'Unmark';
 
 export type TrackerMode = 'disabled' | 'empty' | 'quest';
 export type TrackerMark = 'done' | 'current' | 'todo' | 'hidden';
@@ -25,6 +27,10 @@ export interface TrackerRowView {
   counterText: string | null;
   optional: boolean;
   manual: boolean;
+  /** The server would accept "Mark done" for this step now (never on a hidden step). */
+  markable: boolean;
+  /** The player marked this step, so "Unmark" may be offered (never on a hidden step). */
+  marked: boolean;
 }
 
 export interface TrackerView {
@@ -128,6 +134,8 @@ export function buildTrackerView(state: TrackerState | null, disabled: boolean, 
       counterText: s.counter && mark !== 'hidden' ? `${s.counter.have} / ${s.counter.need}` : null,
       optional: s.optional,
       manual: s.manual,
+      markable: mark !== 'hidden' && s.markable,
+      marked: mark !== 'hidden' && s.marked,
     };
   });
   return {

@@ -12,7 +12,7 @@
  *  - wireQuestTrackerSession(): the main.ts call sites (login complete, teardown, events) behind the edition gate.
  */
 import {
-  OP_DONE, OP_LOG, OP_RANDOM, OP_TRACK, OP_UNTRACK, QUEST_TRACKER_REQUEST, QUEST_TRACKER_SUBSCRIBE, QUEST_TRACKER_UPDATE, QUEST_TRACKER_VERSION,
+  OP_DONE, OP_LOG, OP_MARK_STEP, OP_RANDOM, OP_TRACK, OP_UNMARK_STEP, OP_UNTRACK, QUEST_TRACKER_REQUEST, QUEST_TRACKER_SUBSCRIBE, QUEST_TRACKER_UPDATE, QUEST_TRACKER_VERSION,
   buildRequest, buildSubscribe, parseQuestTrackerUpdate, type QuestTrackerOp,
 } from './questTracker.js';
 import { buildOpcodeMessage } from './feedMessage.js';
@@ -88,6 +88,10 @@ export class QuestTrackerFeed {
   untrack(): boolean { return this.request(OP_UNTRACK, 0, ''); }
   /** Finish the tracked guide by hand (op 5). Only while the quest's ManualFinish flag is set. The reply is a Tracker update. */
   done(): boolean { return this.request(OP_DONE, 0, ''); }
+  /** Mark one step done by hand (op 6; `stepIndex` is the zero-based step). Only for a step whose Markable flag is set. The reply is a Tracker update. */
+  markStep(stepIndex: number, questId: string): boolean { return this.request(OP_MARK_STEP, stepIndex, questId); }
+  /** Take the player's mark off one step (op 7). Only for a step whose Marked flag is set. The reply is a Tracker update. */
+  unmarkStep(stepIndex: number, questId: string): boolean { return this.request(OP_UNMARK_STEP, stepIndex, questId); }
   /** Ask the server to pick a quest. The reply is a Tracker update. */
   random(): boolean { return this.request(OP_RANDOM, 0, ''); }
   /** Ask for a zero-based page of the quest log. The reply is a Log update. */

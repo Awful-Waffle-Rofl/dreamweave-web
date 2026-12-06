@@ -9853,6 +9853,8 @@ async function main() {
   const questTrackerPanel = new QuestTrackerPanel(document, document.body, {
     untrack: () => { questTrackerFeed.untrack(); },
     done: () => questTrackerFeed.done(),
+    markStep: (i, id) => questTrackerFeed.markStep(i, id),
+    unmarkStep: (i, id) => questTrackerFeed.unmarkStep(i, id),
     random: () => { questTrackerFeed.random(); },
     openLog: () => { if (!questLogPanel.isOpen) questLogPanel.open(); },
     openUrl: (url) => { openWikiUrl(url, window); },

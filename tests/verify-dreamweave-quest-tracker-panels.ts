@@ -11,7 +11,7 @@ import {
   ON_COOLDOWN_TEXT, openWikiUrl, parseTrackerUi, safeWikiUrl, trackerAutoShows, type TrackerUiState,
 } from '../packages/renderer/src/dreamweave/quests/questTrackerPanelModel.js';
 import { LOG_LOADING_TEXT, LOG_RETRY_TEXT, buildLogView, levelRangeText, logBadges } from '../packages/renderer/src/dreamweave/quests/questLogPanelModel.js';
-import { DONE_TIMEOUT_MS, QUEST_TRACKER_ROOT_ID, QuestTrackerPanel, type QuestTrackerPanelDeps } from '../packages/renderer/src/dreamweave/quests/QuestTrackerPanel.js';
+import { DONE_TIMEOUT_MS, STEP_MARK_TIMEOUT_MS, QUEST_TRACKER_ROOT_ID, QuestTrackerPanel, type QuestTrackerPanelDeps } from '../packages/renderer/src/dreamweave/quests/QuestTrackerPanel.js';
 import { QUEST_LOG_ROOT_ID, QuestLogPanel } from '../packages/renderer/src/dreamweave/quests/QuestLogPanel.js';
 import {
   CLIENT_ACTION_INPUT_MAP, CLIENT_KEYBIND_ACTIONS, PINS_PANEL_ACTION, PIN_TARGET_ACTION, QUEST_LOG_ACTION, QUEST_TRACKER_ACTION,
@@ -33,7 +33,7 @@ function quest(over: Partial<TrackerQuest> = {}): TrackerQuest {
   };
 }
 function step(over: Partial<TrackerStep> = {}): TrackerStep {
-  return { state: 'todo', optional: false, manual: false, counter: null, npcWcid: null, text: 'Do a thing', ...over };
+  return { state: 'todo', optional: false, manual: false, markable: false, marked: false, counter: null, npcWcid: null, text: 'Do a thing', ...over };
 }
 function tstate(q: Partial<TrackerQuest>, steps: TrackerStep[]): TrackerState {
   return { quest: quest(q), steps, pin: null, serverNowUnix: SERVER_NOW, skewSec: SKEW };
@@ -194,15 +194,18 @@ describe('QuestTrackerPanel DOM', () => {
     const urls: string[] = [];
     let doneSends = 0;
     let doneResult = true;
+    let stepResult = true;
+    const stepCalls: string[] = [];
     let ui: TrackerUiState = over.ui ?? { closed: false, collapsed: false };
     const saves: TrackerUiState[] = [];
     const panel = new QuestTrackerPanel(doc, doc.body, {
-      untrack: () => calls.push('untrack'), done: () => { calls.push('done'); doneSends++; return doneResult; }, random: () => calls.push('random'), openLog: () => calls.push('log'), openUrl: (u) => urls.push(u),
+      untrack: () => calls.push('untrack'), done: () => { calls.push('done'); doneSends++; return doneResult; },
+      markStep: (i, id) => { stepCalls.push(`mark ${i} ${id}`); return stepResult; }, unmarkStep: (i, id) => { stepCalls.push(`unmark ${i} ${id}`); return stepResult; }, random: () => calls.push('random'), openLog: () => calls.push('log'), openUrl: (u) => urls.push(u),
       dockBottom: () => 140, loadPosition: () => null, savePosition: () => {}, loadUi: () => ({ ...ui }),
       saveUi: (s) => { ui = { ...s }; saves.push({ ...s }); }, loadPinHidden: () => false, savePinHidden: () => {}, isDisabled: () => false, ...over,
     });
     const root = () => doc.getElementById(QUEST_TRACKER_ROOT_ID);
-    return { doc, panel, calls, urls, saves, root, doneSends: () => doneSends, failDone: () => { doneResult = false; } };
+    return { doc, panel, calls, urls, saves, root, doneSends: () => doneSends, failDone: () => { doneResult = false; }, stepCalls, failStep: () => { stepResult = false; } };
   }
   const questView = (q: Partial<TrackerQuest> = {}, steps: TrackerStep[] = [step({ state: 'current', text: 'Find the lever', counter: { have: 7, need: 10 } })]) =>
     buildTrackerView(tstate(q, steps), false, NOW_MS);
@@ -330,6 +333,103 @@ describe('QuestTrackerPanel DOM', () => {
     click(btn(root()!, 'Mark complete'));
     expect(doneSends()).toBe(1);
     expect((btn(root()!, 'Mark complete') as HTMLButtonElement).disabled).toBe(false);
+  });
+  it('the model passes Markable and Marked through, and clears both on a hidden row', () => {
+    const v = buildTrackerView(tstate({}, [
+      step({ state: 'current', markable: true }), step({ state: 'done', marked: true }), step({ state: 'todo' }),
+      step({ state: 'hidden', markable: true, marked: true }),
+    ]), false, NOW_MS);
+    expect(v.rows.map((r) => [r.markable, r.marked])).toEqual([[true, false], [false, true], [false, false], [false, false]]);
+  });
+  it('Mark done shows only on a Markable step, Unmark only on a Marked one, never on a hidden step or an old server', async () => {
+    const { panel, root } = await make();
+    panel.update(0, 1, () => questView({}, [step({ state: 'current', text: 'a' }), step({ state: 'todo', text: 'b' })]));
+    expect(btn(root()!, 'Mark done')).toBeNull();
+    expect(btn(root()!, 'Unmark')).toBeNull();
+    panel.update(0, 2, () => questView({}, [
+      step({ state: 'current', text: 'a', markable: true }), step({ state: 'done', text: 'b', marked: true }), step({ state: 'hidden', markable: true, marked: true }),
+    ]));
+    const rows = [...root()!.querySelectorAll('.dwqt-step')];
+    expect([...rows[0].querySelectorAll('button')].map((b) => b.textContent)).toEqual(['Mark done']);
+    expect([...rows[1].querySelectorAll('button')].map((b) => b.textContent)).toEqual(['Unmark']);
+    expect(rows[2].querySelectorAll('button').length).toBe(0);
+  });
+  it('a Mark done click sends once with the step index and quest id, holds every step control disabled until the next update', async () => {
+    const { panel, root, stepCalls } = await make();
+    const view = () => questView({}, [step({ state: 'done', marked: true }), step({ state: 'current', markable: true }), step({ state: 'todo', markable: true })]);
+    panel.update(0, 1, view);
+    const b = btn(root()!, 'Mark done') as HTMLButtonElement;
+    click(b);
+    expect(stepCalls).toEqual(['mark 1 Mite_Maze']);
+    const all = [...root()!.querySelectorAll('.dwqt-step-btn')] as HTMLButtonElement[];
+    expect(all.length).toBe(3);
+    expect(all.every((x) => x.disabled)).toBe(true);
+    click(all[0]); click(all[2]); // disabled buttons do not fire
+    panel.update(16, 1, view); // no reply yet
+    expect(stepCalls.length).toBe(1);
+    panel.update(32, 2, view); // the reply
+    expect(([...root()!.querySelectorAll('.dwqt-step-btn')] as HTMLButtonElement[]).every((x) => !x.disabled)).toBe(true);
+    click(btn(root()!, 'Unmark'));
+    expect(stepCalls).toEqual(['mark 1 Mite_Maze', 'unmark 0 Mite_Maze']);
+  });
+  it('a step click that was not sent leaves the control live; a lost reply re-enables after the timeout', async () => {
+    const { panel, root, stepCalls, failStep } = await make();
+    const view = () => questView({}, [step({ state: 'current', markable: true })]);
+    panel.update(1000, 1, view);
+    failStep();
+    click(btn(root()!, 'Mark done'));
+    expect(stepCalls.length).toBe(1);
+    expect((btn(root()!, 'Mark done') as HTMLButtonElement).disabled).toBe(false);
+    const ok2 = await make();
+    ok2.panel.update(1000, 1, view);
+    click(btn(ok2.root()!, 'Mark done'));
+    ok2.panel.update(1000 + STEP_MARK_TIMEOUT_MS - 1, 1, view);
+    expect((btn(ok2.root()!, 'Mark done') as HTMLButtonElement).disabled).toBe(true);
+    ok2.panel.update(1000 + STEP_MARK_TIMEOUT_MS + 1, 1, view);
+    expect((btn(ok2.root()!, 'Mark done') as HTMLButtonElement).disabled).toBe(false);
+  });
+  it('a step click keeps the step list node and its scroll (disabled flips in place, also across the reply redraw)', async () => {
+    const { panel, root } = await make();
+    const view = (t = 'a') => questView({}, [step({ state: 'current', text: t, markable: true }), step({ state: 'todo', text: 'b' })]);
+    panel.update(0, 1, () => view());
+    const list = root()!.querySelector('.dwqt-steps') as HTMLElement;
+    list.scrollTop = 40;
+    click(btn(root()!, 'Mark done'));
+    expect(root()!.querySelector('.dwqt-steps')).toBe(list);
+    expect(list.scrollTop).toBe(40);
+    expect((btn(root()!, 'Mark done') as HTMLButtonElement).disabled).toBe(true);
+    panel.update(16, 2, () => view('changed')); // the reply changes the text: the list is rebuilt, the scroll carries over
+    const after = root()!.querySelector('.dwqt-steps') as HTMLElement;
+    expect(after.scrollTop).toBe(40);
+    expect((btn(root()!, 'Mark done') as HTMLButtonElement).disabled).toBe(false);
+  });
+  it('endSession clears the step busy flag, so the next session starts with live controls', async () => {
+    const { panel, root, stepCalls } = await make();
+    const view = () => questView({}, [step({ state: 'current', markable: true })]);
+    panel.update(0, 1, view);
+    click(btn(root()!, 'Mark done'));
+    expect((btn(root()!, 'Mark done') as HTMLButtonElement).disabled).toBe(true);
+    panel.endSession();
+    panel.update(0, 1, view); // same revision as the click: only endSession can have released it
+    expect((btn(root()!, 'Mark done') as HTMLButtonElement).disabled).toBe(false);
+    click(btn(root()!, 'Mark done'));
+    expect(stepCalls.length).toBe(2);
+  });
+  it('a step with both bits set shows Unmark only; a complete quest shows neither control', async () => {
+    const { panel, root } = await make();
+    panel.update(0, 1, () => questView({}, [step({ state: 'done', markable: true, marked: true })]));
+    expect([...root()!.querySelectorAll('.dwqt-step-btn')].map((b) => b.textContent)).toEqual(['Unmark']);
+    panel.update(0, 2, () => questView({ complete: true }, [step({ state: 'done', markable: true, marked: true })]));
+    expect(root()!.querySelectorAll('.dwqt-step-btn').length).toBe(0);
+  });
+  it('a stale enabled step button cannot send a second request while busy', async () => {
+    const { panel, root, stepCalls } = await make();
+    panel.update(0, 1, () => questView({}, [step({ state: 'current', markable: true })]));
+    const stale = btn(root()!, 'Mark done') as HTMLButtonElement;
+    click(stale);
+    stale.disabled = false;
+    click(stale);
+    expect(stepCalls.length).toBe(1);
   });
   it('Complete and GuideMissing states (GuideMissing keeps the wiki link)', async () => {
     const { panel, root } = await make();
