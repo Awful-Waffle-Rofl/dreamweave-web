@@ -80,6 +80,10 @@ import {
   getItemPopoverSettings, setItemPopoverEnabled, setItemPopoverDwellMs, ITEM_POPOVER_ENABLED_OPTION_KEY, ITEM_POPOVER_ENABLED_OPTION_LABEL,
   ITEM_POPOVER_DWELL_OPTION_KEY, ITEM_POPOVER_DWELL_OPTION_LABEL, ITEM_POPOVER_DEFAULT_DWELL_MS, ITEM_POPOVER_MIN_DWELL_MS, ITEM_POPOVER_MAX_DWELL_MS,
 } from '../dreamweave/ui/itemPopover/settings.js';
+import { resolveQuickMove, quickMoveModifierHeld, QUICK_MOVE_WIRED, type QuickMoveAction, type QuickMovePanels, type QuickMoveSource } from '../dreamweave/input/quickMove.js';
+import { QuickMoveQueue, realQuickMoveSchedule } from '../dreamweave/input/quickMoveQueue.js';
+import { readQuickMoveEnabled, setQuickMoveEnabled, QUICK_MOVE_OPTION_KEY, QUICK_MOVE_OPTION_LABEL } from '../dreamweave/input/quickMoveSettings.js';
+import { QP_OPTION_HINT, QP_OPTION_KEY, QP_OPTION_LABEL } from '../dreamweave/quests/questsPinsModel.js';
 import { isEnhancedMapEnabled, setEnhancedMapEnabled, enhancedMapActive, onEnhancedMapChange, MAP_OPTION_KEY, MAP_OPTION_LABEL } from '../dreamweave/map/enhancedMapSetting.js';
 import type { MapPin } from '../dreamweave/map/MapView.js';
 import { setPinCursor } from '../dreamweave/pins/pinCursor.js';
@@ -174,7 +178,7 @@ import { fellowshipString } from './FellowshipStrings.js';
 import {
   combatBarHelpId, combatBarString, configString, CONFIG_HELP_TOKENS, CONFIG_TOGGLE_HELP_TOKENS, OPTIONS_STRING_TABLE,
   type ConfigStringKey, CHAT_OPTIONS_STRING_TABLE, CHAT_OPACITY_OPTION_DESCS, chatFilterHelpId, chatFilterLabel,
-  chatFilterSuffixForKey, chatOpacityLabel, chatSectionHeader, type ChatFilterSuffix, LANDSCAPE_DETAIL_TEXTURES_LABEL,
+  chatFilterSuffixForKey, chatOpacityLabel, chatSectionHeader, WINDOW_OPACITY_LABELS, WINDOW_OPACITY_NOTE, type ChatFilterSuffix, LANDSCAPE_DETAIL_TEXTURES_LABEL,
 } from './OptionsStrings.js';
 import type { LayoutDescData, ElementDesc } from '@ac/dat-parser/file-types/LayoutDesc.js';
 import { CreditsScreen, creditsUseAltVariant, type CreditsScreenKit } from './CreditsScreen.js';
@@ -210,6 +214,8 @@ import { AC1999_SPELLBAR_DRAG_SCROLL, DragScrollClock, dragScrollRegion, layoutD
 import { isUseTargetCompatible, spellFormulaTargetingType, inqSpellTargetType } from '@ac/shared';
 import { buildCharacterInfoReport } from './CharacterInfoReport.js';
 import type { CharacterInfoSource } from './CharacterInfoReport.js';
+import { mountStampsSection, type StampsSectionHandle } from '../dreamweave/ui/charInfoStamps/stampsPanel.js';
+import type { StampsState } from '../dreamweave/quests/questTracker.js';
 import { AUG_IDS, charInfoAugsApply, mountCharInfoAugs, isAugPropertyId, type AugListHandle } from '../dreamweave/ui/charInfoAugs/index.js';
 import { buildVitaePanelText, vitaePenaltyPercent, VITAE_STRING_IDS } from './VitaePanelText.js';
 import type { VitaePanelSource } from './VitaePanelText.js';
@@ -263,7 +269,7 @@ import {
   INDICATORS_WINDOW_ID, INDICATORS_STRIP_WIDTH, RADAR_WINDOW_ID,
   loadFloatyWindowStates, saveFloatyWindowState, FLOATY_LOCKED_BORDER_TEXTURES,
   TOOLBAR_WINDOW_ID, TOOLBAR_WIDTH, POWERBAR_WINDOW_ID, POWER_BAR_STATES, POWERBAR_ELEMENTS, TOOLBAR_DEFAULT_ANCHOR, POWERBAR_DEFAULT_POS,
-  setLiveWindowOptions, windowsFromLiveModule, clampWindowPosition,
+  setLiveWindowOptions, windowsFromLiveModule, clampWindowPosition, isClientLocalWindowId,
 } from './FloatyWindowModel.js';
 import type { FloatyWindowState, PowerBarMode } from './FloatyWindowModel.js';
 import { pinsHiddenKeybindActions, questTrackerHiddenKeybindActions, worldMapHiddenKeybindActions } from '../input/KeybindClientActions.js';
@@ -3121,6 +3127,9 @@ export class GameUI {
   characterInfoSource: (() => CharacterInfoSource) | null = null;
   /** DreamWeave: the augmentation list under the Character Information text (null elsewhere and while the panel is shut). */
   private charInfoAugList: AugListHandle | null = null;
+  private charInfoStampsList: StampsSectionHandle | null = null;
+  /** DreamWeave Quest Stamps section data (main.ts wires the quest tracker store); null leaves the section out. */
+  charInfoStampsSource: { stamps: () => StampsState | null; subscribe: (fn: () => void) => () => void } | null = null;
 
   // Vitae panel (gmVitaeUI, element class 0x10000020, layout 0x21000020 —
   // CORE.5.b.a). A 300x362 window whose body is one text element
@@ -3839,7 +3848,8 @@ export class GameUI {
   private containerItemScrollX = 0;
   private containerPackScroll = 0;
   private containerCallbacks: {
-    onTakeItem?: (itemGuid: number) => void;
+    /** Returns false when nothing went out (a quick move then moves on); void counts as sent. */
+    onTakeItem?: (itemGuid: number) => boolean | void;
     // CORE.17.o.c — no Take All: the strings "Take All" / "TakeAll" /
     // "LootAll" do not exist in acclient.exe, the decomp or the symbols;
     // retail takes items one at a time (drag / double-click).
@@ -3849,7 +3859,7 @@ export class GameUI {
      * object's list (main.ts runs the placement: merge onto `cellItemId`'s
      * stack, else AttemptToPlaceInContainer into the container). 0 = an
      * empty spot of the row. */
-    onStoreItem?: (itemGuid: number, cellItemId?: number, cellIndex?: number) => void;
+    onStoreItem?: (itemGuid: number, cellItemId?: number, cellIndex?: number) => boolean | void;
     /** gmExternalContainerUI::DragItemAcceptable(id, silent) @ 004cbb60 —
      *  OnItemListDragOver @ 004cbf80's verdict for the hovered cell's art
      *  (a housing hook takes only its kind of item, in an owned house). */
@@ -11747,7 +11757,7 @@ export class GameUI {
   /** The persisted geometry as stored, without the window-snap overlay (the snap controller's own fallback reads this). */
   private storedFloatyWindowGeometry(windowId: number): FloatyWindowState {
     const local = loadFloatyWindowStates(pageStorage('local'), this.floatyChatScope)[windowId] ?? {};
-    const server = this.serverChatOptions?.chatWindows.get(windowId);
+    const server = isClientLocalWindowId(windowId) ? undefined : this.serverChatOptions?.chatWindows.get(windowId);
     const out: FloatyWindowState = {};
     const x = server?.x ?? local.x;
     const y = server?.y ?? local.y;
@@ -11770,6 +11780,7 @@ export class GameUI {
   private persistFloatyWindowGeometry(windowId: number, state: FloatyWindowState): void {
     this.floatyWindowGeometry.set(windowId, state);
     saveFloatyWindowState(pageStorage('local'), this.floatyChatScope, windowId, state);
+    if (isClientLocalWindowId(windowId)) return; // DreamWeave-only ids never enter the server's PlayerModule blob
     // PlayerModule::SetChatWindowOption — the live module copy follows the
     // move, so a later re-render or panel re-open reads it (not the
     // login-time copy) and the next save carries it.
@@ -11800,10 +11811,19 @@ export class GameUI {
     return typeof g.x === 'number' && typeof g.y === 'number' ? { x: g.x, y: g.y } : null;
   }
 
+  /** Standalone DOM panels on the page body (DreamWeave's Quests & Pins window and Quest List) that take part in window snapping, by WindowID. */
+  private readonly snapPagePanels = new Map<number, () => HTMLElement | null>();
+
+  /** Lets a standalone page panel snap: `get` returns its root while it is open, else null. Registering again replaces the getter. */
+  registerSnapPagePanel(windowId: number, get: () => HTMLElement | null): void {
+    this.snapPagePanels.set(windowId, get);
+  }
+
   /** Every snappable window that is on screen right now, keyed by WindowID (the element list reclampFloatyWindowsToScreen walks). */
   private snapWindowElements(): Map<number, HTMLElement> {
     const out = new Map<number, HTMLElement>();
     const shown = (el: HTMLElement | null | undefined): el is HTMLElement => !!el && el.isConnected && el.style.display !== 'none';
+    for (const [id, get] of this.snapPagePanels) { const el = get(); if (shown(el)) out.set(id, el); }
     for (const inst of this.floatyChatInstances) if (inst.open && shown(inst.panelEl)) out.set(inst.def.windowId, inst.panelEl);
     if (shown(this.chatContainer)) out.set(MAIN_CHAT_WINDOW_ID, this.chatContainer);
     const panels = (this.hudContainer.querySelector('[data-panels-window-frame]') ?? this.screenContainer.querySelector('[data-panels-window-frame]'))
@@ -15159,6 +15179,30 @@ export class GameUI {
     };
   }
 
+  /** The shared window-opacity options (the two chat opacity options, present once set), read by the Quests & Pins and Quest List windows. */
+  windowOpacityOptions(): ChatOpacityOptions { return this.chatOpacityOptions(); }
+
+  /** Called whenever the two opacity options change (a slider, Reset or Defaults); main.ts repaints the quest windows. */
+  onWindowOpacityChanged: (() => void) | null = null;
+
+  /** The Quests & Pins window as the UI Options checkbox sees it; set by main.ts (DreamWeave only). */
+  private questsPinsControl: { wanted: boolean; setWanted(on: boolean): void } | null = null;
+  setQuestsPinsWindowControl(c: { wanted: boolean; setWanted(on: boolean): void } | null): void { this.questsPinsControl = c; }
+
+  /** True while applyOptionsBulk runs: the window's own change notice must not repaint the page half-applied. */
+  private bulkApplying = false;
+
+  /** The window opened or closed on its own (its x button, the keybind, the HUD icon): the checkbox follows. */
+  questsPinsWindowChanged(open: boolean): void {
+    if (!this.questsPinsControl) return;
+    this.optionsSettings[QP_OPTION_KEY] = open;
+    // A change the player made behind the open page is not an unsaved edit: Reset must not undo it (and the footer must not enable on it).
+    if (!this.bulkApplying) {
+      if (this.optionsSnapshot) this.optionsSnapshot[QP_OPTION_KEY] = open;
+      if (this.optionsPanelVisible) this.renderOptionsPanel();
+    }
+  }
+
   /** gmMainChatUI (main window) opacity state after UpdateFromPlayerModule. */
   mainChatOpacityState(): ChatOpacityState {
     return resolveChatOpacity(MAIN_CHAT_CTOR_OPACITY, this.chatOpacityOptions());
@@ -15199,6 +15243,7 @@ export class GameUI {
    * routes through the same UIOption_Slider::Apply @ 00485240.
    */
   private applyChatOpacityFromOptions(): void {
+    this.onWindowOpacityChanged?.(); // Quests & Pins and Quest List share the pair
     this.applyMainChatOpacity(this.isMainChatEntryFocused());
     // CORE.3.e — floaty windows use retail whole-window opacity
     // (ChatInterface::SetOpacity); none is entry-focused while the
@@ -17629,6 +17674,7 @@ export class GameUI {
       if (this.optionsPanelVisible) this.renderOptionsPanel();
     }
     this.applyMainChatOpacity(this.isMainChatEntryFocused());
+    this.onWindowOpacityChanged?.(); // the server's opacity blob reaches the quest windows too
     // CORE.5.b.c — restore the non-chat floaty windows' geometry too
     // (vitals cluster re-renders through its own restore path; the fixed-
     // size indicator strip and radar just repositition in place), the
@@ -17945,12 +17991,108 @@ export class GameUI {
    * once the press becomes a drag.
    */
   private onItemListPress(cell: HTMLElement, handler: () => void): void {
-    cell.addEventListener('mousedown', (e) => { if (e.button === 0) handler(); });
+    cell.addEventListener('mousedown', (e) => { if (e.button === 0) { this.quickMoveTargetConsumed = false; handler(); } });
   }
 
   /** Message 7's armed-target-mode branch for an item cell: true when the click was consumed. */
   private itemListTargetedClick(guid: number): boolean {
-    return guid !== 0 && (this.itemTargetModeClick?.(guid) ?? false);
+    const consumed = guid !== 0 && (this.itemTargetModeClick?.(guid) ?? false);
+    if (consumed) this.quickMoveTargetConsumed = true;
+    return consumed;
+  }
+
+  /** True when the last item-cell press ran an armed target mode: the click that follows is not a quick move. */
+  private quickMoveTargetConsumed = false;
+
+  /** Whether `e` is a ctrl+click quick move (Cmd on macOS): the DreamWeave edition, the setting on, the modifier held. */
+  private quickMoveOn(e: MouseEvent | Event): boolean {
+    return isDreamWeave() && readQuickMoveEnabled() && quickMoveModifierHeld(e as MouseEvent);
+  }
+
+  /** The panels a quick move looks at, in the resolver's terms. */
+  private quickMovePanels(): QuickMovePanels {
+    return {
+      trade: this.tradeVisible && this.tradeData.partnerGuid !== 0,
+      vendor: this.vendorVisible,
+      salvage: this.salvageVisible,
+      housePayment: this.slumlordVisible,
+      container: this.isContainerOpen,
+    };
+  }
+
+  /** The wired action a ctrl+click on a `source` cell runs now, or `none` (quick move off, no modifier, no panel, or not wired yet). */
+  private quickMoveActionFor(e: Event, source: QuickMoveSource): QuickMoveAction {
+    if (!this.quickMoveOn(e)) return 'none';
+    const action = resolveQuickMove(source, this.quickMovePanels());
+    return QUICK_MOVE_WIRED.has(action) ? action : 'none';
+  }
+
+  /**
+   * Ctrl+click quick move on a press-selected cell (pack grid, paperdoll, external container): on `click`, resolve the
+   * gesture and hand the action to `run`. Never runs after a press that ran an armed target mode, and never on the
+   * second click of a double-click (detail >= 2): one gesture, one move.
+   */
+  private bindQuickMoveClick(cell: HTMLElement, source: () => QuickMoveSource, run: (action: QuickMoveAction) => void): void {
+    cell.addEventListener('click', (e) => {
+      const action = this.quickMoveActionFor(e, source());
+      if (action === 'none') return;
+      if (this.quickMoveTargetConsumed) { this.quickMoveTargetConsumed = false; return; }
+      if (e.detail > 1) return;
+      run(action);
+    });
+  }
+
+  /**
+   * Ctrl+click quick moves with an external container open (rows 8-9) go out one at a time: ACE answers a second
+   * request during a pickup with YoureTooBusy (dreamweave/input/quickMoveQueue.ts). Settled by itemRequestAnswered
+   * (ServerSaysMoveItem, -Remove, -AttemptFailed, a delete) and quickMoveFailed; cleared when the container closes,
+   * on teleport and on logout.
+   */
+  private readonly quickMoveQueue = new QuickMoveQueue({
+    // True when a request went out; a callback that returns nothing is taken to have sent.
+    send: (job) => {
+      const cb = job.kind === 'take' ? this.containerCallbacks.onTakeItem : this.containerCallbacks.onStoreItem;
+      if (!cb) return false;
+      return (job.kind === 'take' ? this.containerCallbacks.onTakeItem?.(job.guid) : this.containerCallbacks.onStoreItem?.(job.guid, 0)) !== false;
+    },
+    schedule: realQuickMoveSchedule,
+  });
+
+  /** A server failure for `guid` (0x00A0 InventoryServerSaveFailed): a busy refusal is retried, any other drops the move. */
+  quickMoveFailed(guid: number, errorType = 0): void {
+    this.quickMoveQueue.failed(guid, errorType);
+  }
+
+  /** The server answered YoureTooBusy (a WeenieError without a guid): the save failure right after it is a busy refusal. */
+  quickMoveBusy(): void {
+    this.quickMoveQueue.noteBusy();
+  }
+
+  /** Drop every queued quick move (teleport, logout). The container closing and another opening clear it on their own. */
+  quickMoveReset(): void {
+    this.quickMoveQueue.clear();
+  }
+
+  /**
+   * A double-click binding's veto: the cell's own double-click (Use, Take) must not act when a ctrl+click quick move
+   * applies to the cell in the current panel state. With nothing for the cell to do, the double-click is unchanged.
+   */
+  private quickMoveVeto(source: () => QuickMoveSource | null): (e: Event) => boolean {
+    return (e) => { const src = source(); return src !== null && this.quickMoveActionFor(e, src) !== 'none'; };
+  }
+
+  /** Ctrl+click quick move into the open salvage panel: the salvage list's drop path (add, then redraw on success). */
+  private quickMoveSalvageAdd(item: InventoryItem): void {
+    this.selectForWholeStackDrop(item);
+    if (this.addSalvageItem(item, true)) this.renderSalvagePanel();
+  }
+
+  /** Select `item` for a whole-stack drop, as the press that starts a drag does (agentVendorSell's setup). */
+  private selectForWholeStackDrop(item: InventoryItem): void {
+    this.selectInventoryItem(item);
+    const stack = Math.max(1, Math.floor(item.stackSize ?? 1));
+    this.toolbarMaxSplitSize = stack;
+    this.setToolbarSplitSize(stack);
   }
 
   /** ACCWeenieObject::shortcutNum: the toolbar slot holding `guid`, or −1. */
@@ -18185,6 +18327,7 @@ export class GameUI {
    * list drops any pending copy of it.
    */
   itemRequestAnswered(guid: number): void {
+    this.quickMoveQueue.settled(guid);
     this.setItemWaiting(guid, false);
     this.endPendingInPack(guid);
     this.endPendingInContainer(guid);
@@ -18950,7 +19093,18 @@ export class GameUI {
     // whose DetermineUseResult case 2 places the worn item in the pack.
     this.dblClick.bind(slotEl, () => (equipped ? `worn:${equipped.id}` : ''), () => {
       if (equipped) this.dragCallbacks.onUseObject?.(equipped.id);
-    });
+    }, this.quickMoveVeto(() => (equipped ? 'worn' : null)));
+    // Ctrl+click quick move: a worn item into the open trade (the paperdoll drag's path).
+    if (equipped) {
+      this.bindQuickMoveClick(slotEl, () => 'worn', (action) => {
+        if (action === 'tradeAddWorn') {
+          this.selectForWholeStackDrop(equipped);
+          this.dragCallbacks.onDropEquippedToTrade?.(equipped.slot);
+        } else if (action === 'salvageAdd') {
+          this.quickMoveSalvageAdd(equipped);
+        }
+      });
+    }
 
     // FAITHFUL.525 — right-click an equipped slot to surface the
     // item context menu with "Unequip" at the top. Mirrors the
@@ -19366,6 +19520,26 @@ export class GameUI {
 
     this.dblClick.bind(cell, () => `pack:${item.id}`, () => {
       this.dragCallbacks.onUseObject?.(item.id);
+    }, this.quickMoveVeto(() => (this.selectedPackSlot === 0 ? 'pack' : 'sidePackItem')));
+    // Ctrl+click quick move (dreamweave/input/quickMove.ts): the item goes where the open panel would take a drag.
+    this.bindQuickMoveClick(cell, () => (this.selectedPackSlot === 0 ? 'pack' : 'sidePackItem'), (action) => {
+      if (action === 'sellListAdd') {
+        this.selectForWholeStackDrop(item);
+        this.acceptVendorSellDrag(this.vendorDragItemOf(item));
+      } else if (action === 'tradeAdd') {
+        this.selectForWholeStackDrop(item);
+        this.dragCallbacks.onDropToTrade?.(item.id);
+      } else if (action === 'salvageAdd') {
+        this.quickMoveSalvageAdd(item);
+      } else if (action === 'housePaymentAdd') {
+        // The shown tab's payment tray, through the same callback its drop uses.
+        this.selectForWholeStackDrop(item);
+        this.dragCallbacks.onDropToHousePayment?.(item.id, this.slumlordOp);
+      } else if (action === 'containerStore') {
+        // Row 9: into the open container, as a drop on its empty row space; queued (one move in flight at a time).
+        this.selectForWholeStackDrop(item);
+        this.quickMoveQueue.enqueue({ kind: 'store', guid: item.id });
+      }
     });
 
     // VISUAL.item-right-click-examine — retail has no item menu: a
@@ -19630,6 +19804,7 @@ export class GameUI {
     owner: { name?: string; iconDid?: number; itemType?: number; uiEffects?: number; iconOverlayDid?: number; iconUnderlayDid?: number; itemsCapacity?: number } = {},
     nestedListCapacity = -1,
   ): void {
+    this.quickMoveQueue.clear();
     this.containerGuid = containerGuid;
     this.containerPendingItem = null;
     this.containerNestedListCapacity = nestedListCapacity;
@@ -19798,6 +19973,7 @@ export class GameUI {
   }
 
   private resetContainerState(): void {
+    this.quickMoveQueue.clear();
     this.containerGuid = 0;
     this.containerItems = [];
     this.containerPackGuids = [];
@@ -20685,6 +20861,18 @@ export class GameUI {
           // OPENS by a single click on its cell in m_containerList (above);
           // the earlier "double-click opens it" premise had no retail source.
           this.containerCallbacks.onTakeItem?.(item.guid);
+        }, this.quickMoveVeto(() => 'containerItem'));
+        // Ctrl+click quick move (row 8): take the item into the pack, through the queue (one move in flight at a time).
+        this.bindQuickMoveClick(cell, () => 'containerItem', (action) => {
+          if (action !== 'containerTake') return;
+          // Whole stack, as the other rows: the selection and the split (a stale lowered split must not apply).
+          this.selectContainerObject(item.guid, {
+            name: item.name, pluralName: item.pluralName, iconDid: item.iconDid, stackSize: item.stackSize,
+          });
+          const stack = Math.max(1, Math.floor(item.stackSize ?? 1));
+          this.toolbarMaxSplitSize = stack;
+          this.setToolbarSplitSize(stack);
+          this.quickMoveQueue.enqueue({ kind: 'take', guid: item.guid });
         });
 
         // RECON.inventory-grid-dat-cells.b.a — ItemList_BeginDrag @ 004e32d0
@@ -26719,7 +26907,10 @@ export class GameUI {
   /** DreamWeave edition, end-of-retail text: the augmentation list replaces the retail luminance and gem lines. */
   private charInfoAugsOn(): boolean { return isDreamWeave() && charInfoAugsApply(this.characterInfoMode); }
 
-  private disposeCharInfoAugs(): void { this.charInfoAugList?.dispose(); this.charInfoAugList = null; }
+  private disposeCharInfoAugs(): void {
+    this.charInfoAugList?.dispose(); this.charInfoAugList = null;
+    this.charInfoStampsList?.dispose(); this.charInfoStampsList = null;
+  }
 
   /** A property value arrived: the augmentation list (when shown) redraws if it is one of its counts. */
   charInfoAugPropertyChanged(id: number): void {
@@ -26821,6 +27012,12 @@ export class GameUI {
           viewer: () => inqPlayerCoords(this.playerMapCell.x, this.playerMapCell.y, this.playerMapCell.outside),
         },
       });
+    }
+    if (isDreamWeave() && this.charInfoStampsSource) {
+      // Quest Stamps (kind 4 of the quest tracker feed): after the augmentation list; hidden until a v2 server sends it.
+      const src = this.charInfoStampsSource;
+      this.charInfoStampsList = mountStampsSection({ doc: document, stamps: src.stamps, subscribe: src.subscribe, width: WRAP_W });
+      content.appendChild(this.charInfoStampsList.el);
     }
     body.appendChild(viewport);
     const bar = handle.elements.get(0x1000011e);
@@ -31653,7 +31850,8 @@ export class GameUI {
     if (show) {
       // Enhanced map lives in its own store: seed it first so the Reset baseline already holds its value.
       if (isDreamWeave()) this.optionsSettings[MAP_OPTION_KEY] = isEnhancedMapEnabled();
-      if (isDreamWeave()) { const co = readCombatOverlayToggles(); this.optionsSettings[DEBUFF_ICONS_OPTION_KEY] = co.debuffIcons; this.optionsSettings[COMBAT_TEXT_OPTION_KEY] = co.combatText; }
+      if (this.questsPinsControl) this.optionsSettings[QP_OPTION_KEY] = this.questsPinsControl.wanted;
+      if (isDreamWeave()) { const co = readCombatOverlayToggles(); this.optionsSettings[DEBUFF_ICONS_OPTION_KEY] = co.debuffIcons; this.optionsSettings[COMBAT_TEXT_OPTION_KEY] = co.combatText; this.optionsSettings[QUICK_MOVE_OPTION_KEY] = readQuickMoveEnabled(); }
       if (isDreamWeave()) { const ip = getItemPopoverSettings(); this.optionsSettings[ITEM_POPOVER_ENABLED_OPTION_KEY] = ip.enabled; this.optionsSettings[ITEM_POPOVER_DWELL_OPTION_KEY] = ip.dwellMs; }
       // VISUAL.24 — capture the baseline for the footer "Reset" button.
       this.optionsSnapshot = { ...this.optionsSettings };
@@ -31899,7 +32097,10 @@ export class GameUI {
       // Active from template 6, then SetSliderLabel(Active, Transparent,
       // Opaque) once (InitOptions @ 0049fc60) — one caption pair under the
       // second slider, as chat-options.jpg shows.
-      const inactiveTrack = this.addSliderRow(content, chatOpacityLabel('chatInactiveOpacity'),
+      // DreamWeave: the pair also drives Quests & Pins and Quest List, so the visible labels say "Window opacity"
+      // (two lines in the 130 px label column) and a muted note names the windows; the DAT tooltip stays on the slider.
+      const dwWindows = isDreamWeave();
+      const inactiveTrack = this.addSliderRow(content, dwWindows ? WINDOW_OPACITY_LABELS.chatInactiveOpacity : chatOpacityLabel('chatInactiveOpacity'),
         this.optionsSettings.chatInactiveOpacity as number, 0, 100, '', '', (v) => {
           const val = Math.round(v);
           this.optionsSettings.chatInactiveOpacity = val;
@@ -31911,8 +32112,8 @@ export class GameUI {
           }
           this.saveOptionsSettings(); applyLiveChatOpacity();
           this.markChatOptionsDirty(); // CORE.3.f — option 0x10000080
-        }, 'chatInactiveOpacity');
-      activeTrack = this.addSliderRow(content, chatOpacityLabel('chatActiveOpacity'),
+        }, 'chatInactiveOpacity', dwWindows);
+      activeTrack = this.addSliderRow(content, dwWindows ? WINDOW_OPACITY_LABELS.chatActiveOpacity : chatOpacityLabel('chatActiveOpacity'),
         this.optionsSettings.chatActiveOpacity as number, 0, 100,
         getString(203615012) ?? 'Transparent', getString(75037397) ?? 'Opaque', (v) => {
           const val = Math.round(v);
@@ -31925,7 +32126,13 @@ export class GameUI {
           }
           this.saveOptionsSettings(); applyLiveChatOpacity();
           this.markChatOptionsDirty(); // CORE.3.f — option 0x10000081
-        }, 'chatActiveOpacity');
+        }, 'chatActiveOpacity', dwWindows);
+      if (dwWindows) {
+        const note = this.buildOptionsListRow(16);
+        note.dataset.optionRow = 'note';
+        note.appendChild(this.buildOptionsTextCell(WINDOW_OPACITY_NOTE, 6, 0, 266, 14, 'left', OPTIONS_TEXT_STYLES.caption));
+        content.appendChild(note);
+      }
 
       // VISUAL.options-rows-help-tooltips.a — headers are the AddHeader
       // ID_ChatOption_*_Section tokens (0x23000003) and each channel's label
@@ -32216,6 +32423,14 @@ export class GameUI {
         this.optionsSettings[COMBAT_TEXT_OPTION_KEY] = co.combatText;
         this.addToggleRow(content, DEBUFF_ICONS_OPTION_LABEL, DEBUFF_ICONS_OPTION_KEY, (on) => setDebuffIconsEnabled(on));
         this.addToggleRow(content, COMBAT_TEXT_OPTION_LABEL, COMBAT_TEXT_OPTION_KEY, (on) => setCombatTextEnabled(on));
+        // Ctrl+click quick move: own store (dreamweave/input/quickMoveSettings.ts), not in the shared save.
+        this.optionsSettings[QUICK_MOVE_OPTION_KEY] = readQuickMoveEnabled();
+        this.addToggleRow(content, QUICK_MOVE_OPTION_LABEL, QUICK_MOVE_OPTION_KEY, (on) => setQuickMoveEnabled(on));
+        // Quests & Pins window: the checkbox is the window's own open/closed state (its x button and the HUD icon move it too).
+        if (this.questsPinsControl) {
+          this.optionsSettings[QP_OPTION_KEY] = this.questsPinsControl.wanted;
+          this.addToggleRow(content, QP_OPTION_LABEL, QP_OPTION_KEY, (on) => this.questsPinsControl?.setWanted(on), false, undefined, QP_OPTION_HINT);
+        }
         // Item hover popover: own store (dreamweave/ui/itemPopover/settings.ts), not in the shared save. End-of-retail
         // only, the same gate as the popover itself (the 1999 client has no such popover).
         if (this.clientRules.appraisalText === 'eor') {
@@ -32393,7 +32608,7 @@ export class GameUI {
     const defaults: Record<string, boolean | number | string> = {
       ...GameUI.OPTIONS_DEFAULTS, ...rules.optionDefaults, ...rules.configDefaultsValues,
       [DECAL_PLUGINS_OPTION_KEY]: rules.decalPlugins,
-      ...(isDreamWeave() ? { [MAP_OPTION_KEY]: true, [DEBUFF_ICONS_OPTION_KEY]: true, [COMBAT_TEXT_OPTION_KEY]: true, [ITEM_POPOVER_ENABLED_OPTION_KEY]: true, [ITEM_POPOVER_DWELL_OPTION_KEY]: ITEM_POPOVER_DEFAULT_DWELL_MS } : {}), // Enhanced map, combat overlays and item popover defaults
+      ...(isDreamWeave() ? { [MAP_OPTION_KEY]: true, [DEBUFF_ICONS_OPTION_KEY]: true, [COMBAT_TEXT_OPTION_KEY]: true, [QUICK_MOVE_OPTION_KEY]: true, [ITEM_POPOVER_ENABLED_OPTION_KEY]: true, [ITEM_POPOVER_DWELL_OPTION_KEY]: ITEM_POPOVER_DEFAULT_DWELL_MS, ...(this.questsPinsControl ? { [QP_OPTION_KEY]: true } : {}) } : {}), // Enhanced map, combat overlays, quick move, item popover and the Quests & Pins window defaults
     };
     for (const k of rules.configDefaultsKeep) {
       if (this.optionsSettings[k] !== undefined) defaults[k] = this.optionsSettings[k];
@@ -32444,6 +32659,11 @@ export class GameUI {
     if (isDreamWeave() && COMBAT_TEXT_OPTION_KEY in target) setCombatTextEnabled(!!this.optionsSettings[COMBAT_TEXT_OPTION_KEY]);
     if (isDreamWeave() && ITEM_POPOVER_ENABLED_OPTION_KEY in target) setItemPopoverEnabled(!!this.optionsSettings[ITEM_POPOVER_ENABLED_OPTION_KEY]);
     if (isDreamWeave() && ITEM_POPOVER_DWELL_OPTION_KEY in target) setItemPopoverDwellMs(Number(this.optionsSettings[ITEM_POPOVER_DWELL_OPTION_KEY]));
+    if (isDreamWeave() && QUICK_MOVE_OPTION_KEY in target) setQuickMoveEnabled(!!this.optionsSettings[QUICK_MOVE_OPTION_KEY]);
+    if (this.questsPinsControl && QP_OPTION_KEY in target) {
+      this.bulkApplying = true;
+      try { this.questsPinsControl.setWanted(!!this.optionsSettings[QP_OPTION_KEY]); } finally { this.bulkApplying = false; }
+    }
     this.saveOptionsSettings();
     // Only re-render the page while the panel is open: Reset/Defaults live
     // in its footer, but probes call this with the panel closed and an
@@ -33068,7 +33288,7 @@ export class GameUI {
   ): void {
     try {
       // Enable Decal Plugins is kept per era (automation/DecalPlugins.ts), not in this every-era blob.
-      const { [DECAL_PLUGINS_OPTION_KEY]: _perEra, [TIPS_OPTION_KEY]: _tips, [MAP_OPTION_KEY]: _map, [DEBUFF_ICONS_OPTION_KEY]: _debuff, [COMBAT_TEXT_OPTION_KEY]: _ctext, [ITEM_POPOVER_ENABLED_OPTION_KEY]: _ipOn, [ITEM_POPOVER_DWELL_OPTION_KEY]: _ipDwell, ...shared } = settings;
+      const { [DECAL_PLUGINS_OPTION_KEY]: _perEra, [TIPS_OPTION_KEY]: _tips, [MAP_OPTION_KEY]: _map, [DEBUFF_ICONS_OPTION_KEY]: _debuff, [COMBAT_TEXT_OPTION_KEY]: _ctext, [QP_OPTION_KEY]: _qp, [QUICK_MOVE_OPTION_KEY]: _quickMove, [ITEM_POPOVER_ENABLED_OPTION_KEY]: _ipOn, [ITEM_POPOVER_DWELL_OPTION_KEY]: _ipDwell, ...shared } = settings;
       // BUG.ac1999-environment-detail-default — so are the era-defaulted keys (ui/EraOptionPrefs.ts):
       // the blob keeps only what an earlier build wrote for them, for an era not yet visited. A page
       // that never learned its era (tools, a GameUI before setOptionsEra) keeps them here as before.
@@ -33136,6 +33356,7 @@ export class GameUI {
   private addSliderRow(
     container: HTMLElement, label: string, value: number, min: number, max: number,
     minLabel: string, maxLabel: string, onChange: (v: number) => void, optionKey?: string,
+    twoLineLabel = false,
   ): HTMLElement {
     // CORE.17.h.a — PlayerOptionPage::AddSliderOption @ 004f2a70 picks list
     // template 3 = 0x1000021a (272x20, bare slider) or 6 = 0x1000021d
@@ -33146,10 +33367,11 @@ export class GameUI {
     // captions 0x1000021e at (146,18) 60x14 left / 0x1000021f at (206,18)
     // 60x14 right (PlayerOptionPage::SetSliderLabel @ 004f2b80 fills them).
     const withCaptions = minLabel !== '' || maxLabel !== '';
-    const row = this.buildOptionsListRow(withCaptions ? 36 : 20);
+    // twoLineLabel: a DreamWeave label too long for one line of the 130 px column wraps to a second line (28 px cell, 30 px row).
+    const row = this.buildOptionsListRow(withCaptions ? 36 : twoLineLabel ? 30 : 20);
     row.dataset.optionRow = 'slider';
     this.registerPageOptionRow(row, optionKey); // CORE.17.h.c
-    row.appendChild(this.buildOptionsTextCell(label, 6, 2, 130, 14, 'right'));
+    row.appendChild(this.buildOptionsTextCell(label, 6, 2, 130, twoLineLabel ? 28 : 14, 'right'));
     const track = this.buildSliderTrack(value, min, max, onChange);
     track.dataset.sliderLabel = label; // automation hook (capture-ui-screens.ts drags by label)
     Object.assign(track.style, { left: '146px', top: '4px' });
@@ -33584,7 +33806,7 @@ export class GameUI {
    * the Ignore bit). `options1Mask`: an era-only options_ bit with no CharacterOption code, sent
    * whole through onCharacterOptionBits (EraCharacterOption).
    */
-  private addToggleRow(container: HTMLElement, label: string, key: string, onApply?: (on: boolean) => void, inverted = false, options1Mask?: number): void {
+  private addToggleRow(container: HTMLElement, label: string, key: string, onApply?: (on: boolean) => void, inverted = false, options1Mask?: number, hint?: string): void {
     // SWEEP1999.character — an option the era pins (EraClientRules.optionPins: one its client never
     // had, e.g. 1999's Use Mouse Turning) has no row to set it.
     if (this.clientRules.optionPins[key] !== undefined) return;
@@ -33639,6 +33861,14 @@ export class GameUI {
       label, argbToCssHex(OPTIONS_TEXT_STYLES.label.colorArgb), 1, undefined,
       this.loadFontRenderer(OPTIONS_TEXT_STYLES.label.font),
     ));
+    if (hint) {
+      // A muted keybind hint after the label (not part of the label text).
+      const h = document.createElement('span');
+      h.className = 'option-toggle-hint';
+      h.textContent = hint;
+      Object.assign(h.style, { color: argbToCssHex(OPTIONS_TEXT_STYLES.caption.colorArgb), opacity: '0.7', fontSize: '11px', whiteSpace: 'nowrap' });
+      row.appendChild(h);
+    }
     row.addEventListener('click', () => {
       // A Chat-tab channel checkbox goes through the one chat-channel setter (shared with the tab settings popup).
       const channel = /^chat(?:MainWindow|Window([1-4]))(.+)$/.exec(key);
@@ -35463,6 +35693,16 @@ export class GameUI {
           const stack = this.vendorShopStack(it) ?? 0;
           this.vendorCallbacks.onBuy?.(it.guid, stack < 2 ? 1 : shopSplit(it));
         },
+        // Ctrl+click on a ware: select it (so the split is the shop stack's), then the Buy button's path.
+        quickMove: {
+          source: 'shopWare',
+          run: (action, it) => {
+            if (action !== 'buyNow' || !it.guid) return;
+            this.seedVendorSelection(it, true);
+            this.vendorBuyNow(it);
+            this.renderVendorPanel();
+          },
+        },
       });
 
     // Buy (732,4): buy the selected merchandise immediately
@@ -35470,14 +35710,7 @@ export class GameUI {
     // Buying-tab list with the current split amount.
     handle.setInteractive(E.itemsBuy, () => {
       if (!selected?.guid) return;
-      // gmVendorUI::BuySingleItem @ 004c2820: an object stack < 2 buys 1,
-      // else GetObjectSplitSize; the money + slot pre-checks first.
-      const qty = (this.vendorShopStack(selected) ?? 0) < 2 ? 1 : shopSplit(selected);
-      const cost = this.vendorUnitCost(selected, qty);
-      const refusal = this.vendorBuyRefusal([{ item: selected, qty }], cost);
-      if (refusal) { this.displayErrorText(refusal); return; }
-      this.vendorCallbacks.onBuy?.(selected.guid, qty);
-      this.noteVendorSale(cost);
+      this.vendorBuyNow(selected);
     });
     handle.setInteractive(E.itemsAdd, () => {
       if (!selected?.guid) return;
@@ -35489,6 +35722,21 @@ export class GameUI {
       handle.setState(E.itemsBuy, 0xd);
       handle.setState(E.itemsAdd, 0xd);
     }
+  }
+
+  /**
+   * The Buy button's path for merchandise `it` (also ctrl+click quick move): gmVendorUI::BuySingleItem @ 004c2820:
+   * an object stack < 2 buys 1, else GetObjectSplitSize; the money + slot pre-checks first.
+   */
+  private vendorBuyNow(it: Parameters<GameUI['vendorUnitCost']>[0] & Parameters<GameUI['vendorBuyRefusal']>[0][number]['item'] & { guid?: number; maxStackSize?: number; descStackSize?: number }): void {
+    if (!it.guid) return;
+    const split = this.getObjectSplitSize({ guid: it.guid, stackSize: this.vendorShopStack(it) ?? 1 });
+    const qty = (this.vendorShopStack(it) ?? 0) < 2 ? 1 : split;
+    const cost = this.vendorUnitCost(it, qty);
+    const refusal = this.vendorBuyRefusal([{ item: it, qty }], cost);
+    if (refusal) { this.displayErrorText(refusal); return; }
+    this.vendorCallbacks.onBuy?.(it.guid, qty);
+    this.noteVendorSale(cost);
   }
 
   /**
@@ -35544,6 +35792,14 @@ export class GameUI {
     // buy-list entry that is ACCWeenieObject::selectedID.
     const buySel = this.containerSelectedGuid();
     const selBuyIdx = buySel !== 0 ? entries.findIndex(x => x.entry.guid === buySel) : -1;
+    // HandleMousePresses: buy list -> "Removing %s from shopping list", RemoveProfileFromList(m_buyList, id, 1).
+    const onBuyRemove = (it: { name: string; pluralName?: string }, idx: number): void => {
+      const x = entries[idx];
+      if (!x) return;
+      this.displayErrorText(vendorRemovingFromListText(getAppropriateName(it.name, it.pluralName, x.entry.qty)));
+      d.buyList.splice(d.buyList.indexOf(x.entry), 1);
+      this.renderVendorPanel();
+    };
     this.renderVendorItemStrip(handle, E.buyList, E.buyScroll,
       entries.map(x => ({ ...x.item, stackSize: x.entry.qty })),
       (_it, idx) => idx === selBuyIdx,
@@ -35558,13 +35814,9 @@ export class GameUI {
         onExamine: (it) => { this.seedVendorSelection(it, true); this.onExamineObject?.(it.guid ?? 0); },
         // HandleMousePresses: buy list → "Removing %s from shopping list",
         // RemoveProfileFromList(m_buyList, id, 1).
-        onDoubleClick: (it, idx) => {
-          const x = entries[idx];
-          if (!x) return;
-          this.displayErrorText(vendorRemovingFromListText(getAppropriateName(it.name, it.pluralName, x.entry.qty)));
-          d.buyList.splice(d.buyList.indexOf(x.entry), 1);
-          this.renderVendorPanel();
-        },
+        onDoubleClick: onBuyRemove,
+        // Ctrl+click on an entry: the double-click's removal.
+        quickMove: { source: 'buyListEntry', run: (action, it, idx) => { if (action === 'listRemove') onBuyRemove(it, idx); } },
       });
 
     const sendBuy = (list: Array<{ guid: number; amount: number }>): void => {
@@ -35667,6 +35919,14 @@ export class GameUI {
     // entry that is ACCWeenieObject::selectedID (picked here or in a pack).
     const sellSel = this.containerSelectedGuid();
     const selSellIdx = sellSel !== 0 ? entries.findIndex(x => x.entry.guid === sellSel) : -1;
+    // HandleMousePresses: sell list -> the same notice, VendorItemSetSellState(id, 0) and RemoveProfileFromList(m_sellList, id, -1).
+    const onSellRemove = (it: { name: string; pluralName?: string }, idx: number): void => {
+      const x = entries[idx];
+      if (!x) return;
+      this.displayErrorText(vendorRemovingFromListText(getAppropriateName(it.name, it.pluralName, x.entry.qty)));
+      d.sellList.splice(d.sellList.indexOf(x.entry), 1);
+      this.renderVendorPanel();
+    };
     this.renderVendorItemStrip(handle, E.sellList, E.sellScroll,
       entries.map(x => ({ ...x.item, stackSize: x.entry.qty })),
       (_it, idx) => idx === selSellIdx,
@@ -35683,13 +35943,9 @@ export class GameUI {
         onExamine: (it) => { this.seedVendorSelection(it, false); this.onExamineObject?.(it.guid ?? 0); },
         // HandleMousePresses: sell list → the same notice, VendorItemSetSellState(id, 0)
         // and RemoveProfileFromList(m_sellList, id, -1).
-        onDoubleClick: (it, idx) => {
-          const x = entries[idx];
-          if (!x) return;
-          this.displayErrorText(vendorRemovingFromListText(getAppropriateName(it.name, it.pluralName, x.entry.qty)));
-          d.sellList.splice(d.sellList.indexOf(x.entry), 1);
-          this.renderVendorPanel();
-        },
+        onDoubleClick: onSellRemove,
+        // Ctrl+click on an entry: the double-click's removal.
+        quickMove: { source: 'sellListEntry', run: (action, it, idx) => { if (action === 'listRemove') onSellRemove(it, idx); } },
         onDragStart: (it, idx) => {
           const x = entries[idx];
           if (x) this.beginSellListDrag(x.entry.guid);
@@ -35810,6 +36066,8 @@ export class GameUI {
       onDragStart?: (item: (typeof items)[number], idx: number) => void;
       /** The cell's hover text, or null for none (vendorHoverText). */
       hoverText?: (item: (typeof items)[number], idx: number) => string | null;
+      /** Ctrl+click quick move: what this strip's cells are, and what to do with the resolved action. */
+      quickMove?: { source: QuickMoveSource; run: (action: QuickMoveAction, item: (typeof items)[number], idx: number) => void };
     },
   ): void {
     const listEl = handle.elements.get(listElId);
@@ -35900,9 +36158,16 @@ export class GameUI {
       const idx = i;
       const hover = gestures?.hoverText?.(item, idx);
       if (hover) this.tagHudTooltip(cell, hover);
-      cell.addEventListener('click', () => {
+      cell.addEventListener('click', (e) => {
         // An armed target mode runs on the cell's object instead (message 7).
         if (item.guid !== undefined && this.itemListTargetedClick(item.guid)) return;
+        // Ctrl+click quick move: the resolved action replaces the plain select.
+        const qm = gestures?.quickMove;
+        const action = qm ? this.quickMoveActionFor(e, qm.source) : 'none';
+        if (qm && action !== 'none') {
+          if (e.detail <= 1) qm.run(action, item, idx); // the second click of a double-click moves nothing
+          return;
+        }
         onSelect(item, idx);
       });
       if (gestures?.onExamine) {
@@ -35915,7 +36180,7 @@ export class GameUI {
       }
       if (gestures?.onDoubleClick) {
         const onDoubleClick = gestures.onDoubleClick;
-        this.dblClick.bind(cell, () => `vendorlist:${listElId}:${idx}:${item.guid ?? 0}`, () => onDoubleClick(item, idx));
+        this.dblClick.bind(cell, () => `vendorlist:${listElId}:${idx}:${item.guid ?? 0}`, () => onDoubleClick(item, idx), this.quickMoveVeto(() => gestures?.quickMove?.source ?? null));
       }
       if (gestures?.onDragStart) {
         const onDragStart = gestures.onDragStart;

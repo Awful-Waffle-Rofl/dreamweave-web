@@ -178,17 +178,60 @@ export class MemoryStore implements GameFileStore {
 
 const DATASET: Record<DatRole, number> = { portal: 1, cell: 2, local: 3, highres: 1 };
 
-/** A buffer that starts with a valid end-of-retail container header for `role`. */
-export function syntheticDat(role: DatRole, size: number, seed = 1, overrides: Partial<{ fileType: number; blockSize: number; fileSize: number; dataSet: number; dataSubset: number; bTreeRoot: number }> = {}): Uint8Array {
+/** The DAT version each synthetic role carries unless a test says otherwise: what DreamWeave needs (pins.ts DAT_ITERATIONS). */
+const SYNTHETIC_ITERATION: Record<DatRole, number | null> = { portal: 2072, cell: 982, local: 994, highres: null };
+
+/** Write `data` as a sector chain at `at` (next pointer, then blockSize-4 data bytes per sector); returns the first free offset. */
+export function writeChain(b: Uint8Array, at: number, blockSize: number, data: Uint8Array): number {
+  const dv = new DataView(b.buffer);
+  const per = blockSize - 4;
+  let pos = at;
+  for (let done = 0; done < data.length; done += per) {
+    const n = Math.min(per, data.length - done);
+    dv.setUint32(pos, done + n < data.length ? pos + blockSize : 0, true);
+    b.fill(0, pos + 4, pos + blockSize);
+    b.set(data.subarray(done, done + n), pos + 4);
+    pos += blockSize;
+  }
+  return pos;
+}
+
+/**
+ * A one-node B-tree directory at `at` whose only entry is the Iteration record (0xFFFF0001) holding `iteration`,
+ * laid out as the game files do (62 branches, entry count, 24-byte entries) with the record's bytes in the sectors
+ * after it. Returns the first free offset.
+ */
+function writeIterationTree(b: Uint8Array, at: number, blockSize: number, iteration: number): number {
+  const recordAt = at + Math.ceil(1716 / (blockSize - 4)) * blockSize;
+  const node = new Uint8Array(1716);
+  const ndv = new DataView(node.buffer);
+  ndv.setUint32(62 * 4, 1, true); // one entry; every branch stays 0 (a leaf)
+  const e = 62 * 4 + 4;
+  ndv.setUint32(e + 4, 0xffff0001, true); // objectId
+  ndv.setUint32(e + 8, recordAt, true); // fileOffset
+  ndv.setUint32(e + 12, 8, true); // fileSize
+  const record = new Uint8Array(8);
+  new DataView(record.buffer).setInt32(0, iteration, true); // totalIterations; one range follows
+  writeChain(b, at, blockSize, node);
+  return writeChain(b, recordAt, blockSize, record);
+}
+
+/**
+ * A buffer that starts with a valid end-of-retail container header for `role`. Unless `overrides.bTreeRoot` is given
+ * (or the buffer is too small), the directory holds a real Iteration record, so the file reads as version
+ * `iteration` (default: DreamWeave's own; `null` writes no directory at all, a file with no version record).
+ */
+export function syntheticDat(role: DatRole, size: number, seed = 1, overrides: Partial<{ fileType: number; blockSize: number; fileSize: number; dataSet: number; dataSubset: number; bTreeRoot: number; iteration: number | null }> = {}): Uint8Array {
   const b = new Uint8Array(size);
   // Compressible but non-trivial content: a seeded LCG over a small alphabet.
   let x = seed >>> 0;
   for (let i = 0; i < size; i++) { x = (Math.imul(x, 1664525) + 1013904223) >>> 0; b[i] = (x >>> 24) & 0x3f; }
   if (size >= 0x164) {
     const dv = new DataView(b.buffer);
+    const { iteration, ...rest } = overrides;
     const h = {
       fileType: 0x5442, blockSize: role === 'cell' ? 0x100 : 0x400, fileSize: size, dataSet: DATASET[role],
-      dataSubset: role === 'highres' ? 0x69466948 : (role === 'portal' ? 0 : 1), bTreeRoot: 0x400, ...overrides,
+      dataSubset: role === 'highres' ? 0x69466948 : (role === 'portal' ? 0 : 1), bTreeRoot: 0x400, ...rest,
     };
     dv.setUint32(0x140, h.fileType, true);
     dv.setUint32(0x144, h.blockSize, true);
@@ -196,6 +239,11 @@ export function syntheticDat(role: DatRole, size: number, seed = 1, overrides: P
     dv.setUint32(0x14c, h.dataSet, true);
     dv.setUint32(0x150, h.dataSubset, true);
     dv.setUint32(0x160, h.bTreeRoot, true);
+    const version = iteration === undefined ? SYNTHETIC_ITERATION[role] : iteration;
+    // A test that overrides the block size to something invalid (0, 300) is testing the header check: no directory then.
+    const validBlock = h.blockSize >= 64 && h.blockSize <= 65536 && (h.blockSize & (h.blockSize - 1)) === 0;
+    const treeBytes = validBlock ? Math.ceil(1716 / (h.blockSize - 4)) * h.blockSize + h.blockSize : 0;
+    if (version !== null && validBlock && rest.bTreeRoot === undefined && size >= h.bTreeRoot + treeBytes) writeIterationTree(b, h.bTreeRoot, h.blockSize, version);
   }
   return b;
 }

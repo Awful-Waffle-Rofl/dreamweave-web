@@ -3,12 +3,15 @@
  * showOpenFilePicker) into dreamweave/dats/v1.
  *
  * Owner decision (plan r2 Q6): a file whose hash differs from the pin is
- * ACCEPTED and recorded `pinned: false`; there is no allowlist. A required
+ * ACCEPTED and recorded `pinned: false`, with one exception: its DAT version (datIteration.ts) must be the one DreamWeave
+ * needs (pins.ts DAT_ITERATIONS), because the server refuses a client whose versions differ; an unpinned file of
+ * another version is refused like a bad header. Pinned files and highres need no version read. A required
  * file (portal, cell, local) that is missing, empty, truncated or unreadable
  * gets a clear per-file error. highres is optional.
  */
-import { ALL_ROLES, DAT_FILE_NAMES, DAT_PINS, OPFS_DATS_DIR, OPFS_WORK_DIR, REQUIRED_ROLES, importNameFor, spoolNameFor, type DatRole } from './pins.js';
+import { ALL_ROLES, DAT_FILE_NAMES, DAT_ITERATIONS, DAT_PINS, OPFS_DATS_DIR, OPFS_WORK_DIR, REQUIRED_ROLES, importNameFor, spoolNameFor, type DatRole } from './pins.js';
 import { DAT_HEADER_PROBE_BYTES, validateDatHeader } from './datHeader.js';
+import { readFileVersion, storedFileSlices, versionMessage } from './storedVersion.js';
 import { Sha256 } from './sha256.js';
 import { matchesPin, type PinTable } from './state.js';
 import { StateKeeper } from './stateKeeper.js';
@@ -61,6 +64,21 @@ export interface LocalImportDeps {
 }
 
 const describeReadError = (e: unknown) => `the file could not be read (${(e as Error)?.message ?? e}); it may have been moved or changed while copying`;
+
+/**
+ * The version of the copy at work/`tmp`: the player-facing refusal when it is not the one DreamWeave needs, else the
+ * version read. A read error rethrows (the caller keeps a previous good copy).
+ */
+async function readCopyVersion(store: GameFileStore, tmp: string, role: Exclude<DatRole, 'highres'>, size: number): Promise<{ refusal: string | null; iteration?: number }> {
+  const f = await store.open(OPFS_WORK_DIR, tmp);
+  try {
+    const read = await readFileVersion(storedFileSlices(f, size), role);
+    if (!read.ok) return { refusal: read.error };
+    return read.iteration === DAT_ITERATIONS[role] ? { refusal: null, iteration: read.iteration } : { refusal: versionMessage(role, read.iteration) };
+  } finally {
+    await f.close().catch(() => {});
+  }
+}
 
 export async function importLocalFiles(files: readonly LocalFileLike[], deps: LocalImportDeps, signal: AbortSignal, storagePersisted?: boolean | null): Promise<LocalImportResult> {
   const pins = deps.pins ?? DAT_PINS;
@@ -223,8 +241,36 @@ export async function importLocalFiles(files: readonly LocalFileLike[], deps: Lo
     }
     const sha = hasher.digestHex();
     const pinned = matchesPin(role, file.size, sha, pins);
+    let iteration: number | undefined; // the copy's DAT version, stored in its record when it was read
     try {
       if ((await store.size(OPFS_WORK_DIR, tmp)) !== file.size) throw new Error('the copy is incomplete');
+      // An unpinned file must be the DAT version DreamWeave needs. Read from the copy that would be kept (a few KB of its directory).
+      // Only this read is wrapped: a read that THROWS must not fall to the catch below, which marks the role incomplete
+      // although a previous good copy may still be in place.
+      let wrongVersion: string | null = null;
+      if (!pinned && role !== 'highres') {
+        try {
+          const v = await readCopyVersion(store, tmp, role, file.size);
+          wrongVersion = v.refusal;
+          iteration = v.iteration;
+        } catch (e) {
+          if (isStorageLocked(e)) locked = true;
+          wrongVersion = `${name}: its version could not be checked (${storageCauseName(e)}: ${(e as Error)?.message ?? e})`;
+        }
+      }
+      if (wrongVersion) {
+        await store.remove(OPFS_WORK_DIR, tmp).catch(() => {});
+        fp.phase = 'error';
+        fp.error = wrongVersion;
+        // A previous good copy (and its record) stays as it was; otherwise record why there is none.
+        if (!keeper.state.files[role]?.complete) {
+          // versionVerdict: the files screen shows this reason after a reload too (storedVersion.versionNotice).
+          keeper.state.files[role] = { name, size: file.size, sha256: null, pinned: false, source: 'local', complete: false, resume: null, error: wrongVersion, versionVerdict: true };
+          await keeper.save();
+        }
+        outcomes.set(role, { role, status: 'invalid', fileName: file.name, error: wrongVersion });
+        continue;
+      }
       // Incomplete while the swap runs, so a crash mid-swap never leaves "complete" over a missing file.
       keeper.state.files[role] = { name, size: file.size, sha256: null, pinned: false, source: 'local', complete: false, resume: null, error: null };
       await keeper.save();
@@ -241,7 +287,7 @@ export async function importLocalFiles(files: readonly LocalFileLike[], deps: Lo
       outcomes.set(role, { role, status: 'invalid', fileName: file.name, error: `${name}: ${msg}` });
       continue;
     }
-    keeper.state.files[role] = { name, size: file.size, sha256: sha, pinned, source: 'local', complete: true, resume: null, error: null };
+    keeper.state.files[role] = { name, size: file.size, sha256: sha, pinned, source: 'local', complete: true, resume: null, error: null, ...(iteration !== undefined ? { iteration } : {}) };
     await keeper.save();
     fp.phase = 'done';
     outcomes.set(role, { role, status: 'imported', fileName: file.name, pinned, sha256: sha });
