@@ -55,6 +55,8 @@ export const RADAR_WINDOW_ID = 14;
  * row of the inherited classic content (0x21000016:0x10000191, 300x122).
  */
 export const TOOLBAR_WINDOW_ID = 10;
+/** The toolbar's fixed width in px (p63=p61=310). */
+export const TOOLBAR_WIDTH = 310;
 /** The toolbar's authored placement with nothing stored: flush to the HUD's bottom-right corner (no left/top). */
 export const TOOLBAR_DEFAULT_ANCHOR = { right: '0px', bottom: '0px' } as const;
 export const VITALS_SIDE_BY_SIDE_WINDOW_ID = 17;

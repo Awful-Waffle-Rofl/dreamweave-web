@@ -58,6 +58,14 @@ export type SummariesErrorReason = 'too_short' | 'version' | 'length' | 'json' |
 export interface SummariesError { reason: SummariesErrorReason; detail: string }
 export type SummariesParse = { ok: true; summaries: CharacterSummaries } | { ok: false; error: SummariesError };
 
+/**
+ * True when the summary says the character has never logged out of the world (`last_played_unix` is null; an online
+ * character reports the current time). The select card's "never played" and the new-character HUD defaults share it.
+ */
+export function isNeverPlayed(summary: CharacterSummary | null | undefined): boolean {
+  return !!summary && summary.last_played_unix === null;
+}
+
 /** The C2S request: just the opcode (the server ignores any body). */
 export function buildSummariesRequest(): Uint8Array {
   const b = new Uint8Array(4);

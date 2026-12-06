@@ -7,6 +7,7 @@ import {
   parseUiLayout, serializeUiLayout, defaultLayout, wouldLoop, detectSnap, resolveLayout,
   convertOrphans, deriveFromPositions, type WindowSnap,
 } from '../packages/renderer/src/dreamweave/ui/snap/snapModel.ts';
+import { TOOLBAR_WIDTH } from '../packages/renderer/src/ui/FloatyWindowModel.ts';
 
 const S = { w: 1024, h: 768 };
 const L = (o: Record<number, WindowSnap>) => ({ windows: new Map(Object.entries(o).map(([k, v]) => [Number(k), v] as [number, WindowSnap])) });
@@ -26,7 +27,26 @@ describe('snapModel', () => {
     expect([...parseUiLayout('{"v":1,"windows":{"2":{"edge":"x"},"8":{"h":"left","dx":0}}}')!.windows.keys()]).toEqual([8]);
   });
   it('serializes the default layout', () => {
-    expect(serializeUiLayout(defaultLayout())).toBe('{"v":1,"windows":{"8":{"h":"left","v":"bottom","dx":0,"dy":0},"9":{"h":"right","v":"bottom","dx":0,"dy":100},"12":{"h":"left","v":"top","dx":0,"dy":0},"14":{"h":"right","v":"top","dx":0,"dy":0}}}');
+    expect(serializeUiLayout(defaultLayout())).toBe('{"v":1,"windows":{"8":{"h":"left","v":"bottom","dx":0,"dy":0},"9":{"to":"10","edge":"top","align":"right"},"10":{"h":"right","v":"bottom","dx":0,"dy":0},"12":{"h":"left","v":"top","dx":0,"dy":0},"14":{"h":"right","v":"top","dx":0,"dy":0}}}');
+  });
+  it('resolves the default layout: panels sit on the toolbar, radar top-right, chat bottom-left', () => {
+    const sz = new Map([[8, { w: 410, h: 100 }], [9, { w: 310, h: 372 }], [10, { w: TOOLBAR_WIDTH, h: 100 }], [12, { w: 150, h: 30 }], [14, { w: TOOLBAR_WIDTH, h: TOOLBAR_WIDTH }]]);
+    const pos = resolveLayout(defaultLayout(), sz, new Map(), S);
+    expect(pos.get(8)).toEqual({ x: 0, y: 668 });
+    expect(pos.get(14)).toEqual({ x: 1024 - TOOLBAR_WIDTH, y: 0 });
+    expect(pos.get(10)).toEqual({ x: 1024 - TOOLBAR_WIDTH, y: 668 });
+    // panels: bottom edge == toolbar top, right edges equal
+    const p9 = pos.get(9)!, p10 = pos.get(10)!;
+    expect(p9.y + 372).toBe(p10.y);
+    expect(p9.x + 310).toBe(p10.x + TOOLBAR_WIDTH);
+    // the panels follow a taller toolbar
+    const tall = new Map(sz).set(10, { w: TOOLBAR_WIDTH, h: 132 });
+    expect(resolveLayout(defaultLayout(), tall, new Map(), S).get(9)!.y).toBe(768 - 132 - 372);
+  });
+  it('the default layout has no vitals entry (vitals stay top-centre by their own pin)', () => {
+    const ids = [...defaultLayout().windows.keys()];
+    expect(ids).not.toContain(11);
+    expect(ids).not.toContain(17);
   });
   it('snaps a corner', () => {
     expect(detectSnap(14, { x: 868, y: 5, w: 150, h: 150 }, new Map(), S, L({}))).toEqual({

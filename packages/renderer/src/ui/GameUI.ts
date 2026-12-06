@@ -258,7 +258,7 @@ import {
   VITALS_STACKED_WINDOW_ID, VITALS_SIDE_BY_SIDE_WINDOW_ID,
   INDICATORS_WINDOW_ID, INDICATORS_STRIP_WIDTH, RADAR_WINDOW_ID,
   loadFloatyWindowStates, saveFloatyWindowState, FLOATY_LOCKED_BORDER_TEXTURES,
-  TOOLBAR_WINDOW_ID, POWERBAR_WINDOW_ID, POWER_BAR_STATES, POWERBAR_ELEMENTS, TOOLBAR_DEFAULT_ANCHOR, POWERBAR_DEFAULT_POS,
+  TOOLBAR_WINDOW_ID, TOOLBAR_WIDTH, POWERBAR_WINDOW_ID, POWER_BAR_STATES, POWERBAR_ELEMENTS, TOOLBAR_DEFAULT_ANCHOR, POWERBAR_DEFAULT_POS,
   setLiveWindowOptions, windowsFromLiveModule, clampWindowPosition,
 } from './FloatyWindowModel.js';
 import type { FloatyWindowState, PowerBarMode } from './FloatyWindowModel.js';
@@ -13630,7 +13630,7 @@ export class GameUI {
     // (attr 0x1000007e; gmFloatyToolbarUI::MoveTo/ResizeTo @ 004cfe80/
     // 004cfd10 write options 0x10000086-89).
     const tbGeo = this.getFloatyWindowGeometry(TOOLBAR_WINDOW_ID);
-    const TB_W = 310;
+    const TB_W = TOOLBAR_WIDTH;
     // BUG.ac1999-spell-tabs sweep — a one-row era (the 1999 1-9 tray) can't
     // grow the window to reveal a second row: its max is the 100 default.
     const tbMaxH = this.toolbarMaxHeight();
@@ -21173,6 +21173,19 @@ export class GameUI {
     if (this.optionsPanelVisible) this.renderOptionsPanel();
     if (this.socialPanelVisible) this.renderSocialPanel();
     return true;
+  }
+
+  /**
+   * A brand-new character's first session only (main.ts, after PlayerDescription restored the server options): side by
+   * side vitals on (through the Options row's own path, so it persists to the server and re-renders the cluster) and
+   * the radar as wide as the toolbar. The size goes into the stored geometry only (no x/y): PlayerDescription arrives
+   * BEFORE the HUD exists, so the radar built later reads it, and the default layout snaps it top-right. Never through
+   * a live radar object, which may still be the previous character's (same-page switch) and would write its old
+   * position under this character.
+   */
+  applyFirstPlayDefaults(): void {
+    if (!this.optionsSettings.sideBySideVitals) this.togglePlayerOption(GameUI.OPTIONS_TO_CHARACTER_OPTION.sideBySideVitals);
+    this.persistFloatyWindowGeometry(RADAR_WINDOW_ID, { w: TOOLBAR_WIDTH, h: TOOLBAR_WIDTH });
   }
 
   /** The checkbox gems showing each option (combat bar, social panes): repainted when a key flips it. */
