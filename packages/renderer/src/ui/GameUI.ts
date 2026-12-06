@@ -18021,6 +18021,12 @@ export class GameUI {
     return (e) => { const src = source(); return src !== null && this.quickMoveActionFor(e, src) !== 'none'; };
   }
 
+  /** Ctrl+click quick move into the open salvage panel: the salvage list's drop path (add, then redraw on success). */
+  private quickMoveSalvageAdd(item: InventoryItem): void {
+    this.selectForWholeStackDrop(item);
+    if (this.addSalvageItem(item, true)) this.renderSalvagePanel();
+  }
+
   /** Select `item` for a whole-stack drop, as the press that starts a drag does (agentVendorSell's setup). */
   private selectForWholeStackDrop(item: InventoryItem): void {
     this.selectInventoryItem(item);
@@ -19031,9 +19037,12 @@ export class GameUI {
     // Ctrl+click quick move: a worn item into the open trade (the paperdoll drag's path).
     if (equipped) {
       this.bindQuickMoveClick(slotEl, () => 'worn', (action) => {
-        if (action !== 'tradeAddWorn') return;
-        this.selectForWholeStackDrop(equipped);
-        this.dragCallbacks.onDropEquippedToTrade?.(equipped.slot);
+        if (action === 'tradeAddWorn') {
+          this.selectForWholeStackDrop(equipped);
+          this.dragCallbacks.onDropEquippedToTrade?.(equipped.slot);
+        } else if (action === 'salvageAdd') {
+          this.quickMoveSalvageAdd(equipped);
+        }
       });
     }
 
@@ -19460,6 +19469,12 @@ export class GameUI {
       } else if (action === 'tradeAdd') {
         this.selectForWholeStackDrop(item);
         this.dragCallbacks.onDropToTrade?.(item.id);
+      } else if (action === 'salvageAdd') {
+        this.quickMoveSalvageAdd(item);
+      } else if (action === 'housePaymentAdd') {
+        // The shown tab's payment tray, through the same callback its drop uses.
+        this.selectForWholeStackDrop(item);
+        this.dragCallbacks.onDropToHousePayment?.(item.id, this.slumlordOp);
       }
     });
 

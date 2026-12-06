@@ -41,7 +41,7 @@ export type QuickMoveAction =
  * for an action that is wired, so an unwired gesture leaves the cell exactly as it was. Each PR adds its actions here.
  */
 export const QUICK_MOVE_WIRED: ReadonlySet<QuickMoveAction> = new Set<QuickMoveAction>([
-  'buyNow', 'sellListAdd', 'listRemove', 'tradeAdd', 'tradeAddWorn',
+  'buyNow', 'sellListAdd', 'listRemove', 'tradeAdd', 'tradeAddWorn', 'salvageAdd', 'housePaymentAdd',
   'containerTake', 'containerStore',
 ]);
 
