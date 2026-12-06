@@ -166,7 +166,7 @@ import { loadTierMeta } from './dreamweave/gfx/tierMeta.js';
 import { agentChatConsoleLine, automationChatHandled, connectScreenOrigin, guardBridgeListener, guardPairingChat, guardStartAgent, guardStartAutoPlay, pluginSurfacesAllowed } from './dreamweave/automationEntry.js';
 import { dreamweaveWorld, loadDirectoryFor } from './dreamweave/world.js';
 import { createArrivalRing } from './dreamweave/world/ArrivalRing.js';
-import { DoorwayRectCull, cullCastersOn, cullCastersToggle, doorCloseDryOn, doorCloseOn, doorwayCullOn, doorwayFloodDryOn, doorwayFloodOn, doorwayQueryDryOn, doorwayQueryOn, doorwayQueryProxyOn, runDoorwayRectCull } from './dreamweave/world/doorwayRectCull.js';
+import { DoorwayRectCull, cullCastersOn, cullCastersToggle, doorCloseDryOn, doorCloseOn, doorwayCullOn, doorwayFloodDryOn, doorwayFloodOn, doorwayQueryDryOn, doorwayQueryOn, doorwayQueryProxyOn, doorwayQuerySuspendOn, runDoorwayRectCull } from './dreamweave/world/doorwayRectCull.js';
 import { DoorwayQueries, type QueryGL } from './dreamweave/world/doorwayQuery.js';
 import type { DoorProbe } from './dreamweave/world/doorwayDoors.js';
 import { cullHiddenCasters, sunShadowsLive } from './dreamweave/gfx/shadows/live.js';
@@ -3022,6 +3022,7 @@ async function main() {
   let doorwayQueryDebug: boolean | null = null;
   let doorwayQueryDry = false;
   let doorwayQueryProxyDebug: boolean | null = null;
+  let doorwayQuerySuspendDebug: boolean | null = null;
   let doorwayQueries: DoorwayQueries | null = null;
   function doorwayQueriesNow(): DoorwayQueries | null {
     if (doorwayQueries) return doorwayQueries;
@@ -3029,9 +3030,11 @@ async function main() {
     const gl = r?.getContext() as unknown as (QueryGL & { createQuery?: unknown }) | null | undefined;
     if (!gl || typeof gl.createQuery !== 'function') return null; // not a WebGL2 context: rule 2 stays off
     doorwayQueries = new DoorwayQueries(gl, () => sceneManager.camera);
+    doorwayQueries.setSuspended(doorwayQuerySuspendDebug ?? doorwayQuerySuspendOn());
     return doorwayQueries;
   }
   function applyDoorwayRectCull(): void {
+    doorwayQueries?.setSuspended(doorwayQuerySuspendDebug ?? doorwayQuerySuspendOn());
     safeSyncFurnitureClip(furnitureClipOn() && furnitureClipDebugOn, surfaceCellRegistry);
     // After serverObjectManager.updateInteriorVisibility (this frame's live object cells); none before it exists.
     const som = serverObjectManager;
@@ -17948,6 +17951,11 @@ async function main() {
        * DreamWeave perf - A/B: doorway occlusion rule 2 (dreamweave/world/doorwayQuery.ts): a doorway whose mark draw reads zero samples twice in a row opens nothing.
        * Off by default (`?doorwayquery=1`); `proxy` (third argument, or `?doorwayqueryproxy=1`) adds a late proxy draw per doorway. Overrides, `null` and `dry` as setDoorClose.
        */
+      /** Suspend (true) or resume (false) the doorway queries; null follows `?doorwayquerysuspend=`. Answers whether they are suspended now. */
+      setDoorwayQuerySuspend: (on?: boolean | null) => {
+        if (on !== undefined) { doorwayQuerySuspendDebug = on === null ? null : !!on; doorwayQueries?.setSuspended(doorwayQuerySuspendDebug ?? doorwayQuerySuspendOn()); }
+        return { suspended: doorwayQueries?.suspended ?? false, override: doorwayQuerySuspendDebug, page: doorwayQuerySuspendOn() };
+      },
       setDoorwayQuery: (on?: boolean | null, dry?: boolean, proxy?: boolean | null) => {
         if (on !== undefined) {
           doorwayQueryDebug = on === null ? null : !!on;
@@ -23480,6 +23488,8 @@ async function main() {
     const gfxSoftware = () => dwSoftwareGpu;
     const gfx = createGfxSettings({ isSoftware: gfxSoftware });
     gfxForReport = gfx;
+    // A preset change re-keys the render path (targets, MSAA, effects): every doorway answer is about the old one (doorwayQuery.ts, F8).
+    gfx.subscribe(() => { doorwayQueries?.reset(); });
     (gameUI as { setGfxController?: (c: typeof gfx, s: () => boolean) => void }).setGfxController?.(gfx, gfxSoftware);
     // The horizon ring reads landblocks without loading them, coloured by each terrain type's base texture.
     const horizonLand = createLandHeights({

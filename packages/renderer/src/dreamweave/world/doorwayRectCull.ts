@@ -154,6 +154,8 @@ export const doorwayQueryOn: () => boolean = pagePerfSwitch('doorwayquery', DOOR
 export const doorwayQueryDryOn: () => boolean = pagePerfSwitch('doorwayquerydry', false);
 /** `?doorwayqueryproxy=1`: with the query rule on, also a late proxy draw per visible doorway (catches a doorway hidden behind a building). Off by default. */
 export const doorwayQueryProxyOn: () => boolean = pagePerfSwitch('doorwayqueryproxy', false);
+/** `?doorwayquerysuspend=1`: the doorway queries issue and read nothing (their states stay as they are), for a tool that needs the occlusion-query slot. Off by default; the manager also suspends itself while another tool has wrapped the renderer's draw call (doorwayQuery.ts). */
+export const doorwayQuerySuspendOn: () => boolean = pagePerfSwitch('doorwayquerysuspend', false);
 
 /** One rule's mode: the debug override wins when set (null follows the page switch), and `dry` only changes an ON rule. */
 export function ruleMode(pageSwitch: boolean, debugOverride: boolean | null, dry: boolean): DoorwayFloodMode {
@@ -625,7 +627,9 @@ export class DoorwayRectCull {
   private readonly doorProbes: DoorProbe[] = [];
   private readonly allGates: DoorwayCullGate[] = [];
   private readonly proxies = new WeakMap<object, THREE.Mesh>();
-  private readonly proxyList: THREE.Mesh[] = [];
+  private readonly proxyList: Array<{ gate: object; mesh: THREE.Mesh }> = [];
+  private readonly liveKeys = new Set<object>();
+  private readonly deadKeys: object[] = [];
   private proxyWas = false;
   private readonly footprintOfGate = (g: DoorwayCullGate): GateFootprint | null => (g.punch ? gateFootprint(g, punchWorldTriangles(g.punch)) : null);
   /** Erase draws hidden for the next draw only (afterRender restores them). */
@@ -658,7 +662,8 @@ export class DoorwayRectCull {
     for (const m of this.hidden) this.restore(m);
     this.hidden.length = 0;
     this.afterRender();
-    this.queries?.reset();
+    // Off, not just reset: while the cull stands down the update counter stops, so a query issued now would read as fresh when the cull comes back (F4).
+    this.queries?.setOn(false);
     this.haveCamera = false;
     this.resetStats();
   }
@@ -734,6 +739,33 @@ export class DoorwayRectCull {
     this.release();
   }
 
+  /** Forget the query slots (and proxy meshes) of every gate that is no longer in `gates`. */
+  private sweepQuerySlots(queries: DoorwayQueries, gates: ReadonlyArray<DoorwayCullGate>): void {
+    const live = this.liveKeys, dead = this.deadKeys;
+    live.clear(); dead.length = 0;
+    for (const g of gates) { live.add(g); const p = this.proxies.get(g); if (p) live.add(p); }
+    for (const k of queries.keys()) if (!live.has(k)) dead.push(k);
+    for (const k of dead) queries.forget(k);
+    dead.length = 0;
+    const list = this.proxyList;
+    let w = 0;
+    for (let i = 0; i < list.length; i++) {
+      const e = list[i];
+      if (live.has(e.gate)) list[w++] = e;
+      else { e.mesh.removeFromParent(); this.proxies.delete(e.gate); }
+    }
+    list.length = w;
+    live.clear();
+  }
+
+  /** Free every query this cull holds (the renderer or context is going away). */
+  dispose(): void {
+    this.release();
+    this.queries?.dispose();
+    for (const e of this.proxyList) { e.mesh.removeFromParent(); this.proxies.delete(e.gate); }
+    this.proxyList.length = 0;
+  }
+
   /** The late proxy mesh of a gate's punch (created once, a child of the punch group so it draws exactly while the punch does). */
   private proxyOf(gate: object, punch: THREE.Group, mark: THREE.Mesh): THREE.Mesh {
     let m = this.proxies.get(gate);
@@ -745,7 +777,7 @@ export class DoorwayRectCull {
       m.name = 'portal_punch_proxy';
       punch.add(m);
       this.proxies.set(gate, m);
-      this.proxyList.push(m);
+      this.proxyList.push({ gate, mesh: m });
     }
     return m;
   }
@@ -791,7 +823,8 @@ export class DoorwayRectCull {
         out.push({
           i: n++, block: blockKey, center: [Math.round(cx * 10) / 10, Math.round(cy * 10) / 10, Math.round(cz * 10) / 10],
           dist: Math.round(Math.hypot(cx - cp.x, cy - cp.y, cz - cp.z) * 10) / 10,
-          complete: gate.punchComplete === true, cells: gate.cells?.length ?? 0,
+          complete: gate.punchComplete === true, cells: gate.cells?.length ?? 0, cellIds: (gate.cells ?? []).map((c) => ((blockKey * 65536 + c) >>> 0)),
+          doorRoots: (this.doorTracker.blocked.get(gate) ?? []).map((r) => r.name || r.type),
           inFront, onScreen, ndc: any ? [x0, y0, x1, y1].map((v) => Math.round(v * 1000) / 1000) : null,
           viewDepth: [Math.round(dMin * 10) / 10, Math.round(dMax * 10) / 10], far: (camera as THREE.PerspectiveCamera).far, near: (camera as THREE.PerspectiveCamera).near,
           camera: [Math.round(cp.x * 10) / 10, Math.round(cp.y * 10) / 10, Math.round(cp.z * 10) / 10],
@@ -834,8 +867,13 @@ export class DoorwayRectCull {
     if (queries) {
       queries.setOn(queryRule);
       if (queryRule) {
+        queries.freezeOnSuspend = this.queryMode === 'dry';
         queries.beginFrame();
-        if (this.haveCamera && cameraCut(this.prevCamPos, this.prevCamDir, this.camPos, this.camDir)) queries.reset();
+        queries.setCamera(this.camPos, this.camDir);
+        const pm = camera.projectionMatrix.elements;
+        queries.noteProjection(pm[0], pm[5]);
+        // No previous camera (the first update, or the first after the cull stood down): nothing answered so far is about this view.
+        if (!this.haveCamera || cameraCut(this.prevCamPos, this.prevCamDir, this.camPos, this.camDir)) queries.reset();
         queries.poll();
       }
     }
@@ -853,6 +891,9 @@ export class DoorwayRectCull {
       st.doorsSeeThrough = doors.stats.seeThroughDoors; st.doorBlockedGates = doors.stats.blockedGates;
     } else doors.blocked.clear();
 
+    // 0c. Query slots of gates that left the registry (a landblock unloaded) are freed: their GL queries, hooks and proxy meshes (F5).
+    if (queries && queries.keyCount > 0) this.sweepQuerySlots(queries, gates);
+
     // 1. The union of every visible punch's triangle rectangles (shared stencil bit: every gate, complete or not), minus the dead gates.
     //    With the flood on, each open gate with a complete punch also gets its own seed (the bounding rectangle of its triangles)
     //    and the block's gates are walked (dreamweave/world/doorwayFlood.ts). A dead gate is walked with no seed (it reaches no room).
@@ -860,7 +901,7 @@ export class DoorwayRectCull {
     if (W) { W.count = 0; W.exempt.clear(); }
     const proxyRule = queryRule && this.proxyOn;
     if (proxyRule !== this.proxyWas) { this.proxyWas = proxyRule; queries?.reset(); }
-    for (const pm of this.proxyList) pm.visible = proxyRule;
+    for (const pm of this.proxyList) pm.mesh.visible = proxyRule;
     const tr = this.triRects;
     for (const [blockKey, block] of registry) {
       if (!block.gates) continue;

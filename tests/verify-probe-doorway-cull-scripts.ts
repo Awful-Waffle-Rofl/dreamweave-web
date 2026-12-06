@@ -8,6 +8,8 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { runInNewContext } from 'node:vm';
 import { describe, expect, it } from 'vitest';
+import { rule1DiffTask } from '../tools/probe-doorway-rule1-diff.ts';
+import { movingTask } from '../tools/probe-doorway-moving-ab.ts';
 import {
   ACTIVE_PRESET_SCRIPT, AFTER_ROW_SCRIPT, abModeOf, isRuleMode, READ_AB_LOG_SCRIPT, REMOVE_NULL_DRAWS_SCRIPT, RESET_AB_LOG_SCRIPT, RESTORE_PAGE_SCRIPT, abSetScript, freezeTimeScript,
   hookCheckScript, presetScript,
@@ -194,6 +196,21 @@ describe('probe-doorway-cull-ab page scripts run with nothing but window', () =>
     expect(src).toContain('if (!shadowHalf.ok) code = 1;');
     expect(src).toContain('shadowHalfExercised(sum, abLog)');
     expect(src).not.toContain("verification/perf'");
+  });
+
+  it('the rule-1 diff probe\'s page task parses as a script and reads no Node identifier (it needs the page to run: here its first window access fails, not a ReferenceError for a Node name)', () => {
+    const script = rule1DiffTask(40);
+    expect(() => new Function(`return ${script}`)).not.toThrow();
+    expect(() => inPage(script, { __ac: { sceneManager: { renderer: { getContext: () => ({ drawingBufferWidth: 4, drawingBufferHeight: 4 }) } } }, acDebug: {} })).not.toThrow(/is not defined/);
+  });
+
+  it('the moving-camera probe\'s page task parses as an async script and reads no Node identifier', () => {
+    const script = movingTask({ yaw0: 1, spanDeg: 70, speeds: [0.4, 2.5], settleFrames: 90, stride: 4, floor: 24, thresh: 8 });
+    expect(() => new Function(`return ${script}`)).not.toThrow();
+    expect(script).toContain('requestAnimationFrame');
+    expect(script).toContain('sm.render = origRender'); // the wrapper is always taken off again
+    // The async body rejects on the first missing acDebug hook (a TypeError); a ReferenceError for a Node name would reject too, so the rejection is read.
+    return Promise.resolve(inPage(script, { __ac: { sceneManager: { renderer: { getContext: () => ({ drawingBufferWidth: 4, drawingBufferHeight: 4 }) }, render: () => undefined } }, acDebug: {} })).then(() => { throw new Error('expected a rejection'); }, (e: Error) => { expect(String(e)).not.toMatch(/is not defined/); });
   });
 
   it('a script that uses a Node identifier bare fails here with a ReferenceError (the guard works)', () => {

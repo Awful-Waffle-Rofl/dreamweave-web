@@ -11,7 +11,8 @@ import {
   type DoorwayOcclusionInputs, type RunDoorwayCullInputs,
 } from '../packages/renderer/src/dreamweave/world/doorwayRectCull.js';
 import { MOTION_OFF_LOW, MOTION_ON_LOW, type DoorProbe } from '../packages/renderer/src/dreamweave/world/doorwayDoors.js';
-import { DoorwayQueries, type QueryGL } from '../packages/renderer/src/dreamweave/world/doorwayQuery.js';
+import { DoorwayQueries } from '../packages/renderer/src/dreamweave/world/doorwayQuery.js';
+import { FakeQueryGL } from './_harness/fakeQueryGl.js';
 import { cellPortalGraph, type CellPortalData, type CellPortalView } from '../packages/renderer/src/scene/IndoorView.js';
 import { createPortalPunch, setCellStencilClip } from '../packages/renderer/src/world/PortalPunch.js';
 import { syncFurnitureClip } from '../packages/renderer/src/dreamweave/world/furnitureClip.js';
@@ -255,27 +256,11 @@ describe('rule 1: a closed door blocks its doorway (through the flood)', () => {
 
 // ---- rule 2 ----
 
-class FakeGL implements QueryGL {
-  readonly ANY_SAMPLES_PASSED_CONSERVATIVE = 1;
-  readonly QUERY_RESULT_AVAILABLE = 2;
-  readonly QUERY_RESULT = 3;
-  readonly CURRENT_QUERY = 4;
-  private active: object | null = null;
-  readonly made: Array<{ available: boolean; result: number }> = [];
-  createQuery(): unknown { const q = { available: false, result: 0 }; this.made.push(q); return q; }
-  deleteQuery(): void { /* nothing */ }
-  beginQuery(_t: number, q: unknown): void { const x = q as { available: boolean; result: number }; x.available = false; x.result = 0; this.active = x; }
-  endQuery(): void { this.active = null; }
-  getQuery(): unknown { return this.active; }
-  getQueryParameter(q: unknown, p: number): unknown { const x = q as { available: boolean; result: number }; return p === this.QUERY_RESULT_AVAILABLE ? x.available : x.result; }
-  finishAll(result: number): void { for (const q of this.made) if (!q.available) { q.available = true; q.result = result; } }
-}
-
-interface QRig extends Rig { gl: FakeGL; queries: DoorwayQueries; camera: THREE.PerspectiveCamera }
+interface QRig extends Rig { gl: FakeQueryGL; queries: DoorwayQueries; camera: THREE.PerspectiveCamera }
 
 function qrig(opts: Parameters<typeof rig>[0] = {}): QRig {
   const r = rig(opts);
-  const gl = new FakeGL();
+  const gl = new FakeQueryGL();
   const camera = cam();
   const queries = new DoorwayQueries(gl, () => camera);
   r.cull.queries = queries;
@@ -532,5 +517,71 @@ describe('runDoorwayRectCull carries the occlusion inputs', () => {
     const r = rig();
     runDoorwayRectCull(r.cull, { ...base, occlusion: occ({ close: { pageSwitch: true, debugOverride: true, dry: false }, query: { pageSwitch: true, debugOverride: true, dry: false } }) } as RunDoorwayCullInputs, r.reg, cam());
     expect(allVisible(r)).toBe(true);
+  });
+});
+
+// ---- the review of rule 2 (F2, F4, F5 at the cull) ----
+
+describe('rule 2 at the cull: unknown means open', () => {
+  /** Move the manager's main camera (the hooks only count draws by it). */
+  const moveTo = (r: QRig, x: number): void => { r.camera.position.set(x, 0, 0); r.camera.updateMatrixWorld(); };
+  const hide = (r: QRig): void => {
+    r.cull.queryMode = 'on';
+    for (let i = 0; i < 5; i++) { qframe(r, 0); r.cull.afterRender(); }
+    expect(r.queries.stateOf(r.gate)!.hidden).toBe(true);
+  };
+
+  it('F2: a camera step of 0.6 m (under the cut, over the evidence radius) opens a hidden doorway at once, with the walls, furniture and parts it hid', () => {
+    const r = qrig();
+    hide(r);
+    moveTo(r, 0.6);
+    qframe(r, 0);
+    expect(r.queries.stateOf(r.gate)!.hidden).toBe(false);
+    expect(r.erase.visible).toBe(true);
+    expect(walls(r)).toEqual([true, true]);
+    expect(furn(r)).toEqual([true, true]);
+    expect(parts(r)).toEqual([true, true]);
+  });
+
+  it('F2: a camera that keeps moving 0.4 m per update never hides a doorway that its zero answers would hide at rest', () => {
+    const r = qrig();
+    r.cull.queryMode = 'on';
+    for (let i = 0; i < 8; i++) { moveTo(r, i * 0.4); qframe(r, 0); r.cull.afterRender(); }
+    // Each zero is read one update after its draw, 0.4 m on: inside the radius, so they count; a faster walk does not
+    expect(r.queries.stateOf(r.gate)!.hidden).toBe(true);
+    const fast = qrig();
+    fast.cull.queryMode = 'on';
+    for (let i = 0; i < 8; i++) { moveTo(fast, i * 0.9); qframe(fast, 0); fast.cull.afterRender(); }
+    expect(fast.queries.stateOf(fast.gate)!.hidden).toBe(false);
+    expect(fast.erase.visible).toBe(true);
+  });
+
+  it('F4: the cull standing down turns the queries OFF: nothing is issued while it is off, and the first update after it starts from nothing', () => {
+    const r = qrig();
+    hide(r);
+    r.cull.release();
+    const issued = r.queries.stats.issued;
+    const hooks = r.mark as unknown as { onBeforeRender: (...a: unknown[]) => void; onAfterRender: (...a: unknown[]) => void };
+    for (let i = 0; i < 2; i++) { hooks.onBeforeRender({}, {}, r.camera, {}, {}, {}); hooks.onAfterRender({}, {}, r.camera, {}, {}, {}); r.gl.finishAll(0); }
+    expect(r.queries.stats.issued).toBe(issued);
+    moveTo(r, 500);
+    r.cull.update(r.reg, r.camera);
+    expect(r.queries.stateOf(r.gate)).toMatchObject({ zeros: 0, hidden: false });
+    expect(r.erase.visible).toBe(true);
+  });
+
+  it('F5: a gate that left the registry has its query slot, its GL queries and its proxy mesh freed', () => {
+    const r = qrig();
+    r.cull.queryMode = 'on';
+    r.cull.proxyOn = true;
+    for (let i = 0; i < 4; i++) { qframe(r, 0); r.cull.afterRender(); }
+    const proxy = r.gate.punch.children[2] as THREE.Mesh;
+    expect(r.queries.keyCount).toBe(2); // the gate and its proxy
+    expect(proxy.parent).toBe(r.gate.punch);
+    r.reg.clear();
+    r.cull.update(r.reg, r.camera);
+    expect(r.queries.keyCount).toBe(0);
+    expect(r.gl.deleted.length).toBe(r.gl.made.length);
+    expect(proxy.parent).toBeNull();
   });
 });

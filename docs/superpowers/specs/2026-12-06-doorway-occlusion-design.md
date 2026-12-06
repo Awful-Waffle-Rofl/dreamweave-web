@@ -72,3 +72,43 @@ Result: 741 to 661 draw calls at town-40fps (-80), pixel diff 20 px, max delta 1
 Flood on both sides; A = rule off (the query rule runs dry on A so its answers are as old as on B), B = rule on. `QUERY_SETTLE_MS` lets live frames run after each turn so the query answers settle. Results at town-40fps and town-noon (high preset): rule 2 diff 0 (a 2 px max-delta-1 row equals its own repeat noise); rule 1 20 px; both 20 to 28 px, draws 741 to 569 (-172).
 
 Not done: a pixel A/B of the swing frames themselves (the probe cannot trigger a door Use inside its synchronous render loop); the swing is checked at the cull-state level only.
+
+## Review of rule 2 (F1-F9) and what changed
+
+An independent review (head 2e5d45f1) found rule 2 unsafe to rely on because every failure it found is a STALE HIDE, which the static pixel A/B cannot see (it settles the answers at each pose). The rule is now "unknown means open": every way the evidence can be missing, stale or about another view leaves the doorway open. Each row has a test that fails without the fix (mutation-proved by backup copy; `tests/verify-perf-doorway-query.ts`, `-occlusion.ts`).
+
+| finding | fix |
+|---|---|
+| F1 off-screen doorway keeps its hidden state | `note()` after a gap of one or more updates clears the state; results issued before the gap are dropped (`droppedGap`) |
+| F2 answers are 1+ frames old | each query carries the camera pose it was issued at; a zero counts only within 0.5 m and 3 degrees of it (`droppedMoved`), a hidden doorway reopens when the camera leaves the pose of its latest zero (`reopenedMoved`); a latency histogram is in `stats.latency` |
+| F3 hidden is sticky when answers stop | a doorway with no answer for MAX_AGE_FRAMES updates reopens (`expired`); a watchdog latches the manager off when 12 queries issued and none answered in 60 updates |
+| F4 `release()` left queries on | `release()` turns the manager off; the first update with no previous camera resets |
+| F5 query slots never freed | the cull forgets the slots (and proxy meshes) of gates that left the registry; `dispose()` frees everything |
+| F6 foreign-query guard | both occlusion targets are checked before a begin, and the begin is confirmed current after it (`skippedForeign`); a begin that did not take is never counted |
+| F7 undrawn counted as zero | undrawn is unknown (open) |
+| F8 view change | resize, pixel ratio (dynamic resolution), projection (fov or aspect) and a preset change reset every state |
+| F9 | an open query left by a draw that threw is ended at the next update; a mesh re-attached to a second key re-points its hooks |
+| suspend | entering or leaving a suspension resets the states (a live hide is never frozen across it); a DRY rule keeps its states through entry (`freezeOnSuspend`), because the census reads the dry tags and a dry rule hides nothing |
+
+Not proven by a test that fails without it: the reset on the first update with no previous camera (F4's second half) is redundant with `release()` turning the manager off; it stays as defence in depth. The preset-change reset is one line in main.ts (`gfx.subscribe`) with no unit test.
+
+The queries are suspended while another tool wraps the renderer's draw call (the census does), automatically; `?doorwayquerysuspend=1` and `acDebug.setDoorwayQuerySuspend(on)` do it by hand.
+
+### Live evidence for the review follow-up (2026-12-06, build dooroccl-wip9, town-40fps and town-noon)
+
+- Slot hypothesis CONFIRMED on this browser (`tools/probe-occlusion-slot.ts`): a lone begin on either target raises no error and is current on its own target; a begin on the other target while one is active raises INVALID_OPERATION and does not become current, both orders. The two targets are one occlusion slot.
+- Census, query rule dry, the manager suspended while the census wraps the renderer: town-40fps 80 tagged draws, 0 false culls, 0 in a main pass, exit 0; town-noon 103 tagged, 0 false culls, 0 in a main pass, 22 kept shadow casters excused, exit 0. No unanswered queries (before: exit 4, 36 never answered).
+- Moving-camera per-frame A/B (`tools/probe-doorway-moving-ab.ts`, the game's own frame loop, camera sweeping 70 degrees round trip at 0.4 and 2.5 degrees per frame, query rule on against off, diff masked to the doorway rectangles): 0 missing-interior frames at both speeds, on the old manager (wip7) and the new one (wip9). The rule hid doorways in every frame (up to 12). The positive control (cell geometry skipped) is detected in 168 of 352 frames on the first run and 352 of 352 on the second (max masked diff 33 and 26 samples against limits 24 and 15), so the comparison sees a missing interior but is not strongly sensitive. It did NOT reproduce the review's stale hide on the old manager: the sweep never makes a hidden doorway emerge, so a clean result here is no evidence for that failure; the unit tests carry it.
+- Result latency (`stats.latency`, whole session): 10584 results read 1 update after their draw, 18 at 2, none later. The review's guess of 2 or more was wrong for this browser at this frame rate.
+
+## Rule 1: what is visible past a closed door (town-40fps, `tools/probe-doorway-rule1-diff.ts`)
+
+Facts, measured with the rule's hidden draws skipped by draw in A (hiding by `.visible` does not work: the cull rewrites it at every update):
+
+- A-vs-B differs in 20 pixels (scene target and default framebuffer alike). Skipping all 68 draws the rule hides, in A, reproduces B's 20 pixels exactly. Two draws account for all of them: cell wall mesh `envcell_a9b4016a` 15 pixels, `envcell_a9b40163` 5 pixels. The other 66 hidden draws change no pixel when skipped alone, including the other census false-cull cells (a9b40143, a9b40168, a9b40169) and every NPC part: their census samples were overdrawn.
+- Last writer in A at those pixels: on the default framebuffer always the full-screen grade pass (a ShaderMaterial), so it says nothing. On the scene target (MSAA x4): the cell wall (a9b4016a, then a9b4016c) writes first, then `dw-objbatch` (an object batch) writes last in both A and B. The batch is the same draw in A and B and only the colour behind its edge samples differs.
+- Where: the 15 pixels are one row, y 540, x 370 to 384, inside the screen box of door `server_7a9b401e_Door` (box x 360 to 387, y 540 to 568), on its BOTTOM row (the door's lowest world y). The 5 pixels are y 545, x 512 to 516, one row below the bottom row of door `server_7a9b401a_Door` (box x 507 to 522, y 546 to 568; the box is the projected world box, not the drawn leaf). Nothing at the jambs or the top of any door. The deltas are 4 to 10 of 255, dark.
+- Reading, inference not measurement: the interior floor or wall shows through a sub-pixel gap under the leaf at the threshold, at pixels where the MSAA resolve mixes the exterior batch with what lies behind it. It is not a frame gap beside the leaf, a leaf narrower than the opening, or a transom or window (no differing pixel there). Confirming it would take a render with MSAA off, or the leaf's world box against the opening's lowest edge.
+- At town-noon the same 20 pixels differ; skipping the hidden draws reproduces them, but hiding any single draw changes 8 default-framebuffer pixels (57 on the scene target), the noise floor of that scene (particles), so only `envcell_a9b4016a` (15 and 16) stands out of it.
+- The 50 main-pass false culls of the latest census (wip7, town-40fps) are the 8 cell walls above plus 42 NPC parts of Alfrin and Worcer; the earlier 8-draw figure did not list the NPC parts as false (their sample counts differed between runs). Only the two cell walls above change a pixel.
+
