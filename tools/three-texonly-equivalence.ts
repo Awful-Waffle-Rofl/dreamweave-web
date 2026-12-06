@@ -6,7 +6,7 @@
  * The same scenes are rendered four times in one headless browser (Playwright Chromium, else Windows Chrome or Edge through WSL interop, on SwiftShader; the
  * launcher is tools/glsl-compile-check.ts's): on UNPATCHED three (`pristine`), on the patched three with the flag off (`off`), on (`on`) and on with verify
  * mode (`verify`). At every draw call the page records the GL state the draw sees (program, every active uniform's value through gl.getUniform, the 2D and
- * cube binding of eight texture units, framebuffer, viewport) and after every render() the pixels. The patch is correct when all four runs record the SAME
+ * cube binding of sixteen texture units, framebuffer, viewport) and after every render() the pixels. The patch is correct when all four runs record the SAME
  * sequence, and `on` took the texture-only path as often as each case says (tools/lib/three-texonly-equiv-cases.ts has the cases and the reasoning
  * behind every count). A case that never skips would prove nothing, so the counts are part of the verdict.
  *
