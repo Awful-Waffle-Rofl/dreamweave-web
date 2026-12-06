@@ -166,7 +166,7 @@ import { loadTierMeta } from './dreamweave/gfx/tierMeta.js';
 import { agentChatConsoleLine, automationChatHandled, connectScreenOrigin, guardBridgeListener, guardPairingChat, guardStartAgent, guardStartAutoPlay, pluginSurfacesAllowed } from './dreamweave/automationEntry.js';
 import { dreamweaveWorld, loadDirectoryFor } from './dreamweave/world.js';
 import { createArrivalRing } from './dreamweave/world/ArrivalRing.js';
-import { DoorwayRectCull, cullCastersOn, cullCastersToggle, doorwayCullOn, runDoorwayRectCull } from './dreamweave/world/doorwayRectCull.js';
+import { DoorwayRectCull, cullCastersOn, cullCastersToggle, doorwayCullOn, doorwayFloodDryOn, doorwayFloodOn, runDoorwayRectCull } from './dreamweave/world/doorwayRectCull.js';
 import { cullHiddenCasters, sunShadowsLive } from './dreamweave/gfx/shadows/live.js';
 import { furnitureClipOn, safeSyncFurnitureClip } from './dreamweave/world/furnitureClip.js';
 import { objectClipOn, safeSyncObjectClip } from './dreamweave/world/objectClip.js';
@@ -3011,6 +3011,9 @@ async function main() {
   let furnitureClipDebugOn = true; // acDebug.setFurnitureClip A/B toggle (dreamweave/world/furnitureClip.ts)
   let objectClipDebugOn = true; // acDebug.setObjectClip A/B toggle (dreamweave/world/objectClip.ts)
   let cullCastersDebugOn = true; // acDebug.setCullCasters A/B toggle (the caster rule in dreamweave/world/doorwayRectCull.ts)
+  // acDebug.setDoorwayFlood: null follows `?doorwayflood=` (off by default), a boolean overrides it; `dry` computes and tags (userData.dwWouldCull), hides nothing.
+  let doorwayFloodDebug: boolean | null = null;
+  let doorwayFloodDry = false;
   function applyDoorwayRectCull(): void {
     safeSyncFurnitureClip(furnitureClipOn() && furnitureClipDebugOn, surfaceCellRegistry);
     // After serverObjectManager.updateInteriorVisibility (this frame's live object cells); none before it exists.
@@ -3020,6 +3023,7 @@ async function main() {
       pageSwitch: doorwayCullOn(), debugOn: doorwayRectCullDebugOn, clipEnabled: surfaceCellClipEnabled,
       landscapeVisible: landblockObjects.landscapeVisible, indoorView: sceneManager.indoorView, renderer: sceneManager.renderer,
       cullCastersPage: cullCastersOn(), cullCastersDebug: cullCastersDebugOn,
+      flood: { pageSwitch: doorwayFloodOn(), debugOverride: doorwayFloodDebug, dry: doorwayFloodDry || doorwayFloodDryOn(), cellData: (id) => envCellRenderer.getCellCollisionData(id), generation: landblockObjects.surfaceCellGeneration },
     }, surfaceCellRegistry, sceneManager.camera);
   }
   /** No punch draws while the landscape is hidden: release every clip so no cell is held to an empty stencil. */
@@ -17867,6 +17871,20 @@ async function main() {
       /** DreamWeave - A/B: clipped cells' furniture held to the doorway punch (default on); re-applied at once. */
       setFurnitureClip: (on: boolean) => { furnitureClipDebugOn = !!on; applyDoorwayRectCull(); return { on: furnitureClipDebugOn, ...doorwayRectCull.stats }; },
       setObjectClip: (on: boolean) => { objectClipDebugOn = !!on; applyDoorwayRectCull(); return { on: objectClipDebugOn, ...doorwayRectCull.stats }; },
+      /**
+       * DreamWeave perf - A/B: the doorway flood (dreamweave/world/doorwayFlood.ts): walls, furniture and object parts tested against the rectangles of the retail portal walk
+       * through their own doorway instead of the union of every punch. Off by default (`?doorwayflood=1` turns it on where URL overrides are honoured); a value overrides that
+       * switch, `null` follows it again, `dry` (second argument) computes and tags what it would hide (userData.dwWouldCull) and hides nothing. No argument reports only.
+       * Re-applied at once for a direct sceneManager.render().
+       */
+      setDoorwayFlood: (on?: boolean | null, dry?: boolean) => {
+        if (on !== undefined) {
+          doorwayFloodDebug = on === null ? null : !!on;
+          doorwayFloodDry = !!dry;
+          applyDoorwayRectCull();
+        }
+        return { on: doorwayFloodDebug ?? doorwayFloodOn(), override: doorwayFloodDebug, dry: doorwayFloodDry || doorwayFloodDryOn(), ...doorwayRectCull.stats };
+      },
       /** DreamWeave perf - A/B: cull clipped furniture and object parts that cast a sun shadow, the shadow pass drawing them from its list (default on; `?cullcasters=0` is the page switch); re-applied at once. */
       setCullCasters: (on?: boolean) => {
         const t = cullCastersToggle(cullCastersDebugOn, on); // no argument: report only (the perf-ablate fingerprint and revert read it)

@@ -15,7 +15,7 @@ import { portalPunchMarkMaterial, setCellStencilClip } from '../packages/rendere
 import { syncFurnitureClip } from '../packages/renderer/src/dreamweave/world/furnitureClip.js';
 import { objectClipRoots, syncObjectClip, type ObjectClipObject } from '../packages/renderer/src/dreamweave/world/objectClip.js';
 import {
-  DOORWAY_CULLED_KEY, DoorwayRectCull, cullCastersInput, cullCastersToggle, markWallDrawn, runDoorwayRectCull, type DoorwayCullBlock, type RunDoorwayCullInputs,
+  DOORWAY_CULLED_KEY, DOORWAY_FLOOD_OFF, DoorwayRectCull, cullCastersInput, cullCastersToggle, markWallDrawn, runDoorwayRectCull, type DoorwayCullBlock, type RunDoorwayCullInputs,
 } from '../packages/renderer/src/dreamweave/world/doorwayRectCull.js';
 import { cullHiddenCasters, sunShadowsLive } from '../packages/renderer/src/dreamweave/gfx/shadows/live.js';
 import { ShadowFrame } from '../packages/renderer/src/dreamweave/gfx/shadows/pass.js';
@@ -250,7 +250,7 @@ describe('doorway cull casters: culled for the world draw, shown to the shadow p
     const inputs: RunDoorwayCullInputs = {
       pageSwitch: true, debugOn: true, clipEnabled: true, landscapeVisible: true, indoorView: null,
       renderer: { getContext: () => ({ getContextAttributes: () => ({ stencil: true }) }) },
-      cullCastersPage: true, cullCastersDebug: true,
+      cullCastersPage: true, cullCastersDebug: true, flood: DOORWAY_FLOOD_OFF,
     };
     for (const off of [{ cullCastersPage: false }, { cullCastersDebug: false }, { cullCastersPage: false, cullCastersDebug: false }]) {
       runDoorwayRectCull(cull, { ...inputs, ...off }, rg.reg, cam());

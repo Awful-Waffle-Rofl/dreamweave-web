@@ -40,6 +40,18 @@
  * kept. Only parts are hidden, never the object's root, whose `visible` the light
  * carrier reads (effects/ObjectLights.ts:104-106) and ServerObjectManager.applyVisibility owns.
  *
+ * Doorway flood (dreamweave/world/doorwayFlood.ts, `?doorwayflood=`, acDebug.setDoorwayFlood; off by default). The union above
+ * tests every wall, furniture mesh and object part against EVERY open punch, so a room the retail portal walk would never
+ * reach still goes down the draw list whenever it overlaps ANY doorway on screen. With the flood on, each open gate with a
+ * complete punch is walked from its doorway through its own cells (retail PView::DrawPortal -> ConstructView), and a wall is
+ * tested against its own room's rectangles only, a furniture mesh or object part against its own room's plus those of the
+ * rooms sharing a cell portal with it (an object can straddle two). A cell the flood has no answer for (the block's cell
+ * data is not loaded, or its gate has no outside opening facing the camera) is tested against the union, as before. Every
+ * flood rectangle is inside its gate's punch rectangle, so the flood only culls more, never less; the first-draw guard, the
+ * one-draw hides, the caster list and the release on indoor frames are unchanged, and `floodCulled` counts what the flood
+ * hid that the union kept. `dry` computes the same decisions and hides nothing: each mesh the flood WOULD hide is tagged
+ * userData.dwWouldCull (cleared after the draw), which tools/visibility-census.ts --fail-on-false-cull reads as its oracle.
+ *
  * Casters (`cullCasters`, `?cullcasters=0` and acDebug.setCullCasters(false) restore the old rule). The sun shadow
  * pass reads `visible`, so a furniture mesh or object part with `castShadow` used to be kept whenever the pass could
  * draw (gfx/shadows/live.ts; `castShadow` alone lingers after shadows leave the effects, so it is not the test). Every
@@ -55,9 +67,11 @@
 import * as THREE from 'three';
 import { PORTAL_PUNCH_STENCIL_BIT } from '../../world/PortalPunch.js';
 import { pagePerfSwitch } from '../perf/perfSwitch.js';
-import { furnitureClipped, objectPartClipped } from './furnitureClip.js';
+import { furnitureClipped, objectClipCellOf, objectPartClipped } from './furnitureClip.js';
 import { objectClipRoots } from './objectClip.js';
 import { cullHiddenCasters, sunShadowsLive } from '../gfx/shadows/live.js';
+import type { CellPortalData } from '../../scene/IndoorView.js';
+import { DoorwayFlood, floodViewOf, rectMeetsAny, roomRectsFor, type FloodEye, type FloodGateInput, type FloodRect } from './doorwayFlood.js';
 
 /** Widening of each punch rectangle, NDC units (0.02 = 1% of the half-width: about 16 px at 1568 wide). */
 export const DOORWAY_CULL_MARGIN_NDC = 0.02;
@@ -93,8 +107,51 @@ export function cullCastersToggle(current: boolean, on: boolean | undefined): { 
   return on === undefined ? { next: current, reapply: false } : { next: !!on, reapply: true };
 }
 
+/** The DreamWeave edition's default: OFF until the live checks pass (perf-lab candidate doorway-flood). `?doorwayflood=1` turns it on where URL overrides are honoured. */
+export const DOORWAY_FLOOD_DREAMWEAVE_DEFAULT = false;
+/** `?doorwayflood=`: test each room against the rectangles of the retail portal walk through its own doorway (dreamweave/world/doorwayFlood.ts). */
+export const doorwayFloodOn: () => boolean = pagePerfSwitch('doorwayflood', DOORWAY_FLOOD_DREAMWEAVE_DEFAULT);
+/** `?doorwayflooddry=1`: with the flood on, compute and tag (userData.dwWouldCull) but hide nothing: the census's dry-run oracle (tools/visibility-census.ts --fail-on-false-cull --param doorwayflood=1 --param doorwayflooddry=1). Off by default. */
+export const doorwayFloodDryOn: () => boolean = pagePerfSwitch('doorwayflooddry', false);
+/** userData key a dry-run flood sets on every mesh it would hide (tools/visibility-census.ts reads it). */
+export const DOORWAY_WOULD_CULL_KEY = 'dwWouldCull';
+
+export type DoorwayFloodMode = 'off' | 'on' | 'dry';
+
+/**
+ * The flood's mode from what main.ts reads: acDebug.setDoorwayFlood's override wins when set (null follows the page switch, so a perf
+ * tool can turn the flood on in a session that was not opened with `?doorwayflood=1`), and `dry` only changes an ON flood.
+ */
+export function doorwayFloodMode(pageSwitch: boolean, debugOverride: boolean | null, dry: boolean): DoorwayFloodMode {
+  const on = debugOverride ?? pageSwitch;
+  return !on ? 'off' : dry ? 'dry' : 'on';
+}
+
+/** What main.ts hands the cull for the flood each frame. */
+export interface DoorwayFloodInputs {
+  /** doorwayFloodOn() (the page switch). */
+  pageSwitch: boolean;
+  /** The acDebug.setDoorwayFlood override: null follows the page switch. */
+  debugOverride: boolean | null;
+  /** acDebug.setDoorwayFlood(on, true): compute and tag, hide nothing. */
+  dry: boolean;
+  /** EnvCellRenderer.getCellCollisionData; null when the renderer is not up (the flood is off then). */
+  cellData: ((cellId: number) => CellPortalData | null) | null;
+  /** LandblockObjectStreamer.surfaceCellGeneration: the cached graphs are rebuilt when it changes. */
+  generation: number;
+}
+
+/** The flood switched off with no cell data: what a caller that does not run the flood passes. */
+export const DOORWAY_FLOOD_OFF: DoorwayFloodInputs = Object.freeze({ pageSwitch: false, debugOverride: null, dry: false, cellData: null, generation: 0 });
+
 /** A doorway gate as the cull reads it (world/buildingCells.ts BuildingGate: the punch is PortalPunch's group). */
-export interface DoorwayCullGate { punch?: { visible: boolean } | null }
+export interface DoorwayCullGate {
+  punch?: { visible: boolean } | null;
+  /** The gate's stab cells (interior cell indices): what the flood walks. Absent: the gate has no flood. */
+  cells?: readonly number[];
+  /** The punch covers every doorway polygon of the gate: only such a gate seeds a flood. */
+  punchComplete?: boolean;
+}
 /** One registered block (buildingCells.ts SurfaceCellBlock): its cell groups and doorway gates. */
 export interface DoorwayCullBlock { meshes: ReadonlyMap<number, THREE.Object3D>; gates?: readonly DoorwayCullGate[] }
 
@@ -137,6 +194,8 @@ export interface RunDoorwayCullInputs extends DoorwayCullInputs {
   cullCastersPage: boolean;
   /** The acDebug.setCullCasters toggle. */
   cullCastersDebug: boolean;
+  /** The doorway flood's switches (dreamweave/world/doorwayFlood.ts). */
+  flood: DoorwayFloodInputs;
 }
 
 /** The conditions main.ts's applyDoorwayRectCull passes to doorwayCullEnabled, from what it reads. */
@@ -220,6 +279,14 @@ export interface DoorwayCullStats {
   /** Clipped server-object parts considered, and those hidden for this draw. */
   objectPartsClipped: number;
   objectPartsCulled: number;
+  /** The flood: meshes (walls, furniture, object parts) it hid that the union of every punch kept. In a dry run, the ones it WOULD hide (tagged, drawn). */
+  floodCulled: number;
+  /** The flood's gates walked, those that fell back to the union, and the rooms it reached. */
+  floodGates: number;
+  floodFallbackGates: number;
+  floodRooms: number;
+  /** The flood ran in dry mode this update. */
+  floodDry: boolean;
 }
 
 const punchTriCache = new WeakMap<object, Float64Array | null>();
@@ -411,7 +478,7 @@ export function wallDrawnOnce(mesh: THREE.Object3D): boolean {
 export function markWallDrawn(mesh: THREE.Object3D): void { drawnOnce.add(mesh); }
 
 export class DoorwayRectCull {
-  readonly stats: DoorwayCullStats = { punches: 0, rects: 0, clippedMeshes: 0, keptBehind: 0, keptOverlap: 0, keptFirstDraw: 0, culled: 0, unreadablePunch: false, furnitureClipped: 0, furnitureCulled: 0, objectPartsClipped: 0, objectPartsCulled: 0 };
+  readonly stats: DoorwayCullStats = { punches: 0, rects: 0, clippedMeshes: 0, keptBehind: 0, keptOverlap: 0, keptFirstDraw: 0, culled: 0, unreadablePunch: false, furnitureClipped: 0, furnitureCulled: 0, objectPartsClipped: 0, objectPartsCulled: 0, floodCulled: 0, floodGates: 0, floodFallbackGates: 0, floodRooms: 0, floodDry: false };
   /** Widening of each punch rectangle (NDC); a test may set it to probe the margin. */
   margin = DOORWAY_CULL_MARGIN_NDC;
   /**
@@ -419,6 +486,19 @@ export class DoorwayRectCull {
    * cullCastersOn() and the acDebug.setCullCasters toggle; false keeps a caster while the pass can draw (the old rule).
    */
   cullCasters = true;
+  /** The doorway flood's state (cached portal graphs and the latest rooms); the switches below are set each frame by runDoorwayRectCull. */
+  readonly flood = new DoorwayFlood();
+  floodMode: DoorwayFloodMode = 'off';
+  floodData: ((cellId: number) => CellPortalData | null) | null = null;
+  floodGeneration = 0;
+  /** Meshes tagged userData.dwWouldCull by a dry run (cleared after the draw). */
+  private readonly wouldTagged: THREE.Object3D[] = [];
+  /** A cell group -> blockKey * 65536 + cell index, filled as the registry is walked (the object parts find their cell through it). */
+  private readonly cellKeys = new WeakMap<THREE.Object3D, number>();
+  private readonly roomScratch: FloodRect[] = [];
+  private readonly floodInputs: FloodGateInput[] = [];
+  private readonly floodInputPool: FloodGateInput[] = [];
+  private readonly floodEye: FloodEye = { x: 0, y: 0, z: 0 };
   private hidden: THREE.Object3D[] = [];
   /** Furniture hidden for the next draw only (afterRender restores it). */
   private readonly furnitureHidden: THREE.Object3D[] = [];
@@ -450,6 +530,7 @@ export class DoorwayRectCull {
   /** Right after the world draw: show the furniture hidden for it again. */
   afterRender(): void {
     cullHiddenCasters.length = 0;
+    this.clearWouldCull();
     const list = this.furnitureHidden;
     for (const m of list) {
       if (m.userData[CULLED_KEY] === undefined) continue;
@@ -459,6 +540,32 @@ export class DoorwayRectCull {
       m.visible = inst.isInstancedMesh ? inst.count > 0 : true;
     }
     list.length = 0;
+  }
+
+  /** Drop the dry run's tags. */
+  private clearWouldCull(): void {
+    const list = this.wouldTagged;
+    for (let i = 0; i < list.length; i++) delete list[i].userData[DOORWAY_WOULD_CULL_KEY];
+    list.length = 0;
+  }
+
+  /** Whether the flood is computing this update (a mode other than off, with cell data to walk). */
+  private get floodActive(): boolean { return this.floodMode !== 'off' && this.floodData !== null; }
+
+  /**
+   * Whether the flood says a mesh of room (blockKey, cell) whose screen rectangle is `rect` is unseen: the room has an answer and
+   * `rect` misses all of it. `withNeighbours`: furniture and object parts also test against the rooms sharing a cell portal.
+   */
+  private floodMisses(blockKey: number, cell: number, rect: NdcRect, withNeighbours: boolean): boolean {
+    if (!this.floodActive) return false;
+    const rects = roomRectsFor(this.flood.result(blockKey), cell, withNeighbours, this.roomScratch);
+    return rects !== null && !rectMeetsAny(rect, rects, this.margin);
+  }
+
+  /** A dry run's verdict on a mesh: it stays drawn and is tagged for the census. */
+  private tagWouldCull(m: THREE.Object3D): void {
+    m.userData[DOORWAY_WOULD_CULL_KEY] = true;
+    this.wouldTagged.push(m);
   }
 
   /** One frame: re-decide every wall mesh of every registered cell (enabled false = release). */
@@ -499,22 +606,51 @@ export class DoorwayRectCull {
     const e = this.viewProj.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse).elements;
 
     // 1. The union of every visible punch's triangle rectangles (shared stencil bit: every gate, complete or not).
+    //    With the flood on, each open gate with a complete punch also gets its own seed (the bounding rectangle of its triangles)
+    //    and the block's gates are walked (dreamweave/world/doorwayFlood.ts).
     this.unionCount = 0;
-    for (const block of registry.values()) {
+    const flood = this.floodActive;
+    st.floodDry = flood && this.floodMode === 'dry';
+    const floodData = this.floodData;
+    this.flood.beginFrame();
+    const floodView = flood ? floodViewOf(camera, this.viewProj, this.floodEye) : null;
+    for (const [blockKey, block] of registry) {
       if (!block.gates) continue;
+      const inputs = this.floodInputs;
+      inputs.length = 0;
+      let inputCount = 0;
       for (const gate of block.gates) {
         const punch = gate.punch;
         if (!punch || !punch.visible) continue;
         st.punches++;
         const tris = punchWorldTriangles(punch);
         if (!tris) { st.unreadablePunch = true; break; }
+        const seeds = flood && gate.punchComplete === true && gate.cells !== undefined;
+        let seed: FloodRect | null = null;
         for (let t = 0; t < tris.length; t += 9) {
           const r = this.union[this.unionCount] ??= { x0: 0, y0: 0, x1: 0, y1: 0 };
-          if (triangleNdcRect(e, tris, t, r)) this.unionCount++;
+          if (!triangleNdcRect(e, tris, t, r)) continue;
+          this.unionCount++;
+          if (seeds) {
+            if (!seed) seed = { x0: r.x0, y0: r.y0, x1: r.x1, y1: r.y1 };
+            else {
+              if (r.x0 < seed.x0) seed.x0 = r.x0;
+              if (r.y0 < seed.y0) seed.y0 = r.y0;
+              if (r.x1 > seed.x1) seed.x1 = r.x1;
+              if (r.y1 > seed.y1) seed.y1 = r.y1;
+            }
+          }
         }
+        if (seeds) { const input = this.floodInputPool[inputCount++] ??= { cells: gate.cells!, seed: null }; input.cells = gate.cells!; input.seed = seed; inputs.push(input); }
       }
       if (st.unreadablePunch) break;
+      if (flood && inputs.length > 0 && floodView) {
+        const graph = this.flood.graphFor(blockKey, block.gates, this.floodGeneration, floodData!);
+        const res = this.flood.run(blockKey, inputs, graph, floodView);
+        st.floodGates += res.gates; st.floodFallbackGates += res.fallbackGates; st.floodRooms += res.reached;
+      }
     }
+    if (flood) this.flood.endFrame(registry);
     st.rects = this.unionCount;
     if (st.unreadablePunch) {
       const punches = st.punches;
@@ -529,9 +665,11 @@ export class DoorwayRectCull {
     const next = this.nextHidden;
     next.length = 0;
     const rect = this.rect;
-    for (const block of registry.values()) {
-      for (const cell of block.meshes.values()) {
+    const dry = st.floodDry;
+    for (const [blockKey, block] of registry) {
+      for (const [cellIdx, cell] of block.meshes) {
         if (!cell.visible) continue;
+        this.cellKeys.set(cell, blockKey * 65536 + cellIdx);
         for (const child of cell.children) {
           const mesh = child as THREE.Mesh;
           if (!mesh.isMesh || !mesh.userData.cellGeometry) continue;
@@ -543,7 +681,12 @@ export class DoorwayRectCull {
           if (!wallDrawnOnce(mesh)) { st.keptFirstDraw++; continue; }
           const corners = wallBoxCorners(mesh);
           if (!corners || !boxNdcRect(e, corners, rect)) { st.keptBehind++; continue; }
-          if (rectMeetsUnion(rect, this.union, this.unionCount, this.margin)) { st.keptOverlap++; continue; }
+          if (rectMeetsUnion(rect, this.union, this.unionCount, this.margin)) {
+            // The union keeps it; the flood may still find its room unseen.
+            if (!this.floodMisses(blockKey, cellIdx, rect, false)) { st.keptOverlap++; continue; }
+            st.floodCulled++;
+            if (dry) { this.tagWouldCull(mesh); st.keptOverlap++; continue; }
+          }
           mesh.visible = false;
           mesh.userData[CULLED_KEY] = epoch;
           next.push(mesh);
@@ -555,8 +698,8 @@ export class DoorwayRectCull {
     // guard (wallDrawnOnce). The list's one clear point is afterRender (release and releaseAfterFailure reach it).
     const cullCasters = this.cullCasters;
     // 3. Furniture of drawn clipped cells, for this draw only.
-    for (const block of registry.values()) {
-      for (const cell of block.meshes.values()) {
+    for (const [blockKey, block] of registry) {
+      for (const [cellIdx, cell] of block.meshes) {
         if (!cell.visible) continue;
         const walk = this.furnitureWalk;
         walk.length = 0;
@@ -570,9 +713,16 @@ export class DoorwayRectCull {
           st.furnitureClipped++;
           if (mesh.castShadow && sunShadowsLive.on && !cullCasters) continue;
           if (!furnitureNdcRect(mesh, e, rect)) continue;
-          if (rectMeetsUnion(rect, this.union, this.unionCount, this.margin)) continue;
+          let byFlood = false;
+          if (rectMeetsUnion(rect, this.union, this.unionCount, this.margin)) {
+            // Own room and the rooms sharing a cell portal with it: furniture can straddle two.
+            if (!this.floodMisses(blockKey, cellIdx, rect, true)) continue;
+            byFlood = true;
+          }
           // As the walls: never before its first draw (that draw uploads it; see wallDrawnOnce).
           if (!wallDrawnOnce(mesh)) { st.keptFirstDraw++; continue; }
+          if (byFlood) st.floodCulled++;
+          if (byFlood && dry) { this.tagWouldCull(mesh); continue; }
           mesh.visible = false;
           mesh.userData[CULLED_KEY] = epoch;
           this.furnitureHidden.push(mesh);
@@ -584,6 +734,8 @@ export class DoorwayRectCull {
     // 3b. Parts of server objects held to the punch (objectClip.ts lists their roots), for this draw only.
     for (const root of objectClipRoots) {
       if (!root.visible) continue;
+      const rootGroup = objectClipCellOf(root);
+      const rootCell = rootGroup ? this.cellKeys.get(rootGroup) : undefined;
       const walk = this.furnitureWalk;
       walk.length = 0;
       walk.push(root);
@@ -597,8 +749,16 @@ export class DoorwayRectCull {
         st.objectPartsClipped++;
         if ((mesh.castShadow && sunShadowsLive.on && !cullCasters) || (mesh as THREE.SkinnedMesh).isSkinnedMesh) continue;
         if (!furnitureNdcRect(mesh, e, rect)) continue;
-        if (rectMeetsUnion(rect, this.union, this.unionCount, this.margin)) continue;
+        let byFlood = false;
+        if (rectMeetsUnion(rect, this.union, this.unionCount, this.margin)) {
+          // The object's own cell (objectClip.ts) and the rooms sharing a cell portal with it; an object with no known cell is kept.
+          const key = rootCell;
+          if (key === undefined || !this.floodMisses(Math.floor(key / 65536), key % 65536, rect, true)) continue;
+          byFlood = true;
+        }
         if (!wallDrawnOnce(mesh)) { st.keptFirstDraw++; continue; }
+        if (byFlood) st.floodCulled++;
+        if (byFlood && dry) { this.tagWouldCull(mesh); continue; }
         mesh.visible = false;
         mesh.userData[CULLED_KEY] = epoch;
         this.furnitureHidden.push(mesh);
@@ -622,6 +782,7 @@ export class DoorwayRectCull {
     const st = this.stats;
     st.punches = 0; st.rects = 0; st.clippedMeshes = 0; st.keptBehind = 0; st.keptOverlap = 0; st.keptFirstDraw = 0; st.culled = 0; st.unreadablePunch = false;
     st.furnitureClipped = 0; st.furnitureCulled = 0; st.objectPartsClipped = 0; st.objectPartsCulled = 0;
+    st.floodCulled = 0; st.floodGates = 0; st.floodFallbackGates = 0; st.floodRooms = 0; st.floodDry = false;
   }
 }
 
@@ -632,5 +793,8 @@ export class DoorwayRectCull {
 export function runDoorwayRectCull(cull: DoorwayRectCull, inputs: RunDoorwayCullInputs,
   registry: ReadonlyMap<number, DoorwayCullBlock>, camera: THREE.Camera): void {
   cull.cullCasters = cullCastersInput(inputs.cullCastersPage, inputs.cullCastersDebug);
+  cull.floodMode = doorwayFloodMode(inputs.flood.pageSwitch, inputs.flood.debugOverride, inputs.flood.dry);
+  cull.floodData = inputs.flood.cellData;
+  cull.floodGeneration = inputs.flood.generation;
   cull.safeFrame(doorwayCullEnabled(doorwayCullConditions(inputs)), registry, camera);
 }

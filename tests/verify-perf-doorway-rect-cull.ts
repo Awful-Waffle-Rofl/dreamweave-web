@@ -13,7 +13,7 @@ import { existsSync } from 'node:fs';
 import { beforeAll, describe, expect, it } from 'vitest';
 import * as THREE from 'three';
 import {
-  DOORWAY_CULL_MARGIN_NDC, DoorwayRectCull, doorwayCullConditions, doorwayCullEnabled, markWallDrawn, runDoorwayRectCull, wallDrawnOnce, punchWorldTriangles, wallMeshClipped, writesStencil,
+  DOORWAY_CULL_MARGIN_NDC, DOORWAY_FLOOD_OFF, DoorwayRectCull, doorwayCullConditions, doorwayCullEnabled, markWallDrawn, runDoorwayRectCull, wallDrawnOnce, punchWorldTriangles, wallMeshClipped, writesStencil,
   type DoorwayCullBlock, type DoorwayCullConditions,
 } from '../packages/renderer/src/dreamweave/world/doorwayRectCull.js';
 import { portalPunchMarkMaterial, setCellStencilClip } from '../packages/renderer/src/world/PortalPunch.js';
@@ -290,7 +290,7 @@ describe('doorway-rectangle wall cull: synthetic cases', () => {
     const far = cell(5, 7, -1, 1, 10);
     const reg = block([far.group], [DOOR()]);
     const cull = new DoorwayRectCull();
-    const on = { pageSwitch: true, debugOn: true, clipEnabled: true, landscapeVisible: true, indoorView: null, renderer, cullCastersPage: true, cullCastersDebug: true };
+    const on = { pageSwitch: true, debugOn: true, clipEnabled: true, landscapeVisible: true, indoorView: null, renderer, cullCastersPage: true, cullCastersDebug: true, flood: DOORWAY_FLOOD_OFF };
     runDoorwayRectCull(cull, on, reg, cam());
     expect(far.wall.visible).toBe(false);
     // Each input that turns the cull off releases it on the next frame.

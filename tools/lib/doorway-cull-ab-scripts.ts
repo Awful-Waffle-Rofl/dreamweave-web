@@ -5,12 +5,18 @@
  * caught `CASTERS` used bare inside the hook check (live run 2026-12-04: `ReferenceError: CASTERS is not defined`).
  */
 
+/** The probe's A/B modes: the cull itself, the caster rule, or the doorway flood. A boolean stands for the casters rule (true) or the cull (false), as before the flood. */
+export type AbMode = 'cull' | 'casters' | 'flood';
+export function abModeOf(m: boolean | AbMode): AbMode { return m === true ? 'casters' : m === false ? 'cull' : m; }
+
 /** The hook check: answers the name of the first missing hook, or '' when the page has them all. */
-export function hookCheckScript(casters: boolean): string {
+export function hookCheckScript(mode: boolean | AbMode): string {
+  const m = abModeOf(mode);
   return `(() => {
     const ac = window.__ac, d = window.acDebug;
     if (!d || typeof d.setDoorwayRectCull !== 'function') return 'acDebug.setDoorwayRectCull';
-    if (${casters} && typeof d.setCullCasters !== 'function') return 'acDebug.setCullCasters';
+    if (${m === 'casters'} && typeof d.setCullCasters !== 'function') return 'acDebug.setCullCasters';
+    if (${m === 'flood'} && typeof d.setDoorwayFlood !== 'function') return 'acDebug.setDoorwayFlood';
     if (typeof d.setPlayerYaw !== 'function' || typeof d.freezeTimeOfDay !== 'function') return 'acDebug.setPlayerYaw/freezeTimeOfDay';
     if (!ac || !ac.sceneManager || !ac.gfx || typeof ac.gfx.setPreset !== 'function') return '__ac.sceneManager/gfx';
     return '';
@@ -21,8 +27,25 @@ export function hookCheckScript(casters: boolean): string {
  * Installs `window.__abSet(b)`, the switch pixelAB flips between its A (false) and B (true) renders. AB=casters: the cull stays on, the toggle is
  * `acDebug.setCullCasters`, and every switch is logged (`window.__abLog`) with the counts it answered (culled, casters hidden) and the state it was answered in. Otherwise the toggle is the cull itself.
  */
-export function abSetScript(casters: boolean): string {
-  return casters
+export function abSetScript(mode: boolean | AbMode): string {
+  const m = abModeOf(mode);
+  if (m === 'flood') {
+    // AB=flood: the cull stays on and the flood is the toggle (A off, B on). Every switch is logged with the whole cull's counts, the flood's, and the state it was answered in.
+    return `(() => {
+        window.acDebug.setDoorwayRectCull(true); window.acDebug.setDoorwayFlood(false); window.__abLog = [];
+        const state = () => {
+          const ac = window.__ac, out = { active: null };
+          try { out.active = ac.gfx.get().active; } catch (_) {}
+          return out;
+        };
+        window.__abSet = (b) => {
+          const r = window.acDebug.setDoorwayFlood(!!b);
+          window.__abLog.push({ on: !!b, culled: (r.culled | 0) + (r.furnitureCulled | 0) + (r.objectPartsCulled | 0), floodCulled: r.floodCulled | 0, floodGates: r.floodGates | 0, floodFallbackGates: r.floodFallbackGates | 0, floodRooms: r.floodRooms | 0, ...state() });
+          return r;
+        };
+      })()`;
+  }
+  return m === 'casters'
     ? `(() => {
         window.acDebug.setDoorwayRectCull(true); window.__abLog = [];
         // What the page holds when a switch is answered: the preset in force and whether it carries shadows (a frame-time shed lowers both), the shadow pass gate.
@@ -64,4 +87,4 @@ export const ACTIVE_PRESET_SCRIPT = 'window.__ac.gfx.get().active';
 /** Removes the control's null draws. */
 export const REMOVE_NULL_DRAWS_SCRIPT = `(() => { for (const o of window.__nullDraws ?? []) o.removeFromParent(); window.__nullDraws = []; })()`;
 /** Puts the page back after the run: the cull and the caster toggle on, the clock free. */
-export const RESTORE_PAGE_SCRIPT = `(() => { try { window.acDebug.setDoorwayRectCull(true); if (typeof window.acDebug.setCullCasters === 'function') window.acDebug.setCullCasters(true); window.acDebug.freezeTimeOfDay(null); } catch {} })()`;
+export const RESTORE_PAGE_SCRIPT = `(() => { try { window.acDebug.setDoorwayRectCull(true); if (typeof window.acDebug.setCullCasters === 'function') window.acDebug.setCullCasters(true); if (typeof window.acDebug.setDoorwayFlood === 'function') window.acDebug.setDoorwayFlood(null); window.acDebug.freezeTimeOfDay(null); } catch {} })()`;
