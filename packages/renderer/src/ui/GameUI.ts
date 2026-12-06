@@ -76,6 +76,11 @@ import {
   readCombatOverlayToggles, setDebuffIconsEnabled, setCombatTextEnabled, DEBUFF_ICONS_OPTION_KEY, DEBUFF_ICONS_OPTION_LABEL,
   COMBAT_TEXT_OPTION_KEY, COMBAT_TEXT_OPTION_LABEL,
 } from '../dreamweave/combat/combatOverlaySettings.js';
+import { markItemPopoverCell, itemPopoverReplacesTooltip } from '../dreamweave/ui/itemPopover/markCell.js';
+import {
+  getItemPopoverSettings, setItemPopoverEnabled, setItemPopoverDwellMs, ITEM_POPOVER_ENABLED_OPTION_KEY, ITEM_POPOVER_ENABLED_OPTION_LABEL,
+  ITEM_POPOVER_DWELL_OPTION_KEY, ITEM_POPOVER_DWELL_OPTION_LABEL, ITEM_POPOVER_DEFAULT_DWELL_MS, ITEM_POPOVER_MIN_DWELL_MS, ITEM_POPOVER_MAX_DWELL_MS,
+} from '../dreamweave/ui/itemPopover/settings.js';
 import { resolveQuickMove, quickMoveModifierHeld, QUICK_MOVE_WIRED, type QuickMoveAction, type QuickMovePanels, type QuickMoveSource } from '../dreamweave/input/quickMove.js';
 import { QuickMoveQueue, realQuickMoveSchedule } from '../dreamweave/input/quickMoveQueue.js';
 import { readQuickMoveEnabled, setQuickMoveEnabled, QUICK_MOVE_OPTION_KEY, QUICK_MOVE_OPTION_LABEL } from '../dreamweave/input/quickMoveSettings.js';
@@ -19076,6 +19081,7 @@ export class GameUI {
       // base 0x10000445 → 0x10000346) keeps the uses-remaining bar and
       // cooldown decile of a pack cell.
       slotEl.dataset.equipGuid = String(equipped.id);
+      markItemPopoverCell(slotEl, equipped.id, 'paperdoll');
       this.appendItemUseMeters(slotEl, equipped, 32);
       this.applyItemShortcutTag(slotEl, equipped.id);
       this.applyItemWaitingGhost(slotEl, equipped.id);
@@ -19212,6 +19218,7 @@ export class GameUI {
       this.tagHudTooltip(slot, packIdx === 0
         ? (this.inventoryOwnerName || 'Main Pack')
         : (packItem?.name ?? null));
+      if (packItem) markItemPopoverCell(slot, packItem.id, 'sidepack');
     } else {
       this.styleSlotTile(inset, 'empty', 0x06000f6e);
     }
@@ -19559,6 +19566,7 @@ export class GameUI {
     cell.dataset.invGuid = `${item.id}`;
     // BUG.ac1999-eor-ui-values — the era's hover text (1999: the help bar's name line + hint).
     this.tagHudTooltip(cell, itemHoverText({ ...item, selling: this.sellStateGuids().has(item.id) }, 'pack', this.clientRules.itemHoverText));
+    markItemPopoverCell(cell, item.id, 'pack');
 
     cell.draggable = true;
     cell.addEventListener('dragstart', (e) => {
@@ -20050,6 +20058,7 @@ export class GameUI {
     if (arrow) cell.appendChild(arrow);
     // CORE.17.k.b.b.a.g — UIElement_UIItem::UpdateTooltip: the object's name.
     this.tagHudTooltip(cell, name);
+    if (packIdx > 0 && packGuid !== 0) markItemPopoverCell(cell, packGuid, 'sidepack');
     cell.addEventListener('click', () => {
       // CORE.18.c — message 7 on any UIItem first selects its object
       // (ListenToElementMessage @ 004e4d50: ACCWeenieObject::
@@ -20831,6 +20840,7 @@ export class GameUI {
         // name alone, through UIElementManager's machine (no native title);
         // a 1999 world's help-bar text ("Double click to pick up").
         this.tagHudTooltip(cell, itemHoverText(item, 'external', this.clientRules.itemHoverText));
+        markItemPopoverCell(cell, item.guid, 'loot');
 
         // CORE.18.c.a — RenderIcons' composite (type backdrop + effects tint).
         const icon = this.buildItemIconElement(item.iconDid, 32, item.iconOverlayDid, item.iconUnderlayDid,
@@ -31848,6 +31858,7 @@ export class GameUI {
       if (isDreamWeave()) this.optionsSettings[MAP_OPTION_KEY] = isEnhancedMapEnabled();
       if (this.questsPinsControl) this.optionsSettings[QP_OPTION_KEY] = this.questsPinsControl.wanted;
       if (isDreamWeave()) { const co = readCombatOverlayToggles(); this.optionsSettings[DEBUFF_ICONS_OPTION_KEY] = co.debuffIcons; this.optionsSettings[COMBAT_TEXT_OPTION_KEY] = co.combatText; this.optionsSettings[QUICK_MOVE_OPTION_KEY] = readQuickMoveEnabled(); }
+      if (isDreamWeave()) { const ip = getItemPopoverSettings(); this.optionsSettings[ITEM_POPOVER_ENABLED_OPTION_KEY] = ip.enabled; this.optionsSettings[ITEM_POPOVER_DWELL_OPTION_KEY] = ip.dwellMs; }
       // VISUAL.24 — capture the baseline for the footer "Reset" button.
       this.optionsSnapshot = { ...this.optionsSettings };
       this.gfxSnapshotChosen = this.gfxUiOn() ? this.gfxController!.get().chosen : null;
@@ -32426,6 +32437,18 @@ export class GameUI {
           this.optionsSettings[QP_OPTION_KEY] = this.questsPinsControl.wanted;
           this.addToggleRow(content, QP_OPTION_LABEL, QP_OPTION_KEY, (on) => this.questsPinsControl?.setWanted(on), false, undefined, QP_OPTION_HINT);
         }
+        // Item hover popover: own store (dreamweave/ui/itemPopover/settings.ts), not in the shared save. End-of-retail
+        // only, the same gate as the popover itself (the 1999 client has no such popover).
+        if (this.clientRules.appraisalText === 'eor') {
+          const ip = getItemPopoverSettings();
+          this.optionsSettings[ITEM_POPOVER_ENABLED_OPTION_KEY] = ip.enabled;
+          this.optionsSettings[ITEM_POPOVER_DWELL_OPTION_KEY] = ip.dwellMs;
+          this.addToggleRow(content, ITEM_POPOVER_ENABLED_OPTION_LABEL, ITEM_POPOVER_ENABLED_OPTION_KEY, (on) => setItemPopoverEnabled(on));
+          this.addSliderRow(content, ITEM_POPOVER_DWELL_OPTION_LABEL, ip.dwellMs, ITEM_POPOVER_MIN_DWELL_MS, ITEM_POPOVER_MAX_DWELL_MS,
+            `${ITEM_POPOVER_MIN_DWELL_MS} ms`, `${ITEM_POPOVER_MAX_DWELL_MS} ms`, (v) => {
+              const ms = Math.round(v / 10) * 10; this.optionsSettings[ITEM_POPOVER_DWELL_OPTION_KEY] = ms; setItemPopoverDwellMs(ms);
+            }, ITEM_POPOVER_DWELL_OPTION_KEY);
+        }
       }
       content.appendChild(this.buildOptionsSeparator()); // InitOptions' closing AddSeperator
     }
@@ -32591,7 +32614,7 @@ export class GameUI {
     const defaults: Record<string, boolean | number | string> = {
       ...GameUI.OPTIONS_DEFAULTS, ...rules.optionDefaults, ...rules.configDefaultsValues,
       [DECAL_PLUGINS_OPTION_KEY]: rules.decalPlugins,
-      ...(isDreamWeave() ? { [MAP_OPTION_KEY]: true, [DEBUFF_ICONS_OPTION_KEY]: true, [COMBAT_TEXT_OPTION_KEY]: true, [QUICK_MOVE_OPTION_KEY]: true, ...(this.questsPinsControl ? { [QP_OPTION_KEY]: true } : {}) } : {}), // Enhanced map, combat overlays, quick move and the Quests & Pins window default ON
+      ...(isDreamWeave() ? { [MAP_OPTION_KEY]: true, [DEBUFF_ICONS_OPTION_KEY]: true, [COMBAT_TEXT_OPTION_KEY]: true, [QUICK_MOVE_OPTION_KEY]: true, [ITEM_POPOVER_ENABLED_OPTION_KEY]: true, [ITEM_POPOVER_DWELL_OPTION_KEY]: ITEM_POPOVER_DEFAULT_DWELL_MS, ...(this.questsPinsControl ? { [QP_OPTION_KEY]: true } : {}) } : {}), // Enhanced map, combat overlays, quick move, item popover and the Quests & Pins window defaults
     };
     for (const k of rules.configDefaultsKeep) {
       if (this.optionsSettings[k] !== undefined) defaults[k] = this.optionsSettings[k];
@@ -32640,6 +32663,8 @@ export class GameUI {
     if (isDreamWeave() && MAP_OPTION_KEY in target) setEnhancedMapEnabled(!!this.optionsSettings[MAP_OPTION_KEY]);
     if (isDreamWeave() && DEBUFF_ICONS_OPTION_KEY in target) setDebuffIconsEnabled(!!this.optionsSettings[DEBUFF_ICONS_OPTION_KEY]);
     if (isDreamWeave() && COMBAT_TEXT_OPTION_KEY in target) setCombatTextEnabled(!!this.optionsSettings[COMBAT_TEXT_OPTION_KEY]);
+    if (isDreamWeave() && ITEM_POPOVER_ENABLED_OPTION_KEY in target) setItemPopoverEnabled(!!this.optionsSettings[ITEM_POPOVER_ENABLED_OPTION_KEY]);
+    if (isDreamWeave() && ITEM_POPOVER_DWELL_OPTION_KEY in target) setItemPopoverDwellMs(Number(this.optionsSettings[ITEM_POPOVER_DWELL_OPTION_KEY]));
     if (isDreamWeave() && QUICK_MOVE_OPTION_KEY in target) setQuickMoveEnabled(!!this.optionsSettings[QUICK_MOVE_OPTION_KEY]);
     if (this.questsPinsControl && QP_OPTION_KEY in target) {
       this.bulkApplying = true;
@@ -33269,7 +33294,7 @@ export class GameUI {
   ): void {
     try {
       // Enable Decal Plugins is kept per era (automation/DecalPlugins.ts), not in this every-era blob.
-      const { [DECAL_PLUGINS_OPTION_KEY]: _perEra, [TIPS_OPTION_KEY]: _tips, [MAP_OPTION_KEY]: _map, [DEBUFF_ICONS_OPTION_KEY]: _debuff, [COMBAT_TEXT_OPTION_KEY]: _ctext, [QP_OPTION_KEY]: _qp, [QUICK_MOVE_OPTION_KEY]: _quickMove, ...shared } = settings;
+      const { [DECAL_PLUGINS_OPTION_KEY]: _perEra, [TIPS_OPTION_KEY]: _tips, [MAP_OPTION_KEY]: _map, [DEBUFF_ICONS_OPTION_KEY]: _debuff, [COMBAT_TEXT_OPTION_KEY]: _ctext, [QP_OPTION_KEY]: _qp, [QUICK_MOVE_OPTION_KEY]: _quickMove, [ITEM_POPOVER_ENABLED_OPTION_KEY]: _ipOn, [ITEM_POPOVER_DWELL_OPTION_KEY]: _ipDwell, ...shared } = settings;
       // BUG.ac1999-environment-detail-default — so are the era-defaulted keys (ui/EraOptionPrefs.ts):
       // the blob keeps only what an earlier build wrote for them, for an era not yet visited. A page
       // that never learned its era (tools, a GameUI before setOptionsEra) keeps them here as before.
@@ -34777,6 +34802,7 @@ export class GameUI {
       cell.dataset.acTradeCell = 'item';
       cell.dataset.guid = String(item.guid);
       this.tagHudTooltip(cell, item.name);
+      markItemPopoverCell(cell, item.guid, 'trade');
       // Both trade lists are ItemLists (UIElement_ItemList::ListenToElementMessage
       // @ 004e4d50): a press runs an armed target mode or selects the object,
       // a right-click selects and examines it, the ants follow selectedID.
@@ -36139,6 +36165,7 @@ export class GameUI {
       const idx = i;
       const hover = gestures?.hoverText?.(item, idx);
       if (hover) this.tagHudTooltip(cell, hover);
+      if (item.guid !== undefined) markItemPopoverCell(cell, item.guid, 'vendor');
       cell.addEventListener('click', (e) => {
         // An armed target mode runs on the cell's object instead (message 7).
         if (item.guid !== undefined && this.itemListTargetedClick(item.guid)) return;
@@ -38929,6 +38956,24 @@ export class GameUI {
   }
 
   /**
+   * True while an Examine window for a creature or character is up: it re-appraises that object every 0.75 s
+   * (examineUseTime), so a quiet look at another object would take ACE's one appraisal target from it. An item page
+   * (or a spell page) never re-appraises, so a look at another item is harmless then. Item hover popover.
+   */
+  get examineHoldsAppraisalTarget(): boolean {
+    return this.examinePanelHandle !== null && (this.examineCurrentPage === 'creature' || this.examineCurrentPage === 'character');
+  }
+
+  /** What the item hover popover wiring needs from the HUD: its container, its scale, and an item's composited icon. */
+  itemPopoverHost(): { root: HTMLElement; hudScale: () => number; iconUrl: (spec: ItemIconSpec) => string | null } {
+    return {
+      root: this.hudContainer,
+      hudScale: () => this.hudScaleFactor(),
+      iconUrl: (spec) => this.getRenderedItemIconURL(spec) ?? (spec.iconDid ? this.getItemIconURL(spec.iconDid) : null),
+    };
+  }
+
+  /**
    * gmExaminationUI::UseTime @ 004ab530 — while the window is up and the
    * player is NOT in peace mode, a creature / character page re-appraises
    * its object every 0.75 s (the fight's health/vitals follow). Returns the
@@ -39946,7 +39991,7 @@ export class GameUI {
         const d = parseFloat(el.dataset.acTooltipDelay ?? '');
         return Number.isFinite(d) ? d : undefined;
       },
-      tooltipOn: (el) => (el.dataset.acTooltipText ?? '') !== '',
+      tooltipOn: (el) => (el.dataset.acTooltipText ?? '') !== '' && !itemPopoverReplacesTooltip(el),
       show: (el, x, y) => this.showHudTooltip(el, x, y),
       hide: () => this.hideHudTooltip(),
     });

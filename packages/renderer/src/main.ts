@@ -315,9 +315,13 @@ import { physicsDescDefaultScriptId, playScriptTypeInOrder, playScriptDid, Pendi
 import { LocalPlayerDefaults, initSetupDefaults, type SetupDefaultsDeps } from './world/LocalPlayerObject.js';
 import { examineHeldItem, resolveExamineHeader } from './ui/examineHeader.js';
 import { chooseExaminePage, examineTitle, examineInscription, type ExaminationView } from './ui/examine/ExaminationWindow.js';
-import { buildItemAppraisalText } from './ui/examine/ItemAppraisalText.js';
+import { buildItemAppraisalText, type ItemAppraisalContext } from './ui/examine/ItemAppraisalText.js';
+import { buildItemAppraisalContext } from './dreamweave/ui/itemPopover/appraisalContext.js';
+import { composeItemPopoverInfo, maybeWireItemPopover } from './dreamweave/ui/itemPopover/wireItemPopover.js';
+import { popoverMayRequest, routeAppraisalReply } from './dreamweave/ui/itemPopover/requestRules.js';
+import { viewerSnapshotFrom } from './dreamweave/ui/itemPopover/viewerSnapshot.js';
+import type { ItemPopoverController } from './dreamweave/ui/itemPopover/ItemPopoverController.js';
 import { buildItemAppraisalText1999 } from './ui/examine/ItemAppraisalText1999.js';
-import { resolveAppraisedWeenie } from './ui/examine/appraisedWeenie.js';
 import { buildCreatureExaminePage } from './ui/examine/CreatureAppraisalText.js';
 import { createExamineResolvers } from './ui/examine/examineResolvers.js';
 import { RateLimitedWarn } from './utils/RateLimitedWarn.js';
@@ -641,6 +645,8 @@ import { CASE_VERBATIM_RETRY_DELAY_MS, RESUME_HEALTHY_MS, RESUME_PAGE_CAP, RESUM
 let pinsSession: PinsSession | null = null;
 /** DreamWeave UI window snapping (dreamweave/ui/snap): the layout session, controller and guides; null off DreamWeave and until the connection is built. */
 let windowSnapWiring: WindowSnapWiring | null = null;
+/** DreamWeave item hover popover (dreamweave/ui/itemPopover); null off DreamWeave, on the 1999 appraisal text, and until the HUD exists. */
+let itemPopover: ItemPopoverController | null = null;
 /** The per-character scope the Quests & Pins window's and the Quest List's saved choices and geometry live under. */
 let pinsPanelScope = '';
 const pinRadarFeed: PinRadarFeed = {
@@ -6900,6 +6906,7 @@ async function main() {
     playerDescLevelKnown = false;
     if (isDreamWeave()) { pinsSession?.teardown(); teardownPinEntryPoints(); }
     if (isDreamWeave()) windowSnapWiring?.teardown(); // window snap: a held layout save and the dropped intents must not reach the next character
+    itemPopover?.reset(); // item hover popover: the cached appraisals are the last character's
     if (isDreamWeave()) questStatusFeed.reset(); // the quest markers' feed ends with the session; the next one subscribes again
     if (isDreamWeave()) combatOverlay?.teardown(); // combat overlays: the numbers and rows end with the session, and the next one subscribes again
     questTrackerSession.onTeardown(); // so does the quest tracker's
@@ -7428,6 +7435,37 @@ async function main() {
   // ── GAP.world-drag-drop — the 3D view as drag source / drop target ──
   const worldDropHandoff = new WorldDropHandoff();
   const worldObjectRecords = new WorldObjectRecords();
+  /** Where the client holds an appraised item besides the world: our packs and gear, a shop ware's merchandise row. */
+  const appraisedItemSources = (guid: number) => ({
+    obj: serverObjectManager?.getObject(guid),
+    held: playerState.inventory.getItem(guid) ?? playerState.equipment.getAll().find((e) => e.id === guid),
+    stock: gameUI.vendorStockItem(guid),
+  });
+  /**
+   * The item builder's context for one reply, assembled once for BOTH the Examine window and the item hover popover
+   * (dreamweave/ui/itemPopover/appraisalContext.ts): the object's weenie fields from wherever the client holds it, the
+   * viewer's Shield skill, the era's nether flag and the DAT name resolvers.
+   */
+  const itemAppraisalContext = (data: IdentifyResponseData, src: ReturnType<typeof appraisedItemSources>): ItemAppraisalContext => buildItemAppraisalContext(data, {
+    weenieSources: [src.obj, src.held, worldObjectRecords.sourceOf(data.guid), src.stock],
+    viewerShieldSkill: playerSkillTable
+      ? { current: playerState.getSkillCurrent(SKILL_ID_SHIELD, playerSkillTable.skills), advancementClass: playerState.skills.getAdvancementClass(SKILL_ID_SHIELD) }
+      : undefined,
+    noNetherDamage: !gameUI.eraSupports('netherDamage'),
+    resolvers: examineResolvers.item,
+  });
+  // DreamWeave item hover popover: a 250 ms hover on a pack, paperdoll, side pack, loot, trade or vendor cell shows the
+  // item's end-of-retail appraisal. Quiet appraisals only (the radar's pattern): the Examine window never opens.
+  itemPopover = maybeWireItemPopover(eraRules.appraisalText, {
+    host: gameUI.itemPopoverHost(),
+    context: (data) => itemAppraisalContext(data, appraisedItemSources(data.guid)),
+    item: (guid, data) => composeItemPopoverInfo(guid, data, appraisedItemSources(guid), openContainer.items()),
+    viewer: () => (playerSkillTable ? viewerSnapshotFrom(playerState, playerSkillTable) : null),
+    spellName: (id) => spellTable?.spells.get(id)?.name,
+    // ACE has one appraisal target: not while an Examine is awaited, nor while a creature or character Examine window re-appraises it.
+    canRequest: (guid) => popoverMayRequest(guid, awaitedAppraisals, gameUI.examineHoldsAppraisalTarget),
+    send: (guid) => { quietAppraisals.add(guid >>> 0); sendIdentifyAction?.(guid, true); },
+  });
   /** RELEASE.gdle-untested-surfaces — ContainIds that arrived before their item's CreateObject. */
   const pendingContainIds = new PendingContainIds();
   /**
@@ -13470,6 +13508,7 @@ async function main() {
         // gmExaminationUI::SetAppraiseInfo @ 004adae0 — the awaited
         // appraisal releases the busy count (GAP.client-busy-cursor-count).
         examineAwait.appraisalReceived(data.guid);
+        itemPopover?.onAppraisal(data); // the item hover popover's cache: every reply, quiet or not
         metaIdentifyAnswers.set(data.guid >>> 0, { success: data.success !== false, at: performance.now() });
         if (metaIdentifyAnswers.size > 500) metaIdentifyAnswers.delete(metaIdentifyAnswers.keys().next().value!);
         if (agentAppraisals.size > 500) agentAppraisals.delete(agentAppraisals.keys().next().value!);
@@ -13543,21 +13582,12 @@ async function main() {
         // BUG.ac1999-appraisal-details — the weenie fields the item page is gated on, from wherever
         // the client holds the object: a shop ware's are its merchandise row's, a ground item's valid
         // locations its CreateObject record's (ui/examine/appraisedWeenie.ts).
-        const weenieInfo = resolveAppraisedWeenie([obj, held, worldObjectRecords.sourceOf(data.guid), stock], !!data.hookProfile);
-        const shieldSkill = playerSkillTable
-          ? { current: playerState.getSkillCurrent(SKILL_ID_SHIELD, playerSkillTable.skills), advancementClass: playerState.skills.getAdvancementClass(SKILL_ID_SHIELD) }
-          : undefined;
+        const itemCtx = itemAppraisalContext(data, { obj, held, stock });
         const view: ExaminationView = { guid: data.guid, title, page, previewMesh };
         if (page === 'item') {
           // The 1999 client.exe builds its own lines (ItemExaminePanel::SetAppraiseInfo @ 0x0050b6c0).
-          view.item = (eraRules.appraisalText === 'ac1999' ? buildItemAppraisalText1999 : buildItemAppraisalText)(data, {
-            appraisalSuccess: data.success ?? true,
-            weenie: weenieInfo,
-            viewerShieldSkill: shieldSkill,
-            noNetherDamage: !gameUI.eraSupports('netherDamage'),
-            resolvers: examineResolvers.item,
-          });
-          view.inscription = examineInscription(weenieInfo?.objectDescriptionFlags ?? 0, data.propertiesString, eraRules.inscribePlaceholder.text);
+          view.item = (eraRules.appraisalText === 'ac1999' ? buildItemAppraisalText1999 : buildItemAppraisalText)(data, itemCtx);
+          view.inscription = examineInscription(itemCtx.weenie?.objectDescriptionFlags ?? 0, data.propertiesString, eraRules.inscribePlaceholder.text);
         } else {
           view.creature = buildCreatureExaminePage(data, {
             success: data.success ?? true,
@@ -13570,14 +13600,14 @@ async function main() {
           }) ?? undefined;
         }
         if (data.creatureProfile) gameUI.noteFellowAppraisal(data.guid >>> 0, data.creatureProfile); // S2: a 1999 fellow's vitals
-        const quiet = quietAppraisals.delete(data.guid >>> 0);
-        if (quiet) recordQuietExamine?.(view);
-        else if (awaitedAppraisals.delete(data.guid >>> 0)) gameUI.showExaminationWindow(view);
+        const route = routeAppraisalReply(data.guid, quietAppraisals, awaitedAppraisals);
+        if (route === 'quiet') recordQuietExamine?.(view);
+        else if (route === 'open') { gameUI.showExaminationWindow(view); itemPopover?.examineOpened(); }
         else gameUI.refreshExaminationWindow(view);
         // Mag-Tools' corpse tracker reads a corpse's LongDesc (PropertyString 16, "Killed by <name>."), quiet appraisals too.
         magTools?.objectAppraised(data.guid >>> 0, data.propertiesString?.get(16) ?? null);
         // Mag-Tools' item info: the player's own examine of the selected object (MtIdentWatcher: selected within 10 s).
-        if (magTools && !quiet) {
+        if (magTools && route !== 'quiet') {
           magTools.appraised({
             guid: data.guid >>> 0, name,
             int: folded.int, float: folded.float,
