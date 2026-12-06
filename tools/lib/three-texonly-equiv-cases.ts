@@ -497,6 +497,122 @@ export const CASES: readonly CaseDef[] = [
     },
   },
   {
+    // F1 (review of #271): refreshUniformsCommon writes mapTransform only while material.map is set, so a program that still lists the uniform uploads the
+    // material's STALE transform after `map = null` without needsUpdate. Two materials with different stale transforms must not be taken for equal.
+    // Draws after the warm render: M0 full, M1 (stale transform differs) must be full, so nothing skips.
+    name: 'map nulled without needsUpdate (stale mapTransform)', skipped: { exact: 0 },
+    run: ({ T, render, warm }) => {
+      const s = litScene(T);
+      const mats = [0, 0.25].map((x, i) => { const t = texture(T, i + 90); t.offset.set(x, 0); return lambert(T, { color: COLORS[0], map: t }); });
+      chain(T, s, mats, 4);
+      const c = camera(T); warm(s, c);
+      for (const m of mats) m.map = null;
+      render(s, c);
+    },
+  },
+  {
+    // F1, alphaMap twin of the case above: alphaMapTransform is written only while material.alphaMap is set.
+    name: 'alphaMap nulled without needsUpdate (stale alphaMapTransform)', skipped: { exact: 0 },
+    run: ({ T, render, warm }) => {
+      const s = litScene(T);
+      const mats = [0, 0.5].map((x, i) => { const t = alphaTexture(T, i); t.offset.set(x, 0); return lambert(T, { color: COLORS[1], map: texture(T, i + 95), alphaMap: t, alphaTest: 0.5 }); });
+      chain(T, s, mats, 4);
+      const c = camera(T); warm(s, c);
+      for (const m of mats) m.alphaMap = null;
+      render(s, c);
+    },
+  },
+  {
+    // F1: refreshFogUniforms writes the fog uniforms only while `fog && material.fog === true`. Each material's stale fog values differ (the fog changes in the
+    // onBeforeRender of the second material during the warm render only); after `material.fog = false` without needsUpdate the program still lists fogColor.
+    name: 'fog turned off without needsUpdate (stale fog uniforms)', skipped: { exact: 0 },
+    run: ({ T, render, warm }) => {
+      const s = litScene(T);
+      const fog = new T.Fog(0x8899aa, 2, 20);
+      s.fog = fog;
+      const mats = same(T, 2);
+      let armed = true;
+      mats[0].onBeforeRender = () => { if (armed) { fog.color.setHex(0x8899aa); fog.near = 2; } };
+      mats[1].onBeforeRender = () => { if (armed) { fog.color.setHex(0xaa9988); fog.near = 4; } };
+      chain(T, s, mats, 4);
+      const c = camera(T); warm(s, c);
+      armed = false;
+      for (const m of mats) m.fog = false;
+      render(s, c);
+    },
+  },
+  {
+    // F2: a Lambert that receives shadows lists the shadow MATRIX uniforms (directionalShadowMatrix, ...), which are in UniformsLib.lights but not among the
+    // light uniforms three skips, so the list is ineligible. (The shadow MAP samplers are not in the list at all: three sets them itself, before the hook.)
+    name: 'shadow-receiving Lambert (never texture-only)', skipped: { exact: 0 },
+    run: ({ T, render, warm, renderer }) => {
+      renderer.shadowMap.enabled = true;
+      const s = litScene(T);
+      (s.children[1] as THREE.DirectionalLight).castShadow = true;
+      const meshes = chain(T, s, same(T, 3), 6);
+      for (const m of meshes) { m.receiveShadow = true; m.castShadow = true; }
+      const c = camera(T); warm(s, c); render(s, c);
+    },
+  },
+  {
+    // F3: BatchedMesh and InstancedMesh draws (pre-allocated batching texture unit, instancing attributes) with a shared id-switch chain per program.
+    name: 'BatchedMesh and InstancedMesh', skipped: { exact: 2 },
+    run: ({ T, render, warm }) => {
+      const s = litScene(T);
+      const mats = same(T, 4);
+      let order = 0;
+      for (const [i, m] of mats.entries()) {
+        const geo = new T.PlaneGeometry(0.42, 0.42);
+        const mx = new T.Matrix4().makeTranslation(-0.5 + i * 0.3, i < 2 ? 0.4 : -0.4, 0);
+        if (i < 2) {
+          const b = new T.BatchedMesh(2, 8, 12, m);
+          const id = b.addInstance(b.addGeometry(geo));
+          b.setMatrixAt(id, mx);
+          b.perObjectFrustumCulled = false; b.sortObjects = false; b.frustumCulled = false; b.renderOrder = order++;
+          s.add(b);
+        } else {
+          const im = new T.InstancedMesh(geo, m, 2);
+          im.setMatrixAt(0, mx);
+          im.setMatrixAt(1, new T.Matrix4().makeTranslation(-0.5 + i * 0.3, 0, 0));
+          im.frustumCulled = false; im.renderOrder = order++;
+          s.add(im);
+        }
+      }
+      const c = camera(T); warm(s, c); render(s, c);
+    },
+  },
+  {
+    // F3: a nested render() inside onBeforeRender that uses the SAME camera object as the outer render.
+    name: 'nested render with the same camera object', skipped: { exact: 6 },
+    run: ({ T, render, warm, renderer }) => {
+      const s = litScene(T);
+      const side = litScene(T);
+      chain(T, side, same(T, 3), 3);
+      const rt = new T.WebGLRenderTarget(16, 16);
+      const c = camera(T);
+      const mats = same(T, 6);
+      mats[2].onBeforeRender = () => { const prev = renderer.getRenderTarget(); renderer.setRenderTarget(rt); renderer.render(side, c); renderer.setRenderTarget(prev); };
+      chain(T, s, mats, 8);
+      warm(s, c); render(s, c);
+      rt.dispose();
+    },
+  },
+  {
+    // F3: two scenes with different light counts, rendered alternately, drawing from the same materials (the programs change with the light state).
+    name: 'alternating scenes with different lights', skipped: { exact: 16 },
+    run: ({ T, render, warm }) => {
+      const a = litScene(T);
+      const b = litScene(T);
+      b.add(new T.PointLight(0xffaa66, 20, 8));
+      const d = new T.DirectionalLight(0x88aaff, 0.8); d.position.set(-2, 1, 3); b.add(d);
+      const mats = same(T, 4);
+      chain(T, a, mats, 8);
+      chain(T, b, mats, 8);
+      const c = camera(T); warm(a, c);
+      render(b, c); render(a, c); render(b, c); render(a, c);
+    },
+  },
+  {
     name: 'global clipping plane (never texture-only)', skipped: { exact: 0 },
     run: ({ T, render, warm, renderer }) => {
       renderer.clippingPlanes = [new T.Plane(new T.Vector3(0, 1, 0), 0.9)];
@@ -619,7 +735,7 @@ export function runAll(T: Three, canvas: HTMLCanvasElement, mode: Mode, only: re
     };
     try { def.run(ctx); } catch (e) { error = e instanceof Error ? `${e.message}\n${e.stack ?? ''}` : String(e); }
     // Put the renderer back to defaults for the next case.
-    renderer.clippingPlanes = []; renderer.localClippingEnabled = false; renderer.toneMapping = T.NoToneMapping; renderer.toneMappingExposure = 1;
+    renderer.shadowMap.enabled = false; renderer.clippingPlanes = []; renderer.localClippingEnabled = false; renderer.toneMapping = T.NoToneMapping; renderer.toneMappingExposure = 1;
     renderer.setRenderTarget(null);
     const stats = mode === 'pristine' ? null : JSON.parse(JSON.stringify(rw.textureOnlyStats)) as CaseStats;
     out[def.name] = { draws: rec.take(), pixels, lit, stats, error };

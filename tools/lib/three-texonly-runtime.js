@@ -133,7 +133,7 @@ function __toInfo( list, material ) {
 
 	const lib = ( material.isMeshLambertMaterial ? ShaderLib.lambert : ShaderLib.basic ).uniforms;
 	const samplers = [], customs = [];
-	let ok = true, sig = '';
+	let ok = true, sig = '', hasMT = false, hasAMT = false, hasFog = false;
 
 	for ( let i = 0; i < list.length; i ++ ) {
 
@@ -153,10 +153,15 @@ function __toInfo( list, material ) {
 		} else if ( __TO_DIGESTED.has( id ) || __TO_LIGHT_FLAGGED.has( id ) ) {
 
 			// covered by the digest, or skipped by three itself while refreshLights is false
+			// Three writes these three only under a guard (material.map, material.alphaMap, fog && material.fog); with the guard false the program still holds the
+			// material's STALE value, which the digest does not see, so __toDigest refuses such a material (see there).
+			if ( id === 'mapTransform' ) hasMT = true;
+			else if ( id === 'alphaMapTransform' ) hasAMT = true;
+			else if ( id === 'fogColor' ) hasFog = true;
 
 		} else if ( id in lib || id in UniformsLib.lights ) {
 
-			ok = false; // a three uniform nothing here models (envMap, bumpMap, shadows, ...)
+			ok = false; // a three uniform nothing here models (envMap, bumpMap, the shadow matrices of a shadow-receiving material, ...)
 
 		} else {
 
@@ -166,7 +171,7 @@ function __toInfo( list, material ) {
 
 	}
 
-	info = { ok, samplers, customs, sig };
+	info = { ok, samplers, customs, sig, hasMT, hasAMT, hasFog };
 	__toInfos.set( list, info );
 	return info;
 
@@ -179,6 +184,9 @@ function __toInfo( list, material ) {
 function __toDigest( material, mu, info, fog, exposure, out ) {
 
 	let n = 0;
+
+	// A guarded uniform that is in the program's list while its guard is false is uploaded from the material's own stale value, which no digest field holds.
+	if ( ( info.hasMT && ! material.map ) || ( info.hasAMT && ! material.alphaMap ) || ( info.hasFog && ! ( fog && material.fog === true ) ) ) return - 1;
 
 	out[ n ++ ] = material.opacity;
 	const c = material.color;

@@ -164,16 +164,25 @@ describe('__toInfo: classifying a program\'s uniform list', () => {
     expect(i.customs).toEqual(['uTint']);
     expect(i.sig).toBe('opacity,diffuse,emissive,map,mapTransform,ambientLightColor,alphaMap,uTint,directionalLights,');
   });
-  it('refuses a list with any other sampler (envMap, a custom detail map, a shadow map)', () => {
-    for (const id of ['envMap', 'uDetail', 'directionalShadowMap']) expect(info([...standardList(), uniform(id, SAMPLER)]).ok, id).toBe(false);
+  it('refuses a list with any other sampler (envMap, a custom detail map)', () => {
+    for (const id of ['envMap', 'uDetail']) expect(info([...standardList(), uniform(id, SAMPLER)]).ok, id).toBe(false);
   });
-  it('refuses a list with a three uniform nothing models (a ShaderLib uniform that is not digested, an unflagged light uniform)', () => {
+  // The shadow MAP samplers are not in a program's list at all (three sets them itself); what makes a shadow-receiving Lambert ineligible is the shadow
+  // MATRIX uniforms, which are in UniformsLib.lights but not among the light uniforms three skips.
+  it('refuses a list with a three uniform nothing models (a ShaderLib uniform that is not digested, a shadow matrix)', () => {
     for (const id of ['envMapIntensity', 'bumpMap', 'directionalShadowMatrix']) expect(info([...standardList(), uniform(id, FLOAT)]).ok, id).toBe(false);
   });
   it('refuses a custom struct uniform (it is not flattened), and accepts the struct light uniforms three skips', () => {
     const struct = (id: string): FakeUniform => ({ ...uniform(id, 0), seq: [] } as FakeUniform);
     expect(info([...standardList(), struct('uThing')]).ok).toBe(false);
     expect(info([...standardList(), struct('directionalLights')]).ok).toBe(true);
+  });
+  it('records which guarded slots are in the list (mapTransform, alphaMapTransform, fogColor)', () => {
+    const rt = load();
+    const i = call(rt.__toInfo, [...standardList(), uniform('alphaMapTransform', MAT3), uniform('fogColor', VEC3)], material()) as Record<string, boolean>;
+    expect([i.hasMT, i.hasAMT, i.hasFog]).toEqual([true, true, true]);
+    const j = call(rt.__toInfo, [uniform('opacity', FLOAT), uniform('diffuse', VEC3)], material()) as Record<string, boolean>;
+    expect([j.hasMT, j.hasAMT, j.hasFog]).toEqual([false, false, false]);
   });
   it('is cached per list array, and a different list gets its own answer', () => {
     const rt = load();
@@ -234,6 +243,21 @@ describe('__toDigest: every field the full refresh would upload moves the digest
     expect(withFog(m, fog({ near: 3 }))).not.toBe(ref);
     expect(withFog(m, fog({ far: 30 }))).not.toBe(ref);
     expect(withFog(m, { isFogExp2: true, color: { r: 0.5, g: 0.5, b: 0.5 }, density: 0.1 })).not.toBe(ref);
+  });
+  it('a guarded uniform that is in the list while its guard is false refuses the digest (the program would upload the material\'s stale value)', () => {
+    const l = [...standardList(), uniform('alphaMapTransform', MAT3), uniform('fogColor', VEC3)];
+    const full = (m: Record<string, unknown>, fog: unknown): number[] | -1 => {
+      const out: number[] = [];
+      const n = call(rt.__toDigest, m, { uTint: { value: 1 } }, call(rt.__toInfo, l, m), fog, 1, out) as number;
+      return n < 0 ? -1 : out.slice(0, n);
+    };
+    const fog = { isFog: true, color: { r: 0.5, g: 0.5, b: 0.5 }, near: 2, far: 20 };
+    const ok = { alphaMap: tex('am') };
+    expect(full(material(ok), fog)).not.toBe(-1);
+    expect(full(material({ ...ok, map: null }), fog)).toBe(-1);
+    expect(full(material({ alphaMap: null }), fog)).toBe(-1);
+    expect(full(material({ ...ok, fog: false }), fog)).toBe(-1);
+    expect(full(material(ok), null)).toBe(-1);
   });
   it('a custom uniform is compared by value, not identity, and one it cannot flatten (or that is marked needsUpdate false) refuses the digest', () => {
     expect(differs({}, { uTint: { value: 1 } })).toBe(false);

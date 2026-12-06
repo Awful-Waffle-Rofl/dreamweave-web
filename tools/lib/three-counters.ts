@@ -3,7 +3,7 @@
  * uniform upload path) so a measurement build can say WHICH parts of the per-draw work a scene pays for. It is never shipped.
  *
  * Active only when ACJS_THREE_COUNTERS=1 is set at build time (`threeCountersPlugin` answers null otherwise, and vite.config.ts then adds nothing,
- * so the default build is byte-for-byte unchanged: `tools/three-counters-build-proof.sh` builds both and compares). Under the flag it wraps nothing and
+ * so the default build is byte-for-byte unchanged by the counters (it still contains the always-on texonly patch): `tools/three-counters-build-proof.sh` compares the builds). Under the flag it wraps nothing and
  * rewrites no statement: every edit appends a call to a __tc* helper on the SAME line as its anchor (so three.module.js's own line numbers, and with
  * them the symbolicated profile frames, stay put) or, for one call site, wraps an argument in a helper that answers it unchanged. The helpers
  * (tools/lib/three-counters-runtime.js) are appended at the end of the module and publish window.__threeCounters.
