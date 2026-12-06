@@ -85,6 +85,6 @@ export const READ_AB_LOG_SCRIPT = 'window.__abLog';
 /** The active gfx preset's name. */
 export const ACTIVE_PRESET_SCRIPT = 'window.__ac.gfx.get().active';
 /** Removes the control's null draws. */
-export const REMOVE_NULL_DRAWS_SCRIPT = `(() => { for (const o of window.__nullDraws ?? []) o.removeFromParent(); window.__nullDraws = []; })()`;
+export const REMOVE_NULL_DRAWS_SCRIPT = `(() => { for (const o of window.__nullDraws ?? []) o.removeFromParent(); window.__nullDraws = []; window.__inplaceUndo?.(); })()`;
 /** Puts the page back after the run: the cull and the caster toggle on, the clock free. */
 export const RESTORE_PAGE_SCRIPT = `(() => { try { window.acDebug.setDoorwayRectCull(true); if (typeof window.acDebug.setCullCasters === 'function') window.acDebug.setCullCasters(true); if (typeof window.acDebug.setDoorwayFlood === 'function') window.acDebug.setDoorwayFlood(null); window.acDebug.freezeTimeOfDay(null); } catch {} })()`;

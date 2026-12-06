@@ -17,6 +17,7 @@
  * render can move between them. The pass rule is unchanged. A heading with a nonzero diff or repeat also logs where
  * (pixelAB `locate`; LOCATE=0 off): the changed pixels by 32 px cluster, the meshes drawn there, and a pure-repeat
  * control (A twice with no B between) that tells a scene moving by itself from state the B render left behind.
+ * CONTROL=inplace (AB=flood only): the matched control: union cull on and flood off on both sides, B draws every mesh the flood would hide as a zero-pixel draw in its own list position (doorway-cull-control.ts buildInPlaceNullsTask); callsB must equal callsA.
  * CONTROL=nulls (AB=flood too: the copies are then only what the flood hides beyond the union cull): the same capture with the cull OFF on both sides; B instead ADDS one draw per wall the cull would hide
  * at this heading, each a copy of that wall (its geometry, its world matrix, a clone of its materials) that cannot write
  * anything: colorWrite, depthWrite and stencilWrite all false (no stencil test either). Those draws change the draw
@@ -68,7 +69,7 @@ import { DOORWAY_CULLED_KEY } from '../packages/renderer/src/dreamweave/world/do
 import {
   ACTIVE_PRESET_SCRIPT, AFTER_ROW_SCRIPT, READ_AB_LOG_SCRIPT, REMOVE_NULL_DRAWS_SCRIPT, RESET_AB_LOG_SCRIPT, RESTORE_PAGE_SCRIPT, abSetScript, freezeTimeScript, hookCheckScript, presetScript,
 } from './lib/doorway-cull-ab-scripts.ts';
-import { buildNullDrawsTask } from './lib/doorway-cull-control.ts';
+import { buildInPlaceNullsTask, buildNullDrawsTask } from './lib/doorway-cull-control.ts';
 import { CASTER_RENDERS_BEFORE_GRAB, failedPinLines, noiseLine, pinnedSessionUrl, pixelWhy, probeOutFile, shadowHalfExercised, summarizeAbLog, summarizeFloodLog, summarizeShadowHalf, type AbLogEntry } from './lib/doorway-cull-ab-session.ts';
 import { gotoScenarioTask, loadScenario, yawForCompass, type PerfScenario } from './lib/perf-scenario.ts';
 
@@ -97,7 +98,8 @@ const CONTROL = process.env.CONTROL ?? '';
  */
 const PARTICLES = process.env.PARTICLES ?? 'hide';
 if (PARTICLES !== 'hide' && PARTICLES !== 'show') throw new Error(`PARTICLES=${PARTICLES}: use hide or show`);
-if (CONTROL !== '' && CONTROL !== 'nulls') throw new Error(`CONTROL=${CONTROL}: the only control is 'nulls'`);
+if (CONTROL !== '' && CONTROL !== 'nulls' && CONTROL !== 'inplace') throw new Error(`CONTROL=${CONTROL}: use nulls or inplace`);
+if (CONTROL === 'inplace' && !FLOOD) throw new Error('CONTROL=inplace is the AB=flood matched control');
 if (CASTERS && CONTROL) throw new Error('AB=casters has no CONTROL variant');
 /** AB=flood and AB=casters run the town scenarios' poses (their own preset, tier rows and time of day, pinned by gotoScenarioTask); the flood default is both town scenarios. */
 const SCENARIOS = (process.env.SCENARIOS ?? (FLOOD ? 'town-40fps,town-noon' : 'town-40fps')).split(',').map((x) => x.trim()).filter(Boolean);
@@ -161,6 +163,12 @@ try {
           beforeCapture: async (yaw) => {
             if (PARTICLES === 'hide') particlesHidden.set(yaw, await page.evaluate(hideParticlesTask()) as number);
             if (!CONTROL) return;
+            if (CONTROL === 'inplace') {
+              const n = await page.evaluate(buildInPlaceNullsTask()) as number;
+              nullCounts.set(yaw, n);
+              console.log(`[${preset} ${pose}] CONTROL inplace at ${yaw}: ${n} flood-hidden meshes drawn as zero-pixel draws in place on B (union cull on, flood off on both sides)`);
+              return;
+            }
             const n = await page.evaluate(buildNullDrawsTask(DOORWAY_CULLED_KEY, FLOOD)) as number;
             nullCounts.set(yaw, n);
             console.log(`[${preset} ${pose}] CONTROL nulls at ${yaw}: ${n} null draws (B shows them, the cull stays off)`);
@@ -177,7 +185,8 @@ try {
         if (CONTROL) {
           for (const p of pixels) {
             const n = nullCounts.get(p.yaw) ?? 0;
-            if (pose === 'outdoor' && n === 0) why.push(`yaw ${p.yaw}: control built no null draws (the cull hides nothing here)`);
+            if (CONTROL === 'inplace') { if (n === 0) why.push(`yaw ${p.yaw}: the flood hides nothing here, so there is nothing to null`); if (p.callsB !== p.callsA) why.push(`yaw ${p.yaw}: in-place control callsB ${p.callsB} != callsA ${p.callsA}`); }
+            else if (pose === 'outdoor' && n === 0) why.push(`yaw ${p.yaw}: control built no null draws (the cull hides nothing here)`);
             else if (p.callsB - p.callsA < n) why.push(`yaw ${p.yaw}: control callsB - callsA = ${p.callsB - p.callsA}, expected at least ${n} (null draws not drawn)`);
           }
         } else if (!CASTERS && pose === 'outdoor' && !pixels.some((p) => p.callsB < p.callsA)) why.push('outdoor: callsB < callsA at no heading (the cull removed nothing)');
