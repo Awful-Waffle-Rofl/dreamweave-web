@@ -32,7 +32,7 @@
  *  - a remote caster's windup (an Action) was made the substate: the pose
  *    froze on its last frame and the gesture then snapped in with no link.
  */
-import { describe, it, expect, beforeAll } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import fs from 'node:fs';
 import { resolve } from 'node:path';
 import * as THREE from 'three';
@@ -40,12 +40,18 @@ import type { Animation } from '../packages/dat-parser/src/file-types/Animation.
 import type { MotionTable, MotionData } from '../packages/dat-parser/src/file-types/MotionTable.js';
 import { AnimatedEntity } from '../packages/renderer/src/animation/AnimatedEntity.js';
 import { MotionManager } from '../packages/renderer/src/animation/MotionManager.js';
+import { setPoseBlend } from '../packages/renderer/src/animation/AnimationPlayer.js';
 import {
   motionCommandFromWireIndex, isActionCommand, isSubstateCommand, MotionCommand,
 } from '../packages/renderer/src/animation/MotionCommands.js';
 
 const PORTAL = resolve(__dirname, '..', 'dat/client_portal.dat');
 const hasDat = fs.existsSync(PORTAL);
+
+// These tests read the sequence's frame off part 0's x (x = base + frame index), so they run on the whole
+// keyframe retail draws; the keyframe pose blend (tests/verify-anim-pose-blend.ts) would read as fractional frames.
+beforeAll(() => { setPoseBlend(false); });
+afterAll(() => { setPoseBlend(true); });
 
 const MAGIC = 0x80000049;
 const READY = 0x41000003;

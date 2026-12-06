@@ -19,6 +19,9 @@ import { MotionStance } from '../packages/renderer/src/animation/MotionCommands.
 import { CharacterGenerator } from '../packages/dat-parser/src/file-types/CharacterGenerator.js';
 import { openDat } from './_harness/dat.js';
 
+/** getPartTransforms returns a buffer the player reuses (keyframe pose blend): copy a pose to compare it with the next. */
+const snapshot = <T,>(frames: T[]): T[] => JSON.parse(JSON.stringify(frames)) as T[];
+
 const PORTAL = resolve(__dirname, '../dat/client_portal.dat');
 const STYLES = [
   MotionStance.BowCombat, MotionStance.CrossbowCombat, MotionStance.AtlatlCombat, MotionStance.ThrownWeaponCombat,
@@ -49,13 +52,13 @@ describe.skipIf(!existsSync(PORTAL))('peace ↔ combat style transitions, every 
     mm.loadMotionTable(table);
     mm.setStanceFromId(from);
     for (let i = 0; i < 20; i++) mm.update(1 / 120);
-    let prev = mm.getPartTransforms();
+    let prev = snapshot(mm.getPartTransforms());
     mm.changeStyle(to);
     const played = mm.isPlayingAction;
     let maxStep = 0;
     for (let i = 0; i < 600 && (i < 4 || mm.isPlayingAction); i++) {
       mm.update(1 / 120);
-      const cur = mm.getPartTransforms();
+      const cur = snapshot(mm.getPartTransforms());
       for (let p = 0; p < Math.min(prev.length, cur.length); p++) maxStep = Math.max(maxStep, quatAngle(prev[p].orientation, cur[p].orientation));
       prev = cur;
     }

@@ -1283,8 +1283,9 @@ export class ServerObjectManager {
       physicsState: obj.physicsState,
     };
     if (obj.physicsState & PhysicsState.HasPhysicsBSP) {
-      const frames = this.animatedObjects.get(obj.guid)?.motionManager.getPartTransforms()
-        ?? this.defaultAnims.get(obj.guid)?.player.getPartTransforms();
+      // The retail keyframe, not the drawn (blended) pose: the blocker is physics and keeps the array.
+      const frames = this.animatedObjects.get(obj.guid)?.motionManager.getKeyframeTransforms()
+        ?? this.defaultAnims.get(obj.guid)?.player.getKeyframeTransforms();
       if (frames && frames.length > 0) blocker.partFrames = frames;
     }
     return blocker;

@@ -24,6 +24,9 @@ import { resolve } from 'node:path';
 import { MotionManager } from '../packages/renderer/src/animation/MotionManager.js';
 import { openDat } from './_harness/dat.js';
 
+/** getPartTransforms returns a buffer the player reuses (keyframe pose blend): copy a pose to compare it with the next. */
+const snapshot = <T,>(frames: T[]): T[] => JSON.parse(JSON.stringify(frames)) as T[];
+
 const PORTAL = resolve(__dirname, '../dat/client_portal.dat');
 const ME = 0x50000001;
 const READY = 0x03, RELOAD = 0x16, AIM_LEVEL_HIGH = 0x27;
@@ -71,13 +74,13 @@ describe.skipIf(!existsSync(PORTAL))('own missile Aim / Reload play as substates
     const player = (mm as any).player;
     const seen: Array<{ anim: number; frame: number }> = [];
     let maxJump = 0;
-    let prev = mm.getPartTransforms();
+    let prev = snapshot(mm.getPartTransforms());
     const send = (cmd: number, speed?: number) =>
       som.handleMovementEvent({ guid: ME, movementData: movement(style & 0xffff, cmd, speed) } as never);
     const run = (ms: number) => {
       for (let t = 0; t < ms; t += 1000 / 120) {
         mm.update(1 / 120);
-        const cur = mm.getPartTransforms();
+        const cur = snapshot(mm.getPartTransforms());
         maxJump = Math.max(maxJump, poseJump(prev, cur));
         prev = cur;
         seen.push({ anim: player.currentAnimation?.id >>> 0, frame: Math.floor(player.frameNumber) });

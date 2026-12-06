@@ -27,14 +27,13 @@ function lerpVec3(
   };
 }
 
+type Quat = { w: number; x: number; y: number; z: number };
+
 /**
- * Spherical linear interpolation between two quaternions.
+ * Spherical linear interpolation between two quaternions, written into `out`
+ * (allocation-free; `out` may be `a` or `b`). Takes the shorter path.
  */
-function slerp(
-  a: { w: number; x: number; y: number; z: number },
-  b: { w: number; x: number; y: number; z: number },
-  t: number,
-): { w: number; x: number; y: number; z: number } {
+function slerpInto(out: Quat, a: Quat, b: Quat, t: number): Quat {
   let dot = a.w * b.w + a.x * b.x + a.y * b.y + a.z * b.z;
 
   // If dot product is negative, negate one quaternion to take the shorter path
@@ -43,19 +42,19 @@ function slerp(
     dot = -dot;
     bw = -bw; bx = -bx; by = -by; bz = -bz;
   }
+  const aw = a.w, ax = a.x, ay = a.y, az = a.z;
 
   // If quaternions are very close, use linear interpolation
   if (dot > 0.9995) {
-    const result = {
-      w: lerp(a.w, bw, t),
-      x: lerp(a.x, bx, t),
-      y: lerp(a.y, by, t),
-      z: lerp(a.z, bz, t),
-    };
+    let w = lerp(aw, bw, t);
+    let x = lerp(ax, bx, t);
+    let y = lerp(ay, by, t);
+    let z = lerp(az, bz, t);
     // Normalize
-    const len = Math.sqrt(result.w * result.w + result.x * result.x + result.y * result.y + result.z * result.z);
-    result.w /= len; result.x /= len; result.y /= len; result.z /= len;
-    return result;
+    const len = Math.sqrt(w * w + x * x + y * y + z * z);
+    w /= len; x /= len; y /= len; z /= len;
+    out.w = w; out.x = x; out.y = y; out.z = z;
+    return out;
   }
 
   const theta = Math.acos(dot);
@@ -63,12 +62,18 @@ function slerp(
   const wa = Math.sin((1 - t) * theta) / sinTheta;
   const wb = Math.sin(t * theta) / sinTheta;
 
-  return {
-    w: wa * a.w + wb * bw,
-    x: wa * a.x + wb * bx,
-    y: wa * a.y + wb * by,
-    z: wa * a.z + wb * bz,
-  };
+  out.w = wa * aw + wb * bw;
+  out.x = wa * ax + wb * bx;
+  out.y = wa * ay + wb * by;
+  out.z = wa * az + wb * bz;
+  return out;
+}
+
+/**
+ * Spherical linear interpolation between two quaternions.
+ */
+function slerp(a: Quat, b: Quat, t: number): Quat {
+  return slerpInto({ w: 0, x: 0, y: 0, z: 0 }, a, b, t);
 }
 
 /**
@@ -79,6 +84,49 @@ export function interpolateFrames(a: Frame, b: Frame, t: number): Frame {
     origin: lerpVec3(a.origin, b.origin, t),
     orientation: slerp(a.orientation, b.orientation, t),
   };
+}
+
+/**
+ * Pose blending (presentation only). Retail draws each part at the WHOLE keyframe
+ * floor(frame_number) and moves the body at the same instant, so a planted foot
+ * stays put. The web client draws the body smoothly between those steps
+ * (StepSmoother: drawn = simulated - (1 - phase) * lastStep), so a pose frozen on
+ * the keyframe made a planted foot slide up to one step and snap back. With the
+ * blend on, getPartTransforms() returns interpolate(pose[prev], pose[f], phase):
+ * `prev` is the keyframe before `f` in play direction, `phase` is stepPhase. At
+ * phase 0 the body is drawn where it was for frame prev, at phase -> 1 where it is
+ * for frame f, so the pose and the drawn body move together and never show a frame
+ * the body has not reached. Off (`setPoseBlend(false)`, `?noPoseBlend`) returns the
+ * whole keyframe exactly as retail does. The simulated position, hooks and root
+ * motion are not touched.
+ */
+let poseBlendOn = true;
+
+/** Switch the keyframe pose blend (default on). Returns the new state. */
+export function setPoseBlend(on: boolean): boolean {
+  poseBlendOn = !!on;
+  return poseBlendOn;
+}
+
+/** Whether getPartTransforms() blends between keyframes. */
+export function poseBlendEnabled(): boolean {
+  return poseBlendOn;
+}
+
+/** Operation counts for the blend (tests: work done per call, allocation-free steady state). */
+export const poseBlendStats = { computes: 0, partsBlended: 0 };
+
+const newFrame = (): Frame => ({ origin: { x: 0, y: 0, z: 0 }, orientation: { w: 1, x: 0, y: 0, z: 0 } });
+
+/** Copy `n` frames of `src` into `dst` (growing it with preallocated Frames; no allocation once warm). */
+function copyFramesInto(dst: Frame[], src: readonly Frame[], n: number): void {
+  for (let i = 0; i < n; i++) {
+    const d = dst[i] ?? (dst[i] = newFrame());
+    const f = src[i];
+    d.origin.x = f.origin.x; d.origin.y = f.origin.y; d.origin.z = f.origin.z;
+    d.orientation.w = f.orientation.w; d.orientation.x = f.orientation.x;
+    d.orientation.y = f.orientation.y; d.orientation.z = f.orientation.z;
+  }
 }
 
 /** `F_EPSILON` — acclient.exe .rdata 0x007c84ec = 0.0002f (ACE PhysicsGlobals.EPSILON). */
@@ -116,6 +164,9 @@ export const HOOK_DIR_FORWARD = 1;
  *
  * The retail sequence never blends between keyframes or between nodes; a
  * new node (MotionManager's next cycle / link) starts on its starting frame.
+ * The playback state here (frame number, steps, hooks, root motion) is exactly
+ * that. Only getPartTransforms() - the pose DRAWN - blends between keyframes
+ * (see `poseBlendOn`), so the pose follows the smoothed body (StepSmoother).
  */
 export class AnimationPlayer {
   private animation: Animation | null = null;
@@ -134,6 +185,17 @@ export class AnimationPlayer {
   private steps = 0;
   /** Counts play() calls: a new node restarts the step interval (MOVE.chunked-motion-judder). */
   private epoch = 0;
+  /** Bumped whenever the pose can have changed (play, update, stop, speed, pause); getPartTransforms caches on it. */
+  private version = 0;
+  /** The pose last handed out (a reused buffer: copy it to keep it past the next change), `outLen` parts valid. */
+  private readonly out: Frame[] = [];
+  private outLen = 0;
+  private outVersion = -1;
+  /** The pose that was last drawn when the current node was put on the player: the blend's start on its first frame. */
+  private readonly entry: Frame[] = [];
+  private entryLen = 0;
+  /** The node is still on the frame it started on (no frame stepped over, no loop wrap yet). */
+  private atEntry = true;
   /**
    * Whether a stepped-over frame combines its root pos-frame into the offset (retail: always).
    * MotionManager sets it per node when a root-motion filter is installed (DreamWeave:
@@ -169,14 +231,22 @@ export class AnimationPlayer {
     this.overshoot = 0;
     this.frameNumber = this.startingFrame();
     this.epoch++;
+    this.version++;
+    // The new node's first frame blends from the pose last drawn (no pop between a link and a cycle).
+    // Two play() calls before a draw keep the same start: `out` only changes when a pose is drawn.
+    this.entryLen = this.outLen;
+    copyFramesInto(this.entry, this.out, this.outLen);
+    this.atEntry = true;
   }
 
   pause(): void {
     this.playing = false;
+    this.version++;
   }
 
   resume(): void {
     if (this.animation) this.playing = true;
+    this.version++;
   }
 
   stop(): void {
@@ -185,6 +255,9 @@ export class AnimationPlayer {
     this.frameNumber = 0;
     this.overshoot = 0;
     this.completeCallback = null;
+    this.version++;
+    this.outLen = 0;
+    this.entryLen = 0;
   }
 
   get isPlaying(): boolean {
@@ -207,6 +280,7 @@ export class AnimationPlayer {
    */
   setSpeed(speed: number): void {
     this.speed = speed;
+    this.version++;
   }
 
   /**
@@ -257,6 +331,7 @@ export class AnimationPlayer {
       }
       const lastFrame = Math.floor(this.frameNumber);
       this.frameNumber += rate * time;
+      this.version++;
       let done = false;
       let remaining = 0;
       if (rate > 0) {
@@ -282,6 +357,7 @@ export class AnimationPlayer {
           this.executeHooks(f, HOOK_DIR_BACKWARD);
         }
       }
+      if (Math.floor(this.frameNumber) !== lastFrame || done) this.atEntry = false;
       if (!done) return;
       // advance_to_next_animation @ 005252b0 leaving a backwards node
       // subtracts the frame it ends on (low_frame) and applies the physics
@@ -340,13 +416,79 @@ export class AnimationPlayer {
   }
 
   /**
-   * Per-part Frames for the current playback position: the whole keyframe
-   * `get_curr_animframe` returns — no interpolation.
+   * Per-part Frames for the current playback position, as drawn. With the pose
+   * blend on (default; `setPoseBlend`) this is interpolate(pose[prev], pose[f],
+   * stepPhase) - see the note at `poseBlendOn`; at a framerate-0 node or with
+   * nothing playing it is the whole keyframe. Off, it is the whole keyframe
+   * `get_curr_animframe` returns, no interpolation.
+   *
+   * With the blend on the returned array and its Frames are a buffer this player
+   * reuses (no allocation per call): read them before the sequence next changes,
+   * and copy anything kept longer (`getKeyframeTransforms` for a retained copy).
    */
   getPartTransforms(): Frame[] {
     if (!this.animation || this.animation.numFrames === 0) return [];
+    if (!poseBlendOn) {
+      // Exactly the retail keyframe, as before the blend existed. The last drawn pose is forgotten.
+      this.outLen = 0;
+      this.outVersion = -1;
+      const keyframe = this.animation.partFrames[this.currentFrameIndex];
+      return keyframe ? keyframe.frames.slice() : [];
+    }
+    if (this.outVersion === this.version) return this.out;
+    const keyframe = this.animation.partFrames[this.currentFrameIndex];
+    if (!keyframe) { this.outLen = 0; this.out.length = 0; this.outVersion = -1; return []; }
+    this.blendInto(keyframe.frames);
+    this.outVersion = this.version;
+    return this.out;
+  }
+
+  /**
+   * The whole keyframe `get_curr_animframe` returns (never blended), as a fresh array the caller may keep:
+   * collision geometry follows the retail pose, not the drawn one.
+   */
+  getKeyframeTransforms(): Frame[] {
+    if (!this.animation || this.animation.numFrames === 0) return [];
     const partFrame = this.animation.partFrames[this.currentFrameIndex];
     return partFrame ? partFrame.frames.slice() : [];
+  }
+
+  /** Fill `out` with the pose to draw: `keyframe` blended from the previous one by the step phase. */
+  private blendInto(keyframe: readonly Frame[]): void {
+    const n = keyframe.length;
+    const out = this.out;
+    this.outLen = n;
+    if (out.length > n) out.length = n;
+    poseBlendStats.computes++;
+    const phase = this.stepPhase;
+    let prev: readonly Frame[] | null = null;
+    if (phase !== null && this.animation) {
+      if (this.atEntry) {
+        prev = this.entryLen === n ? this.entry : null;
+      } else {
+        // The keyframe before f in play direction; past a loop's end it is the node's other end.
+        const dir = this.framerate * this.speed > 0 ? 1 : -1;
+        const f = this.currentFrameIndex;
+        let pi = f - dir;
+        if (pi < this.lowFrame || pi > this.highFrame) pi = dir > 0 ? this.highFrame : this.lowFrame;
+        const pf = this.animation.partFrames[pi];
+        prev = pf && pf.frames.length === n && pf.frames !== keyframe ? pf.frames : null;
+      }
+    }
+    if (prev === null || phase === null || !(phase > 0)) {
+      // No blend: the whole keyframe (phase 0 is exactly the previous pose, the entry pose at a node's start).
+      copyFramesInto(out, phase === 0 && prev !== null ? prev : keyframe, n);
+      return;
+    }
+    poseBlendStats.partsBlended += n;
+    for (let i = 0; i < n; i++) {
+      const o = out[i] ?? (out[i] = newFrame());
+      const a = prev[i], b = keyframe[i];
+      o.origin.x = lerp(a.origin.x, b.origin.x, phase);
+      o.origin.y = lerp(a.origin.y, b.origin.y, phase);
+      o.origin.z = lerp(a.origin.z, b.origin.z, phase);
+      slerpInto(o.orientation, a.orientation, b.orientation, phase);
+    }
   }
 
   /**

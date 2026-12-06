@@ -14,7 +14,7 @@
  *    CPartArray::Update(dt), parts posed, process_hooks; a step longer than
  *    HUGE_QUANTUM (2 s) only resets the clock.
  */
-import { describe, it, expect, vi, beforeAll } from 'vitest';
+import { describe, it, expect, vi, beforeAll, afterEach } from 'vitest';
 import * as THREE from 'three';
 import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -25,6 +25,7 @@ import {
 } from '../packages/renderer/src/world/StaticAnimationDriver.js';
 import { StaticScriptDriver } from '../packages/renderer/src/world/StaticScriptDriver.js';
 import { openDat } from './_harness/dat.js';
+import { setPoseBlend } from '../packages/renderer/src/animation/AnimationPlayer.js';
 
 const ID = { w: 1, x: 0, y: 0, z: 0 };
 /** A 2-part, `n`-frame animation: part 0 rises 1 m per frame; frame 1 carries one hook. */
@@ -43,7 +44,11 @@ function staticMesh(): THREE.Group {
 }
 
 describe('StaticAnimationDriver — static_animating_objects', () => {
+  afterEach(() => { setPoseBlend(true); });
+
   it('a tagged static starts at frame 0 when attached and loops at 30 fps', () => {
+    // The loop is read off the parts (x = frame index): the whole keyframe, so with the keyframe pose blend off.
+    setPoseBlend(false);
     const anim = fakeAnim(4);
     const driver = new StaticAnimationDriver({ loadAnimation: id => (id === 0x03000001 ? anim : null) });
     const cell = new THREE.Group();
