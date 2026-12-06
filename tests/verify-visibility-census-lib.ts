@@ -15,8 +15,8 @@ import { describe, expect, it } from 'vitest';
 import * as THREE from 'three';
 import { createStubRenderer } from './_harness/stubGl.js';
 import {
-  CENSUS_CAPTURE_SRC, SUBSYSTEM_SRC, analyzeCensus, cellHex, envCellRole, formatCensusSummary, isAddressable, isInteriorCell, rootInView, materialWritesStencil, parseServerName, punchRole, serverRootOf,
-  type CensusMaterial, type CensusObject, type CensusRecord,
+  CENSUS_CAPTURE_SRC, PASS_NOTES, SUBSYSTEM_SRC, analyzeCensus, cellHex, envCellRole, formatCensusSummary, isAddressable, isInteriorCell, rootInView, materialWritesStencil, parseServerName, punchRole, serverRootOf,
+  type CensusDrawRow, type CensusMaterial, type CensusObject, type CensusRecord, type PassKind,
 } from '../tools/lib/visibility-census-lib.ts';
 import { EXIT_FALSE_CULL, EXIT_REFUSED, EXIT_UNTRUSTED, EXIT_USAGE, MAX_FRAMES, parseArgs, runCensus, visibilityCensusTask, type CensusDeps, type CensusOptions } from '../tools/visibility-census.ts';
 import type { PerfScenario } from '../tools/lib/perf-scenario.ts';
@@ -43,9 +43,14 @@ interface QueryRig {
   mesh: (name: string, x?: number) => THREE.Mesh;
 }
 
+/** The controls that must read samples on a healthy GPU (the other three, off-screen, depth-occluded and stencil-Never, read 0). */
+/** Control meshes the capture adds: off-screen, full-screen, depth-pass, depth-occluder, depth-occluded, stencil-Never. */
+const CONTROL_COUNT = 6;
+const DEFAULT_SAMPLED_CONTROLS = ['vc_control_fullscreen', 'vc_control_depthpass', 'vc_control_depthoccluder'];
+
 function makeRig(opts: { noQueries?: boolean; withPlainClasses?: boolean } = {}): QueryRig {
   const { renderer, stub } = createStubRenderer(64, 64);
-  const sampled = { prefixes: ['vis_', 'vc_control_fullscreen'] };
+  const sampled = { prefixes: ['vis_', ...DEFAULT_SAMPLED_CONTROLS] };
   const availableAfter = { polls: 1 };
   const stats = { created: 0, deleted: 0, begun: 0, ended: 0, nestedBegins: 0, liveBegun: 0 };
   let current = '';
@@ -134,8 +139,8 @@ describe('the capture: a query around every draw, drawn with its real material',
     const perFrame = calls.length;
     calls.length = 0;
     const rec = await run(rig, 3);
-    // 1 warm frame + 3 recorded, each drawing perFrame world meshes plus the two controls.
-    expect(calls.length).toBe(4 * (perFrame + 2));
+    // 1 warm frame + 3 recorded, each drawing perFrame world meshes plus the controls.
+    expect(calls.length).toBe(4 * (perFrame + CONTROL_COUNT));
     rig.renderer.renderBufferDirect = orig;
     const m = rec.materials.find((x) => x.stencilWriteMask === 0x80)!;
     expect(m).toBeDefined();
@@ -194,7 +199,7 @@ describe('the capture: a query around every draw, drawn with its real material',
     const before = rig.scene.children.length;
     let during = 0;
     const rec = await run(rig, 2, 500, async () => { during = Math.max(during, rig.scene.children.length); await rig.frame(); });
-    expect(during).toBe(before + 2);
+    expect(during).toBe(before + CONTROL_COUNT);
     expect(rig.scene.children.length).toBe(before);
     const analysis = analyzeCensus(rec);
     expect(analysis.controls.ok).toBe(true);
@@ -425,10 +430,34 @@ describe('helpers: what the numbers are keyed on', () => {
 // ---------------------------------------------------------------------------------------------------------------------------------
 // The CLI
 
-describe('visibility-census CLI: arguments, exit codes, the written file', () => {
-  const scenario = { name: 'town-40fps', pins: { degmul: 0, renderAdapt: 0 } } as unknown as PerfScenario;
-  const opts = (over: Partial<CensusOptions> = {}): CensusOptions => ({ scenario: 'town-40fps', frames: 2, outDir: '/nonexistent-out-dir-never-written', json: false, attended: true, failOnFalseCull: false, params: [], label: null, ...over });
+const scenario = { name: 'town-40fps', pins: { degmul: 0, renderAdapt: 0 } } as unknown as PerfScenario;
+const opts = (over: Partial<CensusOptions> = {}): CensusOptions => ({ scenario: 'town-40fps', frames: 2, outDir: '/nonexistent-out-dir-never-written', json: false, attended: true, failOnFalseCull: false, params: [], label: null, ...over });
 
+const deps = (rec: CensusRecord | Error, over: Partial<CensusDeps> = {}): CensusDeps & { logs: string[] } => {
+  const logs: string[] = [];
+  const base: CensusDeps = {
+    openSession: async () => ({
+      page: {
+        evaluate: async (js: string) => {
+          if (!js.includes('censusCapture')) return { gpu: 'Test GPU', canvas: { width: 8, height: 8 }, dpr: 1, pixelRatio: 1 };
+          if (rec instanceof Error) throw rec;
+          return rec;
+        },
+        waitForTimeout: async () => undefined,
+      },
+      close: async () => undefined,
+    }),
+    closeOwnPages: async () => undefined,
+    loadScenario: (n) => { if (n !== 'town-40fps') throw new Error(`unknown scenario ${n}`); return scenario; },
+    goto: async () => ({ arrived: true, report: { held: true, checks: [] } }) as unknown as Awaited<ReturnType<CensusDeps['goto']>>,
+    runLive: (async (body: () => Promise<number>) => body()) as unknown as CensusDeps['runLive'],
+    now: () => new Date('2026-12-06T12:00:00.000Z'),
+    log: (s) => { logs.push(s); },
+  };
+  return Object.assign({ ...base, ...over }, { logs });
+};
+
+describe('visibility-census CLI: arguments, exit codes, the written file', () => {
   it('parses arguments and refuses nonsense', () => {
     expect(parseArgs(['--scenario', 'town-40fps']).frames).toBe(8);
     expect(parseArgs(['--scenario', 'x', '--frames', '5', '--param', 'objbatch=0', '--label', 'a.b', '--attended']).params).toEqual(['objbatch=0']);
@@ -439,29 +468,6 @@ describe('visibility-census CLI: arguments, exit codes, the written file', () =>
     expect(() => parseArgs(['--scenario', 'x', '--bogus'])).toThrow(/unknown flag/);
   });
 
-  const deps = (rec: CensusRecord | Error, over: Partial<CensusDeps> = {}): CensusDeps & { logs: string[] } => {
-    const logs: string[] = [];
-    const base: CensusDeps = {
-      openSession: async () => ({
-        page: {
-          evaluate: async (js: string) => {
-            if (!js.includes('censusCapture')) return { gpu: 'Test GPU', canvas: { width: 8, height: 8 }, dpr: 1, pixelRatio: 1 };
-            if (rec instanceof Error) throw rec;
-            return rec;
-          },
-          waitForTimeout: async () => undefined,
-        },
-        close: async () => undefined,
-      }),
-      closeOwnPages: async () => undefined,
-      loadScenario: (n) => { if (n !== 'town-40fps') throw new Error(`unknown scenario ${n}`); return scenario; },
-      goto: async () => ({ arrived: true, report: { held: true, checks: [] } }) as unknown as Awaited<ReturnType<CensusDeps['goto']>>,
-      runLive: (async (body: () => Promise<number>) => body()) as unknown as CensusDeps['runLive'],
-      now: () => new Date('2026-12-06T12:00:00.000Z'),
-      log: (s) => { logs.push(s); },
-    };
-    return Object.assign({ ...base, ...over }, { logs });
-  };
 
   it('an unknown scenario is a usage error and nothing runs', async () => {
     const d = deps(new Error('unused'));
@@ -572,7 +578,7 @@ describe('aggregation on a real run (fixture: town-noon, frames 0-3 of an 8-fram
   it('the controls passed in every recorded frame and are in no table', () => {
     const a = analyzeCensus(rec);
     expect(a.controls.ok).toBe(true);
-    expect(a.controls.framesWithBoth).toBe(4);
+    expect(a.controls.framesWithAll).toBe(4);
     expect(a.controls.offscreen.sampled).toBe(0);
     expect(a.controls.fullscreen.zero).toBe(0);
     expect(a.rows.some((r) => r.subsystem === 'control')).toBe(false);
@@ -694,5 +700,306 @@ describe('aggregation on a real run (fixture: town-noon, frames 0-3 of an 8-fram
     const text = formatCensusSummary(analyzeCensus(rec)).join('\n');
     for (const h of ['### main pass', '### shadow pass', '### interiors', '### dry-run culls', '### doorway punch', '### server objects']) expect(text, h).toContain(h);
     expect(text).not.toMatch(new RegExp('[' + String.fromCharCode(0x2013, 0x2014) + ']'));
+  });
+});
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+// Review fixes (#270 review F1-F7): the aggregation must never call a visible object removable.
+
+/** A small synthetic record builder: the review's probes are two-row records, which a real run cannot be made to produce on demand. */
+class Synth {
+  readonly rec: CensusRecord;
+  private readonly firstMain = new Set<number>();
+  constructor(frames: number, withControls = true) {
+    this.rec = {
+      frames, passes: [], draws: [], subsystems: ['control', 'env-cell', 'objbatch-proxy', 'other'],
+      objects: [], materials: [{ i: 0, type: 'MeshBasicMaterial', name: '', side: 0, transparent: false, alphaTest: 0, colorWrite: true, depthTest: true, depthWrite: true, stencilWrite: false, stencilWriteMask: 255, stencilFunc: 519, stencilFail: 7680, stencilZFail: 7680, stencilZPass: 7680 }],
+      serverRoots: [], resolve: { ms: 1, unresolved: 0, notQueried: 0, limitMs: 5000 },
+    };
+    this.withControls = withControls;
+    if (withControls) { this.off = this.obj('vc_control_offscreen', 0); this.full = this.obj('vc_control_fullscreen', 0); }
+  }
+  private readonly withControls: boolean;
+  private off = -1;
+  private full = -1;
+  obj(n: string, sub: number, extra: Partial<CensusObject> = {}): number {
+    this.rec.objects.push({ n, p: [n], c: 0, ck: '', k: 'mesh', i: 1, s: sub, pos: [0, 0, 0], ...extra });
+    return this.rec.objects.length - 1;
+  }
+  /** A pass in a frame; the first main pass of a frame also carries the two plumbing controls, answering as a healthy GPU would. */
+  pass(frame: number, kind: PassKind): number {
+    this.rec.passes.push({ frame, pass: this.rec.passes.length, kind, renderNo: this.rec.passes.length, w: 64, h: 64 });
+    const pi = this.rec.passes.length - 1;
+    if (kind === 'main' && this.withControls && !this.firstMain.has(frame)) {
+      this.firstMain.add(frame);
+      this.draw(this.off, pi, frame, 0); this.draw(this.full, pi, frame, 1);
+    }
+    return pi;
+  }
+  draw(oi: number, pi: number, frame: number, state: number, issued = 1, group = -1, tag?: number): void {
+    const row: CensusDrawRow = [oi, 0, this.rec.objects[oi].s, pi, frame, group, state, issued];
+    if (tag !== undefined) row.push(tag);
+    this.rec.draws.push(row);
+  }
+}
+const ENV = 1;
+/** runCensus writes its file: a throwaway directory per call. */
+async function census(rec: CensusRecord, over: Partial<CensusOptions> = {}, d: CensusDeps = deps(rec)): Promise<number> {
+  const { mkdtempSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const dir = mkdtempSync(join(tmpdir(), 'vc-test-'));
+  try { return (await runCensus(opts({ outDir: dir, ...over }), d)).exitCode; } finally { rmSync(dir, { recursive: true, force: true }); }
+}
+const removalOf = (a: ReturnType<typeof analyzeCensus>, sub: string) => a.removal.rows.find((r) => r.subsystem === sub)!;
+
+describe('review F1: a sample is never hidden by the draw-call counter', () => {
+  it('a draw with samples but no counted call is sampled, not "no draw call"; the object is not removable; the tally and the exit say the counter lies', async () => {
+    const s = new Synth(2);
+    const o = s.obj('vis_prop', ENV);
+    s.draw(o, s.pass(0, 'main'), 0, 0, 1);     // frame 0: no sample, a call
+    s.draw(o, s.pass(1, 'main'), 1, 1, 0);     // frame 1: a SAMPLE, but the counter said no call (the reviewer's probe)
+    const a = analyzeCensus(s.rec);
+    const r = a.rows.find((x) => x.pass === 'main' && x.subsystem === 'env-cell')!;
+    expect([r.sampled, r.zero, r.noDraw, r.sampledNoCall, r.zeroAlways]).toEqual([1, 1, 0, 1, 0]);
+    expect(a.sampledNoCall).toBe(1);
+    expect(a.removal.total.removable).toBe(0);
+    expect(formatCensusSummary(a).join('\n')).toMatch(/SAMPLED WITH NO DRAW CALL: 1/);
+    expect(await census(s.rec)).toBe(EXIT_UNTRUSTED);
+    // Control: the same record with the counter honest is trusted and the draw is simply sampled in one frame.
+    const s2 = new Synth(2);
+    const o2 = s2.obj('vis_prop', ENV);
+    s2.draw(o2, s2.pass(0, 'main'), 0, 0, 1); s2.draw(o2, s2.pass(1, 'main'), 1, 1, 1);
+    expect(await census(s2.rec)).toBe(0);
+  });
+  it('a tagged draw with samples is a false cull whatever the call counter says', () => {
+    const s = new Synth(2);
+    const o = s.obj('vis_tagged', ENV);
+    s.draw(o, s.pass(0, 'main'), 0, 1, 0, -1, 1); s.draw(o, s.pass(1, 'main'), 1, 1, 0, -1, 1);
+    expect(analyzeCensus(s.rec).wouldCull.falseCulls).toBe(1);
+  });
+});
+
+describe('review F2: the removal set is per object, across slots, sides, passes and mirror proxies', () => {
+  it('A: the two sides of a two-pass DoubleSide draw are two slots; the object is removable only when both are zero', () => {
+    const s = new Synth(2);
+    const a = s.obj('glass', ENV), b = s.obj('wall', ENV);
+    for (const f of [0, 1]) {
+      const p = s.pass(f, 'main');
+      s.draw(a, p, f, 0); s.draw(a, p, f, 1); // back faces zero, front faces sampled: same object, material and group, repeat #0 and #1
+      s.draw(b, p, f, 0); s.draw(b, p, f, 0); // both sides zero
+    }
+    const an = analyzeCensus(s.rec);
+    const row = an.rows.find((r) => r.pass === 'main' && r.subsystem === 'env-cell')!;
+    expect(row.zeroAlways).toBe(3); // the per-slot count overcounts: glass back + wall x2
+    expect(removalOf(an, 'env-cell')).toMatchObject({ objects: 2, removable: 1, blocked: 1 });
+    expect(an.removal.objects.map((o) => o.path)).toEqual(['wall']);
+  });
+  it('B: the same object zero in one pass slot and sampled in another slot of one frame (the indoor-view group passes)', () => {
+    const s = new Synth(2);
+    const o = s.obj('prop', ENV);
+    for (const f of [0, 1]) { s.draw(o, s.pass(f, 'main'), f, 0); s.draw(o, s.pass(f, 'main'), f, 1); }
+    const an = analyzeCensus(s.rec);
+    const row = an.rows.find((r) => r.pass === 'main' && r.subsystem === 'env-cell')!;
+    expect([row.sampled, row.zero, row.distinct, row.zeroAlways]).toEqual([2, 2, 2, 1]); // the reviewer's probe: one "removable" slot for an object with samples
+    expect(an.removal.total.removable).toBe(0);
+    expect(removalOf(an, 'env-cell').blocked).toBe(1);
+  });
+  it('C: zero in the main pass says nothing about the shadow-map draw of the same object', () => {
+    const mk = (shadowState: number, shadowFrames: number[]) => {
+      const s = new Synth(2);
+      const o = s.obj('prop', ENV);
+      for (const f of [0, 1]) {
+        s.draw(o, s.pass(f, 'main'), f, 0);
+        if (shadowFrames.includes(f)) s.draw(o, s.pass(f, 'shadow'), f, shadowState);
+      }
+      return analyzeCensus(s.rec);
+    };
+    expect(mk(1, [0, 1]).removal.total.removable).toBe(0); // a visible shadow
+    expect(mk(0, [0, 1]).removal.total.removable).toBe(1); // control: a zero shadow draw too
+    expect(mk(0, [0]).removal.total.removable).toBe(0);    // a shadow draw seen in one frame is not enough
+  });
+  it('D: a mirror proxy that shares the source name blocks the source while it has samples', () => {
+    const mk = (proxyState: number) => {
+      const s = new Synth(2);
+      const src = s.obj('bldinst_7', 2, { k: 'instanced', i: 40 });
+      const proxy = s.obj('dwWaMirror.proxy:bldinst_7', 3, { k: 'instanced', i: 40 });
+      const other = s.obj('bldinst_8', 2, { k: 'instanced', i: 3 });
+      for (const f of [0, 1]) {
+        const m = s.pass(f, 'main');
+        s.draw(src, m, f, 0); s.draw(other, m, f, 0);
+        s.draw(proxy, s.pass(f, 'other'), f, proxyState);
+      }
+      return analyzeCensus(s.rec);
+    };
+    const dirty = mk(1);
+    expect(removalOf(dirty, 'objbatch-proxy')).toMatchObject({ objects: 2, removable: 1, blocked: 1 });
+    expect(dirty.removal.blockedByMirror).toBe(1);
+    expect(dirty.removal.objects.map((o) => o.path)).toEqual(['bldinst_8']);
+    const clean = mk(0);
+    expect(removalOf(clean, 'objbatch-proxy')).toMatchObject({ objects: 2, removable: 2, blocked: 0 });
+    expect(clean.removal.blockedByMirror).toBe(0);
+  });
+  it('an unanswered draw, a one-frame zero and an object seen with samples all keep an object out; a draw that issued no call and never sampled does not', () => {
+    const s = new Synth(2);
+    const unresolved = s.obj('unresolved', ENV), once = s.obj('once', ENV), sampled = s.obj('sampled', ENV), plain = s.obj('plain', ENV), empty = s.obj('empty-plus-zero', ENV);
+    const p0 = s.pass(0, 'main'), p1 = s.pass(1, 'main');
+    s.draw(unresolved, p0, 0, 0); s.draw(unresolved, p1, 1, -1);
+    s.draw(once, p0, 0, 0);
+    s.draw(sampled, p0, 0, 0); s.draw(sampled, p1, 1, 1);
+    s.draw(plain, p0, 0, 0); s.draw(plain, p1, 1, 0);
+    s.draw(empty, p0, 0, 0); s.draw(empty, p1, 1, 0);
+    s.draw(empty, s.pass(0, 'shadow'), 0, 0, 0); // a shadow draw three never issued
+    const an = analyzeCensus(s.rec);
+    expect(an.removal.objects.map((o) => o.path).sort()).toEqual(['empty-plus-zero', 'plain']);
+  });
+  it('the report names the removal set and says the per-slot columns are diagnostics', () => {
+    const s = new Synth(2);
+    const o = s.obj('wall', ENV, { p: ['envcell_01010100'] });
+    for (const f of [0, 1]) s.draw(o, s.pass(f, 'main'), f, 0);
+    const text = formatCensusSummary(analyzeCensus(s.rec)).join('\n');
+    expect(text).toContain('### THE REMOVAL SET');
+    expect(text).toMatch(/1 of 1 drawn objects/);
+    expect(text).toMatch(/per-slot .* diagnostic/);
+  });
+  it('on the fixture the object-level set never exceeds the per-slot count of any subsystem', () => {
+    const rec = JSON.parse(readFileSync(FIXTURE, 'utf8')).record as CensusRecord;
+    const a = analyzeCensus(rec);
+    expect(a.removal.total.removable).toBeGreaterThan(0);
+    for (const r of a.removal.rows) expect(r.removable, r.subsystem).toBeLessThanOrEqual(r.slotZeroAlways);
+    expect(a.removal.objects.length).toBe(a.removal.total.removable);
+  });
+});
+
+describe('review F3: --fail-on-false-cull does not pass on nothing', () => {
+  it('exits 4 when no draw carried the tag, 5 when a tagged draw had samples, 0 when tagged draws were all zero', async () => {
+    const mk = (tag: boolean, state: number) => {
+      const s = new Synth(2);
+      const o = s.obj('vis_prop', ENV);
+      for (const f of [0, 1]) s.draw(o, s.pass(f, 'main'), f, state, 1, -1, tag ? 1 : undefined);
+      return s.rec;
+    };
+    const none = deps(mk(false, 0));
+    expect(await census(mk(false, 0), { failOnFalseCull: true }, none)).toBe(EXIT_UNTRUSTED);
+    expect(none.logs.join('\n')).toMatch(/no draw carried dwWouldCull/);
+    expect(await census(mk(false, 0), { failOnFalseCull: false })).toBe(0); // without the flag nothing is required
+    expect(await census(mk(true, 1), { failOnFalseCull: true })).toBe(EXIT_FALSE_CULL);
+    const ok = deps(mk(true, 0));
+    expect(await census(mk(true, 0), { failOnFalseCull: true }, ok)).toBe(0);
+    expect(ok.logs.join('\n')).toMatch(/1 distinct tagged draws, 0 false culls/);
+  });
+});
+
+describe('review F4: controls for the depth and stencil path', () => {
+  it('the capture builds six controls: the occluder is nearer than the quad behind it, both tiny, last, double-sided in a single pass; the near-plane quad tests depth; the stencil one fails the stencil test', async () => {
+    const rig = makeRig();
+    rig.mesh('vis_front');
+    const seen: Record<string, { z: number; depthTest: boolean; depthWrite: boolean; transparent: boolean; side: number; singlePass: boolean; renderOrder: number; xy: string; stencilFunc: number; stencilWrite: boolean; colorWrite: boolean }> = {};
+    const rec = await run(rig, 2, 500, async () => {
+      for (const c of rig.scene.children) {
+        if (!c.name.startsWith('vc_control_') || seen[c.name]) continue;
+        const m = (c as THREE.Mesh).material as THREE.MeshBasicMaterial;
+        const shader = { vertexShader: '#include <project_vertex>' };
+        (m.onBeforeCompile as (s: { vertexShader: string }) => void)(shader);
+        const mm = /gl_Position = vec4\((.*), (-?[0-9.]+), 1\.0\);/.exec(shader.vertexShader)!;
+        seen[c.name] = { z: Number(mm[2]), depthTest: m.depthTest, depthWrite: m.depthWrite, transparent: m.transparent, side: m.side, singlePass: m.forceSinglePass, renderOrder: c.renderOrder, xy: mm[1], stencilFunc: m.stencilFunc, stencilWrite: m.stencilWrite, colorWrite: m.colorWrite };
+      }
+      await rig.frame();
+    });
+    expect(Object.keys(seen).sort()).toEqual(['vc_control_depthoccluded', 'vc_control_depthoccluder', 'vc_control_depthpass', 'vc_control_fullscreen', 'vc_control_offscreen', 'vc_control_stencilfail']);
+    expect(rec.controls?.slice().sort()).toEqual(Object.keys(seen).sort());
+    const occluder = seen.vc_control_depthoccluder, occluded = seen.vc_control_depthoccluded, pass = seen.vc_control_depthpass;
+    expect(occluder.z).toBeLessThan(occluded.z);           // the occluder is nearer
+    expect(occluder.depthWrite).toBe(true);
+    expect(occluded.depthTest && occluded.depthWrite === false).toBe(true);
+    expect(occluder.xy).toBe(occluded.xy);                 // the same pixels
+    expect(occluder.renderOrder).toBeLessThan(occluded.renderOrder);
+    for (const c of [occluder, occluded]) { expect(c.transparent).toBe(true); expect(c.side).toBe(THREE.DoubleSide); expect(c.singlePass).toBe(true); expect(c.renderOrder).toBeGreaterThan(1e6); expect(c.colorWrite).toBe(false); }
+    expect(pass.depthTest).toBe(true);
+    expect(pass.depthWrite).toBe(false);
+    expect(pass.z).toBeLessThan(-0.99);
+    expect(seen.vc_control_stencilfail.stencilWrite).toBe(true);
+    expect(seen.vc_control_stencilfail.stencilFunc).toBe(512); // NeverStencilFunc
+    // Every control is drawn exactly once per frame (a transparent DoubleSide material would be drawn twice and read two different answers).
+    for (const name of Object.keys(seen)) expect(rec.draws.filter((d) => rec.objects[d[0]].n === name && rec.passes[d[3]].kind === 'main').length, name).toBe(2);
+    expect(analyzeCensus(rec).controls.ok).toBe(true);
+  });
+  it('a depth-tested draw that reads 0, an occluded draw that reads samples, or a stencil-Never draw that reads samples fails the census', async () => {
+    const fail = async (prefixes: string[]) => {
+      const rig = makeRig();
+      rig.mesh('vis_front');
+      rig.sampled.prefixes = prefixes;
+      return analyzeCensus(await run(rig, 2));
+    };
+    const healthy = ['vis_', ...DEFAULT_SAMPLED_CONTROLS];
+    expect((await fail(healthy)).controls.ok).toBe(true);
+    const depthDead = await fail(healthy.filter((p) => p !== 'vc_control_depthpass'));
+    expect(depthDead.controls.ok).toBe(false);
+    expect(depthDead.controls.problems.join(' ')).toMatch(/depth-tested near-plane control did not report samples in 2 of 2 draws/);
+    const occludedLeaks = await fail([...healthy, 'vc_control_depthoccluded']);
+    expect(occludedLeaks.controls.ok).toBe(false);
+    expect(occludedLeaks.controls.problems.join(' ')).toMatch(/depth-occluded control did not report 0 samples/);
+    const stencilLeaks = await fail([...healthy, 'vc_control_stencilfail']);
+    expect(stencilLeaks.controls.ok).toBe(false);
+    expect(stencilLeaks.controls.problems.join(' ')).toMatch(/stencil-Never control did not report 0 samples/);
+    const occluderDead = await fail(healthy.filter((p) => p !== 'vc_control_depthoccluder'));
+    expect(occluderDead.controls.ok).toBe(false);
+  });
+  it('a legacy record with only the two plumbing controls still checks those two', () => {
+    const rec = JSON.parse(readFileSync(FIXTURE, 'utf8')).record as CensusRecord;
+    expect(rec.controls).toBeUndefined();
+    expect(analyzeCensus(rec).controls.checks.map((c) => c.name)).toEqual(['vc_control_fullscreen', 'vc_control_offscreen']);
+  });
+});
+
+describe('review F5: the capture leaves other tools\' wrappers alone and releases every query', () => {
+  it('a wrapper installed over the capture\'s during the run survives, and the record says what was skipped', async () => {
+    const rig = makeRig();
+    rig.mesh('vis_front');
+    const rbd = { fn: null as unknown };
+    const render = { fn: null as unknown };
+    let n = 0;
+    await run(rig, 3, 500, async () => {
+      if (++n === 2) {
+        const prevRender = rig.renderer.render.bind(rig.renderer);
+        render.fn = (...a: Parameters<typeof prevRender>) => prevRender(...a);
+        rig.renderer.render = render.fn as typeof rig.renderer.render;
+        const prevRbd = rig.renderer.renderBufferDirect;
+        rbd.fn = function (this: unknown, ...a: Parameters<typeof prevRbd>) { return prevRbd.apply(rig.renderer, a); };
+        rig.renderer.renderBufferDirect = rbd.fn as typeof prevRbd;
+      }
+      await rig.frame();
+    }).then((rec) => { expect(rec.restoreSkipped?.sort()).toEqual(['render', 'renderBufferDirect']); });
+    expect(rig.renderer.render).toBe(render.fn);
+    expect(rig.renderer.renderBufferDirect).toBe(rbd.fn);
+    // Control: with nothing wrapped over it the originals come back and nothing is reported.
+    const rig2 = makeRig();
+    rig2.mesh('vis_front');
+    const own = rig2.renderer.renderBufferDirect;
+    const rec2 = await run(rig2, 2);
+    expect(rec2.restoreSkipped).toEqual([]);
+    expect(rig2.renderer.renderBufferDirect).toBe(own);
+  });
+  it('a NO_FRAME rejection mid-record releases every query it made', async () => {
+    const rig = makeRig();
+    rig.mesh('vis_front');
+    let n = 0;
+    await expect(run(rig, 4, 500, async () => { if (++n === 3) throw new Error('NO_FRAME: boom'); await rig.frame(); })).rejects.toThrow(/NO_FRAME/);
+    expect(rig.stats.created).toBeGreaterThan(0);
+    expect(rig.stats.deleted).toBe(rig.stats.created);
+  });
+  it('the per-draw query bookkeeping is a Set, not a linear search', () => {
+    expect(CENSUS_CAPTURE_SRC).not.toMatch(/allQ\.indexOf/);
+    expect(CENSUS_CAPTURE_SRC).toMatch(/allQ = new Set\(\)/);
+  });
+});
+
+describe('review F6: pass labels say what the code classifies', () => {
+  it('names the real contents of each pass kind', () => {
+    expect(PASS_NOTES.main).toMatch(/drawing buffer/);
+    expect(PASS_NOTES.rt).toMatch(/smaller/);
+    expect(PASS_NOTES.rt).not.toMatch(/mirror|probe/i);
+    expect(PASS_NOTES.other).toMatch(/mirror/);
+    expect(PASS_NOTES.other).toMatch(/haze/);
+    expect(PASS_NOTES.other).not.toMatch(/drawn to the canvas/);
   });
 });

@@ -498,16 +498,20 @@ const shadowsOff: Ablation = {
  * interiors.hidden: the interior cell groups (envcell_*, with their batched furniture and stabs) are hidden for the duration of every renderer.render call.
  * Writing `visible = false` once is NOT enough: the frame loop rewrites each cell mesh's `visible` every frame (main.ts updateSurfaceCellVisibility ->
  * applySurfaceCellVisibility, buildingCells.ts:368 and :373), the same trap objects.hidden documents. So the stub wraps `renderer.render`: it hides the groups
- * that are visible, runs the real render, and shows exactly those groups again in a finally, so the game's own visibility state is never left changed.
+ * that are visible, runs the real render, and shows exactly those groups again in a finally (only while they still read false), so the game's own visibility state is never left changed. The group list is
+ * walked once per JS task, not once per render call (the shadow carrier, each indoor-view group, the AO resolve and the composite all call renderer.render in one frame).
  */
 const interiorsHidden: Ablation = {
   name: 'interiors.hidden',
   describe: 'hides the interior cell groups (envcell_*, with the batched furniture and per-object stabs under them) for each renderer.render call: a stub on renderer.render hides the groups that are visible, runs the real render and shows the same groups again after it, because the frame loop rewrites their visible flag every frame (applySurfaceCellVisibility); sheds draw submission (and their shadow-caster draws) and the render-time matrix walk; the doorway portal punches (portal_punch) and the interiors\' server objects are not cell groups and stay; showing a hidden, stale top-level subtree again makes HiddenSubtreeMatrixSkip\'s setter force a subtree matrix update, which is charged to the ablated slice (a small overstatement of cost); with the player inside a building the row removes the room the viewer stands in',
   apply: stubApply('interiors.hidden', 'window.__ac.sceneManager.renderer', 'render', `function () {
     const rec = window.__perfAbl['interiors.hidden']; const hidden = [];
-    for (const o of (${ENVCELL_ROOTS_JS})()) if (o.visible) { o.visible = false; hidden.push(o); }
+    // One scene walk per JS task (a frame's render calls all run inside the frame callback), not one per render call: the cache is dropped by a microtask, which runs once the task ends.
+    if (!rec.roots) { rec.roots = (${ENVCELL_ROOTS_JS})(); Promise.resolve().then(() => { rec.roots = null; }); }
+    for (const o of rec.roots) if (o.visible) { o.visible = false; hidden.push(o); }
     rec.swallowed += hidden.length;
-    try { return rec.fn.apply(this, arguments); } finally { for (const o of hidden) o.visible = true; }
+    // Only the groups this call hid are touched, and only while they still read false: a group the game wrote true during the render keeps what it wrote.
+    try { return rec.fn.apply(this, arguments); } finally { for (const o of hidden) if (o.visible === false) o.visible = true; }
   }`),
   revert: stubRevert('interiors.hidden', 'window.__ac.sceneManager.renderer', 'render'),
   control: { quantity: 'draws per frame under the interior cell groups', observe: observeDrawsJs(ENVCELL_ROOTS_JS), expect: { kind: 'zero' } },

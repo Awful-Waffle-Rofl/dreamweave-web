@@ -4,8 +4,8 @@
  *   AC_ATTACH=http://127.0.0.1:9351 AC_BASE=http://127.0.0.1:3222/ npx tsx tools/visibility-census.ts --scenario town-40fps [--frames 3] [--param objbatch=0] [--label L] [--attended] [--out-dir D] [--json]
  *   npx tsx tools/visibility-census.ts --help
  *
- * It sizes culling work and is the safety oracle for later culling changes: every draw such a change removes must have had 0 samples (the
- * `zero in every frame` set). Each renderBufferDirect call is wrapped in a gl.ANY_SAMPLES_PASSED query and drawn with its real material, so the stencil
+ * It sizes culling work and is the safety oracle for later culling changes: every draw such a change removes must have had 0 samples. The set a cull may remove is THE REMOVAL SET:
+ * objects whose every draw in every pass was zero in every frame (the per-slot `zero in every frame` columns are diagnostics and overcount). Each renderBufferDirect call is wrapped in a gl.ANY_SAMPLES_PASSED query and drawn with its real material, so the stencil
  * test, the alpha test and the sidedness are exactly the frame's own; the answers are polled over the following frames. See
  * tools/lib/visibility-census-lib.ts for what a sample count does and does not say.
  *
@@ -17,7 +17,8 @@
  *
  * Exit codes (the perf-lab convention): 0 done; 10 preflight skipped; 2 preflight could not decide; 64 bad arguments or unknown scenario;
  * 3 the teleport never landed, a pin did not hold, the page has no renderer or no WebGL2 queries, no animation frame came within the frame timeout (hidden
- * window), the capture's own bookkeeping failed, or no frame drew; 4 the census is not trustworthy (a built-in control failed, or queries never answered); 5 --fail-on-false-cull and a tagged draw had samples;
+ * window), the capture's own bookkeeping failed, or no frame drew; 4 the census is not trustworthy (a built-in control failed, queries never answered, a sample with no draw call, or
+ * --fail-on-false-cull with no tagged draw); 5 --fail-on-false-cull and a tagged draw had samples;
  * 1 an unexpected failure; 75 another tool holds the account.
  */
 import { mkdirSync, writeFileSync } from 'node:fs';
@@ -138,12 +139,14 @@ export interface CensusFile {
 
 export const NOTES = [
   'counts, never costs: the query wrapper adds work of its own to the frames it records.',
-  'a draw is one renderBufferDirect call, drawn with its real material inside a gl.ANY_SAMPLES_PASSED query. Passes: main = the world scene to the canvas or to the drawing-buffer-sized scene target the gfx pipeline draws into, shadow = the shadow-map caster draws (three passes scene null), rt = the world scene into a smaller render target, other = any other scene. Each render() call is its own pass.',
+  'a draw is one renderBufferDirect call, drawn with its real material inside a gl.ANY_SAMPLES_PASSED query. Passes: main = the world scene to the canvas or to a render target the size of the drawing buffer (the gfx pipeline scene target), shadow = the shadow-map caster draws (three passes scene null), rt = the world scene into a SMALLER render target (nothing in the repo does this, so it should be empty), other = any scene but the world scene (composite, AO and bloom quads, the AO depth resolve, the water mirror carrier and its proxies, the haze probe). Each render() call is its own pass.',
+  'THE REMOVAL SET is the only count to size or validate a cull by: an object belongs to it only when EVERY draw of it, in every pass kind (both sides of a two-pass DoubleSide material, every geometry group, the shadow-map pass, each indoor-view group pass) had no sample in every frame, was seen in at least two frames, and every water-mirror proxy (dwWaMirror.proxy:<name>) that shares its name is clean too. The per-slot "zero in every frame" columns count draw identities one at a time and overcount; they are diagnostics.',
   'ZERO samples means nothing passed the depth and stencil tests for that draw at its place in the frame. A draw WITH samples may still be fully covered by a draw made after it, so sampled counts are an upper bound on what is visible.',
   'zero in every frame = the draw (same object, material, geometry group, pass slot and repeat) had no sample in every recorded frame it was submitted in, every query answered, and (with more than one frame recorded) it was submitted in at least two frames. This is the set a culling change may remove; one frame of zero is not enough, so single-frame draws (a far shadow cascade seen once) are counted apart.',
   'zero + stencil = zero-sample draws whose material writes stencil (stencilWrite, a non-zero write mask, a non-Keep op). A zero-sample draw runs no z-pass op, but its fail and z-fail ops still run on the failing fragments, so these rows need a look before they are culled.',
   'draws that never reach renderBufferDirect (frustum-culled, visible = false) are not in the census; the server-object section lists the scene roots that were not submitted.',
-  'built-in controls: a mesh clipped entirely off screen must report 0 samples and a full-screen quad more than 0, in a main pass in every frame; the tool exits 4 when either fails.',
+  'built-in controls, all drawn in a main pass in every frame: a mesh clipped off screen must read 0 and a full-screen quad samples (query plumbing); a depth-tested near-plane quad must read samples and a quad behind a depth-writing 4 x 4 pixel occluder must read 0 (depth test); a stencil-Never quad must read 0 (stencil test). The tool exits 4 when any fails. The shadow-map pass (a depth-only framebuffer) has no control of its own: its zeros rest on the same query mechanics.',
+  'exit 4 also when a draw had samples although three\'s draw-call counter said no call was made, and with --fail-on-false-cull when no draw carried dwWouldCull (a tag nobody drew would pass vacuously).',
 ];
 
 /** `2026-12-05T10:11:12.345Z` -> `20261205T101112Z`. */
@@ -231,7 +234,10 @@ export async function runCensus(opts: CensusOptions, deps: CensusDeps): Promise<
       deps.log(`[visibility-census] wrote ${path}`);
       out = { file, path };
       if (!analysis.controls.ok) { for (const p of analysis.controls.problems) deps.log(`[visibility-census] CONTROL FAILED: ${p}`); return EXIT_UNTRUSTED; }
+      if (analysis.sampledNoCall > 0) { deps.log(`[visibility-census] ${analysis.sampledNoCall} draws had samples while three's draw-call counter said no call was made: the counter is lying, the census is not trustworthy`); return EXIT_UNTRUSTED; }
       if (analysis.unresolved > 0 || analysis.notQueried > 0) { deps.log(`[visibility-census] ${analysis.unresolved} queries never answered and ${analysis.notQueried} draws had no query: the census is not trustworthy`); return EXIT_UNTRUSTED; }
+      if (opts.failOnFalseCull && analysis.wouldCull.taggedDistinct === 0) { deps.log('[visibility-census] --fail-on-false-cull was set and no draw carried dwWouldCull (a tag set on an object that is not drawn, a misspelled key, or one set after the render): the gate would pass on nothing'); return EXIT_UNTRUSTED; }
+      if (opts.failOnFalseCull) deps.log(`[visibility-census] dry-run gate: ${analysis.wouldCull.taggedDistinct} distinct tagged draws, ${analysis.wouldCull.falseCulls} false culls`);
       if (opts.failOnFalseCull && analysis.wouldCull.falseCulls > 0) { deps.log(`[visibility-census] ${analysis.wouldCull.falseCulls} FALSE CULLS: draws tagged dwWouldCull had samples (${analysis.wouldCull.falseCullsMain} in a main pass)`); return EXIT_FALSE_CULL; }
       return 0;
     } finally {

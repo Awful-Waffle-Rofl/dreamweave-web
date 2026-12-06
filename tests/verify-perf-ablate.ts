@@ -116,6 +116,35 @@ describe('apply then revert', () => {
     w.renderer.renderBufferDirect = real;
     expect(seen.length).toBe(cells.length); // control: with the ablation reverted the same groups are drawn
   });
+  it('interiors.hidden gives a group the game already hid back as it was, and walks the scene once per JS task', async () => {
+    const w = createFakeWorld(FULL_WORLD);
+    const cells = w.scene.children.filter((c) => c.name.startsWith('envcell_'));
+    const a = ablationByName('interiors.hidden');
+    await w.page.evaluate(a.apply);
+    const drawn: string[] = [];
+    const real = w.renderer.renderBufferDirect;
+    w.renderer.renderBufferDirect = function (...args: unknown[]) { const o = args[4] as THREE.Object3D; if (o.name.startsWith('envcell_')) drawn.push(o.name); return real.apply(this, args); };
+    // A group the game already hid stays hidden after the render (never forced visible).
+    cells[0].visible = false;
+    w.renderer.render(w.scene, w.sceneManager.scene);
+    expect(cells[0].visible).toBe(false);
+    expect(cells.slice(1).every((c) => c.visible)).toBe(true);
+    // One scene walk per task: a cell group added after the first render of the task is not seen by the second render of the same task (a documented staleness), and is by the next task.
+    const late = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshBasicMaterial());
+    late.name = 'envcell_deadbeef';
+    w.scene.add(late);
+    w.renderer.render(w.scene, w.sceneManager.scene);
+    const sameTask = drawn.filter((n) => n === 'envcell_deadbeef').length;
+    await Promise.resolve();
+    await Promise.resolve();
+    drawn.length = 0;
+    w.renderer.render(w.scene, w.sceneManager.scene);
+    w.renderer.renderBufferDirect = real;
+    expect(sameTask).toBeGreaterThan(0); // the cached list did not include the late group
+    expect(drawn).toEqual([]); // the next task walks again and hides it
+    expect(late.visible).toBe(true);
+    await w.page.evaluate(a.revert);
+  });
   it('a frameHook that was set goes back as the same function', async () => {
     const w = createFakeWorld(FULL_WORLD);
     const hook = w.sceneManager.frameHook;

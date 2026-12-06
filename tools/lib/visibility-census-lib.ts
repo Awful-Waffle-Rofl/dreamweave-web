@@ -54,7 +54,7 @@ export const CENSUS_CAPTURE_SRC = String.raw`async function censusCapture(render
   const errors = [];
   const pending = [];
   const freeQ = [];
-  const allQ = [];
+  const allQ = new Set();
   const sceneIds = new WeakMap();
   let sceneN = 0;
   const idOf = (o) => { if (!o) return 0; let v = sceneIds.get(o); if (v === undefined) { v = ++sceneN; sceneIds.set(o, v); } return v; };
@@ -89,7 +89,7 @@ export const CENSUS_CAPTURE_SRC = String.raw`async function censusCapture(render
   const wouldCull = (o) => { for (let n = o; n; n = n.parent) if (n.userData && n.userData.dwWouldCull === true) return 1; return 0; };
   const chainVisible = (o) => { for (let n = o; n; n = n.parent) if (n.visible === false) return false; return true; };
 
-  // ---- controls: a mesh that must reach no pixel and a mesh that must reach every pixel, drawn through the same wrapper
+  // ---- controls: meshes with a known answer (clipped off screen 0, full screen with no tests samples, depth-tested at the near plane samples, behind a depth-writing occluder 0, stencil Never 0), drawn through the same wrapper
   const controls = [];
   const makeControls = () => {
     let plainMesh = null; let bgeo = null; let basicMat = null;
@@ -99,7 +99,8 @@ export const CENSUS_CAPTURE_SRC = String.raw`async function censusCapture(render
       if (!basicMat && o.material && !Array.isArray(o.material) && o.material.type === 'MeshBasicMaterial') basicMat = o.material;
     });
     if (!plainMesh || !bgeo || !basicMat) throw new Error('NO_CONTROL_CLASSES: no plain Mesh, BufferGeometry and MeshBasicMaterial in the scene to build the control meshes from');
-    const make = (name, glPos) => {
+    // Constants: three's NeverDepth 0, LessEqualDepth 3, NeverStencilFunc 512, DoubleSide 2. None of the controls writes colour, depth or stencil, so they leave the frame as it was.
+    const make = (name, glPos, setup) => {
       const g = new bgeo.constructor();
       g.setAttribute('position', new bgeo.attributes.position.constructor(new Float32Array([-1, -1, 0, 1, -1, 0, 1, 1, 0, -1, -1, 0, 1, 1, 0, -1, 1, 0]), 3));
       const m = new basicMat.constructor({ colorWrite: false, depthTest: false, depthWrite: false, side: 2, fog: false });
@@ -107,11 +108,24 @@ export const CENSUS_CAPTURE_SRC = String.raw`async function censusCapture(render
       m.customProgramCacheKey = () => 'vc-control-' + name;
       const mesh = new plainMesh.constructor(g, m);
       mesh.name = name; mesh.frustumCulled = false; mesh.userData.vcControl = 1; mesh.raycast = () => {};
+      if (setup) setup(m, mesh);
       worldScene.add(mesh);
       controls.push(mesh);
     };
+    // Plumbing: clipped off screen (must read 0), covers the screen with no depth or stencil test (must read samples).
     make('vc_control_offscreen', 'gl_Position = vec4(position.xy * 0.5 + vec2(4.0), 0.0, 1.0);');
     make('vc_control_fullscreen', 'gl_Position = vec4(position.xy, 0.0, 1.0);');
+    // Depth path: a depth-TESTED full-screen quad at the near plane must pass the test against whatever the frame has drawn (samples).
+    make('vc_control_depthpass', 'gl_Position = vec4(position.xy, -0.999, 1.0);', (m) => { m.depthTest = true; m.depthFunc = 3; });
+    // Depth occlusion: a depth-WRITING occluder, then a depth-tested quad behind it over the same pixels: the quad must read 0 by the real depth test. Both are tiny (about 4 x 4 pixels in the
+    // top-right corner), transparent with a huge renderOrder so they draw after everything else in the scene (they perturb nothing drawn later in the world pass), and DoubleSide with forceSinglePass: a one-sided quad would be culled whenever the scene root flips handedness (its winding is not ours to know), and a transparent DoubleSide material is otherwise drawn twice (back faces, then front faces), once of them culled.
+    const hx = 4 / Math.max(1, gl.drawingBufferWidth);
+    const hy = 4 / Math.max(1, gl.drawingBufferHeight);
+    const corner = (z) => 'gl_Position = vec4(vec2(' + (1 - hx).toFixed(6) + ', ' + (1 - hy).toFixed(6) + ') + position.xy * vec2(' + hx.toFixed(6) + ', ' + hy.toFixed(6) + '), ' + z + ', 1.0);';
+    make('vc_control_depthoccluder', corner('-0.9995'), (m, mesh) => { m.depthTest = true; m.depthFunc = 3; m.depthWrite = true; m.transparent = true; m.forceSinglePass = true; mesh.renderOrder = 1000000000; });
+    make('vc_control_depthoccluded', corner('-0.99'), (m, mesh) => { m.depthTest = true; m.depthFunc = 3; m.transparent = true; m.forceSinglePass = true; mesh.renderOrder = 1000000001; });
+    // Stencil path: stencil test on (three enables it with stencilWrite) with a Never func must fail it (0); the write mask is 0, so nothing is written.
+    make('vc_control_stencilfail', 'gl_Position = vec4(position.xy, 0.0, 1.0);', (m) => { m.stencilWrite = true; m.stencilFunc = 512; m.stencilWriteMask = 0; m.stencilRef = 0; });
   };
 
   const poll = () => {
@@ -207,12 +221,13 @@ export const CENSUS_CAPTURE_SRC = String.raw`async function censusCapture(render
   };
   let snapFrame = -1;
   // Each render() call is its own pass (three resets its current material id at the end of every render()).
-  renderer.render = function (scene, camera) {
+  const wrapRender = function (scene, camera) {
     renderNo++;
     if (recording && scene === worldScene && snapFrame !== frame) { snapFrame = frame; try { snapRoots(camera); } catch (e) { errors.push(String(e && e.message ? e.message : e).slice(0, 200)); } }
     return origRender.apply(this, arguments);
   };
-  renderer.renderBufferDirect = function (camera, scene, geometry, material, object, group) {
+  renderer.render = wrapRender;
+  const wrapRbd = function (camera, scene, geometry, material, object, group) {
     if (!recording) return orig.call(this, camera, scene, geometry, material, object, group);
     let row = null;
     let q = null;
@@ -241,7 +256,7 @@ export const CENSUS_CAPTURE_SRC = String.raw`async function censusCapture(render
       }
       row = [oi, mi, objects[oi].s, pass, frame, group ? group.start : -1, -2, 0, wouldCull(object)];
       draws.push(row);
-      if (!active) { q = freeQ.pop() || gl.createQuery(); if (allQ.indexOf(q) < 0) allQ.push(q); gl.beginQuery(ANY, q); active = true; calls0 = renderer.info.render.calls; }
+      if (!active) { q = freeQ.pop() || gl.createQuery(); allQ.add(q); gl.beginQuery(ANY, q); active = true; calls0 = renderer.info.render.calls; }
       else notQueried++;
     } catch (e) {
       errors.push(String(e && e.message ? e.message : e).slice(0, 200));
@@ -258,27 +273,43 @@ export const CENSUS_CAPTURE_SRC = String.raw`async function censusCapture(render
       }
     }
   };
+  renderer.renderBufferDirect = wrapRbd;
   let resolveElapsed = 0;
+  let t0 = 0;
+  let restored = false;
+  const restoreSkipped = [];
+  // Put the renderer's own methods back, but only where our wrapper is still the one installed: another tool that wrapped on top of ours keeps its wrapper (ours then passes straight through).
+  const restore = () => {
+    if (restored) return;
+    restored = true;
+    recording = false;
+    if (renderer.renderBufferDirect === wrapRbd) { if (own) renderer.renderBufferDirect = orig; else delete renderer.renderBufferDirect; } else restoreSkipped.push('renderBufferDirect');
+    if (renderer.render === wrapRender) { if (ownRender) renderer.render = origRender; else delete renderer.render; } else restoreSkipped.push('render');
+  };
+  let controlsRemoved = false;
+  const removeControls = () => {
+    if (controlsRemoved) return;
+    controlsRemoved = true;
+    for (const m of controls) { worldScene.remove(m); if (m.geometry) m.geometry.dispose(); if (m.material) m.material.dispose(); }
+  };
   try {
     makeControls();
     await nextFrame();
     recording = true;
     for (let i = 0; i < frames; i++) { frame = i; passKey = null; await nextFrame(); poll(); }
     recording = false;
-  } finally {
-    recording = false;
-    if (own) renderer.renderBufferDirect = orig; else delete renderer.renderBufferDirect;
-    if (ownRender) renderer.render = origRender; else delete renderer.render;
-    for (const m of controls) { worldScene.remove(m); if (m.geometry) m.geometry.dispose(); if (m.material) m.material.dispose(); }
-  }
-  if (errors.length) { for (const q of allQ) { try { gl.deleteQuery(q); } catch (e) { /* gone */ } } throw new Error('CAPTURE_FAILED: ' + errors[0]); }
-  // Poll over the following frames; each wait is bounded (nextFrame rejects after its own timeout, and the whole wait ends at resolveMs).
-  const t0 = performance.now();
-  try {
+    restore();
+    removeControls();
+    if (errors.length) throw new Error('CAPTURE_FAILED: ' + errors[0]);
+    // Poll over the following frames; each wait is bounded (nextFrame rejects after its own timeout, and the whole wait ends at resolveMs).
+    t0 = performance.now();
     poll();
     while (pending.length > 0 && performance.now() - t0 < resolveMs) { await nextFrame(); poll(); }
   } finally {
-    resolveElapsed = Math.round(performance.now() - t0);
+    // Every exit path (a NO_FRAME rejection mid-record included): the wrappers and control meshes are released and every query object is deleted.
+    restore();
+    removeControls();
+    if (t0 > 0) resolveElapsed = Math.round(performance.now() - t0);
     for (const q of allQ) { try { gl.deleteQuery(q); } catch (e) { /* gone */ } }
   }
   const unresolved = pending.length;
@@ -287,7 +318,7 @@ export const CENSUS_CAPTURE_SRC = String.raw`async function censusCapture(render
     depthTest: m.depthTest !== false, depthWrite: m.depthWrite !== false, stencilWrite: m.stencilWrite === true, stencilWriteMask: m.stencilWriteMask, stencilFunc: m.stencilFunc,
     stencilFail: m.stencilFail, stencilZFail: m.stencilZFail, stencilZPass: m.stencilZPass,
   }));
-  return { frames: frames, passes: passes, draws: draws, subsystems: subs, objects: objects, materials: materials, serverRoots: serverRoots, resolve: { ms: resolveElapsed, unresolved: unresolved, notQueried: notQueried, limitMs: resolveMs } };
+  return { frames: frames, passes: passes, draws: draws, subsystems: subs, objects: objects, materials: materials, serverRoots: serverRoots, resolve: { ms: resolveElapsed, unresolved: unresolved, notQueried: notQueried, limitMs: resolveMs }, controls: controls.map((m) => m.name), restoreSkipped: restoreSkipped };
 }`;
 
 // ---------------------------------------------------------------------------------------------------------------------------------
@@ -296,11 +327,15 @@ export const CENSUS_CAPTURE_SRC = String.raw`async function censusCapture(render
 export type PassKind = 'main' | 'shadow' | 'rt' | 'other';
 export const PASS_KINDS: readonly PassKind[] = ['main', 'shadow', 'rt', 'other'];
 
+/**
+ * What each pass kind holds, by what the code classifies (not by what the game happens to draw into it). The repo renders the world scene only into the
+ * canvas or the drawing-buffer-sized gfx scene target, so `rt` is expected to stay empty; the water mirror and the haze probe draw their own carrier scenes and land in `other`.
+ */
 export const PASS_NOTES: Record<PassKind, string> = {
-  main: 'the world scene drawn to the canvas, or to the drawing-buffer-sized scene target the gfx pipeline uses',
+  main: 'the world scene drawn to the canvas or to a render target the size of the drawing buffer (the gfx pipeline scene target): every world render() call, including each indoor-view group draw',
   shadow: 'shadow-map caster draws (three passes scene null to renderBufferDirect for them)',
-  rt: 'the world scene drawn into a smaller render target (water mirror, sky probes)',
-  other: 'a scene other than the world scene, drawn to the canvas',
+  rt: 'the world scene drawn into a render target smaller than the drawing buffer (nothing in the repo does this today, so it should be empty)',
+  other: 'any scene other than the world scene, to the canvas or any target: the composite, AO and bloom quads, the AO depth resolve, the water mirror carrier (its dwWaMirror.proxy: meshes) and the haze probe',
 };
 
 /** Draw state in DrawRow[6]: 1 a sample passed, 0 none passed, -1 the query never answered, -2 no query was made (a nested draw or a bookkeeping error). */
@@ -366,6 +401,10 @@ export interface CensusRecord {
   materials: CensusMaterial[];
   serverRoots: CensusServerRoot[];
   resolve: { ms: number; unresolved: number; notQueried: number; limitMs: number };
+  /** Names of the control meshes the capture drew (absent in records made before the depth and stencil controls existed: then the two original controls are required). */
+  controls?: string[];
+  /** Wrapped methods the capture left in place because something else wrapped over them while it ran. */
+  restoreSkipped?: string[];
 }
 
 /** three's KeepStencilOp. */
@@ -434,6 +473,8 @@ export interface Tally {
   stencilZero: number;
   /** Draws three issued no draw call for (empty geometry, a zero draw range): trivially no samples, kept apart from `zero`. */
   noDraw: number;
+  /** Draws that had a sample although the issued-call counter said no call was made: the counter is lying, the census is not trustworthy (exit 4). Included in `sampled`. */
+  sampledNoCall: number;
   unresolved: number;
   notQueried: number;
   /** Zero-sample draws whose object is addressable (hiding it removes the draw): see isAddressable. Included in `zero`. */
@@ -444,14 +485,14 @@ export interface Tally {
   tagged: number;
 }
 
-const emptyTally = (): Tally => ({ draws: 0, sampled: 0, zero: 0, stencilZero: 0, noDraw: 0, unresolved: 0, notQueried: 0, addrZero: 0, pooledZero: 0, tagged: 0 });
+const emptyTally = (): Tally => ({ draws: 0, sampled: 0, zero: 0, stencilZero: 0, noDraw: 0, sampledNoCall: 0, unresolved: 0, notQueried: 0, addrZero: 0, pooledZero: 0, tagged: 0 });
 
 export interface SubsystemRow extends Tally {
   pass: PassKind;
   subsystem: string;
   /** Distinct draws (the same object, material, geometry group, pass slot (kind, target size, rank) and repeat in a frame is one draw across frames). */
   distinct: number;
-  /** Distinct draws that had no sample in every frame they were submitted in (answered every time) and were submitted in at least two frames when more than one was recorded: the culling oracle set. */
+  /** Distinct draws that had no sample in every frame they were submitted in (answered every time) and were submitted in at least two frames when more than one was recorded: a per-SLOT diagnostic: an object with a sampled draw in another slot, side, group or pass can still show zeroAlways here. The removal set is `CensusAnalysis.removal`. */
   zeroAlways: number;
   /** The zeroAlways draws whose material writes stencil. */
   zeroAlwaysStencil: number;
@@ -462,14 +503,37 @@ export interface SubsystemRow extends Tally {
   zeroSingleFrame: number;
 }
 
+export interface ControlCheck { name: string; expect: 'zero' | 'sampled'; draws: number; sampled: number; zero: number; bad: number }
+
 export interface ControlReport {
   ok: boolean;
   offscreen: { draws: number; sampled: number; notZero: number };
   fullscreen: { draws: number; zero: number; notSampled: number };
-  /** Frames in which a main pass drew both controls. */
-  framesWithBoth: number;
+  /** Every control the record carries, with the answer it must give. */
+  checks: ControlCheck[];
+  /** Frames in which a main pass drew every control. */
+  framesWithAll: number;
   problems: string[];
 }
+
+/** What each control mesh must read. The occluder is drawn first and reads samples; the quad behind it must read none. */
+export const CONTROL_EXPECT: Record<string, 'zero' | 'sampled'> = {
+  vc_control_offscreen: 'zero',
+  vc_control_fullscreen: 'sampled',
+  vc_control_depthpass: 'sampled',
+  vc_control_depthoccluder: 'sampled',
+  vc_control_depthoccluded: 'zero',
+  vc_control_stencilfail: 'zero',
+};
+const LEGACY_CONTROLS = ['vc_control_offscreen', 'vc_control_fullscreen'];
+const CONTROL_LABEL: Record<string, string> = {
+  vc_control_offscreen: 'off-screen control',
+  vc_control_fullscreen: 'full-screen control',
+  vc_control_depthpass: 'depth-tested near-plane control',
+  vc_control_depthoccluder: 'depth-writing occluder control',
+  vc_control_depthoccluded: 'depth-occluded control',
+  vc_control_stencilfail: 'stencil-Never control',
+};
 
 export interface FalseCullRow {
   pass: PassKind;
@@ -521,6 +585,32 @@ export interface ServerRootRow {
   state: 'sampled' | 'zero' | 'not-submitted';
 }
 
+/** One subsystem's line of the removal set. */
+export interface RemovalRow {
+  subsystem: string;
+  /** Distinct objects drawn in any pass (control meshes aside). */
+  objects: number;
+  /** Objects every one of whose draws, in every pass, was zero-sample in every frame (and none unanswered): what a cull may remove. */
+  removable: number;
+  removableAddressable: number;
+  removablePooled: number;
+  /** Objects with at least one zero-in-every-frame draw that are NOT removable: another draw of the object (other side, group, pass, or a mirror proxy of it) had samples, was unanswered, or was seen in one frame only. */
+  blocked: number;
+  /** The per-slot count the same subsystem's `zeroAlways` rows sum to over every pass (draws, not objects), for comparison. */
+  slotZeroAlways: number;
+}
+
+export interface RemovalObject { subsystem: string; path: string; cell: number; pos: [number, number, number]; kind: string; instances: number; addressable: boolean; draws: number }
+
+/** The object-level oracle. An object is in the removal set only when EVERY draw of it, in every pass kind (both sides of a two-pass DoubleSide material, every geometry group, the shadow pass, the indoor-view group passes) is zero-sample in every frame it was submitted in, seen in at least two frames, and every mirror proxy that shares its name is clean too. */
+export interface RemovalSet {
+  rows: RemovalRow[];
+  total: RemovalRow;
+  objects: RemovalObject[];
+  /** Objects held back only by a dirty `dwWaMirror.proxy:<name>` copy of the same name. */
+  blockedByMirror: number;
+}
+
 export interface CensusAnalysis {
   frames: number;
   controls: ControlReport;
@@ -533,10 +623,73 @@ export interface CensusAnalysis {
   /** The viewer's cell (the player_ root's userData cell), 0 when unknown. */
   viewerCell: number;
   wouldCull: WouldCullReport;
+  /** Draws that had samples while the issued-call counter said no call was made. */
+  sampledNoCall: number;
+  removal: RemovalSet;
   punch: { distinct: number; markDistinct: number; eraseDistinct: number; markZeroAlways: number; eraseZeroAlways: number; zeroRows: PunchRow[] };
   servers: ServerRootRow[];
   unresolved: number;
   notQueried: number;
+}
+
+const MIRROR_PROXY_PREFIX = 'dwWaMirror.proxy:';
+/** The captured object names are cut at 80 characters (see CENSUS_CAPTURE_SRC). */
+const NAME_CAP = 80;
+
+interface RemovalIdent { pass: PassKind; sub: string; obj: number; sampled: boolean; zero: boolean; unresolved: boolean; noDraw: boolean; frames: number }
+
+/**
+ * The object-level removal set (see RemovalSet). An object is blocked by any draw of it that is not zero-in-every-frame, in any pass kind; a draw that issued no call
+ * at all (noDraw only, never a sample) does not block. The water mirror draws `dwWaMirror.proxy:<name>` copies of terrain and building meshes that share their geometry
+ * and material but are other Object3Ds in another scene: an object is also blocked when a proxy carrying its name is not itself clean, because hiding the source
+ * would remove what the mirror shows.
+ */
+function removalSet(rec: CensusRecord, idents: Iterable<RemovalIdent>, zeroAlwaysOf: (i: RemovalIdent) => boolean, zeroNow: (i: RemovalIdent) => boolean, rows: SubsystemRow[]): RemovalSet {
+  const per = new Map<number, { draws: number; clean: number; dirty: number }>();
+  for (const i of idents) {
+    if (rec.subsystems[rec.objects[i.obj]?.s] === 'control') continue;
+    const e = per.get(i.obj) ?? { draws: 0, clean: 0, dirty: 0 };
+    e.draws++;
+    if (zeroAlwaysOf(i)) e.clean++;
+    else if (!zeroNow(i) && !i.sampled && !i.unresolved && i.noDraw) { /* issued no call, never sampled: neutral */ }
+    else e.dirty++;
+    per.set(i.obj, e);
+  }
+  const isClean = (oi: number): boolean => { const e = per.get(oi); return !!e && e.dirty === 0 && e.clean > 0; };
+  // Proxies by source name: a dirty proxy blocks every object of that name.
+  const byName = new Map<string, number[]>();
+  for (let oi = 0; oi < rec.objects.length; oi++) { const n = rec.objects[oi].n; const l = byName.get(n) ?? []; l.push(oi); byName.set(n, l); }
+  const mirrorBlocked = new Set<number>();
+  for (const oi of per.keys()) {
+    const n = rec.objects[oi].n;
+    if (!n.startsWith(MIRROR_PROXY_PREFIX) || isClean(oi)) continue;
+    const src = n.slice(MIRROR_PROXY_PREFIX.length);
+    const truncated = n.length >= NAME_CAP;
+    for (const [name, list] of byName) if (name === src || (truncated && name.startsWith(src))) for (const t of list) mirrorBlocked.add(t);
+  }
+  const bySub = new Map<string, RemovalRow>();
+  const rowOf = (sub: string): RemovalRow => { let r = bySub.get(sub); if (!r) { r = { subsystem: sub, objects: 0, removable: 0, removableAddressable: 0, removablePooled: 0, blocked: 0, slotZeroAlways: 0 }; bySub.set(sub, r); } return r; };
+  for (const r of rows) rowOf(r.subsystem).slotZeroAlways += r.zeroAlways;
+  const objects: RemovalObject[] = [];
+  let blockedByMirror = 0;
+  for (const [oi, e] of per) {
+    const o = rec.objects[oi];
+    const sub = rec.subsystems[o.s] ?? '?';
+    const r = rowOf(sub);
+    r.objects++;
+    const mirror = mirrorBlocked.has(oi);
+    if (isClean(oi) && !mirror) {
+      r.removable++;
+      const addr = isAddressable(sub, o);
+      if (addr) r.removableAddressable++; else r.removablePooled++;
+      objects.push({ subsystem: sub, path: o.p.join(' < '), cell: o.c, pos: o.pos, kind: o.k, instances: o.i, addressable: addr, draws: e.draws });
+    } else if (e.clean > 0) { r.blocked++; if (mirror && e.dirty === 0) blockedByMirror++; }
+  }
+  const out = [...bySub.values()].filter((r) => r.objects > 0 || r.slotZeroAlways > 0).sort((a, b) => b.removable - a.removable || b.objects - a.objects || a.subsystem.localeCompare(b.subsystem));
+  const total: RemovalRow = { subsystem: 'TOTAL', objects: 0, removable: 0, removableAddressable: 0, removablePooled: 0, blocked: 0, slotZeroAlways: 0 };
+  for (const r of out) { total.objects += r.objects; total.removable += r.removable; total.removableAddressable += r.removableAddressable; total.removablePooled += r.removablePooled; total.blocked += r.blocked; total.slotZeroAlways += r.slotZeroAlways; }
+  objects.sort((a, b) => a.subsystem.localeCompare(b.subsystem) || a.path.localeCompare(b.path) || a.pos[0] - b.pos[0] || a.pos[2] - b.pos[2]);
+  return { rows: out, total, objects, blockedByMirror };
 }
 
 /** Aggregate a record. Pure. */
@@ -552,8 +705,9 @@ export function analyzeCensus(rec: CensusRecord): CensusAnalysis {
   const idents = new Map<string, Ident>();
   const occ = new Map<string, number>();
   const tallies = new Map<string, Tally>();
-  const control: { off: Array<[number, number, number, number]>; full: Array<[number, number, number, number]> } = { off: [], full: [] };
-  const bothMain = new Map<number, { off: boolean; full: boolean }>();
+  const required = new Set(rec.controls ?? LEGACY_CONTROLS);
+  const control = new Map<string, Array<[number, number, number]>>();
+  const mainFrames = new Map<number, Set<string>>();
 
   for (const d of rec.draws) {
     const [oi, mi, si, pi, fr, grp, state, issued, tag] = d;
@@ -562,10 +716,12 @@ export function analyzeCensus(rec: CensusRecord): CensusAnalysis {
     if (sub === 'control') {
       const o = rec.objects[oi];
       if (kind === 'main') {
-        const e = bothMain.get(fr) ?? { off: false, full: false };
-        if (o.n === 'vc_control_offscreen') { control.off.push([fr, state, issued, 0]); e.off = true; }
-        else if (o.n === 'vc_control_fullscreen') { control.full.push([fr, state, issued, 0]); e.full = true; }
-        bothMain.set(fr, e);
+        const list = control.get(o.n) ?? [];
+        list.push([fr, state, issued]);
+        control.set(o.n, list);
+        const e = mainFrames.get(fr) ?? new Set<string>();
+        e.add(o.n);
+        mainFrames.set(fr, e);
       }
       continue;
     }
@@ -584,11 +740,12 @@ export function analyzeCensus(rec: CensusRecord): CensusAnalysis {
     let id = idents.get(ikey);
     if (!id) { id = { pass: kind, sub, obj: oi, mat: mi, sampled: false, zero: false, unresolved: false, noDraw: false, frames: 0, sampledFrames: 0, addressable, taggedFrames: 0, falseFrames: 0 }; idents.set(ikey, id); }
     id.frames++;
-    if (tag === 1) { id.taggedFrames++; if (state === STATE_SAMPLED && issued === 1) id.falseFrames++; }
+    if (tag === 1) { id.taggedFrames++; if (state === STATE_SAMPLED) id.falseFrames++; }
     if (state === STATE_NOT_QUERIED) { t.notQueried++; id.unresolved = true; }
     else if (state === STATE_UNRESOLVED) { t.unresolved++; id.unresolved = true; }
+    // A sample wins over everything: the issued-call counter is a side signal and must never hide a draw that reached a pixel.
+    else if (state === STATE_SAMPLED) { t.sampled++; id.sampled = true; id.sampledFrames++; if (issued === 0) t.sampledNoCall++; }
     else if (issued === 0) { t.noDraw++; id.noDraw = true; }
-    else if (state === STATE_SAMPLED) { t.sampled++; id.sampled = true; id.sampledFrames++; }
     else { t.zero++; id.zero = true; if (materialWritesStencil(mat)) t.stencilZero++; if (addressable) t.addrZero++; else t.pooledZero++; }
   }
 
@@ -618,7 +775,7 @@ export function analyzeCensus(rec: CensusRecord): CensusAnalysis {
   for (const pass of PASS_KINDS) {
     const t: SubsystemRow = { ...emptyTally(), pass, subsystem: 'TOTAL', distinct: 0, zeroAlways: 0, zeroAlwaysStencil: 0, zeroAlwaysAddressable: 0, zeroAlwaysPooled: 0, zeroSingleFrame: 0 };
     for (const r of rows) if (r.pass === pass) {
-      t.draws += r.draws; t.sampled += r.sampled; t.zero += r.zero; t.stencilZero += r.stencilZero; t.noDraw += r.noDraw; t.unresolved += r.unresolved; t.notQueried += r.notQueried;
+      t.draws += r.draws; t.sampled += r.sampled; t.zero += r.zero; t.stencilZero += r.stencilZero; t.noDraw += r.noDraw; t.sampledNoCall += r.sampledNoCall; t.unresolved += r.unresolved; t.notQueried += r.notQueried;
       t.distinct += r.distinct; t.zeroAlways += r.zeroAlways; t.zeroAlwaysStencil += r.zeroAlwaysStencil; t.zeroAlwaysAddressable += r.zeroAlwaysAddressable; t.zeroAlwaysPooled += r.zeroAlwaysPooled; t.zeroSingleFrame += r.zeroSingleFrame;
       t.addrZero += r.addrZero; t.pooledZero += r.pooledZero; t.tagged += r.tagged;
     }
@@ -627,18 +784,25 @@ export function analyzeCensus(rec: CensusRecord): CensusAnalysis {
 
   // Controls.
   const problems: string[] = [];
-  const offBad = control.off.filter((c) => !(c[1] === STATE_ZERO && c[2] === 1));
-  const fullBad = control.full.filter((c) => !(c[1] === STATE_SAMPLED && c[2] === 1));
-  let framesWithBoth = 0;
-  for (const e of bothMain.values()) if (e.off && e.full) framesWithBoth++;
-  if (framesWithBoth < frames) problems.push(`the control meshes were drawn in a main pass in ${framesWithBoth} of ${frames} frames`);
-  if (offBad.length > 0) problems.push(`the off-screen control did not report 0 samples in ${offBad.length} of ${control.off.length} draws (states ${[...new Set(offBad.map((c) => c[1]))].join(',')})`);
-  if (fullBad.length > 0) problems.push(`the full-screen control did not report samples in ${fullBad.length} of ${control.full.length} draws (states ${[...new Set(fullBad.map((c) => c[1]))].join(',')})`);
+  const checks: ControlCheck[] = [];
+  for (const name of [...required].sort()) {
+    const expect = CONTROL_EXPECT[name] ?? 'sampled';
+    const list = control.get(name) ?? [];
+    const good = (c: [number, number, number]): boolean => c[2] === 1 && c[1] === (expect === 'zero' ? STATE_ZERO : STATE_SAMPLED);
+    const bad = list.filter((c) => !good(c));
+    checks.push({ name, expect, draws: list.length, sampled: list.filter((c) => c[1] === STATE_SAMPLED).length, zero: list.filter((c) => c[1] === STATE_ZERO).length, bad: bad.length });
+    const label = CONTROL_LABEL[name] ?? name;
+    if (bad.length > 0) problems.push(`the ${label} did not report ${expect === 'zero' ? '0 samples' : 'samples'} in ${bad.length} of ${list.length} draws (states ${[...new Set(bad.map((c) => c[1]))].join(',')})`);
+  }
+  let framesWithAll = 0;
+  for (const e of mainFrames.values()) if ([...required].every((n) => e.has(n))) framesWithAll++;
+  if (framesWithAll < frames) problems.push(`the control meshes were drawn in a main pass in ${framesWithAll} of ${frames} frames`);
+  const chk = (n: string): ControlCheck => checks.find((c) => c.name === n) ?? { name: n, expect: 'zero', draws: 0, sampled: 0, zero: 0, bad: 0 };
   const controls: ControlReport = {
     ok: problems.length === 0,
-    offscreen: { draws: control.off.length, sampled: control.off.filter((c) => c[1] === STATE_SAMPLED).length, notZero: offBad.length },
-    fullscreen: { draws: control.full.length, zero: control.full.filter((c) => c[1] === STATE_ZERO).length, notSampled: fullBad.length },
-    framesWithBoth, problems,
+    offscreen: { draws: chk('vc_control_offscreen').draws, sampled: chk('vc_control_offscreen').sampled, notZero: chk('vc_control_offscreen').bad },
+    fullscreen: { draws: chk('vc_control_fullscreen').draws, zero: chk('vc_control_fullscreen').zero, notSampled: chk('vc_control_fullscreen').bad },
+    checks, framesWithAll, problems,
   };
 
   // Main-pass env cells by cell.
@@ -724,8 +888,11 @@ export function analyzeCensus(rec: CensusRecord): CensusAnalysis {
   servers.sort((a, b) => a.name.localeCompare(b.name) || a.root.localeCompare(b.root));
   const viewer = rec.serverRoots.find((r) => r.n.startsWith('player_'));
 
+  const removal = removalSet(rec, idents.values(), (i) => zeroAlwaysOf(i as Ident), (i) => zeroNow(i as Ident), rows);
+  let sampledNoCall = 0;
+  for (const r of rows) sampledNoCall += r.sampledNoCall;
   return {
-    frames, controls, rows, totals, cells, viewerCell: viewer?.c ?? 0, wouldCull,
+    frames, controls, rows, totals, cells, viewerCell: viewer?.c ?? 0, wouldCull, sampledNoCall, removal,
     punch: { distinct: markDistinct + eraseDistinct, markDistinct, eraseDistinct, markZeroAlways, eraseZeroAlways, zeroRows },
     servers, unresolved: rec.resolve.unresolved, notQueried: rec.resolve.notQueried,
   };
@@ -743,12 +910,29 @@ export function formatSubsystemTables(a: CensusAnalysis): string[] {
   for (const pass of PASS_KINDS) {
     const rows = a.rows.filter((r) => r.pass === pass);
     if (rows.length === 0) continue;
-    out.push(`### ${pass} pass: ${PASS_NOTES[pass]} (draws per frame, mean of ${a.frames} frames)`, '');
+    out.push(`### ${pass} pass: ${PASS_NOTES[pass]} (draws per frame, mean of ${a.frames} frames; "zero in every frame" is per draw slot, a diagnostic: see THE REMOVAL SET)`, '');
     out.push('| subsystem | draws | with samples | zero-sample | zero % | zero addressable | zero pooled | zero + stencil | no draw call | unanswered | distinct | zero in every frame | of which addressable | zero, seen in 1 frame only |', '|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|');
     for (const r of [...rows, a.totals[pass]]) {
       const name = r.subsystem === 'TOTAL' ? '**total**' : r.subsystem;
       out.push(`| ${name} | ${f1(r.draws, a.frames)} | ${f1(r.sampled, a.frames)} | ${f1(r.zero, a.frames)} | ${pct(r.zero, r.draws)} | ${f1(r.addrZero, a.frames)} | ${f1(r.pooledZero, a.frames)} | ${f1(r.stencilZero, a.frames)} | ${f1(r.noDraw, a.frames)} | ${f1(r.unresolved + r.notQueried, a.frames)} | ${r.distinct} | ${r.zeroAlways} | ${r.zeroAlwaysAddressable} | ${r.zeroSingleFrame} |`);
     }
+    out.push('');
+  }
+  return out;
+}
+
+/** The removal set table: the only count a culling change may be sized or validated against. */
+export function formatRemovalSet(a: CensusAnalysis, maxObjects = 0): string[] {
+  const r = a.removal;
+  const out: string[] = [];
+  out.push('### THE REMOVAL SET (objects whose every draw, in every pass, had no sample in any frame)', '');
+  out.push(`${r.total.removable} of ${r.total.objects} drawn objects (${pct(r.total.removable, r.total.objects)}): ${r.total.removableAddressable} addressable, ${r.total.removablePooled} pooled. ${r.total.blocked} more had a zero-in-every-frame draw but another draw of the same object (other side, group or pass, a shadow caster, a mirror proxy of it) had samples or too little evidence${r.blockedByMirror > 0 ? ` (${r.blockedByMirror} of them held only by a mirror proxy)` : ''}. Only this object-level count is safe to cull by; the per-slot "zero in every frame" columns below are diagnostics and overcount.`, '');
+  out.push('| subsystem | objects drawn | in the removal set | addressable | pooled | blocked by another draw | per-slot zero in every frame (all passes, draws) |', '|---|---:|---:|---:|---:|---:|---:|');
+  for (const x of [...r.rows, r.total]) out.push(`| ${x.subsystem === 'TOTAL' ? '**total**' : x.subsystem} | ${x.objects} | ${x.removable} | ${x.removableAddressable} | ${x.removablePooled} | ${x.blocked} | ${x.slotZeroAlways} |`);
+  out.push('');
+  if (maxObjects > 0 && r.objects.length > 0) {
+    out.push('| subsystem | node path | cell | position | kind | instances | addressable |', '|---|---|---|---|---|---:|---|');
+    for (const o of r.objects.slice(0, maxObjects)) out.push(`| ${o.subsystem} | ${o.path} | ${cellHex(o.cell)} | ${o.pos.join(', ')} | ${o.kind} | ${o.instances} | ${o.addressable ? 'yes' : 'no'} |`);
     out.push('');
   }
   return out;
@@ -762,10 +946,12 @@ export function formatCensusSummary(a: CensusAnalysis, opts: SummaryOptions = {}
   const maxPunch = opts.maxPunch ?? 20;
   const maxServers = opts.maxServers ?? 60;
   const out: string[] = [];
-  out.push(`controls: ${a.controls.ok ? 'OK' : 'FAILED'} (off-screen mesh ${a.controls.offscreen.draws} draws, ${a.controls.offscreen.sampled} with samples; full-screen quad ${a.controls.fullscreen.draws} draws, ${a.controls.fullscreen.zero} with none; both drawn in ${a.controls.framesWithBoth} of ${a.frames} frames)`);
+  out.push(`controls: ${a.controls.ok ? 'OK' : 'FAILED'} (${a.controls.checks.map((c) => `${c.name.replace('vc_control_', '')} ${c.draws} draws, must read ${c.expect === 'zero' ? '0' : 'samples'}, ${c.bad} wrong`).join('; ')}; all drawn in ${a.controls.framesWithAll} of ${a.frames} frames)`);
   for (const p of a.controls.problems) out.push(`  CONTROL PROBLEM: ${p}`);
   if (a.unresolved > 0 || a.notQueried > 0) out.push(`queries: ${a.unresolved} never answered, ${a.notQueried} not made`);
+  if (a.sampledNoCall > 0) out.push(`SAMPLED WITH NO DRAW CALL: ${a.sampledNoCall} draws had samples although three's draw-call counter did not move: the counter is not reliable here, the census is untrusted`);
   out.push('');
+  out.push(...formatRemovalSet(a));
   out.push(...formatSubsystemTables(a));
 
   const env = a.rows.find((r) => r.pass === 'main' && r.subsystem === 'env-cell');
