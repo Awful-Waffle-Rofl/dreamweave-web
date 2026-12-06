@@ -5,12 +5,12 @@
  */
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   QUEST_TRACKER_UPDATE, QUEST_TRACKER_WIRE_VERSION, buildRequest, buildSubscribe, parseQuestTrackerUpdate,
   type QuestStarted, type QuestTrackerLog, type QuestTrackerStamps, type QuestTrackerStarted, type QuestTrackerTracker, type QuestTrackerUpdate,
 } from '../packages/renderer/src/dreamweave/quests/questTracker.js';
-import { QuestTrackerFeed, buildRequestMessage } from '../packages/renderer/src/dreamweave/quests/questTrackerFeed.js';
+import { LIST_RETRY_LIMIT, QuestTrackerFeed, buildRequestMessage } from '../packages/renderer/src/dreamweave/quests/questTrackerFeed.js';
 import { QuestTrackerStore } from '../packages/renderer/src/dreamweave/quests/questTrackerStore.js';
 
 const fromHex = (h: string): Uint8Array => Uint8Array.from(h.match(/../g) ?? [], (b) => parseInt(b, 16));
@@ -156,6 +156,18 @@ describe('quest tracker v2: store', () => {
     s.apply(ok(V2.questStarted));
     expect(got.length).toBe(1);
   });
+  it('a throwing QuestStarted listener is logged, not swallowed, and does not starve the others', () => {
+    const s = mk();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      let got = 0;
+      s.onQuestStarted(() => { throw new Error('boom'); });
+      s.onQuestStarted(() => { got++; });
+      s.apply(ok(V2.questStarted));
+      expect(got).toBe(1);
+      expect(warn).toHaveBeenCalledTimes(1);
+    } finally { warn.mockRestore(); }
+  });
   it('tracks wireVersion and stamps, and clears them with the session', () => {
     const s = mk();
     expect(s.wireVersion).toBeNull();
@@ -236,5 +248,94 @@ describe('quest tracker v2: requestList', () => {
     s.feed.subscribeOnce();
     s.feed.onConnectionEvent(update(V1.log));
     expect(s.store.fullLog).toBeNull();
+  });
+  it('a page 0 of 2 Log is not the op 8 reply: fullLog waits for the real one', () => {
+    const { feed, store } = setup();
+    feed.onConnectionEvent(update(V2.trackerV2NoRewards));
+    feed.requestList();
+    feed.onConnectionEvent(update(V2.logV2)); // page 0 of 2: an op 4 page of a longer log
+    expect(store.fullLog).toBeNull();
+    feed.onConnectionEvent(update(V2.listReply));
+    expect(store.fullLog?.length).toBe(2);
+  });
+  it('a Disabled update ends the outstanding op 8 list', () => {
+    const { feed, store } = setup();
+    feed.onConnectionEvent(update(V2.trackerV2NoRewards));
+    feed.requestList();
+    feed.onConnectionEvent(update(Uint8Array.from(header(2, 0))));
+    feed.onConnectionEvent(update(V2.listReply));
+    expect(store.fullLog).toBeNull();
+  });
+  it('the op 8 reply goes to fullLog only and leaves the paged log state alone', () => {
+    const { feed, store } = setup();
+    feed.onConnectionEvent(update(V2.trackerV2NoRewards));
+    feed.onConnectionEvent(update(V2.logV2));
+    const paged = store.log;
+    expect(paged?.pages).toBe(2);
+    feed.requestList();
+    feed.onConnectionEvent(update(V2.listReply));
+    expect(store.log).toBe(paged);
+    expect(store.fullLog?.length).toBe(2);
+  });
+  describe('paged fallback under the request limiter', () => {
+    const rig = () => {
+      const store = new QuestTrackerStore(() => NOW * 1000);
+      const sent: Uint8Array[] = [];
+      let t = 10_000;
+      const timers: { at: number; fn: () => void }[] = [];
+      const feed = new QuestTrackerFeed({
+        store, send: (b) => sent.push(b), log: () => {}, nowMs: () => t,
+        schedule: (fn, ms) => { const e = { at: t + ms, fn }; timers.push(e); return () => { const i = timers.indexOf(e); if (i >= 0) timers.splice(i, 1); }; },
+      });
+      feed.subscribeOnce();
+      sent.length = 0;
+      const advance = (ms: number) => {
+        t += ms;
+        for (const e of timers.filter((x) => x.at <= t)) { timers.splice(timers.indexOf(e), 1); e.fn(); }
+      };
+      return { store, sent, feed, advance, timers, now: () => t };
+    };
+    const pageOf = (n: number, pages: number): Uint8Array => {
+      const e = Array.from(V1.log.subarray(16, 18 + new DataView(V1.log.buffer, V1.log.byteOffset).getUint16(16, true)));
+      return Uint8Array.from([1, 0, 0, 0, 1, 0, ...u16(1), ...u32(NOW), ...u16(n), ...u16(pages), ...e]);
+    };
+    it('waits for the window and continues instead of abandoning (7 of 8 slots used)', () => {
+      const { feed, store, sent, advance, timers } = rig();
+      for (let i = 0; i < 6; i++) feed.log(i); // 6 slots used
+      expect(feed.requestList()).toBe(true); // the 7th
+      sent.length = 0;
+      feed.onConnectionEvent(update(pageOf(0, 3))); // page 1 is the 8th slot: goes out
+      expect(sent.length).toBe(1);
+      expect(store.listStalled).toBe(false);
+      feed.onConnectionEvent(update(pageOf(1, 3))); // page 2 would be the 9th: refused
+      expect(sent.length).toBe(1);
+      expect(store.listStalled).toBe(true);
+      expect(timers.length).toBe(1);
+      advance(2100);
+      expect(sent.length).toBe(2);
+      expect(Array.from(sent[1].subarray(4))).toEqual(Array.from(buildRequest(4, 2)));
+      expect(store.listStalled).toBe(false);
+      feed.onConnectionEvent(update(pageOf(2, 3)));
+      expect(store.fullLog?.length).toBe(3);
+    });
+    it('gives up after the retry limit but keeps reporting stalled, and a reset clears everything', () => {
+      const { feed, store, advance, timers, now } = rig();
+      feed.onConnectionEvent(update(V1.trackerAcademy));
+      feed.requestList();
+      for (let i = 0; i < 7; i++) feed.log(i); // fill the window (8 total)
+      feed.onConnectionEvent(update(pageOf(0, 2)));
+      expect(store.listStalled).toBe(true);
+      // Keep the window full so every resume is refused again: refill it a moment before each timer fires.
+      for (let i = 0; i < LIST_RETRY_LIMIT; i++) {
+        expect(timers.length).toBe(1);
+        advance(timers[0].at - now() - 1);
+        for (let k = 0; k < 8; k++) feed.log(k);
+        advance(1);
+      }
+      expect(timers.length).toBe(0);
+      expect(store.listStalled).toBe(true); // gave up, still reported
+      feed.reset();
+      expect(store.listStalled).toBe(false);
+    });
   });
 });

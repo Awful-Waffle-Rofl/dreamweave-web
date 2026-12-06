@@ -25,7 +25,12 @@ export interface QuestTrackerFeedDeps {
   log: (text: string) => void;
   /** The local clock in ms, for the request limiter. Defaults to Date.now. */
   nowMs?: () => number;
+  /** Schedules a one-shot callback and returns its canceller. Defaults to setTimeout; tests inject a fake. Used to resume a stalled paged list. */
+  schedule?: (fn: () => void, ms: number) => () => void;
 }
+
+/** A paged list walk the limiter cuts short waits for the window and tries again this many times before it gives up (still reported stalled). */
+export const LIST_RETRY_LIMIT = 5;
 
 /** The server drops a Request over 8 per rolling 2 s without an answer, so the client holds the same line. */
 export const REQUEST_LIMIT = 8;
@@ -44,12 +49,15 @@ export function buildRequestMessage(op: QuestTrackerOp, page = 0, questId = ''):
 // Only 'disconnected': serverTimeout and error are transient (the session carries on after a stall).
 const SESSION_END_EVENTS = new Set(['disconnected']);
 
+interface PagedListing { mode: 'paged'; next: number; entries: LogEntry[]; retries: number }
+
 export class QuestTrackerFeed {
   private subscribed = false;
   private errorLogged = false;
   private readonly sentAt: number[] = [];
   /** An in-flight requestList: 'v2' waits for the single op 8 reply; a paged assembly holds the pages so far. */
-  private listing: { mode: 'v2' } | { mode: 'paged'; next: number; entries: LogEntry[] } | null = null;
+  private listing: { mode: 'v2' } | PagedListing | null = null;
+  private cancelResume: (() => void) | null = null;
 
   constructor(private readonly deps: QuestTrackerFeedDeps) {}
 
@@ -77,8 +85,14 @@ export class QuestTrackerFeed {
     if (!this.subscribed) return true; // an update we did not ask for (or from before a reset) is ignored
     const r = parseQuestTrackerUpdate(m.payload as Uint8Array);
     if (r.ok) {
-      this.deps.store.apply(r.msg);
-      if (r.msg.kind === 'log') this.onLogReply(r.msg.page, r.msg.pages, r.msg.entries);
+      const msg = r.msg;
+      // An op 8 reply is the whole catalog as page 0 of 1: it goes to fullLog only and never replaces the paged log state.
+      if (msg.kind === 'log' && this.listing?.mode === 'v2' && isWholeCatalog(msg.page, msg.pages)) this.onLogReply(msg.page, msg.pages, msg.entries);
+      else {
+        this.deps.store.apply(msg);
+        if (msg.kind === 'log') this.onLogReply(msg.page, msg.pages, msg.entries);
+        else if (msg.kind === 'disabled') this.dropList();
+      }
     } else if (!this.errorLogged) {
       this.errorLogged = true;
       this.deps.log(`quest tracker: update ignored (${r.error.reason}: ${r.error.detail})`);
@@ -109,8 +123,9 @@ export class QuestTrackerFeed {
    */
   requestList(): boolean {
     const v2 = this.deps.store.wireVersion === 2;
+    this.dropList();
     const sent = v2 ? this.request(OP_LIST, 0, '') : this.request(OP_LOG, 0, '');
-    this.listing = sent ? (v2 ? { mode: 'v2' } : { mode: 'paged', next: 0, entries: [] }) : null;
+    this.listing = sent ? (v2 ? { mode: 'v2' } : { mode: 'paged', next: 0, entries: [], retries: 0 }) : null;
     return sent;
   }
 
@@ -118,6 +133,7 @@ export class QuestTrackerFeed {
     const l = this.listing;
     if (!l) return;
     if (l.mode === 'v2') {
+      if (!isWholeCatalog(page, pages)) return; // an op 4 page of a longer log: not the op 8 reply
       this.listing = null;
       this.deps.store.setFullLog(entries);
       return;
@@ -128,9 +144,43 @@ export class QuestTrackerFeed {
     if (l.next >= pages) {
       this.listing = null;
       this.deps.store.setFullLog(l.entries);
-    } else if (!this.request(OP_LOG, l.next, '')) {
-      this.listing = null;
+    } else {
+      l.retries = 0;
+      this.sendNextPage(l);
     }
+  }
+
+  /**
+   * Sends the next page of a paged walk. When the limiter refuses (the catalog needs one request per page, and 8 per 2 s
+   * is all the server takes), the walk is NOT dropped: the store reports `listStalled`, and a timer resumes it once the
+   * window has room. After LIST_RETRY_LIMIT refusals in a row the walk ends but the store keeps reporting stalled, until
+   * the next requestList.
+   */
+  private sendNextPage(l: PagedListing): void {
+    if (this.request(OP_LOG, l.next, '')) {
+      this.deps.store.setListStalled(false);
+      return;
+    }
+    this.deps.store.setListStalled(true);
+    if (l.retries >= LIST_RETRY_LIMIT) {
+      this.listing = null;
+      return;
+    }
+    l.retries++;
+    const now = (this.deps.nowMs ?? Date.now)();
+    const wait = Math.max(50, this.sentAt.length > 0 ? this.sentAt[0] + REQUEST_WINDOW_MS - now + 1 : 50);
+    this.cancelResume = (this.deps.schedule ?? scheduleTimeout)(() => {
+      this.cancelResume = null;
+      if (this.listing === l) this.sendNextPage(l);
+    }, wait);
+  }
+
+  /** Forgets an in-flight list (a new requestList, a Disabled update, a reset). */
+  private dropList(): void {
+    this.listing = null;
+    this.cancelResume?.();
+    this.cancelResume = null;
+    this.deps.store.setListStalled(false);
   }
 
   /** The session ended (disconnect, logout, world exit): clear the store and re-arm the subscribe. */
@@ -138,7 +188,7 @@ export class QuestTrackerFeed {
     this.subscribed = false;
     this.errorLogged = false;
     this.sentAt.length = 0;
-    this.listing = null;
+    this.dropList();
     this.deps.store.clear();
   }
 
@@ -157,6 +207,12 @@ export class QuestTrackerFeed {
     return true;
   }
 }
+
+const isWholeCatalog = (page: number, pages: number): boolean => page === 0 && pages <= 1;
+const scheduleTimeout = (fn: () => void, ms: number): (() => void) => {
+  const h = setTimeout(fn, ms);
+  return () => clearTimeout(h);
+};
 
 export interface QuestTrackerSession {
   onLoginComplete(): void;
