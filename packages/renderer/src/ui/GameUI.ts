@@ -21181,12 +21181,11 @@ export class GameUI {
    * the radar as wide as the toolbar. The size goes into the stored geometry only (no x/y): PlayerDescription arrives
    * BEFORE the HUD exists, so the radar built later reads it, and the default layout snaps it top-right. Never through
    * a live radar object, which may still be the previous character's (same-page switch) and would write its old
-   * position under this character. A radar already built just re-reads the geometry (applyGeometry never writes).
+   * position under this character.
    */
   applyFirstPlayDefaults(): void {
     if (!this.optionsSettings.sideBySideVitals) this.togglePlayerOption(GameUI.OPTIONS_TO_CHARACTER_OPTION.sideBySideVitals);
     this.persistFloatyWindowGeometry(RADAR_WINDOW_ID, { w: TOOLBAR_WIDTH, h: TOOLBAR_WIDTH });
-    this.squareRadar?.applyGeometry();
   }
 
   /** The checkbox gems showing each option (combat bar, social panes): repainted when a key flips it. */

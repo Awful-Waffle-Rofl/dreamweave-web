@@ -114,7 +114,7 @@ describe('applyFirstPlayDefaults (real GameUI)', () => {
     domWindow.document.body.appendChild(container);
     containers.push(container);
     const ui = new GameUICtor(container, { onCharacterOptionToggle: (c: number, on: boolean) => { toggles.push([c, on]); } });
-    ui.setChatHistoryScope('A');
+    ui.setChatHistoryScope('acct', 'A');
     ui.setServerChatWindowOptions(null);
     return { ui, container };
   }
@@ -158,7 +158,7 @@ describe('applyFirstPlayDefaults (real GameUI)', () => {
     ui.persistFloatyWindowGeometry(RADAR_WINDOW_ID, { x: 400, y: 300, w: 180, h: 180 });
     ui.squareRadar.applyGeometry();
     // Door, then Play on a new character B: scope changes, defaults apply while A's radar object is still live.
-    ui.setChatHistoryScope('B');
+    ui.setChatHistoryScope('acct', 'B');
     ui.setServerChatWindowOptions(null);
     ui.applyFirstPlayDefaults();
     expect(ui.storedFloatyWindowGeometry(RADAR_WINDOW_ID)).toEqual({ w: TOOLBAR_WIDTH, h: TOOLBAR_WIDTH });
