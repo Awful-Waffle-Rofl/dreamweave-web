@@ -6,7 +6,8 @@ import { SnapController, type SnapControllerDeps } from '../packages/renderer/sr
 import type { Rect } from '../packages/renderer/src/dreamweave/ui/snap/snapModel.ts';
 
 const S = { w: 1024, h: 768 };
-const GOLDEN = '{"v":1,"windows":{"2":{"to":"8","edge":"top","align":"left"},"14":{"h":"right","v":"top","dx":0,"dy":0}}}';
+// Carries window 21 (the Quests & Pins dock): a layout without it gets the late default and a one-time save (see the snap file).
+const GOLDEN = '{"v":1,"windows":{"2":{"to":"8","edge":"top","align":"left"},"14":{"h":"right","v":"top","dx":0,"dy":0},"21":{"to":"8","edge":"top","align":"left"}}}';
 
 function make(rects: Record<number, Rect>, fallbacks: Record<number, { x: number; y: number }> = {}, screen = S) {
   const saves: string[] = [];
