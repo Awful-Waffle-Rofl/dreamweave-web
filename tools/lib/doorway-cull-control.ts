@@ -89,7 +89,8 @@ export function buildInPlaceNullsTask(): string {
     undo.push(() => { m.onBeforeRender = ob; m.onAfterRender = oa; });
   }
   window.__inplaceUndo = () => { for (const u of undo) u(); undo.length = 0; window.__nullInPlace = false; window.__inplaceUndo = undefined; };
-  window.__abSet = (b) => { window.__nullInPlace = !!b; };
+  // Re-apply the cull (flood off) before every render, as the flood arm's switch does: a direct sceneManager.render() restores what the cull hid, so without it both sides draw the uncut list.
+  window.__abSet = (b) => { window.__nullInPlace = !!b; window.acDebug.setDoorwayFlood(false); };
   return hidden.length;
 })()`;
 }

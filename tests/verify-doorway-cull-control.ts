@@ -158,9 +158,12 @@ describe('doorway-cull control: the matched in-place control (CONTROL=inplace)',
     expect(n).toBe(1);
     expect(calls).toEqual(['flood false', 'flood true', 'flood false']); // the flood is left off, the union cull on
     expect(inside.visible).toBe(true);
+    calls.length = 0;
     page.__abSet!(false);
+    expect(calls).toEqual(['flood false']); // every switch re-applies the union cull with the flood off
     const a = frame();
     page.__abSet!(true);
+    expect(calls).toEqual(['flood false', 'flood false']);
     const b = frame();
     expect(b.map((d) => d.obj)).toEqual(a.map((d) => d.obj));
     const target = inside.children[0];
