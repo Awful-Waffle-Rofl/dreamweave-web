@@ -2680,6 +2680,7 @@ export class GameUI {
     version: () => this.pinsMap?.version() ?? 0,
     questPin: () => this.pinsMap?.questPin?.() ?? null,
     questPinVersion: () => this.pinsMap?.questPinVersion?.() ?? 0,
+    viewerCell: () => this.pinsMap?.viewerCell?.() ?? 0,
   };
   /** DreamWeave world pins: the pins the enhanced map draws now; main.ts passes a new list when the pin store changes. */
   private mapPinsNow: readonly MapPin[] = [];
@@ -26089,7 +26090,7 @@ export class GameUI {
     const questPin = this.pinsMap.questPin?.() ?? null;
     if (!on && !questPin) { clearPinMapIcons(box); return; }
     const map = this.clientRules.mapPanel;
-    renderPinMapIcons(box, this.mapMarkerOrigin, pinMapMarkers(on ? this.pinsMap.entries() : [], map.markerArea, map.placement, questPin));
+    renderPinMapIcons(box, this.mapMarkerOrigin, pinMapMarkers(on ? this.pinsMap.entries() : [], map.markerArea, map.placement, questPin, this.pinsMap.viewerCell?.() ?? 0));
   }
 
   /** The map picture missed a streamed file: load it again when files land (onStreamedFilesArrived). */

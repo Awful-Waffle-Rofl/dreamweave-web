@@ -250,6 +250,9 @@ import { wireWindowSnap, type WindowSnapWiring } from './dreamweave/ui/snap/wire
 import { PinBeamOverlay } from './dreamweave/pins/PinBeamOverlay.js';
 import { pinViewerIndoors, pinWorldGate, type PinWorldGateInput } from './dreamweave/pins/pinViewer.js';
 import { feedPinRadar, type PinRadarFeed } from './dreamweave/pins/pinRadar.js';
+import { NavWaypointOverlay } from './dreamweave/nav/NavWaypointOverlay.js';
+import { navTargetOf } from './dreamweave/nav/navWaypoint.js';
+import { navMapPins } from './dreamweave/nav/navMapPins.js';
 import { installPinPopover } from './dreamweave/pins/PinPopover.js';
 import { installChatPinLinks, teardownPinEntryPoints } from './dreamweave/pins/pinChatLink.js';
 import type { PinEntry } from './dreamweave/pins/pinWire.js';
@@ -1094,7 +1097,11 @@ let worldMapWindow: WorldMapWindow | null = null;
 let mapPinSource: MapPinSource | null = null;
 /** The quest pin as the two maps draw it (null: none, hidden, Disabled or untracked). */
 let questMapPinNow: MapPin | null = null;
+/** The Nav-to route as the two maps draw it (nav/navMapPins.ts), rebuilt by refreshMapPins. */
+let navMapPinsNow: readonly MapPin[] = [];
 const NO_PIN_ENTRIES: readonly PinEntry[] = [];
+/** The Nav-to radar input, reused every frame (the player's realm is not known client-side: null). */
+const navRadarFeed: NonNullable<PinRadarFeed['nav']> = { state: { kind: 'none' }, target: null, playerRealm: null };
 // BUG.chat-nonascii-question-mark — the strings we send in the form this era's server reads them.
 setString16Wire(activeEra.stringWire ?? 'windows-1252');
 /** The page's era for a read of the options (its era-defaulted keys: EraClientRules.optionDefaults). */
@@ -7375,7 +7382,7 @@ async function main() {
     // World pins: a click opens the add-pin popover (this window has no teleport, so a PSR gets it too).
     pinAtCell: (gid, at) => { if (isDreamWeave() && pinsSession?.store.enabled) openMapPopover(gid, at); },
     pinCursor: () => isDreamWeave() && !!pinsSession?.store.enabled,
-    pins: () => combineMapPins(mapPinSource?.pins ?? [], questMapPinNow),
+    pins: () => combineMapPins(mapPinSource?.pins ?? [], questMapPinNow, navMapPinsNow),
   });
 
   // FAITHFUL.270 — restore the persisted logging-on state's HUD indicator.
@@ -9973,11 +9980,16 @@ async function main() {
   const activeQuestPin = (): TrackerPin | null => questPinWatch.get();
   // Both map hosts get the player pins plus the quest pin; redrawn when either changes.
   function refreshMapPins(): void {
-    const pins = combineMapPins(mapPinSource?.pins ?? [], questMapPinNow);
+    // The Nav-to route (the whole remaining route) rides the same list. The realm is not known client-side (null: unfiltered; the server only routes within the player's realm).
+    navMapPinsNow = isDreamWeave() && navSession
+      ? navMapPins(navSession.store.state, navTargetOf(navSession.store.activeIndicator(), pinsSession?.store.entries() ?? [], activeQuestPin()), null)
+      : [];
+    const pins = combineMapPins(mapPinSource?.pins ?? [], questMapPinNow, navMapPinsNow);
     gameUI.setMapPins(pins);
     worldMapWindow?.setPins(pins);
   }
   let questMapSig = -1;
+  let questMapLb = -1;
   aceConnection.on((e) => { if (e.type === 'disconnected') questTrackerSession.onEvent(e as { type: string }); });
   aceConnection.on((e) => { if (isDreamWeave() && e.type === 'disconnected') { pinsSession?.onConnectionEvent(e as { type: string }); navSession?.onConnectionEvent(e as { type: string }); } });
   // DreamWeave world pins (dreamweave/pins): the per-character pin feed, subscribed at LoginComplete beside the quest feed.
@@ -9990,6 +10002,8 @@ async function main() {
     send: (bytes) => { aceConnection.sendMessage(bytes, GameMessageGroup.UIQueue); },
     log: (text) => console.warn(`[AC] ${text}`),
   });
+  // The maps redraw the route when it changes (the pin store and the quest pin already refresh them).
+  navSession.store.subscribe(() => { if (isDreamWeave()) refreshMapPins(); });
   // DreamWeave UI window snapping (dreamweave/ui/snap): the saved window layout, requested at PlayerDescription and
   // LoginComplete. The session end cancels a held save before it can reach the next character.
   if (isDreamWeave()) {
@@ -10009,7 +10023,9 @@ async function main() {
       entries: () => session?.store.entries() ?? [],
       version: () => (session?.store.version ?? 0) * 2 + (session?.store.enabled ? 1 : 0),
       questPin: activeQuestPin,
-      questPinVersion: () => { questPinWatch.get(); return questPinWatch.version; },
+      // The version also moves with the viewer's landblock while an indoor pin is held (its map dot shows only from inside that landblock).
+      questPinVersion: () => { questPinWatch.get(); return questPinWatch.version * 0x10000 + (questMapLb & 0xffff); },
+      viewerCell: () => (playerInDungeon ? dungeonLandblockId : currentSurfaceCellId) >>> 0,
     };
     // The one add-pin popover host (dreamweave/pins/PinPopover.ts); the map, augmentation rows and chat links open it.
     if (session) {
@@ -21924,6 +21940,8 @@ async function main() {
       rendererWarmup?.precompile(warm);
     }
   }
+  // DreamWeave Nav-to (dreamweave/nav): the next waypoint, a thin gray beam (a small column indoors), drawn with the pins under the same world gate.
+  const navBeam = new NavWaypointOverlay(sceneManager.scene);
   const pinViewer = { x: 0, y: 0, z: 0 };
   const pinGateIn: PinWorldGateInput = { isDreamWeave: false, playerPinsOn: false, gameStarted: false, hasObjects: false, worldHiddenByPortalSpace: false, teleportBusy: false };
   const pinViewerTmp = new THREE.Vector3();
@@ -21936,7 +21954,9 @@ async function main() {
     const gate = pinWorldGate(g);
     const playerPinsOn = gate.playerPins;
     const questPin = gate.questPin ? activeQuestPin() : null;
-    if (!serverObjectManager || (!playerPinsOn && !questPin)) { pinBeams.clear(); return; }
+    const navStore = gate.questPin ? navSession?.store : undefined;
+    const navOn = !!navStore && navStore.state.kind === 'route';
+    if (!serverObjectManager || (!playerPinsOn && !questPin && !navOn)) { pinBeams.clear(); navBeam.clear(); return; }
     const selfMesh = serverObjectManager.getObject(aceCharGuid ?? myPlayerGuid ?? 0)?.mesh;
     if (selfMesh) {
       selfMesh.getWorldPosition(pinViewerTmp);
@@ -21944,7 +21964,14 @@ async function main() {
     } else { pinViewer.x = playerWorldX; pinViewer.y = playerFeetY; pinViewer.z = playerWorldZ; }
     const indoors = pinViewerIndoors(playerInDungeon, currentSurfaceCellId);
     pinBeams.update(playerPinsOn && store ? store.entries() : NO_PIN_ENTRIES, pinViewer, indoors, sceneManager.camera);
-    pinBeams.updateQuest(questPin, pinViewer, indoors, (playerInDungeon ? dungeonLandblockId : currentSurfaceCellId) >>> 0, sceneManager.camera);
+    const viewerCell = (playerInDungeon ? dungeonLandblockId : currentSurfaceCellId) >>> 0;
+    pinBeams.updateQuest(questPin, pinViewer, indoors, viewerCell, sceneManager.camera);
+    if (navOn) {
+      navBeam.update(
+        navStore!.state, navTargetOf(navStore!.activeIndicator(), store?.entries() ?? NO_PIN_ENTRIES, activeQuestPin()),
+        pinViewer, indoors, viewerCell, null, sceneManager.camera,
+      );
+    } else navBeam.clear();
   }
   // The map panel's pin icons follow the store (re-drawn only when its version changes).
   function updatePinMapIcons(): void { if (isDreamWeave()) gameUI.refreshPinMapIcons(); }
@@ -23184,12 +23211,21 @@ async function main() {
         pinRadarFeed.playerInDungeon = playerInDungeon; pinRadarFeed.dungeonLandblockId = dungeonLandblockId;
         pinRadarFeed.currentSurfaceCellId = currentSurfaceCellId;
         pinRadarFeed.questPin = activeQuestPin();
+        const navForRadar = navSession?.store;
+        if (navForRadar && navForRadar.state.kind === 'route') {
+          navRadarFeed.state = navForRadar.state;
+          navRadarFeed.target = navTargetOf(navForRadar.activeIndicator(), pinsSession?.store.entries() ?? NO_PIN_ENTRIES, pinRadarFeed.questPin ?? null);
+          pinRadarFeed.nav = navRadarFeed;
+        } else pinRadarFeed.nav = null;
         feedPinRadar(gameUI.hudState.radarDots, pinRadarFeed);
         if (isDreamWeave()) {
           const qNow = performance.now();
           const qRev = questTrackerStore.revision;
           const qPin = activeQuestPin();
-          if (questPinWatch.version !== questMapSig) { questMapSig = questPinWatch.version; questMapPinNow = questMapPin(qPin); refreshMapPins(); }
+          // An indoor quest pin has a map dot only while the viewer is in its landblock, so a landblock change redraws it too.
+          const qViewerCell = (playerInDungeon ? dungeonLandblockId : currentSurfaceCellId) >>> 0;
+          const qLbMoved = qPin !== null && qPin.mode === 'indoor' && (qViewerCell >>> 16) !== questMapLb;
+          if (questPinWatch.version !== questMapSig || qLbMoved) { questMapSig = questPinWatch.version; questMapLb = qViewerCell >>> 16; questMapPinNow = questMapPin(qPin, qViewerCell); refreshMapPins(); }
           questsPinsPanel.update(qNow, qRev, pinsSession?.store.version ?? 0, questsPinsBuild);
           questLogPanel.update(qNow, qRev, () => buildLogView(questTrackerStore.log, Date.now(), questTrackerStore.tracker ? (questTrackerStore.tracker.quest.hasQuest ? questTrackerStore.tracker.quest.questId : '') : undefined), questTrackerStore.disabled, questListSource, questTrackerStore.listStalled);
         }
