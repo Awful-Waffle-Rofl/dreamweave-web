@@ -82,7 +82,8 @@ export interface CensusFile {
 
 export const NOTES = [
   'counts are context, never cost (docs/perf-lab.md): they explain a CPU profile, they do not measure one.',
-  'objects = calls made inside renderer.renderBufferDirect for an object under a server-object root, or for the objbatch BatchedMesh; frame = everything else, including onBeforeRender hooks (three runs them before renderBufferDirect).',
+  'objects = calls made inside renderer.renderBufferDirect (outside the shadow pass) for an object under a server-object root, the local player, or the objbatch BatchedMesh; shadow = every call inside renderer.shadowMap.render (the caster passes, any object); frame = everything else, including onBeforeRender hooks (three runs them before renderBufferDirect).',
+  'BatchedMesh draws are submitted through the WEBGL_multi_draw extension object: its methods are wrapped too (extensionsWrapped in the result). One multiDraw call submits many sub-draws, so `draws` counts calls, not GPU draws.',
   'a frame is the span between two requestAnimationFrame callbacks of the census, so it holds one game frame only when the game draws once per rAF.',
 ];
 
@@ -130,15 +131,15 @@ export interface CensusOutcome { file: CensusFile | null; path: string | null; e
 export async function runCensus(opts: CensusOptions, deps: CensusDeps): Promise<CensusOutcome> {
   let scenario: PerfScenario;
   try { scenario = deps.loadScenario(opts.scenario); } catch (e) { deps.log(`[gl-census] ${(e as Error).message}`); return { file: null, path: null, exitCode: EXIT_USAGE }; }
-  let out: CensusOutcome = { file: null, path: null, exitCode: EXIT_PREFLIGHT_SKIP };
+  let out = null as { file: CensusFile; path: string } | null; // assigned inside the callback below
   const code = await deps.runLive(async () => {
     let session: Awaited<ReturnType<CensusDeps['openSession']>> | null = null;
     try {
       session = await deps.openSession(scenario);
       const went = await deps.goto(session.page, scenario);
-      if (!went.arrived || !went.report) { deps.log(`[gl-census] ${scenario.name}: the teleport never reached its target cell and position`); out = { file: null, path: null, exitCode: EXIT_REFUSED }; return EXIT_REFUSED; }
+      if (!went.arrived || !went.report) { deps.log(`[gl-census] ${scenario.name}: the teleport never reached its target cell and position`); return EXIT_REFUSED; }
       for (const c of went.report.checks.filter((x) => !x.ok)) deps.log(`[gl-census] pin FAIL ${c.pin}: want ${JSON.stringify(c.want)} got ${JSON.stringify(c.got)}`);
-      if (!went.report.held) { deps.log(`[gl-census] ${scenario.name}: a pin did not hold`); out = { file: null, path: null, exitCode: EXIT_REFUSED }; return EXIT_REFUSED; }
+      if (!went.report.held) { deps.log(`[gl-census] ${scenario.name}: a pin did not hold`); return EXIT_REFUSED; }
       const renderer = await readRenderer(session.page);
       deps.log(`[gl-census] renderer ${formatRenderer(renderer)}; recording ${opts.frames} frames`);
       const result = (await session.page.evaluate(glCensusTask(opts.frames))) as GlCensusResult;
@@ -148,13 +149,14 @@ export async function runCensus(opts: CensusOptions, deps: CensusDeps): Promise<
       const path = join(opts.outDir, `gl-census-${utcStamp(at)}.json`);
       writeFileSync(path, JSON.stringify(file, null, 2) + '\n');
       deps.log(`[gl-census] wrote ${path}`);
-      out = { file, path, exitCode: 0 };
+      out = { file, path };
       return 0;
     } finally {
       try { await session?.close(); } finally { await deps.closeOwnPages(); }
     }
   });
-  return { ...out, exitCode: code === out.exitCode ? out.exitCode : code, file: code === out.exitCode ? out.file : null };
+  // Only a body that returned 0 (the file was written) yields a file; a skip (10), an error (2) or a refusal (3) never does.
+  return { file: code === 0 ? out?.file ?? null : null, path: code === 0 ? out?.path ?? null : null, exitCode: code };
 }
 
 export async function main(argv: string[], deps?: CensusDeps): Promise<number> {
