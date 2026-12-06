@@ -10,7 +10,7 @@ export const SNAP_THRESHOLD_PX = 12;
 export const GUIDE_PX = 3;
 export const LAYOUT_VERSION = 1;
 export const LAYOUT_MAX_BYTES = 8192;
-export const SNAPPABLE_WINDOW_IDS: readonly number[] = [2, 3, 4, 5, 8, 9, 10, 11, 12, 13, 14, 15, 17];
+export const SNAPPABLE_WINDOW_IDS: readonly number[] = [2, 3, 4, 5, 8, 9, 10, 11, 12, 13, 14, 15, 17, 22];
 /** Window 9 is never a follow leader; a stored `to: 9` resolves as a missing leader. */
 export const NON_LEADER_WINDOW_IDS: readonly number[] = [9];
 

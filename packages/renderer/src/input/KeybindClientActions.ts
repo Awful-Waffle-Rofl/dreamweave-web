@@ -65,8 +65,8 @@ export const CLIENT_KEYBIND_ACTIONS: readonly KeybindAction[] = Object.freeze([
     desc: 'Shows or hides the quest tracker overlay (DreamWeave).',
   },
   {
-    id: QUEST_LOG_ACTION, cls: ActionClass.UI, name: 'Show/Hide quest log',
-    desc: 'Opens or closes the quest log (DreamWeave).',
+    id: QUEST_LOG_ACTION, cls: ActionClass.UI, name: 'Show/Hide quest list',
+    desc: 'Opens or closes the quest list (DreamWeave).',
   },
 ]);
 

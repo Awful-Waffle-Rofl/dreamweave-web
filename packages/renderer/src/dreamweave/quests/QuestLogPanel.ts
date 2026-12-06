@@ -1,16 +1,28 @@
 /**
- * DreamWeave quest tracker: the quest log window. A paged list (the server answers op 4 with one page of a fixed size),
- * with Random and prev/next in the header and a Track button per row. It holds no state: main.ts hands it a LogView
- * (questLogPanelModel.ts). Server text only ever reaches the DOM through textContent.
+ * DreamWeave quest tracker: the Quest List window (this file keeps its old name). Once the whole log has arrived
+ * (`store.fullLog`) it shows two tabs of grouped rows with a level filter and a search box (questListModel.ts); until then
+ * it shows "Loading quests...", and falls back to the old paged view (op 4, a LogView from questLogPanelModel.ts) if the
+ * whole log never comes. Server text only ever reaches the DOM through textContent.
  */
 import { clampWindowPosition } from '../../ui/FloatyWindowModel.js';
 import { ZLayer, zLayer } from '../../ui/ZIndexRegistry.js';
 import { LOG_EMPTY_TEXT, LOG_LOADING_TEXT, LOG_RETRY_TEXT, type LogRowView, type LogView } from './questLogPanelModel.js';
+import {
+  DEFAULT_LIST_PREFS, LIST_EMPTY_TEXT, LIST_LOADING_TEXT, buildListView, type ListPrefs, type ListRowView, type ListTab, type ListView,
+} from './questListModel.js';
+import type { LogEntry } from './questTracker.js';
 
 export const QUEST_LOG_ROOT_ID = 'dw-quest-log';
 const STYLE_ID = 'dw-quest-log-style';
 export const QUEST_LOG_REFRESH_MS = 1000;
 const WIDTH = 340;
+const MIN_W = 300;
+const MIN_H = 220;
+/** How long the whole-log request may stay unanswered before the paged page (if one arrived) is shown instead. */
+export const QUEST_LIST_WAIT_MS = 2500;
+
+/** What the list needs from the store: the whole log, the server clock, and the tracker's quest ('' none, undefined trust flags). */
+export interface ListSource { entries: readonly LogEntry[]; serverNowUnix: number; trackedId?: string }
 
 export interface QuestLogPanelDeps {
   /** Asks the server for a zero-based page; false when the request was not sent (rate limit, not subscribed). */
@@ -20,6 +32,15 @@ export interface QuestLogPanelDeps {
   loadPosition(): { x: number; y: number } | null;
   savePosition(p: { x: number; y: number }): void;
   isDisabled(): boolean;
+  /** Asks for the whole log (the result lands in the store); false when not sent. Absent: the panel pages with requestPage. */
+  requestList?(): boolean;
+  playerLevel?(): number;
+  loadPrefs?(): ListPrefs;
+  savePrefs?(p: ListPrefs): void;
+  loadSize?(): { w: number; h: number } | null;
+  saveSize?(s: { w: number; h: number }): void;
+  /** The snap framework's say on a resize (adjustResize); the window takes the rect it returns. */
+  adjustResize?(rect: { x: number; y: number; w: number; h: number }): { x: number; y: number; w: number; h: number };
 }
 
 function css(): string {
@@ -30,29 +51,57 @@ ${r}{position:fixed;left:50%;top:120px;margin-left:-${WIDTH / 2}px;width:${WIDTH
 ${r} .dwql-title{cursor:move;font-weight:600;color:#e4cc83;display:flex;justify-content:space-between}
 ${r} .dwql-x{cursor:pointer;color:#b9ae8a}
 ${r} .dwql-head{display:flex;gap:6px;align-items:center;justify-content:space-between}
-${r} .dwql-page{color:#b9ae8a;font-size:12px}
-${r} .dwql-list{display:flex;flex-direction:column;gap:4px;max-height:60vh;overflow-y:auto}
+${r} .dwql-page,${r} .dwql-level-head{color:#b9ae8a;font-size:12px}
+${r} .dwql-list,${r} .dwql-body{display:flex;flex-direction:column;gap:4px;max-height:60vh;overflow-y:auto}
+${r}.dwql-sized .dwql-body{max-height:none;flex:1;min-height:0}
 ${r} .dwql-row{display:flex;gap:6px;align-items:center;border-bottom:1px solid #2a2614;padding-bottom:4px}
+${r} .dwql-row.dwql-dim{opacity:.55}
 ${r} .dwql-info{flex:1;min-width:0}
 ${r} .dwql-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+${r} .dwql-name.dwql-tracked{color:#e4cc83}
 ${r} .dwql-sub{display:flex;gap:4px;flex-wrap:wrap;align-items:center;color:#b9ae8a;font-size:11px}
-${r} .dwql-badge{border:1px solid #c9a04a;border-radius:4px;padding:0 4px;color:#e4cc83}
+${r} .dwql-badge,${r} .dwql-chip{border:1px solid #c9a04a;border-radius:4px;padding:0 4px;color:#e4cc83}
+${r} .dwql-pill{border:1px solid #2a2614;border-radius:10px;padding:0 6px;font-size:11px;color:#b9ae8a;white-space:nowrap}
+${r} .dwql-pill.dwql-red{border-color:#8a3a30;background:rgba(138,58,48,.25);color:#e0958a}
+${r} .dwql-tracking{color:#e4cc83;font-size:12px;white-space:nowrap}
 ${r} .dwql-btn{background:#16140a;color:#e4cc83;border:1px solid #c9a04a;border-radius:6px;padding:3px 8px;font:inherit;font-size:12px;cursor:pointer}
 ${r} .dwql-btn:disabled{opacity:.4;cursor:default}
 ${r} .dwql-note{color:#b9ae8a;padding:6px 0}
+${r} .dwql-tabs{display:flex;gap:4px;border-bottom:1px solid #2a2614}
+${r} .dwql-tab{background:none;border:0;border-bottom:2px solid transparent;color:#b9ae8a;font:inherit;padding:3px 8px;cursor:pointer}
+${r} .dwql-tab.dwql-on{color:#e4cc83;border-bottom-color:#c9a04a}
+${r} .dwql-controls{display:flex;gap:8px;align-items:center}
+${r} .dwql-search{flex:1;min-width:0;background:#0f0e07;color:#e9e1c8;border:1px solid #2a2614;border-radius:4px;padding:2px 6px;font:inherit;font-size:12px;user-select:text}
+${r} .dwql-check{display:flex;gap:4px;align-items:center;color:#b9ae8a;font-size:12px;white-space:nowrap;cursor:pointer}
+${r} .dwql-group{margin-top:4px;color:#b9ae8a;font-size:11px;letter-spacing:.06em;text-transform:uppercase}
+${r} .dwql-grip{position:absolute;right:1px;bottom:1px;width:14px;height:14px;cursor:nwse-resize;
+  background:linear-gradient(135deg,transparent 50%,#c9a04a 50%,#c9a04a 58%,transparent 58%,transparent 72%,#c9a04a 72%,#c9a04a 80%,transparent 80%)}
 `;
 }
+
+type Mode = 'list' | 'loading' | 'paged';
+interface Shell { level: HTMLElement; tabs: Record<ListTab, HTMLButtonElement>; search: HTMLInputElement; hide: HTMLInputElement; body: HTMLElement }
 
 export class QuestLogPanel {
   private root: HTMLElement | null = null;
   private lastView: LogView | null = null;
   private lastRevision = -1;
   private lastDrawMs = -Infinity;
-  /** The page a request for which was dropped (rate limit, not subscribed yet); retried from update() until one is sent. */
-  private pendingPage: number | null = null;
+  /** A request (page or whole log) that was dropped (rate limit, not subscribed yet); retried from update() until one is sent. */
+  private pending: { kind: 'page'; page: number } | { kind: 'list' } | null = null;
   private lastRetryMs = -Infinity;
   /** What the window currently shows: an identical redraw is skipped, so the list's scroll, focus and hover survive a tick. */
   private lastSig = '';
+  private openedMs: number | null = null;
+  private mode: Mode | null = null;
+  private shell: Shell | null = null;
+  private lastSrc: ListSource | null = null;
+  private lastLevel = 0;
+  private prefs: ListPrefs = { ...DEFAULT_LIST_PREFS };
+  private showCompleted = false;
+  private search = '';
+  private listView: ListView | null = null;
+  private grip: HTMLElement | null = null;
 
   constructor(private readonly doc: Document, private readonly host: HTMLElement, private readonly deps: QuestLogPanelDeps) {}
 
@@ -70,135 +119,341 @@ export class QuestLogPanel {
     root.id = QUEST_LOG_ROOT_ID;
     root.style.zIndex = zLayer(ZLayer.PANEL_BASE);
     root.setAttribute('role', 'dialog');
-    root.setAttribute('aria-label', 'Quest log');
+    root.setAttribute('aria-label', 'Quest List');
+    const w = this.doc.defaultView;
+    const vw = w?.innerWidth ?? 1024;
+    const vh = w?.innerHeight ?? 768;
+    const size = this.deps.loadSize?.() ?? null;
+    let width = WIDTH;
+    if (size && Number.isFinite(size.w) && Number.isFinite(size.h)) {
+      width = Math.min(Math.max(MIN_W, size.w), vw);
+      root.style.width = `${width}px`;
+      root.style.height = `${Math.min(Math.max(MIN_H, size.h), vh)}px`;
+      root.classList.add('dwql-sized');
+      root.style.marginLeft = `-${Math.round(width / 2)}px`;
+    }
     const pos = this.deps.loadPosition();
     if (pos) {
-      const w = this.doc.defaultView;
-      const c = clampWindowPosition(pos.x, pos.y, WIDTH, 200, w?.innerWidth ?? 1024, w?.innerHeight ?? 768);
+      const c = clampWindowPosition(pos.x, pos.y, width, 200, vw, vh);
       root.style.left = `${c.x}px`; root.style.top = `${c.y}px`; root.style.marginLeft = '0';
     }
+    this.prefs = this.deps.loadPrefs?.() ?? { ...DEFAULT_LIST_PREFS };
+    this.showCompleted = false;
+    this.search = '';
     this.host.appendChild(root);
     this.root = root;
     this.lastRevision = -1;
     this.lastDrawMs = -Infinity;
     this.lastSig = '';
-    this.request(0);
+    this.mode = null;
+    this.shell = null;
+    this.openedMs = null;
+    this.waitedOut = false;
+    this.lastSrc = null;
+    this.listView = null;
+    this.requestInitial();
     this.render(this.lastView ?? { loaded: false, page: 0, pages: 0, pageText: '', hasPrev: false, hasNext: false, rows: [] });
   }
 
   close(): void {
     this.root?.remove();
     this.root = null;
-    this.pendingPage = null;
+    this.pending = null;
+    this.shell = null;
+    this.mode = null;
+    this.grip = null;
   }
 
   /** The world session ended: the window goes and the previous character's page is forgotten. */
   endSession(): void {
     this.close();
     this.lastView = null;
+    this.lastSrc = null;
+    this.listView = null;
     this.lastSig = '';
     this.lastRevision = -1;
+  }
+
+  private requestInitial(): void {
+    if (this.deps.requestList) {
+      const sent = this.deps.requestList();
+      this.pending = sent ? null : { kind: 'list' };
+    } else this.request(0);
+    if (this.pending === null) this.lastRetryMs = -Infinity;
   }
 
   /** Sends a page request; a dropped one is remembered and retried. */
   private request(page: number): void {
     const sent = this.deps.requestPage(page);
-    this.pendingPage = sent ? null : page;
+    this.pending = sent ? null : { kind: 'page', page };
     if (sent) this.lastRetryMs = -Infinity;
   }
 
   toggle(): void { if (this.root) this.close(); else this.open(); }
 
-  /** The per-frame hook: redraws when the store changed or a cooldown line is due its once-a-second refresh. Disabled closes it. */
-  update(nowMs: number, revision: number, build: () => LogView, disabled: boolean): void {
+  /**
+   * The per-frame hook: redraws when the store changed or a cooldown line is due its once-a-second refresh. Disabled closes it.
+   * `source` yields the whole log once it has arrived (null before); without it the window is the old paged one.
+   */
+  update(nowMs: number, revision: number, build: () => LogView, disabled: boolean, source?: () => ListSource | null): void {
     if (disabled) { this.close(); return; }
     if (!this.root) return;
-    if (this.pendingPage !== null) {
+    if (this.openedMs === null) this.openedMs = nowMs;
+    if (this.pending !== null) {
       if (this.lastRetryMs === -Infinity) this.lastRetryMs = nowMs; // the drop just happened: the first retry is a second away
       else if (nowMs - this.lastRetryMs >= QUEST_LOG_REFRESH_MS) {
         this.lastRetryMs = nowMs;
-        this.request(this.pendingPage);
+        if (this.pending.kind === 'list') this.requestInitial(); else this.request(this.pending.page);
         this.lastRevision = -1; // redraw: the retry line goes away once a request is out
       }
     }
-    const tick = this.lastView?.rows.some((r) => r.cooldownText !== null) === true && nowMs - this.lastDrawMs >= QUEST_LOG_REFRESH_MS;
-    if (revision === this.lastRevision && !tick) return;
+    const src = source ? source() : null;
+    const level = this.deps.playerLevel?.() ?? 0;
+    const levelMoved = level !== this.lastLevel;
+    const cooling = this.listView
+      ? this.listView.groups.some((g) => g.rows.some((r) => r.onCooldown))
+      : this.lastView?.rows.some((r) => r.cooldownText !== null) === true;
+    const tick = cooling && nowMs - this.lastDrawMs >= QUEST_LOG_REFRESH_MS;
+    const waited = this.mode === 'loading' && nowMs - this.openedMs >= QUEST_LIST_WAIT_MS;
+    if (revision === this.lastRevision && !tick && !levelMoved && !waited) return;
     this.lastRevision = revision;
     this.lastDrawMs = nowMs;
+    this.lastLevel = level;
+    this.lastSrc = src;
+    this.waitedOut = this.openedMs !== null && nowMs - this.openedMs >= QUEST_LIST_WAIT_MS;
     this.render(build());
   }
+
+  private waitedOut = false;
 
   render(view: LogView): void {
     this.lastView = view;
     const root = this.root;
     if (!root) return;
-    const sig = `${this.pendingPage !== null ? 1 : 0}${JSON.stringify(view)}`;
-    if (sig === this.lastSig) return;
-    this.lastSig = sig;
-    const d = this.doc;
-    const el = (tag: string, cls: string, text?: string): HTMLElement => {
-      const e = d.createElement(tag);
-      e.className = cls;
-      if (text !== undefined) e.textContent = text;
-      return e;
-    };
-    const btn = (label: string, fn: () => void, disabled = false): HTMLButtonElement => {
-      const b = d.createElement('button');
-      b.type = 'button';
-      b.className = 'dwql-btn';
-      b.textContent = label;
-      b.disabled = disabled;
-      b.addEventListener('click', fn);
-      return b;
-    };
+    const src = this.lastSrc;
+    const mode: Mode = src ? 'list' : (this.deps.requestList && !(this.waitedOut && view.loaded)) ? 'loading' : 'paged';
+    if (mode !== this.mode) { this.mode = mode; this.shell = null; this.lastSig = ''; }
+    if (mode === 'list') this.renderList(root, src!);
+    else this.renderPaged(root, view, mode);
+  }
 
-    const title = el('div', 'dwql-title');
-    const x = el('span', 'dwql-x', 'x');
+  private el(tag: string, cls: string, text?: string): HTMLElement {
+    const e = this.doc.createElement(tag);
+    e.className = cls;
+    if (text !== undefined) e.textContent = text;
+    return e;
+  }
+
+  private btn(label: string, fn: () => void, disabled = false): HTMLButtonElement {
+    const b = this.doc.createElement('button');
+    b.type = 'button';
+    b.className = 'dwql-btn';
+    b.textContent = label;
+    b.disabled = disabled;
+    b.addEventListener('click', fn);
+    return b;
+  }
+
+  private titleBar(): HTMLElement {
+    const title = this.el('div', 'dwql-title');
+    const x = this.el('span', 'dwql-x', 'x');
     x.title = 'Close';
     x.addEventListener('click', () => this.close());
-    title.append(el('span', 'dwql-title-text', 'Quest log'), x);
+    title.append(this.el('span', 'dwql-title-text', 'Quest List'), x);
     title.title = 'Drag to move';
     this.wireDrag(title);
+    return title;
+  }
 
-    const head = el('div', 'dwql-head');
-    const go = (page: number): void => { this.request(page); };
-    head.append(
-      btn('Random', () => this.deps.random()),
-      btn('Prev', () => go(Math.max(0, view.page - 1)), !view.loaded || !view.hasPrev),
-      el('span', 'dwql-page', view.pageText),
-      btn('Next', () => go(view.page + 1), !view.loaded || !view.hasNext),
-    );
-
-    const parts: HTMLElement[] = [title, head];
-    if (!view.loaded) parts.push(el('div', 'dwql-note', this.pendingPage !== null ? LOG_RETRY_TEXT : LOG_LOADING_TEXT));
-    else if (view.rows.length === 0) parts.push(el('div', 'dwql-note', LOG_EMPTY_TEXT));
-    else {
-      const list = el('div', 'dwql-list');
-      for (const r of view.rows) list.appendChild(this.buildRow(r, el, btn));
-      parts.push(list);
+  private gripEl(): HTMLElement {
+    if (!this.grip) {
+      this.grip = this.el('div', 'dwql-grip');
+      this.grip.title = 'Drag to resize';
+      this.wireResize(this.grip);
     }
+    return this.grip;
+  }
+
+  private renderPaged(root: HTMLElement, view: LogView, mode: Mode): void {
+    const sig = `${this.pending !== null ? 1 : 0}${mode}${JSON.stringify(view)}`;
+    if (sig === this.lastSig) return;
+    this.lastSig = sig;
+    const head = this.el('div', 'dwql-head');
+    const go = (page: number): void => { this.request(page); };
+    const parts: HTMLElement[] = [this.titleBar(), head];
+    if (mode === 'loading') {
+      head.append(this.btn('Random', () => this.deps.random()));
+      parts.push(this.el('div', 'dwql-note', this.pending !== null ? LOG_RETRY_TEXT : LIST_LOADING_TEXT));
+    } else {
+      head.append(
+        this.btn('Random', () => this.deps.random()),
+        this.btn('Prev', () => go(Math.max(0, view.page - 1)), !view.loaded || !view.hasPrev),
+        this.el('span', 'dwql-page', view.pageText),
+        this.btn('Next', () => go(view.page + 1), !view.loaded || !view.hasNext),
+      );
+      if (!view.loaded) parts.push(this.el('div', 'dwql-note', this.pending !== null ? LOG_RETRY_TEXT : LOG_LOADING_TEXT));
+      else if (view.rows.length === 0) parts.push(this.el('div', 'dwql-note', LOG_EMPTY_TEXT));
+      else {
+        const list = this.el('div', 'dwql-list');
+        for (const r of view.rows) list.appendChild(this.buildRow(r));
+        parts.push(list);
+      }
+    }
+    parts.push(this.gripEl());
     root.replaceChildren(...parts);
   }
 
-  private buildRow(
-    r: LogRowView, el: (tag: string, cls: string, text?: string) => HTMLElement, btn: (label: string, fn: () => void, disabled?: boolean) => HTMLButtonElement,
-  ): HTMLElement {
-    const row = el('div', 'dwql-row');
+  private buildRow(r: LogRowView): HTMLElement {
+    const row = this.el('div', 'dwql-row');
     row.dataset.questId = r.questId;
-    const info = el('div', 'dwql-info');
-    info.appendChild(el('div', 'dwql-name', r.title));
-    const sub = el('div', 'dwql-sub');
-    if (r.levelText) sub.appendChild(el('span', 'dwql-level', r.levelText));
-    for (const b of r.badges) sub.appendChild(el('span', 'dwql-badge', b));
-    if (r.cooldownText) sub.appendChild(el('span', 'dwql-cooldown', r.cooldownText));
+    const info = this.el('div', 'dwql-info');
+    info.appendChild(this.el('div', 'dwql-name', r.title));
+    const sub = this.el('div', 'dwql-sub');
+    if (r.levelText) sub.appendChild(this.el('span', 'dwql-level', r.levelText));
+    for (const b of r.badges) sub.appendChild(this.el('span', 'dwql-badge', b));
+    if (r.cooldownText) sub.appendChild(this.el('span', 'dwql-cooldown', r.cooldownText));
     info.appendChild(sub);
-    row.append(info, btn(r.canTrack ? 'Track' : 'Tracking', () => this.trackRow(r.questId), !r.canTrack));
+    row.append(info, this.btn(r.canTrack ? 'Track' : 'Tracking', () => this.trackRow(r.questId), !r.canTrack));
+    return row;
+  }
+
+  // ---- the list
+
+  private buildShell(root: HTMLElement): Shell {
+    const level = this.el('span', 'dwql-level-head');
+    const head = this.el('div', 'dwql-head');
+    head.append(level, this.btn('Random', () => this.deps.random()));
+    const mkTab = (t: ListTab): HTMLButtonElement => {
+      const b = this.doc.createElement('button');
+      b.type = 'button';
+      b.className = 'dwql-tab';
+      b.dataset.tab = t;
+      b.addEventListener('click', () => {
+        if (this.prefs.tab === t) return;
+        this.prefs = { ...this.prefs, tab: t };
+        this.deps.savePrefs?.({ ...this.prefs });
+        this.redrawList();
+      });
+      return b;
+    };
+    const tabs = { permanent: mkTab('permanent'), daily: mkTab('daily') };
+    const tabRow = this.el('div', 'dwql-tabs');
+    tabRow.append(tabs.permanent, tabs.daily);
+    const search = this.doc.createElement('input');
+    search.type = 'text';
+    search.className = 'dwql-search';
+    search.placeholder = 'Search quests';
+    search.addEventListener('input', () => { this.search = search.value; this.redrawList(); });
+    const hide = this.doc.createElement('input');
+    hide.type = 'checkbox';
+    hide.addEventListener('change', () => {
+      this.prefs = { ...this.prefs, hideAbove: hide.checked };
+      this.deps.savePrefs?.({ ...this.prefs });
+      this.redrawList();
+    });
+    const check = this.el('label', 'dwql-check');
+    check.append(hide, this.doc.createTextNode('Hide above my level'));
+    const controls = this.el('div', 'dwql-controls');
+    controls.append(search, check);
+    const body = this.el('div', 'dwql-body');
+    root.replaceChildren(this.titleBar(), head, tabRow, controls, body, this.gripEl());
+    return { level, tabs, search, hide, body };
+  }
+
+  private redrawList(): void {
+    if (this.root && this.lastSrc) { this.lastSig = ''; this.renderList(this.root, this.lastSrc); }
+  }
+
+  private renderList(root: HTMLElement, src: ListSource): void {
+    const lv = this.deps.playerLevel?.() ?? 0;
+    const view = buildListView(src.entries, {
+      playerLevel: lv, trackedId: src.trackedId, serverNowUnix: src.serverNowUnix, tab: this.prefs.tab,
+      hideAbove: this.prefs.hideAbove, showCompleted: this.showCompleted, search: this.search,
+    });
+    this.listView = view;
+    const sig = JSON.stringify([view, this.prefs.tab, this.prefs.hideAbove]);
+    if (sig === this.lastSig && this.shell) return;
+    this.lastSig = sig;
+    const sh = this.shell ?? (this.shell = this.buildShell(root));
+    sh.level.textContent = lv > 0 ? `Level ${lv}` : '';
+    sh.tabs.permanent.textContent = `Permanent  ${view.permanentCount}`;
+    sh.tabs.daily.textContent = `Daily  ${view.dailyCount}`;
+    for (const t of ['permanent', 'daily'] as const) sh.tabs[t].classList.toggle('dwql-on', this.prefs.tab === t);
+    sh.hide.checked = this.prefs.hideAbove;
+    const scroll = sh.body.scrollTop;
+    const nodes: HTMLElement[] = [];
+    for (const g of view.groups) {
+      nodes.push(this.el('div', 'dwql-group', `${g.label}  ${g.count}`));
+      for (const r of g.rows) nodes.push(this.buildListRow(r));
+    }
+    if (view.groups.length === 0 && view.completedCount === 0) nodes.push(this.el('div', 'dwql-note', LIST_EMPTY_TEXT));
+    if (view.completedCount > 0) {
+      const b = this.btn(this.showCompleted ? 'Hide completed' : `Show completed (${view.completedCount})`, () => {
+        this.showCompleted = !this.showCompleted;
+        this.redrawList();
+      });
+      b.className = 'dwql-btn dwql-completed-toggle';
+      nodes.push(b);
+    }
+    sh.body.replaceChildren(...nodes);
+    sh.body.scrollTop = scroll;
+  }
+
+  private buildListRow(r: ListRowView): HTMLElement {
+    const row = this.el('div', r.dim ? 'dwql-row dwql-dim' : 'dwql-row');
+    row.dataset.questId = r.questId;
+    const info = this.el('div', 'dwql-info');
+    const name = this.el('div', r.tracked ? 'dwql-name dwql-tracked' : 'dwql-name');
+    name.appendChild(this.doc.createTextNode(r.title));
+    info.appendChild(name);
+    const sub = this.el('div', 'dwql-sub');
+    if (r.exclusive) sub.appendChild(this.el('span', 'dwql-chip', 'Exclusive'));
+    sub.appendChild(this.el('span', 'dwql-subtext', r.subText));
+    info.appendChild(sub);
+    row.appendChild(info);
+    if (r.pillText) row.appendChild(this.el('span', r.pillRed ? 'dwql-pill dwql-red' : 'dwql-pill', r.pillText));
+    if (r.tracked) row.appendChild(this.el('span', 'dwql-tracking', 'Tracking'));
+    else if (r.canTrack) row.appendChild(this.btn('Track', () => this.trackRow(r.questId)));
     return row;
   }
 
   /** One request: the tracker's reply moves the Primary badge (main.ts passes the tracked quest into the view). */
   private trackRow(questId: string): void {
     this.deps.track(questId);
+  }
+
+  private wireResize(handle: HTMLElement): void {
+    handle.addEventListener('mousedown', (ev) => {
+      const root = this.root;
+      const w = this.doc.defaultView;
+      if (!root || !w) return;
+      const r = root.getBoundingClientRect();
+      const startX = ev.clientX;
+      const startY = ev.clientY;
+      let last = { w: Math.round(r.width), h: Math.round(r.height) };
+      const move = (m: MouseEvent): void => {
+        const nw = Math.min(Math.max(MIN_W, r.width + m.clientX - startX), Math.max(MIN_W, w.innerWidth - r.left));
+        const nh = Math.min(Math.max(MIN_H, r.height + m.clientY - startY), Math.max(MIN_H, w.innerHeight - r.top));
+        const at = this.deps.adjustResize?.({ x: Math.round(r.left), y: Math.round(r.top), w: Math.round(nw), h: Math.round(nh) })
+          ?? { x: r.left, y: r.top, w: nw, h: nh };
+        last = { w: Math.round(at.w), h: Math.round(at.h) };
+        root.style.left = `${r.left}px`; root.style.top = `${r.top}px`; root.style.marginLeft = '0';
+        root.style.width = `${last.w}px`;
+        root.style.height = `${last.h}px`;
+        root.classList.add('dwql-sized');
+      };
+      const up = (): void => {
+        w.removeEventListener('mousemove', move);
+        w.removeEventListener('mouseup', up);
+        this.deps.saveSize?.(last);
+        const b = root.getBoundingClientRect();
+        this.deps.savePosition({ x: Math.round(b.left), y: Math.round(b.top) });
+      };
+      w.addEventListener('mousemove', move);
+      w.addEventListener('mouseup', up);
+      ev.preventDefault();
+      ev.stopPropagation();
+    });
   }
 
   private wireDrag(handle: HTMLElement): void {
