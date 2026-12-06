@@ -12,6 +12,8 @@ import { PinOp, type PinRequestArgs } from '../pins/pinWire.js';
 import { PINS_OFF_TEXT, pinSelectedTarget, type PinsPanelRow } from '../pins/pinsPanelModel.js';
 import type { WindowSnapHooks } from '../ui/snap/snapController.js';
 import { placePanel, wireSnapPanelDrag } from '../ui/snap/snapPanelDrag.js';
+import type { ChatOpacityOptions } from '../../ui/FloatyChatModel.js';
+import { WindowOpacity } from '../ui/windowOpacity.js';
 import type { QuestStarted } from './questTracker.js';
 import {
   TRACKER_COMPLETE_TEXT, TRACKER_EMPTY_TEXT, TRACKER_GUIDE_MISSING_TEXT, TRACKER_MARK_COMPLETE_TEXT, TRACKER_MARK_STEP_TEXT, TRACKER_UNMARK_STEP_TEXT,
@@ -81,6 +83,8 @@ export interface QuestsPinsDeps {
   snapHooks?(): WindowSnapHooks | null;
   /** The Quests HUD icon is wanted exactly while the window is closed. */
   onIconVisible?(visible: boolean): void;
+  /** The shared window-opacity options (the two chat opacity options, present once set). Absent: fully opaque. */
+  windowOpacity?(): ChatOpacityOptions;
 }
 
 function css(): string {
@@ -163,6 +167,7 @@ ${t} .dwqp-x{flex:none;cursor:pointer;color:#b9ae8a;width:16px;text-align:center
 
 export class QuestsPinsPanel {
   private root: HTMLElement | null = null;
+  private opacity: WindowOpacity | null = null;
   private toastEl: HTMLElement | null = null;
   private toastKey = '';
   private ui: QpUiState = { ...DEFAULT_QP_UI };
@@ -231,6 +236,16 @@ export class QuestsPinsPanel {
     this.lastIcon = want;
     this.deps.onIconVisible?.(want);
   }
+  /** The window-opacity options changed (a slider moved): repaint the background in place. */
+  refreshOpacity(): void { this.opacity?.apply(); }
+  /** True while the window is wanted (not closed by the player): the UI Options checkbox reads this. */
+  get wanted(): boolean { return !this.uiState.closed; }
+  /** The UI Options checkbox: ticking opens the window, unticking closes it as the player's choice. */
+  setWanted(on: boolean): void {
+    if (on) this.reopen();
+    else if (this.root) this.userClose();
+    else this.setUi({ closed: true });
+  }
   private redraw(): void { if (this.lastInput) this.render(this.lastInput); }
 
   // ---- open / close
@@ -267,6 +282,8 @@ export class QuestsPinsPanel {
     root.addEventListener('keydown', (e) => { if (isKeyboardField(e.target as Element | null)) e.stopPropagation(); });
     this.host.appendChild(root);
     this.root = root;
+    // Background alpha only (text, buttons and the toast stay opaque); hover and focus pick the active value.
+    this.opacity = new WindowOpacity(root, (engaged) => questsPinsBackgroundAlpha(this.deps.windowOpacity?.() ?? {}, engaged));
     this.lastRevision = -1;
     this.lastPinVersion = -1;
     this.lastDrawMs = -Infinity;
@@ -280,6 +297,7 @@ export class QuestsPinsPanel {
   close(): void {
     this.root?.remove();
     this.root = null;
+    this.opacity = null;
     this.renaming = false;
     this.renameInput = null;
     this.cancelRename = null;
@@ -379,10 +397,9 @@ export class QuestsPinsPanel {
     if (this.renaming) return; // a pin label is being typed: nothing redraws under the cursor
     const view = this.effectiveView(input.tracker);
     const just = this.justStarted(view);
-    const sig = JSON.stringify([this.ui, this.pinHiddenNow, this.doneBusy, input, just, questsPinsBackgroundAlpha(), this.trackBusy(), this.confirmClearAll]);
+    const sig = JSON.stringify([this.ui, this.pinHiddenNow, this.doneBusy, input, just, this.trackBusy(), this.confirmClearAll]);
     if (sig === this.lastSig) { this.syncStepButtons(); return; } // the busy flag is not in the sig of the buttons: flip disabled in place
     this.lastSig = sig;
-    root.style.background = `rgba(22,20,10,${questsPinsBackgroundAlpha()})`;
     const parts: HTMLElement[] = [this.buildTitle(view)];
     let prevSteps = 0;
     let prevBody = 0;

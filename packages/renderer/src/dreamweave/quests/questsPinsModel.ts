@@ -5,6 +5,8 @@
  * notices, the saved window choices and the window's size limits. Server text only ever reaches the DOM through textContent.
  */
 import { QUEST_PIN_COLOR } from './questPin.js';
+import type { ChatOpacityOptions } from '../../ui/FloatyChatModel.js';
+import { windowBackgroundAlpha } from '../ui/windowOpacity.js';
 import type { QuestKind, QuestReward, QuestStarted } from './questTracker.js';
 import type { TrackerRowView, TrackerView } from './questTrackerPanelModel.js';
 import type { PinsPanelRow } from '../pins/pinsPanelModel.js';
@@ -14,6 +16,10 @@ export const QP_EMPTY_TEXT = 'No quest tracked';
 export const QP_NO_MARKER_TEXT = 'No marker for this step';
 export const QP_REWARD_PENDING_TEXT = 'Working out the reward...';
 export const QP_REWARD_UNKNOWN_TEXT = 'Reward not listed - see the wiki';
+/** The UI Options checkbox for the window: its options key, label and muted keybind hint. */
+export const QP_OPTION_KEY = 'dwQuestsPinsWindow';
+export const QP_OPTION_LABEL = 'Show Quests & Pins window';
+export const QP_OPTION_HINT = '(Ctrl+K)';
 export const QP_HIDE_STEPS_TEXT = 'Hide steps';
 /** The separator in the collapsed title: a middle dot with two spaces each side. */
 export const QP_TITLE_SEP = '  ·  ';
@@ -27,8 +33,11 @@ export const QP_TOAST_MS = 12000;
 /** A redraw at most this often when nothing changed (cooldown countdown, pin distances). */
 export const QP_REFRESH_MS = 1000;
 
-/** The window background's alpha. One function, so the shared window-opacity setting plugs in here and nowhere else. */
-export function questsPinsBackgroundAlpha(): number { return 1; }
+/**
+ * The window background's alpha. One function, so the shared window-opacity setting plugs in here and nowhere else: the two
+ * chat opacity options (inactive off the window, active on hover or focus); fully opaque while neither option is set.
+ */
+export function questsPinsBackgroundAlpha(opts: ChatOpacityOptions, engaged: boolean): number { return windowBackgroundAlpha(opts, engaged); }
 
 // ---------------------------------------------------------------- size
 

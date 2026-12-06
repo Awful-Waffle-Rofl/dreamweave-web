@@ -9871,6 +9871,7 @@ async function main() {
     loadPrefs: () => { try { return parseListPrefs(pageStorage('local').getItem(`dw-quest-list-prefs:${pinsPanelScope}`)); } catch { return parseListPrefs(null); } },
     savePrefs: (p) => { try { pageStorage('local').setItem(`dw-quest-list-prefs:${pinsPanelScope}`, JSON.stringify(p)); } catch { /* storage disabled: the choice lasts the session */ } },
     isDisabled: () => questTrackerStore.disabled,
+    windowOpacity: () => gameUI.windowOpacityOptions(),
   });
   // The Quests & Pins window (window id 21): the tracked quest and the map indicators in one window. Its geometry (position and size
   // together) and choices are saved per character; the Quests HUD icon is shown only while the window is closed.
@@ -9901,8 +9902,12 @@ async function main() {
     placeFor: (w, h) => gameUI.windowSnap?.placeFor(QUEST_TRACKER_WINDOW_ID, w, h) ?? null,
     adjustResize: (r) => gameUI.windowSnap?.adjustResize(QUEST_TRACKER_WINDOW_ID, r) ?? r,
     snapHooks: () => gameUI.windowSnap,
-    onIconVisible: (v) => { if (questsIcon) setQuestsIconVisible(questsIcon, v); },
+    onIconVisible: (v) => { if (questsIcon) setQuestsIconVisible(questsIcon, v); gameUI.questsPinsWindowChanged(!v); },
+    windowOpacity: () => gameUI.windowOpacityOptions(),
   });
+  // The UI Options checkbox is this window's open/closed state; a slider move repaints both quest windows' backgrounds.
+  if (isDreamWeave()) gameUI.setQuestsPinsWindowControl({ get wanted() { return questsPinsPanel.wanted; }, setWanted: (on) => questsPinsPanel.setWanted(on) });
+  gameUI.onWindowOpacityChanged = () => { questsPinsPanel.refreshOpacity(); questLogPanel.refreshOpacity(); };
   // Both standalone panels take part in window snapping (GameUI only knows the windows it is told about).
   gameUI.registerSnapPagePanel(QUEST_TRACKER_WINDOW_ID, () => document.getElementById(QUESTS_PINS_ROOT_ID));
   gameUI.registerSnapPagePanel(QUEST_LOG_WINDOW_ID, () => document.getElementById(QUEST_LOG_ROOT_ID));

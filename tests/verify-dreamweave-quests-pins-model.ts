@@ -215,8 +215,9 @@ describe('saved choices, size and opacity', () => {
     expect(clampQpSize(Number.NaN, Number.NaN, 1920, 1080)).toEqual({ w: 340, h: 140 });
     expect(clampQpSize(450, 200, 400, 600).w).toBe(400);
   });
-  it('the background alpha comes from one function and is opaque for now', () => {
-    expect(questsPinsBackgroundAlpha()).toBe(1);
+  it('the background alpha comes from one function and is opaque while the opacity options are absent', () => {
+    expect(questsPinsBackgroundAlpha({}, false)).toBe(1);
+    expect(questsPinsBackgroundAlpha({}, true)).toBe(1);
   });
   it('the legacy tracker position is dropped once per character and a size survives; a later position is the new window\'s own', () => {
     const store = new Map<string, string>();

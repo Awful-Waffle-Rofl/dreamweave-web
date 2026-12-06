@@ -8,6 +8,8 @@ import { clampWindowPosition } from '../../ui/FloatyWindowModel.js';
 import { ZLayer, zLayer } from '../../ui/ZIndexRegistry.js';
 import type { WindowSnapHooks } from '../ui/snap/snapController.js';
 import { placePanel, wireSnapPanelDrag } from '../ui/snap/snapPanelDrag.js';
+import type { ChatOpacityOptions } from '../../ui/FloatyChatModel.js';
+import { WindowOpacity, windowBackgroundAlpha } from '../ui/windowOpacity.js';
 import { LOG_EMPTY_TEXT, LOG_LOADING_TEXT, LOG_RETRY_TEXT, type LogRowView, type LogView } from './questLogPanelModel.js';
 import {
   DEFAULT_LIST_PREFS, LIST_EMPTY_TEXT, LIST_LOADING_TEXT, LIST_STALLED_TEXT, buildListView, type ListPrefs, type ListRowView, type ListTab, type ListView,
@@ -47,6 +49,8 @@ export interface QuestLogPanelDeps {
   snapHooks?(): WindowSnapHooks | null;
   /** Where the snap layout puts this window at this size, or null when it has no layout entry. Read once, when the window opens. */
   placeFor?(w: number, h: number): { x: number; y: number } | null;
+  /** The shared window-opacity options (the two chat opacity options, present once set). Absent: fully opaque. */
+  windowOpacity?(): ChatOpacityOptions;
 }
 
 function css(): string {
@@ -108,10 +112,14 @@ export class QuestLogPanel {
   private search = '';
   private listView: ListView | null = null;
   private grip: HTMLElement | null = null;
+  private opacity: WindowOpacity | null = null;
 
   constructor(private readonly doc: Document, private readonly host: HTMLElement, private readonly deps: QuestLogPanelDeps) {}
 
   get isOpen(): boolean { return this.root !== null; }
+
+  /** The window-opacity options changed (a slider moved): repaint the background in place. */
+  refreshOpacity(): void { this.opacity?.apply(); }
 
   open(): void {
     if (this.root || this.deps.isDisabled()) return;
@@ -148,6 +156,8 @@ export class QuestLogPanel {
     this.search = '';
     this.host.appendChild(root);
     this.root = root;
+    // Background alpha only (text, buttons and borders stay opaque); hover and focus pick the active value.
+    this.opacity = new WindowOpacity(root, (engaged) => windowBackgroundAlpha(this.deps.windowOpacity?.() ?? {}, engaged));
     this.lastRevision = -1;
     this.lastDrawMs = -Infinity;
     this.lastSig = '';
@@ -167,6 +177,7 @@ export class QuestLogPanel {
   close(): void {
     this.root?.remove();
     this.root = null;
+    this.opacity = null;
     this.pending = null;
     this.shell = null;
     this.mode = null;
