@@ -19,8 +19,18 @@ describe('stamps model', () => {
       'Pickup speed cap +0.25', 'Market listings +1000', 'A mystery boon',
     ])).toEqual(['Mule capacity +200', 'Buff duration +10%', 'Pickup speed cap +0.50', 'Market listings +1,000', 'A mystery boon']);
   });
-  it('treats a trailing unit word as part of the pattern but shows only the number', () => {
-    expect(aggregateRewards(['Mule capacity +100 entries', 'Mule capacity +100 entries'])).toEqual(['Mule capacity +200']);
+  it('keeps a label with trailing text verbatim', () => {
+    expect(aggregateRewards(['Mule capacity +100 entries', 'Mule capacity +100 entries'])).toEqual(['Mule capacity +100 entries', 'Mule capacity +100 entries']);
+  });
+  it('splits compound labels and pins the real ladder totals at 5000', () => {
+    // Labels copied from ACE Content/quest-stamps/milestones.json (non-gem rows, in ladder order).
+    const labels = [
+      'Mule capacity +100', 'Market listings +5', 'Buff duration +5%', 'Mule capacity +100', 'Pickup speed cap +0.25',
+      'Market listings +5', 'Buff duration +5%', 'Buff duration +5%', 'Mule capacity +100', 'Market listings +5',
+      'Pickup speed cap +0.25, Buff duration +5%', 'Market listings +5', 'Mule capacity +100', 'Market listings +5',
+      'Buff duration +10%', 'Pickup speed cap +0.25', 'Mule capacity +100, Market listings +5', 'Mule capacity +100',
+    ];
+    expect(aggregateRewards(labels)).toEqual(['Mule capacity +600', 'Market listings +30', 'Buff duration +30%', 'Pickup speed cap +0.75']);
   });
   it('next rung uses highWater and the previous rung', () => {
     const v = buildStampsView(state([row(100, 'A +1', { reached: true }), row(400, 'Mule capacity +100'), row(900, 'B +1')], { highWater: 250 }));
@@ -52,6 +62,14 @@ describe('stamps model', () => {
     expect(one.waitingText).toBe('1 portal gem waiting at Deed-Counter Watari Jun');
     expect(buildStampsView(state([g(100, false), g(200, false)])).waitingText).toBe('2 portal gems waiting at Deed-Counter Watari Jun');
     expect(buildStampsView(state([g(100, true)])).waitingText).toBeNull();
+  });
+  it('waiting counts only gems the account total can claim', () => {
+    const g = row(250, 'Portal gem: X', { reached: true, gem: true });
+    expect(buildStampsView(state([g], { accountTotal: 200, highWater: 250 })).waitingText).toBeNull();
+    expect(buildStampsView(state([g], { accountTotal: 250, highWater: 250 })).waitingText).toBe('1 portal gem waiting at Deed-Counter Watari Jun');
+    const g2 = row(100, 'Portal gem: Y', { reached: true, gem: true });
+    expect(buildStampsView(state([g2, g], { accountTotal: 200, highWater: 250 })).waiting).toBe(1);
+    expect(buildStampsView(state([g], { accountTotal: 200, highWater: 250 })).rewards).toEqual(['Portal gems  0 of 1 claimed']);
   });
   it('disabled shows no body data', () => {
     const v = buildStampsView(state([row(100, 'A +1', { reached: true })], { enabled: false }));

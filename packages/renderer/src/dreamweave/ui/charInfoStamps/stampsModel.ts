@@ -55,7 +55,7 @@ export function groupDigits(n: number): string {
   return neg ? `-${out}` : out;
 }
 
-const LABEL_RE = /^(.+?)\s*\+(\d+(?:\.\d+)?)(%?)(?:\s+\S.*)?$/;
+const LABEL_RE = /^(.+?)\s*\+(\d+(?:\.\d+)?)(%?)$/;
 
 interface Agg { name: string; unit: string; sum: number; decimals: boolean }
 
@@ -72,7 +72,8 @@ function formatAmount(a: Agg): string {
 export function aggregateRewards(labels: string[]): string[] {
   const order: Array<Agg | string> = [];
   const byKey = new Map<string, Agg>();
-  for (const label of labels) {
+  // A ladder row can carry several rewards ("Pickup speed cap +0.25, Buff duration +5%"): each part counts on its own.
+  for (const label of labels.flatMap((l) => l.split(/,\s*/))) {
     const m = LABEL_RE.exec(label.trim());
     if (!m) { order.push(label); continue; }
     const key = `${m[1]}\u0000${m[3]}`;
@@ -112,7 +113,8 @@ export function buildStampsView(s: StampsState): StampsView {
   base.rewards = aggregateRewards(reached.filter((r) => !r.gem).map((r) => r.label));
   const gems = reached.filter((r) => r.gem);
   if (gems.length > 0) base.rewards.push(`Portal gems  ${gems.filter((r) => r.gemClaimed).length} of ${gems.length} claimed`);
-  base.waiting = gems.filter((r) => !r.gemClaimed).length;
+  // The server lets a gem be claimed only while the account total itself (not the high-water mark) covers the rung.
+  base.waiting = gems.filter((r) => !r.gemClaimed && s.accountTotal >= r.threshold).length;
   if (base.waiting > 0) {
     base.waitingText = `${base.waiting} portal ${base.waiting === 1 ? 'gem' : 'gems'} waiting at ${STAMPS_WAITING_PLACE}`;
   }

@@ -27,6 +27,8 @@ export function mountStampsSection(deps: StampsSectionDeps): StampsSectionHandle
   root.dataset.charInfoStamps = '1';
   Object.assign(root.style, { width: `${deps.width}px`, boxSizing: 'border-box', paddingBottom: '8px', fontFamily: 'Inter, sans-serif', fontSize: '13px' });
   let disposed = false;
+  let drawn: StampsState | null | undefined; // what the last redraw showed; undefined before the first
+  let drawnOpen = open;
 
   const div = (css: Partial<CSSStyleDeclaration>, text?: string): HTMLElement => {
     const d = doc.createElement('div');
@@ -116,10 +118,12 @@ export function mountStampsSection(deps: StampsSectionDeps): StampsSectionHandle
     return box;
   };
 
-  const render = (): void => {
+  const render = (force = true): void => {
     if (disposed) return;
-    root.textContent = '';
     const s = deps.stamps();
+    if (!force && s === drawn && open === drawnOpen) return; // a tracker or log message: keep the ladder's scroll and any selection
+    drawn = s; drawnOpen = open;
+    root.textContent = '';
     root.style.display = s ? 'block' : 'none';
     if (!s) return;
     const head = doc.createElement('button');
@@ -138,6 +142,6 @@ export function mountStampsSection(deps: StampsSectionDeps): StampsSectionHandle
     if (open) root.appendChild(body(buildStampsView(s)));
   };
   render();
-  const off = deps.subscribe(render);
-  return { el: root, refresh: render, dispose: () => { disposed = true; off(); } };
+  const off = deps.subscribe(() => render(false));
+  return { el: root, refresh: () => render(true), dispose: () => { disposed = true; off(); } };
 }

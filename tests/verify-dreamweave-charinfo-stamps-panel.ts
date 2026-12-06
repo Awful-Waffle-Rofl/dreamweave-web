@@ -57,6 +57,21 @@ describe('Quest Stamps section', () => {
     expect(q(h.el, '[data-stamps-stat]')).toBeNull();
   });
 
+  it('a store change that leaves the stamps alone does not redraw (ladder scroll survives)', () => {
+    const store = new QuestTrackerStore(() => 0);
+    const m = msg();
+    if (!m.ok) throw new Error('golden did not parse');
+    store.apply(m.msg);
+    const h = mount(store);
+    const ladder = q(h.el, '[data-stamps-ladder]')!;
+    ladder.scrollTop = 17;
+    store.setListStalled(true); // any store change notifies listeners without touching the stamps
+    expect(q(h.el, '[data-stamps-ladder]')).toBe(ladder);
+    store.apply(m.msg); // a new kind 4 does redraw
+    expect(q(h.el, '[data-stamps-ladder]')).not.toBe(ladder);
+    h.dispose();
+  });
+
   it('folds from the header button', () => {
     const store = new QuestTrackerStore(() => 0);
     const m = msg();
