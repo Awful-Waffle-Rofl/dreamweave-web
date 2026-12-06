@@ -73,7 +73,7 @@ export class DebuffStore {
     if (changed) this._version++;
   }
 
-  /** The internal array, wire order (newest last); not a copy. */
+  /** The internal array, wire order = the creature's enchantment-registry order (usually oldest first, not guaranteed; the last listed is rightmost); not a copy. */
   entriesOf(guid: number): readonly DebuffSlot[] { return this.map.get(guid >>> 0) ?? NONE; }
 
   guids(): IterableIterator<number> { return this.map.keys(); }

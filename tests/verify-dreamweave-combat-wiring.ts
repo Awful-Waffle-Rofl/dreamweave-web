@@ -51,6 +51,7 @@ function make(): Harness {
     isFirstPerson: () => false,
     selfPos: (out) => { out.x = 0; out.y = 0; out.z = 0; return true; },
     anchorOf: (guid, out) => { const p = pos.get(guid); if (!p) return false; out.x = p.x; out.y = p.y; out.z = p.z; return true; },
+    originOf: (guid, out) => { const p = pos.get(guid); if (!p) return false; out.x = p.x; out.y = p.y; out.z = p.z; return true; },
     iconUrl: (id) => `icon-${id}.png`,
     send: (b) => { sent.push(b); },
     log: (t) => { logs.push(t); },
@@ -213,6 +214,30 @@ describe('CombatOverlayWiring', () => {
     h.wiring.frame(300);
     expect(rows().filter((r) => r.style.display !== 'none')).toHaveLength(0);
     expect(numbers().filter((r) => r.style.display !== 'none')).toHaveLength(0);
+  });
+
+  it('DeleteObject with a signed guid drops the unsigned creature\'s numbers', () => {
+    h.objects.push({ guid: 0x80000001, name: 'Wisp', itemType: CREATURE, x: 0, y: 0, z: -8 });
+    h.pos.set(0x80000001, { x: 0, y: 0, z: -8 });
+    h.state.selected = 0x80000001;
+    h.wiring.onAttacker({ defenderName: 'Wisp', damage: 3, critical: false });
+    h.wiring.frame(0);
+    expect(numbers().filter((r) => r.style.display !== 'none')).toHaveLength(1);
+    h.wiring.onObjectDeleted(0x80000001 | 0);
+    h.wiring.frame(300);
+    expect(numbers().filter((r) => r.style.display !== 'none')).toHaveLength(0);
+  });
+
+  it('active is false only with both toggles off', () => {
+    expect(h.wiring.active).toBe(true);
+    h.wiring.dispose();
+    setDebuffIconsEnabled(false);
+    h = make();
+    expect(h.wiring.active).toBe(true);
+    setCombatTextEnabled(false);
+    expect(h.wiring.active).toBe(false);
+    setDebuffIconsEnabled(true);
+    expect(h.wiring.active).toBe(true);
   });
 
   it('Disabled clears rows; a later Snapshot shows them again', () => {

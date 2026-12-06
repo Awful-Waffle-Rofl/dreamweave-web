@@ -19,13 +19,11 @@ export const DEBUFF_FEED_VERSION = 1;
 const HEADER_BYTES = 12;
 const ENTRY_HEAD_BYTES = 6;
 const SPELL_BYTES = 8;
-const MAX_ENTRIES = 4096;
-const MAX_SPELLS = 256;
 
 export type DebuffUpdateKind = 'snapshot' | 'delta' | 'disabled';
 export interface DebuffWireEntry { guid: number; spells: { spellId: number; remainingSeconds: number }[] }
 export interface DebuffUpdate { version: 1; kind: DebuffUpdateKind; entries: DebuffWireEntry[] }
-export type DebuffParseErrorReason = 'too_short' | 'version' | 'kind' | 'count' | 'truncated' | 'entry';
+export type DebuffParseErrorReason = 'too_short' | 'version' | 'kind' | 'truncated' | 'entry';
 export type DebuffParse = { ok: true; msg: DebuffUpdate } | { ok: false; error: { reason: DebuffParseErrorReason; detail: string } };
 
 const KINDS: DebuffUpdateKind[] = ['snapshot', 'delta', 'disabled'];
@@ -65,7 +63,8 @@ function parse(bytes: Uint8Array): DebuffParse {
   if (!kind) return bad('kind', `unknown kind ${dv.getUint8(4)}`);
   if (kind === 'disabled') return { ok: true, msg: { version: 1, kind, entries: [] } };
   const count = dv.getUint32(8, true);
-  if (count > MAX_ENTRIES) return bad('count', `count ${count} exceeds ${MAX_ENTRIES}`);
+  // No cap on count or n: the contract states none (the sender's 256 entries per message is its own rule). A huge
+  // count cannot allocate ahead of the bytes, because each entry is only built after its bytes are checked present.
 
   const entries: DebuffWireEntry[] = [];
   let pos = HEADER_BYTES;
@@ -73,7 +72,6 @@ function parse(bytes: Uint8Array): DebuffParse {
     if (pos + ENTRY_HEAD_BYTES > bytes.length) return bad('truncated', `entry ${i}: missing guid or spell count`);
     const guid = dv.getUint32(pos, true) >>> 0;
     const n = dv.getUint16(pos + 4, true);
-    if (n > MAX_SPELLS) return bad('entry', `entry ${i}: ${n} spells exceeds ${MAX_SPELLS}`);
     pos += ENTRY_HEAD_BYTES;
     if (pos + n * SPELL_BYTES > bytes.length) return bad('truncated', `entry ${i}: needs ${n * SPELL_BYTES} spell bytes, ${bytes.length - pos} remain`);
     const spells: DebuffWireEntry['spells'] = [];

@@ -21727,8 +21727,8 @@ async function main() {
       selfGuid: combatSelfGuid,
       selectedGuid: () => selectedObjectId(),
       isFirstPerson: () => cameraController.isFirstPerson,
-      // The player's feet in the render world, the same frame as every object origin anchorOf and namedObjects read. The
-      // 35 m row gate measures from here to a head anchor, which sits a head's height above that creature's feet.
+      // The player's feet in the render world, the same frame as every object origin originOf and namedObjects read. The
+      // 35 m row gate measures from here to the creature's origin (originOf), like the Nametags range rule.
       selfPos: (out) => { out.x = playerWorldX; out.y = playerFeetY; out.z = playerWorldZ; return true; },
       // The head anchor: the object's origin plus the nametag height rule (headLiftM, with heritage) plus the stack of
       // the nametag shown over it, exactly as the quest markers add it (nametagStack). The player's own model sits at
@@ -21762,6 +21762,20 @@ async function main() {
         out.x = combatTmp.x;
         out.y = combatTmp.y + headLiftM(physicsHeight, drawnHeight, heritage) + nametagStack;
         out.z = combatTmp.z;
+        return true;
+      },
+      // The object's origin, what the 35 m row gate measures (Nametags.ts range rule: origin to origin). Visibility is
+      // anchorOf's gate; this only supplies the position, allocation-free.
+      originOf: (guid, out) => {
+        if (guid === combatSelfGuid()) {
+          if (!playerModel) return false;
+          out.x = playerModel.position.x; out.y = playerModel.position.y; out.z = playerModel.position.z;
+          return true;
+        }
+        const m = serverObjectManager?.getObject(guid)?.mesh;
+        if (!m) return false;
+        m.getWorldPosition(combatTmp);
+        out.x = combatTmp.x; out.y = combatTmp.y; out.z = combatTmp.z;
         return true;
       },
       iconUrl: (id) => gameUI.getSpellIconURL(id),
@@ -23102,7 +23116,7 @@ async function main() {
       // is the clock the wiring's own now() reads (workStart), not the rAF `now`. Its time lands in the hud phase.
       // The projection needs current camera matrices, and the render that normally refreshes them runs after this: refresh
       // them here (cheap, no allocation) rather than rely on an unrelated call (the particle viewer lookup) having done it.
-      if (draw && isDreamWeave() && combatOverlay) { sceneManager.camera.updateMatrixWorld(); combatOverlay.frame(workStart); }
+      if (draw && isDreamWeave() && combatOverlay?.active) { sceneManager.camera.updateMatrixWorld(); combatOverlay.frame(workStart); }
 
       // Render HUD DOM updates. The radar's draw inside it is marked into the radar bucket (the hook is set only for this call:
       // updateHUD also runs between frames, where a mark would charge the idle time to a phase).

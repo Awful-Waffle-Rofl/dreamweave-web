@@ -36,21 +36,29 @@ export function readCombatOverlayToggles(): CombatOverlayToggles {
 
 const listeners = new Set<(t: CombatOverlayToggles) => void>();
 
+/** Set only while the store cannot hold a write: the page's current toggles, so the next setter builds on them, not on the stored defaults. */
+let unpersisted: CombatOverlayToggles | null = null;
+
+const currentToggles = (): CombatOverlayToggles => unpersisted ?? readCombatOverlayToggles();
+
 function storeAndNotify(t: CombatOverlayToggles): void {
   try {
-    browserStorage()?.setItem(COMBAT_OVERLAY_STORE_KEY, JSON.stringify({ v: 1, debuffIcons: t.debuffIcons, combatText: t.combatText }));
-  } catch { /* storage blocked: the change holds for this page only */ }
+    const s = browserStorage();
+    if (!s) throw new Error('no storage');
+    s.setItem(COMBAT_OVERLAY_STORE_KEY, JSON.stringify({ v: 1, debuffIcons: t.debuffIcons, combatText: t.combatText }));
+    unpersisted = null;
+  } catch { unpersisted = { debuffIcons: t.debuffIcons, combatText: t.combatText }; /* storage blocked: the change holds for this page only */ }
   for (const fn of [...listeners]) {
     try { fn(t); } catch { /* a listener must not break the Options row */ }
   }
 }
 
 export function setDebuffIconsEnabled(on: boolean): void {
-  storeAndNotify({ ...readCombatOverlayToggles(), debuffIcons: on });
+  storeAndNotify({ ...currentToggles(), debuffIcons: on });
 }
 
 export function setCombatTextEnabled(on: boolean): void {
-  storeAndNotify({ ...readCombatOverlayToggles(), combatText: on });
+  storeAndNotify({ ...currentToggles(), combatText: on });
 }
 
 /** Call `fn` with both toggles whenever either is set. Returns the unsubscribe function. */

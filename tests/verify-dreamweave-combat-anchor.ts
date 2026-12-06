@@ -59,6 +59,12 @@ describe('combat name resolver', () => {
     expect(resolveCombatTarget('Drudge', 5, 1, me, objs)).toBe(5);
   });
 
+  it('signed guids compare as unsigned', () => {
+    const S = 0x80000001;
+    expect(resolveCombatTarget('Drudge', S | 0, 1, me, [obj(S, 'Drudge', 80), obj(6, 'Drudge', 10)])).toBe(S);
+    expect(resolveCombatTarget('Drudge', 0, S | 0, me, [obj(S, 'Drudge', 5), obj(6, 'Drudge', 10)])).toBe(6);
+  });
+
   it('nearest same-named creature within 60 m', () => {
     expect(resolveCombatTarget('Drudge', 0, 1, me, [obj(5, 'Drudge', 20), obj(6, 'Drudge', 10)])).toBe(6);
     expect(resolveCombatTarget('Drudge', 0, 1, me, [obj(5, 'Drudge', 61)])).toBeNull();

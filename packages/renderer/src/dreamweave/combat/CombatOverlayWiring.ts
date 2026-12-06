@@ -99,6 +99,7 @@ export class CombatOverlayWiring {
   }
 
   onObjectDeleted(guid: number): void {
+    guid >>>= 0;
     this.feed.forgetObject(guid);
     this.overlay.forget(guid);
   }
@@ -109,6 +110,9 @@ export class CombatOverlayWiring {
     this.overlay.clear();
     this.lastPruneMs = -Infinity;
   }
+
+  /** True while either toggle is on; with both off frame() is a no-op and the host can skip its per-frame prep. */
+  get active(): boolean { return this.toggles.debuffIcons || this.toggles.combatText; }
 
   frame(nowMs: number): void {
     if ((this.toggles.debuffIcons || this.toggles.combatText) && nowMs - this.lastPruneMs >= CHOOSE_INTERVAL_MS) {

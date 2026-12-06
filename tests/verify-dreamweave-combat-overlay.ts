@@ -21,6 +21,8 @@ const SELF = 100;
 
 interface FakeHost extends CombatOverlayHost {
   pos: Map<number, Vec3Like>;
+  /** Origins for the 35 m gate; an object with none here has its origin at its anchor. */
+  origin: Map<number, Vec3Like>;
   selfAt: Vec3Like | null;
   selected: number;
   firstPerson: boolean;
@@ -34,6 +36,7 @@ function makeHost(): FakeHost {
   const h: FakeHost = {
     document: win.document as Document,
     pos: new Map(),
+    origin: new Map(),
     selfAt: { x: 0, y: 0, z: 0 },
     selected: 0,
     firstPerson: false,
@@ -53,6 +56,12 @@ function makeHost(): FakeHost {
     anchorOf(guid, out) {
       h.calls.anchorOf++;
       const p = h.pos.get(guid);
+      if (!p) return false;
+      out.x = p.x; out.y = p.y; out.z = p.z;
+      return true;
+    },
+    originOf(guid, out) {
+      const p = h.origin.get(guid) ?? h.pos.get(guid);
       if (!p) return false;
       out.x = p.x; out.y = p.y; out.z = p.z;
       return true;
@@ -343,8 +352,22 @@ describe('CombatOverlay', () => {
     overlay.frame(2001, store, false);
     expect(host.calls.iconUrl).toBe(2);
     expect(img.getAttribute('src')).toBe('now-there.png');
-    for (let t = 2017; t < 4000; t += 16) overlay.frame(t, store, false);
-    expect(host.calls.iconUrl).toBe(2); // a hit is cached for good
+    for (let t = 2017; t < 4100; t += 16) overlay.frame(t, store, false);
+    expect(host.calls.iconUrl).toBe(3); // a hit is re-asked too, at most every 2 s (see the bare-fallback test)
+  });
+
+  it('a bare fallback icon is replaced by the full composite once the host has it', () => {
+    host.urls.set(9, 'bare.png');
+    const store = new DebuffStore();
+    store.apply(snapshot(1, [[9, NO_EXPIRY]]), 0);
+    overlay.frame(0, store, false);
+    const img = shownImgs(rowEls()[0])[0];
+    expect(img.getAttribute('src')).toBe('bare.png');
+    host.urls.set(9, 'composite.png'); // the streamed dat file arrived
+    overlay.frame(1000, store, false);
+    expect(img.getAttribute('src')).toBe('bare.png'); // not asked again inside 2 s
+    overlay.frame(2001, store, false);
+    expect(img.getAttribute('src')).toBe('composite.png');
   });
 
   it('no row over self; 36 m away only when selected', () => {
@@ -373,6 +396,32 @@ describe('CombatOverlay', () => {
     expect(overlay.stats.rows).toBe(1); // rows are chosen 4 times a second: 34 m is picked up at the next choose
     overlay.frame(300, store, false);
     expect(overlay.stats.rows).toBe(2);
+  });
+
+  it('the 35 m gate measures origin to origin, not to the head anchor', () => {
+    const store = new DebuffStore();
+    store.apply(snapshot(2, [[3, NO_EXPIRY]]), 0);
+    host.pos.set(2, { x: 0, y: 4, z: -34.9 }); // anchor 4 m above the origin: 35.13 m from the feet
+    host.origin.set(2, AHEAD(34.9));
+    overlay.frame(0, store, false);
+    expect(overlay.stats.rows).toBe(1);
+    host.origin.set(2, AHEAD(35.1));
+    host.pos.set(2, { x: 0, y: 4, z: -35.1 });
+    overlay.frame(300, store, false);
+    expect(overlay.stats.rows).toBe(0);
+  });
+
+  it('a signed guid is the same target as its unsigned form', () => {
+    const SIGNED = 0x80000001 | 0;
+    expect(SIGNED).toBeLessThan(0);
+    overlay.spawn(SIGNED, ev(5), 0);
+    overlay.spawn(0x80000001, ev(6), 0);
+    expect(overlay.stats.liveNumbers).toBe(2);
+    overlay.forget(0x80000001);
+    expect(overlay.stats.liveNumbers).toBe(0);
+    overlay.spawn(0x80000001, ev(7), 0);
+    overlay.forget(SIGNED);
+    expect(overlay.stats.liveNumbers).toBe(0);
   });
 
   it('at most 24 rows, nearest first', () => {

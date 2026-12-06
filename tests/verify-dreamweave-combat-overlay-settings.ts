@@ -57,6 +57,21 @@ describe('combat overlay settings store', () => {
     expect(() => setDebuffIconsEnabled(false)).not.toThrow();
   });
 
+  it('blocked storage: the second setter builds on the first, not on the stored defaults', () => {
+    useStorage({ getItem() { throw new Error('blocked'); }, setItem() { throw new Error('blocked'); } });
+    const seen: unknown[] = [];
+    const off = onCombatOverlayChange((t) => seen.push(t));
+    setDebuffIconsEnabled(false);
+    setCombatTextEnabled(false);
+    expect(seen[seen.length - 1]).toEqual({ debuffIcons: false, combatText: false });
+    setDebuffIconsEnabled(true);
+    expect(seen[seen.length - 1]).toEqual({ debuffIcons: true, combatText: false });
+    off();
+    useStorage(mem); // storage works again: it is the source of truth once a write lands
+    setCombatTextEnabled(true);
+    expect(readCombatOverlayToggles()).toEqual({ debuffIcons: true, combatText: true });
+  });
+
   it('listeners fire with both values and unsubscribe works', () => {
     const seen: unknown[] = [];
     const off = onCombatOverlayChange((t) => seen.push(t));

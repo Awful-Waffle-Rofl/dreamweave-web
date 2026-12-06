@@ -90,6 +90,7 @@ describe('the DreamWeave combat text overlay (owner decision 2026-12-05)', () =>
       isFirstPerson: () => false,
       selfPos: (out) => { out.x = 0; out.y = 0; out.z = 0; return true; },
       anchorOf: (_g, out) => { out.x = 0; out.y = 0; out.z = -10; return true; },
+      originOf: (_g, out) => { out.x = 0; out.y = 0; out.z = -10; return true; },
       iconUrl: () => null,
       send: () => {},
       log: () => {},

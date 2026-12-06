@@ -42,6 +42,8 @@ export interface CombatOverlayHost {
   selfPos(out: Vec3Like): boolean;
   /** World head anchor, nametag stack included. */
   anchorOf(guid: number, out: Vec3Like): boolean;
+  /** The object's ORIGIN (feet), the point the Nametags 35 m rule measures from; selfPos is the matching self point. */
+  originOf(guid: number, out: Vec3Like): boolean;
   iconUrl(spellId: number): string | null;
 }
 
@@ -168,6 +170,7 @@ export class CombatOverlay {
 
   spawn(targetGuid: number, ev: CombatTextEvent, nowMs: number): void {
     if (this.disposed || !this.toggles.combatText) return;
+    targetGuid >>>= 0; // one key per creature however the caller signed it
     this.ensureRoot();
     const t = this.targetFor(targetGuid);
     if (t.nums.length >= CT_MAX_PER_TARGET) this.releaseNumber(t.nums.shift()!);
@@ -194,7 +197,7 @@ export class CombatOverlay {
   }
 
   forget(guid: number): void {
-    const t = this.targets.get(guid);
+    const t = this.targets.get(guid >>> 0);
     if (!t) return;
     this.releaseTarget(t);
   }
@@ -375,7 +378,8 @@ export class CombatOverlay {
       for (const guid of debuffs.guids()) {
         if (guid === self || guid === sel) continue;
         if (!hasLive(debuffs.entriesOf(guid), nowMs)) continue; // expired locally, not yet pruned by the host
-        if (!this.host.anchorOf(guid, this.world)) continue;
+        if (!this.host.anchorOf(guid, this.world)) continue; // visibility gate only; the distance is origin to origin
+        if (!this.host.originOf(guid, this.world)) continue;
         const dx = this.world.x - this.selfWorld.x, dy = this.world.y - this.selfWorld.y, dz = this.world.z - this.selfWorld.z;
         const d2 = dx * dx + dy * dy + dz * dz;
         if (d2 > RANGE2) continue;
@@ -465,7 +469,7 @@ export class CombatOverlay {
 
     const shown = live < DEBUFF_MAX_ICONS ? live : DEBUFF_MAX_ICONS;
     const extra = live - shown;
-    // The `shown` newest live slots, in wire order: find where they start, then walk forward.
+    // The last `shown` live slots in registry (wire) order, the rightmost being the last listed: find where they start, then walk forward.
     let start = slots.length;
     for (let need = shown; need > 0 && start > 0;) { start--; if (slots[start].expiresAtMs > nowMs) need--; }
     let k = 0;
@@ -524,10 +528,14 @@ export class CombatOverlay {
     return v;
   }
 
-  /** Icon URL per spell id; a hit is kept for good, a miss is asked again at most every 2 s. */
+  /**
+   * Icon URL per spell id, asked again at most every 2 s whether the last answer was a hit or a miss: the host answers a
+   * bare fallback icon (non-null) while a streamed dat file is still arriving, and a permanent cache would keep it. The
+   * host's own cache makes the repeat ask cheap, and updateRow swaps the src when the answer changes.
+   */
   private urlFor(spellId: number, nowMs: number): string | null {
     const e = this.iconUrls.get(spellId);
-    if (e && (e.url !== null || nowMs < e.retryAtMs)) return e.url;
+    if (e && nowMs < e.retryAtMs) return e.url;
     const url = this.host.iconUrl(spellId);
     if (e) { e.url = url; e.retryAtMs = nowMs + ICON_RETRY_MS; }
     else this.iconUrls.set(spellId, { url, retryAtMs: nowMs + ICON_RETRY_MS });

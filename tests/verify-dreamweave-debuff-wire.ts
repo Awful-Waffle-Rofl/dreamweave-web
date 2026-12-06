@@ -48,12 +48,23 @@ describe('debuff feed v1 wire', () => {
     expect(ok(G.disabled).entries).toEqual([]);
     expect(ok(hex('010000000200000003000000ffffffff')).kind).toBe('disabled');
   });
+  it('accepts what the contract allows: n = 300 spells, and more than 4096 entries', () => {
+    const spells: number[] = [];
+    for (let i = 0; i < 300; i++) spells.push(...u32(1000 + i), ...f32(-1));
+    const one = ok(Uint8Array.from([...header(1, 0, 1), ...u32(7), 300 & 255, 300 >> 8, ...spells]));
+    expect(one.entries[0].spells).toHaveLength(300);
+    expect(one.entries[0].spells[299]).toEqual({ spellId: 1299, remainingSeconds: -1 });
+    const many: number[] = [...header(1, 0, 5000)];
+    for (let i = 0; i < 5000; i++) many.push(...u32(i + 1), 0, 0);
+    expect(ok(Uint8Array.from(many)).entries).toHaveLength(5000);
+  });
+
   it('typed errors, never throws', () => {
     expect(reason(Uint8Array.from(header(2, 0, 0)))).toBe('version');
     expect(reason(Uint8Array.from(header(1, 0, 0).slice(0, 11)))).toBe('too_short');
     expect(reason(Uint8Array.from(header(1, 3, 0)))).toBe('kind');
-    expect(reason(Uint8Array.from(header(1, 0, 4097)))).toBe('count');
-    expect(reason(Uint8Array.from([...header(1, 0, 1), ...u32(1), 1, 1]))).toBe('entry');
+    expect(reason(Uint8Array.from(header(1, 0, 4097)))).toBe('truncated'); // no bound but the bytes themselves
+    expect(reason(Uint8Array.from([...header(1, 0, 1), ...u32(1), 1, 1]))).toBe('truncated'); // n = 257 with no spell bytes
     for (let n = 12; n <= 47; n++) expect(reason(G.snapshot.slice(0, n))).not.toBe('ok');
     expect(reason(G.snapshot)).toBe('ok');
     expect(reason([1, 2, 3])).toBe('too_short');
