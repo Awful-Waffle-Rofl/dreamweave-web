@@ -340,7 +340,7 @@ describe('analysis: duplicates, collapse levels and the refresh model, checked a
     expect(af.worldDraws).toBe(b.worldDraws);
     // The strict model (no merge) predicts no saving at all.
     expect(b.refreshAfter.strict).toBe(b.refreshNow);
-    expect(formatAuditSummary(before).join('\n')).toMatch(/share saves/);
+    expect(formatAuditSummary(before).join('\n')).toMatch(/safe merge saves/);
   });
 
   it('models program switches: three sorts by material id, so two programs created alternately switch on every draw until sorted by program', async () => {
@@ -361,6 +361,148 @@ describe('analysis: duplicates, collapse levels and the refresh model, checked a
     const rec = await capture(rig((s) => row(s, 'envcell_a9b40100', [lambert({ map: base }), lambert({ map: base })], 4, -4)), 1);
     const g = analyzeAudit(rec).top[0];
     expect(g.creator).toMatch(/EnvCellRenderer\.ts:406/);
+  });
+
+  it('F1: equal keys are not enough, per-object copies are counted as owned and never as safely mergeable', async () => {
+    const cell = [lambert({ color: 0x909090 }), lambert({ color: 0x909090 })];
+    const owned = [lambert({ color: 0x909090, side: THREE.BackSide }), lambert({ color: 0x909090, side: THREE.BackSide })];
+    const rec = await capture(rig((s) => { row(s, 'envcell_a9b40100', cell, 4, -4); row(s, 'server_1_Drudge', owned, 4, -4, (m) => { m.position.z += 3; }); }), 1);
+    const a = analyzeAudit(rec);
+    // Raw: 4 materials, 2 keys -> collapse 2. One pair is cacheable (safe), the other is a pair of per-object copies.
+    expect(a.collapse.share).toBe(2);
+    expect(a.collapseSplit).toEqual({ safe: 1, flagged: 0, owned: 1 });
+    expect(a.perFrame[0].collapseSplit).toEqual({ safe: 1, flagged: 0, owned: 1 });
+    expect(a.top.map((g) => ({ c: g.cacheable, o: g.owned, safe: g.safe })).sort((x, y) => x.o - y.o)).toEqual([{ c: 2, o: 0, safe: true }, { c: 0, o: 2, safe: false }]);
+    expect(a.bySubsystem.find((r) => r.subsystem === 'server-object')!.owned).toBe(true);
+    expect(a.bySubsystem.find((r) => r.subsystem === 'env-cell')!.owned).toBe(false);
+    // Merging only the safe pair saves one refresh; merging the owned pair too would save a second one the model must not promise.
+    const f = a.perFrame[0];
+    expect(f.refreshNow - f.refreshAfterSafe).toBe(1);
+    expect(f.refreshNow - f.refreshAfter.share).toBe(2);
+    const text = formatAuditSummary(a).join('\n');
+    expect(text).toMatch(/safely mergeable 1 \| cacheable but program or geometry inputs differ 0 \| owned by design .* 1/);
+    expect(text).toMatch(/duplicate = equal at the snapshot/);
+  });
+
+  it('F1: a material with any draw in an owned subsystem is owned, even when it also draws as scenery', async () => {
+    const shared = [lambert({ color: 0x909090 }), lambert({ color: 0x909090 })];
+    const rec = await capture(rig((s) => { row(s, 'sceneryinst_a', shared, 4, -4); row(s, 'server_2_x', [shared[0]], 2, -4, (m) => { m.position.z += 3; }); }), 1);
+    const a = analyzeAudit(rec);
+    expect(a.collapseSplit).toEqual({ safe: 0, flagged: 0, owned: 1 });
+  });
+
+  it('F2: the state level is printed as a lower bound sharing cannot reach, and why', async () => {
+    const base = dataTex();
+    const rec = await capture(rig((s) => row(s, 'sceneryinst_a', [lambert({ map: base }), lambert({ map: dataTex() })], 4, -4)), 1);
+    const a = analyzeAudit(rec);
+    expect(a.mean.refreshAfter.state).toBeLessThan(a.mean.refreshAfter.share);
+    const text = formatAuditSummary(a).join('\n');
+    expect(text).toMatch(/LOWER BOUND .*sharing materials cannot reach it/);
+    expect(text).toMatch(/binds textures inside the uniform refresh/);
+    expect(text).toMatch(/split refresh\/bind path/);
+    expect(text).not.toMatch(/if texture-only differences were free/);
+  });
+
+  it('F4: equal keys whose draws carry different geometry inputs are flagged, not safe', async () => {
+    const mk = () => lambert({ color: 0x909090, vertexColors: true });
+    const withColor = (itemSize: number): THREE.BufferGeometry => { const g = box(); g.setAttribute('color', new THREE.BufferAttribute(new Float32Array(24 * itemSize).fill(1), itemSize)); return g; };
+    const a1 = mk(); const a2 = mk();
+    const rec = await capture(rig((s) => {
+      const g = new THREE.Group(); g.name = 'envcell_a9b40100'; s.add(g);
+      const m1 = new THREE.Mesh(withColor(4), a1); m1.position.x = -2; g.add(m1);
+      const m2 = new THREE.Mesh(withColor(3), a2); m2.position.x = 2; g.add(m2);
+    }), 1);
+    expect(new Set(rec.geomSigs).size).toBe(2);
+    const a = analyzeAudit(rec);
+    expect(a.hasGeometrySignatures).toBe(true);
+    expect(a.duplicateGroups).toBe(1);
+    expect(a.top[0]).toMatchObject({ cacheable: 2, geometryDiffers: true, safe: false });
+    // Vertex alphas change three's program, so the recorded programs differ too.
+    expect(a.top[0].programsDiffer).toBe(true);
+    expect(a.flaggedGroups).toHaveLength(1);
+    expect(a.collapseSplit).toEqual({ safe: 0, flagged: 1, owned: 0 });
+    expect(a.perFrame[0].refreshAfterSafe).toBe(a.perFrame[0].refreshNow);
+    expect(formatAuditSummary(a).join('\n')).toMatch(/flagged groups: \w+ x2 programs geometry/);
+  });
+
+  it('F4: equal keys, equal geometry inputs and equal programs are safe; a recorded program difference alone flags the group', async () => {
+    const rec = await capture(rig((s) => row(s, 'envcell_a9b40100', [lambert({ color: 0x909090 }), lambert({ color: 0x909090 })], 4, -4)), 1);
+    const a = analyzeAudit(rec);
+    expect(a.top[0]).toMatchObject({ safe: true, programsDiffer: false, geometryDiffers: false });
+    const edited: AuditRecord = JSON.parse(JSON.stringify(rec));
+    edited.materials[1].program = `${edited.materials[1].program}-other`;
+    const b = analyzeAudit(edited);
+    expect(b.top[0]).toMatchObject({ safe: false, programsDiffer: true, geometryDiffers: false });
+  });
+
+  it('F4: a record without geometry signatures still analyses, says so, and runs only the program check', async () => {
+    const rec = await capture(rig((s) => row(s, 'envcell_a9b40100', [lambert({ color: 0x909090 }), lambert({ color: 0x909090 })], 4, -4)), 1);
+    const old: AuditRecord = JSON.parse(JSON.stringify(rec));
+    delete old.geomSigs;
+    old.draws = old.draws.map((d) => d.slice(0, 8) as DrawRow);
+    for (const m of old.materials) delete m.forceSinglePass;
+    const a = analyzeAudit(old);
+    expect(a.hasGeometrySignatures).toBe(false);
+    expect(a.collapseSplit).toEqual({ safe: 1, flagged: 0, owned: 0 });
+    expect(formatAuditSummary(a).join('\n')).toMatch(/no per-draw geometry signatures/);
+  });
+
+  it('F6: a two-pass transparent DoubleSide material costs a refresh on each of its rows; forceSinglePass makes it one', async () => {
+    const two = lambert({ color: 0x909090, transparent: true, side: THREE.DoubleSide });
+    const one = lambert({ color: 0x909090, transparent: true, side: THREE.DoubleSide, forceSinglePass: true });
+    const a2 = analyzeAudit(await capture(rig((s) => row(s, 'particles_x', [two], 1, 0)), 1));
+    expect(a2.perFrame[0]).toMatchObject({ worldDraws: 2, twoPassRows: 2, refreshNow: 2, refreshNowModel: 2 });
+    expect(formatAuditSummary(a2).join('\n')).toMatch(/WARNING: 2 rows\/frame are two-pass transparent DoubleSide/);
+    const a1 = analyzeAudit(await capture(rig((s) => row(s, 'particles_x', [one], 1, 0)), 1));
+    expect(a1.perFrame[0]).toMatchObject({ worldDraws: 1, twoPassRows: 0, refreshNow: 1 });
+    expect(formatAuditSummary(a1).join('\n')).not.toMatch(/WARNING/);
+  });
+
+  it('F7: each render() call is its own pass: two renders of one scene in a frame restart the material run', async () => {
+    let r!: Rig;
+    r = rig((s) => row(s, 'sceneryinst_a', [lambert({ color: 0x909090 })], 1, 0), () => r.renderer.render(r.scene, r.camera));
+    const rec = await capture(r, 1);
+    expect(rec.passes.filter((p) => p.world)).toHaveLength(2);
+    const a = analyzeAudit(rec);
+    expect(a.perFrame[0]).toMatchObject({ worldDraws: 2, refreshNow: 2 });
+  });
+
+  it('F3: a frame that never comes rejects after the in-page timeout and leaves both renderer methods as they were', async () => {
+    const r = rig((s) => row(s, 'sceneryinst_a', [lambert({ color: 0x909090 })], 1, 0));
+    const origDraw = r.renderer.renderBufferDirect; const origRender = r.renderer.render;
+    const win = { __ac: { sceneManager: { renderer: r.renderer, scene: r.scene } } };
+    // A hidden window: requestAnimationFrame never calls back after the warm frame.
+    let n = 0;
+    const raf = (cb: () => void): number => { if (n++ === 0) void r.frame().then(cb); return 0; };
+    const run = new Function('window', 'requestAnimationFrame', 'fetch', 'location', 'URL', `return ${materialAuditTask(3, { frameTimeoutMs: 40 })}`) as (...a: unknown[]) => Promise<unknown>;
+    const t0 = Date.now();
+    await expect(run(win, raf, async () => ({ text: async () => 'x' }), { href: 'http://x/' }, URL)).rejects.toThrow(/NO_FRAME.*40 ms/);
+    expect(Date.now() - t0).toBeLessThan(2000);
+    expect(r.renderer.renderBufferDirect).toBe(origDraw);
+    expect(r.renderer.render).toBe(origRender);
+  });
+
+  it('F3: a capture that fails on any path restores renderBufferDirect and render', async () => {
+    const r = rig((s) => row(s, 'sceneryinst_a', [lambert({ color: 0x909090 })], 1, 0));
+    const origDraw = r.renderer.renderBufferDirect; const origRender = r.renderer.render;
+    const fn = new Function(`return (${AUDIT_CAPTURE_SRC})`)() as (...a: unknown[]) => Promise<AuditRecord>;
+    await expect(fn(r.renderer, r.scene, 2, async () => { throw new Error('boom'); }, SHARE_KEY_SRC, SUBSYSTEM_SRC)).rejects.toThrow('boom');
+    expect(r.renderer.renderBufferDirect).toBe(origDraw);
+    expect(r.renderer.render).toBe(origRender);
+  });
+
+  it('F7: a throw in the recording bookkeeping never reaches the game draw; the capture then refuses with CAPTURE_FAILED and restores', async () => {
+    const r = rig((s) => row(s, 'sceneryinst_a', [lambert({ color: 0x909090 })], 3, -2));
+    let reached = 0;
+    const real = r.renderer.renderBufferDirect;
+    r.renderer.renderBufferDirect = function (this: unknown, ...a: Parameters<typeof real>) { reached++; return real.apply(this as never, a); } as typeof real;
+    const spy = r.renderer.renderBufferDirect;
+    const fn = new Function(`return (${AUDIT_CAPTURE_SRC})`)() as (...a: unknown[]) => Promise<AuditRecord>;
+    const throwing = 'function () { throw new Error("subsystem exploded"); }';
+    await expect(fn(r.renderer, r.scene, 2, () => r.frame(), SHARE_KEY_SRC, throwing)).rejects.toThrow(/CAPTURE_FAILED: subsystem exploded/);
+    // Warm frame 3 draws + recording frame: the first draw's bookkeeping threw, recording stopped, and every draw still reached three.
+    expect(reached).toBe(3 + 3 + 3);
+    expect(r.renderer.renderBufferDirect).toBe(spy);
   });
 
   it('is robust to a frame with no world draw', () => {
@@ -388,6 +530,24 @@ describe('countRefreshes: the model on hand-checked sequences', () => {
     expect(countRefreshes([D(1, 0, 0, 0), D(1, 0, 0, 1)], byMat, true)).toBe(1);
     // Merged identities collapse the runs.
     expect(countRefreshes(seq, () => 'one', true)).toBe(1);
+  });
+  it('F5: identities sort by numeric material id, not by first appearance (the review counterexample)', () => {
+    // Three's real order: block renderOrder 0 holds material 5; block renderOrder 1 holds 3 then 5 (sorted by id inside the block).
+    const seq = [D(5, 0, 0, 0), D(3, 0, 0, 1), D(5, 0, 0, 1)];
+    expect(countRefreshes(seq, byMat, false)).toBe(3);
+    // The re-sort of those very ids must reproduce the same count: ranking by first appearance would put 5 before 3 and report 2.
+    expect(countRefreshes(seq, byMat, true)).toBe(3);
+  });
+  it('F5: a merged class sorts by its lowest member id', () => {
+    // Ids 2 and 9 merge into class A (order 2); id 4 is class B. Sorted: A(2), A(9), B(4) -> two runs, not three.
+    const seq = [D(2), D(4), D(9)];
+    const cls = (d: DrawRow): string => (d[0] === 4 ? 'B' : 'A');
+    expect(countRefreshes(seq, cls, true, { orderOf: (d) => (d[0] === 4 ? 4 : 2) })).toBe(2);
+  });
+  it('F5: a BatchedMesh sorts as variant 0 (three knows only instanced and skinned): it does not group apart from plain meshes', () => {
+    // Same id, kinds plain, batched, plain, batched. Variant 0 for both keeps the call order (4 program changes); a batched variant of 3 would group them (2).
+    const seq = [D(1, 0, 0, 0, 0), D(1, 0, 0, 0, 3), D(1, 0, 0, 0, 0), D(1, 0, 0, 0, 3)];
+    expect(countRefreshes(seq, byMat, true)).toBe(4);
   });
   it('transparent lists keep their z order: sharing only removes refreshes between neighbours', () => {
     const seq = [D(1, 2), D(2, 2), D(1, 2), D(2, 2)];

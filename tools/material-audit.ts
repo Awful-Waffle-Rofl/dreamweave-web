@@ -4,7 +4,7 @@
  *   AC_ATTACH=http://127.0.0.1:9350 AC_BASE=http://127.0.0.1:3221/ npx tsx tools/material-audit.ts --scenario town-40fps [--frames 3] [--param objbatch=0] [--label L] [--attended] [--out-dir D] [--json]
  *   npx tsx tools/material-audit.ts --help
  *
- * It needs NO special build: it attaches the way tools/three-overhead-census.ts does (game-session's enterWorld, AC_ATTACH or --attach; a `debug=1`
+ * It needs NO special build: it attaches the way the census probe on branch perf/three-overhead-census does (game-session's enterWorld, AC_ATTACH or --attach; a `debug=1`
  * page exposes window.__ac), reaches the scenario spot through perf-scenario's gotoScenarioTask, then wraps WebGLRenderer.renderBufferDirect for --frames
  * frames (tools/lib/material-audit-lib.ts AUDIT_CAPTURE_SRC), records every draw, and computes each rendered material's share key after the last frame
  * (SHARE_KEY_SRC). The analysis (distinct keys, duplicate groups, modelled refreshes) is pure Node code in the same library. It writes
@@ -14,7 +14,7 @@
  * not a measurement: build the shared-material change and run the census counters to measure it.
  *
  * Exit codes (the perf-lab convention): 0 done; 10 preflight skipped; 2 preflight could not decide; 64 bad arguments or unknown scenario;
- * 3 the teleport never landed, a pin did not hold, the page has no renderer or no frame drew; 1 an unexpected failure; 75 another tool holds the account.
+ * 3 the teleport never landed, a pin did not hold, the page has no renderer, no animation frame came within the frame timeout (hidden window), the capture's own bookkeeping failed, or no frame drew; 1 an unexpected failure; 75 another tool holds the account.
  */
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -33,6 +33,8 @@ export const DEFAULT_FRAMES = 3;
 export const MAX_FRAMES = 20;
 export const EXIT_USAGE = 64;
 export const EXIT_REFUSED = 3;
+/** How long the page waits for one animation frame before the capture gives up (a hidden or occluded window stops requestAnimationFrame). */
+export const FRAME_TIMEOUT_MS = 5000;
 
 export interface AuditOptions { scenario: string; frames: number; outDir: string; json: boolean; attended: boolean; params: string[]; label: string | null }
 
@@ -83,13 +85,18 @@ export function parseArgs(argv: string[]): AuditOptions {
  * The page expression: answers the AuditRecord. Throws inside the page (the evaluate rejects) when window.__ac.sceneManager has no renderer or scene.
  * Passes the library's own source strings through as arguments, so the page evaluates exactly the text the unit tests evaluate.
  */
-export function materialAuditTask(frames: number): string {
+export function materialAuditTask(frames: number, opts: { frameTimeoutMs?: number } = {}): string {
   const n = Math.max(1, Math.min(MAX_FRAMES, Math.floor(frames)));
+  const timeoutMs = Math.max(1, Math.floor(opts.frameTimeoutMs ?? FRAME_TIMEOUT_MS));
   return `(async () => {
   const sm = window.__ac && window.__ac.sceneManager;
   if (!sm || !sm.renderer || !sm.scene) throw new Error('NO_RENDERER: window.__ac.sceneManager has no renderer (not a debug=1 page?)');
   const capture = (${AUDIT_CAPTURE_SRC});
-  const next = () => new Promise((res) => requestAnimationFrame(() => res(undefined)));
+  // A hidden window stops requestAnimationFrame, which would leave this evaluate (and the perf lock) hanging with the renderer wrapped: setTimeout still fires, the capture's finally restores the renderer.
+  const next = () => new Promise((res, rej) => {
+    const t = setTimeout(() => rej(new Error('NO_FRAME: no animation frame in ${timeoutMs} ms (window hidden or occluded?)')), ${timeoutMs});
+    requestAnimationFrame(() => { clearTimeout(t); res(undefined); });
+  });
   const rec = await capture(sm.renderer, sm.scene, ${n}, next, ${JSON.stringify(SHARE_KEY_SRC)}, ${JSON.stringify(SUBSYSTEM_SRC)});
   let buildId = 'unknown';
   try { buildId = (await (await fetch(new URL('build-id.txt', location.href).href, { cache: 'no-store' })).text()).trim() || 'unknown'; } catch (e) { /* keep unknown */ }
@@ -117,7 +124,10 @@ export interface AuditFile {
 
 export const NOTES = [
   'counts, never costs: the renderBufferDirect wrapper adds work of its own to the frames it records.',
-  'a world draw is a renderBufferDirect call whose scene is the world scene; shadow-pass and other-scene draws are counted apart (otherDraws) and left out of every table.',
+  'a world draw is a renderBufferDirect call whose scene is the world scene; shadow-pass and other-scene draws are counted apart (otherDraws) and left out of every table. Each render() call is its own pass (three resets its current material id at the end of every render()).',
+  'duplicate = equal at the snapshot, not mergeable. Per-object copies (server objects, the player, wielded items, particle systems) are made on purpose (MaterialOwnership.ts) so a fade, flash or tween does not bleed onto another object; they are counted as "owned", never as safely mergeable. A cacheable group is also flagged, and not counted safe, when its members\' recorded programs differ or their draws carry different geometry or object program inputs (normal, tangent, vertex alpha, uv sets, instance colour, morph, object kind).',
+  'the state key (textures ignored) is a LOWER BOUND that sharing materials cannot reach: three binds textures inside the uniform refresh, so skipping the refresh for a sampler-only difference needs a split refresh/bind path (a three.js patch) or texture arrays / an atlas.',
+  'a transparent DoubleSide material without forceSinglePass is drawn in two passes with a program switch each; every such row counts as a refresh in refreshNow and every refreshAfter, and sharing cannot help it.',
   'share key = every own field of the material, customProgramCacheKey(), onBeforeCompile presence, every texture slot, and the uniform values three holds for it (renderer.properties), minus id/uuid/name/userData/version and the scene-wide light and fog uniforms.',
   'strict compares Texture objects, share compares Texture Sources plus sampler and transform state, loose compares Sources only (an upper bound). Per-texture state the game keeps outside the Texture (TextureSamplerPrefs registry) is invisible to every key.',
   'refreshNow counts draws whose material.id (or object kind, a program switch) differs from the previous draw in the same pass, the trigger at three.module.js:18609 (r186.1). refreshAfter re-sorts the opaque list by painterSortStable (groupOrder, renderOrder, material.id, materialVariant) with equal-key materials as one id; transparent lists keep their z order, as reversePainterSortStable never sorts by material. It is a model: refreshNowModel (same re-sort with the real ids) must equal refreshNow, or the model is wrong.',
@@ -184,6 +194,8 @@ export async function runAudit(opts: AuditOptions, deps: AuditDeps): Promise<Aud
       } catch (e) {
         const msg = (e as Error).message ?? String(e);
         if (msg.includes('NO_RENDERER')) { deps.log('[material-audit] the page has no window.__ac.sceneManager.renderer: load it with debug=1'); return EXIT_REFUSED; }
+        if (msg.includes('NO_FRAME')) { deps.log(`[material-audit] ${msg}: the page drew no animation frame in time (is the Edge window hidden, minimized or occluded?)`); return EXIT_REFUSED; }
+        if (msg.includes('CAPTURE_FAILED')) { deps.log(`[material-audit] the capture's own bookkeeping failed, the record would be partial: ${msg}`); return EXIT_REFUSED; }
         throw e;
       }
       const analysis = analyzeAudit(rec);
