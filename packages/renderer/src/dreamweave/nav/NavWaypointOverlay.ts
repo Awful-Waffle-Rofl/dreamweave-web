@@ -13,7 +13,7 @@
  */
 import * as THREE from 'three';
 import { formatDistance } from './navStepText.js';
-import { NAV_COLOR, nextWaypoint, waypointInRealm, waypointLabelText, type NavTarget, type NavWaypoint } from './navWaypoint.js';
+import { NAV_COLOR, nextWaypoint, waypointInRealm, waypointLabelText, type NavWaypoint } from './navWaypoint.js';
 import type { NavState } from './navStore.js';
 import {
   PIN_BEAM_HEIGHT, PIN_FAR_DEPTH_KEY, PIN_FAR_DEPTH_UNIFORM, canvasPinLabelFactory, patchFarBeamDepth, pinBeamGeometry, pinRingGeometry,
@@ -108,14 +108,13 @@ export class NavWaypointOverlay {
   get text(): string { return this.labelText; }
 
   /**
-   * Each frame. `target` is what the route leads to (the last Walk's end). `viewer` is the player's world position,
-   * `viewerCellId` the radar's viewer cell, `playerRealm` null when unknown.
+   * Each frame. `viewer` is the player's world position, `viewerCellId` the radar's viewer cell, `playerRealm` null when unknown.
    */
   update(
-    state: NavState, target: NavTarget | null, viewer: Vec3, viewerIndoors: boolean, viewerCellId: number,
+    state: NavState, viewer: Vec3, viewerIndoors: boolean, viewerCellId: number,
     playerRealm: number | null, camera: THREE.PerspectiveCamera,
   ): void {
-    const w = nextWaypoint(state, target);
+    const w = nextWaypoint(state);
     if (!w || !waypointInRealm(w, playerRealm)) { this.hide(); return; }
     if (w.indoor) {
       if (!viewerIndoors || (w.cell >>> 16) !== (viewerCellId >>> 16)) { this.hide(); return; }

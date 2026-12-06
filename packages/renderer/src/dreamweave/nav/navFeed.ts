@@ -6,7 +6,10 @@
  *  - onConnectionEvent(): a 'direct' message with the NavRoute opcode is parsed and applied. A parse error keeps the
  *    state and is logged once per session. Only 'disconnected' ends the session.
  *  - startNav / stopNav: build and send one request. The client keeps no optimistic route; the server answers.
- *    A second Start for the indicator already awaiting an answer is dropped (double click).
+ *    A second Start for the indicator already awaiting an answer is dropped (double click). Any route message for another indicator, or any answer,
+ *    ends that wait (the server handles one route at a time), and so does START_WAIT_MS without an answer: a Start the server's rate
+ *    gate dropped must not wedge the button.
+ *  - A Cleared note ("You have arrived.") expires CLEARED_NOTE_MS after it arrived: the store goes back to empty.
  */
 import { NAV_ROUTE, NavOp, buildNavRequestMessage, parseNavRoute } from './navWire.js';
 import type { NavStore } from './navStore.js';
@@ -16,7 +19,18 @@ export interface NavFeedDeps {
   /** Sends one whole game message (opcode included). */
   send: (bytes: Uint8Array) => void;
   log: (text: string) => void;
+  /** Milliseconds on any monotonic clock (default: performance.now). */
+  now?: () => number;
+  /** Schedules `fn` after `ms` and returns the cancel (default: setTimeout). */
+  after?: (fn: () => void, ms: number) => () => void;
 }
+
+/** A Start with no answer for this long is forgotten, so the same indicator can be started again. */
+export const START_WAIT_MS = 5000;
+/** A Cleared note is shown this long. */
+export const CLEARED_NOTE_MS = 8000;
+
+const defaultAfter = (fn: () => void, ms: number): (() => void) => { const t = setTimeout(fn, ms); return () => { clearTimeout(t); }; };
 
 const SESSION_END_EVENTS = new Set(['disconnected']);
 
@@ -25,6 +39,8 @@ export class NavFeed {
   private errorLogged = false;
   /** The indicator whose Start has gone out and has not been answered yet; null when none. */
   private startInFlight: number | null = null;
+  private startSentAt = 0;
+  private cancelNote: (() => void) | null = null;
 
   constructor(private readonly deps: NavFeedDeps) {}
 
@@ -41,9 +57,11 @@ export class NavFeed {
   /** Whether a Start went out (false for a bad indicator, a debounced repeat, or a send failure). */
   startNav(indicator: number): boolean {
     if (!Number.isInteger(indicator) || indicator < 0 || indicator > 5) return false;
-    if (this.startInFlight === indicator) return false;
+    const now = this.now();
+    if (this.startInFlight === indicator && now - this.startSentAt < START_WAIT_MS) return false;
     if (!this.trySend(buildNavRequestMessage(NavOp.Start, indicator), 'start')) return false;
     this.startInFlight = indicator;
+    this.startSentAt = now;
     return true;
   }
 
@@ -69,10 +87,26 @@ export class NavFeed {
       return true;
     }
     const msg = r.msg;
-    // Any answer about the indicator ends the wait; Pending is the server acknowledging it, not the answer.
-    if (msg.kind === 'disabled' || (msg.kind !== 'pending' && msg.indicator === this.startInFlight)) this.startInFlight = null;
+    // Any route message ends the wait, for any indicator: the server handles one route at a time, and a Start it dropped never gets its own answer.
+    // The one exception is the server's Pending for the very indicator waited on: that is the acknowledgement, still not the answer.
+    if (!(msg.kind === 'pending' && msg.indicator === this.startInFlight)) this.startInFlight = null;
+    this.cancelNote?.();
+    this.cancelNote = null;
     this.deps.store.apply(msg);
+    if (msg.kind === 'cleared') this.scheduleNoteExpiry();
     return true;
+  }
+
+  private now(): number { return (this.deps.now ?? (() => performance.now()))(); }
+
+  /** Drops the Cleared state just applied after CLEARED_NOTE_MS, unless something replaced it first. */
+  private scheduleNoteExpiry(): void {
+    const held = this.deps.store.state;
+    if (held.kind !== 'cleared') return;
+    this.cancelNote = (this.deps.after ?? defaultAfter)(() => {
+      this.cancelNote = null;
+      if (this.deps.store.state === held) this.deps.store.clear();
+    }, CLEARED_NOTE_MS);
   }
 
   /** The session ended (disconnect, logout, world exit): clear the store and re-arm the subscribe. */
@@ -80,6 +114,8 @@ export class NavFeed {
     this.subscribed = false;
     this.errorLogged = false;
     this.startInFlight = null;
+    this.cancelNote?.();
+    this.cancelNote = null;
     this.deps.store.clear();
   }
 

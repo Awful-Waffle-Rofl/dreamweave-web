@@ -10,7 +10,7 @@ import { QUEST_PIN_COLOR, questPinDecision } from '../quests/questPin.js';
 import type { TrackerPin } from '../quests/questTracker.js';
 import type { NavState } from '../nav/navStore.js';
 import { formatDistance } from '../nav/navStepText.js';
-import { NAV_COLOR, nextWaypoint, waypointInRealm, type NavTarget } from '../nav/navWaypoint.js';
+import { NAV_COLOR, nextWaypoint, waypointInRealm } from '../nav/navWaypoint.js';
 
 const pool: RadarDot[] = [];
 /** Rounded metres the pooled record's label was last built for (-1: none yet). */
@@ -93,10 +93,10 @@ let navLabelMetres = -1;
  * while the viewer is indoors in the same landblock; no dot when either side is indoors and the landblocks differ). Returns whether it appended.
  */
 export function appendNavRadarDot(
-  out: RadarDot[], state: NavState, target: NavTarget | null, viewer: { x: number; y: number; z: number },
+  out: RadarDot[], state: NavState, viewer: { x: number; y: number; z: number },
   viewerCellId: number, playerRealm: number | null,
 ): boolean {
-  const w = nextWaypoint(state, target);
+  const w = nextWaypoint(state);
   if (!w || !waypointInRealm(w, playerRealm)) return false;
   const viewerIndoors = (viewerCellId & 0xffff) >= 0x100;
   if ((w.indoor || viewerIndoors) && (w.cell >>> 16) !== (viewerCellId >>> 16)) return false;
@@ -125,8 +125,8 @@ export interface PinRadarFeed {
   currentSurfaceCellId: number;
   /** The quest pin (questPin.ts effectiveQuestPin), or null/absent. */
   questPin?: TrackerPin | null;
-  /** The Nav-to route state, its target and the player's realm (null: unknown), or absent. */
-  nav?: { state: NavState; target: NavTarget | null; playerRealm: number | null } | null;
+  /** The Nav-to route state and the player's realm (null: unknown), or absent. */
+  nav?: { state: NavState; playerRealm: number | null } | null;
 }
 
 /** main.ts's per-frame hook: appends pin dots when DreamWeave's pins are on. Returns whether it appended. */
@@ -136,6 +136,6 @@ export function feedPinRadar(out: RadarDot[], f: PinRadarFeed): boolean {
   let did = false;
   if (f.store && f.store.enabled) { appendPinRadarDots(out, f.store.entries(), f.viewer, cell); did = true; }
   if (f.questPin && appendQuestPinRadarDot(out, f.questPin, f.viewer, cell)) did = true;
-  if (f.nav && appendNavRadarDot(out, f.nav.state, f.nav.target, f.viewer, cell, f.nav.playerRealm)) did = true;
+  if (f.nav && appendNavRadarDot(out, f.nav.state, f.viewer, cell, f.nav.playerRealm)) did = true;
   return did;
 }

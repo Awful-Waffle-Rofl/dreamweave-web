@@ -10,6 +10,9 @@ export interface WireNavDeps {
   /** Sends one whole game message (opcode included). */
   send: (bytes: Uint8Array) => void;
   log: (text: string) => void;
+  /** Test seams, see NavFeedDeps. */
+  now?: () => number;
+  after?: (fn: () => void, ms: number) => () => void;
 }
 
 export interface NavSession {
@@ -25,7 +28,7 @@ export interface NavSession {
 
 export function wireNav(deps: WireNavDeps): NavSession {
   const store = new NavStore();
-  const feed = new NavFeed({ store, send: deps.send, log: deps.log });
+  const feed = new NavFeed({ store, send: deps.send, log: deps.log, now: deps.now, after: deps.after });
   return {
     store,
     feed,

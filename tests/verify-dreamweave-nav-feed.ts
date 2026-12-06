@@ -18,10 +18,10 @@ for (const line of readFileSync(resolve(__dirname, 'fixtures/dreamweave-nav-rout
   if (m) GOLDEN[m[1]] = fromHex(m[2]);
 }
 
-function rig() {
+function rig(seams: { now?: () => number; after?: (fn: () => void, ms: number) => () => void } = {}) {
   const sent: Uint8Array[] = [];
   const logs: string[] = [];
-  const session = wireNav({ send: (b) => { sent.push(b); }, log: (t) => { logs.push(t); } });
+  const session = wireNav({ send: (b) => { sent.push(b); }, log: (t) => { logs.push(t); }, ...seams });
   const route = (payload: Uint8Array, opcode = NAV_ROUTE) =>
     session.onConnectionEvent({ type: 'message', data: { type: 'direct', opcode, payload } });
   return { sent, logs, session, route };
@@ -247,5 +247,72 @@ describe('nav feed: relog', () => {
     const v = session.store.version;
     session.teardown();
     expect(session.store.version).toBe(v);
+  });
+});
+
+describe('nav feed: Start wait and Cleared note expiry', () => {
+  /** A fake clock and timer list: `advance` moves time and fires the timers that fell due. */
+  function clock() {
+    let t = 1000;
+    const timers: Array<{ at: number; fn: () => void; live: boolean }> = [];
+    return {
+      now: () => t,
+      after: (fn: () => void, ms: number) => { const e = { at: t + ms, fn, live: true }; timers.push(e); return () => { e.live = false; }; },
+      advance(ms: number) { t += ms; for (const e of timers) if (e.live && e.at <= t) { e.live = false; e.fn(); } },
+    };
+  }
+
+  it('an answer for ANOTHER indicator releases a Start the server never answered', () => {
+    const c = clock();
+    const { sent, session, route } = rig(c);
+    session.onLoginComplete();
+    expect(session.feed.startNav(2)).toBe(true);
+    expect(session.feed.startNav(2)).toBe(false);
+    route(GOLDEN.cleared_arrived); // indicator 0: any route message ends the wait
+    expect(session.feed.startNav(2)).toBe(true);
+    expect(sent.length).toBe(3);
+  });
+
+  it('a Start with no answer at all is released after 5 s, not before', () => {
+    const c = clock();
+    const { sent, session } = rig(c);
+    session.onLoginComplete();
+    expect(session.feed.startNav(2)).toBe(true);
+    c.advance(4999);
+    expect(session.feed.startNav(2)).toBe(false);
+    c.advance(1);
+    expect(session.feed.startNav(2)).toBe(true);
+    expect(sent.length).toBe(3);
+  });
+
+  it('a Cleared note expires after 8 s, back to empty with a version bump', () => {
+    const c = clock();
+    const { session, route } = rig(c);
+    session.onLoginComplete();
+    route(GOLDEN.cleared_arrived);
+    expect(session.store.state.kind).toBe('cleared');
+    const v = session.store.version;
+    c.advance(7999);
+    expect(session.store.state.kind).toBe('cleared');
+    c.advance(1);
+    expect(session.store.state.kind).toBe('none');
+    expect(session.store.version).toBe(v + 1);
+  });
+
+  it('a newer route message cancels the pending expiry, and reset cancels it too', () => {
+    const c = clock();
+    const { session, route } = rig(c);
+    session.onLoginComplete();
+    route(GOLDEN.cleared_arrived);
+    c.advance(5000);
+    route(GOLDEN.snapshot); // a route replaces the note; the old timer must not clear it
+    c.advance(10000);
+    expect(session.store.state.kind).toBe('route');
+    route(GOLDEN.cleared_arrived);
+    session.feed.reset();
+    session.onLoginComplete();
+    route(GOLDEN.snapshot);
+    c.advance(10000);
+    expect(session.store.state.kind).toBe('route');
   });
 });

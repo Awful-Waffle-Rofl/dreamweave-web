@@ -251,8 +251,7 @@ import { PinBeamOverlay } from './dreamweave/pins/PinBeamOverlay.js';
 import { pinViewerIndoors, pinWorldGate, type PinWorldGateInput } from './dreamweave/pins/pinViewer.js';
 import { feedPinRadar, type PinRadarFeed } from './dreamweave/pins/pinRadar.js';
 import { NavWaypointOverlay } from './dreamweave/nav/NavWaypointOverlay.js';
-import { navTargetOf } from './dreamweave/nav/navWaypoint.js';
-import { navMapPins } from './dreamweave/nav/navMapPins.js';
+import { navMapPins, navStartCell } from './dreamweave/nav/navMapPins.js';
 import { installPinPopover } from './dreamweave/pins/PinPopover.js';
 import { installChatPinLinks, teardownPinEntryPoints } from './dreamweave/pins/pinChatLink.js';
 import type { PinEntry } from './dreamweave/pins/pinWire.js';
@@ -1101,7 +1100,7 @@ let questMapPinNow: MapPin | null = null;
 let navMapPinsNow: readonly MapPin[] = [];
 const NO_PIN_ENTRIES: readonly PinEntry[] = [];
 /** The Nav-to radar input, reused every frame (the player's realm is not known client-side: null). */
-const navRadarFeed: NonNullable<PinRadarFeed['nav']> = { state: { kind: 'none' }, target: null, playerRealm: null };
+const navRadarFeed: NonNullable<PinRadarFeed['nav']> = { state: { kind: 'none' }, playerRealm: null };
 // BUG.chat-nonascii-question-mark — the strings we send in the form this era's server reads them.
 setString16Wire(activeEra.stringWire ?? 'windows-1252');
 /** The page's era for a read of the options (its era-defaulted keys: EraClientRules.optionDefaults). */
@@ -9988,7 +9987,7 @@ async function main() {
   function refreshMapPins(): void {
     // The Nav-to route (the whole remaining route) rides the same list. The realm is not known client-side (null: unfiltered; the server only routes within the player's realm).
     navMapPinsNow = isDreamWeave() && navSession
-      ? navMapPins(navSession.store.state, navTargetOf(navSession.store.activeIndicator(), pinsSession?.store.entries() ?? [], activeQuestPin()), null)
+      ? navMapPins(navSession.store.state, navStartCell(currentSurfaceCellId, playerInDungeon), null)
       : [];
     const pins = combineMapPins(mapPinSource?.pins ?? [], questMapPinNow, navMapPinsNow);
     gameUI.setMapPins(pins);
@@ -21974,8 +21973,7 @@ async function main() {
     pinBeams.updateQuest(questPin, pinViewer, indoors, viewerCell, sceneManager.camera);
     if (navOn) {
       navBeam.update(
-        navStore!.state, navTargetOf(navStore!.activeIndicator(), store?.entries() ?? NO_PIN_ENTRIES, activeQuestPin()),
-        pinViewer, indoors, viewerCell, null, sceneManager.camera,
+        navStore!.state, pinViewer, indoors, viewerCell, null, sceneManager.camera,
       );
     } else navBeam.clear();
   }
@@ -23220,7 +23218,6 @@ async function main() {
         const navForRadar = navSession?.store;
         if (navForRadar && navForRadar.state.kind === 'route') {
           navRadarFeed.state = navForRadar.state;
-          navRadarFeed.target = navTargetOf(navForRadar.activeIndicator(), pinsSession?.store.entries() ?? NO_PIN_ENTRIES, pinRadarFeed.questPin ?? null);
           pinRadarFeed.nav = navRadarFeed;
         } else pinRadarFeed.nav = null;
         feedPinRadar(gameUI.hudState.radarDots, pinRadarFeed);
