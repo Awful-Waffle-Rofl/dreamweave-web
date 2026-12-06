@@ -388,6 +388,40 @@ describe('QuestTrackerPanel DOM', () => {
     ok2.panel.update(1000 + STEP_MARK_TIMEOUT_MS + 1, 1, view);
     expect((btn(ok2.root()!, 'Mark done') as HTMLButtonElement).disabled).toBe(false);
   });
+  it('a step click keeps the step list node and its scroll (disabled flips in place, also across the reply redraw)', async () => {
+    const { panel, root } = await make();
+    const view = (t = 'a') => questView({}, [step({ state: 'current', text: t, markable: true }), step({ state: 'todo', text: 'b' })]);
+    panel.update(0, 1, () => view());
+    const list = root()!.querySelector('.dwqt-steps') as HTMLElement;
+    list.scrollTop = 40;
+    click(btn(root()!, 'Mark done'));
+    expect(root()!.querySelector('.dwqt-steps')).toBe(list);
+    expect(list.scrollTop).toBe(40);
+    expect((btn(root()!, 'Mark done') as HTMLButtonElement).disabled).toBe(true);
+    panel.update(16, 2, () => view('changed')); // the reply changes the text: the list is rebuilt, the scroll carries over
+    const after = root()!.querySelector('.dwqt-steps') as HTMLElement;
+    expect(after.scrollTop).toBe(40);
+    expect((btn(root()!, 'Mark done') as HTMLButtonElement).disabled).toBe(false);
+  });
+  it('endSession clears the step busy flag, so the next session starts with live controls', async () => {
+    const { panel, root, stepCalls } = await make();
+    const view = () => questView({}, [step({ state: 'current', markable: true })]);
+    panel.update(0, 1, view);
+    click(btn(root()!, 'Mark done'));
+    expect((btn(root()!, 'Mark done') as HTMLButtonElement).disabled).toBe(true);
+    panel.endSession();
+    panel.update(0, 1, view); // same revision as the click: only endSession can have released it
+    expect((btn(root()!, 'Mark done') as HTMLButtonElement).disabled).toBe(false);
+    click(btn(root()!, 'Mark done'));
+    expect(stepCalls.length).toBe(2);
+  });
+  it('a step with both bits set shows Unmark only; a complete quest shows neither control', async () => {
+    const { panel, root } = await make();
+    panel.update(0, 1, () => questView({}, [step({ state: 'done', markable: true, marked: true })]));
+    expect([...root()!.querySelectorAll('.dwqt-step-btn')].map((b) => b.textContent)).toEqual(['Unmark']);
+    panel.update(0, 2, () => questView({ complete: true }, [step({ state: 'done', markable: true, marked: true })]));
+    expect(root()!.querySelectorAll('.dwqt-step-btn').length).toBe(0);
+  });
   it('a stale enabled step button cannot send a second request while busy', async () => {
     const { panel, root, stepCalls } = await make();
     panel.update(0, 1, () => questView({}, [step({ state: 'current', markable: true })]));

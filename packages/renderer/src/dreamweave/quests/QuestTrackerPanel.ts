@@ -73,9 +73,9 @@ ${r} .dwqt-buttons{display:flex;flex-wrap:wrap;gap:5px;justify-content:flex-end;
 ${r} .dwqt-pin{display:flex;gap:6px;align-items:center;justify-content:space-between;min-width:0}
 ${r} .dwqt-pin-text{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#e4cc83;font-size:12px}
 ${r} .dwqt-pin-text.dwqt-unreachable{color:#d98b6a}
-${r} .dwqt-step-btn{flex:none;padding:0 5px;font-size:11px}
 ${r} .dwqt-btn:disabled{opacity:.5;cursor:default}
 ${r} .dwqt-btn{white-space:nowrap;flex:none;background:#16140a;color:#e4cc83;border:1px solid #c9a04a;border-radius:6px;padding:3px 7px;font:inherit;font-size:12px;cursor:pointer}
+${r} .dwqt-step-btn{flex:none;padding:0 5px;font-size:11px}
 `;
 }
 
@@ -239,16 +239,25 @@ export class QuestTrackerPanel {
     const root = this.root;
     if (!root) return;
     this.loadUiOnce();
-    const sig = `${this.ui.collapsed ? 1 : 0}${this.pinHiddenNow ? 1 : 0}${this.doneBusy ? 1 : 0}${this.stepBusy ? 1 : 0}${JSON.stringify(view)}`;
-    if (sig === this.lastSig) return;
+    const sig = `${this.ui.collapsed ? 1 : 0}${this.pinHiddenNow ? 1 : 0}${this.doneBusy ? 1 : 0}${JSON.stringify(view)}`;
+    if (sig === this.lastSig) { this.syncStepButtons(); return; } // the busy flag is not in the sig: flipping disabled in place keeps the step list's scroll
     this.lastSig = sig;
     const parts: HTMLElement[] = [this.buildTitle(view)];
     if (!this.ui.collapsed) {
       if (view.mode === 'empty') parts.push(...this.buildEmpty());
       else parts.push(...this.buildQuest(view));
     }
+    const prevTop = (root.querySelector('.dwqt-steps') as HTMLElement | null)?.scrollTop ?? 0;
     root.replaceChildren(...parts);
+    const list = root.querySelector('.dwqt-steps') as HTMLElement | null;
+    if (list && prevTop > 0) list.scrollTop = prevTop;
+    this.syncStepButtons();
     this.applyDock();
+  }
+
+  /** Sets the per-step controls' disabled state from the busy flag, in place (no rebuild, so the list keeps its scroll). */
+  private syncStepButtons(): void {
+    this.root?.querySelectorAll<HTMLButtonElement>('.dwqt-step-btn').forEach((b) => { b.disabled = this.stepBusy; });
   }
 
   /** While the player has not placed the window: under the radar and under an open Pins panel, whichever is lower. */
@@ -303,7 +312,7 @@ export class QuestTrackerPanel {
     if (view.guideMissing) out.push(this.el('div', 'dwqt-note', TRACKER_GUIDE_MISSING_TEXT));
     if (view.rows.length > 0) {
       const steps = this.el('div', 'dwqt-steps');
-      view.rows.forEach((r, i) => steps.appendChild(this.buildStep(r, i, view.questId)));
+      view.rows.forEach((r, i) => steps.appendChild(this.buildStep(r, i, view.questId, view.complete)));
       out.push(steps);
     }
     if (view.pinLine) out.push(this.buildPinRow(view.pinLine));
@@ -354,7 +363,7 @@ export class QuestTrackerPanel {
     return row;
   }
 
-  private buildStep(r: TrackerRowView, index: number, questId: string): HTMLElement {
+  private buildStep(r: TrackerRowView, index: number, questId: string, complete: boolean): HTMLElement {
     const row = this.el('div', `dwqt-step dwqt-${r.mark}`);
     const mark = this.el('span', 'dwqt-mark', r.mark === 'done' ? 'x' : r.mark === 'current' ? '>' : r.mark === 'hidden' ? '-' : 'o');
     const text = this.el('span', 'dwqt-text', r.text);
@@ -362,8 +371,8 @@ export class QuestTrackerPanel {
     if (r.optional) row.appendChild(this.el('span', 'dwqt-tag', 'optional'));
     if (r.manual) row.appendChild(this.el('span', 'dwqt-tag', 'manual'));
     if (r.counterText) row.appendChild(this.el('span', 'dwqt-count', r.counterText));
-    // Markable and Marked are never set on a hidden row (the model clears them), and a marked step is not also offered Mark done.
-    if (r.marked || r.markable) {
+    // Markable and Marked are never set on a hidden row (the model clears them), a complete quest offers neither, and a marked step is not also offered Mark done.
+    if (!complete && (r.marked || r.markable)) {
       const b = this.doc.createElement('button');
       b.type = 'button';
       b.className = 'dwqt-btn dwqt-step-btn';
