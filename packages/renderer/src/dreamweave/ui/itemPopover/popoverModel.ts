@@ -12,8 +12,8 @@
 import type { ItemAppraisalText } from '../../../ui/examine/ItemAppraisalText.js';
 import { ATTRIBUTE_NAMES, VITAL_NAMES } from '../../../ui/examine/appraisalFormat.js';
 import {
-  LINE_RULES, describeLines, elementFromTypeWords, matchingRules, printedWieldBlocks, tagKeyOf,
-  type LineInfo, type ReqKey, type TagKey,
+  LINE_RULES, WIELD_BLOCK_IDS, describeLines, elementFromTypeWords, matchingRules, printedWieldBlocks, tagKeyOf,
+  type LineInfo, type LineRule, type ReqKey, type TagKey,
 } from './lineRules.js';
 import { splitProtection, type ElementKind } from './protections.js';
 import { splitUseText, type UseBlockTitle } from './useBlocks.js';
@@ -231,7 +231,7 @@ const DESCRIPTION_KIND: Readonly<Record<string, PopoverModel['description'][numb
 
 // --- the model ---------------------------------------------------------------------------------------------------------
 
-export function buildItemPopoverModel(text: ItemAppraisalText, add: PopoverAdditions): PopoverModel {
+export function buildItemPopoverModel(text: ItemAppraisalText, add: PopoverAdditions, rules: readonly LineRule[] = LINE_RULES): PopoverModel {
   const { lines, runFirstLine } = describeLines(text);
 
   const model: PopoverModel = {
@@ -248,7 +248,7 @@ export function buildItemPopoverModel(text: ItemAppraisalText, add: PopoverAddit
   for (const info of lines) {
     const t = info.text.trim();
     if (t === '') continue;
-    const hit = matchingRules(info.section, t, LINE_RULES)[0];
+    const hit = matchingRules(info.section, t, rules)[0];
     const fact: Fact = { info, text: t, rule: hit?.rule.id ?? 'notes', m: hit?.m ?? ([t] as unknown as RegExpExecArray), mark: markOf(info.color) };
     facts.push(fact);
   }
@@ -303,7 +303,7 @@ export function buildItemPopoverModel(text: ItemAppraisalText, add: PopoverAddit
   const wieldBlocks = printedWieldBlocks(add.ints);
   const wieldLineCount = facts.filter((f) => f.rule === 'wieldRequires').length;
   const firstBlockOrdinal = wieldLineCount - wieldBlocks.length; // the last N wield lines are the blocks
-  const mappable = !!add.ints && firstBlockOrdinal >= 0;
+  const mappable = !!add.ints && firstBlockOrdinal >= 0 && wieldBlocksMatchLines();
   let wieldOrdinal = 0;
   let arcaneNext = add.ints ? (add.ints.get(109) ?? 0) > 0 : true;
   const status = (key: ReqKey | null): StatusCell | null => {
@@ -427,6 +427,29 @@ export function buildItemPopoverModel(text: ItemAppraisalText, add: PopoverAddit
   // Claims in line order.
   model.claims.sort((a, b) => a.line - b.line);
   return model;
+
+  /**
+   * The count-based guess (the last N wield lines are the N printed blocks) holds only if each of those lines reads
+   * like its block: types 1-7, 9, 10 end with the difficulty, 8 starts with trained/specialized, 11 and 12 end with
+   * their fixed word. One mismatch (an extra or missing builder line) and no wield line gets a key.
+   */
+  function wieldBlocksMatchLines(): boolean {
+    const ints = add.ints;
+    if (!ints) return false;
+    const wield = facts.filter((f) => f.rule === 'wieldRequires');
+    const first = wield.length - wieldBlocks.length;
+    if (first < 0) return false;
+    return wieldBlocks.every((block, i) => {
+      const [rId, , dId] = WIELD_BLOCK_IDS[block - 1];
+      const req = ints.get(rId); const diff = ints.get(dId);
+      const printed = wield[first + i].m[1];
+      if (req === undefined || diff === undefined) return false;
+      if (req === 8) return /^(?:trained|specialized) /i.test(printed);
+      if (req === 11) return printed.endsWith(' type');
+      if (req === 12) return printed.endsWith(' race');
+      return printed.endsWith(` ${diff}`);
+    });
+  }
 
   /** The server's Use string: own text and its "Property Details:" / "Weapon Mods:" blocks, mapped back onto lines. */
   function placeUse(runIndex: number): void {
