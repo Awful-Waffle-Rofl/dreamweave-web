@@ -97,7 +97,12 @@ Read `NOTICE.md` for what this fork is and is not.
   fail, so a run can report green without having tested anything. `ACJS_DAT_DIR` covers only the tests that
   open dats through `tests/_harness/dat.ts` (`dataPath`); many older tests resolve `../dat/...` directly.
   For a run that must exercise them, symlink `dat` in the worktree root to a dat folder (in WSL,
-  `ln -s ~/ace-dats dat`), compare the skip count against a run without it, and remove the link afterwards.
+  `ln -sfn ~/ace-dats dat`), compare the skip count against a run without it, and remove the link afterwards.
+  Keep the `-n`: a plain `ln -s ~/ace-dats dat` run a second time, with `dat` already linked, follows the link
+  and creates a self-loop `~/ace-dats/ace-dats` inside the shared dat folder. Vite's file watcher then dies on
+  ELOOP the moment any worktree serving a `dat` link to that folder starts, so the dev page never opens
+  [obs 2026-12-05: `~/ace-dats/ace-dats -> /home/danie/ace-dats` dated Dec 4, and the Vite log's ELOOP stat on
+  `dat/ace-dats/ace-dats/...`]. Remove the `dat` link before serving Vite from a worktree.
   `ACJS_DAT_DIR` must name the folder that holds `client_portal.dat` itself (in WSL, `~/ace-dats`), not a folder
   containing `dat/`: `dataPath` strips the `dat/` segment (`tests/_harness/dat.ts:53`), so a wrong value skips
   the DAT tests and the run still prints passed [obs PR #124 review].
