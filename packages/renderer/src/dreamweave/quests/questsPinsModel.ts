@@ -10,6 +10,7 @@ import { windowBackgroundAlpha } from '../ui/windowOpacity.js';
 import type { QuestKind, QuestReward, QuestStarted } from './questTracker.js';
 import type { TrackerRowView, TrackerView } from './questTrackerPanelModel.js';
 import type { PinsPanelRow } from '../pins/pinsPanelModel.js';
+import { MAP_COORDS_SOURCE, parseMapCoordsText } from '@ac/shared';
 
 export const QP_TITLE = 'Quests & Pins';
 export const QP_EMPTY_TEXT = 'No quest tracked';
@@ -151,6 +152,63 @@ export function levelPill(levelMin: number): string | null {
 const KIND_LABEL: Record<QuestKind, string | null> = { unknown: null, once: 'Once', daily: 'Daily', repeatable: 'Repeatable' };
 /** "Daily", "Once" or "Repeatable"; null when the kind is unknown. */
 export function kindPill(kind: QuestKind): string | null { return KIND_LABEL[kind]; }
+
+/** How many steps of the tracked quest would still pay this character a quest stamp (a done step no longer counts). */
+export function stampCount(view: Pick<TrackerView, 'rows'>): number {
+  let n = 0;
+  for (const r of view.rows) if (r.earnsStamp && r.mark !== 'done') n++;
+  return n;
+}
+
+/** The stamp pill's tooltip and aria-label: "1 quest stamp still to earn" / "3 quest stamps still to earn". */
+export function stampPillText(n: number): string { return `${n} quest stamp${n === 1 ? '' : 's'} still to earn`; }
+
+/** One piece of a step's text: plain, or a map-coordinate pair the player can click to pin. `label` is the suggested pin label. */
+export type StepTextPart = { kind: 'text'; text: string } | { kind: 'coords'; text: string; ns: number; ew: number; label: string };
+
+const PIN_LABEL_MAX_BYTES = 32;
+const utf8Bytes = (t: string): number => new TextEncoder().encode(t).length;
+
+/**
+ * The pin label for coordinates that follow `before`: the place named just ahead of them ("... to Hagra's Holdfast "), when it
+ * is short enough for a pin label, else the coordinates themselves.
+ */
+export function coordsPinLabel(before: string, coordsText: string): string {
+  let t = before.replace(/[\s(,;:-]+$/, '').replace(/\s+(?:to|at|in|near|by|from)$/i, '').trim();
+  const lead = /^.*\b(?:to|at|in|near|by|from|reach|visit|find)\s+(?:the\s+)?/i.exec(t);
+  if (lead && lead[0].length < t.length) t = t.slice(lead[0].length);
+  t = t.replace(/^[\s,;:.-]+/, '').trim();
+  if (t.length > 0 && utf8Bytes(t) <= PIN_LABEL_MAX_BYTES && !/[.!?]/.test(t)) return t;
+  return coordsText;
+}
+
+/**
+ * Splits step text into plain parts and clickable map-coordinate pairs ("48.2N, 88.5W", "48.2N 88.5W", with or without
+ * parentheses). Pure; the parts joined give the original text back.
+ */
+export function splitStepText(text: string): StepTextPart[] {
+  const re = new RegExp(String.raw`(?<![\w.])(\(\s*)?${MAP_COORDS_SOURCE}(\s*\))?`, 'gi');
+  const parts: StepTextPart[] = [];
+  let last = 0;
+  for (let m = re.exec(text); m; m = re.exec(text)) {
+    let start = m.index;
+    let full = m[0];
+    // Keep parentheses out of the link unless both are present; a lone one stays plain text.
+    const open = m[1] !== undefined, close = m[m.length - 1] !== undefined;
+    if (open !== close) {
+      if (open) { start += m[1]!.length; full = full.slice(m[1]!.length); }
+      else full = full.slice(0, full.length - m[m.length - 1]!.length);
+    }
+    const inner = full.replace(/^\(\s*|\s*\)$/g, '');
+    const c = parseMapCoordsText(inner);
+    if (!c) continue;
+    if (start > last) parts.push({ kind: 'text', text: text.slice(last, start) });
+    parts.push({ kind: 'coords', text: full, ns: c.ns, ew: c.ew, label: coordsPinLabel(text.slice(0, start), inner) });
+    last = start + full.length;
+  }
+  if (last < text.length) parts.push({ kind: 'text', text: text.slice(last) });
+  return parts.length > 0 ? parts : [{ kind: 'text', text }];
+}
 
 export interface RewardTip {
   /** Always "Reward". */

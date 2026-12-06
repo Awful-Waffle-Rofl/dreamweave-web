@@ -147,9 +147,9 @@ describe('CombatOverlay', () => {
     expect(colourOf(by.get('9')!)).toBe('#ffd23f');
     expect(by.get('9')!.style.fontWeight).toBe('bold');
     expect(colourOf(by.get('Evade')!)).toBe('#bdbdbd');
-    expect(by.get('Evade')!.style.fontSize).toBe('14px');
-    expect(by.get('Resist')!.style.fontSize).toBe('14px');
-    expect(by.get('+7')!.style.fontSize).toBe('18px');
+    expect(by.get('Evade')!.style.fontSize).toBe('21px');
+    expect(by.get('Resist')!.style.fontSize).toBe('21px');
+    expect(by.get('+7')!.style.fontSize).toBe('27px');
   });
 
   it('newest on top', () => {
