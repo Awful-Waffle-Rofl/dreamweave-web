@@ -224,16 +224,45 @@ export function createReportIssueIcon(doc: Document, onClick: () => void): HTMLB
   return b;
 }
 
+/** The Quests icon: a scroll with a map pin, in the coin's size and style. It shows only while the Quests & Pins window is closed. */
+const QUESTS_SVG =
+  '<svg viewBox="0 0 32 32" width="22" height="22" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6h14a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H9a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2z"/><path d="M11.5 12h9M11.5 16h9M11.5 20h5"/></svg>';
+
+export function createQuestsIcon(doc: Document, onClick: () => void): HTMLButtonElement {
+  const b = doc.createElement('button');
+  b.type = 'button';
+  b.className = 'dwap-icon dwap-quests';
+  b.setAttribute('aria-label', 'Quests & Pins');
+  b.title = 'Quests & Pins (Ctrl+K)';
+  const art = doc.createElement('span');
+  art.className = 'dwap-art';
+  art.innerHTML = QUESTS_SVG;
+  b.appendChild(art);
+  b.addEventListener('click', () => { onClick(); b.blur(); });
+  b.hidden = true; // the window starts open: the icon appears when the player closes it
+  return b;
+}
+
+/** Shows or hides the Quests icon and its row slot. */
+export function setQuestsIconVisible(icon: HTMLElement, visible: boolean): void {
+  icon.hidden = !visible;
+  icon.style.display = visible ? '' : 'none';
+  const slot = icon.parentElement;
+  if (slot && slot.classList.contains('dwap-slot')) slot.style.display = visible ? '' : 'none';
+}
+
 /**
  * The HUD's extra icon row, in order: Abilities and Market (only when the market origin is known), then Report Issue, which
- * has no market dependency and is always present.
+ * has no market dependency and is always present, then Quests (last, and only when `openQuests` is given). The Quests icon
+ * starts hidden: `setQuestsIconVisible` shows it while the Quests & Pins window is closed.
  */
-export function buildHudIcons(doc: Document, o: { marketOrigin: string; openMarketPage(page: 'abilities' | 'market'): void; openReport(): void }): HTMLElement[] {
+export function buildHudIcons(doc: Document, o: { marketOrigin: string; openMarketPage(page: 'abilities' | 'market'): void; openReport(): void; openQuests?(): void }): HTMLElement[] {
   const icons: HTMLElement[] = [];
   if (o.marketOrigin) {
     icons.push(createWebPageIcon(doc, 'abilities', () => o.openMarketPage('abilities')));
     icons.push(createWebPageIcon(doc, 'market', () => o.openMarketPage('market')));
   }
   icons.push(createReportIssueIcon(doc, o.openReport));
+  if (o.openQuests) icons.push(createQuestsIcon(doc, o.openQuests));
   return icons;
 }
