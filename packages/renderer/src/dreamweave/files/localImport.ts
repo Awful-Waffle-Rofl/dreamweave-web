@@ -264,7 +264,8 @@ export async function importLocalFiles(files: readonly LocalFileLike[], deps: Lo
         fp.error = wrongVersion;
         // A previous good copy (and its record) stays as it was; otherwise record why there is none.
         if (!keeper.state.files[role]?.complete) {
-          keeper.state.files[role] = { name, size: file.size, sha256: null, pinned: false, source: 'local', complete: false, resume: null, error: wrongVersion };
+          // versionVerdict: the files screen shows this reason after a reload too (storedVersion.versionNotice).
+          keeper.state.files[role] = { name, size: file.size, sha256: null, pinned: false, source: 'local', complete: false, resume: null, error: wrongVersion, versionVerdict: true };
           await keeper.save();
         }
         outcomes.set(role, { role, status: 'invalid', fileName: file.name, error: wrongVersion });

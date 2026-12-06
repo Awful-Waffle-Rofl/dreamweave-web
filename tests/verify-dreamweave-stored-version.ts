@@ -242,6 +242,36 @@ describe('the worker\'s read-state settles old records once and saves the verdic
   });
 });
 
+describe('two overlapping read-states in one worker', () => {
+  it('both answer ready on good legacy records: the second joins the first\'s settle, it is not told "in use in another tab"', async () => {
+    const { store } = setup();
+    const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+    const realOpen = store.open.bind(store);
+    store.open = async (dir, name) => { if (dir.join('/') === OPFS_DATS_DIR.join('/')) await sleep(5); return realOpen(dir, name); };
+    const held = new Set<string>();
+    const locks: LockManagerLike = { // navigator.locks: ifAvailable never waits
+      request: async (name, opts, cb) => {
+        if (opts.ifAvailable && held.has(name)) return cb(null);
+        held.add(name);
+        try { return await cb({}); } finally { held.delete(name); }
+      },
+    };
+    const out: FromWorker[] = [];
+    const handle = createWorkerCore({
+      openStore: async () => store, fetch: async () => new Response(null, { status: 500 }), estimate: async () => null, locks,
+      readState: async () => { await sleep(3); const p = parseDatState(new TextDecoder().decode(store.get(stateFile)!)); return p.ok ? p.state : null; },
+      post: (m) => out.push(m), versionCache: new Map(),
+    });
+    await Promise.all([handle({ type: 'read-state', id: 1 }), handle({ type: 'read-state', id: 2 })]);
+    const states = out.filter((m): m is Extract<FromWorker, { type: 'state' }> => m.type === 'state');
+    expect(states.map((m) => m.id).sort()).toEqual([1, 2]);
+    for (const m of states) {
+      expect(bootReadiness(m.state).ready).toBe(true);
+      expect(JSON.stringify(m.state)).not.toContain('in use in another tab');
+    }
+  });
+});
+
 describe('a job sent while read-state settles is not refused as busy by its own worker', () => {
   /** navigator.locks semantics: ifAvailable never waits; a held name answers null. */
   function realLocks(): LockManagerLike {
@@ -302,6 +332,28 @@ describe('records the import writes already carry the version', () => {
     expect(s.state.files.local).toMatchObject({ pinned: false, iteration: DAT_ITERATIONS.local });
     expect(s.state.files.highres!.iteration).toBeUndefined();
     expect(needsVersionCheck(s.state)).toBe(false);
+  });
+});
+
+describe('a refused import keeps the notice across a reload', () => {
+  const importOne = (store: MemoryStore, f: File | { name: string; size: number; slice(a?: number, b?: number): unknown }) =>
+    importLocalFiles([f as File], { store }, new AbortController().signal);
+  const stateAfter = (store: MemoryStore) => { const p = parseDatState(new TextDecoder().decode(store.get(stateFile)!)); if (!p.ok) throw new Error(p.error); return p.state; };
+
+  it('a wrong-version import with no prior copy leaves a record the files screen shows after a reload', async () => {
+    const store = new MemoryStore();
+    await importOne(store, new File([syntheticDat('local', SIZES.local, 3, { iteration: 493 }) as BlobPart], 'client_local_English.dat'));
+    expect(stateAfter(store).files.local).toMatchObject({ complete: false, versionVerdict: true });
+    expect(versionNotice(stateAfter(store))).toBe('client_local_English.dat is version 493; DreamWeave needs version 994.');
+  });
+
+  it('a copy failure is not a version verdict: its record gives no notice', async () => {
+    const store = new MemoryStore();
+    const good = syntheticDat('local', SIZES.local, 3);
+    const flaky = { name: 'client_local_English.dat', size: good.length, slice: (a = 0, b = good.length) => (a === 0 && b <= 0x200 ? new Blob([good.slice(a, b) as BlobPart]) : { arrayBuffer: async () => { throw new Error('the disk went away'); } }) };
+    await importOne(store, flaky);
+    expect(stateAfter(store).files.local).toMatchObject({ complete: false });
+    expect(versionNotice(stateAfter(store))).toBeNull();
   });
 });
 

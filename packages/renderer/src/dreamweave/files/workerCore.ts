@@ -259,8 +259,15 @@ export function createWorkerCore(deps: WorkerCoreDeps): (msg: ToWorker) => Promi
         return;
       }
       case 'read-state': {
-        await afterSettle(); // a second read waits for the first's saved verdict instead of taking the lock against it
-        let state = await deps.readState();
+        // Single-flight settle: a read that finds a settle in flight, before OR after it read state.json, waits for it and
+        // reads again (the verdict is saved by then). Nothing awaits between the last check and settleStoredVersions, which
+        // sets `settling` synchronously, so two overlapping reads can never both settle against the same lock.
+        let state: DatStateV1 | null;
+        for (;;) {
+          await afterSettle();
+          state = await deps.readState();
+          if (!settling) break;
+        }
         if (state && needsVersionCheck(state)) state = await settleStoredVersions(state);
         deps.post({ type: 'state', id: msg.id, state });
         return;
