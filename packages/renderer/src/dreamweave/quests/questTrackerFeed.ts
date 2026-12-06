@@ -2,7 +2,7 @@
  * DreamWeave quest tracker feed: the session glue between the wire (questTracker.ts) and the store
  * (questTrackerStore.ts). Pure apart from the injected `send` and `log`; main.ts hands it every connection event.
  *
- *  - subscribeOnce(): sends QuestTrackerSubscribe (opcode + buildSubscribe(1)) once per session; reset() re-arms it
+ *  - subscribeOnce(): sends QuestTrackerSubscribe (opcode + buildSubscribe(2), the highest version this client parses) once per session; reset() re-arms it
  *    (a disconnect or a teardown), so a reconnect or a relog subscribes again.
  *  - onConnectionEvent(): feed it messages IN SESSION ORDER; a generic 'message' event with the 0x4457000D opcode is
  *    parsed and applied. A parse error keeps the state and is logged once per session. A disconnect resets.
@@ -12,8 +12,8 @@
  *  - wireQuestTrackerSession(): the main.ts call sites (login complete, teardown, events) behind the edition gate.
  */
 import {
-  OP_DONE, OP_LOG, OP_MARK_STEP, OP_RANDOM, OP_TRACK, OP_UNMARK_STEP, OP_UNTRACK, QUEST_TRACKER_REQUEST, QUEST_TRACKER_SUBSCRIBE, QUEST_TRACKER_UPDATE, QUEST_TRACKER_VERSION,
-  buildRequest, buildSubscribe, parseQuestTrackerUpdate, type QuestTrackerOp,
+  OP_DONE, OP_LIST, OP_LOG, OP_MARK_STEP, OP_RANDOM, OP_TRACK, OP_UNMARK_STEP, OP_UNTRACK, QUEST_TRACKER_REQUEST, QUEST_TRACKER_SUBSCRIBE, QUEST_TRACKER_UPDATE, QUEST_TRACKER_VERSION, QUEST_TRACKER_WIRE_VERSION,
+  buildRequest, buildSubscribe, parseQuestTrackerUpdate, type LogEntry, type QuestTrackerOp,
 } from './questTracker.js';
 import { buildOpcodeMessage } from './feedMessage.js';
 import type { QuestTrackerStore } from './questTrackerStore.js';
@@ -48,6 +48,8 @@ export class QuestTrackerFeed {
   private subscribed = false;
   private errorLogged = false;
   private readonly sentAt: number[] = [];
+  /** An in-flight requestList: 'v2' waits for the single op 8 reply; a paged assembly holds the pages so far. */
+  private listing: { mode: 'v2' } | { mode: 'paged'; next: number; entries: LogEntry[] } | null = null;
 
   constructor(private readonly deps: QuestTrackerFeedDeps) {}
 
@@ -57,7 +59,7 @@ export class QuestTrackerFeed {
   subscribeOnce(): boolean {
     if (this.subscribed) return false;
     try {
-      this.deps.send(buildSubscribeMessage());
+      this.deps.send(buildSubscribeMessage(QUEST_TRACKER_WIRE_VERSION));
     } catch (e) {
       this.deps.log(`quest tracker: subscribe failed: ${e instanceof Error ? e.message : String(e)}`);
       return false;
@@ -74,8 +76,10 @@ export class QuestTrackerFeed {
     if (!m || m.type !== 'direct' || m.opcode !== QUEST_TRACKER_UPDATE) return false;
     if (!this.subscribed) return true; // an update we did not ask for (or from before a reset) is ignored
     const r = parseQuestTrackerUpdate(m.payload as Uint8Array);
-    if (r.ok) this.deps.store.apply(r.msg);
-    else if (!this.errorLogged) {
+    if (r.ok) {
+      this.deps.store.apply(r.msg);
+      if (r.msg.kind === 'log') this.onLogReply(r.msg.page, r.msg.pages, r.msg.entries);
+    } else if (!this.errorLogged) {
       this.errorLogged = true;
       this.deps.log(`quest tracker: update ignored (${r.error.reason}: ${r.error.detail})`);
     }
@@ -97,11 +101,44 @@ export class QuestTrackerFeed {
   /** Ask for a zero-based page of the quest log. The reply is a Log update. */
   log(page = 0): boolean { return this.request(OP_LOG, page, ''); }
 
+  /**
+   * Asks for the WHOLE quest log; the result lands in `store.fullLog`. Sends op 8 only when the last header was version 2
+   * (an old server drops op 8); otherwise it walks the paged op 4 requests, asking for the next page as each one arrives,
+   * and assembles them. Returns whether the first request went out. A paged walk the rate limiter cuts short is
+   * abandoned (fullLog keeps its previous value), and the next requestList starts over.
+   */
+  requestList(): boolean {
+    const v2 = this.deps.store.wireVersion === 2;
+    const sent = v2 ? this.request(OP_LIST, 0, '') : this.request(OP_LOG, 0, '');
+    this.listing = sent ? (v2 ? { mode: 'v2' } : { mode: 'paged', next: 0, entries: [] }) : null;
+    return sent;
+  }
+
+  private onLogReply(page: number, pages: number, entries: LogEntry[]): void {
+    const l = this.listing;
+    if (!l) return;
+    if (l.mode === 'v2') {
+      this.listing = null;
+      this.deps.store.setFullLog(entries);
+      return;
+    }
+    if (page !== l.next) return; // a stray page (the panel's own paging): not part of this walk
+    l.entries.push(...entries);
+    l.next = page + 1;
+    if (l.next >= pages) {
+      this.listing = null;
+      this.deps.store.setFullLog(l.entries);
+    } else if (!this.request(OP_LOG, l.next, '')) {
+      this.listing = null;
+    }
+  }
+
   /** The session ended (disconnect, logout, world exit): clear the store and re-arm the subscribe. */
   reset(): void {
     this.subscribed = false;
     this.errorLogged = false;
     this.sentAt.length = 0;
+    this.listing = null;
     this.deps.store.clear();
   }
 
