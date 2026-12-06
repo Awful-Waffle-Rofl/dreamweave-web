@@ -245,6 +245,7 @@ import { CombatOverlayWiring } from './dreamweave/combat/CombatOverlayWiring.js'
 import { headLiftM } from './dreamweave/combat/headAnchor.js';
 import { QuestTrackerFeed, wireQuestTrackerSession } from './dreamweave/quests/questTrackerFeed.js';
 import { wirePins, type PinsSession } from './dreamweave/pins/wirePins.js';
+import { wireNav, type NavSession } from './dreamweave/nav/wireNav.js';
 import { wireWindowSnap, type WindowSnapWiring } from './dreamweave/ui/snap/wireWindowSnap.js';
 import { PinBeamOverlay } from './dreamweave/pins/PinBeamOverlay.js';
 import { pinViewerIndoors, pinWorldGate, type PinWorldGateInput } from './dreamweave/pins/pinViewer.js';
@@ -643,6 +644,8 @@ import { appearanceRoots, arrivalCellOf, queuedObjectRoots, worldSessionLive } f
 import { CASE_VERBATIM_RETRY_DELAY_MS, RESUME_HEALTHY_MS, RESUME_PAGE_CAP, RESUME_PAGE_CAP_WINDOW_MS, RESUME_SILENT_AGAIN_WINDOW_MS } from './session/RetryPolicy.js';
 /** DreamWeave world pins session (dreamweave/pins); null until the connection is built. Later pin UI reads its store and sends through its feed. */
 let pinsSession: PinsSession | null = null;
+/** DreamWeave Nav-to session (dreamweave/nav); null until the connection is built. The panel and overlays read its store and send through its feed. */
+let navSession: NavSession | null = null;
 /** DreamWeave UI window snapping (dreamweave/ui/snap): the layout session, controller and guides; null off DreamWeave and until the connection is built. */
 let windowSnapWiring: WindowSnapWiring | null = null;
 /** DreamWeave item hover popover (dreamweave/ui/itemPopover); null off DreamWeave, on the 1999 appraisal text, and until the HUD exists. */
@@ -6904,7 +6907,7 @@ async function main() {
     // DreamWeave tips: the next session's level comes from its own PlayerDescription (sent BEFORE PlayerCreate), so the
     // flag is cleared where a session ends, not where one starts.
     playerDescLevelKnown = false;
-    if (isDreamWeave()) { pinsSession?.teardown(); teardownPinEntryPoints(); }
+    if (isDreamWeave()) { pinsSession?.teardown(); navSession?.teardown(); teardownPinEntryPoints(); }
     if (isDreamWeave()) windowSnapWiring?.teardown(); // window snap: a held layout save and the dropped intents must not reach the next character
     itemPopover?.reset(); // item hover popover: the cached appraisals are the last character's
     if (isDreamWeave()) questStatusFeed.reset(); // the quest markers' feed ends with the session; the next one subscribes again
@@ -9976,9 +9979,14 @@ async function main() {
   }
   let questMapSig = -1;
   aceConnection.on((e) => { if (e.type === 'disconnected') questTrackerSession.onEvent(e as { type: string }); });
-  aceConnection.on((e) => { if (isDreamWeave() && e.type === 'disconnected') pinsSession?.onConnectionEvent(e as { type: string }); });
+  aceConnection.on((e) => { if (isDreamWeave() && e.type === 'disconnected') { pinsSession?.onConnectionEvent(e as { type: string }); navSession?.onConnectionEvent(e as { type: string }); } });
   // DreamWeave world pins (dreamweave/pins): the per-character pin feed, subscribed at LoginComplete beside the quest feed.
   pinsSession = wirePins({
+    send: (bytes) => { aceConnection.sendMessage(bytes, GameMessageGroup.UIQueue); },
+    log: (text) => console.warn(`[AC] ${text}`),
+  });
+  // DreamWeave Nav-to (dreamweave/nav): the route feed, subscribed at LoginComplete beside the pin feed.
+  navSession = wireNav({
     send: (bytes) => { aceConnection.sendMessage(bytes, GameMessageGroup.UIQueue); },
     log: (text) => console.warn(`[AC] ${text}`),
   });
@@ -10117,6 +10125,7 @@ async function main() {
       if (isDreamWeave()) combatOverlay?.onLoginComplete(); // combat overlays: the debuff subscribe (when its toggle is on)
       questTrackerSession.onLoginComplete();
       if (isDreamWeave()) pinsSession?.onLoginComplete();
+      if (isDreamWeave()) navSession?.onLoginComplete();
       if (isDreamWeave()) windowSnapWiring?.onLoginComplete(); // window snap layout: asked again in case PlayerDescription's request was dropped
       if (autoPlayAllowed()) threadZoneFeed.subscribeOnce();
       commandList.onLoginComplete();
@@ -20893,6 +20902,7 @@ async function main() {
           if (isDreamWeave()) combatOverlay?.onConnectionEvent(event as { type: string; data?: unknown }); // combat overlays: debuff updates, in order with DeleteObject
           questTrackerSession.onEvent(event as { type: string; data?: unknown }); // quest tracker
           if (isDreamWeave()) pinsSession?.onConnectionEvent(event as { type: string; data?: unknown }); // world pins
+          if (isDreamWeave()) navSession?.onConnectionEvent(event as { type: string; data?: unknown }); // nav-to route feed
           if (isDreamWeave()) windowSnapWiring?.onConnectionEvent(event as { type: string; data?: unknown }); // window snap layout reply
           if (autoPlayAllowed()) threadZoneFeed.onConnectionEvent(event as { type: string; data?: unknown }); // auto-play's Thread zone
           commandList.onEvent(event as { type: string; data?: unknown }); // the chat popup's server command list
