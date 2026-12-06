@@ -1,0 +1,4 @@
+22	Altered Drudge evaded your attack.
+26	You don't have all the components for this spell.
+26	You can't enter magic mode while wielding the Flaming Battle Axe
+0	You learn the Flame Bolt I spell.

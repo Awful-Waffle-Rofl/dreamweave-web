@@ -248,6 +248,21 @@ describe('the sprite overlay', () => {
     o.follow(() => ({ x: 0, y: 0, z: 0 }));
     expect(o.spritesOf(1)!.tag.visible).toBe(true);
   });
+
+  it('stackHeightOf is the shown tag plus the shown ticker, as spritesOf gives them, and 0 with none', () => {
+    const o = new NametagOverlay(new THREE.Scene(), factory().make);
+    expect(o.stackHeightOf(9)).toBe(0);
+    o.setTags([entry(1, 'Rat [2]', '<x>')]);
+    o.follow(() => ({ x: 0, y: 0, z: 0 }));
+    const s = o.spritesOf(1)!;
+    expect(o.stackHeightOf(1)).toBeCloseTo(s.tag.scale.y + s.ticker.scale.y);
+    expect(o.stackHeightOf(1)).toBeGreaterThan(s.tag.scale.y);
+    o.setTags([entry(1, 'Rat [2]')]);
+    o.follow(() => ({ x: 0, y: 0, z: 0 }));
+    expect(o.stackHeightOf(1)).toBeCloseTo(s.tag.scale.y);
+    o.follow(() => null); // a lost object hides its tag for the frame
+    expect(o.stackHeightOf(1)).toBe(0);
+  });
 });
 
 describe('live fixes (2026-10-12, the training hall)', () => {

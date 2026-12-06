@@ -1,0 +1,637 @@
+/**
+ * CombatOverlay: the pooled screen-space DOM layer for floating combat numbers and debuff icon rows.
+ *
+ * Performance rules (the reason this is not a few `appendChild` calls):
+ *  - Nothing is built until the first number or row; with both toggles off `frame()` returns before it touches the host.
+ *  - Elements are pooled: a number that expires, or is dropped by a cap, goes back to a free list and is reused.
+ *  - A target's anchor is projected once per frame however many numbers or icons hang from it.
+ *  - Every style write skips when the rounded value is unchanged, so a still scene writes nothing.
+ *  - `frame()` never reads layout (no getBoundingClientRect, no offset*): the host passes a cached viewport.
+ *  - The root is `pointer-events: none` and nothing inside sets it back, so clicks reach the 3D world.
+ */
+import * as THREE from 'three';
+import { NAMETAG_FONT_FACE } from '../../scene/Nametags.js';
+import { ZLayer } from '../../ui/ZIndexRegistry.js';
+import {
+  CHOOSE_INTERVAL_MS, CT_COLOR, CT_CRIT_SCALE, CT_FONT_PX, CT_HOLD_FRACTION, CT_LIFE_MS, CT_MAX_PER_TARGET, CT_POOL_MAX,
+  CT_POP_MS, CT_RISE_PX, CT_SMALL_FONT_PX, DEBUFF_BLINK_MS, DEBUFF_BLINK_PERIOD_MS, DEBUFF_GAP_PX, DEBUFF_ICON_PX,
+  DEBUFF_MAX_ICONS, DEBUFF_MAX_ROWS, DEBUFF_RANGE_M,
+} from './constants.js';
+import type { CombatOverlayToggles } from './combatOverlaySettings.js';
+import type { DebuffStore } from './debuffStore.js';
+import { firstPersonAnchor, projectToScreen, type ScreenPoint } from './headAnchor.js';
+import type { CombatTextEvent, DebuffSlot, Vec3Like } from './types.js';
+
+const ROOT_ID = 'dw-combat-overlay';
+/** The player-facing gap: a number over a debuff row starts this far above the anchor the row stands on. */
+const ROW_NUMBER_LIFT_PX = 24;
+export const Z_RENORMALISE_AT = 1e6;
+const ICON_RETRY_MS = 2000;
+const ICON_PITCH_PX = DEBUFF_ICON_PX + DEBUFF_GAP_PX;
+const RANGE2 = DEBUFF_RANGE_M * DEBUFF_RANGE_M;
+const NO_URL_BG = '#808080';
+
+export interface CombatOverlayHost {
+  document: Document;
+  camera(): THREE.Camera;
+  /** CACHED by the host, never measured per frame. */
+  viewport(): { left: number; top: number; width: number; height: number };
+  selfGuid(): number;
+  selectedGuid(): number;
+  isFirstPerson(): boolean;
+  selfPos(out: Vec3Like): boolean;
+  /** World head anchor, nametag stack included. */
+  anchorOf(guid: number, out: Vec3Like): boolean;
+  /** The object's ORIGIN (feet), the point the Nametags 35 m rule measures from; selfPos is the matching self point. */
+  originOf(guid: number, out: Vec3Like): boolean;
+  iconUrl(spellId: number): string | null;
+}
+
+export interface NumberMotion { risePx: number; opacity: number; scale: number; alive: boolean }
+
+/** The whole motion of one number at `ageMs`: rises linearly, holds opacity to 50%, fades to 0, crits pop for 120 ms. */
+export function numberMotion(ageMs: number, crit: boolean, out: NumberMotion): void {
+  const age = ageMs > 0 ? ageMs : 0;
+  out.alive = age < CT_LIFE_MS;
+  const t = age < CT_LIFE_MS ? age / CT_LIFE_MS : 1;
+  out.risePx = CT_RISE_PX * t;
+  out.opacity = t <= CT_HOLD_FRACTION ? 1 : Math.max(0, 1 - (t - CT_HOLD_FRACTION) / (1 - CT_HOLD_FRACTION));
+  out.scale = !crit ? 1 : age < CT_POP_MS ? CT_CRIT_SCALE * (1 + 0.3 * (1 - age / CT_POP_MS)) : CT_CRIT_SCALE;
+}
+
+/** Whether a debuff icon is drawn at `remainingMs`: always until the last 5 s, then 250 ms on, 250 ms off, on first. */
+export function blinkOn(remainingMs: number): boolean {
+  if (!(remainingMs <= DEBUFF_BLINK_MS)) return true; // far off, Infinity (no expiry) and NaN
+  return Math.floor((DEBUFF_BLINK_MS - remainingMs) / DEBUFF_BLINK_PERIOD_MS) % 2 === 0;
+}
+
+/** What was last written to an element, so an unchanged value costs nothing. NaN and '' never match a real value. */
+interface StyleCache {
+  display: string; tx: number; ty: number; sc: number; op: number; z: number;
+  color: string; fs: number; fw: string; bg: string; text: string;
+}
+const newCache = (display: string): StyleCache =>
+  ({ display, tx: NaN, ty: NaN, sc: NaN, op: NaN, z: NaN, color: '', fs: NaN, fw: '', bg: '', text: '' });
+
+interface NumberSlot {
+  el: HTMLElement; c: StyleCache;
+  bornMs: number; crit: boolean; seq: number;
+  /** Fixed at spawn: 24 px when a row stood under the number then, else 0. A row appearing later never moves a number in flight. */
+  liftPx: number;
+}
+
+interface IconView { el: HTMLElement; c: StyleCache; spellId: number; url: string | null; urlSet: boolean }
+
+interface RowView {
+  el: HTMLElement; c: StyleCache;
+  icons: IconView[];
+  chip: HTMLElement; chipC: StyleCache;
+  /** The `+N` the chip shows, so an unchanged count builds no string. */
+  chipExtra: number;
+}
+
+interface Target {
+  guid: number;
+  nums: NumberSlot[];
+  row: RowView | null;
+  anchor: ScreenPoint;
+  anchorOk: boolean;
+  anchorFrame: number;
+  chosenId: number;
+  rowShown: boolean;
+}
+
+interface IconUrlEntry { url: string | null; retryAtMs: number }
+
+function hasLive(slots: readonly DebuffSlot[], nowMs: number): boolean {
+  for (let i = 0; i < slots.length; i++) if (slots[i].expiresAtMs > nowMs) return true;
+  return false;
+}
+
+export class CombatOverlay {
+  readonly stats = { liveNumbers: 0, rows: 0, elementsCreated: 0, styleWrites: 0 };
+
+  private toggles: CombatOverlayToggles = { debuffIcons: true, combatText: true };
+  private root: HTMLElement | null = null;
+  private rootHidden = false;
+  private disposed = false;
+
+  private readonly targets = new Map<number, Target>();
+  private readonly targetList: Target[] = [];
+  private readonly targetPool: Target[] = [];
+  private readonly numberPool: NumberSlot[] = [];
+  private readonly rowPool: RowView[] = [];
+  private liveRows = 0;
+  private seq = 0;
+  private zCounter = 0;
+
+  private frameNo = 0;
+  private vpLeft = 0; private vpTop = 0; private vpW = 0; private vpH = 0;
+  private cam: THREE.Camera | null = null;
+  private selfG = 0;
+  private firstPerson = false;
+
+  // Scratch, allocated once.
+  private readonly scratch = new THREE.Vector3();
+  private readonly world: Vec3Like = { x: 0, y: 0, z: 0 };
+  private readonly selfWorld: Vec3Like = { x: 0, y: 0, z: 0 };
+  private readonly motion: NumberMotion = { risePx: 0, opacity: 1, scale: 1, alive: true };
+
+  // Debuff row choice (4 Hz).
+  private chooseId = 0;
+  private lastChooseMs = -Infinity;
+  private lastChooseVersion = -1;
+  private lastChooseSelected = -1;
+  private lastChooseStore: DebuffStore | null = null;
+  private readonly candGuid: number[] = [];
+  private readonly candD2: number[] = [];
+  private readonly chosen: number[] = [];
+
+  private readonly iconUrls = new Map<number, IconUrlEntry>();
+
+  private readonly zRenormaliseAt: number;
+
+  /** `opts.zRenormaliseAt` is a test seam; the default is `Z_RENORMALISE_AT`. */
+  constructor(private readonly host: CombatOverlayHost, opts: { zRenormaliseAt?: number } = {}) {
+    this.zRenormaliseAt = opts.zRenormaliseAt ?? Z_RENORMALISE_AT;
+  }
+
+  setToggles(t: CombatOverlayToggles): void {
+    this.toggles = { debuffIcons: t.debuffIcons, combatText: t.combatText };
+    if (!t.combatText) this.destroyNumbers();
+    if (!t.debuffIcons) this.destroyRows();
+    if (!t.combatText && !t.debuffIcons && this.root) {
+      // Nothing left to draw: take the empty layer out of the page too.
+      this.root.remove();
+      this.root = null;
+      this.rootHidden = false;
+    }
+  }
+
+  spawn(targetGuid: number, ev: CombatTextEvent, nowMs: number): void {
+    if (this.disposed || !this.toggles.combatText) return;
+    targetGuid >>>= 0; // one key per creature however the caller signed it
+    this.ensureRoot();
+    const t = this.targetFor(targetGuid);
+    if (t.nums.length >= CT_MAX_PER_TARGET) this.releaseNumber(t.nums.shift()!);
+    if (this.stats.liveNumbers >= CT_POOL_MAX) this.dropOldestAnywhere();
+    const s = this.acquireNumber();
+    const muted = ev.kind === 'evade' || ev.kind === 'resist';
+    const text = muted ? (ev.kind === 'evade' ? 'Evade' : 'Resist') : ev.kind === 'heal' ? `+${ev.amount}` : String(ev.amount);
+    const color = muted ? CT_COLOR.muted : ev.crit ? CT_COLOR.crit : ev.kind === 'heal' ? CT_COLOR.heal : CT_COLOR.damage;
+    const crit = ev.crit && !muted;
+    s.bornMs = nowMs;
+    s.crit = crit;
+    s.seq = ++this.seq;
+    s.liftPx = t.rowShown ? ROW_NUMBER_LIFT_PX : 0;
+    if (s.c.text !== text) { s.el.textContent = text; s.c.text = text; }
+    if (s.c.color !== color) { s.el.style.color = color; s.c.color = color; this.stats.styleWrites++; }
+    const fs = ev.small ? CT_SMALL_FONT_PX : CT_FONT_PX;
+    if (s.c.fs !== fs) { s.el.style.fontSize = `${fs}px`; s.c.fs = fs; this.stats.styleWrites++; }
+    const fw = crit ? 'bold' : 'normal';
+    if (s.c.fw !== fw) { s.el.style.fontWeight = fw; s.c.fw = fw; this.stats.styleWrites++; }
+    this.setZ(s, ++this.zCounter);
+    t.nums.push(s);
+    this.stats.liveNumbers++;
+    if (this.zCounter > this.zRenormaliseAt) this.renormaliseZ();
+  }
+
+  forget(guid: number): void {
+    const t = this.targets.get(guid >>> 0);
+    if (!t) return;
+    this.releaseTarget(t);
+  }
+
+  frame(nowMs: number, debuffs: DebuffStore | null, hidden: boolean): void {
+    if (this.disposed) return;
+    const wantRows = this.toggles.debuffIcons && debuffs !== null && debuffs.size > 0;
+    const wantText = this.toggles.combatText && this.stats.liveNumbers > 0;
+    if (!wantRows) { if (this.liveRows > 0) this.releaseAllRows(); this.stats.rows = 0; }
+    if (!wantText && !wantRows) return;
+
+    this.frameNo++;
+    if (wantRows) this.chooseIfDue(nowMs, debuffs!);
+    if (this.targetList.length === 0) { this.stats.rows = 0; return; }
+
+    if (this.root && hidden !== this.rootHidden) {
+      this.rootHidden = hidden;
+      this.root.style.display = hidden ? 'none' : '';
+      this.stats.styleWrites++;
+    }
+    if (!hidden) {
+      const vp = this.host.viewport();
+      this.vpLeft = vp.left; this.vpTop = vp.top; this.vpW = vp.width; this.vpH = vp.height;
+      this.cam = this.host.camera();
+      this.selfG = this.host.selfGuid();
+      this.firstPerson = this.host.isFirstPerson();
+    }
+
+    let rowsShown = 0;
+    for (let i = this.targetList.length - 1; i >= 0; i--) {
+      const t = this.targetList[i];
+      t.rowShown = false;
+      // Hidden: the root is display:none already, so rows and numbers are left as they are (numbers still age).
+      if (t.row && !hidden && !this.updateRow(t, t.row, debuffs!, nowMs)) this.hideRow(t.row);
+      if (t.rowShown) rowsShown++;
+      if (t.nums.length > 0) this.updateNumbers(t, nowMs, hidden);
+      if (t.nums.length === 0 && !t.row) this.recycleTarget(t);
+    }
+    this.stats.rows = rowsShown;
+  }
+
+  /** Drops every live number and row; pooled elements stay for reuse. */
+  clear(): void {
+    for (let i = this.targetList.length - 1; i >= 0; i--) this.releaseTarget(this.targetList[i]);
+    this.stats.rows = 0;
+  }
+
+  dispose(): void {
+    this.clear();
+    this.numberPool.length = 0;
+    this.rowPool.length = 0;
+    this.root?.remove();
+    this.root = null;
+    this.disposed = true;
+  }
+
+  // --- DOM -----------------------------------------------------------------------------------------------------
+
+  private make(tag: string): HTMLElement {
+    this.stats.elementsCreated++;
+    return this.host.document.createElement(tag);
+  }
+
+  private ensureRoot(): void {
+    if (this.root) return;
+    const r = this.make('div');
+    r.id = ROOT_ID;
+    const s = r.style;
+    s.position = 'fixed';
+    s.top = '0'; s.right = '0'; s.bottom = '0'; s.left = '0';
+    s.pointerEvents = 'none';
+    s.zIndex = String(ZLayer.COMBAT_OVERLAY);
+    s.overflow = 'hidden';
+    s.userSelect = 'none';
+    const doc = this.host.document;
+    (doc.body ?? doc.documentElement).appendChild(r);
+    this.root = r;
+    this.rootHidden = false;
+  }
+
+  // --- numbers -------------------------------------------------------------------------------------------------
+
+  private acquireNumber(): NumberSlot {
+    const pooled = this.numberPool.pop();
+    if (pooled) return pooled;
+    const el = this.make('div');
+    el.setAttribute('data-dw-ct', '');
+    const s = el.style;
+    s.position = 'absolute';
+    s.left = '0'; s.top = '0';
+    s.display = 'none';
+    s.whiteSpace = 'nowrap';
+    s.pointerEvents = 'none';
+    s.fontFamily = NAMETAG_FONT_FACE;
+    s.textShadow = '-1px 0 #000,1px 0 #000,0 -1px #000,0 1px #000';
+    s.setProperty('translate', '-50% -100%');
+    s.transformOrigin = '50% 100%'; // a crit scales up from its bottom edge, so it never sinks onto the row below
+    s.willChange = 'transform, opacity';
+    this.root!.appendChild(el);
+    return { el, c: newCache('none'), bornMs: 0, crit: false, seq: 0, liftPx: 0 };
+  }
+
+  private releaseNumber(s: NumberSlot): void {
+    this.setDisplay(s.el, s.c, 'none');
+    this.numberPool.push(s);
+    this.stats.liveNumbers--;
+  }
+
+  private dropOldestAnywhere(): void {
+    let best: Target | null = null;
+    let bestSeq = Infinity;
+    for (let i = 0; i < this.targetList.length; i++) {
+      const t = this.targetList[i];
+      if (t.nums.length > 0 && t.nums[0].seq < bestSeq) { bestSeq = t.nums[0].seq; best = t; }
+    }
+    if (best) this.releaseNumber(best.nums.shift()!);
+  }
+
+  private updateNumbers(t: Target, nowMs: number, hidden: boolean): void {
+    const ok = !hidden && this.anchorOf(t);
+    const m = this.motion;
+    const baseX = t.anchor.x + this.vpLeft;
+    const baseY = t.anchor.y + this.vpTop;
+    let w = 0;
+    for (let i = 0; i < t.nums.length; i++) {
+      const s = t.nums[i];
+      numberMotion(nowMs - s.bornMs, s.crit, m);
+      if (!m.alive) { this.releaseNumber(s); continue; }
+      t.nums[w++] = s;
+      if (hidden) continue;
+      if (!ok) { this.setDisplay(s.el, s.c, 'none'); continue; }
+      this.setTransform(s.el, s.c, baseX, baseY - s.liftPx - m.risePx, m.scale);
+      this.setOpacity(s.el, s.c, m.opacity);
+      this.setDisplay(s.el, s.c, '');
+    }
+    t.nums.length = w;
+  }
+
+  private setZ(s: NumberSlot, z: number): void {
+    if (s.c.z === z) return;
+    s.c.z = z;
+    s.el.style.zIndex = String(z);
+    this.stats.styleWrites++;
+  }
+
+  /** Counts past 1e6: renumber every live number 1..n in spawn order and restart the counter after them. */
+  private renormaliseZ(): void {
+    const live: NumberSlot[] = [];
+    for (const t of this.targetList) for (const s of t.nums) live.push(s);
+    live.sort((a, b) => a.seq - b.seq);
+    for (let i = 0; i < live.length; i++) this.setZ(live[i], i + 1);
+    this.zCounter = live.length;
+  }
+
+  // --- debuff rows ---------------------------------------------------------------------------------------------
+
+  /** Picks the rows to draw: the selection at any range, then the nearest within 35 m, at most 24, 4 times a second. */
+  private chooseIfDue(nowMs: number, debuffs: DebuffStore): void {
+    const sel = this.host.selectedGuid();
+    if (nowMs - this.lastChooseMs < CHOOSE_INTERVAL_MS && debuffs === this.lastChooseStore
+      && debuffs.version === this.lastChooseVersion && sel === this.lastChooseSelected) return;
+    this.lastChooseMs = nowMs;
+    this.lastChooseStore = debuffs;
+    this.lastChooseVersion = debuffs.version;
+    this.lastChooseSelected = sel;
+
+    const self = this.host.selfGuid();
+    const haveSelf = this.host.selfPos(this.selfWorld);
+    this.chosen.length = 0;
+    let selIn = false;
+    if (sel !== 0 && sel !== self && hasLive(debuffs.entriesOf(sel), nowMs) && this.host.anchorOf(sel, this.world)) {
+      this.chosen.push(sel);
+      selIn = true;
+    }
+    const cap = DEBUFF_MAX_ROWS - (selIn ? 1 : 0);
+    let n = 0;
+    if (haveSelf) {
+      for (const guid of debuffs.guids()) {
+        if (guid === self || guid === sel) continue;
+        if (!hasLive(debuffs.entriesOf(guid), nowMs)) continue; // expired locally, not yet pruned by the host
+        if (!this.host.anchorOf(guid, this.world)) continue; // visibility gate only; the distance is origin to origin
+        if (!this.host.originOf(guid, this.world)) continue;
+        const dx = this.world.x - this.selfWorld.x, dy = this.world.y - this.selfWorld.y, dz = this.world.z - this.selfWorld.z;
+        const d2 = dx * dx + dy * dy + dz * dz;
+        if (d2 > RANGE2) continue;
+        if (n === cap && d2 >= this.candD2[n - 1]) continue;
+        let j = n < cap ? n : n - 1;
+        while (j > 0 && this.candD2[j - 1] > d2) { this.candGuid[j] = this.candGuid[j - 1]; this.candD2[j] = this.candD2[j - 1]; j--; }
+        this.candGuid[j] = guid; this.candD2[j] = d2;
+        if (n < cap) n++;
+      }
+    }
+    for (let i = 0; i < n; i++) this.chosen.push(this.candGuid[i]);
+
+    this.chooseId++;
+    for (let i = 0; i < this.chosen.length; i++) {
+      const t = this.targetFor(this.chosen[i]);
+      t.chosenId = this.chooseId;
+      if (!t.row) { this.ensureRoot(); t.row = this.acquireRow(); this.liveRows++; }
+    }
+    for (let i = this.targetList.length - 1; i >= 0; i--) {
+      const t = this.targetList[i];
+      if (t.row && t.chosenId !== this.chooseId) {
+        this.releaseRowOf(t);
+        if (t.nums.length === 0) this.recycleTarget(t);
+      }
+    }
+  }
+
+  private acquireRow(): RowView {
+    const pooled = this.rowPool.pop();
+    if (pooled) return pooled;
+    const el = this.make('div');
+    el.setAttribute('data-dw-row', '');
+    const s = el.style;
+    s.position = 'absolute';
+    s.left = '0'; s.top = '0';
+    s.display = 'none';
+    s.height = `${DEBUFF_ICON_PX}px`;
+    s.pointerEvents = 'none';
+    s.willChange = 'transform';
+    const chip = this.make('div');
+    chip.setAttribute('data-dw-chip', '');
+    const cs = chip.style;
+    cs.position = 'absolute';
+    cs.top = '0';
+    cs.display = 'none';
+    cs.width = `${DEBUFF_ICON_PX}px`;
+    cs.height = `${DEBUFF_ICON_PX}px`;
+    cs.lineHeight = `${DEBUFF_ICON_PX}px`;
+    cs.textAlign = 'center';
+    cs.fontSize = '11px';
+    cs.color = '#fff';
+    cs.background = 'rgba(0,0,0,0.55)';
+    cs.fontFamily = NAMETAG_FONT_FACE;
+    el.appendChild(chip);
+    this.root!.appendChild(el);
+    return { el, c: newCache('none'), icons: [], chip, chipC: newCache('none'), chipExtra: -1 };
+  }
+
+  private releaseRowOf(t: Target): void {
+    const r = t.row;
+    if (!r) return;
+    this.hideRow(r);
+    this.rowPool.push(r);
+    t.row = null;
+    t.rowShown = false;
+    this.liveRows--;
+  }
+
+  private releaseAllRows(): void {
+    for (let i = this.targetList.length - 1; i >= 0; i--) {
+      const t = this.targetList[i];
+      if (!t.row) continue;
+      this.releaseRowOf(t);
+      if (t.nums.length === 0) this.recycleTarget(t);
+    }
+    this.lastChooseStore = null;
+  }
+
+  private hideRow(r: RowView): void { this.setDisplay(r.el, r.c, 'none'); }
+
+  /** Draws one target's row; false when it has nothing live to show or its anchor is off screen. */
+  private updateRow(t: Target, r: RowView, debuffs: DebuffStore, nowMs: number): boolean {
+    const slots = debuffs.entriesOf(t.guid);
+    let live = 0;
+    for (let i = 0; i < slots.length; i++) if (slots[i].expiresAtMs > nowMs) live++;
+    if (live === 0 || !this.anchorOf(t)) return false;
+
+    const shown = live < DEBUFF_MAX_ICONS ? live : DEBUFF_MAX_ICONS;
+    const extra = live - shown;
+    // The last `shown` live slots in registry (wire) order, the rightmost being the last listed: find where they start, then walk forward.
+    let start = slots.length;
+    for (let need = shown; need > 0 && start > 0;) { start--; if (slots[start].expiresAtMs > nowMs) need--; }
+    let k = 0;
+    for (let i = start; i < slots.length && k < shown; i++) {
+      const slot = slots[i];
+      const remaining = slot.expiresAtMs - nowMs;
+      if (!(remaining > 0)) continue;
+      const v = this.iconView(r, k);
+      if (v.spellId !== slot.spellId) { v.spellId = slot.spellId; v.el.setAttribute('data-spell', String(slot.spellId)); }
+      const url = this.urlFor(slot.spellId, nowMs);
+      if (!v.urlSet || v.url !== url) {
+        v.url = url; v.urlSet = true;
+        if (url !== null) v.el.setAttribute('src', url); else v.el.removeAttribute('src');
+        const bg = url !== null ? 'transparent' : NO_URL_BG;
+        if (v.c.bg !== bg) { v.el.style.background = bg; v.c.bg = bg; this.stats.styleWrites++; }
+      }
+      this.setOpacity(v.el, v.c, blinkOn(remaining) ? 1 : 0);
+      this.setDisplay(v.el, v.c, '');
+      k++;
+    }
+    for (let i = k; i < r.icons.length; i++) this.setDisplay(r.icons[i].el, r.icons[i].c, 'none');
+
+    if (extra > 0) {
+      if (r.chipExtra !== extra) { r.chip.textContent = `+${extra}`; r.chipExtra = extra; }
+      if (r.chipC.tx !== shown) { r.chip.style.left = `${shown * ICON_PITCH_PX}px`; r.chipC.tx = shown; this.stats.styleWrites++; }
+      this.setDisplay(r.chip, r.chipC, '');
+    } else {
+      this.setDisplay(r.chip, r.chipC, 'none');
+    }
+
+    const slotsWide = shown + (extra > 0 ? 1 : 0);
+    const width = slotsWide * ICON_PITCH_PX - DEBUFF_GAP_PX;
+    this.setTransform(r.el, r.c, t.anchor.x + this.vpLeft - width / 2, t.anchor.y + this.vpTop - DEBUFF_ICON_PX, 1);
+    this.setDisplay(r.el, r.c, '');
+    t.rowShown = true;
+    return true;
+  }
+
+  private iconView(r: RowView, i: number): IconView {
+    const have = r.icons[i];
+    if (have) return have;
+    const el = this.make('img');
+    el.setAttribute('alt', '');
+    el.setAttribute('draggable', 'false');
+    const s = el.style;
+    s.position = 'absolute';
+    s.top = '0';
+    s.left = `${i * ICON_PITCH_PX}px`;
+    s.width = `${DEBUFF_ICON_PX}px`;
+    s.height = `${DEBUFF_ICON_PX}px`;
+    s.display = 'none';
+    s.pointerEvents = 'none';
+    r.el.insertBefore(el, r.chip);
+    const v: IconView = { el, c: newCache('none'), spellId: -1, url: null, urlSet: false };
+    r.icons.push(v);
+    return v;
+  }
+
+  /**
+   * Icon URL per spell id, asked again at most every 2 s whether the last answer was a hit or a miss: the host answers a
+   * bare fallback icon (non-null) while a streamed dat file is still arriving, and a permanent cache would keep it. The
+   * host's own cache makes the repeat ask cheap, and updateRow swaps the src when the answer changes.
+   */
+  private urlFor(spellId: number, nowMs: number): string | null {
+    const e = this.iconUrls.get(spellId);
+    if (e && nowMs < e.retryAtMs) return e.url;
+    const url = this.host.iconUrl(spellId);
+    if (e) { e.url = url; e.retryAtMs = nowMs + ICON_RETRY_MS; }
+    else this.iconUrls.set(spellId, { url, retryAtMs: nowMs + ICON_RETRY_MS });
+    return url;
+  }
+
+  // --- targets -------------------------------------------------------------------------------------------------
+
+  private targetFor(guid: number): Target {
+    let t = this.targets.get(guid);
+    if (t) return t;
+    t = this.targetPool.pop() ?? {
+      guid, nums: [], row: null, anchor: { x: 0, y: 0, visible: false }, anchorOk: false, anchorFrame: -1, chosenId: -1, rowShown: false,
+    };
+    t.guid = guid;
+    t.anchorFrame = -1;
+    t.chosenId = -1;
+    this.targets.set(guid, t);
+    this.targetList.push(t);
+    return t;
+  }
+
+  private recycleTarget(t: Target): void {
+    this.targets.delete(t.guid);
+    const i = this.targetList.indexOf(t);
+    if (i >= 0) { this.targetList[i] = this.targetList[this.targetList.length - 1]; this.targetList.pop(); }
+    this.targetPool.push(t);
+  }
+
+  private releaseTarget(t: Target): void {
+    for (let i = 0; i < t.nums.length; i++) this.releaseNumber(t.nums[i]);
+    t.nums.length = 0;
+    this.releaseRowOf(t);
+    this.recycleTarget(t);
+  }
+
+  /** Projects the target's anchor once per frame; the first-person self anchor is a fixed point, not a projection. */
+  private anchorOf(t: Target): boolean {
+    if (t.anchorFrame === this.frameNo) return t.anchorOk;
+    t.anchorFrame = this.frameNo;
+    let ok: boolean;
+    if (t.guid === this.selfG && this.firstPerson) {
+      firstPersonAnchor(this.vpW, this.vpH, t.anchor);
+      ok = true;
+    } else if (this.cam && this.host.anchorOf(t.guid, this.world)) {
+      ok = projectToScreen(this.world, this.cam, this.vpW, this.vpH, this.scratch, t.anchor);
+    } else {
+      ok = false;
+    }
+    t.anchorOk = ok;
+    return ok;
+  }
+
+  // --- teardown by feature -------------------------------------------------------------------------------------
+
+  private destroyNumbers(): void {
+    for (let i = this.targetList.length - 1; i >= 0; i--) {
+      const t = this.targetList[i];
+      for (let j = 0; j < t.nums.length; j++) this.releaseNumber(t.nums[j]);
+      t.nums.length = 0;
+      if (!t.row) this.recycleTarget(t);
+    }
+    for (const s of this.numberPool) s.el.remove();
+    this.numberPool.length = 0;
+  }
+
+  private destroyRows(): void {
+    this.releaseAllRows();
+    for (const r of this.rowPool) r.el.remove();
+    this.rowPool.length = 0;
+    this.stats.rows = 0;
+  }
+
+  // --- the one place a style is written ------------------------------------------------------------------------
+
+  private setDisplay(el: HTMLElement, c: StyleCache, v: '' | 'none'): void {
+    if (c.display === v) return;
+    c.display = v;
+    el.style.display = v;
+    this.stats.styleWrites++;
+  }
+
+  /** Whole pixels and a milli-scale: a move under half a pixel writes nothing. */
+  private setTransform(el: HTMLElement, c: StyleCache, x: number, y: number, scale: number): void {
+    const rx = Math.round(x), ry = Math.round(y), rs = Math.round(scale * 1000) / 1000;
+    if (c.tx === rx && c.ty === ry && c.sc === rs) return;
+    c.tx = rx; c.ty = ry; c.sc = rs;
+    el.style.transform = `translate(${rx}px, ${ry}px) scale(${rs})`;
+    this.stats.styleWrites++;
+  }
+
+  private setOpacity(el: HTMLElement, c: StyleCache, o: number): void {
+    const ro = Math.round(o * 100) / 100;
+    if (c.op === ro) return;
+    c.op = ro;
+    el.style.opacity = String(ro);
+    this.stats.styleWrites++;
+  }
+}

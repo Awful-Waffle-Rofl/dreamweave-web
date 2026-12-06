@@ -347,6 +347,13 @@ export class NametagOverlay {
     return t ? { tag: t.tag.sprite, ticker: t.ticker.sprite } : null;
   }
 
+  /** The height the shown tag and ticker take above the anchor (0 when none is shown). Allocates nothing: for a per-frame reader. */
+  stackHeightOf(guid: number): number {
+    const t = this.tags.get(guid);
+    if (!t || !t.tag.sprite.visible) return 0;
+    return t.tag.sprite.scale.y + (t.ticker.sprite.visible ? t.ticker.sprite.scale.y : 0);
+  }
+
   private line(): Line {
     const l = this.pool.pop();
     if (l) return l;

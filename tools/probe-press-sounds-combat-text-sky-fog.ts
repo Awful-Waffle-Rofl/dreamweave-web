@@ -12,6 +12,9 @@
  *  2. BUG.floating-damage-numbers-invented — melee on an @create'd drudge:
  *     no #floating-text layer, no world-anchored text; the combat lines are
  *     in chat.
+ *     (2026-12-05: the DreamWeave combat overlay, #dw-combat-overlay, adds
+ *     opt-out damage numbers; the world-text filter below skips that layer, so
+ *     this still checks that nothing else is world-anchored.)
  *  3. BUG.sky-emitters-fog-on-environs — the sky cell's emitters are
  *     unfogged, fogged under `@setlbenviron RedFog`, unfogged after the clear.
  *
@@ -253,7 +256,7 @@ async function main(): Promise<void> {
   }
   const chatLines = await page.evaluate(`window.__pp.chat.filter((t) => /damage|evade|points/i.test(t)).slice(-12)`) as string[];
   const floating = await page.evaluate(`({ layer: !!document.getElementById('floating-text'),
-    worldText: [...document.body.querySelectorAll('div')].filter((d) => /^-?\\+?\\d+( XP)?$|^(Evade|Resist|Protected)!$/.test((d.textContent || '').trim()) && getComputedStyle(d).position === 'absolute' && d.closest('#game-hud') === null).length })`);
+    worldText: [...document.body.querySelectorAll('div')].filter((d) => /^-?\\+?\\d+( XP)?$|^(Evade|Resist|Protected)!$/.test((d.textContent || '').trim()) && getComputedStyle(d).position === 'absolute' && d.closest('#game-hud') === null && d.closest('#dw-combat-overlay') === null).length })`);
   console.log('floating text:', JSON.stringify(floating), 'combat chat lines:', chatLines.length);
   report.combat = { drudge, floating, chatLines, consoleDamageLines: chat.slice(-12), shots };
 
