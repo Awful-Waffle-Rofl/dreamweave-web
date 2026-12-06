@@ -8,6 +8,62 @@ const row = (threshold: number, label: string, o: Partial<StampLadderRow> = {}):
 const state = (rows: StampLadderRow[], o: Partial<StampsState> = {}): StampsState =>
   ({ ownCount: 120, accountTotal: 300, highWater: 300, enabled: true, rows, ...o });
 
+// Labels and gem flags copied from ACE Content/quest-stamps/milestones.json (52 rows, ACE #2560).
+const LADDER: Array<[number, string, boolean]> = [
+  [100, 'Portal gem: Marketplace, Market listings +5', true],
+  [200, 'Mule capacity +100', false],
+  [250, 'Portal gem: Town Network', true],
+  [300, 'Market listings +5', false],
+  [400, 'Buff duration +5%', false],
+  [500, 'Portal gem: Drift, Pickup speed cap +0.10', true],
+  [600, 'Market listings +5', false],
+  [700, 'Mule capacity +100', false],
+  [750, 'Portal gem: Mines', true],
+  [800, 'Market listings +5', false],
+  [900, 'Buff duration +5%', false],
+  [1000, 'Portal gem: Plateau, Pickup speed cap +0.10', true],
+  [1100, 'Market listings +5', false],
+  [1200, 'Mule capacity +100', false],
+  [1300, 'Market listings +5', false],
+  [1400, 'Buff duration +5%', false],
+  [1500, 'Pickup speed cap +0.10', false],
+  [1600, 'Market listings +5', false],
+  [1700, 'Mule capacity +100', false],
+  [1800, 'Market listings +5', false],
+  [1900, 'Buff duration +5%', false],
+  [2000, 'Pickup speed cap +0.10', false],
+  [2100, 'Market listings +5', false],
+  [2200, 'Mule capacity +100', false],
+  [2300, 'Market listings +5', false],
+  [2400, 'Buff duration +5%', false],
+  [2500, 'Pickup speed cap +0.10', false],
+  [2600, 'Market listings +5', false],
+  [2700, 'Mule capacity +100', false],
+  [2800, 'Market listings +5', false],
+  [2900, 'Buff duration +5%', false],
+  [3000, 'Pickup speed cap +0.10', false],
+  [3100, 'Market listings +5', false],
+  [3200, 'Mule capacity +100', false],
+  [3300, 'Market listings +5', false],
+  [3400, 'Buff duration +5%', false],
+  [3500, 'Pickup speed cap +0.10', false],
+  [3600, 'Market listings +5', false],
+  [3700, 'Mule capacity +100', false],
+  [3800, 'Market listings +5', false],
+  [3900, 'Buff duration +5%', false],
+  [4000, 'Pickup speed cap +0.10', false],
+  [4100, 'Market listings +5', false],
+  [4200, 'Mule capacity +100', false],
+  [4300, 'Market listings +5', false],
+  [4400, 'Buff duration +5%', false],
+  [4500, 'Pickup speed cap +0.10', false],
+  [4600, 'Market listings +5', false],
+  [4700, 'Mule capacity +100', false],
+  [4800, 'Market listings +5', false],
+  [4900, 'Buff duration +5%', false],
+  [5000, 'Pickup speed cap +0.10', false],
+];
+
 describe('stamps model', () => {
   it('groups digits', () => {
     expect(groupDigits(0)).toBe('0');
@@ -22,15 +78,26 @@ describe('stamps model', () => {
   it('keeps a label with trailing text verbatim', () => {
     expect(aggregateRewards(['Mule capacity +100 entries', 'Mule capacity +100 entries'])).toEqual(['Mule capacity +100 entries', 'Mule capacity +100 entries']);
   });
-  it('splits compound labels and pins the real ladder totals at 5000', () => {
-    // Labels copied from ACE Content/quest-stamps/milestones.json (non-gem rows, in ladder order).
-    const labels = [
-      'Mule capacity +100', 'Market listings +5', 'Buff duration +5%', 'Mule capacity +100', 'Pickup speed cap +0.25',
-      'Market listings +5', 'Buff duration +5%', 'Buff duration +5%', 'Mule capacity +100', 'Market listings +5',
-      'Pickup speed cap +0.25, Buff duration +5%', 'Market listings +5', 'Mule capacity +100', 'Market listings +5',
-      'Buff duration +10%', 'Pickup speed cap +0.25', 'Mule capacity +100, Market listings +5', 'Mule capacity +100',
-    ];
-    expect(aggregateRewards(labels)).toEqual(['Mule capacity +600', 'Market listings +30', 'Buff duration +30%', 'Pickup speed cap +0.75']);
+  it('splits compound labels and drops the gem part', () => {
+    expect(aggregateRewards(['Pickup speed cap +0.10, Buff duration +5%', 'Portal gem: Drift, Pickup speed cap +0.10', 'Portal gem: Mines']))
+      .toEqual(['Pickup speed cap +0.20', 'Buff duration +5%']);
+  });
+  const reachedAt = (total: number): StampsState =>
+    state(LADDER.map(([t, label, gem]) => row(t, label, { reached: t <= total, gem, gemClaimed: gem && t <= total })), { accountTotal: total, highWater: total });
+  it('pins the real ladder totals at 5,000 (gem rows carry effects too)', () => {
+    expect(buildStampsView(reachedAt(5000)).rewards).toEqual([
+      'Market listings +100', 'Mule capacity +1,000', 'Buff duration +50%', 'Pickup speed cap +1.00', 'Portal gems  5 of 5 claimed',
+    ]);
+  });
+  it('pins the real ladder totals at 1,312', () => {
+    expect(buildStampsView(reachedAt(1312)).rewards).toEqual([
+      'Market listings +30', 'Mule capacity +300', 'Buff duration +10%', 'Pickup speed cap +0.20', 'Portal gems  5 of 5 claimed',
+    ]);
+  });
+  it('a gem row with an effect counts the effect and the gem', () => {
+    const v = buildStampsView(state([row(500, 'Portal gem: Drift, Pickup speed cap +0.10', { reached: true, gem: true })], { accountTotal: 500, highWater: 500 }));
+    expect(v.rewards).toEqual(['Pickup speed cap +0.10', 'Portal gems  0 of 1 claimed']);
+    expect(v.waiting).toBe(1);
   });
   it('next rung uses highWater and the previous rung', () => {
     const v = buildStampsView(state([row(100, 'A +1', { reached: true }), row(400, 'Mule capacity +100'), row(900, 'B +1')], { highWater: 250 }));

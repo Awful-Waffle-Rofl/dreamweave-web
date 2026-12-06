@@ -68,12 +68,12 @@ function formatAmount(a: Agg): string {
   return `+${groupDigits(v)}${a.unit}`;
 }
 
-/** Sum "<Name> +<n>[%]" labels by name and unit; anything else is kept verbatim. Gem rows are not passed in. */
+/** Sum "<Name> +<n>[%]" labels by name and unit; anything else is kept verbatim. "Portal gem: ..." parts are the gem tally's, not rewards. */
 export function aggregateRewards(labels: string[]): string[] {
   const order: Array<Agg | string> = [];
   const byKey = new Map<string, Agg>();
   // A ladder row can carry several rewards ("Pickup speed cap +0.25, Buff duration +5%"): each part counts on its own.
-  for (const label of labels.flatMap((l) => l.split(/,\s*/))) {
+  for (const label of labels.flatMap((l) => l.split(/,\s*/)).filter((part) => !part.startsWith('Portal gem:'))) {
     const m = LABEL_RE.exec(label.trim());
     if (!m) { order.push(label); continue; }
     const key = `${m[1]}\u0000${m[3]}`;
@@ -110,7 +110,8 @@ export function buildStampsView(s: StampsState): StampsView {
   }
 
   const reached = rows.filter((r) => r.reached);
-  base.rewards = aggregateRewards(reached.filter((r) => !r.gem).map((r) => r.label));
+  // Every reached row counts, gem rows too: a gem row can carry an effect ("Portal gem: Drift, Pickup speed cap +0.10").
+  base.rewards = aggregateRewards(reached.map((r) => r.label));
   const gems = reached.filter((r) => r.gem);
   if (gems.length > 0) base.rewards.push(`Portal gems  ${gems.filter((r) => r.gemClaimed).length} of ${gems.length} claimed`);
   // The server lets a gem be claimed only while the account total itself (not the high-water mark) covers the rung.
