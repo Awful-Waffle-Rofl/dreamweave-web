@@ -9837,6 +9837,8 @@ async function main() {
     log: (text) => console.warn(`[AC] ${text}`),
   });
   const questTrackerSession = wireQuestTrackerSession(questTrackerFeed, isDreamWeave);
+  // The Character Information Quest Stamps section reads kind 4 from the same store; the feed subscribes at login, whatever windows are open.
+  if (isDreamWeave()) gameUI.charInfoStampsSource = { stamps: () => questTrackerStore.stamps, subscribe: (fn) => questTrackerStore.subscribe(fn) };
   // The tracker overlay and the quest log (dreamweave/quests): DOM windows on the page, DreamWeave only. Their window positions and
   // the overlay's closed/collapsed choice are saved per character under the same scope as the Pins panel.
   const questUiKey = (): string => `dw-quest-tracker-ui:${pinsPanelScope}`;
