@@ -3838,7 +3838,8 @@ export class GameUI {
   private containerItemScrollX = 0;
   private containerPackScroll = 0;
   private containerCallbacks: {
-    onTakeItem?: (itemGuid: number) => void;
+    /** Returns false when nothing went out (a quick move then moves on); void counts as sent. */
+    onTakeItem?: (itemGuid: number) => boolean | void;
     // CORE.17.o.c — no Take All: the strings "Take All" / "TakeAll" /
     // "LootAll" do not exist in acclient.exe, the decomp or the symbols;
     // retail takes items one at a time (drag / double-click).
@@ -3848,7 +3849,7 @@ export class GameUI {
      * object's list (main.ts runs the placement: merge onto `cellItemId`'s
      * stack, else AttemptToPlaceInContainer into the container). 0 = an
      * empty spot of the row. */
-    onStoreItem?: (itemGuid: number, cellItemId?: number, cellIndex?: number) => void;
+    onStoreItem?: (itemGuid: number, cellItemId?: number, cellIndex?: number) => boolean | void;
     /** gmExternalContainerUI::DragItemAcceptable(id, silent) @ 004cbb60 —
      *  OnItemListDragOver @ 004cbf80's verdict for the hovered cell's art
      *  (a housing hook takes only its kind of item, in an owned house). */
@@ -17998,19 +17999,32 @@ export class GameUI {
   /**
    * Ctrl+click quick moves with an external container open (rows 8-9) go out one at a time: ACE answers a second
    * request during a pickup with YoureTooBusy (dreamweave/input/quickMoveQueue.ts). Settled by itemRequestAnswered
-   * (ServerSaysMoveItem, -Remove, -AttemptFailed, a delete) and quickMoveFailed; cleared when the container closes.
+   * (ServerSaysMoveItem, -Remove, -AttemptFailed, a delete) and quickMoveFailed; cleared when the container closes,
+   * on teleport and on logout.
    */
   private readonly quickMoveQueue = new QuickMoveQueue({
+    // True when a request went out; a callback that returns nothing is taken to have sent.
     send: (job) => {
-      if (job.kind === 'take') this.containerCallbacks.onTakeItem?.(job.guid);
-      else this.containerCallbacks.onStoreItem?.(job.guid, 0);
+      const cb = job.kind === 'take' ? this.containerCallbacks.onTakeItem : this.containerCallbacks.onStoreItem;
+      if (!cb) return false;
+      return (job.kind === 'take' ? this.containerCallbacks.onTakeItem?.(job.guid) : this.containerCallbacks.onStoreItem?.(job.guid, 0)) !== false;
     },
     schedule: realQuickMoveSchedule,
   });
 
-  /** A server failure for `guid` (0x00A0 InventoryServerSaveFailed): the queued quick move after it may go. */
-  quickMoveFailed(guid: number): void {
-    this.quickMoveQueue.failed(guid);
+  /** A server failure for `guid` (0x00A0 InventoryServerSaveFailed): a busy refusal is retried, any other drops the move. */
+  quickMoveFailed(guid: number, errorType = 0): void {
+    this.quickMoveQueue.failed(guid, errorType);
+  }
+
+  /** The server answered YoureTooBusy (a WeenieError without a guid): the save failure right after it is a busy refusal. */
+  quickMoveBusy(): void {
+    this.quickMoveQueue.noteBusy();
+  }
+
+  /** Drop every queued quick move (teleport, logout). The container closing and another opening clear it on their own. */
+  quickMoveReset(): void {
+    this.quickMoveQueue.clear();
   }
 
   /**
@@ -19475,6 +19489,10 @@ export class GameUI {
         // The shown tab's payment tray, through the same callback its drop uses.
         this.selectForWholeStackDrop(item);
         this.dragCallbacks.onDropToHousePayment?.(item.id, this.slumlordOp);
+      } else if (action === 'containerStore') {
+        // Row 9: into the open container, as a drop on its empty row space; queued (one move in flight at a time).
+        this.selectForWholeStackDrop(item);
+        this.quickMoveQueue.enqueue({ kind: 'store', guid: item.id });
       }
     });
 
@@ -19487,10 +19505,6 @@ export class GameUI {
       e.stopPropagation();
       select();
       this.dragCallbacks.onRightClickItem?.(item.id);
-    });
-    // Ctrl+click quick move (row 9): put the pack item into the open container, as a drop on its empty row space.
-    this.bindQuickMoveClick(cell, () => (this.selectedPackSlot === 0 ? 'pack' : 'sidePackItem'), (action) => {
-      if (action === 'containerStore') this.quickMoveQueue.enqueue({ kind: 'store', guid: item.id });
     });
 
     // CORE.17.k.b.b.a.g — the item's tooltip is UIElement_UIItem::
@@ -20804,7 +20818,15 @@ export class GameUI {
         }, this.quickMoveVeto(() => 'containerItem'));
         // Ctrl+click quick move (row 8): take the item into the pack, through the queue (one move in flight at a time).
         this.bindQuickMoveClick(cell, () => 'containerItem', (action) => {
-          if (action === 'containerTake') this.quickMoveQueue.enqueue({ kind: 'take', guid: item.guid });
+          if (action !== 'containerTake') return;
+          // Whole stack, as the other rows: the selection and the split (a stale lowered split must not apply).
+          this.selectContainerObject(item.guid, {
+            name: item.name, pluralName: item.pluralName, iconDid: item.iconDid, stackSize: item.stackSize,
+          });
+          const stack = Math.max(1, Math.floor(item.stackSize ?? 1));
+          this.toolbarMaxSplitSize = stack;
+          this.setToolbarSplitSize(stack);
+          this.quickMoveQueue.enqueue({ kind: 'take', guid: item.guid });
         });
 
         // RECON.inventory-grid-dat-cells.b.a — ItemList_BeginDrag @ 004e32d0

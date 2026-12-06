@@ -415,7 +415,7 @@ describe('ctrl+click quick move: vendor and trade cells', () => {
     ctrl(slot(), 2);
     expect(used).toEqual([0x8000cccc]);
   });
-  it('PR 1 wires no container action: ctrl+double-click on a chest item still Takes it', () => {
+  it('ctrl+double-click on a chest item takes it once (the first click), not twice', () => {
     ui.showContainerPanel(CHEST, [{ guid: 0x80009999, name: 'Gem', iconDid: 0, itemType: 0x1 }]);
     const cell = () => domWindow.document.querySelector('[data-ac-container-guid]');
     expect(cell()).toBeTruthy();

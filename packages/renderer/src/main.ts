@@ -8093,7 +8093,12 @@ async function main() {
     // ItemHolder::UseObject (UIElement_ItemList message 10): an item in the
     // groundObject is DetermineUseResult case 2 → PlaceInBackpack (the shown
     // pack, auto-merge, the full-pack fallback).
-    onTakeItem: (itemGuid: number) => { sendUseActionNow?.(itemGuid); },
+    // The ctrl+click quick-move queue reads the result: false when no GameAction went out (a gate, a refusal).
+    onTakeItem: (itemGuid: number) => {
+      const before = aceActionSequence;
+      sendUseActionNow?.(itemGuid);
+      return aceActionSequence !== before;
+    },
     // CORE.17.o.c — no Take All: gmExternalContainerUI (layout 0x21000008)
     // has no such control and the string does not exist in acclient.exe;
     // items leave a container one at a time (double-click / drag).
@@ -8107,9 +8112,9 @@ async function main() {
     // the container (IsContainerLegal: a housing hook takes only its kind of
     // item, in an owned house — "That item cannot be placed on the hook.").
     onStoreItem: (itemGuid: number, cellItemId = 0, cellIndex?: number) => {
-      if (!openContainerGuid || !sendGameAction || !aceCharGuid) return;
+      if (!openContainerGuid || !sendGameAction || !aceCharGuid) return false;
       const w = placementWorld();
-      if (!placementReady()) return;
+      if (!placementReady()) return false;
       const entries = openContainer.items().filter((it) => it.containerId === openContainerGuid).map((it) => ({ id: it.guid, isPack: it.isContainer }));
       const placement = acceptItemListDrop({
         itemId: itemGuid, cellItemId, listContainerId: openContainerGuid, containerList: false,
@@ -8129,6 +8134,7 @@ async function main() {
       }
       const sent = runPlacement(itemGuid, placement, 'item list drop (container)');
       if (!sent && pendingAt !== null) gameUI.endPendingInContainer(itemGuid);
+      return sent;
     },
     // gmExternalContainerUI::DragItemAcceptable @ 004cbb60 (the drag art).
     dragAcceptable: (itemGuid: number) => {
@@ -11525,6 +11531,7 @@ async function main() {
         // 00514c60); UI_ExitPortal is the tunnel's own end
         // (gmSmartBoxUI::UseTime @ 004d6e30 → GameUI.teleportTick).
         pendingTeleport = true;
+        gameUI.quickMoveReset(); // ctrl+click quick move: nothing queued survives a teleport
         portalUseReporter?.teleported();
         // FAITHFUL.461 — clear the last target on teleport. PlayerTeleport
         // is sent by ACE for lifestone recall, /house, portal traversal,
@@ -13990,7 +13997,7 @@ async function main() {
         ));
         // ServerSaysAttemptFailed @ 0058eae0 opens with the waiting clear on the object it ran on.
         if (attempt.objectId) gameUI.itemRequestAnswered(attempt.objectId);
-        gameUI.quickMoveFailed(data.itemGuid); // ctrl+click quick move queue: the next queued move may go
+        gameUI.quickMoveFailed(data.itemGuid, data.errorType); // ctrl+click quick move queue: retry a busy refusal, else the next move may go
         let errText = data.errorType ? weenieErrorText(data.errorType) : null;
         // FAITHFUL.558 — a sink text carrying the `_` item-name placeholder
         // (ACE Player_Inventory.cs:1391 sends AttunedItem for a dropped
@@ -14311,6 +14318,7 @@ async function main() {
         // VirindiTank's macro ends with the login (RoutineEngine.loggedOut): stopped before the session's summary goes.
         try { agentLoginTap?.loggedOut(); } catch (e) { console.warn('[AC] routine logout stop threw', e); }
         worldSession.left('logout');
+        gameUI.quickMoveReset(); // ctrl+click quick move: nothing queued survives a logout
         gameUI.noteLogOffExecuted(); // ExecuteLogOff: logOffRequested = false
         magTools?.loggedOut();
         if (gameStarted || gameplayUi.isShown) teardownWorldState();
@@ -14854,6 +14862,7 @@ async function main() {
 
       // ── Weenie errors ──
       onWeenieError: (data) => {
+        if (data.errorType === 0x1d) gameUI.quickMoveBusy(); // YoureTooBusy: the save failure right after it is a busy refusal (quick-move queue)
         console.log(`[WeenieError] type=0x${data.errorType.toString(16)}`);
         // CORE.17.k.c — the sink is per CODE, as the retail client's
         // ClientCommunicationSystem::HandleFailureEvent @ 00571990 picks it:

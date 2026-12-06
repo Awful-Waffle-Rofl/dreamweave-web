@@ -44,14 +44,25 @@ Everything else (no panel open, a side-pack item, a selected NPC or player) fall
 - Options toggle "Ctrl+click quick move", default ON, browser-local, following
   `dreamweave/combat/combatOverlaySettings.ts`.
 - Rows 8-9: ACE walks the player to the container and plays a pickup motion for each item
-  (ACE `Player_Inventory.cs:1231-1279`), and while a pickup is in progress it accepts at most one queued
-  PutItemInContainer, only in the pickup's Return phase; any other is answered with WeenieError YoureTooBusy plus
-  InventoryServerSaveFailed (`Player_Inventory.cs:1019-1029`). So container quick moves go through a client-side FIFO
-  queue (`dreamweave/input/quickMoveQueue.ts`, pure, injected clock and send):
+  (ACE `Player_Inventory.cs:1231-1279`). While a pickup is in progress ACE queues at most one PutItemInContainer, only in
+  the pickup's Return phase (`:1019-1029`); any other is answered with WeenieError YoureTooBusy plus
+  InventoryServerSaveFailed. The client picks the GameAction per item, and a container quick move can emit any of three:
+  PutItemInContainer, StackableMerge (the item merges into a stack at the destination) and StackableSplitToContainer
+  (a lowered split). ACE refuses the last two while the player IsBusy, with no queueing at all
+  (`Player_Inventory.cs:2680`, `:3384`). So container quick moves go through a client-side FIFO queue
+  (`dreamweave/input/quickMoveQueue.ts`, pure, injected clock and send):
   - the first quick move is sent at once; further ctrl+clicks while one is in flight are queued, and a guid already
-    queued or in flight is skipped;
-  - the next is sent when the in-flight item settles: the client's inventory update for that guid
-    (`GameUI.itemRequestAnswered`: ServerSaysMoveItem, -Remove, -SetStackSize, a delete) or a failure
-    (`InventoryServerSaveFailed` for that guid);
-  - a safety timeout of 5 s per in-flight move advances the queue, so a lost answer never stalls it;
-  - the queue is cleared when the container closes, the player moves out of range, or another container is shown.
+    queued, retrying or in flight is skipped;
+  - the next is never sent inside the handler that settled the previous one: it goes out through the queue's scheduler
+    at least 250 ms later (above the client's 0.2 s Use repeat gate);
+  - a move settles when the client's inventory update for that guid arrives (`GameUI.itemRequestAnswered`:
+    ServerSaysMoveItem, -Remove, -SetStackSize, a delete) or fails (`InventoryServerSaveFailed` for that guid);
+  - a failure that is a busy refusal (WeenieError YoureTooBusy, or one noted within 2 s before the save failure) re-sends
+    the same move after 1.2 s, at most 2 times, then drops it and moves on; any other failure drops it at once;
+  - a send that puts nothing on the wire (a refusal, a gate) or throws counts as a failure without a retry: the queue
+    moves on after the gap instead of waiting out the timeout;
+  - a safety timeout of 10 s, measured from the send, advances the queue so a lost answer never stalls it;
+  - the queue is cleared when the container closes, the player moves out of range, another container is shown, on
+    teleport and on logout.
+- A press that ran an armed target mode makes the click that follows it a no-op for every quick move, container
+  store included; a new press on any cell starts a fresh gesture.
