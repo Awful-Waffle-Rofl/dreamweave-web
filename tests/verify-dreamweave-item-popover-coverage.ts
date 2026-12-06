@@ -9,8 +9,8 @@
  */
 import { describe, expect, it } from 'vitest';
 import { LINE_RULES, describeLines, matchingRules } from '../packages/renderer/src/dreamweave/ui/itemPopover/lineRules.js';
-import { allSourcedRows, type RowSource } from '../packages/renderer/src/dreamweave/ui/itemPopover/popoverModel.js';
-import { FIXTURES, fixtureModel } from './_harness/itemPopoverFixtures.js';
+import { allSourcedRows, buildItemPopoverModel, type RowSource } from '../packages/renderer/src/dreamweave/ui/itemPopover/popoverModel.js';
+import { FIXTURES, fixtureAdditions, fixtureModel, fixtureText } from './_harness/itemPopoverFixtures.js';
 
 /** Fields that name a category or a join key, not text the row shows. */
 const METADATA = new Set(['kind', 'role', 'element', 'mark', 'src', 'reqKey', 'tagKey', 'group', 'title', 'verb']);
@@ -101,4 +101,19 @@ describe('coverage across the fixture set', () => {
     const ids = LINE_RULES.map((r) => r.id);
     expect(new Set(ids).size).toBe(ids.length);
   });
+});
+
+describe('mutation proof: deleting any one rule makes the coverage checks fail', () => {
+  // The coverage checks above assert `notes` is empty and no claim names the notes rule. With a rule removed, every line
+  // that rule named has to land there for at least one fixture, or the rule was not load-bearing.
+  for (const rule of LINE_RULES) {
+    it(`without "${rule.id}", some fixture line falls to notes`, () => {
+      const rules = LINE_RULES.filter((r) => r !== rule);
+      const stranded = FIXTURES.flatMap((f) => {
+        const m = buildItemPopoverModel(fixtureText(f), fixtureAdditions(f), rules);
+        return m.notes.map((n) => `${f.name}: ${n.text}`).concat(m.claims.filter((c) => c.rule === 'notes').map((c) => `${f.name}: claim ${c.line}`));
+      });
+      expect(stranded.length).toBeGreaterThan(0);
+    });
+  }
 });
