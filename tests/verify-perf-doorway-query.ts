@@ -7,7 +7,7 @@
 import { describe, expect, it } from 'vitest';
 import * as THREE from 'three';
 import {
-  CUT_DEGREES, CUT_METRES, DoorwayQueries, HIDE_AFTER_ZEROS, MAX_AGE_FRAMES, WATCHDOG_FRAMES, WATCHDOG_ISSUED, applyQueryResult, cameraCut, newQueryState,
+  CUT_DEGREES, CUT_METRES, DoorwayQueries, HIDE_AFTER_ZEROS, MAX_AGE_FRAMES, WATCHDOG_FRAMES, WATCHDOG_ISSUED, applyQueryResult, applyQuerySuspension, cameraCut, newQueryState, wireQueryResets,
 } from '../packages/renderer/src/dreamweave/world/doorwayQuery.js';
 import { FakeQueryGL } from './_harness/fakeQueryGl.js';
 
@@ -527,5 +527,67 @@ describe('DoorwayQueries: unknown means open (review F1-F9)', () => {
       const r = hidden();
       expect(r.q.stats.resets).toBe(0);
     });
+  });
+});
+
+describe('DoorwayQueries: the re-review (N1, N2, N3)', () => {
+  it('N1: the watchdog counts from the first query, so a quiet field first is not silence (a town entered cold with 12 doorways and a 2-update first latency stays supported)', () => {
+    renderer = { renderBufferDirect: () => undefined };
+    const gl = new FakeQueryGL();
+    const camera = new THREE.PerspectiveCamera();
+    const q = new DoorwayQueries(gl, () => camera);
+    q.setOn(true);
+    const keys = Array.from({ length: WATCHDOG_ISSUED }, () => ({}));
+    const meshes = keys.map(() => mesh());
+    keys.forEach((k, i) => q.attach(k, meshes[i]));
+    for (let f = 0; f < WATCHDOG_FRAMES + 20; f++) { q.beginFrame(); q.poll(); } // no doorway on screen
+    q.beginFrame(); q.poll();
+    keys.forEach((k, i) => { q.note(k); draw(meshes[i], camera); });
+    expect(q.stats.issued).toBe(WATCHDOG_ISSUED);
+    q.beginFrame(); q.poll(); // none has finished yet
+    expect(q.stats.watchdog).toBe(false);
+    expect(q.supported).toBe(true);
+  });
+
+  it('N2: freezeOnSuspend going true to false while suspended resets the states a dry rule kept frozen', () => {
+    const r = rig();
+    r.q.freezeOnSuspend = true;
+    r.frame(0); r.frame(0); r.frame(0);
+    r.q.setSuspended(true);
+    expect(r.q.stateOf(r.key)!.hidden).toBe(true);
+    r.q.freezeOnSuspend = false; // the rule went live
+    expect(r.q.stateOf(r.key)).toMatchObject({ zeros: 0, hidden: false });
+    r.q.freezeOnSuspend = true;  // and a no-op set (true to true) or a set while not suspended resets nothing
+    r.q.setSuspended(false);
+    const resets = r.q.stats.resets;
+    r.q.freezeOnSuspend = false;
+    expect(r.q.stats.resets).toBe(resets);
+  });
+
+  it('N3: a settings change resets the states through the wiring main.ts installs, and the unsubscribe it returns is the controller\'s', () => {
+    const r = rig();
+    r.frame(0); r.frame(0); r.frame(0);
+    expect(r.q.stateOf(r.key)!.hidden).toBe(true);
+    let fire: (() => void) | null = null;
+    let unsubscribed = 0;
+    const un = wireQueryResets((fn) => { fire = fn; return () => { unsubscribed++; }; }, () => r.q);
+    fire!();
+    expect(r.q.stateOf(r.key)).toMatchObject({ zeros: 0, hidden: false });
+    un();
+    expect(unsubscribed).toBe(1);
+    expect(() => wireQueryResets((fn) => { fn(); return () => undefined; }, () => null)).not.toThrow();
+  });
+
+  it('N3: the suspension the page asks for is the acDebug override when set, else the page switch, and no manager is fine', () => {
+    const r = rig();
+    applyQuerySuspension(r.q, null, true);
+    expect(r.q.suspended).toBe(true);
+    applyQuerySuspension(r.q, false, true);
+    expect(r.q.suspended).toBe(false);
+    applyQuerySuspension(r.q, true, false);
+    expect(r.q.suspended).toBe(true);
+    applyQuerySuspension(r.q, null, false);
+    expect(r.q.suspended).toBe(false);
+    expect(() => applyQuerySuspension(null, true, true)).not.toThrow();
   });
 });

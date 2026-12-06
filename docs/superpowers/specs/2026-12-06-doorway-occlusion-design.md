@@ -82,15 +82,37 @@ An independent review (head 2e5d45f1) found rule 2 unsafe to rely on because eve
 | F1 off-screen doorway keeps its hidden state | `note()` after a gap of one or more updates clears the state; results issued before the gap are dropped (`droppedGap`) |
 | F2 answers are 1+ frames old | each query carries the camera pose it was issued at; a zero counts only within 0.5 m and 3 degrees of it (`droppedMoved`), a hidden doorway reopens when the camera leaves the pose of its latest zero (`reopenedMoved`); a latency histogram is in `stats.latency` |
 | F3 hidden is sticky when answers stop | a doorway with no answer for MAX_AGE_FRAMES updates reopens (`expired`); a watchdog latches the manager off when 12 queries issued and none answered in 60 updates |
-| F4 `release()` left queries on | `release()` turns the manager off; the first update with no previous camera resets |
-| F5 query slots never freed | the cull forgets the slots (and proxy meshes) of gates that left the registry; `dispose()` frees everything |
+| F4 `release()` left queries on | `release()` turns the manager off; the manager is off while the cull is stood down, so the first update starts clean (the separate first-update reset was redundant and is gone) |
+| F5 query slots never freed | the cull forgets the slots (and proxy meshes) of gates that left the registry; the sweep frees what leaves; the unused `DoorwayRectCull.dispose()` was deleted (N4) |
 | F6 foreign-query guard | both occlusion targets are checked before a begin, and the begin is confirmed current after it (`skippedForeign`); a begin that did not take is never counted |
 | F7 undrawn counted as zero | undrawn is unknown (open) |
 | F8 view change | resize, pixel ratio (dynamic resolution), projection (fov or aspect) and a preset change reset every state |
 | F9 | an open query left by a draw that threw is ended at the next update; a mesh re-attached to a second key re-points its hooks |
 | suspend | entering or leaving a suspension resets the states (a live hide is never frozen across it); a DRY rule keeps its states through entry (`freezeOnSuspend`), because the census reads the dry tags and a dry rule hides nothing |
 
-Not proven by a test that fails without it: the reset on the first update with no previous camera (F4's second half) is redundant with `release()` turning the manager off; it stays as defence in depth. The preset-change reset is one line in main.ts (`gfx.subscribe`) with no unit test.
+Every row above now has a test that fails without it (mutation runner `/home/danie/perf-lab/tmp/mut/run.py`), with one stated limit: the two main.ts lines are pinned through the helpers they call (`wireQueryResets`, `applyQuerySuspension`, exported from `doorwayQuery.ts`), not through `main.ts` itself, because a source-scan test is banned by the suite hygiene rule. That `main.ts` calls the helpers is therefore not test-pinned.
+
+### Re-review of 1d2aceeb (N1-N4)
+
+| # | Defect | Fix | Test that fails without it |
+|---|---|---|---|
+| N1 | the watchdog counted updates since the rule went on, so a quiet field first and a slow first answer latched the manager off for the session | counts updates since the first query was issued | cold entry: 80 empty updates, 12 draws, one unanswered poll, `watchdog` stays false |
+| N2 | a dry rule frozen through a suspension, then switched on, kept hidden states nothing polled | `freezeOnSuspend` is a setter; true to false while suspended resets | manager level and cull level |
+| N3 | wiring with no failing test | cull `noteProjection` (fov change), cull `freezeOnSuspend` (dry tags survive a suspension), `wireQueryResets`, `applyQuerySuspension` | one each |
+| N4 | `DoorwayRectCull.dispose()` had no caller | deleted | not applicable |
+
+### Emerge path (the live evidence for F1-F3), `tools/probe-doorway-moving-ab.ts` `MODE=emerge`, town-40fps
+
+Path: start at S, 166.8 m from a terrain-hidden doorway group (12 of 18 hidden by rule 2), turn 100 degrees away so the punch is off screen (109 frames), turn back, move 9 m up so the line over the terrain is clear, and hold. 246 frames, frozen clocks, reseeded `Math.random`, frame-lockstep passes (rule off, rule on, noise, positive control). Three runs per build.
+
+| build | STALE-HIDE frames | MISSING-INTERIOR frames (limit 8) | first frame back |
+|---|---|---|---|
+| wip7 (old manager), 3 runs | 2, 2, 2 | 1, 1, 1 | hidden, 93 zeros, line clear |
+| wip9 (new manager), 3 runs | 0, 0, 0 | 0, 0, 0 | open, 0 zeros |
+
+Evidence: `/home/danie/perf-lab/probes/doorway-cull-ab-2026-12-06T20-40-42-116Z-emerge-town-40fps.json` (old), `...T20-41-44-517Z...` (new), then old `T20-43-20-127Z`, `T20-45-25-518Z` and new `T20-44-22-124Z`, `T20-46-28-061Z`; logs `/home/danie/perf-lab/tmp/dooroccl-chain13.log` and `dooroccl-chain14.log`. So the path does exercise the old manager's stale hide: the doorway stays hidden on 2 frames with a clear line.
+
+Caveat: the pixel evidence is weak. The doorway is 167 m away, so the interior is a few samples (the positive control differs by 8-10 samples per frame and is detected in 1 frame, and the missing-interior frame on the old manager is 10 samples against a limit of 8). The stale-hide frame count and the `hidden=true` state on the first frame back are the stronger evidence, and they are state observations, not pixels. On the old manager the stale hide lasted 2 frames, which is the latency of the first answer after the doorway returns; that bounds the damage of this particular path, it does not make the defect smaller (a slower first answer would stretch it).
 
 The queries are suspended while another tool wraps the renderer's draw call (the census does), automatically; `?doorwayquerysuspend=1` and `acDebug.setDoorwayQuerySuspend(on)` do it by hand.
 

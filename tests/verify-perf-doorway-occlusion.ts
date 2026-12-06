@@ -585,3 +585,47 @@ describe('rule 2 at the cull: unknown means open', () => {
     expect(proxy.parent).toBeNull();
   });
 });
+
+// ---- the re-review (N2, N3 at the cull) ----
+
+describe('rule 2 at the cull: dry freeze, the live flip, and the projection wiring', () => {
+  const dryHide = (r: QRig): void => {
+    r.cull.queryMode = 'dry';
+    for (let i = 0; i < 5; i++) { qframe(r, 0); r.cull.afterRender(); }
+    expect(r.queries.stateOf(r.gate)!.hidden).toBe(true);
+  };
+
+  it('N3: a DRY cull keeps its states through a suspension (the census\'s tags survive its run), and hides nothing', () => {
+    const r = qrig();
+    dryHide(r);
+    r.queries.setSuspended(true); // the census wraps the renderer
+    r.cull.update(r.reg, r.camera);
+    expect(r.queries.stateOf(r.gate)!.hidden).toBe(true);
+    expect(r.cull.stats.tagged).toBeGreaterThan(0);
+    expect(walls(r)).toEqual([true, true]);
+    expect(r.erase.visible).toBe(true);
+  });
+
+  it('N2: a dry rule frozen through a suspension and then switched ON hides nothing from the frozen state (nothing polls while suspended, so a hide would never be revised)', () => {
+    const r = qrig();
+    dryHide(r);
+    r.queries.setSuspended(true);
+    r.cull.update(r.reg, r.camera);
+    r.cull.afterRender();
+    r.cull.queryMode = 'on';
+    r.cull.update(r.reg, r.camera);
+    expect(r.queries.stateOf(r.gate)).toMatchObject({ zeros: 0, hidden: false });
+    expect(r.erase.visible).toBe(true);
+    expect(walls(r)).toEqual([true, true]);
+  });
+
+  it('N3: a field-of-view change between two updates resets the states through the cull\'s noteProjection call', () => {
+    const r = qrig();
+    r.cull.queryMode = 'on';
+    for (let i = 0; i < 5; i++) { qframe(r, 0); r.cull.afterRender(); }
+    expect(r.queries.stateOf(r.gate)!.hidden).toBe(true);
+    r.camera.fov = 60; r.camera.updateProjectionMatrix();
+    r.cull.update(r.reg, r.camera);
+    expect(r.queries.stateOf(r.gate)).toMatchObject({ zeros: 0, hidden: false });
+  });
+});

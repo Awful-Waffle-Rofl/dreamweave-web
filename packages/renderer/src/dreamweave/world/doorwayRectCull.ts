@@ -758,14 +758,6 @@ export class DoorwayRectCull {
     live.clear();
   }
 
-  /** Free every query this cull holds (the renderer or context is going away). */
-  dispose(): void {
-    this.release();
-    this.queries?.dispose();
-    for (const e of this.proxyList) { e.mesh.removeFromParent(); this.proxies.delete(e.gate); }
-    this.proxyList.length = 0;
-  }
-
   /** The late proxy mesh of a gate's punch (created once, a child of the punch group so it draws exactly while the punch does). */
   private proxyOf(gate: object, punch: THREE.Group, mark: THREE.Mesh): THREE.Mesh {
     let m = this.proxies.get(gate);
@@ -872,8 +864,7 @@ export class DoorwayRectCull {
         queries.setCamera(this.camPos, this.camDir);
         const pm = camera.projectionMatrix.elements;
         queries.noteProjection(pm[0], pm[5]);
-        // No previous camera (the first update, or the first after the cull stood down): nothing answered so far is about this view.
-        if (!this.haveCamera || cameraCut(this.prevCamPos, this.prevCamDir, this.camPos, this.camDir)) queries.reset();
+        if (this.haveCamera && cameraCut(this.prevCamPos, this.prevCamDir, this.camPos, this.camDir)) queries.reset();
         queries.poll();
       }
     }

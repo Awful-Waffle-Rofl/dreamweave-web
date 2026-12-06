@@ -197,13 +197,21 @@ export class DoorwayQueries {
    * queries (it needs the occlusion slot) reads the dry tags those states produce, so they must survive its run. A live rule never freezes: a hide carried across a suspension is the stale-hide bug.
    * Leaving a suspension always resets.
    */
-  freezeOnSuspend = false;
+  private freeze = false;
+  get freezeOnSuspend(): boolean { return this.freeze; }
+  /** Going true to false while suspended resets: the states a dry rule kept frozen must not be read by a rule that is now live (nothing polls while suspended, so a hide would never be revised). */
+  set freezeOnSuspend(v: boolean) {
+    if (this.freeze && !v && this.suspended) this.reset();
+    this.freeze = v;
+  }
   /** The camera of the current update (the render that follows it uses it). */
   private readonly cam: Pose = newPose();
   /** What the view-dependent evidence was gathered at: drawing buffer size, pixel ratio, projection (x and y scale). NaN = not read yet. */
   private readonly view = { w: NaN, h: NaN, ratio: NaN, p0: NaN, p5: NaN };
   private readonly sizeScratch = new THREE.Vector2();
-  private framesOn = 0;
+  /** The update number of the first query ever issued, and the unsuspended updates since: the watchdog counts from the first query, not from when the rule went on (a quiet field first is not silence). */
+  private firstIssueSeen = false;
+  private framesSinceFirstIssue = 0;
   private answered = 0;
   private latched = false;
 
@@ -224,7 +232,7 @@ export class DoorwayQueries {
     const s = this.suspended;
     if (s === this.wasSuspended) return;
     this.wasSuspended = s;
-    if (s && this.freezeOnSuspend) return;
+    if (s && this.freeze) return;
     this.reset();
   }
 
@@ -253,7 +261,7 @@ export class DoorwayQueries {
   beginFrame(): void {
     this.frameNo++;
     if (this.open) { this.stats.recoveredOpen++; this.abandonOpen(); }
-    if (this.on && !this.suspended && !this.latched) this.framesOn++;
+    if (this.firstIssueSeen && this.on && !this.suspended && !this.latched) this.framesSinceFirstIssue++;
   }
 
   private abandonOpen(): void {
@@ -399,6 +407,7 @@ export class DoorwayQueries {
       this.gl.endQuery(this.gl.ANY_SAMPLES_PASSED_CONSERVATIVE);
       slot.inflight.push({ q: o.q, frame: this.frameNo, epoch: this.epoch, pose: this.openPose });
       this.stats.issued++;
+      this.firstIssueSeen = true;
     } catch { /* the query is lost with the draw */ }
   }
 
@@ -445,7 +454,7 @@ export class DoorwayQueries {
       if (s.state.hidden && !poseNear(s.zeroPose, this.cam)) { this.stats.reopenedMoved++; forgetState(s.state); }
       if ((s.state.hidden || s.state.zeros > 0) && this.frameNo - s.lastAnswerFrame > MAX_AGE_FRAMES) { this.stats.expired++; forgetState(s.state); }
     }
-    if (!this.latched && this.framesOn >= WATCHDOG_FRAMES && this.stats.issued >= WATCHDOG_ISSUED && this.answered === 0) {
+    if (!this.latched && this.framesSinceFirstIssue >= WATCHDOG_FRAMES && this.stats.issued >= WATCHDOG_ISSUED && this.answered === 0) {
       this.latched = true;
       this.stats.watchdog = true;
       this.reset();
@@ -457,4 +466,14 @@ export class DoorwayQueries {
     for (const s of this.slots.values()) { s.dead = true; this.freeSlot(s); }
     this.slots.clear();
   }
+}
+
+/** A preset change (or any change the settings controller announces) re-keys the render path: every doorway answer is about the old one. Returns the unsubscribe function. */
+export function wireQueryResets(subscribe: (fn: () => void) => () => void, queries: () => DoorwayQueries | null): () => void {
+  return subscribe(() => { queries()?.reset(); });
+}
+
+/** The suspension the page asks for: the acDebug override when set, else the page switch. */
+export function applyQuerySuspension(queries: DoorwayQueries | null, debugOverride: boolean | null, pageSwitch: boolean): void {
+  queries?.setSuspended(debugOverride ?? pageSwitch);
 }
