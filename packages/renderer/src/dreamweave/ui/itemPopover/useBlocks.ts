@@ -8,7 +8,9 @@
  * there is no padding around the whole. Every line the writer produces starts with "- ".
  *
  * The split is safe by construction: a string without a header becomes `own` whole, a line without the
- * "- " prefix stays a bullet exactly as sent, and `raw` always carries the input untouched.
+ * "- " prefix stays a bullet exactly as sent, and `raw` always carries the input untouched. Blank lines inside a
+ * block are skipped, so every non-whitespace character of the input appears in `own`, a block title or a bullet
+ * (the "- " prefix and the header colon are the only characters not carried over); `raw` keeps the whitespace.
  */
 
 export type UseBlockTitle = 'Property Details' | 'Weapon Mods';
@@ -58,10 +60,11 @@ export function splitUseText(use: string | undefined): SplitUse {
   const modsMarker = 'Weapon Mods:\n';
   const detailsMarker = 'Property Details:\n';
 
-  const modsAt = lastHeader(raw, 'Weapon Mods', raw.length);
-  // The details block, when there is one, sits before the mods block and ends two characters ahead of it.
-  const detailsLimit = modsAt >= 0 ? modsAt - SEPARATOR.length - detailsMarker.length : raw.length;
-  const detailsAt = detailsLimit >= 0 ? lastHeader(raw, 'Property Details', detailsLimit) : -1;
+  // The writer puts the details block first and the mods block after it, so find details first and accept a
+  // mods header only AFTER it. A "Weapon Mods:" phrase in the item's own text (before the real details block) is prose.
+  const detailsAt = lastHeader(raw, 'Property Details', raw.length);
+  const lastMods = lastHeader(raw, 'Weapon Mods', raw.length);
+  const modsAt = detailsAt >= 0 && lastMods < detailsAt ? -1 : lastMods;
 
   if (modsAt < 0 && detailsAt < 0) return { own: raw, blocks: [], raw };
 

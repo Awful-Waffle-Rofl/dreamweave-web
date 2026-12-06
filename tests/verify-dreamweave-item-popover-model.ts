@@ -559,6 +559,28 @@ describe('requirement keys', () => {
     const m = fixtureModel(f, { ints: undefined }).model;
     expect(m.requirements.map((r) => r.reqKey)).toEqual([null, null, null]);
   });
+  it('an extra Wield requires line the ints do not explain leaves every wield key correct or null', () => {
+    for (const name of ['two-type weapon', 'armor with protections and buffs', 'weapon with Weapon Mods']) {
+      const f = fixtureByName(name);
+      const base = fixtureText(f);
+      const original = new Map(fixtureModel(f).model.requirements.map((r) => [r.text, r.reqKey]));
+      const runs: AppraisalRun[] = [...base.runs, { separator: '\n', text: 'Wield requires foo', color: 0, section: 'ShowWieldRequirements' }];
+      const m = buildItemPopoverModel(finishAppraisalText({ value: base.value, burden: base.burden }, runs), fixtureAdditions(f));
+      const wield = m.requirements.filter((r) => r.verb === 'Wield');
+      expect(wield.map((r) => r.text)).toContain('foo');
+      for (const r of wield) {
+        const was = original.get(r.text);
+        expect(r.reqKey === null || r.reqKey === was, `${name}: ${r.text} -> ${r.reqKey}`).toBe(true);
+      }
+      // the shifted mapping is detected: no wield line keeps a key
+      expect(wield.map((r) => r.reqKey).filter((k) => k !== null)).toEqual([]);
+    }
+  });
+  it('a block whose line does not read like its difficulty gets no key', () => {
+    const f = fixtureByName('armor with protections and buffs');
+    const m = fixtureModel(f, { ints: new Map([...f.data.propertiesInt!, [160, 999]]) }).model;
+    expect(m.requirements.filter((r) => r.verb === 'Wield').map((r) => r.reqKey)).toEqual([null, null]);
+  });
   it('printedWieldBlocks mirrors the builder loop', () => {
     const i = (o: Record<number, number>) => new Map(Object.entries(o).map(([k, v]) => [Number(k), v]));
     expect(printedWieldBlocks(i({ 158: 1, 159: 2, 160: 3, 276: 8, 277: 11, 278: 3 }))).toEqual([1, 4]);
