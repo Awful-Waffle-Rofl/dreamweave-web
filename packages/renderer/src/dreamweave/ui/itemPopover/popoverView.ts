@@ -37,7 +37,6 @@ export interface PopoverViewOptions {
 /** The only words the card adds to the model's text. */
 export const LABELS = {
   appraising: 'Appraising...',
-  failed: 'Appraisal failed',
   protection: 'Protection',
   spells: 'Spells',
   spellsUnknown: 'Spells: unknown',
@@ -90,7 +89,7 @@ const CSS = `
 .dwip-h{font-size:10px;font-weight:600;letter-spacing:.12em;text-transform:uppercase;color:#a8946c}
 .dwip-prot{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));column-gap:14px;row-gap:2px}
 .dwip-prow{display:flex;align-items:center;gap:5px;font-size:11.5px;line-height:18px;min-width:0}
-.dwip-adj{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dwip-adj{flex:1;min-width:0}
 .dwip-pv{font-weight:600;font-size:12px;display:flex;align-items:center;gap:2px}
 .dwip-chips{display:flex;flex-wrap:wrap;gap:4px}
 .dwip-chip{font-size:11px;line-height:16px;padding:1px 7px;border:1px solid #4d412e;border-radius:3px;background:#1f1a13;color:#e4c98f}
@@ -228,8 +227,7 @@ function heroFor(doc: Document, h: Headline, model: PopoverModel): El | null {
   } else {
     const il = row('itemLevel');
     if (!il) return null;
-    add(lead, mk(doc, 'span', undefined, `font-size:12px;color:${MUTED};padding-right:6px`, LABELS.itemLevel), bigValue(doc, il.value, NEUTRAL, il.mark));
-    if (il.extra) add(lead, mk(doc, 'span', undefined, `font-size:14px;color:${MUTED};padding-left:4px`, `/ ${il.extra}`));
+    add(lead, mk(doc, 'span', undefined, `font-size:12px;color:${MUTED};padding-right:6px`, LABELS.itemLevel), bigValue(doc, il.extra ? `${il.value} / ${il.extra}` : il.value, NEUTRAL, il.mark));
   }
   if (h.kind !== 'launcher') add(main, lead);
 
@@ -260,9 +258,10 @@ function protRow(doc: Document, p: ProtectionRow): El {
   const r = mk(doc, 'div', 'dwip-prow');
   const adj = p.adjective ?? p.sentence ?? '';
   const a = mk(doc, 'span', 'dwip-adj', `color:${ADJ_COLOR[adj] ?? BASE}`, adj);
-  if (p.sentence) a.setAttribute('title', p.sentence);
   const v = mk(doc, 'span', 'dwip-pv', `color:${markColor(p.mark, BASE)}`);
   add(v, mk(doc, 'span', undefined, undefined, p.value), markIcon(doc, p.mark));
+  // The negative-modifier sentence is long: its row spans both columns and wraps (nothing can reveal truncated text).
+  if (p.sentence) r.style.gridColumn = '1 / -1';
   return add(r, svg(doc, iconSvg(p.element, 13)), a, v);
 }
 
@@ -286,15 +285,14 @@ function reqRow(doc: Document, q: RequirementRow): El {
   const mark = mk(doc, 'span', 'dwip-req-m');
   if (q.status) mark.innerHTML = q.status.value === 'met' ? checkSvg(11) : crossSvg(11);
   const l = mk(doc, 'span', 'dwip-req-l', `color:${color}`);
-  add(l, mark, mk(doc, 'span', undefined, undefined, q.text));
+  add(l, mark, mk(doc, 'span', undefined, undefined, q.text.charAt(0).toUpperCase() + q.text.slice(1)));
   return add(r, l, q.verb ? mk(doc, 'span', 'dwip-req-k', undefined, q.verb) : null);
 }
 
 function manaBlock(doc: Document, mana: TextRow, cost: TextRow | null): El {
   const wrap = mk(doc, 'div', 'dwip-mana');
-  const top = mk(doc, 'div', undefined, 'display:flex;justify-content:space-between;gap:10px;font-size:11.5px');
-  add(top, mk(doc, 'span', undefined, `color:${MUTED};white-space:nowrap`, trimDot(mana.text)), cost ? mk(doc, 'span', undefined, 'color:#8f8471;text-align:right;font-size:11px', trimDot(cost.text)) : null);
-  add(wrap, top);
+  add(wrap, mk(doc, 'div', undefined, `font-size:11.5px;color:${MUTED}`, trimDot(mana.text)));
+  if (cost) add(wrap, mk(doc, 'div', undefined, 'font-size:11px;color:#8f8471', trimDot(cost.text)));
   const m = /(\d[\d,]*)\s*\/\s*(\d[\d,]*)/.exec(mana.text);
   if (m) {
     const cur = Number(m[1].replace(/,/g, '')); const max = Number(m[2].replace(/,/g, ''));
@@ -324,14 +322,17 @@ function fill(el: El, doc: Document, model: PopoverModel | 'loading' | 'failed',
 
   if (typeof model === 'string') {
     el.appendChild(header(doc, opts.title ?? '', null, opts));
-    const skel = mk(doc, 'div', 'dwip-skel');
     if (model === 'loading') {
+      const skel = mk(doc, 'div', 'dwip-skel');
       add(skel, mk(doc, 'div', undefined, `font-size:11.5px;color:${MUTED}`, LABELS.appraising));
       for (const w of ['70%', '52%', '61%']) add(skel, mk(doc, 'i', undefined, `width:${w}`));
-    } else {
-      add(skel, mk(doc, 'div', undefined, `font-size:11.5px;color:${DOWN_COLOR}`, LABELS.failed));
+      el.appendChild(skel);
+    } else if (opts.hint) {
+      // Failed: the header only (title, icon), plus the hint line.
+      const f = mk(doc, 'div', 'dwip-foot');
+      f.appendChild(mk(doc, 'div', 'dwip-hint', undefined, opts.hint));
+      el.appendChild(f);
     }
-    el.appendChild(skel);
     return;
   }
 
@@ -419,7 +420,7 @@ function renderSpells(doc: Document, body: El, m: PopoverModel, expanded: boolea
   s.style.gap = '5px';
 
   // The model may carry "unknown" twice (a name row and an info row); the card shows it once.
-  if (hasUnknown) s.appendChild(mk(doc, 'div', undefined, `font-size:12.5px;line-height:17px;color:${MUTED}`, unknown ? unknown.text : LABELS.spellsUnknown));
+  if (hasUnknown) s.appendChild(mk(doc, 'div', undefined, `font-size:12.5px;line-height:17px;color:${MUTED}`, unknown ? trimDot(unknown.text) : LABELS.spellsUnknown));
 
   const intrinsic = new Map<string, string>();
   for (const g of sp.groups) if (g.group === 'intrinsic') for (const e of g.entries) if (e.description) intrinsic.set(e.name, e.description);

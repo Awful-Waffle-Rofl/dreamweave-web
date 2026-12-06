@@ -8,7 +8,8 @@
 import { beforeAll, describe, expect, it } from 'vitest';
 import { loadDomWindow } from './_harness/dom.js';
 import { FIXTURES, fixtureByName, fixtureModel } from './_harness/itemPopoverFixtures.js';
-import { LABELS, renderItemPopover, updateItemPopover } from '../packages/renderer/src/dreamweave/ui/itemPopover/popoverView.js';
+import { WORST_CASE_LAUNCHER } from './_harness/itemPopoverViewFixtures.js';
+import { LABELS, refreshItemPopoverFade, renderItemPopover, updateItemPopover } from '../packages/renderer/src/dreamweave/ui/itemPopover/popoverView.js';
 import type { PopoverAdditions, PopoverModel } from '../packages/renderer/src/dreamweave/ui/itemPopover/popoverModel.js';
 
 let doc: Document;
@@ -88,7 +89,7 @@ describe('item popover view', () => {
     expect(labels(shield.querySelector('.dwip-hero .dwip-line')!, 'svg')).toEqual(['Shield']);
     expect(shield.querySelector('.dwip-side')!.textContent).toContain('with your skill');
     const cloak = draw(model('cloak')).querySelector('.dwip-hero .dwip-line')!;
-    expect(textNodes(cloak)).toEqual([LABELS.itemLevel, '2', '/ 5']);
+    expect(textNodes(cloak)).toEqual([LABELS.itemLevel, '2 / 5']);
   });
 
   it('headline_casterShowsElementWithMonstersAndPlayers', () => {
@@ -117,6 +118,10 @@ describe('item popover view', () => {
     expect(textNodes(first)).toEqual(['Above Average', '348']);
     // the negative-modifier sentence stands in for the adjective, with its number
     expect(textNodes(rows[6]!)).toEqual(['Your armor is extremely conductive.', '-145']);
+    // ...and that row spans both columns and wraps: no truncation, no tooltip (pointer-events is none)
+    expect((rows[6] as HTMLElement).style.gridColumn).toBe('1 / -1');
+    expect(rows[6]!.querySelector('[title]')).toBeNull();
+    expect(doc.getElementById('dw-item-popover-style')!.textContent).not.toMatch(/text-overflow|ellipsis/);
   });
 
   it('tags_areChipsWithTheNumberAppendedWhenPresent', () => {
@@ -147,6 +152,9 @@ describe('item popover view', () => {
     expect(colorOf(byText('Arcane Lore: 250').firstElementChild!)).toBe(rgb('#ff8a7a'));
     expect(labels(byText('Restricted to'), 'svg')).toEqual([]);
     expect(byText('Sword 250').textContent).toContain('Wield');
+    // display capitalises the first letter of a requirement ("level 100" -> "Level 100")
+    const two = draw(model('two-type weapon'));
+    expect(Array.from(two.querySelectorAll('.dwip-req')).map((r) => r.firstElementChild!.textContent)).toEqual(['Ontij', 'Dagger 200', 'Level 100']);
   });
 
   it('spells_cantripsAreGoldWithDiamondAndKeepTheModelsOrder', () => {
@@ -186,6 +194,7 @@ describe('item popover view', () => {
     expect(m.spells.info.some((n) => n.kind === 'unknown')).toBe(true);
     const el = draw(m);
     expect(el.textContent!.match(/Spells: unknown/g)).toHaveLength(1);
+    expect(el.textContent).not.toContain('Spells: unknown.');
     // a model with only the name row still reads it once
     const nameOnly: PopoverModel = { ...m, spells: { ...m.spells, info: m.spells.info.filter((r) => r.kind !== 'unknown') } };
     expect(draw(nameOnly).textContent!.match(/Spells: unknown/g)).toHaveLength(1);
@@ -214,9 +223,13 @@ describe('item popover view', () => {
     expect(l.textContent).toContain('Appraising...');
     expect(l.querySelector('.dwip-title')!.textContent).toBe('Steel Sword');
     expect(l.querySelector('.dwip-foot')).toBeNull();
-    const f = draw('failed');
+    // failed: the header only, no invented wording
+    const f = draw('failed', false, { title: 'Steel Sword', iconUrl: 'blob:x' });
     expect(f.getAttribute('data-state')).toBe('failed');
-    expect(f.textContent).toContain(LABELS.failed);
+    expect(textNodes(f)).toEqual(['Steel Sword']);
+    expect(f.querySelector('.dwip-icon img')!.getAttribute('src')).toBe('blob:x');
+    expect(f.querySelector('.dwip-foot')).toBeNull();
+    expect(textNodes(draw('failed', false, { title: 'Steel Sword', hint: 'a hint' }))).toEqual(['Steel Sword', 'a hint']);
   });
 
   it('maxHeight_capsTheCardAndKeepsTheFadeAndFooter', () => {
@@ -240,6 +253,74 @@ describe('item popover view', () => {
     expect(el.querySelector('.dwip-body')).toBeNull();
   });
 
+  it('headline_worstCaseLauncherIsOneLineAndTheSideBlockCanShrink', () => {
+    const m = fixtureModel(WORST_CASE_LAUNCHER).model;
+    const el = draw(m);
+    const line = el.querySelector('.dwip-hero .dwip-line')!;
+    expect(textNodes(line)).toEqual(['+120%', '(28)', '(120)']);
+    expect(labels(line, 'svg')).toEqual(['Fire', 'Raised']);
+    const side = el.querySelector('.dwip-side')!;
+    expect(textNodes(side)).toEqual(['Fast (25)']);
+    expect(labels(side, 'svg')).toEqual(['Speed', 'Raised']);
+  });
+
+  it('mana_costIsItsOwnLineSoItNeverWraps', () => {
+    const el = draw(model('melee sword'));
+    const lines = Array.from(el.querySelectorAll('.dwip-mana > div')).map((d) => d.textContent);
+    expect(lines).toEqual(['Mana: 200 / 200', 'Mana Cost: 1 point per 30 seconds', '']);
+  });
+
+  it('hostileText_isNeverParsedAsMarkup', () => {
+    const evil = '<img id="pwn" src=x onerror=alert(1)>"\'<script id="pwn2">1</script>';
+    const TEXT_KEYS = new Set(['text', 'value', 'name', 'description', 'extra', 'adjective', 'sentence']);
+    const hostile = (v: unknown, key = ''): unknown => {
+      if (typeof v === 'string') return TEXT_KEYS.has(key) ? evil : v;
+      if (Array.isArray(v)) return v.map((x) => hostile(x, key));
+      if (v && typeof v === 'object') return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, (v as { addition?: string }).addition === 'reqStatus' ? x : hostile(x, k)]));
+      return v;
+    };
+    let payloadSeen = 0;
+    for (const f of [...FIXTURES, WORST_CASE_LAUNCHER]) {
+      const m = hostile(fixtureModel(f).model) as PopoverModel;
+      for (const expanded of [false, true]) {
+        const el = draw(m, expanded, { title: evil, iconUrl: 'x" onerror="alert(1)', hint: evil });
+        expect(el.querySelectorAll('script, #pwn, #pwn2')).toHaveLength(0);
+        for (const e of [el, ...Array.from(el.querySelectorAll('*'))]) {
+          expect(Array.from(e.attributes).filter((a) => a.name.startsWith('on'))).toEqual([]);
+        }
+        const img = el.querySelector('.dwip-icon img');
+        expect(img?.getAttribute('src')).toBe('x" onerror="alert(1)');
+        if (el.textContent!.includes('<img id="pwn"')) payloadSeen++;
+      }
+    }
+    // positive control: the payload really reached the DOM, as text
+    expect(payloadSeen).toBeGreaterThan(0);
+    // ...and into an element icon's accessible name, the one model string inside constant SVG markup
+    const bow = hostile(fixtureModel(fixtureByName('bow with elemental bonus')).model) as PopoverModel;
+    const icon = draw(bow).querySelector('.dwip-hero svg')!;
+    expect(icon.getAttribute('aria-label')).toBe(evil);
+    expect(icon.querySelectorAll('*').length).toBeGreaterThan(0);
+    expect(draw(bow).querySelectorAll('svg img, svg script')).toHaveLength(0);
+  });
+
+  it('fade_showsOnlyWhenTheBodyIsClipped', () => {
+    const el = draw(model('armor with protections and buffs'), false, { maxHeight: 380 });
+    const body = el.querySelector('.dwip-body') as HTMLElement;
+    const fade = el.querySelector('.dwip-fade') as HTMLElement;
+    const size = (scroll: number, client: number) => {
+      Object.defineProperty(body, 'scrollHeight', { value: scroll, configurable: true });
+      Object.defineProperty(body, 'clientHeight', { value: client, configurable: true });
+    };
+    size(500, 300); refreshItemPopoverFade(el);
+    expect(fade.style.display).toBe('block');
+    size(300, 300); refreshItemPopoverFade(el);
+    expect(fade.style.display).toBe('none');
+    size(301, 300); refreshItemPopoverFade(el);
+    expect(fade.style.display).toBe('none'); // 1 px of rounding slack
+    size(302, 300); refreshItemPopoverFade(el);
+    expect(fade.style.display).toBe('block');
+  });
+
   it('everyVisibleTextNodeIsFromTheModelOrAnApprovedLabel', () => {
     const approved = new Set<string>([...Object.values(LABELS), 'a hint', String.fromCharCode(0x2022)]);
     const strings = (m: unknown): string[] => {
@@ -256,12 +337,12 @@ describe('item popover view', () => {
     for (const f of FIXTURES) {
       const m = fixtureModel(f, { tagNumbers: { 'Biting Strike': '15%' } }).model;
       const pool = strings(m);
-      const known = (t: string): boolean => approved.has(t) || pool.some((s) => s.includes(t));
+      const known = (t: string): boolean => approved.has(t) || pool.some((s) => s.includes(t)) || (/^[A-Z]/.test(t) && pool.some((s) => s.includes(t.charAt(0).toLowerCase() + t.slice(1))));
       for (const expanded of [false, true]) {
         for (const t of textNodes(draw(m, expanded, { hint: 'a hint' }))) {
           const core = t.replace(/^\((.*)\)$/, '$1').replace(/^\/ /, '');
           const tagWithNumber = /^(.+) 15%$/.exec(core);
-          const ok = known(core) || (tagWithNumber ? known(tagWithNumber[1]!) : false) || core.split(': ').every((p) => known(p)) || (core.endsWith(' ') && known(core.trim()));
+          const ok = known(core) || (tagWithNumber ? known(tagWithNumber[1]!) : false) || core.split(': ').every((p) => known(p)) || core.split(' / ').every((p) => known(p)) || (core.endsWith(' ') && known(core.trim()));
           if (!ok) bad.push(`${f.name}: "${t}"`);
         }
       }
