@@ -8,6 +8,7 @@ import {
 } from '../models/RetailLighting.js';
 import { isDreamWeave } from '../dreamweave/edition.js';
 import { applyCloudParallax, cloudScroll, followViewerFrame } from '../dreamweave/world/skyFollow.js';
+import { additiveSkyQuadMap } from '../dreamweave/world/skyQuadEdge.js';
 
 /**
  * Helper: extract RGB from AC ARGB uint32 color → THREE.Color.
@@ -792,6 +793,9 @@ export class SkyboxRenderer {
             }
             map.needsUpdate = true;
           }
+          // BUG.moon-halo-square - every arc draws additively, so a texture whose border is not black draws its
+          // quad as a square (Moon B's halo): DreamWeave fades it to black at the edge (dreamweave/world/skyQuadEdge.ts).
+          if (map && isArc && isDreamWeave()) map = additiveSkyQuadMap(map);
           // VISUAL.night-sky-vs-retail — retail lights every sky object
           // (D3DPolyRender::RenderMeshSubset forces SetFFLighting(true) under
           // GameSky::Draw's sky flag): Emissive (luminosity) + the world
