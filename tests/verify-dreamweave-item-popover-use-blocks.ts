@@ -104,6 +104,30 @@ describe('splitUseText shapes', () => {
     expect(rejoin(r)).toBe(r.raw);
   });
 
+  it('a Weapon Mods phrase inside own text does not swallow the real Property Details block', () => {
+    const own = 'Lore.\n\nWeapon Mods:\nprose';
+    const withDetails = splitUseText(write(own, DETAILS, null));
+    expect(withDetails.own).toBe(own);
+    expect(withDetails.blocks).toEqual([{ title: 'Property Details', bullets: ['Cast on Strike: Flame Bolt', 'Resist: 5%'] }]);
+    const all = splitUseText(write(own, DETAILS, MODS));
+    expect(all.own).toBe(own);
+    expect(all.blocks.map((b) => b.title)).toEqual(['Property Details', 'Weapon Mods']);
+    expect(rejoin(all)).toBe(all.raw);
+  });
+
+  it('own text that starts with a Weapon Mods phrase, then real details', () => {
+    const own = 'Weapon Mods:\nprose';
+    const r = splitUseText(write(own, DETAILS, null));
+    expect(r.own).toBe(own);
+    expect(r.blocks.map((b) => b.title)).toEqual(['Property Details']);
+    expect(rejoin(r)).toBe(r.raw);
+  });
+
+  it('a mods-only string still splits after own text', () => {
+    const r = splitUseText(write('Use me.', null, MODS));
+    expect(r.blocks.map((b) => b.title)).toEqual(['Weapon Mods']);
+  });
+
   it('a header phrase not on its own line is not a header', () => {
     const t = 'See Property Details:\nbelow';
     expect(splitUseText(t)).toEqual({ own: t, blocks: [], raw: t });
@@ -132,7 +156,7 @@ describe('splitUseText shapes', () => {
 
 describe('splitUseText round trip', () => {
   const words = ['Cast on Strike', 'Biting Strike', 'x3', '5%', 'Flame Bolt', 'Paragon', 'a:b', '+12', 'Resist'];
-  const ownBits = ['Restores health.', 'Use on a target.', 'Line one.\nLine two.', 'Ends with colon:', 'Property Details: in prose'];
+  const ownBits = ['Restores health.', 'Use on a target.', 'Line one.\nLine two.', 'Ends with colon:', 'Property Details: in prose', 'Weapon Mods:\nprose', 'Weapon Mods:\nprose\nmore prose'];
 
   function pick<T>(r: () => number, xs: T[]): T { return xs[Math.floor(r() * xs.length)]; }
   function lines(r: () => number): string[] {
@@ -143,8 +167,11 @@ describe('splitUseText round trip', () => {
   it('writer-shaped inputs re-join to the input exactly (500 seeded cases)', () => {
     const r = rng(20261206);
     for (let i = 0; i < 500; i++) {
-      const own = r() < 0.5 ? pick(r, ownBits) : null;
       const details = r() < 0.7 ? lines(r) : null;
+      // Own text that merely LOOKS like a mods block is indistinguishable from a real mods-only string unless a details
+      // block follows it, so those phrases are only drawn when details are present.
+      const pool = details ? ownBits : ownBits.filter((o) => !o.startsWith('Weapon Mods:'));
+      const own = r() < 0.5 ? pick(r, pool) : null;
       const mods = r() < 0.5 ? lines(r) : null;
       if (!own && !details && !mods) continue;
       const text = write(own, details, mods);
@@ -166,6 +193,14 @@ describe('splitUseText round trip', () => {
       const have = nonWs(rejoin(split));
       for (const [ch, count] of nonWs(text)) {
         expect(have.get(ch) ?? 0, `${JSON.stringify(text)} lost ${JSON.stringify(ch)}`).toBeGreaterThanOrEqual(count);
+      }
+      // rejoin() adds "- " back to every bullet, so it cannot see a lost leading dash: check each bullet against the
+      // input lines directly. A bullet is either a whole input line or a whole input line minus its "- " prefix.
+      const inputLines = new Set(text.split('\n'));
+      for (const block of split.blocks) {
+        for (const bullet of block.bullets) {
+          expect(inputLines.has(bullet) || inputLines.has('- ' + bullet), `${JSON.stringify(text)} bullet ${JSON.stringify(bullet)} is not an input line`).toBe(true);
+        }
       }
     }
   });
