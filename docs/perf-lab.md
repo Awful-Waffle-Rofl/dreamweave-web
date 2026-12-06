@@ -78,3 +78,15 @@ The page switch is `?texonly=0|1|verify` (`packages/renderer/src/dreamweave/perf
 - A/B (`perf-ablate`, 8 slices per arm): town-40fps delta +0.025 ms [-2.925, 3.850] floor 3.708 ms, and again +0.750 ms [-1.175, 3.151] floor 1.673 ms; crowd-npcs -0.075 ms [-1.000, 0.500] floor 0.400 ms. All neutral: the patch cannot save what it cannot reach.
 - Why so few draws qualify: 70% of Holtburg refreshes (and 91% of crowd-npcs) are refused because the program lists a sampler the patch does not replay: `dwShMap0` (the sun shadow map, 366 refreshes a frame at town-40fps), `acDetailMap` (116 a frame) and `dwCloudNoise`; another 21 a frame are ShaderMaterial. `textureOnlyStats.reasons` carries `list:sampler:<name>`, `list:lib:<name>` and `class:<type>` for each.
 
+### Live check after the custom-sampler extension (2026-12-06, build texonly-bc33e9f8, same hardware)
+
+The skip now replays every sampler of the list (custom ones included), so `dwShMap0`, `acDetailMap` and `dwCloudNoise` no longer make a list ineligible. Verify mode, 300 frames each, 0 contract violations everywhere (eligible share = eligible / (eligible + full refreshes)):
+
+| scenario | eligible | full | share | before |
+|---|---|---|---|---|
+| town-40fps | 114,954 | 90,061 | 56.1% | 8.6% |
+| crowd-npcs | 52,464 | 44,160 | 54.3% | 0.4% |
+| dungeon-1 | 32,314 | 8,154 | 79.9% | 3.7% |
+
+Remaining refusals: `class:ShaderMaterial` (6,372 / 6,423 / 1,208), a program or camera change on the refresh (not an id-only switch), and `digestChanged` (24,948 / 1,858 / 604). Same-pose pixel check at town-40fps: max channel difference 0 in every on render and in the control, 1,844 texture-only draws across the on renders. The timing A/B for the extended eligibility is queued as a night candidate (`/home/danie/perf-lab/tmp/queue-candidate-texonly-ab.sh`).
+
