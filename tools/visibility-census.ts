@@ -59,7 +59,7 @@ export const USAGE = [
   '  --label      a name recorded in the JSON',
   '  --attach     attach to a running Edge (default: AC_ATTACH), like perf-ablate',
   '  --attended   the owner is at the machine: the preflight idle minimum is 0',
-  '  --fail-on-false-cull  exit 5 when a draw tagged userData.dwWouldCull (a cull candidate in dry-run mode) had a sample in a frame it was tagged in',
+  '  --fail-on-false-cull  exit 5 when a draw tagged userData.dwWouldCull (a cull candidate in dry-run mode) had a sample in a frame it was tagged in; a draw that also carries userData.dwWouldCullCasterKept (a shadow caster the real cull hands to the shadow pass) is excused its shadow-pass samples, never its main-pass ones',
   '  --out-dir    where visibility-census-<utc>.json goes (default ~/perf-lab/probes)',
   '  --json       print the result JSON instead of the summary',
   'Any build with debug=1 works (the page exposes window.__ac.sceneManager); no counter build is needed.',

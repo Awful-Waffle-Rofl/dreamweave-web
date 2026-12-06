@@ -85,8 +85,16 @@ export const CENSUS_CAPTURE_SRC = String.raw`async function censusCapture(render
     if (!c) return posOf(o);
     return [r1(e[0] * c.x + e[4] * c.y + e[8] * c.z + e[12]), r1(e[1] * c.x + e[5] * c.y + e[9] * c.z + e[13]), r1(e[2] * c.x + e[6] * c.y + e[10] * c.z + e[14])];
   };
-  /** The dry-run tag of a cull candidate: userData.dwWouldCull === true on the object or any ancestor (the candidate marks what it WOULD hide and hides nothing). */
-  const wouldCull = (o) => { for (let n = o; n; n = n.parent) if (n.userData && n.userData.dwWouldCull === true) return 1; return 0; };
+  /**
+   * The dry-run tag of a cull candidate: userData.dwWouldCull === true on the object or any ancestor (the candidate marks what it WOULD hide and hides nothing).
+   * 2 when the tag also carries userData.dwWouldCullCasterKept (a shadow caster the real cull would hide for the world draw and still hand to the shadow pass:
+   * its shadow-pass samples are expected, its main-pass samples are not), else 1.
+   */
+  const wouldCull = (o) => {
+    let tagged = 0, kept = 0;
+    for (let n = o; n; n = n.parent) { const u = n.userData; if (!u) continue; if (u.dwWouldCull === true) tagged = 1; if (u.dwWouldCullCasterKept === true) kept = 1; }
+    return tagged ? 1 + kept : 0;
+  };
   const chainVisible = (o) => { for (let n = o; n; n = n.parent) if (n.visible === false) return false; return true; };
 
   // ---- controls: meshes with a known answer (clipped off screen 0, full screen with no tests samples, depth-tested at the near plane samples, behind a depth-writing occluder 0, stencil Never 0), drawn through the same wrapper
@@ -346,7 +354,7 @@ export const STATE_NOT_QUERIED = -2;
 
 /**
  * [object index, material index, subsystem index, pass, frame, geometry group start (-1 none), state, issued (1 when three really submitted a draw call),
- * would-cull (1 when the object or an ancestor has userData.dwWouldCull === true at the draw; absent in records made before the tag existed)].
+ * would-cull (1 when the object or an ancestor has userData.dwWouldCull === true at the draw, 2 when it also has userData.dwWouldCullCasterKept: a caster the real cull lists for the shadow pass; absent in records made before the tag existed)].
  */
 export type CensusDrawRow = [number, number, number, number, number, number, number, number, number?];
 
@@ -559,6 +567,8 @@ export interface WouldCullReport {
   falseCulls: number;
   /** The same, main pass only (what the player sees; shadow-pass samples mean a shadow caster, not a pixel on screen). */
   falseCullsMain: number;
+  /** Tagged draws of kept casters (userData.dwWouldCullCasterKept) that had a sample in a non-main pass: expected (the real cull hands them to the shadow pass), so not false culls. A main-pass sample of one still is. */
+  casterKeptShadowSamples: number;
   rows: FalseCullRow[];
 }
 
@@ -701,7 +711,7 @@ export function analyzeCensus(rec: CensusRecord): CensusAnalysis {
   for (const p of rec.passes) { const k = `${p.frame}|${p.kind}|${p.w}x${p.h}`; const n = perFrame.get(k) ?? 0; passSlot[p.pass] = `${p.kind}${p.w}x${p.h}.${n}`; perFrame.set(k, n + 1); }
   const kindOfPass = (p: number): PassKind => rec.passes[p]?.kind ?? 'other';
 
-  interface Ident { pass: PassKind; sub: string; obj: number; mat: number; sampled: boolean; zero: boolean; unresolved: boolean; noDraw: boolean; frames: number; sampledFrames: number; addressable: boolean; taggedFrames: number; falseFrames: number }
+  interface Ident { pass: PassKind; sub: string; obj: number; mat: number; sampled: boolean; zero: boolean; unresolved: boolean; noDraw: boolean; frames: number; sampledFrames: number; addressable: boolean; taggedFrames: number; falseFrames: number; casterKeptSampledFrames: number }
   const idents = new Map<string, Ident>();
   const occ = new Map<string, number>();
   const tallies = new Map<string, Tally>();
@@ -731,16 +741,20 @@ export function analyzeCensus(rec: CensusRecord): CensusAnalysis {
     if (!t) { t = emptyTally(); tallies.set(tkey, t); }
     t.draws++;
     const addressable = isAddressable(sub, rec.objects[oi]);
-    if (tag === 1) t.tagged++;
+    if (tag === 1 || tag === 2) t.tagged++;
     const base = `${kind}|${passSlot[pi] ?? '?'}|${oi}|${mi}|${grp}`;
     const okey = `${fr}|${pi}|${base}`;
     const n = occ.get(okey) ?? 0;
     occ.set(okey, n + 1);
     const ikey = `${base}#${n}`;
     let id = idents.get(ikey);
-    if (!id) { id = { pass: kind, sub, obj: oi, mat: mi, sampled: false, zero: false, unresolved: false, noDraw: false, frames: 0, sampledFrames: 0, addressable, taggedFrames: 0, falseFrames: 0 }; idents.set(ikey, id); }
+    if (!id) { id = { pass: kind, sub, obj: oi, mat: mi, sampled: false, zero: false, unresolved: false, noDraw: false, frames: 0, sampledFrames: 0, addressable, taggedFrames: 0, falseFrames: 0, casterKeptSampledFrames: 0 }; idents.set(ikey, id); }
     id.frames++;
-    if (tag === 1) { id.taggedFrames++; if (state === STATE_SAMPLED) id.falseFrames++; }
+    if (tag === 1 || tag === 2) {
+      id.taggedFrames++;
+      // A kept caster (tag 2) is drawn by the shadow pass in the real cull on purpose: only a main-pass sample is a false cull for it.
+      if (state === STATE_SAMPLED) { if (tag === 2 && kind !== 'main') id.casterKeptSampledFrames++; else id.falseFrames++; }
+    }
     if (state === STATE_NOT_QUERIED) { t.notQueried++; id.unresolved = true; }
     else if (state === STATE_UNRESOLVED) { t.unresolved++; id.unresolved = true; }
     // A sample wins over everything: the issued-call counter is a side signal and must never hide a draw that reached a pixel.
@@ -821,11 +835,12 @@ export function analyzeCensus(rec: CensusRecord): CensusAnalysis {
 
   // Dry-run cull tags: a tagged draw that had a sample in a frame it was tagged in is a false cull.
   const fcRows: FalseCullRow[] = [];
-  let taggedDistinct = 0, taggedZeroAlways = 0, falseMain = 0, taggedDraws = 0;
+  let taggedDistinct = 0, taggedZeroAlways = 0, falseMain = 0, taggedDraws = 0, casterKeptShadowSamples = 0;
   for (const r of rows) taggedDraws += r.tagged;
   for (const i of idents.values()) {
     if (i.taggedFrames === 0) continue;
     taggedDistinct++;
+    if (i.casterKeptSampledFrames > 0) casterKeptShadowSamples++;
     if (i.falseFrames === 0 && !i.unresolved && i.zero) taggedZeroAlways++;
     if (i.falseFrames > 0) {
       if (i.pass === 'main') falseMain++;
@@ -834,7 +849,7 @@ export function analyzeCensus(rec: CensusRecord): CensusAnalysis {
     }
   }
   fcRows.sort((a, b) => PASS_KINDS.indexOf(a.pass) - PASS_KINDS.indexOf(b.pass) || a.subsystem.localeCompare(b.subsystem) || a.path.localeCompare(b.path));
-  const wouldCull: WouldCullReport = { taggedDraws, taggedDistinct, taggedZeroAlways, falseCulls: fcRows.length, falseCullsMain: falseMain, rows: fcRows };
+  const wouldCull: WouldCullReport = { taggedDraws, taggedDistinct, taggedZeroAlways, falseCulls: fcRows.length, falseCullsMain: falseMain, casterKeptShadowSamples, rows: fcRows };
 
   // Portal punch (main pass).
   let markDistinct = 0, eraseDistinct = 0, markZeroAlways = 0, eraseZeroAlways = 0;
@@ -973,7 +988,7 @@ export function formatCensusSummary(a: CensusAnalysis, opts: SummaryOptions = {}
   const wc = a.wouldCull;
   if (wc.taggedDistinct > 0) {
     out.push('### dry-run culls (userData.dwWouldCull)', '');
-    out.push(`${wc.taggedDistinct} distinct tagged draws (${f1(wc.taggedDraws, a.frames)} per frame): ${wc.taggedZeroAlways} had no sample in any tagged frame (safe), ${wc.falseCulls} FALSE CULLS (a sample passed while tagged), ${wc.falseCullsMain} of them in a main pass.`, '');
+    out.push(`${wc.taggedDistinct} distinct tagged draws (${f1(wc.taggedDraws, a.frames)} per frame): ${wc.taggedZeroAlways} had no sample in any tagged frame (safe), ${wc.falseCulls} FALSE CULLS (a sample passed while tagged), ${wc.falseCullsMain} of them in a main pass.${wc.casterKeptShadowSamples > 0 ? ` ${wc.casterKeptShadowSamples} kept shadow casters had shadow-pass samples (expected: the real cull lists them for the shadow pass; not counted).` : ''}`, '');
     if (wc.rows.length > 0) {
       out.push('| pass | subsystem | node path | cell | position | tagged frames | false frames | addressable |', '|---|---|---|---|---|---:|---:|---|');
       for (const r of wc.rows.slice(0, maxServers)) out.push(`| ${r.pass} | ${r.subsystem} | ${r.path} | ${cellHex(r.cell)} | ${r.pos.join(', ')} | ${r.taggedFrames} | ${r.falseFrames} | ${r.addressable ? 'yes' : 'no'} |`);

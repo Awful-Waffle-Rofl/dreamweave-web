@@ -1003,3 +1003,59 @@ describe('review F6: pass labels say what the code classifies', () => {
     expect(PASS_NOTES.other).not.toMatch(/drawn to the canvas/);
   });
 });
+
+describe('dry-run kept casters (doorway flood oracle): shadow-pass samples of a caster the real cull lists for the shadow pass are not false culls', () => {
+  /** One tagged draw in a shadow pass and one in a main pass, both sampled, every frame. */
+  const rig = (shadowTag: number, mainTag: number, mainState: number): Synth => {
+    const s = new Synth(2);
+    const o = s.obj('envfurninst_caster', ENV);
+    for (const f of [0, 1]) {
+      const m = s.pass(f, 'main'), sh = s.pass(f, 'shadow');
+      s.draw(o, m, f, mainState, 1, -1, mainTag);
+      s.draw(o, sh, f, 1, 1, -1, shadowTag);
+    }
+    return s;
+  };
+
+  it('the capture records 2 for a mesh with dwWouldCull and dwWouldCullCasterKept (on it or an ancestor), 1 with dwWouldCull alone', async () => {
+    const r = makeRig();
+    const both = r.mesh('vis_kept_caster'); both.userData.dwWouldCull = true; both.userData.dwWouldCullCasterKept = true;
+    const group = new THREE.Group(); group.userData.dwWouldCull = true; group.userData.dwWouldCullCasterKept = true;
+    const child = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshBasicMaterial()); child.name = 'vis_kept_child'; child.position.x = 0.4; group.add(child); r.scene.add(group);
+    const plain = r.mesh('vis_plain_tag', -0.4); plain.userData.dwWouldCull = true;
+    const keptOnly = r.mesh('vis_kept_only', -0.8); keptOnly.userData.dwWouldCullCasterKept = true; // a kept-caster mark with no dwWouldCull is no tag
+    const rec = await run(r, 2);
+    const tagOf = (n: string): number[] => rec.draws.filter((d) => nameOf(rec, d) === n).map((d) => d[8] ?? 0);
+    expect(tagOf('vis_kept_caster')).toEqual([2, 2]);
+    expect(tagOf('vis_kept_child')).toEqual([2, 2]);
+    expect(tagOf('vis_plain_tag')).toEqual([1, 1]);
+    expect(tagOf('vis_kept_only')).toEqual([0, 0]);
+  });
+
+  it('a kept caster sampled only in the shadow pass is not a false cull and is counted as expected; the summary says so', () => {
+    const a = analyzeCensus(rig(2, 2, 0).rec);
+    expect(a.wouldCull.falseCulls).toBe(0);
+    expect(a.wouldCull.falseCullsMain).toBe(0);
+    expect(a.wouldCull.casterKeptShadowSamples).toBe(1);
+    expect(a.wouldCull.taggedDistinct).toBe(2); // the main and the shadow draw are two draws
+    expect(formatCensusSummary(a).join('\n')).toMatch(/1 kept shadow casters had shadow-pass samples/);
+  });
+
+  it('a kept caster sampled in the MAIN pass is still a false cull', () => {
+    const a = analyzeCensus(rig(2, 2, 1).rec);
+    expect(a.wouldCull.falseCulls).toBe(1);
+    expect(a.wouldCull.falseCullsMain).toBe(1);
+  });
+
+  it('a plain tag (1) sampled in the shadow pass is still a false cull: only kept casters are excused', () => {
+    const a = analyzeCensus(rig(1, 1, 0).rec);
+    expect(a.wouldCull.falseCulls).toBe(1);
+    expect(a.wouldCull.casterKeptShadowSamples).toBe(0);
+  });
+
+  it('--fail-on-false-cull: exit 0 for the shadow-only sample, EXIT_FALSE_CULL for a main-pass sample, and exit 5 for a plain tag in the shadow pass', async () => {
+    expect(await census(rig(2, 2, 0).rec, { failOnFalseCull: true })).toBe(0);
+    expect(await census(rig(2, 2, 1).rec, { failOnFalseCull: true })).toBe(EXIT_FALSE_CULL);
+    expect(await census(rig(1, 1, 0).rec, { failOnFalseCull: true })).toBe(EXIT_FALSE_CULL);
+  });
+});
