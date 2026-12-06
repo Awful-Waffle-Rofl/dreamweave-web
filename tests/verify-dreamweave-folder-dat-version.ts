@@ -313,7 +313,7 @@ describe('a wrong-version folder is not the source; OPFS stands in for every rol
   const NAME = 'Old Install';
   const stateOf = (roles: DatRole[]): DatStateV1 => ({
     ...emptyState(),
-    files: Object.fromEntries(roles.map((r) => [r, { name: DAT_FILE_NAMES[r], size: 7, sha256: 'b'.repeat(64), pinned: false, source: 'local', complete: true, resume: null, error: null }])) as DatStateV1['files'],
+    files: Object.fromEntries(roles.map((r) => [r, { name: DAT_FILE_NAMES[r], size: 7, sha256: 'b'.repeat(64), pinned: false, source: 'local', complete: true, resume: null, error: null, iteration: DAT_ITERATIONS[r as 'portal'] }])) as DatStateV1['files'], // version already checked: these 7-byte files are not DATs
   });
   function opfsWith(state: DatStateV1, bytes: Partial<Record<DatRole, Uint8Array>>): LocalDatDir {
     const file = (b: Uint8Array) => ({ size: b.length, text: async () => '', arrayBuffer: async () => b.slice().buffer as ArrayBuffer });

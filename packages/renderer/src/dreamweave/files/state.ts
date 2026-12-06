@@ -41,6 +41,11 @@ export interface DatFileStateV1 {
   resume: MegaResumeV1 | null;
   /** Last error for this file, for display; null when none. */
   error: string | null;
+  /**
+   * The file's DAT version (its 0xFFFF0001 iteration record), stored once it has been read (storedVersion.ts). Absent on
+   * a pinned file (known-good) and on a record written before versions were checked, which is read once, then stored.
+   */
+  iteration?: number;
 }
 
 export interface DatStateV1 {
@@ -93,6 +98,7 @@ export function parseDatState(input: unknown, pins: PinTable = DAT_PINS): ParseR
     if (f.source !== 'mega' && f.source !== 'local') return err('source must be mega or local');
     if (typeof f.complete !== 'boolean') return err('complete must be boolean');
     if (f.error !== null && typeof f.error !== 'string') return err('error must be string or null');
+    if (f.iteration !== undefined && !(isInt(f.iteration) && f.iteration > 0)) return err('iteration must be a positive integer');
     if (f.complete && f.sha256 === null) return err('a complete file must record its sha256');
     if (f.pinned !== matchesPin(role, f.size, f.sha256 as string | null, pins)) return err('pinned does not agree with the pin for this file');
     if (f.source === 'mega' && f.complete && !f.pinned) return err('a downloaded file is only complete when it matches its pin');
@@ -113,6 +119,7 @@ export function parseDatState(input: unknown, pins: PinTable = DAT_PINS): ParseR
     files[role] = {
       name: f.name, size: f.size, sha256: f.sha256 as string | null, pinned: f.pinned, source: f.source,
       complete: f.complete, resume, error: f.error as string | null,
+      ...(f.iteration !== undefined ? { iteration: f.iteration } : {}),
     };
   }
   return { ok: true, state: { v: 1, updatedAt: o.updatedAt, storagePersisted: o.storagePersisted as boolean | null, files } };

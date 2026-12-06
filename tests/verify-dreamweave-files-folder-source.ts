@@ -124,7 +124,7 @@ function fakeOpfs(state: DatStateV1, files: Record<string, Uint8Array>) {
 }
 const localOnlyState = (size: number): DatStateV1 => ({
   ...emptyState(),
-  files: { local: { name: DAT_FILE_NAMES.local, size, sha256: 'b'.repeat(64), pinned: false, source: 'local', complete: true, resume: null, error: null } },
+  files: { local: { name: DAT_FILE_NAMES.local, size, sha256: 'b'.repeat(64), pinned: false, source: 'local', complete: true, resume: null, error: null, iteration: DAT_ITERATIONS.local } }, // version already checked (storedVersion.ts)
 });
 
 const noLocks: SharedLockManager | null = null;

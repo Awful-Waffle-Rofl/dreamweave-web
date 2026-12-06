@@ -18,7 +18,9 @@ import type { GameFileStore } from './store.js';
 import type { StorageEstimateLike } from './storageCheck.js';
 import type { FetchFn } from './megaApi.js';
 import { PauseGate } from './throttle.js';
-import { DATS_LOCK_NAME } from './pins.js';
+import { DATS_LOCK_NAME, DAT_FILE_NAMES, OPFS_DATS_DIR } from './pins.js';
+import { StateKeeper } from './stateKeeper.js';
+import { needsVersionCheck, recheckStoredVersions, storedFileSlices, type VersionCache } from './storedVersion.js';
 import type { FromWorker, ToWorker } from './protocol.js';
 import type { AcquisitionProgress, AcquisitionResult, CommandResult, LocalImportResult, MoveResult, RemoveCopyResult } from './types.js';
 import type { DatStateV1 } from './state.js';
@@ -46,6 +48,8 @@ export interface WorkerCoreDeps {
   removeCopy?: RemoveCopyDeps;
   /** Test seams of the mega download (a synthetic archive, a resolve, short bounds); the worker uses the defaults. */
   mega?: Partial<Omit<MirrorRunDeps, 'store' | 'fetch' | 'estimate' | 'onProgress' | 'gate'>>;
+  /** Test seam: where settled stored-file versions are remembered (default storedVersion's module cache). */
+  versionCache?: VersionCache;
 }
 
 const busyJob = (): AcquisitionResult => ({ ok: false, status: 'error', error: BUSY_MESSAGE, perFile: [], state: null, busy: true });
@@ -105,6 +109,49 @@ export function createWorkerCore(deps: WorkerCoreDeps): (msg: ToWorker) => Promi
   }
 
   const failedJob = (error: string, locked: boolean): AcquisitionResult => ({ ok: false, status: 'error', error, perFile: [], state: null, ...(locked ? { errorCode: 'storage-locked' as const } : {}) });
+
+  /**
+   * state.json records written before versions were checked (unpinned, no `iteration`): read each file's DAT version once
+   * (storedVersion.ts) and save the verdict, so the boot gate and the front door's poll, which both read the state
+   * through this message, see a wrong-version file as not complete. Saved only under the files lock; where another tab
+   * holds it the verdict still applies to this answer (and is remembered, so a poll does not read again) but is not
+   * saved. Never throws: a store that cannot be opened leaves the state as read.
+   */
+  async function settleStoredVersions(state: DatStateV1): Promise<DatStateV1> {
+    if (spent || job) return state;
+    try {
+      const s = await getStore();
+      const open = async (role: Parameters<Parameters<typeof recheckStoredVersions>[1]>[0]) => {
+        const name = DAT_FILE_NAMES[role];
+        if ((await s.size(OPFS_DATS_DIR, name)) === null) return null; // open() would create it; the size check of the boot gate reports a missing file
+        const f = await s.open(OPFS_DATS_DIR, name);
+        return { file: storedFileSlices(f, await f.getSize()), close: () => f.close() };
+      };
+      const settle = async (save: boolean): Promise<DatStateV1> => {
+        const r = await recheckStoredVersions(state, open, deps.versionCache);
+        if (save && r.persist) {
+          const keeper = await StateKeeper.load(s);
+          let changed = false;
+          for (const [role, v] of Object.entries(r.verdicts) as Array<[keyof typeof r.persist.files, NonNullable<(typeof r.verdicts)[keyof typeof r.verdicts]>]>) {
+            if (v.kind === 'fault') continue;
+            const cur = keeper.state.files[role];
+            const was = state.files[role];
+            // Only the very record that was checked: a download or import that finished meanwhile is left alone.
+            if (cur && was && cur.complete && !cur.pinned && cur.iteration === undefined && cur.size === was.size && cur.sha256 === was.sha256) {
+              keeper.state.files[role] = r.persist.files[role];
+              changed = true;
+            }
+          }
+          try { if (changed) await keeper.save(); } finally { keeper.retire(); }
+        }
+        return r.view;
+      };
+      // Not exclusive(): where the lock is taken the answer is still computed, only not saved.
+      return await (deps.locks ? deps.locks.request(LOCK_NAME, { ifAvailable: true }, async (lock) => settle(!!lock)) : settle(true));
+    } catch {
+      return state;
+    }
+  }
 
   return async function handle(msg: ToWorker): Promise<void> {
     switch (msg.type) {
@@ -192,7 +239,9 @@ export function createWorkerCore(deps: WorkerCoreDeps): (msg: ToWorker) => Promi
         return;
       }
       case 'read-state': {
-        deps.post({ type: 'state', id: msg.id, state: await deps.readState() });
+        let state = await deps.readState();
+        if (state && needsVersionCheck(state)) state = await settleStoredVersions(state);
+        deps.post({ type: 'state', id: msg.id, state });
         return;
       }
     }

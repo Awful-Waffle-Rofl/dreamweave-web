@@ -14,8 +14,10 @@
  * folder, with no state.json and no OPFS lock. With no folder bound, nothing here changed.
  */
 import { DAT_FILE_NAMES, DATS_LOCK_NAME, OPFS_DATS_DIR, REQUIRED_ROLES, type DatRole } from './pins.js';
+import type { DatSlices } from './datIteration.js';
 import { LOCAL_FILES_BUSY_TEXT, LocalGameFileError } from './localGameFileError.js';
 import { readDatState, type DatStateV1 } from './state.js';
+import { needsVersionCheck, recheckStoredVersions } from './storedVersion.js';
 import { folderProblemText, resolveActiveSource, type ActiveSource, type FolderSource } from './datSource.js';
 
 export { LocalGameFileError } from './localGameFileError.js';
@@ -42,6 +44,16 @@ async function datsDir(root?: LocalDatDir): Promise<LocalDatDir> {
   let dir = root ?? (await navigator.storage.getDirectory() as unknown as LocalDatDir);
   for (const part of OPFS_DATS_DIR) dir = await dir.getDirectoryHandle(part);
   return dir;
+}
+
+/** A stored file for the version check (a window File: it slices), or null when it is not there. */
+async function openForVersion(root: LocalDatDir | undefined, role: DatRole): Promise<{ file: DatSlices; close(): Promise<void> } | null> {
+  try {
+    const file = await (await (await datsDir(root)).getFileHandle(DAT_FILE_NAMES[role])).getFile();
+    return { file: file as unknown as DatSlices, close: async () => undefined };
+  } catch {
+    return null;
+  }
 }
 
 async function sizeOnDisk(dir: LocalDatDir, role: DatRole): Promise<number | null> {
@@ -107,8 +119,13 @@ export async function readLocalDat(role: DatRole, root?: LocalDatDir, locks: Sha
   try { active = await (opts.source ?? resolveActiveSource)(); } catch { /* no folder decision: OPFS, as before */ }
   if (active?.kind === 'folder') return readFolderDat(active, role);
   const read = async (): Promise<ArrayBuffer> => {
-    const state = await readDatState(root as never);
-    const refusal = localDatRefusal(role, state);
+    const recorded = await readDatState(root as never);
+    // A record written before versions were checked is settled here too, for the case the boot gate's read could not save
+    // its verdict (another tab held the lock): the verdict applies to this read, and is not saved from here.
+    let state = recorded;
+    if (recorded && needsVersionCheck(recorded)) state = (await recheckStoredVersions(recorded, (r) => openForVersion(root, r))).view;
+    let refusal = localDatRefusal(role, state);
+    if (refusal && state !== recorded && state?.files[role]?.error) refusal = state.files[role]!.error!;
     if (refusal) {
       // A folder is bound but not usable, and OPFS has no copy: say which folder and why, not only "not complete".
       const problem = active?.kind === 'opfs' ? active.folder : null;

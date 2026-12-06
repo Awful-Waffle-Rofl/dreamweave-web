@@ -21,7 +21,7 @@ import { LocalGameFileError, damagedLocalFiles, readLocalDat, type LocalDatDir, 
 import { FIRST_RUN_COPY, progressLine, showFirstRunScreen } from '../packages/renderer/src/dreamweave/files/firstRun.js';
 import { GameFilesClient, type WorkerLike } from '../packages/renderer/src/dreamweave/files/GameFilesClient.js';
 import { bootReadiness, emptyState, serializeDatState, type DatFileStateV1, type DatStateV1 } from '../packages/renderer/src/dreamweave/files/state.js';
-import { DAT_FILE_NAMES, DAT_PINS, DATS_LOCK_NAME, OPFS_DATS_DIR, STATE_FILE_NAME, type DatRole } from '../packages/renderer/src/dreamweave/files/pins.js';
+import { DAT_FILE_NAMES, DAT_ITERATIONS, DAT_PINS, DATS_LOCK_NAME, OPFS_DATS_DIR, STATE_FILE_NAME, type DatRole } from '../packages/renderer/src/dreamweave/files/pins.js';
 import type { FromWorker, ToWorker } from '../packages/renderer/src/dreamweave/files/protocol.js';
 import type { AcquisitionProgress } from '../packages/renderer/src/dreamweave/files/types.js';
 
@@ -233,6 +233,7 @@ describe('readLocalDat: readiness, not existence', () => {
     const state = stateOf({ local: file('local', { size: 4 }) });
     // size 4 would not match the pin, so this record is unpinned local (parse would reject pinned:true).
     state.files.local!.pinned = false;
+    state.files.local!.iteration = DAT_ITERATIONS.local; // a record whose version was already checked (storedVersion.ts); these bytes are not a DAT
     const root = fakeOpfs(state, { [DAT_FILE_NAMES.local]: { size: 4, bytes } });
     expect(new Uint8Array(await readLocalDat('local', root))).toEqual(bytes);
   });
