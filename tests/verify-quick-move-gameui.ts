@@ -19,6 +19,8 @@ const BAG = 0x8000dddd;
 const BAG_CHILD = 0x8000eeee;
 const SHIELD = 0x8000ffff; // a different material from the Dirk
 const USTG = 0x8000a001;
+const ARROW2 = 0x8000aaab;
+const CHEST = 0x70112233;
 const WARES = [
   { guid: 0x80001001, weenieClassId: 1, name: 'Mana Scarab', pluralName: 'Mana Scarabs', stackSize: -1, descStackSize: 1, maxStackSize: 1, itemType: 0x1000, burden: 1, price: 50, unitValue: 40, priceRate: 1.25, pricing: 'vendorSells' },
   { guid: 0x80001002, weenieClassId: 2, name: 'Lead Scarab', pluralName: 'Lead Scarabs', stackSize: -1, descStackSize: 1, maxStackSize: 1, itemType: 0x1000, burden: 1, price: 30, unitValue: 24, priceRate: 1.25, pricing: 'vendorSells' },
@@ -47,6 +49,8 @@ describe('ctrl+click quick move: vendor and trade cells', () => {
   let wornToTrade: number[];
   let errors: string[];
   let housePay: Array<[number, string]>;
+  let taken: number[];
+  let tradeSplits: number[];
 
   const makeHandle = (parent: HTMLElement) => {
     const root = domWindow.document.createElement('div');
@@ -60,7 +64,7 @@ describe('ctrl+click quick move: vendor and trade cells', () => {
       root.appendChild(el);
       elements.set(id, el);
     }
-    for (const id of [0x100001cd, 0x100001ce, 0x100001cf, 0x100001d0]) {
+    for (const id of [0x100001cd, 0x100001ce, 0x100001cf, 0x100001d0, 0x10000063, 0x10000064, 0x10000065, 0x10000066, 0x10000067, 0x10000068, 0x10000069, 0x1000006a, 0x1000006b, 0x10000071, 0x10000072]) {
       const el = domWindow.document.createElement('div');
       root.appendChild(el);
       elements.set(id, el);
@@ -85,6 +89,7 @@ describe('ctrl+click quick move: vendor and trade cells', () => {
   const openVendor = (): void => {
     ui.showVendorWindow('Test Vendor', WARES, [
       { guid: ARROW, weenieClassId: 300, name: 'Arrow', pluralName: 'Arrows', price: 10, burden: 1, stackSize: 42, itemType: 0x100 },
+      { guid: ARROW2, weenieClassId: 303, name: 'Bolt', pluralName: 'Bolts', price: 10, burden: 1, stackSize: 7, itemType: 0x100 },
     ], '1.25', '0.90', undefined, undefined, 0x70110001, { itemTypes: 0x100, minValue: 0, maxValue: 25000 });
   };
   const openTrade = (): void => { ui.tradeVisible = true; ui.tradeData.partnerGuid = 0x50000099; };
@@ -110,12 +115,13 @@ describe('ctrl+click quick move: vendor and trade cells', () => {
     dw();
     domWindow.localStorage.removeItem(QUICK_MOVE_STORE_KEY);
     setQuickMoveEnabled(true);
-    buys = []; used = []; toTrade = []; wornToTrade = []; errors = []; housePay = [];
+    buys = []; used = []; toTrade = []; wornToTrade = []; errors = []; housePay = []; taken = []; tradeSplits = [];
+    ui.setContainerCallbacks({ onTakeItem: (g: number) => { taken.push(g); } });
     ui.hud.coinValue = 1_000_000;
     ui.setVendorCallbacks({ onBuy: (guid: number, amount: number) => { buys.push({ guid, amount }); } });
     ui.setDragCallbacks({
       onUseObject: (g: number) => { used.push(g); },
-      onDropToTrade: (g: number) => { toTrade.push(g); },
+      onDropToTrade: (g: number) => { toTrade.push(g); tradeSplits.push(ui.toolbarSplitSize); },
       onDropEquippedToTrade: (s: number) => { wornToTrade.push(s); },
       onDropToHousePayment: (g: number, tab: string) => { housePay.push([g, tab]); },
     });
@@ -127,6 +133,7 @@ describe('ctrl+click quick move: vendor and trade cells', () => {
         { id: SHIELD, weenieClassId: 303, name: 'Kite Shield', value: 100, burden: 5, itemType: 0x1, containerId: PLAYER_GUID, materialType: 0x40 },
         { id: BAG, weenieClassId: 304, name: 'Satchel', value: 1, burden: 1, itemType: 0x200, containerId: PLAYER_GUID },
         { id: BAG_CHILD, weenieClassId: 305, name: 'Spare Dirk', value: 10, burden: 5, itemType: 0x1, containerId: BAG, materialType: 0x3d },
+        { id: ARROW2, weenieClassId: 303, name: 'Bolt', value: 7, burden: 1, itemType: 0x100, stackSize: 7, maxStackSize: 250, stackable: true, containerId: PLAYER_GUID },
       ],
       [{ id: 0x8000cccc, weenieClassId: 302, name: 'Blade', value: 10, burden: 5, itemType: 0x2, containerId: PLAYER_GUID, slot: 0x100000, materialType: 0x3d }],
       30, 15000,
@@ -138,6 +145,7 @@ describe('ctrl+click quick move: vendor and trade cells', () => {
     ui.hideSalvagePanel();
     ui.slumlordVisible = false;
     ui.slumlordOp = 'buy';
+    ui.hideContainerPanel?.();
     ui.tradeVisible = false;
     ui.tradeData.partnerGuid = 0;
     ui.itemTargetModeClick = null;
@@ -278,6 +286,25 @@ describe('ctrl+click quick move: vendor and trade cells', () => {
     ctrl(packCell(SWORD));
     expect(housePay).toEqual([[SWORD, 'buy']]);
   });
+  /** A ctrl+click whose split is lowered between the press (which selects) and the release. */
+  const ctrlWithLoweredSplit = (el: Element): void => {
+    const o = { bubbles: true, cancelable: true, button: 0, detail: 1, ctrlKey: true };
+    el.dispatchEvent(new domWindow.MouseEvent('mousedown', o));
+    ui.setToolbarSplitSize(3);
+    el.dispatchEvent(new domWindow.MouseEvent('mouseup', o));
+    el.dispatchEvent(new domWindow.MouseEvent('click', o));
+  };
+  it('row 7: the whole stack is selected (a lowered split does not leak)', () => {
+    ui.slumlordVisible = true;
+    ctrlWithLoweredSplit(packCell(ARROW));
+    expect(housePay).toEqual([[ARROW, 'buy']]);
+    expect(ui.toolbarSplitSize).toBe(42);
+  });
+  it('row 6: the whole stack is selected (a lowered split does not leak)', () => {
+    openSalvage();
+    ctrlWithLoweredSplit(packCell(ARROW));
+    expect(ui.toolbarSplitSize).toBe(42);
+  });
   it('row 7: the rent tab shown sends rent', () => {
     ui.slumlordVisible = true;
     ui.slumlordOp = 'rent';
@@ -341,26 +368,139 @@ describe('ctrl+click quick move: vendor and trade cells', () => {
     ctrl(packCell(SWORD));
     expect(toTrade).toEqual([SWORD]);
   });
-  it('a ctrl+double-click (detail 2) never fires Use, with a panel open or not', () => {
+  it('a ctrl+double-click (detail 2) never fires Use while a quick move applies', () => {
     openTrade();
     ctrl(packCell(SWORD), 1);
     ctrl(packCell(SWORD), 2);
     expect(used).toEqual([]);
+    expect(toTrade).toEqual([SWORD]); // the second click of the gesture moved nothing
+  });
+  it('a native dblclick with ctrlKey is vetoed when an action applies, and acts when none does', () => {
+    const native = (el: Element): void => { el.dispatchEvent(new domWindow.MouseEvent('dblclick', { bubbles: true, cancelable: true, button: 0, detail: 2, ctrlKey: true })); };
+    openTrade();
+    native(packCell(SWORD));
+    expect(used).toEqual([]);
     ui.tradeVisible = false;
+    native(packCell(SWORD));
+    expect(used).toEqual([SWORD]);
+  });
+  it('with nothing open a ctrl+double-click on a pack item still Uses it, as before', () => {
     ctrl(packCell(SWORD), 1);
     ctrl(packCell(SWORD), 2);
+    expect(used).toEqual([SWORD]);
+  });
+  it('a side-pack item is not quick-moved, so its ctrl+double-click still Uses', () => {
+    openTrade();
+    ui.selectedPackSlot = 1;
+    ui.renderInventoryPanel();
+    const cell = ui.inventoryPanelHandle.elements.get(0x100001cf).querySelector(`[data-inv-guid="${SWORD}"]`);
+    expect(cell).toBeTruthy();
+    ctrl(cell, 1); ctrl(cell, 2);
+    expect(toTrade).toEqual([]);
+    expect(used).toEqual([SWORD]);
+    ui.selectedPackSlot = 0;
+    ui.renderInventoryPanel();
+  });
+  it('ctrl+double-click on a worn slot with the trade open adds once and never Uses', () => {
+    openTrade();
+    const slot = () => domWindow.document.querySelector(`[data-equip-guid="${0x8000cccc}"]`);
+    ctrl(slot(), 1);
+    ctrl(slot(), 2);
+    expect(wornToTrade).toEqual([0x100000]);
     expect(used).toEqual([]);
+  });
+  it('ctrl+double-click on a worn slot with nothing open still Uses it', () => {
+    const slot = () => domWindow.document.querySelector(`[data-equip-guid="${0x8000cccc}"]`);
+    ctrl(slot(), 1);
+    ctrl(slot(), 2);
+    expect(used).toEqual([0x8000cccc]);
+  });
+  it('PR 1 wires no container action: ctrl+double-click on a chest item still Takes it', () => {
+    ui.showContainerPanel(CHEST, [{ guid: 0x80009999, name: 'Gem', iconDid: 0, itemType: 0x1 }]);
+    const cell = () => domWindow.document.querySelector('[data-ac-container-guid]');
+    expect(cell()).toBeTruthy();
+    ctrl(cell(), 1);
+    ctrl(cell(), 2);
+    expect(taken).toEqual([0x80009999]);
+  });
+  it('not the DreamWeave edition: a ctrl+double-click still Uses', () => {
+    resetEdition();
+    openTrade();
+    ctrl(packCell(SWORD), 1);
+    ctrl(packCell(SWORD), 2);
+    expect(used).toEqual([SWORD]);
+    expect(toTrade).toEqual([]);
+  });
+
+  // ---- one gesture, one move: the second click of a double-click moves nothing
+  it('ctrl+double-click on a shop ware buys once', () => {
+    openVendor();
+    ctrl(cellOf(ITEMS_LIST, 1), 1);
+    ctrl(cellOf(ITEMS_LIST, 1), 2);
+    expect(buys).toEqual([{ guid: WARES[1].guid, amount: 1 }]);
+  });
+  it('ctrl+double-click on sell-list cell 0 of [A, B] leaves [B]', () => {
+    openVendor();
+    ctrl(packCell(ARROW));
+    ctrl(packCell(ARROW2));
+    expect(ui.vendorData.sellList.map((e: { guid: number }) => e.guid)).toEqual([ARROW, ARROW2]);
+    ctrl(cellOf(SELL_LIST, 0), 1);
+    ctrl(cellOf(SELL_LIST, 0), 2);
+    expect(ui.vendorData.sellList.map((e: { guid: number }) => e.guid)).toEqual([ARROW2]);
+  });
+  it('ctrl+double-click on buy-list cell 0 of [A, B] leaves [B]', () => {
+    openVendor();
+    ui.vendorData.buyList = [{ guid: WARES[0].guid, qty: 1 }, { guid: WARES[1].guid, qty: 1 }];
+    ui.vendorData.tab = 1;
+    ui.renderVendorPanel();
+    ctrl(cellOf(BUY_LIST, 0), 1);
+    ctrl(cellOf(BUY_LIST, 0), 2);
+    expect(ui.vendorData.buyList.map((e: { guid: number }) => e.guid)).toEqual([WARES[1].guid]);
+  });
+  it('a pack stack ctrl+double-clicked into the trade is offered once', () => {
+    openTrade();
+    ctrl(packCell(ARROW), 1);
+    ctrl(packCell(ARROW), 2);
+    expect(toTrade).toEqual([ARROW]);
+  });
+  it('row 4: a split lowered between press and release still trades the whole stack', () => {
+    openTrade();
+    const cell = packCell(ARROW);
+    const o = { bubbles: true, cancelable: true, button: 0, detail: 1, ctrlKey: true };
+    cell.dispatchEvent(new domWindow.MouseEvent('mousedown', o));
+    ui.setToolbarSplitSize(5);
+    cell.dispatchEvent(new domWindow.MouseEvent('mouseup', o));
+    cell.dispatchEvent(new domWindow.MouseEvent('click', o));
+    expect(toTrade).toEqual([ARROW]);
+    expect(tradeSplits).toEqual([42]);
+  });
+
+  // ---- macOS: Cmd is the modifier, Ctrl+click is a right-click there
+  describe('on macOS', () => {
+    let had: PropertyDescriptor | undefined;
+    beforeEach(() => {
+      had = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+      Object.defineProperty(globalThis, 'navigator', { value: { platform: 'MacIntel' }, configurable: true });
+    });
+    afterEach(() => {
+      if (had) Object.defineProperty(globalThis, 'navigator', had); else delete (globalThis as Record<string, unknown>).navigator;
+    });
+    it('a Cmd+click quick-moves', () => {
+      openTrade();
+      press(packCell(SWORD), { meta: true });
+      expect(toTrade).toEqual([SWORD]);
+    });
+    it('a Ctrl+click does not, and its double-click still Uses', () => {
+      openTrade();
+      ctrl(packCell(SWORD), 1);
+      ctrl(packCell(SWORD), 2);
+      expect(toTrade).toEqual([]);
+      expect(used).toEqual([SWORD]);
+    });
   });
   it('a plain double-click still Uses the item', () => {
     press(packCell(SWORD), { detail: 1 });
     press(packCell(SWORD), { detail: 2 });
     expect(used).toEqual([SWORD]);
-  });
-  it('a ctrl+double-click on a ware buys once per click; the double-click binding adds no third buy', () => {
-    openVendor();
-    ctrl(cellOf(ITEMS_LIST, 1), 1);
-    ctrl(cellOf(ITEMS_LIST, 1), 2);
-    expect(buys.length).toBe(2);
-    expect(buys.every((b) => b.guid === WARES[1].guid && b.amount === 1)).toBe(true);
   });
 });
