@@ -9,6 +9,7 @@ import { isKeyboardField } from '../../input/BrowserDefaults.js';
 import { ZLayer, zLayer } from '../../ui/ZIndexRegistry.js';
 import { clampWindowPosition } from '../../ui/FloatyWindowModel.js';
 import { PinOp, type PinRequestArgs } from '../pins/pinWire.js';
+import { pinPlaceOfCoords } from '../pins/pinMapView.js';
 import { PINS_OFF_TEXT, pinSelectedTarget, type PinsPanelRow } from '../pins/pinsPanelModel.js';
 import type { WindowSnapHooks } from '../ui/snap/snapController.js';
 import { placePanel, wireSnapPanelDrag } from '../ui/snap/snapPanelDrag.js';
@@ -21,10 +22,11 @@ import {
 } from './questTrackerPanelModel.js';
 import {
   DEFAULT_QP_UI, QP_REFRESH_MS, QP_TITLE, QP_WIDTH_DEFAULT, QP_WIDTH_MAX, QP_WIDTH_MIN, StartedNotices,
-  buildIndicators, buildStepsView, clampQpSize, collapsedTitle, indicatorActions, kindPill, levelPill, pinSlotsToToggle, questsPinsBackgroundAlpha, rewardTip,
+  buildIndicators, buildStepsView, clampQpSize, collapsedTitle, indicatorActions, kindPill, levelPill, pinSlotsToToggle, questsPinsBackgroundAlpha, rewardTip, splitStepText, stampCount, stampPillText,
   startedSubline, stepsExpanded, visibleSteps, type IndicatorRow, type IndicatorsView, type QpUiState, type StepsView,
 } from './questsPinsModel.js';
 
+const PENDING_SLOT_MS = 5000;
 export const QUESTS_PINS_ROOT_ID = 'dw-quests-pins';
 export const QUEST_TOAST_ROOT_ID = 'dw-quest-started-toast';
 const TRACK_BUSY_TEXT = 'Busy - try again';
@@ -124,6 +126,10 @@ ${r} .dwqp-count{flex:none;color:#b9ae8a;font-size:12px}
 ${r} .dwqp-step.dwqp-done .dwqp-text{opacity:.7;text-decoration:line-through;color:#7fc47f}
 ${r} .dwqp-step.dwqp-current .dwqp-text{color:#e4cc83;font-weight:600}
 ${r} .dwqp-step.dwqp-todo .dwqp-text,${r} .dwqp-step.dwqp-hidden .dwqp-text{opacity:.55}
+${r} .dwqp-stamppill{display:inline-flex;align-items:center;gap:3px;color:#e4cc83}
+${r} .dwqp-coord{background:none;border:0;padding:0;color:#e4cc83;font:inherit;text-decoration:underline;cursor:pointer}
+${r} .dwqp-coord:hover,${r} .dwqp-coord:focus-visible{color:#fff2c0}
+${r} .dwqp-coord:focus-visible{outline:1px solid #c9a04a;outline-offset:1px}
 ${r} .dwqp-stamp{flex:none;color:#e4cc83;font-size:.9em;line-height:inherit}
 ${r} .dwqp-tag{color:#b9ae8a;font-size:11px}
 ${r} .dwqp-note{color:#b9ae8a;font-size:12px}
@@ -188,6 +194,8 @@ export class QuestsPinsPanel {
   private lastInput: QuestsPinsInput | null = null;
   private lastRevision = -1;
   private lastPinVersion = -1;
+  /** Pin slots a coordinate click asked for that the feed has not shown filled yet: slot -> local clock ms it expires. */
+  private readonly pendingSlots = new Map<number, number>();
   private lastDrawMs = -Infinity;
   /** What the window currently shows: an identical redraw is skipped, so scroll, selection and focus survive a tick. */
   private lastSig = '';
@@ -391,6 +399,7 @@ export class QuestsPinsPanel {
 
   render(input: QuestsPinsInput): void {
     this.lastInput = input;
+    for (const r of input.pins.rows) if (!r.empty) this.pendingSlots.delete(r.slot);
     const root = this.root;
     if (!root) return;
     this.loadUiOnce();
@@ -633,6 +642,15 @@ export class QuestsPinsPanel {
     if (lv) head.appendChild(this.el('span', 'dwqp-pill dwqp-level', lv));
     const kind = kindPill(view.kind);
     if (kind) head.appendChild(this.el('span', 'dwqp-pill dwqp-kind', kind));
+    const stamps = stampCount(view);
+    if (stamps > 0) {
+      const pill = this.el('span', 'dwqp-pill dwqp-stamppill');
+      pill.title = stampPillText(stamps);
+      pill.setAttribute('role', 'img');
+      pill.setAttribute('aria-label', stampPillText(stamps));
+      pill.append(this.stampGlyph(), this.doc.createTextNode(String(stamps)));
+      head.appendChild(pill);
+    }
     const tip = rewardTip(view.reward);
     const wrap = this.el('span', 'dwqp-bagwrap');
     const bag = this.doc.createElement('button');
@@ -680,7 +698,7 @@ export class QuestsPinsPanel {
   private buildStep(r: TrackerRowView, index: number, n: number, questId: string, complete: boolean): HTMLElement {
     const row = this.el('div', `dwqp-step dwqp-${r.mark}`);
     row.dataset.step = String(index);
-    row.append(this.el('span', 'dwqp-text', `${n}. ${r.text}`));
+    row.append(this.stepText(`${n}. `, r.text));
     if (r.earnsStamp && r.mark !== 'done') row.appendChild(this.stampIcon());
     if (r.optional) row.appendChild(this.el('span', 'dwqp-tag', 'optional'));
     if (r.manual) row.appendChild(this.el('span', 'dwqp-tag', 'manual'));
@@ -693,17 +711,50 @@ export class QuestsPinsPanel {
     return row;
   }
 
+  /** The step's text. Map coordinates become link buttons that pin them, when the pins feed is on; text nodes only. */
+  private stepText(prefix: string, text: string): HTMLElement {
+    const el = this.el('span', 'dwqp-text');
+    el.appendChild(this.doc.createTextNode(prefix));
+    const pins = this.lastInput?.pins;
+    if (!pins || !pins.enabled) { el.appendChild(this.doc.createTextNode(text)); return el; }
+    for (const part of splitStepText(text)) {
+      if (part.kind === 'text') { el.appendChild(this.doc.createTextNode(part.text)); continue; }
+      const b = this.btn(part.text, () => this.pinCoords(part.ns, part.ew, part.label), false, 'dwqp-coord');
+      b.title = `Pin ${part.text} on the map`;
+      el.appendChild(b);
+    }
+    return el;
+  }
+
+  /** A clicked coordinate pair: a player pin in the first free slot, by the feed's map-coordinate op. */
+  private pinCoords(ns: number, ew: number, label: string): void {
+    const pins = this.lastInput?.pins;
+    if (!pins || !pins.enabled) return;
+    // A slot just asked for stays taken until the feed shows it filled (render() clears it) or PENDING_SLOT_MS passes.
+    for (const [slot, until] of this.pendingSlots) if (until <= this.seenNowMs) this.pendingSlots.delete(slot);
+    const free = pins.rows.find((p) => p.empty && !this.pendingSlots.has(p.slot));
+    if (!free) { this.deps.say('All pin slots are in use. Clear one in the Indicators list first.'); return; }
+    this.pendingSlots.set(free.slot, this.seenNowMs + PENDING_SLOT_MS);
+    const at = pinPlaceOfCoords(ns, ew); // the map-click path's 0.1 rounding
+    this.deps.pinRequest({ op: PinOp.SetMap, slot: free.slot, northSouth: at.northSouth, eastWest: at.eastWest, label });
+  }
+
   /** A small gold stamp icon: icon only, labelled for assistive tech and hover. */
   private stampIcon(): HTMLElement {
     const s = this.el('span', 'dwqp-stamp');
     s.title = 'Earns a quest stamp';
     s.setAttribute('role', 'img');
     s.setAttribute('aria-label', 'Earns a quest stamp');
-    s.appendChild(this.svg([['viewBox', '0 0 12 12'], ['width', '11'], ['height', '11']], [
+    s.appendChild(this.stampGlyph());
+    return s;
+  }
+
+  /** The stamp glyph shared by the step icon and the header pill. */
+  private stampGlyph(): Element {
+    return this.svg([['viewBox', '0 0 12 12'], ['width', '11'], ['height', '11']], [
       ['rect', [['x', '1.5'], ['y', '1.5'], ['width', '9'], ['height', '9'], ['fill', 'none'], ['stroke', 'currentColor'], ['stroke-width', '1.4'], ['stroke-dasharray', '1.6 1.2']]],
       ['circle', [['cx', '6'], ['cy', '6'], ['r', '2'], ['fill', 'currentColor']]],
-    ]));
-    return s;
+    ]);
   }
 
   private buildFooter(view: TrackerView): HTMLElement {

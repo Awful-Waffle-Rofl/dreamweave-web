@@ -12,7 +12,7 @@ import { dropLegacyTrackerPosition } from '../packages/renderer/src/dreamweave/q
 import { loadFloatyWindowStates, saveFloatyWindowState, QUEST_TRACKER_WINDOW_ID } from '../packages/renderer/src/ui/FloatyWindowModel.js';
 import {
   QP_TITLE, QP_TOAST_MS, StartedNotices, buildIndicators, buildStepsView, clampQpSize, collapsedTitle, indicatorActions, kindPill, levelPill,
-  parseQpUi, pinSlotsToToggle, questsPinsBackgroundAlpha, rewardTip, startedSubline, stepsExpanded, visibleSteps, withoutLegacyPosition,
+  parseQpUi, pinSlotsToToggle, questsPinsBackgroundAlpha, rewardTip, splitStepText, stampCount, stampPillText, startedSubline, stepsExpanded, visibleSteps, withoutLegacyPosition,
 } from '../packages/renderer/src/dreamweave/quests/questsPinsModel.js';
 
 function quest(over: Partial<TrackerQuest> = {}): TrackerQuest {
@@ -230,5 +230,62 @@ describe('saved choices, size and opacity', () => {
     expect(dropLegacyTrackerPosition(storage, 'A:Bob')).toBe(false); // once only
     expect(loadFloatyWindowStates(storage, 'A:Bob')[QUEST_TRACKER_WINDOW_ID]).toEqual({ x: 10, y: 20, w: 340 });
     expect(dropLegacyTrackerPosition(storage, 'A:Other')).toBe(true); // another character: nothing stored, flag set
+  });
+});
+
+describe('quest stamp count', () => {
+  it('counts the steps that still earn a stamp, not done ones, hidden ones or ones without the flag', () => {
+    const v = view({}, [
+      step({ state: 'done', earnsStamp: true }), step({ state: 'current', earnsStamp: true }), step({ state: 'todo', earnsStamp: true }),
+      step({ state: 'todo' }), step({ state: 'hidden', earnsStamp: true }),
+    ]);
+    expect(stampCount(v)).toBe(2);
+    expect(stampCount(view({}, [step()]))).toBe(0);
+  });
+  it('words the tooltip in the singular and the plural', () => {
+    expect(stampPillText(1)).toBe('1 quest stamp still to earn');
+    expect(stampPillText(3)).toBe('3 quest stamps still to earn');
+  });
+});
+
+describe('map coordinates in step text', () => {
+  const coords = (t: string) => splitStepText(t).filter((p) => p.kind === 'coords');
+  it('finds the pair with a comma, with a space, and with or without parentheses', () => {
+    for (const t of ['Go to Hagra (48.2N, 88.5W).', 'Go to Hagra (48.2N 88.5W).', 'Go to Hagra 48.2N, 88.5W.', 'Go to Hagra 48.2N 88.5W']) {
+      const c = coords(t);
+      expect(c.length, t).toBe(1);
+      expect(c[0]).toMatchObject({ ns: 48.2, ew: -88.5 });
+    }
+  });
+  it('keeps the whole text: the parts joined give the original back, and parentheses go inside the link when paired', () => {
+    const t = "Go north, then east, to Hagra's Holdfast (48.2N, 88.5W).";
+    const parts = splitStepText(t);
+    expect(parts.map((p) => p.text).join('')).toBe(t);
+    expect(parts.find((p) => p.kind === 'coords')!.text).toBe('(48.2N, 88.5W)');
+  });
+  it('reads south and east signs, and two pairs in one step', () => {
+    const c = coords('From 10.0S, 20.0E go to 30.5N 40.5W');
+    expect(c.map((p) => [p.kind === 'coords' ? p.ns : 0, p.kind === 'coords' ? p.ew : 0])).toEqual([[-10, 20], [30.5, -40.5]]);
+  });
+  it('labels with the short place before the coordinates, else the coordinates', () => {
+    const l = (t: string) => (coords(t)[0] as { label: string }).label;
+    expect(l("Go north, then east, to Hagra's Holdfast (48.2N, 88.5W).")).toBe("Hagra's Holdfast");
+    expect(l('48.2N, 88.5W')).toBe('48.2N, 88.5W');
+    expect(l("Hagra's Holdfast (48.2N, 88.5W)")).toBe("Hagra's Holdfast");
+    expect(l('at the Inn (12.3N, 4.5E)')).toBe('Inn');
+    expect(l('Speak with Bob at the Inn (12.3N, 4.5E).')).toBe('Inn');
+    expect(l('Travel across the whole continent and then keep on walking for a very long while (48.2N, 88.5W)')).toBe('48.2N, 88.5W');
+  });
+  it('falls back to the coordinates when the fragment before them is not a place name', () => {
+    const labels = (t: string) => coords(t).map((p) => (p as { label: string }).label);
+    expect(labels('Meet me at 48.2N, 88.5W')).toEqual(['48.2N, 88.5W']);
+    expect(labels('Go to 0.5S, 0.5E')).toEqual(['0.5S, 0.5E']);
+    expect(labels('From 10.0S, 20.0E go to 30.5N 40.5W')).toEqual(['10.0S, 20.0E', '30.5N 40.5W']);
+    expect(labels('Go north to the tower, then east (48N, 88W)')).toEqual(['48N, 88W']);
+    expect(labels('x(48.2N, 88.5W)y')).toEqual(['48.2N, 88.5W']);
+  });
+  it('leaves text with no coordinates, or half of a pair, as one plain part', () => {
+    expect(splitStepText('Kill 10 drudges')).toEqual([{ kind: 'text', text: 'Kill 10 drudges' }]);
+    expect(splitStepText('Head to 48.2N')).toEqual([{ kind: 'text', text: 'Head to 48.2N' }]);
   });
 });

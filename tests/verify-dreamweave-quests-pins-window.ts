@@ -939,4 +939,85 @@ describe('the Quests HUD icon', () => {
     const noQuests = buildHudIcons(doc, { marketOrigin: '', openMarketPage: () => {}, openReport: () => {} });
     expect(noQuests.map((i) => i.className.replace('dwap-icon dwap-', ''))).toEqual(['report']);
   });
+
+  describe('stamp count pill', () => {
+    const pill = (root: HTMLElement) => root.querySelector('.dwqp-qhead .dwqp-stamppill') as HTMLElement | null;
+    it('shows the count of steps still earning a stamp next to the pills, with a plural label', async () => {
+      const { panel, root } = await make();
+      panel.update(0, 1, 0, () => questView({ levelMin: 10 }, [
+        step({ state: 'done', earnsStamp: true }), step({ state: 'current', earnsStamp: true }), step({ state: 'todo', earnsStamp: true }),
+      ]));
+      const p = pill(root()!)!;
+      expect(p.textContent).toBe('2');
+      expect(p.getAttribute('aria-label')).toBe('2 quest stamps still to earn');
+      expect(p.title).toBe('2 quest stamps still to earn');
+      expect(p.querySelector('svg rect')).not.toBeNull();
+    });
+    it('uses the singular for one, and is absent at zero', async () => {
+      const { panel, root } = await make();
+      panel.update(0, 1, 0, () => questView({}, [step({ state: 'current', earnsStamp: true })]));
+      expect(pill(root()!)!.getAttribute('aria-label')).toBe('1 quest stamp still to earn');
+      panel.update(5000, 2, 0, () => questView({}, [step({ state: 'current' })]));
+      expect(pill(root()!)).toBeNull();
+    });
+  });
+
+  describe('clickable map coordinates', () => {
+    const TEXT = "Go north, then east, to Hagra's Holdfast (48.2N, 88.5W).";
+    const coordBtns = (root: HTMLElement) => [...root.querySelectorAll('.dwqp-text button.dwqp-coord')] as HTMLButtonElement[];
+    it('renders the pair as a button in the current step and in the expanded list, text intact', async () => {
+      const { panel, root } = await make();
+      panel.update(0, 1, 0, () => questView({}, [step({ state: 'done', text: 'a' }), step({ state: 'current', text: TEXT })]));
+      const b = coordBtns(root()!);
+      expect(b.length).toBe(1);
+      expect(b[0].textContent).toBe('(48.2N, 88.5W)');
+      expect(root()!.querySelectorAll('.dwqp-text')[1].textContent).toBe(`2. ${TEXT}`);
+      const compact = await make({ ui: DEFAULT_QP_UI });
+      compact.panel.update(0, 1, 0, () => questView({}, [step({ state: 'current', text: TEXT })]));
+      expect(coordBtns(compact.root()!).length).toBe(1);
+    });
+    it('a click sends SetMap with the coordinates, the label and the first free slot', async () => {
+      const { panel, root, requests } = await make();
+      panel.update(0, 1, 0, () => ({ ...questView({}, [step({ state: 'current', text: TEXT })]), pins: input(null, [pinEntry({ slot: 1 })]).pins }));
+      click(coordBtns(root()!)[0]);
+      expect(requests).toEqual([{ op: PinOp.SetMap, slot: 2, northSouth: 48.2, eastWest: -88.5, label: "Hagra's Holdfast" }]);
+    });
+    it('two quick clicks on two coordinates go to different free slots, and a filled feed or the timeout frees the claim', async () => {
+      const { panel, root, requests } = await make();
+      const two = [step({ state: 'current', text: 'Go to Alpha (1.0N, 2.0E) then Beta (3.0N, 4.0E)' })];
+      panel.update(0, 1, 0, () => questView({}, two));
+      const [a, b] = coordBtns(root()!);
+      click(a); click(b);
+      expect(requests.map((r) => r.slot)).toEqual([1, 2]);
+      // the feed shows slot 1 filled: its claim is dropped, slot 2 still pending
+      panel.update(100, 2, 1, () => ({ ...questView({}, two), pins: input(null, [pinEntry({ slot: 1 })]).pins }));
+      click(coordBtns(root()!)[0]);
+      expect(requests[2].slot).toBe(3);
+      // a claim that never shows in the feed expires
+      panel.update(6000, 3, 2, () => questView({}, two));
+      click(coordBtns(root()!)[0]);
+      expect(requests[3].slot).toBe(1);
+    });
+    it('rounds the coordinates to 0.1 like the map click', async () => {
+      const { panel, root, requests } = await make();
+      panel.update(0, 1, 0, () => questView({}, [step({ state: 'current', text: 'Go to Alpha (48.26N, 88.54W)' })]));
+      click(coordBtns(root()!)[0]);
+      expect(requests[0]).toMatchObject({ northSouth: 48.3, eastWest: -88.5 });
+    });
+    it('says so, and sends nothing, when every slot is taken', async () => {
+      const said: string[] = [];
+      const { panel, root, requests } = await make({ say: (t) => said.push(t) });
+      const full = [1, 2, 3, 4, 5].map((slot) => pinEntry({ slot }));
+      panel.update(0, 1, 0, () => ({ ...questView({}, [step({ state: 'current', text: TEXT })]), pins: input(null, full).pins }));
+      click(coordBtns(root()!)[0]);
+      expect(requests).toEqual([]);
+      expect(said.length).toBe(1);
+    });
+    it('shows plain text, no button, when the pins feed is off', async () => {
+      const { panel, root } = await make();
+      panel.update(0, 1, 0, () => ({ ...questView({}, [step({ state: 'current', text: TEXT })]), pins: input(null, [], false).pins }));
+      expect(coordBtns(root()!).length).toBe(0);
+      expect(root()!.querySelector('.dwqp-text')!.textContent).toBe(`1. ${TEXT}`);
+    });
+  });
 });
