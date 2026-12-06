@@ -9,7 +9,7 @@ import { resolve } from 'node:path';
 import { runInNewContext } from 'node:vm';
 import { describe, expect, it } from 'vitest';
 import {
-  ACTIVE_PRESET_SCRIPT, AFTER_ROW_SCRIPT, abModeOf, READ_AB_LOG_SCRIPT, REMOVE_NULL_DRAWS_SCRIPT, RESET_AB_LOG_SCRIPT, RESTORE_PAGE_SCRIPT, abSetScript, freezeTimeScript,
+  ACTIVE_PRESET_SCRIPT, AFTER_ROW_SCRIPT, abModeOf, isRuleMode, READ_AB_LOG_SCRIPT, REMOVE_NULL_DRAWS_SCRIPT, RESET_AB_LOG_SCRIPT, RESTORE_PAGE_SCRIPT, abSetScript, freezeTimeScript,
   hookCheckScript, presetScript,
 } from '../tools/lib/doorway-cull-ab-scripts.ts';
 
@@ -22,6 +22,8 @@ function stubWindow(c: Calls, drop: string[] = []): Record<string, unknown> {
     setDoorwayRectCull: (b: boolean) => { c.log.push(`cull ${b}`); return stats; },
     setCullCasters: (b?: boolean) => { c.log.push(`casters ${b}`); return { on: b, ...stats, castersHidden: b ? 5 : 0, shadowsLive: true }; },
     setDoorwayFlood: (b?: boolean | null) => { c.log.push(`flood ${b}`); return { on: !!b, override: b ?? null, ...stats, culled: 2, floodCulled: b ? 9 : 0, floodGates: b ? 4 : 0, floodFallbackGates: 0, floodRooms: b ? 6 : 0 }; },
+    setDoorClose: (on?: boolean | null, dry?: boolean) => { c.log.push(`close ${on} ${dry}`); return { ...stats, culled: 2, deadGatesActual: on && !dry ? 4 : 0, doorBlockedGates: on && !dry ? 4 : 0 }; },
+    setDoorwayQuery: (on?: boolean | null, dry?: boolean, proxy?: boolean) => { c.log.push(`query ${on} ${dry} ${proxy}`); return { ...stats, culled: 2, deadGatesActual: on && !dry ? 12 : 0, queryHiddenGates: 12, erasesHidden: on && !dry ? 12 : 0 }; },
     setPlayerYaw: () => undefined,
     freezeTimeOfDay: (t: number | null) => { c.log.push(`time ${t}`); },
   };
@@ -97,6 +99,45 @@ describe('probe-doorway-cull-ab page scripts run with nothing but window', () =>
     expect(win.__abLog).toEqual([]);
   });
 
+  it('AB=doorclose|doorquery|occlusion: the hook check names the missing hook, the cull and flood stay on, A = rule off (query dry), B = rule on, and every switch is logged', () => {
+    for (const m of ['doorclose', 'doorquery', 'occlusion'] as const) expect(isRuleMode(m)).toBe(true);
+    for (const m of ['cull', 'casters', 'flood'] as const) expect(isRuleMode(m)).toBe(false);
+    expect(inPage(hookCheckScript('doorclose'), stubWindow({ log: [] }))).toBe('');
+    expect(inPage(hookCheckScript('doorclose'), stubWindow({ log: [] }, ['setDoorClose']))).toBe('acDebug.setDoorClose');
+    expect(inPage(hookCheckScript('doorquery'), stubWindow({ log: [] }, ['setDoorwayQuery']))).toBe('acDebug.setDoorwayQuery');
+    expect(inPage(hookCheckScript('doorquery'), stubWindow({ log: [] }, ['setDoorClose']))).toBe('');
+    expect(inPage(hookCheckScript('occlusion'), stubWindow({ log: [] }, ['setDoorClose']))).toBe('acDebug.setDoorClose');
+    expect(inPage(hookCheckScript('occlusion'), stubWindow({ log: [] }, ['setDoorwayFlood']))).toBe('acDebug.setDoorwayFlood');
+    const run = (mode: 'doorclose' | 'doorquery' | 'occlusion') => {
+      const c: Calls = { log: [] };
+      const win = stubWindow(c);
+      inPage(abSetScript(mode), win);
+      const setup = [...c.log];
+      c.log.length = 0;
+      const set = win.__abSet as (b: boolean) => unknown;
+      set(true); set(false);
+      return { setup, toggles: [...c.log], logged: win.__abLog as Array<Record<string, unknown>> };
+    };
+    const close = run('doorclose');
+    expect(close.setup).toEqual(['cull true', 'flood true']);
+    expect(close.toggles).toEqual(['close true false', 'close false false']);
+    expect(close.logged.map((e) => [e.on, e.deadGates, e.doorBlockedGates])).toEqual([[true, 4, 4], [false, 0, 0]]);
+    const query = run('doorquery');
+    expect(query.setup).toEqual(['cull true', 'flood true', 'query true true false']);
+    // B = on (dry false), A = dry: the queries keep running on both sides.
+    expect(query.toggles).toEqual(['query true false false', 'query true true false']);
+    expect(query.logged.map((e) => [e.on, e.deadGates, e.queryHiddenGates, e.erasesHidden])).toEqual([[true, 12, 12, 12], [false, 0, 12, 0]]);
+    {
+      const c: Calls = { log: [] };
+      const win = stubWindow(c);
+      inPage(abSetScript('doorquery', true), win);
+      (win.__abSet as (b: boolean) => unknown)(true);
+      expect(c.log).toEqual(['cull true', 'flood true', 'query true true true', 'query true false true']);
+    }
+    const both = run('occlusion');
+    expect(both.toggles).toEqual(['close true false', 'query true false false', 'close false false', 'query true true false']);
+  });
+
   it('a boolean still means the casters rule (true) or the cull (false), as before AB=flood', () => {
     expect(abModeOf(true)).toBe('casters');
     expect(abModeOf(false)).toBe('cull');
@@ -131,7 +172,7 @@ describe('probe-doorway-cull-ab page scripts run with nothing but window', () =>
     expect(win.__nullDraws).toEqual([]);
     c.log.length = 0;
     inPage(RESTORE_PAGE_SCRIPT, win);
-    expect(c.log).toEqual(['cull true', 'casters true', 'flood null', 'time null']);
+    expect(c.log).toEqual(['cull true', 'casters true', 'flood null', 'close null undefined', 'query null undefined undefined', 'time null']);
   });
 
   it('the probe evaluates only builder output: no template literal is passed to page.evaluate in tools/probe-doorway-cull-ab.ts', () => {
@@ -145,7 +186,7 @@ describe('probe-doorway-cull-ab page scripts run with nothing but window', () =>
     expect(src).toContain('url: pinnedSessionUrl(townScenario)');
     expect(src).toContain('failedPinLines(g.report!)');
     expect(src).toContain('summarizeAbLog(abLog, preset)');
-    expect(src).toContain('rendersBeforeGrab: CASTERS || FLOOD ? CASTER_RENDERS_BEFORE_GRAB : 0');
+    expect(src).toContain('rendersBeforeGrab: CASTERS || FLOOD || RULES ? CASTER_RENDERS_BEFORE_GRAB : 0');
     expect(src).toContain('summarizeFloodLog(abLog, preset, pose === \'town\')');
     expect(src).toContain('probeOutFile({');
     expect(src).toContain('pixelWhy(pixels, !CASTERS)');

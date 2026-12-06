@@ -142,7 +142,7 @@ function grow(r: FloodRect, o: FloodRect): boolean {
  */
 export function floodGateCells(
   graph: PortalGraph, cells: ReadonlySet<number>, seed: FloodRect, view: FloodView,
-  out: Map<number, FloodRect>, rules: FloodRules = {},
+  out: Map<number, FloodRect>, rules: FloodRules = {}, entryOnly = false,
 ): number {
   out.clear();
   const sideSeeds = rules.sideCheckSeeds !== false, sideWalk = rules.sideCheckWalk !== false, clip = rules.clip !== false;
@@ -161,6 +161,9 @@ export function floodGateCells(
     walkTodo.push(cell);
     seeded++;
   }
+  // A gate whose door is closed (rule 1) keeps the cells that open onto the doorway (the doorway's own reveal, jambs and the cell's far side seen past the leaf's edge stay as they are
+  // with the door open) and reaches no room beyond them.
+  if (entryOnly) { walkTodo.length = 0; return seeded; }
   for (let guard = 0; walkTodo.length > 0 && guard < FLOOD_GUARD; guard++) {
     const cell = walkTodo.pop()!;
     const rect = out.get(cell)!;
@@ -198,6 +201,8 @@ export interface FloodGateInput {
   cells: readonly number[];
   /** Its punch's on-screen bounding rectangle (null: no part of the punch is in front of the eye). */
   seed: FloodRect | null;
+  /** Seed the cells that open onto the doorway but walk no portal beyond them (a closed door). */
+  entryOnly?: boolean;
 }
 
 /** One landblock's cached graph and the cell adjacency the furniture test reads. */
@@ -313,7 +318,7 @@ export class DoorwayFlood {
       if (!g.seed) continue;
       let cellSet = this.cellSets.get(g.cells);
       if (!cellSet) { cellSet = new Set(g.cells); this.cellSets.set(g.cells, cellSet); }
-      const seeded = floodGateCells(block.graph, cellSet, g.seed, view, this.walk, this.rules);
+      const seeded = floodGateCells(block.graph, cellSet, g.seed, view, this.walk, this.rules, g.entryOnly === true);
       if (seeded === 0) { res.fallbackGates++; for (const c of g.cells) res.fallback.add(c); continue; }
       for (const [cell, r] of this.walk) {
         let list = res.rooms.get(cell);

@@ -12,7 +12,7 @@ import { existsSync } from 'node:fs';
 import { beforeAll, describe, expect, it } from 'vitest';
 import * as THREE from 'three';
 import {
-  DOORWAY_FLOOD_OFF, DOORWAY_WOULD_CULL_KEY, DoorwayRectCull, doorwayFloodMode, markWallDrawn, runDoorwayRectCull, type DoorwayCullBlock, type DoorwayFloodInputs, type DoorwayCullGate,
+  DOORWAY_FLOOD_OFF, DOORWAY_OCCLUSION_OFF, DOORWAY_WOULD_CULL_KEY, DoorwayRectCull, doorwayFloodMode, markWallDrawn, runDoorwayRectCull, type DoorwayCullBlock, type DoorwayFloodInputs, type DoorwayCullGate,
 } from '../packages/renderer/src/dreamweave/world/doorwayRectCull.js';
 import {
   DoorwayFlood, floodGateCells, outsideFacesCamera, polygonNdcRect, portalOpenFrom, rectMeetsAny, roomRectsFor, type FloodRect, type FloodRules, type FloodView,
@@ -471,7 +471,7 @@ describe('doorway flood in the cull (fixtures)', () => {
     const { renderer } = createStubRenderer();
     const r = rig();
     const flood = (o: Partial<DoorwayFloodInputs>): DoorwayFloodInputs => ({ ...DOORWAY_FLOOD_OFF, cellData: cellDataFor(r.graph), generation: 1, ...o });
-    const base = { pageSwitch: true, debugOn: true, clipEnabled: true, landscapeVisible: true, indoorView: null, renderer, cullCastersPage: true, cullCastersDebug: true };
+    const base = { pageSwitch: true, debugOn: true, clipEnabled: true, landscapeVisible: true, indoorView: null, renderer, cullCastersPage: true, cullCastersDebug: true, occlusion: DOORWAY_OCCLUSION_OFF };
     runDoorwayRectCull(r.cull, { ...base, flood: flood({}) }, r.reg, cam());
     expect(r.cull.stats.floodGates).toBe(0);
     expect(visibleRooms(r, (x) => x.wall)).toEqual([0x100, 0x101, 0x102, 0x103, 0x105]);

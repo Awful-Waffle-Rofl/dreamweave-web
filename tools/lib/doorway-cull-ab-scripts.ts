@@ -5,9 +5,14 @@
  * caught `CASTERS` used bare inside the hook check (live run 2026-12-04: `ReferenceError: CASTERS is not defined`).
  */
 
-/** The probe's A/B modes: the cull itself, the caster rule, or the doorway flood. A boolean stands for the casters rule (true) or the cull (false), as before the flood. */
-export type AbMode = 'cull' | 'casters' | 'flood';
+/**
+ * The probe's A/B modes: the cull itself, the caster rule, the doorway flood, or one of the doorway occlusion rules (`doorclose` = rule 1, a closed opaque door blocks its
+ * doorway; `doorquery` = rule 2, a doorway whose mark draw reads zero opens nothing; `occlusion` = both). A boolean stands for the casters rule (true) or the cull (false), as before the flood.
+ */
+export type AbMode = 'cull' | 'casters' | 'flood' | 'doorclose' | 'doorquery' | 'occlusion';
 export function abModeOf(m: boolean | AbMode): AbMode { return m === true ? 'casters' : m === false ? 'cull' : m; }
+/** The occlusion modes: the flood stays ON on both sides and the A/B is the rule(s) (A = rule off, or dry for the query rule so its answers keep accumulating; B = rule on). */
+export function isRuleMode(m: boolean | AbMode): boolean { const x = abModeOf(m); return x === 'doorclose' || x === 'doorquery' || x === 'occlusion'; }
 
 /** The hook check: answers the name of the first missing hook, or '' when the page has them all. */
 export function hookCheckScript(mode: boolean | AbMode): string {
@@ -16,7 +21,9 @@ export function hookCheckScript(mode: boolean | AbMode): string {
     const ac = window.__ac, d = window.acDebug;
     if (!d || typeof d.setDoorwayRectCull !== 'function') return 'acDebug.setDoorwayRectCull';
     if (${m === 'casters'} && typeof d.setCullCasters !== 'function') return 'acDebug.setCullCasters';
-    if (${m === 'flood'} && typeof d.setDoorwayFlood !== 'function') return 'acDebug.setDoorwayFlood';
+    if (${m === 'flood' || isRuleMode(m)} && typeof d.setDoorwayFlood !== 'function') return 'acDebug.setDoorwayFlood';
+    if (${m === 'doorclose' || m === 'occlusion'} && typeof d.setDoorClose !== 'function') return 'acDebug.setDoorClose';
+    if (${m === 'doorquery' || m === 'occlusion'} && typeof d.setDoorwayQuery !== 'function') return 'acDebug.setDoorwayQuery';
     if (typeof d.setPlayerYaw !== 'function' || typeof d.freezeTimeOfDay !== 'function') return 'acDebug.setPlayerYaw/freezeTimeOfDay';
     if (!ac || !ac.sceneManager || !ac.gfx || typeof ac.gfx.setPreset !== 'function') return '__ac.sceneManager/gfx';
     return '';
@@ -27,8 +34,26 @@ export function hookCheckScript(mode: boolean | AbMode): string {
  * Installs `window.__abSet(b)`, the switch pixelAB flips between its A (false) and B (true) renders. AB=casters: the cull stays on, the toggle is
  * `acDebug.setCullCasters`, and every switch is logged (`window.__abLog`) with the counts it answered (culled, casters hidden) and the state it was answered in. Otherwise the toggle is the cull itself.
  */
-export function abSetScript(mode: boolean | AbMode): string {
+export function abSetScript(mode: boolean | AbMode, proxy = false): string {
   const m = abModeOf(mode);
+  if (isRuleMode(m)) {
+    // AB=doorclose|doorquery|occlusion: the cull and the flood stay on; A = the rule(s) off (the query rule dry: its queries keep running so its answers are the same age on both sides), B = on.
+    const close = m === 'doorclose' || m === 'occlusion', query = m === 'doorquery' || m === 'occlusion';
+    return `(() => {
+        const d = window.acDebug;
+        d.setDoorwayRectCull(true); d.setDoorwayFlood(true, false); window.__abLog = [];
+        if (${query}) d.setDoorwayQuery(true, true, ${proxy});
+        const state = () => { const out = { active: null }; try { out.active = window.__ac.gfx.get().active; } catch (_) {} return out; };
+        window.__abSet = (b) => {
+          let r = null;
+          if (${close}) r = d.setDoorClose(!!b, false);
+          if (${query}) r = d.setDoorwayQuery(true, !b, ${proxy});
+          window.__abLog.push({ on: !!b, culled: (r.culled | 0) + (r.furnitureCulled | 0) + (r.objectPartsCulled | 0), floodCulled: r.floodCulled | 0, floodGates: r.floodGates | 0, floodFallbackGates: r.floodFallbackGates | 0, floodRooms: r.floodRooms | 0,
+            deadGates: r.deadGatesActual | 0, doorBlockedGates: r.doorBlockedGates | 0, queryHiddenGates: r.queryHiddenGates | 0, erasesHidden: r.erasesHidden | 0, ...state() });
+          return r;
+        };
+      })()`;
+  }
   if (m === 'flood') {
     // AB=flood: the cull stays on and the flood is the toggle (A off, B on). Every switch is logged with the whole cull's counts, the flood's, and the state it was answered in.
     return `(() => {
@@ -87,4 +112,4 @@ export const ACTIVE_PRESET_SCRIPT = 'window.__ac.gfx.get().active';
 /** Removes the control's null draws. */
 export const REMOVE_NULL_DRAWS_SCRIPT = `(() => { for (const o of window.__nullDraws ?? []) o.removeFromParent(); window.__nullDraws = []; })()`;
 /** Puts the page back after the run: the cull and the caster toggle on, the clock free. */
-export const RESTORE_PAGE_SCRIPT = `(() => { try { window.acDebug.setDoorwayRectCull(true); if (typeof window.acDebug.setCullCasters === 'function') window.acDebug.setCullCasters(true); if (typeof window.acDebug.setDoorwayFlood === 'function') window.acDebug.setDoorwayFlood(null); window.acDebug.freezeTimeOfDay(null); } catch {} })()`;
+export const RESTORE_PAGE_SCRIPT = `(() => { try { window.acDebug.setDoorwayRectCull(true); if (typeof window.acDebug.setCullCasters === 'function') window.acDebug.setCullCasters(true); if (typeof window.acDebug.setDoorwayFlood === 'function') window.acDebug.setDoorwayFlood(null); if (typeof window.acDebug.setDoorClose === 'function') window.acDebug.setDoorClose(null); if (typeof window.acDebug.setDoorwayQuery === 'function') window.acDebug.setDoorwayQuery(null); window.acDebug.freezeTimeOfDay(null); } catch {} })()`;
