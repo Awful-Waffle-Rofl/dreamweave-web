@@ -43,7 +43,7 @@ describe('catalog', () => {
   it('has the v1 entries, each with apply, revert and a control', () => {
     expect(ABLATION_NAMES).toEqual(expect.arrayContaining([
       'objects.anim', 'objects.anim.remote', 'objects.hidden', 'buildings.hidden', 'scenery.hidden', 'terrain.hidden', 'particles.hidden', 'sky.hidden', 'hud.hidden', 'shadows.off', 'render.null',
-      'objects.cullcasters-off', 'doorway.flood', 'doorway.query',
+      'objects.cullcasters-off', 'doorway.flood', 'doorway.query', 'doorway.doorclose',
     ]));
     expect(new Set(ABLATION_NAMES).size).toBe(ABLATION_NAMES.length);
     for (const a of ABLATIONS) {
@@ -60,7 +60,7 @@ describe('catalog', () => {
 });
 
 /** doorway.query is measured on top of a live flood (the page opens with ?doorwayflood=1); the generic loops below start every world as the night run does. */
-const forAblation = (a: { name: string }, w: ReturnType<typeof createFakeWorld>): ReturnType<typeof createFakeWorld> => { if (a.name === 'doorway.query') w.page.win.acDebug.setDoorwayFlood(true, false); return w; };
+const forAblation = (a: { name: string }, w: ReturnType<typeof createFakeWorld>): ReturnType<typeof createFakeWorld> => { if (a.name === 'doorway.query' || a.name === 'doorway.doorclose') w.page.win.acDebug.setDoorwayFlood(true, false); return w; };
 
 describe('apply then revert', () => {
   for (const a of ABLATIONS) {
@@ -314,6 +314,62 @@ describe('controls', () => {
     const w = createFakeWorld(FULL_WORLD);
     delete w.page.win.acDebug.setDoorwayQuery;
     await expect(w.page.evaluate(ablationByName('doorway.query').apply)).rejects.toThrow(/acDebug\.setDoorwayQuery or setDoorwayFlood is missing/);
+  });
+  it('doorway.doorclose: the control reads the cull\'s own counts (no renderBufferDirect wrapper), and drops once rule 1 is on over a live flood', async () => {
+    const a = ablationByName('doorway.doorclose');
+    const w = createFakeWorld(FULL_WORLD);
+    const dbg = w.page.win.acDebug;
+    dbg.setDoorwayFlood(true, false);
+    const wrapped = (): boolean => Object.prototype.hasOwnProperty.call(w.page.win.__ac.sceneManager.renderer, 'renderBufferDirect');
+    const before = wrapped();
+    const base = (await w.page.evaluate(a.control.observe)) as number;
+    expect(wrapped()).toBe(before);
+    expect(base).toBe(FULL_WORLD.floodRooms! / 2);
+    await w.page.evaluate(a.apply);
+    const abl = (await w.page.evaluate(a.control.observe)) as number;
+    expect(abl).toBeLessThan(base * (1 - 0.02));
+    expect(judgeControl(a.control.expect, [base], [abl]).ok).toBe(true);
+    await w.page.evaluate(a.revert);
+    expect(await w.page.evaluate(a.control.observe)).toBe(base);
+  });
+  it('doorway.doorclose: apply refuses without a live flood, with a dry flood, and where the cull counts no gate a closed door blocks; each leaves the override as found', async () => {
+    const a = ablationByName('doorway.doorclose');
+    const off = createFakeWorld(FULL_WORLD);
+    await expect(off.page.evaluate(a.apply)).rejects.toThrow(/the doorway flood is off/);
+    expect(off.page.win.acDebug.setDoorClose().override).toBe(null);
+    expect(off.page.win.__perfAbl?.['doorway.doorclose']).toBeUndefined();
+    const dry = createFakeWorld(FULL_WORLD);
+    dry.page.win.acDebug.setDoorwayFlood = () => ({ on: true, override: true, dry: true });
+    await expect(dry.page.evaluate(a.apply)).rejects.toThrow(/the doorway flood is in dry mode/);
+    const none = createFakeWorld(FULL_WORLD);
+    none.page.win.acDebug.setDoorwayFlood(true, false);
+    none.page.win.acDebug.setDoorClose(false);
+    none.page.win.__fakeDoorStats.blocked = 0;
+    await expect(none.page.evaluate(a.apply)).rejects.toThrow(/no gate a closed door blocks/);
+    expect(none.page.win.acDebug.setDoorClose().override).toBe(false);
+  });
+  it('doorway.doorclose: revert puts back the override it found, answers the cull\'s door counts the night script reads, and a second apply keeps the first record', async () => {
+    const a = ablationByName('doorway.doorclose');
+    const w = createFakeWorld(FULL_WORLD);
+    const dbg = w.page.win.acDebug;
+    dbg.setDoorwayFlood(true, false);
+    dbg.setDoorClose(false);
+    const info = (await w.page.evaluate(a.apply)) as { was: boolean | null; on: boolean; doorBlockedGates: number };
+    expect([info.was, info.on]).toEqual([false, true]);
+    expect(info.doorBlockedGates).toBe(2);
+    await w.page.evaluate(a.apply);
+    const rev = (await w.page.evaluate(a.revert)) as { restored: boolean; doorStats: { doorBlockedGates: number; doorsClosed: number; culled: number; on: boolean } };
+    expect(rev.restored).toBe(true);
+    expect(rev.doorStats).toMatchObject({ doorBlockedGates: 2, doorsClosed: 2, on: true });
+    expect(rev.doorStats.culled).toBeGreaterThan(0);
+    expect(dbg.setDoorClose().override).toBe(false);
+    expect(((await w.page.evaluate(a.revert)) as { restored: boolean }).restored).toBe(false);
+  });
+  it('doorway.doorclose removes work (no addsWork), and a page without acDebug.setDoorClose refuses at apply, naming the missing handle', async () => {
+    expect(ablationByName('doorway.doorclose').addsWork).toBeUndefined();
+    const w = createFakeWorld(FULL_WORLD);
+    delete w.page.win.acDebug.setDoorClose;
+    await expect(w.page.evaluate(ablationByName('doorway.doorclose').apply)).rejects.toThrow(/acDebug\.setDoorClose or setDoorwayFlood is missing/);
   });
   it('judgeControl: zero, dropBy, empty and non-finite inputs', () => {
     const zero = { kind: 'zero' } as const;

@@ -190,7 +190,12 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
   let queryOverride: boolean | null = null; let queryDry = false;
   const queryStatsFake = { issued: 0, results: 0, suspendedDraws: 0, skippedForeign: 0, watchdog: false };
   const queryLive = (): boolean => queryOverride === true && !queryDry && floodOverride === true;
-  const hiddenNow = (): number => (floodOverride === true ? floodHidden.length : 0) + (queryLive() ? queryHidden.filter((m) => !floodHidden.includes(m)).length : 0);
+  // Doorway occlusion rule 1 (acDebug.setDoorClose): with the flood live and the rule on and not dry, flood rooms 2 and 3 are hidden too (the rooms behind two closed doors); `blocked` is the gates a closed door blocks.
+  const doorHidden = floodRoomMeshes.slice(2, Math.min(4, floodRoomMeshes.length));
+  let doorOverride: boolean | null = null; let doorDry = false;
+  const doorFake = { blocked: 2 };
+  const doorLive = (): boolean => doorOverride === true && !doorDry && floodOverride === true;
+  const hiddenNow = (): number => (floodOverride === true ? floodHidden.length : 0) + (queryLive() ? queryHidden.filter((m) => !floodHidden.includes(m)).length : 0) + (doorLive() ? doorHidden.filter((m) => !floodHidden.includes(m) && !queryHidden.includes(m)).length : 0);
 
   const ME = 0x50000001;
   const objects = new Map<number, FakeObject>();
@@ -296,6 +301,12 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
           // the cull's own counts (DoorwayCullStats): the meshes held to the punch, and those hidden for this draw by every rule
           clippedMeshes: floodRoomMeshes.length, culled: hiddenNow(), furnitureClipped: 0, furnitureCulled: 0, objectPartsClipped: 0, objectPartsCulled: 0 };
       },
+      // main.ts acDebug.setDoorClose: no argument reports only; the cull's door counts ride in the stats.
+      setDoorClose: (on?: boolean | null, dry?: boolean) => {
+        if (on !== undefined) { doorOverride = on === null ? null : !!on; doorDry = !!dry; }
+        const live = doorLive();
+        return { on: doorOverride ?? false, override: doorOverride, dry: doorDry, doors: 3, doorsClosed: 2, doorsPaired: 2, doorsSeeThrough: 0, doorBlockedGates: live ? doorFake.blocked : 0, culled: hiddenNow() };
+      },
       // main.ts acDebug.setDoorwayQuery: no argument reports only; the rule's manager counters ride in `queries`.
       setDoorwayQuery: (on?: boolean | null, dry?: boolean, _proxy?: boolean | null) => {
         if (on !== undefined) { queryOverride = on === null ? null : !!on; queryDry = !!dry; }
@@ -304,6 +315,7 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
       },
     },
     __fakeQueryStats: queryStatsFake, // a test sets watchdog / suspendedDraws here
+    __fakeDoorStats: doorFake, // a test sets the gates a closed door blocks here
     __ac: {
       framePhases, sceneManager, serverObjectManager: som, gameUI,
       landblockObjects: { loadedBuildingMeshes: new Map([[0xa8b4, buildingFallbacks]]) },
@@ -334,9 +346,11 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
     if (cullCastersOn) for (const m of held) { m.visible = false; m.userData.dwDoorwayCullEpoch = frameNo; }
     if (floodOverride === true) for (const m of floodHidden) m.visible = false;
     if (queryLive()) for (const m of queryHidden) m.visible = false;
+    if (doorLive()) for (const m of doorHidden) m.visible = false;
     sceneManager.render();
     for (const m of floodHidden) m.visible = true;
     for (const m of queryHidden) m.visible = true;
+    for (const m of doorHidden) m.visible = true;
     for (const m of held) { delete m.userData.dwDoorwayCullEpoch; m.visible = true; } // DoorwayRectCull.afterRender
     framePhases.mark(PHASE.render);
     if (spec.reshowScenery) for (const c of scene.children) if (c.name.startsWith('sceneryinst_')) c.visible = true; // the game wins the race

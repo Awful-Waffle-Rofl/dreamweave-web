@@ -556,6 +556,62 @@ const doorwayQuery: Ablation = {
 };
 
 /**
+ * doorway.doorclose: the perf-lab candidate doorway-occlusion rule 1 (dreamweave/world/doorwayDoors.ts), measured ON TOP of the doorway flood: the flood must already be on and live
+ * (open the page with `--param doorwayflood=1`, so BOTH arms run it), and this entry turns the rule on (`acDebug.setDoorClose(true, false)`; off by default): a closed, opaque door
+ * blocks its doorway, so the walls, furniture and object parts behind it lose their rectangle and stop being drawn (the door's own parts and the punch stay). A removes-work entry.
+ * Apply remembers the override and the dry flag, and REFUSES (restoring them) when the flood is off or dry (the row would price the flood, or nothing), or when the cull counts no
+ * gate a closed door blocks at this spot (`doorBlockedGates` is 0: the rule has nothing to act on, so the row would measure the toggle).
+ * Revert answers `doorStats` (the cull's own `doorBlockedGates`, `doorsClosed`, `doorsPaired`, `doorsSeeThrough`, `culled`, read BEFORE the rule is switched off): they ride in each
+ * slice's `revertInfo` in records.json, which is where the night script checks that the rule engaged in every ablated slice.
+ *
+ * The control counts from the cull's own stats (no renderBufferDirect wrapper, so nothing else changes): interior meshes the cull considered and did not hide,
+ * (clippedMeshes - culled) + (furnitureClipped - furnitureCulled) + (objectPartsClipped - objectPartsCulled), once per animation frame for CONTROL_FRAMES frames. With the rule on that
+ * count must drop by DOORCLOSE_CONTROL_DROP: rooms stripped by the cull itself, with closed gates counted at apply.
+ */
+const DOORWAY_DOORCLOSE_NAME = 'doorway.doorclose';
+const DOORCLOSE_CONTROL_DROP = 0.02;
+
+const doorwayDoorclose: Ablation = {
+  name: DOORWAY_DOORCLOSE_NAME,
+  describe: 'turns doorway occlusion rule 1 ON (acDebug.setDoorClose(true, false); it is off by default) on top of the doorway flood, which must already be on in the page (--param doorwayflood=1): a closed, opaque door blocks its doorway, so the walls, furniture and object parts behind it stop being drawn; nothing else changes; it refuses when the flood is off or dry or the cull counts no gate a closed door blocks here, and the control needs interior meshes held to a punch in view',
+  apply: `(() => {
+    const d = (${AC_DEBUG}); if (!d || typeof d.setDoorClose !== 'function' || typeof d.setDoorwayFlood !== 'function') throw new Error(${JSON.stringify(DOORWAY_DOORCLOSE_NAME)} + ': acDebug.setDoorClose or setDoorwayFlood is missing (renamed, or the page predates the candidate)');
+    const S = (window.__perfAbl ||= {}); if (S[${JSON.stringify(DOORWAY_DOORCLOSE_NAME)}]) { const r0 = d.setDoorClose(true, false); return { already: true, doorBlockedGates: r0.doorBlockedGates | 0, touched: [] }; }
+    const fl = d.setDoorwayFlood();
+    if (!fl.on || fl.dry) throw new Error(${JSON.stringify(DOORWAY_DOORCLOSE_NAME)} + ': the doorway flood is ' + (fl.dry ? 'in dry mode' : 'off') + ': the row is measured on top of a live flood (open the page with --param doorwayflood=1), otherwise it would price the flood');
+    const was = d.setDoorClose();
+    const wasOverride = was.override === undefined ? null : was.override; const wasDry = !!was.dry;
+    const r = d.setDoorClose(true, false);
+    if (!((r.doorBlockedGates | 0) > 0)) { d.setDoorClose(wasOverride, wasDry); throw new Error(${JSON.stringify(DOORWAY_DOORCLOSE_NAME)} + ': the cull counts no gate a closed door blocks at this spot (doors ' + (r.doors | 0) + ', closed ' + (r.doorsClosed | 0) + ', paired ' + (r.doorsPaired | 0) + ', see-through ' + (r.doorsSeeThrough | 0) + '): the rule has nothing to act on, so the row would measure nothing'); }
+    S[${JSON.stringify(DOORWAY_DOORCLOSE_NAME)}] = { override: wasOverride, dry: wasDry };
+    return { was: wasOverride, wasDry, on: r.on, doors: r.doors | 0, doorsClosed: r.doorsClosed | 0, doorsPaired: r.doorsPaired | 0, doorBlockedGates: r.doorBlockedGates | 0, touched: [] };
+  })()`,
+  revert: `(() => {
+    const S = window.__perfAbl; const rec = S && S[${JSON.stringify(DOORWAY_DOORCLOSE_NAME)}]; if (!rec) return { restored: false, replacedByGame: false, gameOwned: [] };
+    const d = (${AC_DEBUG});
+    const before = d && typeof d.setDoorClose === 'function' ? d.setDoorClose() : null;
+    const doorStats = before ? { doorBlockedGates: before.doorBlockedGates | 0, doorsClosed: before.doorsClosed | 0, doorsPaired: before.doorsPaired | 0, doorsSeeThrough: before.doorsSeeThrough | 0, culled: before.culled | 0, on: !!before.on, dry: !!before.dry } : null;
+    const r = d && typeof d.setDoorClose === 'function' ? d.setDoorClose(rec.override, rec.dry) : null;
+    delete S[${JSON.stringify(DOORWAY_DOORCLOSE_NAME)}];
+    return { restored: !!r && r.override === rec.override, replacedByGame: false, gameOwned: [], doorStats };
+  })()`,
+  control: {
+    quantity: 'interior meshes held to a doorway punch that the cull considered and did not hide, per frame (clipped walls + furniture + object parts minus those hidden)',
+    observe: `(async () => {
+      const d = (${AC_DEBUG}); if (!d || typeof d.setDoorwayFlood !== 'function') throw new Error('observe: acDebug.setDoorwayFlood is missing');
+      let sum = 0, n = 0;
+      for (let i = 0; i < ${CONTROL_FRAMES}; i++) {
+        await new Promise((res) => requestAnimationFrame(() => res()));
+        const s = d.setDoorwayFlood();
+        sum += ((s.clippedMeshes | 0) - (s.culled | 0)) + ((s.furnitureClipped | 0) - (s.furnitureCulled | 0)) + ((s.objectPartsClipped | 0) - (s.objectPartsCulled | 0)); n++;
+      }
+      return n ? sum / n : 0;
+    })()`,
+    expect: { kind: 'dropBy', frac: DOORCLOSE_CONTROL_DROP },
+  },
+};
+
+/**
  * Real shadow caster draws per frame: every renderBufferDirect call made while three's `shadowMap.render` is on the stack (the sun pass's cascades;
  * every caster draw comes from dreamweave/gfx/shadows/pass.ts drawCascade, and three's own call inside the carrier render draws nothing). The observation
  * wraps `shadowMap.render` for CONTROL_FRAMES frames and puts it back, so with the ablation applied it wraps the stub and counts 0; with shadows
@@ -605,6 +661,7 @@ export const ABLATIONS: readonly Ablation[] = [
   objectsCullCastersOff,
   doorwayFlood,
   doorwayQuery,
+  doorwayDoorclose,
 ];
 
 export const ABLATION_NAMES: readonly string[] = ABLATIONS.map((a) => a.name);
@@ -639,6 +696,7 @@ export function fingerprintTask(): string {
       'sceneManager.frameHook': idOf(sm.frameHook),
       'acDebug.cullCasters': dbg && typeof dbg.setCullCasters === 'function' ? String(dbg.setCullCasters().on) : 'none',
       'acDebug.doorwayFlood': dbg && typeof dbg.setDoorwayFlood === 'function' ? String(dbg.setDoorwayFlood().override) : 'none',
+      'acDebug.doorClose': dbg && typeof dbg.setDoorClose === 'function' ? String(dbg.setDoorClose().override) + '/' + String(!!dbg.setDoorClose().dry) : 'none',
       'acDebug.doorwayQuery': dbg && typeof dbg.setDoorwayQuery === 'function' ? String(dbg.setDoorwayQuery().override) + '/' + String(!!dbg.setDoorwayQuery().dry) : 'none',
       'renderer.shadowMap.render': sm.renderer.shadowMap ? (own(sm.renderer.shadowMap, 'render') ? idOf(sm.renderer.shadowMap.render) : 'proto') : 'none',
       'renderer.renderBufferDirect': own(sm.renderer, 'renderBufferDirect') ? idOf(sm.renderer.renderBufferDirect) : 'proto',
