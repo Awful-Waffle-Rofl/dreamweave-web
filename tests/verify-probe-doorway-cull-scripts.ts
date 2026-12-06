@@ -9,7 +9,7 @@ import { resolve } from 'node:path';
 import { runInNewContext } from 'node:vm';
 import { describe, expect, it } from 'vitest';
 import { rule1DiffTask } from '../tools/probe-doorway-rule1-diff.ts';
-import { movingTask } from '../tools/probe-doorway-moving-ab.ts';
+import { emergeTask, movingTask } from '../tools/probe-doorway-moving-ab.ts';
 import {
   ACTIVE_PRESET_SCRIPT, AFTER_ROW_SCRIPT, abModeOf, isRuleMode, READ_AB_LOG_SCRIPT, REMOVE_NULL_DRAWS_SCRIPT, RESET_AB_LOG_SCRIPT, RESTORE_PAGE_SCRIPT, abSetScript, freezeTimeScript,
   hookCheckScript, presetScript,
@@ -211,6 +211,13 @@ describe('probe-doorway-cull-ab page scripts run with nothing but window', () =>
     expect(script).toContain('sm.render = origRender'); // the wrapper is always taken off again
     // The async body rejects on the first missing acDebug hook (a TypeError); a ReferenceError for a Node name would reject too, so the rejection is read.
     return Promise.resolve(inPage(script, { __ac: { sceneManager: { renderer: { getContext: () => ({ drawingBufferWidth: 4, drawingBufferHeight: 4 }) }, render: () => undefined } }, acDebug: {} })).then(() => { throw new Error('expected a rejection'); }, (e: Error) => { expect(String(e)).not.toMatch(/is not defined/); });
+  });
+
+  it('the emerge-path probe\'s page task parses as an async script, restores every hook it installs, and reads no Node identifier', () => {
+    const script = emergeTask({ settleFrames: 90, stride: 4, floor: 8, thresh: 8, maxLat: 24, maxUp: 16, turnDeg: 100, turnPerFrame: 2.5, stepM: 0.25, holdFrames: 40 });
+    expect(() => new Function(`return ${script}`)).not.toThrow();
+    for (const restore of ['cam.updateMatrixWorld = origUMW', 'sm.render = origRender', 'R.renderBufferDirect = origRbd']) expect(script).toContain(restore);
+    return Promise.resolve(inPage(script, { __ac: { sceneManager: { renderer: { getContext: () => ({ drawingBufferWidth: 4, drawingBufferHeight: 4 }) }, render: () => undefined, camera: { parent: null } } }, acDebug: {} })).then(() => { throw new Error('expected a rejection'); }, (e: Error) => { expect(String(e)).not.toMatch(/is not defined/); });
   });
 
   it('a script that uses a Node identifier bare fails here with a ReferenceError (the guard works)', () => {
