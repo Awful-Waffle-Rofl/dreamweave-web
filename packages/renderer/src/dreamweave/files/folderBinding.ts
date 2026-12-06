@@ -28,6 +28,12 @@ export interface FolderFileRecord {
   sample: string;
   /** Whether the sample equalled DAT_SAMPLE_PINS for the role (at the pinned size) at that check. */
   pinned: boolean;
+  /**
+   * The file's DAT version (its 0xFFFF0001 iteration record) when the check read it: only for an unpinned file of a
+   * role with an expected version (datSource.ts). Absent on a pinned file (known-good) and on a record stored before
+   * versions were checked; the latter is re-checked once.
+   */
+  iteration?: number;
 }
 
 /**
@@ -71,7 +77,8 @@ function parseFileRecord(raw: unknown): FolderFileRecord | null {
   if (!raw || typeof raw !== 'object') return null;
   const r = raw as Record<string, unknown>;
   if (!isInt(r.size) || !isTime(r.lastModified) || typeof r.sample !== 'string' || !HEX64.test(r.sample) || typeof r.pinned !== 'boolean') return null;
-  return { size: r.size, lastModified: r.lastModified, sample: r.sample, pinned: r.pinned };
+  if (r.iteration !== undefined && !(isInt(r.iteration) && r.iteration > 0)) return null;
+  return { size: r.size, lastModified: r.lastModified, sample: r.sample, pinned: r.pinned, ...(r.iteration !== undefined ? { iteration: r.iteration } : {}) };
 }
 
 /** Validate a stored binding. A malformed per-file record is dropped (that file is then checked from scratch); anything else malformed is null. */

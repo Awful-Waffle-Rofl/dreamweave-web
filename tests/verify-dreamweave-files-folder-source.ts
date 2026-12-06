@@ -28,7 +28,7 @@ import { dreamweaveBootGate } from '../packages/renderer/src/dreamweave/files/bo
 import { createLocalPortal } from '../packages/renderer/src/dreamweave/frontdoor/preview/localPortal.js';
 import { FilesFlow, type FilesClientLike } from '../packages/renderer/src/dreamweave/frontdoor/filesFlow.js';
 import { createStore } from '../packages/renderer/src/dreamweave/frontdoor/state.js';
-import { DAT_FILE_NAMES, DAT_PINS, DAT_SAMPLE_PINS, DATS_LOCK_NAME, OPFS_DATS_DIR, STATE_FILE_NAME, type DatRole } from '../packages/renderer/src/dreamweave/files/pins.js';
+import { DAT_FILE_NAMES, DAT_ITERATIONS, DAT_PINS, DAT_SAMPLE_PINS, DATS_LOCK_NAME, OPFS_DATS_DIR, STATE_FILE_NAME, type DatRole } from '../packages/renderer/src/dreamweave/files/pins.js';
 import { emptyState, serializeDatState, type DatStateV1 } from '../packages/renderer/src/dreamweave/files/state.js';
 import { sampleFingerprint } from '../packages/renderer/src/dreamweave/files/sampleFingerprint.js';
 import { DAT_HEADER_PROBE_BYTES } from '../packages/renderer/src/dreamweave/files/datHeader.js';
@@ -124,7 +124,7 @@ function fakeOpfs(state: DatStateV1, files: Record<string, Uint8Array>) {
 }
 const localOnlyState = (size: number): DatStateV1 => ({
   ...emptyState(),
-  files: { local: { name: DAT_FILE_NAMES.local, size, sha256: 'b'.repeat(64), pinned: false, source: 'local', complete: true, resume: null, error: null } },
+  files: { local: { name: DAT_FILE_NAMES.local, size, sha256: 'b'.repeat(64), pinned: false, source: 'local', complete: true, resume: null, error: null, iteration: DAT_ITERATIONS.local } }, // version already checked (storedVersion.ts)
 });
 
 const noLocks: SharedLockManager | null = null;
@@ -204,10 +204,13 @@ describe('quickCheck tiers', () => {
     if (s.kind !== 'folder') throw new Error('expected the folder');
     for (const r of ['portal', 'cell', 'local'] as const) expect(s.check.roles[r]).toMatchObject({ status: 'ok', tier: 2, pinned: false });
     expect(s.check.roles.highres).toEqual({ role: 'highres', status: 'missing' });
-    // portal and cell: header + 32 blocks of 32 KiB each; local (< 1 MiB) whole. Never a whole large file.
-    expect(f.log.bytesRead).toBe(2 * (DAT_HEADER_PROBE_BYTES + 1024 * 1024) + DAT_HEADER_PROBE_BYTES + SIZES.local);
+    // portal and cell: header + 32 blocks of 32 KiB each; local (< 1 MiB) whole; plus the DAT version (a few KB of the
+    // directory per file, datIteration.ts). Never a whole large file.
+    const sampled = 2 * (DAT_HEADER_PROBE_BYTES + 1024 * 1024) + DAT_HEADER_PROBE_BYTES + SIZES.local;
+    expect(f.log.bytesRead).toBeGreaterThan(sampled);
+    expect(f.log.bytesRead - sampled).toBeLessThan(3 * 16 * 1024);
     const stored = (backend.data.get(FOLDER_BINDING_KEY) as FolderBindingV1).files;
-    expect(stored.portal).toEqual({ size: SIZES.portal, lastModified: 1_700_000_000_000, sample: await sampleFingerprint(new Blob([f.entries[DAT_FILE_NAMES.portal].bytes as Uint8Array<ArrayBuffer>])), pinned: false });
+    expect(stored.portal).toEqual({ size: SIZES.portal, lastModified: 1_700_000_000_000, sample: await sampleFingerprint(new Blob([f.entries[DAT_FILE_NAMES.portal].bytes as Uint8Array<ArrayBuffer>])), pinned: false, iteration: DAT_ITERATIONS.portal });
 
     f.log.bytesRead = 0;
     const again = await resolveActiveSource();
@@ -227,7 +230,8 @@ describe('quickCheck tiers', () => {
     if (s.kind !== 'folder') throw new Error('expected the folder');
     expect(s.check.roles.cell).toMatchObject({ status: 'ok', tier: 2 });
     expect(s.check.roles.portal).toMatchObject({ status: 'ok', tier: 1 });
-    expect(f.log.bytesRead).toBe(DAT_HEADER_PROBE_BYTES + 1024 * 1024);
+    expect(f.log.bytesRead).toBeGreaterThan(DAT_HEADER_PROBE_BYTES + 1024 * 1024);
+    expect(f.log.bytesRead - (DAT_HEADER_PROBE_BYTES + 1024 * 1024)).toBeLessThan(16 * 1024);
     expect((backend.data.get(FOLDER_BINDING_KEY) as FolderBindingV1).files.cell!.lastModified).toBe(1_700_000_005_000);
   });
 

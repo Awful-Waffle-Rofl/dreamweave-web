@@ -87,6 +87,12 @@ export interface FirstRunOptions {
    * the files download. While it is open the screen does not leave, even once the files are ready.
    */
   creator?: FirstRunCreatorEntry | null;
+  /**
+   * Why this browser's own copy was refused for its DAT version (storedVersion.versionNotice over the state the boot gate
+   * read), shown as the screen's first error when no folder notice applies. Passed in, never read here: the screen must
+   * not start the files worker before the player consents.
+   */
+  versionNotice?: string | null;
 }
 
 type Parts = { text: string; kind?: 'heading' | 'error' | 'note' | 'status' };
@@ -398,7 +404,10 @@ export function showFirstRunScreen(client: GameFilesClient, opts: FirstRunOption
           : r.kind === 'empty' ? TODO_COPY.folderEmpty : TODO_COPY.folderFailed]);
     }
     // A folder bound on an earlier visit that the browser needs permission for, or whose files are no longer usable.
-    void detectFolderScreen(opts.route).then((s) => showFolderScreen(s), () => undefined);
+    void detectFolderScreen(opts.route).then((s) => {
+      showFolderScreen(s);
+      if (!s && opts.versionNotice && !finished && !busy) showErrors([opts.versionNotice]);
+    }, () => undefined);
 
     /** The download's result, shown the same way for the browser and a folder. */
     function megaDone(r: AcquisitionResult): void {

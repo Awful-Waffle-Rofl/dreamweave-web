@@ -78,6 +78,7 @@ import {
 } from '../dreamweave/combat/combatOverlaySettings.js';
 import { resolveQuickMove, quickMoveModifierHeld, QUICK_MOVE_WIRED, type QuickMoveAction, type QuickMovePanels, type QuickMoveSource } from '../dreamweave/input/quickMove.js';
 import { readQuickMoveEnabled, setQuickMoveEnabled, QUICK_MOVE_OPTION_KEY, QUICK_MOVE_OPTION_LABEL } from '../dreamweave/input/quickMoveSettings.js';
+import { QP_OPTION_HINT, QP_OPTION_KEY, QP_OPTION_LABEL } from '../dreamweave/quests/questsPinsModel.js';
 import { isEnhancedMapEnabled, setEnhancedMapEnabled, enhancedMapActive, onEnhancedMapChange, MAP_OPTION_KEY, MAP_OPTION_LABEL } from '../dreamweave/map/enhancedMapSetting.js';
 import type { MapPin } from '../dreamweave/map/MapView.js';
 import { setPinCursor } from '../dreamweave/pins/pinCursor.js';
@@ -172,7 +173,7 @@ import { fellowshipString } from './FellowshipStrings.js';
 import {
   combatBarHelpId, combatBarString, configString, CONFIG_HELP_TOKENS, CONFIG_TOGGLE_HELP_TOKENS, OPTIONS_STRING_TABLE,
   type ConfigStringKey, CHAT_OPTIONS_STRING_TABLE, CHAT_OPACITY_OPTION_DESCS, chatFilterHelpId, chatFilterLabel,
-  chatFilterSuffixForKey, chatOpacityLabel, chatSectionHeader, type ChatFilterSuffix, LANDSCAPE_DETAIL_TEXTURES_LABEL,
+  chatFilterSuffixForKey, chatOpacityLabel, chatSectionHeader, WINDOW_OPACITY_LABELS, WINDOW_OPACITY_NOTE, type ChatFilterSuffix, LANDSCAPE_DETAIL_TEXTURES_LABEL,
 } from './OptionsStrings.js';
 import type { LayoutDescData, ElementDesc } from '@ac/dat-parser/file-types/LayoutDesc.js';
 import { CreditsScreen, creditsUseAltVariant, type CreditsScreenKit } from './CreditsScreen.js';
@@ -208,6 +209,8 @@ import { AC1999_SPELLBAR_DRAG_SCROLL, DragScrollClock, dragScrollRegion, layoutD
 import { isUseTargetCompatible, spellFormulaTargetingType, inqSpellTargetType } from '@ac/shared';
 import { buildCharacterInfoReport } from './CharacterInfoReport.js';
 import type { CharacterInfoSource } from './CharacterInfoReport.js';
+import { mountStampsSection, type StampsSectionHandle } from '../dreamweave/ui/charInfoStamps/stampsPanel.js';
+import type { StampsState } from '../dreamweave/quests/questTracker.js';
 import { AUG_IDS, charInfoAugsApply, mountCharInfoAugs, isAugPropertyId, type AugListHandle } from '../dreamweave/ui/charInfoAugs/index.js';
 import { buildVitaePanelText, vitaePenaltyPercent, VITAE_STRING_IDS } from './VitaePanelText.js';
 import type { VitaePanelSource } from './VitaePanelText.js';
@@ -261,7 +264,7 @@ import {
   INDICATORS_WINDOW_ID, INDICATORS_STRIP_WIDTH, RADAR_WINDOW_ID,
   loadFloatyWindowStates, saveFloatyWindowState, FLOATY_LOCKED_BORDER_TEXTURES,
   TOOLBAR_WINDOW_ID, TOOLBAR_WIDTH, POWERBAR_WINDOW_ID, POWER_BAR_STATES, POWERBAR_ELEMENTS, TOOLBAR_DEFAULT_ANCHOR, POWERBAR_DEFAULT_POS,
-  setLiveWindowOptions, windowsFromLiveModule, clampWindowPosition,
+  setLiveWindowOptions, windowsFromLiveModule, clampWindowPosition, isClientLocalWindowId,
 } from './FloatyWindowModel.js';
 import type { FloatyWindowState, PowerBarMode } from './FloatyWindowModel.js';
 import { pinsHiddenKeybindActions, questTrackerHiddenKeybindActions, worldMapHiddenKeybindActions } from '../input/KeybindClientActions.js';
@@ -3119,6 +3122,9 @@ export class GameUI {
   characterInfoSource: (() => CharacterInfoSource) | null = null;
   /** DreamWeave: the augmentation list under the Character Information text (null elsewhere and while the panel is shut). */
   private charInfoAugList: AugListHandle | null = null;
+  private charInfoStampsList: StampsSectionHandle | null = null;
+  /** DreamWeave Quest Stamps section data (main.ts wires the quest tracker store); null leaves the section out. */
+  charInfoStampsSource: { stamps: () => StampsState | null; subscribe: (fn: () => void) => () => void } | null = null;
 
   // Vitae panel (gmVitaeUI, element class 0x10000020, layout 0x21000020 —
   // CORE.5.b.a). A 300x362 window whose body is one text element
@@ -11745,7 +11751,7 @@ export class GameUI {
   /** The persisted geometry as stored, without the window-snap overlay (the snap controller's own fallback reads this). */
   private storedFloatyWindowGeometry(windowId: number): FloatyWindowState {
     const local = loadFloatyWindowStates(pageStorage('local'), this.floatyChatScope)[windowId] ?? {};
-    const server = this.serverChatOptions?.chatWindows.get(windowId);
+    const server = isClientLocalWindowId(windowId) ? undefined : this.serverChatOptions?.chatWindows.get(windowId);
     const out: FloatyWindowState = {};
     const x = server?.x ?? local.x;
     const y = server?.y ?? local.y;
@@ -11768,6 +11774,7 @@ export class GameUI {
   private persistFloatyWindowGeometry(windowId: number, state: FloatyWindowState): void {
     this.floatyWindowGeometry.set(windowId, state);
     saveFloatyWindowState(pageStorage('local'), this.floatyChatScope, windowId, state);
+    if (isClientLocalWindowId(windowId)) return; // DreamWeave-only ids never enter the server's PlayerModule blob
     // PlayerModule::SetChatWindowOption — the live module copy follows the
     // move, so a later re-render or panel re-open reads it (not the
     // login-time copy) and the next save carries it.
@@ -11798,10 +11805,19 @@ export class GameUI {
     return typeof g.x === 'number' && typeof g.y === 'number' ? { x: g.x, y: g.y } : null;
   }
 
+  /** Standalone DOM panels on the page body (DreamWeave's Quests & Pins window and Quest List) that take part in window snapping, by WindowID. */
+  private readonly snapPagePanels = new Map<number, () => HTMLElement | null>();
+
+  /** Lets a standalone page panel snap: `get` returns its root while it is open, else null. Registering again replaces the getter. */
+  registerSnapPagePanel(windowId: number, get: () => HTMLElement | null): void {
+    this.snapPagePanels.set(windowId, get);
+  }
+
   /** Every snappable window that is on screen right now, keyed by WindowID (the element list reclampFloatyWindowsToScreen walks). */
   private snapWindowElements(): Map<number, HTMLElement> {
     const out = new Map<number, HTMLElement>();
     const shown = (el: HTMLElement | null | undefined): el is HTMLElement => !!el && el.isConnected && el.style.display !== 'none';
+    for (const [id, get] of this.snapPagePanels) { const el = get(); if (shown(el)) out.set(id, el); }
     for (const inst of this.floatyChatInstances) if (inst.open && shown(inst.panelEl)) out.set(inst.def.windowId, inst.panelEl);
     if (shown(this.chatContainer)) out.set(MAIN_CHAT_WINDOW_ID, this.chatContainer);
     const panels = (this.hudContainer.querySelector('[data-panels-window-frame]') ?? this.screenContainer.querySelector('[data-panels-window-frame]'))
@@ -15157,6 +15173,30 @@ export class GameUI {
     };
   }
 
+  /** The shared window-opacity options (the two chat opacity options, present once set), read by the Quests & Pins and Quest List windows. */
+  windowOpacityOptions(): ChatOpacityOptions { return this.chatOpacityOptions(); }
+
+  /** Called whenever the two opacity options change (a slider, Reset or Defaults); main.ts repaints the quest windows. */
+  onWindowOpacityChanged: (() => void) | null = null;
+
+  /** The Quests & Pins window as the UI Options checkbox sees it; set by main.ts (DreamWeave only). */
+  private questsPinsControl: { wanted: boolean; setWanted(on: boolean): void } | null = null;
+  setQuestsPinsWindowControl(c: { wanted: boolean; setWanted(on: boolean): void } | null): void { this.questsPinsControl = c; }
+
+  /** True while applyOptionsBulk runs: the window's own change notice must not repaint the page half-applied. */
+  private bulkApplying = false;
+
+  /** The window opened or closed on its own (its x button, the keybind, the HUD icon): the checkbox follows. */
+  questsPinsWindowChanged(open: boolean): void {
+    if (!this.questsPinsControl) return;
+    this.optionsSettings[QP_OPTION_KEY] = open;
+    // A change the player made behind the open page is not an unsaved edit: Reset must not undo it (and the footer must not enable on it).
+    if (!this.bulkApplying) {
+      if (this.optionsSnapshot) this.optionsSnapshot[QP_OPTION_KEY] = open;
+      if (this.optionsPanelVisible) this.renderOptionsPanel();
+    }
+  }
+
   /** gmMainChatUI (main window) opacity state after UpdateFromPlayerModule. */
   mainChatOpacityState(): ChatOpacityState {
     return resolveChatOpacity(MAIN_CHAT_CTOR_OPACITY, this.chatOpacityOptions());
@@ -15197,6 +15237,7 @@ export class GameUI {
    * routes through the same UIOption_Slider::Apply @ 00485240.
    */
   private applyChatOpacityFromOptions(): void {
+    this.onWindowOpacityChanged?.(); // Quests & Pins and Quest List share the pair
     this.applyMainChatOpacity(this.isMainChatEntryFocused());
     // CORE.3.e — floaty windows use retail whole-window opacity
     // (ChatInterface::SetOpacity); none is entry-focused while the
@@ -17627,6 +17668,7 @@ export class GameUI {
       if (this.optionsPanelVisible) this.renderOptionsPanel();
     }
     this.applyMainChatOpacity(this.isMainChatEntryFocused());
+    this.onWindowOpacityChanged?.(); // the server's opacity blob reaches the quest windows too
     // CORE.5.b.c — restore the non-chat floaty windows' geometry too
     // (vitals cluster re-renders through its own restore path; the fixed-
     // size indicator strip and radar just repositition in place), the
@@ -26811,7 +26853,10 @@ export class GameUI {
   /** DreamWeave edition, end-of-retail text: the augmentation list replaces the retail luminance and gem lines. */
   private charInfoAugsOn(): boolean { return isDreamWeave() && charInfoAugsApply(this.characterInfoMode); }
 
-  private disposeCharInfoAugs(): void { this.charInfoAugList?.dispose(); this.charInfoAugList = null; }
+  private disposeCharInfoAugs(): void {
+    this.charInfoAugList?.dispose(); this.charInfoAugList = null;
+    this.charInfoStampsList?.dispose(); this.charInfoStampsList = null;
+  }
 
   /** A property value arrived: the augmentation list (when shown) redraws if it is one of its counts. */
   charInfoAugPropertyChanged(id: number): void {
@@ -26913,6 +26958,12 @@ export class GameUI {
           viewer: () => inqPlayerCoords(this.playerMapCell.x, this.playerMapCell.y, this.playerMapCell.outside),
         },
       });
+    }
+    if (isDreamWeave() && this.charInfoStampsSource) {
+      // Quest Stamps (kind 4 of the quest tracker feed): after the augmentation list; hidden until a v2 server sends it.
+      const src = this.charInfoStampsSource;
+      this.charInfoStampsList = mountStampsSection({ doc: document, stamps: src.stamps, subscribe: src.subscribe, width: WRAP_W });
+      content.appendChild(this.charInfoStampsList.el);
     }
     body.appendChild(viewport);
     const bar = handle.elements.get(0x1000011e);
@@ -31745,6 +31796,7 @@ export class GameUI {
     if (show) {
       // Enhanced map lives in its own store: seed it first so the Reset baseline already holds its value.
       if (isDreamWeave()) this.optionsSettings[MAP_OPTION_KEY] = isEnhancedMapEnabled();
+      if (this.questsPinsControl) this.optionsSettings[QP_OPTION_KEY] = this.questsPinsControl.wanted;
       if (isDreamWeave()) { const co = readCombatOverlayToggles(); this.optionsSettings[DEBUFF_ICONS_OPTION_KEY] = co.debuffIcons; this.optionsSettings[COMBAT_TEXT_OPTION_KEY] = co.combatText; this.optionsSettings[QUICK_MOVE_OPTION_KEY] = readQuickMoveEnabled(); }
       // VISUAL.24 — capture the baseline for the footer "Reset" button.
       this.optionsSnapshot = { ...this.optionsSettings };
@@ -31990,7 +32042,10 @@ export class GameUI {
       // Active from template 6, then SetSliderLabel(Active, Transparent,
       // Opaque) once (InitOptions @ 0049fc60) — one caption pair under the
       // second slider, as chat-options.jpg shows.
-      const inactiveTrack = this.addSliderRow(content, chatOpacityLabel('chatInactiveOpacity'),
+      // DreamWeave: the pair also drives Quests & Pins and Quest List, so the visible labels say "Window opacity"
+      // (two lines in the 130 px label column) and a muted note names the windows; the DAT tooltip stays on the slider.
+      const dwWindows = isDreamWeave();
+      const inactiveTrack = this.addSliderRow(content, dwWindows ? WINDOW_OPACITY_LABELS.chatInactiveOpacity : chatOpacityLabel('chatInactiveOpacity'),
         this.optionsSettings.chatInactiveOpacity as number, 0, 100, '', '', (v) => {
           const val = Math.round(v);
           this.optionsSettings.chatInactiveOpacity = val;
@@ -32002,8 +32057,8 @@ export class GameUI {
           }
           this.saveOptionsSettings(); applyLiveChatOpacity();
           this.markChatOptionsDirty(); // CORE.3.f — option 0x10000080
-        }, 'chatInactiveOpacity');
-      activeTrack = this.addSliderRow(content, chatOpacityLabel('chatActiveOpacity'),
+        }, 'chatInactiveOpacity', dwWindows);
+      activeTrack = this.addSliderRow(content, dwWindows ? WINDOW_OPACITY_LABELS.chatActiveOpacity : chatOpacityLabel('chatActiveOpacity'),
         this.optionsSettings.chatActiveOpacity as number, 0, 100,
         getString(203615012) ?? 'Transparent', getString(75037397) ?? 'Opaque', (v) => {
           const val = Math.round(v);
@@ -32016,7 +32071,13 @@ export class GameUI {
           }
           this.saveOptionsSettings(); applyLiveChatOpacity();
           this.markChatOptionsDirty(); // CORE.3.f — option 0x10000081
-        }, 'chatActiveOpacity');
+        }, 'chatActiveOpacity', dwWindows);
+      if (dwWindows) {
+        const note = this.buildOptionsListRow(16);
+        note.dataset.optionRow = 'note';
+        note.appendChild(this.buildOptionsTextCell(WINDOW_OPACITY_NOTE, 6, 0, 266, 14, 'left', OPTIONS_TEXT_STYLES.caption));
+        content.appendChild(note);
+      }
 
       // VISUAL.options-rows-help-tooltips.a — headers are the AddHeader
       // ID_ChatOption_*_Section tokens (0x23000003) and each channel's label
@@ -32310,6 +32371,11 @@ export class GameUI {
         // Ctrl+click quick move: own store (dreamweave/input/quickMoveSettings.ts), not in the shared save.
         this.optionsSettings[QUICK_MOVE_OPTION_KEY] = readQuickMoveEnabled();
         this.addToggleRow(content, QUICK_MOVE_OPTION_LABEL, QUICK_MOVE_OPTION_KEY, (on) => setQuickMoveEnabled(on));
+        // Quests & Pins window: the checkbox is the window's own open/closed state (its x button and the HUD icon move it too).
+        if (this.questsPinsControl) {
+          this.optionsSettings[QP_OPTION_KEY] = this.questsPinsControl.wanted;
+          this.addToggleRow(content, QP_OPTION_LABEL, QP_OPTION_KEY, (on) => this.questsPinsControl?.setWanted(on), false, undefined, QP_OPTION_HINT);
+        }
       }
       content.appendChild(this.buildOptionsSeparator()); // InitOptions' closing AddSeperator
     }
@@ -32475,7 +32541,7 @@ export class GameUI {
     const defaults: Record<string, boolean | number | string> = {
       ...GameUI.OPTIONS_DEFAULTS, ...rules.optionDefaults, ...rules.configDefaultsValues,
       [DECAL_PLUGINS_OPTION_KEY]: rules.decalPlugins,
-      ...(isDreamWeave() ? { [MAP_OPTION_KEY]: true, [DEBUFF_ICONS_OPTION_KEY]: true, [COMBAT_TEXT_OPTION_KEY]: true, [QUICK_MOVE_OPTION_KEY]: true } : {}), // Enhanced map, combat overlays and quick move default ON
+      ...(isDreamWeave() ? { [MAP_OPTION_KEY]: true, [DEBUFF_ICONS_OPTION_KEY]: true, [COMBAT_TEXT_OPTION_KEY]: true, [QUICK_MOVE_OPTION_KEY]: true, ...(this.questsPinsControl ? { [QP_OPTION_KEY]: true } : {}) } : {}), // Enhanced map, combat overlays, quick move and the Quests & Pins window default ON
     };
     for (const k of rules.configDefaultsKeep) {
       if (this.optionsSettings[k] !== undefined) defaults[k] = this.optionsSettings[k];
@@ -32525,6 +32591,10 @@ export class GameUI {
     if (isDreamWeave() && DEBUFF_ICONS_OPTION_KEY in target) setDebuffIconsEnabled(!!this.optionsSettings[DEBUFF_ICONS_OPTION_KEY]);
     if (isDreamWeave() && COMBAT_TEXT_OPTION_KEY in target) setCombatTextEnabled(!!this.optionsSettings[COMBAT_TEXT_OPTION_KEY]);
     if (isDreamWeave() && QUICK_MOVE_OPTION_KEY in target) setQuickMoveEnabled(!!this.optionsSettings[QUICK_MOVE_OPTION_KEY]);
+    if (this.questsPinsControl && QP_OPTION_KEY in target) {
+      this.bulkApplying = true;
+      try { this.questsPinsControl.setWanted(!!this.optionsSettings[QP_OPTION_KEY]); } finally { this.bulkApplying = false; }
+    }
     this.saveOptionsSettings();
     // Only re-render the page while the panel is open: Reset/Defaults live
     // in its footer, but probes call this with the panel closed and an
@@ -33149,7 +33219,7 @@ export class GameUI {
   ): void {
     try {
       // Enable Decal Plugins is kept per era (automation/DecalPlugins.ts), not in this every-era blob.
-      const { [DECAL_PLUGINS_OPTION_KEY]: _perEra, [TIPS_OPTION_KEY]: _tips, [MAP_OPTION_KEY]: _map, [DEBUFF_ICONS_OPTION_KEY]: _debuff, [COMBAT_TEXT_OPTION_KEY]: _ctext, [QUICK_MOVE_OPTION_KEY]: _quickMove, ...shared } = settings;
+      const { [DECAL_PLUGINS_OPTION_KEY]: _perEra, [TIPS_OPTION_KEY]: _tips, [MAP_OPTION_KEY]: _map, [DEBUFF_ICONS_OPTION_KEY]: _debuff, [COMBAT_TEXT_OPTION_KEY]: _ctext, [QP_OPTION_KEY]: _qp, [QUICK_MOVE_OPTION_KEY]: _quickMove, ...shared } = settings;
       // BUG.ac1999-environment-detail-default — so are the era-defaulted keys (ui/EraOptionPrefs.ts):
       // the blob keeps only what an earlier build wrote for them, for an era not yet visited. A page
       // that never learned its era (tools, a GameUI before setOptionsEra) keeps them here as before.
@@ -33217,6 +33287,7 @@ export class GameUI {
   private addSliderRow(
     container: HTMLElement, label: string, value: number, min: number, max: number,
     minLabel: string, maxLabel: string, onChange: (v: number) => void, optionKey?: string,
+    twoLineLabel = false,
   ): HTMLElement {
     // CORE.17.h.a — PlayerOptionPage::AddSliderOption @ 004f2a70 picks list
     // template 3 = 0x1000021a (272x20, bare slider) or 6 = 0x1000021d
@@ -33227,10 +33298,11 @@ export class GameUI {
     // captions 0x1000021e at (146,18) 60x14 left / 0x1000021f at (206,18)
     // 60x14 right (PlayerOptionPage::SetSliderLabel @ 004f2b80 fills them).
     const withCaptions = minLabel !== '' || maxLabel !== '';
-    const row = this.buildOptionsListRow(withCaptions ? 36 : 20);
+    // twoLineLabel: a DreamWeave label too long for one line of the 130 px column wraps to a second line (28 px cell, 30 px row).
+    const row = this.buildOptionsListRow(withCaptions ? 36 : twoLineLabel ? 30 : 20);
     row.dataset.optionRow = 'slider';
     this.registerPageOptionRow(row, optionKey); // CORE.17.h.c
-    row.appendChild(this.buildOptionsTextCell(label, 6, 2, 130, 14, 'right'));
+    row.appendChild(this.buildOptionsTextCell(label, 6, 2, 130, twoLineLabel ? 28 : 14, 'right'));
     const track = this.buildSliderTrack(value, min, max, onChange);
     track.dataset.sliderLabel = label; // automation hook (capture-ui-screens.ts drags by label)
     Object.assign(track.style, { left: '146px', top: '4px' });
@@ -33665,7 +33737,7 @@ export class GameUI {
    * the Ignore bit). `options1Mask`: an era-only options_ bit with no CharacterOption code, sent
    * whole through onCharacterOptionBits (EraCharacterOption).
    */
-  private addToggleRow(container: HTMLElement, label: string, key: string, onApply?: (on: boolean) => void, inverted = false, options1Mask?: number): void {
+  private addToggleRow(container: HTMLElement, label: string, key: string, onApply?: (on: boolean) => void, inverted = false, options1Mask?: number, hint?: string): void {
     // SWEEP1999.character — an option the era pins (EraClientRules.optionPins: one its client never
     // had, e.g. 1999's Use Mouse Turning) has no row to set it.
     if (this.clientRules.optionPins[key] !== undefined) return;
@@ -33720,6 +33792,14 @@ export class GameUI {
       label, argbToCssHex(OPTIONS_TEXT_STYLES.label.colorArgb), 1, undefined,
       this.loadFontRenderer(OPTIONS_TEXT_STYLES.label.font),
     ));
+    if (hint) {
+      // A muted keybind hint after the label (not part of the label text).
+      const h = document.createElement('span');
+      h.className = 'option-toggle-hint';
+      h.textContent = hint;
+      Object.assign(h.style, { color: argbToCssHex(OPTIONS_TEXT_STYLES.caption.colorArgb), opacity: '0.7', fontSize: '11px', whiteSpace: 'nowrap' });
+      row.appendChild(h);
+    }
     row.addEventListener('click', () => {
       // A Chat-tab channel checkbox goes through the one chat-channel setter (shared with the tab settings popup).
       const channel = /^chat(?:MainWindow|Window([1-4]))(.+)$/.exec(key);
