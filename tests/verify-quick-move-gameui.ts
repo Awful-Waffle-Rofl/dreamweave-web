@@ -1,0 +1,272 @@
+/**
+ * Ctrl+click quick move (1/3): vendor and trade, on the real GameUI cells in happy-dom. Each test dispatches a real
+ * mousedown + mouseup + click with ctrlKey and asserts that the path the player's drag or button already uses ran.
+ * Design: docs/superpowers/specs/2026-12-06-ctrl-click-quick-move-design.md
+ */
+import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach } from 'vitest';
+import { loadDomWindow, installDomGlobals, restoreDomGlobals } from './_harness/dom.js';
+import { setEdition, resetEdition } from '../packages/renderer/src/dreamweave/edition.js';
+import { QUICK_MOVE_STORE_KEY, setQuickMoveEnabled } from '../packages/renderer/src/dreamweave/input/quickMoveSettings.js';
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const domWindow: any = await loadDomWindow({ innerWidth: 1024, innerHeight: 768 });
+const DOM_GLOBALS = ['window', 'document', 'localStorage', 'HTMLElement', 'Node', 'Event', 'MouseEvent', 'PointerEvent'] as const;
+
+const PLAYER_GUID = 0x50000001;
+const ARROW = 0x8000aaaa;
+const SWORD = 0x8000bbbb;
+const WARES = [
+  { guid: 0x80001001, weenieClassId: 1, name: 'Mana Scarab', pluralName: 'Mana Scarabs', stackSize: -1, descStackSize: 1, maxStackSize: 1, itemType: 0x1000, burden: 1, price: 50, unitValue: 40, priceRate: 1.25, pricing: 'vendorSells' },
+  { guid: 0x80001002, weenieClassId: 2, name: 'Lead Scarab', pluralName: 'Lead Scarabs', stackSize: -1, descStackSize: 1, maxStackSize: 1, itemType: 0x1000, burden: 1, price: 30, unitValue: 24, priceRate: 1.25, pricing: 'vendorSells' },
+];
+const ITEMS_LIST = 0x100000bd;
+const BUY_LIST = 0x100000c5;
+const SELL_LIST = 0x100000ce;
+
+/** A real press with modifier state and the OS click count. */
+function press(el: Element, init: { ctrl?: boolean; meta?: boolean; detail?: number } = {}): void {
+  const o = { bubbles: true, cancelable: true, button: 0, detail: init.detail ?? 1, ctrlKey: !!init.ctrl, metaKey: !!init.meta };
+  el.dispatchEvent(new domWindow.MouseEvent('mousedown', o));
+  el.dispatchEvent(new domWindow.MouseEvent('mouseup', o));
+  el.dispatchEvent(new domWindow.MouseEvent('click', o));
+}
+const ctrl = (el: Element, detail = 1): void => press(el, { ctrl: true, detail });
+
+describe('ctrl+click quick move: vendor and trade cells', () => {
+  const saved: Partial<Record<(typeof DOM_GLOBALS)[number], unknown>> = {};
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  let ui: any;
+  let roots: HTMLElement[] = [];
+  let buys: Array<{ guid: number; amount: number }>;
+  let used: number[];
+  let toTrade: number[];
+  let wornToTrade: number[];
+  let errors: string[];
+
+  const makeHandle = (parent: HTMLElement) => {
+    const root = domWindow.document.createElement('div');
+    parent.appendChild(root);
+    roots.push(root);
+    const elements = new Map<number, HTMLElement>();
+    for (let id = 0x100000b7; id <= 0x100000d6; id++) {
+      const el = domWindow.document.createElement('div');
+      el.dataset.list = String(id);
+      el.style.width = '510px';
+      root.appendChild(el);
+      elements.set(id, el);
+    }
+    for (const id of [0x100001cd, 0x100001ce, 0x100001cf, 0x100001d0]) {
+      const el = domWindow.document.createElement('div');
+      root.appendChild(el);
+      elements.set(id, el);
+    }
+    return {
+      root, elements, descs: new Map(),
+      setText: () => {}, setVisible: () => {}, setState: () => {}, setFill: () => {}, setPalette: () => {}, setTexture: () => {},
+      setInteractive: (id: number, fn?: (id: number, el: HTMLElement) => void) => {
+        const el = elements.get(id);
+        if (el && fn) el.addEventListener('click', () => fn(id, el));
+      },
+      close: () => { root.remove(); }, destroy: () => { root.remove(); },
+    };
+  };
+  /** The live cell `i` of list element `listId` (the newest render). */
+  const cellOf = (listId: number, i: number): HTMLElement => {
+    const lists = roots.map(r => r.querySelector(`[data-list="${listId}"]`)).filter((x): x is HTMLElement => !!x && x.isConnected);
+    return lists[lists.length - 1].querySelector(`[data-item-cell="${i}"]`) as HTMLElement;
+  };
+  const packCell = (guid: number): HTMLElement => ui.inventoryPanelHandle.elements.get(0x100001cf).querySelector(`[data-inv-guid="${guid}"]`);
+  const dw = (): void => setEdition({ edition: 'dreamweave', features: { automation: false } });
+  const openVendor = (): void => {
+    ui.showVendorWindow('Test Vendor', WARES, [
+      { guid: ARROW, weenieClassId: 300, name: 'Arrow', pluralName: 'Arrows', price: 10, burden: 1, stackSize: 42, itemType: 0x100 },
+    ], '1.25', '0.90', undefined, undefined, 0x70110001, { itemTypes: 0x100, minValue: 0, maxValue: 25000 });
+  };
+  const openTrade = (): void => { ui.tradeVisible = true; ui.tradeData.partnerGuid = 0x50000099; };
+
+  beforeAll(async () => {
+    installDomGlobals(domWindow, DOM_GLOBALS, saved);
+    const mod = await import('../packages/renderer/src/ui/GameUI.js');
+    const container = domWindow.document.createElement('div');
+    domWindow.document.body.appendChild(container);
+    ui = new mod.GameUI(container);
+    ui.layoutRenderer = {
+      render: (_id: number, parent: HTMLElement) => makeHandle(parent),
+      renderPanel: (_id: number, parent: HTMLElement) => makeHandle(parent),
+    };
+    ui.uiManager.setScreen('game');
+    ui.renderHUD();
+    ui.inventoryItemsCapacity = 102;
+    ui.inventoryContainersCapacity = 7;
+  });
+  afterAll(() => { resetEdition(); restoreDomGlobals(DOM_GLOBALS, saved); roots = []; });
+
+  beforeEach(() => {
+    dw();
+    domWindow.localStorage.removeItem(QUICK_MOVE_STORE_KEY);
+    setQuickMoveEnabled(true);
+    buys = []; used = []; toTrade = []; wornToTrade = []; errors = [];
+    ui.hud.coinValue = 1_000_000;
+    ui.setVendorCallbacks({ onBuy: (guid: number, amount: number) => { buys.push({ guid, amount }); } });
+    ui.setDragCallbacks({
+      onUseObject: (g: number) => { used.push(g); },
+      onDropToTrade: (g: number) => { toTrade.push(g); },
+      onDropEquippedToTrade: (s: number) => { wornToTrade.push(s); },
+    });
+    ui.displayErrorText = (t: string) => { errors.push(t); };
+    ui.setInventoryData(
+      [
+        { id: ARROW, weenieClassId: 300, name: 'Arrow', value: 42, burden: 1, itemType: 0x100, stackSize: 42, maxStackSize: 250, stackable: true, containerId: PLAYER_GUID },
+        { id: SWORD, weenieClassId: 301, name: 'Dirk', value: 100, burden: 5, itemType: 0x1, containerId: PLAYER_GUID },
+      ],
+      [{ id: 0x8000cccc, weenieClassId: 302, name: 'Blade', value: 10, burden: 5, itemType: 0x2, containerId: PLAYER_GUID, slot: 0x100000 }],
+      30, 15000,
+    );
+    if (!ui.inventoryVisible) ui.toggleInventory(); else ui.renderInventoryPanel();
+  });
+  afterEach(() => {
+    ui.hideVendorWindow();
+    ui.tradeVisible = false;
+    ui.tradeData.partnerGuid = 0;
+    ui.itemTargetModeClick = null;
+    resetEdition();
+  });
+
+  // ---- row 1: shop ware -> the Buy button's path
+  it('row 1: ctrl+click on a shop ware buys it (one unit)', () => {
+    openVendor();
+    ctrl(cellOf(ITEMS_LIST, 1));
+    expect(buys).toEqual([{ guid: WARES[1].guid, amount: 1 }]);
+  });
+  it('row 1: with too little money nothing is bought and the refusal shows', () => {
+    openVendor();
+    ui.hud.coinValue = 1;
+    ctrl(cellOf(ITEMS_LIST, 0));
+    expect(buys).toEqual([]);
+    expect(errors.length).toBe(1);
+    expect(errors[0]).toMatch(/enough money/i);
+  });
+  it('row 1: a plain click on a ware only selects it', () => {
+    openVendor();
+    press(cellOf(ITEMS_LIST, 1));
+    expect(buys).toEqual([]);
+    expect(ui.hud.target?.id).toBe(WARES[1].guid);
+  });
+
+  // ---- row 2: pack item with the vendor open -> the sell list holds the WHOLE stack
+  it('row 2: ctrl+click on a pack stack puts the whole stack on the sell list', () => {
+    openVendor();
+    // A split lowered between the press (which selects) and the release must not leak into the quick move.
+    const cell = packCell(ARROW);
+    const o = { bubbles: true, cancelable: true, button: 0, detail: 1, ctrlKey: true };
+    cell.dispatchEvent(new domWindow.MouseEvent('mousedown', o));
+    ui.setToolbarSplitSize(5);
+    cell.dispatchEvent(new domWindow.MouseEvent('mouseup', o));
+    cell.dispatchEvent(new domWindow.MouseEvent('click', o));
+    expect(ui.vendorData.sellList).toEqual([{ guid: ARROW, qty: 42 }]);
+    expect(ui.vendorData.tab).toBe(2);
+  });
+  it('row 2: a plain click on the pack stack leaves the sell list empty', () => {
+    openVendor();
+    press(packCell(ARROW));
+    expect(ui.vendorData.sellList).toEqual([]);
+  });
+
+  // ---- row 3: list entries are removed like their double-click
+  it('row 3: ctrl+click on a sell-list entry removes it', () => {
+    openVendor();
+    ctrl(packCell(ARROW));
+    expect(ui.vendorData.sellList.length).toBe(1);
+    ctrl(cellOf(SELL_LIST, 0));
+    expect(ui.vendorData.sellList).toEqual([]);
+  });
+  it('row 3: ctrl+click on a buy-list entry removes it', () => {
+    openVendor();
+    ui.vendorData.buyList = [{ guid: WARES[0].guid, qty: 1 }];
+    ui.vendorData.tab = 1;
+    ui.renderVendorPanel();
+    ctrl(cellOf(BUY_LIST, 0));
+    expect(ui.vendorData.buyList).toEqual([]);
+  });
+
+  // ---- rows 4 and 5: trade
+  it('row 4: ctrl+click on a pack item adds it to the trade', () => {
+    openTrade();
+    ctrl(packCell(SWORD));
+    expect(toTrade).toEqual([SWORD]);
+  });
+  it('row 5: ctrl+click on a worn item adds it to the trade', () => {
+    openTrade();
+    const slot = domWindow.document.querySelector('[data-equip-guid="0x8000cccc"]'.replace('0x8000cccc', String(0x8000cccc)));
+    expect(slot).toBeTruthy();
+    ctrl(slot);
+    expect(wornToTrade).toEqual([0x100000]);
+  });
+  it('trade beats vendor when both are open', () => {
+    openVendor();
+    openTrade();
+    ctrl(packCell(ARROW));
+    expect(toTrade).toEqual([ARROW]);
+    expect(ui.vendorData.sellList).toEqual([]);
+  });
+
+  // ---- guards
+  it('no panel open: a ctrl+click does nothing but select', () => {
+    ctrl(packCell(SWORD));
+    expect(toTrade).toEqual([]);
+    expect(used).toEqual([]);
+  });
+  it('a plain click with the trade open adds nothing', () => {
+    openTrade();
+    press(packCell(SWORD));
+    expect(toTrade).toEqual([]);
+  });
+  it('the setting off leaves ctrl+click unchanged', () => {
+    openTrade();
+    setQuickMoveEnabled(false);
+    ctrl(packCell(SWORD));
+    expect(toTrade).toEqual([]);
+  });
+  it('not the DreamWeave edition: unchanged', () => {
+    resetEdition();
+    openTrade();
+    ctrl(packCell(SWORD));
+    expect(toTrade).toEqual([]);
+  });
+  it('Windows/Linux: the meta key alone is not the modifier', () => {
+    openTrade();
+    press(packCell(SWORD), { meta: true });
+    expect(toTrade).toEqual([]);
+  });
+  it('an armed target mode that consumed the press blocks the quick move', () => {
+    openTrade();
+    ui.itemTargetModeClick = () => true;
+    ctrl(packCell(SWORD));
+    expect(toTrade).toEqual([]);
+    ui.itemTargetModeClick = null;
+    ctrl(packCell(SWORD));
+    expect(toTrade).toEqual([SWORD]);
+  });
+  it('a ctrl+double-click (detail 2) never fires Use, with a panel open or not', () => {
+    openTrade();
+    ctrl(packCell(SWORD), 1);
+    ctrl(packCell(SWORD), 2);
+    expect(used).toEqual([]);
+    ui.tradeVisible = false;
+    ctrl(packCell(SWORD), 1);
+    ctrl(packCell(SWORD), 2);
+    expect(used).toEqual([]);
+  });
+  it('a plain double-click still Uses the item', () => {
+    press(packCell(SWORD), { detail: 1 });
+    press(packCell(SWORD), { detail: 2 });
+    expect(used).toEqual([SWORD]);
+  });
+  it('a ctrl+double-click on a ware buys once per click; the double-click binding adds no third buy', () => {
+    openVendor();
+    ctrl(cellOf(ITEMS_LIST, 1), 1);
+    ctrl(cellOf(ITEMS_LIST, 1), 2);
+    expect(buys.length).toBe(2);
+    expect(buys.every((b) => b.guid === WARES[1].guid && b.amount === 1)).toBe(true);
+  });
+});

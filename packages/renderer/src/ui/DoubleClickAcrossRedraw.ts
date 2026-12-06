@@ -45,9 +45,12 @@ export class DoubleClickAcrossRedraw {
   /**
    * Run `act` on a double-click of `el`. `key` names the logical item the
    * element shows (read at click time); `''` means nothing to act on.
+   * `veto`, when it returns true for the event, makes the click or dblclick a no-op for this binding (the
+   * ctrl+click quick move, which must not also fire the cell's double-click action).
    */
-  bind(el: HTMLElement, key: () => string, act: () => void): void {
+  bind(el: HTMLElement, key: () => string, act: () => void, veto?: (e: Event) => boolean): void {
     el.addEventListener('click', (e) => {
+      if (veto?.(e)) return;
       const d = e.detail;
       const k = key();
       if (d >= 1 && d % 2 === 1) { this.firstKey = k; return; }
@@ -56,7 +59,8 @@ export class DoubleClickAcrossRedraw {
       this.actedKey = k;
       act();
     });
-    el.addEventListener('dblclick', () => {
+    el.addEventListener('dblclick', (e) => {
+      if (veto?.(e)) return;
       const k = key();
       if (this.actedKey !== null && this.actedKey === k) { this.actedKey = null; return; }
       act();

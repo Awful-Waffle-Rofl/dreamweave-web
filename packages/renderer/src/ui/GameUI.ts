@@ -76,6 +76,8 @@ import {
   readCombatOverlayToggles, setDebuffIconsEnabled, setCombatTextEnabled, DEBUFF_ICONS_OPTION_KEY, DEBUFF_ICONS_OPTION_LABEL,
   COMBAT_TEXT_OPTION_KEY, COMBAT_TEXT_OPTION_LABEL,
 } from '../dreamweave/combat/combatOverlaySettings.js';
+import { resolveQuickMove, quickMoveModifierHeld, type QuickMoveAction, type QuickMovePanels, type QuickMoveSource } from '../dreamweave/input/quickMove.js';
+import { readQuickMoveEnabled, setQuickMoveEnabled, QUICK_MOVE_OPTION_KEY, QUICK_MOVE_OPTION_LABEL } from '../dreamweave/input/quickMoveSettings.js';
 import { isEnhancedMapEnabled, setEnhancedMapEnabled, enhancedMapActive, onEnhancedMapChange, MAP_OPTION_KEY, MAP_OPTION_LABEL } from '../dreamweave/map/enhancedMapSetting.js';
 import type { MapPin } from '../dreamweave/map/MapView.js';
 import { setPinCursor } from '../dreamweave/pins/pinCursor.js';
@@ -17941,12 +17943,57 @@ export class GameUI {
    * once the press becomes a drag.
    */
   private onItemListPress(cell: HTMLElement, handler: () => void): void {
-    cell.addEventListener('mousedown', (e) => { if (e.button === 0) handler(); });
+    cell.addEventListener('mousedown', (e) => { if (e.button === 0) { this.quickMoveTargetConsumed = false; handler(); } });
   }
 
   /** Message 7's armed-target-mode branch for an item cell: true when the click was consumed. */
   private itemListTargetedClick(guid: number): boolean {
-    return guid !== 0 && (this.itemTargetModeClick?.(guid) ?? false);
+    const consumed = guid !== 0 && (this.itemTargetModeClick?.(guid) ?? false);
+    if (consumed) this.quickMoveTargetConsumed = true;
+    return consumed;
+  }
+
+  /** True when the last item-cell press ran an armed target mode: the click that follows is not a quick move. */
+  private quickMoveTargetConsumed = false;
+
+  /** Whether `e` is a ctrl+click quick move (Cmd on macOS): the DreamWeave edition, the setting on, the modifier held. */
+  private quickMoveOn(e: MouseEvent | Event): boolean {
+    return isDreamWeave() && readQuickMoveEnabled() && quickMoveModifierHeld(e as MouseEvent);
+  }
+
+  /** The panels a quick move looks at, in the resolver's terms. */
+  private quickMovePanels(): QuickMovePanels {
+    return {
+      trade: this.tradeVisible && this.tradeData.partnerGuid !== 0,
+      vendor: this.vendorVisible,
+      salvage: this.salvageVisible,
+      housePayment: this.slumlordVisible,
+      container: this.isContainerOpen,
+    };
+  }
+
+  /**
+   * Ctrl+click quick move on a press-selected cell (pack grid, paperdoll, external container): on `click`, resolve the
+   * gesture and hand the action to `run`. Never runs after a press that ran an armed target mode.
+   */
+  private bindQuickMoveClick(cell: HTMLElement, source: () => QuickMoveSource, run: (action: QuickMoveAction) => void): void {
+    cell.addEventListener('click', (e) => {
+      if (!this.quickMoveOn(e)) return;
+      if (this.quickMoveTargetConsumed) { this.quickMoveTargetConsumed = false; return; }
+      const action = resolveQuickMove(source(), this.quickMovePanels());
+      if (action !== 'none') run(action);
+    });
+  }
+
+  /** A double-click binding's veto: while the quick-move modifier is held the cell's own double-click (Use, Take) must not act. */
+  private readonly quickMoveHeld = (e: Event): boolean => this.quickMoveOn(e);
+
+  /** Select `item` for a whole-stack drop, as the press that starts a drag does (agentVendorSell's setup). */
+  private selectForWholeStackDrop(item: InventoryItem): void {
+    this.selectInventoryItem(item);
+    const stack = Math.max(1, Math.floor(item.stackSize ?? 1));
+    this.toolbarMaxSplitSize = stack;
+    this.setToolbarSplitSize(stack);
   }
 
   /** ACCWeenieObject::shortcutNum: the toolbar slot holding `guid`, or −1. */
@@ -18946,7 +18993,13 @@ export class GameUI {
     // whose DetermineUseResult case 2 places the worn item in the pack.
     this.dblClick.bind(slotEl, () => (equipped ? `worn:${equipped.id}` : ''), () => {
       if (equipped) this.dragCallbacks.onUseObject?.(equipped.id);
-    });
+    }, this.quickMoveHeld);
+    // Ctrl+click quick move: a worn item into the open trade (the paperdoll drag's path).
+    if (equipped) {
+      this.bindQuickMoveClick(slotEl, () => 'worn', (action) => {
+        if (action === 'tradeAddWorn') this.dragCallbacks.onDropEquippedToTrade?.(equipped.slot);
+      });
+    }
 
     // FAITHFUL.525 — right-click an equipped slot to surface the
     // item context menu with "Unequip" at the top. Mirrors the
@@ -19362,6 +19415,15 @@ export class GameUI {
 
     this.dblClick.bind(cell, () => `pack:${item.id}`, () => {
       this.dragCallbacks.onUseObject?.(item.id);
+    }, this.quickMoveHeld);
+    // Ctrl+click quick move (dreamweave/input/quickMove.ts): the item goes where the open panel would take a drag.
+    this.bindQuickMoveClick(cell, () => (this.selectedPackSlot === 0 ? 'pack' : 'sidePackItem'), (action) => {
+      if (action === 'sellListAdd') {
+        this.selectForWholeStackDrop(item);
+        this.acceptVendorSellDrag(this.vendorDragItemOf(item));
+      } else if (action === 'tradeAdd') {
+        this.dragCallbacks.onDropToTrade?.(item.id);
+      }
     });
 
     // VISUAL.item-right-click-examine — retail has no item menu: a
@@ -20681,7 +20743,9 @@ export class GameUI {
           // OPENS by a single click on its cell in m_containerList (above);
           // the earlier "double-click opens it" premise had no retail source.
           this.containerCallbacks.onTakeItem?.(item.guid);
-        });
+        }, this.quickMoveHeld);
+        // Ctrl+click quick move: hooked now, the container actions are wired in a later PR (none here).
+        this.bindQuickMoveClick(cell, () => 'containerItem', () => {});
 
         // RECON.inventory-grid-dat-cells.b.a — ItemList_BeginDrag @ 004e32d0
         // on the ground container's m_itemList (not a vendor / salvage /
@@ -31649,7 +31713,7 @@ export class GameUI {
     if (show) {
       // Enhanced map lives in its own store: seed it first so the Reset baseline already holds its value.
       if (isDreamWeave()) this.optionsSettings[MAP_OPTION_KEY] = isEnhancedMapEnabled();
-      if (isDreamWeave()) { const co = readCombatOverlayToggles(); this.optionsSettings[DEBUFF_ICONS_OPTION_KEY] = co.debuffIcons; this.optionsSettings[COMBAT_TEXT_OPTION_KEY] = co.combatText; }
+      if (isDreamWeave()) { const co = readCombatOverlayToggles(); this.optionsSettings[DEBUFF_ICONS_OPTION_KEY] = co.debuffIcons; this.optionsSettings[COMBAT_TEXT_OPTION_KEY] = co.combatText; this.optionsSettings[QUICK_MOVE_OPTION_KEY] = readQuickMoveEnabled(); }
       // VISUAL.24 — capture the baseline for the footer "Reset" button.
       this.optionsSnapshot = { ...this.optionsSettings };
       this.gfxSnapshotChosen = this.gfxUiOn() ? this.gfxController!.get().chosen : null;
@@ -32211,6 +32275,9 @@ export class GameUI {
         this.optionsSettings[COMBAT_TEXT_OPTION_KEY] = co.combatText;
         this.addToggleRow(content, DEBUFF_ICONS_OPTION_LABEL, DEBUFF_ICONS_OPTION_KEY, (on) => setDebuffIconsEnabled(on));
         this.addToggleRow(content, COMBAT_TEXT_OPTION_LABEL, COMBAT_TEXT_OPTION_KEY, (on) => setCombatTextEnabled(on));
+        // Ctrl+click quick move: own store (dreamweave/input/quickMoveSettings.ts), not in the shared save.
+        this.optionsSettings[QUICK_MOVE_OPTION_KEY] = readQuickMoveEnabled();
+        this.addToggleRow(content, QUICK_MOVE_OPTION_LABEL, QUICK_MOVE_OPTION_KEY, (on) => setQuickMoveEnabled(on));
       }
       content.appendChild(this.buildOptionsSeparator()); // InitOptions' closing AddSeperator
     }
@@ -32376,7 +32443,7 @@ export class GameUI {
     const defaults: Record<string, boolean | number | string> = {
       ...GameUI.OPTIONS_DEFAULTS, ...rules.optionDefaults, ...rules.configDefaultsValues,
       [DECAL_PLUGINS_OPTION_KEY]: rules.decalPlugins,
-      ...(isDreamWeave() ? { [MAP_OPTION_KEY]: true, [DEBUFF_ICONS_OPTION_KEY]: true, [COMBAT_TEXT_OPTION_KEY]: true } : {}), // Enhanced map and combat overlays default ON
+      ...(isDreamWeave() ? { [MAP_OPTION_KEY]: true, [DEBUFF_ICONS_OPTION_KEY]: true, [COMBAT_TEXT_OPTION_KEY]: true, [QUICK_MOVE_OPTION_KEY]: true } : {}), // Enhanced map, combat overlays and quick move default ON
     };
     for (const k of rules.configDefaultsKeep) {
       if (this.optionsSettings[k] !== undefined) defaults[k] = this.optionsSettings[k];
@@ -32425,6 +32492,7 @@ export class GameUI {
     if (isDreamWeave() && MAP_OPTION_KEY in target) setEnhancedMapEnabled(!!this.optionsSettings[MAP_OPTION_KEY]);
     if (isDreamWeave() && DEBUFF_ICONS_OPTION_KEY in target) setDebuffIconsEnabled(!!this.optionsSettings[DEBUFF_ICONS_OPTION_KEY]);
     if (isDreamWeave() && COMBAT_TEXT_OPTION_KEY in target) setCombatTextEnabled(!!this.optionsSettings[COMBAT_TEXT_OPTION_KEY]);
+    if (isDreamWeave() && QUICK_MOVE_OPTION_KEY in target) setQuickMoveEnabled(!!this.optionsSettings[QUICK_MOVE_OPTION_KEY]);
     this.saveOptionsSettings();
     // Only re-render the page while the panel is open: Reset/Defaults live
     // in its footer, but probes call this with the panel closed and an
@@ -33049,7 +33117,7 @@ export class GameUI {
   ): void {
     try {
       // Enable Decal Plugins is kept per era (automation/DecalPlugins.ts), not in this every-era blob.
-      const { [DECAL_PLUGINS_OPTION_KEY]: _perEra, [TIPS_OPTION_KEY]: _tips, [MAP_OPTION_KEY]: _map, [DEBUFF_ICONS_OPTION_KEY]: _debuff, [COMBAT_TEXT_OPTION_KEY]: _ctext, ...shared } = settings;
+      const { [DECAL_PLUGINS_OPTION_KEY]: _perEra, [TIPS_OPTION_KEY]: _tips, [MAP_OPTION_KEY]: _map, [DEBUFF_ICONS_OPTION_KEY]: _debuff, [COMBAT_TEXT_OPTION_KEY]: _ctext, [QUICK_MOVE_OPTION_KEY]: _quickMove, ...shared } = settings;
       // BUG.ac1999-environment-detail-default — so are the era-defaulted keys (ui/EraOptionPrefs.ts):
       // the blob keeps only what an earlier build wrote for them, for an era not yet visited. A page
       // that never learned its era (tools, a GameUI before setOptionsEra) keeps them here as before.
@@ -35444,6 +35512,16 @@ export class GameUI {
           const stack = this.vendorShopStack(it) ?? 0;
           this.vendorCallbacks.onBuy?.(it.guid, stack < 2 ? 1 : shopSplit(it));
         },
+        // Ctrl+click on a ware: select it (so the split is the shop stack's), then the Buy button's path.
+        quickMove: {
+          source: 'shopWare',
+          run: (action, it) => {
+            if (action !== 'buyNow' || !it.guid) return;
+            this.seedVendorSelection(it, true);
+            this.vendorBuyNow(it);
+            this.renderVendorPanel();
+          },
+        },
       });
 
     // Buy (732,4): buy the selected merchandise immediately
@@ -35451,14 +35529,7 @@ export class GameUI {
     // Buying-tab list with the current split amount.
     handle.setInteractive(E.itemsBuy, () => {
       if (!selected?.guid) return;
-      // gmVendorUI::BuySingleItem @ 004c2820: an object stack < 2 buys 1,
-      // else GetObjectSplitSize; the money + slot pre-checks first.
-      const qty = (this.vendorShopStack(selected) ?? 0) < 2 ? 1 : shopSplit(selected);
-      const cost = this.vendorUnitCost(selected, qty);
-      const refusal = this.vendorBuyRefusal([{ item: selected, qty }], cost);
-      if (refusal) { this.displayErrorText(refusal); return; }
-      this.vendorCallbacks.onBuy?.(selected.guid, qty);
-      this.noteVendorSale(cost);
+      this.vendorBuyNow(selected);
     });
     handle.setInteractive(E.itemsAdd, () => {
       if (!selected?.guid) return;
@@ -35470,6 +35541,21 @@ export class GameUI {
       handle.setState(E.itemsBuy, 0xd);
       handle.setState(E.itemsAdd, 0xd);
     }
+  }
+
+  /**
+   * The Buy button's path for merchandise `it` (also ctrl+click quick move): gmVendorUI::BuySingleItem @ 004c2820:
+   * an object stack < 2 buys 1, else GetObjectSplitSize; the money + slot pre-checks first.
+   */
+  private vendorBuyNow(it: Parameters<GameUI['vendorUnitCost']>[0] & Parameters<GameUI['vendorBuyRefusal']>[0][number]['item'] & { guid?: number; maxStackSize?: number; descStackSize?: number }): void {
+    if (!it.guid) return;
+    const split = this.getObjectSplitSize({ guid: it.guid, stackSize: this.vendorShopStack(it) ?? 1 });
+    const qty = (this.vendorShopStack(it) ?? 0) < 2 ? 1 : split;
+    const cost = this.vendorUnitCost(it, qty);
+    const refusal = this.vendorBuyRefusal([{ item: it, qty }], cost);
+    if (refusal) { this.displayErrorText(refusal); return; }
+    this.vendorCallbacks.onBuy?.(it.guid, qty);
+    this.noteVendorSale(cost);
   }
 
   /**
@@ -35525,6 +35611,14 @@ export class GameUI {
     // buy-list entry that is ACCWeenieObject::selectedID.
     const buySel = this.containerSelectedGuid();
     const selBuyIdx = buySel !== 0 ? entries.findIndex(x => x.entry.guid === buySel) : -1;
+    // HandleMousePresses: buy list → "Removing %s from shopping list", RemoveProfileFromList(m_buyList, id, 1).
+    const onBuyRemove = (it: { name: string; pluralName?: string }, idx: number): void => {
+      const x = entries[idx];
+      if (!x) return;
+      this.displayErrorText(vendorRemovingFromListText(getAppropriateName(it.name, it.pluralName, x.entry.qty)));
+      d.buyList.splice(d.buyList.indexOf(x.entry), 1);
+      this.renderVendorPanel();
+    };
     this.renderVendorItemStrip(handle, E.buyList, E.buyScroll,
       entries.map(x => ({ ...x.item, stackSize: x.entry.qty })),
       (_it, idx) => idx === selBuyIdx,
@@ -35539,13 +35633,9 @@ export class GameUI {
         onExamine: (it) => { this.seedVendorSelection(it, true); this.onExamineObject?.(it.guid ?? 0); },
         // HandleMousePresses: buy list → "Removing %s from shopping list",
         // RemoveProfileFromList(m_buyList, id, 1).
-        onDoubleClick: (it, idx) => {
-          const x = entries[idx];
-          if (!x) return;
-          this.displayErrorText(vendorRemovingFromListText(getAppropriateName(it.name, it.pluralName, x.entry.qty)));
-          d.buyList.splice(d.buyList.indexOf(x.entry), 1);
-          this.renderVendorPanel();
-        },
+        onDoubleClick: onBuyRemove,
+        // Ctrl+click on an entry: the double-click's removal.
+        quickMove: { source: 'buyListEntry', run: (action, it, idx) => { if (action === 'listRemove') onBuyRemove(it, idx); } },
       });
 
     const sendBuy = (list: Array<{ guid: number; amount: number }>): void => {
@@ -35648,6 +35738,14 @@ export class GameUI {
     // entry that is ACCWeenieObject::selectedID (picked here or in a pack).
     const sellSel = this.containerSelectedGuid();
     const selSellIdx = sellSel !== 0 ? entries.findIndex(x => x.entry.guid === sellSel) : -1;
+    // HandleMousePresses: sell list → the same notice, VendorItemSetSellState(id, 0) and RemoveProfileFromList(m_sellList, id, -1).
+    const onSellRemove = (it: { name: string; pluralName?: string }, idx: number): void => {
+      const x = entries[idx];
+      if (!x) return;
+      this.displayErrorText(vendorRemovingFromListText(getAppropriateName(it.name, it.pluralName, x.entry.qty)));
+      d.sellList.splice(d.sellList.indexOf(x.entry), 1);
+      this.renderVendorPanel();
+    };
     this.renderVendorItemStrip(handle, E.sellList, E.sellScroll,
       entries.map(x => ({ ...x.item, stackSize: x.entry.qty })),
       (_it, idx) => idx === selSellIdx,
@@ -35664,13 +35762,9 @@ export class GameUI {
         onExamine: (it) => { this.seedVendorSelection(it, false); this.onExamineObject?.(it.guid ?? 0); },
         // HandleMousePresses: sell list → the same notice, VendorItemSetSellState(id, 0)
         // and RemoveProfileFromList(m_sellList, id, -1).
-        onDoubleClick: (it, idx) => {
-          const x = entries[idx];
-          if (!x) return;
-          this.displayErrorText(vendorRemovingFromListText(getAppropriateName(it.name, it.pluralName, x.entry.qty)));
-          d.sellList.splice(d.sellList.indexOf(x.entry), 1);
-          this.renderVendorPanel();
-        },
+        onDoubleClick: onSellRemove,
+        // Ctrl+click on an entry: the double-click's removal.
+        quickMove: { source: 'sellListEntry', run: (action, it, idx) => { if (action === 'listRemove') onSellRemove(it, idx); } },
         onDragStart: (it, idx) => {
           const x = entries[idx];
           if (x) this.beginSellListDrag(x.entry.guid);
@@ -35791,6 +35885,8 @@ export class GameUI {
       onDragStart?: (item: (typeof items)[number], idx: number) => void;
       /** The cell's hover text, or null for none (vendorHoverText). */
       hoverText?: (item: (typeof items)[number], idx: number) => string | null;
+      /** Ctrl+click quick move: what this strip's cells are, and what to do with the resolved action. */
+      quickMove?: { source: QuickMoveSource; run: (action: QuickMoveAction, item: (typeof items)[number], idx: number) => void };
     },
   ): void {
     const listEl = handle.elements.get(listElId);
@@ -35881,9 +35977,15 @@ export class GameUI {
       const idx = i;
       const hover = gestures?.hoverText?.(item, idx);
       if (hover) this.tagHudTooltip(cell, hover);
-      cell.addEventListener('click', () => {
+      cell.addEventListener('click', (e) => {
         // An armed target mode runs on the cell's object instead (message 7).
         if (item.guid !== undefined && this.itemListTargetedClick(item.guid)) return;
+        // Ctrl+click quick move: the resolved action replaces the plain select.
+        const qm = gestures?.quickMove;
+        if (qm && this.quickMoveOn(e)) {
+          const action = resolveQuickMove(qm.source, this.quickMovePanels());
+          if (action !== 'none') { qm.run(action, item, idx); return; }
+        }
         onSelect(item, idx);
       });
       if (gestures?.onExamine) {
@@ -35896,7 +35998,7 @@ export class GameUI {
       }
       if (gestures?.onDoubleClick) {
         const onDoubleClick = gestures.onDoubleClick;
-        this.dblClick.bind(cell, () => `vendorlist:${listElId}:${idx}:${item.guid ?? 0}`, () => onDoubleClick(item, idx));
+        this.dblClick.bind(cell, () => `vendorlist:${listElId}:${idx}:${item.guid ?? 0}`, () => onDoubleClick(item, idx), this.quickMoveHeld);
       }
       if (gestures?.onDragStart) {
         const onDragStart = gestures.onDragStart;
