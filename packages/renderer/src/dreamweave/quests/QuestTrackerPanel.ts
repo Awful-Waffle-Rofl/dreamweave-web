@@ -65,6 +65,7 @@ ${r} .dwqt-step.dwqt-done .dwqt-text{opacity:.55;text-decoration:line-through}
 ${r} .dwqt-step.dwqt-done .dwqt-mark{color:#7fc47f}
 ${r} .dwqt-step.dwqt-current .dwqt-text{color:#e4cc83;font-weight:600}
 ${r} .dwqt-step.dwqt-current .dwqt-mark{color:#e4cc83}
+${r} .dwqt-stamp{flex:none;color:#e4cc83;font-size:.9em;line-height:inherit}
 ${r} .dwqt-step.dwqt-hidden .dwqt-text{opacity:.5}
 ${r} .dwqt-tag{color:#b9ae8a;font-size:11px}
 ${r} .dwqt-note{color:#b9ae8a;font-size:12px}
@@ -368,6 +369,7 @@ export class QuestTrackerPanel {
     const mark = this.el('span', 'dwqt-mark', r.mark === 'done' ? 'x' : r.mark === 'current' ? '>' : r.mark === 'hidden' ? '-' : 'o');
     const text = this.el('span', 'dwqt-text', r.text);
     row.append(mark, text);
+    if (r.earnsStamp && r.mark !== 'done') row.appendChild(this.stampIcon());
     if (r.optional) row.appendChild(this.el('span', 'dwqt-tag', 'optional'));
     if (r.manual) row.appendChild(this.el('span', 'dwqt-tag', 'manual'));
     if (r.counterText) row.appendChild(this.el('span', 'dwqt-count', r.counterText));
@@ -382,6 +384,24 @@ export class QuestTrackerPanel {
       row.appendChild(b);
     }
     return row;
+  }
+
+  /** A small gold stamp icon: icon only, labelled for assistive tech and hover. */
+  private stampIcon(): HTMLElement {
+    const s = this.el('span', 'dwqt-stamp');
+    s.title = 'Earns a quest stamp';
+    s.setAttribute('role', 'img');
+    s.setAttribute('aria-label', 'Earns a quest stamp');
+    const NS = 'http://www.w3.org/2000/svg';
+    const svg = this.doc.createElementNS(NS, 'svg');
+    for (const [k, v] of [['viewBox', '0 0 12 12'], ['width', '11'], ['height', '11'], ['aria-hidden', 'true']]) svg.setAttribute(k, v);
+    const r = this.doc.createElementNS(NS, 'rect'); // a perforated postage-stamp outline
+    for (const [k, v] of [['x', '1.5'], ['y', '1.5'], ['width', '9'], ['height', '9'], ['fill', 'none'], ['stroke', 'currentColor'], ['stroke-width', '1.4'], ['stroke-dasharray', '1.6 1.2']]) r.setAttribute(k, v);
+    const c = this.doc.createElementNS(NS, 'circle'); // the seal dot
+    for (const [k, v] of [['cx', '6'], ['cy', '6'], ['r', '2'], ['fill', 'currentColor']]) c.setAttribute(k, v);
+    svg.append(r, c);
+    s.appendChild(svg);
+    return s;
   }
 
   private buttons(defs: Array<[string, () => void, boolean?]>): HTMLElement {

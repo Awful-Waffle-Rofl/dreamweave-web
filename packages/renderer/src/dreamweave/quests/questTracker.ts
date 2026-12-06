@@ -67,6 +67,8 @@ export interface TrackerStep {
   markable: boolean;
   /** Step flags bit5: the step is done because the player marked it, so op 7 (UnmarkStep) may be offered. Never set on a Hidden step. */
   marked: boolean;
+  /** Step flags bit6: finishing this step earns a quest stamp. Never set on a Hidden step. */
+  earnsStamp: boolean;
   /** Present only when the Counter flag was set. */
   counter: { have: number; need: number } | null;
   /** Unsigned 32-bit wcid; present only when the Npc flag was set. */
@@ -284,7 +286,7 @@ function parseTracker(dv: DataView, bytes: Uint8Array, count: number, serverNowU
     const hidden = state === 'hidden';
     steps.push({
       state, optional: (flags & 2) !== 0, manual: (flags & 4) !== 0,
-      markable: !hidden && (flags & 16) !== 0, marked: !hidden && (flags & 32) !== 0,
+      markable: !hidden && (flags & 16) !== 0, marked: !hidden && (flags & 32) !== 0, earnsStamp: !hidden && (flags & 64) !== 0,
       counter: hidden ? null : counter, npcWcid: hidden ? null : npcWcid, text: hidden ? '' : text,
     });
     pos = sp.end;
