@@ -4,6 +4,7 @@
  * with `renderItemPopover`. Dev only: nothing imports this file.
  */
 import { FIXTURES, fixtureByName, fixtureModel } from '../../../../../../../tests/_harness/itemPopoverFixtures.js';
+import { WORST_CASE_LAUNCHER } from '../../../../../../../tests/_harness/itemPopoverViewFixtures.js';
 import { refreshItemPopoverFade, renderItemPopover, type PopoverViewOptions } from '../popoverView.js';
 import type { PopoverAdditions, PopoverModel } from '../popoverModel.js';
 
@@ -26,8 +27,10 @@ add('sword-additions', 'melee sword + tag numbers + requirement status', fixture
 add('sword-expanded', 'melee sword, expanded (Shift)', fixtureModel(sword, extra).model, { expanded: true });
 add('caster-expanded', 'caster, expanded (Shift)', fixtureModel(fixtureByName('caster')).model, { expanded: true });
 add('armor-capped', 'armor, height capped at 380 px', fixtureModel(fixtureByName('armor with protections and buffs')).model, { maxHeight: 380 });
+add('launcher-worst-case', 'worst-case launcher headline (one line at 300 px)', fixtureModel(WORST_CASE_LAUNCHER).model);
 add('loading', 'loading', 'loading', { title: 'Steel Sword of Vigor' });
-add('failed', 'failed', 'failed', { title: 'Steel Sword of Vigor' });
+add('failed', 'failed (header only)', 'failed', { title: 'Steel Sword of Vigor' });
+add('failed-hint', 'failed with the footer hint', 'failed', { title: 'Steel Sword of Vigor', hint: 'Right-click to examine' });
 
 const grid = document.getElementById('grid') as HTMLElement;
 // `?only=<id>` draws one entry (the screenshot script uses it); `?list` prints the ids.
