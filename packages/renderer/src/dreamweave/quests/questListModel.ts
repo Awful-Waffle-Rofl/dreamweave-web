@@ -13,6 +13,7 @@ export const GROUP_LABELS: Readonly<Record<GroupId, string>> = {
   progress: 'In progress', notStarted: 'Not started', repeatable: 'Complete · repeatable', complete: 'Complete',
 };
 export const LIST_LOADING_TEXT = 'Loading quests...';
+export const LIST_STALLED_TEXT = 'Still loading - the server is busy';
 export const LIST_EMPTY_TEXT = 'No quests to show.';
 
 export interface ListPrefs { tab: ListTab; hideAbove: boolean }
@@ -73,6 +74,8 @@ export function matchesSearch(title: string, search: string): boolean {
 }
 
 export function groupOf(e: LogEntry): GroupId {
+  // A v1 server sends kind 'unknown': only a completed quest with a cooldown is known to repeat; the rest count as done.
+  if (e.complete && e.kind === 'unknown') return e.cooldown || e.availableAtUnix > 0 ? 'repeatable' : 'complete';
   if (e.complete) return e.maxSolvesReached || e.kind === 'once' ? 'complete' : 'repeatable';
   return e.started ? 'progress' : 'notStarted';
 }

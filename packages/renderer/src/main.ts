@@ -23122,7 +23122,7 @@ async function main() {
           const qPin = activeQuestPin();
           if (questPinWatch.version !== questMapSig) { questMapSig = questPinWatch.version; questMapPinNow = questMapPin(qPin); refreshMapPins(); }
           questTrackerPanel.update(qNow, qRev, () => buildTrackerView(questTrackerStore.tracker, questTrackerStore.disabled, Date.now()));
-          questLogPanel.update(qNow, qRev, () => buildLogView(questTrackerStore.log, Date.now(), questTrackerStore.tracker ? (questTrackerStore.tracker.quest.hasQuest ? questTrackerStore.tracker.quest.questId : '') : undefined), questTrackerStore.disabled, questListSource);
+          questLogPanel.update(qNow, qRev, () => buildLogView(questTrackerStore.log, Date.now(), questTrackerStore.tracker ? (questTrackerStore.tracker.quest.hasQuest ? questTrackerStore.tracker.quest.questId : '') : undefined), questTrackerStore.disabled, questListSource, questTrackerStore.listStalled);
         }
         if (squareViewRadius !== null) {
           // The weapon ring (a missing profile is appraised once, silently) and, in a dungeon, its map under the dots. Both read
