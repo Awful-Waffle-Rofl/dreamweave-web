@@ -39,4 +39,14 @@ Everything else (no panel open, a side-pack item, a selected NPC or player) fall
 - Options toggle "Ctrl+click quick move", default ON, browser-local, following
   `dreamweave/combat/combatOverlaySettings.ts`.
 - Rows 8-9: ACE walks the player to the container and plays a pickup motion for each item
-  (ACE `Player_Inventory.cs:1231-1279`). Accepted by the owner; no client-side batching or queueing is added.
+  (ACE `Player_Inventory.cs:1231-1279`), and while a pickup is in progress it accepts at most one queued
+  PutItemInContainer, only in the pickup's Return phase; any other is answered with WeenieError YoureTooBusy plus
+  InventoryServerSaveFailed (`Player_Inventory.cs:1019-1029`). So container quick moves go through a client-side FIFO
+  queue (`dreamweave/input/quickMoveQueue.ts`, pure, injected clock and send):
+  - the first quick move is sent at once; further ctrl+clicks while one is in flight are queued, and a guid already
+    queued or in flight is skipped;
+  - the next is sent when the in-flight item settles: the client's inventory update for that guid
+    (`GameUI.itemRequestAnswered`: ServerSaysMoveItem, -Remove, -SetStackSize, a delete) or a failure
+    (`InventoryServerSaveFailed` for that guid);
+  - a safety timeout of 5 s per in-flight move advances the queue, so a lost answer never stalls it;
+  - the queue is cleared when the container closes, the player moves out of range, or another container is shown.

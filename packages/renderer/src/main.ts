@@ -13990,6 +13990,7 @@ async function main() {
         ));
         // ServerSaysAttemptFailed @ 0058eae0 opens with the waiting clear on the object it ran on.
         if (attempt.objectId) gameUI.itemRequestAnswered(attempt.objectId);
+        gameUI.quickMoveFailed(data.itemGuid); // ctrl+click quick move queue: the next queued move may go
         let errText = data.errorType ? weenieErrorText(data.errorType) : null;
         // FAITHFUL.558 — a sink text carrying the `_` item-name placeholder
         // (ACE Player_Inventory.cs:1391 sends AttunedItem for a dropped

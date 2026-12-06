@@ -77,6 +77,7 @@ import {
   COMBAT_TEXT_OPTION_KEY, COMBAT_TEXT_OPTION_LABEL,
 } from '../dreamweave/combat/combatOverlaySettings.js';
 import { resolveQuickMove, quickMoveModifierHeld, type QuickMoveAction, type QuickMovePanels, type QuickMoveSource } from '../dreamweave/input/quickMove.js';
+import { QuickMoveQueue, realQuickMoveSchedule } from '../dreamweave/input/quickMoveQueue.js';
 import { readQuickMoveEnabled, setQuickMoveEnabled, QUICK_MOVE_OPTION_KEY, QUICK_MOVE_OPTION_LABEL } from '../dreamweave/input/quickMoveSettings.js';
 import { isEnhancedMapEnabled, setEnhancedMapEnabled, enhancedMapActive, onEnhancedMapChange, MAP_OPTION_KEY, MAP_OPTION_LABEL } from '../dreamweave/map/enhancedMapSetting.js';
 import type { MapPin } from '../dreamweave/map/MapView.js';
@@ -17985,6 +17986,24 @@ export class GameUI {
     });
   }
 
+  /**
+   * Ctrl+click quick moves with an external container open (rows 8-9) go out one at a time: ACE answers a second
+   * request during a pickup with YoureTooBusy (dreamweave/input/quickMoveQueue.ts). Settled by itemRequestAnswered
+   * (ServerSaysMoveItem, -Remove, -AttemptFailed, a delete) and quickMoveFailed; cleared when the container closes.
+   */
+  private readonly quickMoveQueue = new QuickMoveQueue({
+    send: (job) => {
+      if (job.kind === 'take') this.containerCallbacks.onTakeItem?.(job.guid);
+      else this.containerCallbacks.onStoreItem?.(job.guid, 0);
+    },
+    schedule: realQuickMoveSchedule,
+  });
+
+  /** A server failure for `guid` (0x00A0 InventoryServerSaveFailed): the queued quick move after it may go. */
+  quickMoveFailed(guid: number): void {
+    this.quickMoveQueue.failed(guid);
+  }
+
   /** A double-click binding's veto: while the quick-move modifier is held the cell's own double-click (Use, Take) must not act. */
   private readonly quickMoveHeld = (e: Event): boolean => this.quickMoveOn(e);
 
@@ -18228,6 +18247,7 @@ export class GameUI {
    * list drops any pending copy of it.
    */
   itemRequestAnswered(guid: number): void {
+    this.quickMoveQueue.settled(guid);
     this.setItemWaiting(guid, false);
     this.endPendingInPack(guid);
     this.endPendingInContainer(guid);
@@ -19436,6 +19456,10 @@ export class GameUI {
       select();
       this.dragCallbacks.onRightClickItem?.(item.id);
     });
+    // Ctrl+click quick move (row 9): put the pack item into the open container, as a drop on its empty row space.
+    this.bindQuickMoveClick(cell, () => (this.selectedPackSlot === 0 ? 'pack' : 'sidePackItem'), (action) => {
+      if (action === 'containerStore') this.quickMoveQueue.enqueue({ kind: 'store', guid: item.id });
+    });
 
     // CORE.17.k.b.b.a.g — the item's tooltip is UIElement_UIItem::
     // UpdateTooltip's: "<stack> <plural name>" for a stack, the name
@@ -19688,6 +19712,7 @@ export class GameUI {
     owner: { name?: string; iconDid?: number; itemType?: number; uiEffects?: number; iconOverlayDid?: number; iconUnderlayDid?: number; itemsCapacity?: number } = {},
     nestedListCapacity = -1,
   ): void {
+    this.quickMoveQueue.clear();
     this.containerGuid = containerGuid;
     this.containerPendingItem = null;
     this.containerNestedListCapacity = nestedListCapacity;
@@ -19856,6 +19881,7 @@ export class GameUI {
   }
 
   private resetContainerState(): void {
+    this.quickMoveQueue.clear();
     this.containerGuid = 0;
     this.containerItems = [];
     this.containerPackGuids = [];
@@ -20744,8 +20770,10 @@ export class GameUI {
           // the earlier "double-click opens it" premise had no retail source.
           this.containerCallbacks.onTakeItem?.(item.guid);
         }, this.quickMoveHeld);
-        // Ctrl+click quick move: hooked now, the container actions are wired in a later PR (none here).
-        this.bindQuickMoveClick(cell, () => 'containerItem', () => {});
+        // Ctrl+click quick move (row 8): take the item into the pack, through the queue (one move in flight at a time).
+        this.bindQuickMoveClick(cell, () => 'containerItem', (action) => {
+          if (action === 'containerTake') this.quickMoveQueue.enqueue({ kind: 'take', guid: item.guid });
+        });
 
         // RECON.inventory-grid-dat-cells.b.a — ItemList_BeginDrag @ 004e32d0
         // on the ground container's m_itemList (not a vendor / salvage /
