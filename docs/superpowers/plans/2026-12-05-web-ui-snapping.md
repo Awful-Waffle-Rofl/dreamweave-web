@@ -243,7 +243,7 @@ const GOLDEN = '{"v":1,"windows":{"2":{"to":"8","edge":"top","align":"left"},"14
 expect(serializeUiLayout(parseUiLayout(GOLDEN)!)).toBe(GOLDEN);
 expect(parseUiLayout('nope')).toBeNull(); expect(parseUiLayout('{"v":2,"windows":{}}')).toBeNull();
 expect([...parseUiLayout('{"v":1,"windows":{"2":{"edge":"x"},"8":{"h":"left","dx":0}}}')!.windows.keys()]).toEqual([8]);
-expect(serializeUiLayout(defaultLayout())).toBe('{"v":1,"windows":{"8":{"h":"left","v":"bottom","dx":0,"dy":0},"9":{"h":"right","v":"bottom","dx":0,"dy":100},"12":{"h":"left","v":"top","dx":0,"dy":0},"14":{"h":"right","v":"top","dx":0,"dy":0}}}');
+expect(serializeUiLayout(defaultLayout())).toBe('{"v":1,"windows":{"8":{"h":"left","v":"bottom","dx":0,"dy":0},"9":{"to":"10","edge":"top","align":"right"},"10":{"h":"right","v":"bottom","dx":0,"dy":0},"12":{"h":"left","v":"top","dx":0,"dy":0},"14":{"h":"right","v":"top","dx":0,"dy":0}}}');
 // corner snap
 expect(detectSnap(14, { x: 868, y: 5, w: 150, h: 150 }, new Map(), S, L({}))).toEqual({ snap: { h: 'right', v: 'top', dx: 0, dy: 0 }, rect: { x: 874, y: 0, w: 150, h: 150 }, guides: [{ x: 1021, y: 0, w: 3, h: 768 }, { x: 0, y: 0, w: 1024, h: 3 }] });
 // 13 px = no snap
@@ -364,7 +364,7 @@ Behaviour:
 - `teardown` clears all state.
 
 - [ ] Failing tests use a fake deps object that records calls (S = 1024x768):
-  - `onLayoutLoaded(null)` with `fallback(14) = {x:867,y:0}` and rects `{14:{867,0,150,150}}`, and no fallback for 8. Saved JSON = `{"v":1,"windows":{"8":{"h":"left","v":"bottom","dx":0,"dy":0},"9":{"h":"right","v":"bottom","dx":0,"dy":100},"12":{"h":"left","v":"top","dx":0,"dy":0},"14":{"h":"right","v":"top","dx":7,"dy":0}}}`.
+  - `onLayoutLoaded(null)` with `fallback(14) = {x:867,y:0}` and rects `{14:{867,0,150,150}}`, and no fallback for 8. Saved JSON = `{"v":1,"windows":{"8":{"h":"left","v":"bottom","dx":0,"dy":0},"9":{"to":"10","edge":"top","align":"right"},"10":{"h":"right","v":"bottom","dx":0,"dy":0},"12":{"h":"left","v":"top","dx":0,"dy":0},"14":{"h":"right","v":"top","dx":7,"dy":0}}}`.
   - Drop of leader 8 at `{0,600,410,100}` with follower 2 `{to:8,edge:'top',align:'left'}` (2 at 300x100). `applyPositions` receives `{2:{x:0,y:500}}`.
   - Drop with `altKey=true` on a snapped 14 deletes 14 from the next saved JSON.
   - **Review Focus 2 (`load after drop keeps the session drop`):** drop 14 at `{100,300,150,150}` (unsnapped), then `onLayoutLoaded(GOLDEN with 14 right/top)`. `placeFor(14,150,150)` returns null and the save carries no `"14"`.

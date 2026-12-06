@@ -27,6 +27,7 @@
  */
 import type { CharacterSlot, Session } from './state.js';
 import type { WorldSession } from '../worldSession.js';
+import { isNeverPlayed } from '../select/summaries.js';
 
 /**
  * The hand-off's player-facing text (re-exported by copy.ts, the index of every front door string). It lives here so
@@ -55,13 +56,12 @@ export interface HandoffDoor {
 export interface HandoffLogin { username: string; password: string; guid: number; name: string }
 
 /**
- * True when the character the player pressed Play on has never entered the world: its summary says
- * `last_played_unix === null`. No summary (the list had none, or it does not carry this guid) is NOT first play, so an
+ * True when the character the player pressed Play on has never logged out of the world: its summary says
+ * `last_played_unix === null` (isNeverPlayed). No summary (the list had none, or it does not carry this guid) is NOT first play, so an
  * existing character never gets the new-character defaults by accident.
  */
 export function isFirstPlay(session: Readonly<Pick<Session, 'summaries'>>, guid: number): boolean {
-  const sum = session.summaries?.characters.find((c) => c.guid === guid);
-  return !!sum && sum.last_played_unix === null;
+  return isNeverPlayed(session.summaries?.characters.find((c) => c.guid === guid));
 }
 
 /** The engine's CharacterList slot, as main.ts builds it (id is the guid in decimal). */
