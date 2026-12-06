@@ -21,7 +21,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import {
-  BROWSER_FLAGS, chooseBrowser, parseDumpedDom, RESULT_ELEMENT_ID, runCheck,
+  BROWSER_FLAGS, chooseBrowser, extractDumpedText, RESULT_ELEMENT_ID, runCheck,
   type BrowserChoice, type GlslPageResult, type GlslProgramProvider,
 } from './lib/glsl-check.ts';
 import { WATER_PROVIDER } from './lib/glsl-check-water.ts';
@@ -30,11 +30,11 @@ import { OBJBATCH_PROVIDER } from './lib/glsl-check-objbatch.ts';
 /** Every program provider. A new Enhanced patch adds its own here. */
 export const PROVIDERS: readonly GlslProgramProvider[] = [WATER_PROVIDER, OBJBATCH_PROVIDER];
 
-function isWsl(): boolean {
+export function isWsl(): boolean {
   try { return /microsoft/i.test(readFileSync('/proc/version', 'utf8')); } catch { return false; }
 }
 
-function playwrightExecutable(): string | null {
+export function playwrightExecutable(): string | null {
   try {
     const require = createRequire(import.meta.url);
     const { chromium } = require('playwright') as { chromium: { executablePath(): string } };
@@ -49,7 +49,7 @@ function deadline(ms: number): { promise: Promise<never>; cancel: () => void } {
   return { promise, cancel: () => clearTimeout(timer) };
 }
 
-async function runPlaywright(html: string, timeoutMs: number): Promise<GlslPageResult> {
+async function runPlaywright(html: string, timeoutMs: number, resultId: string): Promise<string> {
   const require = createRequire(import.meta.url);
   const { chromium } = require('playwright') as typeof import('playwright');
   // Playwright closes its own browser on SIGINT/SIGTERM (its default handlers).
@@ -59,8 +59,8 @@ async function runPlaywright(html: string, timeoutMs: number): Promise<GlslPageR
     return await Promise.race([limit.promise, (async () => {
       const page = await browser.newPage();
       await page.setContent(html, { timeout: timeoutMs });
-      await page.waitForFunction((id) => (document.getElementById(id)?.textContent ?? '') !== '', RESULT_ELEMENT_ID, { timeout: timeoutMs });
-      return JSON.parse(await page.locator(`#${RESULT_ELEMENT_ID}`).textContent() ?? '') as GlslPageResult;
+      await page.waitForFunction((id) => (document.getElementById(id)?.textContent ?? '') !== '', resultId, { timeout: timeoutMs });
+      return (await page.locator(`#${resultId}`).textContent()) ?? '';
     })()]);
   } finally {
     limit.cancel();
@@ -101,7 +101,7 @@ export function killWindowsProcessesMatching(marker: string): Promise<number> {
  * acknowledges within about 30 ms, and `timeout` signals the whole process group, so the browser relay often closes
  * first and the signal lands while cleanup is already running: a synchronous cleanup is killed halfway.
  */
-async function runWindows(executable: string, html: string, timeoutMs: number): Promise<GlslPageResult> {
+async function runWindows(executable: string, html: string, timeoutMs: number, resultId: string): Promise<string> {
   const winTemp = interop('cmd.exe', ['/c', 'echo %TEMP%'], 'reading the Windows %TEMP%');
   const linuxTemp = interop('wslpath', ['-u', winTemp], 'translating %TEMP%');
   if (!linuxTemp.startsWith('/')) throw new Error(`glsl-check: %TEMP% translated to a non-absolute path '${linuxTemp}'`);
@@ -149,7 +149,7 @@ async function runWindows(executable: string, html: string, timeoutMs: number): 
       child.kill('SIGKILL');
       throw err;
     }
-    return parseDumpedDom(out);
+    return extractDumpedText(out, resultId);
   } finally {
     limit?.cancel();
     // Clean up BEFORE dropping the handlers, so a signal arriving now waits for this same cleanup instead of killing it.
@@ -159,8 +159,16 @@ async function runWindows(executable: string, html: string, timeoutMs: number): 
   }
 }
 
-function runPage(choice: Exclude<BrowserChoice, { kind: 'none' }>, html: string, timeoutMs: number): Promise<GlslPageResult> {
-  return choice.kind === 'playwright' ? runPlaywright(html, timeoutMs) : runWindows(choice.executable, html, timeoutMs);
+/**
+ * Load `html` in the chosen headless browser and answer the text the page wrote into `<pre id="resultId">`. The page must be self-contained (an inline
+ * script); a page that never writes the element is a timeout (Playwright) or an empty-result error (Windows). tools/three-texonly-equivalence.ts reuses this.
+ */
+export function runResultPage(choice: Exclude<BrowserChoice, { kind: 'none' }>, html: string, timeoutMs: number, resultId: string): Promise<string> {
+  return choice.kind === 'playwright' ? runPlaywright(html, timeoutMs, resultId) : runWindows(choice.executable, html, timeoutMs, resultId);
+}
+
+async function runPage(choice: Exclude<BrowserChoice, { kind: 'none' }>, html: string, timeoutMs: number): Promise<GlslPageResult> {
+  return JSON.parse(await runResultPage(choice, html, timeoutMs, RESULT_ELEMENT_ID)) as GlslPageResult;
 }
 
 // Run only as a script, so the module stays safe to import.

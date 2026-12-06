@@ -15,30 +15,14 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Plugin } from 'vite';
+import { THREE_MODULE_ID_RE, after, applyAnchoredEdits, before, type Edit } from './three-anchors.ts';
+
+export { THREE_MODULE_ID_RE, type Edit };
 
 export const THREE_COUNTERS_ENV = 'ACJS_THREE_COUNTERS';
 
-/** The module the transform applies to (any path spelling; a Vite id may carry a `?query`). */
-export const THREE_MODULE_ID_RE = /[\\/]node_modules[\\/]three[\\/]build[\\/]three\.module\.js(?:\?.*)?$/;
-
 /** The marker the transform writes first into a transformed module (a second pass is refused). */
 export const THREE_COUNTERS_MARK = '/* three-counters: injected */';
-
-export interface Edit {
-  /** What the counter measures (also names the failure). */
-  name: string;
-  /** Exact text of three r186, one line (the hook goes on the same line). */
-  anchor: string;
-  /** How many times the anchor occurs in three.module.js. */
-  count: number;
-  /** The text that replaces the anchor; `n` is the 0-based occurrence index when count > 1. */
-  to: (n: number) => string;
-}
-
-/** `anchor` followed by a hook call, on the same line. */
-const after = (name: string, anchor: string, hook: string): Edit => ({ name, anchor, count: 1, to: () => `${anchor} ${hook}` });
-/** A hook call, then `anchor`, on the same line. */
-const before = (name: string, anchor: string, hook: string): Edit => ({ name, anchor, count: 1, to: () => `${hook} ${anchor}` });
 
 const UPLOAD = 'WebGLUniforms.upload( _gl, getUniformList( materialProperties ), m_uniforms, textures );';
 
@@ -82,33 +66,14 @@ export function threeCountersRuntime(): string {
   return runtimeCache;
 }
 
-function occurrences(code: string, anchor: string): number[] {
-  const at: number[] = [];
-  for (let i = code.indexOf(anchor); i >= 0; i = code.indexOf(anchor, i + anchor.length)) at.push(i);
-  return at;
-}
+const TRANSFORM = { tool: 'three-counters', editsFile: 'tools/lib/three-counters.ts', mark: THREE_COUNTERS_MARK } as const;
 
 /**
  * The transformed source of three.module.js. Throws when an anchor is missing or occurs a different number of times than expected (the message
  * names the counter and the anchor), or when `code` is already transformed. `runtime` defaults to the file next to this one.
  */
 export function injectThreeCounters(code: string, runtime: string = threeCountersRuntime(), edits: readonly Edit[] = EDITS): string {
-  if (code.includes(THREE_COUNTERS_MARK)) throw new Error('three-counters: the module is already transformed');
-  const found = edits.map((e) => ({ e, at: occurrences(code, e.anchor) }));
-  const bad = found.filter((f) => f.at.length !== f.e.count);
-  if (bad.length) {
-    throw new Error(`three-counters: ${bad.length} anchor(s) do not match this three build (an upgrade moved them; update EDITS in tools/lib/three-counters.ts):\n` +
-      bad.map((f) => `  ${f.e.name}: want ${f.e.count} occurrence(s), found ${f.at.length}: ${JSON.stringify(f.e.anchor)}`).join('\n'));
-  }
-  const patches: Array<{ at: number; len: number; to: string }> = [];
-  for (const { e, at } of found) at.forEach((i, n) => patches.push({ at: i, len: e.anchor.length, to: e.to(n) }));
-  patches.sort((a, b) => b.at - a.at);
-  for (let i = 1; i < patches.length; i++) {
-    if (patches[i].at + patches[i].len > patches[i - 1].at) throw new Error('three-counters: two anchors overlap');
-  }
-  let out = code;
-  for (const p of patches) out = out.slice(0, p.at) + p.to + out.slice(p.at + p.len);
-  return `${THREE_COUNTERS_MARK}${out}\n${runtime}\n`;
+  return applyAnchoredEdits(TRANSFORM, code, edits, runtime);
 }
 
 export function threeCountersEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
