@@ -37,7 +37,7 @@ const qpin = (over: Partial<TrackerPin> = {}): TrackerPin => ({
 });
 const quest = (over: Partial<TrackerQuest> = {}): TrackerQuest => ({
   hasQuest: true, exclusive: false, complete: false, cooldown: false, attributed: false, guideMissing: false, manualFinish: false, tier: 1, currentStep: 0,
-  availableAtUnix: 0, questId: 'q', title: 'Q', wikiUrl: '', attribution: '', ...over,
+  availableAtUnix: 0, questId: 'q', title: 'Q', wikiUrl: '', attribution: '', levelMin: 0, levelMax: 0, kind: 'unknown', reward: { status: 'unknown', random: false, varies: false, partial: false, lines: [] }, ...over,
 });
 const step = (over: Partial<TrackerStep> = {}): TrackerStep => ({ state: 'todo', optional: false, manual: false, markable: false, marked: false, earnsStamp: false, counter: null, npcWcid: null, text: 's', ...over });
 const tstate = (pin: TrackerPin | null, q: Partial<TrackerQuest> = {}, steps: TrackerStep[] = [step({ state: 'current' })]): TrackerState =>

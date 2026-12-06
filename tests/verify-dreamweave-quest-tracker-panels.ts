@@ -29,7 +29,7 @@ const SERVER_NOW = NOW_MS / 1000 + SKEW;
 function quest(over: Partial<TrackerQuest> = {}): TrackerQuest {
   return {
     hasQuest: true, exclusive: false, complete: false, cooldown: false, attributed: false, guideMissing: false, manualFinish: false, tier: 1,
-    currentStep: 0, availableAtUnix: 0, questId: 'Mite_Maze', title: 'Mite Maze', wikiUrl: 'https://wiki.example/Mite_Maze', attribution: '', ...over,
+    currentStep: 0, availableAtUnix: 0, questId: 'Mite_Maze', title: 'Mite Maze', wikiUrl: 'https://wiki.example/Mite_Maze', attribution: '', levelMin: 0, levelMax: 0, kind: 'unknown', reward: { status: 'unknown', random: false, varies: false, partial: false, lines: [] }, ...over,
   };
 }
 function step(over: Partial<TrackerStep> = {}): TrackerStep {
@@ -41,7 +41,7 @@ function tstate(q: Partial<TrackerQuest>, steps: TrackerStep[]): TrackerState {
 function entry(over: Partial<LogEntry> = {}): LogEntry {
   return {
     primary: false, started: false, complete: false, cooldown: false, exclusive: false, eligible: false, tier: 1,
-    levelMin: 0, levelMax: 0, availableAtUnix: 0, questId: 'q1', title: 'Quest One', ...over,
+    levelMin: 0, levelMax: 0, availableAtUnix: 0, questId: 'q1', title: 'Quest One', kind: 'unknown', maxSolvesReached: false, ...over,
   };
 }
 const lstate = (over: Partial<LogState> = {}): LogState => ({ page: 0, pages: 1, entries: [], serverNowUnix: SERVER_NOW, skewSec: SKEW, ...over });
