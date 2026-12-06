@@ -386,13 +386,21 @@ export class QuestTrackerPanel {
     return row;
   }
 
-  /** A small gold star: icon only, labelled for assistive tech and hover. */
+  /** A small gold stamp icon: icon only, labelled for assistive tech and hover. */
   private stampIcon(): HTMLElement {
     const s = this.el('span', 'dwqt-stamp');
     s.title = 'Earns a quest stamp';
     s.setAttribute('role', 'img');
     s.setAttribute('aria-label', 'Earns a quest stamp');
-    s.textContent = '\u2605'; // a star glyph, no markup
+    const NS = 'http://www.w3.org/2000/svg';
+    const svg = this.doc.createElementNS(NS, 'svg');
+    for (const [k, v] of [['viewBox', '0 0 12 12'], ['width', '11'], ['height', '11'], ['aria-hidden', 'true']]) svg.setAttribute(k, v);
+    const r = this.doc.createElementNS(NS, 'rect'); // a perforated postage-stamp outline
+    for (const [k, v] of [['x', '1.5'], ['y', '1.5'], ['width', '9'], ['height', '9'], ['fill', 'none'], ['stroke', 'currentColor'], ['stroke-width', '1.4'], ['stroke-dasharray', '1.6 1.2']]) r.setAttribute(k, v);
+    const c = this.doc.createElementNS(NS, 'circle'); // the seal dot
+    for (const [k, v] of [['cx', '6'], ['cy', '6'], ['r', '2'], ['fill', 'currentColor']]) c.setAttribute(k, v);
+    svg.append(r, c);
+    s.appendChild(svg);
     return s;
   }
 

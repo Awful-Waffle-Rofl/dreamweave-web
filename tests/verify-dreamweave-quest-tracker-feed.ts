@@ -357,6 +357,12 @@ describe('quest tracker v1: unknown tails and step flags', () => {
     const m = ok(trackerWith([], steps, [], 4)) as QuestTrackerTracker;
     expect(m.steps.map((x) => [x.earnsStamp, x.markable])).toEqual([[true, false], [true, true], [false, false], [false, false]]);
   });
+  it('step flag bit7 (128) alone is not EarnsStamp; 64|1|8 is, with the counter and npc still decoded', () => {
+    const steps = [...step(1, 128, [], 'e'), ...step(1, 64 | 1 | 8, [...u16(2), ...u16(5), ...u32(77)], 'f')];
+    const m = ok(trackerWith([], steps, [], 2)) as QuestTrackerTracker;
+    expect(m.steps[0].earnsStamp).toBe(false);
+    expect(m.steps[1]).toMatchObject({ earnsStamp: true, counter: { have: 2, need: 5 }, npcWcid: 77, text: 'f' });
+  });
   it('currentStep 0xFF is none, a tier above 3 reads as none, multi-byte text round-trips', () => {
     const body = [0x21, 9, 0xff, 0, ...u32(5), ...str('q'), ...str('T\u00e9\u20ac'), ...str(''), ...str('')];
     const m = ok(Uint8Array.from([...header(0, 0), ...block(body), ...u16(0)])) as QuestTrackerTracker;

@@ -358,7 +358,8 @@ describe('QuestTrackerPanel DOM', () => {
     const icon = rows[1].querySelector('.dwqt-stamp') as HTMLElement;
     expect(icon.getAttribute('aria-label')).toBe('Earns a quest stamp');
     expect(icon.title).toBe('Earns a quest stamp');
-    expect(icon.textContent).not.toMatch(/[A-Za-z]/);
+    expect(icon.textContent).toBe('');
+    expect(icon.querySelector('svg rect')).not.toBeNull();
     expect(root()!.querySelectorAll('.dwqt-step.dwqt-current').length).toBe(2);
     expect([...root()!.querySelectorAll('.dwqt-step.dwqt-current .dwqt-mark')].map((m) => m.textContent)).toEqual(['>', '>']);
   });
