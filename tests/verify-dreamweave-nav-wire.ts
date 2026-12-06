@@ -119,8 +119,9 @@ describe('nav v1: parse edge cases', () => {
     expect(!u.ok && u.error.reason).toBe('utf8');
   });
   it('parse_readsLabelsAsUtf8', () => {
-    const r = parseNavRoute(Uint8Array.from([...header(0, 1), ...entry(entryBody('Café \u{1F600}'))]));
-    expect(r.ok && r.msg.steps[0].label).toBe('Café \u{1F600}');
+    const CAFE = `Caf${String.fromCharCode(0xe9)} ${String.fromCodePoint(0x1f600)}`;
+    const r = parseNavRoute(Uint8Array.from([...header(0, 1), ...entry(entryBody(CAFE))]));
+    expect(r.ok && r.msg.steps[0].label).toBe(CAFE);
   });
 });
 
