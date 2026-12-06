@@ -10,7 +10,14 @@ export const SNAP_THRESHOLD_PX = 12;
 export const GUIDE_PX = 3;
 export const LAYOUT_VERSION = 1;
 export const LAYOUT_MAX_BYTES = 8192;
-export const SNAPPABLE_WINDOW_IDS: readonly number[] = [2, 3, 4, 5, 8, 9, 10, 11, 12, 13, 14, 15, 17, 22];
+/** The Quests & Pins window: docked directly above the chat by default. */
+export const QUESTS_PINS_WINDOW_ID = 21;
+/**
+ * Windows added to the snap set after layouts were first saved: a saved layout with no entry for one of them (and no stored
+ * position of its own) gets its default dock when it loads, so existing characters see the new window where new ones do.
+ */
+export const LATE_DEFAULT_DOCK_IDS: readonly number[] = [QUESTS_PINS_WINDOW_ID];
+export const SNAPPABLE_WINDOW_IDS: readonly number[] = [2, 3, 4, 5, 8, 9, 10, 11, 12, 13, 14, 15, 17, 21, 22];
 /** Window 9 is never a follow leader; a stored `to: 9` resolves as a missing leader. */
 export const NON_LEADER_WINDOW_IDS: readonly number[] = [9];
 
@@ -129,6 +136,7 @@ export function defaultLayout(): UiLayout {
       [10, { h: 'right', v: 'bottom', dx: 0, dy: 0 }],
       [12, { h: 'left', v: 'top', dx: 0, dy: 0 }],
       [14, { h: 'right', v: 'top', dx: 0, dy: 0 }],
+      [QUESTS_PINS_WINDOW_ID, { to: 8, edge: 'top', align: 'left' }],
     ]),
   };
 }

@@ -4,7 +4,7 @@
  * through SnapControllerDeps. Session intents win over a layout that arrives after them.
  */
 import {
-  SNAPPABLE_WINDOW_IDS, defaultLayout, deriveFromPositions, detectSnap, convertOrphans, isFollow,
+  LATE_DEFAULT_DOCK_IDS, SNAPPABLE_WINDOW_IDS, defaultLayout, deriveFromPositions, detectSnap, convertOrphans, isFollow,
   parseUiLayout, resolveLayout, serializeUiLayout, wouldLoop,
   type Rect, type Screen, type UiLayout, type WindowSnap,
 } from './snapModel.ts';
@@ -98,6 +98,14 @@ export class SnapController implements WindowSnapHooks {
     let mustSave = false;
     if (parsed) {
       base = { windows: new Map(parsed.windows) };
+      // A layout saved before a window joined the snap set: that window docks where the default layout puts it, unless the
+      // player already placed it (a stored position) or dropped it this session. Held in memory only: the next save carries it,
+      // and until then every load derives the same answer from the same stored state, so nothing is written just for this.
+      const defaults = defaultLayout();
+      for (const id of LATE_DEFAULT_DOCK_IDS) {
+        const d = defaults.windows.get(id);
+        if (d && !base.windows.has(id) && !this.touched.has(id) && !this.deps.fallback(id)) { base.windows.set(id, d); }
+      }
     } else {
       const rects = this.deps.rects();
       const withFallback = new Map<number, Rect>();
