@@ -21,6 +21,7 @@ import { AnimationHookType, type AnimationHook } from '@ac/dat-parser/file-types
 import {
   AnimationPlayer,
   interpolateFrames,
+  setPoseBlend,
   slerp,
 } from '@ac/renderer/animation/AnimationPlayer.js';
 import { MotionManager } from '@ac/renderer/animation/MotionManager.js';
@@ -165,14 +166,20 @@ describe.skipIf(!hasPortalDat)('Phase 15 — Animation Playback', () => {
         }
         if (!differs) continue;
 
-        const player = new AnimationPlayer();
-        player.play(anim, 0, -1, 30);
-        player.update(0.5 / 30);
-        const tMid = player.getPartTransforms();
-        for (let p = 0; p < f0.length; p++) expect(tMid[p]).toEqual(f0[p]);
-        player.update(0.5 / 30 + 1e-6);
-        const t1 = player.getPartTransforms();
-        for (let p = 0; p < f1.length; p++) expect(t1[p]).toEqual(f1[p]);
+        // The keyframe pose blend (tests/verify-anim-pose-blend.ts) is a presentation layer over this; off it is retail's whole keyframe.
+        setPoseBlend(false);
+        try {
+          const player = new AnimationPlayer();
+          player.play(anim, 0, -1, 30);
+          player.update(0.5 / 30);
+          const tMid = player.getPartTransforms();
+          for (let p = 0; p < f0.length; p++) expect(tMid[p]).toEqual(f0[p]);
+          player.update(0.5 / 30 + 1e-6);
+          const t1 = player.getPartTransforms();
+          for (let p = 0; p < f1.length; p++) expect(t1[p]).toEqual(f1[p]);
+        } finally {
+          setPoseBlend(true);
+        }
         if (++verified >= 5) break;
       }
       expect(verified).toBeGreaterThanOrEqual(3);

@@ -931,6 +931,11 @@ export class MotionManager {
     return this.player.getPartTransforms();
   }
 
+  /** The retail whole-keyframe pose (never blended), a fresh array: collision geometry follows it, not the drawn pose. */
+  getKeyframeTransforms() {
+    return this.player.getKeyframeTransforms();
+  }
+
   /**
    * Get the velocity from the current motion data (for movement animations).
    */

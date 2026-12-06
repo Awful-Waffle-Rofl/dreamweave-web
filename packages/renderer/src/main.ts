@@ -112,6 +112,7 @@ import { WavePrefetch, setWavePrefetch } from './audio/WavePrefetch.js';
 import { setAnimationPrefetch, storeAnimationPrefetch } from './animation/AnimationPrefetch.js';
 import { MotionManager } from './animation/MotionManager.js';
 import { AnimatedEntity } from './animation/AnimatedEntity.js';
+import { setPoseBlend, poseBlendEnabled } from './animation/AnimationPlayer.js';
 import { StepSmoother, updateLocalStepLag, localStepSequenceDriven } from './animation/StepSmoother.js';
 import { FrameClock } from './scene/FrameClock.js';
 import { CharacterAnimController, createLocalPlayerAnimController, jumpChargeSeconds } from './animation/CharacterAnimController.js';
@@ -8787,6 +8788,8 @@ async function main() {
 
   // ── ACE Server Mode: connect to real ACE server via ws-udp bridge ──
   const urlParams = new URLSearchParams(window.location.search);
+  // ?noPoseBlend: start with the keyframe pose blend off (acDebug.setPoseBlend is the live A/B).
+  if (urlParams.has('noPoseBlend')) setPoseBlend(false);
   const bridgeUrl = runtimeConfig.bridgeUrl;
   // RELEASE.launcher-screen + .remove-test-defaults — the launcher (world
   // picker + login, launcher/LauncherScreen.ts) collects the world and
@@ -17851,6 +17854,8 @@ async function main() {
       },
       /** BUG.cell-floor-terrain-fight - A/B: hold outdoor-seen building cells to their punched doorways (default on). */
       setDoorwayClip: (on: boolean) => { surfaceCellClipEnabled = !!on; return surfaceCellClipEnabled; },
+      /** Animation A/B: blend the pose between keyframes so a planted foot stays planted under the smoothed body (default on; `?noPoseBlend` starts it off). No argument reports the state. */
+      setPoseBlend: (on?: boolean) => (on === undefined ? poseBlendEnabled() : setPoseBlend(on)),
       /** DreamWeave perf - A/B: the doorway-rectangle wall cull (default on); re-applied at once for a direct sceneManager.render(). */
       setDoorwayRectCull: (on: boolean) => { doorwayRectCullDebugOn = !!on; applyDoorwayRectCull(); return { on: doorwayRectCullDebugOn, ...doorwayRectCull.stats }; },
       /** DreamWeave - A/B: clipped cells' furniture held to the doorway punch (default on); re-applied at once. */
