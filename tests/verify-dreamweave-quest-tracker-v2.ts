@@ -1,7 +1,7 @@
 /**
  * DreamWeave quest tracker feed v2: wire parser, store and requestList.
  * Golden bytes come from tests/fixtures/dreamweave-quest-tracker-v2-golden.hex (copied from the ACE v2 contract doc).
- * Kind 4 Stamps has no server golden yet, so its bytes are hand-built here from the doc's layout table.
+ * Kind 4 Stamps has a server golden (stampsV2) and hand-built variants from the doc's layout table.
  */
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -41,6 +41,19 @@ const str = (s: string): number[] => { const e = Array.from(new TextEncoder().en
 const header = (kind: number, count: number, version = 2): number[] => [version, 0, 0, 0, kind, 0, ...u16(count), ...u32(NOW)];
 
 describe('quest tracker v2: goldens', () => {
+  it('stamps golden from the server doc (ACE #2559)', () => {
+    const m = ok(V2.stampsV2) as QuestTrackerStamps;
+    expect(m.kind).toBe('stamps');
+    expect(m.stamps.ownCount).toBe(120);
+    expect(m.stamps.accountTotal).toBe(300);
+    expect(m.stamps.highWater).toBe(250);
+    expect(m.stamps.enabled).toBe(true);
+    expect(m.stamps.rows).toEqual([
+      { threshold: 100, reached: true, gem: true, gemClaimed: true, label: 'Portal gem: Marketplace' },
+      { threshold: 250, reached: true, gem: true, gemClaimed: false, label: 'Portal gem: Town Network' },
+      { threshold: 400, reached: false, gem: false, gemClaimed: false, label: 'Mule capacity +100' },
+    ]);
+  });
   it('tracker with no reward lines: levels, kind and unknown reward', () => {
     const m = ok(V2.trackerV2NoRewards) as QuestTrackerTracker;
     expect(m.version).toBe(2);
