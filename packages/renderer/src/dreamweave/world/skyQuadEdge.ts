@@ -12,7 +12,7 @@
  * EDGE_BLACK_MAX gets a copy whose colour is multiplied by a radial window, 1 inside EDGE_FADE_INNER of the
  * inscribed radius, smoothstepping to 0 at the inscribed circle and beyond (the corners). Textures that already end
  * at black are returned as they are. The copy is made once per source texture and shared, since the sky rebuilds on
- * every region and day-group change and its materials do not dispose their maps.
+ * every region and day-group change and its materials do not dispose their maps; disposing the source disposes it.
  */
 import * as THREE from 'three';
 
@@ -78,9 +78,20 @@ export function additiveSkyQuadMap(tex: THREE.Texture): THREE.Texture {
     && img.data.length >= img.width * img.height * 4 && tex.format === THREE.RGBAFormat) {
     const rgba = img as Rgba;
     if (borderMaxVisible(rgba) > EDGE_BLACK_MAX) {
-      out = tex.clone();
-      out.source = new THREE.Source({ data: fadeToEdge(rgba), width: rgba.width, height: rgba.height });
-      out.needsUpdate = true;
+      // A fresh DataTexture, not tex.clone(): clone() runs copy(), whose needsUpdate bumps the SHARED source's version
+      // before any swap. Only the sampler state is carried over.
+      const copy = new THREE.DataTexture(fadeToEdge(rgba), rgba.width, rgba.height, tex.format, tex.type);
+      copy.colorSpace = tex.colorSpace;
+      copy.wrapS = tex.wrapS; copy.wrapT = tex.wrapT;
+      copy.magFilter = tex.magFilter; copy.minFilter = tex.minFilter;
+      copy.generateMipmaps = tex.generateMipmaps;
+      copy.anisotropy = tex.anisotropy;
+      copy.flipY = tex.flipY;
+      copy.unpackAlignment = tex.unpackAlignment;
+      copy.needsUpdate = true;
+      // The copy lives exactly as long as its source: a TextureManager sweep disposing the source frees it too.
+      tex.addEventListener('dispose', () => { faded.delete(tex); copy.dispose(); });
+      out = copy;
     }
   }
   faded.set(tex, out);

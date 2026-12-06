@@ -109,7 +109,10 @@ describe('sky quad edge fade (what the sky material draws)', () => {
     DW();
     const src = tex(glow(12));
     const before = Uint8Array.from(src.image.data as Uint8Array);
+    const version = src.source.version;
     const m = skyWith(src, true);
+    expect(src.source.version).toBe(version);
+    expect(m.map!.source).not.toBe(src.source);
     expect(m.map).not.toBe(src);
     expect(borderMaxVisible(m.map!.image as never)).toBeLessThanOrEqual(1);
     expect(texelOf(m.map!, N / 2, N / 2)).toEqual(texelOf(src, N / 2, N / 2));
@@ -133,6 +136,16 @@ describe('sky quad edge fade (what the sky material draws)', () => {
     DW();
     const src = tex(glow(12));
     expect(skyWith(src, false).map).toBe(src);
+  });
+
+  it('DreamWeave: disposing the source disposes its faded copy', () => {
+    DW();
+    const src = tex(glow(12));
+    const copy = skyWith(src, true).map!;
+    let disposed = 0;
+    copy.addEventListener('dispose', () => { disposed++; });
+    src.dispose();
+    expect(disposed).toBe(1);
   });
 
   it('upstream edition: the arc quad keeps its own texture', () => {
