@@ -209,6 +209,28 @@ describe('item popover surfaces (real GameUI builders, stubbed layout)', () => {
       expect(tipOf()?.dataset.acText).toBe(`Item ${SWORD.toString(16)}`);
       plain.remove();
     });
+
+    it('aCtrlClickQuickMove_hidesThePopoverAtThePress_andItDoesNotComeBackUntilThePointerMoves', () => {
+      ui.setInventoryData([item(SWORD, PLAYER)], [], 1, 100);
+      if (!ui.inventoryPanelHandle) ui.toggleInventory(); else ui.renderInventoryPanel();
+      const cell = ui.inventoryPanelHandle.elements.get(0x100001cf).querySelector('[data-ac-item-surface="pack"]') as HTMLElement;
+      let clicks = 0;
+      cell.addEventListener('click', () => { clicks++; }); // stands in for the quick move's own click handler
+      cell.dispatchEvent(new fx.win.MouseEvent('pointerdown', { bubbles: true })); // forget any earlier latch
+      cell.dispatchEvent(new fx.win.MouseEvent('pointermove', { bubbles: true }));
+      advance(250);
+      expect(popover()).not.toBeNull();
+      // Ctrl+click is a real press then a click: every quick-move path in GameUI runs on `click`, after the press.
+      cell.dispatchEvent(new fx.win.MouseEvent('pointerdown', { bubbles: true, ctrlKey: true }));
+      expect(popover()).toBeNull();
+      cell.dispatchEvent(new fx.win.MouseEvent('click', { bubbles: true, ctrlKey: true, detail: 1 }));
+      advance(2000);
+      expect(clicks).toBe(1);
+      expect(popover()).toBeNull();
+      cell.dispatchEvent(new fx.win.MouseEvent('pointermove', { bubbles: true, ctrlKey: true }));
+      advance(250);
+      expect(popover()).not.toBeNull(); // a pointer still resting over a cell shows it again after a fresh dwell
+    });
   });
 });
 
