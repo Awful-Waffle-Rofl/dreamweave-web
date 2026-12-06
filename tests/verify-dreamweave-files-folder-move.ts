@@ -13,7 +13,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { moveBrowserCopyToFolder, removeBrowserCopy, type MoveDeps, type RemoveCopyDeps } from '../packages/renderer/src/dreamweave/files/folderMove.js';
 import { sampleFingerprint } from '../packages/renderer/src/dreamweave/files/sampleFingerprint.js';
-import { DAT_FILE_NAMES, OPFS_DATS_DIR, STATE_FILE_NAME, type DatPin, type DatRole } from '../packages/renderer/src/dreamweave/files/pins.js';
+import { DAT_FILE_NAMES, DAT_ITERATIONS, OPFS_DATS_DIR, STATE_FILE_NAME, type DatPin, type DatRole } from '../packages/renderer/src/dreamweave/files/pins.js';
 import { parseDatState, serializeDatState, type DatFileStateV1, type DatStateV1, type PinTable } from '../packages/renderer/src/dreamweave/files/state.js';
 import {
   SIDECAR_FILE_NAME, getFolderBinding, memoryFolderBackend, parseFolderSidecar, serializeFolderSidecar, setFolderBinding, setFolderBindingBackend,
@@ -101,6 +101,11 @@ async function movedForReal(o: Parameters<typeof browserCopy>[0] = {}) {
   s.deps.saveBinding = undefined;
   const r = await run(s);
   if (!r.ok) throw new Error(r.error);
+  // The synthetic files are unpinned, so the bind stored no version for them; a boot's check would have stored it by now
+  // (datSource re-checks such a record once at tier ii). These tests are about what tier i trusts, so stamp it.
+  const b = (await getFolderBinding())!;
+  const stamped = Object.fromEntries(Object.entries(b.files).map(([role, rec]) => [role, rec.pinned ? rec : { ...rec, iteration: DAT_ITERATIONS[role as 'portal'] }]));
+  await setFolderBinding({ ...b, files: stamped });
   return s;
 }
 

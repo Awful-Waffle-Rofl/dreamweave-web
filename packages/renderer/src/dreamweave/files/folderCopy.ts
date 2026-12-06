@@ -15,6 +15,8 @@ export const FOLDER_COPY = {
   reasonLocked: '{file} is in use by another program',
   reasonUnreadable: '{file} could not be read',
   reasonInvalid: '{file} is not a valid game file',
+  // A game file of another version than DreamWeave's (datSource.ts status 'version'): says what to do instead of the generic line above.
+  versionProblemText: '{file} in the folder "{name}" is version {found}; DreamWeave needs version {need}. Replace that file with the current one, or download the game files instead.',
   // The download route's folder (folderRoute.ts pickDownloadFolder / startFolderDownload).
   downloadFolderText: 'Choose a folder to save them in, so other browsers on this PC can use the same files.',
   browserDownloadButton: 'Download into this browser instead',
