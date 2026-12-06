@@ -2,12 +2,16 @@
  * Item hover popover dwell machine: pure state, no DOM. The clock and the scheduler are injected, so the view layer
  * feeds it enter/leave events and gets show(cellKey) / hide() callbacks back.
  *
+ * Host contract: call enter(cellKey) on EVERY pointer move that is over an item cell. enter is idempotent for the
+ * cell already hovered, and it is what re-arms the machine after drag, blur or window-leave cleared it; move() carries
+ * no key and cannot do that.
+ *
  * - The dwell runs from ENTRY into a cell; moving inside the cell does not restart it.
  * - After a popover was shown, entering another item cell within INSTANT_SWAP_MS of leaving the last shows at once.
- * - Leaving item cells hides. Drag start, window blur and the mouse leaving the window hide too, and the cell the
- *   pointer is still over stays hidden until it is left and re-entered.
+ * - Leaving item cells hides. Drag start, window blur and the mouse leaving the window hide too and forget the hovered
+ *   cell, so the next enter(cellKey) over it (any pointer move) shows it again after the normal dwell.
  * - examineOpened() hides the current popover and keeps that cell hidden until left and re-entered (owner decision
- *   2026-12-06). Hovering a DIFFERENT item while Examine is open still shows a popover after the normal dwell.
+ *   2026-12-06; the only event that latches). Hovering a DIFFERENT item while Examine is open still shows a popover after the normal dwell.
  */
 export const INSTANT_SWAP_MS = 300;
 
@@ -24,7 +28,7 @@ export interface HoverMachineDeps {
 
 export interface HoverMachine {
   enter(cellKey: string): void;
-  /** Pointer moved inside the current cell: deliberately does not restart the dwell. */
+  /** Pointer moved inside the current cell: deliberately does not restart the dwell (the host also calls enter, see above). */
   move(): void;
   leave(): void;
   dragStart(): void;
@@ -37,7 +41,7 @@ export interface HoverMachine {
 }
 
 export function createHoverMachine(deps: HoverMachineDeps): HoverMachine {
-  let dwellMs = deps.dwellMs;
+  let dwellMs = Number.isFinite(deps.dwellMs) ? Math.max(0, deps.dwellMs) : 250;
   let hovered: string | null = null;
   let shown: string | null = null;
   /** The cell kept hidden until it is left and re-entered (examine, drag, blur). */
@@ -79,6 +83,15 @@ export function createHoverMachine(deps: HoverMachineDeps): HoverMachine {
     lastHiddenAt = null;
   };
 
+  /** Hide and forget the hovered cell, owing no instant swap: the next enter over the same cell dwells afresh. */
+  const forget = (): void => {
+    hideNow();
+    clearTimer();
+    hovered = null;
+    suppressed = null;
+    lastHiddenAt = null;
+  };
+
   return {
     enter(cell) {
       if (cell === hovered) return;
@@ -101,18 +114,14 @@ export function createHoverMachine(deps: HoverMachineDeps): HoverMachine {
       suppressed = null;
       lastHiddenAt = hadPopover ? deps.now() : lastHiddenAt;
     },
-    dragStart: hideAndSuppress,
-    windowBlur: hideAndSuppress,
+    dragStart: forget,
+    windowBlur: forget,
     examineOpened: hideAndSuppress,
-    mouseLeftWindow() {
-      hideNow();
-      clearTimer();
-      hovered = null;
-      suppressed = null;
-      lastHiddenAt = null;
-    },
+    mouseLeftWindow: forget,
     setDwell(ms) {
-      dwellMs = ms;
+      if (!Number.isFinite(ms)) return; // keep the current dwell
+      dwellMs = Math.max(0, ms);
+      ms = dwellMs;
       // A pending dwell keeps its entry time: only the remainder changes.
       if (cancelTimer !== null && hovered !== null) {
         startTimer(hovered, Math.max(0, ms - (deps.now() - timerStartedAt)));

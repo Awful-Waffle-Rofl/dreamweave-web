@@ -40,6 +40,15 @@ describe('item popover placement', () => {
     expect(p.left).toBe(0);
   });
 
+  it('left clamp upper bound: an anchor partly off the right edge never puts the popover past the viewport', () => {
+    // Anchor starts at 950 on a 1000 wide viewport; flipped left = 950 - 6 - 200 = 744, fits. Make it overflow:
+    const p = placePopover(input({ anchor: anchor(1100, 100), viewport: { width: 1000, height: 800 } }));
+    // flipped left = 1100 - 6 - 200 = 894; 894 + 200 > 1000, so the upper bound pulls it to 800.
+    expect(p.flipped).toBe(true);
+    expect(p.left).toBe(800);
+    expect(p.left + p.width).toBeLessThanOrEqual(1000);
+  });
+
   it('vertical: an exact bottom fit does not move; one pixel over clamps up', () => {
     const fit = placePopover(input({ anchor: anchor(100, 500) })); // 500 + 300 == 800
     expect(fit.top).toBe(500);

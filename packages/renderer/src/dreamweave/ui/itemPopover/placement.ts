@@ -4,7 +4,8 @@
  * (the view clips what the cap cuts off and fades it).
  *
  * Coordinates: `anchor` and `viewport` are in screen px. `popover` is the popover's unscaled size (HUD px); the HUD
- * scale turns it, and the gap, into screen px. Every output is in screen px.
+ * scale turns it, and the gap, into screen px. Every output is in screen px. Pass the UNSCALED size (layout
+ * offsetWidth/offsetHeight), never a getBoundingClientRect() size taken after the scale applied, or the scale is applied twice.
  */
 export const POPOVER_GAP_PX = 6;
 export const POPOVER_MAX_HEIGHT_FRACTION = 0.7;

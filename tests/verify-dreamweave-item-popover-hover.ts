@@ -85,7 +85,7 @@ describe('item popover hover machine', () => {
     f.advance(1); expect(log).toEqual(['show b']);
   });
 
-  it('the instant-swap window is spent by one swap', () => {
+  it('each shown popover opens its own swap window', () => {
     m.enter('a'); f.advance(250); m.leave(); m.enter('b'); m.leave(); f.advance(10); m.enter('c');
     // b was shown, so leaving b opens a fresh window: c is instant too.
     expect(log).toEqual(['show a', 'hide', 'show b', 'hide', 'show c']);
@@ -101,10 +101,12 @@ describe('item popover hover machine', () => {
     expect(log).toEqual([]);
   });
 
-  it('after drag or blur the same cell stays hidden until left and re-entered', () => {
-    m.enter('a'); f.advance(250); m.dragStart(); f.advance(5000);
+  it.each(['dragStart', 'windowBlur', 'mouseLeftWindow'] as const)('after %s, re-entering the same cell shows after exactly the dwell', (ev) => {
+    m.enter('a'); f.advance(250); m[ev](); f.advance(5000);
     expect(log).toEqual(['show a', 'hide']);
-    m.leave(); m.enter('a'); f.advance(250);
+    m.enter('a'); f.advance(249);
+    expect(log).toEqual(['show a', 'hide']);
+    f.advance(1);
     expect(log).toEqual(['show a', 'hide', 'show a']);
   });
 
@@ -158,6 +160,26 @@ describe('item popover hover machine', () => {
     // shortening below the elapsed time shows at once
     m.leave(); f.advance(1000); m.enter('b'); f.advance(100); m.setDwell(100); f.advance(0);
     expect(log).toEqual(['show a', 'hide', 'show b']);
+  });
+
+  it('re-entering the SAME cell within the swap window shows at once (accepted: no flicker-dwell on a cell edge)', () => {
+    m.enter('a'); f.advance(250); m.leave(); f.advance(50); m.enter('a');
+    expect(log).toEqual(['show a', 'hide', 'show a']);
+  });
+
+  it('setDwell on a cell entered after an earlier entry measures from the NEW entry time', () => {
+    m.enter('a'); f.advance(250); m.leave(); f.advance(1000); m.enter('b'); f.advance(50); m.setDwell(300);
+    f.advance(249); expect(log).toEqual(['show a', 'hide']);
+    f.advance(1); expect(log).toEqual(['show a', 'hide', 'show b']);
+  });
+
+  it('setDwell with a non-finite value keeps the current dwell', () => {
+    m.setDwell(NaN); m.setDwell(Infinity);
+    m.enter('a'); f.advance(249); expect(log).toEqual([]);
+    f.advance(1); expect(log).toEqual(['show a']);
+    m.leave(); f.advance(1000); m.enter('b'); f.advance(100); m.setDwell(NaN);
+    f.advance(149); expect(log).toHaveLength(2);
+    f.advance(1); expect(log).toEqual(['show a', 'hide', 'show b']);
   });
 
   it('a leave in the middle of a swap window then a long wait leaves nothing scheduled', () => {
