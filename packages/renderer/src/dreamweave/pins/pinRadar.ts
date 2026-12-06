@@ -8,6 +8,9 @@ import { formatPinDistance, PIN_COLORS } from './pinPlacement.js';
 import { PinFlag, type PinEntry } from './pinWire.js';
 import { QUEST_PIN_COLOR, questPinDecision } from '../quests/questPin.js';
 import type { TrackerPin } from '../quests/questTracker.js';
+import type { NavState } from '../nav/navStore.js';
+import { formatDistance } from '../nav/navStepText.js';
+import { NAV_COLOR, nextWaypoint, waypointInRealm, type NavTarget } from '../nav/navWaypoint.js';
 
 const pool: RadarDot[] = [];
 /** Rounded metres the pooled record's label was last built for (-1: none yet). */
@@ -80,6 +83,39 @@ export function appendQuestPinRadarDot(
   return true;
 }
 
+/** The nav waypoint's one pooled dot (a hollow gray ring), and the rounded metres its label was built for. */
+let navDot: RadarDot | null = null;
+let navLabelMetres = -1;
+
+/**
+ * Appends the Nav-to next waypoint as a hollow gray ring (edge arrow on the square radar), when it shows: none without a route, for a
+ * NoWaypoint step, in another realm than `playerRealm` (null: unknown, not filtered), or under the pins' indoor rule (an indoor waypoint only
+ * while the viewer is indoors in the same landblock; no dot when either side is indoors and the landblocks differ). Returns whether it appended.
+ */
+export function appendNavRadarDot(
+  out: RadarDot[], state: NavState, target: NavTarget | null, viewer: { x: number; y: number; z: number },
+  viewerCellId: number, playerRealm: number | null,
+): boolean {
+  const w = nextWaypoint(state, target);
+  if (!w || !waypointInRealm(w, playerRealm)) return false;
+  const viewerIndoors = (viewerCellId & 0xffff) >= 0x100;
+  if ((w.indoor || viewerIndoors) && (w.cell >>> 16) !== (viewerCellId >>> 16)) return false;
+  if (w.indoor && !viewerIndoors) return false;
+  const dx = landblockX(w.cell) * 192 + w.x - viewer.x;
+  const dz = viewer.z - (landblockY(w.cell) * 192 + w.y);
+  const d = navDot ??= { dx: 0, dz: 0, dy: 0, color: NAV_COLOR, guid: 0, shape: RadarBlipShape.AllegianceMember, name: '' };
+  const metres = Math.round(Math.hypot(dx, w.z - viewer.y, dz));
+  if (navLabelMetres !== metres) { navLabelMetres = metres; d.label = formatDistance(metres); }
+  d.dx = dx; d.dz = dz; d.dy = 0;
+  d.color = NAV_COLOR;
+  d.guid = 0;
+  d.shape = RadarBlipShape.AllegianceMember;
+  d.name = w.step.label;
+  d.edge = true;
+  out.push(d);
+  return true;
+}
+
 export interface PinRadarFeed {
   isDreamWeave: boolean;
   store: { enabled: boolean; entries(): readonly PinEntry[] } | null | undefined;
@@ -89,6 +125,8 @@ export interface PinRadarFeed {
   currentSurfaceCellId: number;
   /** The quest pin (questPin.ts effectiveQuestPin), or null/absent. */
   questPin?: TrackerPin | null;
+  /** The Nav-to route state, its target and the player's realm (null: unknown), or absent. */
+  nav?: { state: NavState; target: NavTarget | null; playerRealm: number | null } | null;
 }
 
 /** main.ts's per-frame hook: appends pin dots when DreamWeave's pins are on. Returns whether it appended. */
@@ -98,5 +136,6 @@ export function feedPinRadar(out: RadarDot[], f: PinRadarFeed): boolean {
   let did = false;
   if (f.store && f.store.enabled) { appendPinRadarDots(out, f.store.entries(), f.viewer, cell); did = true; }
   if (f.questPin && appendQuestPinRadarDot(out, f.questPin, f.viewer, cell)) did = true;
+  if (f.nav && appendNavRadarDot(out, f.nav.state, f.nav.target, f.viewer, cell, f.nav.playerRealm)) did = true;
   return did;
 }

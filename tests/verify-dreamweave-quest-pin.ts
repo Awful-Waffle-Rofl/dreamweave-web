@@ -207,7 +207,7 @@ describe('quest pin on the map', () => {
     const dot = pinMapMarkers([], A, 'eor', qpin());
     expect(dot).toHaveLength(1);
     expect(dot[0]).toMatchObject({ slot: 0, colour: QUEST_PIN_COLOR, kind: 'quest', label: 'Academy Greeter' });
-    const ind = pinMapMarkers([], A, 'eor', qpin({ mode: 'indoor', cellId: INDOOR }));
+    const ind = pinMapMarkers([], A, 'eor', qpin({ mode: 'indoor', cellId: INDOOR }), INDOOR);
     expect(ind[0]!.kind).toBe('quest');
     expect(ind[0]!.x).toBe(dot[0]!.x); // an indoor pin sits at its landblock's outdoor cell, as player pins do
     const x = pinMapMarkers([], A, 'eor', qpin({ mode: 'unreachable' }));
@@ -330,8 +330,8 @@ describe('quest pin on the MapPin hosts (enhanced map, World Map window)', () =>
     expect(questMapPin(effectiveQuestPin(tstate(qpin()), false, true))).toBeNull(); // Hide pin
     expect(questMapPin(effectiveQuestPin(tstate(qpin()), true, false))).toBeNull(); // Disabled
     expect(questMapPin(effectiveQuestPin(tstate(qpin(), { hasQuest: false }), false, false))).toBeNull(); // untracked
-    const ind = questMapPin(qpin({ mode: 'indoor', cellId: INDOOR }))!;
-    expect(ind.kind).toBe('quest'); // an indoor pin still shows, at its landblock's outdoor cell (the player pins' rule)
+    const ind = questMapPin(qpin({ mode: 'indoor', cellId: INDOOR }), INDOOR)!;
+    expect(ind.kind).toBe('quest'); // an indoor pin shows from inside its landblock, at the landblock's outdoor cell (the player pins' rule)
   });
   it('combineMapPins appends it after the player pins and leaves them untouched', () => {
     const e: PinEntry = { slot: 1, flags: 0, cellId: 0xa9b40001, x: 100, y: 100, z: 50, realmId: 0, label: 'Camp', place: '' };
