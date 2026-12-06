@@ -5119,6 +5119,11 @@ export class GameUI {
     setTimeout(() => canvas.remove(), 0);
   }
 
+  /** The spell table's name for an id, or null when the table is not loaded or has no such spell. */
+  getSpellName(spellId: number): string | null {
+    return this.spellTable?.spells.get(spellId)?.name || null;
+  }
+
   /**
    * VISUAL.spell-icon-composite — ClientMagicSystem::GetSpellIcon @ 00568bf0:
    * the spell's CompositeSpellIcon surface (ui/SpellIconComposite.ts: the

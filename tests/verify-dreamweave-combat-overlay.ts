@@ -436,7 +436,7 @@ describe('CombatOverlay', () => {
     expect(overlay.stats.rows).toBe(24);
   });
 
-  it('pointer events: root none, no descendant auto', () => {
+  it('pointer events: root none, only the debuff icons take the pointer (for the hover title)', () => {
     const store = new DebuffStore();
     store.apply(snapshot(1, [[1, NO_EXPIRY], [2, 8]]), 0);
     overlay.spawn(1, ev(3), 0);
@@ -445,7 +445,53 @@ describe('CombatOverlay', () => {
     expect(r.style.pointerEvents).toBe('none');
     const all = Array.from(r.querySelectorAll('*')) as HTMLElement[];
     expect(all.length).toBeGreaterThanOrEqual(5); // number, row, chip, two icons
-    for (const el of all) expect(el.style.pointerEvents).not.toBe('auto');
+    for (const el of all) {
+      if (el.tagName === 'IMG') expect(el.style.pointerEvents).toBe('auto');
+      else expect(el.style.pointerEvents).not.toBe('auto');
+    }
+  });
+
+  describe('own icon and name for Hunter\'s Mark and Pocket Sand', () => {
+    const imgsOf = (): HTMLElement[] => shownImgs(rowEls()[0]);
+
+    it('6324 and 5947 get the override badge and name, never the borrowed spell icon', () => {
+      host.spellName = (id) => `spell-${id}`;
+      const store = new DebuffStore();
+      store.apply(snapshot(1, [[6324, NO_EXPIRY], [5947, NO_EXPIRY]]), 0);
+      overlay.frame(0, store, false);
+      const [mark, sand] = imgsOf();
+      expect(mark.getAttribute('title')).toBe("Hunter's Mark");
+      expect(sand.getAttribute('title')).toBe('Pocket Sand / Dirty Fighting');
+      expect(mark.getAttribute('src')!.startsWith('data:image/svg+xml')).toBe(true);
+      expect(sand.getAttribute('src')!.startsWith('data:image/svg+xml')).toBe(true);
+      expect(mark.getAttribute('src')).not.toBe(sand.getAttribute('src'));
+      expect(host.calls.iconUrl).toBe(0); // the borrowed spell's icon is never even asked for
+    });
+
+    it('every other id keeps the host icon and the host spell name', () => {
+      host.spellName = (id) => (id === 21 ? 'Fire Vulnerability Other I' : null);
+      const store = new DebuffStore();
+      store.apply(snapshot(1, [[21, NO_EXPIRY], [1325, NO_EXPIRY]]), 0);
+      overlay.frame(0, store, false);
+      const [fire, other] = imgsOf();
+      expect(fire.getAttribute('src')).toBe('icon-21.png');
+      expect(fire.getAttribute('title')).toBe('Fire Vulnerability Other I');
+      expect(other.getAttribute('src')).toBe('icon-1325.png');
+      expect(other.hasAttribute('title')).toBe(false);
+    });
+
+    it('a pooled icon reused for another spell drops the override title and icon', () => {
+      host.spellName = () => null;
+      const store = new DebuffStore();
+      store.apply(snapshot(1, [[6324, NO_EXPIRY]]), 0);
+      overlay.frame(0, store, false);
+      expect(imgsOf()[0].getAttribute('title')).toBe("Hunter's Mark");
+      store.apply(snapshot(1, [[21, NO_EXPIRY]]), 1);
+      overlay.frame(16, store, false);
+      const img = imgsOf()[0];
+      expect(img.hasAttribute('title')).toBe(false);
+      expect(img.getAttribute('src')).toBe('icon-21.png');
+    });
   });
 
   it('frame never reads layout', () => {

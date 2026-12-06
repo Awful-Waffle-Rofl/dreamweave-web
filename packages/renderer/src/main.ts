@@ -21877,6 +21877,7 @@ async function main() {
         return true;
       },
       iconUrl: (id) => gameUI.getSpellIconURL(id),
+      spellName: (id) => gameUI.getSpellName(id),
       send: (bytes) => { aceConnection.sendMessage(bytes, GameMessageGroup.UIQueue); },
       log: (text) => console.warn(`[AC] ${text}`),
       now: () => performance.now(),

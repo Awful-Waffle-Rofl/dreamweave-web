@@ -7,7 +7,8 @@
  *  - A target's anchor is projected once per frame however many numbers or icons hang from it.
  *  - Every style write skips when the rounded value is unchanged, so a still scene writes nothing.
  *  - `frame()` never reads layout (no getBoundingClientRect, no offset*): the host passes a cached viewport.
- *  - The root is `pointer-events: none` and nothing inside sets it back, so clicks reach the 3D world.
+ *  - The root is `pointer-events: none` and nothing inside sets it back except the small debuff icons (hover title), so
+ *    clicks reach the 3D world everywhere else.
  */
 import * as THREE from 'three';
 import { NAMETAG_FONT_FACE } from '../../scene/Nametags.js';
@@ -18,6 +19,7 @@ import {
   DEBUFF_MAX_ICONS, DEBUFF_MAX_ROWS, DEBUFF_RANGE_M,
 } from './constants.js';
 import type { CombatOverlayToggles } from './combatOverlaySettings.js';
+import { debuffOverride } from './debuffOverrides.js';
 import type { DebuffStore } from './debuffStore.js';
 import { firstPersonAnchor, projectToScreen, type ScreenPoint } from './headAnchor.js';
 import type { CombatTextEvent, DebuffSlot, Vec3Like } from './types.js';
@@ -45,6 +47,8 @@ export interface CombatOverlayHost {
   /** The object's ORIGIN (feet), the point the Nametags 35 m rule measures from; selfPos is the matching self point. */
   originOf(guid: number, out: Vec3Like): boolean;
   iconUrl(spellId: number): string | null;
+  /** The spell's own name for the hover text; absent or null leaves the icon without one. Overrides win over it. */
+  spellName?(spellId: number): string | null;
 }
 
 export interface NumberMotion { risePx: number; opacity: number; scale: number; alive: boolean }
@@ -80,7 +84,7 @@ interface NumberSlot {
   liftPx: number;
 }
 
-interface IconView { el: HTMLElement; c: StyleCache; spellId: number; url: string | null; urlSet: boolean }
+interface IconView { el: HTMLElement; c: StyleCache; spellId: number; url: string | null; urlSet: boolean; title: string | null }
 
 interface RowView {
   el: HTMLElement; c: StyleCache;
@@ -478,8 +482,14 @@ export class CombatOverlay {
       const remaining = slot.expiresAtMs - nowMs;
       if (!(remaining > 0)) continue;
       const v = this.iconView(r, k);
+      const over = debuffOverride(slot.spellId);
       if (v.spellId !== slot.spellId) { v.spellId = slot.spellId; v.el.setAttribute('data-spell', String(slot.spellId)); }
-      const url = this.urlFor(slot.spellId, nowMs);
+      const url = over ? over.iconUrl : this.urlFor(slot.spellId, nowMs);
+      const title = over ? over.name : (this.host.spellName?.(slot.spellId) ?? null);
+      if (v.title !== title) {
+        v.title = title;
+        if (title !== null) v.el.setAttribute('title', title); else v.el.removeAttribute('title');
+      }
       if (!v.urlSet || v.url !== url) {
         v.url = url; v.urlSet = true;
         if (url !== null) v.el.setAttribute('src', url); else v.el.removeAttribute('src');
@@ -521,9 +531,10 @@ export class CombatOverlay {
     s.width = `${DEBUFF_ICON_PX}px`;
     s.height = `${DEBUFF_ICON_PX}px`;
     s.display = 'none';
-    s.pointerEvents = 'none';
+    // The one exception to the pointer-events rule above: a debuff icon takes the pointer so its title can show on hover.
+    s.pointerEvents = 'auto';
     r.el.insertBefore(el, r.chip);
-    const v: IconView = { el, c: newCache('none'), spellId: -1, url: null, urlSet: false };
+    const v: IconView = { el, c: newCache('none'), spellId: -1, url: null, urlSet: false, title: null };
     r.icons.push(v);
     return v;
   }
