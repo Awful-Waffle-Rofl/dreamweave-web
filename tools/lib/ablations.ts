@@ -560,13 +560,13 @@ const doorwayQuery: Ablation = {
  * (open the page with `--param doorwayflood=1`, so BOTH arms run it), and this entry turns the rule on (`acDebug.setDoorClose(true, false)`; off by default): a closed, opaque door
  * blocks its doorway, so the walls, furniture and object parts behind it lose their rectangle and stop being drawn (the door's own parts and the punch stay). A removes-work entry.
  * Apply remembers the override and the dry flag, and REFUSES (restoring them) when the flood is off or dry (the row would price the flood, or nothing), or when the cull counts no
- * gate a closed door blocks at this spot (`doorBlockedGates` is 0: the rule has nothing to act on, so the row would measure the toggle).
+ * gate a closed door blocks at this spot (`doorBlockedGates` is 0 after the cull has run enough updates for the door hysteresis, up to 5 calls: the rule has nothing to act on, so the row would measure the toggle).
  * Revert answers `doorStats` (the cull's own `doorBlockedGates`, `doorsClosed`, `doorsPaired`, `doorsSeeThrough`, `culled`, read BEFORE the rule is switched off): they ride in each
  * slice's `revertInfo` in records.json, which is where the night script checks that the rule engaged in every ablated slice.
  *
  * The control counts from the cull's own stats (no renderBufferDirect wrapper, so nothing else changes): interior meshes the cull considered and did not hide,
  * (clippedMeshes - culled) + (furnitureClipped - furnitureCulled) + (objectPartsClipped - objectPartsCulled), once per animation frame for CONTROL_FRAMES frames. With the rule on that
- * count must drop by DOORCLOSE_CONTROL_DROP: rooms stripped by the cull itself, with closed gates counted at apply.
+ * count must drop by DOORCLOSE_CONTROL_DROP: rooms stripped by the cull itself, with closed gates counted at apply (after the hysteresis updates).
  */
 const DOORWAY_DOORCLOSE_NAME = 'doorway.doorclose';
 const DOORCLOSE_CONTROL_DROP = 0.02;
@@ -581,7 +581,9 @@ const doorwayDoorclose: Ablation = {
     if (!fl.on || fl.dry) throw new Error(${JSON.stringify(DOORWAY_DOORCLOSE_NAME)} + ': the doorway flood is ' + (fl.dry ? 'in dry mode' : 'off') + ': the row is measured on top of a live flood (open the page with --param doorwayflood=1), otherwise it would price the flood');
     const was = d.setDoorClose();
     const wasOverride = was.override === undefined ? null : was.override; const wasDry = !!was.dry;
-    const r = d.setDoorClose(true, false);
+    let r = d.setDoorClose(true, false);
+    // Each call re-runs the cull once, and the door tracker needs DOOR_CLOSE_AFTER_FRAMES (2) updates in a row with the rule on before it counts a closed door and pairs a gate: a cold page reads 0 after the first.
+    for (let i = 0; i < 4 && !((r.doorBlockedGates | 0) > 0); i++) r = d.setDoorClose(true, false);
     if (!((r.doorBlockedGates | 0) > 0)) { d.setDoorClose(wasOverride, wasDry); throw new Error(${JSON.stringify(DOORWAY_DOORCLOSE_NAME)} + ': the cull counts no gate a closed door blocks at this spot (doors ' + (r.doors | 0) + ', closed ' + (r.doorsClosed | 0) + ', paired ' + (r.doorsPaired | 0) + ', see-through ' + (r.doorsSeeThrough | 0) + '): the rule has nothing to act on, so the row would measure nothing'); }
     S[${JSON.stringify(DOORWAY_DOORCLOSE_NAME)}] = { override: wasOverride, dry: wasDry };
     return { was: wasOverride, wasDry, on: r.on, doors: r.doors | 0, doorsClosed: r.doorsClosed | 0, doorsPaired: r.doorsPaired | 0, doorBlockedGates: r.doorBlockedGates | 0, touched: [] };

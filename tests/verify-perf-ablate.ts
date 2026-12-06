@@ -265,7 +265,8 @@ describe('controls', () => {
     const before = wrapped();
     const base = (await w.page.evaluate(a.control.observe)) as number;
     expect(wrapped()).toBe(before);
-    expect(base).toBe(FULL_WORLD.floodRooms! / 2); // the flood hides half of the eight
+    // walls 8 - 4 hidden by the flood, furniture 6 - 2, object parts 4 - 1 (tests/_harness/perfAblateWorld.ts): all three terms of the control, so a walls-only count reads 4, not 11
+    expect(base).toBe(11);
     await w.page.evaluate(a.apply);
     const abl = (await w.page.evaluate(a.control.observe)) as number;
     expect(abl).toBeLessThan(base * (1 - 0.02));
@@ -324,13 +325,51 @@ describe('controls', () => {
     const before = wrapped();
     const base = (await w.page.evaluate(a.control.observe)) as number;
     expect(wrapped()).toBe(before);
-    expect(base).toBe(FULL_WORLD.floodRooms! / 2);
+    expect(base).toBe(11); // walls 8 - 4, furniture 6 - 2, object parts 4 - 1: a walls-only count would read 4
     await w.page.evaluate(a.apply);
     const abl = (await w.page.evaluate(a.control.observe)) as number;
+    expect(abl).toBe(6);   // rule 1 hides 2 more walls, 2 more furniture and 1 more part (walls 2 + furniture 2 + parts 2)
     expect(abl).toBeLessThan(base * (1 - 0.02));
     expect(judgeControl(a.control.expect, [base], [abl]).ok).toBe(true);
     await w.page.evaluate(a.revert);
     expect(await w.page.evaluate(a.control.observe)).toBe(base);
+  });
+  it('doorway.doorclose: apply on a COLD page (the rule off for many frames, the door tracker empty) still counts a blocked gate, because it re-runs the cull until the door hysteresis has passed', async () => {
+    const a = ablationByName('doorway.doorclose');
+    const w = createFakeWorld(FULL_WORLD);
+    const dbg = w.page.win.acDebug;
+    dbg.setDoorwayFlood(true, false);
+    await w.page.evaluate(ablationByName('doorway.query').control.observe); // frames run with the rule off
+    expect(dbg.setDoorClose(true, false).doorBlockedGates).toBe(0); // one update is not enough: the model reads 0 after the first call, as the page does
+    dbg.setDoorClose(null);
+    const info = (await w.page.evaluate(a.apply)) as { doorBlockedGates: number; doorsClosed: number };
+    expect(info.doorBlockedGates).toBeGreaterThan(0);
+    expect(info.doorsClosed).toBeGreaterThan(0);
+    await w.page.evaluate(a.revert);
+    expect(dbg.setDoorClose().override).toBe(null);
+  });
+  it('doorway.doorclose: a door that never closes still refuses after the retries (the loop is bounded, and the override is put back)', async () => {
+    const w = createFakeWorld(FULL_WORLD);
+    const dbg = w.page.win.acDebug;
+    dbg.setDoorwayFlood(true, false);
+    w.page.win.__fakeDoorStats.blocked = 0;
+    let calls = 0; const real = dbg.setDoorClose;
+    dbg.setDoorClose = (...args: unknown[]) => { if (args[0] === true) calls++; return real(...args); };
+    await expect(w.page.evaluate(ablationByName('doorway.doorclose').apply)).rejects.toThrow(/no gate a closed door blocks/);
+    expect(calls).toBe(5);  // the first call and four retries
+    expect(real().override).toBe(null);
+  });
+  it('doorway.doorclose: a page that was opened with a DRY override gets it back (override and dry flag) after apply and revert', async () => {
+    const a = ablationByName('doorway.doorclose');
+    const w = createFakeWorld(FULL_WORLD);
+    const dbg = w.page.win.acDebug;
+    dbg.setDoorwayFlood(true, false);
+    dbg.setDoorClose(false, true);
+    const info = (await w.page.evaluate(a.apply)) as { was: boolean | null; wasDry: boolean; on: boolean };
+    expect([info.was, info.wasDry, info.on]).toEqual([false, true, true]);
+    expect(dbg.setDoorClose().dry).toBe(false);   // the ablated arm runs the rule for real
+    await w.page.evaluate(a.revert);
+    expect(dbg.setDoorClose()).toMatchObject({ override: false, dry: true });
   });
   it('doorway.doorclose: apply refuses without a live flood, with a dry flood, and where the cull counts no gate a closed door blocks; each leaves the override as found', async () => {
     const a = ablationByName('doorway.doorclose');
