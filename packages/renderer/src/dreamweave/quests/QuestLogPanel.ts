@@ -256,6 +256,7 @@ export class QuestLogPanel {
     this.lastView = view;
     const root = this.root;
     if (!root) return;
+    this.opacity?.apply(); // a redraw can remove the focused child: re-read hover and focus
     const src = this.lastSrc;
     const mode: Mode = src ? 'list' : (this.deps.requestList && !(this.waitedOut && view.loaded)) ? 'loading' : 'paged';
     if (mode !== this.mode) { this.mode = mode; this.shell = null; this.lastSig = ''; }

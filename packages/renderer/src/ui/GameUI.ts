@@ -15176,11 +15176,18 @@ export class GameUI {
   private questsPinsControl: { wanted: boolean; setWanted(on: boolean): void } | null = null;
   setQuestsPinsWindowControl(c: { wanted: boolean; setWanted(on: boolean): void } | null): void { this.questsPinsControl = c; }
 
+  /** True while applyOptionsBulk runs: the window's own change notice must not repaint the page half-applied. */
+  private bulkApplying = false;
+
   /** The window opened or closed on its own (its x button, the keybind, the HUD icon): the checkbox follows. */
   questsPinsWindowChanged(open: boolean): void {
     if (!this.questsPinsControl) return;
     this.optionsSettings[QP_OPTION_KEY] = open;
-    if (this.optionsPanelVisible) this.renderOptionsPanel();
+    // A change the player made behind the open page is not an unsaved edit: Reset must not undo it (and the footer must not enable on it).
+    if (!this.bulkApplying) {
+      if (this.optionsSnapshot) this.optionsSnapshot[QP_OPTION_KEY] = open;
+      if (this.optionsPanelVisible) this.renderOptionsPanel();
+    }
   }
 
   /** gmMainChatUI (main window) opacity state after UpdateFromPlayerModule. */
@@ -17654,6 +17661,7 @@ export class GameUI {
       if (this.optionsPanelVisible) this.renderOptionsPanel();
     }
     this.applyMainChatOpacity(this.isMainChatEntryFocused());
+    this.onWindowOpacityChanged?.(); // the server's opacity blob reaches the quest windows too
     // CORE.5.b.c — restore the non-chat floaty windows' geometry too
     // (vitals cluster re-renders through its own restore path; the fixed-
     // size indicator strip and radar just repositition in place), the
@@ -32469,7 +32477,10 @@ export class GameUI {
     if (isDreamWeave() && MAP_OPTION_KEY in target) setEnhancedMapEnabled(!!this.optionsSettings[MAP_OPTION_KEY]);
     if (isDreamWeave() && DEBUFF_ICONS_OPTION_KEY in target) setDebuffIconsEnabled(!!this.optionsSettings[DEBUFF_ICONS_OPTION_KEY]);
     if (isDreamWeave() && COMBAT_TEXT_OPTION_KEY in target) setCombatTextEnabled(!!this.optionsSettings[COMBAT_TEXT_OPTION_KEY]);
-    if (this.questsPinsControl && QP_OPTION_KEY in target) this.questsPinsControl.setWanted(!!this.optionsSettings[QP_OPTION_KEY]);
+    if (this.questsPinsControl && QP_OPTION_KEY in target) {
+      this.bulkApplying = true;
+      try { this.questsPinsControl.setWanted(!!this.optionsSettings[QP_OPTION_KEY]); } finally { this.bulkApplying = false; }
+    }
     this.saveOptionsSettings();
     // Only re-render the page while the panel is open: Reset/Defaults live
     // in its footer, but probes call this with the panel closed and an

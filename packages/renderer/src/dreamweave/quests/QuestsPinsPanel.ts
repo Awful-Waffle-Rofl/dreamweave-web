@@ -394,6 +394,7 @@ export class QuestsPinsPanel {
     const root = this.root;
     if (!root) return;
     this.loadUiOnce();
+    this.opacity?.apply(); // a redraw can remove the focused child: re-read hover and focus
     if (this.renaming) return; // a pin label is being typed: nothing redraws under the cursor
     const view = this.effectiveView(input.tracker);
     const just = this.justStarted(view);

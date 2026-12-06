@@ -9,6 +9,7 @@ import { mountGameUI, stubLayoutRender, type GameUIFixture } from './_harness/ga
 import { setEdition, resetEdition } from '../packages/renderer/src/dreamweave/edition.js';
 import { windowBackground, windowBackgroundAlpha } from '../packages/renderer/src/dreamweave/ui/windowOpacity.js';
 import { QUESTS_PINS_ROOT_ID, QUEST_TOAST_ROOT_ID, QuestsPinsPanel, type QuestsPinsInput } from '../packages/renderer/src/dreamweave/quests/QuestsPinsPanel.js';
+import { createQuestWindowOptions } from '../packages/renderer/src/dreamweave/quests/questWindowOptions.js';
 import { QUEST_LOG_ROOT_ID, QuestLogPanel } from '../packages/renderer/src/dreamweave/quests/QuestLogPanel.js';
 import { DEFAULT_QP_UI, QP_OPTION_HINT, QP_OPTION_KEY, QP_OPTION_LABEL, questsPinsBackgroundAlpha, type QpUiState } from '../packages/renderer/src/dreamweave/quests/questsPinsModel.js';
 import { buildTrackerView } from '../packages/renderer/src/dreamweave/quests/questTrackerPanelModel.js';
@@ -23,15 +24,16 @@ describe('window opacity rule', () => {
     expect(windowBackgroundAlpha(SET, false)).toBe(0.3);
     expect(windowBackgroundAlpha(SET, true)).toBe(0.9);
   });
-  it('options absent: fully opaque either way (the window keeps its look until a slider moves)', () => {
-    expect(windowBackgroundAlpha({}, false)).toBe(1);
+  it('options absent: the floaty chat windows\' defaults, 0.5 inactive and 1.0 active (what the sliders show on a fresh character)', () => {
+    expect(windowBackgroundAlpha({}, false)).toBe(0.5);
     expect(windowBackgroundAlpha({}, true)).toBe(1);
   });
-  it('only the inactive option set: active stays opaque; only the active option set lowers the inactive value to it', () => {
+  it('only one option set: the other keeps its default, and default <= active holds (retail SetActiveOpacity / SetDefaultOpacity)', () => {
     expect(windowBackgroundAlpha({ defaultOpacity: 0.4 }, false)).toBe(0.4);
     expect(windowBackgroundAlpha({ defaultOpacity: 0.4 }, true)).toBe(1);
-    expect(windowBackgroundAlpha({ activeOpacity: 0.6 }, false)).toBe(0.6); // retail SetActiveOpacity keeps default <= active
+    expect(windowBackgroundAlpha({ activeOpacity: 0.6 }, false)).toBe(0.5);
     expect(windowBackgroundAlpha({ activeOpacity: 0.6 }, true)).toBe(0.6);
+    expect(windowBackgroundAlpha({ activeOpacity: 0.3 }, false)).toBe(0.3); // active lowered under the default pulls the default down
   });
   it('values are clamped to 0..1', () => {
     expect(windowBackgroundAlpha({ defaultOpacity: -2, activeOpacity: 7 }, false)).toBe(0);
@@ -73,12 +75,34 @@ describe('Quests & Pins window background', () => {
   });
   it('focus inside the window counts, and focus moving within it does not drop it', async () => {
     const { win, root } = await makeQp(() => SET);
+    const btn = root().querySelector('button') as HTMLElement;
+    expect(btn).not.toBeNull();
+    btn.focus();
     root().dispatchEvent(new win.Event('focusin'));
     expect(alphaOf(root())).toBe(0.9);
-    const inner = root().querySelector('button') ?? root().firstElementChild!;
-    root().dispatchEvent(new win.FocusEvent('focusout', { relatedTarget: inner as Element }));
+    root().dispatchEvent(new win.FocusEvent('focusout', { relatedTarget: btn })); // focus moves to another node inside
     expect(alphaOf(root())).toBe(0.9);
+    btn.blur();
     root().dispatchEvent(new win.FocusEvent('focusout', { relatedTarget: null }));
+    expect(alphaOf(root())).toBe(0.3);
+  });
+  it('a focused child removed by a redraw cannot leave the window stuck at the active value', async () => {
+    const { win, root } = await makeQp(() => SET);
+    const btn = root().querySelector('button') as HTMLElement;
+    btn.focus();
+    root().dispatchEvent(new win.Event('focusin'));
+    expect(alphaOf(root())).toBe(0.9);
+    btn.remove(); // no focusout is guaranteed for a removed node
+    root().dispatchEvent(new win.Event('pointerleave'));
+    expect(alphaOf(root())).toBe(0.3);
+  });
+  it('a redraw re-reads focus, so a removed focused child with the pointer already away drops to inactive', async () => {
+    const { win, panel, root } = await makeQp(() => SET);
+    const btn = root().querySelector('button') as HTMLElement;
+    btn.focus();
+    root().dispatchEvent(new win.Event('focusin'));
+    btn.remove();
+    panel.update(0, 2, 0, () => ({ ...emptyView(), pins: { rows: [], enabled: false } }));
     expect(alphaOf(root())).toBe(0.3);
   });
   it('hover and a redraw keep the engaged value (a redraw does not reset the background)', async () => {
@@ -90,10 +114,10 @@ describe('Quests & Pins window background', () => {
   it('a slider move reaches the open window through refreshOpacity', async () => {
     let cur: ChatOpacityOptions = {};
     const { panel, root } = await makeQp(() => cur);
-    expect(alphaOf(root())).toBe(1);
-    cur = { defaultOpacity: 0.5, activeOpacity: 1 };
+    expect(alphaOf(root())).toBe(0.5); // a fresh character: the slider default
+    cur = { defaultOpacity: 0.8, activeOpacity: 1 };
     panel.refreshOpacity();
-    expect(alphaOf(root())).toBe(0.5);
+    expect(alphaOf(root())).toBe(0.8);
   });
   it('only the background is dimmed: the window carries no whole-element opacity, and the toast stays opaque', async () => {
     const { doc, panel, root } = await makeQp(() => SET);
@@ -124,14 +148,16 @@ describe('Quest List window background', () => {
     root().dispatchEvent(new win.Event('pointerenter'));
     expect(alphaOf(root())).toBe(0.9);
     root().dispatchEvent(new win.Event('pointerleave'));
+    (root().querySelector('button, input') as HTMLElement).focus();
     root().dispatchEvent(new win.Event('focusin'));
     expect(alphaOf(root())).toBe(0.9);
     const bare = await makeLog(() => ({}));
-    expect(alphaOf(bare.root())).toBe(1);
+    expect(alphaOf(bare.root())).toBe(0.5);
   });
   it('refreshOpacity repaints after a slider move and the window keeps full-opacity content', async () => {
     let cur: ChatOpacityOptions = {};
     const { panel, root } = await makeLog(() => cur);
+    expect(alphaOf(root())).toBe(0.5);
     cur = { defaultOpacity: 0.2, activeOpacity: 1 };
     panel.refreshOpacity();
     expect(alphaOf(root())).toBe(0.2);
@@ -154,7 +180,17 @@ describe('UI Options: Quests & Pins checkbox and Window opacity labels', () => {
         const root = doc.createElement('div');
         parent.appendChild(root);
         const elements = new Map<number, HTMLElement>();
-        for (const id of OPT_IDS) { const el = doc.createElement('div'); root.appendChild(el); elements.set(id, el); }
+        for (const id of OPT_IDS) {
+          const el = doc.createElement('div'); root.appendChild(el); elements.set(id, el);
+          if (id === 0x10000211) { // the DAT footer buttons (Apply / Reset / Defaults) live in this pane
+            for (const bid of [0x100001fc, 0x100001fd, 0x100001fe]) {
+              const btn = doc.createElement('div');
+              btn.dataset.elementId = `0x${bid.toString(16)}`;
+              for (const sid of [0x100002ce, 0x100002cf, 0x100002d0]) { const sl = doc.createElement('div'); sl.dataset.elementId = `0x${sid.toString(16)}`; btn.appendChild(sl); }
+              el.appendChild(btn);
+            }
+          }
+        }
         return {
           root, elements, setState: () => {}, setText: () => {}, setInteractive: () => {}, setVisible: () => {},
           setTexture: () => {}, onClick: () => {}, close: () => { root.remove(); },
@@ -165,7 +201,7 @@ describe('UI Options: Quests & Pins checkbox and Window opacity labels', () => {
   });
   afterAll(() => { H.teardown(); resetEdition(); });
   beforeEach(() => { resetEdition(); });
-  afterEach(() => { H.ui.setQuestsPinsWindowControl(null); resetEdition(); });
+  afterEach(() => { H.ui.setQuestsPinsWindowControl(null); H.ui.onWindowOpacityChanged = null; resetEdition(); });
 
   const dw = (): void => setEdition({ edition: 'dreamweave', features: { automation: false } });
   const row = (k: string): HTMLElement | null => H.ui.optionsPanel?.querySelector(`[data-option-key="${k}"]`) ?? null;
@@ -183,13 +219,15 @@ describe('UI Options: Quests & Pins checkbox and Window opacity labels', () => {
     const win = await loadDomWindow();
     const doc: Document = win.document;
     let saved: QpUiState = { ...DEFAULT_QP_UI };
+    const wiring = createQuestWindowOptions(H.ui);
     const panel = new QuestsPinsPanel(doc, doc.body, qpDeps({
       loadUi: () => ({ ...saved }), saveUi: (s) => { saved = { ...s }; },
-      onIconVisible: (v) => H.ui.questsPinsWindowChanged(!v),
+      onIconVisible: (v) => wiring.onWantedChanged(!v), windowOpacity: wiring.windowOpacity,
     }));
-    H.ui.setQuestsPinsWindowControl({ get wanted() { return panel.wanted; }, setWanted: (on: boolean) => panel.setWanted(on) });
+    const listRefreshes: number[] = [];
+    wiring.attach(panel, { refreshOpacity: () => { listRefreshes.push(1); } }, true);
     panel.update(0, 1, 0, emptyView);
-    return { doc, panel, isOpen: () => doc.getElementById(QUESTS_PINS_ROOT_ID) !== null };
+    return { win, doc, panel, listRefreshes, isOpen: () => doc.getElementById(QUESTS_PINS_ROOT_ID) !== null };
   }
 
   it('DreamWeave: a "Show Quests & Pins window" row with a muted (Ctrl+K) hint, ticked while the window is open', async () => {
@@ -268,6 +306,52 @@ describe('UI Options: Quests & Pins checkbox and Window opacity labels', () => {
     const labels = [...H.ui.optionsPanel.querySelectorAll('[data-slider-label]')].map((e: Element) => (e as HTMLElement).dataset.sliderLabel);
     expect(labels).toContain('Inactive Opacity');
     expect(H.ui.optionsPanel.textContent).not.toContain(WINDOW_OPACITY_NOTE);
+  });
+  const footerReset = (): void => {
+    const btn = H.ui.optionsPanel.querySelector('[data-element-id="0x100001fd"]') as HTMLElement | null;
+    expect(btn, 'Reset button').not.toBeNull();
+    btn!.dispatchEvent(new H.win.Event('click', { bubbles: true }));
+  };
+  it('Reset never undoes a window change made while the page was open (closed with x: stays closed)', async () => {
+    dw();
+    const { doc, isOpen } = await wired();
+    openConfig();
+    (doc.querySelector(`#${QUESTS_PINS_ROOT_ID} .dwqp-x`) as HTMLElement).click();
+    expect(isOpen()).toBe(false);
+    footerReset();
+    expect(isOpen()).toBe(false);
+  });
+  it('Reset never undoes a window change made while the page was open (opened with the keybind: stays open)', async () => {
+    dw();
+    const { panel, isOpen } = await wired();
+    panel.setWanted(false);
+    openConfig();
+    panel.toggle();
+    expect(isOpen()).toBe(true);
+    footerReset();
+    expect(isOpen()).toBe(true);
+  });
+  it('the page is not repainted in the middle of a Reset/Defaults bulk apply', async () => {
+    dw();
+    const { panel } = await wired();
+    panel.setWanted(false);
+    openConfig();
+    let renders = 0;
+    const orig = H.ui.renderOptionsPanel.bind(H.ui);
+    H.ui.renderOptionsPanel = () => { renders++; orig(); };
+    H.ui.applyOptionsBulk(H.ui.pickVisiblePageOptions(H.ui.optionsPageDefaults()), false);
+    expect(renders).toBe(0);
+    H.ui.renderOptionsPanel = orig;
+  });
+  it('the server opacity blob repaints an already-open quest window', async () => {
+    dw();
+    const { doc, listRefreshes } = await wired();
+    const root = doc.getElementById(QUESTS_PINS_ROOT_ID)!;
+    expect(alphaOf(root)).toBe(0.5);
+    H.ui.setServerChatWindowOptions({ defaultOpacity: 0.2, activeOpacity: 1, chatWindows: new Map() });
+    expect(alphaOf(root)).toBe(0.2);
+    expect(listRefreshes.length).toBeGreaterThan(0);
+    H.ui.setServerChatWindowOptions(null);
   });
   it('a slider move tells the quest windows, and windowOpacityOptions reports only the options that exist', () => {
     dw();

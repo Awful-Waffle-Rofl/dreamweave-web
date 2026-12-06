@@ -339,7 +339,7 @@ describe('Quests & Pins window DOM', () => {
     expect(r.querySelector('.dwqp-qtitle')!.textContent).toBe('<b>Mite</b>');
     expect(r.querySelector('.dwqp-step.dwqp-current .dwqp-text')!.textContent).toBe('1. <img src=x>');
     expect(r.style.width).toBe('340px');
-    expect(r.style.background).toContain('rgba(22, 20, 10, 1)');
+    expect(r.style.background).toContain('rgba(22, 20, 10, 0.5)');
   });
   it('the empty state says "No quest tracked" with Random and List, and the window is still open for the indicators', async () => {
     const { panel, root, calls } = await make();
@@ -745,10 +745,10 @@ describe('Quests & Pins window DOM', () => {
 
   // ---- placement, resize, snapping
 
-  it('background alpha is applied from the one function', async () => {
+  it('background alpha is applied from the one function (the floaty chat default while no opacity option exists)', async () => {
     const { panel, root } = await make();
     panel.update(0, 1, 0, () => questView());
-    expect(root()!.style.background).toBe('rgba(22, 20, 10, 1)');
+    expect(root()!.style.background).toBe('rgba(22, 20, 10, 0.5)');
   });
   it('the snap layout places the window each time its height changes, and a window with no layout entry is left where it is', async () => {
     const places: Array<[number, number]> = [];
