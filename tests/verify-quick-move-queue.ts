@@ -186,6 +186,15 @@ describe('QuickMoveQueue', () => {
     advance(5000);
     expect(guids()).toEqual([1]);
   });
+  it('N2: a busy note from before the in-flight job was sent does not make its failure busy', () => {
+    q.noteBusy(); // e.g. a recall refused as busy
+    advance(500);
+    q.enqueue({ kind: 'take', guid: 1 });
+    advance(500);
+    q.failed(1, 0);
+    advance(5000);
+    expect(guids()).toEqual([1]);
+  });
   it('a busy note is used once', () => {
     q.enqueue({ kind: 'take', guid: 1 });
     q.noteBusy();

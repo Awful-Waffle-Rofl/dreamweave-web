@@ -239,6 +239,21 @@ describe('ctrl+click quick move: external container', () => {
     vi.advanceTimersByTime(250);
     expect(takes).toEqual([LOOT[0].guid, LOOT[0].guid, LOOT[1].guid]);
   });
+  it('N1: the live handler order (busy, failed, then itemRequestAnswered) retries the refused take, then goes on', () => {
+    openChest();
+    ctrl(lootCell(LOOT[0].guid));
+    ctrl(lootCell(LOOT[1].guid));
+    ui.quickMoveBusy();
+    ui.quickMoveFailed(LOOT[0].guid, 0);
+    ui.itemRequestAnswered(LOOT[0].guid); // main.ts runs this right after quickMoveFailed
+    vi.advanceTimersByTime(1199);
+    expect(takes).toEqual([LOOT[0].guid]);
+    vi.advanceTimersByTime(1);
+    expect(takes).toEqual([LOOT[0].guid, LOOT[0].guid]);
+    ui.itemRequestAnswered(LOOT[0].guid);
+    vi.advanceTimersByTime(250);
+    expect(takes).toEqual([LOOT[0].guid, LOOT[0].guid, LOOT[1].guid]);
+  });
   it('F4: a take that put nothing on the wire moves the queue on after the gap, not after the timeout', () => {
     openChest();
     ui.setContainerCallbacks({

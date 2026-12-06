@@ -58,6 +58,8 @@ export class QuickMoveQueue {
   private scheduled: Entry | null = null;
   private readonly waiting: Entry[] = [];
   private lastBusyAt = Number.NEGATIVE_INFINITY;
+  /** When the in-flight job was sent: a busy note older than that belongs to something else. */
+  private sentAt = 0;
 
   constructor(private readonly opts: QuickMoveQueueOptions) {}
 
@@ -84,13 +86,14 @@ export class QuickMoveQueue {
 
   /**
    * The request for `guid` failed (InventoryServerSaveFailed). When it was a busy refusal (`errorType` YoureTooBusy, or
-   * a busy refusal noted just before) the same job is re-sent after the retry delay, up to `maxRetries` times; any other
+   * a busy refusal noted after this job was sent, within 2 s) the same job is re-sent after the retry delay, up to `maxRetries` times; any other
    * failure, or the last retry, drops the job and the next one goes out after the gap.
    */
   failed(guid: number, errorType = 0): void {
     const cur = this.inFlight;
     if (!cur || cur.job.guid !== (guid >>> 0)) return;
-    const busy = errorType === WEENIE_ERROR_YOURE_TOO_BUSY || this.now() - this.lastBusyAt <= BUSY_ATTRIBUTION_WINDOW_MS;
+    const busy = errorType === WEENIE_ERROR_YOURE_TOO_BUSY
+      || (this.lastBusyAt >= this.sentAt && this.now() - this.lastBusyAt <= BUSY_ATTRIBUTION_WINDOW_MS);
     this.lastBusyAt = Number.NEGATIVE_INFINITY;
     this.endFlight();
     if (busy && cur.retries < (this.opts.maxRetries ?? QUICK_MOVE_QUEUE_MAX_RETRIES)) {
@@ -140,6 +143,7 @@ export class QuickMoveQueue {
 
   private dispatch(entry: Entry): void {
     this.inFlight = entry;
+    this.sentAt = this.now();
     this.cancelTimeout = this.opts.schedule(() => {
       // The timer belongs to the job it was set for: endFlight() cancels it on every other path.
       this.cancelTimeout = null;

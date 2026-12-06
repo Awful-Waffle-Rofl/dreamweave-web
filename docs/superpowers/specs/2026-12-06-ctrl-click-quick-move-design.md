@@ -57,7 +57,7 @@ Everything else (no panel open, a side-pack item, a selected NPC or player) fall
     at least 250 ms later (above the client's 0.2 s Use repeat gate);
   - a move settles when the client's inventory update for that guid arrives (`GameUI.itemRequestAnswered`:
     ServerSaysMoveItem, -Remove, -SetStackSize, a delete) or fails (`InventoryServerSaveFailed` for that guid);
-  - a failure that is a busy refusal (WeenieError YoureTooBusy, or one noted within 2 s before the save failure) re-sends
+  - a failure that is a busy refusal (WeenieError YoureTooBusy, or one noted after the move was sent, within 2 s before the save failure) re-sends
     the same move after 1.2 s, at most 2 times, then drops it and moves on; any other failure drops it at once;
   - a send that puts nothing on the wire (a refusal, a gate) or throws counts as a failure without a retry: the queue
     moves on after the gap instead of waiting out the timeout;

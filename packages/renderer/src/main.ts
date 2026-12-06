@@ -13996,8 +13996,10 @@ async function main() {
           (text) => gameUI.displayErrorText(text),
         ));
         // ServerSaysAttemptFailed @ 0058eae0 opens with the waiting clear on the object it ran on.
+        // Ctrl+click quick move queue, BEFORE itemRequestAnswered: that call settles the queue's in-flight move as a
+        // success, which would turn a busy refusal into a drop with no retry.
+        gameUI.quickMoveFailed(data.itemGuid, data.errorType);
         if (attempt.objectId) gameUI.itemRequestAnswered(attempt.objectId);
-        gameUI.quickMoveFailed(data.itemGuid, data.errorType); // ctrl+click quick move queue: retry a busy refusal, else the next move may go
         let errText = data.errorType ? weenieErrorText(data.errorType) : null;
         // FAITHFUL.558 — a sink text carrying the `_` item-name placeholder
         // (ACE Player_Inventory.cs:1391 sends AttunedItem for a dropped
