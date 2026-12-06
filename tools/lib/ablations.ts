@@ -501,6 +501,61 @@ const doorwayFlood: Ablation = {
 };
 
 /**
+ * doorway.query: the perf-lab candidate doorway-occlusion rule 2 (dreamweave/world/doorwayQuery.ts), measured ON TOP of the doorway flood: the flood must already be
+ * on and live (open the page with `--param doorwayflood=1`, so BOTH arms run it), and this entry turns the rule on (`acDebug.setDoorwayQuery(true, false)`; off by default):
+ * a doorway whose portal-punch mark draw reads zero samples opens nothing, so the rooms only it reaches stop being drawn. A removes-work entry. Apply remembers the
+ * override and the dry flag, REFUSES when the flood is off or dry (the row would price the flood, or nothing), and when the watchdog had already latched the manager off.
+ * Revert answers the manager's counters (`queryStats`, read BEFORE the rule is switched off): they ride in each slice's `revertInfo` in records.json, which is where the
+ * night script reads `watchdog`, `suspendedDraws` and `skippedForeign` to decide whether a run is valid.
+ *
+ * The control cannot wrap `renderBufferDirect` (the manager suspends itself while another tool wraps it, which would switch the rule off and read as "no effect"), so it
+ * counts from the cull's own stats, no wrapper: interior meshes the cull considered and did not hide, (clippedMeshes - culled) + (furnitureClipped - furnitureCulled) +
+ * (objectPartsClipped - objectPartsCulled), read once per animation frame for CONTROL_FRAMES frames. With the rule on that count must drop by QUERY_CONTROL_DROP.
+ */
+const DOORWAY_QUERY_NAME = 'doorway.query';
+const QUERY_CONTROL_DROP = 0.02;
+
+const doorwayQuery: Ablation = {
+  name: DOORWAY_QUERY_NAME,
+  describe: 'turns doorway occlusion rule 2 ON (acDebug.setDoorwayQuery(true, false); it is off by default) on top of the doorway flood, which must already be on in the page (--param doorwayflood=1): a doorway whose portal-punch mark draw reads zero samples opens nothing, so the walls, furniture and object parts only it reaches stop being drawn; nothing else changes; it refuses when the flood is off or dry or the watchdog already latched the queries off, and the control needs interior meshes held to a punch in view',
+  apply: `(() => {
+    const d = (${AC_DEBUG}); if (!d || typeof d.setDoorwayQuery !== 'function' || typeof d.setDoorwayFlood !== 'function') throw new Error(${JSON.stringify(DOORWAY_QUERY_NAME)} + ': acDebug.setDoorwayQuery or setDoorwayFlood is missing (renamed, or the page predates the candidate)');
+    const S = (window.__perfAbl ||= {}); if (S[${JSON.stringify(DOORWAY_QUERY_NAME)}]) { const r0 = d.setDoorwayQuery(true, false); return { already: true, queryHiddenGates: r0.queryHiddenGates | 0, touched: [] }; }
+    const fl = d.setDoorwayFlood();
+    if (!fl.on || fl.dry) throw new Error(${JSON.stringify(DOORWAY_QUERY_NAME)} + ': the doorway flood is ' + (fl.dry ? 'in dry mode' : 'off') + ': the row is measured on top of a live flood (open the page with --param doorwayflood=1), otherwise it would price the flood');
+    const was = d.setDoorwayQuery();
+    const wasOverride = was.override === undefined ? null : was.override; const wasDry = !!was.dry;
+    const r = d.setDoorwayQuery(true, false);
+    if (r.queries && r.queries.watchdog) { d.setDoorwayQuery(wasOverride, wasDry); throw new Error(${JSON.stringify(DOORWAY_QUERY_NAME)} + ': the watchdog already latched the queries off (no answer ever came back): the row would measure nothing'); }
+    S[${JSON.stringify(DOORWAY_QUERY_NAME)}] = { override: wasOverride, dry: wasDry };
+    return { was: wasOverride, wasDry, on: r.on, queryGates: r.queryGates | 0, queryHiddenGates: r.queryHiddenGates | 0, touched: [] };
+  })()`,
+  revert: `(() => {
+    const S = window.__perfAbl; const rec = S && S[${JSON.stringify(DOORWAY_QUERY_NAME)}]; if (!rec) return { restored: false, replacedByGame: false, gameOwned: [] };
+    const d = (${AC_DEBUG});
+    const before = d && typeof d.setDoorwayQuery === 'function' ? d.setDoorwayQuery() : null;
+    const queryStats = before && before.queries ? { watchdog: !!before.queries.watchdog, suspendedDraws: before.queries.suspendedDraws | 0, skippedForeign: before.queries.skippedForeign | 0, issued: before.queries.issued | 0, results: before.queries.results | 0, queryHiddenGates: before.queryHiddenGates | 0 } : null;
+    const r = d && typeof d.setDoorwayQuery === 'function' ? d.setDoorwayQuery(rec.override, rec.dry) : null;
+    delete S[${JSON.stringify(DOORWAY_QUERY_NAME)}];
+    return { restored: !!r && r.override === rec.override, replacedByGame: false, gameOwned: [], queryStats };
+  })()`,
+  control: {
+    quantity: 'interior meshes held to a doorway punch that the cull considered and did not hide, per frame (clipped walls + furniture + object parts minus those hidden)',
+    observe: `(async () => {
+      const d = (${AC_DEBUG}); if (!d || typeof d.setDoorwayFlood !== 'function') throw new Error('observe: acDebug.setDoorwayFlood is missing');
+      let sum = 0, n = 0;
+      for (let i = 0; i < ${CONTROL_FRAMES}; i++) {
+        await new Promise((res) => requestAnimationFrame(() => res()));
+        const s = d.setDoorwayFlood();
+        sum += ((s.clippedMeshes | 0) - (s.culled | 0)) + ((s.furnitureClipped | 0) - (s.furnitureCulled | 0)) + ((s.objectPartsClipped | 0) - (s.objectPartsCulled | 0)); n++;
+      }
+      return n ? sum / n : 0;
+    })()`,
+    expect: { kind: 'dropBy', frac: QUERY_CONTROL_DROP },
+  },
+};
+
+/**
  * Real shadow caster draws per frame: every renderBufferDirect call made while three's `shadowMap.render` is on the stack (the sun pass's cascades;
  * every caster draw comes from dreamweave/gfx/shadows/pass.ts drawCascade, and three's own call inside the carrier render draws nothing). The observation
  * wraps `shadowMap.render` for CONTROL_FRAMES frames and puts it back, so with the ablation applied it wraps the stub and counts 0; with shadows
@@ -549,6 +604,7 @@ export const ABLATIONS: readonly Ablation[] = [
   renderNull,
   objectsCullCastersOff,
   doorwayFlood,
+  doorwayQuery,
 ];
 
 export const ABLATION_NAMES: readonly string[] = ABLATIONS.map((a) => a.name);
@@ -583,6 +639,7 @@ export function fingerprintTask(): string {
       'sceneManager.frameHook': idOf(sm.frameHook),
       'acDebug.cullCasters': dbg && typeof dbg.setCullCasters === 'function' ? String(dbg.setCullCasters().on) : 'none',
       'acDebug.doorwayFlood': dbg && typeof dbg.setDoorwayFlood === 'function' ? String(dbg.setDoorwayFlood().override) : 'none',
+      'acDebug.doorwayQuery': dbg && typeof dbg.setDoorwayQuery === 'function' ? String(dbg.setDoorwayQuery().override) + '/' + String(!!dbg.setDoorwayQuery().dry) : 'none',
       'renderer.shadowMap.render': sm.renderer.shadowMap ? (own(sm.renderer.shadowMap, 'render') ? idOf(sm.renderer.shadowMap.render) : 'proto') : 'none',
       'renderer.renderBufferDirect': own(sm.renderer, 'renderBufferDirect') ? idOf(sm.renderer.renderBufferDirect) : 'proto',
       'hudContainer.visibility': c && c.style ? String(c.style.visibility) : 'none',

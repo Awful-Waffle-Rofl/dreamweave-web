@@ -43,7 +43,7 @@ describe('catalog', () => {
   it('has the v1 entries, each with apply, revert and a control', () => {
     expect(ABLATION_NAMES).toEqual(expect.arrayContaining([
       'objects.anim', 'objects.anim.remote', 'objects.hidden', 'buildings.hidden', 'scenery.hidden', 'terrain.hidden', 'particles.hidden', 'sky.hidden', 'hud.hidden', 'shadows.off', 'render.null',
-      'objects.cullcasters-off', 'doorway.flood',
+      'objects.cullcasters-off', 'doorway.flood', 'doorway.query',
     ]));
     expect(new Set(ABLATION_NAMES).size).toBe(ABLATION_NAMES.length);
     for (const a of ABLATIONS) {
@@ -59,10 +59,13 @@ describe('catalog', () => {
   });
 });
 
+/** doorway.query is measured on top of a live flood (the page opens with ?doorwayflood=1); the generic loops below start every world as the night run does. */
+const forAblation = (a: { name: string }, w: ReturnType<typeof createFakeWorld>): ReturnType<typeof createFakeWorld> => { if (a.name === 'doorway.query') w.page.win.acDebug.setDoorwayFlood(true, false); return w; };
+
 describe('apply then revert', () => {
   for (const a of ABLATIONS) {
     it(`${a.name}: apply changes the scene fingerprint and revert restores it exactly`, async () => {
-      const w = createFakeWorld(FULL_WORLD);
+      const w = forAblation(a, createFakeWorld(FULL_WORLD));
       const before = await fp(w);
       const info = await w.page.evaluate(a.apply);
       const during = await fp(w);
@@ -107,7 +110,7 @@ describe('controls', () => {
   for (const a of ABLATIONS) {
     it(`${a.name}: observed quantity is above 0 in base and passes its control once applied`, async () => {
       // Both shadow-pass ablations observe the caster pass, which only runs with `shadows` (FULL_WORLD is a world with no pass: night, interior).
-      const w = createFakeWorld(a.name === 'shadows.off' || a.name === 'objects.cullcasters-off' ? { ...FULL_WORLD, shadows: true } : FULL_WORLD);
+      const w = forAblation(a, createFakeWorld(a.name === 'shadows.off' || a.name === 'objects.cullcasters-off' ? { ...FULL_WORLD, shadows: true } : FULL_WORLD));
       const base = (await w.page.evaluate(a.control.observe)) as number;
       expect(base, `${a.name} base quantity`).toBeGreaterThan(0);
       await w.page.evaluate(a.apply);
@@ -252,6 +255,65 @@ describe('controls', () => {
     const group = new THREE.Group();
     setCellStencilClip(group, true);
     expect(group.userData[CELL_CLIP_TAG_KEY]).toBe(true);
+  });
+  it('doorway.query: the control reads the cull\'s own counts (no renderBufferDirect wrapper, which would suspend the queries), and drops once the rule is on over a live flood', async () => {
+    const a = ablationByName('doorway.query');
+    const w = createFakeWorld(FULL_WORLD);
+    const dbg = w.page.win.acDebug;
+    dbg.setDoorwayFlood(true, false);
+    const wrapped = (): boolean => Object.prototype.hasOwnProperty.call(w.page.win.__ac.sceneManager.renderer, 'renderBufferDirect');
+    const before = wrapped();
+    const base = (await w.page.evaluate(a.control.observe)) as number;
+    expect(wrapped()).toBe(before);
+    expect(base).toBe(FULL_WORLD.floodRooms! / 2); // the flood hides half of the eight
+    await w.page.evaluate(a.apply);
+    const abl = (await w.page.evaluate(a.control.observe)) as number;
+    expect(abl).toBeLessThan(base * (1 - 0.02));
+    expect(judgeControl(a.control.expect, [base], [abl]).ok).toBe(true);
+    await w.page.evaluate(a.revert);
+    expect(await w.page.evaluate(a.control.observe)).toBe(base);
+  });
+  it('doorway.query: apply refuses without a live flood (the row would price the flood) and leaves the override as found; a dry flood refuses too', async () => {
+    const w = createFakeWorld(FULL_WORLD);
+    const dbg = w.page.win.acDebug;
+    await expect(w.page.evaluate(ablationByName('doorway.query').apply)).rejects.toThrow(/the doorway flood is off/);
+    expect(dbg.setDoorwayQuery().override).toBe(null);
+    expect(w.page.win.__perfAbl?.['doorway.query']).toBeUndefined();
+    const dry = createFakeWorld(FULL_WORLD);
+    dry.page.win.acDebug.setDoorwayFlood = () => ({ on: true, override: true, dry: true });
+    await expect(dry.page.evaluate(ablationByName('doorway.query').apply)).rejects.toThrow(/the doorway flood is in dry mode/);
+  });
+  it('doorway.query: apply refuses when the watchdog already latched the queries off, and puts the override back', async () => {
+    const w = createFakeWorld(FULL_WORLD);
+    w.page.win.acDebug.setDoorwayFlood(true, false);
+    w.page.win.acDebug.setDoorwayQuery(false);
+    w.page.win.__fakeQueryStats.watchdog = true;
+    await expect(w.page.evaluate(ablationByName('doorway.query').apply)).rejects.toThrow(/the watchdog already latched/);
+    expect(w.page.win.acDebug.setDoorwayQuery().override).toBe(false);
+  });
+  it('doorway.query: revert puts back the override it found, answers the manager counters the night script reads (watchdog, suspendedDraws, skippedForeign), and a second apply keeps the first record', async () => {
+    const a = ablationByName('doorway.query');
+    const w = createFakeWorld(FULL_WORLD);
+    const dbg = w.page.win.acDebug;
+    dbg.setDoorwayFlood(true, false);
+    dbg.setDoorwayQuery(false);
+    const info = (await w.page.evaluate(a.apply)) as { was: boolean | null; on: boolean; queryHiddenGates: number };
+    expect([info.was, info.on]).toEqual([false, true]);
+    expect(info.queryHiddenGates).toBeGreaterThan(0);
+    await w.page.evaluate(a.apply);
+    w.page.win.__fakeQueryStats.suspendedDraws = 3; w.page.win.__fakeQueryStats.skippedForeign = 2;
+    const rev = (await w.page.evaluate(a.revert)) as { restored: boolean; queryStats: { watchdog: boolean; suspendedDraws: number; skippedForeign: number } };
+    expect(rev.restored).toBe(true);
+    expect(rev.queryStats).toMatchObject({ watchdog: false, suspendedDraws: 3, skippedForeign: 2 });
+    expect(dbg.setDoorwayQuery().override).toBe(false);
+    const none = (await w.page.evaluate(a.revert)) as { restored: boolean };
+    expect(none.restored).toBe(false); // nothing applied: nothing to restore
+  });
+  it('doorway.query removes work (no addsWork), and a page without acDebug.setDoorwayQuery refuses at apply, naming the missing handle', async () => {
+    expect(ablationByName('doorway.query').addsWork).toBeUndefined();
+    const w = createFakeWorld(FULL_WORLD);
+    delete w.page.win.acDebug.setDoorwayQuery;
+    await expect(w.page.evaluate(ablationByName('doorway.query').apply)).rejects.toThrow(/acDebug\.setDoorwayQuery or setDoorwayFlood is missing/);
   });
   it('judgeControl: zero, dropBy, empty and non-finite inputs', () => {
     const zero = { kind: 'zero' } as const;
@@ -1446,7 +1508,7 @@ describe('Classic (frameHook null) world (F11)', () => {
   // The ablations whose control needs the shadow pass have their own Classic cases above.
   for (const a of ABLATIONS.filter((x) => x.name !== 'shadows.off' && x.name !== 'objects.cullcasters-off')) {
     it(`${a.name}: apply/revert restores the fingerprint and the control passes without a gfx hook`, async () => {
-      const w = createFakeWorld({ ...FULL_WORLD, classic: true });
+      const w = forAblation(a, createFakeWorld({ ...FULL_WORLD, classic: true }));
       const before = await fp(w);
       const base = (await w.page.evaluate(a.control.observe)) as number;
       await w.page.evaluate(a.apply);

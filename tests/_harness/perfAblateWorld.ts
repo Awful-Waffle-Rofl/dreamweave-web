@@ -185,6 +185,12 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
   }
   const floodHidden = floodRoomMeshes.slice(Math.ceil(floodRoomMeshes.length / 2));
   let floodOverride: boolean | null = null; // acDebug.setDoorwayFlood (main.ts)
+  // Doorway occlusion rule 2 (acDebug.setDoorwayQuery, main.ts): with the flood live AND the rule on and not dry, the first two of the flood rooms are hidden too (a doorway whose mark read zero).
+  const queryHidden = floodRoomMeshes.slice(0, Math.min(2, floodRoomMeshes.length));
+  let queryOverride: boolean | null = null; let queryDry = false;
+  const queryStatsFake = { issued: 0, results: 0, suspendedDraws: 0, skippedForeign: 0, watchdog: false };
+  const queryLive = (): boolean => queryOverride === true && !queryDry && floodOverride === true;
+  const hiddenNow = (): number => (floodOverride === true ? floodHidden.length : 0) + (queryLive() ? queryHidden.filter((m) => !floodHidden.includes(m)).length : 0);
 
   const ME = 0x50000001;
   const objects = new Map<number, FakeObject>();
@@ -286,9 +292,18 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
       setDoorwayFlood: (on?: boolean | null, _dry?: boolean) => {
         if (on !== undefined) floodOverride = on === null ? null : !!on;
         const live = floodOverride === true;
-        return { on: floodOverride ?? false, override: floodOverride, dry: false, floodCulled: live ? floodHidden.length : 0, floodGates: live ? 1 : 0, floodFallbackGates: 0, floodRooms: live ? 2 : 0 };
+        return { on: floodOverride ?? false, override: floodOverride, dry: false, floodCulled: live ? floodHidden.length : 0, floodGates: live ? 1 : 0, floodFallbackGates: 0, floodRooms: live ? 2 : 0,
+          // the cull's own counts (DoorwayCullStats): the meshes held to the punch, and those hidden for this draw by every rule
+          clippedMeshes: floodRoomMeshes.length, culled: hiddenNow(), furnitureClipped: 0, furnitureCulled: 0, objectPartsClipped: 0, objectPartsCulled: 0 };
+      },
+      // main.ts acDebug.setDoorwayQuery: no argument reports only; the rule's manager counters ride in `queries`.
+      setDoorwayQuery: (on?: boolean | null, dry?: boolean, _proxy?: boolean | null) => {
+        if (on !== undefined) { queryOverride = on === null ? null : !!on; queryDry = !!dry; }
+        const live = queryLive();
+        return { on: queryOverride ?? false, override: queryOverride, dry: queryDry, queryGates: live ? 3 : 0, queryHiddenGates: live ? queryHidden.length : 0, queries: { ...queryStatsFake, issued: live ? 40 : queryStatsFake.issued } };
       },
     },
+    __fakeQueryStats: queryStatsFake, // a test sets watchdog / suspendedDraws here
     __ac: {
       framePhases, sceneManager, serverObjectManager: som, gameUI,
       landblockObjects: { loadedBuildingMeshes: new Map([[0xa8b4, buildingFallbacks]]) },
@@ -318,8 +333,10 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
     // DoorwayRectCull.update (main.ts applyDoorwayRectCull, just before the draw): with the cull-casters rule on, the held casters are hidden for the draw and tagged.
     if (cullCastersOn) for (const m of held) { m.visible = false; m.userData.dwDoorwayCullEpoch = frameNo; }
     if (floodOverride === true) for (const m of floodHidden) m.visible = false;
+    if (queryLive()) for (const m of queryHidden) m.visible = false;
     sceneManager.render();
     for (const m of floodHidden) m.visible = true;
+    for (const m of queryHidden) m.visible = true;
     for (const m of held) { delete m.userData.dwDoorwayCullEpoch; m.visible = true; } // DoorwayRectCull.afterRender
     framePhases.mark(PHASE.render);
     if (spec.reshowScenery) for (const c of scene.children) if (c.name.startsWith('sceneryinst_')) c.visible = true; // the game wins the race
