@@ -1,5 +1,5 @@
 /**
- * Ctrl+click quick move (1/3): vendor and trade, on the real GameUI cells in happy-dom. Each test dispatches a real
+ * Ctrl+click quick move (1/3 and 2/3): vendor, trade, salvage and house payment, on the real GameUI cells in happy-dom. Each test dispatches a real
  * mousedown + mouseup + click with ctrlKey and asserts that the path the player's drag or button already uses ran.
  * Design: docs/superpowers/specs/2026-12-06-ctrl-click-quick-move-design.md
  */
@@ -15,6 +15,10 @@ const DOM_GLOBALS = ['window', 'document', 'localStorage', 'HTMLElement', 'Node'
 const PLAYER_GUID = 0x50000001;
 const ARROW = 0x8000aaaa;
 const SWORD = 0x8000bbbb;
+const BAG = 0x8000dddd;
+const BAG_CHILD = 0x8000eeee;
+const SHIELD = 0x8000ffff; // a different material from the Dirk
+const USTG = 0x8000a001;
 const WARES = [
   { guid: 0x80001001, weenieClassId: 1, name: 'Mana Scarab', pluralName: 'Mana Scarabs', stackSize: -1, descStackSize: 1, maxStackSize: 1, itemType: 0x1000, burden: 1, price: 50, unitValue: 40, priceRate: 1.25, pricing: 'vendorSells' },
   { guid: 0x80001002, weenieClassId: 2, name: 'Lead Scarab', pluralName: 'Lead Scarabs', stackSize: -1, descStackSize: 1, maxStackSize: 1, itemType: 0x1000, burden: 1, price: 30, unitValue: 24, priceRate: 1.25, pricing: 'vendorSells' },
@@ -42,6 +46,7 @@ describe('ctrl+click quick move: vendor and trade cells', () => {
   let toTrade: number[];
   let wornToTrade: number[];
   let errors: string[];
+  let housePay: Array<[number, string]>;
 
   const makeHandle = (parent: HTMLElement) => {
     const root = domWindow.document.createElement('div');
@@ -105,27 +110,34 @@ describe('ctrl+click quick move: vendor and trade cells', () => {
     dw();
     domWindow.localStorage.removeItem(QUICK_MOVE_STORE_KEY);
     setQuickMoveEnabled(true);
-    buys = []; used = []; toTrade = []; wornToTrade = []; errors = [];
+    buys = []; used = []; toTrade = []; wornToTrade = []; errors = []; housePay = [];
     ui.hud.coinValue = 1_000_000;
     ui.setVendorCallbacks({ onBuy: (guid: number, amount: number) => { buys.push({ guid, amount }); } });
     ui.setDragCallbacks({
       onUseObject: (g: number) => { used.push(g); },
       onDropToTrade: (g: number) => { toTrade.push(g); },
       onDropEquippedToTrade: (s: number) => { wornToTrade.push(s); },
+      onDropToHousePayment: (g: number, tab: string) => { housePay.push([g, tab]); },
     });
     ui.displayErrorText = (t: string) => { errors.push(t); };
     ui.setInventoryData(
       [
         { id: ARROW, weenieClassId: 300, name: 'Arrow', value: 42, burden: 1, itemType: 0x100, stackSize: 42, maxStackSize: 250, stackable: true, containerId: PLAYER_GUID },
-        { id: SWORD, weenieClassId: 301, name: 'Dirk', value: 100, burden: 5, itemType: 0x1, containerId: PLAYER_GUID },
+        { id: SWORD, weenieClassId: 301, name: 'Dirk', value: 100, burden: 5, itemType: 0x1, containerId: PLAYER_GUID, materialType: 0x3d },
+        { id: SHIELD, weenieClassId: 303, name: 'Kite Shield', value: 100, burden: 5, itemType: 0x1, containerId: PLAYER_GUID, materialType: 0x40 },
+        { id: BAG, weenieClassId: 304, name: 'Satchel', value: 1, burden: 1, itemType: 0x200, containerId: PLAYER_GUID },
+        { id: BAG_CHILD, weenieClassId: 305, name: 'Spare Dirk', value: 10, burden: 5, itemType: 0x1, containerId: BAG, materialType: 0x3d },
       ],
-      [{ id: 0x8000cccc, weenieClassId: 302, name: 'Blade', value: 10, burden: 5, itemType: 0x2, containerId: PLAYER_GUID, slot: 0x100000 }],
+      [{ id: 0x8000cccc, weenieClassId: 302, name: 'Blade', value: 10, burden: 5, itemType: 0x2, containerId: PLAYER_GUID, slot: 0x100000, materialType: 0x3d }],
       30, 15000,
     );
     if (!ui.inventoryVisible) ui.toggleInventory(); else ui.renderInventoryPanel();
   });
   afterEach(() => {
     ui.hideVendorWindow();
+    ui.hideSalvagePanel();
+    ui.slumlordVisible = false;
+    ui.slumlordOp = 'buy';
     ui.tradeVisible = false;
     ui.tradeData.partnerGuid = 0;
     ui.itemTargetModeClick = null;
@@ -208,6 +220,88 @@ describe('ctrl+click quick move: vendor and trade cells', () => {
     ctrl(packCell(ARROW));
     expect(toTrade).toEqual([ARROW]);
     expect(ui.vendorData.sellList).toEqual([]);
+  });
+
+  // ---- row 6: salvage panel
+  const openSalvage = (): void => { ui.showSalvagePanel(USTG); };
+  it('row 6: ctrl+click on a pack item adds it to the salvage list', () => {
+    openSalvage();
+    ctrl(packCell(SWORD));
+    expect(ui.getSalvageQueue()).toEqual([SWORD]);
+  });
+  it('row 6: ctrl+click on a worn item adds it to the salvage list', () => {
+    openSalvage();
+    ctrl(domWindow.document.querySelector(`[data-equip-guid="${0x8000cccc}"]`));
+    expect(ui.getSalvageQueue()).toEqual([0x8000cccc]);
+  });
+  it('row 6: a pack adds its contents', () => {
+    openSalvage();
+    ctrl(packCell(BAG));
+    expect(ui.getSalvageQueue()).toEqual([BAG_CHILD]);
+  });
+  it('row 6: a different-material item is refused (not listed, the existing refusal is not silenced)', () => {
+    ui.optionsSettings.salvageMultipleMaterialsAtOnce = false;
+    openSalvage();
+    ctrl(packCell(SWORD));
+    ctrl(packCell(SHIELD));
+    expect(ui.getSalvageQueue()).toEqual([SWORD]);
+  });
+  it('row 6: a successful add redraws the salvage panel, a refusal does not', () => {
+    ui.optionsSettings.salvageMultipleMaterialsAtOnce = false;
+    openSalvage();
+    let redraws = 0;
+    const real = ui.renderSalvagePanel.bind(ui);
+    ui.renderSalvagePanel = () => { redraws++; real(); };
+    try {
+      ctrl(packCell(SWORD));
+      expect(redraws).toBe(1);
+      ctrl(packCell(SHIELD));
+      expect(redraws).toBe(1);
+    } finally { delete ui.renderSalvagePanel; }
+  });
+  it('row 6: a plain click with salvage open adds nothing', () => {
+    openSalvage();
+    press(packCell(SWORD));
+    expect(ui.getSalvageQueue()).toEqual([]);
+  });
+  it('trade beats salvage when both are open', () => {
+    openSalvage();
+    openTrade();
+    ctrl(packCell(SWORD));
+    expect(toTrade).toEqual([SWORD]);
+    expect(ui.getSalvageQueue()).toEqual([]);
+  });
+
+  // ---- row 7: house payment tray
+  it('row 7: ctrl+click on a pack item hands it to the shown tab (buy)', () => {
+    ui.slumlordVisible = true;
+    ctrl(packCell(SWORD));
+    expect(housePay).toEqual([[SWORD, 'buy']]);
+  });
+  it('row 7: the rent tab shown sends rent', () => {
+    ui.slumlordVisible = true;
+    ui.slumlordOp = 'rent';
+    ctrl(packCell(SWORD));
+    expect(housePay).toEqual([[SWORD, 'rent']]);
+  });
+  it('row 7: a worn item is not a house payment source', () => {
+    ui.slumlordVisible = true;
+    ctrl(domWindow.document.querySelector(`[data-equip-guid="${0x8000cccc}"]`));
+    expect(housePay).toEqual([]);
+  });
+  it('row 7: a plain click and the house panel closed do nothing', () => {
+    ui.slumlordVisible = true;
+    press(packCell(SWORD));
+    ui.slumlordVisible = false;
+    ctrl(packCell(SWORD));
+    expect(housePay).toEqual([]);
+  });
+  it('salvage beats house payment when both are open', () => {
+    openSalvage();
+    ui.slumlordVisible = true;
+    ctrl(packCell(SWORD));
+    expect(ui.getSalvageQueue()).toEqual([SWORD]);
+    expect(housePay).toEqual([]);
   });
 
   // ---- guards

@@ -17988,6 +17988,11 @@ export class GameUI {
   /** A double-click binding's veto: while the quick-move modifier is held the cell's own double-click (Use, Take) must not act. */
   private readonly quickMoveHeld = (e: Event): boolean => this.quickMoveOn(e);
 
+  /** Ctrl+click quick move into the open salvage panel: the salvage list's drop path (add, then redraw on success). */
+  private quickMoveSalvageAdd(item: InventoryItem): void {
+    if (this.addSalvageItem(item, true)) this.renderSalvagePanel();
+  }
+
   /** Select `item` for a whole-stack drop, as the press that starts a drag does (agentVendorSell's setup). */
   private selectForWholeStackDrop(item: InventoryItem): void {
     this.selectInventoryItem(item);
@@ -18998,6 +19003,7 @@ export class GameUI {
     if (equipped) {
       this.bindQuickMoveClick(slotEl, () => 'worn', (action) => {
         if (action === 'tradeAddWorn') this.dragCallbacks.onDropEquippedToTrade?.(equipped.slot);
+        else if (action === 'salvageAdd') this.quickMoveSalvageAdd(equipped);
       });
     }
 
@@ -19423,6 +19429,11 @@ export class GameUI {
         this.acceptVendorSellDrag(this.vendorDragItemOf(item));
       } else if (action === 'tradeAdd') {
         this.dragCallbacks.onDropToTrade?.(item.id);
+      } else if (action === 'salvageAdd') {
+        this.quickMoveSalvageAdd(item);
+      } else if (action === 'housePaymentAdd') {
+        // The shown tab's payment tray, through the same callback its drop uses.
+        this.dragCallbacks.onDropToHousePayment?.(item.id, this.slumlordOp);
       }
     });
 
