@@ -23,7 +23,8 @@ type Call = { name: string; thisIsGl: boolean; args: unknown[] };
 class FakeGL {
   calls: Call[] = [];
   multi: FakeMultiDraw | null = new FakeMultiDraw(this);
-  getExtension(name: string): FakeMultiDraw | null { return name === 'WEBGL_multi_draw' ? this.multi : null; }
+  extRequests: string[] = [];
+  getExtension(name: string): FakeMultiDraw | null { this.extRequests.push(name); return name === 'WEBGL_multi_draw' ? this.multi : null; }
   constructor() {
     // An own method, so restoration has to put an own property back and not delete it.
     Object.defineProperty(this, 'getParameter', { value: this.rec('getParameter', 7), configurable: true, writable: true, enumerable: true });
@@ -300,6 +301,13 @@ describe('gl call census: restoration', () => {
     // After the census a multiDraw is not counted any more.
     const r2 = await w.run(1);
     expect(r2.methods.multiDrawElementsWEBGL).toEqual({ objects: 1, frame: 0, shadow: 0 });
+  });
+
+  it('asks the context only for WEBGL_multi_draw: the census never enables an extension the game does not use', async () => {
+    const w = makeWorld();
+    w.gl.extRequests.length = 0; // drop the renderer's own construction-time request
+    await w.run(2);
+    expect(w.gl.extRequests).toEqual(['WEBGL_multi_draw']);
   });
 
   it('restores the extension methods and shadowMap.render when the recording throws', async () => {

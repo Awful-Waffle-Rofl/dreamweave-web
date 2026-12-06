@@ -49,8 +49,11 @@ export const GL_EXPECTED_METHODS: readonly string[] = [
 
 export interface GlCounts { objects: number; frame: number; shadow: number }
 
-/** Extension objects whose methods submit draws (three calls them on the extension object, not on the context). */
-export const GL_DRAW_EXTENSIONS: readonly string[] = ['WEBGL_multi_draw', 'WEBGL_draw_instanced_base_vertex_base_instance', 'WEBGL_multi_draw_instanced_base_vertex_base_instance'];
+/**
+ * Extension objects whose methods submit draws (three calls them on the extension object, not on the context). Only extensions three itself asks for:
+ * getExtension enables an extension, and the census must not turn on one the game does not use.
+ */
+export const GL_DRAW_EXTENSIONS: readonly string[] = ['WEBGL_multi_draw'];
 
 export interface GlCensusResult {
   frames: number;
