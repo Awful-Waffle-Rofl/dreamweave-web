@@ -6,7 +6,7 @@
 import { clampWindowPosition } from '../../ui/FloatyWindowModel.js';
 import { ZLayer, zLayer } from '../../ui/ZIndexRegistry.js';
 import {
-  QUEST_TRACKER_DOCK_RIGHT, QUEST_TRACKER_WIDTH, TRACKER_COMPLETE_TEXT, TRACKER_EMPTY_HINT, TRACKER_EMPTY_TEXT, TRACKER_GUIDE_MISSING_TEXT, TRACKER_MARK_COMPLETE_TEXT, trackerAutoShows, trackerNeedsTick,
+  QUEST_TRACKER_DOCK_RIGHT, QUEST_TRACKER_WIDTH, TRACKER_COMPLETE_TEXT, TRACKER_EMPTY_HINT, TRACKER_EMPTY_TEXT, TRACKER_GUIDE_MISSING_TEXT, TRACKER_MARK_COMPLETE_TEXT, TRACKER_MARK_STEP_TEXT, TRACKER_UNMARK_STEP_TEXT, trackerAutoShows, trackerNeedsTick,
   type TrackerRowView, type TrackerUiState, type TrackerView,
 } from './questTrackerPanelModel.js';
 
@@ -20,11 +20,17 @@ const DOCK_GAP = 8;
 const DOCK_RIGHT = QUEST_TRACKER_DOCK_RIGHT;
 /** Mark complete re-enables after this long with no tracker update, so a reply that never arrives cannot leave it greyed for good. */
 export const DONE_TIMEOUT_MS = 5000;
+/** The per-step Mark done / Unmark controls re-enable on the same terms. */
+export const STEP_MARK_TIMEOUT_MS = DONE_TIMEOUT_MS;
 
 export interface QuestTrackerPanelDeps {
   untrack(): void;
   /** Mark complete (op 5): the tracked guide finishes by hand. Called once per click; returns false when the request was not sent (rate limit, unsubscribed). The panel holds the button disabled until the next tracker update. */
   done(): boolean;
+  /** Mark one step done (op 6). Same contract as `done`: once per click, false when not sent. */
+  markStep(stepIndex: number, questId: string): boolean;
+  /** Take the player's mark off one step (op 7). Same contract as `markStep`. */
+  unmarkStep(stepIndex: number, questId: string): boolean;
   random(): void;
   openLog(): void;
   openUrl(url: string): void;
@@ -67,6 +73,7 @@ ${r} .dwqt-buttons{display:flex;flex-wrap:wrap;gap:5px;justify-content:flex-end;
 ${r} .dwqt-pin{display:flex;gap:6px;align-items:center;justify-content:space-between;min-width:0}
 ${r} .dwqt-pin-text{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#e4cc83;font-size:12px}
 ${r} .dwqt-pin-text.dwqt-unreachable{color:#d98b6a}
+${r} .dwqt-step-btn{flex:none;padding:0 5px;font-size:11px}
 ${r} .dwqt-btn:disabled{opacity:.5;cursor:default}
 ${r} .dwqt-btn{white-space:nowrap;flex:none;background:#16140a;color:#e4cc83;border:1px solid #c9a04a;border-radius:6px;padding:3px 7px;font:inherit;font-size:12px;cursor:pointer}
 `;
@@ -81,6 +88,10 @@ export class QuestTrackerPanel {
   private doneBusy = false;
   private doneRev = -1;
   private doneAtMs = 0;
+  /** A per-step Mark done / Unmark click was sent and no tracker update has arrived since; all step controls wait together. */
+  private stepBusy = false;
+  private stepRev = -1;
+  private stepAtMs = 0;
   /** The newest store revision and clock update() has seen, so a click is stamped with what the panel last knew. */
   private seenRevision = -1;
   private seenNowMs = 0;
@@ -169,6 +180,7 @@ export class QuestTrackerPanel {
     this.lastRevision = -1;
     this.lastSig = '';
     this.doneBusy = false;
+    this.stepBusy = false;
   }
 
   /** The window's own close control: the player closed it, so a new tracked quest does not reopen it. */
@@ -205,6 +217,10 @@ export class QuestTrackerPanel {
       this.doneBusy = false;
       this.lastRevision = -1; // a timeout changes no store revision: force the redraw that re-enables the button
     }
+    if (this.stepBusy && (revision !== this.stepRev || nowMs - this.stepAtMs >= STEP_MARK_TIMEOUT_MS)) {
+      this.stepBusy = false;
+      this.lastRevision = -1;
+    }
     const changed = revision !== this.lastRevision;
     if (!changed && !(this.root && this.lastView && trackerNeedsTick(this.lastView) && nowMs - this.lastDrawMs >= QUEST_TRACKER_REFRESH_MS)) return;
     const view = build();
@@ -223,7 +239,7 @@ export class QuestTrackerPanel {
     const root = this.root;
     if (!root) return;
     this.loadUiOnce();
-    const sig = `${this.ui.collapsed ? 1 : 0}${this.pinHiddenNow ? 1 : 0}${this.doneBusy ? 1 : 0}${JSON.stringify(view)}`;
+    const sig = `${this.ui.collapsed ? 1 : 0}${this.pinHiddenNow ? 1 : 0}${this.doneBusy ? 1 : 0}${this.stepBusy ? 1 : 0}${JSON.stringify(view)}`;
     if (sig === this.lastSig) return;
     this.lastSig = sig;
     const parts: HTMLElement[] = [this.buildTitle(view)];
@@ -287,7 +303,7 @@ export class QuestTrackerPanel {
     if (view.guideMissing) out.push(this.el('div', 'dwqt-note', TRACKER_GUIDE_MISSING_TEXT));
     if (view.rows.length > 0) {
       const steps = this.el('div', 'dwqt-steps');
-      for (const r of view.rows) steps.appendChild(this.buildStep(r));
+      view.rows.forEach((r, i) => steps.appendChild(this.buildStep(r, i, view.questId)));
       out.push(steps);
     }
     if (view.pinLine) out.push(this.buildPinRow(view.pinLine));
@@ -311,6 +327,17 @@ export class QuestTrackerPanel {
     if (this.lastView) this.render(this.lastView);
   }
 
+  /** One Mark done / Unmark click: sends op 6 or 7 once, then holds every step control disabled until the next tracker update. */
+  private sendStepMark(index: number, questId: string, mark: boolean): void {
+    if (this.stepBusy) return;
+    this.stepBusy = true;
+    this.stepRev = this.seenRevision;
+    this.stepAtMs = this.seenNowMs;
+    const sent = mark ? this.deps.markStep(index, questId) : this.deps.unmarkStep(index, questId);
+    if (!sent) this.stepBusy = false; // not sent, so no reply is coming: leave the control live
+    if (this.lastView) this.render(this.lastView);
+  }
+
   /** The pin line and its Hide pin / Show pin toggle, on a row of its own so the pin line keeps a row of its own. */
   private buildPinRow(line: { text: string; unreachable: boolean }): HTMLElement {
     const row = this.el('div', 'dwqt-pin');
@@ -327,7 +354,7 @@ export class QuestTrackerPanel {
     return row;
   }
 
-  private buildStep(r: TrackerRowView): HTMLElement {
+  private buildStep(r: TrackerRowView, index: number, questId: string): HTMLElement {
     const row = this.el('div', `dwqt-step dwqt-${r.mark}`);
     const mark = this.el('span', 'dwqt-mark', r.mark === 'done' ? 'x' : r.mark === 'current' ? '>' : r.mark === 'hidden' ? '-' : 'o');
     const text = this.el('span', 'dwqt-text', r.text);
@@ -335,6 +362,16 @@ export class QuestTrackerPanel {
     if (r.optional) row.appendChild(this.el('span', 'dwqt-tag', 'optional'));
     if (r.manual) row.appendChild(this.el('span', 'dwqt-tag', 'manual'));
     if (r.counterText) row.appendChild(this.el('span', 'dwqt-count', r.counterText));
+    // Markable and Marked are never set on a hidden row (the model clears them), and a marked step is not also offered Mark done.
+    if (r.marked || r.markable) {
+      const b = this.doc.createElement('button');
+      b.type = 'button';
+      b.className = 'dwqt-btn dwqt-step-btn';
+      b.textContent = r.marked ? TRACKER_UNMARK_STEP_TEXT : TRACKER_MARK_STEP_TEXT;
+      if (this.stepBusy) b.disabled = true;
+      b.addEventListener('click', () => this.sendStepMark(index, questId, !r.marked));
+      row.appendChild(b);
+    }
     return row;
   }
 
