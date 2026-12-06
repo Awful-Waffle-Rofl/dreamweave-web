@@ -92,6 +92,20 @@ describe('sunset model: colours', () => {
       }
     }
   });
+  it('the luma cap holds for inputs above 1 (bytes never reach it), with an uncapped control', () => {
+    const big = new THREE.Color(2, 2, 2);
+    expect(deriveSunsetColours({ sun: big, fog: big, ambient: big }, 1, out)).toBe(true);
+    // Control: the uncapped colours exceed the cap (the model clamps the saturated sun to 1, so the ambient above 1 drives the mix).
+    const uncapped = (a: THREE.Color, b: THREE.Color, t: number): number => sunsetLuma(a.clone().lerp(b, t));
+    const g0 = new THREE.Color(1, 1, 1);   // the clamp01'd saturated sun
+    expect(uncapped(g0, big, 0.6)).toBeGreaterThan(SUNSET_MAX_LUMA);   // upper before the cap
+    expect(uncapped(g0, big, 0.5)).toBeGreaterThan(SUNSET_MAX_LUMA);   // belt before the cap
+    expect(sunsetLuma(out.upper)).toBeCloseTo(SUNSET_MAX_LUMA, 9);
+    expect(sunsetLuma(out.belt)).toBeCloseTo(SUNSET_MAX_LUMA, 9);
+    expect(sunsetLuma(out.glow)).toBeLessThanOrEqual(SUNSET_MAX_LUMA + 1e-9);
+    // The cap keeps the hue: channel ratios stay equal for a grey input.
+    expect(out.upper.r).toBeCloseTo(out.upper.g, 9);
+  });
   it('a non-finite input returns false and zeroes every output', () => {
     deriveSunsetColours({ sun: raw(0xff96a0), fog: raw(0x5a3c3c), ambient: raw(0xc864ff) }, 1, out);
     expect(deriveSunsetColours({ sun: new THREE.Color(NaN, 0, 0), fog: raw(0x5a3c3c), ambient: raw(0xc864ff) }, 1, out)).toBe(false);

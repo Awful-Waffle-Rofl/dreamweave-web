@@ -26,6 +26,7 @@ import {
 import { createSunsetColours, deriveSunsetColours, sunsetStrength } from '../packages/renderer/src/dreamweave/gfx/sunset/model.js';
 import { createSunsetSun, sunsetSun } from '../packages/renderer/src/dreamweave/gfx/sunset/sunState.js';
 import { SUNSET_BELT_MIX, SUNSET_FOG_PULL, SUNSET_MAX_LUMA, SUNSET_SUN_MIX } from '../packages/renderer/src/dreamweave/gfx/sunset/tuning.js';
+import { HAZE_K, hazeFogColour } from '../packages/renderer/src/dreamweave/gfx/haze/shader.js';
 import { mathObjectsMadeBy } from './_harness/allocCounter.js';
 import { glslFunction } from './_harness/glslEval.js';
 import { compileWith, programSim } from './_harness/programSim.js';
@@ -283,6 +284,31 @@ describe('sunset: the dome program in use', () => {
     expect(Math.abs(g.r - r.fog.r)).toBeLessThan(1e-6);
     r.debug.set(SUNSET_DEBUG_VALUES.fogPull, 0); r.frame();
     expect(g.r).toBeGreaterThan(0.9);
+  });
+
+  it('goal 3 seam at the shipped constants: dome pixel at h = 0 toward the sun (c = 1) vs the haze land colour, Cloudy 0.90, S = 1 (reports the gap, no threshold)', () => {
+    const sun = raw(CLOUDY_SUN), fog = raw(CLOUDY_FOG), amb = raw(CLOUDY_AMB);
+    const col = createSunsetColours();
+    expect(deriveSunsetColours({ sun, fog, ambient: amb }, 1, col)).toBe(true);
+    const mixv = (a: readonly number[], b: readonly number[], t: number): number[] => [0, 1, 2].map((i) => a[i] + (b[i] - a[i]) * t);
+    const rows: string[] = [];
+    // Representative retail dome horizon colours: the fog (SkyboxRenderer's horizonColor) and a lighter hazy horizon.
+    for (const [label, retailDome] of [['dome=fog', [fog.r, fog.g, fog.b]], ['dome=hazy 0.55,0.45,0.5', [0.55, 0.45, 0.5]]] as const) {
+      // Mirrors of the dome term (shader.ts DOME_TERM) at h = 0, c = 1.
+      const wSun = Math.min(1, Math.max(0, SUNSET_SUN_MIX * sunsetSide(1) * sunsetHigh(0) * 1));
+      const wBelt = Math.min(1, Math.max(0, SUNSET_BELT_MIX * sunsetAnti(1) * sunsetLow(0) * 1));
+      const sunCol = mixv([col.upper.r, col.upper.g, col.upper.b], [col.glow.r, col.glow.g, col.glow.b], sunsetLow(0));
+      const dome = mixv(mixv(retailDome, sunCol, wSun), [col.belt.r, col.belt.g, col.belt.b], wBelt);
+      // Land under haze: mix(fog, sky, HAZE_K) through the 1.15x luminance cap; the probe sees the sunset dome pixel.
+      const land = hazeFogColour([fog.r, fog.g, fog.b], dome, HAZE_K, 1);
+      const diff = [0, 1, 2].map((i) => dome[i] - land[i]);
+      for (const v of [...dome, ...land, ...diff]) expect(Number.isFinite(v)).toBe(true);
+      expect(wSun).toBeCloseTo(SUNSET_SUN_MIX, 9);
+      expect(wBelt).toBe(0);
+      const b = (v: readonly number[]): string => v.map((x) => (x * 255).toFixed(1)).join(',');
+      rows.push(`${label}: dome=[${b(dome)}] land=[${b(land)}] dome-land=[${b(diff)}] maxAbs=${(Math.max(...diff.map(Math.abs)) * 255).toFixed(1)}/255`);
+    }
+    console.log(`SEAM Cloudy 0.90 S=1 (bytes 0-255):\n  ${rows.join('\n  ')}`);
   });
 
   it('sun and belt mix debug values reach the program in use as uniforms (clamped to 0..1)', () => {
@@ -712,9 +738,12 @@ describe('sunset: clouds', () => {
     expect((u.dwCloudGlowAz.value as THREE.Vector3).toArray()).toEqual(sun.azimuth.toArray());
     expect(r.info().cloudMaterials).toBe(1);
     expect(r.info().cloudGlowS).toBe(u.dwCloudGlowS.value);
-    // Read every frame, not cached.
+    // Read every frame, not cached: the uniform is linear and want.tint display-space, so compare against the value before the change.
+    const prev = (u.dwCloudGlow.value as THREE.Color).clone();
     r.sunLight.color.setRGB(1, 0.5, 0.5); r.frame();
-    expect((u.dwCloudGlow.value as THREE.Color).equals(want.tint)).toBe(false);
+    deriveSunsetColours({ sun: r.sunLight.color, fog: r.fog, ambient: r.amb.color }, sunsetStrength(sun.elevationDeg), want);
+    expect((u.dwCloudGlow.value as THREE.Color).equals(prev)).toBe(false);
+    expect((u.dwCloudGlow.value as THREE.Color).equals(lin(want.tint))).toBe(true);
   });
 
   it('overcast: on Cloudy the cloud glow keeps full S while the dome takes S x 0.35 (spec: clouds still carry the colour)', () => {
