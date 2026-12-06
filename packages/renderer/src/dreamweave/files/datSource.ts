@@ -10,8 +10,12 @@
  * - tier i: the file's size and lastModified equal the binding's record: trusted with no read at all.
  * - tier ii: no record, or size or lastModified moved: the DAT header (datHeader.ts, whose fileSize must equal the
  *   size on disk, so a truncated file fails here) and the sample fingerprint (sampleFingerprint.ts, about 1 MiB) are
- *   read. A sample equal to DAT_SAMPLE_PINS is pinned; any other valid file is accepted unpinned (as an unpinned
- *   import is). The new record is stored for next time.
+ *   read. A sample equal to DAT_SAMPLE_PINS is pinned, which is known-good in every respect, version included. Any
+ *   other valid file is unpinned, and is accepted only when its DAT version (the 0xFFFF0001 iteration record, found by
+ *   a bounded B-tree walk: datIteration.ts, a few KB of slices) equals DAT_ITERATIONS for the role; an older or newer
+ *   file is status 'version' and the folder is not used (the server refuses a client whose iterations differ). The
+ *   version is stored in the record, so tier i does not read it again; a record written before the field existed
+ *   (an unpinned file with no `iteration`) is re-checked at tier ii once. highres has no expected version.
  *
  * Permission is only QUERIED here. Asking for it (requestPermission) needs a user gesture and belongs to the folder UI;
  * a folder whose permission is 'prompt' or 'denied' is reported as such, and the files come from OPFS meanwhile.
@@ -20,6 +24,7 @@
  * at all. Only a DreamWeave folder's source offers the directory for writing (step 4's download).
  */
 import { DAT_HEADER_PROBE_BYTES, validateDatHeader } from './datHeader.js';
+import { readDatIteration } from './datIteration.js';
 import {
   SIDECAR_FILE_NAME, getFolderBinding, updateFolderFiles,
   type FolderBindingV1, type FolderDirHandle, type FolderFile, type FolderFileRecord, type FolderMode, type FolderSidecarV1,
@@ -27,7 +32,7 @@ import {
 import { readFolderSidecar } from './outputTarget.js';
 import type { PinTable } from './state.js';
 import { LocalGameFileError } from './localGameFileError.js';
-import { ALL_ROLES, DAT_FILE_NAMES, DAT_SAMPLE_PINS, REQUIRED_ROLES, type DatRole } from './pins.js';
+import { ALL_ROLES, DAT_FILE_NAMES, DAT_ITERATIONS, DAT_SAMPLE_PINS, REQUIRED_ROLES, type DatRole } from './pins.js';
 import { sampleFingerprint } from './sampleFingerprint.js';
 
 export type FolderPermission = 'granted' | 'prompt' | 'denied';
@@ -38,6 +43,11 @@ export type RoleCheck =
   | { role: DatRole; status: 'ok'; tier: 1 | 2; pinned: boolean; record: FolderFileRecord }
   /** No such file in the folder (or the folder itself is gone). */
   | { role: DatRole; status: 'missing' }
+  /**
+   * A valid DAT of another version than DreamWeave's (an older install's file, say). Not usable: the server refuses a client
+   * whose DAT iterations differ. `record` carries the version read, so the next check does not read it again.
+   */
+  | { role: DatRole; status: 'version'; tier: 1 | 2; found: number; expected: number; record: FolderFileRecord }
   /** Its header is not this role's end-of-retail DAT. */
   | { role: DatRole; status: 'invalid'; error: string }
   /** It could not be opened or read (locked by another program, permission lost, disk error). */
@@ -47,7 +57,7 @@ export interface QuickCheckResult {
   /** Every required role is 'ok' (highres is optional and never decides this). */
   ok: boolean;
   roles: Record<DatRole, RoleCheck>;
-  /** Records computed at tier ii, to store so the next check is tier i. */
+  /** Records computed at tier ii (a wrong-version file's too), to store so the next check is tier i. */
   refreshed: Partial<Record<DatRole, FolderFileRecord>>;
 }
 
@@ -104,7 +114,21 @@ async function scanForName(handle: FolderDirHandle, lower: string): Promise<{ ge
   try { return await Promise.race([scan, timedOut]); } finally { clearTimeout(timer); }
 }
 
-async function checkRole(handle: FolderDirHandle, role: DatRole, rec: FolderFileRecord | undefined): Promise<RoleCheck> {
+/** The version DreamWeave needs of `role`'s file, or null for a role with none (highres). */
+function expectedIteration(role: DatRole): number | null {
+  return role === 'highres' ? null : DAT_ITERATIONS[role];
+}
+
+/** The check's verdict for a file whose record carries `iteration` (or whose version does not matter). */
+function versioned(role: DatRole, tier: 1 | 2, record: FolderFileRecord): RoleCheck {
+  const want = expectedIteration(role);
+  if (record.pinned || want === null || record.iteration === undefined || record.iteration === want) {
+    return { role, status: 'ok', tier, pinned: record.pinned, record };
+  }
+  return { role, status: 'version', tier, found: record.iteration, expected: want, record };
+}
+
+async function checkRole(handle: FolderDirHandle, role: DatRole, rec: FolderFileRecord | undefined, pins: Readonly<Record<DatRole, string | null>>): Promise<RoleCheck> {
   const name = DAT_FILE_NAMES[role];
   let file: FolderFile;
   try {
@@ -114,14 +138,23 @@ async function checkRole(handle: FolderDirHandle, role: DatRole, rec: FolderFile
     if (errName(e) === 'TypeMismatchError') return { role, status: 'invalid', error: `${name} is a folder, not a file` };
     return { role, status: 'unreadable', error: `${name} could not be opened: ${errText(e)}`, errorName: errName(e) };
   }
-  if (rec && rec.size === file.size && rec.lastModified === file.lastModified) return { role, status: 'ok', tier: 1, pinned: rec.pinned, record: rec };
+  // Tier i. A pinned file, or one with no expected version, is trusted as recorded; any other needs its recorded
+  // version. A record without one (stored before versions were checked) is not trusted: it falls to tier ii.
+  if (rec && rec.size === file.size && rec.lastModified === file.lastModified
+    && (rec.pinned || expectedIteration(role) === null || rec.iteration !== undefined)) return versioned(role, 1, rec);
   try {
     const head = new Uint8Array(await file.slice(0, DAT_HEADER_PROBE_BYTES).arrayBuffer());
     const h = validateDatHeader(head, file.size, role);
     if (!h.ok) return { role, status: 'invalid', error: `${name}: ${h.error}` };
     const sample = await sampleFingerprint(file);
-    const record: FolderFileRecord = { size: file.size, lastModified: file.lastModified, sample, pinned: samplePinned(role, sample) };
-    return { role, status: 'ok', tier: 2, pinned: record.pinned, record };
+    const pinned = samplePinned(role, sample, pins);
+    const record: FolderFileRecord = { size: file.size, lastModified: file.lastModified, sample, pinned };
+    if (!pinned && expectedIteration(role) !== null) {
+      const it = await readDatIteration(file, h.header);
+      if (!it.ok) return { role, status: 'invalid', error: `${name}: ${it.error}` };
+      record.iteration = it.iteration;
+    }
+    return versioned(role, 2, record);
   } catch (e) {
     return { role, status: 'unreadable', error: `${name} could not be read: ${errText(e)}`, errorName: errName(e) };
   }
@@ -131,11 +164,15 @@ async function checkRole(handle: FolderDirHandle, role: DatRole, rec: FolderFile
  * Check every game file in the bound folder (tiers above). Reads nothing for a file whose record still matches, and
  * at most the header plus about 1 MiB for one that does not. Never throws; never writes anything.
  */
-export async function quickCheck(binding: Pick<FolderBindingV1, 'handle' | 'files'>): Promise<QuickCheckResult> {
-  const checks = await Promise.all(ALL_ROLES.map((role) => checkRole(binding.handle, role, binding.files[role])));
+export async function quickCheck(
+  binding: Pick<FolderBindingV1, 'handle' | 'files'>,
+  /** The sample pins a file is compared with (default DAT_SAMPLE_PINS; a test seam). */
+  pins: Readonly<Record<DatRole, string | null>> = DAT_SAMPLE_PINS,
+): Promise<QuickCheckResult> {
+  const checks = await Promise.all(ALL_ROLES.map((role) => checkRole(binding.handle, role, binding.files[role], pins)));
   const roles = Object.fromEntries(checks.map((c) => [c.role, c])) as Record<DatRole, RoleCheck>;
   const refreshed: Partial<Record<DatRole, FolderFileRecord>> = {};
-  for (const c of checks) if (c.status === 'ok' && c.tier === 2) refreshed[c.role] = c.record;
+  for (const c of checks) if ((c.status === 'ok' || c.status === 'version') && c.tier === 2) refreshed[c.role] = c.record;
   return { ok: REQUIRED_ROLES.every((r) => roles[r].status === 'ok'), roles, refreshed };
 }
 
@@ -158,6 +195,11 @@ export type FolderProblem =
   /** The permission query itself failed. */
   | { status: 'error'; mode: FolderMode; folderName: string; error: string };
 
+/** Plain words for a wrong-version file (console, telemetry and LocalGameFileError detail; folderRoute words it for the player). */
+function versionText(c: Extract<RoleCheck, { status: 'version' }>): string {
+  return `${DAT_FILE_NAMES[c.role]} is version ${c.found}; DreamWeave needs version ${c.expected}`;
+}
+
 /** One line saying why a bound folder is not used (console, telemetry and LocalGameFileError detail). */
 export function folderProblemText(p: FolderProblem): string {
   const why = ((): string => {
@@ -168,6 +210,7 @@ export function folderProblemText(p: FolderProblem): string {
       case 'files': return REQUIRED_ROLES.map((r) => p.check.roles[r]).filter((c) => c.status !== 'ok').map((c) => {
         if (c.status === 'missing') return `${DAT_FILE_NAMES[c.role]} is missing`;
         if (c.status === 'unreadable') return `${c.error} (another program may have it open)`;
+        if (c.status === 'version') return versionText(c);
         return c.status === 'invalid' ? c.error : '';
       }).join('; ');
     }
@@ -284,11 +327,12 @@ export async function resolveActiveSource(deps: ResolveDeps = {}): Promise<Activ
   }
   if (permission !== 'granted') return { kind: 'opfs', folder: { status: permission, mode, folderName } };
   const check = await quickCheck(binding);
-  if (!check.ok) return { kind: 'opfs', folder: { status: 'files', mode, folderName, check } };
   if (Object.keys(check.refreshed).length) {
-    // Best effort: a failed store only means the next boot checks at tier ii again.
+    // Best effort: a failed store only means the next boot checks at tier ii again. Stored even when the folder is not
+    // used, so a wrong-version file is not re-read at every boot.
     try { await (deps.saveFiles ?? updateFolderFiles)(binding.handle, check.refreshed); } catch { /* next boot re-checks */ }
   }
+  if (!check.ok) return { kind: 'opfs', folder: { status: 'files', mode, folderName, check } };
   return folderSource(binding, check);
 }
 
