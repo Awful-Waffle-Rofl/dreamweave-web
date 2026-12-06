@@ -65,6 +65,9 @@ function storeAndNotify(s: ItemPopoverSettings): void {
   }
 }
 
+/** The settings as this page currently holds them: the stored value, or the page-only value after a blocked write. Seed UI from this, not from readItemPopoverSettings. */
+export const getItemPopoverSettings = (): ItemPopoverSettings => currentSettings();
+
 export function setItemPopoverEnabled(on: boolean): void {
   storeAndNotify({ ...currentSettings(), enabled: on });
 }

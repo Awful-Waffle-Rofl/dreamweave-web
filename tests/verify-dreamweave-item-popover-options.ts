@@ -5,9 +5,11 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { mountGameUI, stubLayoutRender, type GameUIFixture } from './_harness/gameui.js';
 import { setEdition, resetEdition } from '../packages/renderer/src/dreamweave/edition.js';
+import { eraClientRules } from '../packages/renderer/src/era/EraFeatures.js';
+import { eraProfile, EOR_ERA_ID } from '../packages/renderer/src/era/EraProfiles.js';
 import {
   ITEM_POPOVER_DWELL_OPTION_KEY, ITEM_POPOVER_DWELL_OPTION_LABEL, ITEM_POPOVER_ENABLED_OPTION_KEY, ITEM_POPOVER_STORE_KEY,
-  readItemPopoverSettings,
+  getItemPopoverSettings, readItemPopoverSettings, setItemPopoverDwellMs, setItemPopoverEnabled,
 } from '../packages/renderer/src/dreamweave/ui/itemPopover/settings.js';
 
 const OPT_IDS = [
@@ -61,12 +63,19 @@ describe('GameUI Options: item popover rows', () => {
     // (250 - 100) / 900 of the track = 17 percent.
     expect(slider()!.dataset.sliderPos).toBe(String(Math.round(((250 - 100) / 900) * 100)));
   });
-  it('rows present in ac1999-retail too', () => {
+  it('rows follow the popover gate: absent under the 1999 client rules, present under end of retail', () => {
     dw();
-    H.ui.setOptionsEra('ac1999-retail');
-    open();
-    expect(toggle()).not.toBeNull();
-    expect(slider()).not.toBeNull();
+    try {
+      H.ui.setClientRules(eraClientRules(eraProfile('ac1999-retail')));
+      expect(H.ui.clientProfile.appraisalText).toBe('ac1999');
+      open();
+      expect(toggle()).toBeNull();
+      expect(slider()).toBeNull();
+      H.ui.setClientRules(eraClientRules(eraProfile(EOR_ERA_ID)));
+      open();
+      expect(toggle()).not.toBeNull();
+      expect(slider()).not.toBeNull();
+    } finally { H.ui.setClientRules(eraClientRules(null)); }
   });
   it('webac edition has no rows', () => {
     setEdition({ edition: 'webac', features: { automation: true } });
@@ -102,6 +111,36 @@ describe('GameUI Options: item popover rows', () => {
     expect(ms).toBeGreaterThan(100);
     expect(ms).toBeLessThan(1000);
     expect(ms % 10).toBe(0);
+  });
+  it('blocked storage: the rows seed from the page-held value, not the defaults', () => {
+    dw();
+    const real = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')!;
+    const blocked = { getItem() { throw new Error('blocked'); }, setItem() { throw new Error('blocked'); }, removeItem() { throw new Error('blocked'); } };
+    try {
+      Object.defineProperty(globalThis, 'localStorage', { value: blocked, configurable: true, writable: true });
+      open();
+      expect(toggle()!.dataset.optionOn).toBe('1');
+      toggle()!.click();
+      expect(getItemPopoverSettings().enabled).toBe(false);
+      open(); // reopen Options: the row must show what the popover will do
+      expect(toggle()!.dataset.optionOn).toBe('0');
+    } finally {
+      Object.defineProperty(globalThis, 'localStorage', real);
+      setItemPopoverEnabled(true); setItemPopoverDwellMs(250); // a good write clears the page-only value
+    }
+  });
+  it('Reset restores the values the panel opened with (seed-on-open feeds the snapshot)', () => {
+    dw();
+    H.win.localStorage.setItem(ITEM_POPOVER_STORE_KEY, JSON.stringify({ v: 1, enabled: true, dwellMs: 400 }));
+    if (H.ui.optionsPanelVisible) H.ui.toggleOptionsPanel();
+    H.ui.toggleOptionsPanel(); // the footer path: opening takes the Reset snapshot
+    H.ui.showOptionsConfigPage(false);
+    toggle()!.click();
+    clickAt(slider()!, 1000);
+    expect(readItemPopoverSettings()).toEqual({ enabled: false, dwellMs: 1000 });
+    H.ui.applyOptionsBulk(H.ui.pickVisiblePageOptions(H.ui.optionsSnapshot));
+    expect(readItemPopoverSettings()).toEqual({ enabled: true, dwellMs: 400 });
+    if (H.ui.optionsPanelVisible) H.ui.toggleOptionsPanel();
   });
   it('Defaults restores ON and 250 ms', () => {
     dw();

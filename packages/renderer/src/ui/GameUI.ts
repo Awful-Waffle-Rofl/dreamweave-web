@@ -77,7 +77,7 @@ import {
   COMBAT_TEXT_OPTION_KEY, COMBAT_TEXT_OPTION_LABEL,
 } from '../dreamweave/combat/combatOverlaySettings.js';
 import {
-  readItemPopoverSettings, setItemPopoverEnabled, setItemPopoverDwellMs, ITEM_POPOVER_ENABLED_OPTION_KEY, ITEM_POPOVER_ENABLED_OPTION_LABEL,
+  getItemPopoverSettings, setItemPopoverEnabled, setItemPopoverDwellMs, ITEM_POPOVER_ENABLED_OPTION_KEY, ITEM_POPOVER_ENABLED_OPTION_LABEL,
   ITEM_POPOVER_DWELL_OPTION_KEY, ITEM_POPOVER_DWELL_OPTION_LABEL, ITEM_POPOVER_DEFAULT_DWELL_MS, ITEM_POPOVER_MIN_DWELL_MS, ITEM_POPOVER_MAX_DWELL_MS,
 } from '../dreamweave/ui/itemPopover/settings.js';
 import { isEnhancedMapEnabled, setEnhancedMapEnabled, enhancedMapActive, onEnhancedMapChange, MAP_OPTION_KEY, MAP_OPTION_LABEL } from '../dreamweave/map/enhancedMapSetting.js';
@@ -31654,7 +31654,7 @@ export class GameUI {
       // Enhanced map lives in its own store: seed it first so the Reset baseline already holds its value.
       if (isDreamWeave()) this.optionsSettings[MAP_OPTION_KEY] = isEnhancedMapEnabled();
       if (isDreamWeave()) { const co = readCombatOverlayToggles(); this.optionsSettings[DEBUFF_ICONS_OPTION_KEY] = co.debuffIcons; this.optionsSettings[COMBAT_TEXT_OPTION_KEY] = co.combatText; }
-      if (isDreamWeave()) { const ip = readItemPopoverSettings(); this.optionsSettings[ITEM_POPOVER_ENABLED_OPTION_KEY] = ip.enabled; this.optionsSettings[ITEM_POPOVER_DWELL_OPTION_KEY] = ip.dwellMs; }
+      if (isDreamWeave()) { const ip = getItemPopoverSettings(); this.optionsSettings[ITEM_POPOVER_ENABLED_OPTION_KEY] = ip.enabled; this.optionsSettings[ITEM_POPOVER_DWELL_OPTION_KEY] = ip.dwellMs; }
       // VISUAL.24 — capture the baseline for the footer "Reset" button.
       this.optionsSnapshot = { ...this.optionsSettings };
       this.gfxSnapshotChosen = this.gfxUiOn() ? this.gfxController!.get().chosen : null;
@@ -32216,15 +32216,18 @@ export class GameUI {
         this.optionsSettings[COMBAT_TEXT_OPTION_KEY] = co.combatText;
         this.addToggleRow(content, DEBUFF_ICONS_OPTION_LABEL, DEBUFF_ICONS_OPTION_KEY, (on) => setDebuffIconsEnabled(on));
         this.addToggleRow(content, COMBAT_TEXT_OPTION_LABEL, COMBAT_TEXT_OPTION_KEY, (on) => setCombatTextEnabled(on));
-        // Item hover popover: own store (dreamweave/ui/itemPopover/settings.ts), every era, not in the shared save.
-        const ip = readItemPopoverSettings();
-        this.optionsSettings[ITEM_POPOVER_ENABLED_OPTION_KEY] = ip.enabled;
-        this.optionsSettings[ITEM_POPOVER_DWELL_OPTION_KEY] = ip.dwellMs;
-        this.addToggleRow(content, ITEM_POPOVER_ENABLED_OPTION_LABEL, ITEM_POPOVER_ENABLED_OPTION_KEY, (on) => setItemPopoverEnabled(on));
-        this.addSliderRow(content, ITEM_POPOVER_DWELL_OPTION_LABEL, ip.dwellMs, ITEM_POPOVER_MIN_DWELL_MS, ITEM_POPOVER_MAX_DWELL_MS,
-          `${ITEM_POPOVER_MIN_DWELL_MS} ms`, `${ITEM_POPOVER_MAX_DWELL_MS} ms`, (v) => {
-            const ms = Math.round(v / 10) * 10; this.optionsSettings[ITEM_POPOVER_DWELL_OPTION_KEY] = ms; setItemPopoverDwellMs(ms);
-          }, ITEM_POPOVER_DWELL_OPTION_KEY);
+        // Item hover popover: own store (dreamweave/ui/itemPopover/settings.ts), not in the shared save. End-of-retail
+        // only, the same gate as the popover itself (the 1999 client has no such popover).
+        if (this.clientRules.appraisalText === 'eor') {
+          const ip = getItemPopoverSettings();
+          this.optionsSettings[ITEM_POPOVER_ENABLED_OPTION_KEY] = ip.enabled;
+          this.optionsSettings[ITEM_POPOVER_DWELL_OPTION_KEY] = ip.dwellMs;
+          this.addToggleRow(content, ITEM_POPOVER_ENABLED_OPTION_LABEL, ITEM_POPOVER_ENABLED_OPTION_KEY, (on) => setItemPopoverEnabled(on));
+          this.addSliderRow(content, ITEM_POPOVER_DWELL_OPTION_LABEL, ip.dwellMs, ITEM_POPOVER_MIN_DWELL_MS, ITEM_POPOVER_MAX_DWELL_MS,
+            `${ITEM_POPOVER_MIN_DWELL_MS} ms`, `${ITEM_POPOVER_MAX_DWELL_MS} ms`, (v) => {
+              const ms = Math.round(v / 10) * 10; this.optionsSettings[ITEM_POPOVER_DWELL_OPTION_KEY] = ms; setItemPopoverDwellMs(ms);
+            }, ITEM_POPOVER_DWELL_OPTION_KEY);
+        }
       }
       content.appendChild(this.buildOptionsSeparator()); // InitOptions' closing AddSeperator
     }
