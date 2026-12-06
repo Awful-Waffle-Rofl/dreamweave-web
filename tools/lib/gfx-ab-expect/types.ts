@@ -29,10 +29,11 @@ export type GfxEffectName = keyof GfxEffects;
  * `fx:haze-probe` is `fx:haze` with `hazeProbe` on: the haze fog colour draws flat magenta wherever the colour path is live.
  * `fx:horizon-probe` is `fx:horizon` with `horizonProbe` on: the horizon ring draws flat magenta, unfogged.
  * `fx:sunset-probe` is `fx:sunset` with `sunsetProbe` on: the glow draws flat magenta wherever its strength S > 0.
+ * `fx:sunset-clouds` is sunset and clouds on, nothing else (against `fx:clouds`, the difference is the cloud glow).
  * `fx:low-nosunset` is the Low preset with sunset off (Low's effects minus sunset).
  */
 export type GfxVariant = GfxPreset | `fx:${GfxEffectName}` | 'fx:none' | 'fx:raw' | 'fx:direct' | 'fx:lights-static' | 'fx:shadows-opaque' | 'fx:sky-probe' | 'fx:sky-probe-stars' | 'fx:clouds-probe' | 'fx:skydetail-probe' | 'fx:water-probe' | 'fx:high-shed'
-  | 'fx:watermirror-fullrate' | 'fx:watermirror-all-levers' | 'fx:low-nowater' | 'fx:haze-probe' | 'fx:horizon-probe' | 'fx:sunset-probe' | 'fx:low-nosunset';
+  | 'fx:watermirror-fullrate' | 'fx:watermirror-all-levers' | 'fx:low-nowater' | 'fx:haze-probe' | 'fx:horizon-probe' | 'fx:sunset-probe' | 'fx:sunset-clouds' | 'fx:low-nosunset';
 
 /**
  * A capture: a variant, a variant with debug switches moved (`high+bloomInputCap=0`; the names are

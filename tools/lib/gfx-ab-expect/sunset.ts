@@ -17,12 +17,17 @@ import type { SceneDef } from '../gfx-ab-lib.ts';
 import type { GfxExpectTable } from './types.ts';
 import { FAR_HILL_TELELOC } from './far.ts';
 
-/** Dawn clock, provisional: Task 9 sets it from the live sunset report (sun elevation -14..-8 degrees). */
-export const SUNSET_DAWN_T = 0.21;
-/** Provisional floors (pct over 2/255); Task 9 replaces them with about a third of the measured value. */
-export const SUNSET_PROBE_MIN_PCT = 5;
-export const SUNSET_DUSK_MIN_PCT = 3;
-export const SUNSET_DAWN_MIN_PCT = 1;
+/** Dawn clock: the sun's elevation is -12.3 degrees at t 0.22 (live sunset report; t 0.20 is -17.9 and t 0.24 is -6.7), the mirror of dusk's -12.4 at 0.88. */
+export const SUNSET_DAWN_T = 0.22;
+/**
+ * Floors (pct over 2/255), about a third of the value measured live on an RTX 4080 SUPER (run sunset-1, % over tolerance):
+ * probe vs fx:sunset at dusk-west 50.7, fx:none vs fx:sunset at dusk-west 42.3, at dawn-east 48.5 (t 0.22, run sunset-2), cloud glow at dusk-west-cloudy-high (fx:clouds vs fx:sunset-clouds, run sunset-2) 93.9.
+ * Rows that must read 0.00 (noon, midnight, dungeon) did so in both runs, except midnight's fx:none vs fx:sunset in run 2: 3 of 889k pixels differ, max 3/255 (0.0001 pct).
+ */
+export const SUNSET_PROBE_MIN_PCT = 17;
+export const SUNSET_DUSK_MIN_PCT = 14;
+export const SUNSET_DAWN_MIN_PCT = 16;
+export const SUNSET_CLOUDGLOW_MIN_PCT = 31;
 
 const west = { az: 270, alt: 4, hfov: 90 };
 const east = { az: 90, alt: 4, hfov: 90 };
@@ -35,6 +40,10 @@ export const SUNSET_DUSK_EAST: SceneDef = { name: 'far-hill-dusk-east', teleport
 export const SUNSET_DUSK_WEST_SUNNY: SceneDef = { name: 'far-hill-dusk-west-sunny', teleport: FAR_HILL_TELELOC, timeOfDay: 0.88, dayGroup: 'Sunny', look: west, skyEmitters: 'hidden' };
 /** Dusk west under the Cloudy group (report only). */
 export const SUNSET_DUSK_WEST_CLOUDY: SceneDef = { name: 'far-hill-dusk-west-cloudy', teleport: FAR_HILL_TELELOC, timeOfDay: 0.88, dayGroup: 'Cloudy', look: west, skyEmitters: 'hidden' };
+/** Dusk, Cloudy group, looking high (45 degrees): above 30 degrees the dome term is exactly 0, so only the cloud glow can differ. */
+export const SUNSET_DUSK_WEST_CLOUDY_HIGH: SceneDef = { name: 'far-hill-dusk-west-cloudy-high', teleport: FAR_HILL_TELELOC, timeOfDay: 0.88, dayGroup: 'Cloudy', look: { az: 270, alt: 45, hfov: 90 }, skyEmitters: 'hidden' };
+/** Dusk, looking just below the horizon, so the frame holds the seam where the sky meets the land (report only). */
+export const SUNSET_DUSK_WEST_LOW: SceneDef = { name: 'far-hill-dusk-west-low', teleport: FAR_HILL_TELELOC, timeOfDay: 0.88, dayGroup: 'Clear', look: { az: 270, alt: -1, hfov: 90 }, skyEmitters: 'hidden' };
 /** Dawn, looking east. */
 export const SUNSET_DAWN_EAST: SceneDef = { name: 'far-hill-dawn-east', teleport: FAR_HILL_TELELOC, timeOfDay: SUNSET_DAWN_T, dayGroup: 'Clear', look: east, skyEmitters: 'hidden' };
 /** Noon, S = 0. */
@@ -44,7 +53,7 @@ export const SUNSET_MIDNIGHT_WEST: SceneDef = { name: 'far-hill-midnight-west', 
 
 export const SUNSET_TABLE: GfxExpectTable = {
   id: 'sunset',
-  scenes: [SUNSET_DUSK_WEST, SUNSET_DUSK_EAST, SUNSET_DUSK_WEST_SUNNY, SUNSET_DUSK_WEST_CLOUDY, SUNSET_DAWN_EAST, SUNSET_NOON_WEST, SUNSET_MIDNIGHT_WEST],
+  scenes: [SUNSET_DUSK_WEST, SUNSET_DUSK_EAST, SUNSET_DUSK_WEST_SUNNY, SUNSET_DUSK_WEST_CLOUDY, SUNSET_DUSK_WEST_CLOUDY_HIGH, SUNSET_DUSK_WEST_LOW, SUNSET_DAWN_EAST, SUNSET_NOON_WEST, SUNSET_MIDNIGHT_WEST],
   rows: [
     {
       scene: 'far-hill-dusk-west', a: 'fx:sunset', b: 'fx:sunset-probe', expect: 'differs', minPctOver: SUNSET_PROBE_MIN_PCT,
@@ -70,6 +79,12 @@ export const SUNSET_TABLE: GfxExpectTable = {
     { scene: 'far-hill-dusk-west-sunny', a: 'fx:none', b: 'fx:sunset', expect: 'any', note: 'the Sunny group at dusk: report only' },
     { scene: 'far-hill-dusk-west-cloudy', a: 'fx:none', b: 'fx:sunset', expect: 'any', note: 'the Cloudy group at dusk: report only' },
     { scene: 'far-hill-dusk-west', a: 'low', b: 'fx:low-nosunset', expect: 'any', note: 'what the sunset adds to Low at dusk, for the look review' },
+    {
+      scene: 'far-hill-dusk-west-cloudy-high', a: 'fx:clouds', b: 'fx:sunset-clouds', expect: 'differs', minPctOver: SUNSET_CLOUDGLOW_MIN_PCT,
+      note: 'the cloud glow reaches the frame (the dome term is 0 above 30 degrees, so any difference is the clouds)',
+    },
+    { scene: 'far-hill-dusk-west-low', a: 'fx:none', b: 'fx:sunset', expect: 'any', note: 'sky meets land at dusk: the seam, report only (look check)' },
+    { scene: 'far-hill-dusk-west-low', a: 'low', b: 'fx:low-nosunset', expect: 'any', note: 'the seam on Low, report only (look check)' },
     { scene: 'dungeon', b: 'fx:sunset', expect: 'identical', note: 'a sealed interior has no sky' },
     { scene: 'dungeon', a: 'fx:sunset', b: 'fx:sunset-probe', expect: 'identical', note: 'nor does the probe reach a dungeon frame' },
   ],

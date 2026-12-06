@@ -136,7 +136,7 @@ Options:
   --scenes <a,b,...>        subset of the scenes (default all): ${SCENES.map((s) => s.name).join(',')} plus any the --expect table adds
   --cost-variants <a,b,...> captures the frame-cost phase measures instead of --presets: presets, fx:<effect>, fx:none, fx:raw, fx:direct,
                             fx:lights-static, fx:shadows-opaque, fx:sky-probe, fx:sky-probe-stars, fx:clouds-probe, fx:skydetail-probe, fx:water-probe, fx:high-shed,
-                            fx:watermirror-fullrate, fx:watermirror-all-levers, fx:low-nowater, fx:haze-probe, fx:horizon-probe, fx:sunset-probe, fx:low-nosunset; any may add +<switch>=0|1
+                            fx:watermirror-fullrate, fx:watermirror-all-levers, fx:low-nowater, fx:haze-probe, fx:horizon-probe, fx:sunset-probe, fx:sunset-clouds, fx:low-nosunset; any may add +<switch>=0|1
                             (a debug switch, e.g. high+bloomInputCap=0)
                             (classic always included), e.g. classic,low,fx:grade,fx:aniso to bisect a preset's cost
   --throttle <n>            CDP CPU throttle rate for the frame-cost phase (e.g. 4)
@@ -342,6 +342,7 @@ const EFFECT_NAMES = Object.keys(NO_EFFECTS) as Array<keyof GfxEffects>;
  *   fx:haze-probe      only haze, debug hazeProbe on (the haze fog colour draws flat magenta where the colour path is live)
  *   fx:horizon-probe   only horizon, debug horizonProbe on (the horizon ring draws flat magenta, unfogged)
  *   fx:sunset-probe    only sunset, debug sunsetProbe on (the glow draws flat magenta wherever its strength S > 0)
+ *   fx:sunset-clouds   only sunset and clouds (against fx:clouds: what the cloud glow adds, which is the whole difference high in the sky)
  *   fx:low-nosunset    the Low preset with sunset off (Low's effects minus sunset): `low` against it is Low's own sunset
  * Any of these may carry `+<switch>=0|1` modifiers (a DEBUG_DEFAULTS key each): `high+bloomInputCap=0`; a numeric DEBUG_DEFAULTS key
  * takes a number instead: `medium+waterNightBody=0.3+waterNightReflBoost=0.4`.
@@ -385,13 +386,14 @@ export function variantSpec(c: GfxCapture | string): VariantSpec {
   if (c === 'fx:haze-probe') return { preset: 'high', effects: { ...NO_EFFECTS, haze: true }, debug: { hazeProbe: true } };
   if (c === 'fx:horizon-probe') return { preset: 'high', effects: { ...NO_EFFECTS, horizon: true }, debug: { horizonProbe: true } };
   if (c === 'fx:sunset-probe') return { preset: 'high', effects: { ...NO_EFFECTS, sunset: true }, debug: { sunsetProbe: true } };
+  if (c === 'fx:sunset-clouds') return { preset: 'high', effects: { ...NO_EFFECTS, sunset: true, clouds: true }, debug: {} };
   if (c === 'fx:low-nosunset') return { preset: 'low', effects: { ...presetEffects('low'), sunset: false }, debug: {} };
   if (typeof c === 'string' && c.startsWith('fx:')) {
     const e = c.slice(3) as keyof GfxEffects;
     if (!EFFECT_NAMES.includes(e)) throw new Error(`unknown capture '${c}' (effects: ${EFFECT_NAMES.join(', ')})`);
     return { preset: 'high', effects: { ...NO_EFFECTS, [e]: true }, debug: {} };
   }
-  throw new Error(`unknown capture '${String(c)}' (a preset, fx:<effect>, fx:none, fx:raw, fx:direct, fx:lights-static, fx:shadows-opaque, fx:sky-probe, fx:sky-probe-stars, fx:clouds-probe, fx:skydetail-probe, fx:water-probe, fx:high-shed, fx:watermirror-fullrate, fx:watermirror-all-levers, fx:low-nowater, fx:haze-probe, fx:horizon-probe, fx:sunset-probe, fx:low-nosunset or classic@end)`);
+  throw new Error(`unknown capture '${String(c)}' (a preset, fx:<effect>, fx:none, fx:raw, fx:direct, fx:lights-static, fx:shadows-opaque, fx:sky-probe, fx:sky-probe-stars, fx:clouds-probe, fx:skydetail-probe, fx:water-probe, fx:high-shed, fx:watermirror-fullrate, fx:watermirror-all-levers, fx:low-nowater, fx:haze-probe, fx:horizon-probe, fx:sunset-probe, fx:sunset-clouds, fx:low-nosunset or classic@end)`);
 }
 
 /**
