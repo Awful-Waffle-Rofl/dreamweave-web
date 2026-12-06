@@ -65,6 +65,8 @@ export interface WorldSpec {
    * rectangles hide rooms the retail portal walk does not reach. Default 0.
    */
   floodRooms?: number;
+  /** The page was opened with `?doorwayflooddry=1`: the flood computes and tags but hides nothing, and every `setDoorwayFlood` answer says `dry: true`. Default false. */
+  floodDry?: boolean;
   /**
    * The sun shadow caster pass is running: each frame the gfx hook calls renderer.shadowMap.render, which draws this many casters (default 12 when
    * `true`) and then the doorway-held casters (`heldCasters`). Absent = the pass is gated off (night, interior, a preset without shadows): nothing calls
@@ -286,7 +288,7 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
       setDoorwayFlood: (on?: boolean | null, _dry?: boolean) => {
         if (on !== undefined) floodOverride = on === null ? null : !!on;
         const live = floodOverride === true;
-        return { on: floodOverride ?? false, override: floodOverride, dry: false, floodCulled: live ? floodHidden.length : 0, floodGates: live ? 1 : 0, floodFallbackGates: 0, floodRooms: live ? 2 : 0 };
+        return { on: floodOverride ?? false, override: floodOverride, dry: spec.floodDry === true, floodCulled: live ? floodHidden.length : 0, floodGates: live ? 1 : 0, floodFallbackGates: 0, floodRooms: live ? 2 : 0 };
       },
     },
     __ac: {

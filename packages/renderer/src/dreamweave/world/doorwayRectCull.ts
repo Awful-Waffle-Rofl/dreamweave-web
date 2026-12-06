@@ -45,7 +45,7 @@
  * reach still goes down the draw list whenever it overlaps ANY doorway on screen. With the flood on, each open gate with a
  * complete punch is walked from its doorway through its own cells (retail PView::DrawPortal -> ConstructView), and a wall is
  * tested against its own room's rectangles only, a furniture mesh or object part against its own room's plus those of the
- * rooms sharing a cell portal with it (an object can straddle two). A cell the flood has no answer for (the block's cell
+ * rooms sharing a cell portal with it (an object can straddle two), an object part against every room its gate reaches. A cell the flood has no answer for (the block's cell
  * data is not loaded, or its gate has no outside opening facing the camera) is tested against the union, as before. Every
  * flood rectangle is inside its gate's punch rectangle, so the flood only culls more, never less; the first-draw guard, the
  * one-draw hides, the caster list and the release on indoor frames are unchanged, and `floodCulled` counts what the flood
@@ -115,6 +115,12 @@ export const doorwayFloodOn: () => boolean = pagePerfSwitch('doorwayflood', DOOR
 export const doorwayFloodDryOn: () => boolean = pagePerfSwitch('doorwayflooddry', false);
 /** userData key a dry-run flood sets on every mesh it would hide (tools/visibility-census.ts reads it). */
 export const DOORWAY_WOULD_CULL_KEY = 'dwWouldCull';
+/**
+ * Also set (with DOORWAY_WOULD_CULL_KEY) on a dry-run tag whose mesh casts a sun shadow: the real cull would hide it for the
+ * world draw and LIST it in `cullHiddenCasters`, so the shadow pass still draws it. The census reads this to ignore shadow-pass
+ * samples of those meshes (a main-pass sample is still a false cull); dry mode cannot list them without hiding them.
+ */
+export const DOORWAY_WOULD_CULL_CASTER_KEPT_KEY = 'dwWouldCullCasterKept';
 
 export type DoorwayFloodMode = 'off' | 'on' | 'dry';
 
@@ -545,7 +551,7 @@ export class DoorwayRectCull {
   /** Drop the dry run's tags. */
   private clearWouldCull(): void {
     const list = this.wouldTagged;
-    for (let i = 0; i < list.length; i++) delete list[i].userData[DOORWAY_WOULD_CULL_KEY];
+    for (let i = 0; i < list.length; i++) { delete list[i].userData[DOORWAY_WOULD_CULL_KEY]; delete list[i].userData[DOORWAY_WOULD_CULL_CASTER_KEPT_KEY]; }
     list.length = 0;
   }
 
@@ -554,17 +560,18 @@ export class DoorwayRectCull {
 
   /**
    * Whether the flood says a mesh of room (blockKey, cell) whose screen rectangle is `rect` is unseen: the room has an answer and
-   * `rect` misses all of it. `withNeighbours`: furniture and object parts also test against the rooms sharing a cell portal.
+   * `rect` misses all of it. `scope`: true = also the rooms sharing a cell portal (furniture), 'gate' = every room of the gates holding the cell (object parts).
    */
-  private floodMisses(blockKey: number, cell: number, rect: NdcRect, withNeighbours: boolean): boolean {
+  private floodMisses(blockKey: number, cell: number, rect: NdcRect, scope: boolean | 'gate'): boolean {
     if (!this.floodActive) return false;
-    const rects = roomRectsFor(this.flood.result(blockKey), cell, withNeighbours, this.roomScratch);
+    const rects = roomRectsFor(this.flood.result(blockKey), cell, scope, this.roomScratch);
     return rects !== null && !rectMeetsAny(rect, rects, this.margin);
   }
 
   /** A dry run's verdict on a mesh: it stays drawn and is tagged for the census. */
   private tagWouldCull(m: THREE.Object3D): void {
     m.userData[DOORWAY_WOULD_CULL_KEY] = true;
+    if ((m as THREE.Mesh).castShadow) m.userData[DOORWAY_WOULD_CULL_CASTER_KEPT_KEY] = true;
     this.wouldTagged.push(m);
   }
 
@@ -751,9 +758,9 @@ export class DoorwayRectCull {
         if (!furnitureNdcRect(mesh, e, rect)) continue;
         let byFlood = false;
         if (rectMeetsUnion(rect, this.union, this.unionCount, this.margin)) {
-          // The object's own cell (objectClip.ts) and the rooms sharing a cell portal with it; an object with no known cell is kept.
+          // Every room the object's gate reaches (its recorded cell can lag the mesh the server moved, and a part can span more than two cells); an object with no known cell is kept.
           const key = rootCell;
-          if (key === undefined || !this.floodMisses(Math.floor(key / 65536), key % 65536, rect, true)) continue;
+          if (key === undefined || !this.floodMisses(Math.floor(key / 65536), key % 65536, rect, 'gate')) continue;
           byFlood = true;
         }
         if (!wallDrawnOnce(mesh)) { st.keptFirstDraw++; continue; }

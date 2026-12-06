@@ -240,6 +240,11 @@ describe('controls', () => {
     // And with no punch-held interior in view the control's base is 0: vacuous.
     expect(await w.page.evaluate(ablationByName('doorway.flood').control.observe)).toBe(0);
   });
+  it('doorway.flood: a page in dry mode (?doorwayflooddry=1) refuses at apply (the flood hides nothing there) and leaves the override as found', async () => {
+    const w = createFakeWorld({ ...FULL_WORLD, floodDry: true });
+    await expect(w.page.evaluate(ablationByName('doorway.flood').apply)).rejects.toThrow(/the flood is in dry mode/);
+    expect(w.page.win.acDebug.setDoorwayFlood().override).toBe(null);
+  });
   it('doorway.flood: a page without acDebug.setDoorwayFlood refuses at apply, naming the missing handle', async () => {
     const w = createFakeWorld(FULL_WORLD);
     delete w.page.win.acDebug;
