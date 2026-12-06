@@ -4,7 +4,7 @@
  * imports `three` as a value. The pure parts (compare, hash, the RNG) are checked in tests/verify-three-texonly-logic.ts.
  *
  * For one case and one mode the page builds a scene, renders it, and at EVERY draw call records the GL state the draw sees: the current program (labelled
- * by first use), the value of every active uniform (gl.getUniform, so struct and array members too), the TEXTURE_BINDING_2D and cube binding of eight
+ * by first use), the value of every active uniform (gl.getUniform, so struct and array members too), the TEXTURE_BINDING_2D and cube binding of sixteen
  * texture units, the bound framebuffer and the viewport. After every render() it reads the pixels back. Modes: `pristine` (unpatched three), `off` (patched,
  * flag off), `on` (flag on), `verify` (flag on and verify on). The contract is that all four record the same sequence, draw for draw and pixel for pixel,
  * and that `on` took the texture-only path exactly as often as the case says (an equality check that never skips proves nothing).
@@ -114,7 +114,7 @@ export function judge(def: Pick<CaseDef, 'name' | 'skipped'>, runs: Partial<Reco
 
 // ------------------------------------------------------------------------------------------------ the recorder
 
-const TEX_UNITS = 8;
+const TEX_UNITS = 16;
 
 /** Wrap a context's draw calls so every draw records the GL state it sees. Call `take()` after a case for its records. */
 export function instrument(gl: WebGL2RenderingContext): { take(): DrawRecord[]; reset(): void } {
@@ -245,6 +245,38 @@ function withCustomUniforms(T: Three, m: THREE.MeshLambertMaterial, own: { value
       .replace('#include <color_fragment>', `#include <color_fragment>\ndiffuseColor.rgb = diffuseColor.rgb * uTint + uBias${sampler ? ' * texture2D( uDetail, vMapUv ).r' : ''};`);
   };
   m.customProgramCacheKey = () => `tint${sampler ? 'S' : ''}`;
+}
+
+/**
+ * A shader patch that adds samplers (and companion uniforms) through onBeforeCompile, the pattern of models/RetailLighting.ts (the detail map) and of
+ * dreamweave/gfx/shadows/receiver.ts (the sun shadow map dwShMap0, a sampler2DShadow): `uniforms` are put into shader.uniforms by reference (a shared
+ * object stays shared across materials), `decl` is declared after <common> and `body` runs after <color_fragment> (where vMapUv exists).
+ */
+function withSamplers(T: Three, m: THREE.MeshLambertMaterial, key: string, uniforms: Record<string, { value: unknown }>, decl: string, body: string): void {
+  m.onBeforeCompile = (shader) => {
+    Object.assign(shader.uniforms, uniforms);
+    shader.fragmentShader = shader.fragmentShader.replace('#include <common>', `#include <common>\n${decl}`).replace('#include <color_fragment>', `#include <color_fragment>\n${body}`);
+  };
+  m.customProgramCacheKey = () => key;
+}
+
+const DETAIL_DECL = 'uniform sampler2D acDetailMap;\nuniform vec2 acDetailTiling;\nuniform float acDetailOn;';
+const DETAIL_BODY = 'diffuseColor.rgb *= mix( vec3( 1.0 ), 0.4 + texture2D( acDetailMap, vMapUv * acDetailTiling ).rgb, acDetailOn );';
+const SHADOW_DECL = 'uniform sampler2DShadow dwShMap0;\nuniform mat4 dwShMatrix;\nuniform vec4 dwShTexel;';
+const SHADOW_BODY = 'diffuseColor.rgb *= 0.5 + 0.5 * texture( dwShMap0, vec3( vMapUv, 0.45 ) ); diffuseColor.rgb *= 1.0 + 0.0001 * ( dwShTexel.x + dwShMatrix[ 0 ][ 0 ] );';
+
+/** A depth texture with a comparison function, filled by a real render into a render target (the sun shadow pass's shape): a sampler2DShadow's value. */
+function shadowMap(T: Three, renderer: THREE.WebGLRenderer): THREE.DepthTexture {
+  const dt = new T.DepthTexture(16, 16);
+  dt.compareFunction = T.LessEqualCompare;
+  dt.minFilter = T.LinearFilter; dt.magFilter = T.LinearFilter;
+  const rt = new T.WebGLRenderTarget(16, 16, { depthTexture: dt });
+  const s = new T.Scene();
+  const m = new T.Mesh(new T.PlaneGeometry(1.2, 1.2), new T.MeshBasicMaterial({ color: 0xffffff }));
+  m.position.z = -0.2; m.rotation.x = 0.7; s.add(m);
+  const prev = renderer.getRenderTarget();
+  renderer.setRenderTarget(rt); renderer.render(s, camera(T)); renderer.setRenderTarget(prev);
+  return dt;
 }
 
 // ------------------------------------------------------------------------------------------------ the cases
@@ -382,15 +414,101 @@ export const CASES: readonly CaseDef[] = [
     },
   },
   {
-    // A custom SAMPLER (a detail map): the program has a sampler the patch does not replay, so it never applies.
-    name: 'custom sampler uniform (never texture-only)', skipped: { exact: 0 },
+    // A custom SAMPLER, one uniform object shared by every material (the detail map of RetailLighting): the skip replays it, so the shared sampler no longer
+    // keeps the program ineligible. 8 draws after the warm render: the first of the render is full (a new render() changes the camera), 7 skip.
+    name: 'custom sampler, shared uniform object', skipped: { exact: 7 },
     run: ({ T, render, warm }) => {
       const s = litScene(T);
-      const shared = { value: new T.Vector3(0.1, 0.1, 0.1) };
       const detail = { value: texture(T, 99) as THREE.Texture };
+      const tiling = { value: new T.Vector2(3, 3) };
+      const on = { value: 1 };
       const mats = same(T, 4);
-      mats.forEach((m) => withCustomUniforms(T, m, { value: 1 }, shared, detail));
+      mats.forEach((m) => withSamplers(T, m, 'sharedDetail', { acDetailMap: detail, acDetailTiling: tiling, acDetailOn: on }, DETAIL_DECL, DETAIL_BODY));
       chain(T, s, mats, 8);
+      const c = camera(T); warm(s, c); render(s, c);
+    },
+  },
+  {
+    // A custom sampler with its OWN uniform object and its own texture per material: the skip must bind each material's own texture (the one thing that
+    // differs between the draws), in the unit the full upload would give it.
+    name: 'custom sampler, per-material uniform and texture', skipped: { exact: 7 },
+    run: ({ T, render, warm }) => {
+      const s = litScene(T);
+      const tiling = { value: new T.Vector2(2, 2) };
+      const on = { value: 1 };
+      const mats = same(T, 4);
+      mats.forEach((m, i) => withSamplers(T, m, 'ownDetail', { acDetailMap: { value: texture(T, 110 + i) }, acDetailTiling: tiling, acDetailOn: on }, DETAIL_DECL, DETAIL_BODY));
+      chain(T, s, mats, 8);
+      const c = camera(T); warm(s, c); render(s, c);
+    },
+  },
+  {
+    // The shared sampler's VALUE changes: inside a frame (a material's onBeforeRender, as a frame hook would) and between renders. The replay uploads whatever
+    // the uniform holds when the draw happens, as the full upload does, so nothing may be skipped wrongly or bound stale.
+    name: 'custom sampler value swapped mid-frame and between renders', skipped: { exact: 14 },
+    run: ({ T, render, warm }) => {
+      const s = litScene(T);
+      const a = texture(T, 120), b = texture(T, 121);
+      const detail = { value: a as THREE.Texture };
+      const tiling = { value: new T.Vector2(3, 3) };
+      const on = { value: 1 };
+      const mats = same(T, 4);
+      mats.forEach((m) => withSamplers(T, m, 'swapDetail', { acDetailMap: detail, acDetailTiling: tiling, acDetailOn: on }, DETAIL_DECL, DETAIL_BODY));
+      mats[2].onBeforeRender = () => { detail.value = detail.value === a ? b : a; };
+      chain(T, s, mats, 8);
+      const c = camera(T); warm(s, c);
+      render(s, c);
+      detail.value = b;
+      render(s, c);
+    },
+  },
+  {
+    // A detail map whose per-material TILING differs (3 3 5 5 3 3 5 5): the sampler is replayed, the tiling is a custom uniform compared by value, so a
+    // draw skips only when its tiling equals the previous draw's: draws 1, 3, 5 and 7.
+    name: 'detail map with per-material tiling', skipped: { exact: 4 },
+    run: ({ T, render, warm }) => {
+      const s = litScene(T);
+      const detail = { value: texture(T, 130) as THREE.Texture };
+      const on = { value: 1 };
+      const mats = same(T, 8);
+      mats.forEach((m, i) => withSamplers(T, m, 'tileDetail', { acDetailMap: detail, acDetailTiling: { value: new T.Vector2(i >> 1 & 1 ? 5 : 3, 3) }, acDetailOn: on }, DETAIL_DECL, DETAIL_BODY));
+      chain(T, s, mats, 8);
+      const c = camera(T); warm(s, c); render(s, c);
+    },
+  },
+  {
+    // The sun shadow map as DreamWeave builds it (receiver.ts): a shared sampler2DShadow dwShMap0 holding a real depth texture, plus its matrix and texel
+    // uniforms, on materials whose meshes alternate receiveShadow. Draws 1..7 skip.
+    name: 'sun shadow map sampler (dwShMap0 pattern), receiveShadow alternating', skipped: { exact: 7 },
+    run: ({ T, render, warm, renderer }) => {
+      const s = litScene(T);
+      const dwShMap0 = { value: shadowMap(T, renderer) as THREE.Texture };
+      const dwShMatrix = { value: new T.Matrix4().makeScale(0.5, 0.5, 0.5) };
+      const dwShTexel = { value: new T.Vector4(1 / 16, 1 / 16, 16, 16) };
+      const mats = same(T, 4);
+      mats.forEach((m) => withSamplers(T, m, 'sunShadow', { dwShMap0, dwShMatrix, dwShTexel }, SHADOW_DECL, SHADOW_BODY));
+      chain(T, s, mats, 8).forEach((m, i) => { m.receiveShadow = i % 3 !== 0; });
+      const c = camera(T); warm(s, c); render(s, c);
+    },
+  },
+  {
+    // Four samplers on one program (map, alphaMap, the detail map, dwShMap0): every unit the full upload allocates must come out the same, in list order.
+    // 6 draws, the first full.
+    name: 'four samplers: map, alphaMap, detail map, dwShMap0', skipped: { exact: 5 },
+    run: ({ T, render, warm, renderer }) => {
+      const s = litScene(T);
+      const detail = { value: texture(T, 140) as THREE.Texture };
+      const tiling = { value: new T.Vector2(3, 3) };
+      const on = { value: 1 };
+      const dwShMap0 = { value: shadowMap(T, renderer) as THREE.Texture };
+      const dwShMatrix = { value: new T.Matrix4() };
+      const dwShTexel = { value: new T.Vector4(1 / 16, 1 / 16, 16, 16) };
+      const mats = Array.from({ length: 3 }, (_, i) => {
+        const m = lambert(T, { color: COLORS[2], map: texture(T, 150 + i), alphaMap: alphaTexture(T, i), alphaTest: 0.5 });
+        withSamplers(T, m, 'fourSamplers', { acDetailMap: detail, acDetailTiling: tiling, acDetailOn: on, dwShMap0, dwShMatrix, dwShTexel }, `${DETAIL_DECL}\n${SHADOW_DECL}`, `${DETAIL_BODY}\n${SHADOW_BODY}`);
+        return m;
+      });
+      chain(T, s, mats, 6);
       const c = camera(T); warm(s, c); render(s, c);
     },
   },
@@ -655,17 +773,22 @@ function fuzz(seed: number): CaseDef {
       if (r() < 0.4) s.fog = new T.Fog(0x8899aa, 2, 20);
       if (r() < 0.3) renderer.toneMapping = T.ACESFilmicToneMapping;
       const shared = { value: new T.Vector3(0.1, 0.1, 0.1) };
+      const fuzzDetail = { value: texture(T, 1000 + seed) as THREE.Texture };
+      const fuzzTiling = { value: new T.Vector2(3, 3) };
+      const fuzzOn = { value: 1 };
       const at = alphaTexture(T, seed);
       const mats: THREE.Material[] = [];
       // Mostly one program and one colour, so runs of texture-only switches happen; the rest keeps the other programs and colours in play.
       for (let i = 0; i < 10; i++) {
-        const kind = pick([0, 0, 0, 0, 0, 0, 1, 2, 3, 4, 4]);
+        const kind = pick([0, 0, 0, 0, 0, 0, 1, 2, 3, 4, 4, 5, 5, 6]);
         const color = r() < 0.85 ? COLORS[0] : pick(COLORS);
         if (kind === 0) mats.push(lambert(T, { color, map: texture(T, seed * 31 + i) }));
         else if (kind === 1) mats.push(lambert(T, { color, map: texture(T, seed * 31 + i), alphaMap: at, alphaTest: 0.5 }));
         else if (kind === 2) mats.push(new T.MeshBasicMaterial({ color, map: texture(T, seed * 31 + i) }));
         else if (kind === 3) mats.push(lambert(T, { color }));
-        else { const m = lambert(T, { color, map: texture(T, seed * 31 + i) }); withCustomUniforms(T, m, { value: pick([1, 0.5]) }, shared); mats.push(m); }
+        else if (kind === 4) { const m = lambert(T, { color, map: texture(T, seed * 31 + i) }); withCustomUniforms(T, m, { value: pick([1, 0.5]) }, shared); mats.push(m); }
+        else if (kind === 5) { const m = lambert(T, { color, map: texture(T, seed * 31 + i) }); withSamplers(T, m, 'fuzzDetail', { acDetailMap: fuzzDetail, acDetailTiling: fuzzTiling, acDetailOn: fuzzOn }, DETAIL_DECL, DETAIL_BODY); mats.push(m); }
+        else { const m = lambert(T, { color, map: texture(T, seed * 31 + i) }); withSamplers(T, m, 'fuzzDetail', { acDetailMap: { value: texture(T, 2000 + seed * 31 + i) }, acDetailTiling: fuzzTiling, acDetailOn: fuzzOn }, DETAIL_DECL, DETAIL_BODY); mats.push(m); }
       }
       const mutations: Array<() => void> = [
         () => { (pick(mats) as THREE.MeshLambertMaterial).color?.setHex(pick(COLORS)); },
@@ -673,6 +796,7 @@ function fuzz(seed: number): CaseDef {
         () => { const m = pick(mats) as THREE.MeshLambertMaterial; if (m.alphaTest > 0) m.alphaTest = pick([0.5, 0.25]); },
         () => { const m = pick(mats) as THREE.MeshLambertMaterial; if (m.map) m.map.offset.set(pick([0, 0.25]), 0); },
         () => { shared.value.setX(pick([0.1, 0.3])); },
+        () => { fuzzDetail.value = texture(T, 3000 + Math.floor(r() * 4)); },
         () => { if (s.fog) (s.fog as THREE.Fog).color.setHex(pick([0x8899aa, 0xaa9988])); },
         () => { (pick(mats) as THREE.MeshLambertMaterial).opacity = pick([1, 0.5]); },
         () => { renderer.toneMappingExposure = pick([1, 1.4]); },

@@ -164,8 +164,16 @@ describe('__toInfo: classifying a program\'s uniform list', () => {
     expect(i.customs).toEqual(['uTint']);
     expect(i.sig).toBe('opacity,diffuse,emissive,map,mapTransform,ambientLightColor,alphaMap,uTint,directionalLights,');
   });
-  it('refuses a list with any other sampler (envMap, a custom detail map)', () => {
-    for (const id of ['envMap', 'uDetail']) expect(info([...standardList(), uniform(id, SAMPLER)]).ok, id).toBe(false);
+  it('refuses a list with a three library sampler (envMap, a bump map: they come with uniforms nothing here models)', () => {
+    for (const id of ['envMap', 'bumpMap']) expect(info([...standardList(), uniform(id, SAMPLER)]).ok, id).toBe(false);
+  });
+  it('accepts custom samplers (a detail map, a sampler2DShadow, a sampler array) and lists every sampler in list order for the replay', () => {
+    const SHADOW = 0x8b62;
+    const l = [uniform('acDetailMap', SAMPLER), ...standardList(), uniform('dwShMap0', SHADOW), uniform('alphaMap', SAMPLER), uniform('dwCloudNoise', SAMPLER), uniform('uArr', SAMPLER, 2)];
+    const i = info(l);
+    expect(i.ok).toBe(true);
+    expect(i.samplers.map((u: FakeUniform) => u.id)).toEqual(['acDetailMap', 'map', 'dwShMap0', 'alphaMap', 'dwCloudNoise', 'uArr']);
+    expect(i.customs).toEqual([]); // a custom sampler is replayed, never digested
   });
   // The shadow MAP samplers are not in a program's list at all (three sets them itself); what makes a shadow-receiving Lambert ineligible is the shadow
   // MATRIX uniforms, which are in UniformsLib.lights but not among the light uniforms three skips.
@@ -301,6 +309,33 @@ describe('__toTry: when the texture-only path is taken', () => {
     expect(list.find((u) => u.id === 'map')!.sets).toEqual([B.map]);
   });
 
+  it('the skip replays every sampler in the program\'s list order, custom ones included, each from the INCOMING material\'s own uniform value', () => {
+    const d = drive();
+    const log: string[] = [];
+    const logged = (u: FakeUniform): FakeUniform => { const o = u.setValue.bind(u); u.setValue = (gl: unknown, v: unknown, t: unknown) => { log.push(u.id + '=' + (v as { tag?: string })?.tag); o(gl, v, t); }; return u; };
+    const list = [logged(uniform('acDetailMap', SAMPLER)), uniform('opacity', FLOAT), uniform('diffuse', VEC3), uniform('emissive', VEC3), logged(uniform('map', SAMPLER)), uniform('mapTransform', MAT3),
+      logged(uniform('dwShMap0', 0x8b62)), logged(uniform('alphaMap', SAMPLER)), uniform('alphaMapTransform', MAT3)];
+    const shared = { value: tex('shared') };
+    const mk = (n: string): ReturnType<typeof rig> => { const r = rig(list); r.mu.acDetailMap = { value: tex('detail-' + n) }; r.mu.dwShMap0 = shared; return r; };
+    const A = material({ map: tex('A'), alphaMap: tex('aA') }), B = material({ map: tex('B'), alphaMap: tex('aB') });
+    d.draw(A, mk('A'));
+    log.length = 0;
+    shared.value = tex('shared-2'); // changed between the draws (a frame hook does this): the replay binds what the uniform holds now
+    expect(d.draw(B, mk('B'))).toBe(true);
+    expect(log).toEqual(['acDetailMap=detail-B', 'map=B', 'dwShMap0=shared-2', 'alphaMap=aB']);
+  });
+
+  it('a custom sampler whose uniform says needsUpdate false is not replayed, like three\'s own upload', () => {
+    const d = drive();
+    const list = [...standardList(), uniform('acDetailMap', SAMPLER)];
+    const mk = (nu?: boolean): ReturnType<typeof rig> => { const r = rig(list); r.mu.acDetailMap = { value: tex('d'), ...(nu === false ? { needsUpdate: false } : {}) }; return r; };
+    d.draw(material(), mk());
+    expect(d.draw(material(), mk(false))).toBe(true);
+    expect(list.find((u) => u.id === 'acDetailMap')!.sets).toEqual([]);
+    expect(d.draw(material(), mk())).toBe(true);
+    expect(list.find((u) => u.id === 'acDetailMap')!.sets).toHaveLength(1);
+  });
+
   it('a sampler whose uniform says needsUpdate false is not uploaded, like three\'s own upload', () => {
     const d = drive();
     const list = standardList();
@@ -380,9 +415,9 @@ describe('__toTry: when the texture-only path is taken', () => {
   it('names what made a refresh ineligible: list:<kind>:<uniform> and class:<material type>, beside the plain reasons', () => {
     const d = drive();
     d.draw(material(), rig([...standardList(), uniform('directionalShadowMatrix', FLOAT)]));
-    d.draw(material(), rig([...standardList(), uniform('uDetail', SAMPLER)]));
+    d.draw(material(), rig([...standardList(), uniform('envMap', SAMPLER)]));
     d.draw({ id: 70, type: 'MeshPhongMaterial', isMeshPhongMaterial: true, name: '' }, rig(standardList()));
-    expect(d.renderer.textureOnlyStats.reasons).toMatchObject({ list: 2, 'list:lib:directionalShadowMatrix': 1, 'list:sampler:uDetail': 1, class: 1, 'class:MeshPhongMaterial': 1 });
+    expect(d.renderer.textureOnlyStats.reasons).toMatchObject({ list: 2, 'list:lib:directionalShadowMatrix': 1, 'list:sampler:envMap': 1, class: 1, 'class:MeshPhongMaterial': 1 });
   });
   it('a list with a uniform nothing models is never skipped, and not even a snapshot is kept for it', () => {
     const d = drive();

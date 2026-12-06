@@ -6,16 +6,17 @@
  * materials that share a program and differ only in their textures, that is a JS walk that changes no uniform except the sampler bindings. With
  * `renderer.textureOnlySwitch = true`, a draw whose only refresh trigger is that id switch SKIPS the walk when a digest of the incoming material equals
  * the digest taken at the last full upload, and does only what the walk would have changed: it copies the map and alphaMap slots (value and transform)
- * into the material's uniforms, syncs receiveShadow, and uploads the sampler uniforms, in the same sequence order, so texture units and bindings come out
- * exactly as the full path leaves them. Every other draw takes three's own path unchanged.
+ * into the material's uniforms, syncs receiveShadow, and uploads EVERY sampler uniform of the program's list, in the same sequence order and from the
+ * incoming material's own uniform value, so texture units and bindings come out exactly as the full path leaves them (the units three allocates before the
+ * hook, for shadow maps and the like, are already taken: the hook runs after resetTextureUnits and that block). Every other draw takes three's own path unchanged.
  *
  * WHEN IT APPLIES (all must hold; anything else is a full refresh):
  *  - the flag is on, the draw refreshes ONLY because the material id changed (no program switch, no camera change, no needsProgramChange, no light-probe
  *    grid, no clipping), and a snapshot of the last full upload is valid (it is dropped wherever three sets _currentMaterialId = -1);
  *  - the material is a MeshLambertMaterial or MeshBasicMaterial, and every uniform its program uploads is one of: the digested material fields (opacity,
  *    diffuse, emissive, alphaTest, the map and alphaMap transforms, the fog uniforms), the 12 light uniforms three itself skips while refreshLights is
- *    false, the map and alphaMap samplers, or a custom uniform added by onBeforeCompile (compared by value); any other uniform, or any other sampler,
- *    makes the material's list ineligible;
+ *    false, a sampler (map and alphaMap, or a custom sampler added by onBeforeCompile: every sampler is replayed, see below), or a custom uniform added by
+ *    onBeforeCompile (compared by value); any other uniform, or a three library sampler (envMap, aoMap, bumpMap, ...), makes the material's list ineligible;
  *  - the digest of the incoming material (read live, after every onBeforeRender hook has run) equals the snapshot taken at the last full upload.
  *
  * VERIFY MODE (`renderer.textureOnlyVerify = true` with the switch on): nothing is skipped. Each draw that WOULD have been texture-only runs three's full
@@ -148,7 +149,24 @@ function __toInfo( list, material ) {
 
 		} else if ( __TO_SAMPLER_TYPES.has( u.type ) ) {
 
-			if ( id === 'map' || id === 'alphaMap' ) samplers.push( u ); else { if ( ok ) bad = 'sampler:' + id; ok = false; }
+			if ( id === 'map' || id === 'alphaMap' ) {
+
+				samplers.push( u );
+
+			} else if ( id in lib || id in UniformsLib.lights ) {
+
+				// a three sampler with companion uniforms nothing here models (envMap, aoMap, bumpMap, ...)
+				if ( ok ) bad = 'sampler:' + id;
+				ok = false;
+
+			} else {
+
+				// A custom sampler (a shader patch's detail map, a sun shadow map of its own, a noise texture): it needs no digest, because the skip replays every
+				// sampler of the list, in list order, from the incoming material's OWN uniform value, exactly as the full upload does. Whatever the uniform holds
+				// now (a shared object another material or a frame hook changed, a per-material texture) is what gets bound, so identity never has to be compared.
+				samplers.push( u );
+
+			}
 
 		} else if ( __TO_DIGESTED.has( id ) || __TO_LIGHT_FLAGGED.has( id ) ) {
 
