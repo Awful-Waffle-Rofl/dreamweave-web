@@ -16,6 +16,7 @@ import { placePanel, wireSnapPanelDrag } from '../ui/snap/snapPanelDrag.js';
 import type { ChatOpacityOptions } from '../../ui/FloatyChatModel.js';
 import { WindowOpacity } from '../ui/windowOpacity.js';
 import type { QuestStarted } from './questTracker.js';
+import type { NavState } from '../nav/navStore.js';
 import {
   TRACKER_COMPLETE_TEXT, TRACKER_EMPTY_TEXT, TRACKER_GUIDE_MISSING_TEXT, TRACKER_MARK_COMPLETE_TEXT, TRACKER_MARK_STEP_TEXT, TRACKER_UNMARK_STEP_TEXT,
   type TrackerRowView, type TrackerView,
@@ -23,6 +24,7 @@ import {
 import {
   DEFAULT_QP_UI, QP_REFRESH_MS, QP_TITLE, QP_WIDTH_DEFAULT, QP_WIDTH_MAX, QP_WIDTH_MIN, StartedNotices,
   buildIndicators, buildStepsView, clampQpSize, collapsedTitle, indicatorActions, kindPill, levelPill, pinSlotsToToggle, questsPinsBackgroundAlpha, rewardTip, splitStepText, stampCount, stampPillText,
+  NAV_STOP_TEXT, buildNavBox, navButtonView, navIndicatorOf, type NavBoxView,
   startedSubline, stepsExpanded, visibleSteps, type IndicatorRow, type IndicatorsView, type QpUiState, type StepsView,
 } from './questsPinsModel.js';
 
@@ -87,6 +89,14 @@ export interface QuestsPinsDeps {
   onIconVisible?(visible: boolean): void;
   /** The shared window-opacity options (the two chat opacity options, present once set). Absent: fully opaque. */
   windowOpacity?(): ChatOpacityOptions;
+  /** Nav-to: the route state, its change counter and the two requests. Absent: no Nav buttons. */
+  nav?: {
+    state(): NavState;
+    /** Bumps on every state change; a change forces a redraw. */
+    version(): number;
+    start(indicator: number): void;
+    stop(): void;
+  };
 }
 
 function css(): string {
@@ -154,6 +164,20 @@ ${r} .dwqp-where{flex:none;max-width:45%;overflow:hidden;text-overflow:ellipsis;
 ${r} .dwqp-where.dwqp-unreachable{color:#d98b6a}
 ${r} .dwqp-rename{flex:1;min-width:0;background:#0e0d06;color:#e9e1c8;border:1px solid #c9a04a;border-radius:4px;font:inherit;padding:1px 4px;user-select:text}
 ${r} .dwqp-icon-btn{flex:none;width:22px;height:22px;display:flex;align-items:center;justify-content:center;padding:0;background:none;border:0;color:#e4cc83;cursor:pointer}
+${r} .dwqp-nav{flex:none;width:22px;height:22px;display:flex;align-items:center;justify-content:center;padding:0;background:#1a170e;border:1px solid #5a4a24;border-radius:4px;color:#b4a983;cursor:pointer}
+${r} .dwqp-nav.dwqp-on{border-color:#6d6d6d;background:#33332e;color:#eee}
+${r} .dwqp-nav:focus-visible{outline:2px solid #e4cc83;outline-offset:1px}
+${r} .dwqp-route{margin:2px 0 6px 20px;border-left:2px solid #6d6d6d;padding:4px 0 4px 10px}
+${r} .dwqp-route.dwqp-route-note{border-color:#7a5d2a;color:#e9d58e;font-size:12px}
+${r} .dwqp-rs{display:grid;grid-template-columns:18px 18px minmax(0,1fr) auto;gap:6px;align-items:center;padding:2px 0;font-size:13px;color:#e9e1c8}
+${r} .dwqp-rs-n{color:#8a8266;text-align:right}
+${r} .dwqp-rs-tag{border:1px solid #555;border-radius:3px;padding:0 4px;font-size:11px;color:#b4a983;text-align:center}
+${r} .dwqp-rs-text{min-width:0;overflow-wrap:anywhere}
+${r} .dwqp-rs-lock{margin-left:4px;font-size:11px;color:#d98b6a}
+${r} .dwqp-rs-d{color:#b9ae8a;font-size:12px;white-space:nowrap}
+${r} .dwqp-rs.dwqp-rs-done{color:#8a8266;text-decoration:line-through}
+${r} .dwqp-rs.dwqp-rs-cur{color:#fff;font-weight:600}
+${r} .dwqp-rfoot{display:flex;justify-content:space-between;align-items:center;margin-top:4px;font-size:12px;color:#b9ae8a}
 ${r} .dwqp-lock{flex:none;width:22px;text-align:center;opacity:.7;color:#e4cc83;cursor:default}
 ${r} .dwqp-buttons{display:flex;flex-wrap:wrap;gap:4px;justify-content:space-between;margin-top:2px}
 ${r} .dwqp-buttons .dwqp-btn{flex:1 1 auto}
@@ -194,6 +218,7 @@ export class QuestsPinsPanel {
   private lastInput: QuestsPinsInput | null = null;
   private lastRevision = -1;
   private lastPinVersion = -1;
+  private lastNavVersion = -1;
   /** Pin slots a coordinate click asked for that the feed has not shown filled yet: slot -> local clock ms it expires. */
   private readonly pendingSlots = new Map<number, number>();
   private lastDrawMs = -Infinity;
@@ -381,7 +406,9 @@ export class QuestsPinsPanel {
     this.loadUiOnce();
     this.syncIcon();
     this.syncToast(nowMs);
-    const changed = revision !== this.lastRevision || pinVersion !== this.lastPinVersion;
+    const navVersion = this.deps.nav?.version() ?? 0;
+    const changed = revision !== this.lastRevision || pinVersion !== this.lastPinVersion || navVersion !== this.lastNavVersion;
+    this.lastNavVersion = navVersion;
     if (!changed && !(this.root && nowMs - this.lastDrawMs >= QP_REFRESH_MS)) return;
     const input = build();
     this.lastInput = input;
@@ -407,7 +434,7 @@ export class QuestsPinsPanel {
     if (this.renaming) return; // a pin label is being typed: nothing redraws under the cursor
     const view = this.effectiveView(input.tracker);
     const just = this.justStarted(view);
-    const sig = JSON.stringify([this.ui, this.pinHiddenNow, this.doneBusy, input, just, this.trackBusy(), this.confirmClearAll]);
+    const sig = JSON.stringify([this.ui, this.pinHiddenNow, this.doneBusy, input, just, this.trackBusy(), this.confirmClearAll, this.deps.nav?.state() ?? null]);
     if (sig === this.lastSig) { this.syncStepButtons(); return; } // the busy flag is not in the sig of the buttons: flip disabled in place
     this.lastSig = sig;
     const parts: HTMLElement[] = [this.buildTitle(view)];
@@ -444,6 +471,8 @@ export class QuestsPinsPanel {
     const h = el as HTMLElement;
     if (h.tagName === 'INPUT') return null;
     const slot = (h.closest('[data-slot]') as HTMLElement | null)?.dataset.slot ?? '';
+    // A Nav button's label flips between Route and Stop on a press: its identity is the indicator, not the words.
+    if (h.dataset.nav !== undefined) return `nav|${h.dataset.nav}`;
     return `${slot}|${h.className}|${h.getAttribute('aria-label') ?? ''}|${h.textContent ?? ''}`;
   }
 
@@ -831,7 +860,12 @@ export class QuestsPinsPanel {
     sec.appendChild(head);
     if (this.ui.indicatorsOpen) {
       if (ind.pinsOff) sec.appendChild(this.el('div', 'dwqp-note dwqp-pins-off', PINS_OFF_TEXT));
-      for (const row of ind.rows) sec.appendChild(this.buildIndicatorRow(row));
+      const navState = this.deps.nav?.state();
+      for (const row of ind.rows) {
+        sec.appendChild(this.buildIndicatorRow(row));
+        const box = navState && !row.noMarker ? buildNavBox(navIndicatorOf(row), navState) : null;
+        if (box) sec.appendChild(this.buildNavBox(box, navIndicatorOf(row)));
+      }
       if (ind.rows.length === 0 && !ind.pinsOff) sec.appendChild(this.el('div', 'dwqp-note', 'Nothing pinned.'));
     }
     return sec;
@@ -860,6 +894,9 @@ export class QuestsPinsPanel {
     el.append(swatch, label, where);
     const acts = indicatorActions(row);
     if (acts.includes('rename')) label.addEventListener('click', () => this.beginRename(row, label));
+    const navState = this.deps.nav?.state();
+    const navView = navState ? navButtonView(row, navState) : null;
+    if (navView && navView.visible) el.appendChild(this.buildNavButton(row, navView.active, navView.ariaLabel));
     if (acts.includes('eye')) {
       const b = this.doc.createElement('button');
       b.type = 'button';
@@ -891,6 +928,49 @@ export class QuestsPinsPanel {
       el.appendChild(b);
     }
     return el;
+  }
+
+  /** The compass button between the distance and the eye: starts a route to the row, or stops the one it already has. */
+  private buildNavButton(row: IndicatorRow, active: boolean, label: string): HTMLButtonElement {
+    const indicator = navIndicatorOf(row);
+    const b = this.doc.createElement('button');
+    b.type = 'button';
+    b.className = `dwqp-nav${active ? ' dwqp-on' : ''}`;
+    b.dataset.nav = String(indicator);
+    b.title = label;
+    b.setAttribute('aria-label', label);
+    b.setAttribute('aria-pressed', active ? 'true' : 'false');
+    b.appendChild(this.svg(
+      [['viewBox', '0 0 16 16'], ['width', '14'], ['height', '14']],
+      [['circle', [['cx', '8'], ['cy', '8'], ['r', '6.5'], ['fill', 'none'], ['stroke', 'currentColor'], ['stroke-width', '1.3']]],
+        ['path', [['d', 'M8 3 L10.2 9 L8 7.8 L5.8 9 Z'], ['fill', 'currentColor']]]],
+    ));
+    this.press(b, () => { if (active) this.deps.nav?.stop(); else this.deps.nav?.start(indicator); });
+    return b;
+  }
+
+  /** The route box under an indicator row: the steps, the planning line, or the reason there is no route. */
+  private buildNavBox(box: NavBoxView, indicator: number): HTMLElement {
+    const wrap = this.el('div', `dwqp-route${box.kind === 'route' ? '' : ' dwqp-route-note'}`);
+    wrap.dataset.navBox = String(indicator);
+    if (box.kind !== 'route') { wrap.textContent = box.text; return wrap; }
+    for (const r of box.rows) {
+      const st = this.el('div', `dwqp-rs${r.state === 'done' ? ' dwqp-rs-done' : r.state === 'current' ? ' dwqp-rs-cur' : ''}`);
+      if (r.state === 'current') st.setAttribute('aria-current', 'step');
+      st.title = r.line;
+      const text = this.el('span', 'dwqp-rs-text', r.text);
+      if (r.locked) { const lock = this.el('span', 'dwqp-rs-lock', 'Locked'); lock.title = 'Quest-gated'; text.appendChild(lock); }
+      const tag = this.el('span', 'dwqp-rs-tag', r.tag);
+      tag.title = r.tagName;
+      st.append(this.el('span', 'dwqp-rs-n', String(r.number)), tag, text, this.el('span', 'dwqp-rs-d', r.distance));
+      wrap.appendChild(st);
+    }
+    const foot = this.el('div', 'dwqp-rfoot');
+    const stop = this.btn(NAV_STOP_TEXT, () => { this.cancelRename?.(); this.deps.nav?.stop(); }, false, 'dwqp-btn dwqp-nav-stop');
+    stop.addEventListener('mousedown', (e) => e.preventDefault());
+    foot.append(this.el('span', 'dwqp-rfoot-text', box.footer), stop);
+    wrap.appendChild(foot);
+    return wrap;
   }
 
   private eyeIcon(hidden: boolean): SVGElement {

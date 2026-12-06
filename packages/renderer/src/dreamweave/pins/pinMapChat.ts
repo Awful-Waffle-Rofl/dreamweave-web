@@ -11,7 +11,7 @@ import {
 } from '../../ui/MapMarkers.js';
 import { PIN_COLORS } from './pinPlacement.js';
 import { PinFlag, type PinEntry } from './pinWire.js';
-import { QUEST_PIN_COLOR, questPinDecision } from '../quests/questPin.js';
+import { QUEST_PIN_COLOR, questPinDecision, questPinMapVisible } from '../quests/questPin.js';
 import type { TrackerPin } from '../quests/questTracker.js';
 
 export interface PinsMapHost {
@@ -24,6 +24,8 @@ export interface PinsMapHost {
   questPin?(): TrackerPin | null;
   /** Changes whenever the quest pin (or the player's hide choice) changes. */
   questPinVersion?(): number;
+  /** The viewer's cell id (the radar's: a dungeon's landblock id form when inside one). Absent: elsewhere, so an indoor quest pin has no dot. */
+  viewerCell?(): number;
 }
 
 /** A pin's icon on the map panel, drawn as a square of this many pixels. */
@@ -55,7 +57,9 @@ export type PinMapMarkerKind = 'pin' | 'quest' | 'quest-x';
 export interface PinMapMarker { slot: number; colour: string; label: string; x: number; y: number; kind?: PinMapMarkerKind }
 
 /** The pins the map panel draws: those not hidden or in another realm, at their landscape cell (an indoor pin at its landblock's outdoor cell). */
-export function pinMapMarkers(entries: readonly PinEntry[], area: MapMarkerArea, placement: MapPlacement, questPin: TrackerPin | null = null): PinMapMarker[] {
+export function pinMapMarkers(
+  entries: readonly PinEntry[], area: MapMarkerArea, placement: MapPlacement, questPin: TrackerPin | null = null, viewerCellId = 0,
+): PinMapMarker[] {
   const out: PinMapMarker[] = [];
   for (const e of entries) {
     if (e.flags & (PinFlag.Hidden | PinFlag.OtherRealm)) continue;
@@ -67,7 +71,8 @@ export function pinMapMarkers(entries: readonly PinEntry[], area: MapMarkerArea,
   }
   // The quest pin (the effective pin): a gold diamond, or an X at an unreachable target. A pin with no landscape cell draws nothing.
   const kind = questPin ? questPinDecision(questPin, false, 0).map : null;
-  if (questPin && kind) {
+  // An indoor quest pin has a dot only while the viewer is in its landblock (questPinMapVisible).
+  if (questPin && kind && questPinMapVisible(questPin, viewerCellId)) {
     const l = gidToLcoord(questPin.cellId) ?? getOutsideLcoord({ cell: questPin.cellId, x: questPin.x, y: questPin.y });
     if (l) {
       const at = placeMarkerAtCell(area, { width: PIN_MAP_ICON_SIZE, height: PIN_MAP_ICON_SIZE }, l.x, l.y, placement);

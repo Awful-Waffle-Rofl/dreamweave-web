@@ -11,7 +11,7 @@ import { openPinPopover, type PinPlace } from './PinPopover.js';
 import type { PinAnchorRect } from './pinPopoverModel.js';
 import type { PinStore } from './pinStore.js';
 import { PinFlag, type PinEntry } from './pinWire.js';
-import { QUEST_PIN_COLOR, questPinDecision } from '../quests/questPin.js';
+import { QUEST_PIN_COLOR, questPinDecision, questPinMapVisible } from '../quests/questPin.js';
 import type { TrackerPin } from '../quests/questTracker.js';
 
 /** The side of the box the popover is anchored to around a map click (px). */
@@ -38,19 +38,22 @@ export function pinsToMapPins(entries: readonly PinEntry[]): MapPin[] {
 
 /**
  * The quest pin as a map pin (the effective pin; null for none): a gold diamond, or an X at an unreachable target. Null when it has no
- * landscape cell. Same cell rule as the player pins: an indoor pin sits at its landblock's outdoor cell.
+ * landscape cell. Same cell rule as the player pins: an indoor pin sits at its landblock's outdoor cell, but only while the viewer is in
+ * that landblock (`viewerCellId`, the radar's viewer cell): a dungeon's "outside" cell is no place on the world map, so from anywhere
+ * else an indoor pin has no dot. An omitted `viewerCellId` is the viewer being elsewhere.
  */
-export function questMapPin(pin: TrackerPin | null): MapPin | null {
+export function questMapPin(pin: TrackerPin | null, viewerCellId = 0): MapPin | null {
   const kind = pin ? questPinDecision(pin, false, 0).map : null;
   if (!pin || !kind) return null;
+  if (!questPinMapVisible(pin, viewerCellId)) return null;
   const l = gidToLcoord(pin.cellId) ?? getOutsideLcoord({ cell: pin.cellId, x: pin.x, y: pin.y });
   if (!l) return null;
   return { cell: houseToMapHouse(l.x, l.y), color: QUEST_PIN_COLOR, label: pin.label, kind: kind === 'x' ? 'quest-x' : 'quest' };
 }
 
-/** The pins both maps draw: the player pins, then the quest pin when there is one. */
-export function combineMapPins(pins: readonly MapPin[], quest: MapPin | null): readonly MapPin[] {
-  return quest ? [...pins, quest] : pins;
+/** The pins both maps draw: the Nav-to route marks (drawn under the rest), the player pins, then the quest pin when there is one. */
+export function combineMapPins(pins: readonly MapPin[], quest: MapPin | null, nav: readonly MapPin[] = []): readonly MapPin[] {
+  return quest || nav.length > 0 ? [...nav, ...pins, ...(quest ? [quest] : [])] : pins;
 }
 
 /** An 8 px box centred on a click, in client px. */

@@ -1,0 +1,68 @@
+/**
+ * Nav-to waypoint: where the NEXT waypoint of the held route is, for the world beam, the radar and the map. Pure: no DOM, no three.
+ *
+ * The server's step shape is the authority (NavPlanner.Reconstruct): a step's cell/xyz is the place the player must reach for that step -
+ * the portal to walk into, the NPC, or (the final Walk) the target. A Recall's is where the player stood and the step is flagged
+ * NoWaypoint. `distance` is the walk from the previous landing to that place. So the marker sits at the current step's own cell/xyz for
+ * every kind, with no target lookup (hiding the quest pin cannot hide it). Realm: a step in another realm than the player's draws nothing;
+ * `playerRealm` null means the client does not know it (the server only sends routes for the player's own realm), so no step is filtered.
+ */
+import { NavStepFlag, type NavStep } from './navWire.js';
+import type { NavState } from './navStore.js';
+
+export interface NavWaypoint {
+  /** The step the marker belongs to. */
+  readonly step: NavStep;
+  /** 0-based index of that step and the step count, for the "x/n" label head. */
+  readonly index: number;
+  readonly total: number;
+  readonly cell: number;
+  readonly x: number;
+  readonly y: number;
+  readonly z: number;
+  /** In a dungeon or building: the world draws a column and no beam. */
+  readonly indoor: boolean;
+}
+
+/** The marker colour on the beam, ring, radar and map (a light gray, never one of the pin colours). */
+export const NAV_COLOR = '#d4d4d4';
+
+export const isIndoorCell = (cell: number): boolean => (cell & 0xffff) >= 0x100;
+
+/** The held route's current step, or null with no route. */
+export function currentStep(state: NavState): NavStep | null {
+  return state.kind === 'route' ? state.steps[state.current] ?? null : null;
+}
+
+let memoState: NavState | null = null;
+let memoOut: NavWaypoint | null = null;
+
+/**
+ * The next waypoint, or null (no route, a NoWaypoint step). Cached on the identity of `state`, so a per-frame caller allocates
+ * nothing while it does not change. Realm filtering is separate (waypointInRealm), so the cache holds across it.
+ */
+export function nextWaypoint(state: NavState): NavWaypoint | null {
+  if (state === memoState) return memoOut;
+  memoState = state;
+  memoOut = build(state);
+  return memoOut;
+}
+
+function build(state: NavState): NavWaypoint | null {
+  if (state.kind !== 'route') return null;
+  const step = state.steps[state.current];
+  if (!step || (step.flags & NavStepFlag.NoWaypoint) !== 0) return null;
+  return {
+    step, index: state.current, total: state.steps.length, cell: step.cell, x: step.x, y: step.y, z: step.z,
+    indoor: isIndoorCell(step.cell) || (step.flags & NavStepFlag.Indoor) !== 0,
+  };
+}
+
+/** False when the player's realm is known and the waypoint's step is in another. */
+export const waypointInRealm = (w: NavWaypoint, playerRealm: number | null): boolean => playerRealm === null || w.step.realm === playerRealm;
+
+/** Heads the label: "x/n " then the server label. Pure text; the overlay adds the distance. */
+export function waypointLabelText(w: NavWaypoint, distanceText: string): string {
+  const head = `${w.index + 1}/${w.total}`;
+  return w.step.label ? `${head} ${w.step.label} ${distanceText}` : `${head} ${distanceText}`;
+}
