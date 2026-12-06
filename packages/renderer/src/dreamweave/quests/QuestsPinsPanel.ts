@@ -145,8 +145,9 @@ ${r} .dwqp-where.dwqp-unreachable{color:#d98b6a}
 ${r} .dwqp-rename{flex:1;min-width:0;background:#0e0d06;color:#e9e1c8;border:1px solid #c9a04a;border-radius:4px;font:inherit;padding:1px 4px;user-select:text}
 ${r} .dwqp-icon-btn{flex:none;width:22px;height:22px;display:flex;align-items:center;justify-content:center;padding:0;background:none;border:0;color:#e4cc83;cursor:pointer}
 ${r} .dwqp-lock{flex:none;width:22px;text-align:center;opacity:.7;color:#e4cc83;cursor:default}
-${r} .dwqp-buttons{display:flex;flex-wrap:wrap;gap:5px;justify-content:flex-end;margin-top:2px}
-${r} .dwqp-btn{white-space:nowrap;flex:none;background:#16140a;color:#e4cc83;border:1px solid #c9a04a;border-radius:6px;padding:3px 7px;font:inherit;font-size:12px;cursor:pointer}
+${r} .dwqp-buttons{display:flex;flex-wrap:wrap;gap:4px;justify-content:space-between;margin-top:2px}
+${r} .dwqp-buttons .dwqp-btn{flex:1 1 auto}
+${r} .dwqp-btn{white-space:nowrap;flex:none;background:#16140a;color:#e4cc83;border:1px solid #c9a04a;border-radius:6px;padding:3px 6px;font:inherit;font-size:12px;cursor:pointer}
 ${r} .dwqp-btn:disabled{opacity:.5;cursor:default}
 ${r} .dwqp-step-btn{padding:0 5px;font-size:11px}
 ${t}{position:fixed;left:50%;top:48px;transform:translateX(-50%);box-sizing:border-box;max-width:min(420px,92vw);display:flex;gap:8px;align-items:center;padding:8px 10px;
@@ -731,6 +732,8 @@ export class QuestsPinsPanel {
     toggle.type = 'button';
     toggle.className = 'dwqp-ind-toggle';
     toggle.setAttribute('aria-expanded', this.ui.indicatorsOpen ? 'true' : 'false');
+    toggle.title = ind.headerLabel;
+    toggle.setAttribute('aria-label', ind.headerLabel);
     toggle.append(this.el('span', 'dwqp-caret'), this.el('span', 'dwqp-ind-title', ind.headerText));
     this.press(toggle, () => { this.setUi({ indicatorsOpen: !this.ui.indicatorsOpen }); this.lastSig = ''; this.redraw(); });
     head.appendChild(toggle);

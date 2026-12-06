@@ -106,13 +106,14 @@ describe('indicators', () => {
   it('the quest pin row comes first, then each used pin slot; empty slots are not listed; header counts shown/total', () => {
     const ind = buildIndicators(withPin, false, rows([pin({ slot: 2, label: 'Home' }), pin({ slot: 4, flags: PinFlag.Hidden, label: 'Far' })]), true);
     expect(ind.rows.map((r) => [r.kind, r.slot, r.label])).toEqual([['quest', 0, 'Quest: Mite Maze'], ['pin', 2, 'Home'], ['pin', 4, 'Far']]);
-    expect([ind.shown, ind.total, ind.headerText]).toEqual([2, 3, 'Indicators  2/3 shown']);
+    expect([ind.shown, ind.total, ind.headerText]).toEqual([2, 3, 'Indicators 2/3']);
+    expect(ind.headerLabel).toBe('Indicators 2/3 shown');
     expect(ind.allText).toBe('Show all'); // not everything is shown
     expect(ind.rows[0].where).toBe('Pin: Greeter');
   });
   it('the quest pin eye follows the saved hide choice and counts', () => {
     const hidden = buildIndicators(withPin, true, [], true);
-    expect([hidden.rows[0].hidden, hidden.shown, hidden.total, hidden.headerText, hidden.allText]).toEqual([true, 0, 1, 'Indicators  0/1 shown', 'Show all']);
+    expect([hidden.rows[0].hidden, hidden.shown, hidden.total, hidden.headerText, hidden.allText]).toEqual([true, 0, 1, 'Indicators 0/1', 'Show all']);
     const shown = buildIndicators(withPin, false, [], true);
     expect([shown.shown, shown.total, shown.allText]).toEqual([1, 1, 'Hide all']);
   });
@@ -133,7 +134,7 @@ describe('indicators', () => {
     const off = buildIndicators(withPin, false, rows([pin()]), false);
     expect([off.rows.map((r) => r.kind), off.pinsOff]).toEqual([['quest'], true]);
     const empty = buildIndicators(none, false, [], true);
-    expect([empty.total, empty.allText, empty.headerText]).toEqual([0, null, 'Indicators  0/0 shown']);
+    expect([empty.total, empty.allText, empty.headerText]).toEqual([0, null, 'Indicators 0/0']);
   });
   it('row actions: a player pin has eye, rename and clear; a quest-flag pin eye and lock; the quest pin the eye only', () => {
     const ind = buildIndicators(withPin, false, rows([pin({ slot: 1 }), pin({ slot: 2, flags: PinFlag.Quest })]), true);

@@ -532,7 +532,8 @@ describe('Quests & Pins window DOM', () => {
     const { panel, root } = await make();
     panel.update(0, 1, 0, () => withPins());
     const r = root()!;
-    expect(r.querySelector('.dwqp-ind-title')!.textContent).toBe('Indicators  3/4 shown');
+    expect(r.querySelector('.dwqp-ind-title')!.textContent).toBe('Indicators 3/4');
+    expect((r.querySelector('.dwqp-ind-toggle') as HTMLElement).getAttribute('aria-label')).toBe('Indicators 3/4 shown');
     const rows = [...r.querySelectorAll('.dwqp-ind-row')];
     expect(rows).toHaveLength(4);
     expect(rows[0].querySelector('.dwqp-label')!.textContent).toBe('Quest: Mite Maze');
@@ -589,7 +590,7 @@ describe('Quests & Pins window DOM', () => {
     panel.update(0, 1, 0, () => withPins());
     click(root()!.querySelector('.dwqp-ind-toggle'));
     expect(root()!.querySelectorAll('.dwqp-ind-row')).toHaveLength(0);
-    expect(root()!.querySelector('.dwqp-ind-title')!.textContent).toBe('Indicators  3/4 shown');
+    expect(root()!.querySelector('.dwqp-ind-title')!.textContent).toBe('Indicators 3/4');
     expect(saves.at(-1)).toMatchObject({ indicatorsOpen: false });
   });
   it('rename is inline: Enter sends, Escape cancels, a quest-flag pin is not renamable', async () => {

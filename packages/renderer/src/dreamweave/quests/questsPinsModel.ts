@@ -180,8 +180,10 @@ export interface IndicatorsView {
   rows: IndicatorRow[];
   shown: number;
   total: number;
-  /** "Indicators  2/3 shown". */
+  /** "Indicators 2/3". */
   headerText: string;
+  /** The full phrase, "Indicators 2/3 shown", for the title and aria-label. */
+  headerLabel: string;
   /** "Hide all" while every indicator is shown, "Show all" otherwise; null with nothing to toggle. */
   allText: string | null;
   /** The server has the pins feature off: the section says so instead of listing pins. */
@@ -211,7 +213,7 @@ export function buildIndicators(view: Pick<TrackerView, 'mode' | 'title' | 'pinL
   const total = counted.length;
   const shown = counted.filter((r) => !r.hidden).length;
   return {
-    rows, shown, total, headerText: `Indicators  ${shown}/${total} shown`,
+    rows, shown, total, headerText: `Indicators ${shown}/${total}`, headerLabel: `Indicators ${shown}/${total} shown`,
     allText: total === 0 ? null : shown === total ? 'Hide all' : 'Show all',
     pinsOff: !pinsEnabled,
     hasPlayerPins: rows.some((r) => r.kind === 'pin' && !r.serverOwned),
