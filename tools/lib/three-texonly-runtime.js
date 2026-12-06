@@ -133,7 +133,7 @@ function __toInfo( list, material ) {
 
 	const lib = ( material.isMeshLambertMaterial ? ShaderLib.lambert : ShaderLib.basic ).uniforms;
 	const samplers = [], customs = [];
-	let ok = true, sig = '', hasMT = false, hasAMT = false, hasFog = false;
+	let ok = true, sig = '', bad = '', hasMT = false, hasAMT = false, hasFog = false;
 
 	for ( let i = 0; i < list.length; i ++ ) {
 
@@ -144,11 +144,11 @@ function __toInfo( list, material ) {
 		if ( u.seq !== undefined ) {
 
 			// A StructuredUniform (a GLSL struct): only the light uniforms three skips are allowed; a custom struct is not flattened here.
-			if ( ! __TO_LIGHT_FLAGGED.has( id ) ) ok = false;
+			if ( ! __TO_LIGHT_FLAGGED.has( id ) ) { if ( ok ) bad = 'struct:' + id; ok = false; }
 
 		} else if ( __TO_SAMPLER_TYPES.has( u.type ) ) {
 
-			if ( id === 'map' || id === 'alphaMap' ) samplers.push( u ); else ok = false;
+			if ( id === 'map' || id === 'alphaMap' ) samplers.push( u ); else { if ( ok ) bad = 'sampler:' + id; ok = false; }
 
 		} else if ( __TO_DIGESTED.has( id ) || __TO_LIGHT_FLAGGED.has( id ) ) {
 
@@ -161,6 +161,7 @@ function __toInfo( list, material ) {
 
 		} else if ( id in lib || id in UniformsLib.lights ) {
 
+			if ( ok ) bad = 'lib:' + id;
 			ok = false; // a three uniform nothing here models (envMap, bumpMap, the shadow matrices of a shadow-receiving material, ...)
 
 		} else {
@@ -171,7 +172,7 @@ function __toInfo( list, material ) {
 
 	}
 
-	info = { ok, samplers, customs, sig, hasMT, hasAMT, hasFog };
+	info = { ok, samplers, customs, sig, bad, hasMT, hasAMT, hasFog };
 	__toInfos.set( list, info );
 	return info;
 
@@ -298,6 +299,9 @@ function __toTry( st, renderer, material, props, mu, pu, object, gl, textures, f
 
 	let why = 'class';
 	if ( info !== null ) why = ! info.ok ? 'list' : ( n < 0 ? 'digest' : '' );
+
+	// Which uniform (or material class) made a refresh ineligible: counted beside the plain reason, as 'list:<kind>:<uniform>' and 'class:<material type>'.
+	if ( why === 'list' ) __toReason( st, 'list:' + info.bad ); else if ( why === 'class' ) __toReason( st, 'class:' + material.type );
 
 	if ( why === '' ) {
 

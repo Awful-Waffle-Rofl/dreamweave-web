@@ -377,6 +377,13 @@ describe('__toTry: when the texture-only path is taken', () => {
     expect(d.draw(material(), rig(list))).toBe(false);
   });
 
+  it('names what made a refresh ineligible: list:<kind>:<uniform> and class:<material type>, beside the plain reasons', () => {
+    const d = drive();
+    d.draw(material(), rig([...standardList(), uniform('directionalShadowMatrix', FLOAT)]));
+    d.draw(material(), rig([...standardList(), uniform('uDetail', SAMPLER)]));
+    d.draw({ id: 70, type: 'MeshPhongMaterial', isMeshPhongMaterial: true, name: '' }, rig(standardList()));
+    expect(d.renderer.textureOnlyStats.reasons).toMatchObject({ list: 2, 'list:lib:directionalShadowMatrix': 1, 'list:sampler:uDetail': 1, class: 1, 'class:MeshPhongMaterial': 1 });
+  });
   it('a list with a uniform nothing models is never skipped, and not even a snapshot is kept for it', () => {
     const d = drive();
     const list = [...standardList(), uniform('envMap', SAMPLER)];
