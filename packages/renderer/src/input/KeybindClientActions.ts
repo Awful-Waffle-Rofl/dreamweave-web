@@ -49,8 +49,8 @@ export const CLIENT_KEYBIND_ACTIONS: readonly KeybindAction[] = Object.freeze([
     desc: 'Opens or closes the Create Spell page of the magic panel.',
   },
   {
-    id: PINS_PANEL_ACTION, cls: ActionClass.UI, name: 'Toggle pins panel',
-    desc: 'Opens or closes the world pins panel (DreamWeave).',
+    id: PINS_PANEL_ACTION, cls: ActionClass.UI, name: 'Show/Hide Quests & Pins',
+    desc: 'Opens or closes the Quests & Pins window (DreamWeave).',
   },
   {
     id: PIN_TARGET_ACTION, cls: ActionClass.UI, name: 'Pin selected target',
@@ -61,8 +61,8 @@ export const CLIENT_KEYBIND_ACTIONS: readonly KeybindAction[] = Object.freeze([
     desc: 'Opens or closes the pop-out World Map window.',
   },
   {
-    id: QUEST_TRACKER_ACTION, cls: ActionClass.UI, name: 'Toggle quest tracker',
-    desc: 'Shows or hides the quest tracker overlay (DreamWeave).',
+    id: QUEST_TRACKER_ACTION, cls: ActionClass.UI, name: 'Show/Hide Quests & Pins',
+    desc: 'Opens or closes the Quests & Pins window (DreamWeave).',
   },
   {
     id: QUEST_LOG_ACTION, cls: ActionClass.UI, name: 'Show/Hide quest list',

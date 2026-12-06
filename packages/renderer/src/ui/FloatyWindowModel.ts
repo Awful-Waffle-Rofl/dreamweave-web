@@ -72,6 +72,14 @@ export const POWERBAR_DEFAULT_POS = { x: 95, y: 400 } as const;
 /** DreamWeave Quests & Pins window (dreamweave/quests) and Quest List: our own window ids, geometry persistence and window snapping. Unused by retail's layouts (id 20 was the retired Pins panel). */
 export const QUEST_TRACKER_WINDOW_ID = 21;
 export const QUEST_LOG_WINDOW_ID = 22;
+/**
+ * Window ids that exist only in the DreamWeave web client. Their geometry stays in this browser's local storage and never goes into
+ * the server-side PlayerModule chat-window options: that blob is a placement array sized to the highest id, shared with the
+ * retail desktop client, whose array cap and use of ids above its own layout's are not verified.
+ */
+export function isClientLocalWindowId(windowId: number): boolean {
+  return windowId === QUEST_TRACKER_WINDOW_ID || windowId === QUEST_LOG_WINDOW_ID;
+}
 
 /** gmPowerbarUI's PowerBarMode → the widget state it selects. */
 export type PowerBarMode = 'jump' | 'melee' | 'missile' | 'ddd';

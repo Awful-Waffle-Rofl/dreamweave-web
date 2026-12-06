@@ -98,7 +98,7 @@ describe('keybind actions', () => {
   it('are client actions outside the ActionMap range, unbound by default, and dispatch to the host', () => {
     expect(CLIENT_KEYBIND_ACTIONS.map((a) => a.id)).toContain(PINS_PANEL_ACTION);
     expect(CLIENT_KEYBIND_ACTIONS.map((a) => a.id)).toContain(PIN_TARGET_ACTION);
-    expect(CLIENT_KEYBIND_ACTIONS.find((a) => a.id === PINS_PANEL_ACTION)?.name).toBe('Toggle pins panel');
+    expect(CLIENT_KEYBIND_ACTIONS.find((a) => a.id === PINS_PANEL_ACTION)?.name).toBe('Show/Hide Quests & Pins');
     expect(CLIENT_KEYBIND_ACTIONS.find((a) => a.id === PIN_TARGET_ACTION)?.name).toBe('Pin selected target');
     expect(new Set([PINS_PANEL_ACTION, PIN_TARGET_ACTION, 0x1000f001]).size).toBe(3);
     expect(CLIENT_ACTION_INPUT_MAP[PINS_PANEL_ACTION]).toBeDefined();

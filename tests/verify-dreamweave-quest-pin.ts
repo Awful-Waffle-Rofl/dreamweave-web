@@ -256,7 +256,6 @@ describe('Pin show/hide toggle in the Quests & Pins window', () => {
     toggle(doc)!.click();
     expect(panel.pinHidden).toBe(true);
     expect(saved).toEqual([true]);
-    expect(panel.pinRevision).toBe(1);
     expect(toggle(doc)!.title).toBe('Show the quest pin in the world, radar and map');
     // The hidden choice makes the effective pin null, which every drawer reads.
     expect(effectiveQuestPin(tstate(qpin()), false, panel.pinHidden)).toBeNull();

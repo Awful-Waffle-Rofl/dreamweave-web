@@ -259,7 +259,7 @@ import {
   INDICATORS_WINDOW_ID, INDICATORS_STRIP_WIDTH, RADAR_WINDOW_ID,
   loadFloatyWindowStates, saveFloatyWindowState, FLOATY_LOCKED_BORDER_TEXTURES,
   TOOLBAR_WINDOW_ID, TOOLBAR_WIDTH, POWERBAR_WINDOW_ID, POWER_BAR_STATES, POWERBAR_ELEMENTS, TOOLBAR_DEFAULT_ANCHOR, POWERBAR_DEFAULT_POS,
-  setLiveWindowOptions, windowsFromLiveModule, clampWindowPosition,
+  setLiveWindowOptions, windowsFromLiveModule, clampWindowPosition, isClientLocalWindowId,
 } from './FloatyWindowModel.js';
 import type { FloatyWindowState, PowerBarMode } from './FloatyWindowModel.js';
 import { pinsHiddenKeybindActions, questTrackerHiddenKeybindActions, worldMapHiddenKeybindActions } from '../input/KeybindClientActions.js';
@@ -11743,7 +11743,7 @@ export class GameUI {
   /** The persisted geometry as stored, without the window-snap overlay (the snap controller's own fallback reads this). */
   private storedFloatyWindowGeometry(windowId: number): FloatyWindowState {
     const local = loadFloatyWindowStates(pageStorage('local'), this.floatyChatScope)[windowId] ?? {};
-    const server = this.serverChatOptions?.chatWindows.get(windowId);
+    const server = isClientLocalWindowId(windowId) ? undefined : this.serverChatOptions?.chatWindows.get(windowId);
     const out: FloatyWindowState = {};
     const x = server?.x ?? local.x;
     const y = server?.y ?? local.y;
@@ -11766,6 +11766,7 @@ export class GameUI {
   private persistFloatyWindowGeometry(windowId: number, state: FloatyWindowState): void {
     this.floatyWindowGeometry.set(windowId, state);
     saveFloatyWindowState(pageStorage('local'), this.floatyChatScope, windowId, state);
+    if (isClientLocalWindowId(windowId)) return; // DreamWeave-only ids never enter the server's PlayerModule blob
     // PlayerModule::SetChatWindowOption — the live module copy follows the
     // move, so a later re-render or panel re-open reads it (not the
     // login-time copy) and the next save carries it.

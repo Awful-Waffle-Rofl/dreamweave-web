@@ -9884,7 +9884,7 @@ async function main() {
     done: () => questTrackerFeed.done(),
     markStep: (i, id) => questTrackerFeed.markStep(i, id),
     unmarkStep: (i, id) => questTrackerFeed.unmarkStep(i, id),
-    track: (id) => { questTrackerFeed.track(id); },
+    track: (id) => questTrackerFeed.track(id),
     random: () => { questTrackerFeed.random(); },
     openList: () => { if (!questLogPanel.isOpen) questLogPanel.open(); },
     openUrl: (url) => { openWikiUrl(url, window); },

@@ -57,6 +57,7 @@ async function make(over: Partial<QuestsPinsDeps> & { ui?: QpUiState } = {}) {
   let doneSends = 0;
   let doneResult = true;
   let stepResult = true;
+  let trackResult = true;
   const stepCalls: string[] = [];
   let ui: QpUiState = { ...(over.ui ?? EXPANDED) }; // the full step list unless a test asks for the compact one
   const saves: QpUiState[] = [];
@@ -66,7 +67,7 @@ async function make(over: Partial<QuestsPinsDeps> & { ui?: QpUiState } = {}) {
   const panel = new QuestsPinsPanel(doc, doc.body, qpDeps({
     untrack: () => calls.push('untrack'), done: () => { calls.push('done'); doneSends++; return doneResult; },
     markStep: (i, id) => { stepCalls.push(`mark ${i} ${id}`); return stepResult; }, unmarkStep: (i, id) => { stepCalls.push(`unmark ${i} ${id}`); return stepResult; },
-    track: (id) => { tracked.push(id); }, random: () => calls.push('random'), openList: () => calls.push('list'), openUrl: (u) => urls.push(u),
+    track: (id) => { tracked.push(id); return trackResult; }, random: () => calls.push('random'), openList: () => calls.push('list'), openUrl: (u) => urls.push(u),
     pinRequest: (r) => requests.push(r),
     loadUi: () => ({ ...ui }), saveUi: (s) => { ui = { ...s }; saves.push({ ...s }); },
     saveGeometry: (g) => { geoms.push(g); }, onIconVisible: (v) => icon.push(v),
@@ -74,8 +75,11 @@ async function make(over: Partial<QuestsPinsDeps> & { ui?: QpUiState } = {}) {
   }));
   const root = () => doc.getElementById(QUESTS_PINS_ROOT_ID);
   const toast = () => doc.getElementById(QUEST_TOAST_ROOT_ID);
-  return { win, doc, panel, calls, urls, saves, root, toast, requests, tracked, icon, geoms, doneSends: () => doneSends, failDone: () => { doneResult = false; }, stepCalls, failStep: () => { stepResult = false; } };
+  return { win, doc, panel, calls, urls, saves, root, toast, requests, tracked, icon, geoms, doneSends: () => doneSends, failDone: () => { doneResult = false; }, stepCalls, failStep: () => { stepResult = false; }, failTrack: () => { trackResult = false; } };
 }
+const qpinFor = (mode: 'beam' | 'unreachable' = 'beam'): NonNullable<TrackerState['pin']> => ({
+  mode, gated: false, routeWaypoint: false, otherRealm: false, cellId: 0xa9b40001, x: 100, y: 100, z: 30, realmId: 0, label: 'Greeter', place: '',
+});
 const questView = (q: Partial<TrackerQuest> = {}, steps: TrackerStep[] = [step({ state: 'current', text: 'Find the lever', counter: { have: 7, need: 10 } })], pin: TrackerState['pin'] = null): QuestsPinsInput =>
   input(tstate(q, steps, pin));
 const click = (el: Element | null) => (el as HTMLElement).click();
@@ -796,10 +800,86 @@ describe('Quests & Pins window DOM', () => {
     const { panel, root } = await make({ loadGeometry: () => ({ w: 340, h: 300 }) });
     panel.update(0, 1, 0, () => questView());
     expect(root()!.style.height).toBe('300px');
+    expect(root()!.querySelector('.dwqp-grip')).not.toBeNull();
     click(root()!.querySelector('.dwqp-fold'));
     expect(root()!.style.height).toBe('');
+    expect(root()!.querySelector('.dwqp-grip')).toBeNull();
     click(root()!.querySelector('.dwqp-fold'));
     expect(root()!.style.height).toBe('300px');
+    expect(root()!.querySelector('.dwqp-grip')).not.toBeNull();
+  });
+  it('a Track press the request limiter refuses keeps the toast and the row and says Busy - try again; a later press works', async () => {
+    const { panel, root, toast, tracked, failTrack } = await make();
+    panel.update(0, 1, 0, () => questView());
+    panel.onQuestStarted(STARTED);
+    failTrack();
+    click(btn(toast()!, 'Track'));
+    expect(toast()).not.toBeNull();
+    expect(toast()!.textContent).toContain('Busy - try again');
+    expect(root()!.querySelector('.dwqp-just')!.textContent).toContain('Busy - try again');
+    click(btn(root()!.querySelector('.dwqp-just') as HTMLElement, 'Track'));
+    expect(tracked).toEqual(['Gaerlan', 'Gaerlan']);
+    expect(root()!.querySelector('.dwqp-just')).not.toBeNull();
+    panel.update(5000, 2, 0, () => questView()); // the notice times out
+    expect(toast()!.textContent).not.toContain('Busy');
+  });
+  it('keyboard focus survives a redraw: the same control is focused again after the pin rows change', async () => {
+    const { doc, panel, root } = await make();
+    panel.update(0, 1, 0, () => input(null, [pinEntry({ slot: 2, label: 'Camp' })]));
+    const eye = () => root()!.querySelector('.dwqp-ind-row[data-slot="2"] .dwqp-eye') as HTMLElement;
+    eye().focus();
+    expect(doc.activeElement).toBe(eye());
+    panel.update(2000, 1, 1, () => input(null, [pinEntry({ slot: 2, label: 'Camp', x: 900 })]));
+    expect(doc.activeElement).toBe(eye());
+  });
+  it('Clear all sits in the Indicators header only with player pins, asks first, and sends op 8 on Yes', async () => {
+    const { panel, root, requests } = await make();
+    panel.update(0, 1, 0, () => input(null, []));
+    expect(btn(root()!, 'Clear all')).toBeNull();
+    panel.update(1, 2, 1, () => input(null, [pinEntry({ slot: 1 }), pinEntry({ slot: 2 })]));
+    click(btn(root()!, 'Clear all'));
+    expect(requests).toEqual([]);
+    expect(root()!.textContent).toContain('Clear all pins?');
+    click(btn(root()!, 'No'));
+    expect(requests).toEqual([]);
+    expect(btn(root()!, 'Clear all')).not.toBeNull();
+    click(btn(root()!, 'Clear all'));
+    click(btn(root()!, 'Yes'));
+    expect(requests).toEqual([{ op: PinOp.ClearAllPlayer }]);
+    expect(root()!.textContent).not.toContain('Clear all pins?');
+  });
+  it('the toast stays off the window: centred in the space right of it when top centre would overlap', async () => {
+    const { doc, panel, root, toast } = await make();
+    const W = doc.defaultView as any;
+    W.innerWidth = 900;
+    panel.update(0, 1, 0, () => questView());
+    root()!.getBoundingClientRect = () => ({ left: 0, right: 340, top: 40, bottom: 220, width: 340, height: 180, x: 0, y: 40 }) as DOMRect;
+    const proto = W.HTMLElement.prototype;
+    const ow = Object.getOwnPropertyDescriptor(proto, 'offsetWidth');
+    const oh = Object.getOwnPropertyDescriptor(proto, 'offsetHeight');
+    Object.defineProperty(proto, 'offsetWidth', { configurable: true, get() { return (this as HTMLElement).id === 'dw-quest-started-toast' ? 340 : 0; } });
+    Object.defineProperty(proto, 'offsetHeight', { configurable: true, get() { return (this as HTMLElement).id === 'dw-quest-started-toast' ? 50 : 0; } });
+    try {
+      panel.onQuestStarted(STARTED);
+      const left = parseInt(toast()!.style.left, 10);
+      expect(left).toBeGreaterThanOrEqual(348); // right of the window's right edge (340) plus the gap
+      expect(left + 340).toBeLessThanOrEqual(900);
+    } finally {
+      if (ow) Object.defineProperty(proto, 'offsetWidth', ow); else delete proto.offsetWidth;
+      if (oh) Object.defineProperty(proto, 'offsetHeight', oh); else delete proto.offsetHeight;
+    }
+  });
+  it('a saved hidden quest-pin choice renders the quest row hidden at construction', async () => {
+    const { panel, root } = await make({ loadPinHidden: () => true });
+    panel.update(0, 1, 0, () => questView({}, [step({ state: 'current', text: 'Find the lever' })], qpinFor()));
+    const row = root()!.querySelector('.dwqp-questrow')!;
+    expect(row.classList.contains('dwqp-hiddenpin')).toBe(true);
+    expect((row.querySelector('.dwqp-eye') as HTMLElement).getAttribute('aria-pressed')).toBe('true');
+  });
+  it('an unreachable quest pin row carries the unreachable class', async () => {
+    const { panel, root } = await make();
+    panel.update(0, 1, 0, () => questView({}, [step({ state: 'current', text: 'Find the lever' })], qpinFor('unreachable')));
+    expect(root()!.querySelector('.dwqp-questrow .dwqp-where')!.classList.contains('dwqp-unreachable')).toBe(true);
   });
   it('dragging the title bar goes through the snap hooks: moves, one drop, and the dropped spot is saved', async () => {
     const calls: string[] = [];

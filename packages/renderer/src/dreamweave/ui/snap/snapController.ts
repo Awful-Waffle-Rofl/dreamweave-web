@@ -99,12 +99,12 @@ export class SnapController implements WindowSnapHooks {
     if (parsed) {
       base = { windows: new Map(parsed.windows) };
       // A layout saved before a window joined the snap set: that window docks where the default layout puts it, unless the
-      // player already placed it (a stored position) or dropped it this session. Held in memory only: the next save carries it,
-      // and until then every load derives the same answer from the same stored state, so nothing is written just for this.
+      // player already placed it (a stored position) or dropped it this session. Saved once: applySnapPositions writes the docked
+      // position into storage as soon as the window is on screen, so a later load would find a stored position and skip this.
       const defaults = defaultLayout();
       for (const id of LATE_DEFAULT_DOCK_IDS) {
         const d = defaults.windows.get(id);
-        if (d && !base.windows.has(id) && !this.touched.has(id) && !this.deps.fallback(id)) { base.windows.set(id, d); }
+        if (d && !base.windows.has(id) && !this.touched.has(id) && !this.deps.fallback(id)) { base.windows.set(id, d); mustSave = true; }
       }
     } else {
       const rects = this.deps.rects();

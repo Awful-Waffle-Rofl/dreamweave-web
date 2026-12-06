@@ -57,9 +57,30 @@ describe('window 21 default dock', () => {
     t.c.onLayoutLoaded(OLD_LAYOUT);
     expect(t.applied.at(-1)!.get(21)).toEqual({ x: 0, y: 568 - QP.h });
     expect(t.c.placeFor(21, 340, 180)).toEqual({ x: 0, y: 568 - 180 });
-    // The default lives in memory until the next save, which then carries it.
-    t.c.drop(14, { x: 800, y: 0, w: 150, h: 150 }, false);
-    expect(parseUiLayout(t.saves.at(-1)!)!.windows.get(21)).toEqual({ to: 8, edge: 'top', align: 'left' });
+    // The default is saved once, so the layout carries it on every later load.
+    expect(t.saves).toHaveLength(1);
+    expect(parseUiLayout(t.saves[0])!.windows.get(21)).toEqual({ to: 8, edge: 'top', align: 'left' });
+  });
+  it('the dock lasts across sessions: session 2 on a taller screen still docks 21 above the chat (not at last session\'s stored y)', () => {
+    const stored = new Map<number, { x: number; y: number }>(); // what applySnapPositions persists as floaty geometry
+    let layoutJson: string | null = OLD_LAYOUT;
+    const session = (screen: { w: number; h: number }, chat: Rect) => {
+      const deps: SnapControllerDeps = {
+        screen: () => screen,
+        rects: () => new Map<number, Rect>([[8, chat], [21, QP]]),
+        fallback: (id) => stored.get(id) ?? null,
+        applyPositions: (p) => { for (const [id, v] of p) stored.set(id, { x: v.x, y: v.y }); },
+        clearGeometry: () => {}, showGuides: () => {},
+        save: (j) => { layoutJson = j; },
+      };
+      const c = new SnapController(deps);
+      c.onLayoutLoaded(layoutJson);
+      return c;
+    };
+    session(S, CHAT);
+    expect(stored.get(21)).toEqual({ x: 0, y: 568 - QP.h });
+    const c2 = session({ w: 1024, h: 1000 }, { x: 0, y: 800, w: 410, h: 200 });
+    expect(c2.placeFor(21, 340, 180)).toEqual({ x: 0, y: 800 - 180 });
   });
   it('a player who placed it (a stored position) keeps it where they put it', () => {
     const t = make({ 8: CHAT, 21: QP }, { 21: { x: 500, y: 100 } });
@@ -115,5 +136,17 @@ describe('GameUI takes the two standalone panels into the snap set', () => {
     H.ui.applySnapPositions(new Map([[21, { x: 0, y: 388 }]]));
     expect([el.style.left, el.style.top, el.style.bottom]).toEqual(['0px', '388px', '']);
     expect(H.ui.storedWindowPosition(21)).toEqual({ x: 0, y: 388 });
+  });
+  it('windows 21 and 22 keep their geometry in local storage only: nothing is written to the server PlayerModule blob', () => {
+    let dirty = 0;
+    const d = H.ui.markChatOptionsDirty.bind(H.ui);
+    H.ui.markChatOptionsDirty = () => { dirty++; d(); };
+    H.ui.persistFloatyWindowGeometry(21, { x: 5, y: 6, w: 340, h: 180 });
+    H.ui.persistFloatyWindowGeometry(22, { x: 7, y: 8 });
+    expect(dirty).toBe(0);
+    expect(H.ui.serverChatOptions?.chatWindows.has(21) ?? false).toBe(false);
+    expect(H.ui.storedWindowPosition(21)).toEqual({ x: 5, y: 6 }); // still remembered, locally
+    H.ui.persistFloatyWindowGeometry(12, { x: 1, y: 2 }); // a retail id still goes to the server copy
+    expect(dirty).toBe(1);
   });
 });

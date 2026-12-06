@@ -25,6 +25,8 @@ import {
 
 export const QUESTS_PINS_ROOT_ID = 'dw-quests-pins';
 export const QUEST_TOAST_ROOT_ID = 'dw-quest-started-toast';
+const TRACK_BUSY_TEXT = 'Busy - try again';
+const TRACK_BUSY_MS = 2500;
 const STYLE_ID = 'dw-quests-pins-style';
 /** Mark complete re-enables after this long with no tracker update, so a reply that never arrives cannot leave it greyed for good. */
 export const DONE_TIMEOUT_MS = 5000;
@@ -52,7 +54,8 @@ export interface QuestsPinsDeps {
   /** Take the player's mark off one step (op 7). Same contract as `markStep`. */
   unmarkStep(stepIndex: number, questId: string): boolean;
   /** Track a quest by id (op 1): the toast's and the Just started row's button. */
-  track(questId: string): void;
+  /** True when the request was sent; false when the request limiter refused it (the toast and row then stay). */
+  track(questId: string): boolean;
   random(): void;
   /** Opens the Quest List window (the same as Ctrl+J). */
   openList(): void;
@@ -96,11 +99,11 @@ ${r} .dwqp-grip{position:absolute;right:1px;top:1px;width:14px;height:14px;curso
 ${r} .dwqp-qhead{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
 ${r} .dwqp-qtitle{font-weight:600;color:#e4cc83;min-width:0;overflow-wrap:anywhere}
 ${r} .dwqp-pill{border:1px solid #2a2614;border-radius:10px;padding:0 6px;font-size:11px;color:#b9ae8a;white-space:nowrap}
-${r} .dwqp-bagwrap{position:relative;margin-left:auto;flex:none}
+${r} .dwqp-bagwrap{position:relative;flex:none}
 ${r} .dwqp-bag{display:flex;align-items:center;justify-content:center;width:24px;height:24px;padding:0;background:none;border:1px solid transparent;border-radius:6px;color:#e4cc83;cursor:default}
 ${r} .dwqp-bag:hover,${r} .dwqp-bag:focus-visible{border-color:#c9a04a;outline:none}
 ${r} .dwqp-bag.dwqp-dim{opacity:.4}
-${r} .dwqp-tip{display:none;position:absolute;right:0;top:100%;margin-top:4px;z-index:1;width:max-content;max-width:240px;box-sizing:border-box;padding:6px 8px;background:#16140a;border:1px solid #c9a04a;border-radius:6px;box-shadow:0 6px 24px rgba(0,0,0,.6);user-select:text}
+${r} .dwqp-tip{display:none;position:absolute;left:0;top:100%;margin-top:4px;z-index:1;width:max-content;max-width:240px;box-sizing:border-box;padding:6px 8px;background:#16140a;border:1px solid #c9a04a;border-radius:6px;box-shadow:0 6px 24px rgba(0,0,0,.6);user-select:text}
 ${r} .dwqp-bagwrap:hover .dwqp-tip,${r} .dwqp-bagwrap:focus-within .dwqp-tip{display:block}
 ${r} .dwqp-tip-head{color:#e4cc83;font-weight:600}
 ${r} .dwqp-tip-line{color:#e9e1c8;font-size:12px}
@@ -176,8 +179,6 @@ export class QuestsPinsPanel {
   /** The newest store revision and clock update() has seen, so a click is stamped with what the panel last knew. */
   private seenRevision = -1;
   private seenNowMs = 0;
-  /** Bumped whenever the quest pin's show/hide choice changes, so a poller (the map) can compare cheaply. */
-  pinRevision = 0;
   private lastInput: QuestsPinsInput | null = null;
   private lastRevision = -1;
   private lastPinVersion = -1;
@@ -190,6 +191,10 @@ export class QuestsPinsPanel {
   /** Ends the active rename in place (the label comes back, no redraw), so the control that was pressed stays in the DOM. */
   private cancelRename: (() => void) | null = null;
   private lastHeight = -1;
+  /** Until this clock time the toast and the Just started row say the request limiter refused a Track press. */
+  private trackBusyUntilMs = 0;
+  /** The Clear all pins confirm step is showing. */
+  private confirmClearAll = false;
 
   constructor(private readonly doc: Document, private readonly host: HTMLElement, private readonly deps: QuestsPinsDeps) {}
 
@@ -202,7 +207,6 @@ export class QuestsPinsPanel {
     this.loadUiOnce();
     if (hidden === this.pinHiddenNow) return;
     this.pinHiddenNow = hidden;
-    this.pinRevision++;
     this.deps.savePinHidden(hidden);
     this.redraw();
   }
@@ -374,7 +378,7 @@ export class QuestsPinsPanel {
     if (this.renaming) return; // a pin label is being typed: nothing redraws under the cursor
     const view = this.effectiveView(input.tracker);
     const just = this.justStarted(view);
-    const sig = JSON.stringify([this.ui, this.pinHiddenNow, this.doneBusy, input, just, questsPinsBackgroundAlpha()]);
+    const sig = JSON.stringify([this.ui, this.pinHiddenNow, this.doneBusy, input, just, questsPinsBackgroundAlpha(), this.trackBusy(), this.confirmClearAll]);
     if (sig === this.lastSig) { this.syncStepButtons(); return; } // the busy flag is not in the sig of the buttons: flip disabled in place
     this.lastSig = sig;
     root.style.background = `rgba(22,20,10,${questsPinsBackgroundAlpha()})`;
@@ -392,15 +396,35 @@ export class QuestsPinsPanel {
       if (view.mode === 'quest') body.appendChild(this.buildFooter(view));
       parts.push(body);
     }
-    parts.push(this.buildGrip());
+    if (!this.ui.collapsed) parts.push(this.buildGrip()); // a collapsed window is its title bar: nothing to resize
     root.classList.toggle('dwqp-sized', !this.ui.collapsed && root.style.height !== '');
+    const focusKey = this.focusKeyOf(this.doc.activeElement);
     root.replaceChildren(...parts);
+    if (focusKey) this.restoreFocus(focusKey);
     const list = root.querySelector('.dwqp-steps') as HTMLElement | null;
     if (list && prevSteps > 0) list.scrollTop = prevSteps;
     const body = root.querySelector('.dwqp-body') as HTMLElement | null;
     if (body && prevBody > 0) body.scrollTop = prevBody;
     this.syncStepButtons();
     this.place();
+  }
+
+  /** A stable identity for a focused control inside the window (its pin slot, class and label), so a rebuild can focus its twin. */
+  private focusKeyOf(el: Element | null): string | null {
+    const root = this.root;
+    if (!root || !el || el === this.doc.body || !root.contains(el) || !(el instanceof (this.doc.defaultView as any).HTMLElement)) return null;
+    const h = el as HTMLElement;
+    if (h.tagName === 'INPUT') return null;
+    const slot = (h.closest('[data-slot]') as HTMLElement | null)?.dataset.slot ?? '';
+    return `${slot}|${h.className}|${h.getAttribute('aria-label') ?? ''}|${h.textContent ?? ''}`;
+  }
+
+  private restoreFocus(key: string): void {
+    const root = this.root;
+    if (!root) return;
+    for (const c of Array.from(root.querySelectorAll<HTMLElement>('button'))) {
+      if (this.focusKeyOf(c) === key) { c.focus(); return; }
+    }
   }
 
   /** The quest part of the window is gone while the server says Disabled; the pins stay. */
@@ -558,12 +582,12 @@ export class QuestsPinsPanel {
     const row = this.el('div', 'dwqp-just');
     const info = this.el('div', 'dwqp-just-info');
     info.appendChild(this.el('div', 'dwqp-just-title', `Just started: ${s.title}`));
-    const sub = startedSubline(s);
+    const sub = this.trackBusy() ? TRACK_BUSY_TEXT : startedSubline(s);
     if (sub) info.appendChild(this.el('div', 'dwqp-just-sub', sub));
     const x = this.el('span', 'dwqp-x', 'x');
     x.title = 'Dismiss';
     x.addEventListener('click', () => { this.notices.dismissRow(); this.lastSig = ''; this.redraw(); });
-    row.append(info, this.btn('Track', () => { this.deps.track(s.questId); this.notices.dismissToast(); this.syncToast(this.seenNowMs); }), x);
+    row.append(info, this.btn('Track', () => this.pressTrack(s.questId)), x);
     return row;
   }
 
@@ -716,6 +740,19 @@ export class QuestsPinsPanel {
       b.addEventListener('mousedown', (e) => e.preventDefault());
       head.appendChild(b);
     }
+    if (ind.hasPlayerPins && !ind.pinsOff) {
+      if (this.confirmClearAll) {
+        const ask = this.el('span', 'dwqp-confirm-ask', 'Clear all pins?');
+        const yes = this.btn('Yes', () => { this.confirmClearAll = false; this.deps.pinRequest({ op: PinOp.ClearAllPlayer }); this.lastSig = ''; this.redraw(); }, false, 'dwqp-btn dwqp-clear-yes');
+        const no = this.btn('No', () => { this.confirmClearAll = false; this.lastSig = ''; this.redraw(); }, false, 'dwqp-btn dwqp-clear-no');
+        for (const b of [yes, no]) b.addEventListener('mousedown', (e) => e.preventDefault());
+        head.append(ask, yes, no);
+      } else {
+        const ca = this.btn('Clear all', () => { this.cancelRename?.(); this.confirmClearAll = true; this.lastSig = ''; this.redraw(); }, false, 'dwqp-btn dwqp-clear-all');
+        ca.addEventListener('mousedown', (e) => e.preventDefault());
+        head.appendChild(ca);
+      }
+    }
     const target = this.btn('Pin target', () => { this.cancelRename?.(); this.pinTarget(); }, ind.pinsOff, 'dwqp-btn dwqp-pin-target');
     target.addEventListener('mousedown', (e) => e.preventDefault());
     head.appendChild(target);
@@ -839,8 +876,8 @@ export class QuestsPinsPanel {
   private syncToast(nowMs: number): void {
     const s = this.notices.toast(nowMs);
     if (!s) { if (this.toastEl) this.removeToast(); return; }
-    const key = `${s.questId}\n${s.title}\n${s.levelMin}\n${s.kind}`;
-    if (this.toastEl && key === this.toastKey) return;
+    const key = `${s.questId}\n${s.title}\n${s.levelMin}\n${s.kind}\n${this.trackBusy(nowMs)}`;
+    if (this.toastEl && key === this.toastKey) { this.placeToast(); return; }
     this.removeToast();
     if (!this.doc.getElementById(STYLE_ID)) {
       const style = this.doc.createElement('style');
@@ -856,7 +893,7 @@ export class QuestsPinsPanel {
     icon.appendChild(this.strokeSvg(20, [['circle', [['cx', '12'], ['cy', '12'], ['r', '9.5']]], ['path', [['d', 'M7.5 12.5l3 3 6-6.5']]]]));
     const info = this.el('div', 'dwqp-toast-info');
     info.appendChild(this.el('div', 'dwqp-toast-title', `Quest started: ${s.title}`));
-    const sub = startedSubline(s);
+    const sub = this.trackBusy() ? TRACK_BUSY_TEXT : startedSubline(s);
     if (sub) info.appendChild(this.el('div', 'dwqp-toast-sub', sub));
     const x = this.doc.createElement('button');
     x.type = 'button';
@@ -864,9 +901,51 @@ export class QuestsPinsPanel {
     x.setAttribute('aria-label', 'Dismiss');
     x.textContent = 'x';
     x.addEventListener('click', () => { this.notices.dismissToast(); this.syncToast(this.seenNowMs); });
-    t.append(icon, info, this.btn('Track', () => { this.deps.track(s.questId); this.notices.dismissToast(); this.syncToast(this.seenNowMs); }), x);
+    t.append(icon, info, this.btn('Track', () => this.pressTrack(s.questId)), x);
     this.host.appendChild(t);
     this.toastEl = t;
     this.toastKey = key;
+    this.placeToast();
+  }
+
+  private trackBusy(nowMs = this.seenNowMs): boolean { return nowMs < this.trackBusyUntilMs; }
+
+  /** A Track press from the toast or the Just started row. Dismissed only when sent; a refused press keeps both and says so. */
+  private pressTrack(questId: string): void {
+    if (this.deps.track(questId)) {
+      this.notices.dismissToast();
+    } else {
+      this.trackBusyUntilMs = this.seenNowMs + TRACK_BUSY_MS;
+      this.lastSig = '';
+      this.redraw();
+    }
+    this.syncToast(this.seenNowMs);
+  }
+
+  /**
+   * Keeps the toast clear of the window: top centre of the page when that is free, else centred in the space right of the window,
+   * else above or below the window. Never over the window's rect.
+   */
+  private placeToast(): void {
+    const t = this.toastEl;
+    const win = this.doc.defaultView;
+    if (!t || !win) return;
+    const tw = t.offsetWidth;
+    const th = t.offsetHeight;
+    const vw = win.innerWidth;
+    const top = 48;
+    const rr = this.root ? this.root.getBoundingClientRect() : null;
+    const hits = (l: number, tp: number): boolean => rr !== null && rr.width > 0 && l < rr.right && l + tw > rr.left && tp < rr.bottom && tp + th > rr.top;
+    let left = (vw - tw) / 2;
+    let tp = top;
+    if (rr && hits(left, tp)) {
+      const room = vw - rr.right - 8;
+      if (room >= tw) { left = rr.right + 8 + (room - tw) / 2; }
+      else if (rr.top - th - 8 >= 0) { tp = rr.top - th - 8; left = Math.min(Math.max(0, left), Math.max(0, vw - tw)); }
+      else { tp = rr.bottom + 8; left = Math.min(Math.max(0, left), Math.max(0, vw - tw)); }
+    }
+    t.style.transform = 'none';
+    t.style.left = `${Math.round(left)}px`;
+    t.style.top = `${Math.round(tp)}px`;
   }
 }

@@ -323,7 +323,7 @@ describe('quest tracker keybinds', () => {
     const ids = CLIENT_KEYBIND_ACTIONS.map((a) => a.id);
     expect(ids).toContain(QUEST_TRACKER_ACTION);
     expect(ids).toContain(QUEST_LOG_ACTION);
-    expect(CLIENT_KEYBIND_ACTIONS.find((a) => a.id === QUEST_TRACKER_ACTION)?.name).toBe('Toggle quest tracker');
+    expect(CLIENT_KEYBIND_ACTIONS.find((a) => a.id === QUEST_TRACKER_ACTION)?.name).toBe('Show/Hide Quests & Pins');
     expect(CLIENT_KEYBIND_ACTIONS.find((a) => a.id === QUEST_LOG_ACTION)?.name).toBe('Show/Hide quest list');
     expect(CLIENT_ACTION_INPUT_MAP[QUEST_TRACKER_ACTION]).toBe(0x10000009);
     expect(CLIENT_ACTION_INPUT_MAP[QUEST_LOG_ACTION]).toBe(0x10000009);

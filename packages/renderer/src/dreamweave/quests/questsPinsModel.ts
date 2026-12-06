@@ -186,6 +186,8 @@ export interface IndicatorsView {
   allText: string | null;
   /** The server has the pins feature off: the section says so instead of listing pins. */
   pinsOff: boolean;
+  /** At least one player-owned pin (not a quest-flag pin) exists: Clear all is offered. */
+  hasPlayerPins: boolean;
 }
 
 /** The Indicators section: the quest pin first (when a quest is tracked), then every used player pin slot. Empty slots are not listed. */
@@ -212,6 +214,7 @@ export function buildIndicators(view: Pick<TrackerView, 'mode' | 'title' | 'pinL
     rows, shown, total, headerText: `Indicators  ${shown}/${total} shown`,
     allText: total === 0 ? null : shown === total ? 'Hide all' : 'Show all',
     pinsOff: !pinsEnabled,
+    hasPlayerPins: rows.some((r) => r.kind === 'pin' && !r.serverOwned),
   };
 }
 
