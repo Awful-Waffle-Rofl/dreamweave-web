@@ -345,6 +345,7 @@ import { textFocusedFor } from './dreamweave/ui/chatSelection.js';
 import type { ChatSender } from './dreamweave/ui/chatTextLayer.js';
 import { bindHeldInputRelease } from './input/HeldInputRelease.js';
 import { installDragShim, isShimDragEvent } from './dreamweave/input/PointerDragShim.js';
+import { reportInventorySaveFailed, noteWeenieErrorForQuickMove } from './dreamweave/input/quickMoveHooks.js';
 import { ACFontRenderer } from './ui/ACFontRenderer.js';
 import { AC_COLORS, type WorldDropSource, type ItemListDropTarget } from './ui/GameUI.js';
 import { placeInBackpackPendingIndex, itemListDropPendingIndex } from './inventory/PendingPackItem.js';
@@ -14049,10 +14050,7 @@ async function main() {
           (text) => gameUI.displayErrorText(text),
         ));
         // ServerSaysAttemptFailed @ 0058eae0 opens with the waiting clear on the object it ran on.
-        // Ctrl+click quick move queue, BEFORE itemRequestAnswered: that call settles the queue's in-flight move as a
-        // success, which would turn a busy refusal into a drop with no retry.
-        gameUI.quickMoveFailed(data.itemGuid, data.errorType);
-        if (attempt.objectId) gameUI.itemRequestAnswered(attempt.objectId);
+        reportInventorySaveFailed(gameUI, data.itemGuid, data.errorType, attempt.objectId); // quick-move queue first, then the answer (dreamweave/input/quickMoveHooks.ts)
         let errText = data.errorType ? weenieErrorText(data.errorType) : null;
         // FAITHFUL.558 — a sink text carrying the `_` item-name placeholder
         // (ACE Player_Inventory.cs:1391 sends AttunedItem for a dropped
@@ -14917,7 +14915,7 @@ async function main() {
 
       // ── Weenie errors ──
       onWeenieError: (data) => {
-        if (data.errorType === 0x1d) gameUI.quickMoveBusy(); // YoureTooBusy: the save failure right after it is a busy refusal (quick-move queue)
+        noteWeenieErrorForQuickMove(gameUI, data.errorType);
         console.log(`[WeenieError] type=0x${data.errorType.toString(16)}`);
         // CORE.17.k.c — the sink is per CODE, as the retail client's
         // ClientCommunicationSystem::HandleFailureEvent @ 00571990 picks it:
