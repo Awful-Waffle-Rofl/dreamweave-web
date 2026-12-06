@@ -93,6 +93,29 @@ describe('apply then revert', () => {
     await w.page.evaluate(ablationByName('objects.anim').revert);
     expect(Object.prototype.hasOwnProperty.call(w.som, 'updateAnimations')).toBe(false);
   });
+  it('interiors.hidden hides the cell groups only while renderer.render runs, and the game keeps its own visible flags', async () => {
+    const w = createFakeWorld(FULL_WORLD);
+    const cells = w.scene.children.filter((c) => c.name.startsWith('envcell_'));
+    expect(cells.length).toBe(FULL_WORLD.cellMeshes);
+    const a = ablationByName('interiors.hidden');
+    await w.page.evaluate(a.apply);
+    // The game re-shows a cell every frame (applySurfaceCellVisibility): make that happen here and watch what the draw sees.
+    const seen: boolean[] = [];
+    const real = w.renderer.renderBufferDirect;
+    w.renderer.renderBufferDirect = function (...args: unknown[]) { const o = args[4] as THREE.Object3D; if (o.name.startsWith('envcell_')) seen.push(o.visible); return real.apply(this, args); };
+    for (const c of cells) c.visible = true;
+    w.renderer.render(w.scene, w.sceneManager.scene);
+    w.renderer.renderBufferDirect = real;
+    expect(seen).toEqual([]); // no cell group reached a draw
+    expect(cells.every((c) => c.visible)).toBe(true); // shown again after the render
+    await w.page.evaluate(a.revert);
+    expect(Object.prototype.hasOwnProperty.call(w.renderer, 'render')).toBe(false);
+    seen.length = 0;
+    w.renderer.renderBufferDirect = function (...args: unknown[]) { const o = args[4] as THREE.Object3D; if (o.name.startsWith('envcell_')) seen.push(o.visible); return real.apply(this, args); };
+    w.renderer.render(w.scene, w.sceneManager.scene);
+    w.renderer.renderBufferDirect = real;
+    expect(seen.length).toBe(cells.length); // control: with the ablation reverted the same groups are drawn
+  });
   it('a frameHook that was set goes back as the same function', async () => {
     const w = createFakeWorld(FULL_WORLD);
     const hook = w.sceneManager.frameHook;
