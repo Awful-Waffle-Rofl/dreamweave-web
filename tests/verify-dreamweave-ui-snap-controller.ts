@@ -129,7 +129,7 @@ describe('SnapController', () => {
     t.c.onLayoutLoaded(GOLDEN);
     t.saves.length = 0;
     t.c.resetLayout();
-    expect(t.cleared.at(-1)).toEqual([2, 3, 4, 5, 11, 13, 15, 17]);
+    expect(t.cleared.at(-1)).toEqual([2, 3, 4, 5, 11, 13, 15, 17, 22]);
     expect(t.applied.at(-1)!.get(8)).toEqual({ x: 0, y: 668 });
     expect(t.saves.at(-1)).toBe('{"v":1,"windows":{"8":{"h":"left","v":"bottom","dx":0,"dy":0},"9":{"to":"10","edge":"top","align":"right"},"10":{"h":"right","v":"bottom","dx":0,"dy":0},"12":{"h":"left","v":"top","dx":0,"dy":0},"14":{"h":"right","v":"top","dx":0,"dy":0}}}');
   });

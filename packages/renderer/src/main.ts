@@ -279,9 +279,10 @@ import { QuestTrackerStore } from './dreamweave/quests/questTrackerStore.js';
 import { QuestTrackerPanel } from './dreamweave/quests/QuestTrackerPanel.js';
 import { QuestPinWatch, currentStepNpcWcid, npcHintGuids, parsePinHidden } from './dreamweave/quests/questPin.js';
 import type { TrackerPin } from './dreamweave/quests/questTracker.js';
-import { QuestLogPanel } from './dreamweave/quests/QuestLogPanel.js';
-import { buildTrackerView, openWikiUrl, parseTrackerUi, questDockBottom } from './dreamweave/quests/questTrackerPanelModel.js';
+import { QuestLogPanel, type ListSource } from './dreamweave/quests/QuestLogPanel.js';
+import { buildTrackerView, openWikiUrl, serverNowFor, parseTrackerUi, questDockBottom } from './dreamweave/quests/questTrackerPanelModel.js';
 import { buildLogView } from './dreamweave/quests/questLogPanelModel.js';
+import { parseListPrefs } from './dreamweave/quests/questListModel.js';
 import { QuestMarkerOverlay } from './dreamweave/quests/QuestMarkerOverlay.js';
 import { QUEST_MARKER_RANGE, addHintMarkers, chooseQuestMarkers, hintCandidates, questMarkersActive, type QuestMarkerObject } from './dreamweave/quests/questMarkers.js';
 import { NametagAssessQueue, NametagOverlay, chooseNametags, nametagAllegiance, nametagAppraisal, nametagBaseType, nametagNeedsAssess, nametagObjectHeight, nametagTextCanvas, nametagTextureFromCanvas, readNametagSettings, type NametagSource } from './scene/Nametags.js';
@@ -9842,12 +9843,31 @@ async function main() {
     const s = loadFloatyWindowStates(pageStorage('local'), pinsPanelScope)[id];
     return s && typeof s.x === 'number' && typeof s.y === 'number' ? { x: s.x, y: s.y } : null;
   };
+  // The Quest List's input: the whole log with the server clock (from whichever held message has a skew) and the tracker's quest.
+  const questListSource = (): ListSource | null => {
+    const entries = questTrackerStore.fullLog;
+    if (!entries) return null;
+    const skew = questTrackerStore.log ?? questTrackerStore.tracker ?? questTrackerStore.stamps;
+    const t = questTrackerStore.tracker;
+    return { entries, serverNowUnix: serverNowFor(skew ?? { skewSec: 0 }, Date.now()), trackedId: t ? (t.quest.hasQuest ? t.quest.questId : '') : undefined };
+  };
   const questLogPanel = new QuestLogPanel(document, document.body, {
     requestPage: (page) => questTrackerFeed.log(page),
     track: (id) => { questTrackerFeed.track(id); questTrackerPanel.reveal(); },
     random: () => { questTrackerFeed.random(); questTrackerPanel.reveal(); },
+    requestList: () => questTrackerFeed.requestList(),
+    playerLevel: () => playerState.level ?? 0,
+    // The window's floaty state holds position and size together: each save keeps the other's half.
     loadPosition: () => savedWindowPos(QUEST_LOG_WINDOW_ID),
-    savePosition: (p) => saveFloatyWindowState(pageStorage('local'), pinsPanelScope, QUEST_LOG_WINDOW_ID, p),
+    savePosition: (p) => saveFloatyWindowState(pageStorage('local'), pinsPanelScope, QUEST_LOG_WINDOW_ID, { ...loadFloatyWindowStates(pageStorage('local'), pinsPanelScope)[QUEST_LOG_WINDOW_ID], ...p }),
+    loadSize: () => {
+      const s = loadFloatyWindowStates(pageStorage('local'), pinsPanelScope)[QUEST_LOG_WINDOW_ID];
+      return s && typeof s.w === 'number' && typeof s.h === 'number' ? { w: s.w, h: s.h } : null;
+    },
+    saveSize: (sz) => saveFloatyWindowState(pageStorage('local'), pinsPanelScope, QUEST_LOG_WINDOW_ID, { ...loadFloatyWindowStates(pageStorage('local'), pinsPanelScope)[QUEST_LOG_WINDOW_ID], ...sz }),
+    adjustResize: (r) => gameUI.windowSnap?.adjustResize(QUEST_LOG_WINDOW_ID, r) ?? r,
+    loadPrefs: () => { try { return parseListPrefs(pageStorage('local').getItem(`dw-quest-list-prefs:${pinsPanelScope}`)); } catch { return parseListPrefs(null); } },
+    savePrefs: (p) => { try { pageStorage('local').setItem(`dw-quest-list-prefs:${pinsPanelScope}`, JSON.stringify(p)); } catch { /* storage disabled: the choice lasts the session */ } },
     isDisabled: () => questTrackerStore.disabled,
   });
   const questTrackerPanel = new QuestTrackerPanel(document, document.body, {
@@ -23102,7 +23122,7 @@ async function main() {
           const qPin = activeQuestPin();
           if (questPinWatch.version !== questMapSig) { questMapSig = questPinWatch.version; questMapPinNow = questMapPin(qPin); refreshMapPins(); }
           questTrackerPanel.update(qNow, qRev, () => buildTrackerView(questTrackerStore.tracker, questTrackerStore.disabled, Date.now()));
-          questLogPanel.update(qNow, qRev, () => buildLogView(questTrackerStore.log, Date.now(), questTrackerStore.tracker ? (questTrackerStore.tracker.quest.hasQuest ? questTrackerStore.tracker.quest.questId : '') : undefined), questTrackerStore.disabled);
+          questLogPanel.update(qNow, qRev, () => buildLogView(questTrackerStore.log, Date.now(), questTrackerStore.tracker ? (questTrackerStore.tracker.quest.hasQuest ? questTrackerStore.tracker.quest.questId : '') : undefined), questTrackerStore.disabled, questListSource);
         }
         if (squareViewRadius !== null) {
           // The weapon ring (a missing profile is appraised once, silently) and, in a dungeon, its map under the dots. Both read
