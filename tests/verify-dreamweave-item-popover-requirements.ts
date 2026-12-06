@@ -114,6 +114,17 @@ describe('wield requirements', () => {
     const v = viewer({ skills: new Map([[45, sk(100)]]) });
     expect(wield(1, 1, 1, v)).toBeUndefined();
   });
+  it('wieldWaived drops every wield unmet and keeps met', () => {
+    const data = ints({ 158: 7, 159: 0, 160: 101, 270: 7, 271: 0, 272: 100 });
+    expect(requirementStatuses(data, viewer())).toEqual({ 'wield:1': 'unmet', 'wield:2': 'met' });
+    expect(requirementStatuses(data, viewer({ wieldWaived: true }))).toEqual({ 'wield:2': 'met' });
+    expect(requirementStatuses(data, viewer({ wieldWaived: false }))).toEqual({ 'wield:1': 'unmet', 'wield:2': 'met' });
+  });
+  it('wield type 2 through the melee fold: the fold is chosen by CURRENT, the compare uses that skill BASE', () => {
+    const v = viewer({ skills: new Map([[45, sk(100, 100)], [44, sk(150, 140)], [46, sk(120, 400)]]) });
+    expect(wield(2, 1, 140, v)).toBe('met');    // Heavy chosen (current 150), base 140
+    expect(wield(2, 1, 141, v)).toBe('unmet');  // not Finesse base 400
+  });
   it('vital max with vitae: certainly unmet below, no mark above, normal at vitae 1', () => {
     expect(wield(5, 1, 301, viewer({ vitae: 0.95 }))).toBe('unmet');
     expect(wield(5, 1, 300, viewer({ vitae: 0.95 }))).toBeUndefined();
@@ -134,6 +145,18 @@ describe('use requirements', () => {
     expect(requirementStatuses(ints({ 366: 43 }), viewer())['use:skill']).toBe('met'); // no level: trained is enough
     expect(requirementStatuses(ints({ 366: 54 }), viewer())['use:skill']).toBe('unmet');
     expect(requirementStatuses(ints({ 366: 20, 367: 1 }), viewer())['use:skill']).toBeUndefined(); // skill absent
+  });
+  it('use:skill folds retired ids (366): retired Dagger -> Heavy (current 150)', () => {
+    const v = viewer({ skills: new Map([[45, sk(100)], [44, sk(150)], [46, sk(120)]]) });
+    expect(requirementStatuses(ints({ 366: 4, 367: 150 }), v)['use:skill']).toBe('met');
+    expect(requirementStatuses(ints({ 366: 4, 367: 151 }), v)['use:skill']).toBe('unmet');
+  });
+  it('use:spec folds retired ids (368): retired Sword -> the specialized highest melee skill', () => {
+    const v = viewer({ skills: new Map([[45, sk(100, 100, 2)], [44, sk(150, 150, 3)], [46, sk(120, 120, 2)]]) });
+    expect(requirementStatuses(ints({ 368: 11, 367: 150 }), v)['use:spec']).toBe('met');
+    expect(requirementStatuses(ints({ 368: 11, 367: 151 }), v)['use:spec']).toBe('unmet');
+    const trainedOnly = viewer({ skills: new Map([[45, sk(100, 100, 3)], [44, sk(150, 150, 2)], [46, sk(120, 120, 3)]]) });
+    expect(requirementStatuses(ints({ 368: 11 }), trainedOnly)['use:spec']).toBe('unmet'); // Heavy chosen, only trained
   });
   it('use:spec (368/367): specialized AND current >= level', () => {
     const at = (skill: number, lvl: number) => requirementStatuses(ints({ 368: skill, 367: lvl }), viewer())['use:spec'];

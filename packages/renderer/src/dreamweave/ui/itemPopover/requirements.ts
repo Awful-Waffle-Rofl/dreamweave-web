@@ -31,10 +31,15 @@
  *  - Level restriction (Int 86/87 `level:restriction`): ACE enforces MinLevel / MaxLevel only on portals
  *    (Portal.cs:254-262). Below MinLevel is unmet. Above MaxLevel is no mark, because it only blocks when the
  *    server setting `use_portal_max_level_requirement` is on, which the client cannot see.
- *  - Server-side waivers are not visible to the client and are ignored: the facet / PvP-template restore waiver
- *    of buff-dependent wield kinds (Player_Inventory.cs:2461-2463, 2515-2527, 2558-2559) and of the Arcane Lore / item skill
- *    activation checks (WorldObject_Use.cs:310-329), and the `use_wield_requirements` switch
- *    (Player_Inventory.cs:2463). The marks describe an ordinary equip or use.
+ *  - Wield waivers the client cannot see. The ordinary equip path skips EVERY wield kind (level, skill, heritage,
+ *    training) when the player is PvP-templated and the item is a marked issued kit item
+ *    (Player_Inventory.cs:2018 `PvpTemplateWaivesWieldRequirements`, Player_PvpTemplate.cs:207 `IsPvpTemplated &&
+ *    PvpTemplate.IsMarkedIssued(item)`); the mark is not in the appraisal. The caller sets `viewer.wieldWaived` while
+ *    the player is templated, and then no `wield:*` unmet is reported (met stays true under a waiver). The facet
+ *    restore path also waives the buff-dependent kinds (Player_Inventory.cs:2461-2463, 2515-2527, 2558-2559) and the
+ *    Arcane Lore / item skill activation checks (WorldObject_Use.cs:310-329); those are not an ordinary equip or use
+ *    and are ignored. The `use_wield_requirements` server switch (Player_Inventory.cs:2463) is not visible either:
+ *    with it off every wield unmet would be wrong (known limit, default is on).
  *  - Rows the builder prints without a full set of ids (a wield block needs its type, skill and difficulty ids
  *    all present, as ItemAppraisalText.ts does): no mark.
  */
@@ -85,6 +90,8 @@ export interface ViewerSnapshot {
   readonly vitae?: number;
   /** ACE HeritageGroup id; absent when unknown. */
   readonly heritageGroup?: number;
+  /** True while the player is PvP-templated: ACE then skips every wield check on equip, so no wield unmet is shown. */
+  readonly wieldWaived?: boolean;
 }
 
 export type RequirementData = Pick<IdentifyResponseData, 'propertiesInt'>;
@@ -177,7 +184,9 @@ export function requirementStatuses(data: RequirementData, viewer: ViewerSnapsho
     const id = pInt(sId);
     const diff = pInt(dId);
     if (type === undefined || id === undefined || diff === undefined) continue;
-    put(key, wieldStatus(type, id, diff, viewer));
+    const ok = wieldStatus(type, id, diff, viewer);
+    if (ok === false && viewer.wieldWaived) continue;
+    put(key, ok);
   }
 
   // Use requirements (WorldObject_Use.cs:331-378).

@@ -51,6 +51,15 @@ describe('Cast on Strike (DID 55)', () => {
   });
 });
 
+describe('32-bit float noise from the wire', () => {
+  const f = Math.fround;
+  it('does not leak float32 digits', () => {
+    expect(propTagNumbers(floats({ 147: f(0.15) }), none)['Biting Strike']).toBe('15%');
+    expect(propTagNumbers(floats({ 136: f(0.1) }), none)['Crushing Blow']).toBe('x1.1');
+    expect(propTagNumbers(floats({ 157: f(0.25) }), none)['Resistance Cleaving']).toBe('x1.25');
+  });
+});
+
 describe('formatting', () => {
   it('up to 2 decimals, trailing zeros trimmed', () => {
     expect(trimNumber(3)).toBe('3');
