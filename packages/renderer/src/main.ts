@@ -59,6 +59,7 @@ import { SceneManager } from './scene/SceneManager.js';
 import { CameraController } from './scene/CameraController.js';
 import { CAMERA_DEFAULT_PIVOT_Z, CAMERA_IN_HEAD_Y, TRACK_TARGET_OFFSET_Z, blipResetsViewer, cameraPlayerTranslucency } from './scene/RetailCamera.js';
 import { surfaceViewerCell, surfaceViewerDistance, type SurfaceViewerWorld } from './scene/ViewerBoom.js';
+import { createViewerObjectSweep } from './scene/ViewerObjectSweep.js';
 import { cameraGateView, cellPortalGraph, outsidePortalPolygons, type IndoorViewContext, type PortalGraph, type PortalPolygon } from './scene/IndoorView.js';
 import { RetailCameraRig } from './scene/RetailCameraRig.js';
 import { RendererWarmup, PARALLEL_COMPILE_EXT, programSignature } from './scene/RendererWarmup.js';
@@ -2708,6 +2709,8 @@ async function main() {
   // registers into it.
   const outdoorCollision = new DungeonCollision(); // reuse for outdoor building meshes
   /** The surface camera sweep's world (scene/ViewerBoom.ts); isCellSeenOutside is hoisted. */
+  /** BUG.camera-through-server-objects: the camera boom's clip by server objects (scene/ViewerObjectSweep.ts). */
+  const viewerObjectSweep = createViewerObjectSweep(objectPhysics);
   const surfaceViewerWorld: SurfaceViewerWorld = {
     collision: outdoorCollision, terrain: terrainCollision, seenOutside: (id) => isCellSeenOutside(id),
   };
@@ -10695,6 +10698,7 @@ async function main() {
       // ACCObjectMaint::DeleteObject @ 005576f0 → SetCorpseDeleted.
       openedCorpses.delete(obj.guid);
       missileObjectCollision.forget(obj.guid);
+      viewerObjectSweep.forget(obj.guid);
       worldObjectRecords.forget(obj.guid);
       if (!obj.mesh) return;
       physicsScriptPlayer.stopForAnchor(obj.mesh);
@@ -22987,9 +22991,13 @@ async function main() {
         // BUG.bunker-camera-in-head — from a surface env cell the land cells
         // (terrain, shells, scenery) clip the boom only out through the
         // cell's outside portals (scene/ViewerBoom.ts).
-        const cameraDist = (playerInDungeon && dungeonCollision)
+        const landDist = (playerInDungeon && dungeonCollision)
           ? dungeonCollision.getCameraDistance(pPos, behindX, behindZ, soughtDist, soughtUp)
           : surfaceViewerDistance(surfaceViewerWorld, currentSurfaceCellId, pPos, behindX, soughtUp, behindZ, soughtDist);
+        // BUG.camera-through-server-objects - and by the server's objects (doors, chests, statues; never creatures).
+        const cameraDist = serverObjectManager
+          ? viewerObjectSweep.clip(serverObjectManager, pPos, behindX, soughtUp, behindZ, soughtDist, landDist)
+          : landDist;
         cameraScale = cameraDist / soughtDist;
         camPos.x = playerDrawX + behindX * cameraScale;
         camPos.z = playerDrawZ + behindZ * cameraScale;
