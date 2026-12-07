@@ -95,6 +95,7 @@ describe('ctrl+click quick move: external container', () => {
     dw();
     domWindow.localStorage.removeItem(QUICK_MOVE_STORE_KEY);
     setQuickMoveEnabled(true);
+    ui.quickMoveRepeat.reset(); // one GameUI serves every test: the repeat guard must not carry a click over
     takes = []; stores = []; toTrade = []; closes = 0;
     ui.setContainerCallbacks({
       onTakeItem: (g: number) => { takes.push(g); },
@@ -209,6 +210,15 @@ describe('ctrl+click quick move: external container', () => {
     ui.itemRequestAnswered(LOOT[0].guid);
     vi.advanceTimersByTime(20000);
     expect(takes).toEqual([LOOT[0].guid]);
+  });
+  it('a fast burst (detail 1, 2) on two DIFFERENT container items queues both takes, one in flight at a time', () => {
+    openChest();
+    ctrl(lootCell(LOOT[0].guid), 1);
+    ctrl(lootCell(LOOT[1].guid), 2);
+    expect(takes).toEqual([LOOT[0].guid]);
+    ui.itemRequestAnswered(LOOT[0].guid);
+    vi.advanceTimersByTime(20000);
+    expect(takes).toEqual([LOOT[0].guid, LOOT[1].guid]);
   });
   it('a plain double-click on a container item still takes it (native)', () => {
     openChest();

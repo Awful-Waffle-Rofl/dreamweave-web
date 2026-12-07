@@ -37,6 +37,12 @@ cheapest tier that can see its cost, and live runs are the exception, not the cl
   local, deterministic). Exit 3 means a count rose: fix it, or land the rise deliberately with
   `--update-baseline` and put the diff in the PR body. A fall prints "improved": update the
   baseline in the same PR so the gain is locked in.
+  The doorway walk is ON by default in the census, as in the page (baseline `baseline-a9b4.json`);
+  `--check --no-doorway-flood` checks the explicit-off path against `baseline-a9b4-floodoff.json`, so run
+  both when the doorway cull changes. The two occlusion rules (closed doors, hidden doorways) are not
+  modeled, and the baselines name the flood state in their header, so a swapped file fails as a setup
+  mismatch. The committed calibration predates the default: queue a live flood-on recalibration
+  (`draw-census-live.ts`, then `--calibrate <recording> --doorway-flood`).
 - `matrixWalk` visits are a count of nodes visited, not CPU time: a fall in them is not a measured saving. Cost a
   walk or picking change with a same-process interleaved timing (`process.hrtime`) before building it.
 - What `--check` covers is what its JSON says it covers: read the run's `notModeled` list and calibration

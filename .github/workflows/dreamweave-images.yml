@@ -26,6 +26,7 @@ on:
       - '.dockerignore'
       - 'vite.config.ts'
       - 'tools/lib/**'
+      - 'tools/check-built-assets.mjs'
 
 concurrency:
   group: dreamweave-images-${{ github.ref }}

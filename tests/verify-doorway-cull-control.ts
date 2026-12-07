@@ -8,7 +8,7 @@ import * as THREE from 'three';
 import { createStubRenderer } from './_harness/stubGl.js';
 import { portalPunchMarkMaterial, setCellStencilClip } from '../packages/renderer/src/world/PortalPunch.js';
 import { DOORWAY_CULLED_KEY, DoorwayRectCull, markWallDrawn, type DoorwayCullBlock } from '../packages/renderer/src/dreamweave/world/doorwayRectCull.js';
-import { buildNullDrawsTask } from '../tools/lib/doorway-cull-control.js';
+import { buildInPlaceNullsTask, buildNullDrawsTask } from '../tools/lib/doorway-cull-control.js';
 
 function wall(x0: number, x1: number, d: number): THREE.Group {
   const group = new THREE.Group();
@@ -117,5 +117,120 @@ describe('doorway-cull control: an instanced culled mesh', () => {
     const extra = b.filter((d) => d.obj === copy);
     expect(extra.length).toBe(1);
     expect(extra.every((d) => !d.color && !d.depth && !d.stencil)).toBe(true);
+  });
+});
+
+describe('doorway-cull control: the flood and both occlusion rules are ON by default and the control holds them off (review F3)', () => {
+  /** Stand-ins for the flood and the two rules: any of them left at its page default (ON) hides the `inside` wall on every cull update, as a room the union keeps; with all three explicitly off it stays drawn. */
+  function defaultsOn() {
+    const s = setup();
+    const dbg = s.page.acDebug as Record<string, unknown>;
+    const setRect = dbg.setDoorwayRectCull as (on: boolean) => unknown;
+    const state = { flood: null as boolean | null, close: null as boolean | null, query: null as boolean | null };
+    const calls: string[] = [];
+    const apply = () => {
+      setRect(true);
+      // a rule left at its default (null follows the page: ON) hides the wall `inside` too, as the flood / rule 1 / rule 2 would a room the union keeps
+      if (state.flood !== false || state.close !== false || state.query !== false) { s.inside.children[0].visible = false; s.inside.children[0].userData[DOORWAY_CULLED_KEY] = 77; }
+      else { s.inside.children[0].visible = true; }
+    };
+    dbg.setDoorwayRectCull = (on: boolean) => { if (on) apply(); else { setRect(false); s.inside.children[0].visible = true; } return {}; };
+    dbg.setDoorwayFlood = (on?: boolean | null) => { calls.push(`flood ${on}`); state.flood = on ?? null; apply(); return {}; };
+    dbg.setDoorClose = (on?: boolean | null, dry?: boolean) => { calls.push(`close ${on} ${dry}`); state.close = on ?? null; apply(); return {}; };
+    dbg.setDoorwayQuery = (on?: boolean | null, dry?: boolean) => { calls.push(`query ${on} ${dry}`); state.query = on ?? null; apply(); return {}; };
+    return { ...s, calls, state };
+  }
+  it('CONTROL=nulls (the union cull): the copies are the union\'s walls only, with the flood and both rules held off', () => {
+    const { page, calls, state } = defaultsOn();
+    const n = run(page, buildNullDrawsTask(DOORWAY_CULLED_KEY));
+    expect(n).toBe(2); // outside and outside2: not the wall a default-on rule hides
+    expect(calls).toEqual(['flood false', 'close false false', 'query false false']);
+    expect([state.flood, state.close, state.query]).toEqual([false, false, false]);
+  });
+  it('CONTROL=nulls with the flood (AB=flood): the copies are the flood\'s alone, and both rules are held off while the sets are taken', () => {
+    const { page, calls } = defaultsOn();
+    const n = run(page, buildNullDrawsTask(DOORWAY_CULLED_KEY, true));
+    expect(calls.slice(0, 2)).toEqual(['close false false', 'query false false']);
+    expect(calls.slice(2)).toEqual(['flood false', 'flood true', 'flood false']);
+    // with the rules held off, the flood stand-in (still ON in this fake: any non-false rule hides `inside`) is the only thing that changes between the two sets
+    expect(n).toBe(1);
+  });
+  it('CONTROL=inplace: both rules are held off before the flood\'s hidden set is taken', () => {
+    const { page, calls } = defaultsOn();
+    const n = run(page, buildInPlaceNullsTask());
+    expect(calls.slice(0, 2)).toEqual(['close false false', 'query false false']);
+    expect(calls.slice(2)).toEqual(['flood false', 'flood true', 'flood false']);
+    expect(n).toBe(1);
+  });
+});
+
+describe('doorway-cull control: AB=flood copies only what the flood hides beyond the union', () => {
+  it('takes the hidden set with the flood off, then on, and copies the difference; and leaves the flood override off for the control', () => {
+    const { page, outside, outside2 } = setup();
+    const calls: string[] = [];
+    // The union hides `outside` (the setup's punch misses it) and `outside2`; the stand-in flood hides `inside`'s mesh on top, as the real one hides a room the union keeps.
+    const insideWall = (page.__ac as { sceneManager: { scene: THREE.Scene } }).sceneManager.scene.children.find((c) => c !== outside && c !== outside2 && (c as THREE.Group).children.length === 1 && (c as THREE.Group).children[0].userData.cellGeometry) as THREE.Group;
+    const extra = insideWall.children[0] as THREE.Mesh;
+    const dbg = page.acDebug as Record<string, (b?: boolean) => unknown>;
+    const setRect = dbg.setDoorwayRectCull;
+    dbg.setDoorwayFlood = (on?: boolean) => {
+      calls.push(`flood ${on}`);
+      setRect(true);
+      if (on) { extra.visible = false; extra.userData[DOORWAY_CULLED_KEY] = 99; }
+      return {};
+    };
+    const n = run(page, buildNullDrawsTask(DOORWAY_CULLED_KEY, true));
+    expect(calls).toEqual(['flood false', 'flood true', 'flood false']);
+    expect(page.__nullDraws!.map((c) => c.geometry)).toEqual([extra.geometry]);
+    expect(n).toBe(1);
+  });
+});
+
+describe('doorway-cull control: the matched in-place control (CONTROL=inplace)', () => {
+  /** The stand-in flood hides the `inside` wall's group (an ancestor hide, as an object part group is hidden) when it is on. */
+  function inplaceSetup() {
+    const s = setup();
+    const dbg = s.page.acDebug as Record<string, (b?: boolean) => unknown>;
+    const setRect = dbg.setDoorwayRectCull;
+    const calls: string[] = [];
+    dbg.setDoorwayFlood = (on?: boolean) => { calls.push(`flood ${on}`); setRect(true); s.inside.visible = !on; return {}; };
+    return { ...s, calls };
+  }
+  it('B draws the same list as A, draw for draw, and only the flood-hidden mesh writes nothing; A is untouched', () => {
+    const { page, frame, inside, outside, calls } = inplaceSetup();
+    const n = run(page, buildInPlaceNullsTask());
+    expect(n).toBe(1);
+    expect(calls).toEqual(['flood false', 'flood true', 'flood false']); // the flood is left off, the union cull on
+    expect(inside.visible).toBe(true);
+    calls.length = 0;
+    page.__abSet!(false);
+    expect(calls).toEqual(['flood false']); // every switch re-applies the union cull with the flood off
+    const a = frame();
+    page.__abSet!(true);
+    expect(calls).toEqual(['flood false', 'flood false']);
+    const b = frame();
+    expect(b.map((d) => d.obj)).toEqual(a.map((d) => d.obj));
+    const target = inside.children[0];
+    const mine = (d: { obj: THREE.Object3D | null }) => d.obj === target;
+    expect(a.filter(mine).length).toBe(2);
+    expect(b.filter(mine).length).toBe(2);
+    expect(b.filter(mine).every((d) => !d.color && !d.depth && !d.stencil)).toBe(true);
+    expect(a.filter(mine).every((d) => d.color && d.depth)).toBe(true);
+    // Every other draw is identical in A and B (state included).
+    expect(b.filter((d) => !mine(d)).map((d) => [d.color, d.depth, d.stencil])).toEqual(a.filter((d) => !mine(d)).map((d) => [d.color, d.depth, d.stencil]));
+    expect(b.some((d) => d.obj === outside.children[0] && (!d.color || !d.depth))).toBe(false);
+    // The write flags are back after the draw.
+    for (const m of (target as THREE.Mesh).material as THREE.Material[]) expect([m.colorWrite, m.depthWrite]).toEqual([true, true]);
+  });
+  it('the undo hook puts the mesh handlers back', () => {
+    const { page, frame, inside } = inplaceSetup();
+    const target = inside.children[0];
+    const before = target.onBeforeRender;
+    run(page, buildInPlaceNullsTask());
+    expect(target.onBeforeRender).not.toBe(before);
+    page.__abSet!(true);
+    (page as unknown as { __inplaceUndo: () => void }).__inplaceUndo();
+    expect(target.onBeforeRender).toBe(before);
+    expect(frame().filter((d) => d.obj === target).every((d) => d.color && d.depth)).toBe(true);
   });
 });

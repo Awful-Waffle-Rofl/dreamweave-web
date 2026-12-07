@@ -34,8 +34,13 @@ export function failedPinLines(report: PinReport): string[] {
 }
 
 /** One entry of `window.__abLog` (doorway-cull-ab-scripts.ts abSetScript): the state a switch answered. */
+/** One rule's state as acDebug.setDoorwayFlood / setDoorClose / setDoorwayQuery report it. */
+export interface RuleState { on: boolean; override: boolean | null; dry: boolean }
+
 export interface AbLogEntry {
-  on: boolean; culled: number; casters?: number; shadowsLive?: boolean | null; active?: string | null; shadowsEffect?: boolean | null; gate?: boolean | null; strength?: number | null;
+  /** AB=defaults: the three rules' reported state at the switch (on, the override and the dry flag, each as acDebug reports it). */
+  rules?: { flood: RuleState; close: RuleState; query: RuleState };
+  on: boolean; culled: number; casters?: number; floodCulled?: number; floodGates?: number; floodFallbackGates?: number; floodRooms?: number; deadGates?: number; doorBlockedGates?: number; queryHiddenGates?: number; erasesHidden?: number; shadowsLive?: boolean | null; active?: string | null; shadowsEffect?: boolean | null; gate?: boolean | null; strength?: number | null;
 }
 
 export interface AbLogSummary {
@@ -121,4 +126,122 @@ export function summarizeShadowHalf(rows: ReadonlyArray<{ preset: string; pose: 
     exercised: yes.length, total: flagged.length, ok,
     line: `shadow half exercised in ${yes.length} of ${flagged.length} rows${yes.length ? ` (${yes.map(name).join(', ')})` : ''}${ok ? '' : ': NO row did, so this run says nothing about the shadow pass'}`,
   };
+}
+
+export interface FloodLogSummary {
+  /** The whole cull's hides (walls, furniture, object parts), the largest count on each side. */
+  culled: { a: number; b: number };
+  /** Meshes the flood hid beyond the union, the largest count on each side (A must stay 0). */
+  floodCulled: { a: number; b: number };
+  /** Gates the flood walked and those that fell back to the union, on side B. */
+  floodGates: number;
+  floodFallbackGates: number;
+  /** Switches whose state makes the toggle a no-op or the capture a different preset (empty when the run is clean). */
+  problems: string[];
+  switches: number;
+}
+
+/**
+ * What the switches of one AB=flood row say. A is the flood off, so its floodCulled must be 0; B must have hid something at a pose where the
+ * check is `mustCull` (the town view), or the toggle changed nothing and a diff of 0 proves nothing. A switch answered under a different preset means the
+ * frame-time controller shed it.
+ */
+export function summarizeFloodLog(log: readonly AbLogEntry[], preset: string, mustCull: boolean): FloodLogSummary {
+  const side = (on: boolean, f: (e: AbLogEntry) => number): number => Math.max(0, ...log.filter((e) => e.on === on).map(f));
+  const problems: string[] = [];
+  const a = side(false, (e) => e.floodCulled ?? 0), b = side(true, (e) => e.floodCulled ?? 0);
+  if (log.length === 0) problems.push('no switch was logged (the A/B never ran)');
+  if (a !== 0) problems.push(`the flood hid ${a} meshes on side A (it must be off there)`);
+  if (mustCull && !(b > 0)) problems.push(`the flood hid nothing on side B (floodCulled ${b}): the toggle changed nothing, so diff 0 proves nothing`);
+  const wrong = log.filter((e) => e.active !== undefined && e.active !== null && e.active !== preset);
+  if (wrong.length > 0) problems.push(`the active preset was ${[...new Set(wrong.map((e) => e.active))].join(',')} (not ${preset}) at ${wrong.length} of ${log.length} switches: the controller shed it`);
+  return {
+    culled: { a: side(false, (e) => e.culled), b: side(true, (e) => e.culled) },
+    floodCulled: { a, b },
+    floodGates: side(true, (e) => e.floodGates ?? 0), floodFallbackGates: side(true, (e) => e.floodFallbackGates ?? 0),
+    problems, switches: log.length,
+  };
+}
+
+
+export interface RuleLogSummary {
+  culled: { a: number; b: number };
+  /** Gates the rule(s) took out of the cull (dead gates actually applied), the largest count on each side. */
+  deadGates: { a: number; b: number };
+  doorBlockedGates: number;
+  queryHiddenGates: number;
+  erasesHidden: { a: number; b: number };
+  problems: string[];
+  switches: number;
+}
+
+/**
+ * The switch log of an AB=doorclose|doorquery|occlusion row. Side A must have no rule hiding anything (no dead gate), and when `mustCull` side B must have at least one dead
+ * gate (else the toggle changed nothing and diff 0 proves nothing). Every switch must have been answered in the row's preset (the frame-time controller sheds it otherwise).
+ */
+export function summarizeRuleLog(log: readonly AbLogEntry[], preset: string, mustCull: boolean): RuleLogSummary {
+  const side = (on: boolean, f: (e: AbLogEntry) => number): number => Math.max(0, ...log.filter((e) => e.on === on).map(f));
+  const problems: string[] = [];
+  const a = side(false, (e) => e.deadGates ?? 0), b = side(true, (e) => e.deadGates ?? 0);
+  if (log.length === 0) problems.push('no switch was logged (the A/B never ran)');
+  if (a !== 0) problems.push(`${a} gates were dead on side A (the rule must be off there)`);
+  if (mustCull && !(b > 0)) problems.push(`no gate was dead on side B (deadGates ${b}): the toggle changed nothing, so diff 0 proves nothing`);
+  const wrong = log.filter((e) => e.active !== undefined && e.active !== null && e.active !== preset);
+  if (wrong.length > 0) problems.push(`the active preset was ${[...new Set(wrong.map((e) => e.active))].join(',')} (not ${preset}) at ${wrong.length} of ${log.length} switches: the controller shed it`);
+  return {
+    culled: { a: side(false, (e) => e.culled), b: side(true, (e) => e.culled) }, deadGates: { a, b },
+    doorBlockedGates: side(true, (e) => e.doorBlockedGates ?? 0), queryHiddenGates: side(true, (e) => e.queryHiddenGates ?? 0),
+    erasesHidden: { a: side(false, (e) => e.erasesHidden ?? 0), b: side(true, (e) => e.erasesHidden ?? 0) }, problems, switches: log.length,
+  };
+}
+
+/**
+ * AB=defaults: what the switch log says about the two sides. Side B must be the shipped defaults (the flood and both rules on, NO override, not dry): a page opened with a switch off, or an override
+ * that was not released, would make the A/B compare the page with itself. Side A must have the flood and rule 1 off (override false) and rule 2 dry (its queries run, nothing hidden).
+ */
+export function summarizeDefaultsLog(log: readonly AbLogEntry[]): string[] {
+  const problems: string[] = [];
+  const rows = log.filter((e) => e.rules);
+  if (rows.length === 0) return ['no switch logged the rules state (AB=defaults needs the page hooks)'];
+  const bad = (on: boolean, ok: (r: NonNullable<AbLogEntry['rules']>) => boolean): number => rows.filter((e) => e.on === on && !ok(e.rules!)).length;
+  const bB = bad(true, (r) => r.flood.on && r.flood.override === null && !r.flood.dry && r.close.on && r.close.override === null && !r.close.dry && r.query.on && r.query.override === null && !r.query.dry);
+  if (bB > 0) problems.push(`${bB} side-B switches were not the page defaults (the flood and both rules must be on with no override and not dry; open the page with no doorway switches)`);
+  const bA = bad(false, (r) => r.flood.override === false && r.close.override === false && !r.close.on && r.query.override === true && r.query.dry);
+  if (bA > 0) problems.push(`${bA} side-A switches were not all three off (flood and rule 1 explicitly off, rule 2 dry)`);
+  return problems;
+}
+
+/** What tools/probe-doorway-defaults.ts reads from a page that was opened with no doorway switches. */
+export interface DefaultsSnapshot {
+  search: string;
+  flood: RuleState; close: RuleState; query: RuleState;
+  stats: { floodCulled: number; culled: number; deadGatesActual: number; doorBlockedGates: number; queryHiddenGates: number };
+  queries: { watchdog: boolean; issued: number; results: number; suspendedDraws: number; skippedForeign: number } | null;
+  indoorView: boolean;
+}
+
+/**
+ * The live sanity check of the default flip, as a verdict: the page URL carries no doorway switch, the flood and both rules report ON with no override and not dry, and at a town pose
+ * (`outdoors`) the flood has hidden something, and rule 2's queries have issued and been answered with the watchdog clear. Inside a dungeon the cull stands down, so only the first
+ * two are required there. The rule-1 and rule-2 hides are reported, never required (a view without a closed door or a hidden doorway has none).
+ */
+export function judgeDefaultsSnapshot(s: DefaultsSnapshot, outdoors: boolean): string[] {
+  const p: string[] = [];
+  if (/[?&](doorwayflood|doorclose|doorwayquery|doorwayflooddry|doorclosedry|doorwayquerydry|doorwayqueryproxy|doorwayquerysuspend)=/i.test(s.search)) p.push(`the page URL carries a doorway switch (${s.search}): this is not the defaults`);
+  for (const [name, r] of [['flood', s.flood], ['rule 1 (doorclose)', s.close], ['rule 2 (doorwayquery)', s.query]] as const) {
+    if (!r.on) p.push(`${name} reports off`);
+    if (r.override !== null) p.push(`${name} has an override (${String(r.override)}): it does not follow the page default`);
+    if (r.dry) p.push(`${name} is in dry mode`);
+  }
+  if (outdoors) {
+    if (s.indoorView) p.push('the indoor view is up: this is not an outdoor pose');
+    if (!(s.stats.floodCulled > 0)) p.push(`the flood hid nothing here (floodCulled ${s.stats.floodCulled})`);
+    if (!s.queries) p.push('no query manager (rule 2 is not running)');
+    else {
+      if (s.queries.watchdog) p.push('the query watchdog latched the rule off');
+      if (!(s.queries.issued > 0)) p.push('rule 2 issued no query');
+      if (!(s.queries.results > 0)) p.push('rule 2 read no query answer');
+    }
+  }
+  return p;
 }
