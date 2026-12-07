@@ -29,13 +29,21 @@ const ROOT_ID = 'dw-combat-overlay';
 const NUMBER_FONT = `'Space Grotesk', ${NAMETAG_FONT_FACE}`;
 const MISS_FONT = `'Inter', ${NAMETAG_FONT_FACE}`;
 const CT_TEXT_SHADOW = '0 2px 0 rgba(0,0,0,.85), 0 0 3px rgba(0,0,0,.8), -1px 0 rgba(0,0,0,.6), 1px 0 rgba(0,0,0,.6)';
-const fontUrl = (file: string): string => new URL(file, import.meta.url).href;
-/** One stylesheet for the whole overlay: the two self-hosted faces (see NOTICE.md) and the rule either side of a miss. */
+// Vite only bundles `new URL(<string or template literal>, import.meta.url)`: a bare identifier as the first argument is left
+// as is and 404s in a production build (a test pins this). Space Grotesk goes through the template form; Inter, which the
+// front door already ships, is an inline literal.
+const fontUrl = (file: string): string => new URL(`./fonts/${file}`, import.meta.url).href;
+const STYLE_ID = 'dw-combat-overlay-style';
+/** One stylesheet for the whole overlay, injected once into the document head: the two self-hosted faces (see NOTICE.md) and the rule either side of a miss. */
 function overlayCss(): string {
-  return `@font-face{font-family:'Space Grotesk';font-style:normal;font-weight:700;font-display:swap;src:url('${fontUrl('./fonts/space-grotesk-latin-700-normal.woff2')}') format('woff2')}
-@font-face{font-family:'Inter';font-style:normal;font-weight:100 900;font-display:swap;src:url('${fontUrl('../frontdoor/fonts/inter-latin-wght-normal.woff2')}') format('woff2')}
-#${ROOT_ID} [data-dw-miss]::before,#${ROOT_ID} [data-dw-miss]::after{content:'';display:inline-block;width:calc(24px * var(--dw-ct-s,1));height:calc(2px * var(--dw-ct-s,1));background:currentColor;vertical-align:middle;margin:0 0.5em}`;
+  const spaceGrotesk = fontUrl('space-grotesk-latin-700-normal.woff2');
+  const inter = new URL('../frontdoor/fonts/inter-latin-wght-normal.woff2', import.meta.url).href;
+  return `@font-face{font-family:'Space Grotesk';font-style:normal;font-weight:700;font-display:swap;src:url('${spaceGrotesk}') format('woff2')}
+@font-face{font-family:'Inter';font-style:normal;font-weight:100 900;font-display:swap;src:url('${inter}') format('woff2')}
+#${ROOT_ID} [data-dw-miss]::before,#${ROOT_ID} [data-dw-miss]::after{content:'';display:inline-block;width:calc(24px * var(--dw-ct-s,1) * var(--dw-ct-k,1));height:calc(2px * var(--dw-ct-s,1) * var(--dw-ct-k,1));background:currentColor;vertical-align:middle;margin:0 0.5em;box-shadow:0 2px 0 rgba(0,0,0,.85),0 0 3px rgba(0,0,0,.8)}
+#${ROOT_ID} [data-dw-miss]::after{margin-left:0.28em}`;
 }
+
 /** The player-facing gap: a number over a debuff row starts this far above the anchor the row stands on. */
 const ROW_NUMBER_LIFT_PX = 24;
 export const Z_RENORMALISE_AT = 1e6;
@@ -254,14 +262,15 @@ export class CombatOverlay {
     s.basePx = ev.small ? base * CT_SMALL_FONT_PX / CT_FONT_PX : base;
     this.setFontPx(s);
     // The face: numbers are Space Grotesk 700, misses Inter 800 uppercase with a rule either side (the data-dw-miss CSS).
-    const fw = muted ? 'miss' : 'num';
+    const fw = muted ? (ev.small ? 'miss-small' : 'miss') : 'num';
     if (s.c.fw !== fw) {
       const st = s.el.style;
       st.fontFamily = muted ? MISS_FONT : NUMBER_FONT;
       st.fontWeight = muted ? '800' : '700';
       st.textTransform = muted ? 'uppercase' : 'none';
-      st.letterSpacing = muted ? '0.22em' : 'normal';
-      if (muted) s.el.setAttribute('data-dw-miss', ''); else s.el.removeAttribute('data-dw-miss');
+      st.letterSpacing = muted ? '0.22em' : ''; // '' clears it (the 'normal' keyword is dropped by happy-dom and left the miss spacing behind)
+      if (muted) { s.el.setAttribute('data-dw-miss', ''); st.setProperty('--dw-ct-k', ev.small ? String(Math.round(CT_SMALL_FONT_PX / CT_FONT_PX * 10000) / 10000) : '1'); }
+      else { s.el.removeAttribute('data-dw-miss'); st.removeProperty('--dw-ct-k'); }
       s.c.fw = fw; this.stats.styleWrites++;
     }
     this.setZ(s, ++this.zCounter);
@@ -420,9 +429,12 @@ export class CombatOverlay {
     s.overflow = 'hidden';
     s.userSelect = 'none';
     const doc = this.host.document;
-    const css = doc.createElement('style'); // not counted in stats.elementsCreated: it is the stylesheet, not a pooled element
-    css.textContent = overlayCss();
-    r.appendChild(css);
+    if (!doc.getElementById(STYLE_ID)) { // once per document, not per root: a rebuilt root must not re-register the @font-face rules
+      const css = doc.createElement('style'); // not counted in stats.elementsCreated: it is the stylesheet, not a pooled element
+      css.id = STYLE_ID;
+      css.textContent = overlayCss();
+      (doc.head ?? doc.documentElement).appendChild(css);
+    }
     this.ctScaleWritten = NaN; // a rebuilt root has no --dw-ct-s yet
     (doc.body ?? doc.documentElement).appendChild(r);
     this.root = r;

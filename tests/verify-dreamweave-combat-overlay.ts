@@ -796,14 +796,60 @@ describe('CombatOverlay', () => {
 
   it('a viewport height change rewrites the font size once, and a still one writes nothing', () => {
     overlay.spawn(1, ev(5), 0);
-    overlay.frame(100, null, false);
+    overlay.frame(30, null, false); // inside the stamp: no rise, so only the scale-dependent writes can happen
     const n = numbers()[0];
+    expect(n.style.fontSize).toBe('33px'); // 800 px high: s clamps to 0.75
     const w0 = overlay.stats.styleWrites;
-    overlay.frame(100, null, false);
+    overlay.frame(30, null, false);
     expect(overlay.stats.styleWrites).toBe(w0);
     VIEWPORT = { ...VIEWPORT_DEFAULT, height: 1080 };
-    overlay.frame(200, null, false);
+    overlay.frame(30, null, false);
     expect(n.style.fontSize).toBe('44px');
+    expect(overlay.stats.styleWrites - w0).toBe(3); // the font size, --dw-ct-s on the root, and the transform (the taller viewport moves the anchor)
+    overlay.frame(30, null, false);
+    expect(overlay.stats.styleWrites - w0).toBe(3);
+  });
+
+  it('a pooled element reused number -> miss -> number carries no stale face', () => {
+    const face = (el: HTMLElement): string[] =>
+      [el.style.fontFamily, el.style.fontWeight, el.style.textTransform, el.style.letterSpacing, String(el.hasAttribute('data-dw-miss')), el.style.getPropertyValue('--dw-ct-k')];
+    overlay.spawn(1, ev(5), 0);
+    overlay.frame(0, null, false);
+    const el = numbers()[0];
+    const num = face(el);
+    expect(num[0]).toContain('Space Grotesk');
+    overlay.frame(1300, null, false); // expires, back to the pool
+    overlay.spawn(1, ev(0, { kind: 'evade', small: true }), 1300);
+    overlay.frame(1300, null, false);
+    expect(numbers().length).toBe(1); // the same element
+    expect(face(numbers()[0])).toEqual([expect.stringContaining('Inter'), '800', 'uppercase', '0.22em', 'true', '0.7778']);
+    overlay.frame(2600, null, false);
+    overlay.spawn(1, ev(6), 2600);
+    overlay.frame(2600, null, false);
+    expect(numbers().length).toBe(1);
+    expect(face(numbers()[0])).toEqual(num);
+  });
+
+  it('the font stylesheet is injected once into the head, and --dw-ct-s is rewritten on a rebuilt root', () => {
+    const styles = (): number => win.document.querySelectorAll('style#dw-combat-overlay-style').length;
+    win.document.getElementById('dw-combat-overlay-style')?.remove();
+    overlay.spawn(1, ev(1), 0);
+    overlay.frame(0, null, false);
+    expect(styles()).toBe(1);
+    expect(win.document.getElementById('dw-combat-overlay-style')!.parentElement).toBe(win.document.head);
+    expect(root()!.querySelector('style')).toBeNull();
+    const sheet = win.document.getElementById('dw-combat-overlay-style')!.textContent as string;
+    expect(sheet).toContain("font-family:'Space Grotesk'");
+    expect(sheet).toContain("font-family:'Inter'");
+    for (let i = 0; i < 3; i++) {
+      overlay.setToggles({ debuffIcons: false, combatText: false });
+      expect(root()).toBeNull();
+      overlay.setToggles(ON);
+      overlay.spawn(1, ev(2), 0);
+      overlay.frame(0, null, false);
+      expect(root()!.style.getPropertyValue('--dw-ct-s')).toBe('0.75'); // 800 px high, rewritten on the new root
+    }
+    expect(styles()).toBe(1);
   });
 
   it('a crit scales from its bottom edge', () => {
