@@ -29,6 +29,17 @@ export const NAV_COLOR = '#d4d4d4';
 
 export const isIndoorCell = (cell: number): boolean => (cell & 0xffff) >= 0x100;
 
+/** The nav indicator of the quest pin (player pins are 1 to 5). A route for it is carried by the GOLD quest pin, never by the gray marker. */
+export const QUEST_NAV_INDICATOR = 0;
+
+/**
+ * The waypoint the GRAY marker (world beam, radar ring) draws: nextWaypoint for a player-pin route, null for a quest route. The quest
+ * route's current leg is the gold quest pin's target instead (quests/questDirections.ts), so the gray one would only duplicate it.
+ */
+export function grayWaypoint(state: NavState): NavWaypoint | null {
+  return state.kind === 'route' && state.indicator === QUEST_NAV_INDICATOR ? null : nextWaypoint(state);
+}
+
 /** The held route's current step, or null with no route. */
 export function currentStep(state: NavState): NavStep | null {
   return state.kind === 'route' ? state.steps[state.current] ?? null : null;

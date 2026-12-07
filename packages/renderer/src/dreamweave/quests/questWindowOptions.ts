@@ -14,6 +14,7 @@ export interface QuestWindowOptionsHost {
 }
 export interface QuestsPinsWindowLike { readonly wanted: boolean; setWanted(on: boolean): void; refreshOpacity(): void }
 export interface QuestListWindowLike { refreshOpacity(): void }
+export interface PinsWindowLike { refreshOpacity(): void }
 
 export function createQuestWindowOptions(host: QuestWindowOptionsHost) {
   return {
@@ -22,9 +23,9 @@ export function createQuestWindowOptions(host: QuestWindowOptionsHost) {
     /** For the Quests & Pins window's icon-visible dep (the icon shows while the window is closed): moves the checkbox. */
     onWantedChanged: (open: boolean): void => host.questsPinsWindowChanged(open),
     /** Once both windows exist: the checkbox controls the Quests & Pins window (DreamWeave only) and a slider move repaints both. */
-    attach(qp: QuestsPinsWindowLike, list: QuestListWindowLike, dreamWeave: boolean): void {
+    attach(qp: QuestsPinsWindowLike, list: QuestListWindowLike, dreamWeave: boolean, pins?: PinsWindowLike): void {
       if (dreamWeave) host.setQuestsPinsWindowControl({ get wanted() { return qp.wanted; }, setWanted: (on) => qp.setWanted(on) });
-      host.onWindowOpacityChanged = () => { qp.refreshOpacity(); list.refreshOpacity(); };
+      host.onWindowOpacityChanged = () => { qp.refreshOpacity(); list.refreshOpacity(); pins?.refreshOpacity(); };
     },
   };
 }

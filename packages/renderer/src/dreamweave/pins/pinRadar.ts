@@ -10,7 +10,7 @@ import { QUEST_PIN_COLOR, questPinDecision } from '../quests/questPin.js';
 import type { TrackerPin } from '../quests/questTracker.js';
 import type { NavState } from '../nav/navStore.js';
 import { formatDistance } from '../nav/navStepText.js';
-import { NAV_COLOR, nextWaypoint, waypointInRealm } from '../nav/navWaypoint.js';
+import { NAV_COLOR, grayWaypoint, waypointInRealm } from '../nav/navWaypoint.js';
 
 const pool: RadarDot[] = [];
 /** Rounded metres the pooled record's label was last built for (-1: none yet). */
@@ -96,7 +96,7 @@ export function appendNavRadarDot(
   out: RadarDot[], state: NavState, viewer: { x: number; y: number; z: number },
   viewerCellId: number, playerRealm: number | null,
 ): boolean {
-  const w = nextWaypoint(state);
+  const w = grayWaypoint(state); // a quest route's ring is the gold quest dot, not a gray one
   if (!w || !waypointInRealm(w, playerRealm)) return false;
   const viewerIndoors = (viewerCellId & 0xffff) >= 0x100;
   if ((w.indoor || viewerIndoors) && (w.cell >>> 16) !== (viewerCellId >>> 16)) return false;

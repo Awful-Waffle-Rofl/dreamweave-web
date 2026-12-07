@@ -67,7 +67,7 @@ async function make(over: Partial<QuestsPinsDeps> & { ui?: QpUiState } = {}) {
   const panel = new QuestsPinsPanel(doc, doc.body, qpDeps({
     untrack: () => calls.push('untrack'), done: () => { calls.push('done'); doneSends++; return doneResult; },
     markStep: (i, id) => { stepCalls.push(`mark ${i} ${id}`); return stepResult; }, unmarkStep: (i, id) => { stepCalls.push(`unmark ${i} ${id}`); return stepResult; },
-    track: (id) => { tracked.push(id); return trackResult; }, random: () => calls.push('random'), openList: () => calls.push('list'), openUrl: (u) => urls.push(u),
+    track: (id) => { tracked.push(id); return trackResult; }, random: () => calls.push('random'), openList: () => calls.push('list'), openUrl: (u) => urls.push(u), openPins: () => calls.push('pins'),
     pinRequest: (r) => requests.push(r),
     loadUi: () => ({ ...ui }), saveUi: (s) => { ui = { ...s }; saves.push({ ...s }); },
     saveGeometry: (g) => { geoms.push(g); }, onIconVisible: (v) => icon.push(v),
@@ -347,7 +347,7 @@ describe('Quests & Pins window DOM', () => {
     expect(r.style.width).toBe('340px');
     expect(r.style.background).toContain('rgba(22, 20, 10, 0.5)');
   });
-  it('the empty state says "No quest tracked" with Random and List, and the window is still open for the indicators', async () => {
+  it('the empty state says "No quest tracked" with Random, List and Pins, and the window is still open', async () => {
     const { panel, root, calls } = await make();
     panel.update(0, 1, 0, () => input(null));
     expect(panel.isOpen).toBe(true);
@@ -355,21 +355,31 @@ describe('Quests & Pins window DOM', () => {
     expect(r.textContent).toContain('No quest tracked');
     click(btn(r, 'Random'));
     click(btn(r, 'List'));
-    expect(calls).toEqual(['random', 'list']);
-    expect(r.querySelector('.dwqp-ind')).not.toBeNull();
+    click(btn(r, 'Pins')); // the pins stay reachable with no quest tracked
+    expect(calls).toEqual(['random', 'list', 'pins']);
+    expect(r.querySelector('.dwqp-ind')).toBeNull();
   });
-  it('footer: Source wiki (http link, attribution as its tooltip), Untrack, Random, List; no wiki button without a safe link', async () => {
+  it('a window height saved while the Indicators section was in it is dropped once (the section moved out); a migrated one keeps its height', async () => {
+    const old = await make({ ui: { ...DEFAULT_QP_UI }, loadGeometry: () => ({ x: 10, y: 20, w: 400, h: 500 }) }); // heightRev 0: saved before the move
+    old.panel.update(0, 1, 0, () => input(null));
+    expect(old.geoms).toEqual([{ x: 10, y: 20, w: 400, h: undefined }]);
+    expect(old.saves.at(-1)).toMatchObject({ heightRev: 1 });
+    const kept = await make({ ui: { ...DEFAULT_QP_UI, heightRev: 1 }, loadGeometry: () => ({ x: 10, y: 20, w: 400, h: 500 }) });
+    kept.panel.update(0, 1, 0, () => input(null));
+    expect(kept.geoms).toEqual([]);
+  });
+  it('footer: Source wiki (http link, attribution as its tooltip), Untrack, Random, List, Pins; no wiki button without a safe link', async () => {
     const { panel, root, calls, urls } = await make();
     panel.update(0, 1, 0, () => questView({ attributed: true, attribution: "Source: Asheron's Call Community Wiki (CC-BY-SA)" }));
     const r = root()!;
     expect(btn(r, 'Source wiki')!.title).toBe("Source: Asheron's Call Community Wiki (CC-BY-SA)");
-    click(btn(r, 'Source wiki')); click(btn(r, 'Untrack')); click(btn(r, 'Random')); click(btn(r, 'List'));
+    click(btn(r, 'Source wiki')); click(btn(r, 'Untrack')); click(btn(r, 'Random')); click(btn(r, 'List')); click(btn(r, 'Pins'));
     expect(urls).toEqual(['https://wiki.example/Mite_Maze']);
-    expect(calls).toEqual(['untrack', 'random', 'list']);
+    expect(calls).toEqual(['untrack', 'random', 'list', 'pins']);
     panel.update(0, 2, 0, () => questView({ wikiUrl: 'javascript:alert(1)' }));
     expect(btn(root()!, 'Source wiki')).toBeNull();
     const labels = [...root()!.querySelectorAll('.dwqp-buttons button')].map((b) => b.textContent);
-    expect(labels).toEqual(['Untrack', 'Random', 'List']);
+    expect(labels).toEqual(['Untrack', 'Random', 'List', 'Pins']);
   });
   it('Source wiki without an attribution has a plain tooltip; a credit with no link rides a bare "Source" label', async () => {
     const { panel, root } = await make();
@@ -387,13 +397,13 @@ describe('Quests & Pins window DOM', () => {
     panel.update(0, 2, 0, () => questView({ cooldown: true, availableAtUnix: SERVER_NOW - 5 }));
     expect([root()!.querySelector('.dwqp-cooldown')!.textContent, root()!.querySelector('.dwqp-cooldown')!.getAttribute('title')]).toEqual(['now', 'Available now']);
   });
-  it('Exclusive badge keeps its tooltip; Pin here and Clear all are not in the window', async () => {
+  it('Exclusive badge keeps its tooltip; Pin here, Clear all and Pin target are not in the quest window (they moved to the Pins window)', async () => {
     const { panel, root } = await make();
     panel.update(0, 1, 0, () => questView({ exclusive: true }));
     expect(root()!.querySelector('.dwqp-badge')!.getAttribute('title')).toBe('This quest is exclusive to DreamWeave.');
     expect(btn(root()!, 'Pin here')).toBeNull();
     expect(btn(root()!, 'Clear all')).toBeNull();
-    expect(btn(root()!, 'Pin target')).not.toBeNull();
+    expect(btn(root()!, 'Pin target')).toBeNull();
   });
 
   // ---- header
@@ -538,144 +548,14 @@ describe('Quests & Pins window DOM', () => {
     panel.update(0, 1, 0, () => questView());
     expect(calls).toBe(2);
   });
-  it('Disabled drops the quest part but keeps the window and the indicators', async () => {
-    const { panel, root } = await make({ isDisabled: () => true });
+  it('Disabled drops the quest part but keeps the window and its Pins button', async () => {
+    const { panel, root } = await make({ isDisabled: () => true, openPins: () => {} });
     panel.update(0, 1, 0, () => input(tstate({}, [step()]), [pinEntry()]));
     expect(root()!.querySelector('.dwqp-qhead')).toBeNull();
-    expect(root()!.querySelector('.dwqp-buttons')).toBeNull();
-    expect(root()!.querySelectorAll('.dwqp-ind-row')).toHaveLength(1);
+    expect([...root()!.querySelectorAll('.dwqp-buttons button')].map((b) => b.textContent)).toEqual(['Pins']);
+    expect(root()!.querySelector('.dwqp-ind-row')).toBeNull();
   });
 
-  // ---- indicators
-
-  const PINS = [pinEntry({ slot: 1, label: '<img src=x onerror=alert(1)>' }), pinEntry({ slot: 2, flags: PinFlag.Quest, label: 'Quest' }), pinEntry({ slot: 3, flags: PinFlag.Hidden, label: 'Far' })];
-  const withPins = (q: Partial<TrackerQuest> = {}) => input(tstate(q, [step({ state: 'current' })], { mode: 'beam', gated: false, routeWaypoint: false, otherRealm: false, cellId: 1, x: 1, y: 1, z: 1, realmId: 0, label: 'Greeter', place: '' }), PINS);
-
-  it('the Indicators header counts shown/total; rows are the quest pin then each used slot, labels as text only', async () => {
-    const { panel, root } = await make();
-    panel.update(0, 1, 0, () => withPins());
-    const r = root()!;
-    expect(r.querySelector('.dwqp-ind-title')!.textContent).toBe('Indicators 3/4');
-    expect((r.querySelector('.dwqp-ind-toggle') as HTMLElement).getAttribute('aria-label')).toBe('Indicators 3/4 shown');
-    const rows = [...r.querySelectorAll('.dwqp-ind-row')];
-    expect(rows).toHaveLength(4);
-    expect(rows[0].querySelector('.dwqp-label')!.textContent).toBe('Quest: Mite Maze');
-    expect(rows[0].querySelector('.dwqp-where')!.textContent).toBe('Pin: Greeter');
-    expect((rows[0].querySelector('.dwqp-swatch') as HTMLElement).classList.contains('dwqp-sq')).toBe(true);
-    expect(r.querySelector('img')).toBeNull();
-    expect(rows[1].querySelector('.dwqp-label')!.textContent).toBe('<img src=x onerror=alert(1)>');
-    expect(rows[2].querySelector('.dwqp-clear')).toBeNull(); // quest-flag pin: eye and lock only
-    expect(rows[2].querySelector('.dwqp-lock')).not.toBeNull();
-    expect(rows[2].querySelector('.dwqp-eye')).not.toBeNull();
-    expect(rows[3].classList.contains('dwqp-hiddenpin')).toBe(true);
-  });
-  it('eyes send Hide or Unhide for a player pin and flip the saved choice for the quest pin; clear sends Clear', async () => {
-    const saved: boolean[] = [];
-    const { panel, root, requests } = await make({ savePinHidden: (h) => { saved.push(h); } });
-    panel.update(0, 1, 0, () => withPins());
-    const rows = () => [...root()!.querySelectorAll('.dwqp-ind-row')];
-    click(rows()[0].querySelector('.dwqp-eye'));
-    click(rows()[1].querySelector('.dwqp-eye'));
-    click(rows()[2].querySelector('.dwqp-eye'));
-    click(rows()[3].querySelector('.dwqp-eye'));
-    click(rows()[1].querySelector('.dwqp-clear'));
-    expect(saved).toEqual([true]);
-    expect(requests).toEqual([
-      { op: PinOp.Hide, slot: 1 }, { op: PinOp.Hide, slot: 2 }, { op: PinOp.Unhide, slot: 3 }, { op: PinOp.Clear, slot: 1 },
-    ]);
-    expect(rows()[0].classList.contains('dwqp-hiddenpin')).toBe(true);
-  });
-  it('Hide all hides the quest pin and every shown player pin; Show all the reverse; Pin target sends SetTarget', async () => {
-    const saved: boolean[] = [];
-    const { panel, root, requests } = await make({ savePinHidden: (h) => { saved.push(h); }, selectedGuid: () => 0x50000001 });
-    panel.update(0, 1, 0, () => withPins());
-    expect(btn(root()!, 'Hide all')).toBeNull(); // one pin is hidden already, so the button offers Show all
-    click(btn(root()!, 'Show all'));
-    expect(requests).toEqual([{ op: PinOp.Unhide, slot: 3 }]);
-    requests.length = 0;
-    const all = input(tstate({}, [step({ state: 'current' })], { mode: 'beam', gated: false, routeWaypoint: false, otherRealm: false, cellId: 1, x: 1, y: 1, z: 1, realmId: 0, label: 'Greeter', place: '' }), [PINS[0], PINS[1]]);
-    panel.update(10, 2, 0, () => all);
-    click(btn(root()!, 'Hide all'));
-    expect(saved).toEqual([true]);
-    expect(requests).toEqual([{ op: PinOp.Hide, slot: 1 }, { op: PinOp.Hide, slot: 2 }]);
-    click(btn(root()!, 'Pin target'));
-    expect(requests.at(-1)).toEqual({ op: PinOp.SetTarget, targetGuid: 0x50000001 });
-  });
-  it('pins off: the section says so and Pin target is disabled; the quest row remains', async () => {
-    const { panel, root } = await make();
-    panel.update(0, 1, 0, () => input(tstate({}, [step({ state: 'current' })]), [], false));
-    expect(root()!.querySelector('.dwqp-pins-off')!.textContent).toBe('Pins are turned off.');
-    expect((btn(root()!, 'Pin target') as HTMLButtonElement).disabled).toBe(true);
-    expect(root()!.querySelectorAll('.dwqp-ind-row')).toHaveLength(1);
-  });
-  it('the Indicators section folds and the choice is saved', async () => {
-    const { panel, root, saves } = await make();
-    panel.update(0, 1, 0, () => withPins());
-    click(root()!.querySelector('.dwqp-ind-toggle'));
-    expect(root()!.querySelectorAll('.dwqp-ind-row')).toHaveLength(0);
-    expect(root()!.querySelector('.dwqp-ind-title')!.textContent).toBe('Indicators 3/4');
-    expect(saves.at(-1)).toMatchObject({ indicatorsOpen: false });
-  });
-  it('rename is inline: Enter sends, Escape cancels, a quest-flag pin is not renamable', async () => {
-    const { doc, panel, root, requests } = await make();
-    panel.update(0, 1, 0, () => withPins());
-    const W = doc.defaultView as any;
-    const row = (i: number) => root()!.querySelectorAll('.dwqp-ind-row')[i] as HTMLElement;
-    click(row(2).querySelector('.dwqp-label'));
-    expect(root()!.querySelector('input.dwqp-rename')).toBeNull();
-    click(row(1).querySelector('.dwqp-label'));
-    let field = root()!.querySelector('input.dwqp-rename') as HTMLInputElement;
-    field.value = 'Home';
-    field.dispatchEvent(new W.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
-    expect(requests).toEqual([{ op: PinOp.Rename, slot: 1, label: 'Home' }]);
-    requests.length = 0;
-    click(row(1).querySelector('.dwqp-label'));
-    field = root()!.querySelector('input.dwqp-rename') as HTMLInputElement;
-    field.value = 'Nope';
-    field.dispatchEvent(new W.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
-    expect(requests).toEqual([]);
-    expect(root()!.querySelector('input.dwqp-rename')).toBeNull();
-  });
-  it('a press on a control during a rename keeps focus in the field, and the click lands on the same node', async () => {
-    const { doc, panel, root, requests } = await make();
-    panel.update(0, 1, 0, () => withPins());
-    const W = doc.defaultView as any;
-    for (const pick of [
-      () => root()!.querySelectorAll('.dwqp-ind-row')[1].querySelector('.dwqp-eye') as HTMLElement,
-      () => root()!.querySelectorAll('.dwqp-ind-row')[1].querySelector('.dwqp-clear') as HTMLElement,
-    ]) {
-      requests.length = 0;
-      click(root()!.querySelectorAll('.dwqp-ind-row')[1].querySelector('.dwqp-label'));
-      const field = root()!.querySelector('input.dwqp-rename') as HTMLInputElement;
-      const node = pick();
-      const down = new W.MouseEvent('mousedown', { bubbles: true, cancelable: true });
-      node.dispatchEvent(down);
-      expect(down.defaultPrevented).toBe(true); // a real browser then never blurs the field
-      expect(doc.activeElement).toBe(field);
-      node.dispatchEvent(new W.MouseEvent('click', { bubbles: true, cancelable: true }));
-      expect(requests).toHaveLength(1);
-      expect(node.isConnected).toBe(true);
-      expect(root()!.querySelector('input.dwqp-rename')).toBeNull(); // the rename was cancelled
-    }
-  });
-  it('nothing redraws under a rename in progress, and the window redraws once it ends', async () => {
-    const { panel, root } = await make();
-    panel.update(0, 1, 0, () => withPins());
-    click(root()!.querySelectorAll('.dwqp-ind-row')[1].querySelector('.dwqp-label'));
-    const field = root()!.querySelector('input.dwqp-rename');
-    panel.update(2000, 2, 1, () => questView({ title: 'Changed' }));
-    expect(root()!.querySelector('input.dwqp-rename')).toBe(field);
-  });
-  it('closing the window during a rename is clean', async () => {
-    const { panel, root } = await make();
-    panel.update(0, 1, 0, () => withPins());
-    click(root()!.querySelectorAll('.dwqp-ind-row')[1].querySelector('.dwqp-label'));
-    click(root()!.querySelector('.dwqp-x'));
-    expect(panel.isOpen).toBe(false);
-    panel.reopen();
-    panel.update(10, 2, 0, () => withPins());
-    expect(root()!.querySelector('input.dwqp-rename')).toBeNull();
-  });
   it('update builds on a new revision or pin version, or after 1000 ms, and a pin version change alone redraws', async () => {
     const { panel } = await make();
     let builds = 0;
@@ -891,31 +771,6 @@ describe('Quests & Pins window DOM', () => {
     panel.update(5000, 2, 0, () => questView()); // the notice times out
     expect(toast()!.textContent).not.toContain('Busy');
   });
-  it('keyboard focus survives a redraw: the same control is focused again after the pin rows change', async () => {
-    const { doc, panel, root } = await make();
-    panel.update(0, 1, 0, () => input(null, [pinEntry({ slot: 2, label: 'Camp' })]));
-    const eye = () => root()!.querySelector('.dwqp-ind-row[data-slot="2"] .dwqp-eye') as HTMLElement;
-    eye().focus();
-    expect(doc.activeElement).toBe(eye());
-    panel.update(2000, 1, 1, () => input(null, [pinEntry({ slot: 2, label: 'Camp', x: 900 })]));
-    expect(doc.activeElement).toBe(eye());
-  });
-  it('Clear all sits in the Indicators header only with player pins, asks first, and sends op 8 on Yes', async () => {
-    const { panel, root, requests } = await make();
-    panel.update(0, 1, 0, () => input(null, []));
-    expect(btn(root()!, 'Clear all')).toBeNull();
-    panel.update(1, 2, 1, () => input(null, [pinEntry({ slot: 1 }), pinEntry({ slot: 2 })]));
-    click(btn(root()!, 'Clear all'));
-    expect(requests).toEqual([]);
-    expect(root()!.textContent).toContain('Clear all pins?');
-    click(btn(root()!, 'No'));
-    expect(requests).toEqual([]);
-    expect(btn(root()!, 'Clear all')).not.toBeNull();
-    click(btn(root()!, 'Clear all'));
-    click(btn(root()!, 'Yes'));
-    expect(requests).toEqual([{ op: PinOp.ClearAllPlayer }]);
-    expect(root()!.textContent).not.toContain('Clear all pins?');
-  });
   it('the toast stays off the window: centred in the space right of it when top centre would overlap', async () => {
     const { doc, panel, root, toast } = await make();
     const W = doc.defaultView as any;
@@ -936,18 +791,6 @@ describe('Quests & Pins window DOM', () => {
       if (ow) Object.defineProperty(proto, 'offsetWidth', ow); else delete proto.offsetWidth;
       if (oh) Object.defineProperty(proto, 'offsetHeight', oh); else delete proto.offsetHeight;
     }
-  });
-  it('a saved hidden quest-pin choice renders the quest row hidden at construction', async () => {
-    const { panel, root } = await make({ loadPinHidden: () => true });
-    panel.update(0, 1, 0, () => questView({}, [step({ state: 'current', text: 'Find the lever' })], qpinFor()));
-    const row = root()!.querySelector('.dwqp-questrow')!;
-    expect(row.classList.contains('dwqp-hiddenpin')).toBe(true);
-    expect((row.querySelector('.dwqp-eye') as HTMLElement).getAttribute('aria-pressed')).toBe('true');
-  });
-  it('an unreachable quest pin row carries the unreachable class', async () => {
-    const { panel, root } = await make();
-    panel.update(0, 1, 0, () => questView({}, [step({ state: 'current', text: 'Find the lever' })], qpinFor('unreachable')));
-    expect(root()!.querySelector('.dwqp-questrow .dwqp-where')!.classList.contains('dwqp-unreachable')).toBe(true);
   });
   it('dragging the title bar goes through the snap hooks: moves, one drop, and the dropped spot is saved', async () => {
     const calls: string[] = [];

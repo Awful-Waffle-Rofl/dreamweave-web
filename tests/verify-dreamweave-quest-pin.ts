@@ -23,6 +23,7 @@ import type { RadarDot } from '../packages/renderer/src/ui/RadarBlips.js';
 import { pinWorldGate, type PinWorldGateInput } from '../packages/renderer/src/dreamweave/pins/pinViewer.js';
 import { buildTrackerView } from '../packages/renderer/src/dreamweave/quests/questTrackerPanelModel.js';
 import { QUESTS_PINS_ROOT_ID, QuestsPinsPanel } from '../packages/renderer/src/dreamweave/quests/QuestsPinsPanel.js';
+import { PINS_WINDOW_ROOT_ID, PinsWindow } from '../packages/renderer/src/dreamweave/pins/PinsWindow.js';
 import { DEFAULT_QP_UI } from '../packages/renderer/src/dreamweave/quests/questsPinsModel.js';
 import { qpDeps } from './_harness/questsPins.js';
 import { QuestMarkerOverlay } from '../packages/renderer/src/dreamweave/quests/QuestMarkerOverlay.js';
@@ -290,23 +291,28 @@ describe('quest pin on the map', () => {
   });
 });
 
-describe('Pin show/hide toggle in the Quests & Pins window', () => {
+describe('Pin show/hide toggle (the quest row of the Pins window; the choice lives with the Quests & Pins window)', () => {
   async function make(initialHidden = false) {
     const win = await loadDomWindow();
     const doc: Document = win.document;
     let hidden = initialHidden;
     const saved: boolean[] = [];
     const panel = new QuestsPinsPanel(doc, doc.body, qpDeps({ loadPinHidden: () => hidden, savePinHidden: (h) => { hidden = h; saved.push(h); } }));
+    const pins = new PinsWindow(doc, doc.body, {
+      pinRequest: () => {}, selectedGuid: () => 0, say: () => {},
+      questPinHidden: () => panel.pinHidden, setQuestPinHidden: (h) => panel.setPinHidden(h),
+      loadOpen: () => true, saveOpen: () => {}, loadPosition: () => null, savePosition: () => {},
+    });
     const input = (state: TrackerState | null) => ({ tracker: buildTrackerView(state, false, 0), pins: { rows: [], enabled: true } });
-    return { doc, panel, saved, input };
+    return { doc, panel, pins, saved, input };
   }
-  const root = (doc: Document) => doc.getElementById(QUESTS_PINS_ROOT_ID)!;
+  const root = (doc: Document) => doc.getElementById(PINS_WINDOW_ROOT_ID)!;
   const questRow = (doc: Document) => root(doc).querySelector('.dwqp-questrow') as HTMLElement | null;
   const toggle = (doc: Document) => questRow(doc)?.querySelector('.dwqp-eye') as HTMLElement | null;
 
   it('toggles, persists and bumps the revision; the choice is read per session', async () => {
-    const { doc, panel, saved, input } = await make();
-    panel.update(0, 1, 0, () => input(tstate(qpin())));
+    const { doc, panel, pins, saved, input } = await make();
+    pins.update(0, 1, 0, () => input(tstate(qpin())));
     expect(toggle(doc)!.title).toBe('Hide the quest pin in the world, radar and map');
     expect(panel.pinHidden).toBe(false);
     toggle(doc)!.click();
@@ -320,25 +326,26 @@ describe('Pin show/hide toggle in the Quests & Pins window', () => {
     expect(effectiveQuestPin(tstate(qpin()), false, panel.pinHidden)).not.toBeNull();
   });
   it('starts from the saved choice and shows the unreachable line; no pin means "No marker for this step" and no eye', async () => {
-    const { doc, panel, input } = await make(true);
-    panel.update(0, 1, 0, () => input(tstate(qpin({ mode: 'unreachable', label: '' }))));
+    const { doc, panel, pins, input } = await make(true);
+    pins.update(0, 1, 0, () => input(tstate(qpin({ mode: 'unreachable', label: '' }))));
     expect(panel.pinHidden).toBe(true);
     expect(questRow(doc)!.querySelector('.dwqp-where')!.textContent).toBe('Not reachable from here');
-    panel.update(0, 3, 0, () => input(tstate(qpin({ mode: 'unreachable', label: 'Use a portal gem or recall' }))));
+    pins.update(0, 3, 0, () => input(tstate(qpin({ mode: 'unreachable', label: 'Use a portal gem or recall' }))));
     const t = questRow(doc)!.querySelector('.dwqp-where') as HTMLElement;
     expect(t.textContent).toBe('Use a portal gem or recall');
     expect(t.title).toBe('Use a portal gem or recall');
+    expect(t.classList.contains('dwqp-unreachable')).toBe(true);
     expect(toggle(doc)!.title).toBe('Show the quest pin in the world, radar and map');
-    panel.update(0, 2, 0, () => input(tstate(null)));
+    pins.update(0, 2, 0, () => input(tstate(null)));
     expect(toggle(doc)).toBeNull();
     expect(questRow(doc)!.querySelector('.dwqp-where')!.textContent).toBe('No marker for this step');
   });
   it('the main button row keeps its own row and never carries the pin toggle', async () => {
     const { doc, panel, input } = await make();
     panel.update(0, 1, 0, () => input(tstate(qpin(), { wikiUrl: 'https://w.example/x' })));
-    const rows = root(doc).querySelectorAll('.dwqp-buttons');
+    const rows = doc.getElementById(QUESTS_PINS_ROOT_ID)!.querySelectorAll('.dwqp-buttons');
     expect(rows).toHaveLength(1);
-    expect([...rows[0]!.querySelectorAll('button')].map((b) => b.textContent)).toEqual(['Source wiki', 'Untrack', 'Random', 'List']);
+    expect([...rows[0]!.querySelectorAll('button')].map((b) => b.textContent)).toEqual(['Source wiki', 'Untrack', 'Random', 'List', 'Pins']);
     expect(rows[0]!.querySelector('.dwqp-eye')).toBeNull();
   });
 });

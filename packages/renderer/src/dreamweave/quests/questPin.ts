@@ -111,6 +111,8 @@ export interface QuestPinWatchDeps {
   store: { readonly tracker: TrackerState | null; readonly disabled: boolean };
   /** The tracker panel: its `pinHidden` getter loads the saved UI state, which needs the character's scope, so it is not touched without a tracker. */
   panel: { readonly pinHidden: boolean };
+  /** Directions (questDirections.ts): while on, the pin it returns is the current leg's waypoint instead of the step's target. */
+  directions?: { pinFor(base: TrackerPin | null, questId: string, stepIndex: number): TrackerPin | null };
 }
 
 /**
@@ -125,10 +127,28 @@ export class QuestPinWatch {
 
   get(): TrackerPin | null {
     const t = this.deps.store.tracker;
-    const pin = this.deps.isDreamWeave() && t ? effectiveQuestPin(t, this.deps.store.disabled, this.deps.panel.pinHidden) : null;
+    const base = this.deps.isDreamWeave() && t ? effectiveQuestPin(t, this.deps.store.disabled, this.deps.panel.pinHidden) : null;
+    // The directions see the tracked quest and its current step on every call, even with no pin to show, so a step change always ends them.
+    const dir = this.deps.directions;
+    const tracked = !!t && !this.deps.store.disabled && t.quest.hasQuest;
+    const pin = dir ? dir.pinFor(base, tracked ? t.quest.questId : '', tracked ? currentStepIndexOfState(t) : -1) : base;
     if (pin !== this.last) { this.last = pin; this.version++; }
     return pin;
   }
+}
+
+/**
+ * The index of the step the quest pin belongs to (the current step), or -1: the server marks one current; else the quest block's index
+ * (a step it left Todo); else, in an unfinished quest, the first step not done. The same rule buildTrackerView + buildStepsView apply, so the
+ * panel's Directions button and the pin watch name the same step.
+ */
+export function currentStepIndexOfState(state: TrackerState | null): number {
+  if (!state || !state.quest.hasQuest) return -1;
+  const q = state.quest;
+  const steps = state.steps;
+  const cur = steps.findIndex((s, i) => s.state === 'current' || (s.state === 'todo' && q.currentStep === i && !q.complete));
+  if (cur >= 0) return cur;
+  return q.complete ? -1 : steps.findIndex((s) => s.state === 'todo');
 }
 
 /** The wcid of the current step's NPC, or null when that step has no Npc flag (or no current step). A Hidden step carries none. */

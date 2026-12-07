@@ -8,7 +8,7 @@ import { SnapController, type SnapControllerDeps } from '../packages/renderer/sr
 import {
   QUESTS_PINS_WINDOW_ID, SNAPPABLE_WINDOW_IDS, defaultLayout, parseUiLayout, resolveLayout, serializeUiLayout, type Rect,
 } from '../packages/renderer/src/dreamweave/ui/snap/snapModel.ts';
-import { QUEST_LOG_WINDOW_ID, QUEST_TRACKER_WINDOW_ID } from '../packages/renderer/src/ui/FloatyWindowModel.js';
+import { PINS_WINDOW_ID, QUEST_LOG_WINDOW_ID, QUEST_TRACKER_WINDOW_ID } from '../packages/renderer/src/ui/FloatyWindowModel.js';
 
 const S = { w: 1024, h: 768 };
 const CHAT: Rect = { x: 0, y: 568, w: 410, h: 200 };
@@ -35,6 +35,37 @@ function make(rects: Record<number, Rect>, fallbacks: Record<number, { x: number
   };
   return { c: new SnapController(deps), saves, applied, flag };
 }
+
+describe('window 23 (Pins) default dock', () => {
+  const PINS: Rect = { x: 500, y: 400, w: 320, h: 120 };
+  it('23 is snappable and the default layout docks it directly under 21, left-aligned', () => {
+    expect(SNAPPABLE_WINDOW_IDS).toContain(PINS_WINDOW_ID);
+    expect(PINS_WINDOW_ID).toBe(23);
+    expect(defaultLayout().windows.get(23)).toEqual({ to: 21, edge: 'bottom', align: 'left' });
+    const sizes = new Map([[21, { w: 340, h: 200 }], [23, { w: 320, h: 120 }]]);
+    const pos = resolveLayout(defaultLayout(), sizes, new Map(), S);
+    expect(pos.get(21)).toEqual({ x: 8, y: 84 });
+    expect(pos.get(23)).toEqual({ x: 8, y: 284 }); // directly under window 21: its top is 21's bottom
+  });
+  it('a taller window 21 pushes 23 down with it', () => {
+    const sizes = new Map([[21, { w: 340, h: 260 }], [23, { w: 320, h: 120 }]]);
+    expect(resolveLayout(defaultLayout(), sizes, new Map(), S).get(23)).toEqual({ x: 8, y: 344 });
+  });
+  it('a saved layout from before window 23 docks it under 21 when it loads, saved once; 23 keeps its dock when 21 is closed (not on screen)', () => {
+    const t = make({ 8: CHAT, 21: QP, 23: PINS });
+    t.c.onLayoutLoaded(OLD_LAYOUT);
+    expect(t.c.placeFor(23, 320, 120)).toEqual({ x: 8, y: 264 }); // 21 takes its own late default (8,84), 340x180: 23 sits at its bottom edge, left edges aligned
+    expect(parseUiLayout(t.saves[0])!.windows.get(23)).toEqual({ to: 21, edge: 'bottom', align: 'left' });
+    const closed = make({ 8: CHAT, 23: PINS });
+    closed.c.onLayoutLoaded(OLD_LAYOUT);
+    expect(closed.c.placeFor(23, 320, 120)).toBeNull(); // no leader on screen and no stored place: the window keeps its own fallback
+  });
+  it('a player who already placed 23 (a stored position) keeps it: no late default', () => {
+    const t = make({ 8: CHAT, 21: QP, 23: PINS }, { 23: { x: 40, y: 50 } });
+    t.c.onLayoutLoaded(OLD_LAYOUT);
+    expect(parseUiLayout(t.saves[0] ?? '{"v":1,"windows":{}}')!.windows.has(23)).toBe(false);
+  });
+});
 
 describe('window 21 default dock', () => {
   it('21 and 22 are snappable, and the default layout pins 21 to the top-left, 84px down (12px under the HUD icon row)', () => {
@@ -205,12 +236,13 @@ describe('GameUI takes the two standalone panels into the snap set', () => {
     expect([el.style.left, el.style.top, el.style.bottom]).toEqual(['0px', '388px', '']);
     expect(H.ui.storedWindowPosition(21)).toEqual({ x: 0, y: 388 });
   });
-  it('windows 21 and 22 keep their geometry in local storage only: nothing is written to the server PlayerModule blob', () => {
+  it('windows 21, 22 and 23 keep their geometry in local storage only: nothing is written to the server PlayerModule blob', () => {
     let dirty = 0;
     const d = H.ui.markChatOptionsDirty.bind(H.ui);
     H.ui.markChatOptionsDirty = () => { dirty++; d(); };
     H.ui.persistFloatyWindowGeometry(21, { x: 5, y: 6, w: 340, h: 180 });
     H.ui.persistFloatyWindowGeometry(22, { x: 7, y: 8 });
+    H.ui.persistFloatyWindowGeometry(23, { x: 9, y: 10 }); // the Pins window
     expect(dirty).toBe(0);
     expect(H.ui.serverChatOptions?.chatWindows.has(21) ?? false).toBe(false);
     expect(H.ui.storedWindowPosition(21)).toEqual({ x: 5, y: 6 }); // still remembered, locally

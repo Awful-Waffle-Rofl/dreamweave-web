@@ -230,6 +230,16 @@ describe('UI Options: Quests & Pins checkbox and Window opacity labels', () => {
     return { win, doc, panel, listRefreshes, isOpen: () => doc.getElementById(QUESTS_PINS_ROOT_ID) !== null };
   }
 
+  it('a slider move repaints the Pins window too (attach takes it as the fourth window)', async () => {
+    dw();
+    const wiring = createQuestWindowOptions(H.ui);
+    const calls: string[] = [];
+    const win = await loadDomWindow();
+    const panel = new QuestsPinsPanel(win.document, win.document.body, qpDeps({ windowOpacity: wiring.windowOpacity }));
+    wiring.attach(panel, { refreshOpacity: () => { calls.push('list'); } }, true, { refreshOpacity: () => { calls.push('pins'); } });
+    H.ui.onWindowOpacityChanged!();
+    expect(calls).toEqual(['list', 'pins']);
+  });
   it('DreamWeave: a "Show Quests & Pins window" row with a muted (Ctrl+K) hint, ticked while the window is open', async () => {
     dw();
     await wired();

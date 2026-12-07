@@ -27,7 +27,7 @@ describe('snapModel', () => {
     expect([...parseUiLayout('{"v":1,"windows":{"2":{"edge":"x"},"8":{"h":"left","dx":0}}}')!.windows.keys()]).toEqual([8]);
   });
   it('serializes the default layout', () => {
-    expect(serializeUiLayout(defaultLayout())).toBe('{"v":1,"windows":{"8":{"h":"left","v":"bottom","dx":0,"dy":0},"9":{"to":"10","edge":"top","align":"right"},"10":{"h":"right","v":"bottom","dx":0,"dy":0},"12":{"h":"left","v":"top","dx":0,"dy":0},"14":{"h":"right","v":"top","dx":0,"dy":0},"21":{"h":"left","v":"top","dx":8,"dy":84}}}');
+    expect(serializeUiLayout(defaultLayout())).toBe('{"v":1,"windows":{"8":{"h":"left","v":"bottom","dx":0,"dy":0},"9":{"to":"10","edge":"top","align":"right"},"10":{"h":"right","v":"bottom","dx":0,"dy":0},"12":{"h":"left","v":"top","dx":0,"dy":0},"14":{"h":"right","v":"top","dx":0,"dy":0},"21":{"h":"left","v":"top","dx":8,"dy":84},"23":{"to":"21","edge":"bottom","align":"left"}}}');
   });
   it('resolves the default layout: panels sit on the toolbar, radar top-right, chat bottom-left', () => {
     const sz = new Map([[8, { w: 410, h: 100 }], [9, { w: 310, h: 372 }], [10, { w: TOOLBAR_WIDTH, h: 100 }], [12, { w: 150, h: 30 }], [14, { w: TOOLBAR_WIDTH, h: TOOLBAR_WIDTH }]]);

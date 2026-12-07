@@ -10,6 +10,7 @@
  *  - `nav-jump`: a dotted arc from the step's place to where a portal, NPC teleport, recall or gem lands.
  *
  * Nothing is drawn at or to a dungeon or building end (an indoor cell, or a jump that lands indoors): the map has no place for it.
+ * `dots` false (a quest route, whose waypoint is the gold quest pin) leaves out the hollow gray circles; the legs and jumps stay.
  * Steps before the current one are done and not drawn. A step in another realm than `playerRealm` (null: unknown) is skipped.
  */
 import { gidToLcoord, getOutsideLcoord } from '../../ui/MapMarkers.js';
@@ -34,7 +35,7 @@ export function navStartCell(surfaceCellId: number, indoors: boolean): Cell | nu
   return l ? houseToMapHouse(l.x, l.y) : null;
 }
 
-export function navMapPins(state: NavState, start: Cell | null, playerRealm: number | null): MapPin[] {
+export function navMapPins(state: NavState, start: Cell | null, playerRealm: number | null, dots = true): MapPin[] {
   const out: MapPin[] = [];
   if (state.kind !== 'route') return out;
   const steps = state.steps;
@@ -51,7 +52,7 @@ export function navMapPins(state: NavState, start: Cell | null, playerRealm: num
     const noWaypoint = (s.flags & NavStepFlag.NoWaypoint) !== 0;
     if (at && !noWaypoint) {
       if (from) out.push({ cell: from, color: NAV_COLOR, label: '', kind: 'nav-walk', to: at });
-      out.push({ cell: at, color: NAV_COLOR, label: '', kind: 'nav' });
+      if (dots) out.push({ cell: at, color: NAV_COLOR, label: '', kind: 'nav' });
     }
     let landed: Cell | null = null;
     if (s.kind !== NavStepKind.Walk && s.toCell !== 0 && (s.flags & NavStepFlag.ToIndoor) === 0) {

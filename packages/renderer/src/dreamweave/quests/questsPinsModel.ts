@@ -65,11 +65,16 @@ export function clampQpSize(w: number, h: number, viewportW: number, viewportH: 
 
 /**
  * The player's saved window choices. `closed`: the player closed the window (the HUD icon reopens it). `collapsed`: title bar only.
- * `indicatorsOpen`: the Indicators section is unfolded. `stepsFor`: the quest id whose full step list the player expanded ('' none),
- * so the list folds back to compact on its own when the tracked quest changes.
+ * `stepsFor`: the quest id whose full step list the player expanded ('' none), so the list folds back to compact on its own when the
+ * tracked quest changes. `heightRev`: the window layout revision the saved height was made under (see QP_HEIGHT_REV).
  */
-export interface QpUiState { closed: boolean; collapsed: boolean; indicatorsOpen: boolean; stepsFor: string }
-export const DEFAULT_QP_UI: QpUiState = { closed: false, collapsed: false, indicatorsOpen: true, stepsFor: '' };
+export interface QpUiState { closed: boolean; collapsed: boolean; stepsFor: string; heightRev: number }
+export const DEFAULT_QP_UI: QpUiState = { closed: false, collapsed: false, stepsFor: '', heightRev: 0 };
+/**
+ * The window lost its Indicators section (they moved to the Pins window), so a height the player saved while it was there is stale blank
+ * space. A state below this revision drops its saved height once, then records this revision.
+ */
+export const QP_HEIGHT_REV = 1;
 
 /** Reads a saved choice defensively: anything of the wrong type falls back to the default. */
 export function parseQpUi(raw: string | null | undefined): QpUiState {
@@ -79,8 +84,8 @@ export function parseQpUi(raw: string | null | undefined): QpUiState {
     return {
       closed: o.closed === true,
       collapsed: o.collapsed === true,
-      indicatorsOpen: o.indicatorsOpen !== false,
       stepsFor: typeof o.stepsFor === 'string' ? o.stepsFor.slice(0, 64) : '',
+      heightRev: typeof o.heightRev === 'number' && Number.isFinite(o.heightRev) ? Math.max(0, Math.floor(o.heightRev)) : 0,
     };
   } catch {
     return { ...DEFAULT_QP_UI };
@@ -289,7 +294,7 @@ export function rewardTip(reward: QuestReward): RewardTip {
   return { header: 'Reward', lines: [QP_REWARD_UNKNOWN_TEXT], dim: true };
 }
 
-// ---------------------------------------------------------------- indicators
+// ---------------------------------------------------------------- pins (the Pins window's rows)
 
 export interface IndicatorRow {
   /** 'quest' is the tracked quest's pin; 'pin' is a player pin slot. */
@@ -311,9 +316,9 @@ export interface IndicatorsView {
   rows: IndicatorRow[];
   shown: number;
   total: number;
-  /** "Indicators 2/3". */
+  /** "Pins 2/3". */
   headerText: string;
-  /** The full phrase, "Indicators 2/3 shown", for the title and aria-label. */
+  /** The full phrase, "Pins 2/3 shown", for the title and aria-label. */
   headerLabel: string;
   /** "Hide all" while every indicator is shown, "Show all" otherwise; null with nothing to toggle. */
   allText: string | null;
@@ -323,7 +328,7 @@ export interface IndicatorsView {
   hasPlayerPins: boolean;
 }
 
-/** The Indicators section: the quest pin first (when a quest is tracked), then every used player pin slot. Empty slots are not listed. */
+/** The Pins window's list: the quest pin first (when a quest is tracked), then every used player pin slot. Empty slots are not listed. */
 export function buildIndicators(view: Pick<TrackerView, 'mode' | 'title' | 'pinLine'>, questPinHidden: boolean, pins: readonly PinsPanelRow[], pinsEnabled: boolean): IndicatorsView {
   const rows: IndicatorRow[] = [];
   if (view.mode === 'quest') {
@@ -344,7 +349,7 @@ export function buildIndicators(view: Pick<TrackerView, 'mode' | 'title' | 'pinL
   const total = counted.length;
   const shown = counted.filter((r) => !r.hidden).length;
   return {
-    rows, shown, total, headerText: `Indicators ${shown}/${total}`, headerLabel: `Indicators ${shown}/${total} shown`,
+    rows, shown, total, headerText: `Pins ${shown}/${total}`, headerLabel: `Pins ${shown}/${total} shown`,
     allText: total === 0 ? null : shown === total ? 'Hide all' : 'Show all',
     pinsOff: !pinsEnabled,
     hasPlayerPins: rows.some((r) => r.kind === 'pin' && !r.serverOwned),
@@ -385,7 +390,7 @@ export function navClearedText(reason: number): string | null {
 export function navIndicatorOf(row: Pick<IndicatorRow, 'slot'>): number { return row.slot; }
 
 export interface NavButtonView {
-  /** The row has a Nav button (not while the feature is off, and not on a quest row with no pin). */
+  /** The row has a route button: a player pin's, while the feature is on. The quest pin has none here (its Directions sit on its quest step). */
   visible: boolean;
   /** This row's route is pending or active: the button stops it. */
   active: boolean;
@@ -393,7 +398,7 @@ export interface NavButtonView {
 }
 
 export function navButtonView(row: IndicatorRow, state: NavState): NavButtonView {
-  if (state.kind === 'disabled' || row.noMarker) return { visible: false, active: false, ariaLabel: '' };
+  if (state.kind === 'disabled' || row.noMarker || row.kind === 'quest') return { visible: false, active: false, ariaLabel: '' };
   const active = (state.kind === 'pending' || state.kind === 'route') && state.indicator === navIndicatorOf(row);
   return { visible: true, active, ariaLabel: `${active ? 'Stop route to' : 'Route to'} ${row.label}` };
 }

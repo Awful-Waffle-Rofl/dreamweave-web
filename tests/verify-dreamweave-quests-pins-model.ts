@@ -1,6 +1,6 @@
 /**
  * DreamWeave Quests & Pins window: the pure model (questsPinsModel.ts) - compact and expanded steps, segment states, the
- * collapsed title, the Indicators section, the reward tooltip, the "Quest started" rules, saved choices and size limits.
+ * collapsed title, the pin rows the Pins window lists, the reward tooltip, the "Quest started" rules, saved choices and size limits.
  */
 import { describe, expect, it } from 'vitest';
 import { PinFlag, type PinEntry } from '../packages/renderer/src/dreamweave/pins/pinWire.js';
@@ -172,14 +172,14 @@ describe('indicators', () => {
   it('the quest pin row comes first, then each used pin slot; empty slots are not listed; header counts shown/total', () => {
     const ind = buildIndicators(withPin, false, rows([pin({ slot: 2, label: 'Home' }), pin({ slot: 4, flags: PinFlag.Hidden, label: 'Far' })]), true);
     expect(ind.rows.map((r) => [r.kind, r.slot, r.label])).toEqual([['quest', 0, 'Quest: Mite Maze'], ['pin', 2, 'Home'], ['pin', 4, 'Far']]);
-    expect([ind.shown, ind.total, ind.headerText]).toEqual([2, 3, 'Indicators 2/3']);
-    expect(ind.headerLabel).toBe('Indicators 2/3 shown');
+    expect([ind.shown, ind.total, ind.headerText]).toEqual([2, 3, 'Pins 2/3']);
+    expect(ind.headerLabel).toBe('Pins 2/3 shown');
     expect(ind.allText).toBe('Show all'); // not everything is shown
     expect(ind.rows[0].where).toBe('Pin: Greeter');
   });
   it('the quest pin eye follows the saved hide choice and counts', () => {
     const hidden = buildIndicators(withPin, true, [], true);
-    expect([hidden.rows[0].hidden, hidden.shown, hidden.total, hidden.headerText, hidden.allText]).toEqual([true, 0, 1, 'Indicators 0/1', 'Show all']);
+    expect([hidden.rows[0].hidden, hidden.shown, hidden.total, hidden.headerText, hidden.allText]).toEqual([true, 0, 1, 'Pins 0/1', 'Show all']);
     const shown = buildIndicators(withPin, false, [], true);
     expect([shown.shown, shown.total, shown.allText]).toEqual([1, 1, 'Hide all']);
   });
@@ -200,7 +200,7 @@ describe('indicators', () => {
     const off = buildIndicators(withPin, false, rows([pin()]), false);
     expect([off.rows.map((r) => r.kind), off.pinsOff]).toEqual([['quest'], true]);
     const empty = buildIndicators(none, false, [], true);
-    expect([empty.total, empty.allText, empty.headerText]).toEqual([0, null, 'Indicators 0/0']);
+    expect([empty.total, empty.allText, empty.headerText]).toEqual([0, null, 'Pins 0/0']);
   });
   it('row actions: a player pin has eye, rename and clear; a quest-flag pin eye and lock; the quest pin the eye only', () => {
     const ind = buildIndicators(withPin, false, rows([pin({ slot: 1 }), pin({ slot: 2, flags: PinFlag.Quest })]), true);
@@ -267,12 +267,14 @@ describe('Quest started notices', () => {
 });
 
 describe('saved choices, size and opacity', () => {
-  it('parseQpUi reads defensively; the indicators default open', () => {
-    expect(parseQpUi('{"closed":true,"collapsed":true,"indicatorsOpen":false,"stepsFor":"q"}')).toEqual({ closed: true, collapsed: true, indicatorsOpen: false, stepsFor: 'q' });
-    expect(parseQpUi('{"closed":"yes","stepsFor":7}')).toEqual({ closed: false, collapsed: false, indicatorsOpen: true, stepsFor: '' });
-    expect(parseQpUi('{"closed":true,"collapsed":false}')).toEqual({ closed: true, collapsed: false, indicatorsOpen: true, stepsFor: '' }); // a choice the old tracker saved
-    expect(parseQpUi('not json')).toEqual({ closed: false, collapsed: false, indicatorsOpen: true, stepsFor: '' });
-    expect(parseQpUi(null)).toEqual({ closed: false, collapsed: false, indicatorsOpen: true, stepsFor: '' });
+  it('parseQpUi reads defensively', () => {
+    // A saved indicatorsOpen from the build that had the Indicators section is ignored (the section moved to the Pins window).
+    expect(parseQpUi('{"closed":true,"collapsed":true,"indicatorsOpen":false,"stepsFor":"q"}')).toEqual({ closed: true, collapsed: true, stepsFor: 'q', heightRev: 0 });
+    expect(parseQpUi('{"closed":"yes","stepsFor":7,"heightRev":"x"}')).toEqual({ closed: false, collapsed: false, stepsFor: '', heightRev: 0 });
+    expect(parseQpUi('{"closed":true,"collapsed":false}')).toEqual({ closed: true, collapsed: false, stepsFor: '', heightRev: 0 }); // a choice the old tracker saved
+    expect(parseQpUi('{"heightRev":1.9}')).toMatchObject({ heightRev: 1 });
+    expect(parseQpUi('not json')).toEqual({ closed: false, collapsed: false, stepsFor: '', heightRev: 0 });
+    expect(parseQpUi(null)).toEqual({ closed: false, collapsed: false, stepsFor: '', heightRev: 0 });
   });
   it('size: width 290..460 (default 340), height from 140, never past the screen', () => {
     expect(clampQpSize(100, 50, 1920, 1080)).toEqual({ w: 290, h: 140 });
