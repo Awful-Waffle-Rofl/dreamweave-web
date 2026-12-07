@@ -32,6 +32,8 @@
  * (SCENARIOS=a,b; '' for none; pinned by gotoScenarioTask, run once each at their own preset and time of day). Pass, per row: diff 0 and same-mode repeat 0 (as AB=cull);
  * a town or park row must hide something with the flood on (floodCulled > 0 on B, 0 on A) and draw fewer calls (callsB < callsA); the indoor pose draws what it draws.
  * Open the page with `--param debug=1` on a production build (no window.__ac otherwise). CONTROL=nulls with AB=flood is the noise control.
+ * AB=defaults (owner ruling 2026-12-06, the flood and both occlusion rules on by default): B = the page exactly as it ships (no override on the flood or either rule; open the page with NO doorway switches), A = all three off
+ * (flood and rule 1 explicitly off, rule 2 dry so its queries keep running and hide nothing). Pass/fail as the rule modes, plus every switch logs the three rules' reported state and a B side that is not the defaults fails.
  * AB=casters (perf-lab candidate doorway-cull-casters): the cull stays ON on both sides and the A/B is the caster rule,
  * `acDebug.setCullCasters(off)` against `(on)`: A keeps a clipped furniture mesh or object part that casts a sun shadow in
  * the world draw (the old rule), B hides it for the world draw and lets the shadow pass show it
@@ -67,16 +69,21 @@ import { adminCommand, enterWorld, sessionArgs } from './lib/game-session.ts';
 import { hideParticlesTask, pixelAB, restoreParticlesTask, type PixelResult } from './lib/inline-ab.ts';
 import { DOORWAY_CULLED_KEY } from '../packages/renderer/src/dreamweave/world/doorwayRectCull.ts';
 import {
-  ACTIVE_PRESET_SCRIPT, AFTER_ROW_SCRIPT, READ_AB_LOG_SCRIPT, REMOVE_NULL_DRAWS_SCRIPT, RESET_AB_LOG_SCRIPT, RESTORE_PAGE_SCRIPT, abSetScript, freezeTimeScript, hookCheckScript, presetScript,
+  ACTIVE_PRESET_SCRIPT, AFTER_ROW_SCRIPT, READ_AB_LOG_SCRIPT, REMOVE_NULL_DRAWS_SCRIPT, RESET_AB_LOG_SCRIPT, RESTORE_PAGE_SCRIPT, abSetScript, freezeTimeScript, hookCheckScript, isRuleMode, presetScript, type AbMode,
 } from './lib/doorway-cull-ab-scripts.ts';
 import { buildInPlaceNullsTask, buildNullDrawsTask } from './lib/doorway-cull-control.ts';
-import { CASTER_RENDERS_BEFORE_GRAB, failedPinLines, noiseLine, pinnedSessionUrl, pixelWhy, probeOutFile, shadowHalfExercised, summarizeAbLog, summarizeFloodLog, summarizeShadowHalf, type AbLogEntry } from './lib/doorway-cull-ab-session.ts';
+import { CASTER_RENDERS_BEFORE_GRAB, failedPinLines, noiseLine, pinnedSessionUrl, pixelWhy, probeOutFile, shadowHalfExercised, summarizeAbLog, summarizeDefaultsLog, summarizeFloodLog, summarizeRuleLog, summarizeShadowHalf, type AbLogEntry } from './lib/doorway-cull-ab-session.ts';
 import { gotoScenarioTask, loadScenario, yawForCompass, type PerfScenario } from './lib/perf-scenario.ts';
 
 const AB = process.env.AB ?? 'cull';
-if (AB !== 'cull' && AB !== 'casters' && AB !== 'flood') throw new Error(`AB=${AB}: use cull, casters or flood`);
+if (!['cull', 'casters', 'flood', 'doorclose', 'doorquery', 'occlusion', 'defaults'].includes(AB)) throw new Error(`AB=${AB}: use cull, casters, flood, doorclose, doorquery, occlusion or defaults`);
 const CASTERS = AB === 'casters';
 const FLOOD = AB === 'flood';
+/** AB=doorclose|doorquery|occlusion (perf-lab candidate doorway-occlusion): flood on both sides, the A/B is the occlusion rule(s); a rule not under test is held explicitly off on both sides (the rules are on by default). AB=flood holds both rules off too. */
+const RULES = isRuleMode(AB as AbMode);
+/** QUERY_PROXY=1: the late doorway proxy draw is on for AB=doorquery|occlusion (its draws count in callsB, so callsA - callsB is the net saving). */
+const QUERY_PROXY = process.env.QUERY_PROXY === '1';
+const QUERY_RULE = AB === 'doorquery' || AB === 'occlusion' || AB === 'defaults';
 const TELE = process.env.TELE ?? '@teleloc 0xA9B40019 [84.3 5.0 94] 0.9969 0 0 -0.0785';
 /** A Holtburg interior cell (tools/capture-core17kbbccaaacaaaa-salvage-drag-accept.ts:30). */
 const INDOOR_TELE = process.env.INDOOR_TELE ?? (CASTERS ? '' : '@teleloc 0xA9B4016A [77.4 36.2 94.01] 1 0 0 0');
@@ -100,30 +107,32 @@ const PARTICLES = process.env.PARTICLES ?? 'hide';
 if (PARTICLES !== 'hide' && PARTICLES !== 'show') throw new Error(`PARTICLES=${PARTICLES}: use hide or show`);
 if (CONTROL !== '' && CONTROL !== 'nulls' && CONTROL !== 'inplace') throw new Error(`CONTROL=${CONTROL}: use nulls or inplace`);
 if (CONTROL === 'inplace' && !FLOOD) throw new Error('CONTROL=inplace is the AB=flood matched control');
-if (CASTERS && CONTROL) throw new Error('AB=casters has no CONTROL variant');
+if ((CASTERS || RULES) && CONTROL) throw new Error(`AB=${AB} has no CONTROL variant`);
 /** AB=flood and AB=casters run the town scenarios' poses (their own preset, tier rows and time of day, pinned by gotoScenarioTask); the flood default is both town scenarios. */
-const SCENARIOS = (process.env.SCENARIOS ?? (FLOOD ? 'town-40fps,town-noon' : 'town-40fps')).split(',').map((x) => x.trim()).filter(Boolean);
+/** AB=doorquery|occlusion: live time after each turn for the query answers to settle (ms). */
+const QUERY_SETTLE_MS = Number(process.env.QUERY_SETTLE_MS ?? 800);
+const SCENARIOS = (process.env.SCENARIOS ?? (FLOOD || RULES ? 'town-40fps,town-noon' : 'town-40fps')).split(',').map((x) => x.trim()).filter(Boolean);
 
 
 interface Row { preset: string; pose: 'outdoor' | 'indoor' | 'town'; time: number | null; scenario?: string; floodCulled?: { a: number; b: number }; floodGates?: number; floodFallbackGates?: number; casterCulled?: { a: number; b: number }; culledTotal?: { a: number; b: number }; abLog?: AbLogEntry[]; noise?: string[]; indoorView: boolean; cullStats: unknown; pixels: PixelResult[]; pass: boolean; why: string[]; particlesHidden: Record<number, number>; control?: string; nullDraws?: Record<number, number> }
 
 // AB=casters opens the page with the town scenario's two URL switches (?degmul=, ?renderAdapt=), so the whole session, the park poses included, runs with the
 // degrade controller pinned and dynamic resolution off, and the scenario's pins can hold at the town pose (they are read once at page load).
-const townScenarios: PerfScenario[] = CASTERS || FLOOD ? SCENARIOS.map((n) => loadScenario(n)) : [];
+const townScenarios: PerfScenario[] = CASTERS || FLOOD || RULES ? SCENARIOS.map((n) => loadScenario(n)) : [];
 const townScenario = townScenarios[0] ?? null;
 // --attach [endpoint] / AC_ATTACH attach to a running browser (the live-stack Edge); otherwise launch on the GPU.
 const { browser, page } = await enterWorld({ gpu: true, attach: sessionArgs().attach, timeoutMs: 420000, ...(townScenario ? { url: pinnedSessionUrl(townScenario) } : {}) });
 const rows: Row[] = [];
 let code = 0;
 try {
-  const hooks = await page.evaluate(hookCheckScript(AB)) as string;
+  const hooks = await page.evaluate(hookCheckScript(AB as AbMode)) as string;
   if (hooks) { console.error(`[probe-doorway-cull-ab] the page lacks ${hooks} (a build without the cull, or not the DreamWeave edition)`); code = 2; }
   else {
     await page.evaluate(freezeTimeScript(TIMES[0]));
     if (!CONTROL) {
       // AB=casters: the cull stays on, A = the old caster rule, B = casters culled; AB=flood: the cull stays on, A = the flood off, B = the flood on.
       // Every switch is logged with the culled count the toggle answered.
-      await page.evaluate(abSetScript(AB));
+      await page.evaluate(abSetScript(AB as AbMode, QUERY_PROXY));
     }
     interface Run { pose: 'outdoor' | 'indoor' | 'town'; tele: string; yaws: number[]; time: number | null; scenario?: PerfScenario }
     const runs: Run[] = [];
@@ -155,13 +164,16 @@ try {
         await page.waitForTimeout(scenario ? 1000 : 5000); // program warm-up after the switch
         const active = await page.evaluate(ACTIVE_PRESET_SCRIPT) as string;
         if (active !== preset) throw new Error(`preset ${preset} did not become active (active is ${active})`);
-        if (CASTERS || FLOOD) await page.evaluate(RESET_AB_LOG_SCRIPT);
+        if (CASTERS || FLOOD || RULES) await page.evaluate(RESET_AB_LOG_SCRIPT);
         const nullCounts = new Map<number, number>();
         const particlesHidden = new Map<number, number>();
         const pixels = await pixelAB(page, yaws, (s) => console.log(`[${preset} ${pose}${time === null ? '' : ' ' + time}] ${s}`), {
-          freeze: FREEZE, locate: LOCATE, rendersBeforeGrab: CASTERS || FLOOD ? CASTER_RENDERS_BEFORE_GRAB : 0, locateHiddenKey: CONTROL ? undefined : DOORWAY_CULLED_KEY,
+          freeze: FREEZE, locate: LOCATE, rendersBeforeGrab: CASTERS || FLOOD || RULES ? CASTER_RENDERS_BEFORE_GRAB : 0, locateHiddenKey: CONTROL ? undefined : DOORWAY_CULLED_KEY,
           beforeCapture: async (yaw) => {
             if (PARTICLES === 'hide') particlesHidden.set(yaw, await page.evaluate(hideParticlesTask()) as number);
+            // The query rule reads GPU answers a frame or more late and pixelAB renders synchronously: after the turn to this heading let live frames run (the queries are on, dry,
+            // on side A) so the hidden state reflects this view before B switches the rule on.
+            if (QUERY_RULE) await page.waitForTimeout(QUERY_SETTLE_MS);
             if (!CONTROL) return;
             if (CONTROL === 'inplace') {
               const n = await page.evaluate(buildInPlaceNullsTask()) as number;
@@ -214,11 +226,20 @@ try {
           if (pose === 'town') for (const p of pixels) if (!(p.callsB < p.callsA)) why.push(`yaw ${p.yaw}: town callsB ${p.callsB} is not below callsA ${p.callsA} (the flood removed no draw)`);
           if (pose === 'outdoor' && !pixels.some((p) => p.callsB < p.callsA)) why.push('outdoor: callsB < callsA at no heading (the flood removed no draw)');
         }
+        let ruleSum: ReturnType<typeof summarizeRuleLog> | undefined;
+        if (RULES) {
+          abLog = await page.evaluate(READ_AB_LOG_SCRIPT) as AbLogEntry[];
+          ruleSum = summarizeRuleLog(abLog, preset, pose === 'town');
+          console.log(`[${preset} ${pose} ${time}] whole cull hides: A ${ruleSum.culled.a}, B ${ruleSum.culled.b}; dead gates A ${ruleSum.deadGates.a}, B ${ruleSum.deadGates.b} (door-blocked ${ruleSum.doorBlockedGates}, query-hidden ${ruleSum.queryHiddenGates}, erases hidden ${ruleSum.erasesHidden.b}); ${ruleSum.switches} switches`);
+          for (const pr of ruleSum.problems) why.push(pr);
+          if (AB === 'defaults') for (const pr of summarizeDefaultsLog(abLog)) why.push(pr);
+          if (pose === 'town') for (const p of pixels) if (!(p.callsB < p.callsA)) why.push(`yaw ${p.yaw}: town callsB ${p.callsB} is not below callsA ${p.callsA} (the rule removed no draw)`);
+        }
         if (pose === 'indoor' && !after.indoorView) why.push('indoor pose: the indoor view is not active (the camera is not in a cell that sees outside); move INDOOR_TELE');
         const pass = why.length === 0;
         if (!pass) code = 1;
         console.log(`[${preset} ${pose}${time === null ? '' : ' ' + time}] ${pass ? 'PASS' : 'FAIL'} ${why.join('; ')} stats ${JSON.stringify(after.stats)}`);
-        rows.push({ preset, pose, time, ...(scenario ? { scenario: scenario.name } : {}), ...(floodSum ? { abLog, culledTotal: floodSum.culled, floodCulled: floodSum.floodCulled, floodGates: floodSum.floodGates, floodFallbackGates: floodSum.floodFallbackGates } : {}), ...(casterCulled ? { casterCulled, culledTotal, abLog, noise, shadowHalfExercised: shadowHalf } : {}), indoorView: after.indoorView, cullStats: after.stats, pixels, pass, why, particlesHidden: Object.fromEntries(particlesHidden), ...(CONTROL ? { control: CONTROL, nullDraws: Object.fromEntries(nullCounts) } : {}) });
+        rows.push({ preset, pose, time, ...(scenario ? { scenario: scenario.name } : {}), ...(ruleSum ? { abLog, culledTotal: ruleSum.culled, ruleSummary: ruleSum } : {}), ...(floodSum ? { abLog, culledTotal: floodSum.culled, floodCulled: floodSum.floodCulled, floodGates: floodSum.floodGates, floodFallbackGates: floodSum.floodFallbackGates } : {}), ...(casterCulled ? { casterCulled, culledTotal, abLog, noise, shadowHalfExercised: shadowHalf } : {}), indoorView: after.indoorView, cullStats: after.stats, pixels, pass, why, particlesHidden: Object.fromEntries(particlesHidden), ...(CONTROL ? { control: CONTROL, nullDraws: Object.fromEntries(nullCounts) } : {}) });
       }
     }
   }

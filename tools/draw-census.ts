@@ -8,7 +8,7 @@
  * Each row (a preset at a draw distance) gets a fresh world; each heading one warm-up and one measured frame.
  *
  *   npx tsx tools/draw-census.ts [0xXXYY] [--headings 12] [--preset all|classic|low|medium|high] [--ldd N]
- *       [--no-server-objects] [--object-batch] [--doorway-flood] [--check | --update-baseline] [--label L] [--calibrate <live.json>]
+ *       [--no-server-objects] [--object-batch] [--no-doorway-flood] [--check | --update-baseline] [--label L] [--calibrate <live.json>]
  *
  *   0xXXYY             spot (default 0xA9B4, measure-perf's Holtburg park spot; another block parks at its centre)
  *   --headings N       camera headings, evenly spaced from yaw 0 (default 12, the ratchet's 30-degree sectors)
@@ -20,14 +20,17 @@
  *                      4th frame (a one-frame count sees it or not by phase). Counts are the per-frame MEAN over
  *                      the measured frames; a power of two keeps every mean an exact binary fraction
  *   --no-server-objects  do not replay the object fixture (tests/fixtures/draw-census/<spot>-objects.json.gz)
- *   --doorway-flood    run the doorway flood (dreamweave/world/doorwayFlood.ts, mirrored in tools/lib/draw-census/frame.ts; off by default until its live checks pass):
- *                      the doorway cull tests each room against the rectangles of the retail portal walk through its own doorway. Counts differ from the baseline by design
- *                      (they drop): `--check` then reports `improved`, and `--update-baseline` would record the drop (do not commit that while the flood is off by default)
+ *   --no-doorway-flood  run with the doorway flood OFF (dreamweave/world/doorwayFlood.ts, mirrored in tools/lib/draw-census/frame.ts). The flood is ON by default in the DreamWeave
+ *                      edition (owner ruling 2026-12-06), so the census runs it unless told otherwise: the doorway cull tests each room against the rectangles of the retail portal
+ *                      walk through its own doorway. `--no-doorway-flood` is the explicit-off path, with its own baseline (baseline-<spot>-floodoff.json), so both paths stay checked.
+ *                      `--doorway-flood` is the default and is accepted so old command lines keep working. The two occlusion rules (doorclose, doorwayquery) are not modeled here:
+ *                      rule 2 needs a GPU occlusion query and rule 1 the live door state (ServerObjectManager.collectDoors), so the census baseline is the default as far as Node can run it.
+ *                      With --calibrate the flood defaults OFF (the committed live recording predates the default); pass --doorway-flood to compare a recording of a flood-on page.
  *   --object-batch     install the object batch (dreamweave/perf/objectBatch, on by default in the DreamWeave edition) on the replayed server objects,
  *                      to count the draws it would save. Counts differ from the baseline by design: it excludes --check,
  *                      --update-baseline and --calibrate (exit 2)
- *   --check            compare with tests/fixtures/draw-census/baseline-<spot>.json; exit 3 on any rise
- *   --update-baseline  write the run as that baseline
+ *   --check            compare with tests/fixtures/draw-census/baseline-<spot>.json (baseline-<spot>-floodoff.json with --no-doorway-flood); exit 3 on any rise
+ *   --update-baseline  write the run as that baseline (the flood-off path writes baseline-<spot>-floodoff.json)
  *   --calibrate F      replay a live recording (tools/draw-census-live.ts) at its recorded camera poses and
  *                      compare per heading and bucket; exit 4 when it is outside tolerance. Named exceptions
  *                      (one heading and bucket each, with the difference granted and a reason) are read from
@@ -74,24 +77,24 @@ const FRAME_MS = 1000 / 60;
 const realNow = performance.now.bind(performance);
 /** `--object-batch`: set by run() before the rows. */
 let censusObjectBatch = false;
-/** `--doorway-flood`: set by run() before the rows. */
-let censusDoorwayFlood = false;
+/** The flood's state for the rows (the default is on; `--no-doorway-flood` and a plain `--calibrate` turn it off): set by run() before the rows. */
+let censusDoorwayFlood = true;
 
 export type { LiveRecording } from './lib/draw-census-lib.js';
 
 interface Args {
   spot: number; headings: number; frames: number | null; presets: CensusPreset[]; ldd: number; serverObjects: boolean;
-  check: boolean; updateBaseline: boolean; label: string | null; calibrate: string | null; noWrite: boolean; objectBatch: boolean; doorwayFlood: boolean;
+  check: boolean; updateBaseline: boolean; label: string | null; calibrate: string | null; noWrite: boolean; objectBatch: boolean; doorwayFlood: boolean | null;
 }
 
 function usage(msg: string): never {
   console.error(`[draw-census] ${msg}`);
-  console.error('usage: npx tsx tools/draw-census.ts [0xXXYY] [--headings N] [--preset all|classic|low|medium|high] [--ldd N] [--no-server-objects] [--doorway-flood] [--check|--update-baseline] [--label L] [--calibrate live.json [--no-write]]');
+  console.error('usage: npx tsx tools/draw-census.ts [0xXXYY] [--headings N] [--preset all|classic|low|medium|high] [--ldd N] [--no-server-objects] [--no-doorway-flood] [--check|--update-baseline] [--label L] [--calibrate live.json [--no-write]]');
   process.exit(2);
 }
 
 export function parseArgs(argv: string[]): Args {
-  const a: Args = { spot: 0xa9b4, headings: 12, frames: null, presets: [...CENSUS_PRESETS], ldd: RATCHET_LDD, serverObjects: true, check: false, updateBaseline: false, label: null, calibrate: null, noWrite: false, objectBatch: false, doorwayFlood: false };
+  const a: Args = { spot: 0xa9b4, headings: 12, frames: null, presets: [...CENSUS_PRESETS], ldd: RATCHET_LDD, serverObjects: true, check: false, updateBaseline: false, label: null, calibrate: null, noWrite: false, objectBatch: false, doorwayFlood: null };
   for (let i = 0; i < argv.length; i++) {
     const k = argv[i];
     const val = (): string => { const v = argv[++i]; if (v === undefined) usage(`${k} needs a value`); return v; };
@@ -103,6 +106,7 @@ export function parseArgs(argv: string[]): Args {
     else if (k === '--no-server-objects') a.serverObjects = false;
     else if (k === '--object-batch') a.objectBatch = true;
     else if (k === '--doorway-flood') a.doorwayFlood = true;
+    else if (k === '--no-doorway-flood') a.doorwayFlood = false;
     else if (k === '--check') a.check = true;
     else if (k === '--update-baseline') a.updateBaseline = true;
     else if (k === '--label') { a.label = val(); if (!/^[A-Za-z0-9_.-]+$/.test(a.label)) usage('--label: letters, digits, _ . - only'); }
@@ -112,7 +116,6 @@ export function parseArgs(argv: string[]): Args {
   }
   if (a.check && a.updateBaseline) usage('--check and --update-baseline exclude each other');
   if (a.calibrate && (a.check || a.updateBaseline)) usage('--calibrate runs alone');
-  if (a.doorwayFlood && a.calibrate) usage('--doorway-flood changes the counts by design: it cannot be combined with --calibrate (the live recording is of the shipped default)');
   if (a.noWrite && !a.calibrate) usage('--no-write applies to --calibrate only');
   if (a.objectBatch && (a.check || a.updateBaseline || a.calibrate)) usage('--object-batch changes the counts by design: it cannot be combined with --check, --update-baseline or --calibrate');
   return a;
@@ -133,6 +136,7 @@ function notModeled(serverObjects: CensusResult['serverObjects'], why: string | 
       ? ['server objects stand in their CreateObject pose: no animation, movement, spawning, or later appearance updates; object maintenance (cells leaving the world) is not run']
       : [`server objects (${why})`]),
     'the player figure and its wielded items',
+    'doorway occlusion rules 1 (closed doors) and 2 (hidden doorways): on by default in the page, not modeled here (the doorway flood is; see --no-doorway-flood)',
     'particles, static and scenery scripts, nametags and markers',
     'GC and allocation; game-code JS (animation, physics, network, UI/DOM, picking raycasts)',
     'GPU cost: shader, fill, overdraw, triangles',
@@ -232,7 +236,7 @@ async function runRow(spec: CensusRowSpec, spot: { bx: number; by: number; x: nu
       const objects = som;
       installObjectBatch(world.sceneManager, () => objects.getAllObjects().values());
     }
-    const st = { playerX: spot.x, playerZ: spot.z, feetY, surfaceCellId: 0, objects: som, ...(censusDoorwayFlood ? { doorwayFlood: 'on' as const } : {}) };
+    const st = { playerX: spot.x, playerZ: spot.z, feetY, surfaceCellId: 0, objects: som, ...(censusDoorwayFlood ? { doorwayFlood: 'on' as const } : { doorwayFlood: 'off' as const }) };
     // Enhanced water builds its flow field from the terrain over many frames under a budget; a parked live player
     // has it complete. The game's own `waterFieldSync` debug switch drains it synchronously (water/index.ts).
     if (spec.preset !== 'classic') gfx.set('waterFieldSync', true);
@@ -285,7 +289,8 @@ async function main(): Promise<number> {
 
 async function run(args: Args, log: (...a: unknown[]) => void): Promise<number> {
   censusObjectBatch = args.objectBatch;
-  censusDoorwayFlood = args.doorwayFlood;
+  // An unset flood follows the edition's default (on); a calibration run defaults it off, the committed recording being of a page that predates the default.
+  censusDoorwayFlood = args.doorwayFlood ?? !args.calibrate;
   const t0 = realNow();
   const bx = (args.spot >> 8) & 0xff, by = args.spot & 0xff;
   let pos = args.spot === 0xa9b4 ? PARK_A9B4 : { x: bx * 192 + 96, z: by * 192 + 96 };
@@ -337,7 +342,7 @@ async function run(args: Args, log: (...a: unknown[]) => void): Promise<number> 
     commit, dats: { portal: datIdentity(join(REPO, 'dat', 'client_portal.dat')), cell: datIdentity(join(REPO, 'dat', 'client_cell_1.dat')) },
     spot: { landblock: spotName(args.spot), x: pos.x, z: pos.z, feetY: Math.round(feetY * 1000) / 1000 },
     viewport: { width: 1568, height: 775 }, degMul: DEG_MUL, timeOfDay: TIME_OF_DAY, dayGroup: DAY_GROUP,
-    headingCount: live ? live.headings.length : args.headings, framesOverride: args.frames, poses: live ? 'recorded' : 'rig', serverObjects,
+    headingCount: live ? live.headings.length : args.headings, framesOverride: args.frames, poses: live ? 'recorded' : 'rig', doorwayFlood: censusDoorwayFlood ? 'on' : 'off', serverObjects,
     notModeled: notModeled(serverObjects, whyNoObjects, gaps), calibration: calibrationInfo(args.spot), rows,
   };
   mkdirSync(OUT_DIR, { recursive: true });
@@ -350,7 +355,7 @@ async function run(args: Args, log: (...a: unknown[]) => void): Promise<number> 
   for (const n of calibrationNotes(result.calibration, rows)) log(`[draw-census] NOTE ${n}`);
   log(`[draw-census] wrote ${outPath.slice(REPO.length + 1)} in ${Math.round(realNow() - t0)} ms`);
 
-  const baselinePath = join(FIXTURE_DIR, `baseline-${fixtureBase(args.spot)}.json`);
+  const baselinePath = join(FIXTURE_DIR, `baseline-${fixtureBase(args.spot)}${censusDoorwayFlood ? '' : '-floodoff'}.json`);
   if (live) {
     const raw: CalibrationRow[] = rows[0].headings.map((h, i) => compareCalibrationHeading(h.heading, live!.headings[i].buckets, h.buckets));
     // Named exceptions (committed, one heading and bucket each): nothing else is loosened.

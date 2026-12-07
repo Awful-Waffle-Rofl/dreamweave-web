@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { SH_FAR_EVERY } from '../packages/renderer/src/dreamweave/gfx/shadows/constants.ts';
 import {
-  CASTER_RENDERS_BEFORE_GRAB, failedPinLines, noiseLine, pinnedSessionUrl, pixelWhy, probeOutFile, shadowHalfExercised, summarizeAbLog, summarizeFloodLog, summarizeShadowHalf, type AbLogEntry,
+  CASTER_RENDERS_BEFORE_GRAB, failedPinLines, noiseLine, pinnedSessionUrl, pixelWhy, probeOutFile, shadowHalfExercised, summarizeAbLog, judgeDefaultsSnapshot, summarizeDefaultsLog, summarizeFloodLog, summarizeShadowHalf, type AbLogEntry, type DefaultsSnapshot,
 } from '../tools/lib/doorway-cull-ab-session.ts';
 import { judgePins, loadScenario, type PinState } from '../tools/lib/perf-scenario.ts';
 
@@ -211,5 +211,54 @@ describe('probeOutFile: the probe writes outside the repo unless told otherwise'
   });
   it('never lands under the repo\'s verification/perf by default', () => {
     expect(probeOutFile({ ...o, argv: [], env: {} })).not.toContain('verification');
+  });
+});
+
+describe('AB=defaults: the switch log must show B as the shipped defaults and A as all three off', () => {
+  const R = (on: boolean, override: boolean | null, dry = false) => ({ on, override, dry });
+  const B = { on: true, culled: 5, rules: { flood: R(true, null), close: R(true, null), query: R(true, null) } } as AbLogEntry;
+  const A = { on: false, culled: 0, rules: { flood: R(false, false), close: R(false, false), query: R(true, true, true) } } as AbLogEntry;
+  it('a clean log (defaults on B, all off on A, rule 2 dry) has no problems', () => {
+    expect(summarizeDefaultsLog([B, A, B, A])).toEqual([]);
+  });
+  it('a B side with an override left on a rule, a rule off, or a dry rule is reported (the A/B would compare the page with itself)', () => {
+    expect(summarizeDefaultsLog([{ ...B, rules: { ...B.rules!, flood: R(true, true) } }, A]).join(' ')).toMatch(/1 side-B switches were not the page defaults/);
+    expect(summarizeDefaultsLog([{ ...B, rules: { ...B.rules!, close: R(false, null) } }, A]).join(' ')).toMatch(/side-B switches/);
+    expect(summarizeDefaultsLog([{ ...B, rules: { ...B.rules!, query: R(true, null, true) } }, A]).join(' ')).toMatch(/side-B switches/);
+  });
+  it('an A side with the flood or rule 1 still on, or rule 2 neither overridden nor dry, is reported', () => {
+    expect(summarizeDefaultsLog([B, { ...A, rules: { ...A.rules!, flood: R(true, null) } }]).join(' ')).toMatch(/side-A switches were not all three off/);
+    expect(summarizeDefaultsLog([B, { ...A, rules: { ...A.rules!, close: R(true, false) } }]).join(' ')).toMatch(/side-A/);
+    expect(summarizeDefaultsLog([B, { ...A, rules: { ...A.rules!, query: R(true, null) } }]).join(' ')).toMatch(/side-A/);
+  });
+  it('a log with no rules state (an older page, or the wrong mode) is a problem, not a pass', () => {
+    expect(summarizeDefaultsLog([])).toHaveLength(1);
+    expect(summarizeDefaultsLog([{ on: true, culled: 1 }])).toHaveLength(1);
+  });
+});
+
+describe('the live defaults check judges a page opened with no switches', () => {
+  const on = { on: true, override: null, dry: false };
+  const snap = (over: Partial<DefaultsSnapshot> = {}): DefaultsSnapshot => ({
+    search: '?degmul=1&renderAdapt=0&debug=1', flood: on, close: on, query: on,
+    stats: { floodCulled: 30, culled: 60, deadGatesActual: 3, doorBlockedGates: 2, queryHiddenGates: 1 },
+    queries: { watchdog: false, issued: 40, results: 38, suspendedDraws: 0, skippedForeign: 0 }, indoorView: false, ...over,
+  });
+  it('a town page with all three on, the flood hiding and the queries answering passes; a dungeon needs only the three on', () => {
+    expect(judgeDefaultsSnapshot(snap(), true)).toEqual([]);
+    expect(judgeDefaultsSnapshot(snap({ stats: { floodCulled: 0, culled: 0, deadGatesActual: 0, doorBlockedGates: 0, queryHiddenGates: 0 }, queries: null, indoorView: true }), false)).toEqual([]);
+  });
+  it('a rule that reports off, carries an override or is dry fails by name', () => {
+    expect(judgeDefaultsSnapshot(snap({ flood: { on: false, override: null, dry: false } }), true).join(' ')).toMatch(/flood reports off/);
+    expect(judgeDefaultsSnapshot(snap({ close: { on: true, override: true, dry: false } }), true).join(' ')).toMatch(/rule 1 \(doorclose\) has an override/);
+    expect(judgeDefaultsSnapshot(snap({ query: { on: true, override: null, dry: true } }), true).join(' ')).toMatch(/rule 2 \(doorwayquery\) is in dry mode/);
+  });
+  it('a URL that carries a doorway switch is not the defaults, and a town page where nothing happens fails', () => {
+    expect(judgeDefaultsSnapshot(snap({ search: '?doorclose=1' }), true).join(' ')).toMatch(/carries a doorway switch/);
+    expect(judgeDefaultsSnapshot(snap({ search: '?x=1&doorwayquery=0' }), true).join(' ')).toMatch(/carries a doorway switch/);
+    expect(judgeDefaultsSnapshot(snap({ stats: { floodCulled: 0, culled: 0, deadGatesActual: 0, doorBlockedGates: 0, queryHiddenGates: 0 } }), true).join(' ')).toMatch(/flood hid nothing/);
+    expect(judgeDefaultsSnapshot(snap({ queries: { watchdog: true, issued: 0, results: 0, suspendedDraws: 0, skippedForeign: 0 } }), true).join(' ')).toMatch(/watchdog latched.*issued no query.*read no query answer/);
+    expect(judgeDefaultsSnapshot(snap({ queries: null }), true).join(' ')).toMatch(/no query manager/);
+    expect(judgeDefaultsSnapshot(snap({ indoorView: true }), true).join(' ')).toMatch(/indoor view is up/);
   });
 });

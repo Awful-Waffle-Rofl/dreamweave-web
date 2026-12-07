@@ -244,7 +244,7 @@ function result(rows: Array<{ id: string; frames?: number; walk?: number; config
     schema: DRAW_CENSUS_SCHEMA, tool: 'draw-census', label: 'x', generatedAt: 't', commit: 'c',
     dats: { portal: { file: 'client_portal.dat', bytes: 100, headSha256: 'aa' }, cell: { file: 'client_cell_1.dat', bytes: 200, headSha256: 'bb' } },
     spot: { landblock: '0xa9b4', x: 1, z: 2, feetY: 3 }, viewport: { width: 1568, height: 775 }, degMul: 1, timeOfDay: 0.5, dayGroup: 0,
-    headingCount: 1, framesOverride: null, poses: 'rig', serverObjects: { modeled: false, fixture: null, count: 0 }, notModeled: [], calibration: null,
+    headingCount: 1, framesOverride: null, poses: 'rig', doorwayFlood: 'on', serverObjects: { modeled: false, fixture: null, count: 0 }, notModeled: [], calibration: null,
     rows: rows.map((r) => ({
       id: r.id, preset: 'classic', ldd: 8, ratchet: true, framesPerHeading: r.frames ?? 1, config: r.config ?? CLASSIC_CONFIG, effects: [],
       headings: r.headings.map((h, i) => ({
@@ -319,6 +319,8 @@ describe('ratchet', () => {
     ['viewport', (r) => ({ ...r, viewport: { width: 1280, height: 800 } })],
     ['spot', (r) => ({ ...r, spot: { ...r.spot, x: 2 } })],
     ['schema', (r) => ({ ...r, schema: r.schema - 1 })],
+    // A flood-on baseline checked against a flood-off run (or a swapped baseline file) is not the same measurement: the header names the state.
+    ['doorwayFlood', (r) => ({ ...r, doorwayFlood: 'off' as const })],
     ['dats', (r) => ({ ...r, dats: { ...r.dats, cell: { ...r.dats.cell, headSha256: 'cc' } } })],
     ['config', (r) => ({ ...r, rows: r.rows.map((x) => ({ ...x, config: { ...x.config, degradeDistance: 50 } })) })],
   ];

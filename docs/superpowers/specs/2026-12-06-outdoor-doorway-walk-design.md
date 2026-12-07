@@ -1,7 +1,7 @@
 # Outdoor doorway walk (perf candidate doorway-flood)
 
-Status: built, default OFF until the live checks pass. Code: `packages/renderer/src/dreamweave/world/doorwayFlood.ts` (pure walk),
-`doorwayRectCull.ts` (the consumer). Switch: `?doorwayflood=1` (URL overrides only), `acDebug.setDoorwayFlood(on, dry)`.
+Status: built, ON by default in the DreamWeave edition since 2026-12-06 (owner ruling after the night timing; `?doorwayflood=0` is the kill switch). Code: `packages/renderer/src/dreamweave/world/doorwayFlood.ts` (pure walk),
+`doorwayRectCull.ts` (the consumer). Switch: `?doorwayflood=0` turns it off on every build (`=1` only matters where URL overrides are honoured, and is now the default), `acDebug.setDoorwayFlood(on, dry)`.
 
 ## Problem
 
@@ -51,4 +51,4 @@ finds one, it is reported with coordinates and the owner decides; the walk is no
 ## Checks
 
 `tests/verify-perf-doorway-flood.ts` (synthetic, fixtures, the Holtburg census world and a seeded ray probe: 65 gates, 2269 poses, 217k rays, no ray through an open doorway meets a flood-tagged mesh of the same gate; 38 hits with the F1 rules off), `tools/probe-doorway-cull-ab.ts` with `AB=flood`
-(pixel A/B; poses: the town scenarios, a park pose, a through-hall pose and a facade-hugging pose found by the dat-backed ray probe), the visibility census in dry-run mode, the `doorway.flood` ablation, `tools/draw-census.ts --doorway-flood`.
+(pixel A/B; poses: the town scenarios, a park pose, a through-hall pose and a facade-hugging pose found by the dat-backed ray probe), the visibility census in dry-run mode, the `doorway.flood` ablation, `tools/draw-census.ts` (flood on by default; `--no-doorway-flood` is the explicit-off path, each with its own committed baseline).
