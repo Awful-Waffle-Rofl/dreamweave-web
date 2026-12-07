@@ -37,8 +37,13 @@ Everything else (no panel open, a side-pack item, a selected NPC or player) fall
 - When a quick move applies to a cell in the current panel state (the resolver returns an action that is wired), the
   cell's double-click binding must not act (pack double-click = Use, which wields). When nothing applies (no panel
   open, a side-pack item, an action not wired yet), ctrl+double-click behaves as it always did: Use, Take.
-- A quick move acts only on a click with `detail <= 1`. The second click of a double-click does nothing, for every
-  action, because the first click usually re-rendered the list and the second would land on a neighbour.
+- `MouseEvent.detail` is not consulted: browsers keep counting it up for rapid clicks near one spot, so a burst of
+  fast ctrl+clicks on different items must all move. Instead a quick move on an item (guid) is dropped when the SAME
+  guid ran one less than `QUICK_MOVE_REPEAT_MS` (500 ms) ago (`dreamweave/input/quickMoveRepeat.ts`); a different guid
+  always runs at once. This still stops the second click of a double-click, and a double buy. One exception: a stacked
+  ware (`buyNow`, shop stack >= 2) on the player's mule vendor (wcid 1003150, ACE `MuleSummonHandler.MuleVendorWcid`)
+  may repeat, because a withdrawal leaves the ware listed with a smaller count. Container moves keep their own
+  one-in-flight queue (`QUICK_MOVE_QUEUE_GAP_MS`), unchanged.
 - Every quick move moves the whole stack (the sell and trade adds select the item and reset the split first).
 - No new chat text: the reused paths already print their refusals; when nothing applies the click just selects.
 - Options toggle "Ctrl+click quick move", default ON, browser-local, following

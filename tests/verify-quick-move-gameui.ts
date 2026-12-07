@@ -3,7 +3,7 @@
  * mousedown + mouseup + click with ctrlKey and asserts that the path the player's drag or button already uses ran.
  * Design: docs/superpowers/specs/2026-12-06-ctrl-click-quick-move-design.md
  */
-import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, vi, beforeAll, afterAll, beforeEach, afterEach } from 'vitest';
 import { loadDomWindow, installDomGlobals, restoreDomGlobals } from './_harness/dom.js';
 import { setEdition, resetEdition } from '../packages/renderer/src/dreamweave/edition.js';
 import { QUICK_MOVE_STORE_KEY, setQuickMoveEnabled } from '../packages/renderer/src/dreamweave/input/quickMoveSettings.js';
@@ -115,6 +115,7 @@ describe('ctrl+click quick move: vendor and trade cells', () => {
     dw();
     domWindow.localStorage.removeItem(QUICK_MOVE_STORE_KEY);
     setQuickMoveEnabled(true);
+    ui.quickMoveRepeat.reset(); // one GameUI serves every test: the repeat guard must not carry a click over
     buys = []; used = []; toTrade = []; wornToTrade = []; errors = []; housePay = []; taken = []; tradeSplits = [];
     ui.setContainerCallbacks({ onTakeItem: (g: number) => { taken.push(g); } });
     ui.hud.coinValue = 1_000_000;
@@ -197,6 +198,7 @@ describe('ctrl+click quick move: vendor and trade cells', () => {
     openVendor();
     ctrl(packCell(ARROW));
     expect(ui.vendorData.sellList.length).toBe(1);
+    ui.quickMoveRepeat.reset(); // the player waited out QUICK_MOVE_REPEAT_MS before removing it again
     ctrl(cellOf(SELL_LIST, 0));
     expect(ui.vendorData.sellList).toEqual([]);
   });
@@ -373,7 +375,112 @@ describe('ctrl+click quick move: vendor and trade cells', () => {
     ctrl(packCell(SWORD), 1);
     ctrl(packCell(SWORD), 2);
     expect(used).toEqual([]);
-    expect(toTrade).toEqual([SWORD]); // the second click of the gesture moved nothing
+    expect(toTrade).toEqual([SWORD]); // the same item inside QUICK_MOVE_REPEAT_MS moved nothing the second time
+  });
+
+  // ---- burst clicks: `detail` is not consulted, the same-item repeat guard is
+  describe('burst clicks (same-item repeat guard)', () => {
+    const STACK_WARE = { guid: 0x80001003, weenieClassId: 3, name: 'Mana Charm', pluralName: 'Mana Charms', stackSize: 20, descStackSize: 1, maxStackSize: 100, itemType: 0x1000, burden: 1, price: 50, unitValue: 40, priceRate: 1.25, pricing: 'vendorSells' };
+    const SINGLE_WARE = WARES[0];
+    const MULE_WCID = 1003150;
+    const openShop = (wares: unknown[], wcid?: number, sells: unknown[] = []): void => {
+      ui.showVendorWindow('Shop', wares, sells, '1.25', '0.90', undefined, undefined, 0x70110001, { itemTypes: 0x100, minValue: 0, maxValue: 25000 }, wcid);
+    };
+    afterEach(() => { vi.restoreAllMocks(); });
+
+    it('two fast ctrl+clicks (detail 1, 2) on two DIFFERENT pack items both go to the trade', () => {
+      openTrade();
+      ctrl(packCell(SWORD), 1);
+      ctrl(packCell(SHIELD), 2);
+      expect(toTrade).toEqual([SWORD, SHIELD]);
+      expect(used).toEqual([]);
+    });
+    it('a long burst (detail 1..4) on four different pack items moves all four', () => {
+      openTrade();
+      ctrl(packCell(SWORD), 1); ctrl(packCell(SHIELD), 2); ctrl(packCell(ARROW), 3); ctrl(packCell(ARROW2), 4);
+      expect(toTrade).toEqual([SWORD, SHIELD, ARROW, ARROW2]);
+    });
+    it('fast ctrl+clicks onto the sell list add each different item', () => {
+      openVendor();
+      ctrl(packCell(ARROW), 1);
+      ctrl(packCell(ARROW2), 2);
+      expect(ui.vendorData.sellList.map((e: { guid: number }) => e.guid)).toEqual([ARROW, ARROW2]);
+    });
+    it('the same pack item twice inside 500 ms moves once, after 500 ms it moves again', () => {
+      let t = 1_000_000;
+      vi.spyOn(Date, 'now').mockImplementation(() => t);
+      openTrade();
+      ctrl(packCell(SWORD), 1);
+      t += 499;
+      ctrl(packCell(SWORD), 3);
+      expect(toTrade).toEqual([SWORD]);
+      t += 1;
+      ctrl(packCell(SWORD), 1);
+      expect(toTrade).toEqual([SWORD, SWORD]);
+    });
+    it('two fast ctrl+clicks on the same non-mule shop ware send ONE buy', () => {
+      openShop([SINGLE_WARE, STACK_WARE], 12345);
+      ctrl(cellOf(ITEMS_LIST, 1), 1);
+      ctrl(cellOf(ITEMS_LIST, 1), 2);
+      expect(buys.length).toBe(1);
+      expect(buys[0].guid).toBe(STACK_WARE.guid);
+    });
+    it('a vendor of unknown wcid (none passed) is treated as a shop: one buy', () => {
+      openShop([STACK_WARE]);
+      ctrl(cellOf(ITEMS_LIST, 0), 1);
+      ctrl(cellOf(ITEMS_LIST, 0), 2);
+      expect(buys.length).toBe(1);
+    });
+    it('fast ctrl+clicks on two different wares buy each', () => {
+      openShop([SINGLE_WARE, WARES[1]], 12345);
+      ctrl(cellOf(ITEMS_LIST, 0), 1);
+      ctrl(cellOf(ITEMS_LIST, 1), 2);
+      expect(buys.map(b => b.guid)).toEqual([SINGLE_WARE.guid, WARES[1].guid]);
+    });
+    it('on the mule vendor (wcid 1003150) two fast ctrl+clicks on a stacked ware send TWO buys', () => {
+      openShop([STACK_WARE], MULE_WCID);
+      ctrl(cellOf(ITEMS_LIST, 0), 1);
+      ctrl(cellOf(ITEMS_LIST, 0), 2);
+      expect(buys.length).toBe(2);
+      expect(buys.every(b => b.guid === STACK_WARE.guid)).toBe(true);
+    });
+    it('on the mule vendor a non-stack ware repeated inside the window sends one buy', () => {
+      openShop([SINGLE_WARE], MULE_WCID);
+      ctrl(cellOf(ITEMS_LIST, 0), 1);
+      ctrl(cellOf(ITEMS_LIST, 0), 2);
+      expect(buys.length).toBe(1);
+    });
+    it('closing the mule vendor drops the mule exception', () => {
+      openShop([STACK_WARE], MULE_WCID);
+      ui.hideVendorWindow();
+      expect(ui.vendorData.vendorWcid).toBe(0);
+    });
+    it('a sell-list add repeated on the same item inside the window is dropped even on the mule', () => {
+      openShop([STACK_WARE], MULE_WCID, [{ guid: ARROW, weenieClassId: 300, name: 'Arrow', pluralName: 'Arrows', price: 10, burden: 1, stackSize: 42, itemType: 0x100 }]);
+      ctrl(packCell(ARROW), 1);
+      ctrl(packCell(ARROW), 2);
+      expect(ui.vendorData.sellList).toEqual([{ guid: ARROW, qty: 42 }]);
+    });
+    it('removing a list entry just added (same guid, inside the window) is dropped, after the window it works', () => {
+      let t = 2_000_000;
+      vi.spyOn(Date, 'now').mockImplementation(() => t);
+      openVendor();
+      ctrl(packCell(ARROW));
+      ctrl(cellOf(SELL_LIST, 0));
+      expect(ui.vendorData.sellList.length).toBe(1);
+      t += 500;
+      ctrl(cellOf(SELL_LIST, 0));
+      expect(ui.vendorData.sellList).toEqual([]);
+    });
+    it('a burst on the head of the sell list removes each entry in turn (different guids both run)', () => {
+      openVendor();
+      ctrl(packCell(ARROW));
+      ctrl(packCell(ARROW2));
+      ui.quickMoveRepeat.reset(); // the adds were a moment ago
+      ctrl(cellOf(SELL_LIST, 0), 1);
+      ctrl(cellOf(SELL_LIST, 0), 2);
+      expect(ui.vendorData.sellList).toEqual([]);
+    });
   });
   it('a native dblclick with ctrlKey is vetoed when an action applies, and acts when none does', () => {
     const native = (el: Element): void => { el.dispatchEvent(new domWindow.MouseEvent('dblclick', { bubbles: true, cancelable: true, button: 0, detail: 2, ctrlKey: true })); };
@@ -439,23 +546,24 @@ describe('ctrl+click quick move: vendor and trade cells', () => {
     ctrl(cellOf(ITEMS_LIST, 1), 2);
     expect(buys).toEqual([{ guid: WARES[1].guid, amount: 1 }]);
   });
-  it('ctrl+double-click on sell-list cell 0 of [A, B] leaves [B]', () => {
+  it('ctrl+double-click on sell-list cell 0 of [A, B]: the list shifts, so the second click removes B (a different item)', () => {
     openVendor();
     ctrl(packCell(ARROW));
     ctrl(packCell(ARROW2));
     expect(ui.vendorData.sellList.map((e: { guid: number }) => e.guid)).toEqual([ARROW, ARROW2]);
+    ui.quickMoveRepeat.reset(); // the adds were a moment ago
     ctrl(cellOf(SELL_LIST, 0), 1);
     ctrl(cellOf(SELL_LIST, 0), 2);
-    expect(ui.vendorData.sellList.map((e: { guid: number }) => e.guid)).toEqual([ARROW2]);
+    expect(ui.vendorData.sellList.map((e: { guid: number }) => e.guid)).toEqual([]);
   });
-  it('ctrl+double-click on buy-list cell 0 of [A, B] leaves [B]', () => {
+  it('ctrl+double-click on buy-list cell 0 of [A, B]: the list shifts, so the second click removes B (a different item)', () => {
     openVendor();
     ui.vendorData.buyList = [{ guid: WARES[0].guid, qty: 1 }, { guid: WARES[1].guid, qty: 1 }];
     ui.vendorData.tab = 1;
     ui.renderVendorPanel();
     ctrl(cellOf(BUY_LIST, 0), 1);
     ctrl(cellOf(BUY_LIST, 0), 2);
-    expect(ui.vendorData.buyList.map((e: { guid: number }) => e.guid)).toEqual([WARES[1].guid]);
+    expect(ui.vendorData.buyList.map((e: { guid: number }) => e.guid)).toEqual([]);
   });
   it('a pack stack ctrl+double-clicked into the trade is offered once', () => {
     openTrade();

@@ -83,6 +83,7 @@ import {
 } from '../dreamweave/ui/itemPopover/settings.js';
 import { resolveQuickMove, quickMoveModifierHeld, QUICK_MOVE_WIRED, type QuickMoveAction, type QuickMovePanels, type QuickMoveSource } from '../dreamweave/input/quickMove.js';
 import { QuickMoveQueue, realQuickMoveSchedule } from '../dreamweave/input/quickMoveQueue.js';
+import { QuickMoveRepeatGuard, isMuleVendorWcid } from '../dreamweave/input/quickMoveRepeat.js';
 import { readQuickMoveEnabled, setQuickMoveEnabled, QUICK_MOVE_OPTION_KEY, QUICK_MOVE_OPTION_LABEL } from '../dreamweave/input/quickMoveSettings.js';
 import { QP_OPTION_HINT, QP_OPTION_KEY, QP_OPTION_LABEL } from '../dreamweave/quests/questsPinsModel.js';
 import { isEnhancedMapEnabled, setEnhancedMapEnabled, enhancedMapActive, onEnhancedMapChange, MAP_OPTION_KEY, MAP_OPTION_LABEL } from '../dreamweave/map/enhancedMapSetting.js';
@@ -18010,6 +18011,16 @@ export class GameUI {
 
   /** True when the last item-cell press ran an armed target mode: the click that follows is not a quick move. */
   private quickMoveTargetConsumed = false;
+  /** One guid, one quick move per QUICK_MOVE_REPEAT_MS (dreamweave/input/quickMoveRepeat.ts). */
+  private readonly quickMoveRepeat = new QuickMoveRepeatGuard();
+  /**
+   * A stacked ware on the mule vendor stays in the list with a smaller count after each withdrawal, so the same ware
+   * may be quick-bought again inside the window. Every other repeat is dropped (a double BUY spends money).
+   */
+  private quickMoveMayRepeat(action: QuickMoveAction, guid: number | undefined, item?: { guid?: number; stackSize?: number; maxStackSize?: number; descStackSize?: number }): boolean {
+    if (action !== 'buyNow' || !guid || !this.vendorVisible || !isMuleVendorWcid(this.vendorData.vendorWcid)) return false;
+    return (this.vendorShopStack(item ?? { guid }) ?? 0) >= 2;
+  }
 
   /** Whether `e` is a ctrl+click quick move (Cmd on macOS): the DreamWeave edition, the setting on, the modifier held. */
   private quickMoveOn(e: MouseEvent | Event): boolean {
@@ -18036,15 +18047,16 @@ export class GameUI {
 
   /**
    * Ctrl+click quick move on a press-selected cell (pack grid, paperdoll, external container): on `click`, resolve the
-   * gesture and hand the action to `run`. Never runs after a press that ran an armed target mode, and never on the
-   * second click of a double-click (detail >= 2): one gesture, one move.
+   * gesture and hand the action to `run`. Never runs after a press that ran an armed target mode, and never twice on
+   * the same item inside QUICK_MOVE_REPEAT_MS (the second click of a double-click, a stutter). `MouseEvent.detail` is
+   * not consulted: a burst of fast clicks on different items counts up in `detail` and every one of them must move.
    */
-  private bindQuickMoveClick(cell: HTMLElement, source: () => QuickMoveSource, run: (action: QuickMoveAction) => void): void {
+  private bindQuickMoveClick(cell: HTMLElement, source: () => QuickMoveSource, run: (action: QuickMoveAction) => void, guid?: number): void {
     cell.addEventListener('click', (e) => {
       const action = this.quickMoveActionFor(e, source());
       if (action === 'none') return;
       if (this.quickMoveTargetConsumed) { this.quickMoveTargetConsumed = false; return; }
-      if (e.detail > 1) return;
+      if (!this.quickMoveRepeat.allow(guid, this.quickMoveMayRepeat(action, guid))) return;
       run(action);
     });
   }
@@ -19111,7 +19123,7 @@ export class GameUI {
         } else if (action === 'salvageAdd') {
           this.quickMoveSalvageAdd(equipped);
         }
-      });
+      }, equipped.id);
     }
 
     // FAITHFUL.525 — right-click an equipped slot to surface the
@@ -19549,7 +19561,7 @@ export class GameUI {
         this.selectForWholeStackDrop(item);
         this.quickMoveQueue.enqueue({ kind: 'store', guid: item.id });
       }
-    });
+    }, item.id);
 
     // VISUAL.item-right-click-examine — retail has no item menu: a
     // right-click (input action 8) is SetSelectedObject +
@@ -20885,7 +20897,7 @@ export class GameUI {
           this.toolbarMaxSplitSize = stack;
           this.setToolbarSplitSize(stack);
           this.quickMoveQueue.enqueue({ kind: 'take', guid: item.guid });
-        });
+        }, item.guid);
 
         // RECON.inventory-grid-dat-cells.b.a — ItemList_BeginDrag @ 004e32d0
         // on the ground container's m_itemList (not a vendor / salvage /
@@ -34919,6 +34931,8 @@ export class GameUI {
     /** CORE.10.f — guid of the open vendor (retail ClientUISystem::vendorID):
      *  the HandleSelectionChanged splitSize=1 seeding rule keys off it. */
     vendorGuid: number;
+    /** The open vendor object's weenie class id (0 when unknown): tells the mule vendor from a shop (quickMoveRepeat.ts). */
+    vendorWcid: number;
     /** 0=Items, 1=Buying, 2=Selling (retail tab order). */
     tab: number;
     /** Selected index into the ACTIVE filter list (retail preserves it
@@ -34949,7 +34963,7 @@ export class GameUI {
      *  InqAcceptability inputs (CORE.17.k.b.b.c.c.a.a.c.a.a.a.a.a.a). */
     profile: VendorSellProfile | null;
   } = {
-    name: 'Vendor', vendorGuid: 0, tab: 0, typeFilterIdx: 0, filterMenuOpen: false,
+    name: 'Vendor', vendorGuid: 0, vendorWcid: 0, tab: 0, typeFilterIdx: 0, filterMenuOpen: false,
     buyItems: [], sellItems: [], buyList: [], sellList: [],
     itemsScrollX: 0, buyScrollX: 0, sellScrollX: 0,
     buyRate: '1.25', sellRate: '0.75', altCurrencyName: null, altCurrencyHeld: 0, profile: null,
@@ -35003,6 +35017,7 @@ export class GameUI {
     altCurrencyHeld?: number,
     vendorGuid?: number,
     profile?: VendorSellProfile,
+    vendorWcid?: number,
   ): void {
     const guid = vendorGuid ?? 0;
     // A DIFFERENT vendor starts fresh; a refresh of the same vendor keeps
@@ -35022,6 +35037,7 @@ export class GameUI {
     // CORE.10.f — mirrors retail ClientUISystem::vendorID for the
     // HandleSelectionChanged vendor splitSize seeding rule.
     this.vendorData.vendorGuid = guid;
+    this.vendorData.vendorWcid = vendorWcid ?? 0;
     this.vendorData.buyItems = buyItems;
     this.vendorData.sellItems = sellItems;
     this.vendorData.filterMenuOpen = false;
@@ -35059,6 +35075,7 @@ export class GameUI {
     // CORE.10.f — retail clears ClientUISystem::vendorID when the vendor
     // closes; the splitSize=1 seeding rule must not outlive the panel.
     this.vendorData.vendorGuid = 0;
+    this.vendorData.vendorWcid = 0;
     this.vendorData.buyList = [];
     this.vendorData.sellList = [];
     this.vendorPendingSplit = null;
@@ -36179,7 +36196,8 @@ export class GameUI {
         const qm = gestures?.quickMove;
         const action = qm ? this.quickMoveActionFor(e, qm.source) : 'none';
         if (qm && action !== 'none') {
-          if (e.detail <= 1) qm.run(action, item, idx); // the second click of a double-click moves nothing
+          // The same item twice inside QUICK_MOVE_REPEAT_MS moves nothing (a double-click, a stutter); `detail` is not consulted.
+          if (this.quickMoveRepeat.allow(item.guid, this.quickMoveMayRepeat(action, item.guid, item))) qm.run(action, item, idx);
           return;
         }
         onSelect(item, idx);
