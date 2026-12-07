@@ -18,7 +18,7 @@ function round(rows: SweepRow[], extra: Partial<SweepRound> = {}): SweepRound {
   const codes = new Array(9).fill(0) as number[];
   for (const r of rows) codes[r[2]]++;
   return {
-    rows, codes, controls: {}, pixel: null, fidelity: { real: rows.length, seq: rows.length, mismatch: 0 }, ms: 10, cpu: { meshes: rows.length, outsideNotSubmitted: 0 }, size: [100, 100], unresolved: 0, suspects: 0, samples: 4, ...extra,
+    rows, codes, controls: {}, pixel: null, fidelity: { real: rows.length, seq: rows.length, mismatch: 0 }, ms: 10, cpu: { meshes: rows.length, outsideNotSubmitted: 0 }, size: [100, 100], unresolved: 0, suspects: 0, judged: rows.filter((r) => r[2] !== REASON.infra && r[2] !== REASON.noDraw).length, samples: 4, ...extra,
   };
 }
 const pose = (index: number, rows: SweepRow[], extra: Partial<PoseRecord> = {}): PoseRecord => ({
@@ -202,7 +202,7 @@ describe('the report', () => {
   const a = aggregateSweep([pose(0, [R(0, 0, 1), R(1, REASON.objects, 1)]), pose(1, [R(0, 0, 1), R(1, REASON.terrain, 0)])], t);
   const loc: LocationResult = {
     name: 'town-noon', kind: 'town', scenario: 'town-noon', want: { poses: 2, positions: 1, yaws: 2 }, candidates: { tested: 100, found: 40, road: 10 }, positionsUsed: 1, teleportFailures: 0,
-    aggregate: a, poses: [], notes: ['a note <b>'], secondsPerPose: 1.25, wallSeconds: 9,
+    trusted: true, posesCaptured: 2, posesTrusted: 2, trustedShare: 1, aborted: null, aggregate: a, poses: [], notes: ['a note <b>'], secondsPerPose: 1.25, wallSeconds: 9,
   };
   const file: SweepFile = { schema: 1, kind: 'visibility-sweep', at: '2026-12-06T00:00:00.000Z', label: 'x', buildId: 'abc', renderer: null, options: {}, method: ['m1'], locations: [loc], trusted: true, untrustedReasons: [] };
   it('the HTML is self-contained, escaped, and carries the numbers', () => {
@@ -216,6 +216,20 @@ describe('the report', () => {
   });
   it('an untrusted file says so', () => {
     expect(renderSweepHtml({ ...file, trusted: false, untrustedReasons: ['boom'] })).toContain('NOT TRUSTED: boom');
+  });
+  it('the summaries say whether each location is trusted and the share of poses that are', () => {
+    expect(formatLocationSummary(loc)[0]).toContain('TRUSTED; 2/2 poses trusted (100%)');
+    const bad: LocationResult = { ...loc, trusted: false, posesTrusted: 1, trustedShare: 0.5, aborted: '5 consecutive untrusted poses (x)' };
+    expect(formatLocationSummary(bad)[0]).toContain('NOT TRUSTED (ABORTED: 5 consecutive untrusted poses (x)); 1/2 poses trusted (50%)');
+    const h = renderSweepHtml({ ...file, locations: [bad] });
+    expect(h).toContain('NOT TRUSTED');
+    expect(h).toContain('1 of 2 captured poses trusted (50%)');
+  });
+  it('a pose summary carries the per-pose trusted flag, the MSAA samples, the suspects and the thin-sliver read', () => {
+    const p = pose(0, [R(0, 0, 1)], { rounds: [round([R(0, 0, 1)], { samples: 4, suspects: 1, controls: { vc_control_thin: { n: 1, f: 1, c: 1 } } })] });
+    const sum = summarizePose(p, null, false);
+    expect(sum).toMatchObject({ trusted: true, samples: 4, suspects: 1, judged: 1, thin: { n: 1, f: 1, c: 1 } });
+    expect(summarizePose({ ...p, ok: false, problems: ['x'] }, null, false).trusted).toBe(false);
   });
   it('the chart has one bar per waste bucket', () => { expect((bucketChartSvg(a).match(/<rect /g) ?? []).length).toBe(6); });
   it('the console summary carries the per-bucket table and the naive comparison', () => {

@@ -16,7 +16,8 @@
  * Writes <out-dir>/visibility-sweep-<utc>.json and a self-contained .html report beside it.
  *
  * Exit codes (the perf-lab convention): 0 done; 10 preflight skipped; 2 preflight could not decide; 64 bad arguments or unknown scenario; 3 the page or a teleport
- * refused (no renderer, no queries, a location never reached, no frame); 4 the sweep is not trustworthy (a control failed on some pose; the file is written);
+ * refused (no renderer, no queries, a location never reached, no frame); 4 the sweep is not trustworthy (a location held fewer than 95% trusted poses; the file is written);
+ * 5 the smoke gate aborted a location (5 consecutive untrusted poses: a systematic failure; the file is written with what was captured);
  * 1 an unexpected failure; 75 another tool holds the account.
  */
 import { mkdirSync, writeFileSync } from 'node:fs';
@@ -34,7 +35,7 @@ import {
   REASON_SRC, SUBSYSTEM_SRC, SWEEP_PAGE_SRC, aggregateSweep, judgeCapture, judgeControls, judgePixel, selectPositions, yawHeadings,
   type Candidate, type ObjectTable, type PoseRecord, type SweepCapture,
 } from './lib/visibility-sweep-lib.ts';
-import { METHOD_NOTES, formatSweepSummary, renderSweepHtml, summarizePose, type LocationResult, type PoseSummary, type SweepFile } from './lib/visibility-sweep-report.ts';
+import { METHOD_NOTES, TRUSTED_SHARE, formatSweepSummary, renderSweepHtml, summarizePose, type LocationResult, type PoseSummary, type SweepFile } from './lib/visibility-sweep-report.ts';
 
 export const DEFAULT_OUT_DIR = join(homedir(), 'perf-lab', 'probes');
 export const DEFAULT_LOCATIONS = ['town-noon', 'a9b4-census', 'dungeon-1'];
@@ -44,6 +45,10 @@ export const DEFAULT_YAWS = 8;
 export const EXIT_USAGE = 64;
 export const EXIT_REFUSED = 3;
 export const EXIT_UNTRUSTED = 4;
+/** A location was aborted by the smoke gate: SMOKE_ABORT_POSES consecutive poses failed a control or a fidelity check (a systematic failure, not a flaky pose). The file is still written. */
+export const EXIT_ABORTED = 5;
+/** Consecutive untrusted poses after which a location is abandoned. */
+export const SMOKE_ABORT_POSES = 5;
 /** One capture (seven extra renders, queries, pixel controls) is a few hundred ms; this is the page's ceiling before the sweep gives up on a pose. */
 export const CAPTURE_TIMEOUT_MS = 90_000;
 export const TELEPORT_TIMEOUT_MS = 45_000;
@@ -232,6 +237,11 @@ interface Located { x: number; z: number; feetY: number; offX: number; offZ: num
 
 export interface LocationRun { result: LocationResult; untrusted: string[] }
 
+function abortReason(run: number, problems: string[]): string {
+  const first = [...new Set(problems)].slice(0, 4);
+  return `${run} consecutive untrusted poses (${first.join('; ')})`;
+}
+
 /** Runs one location in an open session. Throws Refused when the page cannot be driven. */
 export async function runLocation(page: PerfPage, scenario: PerfScenario, opts: SweepOptions, deps: SweepDeps): Promise<LocationRun> {
   const log = (s: string): void => deps.log(`[visibility-sweep] ${scenario.name}: ${s}`);
@@ -259,6 +269,7 @@ export async function runLocation(page: PerfPage, scenario: PerfScenario, opts: 
   let teleportFailures = 0;
   let cands: { tested: number; found: Candidate[] } = { tested: 0, found: [] };
   let chosen: Candidate[] = [];
+  let aborted: string | null = null;
   try {
     const spec = plan.kind === 'town'
       ? { kind: 'town', cx: home.x, cz: home.z, radius: plan.radius, step: plan.step, maxSlope: 0.35 }
@@ -273,7 +284,10 @@ export async function runLocation(page: PerfPage, scenario: PerfScenario, opts: 
     const keepRows = opts.keepRows ?? plan.poses <= 60;
     const wall0 = deps.clock();
     let poseIdx = 0;
-    for (let pi = 0; pi < chosen.length && poseIdx < plan.poses; pi++) {
+    let badRun = 0;
+    let badRunProblems: string[] = [];
+    const noteBad = (ok: boolean, problems: string[]): void => { if (ok) { badRun = 0; badRunProblems = []; } else { badRun++; badRunProblems.push(...problems); } };
+    positions: for (let pi = 0; pi < chosen.length && poseIdx < plan.poses; pi++) {
       const c = chosen[pi];
       const arrived = await teleportTo(page, c, deps, log);
       if (!arrived) { teleportFailures++; log(`position ${pi + 1}/${chosen.length} (${c.x.toFixed(0)}, ${c.z.toFixed(0)}): the teleport never landed, skipped`); continue; }
@@ -292,6 +306,8 @@ export async function runLocation(page: PerfPage, scenario: PerfScenario, opts: 
           poses.push({ location: scenario.name, index: poseIdx, posIndex: pi, yawDeg: headings[k], x: c.x, z: c.z, ok: false, problems: [`capture failed: ${msg.slice(0, 160)}`], rounds: [], shadow: [], shadowDraws: 0, doorway: null, ms: deps.clock() - p0 });
           summaries.push(summarizePose(poses[poses.length - 1], null, false));
           poseIdx++;
+          noteBad(false, poses[poses.length - 1].problems);
+          if (badRun >= SMOKE_ABORT_POSES) { aborted = abortReason(badRun, badRunProblems); break positions; }
           continue;
         }
         table.objects.push(...cap.newObjects); table.materials.push(...cap.newMaterials); table.subsystems = cap.subsystems;
@@ -302,10 +318,13 @@ export async function runLocation(page: PerfPage, scenario: PerfScenario, opts: 
         poses.push(pose);
         summaries.push(summarizePose(pose, cap.camera, keepRows));
         poseIdx++;
+        noteBad(pose.ok, pose.problems);
+        if (badRun >= SMOKE_ABORT_POSES) { aborted = abortReason(badRun, badRunProblems); break positions; }
         if (poseIdx % 10 === 0 || poseIdx === plan.poses) log(`pose ${poseIdx}/${plan.poses}, ${(((deps.clock() - wall0) / 1000) / poseIdx).toFixed(2)} s per pose so far`);
       }
     }
-    if (poses.length < plan.poses) notes.push(`${poses.length} of ${plan.poses} poses were captured (${teleportFailures} positions never landed)`);
+    if (aborted) { log(`ABORTED: ${aborted}`); notes.push(`aborted: ${aborted}`); }
+    else if (poses.length < plan.poses) notes.push(`${poses.length} of ${plan.poses} poses were captured (${teleportFailures} positions never landed)`);
   } finally {
     try { await page.evaluate(DISPOSE_TASK); } catch (e) { log(`dispose failed: ${(e as Error).message}`); }
   }
@@ -314,15 +333,22 @@ export async function runLocation(page: PerfPage, scenario: PerfScenario, opts: 
   const loopSeconds = poses.reduce((s, p) => s + p.ms, 0) / 1000;
   const untrusted: string[] = [];
   const bad = poses.filter((p) => !p.ok);
+  const posesTrusted = poses.length - bad.length;
+  const trustedShare = poses.length ? posesTrusted / poses.length : 0;
+  // Trust is decided per location: poses were captured, the smoke gate did not fire, and nearly every pose held every control. The failed poses are left out of the numbers either way (aggregateSweep keeps only ok poses).
+  const trusted = poses.length > 0 && aborted === null && trustedShare >= TRUSTED_SHARE;
+  const first = [...new Set(bad.flatMap((p) => p.problems))].slice(0, 4);
   if (bad.length) {
-    const first = [...new Set(bad.flatMap((p) => p.problems))].slice(0, 4);
-    untrusted.push(`${scenario.name}: ${bad.length} of ${poses.length} poses failed a control (${first.join('; ')})`);
+    const msg = `${scenario.name}: ${bad.length} of ${poses.length} poses failed a control (${first.join('; ')})`;
+    if (trusted) notes.push(`${msg}; left out of the numbers (${(trustedShare * 100).toFixed(1)}% of poses trusted)`);
+    else untrusted.push(`${msg}; ${(trustedShare * 100).toFixed(1)}% of poses trusted, need ${TRUSTED_SHARE * 100}%`);
   }
+  if (aborted) untrusted.push(`${scenario.name}: aborted, ${aborted}`);
   if (poses.length === 0) untrusted.push(`${scenario.name}: no pose was captured`);
   const result: LocationResult = {
     name: scenario.name, kind, scenario: scenario.name, want: { poses: plan.poses, positions: plan.positions, yaws: plan.yaws },
     candidates: { tested: cands.tested, found: cands.found.length, road: cands.found.filter((c) => c.road === 1).length },
-    positionsUsed: new Set(poses.map((p) => p.posIndex)).size, teleportFailures, aggregate, poses: summaries, notes,
+    positionsUsed: new Set(poses.map((p) => p.posIndex)).size, teleportFailures, trusted, posesCaptured: poses.length, posesTrusted, trustedShare, aborted, aggregate, poses: summaries, notes,
     secondsPerPose: poses.length ? loopSeconds / poses.length : 0, wallSeconds,
   };
   return { result, untrusted };
@@ -409,12 +435,12 @@ export async function runSweep(opts: SweepOptions, deps: SweepDeps): Promise<Swe
       deps.log(`[visibility-sweep] wrote ${stem}.json and ${stem}.html`);
       out = { file, path: `${stem}.json`, htmlPath: `${stem}.html` };
       for (const u of untrusted) deps.log(`[visibility-sweep] NOT TRUSTED: ${u}`);
-      return untrusted.length ? EXIT_UNTRUSTED : 0;
+      return results.some((r) => r.aborted) ? EXIT_ABORTED : untrusted.length ? EXIT_UNTRUSTED : 0;
     } finally {
       try { await session?.close(); } finally { await deps.closeOwnPages(); }
     }
   });
-  const wrote = code === 0 || code === EXIT_UNTRUSTED;
+  const wrote = code === 0 || code === EXIT_UNTRUSTED || code === EXIT_ABORTED;
   return { file: wrote ? out?.file ?? null : null, path: wrote ? out?.path ?? null : null, htmlPath: wrote ? out?.htmlPath ?? null : null, exitCode: code };
 }
 

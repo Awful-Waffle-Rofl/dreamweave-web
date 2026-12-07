@@ -218,6 +218,8 @@ describe('pixel controls', () => {
   function fakeReadback(rig: DepthModelRig): void {
     const regions = ['c', 'tr', 'br', 'bl'];
     (rig.renderer as unknown as { readRenderTargetPixels: (...a: unknown[]) => void }).readRenderTargetPixels = (_rt: unknown, _x: unknown, _y: unknown, _w: unknown, _h: unknown, out: unknown) => {
+      const rt = _rt as THREE.WebGLRenderTarget;
+      if (rt.texture.type !== THREE.UnsignedByteType) throw new Error('readRenderTargetPixels: a Uint8Array readback needs an UnsignedByte target, this one has texture type ' + rt.texture.type);
       const o = out as Uint8Array;
       o.fill(0);
       regions.forEach((r, i) => { const n = rig.image.get(r) ?? ''; let h = 0; for (let k = 0; k < n.length; k++) h = (h * 31 + n.charCodeAt(k)) & 255; o[i * 4] = h; o[i * 4 + 1] = n.length; });
@@ -273,6 +275,8 @@ function fakeReadback(rig: DepthModelRig): void {
   const regions = ['c', 'tr', 'br', 'bl'];
   let tick = 0;
   (rig.renderer as unknown as { readRenderTargetPixels: (...a: unknown[]) => void }).readRenderTargetPixels = (_rt: unknown, _x: unknown, _y: unknown, _w: unknown, _h: unknown, out: unknown) => {
+    const rt = _rt as THREE.WebGLRenderTarget;
+    if (rt.texture.type !== THREE.UnsignedByteType) throw new Error('readRenderTargetPixels: a Uint8Array readback needs an UnsignedByte target, this one has texture type ' + rt.texture.type);
     const o = out as Uint8Array;
     o.fill(0);
     tick++;
@@ -351,14 +355,13 @@ describe('review F2: results are read on later frames, only once available', () 
 });
 
 describe('review F3: the replay target is the game\'s scene target', () => {
-  it('copies the MSAA sample count and the colour type from the target the world renders to', async () => {
+  it('copies the MSAA sample count from the target the world renders to', async () => {
     const rig = createDepthModelRig({ samples: 4 });
     coveredBehindOccluder(rig);
     const api = await setup(rig);
     const cap = await api.capture();
     const rt = (api.state as { rt: THREE.WebGLRenderTarget }).rt;
     expect(rt.samples).toBe(4);
-    expect(rt.texture.type).toBe(THREE.HalfFloatType);
     expect(cap.round.samples).toBe(4);
     expect(byName(cap).get('server_1_A')!.code).toBe(REASON.objects);
     api.dispose();
@@ -621,5 +624,109 @@ describe('review F10: animation cannot fail the determinism control', () => {
     const px = (await api.capture()).round.pixel!;
     expect(px.deterministic).toBeGreaterThan(0);
     api.dispose();
+  });
+});
+
+describe('re-review N1: the replay target must be 8-bit readable even when the game target is HalfFloat', () => {
+  const sceneFor = (rig: DepthModelRig): void => {
+    fakeReadback(rig);
+    rig.mesh('server_vis', { depth: 0.1 }, 3);
+    rig.mesh('server_hidden_a', { depth: 0.3 }, 1);
+  };
+  it('a HalfFloat game target (the high preset) gets an UnsignedByte replay target with the same samples, and the pixel controls read back', async () => {
+    const rig = createDepthModelRig({ samples: 4 });
+    expect(rig.target!.texture.type, 'the game target of this rig is HalfFloat, like the grade stage\'s').toBe(THREE.HalfFloatType);
+    sceneFor(rig);
+    const api = await setup(rig, { pixel: true });
+    const cap = await api.capture();
+    const rt = (api.state as { rt: THREE.WebGLRenderTarget }).rt;
+    expect(rt.texture.type).toBe(THREE.UnsignedByteType);
+    expect(rt.samples).toBe(4);
+    const px = cap.round.pixel!;
+    expect(px.positive!.name).toBe('server_vis');
+    expect(px.positive!.diff, 'hiding the visible mesh changes the image').toBeGreaterThan(0);
+    expect(judgePixel(px)).toEqual([]);
+    api.dispose();
+  });
+  it('the real three readback is called with an UnsignedByte read into a Uint8Array', async () => {
+    const rig = createDepthModelRig({ samples: 4 });
+    rig.mesh('server_vis', { depth: 0.1 }, 3); // three's own readRenderTargetPixels stays in place: only gl.readPixels below is observed
+    rig.mesh('server_hidden_a', { depth: 0.3 }, 1);
+    const gl = rig.renderer.getContext() as unknown as Record<string, unknown>;
+    const calls: Array<{ type: unknown; buf: unknown }> = [];
+    gl.readPixels = (_x: number, _y: number, _w: number, _h: number, _f: number, type: number, buf: unknown) => { calls.push({ type, buf }); };
+    const api = await setup(rig, { pixel: true });
+    await api.capture();
+    expect(calls.length, 'three read the replay target').toBeGreaterThan(0);
+    for (const c of calls) {
+      expect(c.type).toBe((rig.renderer.getContext() as WebGL2RenderingContext).UNSIGNED_BYTE);
+      expect(c.buf).toBeInstanceOf(Uint8Array);
+    }
+    api.dispose();
+  });
+  it('MUTATION: copying the game target\'s colour type back onto the replay target makes the readback fail', async () => {
+    const rig = createDepthModelRig({ samples: 4 });
+    sceneFor(rig);
+    const src = mut(SWEEP_PAGE_SRC, "    const opt = { depthBuffer: true, stencilBuffer: true, samples: samples };\n", "    const opt = { depthBuffer: true, stencilBuffer: true, samples: samples };\n    if (target0 && target0.texture) { opt.type = target0.texture.type; opt.format = target0.texture.format; }\n");
+    const api = await setup(rig, { pixel: true }, src);
+    let failed = false;
+    try { const px = (await api.capture()).round.pixel; failed = !px || judgePixel(px).length > 0; } catch { failed = true; }
+    expect(failed, 'the type copy must be caught by this test').toBe(true);
+    api.dispose();
+  });
+});
+
+describe('re-review N3: terrain zero draws are in the whole-zero-set control', () => {
+  function terrainScene(rig: DepthModelRig): void {
+    fakeReadback(rig);
+    rig.mesh('server_vis', { depth: 0.1 }, 3);
+    rig.mesh('server_hidden_a', { depth: 0.3 }, 1);
+    // a terrain chunk the queries call zero while it is on screen: a false verdict the image shows
+    rig.mesh('terrainpool', { depth: 0.2, px: 'tr', blind: true }, 9);
+  }
+  it('a false zero on a terrain draw is hidden with the zero set and named', async () => {
+    const rig = createDepthModelRig();
+    terrainScene(rig);
+    const api = await setup(rig, { pixel: true });
+    const cap = await api.capture();
+    expect(byName(cap).get('terrainpool')!.code, 'the terrain draw read as a zero').toBeGreaterThanOrEqual(1);
+    expect(byName(cap).get('terrainpool')!.code).toBeLessThanOrEqual(6);
+    const px = cap.round.pixel!;
+    expect(px.negative!.offenders).toEqual(['terrainpool']);
+    expect(judgePixel(px).join(' ')).toContain('terrainpool');
+    api.dispose();
+  });
+  it('MUTATION: with terrain left out of the zero set the same false zero ships unnoticed', async () => {
+    const rig = createDepthModelRig();
+    terrainScene(rig);
+    const src = mut(SWEEP_PAGE_SRC, "!ZERO_SKIP[sub]) zeros.push(ob);", "!NOT_VISUAL[sub]) zeros.push(ob);");
+    const api = await setup(rig, { pixel: true }, src);
+    const px = (await api.capture()).round.pixel!;
+    expect(px.negative!.diff).toBe(0);
+    api.dispose();
+  });
+});
+
+describe('re-review N5: a large share of precision suspects makes the pose untrusted', () => {
+  async function driftCapture(): Promise<SweepCapture> {
+    const rig = createDepthModelRig();
+    rig.mesh('server_drift', { depth: 0.5, drift: 0.001 }, 1);
+    rig.mesh('server_ok', { depth: 0.5, px: 'tr' }, 2);
+    const api = await setup(rig);
+    const cap = await api.capture();
+    api.dispose();
+    return cap;
+  }
+  it('1 suspect in 2 judged draws is over the cap and is named; the same pose with a clean share passes', async () => {
+    const cap = await driftCapture();
+    expect(cap.round.suspects).toBe(1);
+    expect(cap.round.judged, 'the suspect and the clean draw are both judged').toBeGreaterThanOrEqual(2);
+    expect(judgeCapture(cap).join(' ')).toContain('read zero under EQUAL but sampled under LEQUAL');
+    expect(judgeCapture({ ...cap, round: { ...cap.round, suspects: 0 } })).toEqual([]);
+  });
+  it('the cap is 5% of the judged draws: 1 in 20 is allowed, 2 in 20 is not', async () => {
+    const cap = await driftCapture();
+    expect(judgeCapture({ ...cap, round: { ...cap.round, suspects: 1, judged: 20 } })).toEqual([]);
+    expect(judgeCapture({ ...cap, round: { ...cap.round, suspects: 2, judged: 20 } }).length).toBe(1);
   });
 });

@@ -27,7 +27,7 @@
  * Two phases per pose. Phase 1 runs inside the game's own main render() and only ISSUES queries (the seven stages above, a LEQUAL + polygon-offset cross-check
  * of every EQUAL query, and a stage of their own for the two pre-pass controls); phase 2 polls QUERY_RESULT_AVAILABLE on later frames and reads a result only once it
  * is available, so a result is never read in the task that issued it and an unanswered query stays -1, never 0. The scene background is taken off for each stage (a Color
- * background makes three clear depth and stencil inside render()). The replay target copies the game's scene target (MSAA samples, colour type). The pixel controls
+ * background makes three clear depth and stencil inside render()). The replay target copies the game's scene target (MSAA samples only; the colour stays 8-bit so the pixel controls can read it back). The pixel controls
  * (determinism, hide a visible mesh, hide the WHOLE zero set) run in a second window, a later main render of the same capture.
  *
  * What it does NOT say: a draw WITH samples is not proof it changes a colour (a transparent draw may add nothing visible); alphaTest and transparent
@@ -106,6 +106,9 @@ export const SWEEP_PAGE_SRC = String.raw`async function sweepInstall(renderer, w
   const TERRAIN = { 'terrain-base': 1, 'terrain-overlay': 1 };
   const BUILDING = { buildings: 1, 'env-cell': 1, dungeon: 1 };
   const ANIMATED = { water: 1, particles: 1, 'nav-lines': 1, nametags: 1 };
+  // Hidden in the whole-zero-set control: every subsystem but the time-driven ones (hidden for the whole pixel window anyway), the sky and the control meshes. Terrain, horizon and portal-punch zero
+  // draws ARE in the set: a terrain chunk wrongly read as zero is exactly the false verdict this control exists to catch.
+  const ZERO_SKIP = { water: 1, particles: 1, nametags: 1, 'nav-lines': 1, sky: 1, control: 1 };
   const NOT_VISUAL = { 'terrain-base': 1, 'terrain-overlay': 1, sky: 1, horizon: 1, water: 1, particles: 1, nametags: 1, 'nav-lines': 1, 'portal-punch': 1, control: 1 };
   const objIndex = new Map();
   const objects = [];
@@ -363,10 +366,11 @@ export const SWEEP_PAGE_SRC = String.raw`async function sweepInstall(renderer, w
     if (S.rt) S.rt.dispose();
     const RT = (deps && deps.RenderTarget) || (target0 && target0.constructor);
     if (!RT) throw new Error('NO_RT_CLASS: the main render goes to the canvas and no WebGLRenderTarget class was given (is the gfx pipeline off?)');
-    // The game's own scene target: MSAA samples and colour format. The resolve flags stay at three's defaults on purpose: with resolveDepthBuffer false three allocates its own depth
-    // and may invalidate it after every render, and these stages carry the pre-pass depth from one render() call to the next.
+    // The game's MSAA sample count is copied (a thin draw that covers a sample but no pixel centre must count the same way). The colour TYPE and FORMAT are NOT: under the high preset the game's
+    // scene target is HalfFloat, and the pixel controls read this target back into a Uint8Array, which three refuses (and WebGL2 rejects) for a HalfFloat target. Type does not change
+    // sampling or visibility. The resolve flags stay at three's defaults: storeMultisampledDepthBuffer defaults to true, so the multisampled depth is never invalidated after a render()
+    // and the pre-pass depth survives from one render() call to the next either way (resolveDepthBuffer only adds a depth blit to the resolve, a cost and not a correctness matter).
     const opt = { depthBuffer: true, stencilBuffer: true, samples: samples };
-    if (target0 && target0.texture) { opt.type = target0.texture.type; opt.format = target0.texture.format; }
     S.rt = new RT(w, h, opt);
   };
   const FRESH = { N: 1, FP: 1, TP: 1, BP: 1, PPP: 1 };
@@ -471,7 +475,7 @@ export const SWEEP_PAGE_SRC = String.raw`async function sweepInstall(renderer, w
 
   /** Phase 2, after every query has answered: the ladder, the rows, the object table the pixel controls use. */
   const finishRound = (job) => {
-    const round = { rows: [], codes: [0, 0, 0, 0, 0, 0, 0, 0, 0], controls: {}, pixel: null, fidelity: { real: job.real, seq: job.seq.length, mismatch: job.mismatch }, ms: job.ms, cpu: job.cpu, size: [job.w, job.h], unresolved: 0, suspects: 0, samples: job.samples };
+    const round = { rows: [], codes: [0, 0, 0, 0, 0, 0, 0, 0, 0], controls: {}, pixel: null, fidelity: { real: job.real, seq: job.seq.length, mismatch: job.mismatch }, ms: job.ms, cpu: job.cpu, size: [job.w, job.h], unresolved: 0, suspects: 0, judged: 0, samples: job.samples };
     const objSeen = new Map();
     for (const d of job.seq) {
       // a draw that read zero under EQUAL but samples under LEQUAL with a pull toward the camera is a depth mismatch, not an occluded draw: counted visible (the conservative direction)
@@ -481,6 +485,7 @@ export const SWEEP_PAGE_SRC = String.raw`async function sweepInstall(renderer, w
       d.code = reasonOf({ infra: d.infra, noDraw: d.issued === false, f: d.f, outside: c.outside, sub1: c.sub1, c: d.c, t: d.t, b: d.b });
       if (!d.infra && d.issued !== false && (d.n === -1 || d.f < 0 || d.c < 0 || d.fb === -1 || (d.f === 0 && (d.t === -1 || d.b === -1)))) round.unresolved++;
       if (d.control) { round.controls[d.name] = { n: d.n, f: d.f, c: d.c }; continue; }
+      if (!d.infra && d.issued !== false) round.judged++;
       round.codes[d.code]++;
       const fl = (d.sw ? 1 : 0) | (d.material.transparent ? 2 : 0) | (d.material.alphaTest > 0 ? 4 : 0) | (d.elig ? 8 : 0) | (d.tag ? 16 + (d.tag === 2 ? 16 : 0) : 0) | (inconsistent ? 64 : 0) | (d.precision ? 256 : 0);
       round.rows.push([d.o, d.m, d.code, fl, d.n, c.rad < 0 ? -1 : Math.round(c.rad * 10) / 10]);
@@ -525,7 +530,7 @@ export const SWEEP_PAGE_SRC = String.raw`async function sweepInstall(renderer, w
         const c = cpu.get(ob);
         const rad = c ? c.rad : 0;
         if (rad > posRad) { posRad = rad; pos = ob; }
-      } else if (sn.vis === 0 && sn.zero > 0 && sn.infra === 0 && !NOT_VISUAL[sub]) zeros.push(ob);
+      } else if (sn.vis === 0 && sn.zero > 0 && sn.infra === 0 && !ZERO_SKIP[sub]) zeros.push(ob);
     }
     // animated subsystems are hidden for the whole pixel window, so a time-driven shader cannot fail the determinism control
     const anim = [];
@@ -727,6 +732,8 @@ export interface SweepRound {
   unresolved: number;
   /** Draws that read zero under EQUAL but sampled under LEQUAL with a pull toward the camera: counted visible, reported here. */
   suspects: number;
+  /** Draws judged by the ladder (not infrastructure, not a control, not unissued): the denominator of the suspect share. */
+  judged: number;
   /** MSAA samples of the sweep's render target (the game's scene target's). */
   samples: number;
 }
@@ -799,6 +806,9 @@ export function judgePixel(p: PixelControls | null): string[] {
   return out;
 }
 
+/** A pose is untrusted when more than this share of its judged draws needed the LEQUAL precision rescue (a systematic EQUAL failure would otherwise shrink the waste number unseen). */
+export const SUSPECT_CAP = 0.05;
+
 /** Problems with the replay itself: it must be the game's one frame, drawn the way the game drew it (empty = fine). */
 export function judgeCapture(cap: SweepCapture): string[] {
   const out: string[] = [];
@@ -808,6 +818,8 @@ export function judgeCapture(cap: SweepCapture): string[] {
   if (cap.multiPass) out.push('the world drew more than once in a frame (multi-pass): one replayed render is not the final image');
   if (cap.indoorView) out.push('the indoor view was active (it draws the world in several passes): not the one-render frame the sweep replays');
   if (cap.round.unresolved > 0) out.push(`${cap.round.unresolved} draws had no answer`);
+  const share = cap.round.judged > 0 ? cap.round.suspects / cap.round.judged : 0;
+  if (share > SUSPECT_CAP) out.push(`${cap.round.suspects} of ${cap.round.judged} draws (${(share * 100).toFixed(1)}%) read zero under EQUAL but sampled under LEQUAL: the depth match is not trusted (cap ${SUSPECT_CAP * 100}%)`);
   if (cap.glErrors > 0) out.push(`${cap.glErrors} GL errors after the capture`);
   return out;
 }

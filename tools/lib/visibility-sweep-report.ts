@@ -14,8 +14,17 @@ export interface PoseSummary {
   posIndex: number;
   yawDeg: number;
   x: number; z: number;
+  /** True when every control and fidelity check held for this pose; only trusted poses enter the numbers. */
+  trusted: boolean;
   ok: boolean;
   problems: string[];
+  /** MSAA samples of the replay target (the game's scene target's). */
+  samples: number | null;
+  /** Draws that needed the LEQUAL precision rescue, and the draws judged (the share is capped). */
+  suspects: number;
+  judged: number;
+  /** The thin-sliver control's read (recorded, never judged): it shows whether the replay target counts a sample a pixel centre misses. */
+  thin: { n: number; f: number; c: number } | null;
   codes: number[];
   naiveZero: number | null;
   ms: number;
@@ -40,6 +49,14 @@ export interface LocationResult {
   candidates: { tested: number; found: number; road: number };
   positionsUsed: number;
   teleportFailures: number;
+  /** Trust is decided here, per location: poses were captured, the location was not aborted, and at least TRUSTED_SHARE of the poses held every control. */
+  trusted: boolean;
+  posesCaptured: number;
+  posesTrusted: number;
+  /** posesTrusted / posesCaptured (0 when nothing was captured). */
+  trustedShare: number;
+  /** Why the location stopped early (the smoke gate), or null. */
+  aborted: string | null;
   aggregate: SweepAggregate;
   poses: PoseSummary[];
   notes: string[];
@@ -57,18 +74,23 @@ export interface SweepFile {
   options: Record<string, unknown>;
   method: string[];
   locations: LocationResult[];
-  /** True when every location's controls held (the numbers are trustworthy). */
+  /** True when every location is trusted and the run did not stop early (see each location's own `trusted` and `trustedShare`). */
   trusted: boolean;
   untrustedReasons: string[];
 }
+
+/** A location is trusted when at least this share of its captured poses held every control; the failed poses are left out of the numbers. */
+export const TRUSTED_SHARE = 0.95;
 
 export const METHOD_NOTES = [
   'A draw is one renderBufferDirect call. A pose is one main render() of the world scene (the frame the game drew), replayed into a render target of the same size through three\'s own render list.',
   'Stage N repeats the old census (each draw queried at its place in the frame, real depth state) as a comparison. It has NO depth pre-pass: an object drawn before its occluder reads as visible.',
   'The final image: a depth pre-pass writes every opaque depth-writing draw (colour off), then each draw is re-issued inside its own gl.ANY_SAMPLES_PASSED query with depthWrite off and depthFunc EQUAL (same program, same vertices, so the pre-pass depth is bit-identical). Stencil writers are replayed in order. Transparent, alpha-blended, alpha-to-coverage and alphaTest draws write no pre-pass depth and are queried against the opaque depth as-is, so an alphaTest cutout never hides what is behind it here: that can only UNDER-count zero draws.',
   'Reasons name the FIRST stage at which a draw reads zero: a outside the frustum and b under 1 px are CPU tests on the bounding sphere; c is a query with the depth test off (rasterises nothing: back-facing, degenerate, clipped, all discarded); d is a query against terrain only; e against terrain plus building shells (buildings pool, env cells, dungeon cells); f is the full final image. A terrain draw is not tested against terrain, a building draw not against buildings.',
+  'Pixel controls (a later render of the same frame): two renders must match; hiding the largest visible mesh must change the image; hiding the WHOLE zero set (terrain, horizon and portal-punch zero draws included; NOT the sky, water, particles, nametags or nav-lines, which are time-driven or full-screen backdrops, so their zero verdicts are not pixel-checked) must change nothing. The replay target is 8-bit so the readback works at any game preset.',
+  'Trust: a pose is trusted when every control and fidelity check held and at most 5% of its judged draws needed the LEQUAL precision rescue; a location is trusted when at least 95% of its poses are; a location aborts after 5 consecutive untrusted poses. Untrusted poses are left out of every number.',
   'Infrastructure draws (control meshes, portal punch, stencil writers, pure markers) and draws three issued no call for are counted apart and are never waste.',
-  'The replay renders into a target with the game scene target\'s MSAA sample count and colour format (a thin draw that covers a sample but no pixel centre still counts), and the scene background is taken off for each stage (a Color background makes three clear depth and stencil inside render()). Queries are issued inside the game\'s own main render, then read on later frames only after QUERY_RESULT_AVAILABLE says true; a query that never answers stays unanswered and makes the pose untrusted, never zero.',
+  'The replay renders into a target with the game scene target\'s MSAA sample count in 8-bit colour (a thin draw that covers a sample but no pixel centre still counts), and the scene background is taken off for each stage (a Color background makes three clear depth and stencil inside render()). Queries are issued inside the game\'s own main render, then read on later frames only after QUERY_RESULT_AVAILABLE says true; a query that never answers stays unanswered and makes the pose untrusted, never zero.',
   'Per-pose controls on the real GPU: an offscreen quad (0), a full-screen quad (samples), a near-plane depth-tested quad, the census\'s occluder pair (naive stage), a stencil-Never quad, TWO OPAQUE depth writers over the same pixels with the far one drawn first, evaluated in a stage of their own so they never share a buffer with real draws (naive: both sample; pre-pass: the far one reads 0), a back-face pair (exactly one rasterises) and a sub-pixel sliver (recorded, never judged: it reads 1 on a 4x target and 0 on a 1x one, the sample pattern is the driver\'s). Pixel controls, in a second window of the same capture, render the frame with the animated subsystems hidden: two renders must be identical; hiding the largest visible mesh must change the image (a hidden mesh submits no draw, so its query cannot be re-asked: the draw count is the evidence); hiding the WHOLE zero set at once must NOT change it (a difference means a false zero verdict, and the set is bisected to name the offenders).',
   'A zero draw under depthFunc EQUAL is cross-checked with LEQUAL and a small polygon offset toward the camera: a draw that reads 0 under EQUAL and samples under LEQUAL is counted VISIBLE and reported as a precision suspect. A pose is untrusted when the replay\'s draw count differs from the frame\'s own, when the world drew more than once in the frame, or when the indoor view was active.',
   `Milliseconds are an ESTIMATE from one measured rate, about ${MS_PER_90_DRAWS} ms per 90 draws (night-doorquery-town-40fps-65e8e2fd/ablate.json: -0.60 ms for 767 -> 675 draws); the sweep measures counts, never costs.`,
@@ -84,7 +106,7 @@ const pct = (v: number): string => (Number.isFinite(v) ? `${v.toFixed(0)}%` : 'n
 export function formatLocationSummary(l: LocationResult): string[] {
   const a = l.aggregate;
   const out: string[] = [];
-  out.push(`== ${l.name} (${l.kind}): ${a.posesOk}/${a.poses} poses trusted, ${f2(l.secondsPerPose)} s per pose, ${l.positionsUsed} positions x ${l.want.yaws} yaws; candidates ${l.candidates.found} of ${l.candidates.tested} grid points (${l.candidates.road} on a road cell)`);
+  out.push(`== ${l.name} (${l.kind}): ${l.trusted ? 'TRUSTED' : 'NOT TRUSTED'}${l.aborted ? ' (ABORTED: ' + l.aborted + ')' : ''}; ${l.posesTrusted}/${l.posesCaptured} poses trusted (${pct(l.trustedShare * 100)}), ${f2(l.secondsPerPose)} s per pose, ${l.positionsUsed} positions x ${l.want.yaws} yaws; candidates ${l.candidates.found} of ${l.candidates.tested} grid points (${l.candidates.road} on a road cell)`);
   out.push(`submitted draws per pose: mean ${f1(a.drawsMean)}; wasted (zero in the final image): mean ${f1(a.wastedMean)}, p50 ${f1(a.wastedP50)}, p90 ${f1(a.wastedP90)} (about ${f2(a.wastedMsMean)} ms, estimate); without the doorway-tagged draws: ${f1(a.wastedUntaggedMean)}; precision suspects counted visible: ${f2(a.precision.suspectMean)} per pose`);
   out.push('| bucket | mean draws/pose | p50 | p90 | max | ~ms (est.) | rule-tagged mean | untagged mean | poses with any |');
   out.push('|---|---:|---:|---:|---:|---:|---:|---:|---:|');
@@ -146,7 +168,7 @@ function locationHtml(l: LocationResult): string {
   const a = l.aggregate;
   const h: string[] = [];
   h.push(`<section><h2>${esc(l.name)} <small>${esc(l.kind)}, scenario ${esc(l.scenario)}</small></h2>`);
-  h.push(`<p>${a.posesOk} of ${a.poses} poses trusted (${l.positionsUsed} positions x ${l.want.yaws} yaws; ${l.teleportFailures} teleport failures). ${f2(l.secondsPerPose)} s per pose, ${f1(l.wallSeconds)} s wall. Walkable candidates: ${l.candidates.found} of ${l.candidates.tested} grid points, ${l.candidates.road} on a road cell.</p>`);
+  h.push(`<p>${l.trusted ? 'TRUSTED' : '<span class="bad">NOT TRUSTED' + (l.aborted ? ' (aborted: ' + esc(l.aborted) + ')' : '') + '</span>'}: ${l.posesTrusted} of ${l.posesCaptured} captured poses trusted (${pct(l.trustedShare * 100)}); only those enter the numbers (${l.positionsUsed} positions x ${l.want.yaws} yaws; ${l.teleportFailures} teleport failures). ${f2(l.secondsPerPose)} s per pose, ${f1(l.wallSeconds)} s wall. Walkable candidates: ${l.candidates.found} of ${l.candidates.tested} grid points, ${l.candidates.road} on a road cell.</p>`);
   h.push(`<p class="big">Submitted draws per pose <b>${f1(a.drawsMean)}</b>; zero in the final image <b>${f1(a.wastedMean)}</b> on average (p50 ${f1(a.wastedP50)}, p90 ${f1(a.wastedP90)}), about <b>${f2(a.wastedMsMean)} ms</b> (estimate at ${MS_PER_90_DRAWS} ms per 90 draws).</p>`);
   h.push(bucketChartSvg(a));
   h.push('<h3>Reason buckets</h3>');
@@ -204,7 +226,7 @@ export function summarizePose(p: PoseRecord, camera: PoseSummary['camera'], keep
     for (const row of round.rows) { drawsMain++; if (row[4] >= 0 && row[2] !== REASON.infra && row[2] !== REASON.noDraw) { measured = true; if (row[4] === 0) naiveZero++; } }
   }
   return {
-    location: p.location, index: p.index, posIndex: p.posIndex, yawDeg: p.yawDeg, x: p.x, z: p.z, ok: p.ok, problems: p.problems, codes,
+    location: p.location, index: p.index, posIndex: p.posIndex, yawDeg: p.yawDeg, x: p.x, z: p.z, trusted: p.ok, ok: p.ok, problems: p.problems, samples: r ? r.samples ?? null : null, suspects: p.rounds.reduce((x, q) => x + (q.suspects ?? 0), 0), judged: p.rounds.reduce((x, q) => x + (q.judged ?? 0), 0), thin: r && r.controls.vc_control_thin ? r.controls.vc_control_thin : null, codes,
     naiveZero: measured ? naiveZero : null, ms: p.ms, extraRenderMs: r ? r.ms : 0, drawsMain, shadowDraws: p.shadowDraws, shadowCasters: p.shadow.length,
     multiPass: p.multiPass === true, doorway: p.doorway, pixel: r ? r.pixel : null, camera, ...(keepRows && r ? { rows: p.rounds.flatMap((x) => x.rows) } : {}),
   };
