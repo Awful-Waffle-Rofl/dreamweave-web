@@ -88,7 +88,7 @@ export interface RuntimeConfig {
    */
   showFramerate?: boolean;
   /**
-   * DreamWeave fork: the doorway cull's deployment kill switch (dreamweave/world/doorwayRectCull.ts setDoorwayCullConfig). config.json `"doorwayCull": false` turns the whole cull off,
+   * DreamWeave fork: the doorway cull's deployment kill switch (dreamweave/edition.ts, handed over by setEdition and read by dreamweave/world/doorwayRectCull.ts). config.json `"doorwayCull": false` turns the whole cull off,
    * the doorway walk and both occlusion rules with it (the same as `?doorwaycull=0` for every player). Present only when false, so a config without it, and upstream's, stay key for key.
    */
   doorwayCull?: false;

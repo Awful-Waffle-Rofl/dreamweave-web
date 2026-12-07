@@ -4,7 +4,7 @@
  *
  * - RuntimeConfig parses the key in the DreamWeave edition only, present only when exactly `false`.
  * - The release builder and the Caddy image's entrypoint write it only from an env file that says so, never from an ambient variable, and agree.
- * - main.ts hands the loaded config to setDoorwayCullConfig, right after setEdition (source pin; the behaviour of the setter is in verify-perf-doorway-occlusion.ts).
+ * - The flag rides setEdition (dreamweave/edition.ts), the call main.ts already makes with the whole runtime config; the chain config -> setEdition -> doorwayCullOn is run, not source-scanned, in verify-perf-doorway-occlusion.ts.
  * - The committed env files do not carry it (the cull stays on in every deployment until someone writes it).
  */
 import { execFileSync } from 'node:child_process';
@@ -41,11 +41,6 @@ describe('config.json doorwayCull', () => {
 
   it('no committed env file carries it: every deployment keeps the cull on until an env file says false', () => {
     for (const f of ENV_FILES) expect(readJson(`deploy/web/env/${f}.json`), f).not.toHaveProperty('doorwayCull');
-  });
-
-  it('main.ts hands the loaded runtime config to setDoorwayCullConfig right after setEdition', () => {
-    const src = readFileSync(resolve(ROOT, 'packages/renderer/src/main.ts'), 'utf8');
-    expect(src).toMatch(/setEdition\(runtimeConfig\);[\s\S]{0,300}setDoorwayCullConfig\(runtimeConfig\);/);
   });
 
   describe('entrypoint.sh (the Caddy image)', () => {

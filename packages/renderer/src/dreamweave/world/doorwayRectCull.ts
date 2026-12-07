@@ -77,6 +77,7 @@
  */
 import * as THREE from 'three';
 import { PORTAL_PUNCH_STENCIL_BIT, portalPunchProxyMaterial, PORTAL_PUNCH_PROXY_RENDER_ORDER } from '../../world/PortalPunch.js';
+import { doorwayCullConfigOff } from '../edition.js';
 import { pagePerfSwitch } from '../perf/perfSwitch.js';
 import { furnitureClipped, objectClipCellOf, objectPartClipped } from './furnitureClip.js';
 import { objectClipRoots } from './objectClip.js';
@@ -100,17 +101,11 @@ export const DOORWAY_CULLED_KEY = CULLED_KEY;
 /** The DreamWeave edition's default: on. `?doorwaycull=0` is the master kill switch (it takes the doorway walk and both occlusion rules down with the cull), and so is config.json `"doorwayCull": false`. */
 export const DOORWAY_CULL_DREAMWEAVE_DEFAULT = true;
 const doorwayCullPage: () => boolean = pagePerfSwitch('doorwaycull', DOORWAY_CULL_DREAMWEAVE_DEFAULT);
-let doorwayCullConfigOff = false;
 /**
- * Boot hook: main.ts passes the loaded runtime config (right after setEdition). `doorwayCull: false` in config.json turns the whole doorway cull off for a deployment, the
- * flood and both occlusion rules with it, with no rebuild and no URL (RuntimeConfig.ts: the key exists only when it is false, and only in the DreamWeave edition).
- */
-export function setDoorwayCullConfig(cfg: { doorwayCull?: boolean } | null): void { doorwayCullConfigOff = cfg?.doorwayCull === false; }
-/**
- * The master switch: `?doorwaycull=` (off with `=0` on every build; off in the upstream edition) and config.json `doorwayCull: false`. Off, the cull releases everything every frame
+ * The master switch: `?doorwaycull=` (off with `=0` on every build; off in the upstream edition) and config.json `doorwayCull: false` (edition.ts, via `setEdition`). Off, the cull releases everything every frame
  * (doorwayCullEnabled: `switchOn` is this and the acDebug toggle), so the union cull, the doorway walk, rule 1 and rule 2 all stop whatever their own switches or overrides say.
  */
-export const doorwayCullOn: () => boolean = () => !doorwayCullConfigOff && doorwayCullPage();
+export const doorwayCullOn: () => boolean = () => !doorwayCullConfigOff() && doorwayCullPage();
 
 /** The DreamWeave edition's default: on (perf-lab candidate doorway-cull-casters). `?cullcasters=0` restores the keep-casters rule. */
 export const CULL_CASTERS_DREAMWEAVE_DEFAULT = true;
@@ -575,12 +570,10 @@ interface CullEval {
   /** Rule 1 and rule 2 contribute to this configuration. */
   door: boolean;
   query: boolean;
-  /** Roots of doors whose gate rule 1 blocks here (and rule 2 does not hide): their parts are never culled. */
-  readonly exempt: Set<THREE.Object3D>;
 }
 
 function newEval(flood: DoorwayFlood): CullEval {
-  return { union: [], count: 0, flood, floodOn: false, door: false, query: false, exempt: new Set() };
+  return { union: [], count: 0, flood, floodOn: false, door: false, query: false };
 }
 
 /** A punch group's two passes: the mark draw (lowest renderOrder) and the erase draw. */
@@ -901,8 +894,8 @@ export class DoorwayRectCull {
     // 1. The union of every visible punch's triangle rectangles (shared stencil bit: every gate, complete or not), minus the dead gates.
     //    With the flood on, each open gate with a complete punch also gets its own seed (the bounding rectangle of its triangles)
     //    and the block's gates are walked (dreamweave/world/doorwayFlood.ts). A dead gate is walked with no seed (it reaches no room).
-    A.count = 0; A.exempt.clear();
-    if (W) { W.count = 0; W.exempt.clear(); }
+    A.count = 0;
+    if (W) W.count = 0;
     const proxyRule = queryRule && this.proxyOn;
     if (proxyRule !== this.proxyWas) { this.proxyWas = proxyRule; queries?.reset(); }
     for (const pm of this.proxyList) pm.mesh.visible = proxyRule;
@@ -1093,7 +1086,6 @@ export class DoorwayRectCull {
       const walk = this.furnitureWalk;
       walk.length = 0;
       walk.push(root);
-      const keepA = A.exempt.has(root), keepW = W !== null && W.exempt.has(root);
       while (walk.length > 0) {
         const o = walk.pop()!;
         if (!o.visible) continue;
@@ -1105,12 +1097,12 @@ export class DoorwayRectCull {
         if ((mesh.castShadow && sunShadowsLive.on && !cullCasters) || (mesh as THREE.SkinnedMesh).isSkinnedMesh) continue;
         if (!furnitureNdcRect(mesh, e, rect)) continue;
         // Every room the object's gate reaches (its recorded cell can lag the mesh the server moved, and a part can span more than two cells); an object with no known cell is kept
-        // where the union meets it. A door a closed gate's rule left standing is never culled.
+        // where the union meets it. A door's own leaf is not exempt: it normally stands in an entry cell, which a closed gate's entry-only walk keeps.
         const cellKey = rootCell;
         const bk = cellKey === undefined ? 0 : Math.floor(cellKey / 65536), cc = cellKey === undefined ? -1 : cellKey % 65536;
-        const va = keepA ? 0 : this.verdict(A, bk, cc, rect, 'gate');
+        const va = this.verdict(A, bk, cc, rect, 'gate');
         if (va === 0) {
-          if (W && !keepW) {
+          if (W) {
             const vw = this.verdict(W, bk, cc, rect, 'gate');
             if (vw !== 0) {
               if (!wallDrawnOnce(mesh)) { st.keptFirstDraw++; continue; }

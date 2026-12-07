@@ -457,6 +457,25 @@ describe('the rules with the flood', () => {
     expect(r.door.part.visible).toBe(true);
   });
 
+  it('a closed door with the camera hugging its facade falls back to the union (#278\'s near-plane guard applies to the entry-only walk); a step back outside the band culls the room beyond (review M6d)', () => {
+    const at = (z: number): THREE.PerspectiveCamera => { const c = cam(); c.position.set(0, 0, z); c.updateMatrixWorld(); return c; };
+    // the door plane is z = -10; FLOOD_NEAR_PLANE (0.5 m) is the band in which the portal plane cannot be trusted to bound what the camera sees
+    const hugging = rig();
+    hugging.cull.floodMode = 'on'; hugging.cull.floodData = cellData(); hugging.cull.doorMode = 'on';
+    update(hugging, at(-9.8)); hugging.cull.afterRender(); update(hugging, at(-9.8));
+    expect(hugging.cull.stats.doorsClosed).toBe(1);   // the door IS read closed, so the entry-only walk is the path under test
+    expect(walls(hugging)).toEqual([true, true]);
+    expect(hugging.cull.flood.result(LB)!.fallbackGates).toBe(1);
+    expect(hugging.cull.flood.result(LB)!.rooms.size).toBe(0);
+    expect(allVisible(hugging)).toBe(true);
+    // the control: the same closed door seen from outside the band does cull the room beyond, with no fallback
+    const clear = rig();
+    clear.cull.floodMode = 'on'; clear.cull.floodData = cellData(); clear.cull.doorMode = 'on';
+    update(clear, at(-9.2)); clear.cull.afterRender(); update(clear, at(-9.2));
+    expect(walls(clear)).toEqual([true, false]);
+    expect(clear.cull.flood.result(LB)!.fallbackGates).toBe(0);
+  });
+
   it('flood on and the door open: the doorway is walked as before', () => {
     const r = rig();
     r.cull.floodMode = 'on';
@@ -680,18 +699,29 @@ describe('the doorway flood and both occlusion rules default ON in the DreamWeav
     expect((await import('../packages/renderer/src/dreamweave/world/doorwayRectCull.js')).doorwayCullOn()).toBe(false);
     expect(await switches('?doorwaycull=1', 'dreamweave')).toMatchObject({ flood: true, close: true, query: true });
   });
-  it('the runtime-config key (config.json "doorwayCull": false) does the same, from setDoorwayCullConfig, and a config without it changes nothing', async () => {
+  it('the runtime-config key (config.json "doorwayCull": false) does the same, handed over by setEdition (the call main.ts already makes), and a config without it changes nothing', async () => {
     vi.resetModules(); vi.stubEnv('VITE_ACJS_EDITION', 'dreamweave'); vi.stubEnv('DEV', false); vi.stubEnv('VITE_ACJS_URL_OVERRIDES', ''); vi.stubGlobal('location', { search: '' });
     const m = await import('../packages/renderer/src/dreamweave/world/doorwayRectCull.js');
+    const ed = await import('../packages/renderer/src/dreamweave/edition.js');
+    const cfg = await import('../packages/renderer/src/config/RuntimeConfig.js');
     const read = () => ({ cull: m.doorwayCullOn(), flood: m.doorwayFloodOn(), close: m.doorCloseOn(), query: m.doorwayQueryOn() });
-    expect(read()).toEqual({ cull: true, flood: true, close: true, query: true });
-    m.setDoorwayCullConfig({ doorwayCull: false });
-    expect(read()).toEqual({ cull: false, flood: false, close: false, query: false });
-    m.setDoorwayCullConfig({});   // a config without the key
-    expect(read()).toEqual({ cull: true, flood: true, close: true, query: true });
-    m.setDoorwayCullConfig({ doorwayCull: false });
-    m.setDoorwayCullConfig(null);
+    const ON = { cull: true, flood: true, close: true, query: true };
+    const OFF = { cull: false, flood: false, close: false, query: false };
+    expect(read()).toEqual(ON);   // before setEdition runs
+    // the real chain: config.json -> resolveRuntimeConfig -> setEdition(runtimeConfig), exactly what main.ts does
+    ed.setEdition(cfg.resolveRuntimeConfig({ edition: 'dreamweave', doorwayCull: false }, '', false));
+    expect(read()).toEqual(OFF);
+    ed.setEdition(cfg.resolveRuntimeConfig({ edition: 'dreamweave' }, '', false));   // a config without the key
+    expect(read()).toEqual(ON);
+    ed.setEdition(cfg.resolveRuntimeConfig({ edition: 'dreamweave', doorwayCull: false }, '', false));
+    ed.resetEdition();
+    expect(read()).toEqual(ON);
+    // only exactly false counts: a hand-built state carrying anything else leaves the cull on
+    ed.setEdition({ edition: 'dreamweave', features: { automation: false }, doorwayCull: true });
     expect(read().cull).toBe(true);
+    ed.setEdition({ edition: 'dreamweave', features: { automation: false }, doorwayCull: false });
+    expect(read()).toEqual(OFF);
+    ed.resetEdition();
   });
   it('the upstream edition keeps all three off (and =1 does not turn them on there without URL overrides)', async () => {
     expect(await switches('', 'webac')).toMatchObject({ flood: false, close: false, query: false });
