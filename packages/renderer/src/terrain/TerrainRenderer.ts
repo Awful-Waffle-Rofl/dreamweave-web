@@ -1226,9 +1226,9 @@ export class TerrainRenderer {
 
   /**
    * Frustum culling for the pooled base and overlay meshes (dreamweave/perf/terrainCull.ts). Default off. Called once by main.ts
-   * after construction. `onRebuilt` gets every pool mesh whose geometry is built or swapped while culling is on.
+   * after construction. `onRebuilt` gets every pool mesh whose geometry is built or swapped while culling is on; omitted keeps the current hook, so toggling the flag alone never drops it.
    */
-  setTerrainFrustumCull(on: boolean, onRebuilt: ((mesh: THREE.Mesh) => void) | null = null): void {
+  setTerrainFrustumCull(on: boolean, onRebuilt?: ((mesh: THREE.Mesh) => void) | null): void {
     this.basePool.setFrustumCull(on, onRebuilt);
     this.overlayPool.setFrustumCull(on, onRebuilt);
   }

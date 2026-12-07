@@ -24,7 +24,7 @@ const SCENARIOS = (process.env.SCENARIOS ?? 'town-noon town-40fps a9b4-census ho
 const YAWS = Number(process.env.YAWS ?? 8);
 const OUT = process.env.OUT ?? join(homedir(), 'perf-lab', 'probes', 'r1a-shots');
 
-function shotTask(): string {
+export function shotTask(): string {
   return `(() => {
   const sm = window.__ac.sceneManager, tr = window.__ac.terrainRenderer, gl = sm.renderer.getContext();
   const w = gl.drawingBufferWidth, h = gl.drawingBufferHeight;

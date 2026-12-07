@@ -61,7 +61,7 @@ export class BaseTerrainPool {
   private visible = true;
   /** Frustum culling for the pool meshes (dreamweave/perf/terrainCull.ts). Off: three never tests them (the old behaviour). */
   private frustumCull = false;
-  /** Called with each mesh whose geometry was just built or swapped while culling is on (the renderer warm-up uploads it before the camera turns to it). */
+  /** Called with each mesh whose geometry was just built or swapped, while culling is on (the renderer warm-up uploads it before the camera turns to it). Kept across flag changes. */
   private onRebuilt: ((mesh: THREE.Mesh) => void) | null = null;
 
   constructor(scene: THREE.Scene) {
@@ -165,19 +165,20 @@ export class BaseTerrainPool {
         entry.mesh = mesh;
       }
       entry.dirty = false;
-      this.onRebuilt?.(entry.mesh);
+      if (this.frustumCull) this.onRebuilt?.(entry.mesh);
     }
   }
 
   /**
    * Turn three's frustum test on or off for every pool mesh, now and for meshes made later. Three computes a geometry's sphere
-   * lazily, so switching it on never exposes a stale one. `onRebuilt` (only used while `on`) is called with each mesh whose
-   * geometry is built or swapped afterwards: a culled mesh is not drawn, so three would not upload its new geometry until the
-   * camera turned to it (RendererWarmup.noteAdded uploads it at arrival instead).
+   * lazily, so switching it on never exposes a stale one. `onRebuilt` is called with each mesh whose geometry is built or swapped
+   * while culling is on: a culled mesh is not drawn, so three would not upload its new geometry until the camera turned to it
+   * (RendererWarmup.noteAdded uploads it at arrival instead). `undefined` keeps the current hook, so a caller that only toggles the
+   * flag (the perf-ablate row, the pixel probe) leaves the product's hook in place; `null` removes it.
    */
-  setFrustumCull(on: boolean, onRebuilt: ((mesh: THREE.Mesh) => void) | null = null): void {
+  setFrustumCull(on: boolean, onRebuilt?: ((mesh: THREE.Mesh) => void) | null): void {
     this.frustumCull = on;
-    this.onRebuilt = on ? onRebuilt : null;
+    if (onRebuilt !== undefined) this.onRebuilt = onRebuilt;
     for (const entry of this.entries.values()) if (entry.mesh) entry.mesh.frustumCulled = on;
   }
 

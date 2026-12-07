@@ -58,6 +58,7 @@ export function applyTerrainCull(
   urlOverrides?: boolean,
 ): boolean {
   const on = terrainCullOn(search, urlOverrides);
-  terrain.setTerrainFrustumCull(on, on ? (mesh) => warm()?.noteAdded(mesh) : null);
+  // The hook is installed whatever the flag says; the pools call it only while culling is on, and later toggles (setTerrainFrustumCull(x) alone) keep it.
+  terrain.setTerrainFrustumCull(on, (mesh) => warm()?.noteAdded(mesh));
   return on;
 }

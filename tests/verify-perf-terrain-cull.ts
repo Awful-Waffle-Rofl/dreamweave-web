@@ -9,6 +9,7 @@
  *  - the flag: default off, config.json `"terrainCull": true` on, `?terraincull=0` off again, `?terraincull=1` only where URL overrides are honoured.
  */
 import { execFileSync } from 'node:child_process';
+import { runInNewContext } from 'node:vm';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -23,6 +24,8 @@ import { TerrainManager } from '../packages/renderer/src/terrain/TerrainManager.
 import { resolveRuntimeConfig } from '../packages/renderer/src/config/RuntimeConfig.js';
 import { resetEdition, setEdition, terrainCullConfigOn } from '../packages/renderer/src/dreamweave/edition.js';
 import { UPLOAD_HALF_EXTENT } from '../packages/renderer/src/scene/RendererWarmup.js';
+import { ablationByName } from '../tools/lib/ablations.js';
+import { shotTask } from '../tools/probe-terrain-cull-shots.js';
 import { TERRAIN_CULL_DEFAULT, applyTerrainCull, terrainCullOn } from '../packages/renderer/src/dreamweave/perf/terrainCull.js';
 
 const ROOT = resolve(__dirname, '..');
@@ -279,6 +282,27 @@ describe('rebuilt pool meshes reach the renderer warm-up while culling is on', (
     expect(r.seen).toHaveLength(3);
   });
 
+  it('each pool keeps its hook across flag-only toggles (undefined keeps it, null removes it, off suppresses it)', () => {
+    const grass = new THREE.MeshLambertMaterial();
+    const cases: Array<[string, { setFrustumCull(on: boolean, h?: ((m: THREE.Mesh) => void) | null): void }, (n: number) => void]> = [];
+    const o = new OverlayMergePool(new THREE.Scene());
+    cases.push(['overlay', o, (n) => { o.addBlock(n, new Map([['k', quadBucket(n * 100, 0)]])); o.flush(); }]);
+    const b = new BaseTerrainPool(new THREE.Scene());
+    cases.push(['base', b, (n) => { b.addBlock(n, blockMesh(n, 5, grass)); b.flush(); }]);
+    for (const [name, pool, rebuild] of cases) {
+      const r = rec();
+      pool.setFrustumCull(true, (m) => r.noteAdded(m));
+      rebuild(1);
+      expect(r.seen.length, name).toBe(1);
+      pool.setFrustumCull(false); rebuild(2);
+      expect(r.seen.length, `${name}: off`).toBe(1);
+      pool.setFrustumCull(true); rebuild(3);
+      expect(r.seen.length, `${name}: on again without a hook`).toBe(2);
+      pool.setFrustumCull(true, null); rebuild(4);
+      expect(r.seen.length, `${name}: null removes it`).toBe(2);
+    }
+  });
+
   it('the upload pass can still see a culled-out mesh: RendererWarmup\'s upload camera is a +-UPLOAD_HALF_EXTENT box around the player', () => {
     const pool = new OverlayMergePool(new THREE.Scene());
     pool.setFrustumCull(true);
@@ -341,6 +365,77 @@ describe('applyTerrainCull', () => {
     expect(applyTerrainCull(b, () => null, '?terraincull=1', false)).toBe(false);
     expect(applyTerrainCull(b, () => null, '?terraincull=1', true)).toBe(true);
     expect(b.poolMeshes().map(m => m.frustumCulled)).toEqual([true, true]);
+  });
+});
+
+// ------------------------------------------------------------------------------------------------ toggling the flag keeps the hook
+
+describe('callers that only toggle the flag leave the warm-up hook in place', () => {
+  const DW = { edition: 'dreamweave' as const, features: { automation: false } };
+  afterEach(() => resetEdition());
+  const live = () => {
+    setEdition({ ...DW, terrainCull: true });
+    const tr = new TerrainRenderer(new THREE.Scene(), new TerrainManager({ loadRadius: 1, landHeightTable: new Float32Array(256) }));
+    tr.baseTerrainPool.addBlock(1, blockMesh(5, 5, new THREE.MeshLambertMaterial())); tr.baseTerrainPool.flush();
+    tr.overlayMergePool.addBlock(1, new Map([['k', quadBucket(0, 0)]])); tr.overlayMergePool.flush();
+    const noted: THREE.Object3D[] = [];
+    applyTerrainCull(tr, () => ({ noteAdded: (o) => { noted.push(o); } }), '', false);
+    let n = 10;
+    /** Streams one more overlay block (a rebuild of the one overlay mesh) and reports who was noted for it. */
+    const rebuild = (): THREE.Object3D[] => { noted.length = 0; tr.overlayMergePool.addBlock(n, new Map([['k', quadBucket(n * 100, 0)]])); n++; tr.overlayMergePool.flush(); return [...noted]; };
+    return { tr, rebuild };
+  };
+
+  it('setTerrainFrustumCull(false) then (true) without a hook: the next rebuild still reaches the warm-up; while off it does not', () => {
+    const { tr, rebuild } = live();
+    expect(rebuild()).toEqual([tr.overlayMergePool.meshes[0]]);
+    tr.setTerrainFrustumCull(false);
+    expect(rebuild()).toEqual([]);
+    tr.setTerrainFrustumCull(true);
+    expect(rebuild()).toEqual([tr.overlayMergePool.meshes[0]]);
+  });
+
+  it('the flag off at boot: the hook is installed anyway, so a later toggle on (the ablation row, the probe) runs with it', () => {
+    setEdition({ ...DW });
+    const tr = new TerrainRenderer(new THREE.Scene(), new TerrainManager({ loadRadius: 1, landHeightTable: new Float32Array(256) }));
+    const noted: THREE.Object3D[] = [];
+    expect(applyTerrainCull(tr, () => ({ noteAdded: (o) => { noted.push(o); } }), '', false)).toBe(false);
+    tr.setTerrainFrustumCull(true);
+    tr.overlayMergePool.addBlock(1, new Map([['k', quadBucket(0, 0)]])); tr.overlayMergePool.flush();
+    expect(noted).toEqual([tr.overlayMergePool.meshes[0]]);
+  });
+
+  it('an explicit null removes the hook (the only way to)', () => {
+    const { tr, rebuild } = live();
+    tr.setTerrainFrustumCull(true, null);
+    expect(rebuild()).toEqual([]);
+  });
+
+  it('the terrain.cull ablation, run as the page runs it (apply, apply again, revert), leaves the hook installed', () => {
+    const { tr, rebuild } = live();
+    const a = ablationByName('terrain.cull');
+    const win = { __ac: { terrainRenderer: tr } };
+    tr.setTerrainFrustumCull(false); // the row's base arm: page opened with ?terraincull=0
+    runInNewContext(a.apply, { window: win });
+    expect(tr.poolMeshes().every(m => m.frustumCulled)).toBe(true);
+    expect(rebuild()).toEqual([tr.overlayMergePool.meshes[0]]);
+    runInNewContext(a.apply, { window: win });
+    runInNewContext(a.revert, { window: win });
+    expect(tr.poolMeshes().some(m => m.frustumCulled)).toBe(false);
+    tr.setTerrainFrustumCull(true);
+    expect(rebuild()).toEqual([tr.overlayMergePool.meshes[0]]);
+  });
+
+  it('the pixel probe, run as the page runs it, restores the flag AND leaves the hook installed', () => {
+    const { tr, rebuild } = live();
+    const gl = { drawingBufferWidth: 4, drawingBufferHeight: 4, RGBA: 1, UNSIGNED_BYTE: 2, readPixels: () => {} };
+    const sm = { renderer: { getContext: () => gl, renderBufferDirect: () => {} }, render: () => {} };
+    const win = { __ac: { sceneManager: sm, terrainRenderer: tr }, performance: { now: () => 1 } };
+    const out = runInNewContext(shotTask(), { window: win, btoa: (x: string) => x }) as { wasOn: boolean; poolMeshes: number };
+    expect(out.wasOn).toBe(true);
+    expect(out.poolMeshes).toBe(2);
+    expect(tr.poolMeshes().every(m => m.frustumCulled)).toBe(true); // restored to what it found
+    expect(rebuild()).toEqual([tr.overlayMergePool.meshes[0]]);
   });
 });
 
