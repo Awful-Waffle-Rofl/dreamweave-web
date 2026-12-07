@@ -4,12 +4,14 @@
  * behind the camera: an arrow on an inset edge pointing toward the target (questDirectionMath.ts). Takes no pointer events.
  *
  * It follows the SAME pin the beam draws (effectiveQuestPin, so routeWaypoint / gated redirection is already in the pin's
- * coordinates) and the same visibility rule as the radar (questPinDecision.radar: false for unreachable, an indoor pin seen from
- * outside, or a landblock mismatch). Per frame it allocates nothing: reused vectors and result, and DOM writes only on change.
+ * coordinates) under questDirectionMarkerVisible (questPin.ts). Two steps per frame: setTarget (with the beam update, early in the
+ * frame) decides whether and what to show; place (after the camera moved and the world rendered) projects it, so it never lags the
+ * canvas. Per frame it allocates nothing: reused vectors and result, DOM writes only on change.
  */
 import * as THREE from 'three';
 import type { TrackerPin } from './questTracker.js';
-import { QUEST_PIN_COLOR, questPinDecision } from './questPin.js';
+import { QUEST_PIN_COLOR, questDirectionMarkerVisible } from './questPin.js';
+import { ZLayer, zLayer } from '../../ui/ZIndexRegistry.js';
 import { formatPinDistance, pinWorld, type Vec3 } from '../pins/pinPlacement.js';
 import {
   QUEST_DIRECTION_EDGE_INSET, QUEST_DIRECTION_LIFT, makePlacement, placeDirection, questDirectionWanted,
@@ -22,11 +24,6 @@ const OPACITY = '0.85';
 const OUTLINE = '#1a1206';
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
-/** Whether the marker may show for this pin and viewer: the radar's rule, so beam, radar and marker agree. */
-export function questDirectionTargetVisible(pin: TrackerPin | null, viewerIndoors: boolean, viewerCellId: number): boolean {
-  return pin !== null && questPinDecision(pin, viewerIndoors, viewerCellId).radar;
-}
-
 export class QuestDirectionMarker {
   private root: HTMLDivElement | null = null;
   private diamond!: SVGSVGElement;
@@ -34,8 +31,11 @@ export class QuestDirectionMarker {
   private text!: HTMLDivElement;
   private shown = false;
   private lastKind = '';
-  private lastTransform = '';
-  private lastText = '';
+  private lastTx = NaN;
+  private lastTy = NaN;
+  private lastDist = NaN;
+  private active = false;
+  private dist = 0;
   private lastRot = NaN;
   private pin: TrackerPin | null = null;
   private world: Vec3 = { x: 0, y: 0, z: 0 };
@@ -47,31 +47,39 @@ export class QuestDirectionMarker {
   /** True while the marker is on screen (tests). */
   get visible(): boolean { return this.shown; }
   get element(): HTMLElement | null { return this.root; }
+  /** True when the last setTarget left a target to place (tests). */
+  get hasTarget(): boolean { return this.active; }
 
+  /** No target: nothing to place, and the element hides. */
   hide(): void {
+    this.active = false;
     if (!this.shown || !this.root) { this.shown = false; return; }
     this.root.style.display = 'none';
     this.shown = false;
   }
 
   /**
-   * Each frame. `pin` is the EFFECTIVE quest pin (null: none), `enabled` the Options toggle, `viewer` the player's world position,
-   * `width`/`height` the viewport in CSS pixels.
+   * Early in the frame. `pin` is the EFFECTIVE quest pin (null: none), `enabled` the Options toggle, `viewer` the player's world
+   * position, `viewerCellId` the radar's viewer cell. Decides whether the marker is wanted; `place` draws it.
    */
-  update(
-    enabled: boolean, pin: TrackerPin | null, viewer: Vec3, viewerIndoors: boolean, viewerCellId: number,
-    camera: THREE.PerspectiveCamera, width: number, height: number,
-  ): void {
-    if (!enabled || !questDirectionTargetVisible(pin, viewerIndoors, viewerCellId)) { this.hide(); return; }
+  setTarget(enabled: boolean, pin: TrackerPin | null, viewer: Vec3, playerInDungeon: boolean, viewerCellId: number): void {
+    if (!enabled || !questDirectionMarkerVisible(pin, playerInDungeon, viewerCellId)) { this.hide(); return; }
     if (this.pin !== pin) { this.pin = pin; this.world = pinWorld(pin!); }
     const w = this.world;
-    const dist = Math.hypot(w.x - viewer.x, w.y - viewer.y, w.z - viewer.z);
-    if (!questDirectionWanted(dist)) { this.hide(); return; }
+    this.dist = Math.hypot(w.x - viewer.x, w.y - viewer.y, w.z - viewer.z);
+    if (!questDirectionWanted(this.dist)) { this.hide(); return; }
+    this.active = true;
+  }
+
+  /** After the camera update and the render: project the target with the camera as it is now. `width`/`height` are CSS pixels. */
+  place(camera: THREE.PerspectiveCamera, width: number, height: number): void {
+    if (!this.active) return;
+    const w = this.world;
     camera.updateMatrixWorld();
     this.view.set(w.x, w.y + QUEST_DIRECTION_LIFT, w.z).applyMatrix4(camera.matrixWorldInverse);
     const pe = camera.projectionMatrix.elements;
     const p = placeDirection(this.view.x, this.view.y, this.view.z, pe[0]!, pe[5]!, width, height, QUEST_DIRECTION_EDGE_INSET, this.out);
-    this.apply(p, dist);
+    this.apply(p, this.dist);
   }
 
   private ensureDom(): boolean {
@@ -80,7 +88,7 @@ export class QuestDirectionMarker {
     if (!d || !d.body) return false;
     const root = d.createElement('div');
     root.id = QUEST_DIRECTION_ROOT_ID;
-    root.style.cssText = 'position:fixed;left:0;top:0;width:0;height:0;pointer-events:none;z-index:30;display:none;'
+    root.style.cssText = `position:fixed;left:0;top:0;width:0;height:0;pointer-events:none;z-index:${zLayer(ZLayer.QUEST_DIRECTION)};display:none;`
       + `opacity:${OPACITY};will-change:transform;user-select:none;`;
     const mk = (path: string): SVGSVGElement => {
       const s = d.createElementNS(SVG_NS, 'svg');
@@ -119,13 +127,12 @@ export class QuestDirectionMarker {
       this.arrow.style.display = p.kind === 'edge' ? 'block' : 'none';
     }
     const tx = Math.round(p.x), ty = Math.round(p.y);
-    const tf = `translate(${tx}px,${ty}px)`;
-    if (tf !== this.lastTransform) { this.lastTransform = tf; root.style.transform = tf; }
+    if (tx !== this.lastTx || ty !== this.lastTy) { this.lastTx = tx; this.lastTy = ty; root.style.transform = `translate(${tx}px,${ty}px)`; }
     if (p.kind === 'edge') {
       const rot = Math.round(p.angle * 100) / 100;
       if (rot !== this.lastRot) { this.lastRot = rot; this.arrow.style.transform = `rotate(${rot}rad)`; }
     }
-    const t = formatPinDistance(dist);
-    if (t !== this.lastText) { this.lastText = t; this.text.textContent = t; }
+    const dr = Math.round(dist);
+    if (dr !== this.lastDist) { this.lastDist = dr; this.text.textContent = formatPinDistance(dr); }
   }
 }

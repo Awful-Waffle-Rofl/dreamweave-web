@@ -285,6 +285,7 @@ import { parseQpUi } from './dreamweave/quests/questsPinsModel.js';
 import { dropLegacyTrackerPosition } from './dreamweave/quests/questsPinsStorage.js';
 import { QuestPinWatch, currentStepNpcWcid, npcHintGuids, parsePinHidden } from './dreamweave/quests/questPin.js';
 import { QuestDirectionMarker } from './dreamweave/quests/QuestDirectionMarker.js';
+import { questDirectionTarget, questDirectionPlace } from './dreamweave/quests/questDirectionFrame.js';
 import { readQuestDirectionEnabled } from './dreamweave/quests/questDirectionSettings.js';
 import type { TrackerPin } from './dreamweave/quests/questTracker.js';
 import { QUEST_LOG_ROOT_ID, QuestLogPanel, type ListSource } from './dreamweave/quests/QuestLogPanel.js';
@@ -21979,7 +21980,7 @@ async function main() {
     pinBeams.update(playerPinsOn && store ? store.entries() : NO_PIN_ENTRIES, pinViewer, indoors, sceneManager.camera);
     const viewerCell = (playerInDungeon ? dungeonLandblockId : currentSurfaceCellId) >>> 0;
     pinBeams.updateQuest(questPin, pinViewer, indoors, viewerCell, sceneManager.camera);
-    questDirMarker.update(readQuestDirectionEnabled(), questPin, pinViewer, indoors, viewerCell, sceneManager.camera, window.innerWidth, window.innerHeight);
+    questDirectionTarget(questDirMarker, true, readQuestDirectionEnabled(), questPin, pinViewer, playerInDungeon, viewerCell);
     if (navOn) {
       navBeam.update(
         navStore!.state, pinViewer, indoors, viewerCell, null, sceneManager.camera,
@@ -23371,6 +23372,8 @@ async function main() {
       gameUI.setFramerateText(framerateMeter.text(degradeLod.bias));
     }
     updateVividTargetIndicator();
+    // After the camera update and the render, so the marker does not trail the canvas by a frame.
+    questDirectionPlace(questDirMarker, sceneManager.camera, window.innerWidth, window.innerHeight);
   }
 
   // DreamWeave perf W0 (dreamweave/perf/WarmCensus.ts): debug-only, off unless ?warmcensus=1. Before the first frame so no compile is missed.

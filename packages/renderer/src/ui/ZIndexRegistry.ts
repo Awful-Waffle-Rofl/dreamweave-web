@@ -116,6 +116,12 @@ export const ZLayer = {
   HUD_CONTENT: 500,
 
   /**
+   * The quest direction marker (screen-space arrow/diamond toward the tracked quest pin): above the HUD (its edge arrows must not hide under chat,
+   * the toolbar or the radar) and below every floating panel (PANEL_BASE). It takes no pointer events.
+   */
+  QUEST_DIRECTION: 600,
+
+  /**
    * Bottom-right toolbar (combat mode + panel toggles + shortcut slots).
    * Must exceed 900: the chat layout's root element (0x21000006 el
    * 0x1000000e, the full-width bottom bar) carries zLevel=900 in the DAT,

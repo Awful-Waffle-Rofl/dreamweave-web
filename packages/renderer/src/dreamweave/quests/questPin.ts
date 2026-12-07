@@ -82,6 +82,21 @@ export function questPinDecision(pin: TrackerPin | null, viewerIndoors: boolean,
 }
 
 /**
+ * Whether the screen-space direction marker shows for an effective pin. Not the radar's rule: the marker answers "which way do I go
+ * even behind a wall", so it shows for an indoor pin seen from OUTSIDE in the same landblock (an NPC inside a building you stand
+ * outside of) and for a beam pin seen from inside a building (not a dungeon) in a different landblock. The one thing that must hold is
+ * a shared coordinate frame: a dungeon viewer only sees pins in its own landblock, and an indoor pin in another landblock is a
+ * dungeon-frame position that means nothing from here. Unreachable pins never show (other realm, disabled, hidden and untracked
+ * never reach here: effectiveQuestPin returns null).
+ */
+export function questDirectionMarkerVisible(pin: TrackerPin | null, playerInDungeon: boolean, viewerCellId: number): boolean {
+  if (!pin || pin.mode === 'unreachable') return false;
+  const lbOk = sameLandblock(pin.cellId, viewerCellId);
+  if (playerInDungeon) return lbOk;
+  return pin.mode === 'indoor' ? lbOk : true;
+}
+
+/**
  * Whether the quest pin has a dot on the world map (and the map panel) for a viewer at `viewerCellId` (the radar's viewer cell). An indoor
  * pin's dot would sit at its dungeon landblock's "outside" cell, which is no place on the world map, so it has one only while the viewer
  * is in that landblock; every other pin kind is placed by its own cell and is not affected.

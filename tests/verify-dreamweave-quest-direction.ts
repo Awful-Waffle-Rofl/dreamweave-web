@@ -8,9 +8,13 @@ import { loadDomWindow } from './_harness/dom.js';
 import {
   QUEST_DIRECTION_EDGE_INSET, QUEST_DIRECTION_HIDE_RADIUS, makePlacement, placeDirection, questDirectionWanted,
 } from '../packages/renderer/src/dreamweave/quests/questDirectionMath.js';
-import { QuestDirectionMarker, questDirectionTargetVisible } from '../packages/renderer/src/dreamweave/quests/QuestDirectionMarker.js';
+import { QuestDirectionMarker } from '../packages/renderer/src/dreamweave/quests/QuestDirectionMarker.js';
 import type { TrackerPin } from '../packages/renderer/src/dreamweave/quests/questTracker.js';
 import { pinWorld } from '../packages/renderer/src/dreamweave/pins/pinPlacement.js';
+import { questDirectionMarkerVisible } from '../packages/renderer/src/dreamweave/quests/questPin.js';
+import { questDirectionTarget, questDirectionPlace } from '../packages/renderer/src/dreamweave/quests/questDirectionFrame.js';
+import { mirrorCameraX } from '../packages/renderer/src/scene/WorldMirror.js';
+import { ZLayer, zLayer } from '../packages/renderer/src/ui/ZIndexRegistry.js';
 
 const W = 1000, H = 600, I = QUEST_DIRECTION_EDGE_INSET;
 // 90 degree vertical fov, aspect W/H: p5 = 1, p0 = H/W.
@@ -100,17 +104,29 @@ const qpin = (over: Partial<TrackerPin> = {}): TrackerPin => ({
   mode: 'beam', gated: false, routeWaypoint: false, otherRealm: false, cellId: 0xa9b40001, x: 100, y: 100, z: 30, realmId: 0, label: 'Greeter', place: '', ...over,
 });
 
-describe('questDirectionTargetVisible', () => {
-  it('beam pin outdoors shows; no pin, unreachable and an indoor pin seen from outside do not', () => {
-    expect(questDirectionTargetVisible(qpin(), false, OUTDOOR)).toBe(true);
-    expect(questDirectionTargetVisible(null, false, OUTDOOR)).toBe(false);
-    expect(questDirectionTargetVisible(qpin({ mode: 'unreachable' }), false, OUTDOOR)).toBe(false);
-    expect(questDirectionTargetVisible(qpin({ mode: 'indoor' }), false, OUTDOOR)).toBe(false);
-  });
-  it('an indoor pin shows to a viewer indoors in the same landblock only', () => {
-    expect(questDirectionTargetVisible(qpin({ mode: 'indoor', cellId: 0xa9b40105 }), true, 0xa9b4ffff)).toBe(true);
-    expect(questDirectionTargetVisible(qpin({ mode: 'indoor', cellId: 0xa9b40105 }), true, 0xaaaaffff)).toBe(false);
-  });
+describe('questDirectionMarkerVisible (viewer type x pin mode x landblock)', () => {
+  const LB = 0xa9b4, OTHER = 0xaaaa;
+  // viewer: outdoor (surface cell, not indoors), building (surface cell, indoors, not a dungeon), dungeon (dungeon landblock id).
+  const viewers = {
+    outdoor: { dungeon: false, cell: (lb: number) => ((lb << 16) | 0x0021) >>> 0 },
+    building: { dungeon: false, cell: (lb: number) => ((lb << 16) | 0x0105) >>> 0 },
+    dungeon: { dungeon: true, cell: (lb: number) => ((lb << 16) | 0xffff) >>> 0 },
+  };
+  // expected [same landblock, different landblock]
+  const table: Array<[keyof typeof viewers, TrackerPin['mode'], boolean, boolean]> = [
+    ['outdoor', 'beam', true, true], ['outdoor', 'indoor', true, false], ['outdoor', 'unreachable', false, false],
+    ['building', 'beam', true, true], ['building', 'indoor', true, false], ['building', 'unreachable', false, false],
+    ['dungeon', 'beam', true, false], ['dungeon', 'indoor', true, false], ['dungeon', 'unreachable', false, false],
+  ];
+  for (const [v, mode, same, diff] of table) {
+    it(`${v} viewer, ${mode} pin: same landblock ${same}, different ${diff}`, () => {
+      const vw = viewers[v];
+      const pin = qpin({ mode, cellId: ((LB << 16) | (mode === 'indoor' ? 0x0105 : 0x0001)) >>> 0 });
+      expect(questDirectionMarkerVisible(pin, vw.dungeon, vw.cell(LB))).toBe(same);
+      expect(questDirectionMarkerVisible(pin, vw.dungeon, vw.cell(OTHER))).toBe(diff);
+    });
+  }
+  it('no pin hides', () => { expect(questDirectionMarkerVisible(null, false, OUTDOOR)).toBe(false); });
 });
 
 describe('QuestDirectionMarker', () => {
@@ -125,6 +141,10 @@ describe('QuestDirectionMarker', () => {
     c.updateMatrixWorld();
     return c;
   };
+  const go = (m: QuestDirectionMarker, enabled: boolean, pin: TrackerPin | null, v: { x: number; y: number; z: number }, cam: THREE.PerspectiveCamera): void => {
+    questDirectionTarget(m, true, enabled, pin, v, false, OUTDOOR);
+    questDirectionPlace(m, cam, W, H);
+  };
   const pinAt = (over: Partial<TrackerPin> = {}) => qpin(over);
   const viewerNear = (pin: TrackerPin, dx: number, dz: number) => { const w = pinWorld(pin); return { x: w.x + dx, y: w.y, z: w.z + dz }; };
 
@@ -133,7 +153,7 @@ describe('QuestDirectionMarker', () => {
     const pin = pinAt();
     const v = viewerNear(pin, 0, 50); // viewer 50 m south of the pin; camera looks -z (north)
     const cam = cameraAt(v.x, v.y + 1.5, v.z);
-    m.update(true, pin, v, false, OUTDOOR, cam, W, H);
+    go(m, true, pin, v, cam);
     expect(m.visible).toBe(true);
     const root = m.element!;
     expect(root.style.pointerEvents).toBe('none');
@@ -148,7 +168,7 @@ describe('QuestDirectionMarker', () => {
     const pin = pinAt();
     const v = viewerNear(pin, 0, 50);
     const cam = cameraAt(v.x, v.y + 1.5, v.z, Math.PI); // facing south, pin is behind
-    m.update(true, pin, v, false, OUTDOOR, cam, W, H);
+    go(m, true, pin, v, cam);
     const svgs = m.element!.querySelectorAll('svg') as unknown as HTMLElement[];
     expect(svgs[0]!.style.display).toBe('none');
     expect(svgs[1]!.style.display).toBe('block');
@@ -158,24 +178,85 @@ describe('QuestDirectionMarker', () => {
     const pin = pinAt();
     const v = viewerNear(pin, 0, 50);
     const cam = cameraAt(v.x, v.y + 1.5, v.z);
-    m.update(true, pin, v, false, OUTDOOR, cam, W, H);
+    go(m, true, pin, v, cam);
     expect(m.visible).toBe(true);
-    m.update(false, pin, v, false, OUTDOOR, cam, W, H);
+    go(m, false, pin, v, cam);
     expect(m.visible).toBe(false);
-    m.update(true, pin, v, false, OUTDOOR, cam, W, H);
+    go(m, true, pin, v, cam);
     expect(m.visible).toBe(true);
-    m.update(true, pin, viewerNear(pin, 0, 2), false, OUTDOOR, cam, W, H);
+    go(m, true, pin, viewerNear(pin, 0, 2), cam);
     expect(m.visible).toBe(false);
-    m.update(true, pin, v, false, OUTDOOR, cam, W, H);
-    m.update(true, null, v, false, OUTDOOR, cam, W, H);
+    go(m, true, pin, v, cam);
+    go(m, true, null, v, cam);
     expect(m.visible).toBe(false);
-    m.update(true, pin, v, false, OUTDOOR, cam, W, H);
-    m.update(true, pinAt({ mode: 'unreachable' }), v, false, OUTDOOR, cam, W, H);
+    go(m, true, pin, v, cam);
+    go(m, true, pinAt({ mode: 'unreachable' }), v, cam);
     expect(m.visible).toBe(false);
   });
   it('never builds DOM while hidden', () => {
     const m = new QuestDirectionMarker(win.document);
-    m.update(false, pinAt(), { x: 0, y: 0, z: 0 }, false, OUTDOOR, cameraAt(0, 0, 0), W, H);
+    go(m, false, pinAt(), { x: 0, y: 0, z: 0 }, cameraAt(0, 0, 0));
     expect(m.element).toBeNull();
+  });
+  it('sits on its registry tier: above the HUD, below the floating panels', () => {
+    const m = new QuestDirectionMarker(win.document);
+    const pin = pinAt(); const v = viewerNear(pin, 0, 50);
+    go(m, true, pin, v, cameraAt(v.x, v.y + 1.5, v.z));
+    expect(m.element!.style.zIndex).toBe(zLayer(ZLayer.QUEST_DIRECTION));
+    expect(ZLayer.QUEST_DIRECTION).toBeGreaterThan(ZLayer.HUD_CONTENT);
+    expect(ZLayer.QUEST_DIRECTION).toBeLessThan(ZLayer.PANEL_BASE);
+  });
+  it('place uses the camera passed at call time (a camera that moved after setTarget is honoured)', () => {
+    const m = new QuestDirectionMarker(win.document);
+    const pin = pinAt(); const v = viewerNear(pin, 0, 50);
+    questDirectionTarget(m, true, true, pin, v, false, OUTDOOR);
+    questDirectionPlace(m, cameraAt(v.x, v.y + 1.5, v.z), W, H);
+    const before = m.element!.style.transform;
+    questDirectionPlace(m, cameraAt(v.x, v.y + 1.5, v.z, 0.2), W, H); // turned left a little: the target moves right on screen
+    expect(m.element!.style.transform).not.toBe(before);
+  });
+  it('the gate closed hides and clears the target; place then does nothing', () => {
+    const m = new QuestDirectionMarker(win.document);
+    const pin = pinAt(); const v = viewerNear(pin, 0, 50);
+    const cam = cameraAt(v.x, v.y + 1.5, v.z);
+    questDirectionTarget(m, true, true, pin, v, false, OUTDOOR);
+    questDirectionPlace(m, cam, W, H);
+    expect(m.visible).toBe(true);
+    questDirectionTarget(m, false, true, pin, v, false, OUTDOOR);
+    expect(m.visible).toBe(false); expect(m.hasTarget).toBe(false);
+    questDirectionPlace(m, cam, W, H);
+    expect(m.visible).toBe(false);
+  });
+  it('no pin or the toggle off: no target', () => {
+    const m = new QuestDirectionMarker(win.document);
+    const v = { x: 0, y: 0, z: 0 };
+    questDirectionTarget(m, true, true, null, v, false, OUTDOOR);
+    expect(m.hasTarget).toBe(false);
+    questDirectionTarget(m, true, false, pinAt(), viewerNear(pinAt(), 0, 50), false, OUTDOOR);
+    expect(m.hasTarget).toBe(false);
+  });
+  it('production (mirrored) camera: a target to the east of a north-facing camera is on the RIGHT, also when behind', () => {
+    const mk = (): THREE.PerspectiveCamera => {
+      const c = mirrorCameraX(new THREE.PerspectiveCamera(60, W / H, 0.1, 2000));
+      c.position.set(0, 1.5, 0);
+      c.updateMatrixWorld();
+      return c;
+    };
+    const m = new QuestDirectionMarker(win.document);
+    const pin = pinAt();
+    const w = pinWorld(pin);
+    const east = (dx: number, dz: number) => ({ x: w.x + dx, y: w.y, z: w.z + dz });
+    const camAt = (cx: number, cz: number): THREE.PerspectiveCamera => { const c = mk(); c.position.set(cx, w.y + 1.5, cz); c.rotation.y = Math.PI; c.updateMatrixWorld(); return c; };
+    const tx = (): number => Number(/translate\((-?\d+)px/.exec(m.element!.style.transform)![1]);
+    // World z grows north, so a north-facing camera is turned pi about y. Camera 10 m west and 10 m south of the pin: the pin is 10 m east, 10 m ahead.
+    let v = east(-10, -10);
+    questDirectionTarget(m, true, true, pin, v, false, OUTDOOR);
+    questDirectionPlace(m, camAt(v.x, v.z), W, H);
+    expect(tx()).toBeGreaterThan(W / 2);
+    // Camera 10 m west and 10 m NORTH of the pin: the pin is east and behind: the arrow is on the right edge.
+    v = east(-10, 10);
+    questDirectionTarget(m, true, true, pin, v, false, OUTDOOR);
+    questDirectionPlace(m, camAt(v.x, v.z), W, H);
+    expect(tx()).toBe(W - QUEST_DIRECTION_EDGE_INSET);
   });
 });
