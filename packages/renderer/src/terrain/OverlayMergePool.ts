@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { applyPortalPunchMask } from '../world/PortalPunch.js';
 import { freezeStaticTransform } from '../utils/freezeStatic.js';
 import type { OverlayQuadBucket } from './TerrainRenderer.js';
+import { refreshPoolBounds } from './poolBounds.js';
 
 /** Rot0 corner UVs in overlay-quad vertex order SW, SE, NW, NE. */
 /** SW, SE, NW, NE at ROT_0 = CLandBlockStruct::land_uvs (row 0 = north), i.e. cellAlphaUVs(0). */
@@ -66,6 +67,10 @@ export class OverlayMergePool {
   private scene: THREE.Scene;
   private entries = new Map<string, PoolEntry>();
   private visible = true;
+  /** Frustum culling for the pool meshes (dreamweave/perf/terrainCull.ts). Off: three never tests them (the old behaviour). */
+  private frustumCull = false;
+  /** Called with each mesh whose geometry was just built or swapped, while culling is on (the renderer warm-up uploads it before the camera turns to it). Kept across flag changes. */
+  private onRebuilt: ((mesh: THREE.Mesh) => void) | null = null;
 
   constructor(scene: THREE.Scene) {
     this.scene = scene;
@@ -118,6 +123,8 @@ export class OverlayMergePool {
     for (const entry of this.entries.values()) {
       if (!entry.dirty) continue;
       const geom = OverlayMergePool.buildMergedGeometry(entry.blocks.values());
+      // The one place a pool mesh's geometry changes. Bounds are set here for a culling-on mesh (poolBounds.ts; three would compute the sphere lazily anyway).
+      refreshPoolBounds(geom, this.frustumCull);
       if (entry.mesh) {
         entry.mesh.geometry.dispose();
         entry.mesh.geometry = geom;
@@ -125,6 +132,22 @@ export class OverlayMergePool {
         entry.mesh = this.makeMesh(entry, geom);
       }
       entry.dirty = false;
+      if (this.frustumCull) this.onRebuilt?.(entry.mesh);
+    }
+  }
+
+  /**
+   * Turn three's frustum test on or off for every pool mesh, now and for meshes made later. Three computes a geometry's sphere
+   * lazily, so switching it on never exposes a stale one. `onRebuilt` is called with each mesh whose geometry is built or swapped
+   * while culling is on: a culled mesh is not drawn, so three would not upload its new geometry until the camera turned to it
+   * (RendererWarmup.noteAdded uploads it at arrival instead). `undefined` keeps the current hook, so a caller that only toggles the
+   * flag (the perf-ablate row, the pixel probe) leaves the product's hook in place; `null` removes it.
+   */
+  setFrustumCull(on: boolean, onRebuilt?: ((mesh: THREE.Mesh) => void) | null): void {
+    this.frustumCull = on;
+    if (onRebuilt !== undefined) this.onRebuilt = onRebuilt;
+    for (const entry of this.entries.values()) {
+      if (entry.mesh) entry.mesh.frustumCulled = on;
     }
   }
 
@@ -134,9 +157,10 @@ export class OverlayMergePool {
     applyPortalPunchMask(entry.material);
     mesh.name = entry.name;
     mesh.renderOrder = overlayRenderOrder(entry.rank);
-    // World-space vertices; bounding sphere spans the loaded region so
-    // frustum culling never rejects — skip the test (and its bound upkeep).
-    mesh.frustumCulled = false;
+    // World-space vertices, so the geometry's own bounds are the world bounds (the mesh sits at the origin, frozen below).
+    // Off by default: with the whole loaded region in one sphere the test rarely rejects a merged bucket; the visibility
+    // sweep measured otherwise for the small buckets, so dreamweave/perf/terrainCull.ts can turn it on.
+    mesh.frustumCulled = this.frustumCull;
     mesh.visible = this.visible;
     this.scene.add(mesh);
     freezeStaticTransform(mesh);

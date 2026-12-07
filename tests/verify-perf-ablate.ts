@@ -43,7 +43,7 @@ describe('catalog', () => {
   it('has the v1 entries, each with apply, revert and a control', () => {
     expect(ABLATION_NAMES).toEqual(expect.arrayContaining([
       'objects.anim', 'objects.anim.remote', 'objects.hidden', 'buildings.hidden', 'scenery.hidden', 'terrain.hidden', 'particles.hidden', 'sky.hidden', 'hud.hidden', 'shadows.off', 'render.null',
-      'objects.cullcasters-off', 'doorway.flood', 'doorway.query', 'doorway.doorclose',
+      'objects.cullcasters-off', 'doorway.flood', 'doorway.query', 'doorway.doorclose', 'terrain.cull',
     ]));
     expect(new Set(ABLATION_NAMES).size).toBe(ABLATION_NAMES.length);
     for (const a of ABLATIONS) {
@@ -77,6 +77,39 @@ describe('apply then revert', () => {
       expect(diffFingerprints(before, after)).toEqual([]);
     });
   }
+  it('terrain.cull: a pool mesh created between apply and revert does not refuse the restore check (the handle is a scalar, not a per-mesh string)', async () => {
+    const a = ablationByName('terrain.cull');
+    const w = forAblation(a, FULL_WORLD);
+    const before = await fp(w);
+    const applyInfo = await w.page.evaluate(a.apply);
+    w.growTerrainPool(); // streaming adds a bucket mesh mid-slice; it takes the flag that is on
+    const revertInfo = await w.page.evaluate(a.revert);
+    const after = await fp(w);
+    expect(restoreCheck(before, after, applyInfo, revertInfo).mismatched).toEqual([]);
+  });
+  it('an unrelated row is not refused when a pool mesh appears during its slice', async () => {
+    const a = ablationByName('objects.anim');
+    const w = forAblation(a, FULL_WORLD);
+    const before = await fp(w);
+    const applyInfo = await w.page.evaluate(a.apply);
+    w.growTerrainPool();
+    const revertInfo = await w.page.evaluate(a.revert);
+    expect(restoreCheck(before, await fp(w), applyInfo, revertInfo).mismatched).toEqual([]);
+  });
+  it('terrain.cull apply and revert only toggle the flag: the product\'s rebuild hook stays installed and fires while culling is on', async () => {
+    const a = ablationByName('terrain.cull');
+    const w = forAblation(a, FULL_WORLD);
+    const seen: THREE.Object3D[] = [];
+    w.installTerrainHook((m) => { seen.push(m); });
+    await w.page.evaluate(a.apply);
+    expect(w.hasTerrainHook()).toBe(true);
+    const grown = w.growTerrainPool();
+    expect(seen).toEqual([grown]); // the ablated arm runs with the hook, like the shipped flag
+    await w.page.evaluate(a.revert);
+    expect(w.hasTerrainHook()).toBe(true);
+    w.growTerrainPool();
+    expect(seen).toEqual([grown]); // culling off again: not called
+  });
   it('a root that was already hidden goes back hidden', async () => {
     const w = createFakeWorld(FULL_WORLD);
     const pre = w.scene.children.find((c) => c.name.startsWith('sceneryinst_'))!;

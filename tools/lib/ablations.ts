@@ -719,6 +719,57 @@ const interiorsHidden: Ablation = {
   control: { quantity: 'draws per frame under the interior cell groups', observe: observeDrawsJs(ENVCELL_ROOTS_JS), expect: { kind: 'zero' } },
 };
 
+/**
+ * terrain.cull: the perf-lab candidate terrain frustum culling (dreamweave/perf/terrainCull.ts, PR #310). The flag is OFF by default, so the row opens the page with
+ * ?terraincull=0 (baseParams: always off, whatever the build's config says) and this entry turns it ON for the pooled base and overlay meshes
+ * (`window.__ac.terrainRenderer.setTerrainFrustumCull(true)`, which flips frustumCulled on every pool mesh already built; later meshes pick the flag up from the pool).
+ * A removes-work entry (like doorway.flood): its delta is the cost of the terrain draws three stops submitting, not a saving put back. Apply REFUSES when a pool mesh is
+ * already frustum-culled in the base arm (the row would measure nothing); revert turns the culling off again, which is what apply found.
+ *
+ * The control counts the terrain pool draws (renderBufferDirect calls with a scene, so not the shadow pass, of the meshes in TerrainRenderer.poolMeshes()) per frame;
+ * with the culling on that count must drop by TERRAIN_CULL_CONTROL_DROP. A pose that sees every pool mesh makes the base count equal the ablated one and the control fails, which is correct.
+ */
+const TERRAIN_CULL_NAME = 'terrain.cull';
+const TERRAIN_CULL_CONTROL_DROP = 0.02;
+
+const terrainCull: Ablation = {
+  name: TERRAIN_CULL_NAME,
+  describe: 'turns terrain frustum culling ON for the pooled base and overlay meshes (terrainRenderer.setTerrainFrustumCull(true); the page is opened with ?terraincull=0, the flag being off by default): pool meshes whose bounding sphere is outside the view frustum stop being submitted; nothing else changes (the horizon ring and every other kind are untouched)',
+  baseParams: [['terraincull', '0']],
+  apply: `(() => {
+    const t = window.__ac && window.__ac.terrainRenderer; if (!t || typeof t.setTerrainFrustumCull !== 'function' || typeof t.poolMeshes !== 'function') throw new Error(${JSON.stringify(TERRAIN_CULL_NAME)} + ': terrainRenderer.setTerrainFrustumCull or poolMeshes is missing (renamed, or the page predates the candidate)');
+    const S = (window.__perfAbl ||= {}); if (S[${JSON.stringify(TERRAIN_CULL_NAME)}]) { t.setTerrainFrustumCull(true); return { already: true, touched: [] }; }
+    const meshes = t.poolMeshes(); if (!meshes.length) throw new Error(${JSON.stringify(TERRAIN_CULL_NAME)} + ': no terrain pool mesh is in the scene, so the row would measure nothing');
+    if (meshes.some((m) => m.frustumCulled)) throw new Error(${JSON.stringify(TERRAIN_CULL_NAME)} + ': terrain frustum culling is already on in the base arm, so the row would measure nothing: open the page with ?terraincull=0 (perf-ablate adds it unless --param terraincull= says otherwise)');
+    S[${JSON.stringify(TERRAIN_CULL_NAME)}] = { was: false };
+    t.setTerrainFrustumCull(true);
+    return { was: false, on: true, poolMeshes: meshes.length, culledFlag: t.poolMeshes().filter((m) => m.frustumCulled).length, touched: [] };
+  })()`,
+  revert: `(() => {
+    const S = window.__perfAbl; const rec = S && S[${JSON.stringify(TERRAIN_CULL_NAME)}]; if (!rec) return { restored: false, replacedByGame: false, gameOwned: [] };
+    const t = window.__ac && window.__ac.terrainRenderer; if (t && typeof t.setTerrainFrustumCull === 'function') t.setTerrainFrustumCull(rec.was);
+    delete S[${JSON.stringify(TERRAIN_CULL_NAME)}];
+    return { restored: !!t && t.poolMeshes().every((m) => m.frustumCulled === rec.was), replacedByGame: false, gameOwned: [] };
+  })()`,
+  control: {
+    quantity: 'world draws per frame of the terrain pool meshes (base, road and blend overlays)',
+    observe: `(async () => {
+      ${FRAMES_JS}
+      const r = window.__ac.sceneManager.renderer;
+      const pool = new Set((${TERRAIN_ROOTS_JS})());
+      const own = Object.prototype.hasOwnProperty.call(r, 'renderBufferDirect'); const orig = r.renderBufferDirect; let n = 0;
+      r.renderBufferDirect = function (camera, scene, geometry, material, object, group) {
+        if (scene !== null && pool.has(object)) n++;
+        return orig.call(this, camera, scene, geometry, material, object, group);
+      };
+      const start = f0();
+      try { await frames(${CONTROL_FRAMES}); } finally { if (own) r.renderBufferDirect = orig; else delete r.renderBufferDirect; }
+      return n / ran(start);
+    })()`,
+    expect: { kind: 'dropBy', frac: TERRAIN_CULL_CONTROL_DROP },
+  },
+};
+
 /** The v1 catalog, in the plan's order. */
 export const ABLATIONS: readonly Ablation[] = [
   objectsAnim,
@@ -739,6 +790,7 @@ export const ABLATIONS: readonly Ablation[] = [
   doorwayFlood,
   doorwayQuery,
   doorwayDoorclose,
+  terrainCull,
 ];
 
 export const ABLATION_NAMES: readonly string[] = ABLATIONS.map((a) => a.name);
@@ -778,6 +830,7 @@ export function fingerprintTask(): string {
       'acDebug.doorwayQuery': dbg && typeof dbg.setDoorwayQuery === 'function' ? String(dbg.setDoorwayQuery().override) + '/' + String(!!dbg.setDoorwayQuery().dry) : 'none',
       'renderer.shadowMap.render': sm.renderer.shadowMap ? (own(sm.renderer.shadowMap, 'render') ? idOf(sm.renderer.shadowMap.render) : 'proto') : 'none',
       'renderer.renderBufferDirect': own(sm.renderer, 'renderBufferDirect') ? idOf(sm.renderer.renderBufferDirect) : 'proto',
+      'terrainPool.frustumCulled': ac.terrainRenderer && typeof ac.terrainRenderer.poolMeshes === 'function' ? (ac.terrainRenderer.poolMeshes().some((m) => m.frustumCulled) ? 'on' : 'off') : 'none', // a scalar: pool meshes come and go while streaming, so a per-mesh string would refuse every row's restore check
       'hudContainer.visibility': c && c.style ? String(c.style.visibility) : 'none',
     };
     return { nodes, handles };

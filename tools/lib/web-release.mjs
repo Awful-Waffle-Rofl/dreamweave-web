@@ -83,6 +83,8 @@ export function buildConfig(env) {
       ...(env.showFramerate === true ? { showFramerate: true } : {}),
       // The doorway cull's deployment kill switch: the key exists only when the env file says `"doorwayCull": false` (RuntimeConfig.ts doorwayCull).
       ...(env.doorwayCull === false ? { doorwayCull: false } : {}),
+      // Terrain frustum culling is opt-in: the key exists only when the env file says `"terrainCull": true` (RuntimeConfig.ts terrainCull).
+      ...(env.terrainCull === true ? { terrainCull: true } : {}),
     };
   }
   return {
