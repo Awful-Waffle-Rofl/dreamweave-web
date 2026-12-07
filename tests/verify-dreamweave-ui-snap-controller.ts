@@ -7,7 +7,7 @@ import type { Rect } from '../packages/renderer/src/dreamweave/ui/snap/snapModel
 
 const S = { w: 1024, h: 768 };
 // Carries window 21 (the Quests & Pins dock): a layout without it gets the late default and a one-time save (see the snap file).
-const GOLDEN = '{"v":1,"windows":{"2":{"to":"8","edge":"top","align":"left"},"14":{"h":"right","v":"top","dx":0,"dy":0},"21":{"h":"left","v":"top","dx":8,"dy":84}},"qpm":1}';
+const GOLDEN = '{"v":1,"windows":{"2":{"to":"8","edge":"top","align":"left"},"14":{"h":"right","v":"top","dx":0,"dy":0},"21":{"h":"left","v":"top","dx":8,"dy":84}}}';
 
 function make(rects: Record<number, Rect>, fallbacks: Record<number, { x: number; y: number }> = {}, screen = S) {
   const saves: string[] = [];
@@ -32,7 +32,7 @@ describe('SnapController', () => {
     expect(t.c.loaded).toBe(false);
     t.c.onLayoutLoaded(null);
     expect(t.c.loaded).toBe(true);
-    expect(t.saves).toEqual(['{"v":1,"windows":{"8":{"h":"left","v":"bottom","dx":0,"dy":0},"9":{"to":"10","edge":"top","align":"right"},"10":{"h":"right","v":"bottom","dx":0,"dy":0},"12":{"h":"left","v":"top","dx":0,"dy":0},"14":{"h":"right","v":"top","dx":7,"dy":0},"21":{"h":"left","v":"top","dx":8,"dy":84}},"qpm":1}']);
+    expect(t.saves).toEqual(['{"v":1,"windows":{"8":{"h":"left","v":"bottom","dx":0,"dy":0},"9":{"to":"10","edge":"top","align":"right"},"10":{"h":"right","v":"bottom","dx":0,"dy":0},"12":{"h":"left","v":"top","dx":0,"dy":0},"14":{"h":"right","v":"top","dx":7,"dy":0},"21":{"h":"left","v":"top","dx":8,"dy":84}}}']);
   });
 
   it('returns null from placeFor before load for untouched windows', () => {
@@ -132,7 +132,7 @@ describe('SnapController', () => {
     t.c.resetLayout();
     expect(t.cleared.at(-1)).toEqual([2, 3, 4, 5, 11, 13, 15, 17, 22]);
     expect(t.applied.at(-1)!.get(8)).toEqual({ x: 0, y: 668 });
-    expect(t.saves.at(-1)).toBe('{"v":1,"windows":{"8":{"h":"left","v":"bottom","dx":0,"dy":0},"9":{"to":"10","edge":"top","align":"right"},"10":{"h":"right","v":"bottom","dx":0,"dy":0},"12":{"h":"left","v":"top","dx":0,"dy":0},"14":{"h":"right","v":"top","dx":0,"dy":0},"21":{"h":"left","v":"top","dx":8,"dy":84}},"qpm":1}');
+    expect(t.saves.at(-1)).toBe('{"v":1,"windows":{"8":{"h":"left","v":"bottom","dx":0,"dy":0},"9":{"to":"10","edge":"top","align":"right"},"10":{"h":"right","v":"bottom","dx":0,"dy":0},"12":{"h":"left","v":"top","dx":0,"dy":0},"14":{"h":"right","v":"top","dx":0,"dy":0},"21":{"h":"left","v":"top","dx":8,"dy":84}}}');
   });
 
   it('cancelDrag releases the drag without saving or moving', () => {

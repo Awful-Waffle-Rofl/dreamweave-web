@@ -797,6 +797,20 @@ describe('Quests & Pins window DOM', () => {
     expect(geoms.at(-1)).toMatchObject({ w: 460 });
     expect(geoms.at(-1)!.h).toBeGreaterThan(139);
   });
+  it('the body scrolls only when the window is sized or has hit the height cap (so the reward tooltip is not clipped otherwise)', async () => {
+    const { doc, panel, root } = await make({ placeFor: () => ({ x: 8, y: 84 }) });
+    const H = (doc.defaultView as any).innerHeight as number;
+    panel.update(0, 1, 0, () => questView());
+    Object.defineProperty(root()!, 'offsetHeight', { configurable: true, value: 200 });
+    panel.update(10, 2, 0, () => questView({ title: 'A' }));
+    expect(root()!.classList.contains('dwqp-capped')).toBe(false);
+    Object.defineProperty(root()!, 'offsetHeight', { configurable: true, value: H - 84 });
+    panel.update(20, 3, 0, () => questView({ title: 'B' }));
+    expect(root()!.classList.contains('dwqp-capped')).toBe(true);
+    Object.defineProperty(root()!, 'offsetHeight', { configurable: true, value: 300 });
+    panel.update(30, 4, 0, () => questView({ title: 'C' }));
+    expect(root()!.classList.contains('dwqp-capped')).toBe(false);
+  });
   it('the progress bar reaches the DOM: a skipped optional step and an optional one ahead get their classes and a title each', async () => {
     const { panel, root } = await make();
     panel.update(0, 1, 0, () => questView({ currentStep: 2 }, [

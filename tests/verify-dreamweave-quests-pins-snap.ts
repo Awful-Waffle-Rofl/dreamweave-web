@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { mountGameUI, type GameUIFixture } from './_harness/gameui.js';
 import { SnapController, type SnapControllerDeps } from '../packages/renderer/src/dreamweave/ui/snap/snapController.ts';
 import {
-  QUESTS_PINS_WINDOW_ID, SNAPPABLE_WINDOW_IDS, defaultLayout, parseUiLayout, resolveLayout, type Rect,
+  QUESTS_PINS_WINDOW_ID, SNAPPABLE_WINDOW_IDS, defaultLayout, parseUiLayout, resolveLayout, serializeUiLayout, type Rect,
 } from '../packages/renderer/src/dreamweave/ui/snap/snapModel.ts';
 import { QUEST_LOG_WINDOW_ID, QUEST_TRACKER_WINDOW_ID } from '../packages/renderer/src/ui/FloatyWindowModel.js';
 
@@ -16,7 +16,10 @@ const QP: Rect = { x: 500, y: 100, w: 340, h: 180 };
 /** A layout saved before window 21 existed: it names other windows and never 21. */
 const OLD_LAYOUT = '{"v":1,"windows":{"14":{"h":"right","v":"top","dx":0,"dy":0}}}';
 
-function make(rects: Record<number, Rect>, fallbacks: Record<number, { x: number; y: number }> = {}) {
+/** The per-character migration flag as the host keeps it (localStorage in main.ts); shared between make() calls to model a reload. */
+const newFlag = () => ({ set: false });
+
+function make(rects: Record<number, Rect>, fallbacks: Record<number, { x: number; y: number }> = {}, flag = newFlag()) {
   const saves: string[] = [];
   const applied: Array<Map<number, { x: number; y: number }>> = [];
   const deps: SnapControllerDeps = {
@@ -27,8 +30,10 @@ function make(rects: Record<number, Rect>, fallbacks: Record<number, { x: number
     clearGeometry: () => {},
     showGuides: () => {},
     save: (j) => { saves.push(j); },
+    qpDockMigrated: () => flag.set,
+    markQpDockMigrated: () => { flag.set = true; },
   };
-  return { c: new SnapController(deps), saves, applied };
+  return { c: new SnapController(deps), saves, applied, flag };
 }
 
 describe('window 21 default dock', () => {
@@ -89,27 +94,36 @@ describe('window 21 default dock', () => {
     expect(t.saves).toHaveLength(1);
     expect(parseUiLayout(t.saves[0])!.windows.get(21)).toEqual({ h: 'left', v: 'top', dx: 8, dy: 84 });
   });
-  it('the migration is one-shot: it fires once and saves the marker; reloading the result changes and saves nothing', () => {
-    const t = make({ 8: CHAT, 21: QP });
+  it('the migration is one-shot: it fires once and sets the flag; reloading the result changes and saves nothing', () => {
+    const flag = newFlag();
+    const t = make({ 8: CHAT, 21: QP }, {}, flag);
     t.c.onLayoutLoaded('{"v":1,"windows":{"21":{"to":"8","edge":"top","align":"left"}}}');
     expect(t.saves).toHaveLength(1);
-    expect(JSON.parse(t.saves[0]).qpm).toBe(1);
-    const t2 = make({ 8: CHAT, 21: QP });
+    expect(flag.set).toBe(true);
+    const t2 = make({ 8: CHAT, 21: QP }, {}, flag);
     t2.c.onLayoutLoaded(t.saves[0]);
     expect(t2.saves).toHaveLength(0);
     expect(t2.c.placeFor(21, 340, 180)).toEqual({ x: 8, y: 84 });
   });
   it('a player who docks it above the chat after the migration keeps it there across a reload', () => {
-    const t = make({ 8: CHAT, 21: QP });
-    t.c.onLayoutLoaded('{"v":1,"windows":{"21":{"to":"8","edge":"top","align":"left"}}}'); // migrates, marker saved
+    const flag = newFlag();
+    const t = make({ 8: CHAT, 21: QP }, {}, flag);
+    t.c.onLayoutLoaded('{"v":1,"windows":{"21":{"to":"8","edge":"top","align":"left"}}}'); // migrates, flag set
     t.c.drop(21, { x: 3, y: 384, w: 340, h: 180 }, false); // drag it back onto the chat's top edge
     const saved = t.saves.at(-1)!;
     expect(parseUiLayout(saved)!.windows.get(21)).toEqual({ to: 8, edge: 'top', align: 'left' });
-    const t2 = make({ 8: CHAT, 21: QP });
+    const t2 = make({ 8: CHAT, 21: QP }, {}, flag);
     t2.c.onLayoutLoaded(saved);
-    expect(parseUiLayout(saved)!.qpDockMigrated).toBe(true);
     expect(t2.saves).toHaveLength(0);
     expect(t2.c.placeFor(21, 340, 180)).toEqual({ x: 0, y: 568 - 180 });
+  });
+  it('the serialized layout is exactly {v, windows}: the server rejects any other root key', () => {
+    const t = make({ 8: CHAT, 21: QP });
+    t.c.onLayoutLoaded('{"v":1,"windows":{"21":{"to":"8","edge":"top","align":"left"}}}');
+    t.c.drop(21, { x: 3, y: 384, w: 340, h: 180 }, false);
+    t.c.resetLayout();
+    expect(t.saves.length).toBeGreaterThan(2);
+    for (const j of [...t.saves, serializeUiLayout(defaultLayout())]) expect(Object.keys(JSON.parse(j)).sort()).toEqual(['v', 'windows']);
   });
   it('any other saved entry for 21 is kept (a changed offset, another leader, another alignment, a different screen snap)', () => {
     const kept = [

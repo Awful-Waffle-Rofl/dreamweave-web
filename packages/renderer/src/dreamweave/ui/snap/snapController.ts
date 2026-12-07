@@ -33,11 +33,19 @@ export interface SnapControllerDeps {
   clearGeometry(windowIds: readonly number[]): void;
   showGuides(guides: Rect[]): void;
   save(json: string): void;
+  /**
+   * The one-shot Quests & Pins dock migration has run for this character (kept client-side, never in the layout JSON: the server
+   * accepts only the root keys v and windows). Absent: an in-memory flag, so the migration runs once per controller.
+   */
+  qpDockMigrated?(): boolean;
+  markQpDockMigrated?(): void;
 }
 
 export class SnapController implements WindowSnapHooks {
   private layout: UiLayout = { windows: new Map() };
   private isLoaded = false;
+  private memMigrated = false;
+  private qpMigrated(): boolean { return this.deps.qpDockMigrated ? this.deps.qpDockMigrated() : this.memMigrated; }
   private touched = new Set<number>();
   private droppedBeforeLoad = false;
   private dragging = new Set<number>();
@@ -81,9 +89,7 @@ export class SnapController implements WindowSnapHooks {
     return m;
   }
 
-  /** Every layout this controller holds carries the migration marker: it is set once a layout has loaded, so saves always persist it. */
-  private ser(l: UiLayout): string { return serializeUiLayout({ windows: l.windows, qpDockMigrated: true }); }
-  private save(): void { this.deps.save(this.ser(this.layout)); }
+  private save(): void { this.deps.save(serializeUiLayout(this.layout)); }
 
   placeFor(windowId: number, w?: number, h?: number): Pos | null {
     if (!this.isLoaded && !this.touched.has(windowId)) return null;
@@ -109,9 +115,9 @@ export class SnapController implements WindowSnapHooks {
         if (d && !base.windows.has(id) && !this.touched.has(id) && !this.deps.fallback(id)) { base.windows.set(id, d); mustSave = true; }
       }
       // Quests & Pins used to default to docking above the chat; an entry still exactly that moves to the new default.
-      // One-shot: once a layout carries the marker, an old-dock entry is the player's own choice and stays.
+      // One-shot (flag kept per character by the host): after the first load, an old-dock entry is the player's own choice and stays.
       const qp = defaults.windows.get(QUESTS_PINS_WINDOW_ID);
-      if (qp && !parsed.qpDockMigrated && !this.touched.has(QUESTS_PINS_WINDOW_ID) && isOldQuestsPinsDock(base.windows.get(QUESTS_PINS_WINDOW_ID))) {
+      if (qp && !this.qpMigrated() && !this.touched.has(QUESTS_PINS_WINDOW_ID) && isOldQuestsPinsDock(base.windows.get(QUESTS_PINS_WINDOW_ID))) {
         base.windows.set(QUESTS_PINS_WINDOW_ID, qp); mustSave = true;
       }
     } else {
@@ -139,12 +145,13 @@ export class SnapController implements WindowSnapHooks {
       if (this.touched.has(id) || !isFollow(s)) continue;
       if (wouldLoop(base, id, s.to)) base.windows.delete(id);
     }
-    const before = this.ser(base);
+    const before = serializeUiLayout(base);
     this.layout = convertOrphans(base, this.deps.rects(), this.deps.screen());
-    if (this.ser(this.layout) !== before) mustSave = true;
+    if (serializeUiLayout(this.layout) !== before) mustSave = true;
     if (this.droppedBeforeLoad) mustSave = true;
     this.isLoaded = true;
     this.droppedBeforeLoad = false;
+    if (this.deps.markQpDockMigrated) this.deps.markQpDockMigrated(); else this.memMigrated = true;
     this.deps.applyPositions(this.visibleOnly(this.resolve()));
     if (mustSave) this.save();
   }

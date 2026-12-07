@@ -108,12 +108,13 @@ function css(): string {
 ${r}{position:fixed;box-sizing:border-box;padding:8px 10px;display:flex;flex-direction:column;gap:6px;
   background:#16140a;border:1px solid #c9a04a;border-radius:8px;box-shadow:0 6px 24px rgba(0,0,0,.6);color:#e9e1c8;font:13px/1.35 Inter,system-ui,sans-serif;user-select:none}
 ${r}{max-height:calc(100vh - ${QUESTS_PINS_DEFAULT_DY}px)}
-${r}.dwqp-sized .dwqp-body{flex:1}
-${r} .dwqp-body{display:flex;flex-direction:column;gap:6px;min-height:0;overflow-y:auto}
+${r}.dwqp-sized .dwqp-body{flex:1;min-height:0;overflow-y:auto}
+${r}.dwqp-capped .dwqp-body{min-height:0;overflow-y:auto}
+${r} .dwqp-body{display:flex;flex-direction:column;gap:6px}
 ${r} .dwqp-title{cursor:move;font-weight:600;color:#e4cc83;display:flex;justify-content:space-between;gap:6px;padding-right:12px}
 ${r} .dwqp-title-text{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 ${r} .dwqp-fold,${r} .dwqp-x{flex:none;cursor:pointer;color:#b9ae8a;width:16px;text-align:center}
-${r} .dwqp-grip{position:absolute;right:1px;bottom:1px;width:14px;height:14px;cursor:nwse-resize;
+${r} .dwqp-grip{position:absolute;right:1px;bottom:1px;width:9px;height:9px;cursor:nwse-resize;
   background:linear-gradient(135deg,transparent 50%,#c9a04a 50%,#c9a04a 58%,transparent 58%,transparent 72%,#c9a04a 72%,#c9a04a 80%,transparent 80%)}
 ${r} .dwqp-qhead{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
 ${r} .dwqp-qtitle{font-weight:600;color:#e4cc83;min-width:0;overflow-wrap:anywhere}
@@ -122,7 +123,7 @@ ${r} .dwqp-bagwrap{position:relative;flex:none}
 ${r} .dwqp-bag{display:flex;align-items:center;justify-content:center;width:24px;height:24px;padding:0;background:none;border:1px solid transparent;border-radius:6px;color:#e4cc83;cursor:default}
 ${r} .dwqp-bag:hover,${r} .dwqp-bag:focus-visible{border-color:#c9a04a;outline:none}
 ${r} .dwqp-bag.dwqp-dim{opacity:.4}
-${r} .dwqp-tip{display:none;position:absolute;left:0;top:100%;margin-top:4px;z-index:1;width:max-content;max-width:240px;box-sizing:border-box;padding:6px 8px;background:#16140a;border:1px solid #c9a04a;border-radius:6px;box-shadow:0 6px 24px rgba(0,0,0,.6);user-select:text}
+${r} .dwqp-tip{display:none;position:fixed;margin-top:4px;z-index:1;width:max-content;max-width:240px;box-sizing:border-box;padding:6px 8px;background:#16140a;border:1px solid #c9a04a;border-radius:6px;box-shadow:0 6px 24px rgba(0,0,0,.6);user-select:text}
 ${r} .dwqp-bagwrap:hover .dwqp-tip,${r} .dwqp-bagwrap:focus-within .dwqp-tip{display:block}
 ${r} .dwqp-tip-head{color:#e4cc83;font-weight:600}
 ${r} .dwqp-tip-line{color:#e9e1c8;font-size:12px}
@@ -512,6 +513,8 @@ export class QuestsPinsPanel {
     if (!root) return;
     const w = root.offsetWidth || parseInt(root.style.width, 10) || QP_WIDTH_DEFAULT;
     const h = root.offsetHeight;
+    // At the CSS height cap the body scrolls (otherwise it never does when unsized, so the reward tooltip is not clipped by a scroll box).
+    root.classList.toggle('dwqp-capped', h >= (this.doc.defaultView?.innerHeight ?? 768) - QUESTS_PINS_DEFAULT_DY - 1);
     if (h === this.lastHeight) return;
     this.lastHeight = h;
     const p = this.deps.placeFor?.(w, h);
@@ -607,7 +610,7 @@ export class QuestsPinsPanel {
       const move = (m: MouseEvent): void => {
         const maxW = Math.max(QP_WIDTH_MIN, Math.min(QP_WIDTH_MAX, w.innerWidth - r.left));
         const nw = Math.min(Math.max(QP_WIDTH_MIN, r.width + m.clientX - startX), maxW);
-        const nh = Math.min(Math.max(140, r.height + (m.clientY - startY)), Math.max(140, w.innerHeight - r.top));
+        const nh = Math.min(Math.max(140, r.height + (m.clientY - startY)), Math.max(140, Math.min(w.innerHeight - r.top, w.innerHeight - QUESTS_PINS_DEFAULT_DY)));
         const at = this.deps.adjustResize?.({ x: Math.round(r.left), y: Math.round(r.top), w: Math.round(nw), h: Math.round(nh) })
           ?? { x: Math.round(r.left), y: Math.round(r.top), w: Math.round(nw), h: Math.round(nh) };
         last = { x: Math.round(at.x), y: Math.round(at.y), w: Math.round(at.w), h: Math.round(at.h) };

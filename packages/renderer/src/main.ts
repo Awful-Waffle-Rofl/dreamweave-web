@@ -10020,6 +10020,9 @@ async function main() {
       hudContainer: gameUI['hudContainer'],
       send: (bytes) => { aceConnection.sendMessage(bytes, GameMessageGroup.UIQueue); },
       log: (text) => console.warn(`[AC] ${text}`),
+      // The one-shot Quests & Pins dock migration flag, per character like the quest UI choices (never in the layout JSON).
+      qpDockMigrated: () => { try { return pageStorage('local').getItem(`dw-qp-dock-migrated:${pinsPanelScope}`) === '1'; } catch { return false; } },
+      markQpDockMigrated: () => { try { pageStorage('local').setItem(`dw-qp-dock-migrated:${pinsPanelScope}`, '1'); } catch { /* storage disabled: once per session */ } },
     });
   }
   aceConnection.on((e) => { if (isDreamWeave() && e.type === 'disconnected') windowSnapWiring?.onConnectionEvent(e as { type: string }); });
