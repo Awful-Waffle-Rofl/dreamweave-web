@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { TERRAIN_RENDER_ORDER } from '../world/PortalPunch.js';
 import { freezeStaticTransform, refreeze } from '../utils/freezeStatic.js';
+import { refreshPoolBounds } from './poolBounds.js';
 
 /**
  * PERF.terrain-base-pool (2026-10-31) — cross-landblock base terrain pool.
@@ -58,6 +59,8 @@ export class BaseTerrainPool {
   private scene: THREE.Scene;
   private entries = new Map<THREE.Material, PoolEntry>();
   private visible = true;
+  /** Frustum culling for the pool meshes (dreamweave/perf/terrainCull.ts). Off: three never tests them (the old behaviour). */
+  private frustumCull = false;
 
   constructor(scene: THREE.Scene) {
     this.scene = scene;
@@ -137,6 +140,9 @@ export class BaseTerrainPool {
       const slices = [...entry.blocks.values()];
       const origin = BaseTerrainPool.originOf(slices);
       const geom = BaseTerrainPool.buildGeometry(slices, origin);
+      // Bounds are in the mesh's local frame (vertices are relative to `origin`), so they stay right when the mesh moves: three
+      // applies matrixWorld, which refreeze re-derives below. Every rebuild brings fresh bounds (poolBounds.ts).
+      refreshPoolBounds(geom);
       if (entry.mesh) {
         entry.mesh.geometry.dispose();
         entry.mesh.geometry = geom;
@@ -149,8 +155,8 @@ export class BaseTerrainPool {
         mesh.name = BASE_TERRAIN_POOL_NAME;
         // First opaque draw after the sky; portal punches follow (PortalPunch.ts).
         mesh.renderOrder = TERRAIN_RENDER_ORDER;
-        // Spans the loaded region: the frustum test would never reject it.
-        mesh.frustumCulled = false;
+        // Off by default (the region-spanning sphere rarely rejects); dreamweave/perf/terrainCull.ts can turn it on.
+        mesh.frustumCulled = this.frustumCull;
         mesh.visible = this.visible;
         this.scene.add(mesh);
         freezeStaticTransform(mesh);
@@ -158,6 +164,15 @@ export class BaseTerrainPool {
       }
       entry.dirty = false;
     }
+  }
+
+  /**
+   * Turn three's frustum test on or off for every pool mesh, now and for meshes made later. Safe in either state: the bounds
+   * are refreshed on every rebuild whether or not culling is on, so switching it on never exposes a stale sphere.
+   */
+  setFrustumCull(on: boolean): void {
+    this.frustumCull = on;
+    for (const entry of this.entries.values()) if (entry.mesh) entry.mesh.frustumCulled = on;
   }
 
   /** Hide / show every pool mesh (sealed interiors hide the landscape). */

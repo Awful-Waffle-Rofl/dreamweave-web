@@ -1224,6 +1224,15 @@ export class TerrainRenderer {
     return this.meshes.get(fileId);
   }
 
+  /**
+   * Frustum culling for the pooled base and overlay meshes (dreamweave/perf/terrainCull.ts). Default off. Called once by main.ts
+   * after construction; either pool refreshes its bounds on every rebuild, so the order against loads does not matter.
+   */
+  setTerrainFrustumCull(on: boolean): void {
+    this.basePool.setFrustumCull(on);
+    this.overlayPool.setFrustumCull(on);
+  }
+
   /** The cross-landblock base terrain pool (tests/verification). */
   get baseTerrainPool(): BaseTerrainPool {
     return this.basePool;

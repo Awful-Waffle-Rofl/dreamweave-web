@@ -179,6 +179,7 @@ import { wireSpellLightTint } from './dreamweave/gfx/lights/spellLightTint.js';
 import { createHudFirstBuild } from './dreamweave/ui/HudFirstBuild.js';
 import { createDrainSlicer, drainDebugReadings } from './dreamweave/perf/DrainSlice.js';
 import { drainSliceOn, warmCensusOn, warmSliceOn } from './dreamweave/perf/perfSwitch.js';
+import { terrainCullOn } from './dreamweave/perf/terrainCull.js';
 import { installActivityGate } from './dreamweave/perf/activityGate.js';
 import { installObjectBatch, objectBatchOn, type ObjectBatchRegistry } from './dreamweave/perf/objectBatch/index.js';
 import { perfViewChatHandled, readCaptureState } from './dreamweave/perf/scenarioCapture.js';
@@ -2590,6 +2591,8 @@ async function main() {
   const terrainManager = new TerrainManager({ loadRadius: initialLandscapeDrawDistance, landHeightTable });
   terrainManager.init(cellDb, { read: (reader: DatReader) => CellLandblock.read(reader) });
   const terrainRenderer = new TerrainRenderer(sceneManager.scene, terrainManager);
+  // DreamWeave perf (visibility sweep item A): frustum culling for the pooled terrain meshes; off unless `?terrainCull=1` or config.json `terrainCull: true` (dreamweave/perf/terrainCull.ts).
+  terrainRenderer.setTerrainFrustumCull(terrainCullOn());
   // DreamWeave Enhanced water: record every terrain material's water role as it is built (recording only; the
   // patch reads the records while an Enhanced preset with water is chosen). Before buildTerrainMaterials below.
   if (isDreamWeave()) terrainMaterialHooks.created = recordTerrainMaterial;
