@@ -74,6 +74,15 @@
  * (which empties the list). A caller that renders the pass outside that window sees an empty list and draws nothing
  * extra; one that hides a caster for a draw without listing it drops its shadow. The list is emptied in `afterRender`
  * only: `release` and `releaseAfterFailure` both end in it, as does the start of every `update`.
+ *
+ * Planes, the second stage (`?doorwayplanes=`, acDebug.setDoorwayPlanes, off by default; dreamweave/world/portalViews.ts; design: dw-web-r1-bh-design.md). Stage 1 above is a
+ * rectangle-against-rectangle test with a keep-everything answer for a bound at or behind the eye. Stage 2 runs ONLY on the walls, furniture meshes and object parts stage 1 KEPT
+ * (so it can only ever cull a subset of what stage 1 keeps, and the first-draw guard, the one-draw hides and the caster list are the stage-1 paths unchanged): it tests the
+ * mesh's true bound (a wall's 8 world corners, a part's world sphere) against each opening as world half-spaces, padded by the same margin. The openings, any one of which
+ * proves the mesh unseen: the flood's room rectangles for its cell and scope (when the flood has an answer for it), and the punch TRIANGLES of the union (each a tighter
+ * region than its bounding rectangle). A bound at or behind the eye is resolved here (`planesBehindResolved` counts the ones stage 1 could not bound that stage 2
+ * culls). `?doorwayplanesdry=1` computes the same verdicts and hides nothing: what the live rule would hide is tagged userData.dwWouldCull (cleared after the draw), exactly.
+ * Step 0 of the same design: every mesh kept is counted under the reason it was kept (`keep`, acDebug.doorwayKeepReasons).
  */
 import * as THREE from 'three';
 import { PORTAL_PUNCH_STENCIL_BIT, portalPunchProxyMaterial, PORTAL_PUNCH_PROXY_RENDER_ORDER } from '../../world/PortalPunch.js';
@@ -86,6 +95,7 @@ import type { CellPortalData } from '../../scene/IndoorView.js';
 import { DoorwayFlood, floodViewOf, rectMeetsAny, roomRectsFor, type FloodEye, type FloodGateInput, type FloodRect } from './doorwayFlood.js';
 import { DoorTracker, gateFootprint, type DoorProbe, type GateFootprint } from './doorwayDoors.js';
 import { DoorwayQueries, cameraCut } from './doorwayQuery.js';
+import { PortalViews } from './portalViews.js';
 
 /** Widening of each punch rectangle, NDC units (0.02 = 1% of the half-width: about 16 px at 1568 wide). */
 export const DOORWAY_CULL_MARGIN_NDC = 0.02;
@@ -139,6 +149,14 @@ export const DOORWAY_WOULD_CULL_CASTER_KEPT_KEY = 'dwWouldCullCasterKept';
 
 export type DoorwayFloodMode = 'off' | 'on' | 'dry';
 
+/** The planes stage's default: OFF until a live A/B proves it (the DreamWeave edition's default for `?doorwayplanes=`). */
+export const DOORWAY_PLANES_DREAMWEAVE_DEFAULT = false;
+/** `?doorwayplanes=1`: the second stage (dreamweave/world/portalViews.ts) culls what the rectangle stage kept. Under the master `?doorwaycull=` switch: `=0` there turns it off too. */
+const doorwayPlanesPage: () => boolean = pagePerfSwitch('doorwayplanes', DOORWAY_PLANES_DREAMWEAVE_DEFAULT);
+export const doorwayPlanesOn: () => boolean = () => doorwayCullOn() && doorwayPlanesPage();
+/** `?doorwayplanesdry=1`: with the planes stage on, tag (userData.dwWouldCull) exactly what it would hide and hide nothing. Off by default. */
+export const doorwayPlanesDryOn: () => boolean = pagePerfSwitch('doorwayplanesdry', false);
+
 /**
  * The flood's mode from what main.ts reads: acDebug.setDoorwayFlood's override wins when set (null follows the page switch, so a perf
  * tool can turn the flood on (or off) in a session whatever the page was opened with), and `dry` only changes an ON flood.
@@ -190,6 +208,9 @@ export interface DoorwayOcclusionInputs {
 const OFF_RULE: RuleInputs = Object.freeze({ pageSwitch: false, debugOverride: null, dry: false });
 /** Both rules off: what a caller that does not run them passes. */
 export const DOORWAY_OCCLUSION_OFF: DoorwayOcclusionInputs = Object.freeze({ close: OFF_RULE, query: OFF_RULE, proxy: false, doors: null, queries: null });
+
+/** The planes stage off: what a caller that does not run it passes. */
+export const DOORWAY_PLANES_OFF: RuleInputs = OFF_RULE;
 
 /** What main.ts hands the cull for the flood each frame. */
 export interface DoorwayFloodInputs {
@@ -262,6 +283,8 @@ export interface RunDoorwayCullInputs extends DoorwayCullInputs {
   flood: DoorwayFloodInputs;
   /** The two occlusion rules' switches and sources (dreamweave/world/doorwayDoors.ts, doorwayQuery.ts). */
   occlusion: DoorwayOcclusionInputs;
+  /** The planes stage's switches (`?doorwayplanes=` under the master, acDebug.setDoorwayPlanes, `?doorwayplanesdry=`): `pageSwitch` is doorwayPlanesOn(). Use DOORWAY_PLANES_OFF for none. */
+  planes: RuleInputs;
 }
 
 /** The conditions main.ts's applyDoorwayRectCull passes to doorwayCullEnabled, from what it reads. */
@@ -367,6 +390,17 @@ export interface DoorwayCullStats {
   erasesHidden: number;
   /** Meshes a dry run tagged dwWouldCull this update (all rules). */
   tagged: number;
+  /** Clipped furniture meshes / object parts kept because the bound is unusable (no sphere) or a corner of its box is at or behind the eye (stage 1 keeps both silently; walls count `keptBehind`). */
+  furnitureKeptBehind: number;
+  objectPartsKeptBehind: number;
+  /**
+   * The planes stage (dreamweave/world/portalViews.ts): meshes (walls, furniture, parts) it hid that stage 1 kept, a subset of the `culled` counters; in dry mode, the ones it WOULD hide (tagged, drawn).
+   * `planesBehindResolved` is the part of them stage 1 could not bound (a corner at or behind the eye) and kept regardless.
+   */
+  planesCulled: number;
+  planesBehindResolved: number;
+  /** The planes stage ran in dry mode this update. */
+  planesDry: boolean;
   /** Visible punches the rules left drawn / gates dead under the rules that are ON (actual) and under those on or dry (would). */
   deadGatesActual: number;
   deadGatesWould: number;
@@ -500,6 +534,27 @@ const tmpSphere = new THREE.Sphere();
  * matrices brought up to date now; false (keep it) when it has no sphere or a corner is at or behind the eye.
  */
 export function furnitureNdcRect(mesh: THREE.Mesh, e: ArrayLike<number>, out: NdcRect): boolean {
+  const sphere = furnitureWorldSphere(mesh);
+  return sphere !== null && sphereNdcRect(sphere, e, out);
+}
+
+/** The NDC rectangle of a world sphere's axis box (its 8 corners) into `out`; false when a corner is at or behind the eye. */
+export function sphereNdcRect(sphere: THREE.Sphere, e: ArrayLike<number>, out: NdcRect): boolean {
+  const { x, y, z } = sphere.center;
+  const r = sphere.radius;
+  for (let i = 0; i < 8; i++) {
+    sphereCorners[i * 3] = i & 1 ? x + r : x - r;
+    sphereCorners[i * 3 + 1] = i & 2 ? y + r : y - r;
+    sphereCorners[i * 3 + 2] = i & 4 ? z + r : z - r;
+  }
+  return boxNdcRect(e, sphereCorners, out);
+}
+
+/**
+ * A furniture mesh's or object part's world bounding sphere, from its matrices brought up to date now (a SHARED scratch: valid until the next call); null when it has none
+ * or its radius is unusable (the caller keeps the mesh).
+ */
+export function furnitureWorldSphere(mesh: THREE.Mesh): THREE.Sphere | null {
   const inst = mesh as THREE.InstancedMesh;
   let sphere: THREE.Sphere | null;
   if (inst.isInstancedMesh) {
@@ -507,21 +562,13 @@ export function furnitureNdcRect(mesh: THREE.Mesh, e: ArrayLike<number>, out: Nd
     sphere = inst.boundingSphere;
   } else {
     const g = mesh.geometry;
-    if (!g) return false;
+    if (!g) return null;
     if (g.boundingSphere === null) g.computeBoundingSphere();
     sphere = g.boundingSphere;
   }
-  if (!sphere || sphere.radius < 0 || !Number.isFinite(sphere.radius)) return false;
+  if (!sphere || sphere.radius < 0 || !Number.isFinite(sphere.radius)) return null;
   mesh.updateWorldMatrix(true, false);
-  tmpSphere.copy(sphere).applyMatrix4(mesh.matrixWorld);
-  const { x, y, z } = tmpSphere.center;
-  const r = tmpSphere.radius;
-  for (let i = 0; i < 8; i++) {
-    sphereCorners[i * 3] = i & 1 ? x + r : x - r;
-    sphereCorners[i * 3 + 1] = i & 2 ? y + r : y - r;
-    sphereCorners[i * 3 + 2] = i & 4 ? z + r : z - r;
-  }
-  return boxNdcRect(e, sphereCorners, out);
+  return tmpSphere.copy(sphere).applyMatrix4(mesh.matrixWorld);
 }
 
 /** Whether `r` meets any rectangle of the union widened by `margin` on every side. */
@@ -570,10 +617,48 @@ interface CullEval {
   /** Rule 1 and rule 2 contribute to this configuration. */
   door: boolean;
   query: boolean;
+  /** The planes stage's openings in this configuration (built each update while the stage is on or dry): one per punch triangle of the union (`triIds`) and one per flood room rectangle asked for (`roomIds`). */
+  readonly views: PortalViews;
+  readonly triIds: number[];
+  readonly roomIds: Map<FloodRect, number>;
 }
 
 function newEval(flood: DoorwayFlood): CullEval {
-  return { union: [], count: 0, flood, floodOn: false, door: false, query: false };
+  return { union: [], count: 0, flood, floodOn: false, door: false, query: false, views: new PortalViews(), triIds: [], roomIds: new Map() };
+}
+
+/** Why a clipped wall, furniture mesh or object part stayed in the draw list (step 0 of the portal-planes design: the split of what the cull keeps). */
+export const KEEP_REASONS = [
+  /** Three has not drawn it yet (its first draw uploads it): kept even where a rule would hide it. */
+  'firstDraw',
+  /** A corner of its box is at or behind the eye, so its rectangle is unbounded (the planes stage resolves these). */
+  'behindEye',
+  /** No usable bound (no bounding sphere, or an empty one). */
+  'noBound',
+  /** A shadow caster the old rule keeps while the shadow pass can draw. */
+  'casterKept',
+  /** A skinned object part (never culled). */
+  'skinned',
+  /** Its rectangle meets the union of punch rectangles, and the flood is off. */
+  'unionOverlap',
+  /** The flood is on but the mesh has no known cell (an object with no recorded cell): the union decides. */
+  'noCell',
+  /** The flood is on but has no answer for its cell (graph data missing, no outside opening faces the camera, the camera hugs the facade): the union decides. */
+  'floodFallback',
+  /** Its rectangle meets a rectangle of its own room (or of a room sharing a cell portal with it, for furniture). */
+  'roomOverlap',
+  /** An object part whose rectangle meets a room rectangle of any room its gate reaches (gate scope). */
+  'gateScope',
+] as const;
+export type KeepReason = typeof KEEP_REASONS[number];
+export type KeepKind = 'wall' | 'furniture' | 'part';
+export type KeepCounts = Record<KeepKind, Record<KeepReason, number>>;
+/** One kept mesh, as acDebug.doorwayKeepReasons(true) lists it. */
+export interface KeepLogEntry { kind: KeepKind; reason: KeepReason; name: string; cell: number }
+const KEEP_LOG_LIMIT = 4000;
+function zeroKeep(): KeepCounts {
+  const row = (): Record<KeepReason, number> => Object.fromEntries(KEEP_REASONS.map((r) => [r, 0])) as Record<KeepReason, number>;
+  return { wall: row(), furniture: row(), part: row() };
 }
 
 /** A punch group's two passes: the mark draw (lowest renderOrder) and the erase draw. */
@@ -595,7 +680,7 @@ function punchPasses(punch: object): PunchPasses | null {
 }
 
 export class DoorwayRectCull {
-  readonly stats: DoorwayCullStats = { punches: 0, rects: 0, clippedMeshes: 0, keptBehind: 0, keptOverlap: 0, keptFirstDraw: 0, culled: 0, unreadablePunch: false, furnitureClipped: 0, furnitureCulled: 0, objectPartsClipped: 0, objectPartsCulled: 0, floodCulled: 0, floodGates: 0, floodFallbackGates: 0, floodRooms: 0, floodDry: false, doors: 0, doorsClosed: 0, doorsPaired: 0, doorsSeeThrough: 0, doorBlockedGates: 0, queryGates: 0, queryHiddenGates: 0, queryProxyHiddenGates: 0, erasesHidden: 0, tagged: 0, deadGatesActual: 0, deadGatesWould: 0 };
+  readonly stats: DoorwayCullStats = { punches: 0, rects: 0, clippedMeshes: 0, keptBehind: 0, keptOverlap: 0, keptFirstDraw: 0, culled: 0, unreadablePunch: false, furnitureClipped: 0, furnitureCulled: 0, objectPartsClipped: 0, objectPartsCulled: 0, floodCulled: 0, floodGates: 0, floodFallbackGates: 0, floodRooms: 0, floodDry: false, doors: 0, doorsClosed: 0, doorsPaired: 0, doorsSeeThrough: 0, doorBlockedGates: 0, queryGates: 0, queryHiddenGates: 0, queryProxyHiddenGates: 0, erasesHidden: 0, tagged: 0, deadGatesActual: 0, deadGatesWould: 0, furnitureKeptBehind: 0, objectPartsKeptBehind: 0, planesCulled: 0, planesBehindResolved: 0, planesDry: false };
   /** Widening of each punch rectangle (NDC); a test may set it to probe the margin. */
   margin = DOORWAY_CULL_MARGIN_NDC;
   /**
@@ -608,6 +693,13 @@ export class DoorwayRectCull {
   /** The would-configuration's own flood, used only while a rule is dry (the actual configuration's flood is `flood`). */
   private readonly floodWould = new DoorwayFlood();
   floodMode: DoorwayFloodMode = 'off';
+  /** The planes stage's mode (runDoorwayRectCull sets it each frame): off, on (hides what stage 1 kept), or dry (tags the same, hides nothing). */
+  planesMode: DoorwayFloodMode = 'off';
+  /** Every mesh kept this update, by kind and reason (zeroed each update; acDebug.doorwayKeepReasons). */
+  readonly keep: KeepCounts = zeroKeep();
+  /** With `keepLogOn`, each kept mesh of the latest update (capped). */
+  readonly keepLog: KeepLogEntry[] = [];
+  keepLogOn = false;
   floodData: ((cellId: number) => CellPortalData | null) | null = null;
   floodGeneration = 0;
   /** Rule 1 (closed doors) and rule 2 (doorway queries): the modes main.ts sets each frame, the door source and the query manager. */
@@ -698,13 +790,99 @@ export class DoorwayRectCull {
     list.length = 0;
   }
 
-  /** The configuration's verdict on a mesh whose screen rectangle is `rect`: 0 keep, 1 the union misses it, 2 the union meets it but the flood misses its room(s). */
+  /** Why the latest `verdict` kept a mesh (valid only when it answered 0). */
+  private why: KeepReason = 'unionOverlap';
+
+  /** The configuration's verdict on a mesh whose screen rectangle is `rect`: 0 keep (and `why`), 1 the union misses it, 2 the union meets it but the flood misses its room(s). */
   private verdict(ev: CullEval, blockKey: number, cell: number, rect: NdcRect, scope: boolean | 'gate'): 0 | 1 | 2 {
     if (!rectMeetsUnion(rect, ev.union, ev.count, this.margin)) return 1;
-    if (!ev.floodOn || cell < 0) return 0;
+    if (!ev.floodOn) { this.why = 'unionOverlap'; return 0; }
+    if (cell < 0) { this.why = 'noCell'; return 0; }
     const rects = roomRectsFor(ev.flood.result(blockKey), cell, scope, this.roomScratch);
-    return rects !== null && !rectMeetsAny(rect, rects, this.margin) ? 2 : 0;
+    if (rects === null) { this.why = 'floodFallback'; return 0; }
+    if (!rectMeetsAny(rect, rects, this.margin)) return 2;
+    this.why = scope === 'gate' ? 'gateScope' : 'roomOverlap';
+    return 0;
   }
+
+  /** The planes stage's scratch: the opening ids of the rooms a mesh is tested against. */
+  private readonly idScratch: number[] = [];
+  /** The would-configuration of this update (null when it is the actual one). */
+  private wCfg: CullEval | null = null;
+  // judge()'s side answers, read by the caller right after.
+  private jFlood = false;
+  private jPlanes = false;
+  private jBehind = false;
+  private jTagFlood = false;
+  private jWhy: KeepReason = 'unionOverlap';
+
+  /**
+   * The planes stage's verdict under `ev`: true when the bound (a world sphere, else the 8 world corners) lies fully outside every opening of the mesh's room rectangles
+   * (when the flood has an answer for its cell, as `verdict` reads them) or fully outside every punch triangle of the union. Either proves no pixel of the mesh can be written.
+   */
+  private planesCull(ev: CullEval, e: ArrayLike<number>, blockKey: number, cell: number, scope: boolean | 'gate', sphere: THREE.Sphere | null, corners: Float64Array | null): boolean {
+    const views = ev.views;
+    if (ev.floodOn && cell >= 0) {
+      const rects = roomRectsFor(ev.flood.result(blockKey), cell, scope, this.roomScratch);
+      if (rects !== null) {
+        const ids = this.idScratch;
+        ids.length = 0;
+        for (let i = 0; i < rects.length; i++) {
+          const r = rects[i];
+          let id = ev.roomIds.get(r);
+          if (id === undefined) { id = views.addRect(e, r, this.margin); ev.roomIds.set(r, id); }
+          ids.push(id);
+        }
+        if (sphere ? views.sphereOutsideAll(ids, ids.length, sphere.center.x, sphere.center.y, sphere.center.z, sphere.radius) : views.cornersOutsideAll(ids, ids.length, corners!, 8)) return true;
+      }
+    }
+    const tri = ev.triIds;
+    return sphere ? views.sphereOutsideAll(tri, tri.length, sphere.center.x, sphere.center.y, sphere.center.z, sphere.radius) : views.cornersOutsideAll(tri, tri.length, corners!, 8);
+  }
+
+  /**
+   * One mesh, both stages: 0 keep, 1 hide, 2 stay drawn but tag (a dry rule or the dry planes stage would hide it). `bounded` says `rect` holds the bound's NDC rectangle (false: a corner is
+   * at or behind the eye, and stage 1 keeps the mesh); the planes stage then still answers from the true bound. Stage 2 runs only on what stage 1 kept, under the actual configuration to hide and under
+   * the would-configuration (the actual one when no rule is dry) to tag. Sets jWhy (keep), jFlood, jPlanes, jBehind and jTagFlood.
+   */
+  private judge(e: ArrayLike<number>, blockKey: number, cell: number, scope: boolean | 'gate', bounded: boolean, rect: NdcRect, sphere: THREE.Sphere | null, corners: Float64Array | null): 0 | 1 | 2 {
+    const A = this.evalA, W = this.wCfg;
+    this.jFlood = false; this.jPlanes = false; this.jTagFlood = false; this.jBehind = !bounded;
+    this.jWhy = 'behindEye';
+    if (bounded) {
+      const va = this.verdict(A, blockKey, cell, rect, scope);
+      if (va !== 0) { this.jFlood = va === 2; return 1; }
+      this.jWhy = this.why;
+    }
+    const mode = this.planesMode;
+    if (mode === 'on' && this.planesCull(A, e, blockKey, cell, scope, sphere, corners)) { this.jPlanes = true; return 1; }
+    if (W !== null || mode === 'dry') {
+      if (bounded && W !== null) {
+        const vw = this.verdict(W, blockKey, cell, rect, scope);
+        if (vw !== 0) { this.jTagFlood = vw === 2; return 2; }
+      }
+      // The would-configuration's planes verdict (the actual one's was just asked when the stage is on and no rule is dry).
+      if (mode !== 'off' && this.planesCull(W ?? A, e, blockKey, cell, scope, sphere, corners)) { this.jPlanes = true; return 2; }
+    }
+    return 0;
+  }
+
+  /** The counters of a mesh judge() hid (1) or tagged (2). */
+  private countJudged(j: 1 | 2): void {
+    const st = this.stats;
+    if (j === 1 ? this.jFlood : (this.jTagFlood && this.floodMode === 'dry')) st.floodCulled++;
+    // A planes verdict counts as the stage's when it hid the mesh, or tagged it in the stage's own dry mode (a tag from the would-configuration while the stage is on is not the stage's).
+    if (this.jPlanes && (j === 1 || this.planesMode === 'dry')) { st.planesCulled++; if (this.jBehind) st.planesBehindResolved++; }
+  }
+
+  /** Count a mesh the update left in the draw list under `reason`. */
+  private noteKeep(kind: KeepKind, reason: KeepReason, mesh: THREE.Object3D, cell: number): void {
+    this.keep[kind][reason]++;
+    if (this.keepLogOn && this.keepLog.length < KEEP_LOG_LIMIT) this.keepLog.push({ kind, reason, name: mesh.name || mesh.parent?.name || '', cell });
+  }
+
+  /** The reasons meshes were kept this update, by kind (a copy). */
+  keepReasonCounts(): KeepCounts { return { wall: { ...this.keep.wall }, furniture: { ...this.keep.furniture }, part: { ...this.keep.part } }; }
 
   /** A dry run's verdict on a mesh: it stays drawn and is tagged for the census. */
   private tagWouldCull(m: THREE.Object3D): void {
@@ -852,7 +1030,13 @@ export class DoorwayRectCull {
     A.query = queryRule && this.queryMode === 'on';
     const dual = (floodActive && this.floodMode === 'dry') || (doorRule && this.doorMode === 'dry') || (queryRule && this.queryMode === 'dry');
     const W: CullEval | null = dual ? this.evalW : null;
+    this.wCfg = W;
     if (W) { W.floodOn = floodActive; W.door = doorRule; W.query = queryRule; W.flood = A.floodOn ? this.floodWould : this.flood; }
+    // The planes stage's openings are rebuilt each update (in section 1, from the union's triangles) while the stage is on or dry.
+    const planes = this.planesMode !== 'off';
+    A.views.clear(); A.triIds.length = 0; A.roomIds.clear();
+    if (W) { W.views.clear(); W.triIds.length = 0; W.roomIds.clear(); }
+    st.planesDry = this.planesMode === 'dry';
     st.floodDry = floodActive && this.floodMode === 'dry';
     const floodData = this.floodData;
     this.flood.beginFrame();
@@ -956,6 +1140,10 @@ export class DoorwayRectCull {
           const r = tr[nTri] ??= { x0: 0, y0: 0, x1: 0, y1: 0 };
           if (!triangleNdcRect(e, tris, t, r)) continue;
           nTri++;
+          if (planes) {
+            if (!deadA) { const id = A.views.addTriangle(e, tris, t, this.margin); if (id >= 0) A.triIds.push(id); }
+            if (W && !deadW) { const id = W.views.addTriangle(e, tris, t, this.margin); if (id >= 0) W.triIds.push(id); }
+          }
           if (seeds) {
             if (!seed) seed = { x0: r.x0, y0: r.y0, x1: r.x1, y1: r.y1 };
             else {
@@ -1001,11 +1189,11 @@ export class DoorwayRectCull {
     const next = this.nextHidden;
     next.length = 0;
     const rect = this.rect;
-    const floodDryMode = this.floodMode === 'dry';
     for (const [blockKey, block] of registry) {
       for (const [cellIdx, cell] of block.meshes) {
         if (!cell.visible) continue;
         this.cellKeys.set(cell, blockKey * 65536 + cellIdx);
+        const cellKey = blockKey * 65536 + cellIdx;
         for (const child of cell.children) {
           const mesh = child as THREE.Mesh;
           if (!mesh.isMesh || !mesh.userData.cellGeometry) continue;
@@ -1014,24 +1202,23 @@ export class DoorwayRectCull {
           if (!mesh.visible && !ours) continue;
           if (!wallMeshClipped(mesh)) continue;
           st.clippedMeshes++;
-          if (!wallDrawnOnce(mesh)) { st.keptFirstDraw++; continue; }
+          if (!wallDrawnOnce(mesh)) { st.keptFirstDraw++; this.noteKeep('wall', 'firstDraw', mesh, cellKey); continue; }
           const corners = wallBoxCorners(mesh);
-          if (!corners || !boxNdcRect(e, corners, rect)) { st.keptBehind++; continue; }
-          const va = this.verdict(A, blockKey, cellIdx, rect, false);
-          if (va === 0) {
-            // The configuration that hides keeps it; the one with the dry rules may not.
-            if (W) {
-              const vw = this.verdict(W, blockKey, cellIdx, rect, false);
-              if (vw !== 0) { if (vw === 2 && floodDryMode) st.floodCulled++; this.tagWouldCull(mesh); }
-            }
-            st.keptOverlap++;
+          if (!corners) { st.keptBehind++; this.noteKeep('wall', 'noBound', mesh, cellKey); continue; }
+          const bounded = boxNdcRect(e, corners, rect);
+          const j = this.judge(e, blockKey, cellIdx, false, bounded, rect, null, corners);
+          if (j === 1) {
+            this.countJudged(1);
+            mesh.visible = false;
+            mesh.userData[CULLED_KEY] = epoch;
+            next.push(mesh);
+            st.culled++;
             continue;
           }
-          if (va === 2) st.floodCulled++;
-          mesh.visible = false;
-          mesh.userData[CULLED_KEY] = epoch;
-          next.push(mesh);
-          st.culled++;
+          // Kept. The one the dry rules or the dry planes stage would hide is tagged for the census.
+          if (j === 2) { this.countJudged(2); this.tagWouldCull(mesh); }
+          if (bounded) st.keptOverlap++; else st.keptBehind++;
+          this.noteKeep('wall', this.jWhy, mesh, cellKey);
         }
       }
     }
@@ -1042,6 +1229,7 @@ export class DoorwayRectCull {
     for (const [blockKey, block] of registry) {
       for (const [cellIdx, cell] of block.meshes) {
         if (!cell.visible) continue;
+        const cellKey = blockKey * 65536 + cellIdx;
         const walk = this.furnitureWalk;
         walk.length = 0;
         for (const c of cell.children) walk.push(c);
@@ -1052,24 +1240,21 @@ export class DoorwayRectCull {
           const mesh = o as THREE.Mesh;
           if (!mesh.isMesh || mesh.userData.cellGeometry || !furnitureClipped(mesh)) continue;
           st.furnitureClipped++;
-          if (mesh.castShadow && sunShadowsLive.on && !cullCasters) continue;
-          if (!furnitureNdcRect(mesh, e, rect)) continue;
+          if (mesh.castShadow && sunShadowsLive.on && !cullCasters) { this.noteKeep('furniture', 'casterKept', mesh, cellKey); continue; }
+          const sphere = furnitureWorldSphere(mesh);
+          if (!sphere) { st.furnitureKeptBehind++; this.noteKeep('furniture', 'noBound', mesh, cellKey); continue; }
+          const bounded = sphereNdcRect(sphere, e, rect);
           // Own room and the rooms sharing a cell portal with it: furniture can straddle two.
-          const va = this.verdict(A, blockKey, cellIdx, rect, true);
-          if (va === 0) {
-            if (W) {
-              const vw = this.verdict(W, blockKey, cellIdx, rect, true);
-              if (vw !== 0) {
-                if (!wallDrawnOnce(mesh)) { st.keptFirstDraw++; continue; }
-                if (vw === 2 && floodDryMode) st.floodCulled++;
-                this.tagWouldCull(mesh);
-              }
-            }
+          const j = this.judge(e, blockKey, cellIdx, true, bounded, rect, sphere, null);
+          if (j === 0) {
+            if (!bounded) st.furnitureKeptBehind++;
+            this.noteKeep('furniture', this.jWhy, mesh, cellKey);
             continue;
           }
           // As the walls: never before its first draw (that draw uploads it; see wallDrawnOnce).
-          if (!wallDrawnOnce(mesh)) { st.keptFirstDraw++; continue; }
-          if (va === 2) st.floodCulled++;
+          if (!wallDrawnOnce(mesh)) { st.keptFirstDraw++; this.noteKeep('furniture', 'firstDraw', mesh, cellKey); continue; }
+          this.countJudged(j);
+          if (j === 2) { if (!bounded) st.furnitureKeptBehind++; this.tagWouldCull(mesh); this.noteKeep('furniture', this.jWhy, mesh, cellKey); continue; }
           mesh.visible = false;
           mesh.userData[CULLED_KEY] = epoch;
           this.furnitureHidden.push(mesh);
@@ -1094,26 +1279,25 @@ export class DoorwayRectCull {
         // Never the root: the light carrier and ServerObjectManager.applyVisibility read the root's `visible`.
         if (o === root || !mesh.isMesh || !objectPartClipped(mesh)) continue;
         st.objectPartsClipped++;
-        if ((mesh.castShadow && sunShadowsLive.on && !cullCasters) || (mesh as THREE.SkinnedMesh).isSkinnedMesh) continue;
-        if (!furnitureNdcRect(mesh, e, rect)) continue;
+        const partCell = rootCell ?? -1;
+        if (mesh.castShadow && sunShadowsLive.on && !cullCasters) { this.noteKeep('part', 'casterKept', mesh, partCell); continue; }
+        if ((mesh as THREE.SkinnedMesh).isSkinnedMesh) { this.noteKeep('part', 'skinned', mesh, partCell); continue; }
+        const sphere = furnitureWorldSphere(mesh);
+        if (!sphere) { st.objectPartsKeptBehind++; this.noteKeep('part', 'noBound', mesh, partCell); continue; }
+        const bounded = sphereNdcRect(sphere, e, rect);
         // Every room the object's gate reaches (its recorded cell can lag the mesh the server moved, and a part can span more than two cells); an object with no known cell is kept
         // where the union meets it. A door's own leaf is not exempt: it normally stands in an entry cell, which a closed gate's entry-only walk keeps.
         const cellKey = rootCell;
         const bk = cellKey === undefined ? 0 : Math.floor(cellKey / 65536), cc = cellKey === undefined ? -1 : cellKey % 65536;
-        const va = this.verdict(A, bk, cc, rect, 'gate');
-        if (va === 0) {
-          if (W) {
-            const vw = this.verdict(W, bk, cc, rect, 'gate');
-            if (vw !== 0) {
-              if (!wallDrawnOnce(mesh)) { st.keptFirstDraw++; continue; }
-              if (vw === 2 && floodDryMode) st.floodCulled++;
-              this.tagWouldCull(mesh);
-            }
-          }
+        const j = this.judge(e, bk, cc, 'gate', bounded, rect, sphere, null);
+        if (j === 0) {
+          if (!bounded) st.objectPartsKeptBehind++;
+          this.noteKeep('part', this.jWhy, mesh, partCell);
           continue;
         }
-        if (!wallDrawnOnce(mesh)) { st.keptFirstDraw++; continue; }
-        if (va === 2) st.floodCulled++;
+        if (!wallDrawnOnce(mesh)) { st.keptFirstDraw++; this.noteKeep('part', 'firstDraw', mesh, partCell); continue; }
+        this.countJudged(j);
+        if (j === 2) { if (!bounded) st.objectPartsKeptBehind++; this.tagWouldCull(mesh); this.noteKeep('part', this.jWhy, mesh, partCell); continue; }
         mesh.visible = false;
         mesh.userData[CULLED_KEY] = epoch;
         this.furnitureHidden.push(mesh);
@@ -1140,6 +1324,9 @@ export class DoorwayRectCull {
     st.floodCulled = 0; st.floodGates = 0; st.floodFallbackGates = 0; st.floodRooms = 0; st.floodDry = false;
     st.doors = 0; st.doorsClosed = 0; st.doorsPaired = 0; st.doorsSeeThrough = 0; st.doorBlockedGates = 0;
     st.queryGates = 0; st.queryHiddenGates = 0; st.queryProxyHiddenGates = 0; st.erasesHidden = 0; st.tagged = 0; st.deadGatesActual = 0; st.deadGatesWould = 0;
+    st.furnitureKeptBehind = 0; st.objectPartsKeptBehind = 0; st.planesCulled = 0; st.planesBehindResolved = 0; st.planesDry = false;
+    this.keepLog.length = 0;
+    for (const kind of ['wall', 'furniture', 'part'] as const) for (const r of KEEP_REASONS) this.keep[kind][r] = 0;
   }
 }
 
@@ -1157,6 +1344,7 @@ export function runDoorwayRectCull(cull: DoorwayRectCull, inputs: RunDoorwayCull
   cull.doorMode = ruleMode(oc.close.pageSwitch, oc.close.debugOverride, oc.close.dry);
   cull.queryMode = ruleMode(oc.query.pageSwitch, oc.query.debugOverride, oc.query.dry);
   cull.proxyOn = oc.proxy;
+  cull.planesMode = ruleMode(inputs.planes.pageSwitch, inputs.planes.debugOverride, inputs.planes.dry);
   cull.doorSource = oc.doors;
   cull.queries = oc.queries;
   cull.safeFrame(doorwayCullEnabled(doorwayCullConditions(inputs)), registry, camera);

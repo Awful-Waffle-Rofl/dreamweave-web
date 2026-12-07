@@ -167,7 +167,7 @@ import { loadTierMeta } from './dreamweave/gfx/tierMeta.js';
 import { agentChatConsoleLine, automationChatHandled, connectScreenOrigin, guardBridgeListener, guardPairingChat, guardStartAgent, guardStartAutoPlay, pluginSurfacesAllowed } from './dreamweave/automationEntry.js';
 import { dreamweaveWorld, loadDirectoryFor } from './dreamweave/world.js';
 import { createArrivalRing } from './dreamweave/world/ArrivalRing.js';
-import { DoorwayRectCull, cullCastersOn, cullCastersToggle, doorCloseDryOn, doorCloseOn, doorwayCullOn, doorwayFloodDryOn, doorwayFloodOn, doorwayQueryDryOn, doorwayQueryOn, doorwayQueryProxyOn, doorwayQuerySuspendOn, runDoorwayRectCull } from './dreamweave/world/doorwayRectCull.js';
+import { DoorwayRectCull, cullCastersOn, cullCastersToggle, doorCloseDryOn, doorCloseOn, doorwayCullOn, doorwayFloodDryOn, doorwayFloodOn, doorwayPlanesDryOn, doorwayPlanesOn, doorwayQueryDryOn, doorwayQueryOn, doorwayQueryProxyOn, doorwayQuerySuspendOn, runDoorwayRectCull } from './dreamweave/world/doorwayRectCull.js';
 import { DoorwayQueries, applyQuerySuspension, wireQueryResets, type QueryGL } from './dreamweave/world/doorwayQuery.js';
 import type { DoorProbe } from './dreamweave/world/doorwayDoors.js';
 import { cullHiddenCasters, sunShadowsLive } from './dreamweave/gfx/shadows/live.js';
@@ -3045,6 +3045,9 @@ async function main() {
   // acDebug.setDoorwayFlood: null follows `?doorwayflood=` (on by default in the DreamWeave edition), a boolean overrides it; `dry` computes and tags (userData.dwWouldCull), hides nothing.
   let doorwayFloodDebug: boolean | null = null;
   let doorwayFloodDry = false;
+  // acDebug.setDoorwayPlanes: the second stage (dreamweave/world/portalViews.ts), OFF by default; null follows `?doorwayplanes=`, a boolean overrides it, `dry` tags and hides nothing.
+  let doorwayPlanesDebug: boolean | null = null;
+  let doorwayPlanesDry = false;
   // Doorway occlusion (dreamweave/world/doorwayDoors.ts, doorwayQuery.ts), both on by default in the DreamWeave edition; acDebug.setDoorClose / setDoorwayQuery override the page switches, `dry` tags and hides nothing.
   let doorCloseDebug: boolean | null = null;
   let doorCloseDry = false;
@@ -3073,6 +3076,7 @@ async function main() {
       landscapeVisible: landblockObjects.landscapeVisible, indoorView: sceneManager.indoorView, renderer: sceneManager.renderer,
       cullCastersPage: cullCastersOn(), cullCastersDebug: cullCastersDebugOn,
       flood: { pageSwitch: doorwayFloodOn(), debugOverride: doorwayFloodDebug, dry: doorwayFloodDry || doorwayFloodDryOn(), cellData: (id) => envCellRenderer.getCellCollisionData(id), generation: landblockObjects.surfaceCellGeneration },
+      planes: { pageSwitch: doorwayPlanesOn(), debugOverride: doorwayPlanesDebug, dry: doorwayPlanesDry || doorwayPlanesDryOn() },
       occlusion: {
         close: { pageSwitch: doorCloseOn(), debugOverride: doorCloseDebug, dry: doorCloseDry || doorCloseDryOn() },
         query: { pageSwitch: doorwayQueryOn(), debugOverride: doorwayQueryDebug, dry: doorwayQueryDry || doorwayQueryDryOn() },
@@ -18084,6 +18088,29 @@ async function main() {
           applyDoorwayRectCull();
         }
         return { on: doorwayFloodDebug ?? doorwayFloodOn(), override: doorwayFloodDebug, dry: doorwayFloodDry || doorwayFloodDryOn(), ...doorwayRectCull.stats };
+      },
+      /**
+       * DreamWeave perf - A/B: the doorway planes stage (dreamweave/world/portalViews.ts): walls, furniture and object parts the rectangle cull KEPT are tested again from their true
+       * bound against the doorway as world half-spaces, behind-the-eye bounds included. OFF by default (`?doorwayplanes=1` on a dev server, under the master `?doorwaycull=`); a value
+       * overrides the page switch, `null` follows it again, `dry` (second argument) tags what it would hide (userData.dwWouldCull) and hides nothing. No argument reports only.
+       * Re-applied at once for a direct sceneManager.render().
+       */
+      setDoorwayPlanes: (on?: boolean | null, dry?: boolean) => {
+        if (on !== undefined) {
+          doorwayPlanesDebug = on === null ? null : !!on;
+          doorwayPlanesDry = !!dry;
+          applyDoorwayRectCull();
+        }
+        return { on: doorwayPlanesDebug ?? doorwayPlanesOn(), override: doorwayPlanesDebug, dry: doorwayPlanesDry || doorwayPlanesDryOn(), ...doorwayRectCull.stats };
+      },
+      /**
+       * DreamWeave perf (step 0 of the portal-planes design): why each clipped wall, furniture mesh and object part the doorway cull left in the draw list was kept, by kind and reason
+       * (firstDraw, behindEye, noBound, casterKept, skinned, unionOverlap, noCell, floodFallback, roomOverlap, gateScope). `detail` true lists every kept mesh of the latest update
+       * (name, reason, cell) and keeps listing until called with false; the list fills on the next update, which this call re-applies at once.
+       */
+      doorwayKeepReasons: (detail?: boolean) => {
+        if (detail !== undefined && doorwayRectCull.keepLogOn !== !!detail) { doorwayRectCull.keepLogOn = !!detail; applyDoorwayRectCull(); }
+        return { counts: doorwayRectCull.keepReasonCounts(), log: doorwayRectCull.keepLogOn ? doorwayRectCull.keepLog.slice() : null, stats: { ...doorwayRectCull.stats } };
       },
       /** DreamWeave perf (doorway occlusion diagnostics): every visible doorway punch with its on-screen rectangle, distance and the occlusion rules' state. */
       doorwayGateDiag: () => doorwayRectCull.gateDiag(surfaceCellRegistry, sceneManager.camera),
