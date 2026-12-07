@@ -542,25 +542,60 @@ describe('follow-up R1 to R5 (re-review of 6cd19bf9)', () => {
       api.dispose();
       return cap;
     };
-    // the replay "loses" the stencil writers in FQ: the clipped draw then reads empty there although the game-order naive stage sampled it
-    const lossyFq = mut(SWEEP_PAGE_SRC, PUNCH_FQ, "      if (d.sw) return undefined;\n      else {\n        queried(d, 'f'");
-    const lossy = mut(lossyFq, "      if (d.sw) { run(m, false, false, undefined, undefined, camera, scene, geometry, ob, group); return undefined; }\n      if (d.infra) return undefined;\n", "      if (d.sw || d.infra) return undefined;\n");
+    // the replay "loses" the stencil clip (the writers in FQ and WQ, and the c read in game order): the clipped draw then reads empty there although the game-order naive stage sampled it
+    const lossyFq = mut(mut(SWEEP_PAGE_SRC, PUNCH_FQ, "      if (d.sw) return undefined;\n      else {\n        queried(d, 'f'"), "      if (d.sw) { run(m, false, false, undefined, undefined, camera, scene, geometry, ob, group); return undefined; }\n      if (d.infra) return undefined;\n", "      if (d.sw || d.infra) return undefined;\n");
+    const lossy = mut(lossyFq, "      if (!d.sw && !d.pp) queried(d, 'c', false, undefined, false, camera, scene, geometry, group);\n", "      if (!d.sw && !d.pp) { if (m.stencilWrite) d.c = 0; else queried(d, 'c', false, undefined, false, camera, scene, geometry, group); }\n");
     const cap = await run(lossy);
     const r = rowOf(cap, 'envcell_clipped');
     expect(r[6], 'why 5').toBe(5);
     expect(r[2], 'counted visible').toBe(REASON.visible);
     expect(cap.round.stencilMismatch).toBe(1);
+    expect(cap.round.why5, 'the mismatch names the draw with its own stencil state').toEqual([expect.objectContaining({ name: 'envcell_clipped', sub: 'env-cell', stencilFunc: THREE.EqualStencilFunc, stencilWrite: true, stencilWriteMask: 0, stencilRef: 128, n: 1, c: 0 })]);
     const base = cap.round.codes[REASON.noRaster]; // the rig's own plain mesh is the only other noRaster draw
     expect(base, 'the suspect draw is in no waste bucket').toBe(1);
-    const noFix = mut(lossy, "      if (why === 5) { d.code = 0; round.stencilMismatch++; }\n", "");
+    const noFix = mut(lossy, "      if (why === 5) {\n        d.code = 0; round.stencilMismatch++;", "      if (false) {\n        d.code = 0; round.stencilMismatch++;");
     const bad = await run(noFix);
     expect(rowOf(bad, 'envcell_clipped')[2], 'mutant: the suspect draw stays in noRaster').toBe(REASON.noRaster);
     expect(bad.round.codes[REASON.noRaster], 'mutant: and in the waste total').toBe(base + 1);
     // the honest replay: no mismatch, no why 5
     const honest = rowOf(await run(SWEEP_PAGE_SRC), 'envcell_clipped');
     expect(honest[6]).not.toBe(5);
+    expect((await run(SWEEP_PAGE_SRC)).round.why5, 'the honest replay records none').toEqual([]);
   });
 
+  /** The game's order: ground first, then the punch mark over it (passes where the portal is in front of the ground), then a cell draw held to the mark by an Equal test, then a NEARER opaque draw that covers the same pixels. */
+  function coveredClipScene(rig: DepthModelRig): void {
+    const marker = new THREE.MeshBasicMaterial({ colorWrite: false, depthWrite: false, stencilWrite: true, stencilFunc: THREE.AlwaysStencilFunc, stencilRef: 128, stencilZPass: THREE.ReplaceStencilOp, stencilWriteMask: 0x80 });
+    const cell = new THREE.MeshBasicMaterial({ stencilWrite: true, stencilFunc: THREE.EqualStencilFunc, stencilRef: 128, stencilWriteMask: 0 });
+    rig.mesh('server_ground', { depth: 0.9, px: 'c' }, -10);
+    rig.mesh('portal_punch', { depth: 0.5, px: 'c' }, -5, marker);
+    rig.mesh('envcell_clipped', { depth: 0.6, px: 'c' }, 0, cell);
+    rig.mesh('server_near', { depth: 0.1, px: 'c' }, 1);
+  }
+  it('R6: a clipped draw that a nearer draw covers is read by its stencil as the GAME built it (game order, partial depth), not as the final depth rebuilds it: hidden by objects, never a replay mismatch', async () => {
+    const run = async (src: string) => {
+      const rig = createDepthModelRig();
+      coveredClipScene(rig);
+      const api = await setup(rig, {}, src);
+      const cap = await api.capture();
+      api.dispose();
+      return cap;
+    };
+    const cap = await run(SWEEP_PAGE_SRC);
+    const r = rowOf(cap, 'envcell_clipped');
+    expect(r[4], 'the game-order naive stage sampled it').toBeGreaterThan(0);
+    expect(r[6], 'no why 5').not.toBe(5);
+    expect(r[2], 'it is covered by the nearer draw in the final image').toBe(REASON.objects);
+    expect(cap.round.stencilMismatch).toBe(0);
+    expect(cap.round.suspects).toBe(0);
+    expect(rowOf(cap, 'server_near')[2], 'the nearer draw is visible').toBe(REASON.visible);
+    // the old reading: the c query in the final stage, with the marks re-made against the FINAL depth (the nearer draw erased them)
+    const NEW_C = "      if (!d.sw && !d.pp) queried(d, 'c', false, undefined, false, camera, scene, geometry, group);\n";
+    const FQ_F = "        queried(d, 'f', false, d.elig ? EQUAL : undefined, undefined, camera, scene, geometry, group);\n";
+    const old = mut(mut(SWEEP_PAGE_SRC, NEW_C, ''), FQ_F, FQ_F + "        queried(d, 'c', false, undefined, false, camera, scene, geometry, group);\n");
+    const o = rowOf(await run(old), 'envcell_clipped');
+    expect(o[6], 'mutant (c read in the final stage): why 5, the false replay mismatch').toBe(5);
+  });
   it('R3: the why stage replays the stencil writers, so a back-facing draw behind a passing stencil test is labelled back-facing (1), not stencil (3)', async () => {
     const run = async (src: string) => {
       const rig = createDepthModelRig();

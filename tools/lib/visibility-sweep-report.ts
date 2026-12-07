@@ -4,7 +4,7 @@
  */
 import {
   MS_PER_90_DRAWS, REASON, REASON_LABEL, REASON_NAMES, WASTE_CODES, WHY_NAMES,
-  type GpuInfo, type PassRecord, type PoseRecord, type ReasonName, type SweepAggregate, type SweepRound, type UnjudgedPass,
+  type GpuInfo, type PassRecord, type PoseRecord, type ReasonName, type SweepAggregate, type SweepRound, type UnjudgedPass, type Why5Sample,
 } from './visibility-sweep-lib.ts';
 
 /** One pose as kept in the file: everything but the per-draw rows, which are optional (they dominate the size). */
@@ -49,6 +49,9 @@ export interface PoseSummary {
   doorway: unknown;
   pixel: SweepRound['pixel'];
   camera: { pos: [number, number, number]; fov: number; aspect: number; near: number; far: number } | null;
+  /** Draws the replay read as rasterising nothing although the game-order naive stage sampled them (why 5), and the first few of them with their own stencil state and pass (pass = the index of the pass). */
+  stencilMismatch: number;
+  why5?: Array<Why5Sample & { pass: number }>;
   /** The raw rows of the pose (only with --keep-rows). */
   rows?: SweepRound['rows'];
 }
@@ -122,9 +125,9 @@ export const METHOD_NOTES = [
   'A draw is one renderBufferDirect call. A pose is one main render() of the world scene (the frame the game drew), replayed into a render target of the same size through three\'s own render list.',
   'Stage N repeats the old census (each draw queried at its place in the frame, real depth state) as a comparison. It has NO depth pre-pass: an object drawn before its occluder reads as visible.',
   'The final image: a depth pre-pass writes every opaque depth-writing draw (colour off), then each draw is re-issued inside its own gl.ANY_SAMPLES_PASSED query with depthWrite off and depthFunc EQUAL (same program, same vertices, so the pre-pass depth is bit-identical). Stencil writers are replayed in order. Transparent, alpha-blended, alpha-to-coverage and alphaTest draws write no pre-pass depth and are queried against the opaque depth as-is, so an alphaTest cutout never hides what is behind it here: that can only UNDER-count zero draws.',
-  'Reasons name the FIRST stage at which a draw reads zero: a outside the frustum and b under 1 px are CPU tests on the bounding sphere; c is a query with the depth test off (rasterises nothing: back-facing, degenerate, clipped, all discarded); d is a query against terrain only; e against terrain plus building shells (buildings pool, env cells, dungeon cells); f is the full final image. A terrain draw is not tested against terrain, a building draw not against buildings.',
+  'Reasons name the FIRST stage at which a draw reads zero: a outside the frustum and b under 1 px are CPU tests on the bounding sphere; c is a query with the depth test off (rasterises nothing: back-facing, degenerate, clipped, all discarded), issued in the game-order stage so the stencil marks it meets are the ones the frame made against the depth of that moment, not marks rebuilt against the final depth; d is a query against terrain only; e against terrain plus building shells (buildings pool, env cells, dungeon cells); f is the full final image. A terrain draw is not tested against terrain, a building draw not against buildings.',
   'Pixel controls (a later render of the same frame; time and Math.random stand still, and the pin beam and the animated subsystems are hidden for the window): two renders must match; hiding a visible opaque mesh must change the image by MORE than 16 pixels (up to 12 candidates are tried, largest on screen first, those on a nearly black patch of the frame (mean luminance under 12/255) last, a sky dome or other no-depth-write mesh is never a candidate, and every try is recorded; the positive control is never tolerated); hiding the WHOLE zero set (terrain, horizon and portal-punch zero draws included; NOT the sky, water, particles, nametags or nav-lines, which are time-driven or full-screen backdrops, so their zero verdicts are not pixel-checked) must change nothing; when it did change the image beyond the tolerance, the objects that changed it (found by hiding the objects that cover the changed pixels, then bisecting them; the whole set is bisected when that is not enough; capped at a number of renders, after which every untested object is rescued) are RESCUED: reclassified visible, so the wasted figures are LOWER bounds on poses that have a rescue, and a pose whose rescue ran out of budget, or touched more than 10% of its zero objects, or whose reduced zero set still changed the image, is untrusted. Two renders and the zero-set hide may differ within a bounded tolerance, and every tolerated difference is recorded: at most 16 px at 10/255, or at most 4 px at 32/255, or at most 64 px at 1/255 (one 8-bit level); anything beyond fails the pose. A failed control saves a crop PNG (frame, after, diff mask) and the objects whose state changed between the two renders. The replay target is 8-bit so the readback works at any game preset.',
-  'A noRaster draw that the game-order naive stage DID sample (the replay lost something it should have rebuilt) is labelled why 5, counted visible, and left out of every waste figure; its mean per pose is reported on its own line.',
+  'A noRaster draw that the game-order naive stage DID sample (the replay lost something it should have rebuilt) is labelled why 5, counted visible, and left out of every waste figure; its mean per pose is reported on its own line. Before the c query moved into the game-order stage, a draw held to a portal-punch stencil mark by an Equal test read c = 0 whenever a nearer draw drawn after the punch covered the mark in the final depth (the marks were re-made against the final depth), so those draws were why 5 and counted visible; they are now read against the game\'s own marks and, when a nearer draw covers them, counted as waste (f, hidden by other objects). Waste figures from earlier files are therefore LOWER bounds for indoor poses held to a punch. Each pose lists the first few remaining why-5 draws with their stencil state (why5).',
   'Trust: a pose is trusted when every control and fidelity check held and at most 5% of its judged draws needed the LEQUAL precision rescue; a location is trusted when at least 95% of its poses are; a location aborts after 5 consecutive untrusted poses. Untrusted poses are left out of every number.',
   'Infrastructure draws (control meshes, portal punch, stencil writers, pure markers) and draws three issued no call for are counted apart and are never waste.',
   'The replay renders into a target with the game scene target\'s MSAA sample count in 8-bit colour (a thin draw that covers a sample but no pixel centre still counts), and the scene background is taken off for each stage (a Color background makes three clear depth and stencil inside render()). Queries are issued inside the game\'s own main render, then read on later frames only after QUERY_RESULT_AVAILABLE says true; a query that never answers stays unanswered and makes the pose untrusted, never zero.',
@@ -401,12 +404,15 @@ export function summarizePose(p: PoseRecord, camera: PoseSummary['camera'], keep
     for (let i = 0; i < REASON_NAMES.length; i++) codes[i] += round.codes[i] ?? 0;
     for (const row of round.rows) { drawsMain++; if (row[4] >= 0 && row[2] !== REASON.infra && row[2] !== REASON.noDraw) { measured = true; if (row[4] === 0) naiveZero++; } }
   }
+  const why5 = p.rounds.flatMap((q) => (q.why5 ?? []).map((w) => ({ ...w, pass: q.pass?.index ?? 0 }))).slice(0, 12);
   return {
     location: p.location, index: p.index, posIndex: p.posIndex, yawDeg: p.yawDeg, x: p.x, z: p.z, trusted: p.ok, ok: p.ok, problems: p.problems, samples: r ? r.samples ?? null : null, suspects: p.rounds.reduce((x, q) => x + (q.suspects ?? 0), 0), judged: p.rounds.reduce((x, q) => x + (q.judged ?? 0), 0), thin: r && r.controls.vc_control_thin ? r.controls.vc_control_thin : null, codes,
     naiveZero: measured ? naiveZero : null, ms: p.ms, extraRenderMs: r ? r.ms : 0, drawsMain, shadowDraws: p.shadowDraws, shadowCasters: p.shadow.length,
     multiPass: p.multiPass === true, indoor: p.indoor === true, indoorFrame: (p.passes ?? []).some((q) => q.kind !== 'outdoor'), cellId: p.cellId ?? 0,
     passes: p.passes ?? [], unjudged: p.unjudged ?? [], gpu: p.gpu ?? null,
     drawsGame: (p.passes ?? []).reduce((a, q) => a + q.draws, 0), trisGame: (p.passes ?? []).reduce((a, q) => a + q.tris, 0),
-    doorway: p.doorway, pixel: p.pixel !== undefined ? p.pixel : r ? r.pixel : null, camera, ...(keepRows && r ? { rows: p.rounds.flatMap((x) => x.rows) } : {}),
+    doorway: p.doorway, pixel: p.pixel !== undefined ? p.pixel : r ? r.pixel : null, camera,
+    stencilMismatch: p.rounds.reduce((x, q) => x + (q.stencilMismatch ?? 0), 0),
+    ...(why5.length ? { why5 } : {}), ...(keepRows && r ? { rows: p.rounds.flatMap((x) => x.rows) } : {}),
   };
 }

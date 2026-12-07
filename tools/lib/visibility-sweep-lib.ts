@@ -378,6 +378,11 @@ export const SWEEP_PAGE_SRC = String.raw`async function sweepInstall(renderer, w
     if (mode === 'N') {
       if (o.naive) queried(d, 'n', m.depthWrite, undefined, undefined, camera, scene, geometry, group);
       else run(m, false, m.depthWrite, undefined, undefined, camera, scene, geometry, ob, group);
+      // c (rasterises anything, depth test off) is read HERE, in the game's own order: the stencil marks it meets are the ones the frame made against the depth buffer of that moment. The final stage
+      // re-makes the writers' marks against the FINAL depth, where a nearer draw drawn later erases them, so a clipped draw under such a draw read c = 0 there while the naive stage sampled it (why 5).
+      // c ignores depth, so only the stencil matters, and a draw has to be queried after the writers that precede it and before the ones that follow: the order of this stage. Writers are not queried
+      // (a depth-test-off draw would re-mark the whole footprint); the pre-pass control pair gets c from its own stage.
+      if (!d.sw && !d.pp) queried(d, 'c', false, undefined, false, camera, scene, geometry, group);
     } else if (mode === 'FP') {
       if (d.pp) return undefined;
       if (d.elig) run(m, false, true, undefined, undefined, camera, scene, geometry, ob, group);
@@ -388,7 +393,6 @@ export const SWEEP_PAGE_SRC = String.raw`async function sweepInstall(renderer, w
       if (d.sw) run(m, false, false, undefined, undefined, camera, scene, geometry, ob, group);
       else {
         queried(d, 'f', false, d.elig ? EQUAL : undefined, undefined, camera, scene, geometry, group);
-        queried(d, 'c', false, undefined, false, camera, scene, geometry, group);
       }
     } else if (mode === 'WQ') {
       // why a draw that rasterises nothing rasterises nothing: only meaningful for draws the c query answered 0, but the answer is not known while issuing, so every real draw gets the three
@@ -671,7 +675,7 @@ export const SWEEP_PAGE_SRC = String.raw`async function sweepInstall(renderer, w
 
   /** Phase 2, after every query has answered: the ladder, the rows, the object table the pixel controls use. */
   const finishRound = (job) => {
-    const round = { rows: [], codes: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0], controls: {}, pixel: null, hasControls: job.hasControls, fidelity: { real: job.real, seq: job.seq.filter((x) => !x.control).length, mismatch: job.mismatch + job.coverMismatch }, ms: job.ms, cpu: job.cpu, size: [job.w, job.h], unresolved: 0, suspects: 0, stencilMismatch: 0, judged: 0, samples: job.samples };
+    const round = { rows: [], codes: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0], controls: {}, pixel: null, hasControls: job.hasControls, fidelity: { real: job.real, seq: job.seq.filter((x) => !x.control).length, mismatch: job.mismatch + job.coverMismatch }, ms: job.ms, cpu: job.cpu, size: [job.w, job.h], unresolved: 0, suspects: 0, stencilMismatch: 0, why5: [], judged: 0, samples: job.samples };
     const objSeen = new Map();
     for (const d of job.seq) {
       // a draw that read zero under EQUAL but samples under LEQUAL with a pull toward the camera is a depth mismatch, not an occluded draw: counted visible (the conservative direction)
@@ -686,7 +690,11 @@ export const SWEEP_PAGE_SRC = String.raw`async function sweepInstall(renderer, w
       let why = 0;
       if (d.code === 3) why = d.n > 0 ? 5 : d.w1 > 0 ? 1 : d.w2 > 0 ? 2 : d.w3 > 0 ? 3 : d.w3 === 0 ? 4 : 0;
       else if (d.code === 1) why = d.fwhy || 0;
-      if (why === 5) { d.code = 0; round.stencilMismatch++; }
+      if (why === 5) {
+        d.code = 0; round.stencilMismatch++;
+        // what the draw's own stencil state was, so a run can say WHICH draws the replay and the game read differently (the first few only)
+        if (round.why5.length < 8) { const wm = d.material, wo = d.object; round.why5.push({ sub: d.sub, name: String((wo && (wo.name || (wo.parent && wo.parent.name))) || '').slice(0, 60), stencilFunc: wm.stencilFunc, stencilWrite: wm.stencilWrite === true, stencilWriteMask: wm.stencilWriteMask, stencilRef: wm.stencilRef, depthTest: wm.depthTest !== false, depthWrite: wm.depthWrite !== false, n: d.n, f: d.f, c: d.c }); }
+      }
       round.codes[d.code]++;
       const fl = (d.sw ? 1 : 0) | (d.material.transparent ? 2 : 0) | (d.material.alphaTest > 0 ? 4 : 0) | (d.elig ? 8 : 0) | (d.tag ? 16 + (d.tag === 2 ? 16 : 0) : 0) | (inconsistent ? 64 : 0) | (d.precision ? 256 : 0);
       round.rows.push([d.o, d.m, d.code, fl, d.n, c.rad < 0 ? -1 : Math.round(c.rad * 10) / 10, why]);
@@ -1374,6 +1382,7 @@ export function pixelTolerated(p: PixelControls | null, tol: PixelTol = DEFAULT_
   if (p.negative && tolerated(p.negative.diff, p.negative.max, tol)) out.push({ control: 'negative', n: p.negative.diff, max: p.negative.max as number });
   return out;
 }
+export interface Why5Sample { sub: string; name: string; stencilFunc: number; stencilWrite: boolean; stencilWriteMask: number; stencilRef: number; depthTest: boolean; depthWrite: boolean; n: number; f: number; c: number }
 export interface SweepRound {
   rows: SweepRow[];
   /** Draw counts per reason code (controls excluded). */
@@ -1390,6 +1399,8 @@ export interface SweepRound {
   suspects: number;
   /** Draws the replay read stencil-rejected but the game-order naive stage sampled (why 5): counted visible, kept out of every waste total. */
   stencilMismatch?: number;
+  /** The first few of those draws with their own stencil state (func is three's StencilFunc constant, Equal 514, NotEqual 517), so a run can name the mechanism. Absent in older files. */
+  why5?: Why5Sample[];
   /** Draws judged by the ladder (not infrastructure, not a control, not unissued): the denominator of the suspect share. */
   judged: number;
   /** MSAA samples of the sweep's render target (the game's scene target's). */

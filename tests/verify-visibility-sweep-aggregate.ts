@@ -232,6 +232,16 @@ describe('the report', () => {
     expect(sum).toMatchObject({ trusted: true, samples: 4, suspects: 1, judged: 1, thin: { n: 1, f: 1, c: 1 } });
     expect(summarizePose({ ...p, ok: false, problems: ['x'] }, null, false).trusted).toBe(false);
   });
+  it('a pose summary carries the why-5 count and the first draws with their stencil state and pass; a pose without one carries none', () => {
+    const w = { sub: 'env-cell', name: 'envcell_x', stencilFunc: 514, stencilWrite: true, stencilWriteMask: 0, stencilRef: 128, depthTest: true, depthWrite: true, n: 3, f: 0, c: 0 };
+    const p = pose(0, [R(0, 0, 1)], { rounds: [round([R(0, 0, 1)], { stencilMismatch: 2, why5: [w, w] } as never)] });
+    const sum = summarizePose(p, null, false);
+    expect(sum.stencilMismatch).toBe(2);
+    expect(sum.why5).toEqual([{ ...w, pass: 0 }, { ...w, pass: 0 }]);
+    const none = summarizePose(pose(0, [R(0, 0, 1)]), null, false);
+    expect(none.stencilMismatch).toBe(0);
+    expect(none.why5).toBeUndefined();
+  });
   it('the chart has one bar per waste bucket', () => { expect((bucketChartSvg(a).match(/<rect /g) ?? []).length).toBe(7); });
   it('the console summary carries the per-bucket table and the naive comparison', () => {
     const s = formatLocationSummary(loc).join('\n');
