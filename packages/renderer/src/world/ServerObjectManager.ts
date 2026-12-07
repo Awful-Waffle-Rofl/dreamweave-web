@@ -6,7 +6,7 @@
  */
 
 import { addCreatureObstacles, creatureBlockRadius, blocksLocalPlayer, partArrayCylinder, setupPhysicsSpheres, type CreatureBlocker, type PhysicsSphere } from './CreatureCollision.js';
-import type { ObjectPhysicsModel } from './ObjectCollision.js';
+import { objectModelReach, type ObjectPhysicsModel } from './ObjectCollision.js';
 import { DungeonCollision } from './DungeonCollision.js';
 import { MoveToManager, performServerMovement, type MoveToHost } from '../controllers/MoveToManager.js';
 import { landCellAt, MAX_PHYSICS_DISTANCE, RemotePhysicsObject, type PhysPosition, type RemotePhysicsEnv, type SequenceStepInfo, type RemoteTransitionResult } from './RemotePhysics.js';
@@ -1295,6 +1295,52 @@ export class ServerObjectManager {
     }
     return result;
   }
+
+  /**
+   * BUG.camera-through-server-objects - the objects the third-person viewer sphere meets, posed for
+   * collision (scene/ViewerObjectSweep.ts). CPhysicsObj::FindObjCollisions @ 0050f050 returns OK before
+   * any shape test when the mover's object_info has IsViewer (0x4, set by SmartBox::update_viewer
+   * @ 00453ce0) and the collidee's weenie vslot 0x2c is true (ACE PhysicsObj.cs:402: `IsViewer &&
+   * IsCreature()`): creatures and players never block the camera. An Ethereal collidee is recorded
+   * as OK, never an obstruction. Everything else blocks - doors, gates, chests, statues, signs, and
+   * a non-ethereal missile in flight (the viewer does not set IgnoreCreatures 0x400, so missiles
+   * are not exempted; ACE sends 360-spread projectiles as Ethereal for this reason), unlike
+   * {@link getBlockersNear}, which skips projectiles and lets creatures block the player.
+   * `reach` bounds the candidate search around (wx, wz); only objects whose reach (the larger of their
+   * Setup radius and objectModelReach, the extent of their part BSPs / shapes, x scale) plus the 0.3 m
+   * viewer sphere touches the boom's ground segment (wx, wz) -> (endX, endZ) are kept (of the point
+   * (wx, wz) when the end is omitted or the boom is vertical). Far objects cost no allocation.
+   * `out` is cleared and filled.
+   */
+  getViewerBlockersNear(
+    wx: number, wz: number, reach: number, out: CreatureBlocker[] = [], endX = wx, endZ = wz,
+  ): CreatureBlocker[] {
+    out.length = 0;
+    const sx = endX - wx, sz = endZ - wz;
+    const segLen2 = sx * sx + sz * sz;
+    const hasSegment = segLen2 > 1e-8;
+    for (const obj of this.objectsNear(wx, wz, reach)) {
+      // A missile in flight carries no RemotePhysicsObject (createObject builds it for the rest): its body is the physics.
+      if (!obj.mesh || obj.outOfWorld || obj.wielderId || (!obj.physics?.inCell && !this.projectiles.has(obj.guid))) continue;
+      if (obj.itemType & ItemType.Creature) continue;
+      if (obj.objectDescFlags & ObjectDescriptionFlag.Player) continue;
+      if (obj.physicsState & PhysicsState.Ethereal) continue;
+      const model = this.objectPhysics?.(obj.setupId);
+      const modelReach = model ? objectModelReach(model) * (obj.mesh.scale.x || 1) : 0;
+      const near = Math.max(obj.blockRadius, obj.collisionRadius, modelReach) + DungeonCollision.VIEWER_SPHERE_RADIUS + ServerObjectManager.VIEWER_OBJECT_MARGIN;
+      let dx = obj.worldX - wx, dz = obj.worldZ - wz;
+      if (hasSegment) {
+        const u = Math.min(1, Math.max(0, (dx * sx + dz * sz) / segLen2));
+        dx -= sx * u; dz -= sz * u;
+      }
+      if (dx * dx + dz * dz > near * near) continue;
+      out.push(this.blockerOf(obj));
+    }
+    return out;
+  }
+
+  /** Slack (m) on getViewerBlockersNear's ground-segment cull, past the object's reach and the viewer sphere. */
+  private static readonly VIEWER_OBJECT_MARGIN = 0.5;
 
   /**
    * An object posed for collision: its frame, scale and state, and — for a
