@@ -357,3 +357,68 @@ describe('indoor candidates: the env cells of the outdoor collision world', () =
     });
   });
 });
+
+describe('review follow-ups: ghost occluder, timer on a throwing render, unanswered cover query', () => {
+  /** The reviewer's probe: the tent plus an invisible (colorWrite false) depth writer in the viewer's cell over the doorway terrain. */
+  const ghostTent = (): Tent => {
+    const t = tent();
+    const ghost = t.rig.mesh('server_ghost', { depth: 0.05, px: 'tr' }, 8, new THREE.MeshBasicMaterial({ colorWrite: false }));
+    ghost.userData.objCellId = CELL1;
+    return t;
+  };
+  it('T1: a cell draw that writes no colour covers nothing: the doorway terrain behind it stays visible (and its own verdict is not "covered")', async () => {
+    const api = await setup(ghostTent());
+    const cap = await api.capture();
+    const back = seenIn(cap, 0);
+    expect(back.get('terrainpool'), 'seen through the invisible occluder in the game\'s frame').toBe(REASON.visible);
+    expect(back.get('server_tree'), 'a real wall still covers').toBe(REASON.covered);
+    expect(cap.rounds[0].cover).toBe('ok');
+    api.dispose();
+  });
+  it('T1 MUTATION: without the colorWrite term the invisible occluder reads as cover (the probe\'s false "covered")', async () => {
+    const src = mut(SWEEP_PAGE_SRC, " || m.colorWrite === false) return undefined;\n      runNear(", ") return undefined;\n      runNear(");
+    const api = await setup(ghostTent(), {}, src);
+    const cap = await api.capture();
+    expect(seenIn(cap, 0).get('terrainpool')).toBe(REASON.covered);
+    api.dispose();
+  });
+  it('T4: a render() that throws closes the TIME_ELAPSED query, so the next timed pass still gets its time', async () => {
+    const t = tent({ timer: true });
+    const api = await setup(t);
+    const boom = t.rig.mesh('server_boom', { depth: 0.9, px: 'bl' }, 9);
+    let armed = true;
+    boom.onBeforeRender = () => { if (armed) throw new Error('game render failed'); };
+    (api.state as { armed: boolean }).armed = true;
+    expect(() => t.rig.renderer.render(t.rig.scene, t.rig.camera)).toThrow('game render failed');
+    expect((api.state as { timerOpen: boolean }).timerOpen, 'the query was ended on the throw path').toBe(false);
+    armed = false;
+    (api.state as { armed: boolean }).armed = false;
+    const cap = await api.capture();
+    expect(cap.gpu.status).toBe('ok');
+    api.dispose();
+  });
+  it('T4 MUTATION: without the catch the failed render leaves the query open', async () => {
+    const t = tent({ timer: true });
+    const src = mut(SWEEP_PAGE_SRC, "catch (re) { if (tq) timerEnd(tq, 'x' + S.mainRenders); throw re; }", "catch (re) { throw re; }");
+    const api = await setup(t, {}, src);
+    const boom = t.rig.mesh('server_boom', { depth: 0.9, px: 'bl' }, 9);
+    boom.onBeforeRender = () => { throw new Error('game render failed'); };
+    (api.state as { armed: boolean }).armed = true;
+    expect(() => t.rig.renderer.render(t.rig.scene, t.rig.camera)).toThrow('game render failed');
+    expect((api.state as { timerOpen: boolean }).timerOpen).toBe(true);
+    api.dispose();
+  });
+  it('T5: a cover query that never got a query object (-3) is counted unresolved, not silently visible', async () => {
+    const forced = mut(SWEEP_PAGE_SRC, "else if (!d.infra) queried(d, 'k', false, d.elig ? EQUAL : undefined, undefined, camera, scene, geometry, group);", "else if (!d.infra) d.k = -3;");
+    const api = await setup(tent(), {}, forced);
+    const cap = await api.capture();
+    expect(cap.rounds[0].unresolved).toBeGreaterThan(0);
+    expect(judgePass(cap.rounds[0]).join(' ')).toContain('had no answer');
+    api.dispose();
+    const old = mut(forced, "(d.f === 1 && (d.k === -1 || d.k === -3))", "(d.f === 1 && d.k === -1)");
+    const api2 = await setup(tent(), {}, old);
+    const cap2 = await api2.capture();
+    expect(cap2.rounds[0].unresolved, 'MUTATION: the old test misses -3').toBe(0);
+    api2.dispose();
+  });
+});

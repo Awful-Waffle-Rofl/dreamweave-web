@@ -108,6 +108,8 @@ export interface SweepFile {
   /** True when every location is trusted and the run did not stop early (see each location's own `trusted` and `trustedShare`). */
   trusted: boolean;
   untrustedReasons: string[];
+  /** True in the file written after each finished location while the sweep is still running (or was cut off): never trusted, never final. The last write has false. */
+  partial: boolean;
 }
 
 /** A location is trusted when at least this share of its captured poses held every control; the failed poses are left out of the numbers. */

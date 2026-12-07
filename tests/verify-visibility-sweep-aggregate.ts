@@ -205,7 +205,7 @@ describe('the report', () => {
     name: 'town-noon', kind: 'town', scenario: 'town-noon', want: { poses: 2, positions: 1, yaws: 2 }, candidates: { tested: 100, found: 40, road: 10 }, positionsUsed: 1, teleportFailures: 0,
     trusted: true, posesCaptured: 2, posesTrusted: 2, trustedShare: 1, aborted: null, aggregate: a, indoor: null, poses: [], notes: ['a note <b>'], secondsPerPose: 1.25, wallSeconds: 9,
   };
-  const file: SweepFile = { schema: 1, kind: 'visibility-sweep', at: '2026-12-06T00:00:00.000Z', label: 'x', buildId: 'abc', renderer: null, options: {}, method: ['m1'], locations: [loc], trusted: true, untrustedReasons: [] };
+  const file: SweepFile = { schema: 1, kind: 'visibility-sweep', at: '2026-12-06T00:00:00.000Z', label: 'x', buildId: 'abc', renderer: null, options: {}, method: ['m1'], locations: [loc], trusted: true, untrustedReasons: [], partial: false };
   it('the HTML is self-contained, escaped, and carries the numbers', () => {
     const h = renderSweepHtml(file);
     expect(h.startsWith('<!doctype html>')).toBe(true);
@@ -300,7 +300,7 @@ describe('indoor frames in the aggregate and the report', () => {
       indoor: { want: { poses: 2, positions: 1, yaws: 2 }, candidates: { tested: 1, found: 1, road: 0 }, positionsUsed: 1, trusted: true, posesCaptured: 2, posesTrusted: 2, trustedShare: 1, aborted: null, aggregate: a, notes: [] },
       poses, notes: [], secondsPerPose: 1, wallSeconds: 3,
     };
-    return { schema: 1, kind: 'visibility-sweep', at: '2026-12-06T00:00:00.000Z', label: 'x', buildId: 'abc', renderer: null, options: {}, method: ['m1'], locations: [loc], trusted: true, untrustedReasons: [] };
+    return { schema: 1, kind: 'visibility-sweep', at: '2026-12-06T00:00:00.000Z', label: 'x', buildId: 'abc', renderer: null, options: {}, method: ['m1'], locations: [loc], trusted: true, untrustedReasons: [], partial: false };
   };
   it('the HTML has an indoor section ranking the poses by frame time, with draws by category and pass; the console too', () => {
     const f = file([summary(0, 12), summary(1, 31.5)]);

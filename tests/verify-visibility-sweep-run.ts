@@ -2,7 +2,7 @@
  * The visibility sweep's per-location run: the smoke gate (a location is abandoned after 5 consecutive untrusted poses), trust decided per location,
  * the share of trusted poses, and the exit code, driven through a fake page that answers each page task with a canned capture.
  */
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
@@ -282,5 +282,99 @@ describe('the pinned tent location', () => {
     expect(run.result.poses[0].yawDeg).toBe(68.94);
     expect(run.result.indoor).toMatchObject({ trusted: true, posesCaptured: 16, posesTrusted: 16 });
     expect(run.result).toMatchObject({ trusted: true, posesCaptured: 0 });
+  });
+});
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+// Review follow-ups: partial writes (T3) and the indoor abort exit code (T2)
+
+describe('the result file is written after each location (T3)', () => {
+  const sweepDeps = (lines: string[], page: PerfPage, gotoImpl?: SweepDeps['goto']): SweepDeps => ({
+    ...deps(lines),
+    ...(gotoImpl ? { goto: gotoImpl } : {}),
+    loadScenario: (n: string) => ({ ...scenario, name: n }),
+    openSession: async () => ({ page, close: async () => undefined }),
+    closeOwnPages: async () => undefined,
+    runLive: async (fn: () => Promise<number>) => fn(),
+    now: () => new Date('2026-12-06T00:00:00Z'),
+  } as unknown as SweepDeps);
+  const files = (dir: string): string[] => readdirSync(dir).sort();
+  const DONE = /"trusted":true,"untrustedReasons"/;
+
+  it('a kill after location 1 leaves that location\'s data on disk: a parseable, partial, untrusted file the night script\'s done check does not accept', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'vs-partial-'));
+    try {
+      const lg = { captures: [] as number[], disposed: 0 };
+      let gotos = 0;
+      // the second location "never returns": the process is killed there (the throw stands for the timeout's SIGTERM; nothing after it runs)
+      const goto: SweepDeps['goto'] = async () => { if (++gotos === 2) throw new Error('KILLED'); return { arrived: true, report: { checks: [], held: true } } as never; };
+      const o = { ...opts(['--out-dir', dir]), locations: ['fake-town', 'fake-town-2'] };
+      await expect(runSweep(o, sweepDeps([], fakePage(() => false, lg), goto))).rejects.toThrow('KILLED');
+      const names = files(dir);
+      expect(names.filter((n) => n.endsWith('.json'))).toHaveLength(1);
+      expect(names.filter((n) => n.endsWith('.html'))).toHaveLength(1);
+      expect(names.some((n) => n.endsWith('.tmp')), 'no half-written temporary file is left').toBe(false);
+      const text = readFileSync(join(dir, names.find((n) => n.endsWith('.json'))!), 'utf8');
+      const f = JSON.parse(text) as { partial: boolean; trusted: boolean; untrustedReasons: string[]; locations: Array<{ name: string; posesCaptured: number }> };
+      expect(f.locations.map((l) => [l.name, l.posesCaptured])).toEqual([['fake-town', 20]]);
+      expect(f.partial).toBe(true);
+      expect(f.trusted).toBe(false);
+      expect(f.untrustedReasons.join(' ')).toContain('partial: 1 of 2 locations finished');
+      expect(DONE.test(text), 'the done check must not accept a partial file').toBe(false);
+      expect(readFileSync(join(dir, names.find((n) => n.endsWith('.html'))!), 'utf8')).toContain('fake-town');
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+  it('a complete run ends with ONE file per kind (the partial one is overwritten), final, with the top-level trusted flag the done check reads', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'vs-final-'));
+    try {
+      const lg = { captures: [] as number[], disposed: 0 };
+      const lines: string[] = [];
+      const o = { ...opts(['--out-dir', dir]), locations: ['fake-town', 'fake-town-2'] };
+      const out = await runSweep(o, sweepDeps(lines, fakePage(() => false, lg)));
+      expect(out.exitCode).toBe(0);
+      const names = files(dir);
+      expect(names.filter((n) => n.endsWith('.json'))).toHaveLength(1);
+      expect(names.some((n) => n.endsWith('.tmp'))).toBe(false);
+      const text = readFileSync(out.path!, 'utf8');
+      const f = JSON.parse(text) as { partial: boolean; trusted: boolean; locations: unknown[] };
+      expect(f.locations).toHaveLength(2);
+      expect(f.partial).toBe(false);
+      expect(f.trusted).toBe(true);
+      expect(DONE.test(text)).toBe(true);
+      expect(lines.filter((l) => l.includes('partial write after')).length, 'one partial write, after location 1 only').toBe(1);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+  it('the write is atomic: the file is replaced by a rename of a temporary file', async () => {
+    const { writeAtomic } = await import('../tools/visibility-sweep.ts');
+    const dir = mkdtempSync(join(tmpdir(), 'vs-atomic-'));
+    try {
+      const p = join(dir, 'x.json');
+      writeAtomic(p, 'one');
+      writeAtomic(p, 'two');
+      expect(readFileSync(p, 'utf8')).toBe('two');
+      expect(existsSync(`${p}.tmp`)).toBe(false);
+      // the order of operations is the guarantee: the bytes go to a temporary name first and the final name only ever appears by a rename
+      const ops: string[] = [];
+      writeAtomic(p, 'three', { write: (q, t) => { ops.push(`write ${q.endsWith('.tmp') ? 'tmp' : 'FINAL'} ${t}`); }, rename: (f, to) => { ops.push(`rename ${f.endsWith('.tmp') ? 'tmp' : 'FINAL'} -> ${to === p ? 'final' : '?'}`); } });
+      expect(ops).toEqual(['write tmp three', 'rename tmp -> final']);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+});
+
+describe('an indoor-group abort exits 5 (T2)', () => {
+  it('the tent location (pinned, all indoors) aborted by the smoke gate gives EXIT_ABORTED, not the untrusted code, and the file is written', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'vs-t2-'));
+    try {
+      const lg = { captures: [] as number[], disposed: 0 };
+      const d = {
+        ...deps([]), loadScenario: (n: string) => loadScenario(n), openSession: async () => ({ page: fakePage(() => false, lg, () => indoorCapture(0)), close: async () => undefined }),
+        closeOwnPages: async () => undefined, runLive: async (fn: () => Promise<number>) => fn(), now: () => new Date('2026-12-06T00:00:00Z'),
+      } as unknown as SweepDeps;
+      const out = await runSweep({ ...opts(['--out-dir', dir]), locations: ['tent-a1a4'] }, d);
+      expect(out.file!.locations[0].indoor!.aborted).toContain('5 consecutive untrusted poses');
+      expect(out.file!.locations[0].aborted, 'the location-level field is the outdoor group\'s: null').toBeNull();
+      expect(out.exitCode).toBe(EXIT_ABORTED);
+      expect(out.path).not.toBeNull();
+    } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 });

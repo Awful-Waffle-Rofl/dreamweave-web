@@ -27,7 +27,7 @@
  * 5 the smoke gate aborted a location (5 consecutive untrusted poses: a systematic failure; the file is written with what was captured);
  * 1 an unexpected failure; 75 another tool holds the account.
  */
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, renameSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { EXIT_PREFLIGHT_ERROR, EXIT_PREFLIGHT_SKIP, idleOverrideProblem } from './lib/perf-preflight.ts';
@@ -485,6 +485,13 @@ async function settleCamera(page: PerfPage): Promise<void> {
 
 export interface SweepOutcome { file: SweepFile | null; path: string | null; htmlPath: string | null; exitCode: number }
 
+/** Writes `text` to `path` through a temporary file in the same directory and a rename, so a reader (or a kill) never sees half a file. */
+export function writeAtomic(path: string, text: string, io: { write: (p: string, t: string) => void; rename: (from: string, to: string) => void } = { write: writeFileSync, rename: renameSync }): void {
+  const tmp = `${path}.tmp`;
+  io.write(tmp, text);
+  io.rename(tmp, path);
+}
+
 export async function runSweep(opts: SweepOptions, deps: SweepDeps): Promise<SweepOutcome> {
   const scenarios: PerfScenario[] = [];
   for (const n of opts.locations) {
@@ -501,10 +508,22 @@ export async function runSweep(opts: SweepOptions, deps: SweepDeps): Promise<Swe
       deps.log(`[visibility-sweep] renderer ${formatRenderer(renderer)}`);
       let buildId = 'unknown';
       try { buildId = String(await session.page.evaluate(`fetch(new URL('build-id.txt', location.href).href, { cache: 'no-store' }).then((r) => r.text()).then((t) => t.trim() || 'unknown').catch(() => 'unknown')`)); } catch { /* keep unknown */ }
+      mkdirSync(opts.outDir, { recursive: true });
+      const stem = join(opts.outDir, `visibility-sweep-${utcStamp(deps.now())}`);
+      const build = (partial: boolean, extra: string[]): SweepFile => ({
+        schema: 1, kind: 'visibility-sweep', at: deps.now().toISOString(), label: opts.label, buildId, renderer: renderer as RendererRecord, options: { ...opts, outDir: undefined },
+        method: METHOD_NOTES, locations: results, trusted: !partial && untrusted.length === 0, untrustedReasons: [...untrusted, ...extra], partial,
+      });
+      const write = (file: SweepFile): void => { writeAtomic(`${stem}.json`, JSON.stringify(file) + '\n'); writeAtomic(`${stem}.html`, renderSweepHtml(file)); };
       try {
         for (const s of scenarios) {
           const run = await runLocation(session.page, s, opts, deps);
           results.push(run.result); untrusted.push(...run.untrusted);
+          // after EACH location: a pass cut off by a timeout (or a crash) keeps every finished location. The file says it is partial and untrusted, so the night script's done check (top-level "trusted":true) never counts it.
+          if (results.length < scenarios.length) {
+            try { write(build(true, [`partial: ${results.length} of ${scenarios.length} locations finished`])); deps.log(`[visibility-sweep] partial write after ${s.name} (${results.length} of ${scenarios.length}): ${stem}.json`); }
+            catch (we) { deps.log(`[visibility-sweep] partial write failed: ${(we as Error).message}`); }
+          }
         }
       } catch (e) {
         if (!(e instanceof Refused)) throw e;
@@ -512,19 +531,12 @@ export async function runSweep(opts: SweepOptions, deps: SweepDeps): Promise<Swe
         if (results.length === 0) return EXIT_REFUSED;
         untrusted.push(`stopped early: ${e.message}`);
       }
-      const at = deps.now();
-      const file: SweepFile = {
-        schema: 1, kind: 'visibility-sweep', at: at.toISOString(), label: opts.label, buildId, renderer: renderer as RendererRecord, options: { ...opts, outDir: undefined },
-        method: METHOD_NOTES, locations: results, trusted: untrusted.length === 0, untrustedReasons: untrusted,
-      };
-      mkdirSync(opts.outDir, { recursive: true });
-      const stem = join(opts.outDir, `visibility-sweep-${utcStamp(at)}`);
-      writeFileSync(`${stem}.json`, JSON.stringify(file) + '\n');
-      writeFileSync(`${stem}.html`, renderSweepHtml(file));
+      const file = build(false, []);
+      write(file);
       deps.log(`[visibility-sweep] wrote ${stem}.json and ${stem}.html`);
       out = { file, path: `${stem}.json`, htmlPath: `${stem}.html` };
       for (const u of untrusted) deps.log(`[visibility-sweep] NOT TRUSTED: ${u}`);
-      return results.some((r) => r.aborted) ? EXIT_ABORTED : untrusted.length ? EXIT_UNTRUSTED : 0;
+      return results.some((r) => r.aborted || r.indoor?.aborted) ? EXIT_ABORTED : untrusted.length ? EXIT_UNTRUSTED : 0;
     } finally {
       try { await session?.close(); } finally { await deps.closeOwnPages(); }
     }

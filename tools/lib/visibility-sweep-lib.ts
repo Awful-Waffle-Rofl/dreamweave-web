@@ -347,7 +347,8 @@ export const SWEEP_PAGE_SRC = String.raw`async function sweepInstall(renderer, w
       else if (d.sw) run(m, false, m.depthWrite, undefined, undefined, camera, scene, geometry, ob, group);
     } else if (mode === 'KC') {
       // a cell pass's opaque draws, every fragment written at the nearest depth: whatever the backdrop drew under them is covered in the final image
-      if (d.pp || d.control || !d.elig) return undefined;
+      // a draw that writes no colour (an invisible occluder) covers nothing the viewer sees: the backdrop shows through it in the game's frame, so it is not cover (elig is left alone: the pre-pass uses it)
+      if (d.pp || d.control || !d.elig || m.colorWrite === false) return undefined;
       runNear(m, camera, scene, geometry, ob, group);
     } else if (mode === 'KQ') {
       if (d.pp || d.control) return undefined;
@@ -606,7 +607,7 @@ export const SWEEP_PAGE_SRC = String.raw`async function sweepInstall(renderer, w
       const c = d.cpuv;
       const inconsistent = d.f === 1 && !d.precision && (d.t === 0 || d.b === 0);
       d.code = reasonOf({ infra: d.infra, noDraw: d.issued === false, f: d.f, k: d.precision ? 1 : d.k, outside: c.outside, sub1: c.sub1, c: d.c, t: d.t, b: d.b });
-      if (!d.infra && d.issued !== false && (d.n === -1 || d.f < 0 || d.c < 0 || d.fb === -1 || (d.f === 1 && d.k === -1) || (d.f === 0 && (d.t === -1 || d.b === -1)))) round.unresolved++;
+      if (!d.infra && d.issued !== false && (d.n === -1 || d.f < 0 || d.c < 0 || d.fb === -1 || (d.f === 1 && (d.k === -1 || d.k === -3)) || (d.f === 0 && (d.t === -1 || d.b === -1)))) round.unresolved++;
       if (d.control) { round.controls[d.name] = { n: d.n, f: d.f, c: d.c }; continue; }
       if (!d.infra && d.issued !== false) round.judged++;
       round.codes[d.code]++;
@@ -809,7 +810,9 @@ export const SWEEP_PAGE_SRC = String.raw`async function sweepInstall(renderer, w
       }
     }
     const tq = main && !S.done ? timerBegin() : null;
-    const res = origRender.apply(this, arguments);
+    let res;
+    try { res = origRender.apply(this, arguments); }
+    catch (re) { if (tq) timerEnd(tq, 'x' + S.mainRenders); throw re; }   // a render that throws must not leave the TIME_ELAPSED query open: every later begin would fail and GPU time would silently turn unavailable
     const trec = tq ? timerEnd(tq, S.frame ? 'f' + S.frames : 'm' + S.mainRenders) : null;
     if (main) {
       S.mainRenders++;
