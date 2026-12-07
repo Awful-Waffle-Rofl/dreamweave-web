@@ -40,7 +40,7 @@
  * kept. Only parts are hidden, never the object's root, whose `visible` the light
  * carrier reads (effects/ObjectLights.ts:104-106) and ServerObjectManager.applyVisibility owns.
  *
- * Doorway flood (dreamweave/world/doorwayFlood.ts, `?doorwayflood=`, acDebug.setDoorwayFlood; off by default). The union above
+ * Doorway flood (dreamweave/world/doorwayFlood.ts, `?doorwayflood=`, acDebug.setDoorwayFlood; on by default in the DreamWeave edition, `?doorwayflood=0` turns it off). The union above
  * tests every wall, furniture mesh and object part against EVERY open punch, so a room the retail portal walk would never
  * reach still goes down the draw list whenever it overlaps ANY doorway on screen. With the flood on, each open gate with a
  * complete punch is walked from its doorway through its own cells (retail PView::DrawPortal -> ConstructView), and a wall is
@@ -52,7 +52,7 @@
  * hid that the union kept. `dry` computes the same decisions and hides nothing: each mesh the flood WOULD hide is tagged
  * userData.dwWouldCull (cleared after the draw), which tools/visibility-census.ts --fail-on-false-cull reads as its oracle.
  *
- * Doorway occlusion (design: docs/superpowers/specs/2026-12-06-doorway-occlusion-design.md; both rules off by default). A gate can be DEAD for
+ * Doorway occlusion (design: docs/superpowers/specs/2026-12-06-doorway-occlusion-design.md; both rules on by default in the DreamWeave edition; `?doorclose=0` and `?doorwayquery=0` turn them off). A gate can be DEAD for
  * this frame, and a dead gate contributes no rectangle to the union and no flood seed, so the cells only it reaches cull like any wall
  * no punch covers. Rule 1, `?doorclose=` (dreamweave/world/doorwayDoors.ts): every door paired with the gate is closed, opaque and
  * together they cover its doorway. The punch STAYS drawn and the door's own parts are never culled, because the door is a server object
@@ -120,8 +120,8 @@ export function cullCastersToggle(current: boolean, on: boolean | undefined): { 
   return on === undefined ? { next: current, reapply: false } : { next: !!on, reapply: true };
 }
 
-/** The DreamWeave edition's default: OFF until the live checks pass (perf-lab candidate doorway-flood). `?doorwayflood=1` turns it on where URL overrides are honoured. */
-export const DOORWAY_FLOOD_DREAMWEAVE_DEFAULT = false;
+/** The DreamWeave edition's default: on (owner ruling 2026-12-06 after the night timing). `?doorwayflood=0` is the kill switch. */
+export const DOORWAY_FLOOD_DREAMWEAVE_DEFAULT = true;
 /** `?doorwayflood=`: test each room against the rectangles of the retail portal walk through its own doorway (dreamweave/world/doorwayFlood.ts). */
 export const doorwayFloodOn: () => boolean = pagePerfSwitch('doorwayflood', DOORWAY_FLOOD_DREAMWEAVE_DEFAULT);
 /** `?doorwayflooddry=1`: with the flood on, compute and tag (userData.dwWouldCull) but hide nothing: the census's dry-run oracle (tools/visibility-census.ts --fail-on-false-cull --param doorwayflood=1 --param doorwayflooddry=1). Off by default. */
@@ -135,20 +135,20 @@ export type DoorwayFloodMode = 'off' | 'on' | 'dry';
 
 /**
  * The flood's mode from what main.ts reads: acDebug.setDoorwayFlood's override wins when set (null follows the page switch, so a perf
- * tool can turn the flood on in a session that was not opened with `?doorwayflood=1`), and `dry` only changes an ON flood.
+ * tool can turn the flood on (or off) in a session whatever the page was opened with), and `dry` only changes an ON flood.
  */
 export function doorwayFloodMode(pageSwitch: boolean, debugOverride: boolean | null, dry: boolean): DoorwayFloodMode {
   const on = debugOverride ?? pageSwitch;
   return !on ? 'off' : dry ? 'dry' : 'on';
 }
 
-/** `?doorclose=`: a closed, opaque door blocks the doorway it stands in (dreamweave/world/doorwayDoors.ts). Off by default until the live checks pass. */
-export const DOOR_CLOSE_DREAMWEAVE_DEFAULT = false;
+/** `?doorclose=`: a closed, opaque door blocks the doorway it stands in (dreamweave/world/doorwayDoors.ts). On by default in the DreamWeave edition (owner ruling 2026-12-06); `?doorclose=0` is the kill switch. */
+export const DOOR_CLOSE_DREAMWEAVE_DEFAULT = true;
 export const doorCloseOn: () => boolean = pagePerfSwitch('doorclose', DOOR_CLOSE_DREAMWEAVE_DEFAULT);
 /** `?doorclosedry=1`: with the rule on, tag what it would hide (userData.dwWouldCull) and hide nothing. */
 export const doorCloseDryOn: () => boolean = pagePerfSwitch('doorclosedry', false);
-/** `?doorwayquery=`: a doorway whose mark draw reads zero samples twice in a row opens nothing (dreamweave/world/doorwayQuery.ts). Off by default. */
-export const DOORWAY_QUERY_DREAMWEAVE_DEFAULT = false;
+/** `?doorwayquery=`: a doorway whose mark draw reads zero samples twice in a row opens nothing (dreamweave/world/doorwayQuery.ts). On by default in the DreamWeave edition (owner ruling 2026-12-06); `?doorwayquery=0` is the kill switch. */
+export const DOORWAY_QUERY_DREAMWEAVE_DEFAULT = true;
 export const doorwayQueryOn: () => boolean = pagePerfSwitch('doorwayquery', DOORWAY_QUERY_DREAMWEAVE_DEFAULT);
 /** `?doorwayquerydry=1`: with the rule on, tag and hide nothing. */
 export const doorwayQueryDryOn: () => boolean = pagePerfSwitch('doorwayquerydry', false);

@@ -11,7 +11,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import {
-  ABLATIONS, ABLATION_NAMES, CELL_CLIP_TAG_KEY, CONTROL_FRAMES, CULL_TAG_KEY, ablationByName, diffFingerprints, fingerprintTask, judgeControl, restoreCheck,
+  ABLATIONS, ABLATION_NAMES, CELL_CLIP_TAG_KEY, CONTROL_FRAMES, CULL_TAG_KEY, ablationBaseParams, ablationByName, diffFingerprints, fingerprintTask, judgeControl, restoreCheck,
   type Ablation, type SceneFingerprint,
 } from '../tools/lib/ablations.ts';
 import {
@@ -59,7 +59,7 @@ describe('catalog', () => {
   });
 });
 
-/** doorway.query is measured on top of a live flood (the page opens with ?doorwayflood=1); the generic loops below start every world as the night run does. */
+/** doorway.query and doorway.doorclose are measured on top of a live flood (on by default; a perf-ablate session opens the page with only the row's own rule off); the generic loops below start every world as the night run does. */
 const forAblation = (a: { name: string }, w: ReturnType<typeof createFakeWorld>): ReturnType<typeof createFakeWorld> => { if (a.name === 'doorway.query' || a.name === 'doorway.doorclose') w.page.win.acDebug.setDoorwayFlood(true, false); return w; };
 
 describe('apply then revert', () => {
@@ -403,6 +403,64 @@ describe('controls', () => {
     expect(rev.doorStats.culled).toBeGreaterThan(0);
     expect(dbg.setDoorClose().override).toBe(false);
     expect(((await w.page.evaluate(a.revert)) as { restored: boolean }).restored).toBe(false);
+  });
+  // The doorway rules are ON by default in the DreamWeave edition: each row measures the rule against its absence, so its base arm must open the page with the rule explicitly off
+  // (Ablation.baseParams), and apply refuses a base arm that still has the rule on (the delta would be on vs on).
+  it('doorway rows ask for their own rule explicitly off in the base arm, and only that one (the flood stays on for the query and door rows)', () => {
+    expect(ablationBaseParams(['doorway.flood'])).toEqual([['doorwayflood', '0']]);
+    expect(ablationBaseParams(['doorway.query'])).toEqual([['doorwayquery', '0']]);
+    expect(ablationBaseParams(['doorway.doorclose'])).toEqual([['doorclose', '0']]);
+    expect(ablationBaseParams(['doorway.query', 'doorway.doorclose'])).toEqual([['doorwayquery', '0'], ['doorclose', '0']]);
+    expect(ablationBaseParams(['objects.anim', 'shadows.off'])).toEqual([]);
+    for (const n of ['doorway.query', 'doorway.doorclose']) expect(ablationBaseParams([n]).map(([k]) => k), n).not.toContain('doorwayflood');
+  });
+  it('two rows that need different values of one page switch cannot share a base arm (a synthetic pair; the real rows use distinct keys)', () => {
+    const cat = [{ name: 'x.a', baseParams: [['k', '0']] as const }, { name: 'x.b', baseParams: [['k', '1']] as const }, { name: 'x.c', baseParams: [['k', '0']] as const }];
+    expect(() => ablationBaseParams(['x.a', 'x.b'], cat)).toThrow(/x\.a and x\.b need \?k=0 and \?k=1/);
+    expect(ablationBaseParams(['x.a', 'x.c'], cat)).toEqual([['k', '0']]);
+  });
+  it('doorway.flood: apply refuses a base arm that still has the flood on (the page was opened without ?doorwayflood=0), leaving the override as found', async () => {
+    const w = createFakeWorld({ ...FULL_WORLD, pageFlood: true });
+    await expect(w.page.evaluate(ablationByName('doorway.flood').apply)).rejects.toThrow(/the doorway flood is already on in the base arm.*\?doorwayflood=0/);
+    expect(w.page.win.acDebug.setDoorwayFlood().override).toBe(null);
+    expect(w.page.win.__perfAbl?.['doorway.flood']).toBeUndefined();
+    // the same page, opened with the flood explicitly off (what baseParams does): the row applies and reverts
+    const off = createFakeWorld(FULL_WORLD);
+    const info = (await off.page.evaluate(ablationByName('doorway.flood').apply)) as { floodCulled: number };
+    expect(info.floodCulled).toBeGreaterThan(0);
+    await off.page.evaluate(ablationByName('doorway.flood').revert);
+    expect(off.page.win.acDebug.setDoorwayFlood().on).toBe(false);
+  });
+  it('doorway.query: apply refuses a base arm that still has rule 2 on, and measures normally over a flood that is on by DEFAULT (no override) with the rule page-off', async () => {
+    const a = ablationByName('doorway.query');
+    const on = createFakeWorld({ ...FULL_WORLD, pageFlood: true, pageQuery: true });
+    await expect(on.page.evaluate(a.apply)).rejects.toThrow(/rule 2 is already on in the base arm.*\?doorwayquery=0/);
+    expect(on.page.win.acDebug.setDoorwayQuery().override).toBe(null);
+    expect(on.page.win.__perfAbl?.['doorway.query']).toBeUndefined();
+    const w = createFakeWorld({ ...FULL_WORLD, pageFlood: true }); // the real page: flood on by default, rule off by ?doorwayquery=0
+    const base = (await w.page.evaluate(a.control.observe)) as number;
+    await w.page.evaluate(a.apply);
+    const abl = (await w.page.evaluate(a.control.observe)) as number;
+    expect(judgeControl(a.control.expect, [base], [abl]).ok).toBe(true);
+    await w.page.evaluate(a.revert);
+    expect(w.page.win.acDebug.setDoorwayQuery().on).toBe(false);
+    expect(w.page.win.acDebug.setDoorwayFlood().override).toBe(null); // the flood was never touched
+  });
+  it('doorway.doorclose: apply refuses a base arm that still has rule 1 on, and measures normally over a flood that is on by DEFAULT with the rule page-off', async () => {
+    const a = ablationByName('doorway.doorclose');
+    const on = createFakeWorld({ ...FULL_WORLD, pageFlood: true, pageDoorclose: true });
+    await expect(on.page.evaluate(a.apply)).rejects.toThrow(/rule 1 is already on in the base arm.*\?doorclose=0/);
+    expect(on.page.win.acDebug.setDoorClose().override).toBe(null);
+    expect(on.page.win.__perfAbl?.['doorway.doorclose']).toBeUndefined();
+    const w = createFakeWorld({ ...FULL_WORLD, pageFlood: true });
+    const base = (await w.page.evaluate(a.control.observe)) as number;
+    const info = (await w.page.evaluate(a.apply)) as { doorBlockedGates: number };
+    expect(info.doorBlockedGates).toBeGreaterThan(0);
+    const abl = (await w.page.evaluate(a.control.observe)) as number;
+    expect(judgeControl(a.control.expect, [base], [abl]).ok).toBe(true);
+    await w.page.evaluate(a.revert);
+    expect(w.page.win.acDebug.setDoorClose().on).toBe(false);
+    expect(w.page.win.acDebug.setDoorwayFlood().override).toBe(null);
   });
   it('doorway.doorclose removes work (no addsWork), and a page without acDebug.setDoorClose refuses at apply, naming the missing handle', async () => {
     expect(ablationByName('doorway.doorclose').addsWork).toBeUndefined();

@@ -1222,6 +1222,17 @@ describe('N4: the screening child loads the same served build and URL as the ses
     expect(c.args[1]).toMatch(/tools\/perf-ablate\.ts$/);
   });
 
+  it('a doorway row opens the page with its own rule explicitly off (the rules are on by default), and a --param of the caller for that key wins', async () => {
+    const urlFor = async (ablate: string, extra: string[] = []) => new URL(await ablateGameUrl(SC[0].pins, CALLER, ['--scenario', 'town-40fps', '--ablate', ablate, ...extra]));
+    expect((await urlFor('doorway.flood')).searchParams.getAll('doorwayflood')).toEqual(['0']);
+    expect((await urlFor('doorway.query')).searchParams.getAll('doorwayquery')).toEqual(['0']);
+    expect((await urlFor('doorway.query')).searchParams.get('doorwayflood')).toBeNull(); // the flood stays at its default (on)
+    expect((await urlFor('doorway.doorclose')).searchParams.getAll('doorclose')).toEqual(['0']);
+    expect((await urlFor('doorway.query,doorway.doorclose')).searchParams.get('doorclose')).toBe('0');
+    expect((await urlFor('objects.anim')).searchParams.get('doorwayflood')).toBeNull();
+    expect((await urlFor('doorway.flood', ['--param', 'doorwayflood=1'])).searchParams.getAll('doorwayflood')).toEqual(['1']);
+  });
+
   it('the consumer: the page gate (a production-shaped build) enables the globals for the child URL', async () => {
     const c = child();
     expect(debugToolsEnabled(false, new URL(await ablateGameUrl(SC[0].pins, c.env, c.args)).search, true)).toBe(true);

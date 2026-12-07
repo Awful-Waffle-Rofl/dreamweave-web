@@ -88,7 +88,8 @@ describe('probe-doorway-cull-ab page scripts run with nothing but window', () =>
     const c: Calls = { log: [] };
     const win = stubWindow(c);
     inPage(abSetScript('flood'), win);
-    expect(c.log).toEqual(['cull true', 'flood false']);
+    // the occlusion rules are on by default: both are held off so the flood is the only difference
+    expect(c.log).toEqual(['cull true', 'flood false', 'close false false', 'query false false undefined']);
     c.log.length = 0;
     const set = win.__abSet as (b: boolean) => unknown;
     set(true); set(false);
@@ -121,11 +122,11 @@ describe('probe-doorway-cull-ab page scripts run with nothing but window', () =>
       return { setup, toggles: [...c.log], logged: win.__abLog as Array<Record<string, unknown>> };
     };
     const close = run('doorclose');
-    expect(close.setup).toEqual(['cull true', 'flood true']);
+    expect(close.setup).toEqual(['cull true', 'flood true', 'query false false undefined']); // rule 2 (on by default) is held off on both sides
     expect(close.toggles).toEqual(['close true false', 'close false false']);
     expect(close.logged.map((e) => [e.on, e.deadGates, e.doorBlockedGates])).toEqual([[true, 4, 4], [false, 0, 0]]);
     const query = run('doorquery');
-    expect(query.setup).toEqual(['cull true', 'flood true', 'query true true false']);
+    expect(query.setup).toEqual(['cull true', 'flood true', 'close false false', 'query true true false']); // rule 1 (on by default) is held off on both sides
     // B = on (dry false), A = dry: the queries keep running on both sides.
     expect(query.toggles).toEqual(['query true false false', 'query true true false']);
     expect(query.logged.map((e) => [e.on, e.deadGates, e.queryHiddenGates, e.erasesHidden])).toEqual([[true, 12, 12, 12], [false, 0, 12, 0]]);
@@ -134,10 +135,30 @@ describe('probe-doorway-cull-ab page scripts run with nothing but window', () =>
       const win = stubWindow(c);
       inPage(abSetScript('doorquery', true), win);
       (win.__abSet as (b: boolean) => unknown)(true);
-      expect(c.log).toEqual(['cull true', 'flood true', 'query true true true', 'query true false true']);
+      expect(c.log).toEqual(['cull true', 'flood true', 'close false false', 'query true true true', 'query true false true']);
     }
     const both = run('occlusion');
     expect(both.toggles).toEqual(['close true false', 'query true false false', 'close false false', 'query true true false']);
+  });
+
+  it('AB=defaults: B releases every override (the page as it ships), A = flood and rule 1 explicitly off with rule 2 dry, and each switch logs the three rules\' state', () => {
+    expect(isRuleMode('defaults')).toBe(true);
+    for (const drop of ['setDoorwayFlood', 'setDoorClose', 'setDoorwayQuery']) expect(inPage(hookCheckScript('defaults'), stubWindow({ log: [] }, [drop])), drop).toBe(`acDebug.${drop}`);
+    const c: Calls = { log: [] };
+    const win = stubWindow(c);
+    inPage(abSetScript('defaults'), win);
+    expect(c.log).toEqual(['cull true']);
+    c.log.length = 0;
+    const set = win.__abSet as (b: boolean) => unknown;
+    set(true); set(false);
+    // B: the query and door overrides are released first, the flood last (its answer carries the cull's stats); the three reports ride after each switch.
+    expect(c.log).toEqual([
+      'query null false undefined', 'close null false', 'flood null', 'flood undefined', 'close undefined undefined', 'query undefined undefined undefined',
+      'query true true undefined', 'close false false', 'flood false', 'flood undefined', 'close undefined undefined', 'query undefined undefined undefined',
+    ]);
+    const log = win.__abLog as Array<Record<string, unknown>>;
+    expect(log.map((e) => e.on)).toEqual([true, false]);
+    expect(log.every((e) => typeof e.rules === 'object' && e.rules !== null)).toBe(true);
   });
 
   it('a boolean still means the casters rule (true) or the cull (false), as before AB=flood', () => {

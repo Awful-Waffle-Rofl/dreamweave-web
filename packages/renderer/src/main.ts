@@ -3013,10 +3013,10 @@ async function main() {
   let furnitureClipDebugOn = true; // acDebug.setFurnitureClip A/B toggle (dreamweave/world/furnitureClip.ts)
   let objectClipDebugOn = true; // acDebug.setObjectClip A/B toggle (dreamweave/world/objectClip.ts)
   let cullCastersDebugOn = true; // acDebug.setCullCasters A/B toggle (the caster rule in dreamweave/world/doorwayRectCull.ts)
-  // acDebug.setDoorwayFlood: null follows `?doorwayflood=` (off by default), a boolean overrides it; `dry` computes and tags (userData.dwWouldCull), hides nothing.
+  // acDebug.setDoorwayFlood: null follows `?doorwayflood=` (on by default in the DreamWeave edition), a boolean overrides it; `dry` computes and tags (userData.dwWouldCull), hides nothing.
   let doorwayFloodDebug: boolean | null = null;
   let doorwayFloodDry = false;
-  // Doorway occlusion (dreamweave/world/doorwayDoors.ts, doorwayQuery.ts), both off by default; acDebug.setDoorClose / setDoorwayQuery override the page switches, `dry` tags and hides nothing.
+  // Doorway occlusion (dreamweave/world/doorwayDoors.ts, doorwayQuery.ts), both on by default in the DreamWeave edition; acDebug.setDoorClose / setDoorwayQuery override the page switches, `dry` tags and hides nothing.
   let doorCloseDebug: boolean | null = null;
   let doorCloseDry = false;
   let doorwayQueryDebug: boolean | null = null;
@@ -17900,7 +17900,7 @@ async function main() {
       setObjectClip: (on: boolean) => { objectClipDebugOn = !!on; applyDoorwayRectCull(); return { on: objectClipDebugOn, ...doorwayRectCull.stats }; },
       /**
        * DreamWeave perf - A/B: the doorway flood (dreamweave/world/doorwayFlood.ts): walls, furniture and object parts tested against the rectangles of the retail portal walk
-       * through their own doorway instead of the union of every punch. Off by default (`?doorwayflood=1` turns it on where URL overrides are honoured); a value overrides that
+       * through their own doorway instead of the union of every punch. On by default in the DreamWeave edition (`?doorwayflood=0` turns it off); a value overrides that
        * switch, `null` follows it again, `dry` (second argument) computes and tags what it would hide (userData.dwWouldCull) and hides nothing. No argument reports only.
        * Re-applied at once for a direct sceneManager.render().
        */
@@ -17940,7 +17940,7 @@ async function main() {
       },
       /**
        * DreamWeave perf - A/B: doorway occlusion rule 1 (dreamweave/world/doorwayDoors.ts): a closed, opaque door blocks its doorway, so the walls, furniture and
-       * object parts behind it lose their rectangle (the door's own parts and the punch stay). Off by default (`?doorclose=1`); a value overrides the page switch, `null`
+       * object parts behind it lose their rectangle (the door's own parts and the punch stay). On by default in the DreamWeave edition (`?doorclose=0` turns it off); a value overrides the page switch, `null`
        * follows it again, `dry` tags what it would hide (userData.dwWouldCull) and hides nothing. No argument reports only. Re-applied at once.
        */
       setDoorClose: (on?: boolean | null, dry?: boolean) => {
@@ -17949,7 +17949,7 @@ async function main() {
       },
       /**
        * DreamWeave perf - A/B: doorway occlusion rule 2 (dreamweave/world/doorwayQuery.ts): a doorway whose mark draw reads zero samples twice in a row opens nothing.
-       * Off by default (`?doorwayquery=1`); `proxy` (third argument, or `?doorwayqueryproxy=1`) adds a late proxy draw per doorway. Overrides, `null` and `dry` as setDoorClose.
+       * On by default in the DreamWeave edition (`?doorwayquery=0` turns it off); `proxy` (third argument, or `?doorwayqueryproxy=1`) adds a late proxy draw per doorway. Overrides, `null` and `dry` as setDoorClose.
        */
       /** Suspend (true) or resume (false) the doorway queries; null follows `?doorwayquerysuspend=`. Answers whether they are suspended now. */
       setDoorwayQuerySuspend: (on?: boolean | null) => {

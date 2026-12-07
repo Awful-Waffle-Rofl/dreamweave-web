@@ -7,12 +7,12 @@
 
 /**
  * The probe's A/B modes: the cull itself, the caster rule, the doorway flood, or one of the doorway occlusion rules (`doorclose` = rule 1, a closed opaque door blocks its
- * doorway; `doorquery` = rule 2, a doorway whose mark draw reads zero opens nothing; `occlusion` = both). A boolean stands for the casters rule (true) or the cull (false), as before the flood.
+ * doorway; `doorquery` = rule 2, a doorway whose mark draw reads zero opens nothing; `occlusion` = both; `defaults` = what the page does with no switches, the flood and both rules, against all three off). A boolean stands for the casters rule (true) or the cull (false), as before the flood.
  */
-export type AbMode = 'cull' | 'casters' | 'flood' | 'doorclose' | 'doorquery' | 'occlusion';
+export type AbMode = 'cull' | 'casters' | 'flood' | 'doorclose' | 'doorquery' | 'occlusion' | 'defaults';
 export function abModeOf(m: boolean | AbMode): AbMode { return m === true ? 'casters' : m === false ? 'cull' : m; }
 /** The occlusion modes: the flood stays ON on both sides and the A/B is the rule(s) (A = rule off, or dry for the query rule so its answers keep accumulating; B = rule on). */
-export function isRuleMode(m: boolean | AbMode): boolean { const x = abModeOf(m); return x === 'doorclose' || x === 'doorquery' || x === 'occlusion'; }
+export function isRuleMode(m: boolean | AbMode): boolean { const x = abModeOf(m); return x === 'doorclose' || x === 'doorquery' || x === 'occlusion' || x === 'defaults'; }
 
 /** The hook check: answers the name of the first missing hook, or '' when the page has them all. */
 export function hookCheckScript(mode: boolean | AbMode): string {
@@ -22,8 +22,8 @@ export function hookCheckScript(mode: boolean | AbMode): string {
     if (!d || typeof d.setDoorwayRectCull !== 'function') return 'acDebug.setDoorwayRectCull';
     if (${m === 'casters'} && typeof d.setCullCasters !== 'function') return 'acDebug.setCullCasters';
     if (${m === 'flood' || isRuleMode(m)} && typeof d.setDoorwayFlood !== 'function') return 'acDebug.setDoorwayFlood';
-    if (${m === 'doorclose' || m === 'occlusion'} && typeof d.setDoorClose !== 'function') return 'acDebug.setDoorClose';
-    if (${m === 'doorquery' || m === 'occlusion'} && typeof d.setDoorwayQuery !== 'function') return 'acDebug.setDoorwayQuery';
+    if (${m === 'doorclose' || m === 'occlusion' || m === 'defaults'} && typeof d.setDoorClose !== 'function') return 'acDebug.setDoorClose';
+    if (${m === 'doorquery' || m === 'occlusion' || m === 'defaults'} && typeof d.setDoorwayQuery !== 'function') return 'acDebug.setDoorwayQuery';
     if (typeof d.setPlayerYaw !== 'function' || typeof d.freezeTimeOfDay !== 'function') return 'acDebug.setPlayerYaw/freezeTimeOfDay';
     if (!ac || !ac.sceneManager || !ac.gfx || typeof ac.gfx.setPreset !== 'function') return '__ac.sceneManager/gfx';
     return '';
@@ -36,12 +36,34 @@ export function hookCheckScript(mode: boolean | AbMode): string {
  */
 export function abSetScript(mode: boolean | AbMode, proxy = false): string {
   const m = abModeOf(mode);
+  if (m === 'defaults') {
+    // AB=defaults: B = the page as it ships, NO override on the flood or either rule (null follows the page switches, which must be unset, so the DreamWeave defaults decide); A = all three explicitly off,
+    // except rule 2 which runs DRY (its queries keep running and hide nothing, so B's answers are not cold and both sides see the same query age, as AB=doorquery does). Each switch logs the three
+    // rules' reported state, so a page that was not on by default (or an override that was not released) is caught instead of passing as a no-op.
+    return `(() => {
+        const d = window.acDebug;
+        d.setDoorwayRectCull(true); window.__abLog = [];
+        const state = () => { const out = { active: null }; try { out.active = window.__ac.gfx.get().active; } catch (_) {} return out; };
+        const rules = () => { const f = d.setDoorwayFlood(), c = d.setDoorClose(), q = d.setDoorwayQuery(); const o = (x) => ({ on: !!x.on, override: x.override === undefined ? null : x.override, dry: !!x.dry }); return { flood: o(f), close: o(c), query: o(q) }; };
+        window.__abSet = (b) => {
+          let r = null;
+          if (b) { d.setDoorwayQuery(null, false); d.setDoorClose(null, false); r = d.setDoorwayFlood(null, false); }
+          else { d.setDoorwayQuery(true, true); d.setDoorClose(false, false); r = d.setDoorwayFlood(false, false); }
+          window.__abLog.push({ on: !!b, culled: (r.culled | 0) + (r.furnitureCulled | 0) + (r.objectPartsCulled | 0), floodCulled: r.floodCulled | 0, floodGates: r.floodGates | 0, floodFallbackGates: r.floodFallbackGates | 0, floodRooms: r.floodRooms | 0,
+            deadGates: r.deadGatesActual | 0, doorBlockedGates: r.doorBlockedGates | 0, queryHiddenGates: r.queryHiddenGates | 0, erasesHidden: r.erasesHidden | 0, rules: rules(), ...state() });
+          return r;
+        };
+      })()`;
+  }
   if (isRuleMode(m)) {
     // AB=doorclose|doorquery|occlusion: the cull and the flood stay on; A = the rule(s) off (the query rule dry: its queries keep running so its answers are the same age on both sides), B = on.
     const close = m === 'doorclose' || m === 'occlusion', query = m === 'doorquery' || m === 'occlusion';
     return `(() => {
         const d = window.acDebug;
         d.setDoorwayRectCull(true); d.setDoorwayFlood(true, false); window.__abLog = [];
+        // The rules are on by default: the rule(s) NOT under test are held explicitly off on both sides, so the A/B is the named rule alone.
+        if (${!close}) d.setDoorClose(false, false);
+        if (${!query}) d.setDoorwayQuery(false, false);
         if (${query}) d.setDoorwayQuery(true, true, ${proxy});
         const state = () => { const out = { active: null }; try { out.active = window.__ac.gfx.get().active; } catch (_) {} return out; };
         window.__abSet = (b) => {
@@ -58,6 +80,9 @@ export function abSetScript(mode: boolean | AbMode, proxy = false): string {
     // AB=flood: the cull stays on and the flood is the toggle (A off, B on). Every switch is logged with the whole cull's counts, the flood's, and the state it was answered in.
     return `(() => {
         window.acDebug.setDoorwayRectCull(true); window.acDebug.setDoorwayFlood(false); window.__abLog = [];
+        // Both occlusion rules are on by default and need the flood: hold them off on both sides so the A/B is the flood alone (a page without the hooks has no rules to hold).
+        if (typeof window.acDebug.setDoorClose === 'function') window.acDebug.setDoorClose(false, false);
+        if (typeof window.acDebug.setDoorwayQuery === 'function') window.acDebug.setDoorwayQuery(false, false);
         const state = () => {
           const ac = window.__ac, out = { active: null };
           try { out.active = ac.gfx.get().active; } catch (_) {}

@@ -31,6 +31,8 @@
  * (SCENARIOS=a,b; '' for none; pinned by gotoScenarioTask, run once each at their own preset and time of day). Pass, per row: diff 0 and same-mode repeat 0 (as AB=cull);
  * a town or park row must hide something with the flood on (floodCulled > 0 on B, 0 on A) and draw fewer calls (callsB < callsA); the indoor pose draws what it draws.
  * Open the page with `--param debug=1` on a production build (no window.__ac otherwise). CONTROL=nulls with AB=flood is the noise control.
+ * AB=defaults (owner ruling 2026-12-06, the flood and both occlusion rules on by default): B = the page exactly as it ships (no override on the flood or either rule; open the page with NO doorway switches), A = all three off
+ * (flood and rule 1 explicitly off, rule 2 dry so its queries keep running and hide nothing). Pass/fail as the rule modes, plus every switch logs the three rules' reported state and a B side that is not the defaults fails.
  * AB=casters (perf-lab candidate doorway-cull-casters): the cull stays ON on both sides and the A/B is the caster rule,
  * `acDebug.setCullCasters(off)` against `(on)`: A keeps a clipped furniture mesh or object part that casts a sun shadow in
  * the world draw (the old rule), B hides it for the world draw and lets the shadow pass show it
@@ -69,18 +71,18 @@ import {
   ACTIVE_PRESET_SCRIPT, AFTER_ROW_SCRIPT, READ_AB_LOG_SCRIPT, REMOVE_NULL_DRAWS_SCRIPT, RESET_AB_LOG_SCRIPT, RESTORE_PAGE_SCRIPT, abSetScript, freezeTimeScript, hookCheckScript, isRuleMode, presetScript, type AbMode,
 } from './lib/doorway-cull-ab-scripts.ts';
 import { buildNullDrawsTask } from './lib/doorway-cull-control.ts';
-import { CASTER_RENDERS_BEFORE_GRAB, failedPinLines, noiseLine, pinnedSessionUrl, pixelWhy, probeOutFile, shadowHalfExercised, summarizeAbLog, summarizeFloodLog, summarizeRuleLog, summarizeShadowHalf, type AbLogEntry } from './lib/doorway-cull-ab-session.ts';
+import { CASTER_RENDERS_BEFORE_GRAB, failedPinLines, noiseLine, pinnedSessionUrl, pixelWhy, probeOutFile, shadowHalfExercised, summarizeAbLog, summarizeDefaultsLog, summarizeFloodLog, summarizeRuleLog, summarizeShadowHalf, type AbLogEntry } from './lib/doorway-cull-ab-session.ts';
 import { gotoScenarioTask, loadScenario, yawForCompass, type PerfScenario } from './lib/perf-scenario.ts';
 
 const AB = process.env.AB ?? 'cull';
-if (!['cull', 'casters', 'flood', 'doorclose', 'doorquery', 'occlusion'].includes(AB)) throw new Error(`AB=${AB}: use cull, casters, flood, doorclose, doorquery or occlusion`);
+if (!['cull', 'casters', 'flood', 'doorclose', 'doorquery', 'occlusion', 'defaults'].includes(AB)) throw new Error(`AB=${AB}: use cull, casters, flood, doorclose, doorquery, occlusion or defaults`);
 const CASTERS = AB === 'casters';
 const FLOOD = AB === 'flood';
-/** AB=doorclose|doorquery|occlusion (perf-lab candidate doorway-occlusion): flood on both sides, the A/B is the occlusion rule(s). */
+/** AB=doorclose|doorquery|occlusion (perf-lab candidate doorway-occlusion): flood on both sides, the A/B is the occlusion rule(s); a rule not under test is held explicitly off on both sides (the rules are on by default). AB=flood holds both rules off too. */
 const RULES = isRuleMode(AB as AbMode);
 /** QUERY_PROXY=1: the late doorway proxy draw is on for AB=doorquery|occlusion (its draws count in callsB, so callsA - callsB is the net saving). */
 const QUERY_PROXY = process.env.QUERY_PROXY === '1';
-const QUERY_RULE = AB === 'doorquery' || AB === 'occlusion';
+const QUERY_RULE = AB === 'doorquery' || AB === 'occlusion' || AB === 'defaults';
 const TELE = process.env.TELE ?? '@teleloc 0xA9B40019 [84.3 5.0 94] 0.9969 0 0 -0.0785';
 /** A Holtburg interior cell (tools/capture-core17kbbccaaacaaaa-salvage-drag-accept.ts:30). */
 const INDOOR_TELE = process.env.INDOOR_TELE ?? (CASTERS ? '' : '@teleloc 0xA9B4016A [77.4 36.2 94.01] 1 0 0 0');
@@ -221,6 +223,7 @@ try {
           ruleSum = summarizeRuleLog(abLog, preset, pose === 'town');
           console.log(`[${preset} ${pose} ${time}] whole cull hides: A ${ruleSum.culled.a}, B ${ruleSum.culled.b}; dead gates A ${ruleSum.deadGates.a}, B ${ruleSum.deadGates.b} (door-blocked ${ruleSum.doorBlockedGates}, query-hidden ${ruleSum.queryHiddenGates}, erases hidden ${ruleSum.erasesHidden.b}); ${ruleSum.switches} switches`);
           for (const pr of ruleSum.problems) why.push(pr);
+          if (AB === 'defaults') for (const pr of summarizeDefaultsLog(abLog)) why.push(pr);
           if (pose === 'town') for (const p of pixels) if (!(p.callsB < p.callsA)) why.push(`yaw ${p.yaw}: town callsB ${p.callsB} is not below callsA ${p.callsA} (the rule removed no draw)`);
         }
         if (pose === 'indoor' && !after.indoorView) why.push('indoor pose: the indoor view is not active (the camera is not in a cell that sees outside); move INDOOR_TELE');

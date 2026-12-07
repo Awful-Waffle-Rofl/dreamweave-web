@@ -4,7 +4,7 @@
  * parts and the punch stay) and rule 2 (a doorway whose mark draw answers zero twice opens nothing: its erase draw goes too), each with a dry
  * mode that tags what it would hide and hides nothing. The fixtures drive the real cull with the real punch builder (createPortalPunch).
  */
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as THREE from 'three';
 import {
   DOORWAY_OCCLUSION_OFF, DOORWAY_FLOOD_OFF, DOORWAY_WOULD_CULL_CASTER_KEPT_KEY, DOORWAY_WOULD_CULL_KEY, DoorwayRectCull, markWallDrawn, runDoorwayRectCull, type DoorwayCullBlock, type DoorwayCullGate,
@@ -627,5 +627,34 @@ describe('rule 2 at the cull: dry freeze, the live flip, and the projection wiri
     r.camera.fov = 60; r.camera.updateProjectionMatrix();
     r.cull.update(r.reg, r.camera);
     expect(r.queries.stateOf(r.gate)).toMatchObject({ zeros: 0, hidden: false });
+  });
+});
+
+// Owner ruling 2026-12-06: the doorway flood and both occlusion rules are ON by default in the DreamWeave edition. The pins below read the page switches the way main.ts does
+// (a fresh module per case: pagePerfSwitch caches its first answer), so they fail if a default is flipped back, a switch is renamed, or `=0` stops being a kill switch.
+describe('the doorway flood and both occlusion rules default ON in the DreamWeave edition, and `=0` turns each off on every build', () => {
+  afterEach(() => { vi.unstubAllEnvs(); vi.unstubAllGlobals(); vi.resetModules(); });
+  async function switches(search: string, edition: string, urlOverrides = false): Promise<{ flood: boolean; close: boolean; query: boolean; proxy: boolean; floodDry: boolean; closeDry: boolean; queryDry: boolean }> {
+    vi.resetModules();
+    vi.stubEnv('VITE_ACJS_EDITION', edition);
+    vi.stubEnv('DEV', false); // vitest runs as a dev build, which honours URL overrides: switch that off to read the page as the deployed image does
+    vi.stubEnv('VITE_ACJS_URL_OVERRIDES', urlOverrides ? '1' : '');
+    vi.stubGlobal('location', { search });
+    const m = await import('../packages/renderer/src/dreamweave/world/doorwayRectCull.js');
+    return { flood: m.doorwayFloodOn(), close: m.doorCloseOn(), query: m.doorwayQueryOn(), proxy: m.doorwayQueryProxyOn(), floodDry: m.doorwayFloodDryOn(), closeDry: m.doorCloseDryOn(), queryDry: m.doorwayQueryDryOn() };
+  }
+  it('no URL switches: all three rules on, the dry modes and the late proxy off', async () => {
+    expect(await switches('', 'dreamweave')).toEqual({ flood: true, close: true, query: true, proxy: false, floodDry: false, closeDry: false, queryDry: false });
+  });
+  it('an explicit =0 turns each rule off by itself, on a build without URL overrides (the deployed image) as on a tooling build', async () => {
+    for (const urlOverrides of [false, true]) {
+      expect(await switches('?doorwayflood=0', 'dreamweave', urlOverrides), `flood off, overrides ${urlOverrides}`).toMatchObject({ flood: false, close: true, query: true });
+      expect(await switches('?doorclose=0', 'dreamweave', urlOverrides), `close off, overrides ${urlOverrides}`).toMatchObject({ flood: true, close: false, query: true });
+      expect(await switches('?doorwayquery=0', 'dreamweave', urlOverrides), `query off, overrides ${urlOverrides}`).toMatchObject({ flood: true, close: true, query: false });
+    }
+  });
+  it('the upstream edition keeps all three off (and =1 does not turn them on there without URL overrides)', async () => {
+    expect(await switches('', 'webac')).toMatchObject({ flood: false, close: false, query: false });
+    expect(await switches('?doorwayflood=1&doorclose=1&doorwayquery=1', 'webac')).toMatchObject({ flood: false, close: false, query: false });
   });
 });
