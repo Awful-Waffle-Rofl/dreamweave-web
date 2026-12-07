@@ -45,7 +45,9 @@ export interface TrackerView {
   manualFinish: boolean;
   /** "Available again in 14h 5m" when the Cooldown flag is set, else null. */
   cooldownText: string | null;
-  /** "Source: <attribution>" when the Attributed flag is set and the server sent one, else null. */
+  /** The cooldown's short form for the clock icon ("3h 12m", "45m", "<1m", "now", "On cooldown"); cooldownText stays the full sentence for its tooltip. */
+  cooldownBrief: string | null;
+  /** The server's attribution text, verbatim, when the Attributed flag is set and the server sent one, else null. Shown as the Source wiki button's tooltip. */
   attributionText: string | null;
   /** An http(s) link, or '' (never a javascript: or data: URL, whatever the server sent). */
   wikiUrl: string;
@@ -60,7 +62,7 @@ export interface TrackerView {
 
 const EMPTY_VIEW: TrackerView = {
   mode: 'empty', title: '', questId: '', exclusive: false, complete: false, guideMissing: false, manualFinish: false,
-  cooldownText: null, attributionText: null, wikiUrl: '', rows: [], pinLine: null,
+  cooldownText: null, cooldownBrief: null, attributionText: null, wikiUrl: '', rows: [], pinLine: null,
   levelMin: 0, kind: 'unknown', reward: { status: 'unknown', random: false, varies: false, partial: false, lines: [] },
 };
 
@@ -93,6 +95,15 @@ export function cooldownLine(availableAtUnix: number, serverNowUnix: number): st
   return left ? `Available again in ${left}` : 'Available now';
 }
 
+/** The short form of a cooldown for the clock icon: "3h 12m", "45m", "2d 4h", "<1m", "now"; "On cooldown" with no time; null without the flag. */
+export function cooldownBriefFor(flag: boolean, availableAtUnix: number, serverNowUnix: number): string | null {
+  if (!flag) return null;
+  if (availableAtUnix <= 0) return ON_COOLDOWN_TEXT;
+  const sec = availableAtUnix - serverNowUnix;
+  if (!(sec > 0)) return 'now';
+  return sec < 60 ? '<1m' : formatRemaining(sec);
+}
+
 /** The estimated server clock, in unix seconds, from the local clock in ms and the store's skew. */
 export function serverNowFor(state: { skewSec: number }, localNowMs: number): number {
   return localNowMs / 1000 + state.skewSec;
@@ -119,9 +130,10 @@ export function openWikiUrl(url: string, win: { open(url: string, target: string
   return true;
 }
 
-function questFlagsView(q: TrackerQuest, state: TrackerState, localNowMs: number): Pick<TrackerView, 'cooldownText' | 'attributionText'> {
+function questFlagsView(q: TrackerQuest, state: TrackerState, localNowMs: number): Pick<TrackerView, 'cooldownText' | 'cooldownBrief' | 'attributionText'> {
   return {
     cooldownText: cooldownTextFor(q.cooldown, q.availableAtUnix, serverNowFor(state, localNowMs)),
+    cooldownBrief: cooldownBriefFor(q.cooldown, q.availableAtUnix, serverNowFor(state, localNowMs)),
     attributionText: q.attributed && q.attribution ? q.attribution : null,
   };
 }

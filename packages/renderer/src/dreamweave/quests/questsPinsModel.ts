@@ -25,6 +25,12 @@ export const QP_OPTION_KEY = 'dwQuestsPinsWindow';
 export const QP_OPTION_LABEL = 'Show Quests & Pins window';
 export const QP_OPTION_HINT = '(Ctrl+K)';
 export const QP_HIDE_STEPS_TEXT = 'Hide steps';
+/** The footer's wiki button; its tooltip is the server's attribution text verbatim (the full "Source" string with the licence). */
+export const QP_SOURCE_WIKI_TEXT = 'Source wiki';
+/** The wiki button's tooltip when the server sent no attribution. */
+export const QP_SOURCE_WIKI_FALLBACK_TIP = 'Open the wiki page for this quest';
+/** The bare label that carries the attribution tooltip when the quest has a credit but no link. */
+export const QP_SOURCE_TEXT = 'Source';
 /** The separator in the collapsed title: a middle dot with two spaces each side. */
 export const QP_TITLE_SEP = '  ·  ';
 

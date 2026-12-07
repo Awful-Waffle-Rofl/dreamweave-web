@@ -25,7 +25,7 @@ import {
 import {
   DEFAULT_QP_UI, QP_REFRESH_MS, QP_TITLE, QP_WIDTH_DEFAULT, QP_WIDTH_MAX, QP_WIDTH_MIN, StartedNotices,
   buildIndicators, buildStepsView, clampQpSize, collapsedTitle, indicatorActions, kindPill, levelPill, pinSlotsToToggle, questsPinsBackgroundAlpha, rewardTip, tipPosition, splitStepText, stampCount, stampPillText,
-  NAV_STOP_TEXT, buildNavBox, navButtonView, navIndicatorOf, type NavBoxView,
+  QP_SOURCE_TEXT, QP_SOURCE_WIKI_FALLBACK_TIP, QP_SOURCE_WIKI_TEXT, NAV_STOP_TEXT, buildNavBox, navButtonView, navIndicatorOf, type NavBoxView,
   startedSubline, stepsExpanded, visibleSteps, type IndicatorRow, type IndicatorsView, type QpUiState, type StepsView,
 } from './questsPinsModel.js';
 
@@ -670,9 +670,24 @@ export class QuestsPinsPanel {
     if (view.complete) out.push(this.el('div', 'dwqp-status', TRACKER_COMPLETE_TEXT));
     if (view.guideMissing) out.push(this.el('div', 'dwqp-note', TRACKER_GUIDE_MISSING_TEXT));
     if (view.rows.length > 0) out.push(...this.buildSteps(view));
-    if (view.cooldownText) out.push(this.el('div', 'dwqp-note dwqp-cooldown', view.cooldownText));
-    if (view.attributionText) out.push(this.el('div', 'dwqp-note dwqp-attribution', view.attributionText));
+    if (view.cooldownText && view.cooldownBrief) out.push(this.buildCooldown(view.cooldownText, view.cooldownBrief));
+    // The credit text lives on the Source wiki button's tooltip; with no link to hang it on it sits on a bare "Source" label.
+    if (view.attributionText && !view.wikiUrl) {
+      const src = this.el('span', 'dwqp-note dwqp-source', QP_SOURCE_TEXT);
+      src.title = view.attributionText;
+      out.push(src);
+    }
     return out;
+  }
+
+  /** A small clock and the abbreviated time left; the full "Available again in ..." sentence is the tooltip and the label. */
+  private buildCooldown(full: string, brief: string): HTMLElement {
+    const row = this.el('div', 'dwqp-note dwqp-cooldown');
+    row.title = full;
+    row.setAttribute('role', 'img');
+    row.setAttribute('aria-label', full);
+    row.append(this.strokeSvg(14, [['circle', [['cx', '12'], ['cy', '12'], ['r', '9.5']]], ['path', [['d', 'M12 6.5V12l3.5 2']]]]), this.el('span', 'dwqp-cooldown-text', brief));
+    return row;
   }
 
   /** The quest's title in gold, its level and kind pills, and the reward bag whose tooltip opens on hover and on focus. */
@@ -815,16 +830,20 @@ export class QuestsPinsPanel {
   }
 
   private buildFooter(view: TrackerView): HTMLElement {
-    const btns: Array<[string, () => void, boolean?]> = [];
-    if (view.wikiUrl) btns.push(['Open wiki', () => this.deps.openUrl(view.wikiUrl)]);
+    const btns: Array<[string, () => void, boolean?, string?]> = [];
+    if (view.wikiUrl) btns.push([QP_SOURCE_WIKI_TEXT, () => this.deps.openUrl(view.wikiUrl), false, view.attributionText ?? QP_SOURCE_WIKI_FALLBACK_TIP]);
     if (view.manualFinish) btns.push([TRACKER_MARK_COMPLETE_TEXT, () => this.sendDone(), this.doneBusy]);
     btns.push(['Untrack', () => this.deps.untrack()], ['Random', () => { this.reveal(); this.deps.random(); }], ['List', () => this.deps.openList()]);
     return this.buttons(btns);
   }
 
-  private buttons(defs: Array<[string, () => void, boolean?]>): HTMLElement {
+  private buttons(defs: Array<[string, () => void, boolean?, string?]>): HTMLElement {
     const row = this.el('div', 'dwqp-buttons');
-    for (const [label, fn, disabled] of defs) row.appendChild(this.btn(label, fn, disabled === true));
+    for (const [label, fn, disabled, tip] of defs) {
+      const b = this.btn(label, fn, disabled === true);
+      if (tip) b.title = tip;
+      row.appendChild(b);
+    }
     return row;
   }
 

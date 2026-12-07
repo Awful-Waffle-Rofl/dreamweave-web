@@ -338,7 +338,7 @@ describe('Pin show/hide toggle in the Quests & Pins window', () => {
     panel.update(0, 1, 0, () => input(tstate(qpin(), { wikiUrl: 'https://w.example/x' })));
     const rows = root(doc).querySelectorAll('.dwqp-buttons');
     expect(rows).toHaveLength(1);
-    expect([...rows[0]!.querySelectorAll('button')].map((b) => b.textContent)).toEqual(['Open wiki', 'Untrack', 'Random', 'List']);
+    expect([...rows[0]!.querySelectorAll('button')].map((b) => b.textContent)).toEqual(['Source wiki', 'Untrack', 'Random', 'List']);
     expect(rows[0]!.querySelector('.dwqp-eye')).toBeNull();
   });
 });

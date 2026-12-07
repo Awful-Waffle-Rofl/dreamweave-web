@@ -95,8 +95,13 @@ describe('Quests & Pins window DOM', () => {
     panel.update(0, 1, 0, () => questView({ cooldown: true, availableAtUnix: SERVER_NOW + 3600, attributed: true, attribution: 'Fandom', exclusive: true }));
     const r = root()!;
     expect(r.querySelector('.dwqp-count')!.textContent).toBe('7 / 10');
-    expect(r.querySelector('.dwqp-cooldown')!.textContent).toBe('Available again in 1h');
-    expect(r.querySelector('.dwqp-attribution')!.textContent).toBe('Fandom'); // verbatim: the server's text is the whole credit
+    // A clock icon and the abbreviated time; the full sentence is the tooltip. The "Source" line is gone: its text is the Source wiki tooltip.
+    expect(r.querySelector('.dwqp-cooldown')!.textContent).toBe('1h');
+    expect(r.querySelector('.dwqp-cooldown svg')).not.toBeNull();
+    expect(r.querySelector('.dwqp-cooldown')!.getAttribute('title')).toBe('Available again in 1h');
+    expect(r.querySelector('.dwqp-attribution')).toBeNull();
+    expect(btn(r, 'Source wiki')!.getAttribute('title')).toBe('Fandom'); // verbatim: the server's text is the whole credit
+    expect(r.textContent).not.toContain('Fandom');
     expect(r.querySelector('.dwqp-badge')!.getAttribute('title')).toBe('This quest is exclusive to DreamWeave.');
     expect(r.querySelector('.dwqp-badge')!.textContent).toBe('Exclusive');
   });
@@ -291,7 +296,7 @@ describe('Quests & Pins window DOM', () => {
     panel.update(0, 1, 0, () => questView({ complete: true, guideMissing: true }, []));
     expect(root()!.textContent).toContain(TRACKER_COMPLETE_TEXT);
     expect(root()!.textContent).toContain(TRACKER_GUIDE_MISSING_TEXT);
-    expect(btn(root()!, 'Open wiki')).not.toBeNull();
+    expect(btn(root()!, 'Source wiki')).not.toBeNull();
   });
   it('rebuilds once a second for a counting-down cooldown or moving pins, and redraws only when the result differs', async () => {
     const { panel, root } = await make();
@@ -325,7 +330,8 @@ describe('Quests & Pins window DOM', () => {
     expect(root()!.querySelector('.dwqp-steps')).toBe(list);
     expect(list.scrollTop).toBe(40);
     panel.update(2000, 1, 0, at(3600 - 31)); // crossed into the next minute
-    expect(root()!.querySelector('.dwqp-cooldown')!.textContent).toBe('Available again in 59m');
+    expect(root()!.querySelector('.dwqp-cooldown')!.textContent).toBe('59m');
+    expect(root()!.querySelector('.dwqp-cooldown')!.getAttribute('title')).toBe('Available again in 59m');
     expect(root()!.querySelector('.dwqp-steps')).not.toBe(list);
   });
   it('opens by default for a tracked quest, with textContent only, the registry z-index and its title', async () => {
@@ -352,17 +358,34 @@ describe('Quests & Pins window DOM', () => {
     expect(calls).toEqual(['random', 'list']);
     expect(r.querySelector('.dwqp-ind')).not.toBeNull();
   });
-  it('footer: Open wiki (http link), Untrack, Random, List; no wiki button without a safe link', async () => {
+  it('footer: Source wiki (http link, attribution as its tooltip), Untrack, Random, List; no wiki button without a safe link', async () => {
     const { panel, root, calls, urls } = await make();
-    panel.update(0, 1, 0, () => questView());
+    panel.update(0, 1, 0, () => questView({ attributed: true, attribution: "Source: Asheron's Call Community Wiki (CC-BY-SA)" }));
     const r = root()!;
-    click(btn(r, 'Open wiki')); click(btn(r, 'Untrack')); click(btn(r, 'Random')); click(btn(r, 'List'));
+    expect(btn(r, 'Source wiki')!.title).toBe("Source: Asheron's Call Community Wiki (CC-BY-SA)");
+    click(btn(r, 'Source wiki')); click(btn(r, 'Untrack')); click(btn(r, 'Random')); click(btn(r, 'List'));
     expect(urls).toEqual(['https://wiki.example/Mite_Maze']);
     expect(calls).toEqual(['untrack', 'random', 'list']);
     panel.update(0, 2, 0, () => questView({ wikiUrl: 'javascript:alert(1)' }));
-    expect(btn(root()!, 'Open wiki')).toBeNull();
+    expect(btn(root()!, 'Source wiki')).toBeNull();
     const labels = [...root()!.querySelectorAll('.dwqp-buttons button')].map((b) => b.textContent);
     expect(labels).toEqual(['Untrack', 'Random', 'List']);
+  });
+  it('Source wiki without an attribution has a plain tooltip; a credit with no link rides a bare "Source" label', async () => {
+    const { panel, root } = await make();
+    panel.update(0, 1, 0, () => questView());
+    expect(btn(root()!, 'Source wiki')!.title).toBe('Open the wiki page for this quest');
+    panel.update(0, 2, 0, () => questView({ wikiUrl: '', attributed: true, attribution: 'Fandom' }));
+    expect(btn(root()!, 'Source wiki')).toBeNull();
+    const src = root()!.querySelector('.dwqp-source') as HTMLElement;
+    expect([src.textContent, src.title]).toEqual(['Source', 'Fandom']);
+  });
+  it('a cooldown with no time says so beside the clock; an elapsed one reads "now"', async () => {
+    const { panel, root } = await make();
+    panel.update(0, 1, 0, () => questView({ cooldown: true, availableAtUnix: 0 }));
+    expect([root()!.querySelector('.dwqp-cooldown')!.textContent, root()!.querySelector('.dwqp-cooldown')!.getAttribute('title')]).toEqual(['On cooldown', 'On cooldown']);
+    panel.update(0, 2, 0, () => questView({ cooldown: true, availableAtUnix: SERVER_NOW - 5 }));
+    expect([root()!.querySelector('.dwqp-cooldown')!.textContent, root()!.querySelector('.dwqp-cooldown')!.getAttribute('title')]).toEqual(['now', 'Available now']);
   });
   it('Exclusive badge keeps its tooltip; Pin here and Clear all are not in the window', async () => {
     const { panel, root } = await make();
