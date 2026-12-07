@@ -95,6 +95,21 @@ describe('orbitCamera', () => {
     expect(s.tz).toBeLessThan(0); // drag down moves target forward (north, -Z) at yaw 0
     expect(s.tx).toBeCloseTo(0);
   });
+  it('panBy discriminates left/right and yaw rotation', () => {
+    const s = fresh();
+    resetOrbit(s, o(), 0);
+    panBy(s, 100, 0, 400);
+    expect(s.tx).toBeLessThan(0);
+    expect(s.tz).toBeCloseTo(0);
+    resetOrbit(s, o(), 0);
+    panBy(s, -100, 0, 400);
+    expect(s.tx).toBeGreaterThan(0);
+    const t = fresh();
+    resetOrbit(t, o(), -Math.PI / 2); // yaw = pi/2
+    panBy(t, 0, 100, 400);
+    expect(t.tx).toBeLessThan(0);
+    expect(t.tz).toBeCloseTo(0);
+  });
   it('followTo only moves the target while following', () => {
     const s = fresh();
     resetOrbit(s, o(), 0);
