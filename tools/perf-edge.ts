@@ -3,7 +3,7 @@
  *
  *   npx tsx tools/perf-edge.ts --machine main|alt [--port 9345] [--profile dw-perf] [--profile-root <Windows dir>] [--edge-exe <WSL path>]
  *                              [--window-size 1280,800] [--wait-s N] [--dry-run] [--json]
- *   npx tsx tools/perf-edge.ts stop [--port 9345]
+ *   npx tsx tools/perf-edge.ts stop [--port 9345] [--profile dw-perf]
  *
  * Until now the launch command lived only in per-night shell scripts (/home/danie/perf-lab/queue-*); this is the same command, in the repo, tested. The flags are the
  * lab's: headless=new, the real GPU through ANGLE/D3D11 (--ignore-gpu-blocklist --use-angle=d3d11), muted (--mute-audio: owner rule, an automated browser never
@@ -13,8 +13,11 @@
  * The Edge path is the same on both (C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe, `/mnt/c/Program Files (x86)/...` from WSL).
  *
  * stdout, for a caller to capture (progress goes to stderr): `PID=<Windows browser pid>`, or one JSON line with --json.
- * STOP it with `stop --port <port>`, which sends the CDP command Browser.close and waits for the port to go quiet; then, only if it is still up, it ends the browser PID that
- * port reported (taskkill, then Stop-Process). Killing the WSL launcher does NOT stop the Edge (measured 2026-12-07: the port kept answering), and a process listing by
+ * STOP it with `stop --port <port> [--profile <name>]`, which sends the CDP command Browser.close and waits for the port to go quiet; then, only if it is still up, it ends the
+ * browser PID that port reported (taskkill /F without /T, then Stop-Process). It stops ONLY an Edge it can prove this tool started: `start` writes a launch record
+ * (~/perf-lab/edge/<port>.json: browser pid, port, profile path), and `stop` requires the Edge on the port to match it (the record's pid, and a command line, read through
+ * CDP SystemInfo.getInfo, with `--remote-debugging-port=<port>` and `--user-data-dir=` the recorded profile). Anything else is exit 10 and nothing is closed or killed: two
+ * lab sessions on one port, or an Edge somebody else started there, must not be ended by a stop meant for another. Killing the WSL launcher does NOT stop the Edge (measured 2026-12-07: the port kept answering), and a process listing by
  * profile (CIM) is denied to the alt PC's standard user.
  * It never attaches to an Edge it did not start: a port that already answers is exit 10 (the exit-code convention of the perf-lab tools: a skip).
  *
@@ -22,7 +25,9 @@
  * 64 bad arguments; 2 could not start.
  */
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
 import { cdpCall } from './lib/machine-gpu.ts';
 
 export type EdgeMachine = 'main' | 'alt';
@@ -30,6 +35,9 @@ export const EDGE_EXE_WSL = '/mnt/c/Program Files (x86)/Microsoft/Edge/Applicati
 export const DEFAULT_EDGE_PORT = 9345;
 export const DEFAULT_EDGE_PROFILE = 'dw-perf';
 export const DEFAULT_WINDOW = '1280,800';
+/** Where `start` leaves its launch record for each port (the lab's own folder, outside git). */
+export const EDGE_RECORD_DIR = join(homedir(), 'perf-lab', 'edge');
+const recordPath = (port: number): string => join(EDGE_RECORD_DIR, `${port}.json`);
 export const EXIT_UP = 0, EXIT_NO_CDP = 3, EXIT_PORT_BUSY = 10, EXIT_USAGE = 64, EXIT_START_FAILED = 2;
 
 /** How long each machine waits for CDP to answer, seconds: the alt PC's cold start is slow. */
@@ -113,6 +121,12 @@ export interface EdgeDeps {
   answers(endpoint: string): Promise<boolean>;
   /** The browser pid through CDP. */
   browserPid(endpoint: string): Promise<number>;
+  /** The browser's own command line through CDP (SystemInfo.getInfo `commandLine`; Browser.getBrowserCommandLine needs --enable-automation, which the lab's Edge does not carry). */
+  commandLine(endpoint: string): Promise<string>;
+  /** The launch record for a port (written by `start`), or null. */
+  readRecord(port: number): EdgeRecord | null;
+  writeRecord(rec: EdgeRecord): void;
+  removeRecord(port: number): void;
   /** CDP Browser.close (the graceful stop). */
   closeBrowser(endpoint: string): Promise<void>;
   /** End a Windows process tree by pid (taskkill.exe, then powershell Stop-Process): the fallback when Browser.close did not stop it. */
@@ -123,6 +137,9 @@ export interface EdgeDeps {
   sleep(ms: number): Promise<void>;
   log(line: string): void;
 }
+
+/** What `start` records so that `stop` can prove it is stopping the Edge this tool started. */
+export interface EdgeRecord { /** The browser pid; null until CDP has answered (a launch that never answered can still be stopped by its port and profile). */ pid: number | null; port: number; profileWin: string; launcherPid: number | null; startedAt: string }
 
 export interface EdgeResult { code: number; pid?: number; launcherPid?: number; endpoint?: string; profileWin?: string; attempts?: number; message?: string }
 
@@ -137,36 +154,64 @@ export async function startEdge(o: EdgeOptions, d: EdgeDeps): Promise<EdgeResult
   if (!d.exeExists(o.edgeExe)) return { code: EXIT_START_FAILED, message: `Edge not found at ${o.edgeExe} (pass --edge-exe)` };
   if (await d.answers(endpoint)) return { code: EXIT_PORT_BUSY, message: `port ${o.port} already answers CDP: not attaching to an Edge this tool did not start (pick another --port, or \`stop --port ${o.port}\` that one)` };
   const child = d.launch(o.edgeExe, args);
+  d.writeRecord({ pid: null, port: o.port, profileWin, launcherPid: child.pid ?? null, startedAt: new Date().toISOString() });
   d.log(`perf-edge: launcher pid ${child.pid ?? '?'}, waiting up to ${o.waitS} s for ${endpoint}`);
   let up = false;
   for (let waited = 0; ; waited += 2) {
     if (await d.answers(endpoint)) { up = true; break; }
     // A launcher that is gone with no answer is dead: msedge.exe hands over to a running instance of the same profile and exits, and that instance has its own port.
-    if (child.exited()) return { code: EXIT_NO_CDP, message: `the msedge.exe launcher exited before ${endpoint} answered (is another Edge using profile ${profileWin}?)` };
+    if (child.exited()) { d.removeRecord(o.port); return { code: EXIT_NO_CDP, message: `the msedge.exe launcher exited before ${endpoint} answered (is another Edge using profile ${profileWin}?)` }; }
     if (waited >= o.waitS) break;
     await d.sleep(2000);
   }
-  if (!up) return { code: EXIT_NO_CDP, message: `Edge did not answer CDP on ${endpoint} within ${o.waitS} s (cold starts can be slow: raise --wait-s). An Edge may still be starting: \`stop --port ${o.port}\` ends it` };
-  try { return { code: EXIT_UP, pid: await d.browserPid(endpoint), launcherPid: child.pid, endpoint, profileWin }; } catch (e) {
-    return { code: EXIT_NO_CDP, message: `Edge answered but its process id could not be read: ${(e as Error).message}. \`stop --port ${o.port}\` ends it` };
+  if (!up) return { code: EXIT_NO_CDP, message: `Edge did not answer CDP on ${endpoint} within ${o.waitS} s (cold starts can be slow: raise --wait-s). An Edge may still be starting: \`stop --port ${o.port} --profile ${o.profile}\` ends it once it answers (the launch record is kept)` };
+  try {
+    const pid = await d.browserPid(endpoint);
+    d.writeRecord({ pid, port: o.port, profileWin, launcherPid: child.pid ?? null, startedAt: new Date().toISOString() });
+    return { code: EXIT_UP, pid, launcherPid: child.pid, endpoint, profileWin };
+  } catch (e) {
+    return { code: EXIT_NO_CDP, message: `Edge answered but its process id could not be read: ${(e as Error).message}. \`stop --port ${o.port} --profile ${o.profile}\` ends it` };
   }
 }
 
-/** Stop the Edge on `port`: CDP Browser.close, wait for the port to go quiet, then (only if it is still up) end the browser pid it reported. */
-export async function stopEdge(port: number, d: EdgeDeps): Promise<EdgeResult> {
-  const endpoint = `http://127.0.0.1:${port}`;
-  if (!(await d.answers(endpoint))) return { code: EXIT_UP, endpoint, message: `nothing answers CDP on port ${port}: already stopped` };
-  let pid: number | null = null;
-  try { pid = await d.browserPid(endpoint); } catch { /* the close below still works without it */ }
-  try { await d.closeBrowser(endpoint); } catch (e) { d.log(`perf-edge: Browser.close: ${(e as Error).message}`); }
-  for (let i = 0; i < 8; i++) { await d.sleep(1000); if (!(await d.answers(endpoint))) return { code: EXIT_UP, endpoint, pid: pid ?? undefined, message: `stopped (Browser.close)` }; }
-  if (pid !== null) {
-    d.log(`perf-edge: port ${port} still answers after Browser.close; ending browser pid ${pid}`);
-    d.killWindowsPid(pid);
-    for (let i = 0; i < 8; i++) { await d.sleep(1000); if (!(await d.answers(endpoint))) return { code: EXIT_UP, endpoint, pid, message: `stopped (pid ${pid} ended)` }; }
-  }
-  return { code: EXIT_NO_CDP, message: `port ${port} still answers CDP after Browser.close${pid !== null ? ` and ending pid ${pid}` : ''}` };
+/** Why `commandLine` is not the Edge this tool started on `port` with profile folder `profileWin`, or null when it is. Pure. */
+export function commandLineMismatch(commandLine: string, port: number, profileWin: string): string | null {
+  if (!new RegExp(`(^|\\s)--remote-debugging-port=${port}(\\s|$)`).test(commandLine)) return `its command line has no --remote-debugging-port=${port}`;
+  const m = /(?:^|\s)--user-data-dir=(?:"([^"]*)"|(\S+))/.exec(commandLine);
+  const dir = m ? (m[1] ?? m[2] ?? '') : '';
+  if (dir.replace(/\\+$/, '').toLowerCase() !== profileWin.replace(/\\+$/, '').toLowerCase()) return `its --user-data-dir is ${JSON.stringify(dir)}, not ${JSON.stringify(profileWin)}`;
+  return null;
 }
+
+/**
+ * Stop the Edge on `port` ONLY when it is provably the one this tool started: a launch record for the port, the browser pid CDP reports equal to the record's, and a command
+ * line with the recorded port and profile. Then CDP Browser.close, wait for the port to go quiet, and only if it is still up end that browser pid (no /T: the browser's children
+ * go with it). A mismatch is exit 10 with nothing closed or killed.
+ */
+export async function stopEdge(port: number, profile: string, d: EdgeDeps): Promise<EdgeResult> {
+  const endpoint = `http://127.0.0.1:${port}`;
+  const refuse = (why: string): EdgeResult => ({ code: EXIT_PORT_BUSY, message: `the Edge on port ${port} is not provably the one perf-edge started (${why}): nothing was closed or killed` });
+  if (!(await d.answers(endpoint))) { d.removeRecord(port); return { code: EXIT_UP, endpoint, message: `nothing answers CDP on port ${port}: already stopped` }; }
+  const rec = d.readRecord(port);
+  if (!rec) return refuse('no launch record for this port');
+  if (rec.port !== port) return refuse(`the launch record is for port ${rec.port}`);
+  if (!rec.profileWin.toLowerCase().endsWith(`\\${profile}`.toLowerCase())) return refuse(`the launch record's profile ${rec.profileWin} is not ${profile}`);
+  let pid: number;
+  let cl: string;
+  try { pid = await d.browserPid(endpoint); cl = await d.commandLine(endpoint); } catch (e) { return refuse(`its pid or command line could not be read: ${(e as Error).message}`); }
+  if (rec.pid !== null && pid !== rec.pid) return refuse(`its browser pid is ${pid}, the launch record says ${rec.pid}`);
+  const bad = commandLineMismatch(cl, port, rec.profileWin);
+  if (bad) return refuse(bad);
+  try { await d.closeBrowser(endpoint); } catch (e) { d.log(`perf-edge: Browser.close: ${(e as Error).message}`); }
+  for (let i = 0; i < 8; i++) { await d.sleep(1000); if (!(await d.answers(endpoint))) { d.removeRecord(port); return { code: EXIT_UP, endpoint, pid, message: `stopped (Browser.close)` }; } }
+  d.log(`perf-edge: port ${port} still answers after Browser.close; ending verified browser pid ${pid}`);
+  d.killWindowsPid(pid);
+  for (let i = 0; i < 8; i++) { await d.sleep(1000); if (!(await d.answers(endpoint))) { d.removeRecord(port); return { code: EXIT_UP, endpoint, pid, message: `stopped (pid ${pid} ended)` }; } }
+  return { code: EXIT_NO_CDP, message: `port ${port} still answers CDP after Browser.close and ending pid ${pid}` };
+}
+
+/** taskkill.exe arguments for the one verified browser pid: forced, and never `/T` (a tree kill could reach processes this tool did not start). */
+export function taskkillArgs(pid: number): string[] { return ['/PID', String(pid), '/F']; }
 
 /** The real machine: a detached launcher, fetch for CDP, cmd.exe for TEMP. */
 export function realEdgeDeps(): EdgeDeps {
@@ -183,9 +228,27 @@ export function realEdgeDeps(): EdgeDeps {
       try { const r = await fetch(new URL('/json/version', endpoint), { signal: AbortSignal.timeout(3000) }); return r.ok; } catch { return false; }
     },
     browserPid: async (endpoint) => browserPidFrom(await cdpCall(endpoint, 'SystemInfo.getProcessInfo', 10_000)),
+    commandLine: async (endpoint) => {
+      const cl = ((await cdpCall(endpoint, 'SystemInfo.getInfo', 10_000)) as { result?: { commandLine?: unknown } }).result?.commandLine;
+      if (typeof cl !== 'string' || cl === '') throw new Error('SystemInfo.getInfo: no commandLine');
+      return cl;
+    },
+    readRecord(port) {
+      try {
+        const r = JSON.parse(readFileSync(recordPath(port), 'utf8')) as Partial<EdgeRecord>;
+        return typeof r.pid === 'number' && typeof r.port === 'number' && typeof r.profileWin === 'string' ? { pid: r.pid, port: r.port, profileWin: r.profileWin, launcherPid: r.launcherPid ?? null, startedAt: String(r.startedAt ?? '') } : null;
+      } catch { return null; }
+    },
+    writeRecord(rec) {
+      mkdirSync(EDGE_RECORD_DIR, { recursive: true });
+      const tmp = `${recordPath(rec.port)}.${process.pid}.tmp`;
+      writeFileSync(tmp, JSON.stringify(rec));
+      renameSync(tmp, recordPath(rec.port));
+    },
+    removeRecord(port) { rmSync(recordPath(port), { force: true }); },
     closeBrowser: async (endpoint) => { await cdpCall(endpoint, 'Browser.close', 10_000).catch((e: Error) => { if (!/closed the CDP socket/.test(e.message)) throw e; }); },
     killWindowsPid(pid) {
-      const r = spawnSync('taskkill.exe', ['/PID', String(pid), '/T', '/F'], { timeout: 15_000, cwd: '/mnt/c', stdio: 'ignore' });
+      const r = spawnSync('taskkill.exe', taskkillArgs(pid), { timeout: 15_000, cwd: '/mnt/c', stdio: 'ignore' });
       if (r.status !== 0) spawnSync('powershell.exe', ['-NoProfile', '-Command', `Stop-Process -Id ${pid} -Force`], { timeout: 15_000, cwd: '/mnt/c', stdio: 'ignore' });
     },
     defaultProfileRoot() {
@@ -201,12 +264,18 @@ export function realEdgeDeps(): EdgeDeps {
 }
 
 export async function main(argv: string[], deps: EdgeDeps = realEdgeDeps(), out: (l: string) => void = (l) => console.log(l)): Promise<number> {
-  const USAGE = 'usage: perf-edge --machine main|alt [--port 9345] [--profile dw-perf] [--profile-root <Windows dir>] [--edge-exe <WSL path>] [--window-size 1280,800] [--wait-s N] [--dry-run] [--json]\n       perf-edge stop [--port 9345]';
+  const USAGE = 'usage: perf-edge --machine main|alt [--port 9345] [--profile dw-perf] [--profile-root <Windows dir>] [--edge-exe <WSL path>] [--window-size 1280,800] [--wait-s N] [--dry-run] [--json]\n       perf-edge stop [--port 9345] [--profile dw-perf]';
   if (argv[0] === 'stop') {
     const rest = argv.slice(1);
-    const bad = rest.length !== 0 && !(rest.length === 2 && rest[0] === '--port' && /^\d+$/.test(rest[1]!) && Number(rest[1]) >= 1024 && Number(rest[1]) <= 65535);
-    if (bad) { console.error(`[perf-edge] stop takes only --port <1024-65535>\n${USAGE}`); return EXIT_USAGE; }
-    const r = await stopEdge(rest.length ? Number(rest[1]) : DEFAULT_EDGE_PORT, deps);
+    let port = DEFAULT_EDGE_PORT, profile = DEFAULT_EDGE_PROFILE, bad = false;
+    for (let i = 0; i < rest.length; i += 2) {
+      const v = rest[i + 1];
+      if (rest[i] === '--port' && v !== undefined && /^\d+$/.test(v) && Number(v) >= 1024 && Number(v) <= 65535) port = Number(v);
+      else if (rest[i] === '--profile' && v !== undefined && /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(v)) profile = v;
+      else bad = true;
+    }
+    if (bad) { console.error(`[perf-edge] stop takes only --port <1024-65535> and --profile <name>\n${USAGE}`); return EXIT_USAGE; }
+    const r = await stopEdge(port, profile, deps);
     console.error(`[perf-edge] ${r.message ?? (r.code === EXIT_UP ? 'stopped' : 'failed')}`);
     return r.code;
   }
@@ -219,7 +288,7 @@ export async function main(argv: string[], deps: EdgeDeps = realEdgeDeps(), out:
   const r = await startEdge(o, deps);
   if (r.code !== EXIT_UP) { console.error(`[perf-edge] ${r.message ?? 'failed'}`); return r.code; }
   if (o.dryRun) { console.error(`[perf-edge] ${r.message}`); return EXIT_UP; }
-  console.error(`[perf-edge] Edge up on ${r.endpoint} (profile ${r.profileWin}); stop it with: npx tsx tools/perf-edge.ts stop --port ${o.port}`);
+  console.error(`[perf-edge] Edge up on ${r.endpoint} (profile ${r.profileWin}); stop it with: npx tsx tools/perf-edge.ts stop --port ${o.port} --profile ${o.profile}`);
   if (o.json) out(JSON.stringify({ pid: r.pid, launcherPid: r.launcherPid, endpoint: r.endpoint, profile: r.profileWin, machine: o.machine }));
   else out(`PID=${r.pid}`);
   return EXIT_UP;

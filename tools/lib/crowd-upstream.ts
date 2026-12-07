@@ -69,21 +69,47 @@ export function upstreamFromBridgeArgs(argv: readonly string[], env: Record<stri
   return { host: '127.0.0.1', source: 'the 127.0.0.1 default (no argv[1], no BRIDGE_TARGET)' };
 }
 
-/** The pid of the process listening on `port`, from `ss -ltnpH` output (`users:(("node",pid=1234,fd=20))`); null when no row names one. */
-export function listenerPidOf(ssOutput: string, port: number): number | null {
+export interface Listener { addr: string; pid: number }
+
+/**
+ * Every LISTEN row of `ss -ltnpH` output for `port`, one entry per (local address, pid). `addr` is the local host part (`127.0.0.1`, `[::1]`, `0.0.0.0`, `*`).
+ * A row that names no pid (a socket of another user) is returned with pid 0, so the caller can refuse a port it cannot fully see.
+ */
+export function listenersOf(ssOutput: string, port: number): Listener[] {
+  const out: Listener[] = [];
   for (const line of ssOutput.split(/\r?\n/)) {
     const cols = line.trim().split(/\s+/);
     if (cols[0] !== 'LISTEN') continue;
-    if (!new RegExp(`:${port}$`).test(cols[3] ?? '')) continue;
-    const m = /pid=(\d+)/.exec(line);
-    if (m) return Number(m[1]);
+    const local = cols[3] ?? '';
+    const m = /^(.*):(\d+)$/.exec(local);
+    if (!m || Number(m[2]) !== port) continue;
+    const pids = [...line.matchAll(/pid=(\d+)/g)].map((x) => Number(x[1]));
+    if (pids.length === 0) out.push({ addr: m[1]!, pid: 0 });
+    for (const pid of new Set(pids)) out.push({ addr: m[1]!, pid });
   }
-  return null;
+  return out;
 }
 
-/** The arguments after the bridge script in a process command line (the element ending bridge.ts / .js / .mjs / .cjs); null when the process is not running one. */
+const LOOPBACK_BIND = /^(127(\.\d{1,3}){3}|\[::1\]|localhost)$/i;
+/**
+ * The ONE process that serves `port` on loopback, or a reason it cannot be named: no listener, more than one distinct pid (a stale second bridge, a wildcard listener beside
+ * the loopback one: the browser's connection to 127.0.0.1 could reach either), a listener bound to anything but loopback (the bridge must be loopback to the browser), or a
+ * row with no visible pid.
+ */
+export function singleLoopbackListener(ssOutput: string, port: number): { pid: number } | { error: string } {
+  const rows = listenersOf(ssOutput, port);
+  if (rows.length === 0) return { error: `no process on this machine listens on port ${port} (a bridge running on the Windows side cannot be inspected from WSL)` };
+  const pids = new Set(rows.map((r) => r.pid));
+  if (pids.has(0)) return { error: `a listener on port ${port} shows no pid (another user's process), so the bridge cannot be identified` };
+  if (pids.size > 1) return { error: `${pids.size} different processes listen on port ${port} (pids ${[...pids].join(', ')}): which one the browser reaches cannot be told` };
+  const wide = rows.find((r) => !LOOPBACK_BIND.test(r.addr));
+  if (wide) return { error: `the listener on port ${port} is bound to ${wide.addr}, not loopback` };
+  return { pid: rows[0]!.pid };
+}
+
+/** The arguments after the bridge script in a process command line (an element ending `ws-tcp-bridge/.../bridge.ts|js|mjs|cjs`: another project's bridge.js does not count); null when the process is not running one. */
 export function bridgeScriptArgs(cmdline: readonly string[]): string[] | null {
-  const i = cmdline.findIndex((a) => /(^|[\\/])bridge\.(ts|js|mjs|cjs)$/.test(a));
+  const i = cmdline.findIndex((a) => /(^|[\\/])ws-tcp-bridge[\\/](.*[\\/])?bridge\.(ts|js|mjs|cjs)$/.test(a));
   return i < 0 ? null : cmdline.slice(i + 1);
 }
 
@@ -96,13 +122,22 @@ export interface UpstreamProbe {
   /** /proc/<pid>/environ as a map, or null when unreadable. */
   environ(pid: number): Record<string, string> | null;
 }
+/**
+ * /proc/<pid>/cmdline -> argv. The file is NUL-TERMINATED, so only the one trailing empty element is dropped: an interior empty argument is real (`bridge.ts "" 8.8.8.8`
+ * puts the ACE host in argv[1], and the bridge reads it so), and filtering it out would shift the host into argv[0] and read as the 127.0.0.1 default.
+ */
+export function splitCmdline(raw: string): string[] {
+  const parts = raw.split('\0');
+  if (parts.length > 0 && parts[parts.length - 1] === '') parts.pop();
+  return parts;
+}
 export const realUpstreamProbe: UpstreamProbe = {
   ss(port) {
     const r = spawnSync('ss', ['-ltnpH', `sport = :${port}`], { encoding: 'utf8', timeout: 5000 });
     return r.status === 0 ? r.stdout : null;
   },
   cmdline(pid) {
-    try { return readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0').filter((x) => x !== ''); } catch { return null; }
+    try { return splitCmdline(readFileSync(`/proc/${pid}/cmdline`, 'utf8')); } catch { return null; }
   },
   environ(pid) {
     try {
@@ -122,8 +157,9 @@ export function discoverBridgeUpstream(bridgeUrl: string, probe: UpstreamProbe =
   try { const u = new URL(bridgeUrl); port = Number(u.port || (u.protocol === 'wss:' ? 443 : 80)); } catch { return unreadable(`the bridge URL ${JSON.stringify(bridgeUrl)} is not parseable`); }
   const ss = probe.ss(port);
   if (ss === null) return unreadable('ss could not run, so the bridge listener cannot be found');
-  const pid = listenerPidOf(ss, port);
-  if (pid === null) return unreadable(`no process on this machine listens on port ${port} (a bridge running on the Windows side cannot be inspected from WSL)`);
+  const one = singleLoopbackListener(ss, port);
+  if ('error' in one) return unreadable(one.error);
+  const pid = one.pid;
   const cmd = probe.cmdline(pid);
   if (!cmd) return unreadable(`the command line of pid ${pid} is unreadable`);
   const args = bridgeScriptArgs(cmd);

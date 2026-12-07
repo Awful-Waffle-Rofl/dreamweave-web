@@ -109,6 +109,8 @@ export interface PreflightOpts {
   /** Alt mode: how many nvidia-smi readings to take (default 3) and the pause between them in ms (default 1000; nvidia-smi's own figure is an average over its last sample period). */
   gpuSamples?: number;
   gpuSampleGapMs?: number;
+  /** Alt mode: the time limit of ONE nvidia-smi.exe call, ms (default GPU_CALL_TIMEOUT_MS). A cold nvidia-smi through WSL interop in session 0 is slow, so it has its own limit, not the generic 20 s check limit shared by three serial calls. */
+  gpuCallTimeoutMs?: number;
   /** Pause between GPU readings; default setTimeout (a test injects an instant one). */
   sleep?: (ms: number) => Promise<void>;
 }
@@ -117,6 +119,8 @@ export interface PreflightOpts {
 export const DEFAULT_CHECK_TIMEOUT_MS = 20_000;
 /** The whole preflight is cut off after this long, whatever the checks are doing. */
 export const DEFAULT_OVERALL_TIMEOUT_MS = 60_000;
+/** Alt mode: the limit of one nvidia-smi.exe call (a cold start), ms. Three calls plus their gaps fit the 60 s overall cap. */
+export const GPU_CALL_TIMEOUT_MS = 15_000;
 export const CHECK_NAMES = ['bridge health', 'Windows idle time', 'acclient.exe check', 'ss port check', 'Windows port check', 'session check', 'Windows CPU'] as const;
 /** The alt PC's checks (PERF_HOST=alt): no acclient and no console-session check, the probe for idle (and the CPU fact), netstat for listeners, and the GPU-busy gate. */
 export const ALT_CHECK_NAMES = ['bridge health', 'alt probe idle time', 'ss port check', 'netstat port check', 'GPU busy'] as const;
@@ -259,7 +263,11 @@ export async function preflight(opts: PreflightOpts = {}): Promise<PreflightResu
   const health = opts.health ?? defaultHealth;
   const log = opts.log ?? defaultLog;
   const clock = opts.now ?? Date.now;
-  const limitOf = (name: string): number => opts.checkTimeoutMs?.[name] ?? opts.timeoutMs ?? DEFAULT_CHECK_TIMEOUT_MS;
+  const gpuN = Math.max(1, Math.floor(opts.gpuSamples ?? 3));
+  const gpuGap = opts.gpuSampleGapMs ?? 1000;
+  const gpuCallMs = opts.gpuCallTimeoutMs ?? GPU_CALL_TIMEOUT_MS;
+  // the GPU check is serial (readings and the pauses between them), so its limit is the sum of its calls' limits, not the generic per-check one
+  const limitOf = (name: string): number => opts.checkTimeoutMs?.[name] ?? (name === 'GPU busy' ? gpuN * (gpuCallMs + 500) + (gpuN - 1) * gpuGap + 1000 : opts.timeoutMs ?? DEFAULT_CHECK_TIMEOUT_MS);
   const overallMs = opts.overallMs ?? DEFAULT_OVERALL_TIMEOUT_MS;
   const idleMin = opts.idleMinSecs ?? idleMinSecsFrom();
   if (opts.idleMinSecs === undefined && idleMin !== IDLE_MIN_SECS) log(`preflight: idle minimum ${idleMin} s from ${IDLE_MIN_ENV} (default ${IDLE_MIN_SECS} s)`);
@@ -348,13 +356,13 @@ export async function preflight(opts: PreflightOpts = {}): Promise<PreflightResu
     },
     async (to) => {
       // Games and video use the GPU with no input at all, so idle time alone cannot clear the box. A missing nvidia-smi is an error here, never a pass.
-      const n = Math.max(1, Math.floor(opts.gpuSamples ?? 3));
-      const gap = opts.gpuSampleGapMs ?? 1000;
+      const n = gpuN;
+      const gap = gpuGap;
       const sleep = opts.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
       const samples: number[] = [];
       for (let i = 0; i < n; i++) {
         if (i > 0 && gap > 0) await sleep(gap);
-        const r = await bounded(run('nvidia-smi.exe', ['--query-gpu=utilization.gpu', '--format=csv,noheader,nounits'], to), to + 500, 'nvidia-smi');
+        const r = await bounded(run('nvidia-smi.exe', ['--query-gpu=utilization.gpu', '--format=csv,noheader,nounits'], gpuCallMs), gpuCallMs + 500, 'nvidia-smi');
         samples.push(...parseGpuUtil(exited0(r, 'nvidia-smi.exe')));
       }
       facts.gpuBusyPct = Math.max(...samples);

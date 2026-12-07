@@ -6,7 +6,8 @@
  * command line carried a user name), the altpc probe's JSON line (altpc probe-cache.json, re-serialised compact), and `ss -ltnpH` plus /proc cmdline of a real
  * `tsx services/ws-tcp-bridge/src/bridge.ts 9399 192.168.1.50 9000` started for the capture. The alt PC itself was not contacted.
  */
-import { readFileSync } from 'node:fs';
+import { spawn } from 'node:child_process';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -14,18 +15,18 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
   ALT_PROBE_ARGS, DEFAULT_GPU_BUSY_MAX_PCT, gpuBusyMaxPctFrom, gpuBusyReason, parseAltProbe, parseGpuUtil, parseNetstatListeners, perfHostFrom, perfHostProblem,
 } from '../tools/lib/perf-host.ts';
-import { idleOverrideProblem, preflight, runLive, type HealthProbe, type PreflightOpts, type LockOpts, type Runner } from '../tools/lib/perf-preflight.ts';
-import { NoGpuError, parseCdpGpuInfo, parseNvidiaSmiIdentity, resolveGpus, type GpuSourceDef } from '../tools/lib/machine-gpu.ts';
+import { GPU_CALL_TIMEOUT_MS, idleOverrideProblem, preflight, runLive, type HealthProbe, type PreflightOpts, type LockOpts, type Runner } from '../tools/lib/perf-preflight.ts';
+import { NoEdgeError, NoGpuError, parseCdpGpuInfo, parseNvidiaSmiIdentity, resolveGpus, type GpuSourceDef } from '../tools/lib/machine-gpu.ts';
 import { machineInfo } from '../tools/perf-ab.ts';
 import { machineFingerprint } from '../tools/lib/perf-floor.ts';
 import {
-  CROWD_ALLOW_UPSTREAM_ENV, bridgeScriptArgs, crowdUpstreamError, discoverBridgeUpstream, isPrivateLanIPv4, judgeUpstream, listenerPidOf, parseUpstreamAllowlist, upstreamFromBridgeArgs, type UpstreamProbe,
+  CROWD_ALLOW_UPSTREAM_ENV, bridgeScriptArgs, crowdUpstreamError, discoverBridgeUpstream, isPrivateLanIPv4, judgeUpstream, listenersOf, parseUpstreamAllowlist, realUpstreamProbe, singleLoopbackListener, splitCmdline, upstreamFromBridgeArgs, type UpstreamProbe,
 } from '../tools/lib/crowd-upstream.ts';
 import { CrowdTargetError, __setCrowdUpstreamOptsForTests, assertLocalCrowdPage, assertLocalCrowdTarget } from '../tools/lib/crowd-spawn.ts';
 import type { PerfPage } from '../tools/lib/perf-scenario.ts';
 import { resolveBridgeConfig } from '../services/ws-tcp-bridge/src/bridgeUtil';
 import {
-  EXIT_NO_CDP, EXIT_PORT_BUSY, EXIT_START_FAILED, EXIT_UP, EXIT_USAGE, browserPidFrom, edgeArgs, main as edgeMain, parseEdgeArgs, profileWinPath, startEdge, stopEdge, type EdgeDeps, type EdgeOptions,
+  EXIT_NO_CDP, EXIT_PORT_BUSY, EXIT_START_FAILED, EXIT_UP, EXIT_USAGE, browserPidFrom, commandLineMismatch, edgeArgs, taskkillArgs, main as edgeMain, parseEdgeArgs, profileWinPath, startEdge, stopEdge, type EdgeDeps, type EdgeOptions, type EdgeRecord,
 } from '../tools/perf-edge.ts';
 
 const FIX = resolve(import.meta.dirname, 'fixtures/perf-lab-altpc');
@@ -251,6 +252,30 @@ describe('preflight in alt mode', () => {
     expect(exit1.errors.join('\n')).toMatch(/nvidia-smi\.exe exited 9/);
   });
 
+  it('F6: nvidia-smi gets its OWN per-call timeout (a cold start), not the generic check limit shared by three serial calls', async () => {
+    const seen: number[] = [];
+    const slow = (delayMs: number, base: Runner): Runner => async (cmd, args, to) => {
+      if (cmd === 'nvidia-smi.exe') { seen.push(to ?? -1); await new Promise((r) => setTimeout(r, delayMs)); }
+      return base(cmd, args, to);
+    };
+    // three cold calls of 400 ms each (1.2 s in all) under a 100 ms generic limit: still a clean reading
+    const a = altOpts({}, { timeoutMs: 100, gpuCallTimeoutMs: 2000 });
+    const ok = await preflight({ ...a, run: slow(400, a.run!) });
+    expect(ok.errors).toEqual([]);
+    expect(ok.facts.gpuBusyPct).toBe(4);
+    expect(seen).toEqual([2000, 2000, 2000]);
+    // the default per-call limit is the exported constant, not the generic 500 ms of this fixture
+    seen.length = 0;
+    const d = altOpts({}, { timeoutMs: 500 });
+    await preflight({ ...d, run: slow(0, d.run!) });
+    expect(seen).toEqual([GPU_CALL_TIMEOUT_MS, GPU_CALL_TIMEOUT_MS, GPU_CALL_TIMEOUT_MS]);
+    expect(GPU_CALL_TIMEOUT_MS).toBeGreaterThanOrEqual(10_000);
+    // still fail-closed: one call that outlives its own limit is an error, not a pass and not a skip
+    const b = altOpts({}, { timeoutMs: 100, gpuCallTimeoutMs: 100 });
+    const hung = await preflight({ ...b, run: slow(2000, b.run!) });
+    expect(hung.ok).toBe(false);
+    expect(hung.errors.join('\n')).toMatch(/GPU busy.*(timed out|nvidia-smi)/i);
+  });
   it('ports come from netstat.exe: a listener on 9345 or 3215 skips; unparsable or failed netstat is an error', async () => {
     const withEdge = `${NETSTAT}  TCP    127.0.0.1:9345         0.0.0.0:0              LISTENING       4242\r\n`;
     const busy = await preflight(altOpts({ netstat: withEdge }));
@@ -415,10 +440,10 @@ describe('the GPU part of the floor key', () => {
     expect(machineFingerprint({ host: 'Daniel-LivingRm', gpus: c.gpus, drivers: c.drivers, edge: CIM_MAIN.edge })).toBe(MAIN_PC_KEY);
   });
   it('ALT PC: CIM denied (it returns nothing) falls to the attached browser, then to nvidia-smi', async () => {
-    const viaCdp = await machineInfo(['--attach', 'http://127.0.0.1:9345'], { host: 'alt', cim: async () => ({ gpus: [], drivers: [], edge: null }), cdp: async (ep) => { expect(ep).toBe('http://127.0.0.1:9345'); return CDP; }, smi: async () => { throw new Error('should not be asked'); } });
+    const viaCdp = await machineInfo(['--attach', 'http://127.0.0.1:9345'], { host: 'alt', cim: async () => ({ gpus: [], drivers: [], edge: null }), browserVersion: async () => CIM_MAIN.edge, cdp: async (ep) => { expect(ep).toBe('http://127.0.0.1:9345'); return CDP; }, smi: async () => { throw new Error('should not be asked'); } });
     expect(viaCdp.gpuSource).toBe('cdp');
     expect(viaCdp.gpus).toEqual(['NVIDIA GeForce RTX 4080 SUPER', 'AMD Radeon(TM) Graphics']);
-    const viaSmi = await machineInfo([], { host: 'alt', cim: async () => { throw new Error('Access denied'); }, smi: async () => fx('nvidia-smi-identity.txt') });
+    const viaSmi = await machineInfo([], { host: 'alt', cim: async () => ({ gpus: [], drivers: [], edge: CIM_MAIN.edge }), smi: async () => fx('nvidia-smi-identity.txt') });
     expect(viaSmi.gpuSource).toBe('nvidia-smi');
     expect(viaSmi.gpus).toEqual(['NVIDIA GeForce RTX 4080 SUPER']);
     expect(viaSmi.fingerprint).not.toBe(viaCdp.fingerprint);
@@ -429,6 +454,34 @@ describe('the GPU part of the floor key', () => {
     await expect(p).rejects.toThrow(/cim: no real GPU named; cdp: no attached browser.*nvidia-smi: nvidia-smi\.exe exited 127/);
     // a software rasteriser in every source is the same refusal
     await expect(machineInfo(['--attach', 'http://127.0.0.1:9345'], { host: 'alt', cim: async () => ({ gpus: [], drivers: [], edge: null }), cdp: async () => ({ result: { gpu: { devices: [{ deviceString: 'Google SwiftShader', driverVersion: '5' }] } } }), smi: async () => '' })).rejects.toBeInstanceOf(NoGpuError);
+  });
+  it('FAIL LOUDLY: a CDP or nvidia-smi GPU without a driver version is not accepted (the key would not change on a driver update)', async () => {
+    const noDriver = { result: { gpu: { devices: [{ deviceString: 'NVIDIA GeForce RTX 4080 SUPER', driverVersion: '' }] } } };
+    expect(parseCdpGpuInfo(noDriver)).toEqual({ gpus: ['NVIDIA GeForce RTX 4080 SUPER'], drivers: [] });
+    const cim = async () => ({ gpus: [], drivers: [], edge: CIM_MAIN.edge });
+    const p = machineInfo(['--attach', 'http://127.0.0.1:9345'], { host: 'alt', cim, browserVersion: async () => CIM_MAIN.edge, cdp: async () => noDriver, smi: async () => 'NVIDIA GeForce RTX 4080 SUPER, \r\n' });
+    await expect(p).rejects.toBeInstanceOf(NoGpuError);
+    await expect(p).rejects.toThrow(/cdp: named NVIDIA GeForce RTX 4080 SUPER without a driver version.*nvidia-smi: named/);
+    // one GPU of two without a driver is also refused
+    const half = { result: { gpu: { devices: [{ deviceString: 'NVIDIA GeForce RTX 4080 SUPER', driverVersion: '32.0.16.1088' }, { deviceString: 'AMD Radeon(TM) Graphics', driverVersion: '' }] } } };
+    const viaSmi = await machineInfo(['--attach', 'http://127.0.0.1:9345'], { host: 'alt', cim, browserVersion: async () => CIM_MAIN.edge, cdp: async () => half, smi: async () => fx('nvidia-smi-identity.txt') });
+    expect(viaSmi.gpuSource, 'falls through to the source that has a driver').toBe('nvidia-smi');
+    // a CIM reading keeps the old rule: the main PC's key is not reinterpreted
+    const cimOnly = await machineInfo([], { host: 'h', cim: async () => ({ gpus: ['NVIDIA GeForce RTX 4080 SUPER'], drivers: [], edge: CIM_MAIN.edge }) });
+    expect(cimOnly.gpuSource).toBe('cim');
+  });
+  it('FAIL LOUDLY: no browser version -> NoEdgeError instead of an unknown-edge key (main PC key unchanged when it is found)', async () => {
+    // CIM gave the GPU but no Edge, and nothing is attached
+    await expect(machineInfo([], { host: 'h', cim: async () => ({ ...CIM_MAIN, edge: null }) })).rejects.toBeInstanceOf(NoEdgeError);
+    // the GPU came from nvidia-smi and nothing gave an Edge
+    const p = machineInfo([], { host: 'alt', cim: async () => ({ gpus: [], drivers: [], edge: null }), smi: async () => fx('nvidia-smi-identity.txt') });
+    await expect(p).rejects.toBeInstanceOf(NoEdgeError);
+    await expect(p).rejects.toThrow(/no attached browser.*no floor is written/);
+    // an attached browser that gives no version is the same refusal
+    await expect(machineInfo(['--attach', 'http://127.0.0.1:9345'], { host: 'alt', cim: async () => ({ ...CIM_MAIN, edge: null }), browserVersion: async () => null })).rejects.toBeInstanceOf(NoEdgeError);
+    // found: the key is the golden main-PC key
+    const m = await machineInfo(['--attach', 'http://127.0.0.1:9345'], { host: 'Daniel-LivingRm', cim: async () => ({ ...CIM_MAIN, edge: null }), browserVersion: async () => 'Edg/158.0.4370.61' });
+    expect(m.fingerprint).toBe(MAIN_PC_KEY);
   });
 });
 
@@ -463,11 +516,57 @@ describe('the bridge upstream, read from the bridge process', () => {
     expect(upstreamFromBridgeArgs([], { BRIDGE_TARGET: 'nonsense' }).host, 'a bridge that would not start has no upstream').toBeNull();
   });
   it('reads the real ss line and the real tsx-wrapped command line', () => {
-    expect(listenerPidOf(BRIDGE_SS, 9399)).toBe(26178);
-    expect(listenerPidOf(BRIDGE_SS, 9090)).toBeNull();
-    expect(listenerPidOf('', 9399)).toBeNull();
+    expect(listenersOf(BRIDGE_SS, 9399)).toEqual([{ addr: '127.0.0.1', pid: 26178 }]);
+    expect(listenersOf(BRIDGE_SS, 9090)).toEqual([]);
+    expect(listenersOf('', 9399)).toEqual([]);
+    expect(singleLoopbackListener(BRIDGE_SS, 9399)).toEqual({ pid: 26178 });
     expect(bridgeScriptArgs(BRIDGE_CMD)).toEqual(['9399', '192.168.1.50', '9000']);
     expect(bridgeScriptArgs(['node', 'server.js', '9399'])).toBeNull();
+  });
+  it('F4: only a lone loopback listener names the bridge: two pids, a wildcard bind, a hidden pid and no listener all refuse', () => {
+    const row = (addr: string, pid: number | null) => `LISTEN 0      511    ${addr}:9399 0.0.0.0:* ${pid === null ? '' : `users:(("node",pid=${pid},fd=32))`}`;
+    const err = (ss: string): string => { const r = singleLoopbackListener(ss, 9399); return 'error' in r ? r.error : `PID ${r.pid}`; };
+    expect(err([row('0.0.0.0', 5), row('127.0.0.1', 6)].join('\n'))).toMatch(/2 different processes.*5, 6/);
+    expect(err([row('127.0.0.1', 5), row('[::1]', 6)].join('\n'))).toMatch(/2 different processes/);
+    expect(err(row('0.0.0.0', 5))).toMatch(/bound to 0\.0\.0\.0, not loopback/);
+    expect(err(row('*', 5))).toMatch(/bound to \*, not loopback/);
+    expect(err(row('192.168.1.7', 5))).toMatch(/not loopback/);
+    expect(err(row('127.0.0.1', null))).toMatch(/shows no pid/);
+    expect(err('')).toMatch(/no process on this machine listens/);
+    expect(err([row('127.0.0.1', 5), row('[::1]', 5)].join('\n')), 'one pid on both loopback families is one process').toBe('PID 5');
+    // and discovery refuses through them
+    const probe = (ss: string): UpstreamProbe => ({ ss: () => ss, cmdline: () => BRIDGE_CMD, environ: () => ({}) });
+    expect(discoverBridgeUpstream('ws://127.0.0.1:9399', probe([row('0.0.0.0', 5), row('127.0.0.1', 6)].join('\n')))).toMatchObject({ host: null, source: expect.stringMatching(/2 different processes/) });
+    expect(discoverBridgeUpstream('ws://127.0.0.1:9399', probe(row('0.0.0.0', 5)))).toMatchObject({ host: null });
+  });
+  it('F4: only the repo\'s ws-tcp-bridge script counts, not another project\'s bridge.js', () => {
+    expect(bridgeScriptArgs(['node', '/srv/other/bridge.js', '9399', '8.8.8.8'])).toBeNull();
+    expect(bridgeScriptArgs(['node', 'bridge.js', '9399'])).toBeNull();
+    expect(bridgeScriptArgs(['node', 'services/ws-tcp-bridge/src/bridge.ts', '9399'])).toEqual(['9399']);
+    expect(bridgeScriptArgs(['node', '/opt/dw/services/ws-tcp-bridge/dist/bridge.js', '9399', '10.0.0.4'])).toEqual(['9399', '10.0.0.4']);
+    expect(bridgeScriptArgs(['node', 'C:\\dw\\services\\ws-tcp-bridge\\src\\bridge.ts', '1'])).toEqual(['1']);
+    expect(bridgeScriptArgs(['node', 'services/not-ws-tcp-bridge/bridge.js', '1'])).toBeNull();
+  });
+  it('F1: /proc cmdline keeps an interior empty argument (only the trailing NUL terminator is dropped), so the host is read from the same slot as resolveBridgeConfig', () => {
+    expect(splitCmdline('node\0services/ws-tcp-bridge/src/bridge.ts\x00\x008.8.8.8\x00')).toEqual(['node', 'services/ws-tcp-bridge/src/bridge.ts', '', '8.8.8.8']);
+    expect(splitCmdline('a\0b\0')).toEqual(['a', 'b']);
+    expect(splitCmdline('')).toEqual([]);
+    const cmd = splitCmdline('node\0services/ws-tcp-bridge/src/bridge.ts\x00\x008.8.8.8\x00');
+    const args = bridgeScriptArgs(cmd)!;
+    expect(args).toEqual(['', '8.8.8.8']);
+    const env = { BRIDGE_PORT: '9399' };
+    const real = resolveBridgeConfig(args, env);
+    expect(real.aceHost, 'the real resolver reads the host from argv[1]').toBe('8.8.8.8');
+    const mine = discoverBridgeUpstream('ws://127.0.0.1:9399', { ss: () => BRIDGE_SS, cmdline: () => cmd, environ: () => env });
+    expect(mine.host).toBe(real.aceHost);
+    expect(crowdUpstreamError('ws://127.0.0.1:9399', { env: { PERF_HOST: 'alt', [CROWD_ALLOW_UPSTREAM_ENV]: '192.168.1.50' }, probe: { ss: () => BRIDGE_SS, cmdline: () => cmd, environ: () => env }, log: () => undefined })).toMatch(/neither loopback nor a private-LAN/);
+  });
+  it('F1: the real /proc probe splits a live process the same way (an empty argument survives)', async () => {
+    const child = spawn(process.execPath, ['-e', 'setTimeout(()=>{},20000)', '', '8.8.8.8'], { stdio: 'ignore' });
+    try {
+      const got = realUpstreamProbe.cmdline(child.pid!);
+      expect(got?.slice(-3)).toEqual(['setTimeout(()=>{},20000)', '', '8.8.8.8']);
+    } finally { child.kill('SIGKILL'); }
   });
   const probeFor = (over: Partial<UpstreamProbe> = {}): UpstreamProbe => ({ ss: () => BRIDGE_SS, cmdline: () => BRIDGE_CMD, environ: () => ({}), ...over });
   it('discovers the upstream from the real fixtures, and says why it cannot when it cannot', () => {
@@ -492,6 +591,13 @@ describe('judging an upstream', () => {
   it('REFUSES a public address, a private one that is not listed, a hostname, IPv6 and an unknown upstream', () => {
     for (const h of ['8.8.8.8', '150.171.22.17', '203.0.113.9']) expect(judgeUpstream(up(h), ['192.168.1.50']), h).toMatchObject({ ok: false });
     expect(judgeUpstream(up('192.168.1.51'), ['192.168.1.50'])).toMatchObject({ ok: false, reason: expect.stringMatching(/does not list/) });
+    // F5: the allowlist is an exact match, never a prefix (192.168.1.1 does not admit 192.168.1.10 or .100)
+    for (const h of ['192.168.1.10', '192.168.1.100', '192.168.1.1']) {
+      const v = judgeUpstream(up(h), ['192.168.1.1']);
+      expect(v.ok, h).toBe(h === '192.168.1.1');
+    }
+    expect(judgeUpstream(up('192.168.1.10'), ['192.168.1.1'])).toMatchObject({ ok: false, reason: expect.stringMatching(/does not list/) });
+    expect(judgeUpstream(up('10.0.0.50'), ['10.0.0.5'])).toMatchObject({ ok: false });
     expect(judgeUpstream(up('192.168.1.50'), [])).toMatchObject({ ok: false });
     expect(judgeUpstream(up('ace.stage.example.com'), ['192.168.1.50'])).toMatchObject({ ok: false, reason: expect.stringMatching(/never resolved/) });
     expect(judgeUpstream(up('fd00::50'), ['192.168.1.50'])).toMatchObject({ ok: false });
@@ -581,10 +687,20 @@ const PROC_INFO = fxJson('cdp-process-info.json');
 function edgeOpts(over: Partial<EdgeOptions> = {}): EdgeOptions {
   return { machine: 'main', port: 9345, profile: 'dw-perf', profileRoot: 'C:\\Users\\x\\AppData\\Local\\Temp', edgeExe: '/mnt/c/Program Files (x86)/Microsoft/Edge/Application/msedge.exe', window: '1280,800', waitS: 6, dryRun: false, json: false, ...over };
 }
-interface FakeEdge { deps: EdgeDeps; launched: Array<{ exe: string; args: string[] }>; killedWin: number[]; logs: string[]; sleeps: number[]; closes: number }
+interface FakeEdge { records: Map<number, EdgeRecord>; commandLine: string; deps: EdgeDeps; launched: Array<{ exe: string; args: string[] }>; killedWin: number[]; logs: string[]; sleeps: number[]; closes: number }
 /** `upAtPoll`: the CDP poll (1-based, counted after the launch) from which the port answers (default 1; Infinity = never). `busy`: something answers before any launch. */
+const OWNED_PROFILE = 'C:\\Users\\x\\AppData\\Local\\Temp\\dw-perf';
+const OWNED_CL = `"C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe" --headless=new --remote-debugging-port=9345 --user-data-dir=${OWNED_PROFILE} --window-size=1280,800`;
+const OWNED_REC: EdgeRecord = { pid: 33444, port: 9345, profileWin: OWNED_PROFILE, launcherPid: 4242, startedAt: '2026-12-07T00:00:00Z' };
+/** A fake whose port-9345 Edge this tool started (a launch record, and a command line that matches it). */
+function ownedEdge(over: Partial<EdgeRecord> = {}, cl?: string): FakeEdge {
+  const f = fakeEdge();
+  f.records.set(9345, { ...OWNED_REC, ...over });
+  if (cl !== undefined) f.commandLine = cl;
+  return f;
+}
 function fakeEdge(o: { upAtPoll?: number; busy?: boolean; launcherExitsAfterPolls?: number; noRoot?: boolean; noExe?: boolean; pidFails?: boolean } = {}): FakeEdge {
-  const f: FakeEdge = { deps: undefined as unknown as EdgeDeps, launched: [], killedWin: [], logs: [], sleeps: [], closes: 0 };
+  const f: FakeEdge = { records: new Map(), commandLine: OWNED_CL, deps: undefined as unknown as EdgeDeps, launched: [], killedWin: [], logs: [], sleeps: [], closes: 0 };
   let polls = 0, started = false;
   f.deps = {
     launch: (exe, args) => { f.launched.push({ exe, args }); started = true; return { pid: 4242, kill: () => undefined, exited: () => o.launcherExitsAfterPolls !== undefined && polls >= o.launcherExitsAfterPolls }; },
@@ -595,6 +711,10 @@ function fakeEdge(o: { upAtPoll?: number; busy?: boolean; launcherExitsAfterPoll
       return polls >= (o.upAtPoll ?? 1);
     },
     browserPid: async () => { if (o.pidFails) throw new Error('boom'); return browserPidFrom(PROC_INFO); },
+    commandLine: async () => f.commandLine,
+    readRecord: (port) => f.records.get(port) ?? null,
+    writeRecord: (rec) => { f.records.set(rec.port, rec); },
+    removeRecord: (port) => { f.records.delete(port); },
     closeBrowser: async () => { f.closes++; },
     killWindowsPid: (pid) => { f.killedWin.push(pid); },
     defaultProfileRoot: () => (o.noRoot ? null : 'C:\\Users\\x\\AppData\\Local\\Temp'),
@@ -672,29 +792,81 @@ describe('the Edge launcher', () => {
     expect(f.launched).toEqual([]);
   });
 
-  it('stop: a quiet port is already stopped; a live one gets Browser.close first and no kill when that works', async () => {
+  it('start writes the launch record stop later proves ownership against (pid, port, profile)', async () => {
+    const f = fakeEdge({ upAtPoll: 2 });
+    expect((await startEdge(edgeOpts(), f.deps)).code).toBe(EXIT_UP);
+    expect(f.records.get(9345)).toMatchObject({ pid: 33444, port: 9345, profileWin: OWNED_PROFILE, launcherPid: 4242 });
+    const dead = fakeEdge({ upAtPoll: Infinity, launcherExitsAfterPolls: 2 });
+    await startEdge(edgeOpts(), dead.deps);
+    expect(dead.records.size, 'a launcher that died leaves no record').toBe(0);
+  });
+  it('stop: a quiet port is already stopped; an Edge it started gets Browser.close first and no kill when that works', async () => {
     const none = fakeEdge();
-    expect((await stopEdge(9345, none.deps)).message).toMatch(/already stopped/);
+    none.records.set(9345, OWNED_REC);
+    expect((await stopEdge(9345, 'dw-perf', none.deps)).message).toMatch(/already stopped/);
+    expect(none.records.size, 'a stale record is dropped').toBe(0);
     let alive = true;
-    const f = fakeEdge();
+    const f = ownedEdge();
     f.deps.answers = async () => alive;
     f.deps.closeBrowser = async () => { f.closes++; alive = false; };
-    const r = await stopEdge(9345, f.deps);
+    const r = await stopEdge(9345, 'dw-perf', f.deps);
     expect(r.code).toBe(EXIT_UP);
     expect(f.closes).toBe(1);
     expect(f.killedWin).toEqual([]);
+    expect(f.records.size).toBe(0);
   });
-  it('stop: when Browser.close does not stop it, the browser pid the port reported is ended, and a port that still answers is exit 3', async () => {
+  it('stop: when Browser.close does not stop a verified Edge, its browser pid is ended, and a port that still answers is exit 3', async () => {
     let alive = true;
-    const f = fakeEdge();
+    const f = ownedEdge();
     f.deps.answers = async () => alive;
     f.deps.killWindowsPid = (pid) => { f.killedWin.push(pid); alive = false; };
-    const r = await stopEdge(9345, f.deps);
+    const r = await stopEdge(9345, 'dw-perf', f.deps);
     expect(r.code).toBe(EXIT_UP);
     expect(f.killedWin).toEqual([33444]);
-    const stuck = fakeEdge();
+    const stuck = ownedEdge();
     stuck.deps.answers = async () => true;
-    expect((await stopEdge(9345, stuck.deps)).code).toBe(EXIT_NO_CDP);
+    expect((await stopEdge(9345, 'dw-perf', stuck.deps)).code).toBe(EXIT_NO_CDP);
+  });
+  it('F2 stop REFUSES an Edge it cannot prove it started: nothing is closed or killed', async () => {
+    const cases: Array<[string, FakeEdge, string?]> = [
+      ['no launch record', fakeEdge()],
+      ['a record for another port', ownedEdge({ port: 9400 })],
+      ['a record for another profile', ownedEdge({ profileWin: 'C:\\T\\somebody-else' })],
+      ['another browser pid than the record', ownedEdge({ pid: 11111 })],
+      ['a command line on another port', ownedEdge({}, OWNED_CL.replace('9345', '9346'))],
+      ['a command line with another profile', ownedEdge({}, OWNED_CL.replace('dw-perf', 'dw-owner'))],
+      ['a command line with no user-data-dir', ownedEdge({}, '"msedge.exe" --remote-debugging-port=9345')],
+      ['a port number that only starts like ours', ownedEdge({}, OWNED_CL.replace('9345', '93450'))],
+    ];
+    for (const [why, f] of cases) {
+      f.deps.answers = async () => true;
+      const r = await stopEdge(9345, 'dw-perf', f.deps);
+      expect(r.code, why).toBe(EXIT_PORT_BUSY);
+      expect(r.message, why).toMatch(/not provably the one perf-edge started.*nothing was closed or killed/);
+      expect(f.closes, why).toBe(0);
+      expect(f.killedWin, why).toEqual([]);
+    }
+    // the profile asked for must also be the recorded one
+    const f = ownedEdge();
+    f.deps.answers = async () => true;
+    expect((await stopEdge(9345, 'dw-other', f.deps)).code).toBe(EXIT_PORT_BUSY);
+    expect(f.closes).toBe(0);
+    // the browser's pid or command line cannot be read: refuse, do not guess
+    const blind = ownedEdge();
+    blind.deps.answers = async () => true;
+    blind.deps.commandLine = async () => { throw new Error('no commandLine'); };
+    expect((await stopEdge(9345, 'dw-perf', blind.deps)).code).toBe(EXIT_PORT_BUSY);
+    expect(blind.closes + blind.killedWin.length).toBe(0);
+  });
+  it('F2: the force-kill is for the one verified pid only: never taskkill /T', () => {
+    expect(taskkillArgs(33444)).toEqual(['/PID', '33444', '/F']);
+    expect(taskkillArgs(33444)).not.toContain('/T');
+  });
+  it('commandLineMismatch: matches port and profile exactly (quotes, case and a trailing backslash allowed)', () => {
+    expect(commandLineMismatch(OWNED_CL, 9345, OWNED_PROFILE)).toBeNull();
+    expect(commandLineMismatch(OWNED_CL.replace(`--user-data-dir=${OWNED_PROFILE}`, `--user-data-dir="${OWNED_PROFILE.toUpperCase()}\\"`), 9345, OWNED_PROFILE)).toBeNull();
+    expect(commandLineMismatch(OWNED_CL, 9346, OWNED_PROFILE)).toMatch(/no --remote-debugging-port=9346/);
+    expect(commandLineMismatch(OWNED_CL, 9345, 'C:\\other')).toMatch(/--user-data-dir is/);
   });
   it('main(): usage errors exit 64, start prints PID= (or one JSON line), stop validates its port', async () => {
     const lines: string[] = [];
@@ -706,6 +878,7 @@ describe('the Edge launcher', () => {
     const json: string[] = [];
     await edgeMain(['--machine', 'main', '--profile-root', 'C:\\T', '--json'], fakeEdge().deps, (l) => json.push(l));
     expect(JSON.parse(json[0]!)).toMatchObject({ pid: 33444, endpoint: 'http://127.0.0.1:9345', machine: 'main', profile: 'C:\\T\\dw-perf' });
-    expect(await edgeMain(['stop'], fakeEdge().deps, () => undefined)).toBe(EXIT_UP);
+    expect(await edgeMain(['stop', '--profile', 'bad name'], fakeEdge().deps, () => undefined)).toBe(EXIT_USAGE);
+    expect(await edgeMain(['stop'], fakeEdge().deps, () => undefined), 'a quiet port with no record is already stopped').toBe(EXIT_UP);
   });
 });

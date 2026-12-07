@@ -17,10 +17,19 @@ import { realGpuNames } from './perf-floor.ts';
 export interface GpuReading { gpus: string[]; drivers: string[] }
 export type GpuSource = 'cim' | 'cdp' | 'nvidia-smi';
 export interface GpuResolved extends GpuReading { source: GpuSource }
-export interface GpuSourceDef { name: GpuSource; read: () => Promise<GpuReading | null> }
+export interface GpuSourceDef {
+  name: GpuSource;
+  read: () => Promise<GpuReading | null>;
+  /** Accept the reading only when every GPU it names has a driver version (the cdp and nvidia-smi sources: a key without a driver would not change on a driver update). */
+  requireDrivers?: boolean;
+}
 
 export class NoGpuError extends Error {
   constructor(message: string) { super(message); this.name = 'NoGpuError'; }
+}
+/** No browser version for the floor key: `unknown-edge` would not change on a browser update, so the key is refused instead. */
+export class NoEdgeError extends Error {
+  constructor(message: string) { super(message); this.name = 'NoEdgeError'; }
 }
 
 const SOFTWARE_RE = /swiftshader|llvmpipe|softpipe|software/i;
@@ -71,6 +80,7 @@ export async function resolveGpus(sources: readonly GpuSourceDef[], log: (line: 
   for (const s of sources) {
     try {
       const r = await s.read();
+      if (r && r.gpus.length > 0 && s.requireDrivers && r.drivers.length < r.gpus.length) { notes.push(`${s.name}: named ${r.gpus.join(', ')} without a driver version for each`); continue; }
       if (r && r.gpus.length > 0) { log(`gpu fingerprint source: ${s.name} (${r.gpus.join(', ')}; driver ${r.drivers.join(', ') || '?'})`); return { ...r, source: s.name }; }
       notes.push(`${s.name}: no real GPU named`);
     } catch (e) { notes.push(`${s.name}: ${(e as Error).message}`); }

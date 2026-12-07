@@ -33,7 +33,7 @@ import {
   type AbConfig, type AbDeps, type AaStore, type ScreenDeps, type SessionRunner,
 } from './lib/perf-ab-lib.ts';
 import { defaultRun, idleOverrideProblem } from './lib/perf-preflight.ts';
-import { NoGpuError, cdpSystemInfo, parseCdpGpuInfo, parseNvidiaSmiIdentity, resolveGpus, type GpuSource, type GpuSourceDef } from './lib/machine-gpu.ts';
+import { NoEdgeError, NoGpuError, cdpSystemInfo, parseCdpGpuInfo, parseNvidiaSmiIdentity, resolveGpus, type GpuSource, type GpuSourceDef } from './lib/machine-gpu.ts';
 import { MIN_SESSIONS_PER_ARM } from './lib/perf-stats.ts';
 import { listScenarioNames, loadScenario, loadSet, readSets, type PerfScenario } from './lib/perf-scenario.ts';
 
@@ -191,7 +191,7 @@ export function attachEndpoint(argv: string[], env: NodeJS.ProcessEnv = process.
  * The GPU comes from CIM first (the main PC's key stays what it was), then the attached browser's CDP SystemInfo.getInfo, then nvidia-smi.exe; with none of them
  * it throws NoGpuError instead of writing `unknown-gpu` into a floor key (lib/machine-gpu.ts). `sources` replaces the live ones (a test passes fakes).
  */
-export async function machineInfo(argv: string[], deps: { cim?: () => Promise<MachineQuery>; cdp?: (endpoint: string) => Promise<unknown>; smi?: () => Promise<string>; host?: string; log?: (line: string) => void } = {}): Promise<{ host: string; gpus: string[]; drivers: string[]; edge: string; fingerprint: string; gpuSource: GpuSource }> {
+export async function machineInfo(argv: string[], deps: { cim?: () => Promise<MachineQuery>; cdp?: (endpoint: string) => Promise<unknown>; smi?: () => Promise<string>; browserVersion?: (endpoint: string) => Promise<string | null>; host?: string; log?: (line: string) => void } = {}): Promise<{ host: string; gpus: string[]; drivers: string[]; edge: string; fingerprint: string; gpuSource: GpuSource }> {
   const cim = deps.cim ?? (async (): Promise<MachineQuery> => {
     const r = await defaultRun('powershell.exe', ['-NoProfile', '-Command', MACHINE_PS], 20_000);
     return r.code === 0 ? parseMachineQuery(r.stdout) : { gpus: [], drivers: [], edge: null };
@@ -202,8 +202,10 @@ export async function machineInfo(argv: string[], deps: { cim?: () => Promise<Ma
   const endpoint = attachEndpoint(argv);
   if (endpoint) {
     try {
-      const j = (await (await fetch(new URL('/json/version', endpoint), { signal: AbortSignal.timeout(3000) })).json()) as { Browser?: string };
-      if (j.Browser) q.edge = j.Browser;
+      const v = deps.browserVersion
+        ? await deps.browserVersion(endpoint)
+        : ((await (await fetch(new URL('/json/version', endpoint), { signal: AbortSignal.timeout(3000) })).json()) as { Browser?: string }).Browser ?? null;
+      if (v) q.edge = v;
     } catch { /* keep the installed version */ }
   }
   const cdp = deps.cdp ?? ((ep: string) => cdpSystemInfo(ep));
@@ -214,12 +216,13 @@ export async function machineInfo(argv: string[], deps: { cim?: () => Promise<Ma
   });
   const sources: GpuSourceDef[] = [
     { name: 'cim', read: async () => { if (cimNote) throw new Error(cimNote); return { gpus: q.gpus, drivers: q.drivers }; } },
-    { name: 'cdp', read: async () => { if (!endpoint) throw new Error('no attached browser (--attach / AC_ATTACH) to ask'); return parseCdpGpuInfo(await cdp(endpoint)); } },
-    { name: 'nvidia-smi', read: async () => parseNvidiaSmiIdentity(await smi()) },
+    { name: 'cdp', requireDrivers: true, read: async () => { if (!endpoint) throw new Error('no attached browser (--attach / AC_ATTACH) to ask'); return parseCdpGpuInfo(await cdp(endpoint)); } },
+    { name: 'nvidia-smi', requireDrivers: true, read: async () => parseNvidiaSmiIdentity(await smi()) },
   ];
   const gpu = await resolveGpus(sources, deps.log);
   const host = deps.host ?? hostname();
-  const edge = q.edge ?? 'unknown-edge';
+  if (!q.edge) throw new NoEdgeError(`no browser version could be read for the floor key (the installed msedge.exe through powershell${endpoint ? ` and the attached browser at ${endpoint}` : ', and no attached browser (--attach / AC_ATTACH)'} gave none). A key with an unknown browser would not change on a browser update, so no floor is written`);
+  const edge = q.edge;
   return { host, gpus: gpu.gpus, drivers: gpu.drivers, edge, fingerprint: machineFingerprint({ host, gpus: gpu.gpus, drivers: gpu.drivers, edge }), gpuSource: gpu.source };
 }
 
@@ -344,7 +347,7 @@ export async function main(argv: string[]): Promise<number> {
   const dir = join(o.runsDir, o.label);
   let m: Awaited<ReturnType<typeof machineInfo>>;
   try { m = await machineInfo(argv, { log }); } catch (e) {
-    if (e instanceof NoGpuError) { log(`[perf-ab] ${e.message}`); return 2; }
+    if (e instanceof NoGpuError || e instanceof NoEdgeError) { log(`[perf-ab] ${e.message}`); return 2; }
     throw e;
   }
   log(`[perf-ab] machine ${m.fingerprint} (${m.host}; ${m.gpus.join(', ')}; driver ${m.drivers.join(', ') || '?'}; Edge ${m.edge}; GPU from ${m.gpuSource})`);
