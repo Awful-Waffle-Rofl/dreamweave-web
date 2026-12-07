@@ -39,6 +39,7 @@ import type { CellStruct } from '@ac/dat-parser/file-types/Environment.js';
 import type { Frame } from '@ac/dat-parser/file-types/Frame.js';
 import type { SetupModel } from '@ac/dat-parser/file-types/SetupModel.js';
 import { STATIC_SCRIPT_KEY } from '../packages/renderer/src/world/StaticScriptDriver.js';
+import { emitterParentNode } from '../packages/renderer/src/effects/PhysicsScriptPlayer.js';
 import { STATIC_ANIM_KEY } from '../packages/renderer/src/world/StaticAnimationDriver.js';
 import { objectUnloadRadius, landblockDetailReduction, RETAIL_FULL_DETAIL_RADIUS, objectRingRadius } from '../packages/renderer/src/world/LandscapeDrawDistance.js';
 import { collectWalkableCells } from '../packages/renderer/src/world/buildingCells.js';
@@ -113,6 +114,8 @@ interface HarnessOpts {
   defaultScripts?: Record<number, number>;
   /** Setup id → its DefaultAnimation (SWEEP1006B). */
   defaultAnims?: Record<number, number>;
+  /** Setup ids whose one part rests this many metres above the object origin (Resting placement 0x65). */
+  partRise?: Record<number, number>;
   /** Scenery entries' object ids (default two pooled 0x01000077 GfxObjs). */
   sceneryIds?: readonly number[];
   /** Extra deps (RELEASE.dat-streaming: blockData / trackMisses). */
@@ -156,7 +159,7 @@ function makeStreamer(opts: HarnessOpts = {}) {
     setupModels: {
       createSetupMesh: () => new THREE.Group(),
       loadSetupModel: (id) => (opts.defaultScripts?.[id] || opts.defaultAnims?.[id]
-        ? ({ defaultScript: opts.defaultScripts?.[id] ?? 0, defaultAnimation: opts.defaultAnims?.[id] ?? 0 } as unknown as SetupModel) : null),
+        ? ({ defaultScript: opts.defaultScripts?.[id] ?? 0, defaultAnimation: opts.defaultAnims?.[id] ?? 0, parts: [0x01000001], placementFrames: new Map([[0x65, { frames: [{ origin: { x: 0, y: 0, z: opts.partRise?.[id] ?? 0 }, orientation: { w: 1, x: 0, y: 0, z: 0 } }] }]]), defaultScale: [], parentIndex: [] } as unknown as SetupModel) : null),
     },
     staticScripts: { attach: (o) => { attached.push(o); }, detach: (o) => { detached.push(o); } },
     // A pivot-centred model (vertices from −1 to +1 in height): it must still
@@ -497,6 +500,15 @@ describe('VISUAL.dat-static-default-scripts — landblock statics carry their Se
     expect(h.scene.has(lamp)).toBe(true);
   });
 
+  it('BUG.chandelier-flames-detached: a batched static whose part rests above its origin hands its emitter that part, not the bare anchor', () => {
+    const h = makeStreamer({ stabIds: [POOLED_TORCH], pooledIds: [POOLED_TORCH], defaultScripts: { [POOLED_TORCH]: 0x3300000b }, partRise: { [POOLED_TORCH]: 1.77 } });
+    h.streamer.loadNow(0x20, 0x30);
+    const [anchor] = h.attached.filter(o => o.userData[STATIC_SCRIPT_KEY]);
+    const part = emitterParentNode(anchor, 0); // what PhysicsScriptPlayer rides for a CreateParticle hook on part 0
+    expect(part).not.toBe(anchor);
+    expect(part.getWorldPosition(new THREE.Vector3()).toArray()).toEqual([0x20 * 192 + 20, 5 + 1.77, 0x30 * 192 + 30].map(v => expect.closeTo(v, 5)));
+  });
+
   it('statics without a DefaultScript get no anchor; unloading the block detaches every tree it attached', () => {
     const h = makeStreamer({ stabIds: [POOLED_TORCH, FALLBACK_LAMP], pooledIds: [POOLED_TORCH], defaultScripts: { [FALLBACK_LAMP]: 0x330006f8 } });
     h.streamer.loadNow(0x20, 0x30);
@@ -525,6 +537,17 @@ describe('SOUND.scenery-default-scripts — landscape scenery plays its Setup De
     expect(h.scene.has(anchors[0])).toBe(true);
     // All three stay instanced (no DefaultAnimation).
     expect(h.pools.scenery.entries.get((0x20 << 8) | 0x30)).toHaveLength(3);
+  });
+
+  it('BUG.chandelier-flames-detached: an instanced scenery anchor rides its part placement too', () => {
+    const h = makeStreamer({ scenery: true, sceneryIds: [FLAME, 0x01000077], defaultScripts: { [FLAME]: 0x330001aa }, partRise: { [FLAME]: 0.8 } });
+    h.streamer.loadNow(0x20, 0x30);
+    const [anchor] = h.attached.filter(o => o.name.startsWith('scenery_script_'));
+    anchor.updateMatrixWorld(true);
+    const part = emitterParentNode(anchor, 0);
+    expect(part).not.toBe(anchor);
+    // A scaled placement scales its parts' frames with it, as the per-object mesh's group does.
+    expect(part.getWorldPosition(new THREE.Vector3()).y).toBeCloseTo(anchor.position.y + 0.8 * anchor.scale.y, 5);
   });
 
   it('animated scenery carries its DefaultScript on its own mesh; scenery without one gets no anchor; unload detaches', () => {
