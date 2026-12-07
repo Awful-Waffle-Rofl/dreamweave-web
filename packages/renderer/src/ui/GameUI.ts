@@ -11649,6 +11649,14 @@ export class GameUI {
   private hudScaleFactor(): number {
     return Math.min(1, window.innerWidth / 800, window.innerHeight / 600);
   }
+  /**
+   * Mount a screen-space overlay inside the HUD container (so floating panels, which stack inside it, draw over the overlay).
+   * Its coordinate space is the container's: the viewport divided by the HUD scale (hudViewWidth/hudViewHeight).
+   */
+  mountHudOverlay(el: HTMLElement): void { this.hudContainer.appendChild(el); }
+  /** The HUD container's size in its own (design) px: the viewport at scale 1, smaller viewports are scaled up to fit. */
+  get hudViewWidth(): number { return window.innerWidth / this.hudScaleFactor(); }
+  get hudViewHeight(): number { return window.innerHeight / this.hudScaleFactor(); }
   /** The HUD container's logical width in design px (= viewport px at scale 1). */
 /** VISUAL.screen-edge-bevel — the 3D view's resize-bar frame (0x2100000f:0x10000037 children 0x100006ca..0x100006d1). */
   private viewportFrameHandle: LayoutHandle | null = null;

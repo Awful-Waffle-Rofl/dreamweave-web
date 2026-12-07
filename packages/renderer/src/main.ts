@@ -21945,7 +21945,7 @@ async function main() {
   // beam's place follow the camera) under the quest markers' gate. Hidden while the viewer is indoors; no pins draws nothing.
   const pinBeams = new PinBeamOverlay(sceneManager.scene);
   // The quest pin's screen-space direction marker (shows through walls; Options > UI Options toggle).
-  const questDirMarker = new QuestDirectionMarker();
+  const questDirMarker = new QuestDirectionMarker(document, (el) => gameUI.mountHudOverlay(el));
   {
     // Compile the additive beam and mapped sprite programs with the other warmed ones, not mid-frame at the first pin.
     if (isDreamWeave()) {
@@ -23373,7 +23373,7 @@ async function main() {
     }
     updateVividTargetIndicator();
     // After the camera update and the render, so the marker does not trail the canvas by a frame.
-    questDirectionPlace(questDirMarker, sceneManager.camera, window.innerWidth, window.innerHeight);
+    questDirectionPlace(questDirMarker, sceneManager.camera, gameUI.hudViewWidth, gameUI.hudViewHeight);
   }
 
   // DreamWeave perf W0 (dreamweave/perf/WarmCensus.ts): debug-only, off unless ?warmcensus=1. Before the first frame so no compile is missed.

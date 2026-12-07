@@ -116,10 +116,11 @@ export const ZLayer = {
   HUD_CONTENT: 500,
 
   /**
-   * The quest direction marker (screen-space arrow/diamond toward the tracked quest pin): above the HUD (its edge arrows must not hide under chat,
-   * the toolbar or the radar) and below every floating panel (PANEL_BASE). It takes no pointer events.
+   * The quest direction marker (screen-space arrow/diamond toward the tracked quest pin). Mounted INSIDE the HUD container (#game-hud),
+   * where floating panels also stack: above the HUD bars (toolbar 901, bottom bars 950, combat bar 960) so edge arrows are not hidden
+   * under them, and below PANEL_BASE (1000) so open windows (inventory, character, spellbook) draw over it. No pointer events.
    */
-  QUEST_DIRECTION: 600,
+  QUEST_DIRECTION: 980,
 
   /**
    * Bottom-right toolbar (combat mode + panel toggles + shortcut slots).

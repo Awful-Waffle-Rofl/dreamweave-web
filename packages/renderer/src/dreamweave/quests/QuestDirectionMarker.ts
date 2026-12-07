@@ -42,7 +42,11 @@ export class QuestDirectionMarker {
   private readonly view = new THREE.Vector3();
   private readonly out: QuestDirectionPlacement = makePlacement();
 
-  constructor(private readonly doc: Document | null = typeof document === 'undefined' ? null : document) {}
+  /** `mount` puts the root where it should live (main.ts: inside GameUI's HUD container, so windows cover it); default is document.body. */
+  constructor(
+    private readonly doc: Document | null = typeof document === 'undefined' ? null : document,
+    private readonly mount: ((el: HTMLElement) => void) | null = null,
+  ) {}
 
   /** True while the marker is on screen (tests). */
   get visible(): boolean { return this.shown; }
@@ -88,7 +92,7 @@ export class QuestDirectionMarker {
     if (!d || !d.body) return false;
     const root = d.createElement('div');
     root.id = QUEST_DIRECTION_ROOT_ID;
-    root.style.cssText = `position:fixed;left:0;top:0;width:0;height:0;pointer-events:none;z-index:${zLayer(ZLayer.QUEST_DIRECTION)};display:none;`
+    root.style.cssText = `position:absolute;left:0;top:0;width:0;height:0;pointer-events:none;z-index:${zLayer(ZLayer.QUEST_DIRECTION)};display:none;`
       + `opacity:${OPACITY};will-change:transform;user-select:none;`;
     const mk = (path: string): SVGSVGElement => {
       const s = d.createElementNS(SVG_NS, 'svg');
@@ -112,7 +116,7 @@ export class QuestDirectionMarker {
     this.text.style.cssText = `position:absolute;left:-40px;top:${MARKER_PX / 2 + 1}px;width:80px;text-align:center;`
       + `font:600 11px/1.1 sans-serif;color:${QUEST_PIN_COLOR};text-shadow:0 0 2px ${OUTLINE},0 0 2px ${OUTLINE},1px 1px 1px ${OUTLINE};pointer-events:none;`;
     root.appendChild(this.text);
-    d.body.appendChild(root);
+    if (this.mount) this.mount(root); else d.body.appendChild(root);
     this.root = root;
     return true;
   }

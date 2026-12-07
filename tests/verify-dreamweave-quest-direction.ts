@@ -198,12 +198,16 @@ describe('QuestDirectionMarker', () => {
     go(m, false, pinAt(), { x: 0, y: 0, z: 0 }, cameraAt(0, 0, 0));
     expect(m.element).toBeNull();
   });
-  it('sits on its registry tier: above the HUD, below the floating panels', () => {
-    const m = new QuestDirectionMarker(win.document);
+  it('sits on its registry tier: above the HUD bars, below the floating panels, mounted where the caller says', () => {
+    const host = win.document.createElement('div');
+    const m = new QuestDirectionMarker(win.document, (el) => { host.appendChild(el); });
     const pin = pinAt(); const v = viewerNear(pin, 0, 50);
     go(m, true, pin, v, cameraAt(v.x, v.y + 1.5, v.z));
+    expect(m.element!.parentElement).toBe(host);
     expect(m.element!.style.zIndex).toBe(zLayer(ZLayer.QUEST_DIRECTION));
-    expect(ZLayer.QUEST_DIRECTION).toBeGreaterThan(ZLayer.HUD_CONTENT);
+    expect(ZLayer.QUEST_DIRECTION).toBeGreaterThan(ZLayer.HUD_COMBAT_BAR);
+    expect(ZLayer.QUEST_DIRECTION).toBeGreaterThan(ZLayer.HUD_BOTTOM_BAR);
+    expect(ZLayer.QUEST_DIRECTION).toBeGreaterThan(ZLayer.HUD_TOOLBAR);
     expect(ZLayer.QUEST_DIRECTION).toBeLessThan(ZLayer.PANEL_BASE);
   });
   it('place uses the camera passed at call time (a camera that moved after setTarget is honoured)', () => {
