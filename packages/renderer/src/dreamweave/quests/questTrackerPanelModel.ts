@@ -17,9 +17,9 @@ export const TRACKER_UNMARK_STEP_TEXT = 'Unmark';
 export const TRACKER_SKIP_STEP_TEXT = 'Skip';
 export const TRACKER_UNSKIP_STEP_TEXT = 'Unskip';
 
-/** A guided optional step the player skipped: marked, and not done. */
-export function isSkippedGuided(r: Pick<TrackerRowView, 'guided' | 'marked' | 'mark'>): boolean {
-  return r.guided && r.marked && r.mark !== 'done';
+/** A guided optional step that is skipped: the player skipped it (marked, not done), or it was passed over (a later step is done or current, or the quest is complete). */
+export function isSkippedGuided(r: Pick<TrackerRowView, 'skipped'>): boolean {
+  return r.skipped;
 }
 
 export type TrackerMode = 'disabled' | 'empty' | 'quest';
@@ -41,6 +41,8 @@ export interface TrackerRowView {
   earnsStamp: boolean;
   /** A guided optional step: its button reads Skip / Unskip, and a marked one is skipped, not done (never on a hidden step). */
   guided: boolean;
+  /** A guided step that is skipped or passed over: struck gray, the strip's skipped state, never offered Skip. Derived in buildTrackerView. */
+  skipped: boolean;
 }
 
 export interface TrackerView {
@@ -165,7 +167,16 @@ export function buildTrackerView(state: TrackerState | null, disabled: boolean, 
       marked: mark !== 'hidden' && s.marked,
       earnsStamp: mark !== 'hidden' && s.earnsStamp,
       guided: mark !== 'hidden' && s.guided,
+      skipped: false,
     };
+  });
+  // A guided step the quest moved past without the player skipping it (a later step is done or current) is passed over: it reads skipped and offers nothing.
+  rows.forEach((r, i) => {
+    if (!r.guided) return;
+    if (r.mark === 'done') return;
+    const passed = !r.marked && r.mark === 'todo' && (q.complete || rows.slice(i + 1).some((x) => x.mark === 'done' || x.mark === 'current'));
+    r.skipped = r.marked || passed;
+    if (passed) r.markable = false;
   });
   return {
     mode: 'quest', title: q.title, questId: q.questId, exclusive: q.exclusive, complete: q.complete, guideMissing: q.guideMissing, manualFinish: q.manualFinish && !q.complete,

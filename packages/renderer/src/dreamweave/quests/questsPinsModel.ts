@@ -150,12 +150,13 @@ export function buildStepsView(view: Pick<TrackerView, 'rows' | 'complete'>, exp
   const rows = view.rows;
   const total = rows.length;
   let cur = rows.findIndex((r) => r.mark === 'current');
-  if (cur < 0 && !view.complete) cur = rows.findIndex((r) => r.mark === 'todo' && !isSkippedGuided(r));
+  if (cur < 0 && !view.complete) cur = rows.findIndex((r) => r.mark === 'todo' && !r.guided);
   const done = rows.filter((r) => r.mark === 'done').length;
   const segments: SegmentState[] = rows.map((r, i) => {
     if (r.mark === 'done') return 'done';
     if (isSkippedGuided(r)) return 'skipped';
     if (r.mark === 'current' || i === cur) return 'current';
+    if (r.guided && r.mark !== 'hidden') return 'optional'; // a guided step is skipped only when the row says so (above), so the strip and the list agree
     if (r.optional && r.mark !== 'hidden') return cur < 0 || i < cur ? 'skipped' : 'optional';
     return 'ahead';
   });

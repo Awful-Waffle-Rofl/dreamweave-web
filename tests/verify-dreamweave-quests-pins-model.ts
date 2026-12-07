@@ -104,6 +104,23 @@ describe('steps: compact and expanded', () => {
     const f = buildStepsView(view({ currentStep: 255 }, [step({ state: 'todo', optional: true, guided: true, marked: true }), step({ state: 'todo', text: 'next' })]), false);
     expect([f.currentIndex, f.segments]).toEqual([1, ['skipped', 'current']]);
   });
+  it('a passed-over guided step (todo, unmarked, a later step done or current) is skipped; the fallback never picks an unmarked guided step; one ahead of current stays dashed optional', () => {
+    const g = (over: Partial<TrackerStep> = {}) => step({ state: 'todo', optional: true, guided: true, markable: true, ...over });
+    const passed = view({ currentStep: 255 }, [g(), step({ state: 'done' }), step({ state: 'todo' })]);
+    expect(passed.rows.map((r) => [r.skipped, r.markable])).toEqual([[true, false], [false, false], [false, false]]);
+    const s = buildStepsView(passed, false);
+    expect([s.currentIndex, s.segments, s.skipped]).toEqual([2, ['skipped', 'done', 'current'], 1]);
+    expect(s.segmentViews[0]!.title).toBe('Step 1: optional, skipped');
+    // F1: nothing done after it and no server current: the guided todo is not the current step.
+    const f = buildStepsView(view({ currentStep: 255 }, [step({ state: 'done' }), g(), step({ state: 'todo' })]), false);
+    expect([f.currentIndex, f.segments[1]]).toEqual([2, 'optional']);
+    // Ahead of the current step: not skipped, dashed, still Markable.
+    const ahead = view({}, [step({ state: 'current' }), g()]);
+    expect(ahead.rows[1]).toMatchObject({ skipped: false, markable: true });
+    expect(buildStepsView(ahead, false).segmentViews[1]).toMatchObject({ state: 'optional', optional: true });
+    // A complete quest passes over every undone guided step.
+    expect(view({ complete: true, currentStep: 255 }, [g(), step({ state: 'done' })]).rows[0]!.skipped).toBe(true);
+  });
   it('an old server (no Guided) is unchanged: a marked non-guided step is done and a guided title is the plain optional one', () => {
     expect(segmentTitle('optional', 2, { optional: true })).toBe('Step 2: optional, ahead');
     const s = buildStepsView(view({}, [step({ state: 'done', optional: true, marked: true }), step({ state: 'current' })]), false);

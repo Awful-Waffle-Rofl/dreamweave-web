@@ -230,6 +230,23 @@ describe('Quests & Pins window DOM', () => {
     expect([...rows[1].querySelectorAll('.dwqp-tag')].map((t) => t.textContent)).toEqual(['optional', 'skipped']);
     expect([...rows[2].querySelectorAll('button')].map((b) => b.textContent)).toEqual(['Mark done']); // non-guided optional: today's behaviour
   });
+  it('a passed-over guided step is struck gray with a skipped tag and no button; a guided step ahead of current offers Skip only if Markable', async () => {
+    const { panel, root } = await make();
+    panel.update(0, 1, 0, () => questView({ currentStep: 2 }, [
+      step({ state: 'todo', text: 'p', optional: true, guided: true, markable: true }),
+      step({ state: 'done', text: 'd' }),
+      step({ state: 'current', text: 'c' }),
+      step({ state: 'todo', text: 'a1', optional: true, guided: true, markable: true }),
+      step({ state: 'todo', text: 'a2', optional: true, guided: true }),
+    ]));
+    const rows = [...root()!.querySelectorAll('.dwqp-step')];
+    expect(rows[0].classList.contains('dwqp-skipped')).toBe(true);
+    expect([...rows[0].querySelectorAll('.dwqp-tag')].map((t) => t.textContent)).toEqual(['optional', 'skipped']);
+    expect(rows[0].querySelectorAll('button').length).toBe(0);
+    expect([...rows[3].querySelectorAll('button')].map((b) => b.textContent)).toEqual(['Skip']);
+    expect(rows[3].classList.contains('dwqp-skipped')).toBe(false);
+    expect(rows[4].querySelectorAll('button').length).toBe(0);
+  });
   it('a Mark done click sends once with the step index and quest id, holds every step control disabled until the next update', async () => {
     const { panel, root, stepCalls } = await make();
     const view = () => questView({}, [step({ state: 'done', marked: true }), step({ state: 'current', markable: true }), step({ state: 'todo', markable: true })]);
