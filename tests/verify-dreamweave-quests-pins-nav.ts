@@ -56,7 +56,7 @@ async function make() {
   const feed = (payload: Uint8Array) => session.onConnectionEvent({ type: 'message', data: { type: 'direct', opcode: NAV_ROUTE, payload } });
   let now = 0;
   const directions = new QuestDirections({
-    nav: () => session.store.state, start: () => { session.feed.startNav(0); }, stop: () => { session.feed.stopNav(); }, now: () => now,
+    nav: () => session.store.state, start: () => session.feed.startNav(0), stop: () => { session.feed.stopNav(); }, now: () => now,
   });
   const nav = { state: () => session.store.state, version: () => session.store.version };
   const panel = new QuestsPinsPanel(doc, doc.body, qpDeps({ loadUi: () => ({ ...DEFAULT_QP_UI }), nav, directions }));
@@ -319,19 +319,21 @@ describe('Quests window: Directions on the step that has the quest pin', () => {
     expect((qroot().querySelector('.dwqp-dir') as HTMLElement).getAttribute('aria-pressed')).toBe('false');
   });
   it('under a later current step the labels take that step\'s number (3a, 3b ...), in the expanded list too', async () => {
-    const { panel, session, qroot } = await make();
+    const { panel, session, qroot, directions } = await make();
     const three = (): QuestsPinsInput => ({
       tracker: buildTrackerView({ quest: { ...quest(), currentStep: 2 }, steps: [{ ...tstep(), state: 'done' }, { ...tstep(), state: 'done' }, tstep()], pin: { ...BEAM }, serverNowUnix: 1000, skewSec: 0 }, false, 0),
       pins: { rows: pinsPanelRows([], true, { x: 0, y: 0, z: 0 }, false), enabled: true },
     });
     session.store.apply(questRoute(0));
+    directions.sync('Mite_Maze', 2); // the pin watch's per-frame call: it adopts the route held for the tracked step
     panel.update(1, 1, 1, three);
     expect([...qroot().querySelectorAll('.dwqp-leg-n')].map((e) => e.textContent)).toEqual(['3a', '3b', '3c']);
     expect(qroot().querySelectorAll('.dwqp-dir')).toHaveLength(1); // only the current step has a pin
   });
   it('labels reach the DOM as text only', async () => {
-    const { redraw, qroot, session } = await make();
+    const { redraw, qroot, session, directions } = await make();
     redraw();
+    directions.toggle('Mite_Maze', 0);
     session.store.apply({ kind: 'snapshot', indicator: 0, current: 0, nowUnix: 0, reason: 0,
       steps: [{ kind: 0, flags: 1, cell: 0, x: 0, y: 0, z: 0, realm: 0, distance: 0, toCell: 0, toX: 0, toY: 0, toZ: 0, label: '<img src=x onerror=alert(1)>' }] } as never);
     redraw();
@@ -346,5 +348,31 @@ describe('Quests window: Directions on the step that has the quest pin', () => {
     session.store.apply(questRoute(1));
     redraw();
     expect(doc.activeElement).toBe(qroot().querySelector('.dwqp-dir'));
+  });
+});
+
+describe('Quests window: sub-steps belong to a live Directions request', () => {
+  it('a quest route held with no Directions request behind it draws no legs (it cannot sit there ownerless); a no-route note still shows', async () => {
+    const { redraw, qroot, session, directions } = await make();
+    session.store.apply(questRoute(1));
+    redraw();
+    expect(directions.active).toBe(false);
+    expect(qroot().querySelector('.dwqp-legs')).toBeNull();
+    session.store.apply({ kind: 'pending', indicator: 0 } as never);
+    redraw();
+    expect(qroot().querySelector('.dwqp-legs')).toBeNull();
+    session.store.apply({ kind: 'cleared', indicator: 0, reason: NavClearReason.NoRoute } as never);
+    redraw();
+    expect(qroot().querySelector('.dwqp-legs')!.textContent).toBe('No known route by portal.');
+  });
+  it('a Start that did not go out leaves the button off (no pressed state to wait out)', async () => {
+    const win = await loadDomWindow();
+    const calls: string[] = [];
+    const directions = new QuestDirections({ nav: () => ({ kind: 'none' }), start: () => { calls.push('start'); return false; }, stop: () => { calls.push('stop'); }, now: () => 0 });
+    const panel = new QuestsPinsPanel(win.document, win.document.body, qpDeps({ loadUi: () => ({ ...DEFAULT_QP_UI }), nav: { state: () => ({ kind: 'none' }), version: () => 0 }, directions }));
+    panel.update(1, 1, 1, () => input());
+    click(win.document.getElementById(QUESTS_PINS_ROOT_ID)!.querySelector('.dwqp-dir'));
+    expect(calls).toEqual(['start']);
+    expect((win.document.getElementById(QUESTS_PINS_ROOT_ID)!.querySelector('.dwqp-dir') as HTMLElement).getAttribute('aria-pressed')).toBe('false');
   });
 });

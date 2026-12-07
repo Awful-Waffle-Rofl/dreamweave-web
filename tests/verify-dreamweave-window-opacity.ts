@@ -308,7 +308,7 @@ describe('UI Options: Quests & Pins checkbox and Window opacity labels', () => {
     expect(WINDOW_OPACITY_LABELS.chatActiveOpacity).toBe('Window opacity: active');
     expect(labels).not.toContain('Inactive Opacity');
     expect(H.ui.optionsPanel.textContent).toContain(WINDOW_OPACITY_NOTE);
-    expect(WINDOW_OPACITY_NOTE).toBe('Applies to chat, Quests & Pins and Quest List.');
+    expect(WINDOW_OPACITY_NOTE).toBe('Applies to chat, Quests & Pins, Pins and Quest List.');
   });
   it('other editions keep the DAT labels and show no note', () => {
     setEdition({ edition: 'webac', features: { automation: true } });

@@ -9951,7 +9951,7 @@ async function main() {
   // Directions for the current quest step (dreamweave/quests/questDirections.ts): local only; rides Nav-to indicator 0, the quest pin.
   const questDirections = new QuestDirections({
     nav: () => navSession?.store.state ?? NAV_NONE,
-    start: () => { navSession?.feed.startNav(0); },
+    start: () => navSession?.feed.startNav(0) ?? false,
     stop: () => { navSession?.feed.stopNav(); },
     now: () => performance.now(),
   });

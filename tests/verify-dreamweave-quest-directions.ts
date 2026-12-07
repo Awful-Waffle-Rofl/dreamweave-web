@@ -63,12 +63,13 @@ const tstate = (q: Partial<TrackerQuest>, steps: TrackerStep[], pin: TrackerPin 
   ({ quest: quest(q), steps, pin, serverNowUnix: 1000, skewSec: 0 });
 
 // ---- harness for QuestDirections: a mutable nav state and a clock
-function rig() {
-  let nav: NavState = NONE;
+function rig(initial: NavState = NONE) {
+  let nav: NavState = initial;
   let now = 0;
+  let startOk = true;
   const calls: string[] = [];
-  const d = new QuestDirections({ nav: () => nav, start: () => { calls.push('start'); }, stop: () => { calls.push('stop'); }, now: () => now });
-  return { d, calls, setNav: (n: NavState) => { nav = n; }, tick: (ms: number) => { now += ms; } };
+  const d = new QuestDirections({ nav: () => nav, start: () => { calls.push('start'); return startOk; }, stop: () => { calls.push('stop'); }, now: () => now });
+  return { d, calls, setNav: (n: NavState) => { nav = n; }, tick: (ms: number) => { now += ms; }, failStarts: () => { startOk = false; } };
 }
 
 describe('legLetter', () => {
@@ -156,10 +157,13 @@ describe('QuestDirections: toggle and resets', () => {
     expect(calls).toEqual(['start', 'stop']);
     expect(d.active).toBe(false);
   });
-  it('toggle off with no live quest route sends no Stop', () => {
-    const { d, calls } = rig();
+  it('toggle off after the route has ended on its own sends no Stop (nothing is running)', () => {
+    const { d, calls, setNav } = rig();
     d.toggle('Q', 1);
-    d.toggle('Q', 1);
+    setNav(route(0, 0));
+    d.sync('Q', 1);
+    setNav({ kind: 'cleared', indicator: 0, reason: NavClearReason.Arrived });
+    d.toggle('Q', 1); // still active here: no sync has seen the clear yet
     expect(calls).toEqual(['start']);
   });
   it('the version bumps on every change so the panel redraws', () => {
@@ -263,10 +267,136 @@ describe('QuestDirections: toggle and resets', () => {
   });
 });
 
-describe('QuestDirections.pinFor: the gold pin targets the current leg', () => {
-  it('off: the step target, the same object', () => {
-    const { d, setNav } = rig();
+describe('QuestDirections: a route held when Directions are asked for', () => {
+  it('a player-pin route still held (the server has not answered yet) does not cancel the request; the quest route then arrives and is followed', () => {
+    const held = route(2, 1);
+    const { d, calls, setNav } = rig(held);
+    d.toggle('Q', 1);
+    d.sync('Q', 1); // the first frame: the OLD route is still what the store holds
+    expect(d.active).toBe(true);
+    expect(calls).toEqual(['start']);
+    setNav({ kind: 'pending', indicator: 0 });
+    d.sync('Q', 1);
+    expect(d.active).toBe(true);
     setNav(route(0, 2));
+    expect(d.pinFor(BASE, 'Q', 1)!.label).toBe('Walk to Pin 2');
+    expect(d.active).toBe(true);
+  });
+  it('a DIFFERENT player route arriving after the request (another indicator took over) still ends it', () => {
+    const { d, setNav } = rig(route(2, 1));
+    d.toggle('Q', 1);
+    d.sync('Q', 1);
+    setNav(route(3, 0)); // a new object
+    d.sync('Q', 1);
+    expect(d.active).toBe(false);
+  });
+  it('a held player route that never gets an answer is given up on after START_WAIT_MS', () => {
+    const { d, tick } = rig(route(2, 1));
+    d.toggle('Q', 1);
+    tick(START_WAIT_MS);
+    d.sync('Q', 1);
+    expect(d.active).toBe(false);
+  });
+});
+
+describe('QuestDirections: no ownerless quest route', () => {
+  it('toggling off before the server answered sends Stop, so the Pending that follows does not run unowned', () => {
+    const { d, calls } = rig();
+    d.toggle('Q', 1);
+    d.toggle('Q', 1); // still no Pending
+    expect(d.active).toBe(false);
+    expect(calls).toEqual(['start', 'stop']);
+  });
+  it('a step change while the Start is unanswered also sends Stop', () => {
+    const { d, calls } = rig();
+    d.toggle('Q', 1);
+    d.sync('Q', 2);
+    expect(calls).toEqual(['start', 'stop']);
+  });
+  it('a late route after the wait ran out is adopted (the gold pin follows it), and sends no Stop', () => {
+    const { d, calls, setNav, tick } = rig();
+    d.toggle('Q', 1);
+    tick(START_WAIT_MS);
+    d.sync('Q', 1);
+    expect(d.active).toBe(false);
+    setNav(route(0, 2));
+    expect(d.pinFor(BASE, 'Q', 1)!.label).toBe('Walk to Pin 2');
+    expect(d.active).toBe(true);
+    expect(d.step).toEqual({ questId: 'Q', stepIndex: 1 });
+    expect(calls).toEqual(['start']);
+  });
+  it('a quest route nobody asked for here (a typed /navto quest) is adopted for the tracked step; with no tracked step it is not', () => {
+    const a = rig(route(0, 1));
+    a.d.sync('', -1);
+    expect(a.d.active).toBe(false);
+    a.d.sync('Q', 1);
+    expect(a.d.active).toBe(true);
+    // Stepping on then stops it like any request.
+    a.d.sync('Q', 2);
+    expect(a.d.active).toBe(false);
+    expect(a.calls).toEqual(['stop']);
+  });
+  it('a PLAYER route is never adopted', () => {
+    const { d } = rig(route(2, 1));
+    d.sync('Q', 1);
+    expect(d.active).toBe(false);
+  });
+  it('after our own Stop the old route (held until its Cleared arrives) is not adopted again; a later new route is', () => {
+    const { d, setNav, tick, calls } = rig();
+    d.toggle('Q', 1);
+    setNav(route(0, 1));
+    d.sync('Q', 1);
+    d.toggle('Q', 1); // off: Stop goes out, the store still holds the route
+    expect(calls).toEqual(['start', 'stop']);
+    d.sync('Q', 1);
+    expect(d.active).toBe(false);
+    setNav({ kind: 'cleared', indicator: 0, reason: NavClearReason.Stopped });
+    d.sync('Q', 1);
+    tick(5000);
+    setNav(route(0, 0));
+    d.sync('Q', 1);
+    expect(d.active).toBe(true);
+  });
+  it('a Start that did not go out leaves Directions off at once', () => {
+    const { d, calls, failStarts } = rig();
+    failStarts();
+    const v = d.version;
+    d.toggle('Q', 1);
+    expect(d.active).toBe(false);
+    expect(d.version).toBe(v);
+    expect(calls).toEqual(['start']);
+  });
+});
+
+describe('QuestDirections.pinFor: the gold pin targets the current leg', () => {
+  it('a server re-plan (Pending) keeps the pin on the last known leg, then the new route takes over', () => {
+    const { d, setNav } = rig();
+    d.toggle('Q', 1);
+    setNav(route(0, 2));
+    const leg = d.pinFor(BASE, 'Q', 1)!;
+    setNav({ kind: 'pending', indicator: 0 });
+    expect(d.pinFor(BASE, 'Q', 1)).toBe(leg);
+    expect(d.active).toBe(true);
+    setNav(route(0, 1));
+    expect(d.pinFor(BASE, 'Q', 1)!.label).toBe('Take Portal to Holtburg');
+  });
+  it('a Pending with no leg known yet (the first plan) or after a no-waypoint leg shows the step target', () => {
+    const first = rig();
+    first.d.toggle('Q', 1);
+    first.setNav({ kind: 'pending', indicator: 0 });
+    expect(first.d.pinFor(BASE, 'Q', 1)).toBe(BASE);
+    const recall = rig();
+    recall.d.toggle('Q', 1);
+    recall.setNav(route(0, 2));
+    recall.d.pinFor(BASE, 'Q', 1);
+    recall.setNav(route(0, 0)); // the recall leg has no waypoint
+    expect(recall.d.pinFor(BASE, 'Q', 1)).toBe(BASE);
+    recall.setNav({ kind: 'pending', indicator: 0 });
+    expect(recall.d.pinFor(BASE, 'Q', 1)).toBe(BASE);
+  });
+  it('off: the step target, the same object (a player route held does not move it)', () => {
+    const { d, setNav } = rig();
+    setNav(route(2, 2));
     expect(d.pinFor(BASE, 'Q', 1)).toBe(BASE);
   });
   it('on with a route: the current leg waypoint, in the gold pin shape, advancing leg by leg', () => {

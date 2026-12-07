@@ -94,23 +94,33 @@ const samePin = (a: TrackerPin, b: TrackerPin): boolean =>
 export interface QuestDirectionsDeps {
   /** The held nav state. */
   nav(): NavState;
-  /** Starts the route to the quest pin (nav indicator 0). */
-  start(): void;
+  /** Starts the route to the quest pin (nav indicator 0); false when no Start went out (a debounced repeat, a send failure, no session). */
+  start(): boolean;
   /** Stops the held route. */
   stop(): void;
   /** Milliseconds on any monotonic clock. */
   now(): number;
 }
 
+/** After a Stop goes out, a quest route still held (or about to be answered) is not adopted again for this long. */
+const ADOPT_BLACKOUT_MS = 2000;
+
 /**
  * Directions for the tracked quest's current step: local state only (no wire field). `request` is the toggle's "on", with the step it was
  * asked for; every later `sync` (the pin watch calls it each frame with the tracker's current step) ends it when the step or quest changed,
- * the route ended or was replaced, or the server never answered. `version` bumps on every change, so a panel can tell a redraw is due.
+ * the route ended or was replaced by another indicator's, or the server never answered. `version` bumps on every change, so a panel can
+ * tell a redraw is due.
+ *
+ * A quest route (indicator 0) that appears with no request behind it is ADOPTED rather than left ownerless: a Start whose answer came after
+ * the wait ran out, or one the player typed as `/navto quest`. Adopting gives it the gold pin, the Directions button state and the legs.
+ * Nothing is adopted just after our own Stop (the old route is still held until its Cleared arrives).
  */
 export class QuestDirections {
   version = 0;
   private req: { questId: string; stepIndex: number; sentMs: number; seen: boolean; stateAtSend: NavState } | null = null;
   private lastPin: TrackerPin | null = null;
+  /** No adoption before this time (set when a Stop goes out). */
+  private noAdoptUntil = 0;
 
   constructor(private readonly deps: QuestDirectionsDeps) {}
 
@@ -122,19 +132,26 @@ export class QuestDirections {
   /** The Directions button: on starts the route to the quest pin for this step, on again turns it off and stops the route. */
   toggle(questId: string, stepIndex: number): void {
     if (this.req) { this.cancel(true); return; }
-    this.req = { questId, stepIndex, sentMs: this.deps.now(), seen: false, stateAtSend: this.deps.nav() };
+    const sentMs = this.deps.now();
+    const stateAtSend = this.deps.nav();
+    if (!this.deps.start()) return; // nothing went out (a debounced repeat or a failed send): the button stays off
+    this.req = { questId, stepIndex, sentMs, seen: false, stateAtSend };
     this.version++;
-    this.deps.start();
   }
 
-  /** Ends Directions; `stopRoute` also stops the nav route when it is the quest's. */
+  /**
+   * Ends Directions; `stopRoute` also sends Stop when the quest's route is held OR its Start has gone out and not been answered (the server's
+   * Pending or route for it is still on its way, and would otherwise run with nobody to follow it).
+   */
   cancel(stopRoute: boolean): void {
-    if (!this.req) return;
+    const r = this.req;
+    if (!r) return;
     const live = isQuestRoute(this.deps.nav());
+    const unanswered = !r.seen && !live;
     this.req = null;
     this.lastPin = null;
     this.version++;
-    if (stopRoute && live) this.deps.stop();
+    if (stopRoute && (live || unanswered)) { this.noAdoptUntil = this.deps.now() + ADOPT_BLACKOUT_MS; this.deps.stop(); }
   }
 
   /**
@@ -143,15 +160,24 @@ export class QuestDirections {
    */
   sync(questId: string, stepIndex: number): void {
     const r = this.req;
-    if (!r) return;
+    if (!r) { this.adopt(questId, stepIndex); return; }
     if (questId !== r.questId || stepIndex !== r.stepIndex) { this.cancel(true); return; } // the step completed, or another quest is tracked
     const nav = this.deps.nav();
     if (isQuestRoute(nav)) { r.seen = true; return; }
     // Not (or no longer) the quest's route: another route took over, the feature went off, the route ended, or the answer never came.
-    if (nav.kind === 'disabled' || nav.kind === 'route' || nav.kind === 'pending') { this.cancel(false); return; }
+    // The state held when we asked is the OLD route until the server answers, so only a different one means another route took over.
+    if (nav.kind === 'disabled' || ((nav.kind === 'route' || nav.kind === 'pending') && nav !== r.stateAtSend)) { this.cancel(false); return; }
     if (r.seen) { this.cancel(false); return; } // arrived or stopped
     if (nav !== r.stateAtSend && nav.kind === 'cleared') { this.cancel(false); return; } // the server refused it outright (the note stays in the store)
     if (this.deps.now() - r.sentMs >= START_WAIT_MS) this.cancel(false);
+  }
+
+  private adopt(questId: string, stepIndex: number): void {
+    if (questId === '' || stepIndex < 0) return;
+    const nav = this.deps.nav();
+    if (!isQuestRoute(nav) || this.deps.now() < this.noAdoptUntil) return;
+    this.req = { questId, stepIndex, sentMs: this.deps.now(), seen: true, stateAtSend: nav };
+    this.version++;
   }
 
   /**
@@ -163,9 +189,11 @@ export class QuestDirections {
     this.sync(questId, stepIndex);
     if (!this.req || !base || base.mode === 'unreachable') return base;
     const nav = this.deps.nav();
+    // The server re-plans with a Pending (a teleport off the route): keep the gold pin on the last known leg until the new route lands.
+    if (nav.kind === 'pending' && nav.indicator === QUEST_NAV_INDICATOR && this.lastPin) return this.lastPin;
     if (nav.kind !== 'route' || nav.indicator !== QUEST_NAV_INDICATOR) return base;
     const w = nextWaypoint(nav);
-    if (!w) return base;
+    if (!w) { this.lastPin = null; return base; }
     const next = legPin(w);
     if (this.lastPin && samePin(this.lastPin, next)) return this.lastPin;
     this.lastPin = next;

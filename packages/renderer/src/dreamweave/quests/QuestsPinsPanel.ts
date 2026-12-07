@@ -139,7 +139,7 @@ ${r} .dwqp-seg-done{background:#7fc47f;border-color:#7fc47f}
 ${r} .dwqp-seg-current{background:#ffd24a;border-color:#ffd24a}
 ${r} .dwqp-seg-skipped{background:#8a8470;border-color:#8a8470}
 /* Optional: a bright dashed outline in every state, over the state's own fill. */
-${r} .dwqp-seg.dwqp-seg-opt{border:2px dashed #f4ecd0}
+${r} .dwqp-seg.dwqp-seg-opt{border:2px dashed #f4ecd0;background-clip:padding-box}
 /* A stamp the optional step still pays: the stamp icon's gold, a small square centred in the segment, ringed dark so it reads on any fill. */
 ${r} .dwqp-seg-stamp{position:absolute;left:50%;top:50%;width:4px;height:4px;margin:-2px 0 0 -2px;background:#e4cc83;box-shadow:0 0 0 1px #16140a}
 ${r} .dwqp-steps{display:flex;flex-direction:column;gap:3px;max-height:40vh;overflow-y:auto}
@@ -650,6 +650,8 @@ export class QuestsPinsPanel {
     if (view.attributionText && !view.wikiUrl) {
       const src = this.el('span', 'dwqp-note dwqp-source', QP_SOURCE_TEXT);
       src.title = view.attributionText;
+      src.tabIndex = 0; // focusable, so the credit is reachable without a pointer
+      src.setAttribute('aria-label', `${QP_SOURCE_TEXT}: ${view.attributionText}`);
       out.push(src);
     }
     return out;
@@ -792,7 +794,8 @@ export class QuestsPinsPanel {
   private buildLegs(stepNumber: number): HTMLElement | null {
     const nav = this.deps.nav?.state();
     const box: LegBoxView | null = nav ? buildLegBox(stepNumber, nav) : null;
-    if (!box) return null;
+    // The sub-steps and the planning line belong to a live Directions request; a no-route note is only text, so it shows regardless.
+    if (!box || (box.kind !== 'note' && !this.deps.directions?.active)) return null;
     const wrap = this.el('div', `dwqp-legs${box.kind === 'route' ? '' : ' dwqp-legs-note'}`);
     wrap.dataset.legs = String(stepNumber);
     if (box.kind !== 'route') { wrap.textContent = box.text; return wrap; }
@@ -872,7 +875,7 @@ export class QuestsPinsPanel {
     const row = this.el('div', 'dwqp-buttons');
     for (const [label, fn, disabled, tip] of defs) {
       const b = this.btn(label, fn, disabled === true);
-      if (tip) b.title = tip;
+      if (tip) { b.title = tip; b.setAttribute('aria-label', `${label}: ${tip}`); } // a title alone is hover-only: the label reaches keyboard and screen-reader users
       row.appendChild(b);
     }
     return row;

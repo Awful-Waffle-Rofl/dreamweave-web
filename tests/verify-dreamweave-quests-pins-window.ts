@@ -390,6 +390,24 @@ describe('Quests & Pins window DOM', () => {
     const src = root()!.querySelector('.dwqp-source') as HTMLElement;
     expect([src.textContent, src.title]).toEqual(['Source', 'Fandom']);
   });
+  it('the Source credit reaches keyboard and screen-reader users too: the button carries it as its aria-label, the bare label is focusable and labelled', async () => {
+    const { panel, root } = await make();
+    panel.update(0, 1, 0, () => questView({ attributed: true, attribution: 'Fandom (CC-BY-SA)' }));
+    const b = btn(root()!, 'Source wiki')!;
+    expect(b.tagName).toBe('BUTTON'); // natively focusable
+    expect([b.title, b.getAttribute('aria-label')]).toEqual(['Fandom (CC-BY-SA)', 'Source wiki: Fandom (CC-BY-SA)']);
+    panel.update(0, 2, 0, () => questView({ wikiUrl: '', attributed: true, attribution: 'Fandom (CC-BY-SA)' }));
+    const src = root()!.querySelector('.dwqp-source') as HTMLElement;
+    expect([src.tabIndex, src.title, src.getAttribute('aria-label')]).toEqual([0, 'Fandom (CC-BY-SA)', 'Source: Fandom (CC-BY-SA)']);
+  });
+  it('an optional segment clips its fill to the padding box, so the dash gaps show the dark panel, not the fill', async () => {
+    const { doc, panel } = await make();
+    panel.update(0, 1, 0, () => questView());
+    const css = [...doc.querySelectorAll('style')].map((e) => e.textContent ?? '').find((t) => t.includes('.dwqp-seg.dwqp-seg-opt')) ?? '';
+    const rule = /\.dwqp-seg\.dwqp-seg-opt\{([^}]*)\}/.exec(css)?.[1] ?? '';
+    expect(rule).toContain('border:2px dashed');
+    expect(rule).toContain('background-clip:padding-box');
+  });
   it('a cooldown with no time says so beside the clock; an elapsed one reads "now"', async () => {
     const { panel, root } = await make();
     panel.update(0, 1, 0, () => questView({ cooldown: true, availableAtUnix: 0 }));
