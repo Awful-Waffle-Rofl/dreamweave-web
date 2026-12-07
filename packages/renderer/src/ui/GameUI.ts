@@ -18017,6 +18017,20 @@ export class GameUI {
    * A stacked ware on the mule vendor stays in the list with a smaller count after each withdrawal, so the same ware
    * may be quick-bought again inside the window. Every other repeat is dropped (a double BUY spends money).
    */
+  /**
+   * Runs a resolved quick move through the repeat guard. The window is armed only when `run` did not report a refusal
+   * (a callback that returns nothing is taken to have run). A shop buy that is not a mule stack also arms the
+   * same-screen-spot rule (quickMoveRepeat.ts QuickMovePermit.positional).
+   */
+  private runQuickMoveGuarded(e: Event, action: QuickMoveAction, guid: number | undefined, item: { guid?: number; stackSize?: number; maxStackSize?: number; descStackSize?: number } | undefined, run: () => boolean | void): void {
+    const me = e as MouseEvent;
+    const mayRepeat = this.quickMoveMayRepeat(action, guid, item);
+    const pos = Number.isFinite(me.clientX) && Number.isFinite(me.clientY) ? { x: me.clientX, y: me.clientY } : undefined;
+    const opts = { mayRepeat, positional: action === 'buyNow' && !mayRepeat, pos };
+    if (!this.quickMoveRepeat.permits(guid, opts)) return;
+    if (run() === false) return;
+    this.quickMoveRepeat.record(guid, opts);
+  }
   private quickMoveMayRepeat(action: QuickMoveAction, guid: number | undefined, item?: { guid?: number; stackSize?: number; maxStackSize?: number; descStackSize?: number }): boolean {
     if (action !== 'buyNow' || !guid || !this.vendorVisible || !isMuleVendorWcid(this.vendorData.vendorWcid)) return false;
     return (this.vendorShopStack(item ?? { guid }) ?? 0) >= 2;
@@ -18051,13 +18065,12 @@ export class GameUI {
    * the same item inside QUICK_MOVE_REPEAT_MS (the second click of a double-click, a stutter). `MouseEvent.detail` is
    * not consulted: a burst of fast clicks on different items counts up in `detail` and every one of them must move.
    */
-  private bindQuickMoveClick(cell: HTMLElement, source: () => QuickMoveSource, run: (action: QuickMoveAction) => void, guid?: number): void {
+  private bindQuickMoveClick(cell: HTMLElement, source: () => QuickMoveSource, run: (action: QuickMoveAction) => boolean | void, guid?: number): void {
     cell.addEventListener('click', (e) => {
       const action = this.quickMoveActionFor(e, source());
       if (action === 'none') return;
       if (this.quickMoveTargetConsumed) { this.quickMoveTargetConsumed = false; return; }
-      if (!this.quickMoveRepeat.allow(guid, this.quickMoveMayRepeat(action, guid))) return;
-      run(action);
+      this.runQuickMoveGuarded(e, action, guid, undefined, () => run(action));
     });
   }
 
@@ -35727,10 +35740,11 @@ export class GameUI {
         quickMove: {
           source: 'shopWare',
           run: (action, it) => {
-            if (action !== 'buyNow' || !it.guid) return;
+            if (action !== 'buyNow' || !it.guid) return false;
             this.seedVendorSelection(it, true);
-            this.vendorBuyNow(it);
+            const bought = this.vendorBuyNow(it);
             this.renderVendorPanel();
+            return bought;
           },
         },
       });
@@ -35758,15 +35772,16 @@ export class GameUI {
    * The Buy button's path for merchandise `it` (also ctrl+click quick move): gmVendorUI::BuySingleItem @ 004c2820:
    * an object stack < 2 buys 1, else GetObjectSplitSize; the money + slot pre-checks first.
    */
-  private vendorBuyNow(it: Parameters<GameUI['vendorUnitCost']>[0] & Parameters<GameUI['vendorBuyRefusal']>[0][number]['item'] & { guid?: number; maxStackSize?: number; descStackSize?: number }): void {
-    if (!it.guid) return;
+  private vendorBuyNow(it: Parameters<GameUI['vendorUnitCost']>[0] & Parameters<GameUI['vendorBuyRefusal']>[0][number]['item'] & { guid?: number; maxStackSize?: number; descStackSize?: number }): boolean {
+    if (!it.guid) return false;
     const split = this.getObjectSplitSize({ guid: it.guid, stackSize: this.vendorShopStack(it) ?? 1 });
     const qty = (this.vendorShopStack(it) ?? 0) < 2 ? 1 : split;
     const cost = this.vendorUnitCost(it, qty);
     const refusal = this.vendorBuyRefusal([{ item: it, qty }], cost);
-    if (refusal) { this.displayErrorText(refusal); return; }
+    if (refusal) { this.displayErrorText(refusal); return false; }
     this.vendorCallbacks.onBuy?.(it.guid, qty);
     this.noteVendorSale(cost);
+    return true;
   }
 
   /**
@@ -36097,7 +36112,7 @@ export class GameUI {
       /** The cell's hover text, or null for none (vendorHoverText). */
       hoverText?: (item: (typeof items)[number], idx: number) => string | null;
       /** Ctrl+click quick move: what this strip's cells are, and what to do with the resolved action. */
-      quickMove?: { source: QuickMoveSource; run: (action: QuickMoveAction, item: (typeof items)[number], idx: number) => void };
+      quickMove?: { source: QuickMoveSource; run: (action: QuickMoveAction, item: (typeof items)[number], idx: number) => boolean | void };
     },
   ): void {
     const listEl = handle.elements.get(listElId);
@@ -36197,7 +36212,7 @@ export class GameUI {
         const action = qm ? this.quickMoveActionFor(e, qm.source) : 'none';
         if (qm && action !== 'none') {
           // The same item twice inside QUICK_MOVE_REPEAT_MS moves nothing (a double-click, a stutter); `detail` is not consulted.
-          if (this.quickMoveRepeat.allow(item.guid, this.quickMoveMayRepeat(action, item.guid, item))) qm.run(action, item, idx);
+          this.runQuickMoveGuarded(e, action, item.guid, item, () => qm.run(action, item, idx));
           return;
         }
         onSelect(item, idx);

@@ -30,13 +30,15 @@ const BUY_LIST = 0x100000c5;
 const SELL_LIST = 0x100000ce;
 
 /** A real press with modifier state and the OS click count. */
-function press(el: Element, init: { ctrl?: boolean; meta?: boolean; detail?: number } = {}): void {
-  const o = { bubbles: true, cancelable: true, button: 0, detail: init.detail ?? 1, ctrlKey: !!init.ctrl, metaKey: !!init.meta };
+function press(el: Element, init: { ctrl?: boolean; meta?: boolean; detail?: number; x?: number; y?: number } = {}): void {
+  const o = { bubbles: true, cancelable: true, button: 0, detail: init.detail ?? 1, ctrlKey: !!init.ctrl, metaKey: !!init.meta, clientX: init.x ?? 0, clientY: init.y ?? 0 };
   el.dispatchEvent(new domWindow.MouseEvent('mousedown', o));
   el.dispatchEvent(new domWindow.MouseEvent('mouseup', o));
   el.dispatchEvent(new domWindow.MouseEvent('click', o));
 }
 const ctrl = (el: Element, detail = 1): void => press(el, { ctrl: true, detail });
+/** A ctrl+click at a screen position (the same-spot buy rule reads it). */
+const ctrlAt = (el: Element, x: number, y: number, detail = 1): void => press(el, { ctrl: true, detail, x, y });
 
 describe('ctrl+click quick move: vendor and trade cells', () => {
   const saved: Partial<Record<(typeof DOM_GLOBALS)[number], unknown>> = {};
@@ -383,8 +385,8 @@ describe('ctrl+click quick move: vendor and trade cells', () => {
     const STACK_WARE = { guid: 0x80001003, weenieClassId: 3, name: 'Mana Charm', pluralName: 'Mana Charms', stackSize: 20, descStackSize: 1, maxStackSize: 100, itemType: 0x1000, burden: 1, price: 50, unitValue: 40, priceRate: 1.25, pricing: 'vendorSells' };
     const SINGLE_WARE = WARES[0];
     const MULE_WCID = 1003150;
-    const openShop = (wares: unknown[], wcid?: number, sells: unknown[] = []): void => {
-      ui.showVendorWindow('Shop', wares, sells, '1.25', '0.90', undefined, undefined, 0x70110001, { itemTypes: 0x100, minValue: 0, maxValue: 25000 }, wcid);
+    const openShop = (wares: unknown[], wcid?: number, sells: unknown[] = [], vendorGuid = 0x70110001): void => {
+      ui.showVendorWindow('Shop', wares, sells, '1.25', '0.90', undefined, undefined, vendorGuid, { itemTypes: 0x100, minValue: 0, maxValue: 25000 }, wcid);
     };
     afterEach(() => { vi.restoreAllMocks(); });
 
@@ -433,8 +435,8 @@ describe('ctrl+click quick move: vendor and trade cells', () => {
     });
     it('fast ctrl+clicks on two different wares buy each', () => {
       openShop([SINGLE_WARE, WARES[1]], 12345);
-      ctrl(cellOf(ITEMS_LIST, 0), 1);
-      ctrl(cellOf(ITEMS_LIST, 1), 2);
+      ctrlAt(cellOf(ITEMS_LIST, 0), 40, 60, 1);
+      ctrlAt(cellOf(ITEMS_LIST, 1), 80, 60, 2);
       expect(buys.map(b => b.guid)).toEqual([SINGLE_WARE.guid, WARES[1].guid]);
     });
     it('on the mule vendor (wcid 1003150) two fast ctrl+clicks on a stacked ware send TWO buys', () => {
@@ -450,10 +452,51 @@ describe('ctrl+click quick move: vendor and trade cells', () => {
       ctrl(cellOf(ITEMS_LIST, 0), 2);
       expect(buys.length).toBe(1);
     });
-    it('closing the mule vendor drops the mule exception', () => {
+    it('F4: after a mule, a DIFFERENT non-mule vendor does not inherit the exception (one buy)', () => {
       openShop([STACK_WARE], MULE_WCID);
-      ui.hideVendorWindow();
-      expect(ui.vendorData.vendorWcid).toBe(0);
+      openShop([STACK_WARE], 12345, [], 0x70110002);
+      ctrl(cellOf(ITEMS_LIST, 0), 1);
+      ctrl(cellOf(ITEMS_LIST, 0), 2);
+      expect(buys.length).toBe(1);
+    });
+    it('F4: a refresh of the same mule vendor (wcid passed again) keeps the exception', () => {
+      openShop([STACK_WARE], MULE_WCID);
+      openShop([STACK_WARE], MULE_WCID);
+      ctrl(cellOf(ITEMS_LIST, 0), 1);
+      ctrl(cellOf(ITEMS_LIST, 0), 2);
+      expect(buys.length).toBe(2);
+    });
+    it('F4: a refresh WITHOUT the wcid turns the exception off (the caller must keep passing it)', () => {
+      openShop([STACK_WARE], MULE_WCID);
+      openShop([STACK_WARE]);
+      ctrl(cellOf(ITEMS_LIST, 0), 1);
+      ctrl(cellOf(ITEMS_LIST, 0), 2);
+      expect(buys.length).toBe(1);
+    });
+    it('F2: a buy refused for money does not arm the window: the retry on the same ware buys', () => {
+      openShop([SINGLE_WARE], 12345);
+      ui.hud.coinValue = 1;
+      ctrlAt(cellOf(ITEMS_LIST, 0), 40, 60);
+      expect(buys).toEqual([]);
+      expect(errors.length).toBe(1);
+      ui.hud.coinValue = 1_000_000;
+      ctrlAt(cellOf(ITEMS_LIST, 0), 40, 60);
+      expect(buys.length).toBe(1);
+    });
+    it('F1: the shop re-renders between two fast clicks so the neighbour lands under the cursor: ONE buy', () => {
+      openShop([SINGLE_WARE, WARES[1]], 12345);
+      ctrlAt(cellOf(ITEMS_LIST, 0), 40, 60, 1);
+      expect(buys.map(b => b.guid)).toEqual([SINGLE_WARE.guid]);
+      openShop([WARES[1]], 12345); // ACE's ApproachVendor after the buy: the bought ware is gone, the neighbour is now cell 0
+      ctrlAt(cellOf(ITEMS_LIST, 0), 40, 60, 2);
+      expect(buys.map(b => b.guid)).toEqual([SINGLE_WARE.guid]);
+    });
+    it('F1: the same neighbour click at a different spot buys it', () => {
+      openShop([SINGLE_WARE, WARES[1]], 12345);
+      ctrlAt(cellOf(ITEMS_LIST, 0), 40, 60, 1);
+      openShop([WARES[1]], 12345);
+      ctrlAt(cellOf(ITEMS_LIST, 0), 140, 60, 2);
+      expect(buys.map(b => b.guid)).toEqual([SINGLE_WARE.guid, WARES[1].guid]);
     });
     it('a sell-list add repeated on the same item inside the window is dropped even on the mule', () => {
       openShop([STACK_WARE], MULE_WCID, [{ guid: ARROW, weenieClassId: 300, name: 'Arrow', pluralName: 'Arrows', price: 10, burden: 1, stackSize: 42, itemType: 0x100 }]);
