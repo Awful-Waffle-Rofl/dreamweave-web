@@ -45,12 +45,12 @@ export { SUBSYSTEM_SRC };
 
 /** Reason codes of one draw in the final image. */
 export const REASON = {
-  visible: 0, frustum: 1, subpixel: 2, noRaster: 3, terrain: 4, buildings: 5, objects: 6, infra: 7, noDraw: 8,
+  visible: 0, frustum: 1, subpixel: 2, noRaster: 3, terrain: 4, buildings: 5, objects: 6, infra: 7, noDraw: 8, covered: 9,
 } as const;
 export type ReasonName = keyof typeof REASON;
-export const REASON_NAMES: readonly ReasonName[] = ['visible', 'frustum', 'subpixel', 'noRaster', 'terrain', 'buildings', 'objects', 'infra', 'noDraw'];
+export const REASON_NAMES: readonly ReasonName[] = ['visible', 'frustum', 'subpixel', 'noRaster', 'terrain', 'buildings', 'objects', 'infra', 'noDraw', 'covered'];
 /** The buckets that are WASTE: a draw submitted that reads zero in the final image, with the stage that first says so. */
-export const WASTE_CODES: readonly number[] = [1, 2, 3, 4, 5, 6];
+export const WASTE_CODES: readonly number[] = [1, 2, 3, 4, 5, 6, 9];
 export const REASON_LABEL: Record<ReasonName, string> = {
   visible: 'visible (samples in the final image)',
   frustum: 'a. outside the frustum (CPU test; submitted anyway)',
@@ -61,6 +61,7 @@ export const REASON_LABEL: Record<ReasonName, string> = {
   objects: 'f. hidden by other objects (the full scene)',
   infra: 'infrastructure (controls, portal punch, stencil writers, markers)',
   noDraw: 'no draw call issued (empty geometry or range)',
+  covered: 'g. visible in its own pass, covered by the viewer\'s cells (indoor backdrop pass only)',
 };
 
 /**
@@ -70,7 +71,7 @@ export const REASON_LABEL: Record<ReasonName, string> = {
 export const REASON_SRC = String.raw`function reasonOf(i) {
   if (i.infra) return 7;
   if (i.noDraw) return 8;
-  if (i.f === 1) return 0;
+  if (i.f === 1) return i.k === 0 ? 9 : 0;
   if (i.outside) return 1;
   if (i.sub1) return 2;
   if (i.c === 0) return 3;
@@ -120,11 +121,16 @@ export const SWEEP_PAGE_SRC = String.raw`async function sweepInstall(renderer, w
   let matEmitted = 0;
   const freeQ = [];
   const allQ = new Set();
+  const stencilBuf = renderer.state && renderer.state.buffers && renderer.state.buffers.stencil ? renderer.state.buffers.stencil : null;
+  const origSetClear = stencilBuf && typeof stencilBuf.setClear === 'function' ? stencilBuf.setClear : null;
+  const ownSetClear = !!stencilBuf && Object.prototype.hasOwnProperty.call(stencilBuf, 'setClear');
+  let tmExt = null;
+  try { tmExt = gl.getExtension('EXT_disjoint_timer_query_webgl2') || null; } catch (e) { tmExt = null; }
   const own = Object.prototype.hasOwnProperty.call(renderer, 'renderBufferDirect');
   const orig = renderer.renderBufferDirect;
   const ownRender = Object.prototype.hasOwnProperty.call(renderer, 'render');
   const origRender = renderer.render;
-  const S = { mode: 'off', armed: false, mainRenders: 0, mainThisFrame: 0, perFrame: [], window: false, inExtras: false, job: null, pixelJob: null, ppMap: new Map(), indoor: false, seq: [], idx: 0, mismatch: 0, shadow: new Map(), shadowDraws: 0, realMain: 0, hide: null, hideDraws: 0, rt: null, pending: [], errors: [], done: false, disposed: false, poseSeq: 0 };
+  const S = { mode: 'off', armed: false, mainRenders: 0, mainThisFrame: 0, perFrame: [], window: false, inExtras: false, job: null, pixelJob: null, ppMap: new Map(), indoor: false, seq: [], idx: 0, mismatch: 0, shadow: new Map(), shadowDraws: 0, realMain: 0, realCtl: 0, pass: null, frame: null, frames: 0, stencilCur: 0, hooked: false, jobs: null, curPass: null, timers: [], timerOpen: false, mismatchCover: 0, hide: null, hideDraws: 0, rt: null, pending: [], errors: [], done: false, disposed: false, poseSeq: 0 };
   const err = (e) => { S.errors.push(String(e && e.message ? e.message : e).slice(0, 200)); };
   const r1 = (v) => Math.round(v * 10) / 10;
   const nameChain = (n0) => { const out = []; for (let n = n0; n && out.length < 4; n = n.parent) if (n.name) out.push(String(n.name).slice(0, 80)); return out; };
@@ -267,6 +273,13 @@ export const SWEEP_PAGE_SRC = String.raw`async function sweepInstall(renderer, w
     try { orig.call(renderer, camera, scene, geometry, m, ob, group); }
     finally { m.colorWrite = c0; m.depthWrite = w0; m.depthFunc = f0; m.depthTest = t0; m.polygonOffset = po0; m.polygonOffsetFactor = pf0; m.polygonOffsetUnits = pu0; }
   };
+  /** Draw with every fragment at depth 0 (gl.depthRange(0, 0)), the depth test always passing, colour off, no stencil test: the cover mark of the viewer's cells. */
+  const runNear = (m, camera, scene, geometry, ob, group) => {
+    const c0 = m.colorWrite, w0 = m.depthWrite, f0 = m.depthFunc, t0 = m.depthTest, sw0 = m.stencilWrite;
+    m.colorWrite = false; m.depthWrite = true; m.depthFunc = 7; m.depthTest = true; m.stencilWrite = false;
+    try { gl.depthRange(0, 0); orig.call(renderer, camera, scene, geometry, m, ob, group); }
+    finally { gl.depthRange(0, 1); m.colorWrite = c0; m.depthWrite = w0; m.depthFunc = f0; m.depthTest = t0; m.stencilWrite = sw0; }
+  };
   const queried = (d, field, depthW, depthF, depthT, camera, scene, geometry, group, po) => {
     let q = null;
     let began = false;
@@ -290,7 +303,7 @@ export const SWEEP_PAGE_SRC = String.raw`async function sweepInstall(renderer, w
     const elig = !m.transparent && !(m.alphaTest > 0) && !m.alphaToCoverage && m.depthWrite !== false && m.depthTest !== false && !sw && !(m.transmission > 0);
     const cls = TERRAIN[sub] ? 'T' : BUILDING[sub] ? 'B' : 'O';
     const infra = control || sw || sub === 'portal-punch' || (m.colorWrite === false && m.depthWrite === false);
-    return { object: ob, material: m, gs: group ? group.start : -1, o: oi, m: mi, sub: sub, cls: cls, elig: elig, sw: sw, infra: infra, control: control, pp: pp, name: control ? ob.name : '', tag: wouldCull(ob), n: -2, f: -2, c: -2, t: -2, b: -2, fb: -2, precision: false, issued: true, code: 0 };
+    return { object: ob, material: m, gs: group ? group.start : -1, o: oi, m: mi, sub: sub, cls: cls, elig: elig, sw: sw, infra: infra, control: control, pp: pp, name: control ? ob.name : '', tag: wouldCull(ob), n: -2, f: -2, c: -2, t: -2, b: -2, fb: -2, k: -2, precision: false, issued: true, code: 0 };
   };
 
   const extraDraw = (mode, camera, scene, geometry, m, ob, group) => {
@@ -327,6 +340,19 @@ export const SWEEP_PAGE_SRC = String.raw`async function sweepInstall(renderer, w
     } else if (mode === 'FB') {
       // the precision cross-check: an opaque depth-writer again, LEQUAL with a small pull toward the camera; a draw that reads 0 under EQUAL and samples here is a depth mismatch, not an occluded draw
       if (d.elig && !d.control) queried(d, 'fb', false, LEQUAL, undefined, camera, scene, geometry, group, true);
+    } else if (mode === 'KP') {
+      // the backdrop pass's depth, as FP builds it, for the cover test
+      if (d.pp || d.control) return undefined;
+      if (d.elig) run(m, false, true, undefined, undefined, camera, scene, geometry, ob, group);
+      else if (d.sw) run(m, false, m.depthWrite, undefined, undefined, camera, scene, geometry, ob, group);
+    } else if (mode === 'KC') {
+      // a cell pass's opaque draws, every fragment written at the nearest depth: whatever the backdrop drew under them is covered in the final image
+      if (d.pp || d.control || !d.elig) return undefined;
+      runNear(m, camera, scene, geometry, ob, group);
+    } else if (mode === 'KQ') {
+      if (d.pp || d.control) return undefined;
+      if (d.sw) run(m, false, false, undefined, undefined, camera, scene, geometry, ob, group);
+      else if (!d.infra) queried(d, 'k', false, d.elig ? EQUAL : undefined, undefined, camera, scene, geometry, group);
     } else if (mode === 'TP' || mode === 'BP') {
       const inSet = d.cls === 'T' || (mode === 'BP' && d.cls === 'B');
       if (d.sw) run(m, false, m.depthWrite, undefined, undefined, camera, scene, geometry, ob, group);
@@ -339,6 +365,19 @@ export const SWEEP_PAGE_SRC = String.raw`async function sweepInstall(renderer, w
     return undefined;
   };
 
+  /** Triangles a main draw submits, estimated from the index (or position) count, the draw range or group and the instance count; points and lines submit none. */
+  const trisOf = (geometry, ob, group) => {
+    if (ob.isPoints || ob.isLine || ob.isSprite) return 0;
+    const idx = geometry.index;
+    const pos = geometry.attributes && geometry.attributes.position;
+    const total = idx ? idx.count : pos ? pos.count : 0;
+    let count = total;
+    if (group) count = Math.min(group.count, total - group.start);
+    else { const dr = geometry.drawRange; count = Math.min(total - dr.start, dr.count); }
+    if (ob.isInstancedMesh) count *= ob.count;
+    return Math.max(0, Math.floor(count / 3));
+  };
+
   const wrapRbd = function (camera, scene, geometry, material, ob, group) {
     const mode = S.mode;
     if (mode === 'off') {
@@ -347,7 +386,17 @@ export const SWEEP_PAGE_SRC = String.raw`async function sweepInstall(renderer, w
           if (scene === null) {
             const oi = objIdOf(ob);
             S.shadow.set(oi, (S.shadow.get(oi) || 0) + 1); S.shadowDraws++;
-          } else if (scene === worldScene && isMainTarget(renderer.getRenderTarget())) S.realMain++;
+          } else if (scene === worldScene && isMainTarget(renderer.getRenderTarget())) {
+            S.realMain++;
+            if (ob.userData && ob.userData.vcControl) S.realCtl++;
+            else if (S.pass) {
+              const tr = trisOf(geometry, ob, group);
+              S.pass.draws++; S.pass.tris += tr;
+              const sn = ob.isBatchedMesh ? 'objbatch-proxy' : subsystemOf(ob);
+              const e = S.pass.bySub[sn] || (S.pass.bySub[sn] = [0, 0]);
+              e[0]++; e[1] += tr;
+            }
+          }
         } catch (e) { err(e); }
       }
       return orig.call(this, camera, scene, geometry, material, ob, group);
@@ -373,8 +422,29 @@ export const SWEEP_PAGE_SRC = String.raw`async function sweepInstall(renderer, w
     const opt = { depthBuffer: true, stencilBuffer: true, samples: samples };
     S.rt = new RT(w, h, opt);
   };
-  const FRESH = { N: 1, FP: 1, TP: 1, BP: 1, PPP: 1 };
-  const STENCIL_ONLY = { FQ: 1, TQ: 1, BQ: 1, PPQ: 1 };
+  const FRESH = { N: 1, FP: 1, TP: 1, BP: 1, PPP: 1, KP: 1 };
+  const STENCIL_ONLY = { FQ: 1, TQ: 1, BQ: 1, PPQ: 1, KQ: 1 };
+  // ---- one pass of an indoor frame as the game had it: the top-level children it showed, its scissor, the stencil clear value in force, the clears that preceded it.
+  // The game's renderIndoorView hides and shows top-level children per pass and restores them when the frame ends, so a pass is replayed LATER (at the end of the frame) from this snapshot.
+  const applyPass = (sn, withControls) => {
+    const kids = sn.kids;
+    const prev = new Uint8Array(kids.length);
+    for (let i = 0; i < kids.length; i++) { prev[i] = kids[i].visible ? 1 : 0; kids[i].visible = sn.vis[i] === 1; }
+    const ctlPrev = controls.map((c) => c.visible);
+    for (const c of controls) c.visible = withControls;
+    if (S.rt) { S.rt.scissorTest = !!sn.scissor; if (sn.scissor) S.rt.scissor.set(sn.scissor[0], sn.scissor[1], sn.scissor[2], sn.scissor[3]); }
+    if (origSetClear) origSetClear.call(stencilBuf, sn.stencil);
+    S.curPass = sn;
+    return { prev: prev, ctlPrev: ctlPrev };
+  };
+  const restorePass = (sn, st) => {
+    S.curPass = null;
+    const kids = sn.kids;
+    for (let i = 0; i < kids.length; i++) kids[i].visible = st.prev[i] === 1;
+    controls.forEach((c, i) => { c.visible = st.ctlPrev[i]; });
+    if (S.rt) S.rt.scissorTest = false;
+    if (origSetClear) origSetClear.call(stencilBuf, S.stencilCur);
+  };
   /** One render of scene into the sweep target. The scene background is taken off for the stage: a Color background makes three clear colour, depth and stencil inside render() whatever autoClear says. */
   const stage = (mode, scene, camera) => {
     S.mode = mode; S.idx = 0;
@@ -383,8 +453,11 @@ export const SWEEP_PAGE_SRC = String.raw`async function sweepInstall(renderer, w
     try {
       renderer.setRenderTarget(S.rt);
       renderer.autoClear = false;
+      const scissored = !!(S.curPass && S.curPass.scissor);
+      if (scissored) renderer.setScissorTest(false); // a clear is whole-target: only the draws are held to the pass's scissor
       if (FRESH[mode]) renderer.clear(true, true, true);
       else if (STENCIL_ONLY[mode]) renderer.clear(false, false, true);
+      if (scissored) renderer.setScissorTest(true);
       origRender.call(renderer, scene, camera);
     } finally { S.mode = 'off'; scene.background = bg0; }
     if (mode !== 'N' && mode !== 'PPP' && mode !== 'PPQ' && S.idx !== S.seq.length) S.mismatch++;
@@ -394,7 +467,7 @@ export const SWEEP_PAGE_SRC = String.raw`async function sweepInstall(renderer, w
   const readAvailable = () => {
     const rest = [];
     for (const e of S.pending) {
-      if (!e.issued) { e.d[e.field] = 0; if (e.field === 'f') e.d.issued = false; freeQ.push(e.q); continue; }
+      if (!e.issued) { if (e.field === 'k') e.d.k = -1; else { e.d[e.field] = 0; if (e.field === 'f') e.d.issued = false; } freeQ.push(e.q); continue; }
       let av = false;
       try { av = gl.getQueryParameter(e.q, AVAILABLE) === true; } catch (x) { err(x); e.d[e.field] = -3; dropQuery(e.q); continue; }
       if (!av) { rest.push(e); continue; }
@@ -406,12 +479,59 @@ export const SWEEP_PAGE_SRC = String.raw`async function sweepInstall(renderer, w
     S.pending.length = 0;
     for (const e of rest) S.pending.push(e);
   };
-  const dropPending = () => { for (const e of S.pending) { if (e.d && e.d[e.field] === -2) e.d[e.field] = -1; dropQuery(e.q); } S.pending.length = 0; };
+  // ---- GPU time of the world passes (EXT_disjoint_timer_query_webgl2, where the browser has it). One TIME_ELAPSED query is open at a time: a pass is timed right around its own render().
+  const timerBegin = () => {
+    if (!tmExt || S.timerOpen) return null;
+    try { const q = gl.createQuery(); gl.beginQuery(tmExt.TIME_ELAPSED_EXT, q); S.timerOpen = true; allQ.add(q); return q; } catch (e) { return null; }
+  };
+  const timerEnd = (q, key) => {
+    if (!q) return null;
+    try { gl.endQuery(tmExt.TIME_ELAPSED_EXT); } catch (e) { err(e); }
+    S.timerOpen = false;
+    const rec = { q: q, key: key, ms: -2 };
+    S.timers.push(rec);
+    return rec;
+  };
+  const timersPending = () => S.timers.some((r) => r.ms === -2);
+  const readTimers = () => {
+    if (!tmExt) return;
+    let disjoint = false;
+    try { disjoint = !!gl.getParameter(tmExt.GPU_DISJOINT_EXT); } catch (e) { disjoint = false; }
+    for (const r of S.timers) {
+      if (r.ms !== -2) continue;
+      let av = false;
+      try { av = gl.getQueryParameter(r.q, AVAILABLE) === true; } catch (x) { r.ms = -3; continue; }
+      if (!av) continue;
+      if (disjoint) { r.ms = -4; continue; }
+      let v = null;
+      try { v = gl.getQueryParameter(r.q, RESULT); } catch (x) { v = null; }
+      r.ms = typeof v === 'number' && v >= 0 ? v / 1e6 : -3;
+    }
+  };
+  const timerMs = (rec) => (rec && rec.ms >= 0 ? Math.round(rec.ms * 1000) / 1000 : null);
+  const gpuSummary = (captureRecs) => {
+    if (!tmExt) return { status: 'unavailable', frameMs: null, medianMs: null, frames: 0 };
+    const by = new Map();
+    let bad = 0, pend = 0;
+    for (const r of S.timers) {
+      if (r.ms === -2 || r.ms === -1) { pend++; continue; }
+      if (r.ms < 0) { bad++; continue; }
+      by.set(r.key, (by.get(r.key) || 0) + r.ms);
+    }
+    const sums = Array.from(by.values()).sort((a, b) => a - b);
+    const med = sums.length ? (sums.length % 2 ? sums[(sums.length - 1) / 2] : (sums[sums.length / 2 - 1] + sums[sums.length / 2]) / 2) : null;
+    let frameMs = null;
+    if (captureRecs.length && captureRecs.every((r) => r && r.ms >= 0)) frameMs = captureRecs.reduce((a, r) => a + r.ms, 0);
+    const status = sums.length ? 'ok' : bad ? 'disjoint' : pend ? 'unanswered' : 'unavailable';
+    return { status: status, frameMs: frameMs === null ? null : Math.round(frameMs * 1000) / 1000, medianMs: med === null ? null : Math.round(med * 1000) / 1000, frames: sums.length };
+  };
+  const dropPending = () => {
+    for (const r of S.timers) if (r.ms === -2) r.ms = -1; for (const e of S.pending) { if (e.d && e.d[e.field] === -2) e.d[e.field] = -1; dropQuery(e.q); } S.pending.length = 0; };
   const pollAll = async () => {
     const t0 = performance.now();
     for (let k = 0; k < (o.pollFrames || 90); k++) {
-      readAvailable();
-      if (!S.pending.length) return;
+      readAvailable(); readTimers();
+      if (!S.pending.length && !timersPending()) return;
       if (performance.now() - t0 > (o.pollMs || 4000)) break;
       await nextFrame();
       S.perFrame.push(S.mainThisFrame); S.mainThisFrame = 0;
@@ -420,7 +540,7 @@ export const SWEEP_PAGE_SRC = String.raw`async function sweepInstall(renderer, w
   };
   const imageDiff = (a, b) => { let n = 0; for (let i = 0; i < a.length; i += 4) if (a[i] !== b[i] || a[i + 1] !== b[i + 1] || a[i + 2] !== b[i + 2]) n++; return n; };
 
-  const phase1 = (scene, camera, target0) => {
+  const phase1 = (scene, camera, target0, sn) => {
     const t0 = performance.now();
     const w = target0 ? target0.width : renderer.domElement.width;
     const h = target0 ? target0.height : renderer.domElement.height;
@@ -430,12 +550,14 @@ export const SWEEP_PAGE_SRC = String.raw`async function sweepInstall(renderer, w
     const autoClear0 = renderer.autoClear;
     const shAuto0 = renderer.shadowMap.autoUpdate;
     const shNeeds0 = renderer.shadowMap.needsUpdate;
-    const realMain = S.realMain;
+    const realMain = sn ? sn.real : S.realMain - S.realCtl;
+    let ps = null;
     S.inExtras = true;
     renderer.shadowMap.autoUpdate = false; renderer.shadowMap.needsUpdate = false;
-    const job = { scene: scene, camera: camera, w: w, h: h, real: realMain, ms: 0, cpu: { meshes: 0, outsideNotSubmitted: 0 }, samples: S.rt.samples };
+    const job = { scene: scene, camera: camera, w: w, h: h, real: realMain, pass: sn || null, stat: sn ? sn.stat : S.pass, hasControls: !sn || !sn.scissor, coverMismatch: 0, ms: 0, cpu: { meshes: 0, outsideNotSubmitted: 0 }, samples: S.rt.samples };
     try {
-      S.seq = []; S.pending.length = 0; S.mismatch = 0; S.ppMap = new Map();
+      S.seq = []; S.mismatch = 0; S.ppMap = new Map();
+      if (sn) ps = applyPass(sn, !sn.scissor);
       stage('N', scene, camera);
       for (const d of S.seq) if (d.pp) S.ppMap.set(d.object, d);
       stage('FP', scene, camera); stage('FQ', scene, camera); stage('FB', scene, camera);
@@ -463,6 +585,7 @@ export const SWEEP_PAGE_SRC = String.raw`async function sweepInstall(renderer, w
       job.seq = S.seq; job.mismatch = S.mismatch;
       job.indoor = !!(deps && typeof deps.indoorView === 'function' && deps.indoorView());
     } finally {
+      if (ps) restorePass(sn, ps);
       S.mode = 'off'; S.inExtras = false;
       renderer.shadowMap.autoUpdate = shAuto0; renderer.shadowMap.needsUpdate = shNeeds0;
       renderer.autoClear = autoClear0;
@@ -475,15 +598,15 @@ export const SWEEP_PAGE_SRC = String.raw`async function sweepInstall(renderer, w
 
   /** Phase 2, after every query has answered: the ladder, the rows, the object table the pixel controls use. */
   const finishRound = (job) => {
-    const round = { rows: [], codes: [0, 0, 0, 0, 0, 0, 0, 0, 0], controls: {}, pixel: null, fidelity: { real: job.real, seq: job.seq.length, mismatch: job.mismatch }, ms: job.ms, cpu: job.cpu, size: [job.w, job.h], unresolved: 0, suspects: 0, judged: 0, samples: job.samples };
+    const round = { rows: [], codes: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0], controls: {}, pixel: null, hasControls: job.hasControls, fidelity: { real: job.real, seq: job.seq.filter((x) => !x.control).length, mismatch: job.mismatch + job.coverMismatch }, ms: job.ms, cpu: job.cpu, size: [job.w, job.h], unresolved: 0, suspects: 0, judged: 0, samples: job.samples };
     const objSeen = new Map();
     for (const d of job.seq) {
       // a draw that read zero under EQUAL but samples under LEQUAL with a pull toward the camera is a depth mismatch, not an occluded draw: counted visible (the conservative direction)
       if (d.elig && !d.control && d.f === 0 && d.fb === 1) { d.f = 1; d.precision = true; round.suspects++; }
       const c = d.cpuv;
       const inconsistent = d.f === 1 && !d.precision && (d.t === 0 || d.b === 0);
-      d.code = reasonOf({ infra: d.infra, noDraw: d.issued === false, f: d.f, outside: c.outside, sub1: c.sub1, c: d.c, t: d.t, b: d.b });
-      if (!d.infra && d.issued !== false && (d.n === -1 || d.f < 0 || d.c < 0 || d.fb === -1 || (d.f === 0 && (d.t === -1 || d.b === -1)))) round.unresolved++;
+      d.code = reasonOf({ infra: d.infra, noDraw: d.issued === false, f: d.f, k: d.precision ? 1 : d.k, outside: c.outside, sub1: c.sub1, c: d.c, t: d.t, b: d.b });
+      if (!d.infra && d.issued !== false && (d.n === -1 || d.f < 0 || d.c < 0 || d.fb === -1 || (d.f === 1 && d.k === -1) || (d.f === 0 && (d.t === -1 || d.b === -1)))) round.unresolved++;
       if (d.control) { round.controls[d.name] = { n: d.n, f: d.f, c: d.c }; continue; }
       if (!d.infra && d.issued !== false) round.judged++;
       round.codes[d.code]++;
@@ -491,9 +614,15 @@ export const SWEEP_PAGE_SRC = String.raw`async function sweepInstall(renderer, w
       round.rows.push([d.o, d.m, d.code, fl, d.n, c.rad < 0 ? -1 : Math.round(c.rad * 10) / 10]);
       let sn = objSeen.get(d.object);
       if (!sn) { sn = { vis: 0, zero: 0, infra: 0 }; objSeen.set(d.object, sn); }
-      if (d.code === 0) sn.vis++; else if (d.code >= 1 && d.code <= 6) sn.zero++; else sn.infra++;
+      if (d.code === 0) sn.vis++; else if ((d.code >= 1 && d.code <= 6) || d.code === 9) sn.zero++; else sn.infra++;
     }
     job.objSeen = objSeen;
+    const ps = job.pass;
+    const st = job.stat || { draws: 0, tris: 0, bySub: {} };
+    const bySub = [];
+    for (const k of Object.keys(st.bySub)) bySub.push([k, st.bySub[k][0], st.bySub[k][1]]);
+    round.pass = { index: ps ? ps.index : 0, kind: ps ? ps.kind : 'outdoor', group: ps ? ps.group : 0, scissor: ps ? ps.scissor : null, real: job.real, draws: st.draws, tris: st.tris, bySub: bySub, gpuMs: timerMs(ps ? ps.timer : job.timer) };
+    round.cover = job.cover || 'n/a';
     return round;
   };
 
@@ -501,11 +630,33 @@ export const SWEEP_PAGE_SRC = String.raw`async function sweepInstall(renderer, w
   //   determinism   two renders of the frame must be pixel-identical (animated subsystems are hidden for every render here, the clock and sky emitters are pinned by the scenario)
   //   positive      hide the largest object the verdicts call visible: the image MUST change (a hidden mesh submits no draw, which is what "its query reads 0" can honestly mean)
   //   negative      hide the WHOLE zero set at once: the image must NOT change. A difference means some zero verdict is false; the set is bisected to name the offenders.
-  const pixelControls = (job, scene, camera, w, h) => {
-    const objSeen = job.objSeen;
-    const cpu = job.cpuMap;
+  const pixelControls = (jobList, scene, camera, w, h, fr) => {
+    const objSeen = new Map();
+    for (const j of jobList) for (const [ob, sn0] of j.objSeen) {
+      const e = objSeen.get(ob);
+      if (!e) objSeen.set(ob, { vis: sn0.vis, zero: sn0.zero, infra: sn0.infra }); else { e.vis += sn0.vis; e.zero += sn0.zero; e.infra += sn0.infra; }
+    }
+    const cpuFor = (ob) => { for (const j of jobList) { const c0 = j.cpuMap.get(ob); if (c0) return c0; } return null; };
     const bufA = new Uint8Array(w * h * 4);
     const bufB = new Uint8Array(w * h * 4);
+    // an indoor frame's final image is every pass in order, colour kept across them, each pass's clears, scissor and shown children as the game had them
+    const renderFrame = (hideList) => {
+      renderer.setRenderTarget(S.rt); renderer.autoClear = false;
+      for (const sn of fr.passes) {
+        const ps = applyPass(sn, false);
+        const hl = hideList.concat(anim);
+        const hp = hl.map((ob) => ob.visible);
+        for (const ob of hl) ob.visible = false;
+        try {
+          renderer.setRenderTarget(S.rt);
+          if (sn.scissor) renderer.setScissorTest(false);
+          if (sn.clear) renderer.clear((sn.clear & 1) !== 0, (sn.clear & 2) !== 0, (sn.clear & 4) !== 0);
+          if (sn.scissor) renderer.setScissorTest(true);
+          origRender.call(renderer, scene, camera);
+        } finally { hl.forEach((ob, i) => { ob.visible = hp[i]; }); restorePass(sn, ps); }
+      }
+    };
+    const anim = [];
     const img = (hideList, out) => {
       const prev = hideList.map((ob) => ob.visible);
       const bg0 = scene.background;
@@ -513,8 +664,8 @@ export const SWEEP_PAGE_SRC = String.raw`async function sweepInstall(renderer, w
       scene.background = null;
       S.hide = hideList.length === 1 ? hideList[0] : null; S.hideDraws = 0; S.mode = 'IMG';
       try {
-        renderer.setRenderTarget(S.rt); renderer.autoClear = false; renderer.clear(true, true, true);
-        origRender.call(renderer, scene, camera);
+        if (fr) renderFrame(hideList);
+        else { renderer.setRenderTarget(S.rt); renderer.autoClear = false; renderer.clear(true, true, true); origRender.call(renderer, scene, camera); }
         renderer.readRenderTargetPixels(S.rt, 0, 0, w, h, out);
       } finally { S.mode = 'off'; scene.background = bg0; hideList.forEach((ob, i) => { ob.visible = prev[i]; }); S.hide = null; }
       return S.hideDraws;
@@ -527,13 +678,12 @@ export const SWEEP_PAGE_SRC = String.raw`async function sweepInstall(renderer, w
       if (!hideable(ob)) continue;
       const sub = subs[objects[objIdOf(ob)].s];
       if (sn.vis > 0 && sn.zero === 0 && !NOT_VISUAL[sub] && !ob.isInstancedMesh && !ob.isBatchedMesh) {
-        const c = cpu.get(ob);
+        const c = cpuFor(ob);
         const rad = c ? c.rad : 0;
         if (rad > posRad) { posRad = rad; pos = ob; }
       } else if (sn.vis === 0 && sn.zero > 0 && sn.infra === 0 && !ZERO_SKIP[sub]) zeros.push(ob);
     }
     // animated subsystems are hidden for the whole pixel window, so a time-driven shader cannot fail the determinism control
-    const anim = [];
     scene.traverse((ob) => { if ((ob.isMesh || ob.isPoints || ob.isLine || ob.isSprite) && ob.visible && !ob.userData.vcControl && ANIMATED[subsystemOf(ob)]) anim.push(ob); });
     const animPrev = anim.map((ob) => ob.visible);
     for (const ob of anim) ob.visible = false;
@@ -568,17 +718,108 @@ export const SWEEP_PAGE_SRC = String.raw`async function sweepInstall(renderer, w
 
   // ---- the window: the extra renders run inside the world's main render() call, after it, with every game state of that frame still in place
   const isMainTarget = (t) => !t || (t.width === renderer.domElement.width && t.height === renderer.domElement.height);
+  /** An indoor frame's pass, as the game has it right after its render(): see applyPass. */
+  const recordPass = (fr, scene, camera, t, timer) => {
+    const kids = scene.children.slice();
+    const vis = new Uint8Array(kids.length);
+    for (let i = 0; i < kids.length; i++) vis[i] = kids[i].visible ? 1 : 0;
+    let scissor = null;
+    try {
+      if (renderer.getScissorTest()) {
+        const sc = { x: 0, y: 0, z: 0, w: 0, copy(v) { this.x = v.x; this.y = v.y; this.z = v.z; this.w = v.w; return this; } };
+        renderer.getScissor(sc);
+        const pr = renderer.getPixelRatio();
+        scissor = [Math.round(sc.x * pr), Math.round(sc.y * pr), Math.round(sc.z * pr), Math.round(sc.w * pr)];
+      }
+    } catch (e) { err(e); }
+    // a stencil clear value other than 0 is the cell pass (renderIndoorView sets the punch bit before it); 0 is the landscape backdrop
+    const kind = S.stencilCur !== 0 ? 'cell' : 'backdrop';
+    const prev = fr.passes.length ? fr.passes[fr.passes.length - 1] : null;
+    // the clears in front of the pass: all of them for the frame's first pass, depth and stencil between the backdrop and the cells, none between cell groups
+    const clear = !prev ? 7 : (kind === 'cell' && prev.kind === 'backdrop') ? 6 : 0;
+    fr.passes.push({ index: fr.passes.length, kind: kind, group: fr.passes.filter((x) => x.kind === 'cell').length, kids: kids, vis: vis, scissor: scissor, stencil: S.stencilCur, clear: clear, real: S.realMain - S.realCtl, stat: S.pass, timer: timer });
+    fr.t = t; fr.scene = scene; fr.camera = camera;
+  };
+
+  const coverStages = (jobs, fr) => {
+    const cells = jobs.filter((j) => j.pass.kind === 'cell');
+    for (const b of jobs) {
+      if (b.pass.kind !== 'backdrop') continue;
+      if (!cells.length) { b.cover = 'none'; continue; }
+      S.mismatch = 0;
+      const go = (job, mode) => {
+        S.seq = job.seq;
+        const ps = applyPass(job.pass, job.hasControls);
+        try { stage(mode, fr.scene, fr.camera); } finally { restorePass(job.pass, ps); }
+      };
+      go(b, 'KP');
+      for (const c of cells) go(c, 'KC');
+      go(b, 'KQ');
+      b.coverMismatch = S.mismatch;
+      b.cover = S.mismatch ? 'mismatch' : 'ok';
+    }
+  };
+
+  /** The end of a recorded indoor frame: replay every pass from its snapshot (capture), or run the pixel controls over the whole frame (pixel window). */
+  const finishIndoorFrame = (fr) => {
+    const t = fr.t;
+    const w = t ? t.width : renderer.domElement.width, h = t ? t.height : renderer.domElement.height;
+    const infoR = renderer.info.render;
+    const info0 = { calls: infoR.calls, triangles: infoR.triangles, points: infoR.points, lines: infoR.lines, frame: infoR.frame };
+    const autoClear0 = renderer.autoClear;
+    const scissorTest0 = renderer.getScissorTest();
+    const shAuto0 = renderer.shadowMap.autoUpdate, shNeeds0 = renderer.shadowMap.needsUpdate;
+    S.inExtras = true;
+    renderer.shadowMap.autoUpdate = false; renderer.shadowMap.needsUpdate = false;
+    try {
+      ensureRT(w, h, t);
+      if (!S.done) {
+        const jobs = [];
+        for (const sn of fr.passes) jobs.push(phase1(fr.scene, fr.camera, t, sn));
+        S.seq = []; S.idx = 0;
+        coverStages(jobs, fr);
+        S.jobs = jobs; S.job = jobs[0];
+        S.cameraAt = { pos: [fr.camera.position.x, fr.camera.position.y, fr.camera.position.z], fov: fr.camera.fov, aspect: fr.camera.aspect, near: fr.camera.near, far: fr.camera.far };
+        S.done = true;
+      } else if (S.pixelJob && !S.pixelJob.done) {
+        const pj = S.pixelJob;
+        pj.done = true;
+        pj.result = pixelControls(S.jobs, fr.scene, fr.camera, w, h, fr);
+      }
+    } catch (e) { err(e); S.done = true; }
+    finally {
+      S.mode = 'off'; S.inExtras = false; S.curPass = null; renderer.autoClear = autoClear0;
+      renderer.shadowMap.autoUpdate = shAuto0; renderer.shadowMap.needsUpdate = shNeeds0;
+      renderer.setScissorTest(scissorTest0);
+      renderer.setRenderTarget(t);
+      infoR.calls = info0.calls; infoR.triangles = info0.triangles; infoR.points = info0.points; infoR.lines = info0.lines; infoR.frame = info0.frame;
+    }
+  };
+
   const wrapRender = function (scene, camera) {
     const t = renderer.getRenderTarget();
     const main = S.armed && !S.inExtras && scene === worldScene && isMainTarget(t);
-    // only the capture frame's shadow draws and main-pass draws are counted: reset where each main render starts
-    if (main) { S.mainThisFrame++; if (!S.done) { S.realMain = 0; S.shadow = new Map(); S.shadowDraws = 0; } }
+    const fr = main ? S.frame : null;
+    // only the capture frame's shadow draws and main-pass draws are counted: reset where each main render starts (an indoor frame's shadow draws are counted over the whole frame, reset where the frame starts)
+    if (main) {
+      S.mainThisFrame++;
+      if (!S.done) {
+        S.realMain = 0; S.realCtl = 0; S.pass = { draws: 0, tris: 0, bySub: {} };
+        if (!(fr && fr.indoor)) { S.shadow = new Map(); S.shadowDraws = 0; }
+      }
+    }
+    const tq = main && !S.done ? timerBegin() : null;
     const res = origRender.apply(this, arguments);
+    const trec = tq ? timerEnd(tq, S.frame ? 'f' + S.frames : 'm' + S.mainRenders) : null;
     if (main) {
       S.mainRenders++;
-      if (S.mainRenders >= o.shadowFrames && !S.done) {
+      if (fr && fr.indoor) {
+        if (fr.recording) { try { recordPass(fr, scene, camera, t, trec); } catch (e) { err(e); } }
+      } else if (S.mainRenders >= o.shadowFrames && !S.done) {
         try {
-          S.job = phase1(scene, camera, t);
+          if (!S.hooked && deps && typeof deps.indoorView === 'function' && deps.indoorView()) throw new Error('NO_FRAME_HOST: the indoor view draws the world in several passes and the sweep was given no frame host (deps.frameHost.drawWorld) to delimit them');
+          S.job = phase1(scene, camera, t, null);
+          S.job.timer = trec;
           S.cameraAt = { pos: [camera.position.x, camera.position.y, camera.position.z], fov: camera.fov, aspect: camera.aspect, near: camera.near, far: camera.far };
         } catch (e) { err(e); }
         S.done = true;
@@ -592,7 +833,7 @@ export const SWEEP_PAGE_SRC = String.raw`async function sweepInstall(renderer, w
         try {
           const w = t ? t.width : renderer.domElement.width, h = t ? t.height : renderer.domElement.height;
           ensureRT(w, h, t);
-          pj.result = pixelControls(pj.job, scene, camera, w, h);
+          pj.result = pixelControls([pj.job], scene, camera, w, h, null);
         } catch (e) { err(e); }
         finally {
           S.mode = 'off'; S.inExtras = false; renderer.autoClear = autoClear0; renderer.setRenderTarget(t);
@@ -602,6 +843,26 @@ export const SWEEP_PAGE_SRC = String.raw`async function sweepInstall(renderer, w
     }
     return res;
   };
+  // the game's world draw (SceneManager.drawWorld): one call per frame, whichever path it takes, so the passes of an indoor frame are delimited without touching the client
+  const hostObj = deps && deps.frameHost && typeof deps.frameHost.drawWorld === 'function' ? deps.frameHost : null;
+  const ownDraw = !!hostObj && Object.prototype.hasOwnProperty.call(hostObj, 'drawWorld');
+  const origDraw = hostObj ? hostObj.drawWorld : null;
+  S.hooked = !!hostObj;
+  const wrapDraw = function () {
+    if (!S.armed || S.inExtras || S.frame) return origDraw.apply(this, arguments);
+    S.frames++;
+    const indoor = !!(deps && typeof deps.indoorView === 'function' && deps.indoorView());
+    const recording = indoor && ((!S.done && S.frames >= o.shadowFrames) || (S.done && !!S.pixelJob && !S.pixelJob.done));
+    if (indoor && !S.done) { S.shadow = new Map(); S.shadowDraws = 0; }
+    const fr = { indoor: indoor, recording: recording, passes: [], t: null, scene: null, camera: null };
+    S.frame = fr;
+    let res;
+    try { res = origDraw.apply(this, arguments); } finally { S.frame = null; }
+    if (recording && fr.passes.length) finishIndoorFrame(fr);
+    return res;
+  };
+  if (hostObj) hostObj.drawWorld = wrapDraw;
+  if (origSetClear) stencilBuf.setClear = function (v) { S.stencilCur = v; return origSetClear.apply(this, arguments); };
   renderer.render = wrapRender;
   renderer.renderBufferDirect = wrapRbd;
 
@@ -611,9 +872,12 @@ export const SWEEP_PAGE_SRC = String.raw`async function sweepInstall(renderer, w
     if (S.disposed) throw new Error('DISPOSED');
     S.poseSeq = poseSeq || 0;
     makeControls();
+    for (const r of S.timers) dropQuery(r.q);
+    S.timers = []; S.timerOpen = false; S.pending.length = 0; S.frames = 0; S.frame = null; S.jobs = null;
     S.job = null; S.pixelJob = null; S.errors.length = 0; S.shadow = new Map(); S.shadowDraws = 0; S.mainRenders = 0; S.mainThisFrame = 0; S.perFrame = []; S.done = false; S.armed = true; S.cameraAt = null;
     let frames = 0;
     let round = null;
+    let rounds = [];
     try {
       for (let guard = 0; guard < o.shadowFrames + 60 && !S.done; guard++) { await tick(); frames++; }
       if (!S.done) throw new Error('NO_MAIN_RENDER: the world scene had no main render in ' + frames + ' frames');
@@ -622,7 +886,8 @@ export const SWEEP_PAGE_SRC = String.raw`async function sweepInstall(renderer, w
       await tick();
       await pollAll();
       if (S.job && !S.errors.length) {
-        round = finishRound(S.job);
+        rounds = (S.jobs || [S.job]).map(finishRound);
+        round = rounds[0];
         if (o.pixel) {
           S.pixelJob = { job: S.job, done: false, result: null };
           for (let guard = 0; guard < 60 && !S.pixelJob.done; guard++) await tick();
@@ -640,7 +905,9 @@ export const SWEEP_PAGE_SRC = String.raw`async function sweepInstall(renderer, w
     const newMaterials = mats.slice(matEmitted).map((m, k) => ({ i: matEmitted + k, type: m.type, side: m.side, transparent: m.transparent === true, alphaTest: m.alphaTest || 0, depthWrite: m.depthWrite !== false, depthTest: m.depthTest !== false, colorWrite: m.colorWrite !== false, stencilW: stencilWriter(m) }));
     matEmitted = mats.length;
     const maxMain = S.perFrame.reduce((a, b) => Math.max(a, b), 0);
-    return { round: round, shadow: shadow, shadowDraws: S.shadowDraws, newObjects: newObjects, newMaterials: newMaterials, subsystems: subs.slice(), framesAfter: S.perFrame.length, multiPass: maxMain > 1, indoorView: S.job ? S.job.indoor === true : false, glErrors: glErrors, errors: S.errors.slice(), camera: S.cameraAt, extraMainRenders: Math.max(0, maxMain - 1) };
+    const capRecs = S.jobs ? S.jobs.map((j) => j.pass.timer) : (S.job && S.job.timer ? [S.job.timer] : []);
+    const gpu = gpuSummary(capRecs);
+    return { round: round, rounds: rounds, indoorFrame: !!S.jobs, gpu: gpu, shadow: shadow, shadowDraws: S.shadowDraws, newObjects: newObjects, newMaterials: newMaterials, subsystems: subs.slice(), framesAfter: S.perFrame.length, multiPass: maxMain > 1 && !S.jobs, indoorView: S.job ? S.job.indoor === true : false, glErrors: glErrors, errors: S.errors.slice(), camera: S.cameraAt, extraMainRenders: Math.max(0, maxMain - 1) };
   };
 
   // ---- candidate positions
@@ -655,6 +922,34 @@ export const SWEEP_PAGE_SRC = String.raw`async function sweepInstall(renderer, w
       return b;
     };
     let tested = 0;
+    if (spec.kind === 'indoor') {
+      // the centre of every env cell the outdoor collision world holds (its building cells) within the radius, at floor height: the viewer stands in the cell
+      const oc = ac.outdoorCollision;
+      const cellMap = oc && oc.envCells;
+      if (!cellMap || typeof cellMap.forEach !== 'function') return { tested: 0, found: [], errors: ['no envCells map on the outdoor collision world'] };
+      const offs = [[0, 0], [1.5, 0], [-1.5, 0], [0, 1.5], [0, -1.5], [3, 0], [-3, 0], [0, 3], [0, -3]];
+      cellMap.forEach((cc, id) => {
+        try {
+          const b = cc && cc.cellBox;
+          if (!b) return;
+          const mx = (b.minX + b.maxX) / 2, my = (b.minY + b.maxY) / 2;
+          if (Math.hypot(mx - spec.cx, my - spec.cz) > spec.radius) return;
+          tested++;
+          for (const o of offs) {
+            const x = mx + o[0], z = my + o[1];
+            if (x < b.minX || x > b.maxX || z < b.minY || z > b.maxY) continue;
+            const fl = oc.getFloorHeight(x, z, b.minZ + 1.0);
+            if (fl == null || fl < b.minZ - 0.5 || fl > b.minZ + 2.5) continue;
+            const cid = id >>> 0;
+            if (oc.findCellContaining(x, z, fl + 1.0, cid) !== cid) continue;
+            const bx = (cid >>> 24) & 255, by = (cid >>> 16) & 255;
+            out.push({ x: x, z: z, y: fl, cell: cid, lx: x - bx * 192, ly: z - by * 192, road: 0, slope: 0, indoor: 1 });
+            break;
+          }
+        } catch (e) { err(e); }
+      });
+      return { tested: tested, found: out, errors: S.errors.slice(0, 3) };
+    }
     for (let i = -n; i <= n; i++) for (let j = -n; j <= n; j++) {
       const x = spec.cx + i * spec.step, z = spec.cz + j * spec.step;
       if (Math.hypot(x - spec.cx, z - spec.cz) > spec.radius) continue;
@@ -695,6 +990,8 @@ export const SWEEP_PAGE_SRC = String.raw`async function sweepInstall(renderer, w
     S.disposed = true; S.armed = false;
     if (renderer.renderBufferDirect === wrapRbd) { if (own) renderer.renderBufferDirect = orig; else delete renderer.renderBufferDirect; }
     if (renderer.render === wrapRender) { if (ownRender) renderer.render = origRender; else delete renderer.render; }
+    if (hostObj && hostObj.drawWorld === wrapDraw) { if (ownDraw) hostObj.drawWorld = origDraw; else delete hostObj.drawWorld; }
+    if (origSetClear && stencilBuf.setClear !== origSetClear) { if (ownSetClear) stencilBuf.setClear = origSetClear; else delete stencilBuf.setClear; }
     removeControls();
     if (S.rt) { S.rt.dispose(); S.rt = null; }
     for (const q of allQ) { try { gl.deleteQuery(q); } catch (e) { /* gone */ } }
@@ -736,10 +1033,40 @@ export interface SweepRound {
   judged: number;
   /** MSAA samples of the sweep's render target (the game's scene target's). */
   samples: number;
+  /** The pass this round replays (an outdoor frame is one pass, kind 'outdoor'): what the GAME drew in it, counted from its own draw calls, and the pass's GPU time. */
+  pass?: PassInfo;
+  /** False for a pass held to a scissor rectangle: the control meshes sit in the screen corners, so only full-view passes carry them. */
+  hasControls?: boolean;
+  /** The cover test of a backdrop pass against the viewer's cells: ok, none (no cell pass), mismatch (the replay did not line up), n/a. */
+  cover?: 'ok' | 'none' | 'mismatch' | 'n/a';
 }
+/** One pass of a frame: what the game drew in it. */
+export interface PassInfo {
+  index: number;
+  kind: 'outdoor' | 'backdrop' | 'cell';
+  /** The cell group (0 is the full view). */
+  group: number;
+  /** Pixel scissor [x, y, w, h] the pass was held to, null = the whole target. */
+  scissor: [number, number, number, number] | null;
+  /** The game's own draw calls in the pass (the control meshes excluded), and its triangles (estimated from index counts). */
+  real: number;
+  draws: number;
+  tris: number;
+  /** Draws and triangles by subsystem: [subsystem, draws, triangles]. */
+  bySub: Array<[string, number, number]>;
+  /** GPU time of the pass in ms (EXT_disjoint_timer_query_webgl2), null when unavailable, disjoint or unanswered. */
+  gpuMs: number | null;
+}
+/** The GPU timing of the frames around a capture: status ok, or why not. */
+export interface GpuInfo { status: 'ok' | 'unavailable' | 'disjoint' | 'unanswered'; frameMs: number | null; medianMs: number | null; frames: number }
 /** What the page's capture() answers. */
 export interface SweepCapture {
   round: SweepRound;
+  /** Every pass of the frame, in drawing order (round is rounds[0]); one for an outdoor frame. */
+  rounds: SweepRound[];
+  /** The frame was an indoor frame (renderIndoorView): its passes are in `rounds`. */
+  indoorFrame: boolean;
+  gpu: GpuInfo;
   shadow: Array<[number, number]>;
   shadowDraws: number;
   newObjects: SweepObject[];
@@ -806,20 +1133,61 @@ export function judgePixel(p: PixelControls | null): string[] {
   return out;
 }
 
+/** Problems of one pass's replay: lined up with the game's draws, every query answered, a sane precision share, the control meshes (when the pass carries them) behaving. */
+export function judgePass(r: SweepRound): string[] {
+  const out: string[] = [];
+  if (r.fidelity.mismatch > 0) out.push(`replay mismatch: ${r.fidelity.mismatch} draws did not line up with the first replay`);
+  if (r.fidelity.real !== r.fidelity.seq) out.push(`replay draw count ${r.fidelity.seq} != the frame's own ${r.fidelity.real}`);
+  if (r.unresolved > 0) out.push(`${r.unresolved} draws had no answer`);
+  const share = r.judged > 0 ? r.suspects / r.judged : 0;
+  if (share > SUSPECT_CAP) out.push(`${r.suspects} of ${r.judged} draws (${(share * 100).toFixed(1)}%) read zero under EQUAL but sampled under LEQUAL: the depth match is not trusted (cap ${SUSPECT_CAP * 100}%)`);
+  if (r.cover === 'mismatch') out.push('the cover stage did not line up with the cell passes');
+  if (r.hasControls !== false) out.push(...judgeControls(r.controls));
+  return out;
+}
+
+/** The passes of an indoor frame split into judged and unjudged (a pass with any judgePass problem is unjudged: counted, reported, kept out of the waste numbers). */
+export function splitPasses(cap: SweepCapture): { judged: SweepRound[]; unjudged: UnjudgedPass[]; passes: PassRecord[] } {
+  const judged: SweepRound[] = [];
+  const unjudged: UnjudgedPass[] = [];
+  const passes: PassRecord[] = [];
+  for (const r of cap.rounds) {
+    const pi = r.pass ?? { index: 0, kind: 'outdoor' as const, group: 0, scissor: null, real: r.fidelity.real, draws: 0, tris: 0, bySub: [], gpuMs: null };
+    const problems = judgePass(r);
+    if (problems.length) {
+      const reason = problems.slice(0, 3).join('; ');
+      unjudged.push({ index: pi.index, kind: pi.kind, reason, draws: pi.draws, tris: pi.tris, bySub: pi.bySub });
+      passes.push({ ...pi, judged: false, reason, codes: null });
+    } else { judged.push(r); passes.push({ ...pi, judged: true, reason: null, codes: r.codes.slice() }); }
+  }
+  return { judged, unjudged, passes };
+}
+
+/** A pose of an indoor frame is untrusted when more than this share of the frame's draws are in unjudged passes. */
+export const UNJUDGED_CAP = 0.5;
+
 /** A pose is untrusted when more than this share of its judged draws needed the LEQUAL precision rescue (a systematic EQUAL failure would otherwise shrink the waste number unseen). */
 export const SUSPECT_CAP = 0.05;
 
 /** Problems with the replay itself: it must be the game's one frame, drawn the way the game drew it (empty = fine). */
 export function judgeCapture(cap: SweepCapture): string[] {
   const out: string[] = [];
-  const f = cap.round.fidelity;
-  if (f.mismatch > 0) out.push(`replay mismatch: ${f.mismatch} draws did not line up with the first replay`);
-  if (f.real !== f.seq) out.push(`replay draw count ${f.seq} != the frame's own ${f.real}`);
-  if (cap.multiPass) out.push('the world drew more than once in a frame (multi-pass): one replayed render is not the final image');
-  if (cap.indoorView) out.push('the indoor view was active (it draws the world in several passes): not the one-render frame the sweep replays');
-  if (cap.round.unresolved > 0) out.push(`${cap.round.unresolved} draws had no answer`);
-  const share = cap.round.judged > 0 ? cap.round.suspects / cap.round.judged : 0;
-  if (share > SUSPECT_CAP) out.push(`${cap.round.suspects} of ${cap.round.judged} draws (${(share * 100).toFixed(1)}%) read zero under EQUAL but sampled under LEQUAL: the depth match is not trusted (cap ${SUSPECT_CAP * 100}%)`);
+  if (cap.indoorFrame) {
+    // an indoor frame is several passes by design: each is judged on its own and an unjudged pass is reported, not fatal; the pose fails only when most of the frame is unjudged
+    const { unjudged, passes } = splitPasses(cap);
+    const total = passes.reduce((a, p) => a + p.draws, 0);
+    const lost = unjudged.reduce((a, p) => a + p.draws, 0);
+    if (passes.length === 0) out.push('the indoor frame had no pass to replay');
+    else if (unjudged.length === passes.length || (total > 0 && lost / total > UNJUDGED_CAP)) out.push(`${lost} of ${total} draws of the frame are in unjudged passes (${unjudged.map((u) => `pass ${u.index} ${u.kind}: ${u.reason}`).join(' | ')})`);
+  } else {
+    const f = cap.round.fidelity;
+    if (f.mismatch > 0) out.push(`replay mismatch: ${f.mismatch} draws did not line up with the first replay`);
+    if (f.real !== f.seq) out.push(`replay draw count ${f.seq} != the frame's own ${f.real}`);
+    if (cap.multiPass) out.push('the world drew more than once in a frame (multi-pass) outside the indoor view: one replayed render is not the final image');
+    if (cap.round.unresolved > 0) out.push(`${cap.round.unresolved} draws had no answer`);
+    const share = cap.round.judged > 0 ? cap.round.suspects / cap.round.judged : 0;
+    if (share > SUSPECT_CAP) out.push(`${cap.round.suspects} of ${cap.round.judged} draws (${(share * 100).toFixed(1)}%) read zero under EQUAL but sampled under LEQUAL: the depth match is not trusted (cap ${SUSPECT_CAP * 100}%)`);
+  }
   if (cap.glErrors > 0) out.push(`${cap.glErrors} GL errors after the capture`);
   return out;
 }
@@ -827,7 +1195,7 @@ export function judgeCapture(cap: SweepCapture): string[] {
 // ---------------------------------------------------------------------------------------------------------------------------------
 // Poses
 
-export interface Candidate { x: number; z: number; y: number; cell: number; lx: number; ly: number; road: number; slope: number }
+export interface Candidate { x: number; z: number; y: number; cell: number; lx: number; ly: number; road: number; slope: number; /** 1 = the centre of an env cell (a position inside a building) */ indoor?: number }
 
 /** A small deterministic generator (mulberry32). */
 export function rng(seed: number): () => number {
@@ -900,12 +1268,27 @@ export interface PoseRecord {
   ok: boolean;
   /** Problems found with this pose's controls (empty = trusted). */
   problems: string[];
+  /** The rounds that were judged (an indoor frame's judged passes, in drawing order); unjudged passes are in `unjudged`. */
   rounds: SweepRound[];
+  /** Passes that could not be replayed faithfully: reported with their game-side counts, never silently dropped, and left out of every waste number. */
+  unjudged?: UnjudgedPass[];
+  /** Every pass of the frame, judged or not, with what the game drew in it. */
+  passes?: PassRecord[];
+  /** The frame was an indoor frame (renderIndoorView); cell is the player's env cell id (0 outdoors). */
+  indoor?: boolean;
+  cellId?: number;
+  gpu?: GpuInfo;
+  /** The whole-frame pixel controls' read (they run once per capture, on the first round). */
+  pixel?: SweepRound['pixel'];
   shadow: Array<[number, number]>;
   shadowDraws: number;
   doorway: unknown;
   ms: number;
 }
+/** A pass the replay could not judge, with the game's own counts for it. */
+export interface UnjudgedPass { index: number; kind: PassInfo['kind']; reason: string; draws: number; tris: number; bySub: PassInfo['bySub'] }
+/** One pass of one pose for the report: the game's counts, its GPU time, and (when judged) its draws by reason. */
+export interface PassRecord extends PassInfo { judged: boolean; reason: string | null; codes: number[] | null }
 
 export interface BucketStat { code: number; name: ReasonName; label: string; mean: number; p50: number; p90: number; max: number; msMean: number; taggedMean: number; /** mean draws per pose NOT tagged by a doorway rule (the rule's own targets removed) */ untaggedMean: number; poses: number }
 export interface ObjectStat { key: string; subsystem: string; kind: string; submitted: number; visible: number; freq: number; /** zero draws by reason, doorway-tagged draws NOT included */ zeroByCode: number[]; /** zero draws a doorway rule already culls (dry mode tags them): counted here, never in the rankings */ taggedZero: number; instances: number }
@@ -956,12 +1339,12 @@ export function aggregateSweep(poses: PoseRecord[], table: ObjectTable, opts: { 
   const top = opts.topN ?? 20;
   const used = poses.filter((p) => p.ok && p.rounds.length > 0);
   const perPoseCodes: number[][] = used.map((p) => {
-    const c = new Array(9).fill(0) as number[];
-    for (const r of p.rounds) for (let i = 0; i < 9; i++) c[i] += r.codes[i] ?? 0;
+    const c = new Array(REASON_NAMES.length).fill(0) as number[];
+    for (const r of p.rounds) for (let i = 0; i < REASON_NAMES.length; i++) c[i] += r.codes[i] ?? 0;
     return c;
   });
   const perPoseTagged = used.map((p) => {
-    const t = new Array(9).fill(0) as number[];
+    const t = new Array(REASON_NAMES.length).fill(0) as number[];
     for (const r of p.rounds) for (const row of r.rows) if (row[3] & FLAG.tagged) t[row[2]]++;
     return t;
   });
@@ -984,7 +1367,7 @@ export function aggregateSweep(poses: PoseRecord[], table: ObjectTable, opts: { 
       if (row[2] === REASON.infra || row[2] === REASON.noDraw) continue;
       if (row[4] === -2) continue;
       measured = true;
-      const finalZero = row[2] >= 1 && row[2] <= 6;
+      const finalZero = WASTE_CODES.includes(row[2]);
       if (row[4] === 0) nz++;
       if (finalZero) fz++;
       if (row[4] === 0 && !finalZero) no++;
@@ -1007,7 +1390,7 @@ export function aggregateSweep(poses: PoseRecord[], table: ObjectTable, opts: { 
         if (!o) continue;
         const k = key(row[0]);
         let s = stats.get(k);
-        if (!s) { s = { key: k, subsystem: table.subsystems[o.s] ?? '?', kind: o.k, submitted: 0, visible: 0, freq: 0, zeroByCode: new Array(9).fill(0) as number[], taggedZero: 0, instances: o.i, poseSeen: new Set<number>() }; stats.set(k, s); }
+        if (!s) { s = { key: k, subsystem: table.subsystems[o.s] ?? '?', kind: o.k, submitted: 0, visible: 0, freq: 0, zeroByCode: new Array(REASON_NAMES.length).fill(0) as number[], taggedZero: 0, instances: o.i, poseSeen: new Set<number>() }; stats.set(k, s); }
         if (row[2] === REASON.infra || row[2] === REASON.noDraw) continue;
         // a zero draw that a doorway rule already culls is the rule's, not a new finding: out of the rankings
         if ((row[3] & FLAG.tagged) && WASTE_CODES.includes(row[2])) { s.taggedZero++; continue; }
@@ -1064,9 +1447,12 @@ export function aggregateSweep(poses: PoseRecord[], table: ObjectTable, opts: { 
   const realVsSeq: number[] = [];
   for (const p of poses) {
     for (const r of p.rounds) {
-      ctl.judged++;
-      const probs = judgeControls(r.controls);
-      if (probs.length) { ctl.failed++; for (const pr of probs) ctl.problems[pr] = (ctl.problems[pr] ?? 0) + 1; }
+      // a scissored cell pass of an indoor frame carries no control meshes (they would be clipped away): nothing to judge there
+      if (r.hasControls !== false) {
+        ctl.judged++;
+        const probs = judgeControls(r.controls);
+        if (probs.length) { ctl.failed++; for (const pr of probs) ctl.problems[pr] = (ctl.problems[pr] ?? 0) + 1; }
+      }
       if (r.pixel) {
         pix.run++;
         if (r.pixel.deterministic === 0) pix.deterministicOk++;

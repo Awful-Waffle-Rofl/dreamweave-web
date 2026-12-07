@@ -4,7 +4,7 @@
  */
 import {
   MS_PER_90_DRAWS, REASON, REASON_LABEL, REASON_NAMES, WASTE_CODES,
-  type PoseRecord, type ReasonName, type SweepAggregate, type SweepRound,
+  type GpuInfo, type PassRecord, type PoseRecord, type ReasonName, type SweepAggregate, type SweepRound, type UnjudgedPass,
 } from './visibility-sweep-lib.ts';
 
 /** One pose as kept in the file: everything but the per-draw rows, which are optional (they dominate the size). */
@@ -33,6 +33,19 @@ export interface PoseSummary {
   shadowDraws: number;
   shadowCasters: number;
   multiPass: boolean;
+  /** The pose was planned inside an env cell (cellId), and the frame was drawn by the client's indoor view (several passes). */
+  indoor: boolean;
+  indoorFrame: boolean;
+  cellId: number;
+  /** Every pass of the frame with what the game drew in it (draws, triangles by category, GPU ms when measured) and, when judged, its draws by reason. */
+  passes: PassRecord[];
+  /** Passes that could not be replayed faithfully: counted by the game, never in the waste numbers. */
+  unjudged: UnjudgedPass[];
+  /** The frame's GPU time from EXT_disjoint_timer_query_webgl2; status says whether it was measured. */
+  gpu: GpuInfo | null;
+  /** What the game drew in the frame over all passes (control meshes excluded): draw calls and triangles. */
+  drawsGame: number;
+  trisGame: number;
   doorway: unknown;
   pixel: SweepRound['pixel'];
   camera: { pos: [number, number, number]; fov: number; aspect: number; near: number; far: number } | null;
@@ -40,9 +53,25 @@ export interface PoseSummary {
   rows?: SweepRound['rows'];
 }
 
+export type LocationKind = 'town' | 'dungeon' | 'pinned';
+
+/** One group of a location's poses (the indoor group of a town, or a pinned location's poses): its own trust and its own numbers. */
+export interface GroupResult {
+  want: { poses: number; positions: number; yaws: number };
+  candidates: { tested: number; found: number; road: number };
+  positionsUsed: number;
+  trusted: boolean;
+  posesCaptured: number;
+  posesTrusted: number;
+  trustedShare: number;
+  aborted: string | null;
+  aggregate: SweepAggregate;
+  notes: string[];
+}
+
 export interface LocationResult {
   name: string;
-  kind: 'town' | 'dungeon';
+  kind: LocationKind;
   scenario: string;
   /** What was asked and what was found. */
   want: { poses: number; positions: number; yaws: number };
@@ -58,6 +87,8 @@ export interface LocationResult {
   /** Why the location stopped early (the smoke gate), or null. */
   aborted: string | null;
   aggregate: SweepAggregate;
+  /** The poses inside env cells (15% of a town's budget; a pinned location's every pose): judged apart from the outdoor numbers above, which they never enter. null when the location has none. */
+  indoor: GroupResult | null;
   poses: PoseSummary[];
   notes: string[];
   secondsPerPose: number;
@@ -92,7 +123,11 @@ export const METHOD_NOTES = [
   'Infrastructure draws (control meshes, portal punch, stencil writers, pure markers) and draws three issued no call for are counted apart and are never waste.',
   'The replay renders into a target with the game scene target\'s MSAA sample count in 8-bit colour (a thin draw that covers a sample but no pixel centre still counts), and the scene background is taken off for each stage (a Color background makes three clear depth and stencil inside render()). Queries are issued inside the game\'s own main render, then read on later frames only after QUERY_RESULT_AVAILABLE says true; a query that never answers stays unanswered and makes the pose untrusted, never zero.',
   'Per-pose controls on the real GPU: an offscreen quad (0), a full-screen quad (samples), a near-plane depth-tested quad, the census\'s occluder pair (naive stage), a stencil-Never quad, TWO OPAQUE depth writers over the same pixels with the far one drawn first, evaluated in a stage of their own so they never share a buffer with real draws (naive: both sample; pre-pass: the far one reads 0), a back-face pair (exactly one rasterises) and a sub-pixel sliver (recorded, never judged: it reads 1 on a 4x target and 0 on a 1x one, the sample pattern is the driver\'s). Pixel controls, in a second window of the same capture, render the frame with the animated subsystems hidden: two renders must be identical; hiding the largest visible mesh must change the image (a hidden mesh submits no draw, so its query cannot be re-asked: the draw count is the evidence); hiding the WHOLE zero set at once must NOT change it (a difference means a false zero verdict, and the set is bisected to name the offenders).',
-  'A zero draw under depthFunc EQUAL is cross-checked with LEQUAL and a small polygon offset toward the camera: a draw that reads 0 under EQUAL and samples under LEQUAL is counted VISIBLE and reported as a precision suspect. A pose is untrusted when the replay\'s draw count differs from the frame\'s own, when the world drew more than once in the frame, or when the indoor view was active.',
+  'A zero draw under depthFunc EQUAL is cross-checked with LEQUAL and a small polygon offset toward the camera: a draw that reads 0 under EQUAL and samples under LEQUAL is counted VISIBLE and reported as a precision suspect. A pose is untrusted when the replay\'s draw count differs from the frame\'s own, or when the world drew more than once in a frame outside the indoor view.',
+  'Indoor frames (the client\'s renderIndoorView, used when the viewer stands in an env cell): the frame is a landscape BACKDROP pass (only when an outside portal is in view; frustum-culled, not doorway-scissored, so it still submits the landblock), then a depth and stencil clear (stencil cleared to the punch bit), then one CELL pass per clip group: group 0 the whole view, groups 1 to 8 under scissor rectangles, each holding the cells the portal flood reached. The sweep delimits the frame through SceneManager.drawWorld, snapshots every pass (child visibility, scissor, stencil clear value) as the game draws it, and at the end of the frame replays each pass on its own through the same pre-pass and EQUAL queries, judged against that pass\'s own depth.',
+  'A backdrop draw can be visible in its own pass and still reach no pixel of the final image, because the cell passes are drawn over it. A cover stage finds that: the cell passes are replayed with gl.depthRange(0, 0), so every opaque cell draw writes depth 0 under its own scissor, and each visible backdrop draw is queried again with depthFunc EQUAL against that: zero samples means the viewer\'s cells cover it (reason covered). It is waste only because it was submitted: the draw is hidden by the wall, never a part of the picture. The whole-frame pixel controls render the frame\'s passes in order and compare images.',
+  'A pass that cannot be replayed faithfully (a draw count that differs from the game\'s, an unanswered query, a failed control, a bad cover stage) is reported as UNJUDGED with the game\'s own draw and triangle counts for that pass, is kept out of every waste number, and does not fail the pose; a pose fails only when more than half of the frame\'s draws are in unjudged passes. Scissored cell passes carry no control meshes (a clip rectangle could cut them away); their fidelity is the draw-count match.',
+  'Per pass the page records the game\'s draw calls, triangles (index counts, so an estimate for instanced and non-indexed draws), the draws by subsystem, and GPU time from EXT_disjoint_timer_query_webgl2 around the pass in the game\'s own frame. Where the extension is absent the GPU time is labelled unavailable, a disjoint GPU\'s numbers are dropped, and an unanswered timer stays unanswered: never zero. The timers cost a little, so the frame under test is slightly slower than the game\'s.',
   `Milliseconds are an ESTIMATE from one measured rate, about ${MS_PER_90_DRAWS} ms per 90 draws (night-doorquery-town-40fps-65e8e2fd/ablate.json: -0.60 ms for 767 -> 675 draws); the sweep measures counts, never costs.`,
   'While the sweep is attached, doorway rule 2 (queries) is suspended by design (the occlusion-query slot is shared); flood and rule 1 follow the page. In --doorway dry mode all three rules only tag (userData.dwWouldCull) and hide nothing, so a rule\'s would-be culls appear as tagged draws.',
   'Shadow-pass draws are counted from the real frames (scene null draws over the last frames before the capture), by object, and compared with the same object\'s main-pass answer. Whether such a shadow lands on visible pixels is not measured.',
@@ -116,6 +151,7 @@ export function formatLocationSummary(l: LocationResult): string[] {
   out.push(`controls: ${a.controls.posesFailed}/${a.controls.posesJudged} rounds failed; pixel: ${a.pixel.posesRun} run, visible-hide changed the image in ${a.pixel.positiveOk}, zero-hide changed nothing in ${a.pixel.negativeOk}, false zeros ${a.pixel.falseZeros}, deterministic ${a.pixel.deterministicOk}`);
   for (const [p, n] of Object.entries(a.controls.problems)) out.push(`  CONTROL ${p}: ${n} rounds`);
   for (const n of l.notes) out.push(`  note: ${n}`);
+  out.push(...indoorConsole(l));
   return out;
 }
 
@@ -132,7 +168,7 @@ const esc = (s: unknown): string => String(s).replace(/&/g, '&amp;').replace(/</
 
 /** Okabe-Ito colours (colour-blind safe); every bar is also labelled in text. */
 const BUCKET_COLOR: Record<ReasonName, string> = {
-  visible: '#8a8f98', frustum: '#cc79a7', subpixel: '#e69f00', noRaster: '#56b4e9', terrain: '#009e73', buildings: '#0072b2', objects: '#d55e00', infra: '#bdbdbd', noDraw: '#e0e0e0',
+  visible: '#8a8f98', frustum: '#cc79a7', subpixel: '#e69f00', noRaster: '#56b4e9', terrain: '#009e73', buildings: '#0072b2', objects: '#d55e00', infra: '#bdbdbd', noDraw: '#e0e0e0', covered: '#f0e442',
 };
 
 /** A horizontal bar chart of mean waste draws per pose per bucket, with p50 and p90 ticks, as inline SVG. */
@@ -162,6 +198,97 @@ function table(head: string[], rows: Array<Array<string | number>>, numeric: num
   const th = head.map((h, i) => `<th${numeric.includes(i) ? ' class="n"' : ''}>${esc(h)}</th>`).join('');
   const tr = rows.map((r) => `<tr>${r.map((c, i) => `<td${numeric.includes(i) ? ' class="n"' : ''}>${esc(c)}</td>`).join('')}</tr>`).join('');
   return `<table><thead><tr>${th}</tr></thead><tbody>${tr}</tbody></table>`;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+// Indoor poses
+
+export interface IndoorRankRow { pose: PoseSummary; ms: number | null; draws: number; tris: number; wasted: number; unjudgedDraws: number; categories: Array<[string, number, number]> }
+
+/** Draws and triangles by category (subsystem) over every pass of a pose, most draws first. */
+export function categoriesOf(p: PoseSummary): Array<[string, number, number]> {
+  const m = new Map<string, [number, number]>();
+  for (const q of p.passes) for (const [k, d, t] of q.bySub) { const e = m.get(k) ?? [0, 0]; e[0] += d; e[1] += t; m.set(k, e); }
+  return [...m].map(([k, v]) => [k, v[0], v[1]] as [string, number, number]).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+}
+
+/** The indoor poses ranked by GPU frame time (slowest first); poses without a measured time follow, by draw count. Untrusted poses are listed last, marked. */
+export function rankIndoorPoses(poses: PoseSummary[], top = 20): IndoorRankRow[] {
+  const rows: IndoorRankRow[] = poses.filter((p) => p.indoor).map((p) => ({
+    pose: p, ms: p.gpu && p.gpu.status === 'ok' ? p.gpu.frameMs : null, draws: p.drawsGame, tris: p.trisGame,
+    wasted: p.codes.reduce((a, n, c) => a + (WASTE_CODES.includes(c) ? n : 0), 0), unjudgedDraws: p.unjudged.reduce((a, u) => a + u.draws, 0), categories: categoriesOf(p),
+  }));
+  const key = (r: IndoorRankRow): number => (r.pose.trusted ? 0 : 2) + (r.ms === null ? 1 : 0);
+  rows.sort((a, b) => key(a) - key(b) || (b.ms ?? 0) - (a.ms ?? 0) || b.draws - a.draws || a.pose.index - b.pose.index);
+  return rows.slice(0, top);
+}
+
+const passName = (q: { index: number; kind: string; scissor: unknown }): string => `${q.index} ${q.kind}${q.scissor ? ' (scissored)' : ''}`;
+const msText = (v: number | null | undefined, status?: string): string => (v === null || v === undefined ? (status && status !== 'ok' ? status : 'unavailable') : f2(v));
+const catText = (c: Array<[string, number, number]>, n = 5): string => c.slice(0, n).map(([k, d, t]) => `${k} ${d}/${t}`).join(', ');
+
+/** Totals over a location's indoor poses: the passes by kind, and the passes left unjudged. */
+export function indoorTotals(poses: PoseSummary[]): { poses: number; trusted: number; gpuPoses: number; byKind: Array<{ kind: string; passes: number; draws: number; tris: number; ms: number | null; judged: number }>; unjudged: { passes: number; draws: number; tris: number; reasons: Array<[string, number]> } } {
+  const mine = poses.filter((p) => p.indoor);
+  const kinds = new Map<string, { passes: number; draws: number; tris: number; ms: number; msN: number; judged: number }>();
+  const reasons = new Map<string, number>();
+  const unj = { passes: 0, draws: 0, tris: 0 };
+  for (const p of mine) {
+    for (const q of p.passes) {
+      const e = kinds.get(q.kind) ?? { passes: 0, draws: 0, tris: 0, ms: 0, msN: 0, judged: 0 };
+      e.passes++; e.draws += q.draws; e.tris += q.tris; if (q.judged) e.judged++;
+      if (q.gpuMs !== null) { e.ms += q.gpuMs; e.msN++; }
+      kinds.set(q.kind, e);
+    }
+    for (const u of p.unjudged) { unj.passes++; unj.draws += u.draws; unj.tris += u.tris; const r = u.reason.split(';')[0].replace(/\d+/g, 'N'); reasons.set(r, (reasons.get(r) ?? 0) + 1); }
+  }
+  return {
+    poses: mine.length, trusted: mine.filter((p) => p.trusted).length, gpuPoses: mine.filter((p) => p.gpu && p.gpu.status === 'ok').length,
+    byKind: [...kinds].map(([kind, e]) => ({ kind, passes: e.passes, draws: e.draws, tris: e.tris, ms: e.msN ? e.ms / e.msN : null, judged: e.judged })),
+    unjudged: { ...unj, reasons: [...reasons].sort((a, b) => b[1] - a[1]) },
+  };
+}
+
+function indoorConsole(l: LocationResult): string[] {
+  const g = l.indoor;
+  if (!g) return [];
+  const t = indoorTotals(l.poses);
+  const out: string[] = [];
+  out.push(`-- indoor poses (inside env cells): ${g.trusted ? 'TRUSTED' : 'NOT TRUSTED'}${g.aborted ? ' (ABORTED: ' + g.aborted + ')' : ''}; ${g.posesTrusted}/${g.posesCaptured} trusted; ${g.positionsUsed} positions; env cells found ${g.candidates.found} of ${g.candidates.tested}; GPU time measured on ${t.gpuPoses} of ${t.poses} poses${t.gpuPoses === 0 ? ' (EXT_disjoint_timer_query_webgl2 unavailable or unanswered)' : ''}`);
+  for (const k of t.byKind) out.push(`   ${k.kind} passes: ${k.passes}, draws ${f1(k.draws / Math.max(1, t.poses))} and triangles ${f1(k.tris / Math.max(1, t.poses))} per pose, GPU ${msText(k.ms)} ms mean, judged ${k.judged} of ${k.passes}`);
+  out.push(`   unjudged passes: ${t.unjudged.passes} (${t.unjudged.draws} draws, ${t.unjudged.tris} triangles of the game's own)${t.unjudged.reasons.length ? '; ' + t.unjudged.reasons.map(([r, n]) => `${n}x ${r}`).join('; ') : ''}`);
+  out.push(`   submitted draws per pose: mean ${f1(g.aggregate.drawsMean)}; wasted (zero in the final image): mean ${f1(g.aggregate.wastedMean)}, p90 ${f1(g.aggregate.wastedP90)}`);
+  out.push('   | rank | pose | cell | GPU ms | draws | tris | wasted | unjudged draws | draws/tris by category |');
+  rankIndoorPoses(l.poses, 10).forEach((r, i) => out.push(`   | ${i + 1} | pos ${r.pose.posIndex} yaw ${r.pose.yawDeg}${r.pose.trusted ? '' : ' UNTRUSTED'} | 0x${r.pose.cellId.toString(16)} | ${msText(r.ms, r.pose.gpu?.status)} | ${r.draws} | ${r.tris} | ${r.wasted} | ${r.unjudgedDraws} | ${catText(r.categories)} |`));
+  for (const n of g.notes) out.push(`   note: ${n}`);
+  return out;
+}
+
+function indoorHtml(l: LocationResult): string {
+  const g = l.indoor;
+  if (!g) return '';
+  const t = indoorTotals(l.poses);
+  const h: string[] = [];
+  h.push(`<h3>Indoor poses: views from inside buildings</h3>`);
+  h.push(`<p>${g.trusted ? 'TRUSTED' : '<span class="bad">NOT TRUSTED' + (g.aborted ? ' (aborted: ' + esc(g.aborted) + ')' : '') + '</span>'}: ${g.posesTrusted} of ${g.posesCaptured} indoor poses trusted (${pct(g.trustedShare * 100)}), ${g.positionsUsed} positions x ${g.want.yaws} yaws; env cells with a standing point: ${g.candidates.found} of ${g.candidates.tested}. GPU time measured on ${t.gpuPoses} of ${t.poses} poses${t.gpuPoses === 0 ? ' (<b>unavailable</b>: EXT_disjoint_timer_query_webgl2 missing, disjoint or unanswered on this machine)' : ''}.</p>`);
+  h.push(`<p class="big">Submitted draws per indoor pose <b>${f1(g.aggregate.drawsMean)}</b>; zero in the final image <b>${f1(g.aggregate.wastedMean)}</b> on average (p50 ${f1(g.aggregate.wastedP50)}, p90 ${f1(g.aggregate.wastedP90)}), counted over the judged passes only.</p>`);
+  h.push(bucketChartSvg(g.aggregate));
+  h.push(table(['bucket', 'mean draws/pose', 'p50', 'p90', 'max', 'poses with any'], g.aggregate.buckets.map((b) => [b.label, f1(b.mean), f1(b.p50), f1(b.p90), f1(b.max), b.poses]), [1, 2, 3, 4, 5]));
+  h.push('<h4>Passes by kind (all indoor poses)</h4>');
+  h.push(table(['pass kind', 'passes', 'draws per pose', 'triangles per pose', 'GPU ms (mean of measured)', 'judged'], t.byKind.map((k) => [k.kind, k.passes, f1(k.draws / Math.max(1, t.poses)), f1(k.tris / Math.max(1, t.poses)), msText(k.ms), `${k.judged} of ${k.passes}`]), [1, 2, 3, 4, 5]));
+  h.push(`<h4>Unjudged passes</h4><p>${t.unjudged.passes} passes could not be replayed faithfully: ${t.unjudged.draws} draws and ${t.unjudged.tris} triangles the game drew in them, counted here and in the ranking, left out of every waste number${t.unjudged.reasons.length ? '. By reason: ' + esc(t.unjudged.reasons.map(([r, n]) => `${n}x ${r}`).join('; ')) : ''}.</p>`);
+  const rank = rankIndoorPoses(l.poses, 20);
+  h.push('<h4>Indoor poses ranked by GPU frame time (slowest first; poses with no measured time follow, by draws)</h4>');
+  h.push(table(['rank', 'position / yaw', 'cell', 'trusted', 'GPU frame ms', 'draws', 'triangles', 'wasted draws', 'unjudged draws', 'draws/triangles by category (top 5)'],
+    rank.map((r, i) => [i + 1, `${r.pose.posIndex} / ${r.pose.yawDeg}`, `0x${r.pose.cellId.toString(16)}`, r.pose.trusted ? 'yes' : 'NO', msText(r.ms, r.pose.gpu?.status), r.draws, r.tris, r.wasted, r.unjudgedDraws, catText(r.categories)]), [0, 4, 5, 6, 7, 8]));
+  h.push('<h4>The slowest poses, pass by pass</h4>');
+  for (const r of rank.slice(0, 5)) {
+    h.push(`<p class="note">position ${r.pose.posIndex}, yaw ${r.pose.yawDeg}, cell 0x${r.pose.cellId.toString(16)}: GPU ${msText(r.ms, r.pose.gpu?.status)} ms, ${r.draws} draws, ${r.tris} triangles</p>`);
+    h.push(table(['pass', 'judged', 'draws', 'triangles', 'GPU ms', 'wasted (judged)', 'categories (draws/triangles)'],
+      r.pose.passes.map((q) => [passName(q), q.judged ? 'yes' : `NO: ${q.reason ?? ''}`, q.draws, q.tris, msText(q.gpuMs), q.codes ? q.codes.reduce((a, n, c) => a + (WASTE_CODES.includes(c) ? n : 0), 0) : '-', catText(q.bySub, 8)]), [2, 3, 4, 5]));
+  }
+  for (const n of g.notes) h.push(`<p class="note">${esc(n)}</p>`);
+  return h.join('\n');
 }
 
 function locationHtml(l: LocationResult): string {
@@ -196,6 +323,7 @@ function locationHtml(l: LocationResult): string {
   }
   h.push('<h3>Objects never visible in any pose where they were submitted</h3>');
   h.push(a.neverVisible.length ? table(['object', 'subsystem', 'kind', 'poses submitted'], a.neverVisible.map((o) => [o.key, o.subsystem, o.kind, o.submitted]), [3]) : '<p class="note">none</p>');
+  h.push(indoorHtml(l));
   h.push('</section>');
   return h.join('\n');
 }
@@ -219,15 +347,18 @@ export function renderSweepHtml(file: SweepFile): string {
 /** Fold a captured pose into its file form. `keepRows` keeps the raw draw rows. */
 export function summarizePose(p: PoseRecord, camera: PoseSummary['camera'], keepRows: boolean): PoseSummary {
   const r = p.rounds[0];
-  const codes = new Array(9).fill(0) as number[];
+  const codes = new Array(REASON_NAMES.length).fill(0) as number[];
   let naiveZero = 0, measured = false, drawsMain = 0;
   for (const round of p.rounds) {
-    for (let i = 0; i < 9; i++) codes[i] += round.codes[i] ?? 0;
+    for (let i = 0; i < REASON_NAMES.length; i++) codes[i] += round.codes[i] ?? 0;
     for (const row of round.rows) { drawsMain++; if (row[4] >= 0 && row[2] !== REASON.infra && row[2] !== REASON.noDraw) { measured = true; if (row[4] === 0) naiveZero++; } }
   }
   return {
     location: p.location, index: p.index, posIndex: p.posIndex, yawDeg: p.yawDeg, x: p.x, z: p.z, trusted: p.ok, ok: p.ok, problems: p.problems, samples: r ? r.samples ?? null : null, suspects: p.rounds.reduce((x, q) => x + (q.suspects ?? 0), 0), judged: p.rounds.reduce((x, q) => x + (q.judged ?? 0), 0), thin: r && r.controls.vc_control_thin ? r.controls.vc_control_thin : null, codes,
     naiveZero: measured ? naiveZero : null, ms: p.ms, extraRenderMs: r ? r.ms : 0, drawsMain, shadowDraws: p.shadowDraws, shadowCasters: p.shadow.length,
-    multiPass: p.multiPass === true, doorway: p.doorway, pixel: r ? r.pixel : null, camera, ...(keepRows && r ? { rows: p.rounds.flatMap((x) => x.rows) } : {}),
+    multiPass: p.multiPass === true, indoor: p.indoor === true, indoorFrame: (p.passes ?? []).some((q) => q.kind !== 'outdoor'), cellId: p.cellId ?? 0,
+    passes: p.passes ?? [], unjudged: p.unjudged ?? [], gpu: p.gpu ?? null,
+    drawsGame: (p.passes ?? []).reduce((a, q) => a + q.draws, 0), trisGame: (p.passes ?? []).reduce((a, q) => a + q.tris, 0),
+    doorway: p.doorway, pixel: p.pixel !== undefined ? p.pixel : r ? r.pixel : null, camera, ...(keepRows && r ? { rows: p.rounds.flatMap((x) => x.rows) } : {}),
   };
 }

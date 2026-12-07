@@ -27,6 +27,10 @@ export interface DepthModelOptions {
   latency?: number;
   /** Render the frames into a render target with this many MSAA samples (the game's scene target), not the canvas. */
   samples?: number;
+  /** Expose EXT_disjoint_timer_query_webgl2: TIME_ELAPSED queries answer 1.5 ms each. */
+  timer?: boolean;
+  /** With timer: every timer read reports GPU_DISJOINT_EXT. */
+  disjoint?: boolean;
 }
 
 /** The control meshes the sweep adds, by name: where they land and how deep (corners are separate regions so the controls do not interfere). */
@@ -54,7 +58,9 @@ export interface DepthModelRig {
   image: Map<string, string>;
   /** Add a unit box with a model. */
   mesh(name: string, model: DrawModel, renderOrder?: number, material?: THREE.Material): THREE.Mesh;
-  frame(): Promise<void>;
+  /** One frame: ages the late queries, binds the game target, then runs `draw` (default: one render of the scene). */
+  frame(draw?: () => void): Promise<void>;
+  /** The window each region's sample point lies in, for a scissor test: region -> [x, y] in the 64x64 target (origin bottom left). */
   /** The render target the frames go to (null: the canvas). */
   target: THREE.WebGLRenderTarget | null;
   /** Region -> stencil value last written there. */
@@ -65,16 +71,20 @@ export function createDepthModelRig(opts: DepthModelOptions = {}): DepthModelRig
   const stub = createStubGl(64, 64);
   const g = stub.gl as unknown as Record<string, number> & WebGL2RenderingContext;
   const cmpName = new Map<number, string>([[g.NEVER, 'NEVER'], [g.LESS, 'LESS'], [g.EQUAL, 'EQUAL'], [g.LEQUAL, 'LEQUAL'], [g.GREATER, 'GREATER'], [g.NOTEQUAL, 'NOTEQUAL'], [g.GEQUAL, 'GEQUAL'], [g.ALWAYS, 'ALWAYS']]);
-  const st = { depthTest: false, depthMask: true, depthFunc: 'LESS', colorMask: true, cull: false, stencil: false, stencilFunc: 'ALWAYS', stencilRef: 0, stencilWriteMask: 0xff, stencilZPass: 7680, polyOffset: false, poFactor: 0 };
+  const st = { zeroRange: false, scissorOn: false, scissor: [0, 0, 64, 64], depthTest: false, depthMask: true, depthFunc: 'LESS', colorMask: true, cull: false, stencil: false, stencilFunc: 'ALWAYS', stencilRef: 0, stencilWriteMask: 0xff, stencilZPass: 7680, polyOffset: false, poFactor: 0 };
   const stencilBuf = new Map<string, number>();
+  let stencilClearV = 0;
+  const REGION_AT: Record<string, [number, number]> = { c: [32, 32], tr: [56, 56], br: [56, 8], bl: [8, 8], tl: [8, 56] };
+  const TIME_ELAPSED = 0x88bf, GPU_DISJOINT = 0x8fbb;
   const queryMode = opts.queries ?? 'sync';
   const buf = new Map<string, number>();
   const image = new Map<string, string>();
   let current: THREE.Object3D | null = null;
   const draws: DepthModelRig['draws'] = [];
-  interface Q { hit: boolean; ready: boolean }
+  interface Q { hit: boolean; ready: boolean; timer?: boolean }
   const ended: Array<{ q: Q; age: number }> = [];
   let open: Q | null = null;
+  let openTimer: Q | null = null;
   const passes = (fn: string, d: number, b: number): boolean => {
     switch (fn) {
       case 'NEVER': return false; case 'LESS': return d < b; case 'EQUAL': return d === b; case 'LEQUAL': return d <= b;
@@ -90,16 +100,22 @@ export function createDepthModelRig(opts: DepthModelOptions = {}): DepthModelRig
     let sampled = m.cover !== false;
     if (sampled && m.back && st.cull) sampled = false;
     if (sampled && st.stencil) {
-      const cur = stencilBuf.get(px) ?? 0;
+      const cur = stencilBuf.get(px) ?? stencilClearV;
       if (st.stencilFunc === 'NEVER') sampled = false;
       else if (st.stencilFunc === 'EQUAL' && cur !== st.stencilRef) sampled = false;
     }
     // the depth this draw carries: a drift misses an EQUAL test against its own pre-pass depth, a negative polygon offset pulls it toward the camera
-    const mine = m.depth + ((m.drift ?? 0) !== 0 && !(st.polyOffset && st.poFactor < 0) ? (m.drift ?? 0) : 0) - (st.polyOffset && st.poFactor < 0 ? 0.01 : 0);
+    if (sampled && st.scissorOn) {
+      const at = REGION_AT[px] ?? [32, 32];
+      const sc = st.scissor;
+      if (at[0] < sc[0] || at[0] >= sc[0] + sc[2] || at[1] < sc[1] || at[1] >= sc[1] + sc[3]) sampled = false;
+    }
+    const dd = st.zeroRange ? 0 : m.depth;
+    const mine = dd + ((m.drift ?? 0) !== 0 && !(st.polyOffset && st.poFactor < 0) ? (m.drift ?? 0) : 0) - (st.polyOffset && st.poFactor < 0 ? 0.01 : 0);
     if (sampled && st.depthTest && !passes(st.depthFunc, mine, buf.get(px) ?? 1)) sampled = false;
     if (sampled) {
       if (open && !m.blind) open.hit = true;
-      if (st.depthMask && st.depthTest) buf.set(px, m.depth);
+      if (st.depthMask && st.depthTest) buf.set(px, dd);
       if (st.colorMask) image.set(px, o.name);
       if (st.stencil && st.stencilZPass === 7681 && st.stencilWriteMask !== 0) stencilBuf.set(px, st.stencilRef);
     }
@@ -108,8 +124,8 @@ export function createDepthModelRig(opts: DepthModelOptions = {}): DepthModelRig
   const fake = new Proxy(g, {
     get(target, prop) {
       switch (prop) {
-        case 'enable': return (cap: number) => { if (cap === g.DEPTH_TEST) st.depthTest = true; else if (cap === g.CULL_FACE) st.cull = true; else if (cap === g.STENCIL_TEST) st.stencil = true; else if (cap === g.POLYGON_OFFSET_FILL) st.polyOffset = true; return target.enable(cap); };
-        case 'disable': return (cap: number) => { if (cap === g.DEPTH_TEST) st.depthTest = false; else if (cap === g.CULL_FACE) st.cull = false; else if (cap === g.STENCIL_TEST) st.stencil = false; else if (cap === g.POLYGON_OFFSET_FILL) st.polyOffset = false; return target.disable(cap); };
+        case 'enable': return (cap: number) => { if (cap === g.SCISSOR_TEST) st.scissorOn = true; else if (cap === g.DEPTH_TEST) st.depthTest = true; else if (cap === g.CULL_FACE) st.cull = true; else if (cap === g.STENCIL_TEST) st.stencil = true; else if (cap === g.POLYGON_OFFSET_FILL) st.polyOffset = true; return target.enable(cap); };
+        case 'disable': return (cap: number) => { if (cap === g.SCISSOR_TEST) st.scissorOn = false; else if (cap === g.DEPTH_TEST) st.depthTest = false; else if (cap === g.CULL_FACE) st.cull = false; else if (cap === g.STENCIL_TEST) st.stencil = false; else if (cap === g.POLYGON_OFFSET_FILL) st.polyOffset = false; return target.disable(cap); };
         case 'depthFunc': return (f: number) => { st.depthFunc = cmpName.get(f) ?? 'LESS'; };
         case 'depthMask': return (m: boolean) => { st.depthMask = !!m; };
         case 'colorMask': return (r: boolean) => { st.colorMask = !!r; };
@@ -117,15 +133,23 @@ export function createDepthModelRig(opts: DepthModelOptions = {}): DepthModelRig
         case 'stencilMask': return (m: number) => { st.stencilWriteMask = m; return target.stencilMask(m); };
         case 'stencilOp': return (fail: number, zfail: number, zpass: number) => { st.stencilZPass = zpass; return target.stencilOp(fail, zfail, zpass); };
         case 'polygonOffset': return (factor: number, units: number) => { st.poFactor = factor; return target.polygonOffset(factor, units); };
+        case 'scissor': return (x: number, y: number, w: number, h: number) => { st.scissor = [x, y, w, h]; };
+        case 'depthRange': return (n: number, f: number) => { st.zeroRange = n === 0 && f === 0; };
+        case 'clearStencil': return (v: number) => { stencilClearV = v; return target.clearStencil(v); };
+        case 'getExtension': return (name: string) => (opts.timer && name === 'EXT_disjoint_timer_query_webgl2' ? { TIME_ELAPSED_EXT: TIME_ELAPSED, GPU_DISJOINT_EXT: GPU_DISJOINT } : target.getExtension(name));
+        case 'getParameter': return (p: number) => (p === GPU_DISJOINT ? !!opts.disjoint : target.getParameter(p));
         case 'clear': return (mask: number) => { if (mask & g.DEPTH_BUFFER_BIT) buf.clear(); if (mask & g.COLOR_BUFFER_BIT) image.clear(); if (mask & g.STENCIL_BUFFER_BIT) stencilBuf.clear(); return target.clear(mask); };
         case 'drawElements': case 'drawArrays': case 'drawElementsInstanced': case 'drawArraysInstanced':
           return () => { onDraw(); return (target as unknown as Record<string, () => void>)[prop as string](); };
         case 'createQuery': return () => ({ hit: false, ready: queryMode === 'sync' } as Q);
         case 'deleteQuery': return () => undefined;
-        case 'beginQuery': return (_t: number, q: Q) => { if (open) throw new Error('nested query'); q.hit = false; q.ready = queryMode === 'sync'; open = q; };
-        case 'endQuery': return () => { if (open) ended.push({ q: open, age: 0 }); open = null; };
+        case 'beginQuery': return (t: number, q: Q) => {
+          if (t === TIME_ELAPSED) { if (openTimer) throw new Error('nested timer query'); q.timer = true; q.hit = true; q.ready = queryMode !== 'never'; openTimer = q; return; }
+          if (open) throw new Error('nested query'); q.hit = false; q.ready = queryMode === 'sync'; open = q;
+        };
+        case 'endQuery': return (t: number) => { if (t === TIME_ELAPSED) { openTimer = null; return; } if (open) ended.push({ q: open, age: 0 }); open = null; };
         // late / never: a result is not available in the task that issued it, and reading it anyway answers null, like a real query
-        case 'getQueryParameter': return (q: Q, p: number) => (p === g.QUERY_RESULT_AVAILABLE ? q.ready : q.ready ? q.hit : null);
+        case 'getQueryParameter': return (q: Q, p: number) => (p === g.QUERY_RESULT_AVAILABLE ? q.ready : q.timer ? (q.ready ? 1_500_000 : null) : q.ready ? q.hit : null);
         default: { const v = (target as unknown as Record<string | symbol, unknown>)[prop]; return typeof v === 'function' ? (v as (...a: unknown[]) => unknown).bind(target) : v; }
       }
     },
@@ -152,11 +176,11 @@ export function createDepthModelRig(opts: DepthModelOptions = {}): DepthModelRig
       scene.add(m);
       return m;
     },
-    async frame() {
+    async frame(draw?: () => void) {
       // late queries: everything that ended before this frame started is now available
       if (queryMode === 'late') { for (const e of ended) { e.age++; if (e.age >= (opts.latency ?? 1)) e.q.ready = true; } }
       if (target) renderer.setRenderTarget(target);
-      renderer.render(scene, camera);
+      if (draw) draw(); else renderer.render(scene, camera);
     },
   };
 }

@@ -19,13 +19,13 @@ import { cmdCheck, cmdImport, cmdList } from '../tools/perf-scenario.ts';
 import { CrowdTargetError } from '../tools/lib/crowd-spawn.ts';
 import { farLimitBoom } from '../packages/renderer/src/dreamweave/perf/cameraFarLimit.ts';
 
-const SEEDS = ['a9b4-census', 'crowd-npcs', 'dungeon-1', 'holtburg-away', 'holtburg-town-view', 'town-40fps', 'town-noon'];
+const SEEDS = ['a9b4-census', 'crowd-npcs', 'dungeon-1', 'holtburg-away', 'holtburg-town-view', 'tent-a1a4', 'town-40fps', 'town-noon'];
 const seed = (): PerfScenario => JSON.parse(readFileSync(join(SCENARIO_DIR, 'holtburg-town-view.json'), 'utf8')) as PerfScenario;
 const clone = <T,>(v: T): T => JSON.parse(JSON.stringify(v)) as T;
 const bad = (mut: (s: Record<string, any>) => void): string[] => { const s = clone(seed()) as unknown as Record<string, any>; mut(s); return validateScenario(s); };
 
 describe('seeds', () => {
-  it('ship exactly the seed scenarios (the four built here, the spawned-crowd scenario crowd-npcs, and the owner stage capture town-40fps) and each validates and is in canonical form', () => {
+  it('ship exactly the seed scenarios (the four built here, the spawned-crowd scenario crowd-npcs, the owner stage capture town-40fps, and the tent tent-a1a4 for the visibility sweep) and each validates and is in canonical form', () => {
     expect(listScenarioNames()).toEqual(SEEDS);
     for (const n of SEEDS) {
       const s = loadScenario(n);
@@ -39,7 +39,10 @@ describe('seeds', () => {
     // nightly is a plain list: a scenario that spawns server objects (and so needs the local server, a Developer account and a cleanup) is never in it by accident
     expect(readSets().sets.nightly).toEqual(['holtburg-town-view', 'holtburg-away', 'town-40fps', 'town-noon', 'a9b4-census', 'dungeon-1']);
     expect(loadSet('nightly')).not.toContain('crowd-npcs');
-    expect([...loadSet('nightly'), ...loadSet('crowd')].sort()).toEqual(SEEDS);
+    // tent-a1a4 (the owner's tent, a pinned location of the visibility sweep) is in no nightly set: it is the sweep's own and is run by name
+    expect(loadSet('pinned')).toEqual(['tent-a1a4']);
+    expect(loadSet('nightly')).not.toContain('tent-a1a4');
+    expect([...loadSet('nightly'), ...loadSet('crowd'), ...loadSet('pinned')].sort()).toEqual(SEEDS);
     for (const n of loadSet('nightly')) expect(loadScenario(n).population.spawn, n).toBeUndefined();
     expect(() => loadSet('nope')).toThrow(/no set/);
   });
@@ -225,7 +228,7 @@ describe('import and canonical form', () => {
   });
   it('check passes on the shipped library and fails on a broken file; list prints scenarios and sets', () => {
     expect(cmdCheck('all')).toEqual([]);
-    expect(cmdList().filter((l) => l.startsWith('set '))).toHaveLength(4);
+    expect(cmdList().filter((l) => l.startsWith('set '))).toHaveLength(5);
     const dir = mkdtempSync(join(tmpdir(), 'perf-scn-'));
     const s = clone(seed()) as any; s.pins.degmul = 9;
     writeFileSync(join(dir, 'holtburg-town-view.json'), JSON.stringify(s));

@@ -308,7 +308,7 @@ describe('review F1: a scene background must not clear the pre-pass depth', () =
     const rig = createDepthModelRig();
     rig.scene.background = new THREE.Color(0x87ceeb);
     coveredBehindOccluder(rig);
-    const src = mut(SWEEP_PAGE_SRC, "    const bg0 = scene.background;\n    scene.background = null;\n    try {\n      renderer.setRenderTarget(S.rt);\n      renderer.autoClear = false;\n      if (FRESH[mode])", "    const bg0 = scene.background;\n    try {\n      renderer.setRenderTarget(S.rt);\n      renderer.autoClear = false;\n      if (FRESH[mode])");
+    const src = mut(SWEEP_PAGE_SRC, "    const bg0 = scene.background;\n    scene.background = null;\n    try {\n      renderer.setRenderTarget(S.rt);", "    const bg0 = scene.background;\n    try {\n      renderer.setRenderTarget(S.rt);");
     const api = await setup(rig, {}, src);
     const cap = await api.capture();
     // the wiped depth makes EQUAL miss everything; the LEQUAL cross-check then rescues every draw as a precision suspect, so the covered draw is lost and the controls fail
@@ -505,13 +505,13 @@ describe('review F6: replay fidelity gates the pose', () => {
   it('MUTATION: without the per-frame main-render count a two-render frame passes as one', async () => {
     const rig = createDepthModelRig();
     coveredBehindOccluder(rig);
-    const src = mut(SWEEP_PAGE_SRC, "multiPass: maxMain > 1,", "multiPass: false,");
+    const src = mut(SWEEP_PAGE_SRC, "multiPass: maxMain > 1 && !S.jobs,", "multiPass: false,");
     const api = await setup(rig, {}, src, REASON_SRC, {}, async () => { rig.renderer.render(rig.scene, rig.camera); rig.renderer.render(rig.scene, rig.camera); });
     const cap = await api.capture();
     expect(judgeCapture(cap).join(' ')).not.toContain('multi-pass');
     api.dispose();
   });
-  it('a single render per frame is not multi-pass; an active indoor view is reported', async () => {
+  it('a single render per frame is not multi-pass; an indoor view with no frame host is refused', async () => {
     const rig = createDepthModelRig();
     coveredBehindOccluder(rig);
     const api = await setup(rig);
@@ -522,9 +522,8 @@ describe('review F6: replay fidelity gates the pose', () => {
     const rig2 = createDepthModelRig();
     coveredBehindOccluder(rig2);
     const api2 = await setup(rig2, {}, SWEEP_PAGE_SRC, REASON_SRC, { indoorView: () => true });
-    const cap2 = await api2.capture();
-    expect(cap2.indoorView).toBe(true);
-    expect(judgeCapture(cap2).join(' ')).toContain('indoor view');
+    // an indoor frame without a frame host cannot be delimited: the capture refuses (the CLI turns that into a refused location) instead of replaying one arbitrary pass
+    await expect(api2.capture()).rejects.toThrow(/NO_FRAME_HOST/);
     api2.dispose();
   });
   it('judgeCapture names a draw-count difference and a replay mismatch', async () => {
@@ -592,7 +591,7 @@ describe('review F8: shadow draws are those of the capture frame only', () => {
   it('MUTATION: without the per-frame reset the settle frames pile up', async () => {
     const rig = createDepthModelRig();
     shadowCaster(rig, 2);
-    const src = mut(SWEEP_PAGE_SRC, "if (!S.done) { S.realMain = 0; S.shadow = new Map(); S.shadowDraws = 0; } }", "if (!S.done) { S.realMain = 0; } }");
+    const src = mut(SWEEP_PAGE_SRC, "        if (!(fr && fr.indoor)) { S.shadow = new Map(); S.shadowDraws = 0; }", "        if (!(fr && fr.indoor)) { }");
     const api = await setup(rig, { shadowFrames: 3 }, src);
     const cap = await api.capture();
     expect(cap.shadowDraws).toBeGreaterThan(2);

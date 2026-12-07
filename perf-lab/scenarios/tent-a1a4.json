@@ -1,0 +1,37 @@
+{
+  "schema": 1,
+  "name": "tent-a1a4",
+  "teleport": "@teleloc 0xA1A40165 [83.365036 84.962059 55.700001] 0.824418 0 0 -0.565981",
+  "heading": 68.94,
+  "pitch": 0,
+  "cameraDistance": 0,
+  "preset": "high",
+  "tier": {
+    "landscapeDrawDistance": 15,
+    "degradeDistance": 100,
+    "adaptiveDegrade": true,
+    "adaptiveDegradeBias": 1
+  },
+  "pins": {
+    "degmul": 1,
+    "renderAdapt": 0,
+    "timeOfDay": 0.5,
+    "dayGroup": 0,
+    "skyEmitters": "hidden"
+  },
+  "population": {
+    "mode": "live"
+  },
+  "measure": {
+    "settleMs": 15000,
+    "secs": 20,
+    "throttle": 1,
+    "motion": "still"
+  },
+  "source": {
+    "capturedFrom": "local",
+    "buildId": "seed",
+    "at": "2026-12-03T00:00:00.000Z"
+  },
+  "notes": "The owner's tent (landblock 0xA1A4, env cell 0x0165): standing inside, only one doorway to the outside visible, yet the FPS counter read 21.43. Position and orientation are the chat panel's own @teleloc line from that screenshot. The visibility sweep treats this scenario as a pinned location: this exact position, the owner's heading and 15 more yaws around it, every pose indoors (tools/visibility-sweep.ts PINNED_LOCATIONS)."
+}

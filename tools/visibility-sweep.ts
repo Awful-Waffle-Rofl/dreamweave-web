@@ -13,6 +13,13 @@
  * terrain slope and collision, road cells preferred; dungeons: cell floors), teleports to each one with the server's @teleloc, and turns the camera to `--yaws`
  * compass headings at the default chase-camera boom and pitch, capturing one pose per yaw in the same page session.
  *
+ * Views from INSIDE buildings: 15% of a town location's pose budget is spent in env cells (the centre of each chosen cell at floor height, 8 yaws); those poses are
+ * rendered by the client's indoor view (a landscape backdrop pass, then the viewer's cells under their clip rectangles), which the sweep replays pass by pass (see
+ * the method notes in tools/lib/visibility-sweep-report.ts). A pass that cannot be replayed faithfully is reported as unjudged with its draw counts, never dropped. Each
+ * pose also records draws and triangles per pass and, where EXT_disjoint_timer_query_webgl2 exists, the GPU time per pass; the report ranks the indoor poses by it.
+ * A pinned location (PINNED_LOCATIONS: tent-a1a4, the owner's tent at 21.43 FPS) uses its scenario's own teleport as THE position and takes 16 yaws round its heading.
+ * The indoor group is judged apart from the outdoor numbers (own trust, own smoke gate); an outdoor abort skips it, an indoor abort never costs the outdoor numbers.
+ *
  * Writes <out-dir>/visibility-sweep-<utc>.json and a self-contained .html report beside it.
  *
  * Exit codes (the perf-lab convention): 0 done; 10 preflight skipped; 2 preflight could not decide; 64 bad arguments or unknown scenario; 3 the page or a teleport
@@ -32,16 +39,27 @@ import {
 } from './lib/perf-scenario.ts';
 import { cameraZoomToJs } from './lib/camera-pins.ts';
 import {
-  REASON_SRC, SUBSYSTEM_SRC, SWEEP_PAGE_SRC, aggregateSweep, judgeCapture, judgeControls, judgePixel, selectPositions, yawHeadings,
+  REASON_SRC, SUBSYSTEM_SRC, SWEEP_PAGE_SRC, aggregateSweep, judgeCapture, judgeControls, judgePixel, selectPositions, splitPasses, yawHeadings,
   type Candidate, type ObjectTable, type PoseRecord, type SweepCapture,
 } from './lib/visibility-sweep-lib.ts';
-import { METHOD_NOTES, TRUSTED_SHARE, formatSweepSummary, renderSweepHtml, summarizePose, type LocationResult, type PoseSummary, type SweepFile } from './lib/visibility-sweep-report.ts';
+import { METHOD_NOTES, TRUSTED_SHARE, formatSweepSummary, renderSweepHtml, summarizePose, type GroupResult, type LocationKind, type LocationResult, type PoseSummary, type SweepFile } from './lib/visibility-sweep-report.ts';
 
 export const DEFAULT_OUT_DIR = join(homedir(), 'perf-lab', 'probes');
 export const DEFAULT_LOCATIONS = ['town-noon', 'a9b4-census', 'dungeon-1'];
 export const DEFAULT_TOWN_POSES = 400;
 export const DEFAULT_DUNGEON_POSES = 200;
 export const DEFAULT_YAWS = 8;
+/** The share of a town location's pose budget spent inside env cells (building interiors), and the yaws taken at each such position. */
+export const INDOOR_SHARE = 0.15;
+export const INDOOR_YAWS = 8;
+/**
+ * Pinned locations: a scenario whose own teleport is THE position (no candidate search). The poses are the scenario heading plus these offsets (degrees), every pose
+ * indoors. tent-a1a4 is the owner's tent (cell 0x0165 of landblock 0xA1A4, 21.43 FPS with almost nothing in view but one doorway).
+ */
+export const PINNED_LOCATIONS: Record<string, { offsets: number[] }> = {
+  'tent-a1a4': { offsets: [0, 15, -15, 30, -30, 45, -45, 60, -60, 90, -90, 135, -135, 180, 22.5, -22.5] },
+};
+export const pinnedHeadings = (base: number, offsets: number[]): number[] => offsets.map((o) => Math.round((((base + o) % 360) + 360) % 360 * 100) / 100);
 export const EXIT_USAGE = 64;
 export const EXIT_REFUSED = 3;
 export const EXIT_UNTRUSTED = 4;
@@ -74,8 +92,8 @@ export interface SweepOptions {
 
 export const USAGE = [
   'usage: visibility-sweep [--location <scenario>]... [--poses N] [--yaws 8] [--radius M] [--step M] [--seed N] [--doorway keep|dry] [--no-naive] [--no-pixel] [--keep-rows|--no-rows] [--param k=v]... [--label L] [--attach [endpoint]] [--attended] [--out-dir D] [--json] | --help',
-  `  --location   a perf-lab/scenarios name (repeatable; default ${DEFAULT_LOCATIONS.join(', ')}); a spot whose teleport cell is an interior cell is a dungeon`,
-  `  --poses      poses per location (default ${DEFAULT_TOWN_POSES} for a town, ${DEFAULT_DUNGEON_POSES} for a dungeon): positions = ceil(poses / yaws)`,
+  `  --location   a perf-lab/scenarios name (repeatable; default ${DEFAULT_LOCATIONS.join(', ')}); a spot whose teleport cell is an interior cell is a dungeon; tent-a1a4 is a pinned location (its exact teleport, 16 yaws, all indoors)`,
+  `  --poses      poses per location (default ${DEFAULT_TOWN_POSES} for a town, ${DEFAULT_DUNGEON_POSES} for a dungeon): positions = ceil(poses / yaws); ${INDOOR_SHARE * 100}% of a town's are taken inside env cells at ${INDOOR_YAWS} yaws per cell`,
   `  --yaws       compass headings per position, evenly spaced (default ${DEFAULT_YAWS})`,
   '  --radius     walkable-search radius around the scenario spot, metres (default 90 town, 45 dungeon); --step the grid step (default 6, dungeon 3)',
   '  --seed       the position-selection seed (default 1)',
@@ -141,15 +159,29 @@ export function parseArgs(argv: string[]): SweepOptions {
 export const utcStamp = (d: Date): string => d.toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z');
 
 /** A scenario spot in an interior cell (low 16 bits of the cell id from 0x100 up, below the landblock-info ids) is a dungeon. */
-export function locationKind(s: PerfScenario): 'town' | 'dungeon' {
+export function locationKind(s: PerfScenario): LocationKind {
+  if (PINNED_LOCATIONS[s.name]) return 'pinned';
   const low = parseTeleport(s.teleport).cell & 0xffff;
   return low >= 0x100 && low < 0xfffe ? 'dungeon' : 'town';
 }
 
-export interface Plan { kind: 'town' | 'dungeon'; poses: number; positions: number; yaws: number; radius: number; step: number }
-export function planLocation(kind: 'town' | 'dungeon', o: Pick<SweepOptions, 'poses' | 'yaws' | 'radius' | 'step'>): Plan {
+export interface Plan {
+  kind: LocationKind; poses: number; positions: number; yaws: number; radius: number; step: number;
+  /** The poses taken outdoors / indoors (inside env cells), their positions, and the yaws per indoor position. A dungeon's poses are all its own cells' and count as the outdoor group (the original sweep); a pinned location's are all indoor. */
+  outdoorPoses: number; outdoorPositions: number; indoorPoses: number; indoorPositions: number; indoorYaws: number;
+}
+export function planLocation(kind: LocationKind, o: Pick<SweepOptions, 'poses' | 'yaws' | 'radius' | 'step'>, scenarioName = ''): Plan {
+  if (kind === 'pinned') {
+    const n = (PINNED_LOCATIONS[scenarioName] ?? { offsets: [0] }).offsets.length;
+    return { kind, poses: n, positions: 1, yaws: n, radius: 0, step: 0, outdoorPoses: 0, outdoorPositions: 0, indoorPoses: n, indoorPositions: 1, indoorYaws: n };
+  }
   const poses = o.poses ?? (kind === 'dungeon' ? DEFAULT_DUNGEON_POSES : DEFAULT_TOWN_POSES);
-  return { kind, poses, positions: Math.ceil(poses / o.yaws), yaws: o.yaws, radius: o.radius ?? (kind === 'dungeon' ? 45 : 90), step: o.step ?? (kind === 'dungeon' ? 3 : 6) };
+  const indoorPoses = kind === 'town' ? Math.round(poses * INDOOR_SHARE) : 0;
+  const outdoorPoses = poses - indoorPoses;
+  return {
+    kind, poses, positions: Math.ceil(poses / o.yaws), yaws: o.yaws, radius: o.radius ?? (kind === 'dungeon' ? 45 : 90), step: o.step ?? (kind === 'dungeon' ? 3 : 6),
+    outdoorPoses, outdoorPositions: Math.ceil(outdoorPoses / o.yaws), indoorPoses, indoorPositions: Math.ceil(indoorPoses / INDOOR_YAWS), indoorYaws: INDOOR_YAWS,
+  };
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------------
@@ -174,7 +206,7 @@ export function installTask(opts: { naive: boolean; pixel: boolean; doorway: 'ke
     requestAnimationFrame(() => { clearTimeout(t); res(undefined); });
   });
   const install = (${SWEEP_PAGE_SRC});
-  window.__visSweep = await install(sm.renderer, sm.scene, next, ${JSON.stringify(SUBSYSTEM_SRC)}, ${JSON.stringify(REASON_SRC)}, ${JSON.stringify({ naive: opts.naive, pixel: opts.pixel, shadowFrames: 4 })}, { indoorView: () => !!(window.__ac.sceneManager && window.__ac.sceneManager.indoorView) });
+  window.__visSweep = await install(sm.renderer, sm.scene, next, ${JSON.stringify(SUBSYSTEM_SRC)}, ${JSON.stringify(REASON_SRC)}, ${JSON.stringify({ naive: opts.naive, pixel: opts.pixel, shadowFrames: 4 })}, { indoorView: () => !!(window.__ac.sceneManager && window.__ac.sceneManager.indoorView), frameHost: window.__ac.sceneManager });
   return { doorway: dw, hasDoorwayRules: typeof d.setDoorwayQuery === 'function' };
 })()`;
 }
@@ -242,11 +274,21 @@ function abortReason(run: number, problems: string[]): string {
   return `${run} consecutive untrusted poses (${first.join('; ')})`;
 }
 
+/** One group of a location's poses: the outdoor positions (the sweep as it was), the indoor positions (env-cell centres), or a pinned spot. */
+interface Group { name: 'outdoor' | 'indoor'; indoor: boolean; items: Array<{ c: Candidate; headings: number[]; posIndex: number }>; quota: number }
+
+/** The candidate a pinned scenario stands for: its own teleport target, in landblock-global coordinates. */
+export function pinnedCandidate(s: PerfScenario): Candidate {
+  const t = parseTeleport(s.teleport);
+  const bx = (t.cell >>> 24) & 255, by = (t.cell >>> 16) & 255;
+  return { x: bx * 192 + t.x, z: by * 192 + t.y, y: t.z, cell: t.cell, lx: t.x, ly: t.y, road: 0, slope: 0, indoor: 1 };
+}
+
 /** Runs one location in an open session. Throws Refused when the page cannot be driven. */
 export async function runLocation(page: PerfPage, scenario: PerfScenario, opts: SweepOptions, deps: SweepDeps): Promise<LocationRun> {
   const log = (s: string): void => deps.log(`[visibility-sweep] ${scenario.name}: ${s}`);
   const kind = locationKind(scenario);
-  const plan = planLocation(kind, opts);
+  const plan = planLocation(kind, opts, scenario.name);
   const t0 = deps.clock();
   const went = await deps.goto(page, scenario);
   if (!went.arrived || !went.report) throw new Refused(`${scenario.name}: the teleport never reached its target cell and position`);
@@ -262,93 +304,140 @@ export async function runLocation(page: PerfPage, scenario: PerfScenario, opts: 
     throw e;
   }
   const notes: string[] = [];
+  const indoorNotes: string[] = [];
   if (opts.doorway === 'dry' && !installed.hasDoorwayRules) notes.push('--doorway dry was asked but this build has no doorway rules (acDebug.setDoorwayQuery is absent): nothing was tagged');
   const poses: PoseRecord[] = [];
   const summaries: PoseSummary[] = [];
   const table: ObjectTable = { objects: [], subsystems: [], materials: [] };
   let teleportFailures = 0;
   let cands: { tested: number; found: Candidate[] } = { tested: 0, found: [] };
-  let chosen: Candidate[] = [];
-  let aborted: string | null = null;
+  let indoorCands: { tested: number; found: Candidate[] } = { tested: 0, found: [] };
+  const aborts: Record<'outdoor' | 'indoor', string | null> = { outdoor: null, indoor: null };
+  const groups: Group[] = [];
   try {
-    const spec = plan.kind === 'town'
-      ? { kind: 'town', cx: home.x, cz: home.z, radius: plan.radius, step: plan.step, maxSlope: 0.35 }
-      : { kind: 'dungeon', cx: home.x, cz: home.z, radius: plan.radius, step: plan.step, feetY: home.feetY, cellId: home.cellId, offX: home.offX, offZ: home.offZ };
-    cands = (await page.evaluate(CANDIDATES(spec))) as typeof cands;
-    chosen = selectPositions(cands.found, plan.positions, opts.seed);
-    const road = cands.found.filter((c) => c.road === 1).length;
-    log(`${cands.found.length} walkable candidates of ${cands.tested} grid points (${road} on a road cell); ${chosen.length} positions chosen for ${plan.poses} poses`);
-    if (chosen.length === 0) throw new Refused(`${scenario.name}: no walkable position found within ${plan.radius} m`);
-    if (chosen.length < plan.positions) notes.push(`only ${chosen.length} of the ${plan.positions} wanted positions were found (${cands.found.length} walkable candidates in ${plan.radius} m): ${Math.min(plan.poses, chosen.length * plan.yaws)} poses instead of ${plan.poses}`);
-    const headings = yawHeadings(plan.yaws);
+    if (kind === 'pinned') {
+      const c = pinnedCandidate(scenario);
+      indoorCands = { tested: 1, found: [c] };
+      groups.push({ name: 'indoor', indoor: true, items: [{ c, headings: pinnedHeadings(scenario.heading, PINNED_LOCATIONS[scenario.name].offsets), posIndex: 0 }], quota: plan.indoorPoses });
+      log(`pinned at ${scenario.teleport}: ${plan.indoorPoses} yaws round the scenario heading ${scenario.heading}`);
+    } else {
+      const spec = plan.kind === 'town'
+        ? { kind: 'town', cx: home.x, cz: home.z, radius: plan.radius, step: plan.step, maxSlope: 0.35 }
+        : { kind: 'dungeon', cx: home.x, cz: home.z, radius: plan.radius, step: plan.step, feetY: home.feetY, cellId: home.cellId, offX: home.offX, offZ: home.offZ };
+      cands = (await page.evaluate(CANDIDATES(spec))) as typeof cands;
+      const chosen = selectPositions(cands.found, plan.outdoorPositions, opts.seed);
+      const road = cands.found.filter((c) => c.road === 1).length;
+      log(`${cands.found.length} walkable candidates of ${cands.tested} grid points (${road} on a road cell); ${chosen.length} positions chosen for ${plan.outdoorPoses} poses`);
+      if (chosen.length === 0) throw new Refused(`${scenario.name}: no walkable position found within ${plan.radius} m`);
+      if (chosen.length < plan.outdoorPositions) notes.push(`only ${chosen.length} of the ${plan.outdoorPositions} wanted positions were found (${cands.found.length} walkable candidates in ${plan.radius} m): ${Math.min(plan.outdoorPoses, chosen.length * plan.yaws)} poses instead of ${plan.outdoorPoses}`);
+      const headings = yawHeadings(plan.yaws);
+      groups.push({ name: 'outdoor', indoor: false, items: chosen.map((c, i) => ({ c, headings, posIndex: i })), quota: plan.outdoorPoses });
+      if (plan.indoorPoses > 0) {
+        indoorCands = (await page.evaluate(CANDIDATES({ kind: 'indoor', cx: home.x, cz: home.z, radius: plan.radius }))) as typeof indoorCands;
+        const inChosen = selectPositions(indoorCands.found, plan.indoorPositions, opts.seed);
+        log(`${indoorCands.found.length} env cells with a standing point of ${indoorCands.tested} within ${plan.radius} m; ${inChosen.length} positions chosen for ${plan.indoorPoses} indoor poses`);
+        if (inChosen.length === 0) indoorNotes.push(`no env cell with a standing point within ${plan.radius} m: no indoor poses (found ${indoorCands.found.length} of ${indoorCands.tested} cells)`);
+        else {
+          if (inChosen.length < plan.indoorPositions) indoorNotes.push(`only ${inChosen.length} of the ${plan.indoorPositions} wanted indoor positions were found (${indoorCands.found.length} env cells in ${plan.radius} m)`);
+          const inHeadings = yawHeadings(INDOOR_YAWS);
+          groups.push({ name: 'indoor', indoor: true, items: inChosen.map((c, i) => ({ c, headings: inHeadings, posIndex: chosen.length + i })), quota: plan.indoorPoses });
+        }
+      }
+    }
     const keepRows = opts.keepRows ?? plan.poses <= 60;
     const wall0 = deps.clock();
     let poseIdx = 0;
-    let badRun = 0;
-    let badRunProblems: string[] = [];
-    const noteBad = (ok: boolean, problems: string[]): void => { if (ok) { badRun = 0; badRunProblems = []; } else { badRun++; badRunProblems.push(...problems); } };
-    positions: for (let pi = 0; pi < chosen.length && poseIdx < plan.poses; pi++) {
-      const c = chosen[pi];
-      const arrived = await teleportTo(page, c, deps, log);
-      if (!arrived) { teleportFailures++; log(`position ${pi + 1}/${chosen.length} (${c.x.toFixed(0)}, ${c.z.toFixed(0)}): the teleport never landed, skipped`); continue; }
-      await page.evaluate(repinCameraTask());
-      await settleScene(page);
-      for (let k = 0; k < headings.length && poseIdx < plan.poses; k++) {
-        const p0 = deps.clock();
-        await page.evaluate(setYawTask(yawForCompass(headings[k])));
-        await settleCamera(page);
-        let cap: SweepCapture;
-        try { cap = (await withTimeout(page.evaluate(CAPTURE(poseIdx)) as Promise<SweepCapture>, CAPTURE_TIMEOUT_MS, 'the capture')); }
-        catch (e) {
-          const msg = (e as Error).message ?? String(e);
-          if (/NO_FRAME|NO_MAIN_RENDER|NO_RT_CLASS|TIMEOUT/.test(msg)) throw new Refused(`${scenario.name}: ${msg}`);
-          log(`pose ${poseIdx + 1}: capture failed: ${msg}`);
-          poses.push({ location: scenario.name, index: poseIdx, posIndex: pi, yawDeg: headings[k], x: c.x, z: c.z, ok: false, problems: [`capture failed: ${msg.slice(0, 160)}`], rounds: [], shadow: [], shadowDraws: 0, doorway: null, ms: deps.clock() - p0 });
-          summaries.push(summarizePose(poses[poses.length - 1], null, false));
-          poseIdx++;
-          noteBad(false, poses[poses.length - 1].problems);
-          if (badRun >= SMOKE_ABORT_POSES) { aborted = abortReason(badRun, badRunProblems); break positions; }
-          continue;
+    const totalWanted = groups.reduce((a, g) => a + g.quota, 0);
+    for (const g of groups) {
+      let done = 0;
+      let badRun = 0;
+      let badRunProblems: string[] = [];
+      const noteBad = (ok: boolean, problems: string[]): void => { if (ok) { badRun = 0; badRunProblems = []; } else { badRun++; badRunProblems.push(...problems); } };
+      positions: for (const item of g.items) {
+        if (done >= g.quota) break;
+        const c = item.c;
+        const arrived = await teleportTo(page, c, deps, log);
+        if (!arrived) { teleportFailures++; log(`${g.name} position ${item.posIndex + 1} (${c.x.toFixed(0)}, ${c.z.toFixed(0)}, cell 0x${(c.cell >>> 0).toString(16)}): the teleport never landed, skipped`); continue; }
+        await page.evaluate(repinCameraTask());
+        await settleScene(page);
+        for (let k = 0; k < item.headings.length && done < g.quota; k++) {
+          const p0 = deps.clock();
+          await page.evaluate(setYawTask(yawForCompass(item.headings[k])));
+          await settleCamera(page);
+          let cap: SweepCapture;
+          const base = { location: scenario.name, index: poseIdx, posIndex: item.posIndex, yawDeg: item.headings[k], x: c.x, z: c.z, indoor: g.indoor, cellId: c.cell >>> 0 };
+          try { cap = (await withTimeout(page.evaluate(CAPTURE(poseIdx)) as Promise<SweepCapture>, CAPTURE_TIMEOUT_MS, 'the capture')); }
+          catch (e) {
+            const msg = (e as Error).message ?? String(e);
+            if (/NO_FRAME|NO_MAIN_RENDER|NO_RT_CLASS|TIMEOUT/.test(msg)) throw new Refused(`${scenario.name}: ${msg}`);
+            log(`pose ${poseIdx + 1}: capture failed: ${msg}`);
+            poses.push({ ...base, ok: false, problems: [`capture failed: ${msg.slice(0, 160)}`], rounds: [], shadow: [], shadowDraws: 0, doorway: null, ms: deps.clock() - p0 });
+            summaries.push(summarizePose(poses[poses.length - 1], null, false));
+            poseIdx++; done++;
+            noteBad(false, poses[poses.length - 1].problems);
+            if (badRun >= SMOKE_ABORT_POSES) { aborts[g.name] = abortReason(badRun, badRunProblems); break positions; }
+            continue;
+          }
+          table.objects.push(...cap.newObjects); table.materials.push(...cap.newMaterials); table.subsystems = cap.subsystems;
+          const doorway = await page.evaluate(DOORWAY_TASK);
+          const r = cap.round;
+          // an indoor frame is judged pass by pass: a pass that cannot be replayed faithfully is reported as unjudged with its counts and is left out of the numbers; the frame's controls are those of its passes
+          const split = splitPasses(cap);
+          const problems = cap.indoorFrame ? [...judgePixel(r.pixel), ...judgeCapture(cap)] : [...judgeControls(r.controls), ...judgePixel(r.pixel), ...judgeCapture(cap)];
+          const pose: PoseRecord = {
+            ...base, ok: problems.length === 0, problems, rounds: cap.indoorFrame ? split.judged : [r], unjudged: cap.indoorFrame ? split.unjudged : [], passes: split.passes, gpu: cap.gpu, pixel: r.pixel,
+            shadow: cap.shadow, shadowDraws: cap.shadowDraws, doorway, ms: deps.clock() - p0, multiPass: cap.multiPass,
+          };
+          poses.push(pose);
+          summaries.push(summarizePose(pose, cap.camera, keepRows));
+          poseIdx++; done++;
+          noteBad(pose.ok, pose.problems);
+          if (badRun >= SMOKE_ABORT_POSES) { aborts[g.name] = abortReason(badRun, badRunProblems); break positions; }
+          if (poseIdx % 10 === 0 || poseIdx === totalWanted) log(`pose ${poseIdx}/${totalWanted} (${g.name}), ${(((deps.clock() - wall0) / 1000) / poseIdx).toFixed(2)} s per pose so far`);
         }
-        table.objects.push(...cap.newObjects); table.materials.push(...cap.newMaterials); table.subsystems = cap.subsystems;
-        const doorway = await page.evaluate(DOORWAY_TASK);
-        const r = cap.round;
-        const problems = [...judgeControls(r.controls), ...judgePixel(r.pixel), ...judgeCapture(cap)];
-        const pose: PoseRecord = { location: scenario.name, index: poseIdx, posIndex: pi, yawDeg: headings[k], x: c.x, z: c.z, ok: problems.length === 0, problems, rounds: [r], shadow: cap.shadow, shadowDraws: cap.shadowDraws, doorway, ms: deps.clock() - p0, multiPass: cap.multiPass || cap.indoorView };
-        poses.push(pose);
-        summaries.push(summarizePose(pose, cap.camera, keepRows));
-        poseIdx++;
-        noteBad(pose.ok, pose.problems);
-        if (badRun >= SMOKE_ABORT_POSES) { aborted = abortReason(badRun, badRunProblems); break positions; }
-        if (poseIdx % 10 === 0 || poseIdx === plan.poses) log(`pose ${poseIdx}/${plan.poses}, ${(((deps.clock() - wall0) / 1000) / poseIdx).toFixed(2)} s per pose so far`);
       }
+      if (aborts[g.name]) { log(`ABORTED (${g.name}): ${aborts[g.name]}`); (g.indoor ? indoorNotes : notes).push(`aborted: ${aborts[g.name]}`); }
+      else if (done < g.quota) (g.indoor ? indoorNotes : notes).push(`${done} of ${g.quota} ${g.name} poses were captured (${teleportFailures} positions never landed)`);
+      // a systematic failure of the outdoor group (the replay itself) is not worth trying the indoor group on; an indoor failure never stops the outdoor numbers (they ran first)
+      if (aborts.outdoor && g.name === 'outdoor') { if (groups.some((x) => x.indoor)) indoorNotes.push('not run: the outdoor group aborted first'); break; }
     }
-    if (aborted) { log(`ABORTED: ${aborted}`); notes.push(`aborted: ${aborted}`); }
-    else if (poses.length < plan.poses) notes.push(`${poses.length} of ${plan.poses} poses were captured (${teleportFailures} positions never landed)`);
   } finally {
     try { await page.evaluate(DISPOSE_TASK); } catch (e) { log(`dispose failed: ${(e as Error).message}`); }
   }
   const wallSeconds = (deps.clock() - t0) / 1000;
-  const aggregate = aggregateSweep(poses, table);
-  const loopSeconds = poses.reduce((s, p) => s + p.ms, 0) / 1000;
   const untrusted: string[] = [];
-  const bad = poses.filter((p) => !p.ok);
-  const posesTrusted = poses.length - bad.length;
-  const trustedShare = poses.length ? posesTrusted / poses.length : 0;
-  // Trust is decided per location: poses were captured, the smoke gate did not fire, and nearly every pose held every control. The failed poses are left out of the numbers either way (aggregateSweep keeps only ok poses).
-  const trusted = poses.length > 0 && aborted === null && trustedShare >= TRUSTED_SHARE;
-  const first = [...new Set(bad.flatMap((p) => p.problems))].slice(0, 4);
-  if (bad.length) {
-    const msg = `${scenario.name}: ${bad.length} of ${poses.length} poses failed a control (${first.join('; ')})`;
-    if (trusted) notes.push(`${msg}; left out of the numbers (${(trustedShare * 100).toFixed(1)}% of poses trusted)`);
-    else untrusted.push(`${msg}; ${(trustedShare * 100).toFixed(1)}% of poses trusted, need ${TRUSTED_SHARE * 100}%`);
-  }
-  if (aborted) untrusted.push(`${scenario.name}: aborted, ${aborted}`);
-  if (poses.length === 0) untrusted.push(`${scenario.name}: no pose was captured`);
+  const groupResult = (indoor: boolean, want: GroupResult['want'], cd: { tested: number; found: Candidate[] }, gnotes: string[], aborted: string | null): GroupResult | null => {
+    const mine = poses.filter((p) => (p.indoor === true) === indoor);
+    const label = indoor ? 'indoor ' : '';
+    const bad = mine.filter((p) => !p.ok);
+    const share = mine.length ? (mine.length - bad.length) / mine.length : 0;
+    // Trust is decided per group: poses were captured, the smoke gate did not fire, and nearly every pose held every control. The failed poses are left out of the numbers either way (aggregateSweep keeps only ok poses).
+    const trusted = mine.length > 0 && aborted === null && share >= TRUSTED_SHARE;
+    const first = [...new Set(bad.flatMap((p) => p.problems))].slice(0, 4);
+    if (bad.length) {
+      const msg = `${scenario.name}: ${bad.length} of ${mine.length} ${label}poses failed a control (${first.join('; ')})`;
+      if (trusted) gnotes.push(`${msg}; left out of the numbers (${(share * 100).toFixed(1)}% of poses trusted)`);
+      else untrusted.push(`${msg}; ${(share * 100).toFixed(1)}% of poses trusted, need ${TRUSTED_SHARE * 100}%`);
+    }
+    if (aborted) untrusted.push(`${scenario.name}: ${label}aborted, ${aborted}`);
+    if (mine.length === 0 && !(indoor && aborts.outdoor)) untrusted.push(`${scenario.name}: no ${label}pose was captured`);
+    return {
+      want, candidates: { tested: cd.tested, found: cd.found.length, road: cd.found.filter((c) => c.road === 1).length }, positionsUsed: new Set(mine.map((p) => p.posIndex)).size,
+      trusted, posesCaptured: mine.length, posesTrusted: mine.length - bad.length, trustedShare: share, aborted, aggregate: aggregateSweep(mine, table), notes: gnotes,
+    };
+  };
+  const loopSeconds = poses.reduce((s, p) => s + p.ms, 0) / 1000;
+  const wantOut = { poses: plan.outdoorPoses, positions: plan.outdoorPositions, yaws: plan.yaws };
+  const wantIn = { poses: plan.indoorPoses, positions: plan.indoorPositions, yaws: plan.indoorYaws };
+  const outRes = kind === 'pinned' ? null : groupResult(false, wantOut, cands, notes, aborts.outdoor);
+  const inRes = plan.indoorPoses > 0 ? groupResult(true, wantIn, indoorCands, indoorNotes, aborts.indoor) : null;
+  const empty = aggregateSweep([], table);
+  const main = outRes ?? { want: wantOut, candidates: { tested: 0, found: 0, road: 0 }, positionsUsed: 0, trusted: true, posesCaptured: 0, posesTrusted: 0, trustedShare: 0, aborted: null, aggregate: empty, notes };
   const result: LocationResult = {
     name: scenario.name, kind, scenario: scenario.name, want: { poses: plan.poses, positions: plan.positions, yaws: plan.yaws },
-    candidates: { tested: cands.tested, found: cands.found.length, road: cands.found.filter((c) => c.road === 1).length },
-    positionsUsed: new Set(poses.map((p) => p.posIndex)).size, teleportFailures, trusted, posesCaptured: poses.length, posesTrusted, trustedShare, aborted, aggregate, poses: summaries, notes,
+    candidates: main.candidates, positionsUsed: main.positionsUsed, teleportFailures,
+    trusted: main.trusted && (inRes ? inRes.trusted : true), posesCaptured: main.posesCaptured, posesTrusted: main.posesTrusted, trustedShare: main.trustedShare, aborted: main.aborted, aggregate: main.aggregate,
+    indoor: inRes, poses: summaries, notes,
     secondsPerPose: poses.length ? loopSeconds / poses.length : 0, wallSeconds,
   };
   return { result, untrusted };

@@ -7,13 +7,16 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import {
+  INDOOR_SHARE, INDOOR_YAWS, PINNED_LOCATIONS, pinnedCandidate, pinnedHeadings, planLocation, locationKind,
   CAMERA_SIG_TASK, CAPTURE, DISPOSE_TASK, DOORWAY_TASK, EXIT_ABORTED, EXIT_UNTRUSTED, LOCATE_TASK, SMOKE_ABORT_POSES, parseArgs, repinCameraTask, runLocation, runSweep, setYawTask,
   type SweepDeps,
 } from '../tools/visibility-sweep.ts';
 import { parseTeleport, readPinsJs, type PerfPage, type PerfScenario } from '../tools/lib/perf-scenario.ts';
-import { REASON, type SweepCapture, type SweepRound } from '../tools/lib/visibility-sweep-lib.ts';
+import { REASON, type PassInfo, type SweepCapture, type SweepRound } from '../tools/lib/visibility-sweep-lib.ts';
+import { loadScenario } from '../tools/lib/perf-scenario.ts';
 import { TRUSTED_SHARE, formatLocationSummary } from '../tools/lib/visibility-sweep-report.ts';
 
+void 0;
 const scenario = { name: 'fake-town', teleport: '@teleloc 0xA9B40001 [84.0 40.0 54.0] 1.0 0.0 0.0 0.0' } as unknown as PerfScenario;
 
 const goodControls = (): SweepRound['controls'] => ({
@@ -26,10 +29,11 @@ function capture(bad: boolean): SweepCapture {
   const controls = goodControls();
   if (bad) controls.vc_control_pp_far.f = 1;
   const rows: SweepRound['rows'] = [[0, 0, REASON.visible, 0, 1, 10], [1, 0, REASON.objects, 0, 1, 10]];
-  const codes = new Array(9).fill(0) as number[];
+  const codes = new Array(10).fill(0) as number[];
   for (const r of rows) codes[r[2]]++;
+  const round: SweepRound = { rows, codes, controls, pixel: null, fidelity: { real: 2, seq: 2, mismatch: 0 }, ms: 5, cpu: { meshes: 2, outsideNotSubmitted: 0 }, size: [100, 100], unresolved: 0, suspects: 0, judged: 2, samples: 4 };
   return {
-    round: { rows, codes, controls, pixel: null, fidelity: { real: 2, seq: 2, mismatch: 0 }, ms: 5, cpu: { meshes: 2, outsideNotSubmitted: 0 }, size: [100, 100], unresolved: 0, suspects: 0, judged: 2, samples: 4 },
+    round, rounds: [round], indoorFrame: false, gpu: { status: 'unavailable', frameMs: null, medianMs: null, frames: 0 },
     shadow: [], shadowDraws: 0,
     newObjects: [{ n: 'a', p: ['a'], c: 0, ck: '', k: 'S', i: 1, s: 0, pos: [0, 0, 0] }, { n: 'b', p: ['b'], c: 0, ck: '', k: 'S', i: 1, s: 0, pos: [0, 0, 0] }],
     newMaterials: [], subsystems: ['server'], framesAfter: 2, multiPass: false, indoorView: false, glErrors: 0, errors: [], camera: null, extraMainRenders: 3,
@@ -37,20 +41,22 @@ function capture(bad: boolean): SweepCapture {
 }
 
 /** A page whose capture N answers a bad capture when `isBad(N)`; every other task gets the canned answer a healthy page would give. */
-function fakePage(isBad: (n: number) => boolean, log: { captures: number[]; disposed: number }): PerfPage {
+function fakePage(isBad: (n: number) => boolean, log: { captures: number[]; disposed: number; evals?: string[] }, make: (n: number, bad: boolean, indoor: boolean) => SweepCapture = (_n, bad) => capture(bad), mutateCell = false): PerfPage {
   let lastCmd = '';
   const found = Array.from({ length: 12 }, (_, i) => ({ x: i * 6, z: 0, y: 50, cell: 0xa9b40001, lx: 20 + i * 6, ly: 40, road: i % 2, slope: 0 }));
+  const indoorFound = Array.from({ length: 3 }, (_, i) => ({ x: 10 + i * 8, z: 5, y: 50, cell: 0xa9b40101 + i, lx: 10 + i * 8, ly: 5, road: 0, slope: 0, indoor: 1 }));
   return {
     waitForTimeout: async () => undefined,
     evaluate: async (js: string): Promise<unknown> => {
+      log.evals?.push(js);
       if (js === LOCATE_TASK) return { x: 100, z: 100, feetY: 50, offX: 0, offZ: 0, cellId: 0xa9b40001, inDungeon: false, loginComplete: true };
       if (js.startsWith('(async () => {')) return { doorway: {}, hasDoorwayRules: true };
-      if (js.startsWith('(() => window.__visSweep.candidates(')) return { tested: 100, found };
+      if (js.startsWith('(() => window.__visSweep.candidates(')) return js.includes('"kind":"indoor"') ? { tested: 6, found: indoorFound } : { tested: 100, found };
       if (js.startsWith('window.acDebug.sendChat(')) { lastCmd = (JSON.parse(js.slice('window.acDebug.sendChat('.length, -1)) as string); return true; }
       if (js === readPinsJs()) { const t = parseTeleport(lastCmd); return { position: { cellId: t.cell, x: t.x, y: t.y } }; }
       if (js === repinCameraTask() || js.startsWith('window.acDebug.setPlayerYaw(')) return true;
       if (js === CAMERA_SIG_TASK) return { lb: 'x', m: [1, 2, 3], tele: false };
-      if (js.startsWith('window.__visSweep.capture(')) { const n = Number(/capture\((\d+)\)/.exec(js)![1]); log.captures.push(n); return capture(isBad(n)); }
+      if (js.startsWith('window.__visSweep.capture(')) { const n = Number(/capture\((\d+)\)/.exec(js)![1]); log.captures.push(n); return make(n, isBad(n), /0x[0-9A-F]{4}01[0-9A-F]{2}/i.test(lastCmd)); }
       if (js.includes('window.__ac.sceneManager.renderer is missing')) return { gpu: 'fake hardware gpu', canvas: { width: 100, height: 100 }, dpr: 1, pixelRatio: 1 };
       if (js.includes('build-id.txt')) return 'fake-build';
       if (js === DOORWAY_TASK) return {};
@@ -76,7 +82,13 @@ describe('the smoke gate and per-location trust', () => {
     const lg = { captures: [] as number[], disposed: 0 };
     const run = await runLocation(fakePage(() => false, lg), scenario, opts(), deps([]));
     expect(run.untrusted).toEqual([]);
-    expect(run.result).toMatchObject({ trusted: true, aborted: null, posesCaptured: 24, posesTrusted: 24, trustedShare: 1 });
+    // 24 poses: 15% indoors (4, in env cells), the rest (20) outdoors; the outdoor numbers are the location's own, the indoor group has its own trust
+    expect(run.result).toMatchObject({ trusted: true, aborted: null, posesCaptured: 20, posesTrusted: 20, trustedShare: 1 });
+    expect(run.result.indoor).toMatchObject({ trusted: true, aborted: null, posesCaptured: 4, posesTrusted: 4, trustedShare: 1, want: { poses: 4, positions: 1, yaws: 8 } });
+    expect(run.result.poses.length).toBe(24);
+    const inCells = new Set(run.result.poses.filter((p) => p.indoor).map((p) => p.cellId));
+    expect(inCells.size, 'one indoor position holds the 4 indoor poses').toBe(1);
+    expect([0xa9b40101, 0xa9b40102, 0xa9b40103]).toContain([...inCells][0]);
     expect(run.result.poses.every((p) => p.trusted)).toBe(true);
     expect(lg.disposed).toBe(1);
   });
@@ -87,6 +99,8 @@ describe('the smoke gate and per-location trust', () => {
     expect(SMOKE_ABORT_POSES).toBe(5);
     expect(lg.captures).toEqual([0, 1, 2, 3, 4]);
     expect(run.result.posesCaptured).toBe(5);
+    expect(run.result.poses.length, 'the indoor group is not tried after an outdoor abort').toBe(5);
+    expect(run.result.indoor!.notes.join(' ')).toContain('not run');
     expect(run.result).toMatchObject({ trusted: false, posesTrusted: 0, trustedShare: 0 });
     expect(run.result.aborted).toContain('5 consecutive untrusted poses');
     expect(run.result.aborted).toContain('vc_control_pp_far stage f');
@@ -101,29 +115,30 @@ describe('the smoke gate and per-location trust', () => {
     const bad = new Set([0, 1, 2, 3, 5, 6, 7, 8]);
     const run = await runLocation(fakePage((n) => bad.has(n), lg), scenario, opts(), deps([]));
     expect(run.result.aborted).toBeNull();
-    expect(run.result.posesCaptured).toBe(24);
-    expect(run.result.posesTrusted).toBe(16);
+    expect(run.result.posesCaptured).toBe(20);
+    expect(run.result.posesTrusted).toBe(12);
+    expect(run.result.indoor!.posesTrusted).toBe(4);
   });
   it('a few flaky poses leave the location trusted when at least 95% are fine, and they are left out of the numbers', async () => {
     const lg = { captures: [] as number[], disposed: 0 };
-    const o = parseArgs(['--poses', '40', '--yaws', '4', '--no-pixel']);
+    const o = parseArgs(['--poses', '60', '--yaws', '8', '--no-pixel']);
     const run = await runLocation(fakePage((n) => n === 7 || n === 23, lg), scenario, o, deps([]));
-    expect(run.result.posesCaptured).toBe(40);
-    expect(run.result.trustedShare).toBeCloseTo(38 / 40, 6);
+    expect(run.result.posesCaptured).toBe(51);
+    expect(run.result.trustedShare).toBeCloseTo(49 / 51, 6);
     expect(TRUSTED_SHARE).toBe(0.95);
     expect(run.result.trusted).toBe(true);
     expect(run.untrusted).toEqual([]);
-    expect(run.result.notes.join(' ')).toContain('2 of 40 poses failed a control');
-    expect(run.result.aggregate.posesOk).toBe(38);
+    expect(run.result.notes.join(' ')).toContain('2 of 51 poses failed a control');
+    expect(run.result.aggregate.posesOk).toBe(49);
   });
   it('more than 5% flaky poses (no 5 in a row) make the location untrusted without aborting it', async () => {
     const lg = { captures: [] as number[], disposed: 0 };
     const o = parseArgs(['--poses', '40', '--yaws', '4', '--no-pixel']);
     const run = await runLocation(fakePage((n) => n % 10 === 3, lg), scenario, o, deps([]));
     expect(run.result.aborted).toBeNull();
-    expect(run.result.posesTrusted).toBe(36);
+    expect(run.result.posesTrusted).toBe(30);
     expect(run.result.trusted).toBe(false);
-    expect(run.untrusted.join(' ')).toContain('4 of 40 poses failed a control');
+    expect(run.untrusted.join(' ')).toContain('4 of 34 poses failed a control');
   });
 });
 
@@ -156,3 +171,116 @@ async function runSweepWith(page: PerfPage, lines: string[]) {
   const o = { ...opts(['--out-dir', outDir]), locations: names };
   return runSweep(o, d);
 }
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+// Indoor poses
+
+/** An indoor frame of two passes (landscape backdrop, one cell pass) as the page answers it; `badPass` breaks the pass at that index (a draw count that does not line up). */
+function indoorCapture(badPass: number | null = null, gpu = true): SweepCapture {
+  const base = capture(false);
+  const mk = (index: number, kind: PassInfo['kind'], draws: number, tris: number, ms: number | null): SweepRound => {
+    const r: SweepRound = { ...base.round, fidelity: { real: draws, seq: draws, mismatch: index === badPass ? 2 : 0 }, hasControls: kind !== 'cell' || index === 1 };
+    r.pass = { index, kind, group: kind === 'cell' ? 0 : 0, scissor: null, real: draws, draws, tris, bySub: [['terrain-base', 1, 12], ['server-object', draws - 1, tris - 12]], gpuMs: ms };
+    return r;
+  };
+  const rounds = [mk(0, 'backdrop', 40, 400, gpu ? 6.5 : null), mk(1, 'cell', 10, 120, gpu ? 14.25 : null)];
+  return { ...base, round: rounds[0], rounds, indoorFrame: true, gpu: gpu ? { status: 'ok', frameMs: 20.75, medianMs: 20.5, frames: 3 } : { status: 'unavailable', frameMs: null, medianMs: null, frames: 0 }, indoorView: true };
+}
+
+describe('indoor poses in a town location', () => {
+  it('15% of the pose budget is spent in env cells: 8 yaws per indoor position, the rest outdoors', () => {
+    expect(INDOOR_SHARE).toBe(0.15);
+    expect(INDOOR_YAWS).toBe(8);
+    expect(planLocation('town', { poses: null, yaws: 8, radius: null, step: null })).toMatchObject({ poses: 400, indoorPoses: 60, indoorPositions: 8, indoorYaws: 8, outdoorPoses: 340, outdoorPositions: 43 });
+    expect(planLocation('dungeon', { poses: null, yaws: 8, radius: null, step: null })).toMatchObject({ poses: 200, indoorPoses: 0, outdoorPoses: 200, outdoorPositions: 25 });
+    expect(planLocation('town', { poses: 24, yaws: 4, radius: null, step: null })).toMatchObject({ indoorPoses: 4, indoorPositions: 1, outdoorPoses: 20, outdoorPositions: 5 });
+  });
+  it('the indoor poses are captured from env-cell positions at 8 yaws and carry their own trust, passes, GPU time and unjudged counts', async () => {
+    const lg = { captures: [] as number[], disposed: 0, evals: [] as string[] };
+    const run = await runLocation(fakePage(() => false, lg, (n, bad, indoor) => (indoor ? indoorCapture(null) : capture(bad))), scenario, parseArgs(['--poses', '24', '--yaws', '4', '--no-pixel']), deps([]));
+    expect(run.untrusted).toEqual([]);
+    expect(lg.evals.some((e) => e.includes('"kind":"indoor"'))).toBe(true);
+    const ind = run.result.poses.filter((p) => p.indoor);
+    expect(ind).toHaveLength(4);
+    expect(ind.every((p) => p.indoorFrame && p.passes.length === 2 && p.drawsGame === 50 && p.trisGame === 520 && p.gpu!.frameMs === 20.75)).toBe(true);
+    expect(ind[0].passes.map((q) => [q.kind, q.judged])).toEqual([['backdrop', true], ['cell', true]]);
+    expect(run.result.indoor).toMatchObject({ trusted: true, posesCaptured: 4, posesTrusted: 4 });
+    expect(run.result.posesCaptured, 'the location\'s own numbers are the outdoor poses').toBe(20);
+  });
+  it('a pass that cannot be replayed is unjudged with the game\'s counts: the pose stands, the pass is out of the numbers, and nothing is dropped silently', async () => {
+    const lg = { captures: [] as number[], disposed: 0 };
+    const run = await runLocation(fakePage(() => false, lg, (n, bad, indoor) => (indoor ? indoorCapture(1) : capture(bad))), scenario, parseArgs(['--poses', '24', '--yaws', '4', '--no-pixel']), deps([]));
+    const ind = run.result.poses.filter((p) => p.indoor);
+    expect(ind.every((p) => p.trusted)).toBe(true);
+    expect(ind[0].unjudged).toHaveLength(1);
+    expect(ind[0].unjudged[0]).toMatchObject({ index: 1, kind: 'cell', draws: 10, tris: 120 });
+    expect(ind[0].unjudged[0].reason).toContain('replay mismatch');
+    expect(ind[0].passes.map((q) => q.judged)).toEqual([true, false]);
+    expect(ind[0].drawsGame, 'the game\'s draws of BOTH passes are kept').toBe(50);
+    expect(run.result.indoor!.aggregate.posesOk).toBe(4);
+    const text = formatLocationSummary(run.result).join('\n');
+    expect(text).toContain('unjudged passes: 4 (40 draws, 480 triangles');
+  });
+  it('an indoor failure never costs the outdoor numbers: the indoor group aborts alone after 5 bad poses', async () => {
+    const lg = { captures: [] as number[], disposed: 0 };
+    const run = await runLocation(fakePage(() => false, lg, (n, bad, indoor) => (indoor ? indoorCapture(0) : capture(bad))), scenario, parseArgs(['--poses', '100', '--yaws', '8', '--no-pixel']), deps([]));
+    expect(run.result).toMatchObject({ trusted: false, aborted: null, posesCaptured: 85, posesTrusted: 85 });
+    expect(run.result.indoor!.aborted, 'pass 0 unjudged of 40 of 50 draws: most of the frame').toContain('5 consecutive untrusted poses');
+    expect(run.result.indoor!.posesCaptured).toBe(5);
+    expect(run.untrusted.join(' ')).toContain('indoor aborted');
+    expect(run.result.aggregate.posesOk).toBe(85);
+  });
+  it('no env cell in range: a note, no indoor poses, no failure of the outdoor group', async () => {
+    const lg = { captures: [] as number[], disposed: 0 };
+    const page = fakePage(() => false, lg);
+    const orig = page.evaluate;
+    const quiet: PerfPage = { ...page, evaluate: async (js: string) => (js.startsWith('(() => window.__visSweep.candidates(') && js.includes('"kind":"indoor"') ? { tested: 0, found: [] } : orig(js)) };
+    const run = await runLocation(quiet, scenario, parseArgs(['--poses', '24', '--yaws', '4', '--no-pixel']), deps([]));
+    expect(run.result.indoor!.notes.join(' ')).toContain('no env cell');
+    expect(run.result.poses.every((p) => !p.indoor)).toBe(true);
+  });
+});
+
+describe('the pinned tent location', () => {
+  const tent = loadScenario('tent-a1a4');
+  it('the scenario is the owner\'s own @teleloc line, in an env cell, facing the owner\'s heading', () => {
+    expect(tent.teleport).toBe('@teleloc 0xA1A40165 [83.365036 84.962059 55.700001] 0.824418 0 0 -0.565981');
+    const t = parseTeleport(tent.teleport);
+    expect(t.cell & 0xffff).toBe(0x165);
+    expect(t.cell & 0xffff).toBeGreaterThanOrEqual(0x100);
+    expect(tent.heading).toBeCloseTo(68.94, 2);
+    expect(locationKind(tent)).toBe('pinned');
+    expect(PINNED_LOCATIONS['tent-a1a4']).toBeDefined();
+  });
+  it('the pose plan is that exact position and 16 yaws round the owner\'s heading (heading first), all indoors', () => {
+    const plan = planLocation('pinned', { poses: 400, yaws: 8, radius: null, step: null }, 'tent-a1a4');
+    expect(plan).toMatchObject({ kind: 'pinned', poses: 16, positions: 1, indoorPoses: 16, outdoorPoses: 0 });
+    const hs = pinnedHeadings(tent.heading, PINNED_LOCATIONS['tent-a1a4'].offsets);
+    expect(hs).toHaveLength(16);
+    expect(hs[0]).toBe(68.94);
+    expect(new Set(hs).size).toBe(16);
+    expect(hs.every((h) => h >= 0 && h < 360)).toBe(true);
+    expect(pinnedHeadings(350, [0, 15, -15, 180])).toEqual([350, 5, 335, 170]);
+    const c = pinnedCandidate(tent);
+    expect(c).toMatchObject({ cell: 0xa1a40165, lx: 83.365036, ly: 84.962059, y: 55.700001, indoor: 1 });
+    expect(c.x).toBeCloseTo(0xa1 * 192 + 83.365036, 6);
+    expect(c.z).toBeCloseTo(0xa4 * 192 + 84.962059, 6);
+  });
+  it('runLocation teleports to the exact position (no candidate search), takes the 16 yaws indoors and reports them as the indoor group', async () => {
+    const lg = { captures: [] as number[], disposed: 0, evals: [] as string[] };
+    const sent: string[] = [];
+    const page = fakePage(() => false, lg, () => indoorCapture(null));
+    const wrapped: PerfPage = { ...page, evaluate: async (js: string) => { if (js.startsWith('window.acDebug.sendChat(')) sent.push(JSON.parse(js.slice('window.acDebug.sendChat('.length, -1)) as string); return page.evaluate(js); } };
+    const run = await runLocation(wrapped, tent, parseArgs(['--no-pixel']), deps([]));
+    expect(run.untrusted).toEqual([]);
+    expect(lg.evals.some((e) => e.startsWith('(() => window.__visSweep.candidates('))).toBe(false);
+    expect(sent).toHaveLength(1);
+    expect(sent[0].startsWith('@teleloc 0xA1A40165 [83.37 84.96 55.7]')).toBe(true);
+    expect(run.result.kind).toBe('pinned');
+    expect(run.result.poses).toHaveLength(16);
+    expect(run.result.poses.every((p) => p.indoor && p.cellId === 0xa1a40165)).toBe(true);
+    expect(run.result.poses[0].yawDeg).toBe(68.94);
+    expect(run.result.indoor).toMatchObject({ trusted: true, posesCaptured: 16, posesTrusted: 16 });
+    expect(run.result).toMatchObject({ trusted: true, posesCaptured: 0 });
+  });
+});

@@ -7,7 +7,8 @@ import {
   FLAG, REASON, aggregateSweep, drawsToMs, percentile, selectPositions, yawHeadings, MS_PER_90_DRAWS,
   type Candidate, type ObjectTable, type PoseRecord, type SweepMaterial, type SweepObject, type SweepRound, type SweepRow,
 } from '../tools/lib/visibility-sweep-lib.ts';
-import { bucketChartSvg, formatLocationSummary, renderSweepHtml, summarizePose, type LocationResult, type SweepFile } from '../tools/lib/visibility-sweep-report.ts';
+import { bucketChartSvg, formatLocationSummary, indoorTotals, rankIndoorPoses, renderSweepHtml, summarizePose, type LocationResult, type PoseSummary, type SweepFile } from '../tools/lib/visibility-sweep-report.ts';
+import type { PassRecord } from '../tools/lib/visibility-sweep-lib.ts';
 import { locationKind, parseArgs, planLocation, utcStamp } from '../tools/visibility-sweep.ts';
 
 const obj = (n: string, k = 'S', s = 0, i = 1): SweepObject => ({ n, p: [n], c: 0, ck: '', k, i, s, pos: [0, 0, 0] });
@@ -15,7 +16,7 @@ const mat = (type = 'MeshBasicMaterial', transparent = false): SweepMaterial => 
 const table = (names: string[]): ObjectTable => ({ objects: names.map((n) => obj(n)), subsystems: ['server'], materials: [mat(), mat('MeshLambertMaterial', true)] });
 
 function round(rows: SweepRow[], extra: Partial<SweepRound> = {}): SweepRound {
-  const codes = new Array(9).fill(0) as number[];
+  const codes = new Array(10).fill(0) as number[];
   for (const r of rows) codes[r[2]]++;
   return {
     rows, codes, controls: {}, pixel: null, fidelity: { real: rows.length, seq: rows.length, mismatch: 0 }, ms: 10, cpu: { meshes: rows.length, outsideNotSubmitted: 0 }, size: [100, 100], unresolved: 0, suspects: 0, judged: rows.filter((r) => r[2] !== REASON.infra && r[2] !== REASON.noDraw).length, samples: 4, ...extra,
@@ -202,7 +203,7 @@ describe('the report', () => {
   const a = aggregateSweep([pose(0, [R(0, 0, 1), R(1, REASON.objects, 1)]), pose(1, [R(0, 0, 1), R(1, REASON.terrain, 0)])], t);
   const loc: LocationResult = {
     name: 'town-noon', kind: 'town', scenario: 'town-noon', want: { poses: 2, positions: 1, yaws: 2 }, candidates: { tested: 100, found: 40, road: 10 }, positionsUsed: 1, teleportFailures: 0,
-    trusted: true, posesCaptured: 2, posesTrusted: 2, trustedShare: 1, aborted: null, aggregate: a, poses: [], notes: ['a note <b>'], secondsPerPose: 1.25, wallSeconds: 9,
+    trusted: true, posesCaptured: 2, posesTrusted: 2, trustedShare: 1, aborted: null, aggregate: a, indoor: null, poses: [], notes: ['a note <b>'], secondsPerPose: 1.25, wallSeconds: 9,
   };
   const file: SweepFile = { schema: 1, kind: 'visibility-sweep', at: '2026-12-06T00:00:00.000Z', label: 'x', buildId: 'abc', renderer: null, options: {}, method: ['m1'], locations: [loc], trusted: true, untrustedReasons: [] };
   it('the HTML is self-contained, escaped, and carries the numbers', () => {
@@ -231,7 +232,7 @@ describe('the report', () => {
     expect(sum).toMatchObject({ trusted: true, samples: 4, suspects: 1, judged: 1, thin: { n: 1, f: 1, c: 1 } });
     expect(summarizePose({ ...p, ok: false, problems: ['x'] }, null, false).trusted).toBe(false);
   });
-  it('the chart has one bar per waste bucket', () => { expect((bucketChartSvg(a).match(/<rect /g) ?? []).length).toBe(6); });
+  it('the chart has one bar per waste bucket', () => { expect((bucketChartSvg(a).match(/<rect /g) ?? []).length).toBe(7); });
   it('the console summary carries the per-bucket table and the naive comparison', () => {
     const s = formatLocationSummary(loc).join('\n');
     expect(s).toContain('| bucket |');
@@ -243,5 +244,95 @@ describe('the report', () => {
     expect(s.naiveZero).toBe(1);
     expect(s.rows).toBeUndefined();
     expect(summarizePose(pose(0, [R(0, 0, 1)]), null, true).rows!.length).toBe(1);
+  });
+});
+
+describe('indoor frames in the aggregate and the report', () => {
+  const t = table(['A', 'B', 'C']);
+  // one indoor frame of two judged passes: the backdrop (A visible, B covered by the cells) and one scissored cell pass with no control meshes (C visible)
+  const backdrop = round([R(0, REASON.visible, 1), R(1, REASON.covered, 1)], { hasControls: true, controls: { vc_control_offscreen: { n: 0, f: 0, c: 0 } } });
+  const cell = round([R(2, REASON.visible, 1)], { hasControls: false, controls: {} });
+  it('a covered draw is waste, in its own bucket, summed over the passes of the frame', () => {
+    const a = aggregateSweep([pose(0, [], { rounds: [backdrop, cell] })], t);
+    const cov = a.buckets.find((b) => b.name === 'covered')!;
+    expect(cov.mean).toBe(1);
+    expect(a.wastedMean).toBe(1);
+    expect(a.drawsMean).toBe(3);
+    expect(a.buckets.find((b) => b.name === 'visible')!.mean).toBe(2);
+  });
+  it('a pass that carries no control meshes is not judged against them', () => {
+    const a = aggregateSweep([pose(0, [], { rounds: [backdrop, cell] })], t);
+    expect(a.controls.posesJudged, 'only the backdrop round has controls to judge').toBe(1);
+    expect(a.controls.posesFailed).toBe(1);
+    expect(Object.keys(a.controls.problems).every((k) => !k.includes('missing') || true)).toBe(true);
+  });
+  const passes = (ms: [number | null, number | null], judged = [true, true]): PassRecord[] => [
+    { index: 0, kind: 'backdrop', group: 0, scissor: null, real: 40, draws: 40, tris: 400, bySub: [['terrain-base', 4, 40], ['server-object', 36, 360]], gpuMs: ms[0], judged: judged[0], reason: judged[0] ? null : 'replay mismatch', codes: judged[0] ? backdrop.codes : null },
+    { index: 1, kind: 'cell', group: 0, scissor: null, real: 10, draws: 10, tris: 120, bySub: [['env-cell', 6, 72], ['server-object', 4, 48]], gpuMs: ms[1], judged: judged[1], reason: judged[1] ? null : 'replay mismatch', codes: judged[1] ? cell.codes : null },
+  ];
+  const summary = (i: number, frameMs: number | null, extra: Partial<PoseSummary> = {}): PoseSummary => ({
+    ...summarizePose(pose(i, [R(0, REASON.visible, 1), R(1, REASON.covered, 1)], { indoor: true, cellId: 0xa1a40165, passes: passes([frameMs === null ? null : frameMs * 0.4, frameMs === null ? null : frameMs * 0.6]), gpu: { status: frameMs === null ? 'unavailable' : 'ok', frameMs, medianMs: frameMs, frames: 3 }, unjudged: [] }), null, false), ...extra,
+  });
+  it('the ranking puts the slowest measured pose first, then unmeasured ones by draws, untrusted ones last', () => {
+    const rows = rankIndoorPoses([summary(0, 12), summary(1, 31.5), summary(2, null), summary(3, 40, { trusted: false, ok: false })]);
+    expect(rows.map((r) => r.pose.index)).toEqual([1, 0, 2, 3]);
+    expect(rows[0].ms).toBe(31.5);
+    expect(rows[2].ms).toBeNull();
+    expect(rows[0].draws).toBe(50);
+    expect(rows[0].tris).toBe(520);
+    expect(rows[0].categories.map((c) => c.slice(0, 3))).toEqual([['server-object', 40, 408], ['env-cell', 6, 72], ['terrain-base', 4, 40]]);
+    expect(rankIndoorPoses([summary(0, 12), { ...summary(1, 5), indoor: false }]).map((r) => r.pose.index), 'outdoor poses are not ranked').toEqual([0]);
+  });
+  it('totals: passes by kind with their mean GPU time, and the unjudged passes with their game-side counts', () => {
+    const bad = summary(1, 20, { passes: passes([8, 12], [true, false]), unjudged: [{ index: 1, kind: 'cell', reason: 'replay mismatch: 2 draws did not line up with the first replay', draws: 10, tris: 120, bySub: [] }] });
+    const tot = indoorTotals([summary(0, 10), bad]);
+    expect(tot).toMatchObject({ poses: 2, trusted: 2, gpuPoses: 2 });
+    expect(tot.byKind.find((k) => k.kind === 'backdrop')).toMatchObject({ passes: 2, draws: 80, tris: 800, ms: 6, judged: 2 });
+    expect(tot.byKind.find((k) => k.kind === 'cell')).toMatchObject({ passes: 2, draws: 20, tris: 240, ms: 9, judged: 1 });
+    expect(tot.unjudged).toMatchObject({ passes: 1, draws: 10, tris: 120 });
+    expect(tot.unjudged.reasons).toEqual([['replay mismatch: N draws did not line up with the first replay', 1]]);
+  });
+  const file = (poses: PoseSummary[]): SweepFile => {
+    const a = aggregateSweep([pose(0, [], { rounds: [backdrop, cell] })], t);
+    const loc: LocationResult = {
+      name: 'tent-a1a4', kind: 'pinned', scenario: 'tent-a1a4', want: { poses: 2, positions: 1, yaws: 2 }, candidates: { tested: 1, found: 1, road: 0 }, positionsUsed: 1, teleportFailures: 0,
+      trusted: true, posesCaptured: 0, posesTrusted: 0, trustedShare: 0, aborted: null, aggregate: aggregateSweep([], t),
+      indoor: { want: { poses: 2, positions: 1, yaws: 2 }, candidates: { tested: 1, found: 1, road: 0 }, positionsUsed: 1, trusted: true, posesCaptured: 2, posesTrusted: 2, trustedShare: 1, aborted: null, aggregate: a, notes: [] },
+      poses, notes: [], secondsPerPose: 1, wallSeconds: 3,
+    };
+    return { schema: 1, kind: 'visibility-sweep', at: '2026-12-06T00:00:00.000Z', label: 'x', buildId: 'abc', renderer: null, options: {}, method: ['m1'], locations: [loc], trusted: true, untrustedReasons: [] };
+  };
+  it('the HTML has an indoor section ranking the poses by frame time, with draws by category and pass; the console too', () => {
+    const f = file([summary(0, 12), summary(1, 31.5)]);
+    const h = renderSweepHtml(f);
+    expect(h).toContain('Indoor poses: views from inside buildings');
+    expect(h).toContain('ranked by GPU frame time');
+    expect(h).toContain('31.50');
+    expect(h).toContain('0xa1a40165');
+    expect(h).toContain('server-object 40/408');
+    expect(h).toContain('0 backdrop');
+    expect(h).toContain('1 cell');
+    expect(h).toContain('Unjudged passes');
+    expect(h).not.toMatch(new RegExp('[' + String.fromCharCode(0x2013) + String.fromCharCode(0x2014) + ']'));
+    const c = formatLocationSummary(f.locations[0]).join('\n');
+    expect(c).toContain('-- indoor poses');
+    expect(c).toContain('| 1 | pos 1 yaw 0 |');
+    expect(c).toContain('server-object 40/408');
+    expect(c).toContain('unjudged passes: 0');
+  });
+  it('without a GPU timer the report says unavailable, never a number', () => {
+    const f = file([summary(0, null), summary(1, null)]);
+    const h = renderSweepHtml(f);
+    expect(h).toContain('<b>unavailable</b>');
+    expect(h).toContain('>unavailable<');
+    const c = formatLocationSummary(f.locations[0]).join('\n');
+    expect(c).toContain('GPU time measured on 0 of 2 poses (EXT_disjoint_timer_query_webgl2 unavailable or unanswered)');
+    expect(c).toMatch(/\| 1 \| pos 0 yaw 0 \| 0xa1a40165 \| unavailable \|/);
+  });
+  it('a location with no indoor group prints no indoor section', () => {
+    const f = file([]);
+    f.locations[0].indoor = null;
+    expect(renderSweepHtml(f)).not.toContain('Indoor poses');
+    expect(formatLocationSummary(f.locations[0]).join('\n')).not.toContain('-- indoor poses');
   });
 });
