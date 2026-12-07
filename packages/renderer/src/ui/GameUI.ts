@@ -18014,23 +18014,27 @@ export class GameUI {
   /** One guid, one quick move per QUICK_MOVE_REPEAT_MS (dreamweave/input/quickMoveRepeat.ts). */
   private readonly quickMoveRepeat = new QuickMoveRepeatGuard();
   /**
-   * A stacked ware on the mule vendor stays in the list with a smaller count after each withdrawal, so the same ware
-   * may be quick-bought again inside the window. Every other repeat is dropped (a double BUY spends money).
-   */
-  /**
    * Runs a resolved quick move through the repeat guard. The window is armed only when `run` did not report a refusal
-   * (a callback that returns nothing is taken to have run). A shop buy that is not a mule stack also arms the
-   * same-screen-spot rule (quickMoveRepeat.ts QuickMovePermit.positional).
+   * (a callback that returns nothing is taken to have run). A shop buy on a vendor that is not the mule also arms the
+   * same-screen-spot rule (quickMoveRepeat.ts QuickMovePermit.positional); the mule withdraws from the player's own
+   * storage, so it never gets it. A click with no real position (detail 0, or both coordinates 0: keyboard or
+   * scripted) skips that rule.
    */
   private runQuickMoveGuarded(e: Event, action: QuickMoveAction, guid: number | undefined, item: { guid?: number; stackSize?: number; maxStackSize?: number; descStackSize?: number } | undefined, run: () => boolean | void): void {
     const me = e as MouseEvent;
     const mayRepeat = this.quickMoveMayRepeat(action, guid, item);
-    const pos = Number.isFinite(me.clientX) && Number.isFinite(me.clientY) ? { x: me.clientX, y: me.clientY } : undefined;
-    const opts = { mayRepeat, positional: action === 'buyNow' && !mayRepeat, pos };
+    const realPos = Number.isFinite(me.clientX) && Number.isFinite(me.clientY) && me.detail !== 0 && !(me.clientX === 0 && me.clientY === 0);
+    const pos = realPos ? { x: me.clientX, y: me.clientY } : undefined;
+    const mule = this.vendorVisible && isMuleVendorWcid(this.vendorData.vendorWcid);
+    const opts = { mayRepeat, positional: action === 'buyNow' && !mule, pos };
     if (!this.quickMoveRepeat.permits(guid, opts)) return;
     if (run() === false) return;
     this.quickMoveRepeat.record(guid, opts);
   }
+  /**
+   * A stacked ware on the mule vendor stays in the list with a smaller count after each withdrawal, so the same ware
+   * may be quick-bought again inside the window. Every other repeat is dropped (a double BUY spends money).
+   */
   private quickMoveMayRepeat(action: QuickMoveAction, guid: number | undefined, item?: { guid?: number; stackSize?: number; maxStackSize?: number; descStackSize?: number }): boolean {
     if (action !== 'buyNow' || !guid || !this.vendorVisible || !isMuleVendorWcid(this.vendorData.vendorWcid)) return false;
     return (this.vendorShopStack(item ?? { guid }) ?? 0) >= 2;
@@ -18114,9 +18118,11 @@ export class GameUI {
   }
 
   /** Ctrl+click quick move into the open salvage panel: the salvage list's drop path (add, then redraw on success). */
-  private quickMoveSalvageAdd(item: InventoryItem): void {
+  private quickMoveSalvageAdd(item: InventoryItem): boolean {
     this.selectForWholeStackDrop(item);
-    if (this.addSalvageItem(item, true)) this.renderSalvagePanel();
+    const added = this.addSalvageItem(item, true);
+    if (added) this.renderSalvagePanel();
+    return added;
   }
 
   /** Select `item` for a whole-stack drop, as the press that starts a drag does (agentVendorSell's setup). */
@@ -19134,7 +19140,7 @@ export class GameUI {
           this.selectForWholeStackDrop(equipped);
           this.dragCallbacks.onDropEquippedToTrade?.(equipped.slot);
         } else if (action === 'salvageAdd') {
-          this.quickMoveSalvageAdd(equipped);
+          return this.quickMoveSalvageAdd(equipped);
         }
       }, equipped.id);
     }
@@ -19559,12 +19565,12 @@ export class GameUI {
     this.bindQuickMoveClick(cell, () => (this.selectedPackSlot === 0 ? 'pack' : 'sidePackItem'), (action) => {
       if (action === 'sellListAdd') {
         this.selectForWholeStackDrop(item);
-        this.acceptVendorSellDrag(this.vendorDragItemOf(item));
+        return this.acceptVendorSellDrag(this.vendorDragItemOf(item));
       } else if (action === 'tradeAdd') {
         this.selectForWholeStackDrop(item);
         this.dragCallbacks.onDropToTrade?.(item.id);
       } else if (action === 'salvageAdd') {
-        this.quickMoveSalvageAdd(item);
+        return this.quickMoveSalvageAdd(item);
       } else if (action === 'housePaymentAdd') {
         // The shown tab's payment tray, through the same callback its drop uses.
         this.selectForWholeStackDrop(item);
@@ -35838,12 +35844,13 @@ export class GameUI {
     const buySel = this.containerSelectedGuid();
     const selBuyIdx = buySel !== 0 ? entries.findIndex(x => x.entry.guid === buySel) : -1;
     // HandleMousePresses: buy list -> "Removing %s from shopping list", RemoveProfileFromList(m_buyList, id, 1).
-    const onBuyRemove = (it: { name: string; pluralName?: string }, idx: number): void => {
+    const onBuyRemove = (it: { name: string; pluralName?: string }, idx: number): boolean => {
       const x = entries[idx];
-      if (!x) return;
+      if (!x) return false;
       this.displayErrorText(vendorRemovingFromListText(getAppropriateName(it.name, it.pluralName, x.entry.qty)));
       d.buyList.splice(d.buyList.indexOf(x.entry), 1);
       this.renderVendorPanel();
+      return true;
     };
     this.renderVendorItemStrip(handle, E.buyList, E.buyScroll,
       entries.map(x => ({ ...x.item, stackSize: x.entry.qty })),
@@ -35861,7 +35868,7 @@ export class GameUI {
         // RemoveProfileFromList(m_buyList, id, 1).
         onDoubleClick: onBuyRemove,
         // Ctrl+click on an entry: the double-click's removal.
-        quickMove: { source: 'buyListEntry', run: (action, it, idx) => { if (action === 'listRemove') onBuyRemove(it, idx); } },
+        quickMove: { source: 'buyListEntry', run: (action, it, idx) => (action === 'listRemove' ? onBuyRemove(it, idx) : false) },
       });
 
     const sendBuy = (list: Array<{ guid: number; amount: number }>): void => {
@@ -35965,12 +35972,13 @@ export class GameUI {
     const sellSel = this.containerSelectedGuid();
     const selSellIdx = sellSel !== 0 ? entries.findIndex(x => x.entry.guid === sellSel) : -1;
     // HandleMousePresses: sell list -> the same notice, VendorItemSetSellState(id, 0) and RemoveProfileFromList(m_sellList, id, -1).
-    const onSellRemove = (it: { name: string; pluralName?: string }, idx: number): void => {
+    const onSellRemove = (it: { name: string; pluralName?: string }, idx: number): boolean => {
       const x = entries[idx];
-      if (!x) return;
+      if (!x) return false;
       this.displayErrorText(vendorRemovingFromListText(getAppropriateName(it.name, it.pluralName, x.entry.qty)));
       d.sellList.splice(d.sellList.indexOf(x.entry), 1);
       this.renderVendorPanel();
+      return true;
     };
     this.renderVendorItemStrip(handle, E.sellList, E.sellScroll,
       entries.map(x => ({ ...x.item, stackSize: x.entry.qty })),
@@ -35990,7 +35998,7 @@ export class GameUI {
         // and RemoveProfileFromList(m_sellList, id, -1).
         onDoubleClick: onSellRemove,
         // Ctrl+click on an entry: the double-click's removal.
-        quickMove: { source: 'sellListEntry', run: (action, it, idx) => { if (action === 'listRemove') onSellRemove(it, idx); } },
+        quickMove: { source: 'sellListEntry', run: (action, it, idx) => (action === 'listRemove' ? onSellRemove(it, idx) : false) },
         onDragStart: (it, idx) => {
           const x = entries[idx];
           if (x) this.beginSellListDrag(x.entry.guid);

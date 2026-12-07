@@ -491,6 +491,37 @@ describe('ctrl+click quick move: vendor and trade cells', () => {
       ctrlAt(cellOf(ITEMS_LIST, 0), 40, 60, 2);
       expect(buys.map(b => b.guid)).toEqual([SINGLE_WARE.guid]);
     });
+    it('R2-1: on the MULE vendor a different singleton ware sliding under the cursor is still bought (two buys)', () => {
+      openShop([SINGLE_WARE, WARES[1]], MULE_WCID);
+      ctrlAt(cellOf(ITEMS_LIST, 0), 40, 60, 1);
+      openShop([WARES[1]], MULE_WCID);
+      ctrlAt(cellOf(ITEMS_LIST, 0), 40, 60, 2);
+      expect(buys.map(b => b.guid)).toEqual([SINGLE_WARE.guid, WARES[1].guid]);
+    });
+    it('same-spot rule is skipped for a click with no real position (0,0): two different wares both buy', () => {
+      openShop([SINGLE_WARE, WARES[1]], 12345);
+      ctrl(cellOf(ITEMS_LIST, 0), 1);
+      openShop([WARES[1]], 12345);
+      ctrl(cellOf(ITEMS_LIST, 0), 2);
+      expect(buys.length).toBe(2);
+    });
+    it('same-spot rule is skipped for detail 0 (keyboard or scripted click)', () => {
+      openShop([SINGLE_WARE, WARES[1]], 12345);
+      ctrlAt(cellOf(ITEMS_LIST, 0), 40, 60, 0);
+      openShop([WARES[1]], 12345);
+      ctrlAt(cellOf(ITEMS_LIST, 0), 40, 60, 0);
+      expect(buys.length).toBe(2);
+    });
+    it('R2-2: a sell-list add the vendor refuses does not arm the window: the retry reaches it again', () => {
+      vi.spyOn(Date, 'now').mockImplementation(() => 3_000_000);
+      openVendor(); // the vendor takes missiles only; the Dirk is refused
+      const accept = vi.spyOn(ui, 'acceptVendorSellDrag');
+      ctrl(packCell(SWORD), 1);
+      ctrl(packCell(SWORD), 2);
+      expect(accept).toHaveBeenCalledTimes(2);
+      expect(accept.mock.results.every(r => r.value === false)).toBe(true);
+      expect(ui.vendorData.sellList).toEqual([]);
+    });
     it('F1: the same neighbour click at a different spot buys it', () => {
       openShop([SINGLE_WARE, WARES[1]], 12345);
       ctrlAt(cellOf(ITEMS_LIST, 0), 40, 60, 1);
