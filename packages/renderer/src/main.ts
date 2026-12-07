@@ -284,6 +284,9 @@ import { createQuestWindowOptions } from './dreamweave/quests/questWindowOptions
 import { parseQpUi } from './dreamweave/quests/questsPinsModel.js';
 import { dropLegacyTrackerPosition } from './dreamweave/quests/questsPinsStorage.js';
 import { QuestPinWatch, currentStepNpcWcid, npcHintGuids, parsePinHidden } from './dreamweave/quests/questPin.js';
+import { QuestDirectionMarker } from './dreamweave/quests/QuestDirectionMarker.js';
+import { questDirectionTarget, questDirectionPlace } from './dreamweave/quests/questDirectionFrame.js';
+import { readQuestDirectionEnabled } from './dreamweave/quests/questDirectionSettings.js';
 import type { TrackerPin } from './dreamweave/quests/questTracker.js';
 import { QUEST_LOG_ROOT_ID, QuestLogPanel, type ListSource } from './dreamweave/quests/QuestLogPanel.js';
 import { buildTrackerView, openWikiUrl, serverNowFor } from './dreamweave/quests/questTrackerPanelModel.js';
@@ -21945,6 +21948,8 @@ async function main() {
   // DreamWeave world pins (dreamweave/pins): light beams over the player's pins, updated every frame (a beam's width and a far
   // beam's place follow the camera) under the quest markers' gate. Hidden while the viewer is indoors; no pins draws nothing.
   const pinBeams = new PinBeamOverlay(sceneManager.scene);
+  // The quest pin's screen-space direction marker (shows through walls; Options > UI Options toggle).
+  const questDirMarker = new QuestDirectionMarker(document, (el) => gameUI.mountHudOverlay(el));
   {
     // Compile the additive beam and mapped sprite programs with the other warmed ones, not mid-frame at the first pin.
     if (isDreamWeave()) {
@@ -21969,7 +21974,7 @@ async function main() {
     const questPin = gate.questPin ? activeQuestPin() : null;
     const navStore = gate.questPin ? navSession?.store : undefined;
     const navOn = !!navStore && navStore.state.kind === 'route';
-    if (!serverObjectManager || (!playerPinsOn && !questPin && !navOn)) { pinBeams.clear(); navBeam.clear(); return; }
+    if (!serverObjectManager || (!playerPinsOn && !questPin && !navOn)) { pinBeams.clear(); navBeam.clear(); questDirMarker.hide(); return; }
     const selfMesh = serverObjectManager.getObject(aceCharGuid ?? myPlayerGuid ?? 0)?.mesh;
     if (selfMesh) {
       selfMesh.getWorldPosition(pinViewerTmp);
@@ -21979,6 +21984,7 @@ async function main() {
     pinBeams.update(playerPinsOn && store ? store.entries() : NO_PIN_ENTRIES, pinViewer, indoors, sceneManager.camera);
     const viewerCell = (playerInDungeon ? dungeonLandblockId : currentSurfaceCellId) >>> 0;
     pinBeams.updateQuest(questPin, pinViewer, indoors, viewerCell, sceneManager.camera);
+    questDirectionTarget(questDirMarker, true, readQuestDirectionEnabled(), questPin, pinViewer, playerInDungeon, viewerCell);
     if (navOn) {
       navBeam.update(
         navStore!.state, pinViewer, indoors, viewerCell, null, sceneManager.camera,
@@ -23370,6 +23376,8 @@ async function main() {
       gameUI.setFramerateText(framerateMeter.text(degradeLod.bias));
     }
     updateVividTargetIndicator();
+    // After the camera update and the render, so the marker does not trail the canvas by a frame.
+    questDirectionPlace(questDirMarker, sceneManager.camera, gameUI.hudViewWidth, gameUI.hudViewHeight);
   }
 
   // DreamWeave perf W0 (dreamweave/perf/WarmCensus.ts): debug-only, off unless ?warmcensus=1. Before the first frame so no compile is missed.
