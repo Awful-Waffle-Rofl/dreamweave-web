@@ -8,6 +8,7 @@ import { QUEST_PIN_COLOR } from './questPin.js';
 import type { ChatOpacityOptions } from '../../ui/FloatyChatModel.js';
 import { windowBackgroundAlpha } from '../ui/windowOpacity.js';
 import type { QuestKind, QuestReward, QuestStarted } from './questTracker.js';
+import { isSkippedGuided } from './questTrackerPanelModel.js';
 import type { TrackerRowView, TrackerView } from './questTrackerPanelModel.js';
 import type { PinsPanelRow } from '../pins/pinsPanelModel.js';
 import { MAP_COORDS_SOURCE, parseMapCoordsText } from '@ac/shared';
@@ -112,9 +113,11 @@ export type SegmentState = 'done' | 'current' | 'ahead' | 'skipped' | 'optional'
  * The segment's hover text: "Step 2: optional, skipped". An optional step says so in every state ("Step 2: optional, done"), and a step
  * that still earns a quest stamp adds ", earns a quest stamp".
  */
-export function segmentTitle(state: SegmentState, stepNumber: number, flags: { optional?: boolean; stamp?: boolean } = {}): string {
+export function segmentTitle(state: SegmentState, stepNumber: number, flags: { optional?: boolean; stamp?: boolean; guided?: boolean } = {}): string {
   let label: string = state === 'skipped' ? 'optional, skipped' : state === 'optional' ? 'optional, ahead' : state;
   if (flags.optional && state !== 'skipped' && state !== 'optional') label = `optional, ${state}`;
+  if (flags.guided && (state === 'optional' || state === 'ahead')) label = 'optional, skippable';
+  else if (flags.guided && state === 'current') label = 'optional, current, skippable';
   return `Step ${stepNumber}: ${label}${flags.stamp ? ', earns a quest stamp' : ''}`;
 }
 
@@ -147,10 +150,11 @@ export function buildStepsView(view: Pick<TrackerView, 'rows' | 'complete'>, exp
   const rows = view.rows;
   const total = rows.length;
   let cur = rows.findIndex((r) => r.mark === 'current');
-  if (cur < 0 && !view.complete) cur = rows.findIndex((r) => r.mark === 'todo');
+  if (cur < 0 && !view.complete) cur = rows.findIndex((r) => r.mark === 'todo' && !isSkippedGuided(r));
   const done = rows.filter((r) => r.mark === 'done').length;
   const segments: SegmentState[] = rows.map((r, i) => {
     if (r.mark === 'done') return 'done';
+    if (isSkippedGuided(r)) return 'skipped';
     if (r.mark === 'current' || i === cur) return 'current';
     if (r.optional && r.mark !== 'hidden') return cur < 0 || i < cur ? 'skipped' : 'optional';
     return 'ahead';
@@ -160,7 +164,7 @@ export function buildStepsView(view: Pick<TrackerView, 'rows' | 'complete'>, exp
     const r = rows[i]!;
     const optional = r.optional && r.mark !== 'hidden';
     const stamp = optional && r.earnsStamp && r.mark !== 'done';
-    return { state, optional, stamp, title: segmentTitle(state, i + 1, { optional, stamp }) };
+    return { state, optional, stamp, title: segmentTitle(state, i + 1, { optional, stamp, guided: r.guided }) };
   });
   const ahead = segments.filter((x) => x === 'ahead' || x === 'optional').length;
   const skipped = segments.filter((x) => x === 'skipped').length;

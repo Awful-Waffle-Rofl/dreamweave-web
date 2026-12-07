@@ -32,7 +32,7 @@ function quest(over: Partial<TrackerQuest> = {}): TrackerQuest {
   };
 }
 function step(over: Partial<TrackerStep> = {}): TrackerStep {
-  return { state: 'todo', optional: false, manual: false, markable: false, marked: false, earnsStamp: false, counter: null, npcWcid: null, text: 'Do a thing', ...over };
+  return { state: 'todo', optional: false, manual: false, markable: false, marked: false, earnsStamp: false, guided: false, counter: null, npcWcid: null, text: 'Do a thing', ...over };
 }
 function tstate(q: Partial<TrackerQuest>, steps: TrackerStep[]): TrackerState {
   return { quest: quest(q), steps, pin: null, serverNowUnix: SERVER_NOW, skewSec: SKEW };

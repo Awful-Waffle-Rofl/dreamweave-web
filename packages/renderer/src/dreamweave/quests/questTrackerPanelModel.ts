@@ -14,6 +14,13 @@ export const TRACKER_HIDDEN_STEP_TEXT = '?';
 export const TRACKER_MARK_COMPLETE_TEXT = 'Mark complete';
 export const TRACKER_MARK_STEP_TEXT = 'Mark done';
 export const TRACKER_UNMARK_STEP_TEXT = 'Unmark';
+export const TRACKER_SKIP_STEP_TEXT = 'Skip';
+export const TRACKER_UNSKIP_STEP_TEXT = 'Unskip';
+
+/** A guided optional step the player skipped: marked, and not done. */
+export function isSkippedGuided(r: Pick<TrackerRowView, 'guided' | 'marked' | 'mark'>): boolean {
+  return r.guided && r.marked && r.mark !== 'done';
+}
 
 export type TrackerMode = 'disabled' | 'empty' | 'quest';
 export type TrackerMark = 'done' | 'current' | 'todo' | 'hidden';
@@ -32,6 +39,8 @@ export interface TrackerRowView {
   marked: boolean;
   /** Finishing this step earns a quest stamp (never on a hidden step). */
   earnsStamp: boolean;
+  /** A guided optional step: its button reads Skip / Unskip, and a marked one is skipped, not done (never on a hidden step). */
+  guided: boolean;
 }
 
 export interface TrackerView {
@@ -155,6 +164,7 @@ export function buildTrackerView(state: TrackerState | null, disabled: boolean, 
       markable: mark !== 'hidden' && s.markable,
       marked: mark !== 'hidden' && s.marked,
       earnsStamp: mark !== 'hidden' && s.earnsStamp,
+      guided: mark !== 'hidden' && s.guided,
     };
   });
   return {

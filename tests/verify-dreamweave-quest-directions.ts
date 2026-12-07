@@ -56,7 +56,7 @@ const quest = (over: Partial<TrackerQuest> = {}): TrackerQuest => ({
   reward: { status: 'unknown', random: false, varies: false, partial: false, lines: [] }, ...over,
 });
 const step = (over: Partial<TrackerStep> = {}): TrackerStep => ({
-  state: 'todo', optional: false, manual: false, markable: false, marked: false, earnsStamp: false, counter: null, npcWcid: null, text: 'Do a thing', ...over,
+  state: 'todo', optional: false, manual: false, markable: false, marked: false, earnsStamp: false, guided: false, counter: null, npcWcid: null, text: 'Do a thing', ...over,
 });
 const BASE: TrackerPin = { mode: 'beam', gated: false, routeWaypoint: false, otherRealm: false, cellId: 0xa9b40001, x: 100, y: 100, z: 30, realmId: 1, label: 'Greeter', place: '' };
 const tstate = (q: Partial<TrackerQuest>, steps: TrackerStep[], pin: TrackerPin | null = BASE): TrackerState =>

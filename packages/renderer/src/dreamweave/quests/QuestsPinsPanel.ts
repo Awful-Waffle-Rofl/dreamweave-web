@@ -21,7 +21,7 @@ import type { NavState } from '../nav/navStore.js';
 import { DIRECTIONS_ICON_ATTRS, DIRECTIONS_ICON_SHAPES, directionsLabel } from './directionsIcon.js';
 import { buildLegBox, type LegBoxView, type QuestDirections } from './questDirections.js';
 import {
-  TRACKER_COMPLETE_TEXT, TRACKER_EMPTY_TEXT, TRACKER_GUIDE_MISSING_TEXT, TRACKER_MARK_COMPLETE_TEXT, TRACKER_MARK_STEP_TEXT, TRACKER_UNMARK_STEP_TEXT,
+  TRACKER_COMPLETE_TEXT, TRACKER_EMPTY_TEXT, TRACKER_GUIDE_MISSING_TEXT, TRACKER_MARK_COMPLETE_TEXT, TRACKER_MARK_STEP_TEXT, TRACKER_SKIP_STEP_TEXT, TRACKER_UNMARK_STEP_TEXT, TRACKER_UNSKIP_STEP_TEXT, isSkippedGuided,
   type TrackerRowView, type TrackerView,
 } from './questTrackerPanelModel.js';
 import {
@@ -147,6 +147,7 @@ ${r} .dwqp-step{display:flex;gap:6px;align-items:flex-start}
 ${r} .dwqp-text{flex:1;min-width:0;user-select:text}
 ${r} .dwqp-count{flex:none;color:#b9ae8a;font-size:12px}
 ${r} .dwqp-step.dwqp-done .dwqp-text{opacity:.7;text-decoration:line-through;color:#7fc47f}
+${r} .dwqp-step.dwqp-skipped .dwqp-text{opacity:.7;text-decoration:line-through;color:#8a8470}
 ${r} .dwqp-step.dwqp-current .dwqp-text{color:#e4cc83;font-weight:600}
 ${r} .dwqp-step.dwqp-todo .dwqp-text,${r} .dwqp-step.dwqp-hidden .dwqp-text{opacity:.55}
 ${r} .dwqp-stamppill{display:inline-flex;align-items:center;gap:3px;color:#e4cc83}
@@ -750,17 +751,19 @@ export class QuestsPinsPanel {
   }
 
   private buildStep(r: TrackerRowView, index: number, n: number, questId: string, complete: boolean, dirs: boolean, pinText: string): HTMLElement {
-    const row = this.el('div', `dwqp-step dwqp-${r.mark}`);
+    const skipped = isSkippedGuided(r);
+    const row = this.el('div', `dwqp-step dwqp-${skipped ? 'skipped' : r.mark}`);
     row.dataset.step = String(index);
     row.append(this.stepText(`${n}. `, r.text));
     if (r.earnsStamp && r.mark !== 'done') row.appendChild(this.stampIcon());
     if (r.optional) row.appendChild(this.el('span', 'dwqp-tag', 'optional'));
+    if (skipped) row.appendChild(this.el('span', 'dwqp-tag', 'skipped'));
     if (r.manual) row.appendChild(this.el('span', 'dwqp-tag', 'manual'));
     if (r.counterText) row.appendChild(this.el('span', 'dwqp-count', r.counterText));
     if (dirs) row.appendChild(this.buildDirectionsButton(index, questId, pinText));
     // Markable and Marked are never set on a hidden row (the model clears them), a complete quest offers neither, and a marked step is not also offered Mark done.
     if (!complete && (r.marked || r.markable)) {
-      const b = this.btn(r.marked ? TRACKER_UNMARK_STEP_TEXT : TRACKER_MARK_STEP_TEXT, () => this.sendStepMark(index, questId, !r.marked), this.stepBusy, 'dwqp-btn dwqp-step-btn');
+      const b = this.btn(r.marked ? (r.guided ? TRACKER_UNSKIP_STEP_TEXT : TRACKER_UNMARK_STEP_TEXT) : (r.guided ? TRACKER_SKIP_STEP_TEXT : TRACKER_MARK_STEP_TEXT), () => this.sendStepMark(index, questId, !r.marked), this.stepBusy, 'dwqp-btn dwqp-step-btn');
       row.appendChild(b);
     }
     return row;

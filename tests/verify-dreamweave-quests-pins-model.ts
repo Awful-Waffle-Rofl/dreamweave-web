@@ -23,7 +23,7 @@ function quest(over: Partial<TrackerQuest> = {}): TrackerQuest {
   };
 }
 const step = (over: Partial<TrackerStep> = {}): TrackerStep =>
-  ({ state: 'todo', optional: false, manual: false, markable: false, marked: false, earnsStamp: false, counter: null, npcWcid: null, text: 'Do a thing', ...over });
+  ({ state: 'todo', optional: false, manual: false, markable: false, marked: false, earnsStamp: false, guided: false, counter: null, npcWcid: null, text: 'Do a thing', ...over });
 const view = (q: Partial<TrackerQuest>, steps: TrackerStep[], pin: TrackerState['pin'] = null) =>
   buildTrackerView({ quest: quest(q), steps, pin, serverNowUnix: 1000, skewSec: 0 }, false, 0);
 const FIVE = [
@@ -83,6 +83,31 @@ describe('steps: compact and expanded', () => {
     expect(segmentTitle('skipped', 2, { optional: true, stamp: true })).toBe('Step 2: optional, skipped, earns a quest stamp');
     expect(segmentTitle('optional', 5, { optional: true, stamp: true })).toBe('Step 5: optional, ahead, earns a quest stamp');
     expect(segmentTitle('current', 1, { stamp: true })).toBe('Step 1: current, earns a quest stamp');
+  });
+  it('guided steps: a skipped one is skipped (never done, never the current fallback), a guided current one is current, tooltips say skippable, the toggle counts it', () => {
+    const v = view({}, [
+      step({ state: 'done', text: 'a' }),
+      step({ state: 'todo', optional: true, guided: true, marked: true, text: 'g1' }), // skipped guided
+      step({ state: 'current', optional: true, guided: true, markable: true, text: 'g2' }),
+      step({ state: 'todo', optional: true, guided: true, text: 'g3' }),
+      step({ state: 'todo', text: 'z' }),
+    ]);
+    const s = buildStepsView(v, false);
+    expect(s.segments).toEqual(['done', 'skipped', 'current', 'optional', 'ahead']);
+    expect([s.currentIndex, s.skipped]).toEqual([2, 1]);
+    expect(s.toggleText).toBe('Show all 5 steps (1 done, 1 optional skipped, 2 ahead)');
+    expect(s.segmentViews.map((x) => x.optional)).toEqual([false, true, true, true, false]);
+    expect(s.segmentViews.map((x) => x.title)).toEqual([
+      'Step 1: done', 'Step 2: optional, skipped', 'Step 3: optional, current, skippable', 'Step 4: optional, skippable', 'Step 5: ahead',
+    ]);
+    // With no step marked current by the server, a skipped guided step is not picked up as the first todo.
+    const f = buildStepsView(view({ currentStep: 255 }, [step({ state: 'todo', optional: true, guided: true, marked: true }), step({ state: 'todo', text: 'next' })]), false);
+    expect([f.currentIndex, f.segments]).toEqual([1, ['skipped', 'current']]);
+  });
+  it('an old server (no Guided) is unchanged: a marked non-guided step is done and a guided title is the plain optional one', () => {
+    expect(segmentTitle('optional', 2, { optional: true })).toBe('Step 2: optional, ahead');
+    const s = buildStepsView(view({}, [step({ state: 'done', optional: true, marked: true }), step({ state: 'current' })]), false);
+    expect(s.segments).toEqual(['done', 'current']);
   });
   it('segmentViews: every optional step is flagged in every state; the stamp square is only for an optional step that still earns one', () => {
     const v = view({}, [

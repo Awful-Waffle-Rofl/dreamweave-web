@@ -90,6 +90,8 @@ export interface QuestReward {
 export interface TrackerStep {
   state: StepState;
   optional: boolean;
+  /** Step flags bit7: a guided optional step. It can be the current step; its Mark (op 6) means Skip and Unmark (op 7) means Unskip. Never set by an older server. */
+  guided: boolean;
   manual: boolean;
   /** Step flags bit4: the server would accept op 6 (MarkStep) for this step now. Old servers never set it; never set on a Hidden step. */
   markable: boolean;
@@ -360,7 +362,7 @@ function parseTracker(dv: DataView, bytes: Uint8Array, count: number, serverNowU
     const hidden = state === 'hidden';
     steps.push({
       state, optional: (flags & 2) !== 0, manual: (flags & 4) !== 0,
-      markable: !hidden && (flags & 16) !== 0, marked: !hidden && (flags & 32) !== 0, earnsStamp: !hidden && (flags & 64) !== 0,
+      markable: !hidden && (flags & 16) !== 0, marked: !hidden && (flags & 32) !== 0, earnsStamp: !hidden && (flags & 64) !== 0, guided: !hidden && (flags & 2) !== 0 && (flags & 128) !== 0,
       counter: hidden ? null : counter, npcWcid: hidden ? null : npcWcid, text: hidden ? '' : text,
     });
     pos = sp.end;
