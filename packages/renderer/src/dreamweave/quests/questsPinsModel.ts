@@ -1,7 +1,7 @@
 /**
  * DreamWeave Quests & Pins window (window id 21): the pure view model. No DOM, no clock of its own. It builds on the
  * tracker view (questTrackerPanelModel.ts) and the pin rows (pins/pinsPanelModel.ts) and decides what the one window shows:
- * the compact or expanded step list, the collapsed title text, the Indicators section, the reward tooltip, the "Quest started"
+ * the compact or expanded step list, the collapsed title text, the pin rows the Pins window lists, the reward tooltip, the "Quest started"
  * notices, the saved window choices and the window's size limits. Server text only ever reaches the DOM through textContent.
  */
 import { QUEST_PIN_COLOR } from './questPin.js';

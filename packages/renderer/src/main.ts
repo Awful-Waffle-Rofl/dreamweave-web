@@ -9941,7 +9941,7 @@ async function main() {
     isDisabled: () => questTrackerStore.disabled,
     windowOpacity: questWindowOptions.windowOpacity,
   });
-  // The Quests & Pins window (window id 21): the tracked quest and the map indicators in one window. Its geometry (position and size
+  // The Quests & Pins window (window id 21): the tracked quest, its steps and Directions (the pins live in the Pins window, id 23). Its geometry (position and size
   // together) and choices are saved per character; the Quests HUD icon is shown only while the window is closed.
   const qpGeometry = (): QuestsPinsGeometry | null => {
     const s = loadFloatyWindowStates(pageStorage('local'), pinsPanelScope)[QUEST_TRACKER_WINDOW_ID];
