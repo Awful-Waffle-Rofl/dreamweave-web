@@ -24,7 +24,10 @@ export const CASTER_RENDERS_BEFORE_GRAB = SH_FAR_EVERY - 1;
  */
 export function pinnedSessionUrl(s: Pick<PerfScenario, 'pins'>, env: NodeJS.ProcessEnv = process.env, argv: string[] = process.argv.slice(2)): string {
   const base = gameUrl({ params: [], env });
-  const params = withToolDiagnostics(base, [['degmul', String(s.pins.degmul)], ['renderAdapt', String(s.pins.renderAdapt)], ...paramArgs(argv)]);
+  const given = paramArgs(argv);
+  // The doorway probes read window.__ac and window.acDebug, which only a debug=1 page exposes; without it enterWorld waits 120 s and throws (2026-12-07 triage run). An operator's own debug= wins.
+  const debug: Array<[string, string]> = given.some(([k]) => k === 'debug') ? [] : [['debug', '1']];
+  const params = withToolDiagnostics(base, [...debug, ['degmul', String(s.pins.degmul)], ['renderAdapt', String(s.pins.renderAdapt)], ...given]);
   return gameUrl({ params, env });
 }
 

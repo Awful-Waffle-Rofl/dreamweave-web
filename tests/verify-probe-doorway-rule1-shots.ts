@@ -64,6 +64,20 @@ describe('rule1 shots: image work', () => {
       expect(JSON.parse(readFileSync(join(dir, 'rule1-shots.json'), 'utf8')).regions[0].pixelCount).toBe(2);
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
+  it('writes the rule 1 pixel-bound verdict: ok for a differing pixel in a door\'s bottom row, failing for one in its body', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'rule1shots-'));
+    try {
+      const door = [{ name: 'server_7a9b401e_Door', worldBox: [], cameraToCentreM: 70, px: [40, 20, 60, 60] }]; // GL order: bottom row y 20
+      const a = frame(300, 200, 100), b = frame(300, 200, 100);
+      poke(b, 50, 20, [95, 100, 100]);
+      const ok = writeShots(dir, a, b, door, {}) as { rule1Bound: { ok: boolean; pixels: number } };
+      expect(ok.rule1Bound).toMatchObject({ ok: true, pixels: 1 });
+      expect(JSON.parse(readFileSync(join(dir, 'rule1-shots.json'), 'utf8')).rule1Bound.ok).toBe(true);
+      poke(b, 50, 40, [95, 100, 100]); // mid-door: a room interior showing
+      const bad = writeShots(dir, a, b, door, {}) as { rule1Bound: { ok: boolean; outsideDoorBottom: number } };
+      expect(bad.rule1Bound).toMatchObject({ ok: false, outsideDoorBottom: 1 });
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
   it('the page task parses as an async-free script and reads no Node identifier', () => {
     expect(() => new Function(`return ${shotsTask()}`)).not.toThrow();
     expect(shotsTask()).not.toMatch(/\b(require|process|Buffer)\b/);

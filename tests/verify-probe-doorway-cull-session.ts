@@ -49,6 +49,11 @@ describe('pinnedSessionUrl: the town scenario can only pin degmul and renderAdap
     expect(q.get('diag')).toBe('1');
     expect(q.get('degmul')).toBe(String(town.pins.degmul));
   });
+
+  it('opens a debug=1 page without being asked (the probes read window.__ac and acDebug), and an operator\'s own debug= wins', () => {
+    expect(new URL(pinnedSessionUrl(town, ENV, [])).searchParams.get('debug')).toBe('1');
+    expect(new URL(pinnedSessionUrl(town, ENV, ['--param', 'debug=0'])).searchParams.getAll('debug')).toEqual(['0']);
+  });
 });
 
 describe('failedPinLines: every failing pin with what was wanted and what the page held', () => {
