@@ -244,7 +244,7 @@ describe('Quests window: Directions on the step that has the quest pin', () => {
     expect(b.getAttribute('aria-pressed')).toBe('false');
     expect(b.closest('.dwqp-step')).not.toBeNull();
     const svg = b.querySelector('svg')!;
-    expect(svg.querySelectorAll('path')).toHaveLength(3); // the signpost: a post and two boards
+    expect(svg.querySelectorAll('path')).toHaveLength(5); // the fork: a stem, two branches, two arrowheads
     expect(svg.querySelector('circle')).toBeNull(); // not the old compass
     expect(qroot().querySelector('.dwqp-ind')).toBeNull();
     expect(qroot().querySelector('.dwqp-nav')).toBeNull();

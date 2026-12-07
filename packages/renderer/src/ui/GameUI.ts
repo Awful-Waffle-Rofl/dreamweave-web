@@ -234,7 +234,7 @@ import type { ChessCoord } from './MiniGameChess.js';
 import { MediaType as MiniGameMediaType } from '@ac/dat-parser/file-types/LayoutDesc.js';
 import { RADAR_COMPASS_TOKENS, RADAR_DIAL_RADIUS, RADAR_DIAL_CENTER, computeCompassTokenPositions } from './RadarCompassTokens.js';
 import {
-  RadarBlipShape, blipPixels, selectedPixels, playerMarkerPixels, blipBrightness,
+  RadarBlipShape, blipPixels, pinOutlinePixels, PIN_BLIP_OUTLINE_CSS, selectedPixels, playerMarkerPixels, blipBrightness,
   scaleBlipColor, blipScreenPosition, nearestBlipUnderMouse, bindRadarClickSelect, radarRangeFor, RADAR_PLAYER_MARKER_CSS,
 } from './RadarBlips.js';
 import type { CompassTokenKey } from './RadarCompassTokens.js';
@@ -14510,6 +14510,7 @@ export class GameUI {
       // DrawObjects: 1.0 within 5 units of the player's height, else 0.65
       // (DrawBlip multiplies r/g/b, alpha untouched).
       const color = scaleBlipColor(dot.color, blipBrightness(dot.dy ?? 0));
+      if (dot.shape === RadarBlipShape.Pin) paint(pinOutlinePixels(pos.x, pos.y), PIN_BLIP_OUTLINE_CSS);
       paint(blipPixels(dot.shape ?? RadarBlipShape.Default, pos.x, pos.y), color);
       // DrawBlip: `param_6 = object == ACCWeenieObject::selectedID` →
       // DrawSelected — a 7x7 open-cornered box in the blip's own color.

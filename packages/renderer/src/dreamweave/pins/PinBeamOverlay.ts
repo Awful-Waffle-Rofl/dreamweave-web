@@ -19,6 +19,16 @@ import { PIN_COLORS, beamPlacement, beamVisible, formatPinDistance, pinWorld, ty
 
 /** Height of a beam above its pin, metres. */
 export const PIN_BEAM_HEIGHT = 400;
+/** The beam is see-through at its base and ramps up to its full strength this many metres above the pin (constant above). */
+export const PIN_BEAM_RAMP_M = 2;
+/** The beam's strength at the pin itself, as a fraction of its full strength. */
+export const PIN_BEAM_BASE_ALPHA = 0.15;
+
+/** Fraction of the beam's strength `heightM` metres above its base: PIN_BEAM_BASE_ALPHA at 0, linear up to 1 at PIN_BEAM_RAMP_M, 1 above. Pure. */
+export function pinBeamBaseAlpha(heightM: number): number {
+  const t = Math.min(1, Math.max(0, heightM / PIN_BEAM_RAMP_M));
+  return PIN_BEAM_BASE_ALPHA + (1 - PIN_BEAM_BASE_ALPHA) * t;
+}
 /** A ring and a label show within this true distance (metres). */
 export const PIN_LABEL_RANGE = 60;
 /** The pool: one entry per slot. */
@@ -83,26 +93,38 @@ export function patchFarBeamDepth(vertexShader: string): string {
   );
 }
 
-/** A tube of `radius` 1 and PIN_BEAM_HEIGHT, from vertex colour `bottom` to black at the top (additive: black adds nothing). */
-function addTube(pos: number[], col: number[], idx: number[], radius: number, bottom: number): void {
+/**
+ * A tube of `radius` 1 and `height`, from vertex colour `bottom` to black at the top (additive: black adds nothing). A middle ring
+ * of vertices sits at PIN_BEAM_RAMP_M (when the tube is taller) so the pinBeamBaseAlpha ramp is exact: the colour is the linear
+ * fade times that ramp at each ring.
+ */
+function addTube(pos: number[], col: number[], idx: number[], radius: number, bottom: number, height: number, ramp: boolean): void {
   const base = pos.length / 3;
+  const ys = ramp && height > PIN_BEAM_RAMP_M ? [0, PIN_BEAM_RAMP_M, height] : [0, height];
+  const k = ys.map((y) => bottom * (1 - y / height) * (ramp ? pinBeamBaseAlpha(y) : 1));
+  const rings = ys.length;
   for (let i = 0; i <= SEGMENTS; i++) {
     const a = (i / SEGMENTS) * Math.PI * 2;
     const x = Math.cos(a) * radius, z = Math.sin(a) * radius;
-    pos.push(x, 0, z, x, PIN_BEAM_HEIGHT, z);
-    col.push(bottom, bottom, bottom, 0, 0, 0);
+    for (let r = 0; r < rings; r++) { pos.push(x, ys[r]!, z); col.push(k[r]!, k[r]!, k[r]!); }
   }
   for (let i = 0; i < SEGMENTS; i++) {
-    const b = base + i * 2;
-    idx.push(b, b + 1, b + 2, b + 1, b + 3, b + 2);
+    for (let r = 0; r < rings - 1; r++) {
+      const a = base + i * rings + r, b = a + rings;
+      idx.push(a, a + 1, b, a + 1, b + 1, b);
+    }
   }
 }
 
-/** Beam + core in one geometry (one draw): vertex colours carry the fade, the material's colour carries the slot. */
-export function pinBeamGeometry(): THREE.BufferGeometry {
+/**
+ * Beam + core in one geometry (one draw): vertex colours carry the fade, the material's colour carries the slot.
+ * `height` is the column's height in metres (the quest pin's indoor column is a short one, so its ramp stays 2 m). `ramp` false
+ * leaves the base at full strength (the Nav waypoint's beam, which scales this geometry).
+ */
+export function pinBeamGeometry(height: number = PIN_BEAM_HEIGHT, ramp = true): THREE.BufferGeometry {
   const pos: number[] = [], col: number[] = [], idx: number[] = [];
-  addTube(pos, col, idx, 1, 0.55);
-  addTube(pos, col, idx, CORE_FRACTION, 1);
+  addTube(pos, col, idx, 1, 0.55, height, ramp);
+  addTube(pos, col, idx, CORE_FRACTION, 1, height, ramp);
   const g = new THREE.BufferGeometry();
   g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
   g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
@@ -149,6 +171,8 @@ interface Slot {
 export class PinBeamOverlay {
   private readonly slots: Slot[] = [];
   private readonly beamGeo = pinBeamGeometry();
+  /** The quest pin's short indoor column (a 3 m tube, ramp kept at 2 m). */
+  private readonly indoorGeo = pinBeamGeometry(QUEST_PIN_INDOOR_COLUMN);
   private readonly ringGeo = pinRingGeometry();
   private readonly added = new Set<THREE.Object3D>();
   /** Per update: which slots have a pin to draw (reused, so a frame allocates no flag array). */
@@ -270,7 +294,8 @@ export class PinBeamOverlay {
     const camDist = Math.hypot(p.x - cp.x, p.y - cp.y, p.z - cp.z);
     (s.beam.material as THREE.Material).userData[PIN_FAR_DEPTH_KEY].value = 0;
     s.beam.position.set(p.x, p.y, p.z);
-    s.beam.scale.set(INDOOR_COLUMN_RADIUS, QUEST_PIN_INDOOR_COLUMN / PIN_BEAM_HEIGHT, INDOOR_COLUMN_RADIUS);
+    s.beam.geometry = this.indoorGeo;
+    s.beam.scale.set(INDOOR_COLUMN_RADIUS, 1, INDOOR_COLUMN_RADIUS);
     this.show(s.beam, true);
     s.ring.position.set(p.x, p.y + RING_LIFT, p.z);
     this.show(s.ring, true);
@@ -297,6 +322,7 @@ export class PinBeamOverlay {
     const radius = Math.max(PIN_BEAM_RADIUS, camDist * PIN_BEAM_RADIUS_PER_METRE);
     (s.beam.material as THREE.Material).userData[PIN_FAR_DEPTH_KEY].value = p.far ? 1 : 0;
     s.beam.position.set(p.x, p.y, p.z);
+    s.beam.geometry = this.beamGeo;
     s.beam.scale.set(radius, 1, radius);
     this.show(s.beam, true);
     if (s.quest) this.scaleQuest(s, questBeamIntensity(camDist), QUEST_RING_INTENSITY);
@@ -393,6 +419,7 @@ export class PinBeamOverlay {
     }
     this.added.clear();
     this.beamGeo.dispose();
+    this.indoorGeo.dispose();
     this.ringGeo.dispose();
   }
 }

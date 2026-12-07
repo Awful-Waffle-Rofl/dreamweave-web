@@ -195,7 +195,11 @@ describe('the quest pin beam pool entry', () => {
     const ind = qpin({ mode: 'indoor', cellId: INDOOR });
     overlay.updateQuest(ind, far(ind), true, INDOOR, camera);
     expect(overlay.beamOf(6)!.visible).toBe(true);
-    expect(overlay.beamOf(6)!.scale.y).toBeCloseTo(3 / 400);
+    // The column is its own 3 m geometry now (scale 1), so the 2 m alpha ramp is not squashed.
+    const bm = overlay.beamOf(6)!;
+    bm.geometry.computeBoundingBox();
+    expect(bm.geometry.boundingBox!.max.y).toBeCloseTo(3);
+    expect(bm.scale.y).toBe(1);
     expect(overlay.ringOf(6)!.visible).toBe(true);
     expect(overlay.labelOf(6)!.visible).toBe(true);
     // Another landblock, or outdoors: nothing.
