@@ -94,7 +94,7 @@ export interface RuntimeConfig {
   doorwayCull?: false;
   /**
    * DreamWeave fork: terrain frustum culling (dreamweave/perf/terrainCull.ts, handed over by setEdition). config.json `"terrainCull": true` turns it on for the pooled
-   * base and overlay terrain meshes; `?terrainCull=0` turns it off again, `?terrainCull=1` on where URL overrides are honoured. Absent = off. Present only when true.
+   * base and overlay terrain meshes; `?terraincull=0` turns it off again, `?terraincull=1` on where URL overrides are honoured. Absent = off. Present only when true.
    */
   terrainCull?: true;
   /**

@@ -179,7 +179,7 @@ import { wireSpellLightTint } from './dreamweave/gfx/lights/spellLightTint.js';
 import { createHudFirstBuild } from './dreamweave/ui/HudFirstBuild.js';
 import { createDrainSlicer, drainDebugReadings } from './dreamweave/perf/DrainSlice.js';
 import { drainSliceOn, warmCensusOn, warmSliceOn } from './dreamweave/perf/perfSwitch.js';
-import { terrainCullOn } from './dreamweave/perf/terrainCull.js';
+import { applyTerrainCull } from './dreamweave/perf/terrainCull.js';
 import { installActivityGate } from './dreamweave/perf/activityGate.js';
 import { installObjectBatch, objectBatchOn, type ObjectBatchRegistry } from './dreamweave/perf/objectBatch/index.js';
 import { perfViewChatHandled, readCaptureState } from './dreamweave/perf/scenarioCapture.js';
@@ -2591,8 +2591,6 @@ async function main() {
   const terrainManager = new TerrainManager({ loadRadius: initialLandscapeDrawDistance, landHeightTable });
   terrainManager.init(cellDb, { read: (reader: DatReader) => CellLandblock.read(reader) });
   const terrainRenderer = new TerrainRenderer(sceneManager.scene, terrainManager);
-  // DreamWeave perf (visibility sweep item A): frustum culling for the pooled terrain meshes; off unless `?terrainCull=1` or config.json `terrainCull: true` (dreamweave/perf/terrainCull.ts).
-  terrainRenderer.setTerrainFrustumCull(terrainCullOn());
   // DreamWeave Enhanced water: record every terrain material's water role as it is built (recording only; the
   // patch reads the records while an Enhanced preset with water is chosen). Before buildTerrainMaterials below.
   if (isDreamWeave()) terrainMaterialHooks.created = recordTerrainMaterial;
@@ -2742,6 +2740,9 @@ async function main() {
   // PERF.4 — GPU prewarm under the portal-space cover (scene/RendererWarmup);
   // assigned just below, once the streamer it watches exists.
   let rendererWarmup: RendererWarmup | null = null;
+  // DreamWeave perf (visibility sweep item A): frustum culling for the pooled terrain meshes; off unless `?terraincull=1` or config.json `terrainCull: true`, and with it on
+  // rebuilt pool meshes reach the warm-up (dreamweave/perf/terrainCull.ts). After the `let` above: the warm-up is built later, and the hook reads it per call.
+  applyTerrainCull(terrainRenderer, () => rendererWarmup);
   /** The faded copy of each server-object surface the warm compiled (one per base material). */
   const fadedVariants = new WeakMap<THREE.Material, THREE.Material>();
   // VISUAL.dat-static-default-scripts — DAT statics (landblock objects, cell

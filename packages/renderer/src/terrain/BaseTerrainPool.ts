@@ -61,6 +61,8 @@ export class BaseTerrainPool {
   private visible = true;
   /** Frustum culling for the pool meshes (dreamweave/perf/terrainCull.ts). Off: three never tests them (the old behaviour). */
   private frustumCull = false;
+  /** Called with each mesh whose geometry was just built or swapped while culling is on (the renderer warm-up uploads it before the camera turns to it). */
+  private onRebuilt: ((mesh: THREE.Mesh) => void) | null = null;
 
   constructor(scene: THREE.Scene) {
     this.scene = scene;
@@ -141,8 +143,8 @@ export class BaseTerrainPool {
       const origin = BaseTerrainPool.originOf(slices);
       const geom = BaseTerrainPool.buildGeometry(slices, origin);
       // Bounds are in the mesh's local frame (vertices are relative to `origin`), so they stay right when the mesh moves: three
-      // applies matrixWorld, which refreeze re-derives below. Every rebuild brings fresh bounds (poolBounds.ts).
-      refreshPoolBounds(geom);
+      // applies matrixWorld, which refreeze re-derives below. Set here for a culling-on mesh (poolBounds.ts; three would compute the sphere lazily anyway).
+      refreshPoolBounds(geom, this.frustumCull);
       if (entry.mesh) {
         entry.mesh.geometry.dispose();
         entry.mesh.geometry = geom;
@@ -163,15 +165,19 @@ export class BaseTerrainPool {
         entry.mesh = mesh;
       }
       entry.dirty = false;
+      this.onRebuilt?.(entry.mesh);
     }
   }
 
   /**
-   * Turn three's frustum test on or off for every pool mesh, now and for meshes made later. Safe in either state: the bounds
-   * are refreshed on every rebuild whether or not culling is on, so switching it on never exposes a stale sphere.
+   * Turn three's frustum test on or off for every pool mesh, now and for meshes made later. Three computes a geometry's sphere
+   * lazily, so switching it on never exposes a stale one. `onRebuilt` (only used while `on`) is called with each mesh whose
+   * geometry is built or swapped afterwards: a culled mesh is not drawn, so three would not upload its new geometry until the
+   * camera turned to it (RendererWarmup.noteAdded uploads it at arrival instead).
    */
-  setFrustumCull(on: boolean): void {
+  setFrustumCull(on: boolean, onRebuilt: ((mesh: THREE.Mesh) => void) | null = null): void {
     this.frustumCull = on;
+    this.onRebuilt = on ? onRebuilt : null;
     for (const entry of this.entries.values()) if (entry.mesh) entry.mesh.frustumCulled = on;
   }
 
