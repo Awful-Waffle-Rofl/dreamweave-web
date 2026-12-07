@@ -32,6 +32,9 @@ const feed = (over: Partial<PinRadarFeed> = {}): PinRadarFeed => ({
 });
 const withPins = (...e: PinEntry[]) => ({ enabled: true, entries: () => e });
 
+/** Rows holding an outdoor pin: its label must stay in the radar dots but be absent from collectDungeonPins. */
+const OUTDOOR_LABELS: Record<string, string> = { 'indoor viewer, outdoor pin same landblock': 'Out', 'outdoor viewer': 'Out' };
+
 const FEEDS: Array<[string, PinRadarFeed]> = [
   ['indoor same landblock, mixed pins', feed({ store: withPins(pin({ slot: 1, label: 'A' }), pin({ slot: 2, label: 'B', z: -9 }), pin({ slot: 3, flags: PinFlag.Hidden, label: 'H' })) })],
   ['indoor viewer, outdoor pin same landblock', feed({ store: withPins(pin({ flags: 0, cellId: 0xa9b40022, label: 'Out' })) })],
@@ -56,7 +59,9 @@ describe('dungeon 3D pin decisions', () => {
       feedPinRadar(dots, f);
       const out: DungeonPin[] = [];
       const r = collectDungeonPins(out, f);
-      expect(out.slice(0, r.count).map(p => [p.name, p.color])).toEqual(dots.map(d => [d.name, d.color]));
+      const outdoor = OUTDOOR_LABELS[name];
+      if (outdoor !== undefined) expect(dots.map(d => d.name)).toContain(outdoor);
+      expect(out.slice(0, r.count).map(p => [p.name, p.color])).toEqual(dots.filter(d => d.name !== outdoor).map(d => [d.name, d.color]));
     });
   }
 
@@ -70,10 +75,34 @@ describe('dungeon 3D pin decisions', () => {
     expect(out[2]!.color).toBe(NAV_COLOR);
   });
 
+  it('collectDungeonPins_outdoorQuestPinSameLandblock_isOutsideAndAbsent', () => {
+    const out: DungeonPin[] = [];
+    const r = collectDungeonPins(out, feed({ questPin: qpin({ mode: 'beam', cellId: 0xa9b40022 }) }));
+    expect(r.count).toBe(0);
+    expect(r.questOutside).toBe(true);
+  });
+
+  it('collectDungeonPins_outdoorNavWaypoint_absent', () => {
+    const r = collectDungeonPins([], feed({ nav: { state: route({ flags: 0, cell: 0xa9b40022 }), playerRealm: 0 } }));
+    expect(r.count).toBe(0);
+  });
+
+  it('collectDungeonPins_unreachableQuest_notOutside', () => {
+    expect(collectDungeonPins([], feed({ questPin: qpin({ mode: 'unreachable' }) })).questOutside).toBe(false);
+  });
+
+  it('collectDungeonPins_resultObjectReused', () => {
+    const a = collectDungeonPins([], feed());
+    const b = collectDungeonPins([], feed({ store: withPins(pin()) }));
+    expect(b).toBe(a);
+    expect(b.count).toBe(1);
+  });
+
   it('collectDungeonPins_questOutside_onlyWhenQuestPinExistsButRadarExcludes', () => {
     const run = (f: PinRadarFeed) => collectDungeonPins([], f).questOutside;
     expect(run(feed({ questPin: qpin() }))).toBe(false);
     expect(run(feed({ questPin: qpin({ cellId: 0xaab40105 }) }))).toBe(true);
+    expect(run(feed({ questPin: qpin({ mode: 'unreachable' }) }))).toBe(false);
     expect(run(feed())).toBe(false);
     expect(run(feed({ questPin: null }))).toBe(false);
   });

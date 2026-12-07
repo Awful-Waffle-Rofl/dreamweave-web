@@ -153,38 +153,53 @@ function feedCell(f: PinRadarFeed): number {
 /** One marker for the dungeon 3D view: landblock-local x east, y north, z up (metres). */
 export interface DungeonPin { x: number; y: number; z: number; color: string; name: string; kind: 'pin' | 'quest' | 'nav' }
 
+/** Result of collectDungeonPins; one module-level object, valid until the next call. */
+const dungeonResult = { count: 0, questOutside: false };
+
+const isIndoorCell = (cell: number): boolean => (cell & 0xffff) >= 0x100;
+
+/** Writes one marker into `out[n]` (creating the record only while the array is still cold). */
+function putDungeonPin(
+  out: DungeonPin[], n: number, x: number, y: number, z: number, color: string, name: string, kind: DungeonPin['kind'],
+): void {
+  let d = out[n];
+  if (d === undefined) { d = { x: 0, y: 0, z: 0, color: '', name: '', kind }; out[n] = d; }
+  d.x = x; d.y = y; d.z = z; d.color = color; d.name = name; d.kind = kind;
+}
+
 /**
- * The same pins, quest pin and nav waypoint feedPinRadar shows (same decisions, same order, same colours and names), with z kept
- * and positions landblock-local. Writes into `out[0..count)`, reusing its records; entries past `count` are stale. `questOutside`:
- * a quest pin exists but the radar rule excludes it for this viewer.
+ * Dungeon-only (viewer indoors): the pins, quest pin and nav waypoint feedPinRadar shows (same decisions, order, colours and names)
+ * that sit in an indoor cell of the viewer's landblock, with z kept and positions landblock-local. Outdoor pins pass the radar rule
+ * but live in a different frame from the dungeon, so they are left out. Writes into `out[0..count)`, reusing its records (entries
+ * past `count` are stale). `questOutside`: a quest pin exists but is not in this dungeon (not for an unreachable one). The returned
+ * object is reused: valid until the next call. Allocation-free once `out` is warm.
  */
 export function collectDungeonPins(out: DungeonPin[], f: PinRadarFeed): { count: number; questOutside: boolean } {
-  let n = 0;
-  let questOutside = false;
-  const put = (x: number, y: number, z: number, color: string, name: string, kind: DungeonPin['kind']): void => {
-    let d = out[n];
-    if (d === undefined) { d = { x: 0, y: 0, z: 0, color: '', name: '', kind }; out[n] = d; }
-    d.x = x; d.y = y; d.z = z; d.color = color; d.name = name; d.kind = kind;
-    n++;
-  };
-  if (!f.isDreamWeave) return { count: 0, questOutside };
+  const r = dungeonResult;
+  r.count = 0; r.questOutside = false;
+  if (!f.isDreamWeave) return r;
   const cell = feedCell(f);
+  let n = 0;
   if (f.store && f.store.enabled) {
-    for (const e of f.store.entries()) {
-      if (!pinShowsOnRadar(e, cell)) continue;
-      put(e.x, e.y, e.z, PIN_COLORS[(e.slot - 1) % PIN_COLORS.length] ?? PIN_COLORS[0]!, e.label, 'pin');
+    const entries = f.store.entries();
+    for (let i = 0; i < entries.length; i++) {
+      const e = entries[i]!;
+      if (!isIndoorCell(e.cellId) || !pinShowsOnRadar(e, cell)) continue;
+      putDungeonPin(out, n++, e.x, e.y, e.z, PIN_COLORS[(e.slot - 1) % PIN_COLORS.length] ?? PIN_COLORS[0]!, e.label, 'pin');
     }
   }
-  if (f.questPin) {
-    if (questPinDecision(f.questPin, (cell & 0xffff) >= 0x100, cell).radar) {
-      put(f.questPin.x, f.questPin.y, f.questPin.z, QUEST_PIN_COLOR, f.questPin.label, 'quest');
-    } else questOutside = true;
+  const q = f.questPin;
+  if (q) {
+    if (isIndoorCell(q.cellId) && questPinDecision(q, isIndoorCell(cell), cell).radar) {
+      putDungeonPin(out, n++, q.x, q.y, q.z, QUEST_PIN_COLOR, q.label, 'quest');
+    } else if (q.mode !== 'unreachable') r.questOutside = true;
   }
   if (f.nav && navShowsOnRadar(f.nav.state, cell, f.nav.playerRealm)) {
     const w = grayWaypoint(f.nav.state)!;
-    put(w.x, w.y, w.z, NAV_COLOR, w.step.label, 'nav');
+    if (isIndoorCell(w.cell)) putDungeonPin(out, n++, w.x, w.y, w.z, NAV_COLOR, w.step.label, 'nav');
   }
-  return { count: n, questOutside };
+  r.count = n;
+  return r;
 }
 
 /** main.ts's per-frame hook: appends pin dots when DreamWeave's pins are on. Returns whether it appended. */
