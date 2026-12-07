@@ -639,6 +639,24 @@ describe('planes stage: one draw, casters, accounting', () => {
     expect(w.cull.stats.keptFirstDraw).toBe(1);
   });
 
+  it('a wall three has not drawn yet is kept by the stage as well; once drawn, the stage hides it', () => {
+    const settled = wallBox(0.6, 1.0, 1.4, 2.0, -10.2, -10);
+    const w = world([TRI_DOOR()], [{ walls: [settled] }]);
+    const fresh = wallBox(0.62, 0.98, 1.42, 1.98, -10.2, -10);
+    w.cells[0].group.add(fresh);
+    w.cells[0].group.updateMatrixWorld(true);
+    setCellStencilClip(w.cells[0].group, false); // the clip is idempotent: release and re-apply so the new wall is clipped too
+    setCellStencilClip(w.cells[0].group, true);
+    w.cull.planesMode = 'on';
+    w.cull.update(w.reg, cam());
+    expect(settled.visible).toBe(false);
+    expect(fresh.visible).toBe(true);
+    expect(w.cull.keep.wall.firstDraw).toBe(1);
+    markWallDrawn(fresh);
+    w.cull.update(w.reg, cam());
+    expect(fresh.visible).toBe(false);
+  });
+
   it('keep reasons: acDebug-style detail log lists each kept mesh once with its kind and reason, and is dropped with the next update', () => {
     const wall = wallBox(-0.2, 0.2, -0.2, 0.2, -10.2, -10);
     wall.name = 'wall_over';
