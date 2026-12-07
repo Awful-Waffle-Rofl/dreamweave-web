@@ -78,9 +78,12 @@ describe('GameUI Options: combat overlay rows', () => {
     for (const k of KEYS) expect(row(k), k).not.toBeNull();
     expect(H.ui.optionsPanel?.textContent).toContain('Combat Overlays');
   });
-  it('webac edition has no rows', () => {
+  it('webac edition has no rows (Character tab rendered, positive control present)', () => {
     setEdition({ edition: 'webac', features: { automation: true } });
     open();
+    expect(H.ui.optionsPanelPage).toBe('character');
+    expect(row('showHelm'), 'positive control').not.toBeNull();
+    expect(H.ui.optionsPanel?.textContent).not.toContain('Combat Overlays');
     for (const k of KEYS) expect(row(k), k).toBeNull();
   });
   it('clicking writes the combat-overlay store and the keys never reach the shared options save', () => {
@@ -95,13 +98,32 @@ describe('GameUI Options: combat overlay rows', () => {
     expect(raw).not.toBeNull();
     for (const k of KEYS) expect(Object.keys(JSON.parse(raw!))).not.toContain(k);
   });
-  it('Defaults restores both ON', () => {
-    dw();
+  const defaultsRestoresOn = (): void => {
     open();
     row(DEBUFF_ICONS_OPTION_KEY)!.click();
     row(COMBAT_TEXT_OPTION_KEY)!.click();
+    expect(readCombatOverlayToggles()).toEqual({ debuffIcons: false, combatText: false });
     H.ui.applyOptionsBulk(H.ui.pickVisiblePageOptions(H.ui.optionsPageDefaults()));
     expect(readCombatOverlayToggles()).toEqual({ debuffIcons: true, combatText: true });
     for (const k of KEYS) expect(row(k)!.dataset.optionOn, k).toBe('1');
+  };
+  it('Defaults restores both ON (normal Character page)', () => {
+    dw();
+    defaultsRestoresOn();
+  });
+  it('Defaults restores both ON (ac1999-retail era Character page)', () => {
+    dw();
+    H.ui.setOptionsEra('ac1999-retail');
+    defaultsRestoresOn();
+  });
+  it('Config Defaults leaves the overlay store alone and does not list the keys', () => {
+    dw();
+    H.win.localStorage.setItem(COMBAT_OVERLAY_STORE_KEY, JSON.stringify({ v: 1, debuffIcons: false, combatText: false }));
+    openConfig();
+    expect(readCombatOverlayToggles()).toEqual({ debuffIcons: false, combatText: false });
+    const defaults = H.ui.optionsPageDefaults();
+    for (const k of KEYS) expect(k in defaults, k).toBe(false);
+    H.ui.applyOptionsBulk(H.ui.pickVisiblePageOptions(defaults));
+    expect(readCombatOverlayToggles()).toEqual({ debuffIcons: false, combatText: false });
   });
 });

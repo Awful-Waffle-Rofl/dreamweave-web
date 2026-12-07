@@ -32622,7 +32622,7 @@ export class GameUI {
     const defaults: Record<string, boolean | number | string> = {
       ...GameUI.OPTIONS_DEFAULTS, ...rules.optionDefaults, ...rules.configDefaultsValues,
       [DECAL_PLUGINS_OPTION_KEY]: rules.decalPlugins,
-      ...(isDreamWeave() ? { [MAP_OPTION_KEY]: true, [DEBUFF_ICONS_OPTION_KEY]: true, [COMBAT_TEXT_OPTION_KEY]: true, [QUICK_MOVE_OPTION_KEY]: true, [ITEM_POPOVER_ENABLED_OPTION_KEY]: true, [ITEM_POPOVER_DWELL_OPTION_KEY]: ITEM_POPOVER_DEFAULT_DWELL_MS, ...(this.questsPinsControl ? { [QP_OPTION_KEY]: true } : {}) } : {}), // Enhanced map, combat overlays, quick move, item popover and the Quests & Pins window defaults
+      ...(isDreamWeave() ? { [MAP_OPTION_KEY]: true, [QUICK_MOVE_OPTION_KEY]: true, [ITEM_POPOVER_ENABLED_OPTION_KEY]: true, [ITEM_POPOVER_DWELL_OPTION_KEY]: ITEM_POPOVER_DEFAULT_DWELL_MS, ...(this.questsPinsControl ? { [QP_OPTION_KEY]: true } : {}) } : {}), // Enhanced map, quick move, item popover and the Quests & Pins window defaults
     };
     for (const k of rules.configDefaultsKeep) {
       if (this.optionsSettings[k] !== undefined) defaults[k] = this.optionsSettings[k];
@@ -33815,11 +33815,6 @@ export class GameUI {
     return slider ? { stringId: slider.tooltipId, tableId: CHAT_OPTIONS_STRING_TABLE } : undefined;
   }
 
-  /**
-   * `inverted`: the checkbox shows the setting's opposite (1999's "Accept Allegiance Requests" over
-   * the Ignore bit). `options1Mask`: an era-only options_ bit with no CharacterOption code, sent
-   * whole through onCharacterOptionBits (EraCharacterOption).
-   */
   /** DreamWeave combat overlay toggles (Character tab): own store, not the shared options save. */
   private addCombatOverlayRows(container: HTMLElement): void {
     const co = readCombatOverlayToggles();
@@ -33829,6 +33824,11 @@ export class GameUI {
     this.addToggleRow(container, COMBAT_TEXT_OPTION_LABEL, COMBAT_TEXT_OPTION_KEY, (on) => setCombatTextEnabled(on));
   }
 
+  /**
+   * `inverted`: the checkbox shows the setting's opposite (1999's "Accept Allegiance Requests" over
+   * the Ignore bit). `options1Mask`: an era-only options_ bit with no CharacterOption code, sent
+   * whole through onCharacterOptionBits (EraCharacterOption).
+   */
   private addToggleRow(container: HTMLElement, label: string, key: string, onApply?: (on: boolean) => void, inverted = false, options1Mask?: number, hint?: string): void {
     // SWEEP1999.character — an option the era pins (EraClientRules.optionPins: one its client never
     // had, e.g. 1999's Use Mouse Turning) has no row to set it.
