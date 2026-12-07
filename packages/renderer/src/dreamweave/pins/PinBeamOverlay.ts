@@ -36,6 +36,19 @@ export const PIN_BEAM_RADIUS_PER_METRE = 0.003;
 /** The core's radius as a fraction of the outer beam's. */
 const CORE_FRACTION = 0.3;
 const RING_RADIUS = 1.5;
+/** The quest pin's ring is smaller and dimmer than a player pin's (the gold column through an NPC read as too intense). */
+export const QUEST_RING_RADIUS = 1.0;
+export const QUEST_RING_INTENSITY = 0.5;
+/** The quest beam's intensity: QUEST_BEAM_NEAR_INTENSITY at or inside QUEST_BEAM_NEAR_M, eased to full at QUEST_BEAM_FAR_M and beyond. */
+export const QUEST_BEAM_NEAR_INTENSITY = 0.35;
+export const QUEST_BEAM_NEAR_M = 20;
+export const QUEST_BEAM_FAR_M = 120;
+
+/** Colour scale of the quest beam at `camDist` metres from the camera: smoothstep from the near value to 1. Pure. */
+export function questBeamIntensity(camDist: number): number {
+  const t = Math.min(1, Math.max(0, (camDist - QUEST_BEAM_NEAR_M) / (QUEST_BEAM_FAR_M - QUEST_BEAM_NEAR_M)));
+  return QUEST_BEAM_NEAR_INTENSITY + (1 - QUEST_BEAM_NEAR_INTENSITY) * t * t * (3 - 2 * t);
+}
 /** Ring lift off the ground (against z-fighting with terrain). */
 const RING_LIFT = 0.15;
 /** Label height above the pin (metres) and its size in metres per metre of distance, clamped. */
@@ -119,6 +132,8 @@ interface Slot {
   css: string;
   beam: THREE.Mesh;
   ring: THREE.Mesh;
+  /** Quest slot only: the beam's and ring's material colour is scaled by these (the slot colour times an intensity), so no geometry changes. */
+  quest: { base: THREE.Color; beamK: number; ringK: number } | null;
   label: THREE.Sprite;
   /** Entry and world position last computed (the store hands out the same entry objects until it changes). */
   entry: PinPoint | null;
@@ -150,7 +165,8 @@ export class PinBeamOverlay {
     this.slots.push(this.makeSlot(PIN_SLOT_COUNT, QUEST_PIN_COLOR));
   }
 
-  private makeSlot(i: number, css: string): Slot {
+  /** The additive vertex-colour beam material (far-depth patched; one per beam, plus one for the quest ring). */
+  private makeMaterial(css: string): THREE.MeshBasicMaterial {
     const mat = new THREE.MeshBasicMaterial({
       color: css, vertexColors: true, transparent: true, blending: THREE.AdditiveBlending,
       depthTest: true, depthWrite: false, fog: false, side: THREE.DoubleSide,
@@ -163,11 +179,18 @@ export class PinBeamOverlay {
       shader.vertexShader = patchFarBeamDepth(shader.vertexShader);
     };
     mat.customProgramCacheKey = () => PIN_FAR_PROGRAM_KEY;
+    return mat;
+  }
+
+  private makeSlot(i: number, css: string): Slot {
+    const mat = this.makeMaterial(css);
     const beam = new THREE.Mesh(this.beamGeo, mat);
     beam.name = PIN_BEAM_NAME;
-    const ring = new THREE.Mesh(this.ringGeo, mat);
+    const isQuest = i === PIN_SLOT_COUNT;
+    // The quest ring gets its own material so its intensity differs from the beam's; player rings share the beam's.
+    const ring = new THREE.Mesh(this.ringGeo, isQuest ? this.makeMaterial(css) : mat);
     ring.name = PIN_RING_NAME;
-    ring.scale.setScalar(RING_RADIUS);
+    ring.scale.setScalar(isQuest ? QUEST_RING_RADIUS : RING_RADIUS);
     const label = new THREE.Sprite(new THREE.SpriteMaterial({ transparent: true, depthTest: true, depthWrite: false, fog: false }));
     label.name = PIN_LABEL_NAME;
     label.center.set(0.5, 0);
@@ -179,7 +202,8 @@ export class PinBeamOverlay {
       // Indoors the world draws in two passes (scene/IndoorView.ts): each object is a top-level child placed by its own position.
       o.userData.indoorAnchor = (out: THREE.Vector3) => out.copy(o.position);
     }
-    return { css, beam, ring, label, entry: null, world: { x: 0, y: 0, z: 0 }, text: '', aspect: 1, labelDist10: -1, labelName: '' };
+    const quest = isQuest ? { base: new THREE.Color(css), beamK: -1, ringK: -1 } : null;
+    return { css, beam, ring, quest, label, entry: null, world: { x: 0, y: 0, z: 0 }, text: '', aspect: 1, labelDist10: -1, labelName: '' };
   }
 
   /** Beams currently drawn (tests). */
@@ -250,9 +274,18 @@ export class PinBeamOverlay {
     this.show(s.beam, true);
     s.ring.position.set(p.x, p.y + RING_LIFT, p.z);
     this.show(s.ring, true);
+    if (s.quest) this.scaleQuest(s, 1, QUEST_RING_INTENSITY);
     const at = this.indoorAt;
     at.x = p.x; at.y = p.y + QUEST_PIN_INDOOR_COLUMN - LABEL_LIFT; at.z = p.z; at.distance = p.distance;
     this.label(s, e, at, camDist, true);
+  }
+
+  /** Writes the quest slot's beam and ring colours when an intensity changed (no allocation, no geometry rebuild). */
+  private scaleQuest(s: Slot, beamK: number, ringK: number): void {
+    const q = s.quest;
+    if (!q) return;
+    if (beamK !== q.beamK) { q.beamK = beamK; (s.beam.material as THREE.MeshBasicMaterial).color.copy(q.base).multiplyScalar(beamK); }
+    if (ringK !== q.ringK) { q.ringK = ringK; (s.ring.material as THREE.MeshBasicMaterial).color.copy(q.base).multiplyScalar(ringK); }
   }
 
   private place(s: Slot, e: PinPoint, viewer: Vec3, camera: THREE.PerspectiveCamera): void {
@@ -266,6 +299,7 @@ export class PinBeamOverlay {
     s.beam.position.set(p.x, p.y, p.z);
     s.beam.scale.set(radius, 1, radius);
     this.show(s.beam, true);
+    if (s.quest) this.scaleQuest(s, questBeamIntensity(camDist), QUEST_RING_INTENSITY);
     const close = !p.far && p.distance <= PIN_LABEL_RANGE;
     if (close) {
       s.ring.position.set(p.x, p.y + RING_LIFT, p.z);
@@ -355,6 +389,7 @@ export class PinBeamOverlay {
       s.label.material.map?.dispose();
       s.label.material.dispose();
       (s.beam.material as THREE.Material).dispose();
+      if (s.ring.material !== s.beam.material) (s.ring.material as THREE.Material).dispose();
     }
     this.added.clear();
     this.beamGeo.dispose();

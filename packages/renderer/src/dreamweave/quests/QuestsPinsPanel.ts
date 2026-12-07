@@ -12,6 +12,7 @@ import { PinOp, type PinRequestArgs } from '../pins/pinWire.js';
 import { pinPlaceOfCoords } from '../pins/pinMapView.js';
 import { PINS_OFF_TEXT, pinSelectedTarget, type PinsPanelRow } from '../pins/pinsPanelModel.js';
 import type { WindowSnapHooks } from '../ui/snap/snapController.js';
+import { QUESTS_PINS_DEFAULT_DX, QUESTS_PINS_DEFAULT_DY } from '../ui/snap/snapModel.js';
 import { placePanel, wireSnapPanelDrag } from '../ui/snap/snapPanelDrag.js';
 import type { ChatOpacityOptions } from '../../ui/FloatyChatModel.js';
 import { WindowOpacity } from '../ui/windowOpacity.js';
@@ -23,7 +24,7 @@ import {
 } from './questTrackerPanelModel.js';
 import {
   DEFAULT_QP_UI, QP_REFRESH_MS, QP_TITLE, QP_WIDTH_DEFAULT, QP_WIDTH_MAX, QP_WIDTH_MIN, StartedNotices,
-  buildIndicators, buildStepsView, clampQpSize, collapsedTitle, indicatorActions, kindPill, levelPill, pinSlotsToToggle, questsPinsBackgroundAlpha, rewardTip, splitStepText, stampCount, stampPillText,
+  buildIndicators, buildStepsView, clampQpSize, collapsedTitle, indicatorActions, kindPill, levelPill, pinSlotsToToggle, questsPinsBackgroundAlpha, rewardTip, segmentTitle, splitStepText, stampCount, stampPillText,
   NAV_STOP_TEXT, buildNavBox, navButtonView, navIndicatorOf, type NavBoxView,
   startedSubline, stepsExpanded, visibleSteps, type IndicatorRow, type IndicatorsView, type QpUiState, type StepsView,
 } from './questsPinsModel.js';
@@ -39,8 +40,9 @@ export const DONE_TIMEOUT_MS = 5000;
 /** The per-step Mark done / Unmark controls re-enable on the same terms. */
 export const STEP_MARK_TIMEOUT_MS = DONE_TIMEOUT_MS;
 const LABEL_MAX = 32;
-/** Where the window opens with no layout and no saved spot: left edge, this far above the bottom of the page. */
-const FALLBACK_BOTTOM = 220;
+/** Where the window opens with no layout and no saved spot: the same top-left spot as the snap default, under the HUD button row. */
+const FALLBACK_LEFT = QUESTS_PINS_DEFAULT_DX;
+const FALLBACK_TOP = QUESTS_PINS_DEFAULT_DY;
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
 /** What main.ts builds for each redraw. */
@@ -125,10 +127,12 @@ ${r} .dwqp-tip-head{color:#e4cc83;font-weight:600}
 ${r} .dwqp-tip-line{color:#e9e1c8;font-size:12px}
 ${r} .dwqp-badge{display:inline-block;border:1px solid #c9a04a;border-radius:4px;padding:0 5px;font-size:11px;color:#e4cc83;align-self:flex-start}
 ${r} .dwqp-progress{color:#b9ae8a;font-size:12px}
-${r} .dwqp-bar{display:flex;gap:3px}
+${r} .dwqp-bar{display:flex;gap:3px;align-items:center}
 ${r} .dwqp-seg{flex:1;height:5px;border-radius:2px;box-sizing:border-box;border:1px solid #5c4b22}
 ${r} .dwqp-seg-done{background:#7fc47f;border-color:#7fc47f}
 ${r} .dwqp-seg-current{background:#ffd24a;border-color:#ffd24a}
+${r} .dwqp-seg-skipped{height:3px;background:#8a8470;border-color:#8a8470}
+${r} .dwqp-seg-optional{border-style:dashed}
 ${r} .dwqp-steps{display:flex;flex-direction:column;gap:3px;max-height:40vh;overflow-y:auto}
 ${r} .dwqp-step{display:flex;gap:6px;align-items:flex-start}
 ${r} .dwqp-text{flex:1;min-width:0;user-select:text}
@@ -309,7 +313,7 @@ export class QuestsPinsPanel {
       const c = clampWindowPosition(g.x, g.y, size.w, 120, vw, vh);
       root.style.left = `${c.x}px`; root.style.top = `${c.y}px`;
     } else {
-      root.style.left = '0px'; root.style.bottom = `${FALLBACK_BOTTOM}px`;
+      root.style.left = `${FALLBACK_LEFT}px`; root.style.top = `${FALLBACK_TOP}px`;
     }
     // Keys typed in the rename field must not reach the game's key handlers.
     root.addEventListener('keydown', (e) => { if (isKeyboardField(e.target as Element | null)) e.stopPropagation(); });
@@ -710,7 +714,11 @@ export class QuestsPinsPanel {
     const bar = this.el('div', 'dwqp-bar');
     bar.setAttribute('role', 'img');
     bar.setAttribute('aria-label', s.progressText);
-    for (const seg of s.segments) bar.appendChild(this.el('span', `dwqp-seg dwqp-seg-${seg}`));
+    s.segments.forEach((seg, i) => {
+      const span = this.el('span', `dwqp-seg dwqp-seg-${seg}`);
+      span.title = segmentTitle(seg, i + 1);
+      bar.appendChild(span);
+    });
     out.push(bar);
     const shown = visibleSteps(view, s, expanded);
     if (shown.length > 0) {

@@ -1,5 +1,5 @@
 /**
- * DreamWeave Quests & Pins and Quest List snapping: window 21's default dock above the chat (and for characters whose saved
+ * DreamWeave Quests & Pins and Quest List snapping: window 21's default dock at the top-left under the HUD row (and for characters whose saved
  * layout predates it), both standalone panels registered with GameUI so they appear in the snap rects and take applied positions.
  */
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -32,36 +32,36 @@ function make(rects: Record<number, Rect>, fallbacks: Record<number, { x: number
 }
 
 describe('window 21 default dock', () => {
-  it('21 and 22 are snappable, and the default layout docks 21 directly above the chat (window 8), left-aligned', () => {
+  it('21 and 22 are snappable, and the default layout pins 21 to the top-left, 84px down (12px under the HUD icon row)', () => {
     expect(SNAPPABLE_WINDOW_IDS).toContain(QUEST_TRACKER_WINDOW_ID);
     expect(SNAPPABLE_WINDOW_IDS).toContain(QUEST_LOG_WINDOW_ID);
     expect(QUESTS_PINS_WINDOW_ID).toBe(QUEST_TRACKER_WINDOW_ID);
-    expect(defaultLayout().windows.get(21)).toEqual({ to: 8, edge: 'top', align: 'left' });
+    expect(defaultLayout().windows.get(21)).toEqual({ h: 'left', v: 'top', dx: 8, dy: 84 });
     const sizes = new Map([[8, { w: CHAT.w, h: CHAT.h }], [21, { w: 340, h: 180 }]]);
     const pos = resolveLayout(defaultLayout(), sizes, new Map(), S);
     expect(pos.get(8)).toEqual({ x: 0, y: 568 });
-    expect(pos.get(21)).toEqual({ x: 0, y: 568 - 180 }); // its bottom edge on the chat's top edge, left edges flush
+    expect(pos.get(21)).toEqual({ x: 8, y: 84 });
   });
-  it('a taller window keeps its bottom on the chat: the top moves up', () => {
+  it('a taller window keeps its top: it grows downward', () => {
     const sizes = new Map([[8, { w: CHAT.w, h: CHAT.h }], [21, { w: 340, h: 300 }]]);
-    expect(resolveLayout(defaultLayout(), sizes, new Map(), S).get(21)).toEqual({ x: 0, y: 568 - 300 });
+    expect(resolveLayout(defaultLayout(), sizes, new Map(), S).get(21)).toEqual({ x: 8, y: 84 });
   });
   it('a character with no saved layout at all gets the default dock', () => {
     const t = make({ 8: CHAT, 21: QP });
     t.c.onLayoutLoaded(null);
-    expect(parseUiLayout(t.saves[0])!.windows.get(21)).toEqual({ to: 8, edge: 'top', align: 'left' });
-    expect(t.applied.at(-1)!.get(21)).toEqual({ x: 0, y: 568 - QP.h });
+    expect(parseUiLayout(t.saves[0])!.windows.get(21)).toEqual({ h: 'left', v: 'top', dx: 8, dy: 84 });
+    expect(t.applied.at(-1)!.get(21)).toEqual({ x: 8, y: 84 });
   });
-  it('a saved layout from before window 21 (no entry, no stored position) docks it above the chat when it loads', () => {
+  it('a saved layout from before window 21 (no entry, no stored position) docks it at the new default when it loads', () => {
     const t = make({ 8: CHAT, 21: QP });
     t.c.onLayoutLoaded(OLD_LAYOUT);
-    expect(t.applied.at(-1)!.get(21)).toEqual({ x: 0, y: 568 - QP.h });
-    expect(t.c.placeFor(21, 340, 180)).toEqual({ x: 0, y: 568 - 180 });
+    expect(t.applied.at(-1)!.get(21)).toEqual({ x: 8, y: 84 });
+    expect(t.c.placeFor(21, 340, 180)).toEqual({ x: 8, y: 84 });
     // The default is saved once, so the layout carries it on every later load.
     expect(t.saves).toHaveLength(1);
-    expect(parseUiLayout(t.saves[0])!.windows.get(21)).toEqual({ to: 8, edge: 'top', align: 'left' });
+    expect(parseUiLayout(t.saves[0])!.windows.get(21)).toEqual({ h: 'left', v: 'top', dx: 8, dy: 84 });
   });
-  it('the dock lasts across sessions: session 2 on a taller screen still docks 21 above the chat (not at last session\'s stored y)', () => {
+  it('the dock lasts across sessions: session 2 on a taller screen still docks 21 at the top-left default', () => {
     const stored = new Map<number, { x: number; y: number }>(); // what applySnapPositions persists as floaty geometry
     let layoutJson: string | null = OLD_LAYOUT;
     const session = (screen: { w: number; h: number }, chat: Rect) => {
@@ -78,9 +78,30 @@ describe('window 21 default dock', () => {
       return c;
     };
     session(S, CHAT);
-    expect(stored.get(21)).toEqual({ x: 0, y: 568 - QP.h });
+    expect(stored.get(21)).toEqual({ x: 8, y: 84 });
     const c2 = session({ w: 1024, h: 1000 }, { x: 0, y: 800, w: 410, h: 200 });
-    expect(c2.placeFor(21, 340, 180)).toEqual({ x: 0, y: 800 - 180 });
+    expect(c2.placeFor(21, 340, 180)).toEqual({ x: 8, y: 84 });
+  });
+  it('a saved entry exactly equal to the OLD default dock migrates to the new default and is saved', () => {
+    const t = make({ 8: CHAT, 21: QP });
+    t.c.onLayoutLoaded('{"v":1,"windows":{"21":{"to":"8","edge":"top","align":"left"}}}');
+    expect(t.c.placeFor(21, 340, 180)).toEqual({ x: 8, y: 84 });
+    expect(t.saves).toHaveLength(1);
+    expect(parseUiLayout(t.saves[0])!.windows.get(21)).toEqual({ h: 'left', v: 'top', dx: 8, dy: 84 });
+  });
+  it('any other saved entry for 21 is kept (a changed offset, another leader, another alignment, a different screen snap)', () => {
+    const kept = [
+      '{"to":"8","edge":"top","align":"left","o":30}',
+      '{"to":"10","edge":"top","align":"left"}',
+      '{"to":"8","edge":"top","align":"right"}',
+      '{"h":"left","v":"top","dx":0,"dy":0}',
+    ];
+    for (const w of kept) {
+      const json = '{"v":1,"windows":{"21":' + w + '}}';
+      const t = make({ 8: CHAT, 10: { x: 614, y: 568, w: 410, h: 200 }, 21: QP });
+      t.c.onLayoutLoaded(json);
+      expect(parseUiLayout(t.saves.at(-1) ?? json)!.windows.get(21)).toEqual(parseUiLayout(json)!.windows.get(21));
+    }
   });
   it('a player who placed it (a stored position) keeps it where they put it', () => {
     const t = make({ 8: CHAT, 21: QP }, { 21: { x: 500, y: 100 } });
@@ -99,11 +120,11 @@ describe('window 21 default dock', () => {
     t.c.onLayoutLoaded(OLD_LAYOUT);
     expect(t.c.placeFor(21, 340, 180)).toBeNull();
   });
-  it('a resize through adjustResize keeps a docked window on the chat: growing taller moves the top up', () => {
-    const t = make({ 8: CHAT, 21: { x: 0, y: 388, w: 340, h: 180 } });
+  it('a resize through adjustResize keeps a top-docked window on its top edge: growing taller grows downward', () => {
+    const t = make({ 8: CHAT, 21: { x: 8, y: 84, w: 340, h: 180 } });
     t.c.onLayoutLoaded(OLD_LAYOUT);
-    const r = t.c.adjustResize(21, { x: 0, y: 328, w: 400, h: 240 });
-    expect(r).toEqual({ x: 0, y: 568 - 240, w: 400, h: 240 });
+    const r = t.c.adjustResize(21, { x: 8, y: 84, w: 400, h: 240 });
+    expect(r).toEqual({ x: 8, y: 84, w: 400, h: 240 });
   });
 });
 

@@ -12,7 +12,7 @@ import { dropLegacyTrackerPosition } from '../packages/renderer/src/dreamweave/q
 import { loadFloatyWindowStates, saveFloatyWindowState, QUEST_TRACKER_WINDOW_ID } from '../packages/renderer/src/ui/FloatyWindowModel.js';
 import {
   QP_TITLE, QP_TOAST_MS, StartedNotices, buildIndicators, buildStepsView, clampQpSize, collapsedTitle, indicatorActions, kindPill, levelPill,
-  parseQpUi, pinSlotsToToggle, questsPinsBackgroundAlpha, rewardTip, splitStepText, stampCount, stampPillText, startedSubline, stepsExpanded, visibleSteps, withoutLegacyPosition,
+  parseQpUi, pinSlotsToToggle, questsPinsBackgroundAlpha, rewardTip, segmentTitle, splitStepText, stampCount, stampPillText, startedSubline, stepsExpanded, visibleSteps, withoutLegacyPosition,
 } from '../packages/renderer/src/dreamweave/quests/questsPinsModel.js';
 
 function quest(over: Partial<TrackerQuest> = {}): TrackerQuest {
@@ -49,6 +49,32 @@ describe('steps: compact and expanded', () => {
   });
   it('segments: one per step, done green, current gold, everything ahead (todo and hidden) outlined', () => {
     expect(buildStepsView(view({}, FIVE), false).segments).toEqual(['done', 'done', 'current', 'ahead', 'ahead']);
+  });
+  it('an optional step left undone before the current one is skipped (not a bare notch); one after it is optional; hidden stays ahead', () => {
+    const v = view({}, [
+      step({ state: 'done' }), step({ state: 'todo', optional: true }), step({ state: 'done' }), step({ state: 'current' }),
+      step({ state: 'todo', optional: true }), step({ state: 'todo' }), step({ state: 'hidden', optional: true }),
+    ]);
+    const s = buildStepsView(v, false);
+    expect(s.segments).toEqual(['done', 'skipped', 'done', 'current', 'optional', 'ahead', 'ahead']);
+    expect([s.done, s.skipped, s.ahead]).toEqual([2, 1, 3]);
+    expect(s.toggleText).toBe('Show all 7 steps (2 done, 1 optional skipped, 3 ahead)');
+  });
+  it('an optional step that is done is plain done, and the toggle omits the skipped term when there is none', () => {
+    const v = view({}, [step({ state: 'done', optional: true }), step({ state: 'current' }), step({ state: 'todo', optional: true })]);
+    const s = buildStepsView(v, false);
+    expect(s.segments).toEqual(['done', 'current', 'optional']);
+    expect(s.skipped).toBe(0);
+    expect(s.toggleText).toBe('Show all 3 steps (1 done, 1 ahead)');
+  });
+  it('a finished quest with an undone optional step shows it as skipped', () => {
+    const v = view({ complete: true }, [step({ state: 'done' }), step({ state: 'todo', optional: true }), step({ state: 'done' })]);
+    expect(buildStepsView(v, false).segments).toEqual(['done', 'skipped', 'done']);
+  });
+  it('segmentTitle: one tooltip per state', () => {
+    expect(segmentTitle('skipped', 2)).toBe('Step 2: optional, skipped');
+    expect(segmentTitle('optional', 5)).toBe('Step 5: optional, ahead');
+    expect(['done', 'current', 'ahead'].map((x) => segmentTitle(x as 'done', 1))).toEqual(['Step 1: done', 'Step 1: current', 'Step 1: ahead']);
   });
   it('with no step marked current the first unfinished step is the current one; a complete quest has none and says so', () => {
     const noCurrent = view({ currentStep: null }, [step({ state: 'done' }), step({ state: 'todo' }), step({ state: 'todo' })]);

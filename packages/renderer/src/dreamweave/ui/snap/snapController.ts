@@ -4,7 +4,7 @@
  * through SnapControllerDeps. Session intents win over a layout that arrives after them.
  */
 import {
-  LATE_DEFAULT_DOCK_IDS, SNAPPABLE_WINDOW_IDS, defaultLayout, deriveFromPositions, detectSnap, convertOrphans, isFollow,
+  LATE_DEFAULT_DOCK_IDS, QUESTS_PINS_WINDOW_ID, isOldQuestsPinsDock, SNAPPABLE_WINDOW_IDS, defaultLayout, deriveFromPositions, detectSnap, convertOrphans, isFollow,
   parseUiLayout, resolveLayout, serializeUiLayout, wouldLoop,
   type Rect, type Screen, type UiLayout, type WindowSnap,
 } from './snapModel.ts';
@@ -105,6 +105,11 @@ export class SnapController implements WindowSnapHooks {
       for (const id of LATE_DEFAULT_DOCK_IDS) {
         const d = defaults.windows.get(id);
         if (d && !base.windows.has(id) && !this.touched.has(id) && !this.deps.fallback(id)) { base.windows.set(id, d); mustSave = true; }
+      }
+      // Quests & Pins used to default to docking above the chat; an entry still exactly that moves to the new default.
+      const qp = defaults.windows.get(QUESTS_PINS_WINDOW_ID);
+      if (qp && !this.touched.has(QUESTS_PINS_WINDOW_ID) && isOldQuestsPinsDock(base.windows.get(QUESTS_PINS_WINDOW_ID))) {
+        base.windows.set(QUESTS_PINS_WINDOW_ID, qp); mustSave = true;
       }
     } else {
       const rects = this.deps.rects();

@@ -91,7 +91,17 @@ export function withoutLegacyPosition(s: { x?: number; y?: number; w?: number; h
 
 // ---------------------------------------------------------------- steps
 
-export type SegmentState = 'done' | 'current' | 'ahead';
+/**
+ * 'skipped' is an optional step left undone before the current one (the bar must not read as a missing notch); 'optional' is an
+ * optional step still ahead. A hidden step stays plain 'ahead'.
+ */
+export type SegmentState = 'done' | 'current' | 'ahead' | 'skipped' | 'optional';
+
+/** The segment's hover text: "Step 2: optional, skipped". */
+export function segmentTitle(state: SegmentState, stepNumber: number): string {
+  const label = state === 'skipped' ? 'optional, skipped' : state === 'optional' ? 'optional, ahead' : state;
+  return `Step ${stepNumber}: ${label}`;
+}
 
 export interface StepsView {
   /** Zero-based index of the row the compact view shows, or -1 when no step is current (a complete quest, a quest with no steps). */
@@ -100,7 +110,10 @@ export interface StepsView {
   currentNumber: number;
   total: number;
   done: number;
+  /** Steps still ahead, optional ones included. */
   ahead: number;
+  /** Optional steps left undone before the current step (or in a finished quest). */
+  skipped: number;
   /** "Step 2 of 5", or "All 5 steps done" once no step is current and every step is done. */
   progressText: string;
   /** One state per step, in wire order. */
@@ -116,13 +129,20 @@ export function buildStepsView(view: Pick<TrackerView, 'rows' | 'complete'>, exp
   let cur = rows.findIndex((r) => r.mark === 'current');
   if (cur < 0 && !view.complete) cur = rows.findIndex((r) => r.mark === 'todo');
   const done = rows.filter((r) => r.mark === 'done').length;
-  const segments: SegmentState[] = rows.map((r, i) => (r.mark === 'done' ? 'done' : r.mark === 'current' || i === cur ? 'current' : 'ahead'));
-  const ahead = segments.filter((x) => x === 'ahead').length;
+  const segments: SegmentState[] = rows.map((r, i) => {
+    if (r.mark === 'done') return 'done';
+    if (r.mark === 'current' || i === cur) return 'current';
+    if (r.optional && r.mark !== 'hidden') return cur < 0 || i < cur ? 'skipped' : 'optional';
+    return 'ahead';
+  });
+  const ahead = segments.filter((x) => x === 'ahead' || x === 'optional').length;
+  const skipped = segments.filter((x) => x === 'skipped').length;
+  const extra = skipped > 0 ? `, ${skipped} optional skipped` : '';
   const currentNumber = cur >= 0 ? cur + 1 : total;
   return {
-    currentIndex: cur, currentNumber, total, done, ahead, segments,
+    currentIndex: cur, currentNumber, total, done, ahead, skipped, segments,
     progressText: cur >= 0 ? `Step ${currentNumber} of ${total}` : `All ${total} steps done`,
-    toggleText: expanded ? QP_HIDE_STEPS_TEXT : `Show all ${total} steps (${done} done, ${ahead} ahead)`,
+    toggleText: expanded ? QP_HIDE_STEPS_TEXT : `Show all ${total} steps (${done} done${extra}, ${ahead} ahead)`,
   };
 }
 

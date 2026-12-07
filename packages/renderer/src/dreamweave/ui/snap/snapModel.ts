@@ -10,8 +10,17 @@ export const SNAP_THRESHOLD_PX = 12;
 export const GUIDE_PX = 3;
 export const LAYOUT_VERSION = 1;
 export const LAYOUT_MAX_BYTES = 8192;
-/** The Quests & Pins window: docked directly above the chat by default. */
+/** The Quests & Pins window: pinned to the screen's top-left, just under the HUD button row, by default. */
 export const QUESTS_PINS_WINDOW_ID = 21;
+/** The HUD icon row (AutoPlayHud) sits at top 36px with 36px icons, so its bottom edge is y = 72px. */
+export const QUESTS_PINS_HUD_ROW_BOTTOM_PX = 72;
+export const QUESTS_PINS_HUD_GAP_PX = 12;
+export const QUESTS_PINS_DEFAULT_DX = 8;
+export const QUESTS_PINS_DEFAULT_DY = QUESTS_PINS_HUD_ROW_BOTTOM_PX + QUESTS_PINS_HUD_GAP_PX;
+/** The new default dock: a screen snap anchored at the top, so the window grows downward. */
+export const QUESTS_PINS_DEFAULT_SNAP: ScreenSnap = { h: 'left', v: 'top', dx: QUESTS_PINS_DEFAULT_DX, dy: QUESTS_PINS_DEFAULT_DY };
+/** The earlier default (docked above the chat); a saved entry exactly equal to it migrates to the new default. */
+export const QUESTS_PINS_OLD_DEFAULT_DOCK: FollowSnap = { to: 8, edge: 'top', align: 'left' };
 /**
  * Windows added to the snap set after layouts were first saved: a saved layout with no entry for one of them (and no stored
  * position of its own) gets its default dock when it loads, so existing characters see the new window where new ones do.
@@ -136,9 +145,15 @@ export function defaultLayout(): UiLayout {
       [10, { h: 'right', v: 'bottom', dx: 0, dy: 0 }],
       [12, { h: 'left', v: 'top', dx: 0, dy: 0 }],
       [14, { h: 'right', v: 'top', dx: 0, dy: 0 }],
-      [QUESTS_PINS_WINDOW_ID, { to: 8, edge: 'top', align: 'left' }],
+      [QUESTS_PINS_WINDOW_ID, { ...QUESTS_PINS_DEFAULT_SNAP }],
     ]),
   };
+}
+
+/** True when `s` is exactly the old Quests & Pins default dock (no extra offset, same edge and alignment). */
+export function isOldQuestsPinsDock(s: WindowSnap | undefined): boolean {
+  const o = QUESTS_PINS_OLD_DEFAULT_DOCK;
+  return !!s && isFollow(s) && s.to === o.to && s.edge === o.edge && s.align === o.align && (s.o === undefined || s.o === 0);
 }
 
 // ---------------------------------------------------------------- loops
