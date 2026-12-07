@@ -14,6 +14,13 @@ export const TRACKER_HIDDEN_STEP_TEXT = '?';
 export const TRACKER_MARK_COMPLETE_TEXT = 'Mark complete';
 export const TRACKER_MARK_STEP_TEXT = 'Mark done';
 export const TRACKER_UNMARK_STEP_TEXT = 'Unmark';
+export const TRACKER_SKIP_STEP_TEXT = 'Skip';
+export const TRACKER_UNSKIP_STEP_TEXT = 'Unskip';
+
+/** A guided optional step that is skipped: the player skipped it (marked, not done), or it was passed over (a later step is done or current, or the quest is complete). */
+export function isSkippedGuided(r: Pick<TrackerRowView, 'skipped'>): boolean {
+  return r.skipped;
+}
 
 export type TrackerMode = 'disabled' | 'empty' | 'quest';
 export type TrackerMark = 'done' | 'current' | 'todo' | 'hidden';
@@ -32,6 +39,10 @@ export interface TrackerRowView {
   marked: boolean;
   /** Finishing this step earns a quest stamp (never on a hidden step). */
   earnsStamp: boolean;
+  /** A guided optional step: its button reads Skip / Unskip, and a marked one is skipped, not done (never on a hidden step). */
+  guided: boolean;
+  /** A guided step that is skipped or passed over: struck gray, the strip's skipped state, never offered Skip. Derived in buildTrackerView. */
+  skipped: boolean;
 }
 
 export interface TrackerView {
@@ -45,7 +56,9 @@ export interface TrackerView {
   manualFinish: boolean;
   /** "Available again in 14h 5m" when the Cooldown flag is set, else null. */
   cooldownText: string | null;
-  /** "Source: <attribution>" when the Attributed flag is set and the server sent one, else null. */
+  /** The cooldown's short form for the clock icon ("3h 12m", "45m", "<1m", "now", "On cooldown"); cooldownText stays the full sentence for its tooltip. */
+  cooldownBrief: string | null;
+  /** The server's attribution text, verbatim, when the Attributed flag is set and the server sent one, else null. Shown as the Source wiki button's tooltip. */
   attributionText: string | null;
   /** An http(s) link, or '' (never a javascript: or data: URL, whatever the server sent). */
   wikiUrl: string;
@@ -60,7 +73,7 @@ export interface TrackerView {
 
 const EMPTY_VIEW: TrackerView = {
   mode: 'empty', title: '', questId: '', exclusive: false, complete: false, guideMissing: false, manualFinish: false,
-  cooldownText: null, attributionText: null, wikiUrl: '', rows: [], pinLine: null,
+  cooldownText: null, cooldownBrief: null, attributionText: null, wikiUrl: '', rows: [], pinLine: null,
   levelMin: 0, kind: 'unknown', reward: { status: 'unknown', random: false, varies: false, partial: false, lines: [] },
 };
 
@@ -93,6 +106,15 @@ export function cooldownLine(availableAtUnix: number, serverNowUnix: number): st
   return left ? `Available again in ${left}` : 'Available now';
 }
 
+/** The short form of a cooldown for the clock icon: "3h 12m", "45m", "2d 4h", "<1m", "now"; "On cooldown" with no time; null without the flag. */
+export function cooldownBriefFor(flag: boolean, availableAtUnix: number, serverNowUnix: number): string | null {
+  if (!flag) return null;
+  if (availableAtUnix <= 0) return ON_COOLDOWN_TEXT;
+  const sec = availableAtUnix - serverNowUnix;
+  if (!(sec > 0)) return 'now';
+  return sec < 60 ? '<1m' : formatRemaining(sec);
+}
+
 /** The estimated server clock, in unix seconds, from the local clock in ms and the store's skew. */
 export function serverNowFor(state: { skewSec: number }, localNowMs: number): number {
   return localNowMs / 1000 + state.skewSec;
@@ -119,9 +141,10 @@ export function openWikiUrl(url: string, win: { open(url: string, target: string
   return true;
 }
 
-function questFlagsView(q: TrackerQuest, state: TrackerState, localNowMs: number): Pick<TrackerView, 'cooldownText' | 'attributionText'> {
+function questFlagsView(q: TrackerQuest, state: TrackerState, localNowMs: number): Pick<TrackerView, 'cooldownText' | 'cooldownBrief' | 'attributionText'> {
   return {
     cooldownText: cooldownTextFor(q.cooldown, q.availableAtUnix, serverNowFor(state, localNowMs)),
+    cooldownBrief: cooldownBriefFor(q.cooldown, q.availableAtUnix, serverNowFor(state, localNowMs)),
     attributionText: q.attributed && q.attribution ? q.attribution : null,
   };
 }
@@ -143,7 +166,17 @@ export function buildTrackerView(state: TrackerState | null, disabled: boolean, 
       markable: mark !== 'hidden' && s.markable,
       marked: mark !== 'hidden' && s.marked,
       earnsStamp: mark !== 'hidden' && s.earnsStamp,
+      guided: mark !== 'hidden' && s.guided,
+      skipped: false,
     };
+  });
+  // A guided step the quest moved past without the player skipping it (a later step is done or current) is passed over: it reads skipped and offers nothing.
+  rows.forEach((r, i) => {
+    if (!r.guided) return;
+    if (r.mark === 'done') return;
+    const passed = !r.marked && r.mark === 'todo' && (q.complete || rows.slice(i + 1).some((x) => x.mark === 'done' || x.mark === 'current'));
+    r.skipped = r.marked || passed;
+    if (passed) r.markable = false;
   });
   return {
     mode: 'quest', title: q.title, questId: q.questId, exclusive: q.exclusive, complete: q.complete, guideMissing: q.guideMissing, manualFinish: q.manualFinish && !q.complete,

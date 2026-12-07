@@ -1,6 +1,6 @@
 /**
  * DreamWeave Quests & Pins window: the pure model (questsPinsModel.ts) - compact and expanded steps, segment states, the
- * collapsed title, the Indicators section, the reward tooltip, the "Quest started" rules, saved choices and size limits.
+ * collapsed title, the pin rows the Pins window lists, the reward tooltip, the "Quest started" rules, saved choices and size limits.
  */
 import { describe, expect, it } from 'vitest';
 import { PinFlag, type PinEntry } from '../packages/renderer/src/dreamweave/pins/pinWire.js';
@@ -12,7 +12,7 @@ import { dropLegacyTrackerPosition } from '../packages/renderer/src/dreamweave/q
 import { loadFloatyWindowStates, saveFloatyWindowState, QUEST_TRACKER_WINDOW_ID } from '../packages/renderer/src/ui/FloatyWindowModel.js';
 import {
   QP_TITLE, QP_TOAST_MS, StartedNotices, buildIndicators, buildStepsView, clampQpSize, collapsedTitle, indicatorActions, kindPill, levelPill,
-  parseQpUi, pinSlotsToToggle, questsPinsBackgroundAlpha, rewardTip, splitStepText, stampCount, stampPillText, startedSubline, stepsExpanded, visibleSteps, withoutLegacyPosition,
+  parseQpUi, pinSlotsToToggle, questsPinsBackgroundAlpha, rewardTip, segmentTitle, tipPosition, splitStepText, stampCount, stampPillText, startedSubline, stepsExpanded, visibleSteps, withoutLegacyPosition,
 } from '../packages/renderer/src/dreamweave/quests/questsPinsModel.js';
 
 function quest(over: Partial<TrackerQuest> = {}): TrackerQuest {
@@ -23,7 +23,7 @@ function quest(over: Partial<TrackerQuest> = {}): TrackerQuest {
   };
 }
 const step = (over: Partial<TrackerStep> = {}): TrackerStep =>
-  ({ state: 'todo', optional: false, manual: false, markable: false, marked: false, earnsStamp: false, counter: null, npcWcid: null, text: 'Do a thing', ...over });
+  ({ state: 'todo', optional: false, manual: false, markable: false, marked: false, earnsStamp: false, guided: false, counter: null, npcWcid: null, text: 'Do a thing', ...over });
 const view = (q: Partial<TrackerQuest>, steps: TrackerStep[], pin: TrackerState['pin'] = null) =>
   buildTrackerView({ quest: quest(q), steps, pin, serverNowUnix: 1000, skewSec: 0 }, false, 0);
 const FIVE = [
@@ -50,6 +50,100 @@ describe('steps: compact and expanded', () => {
   it('segments: one per step, done green, current gold, everything ahead (todo and hidden) outlined', () => {
     expect(buildStepsView(view({}, FIVE), false).segments).toEqual(['done', 'done', 'current', 'ahead', 'ahead']);
   });
+  it('an optional step left undone before the current one is skipped (not a bare notch); one after it is optional; hidden stays ahead', () => {
+    const v = view({}, [
+      step({ state: 'done' }), step({ state: 'todo', optional: true }), step({ state: 'done' }), step({ state: 'current' }),
+      step({ state: 'todo', optional: true }), step({ state: 'todo' }), step({ state: 'hidden', optional: true }),
+    ]);
+    const s = buildStepsView(v, false);
+    expect(s.segments).toEqual(['done', 'skipped', 'done', 'current', 'optional', 'ahead', 'ahead']);
+    expect([s.done, s.skipped, s.ahead]).toEqual([2, 1, 3]);
+    expect(s.toggleText).toBe('Show all 7 steps (2 done, 1 optional skipped, 3 ahead)');
+  });
+  it('an optional step that is done is plain done, and the toggle omits the skipped term when there is none', () => {
+    const v = view({}, [step({ state: 'done', optional: true }), step({ state: 'current' }), step({ state: 'todo', optional: true })]);
+    const s = buildStepsView(v, false);
+    expect(s.segments).toEqual(['done', 'current', 'optional']);
+    expect(s.skipped).toBe(0);
+    expect(s.toggleText).toBe('Show all 3 steps (1 done, 1 ahead)');
+  });
+  it('a finished quest with an undone optional step shows it as skipped', () => {
+    const v = view({ complete: true }, [step({ state: 'done' }), step({ state: 'todo', optional: true }), step({ state: 'done' })]);
+    const s = buildStepsView(v, false);
+    expect(s.segments).toEqual(['done', 'skipped', 'done']);
+    expect(s.progressText).toBe('Complete (1 optional skipped)'); // never "All 3 steps done" beside a skipped notch
+  });
+  it('segmentTitle: one tooltip per state', () => {
+    expect(segmentTitle('skipped', 2)).toBe('Step 2: optional, skipped');
+    expect(segmentTitle('optional', 5)).toBe('Step 5: optional, ahead');
+    expect(['done', 'current', 'ahead'].map((x) => segmentTitle(x as 'done', 1))).toEqual(['Step 1: done', 'Step 1: current', 'Step 1: ahead']);
+  });
+  it('segmentTitle: an optional step says so in every state, and a stamp it still pays is named', () => {
+    expect(['done', 'current', 'ahead'].map((x) => segmentTitle(x as 'done', 3, { optional: true }))).toEqual(['Step 3: optional, done', 'Step 3: optional, current', 'Step 3: optional, ahead']);
+    expect(segmentTitle('skipped', 2, { optional: true, stamp: true })).toBe('Step 2: optional, skipped, earns a quest stamp');
+    expect(segmentTitle('optional', 5, { optional: true, stamp: true })).toBe('Step 5: optional, ahead, earns a quest stamp');
+    expect(segmentTitle('current', 1, { stamp: true })).toBe('Step 1: current, earns a quest stamp');
+  });
+  it('guided steps: a skipped one is skipped (never done, never the current fallback), a guided current one is current, tooltips say skippable, the toggle counts it', () => {
+    const v = view({}, [
+      step({ state: 'done', text: 'a' }),
+      step({ state: 'todo', optional: true, guided: true, marked: true, text: 'g1' }), // skipped guided
+      step({ state: 'current', optional: true, guided: true, markable: true, text: 'g2' }),
+      step({ state: 'todo', optional: true, guided: true, text: 'g3' }),
+      step({ state: 'todo', text: 'z' }),
+    ]);
+    const s = buildStepsView(v, false);
+    expect(s.segments).toEqual(['done', 'skipped', 'current', 'optional', 'ahead']);
+    expect([s.currentIndex, s.skipped]).toEqual([2, 1]);
+    expect(s.toggleText).toBe('Show all 5 steps (1 done, 1 optional skipped, 2 ahead)');
+    expect(s.segmentViews.map((x) => x.optional)).toEqual([false, true, true, true, false]);
+    expect(s.segmentViews.map((x) => x.title)).toEqual([
+      'Step 1: done', 'Step 2: optional, skipped', 'Step 3: optional, current, skippable', 'Step 4: optional, skippable', 'Step 5: ahead',
+    ]);
+    // With no step marked current by the server, a skipped guided step is not picked up as the first todo.
+    const f = buildStepsView(view({ currentStep: 255 }, [step({ state: 'todo', optional: true, guided: true, marked: true }), step({ state: 'todo', text: 'next' })]), false);
+    expect([f.currentIndex, f.segments]).toEqual([1, ['skipped', 'current']]);
+  });
+  it('a passed-over guided step (todo, unmarked, a later step done or current) is skipped; the fallback never picks an unmarked guided step; one ahead of current stays dashed optional', () => {
+    const g = (over: Partial<TrackerStep> = {}) => step({ state: 'todo', optional: true, guided: true, markable: true, ...over });
+    const passed = view({ currentStep: 255 }, [g(), step({ state: 'done' }), step({ state: 'todo' })]);
+    expect(passed.rows.map((r) => [r.skipped, r.markable])).toEqual([[true, false], [false, false], [false, false]]);
+    const s = buildStepsView(passed, false);
+    expect([s.currentIndex, s.segments, s.skipped]).toEqual([2, ['skipped', 'done', 'current'], 1]);
+    expect(s.segmentViews[0]!.title).toBe('Step 1: optional, skipped');
+    // F1: nothing done after it and no server current: the guided todo is not the current step.
+    const f = buildStepsView(view({ currentStep: 255 }, [step({ state: 'done' }), g(), step({ state: 'todo' })]), false);
+    expect([f.currentIndex, f.segments[1]]).toEqual([2, 'optional']);
+    // Ahead of the current step: not skipped, dashed, still Markable.
+    const ahead = view({}, [step({ state: 'current' }), g()]);
+    expect(ahead.rows[1]).toMatchObject({ skipped: false, markable: true });
+    expect(buildStepsView(ahead, false).segmentViews[1]).toMatchObject({ state: 'optional', optional: true });
+    // A complete quest passes over every undone guided step.
+    expect(view({ complete: true, currentStep: 255 }, [g(), step({ state: 'done' })]).rows[0]!.skipped).toBe(true);
+  });
+  it('an old server (no Guided) is unchanged: a marked non-guided step is done and a guided title is the plain optional one', () => {
+    expect(segmentTitle('optional', 2, { optional: true })).toBe('Step 2: optional, ahead');
+    const s = buildStepsView(view({}, [step({ state: 'done', optional: true, marked: true }), step({ state: 'current' })]), false);
+    expect(s.segments).toEqual(['done', 'current']);
+  });
+  it('segmentViews: every optional step is flagged in every state; the stamp square is only for an optional step that still earns one', () => {
+    const v = view({}, [
+      step({ state: 'done', optional: true, earnsStamp: true }), // done: the stamp is no longer to earn
+      step({ state: 'todo', optional: true, earnsStamp: true }), // skipped, still payable
+      step({ state: 'current', optional: true, earnsStamp: true }),
+      step({ state: 'todo', optional: true, earnsStamp: true }), // ahead optional
+      step({ state: 'todo', optional: true }), // optional, no stamp
+      step({ state: 'todo', earnsStamp: true }), // a required step's stamp is the list's business, not the strip's
+      step({ state: 'hidden', optional: true, earnsStamp: true }), // hidden reveals nothing
+    ]);
+    const sv = buildStepsView(v, false).segmentViews;
+    expect(sv.map((x) => [x.state, x.optional, x.stamp])).toEqual([
+      ['done', true, false], ['skipped', true, true], ['current', true, true], ['optional', true, true], ['optional', true, false], ['ahead', false, false], ['ahead', false, false],
+    ]);
+    expect(sv[1]!.title).toBe('Step 2: optional, skipped, earns a quest stamp');
+    expect(sv[0]!.title).toBe('Step 1: optional, done');
+    expect(sv[5]!.title).toBe('Step 6: ahead');
+  });
   it('with no step marked current the first unfinished step is the current one; a complete quest has none and says so', () => {
     const noCurrent = view({ currentStep: null }, [step({ state: 'done' }), step({ state: 'todo' }), step({ state: 'todo' })]);
     const s = buildStepsView(noCurrent, false);
@@ -68,6 +162,20 @@ describe('steps: compact and expanded', () => {
     expect(stepsExpanded({ stepsFor: 'Mite_Maze' }, 'Mite_Maze')).toBe(true);
     expect(stepsExpanded({ stepsFor: 'Mite_Maze' }, 'Other')).toBe(false);
     expect(stepsExpanded({ stepsFor: '' }, '')).toBe(false);
+  });
+});
+
+describe('tipPosition: the fixed reward tooltip', () => {
+  const bag = { left: 100, top: 120, bottom: 144 };
+  it('sits 4px below the bag, left edges aligned', () => {
+    expect(tipPosition(bag, 200, 80, 1024, 768)).toEqual({ left: 100, top: 148 });
+  });
+  it('a bag near the right edge pulls the tip left to stay 4px inside; a bag near the left edge clamps to 4', () => {
+    expect(tipPosition({ left: 900, top: 120, bottom: 144 }, 240, 80, 1000, 768).left).toBe(1000 - 240 - 4);
+    expect(tipPosition({ left: -20, top: 120, bottom: 144 }, 240, 80, 1000, 768).left).toBe(4);
+  });
+  it('a bag near the bottom flips the tip above it', () => {
+    expect(tipPosition({ left: 100, top: 700, bottom: 724 }, 200, 80, 1024, 768)).toEqual({ left: 100, top: 700 - 80 - 4 });
   });
 });
 
@@ -106,14 +214,14 @@ describe('indicators', () => {
   it('the quest pin row comes first, then each used pin slot; empty slots are not listed; header counts shown/total', () => {
     const ind = buildIndicators(withPin, false, rows([pin({ slot: 2, label: 'Home' }), pin({ slot: 4, flags: PinFlag.Hidden, label: 'Far' })]), true);
     expect(ind.rows.map((r) => [r.kind, r.slot, r.label])).toEqual([['quest', 0, 'Quest: Mite Maze'], ['pin', 2, 'Home'], ['pin', 4, 'Far']]);
-    expect([ind.shown, ind.total, ind.headerText]).toEqual([2, 3, 'Indicators 2/3']);
-    expect(ind.headerLabel).toBe('Indicators 2/3 shown');
+    expect([ind.shown, ind.total, ind.headerText]).toEqual([2, 3, 'Pins 2/3']);
+    expect(ind.headerLabel).toBe('Pins 2/3 shown');
     expect(ind.allText).toBe('Show all'); // not everything is shown
     expect(ind.rows[0].where).toBe('Pin: Greeter');
   });
   it('the quest pin eye follows the saved hide choice and counts', () => {
     const hidden = buildIndicators(withPin, true, [], true);
-    expect([hidden.rows[0].hidden, hidden.shown, hidden.total, hidden.headerText, hidden.allText]).toEqual([true, 0, 1, 'Indicators 0/1', 'Show all']);
+    expect([hidden.rows[0].hidden, hidden.shown, hidden.total, hidden.headerText, hidden.allText]).toEqual([true, 0, 1, 'Pins 0/1', 'Show all']);
     const shown = buildIndicators(withPin, false, [], true);
     expect([shown.shown, shown.total, shown.allText]).toEqual([1, 1, 'Hide all']);
   });
@@ -134,7 +242,7 @@ describe('indicators', () => {
     const off = buildIndicators(withPin, false, rows([pin()]), false);
     expect([off.rows.map((r) => r.kind), off.pinsOff]).toEqual([['quest'], true]);
     const empty = buildIndicators(none, false, [], true);
-    expect([empty.total, empty.allText, empty.headerText]).toEqual([0, null, 'Indicators 0/0']);
+    expect([empty.total, empty.allText, empty.headerText]).toEqual([0, null, 'Pins 0/0']);
   });
   it('row actions: a player pin has eye, rename and clear; a quest-flag pin eye and lock; the quest pin the eye only', () => {
     const ind = buildIndicators(withPin, false, rows([pin({ slot: 1 }), pin({ slot: 2, flags: PinFlag.Quest })]), true);
@@ -201,12 +309,14 @@ describe('Quest started notices', () => {
 });
 
 describe('saved choices, size and opacity', () => {
-  it('parseQpUi reads defensively; the indicators default open', () => {
-    expect(parseQpUi('{"closed":true,"collapsed":true,"indicatorsOpen":false,"stepsFor":"q"}')).toEqual({ closed: true, collapsed: true, indicatorsOpen: false, stepsFor: 'q' });
-    expect(parseQpUi('{"closed":"yes","stepsFor":7}')).toEqual({ closed: false, collapsed: false, indicatorsOpen: true, stepsFor: '' });
-    expect(parseQpUi('{"closed":true,"collapsed":false}')).toEqual({ closed: true, collapsed: false, indicatorsOpen: true, stepsFor: '' }); // a choice the old tracker saved
-    expect(parseQpUi('not json')).toEqual({ closed: false, collapsed: false, indicatorsOpen: true, stepsFor: '' });
-    expect(parseQpUi(null)).toEqual({ closed: false, collapsed: false, indicatorsOpen: true, stepsFor: '' });
+  it('parseQpUi reads defensively', () => {
+    // A saved indicatorsOpen from the build that had the Indicators section is ignored (the section moved to the Pins window).
+    expect(parseQpUi('{"closed":true,"collapsed":true,"indicatorsOpen":false,"stepsFor":"q"}')).toEqual({ closed: true, collapsed: true, stepsFor: 'q', heightRev: 0 });
+    expect(parseQpUi('{"closed":"yes","stepsFor":7,"heightRev":"x"}')).toEqual({ closed: false, collapsed: false, stepsFor: '', heightRev: 0 });
+    expect(parseQpUi('{"closed":true,"collapsed":false}')).toEqual({ closed: true, collapsed: false, stepsFor: '', heightRev: 0 }); // a choice the old tracker saved
+    expect(parseQpUi('{"heightRev":1.9}')).toMatchObject({ heightRev: 1 });
+    expect(parseQpUi('not json')).toEqual({ closed: false, collapsed: false, stepsFor: '', heightRev: 0 });
+    expect(parseQpUi(null)).toEqual({ closed: false, collapsed: false, stepsFor: '', heightRev: 0 });
   });
   it('size: width 290..460 (default 340), height from 140, never past the screen', () => {
     expect(clampQpSize(100, 50, 1920, 1080)).toEqual({ w: 290, h: 140 });

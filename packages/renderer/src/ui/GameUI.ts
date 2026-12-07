@@ -85,6 +85,7 @@ import { resolveQuickMove, quickMoveModifierHeld, QUICK_MOVE_WIRED, type QuickMo
 import { QuickMoveQueue, realQuickMoveSchedule } from '../dreamweave/input/quickMoveQueue.js';
 import { QuickMoveRepeatGuard, isMuleVendorWcid } from '../dreamweave/input/quickMoveRepeat.js';
 import { readQuickMoveEnabled, setQuickMoveEnabled, QUICK_MOVE_OPTION_KEY, QUICK_MOVE_OPTION_LABEL } from '../dreamweave/input/quickMoveSettings.js';
+import { readQuestDirectionEnabled, setQuestDirectionEnabled, QUEST_DIRECTION_OPTION_KEY, QUEST_DIRECTION_OPTION_LABEL } from '../dreamweave/quests/questDirectionSettings.js';
 import { QP_OPTION_HINT, QP_OPTION_KEY, QP_OPTION_LABEL } from '../dreamweave/quests/questsPinsModel.js';
 import { isEnhancedMapEnabled, setEnhancedMapEnabled, enhancedMapActive, onEnhancedMapChange, MAP_OPTION_KEY, MAP_OPTION_LABEL } from '../dreamweave/map/enhancedMapSetting.js';
 import type { MapPin } from '../dreamweave/map/MapView.js';
@@ -11649,6 +11650,14 @@ export class GameUI {
   private hudScaleFactor(): number {
     return Math.min(1, window.innerWidth / 800, window.innerHeight / 600);
   }
+  /**
+   * Mount a screen-space overlay inside the HUD container (so floating panels, which stack inside it, draw over the overlay).
+   * Its coordinate space is the container's: the viewport divided by the HUD scale (hudViewWidth/hudViewHeight).
+   */
+  mountHudOverlay(el: HTMLElement): void { this.hudContainer.appendChild(el); }
+  /** The HUD container's size in its own (design) px: the viewport at scale 1, smaller viewports are scaled up to fit. */
+  get hudViewWidth(): number { return window.innerWidth / this.hudScaleFactor(); }
+  get hudViewHeight(): number { return window.innerHeight / this.hudScaleFactor(); }
   /** The HUD container's logical width in design px (= viewport px at scale 1). */
 /** VISUAL.screen-edge-bevel — the 3D view's resize-bar frame (0x2100000f:0x10000037 children 0x100006ca..0x100006d1). */
   private viewportFrameHandle: LayoutHandle | null = null;
@@ -31894,7 +31903,7 @@ export class GameUI {
       // Enhanced map lives in its own store: seed it first so the Reset baseline already holds its value.
       if (isDreamWeave()) this.optionsSettings[MAP_OPTION_KEY] = isEnhancedMapEnabled();
       if (this.questsPinsControl) this.optionsSettings[QP_OPTION_KEY] = this.questsPinsControl.wanted;
-      if (isDreamWeave()) { const co = readCombatOverlayToggles(); this.optionsSettings[DEBUFF_ICONS_OPTION_KEY] = co.debuffIcons; this.optionsSettings[COMBAT_TEXT_OPTION_KEY] = co.combatText; this.optionsSettings[QUICK_MOVE_OPTION_KEY] = readQuickMoveEnabled(); }
+      if (isDreamWeave()) { const co = readCombatOverlayToggles(); this.optionsSettings[DEBUFF_ICONS_OPTION_KEY] = co.debuffIcons; this.optionsSettings[COMBAT_TEXT_OPTION_KEY] = co.combatText; this.optionsSettings[QUICK_MOVE_OPTION_KEY] = readQuickMoveEnabled(); this.optionsSettings[QUEST_DIRECTION_OPTION_KEY] = readQuestDirectionEnabled(); }
       if (isDreamWeave()) { const ip = getItemPopoverSettings(); this.optionsSettings[ITEM_POPOVER_ENABLED_OPTION_KEY] = ip.enabled; this.optionsSettings[ITEM_POPOVER_DWELL_OPTION_KEY] = ip.dwellMs; }
       // VISUAL.24 — capture the baseline for the footer "Reset" button.
       this.optionsSnapshot = { ...this.optionsSettings };
@@ -32470,6 +32479,9 @@ export class GameUI {
         // Ctrl+click quick move: own store (dreamweave/input/quickMoveSettings.ts), not in the shared save.
         this.optionsSettings[QUICK_MOVE_OPTION_KEY] = readQuickMoveEnabled();
         this.addToggleRow(content, QUICK_MOVE_OPTION_LABEL, QUICK_MOVE_OPTION_KEY, (on) => setQuickMoveEnabled(on));
+        // Quest direction marker: own store (dreamweave/quests/questDirectionSettings.ts), not in the shared save.
+        this.optionsSettings[QUEST_DIRECTION_OPTION_KEY] = readQuestDirectionEnabled();
+        this.addToggleRow(content, QUEST_DIRECTION_OPTION_LABEL, QUEST_DIRECTION_OPTION_KEY, (on) => setQuestDirectionEnabled(on));
         // Quests & Pins window: the checkbox is the window's own open/closed state (its x button and the HUD icon move it too).
         if (this.questsPinsControl) {
           this.optionsSettings[QP_OPTION_KEY] = this.questsPinsControl.wanted;
@@ -32653,7 +32665,7 @@ export class GameUI {
     const defaults: Record<string, boolean | number | string> = {
       ...GameUI.OPTIONS_DEFAULTS, ...rules.optionDefaults, ...rules.configDefaultsValues,
       [DECAL_PLUGINS_OPTION_KEY]: rules.decalPlugins,
-      ...(isDreamWeave() ? { [MAP_OPTION_KEY]: true, [QUICK_MOVE_OPTION_KEY]: true, [ITEM_POPOVER_ENABLED_OPTION_KEY]: true, [ITEM_POPOVER_DWELL_OPTION_KEY]: ITEM_POPOVER_DEFAULT_DWELL_MS, ...(this.questsPinsControl ? { [QP_OPTION_KEY]: true } : {}) } : {}), // Enhanced map, quick move, item popover and the Quests & Pins window defaults
+      ...(isDreamWeave() ? { [MAP_OPTION_KEY]: true, [QUICK_MOVE_OPTION_KEY]: true, [QUEST_DIRECTION_OPTION_KEY]: true, [ITEM_POPOVER_ENABLED_OPTION_KEY]: true, [ITEM_POPOVER_DWELL_OPTION_KEY]: ITEM_POPOVER_DEFAULT_DWELL_MS, ...(this.questsPinsControl ? { [QP_OPTION_KEY]: true } : {}) } : {}), // Enhanced map, quick move, quest direction marker, item popover and the Quests & Pins window defaults
     };
     for (const k of rules.configDefaultsKeep) {
       if (this.optionsSettings[k] !== undefined) defaults[k] = this.optionsSettings[k];
@@ -32705,6 +32717,7 @@ export class GameUI {
     if (isDreamWeave() && ITEM_POPOVER_ENABLED_OPTION_KEY in target) setItemPopoverEnabled(!!this.optionsSettings[ITEM_POPOVER_ENABLED_OPTION_KEY]);
     if (isDreamWeave() && ITEM_POPOVER_DWELL_OPTION_KEY in target) setItemPopoverDwellMs(Number(this.optionsSettings[ITEM_POPOVER_DWELL_OPTION_KEY]));
     if (isDreamWeave() && QUICK_MOVE_OPTION_KEY in target) setQuickMoveEnabled(!!this.optionsSettings[QUICK_MOVE_OPTION_KEY]);
+    if (isDreamWeave() && QUEST_DIRECTION_OPTION_KEY in target) setQuestDirectionEnabled(!!this.optionsSettings[QUEST_DIRECTION_OPTION_KEY]);
     if (this.questsPinsControl && QP_OPTION_KEY in target) {
       this.bulkApplying = true;
       try { this.questsPinsControl.setWanted(!!this.optionsSettings[QP_OPTION_KEY]); } finally { this.bulkApplying = false; }
@@ -33333,7 +33346,7 @@ export class GameUI {
   ): void {
     try {
       // Enable Decal Plugins is kept per era (automation/DecalPlugins.ts), not in this every-era blob.
-      const { [DECAL_PLUGINS_OPTION_KEY]: _perEra, [TIPS_OPTION_KEY]: _tips, [MAP_OPTION_KEY]: _map, [DEBUFF_ICONS_OPTION_KEY]: _debuff, [COMBAT_TEXT_OPTION_KEY]: _ctext, [QP_OPTION_KEY]: _qp, [QUICK_MOVE_OPTION_KEY]: _quickMove, [ITEM_POPOVER_ENABLED_OPTION_KEY]: _ipOn, [ITEM_POPOVER_DWELL_OPTION_KEY]: _ipDwell, ...shared } = settings;
+      const { [DECAL_PLUGINS_OPTION_KEY]: _perEra, [TIPS_OPTION_KEY]: _tips, [MAP_OPTION_KEY]: _map, [DEBUFF_ICONS_OPTION_KEY]: _debuff, [COMBAT_TEXT_OPTION_KEY]: _ctext, [QP_OPTION_KEY]: _qp, [QUICK_MOVE_OPTION_KEY]: _quickMove, [QUEST_DIRECTION_OPTION_KEY]: _questDir, [ITEM_POPOVER_ENABLED_OPTION_KEY]: _ipOn, [ITEM_POPOVER_DWELL_OPTION_KEY]: _ipDwell, ...shared } = settings;
       // BUG.ac1999-environment-detail-default — so are the era-defaulted keys (ui/EraOptionPrefs.ts):
       // the blob keeps only what an earlier build wrote for them, for an era not yet visited. A page
       // that never learned its era (tools, a GameUI before setOptionsEra) keeps them here as before.

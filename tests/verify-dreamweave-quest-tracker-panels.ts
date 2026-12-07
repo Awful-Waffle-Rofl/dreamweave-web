@@ -8,7 +8,7 @@ import { loadDomWindow } from './_harness/dom.js';
 import type { LogEntry, TrackerQuest, TrackerStep } from '../packages/renderer/src/dreamweave/quests/questTracker.js';
 import type { LogState, TrackerState } from '../packages/renderer/src/dreamweave/quests/questTrackerStore.js';
 import {
-  TRACKER_COMPLETE_TEXT, buildTrackerView, cooldownLine, formatRemaining, ON_COOLDOWN_TEXT, openWikiUrl, safeWikiUrl,
+  TRACKER_COMPLETE_TEXT, buildTrackerView, cooldownBriefFor, cooldownLine, formatRemaining, ON_COOLDOWN_TEXT, openWikiUrl, safeWikiUrl,
 } from '../packages/renderer/src/dreamweave/quests/questTrackerPanelModel.js';
 import { LOG_LOADING_TEXT, LOG_RETRY_TEXT, buildLogView, levelRangeText, logBadges } from '../packages/renderer/src/dreamweave/quests/questLogPanelModel.js';
 import { QUEST_LOG_ROOT_ID, QuestLogPanel } from '../packages/renderer/src/dreamweave/quests/QuestLogPanel.js';
@@ -32,7 +32,7 @@ function quest(over: Partial<TrackerQuest> = {}): TrackerQuest {
   };
 }
 function step(over: Partial<TrackerStep> = {}): TrackerStep {
-  return { state: 'todo', optional: false, manual: false, markable: false, marked: false, earnsStamp: false, counter: null, npcWcid: null, text: 'Do a thing', ...over };
+  return { state: 'todo', optional: false, manual: false, markable: false, marked: false, earnsStamp: false, guided: false, counter: null, npcWcid: null, text: 'Do a thing', ...over };
 }
 function tstate(q: Partial<TrackerQuest>, steps: TrackerStep[]): TrackerState {
   return { quest: quest(q), steps, pin: null, serverNowUnix: SERVER_NOW, skewSec: SKEW };
@@ -50,6 +50,15 @@ describe('formatRemaining', () => {
     [0, ''], [-5, ''], [1, 'less than a minute'], [59, 'less than a minute'], [60, '1m'], [3599, '59m'], [3600, '1h'],
     [14 * 3600 + 5 * 60 + 30, '14h 5m'], [86399, '23h 59m'], [86400, '1d'], [86400 + 3 * 3600 + 59 * 60, '1d 3h'], [3 * 86400 + 7200, '3d 2h'],
   ])('%i s -> %j', (sec, text) => { expect(formatRemaining(sec)).toBe(text); });
+});
+
+describe('cooldown brief', () => {
+  it('abbreviates the remaining time for the clock icon', () => {
+    const b = (avail: number, flag = true) => cooldownBriefFor(flag, avail, SERVER_NOW);
+    expect([b(SERVER_NOW + 3 * 3600 + 12 * 60 + 5), b(SERVER_NOW + 45 * 60 + 3), b(SERVER_NOW + 2 * 86400 + 4 * 3600), b(SERVER_NOW + 30), b(SERVER_NOW - 1), b(0), b(0, false)])
+      .toEqual(['3h 12m', '45m', '2d 4h', '<1m', 'now', 'On cooldown', null]);
+    expect(buildTrackerView(tstate({ cooldown: true, availableAtUnix: SERVER_NOW + 3600 }, [step()]), false, NOW_MS).cooldownBrief).toBe('1h');
+  });
 });
 
 describe('cooldown line', () => {

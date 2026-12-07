@@ -1,13 +1,14 @@
 /**
  * DreamWeave Quests & Pins window (window id 21): the pure view model. No DOM, no clock of its own. It builds on the
  * tracker view (questTrackerPanelModel.ts) and the pin rows (pins/pinsPanelModel.ts) and decides what the one window shows:
- * the compact or expanded step list, the collapsed title text, the Indicators section, the reward tooltip, the "Quest started"
+ * the compact or expanded step list, the collapsed title text, the pin rows the Pins window lists, the reward tooltip, the "Quest started"
  * notices, the saved window choices and the window's size limits. Server text only ever reaches the DOM through textContent.
  */
 import { QUEST_PIN_COLOR } from './questPin.js';
 import type { ChatOpacityOptions } from '../../ui/FloatyChatModel.js';
 import { windowBackgroundAlpha } from '../ui/windowOpacity.js';
 import type { QuestKind, QuestReward, QuestStarted } from './questTracker.js';
+import { isSkippedGuided } from './questTrackerPanelModel.js';
 import type { TrackerRowView, TrackerView } from './questTrackerPanelModel.js';
 import type { PinsPanelRow } from '../pins/pinsPanelModel.js';
 import { MAP_COORDS_SOURCE, parseMapCoordsText } from '@ac/shared';
@@ -25,6 +26,12 @@ export const QP_OPTION_KEY = 'dwQuestsPinsWindow';
 export const QP_OPTION_LABEL = 'Show Quests & Pins window';
 export const QP_OPTION_HINT = '(Ctrl+K)';
 export const QP_HIDE_STEPS_TEXT = 'Hide steps';
+/** The footer's wiki button; its tooltip is the server's attribution text verbatim (the full "Source" string with the licence). */
+export const QP_SOURCE_WIKI_TEXT = 'Source wiki';
+/** The wiki button's tooltip when the server sent no attribution. */
+export const QP_SOURCE_WIKI_FALLBACK_TIP = 'Open the wiki page for this quest';
+/** The bare label that carries the attribution tooltip when the quest has a credit but no link. */
+export const QP_SOURCE_TEXT = 'Source';
 /** The separator in the collapsed title: a middle dot with two spaces each side. */
 export const QP_TITLE_SEP = '  ·  ';
 
@@ -59,11 +66,16 @@ export function clampQpSize(w: number, h: number, viewportW: number, viewportH: 
 
 /**
  * The player's saved window choices. `closed`: the player closed the window (the HUD icon reopens it). `collapsed`: title bar only.
- * `indicatorsOpen`: the Indicators section is unfolded. `stepsFor`: the quest id whose full step list the player expanded ('' none),
- * so the list folds back to compact on its own when the tracked quest changes.
+ * `stepsFor`: the quest id whose full step list the player expanded ('' none), so the list folds back to compact on its own when the
+ * tracked quest changes. `heightRev`: the window layout revision the saved height was made under (see QP_HEIGHT_REV).
  */
-export interface QpUiState { closed: boolean; collapsed: boolean; indicatorsOpen: boolean; stepsFor: string }
-export const DEFAULT_QP_UI: QpUiState = { closed: false, collapsed: false, indicatorsOpen: true, stepsFor: '' };
+export interface QpUiState { closed: boolean; collapsed: boolean; stepsFor: string; heightRev: number }
+export const DEFAULT_QP_UI: QpUiState = { closed: false, collapsed: false, stepsFor: '', heightRev: 0 };
+/**
+ * The window lost its Indicators section (they moved to the Pins window), so a height the player saved while it was there is stale blank
+ * space. A state below this revision drops its saved height once, then records this revision.
+ */
+export const QP_HEIGHT_REV = 1;
 
 /** Reads a saved choice defensively: anything of the wrong type falls back to the default. */
 export function parseQpUi(raw: string | null | undefined): QpUiState {
@@ -73,8 +85,8 @@ export function parseQpUi(raw: string | null | undefined): QpUiState {
     return {
       closed: o.closed === true,
       collapsed: o.collapsed === true,
-      indicatorsOpen: o.indicatorsOpen !== false,
       stepsFor: typeof o.stepsFor === 'string' ? o.stepsFor.slice(0, 64) : '',
+      heightRev: typeof o.heightRev === 'number' && Number.isFinite(o.heightRev) ? Math.max(0, Math.floor(o.heightRev)) : 0,
     };
   } catch {
     return { ...DEFAULT_QP_UI };
@@ -91,7 +103,26 @@ export function withoutLegacyPosition(s: { x?: number; y?: number; w?: number; h
 
 // ---------------------------------------------------------------- steps
 
-export type SegmentState = 'done' | 'current' | 'ahead';
+/**
+ * 'skipped' is an optional step left undone before the current one (the bar must not read as a missing notch); 'optional' is an
+ * optional step still ahead. A hidden step stays plain 'ahead'.
+ */
+export type SegmentState = 'done' | 'current' | 'ahead' | 'skipped' | 'optional';
+
+/**
+ * The segment's hover text: "Step 2: optional, skipped". An optional step says so in every state ("Step 2: optional, done"), and a step
+ * that still earns a quest stamp adds ", earns a quest stamp".
+ */
+export function segmentTitle(state: SegmentState, stepNumber: number, flags: { optional?: boolean; stamp?: boolean; guided?: boolean } = {}): string {
+  let label: string = state === 'skipped' ? 'optional, skipped' : state === 'optional' ? 'optional, ahead' : state;
+  if (flags.optional && state !== 'skipped' && state !== 'optional') label = `optional, ${state}`;
+  if (flags.guided && (state === 'optional' || state === 'ahead')) label = 'optional, skippable';
+  else if (flags.guided && state === 'current') label = 'optional, current, skippable';
+  return `Step ${stepNumber}: ${label}${flags.stamp ? ', earns a quest stamp' : ''}`;
+}
+
+/** One progress-strip segment: its colour state, whether the step is optional (dashed outline), whether it still earns a stamp (small square), its tooltip. */
+export interface SegmentView { state: SegmentState; optional: boolean; stamp: boolean; title: string }
 
 export interface StepsView {
   /** Zero-based index of the row the compact view shows, or -1 when no step is current (a complete quest, a quest with no steps). */
@@ -100,11 +131,16 @@ export interface StepsView {
   currentNumber: number;
   total: number;
   done: number;
+  /** Steps still ahead, optional ones included. */
   ahead: number;
+  /** Optional steps left undone before the current step (or in a finished quest). */
+  skipped: number;
   /** "Step 2 of 5", or "All 5 steps done" once no step is current and every step is done. */
   progressText: string;
   /** One state per step, in wire order. */
   segments: SegmentState[];
+  /** The same segments with their optional and stamp marks and tooltips, for the strip. */
+  segmentViews: SegmentView[];
   /** The link that expands the list; "Hide steps" when it is expanded. */
   toggleText: string;
 }
@@ -114,15 +150,31 @@ export function buildStepsView(view: Pick<TrackerView, 'rows' | 'complete'>, exp
   const rows = view.rows;
   const total = rows.length;
   let cur = rows.findIndex((r) => r.mark === 'current');
-  if (cur < 0 && !view.complete) cur = rows.findIndex((r) => r.mark === 'todo');
+  if (cur < 0 && !view.complete) cur = rows.findIndex((r) => r.mark === 'todo' && !r.guided);
   const done = rows.filter((r) => r.mark === 'done').length;
-  const segments: SegmentState[] = rows.map((r, i) => (r.mark === 'done' ? 'done' : r.mark === 'current' || i === cur ? 'current' : 'ahead'));
-  const ahead = segments.filter((x) => x === 'ahead').length;
+  const segments: SegmentState[] = rows.map((r, i) => {
+    if (r.mark === 'done') return 'done';
+    if (isSkippedGuided(r)) return 'skipped';
+    if (r.mark === 'current' || i === cur) return 'current';
+    if (r.guided && r.mark !== 'hidden') return 'optional'; // a guided step is skipped only when the row says so (above), so the strip and the list agree
+    if (r.optional && r.mark !== 'hidden') return cur < 0 || i < cur ? 'skipped' : 'optional';
+    return 'ahead';
+  });
+  // Optional means the dashed outline in EVERY state; a hidden step reveals nothing. The stamp square is for an optional step that still pays one.
+  const segmentViews = segments.map((state, i): SegmentView => {
+    const r = rows[i]!;
+    const optional = r.optional && r.mark !== 'hidden';
+    const stamp = optional && r.earnsStamp && r.mark !== 'done';
+    return { state, optional, stamp, title: segmentTitle(state, i + 1, { optional, stamp, guided: r.guided }) };
+  });
+  const ahead = segments.filter((x) => x === 'ahead' || x === 'optional').length;
+  const skipped = segments.filter((x) => x === 'skipped').length;
+  const extra = skipped > 0 ? `, ${skipped} optional skipped` : '';
   const currentNumber = cur >= 0 ? cur + 1 : total;
   return {
-    currentIndex: cur, currentNumber, total, done, ahead, segments,
-    progressText: cur >= 0 ? `Step ${currentNumber} of ${total}` : `All ${total} steps done`,
-    toggleText: expanded ? QP_HIDE_STEPS_TEXT : `Show all ${total} steps (${done} done, ${ahead} ahead)`,
+    currentIndex: cur, currentNumber, total, done, ahead, skipped, segments, segmentViews,
+    progressText: cur >= 0 ? `Step ${currentNumber} of ${total}` : skipped > 0 ? `Complete (${skipped} optional skipped)` : `All ${total} steps done`,
+    toggleText: expanded ? QP_HIDE_STEPS_TEXT : `Show all ${total} steps (${done} done${extra}, ${ahead} ahead)`,
   };
 }
 
@@ -230,13 +282,24 @@ export interface RewardTip {
 }
 
 /** The reward tooltip: the server's lines when derived; a working line while pending; "Reward not listed" when unknown (or derived with nothing to show). */
+/**
+ * Where the fixed reward tooltip goes: its left edge under the bag's, clamped inside the viewport (4px margin); 4px below the
+ * bag, or above it when it would run off the bottom. Pure.
+ */
+export function tipPosition(bag: { left: number; top: number; bottom: number }, tipW: number, tipH: number, vw: number, vh: number): { left: number; top: number } {
+  const left = Math.max(4, Math.min(bag.left, vw - tipW - 4));
+  const below = bag.bottom + 4;
+  const top = below + tipH > vh - 4 ? Math.max(4, bag.top - tipH - 4) : below;
+  return { left, top };
+}
+
 export function rewardTip(reward: QuestReward): RewardTip {
   if (reward.status === 'pending') return { header: 'Reward', lines: [QP_REWARD_PENDING_TEXT], dim: false };
   if (reward.status === 'derived' && reward.lines.length > 0) return { header: 'Reward', lines: [...reward.lines], dim: false };
   return { header: 'Reward', lines: [QP_REWARD_UNKNOWN_TEXT], dim: true };
 }
 
-// ---------------------------------------------------------------- indicators
+// ---------------------------------------------------------------- pins (the Pins window's rows)
 
 export interface IndicatorRow {
   /** 'quest' is the tracked quest's pin; 'pin' is a player pin slot. */
@@ -258,9 +321,9 @@ export interface IndicatorsView {
   rows: IndicatorRow[];
   shown: number;
   total: number;
-  /** "Indicators 2/3". */
+  /** "Pins 2/3". */
   headerText: string;
-  /** The full phrase, "Indicators 2/3 shown", for the title and aria-label. */
+  /** The full phrase, "Pins 2/3 shown", for the title and aria-label. */
   headerLabel: string;
   /** "Hide all" while every indicator is shown, "Show all" otherwise; null with nothing to toggle. */
   allText: string | null;
@@ -270,7 +333,7 @@ export interface IndicatorsView {
   hasPlayerPins: boolean;
 }
 
-/** The Indicators section: the quest pin first (when a quest is tracked), then every used player pin slot. Empty slots are not listed. */
+/** The Pins window's list: the quest pin first (when a quest is tracked), then every used player pin slot. Empty slots are not listed. */
 export function buildIndicators(view: Pick<TrackerView, 'mode' | 'title' | 'pinLine'>, questPinHidden: boolean, pins: readonly PinsPanelRow[], pinsEnabled: boolean): IndicatorsView {
   const rows: IndicatorRow[] = [];
   if (view.mode === 'quest') {
@@ -291,7 +354,7 @@ export function buildIndicators(view: Pick<TrackerView, 'mode' | 'title' | 'pinL
   const total = counted.length;
   const shown = counted.filter((r) => !r.hidden).length;
   return {
-    rows, shown, total, headerText: `Indicators ${shown}/${total}`, headerLabel: `Indicators ${shown}/${total} shown`,
+    rows, shown, total, headerText: `Pins ${shown}/${total}`, headerLabel: `Pins ${shown}/${total} shown`,
     allText: total === 0 ? null : shown === total ? 'Hide all' : 'Show all',
     pinsOff: !pinsEnabled,
     hasPlayerPins: rows.some((r) => r.kind === 'pin' && !r.serverOwned),
@@ -332,7 +395,7 @@ export function navClearedText(reason: number): string | null {
 export function navIndicatorOf(row: Pick<IndicatorRow, 'slot'>): number { return row.slot; }
 
 export interface NavButtonView {
-  /** The row has a Nav button (not while the feature is off, and not on a quest row with no pin). */
+  /** The row has a route button: a player pin's, while the feature is on. The quest pin has none here (its Directions sit on its quest step). */
   visible: boolean;
   /** This row's route is pending or active: the button stops it. */
   active: boolean;
@@ -340,7 +403,7 @@ export interface NavButtonView {
 }
 
 export function navButtonView(row: IndicatorRow, state: NavState): NavButtonView {
-  if (state.kind === 'disabled' || row.noMarker) return { visible: false, active: false, ariaLabel: '' };
+  if (state.kind === 'disabled' || row.noMarker || row.kind === 'quest') return { visible: false, active: false, ariaLabel: '' };
   const active = (state.kind === 'pending' || state.kind === 'route') && state.indicator === navIndicatorOf(row);
   return { visible: true, active, ariaLabel: `${active ? 'Stop route to' : 'Route to'} ${row.label}` };
 }

@@ -13,7 +13,7 @@
  */
 import * as THREE from 'three';
 import { formatDistance } from './navStepText.js';
-import { NAV_COLOR, nextWaypoint, waypointInRealm, waypointLabelText, type NavWaypoint } from './navWaypoint.js';
+import { NAV_COLOR, grayWaypoint, waypointInRealm, waypointLabelText, type NavWaypoint } from './navWaypoint.js';
 import type { NavState } from './navStore.js';
 import {
   PIN_BEAM_HEIGHT, PIN_FAR_DEPTH_KEY, PIN_FAR_DEPTH_UNIFORM, canvasPinLabelFactory, patchFarBeamDepth, pinBeamGeometry, pinRingGeometry,
@@ -114,7 +114,7 @@ export class NavWaypointOverlay {
     state: NavState, viewer: Vec3, viewerIndoors: boolean, viewerCellId: number,
     playerRealm: number | null, camera: THREE.PerspectiveCamera,
   ): void {
-    const w = nextWaypoint(state);
+    const w = grayWaypoint(state); // a quest route (indicator 0) draws nothing here: the gold quest pin carries it
     if (!w || !waypointInRealm(w, playerRealm)) { this.hide(); return; }
     if (w.indoor) {
       if (!viewerIndoors || (w.cell >>> 16) !== (viewerCellId >>> 16)) { this.hide(); return; }

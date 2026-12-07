@@ -5,9 +5,9 @@ import { DEFAULT_QP_UI } from '../../packages/renderer/src/dreamweave/quests/que
 export function qpDeps(over: Partial<QuestsPinsDeps> = {}): QuestsPinsDeps {
   return {
     untrack: () => {}, done: () => true, markStep: () => true, unmarkStep: () => true, track: () => true, random: () => {}, openList: () => {}, openUrl: () => {},
-    pinRequest: () => {}, selectedGuid: () => 0, say: () => {},
+    pinRequest: () => {}, say: () => {},
     loadUi: () => ({ ...DEFAULT_QP_UI }), saveUi: () => {}, loadPinHidden: () => false, savePinHidden: () => {},
-    loadGeometry: () => null, saveGeometry: () => {}, isDisabled: () => false,
+    loadGeometry: () => null, saveGeometry: () => {}, isDisabled: () => false, openPins: () => {},
     ...over,
   };
 }

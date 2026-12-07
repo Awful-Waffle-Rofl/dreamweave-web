@@ -4,7 +4,7 @@
  * through SnapControllerDeps. Session intents win over a layout that arrives after them.
  */
 import {
-  LATE_DEFAULT_DOCK_IDS, SNAPPABLE_WINDOW_IDS, defaultLayout, deriveFromPositions, detectSnap, convertOrphans, isFollow,
+  LATE_DEFAULT_DOCK_IDS, QUESTS_PINS_WINDOW_ID, isOldQuestsPinsDock, SNAPPABLE_WINDOW_IDS, defaultLayout, deriveFromPositions, detectSnap, convertOrphans, isFollow,
   parseUiLayout, resolveLayout, serializeUiLayout, wouldLoop,
   type Rect, type Screen, type UiLayout, type WindowSnap,
 } from './snapModel.ts';
@@ -33,11 +33,19 @@ export interface SnapControllerDeps {
   clearGeometry(windowIds: readonly number[]): void;
   showGuides(guides: Rect[]): void;
   save(json: string): void;
+  /**
+   * The one-shot Quests & Pins dock migration has run for this character (kept client-side, never in the layout JSON: the server
+   * accepts only the root keys v and windows). Absent: an in-memory flag, so the migration runs once per controller.
+   */
+  qpDockMigrated?(): boolean;
+  markQpDockMigrated?(): void;
 }
 
 export class SnapController implements WindowSnapHooks {
   private layout: UiLayout = { windows: new Map() };
   private isLoaded = false;
+  private memMigrated = false;
+  private qpMigrated(): boolean { return this.memMigrated || !!this.deps.qpDockMigrated?.(); }
   private touched = new Set<number>();
   private droppedBeforeLoad = false;
   private dragging = new Set<number>();
@@ -106,6 +114,12 @@ export class SnapController implements WindowSnapHooks {
         const d = defaults.windows.get(id);
         if (d && !base.windows.has(id) && !this.touched.has(id) && !this.deps.fallback(id)) { base.windows.set(id, d); mustSave = true; }
       }
+      // Quests & Pins used to default to docking above the chat; an entry still exactly that moves to the new default.
+      // One-shot (flag kept per character by the host): after the first load, an old-dock entry is the player's own choice and stays.
+      const qp = defaults.windows.get(QUESTS_PINS_WINDOW_ID);
+      if (qp && !this.qpMigrated() && !this.touched.has(QUESTS_PINS_WINDOW_ID) && isOldQuestsPinsDock(base.windows.get(QUESTS_PINS_WINDOW_ID))) {
+        base.windows.set(QUESTS_PINS_WINDOW_ID, qp); mustSave = true;
+      }
     } else {
       const rects = this.deps.rects();
       const withFallback = new Map<number, Rect>();
@@ -137,6 +151,8 @@ export class SnapController implements WindowSnapHooks {
     if (this.droppedBeforeLoad) mustSave = true;
     this.isLoaded = true;
     this.droppedBeforeLoad = false;
+    this.memMigrated = true; // in memory too: a host whose storage throws still migrates once per session
+    this.deps.markQpDockMigrated?.();
     this.deps.applyPositions(this.visibleOnly(this.resolve()));
     if (mustSave) this.save();
   }

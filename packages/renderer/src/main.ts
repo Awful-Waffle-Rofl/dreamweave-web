@@ -263,7 +263,7 @@ import { MapPinSource, combineMapPins, openMapPopover, questMapPin } from './dre
 import { worldMapPinListSource } from './dreamweave/pins/pinMapList.js';
 import type { MapPin } from './dreamweave/map/MapView.js';
 import { pinSelectedTarget, pinsPanelRows, type PinsPanelRow } from './dreamweave/pins/pinsPanelModel.js';
-import { loadFloatyWindowStates, saveFloatyWindowState, QUEST_LOG_WINDOW_ID, QUEST_TRACKER_WINDOW_ID } from './ui/FloatyWindowModel.js';
+import { loadFloatyWindowStates, saveFloatyWindowState, PINS_WINDOW_ID, QUEST_LOG_WINDOW_ID, QUEST_TRACKER_WINDOW_ID } from './ui/FloatyWindowModel.js';
 import { ThreadZoneFeed } from './dreamweave/autoplay/threadZone.js';
 import { wireCommandList } from './dreamweave/chat/commandListWiring.js';
 import { AutoPlayController, type RoutePoint } from './dreamweave/autoplay/controller.js';
@@ -287,6 +287,11 @@ import { createQuestWindowOptions } from './dreamweave/quests/questWindowOptions
 import { parseQpUi } from './dreamweave/quests/questsPinsModel.js';
 import { dropLegacyTrackerPosition } from './dreamweave/quests/questsPinsStorage.js';
 import { QuestPinWatch, currentStepNpcWcid, npcHintGuids, parsePinHidden } from './dreamweave/quests/questPin.js';
+import { QuestDirections, isQuestRoute } from './dreamweave/quests/questDirections.js';
+import { PinsWindow, PINS_WINDOW_ROOT_ID } from './dreamweave/pins/PinsWindow.js';
+import { QuestDirectionMarker } from './dreamweave/quests/QuestDirectionMarker.js';
+import { questDirectionTarget, questDirectionPlace } from './dreamweave/quests/questDirectionFrame.js';
+import { readQuestDirectionEnabled } from './dreamweave/quests/questDirectionSettings.js';
 import type { TrackerPin } from './dreamweave/quests/questTracker.js';
 import { QUEST_LOG_ROOT_ID, QuestLogPanel, type ListSource } from './dreamweave/quests/QuestLogPanel.js';
 import { buildTrackerView, openWikiUrl, serverNowFor } from './dreamweave/quests/questTrackerPanelModel.js';
@@ -1103,6 +1108,8 @@ let questMapPinNow: MapPin | null = null;
 /** The Nav-to route as the two maps draw it (nav/navMapPins.ts), rebuilt by refreshMapPins. */
 let navMapPinsNow: readonly MapPin[] = [];
 const NO_PIN_ENTRIES: readonly PinEntry[] = [];
+/** The nav state when there is no session: no route. */
+const NAV_NONE = { kind: 'none' } as const;
 /** The Nav-to radar input, reused every frame (the player's realm is not known client-side: null). */
 const navRadarFeed: NonNullable<PinRadarFeed['nav']> = { state: { kind: 'none' }, playerRealm: null };
 // BUG.chat-nonascii-question-mark — the strings we send in the form this era's server reads them.
@@ -6954,7 +6961,7 @@ async function main() {
     if (isDreamWeave()) questStatusFeed.reset(); // the quest markers' feed ends with the session; the next one subscribes again
     if (isDreamWeave()) combatOverlay?.teardown(); // combat overlays: the numbers and rows end with the session, and the next one subscribes again
     questTrackerSession.onTeardown(); // so does the quest tracker's
-    questsPinsPanel.endSession(); questLogPanel.endSession();
+    questsPinsPanel.endSession(); questLogPanel.endSession(); pinsWindow.endSession(); questDirections.cancel(false);
     if (autoPlayAllowed()) threadZoneFeed.reset(); // auto-play's Thread zone is unknown again until the next session's answer
     commandList.onTeardown(); // the chat popup's server command list is the next session's to ask for
     autoPlay?.sessionEnded(); // DreamWeave fork: a held portal line is not said after a logout
@@ -9968,13 +9975,20 @@ async function main() {
     isDisabled: () => questTrackerStore.disabled,
     windowOpacity: questWindowOptions.windowOpacity,
   });
-  // The Quests & Pins window (window id 21): the tracked quest and the map indicators in one window. Its geometry (position and size
+  // The Quests & Pins window (window id 21): the tracked quest, its steps and Directions (the pins live in the Pins window, id 23). Its geometry (position and size
   // together) and choices are saved per character; the Quests HUD icon is shown only while the window is closed.
   const qpGeometry = (): QuestsPinsGeometry | null => {
     const s = loadFloatyWindowStates(pageStorage('local'), pinsPanelScope)[QUEST_TRACKER_WINDOW_ID];
     return s ? { x: s.x, y: s.y, w: s.w, h: s.h } : null;
   };
   let questsIcon: HTMLElement | null = null; // set where the HUD icons are built
+  // Directions for the current quest step (dreamweave/quests/questDirections.ts): local only; rides Nav-to indicator 0, the quest pin.
+  const questDirections = new QuestDirections({
+    nav: () => navSession?.store.state ?? NAV_NONE,
+    start: () => navSession?.feed.startNav(0) ?? false,
+    stop: () => { navSession?.feed.stopNav(); },
+    now: () => performance.now(),
+  });
   const questsPinsPanel = new QuestsPinsPanel(document, document.body, {
     untrack: () => { questTrackerFeed.untrack(); },
     done: () => questTrackerFeed.done(),
@@ -9985,7 +9999,6 @@ async function main() {
     openList: () => { if (!questLogPanel.isOpen) questLogPanel.open(); },
     openUrl: (url) => { openWikiUrl(url, window); },
     pinRequest: (r) => { pinsSession?.feed.request(r); },
-    selectedGuid: () => selectedObjectId(),
     say: (t) => gameUI.addSystemMessage(t, chatColorFor(ChatMessageType.System), ChatMessageType.System),
     loadGeometry: qpGeometry,
     saveGeometry: (g) => saveFloatyWindowState(pageStorage('local'), pinsPanelScope, QUEST_TRACKER_WINDOW_ID, { ...loadFloatyWindowStates(pageStorage('local'), pinsPanelScope)[QUEST_TRACKER_WINDOW_ID], ...g }),
@@ -10000,17 +10013,40 @@ async function main() {
     onIconVisible: (v) => { if (questsIcon) setQuestsIconVisible(questsIcon, v); questWindowOptions.onWantedChanged(!v); },
     windowOpacity: questWindowOptions.windowOpacity,
     nav: {
-      state: () => navSession?.store.state ?? { kind: 'none' },
+      state: () => navSession?.store.state ?? NAV_NONE,
+      version: () => navSession?.store.version ?? 0,
+    },
+    directions: questDirections,
+    openPins: () => pinsWindow.reveal(),
+  });
+  // The Pins window (window id 23): the player's pins, split out of the Quests & Pins window. Closed until a Pins button or the keybind opens it.
+  const pinsOpenKey = (): string => `dw-pins-window-open:${pinsPanelScope}`;
+  const pinsWindow = new PinsWindow(document, document.body, {
+    pinRequest: (r) => { pinsSession?.feed.request(r); },
+    selectedGuid: () => selectedObjectId(),
+    say: (t) => gameUI.addSystemMessage(t, chatColorFor(ChatMessageType.System), ChatMessageType.System),
+    questPinHidden: () => questsPinsPanel.pinHidden,
+    setQuestPinHidden: (h) => questsPinsPanel.setPinHidden(h),
+    loadOpen: () => { try { return pageStorage('local').getItem(pinsOpenKey()) === '1'; } catch { return false; } },
+    saveOpen: (open) => { try { pageStorage('local').setItem(pinsOpenKey(), open ? '1' : '0'); } catch { /* storage disabled: the choice lasts the session */ } },
+    loadPosition: () => savedWindowPos(PINS_WINDOW_ID),
+    savePosition: (p) => saveFloatyWindowState(pageStorage('local'), pinsPanelScope, PINS_WINDOW_ID, { ...loadFloatyWindowStates(pageStorage('local'), pinsPanelScope)[PINS_WINDOW_ID], ...p }),
+    placeFor: (w, h) => gameUI.windowSnap?.placeFor(PINS_WINDOW_ID, w, h) ?? null,
+    snapHooks: () => gameUI.windowSnap,
+    windowOpacity: questWindowOptions.windowOpacity,
+    nav: {
+      state: () => navSession?.store.state ?? NAV_NONE,
       version: () => navSession?.store.version ?? 0,
       start: (i) => { navSession?.feed.startNav(i); },
       stop: () => { navSession?.feed.stopNav(); },
     },
   });
-  // The UI Options checkbox is this window's open/closed state; a slider move repaints both quest windows' backgrounds.
-  questWindowOptions.attach(questsPinsPanel, questLogPanel, isDreamWeave());
-  // Both standalone panels take part in window snapping (GameUI only knows the windows it is told about).
+  // The UI Options checkbox is the Quests & Pins window's open/closed state; a slider move repaints the quest windows' and the Pins window's backgrounds.
+  questWindowOptions.attach(questsPinsPanel, questLogPanel, isDreamWeave(), pinsWindow);
+  // The standalone panels take part in window snapping (GameUI only knows the windows it is told about).
   gameUI.registerSnapPagePanel(QUEST_TRACKER_WINDOW_ID, () => document.getElementById(QUESTS_PINS_ROOT_ID));
   gameUI.registerSnapPagePanel(QUEST_LOG_WINDOW_ID, () => document.getElementById(QUEST_LOG_ROOT_ID));
+  gameUI.registerSnapPagePanel(PINS_WINDOW_ID, () => document.getElementById(PINS_WINDOW_ROOT_ID));
   questTrackerStore.onQuestStarted((s) => { if (isDreamWeave()) questsPinsPanel.onQuestStarted(s); });
   const questsPinsBuild = (): QuestsPinsInput => ({
     tracker: buildTrackerView(questTrackerStore.tracker, questTrackerStore.disabled, Date.now()),
@@ -10018,13 +10054,13 @@ async function main() {
   });
   // The quest pin to draw in the world, radar and map (null: none, hidden by the player, Disabled, untracked or another realm). DreamWeave only.
   // The watch reads the saved hide choice only while a tracker exists (so never before the character's scope is set), and its version moves only on a pin change.
-  const questPinWatch = new QuestPinWatch({ isDreamWeave, store: questTrackerStore, panel: questsPinsPanel });
+  const questPinWatch = new QuestPinWatch({ isDreamWeave, store: questTrackerStore, panel: questsPinsPanel, directions: questDirections });
   const activeQuestPin = (): TrackerPin | null => questPinWatch.get();
   // Both map hosts get the player pins plus the quest pin; redrawn when either changes.
   function refreshMapPins(): void {
     // The Nav-to route (the whole remaining route) rides the same list. The realm is not known client-side (null: unfiltered; the server only routes within the player's realm).
     navMapPinsNow = isDreamWeave() && navSession
-      ? navMapPins(navSession.store.state, navStartCell(currentSurfaceCellId, playerInDungeon), null)
+      ? navMapPins(navSession.store.state, navStartCell(currentSurfaceCellId, playerInDungeon), null, !isQuestRoute(navSession.store.state))
       : [];
     const pins = combineMapPins(mapPinSource?.pins ?? [], questMapPinNow, navMapPinsNow);
     gameUI.setMapPins(pins);
@@ -10054,6 +10090,10 @@ async function main() {
       hudContainer: gameUI['hudContainer'],
       send: (bytes) => { aceConnection.sendMessage(bytes, GameMessageGroup.UIQueue); },
       log: (text) => console.warn(`[AC] ${text}`),
+      // The one-shot Quests & Pins dock migration flag, per character like the quest UI choices (never in the layout JSON).
+      // It is per BROWSER (localStorage): a new browser or cleared site data re-runs the migration once.
+      qpDockMigrated: () => { try { return pageStorage('local').getItem(`dw-qp-dock-migrated:${pinsPanelScope}`) === '1'; } catch { return false; } },
+      markQpDockMigrated: () => { try { pageStorage('local').setItem(`dw-qp-dock-migrated:${pinsPanelScope}`, '1'); } catch { /* storage disabled: once per session */ } },
     });
   }
   aceConnection.on((e) => { if (isDreamWeave() && e.type === 'disconnected') windowSnapWiring?.onConnectionEvent(e as { type: string }); });
@@ -21475,8 +21515,8 @@ async function main() {
   // it against every bindable command); this host is what only main.ts can reach.
   let mouseLookKeyHeld = false;
   const actionHost: ActionHost = {
-    // DreamWeave Quests & Pins: one window for both keybinds (nothing is bound outside the edition); the Quest List has its own.
-    togglePinsPanel: () => { if (isDreamWeave() && pinsSession) questsPinsPanel.toggle(); },
+    // DreamWeave: Ctrl+K toggles Quests & Pins, the Pins keybind the Pins window, the Quest List has its own (nothing is bound outside the edition).
+    togglePinsPanel: () => { if (isDreamWeave() && pinsSession) pinsWindow.toggle(); },
     toggleQuestTracker: () => { if (isDreamWeave()) questsPinsPanel.toggle(); },
     toggleQuestLog: () => { if (isDreamWeave()) questLogPanel.toggle(); },
     pinSelectedTarget: () => {
@@ -22045,6 +22085,8 @@ async function main() {
   // DreamWeave world pins (dreamweave/pins): light beams over the player's pins, updated every frame (a beam's width and a far
   // beam's place follow the camera) under the quest markers' gate. Hidden while the viewer is indoors; no pins draws nothing.
   const pinBeams = new PinBeamOverlay(sceneManager.scene);
+  // The quest pin's screen-space direction marker (shows through walls; Options > UI Options toggle).
+  const questDirMarker = new QuestDirectionMarker(document, (el) => gameUI.mountHudOverlay(el));
   {
     // Compile the additive beam and mapped sprite programs with the other warmed ones, not mid-frame at the first pin.
     if (isDreamWeave()) {
@@ -22068,8 +22110,9 @@ async function main() {
     const playerPinsOn = gate.playerPins;
     const questPin = gate.questPin ? activeQuestPin() : null;
     const navStore = gate.questPin ? navSession?.store : undefined;
+    // The overlay itself draws nothing for a quest route (Directions): the gold quest pin carries it (navWaypoint.ts grayWaypoint).
     const navOn = !!navStore && navStore.state.kind === 'route';
-    if (!serverObjectManager || (!playerPinsOn && !questPin && !navOn)) { pinBeams.clear(); navBeam.clear(); return; }
+    if (!serverObjectManager || (!playerPinsOn && !questPin && !navOn)) { pinBeams.clear(); navBeam.clear(); questDirMarker.hide(); return; }
     const selfMesh = serverObjectManager.getObject(aceCharGuid ?? myPlayerGuid ?? 0)?.mesh;
     if (selfMesh) {
       selfMesh.getWorldPosition(pinViewerTmp);
@@ -22079,6 +22122,7 @@ async function main() {
     pinBeams.update(playerPinsOn && store ? store.entries() : NO_PIN_ENTRIES, pinViewer, indoors, sceneManager.camera);
     const viewerCell = (playerInDungeon ? dungeonLandblockId : currentSurfaceCellId) >>> 0;
     pinBeams.updateQuest(questPin, pinViewer, indoors, viewerCell, sceneManager.camera);
+    questDirectionTarget(questDirMarker, true, readQuestDirectionEnabled(), questPin, pinViewer, playerInDungeon, viewerCell);
     if (navOn) {
       navBeam.update(
         navStore!.state, pinViewer, indoors, viewerCell, null, sceneManager.camera,
@@ -23340,6 +23384,7 @@ async function main() {
           const qLbMoved = qPin !== null && qPin.mode === 'indoor' && (qViewerCell >>> 16) !== questMapLb;
           if (questPinWatch.version !== questMapSig || qLbMoved) { questMapSig = questPinWatch.version; questMapLb = qViewerCell >>> 16; questMapPinNow = questMapPin(qPin, qViewerCell); refreshMapPins(); }
           questsPinsPanel.update(qNow, qRev, pinsSession?.store.version ?? 0, questsPinsBuild);
+          pinsWindow.update(qNow, qRev, pinsSession?.store.version ?? 0, questsPinsBuild);
           questLogPanel.update(qNow, qRev, () => buildLogView(questTrackerStore.log, Date.now(), questTrackerStore.tracker ? (questTrackerStore.tracker.quest.hasQuest ? questTrackerStore.tracker.quest.questId : '') : undefined), questTrackerStore.disabled, questListSource, questTrackerStore.listStalled);
         }
         if (squareViewRadius !== null) {
@@ -23472,6 +23517,8 @@ async function main() {
       gameUI.setFramerateText(framerateMeter.text(degradeLod.bias));
     }
     updateVividTargetIndicator();
+    // After the camera update and the render, so the marker does not trail the canvas by a frame.
+    questDirectionPlace(questDirMarker, sceneManager.camera, gameUI.hudViewWidth, gameUI.hudViewHeight);
   }
 
   // DreamWeave perf W0 (dreamweave/perf/WarmCensus.ts): debug-only, off unless ?warmcensus=1. Before the first frame so no compile is missed.
