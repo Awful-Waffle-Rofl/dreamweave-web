@@ -7,10 +7,9 @@
  * `tsx services/ws-tcp-bridge/src/bridge.ts 9399 192.168.1.50 9000` started for the capture. The alt PC itself was not contacted.
  */
 import { spawn } from 'node:child_process';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   ALT_PROBE_ARGS, DEFAULT_GPU_BUSY_MAX_PCT, gpuBusyMaxPctFrom, gpuBusyReason, parseAltProbe, parseGpuUtil, parseNetstatListeners, perfHostFrom, perfHostProblem,
@@ -26,7 +25,7 @@ import { CrowdTargetError, __setCrowdUpstreamOptsForTests, assertLocalCrowdPage,
 import type { PerfPage } from '../tools/lib/perf-scenario.ts';
 import { resolveBridgeConfig } from '../services/ws-tcp-bridge/src/bridgeUtil';
 import {
-  EXIT_NO_CDP, EXIT_PORT_BUSY, EXIT_START_FAILED, EXIT_UP, EXIT_USAGE, browserPidFrom, commandLineMismatch, edgeArgs, taskkillArgs, main as edgeMain, parseEdgeArgs, profileWinPath, startEdge, stopEdge, type EdgeDeps, type EdgeOptions, type EdgeRecord,
+  EXIT_NO_CDP, EXIT_PORT_BUSY, EXIT_START_FAILED, EXIT_UP, EXIT_USAGE, browserPidFrom, commandLineMismatch, edgeArgs, taskkillArgs, main as edgeMain, parseEdgeArgs, profileWinPath, realEdgeDeps, startEdge, stopEdge, type EdgeDeps, type EdgeOptions, type EdgeRecord,
 } from '../tools/perf-edge.ts';
 
 const FIX = resolve(import.meta.dirname, 'fixtures/perf-lab-altpc');
@@ -857,6 +856,43 @@ describe('the Edge launcher', () => {
     blind.deps.commandLine = async () => { throw new Error('no commandLine'); };
     expect((await stopEdge(9345, 'dw-perf', blind.deps)).code).toBe(EXIT_PORT_BUSY);
     expect(blind.closes + blind.killedWin.length).toBe(0);
+  });
+  it('the REAL launch-record files round-trip a null pid (a slow start) and a numeric one, and a slow-start Edge can then be stopped', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'perf-edge-rec-'));
+    try {
+      const real = realEdgeDeps(dir);
+      expect(real.readRecord(9345), 'no file').toBeNull();
+      real.writeRecord({ ...OWNED_REC, pid: null });
+      expect(real.readRecord(9345)).toEqual({ ...OWNED_REC, pid: null });
+      real.writeRecord(OWNED_REC);
+      expect(real.readRecord(9345)).toEqual(OWNED_REC);
+      expect(readdirSync(dir), 'no temp file left behind').toEqual(['9345.json']);
+      writeFileSync(join(dir, '9346.json'), '{"pid":"x","port":9346,"profileWin":"C:\\T\\dw-perf"}');
+      expect(real.readRecord(9346), 'a non-number, non-null pid is not a record').toBeNull();
+      writeFileSync(join(dir, '9347.json'), 'not json');
+      expect(real.readRecord(9347)).toBeNull();
+      real.removeRecord(9345);
+      expect(real.readRecord(9345)).toBeNull();
+      // the exit-3 flow: the launch wrote pid null (CDP never answered in time), the Edge came up later, and `stop` must end it
+      real.writeRecord({ ...OWNED_REC, pid: null });
+      let alive = true;
+      const f = fakeEdge();
+      f.deps.answers = async () => alive;
+      f.deps.closeBrowser = async () => { f.closes++; alive = false; };
+      f.deps.readRecord = real.readRecord;
+      f.deps.removeRecord = real.removeRecord;
+      const r = await stopEdge(9345, 'dw-perf', f.deps);
+      expect(r.code).toBe(EXIT_UP);
+      expect(f.closes).toBe(1);
+      expect(real.readRecord(9345), 'the record is removed after a stop').toBeNull();
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+  it('the real captured SystemInfo.getInfo command line (quoted user-data-dir) passes the ownership check for its own port and profile only', () => {
+    const cl = (fxJson('cdp-system-info.json') as { result: { commandLine: string } }).result.commandLine;
+    const profile = 'C:\\Users\\danie\\AppData\\Local\\Temp\\dw-altpc-fx';
+    expect(commandLineMismatch(cl, 9382, profile)).toBeNull();
+    expect(commandLineMismatch(cl, 9345, profile)).toMatch(/no --remote-debugging-port=9345/);
+    expect(commandLineMismatch(cl, 9382, 'C:\\Users\\danie\\AppData\\Local\\Temp\\dw-perf')).toMatch(/--user-data-dir is/);
   });
   it('F2: the force-kill is for the one verified pid only: never taskkill /T', () => {
     expect(taskkillArgs(33444)).toEqual(['/PID', '33444', '/F']);

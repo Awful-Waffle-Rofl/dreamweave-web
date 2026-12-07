@@ -37,7 +37,6 @@ export const DEFAULT_EDGE_PROFILE = 'dw-perf';
 export const DEFAULT_WINDOW = '1280,800';
 /** Where `start` leaves its launch record for each port (the lab's own folder, outside git). */
 export const EDGE_RECORD_DIR = join(homedir(), 'perf-lab', 'edge');
-const recordPath = (port: number): string => join(EDGE_RECORD_DIR, `${port}.json`);
 export const EXIT_UP = 0, EXIT_NO_CDP = 3, EXIT_PORT_BUSY = 10, EXIT_USAGE = 64, EXIT_START_FAILED = 2;
 
 /** How long each machine waits for CDP to answer, seconds: the alt PC's cold start is slow. */
@@ -214,7 +213,9 @@ export async function stopEdge(port: number, profile: string, d: EdgeDeps): Prom
 export function taskkillArgs(pid: number): string[] { return ['/PID', String(pid), '/F']; }
 
 /** The real machine: a detached launcher, fetch for CDP, cmd.exe for TEMP. */
-export function realEdgeDeps(): EdgeDeps {
+/** `recordDir`: where the launch records live (a test passes a temp folder). */
+export function realEdgeDeps(recordDir: string = EDGE_RECORD_DIR): EdgeDeps {
+  const recordPath = (port: number): string => join(recordDir, `${port}.json`);
   return {
     launch(exe, args) {
       const c: ChildProcess = spawn(exe, args, { detached: true, stdio: 'ignore' });
@@ -236,11 +237,11 @@ export function realEdgeDeps(): EdgeDeps {
     readRecord(port) {
       try {
         const r = JSON.parse(readFileSync(recordPath(port), 'utf8')) as Partial<EdgeRecord>;
-        return typeof r.pid === 'number' && typeof r.port === 'number' && typeof r.profileWin === 'string' ? { pid: r.pid, port: r.port, profileWin: r.profileWin, launcherPid: r.launcherPid ?? null, startedAt: String(r.startedAt ?? '') } : null;
+        return (r.pid === null || typeof r.pid === 'number') && typeof r.port === 'number' && typeof r.profileWin === 'string' ? { pid: r.pid, port: r.port, profileWin: r.profileWin, launcherPid: r.launcherPid ?? null, startedAt: String(r.startedAt ?? '') } : null;
       } catch { return null; }
     },
     writeRecord(rec) {
-      mkdirSync(EDGE_RECORD_DIR, { recursive: true });
+      mkdirSync(recordDir, { recursive: true });
       const tmp = `${recordPath(rec.port)}.${process.pid}.tmp`;
       writeFileSync(tmp, JSON.stringify(rec));
       renameSync(tmp, recordPath(rec.port));
