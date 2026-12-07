@@ -17,12 +17,15 @@ import {
   type DoorwayCullBlock, type DoorwayFloodMode, type RunDoorwayCullInputs,
 } from '../packages/renderer/src/dreamweave/world/doorwayRectCull.js';
 import { perfSwitchOn } from '../packages/renderer/src/dreamweave/perf/perfSwitch.js';
-import { portalPunchMarkMaterial, setCellStencilClip } from '../packages/renderer/src/world/PortalPunch.js';
+import { createPortalPunch, portalPunchMarkMaterial, setCellStencilClip } from '../packages/renderer/src/world/PortalPunch.js';
 import { syncFurnitureClip } from '../packages/renderer/src/dreamweave/world/furnitureClip.js';
 import { syncObjectClip } from '../packages/renderer/src/dreamweave/world/objectClip.js';
 import { cullHiddenCasters, sunShadowsLive } from '../packages/renderer/src/dreamweave/gfx/shadows/live.js';
 import { cellPortalGraph, type CellPortalData, type CellPortalView } from '../packages/renderer/src/scene/IndoorView.js';
 import { createStubRenderer } from './_harness/stubGl.js';
+import { FakeQueryGL } from './_harness/fakeQueryGl.js';
+import { DoorwayQueries } from '../packages/renderer/src/dreamweave/world/doorwayQuery.js';
+import { roomRectsFor, type FloodRect } from '../packages/renderer/src/dreamweave/world/doorwayFlood.js';
 
 const LB = 0xa9b4;
 const OX = 0xa9 * 192, OY = 0xb4 * 192;
@@ -259,6 +262,7 @@ describe('planes stage: random worlds', () => {
       expect(on.size - off.size, `seed ${seed}`).toBe(w.cull.stats.planesCulled);
       expect(countHidden(w) - offCount).toBe(w.cull.stats.planesCulled);
       expect(w.cull.stats.planesBehindResolved).toBeLessThanOrEqual(w.cull.stats.planesCulled);
+      expect(w.cull.stats.planesOpenings, `seed ${seed}: the planes openings and the union rectangles are built in lock-step`).toBe(w.cull.stats.rects);
       extra += w.cull.stats.planesCulled; behind += w.cull.stats.planesBehindResolved; base += off.size;
       w.cull.afterRender();
       syncObjectClip(false, [], new Map(), []);
@@ -478,6 +482,223 @@ describe('planes stage with the flood: per-room views and gate scope', () => {
     w.cull.update(w.reg, cam());
     expect(over.visible).toBe(true);
     expect(w.cull.stats.planesCulled).toBe(0);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Rich random worlds: the doorway flood's rooms (rect openings of their own), a camera that is moved and rotated (yaw, pitch, roll), and walls, furniture and parts with
+// non-identity matrices (rotation and scale). Soundness is judged on the STAGE-2 hides only (planes on minus planes off), with an oracle that is independent of the cull.
+
+interface MeshInfo { cell: number; scope: boolean | 'gate' }
+interface Rich { w: World; tris: number[][]; camera: THREE.PerspectiveCamera; info: Map<THREE.Mesh, MeshInfo> }
+
+function richWorld(seed: number, floodMode: DoorwayFloodMode): Rich {
+  const r = rng(seed);
+  const camera = new THREE.PerspectiveCamera(90, 1, 0.1, 1000);
+  camera.position.set((r() - 0.5) * 4, (r() - 0.5) * 2, r() * 3);
+  camera.lookAt((r() - 0.5) * 3, (r() - 0.5) * 2, -10);
+  camera.rotateZ((r() - 0.5) * 0.6);
+  camera.updateMatrixWorld(true);
+  const tris: number[][] = [];
+  const punches: THREE.Group[] = [];
+  const nGates = 1 + Math.floor(r() * 3);
+  for (let g = 0; g < nGates; g++) {
+    const cx = (r() - 0.5) * 2, cy = (r() - 0.5) * 3, sx = 0.2 + r() * 0.6, sy = 0.2 + r() * 0.8;
+    const mine = [[cx - sx, cy - sy, -10, cx + sx, cy - sy, -10, cx - sx, cy + sy, -10]];
+    if (r() < 0.5) mine.push([cx + sx, cy - sy, -10, cx + sx, cy + sy, -10, cx - sx, cy + sy, -10]);
+    tris.push(...mine);
+    punches.push(punch(mine));
+  }
+  const place = (): { x: number; y: number; z: number } => {
+    const k = r();
+    if (k < 0.5) { const d = 4 + r() * 18; return { x: (r() - 0.5) * 1.2 * d, y: (r() - 0.5) * 1.0 * d, z: -d }; }
+    if (k < 0.8) return { x: (r() - 0.5) * 30, y: (r() - 0.5) * 20, z: -2 - r() * 20 };
+    return { x: camera.position.x + (r() - 0.5) * 12, y: camera.position.y + (r() - 0.5) * 8, z: camera.position.z + (r() - 0.5) * 8 }; // around, beside and behind the eye
+  };
+  const spin = (m: THREE.Object3D): void => { m.rotation.set((r() - 0.5) * 1.5, (r() - 0.5) * 3.1, (r() - 0.5) * 1.5); m.scale.set(0.5 + r() * 1.5, 0.5 + r() * 1.5, 0.5 + r() * 1.5); };
+  const info = new Map<THREE.Mesh, MeshInfo>();
+  const defs = [0, 1, 2].map((ci) => {
+    const walls: THREE.Mesh[] = [], furniture: THREE.Mesh[] = [], parts: THREE.Mesh[] = [];
+    for (let i = 0; i < 5; i++) {
+      const p = place(), sx = 0.3 + r() * 2.5, sy = 0.3 + r() * 2.5, sz = 0.1 + r() * (r() < 0.2 ? 10 : 1);
+      const wall = new THREE.Mesh(new THREE.BoxGeometry(sx * 2, sy * 2, sz * 2), [new THREE.MeshLambertMaterial()]);
+      wall.userData.cellGeometry = true;
+      wall.position.set(p.x, p.y, p.z); spin(wall);
+      walls.push(wall); info.set(wall, { cell: 0x100 + ci, scope: false });
+    }
+    for (let i = 0; i < 5; i++) { const p = place(), m = sphereMesh(p.x, p.y, p.z, 0.1 + r() * (r() < 0.2 ? 5 : 1)); spin(m); furniture.push(m); info.set(m, { cell: 0x100 + ci, scope: true }); }
+    for (let i = 0; i < 4; i++) { const p = place(), m = sphereMesh(p.x, p.y, p.z, 0.1 + r() * (r() < 0.2 ? 5 : 1)); spin(m); parts.push(m); info.set(m, { cell: 0x100 + ci, scope: 'gate' }); }
+    return { walls, furniture, parts };
+  });
+  return { w: floodWorld(defs, punches, floodMode), tris, camera, info };
+}
+
+const indices = (w: World, s: Set<THREE.Mesh>): number[] => w.all.flatMap((m, i) => (s.has(m) ? [i] : []));
+
+describe('planes stage: rich random worlds (flood rooms, a rotated camera, transformed meshes)', () => {
+  const RICH = Array.from({ length: 45 }, (_, i) => ({ seed: 5000 + i * 13, flood: (i % 3 === 2 ? 'dry' : 'on') as DoorwayFloodMode }));
+
+  it('every opening is counted: planesOpenings equals the union rectangles with the stage on or dry, and is 0 with it off', () => {
+    for (const { seed, flood } of RICH) {
+      for (const mode of ['off', 'dry', 'on'] as const) {
+        const { w, camera } = richWorld(seed, flood);
+        w.cull.planesMode = mode;
+        w.cull.update(w.reg, camera);
+        expect(w.cull.stats.rects, `seed ${seed} ${mode}`).toBeGreaterThan(0);
+        expect(w.cull.stats.planesOpenings, `seed ${seed} ${mode}`).toBe(mode === 'off' ? 0 : w.cull.stats.rects);
+        w.cull.afterRender();
+        syncObjectClip(false, [], new Map(), []);
+      }
+    }
+  });
+
+  it('sound, isolated: a ray from the eye through a punch pixel meets the bound of no mesh the planes stage hid beyond stage 1 (or only where the room rectangles exclude that pixel), and it hides behind-the-eye meshes', () => {
+    const ray = new THREE.Ray(), inv = new THREE.Matrix4(), local = new THREE.Ray(), q = new THREE.Vector3(), eye = new THREE.Vector3(), box = new THREE.Box3(), sph = new THREE.Sphere();
+    const rects: FloodRect[] = [];
+    let extra = 0, behindStat = 0, behindIndep = 0, rays = 0, roomJustified = 0, roomAnswered = 0, floodRooms = 0, hitChecks = 0;
+    for (const { seed, flood } of RICH) {
+      const r = rng(seed ^ 0x2545f491);
+      const { w, tris, camera, info } = richWorld(seed, flood);
+      w.cull.update(w.reg, camera);
+      const off = hiddenSet(w);
+      w.cull.afterRender();
+      w.cull.planesMode = 'on';
+      w.cull.update(w.reg, camera);
+      floodRooms += w.cull.stats.floodRooms;
+      for (const m of off) expect(hiddenSet(w).has(m), `seed ${seed}: stage 1 hid a mesh stage 2 left drawn`).toBe(true);
+      const extras = [...hiddenSet(w)].filter((m) => !off.has(m));
+      expect(extras.length, `seed ${seed}`).toBe(w.cull.stats.planesCulled);
+      extra += extras.length; behindStat += w.cull.stats.planesBehindResolved;
+      const res = flood === 'on' ? w.cull.flood.result(LB) : undefined;
+      camera.getWorldPosition(eye);
+      const view = camera.matrixWorldInverse;
+      for (const m of extras) {
+        if (m.userData.cellGeometry) {
+          m.geometry.computeBoundingBox(); box.copy(m.geometry.boundingBox!);
+          const zs: number[] = [];
+          for (const x of [box.min.x, box.max.x]) for (const y of [box.min.y, box.max.y]) for (const z of [box.min.z, box.max.z]) zs.push(new THREE.Vector3(x, y, z).applyMatrix4(m.matrixWorld).applyMatrix4(view).z);
+          if (zs.some((z) => z >= 0)) behindIndep++;
+        } else {
+          m.geometry.computeBoundingSphere(); sph.copy(m.geometry.boundingSphere!).applyMatrix4(m.matrixWorld).applyMatrix4(view);
+          if (sph.center.z + sph.radius >= 0) behindIndep++;
+        }
+      }
+      const bounds = extras.map((m) => {
+        if (m.userData.cellGeometry) { m.geometry.computeBoundingBox(); return { m, box: m.geometry.boundingBox!.clone(), inv: new THREE.Matrix4().copy(m.matrixWorld).invert() }; }
+        m.geometry.computeBoundingSphere();
+        return { m, sphere: m.geometry.boundingSphere!.clone().applyMatrix4(m.matrixWorld) };
+      });
+      for (const t of tris) {
+        for (let i = 0; i < 400; i++) {
+          let a = r(), b = r();
+          if (a + b > 1) { a = 1 - a; b = 1 - b; }
+          const p = new THREE.Vector3(t[0] + a * (t[3] - t[0]) + b * (t[6] - t[0]), t[1] + a * (t[4] - t[1]) + b * (t[7] - t[1]), t[2] + a * (t[5] - t[2]) + b * (t[8] - t[2]));
+          q.copy(p).project(camera);
+          ray.origin.copy(eye); ray.direction.copy(p).sub(eye).normalize();
+          rays++;
+          for (const bd of bounds) {
+            let hit: boolean;
+            if (bd.box) { inv.copy(bd.inv); local.copy(ray).applyMatrix4(inv); hit = local.intersectsBox(bd.box); } else hit = ray.intersectsSphere(bd.sphere!);
+            hitChecks++;
+            if (!hit) continue;
+            const mi = info.get(bd.m)!;
+            const list = res ? roomRectsFor(res, mi.cell, mi.scope, rects) : null;
+            if (list === null) throw new Error(`seed ${seed}: a ray through a punch pixel meets the bound of the hidden mesh ${bd.m.id} (no room answer)`);
+            roomAnswered++;
+            if (list.some((u) => q.x >= u.x0 && q.x <= u.x1 && q.y >= u.y0 && q.y <= u.y1)) throw new Error(`seed ${seed}: a ray through a punch pixel inside a room rectangle meets the bound of the hidden mesh ${bd.m.id}`);
+            roomJustified++;
+          }
+        }
+      }
+      w.cull.afterRender();
+      syncObjectClip(false, [], new Map(), []);
+    }
+    // Not vacuous: stage 2 hides a good deal beyond stage 1, some of it at or behind the eye (independently counted from the camera space bound), the flood ran, and the room
+    // rectangles were the sole justification of some hits (the room openings are exercised by the random worlds, not only by the fixtures).
+    expect(rays).toBeGreaterThan(20000);
+    expect(hitChecks).toBeGreaterThan(50000);
+    expect(extra).toBeGreaterThan(40);
+    expect(behindIndep).toBeGreaterThan(5);
+    expect(behindStat).toBeGreaterThanOrEqual(behindIndep);
+    expect(floodRooms).toBeGreaterThan(30);
+    expect(roomAnswered).toBeGreaterThan(0);
+    expect(roomJustified).toBe(roomAnswered);
+  });
+
+  it('dry equals live with a dry flood: a dry planes stage under a dry flood hides what stage 1 hides, and tags exactly what the flood-on, planes-on cull hides beyond that', () => {
+    let tagged = 0, seeds = 0;
+    for (const { seed } of RICH) {
+      const dryW = richWorld(seed, 'dry');
+      dryW.w.cull.planesMode = 'dry';
+      dryW.w.cull.update(dryW.w.reg, dryW.camera);
+      const hiddenDry = indices(dryW.w, hiddenSet(dryW.w)), tags = indices(dryW.w, taggedSet(dryW.w));
+      const stage1 = richWorld(seed, 'dry');
+      stage1.w.cull.update(stage1.w.reg, stage1.camera);
+      expect(hiddenDry, `seed ${seed}: dry hid something stage 1 did not`).toEqual(indices(stage1.w, hiddenSet(stage1.w)));
+      const live = richWorld(seed, 'on');
+      live.w.cull.planesMode = 'on';
+      live.w.cull.update(live.w.reg, live.camera);
+      const liveHidden = indices(live.w, hiddenSet(live.w));
+      expect([...new Set([...hiddenDry, ...tags])].sort((a, b) => a - b), `seed ${seed}: hides plus tags are the flood-on, planes-on hides`).toEqual(liveHidden);
+      tagged += tags.length; seeds++;
+      for (const x of [dryW, stage1, live]) { x.w.cull.afterRender(); syncObjectClip(false, [], new Map(), []); }
+    }
+    expect(seeds).toBeGreaterThan(0);
+    expect(tagged).toBeGreaterThan(20);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------------------------------
+// A gate that rule 2 holds dead (its doorway answers zero twice) contributes no rectangle to the union and no triangle to the planes stage. The two builds are in lock-step
+// (planesOpenings equals rects); stage 2's "an empty opening set skips nothing it cannot prove" semantics rely on it.
+
+describe('planes stage: a dead gate adds no opening', () => {
+  const poly = (z: number, x0: number, x1: number): { x: number; y: number; z: number }[] => [{ x: x0, y: z, z: -1 }, { x: x1, y: z, z: -1 }, { x: x1, y: z, z: 1 }, { x: x0, y: z, z: 1 }];
+  function deadRig(): { w: World; wall: THREE.Mesh; camera: THREE.PerspectiveCamera; frame: (answerA: boolean) => void } {
+    const camera = cam();
+    const gl = new FakeQueryGL();
+    const left = createPortalPunch([poly(-10, -3, -1)])!, right = createPortalPunch([poly(-10, 1, 3)])!;
+    left.visible = true; right.visible = true;
+    // A wall left of centre that reaches behind the eye: stage 1 keeps it (a corner is behind the eye), so only stage 2 can hide it. It overlaps the left doorway only.
+    const wall = wallBox(-2.8, -1.2, -0.6, 0.6, -10.2, 1);
+    const w = world([left, right], [{ walls: [wall] }]);
+    w.cull.queries = new DoorwayQueries(gl, () => camera);
+    w.cull.queryMode = 'on';
+    w.cull.planesMode = 'on';
+    const [mark] = left.children as THREE.Mesh[];
+    const hooks = mark as unknown as { onBeforeRender: (...a: unknown[]) => void; onAfterRender: (...a: unknown[]) => void };
+    // Only the left doorway's mark draw runs, so only its query is issued and answered; the right doorway has no answer and counts as open.
+    const frame = (answerA: boolean): void => {
+      w.cull.update(w.reg, camera);
+      if (answerA && mark.visible) { hooks.onBeforeRender({}, {}, camera, {}, {}, {}); hooks.onAfterRender({}, {}, camera, {}, {}, {}); }
+      gl.finishAll(0);
+    };
+    return { w, wall, camera, frame };
+  }
+
+  it('the left doorway live: the wall over it stays and the union and the planes stage hold both doorways\' triangles; once its answers read zero twice the gate is dead, its triangles leave both builds together, and the wall is hidden', () => {
+    const { w, wall, frame } = deadRig();
+    frame(true);
+    expect(wall.visible).toBe(true);
+    expect(w.cull.stats).toMatchObject({ rects: 4, planesOpenings: 4, queryHiddenGates: 0 });
+    w.cull.afterRender();
+    frame(true); w.cull.afterRender();
+    frame(true);
+    expect(w.cull.stats).toMatchObject({ queryHiddenGates: 1, deadGatesActual: 1, rects: 2, planesOpenings: 2 });
+    expect(wall.visible).toBe(false);
+    expect(w.cull.stats.planesCulled).toBe(1);
+    expect(w.cull.stats.planesBehindResolved).toBe(1);
+    w.cull.afterRender();
+  });
+
+  it('a dry rule 2 holds the same gate dead only in the would-configuration: nothing is hidden, the wall is tagged, and the live configuration keeps both doorways\' openings', () => {
+    const { w, wall, frame } = deadRig();
+    w.cull.queryMode = 'dry';
+    for (let i = 0; i < 3; i++) { frame(true); if (i < 2) w.cull.afterRender(); }
+    expect(wall.visible).toBe(true);
+    expect(wall.userData[DOORWAY_WOULD_CULL_KEY]).toBe(true);
+    expect(w.cull.stats).toMatchObject({ rects: 4, planesOpenings: 4, deadGatesWould: 1, deadGatesActual: 0 });
+    w.cull.afterRender();
   });
 });
 

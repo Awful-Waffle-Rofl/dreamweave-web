@@ -204,6 +204,77 @@ describe('doorway-rectangle wall cull: synthetic cases', () => {
     expect(cull.stats.keptBehind).toBe(1);
   });
 
+  it('keep reasons (step 0): each clipped wall the cull keeps is counted under exactly one reason, and the culled ones under none', () => {
+    const far = cell(5, 7, -1, 1, 10); // culled
+    const near = cell(0.5, 3, -1, 1, 10); // overlaps the door
+    const behind = cell(5, 7, -1, 1, 10);
+    const p = behind.wall.geometry.getAttribute('position') as THREE.BufferAttribute;
+    p.setZ(0, 1); p.needsUpdate = true; behind.wall.geometry.boundingBox = null; // a corner behind the eye
+    const fresh = cell(-7, -5, -1, 1, 10);
+    const geo = fresh.wall.geometry.clone();
+    geo.addGroup(0, 6, 0);
+    const unseen = new THREE.Mesh(geo, (fresh.wall.material as THREE.Material[]).map((m) => m.clone()));
+    unseen.userData.cellGeometry = true;
+    fresh.group.add(unseen);
+    fresh.group.updateMatrixWorld(true);
+    fresh.group.remove(fresh.wall); // the drawn wall goes; only the never-drawn one stays in this cell
+    const cull = new DoorwayRectCull();
+    cull.update(block([far.group, near.group, behind.group, fresh.group], [DOOR()]), cam());
+    expect(cull.keep.wall).toMatchObject({ unionOverlap: 1, behindEye: 1, firstDraw: 1, noBound: 0, floodFallback: 0, roomOverlap: 0 });
+    expect(Object.values(cull.keep.wall).reduce((a, b) => a + b, 0) + cull.stats.culled).toBe(cull.stats.clippedMeshes);
+    expect(cull.stats).toMatchObject({ culled: 1, keptOverlap: 1, keptBehind: 1, keptFirstDraw: 1 });
+    // Furniture is never clipped in these fixtures, so it never reaches the keep table.
+    expect(Object.values(cull.keep.furniture).concat(Object.values(cull.keep.part)).every((n) => n === 0)).toBe(true);
+    // The counts are a copy; the next update starts them from zero.
+    cull.keepReasonCounts().wall.unionOverlap = 99;
+    expect(cull.keep.wall.unionOverlap).toBe(1);
+    cull.update(block([far.group], [DOOR()]), cam());
+    expect(Object.values(cull.keep.wall).every((n) => n === 0)).toBe(true);
+  });
+
+  it('keep reasons: the detail log lists each kept mesh once (kind, reason, name, cell key) while it is on, and is empty when it is off', () => {
+    const near = cell(0.5, 3, -1, 1, 10);
+    near.wall.name = 'near_wall';
+    const reg = block([near.group], [DOOR()]);
+    const cull = new DoorwayRectCull();
+    cull.update(reg, cam());
+    expect(cull.keepLog).toEqual([]);
+    cull.keepLogOn = true;
+    cull.update(reg, cam());
+    expect(cull.keepLog).toEqual([{ kind: 'wall', reason: 'unionOverlap', name: 'near_wall', cell: 0xa9b4 * 65536 + 0x100 }]);
+  });
+
+  it('active tells a cull that kept nothing from a cull that is not running (acDebug.doorwayKeepReasons reports it)', () => {
+    const far = cell(5, 7, -1, 1, 10);
+    const reg = block([far.group], [DOOR()]);
+    const cull = new DoorwayRectCull();
+    expect(cull.active).toBe(false);
+    cull.frame(true, reg, cam());
+    expect(cull.active).toBe(true); // it ran, and kept no wall: every keep count is 0 and active is true
+    expect(Object.values(cull.keep.wall).every((n) => n === 0)).toBe(true);
+    cull.frame(false, reg, cam());
+    expect(cull.active).toBe(false); // standing down: the same zeros mean "not running"
+    cull.frame(true, reg, cam());
+    expect(cull.active).toBe(true);
+    cull.release();
+    expect(cull.active).toBe(false);
+    cull.frame(true, reg, cam());
+    cull.frame(false, reg, cam());
+    cull.frame(false, reg, cam()); // already down and nothing to release
+    expect(cull.active).toBe(false);
+    // An unreadable punch releases the frame, and a throwing registry is absorbed.
+    cull.update(block([far.group], [DOOR(), { visible: true }]), cam());
+    expect(cull.stats.unreadablePunch).toBe(true);
+    expect(cull.active).toBe(false);
+    cull.update(reg, cam());
+    expect(cull.active).toBe(true);
+    const bad = { gates: [], get meshes(): Map<number, THREE.Object3D> { throw new Error('broken block'); } };
+    const orig = console.error;
+    console.error = () => {};
+    try { cull.safeFrame(true, new Map([...reg, [2, bad as unknown as DoorwayCullBlock]]), cam()); } finally { console.error = orig; }
+    expect(cull.active).toBe(false);
+  });
+
   it('a hidden punch (closed gate) adds no rectangle; a visible one of any gate (complete or not) does', () => {
     const c = cell(5, 7, -1, 1, 10);
     const over = facing(5, 7, -1, 1, 10, false); // covers the wall, but its gate is closed

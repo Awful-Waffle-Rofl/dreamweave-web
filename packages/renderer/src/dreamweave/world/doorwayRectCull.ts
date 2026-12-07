@@ -401,6 +401,8 @@ export interface DoorwayCullStats {
   planesBehindResolved: number;
   /** The planes stage ran in dry mode this update. */
   planesDry: boolean;
+  /** Punch triangles the planes stage holds as openings (the actual configuration's): equals `rects` while the stage is on or dry, 0 while it is off. */
+  planesOpenings: number;
   /** Visible punches the rules left drawn / gates dead under the rules that are ON (actual) and under those on or dry (would). */
   deadGatesActual: number;
   deadGatesWould: number;
@@ -680,7 +682,7 @@ function punchPasses(punch: object): PunchPasses | null {
 }
 
 export class DoorwayRectCull {
-  readonly stats: DoorwayCullStats = { punches: 0, rects: 0, clippedMeshes: 0, keptBehind: 0, keptOverlap: 0, keptFirstDraw: 0, culled: 0, unreadablePunch: false, furnitureClipped: 0, furnitureCulled: 0, objectPartsClipped: 0, objectPartsCulled: 0, floodCulled: 0, floodGates: 0, floodFallbackGates: 0, floodRooms: 0, floodDry: false, doors: 0, doorsClosed: 0, doorsPaired: 0, doorsSeeThrough: 0, doorBlockedGates: 0, queryGates: 0, queryHiddenGates: 0, queryProxyHiddenGates: 0, erasesHidden: 0, tagged: 0, deadGatesActual: 0, deadGatesWould: 0, furnitureKeptBehind: 0, objectPartsKeptBehind: 0, planesCulled: 0, planesBehindResolved: 0, planesDry: false };
+  readonly stats: DoorwayCullStats = { punches: 0, rects: 0, clippedMeshes: 0, keptBehind: 0, keptOverlap: 0, keptFirstDraw: 0, culled: 0, unreadablePunch: false, furnitureClipped: 0, furnitureCulled: 0, objectPartsClipped: 0, objectPartsCulled: 0, floodCulled: 0, floodGates: 0, floodFallbackGates: 0, floodRooms: 0, floodDry: false, doors: 0, doorsClosed: 0, doorsPaired: 0, doorsSeeThrough: 0, doorBlockedGates: 0, queryGates: 0, queryHiddenGates: 0, queryProxyHiddenGates: 0, erasesHidden: 0, tagged: 0, deadGatesActual: 0, deadGatesWould: 0, furnitureKeptBehind: 0, objectPartsKeptBehind: 0, planesCulled: 0, planesBehindResolved: 0, planesDry: false, planesOpenings: 0 };
   /** Widening of each punch rectangle (NDC); a test may set it to probe the margin. */
   margin = DOORWAY_CULL_MARGIN_NDC;
   /**
@@ -746,6 +748,10 @@ export class DoorwayRectCull {
   private readonly viewProj = new THREE.Matrix4();
   private readonly rect: NdcRect = { x0: 0, y0: 0, x1: 0, y1: 0 };
 
+  /** Whether the latest update ran to the end: false while the cull stands down (released: an indoor frame, a switch off, an unreadable punch, a failed frame), so zero counters then mean "not running", not "nothing kept". */
+  get active(): boolean { return this.ran; }
+  private ran = false;
+
   /** Wall meshes this cull currently hides. */
   get hiddenCount(): number { return this.hidden.length; }
 
@@ -763,6 +769,7 @@ export class DoorwayRectCull {
     // Off, not just reset: while the cull stands down the update counter stops, so a query issued now would read as fresh when the cull comes back (F4).
     this.queries?.setOn(false);
     this.haveCamera = false;
+    this.ran = false;
     this.resetStats();
   }
 
@@ -895,8 +902,9 @@ export class DoorwayRectCull {
 
   /** One frame: re-decide every wall mesh of every registered cell (enabled false = release). */
   frame(enabled: boolean, registry: ReadonlyMap<number, DoorwayCullBlock>, camera: THREE.Camera): void {
-    if (enabled) this.update(registry, camera);
-    else if (this.hidden.length > 0 || this.furnitureHidden.length > 0 || this.erasedHidden.length > 0 || this.stats.culled > 0 || this.haveCamera) this.release();
+    if (enabled) { this.update(registry, camera); return; }
+    if (this.hidden.length > 0 || this.furnitureHidden.length > 0 || this.erasedHidden.length > 0 || this.stats.culled > 0 || this.haveCamera) this.release();
+    else this.ran = false;
   }
 
   /** Whether safeFrame has logged a failure (it logs once per cull). */
@@ -1176,6 +1184,7 @@ export class DoorwayRectCull {
     }
     if (floodActive) { this.flood.endFrame(registry); if (W && W.flood !== this.flood) W.flood.endFrame(registry); }
     st.rects = A.count;
+    st.planesOpenings = A.triIds.length;
     if (st.unreadablePunch) {
       const punches = st.punches;
       this.release();
@@ -1309,6 +1318,7 @@ export class DoorwayRectCull {
     for (const m of this.hidden) if (m.userData[CULLED_KEY] !== epoch) this.restore(m);
     this.nextHidden = this.hidden;
     this.hidden = next;
+    this.ran = true;
   }
 
   private restore(m: THREE.Object3D): void {
@@ -1324,7 +1334,7 @@ export class DoorwayRectCull {
     st.floodCulled = 0; st.floodGates = 0; st.floodFallbackGates = 0; st.floodRooms = 0; st.floodDry = false;
     st.doors = 0; st.doorsClosed = 0; st.doorsPaired = 0; st.doorsSeeThrough = 0; st.doorBlockedGates = 0;
     st.queryGates = 0; st.queryHiddenGates = 0; st.queryProxyHiddenGates = 0; st.erasesHidden = 0; st.tagged = 0; st.deadGatesActual = 0; st.deadGatesWould = 0;
-    st.furnitureKeptBehind = 0; st.objectPartsKeptBehind = 0; st.planesCulled = 0; st.planesBehindResolved = 0; st.planesDry = false;
+    st.furnitureKeptBehind = 0; st.objectPartsKeptBehind = 0; st.planesCulled = 0; st.planesBehindResolved = 0; st.planesDry = false; st.planesOpenings = 0;
     this.keepLog.length = 0;
     for (const kind of ['wall', 'furniture', 'part'] as const) for (const r of KEEP_REASONS) this.keep[kind][r] = 0;
   }
