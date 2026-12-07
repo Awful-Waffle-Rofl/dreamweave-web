@@ -1,0 +1,917 @@
+/**
+ * Visibility sweep: across many camera poses, which draws contribute ZERO pixels to the FINAL image, and why.
+ *
+ * It extends the visibility census (tools/lib/visibility-census-lib.ts, PR #270). The census wraps each draw of the game's own frame in a
+ * gl.ANY_SAMPLES_PASSED query. That count is taken AT DRAW TIME: three sorts opaque draws by material before distance, so an object drawn
+ * before its occluder is counted visible although the occluder later overdraws it, and the census has no depth PRE-PASS (verified by reading
+ * CENSUS_CAPTURE_SRC: one query per renderBufferDirect call, in the frame's own order, with the draw's own depth state). The census's zero set is
+ * therefore a LOWER bound on the zero-pixel draws; this sweep measures against the final depth buffer instead.
+ *
+ * Method, per pose (one main render() of the world scene, repeated into a render target of the same size; the game's own frame is untouched
+ * apart from the time the extra renders take). All renders replay three's own render list through the wrapped renderBufferDirect, so
+ * onBeforeRender, skinning, instancing and the material's program are exactly the frame's:
+ *   N   the old census, kept as a comparison: each draw queried at its place in the frame, real depth state.
+ *   FP  depth PRE-PASS: every opaque depth-writing draw drawn depth-only (colorWrite off, depthWrite on). Stencil-writing draws are replayed as they
+ *       are (colour off) so stencil-clipped draws see the stencil the frame had. Transparent, alpha-blended, alpha-to-coverage and alphaTest draws do
+ *       not write this depth.
+ *   FQ  every draw re-issued inside its own query with depthWrite off: an opaque depth-writer with depthFunc EQUAL (the pre-pass wrote exactly this
+ *       draw's depth, same program, so equal is bit-stable), everything else as-is against the opaque depth. A second query of the same draw with the
+ *       depth test OFF says whether the draw rasterises anything at all (back-facing, degenerate, clipped, all alpha-discarded).
+ *   TP/TQ, BP/BQ  the same pair with only TERRAIN as occluders, then TERRAIN + BUILDING SHELLS (buildings pool, env cells, dungeon cells), the queried
+ *       draws using LEQUAL against a buffer that does not hold themselves.
+ * Reason ladder, first stage at which a draw reads zero (reasonOf): a outside the frustum (CPU), b projected under 1 px (CPU), c rasterises nothing
+ * (query with depth test off), d hidden by terrain only, e hidden by terrain + buildings, f hidden by other objects (the final image). A draw with
+ * samples in the final stage is visible. Draws that are infrastructure (control meshes, portal punch, stencil writers, pure markers) and draws
+ * three issued no call for are counted apart and never as waste.
+ *
+ * What it does NOT say: a draw WITH samples is not proof it changes a colour (a transparent draw may add nothing visible); alphaTest and transparent
+ * draws never occlude in the pre-pass (so a tree cutout hiding a wall is not credited, which can only UNDER-count zeros); pooled and batched
+ * meshes are one draw, so a zero says the whole pool is hidden. Counts, never costs.
+ *
+ * Two halves like the census lib: page-side JavaScript kept as SOURCE STRINGS (so the unit tests evaluate the text the game page runs, against a
+ * real three.js renderer on a stub context with a one-pixel depth model) and Node-side pure analysis.
+ */
+import { SUBSYSTEM_SRC } from './visibility-census-lib.ts';
+export { SUBSYSTEM_SRC };
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+// Reason ladder
+
+/** Reason codes of one draw in the final image. */
+export const REASON = {
+  visible: 0, frustum: 1, subpixel: 2, noRaster: 3, terrain: 4, buildings: 5, objects: 6, infra: 7, noDraw: 8,
+} as const;
+export type ReasonName = keyof typeof REASON;
+export const REASON_NAMES: readonly ReasonName[] = ['visible', 'frustum', 'subpixel', 'noRaster', 'terrain', 'buildings', 'objects', 'infra', 'noDraw'];
+/** The buckets that are WASTE: a draw submitted that reads zero in the final image, with the stage that first says so. */
+export const WASTE_CODES: readonly number[] = [1, 2, 3, 4, 5, 6];
+export const REASON_LABEL: Record<ReasonName, string> = {
+  visible: 'visible (samples in the final image)',
+  frustum: 'a. outside the frustum (CPU test; submitted anyway)',
+  subpixel: 'b. projected under 1 px (CPU test)',
+  noRaster: 'c. rasterises nothing (back-facing, degenerate, clipped, all discarded)',
+  terrain: 'd. hidden by terrain only',
+  buildings: 'e. hidden by terrain + buildings',
+  objects: 'f. hidden by other objects (the full scene)',
+  infra: 'infrastructure (controls, portal punch, stencil writers, markers)',
+  noDraw: 'no draw call issued (empty geometry or range)',
+};
+
+/**
+ * `function reasonOf(i)` -> reason code. `i`: { infra, noDraw, f (final-stage samples 0|1), outside, sub1 (CPU booleans), c (rasterises: samples with the depth test
+ * off, 0|1|-2), t, b (terrain-only and terrain+buildings stage samples 0|1|-2 for not applicable) }. Page-side source: no `${`, no backticks.
+ */
+export const REASON_SRC = String.raw`function reasonOf(i) {
+  if (i.infra) return 7;
+  if (i.noDraw) return 8;
+  if (i.f === 1) return 0;
+  if (i.outside) return 1;
+  if (i.sub1) return 2;
+  if (i.c === 0) return 3;
+  if (i.t === 0) return 4;
+  if (i.b === 0) return 5;
+  return 6;
+}`;
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+// Page side
+
+/** Draw-row flag bits (SweepRow[3]). */
+export const FLAG = { stencilW: 1, transparent: 2, alphaTest: 4, elig: 8, tagged: 16, casterKept: 32, inconsistent: 64, control: 128 } as const;
+
+/**
+ * `async function sweepInstall(renderer, worldScene, nextFrame, subsystemSrc, reasonSrc, options, deps)` -> the session API:
+ *   capture(tag)      arm, wait for the world's main render, run the staged census on it, answer the SweepCapture
+ *   candidates(spec)  walkable position candidates (town: terrain slope + collision; dungeon: cell floors)
+ *   dispose()         put renderBufferDirect and render back, delete the queries
+ * options: { naive: true, shadowFrames: 4, pixel: true, poseSeq: 0 }. deps.RenderTarget: the WebGLRenderTarget class (default: the constructor of the game's own scene target).
+ * Page-side source: no imports, no TypeScript, no backticks, no `${`.
+ */
+export const SWEEP_PAGE_SRC = String.raw`async function sweepInstall(renderer, worldScene, nextFrame, subsystemSrc, reasonSrc, options, deps) {
+  const o = Object.assign({ naive: true, shadowFrames: 4, pixel: true }, options || {});
+  const subsystemOf = (new Function('return (' + subsystemSrc + ')'))();
+  const reasonOf = (new Function('return (' + reasonSrc + ')'))();
+  const gl = renderer.getContext();
+  if (!gl || typeof gl.createQuery !== 'function' || typeof gl.beginQuery !== 'function') throw new Error('NO_QUERIES: the renderer has no WebGL2 query support');
+  const ANY = gl.ANY_SAMPLES_PASSED;
+  const RESULT = gl.QUERY_RESULT;
+  const EQUAL = 4, LEQUAL = 3, STENCIL_KEEP = 7680;
+  const TERRAIN = { 'terrain-base': 1, 'terrain-overlay': 1 };
+  const BUILDING = { buildings: 1, 'env-cell': 1, dungeon: 1 };
+  const NOT_VISUAL = { 'terrain-base': 1, 'terrain-overlay': 1, sky: 1, horizon: 1, water: 1, particles: 1, nametags: 1, 'nav-lines': 1, 'portal-punch': 1, control: 1 };
+  const objIndex = new Map();
+  const objects = [];
+  const matIndex = new Map();
+  const mats = [];
+  const subIndex = new Map();
+  const subs = [];
+  let objEmitted = 0;
+  let matEmitted = 0;
+  const freeQ = [];
+  const allQ = new Set();
+  const own = Object.prototype.hasOwnProperty.call(renderer, 'renderBufferDirect');
+  const orig = renderer.renderBufferDirect;
+  const ownRender = Object.prototype.hasOwnProperty.call(renderer, 'render');
+  const origRender = renderer.render;
+  const S = { mode: 'off', armed: false, mainRenders: 0, window: false, inExtras: false, rounds: [], seq: [], idx: 0, mismatch: 0, shadow: new Map(), shadowDraws: 0, realMain: 0, hide: null, hideDraws: 0, rt: null, pending: [], errors: [], done: false, disposed: false, poseSeq: 0 };
+  const err = (e) => { S.errors.push(String(e && e.message ? e.message : e).slice(0, 200)); };
+  const r1 = (v) => Math.round(v * 10) / 10;
+  const nameChain = (n0) => { const out = []; for (let n = n0; n && out.length < 4; n = n.parent) if (n.name) out.push(String(n.name).slice(0, 80)); return out; };
+  const cellOf = (n0) => {
+    for (let n = n0; n; n = n.parent) { const u = n.userData; if (u && u.envCellId !== undefined) return [u.envCellId >>> 0, 'e']; }
+    for (let n = n0; n; n = n.parent) { const u = n.userData; if (u && u.objCellId !== undefined) return [u.objCellId >>> 0, 'o']; }
+    return [0, ''];
+  };
+  const drawPosOf = (ob) => {
+    const e = ob.matrixWorld && ob.matrixWorld.elements;
+    const g = ob.geometry;
+    if (!e) return [0, 0, 0];
+    const c = g && g.boundingSphere ? g.boundingSphere.center : null;
+    if (!c) return [r1(e[12]), r1(e[13]), r1(e[14])];
+    return [r1(e[0] * c.x + e[4] * c.y + e[8] * c.z + e[12]), r1(e[1] * c.x + e[5] * c.y + e[9] * c.z + e[13]), r1(e[2] * c.x + e[6] * c.y + e[10] * c.z + e[14])];
+  };
+  const kindOf = (ob) => (ob.isBatchedMesh ? 'batched' : ob.isInstancedMesh ? 'instanced' : ob.isSkinnedMesh ? 'skinned' : 'mesh');
+  const objIdOf = (ob) => {
+    let oi = objIndex.get(ob);
+    if (oi !== undefined) return oi;
+    oi = objects.length; objIndex.set(ob, oi);
+    const cell = cellOf(ob);
+    const s = ob.userData && ob.userData.vcControl ? 'control' : subsystemOf(ob);
+    let si = subIndex.get(s);
+    if (si === undefined) { si = subs.length; subIndex.set(s, si); subs.push(s); }
+    objects.push({ n: String(ob.name || '').slice(0, 80), p: nameChain(ob), c: cell[0], ck: cell[1], k: kindOf(ob), i: ob.count !== undefined ? ob.count : 1, s: si, pos: drawPosOf(ob) });
+    return oi;
+  };
+  const stencilWriter = (m) => m.stencilWrite === true && m.stencilWriteMask !== 0 && (m.stencilFail !== STENCIL_KEEP || m.stencilZFail !== STENCIL_KEEP || m.stencilZPass !== STENCIL_KEEP);
+  const matIdOf = (m) => {
+    let mi = matIndex.get(m);
+    if (mi !== undefined) return mi;
+    mi = mats.length; matIndex.set(m, mi); mats.push(m);
+    return mi;
+  };
+  const wouldCull = (ob) => {
+    let tagged = 0, kept = 0;
+    for (let n = ob; n; n = n.parent) { const u = n.userData; if (!u) continue; if (u.dwWouldCull === true) tagged = 1; if (u.dwWouldCullCasterKept === true) kept = 1; }
+    return tagged ? 1 + kept : 0;
+  };
+  const chainVisible = (ob) => { for (let n = ob; n; n = n.parent) if (n.visible === false) return false; return true; };
+
+  // ---- the CPU stages: frustum and projected size
+  const planesOf = (camera) => {
+    const v = camera.matrixWorldInverse.elements;
+    const p = camera.projectionMatrix.elements;
+    const m = new Array(16);
+    for (let c = 0; c < 4; c++) for (let r = 0; r < 4; r++) { let sum = 0; for (let k = 0; k < 4; k++) sum += p[k * 4 + r] * v[c * 4 + k]; m[c * 4 + r] = sum; }
+    const row = (r) => [m[r], m[4 + r], m[8 + r], m[12 + r]];
+    const r0 = row(0), r1b = row(1), r2 = row(2), r3 = row(3);
+    const mk = (a, sign, b) => { const q = [a[0] + sign * b[0], a[1] + sign * b[1], a[2] + sign * b[2], a[3] + sign * b[3]]; const l = Math.hypot(q[0], q[1], q[2]) || 1; return [q[0] / l, q[1] / l, q[2] / l, q[3] / l]; };
+    return [mk(r3, 1, r0), mk(r3, -1, r0), mk(r3, 1, r1b), mk(r3, -1, r1b), mk(r3, 1, r2), mk(r3, -1, r2)];
+  };
+  /** The bounding sphere of an object in world space, or null when it has none computed (a pool whose instance bounds were never built). */
+  const sphereOf = (ob) => {
+    const e = ob.matrixWorld && ob.matrixWorld.elements;
+    if (!e) return null;
+    let sph = ob.boundingSphere || null;
+    if (!sph && !ob.isInstancedMesh && !ob.isBatchedMesh && ob.geometry) {
+      if (!ob.geometry.boundingSphere && typeof ob.geometry.computeBoundingSphere === 'function') ob.geometry.computeBoundingSphere();
+      sph = ob.geometry.boundingSphere || null;
+    }
+    if (!sph) return null;
+    const c = sph.center;
+    const sc = Math.max(Math.hypot(e[0], e[1], e[2]), Math.hypot(e[4], e[5], e[6]), Math.hypot(e[8], e[9], e[10]));
+    return { x: e[0] * c.x + e[4] * c.y + e[8] * c.z + e[12], y: e[1] * c.x + e[5] * c.y + e[9] * c.z + e[13], z: e[2] * c.x + e[6] * c.y + e[10] * c.z + e[14], r: sph.radius * sc };
+  };
+  const cpuOf = (ob, planes, camera, heightPx) => {
+    const s = sphereOf(ob);
+    if (!s) return { outside: false, sub1: false, rad: -1 };
+    let outside = false;
+    for (let i = 0; i < 6; i++) if (planes[i][0] * s.x + planes[i][1] * s.y + planes[i][2] * s.z + planes[i][3] < -s.r) { outside = true; break; }
+    const v = camera.matrixWorldInverse.elements;
+    const depth = -(v[2] * s.x + v[6] * s.y + v[10] * s.z + v[14]);
+    const p5 = camera.projectionMatrix.elements[5];
+    const rad = depth > 1e-6 && camera.isPerspectiveCamera !== false ? (s.r / depth) * p5 * (heightPx / 2) : (camera.projectionMatrix.elements[5] * s.r * heightPx / 2);
+    return { outside: outside, sub1: !outside && rad * 2 < 1, rad: rad };
+  };
+
+  // ---- controls: meshes with a known answer in every stage
+  let controls = [];
+  const makeControls = () => {
+    if (controls.length) return;
+    let plainMesh = null; let bgeo = null; let basicMat = null;
+    worldScene.traverse((ob) => {
+      if (!plainMesh && ob.type === 'Mesh') plainMesh = ob;
+      if (!bgeo && ob.geometry && ob.geometry.type === 'BufferGeometry' && ob.geometry.attributes && ob.geometry.attributes.position) bgeo = ob.geometry;
+      if (!basicMat && ob.material && !Array.isArray(ob.material) && ob.material.type === 'MeshBasicMaterial') basicMat = ob.material;
+    });
+    if (!plainMesh || !bgeo || !basicMat) throw new Error('NO_CONTROL_CLASSES: no plain Mesh, BufferGeometry and MeshBasicMaterial in the scene to build the control meshes from');
+    const make = (name, glPos, setup) => {
+      const g = new bgeo.constructor();
+      g.setAttribute('position', new bgeo.attributes.position.constructor(new Float32Array([-1, -1, 0, 1, -1, 0, 1, 1, 0, -1, -1, 0, 1, 1, 0, -1, 1, 0]), 3));
+      const m = new basicMat.constructor({ colorWrite: false, depthTest: false, depthWrite: false, side: 2, fog: false });
+      m.onBeforeCompile = (shader) => { shader.vertexShader = shader.vertexShader.replace('#include <project_vertex>', '#include <project_vertex>\n' + glPos); };
+      m.customProgramCacheKey = () => 'vs-control-' + name;
+      const mesh = new plainMesh.constructor(g, m);
+      mesh.name = name; mesh.frustumCulled = false; mesh.userData.vcControl = 1; mesh.raycast = () => {};
+      if (setup) setup(m, mesh);
+      worldScene.add(mesh);
+      controls.push(mesh);
+    };
+    const hx = 4 / Math.max(1, gl.drawingBufferWidth);
+    const hy = 4 / Math.max(1, gl.drawingBufferHeight);
+    const at = (cx, cy, mirror, z) => 'gl_Position = vec4(vec2(' + cx.toFixed(6) + ', ' + cy.toFixed(6) + ') + vec2(' + (mirror ? '-' : '') + 'position.x, position.y) * vec2(' + hx.toFixed(6) + ', ' + hy.toFixed(6) + '), ' + z + ', 1.0);';
+    // plumbing: off screen reads 0, full screen with no tests samples
+    make('vc_control_offscreen', 'gl_Position = vec4(position.xy * 0.5 + vec2(4.0), 0.0, 1.0);');
+    make('vc_control_fullscreen', 'gl_Position = vec4(position.xy, 0.0, 1.0);');
+    make('vc_control_depthpass', 'gl_Position = vec4(position.xy, -0.999, 1.0);', (m) => { m.depthTest = true; m.depthFunc = 3; });
+    // the census's own pair, meaningful in the naive stage N only (a transparent draw writes no pre-pass depth)
+    make('vc_control_depthoccluder', at(1 - hx, 1 - hy, false, '-0.9995'), (m, mesh) => { m.depthTest = true; m.depthFunc = 3; m.depthWrite = true; m.transparent = true; m.forceSinglePass = true; mesh.renderOrder = 1000000000; });
+    make('vc_control_depthoccluded', at(1 - hx, 1 - hy, false, '-0.99'), (m, mesh) => { m.depthTest = true; m.depthFunc = 3; m.transparent = true; m.forceSinglePass = true; mesh.renderOrder = 1000000001; });
+    make('vc_control_stencilfail', 'gl_Position = vec4(position.xy, 0.0, 1.0);', (m) => { m.stencilWrite = true; m.stencilFunc = 512; m.stencilWriteMask = 0; m.stencilRef = 0; });
+    // the pre-pass control: two OPAQUE depth writers over the same pixels, the far one drawn FIRST (renderOrder). Naive: both sample. Pre-pass: the far one reads 0.
+    make('vc_control_pp_far', at(1 - hx, -1 + hy, false, '-0.99'), (m, mesh) => { m.depthTest = true; m.depthFunc = 3; m.depthWrite = true; mesh.renderOrder = 1000000000; });
+    make('vc_control_pp_near', at(1 - hx, -1 + hy, false, '-0.9995'), (m, mesh) => { m.depthTest = true; m.depthFunc = 3; m.depthWrite = true; mesh.renderOrder = 1000000001; });
+    // the back-face pair: one quad each way, FrontSide, depth test off. Exactly one of them rasterises, whichever way the scene root's handedness falls.
+    make('vc_control_face_a', at(-1 + hx, -1 + hy, false, '0.0'), (m) => { m.side = 0; });
+    make('vc_control_face_b', at(-1 + hx, -1 + hy, true, '0.0'), (m) => { m.side = 0; });
+  };
+  const removeControls = () => {
+    for (const m of controls) { worldScene.remove(m); if (m.geometry) m.geometry.dispose(); if (m.material) m.material.dispose(); }
+    controls = [];
+  };
+
+  // ---- drawing helpers
+  const run = (m, color, depthW, depthF, depthT, camera, scene, geometry, ob, group) => {
+    const c0 = m.colorWrite, w0 = m.depthWrite, f0 = m.depthFunc, t0 = m.depthTest;
+    m.colorWrite = color; m.depthWrite = depthW;
+    if (depthF !== undefined) m.depthFunc = depthF;
+    if (depthT !== undefined) m.depthTest = depthT;
+    try { orig.call(renderer, camera, scene, geometry, m, ob, group); }
+    finally { m.colorWrite = c0; m.depthWrite = w0; m.depthFunc = f0; m.depthTest = t0; }
+  };
+  const queried = (d, field, depthW, depthF, depthT, camera, scene, geometry, group) => {
+    let q = null;
+    let began = false;
+    const calls0 = renderer.info.render.calls;
+    try {
+      q = freeQ.pop() || gl.createQuery(); allQ.add(q);
+      gl.beginQuery(ANY, q); began = true;
+      run(d.material, false, depthW, depthF, depthT, camera, scene, geometry, d.object, group);
+    } catch (e) { err(e); }
+    finally { if (began) { try { gl.endQuery(ANY); } catch (e2) { err(e2); } } }
+    if (q && began) S.pending.push({ q: q, d: d, field: field, issued: renderer.info.render.calls > calls0 });
+    else d[field] = -3;
+  };
+  const describe = (ob, m, group) => {
+    const oi = objIdOf(ob);
+    const mi = matIdOf(m);
+    const sub = subs[objects[oi].s];
+    const sw = stencilWriter(m);
+    const control = !!(ob.userData && ob.userData.vcControl);
+    const elig = !m.transparent && !(m.alphaTest > 0) && !m.alphaToCoverage && m.depthWrite !== false && m.depthTest !== false && !sw && !(m.transmission > 0);
+    const cls = TERRAIN[sub] ? 'T' : BUILDING[sub] ? 'B' : 'O';
+    const infra = control || sw || sub === 'portal-punch' || (m.colorWrite === false && m.depthWrite === false);
+    return { object: ob, material: m, gs: group ? group.start : -1, o: oi, m: mi, sub: sub, cls: cls, elig: elig, sw: sw, infra: infra, control: control, name: control ? ob.name : '', tag: wouldCull(ob), n: -2, f: -2, c: -2, t: -2, b: -2, issued: true, code: 0 };
+  };
+
+  const extraDraw = (mode, camera, scene, geometry, m, ob, group) => {
+    if (mode === 'IMG') { if (ob === S.hide) S.hideDraws++; return orig.call(renderer, camera, scene, geometry, m, ob, group); }
+    let d;
+    if (mode === 'N') { d = describe(ob, m, group); S.seq.push(d); }
+    else {
+      d = S.seq[S.idx++];
+      if (!d || d.object !== ob || d.material !== m || d.gs !== (group ? group.start : -1)) { S.mismatch++; return undefined; }
+    }
+    if (mode === 'N') {
+      if (o.naive) queried(d, 'n', m.depthWrite, undefined, undefined, camera, scene, geometry, group);
+      else run(m, false, m.depthWrite, undefined, undefined, camera, scene, geometry, ob, group);
+    } else if (mode === 'FP') {
+      if (d.elig) run(m, false, true, undefined, undefined, camera, scene, geometry, ob, group);
+      else if (d.sw) run(m, false, m.depthWrite, undefined, undefined, camera, scene, geometry, ob, group);
+    } else if (mode === 'FQ') {
+      if (d.sw) run(m, false, false, LEQUAL, undefined, camera, scene, geometry, ob, group);
+      else {
+        queried(d, 'f', false, d.elig ? EQUAL : undefined, undefined, camera, scene, geometry, group);
+        queried(d, 'c', false, undefined, false, camera, scene, geometry, group);
+      }
+    } else if (mode === 'TP' || mode === 'BP') {
+      const inSet = d.cls === 'T' || (mode === 'BP' && d.cls === 'B');
+      if (d.sw) run(m, false, m.depthWrite, undefined, undefined, camera, scene, geometry, ob, group);
+      else if (inSet && d.elig) run(m, false, true, undefined, undefined, camera, scene, geometry, ob, group);
+    } else if (mode === 'TQ' || mode === 'BQ') {
+      const inSet = d.cls === 'T' || (mode === 'BQ' && d.cls === 'B');
+      if (d.sw) run(m, false, false, LEQUAL, undefined, camera, scene, geometry, ob, group);
+      else if (!inSet && !d.infra) queried(d, mode === 'TQ' ? 't' : 'b', false, d.elig ? LEQUAL : undefined, undefined, camera, scene, geometry, group);
+    }
+    return undefined;
+  };
+
+  const wrapRbd = function (camera, scene, geometry, material, ob, group) {
+    const mode = S.mode;
+    if (mode === 'off') {
+      if (S.armed && !S.done) {
+        try {
+          if (scene === null) {
+            const oi = objIdOf(ob);
+            S.shadow.set(oi, (S.shadow.get(oi) || 0) + 1); S.shadowDraws++;
+          } else if (scene === worldScene) S.realMain++;
+        } catch (e) { err(e); }
+      }
+      return orig.call(this, camera, scene, geometry, material, ob, group);
+    }
+    if (scene === null || renderer.getRenderTarget() !== S.rt) return orig.call(this, camera, scene, geometry, material, ob, group);
+    return extraDraw(mode, camera, scene, geometry, material, ob, group);
+  };
+
+  // ---- one round: the staged census of one main render
+  const ensureRT = (w, h, target0) => {
+    if (S.rt && S.rt.width === w && S.rt.height === h) return;
+    if (S.rt) S.rt.dispose();
+    const RT = (deps && deps.RenderTarget) || (target0 && target0.constructor);
+    if (!RT) throw new Error('NO_RT_CLASS: the main render goes to the canvas and no WebGLRenderTarget class was given (is the gfx pipeline off?)');
+    S.rt = new RT(w, h, { depthBuffer: true, stencilBuffer: true, samples: 0 });
+  };
+  const stage = (mode, scene, camera) => {
+    S.mode = mode; S.idx = 0;
+    try {
+      renderer.setRenderTarget(S.rt);
+      renderer.autoClear = false;
+      // The query stages draw into the depth the pre-pass just wrote: only the stencil is cleared (the stencil writers are replayed in order, so a clipped draw sees the stencil its place in the frame had).
+      if (mode === 'FQ' || mode === 'TQ' || mode === 'BQ') renderer.clear(false, false, true);
+      else renderer.clear(true, true, true);
+      origRender.call(renderer, scene, camera);
+    } finally { S.mode = 'off'; }
+    if (mode !== 'N' && S.idx !== S.seq.length) S.mismatch++;
+  };
+  const resolveAll = () => {
+    for (const e of S.pending) {
+      let r = 0;
+      try { r = e.issued ? (gl.getQueryParameter(e.q, RESULT) ? 1 : 0) : 0; } catch (x) { err(x); r = -3; }
+      e.d[e.field] = r;
+      if (e.field === 'f' && !e.issued) e.d.issued = false;
+      freeQ.push(e.q);
+    }
+    S.pending.length = 0;
+  };
+  const imageDiff = (a, b) => { let n = 0; for (let i = 0; i < a.length; i += 4) if (a[i] !== b[i] || a[i + 1] !== b[i + 1] || a[i + 2] !== b[i + 2]) n++; return n; };
+
+  const runRound = (scene, camera, target0) => {
+    const t0 = performance.now();
+    const w = target0 ? target0.width : renderer.domElement.width;
+    const h = target0 ? target0.height : renderer.domElement.height;
+    ensureRT(w, h, target0);
+    const infoR = renderer.info.render;
+    const info0 = { calls: infoR.calls, triangles: infoR.triangles, points: infoR.points, lines: infoR.lines, frame: infoR.frame };
+    const autoClear0 = renderer.autoClear;
+    const shAuto0 = renderer.shadowMap.autoUpdate;
+    const shNeeds0 = renderer.shadowMap.needsUpdate;
+    const realMain = S.realMain;
+    S.inExtras = true;
+    renderer.shadowMap.autoUpdate = false; renderer.shadowMap.needsUpdate = false;
+    const round = { rows: [], codes: [0, 0, 0, 0, 0, 0, 0, 0, 0], controls: {}, pixel: null, fidelity: { real: realMain, seq: 0, mismatch: 0 }, ms: 0, cpu: { meshes: 0, outsideNotSubmitted: 0 }, size: [w, h], unresolved: 0 };
+    try {
+      S.seq = []; S.pending.length = 0; S.mismatch = 0;
+      stage('N', scene, camera); stage('FP', scene, camera); stage('FQ', scene, camera);
+      stage('TP', scene, camera); stage('TQ', scene, camera); stage('BP', scene, camera); stage('BQ', scene, camera);
+      resolveAll();
+      // the CPU stages and the ladder
+      const planes = planesOf(camera);
+      const cpu = new Map();
+      const cpuFor = (d) => { let c = cpu.get(d.object); if (!c) { c = cpuOf(d.object, planes, camera, h); cpu.set(d.object, c); } return c; };
+      const objSeen = new Map();
+      for (const d of S.seq) {
+        const c = d.control ? { outside: false, sub1: false, rad: -1 } : cpuFor(d);
+        const inconsistent = d.f === 1 && (d.t === 0 || d.b === 0);
+        d.code = reasonOf({ infra: d.infra, noDraw: d.issued === false, f: d.f, outside: c.outside, sub1: c.sub1, c: d.c, t: d.t, b: d.b });
+        if (!d.infra && d.issued !== false && (d.f < 0 || d.c < 0)) round.unresolved++;
+        if (d.control) { round.controls[d.name] = { n: d.n, f: d.f, c: d.c }; continue; }
+        round.codes[d.code]++;
+        const fl = (d.sw ? 1 : 0) | (d.material.transparent ? 2 : 0) | (d.material.alphaTest > 0 ? 4 : 0) | (d.elig ? 8 : 0) | (d.tag ? 16 + (d.tag === 2 ? 16 : 0) : 0) | (inconsistent ? 64 : 0);
+        round.rows.push([d.o, d.m, d.code, fl, d.n, c.rad < 0 ? -1 : Math.round(c.rad * 10) / 10]);
+        let s = objSeen.get(d.object);
+        if (!s) { s = { vis: 0, zero: 0, infra: 0 }; objSeen.set(d.object, s); }
+        if (d.code === 0) s.vis++; else if (d.code >= 1 && d.code <= 6) s.zero++; else s.infra++;
+      }
+      round.fidelity.seq = S.seq.length; round.fidelity.mismatch = S.mismatch;
+      // meshes three never submitted because they are outside the frustum (informational)
+      let meshes = 0, outsideNotSubmitted = 0;
+      scene.traverse((ob) => {
+        if (!ob.isMesh || ob.frustumCulled === false || !chainVisible(ob)) return;
+        meshes++;
+        const s = sphereOf(ob);
+        if (!s) return;
+        for (let i = 0; i < 6; i++) if (planes[i][0] * s.x + planes[i][1] * s.y + planes[i][2] * s.z + planes[i][3] < -s.r) { outsideNotSubmitted++; break; }
+      });
+      round.cpu = { meshes: meshes, outsideNotSubmitted: outsideNotSubmitted };
+      if (o.pixel) round.pixel = pixelControls(scene, camera, objSeen, cpu, w, h);
+    } finally {
+      S.mode = 'off'; S.inExtras = false;
+      renderer.shadowMap.autoUpdate = shAuto0; renderer.shadowMap.needsUpdate = shNeeds0;
+      renderer.autoClear = autoClear0;
+      renderer.setRenderTarget(target0);
+      infoR.calls = info0.calls; infoR.triangles = info0.triangles; infoR.points = info0.points; infoR.lines = info0.lines; infoR.frame = info0.frame;
+    }
+    round.ms = Math.round((performance.now() - t0) * 10) / 10;
+    return round;
+  };
+
+  // ---- pixel controls: hide one visible object (the image must change) and one zero object (it must not), against a repeat render (determinism)
+  const pixelControls = (scene, camera, objSeen, cpu, w, h) => {
+    const bufA = new Uint8Array(w * h * 4);
+    const bufB = new Uint8Array(w * h * 4);
+    const img = (hide, out) => {
+      const prev = hide ? hide.visible : true;
+      if (hide) hide.visible = false;
+      S.hide = hide; S.hideDraws = 0; S.mode = 'IMG';
+      try {
+        renderer.setRenderTarget(S.rt); renderer.autoClear = false; renderer.clear(true, true, true);
+        origRender.call(renderer, scene, camera);
+        renderer.readRenderTargetPixels(S.rt, 0, 0, w, h, out);
+      } finally { S.mode = 'off'; if (hide) hide.visible = prev; S.hide = null; }
+      return S.hideDraws;
+    };
+    const hideable = (ob) => ob.isMesh && !ob.userData.vcControl && !ob.children.some((c) => c.isMesh);
+    let pos = null, posRad = -1;
+    const zeros = [];
+    for (const [ob, s] of objSeen) {
+      if (!hideable(ob)) continue;
+      const sub = subs[objects[objIdOf(ob)].s];
+      if (s.vis > 0 && s.zero === 0 && !NOT_VISUAL[sub] && !ob.isInstancedMesh && !ob.isBatchedMesh) {
+        const c = cpu.get(ob);
+        const rad = c ? c.rad : 0;
+        if (rad > posRad) { posRad = rad; pos = ob; }
+      } else if (s.vis === 0 && s.zero > 0 && s.infra === 0 && !NOT_VISUAL[sub]) zeros.push(ob);
+    }
+    const neg = zeros.length ? zeros[(S.poseSeq * 7) % zeros.length] : null;
+    const out = { base: 0, positive: null, negative: null, deterministic: null, notes: [] };
+    img(null, bufA);
+    img(null, bufB);
+    out.deterministic = imageDiff(bufA, bufB);
+    if (pos) { const hd = img(pos, bufB); out.positive = { name: pos.name || (pos.parent && pos.parent.name) || '?', diff: imageDiff(bufA, bufB), draws: hd }; } else out.notes.push('no visible mesh to hide');
+    if (neg) { const hd = img(neg, bufB); out.negative = { name: neg.name || (neg.parent && neg.parent.name) || '?', diff: imageDiff(bufA, bufB), draws: hd }; } else out.notes.push('no zero-sample mesh to hide');
+    return out;
+  };
+
+  // ---- the window: the extra renders run inside the world's main render() call, after it, with every game state of that frame still in place
+  const isMainTarget = (t) => !t || (t.width === renderer.domElement.width && t.height === renderer.domElement.height);
+  const wrapRender = function (scene, camera) {
+    const t = renderer.getRenderTarget();
+    const main = S.armed && !S.inExtras && scene === worldScene && isMainTarget(t);
+    if (main) S.realMain = 0;
+    const res = origRender.apply(this, arguments);
+    if (main) {
+      S.mainRenders++;
+      if (S.mainRenders >= o.shadowFrames && !S.done) {
+        try { S.rounds.push(runRound(scene, camera, t)); S.cameraAt = { pos: [camera.position.x, camera.position.y, camera.position.z], fov: camera.fov, aspect: camera.aspect, near: camera.near, far: camera.far }; }
+        catch (e) { err(e); S.rounds.push(null); }
+        S.done = true;
+      }
+    }
+    return res;
+  };
+  renderer.render = wrapRender;
+  renderer.renderBufferDirect = wrapRbd;
+
+  const capture = async (poseSeq) => {
+    if (S.disposed) throw new Error('DISPOSED');
+    S.poseSeq = poseSeq || 0;
+    makeControls();
+    S.rounds = []; S.errors.length = 0; S.shadow = new Map(); S.shadowDraws = 0; S.mainRenders = 0; S.done = false; S.armed = true; S.cameraAt = null;
+    let renders = 0;
+    let frames = 0;
+    try {
+      for (let guard = 0; guard < o.shadowFrames + 60 && !S.done; guard++) { await nextFrame(); frames++; }
+      if (!S.done) throw new Error('NO_MAIN_RENDER: the world scene had no main render in ' + frames + ' frames');
+      const mainAtDone = S.mainRenders;
+      await nextFrame();
+      renders = S.mainRenders - mainAtDone;
+    } finally { S.armed = false; removeControls(); }
+    let glErrors = 0;
+    try { for (let i = 0; i < 8; i++) if (gl.getError() !== 0) glErrors++; else break; } catch (e) { /* none */ }
+    const round = S.rounds[S.rounds.length - 1];
+    if (!round || S.errors.length) throw new Error('CAPTURE_FAILED: ' + (S.errors[0] || 'no round'));
+    const shadow = [];
+    for (const [oi, n] of S.shadow) shadow.push([oi, n]);
+    const newObjects = objects.slice(objEmitted); objEmitted = objects.length;
+    const newMaterials = mats.slice(matEmitted).map((m, k) => ({ i: matEmitted + k, type: m.type, side: m.side, transparent: m.transparent === true, alphaTest: m.alphaTest || 0, depthWrite: m.depthWrite !== false, depthTest: m.depthTest !== false, colorWrite: m.colorWrite !== false, stencilW: stencilWriter(m) }));
+    matEmitted = mats.length;
+    return { round: round, shadow: shadow, shadowDraws: S.shadowDraws, newObjects: newObjects, newMaterials: newMaterials, subsystems: subs.slice(), framesAfter: renders, multiPass: renders > 1, glErrors: glErrors, errors: S.errors.slice(), camera: S.cameraAt, extraMainRenders: renders };
+  };
+
+  // ---- candidate positions
+  const candidates = (spec) => {
+    const ac = window.__ac;
+    const V3 = worldScene.position.constructor;
+    const out = [];
+    const n = Math.ceil(spec.radius / spec.step);
+    const blocked = (coll, x, y, z) => {
+      let b = 0;
+      for (const dd of [[1.5, 0], [-1.5, 0], [0, 1.5], [0, -1.5]]) { const a = coll.getAdjustedMovement(new V3(x, y, z), dd[0], dd[1]); if (Math.hypot(a[0] - dd[0], a[1] - dd[1]) > 0.3) b++; }
+      return b;
+    };
+    let tested = 0;
+    for (let i = -n; i <= n; i++) for (let j = -n; j <= n; j++) {
+      const x = spec.cx + i * spec.step, z = spec.cz + j * spec.step;
+      if (Math.hypot(x - spec.cx, z - spec.cz) > spec.radius) continue;
+      tested++;
+      try {
+        if (spec.kind === 'town') {
+          const tc = ac.terrainCollision;
+          const h = tc.getHeightAt(x, z);
+          const a1 = tc.getHeightAt(x + 2.5, z), a0 = tc.getHeightAt(x - 2.5, z), b1 = tc.getHeightAt(x, z + 2.5), b0 = tc.getHeightAt(x, z - 2.5);
+          if (h == null || a1 == null || a0 == null || b1 == null || b0 == null) continue;
+          const slope = Math.max(Math.abs(a1 - a0), Math.abs(b1 - b0)) / 5;
+          if (slope > spec.maxSlope) continue;
+          const fl = ac.outdoorCollision.getFloorHeight(x, z, h + 1.5);
+          if (fl != null && Math.abs(fl - h) > 0.35) continue;
+          if (blocked(ac.outdoorCollision, x, h, z) > 1) continue;
+          const bx = Math.floor(x / 192), by = Math.floor(z / 192), lx = x - bx * 192, ly = z - by * 192;
+          const col = Math.min(7, Math.floor(lx / 24)), row = Math.min(7, Math.floor(ly / 24));
+          const mesh = ac.terrainManager.getMesh((((bx & 255) << 24) | ((by & 255) << 16) | 0xffff) >>> 0);
+          const road = mesh && mesh.cellRoadMasks ? (mesh.cellRoadMasks[col * 8 + row] || 0) : 0;
+          out.push({ x: x, z: z, y: h, cell: (((bx & 255) << 8) | (by & 255)) * 65536 + 1 + col * 8 + row, lx: lx, ly: ly, road: road ? 1 : 0, slope: Math.round(slope * 1000) / 1000 });
+        } else {
+          const dc = ac.dungeonCollision;
+          if (!dc) continue;
+          const fl = dc.getFloorHeight(x, z, spec.feetY + 0.5);
+          if (fl == null || Math.abs(fl - spec.feetY) > 1.5) continue;
+          const cell = dc.findCellContaining(x, z, fl + 1.0, spec.cellId);
+          if (!cell) continue;
+          if (blocked(dc, x, fl, z) > 1) continue;
+          out.push({ x: x, z: z, y: fl, cell: cell >>> 0, lx: x - spec.offX, ly: z - spec.offZ, road: 0, slope: 0 });
+        }
+      } catch (e) { err(e); }
+    }
+    return { tested: tested, found: out, errors: S.errors.slice(0, 3) };
+  };
+
+  const dispose = () => {
+    if (S.disposed) return;
+    S.disposed = true; S.armed = false;
+    if (renderer.renderBufferDirect === wrapRbd) { if (own) renderer.renderBufferDirect = orig; else delete renderer.renderBufferDirect; }
+    if (renderer.render === wrapRender) { if (ownRender) renderer.render = origRender; else delete renderer.render; }
+    removeControls();
+    if (S.rt) { S.rt.dispose(); S.rt = null; }
+    for (const q of allQ) { try { gl.deleteQuery(q); } catch (e) { /* gone */ } }
+  };
+  return { capture: capture, candidates: candidates, dispose: dispose, state: S };
+}`;
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+// Node side: records
+
+/** One draw of one pose: [object index, material index, reason code, flag bits, naive samples (1, 0, -2 none), projected radius px (-1 unknown)]. */
+export type SweepRow = [number, number, number, number, number, number];
+
+export interface SweepObject { n: string; p: string[]; c: number; ck: string; k: string; i: number; s: number; pos: [number, number, number] }
+export interface SweepMaterial { i: number; type: string; side: number; transparent: boolean; alphaTest: number; depthWrite: boolean; depthTest: boolean; colorWrite: boolean; stencilW: boolean }
+export interface ControlRead { n: number; f: number; c: number }
+export interface PixelControls {
+  deterministic: number | null;
+  positive: { name: string; diff: number; draws: number } | null;
+  negative: { name: string; diff: number; draws: number } | null;
+  notes: string[];
+}
+export interface SweepRound {
+  rows: SweepRow[];
+  /** Draw counts per reason code (controls excluded). */
+  codes: number[];
+  controls: Record<string, ControlRead>;
+  pixel: PixelControls | null;
+  fidelity: { real: number; seq: number; mismatch: number };
+  ms: number;
+  cpu: { meshes: number; outsideNotSubmitted: number };
+  size: [number, number];
+  /** Draws (not infrastructure) whose final-stage or no-raster query never answered or failed; a pose with any is not trusted. */
+  unresolved: number;
+}
+/** What the page's capture() answers. */
+export interface SweepCapture {
+  round: SweepRound;
+  shadow: Array<[number, number]>;
+  shadowDraws: number;
+  newObjects: SweepObject[];
+  newMaterials: SweepMaterial[];
+  subsystems: string[];
+  framesAfter: number;
+  multiPass: boolean;
+  glErrors: number;
+  errors: string[];
+  camera: { pos: [number, number, number]; fov: number; aspect: number; near: number; far: number } | null;
+  extraMainRenders: number;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+// Controls
+
+export type ControlStage = 'n' | 'f' | 'c';
+/** What each control must read in each stage (1 samples, 0 none); a missing entry is not asserted. face_a and face_b are judged as a pair. */
+export const SWEEP_CONTROL_EXPECT: Record<string, Partial<Record<ControlStage, 0 | 1>>> = {
+  vc_control_offscreen: { n: 0, f: 0, c: 0 },
+  vc_control_fullscreen: { n: 1, f: 1, c: 1 },
+  vc_control_depthpass: { n: 1, f: 1 },
+  vc_control_depthoccluder: { n: 1 },
+  vc_control_depthoccluded: { n: 0 },
+  vc_control_stencilfail: { n: 0, f: 0, c: 0 },
+  // two opaque depth writers over the same pixels, the far one drawn first: naive samples both, the pre-pass reads the far one 0; with the depth test off both rasterise
+  vc_control_pp_far: { n: 1, f: 0, c: 1 },
+  vc_control_pp_near: { n: 1, f: 1, c: 1 },
+};
+export const FACE_PAIR = ['vc_control_face_a', 'vc_control_face_b'] as const;
+
+/** Every problem with one round's control reads (empty = all controls behaved). */
+export function judgeControls(controls: Record<string, ControlRead>): string[] {
+  const problems: string[] = [];
+  for (const [name, exp] of Object.entries(SWEEP_CONTROL_EXPECT)) {
+    const got = controls[name];
+    if (!got) { problems.push(`${name}: not drawn`); continue; }
+    for (const st of ['n', 'f', 'c'] as const) {
+      const want = exp[st];
+      if (want === undefined) continue;
+      if (got[st] !== want) problems.push(`${name} stage ${st}: wanted ${want} got ${got[st]}`);
+    }
+  }
+  const a = controls[FACE_PAIR[0]], b = controls[FACE_PAIR[1]];
+  if (!a || !b) problems.push('face pair: not drawn');
+  else {
+    // C (depth test off): exactly one of the two quads rasterises. The naive stage keeps the depth test off too for them, so it must agree.
+    const ca = a.c === 1 ? 1 : 0, cb = b.c === 1 ? 1 : 0;
+    if (ca + cb !== 1 || a.c < 0 || b.c < 0) problems.push(`face pair stage c: exactly one of the two back-facing controls must rasterise (a ${a.c}, b ${b.c})`);
+  }
+  return problems;
+}
+
+/** Problems with one round's pixel controls (empty = fine or not run). */
+export function judgePixel(p: PixelControls | null): string[] {
+  if (!p) return [];
+  const out: string[] = [];
+  if (p.deterministic !== 0) out.push(`two renders of the same frame differed in ${p.deterministic} pixels (the pixel controls are unreliable)`);
+  if (p.positive && p.positive.diff <= 0) out.push(`hiding a visible object (${p.positive.name}) changed no pixel`);
+  if (p.positive && p.positive.draws !== 0) out.push(`the hidden visible object (${p.positive.name}) still submitted ${p.positive.draws} draws`);
+  if (p.negative && p.negative.diff !== 0) out.push(`hiding a zero-sample object (${p.negative.name}) changed ${p.negative.diff} pixels: a false zero`);
+  return out;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+// Poses
+
+export interface Candidate { x: number; z: number; y: number; cell: number; lx: number; ly: number; road: number; slope: number }
+
+/** A small deterministic generator (mulberry32). */
+export function rng(seed: number): () => number {
+  let a = seed >>> 0;
+  return () => { a = (a + 0x6d2b79f5) >>> 0; let t = a; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+}
+
+/**
+ * Choose `n` positions from the candidates: road cells first (up to `roadShare` of n, "near streets"), the rest from off-road cells, each group thinned by an
+ * even stride over a seeded shuffle's SPATIAL order (candidates are generated on a grid, so a stride over the grid order spreads the picks), so the result is
+ * deterministic and covers the area instead of clustering. Returns fewer than n when there are not enough candidates.
+ */
+export function selectPositions(cands: Candidate[], n: number, seed = 1, roadShare = 0.7): Candidate[] {
+  if (n <= 0 || cands.length === 0) return [];
+  const road = cands.filter((c) => c.road === 1);
+  const off = cands.filter((c) => c.road !== 1);
+  const take = (list: Candidate[], k: number): Candidate[] => {
+    if (k <= 0 || list.length === 0) return [];
+    if (k >= list.length) return list.slice();
+    const r = rng(seed);
+    const offset = r();
+    const out: Candidate[] = [];
+    for (let i = 0; i < k; i++) out.push(list[Math.min(list.length - 1, Math.floor(((i + offset) * list.length) / k))]);
+    return out;
+  };
+  const wantRoad = Math.min(road.length, Math.round(n * roadShare));
+  const a = take(road, wantRoad);
+  const b = take(off, n - a.length);
+  const out = [...a, ...b];
+  if (out.length < n) { const seen = new Set(out); for (const c of road) { if (out.length >= n) break; if (!seen.has(c)) out.push(c); } }
+  return out.slice(0, n);
+}
+
+/** Compass headings (degrees, clockwise from north) of `k` evenly spaced yaws, starting at `phase`. */
+export function yawHeadings(k: number, phase = 0): number[] {
+  const out: number[] = [];
+  for (let i = 0; i < k; i++) out.push(Math.round(((phase + (360 * i) / k) % 360) * 100) / 100);
+  return out;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+// Aggregation
+
+/** Linear-interpolated percentile (p in 0..100) of a list; NaN for an empty list. */
+export function percentile(values: number[], p: number): number {
+  if (values.length === 0) return NaN;
+  const v = values.slice().sort((a, b) => a - b);
+  if (v.length === 1) return v[0];
+  const pos = (Math.min(100, Math.max(0, p)) / 100) * (v.length - 1);
+  const lo = Math.floor(pos), hi = Math.ceil(pos);
+  return v[lo] + (v[hi] - v[lo]) * (pos - lo);
+}
+export const mean = (v: number[]): number => (v.length === 0 ? NaN : v.reduce((a, b) => a + b, 0) / v.length);
+
+/** The measured draw-to-time rate: -0.60 ms for 92 fewer draws (767 -> 675) in the night-doorquery town-40fps ablation [obs /home/danie/perf-lab/runs/night-doorquery-town-40fps-65e8e2fd/ablate.json]. A labelled estimate, not a model. */
+export const MS_PER_90_DRAWS = 0.5;
+export const MS_PER_DRAW = MS_PER_90_DRAWS / 90;
+export function drawsToMs(draws: number): number { return draws * MS_PER_DRAW; }
+
+/** One pose, as the aggregation consumes it. */
+export interface PoseRecord {
+  location: string;
+  index: number;
+  /** Position id within the location (several yaws share one). */
+  posIndex: number;
+  yawDeg: number;
+  x: number; z: number;
+  ok: boolean;
+  /** Problems found with this pose's controls (empty = trusted). */
+  problems: string[];
+  rounds: SweepRound[];
+  shadow: Array<[number, number]>;
+  shadowDraws: number;
+  doorway: unknown;
+  ms: number;
+}
+
+export interface BucketStat { code: number; name: ReasonName; label: string; mean: number; p50: number; p90: number; max: number; msMean: number; taggedMean: number; poses: number }
+export interface ObjectStat { key: string; subsystem: string; kind: string; submitted: number; visible: number; freq: number; zeroByCode: number[]; instances: number }
+export interface SetupStat { key: string; meanPerPose: number; poses: number; code: number }
+export interface TopRow { key: string; poses: number; extra: string }
+
+export interface NaiveVsFinal { naiveZeroMean: number; finalZeroMean: number; extraMean: number; extraPct: number; naiveOnlyZeroMean: number; posesMeasured: number }
+
+export interface SweepAggregate {
+  poses: number;
+  posesOk: number;
+  drawsMean: number;
+  wastedMean: number;
+  wastedP50: number;
+  wastedP90: number;
+  wastedMsMean: number;
+  buckets: BucketStat[];
+  infraMean: number;
+  noDrawMean: number;
+  naive: NaiveVsFinal;
+  objects: ObjectStat[];
+  neverVisible: ObjectStat[];
+  topObjects: Record<string, TopRow[]>;
+  topSetups: Record<string, SetupStat[]>;
+  shadow: { posesWithShadow: number; drawsMean: number; casterObjectsMean: number; invisibleCasterDrawsMean: number; notSubmittedMainMean: number; invisibleShareMean: number };
+  frustum: { meshesMean: number; outsideNotSubmittedMean: number };
+  inconsistentMean: number;
+  controls: { posesJudged: number; posesFailed: number; problems: Record<string, number> };
+  pixel: { posesRun: number; positiveOk: number; negativeOk: number; deterministicOk: number; falseZeros: number };
+  fidelity: { posesMismatched: number; realVsSeqMeanDelta: number };
+  timing: { msPerPoseMean: number; extraRenderMsMean: number };
+}
+
+/** The object table the rows index into (grown from each capture's newObjects), with each object's subsystem name. */
+export interface ObjectTable { objects: SweepObject[]; subsystems: string[]; materials: SweepMaterial[] }
+
+export function objectKey(o: SweepObject, subsystems: string[]): string {
+  return `${subsystems[o.s] ?? '?'}|${o.p.slice(0, 3).join('<')}|${o.k}|${o.pos.join(',')}`;
+}
+
+function topN<T>(items: T[], n: number, cmp: (a: T, b: T) => number): T[] { return items.slice().sort(cmp).slice(0, n); }
+
+/** Fold the poses into the report's numbers. Pure. */
+export function aggregateSweep(poses: PoseRecord[], table: ObjectTable, opts: { topN?: number } = {}): SweepAggregate {
+  const top = opts.topN ?? 20;
+  const used = poses.filter((p) => p.ok && p.rounds.length > 0);
+  const perPoseCodes: number[][] = used.map((p) => {
+    const c = new Array(9).fill(0) as number[];
+    for (const r of p.rounds) for (let i = 0; i < 9; i++) c[i] += r.codes[i] ?? 0;
+    return c;
+  });
+  const perPoseTagged = used.map((p) => {
+    const t = new Array(9).fill(0) as number[];
+    for (const r of p.rounds) for (const row of r.rows) if (row[3] & FLAG.tagged) t[row[2]]++;
+    return t;
+  });
+  const waste = (c: number[]): number => WASTE_CODES.reduce((s, k) => s + c[k], 0);
+  const wasteByPose = perPoseCodes.map(waste);
+  const total = (c: number[]): number => c.reduce((s, v) => s + v, 0);
+  const buckets: BucketStat[] = REASON_NAMES.map((name, code) => {
+    const vals = perPoseCodes.map((c) => c[code]);
+    return {
+      code, name, label: REASON_LABEL[name], mean: mean(vals), p50: percentile(vals, 50), p90: percentile(vals, 90), max: vals.length ? Math.max(...vals) : NaN,
+      msMean: WASTE_CODES.includes(code) ? drawsToMs(mean(vals)) : 0, taggedMean: mean(perPoseTagged.map((t) => t[code])), poses: vals.filter((v) => v > 0).length,
+    };
+  });
+
+  // naive vs final: per pose, the zero draws the old census would have counted vs the pre-pass count (waste buckets only, controls and infra excluded)
+  const nvf = { naiveZero: [] as number[], finalZero: [] as number[], naiveOnly: [] as number[] };
+  for (const p of used) {
+    let nz = 0, fz = 0, no = 0, measured = false;
+    for (const r of p.rounds) for (const row of r.rows) {
+      if (row[2] === REASON.infra || row[2] === REASON.noDraw) continue;
+      if (row[4] === -2) continue;
+      measured = true;
+      const finalZero = row[2] >= 1 && row[2] <= 6;
+      if (row[4] === 0) nz++;
+      if (finalZero) fz++;
+      if (row[4] === 0 && !finalZero) no++;
+    }
+    if (measured) { nvf.naiveZero.push(nz); nvf.finalZero.push(fz); nvf.naiveOnly.push(no); }
+  }
+  const nm = mean(nvf.naiveZero), fm = mean(nvf.finalZero);
+  const naive: NaiveVsFinal = { naiveZeroMean: nm, finalZeroMean: fm, extraMean: fm - nm, extraPct: nm > 0 ? ((fm - nm) / nm) * 100 : NaN, naiveOnlyZeroMean: mean(nvf.naiveOnly), posesMeasured: nvf.naiveZero.length };
+
+  // per object
+  const stats = new Map<string, ObjectStat & { poseSeen: Set<number> }>();
+  const setupAcc = new Map<string, { code: number; perPose: Map<number, number> }>();
+  const setupTop: Record<string, SetupStat[]> = {};
+  const key = (oi: number): string => objectKey(table.objects[oi], table.subsystems);
+  used.forEach((p, pi) => {
+    for (const r of p.rounds) {
+      const seenHere = new Set<string>();
+      for (const row of r.rows) {
+        const o = table.objects[row[0]];
+        if (!o) continue;
+        const k = key(row[0]);
+        let s = stats.get(k);
+        if (!s) { s = { key: k, subsystem: table.subsystems[o.s] ?? '?', kind: o.k, submitted: 0, visible: 0, freq: 0, zeroByCode: new Array(9).fill(0) as number[], instances: o.i, poseSeen: new Set<number>() }; stats.set(k, s); }
+        if (row[2] === REASON.infra || row[2] === REASON.noDraw) continue;
+        if (!seenHere.has(k)) { seenHere.add(k); s.submitted++; }
+        s.zeroByCode[row[2]]++;
+        if (row[2] === 0) s.poseSeen.add(pi);
+        if (WASTE_CODES.includes(row[2])) {
+          const m = table.materials[row[1]];
+          const sk = `${s.subsystem}|${o.k}|${m ? `${m.type}${m.transparent ? ' transparent' : ''}${m.alphaTest > 0 ? ' alphaTest' : ''}${m.side === 2 ? ' double' : ''}` : '?'}`;
+          const sc = `${sk}#${row[2]}`;
+          let a = setupAcc.get(sc);
+          if (!a) { a = { code: row[2], perPose: new Map<number, number>() }; setupAcc.set(sc, a); }
+          a.perPose.set(pi, (a.perPose.get(pi) ?? 0) + 1);
+        }
+      }
+    }
+  });
+  const objects: ObjectStat[] = [];
+  for (const s of stats.values()) { s.visible = s.poseSeen.size; s.freq = s.submitted > 0 ? s.visible / s.submitted : 0; objects.push({ key: s.key, subsystem: s.subsystem, kind: s.kind, submitted: s.submitted, visible: s.visible, freq: s.freq, zeroByCode: s.zeroByCode, instances: s.instances }); }
+  const neverVisible = objects.filter((o) => o.submitted > 0 && o.visible === 0).sort((a, b) => b.submitted - a.submitted).slice(0, top);
+  const topObjects: Record<string, TopRow[]> = {};
+  for (const code of WASTE_CODES) {
+    const name = REASON_NAMES[code];
+    topObjects[name] = topN(objects.filter((o) => o.zeroByCode[code] > 0), top, (a, b) => b.zeroByCode[code] - a.zeroByCode[code] || a.key.localeCompare(b.key))
+      .map((o) => ({ key: o.key, poses: o.zeroByCode[code], extra: `${o.kind}${o.instances > 1 ? ` x${o.instances}` : ''}, visible in ${o.visible} of ${o.submitted} poses` }));
+    const rows: SetupStat[] = [];
+    for (const [sc, a] of setupAcc) if (a.code === code) rows.push({ key: sc.slice(0, sc.lastIndexOf('#')), meanPerPose: [...a.perPose.values()].reduce((x, y) => x + y, 0) / used.length, poses: a.perPose.size, code });
+    setupTop[name] = topN(rows, top, (a, b) => b.meanPerPose - a.meanPerPose || a.key.localeCompare(b.key));
+  }
+
+  // shadow: casters (objects with shadow-pass draws) against the main-pass answer for the same object
+  const shadowAcc = { withShadow: 0, draws: [] as number[], casters: [] as number[], invisibleDraws: [] as number[], notSubmitted: [] as number[], share: [] as number[] };
+  for (const p of used) {
+    if (p.shadowDraws === 0) continue;
+    shadowAcc.withShadow++;
+    const status = new Map<number, 'visible' | 'zero'>();
+    for (const r of p.rounds) for (const row of r.rows) {
+      if (row[2] === REASON.infra || row[2] === REASON.noDraw) continue;
+      const cur = status.get(row[0]);
+      if (row[2] === 0) status.set(row[0], 'visible'); else if (!cur) status.set(row[0], 'zero');
+    }
+    let inv = 0, notSub = 0;
+    for (const [oi, n] of p.shadow) {
+      const st = status.get(oi);
+      if (st === undefined) { inv += n; notSub += n; } else if (st === 'zero') inv += n;
+    }
+    shadowAcc.draws.push(p.shadowDraws); shadowAcc.casters.push(p.shadow.length); shadowAcc.invisibleDraws.push(inv); shadowAcc.notSubmitted.push(notSub); shadowAcc.share.push(p.shadowDraws ? inv / p.shadowDraws : 0);
+  }
+
+  // controls and pixel
+  const ctl = { judged: 0, failed: 0, problems: {} as Record<string, number> };
+  const pix = { run: 0, positiveOk: 0, negativeOk: 0, deterministicOk: 0, falseZeros: 0 };
+  let mismatched = 0;
+  const realVsSeq: number[] = [];
+  for (const p of poses) {
+    for (const r of p.rounds) {
+      ctl.judged++;
+      const probs = judgeControls(r.controls);
+      if (probs.length) { ctl.failed++; for (const pr of probs) ctl.problems[pr] = (ctl.problems[pr] ?? 0) + 1; }
+      if (r.pixel) {
+        pix.run++;
+        if (r.pixel.deterministic === 0) pix.deterministicOk++;
+        if (r.pixel.positive && r.pixel.positive.diff > 0) pix.positiveOk++;
+        if (r.pixel.negative) { if (r.pixel.negative.diff === 0) pix.negativeOk++; else pix.falseZeros++; }
+      }
+      if (r.fidelity.mismatch > 0) mismatched++;
+      realVsSeq.push(r.fidelity.seq - r.fidelity.real);
+    }
+  }
+  let inconsistent = 0;
+  for (const p of used) for (const r of p.rounds) for (const row of r.rows) if (row[3] & FLAG.inconsistent) inconsistent++;
+  const frustum = { meshes: used.flatMap((p) => p.rounds.map((r) => r.cpu.meshes)), out: used.flatMap((p) => p.rounds.map((r) => r.cpu.outsideNotSubmitted)) };
+  return {
+    poses: poses.length, posesOk: used.length,
+    drawsMean: mean(perPoseCodes.map((c) => total(c) - c[REASON.infra])),
+    wastedMean: mean(wasteByPose), wastedP50: percentile(wasteByPose, 50), wastedP90: percentile(wasteByPose, 90), wastedMsMean: drawsToMs(mean(wasteByPose)),
+    buckets, infraMean: mean(perPoseCodes.map((c) => c[REASON.infra])), noDrawMean: mean(perPoseCodes.map((c) => c[REASON.noDraw])),
+    naive, objects, neverVisible, topObjects, topSetups: setupTop,
+    shadow: { posesWithShadow: shadowAcc.withShadow, drawsMean: mean(shadowAcc.draws), casterObjectsMean: mean(shadowAcc.casters), invisibleCasterDrawsMean: mean(shadowAcc.invisibleDraws), notSubmittedMainMean: mean(shadowAcc.notSubmitted), invisibleShareMean: mean(shadowAcc.share) },
+    frustum: { meshesMean: mean(frustum.meshes), outsideNotSubmittedMean: mean(frustum.out) },
+    inconsistentMean: used.length ? inconsistent / used.length : 0,
+    controls: { posesJudged: ctl.judged, posesFailed: ctl.failed, problems: ctl.problems },
+    pixel: { posesRun: pix.run, positiveOk: pix.positiveOk, negativeOk: pix.negativeOk, deterministicOk: pix.deterministicOk, falseZeros: pix.falseZeros },
+    fidelity: { posesMismatched: mismatched, realVsSeqMeanDelta: mean(realVsSeq) },
+    timing: { msPerPoseMean: mean(used.map((p) => p.ms)), extraRenderMsMean: mean(used.flatMap((p) => p.rounds.map((r) => r.ms))) },
+  };
+}
