@@ -504,7 +504,7 @@ describe('follow-up R1 to R5 (re-review of 6cd19bf9)', () => {
     expect(px.positive!.tried!.map((x) => x.name), 'the lit one first although the dark one is bigger').toEqual(['server_lit_small']);
     expect(px.positive!.name).toBe('server_lit_small');
     // with both forced to be tried (the lit one changes nothing), the dark one follows
-    const mutant = mut(SWEEP_PAGE_SRC, "posList.sort((a, b) => (a.dark ? 1 : 0) - (b.dark ? 1 : 0) || b.rad - a.rad);", "posList.sort((a, b) => b.rad - a.rad);");
+    const mutant = mut(SWEEP_PAGE_SRC, "posList.sort((a, b) => (a.dark ? 1 : 0) - (b.dark ? 1 : 0) || (a.mixed ? 1 : 0) - (b.mixed ? 1 : 0) || b.rad - a.rad);", "posList.sort((a, b) => b.rad - a.rad);");
     expect((await darkFirstScene(mutant)).positive!.tried![0].name, 'mutant: biggest first, the dark one').toBe('server_dark_big');
     // the default is 12 tries (pinned in the page source), and every try counts: four hopeless-to-working candidates in four regions, the smallest is the one that works
     expect(SWEEP_PAGE_SRC).toContain('posTries: 12,');
@@ -540,14 +540,46 @@ describe('follow-up R1 to R5 (re-review of 6cd19bf9)', () => {
     expect(pool.cand, 'the opaque visible meshes are candidates').toBeGreaterThanOrEqual(1);
     expect(pool.material, 'the blended one is left out for its material').toBe(1);
     expect(pool.mixed).toBe(0);
-    expect(pool.vis).toBe(pool.cand + pool.material + pool.instanced + pool.mixed + pool.notVisual + pool.notHideable);
-    const weak = { ...px, positive: { ...px.positive!, diff: 0, max: 0, tried: [{ name: 'a', diff: 0, max: 0, rad: 5 }, { name: 'b', diff: 0, max: 0, rad: 4 }], pool: { vis: 9, cand: 2, notHideable: 0, mixed: 6, instanced: 0, material: 1, notVisual: 0 } } };
-    expect(judgePixel(weak, TINY).join(' ')).toContain('pool: 2 candidates of 9 objects with a visible draw, 6 left out for zero draws too');
+    expect(pool.vis).toBe(pool.cand + pool.material + pool.instanced + pool.notVisual + pool.notHideable);
+    const weak = { ...px, positive: { ...px.positive!, diff: 0, max: 0, tried: [{ name: 'a', diff: 0, max: 0, rad: 5 }, { name: 'b', diff: 0, max: 0, rad: 4 }], pool: { vis: 9, cand: 8, notHideable: 0, mixed: 6, instanced: 0, material: 1, notVisual: 0 } } };
+    expect(judgePixel(weak, TINY).join(' ')).toContain('pool: 8 candidates of 9 objects with a visible draw (6 of them with zero draws too)');
     const mutant = mut(SWEEP_PAGE_SRC, "{ tried: tried, pool: pool }", "{ tried: tried }");
     const rig2 = createDepthModelRig(); fakeReadback(rig2); rig2.mesh('server_vis', { depth: 0.1 }, 3); rig2.mesh('server_hidden', { depth: 0.5 }, 1);
     const api2 = await setup(rig2, { pixel: true }, mutant);
     expect((await api2.capture()).round.pixel!.positive!.pool, 'mutant: no pool recorded').toBeUndefined();
     api2.dispose();
+  });
+  /** A big mesh with six materials, three plain and three stencil-NEVER: three visible draws and three zero draws (a mixed object), and a smaller pure-visible one that changes nothing when hidden. */
+  async function mixedScene(src: string): Promise<PixelControls> {
+    const rig = createDepthModelRig();
+    const pure = rig.mesh('server_pure', { depth: 0.1, px: 'tr' }, 1);
+    const never = () => new THREE.MeshBasicMaterial({ stencilWrite: true, stencilFunc: THREE.NeverStencilFunc, stencilRef: 0, stencilWriteMask: 0 });
+    const mixed = rig.mesh('server_mixed', { depth: 0.2, px: 'br' }, 2);
+    mixed.material = [new THREE.MeshBasicMaterial(), new THREE.MeshBasicMaterial(), new THREE.MeshBasicMaterial(), never(), never(), never()];
+    mixed.scale.set(3, 3, 3); mixed.updateMatrixWorld();
+    (rig.renderer as unknown as { readRenderTargetPixels: (...x: unknown[]) => void }).readRenderTargetPixels = (_rt: unknown, _x: unknown, _y: unknown, _w: unknown, _h: unknown, out: unknown) => {
+      const o = out as Uint8Array; o.fill(0);
+      if (!mixed.visible) for (let i = 0; i < 100; i++) o[i * 4] = 60;
+      void pure;
+    };
+    const api = await setup(rig, { pixel: true }, src);
+    const px = (await api.capture()).round.pixel!;
+    api.dispose();
+    return px;
+  }
+  it('MIXED POOL: an object with visible and zero draws is a positive candidate, tried after the pure-visible ones; the pass rule is the same', async () => {
+    const px = await mixedScene(SWEEP_PAGE_SRC);
+    expect(px.positive!.pool!.mixed, 'one mixed candidate').toBe(1);
+    expect(px.positive!.tried!.map((t) => t.name), 'the pure one first although the mixed one is bigger').toEqual(['server_pure', 'server_mixed']);
+    expect(px.positive!.name).toBe('server_mixed');
+    expect(px.positive!.diff).toBe(100);
+    expect(judgePixel(px, TINY)).toEqual([]);
+    // mutant 1: mixed objects are not candidates (the old pool): nothing changes the image and the positive control fails
+    const old = mut(SWEEP_PAGE_SRC, "if (sn.vis > 0 && !NOT_VISUAL[sub] && !ob.isInstancedMesh && !ob.isBatchedMesh) {", "if (sn.vis > 0 && sn.zero === 0 && !NOT_VISUAL[sub] && !ob.isInstancedMesh && !ob.isBatchedMesh) {");
+    expect(judgePixel(await mixedScene(old), TINY).join(' ')).toContain('hiding a visible object');
+    // mutant 2: mixed objects are not ranked after the pure ones
+    const unranked = mut(mut(SWEEP_PAGE_SRC, "posList.sort((a, b) => (a.dark ? 1 : 0) - (b.dark ? 1 : 0) || (a.mixed ? 1 : 0) - (b.mixed ? 1 : 0) || b.rad - a.rad);", "posList.sort((a, b) => (a.dark ? 1 : 0) - (b.dark ? 1 : 0) || b.rad - a.rad);"), "posList.sort((a, b) => (a.mixed ? 1 : 0) - (b.mixed ? 1 : 0) || b.rad - a.rad);", "posList.sort((a, b) => b.rad - a.rad);");
+    expect((await mixedScene(unranked)).positive!.tried![0].name, 'mutant: the bigger mixed object first').toBe('server_mixed');
   });
   it('the pass rule is unchanged: a candidate must still change more than 16 px by more than 1/255, whichever is tried first', async () => {
     const weak = (diff: number, max: number): PixelControls => ({ deterministic: 0, deterministicMax: 0, positive: { name: 'x', diff, max, draws: 0 }, negative: { name: 'z', diff: 0, draws: 0, max: 0 }, notes: [] });
@@ -1075,6 +1107,55 @@ describe('review F4: the zero set is hidden whole and the image must not change'
     expect(px.negative!.bisectRenders).toBeGreaterThan(4);
     expect(px.negative!.diff).toBe(0);
   });
+  /** Three blind objects at the bottom, the top and the middle of the frame among 299 true zeros: hiding each changes a block of 20 px around it. The first differing pixels in raster order are all the bottom one's. */
+  async function spreadScene(src: string, opts: Record<string, unknown> = {}): Promise<PixelControls> {
+    const rig = createDepthModelRig();
+    const vis = rig.mesh('server_vis', { depth: 0.1 }, 3);
+    for (let k = 0; k < 299; k++) { const m = rig.mesh('server_far' + k, { depth: 0.5 + k * 1e-5 }, 1); m.scale.set(0.08, 0.08, 0.08); m.position.set(0.5 + (k % 20) * 0.1, -2 + Math.floor(k / 20) * 0.25, 0); m.updateMatrixWorld(); }
+    const spots: Array<[string, number, number]> = [['server_blind_low', -1.5, -2], ['server_blind_mid', -0.5, 0.1], ['server_blind_top', -1.5, 2]];
+    const blinds = spots.map(([n, x, y], k) => { const b = rig.mesh(n, { depth: 0.2, px: 'tr', blind: true }, 9 + k); b.scale.set(0.08, 0.08, 0.08); b.position.set(x, y, 0); b.updateMatrixWorld(); const pp = b.position.clone().project(rig.camera); return { b, at: [Math.round((pp.x * 0.5 + 0.5) * 64), Math.round((pp.y * 0.5 + 0.5) * 64)] as [number, number] }; });
+    (rig.renderer as unknown as { readRenderTargetPixels: (...x: unknown[]) => void }).readRenderTargetPixels = (_rt: unknown, _x: unknown, _y: unknown, w: unknown, _h: unknown, out: unknown) => {
+      const o = out as Uint8Array, W = w as number; o.fill(0);
+      if (!vis.visible) for (let i = 0; i < 100; i++) o[(W * 40 + i) * 4 + 1] = 90;
+      for (const { b, at } of blinds) if (!b.visible) for (let yy = at[1] - 1; yy <= at[1] + 2; yy++) for (let xx = at[0] - 2; xx <= at[0] + 2; xx++) o[(yy * W + xx) * 4] = 200;
+    };
+    const api = await setup(rig, { pixel: true, ...opts }, src);
+    const px = (await api.capture()).round.pixel!;
+    api.dispose();
+    return px;
+  }
+  it('SPREAD SEED: offenders in different parts of the frame are all covered by the seed sample (up to 32 pixels over the whole change), so a false zero in the first rows no longer defeats it', async () => {
+    const px = await spreadScene(SWEEP_PAGE_SRC);
+    expect(px.negative!.rescuedNames!.slice().sort()).toEqual(['server_blind_low', 'server_blind_mid', 'server_blind_top']);
+    expect(px.negative!.seeded, 'seeded with the objects around the sampled pixels').toBeGreaterThanOrEqual(3);
+    expect(px.negative!.bisectRenders, 'one seed render and a bisect of the few suspects').toBeLessThanOrEqual(8);
+    expect(px.negative!.budgetSpent).toBe(false);
+    expect(px.negative!.diff).toBe(0);
+    expect(judgePixel(px, TINY), '3 of 302 is far under the cap').toEqual([]);
+    // mutant: the sample is the first 6 pixels in raster order (all the bottom object's): the seed render is not clean (the other two stay hidden) and the whole set is halved at the old cost
+    const old = mut(SWEEP_PAGE_SRC, "const sus = coveringAny(zeros, ng.spread);", "const sus = coveringAny(zeros, ng.at);");
+    const m = await spreadScene(old);
+    expect(m.negative!.seeded, 'mutant: the seed is abandoned').toBeUndefined();
+    expect(m.negative!.rescuedNames!.slice().sort(), 'but the offenders are still found').toEqual(['server_blind_low', 'server_blind_mid', 'server_blind_top']);
+    expect(m.negative!.bisectRenders, 'at more than the seeded cost').toBeGreaterThan(8);
+  });
+  it('the default bisect budget is 64 renders', () => {
+    expect(SWEEP_PAGE_SRC).toContain('bisectBudget: 64,');
+  });
+  it('the first rescued objects are recorded with what each of their draws read at every stage', async () => {
+    const px = await spreadScene(SWEEP_PAGE_SRC);
+    const det = px.negative!.rescuedDetail!;
+    expect(det.map((d) => d.name).sort()).toEqual(['server_blind_low', 'server_blind_mid', 'server_blind_top']);
+    expect(det[0].sub).toBe('server-object');
+    // a blind draw: the naive and cross queries never see it (n = 0), the final one neither (f = 0), and the reason is a zero one
+    const d0 = det[0].draws[0];
+    expect(d0.length).toBe(6);
+    expect(d0[0], 'n').toBe(0);
+    expect(d0[1], 'f').toBe(0);
+    expect(d0[5], 'reason code').not.toBe(REASON.visible);
+    const mutant = mut(SWEEP_PAGE_SRC, "neg.rescuedDetail = rescued.slice(0, 8)", "neg.rescuedDetail = [].concat(rescued.slice(0, 0))");
+    expect((await spreadScene(mutant)).negative!.rescuedDetail, 'mutant: nothing recorded').toEqual([]);
+  });
   it('a baseline that moved over the window fails the pose (one more plain render at the end must equal it)', async () => {
     const run = async (driftAtRead: number) => {
       const rig = createDepthModelRig();
@@ -1161,7 +1242,7 @@ describe('review F4: the zero set is hidden whole and the image must not change'
   it('MUTATION: hiding one zero object (the old control) misses the false zero', async () => {
     const rig = createDepthModelRig();
     falseZeroScene(rig);
-    const src = mut(SWEEP_PAGE_SRC, "        img(zeros, bufB);\n        const ng = imageStat(bufA, bufB, w);", "        img([zeros[0]], bufB);\n        const ng = imageStat(bufA, bufB, w);");
+    const src = mut(SWEEP_PAGE_SRC, "        img(zeros, bufB);\n        const ng = imageStat(bufA, bufB, w, true);", "        img([zeros[0]], bufB);\n        const ng = imageStat(bufA, bufB, w, true);");
     const api = await setup(rig, { pixel: true }, src);
     const px = (await api.capture()).round.pixel!;
     expect(px.negative!.diff, 'mutant: the one hidden zero is a true zero').toBe(0);

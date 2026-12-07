@@ -98,7 +98,7 @@ export const FLAG = { stencilW: 1, transparent: 2, alphaTest: 4, elig: 8, tagged
  * Page-side source: no imports, no TypeScript, no backticks, no `${`.
  */
 export const SWEEP_PAGE_SRC = String.raw`async function sweepInstall(renderer, worldScene, nextFrame, subsystemSrc, reasonSrc, options, deps) {
-  const o = Object.assign({ naive: true, shadowFrames: 4, pixel: true, tolN: 16, tolD: 10, tolN2: 4, tolD2: 32, tolN3: 64, bisectBudget: 32, posTries: 12, darkLuma: 12, why: true }, options || {});
+  const o = Object.assign({ naive: true, shadowFrames: 4, pixel: true, tolN: 16, tolD: 10, tolN2: 4, tolD2: 32, tolN3: 64, bisectBudget: 64, posTries: 12, darkLuma: 12, why: true }, options || {});
   const subsystemOf = (new Function('return (' + subsystemSrc + ')'))();
   const reasonOf = (new Function('return (' + reasonSrc + ')'))();
   const gl = renderer.getContext();
@@ -611,13 +611,25 @@ export const SWEEP_PAGE_SRC = String.raw`async function sweepInstall(renderer, w
     dropPending();
   };
   // the pixels that differ, the largest channel delta among them, and the first few places (x, y from the bottom left, delta)
-  const imageStat = (a, b, w) => {
+  // spread (the zero-set read only): up to 32 of the differing pixels, evenly over ALL of them in raster order, so a seed built from them covers every cluster of the change and not only the first rows
+  const imageStat = (a, b, w, wantSpread) => {
     let n = 0, max = 0; const at = [];
     for (let i = 0; i < a.length; i += 4) {
       const m = Math.max(Math.abs(a[i] - b[i]), Math.abs(a[i + 1] - b[i + 1]), Math.abs(a[i + 2] - b[i + 2]));
       if (m > 0) { n++; if (m > max) max = m; if (at.length < 6) { const px = i >> 2; at.push([px % w, Math.floor(px / w), m]); } }
     }
-    return { n: n, max: max, at: at };
+    const out = { n: n, max: max, at: at };
+    if (wantSpread && n > 0) {
+      const spread = [];
+      const stride = Math.ceil(n / 32);
+      let k = 0;
+      for (let i = 0; i < a.length; i += 4) {
+        const m = Math.max(Math.abs(a[i] - b[i]), Math.abs(a[i + 1] - b[i + 1]), Math.abs(a[i + 2] - b[i + 2]));
+        if (m > 0) { if (k % stride === 0 && spread.length < 32) { const px = i >> 2; spread.push([px % w, Math.floor(px / w), m]); } k++; }
+      }
+      out.spread = spread;
+    }
+    return out;
   };
   const imageDiff = (a, b) => imageStat(a, b, 1).n;
 
@@ -862,20 +874,23 @@ export const SWEEP_PAGE_SRC = String.raw`async function sweepInstall(renderer, w
     // pipeline (nothing hidden ever changes the image) fails every candidate.
     const posList = [];
     const zeros = [];
-    // why the pool is the size it is (reported with the positive control): objects with a visible draw, those that are candidates, and the visible ones left out because they are not hideable
-    // meshes, have zero draws too (mixed), are instanced or batched, or have a material that writes no colour or blends
+    // why the pool is the size it is (reported with the positive control): objects with a visible draw, those that are candidates (mixed = with zero draws too), and the visible ones left out
+    // because they are not hideable meshes, are instanced or batched, are not visual subsystems, or have a material that writes no colour or blends
     const pool = { vis: 0, cand: 0, notHideable: 0, mixed: 0, instanced: 0, material: 0, notVisual: 0 };
     for (const [ob, sn] of objSeen) {
       if (sn.vis > 0) pool.vis++;
       if (!hideable(ob)) { if (sn.vis > 0) pool.notHideable++; continue; }
       const sub = subs[objects[objIdOf(ob)].s];
-      if (sn.vis > 0) { if (NOT_VISUAL[sub]) pool.notVisual++; else if (ob.isInstancedMesh || ob.isBatchedMesh) pool.instanced++; else if (sn.zero > 0) pool.mixed++; }
-      if (sn.vis > 0 && sn.zero === 0 && !NOT_VISUAL[sub] && !ob.isInstancedMesh && !ob.isBatchedMesh) {
+      if (sn.vis > 0) { if (NOT_VISUAL[sub]) pool.notVisual++; else if (ob.isInstancedMesh || ob.isBatchedMesh) pool.instanced++; }
+      // an object with a visible draw is a candidate even when it has zero draws too (a mixed object: an env cell whose other draws are hidden): hiding it removes its visible draws, so the image must change.
+      // Pure-visible objects are tried before mixed ones; the pass rule is the same for both
+      if (sn.vis > 0 && !NOT_VISUAL[sub] && !ob.isInstancedMesh && !ob.isBatchedMesh) {
         const m0 = Array.isArray(ob.material) ? ob.material[0] : ob.material;
         if (m0 && (m0.transparent || m0.colorWrite === false || m0.depthWrite === false || m0.alphaTest > 0 || m0.alphaToCoverage)) { pool.material++; continue; }
         const c = cpuFor(ob);
-        posList.push({ ob: ob, rad: c ? c.rad : 0 });
+        posList.push({ ob: ob, rad: c ? c.rad : 0, mixed: sn.zero > 0 });
         pool.cand++;
+        if (sn.zero > 0) pool.mixed++;
       } else if (sn.vis === 0 && sn.zero > 0 && sn.infra === 0 && !ZERO_SKIP[sub]) zeros.push(ob);
     }
     // animated subsystems are hidden for the whole pixel window, so a time-driven shader cannot fail the determinism control
@@ -885,7 +900,7 @@ export const SWEEP_PAGE_SRC = String.raw`async function sweepInstall(renderer, w
     const sigs0 = new Map();
     // after the hide: what changes from here on is the render's doing, not ours
     scene.traverse((ob) => { if (!ob.userData.vcControl) sigs0.set(ob, sigOf(ob)); });
-    posList.sort((a, b) => b.rad - a.rad);
+    posList.sort((a, b) => (a.mixed ? 1 : 0) - (b.mixed ? 1 : 0) || b.rad - a.rad);
     const out = { base: 0, positive: null, negative: null, deterministic: null, drift: null, notes: dnotes, crops: crops };
     // time stands still for the window: a shader or light that reads the clock while it is drawn must give the same image twice
     const perf = typeof performance !== 'undefined' ? performance : null;
@@ -926,7 +941,7 @@ export const SWEEP_PAGE_SRC = String.raw`async function sweepInstall(renderer, w
           return cnt ? sum / cnt : 255;
         };
         for (const c of posList) c.dark = lumaAt(c) < o.darkLuma;
-        posList.sort((a, b) => (a.dark ? 1 : 0) - (b.dark ? 1 : 0) || b.rad - a.rad);
+        posList.sort((a, b) => (a.dark ? 1 : 0) - (b.dark ? 1 : 0) || (a.mixed ? 1 : 0) - (b.mixed ? 1 : 0) || b.rad - a.rad);
         let best = null;
         const tried = [];
         for (const cand of posList.slice(0, o.posTries)) {
@@ -943,7 +958,7 @@ export const SWEEP_PAGE_SRC = String.raw`async function sweepInstall(renderer, w
       } else out.notes.push('no visible mesh to hide');
       if (zeros.length) {
         img(zeros, bufB);
-        const ng = imageStat(bufA, bufB, w);
+        const ng = imageStat(bufA, bufB, w, true);
         const diff = ng.n;
         let negWho = null;
         const failed0 = !tolOk(ng.n, ng.max);
@@ -968,7 +983,7 @@ export const SWEEP_PAGE_SRC = String.raw`async function sweepInstall(renderer, w
           // (a typical rescue is a few renders, not 2 * log2 of the zero set), and only the suspects are bisected. When it is not clean the whole set is bisected as before.
           let seeded = false;
           if (zeros.length > 1 && neg.bisectRenders < o.bisectBudget) {
-            const sus = coveringAny(zeros, ng.at);
+            const sus = coveringAny(zeros, ng.spread);
             if (sus.length > 0 && sus.length < zeros.length) {
               const susSet = new Set(sus);
               neg.bisectRenders++;
@@ -988,6 +1003,12 @@ export const SWEEP_PAGE_SRC = String.raw`async function sweepInstall(renderer, w
           }
           neg.rescued = rescued.length;
           neg.rescuedNames = rescued.slice(0, 20).map(nameOf);
+          // what each of the first rescued objects read at every stage (per draw: n naive, f final, c rasterises, t terrain-only, b terrain+buildings, code), so a run can say WHY the verdict was zero
+          neg.rescuedDetail = rescued.slice(0, 8).map((ob) => {
+            const draws = [];
+            for (const j of jobList) for (const d of j.seq) if (d.object === ob && draws.length < 6) draws.push([d.n, d.f, d.c, d.t, d.b, d.code]);
+            return { name: nameOf(ob), sub: subsystemOf(ob), draws: draws };
+          });
           neg.offenders = neg.rescuedNames.slice(0, 8);
           if (neg.budgetSpent) neg.offenders.push('(bisect budget spent: ' + neg.unexplained + ' objects reclassified unexplained)');
           if (rescued.length) {
@@ -1349,7 +1370,7 @@ export interface PixelControls {
   /** Where they were, and which drawn objects cover those pixels (only when it differed). */
   detail?: { max: number; at: number[][]; who?: string[][] };
   /** Hiding one visible mesh: the best of the candidates tried (largest on screen first); `tried` lists each one with the pixels it changed. */
-  positive: { name: string; diff: number; draws: number; max?: number; detail?: string; tried?: Array<{ name: string; diff: number; max: number; rad: number }>; pool?: { vis: number; cand: number; notHideable: number; mixed: number; instanced: number; material: number; notVisual: number } } | null;
+  positive: { name: string; diff: number; draws: number; max?: number; detail?: string; tried?: Array<{ name: string; diff: number; max: number; rad: number }>; pool?: { vis: number; cand: number /* mixed of them also have zero draws */; notHideable: number; mixed: number; instanced: number; material: number; notVisual: number } } | null;
   /** Hiding the WHOLE zero set: the diff must stay within the tolerance. count = objects hidden, offenders = names found by bisecting when it was not. */
   negative: {
     name: string; diff: number; draws: number; count?: number; offenders?: string[]; max?: number; at?: number[][]; who?: string[][] | null;
@@ -1359,6 +1380,8 @@ export interface PixelControls {
     rescued?: number; rescuedNames?: string[]; rescuedDraws?: number; bisectRenders?: number; budgetSpent?: boolean; unexplained?: number;
     /** How many zero objects covered the changed pixels and were bisected instead of the whole zero set (absent when the whole set was bisected). */
     seeded?: number;
+    /** The first 8 rescued objects with what each of their draws read at every stage: [n naive, f final, c rasterises, t terrain only, b terrain + buildings, reason code]. */
+    rescuedDetail?: Array<{ name: string; sub: string; draws: number[][] }>;
     /** The read with the rescued objects left visible and the rest hidden. */
     recheck?: { diff: number; max: number; hidden: number };
   } | null;
@@ -1514,7 +1537,7 @@ export function judgePixel(p: PixelControls | null, tol: PixelTol = DEFAULT_TOL)
   const out: string[] = [];
   const detOk = p.deterministic === 0 || (p.deterministic !== null && tolerated(p.deterministic, p.deterministicMax, tol));
   if (!detOk) out.push(`two renders of the same frame differed in ${p.deterministic} pixels${p.deterministicMax !== undefined ? ` (largest channel delta ${p.deterministicMax}/255; tolerated: at most ${tol.n} pixels and ${tol.d}/255)` : ''} (the pixel controls are unreliable)`);
-  if (p.positive && p.positive.diff <= tol.n) out.push(`hiding a visible object (${p.positive.name}${p.positive.tried && p.positive.tried.length > 1 ? `, best of ${p.positive.tried.length} tried` : ''}${p.positive.pool ? `; pool: ${p.positive.pool.cand} candidates of ${p.positive.pool.vis} objects with a visible draw, ${p.positive.pool.mixed} left out for zero draws too, ${p.positive.pool.instanced} instanced, ${p.positive.pool.material} blended or colourless` : ''}) changed ${p.positive.diff} pixels, not more than the ${tol.n} that are tolerated elsewhere`);
+  if (p.positive && p.positive.diff <= tol.n) out.push(`hiding a visible object (${p.positive.name}${p.positive.tried && p.positive.tried.length > 1 ? `, best of ${p.positive.tried.length} tried` : ''}${p.positive.pool ? `; pool: ${p.positive.pool.cand} candidates of ${p.positive.pool.vis} objects with a visible draw (${p.positive.pool.mixed} of them with zero draws too), ${p.positive.pool.instanced} instanced, ${p.positive.pool.material} blended or colourless` : ''}) changed ${p.positive.diff} pixels, not more than the ${tol.n} that are tolerated elsewhere`);
   // a positive that changed only by one 8-bit level could be the same noise the determinism tolerance lets through: it must also change a pixel by more than 1/255
   if (p.positive && p.positive.diff > tol.n && p.positive.max !== undefined && p.positive.max <= 1) out.push(`hiding a visible object (${p.positive.name}) changed ${p.positive.diff} pixels but by at most 1/255: that is noise, not the object`);
   if (p.positive && p.positive.draws !== 0) out.push(`the hidden visible object (${p.positive.name}) still submitted ${p.positive.draws} draws`);
