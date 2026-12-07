@@ -14,7 +14,7 @@ import {
 import { parseTeleport, readPinsJs, type PerfPage, type PerfScenario } from '../tools/lib/perf-scenario.ts';
 import { REASON, type PassInfo, type SweepCapture, type SweepRound } from '../tools/lib/visibility-sweep-lib.ts';
 import { loadScenario } from '../tools/lib/perf-scenario.ts';
-import { TRUSTED_SHARE, formatLocationSummary } from '../tools/lib/visibility-sweep-report.ts';
+import { TRUSTED_SHARE, formatLocationSummary, renderSweepHtml, type SweepFile } from '../tools/lib/visibility-sweep-report.ts';
 
 void 0;
 const scenario = { name: 'fake-town', teleport: '@teleloc 0xA9B40001 [84.0 40.0 54.0] 1.0 0.0 0.0 0.0' } as unknown as PerfScenario;
@@ -108,6 +108,26 @@ describe('the smoke gate and per-location trust', () => {
     const note = run.result.notes.join(' ');
     expect(note).toContain('pixel tolerance used on 20 of 20');
     expect(note).toContain('largest delta 19/255');
+  });
+  it('a location reports the trusted poses and every captured pose side by side, and lists every zero-set rescue in the notes', async () => {
+    const mk = (n: number, bad: boolean): SweepCapture => {
+      const c = capture(bad);
+      const neg = { name: 'zero set', diff: 0, draws: 0, max: 0, rescued: n % 2, rescuedNames: ['server_x'], rescuedDraws: (n % 2) * 2, bisectRenders: n % 2 ? 7 : 0, budgetSpent: false, unexplained: 0, initialDiff: n % 2 ? 40 : 0 };
+      c.round.pixel = { deterministic: n === 3 ? 40 : 0, deterministicMax: n === 3 ? 200 : 0, positive: { name: 'wall', diff: 500, max: 40, draws: 0 }, negative: neg, notes: [] as string[] };
+      return c;
+    };
+    const lg = { captures: [] as number[], disposed: 0 };
+    const run = await runLocation(fakePage(() => false, lg, mk), scenario, opts(), deps([]));
+    const r = run.result;
+    expect(r.aggregate.posesOk, 'trusted only: the pose that failed determinism is out').toBe(19);
+    expect(r.aggregateAll!.posesOk, 'all captured: it is in').toBe(20);
+    const note = r.notes.join(' ');
+    expect(note).toContain('zero-set rescue on');
+    expect(note).toContain('bisect renders');
+    const text = formatLocationSummary(r).join('\n');
+    expect(text).toContain('trusted poses only: 19 poses');
+    expect(text).toContain('all captured poses: 20 poses');
+    expect(renderSweepHtml({ schema: 1, kind: 'visibility-sweep', at: 'x', label: 'x', buildId: 'x', renderer: 'x', options: {}, method: [], locations: [r], trusted: true, untrustedReasons: [], partial: false } as unknown as SweepFile)).toContain('Trusted poses only, and every captured pose');
   });
   it('a crop that cannot be saved is a note, not a failed pose', async () => {
     const mk = (n: number, bad: boolean): SweepCapture => {

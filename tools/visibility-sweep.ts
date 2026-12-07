@@ -421,6 +421,12 @@ export async function runLocation(page: PerfPage, scenario: PerfScenario, opts: 
       const all = tol.flat();
       gnotes.push(`${scenario.name}: pixel tolerance used on ${tol.length} of ${mine.length} ${label}poses (${all.length} control reads; largest ${Math.max(...all.map((t) => t.n))} px, largest delta ${Math.max(...all.map((t) => t.max))}/255; limits: 16 px at 10/255, 4 px at 32/255, 64 px at 1/255)`);
     }
+    // every rescue is listed (never silent): how many poses, draws, bisect renders, and whether a budget ran out
+    const resc = mine.map((p) => p.pixel?.negative).filter((n): n is NonNullable<typeof n> => !!n && (n.rescued ?? 0) > 0);
+    if (resc.length) {
+      const kept = resc.filter((n) => (n.rescuedDraws ?? 0) > 0);
+      gnotes.push(`${scenario.name}: zero-set rescue on ${resc.length} of ${mine.length} ${label}poses (${kept.length} kept: ${kept.reduce((a, n) => a + (n.rescuedDraws ?? 0), 0)} draws reclassified visible, ${kept.reduce((a, n) => a + (n.rescued ?? 0), 0)} objects; ${resc.length - kept.length} failed the re-check and the pose with it); bisect renders per rescued pose: most ${Math.max(...resc.map((n) => n.bisectRenders ?? 0))}; budget spent in ${resc.filter((n) => n.budgetSpent).length} poses (${resc.reduce((a, n) => a + (n.unexplained ?? 0), 0)} objects rescued unexplained)`);
+    }
     const first = [...new Set(bad.flatMap((p) => p.problems))].slice(0, 4);
     if (bad.length) {
       const msg = `${scenario.name}: ${bad.length} of ${mine.length} ${label}poses failed a control (${first.join('; ')})`;
@@ -431,7 +437,7 @@ export async function runLocation(page: PerfPage, scenario: PerfScenario, opts: 
     if (mine.length === 0 && !(indoor && aborts.outdoor)) untrusted.push(`${scenario.name}: no ${label}pose was captured`);
     return {
       want, candidates: { tested: cd.tested, found: cd.found.length, road: cd.found.filter((c) => c.road === 1).length }, positionsUsed: new Set(mine.map((p) => p.posIndex)).size,
-      trusted, posesCaptured: mine.length, posesTrusted: mine.length - bad.length, trustedShare: share, aborted, aggregate: aggregateSweep(mine, table), notes: gnotes,
+      trusted, posesCaptured: mine.length, posesTrusted: mine.length - bad.length, trustedShare: share, aborted, aggregate: aggregateSweep(mine, table), aggregateAll: aggregateSweep(mine, table, { all: true }), notes: gnotes,
     };
   };
   const loopSeconds = poses.reduce((s, p) => s + p.ms, 0) / 1000;
@@ -440,11 +446,11 @@ export async function runLocation(page: PerfPage, scenario: PerfScenario, opts: 
   const outRes = kind === 'pinned' ? null : groupResult(false, wantOut, cands, notes, aborts.outdoor);
   const inRes = plan.indoorPoses > 0 ? groupResult(true, wantIn, indoorCands, indoorNotes, aborts.indoor) : null;
   const empty = aggregateSweep([], table);
-  const main = outRes ?? { want: wantOut, candidates: { tested: 0, found: 0, road: 0 }, positionsUsed: 0, trusted: true, posesCaptured: 0, posesTrusted: 0, trustedShare: 0, aborted: null, aggregate: empty, notes };
+  const main = outRes ?? { want: wantOut, candidates: { tested: 0, found: 0, road: 0 }, positionsUsed: 0, trusted: true, posesCaptured: 0, posesTrusted: 0, trustedShare: 0, aborted: null, aggregate: empty, aggregateAll: empty, notes };
   const result: LocationResult = {
     name: scenario.name, kind, scenario: scenario.name, want: { poses: plan.poses, positions: plan.positions, yaws: plan.yaws },
     candidates: main.candidates, positionsUsed: main.positionsUsed, teleportFailures,
-    trusted: main.trusted && (inRes ? inRes.trusted : true), posesCaptured: main.posesCaptured, posesTrusted: main.posesTrusted, trustedShare: main.trustedShare, aborted: main.aborted, aggregate: main.aggregate,
+    trusted: main.trusted && (inRes ? inRes.trusted : true), posesCaptured: main.posesCaptured, posesTrusted: main.posesTrusted, trustedShare: main.trustedShare, aborted: main.aborted, aggregate: main.aggregate, aggregateAll: main.aggregateAll,
     indoor: inRes, poses: summaries, notes,
     secondsPerPose: poses.length ? loopSeconds / poses.length : 0, wallSeconds,
   };

@@ -339,7 +339,7 @@ describe('indoor frames in the aggregate and the report', () => {
 
 describe('aggregateSweep why 5 (replay mismatch)', () => {
   const t = table(['A', 'B']);
-  const W = (o: number, code: number, why: number): SweepRow => [o, 0, code, 0, 1, 10, why];
+  const W = (o: number, code: number, why: number): SweepRow => [o, 0, code, 0, why === 5 || code === REASON.visible ? 1 : 0, 10, why];
   // a file written before the rule carries the why-5 draw as noRaster; one written after carries it as visible: both aggregate the same
   const old = [pose(0, [W(0, REASON.noRaster, 1), W(1, REASON.noRaster, 5)])];
   const fresh = [pose(0, [W(0, REASON.noRaster, 1), W(1, REASON.visible, 5)])];
@@ -353,10 +353,51 @@ describe('aggregateSweep why 5 (replay mismatch)', () => {
   });
 });
 
+describe('aggregateSweep: the zero-set rescue never counts as waste', () => {
+  const t = table(['A', 'B', 'C']);
+  const RS = (o: number, code: number): SweepRow => [o, 0, code, FLAG.zeroSetRescued, 0, 10, 0];
+  it('a rescued draw is visible whatever its code says (a row that kept a waste code with the flag set is relabelled), and is never in a waste bucket', () => {
+    const poses = [pose(0, [R(0, REASON.visible, 1), RS(1, REASON.visible), RS(2, REASON.objects), R(0, REASON.terrain, 0)])];
+    const a = aggregateSweep(poses, t, { topN: 10 });
+    expect(a.wastedMean, 'only the genuine terrain zero is waste').toBe(1);
+    expect(a.buckets.find((b) => b.name === 'objects')!.mean).toBe(0);
+    expect(a.rescued.drawsMean).toBe(2);
+  });
+  it('counts rescues per pose and ranks the objects rescued most; the bisect work is summarised', () => {
+    const px = (renders: number, spent: boolean) => ({ deterministic: 0, positive: null, negative: { name: 'z', diff: 0, draws: 0, rescued: 1, bisectRenders: renders, budgetSpent: spent }, notes: [] }) as PoseRecord['pixel'];
+    const poses = [
+      pose(0, [R(0, REASON.visible, 1), RS(1, REASON.visible), RS(2, REASON.visible)], { pixel: px(5, false) }),
+      pose(1, [R(0, REASON.visible, 1), RS(1, REASON.visible)], { pixel: px(32, true) }),
+      pose(2, [R(0, REASON.visible, 1)]),
+    ];
+    const a = aggregateSweep(poses, t, { topN: 10 });
+    expect(a.rescued.drawsMean).toBe(1);
+    expect(a.rescued.posesWith).toBe(2);
+    expect(a.rescued.top.map((x) => [x.key.split('|')[1], x.drawsPerPose, x.poses])).toEqual([['B', 2 / 3, 2], ['C', 1 / 3, 1]]);
+    expect(a.rescued.bisectRendersMean).toBe(18.5);
+    expect(a.rescued.bisectRendersMax).toBe(32);
+    expect(a.rescued.budgetSpentPoses).toBe(1);
+  });
+  it('trusted-only and all-captured are two aggregations: a failed pose is in the second and not the first', () => {
+    const bad = pose(1, [R(0, REASON.visible, 1), R(1, REASON.terrain, 0), R(2, REASON.terrain, 0)], { ok: false, problems: ['x'] });
+    const ok = pose(0, [R(0, REASON.visible, 1), R(1, REASON.terrain, 0)]);
+    const trusted = aggregateSweep([ok, bad], t);
+    const all = aggregateSweep([ok, bad], t, { all: true });
+    expect([trusted.posesOk, all.posesOk]).toEqual([1, 2]);
+    expect([trusted.wastedMean, all.wastedMean]).toEqual([1, 1.5]);
+  });
+  it('L3: a noRaster draw the naive stage sampled is counted visible whatever label the why queries gave it (old files)', () => {
+    const poses = [pose(0, [[0, 0, REASON.noRaster, 0, 3, 10, 4], [1, 0, REASON.noRaster, 0, 0, 10, 4]])];
+    const a = aggregateSweep(poses, t, { topN: 10 });
+    expect(a.wastedMean).toBe(1);
+    expect(a.stencilMismatchMean).toBe(1);
+  });
+});
+
 describe('aggregateSweep why breakdown', () => {
   it('sums noRaster and frustum draws by why and ranks the setups', () => {
     const t = table(['A', 'B', 'C']);
-    const W = (o: number, code: number, why: number): SweepRow => [o, 0, code, 0, 1, 10, why];
+    const W = (o: number, code: number, why: number): SweepRow => [o, 0, code, 0, why === 5 || code === REASON.visible ? 1 : 0, 10, why];
     const poses = [
       pose(0, [W(0, REASON.noRaster, 1), W(1, REASON.noRaster, 1), W(2, REASON.noRaster, 4), W(0, REASON.frustum, 11)]),
       pose(1, [W(0, REASON.noRaster, 1), W(2, REASON.noRaster, 3), W(1, REASON.frustum, 14)]),

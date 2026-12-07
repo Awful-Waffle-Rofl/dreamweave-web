@@ -84,7 +84,7 @@ export const REASON_SRC = String.raw`function reasonOf(i) {
 // Page side
 
 /** Draw-row flag bits (SweepRow[3]). */
-export const FLAG = { stencilW: 1, transparent: 2, alphaTest: 4, elig: 8, tagged: 16, casterKept: 32, inconsistent: 64, control: 128, precision: 256 } as const;
+export const FLAG = { stencilW: 1, transparent: 2, alphaTest: 4, elig: 8, tagged: 16, casterKept: 32, inconsistent: 64, control: 128, precision: 256, zeroSetRescued: 512 } as const;
 
 /**
  * `async function sweepInstall(renderer, worldScene, nextFrame, subsystemSrc, reasonSrc, options, deps)` -> the session API:
@@ -95,7 +95,7 @@ export const FLAG = { stencilW: 1, transparent: 2, alphaTest: 4, elig: 8, tagged
  * Page-side source: no imports, no TypeScript, no backticks, no `${`.
  */
 export const SWEEP_PAGE_SRC = String.raw`async function sweepInstall(renderer, worldScene, nextFrame, subsystemSrc, reasonSrc, options, deps) {
-  const o = Object.assign({ naive: true, shadowFrames: 4, pixel: true, tolN: 16, tolD: 10, posTries: 5, why: true }, options || {});
+  const o = Object.assign({ naive: true, shadowFrames: 4, pixel: true, tolN: 16, tolD: 10, tolN2: 4, tolD2: 32, tolN3: 64, bisectBudget: 32, posTries: 5, why: true }, options || {});
   const subsystemOf = (new Function('return (' + subsystemSrc + ')'))();
   const reasonOf = (new Function('return (' + reasonSrc + ')'))();
   const gl = renderer.getContext();
@@ -708,6 +708,8 @@ export const SWEEP_PAGE_SRC = String.raw`async function sweepInstall(renderer, w
   //   determinism   two renders of the frame must be pixel-identical (animated subsystems are hidden for every render here, the clock and sky emitters are pinned by the scenario)
   //   positive      hide the largest object the verdicts call visible: the image MUST change (a hidden mesh submits no draw, which is what "its query reads 0" can honestly mean)
   //   negative      hide the WHOLE zero set at once: the image must NOT change. A difference means some zero verdict is false; the set is bisected to name the offenders.
+  // the same tiers the node side judges with (see PIXEL_TOL_*): a read passes when it is empty or inside one of them (tiers 2 and 3 only when tier 1 is on)
+  const tolOk = (n, m) => n === 0 || (n <= o.tolN && m <= o.tolD) || (o.tolN > 0 && ((n <= o.tolN2 && m <= o.tolD2) || (n <= o.tolN3 && m <= 1)));
   const pixelControls = (jobList, scene, camera, w, h, fr) => {
     const objSeen = new Map();
     for (const j of jobList) for (const [ob, sn0] of j.objSeen) {
@@ -901,23 +903,41 @@ export const SWEEP_PAGE_SRC = String.raw`async function sweepInstall(renderer, w
         const ng = imageStat(bufA, bufB, w);
         const diff = ng.n;
         let negWho = null;
-        if (diff > 0) { try { negWho = ng.at.slice(0, 3).map((q) => whoCovers(q[0], q[1])); } catch (e) { dnotes.push('who failed: ' + String(e && e.message || e).slice(0, 100)); } if (diff > o.tolN || ng.max > o.tolD) addCrop('negative', bufA, bufB, ng.at[0][0], ng.at[0][1]); }
-        out.negative = { name: 'the whole zero set (' + zeros.length + ' objects)', diff: diff, draws: 0, count: zeros.length, offenders: [], max: ng.max, at: ng.at, who: negWho };
-        if ((diff > o.tolN || ng.max > o.tolD) && zeros.length > 1) {
-          let budget = 16;
+        const failed0 = !tolOk(ng.n, ng.max);
+        if (diff > 0) { try { negWho = ng.at.slice(0, 3).map((q) => whoCovers(q[0], q[1])); } catch (e) { dnotes.push('who failed: ' + String(e && e.message || e).slice(0, 100)); } if (failed0) addCrop('negative', bufA, bufB, ng.at[0][0], ng.at[0][1]); }
+        out.negative = { name: 'the whole zero set (' + zeros.length + ' objects)', diff: diff, draws: 0, count: zeros.length, offenders: [], max: ng.max, at: ng.at, who: negWho, initialDiff: diff, initialMax: ng.max, rescued: 0, rescuedNames: [], bisectRenders: 0, budgetSpent: false, unexplained: 0 };
+        if (failed0) {
+          // the zero verdicts are not all true. The draws that change the image are found by bisecting, and those (and, once the budget is spent, every draw not yet cleared) are RESCUED: reclassified visible.
+          // The error can only go toward visible. The reduced zero set must then stay inside the tolerance, or the pose fails.
+          const neg = out.negative;
+          const rescued = [];
           const bis = (list) => {
-            if (budget <= 0) { out.negative.offenders.push('(bisect budget spent)'); return; }
-            budget--;
+            if (neg.bisectRenders >= o.bisectBudget) { neg.budgetSpent = true; neg.unexplained += list.length; for (const ob of list) rescued.push(ob); return; }
+            neg.bisectRenders++;
             img(list, bufB);
             const bs = imageStat(bufA, bufB, w);
-            if (bs.n <= o.tolN && bs.max <= o.tolD) return;
-            if (list.length === 1) { out.negative.offenders.push(nameOf(list[0])); return; }
+            if (tolOk(bs.n, bs.max)) return;
+            if (list.length === 1) { rescued.push(list[0]); return; }
             const mid = list.length >> 1;
             bis(list.slice(0, mid)); bis(list.slice(mid));
           };
-          const mid = zeros.length >> 1;
-          bis(zeros.slice(0, mid)); bis(zeros.slice(mid));
-        } else if (diff > o.tolN || ng.max > o.tolD) out.negative.offenders.push(nameOf(zeros[0]));
+          if (zeros.length === 1) rescued.push(zeros[0]);
+          else { const mid = zeros.length >> 1; bis(zeros.slice(0, mid)); bis(zeros.slice(mid)); }
+          neg.rescued = rescued.length;
+          neg.rescuedNames = rescued.slice(0, 20).map(nameOf);
+          neg.offenders = neg.rescuedNames.slice(0, 8);
+          if (neg.budgetSpent) neg.offenders.push('(bisect budget spent: ' + neg.unexplained + ' objects reclassified unexplained)');
+          if (rescued.length) {
+            const keep = new Set(rescued);
+            const reduced = zeros.filter((ob) => !keep.has(ob));
+            img(reduced, bufB);
+            const rc = imageStat(bufA, bufB, w);
+            neg.recheck = { diff: rc.n, max: rc.max, hidden: reduced.length };
+            neg.diff = rc.n; neg.max = rc.max; neg.at = rc.at;
+            // only a pose whose reduced zero set is clean keeps its rescue: the rows of the rescued objects become visible (applied where the capture is assembled)
+            if (tolOk(rc.n, rc.max)) neg.rescuedIdx = rescued.map(objIdOf);
+          }
+        }
       } else out.notes.push('no zero-sample mesh to hide');
     } finally {
       anim.forEach((ob, i) => { ob.visible = animPrev[i]; });
@@ -926,6 +946,24 @@ export const SWEEP_PAGE_SRC = String.raw`async function sweepInstall(renderer, w
       Math.random = random0;
     }
     return out;
+  };
+
+  // the draws of the objects the zero-set control rescued become VISIBLE (code 0, flag zeroSetRescued): they never count as waste. Codes are kept in step; the index list is not kept in the result.
+  const rescueRows = (rs, px) => {
+    const neg = px && px.negative;
+    if (!neg || !neg.rescuedIdx) return;
+    const idx = new Set(neg.rescuedIdx);
+    delete neg.rescuedIdx;
+    let draws = 0;
+    for (const r of rs) {
+      for (const row of r.rows) {
+        if (!idx.has(row[0]) || row[2] === 0) continue;
+        r.codes[row[2]]--; r.codes[0]++;
+        row[2] = 0; row[3] = row[3] | 512;
+        draws++;
+      }
+    }
+    neg.rescuedDraws = draws;
   };
 
   // ---- the window: the extra renders run inside the world's main render() call, after it, with every game state of that frame still in place
@@ -1107,6 +1145,7 @@ export const SWEEP_PAGE_SRC = String.raw`async function sweepInstall(renderer, w
           for (let guard = 0; guard < 60 && !S.pixelJob.done; guard++) await tick();
           if (!S.pixelJob.done) throw new Error('NO_PIXEL_WINDOW: no main render for the pixel controls in 60 frames');
           round.pixel = S.pixelJob.result;
+          rescueRows(rounds, round.pixel);
         }
       }
     } finally { S.armed = false; removeControls(); dropPending(); }
@@ -1237,7 +1276,15 @@ export interface PixelControls {
   /** Hiding one visible mesh: the best of the candidates tried (largest on screen first); `tried` lists each one with the pixels it changed. */
   positive: { name: string; diff: number; draws: number; max?: number; detail?: string; tried?: Array<{ name: string; diff: number; max: number; rad: number }> } | null;
   /** Hiding the WHOLE zero set: the diff must stay within the tolerance. count = objects hidden, offenders = names found by bisecting when it was not. */
-  negative: { name: string; diff: number; draws: number; count?: number; offenders?: string[]; max?: number; at?: number[][]; who?: string[][] | null } | null;
+  negative: {
+    name: string; diff: number; draws: number; count?: number; offenders?: string[]; max?: number; at?: number[][]; who?: string[][] | null;
+    /** The FIRST read (the whole zero set hidden) before any rescue; diff/max above are the final read (the reduced zero set after a rescue). */
+    initialDiff?: number; initialMax?: number;
+    /** Objects reclassified visible, the first 20 by name, the draws that became visible, the bisect renders spent, whether the budget ran out, and how many objects were rescued only because it did. */
+    rescued?: number; rescuedNames?: string[]; rescuedDraws?: number; bisectRenders?: number; budgetSpent?: boolean; unexplained?: number;
+    /** The read with the rescued objects left visible and the rest hidden. */
+    recheck?: { diff: number; max: number; hidden: number };
+  } | null;
   notes: string[];
   /** Crops of the pixels behind a failed control (frame | after | diff mask): the page sends base64 PNG, the CLI writes the file and keeps only `file`. */
   crops?: Array<{ control: string; x: number; y: number; w: number; h: number; png?: string; file?: string }>;
@@ -1399,8 +1446,7 @@ export function judgePass(r: SweepRound): string[] {
   if (r.fidelity.mismatch > 0) out.push(`replay mismatch: ${r.fidelity.mismatch} draws did not line up with the first replay`);
   if (r.fidelity.real !== r.fidelity.seq) out.push(`replay draw count ${r.fidelity.seq} != the frame's own ${r.fidelity.real}`);
   if (r.unresolved > 0) out.push(`${r.unresolved} draws had no answer`);
-  const share = r.judged > 0 ? r.suspects / r.judged : 0;
-  if (share > SUSPECT_CAP) out.push(`${r.suspects} of ${r.judged} draws (${(share * 100).toFixed(1)}%) read zero under EQUAL but sampled under LEQUAL: the depth match is not trusted (cap ${SUSPECT_CAP * 100}%)`);
+  out.push(...judgeSuspects(r));
   if (r.cover === 'mismatch') out.push('the cover stage did not line up with the cell passes');
   if (r.hasControls !== false) out.push(...judgeControls(r.controls));
   return out;
@@ -1428,6 +1474,13 @@ export const UNJUDGED_CAP = 0.5;
 
 /** A pose is untrusted when more than this share of its judged draws needed the LEQUAL precision rescue (a systematic EQUAL failure would otherwise shrink the waste number unseen). */
 export const SUSPECT_CAP = 0.05;
+/** Draws the replay disagreed with, as a share of the judged draws: the precision suspects (zero under EQUAL, sampled under LEQUAL) plus the why-5 draws (zero in the replay, sampled by the naive stage). Both are counted visible, so a replay that fails systematically would otherwise shrink the waste number without failing the pose. */
+export function judgeSuspects(r: Pick<SweepRound, 'judged' | 'suspects' | 'stencilMismatch'>): string[] {
+  const n = r.suspects + (r.stencilMismatch ?? 0);
+  const share = r.judged > 0 ? n / r.judged : 0;
+  if (share <= SUSPECT_CAP) return [];
+  return [`${n} of ${r.judged} draws (${(share * 100).toFixed(1)}%) were read differently by the replay and by the cross-check (${r.suspects} zero under EQUAL but sampled under LEQUAL, ${r.stencilMismatch ?? 0} zero in the replay but sampled by the naive stage): the replay is not trusted (cap ${SUSPECT_CAP * 100}%)`];
+}
 
 /** Problems with the replay itself: it must be the game's one frame, drawn the way the game drew it (empty = fine). */
 export function judgeCapture(cap: SweepCapture): string[] {
@@ -1445,8 +1498,7 @@ export function judgeCapture(cap: SweepCapture): string[] {
     if (f.real !== f.seq) out.push(`replay draw count ${f.seq} != the frame's own ${f.real}`);
     if (cap.multiPass) out.push('the world drew more than once in a frame (multi-pass) outside the indoor view: one replayed render is not the final image');
     if (cap.round.unresolved > 0) out.push(`${cap.round.unresolved} draws had no answer`);
-    const share = cap.round.judged > 0 ? cap.round.suspects / cap.round.judged : 0;
-    if (share > SUSPECT_CAP) out.push(`${cap.round.suspects} of ${cap.round.judged} draws (${(share * 100).toFixed(1)}%) read zero under EQUAL but sampled under LEQUAL: the depth match is not trusted (cap ${SUSPECT_CAP * 100}%)`);
+    out.push(...judgeSuspects(cap.round));
   }
   if (cap.glErrors > 0) out.push(`${cap.glErrors} GL errors after the capture`);
   return out;
@@ -1585,14 +1637,52 @@ export interface SweepAggregate {
   precision: { suspectMean: number; posesWithSuspects: number };
   /** Mean draws per pose the replay read stencil-rejected while the naive stage sampled them: counted visible, in no waste total. */
   stencilMismatchMean: number;
+  /** The zero-set control's rescues: draws reclassified visible because hiding their object changed the image. Never counted as waste. */
+  rescued: RescueStat;
   controls: { posesJudged: number; posesFailed: number; problems: Record<string, number> };
   pixel: { posesRun: number; positiveOk: number; negativeOk: number; deterministicOk: number; falseZeros: number };
   fidelity: { posesMismatched: number; realVsSeqMeanDelta: number };
   timing: { msPerPoseMean: number; extraRenderMsMean: number };
 }
 
+export interface RescueStat {
+  /** Draws per pose that were rescued (mean over the poses of this aggregate), and how many poses had any. */
+  drawsMean: number;
+  posesWith: number;
+  /** Bisect renders spent per pose (mean over the poses that bisected), the most any pose spent, and the poses whose budget ran out (every draw left unexplained was rescued). */
+  bisectRendersMean: number;
+  bisectRendersMax: number;
+  budgetSpentPoses: number;
+  /** Objects rescued most: rescued draws per pose (over all poses of the aggregate) and the poses in which each was rescued. */
+  top: Array<{ key: string; subsystem: string; drawsPerPose: number; poses: number }>;
+}
+
 /** The object table the rows index into (grown from each capture's newObjects), with each object's subsystem name. */
 export interface ObjectTable { objects: SweepObject[]; subsystems: string[]; materials: SweepMaterial[] }
+
+function rescueStat(used: PoseRecord[], table: ObjectTable, topN: number): RescueStat {
+  const byObj = new Map<string, { key: string; subsystem: string; draws: number; poses: Set<number> }>();
+  const per: number[] = [];
+  const renders: number[] = [];
+  let withAny = 0, spent = 0, rmax = 0;
+  used.forEach((p, pi) => {
+    let n = 0;
+    for (const r of p.rounds) for (const row of r.rows) {
+      if (!(row[3] & FLAG.zeroSetRescued)) continue;
+      n++;
+      const o = table.objects[row[0]]; if (!o) continue;
+      const key = objectKey(o, table.subsystems);
+      let e = byObj.get(key); if (!e) { e = { key, subsystem: table.subsystems[o.s] ?? '?', draws: 0, poses: new Set() }; byObj.set(key, e); }
+      e.draws++; e.poses.add(pi);
+    }
+    per.push(n); if (n > 0) withAny++;
+    const neg = p.pixel?.negative;
+    if (neg && (neg.bisectRenders ?? 0) > 0) { renders.push(neg.bisectRenders as number); rmax = Math.max(rmax, neg.bisectRenders as number); }
+    if (neg?.budgetSpent) spent++;
+  });
+  const top = [...byObj.values()].map((e) => ({ key: e.key, subsystem: e.subsystem, drawsPerPose: used.length ? e.draws / used.length : 0, poses: e.poses.size })).sort((a, b) => b.drawsPerPose - a.drawsPerPose || b.poses - a.poses || (a.key < b.key ? -1 : 1)).slice(0, topN);
+  return { drawsMean: mean(per), posesWith: withAny, bisectRendersMean: mean(renders), bisectRendersMax: rmax, budgetSpentPoses: spent, top };
+}
 
 export function objectKey(o: SweepObject, subsystems: string[]): string {
   return `${subsystems[o.s] ?? '?'}|${o.p.slice(0, 3).join('<')}|${o.k}|${o.pos.join(',')}`;
@@ -1601,16 +1691,25 @@ export function objectKey(o: SweepObject, subsystems: string[]): string {
 function topN<T>(items: T[], n: number, cmp: (a: T, b: T) => number): T[] { return items.slice().sort(cmp).slice(0, n); }
 
 /** Fold the poses into the report's numbers. Pure. */
-export function aggregateSweep(poses: PoseRecord[], table: ObjectTable, opts: { topN?: number } = {}): SweepAggregate {
+/** all: keep the poses that failed a control too (every captured pose with rounds), for the side-by-side with the trusted-only numbers. */
+export function aggregateSweep(poses: PoseRecord[], table: ObjectTable, opts: { topN?: number; all?: boolean } = {}): SweepAggregate {
   const top = opts.topN ?? 20;
   // a draw with why 5 (the replay read nothing, the game-order naive stage sampled it) is counted visible: files written before that rule still carry it as noRaster, so it is re-labelled here
   const asVisible = (r: SweepRound): SweepRound => {
-    if (!r.rows.some((row) => row[6] === 5 && row[2] === REASON.noRaster)) return r;
+    // the rule is the page's: a noRaster draw the naive stage sampled (naive > 0) is why 5 whatever the why queries answered; a rescued row is visible whatever its code says
+    const is5 = (row: SweepRow): boolean => row[2] === REASON.noRaster && (row[6] === 5 || row[4] > 0);
+    const isRescued = (row: SweepRow): boolean => (row[3] & FLAG.zeroSetRescued) !== 0 && row[2] !== REASON.visible;
+    if (!r.rows.some((row) => is5(row) || isRescued(row))) return r;
     const codes = r.codes.slice();
-    const rows = r.rows.map((row) => { if (row[6] === 5 && row[2] === REASON.noRaster) { codes[REASON.noRaster]--; codes[REASON.visible]++; return [row[0], row[1], REASON.visible, ...row.slice(3)] as SweepRow; } return row; });
-    return { ...r, rows, codes };
+    let mismatch = r.stencilMismatch ?? 0;
+    const rows = r.rows.map((row) => {
+      if (is5(row)) { codes[REASON.noRaster]--; codes[REASON.visible]++; if (row[6] !== 5) mismatch++; return [row[0], row[1], REASON.visible, row[3], row[4], row[5], 5] as SweepRow; }
+      if (isRescued(row)) { codes[row[2]]--; codes[REASON.visible]++; return [row[0], row[1], REASON.visible, ...row.slice(3)] as SweepRow; }
+      return row;
+    });
+    return { ...r, rows, codes, stencilMismatch: mismatch };
   };
-  const used = poses.filter((p) => p.ok && p.rounds.length > 0).map((p) => ({ ...p, rounds: p.rounds.map(asVisible) }));
+  const used = poses.filter((p) => (opts.all || p.ok) && p.rounds.length > 0).map((p) => ({ ...p, rounds: p.rounds.map(asVisible) }));
   const perPoseCodes: number[][] = used.map((p) => {
     const c = new Array(REASON_NAMES.length).fill(0) as number[];
     for (const r of p.rounds) for (let i = 0; i < REASON_NAMES.length; i++) c[i] += r.codes[i] ?? 0;
@@ -1781,6 +1880,7 @@ export function aggregateSweep(poses: PoseRecord[], table: ObjectTable, opts: { 
     shadow: { posesWithShadow: shadowAcc.withShadow, drawsMean: mean(shadowAcc.draws), casterObjectsMean: mean(shadowAcc.casters), invisibleCasterDrawsMean: mean(shadowAcc.invisibleDraws), notSubmittedMainMean: mean(shadowAcc.notSubmitted), invisibleShareMean: mean(shadowAcc.share) },
     frustum: { meshesMean: mean(frustum.meshes), outsideNotSubmittedMean: mean(frustum.out) },
     inconsistentMean: used.length ? inconsistent / used.length : 0,
+    rescued: rescueStat(used, table, top),
     stencilMismatchMean: mean(used.map((p) => p.rounds.reduce((x, r) => x + r.rows.filter((row) => row[6] === 5).length, 0))),
     precision: { suspectMean: mean(used.map((p) => p.rounds.reduce((x, r) => x + (r.suspects ?? 0), 0))), posesWithSuspects: used.filter((p) => p.rounds.some((r) => (r.suspects ?? 0) > 0)).length },
     controls: { posesJudged: ctl.judged, posesFailed: ctl.failed, problems: ctl.problems },

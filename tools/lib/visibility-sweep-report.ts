@@ -66,6 +66,8 @@ export interface GroupResult {
   trustedShare: number;
   aborted: string | null;
   aggregate: SweepAggregate;
+  /** The same aggregation over EVERY captured pose, those that failed a control too, to read beside `aggregate` (trusted poses only). Absent in older files. */
+  aggregateAll?: SweepAggregate;
   notes: string[];
 }
 
@@ -87,6 +89,7 @@ export interface LocationResult {
   /** Why the location stopped early (the smoke gate), or null. */
   aborted: string | null;
   aggregate: SweepAggregate;
+  aggregateAll?: SweepAggregate;
   /** The poses inside env cells (15% of a town's budget; a pinned location's every pose): judged apart from the outdoor numbers above, which they never enter. null when the location has none. */
   indoor: GroupResult | null;
   poses: PoseSummary[];
@@ -140,12 +143,37 @@ const f1 = (v: number): string => (Number.isFinite(v) ? v.toFixed(1) : 'n/a');
 const f2 = (v: number): string => (Number.isFinite(v) ? v.toFixed(2) : 'n/a');
 const pct = (v: number): string => (Number.isFinite(v) ? `${v.toFixed(0)}%` : 'n/a');
 
+/** One row per aggregation (trusted poses only, then every captured pose) for the side-by-side: poses, draws, wasted draws and share, and the zero-set control's rescues. */
+export function sideBySide(trusted: SweepAggregate, all: SweepAggregate | undefined): Array<{ label: string; poses: number; draws: number; wasted: number; share: number; rescued: number; rescuedPoses: number }> {
+  const row = (label: string, a: SweepAggregate) => ({ label, poses: a.posesOk, draws: a.drawsMean, wasted: a.wastedMean, share: a.drawsMean > 0 ? (a.wastedMean / a.drawsMean) * 100 : NaN, rescued: a.rescued?.drawsMean ?? 0, rescuedPoses: a.rescued?.posesWith ?? 0 });
+  return all ? [row('trusted poses only', trusted), row('all captured poses', all)] : [row('trusted poses only', trusted)];
+}
+function sideBySideLines(trusted: SweepAggregate, all: SweepAggregate | undefined, indent: string): string[] {
+  const out: string[] = [];
+  for (const r of sideBySide(trusted, all)) out.push(`${indent}${r.label}: ${r.poses} poses, draws/pose ${f1(r.draws)}, wasted/pose ${f1(r.wasted)} (${pct(r.share)}), rescued draws/pose ${f2(r.rescued)} (${r.rescuedPoses} poses)`);
+  const rs = (all ?? trusted).rescued;
+  if (rs && rs.top.length) out.push(`${indent}most rescued objects: ${rs.top.slice(0, 5).map((t) => `${t.key.split('|').slice(0, 2).join('|')} ${f2(t.drawsPerPose)}/pose in ${t.poses}`).join('; ')}; bisect renders per pose mean ${f1(rs.bisectRendersMean)}, max ${rs.bisectRendersMax}, budget spent in ${rs.budgetSpentPoses} poses`);
+  return out;
+}
+function sideBySideHtml(trusted: SweepAggregate, all: SweepAggregate | undefined): string {
+  const h: string[] = [];
+  h.push('<h3>Trusted poses only, and every captured pose</h3>');
+  h.push(table(['aggregation', 'poses', 'draws/pose', 'wasted/pose', 'wasted share', 'rescued draws/pose', 'poses with a rescue'], sideBySide(trusted, all).map((r) => [r.label, r.poses, f1(r.draws), f1(r.wasted), pct(r.share), f2(r.rescued), r.rescuedPoses]), [1, 2, 3, 4, 5, 6]));
+  const rs = (all ?? trusted).rescued;
+  if (rs && rs.top.length) {
+    h.push(`<p class="note">Rescued: when hiding the zero set changed the image, the draws that changed it were reclassified visible (never waste). Bisect renders per pose: mean ${f1(rs.bisectRendersMean)}, max ${rs.bisectRendersMax}; the budget ran out in ${rs.budgetSpentPoses} poses (every draw left unexplained was rescued).</p>`);
+    h.push(table(['object rescued most', 'subsystem', 'rescued draws/pose', 'poses'], rs.top.slice(0, 10).map((t) => [t.key, t.subsystem, f2(t.drawsPerPose), t.poses]), [2, 3]));
+  }
+  return h.join('\n');
+}
+
 /** Console lines for one location. */
 export function formatLocationSummary(l: LocationResult): string[] {
   const a = l.aggregate;
   const out: string[] = [];
   out.push(`== ${l.name} (${l.kind}): ${l.trusted ? 'TRUSTED' : 'NOT TRUSTED'}${l.aborted ? ' (ABORTED: ' + l.aborted + ')' : ''}; ${l.posesTrusted}/${l.posesCaptured} poses trusted (${pct(l.trustedShare * 100)}), ${f2(l.secondsPerPose)} s per pose, ${l.positionsUsed} positions x ${l.want.yaws} yaws; candidates ${l.candidates.found} of ${l.candidates.tested} grid points (${l.candidates.road} on a road cell)`);
   out.push(`submitted draws per pose: mean ${f1(a.drawsMean)}; wasted (zero in the final image): mean ${f1(a.wastedMean)}, p50 ${f1(a.wastedP50)}, p90 ${f1(a.wastedP90)} (about ${f2(a.wastedMsMean)} ms, estimate); without the doorway-tagged draws: ${f1(a.wastedUntaggedMean)}; precision suspects counted visible: ${f2(a.precision.suspectMean)} per pose`);
+  out.push(...sideBySideLines(a, l.aggregateAll, '  '));
   if (a.stencilMismatchMean > 0) out.push(`replay mismatch (why 5): ${f2(a.stencilMismatchMean)} draws per pose read nothing in the replay but were sampled in the game-order naive stage; they are counted VISIBLE and are in no waste figure above.`);
   out.push('| bucket | mean draws/pose | p50 | p90 | max | ~ms (est.) | rule-tagged mean | untagged mean | poses with any |');
   out.push('|---|---:|---:|---:|---:|---:|---:|---:|---:|');
@@ -261,6 +289,7 @@ function indoorConsole(l: LocationResult): string[] {
   out.push(`-- indoor poses (inside env cells): ${g.trusted ? 'TRUSTED' : 'NOT TRUSTED'}${g.aborted ? ' (ABORTED: ' + g.aborted + ')' : ''}; ${g.posesTrusted}/${g.posesCaptured} trusted; ${g.positionsUsed} positions; env cells found ${g.candidates.found} of ${g.candidates.tested}; GPU time measured on ${t.gpuPoses} of ${t.poses} poses${t.gpuPoses === 0 ? ' (EXT_disjoint_timer_query_webgl2 unavailable or unanswered)' : ''}`);
   for (const k of t.byKind) out.push(`   ${k.kind} passes: ${k.passes}, draws ${f1(k.draws / Math.max(1, t.poses))} and triangles ${f1(k.tris / Math.max(1, t.poses))} per pose, GPU ${msText(k.ms)} ms mean, judged ${k.judged} of ${k.passes}`);
   out.push(`   unjudged passes: ${t.unjudged.passes} (${t.unjudged.draws} draws, ${t.unjudged.tris} triangles of the game's own)${t.unjudged.reasons.length ? '; ' + t.unjudged.reasons.map(([r, n]) => `${n}x ${r}`).join('; ') : ''}`);
+  out.push(...sideBySideLines(g.aggregate, g.aggregateAll, '   '));
   out.push(`   submitted draws per pose: mean ${f1(g.aggregate.drawsMean)}; wasted (zero in the final image): mean ${f1(g.aggregate.wastedMean)}, p90 ${f1(g.aggregate.wastedP90)}`);
   out.push('   | rank | pose | cell | GPU ms | draws | tris | wasted | unjudged draws | draws/tris by category |');
   rankIndoorPoses(l.poses, 10).forEach((r, i) => out.push(`   | ${i + 1} | pos ${r.pose.posIndex} yaw ${r.pose.yawDeg}${r.pose.trusted ? '' : ' UNTRUSTED'} | 0x${r.pose.cellId.toString(16)} | ${msText(r.ms, r.pose.gpu?.status)} | ${r.draws} | ${r.tris} | ${r.wasted} | ${r.unjudgedDraws} | ${catText(r.categories)} |`));
@@ -276,6 +305,7 @@ function indoorHtml(l: LocationResult): string {
   h.push(`<h3>Indoor poses: views from inside buildings</h3>`);
   h.push(`<p>${g.trusted ? 'TRUSTED' : '<span class="bad">NOT TRUSTED' + (g.aborted ? ' (aborted: ' + esc(g.aborted) + ')' : '') + '</span>'}: ${g.posesTrusted} of ${g.posesCaptured} indoor poses trusted (${pct(g.trustedShare * 100)}), ${g.positionsUsed} positions x ${g.want.yaws} yaws; env cells with a standing point: ${g.candidates.found} of ${g.candidates.tested}. GPU time measured on ${t.gpuPoses} of ${t.poses} poses${t.gpuPoses === 0 ? ' (<b>unavailable</b>: EXT_disjoint_timer_query_webgl2 missing, disjoint or unanswered on this machine)' : ''}.</p>`);
   h.push(`<p class="big">Submitted draws per indoor pose <b>${f1(g.aggregate.drawsMean)}</b>; zero in the final image <b>${f1(g.aggregate.wastedMean)}</b> on average (p50 ${f1(g.aggregate.wastedP50)}, p90 ${f1(g.aggregate.wastedP90)}), counted over the judged passes only.</p>`);
+  h.push(sideBySideHtml(g.aggregate, g.aggregateAll));
   h.push(bucketChartSvg(g.aggregate));
   h.push(table(['bucket', 'mean draws/pose', 'p50', 'p90', 'max', 'poses with any'], g.aggregate.buckets.map((b) => [b.label, f1(b.mean), f1(b.p50), f1(b.p90), f1(b.max), b.poses]), [1, 2, 3, 4, 5]));
   h.push('<h4>Passes by kind (all indoor poses)</h4>');
@@ -301,6 +331,7 @@ function locationHtml(l: LocationResult): string {
   h.push(`<section><h2>${esc(l.name)} <small>${esc(l.kind)}, scenario ${esc(l.scenario)}</small></h2>`);
   h.push(`<p>${l.trusted ? 'TRUSTED' : '<span class="bad">NOT TRUSTED' + (l.aborted ? ' (aborted: ' + esc(l.aborted) + ')' : '') + '</span>'}: ${l.posesTrusted} of ${l.posesCaptured} captured poses trusted (${pct(l.trustedShare * 100)}); only those enter the numbers (${l.positionsUsed} positions x ${l.want.yaws} yaws; ${l.teleportFailures} teleport failures). ${f2(l.secondsPerPose)} s per pose, ${f1(l.wallSeconds)} s wall. Walkable candidates: ${l.candidates.found} of ${l.candidates.tested} grid points, ${l.candidates.road} on a road cell.</p>`);
   h.push(`<p class="big">Submitted draws per pose <b>${f1(a.drawsMean)}</b>; zero in the final image <b>${f1(a.wastedMean)}</b> on average (p50 ${f1(a.wastedP50)}, p90 ${f1(a.wastedP90)}), about <b>${f2(a.wastedMsMean)} ms</b> (estimate at ${MS_PER_90_DRAWS} ms per 90 draws).</p>`);
+  h.push(sideBySideHtml(a, l.aggregateAll));
   h.push(bucketChartSvg(a));
   h.push('<h3>Reason buckets</h3>');
   h.push(table(['bucket', 'mean draws/pose', 'p50', 'p90', 'max', '~ms (estimate)', 'rule-tagged mean', 'untagged mean', 'poses with any'],

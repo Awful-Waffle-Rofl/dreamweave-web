@@ -11,8 +11,8 @@ import { describe, expect, it } from 'vitest';
 import * as THREE from 'three';
 import { createDepthModelRig, type DepthModelRig, type DrawModel } from './_harness/depthModelGl.ts';
 import {
-  REASON, REASON_SRC, SWEEP_PAGE_SRC, SUBSYSTEM_SRC, FLAG, judgeCapture, judgeControls, judgePixel, pixelTolerated,
-  type ControlRead, type SweepCapture, type PixelControls,
+  REASON, REASON_SRC, SWEEP_PAGE_SRC, SUBSYSTEM_SRC, FLAG, judgeCapture, judgeControls, judgePass, judgePixel, judgeSuspects, pixelTolerated,
+  type ControlRead, type SweepCapture, type SweepRound, type PixelControls,
 } from '../tools/lib/visibility-sweep-lib.ts';
 
 /** The rig's readback is a handful of pixels: any change counts (the production tolerance is 16 px at 10/255, tested apart). */
@@ -591,6 +591,19 @@ describe('follow-up R1 to R5 (re-review of 6cd19bf9)', () => {
   });
 });
 
+describe('L2: the replay-disagreement share counts why-5 draws too', () => {
+  it('6% why-5 draws fail the pass and the capture; 4% do not; suspects and why-5 add up', () => {
+    const r = (suspects: number, stencilMismatch: number, judged = 100) => ({ judged, suspects, stencilMismatch });
+    expect(judgeSuspects(r(0, 6)).join(' ')).toContain('6 of 100');
+    expect(judgeSuspects(r(0, 4))).toEqual([]);
+    expect(judgeSuspects(r(3, 3)).length, '3 + 3 is over the cap together').toBe(1);
+    expect(judgeSuspects({ judged: 100, suspects: 1 })).toEqual([]);
+    const round = { rows: [], codes: new Array(10).fill(0), controls: {}, pixel: null, fidelity: { real: 1, seq: 1, mismatch: 0 }, ms: 1, cpu: { meshes: 1, outsideNotSubmitted: 0 }, size: [10, 10], unresolved: 0, suspects: 0, stencilMismatch: 6, judged: 100, hasControls: false, cover: 'n/a' } as unknown as SweepRound;
+    expect(judgePass(round).join(' ')).toContain('replay is not trusted');
+    expect(judgePass({ ...round, stencilMismatch: 4 }).join(' ')).not.toContain('replay is not trusted');
+  });
+});
+
 describe('judgeControls', () => {
   const ok = (): Record<string, ControlRead> => ({
     vc_control_offscreen: { n: 0, f: 0, c: 0 }, vc_control_fullscreen: { n: 1, f: 1, c: 1 }, vc_control_depthpass: { n: 1, f: 1, c: 1 }, vc_control_depthoccluder: { n: 1, f: 1, c: 1 },
@@ -764,15 +777,112 @@ describe('review F4: the zero set is hidden whole and the image must not change'
     expect(judgePixel(px, TINY)).toEqual([]);
     api.dispose();
   });
-  it('a false zero among the zeros fails the pose and is named by bisecting', async () => {
+  it('a false zero among the zeros is bisected, RESCUED (its draws become visible, flagged) and the pose keeps its verdicts', async () => {
     const rig = createDepthModelRig();
     falseZeroScene(rig);
     const api = await setup(rig, { pixel: true });
-    const px = (await api.capture()).round.pixel!;
-    expect(px.negative!.diff).toBeGreaterThan(0);
-    expect(px.negative!.offenders).toEqual(['server_blind']);
-    expect(judgePixel(px, TINY).join(' ')).toContain('server_blind');
+    const cap = await api.capture();
+    const px = cap.round.pixel!;
+    expect(px.negative!.initialDiff, 'the first read of the whole zero set changed the image').toBeGreaterThan(0);
+    expect(px.negative!.rescuedNames).toEqual(['server_blind']);
+    expect(px.negative!.recheck!.diff, 'the reduced zero set leaves the image alone').toBe(0);
+    expect(px.negative!.diff).toBe(0);
+    expect(judgePixel(px, TINY), 'the pose is not discarded').toEqual([]);
+    const seen = byName(cap);
+    expect(seen.get('server_blind')!.code, 'rescued = visible').toBe(REASON.visible);
+    expect(seen.get('server_blind')!.flags & FLAG.zeroSetRescued).toBe(FLAG.zeroSetRescued);
+    expect(seen.get('server_hidden_a')!.flags & FLAG.zeroSetRescued, 'a true zero is left alone').toBe(0);
+    expect(seen.get('server_hidden_a')!.code).not.toBe(REASON.visible);
+    expect(px.negative!.rescuedDraws).toBe(1);
+    expect((px.negative as { rescuedIdx?: number[] }).rescuedIdx, 'the index list is not kept').toBeUndefined();
+    // the counters follow the rows
+    const tally = new Array(10).fill(0); for (const r of cap.round.rows) tally[r[2]]++;
+    expect(cap.round.codes.slice(0, 7)).toEqual(tally.slice(0, 7));
     api.dispose();
+  });
+  it('MUTATION: without the row rewrite the rescued draw stays a waste draw', async () => {
+    const rig = createDepthModelRig();
+    falseZeroScene(rig);
+    const src = mut(SWEEP_PAGE_SRC, "          rescueRows(rounds, round.pixel);\n", "");
+    const api = await setup(rig, { pixel: true }, src);
+    const cap = await api.capture();
+    expect(byName(cap).get('server_blind')!.code, 'mutant: still a zero').not.toBe(REASON.visible);
+    api.dispose();
+  });
+  /** Hiding X changes 3 px, hiding Y or Z changes 1 px each (a custom readback keyed by visibility); the tolerance is 1 px, so Y and Z are each inside it and 2 px together are not. */
+  async function residualScene(src: string): Promise<SweepCapture> {
+    const rig = createDepthModelRig();
+    rig.mesh('server_vis', { depth: 0.1 }, 3);
+    const x = rig.mesh('server_x', { depth: 0.4 }, 1), y = rig.mesh('server_y', { depth: 0.41 }, 2), z = rig.mesh('server_z', { depth: 0.42 }, 3);
+    (rig.renderer as unknown as { readRenderTargetPixels: (...a: unknown[]) => void }).readRenderTargetPixels = (_rt: unknown, _x: unknown, _y: unknown, _w: unknown, _h: unknown, out: unknown) => {
+      const o = out as Uint8Array; o.fill(0);
+      let k = 0;
+      if (!x.visible) for (let i = 0; i < 3; i++) o[(k++) * 4] = 50;
+      if (!y.visible) o[(k++) * 4] = 50;
+      if (!z.visible) o[(k++) * 4] = 50;
+    };
+    const api = await setup(rig, { pixel: true, tolN: 1, tolD: 255, tolN2: 0, tolN3: 0 }, src);
+    const cap = await api.capture();
+    api.dispose();
+    return cap;
+  }
+  it('the rescue needs a clean re-check: what is left hidden must stay inside the tolerance, or the pose fails and keeps its original rows', async () => {
+    const cap = await residualScene(SWEEP_PAGE_SRC);
+    const neg = cap.round.pixel!.negative!;
+    expect(neg.rescuedNames).toEqual(['server_x']);
+    expect(neg.recheck!.diff, 'y and z together are 2 px, over the 1 px tolerance').toBe(2);
+    expect(judgePixel(cap.round.pixel!, { n: 1, d: 255 }).join(' ')).toContain('false zero');
+    expect(byName(cap).get('server_x')!.flags & FLAG.zeroSetRescued, 'a failed pose keeps its rows').toBe(0);
+    expect(byName(cap).get('server_x')!.code).not.toBe(REASON.visible);
+  });
+  it('MUTATION: a re-check that is not enforced rewrites the rows of a pose that is about to fail', async () => {
+    const src = mut(SWEEP_PAGE_SRC, "            if (tolOk(rc.n, rc.max)) neg.rescuedIdx", "            if (true) neg.rescuedIdx");
+    const cap = await residualScene(src);
+    expect(byName(cap).get('server_x')!.flags & FLAG.zeroSetRescued, 'mutant: rewritten anyway').toBe(FLAG.zeroSetRescued);
+  });
+  it('the bisect budget is a cap: when it runs out every draw not yet cleared is rescued unexplained, the renders stay within the cap, and the pose still has to pass the re-check', async () => {
+    const run = async (src: string) => {
+      const rig = createDepthModelRig();
+      fakeReadback(rig);
+      rig.mesh('server_vis', { depth: 0.1 }, 3);
+      for (let k = 0; k < 6; k++) rig.mesh('server_z' + k, { depth: 0.4 + k * 0.01 }, 1 + k);
+      rig.mesh('server_blind', { depth: 0.2, px: 'tr', blind: true }, 9);
+      const api = await setup(rig, { pixel: true, bisectBudget: 2 }, src);
+      const cap = await api.capture();
+      api.dispose();
+      return cap;
+    };
+    const cap = await run(SWEEP_PAGE_SRC);
+    const neg = cap.round.pixel!.negative!;
+    expect(neg.bisectRenders, 'never more than the cap').toBeLessThanOrEqual(2);
+    expect(neg.budgetSpent).toBe(true);
+    expect(neg.unexplained!, 'objects rescued only because the budget ran out').toBeGreaterThan(0);
+    expect(neg.rescued!).toBeGreaterThan(neg.rescuedNames!.filter((n) => n === 'server_blind').length);
+    expect(neg.offenders!.join(' ')).toContain('bisect budget spent');
+    expect(judgePixel(cap.round.pixel!, TINY), 'the error went toward visible, so the reduced zero set is clean').toEqual([]);
+    expect(byName(cap).get('server_blind')!.code).toBe(REASON.visible);
+    const mutant = mut(SWEEP_PAGE_SRC, "if (neg.bisectRenders >= o.bisectBudget) {", "if (false) {");
+    expect((await run(mutant)).round.pixel!.negative!.bisectRenders, 'mutant: no cap').toBeGreaterThan(2);
+  });
+  it('a negative read inside any of the three tiers is not a failure and rescues nothing (the page judges with the node side tiers)', async () => {
+    const run = async (n: number, delta: number) => {
+      const rig = createDepthModelRig();
+      rig.mesh('server_vis', { depth: 0.1 }, 3);
+      const z = rig.mesh('server_z', { depth: 0.4 }, 1);
+      (rig.renderer as unknown as { readRenderTargetPixels: (...x: unknown[]) => void }).readRenderTargetPixels = (_rt: unknown, _x: unknown, _y: unknown, _w: unknown, _h: unknown, out: unknown) => {
+        const o = out as Uint8Array; o.fill(0);
+        if (!z.visible) for (let i = 0; i < n; i++) o[i * 4] = delta;
+      };
+      const api = await setup(rig, { pixel: true, tolN: 16, tolD: 10, tolN2: 4, tolD2: 32, tolN3: 64 });
+      const px = (await api.capture()).round.pixel!;
+      api.dispose();
+      return px.negative!;
+    };
+    const t1 = await run(16, 10); expect([t1.initialDiff, t1.rescued]).toEqual([16, 0]);
+    const t2 = await run(4, 32); expect([t2.initialDiff, t2.rescued]).toEqual([4, 0]);
+    const t3 = await run(64, 1); expect([t3.initialDiff, t3.rescued]).toEqual([64, 0]);
+    const over = await run(17, 10); expect(over.rescued, 'one pixel over the tier fails and is bisected').toBe(1);
+    const over3 = await run(65, 1); expect(over3.rescued).toBe(1);
   });
   it('MUTATION: hiding one zero object (the old control) misses the false zero', async () => {
     const rig = createDepthModelRig();
@@ -818,8 +928,14 @@ describe('review F5: the precision fallback and the stencil replay', () => {
     const rig = createDepthModelRig();
     clipScene(rig);
     const api = await setup(rig);
-    const seen = byName(await api.capture());
+    const cap0 = await api.capture();
+    const seen = byName(cap0);
     expect(seen.get('envcell_clipped')!.code).toBe(REASON.visible);
+    // visible for the RIGHT reason: the replay rebuilt the clip (no precision rescue, no replay mismatch), so losing the FQ writer replay fails here and not only in a text-matching mutant
+    expect(seen.get('envcell_clipped')!.flags & FLAG.precision, 'not rescued by the LEQUAL cross-check').toBe(0);
+    expect(seen.get('envcell_clipped')!.why, 'not a replay mismatch').not.toBe(5);
+    expect(cap0.round.suspects).toBe(0);
+    expect(cap0.round.stencilMismatch).toBe(0);
     expect(seen.get('portal_punch')!.code, 'the writer is infrastructure').toBe(REASON.infra);
     api.dispose();
   });
@@ -1033,11 +1149,11 @@ describe('re-review N3: terrain zero draws are in the whole-zero-set control', (
     terrainScene(rig);
     const api = await setup(rig, { pixel: true });
     const cap = await api.capture();
-    expect(byName(cap).get('terrainpool')!.code, 'the terrain draw read as a zero').toBeGreaterThanOrEqual(1);
-    expect(byName(cap).get('terrainpool')!.code).toBeLessThanOrEqual(6);
+    expect(byName(cap).get('terrainpool')!.flags & FLAG.zeroSetRescued, 'the terrain draw read as a zero and was rescued').toBe(FLAG.zeroSetRescued);
     const px = cap.round.pixel!;
-    expect(px.negative!.offenders).toEqual(['terrainpool']);
-    expect(judgePixel(px, TINY).join(' ')).toContain('terrainpool');
+    expect(px.negative!.rescuedNames).toEqual(['terrainpool']);
+    expect(byName(cap).get('terrainpool')!.code, 'rescued').toBe(REASON.visible);
+    expect(judgePixel(px, TINY)).toEqual([]);
     api.dispose();
   });
   it('MUTATION: with terrain left out of the zero set the same false zero ships unnoticed', async () => {
@@ -1065,7 +1181,7 @@ describe('re-review N5: a large share of precision suspects makes the pose untru
     const cap = await driftCapture();
     expect(cap.round.suspects).toBe(1);
     expect(cap.round.judged, 'the suspect and the clean draw are both judged').toBeGreaterThanOrEqual(2);
-    expect(judgeCapture(cap).join(' ')).toContain('read zero under EQUAL but sampled under LEQUAL');
+    expect(judgeCapture(cap).join(' ')).toContain('zero under EQUAL but sampled under LEQUAL');
     expect(judgeCapture({ ...cap, round: { ...cap.round, suspects: 0 } })).toEqual([]);
   });
   it('the cap is 5% of the judged draws: 1 in 20 is allowed, 2 in 20 is not', async () => {
