@@ -119,8 +119,17 @@ export class QuestDirections {
   version = 0;
   private req: { questId: string; stepIndex: number; sentMs: number; seen: boolean; stateAtSend: NavState } | null = null;
   private lastPin: TrackerPin | null = null;
-  /** No adoption before this time (set when a Stop goes out). */
+  /** No adoption before this time (set when a Stop goes out): the secondary guard, for an answer to our own just-stopped Start. */
   private noAdoptUntil = 0;
+  /**
+   * The exact nav state object of a quest route that is no longer ours to adopt: the one we stopped, or the one held when the tracked step
+   * changed. A slow or dropped Stop leaves it held; a route that arrives later is a NEW object (the store builds one per change) and is adopted.
+   * Dropped once the store is seen holding no quest route.
+   */
+  private ignoreNav: NavState | null = null;
+  /** The quest and step last passed to sync ('' / -1: none), to tell when the tracked step changed under a held route. */
+  private keyQuest = '';
+  private keyStep = -1;
 
   constructor(private readonly deps: QuestDirectionsDeps) {}
 
@@ -151,7 +160,11 @@ export class QuestDirections {
     this.req = null;
     this.lastPin = null;
     this.version++;
-    if (stopRoute && (live || unanswered)) { this.noAdoptUntil = this.deps.now() + ADOPT_BLACKOUT_MS; this.deps.stop(); }
+    if (stopRoute && (live || unanswered)) {
+      this.noAdoptUntil = this.deps.now() + ADOPT_BLACKOUT_MS;
+      if (live) this.ignoreNav = this.deps.nav();
+      this.deps.stop();
+    }
   }
 
   /**
@@ -160,6 +173,12 @@ export class QuestDirections {
    */
   sync(questId: string, stepIndex: number): void {
     const r = this.req;
+    const nav0 = this.deps.nav();
+    if (!isQuestRoute(nav0)) this.ignoreNav = null;
+    // The tracked step moved on while a quest route was held and nobody owns it: that route belongs to the old step, so it is not adopted.
+    else if (!r && this.keyQuest !== '' && this.keyStep >= 0 && (questId !== this.keyQuest || stepIndex !== this.keyStep)) this.ignoreNav = nav0;
+    this.keyQuest = questId;
+    this.keyStep = stepIndex;
     if (!r) { this.adopt(questId, stepIndex); return; }
     if (questId !== r.questId || stepIndex !== r.stepIndex) { this.cancel(true); return; } // the step completed, or another quest is tracked
     const nav = this.deps.nav();
@@ -175,7 +194,7 @@ export class QuestDirections {
   private adopt(questId: string, stepIndex: number): void {
     if (questId === '' || stepIndex < 0) return;
     const nav = this.deps.nav();
-    if (!isQuestRoute(nav) || this.deps.now() < this.noAdoptUntil) return;
+    if (!isQuestRoute(nav) || nav === this.ignoreNav || this.deps.now() < this.noAdoptUntil) return;
     this.req = { questId, stepIndex, sentMs: this.deps.now(), seen: true, stateAtSend: nav };
     this.version++;
   }

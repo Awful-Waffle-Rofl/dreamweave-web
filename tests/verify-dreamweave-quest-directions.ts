@@ -357,6 +357,86 @@ describe('QuestDirections: no ownerless quest route', () => {
     d.sync('Q', 1);
     expect(d.active).toBe(true);
   });
+  it('A: a Cleared that takes longer than the blackout does not re-adopt the route the player just stopped', () => {
+    const { d, setNav, tick } = rig();
+    d.toggle('Q', 1);
+    const held = route(0, 1);
+    setNav(held);
+    d.sync('Q', 1);
+    d.toggle('Q', 1); // off
+    tick(2500); // past the 2 s blackout, the route is still held
+    d.sync('Q', 1);
+    expect(d.pinFor(BASE, 'Q', 1)).toBe(BASE);
+    expect(d.active).toBe(false);
+    setNav({ kind: 'cleared', indicator: 0, reason: NavClearReason.Stopped });
+    d.sync('Q', 1);
+    expect(d.active).toBe(false);
+  });
+  it('B: a dropped Stop leaves the route held, and one click still turns Directions off for good (no extra Start, no re-adoption)', () => {
+    const { d, calls, setNav, tick } = rig();
+    d.toggle('Q', 1);
+    setNav(route(0, 1));
+    d.sync('Q', 1);
+    d.toggle('Q', 1);
+    for (let i = 0; i < 20; i++) { tick(500); d.sync('Q', 1); } // 10 s, the route never clears
+    expect(d.active).toBe(false);
+    expect(calls).toEqual(['start', 'stop']);
+  });
+  it('B/A positive: a NEW route object after the Stop (a typed /navto quest, not the old one) is adopted once the blackout is over', () => {
+    const { d, setNav, tick } = rig();
+    d.toggle('Q', 1);
+    setNav(route(0, 1));
+    d.sync('Q', 1);
+    d.toggle('Q', 1);
+    tick(3000);
+    d.sync('Q', 1);
+    expect(d.active).toBe(false);
+    setNav(route(0, 0)); // a different object
+    d.sync('Q', 1);
+    expect(d.active).toBe(true);
+  });
+  it('the ignored object is forgotten once the store holds no quest route, so a later route is adopted even within the same object lifetime rules', () => {
+    const { d, setNav, tick } = rig();
+    d.toggle('Q', 1);
+    const held = route(0, 1);
+    setNav(held);
+    d.sync('Q', 1);
+    d.toggle('Q', 1);
+    setNav(NONE);
+    d.sync('Q', 1);
+    tick(3000);
+    setNav(held); // the very same object reappearing is a test artefact; after NONE it is no longer ignored
+    d.sync('Q', 1);
+    expect(d.active).toBe(true);
+  });
+  it('C: a quest or step change while an unowned quest route is held does not adopt that route for the new step, however long it stays', () => {
+    const a = rig(route(0, 1));
+    a.d.sync('Q', 1); // adopted for step 1
+    expect(a.d.active).toBe(true);
+    a.d.sync('Q', 2); // the step moves on: Stop goes out, the old route stays held
+    expect(a.calls).toEqual(['stop']);
+    a.tick(3000);
+    a.d.sync('Q', 2);
+    expect(a.d.active).toBe(false);
+  });
+  it('C: a route held UNOWNED (inside the blackout) when the tracked step changes belongs to the old step and is not adopted for the new one', () => {
+    const { d, setNav, tick } = rig();
+    d.toggle('Q', 1);
+    setNav(route(0, 1));
+    d.sync('Q', 1);
+    d.toggle('Q', 1); // Stop goes out; the blackout starts
+    setNav({ kind: 'cleared', indicator: 0, reason: NavClearReason.Stopped });
+    d.sync('Q', 1);
+    const late = route(0, 2); // a new route object inside the blackout: not adopted yet
+    setNav(late);
+    d.sync('Q', 1);
+    expect(d.active).toBe(false);
+    d.sync('Q2', 0); // another quest is tracked while it is held
+    tick(3000);
+    d.sync('Q2', 0);
+    expect(d.active).toBe(false);
+    expect(d.pinFor(BASE, 'Q2', 0)).toBe(BASE);
+  });
   it('a Start that did not go out leaves Directions off at once', () => {
     const { d, calls, failStarts } = rig();
     failStarts();
