@@ -147,7 +147,8 @@ import { rangedSpeechInRange } from './chat/RangedSpeechGate.js';
 import { PingLatencyTracker } from './network/PingLatencyTracker.js';
 import { GameActions } from './network/GameActions.js';
 import { pageDebugToolsEnabled, harnessDegMulPin } from './utils/debugTools.js';
-import { autoPlayAllowed, automationAllowed, edition, isDreamWeave, setEdition } from './dreamweave/edition.js';
+import { autoPlayAllowed, automationAllowed, edition, equipAutoReplace, isDreamWeave, setEdition } from './dreamweave/edition.js';
+import { autoSortWieldOptions, runWearStep, wearReplaceRefusal } from './dreamweave/inventory/equipReplace.js';
 import { diagnosticsOn } from './dreamweave/diagnostics.js';
 import { DW_DIAG_BUILD } from './dreamweave/diagBuild.js';
 import { WorldSession } from './dreamweave/worldSession.js';
@@ -481,7 +482,7 @@ import {
 } from './inventory/ItemHolderPlacement.js';
 import { attemptPlaceIn3D, canBeginWorldDrag, WorldDropHandoff, PLACE_IN_3D_STRINGS, type PlaceIn3DAction, type PlaceIn3DItem, type PlaceIn3DTarget } from './inventory/AttemptPlaceIn3D.js';
 import { combatButtonDropWields, itemListDragOverState, type ShortcutSlotDragObject } from './ui/UIItemDragAccept.js';
-import { acceptPaperdollDrop, autoSortDecision, autoWieldPrecheck, eraAutoWieldLine, type AutoWieldPrecheckOptions, PAPERDOLL_WEARABLE_MASK, paperdollBandDragAcceptState, paperdollSlotDragAcceptState, type PaperdollDropObject, type PaperdollDropTarget, type PaperdollWearContext } from './inventory/PaperdollDragObject.js';
+import { acceptPaperdollDrop, autoSortDecision, autoWieldPrecheck, eraAutoWieldLine, type AutoWieldPrecheckOptions, PAPERDOLL_STRINGS, PAPERDOLL_WEARABLE_MASK, paperdollBandDragAcceptState, paperdollSlotDragAcceptState, type PaperdollDropObject, type PaperdollDropTarget, type PaperdollWearContext } from './inventory/PaperdollDragObject.js';
 import { applyServerWieldObject } from './inventory/ServerWieldObject.js';
 import { SelectionHistory, giveSelectedObject, dropSelectedObject } from './inventory/GiveDropCommands.js';
 import { appearanceLookKey } from './ui/PaperdollRedrawGate.js';
@@ -5363,6 +5364,8 @@ async function main() {
     containerId: number;
     /** The object off the ground being wielded (the 1999 combat button's drop): not in the inventory to look up again. */
     groundItem?: InventoryItem;
+    /** DreamWeave equipAutoReplace(): 'wear' = a multi-blocker armor wear (continueWearReplace), absent = a weapon / jewelry wield. */
+    mode?: 'wear';
   } | null = null;
 
   /**
@@ -7811,6 +7814,8 @@ async function main() {
       readyRefusal: refusal === null ? null : inventoryRequestRefusalText(refusal),
       // INV-4 / INV-5 — the era's slot drop (1999: a blocked slot swaps; no dual-wield shield slot).
       slotDropSwaps: eraRules.paperdollSlotDropSwaps,
+      // DreamWeave equipAutoReplace(): a covered wear takes the covering pieces off first (dreamweave/inventory/equipReplace.ts).
+      autoReplace: equipAutoReplace(),
       dualWieldShieldSlot: eraRules.dualWieldShieldSlot,
       shieldBlockRule: eraRules.shieldBlockRule,
     };
@@ -7834,6 +7839,8 @@ async function main() {
     // INV-4 — the 1999 slot drop swaps: the double-click's AutoWield on that side only
     // (PanelUI_AutoWield(obj, side, 0, 1, 0, 0): param_6 = 0, no falling to the other hand).
     if (outcome.swap) return attemptAutoWield(item, outcome.swap.side, new Set(), false);
+    // DreamWeave equipAutoReplace(): the covering pieces come off one at a time, then the wear goes out.
+    if (outcome.wearReplace) return continueWearReplace(item, new Set(), false);
     if (outcome.merge) {
       // GAP.world-drag-drop.a.a.a — AttemptMerge into the wielded stack.
       if (outcome.merge.amount >= 1 && sendGameAction) {
@@ -7845,7 +7852,11 @@ async function main() {
       return false;
     }
     if (outcome.wieldLocation === null) return false;
-    const loc = outcome.wieldLocation as EquipMask;
+    return sendPaperdollWield(item, outcome.wieldLocation as EquipMask, worn);
+  }
+
+  /** The send half of dropHeldOnPaperdoll: wield `item` at `loc` (a split stack goes by StackableSplitToWield). */
+  function sendPaperdollWield(item: InventoryItem, loc: EquipMask, worn: boolean): boolean {
     // CORE.10.d — ACCWeenieObject::UIAttemptWield @ 0058d590: a partial
     // split of the selected stack wields via StackableSplitToWield (the
     // server creates the new stack and equips it — no optimistic local
@@ -7878,6 +7889,59 @@ async function main() {
   }
 
   /**
+   * DreamWeave equipAutoReplace(): one step of an armor / clothing wear that has to take covering pieces off first.
+   * The step logic is runWearStep (dreamweave/inventory/equipReplace.ts); this supplies its effects. Each dequip
+   * records a `pendingAutoWield` in 'wear' mode, and the server's confirmation of the move comes back here
+   * (onInventoryPut) until nothing covers the item, when the wear goes out exactly as a plain band drop sends it.
+   */
+  function continueWearReplace(item: InventoryItem, seen: Set<number>, retry: boolean, ground = false): boolean {
+    /** "You must remove your <blocker> to wear that": what the non-replace path says for a covered wear. */
+    const blockedLine = (blockerId: number): string => {
+      const b = playerState.equipment.getAll().find((e) => e.id === blockerId);
+      return PAPERDOLL_STRINGS.mustRemoveToWear.replace('%s', b ? getAppropriateName(b.name, b.pluralName, b.stackSize) : 'armor');
+    };
+    return runWearStep({
+      decide: (skipGate) => {
+        const ctx = paperdollWearContext();
+        return acceptPaperdollDrop(
+          { ...item, inTrade: gameUI.tradeStateGuids().has(item.id), dragAmount: dragSplitFor(item).amount },
+          { kind: 'band' }, skipGate ? { ...ctx, readyRefusal: null } : ctx);
+      },
+      dequip: (blockerId) => {
+        const blocker = playerState.equipment.getAll().find((e) => e.id === blockerId);
+        if (!blocker || !sendGameAction || !aceCharGuid) return null;
+        const r = attemptToPlaceInContainer(blockerId, aceCharGuid, 0, true, 0, placementWorld());
+        const sent = runPlacement(blockerId, r, `auto-dequip for wear of 0x${item.id.toString(16)}`);
+        return {
+          sent, containerId: r.kind === 'put' ? r.containerId : null,
+          name: getAppropriateName(blocker.name, blocker.pluralName, blocker.stackSize),
+        };
+      },
+      blockedLine,
+      // Before anything comes off: the refusals the server would give after the player was already stripped.
+      refusal: (firstBlockerId) => wearReplaceRefusal({
+        itemName: getAppropriateName(item.name, item.pluralName, item.stackSize),
+        blockedLine: blockedLine(firstBlockerId),
+        inTrade: gameUI.tradeStateGuids().has(item.id),
+        ground,
+        inCombat: gameUI.hudState.combatMode !== CombatMode.NonCombat,
+        appraisal: itemPopover?.cache.get(item.id)?.data ?? null,
+        viewer: playerSkillTable ? viewerSnapshotFrom(playerState, playerSkillTable) : null,
+      }),
+      // An object off the ground is picked up and worn by the server: nothing is equipped locally before it says so.
+      sendWear: (location) => ground
+        ? !!sendGameAction?.(GameActionType.GetAndWieldItem, buildGetAndWieldItemPayload(item.id, location))
+        : sendPaperdollWield(item, location, false),
+      say: (line) => refusalWithDetail(inventoryLockDetail, () => gameUI.displayErrorText(line)),
+      pend: (p) => {
+        pendingAutoWield = p
+          ? { itemId: item.id, side: UISlotSide.Right, blockingId: p.blockingId, seenBlockers: seen, containerId: p.containerId, mode: 'wear', ...(ground ? { groundItem: item } : {}) }
+          : null;
+      },
+    }, seen, retry);
+  }
+
+  /**
    * INV-2 — CPlayerSystem::UsingItem case 4 (a double-click on owned armor, clothing or jewellery not yet
    * worn) is AutoSort(obj, 1, 0) @ 005609a0: AutoWear (the ClothingPriority check, the whole valid mask),
    * else AutoWield, else PlaceInBackpack. The agent's no-slot `equip` runs it too: it went straight to
@@ -7890,7 +7954,8 @@ async function main() {
     if (sort.notice) refusalWithDetail(inventoryLockDetail, () => gameUI.displayErrorText(sort.notice!));
     if (sort.kind === 'wear') return dropHeldOnPaperdoll(item, { kind: 'band' }, false);
     // AutoSort's AutoWield(obj, right, 1, 0, 0, 1): the legality refusals silent, the occupant kept.
-    if (sort.kind === 'wield') return attemptAutoWield(item, UISlotSide.Right, new Set(), true, true, { silent: true, keepOccupant: true });
+    // DreamWeave equipAutoReplace(): keepOccupant off, so a full pair of rings / wrists replaces the Right-mask slot (screen-left).
+    if (sort.kind === 'wield') return attemptAutoWield(item, UISlotSide.Right, new Set(), true, true, autoSortWieldOptions());
     if (sort.kind === 'backpack') return placeInBackpack(item.id);
     return false;
   }
@@ -7906,6 +7971,8 @@ async function main() {
       stackable: (obj?.maxStackSize ?? entry.maxStackSize ?? 0) > 1, containerId: 0,
       validLocations: entry.validLocations, itemType: entry.itemType, combatUse: entry.combatUse,
       ammoType: entry.ammoType ?? obj?.ammoType,
+      // DreamWeave equipAutoReplace(): a covered wear from the ground needs the coverage to find what to take off.
+      clothingPriority: entry.clothingPriority,
     };
   }
 
@@ -8070,6 +8137,11 @@ async function main() {
       if (outcome.swap) {
         const ground = groundWieldItem(guid);
         return ground ? attemptAutoWield(ground, outcome.swap.side, new Set(), false, false) : false;
+      }
+      // DreamWeave equipAutoReplace(): the covering pieces to the pack, then the server picks the object up and wears it.
+      if (outcome.wearReplace) {
+        const ground = groundWieldItem(guid);
+        return ground ? continueWearReplace(ground, new Set(), false, true) : false;
       }
       if (outcome.merge) {
         // GAP.world-drag-drop.a.a.a — a ground stack merged straight into
@@ -11465,7 +11537,8 @@ async function main() {
         const pending = pendingAutoWield!;
         pendingAutoWield = null;
         const blocked = playerState.inventory.getItem(pending.itemId) ?? pending.groundItem;
-        if (blocked) attemptAutoWield(blocked, pending.side, pending.seenBlockers, true, blocked !== pending.groundItem);
+        if (blocked && pending.mode === 'wear') continueWearReplace(blocked, pending.seenBlockers, true, blocked === pending.groundItem);
+        else if (blocked) attemptAutoWield(blocked, pending.side, pending.seenBlockers, true, blocked !== pending.groundItem);
       }
       // GAP.18 — server-confirmed container move: retag the item's
       // containerId when it lands in the main pack or any of our side
