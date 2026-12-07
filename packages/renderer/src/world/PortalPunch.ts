@@ -120,6 +120,12 @@ export function cellStencilClipped(cell: THREE.Object3D): boolean {
   return cell.userData[CELL_CLIP_KEY] === true;
 }
 
+/**
+ * DreamWeave perf (doorway occlusion, `?doorwayqueryproxy=`): the renderOrder of a doorway's late PROXY draw, after every opaque
+ * object (the opaque list sorts by renderOrder) and ahead of the transparent list.
+ */
+export const PORTAL_PUNCH_PROXY_RENDER_ORDER = 10000;
+
 let markMaterial: THREE.MeshBasicMaterial | null = null;
 let eraseMaterial: THREE.MeshBasicMaterial | null = null;
 
@@ -175,6 +181,24 @@ export function portalPunchEraseMaterial(): THREE.MeshBasicMaterial {
     eraseMaterial = markSharedMaterial(m);
   }
   return eraseMaterial;
+}
+
+let proxyMaterial: THREE.MeshBasicMaterial | null = null;
+
+/**
+ * The doorway proxy (dreamweave/world/doorwayQuery.ts): the doorway polygon drawn after the opaque world with colour, depth and
+ * stencil writes off and the depth test on, wrapped in an occlusion query by the caller. Zero samples = nothing of the doorway
+ * is in front of what is drawn (a building, a fence, terrain). Never part of retail's draw; shared by every doorway.
+ */
+export function portalPunchProxyMaterial(): THREE.MeshBasicMaterial {
+  if (!proxyMaterial) {
+    const m = invisible();
+    m.depthWrite = false;
+    m.depthTest = true;
+    m.stencilWrite = false;
+    proxyMaterial = markSharedMaterial(m);
+  }
+  return proxyMaterial;
 }
 
 /**

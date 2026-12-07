@@ -209,7 +209,7 @@ const leakRect: FloodRect = { x0: 0, y0: 0, x1: 0, y1: 0 };
  */
 export function floodGateCells(
   graph: PortalGraph, cells: ReadonlySet<number>, seed: FloodRect, view: FloodView,
-  out: Map<number, FloodRect>, rules: FloodRules = {},
+  out: Map<number, FloodRect>, rules: FloodRules = {}, entryOnly = false,
 ): number {
   out.clear();
   const sideSeeds = rules.sideCheckSeeds !== false, sideWalk = rules.sideCheckWalk !== false, clip = rules.clip !== false;
@@ -231,6 +231,9 @@ export function floodGateCells(
     seeded++;
   }
   if (seeded === 0) return 0;
+  // A gate whose door is closed (rule 1) keeps the cells that open onto the doorway (the doorway's own reveal, jambs and the cell's far side seen past the leaf's edge stay as they are
+  // with the door open) and reaches no room beyond them: no walk, and no through-hall leak either.
+  if (entryOnly) { walkTodo.length = 0; return seeded; }
   if (!drainWalk(graph, cells, view, out, sideWalk, clip, maxSteps)) { out.clear(); walkTodo.length = 0; return 0; }
   if (!halls) return seeded;
   // Through-halls: outside portals a reached cell looks OUT of (the camera is on the cell's own side of them) show what is
@@ -275,6 +278,8 @@ export interface FloodGateInput {
   cells: readonly number[];
   /** Its punch's on-screen bounding rectangle (null: no part of the punch is in front of the eye). */
   seed: FloodRect | null;
+  /** Seed the cells that open onto the doorway but walk no portal beyond them (a closed door). */
+  entryOnly?: boolean;
 }
 
 /** One landblock's cached graph and the cell adjacency the furniture test reads. */
@@ -400,7 +405,7 @@ export class DoorwayFlood {
       if (!g.seed) continue;
       let cellSet = this.cellSets.get(g.cells);
       if (!cellSet) { cellSet = new Set(g.cells); this.cellSets.set(g.cells, cellSet); }
-      const seeded = floodGateCells(block.graph, cellSet, g.seed, view, this.walk, this.rules);
+      const seeded = floodGateCells(block.graph, cellSet, g.seed, view, this.walk, this.rules, g.entryOnly === true);
       if (seeded === 0) { res.fallbackGates++; for (const c of g.cells) res.fallback.add(c); continue; }
       const mine = this.gateScratch;
       mine.length = 0;

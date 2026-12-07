@@ -1,3 +1,5 @@
+import { holdOcclusionOffScript } from './doorway-cull-ab-scripts.ts';
+
 /**
  * The doorway-cull pixel A/B's control (tools/probe-doorway-cull-ab.ts CONTROL=nulls): a page task that, with the cull
  * OFF on both sides, gives B one extra draw per wall the cull would hide now. Each is a copy of that wall (its
@@ -18,6 +20,9 @@ export function buildNullDrawsTask(culledKey: string, flood = false): string {
   const sm = window.__ac.sceneManager, KEY = ${JSON.stringify(culledKey)}, FLOOD = ${flood};
   for (const o of window.__nullDraws ?? []) o.removeFromParent();
   window.acDebug.setDoorwayRectCull(true);
+  // The flood and both occlusion rules are on by default: the rules are held off, and so is the flood unless it is the thing under test (below), so the copies are exactly what the union cull
+  // (or, with flood, the flood alone) hides.
+  ${holdOcclusionOffScript(!flood)}
   const hiddenNow = (into) => { sm.scene.traverse((o) => { if (o.isMesh && o.userData && o.userData[KEY] !== undefined && !o.visible) into.push(o); }); return into; };
   let walls;
   if (FLOOD) {
@@ -66,6 +71,7 @@ export function buildInPlaceNullsTask(): string {
   const meshes = []; sm.scene.traverse((o) => { if (o.isMesh) meshes.push(o); });
   const eff = (o) => { for (let n = o; n; n = n.parent) if (!n.visible) return false; return true; };
   window.acDebug.setDoorwayRectCull(true);
+  ${holdOcclusionOffScript(false)}   // both occlusion rules are on by default and rule 1 rides the flood: hold them off, so the nulled set is the flood alone
   window.acDebug.setDoorwayFlood(false);
   const before = new Set(meshes.filter(eff));
   window.acDebug.setDoorwayFlood(true);

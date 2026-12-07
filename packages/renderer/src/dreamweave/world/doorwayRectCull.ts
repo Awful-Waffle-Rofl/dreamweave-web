@@ -40,7 +40,7 @@
  * kept. Only parts are hidden, never the object's root, whose `visible` the light
  * carrier reads (effects/ObjectLights.ts:104-106) and ServerObjectManager.applyVisibility owns.
  *
- * Doorway flood (dreamweave/world/doorwayFlood.ts, `?doorwayflood=`, acDebug.setDoorwayFlood; off by default). The union above
+ * Doorway flood (dreamweave/world/doorwayFlood.ts, `?doorwayflood=`, acDebug.setDoorwayFlood; on by default in the DreamWeave edition, `?doorwayflood=0` turns it off). The union above
  * tests every wall, furniture mesh and object part against EVERY open punch, so a room the retail portal walk would never
  * reach still goes down the draw list whenever it overlaps ANY doorway on screen. With the flood on, each open gate with a
  * complete punch is walked from its doorway through its own cells (retail PView::DrawPortal -> ConstructView), and a wall is
@@ -51,6 +51,17 @@
  * one-draw hides, the caster list and the release on indoor frames are unchanged, and `floodCulled` counts what the flood
  * hid that the union kept. `dry` computes the same decisions and hides nothing: each mesh the flood WOULD hide is tagged
  * userData.dwWouldCull (cleared after the draw), which tools/visibility-census.ts --fail-on-false-cull reads as its oracle.
+ *
+ * Doorway occlusion (design: docs/superpowers/specs/2026-12-06-doorway-occlusion-design.md; both rules on by default in the DreamWeave edition; `?doorclose=0` and `?doorwayquery=0` turn them off). A gate can be DEAD for
+ * this frame, and a dead gate contributes no rectangle to the union and no flood seed, so the cells only it reaches cull like any wall
+ * no punch covers. Rule 1, `?doorclose=` (dreamweave/world/doorwayDoors.ts): every door paired with the gate is closed, opaque and
+ * together they cover its doorway. The punch STAYS drawn and the door's own parts are never culled, because the door is a server object
+ * held to the punch (objectClip.ts) and draws only through it; what goes is every wall, furniture mesh and other object part behind it.
+ * Rule 2, `?doorwayquery=` (dreamweave/world/doorwayQuery.ts): an occlusion query on the doorway's mark draw (and with
+ * `?doorwayqueryproxy=1` on a late proxy draw) answered zero twice in a row; its erase draw is hidden too (it can mark nothing). Each
+ * rule has a dry mode (`?doorclosedry=`, `?doorwayquerydry=`) that hides nothing and tags what the rule WOULD hide (userData.dwWouldCull)
+ * for the census oracle. A mesh is tagged when the configuration with every rule on or dry culls it and the one with only the rules
+ * that are on does not. With no rule dry the two configurations are one.
  *
  * Casters (`cullCasters`, `?cullcasters=0` and acDebug.setCullCasters(false) restore the old rule). The sun shadow
  * pass reads `visible`, so a furniture mesh or object part with `castShadow` used to be kept whenever the pass could
@@ -65,13 +76,16 @@
  * only: `release` and `releaseAfterFailure` both end in it, as does the start of every `update`.
  */
 import * as THREE from 'three';
-import { PORTAL_PUNCH_STENCIL_BIT } from '../../world/PortalPunch.js';
+import { PORTAL_PUNCH_STENCIL_BIT, portalPunchProxyMaterial, PORTAL_PUNCH_PROXY_RENDER_ORDER } from '../../world/PortalPunch.js';
+import { doorwayCullConfigOff } from '../edition.js';
 import { pagePerfSwitch } from '../perf/perfSwitch.js';
 import { furnitureClipped, objectClipCellOf, objectPartClipped } from './furnitureClip.js';
 import { objectClipRoots } from './objectClip.js';
 import { cullHiddenCasters, sunShadowsLive } from '../gfx/shadows/live.js';
 import type { CellPortalData } from '../../scene/IndoorView.js';
 import { DoorwayFlood, floodViewOf, rectMeetsAny, roomRectsFor, type FloodEye, type FloodGateInput, type FloodRect } from './doorwayFlood.js';
+import { DoorTracker, gateFootprint, type DoorProbe, type GateFootprint } from './doorwayDoors.js';
+import { DoorwayQueries, cameraCut } from './doorwayQuery.js';
 
 /** Widening of each punch rectangle, NDC units (0.02 = 1% of the half-width: about 16 px at 1568 wide). */
 export const DOORWAY_CULL_MARGIN_NDC = 0.02;
@@ -84,10 +98,14 @@ const CULLED_KEY = 'dwDoorwayCullEpoch';
 /** userData key on every mesh the cull hides (tools/probe-doorway-cull-ab.ts locates through it). */
 export const DOORWAY_CULLED_KEY = CULLED_KEY;
 
-/** The DreamWeave edition's default: on. `?doorwaycull=0` is the kill switch. */
+/** The DreamWeave edition's default: on. `?doorwaycull=0` is the master kill switch (it takes the doorway walk and both occlusion rules down with the cull), and so is config.json `"doorwayCull": false`. */
 export const DOORWAY_CULL_DREAMWEAVE_DEFAULT = true;
-/** `?doorwaycull=`: the doorway-rectangle cull of clipped building-cell walls (off in the upstream edition). */
-export const doorwayCullOn: () => boolean = pagePerfSwitch('doorwaycull', DOORWAY_CULL_DREAMWEAVE_DEFAULT);
+const doorwayCullPage: () => boolean = pagePerfSwitch('doorwaycull', DOORWAY_CULL_DREAMWEAVE_DEFAULT);
+/**
+ * The master switch: `?doorwaycull=` (off with `=0` on every build; off in the upstream edition) and config.json `doorwayCull: false` (edition.ts, via `setEdition`). Off, the cull releases everything every frame
+ * (doorwayCullEnabled: `switchOn` is this and the acDebug toggle), so the union cull, the doorway walk, rule 1 and rule 2 all stop whatever their own switches or overrides say.
+ */
+export const doorwayCullOn: () => boolean = () => !doorwayCullConfigOff() && doorwayCullPage();
 
 /** The DreamWeave edition's default: on (perf-lab candidate doorway-cull-casters). `?cullcasters=0` restores the keep-casters rule. */
 export const CULL_CASTERS_DREAMWEAVE_DEFAULT = true;
@@ -107,31 +125,71 @@ export function cullCastersToggle(current: boolean, on: boolean | undefined): { 
   return on === undefined ? { next: current, reapply: false } : { next: !!on, reapply: true };
 }
 
-/** The DreamWeave edition's default: OFF until the live checks pass (perf-lab candidate doorway-flood). `?doorwayflood=1` turns it on where URL overrides are honoured. */
-export const DOORWAY_FLOOD_DREAMWEAVE_DEFAULT = false;
+/** The DreamWeave edition's default: on (owner ruling 2026-12-06 after the night timing). `?doorwayflood=0` is the kill switch. */
+export const DOORWAY_FLOOD_DREAMWEAVE_DEFAULT = true;
 /** `?doorwayflood=`: test each room against the rectangles of the retail portal walk through its own doorway (dreamweave/world/doorwayFlood.ts). */
-export const doorwayFloodOn: () => boolean = pagePerfSwitch('doorwayflood', DOORWAY_FLOOD_DREAMWEAVE_DEFAULT);
+const doorwayFloodPage: () => boolean = pagePerfSwitch('doorwayflood', DOORWAY_FLOOD_DREAMWEAVE_DEFAULT);
+export const doorwayFloodOn: () => boolean = () => doorwayCullOn() && doorwayFloodPage();
 /** `?doorwayflooddry=1`: with the flood on, compute and tag (userData.dwWouldCull) but hide nothing: the census's dry-run oracle (tools/visibility-census.ts --fail-on-false-cull --param doorwayflood=1 --param doorwayflooddry=1). Off by default. */
 export const doorwayFloodDryOn: () => boolean = pagePerfSwitch('doorwayflooddry', false);
 /** userData key a dry-run flood sets on every mesh it would hide (tools/visibility-census.ts reads it). */
 export const DOORWAY_WOULD_CULL_KEY = 'dwWouldCull';
-/**
- * Also set (with DOORWAY_WOULD_CULL_KEY) on a dry-run tag whose mesh casts a sun shadow: the real cull would hide it for the
- * world draw and LIST it in `cullHiddenCasters`, so the shadow pass still draws it. The census reads this to ignore shadow-pass
- * samples of those meshes (a main-pass sample is still a false cull); dry mode cannot list them without hiding them.
- */
+/** Set with the tag on a shadow caster the real cull hides for the world draw and hands to the shadow pass (cullHiddenCasters): the census excuses its shadow-pass samples, never its main-pass ones. */
 export const DOORWAY_WOULD_CULL_CASTER_KEPT_KEY = 'dwWouldCullCasterKept';
 
 export type DoorwayFloodMode = 'off' | 'on' | 'dry';
 
 /**
  * The flood's mode from what main.ts reads: acDebug.setDoorwayFlood's override wins when set (null follows the page switch, so a perf
- * tool can turn the flood on in a session that was not opened with `?doorwayflood=1`), and `dry` only changes an ON flood.
+ * tool can turn the flood on (or off) in a session whatever the page was opened with), and `dry` only changes an ON flood.
  */
 export function doorwayFloodMode(pageSwitch: boolean, debugOverride: boolean | null, dry: boolean): DoorwayFloodMode {
   const on = debugOverride ?? pageSwitch;
   return !on ? 'off' : dry ? 'dry' : 'on';
 }
+
+/** `?doorclose=`: a closed, opaque door blocks the doorway it stands in (dreamweave/world/doorwayDoors.ts). On by default in the DreamWeave edition (owner ruling 2026-12-06); `?doorclose=0` is the kill switch. */
+export const DOOR_CLOSE_DREAMWEAVE_DEFAULT = true;
+const doorClosePage: () => boolean = pagePerfSwitch('doorclose', DOOR_CLOSE_DREAMWEAVE_DEFAULT);
+export const doorCloseOn: () => boolean = () => doorwayCullOn() && doorClosePage();
+/** `?doorclosedry=1`: with the rule on, tag what it would hide (userData.dwWouldCull) and hide nothing. */
+export const doorCloseDryOn: () => boolean = pagePerfSwitch('doorclosedry', false);
+/** `?doorwayquery=`: a doorway whose mark draw reads zero samples twice in a row opens nothing (dreamweave/world/doorwayQuery.ts). On by default in the DreamWeave edition (owner ruling 2026-12-06); `?doorwayquery=0` is the kill switch. */
+export const DOORWAY_QUERY_DREAMWEAVE_DEFAULT = true;
+const doorwayQueryPage: () => boolean = pagePerfSwitch('doorwayquery', DOORWAY_QUERY_DREAMWEAVE_DEFAULT);
+export const doorwayQueryOn: () => boolean = () => doorwayCullOn() && doorwayQueryPage();
+/** `?doorwayquerydry=1`: with the rule on, tag and hide nothing. */
+export const doorwayQueryDryOn: () => boolean = pagePerfSwitch('doorwayquerydry', false);
+/** `?doorwayqueryproxy=1`: with the query rule on, also a late proxy draw per visible doorway (catches a doorway hidden behind a building). Off by default. */
+export const doorwayQueryProxyOn: () => boolean = pagePerfSwitch('doorwayqueryproxy', false);
+/** `?doorwayquerysuspend=1`: the doorway queries issue and read nothing (their states stay as they are), for a tool that needs the occlusion-query slot. Off by default; the manager also suspends itself while another tool has wrapped the renderer's draw call (doorwayQuery.ts). */
+export const doorwayQuerySuspendOn: () => boolean = pagePerfSwitch('doorwayquerysuspend', false);
+
+/** One rule's mode: the debug override wins when set (null follows the page switch), and `dry` only changes an ON rule. */
+export function ruleMode(pageSwitch: boolean, debugOverride: boolean | null, dry: boolean): DoorwayFloodMode {
+  return doorwayFloodMode(pageSwitch, debugOverride, dry);
+}
+
+/** One occlusion rule's switches (main.ts reads them each frame). */
+export interface RuleInputs { pageSwitch: boolean; debugOverride: boolean | null; dry: boolean }
+
+/** What main.ts hands the cull for the two occlusion rules each frame. */
+export interface DoorwayOcclusionInputs {
+  /** Rule 1: closed doors block their doorway. */
+  close: RuleInputs;
+  /** Rule 2: doorways the camera cannot see open nothing. */
+  query: RuleInputs;
+  /** `?doorwayqueryproxy=` (the page switch): also a late proxy draw per doorway. */
+  proxy: boolean;
+  /** ServerObjectManager.collectDoors: clears `out` and fills it with every door. Null: no doors (rule 1 is off). */
+  doors: ((out: DoorProbe[]) => void) | null;
+  /** The occlusion-query manager (main.ts owns it, built on the renderer's context); null: rule 2 is off. */
+  queries: DoorwayQueries | null;
+}
+
+const OFF_RULE: RuleInputs = Object.freeze({ pageSwitch: false, debugOverride: null, dry: false });
+/** Both rules off: what a caller that does not run them passes. */
+export const DOORWAY_OCCLUSION_OFF: DoorwayOcclusionInputs = Object.freeze({ close: OFF_RULE, query: OFF_RULE, proxy: false, doors: null, queries: null });
 
 /** What main.ts hands the cull for the flood each frame. */
 export interface DoorwayFloodInputs {
@@ -202,6 +260,8 @@ export interface RunDoorwayCullInputs extends DoorwayCullInputs {
   cullCastersDebug: boolean;
   /** The doorway flood's switches (dreamweave/world/doorwayFlood.ts). */
   flood: DoorwayFloodInputs;
+  /** The two occlusion rules' switches and sources (dreamweave/world/doorwayDoors.ts, doorwayQuery.ts). */
+  occlusion: DoorwayOcclusionInputs;
 }
 
 /** The conditions main.ts's applyDoorwayRectCull passes to doorwayCullEnabled, from what it reads. */
@@ -293,6 +353,23 @@ export interface DoorwayCullStats {
   floodRooms: number;
   /** The flood ran in dry mode this update. */
   floodDry: boolean;
+  /** Doors read, doors whose hysteresis says closed, doors paired with a gate, closed doors that are see-through, and gates a door blocks (rule 1). */
+  doors: number;
+  doorsClosed: number;
+  doorsPaired: number;
+  doorsSeeThrough: number;
+  doorBlockedGates: number;
+  /** Rule 2: doorways tracked by a query, hidden by their answers, and hidden by the proxy's. */
+  queryGates: number;
+  queryHiddenGates: number;
+  queryProxyHiddenGates: number;
+  /** Erase draws hidden for this draw (rule 2 on). */
+  erasesHidden: number;
+  /** Meshes a dry run tagged dwWouldCull this update (all rules). */
+  tagged: number;
+  /** Visible punches the rules left drawn / gates dead under the rules that are ON (actual) and under those on or dry (would). */
+  deadGatesActual: number;
+  deadGatesWould: number;
 }
 
 const punchTriCache = new WeakMap<object, Float64Array | null>();
@@ -483,8 +560,42 @@ export function wallDrawnOnce(mesh: THREE.Object3D): boolean {
 /** Record a mesh as drawn (what its first real draw does through the hook); for fixtures that never render. */
 export function markWallDrawn(mesh: THREE.Object3D): void { drawnOnce.add(mesh); }
 
+/** One configuration the cull decides under: which gates contribute rectangles, and whether the flood runs. */
+interface CullEval {
+  readonly union: NdcRect[];
+  count: number;
+  flood: DoorwayFlood;
+  /** The flood answers in this configuration. */
+  floodOn: boolean;
+  /** Rule 1 and rule 2 contribute to this configuration. */
+  door: boolean;
+  query: boolean;
+}
+
+function newEval(flood: DoorwayFlood): CullEval {
+  return { union: [], count: 0, flood, floodOn: false, door: false, query: false };
+}
+
+/** A punch group's two passes: the mark draw (lowest renderOrder) and the erase draw. */
+interface PunchPasses { mark: THREE.Mesh; erase: THREE.Mesh }
+const punchPassCache = new WeakMap<object, PunchPasses | null>();
+function punchPasses(punch: object): PunchPasses | null {
+  if (punchPassCache.has(punch)) return punchPassCache.get(punch)!;
+  const kids = (punch as Partial<THREE.Object3D>).children;
+  let out: PunchPasses | null = null;
+  if (Array.isArray(kids)) {
+    const meshes = kids.filter((c) => (c as THREE.Mesh).isMesh && !c.userData?.dwDoorwayProxy) as THREE.Mesh[];
+    if (meshes.length === 2) {
+      meshes.sort((a, b) => a.renderOrder - b.renderOrder);
+      out = { mark: meshes[0], erase: meshes[1] };
+    }
+  }
+  punchPassCache.set(punch, out);
+  return out;
+}
+
 export class DoorwayRectCull {
-  readonly stats: DoorwayCullStats = { punches: 0, rects: 0, clippedMeshes: 0, keptBehind: 0, keptOverlap: 0, keptFirstDraw: 0, culled: 0, unreadablePunch: false, furnitureClipped: 0, furnitureCulled: 0, objectPartsClipped: 0, objectPartsCulled: 0, floodCulled: 0, floodGates: 0, floodFallbackGates: 0, floodRooms: 0, floodDry: false };
+  readonly stats: DoorwayCullStats = { punches: 0, rects: 0, clippedMeshes: 0, keptBehind: 0, keptOverlap: 0, keptFirstDraw: 0, culled: 0, unreadablePunch: false, furnitureClipped: 0, furnitureCulled: 0, objectPartsClipped: 0, objectPartsCulled: 0, floodCulled: 0, floodGates: 0, floodFallbackGates: 0, floodRooms: 0, floodDry: false, doors: 0, doorsClosed: 0, doorsPaired: 0, doorsSeeThrough: 0, doorBlockedGates: 0, queryGates: 0, queryHiddenGates: 0, queryProxyHiddenGates: 0, erasesHidden: 0, tagged: 0, deadGatesActual: 0, deadGatesWould: 0 };
   /** Widening of each punch rectangle (NDC); a test may set it to probe the margin. */
   margin = DOORWAY_CULL_MARGIN_NDC;
   /**
@@ -494,9 +605,18 @@ export class DoorwayRectCull {
   cullCasters = true;
   /** The doorway flood's state (cached portal graphs and the latest rooms); the switches below are set each frame by runDoorwayRectCull. */
   readonly flood = new DoorwayFlood();
+  /** The would-configuration's own flood, used only while a rule is dry (the actual configuration's flood is `flood`). */
+  private readonly floodWould = new DoorwayFlood();
   floodMode: DoorwayFloodMode = 'off';
   floodData: ((cellId: number) => CellPortalData | null) | null = null;
   floodGeneration = 0;
+  /** Rule 1 (closed doors) and rule 2 (doorway queries): the modes main.ts sets each frame, the door source and the query manager. */
+  doorMode: DoorwayFloodMode = 'off';
+  queryMode: DoorwayFloodMode = 'off';
+  proxyOn = false;
+  doorSource: ((out: DoorProbe[]) => void) | null = null;
+  queries: DoorwayQueries | null = null;
+  readonly doorTracker = new DoorTracker();
   /** Meshes tagged userData.dwWouldCull by a dry run (cleared after the draw). */
   private readonly wouldTagged: THREE.Object3D[] = [];
   /** A cell group -> blockKey * 65536 + cell index, filled as the registry is walked (the object parts find their cell through it). */
@@ -504,14 +624,32 @@ export class DoorwayRectCull {
   private readonly roomScratch: FloodRect[] = [];
   private readonly floodInputs: FloodGateInput[] = [];
   private readonly floodInputPool: FloodGateInput[] = [];
+  private readonly floodInputsW: FloodGateInput[] = [];
+  private readonly floodInputPoolW: FloodGateInput[] = [];
   private readonly floodEye: FloodEye = { x: 0, y: 0, z: 0 };
+  private readonly evalA = newEval(this.flood);
+  private readonly evalW = newEval(this.floodWould);
+  private readonly triRects: NdcRect[] = [];
+  private readonly doorProbes: DoorProbe[] = [];
+  private readonly allGates: DoorwayCullGate[] = [];
+  private readonly proxies = new WeakMap<object, THREE.Mesh>();
+  private readonly proxyList: Array<{ gate: object; mesh: THREE.Mesh }> = [];
+  private readonly liveKeys = new Set<object>();
+  private readonly deadKeys: object[] = [];
+  private proxyWas = false;
+  private readonly footprintOfGate = (g: DoorwayCullGate): GateFootprint | null => (g.punch ? gateFootprint(g, punchWorldTriangles(g.punch)) : null);
+  /** Erase draws hidden for the next draw only (afterRender restores them). */
+  private readonly erasedHidden: THREE.Object3D[] = [];
+  private readonly prevCamPos = new THREE.Vector3();
+  private readonly prevCamDir = new THREE.Vector3();
+  private readonly camPos = new THREE.Vector3();
+  private readonly camDir = new THREE.Vector3();
+  private haveCamera = false;
   private hidden: THREE.Object3D[] = [];
   /** Furniture hidden for the next draw only (afterRender restores it). */
   private readonly furnitureHidden: THREE.Object3D[] = [];
   private readonly furnitureWalk: THREE.Object3D[] = [];
   private nextHidden: THREE.Object3D[] = [];
-  private readonly union: NdcRect[] = [];
-  private unionCount = 0;
   private epoch = 0;
   private readonly viewProj = new THREE.Matrix4();
   private readonly rect: NdcRect = { x0: 0, y0: 0, x1: 0, y1: 0 };
@@ -530,6 +668,9 @@ export class DoorwayRectCull {
     for (const m of this.hidden) this.restore(m);
     this.hidden.length = 0;
     this.afterRender();
+    // Off, not just reset: while the cull stands down the update counter stops, so a query issued now would read as fresh when the cull comes back (F4).
+    this.queries?.setOn(false);
+    this.haveCamera = false;
     this.resetStats();
   }
 
@@ -546,6 +687,8 @@ export class DoorwayRectCull {
       m.visible = inst.isInstancedMesh ? inst.count > 0 : true;
     }
     list.length = 0;
+    for (const e of this.erasedHidden) e.visible = true;
+    this.erasedHidden.length = 0;
   }
 
   /** Drop the dry run's tags. */
@@ -555,30 +698,27 @@ export class DoorwayRectCull {
     list.length = 0;
   }
 
-  /** Whether the flood is computing this update (a mode other than off, with cell data to walk). */
-  private get floodActive(): boolean { return this.floodMode !== 'off' && this.floodData !== null; }
-
-  /**
-   * Whether the flood says a mesh of room (blockKey, cell) whose screen rectangle is `rect` is unseen: the room has an answer and
-   * `rect` misses all of it. `scope`: true = also the rooms sharing a cell portal (furniture), 'gate' = every room of the gates holding the cell (object parts).
-   */
-  private floodMisses(blockKey: number, cell: number, rect: NdcRect, scope: boolean | 'gate'): boolean {
-    if (!this.floodActive) return false;
-    const rects = roomRectsFor(this.flood.result(blockKey), cell, scope, this.roomScratch);
-    return rects !== null && !rectMeetsAny(rect, rects, this.margin);
+  /** The configuration's verdict on a mesh whose screen rectangle is `rect`: 0 keep, 1 the union misses it, 2 the union meets it but the flood misses its room(s). */
+  private verdict(ev: CullEval, blockKey: number, cell: number, rect: NdcRect, scope: boolean | 'gate'): 0 | 1 | 2 {
+    if (!rectMeetsUnion(rect, ev.union, ev.count, this.margin)) return 1;
+    if (!ev.floodOn || cell < 0) return 0;
+    const rects = roomRectsFor(ev.flood.result(blockKey), cell, scope, this.roomScratch);
+    return rects !== null && !rectMeetsAny(rect, rects, this.margin) ? 2 : 0;
   }
 
   /** A dry run's verdict on a mesh: it stays drawn and is tagged for the census. */
   private tagWouldCull(m: THREE.Object3D): void {
     m.userData[DOORWAY_WOULD_CULL_KEY] = true;
-    if ((m as THREE.Mesh).castShadow) m.userData[DOORWAY_WOULD_CULL_CASTER_KEPT_KEY] = true;
+    // A caster reaches here only under the caster rule (clipped casters are skipped before the verdict otherwise): the real cull would list it in cullHiddenCasters.
+    if ((m as THREE.Mesh).castShadow && sunShadowsLive.on) m.userData[DOORWAY_WOULD_CULL_CASTER_KEPT_KEY] = true;
     this.wouldTagged.push(m);
+    this.stats.tagged++;
   }
 
   /** One frame: re-decide every wall mesh of every registered cell (enabled false = release). */
   frame(enabled: boolean, registry: ReadonlyMap<number, DoorwayCullBlock>, camera: THREE.Camera): void {
     if (enabled) this.update(registry, camera);
-    else if (this.hidden.length > 0 || this.furnitureHidden.length > 0 || this.stats.culled > 0) this.release();
+    else if (this.hidden.length > 0 || this.furnitureHidden.length > 0 || this.erasedHidden.length > 0 || this.stats.culled > 0 || this.haveCamera) this.release();
   }
 
   /** Whether safeFrame has logged a failure (it logs once per cull). */
@@ -605,6 +745,95 @@ export class DoorwayRectCull {
     this.release();
   }
 
+  /** Forget the query slots (and proxy meshes) of every gate that is no longer in `gates`. */
+  private sweepQuerySlots(queries: DoorwayQueries, gates: ReadonlyArray<DoorwayCullGate>): void {
+    const live = this.liveKeys, dead = this.deadKeys;
+    live.clear(); dead.length = 0;
+    for (const g of gates) { live.add(g); const p = this.proxies.get(g); if (p) live.add(p); }
+    for (const k of queries.keys()) if (!live.has(k)) dead.push(k);
+    for (const k of dead) queries.forget(k);
+    dead.length = 0;
+    const list = this.proxyList;
+    let w = 0;
+    for (let i = 0; i < list.length; i++) {
+      const e = list[i];
+      if (live.has(e.gate)) list[w++] = e;
+      else { e.mesh.removeFromParent(); this.proxies.delete(e.gate); }
+    }
+    list.length = w;
+    live.clear();
+  }
+
+  /** The late proxy mesh of a gate's punch (created once, a child of the punch group so it draws exactly while the punch does). */
+  private proxyOf(gate: object, punch: THREE.Group, mark: THREE.Mesh): THREE.Mesh {
+    let m = this.proxies.get(gate);
+    if (!m) {
+      m = new THREE.Mesh(mark.geometry, portalPunchProxyMaterial());
+      m.renderOrder = PORTAL_PUNCH_PROXY_RENDER_ORDER;
+      m.raycast = () => {};
+      m.userData.dwDoorwayProxy = true;
+      m.name = 'portal_punch_proxy';
+      punch.add(m);
+      this.proxies.set(gate, m);
+      this.proxyList.push({ gate, mesh: m });
+    }
+    return m;
+  }
+
+  /**
+   * Debug (acDebug.doorwayGateDiag): every gate with a visible punch, where its doorway is on the screen now: the NDC rectangle of its
+   * triangles (cut at the eye), whether any of it is on screen, the distance to the camera, and what the occlusion rules say of it.
+   * Reads only; allocates freely (a tool calls it, never the render loop).
+   */
+  gateDiag(registry: ReadonlyMap<number, DoorwayCullBlock>, camera: THREE.Camera): Array<Record<string, unknown>> {
+    camera.updateMatrixWorld();
+    const e = new THREE.Matrix4().multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse).elements;
+    const out: Array<Record<string, unknown>> = [];
+    const r: NdcRect = { x0: 0, y0: 0, x1: 0, y1: 0 };
+    let n = 0;
+    for (const [blockKey, block] of registry) {
+      for (const gate of block.gates ?? []) {
+        if (!gate.punch || !gate.punch.visible) continue;
+        const tris = punchWorldTriangles(gate.punch);
+        let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity, any = false;
+        let cx = 0, cy = 0, cz = 0, cn = 0;
+        let dMin = Infinity, dMax = -Infinity;
+        const mi = camera.matrixWorldInverse.elements;
+        if (tris) {
+          for (let t = 0; t < tris.length; t += 9) {
+            for (let k = 0; k < 9; k += 3) {
+              const px = tris[t + k], py = tris[t + k + 1], pz = tris[t + k + 2];
+              cx += px; cy += py; cz += pz; cn++;
+              const depth = -(mi[2] * px + mi[6] * py + mi[10] * pz + mi[14]); // distance along the view axis
+              if (depth < dMin) dMin = depth;
+              if (depth > dMax) dMax = depth;
+            }
+            if (!triangleNdcRect(e, tris, t, r)) continue;
+            any = true;
+            if (r.x0 < x0) x0 = r.x0; if (r.y0 < y0) y0 = r.y0; if (r.x1 > x1) x1 = r.x1; if (r.y1 > y1) y1 = r.y1;
+          }
+        }
+        if (cn > 0) { cx /= cn; cy /= cn; cz /= cn; }
+        const cp = camera.position;
+        const onScreen = any && x1 >= -1 && x0 <= 1 && y1 >= -1 && y0 <= 1;
+        const q = this.queries?.stateOf(gate);
+        const inFront = any;
+        out.push({
+          i: n++, block: blockKey, center: [Math.round(cx * 10) / 10, Math.round(cy * 10) / 10, Math.round(cz * 10) / 10],
+          dist: Math.round(Math.hypot(cx - cp.x, cy - cp.y, cz - cp.z) * 10) / 10,
+          complete: gate.punchComplete === true, cells: gate.cells?.length ?? 0, cellIds: (gate.cells ?? []).map((c) => ((blockKey * 65536 + c) >>> 0)),
+          doorRoots: (this.doorTracker.blocked.get(gate) ?? []).map((r) => r.name || r.type),
+          inFront, onScreen, ndc: any ? [x0, y0, x1, y1].map((v) => Math.round(v * 1000) / 1000) : null,
+          viewDepth: [Math.round(dMin * 10) / 10, Math.round(dMax * 10) / 10], far: (camera as THREE.PerspectiveCamera).far, near: (camera as THREE.PerspectiveCamera).near,
+          camera: [Math.round(cp.x * 10) / 10, Math.round(cp.y * 10) / 10, Math.round(cp.z * 10) / 10],
+          doorBlocked: this.doorTracker.blocked.has(gate), doorGap: this.doorTracker.gaps.has(gate) ? Math.round((this.doorTracker.gaps.get(gate) ?? 0) * 1000) / 1000 : null,
+          queryZeros: q?.zeros ?? null, queryHidden: q?.hidden ?? null, queryLast: q?.last ?? null,
+        });
+      }
+    }
+    return out;
+  }
+
   update(registry: ReadonlyMap<number, DoorwayCullBlock>, camera: THREE.Camera): void {
     this.afterRender(); // a hide left over from a draw that did not happen
     this.resetStats();
@@ -612,32 +841,121 @@ export class DoorwayRectCull {
     camera.updateMatrixWorld();
     const e = this.viewProj.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse).elements;
 
-    // 1. The union of every visible punch's triangle rectangles (shared stencil bit: every gate, complete or not).
-    //    With the flood on, each open gate with a complete punch also gets its own seed (the bounding rectangle of its triangles)
-    //    and the block's gates are walked (dreamweave/world/doorwayFlood.ts).
-    this.unionCount = 0;
-    const flood = this.floodActive;
-    st.floodDry = flood && this.floodMode === 'dry';
+    // 0. The configurations. A = what hides (the rules that are ON); W = what a dry run reports (every rule on or dry). One object when no rule is dry.
+    const floodActive = this.floodMode !== 'off' && this.floodData !== null;
+    const queries = this.queries;
+    const queryRule = this.queryMode !== 'off' && queries !== null && queries.supported;
+    const doorRule = this.doorMode !== 'off' && this.doorSource !== null;
+    const A = this.evalA;
+    A.floodOn = floodActive && this.floodMode === 'on';
+    A.door = doorRule && this.doorMode === 'on';
+    A.query = queryRule && this.queryMode === 'on';
+    const dual = (floodActive && this.floodMode === 'dry') || (doorRule && this.doorMode === 'dry') || (queryRule && this.queryMode === 'dry');
+    const W: CullEval | null = dual ? this.evalW : null;
+    if (W) { W.floodOn = floodActive; W.door = doorRule; W.query = queryRule; W.flood = A.floodOn ? this.floodWould : this.flood; }
+    st.floodDry = floodActive && this.floodMode === 'dry';
     const floodData = this.floodData;
     this.flood.beginFrame();
-    const floodView = flood ? floodViewOf(camera, this.viewProj, this.floodEye) : null;
+    if (W && W.flood !== this.flood) W.flood.beginFrame();
+    const floodView = floodActive ? floodViewOf(camera, this.viewProj, this.floodEye) : null;
+
+    // 0a. Rule 2's answers: a camera cut forgets them; the queries a render issued are read now.
+    camera.getWorldPosition(this.camPos);
+    camera.getWorldDirection(this.camDir);
+    if (queries) {
+      queries.setOn(queryRule);
+      if (queryRule) {
+        queries.freezeOnSuspend = this.queryMode === 'dry';
+        queries.beginFrame();
+        queries.setCamera(this.camPos, this.camDir);
+        const pm = camera.projectionMatrix.elements;
+        queries.noteProjection(pm[0], pm[5]);
+        if (this.haveCamera && cameraCut(this.prevCamPos, this.prevCamDir, this.camPos, this.camDir)) queries.reset();
+        queries.poll();
+      }
+    }
+    this.prevCamPos.copy(this.camPos); this.prevCamDir.copy(this.camDir); this.haveCamera = true;
+
+    // 0b. Rule 1's doors: their state, pairing and hysteresis (the gates are every gate of every registered block).
+    const gates = this.allGates;
+    gates.length = 0;
+    for (const block of registry.values()) if (block.gates) for (const g of block.gates) gates.push(g);
+    const doors = this.doorTracker;
+    if (doorRule) {
+      this.doorSource!(this.doorProbes);
+      doors.update(this.doorProbes, gates, this.floodGeneration, this.footprintOfGate);
+      st.doors = doors.stats.doors; st.doorsClosed = doors.stats.closedDoors; st.doorsPaired = doors.stats.pairedDoors;
+      st.doorsSeeThrough = doors.stats.seeThroughDoors; st.doorBlockedGates = doors.stats.blockedGates;
+    } else doors.blocked.clear();
+
+    // 0c. Query slots of gates that left the registry (a landblock unloaded) are freed: their GL queries, hooks and proxy meshes (F5).
+    if (queries && queries.keyCount > 0) this.sweepQuerySlots(queries, gates);
+
+    // 1. The union of every visible punch's triangle rectangles (shared stencil bit: every gate, complete or not), minus the dead gates.
+    //    With the flood on, each open gate with a complete punch also gets its own seed (the bounding rectangle of its triangles)
+    //    and the block's gates are walked (dreamweave/world/doorwayFlood.ts). A dead gate is walked with no seed (it reaches no room).
+    A.count = 0;
+    if (W) W.count = 0;
+    const proxyRule = queryRule && this.proxyOn;
+    if (proxyRule !== this.proxyWas) { this.proxyWas = proxyRule; queries?.reset(); }
+    for (const pm of this.proxyList) pm.mesh.visible = proxyRule;
+    const tr = this.triRects;
     for (const [blockKey, block] of registry) {
       if (!block.gates) continue;
-      const inputs = this.floodInputs;
-      inputs.length = 0;
-      let inputCount = 0;
+      const inputs = this.floodInputs, inputsW = this.floodInputsW;
+      inputs.length = 0; inputsW.length = 0;
+      let inputCount = 0, inputCountW = 0;
       for (const gate of block.gates) {
         const punch = gate.punch;
         if (!punch || !punch.visible) continue;
         st.punches++;
         const tris = punchWorldTriangles(punch);
         if (!tris) { st.unreadablePunch = true; break; }
-        const seeds = flood && gate.punchComplete === true && gate.cells !== undefined;
+        const eligible = gate.punchComplete === true && gate.cells !== undefined;
+        // Rule 2: this gate's mark draw (and proxy) are queried; its state says whether the doorway is hidden.
+        let hiddenByQuery = false;
+        if (queryRule && eligible) {
+          const passes = punchPasses(punch);
+          if (passes) {
+            queries!.attach(gate, passes.mark);
+            queries!.note(gate);
+            let proxyHidden = false;
+            if (proxyRule) {
+              const proxy = this.proxyOf(gate, punch as unknown as THREE.Group, passes.mark);
+              queries!.attach(proxy, proxy);
+              queries!.note(proxy);
+              proxyHidden = queries!.stateOf(proxy)?.hidden === true;
+              if (proxyHidden) st.queryProxyHiddenGates++;
+            }
+            const markState = queries!.stateOf(gate);
+            hiddenByQuery = markState?.hidden === true || proxyHidden;
+            st.queryGates++;
+            if (hiddenByQuery) st.queryHiddenGates++;
+            if (hiddenByQuery && A.query) {
+              // The erase pass marks nothing for a doorway no sample of which survives; its draw goes for this frame's render.
+              passes.erase.visible = false;
+              this.erasedHidden.push(passes.erase);
+              st.erasesHidden++;
+            }
+          }
+        }
+        // Rule 1: a closed opaque door in the doorway. The cells that open onto the doorway keep what they show with the door open (the doorway's reveal and jambs are seen past the
+        // leaf's edge at an oblique angle: a live A/B of a rule that culled them too differed on those pixels); the rooms beyond them are unreached. It acts through the flood, so it
+        // needs the flood on (it is inert without it). Rule 2's hidden doorway is dead outright: nothing of it can reach a pixel.
+        const doorRoots = eligible ? doors.blocked.get(gate) : undefined;
+        const deadA = eligible && A.query && hiddenByQuery;
+        const deadW = W !== null && eligible && W.query && hiddenByQuery;
+        const entryA = eligible && !deadA && A.door && A.floodOn && doorRoots !== undefined;
+        const entryW = W !== null && eligible && !deadW && W.door && W.floodOn && doorRoots !== undefined;
+        if (deadA || entryA) st.deadGatesActual++;
+        if (W ? (deadW || entryW) : (deadA || entryA)) st.deadGatesWould++;
+        const seeds = eligible && floodActive;
         let seed: FloodRect | null = null;
+        let nTri = 0;
         for (let t = 0; t < tris.length; t += 9) {
-          const r = this.union[this.unionCount] ??= { x0: 0, y0: 0, x1: 0, y1: 0 };
+          const r = tr[nTri] ??= { x0: 0, y0: 0, x1: 0, y1: 0 };
           if (!triangleNdcRect(e, tris, t, r)) continue;
-          this.unionCount++;
+          nTri++;
           if (seeds) {
             if (!seed) seed = { x0: r.x0, y0: r.y0, x1: r.x1, y1: r.y1 };
             else {
@@ -648,17 +966,28 @@ export class DoorwayRectCull {
             }
           }
         }
-        if (seeds) { const input = this.floodInputPool[inputCount++] ??= { cells: gate.cells!, seed: null }; input.cells = gate.cells!; input.seed = seed; inputs.push(input); }
+        if (!deadA) for (let i = 0; i < nTri; i++) { const u = A.union[A.count++] ??= { x0: 0, y0: 0, x1: 0, y1: 0 }; const r = tr[i]; u.x0 = r.x0; u.y0 = r.y0; u.x1 = r.x1; u.y1 = r.y1; }
+        if (W && !deadW) for (let i = 0; i < nTri; i++) { const u = W.union[W.count++] ??= { x0: 0, y0: 0, x1: 0, y1: 0 }; const r = tr[i]; u.x0 = r.x0; u.y0 = r.y0; u.x1 = r.x1; u.y1 = r.y1; }
+        if (seeds && A.floodOn) { const input = this.floodInputPool[inputCount++] ??= { cells: gate.cells!, seed: null }; input.cells = gate.cells!; input.seed = deadA ? null : seed; input.entryOnly = entryA; inputs.push(input); }
+        if (seeds && W) { const input = this.floodInputPoolW[inputCountW++] ??= { cells: gate.cells!, seed: null }; input.cells = gate.cells!; input.seed = deadW ? null : seed; input.entryOnly = entryW; inputsW.push(input); }
       }
       if (st.unreadablePunch) break;
-      if (flood && inputs.length > 0 && floodView) {
-        const graph = this.flood.graphFor(blockKey, block.gates, this.floodGeneration, floodData!);
-        const res = this.flood.run(blockKey, inputs, graph, floodView);
-        st.floodGates += res.gates; st.floodFallbackGates += res.fallbackGates; st.floodRooms += res.reached;
+      if (floodActive && floodView) {
+        if (inputs.length > 0) {
+          const graph = this.flood.graphFor(blockKey, block.gates, this.floodGeneration, floodData!);
+          const res = this.flood.run(blockKey, inputs, graph, floodView);
+          st.floodGates += res.gates; st.floodFallbackGates += res.fallbackGates; st.floodRooms += res.reached;
+        }
+        if (W && inputsW.length > 0) {
+          const graph = W.flood.graphFor(blockKey, block.gates, this.floodGeneration, floodData!);
+          const res = W.flood.run(blockKey, inputsW, graph, floodView);
+          // The dry flood reports its own counters, as before; with the flood on they come from the actual configuration.
+          if (!A.floodOn) { st.floodGates += res.gates; st.floodFallbackGates += res.fallbackGates; st.floodRooms += res.reached; }
+        }
       }
     }
-    if (flood) this.flood.endFrame(registry);
-    st.rects = this.unionCount;
+    if (floodActive) { this.flood.endFrame(registry); if (W && W.flood !== this.flood) W.flood.endFrame(registry); }
+    st.rects = A.count;
     if (st.unreadablePunch) {
       const punches = st.punches;
       this.release();
@@ -672,7 +1001,7 @@ export class DoorwayRectCull {
     const next = this.nextHidden;
     next.length = 0;
     const rect = this.rect;
-    const dry = st.floodDry;
+    const floodDryMode = this.floodMode === 'dry';
     for (const [blockKey, block] of registry) {
       for (const [cellIdx, cell] of block.meshes) {
         if (!cell.visible) continue;
@@ -688,12 +1017,17 @@ export class DoorwayRectCull {
           if (!wallDrawnOnce(mesh)) { st.keptFirstDraw++; continue; }
           const corners = wallBoxCorners(mesh);
           if (!corners || !boxNdcRect(e, corners, rect)) { st.keptBehind++; continue; }
-          if (rectMeetsUnion(rect, this.union, this.unionCount, this.margin)) {
-            // The union keeps it; the flood may still find its room unseen.
-            if (!this.floodMisses(blockKey, cellIdx, rect, false)) { st.keptOverlap++; continue; }
-            st.floodCulled++;
-            if (dry) { this.tagWouldCull(mesh); st.keptOverlap++; continue; }
+          const va = this.verdict(A, blockKey, cellIdx, rect, false);
+          if (va === 0) {
+            // The configuration that hides keeps it; the one with the dry rules may not.
+            if (W) {
+              const vw = this.verdict(W, blockKey, cellIdx, rect, false);
+              if (vw !== 0) { if (vw === 2 && floodDryMode) st.floodCulled++; this.tagWouldCull(mesh); }
+            }
+            st.keptOverlap++;
+            continue;
           }
+          if (va === 2) st.floodCulled++;
           mesh.visible = false;
           mesh.userData[CULLED_KEY] = epoch;
           next.push(mesh);
@@ -720,16 +1054,22 @@ export class DoorwayRectCull {
           st.furnitureClipped++;
           if (mesh.castShadow && sunShadowsLive.on && !cullCasters) continue;
           if (!furnitureNdcRect(mesh, e, rect)) continue;
-          let byFlood = false;
-          if (rectMeetsUnion(rect, this.union, this.unionCount, this.margin)) {
-            // Own room and the rooms sharing a cell portal with it: furniture can straddle two.
-            if (!this.floodMisses(blockKey, cellIdx, rect, true)) continue;
-            byFlood = true;
+          // Own room and the rooms sharing a cell portal with it: furniture can straddle two.
+          const va = this.verdict(A, blockKey, cellIdx, rect, true);
+          if (va === 0) {
+            if (W) {
+              const vw = this.verdict(W, blockKey, cellIdx, rect, true);
+              if (vw !== 0) {
+                if (!wallDrawnOnce(mesh)) { st.keptFirstDraw++; continue; }
+                if (vw === 2 && floodDryMode) st.floodCulled++;
+                this.tagWouldCull(mesh);
+              }
+            }
+            continue;
           }
           // As the walls: never before its first draw (that draw uploads it; see wallDrawnOnce).
           if (!wallDrawnOnce(mesh)) { st.keptFirstDraw++; continue; }
-          if (byFlood) st.floodCulled++;
-          if (byFlood && dry) { this.tagWouldCull(mesh); continue; }
+          if (va === 2) st.floodCulled++;
           mesh.visible = false;
           mesh.userData[CULLED_KEY] = epoch;
           this.furnitureHidden.push(mesh);
@@ -756,16 +1096,24 @@ export class DoorwayRectCull {
         st.objectPartsClipped++;
         if ((mesh.castShadow && sunShadowsLive.on && !cullCasters) || (mesh as THREE.SkinnedMesh).isSkinnedMesh) continue;
         if (!furnitureNdcRect(mesh, e, rect)) continue;
-        let byFlood = false;
-        if (rectMeetsUnion(rect, this.union, this.unionCount, this.margin)) {
-          // Every room the object's gate reaches (its recorded cell can lag the mesh the server moved, and a part can span more than two cells); an object with no known cell is kept.
-          const key = rootCell;
-          if (key === undefined || !this.floodMisses(Math.floor(key / 65536), key % 65536, rect, 'gate')) continue;
-          byFlood = true;
+        // Every room the object's gate reaches (its recorded cell can lag the mesh the server moved, and a part can span more than two cells); an object with no known cell is kept
+        // where the union meets it. A door's own leaf is not exempt: it normally stands in an entry cell, which a closed gate's entry-only walk keeps.
+        const cellKey = rootCell;
+        const bk = cellKey === undefined ? 0 : Math.floor(cellKey / 65536), cc = cellKey === undefined ? -1 : cellKey % 65536;
+        const va = this.verdict(A, bk, cc, rect, 'gate');
+        if (va === 0) {
+          if (W) {
+            const vw = this.verdict(W, bk, cc, rect, 'gate');
+            if (vw !== 0) {
+              if (!wallDrawnOnce(mesh)) { st.keptFirstDraw++; continue; }
+              if (vw === 2 && floodDryMode) st.floodCulled++;
+              this.tagWouldCull(mesh);
+            }
+          }
+          continue;
         }
         if (!wallDrawnOnce(mesh)) { st.keptFirstDraw++; continue; }
-        if (byFlood) st.floodCulled++;
-        if (byFlood && dry) { this.tagWouldCull(mesh); continue; }
+        if (va === 2) st.floodCulled++;
         mesh.visible = false;
         mesh.userData[CULLED_KEY] = epoch;
         this.furnitureHidden.push(mesh);
@@ -790,6 +1138,8 @@ export class DoorwayRectCull {
     st.punches = 0; st.rects = 0; st.clippedMeshes = 0; st.keptBehind = 0; st.keptOverlap = 0; st.keptFirstDraw = 0; st.culled = 0; st.unreadablePunch = false;
     st.furnitureClipped = 0; st.furnitureCulled = 0; st.objectPartsClipped = 0; st.objectPartsCulled = 0;
     st.floodCulled = 0; st.floodGates = 0; st.floodFallbackGates = 0; st.floodRooms = 0; st.floodDry = false;
+    st.doors = 0; st.doorsClosed = 0; st.doorsPaired = 0; st.doorsSeeThrough = 0; st.doorBlockedGates = 0;
+    st.queryGates = 0; st.queryHiddenGates = 0; st.queryProxyHiddenGates = 0; st.erasesHidden = 0; st.tagged = 0; st.deadGatesActual = 0; st.deadGatesWould = 0;
   }
 }
 
@@ -803,5 +1153,11 @@ export function runDoorwayRectCull(cull: DoorwayRectCull, inputs: RunDoorwayCull
   cull.floodMode = doorwayFloodMode(inputs.flood.pageSwitch, inputs.flood.debugOverride, inputs.flood.dry);
   cull.floodData = inputs.flood.cellData;
   cull.floodGeneration = inputs.flood.generation;
+  const oc = inputs.occlusion;
+  cull.doorMode = ruleMode(oc.close.pageSwitch, oc.close.debugOverride, oc.close.dry);
+  cull.queryMode = ruleMode(oc.query.pageSwitch, oc.query.debugOverride, oc.query.dry);
+  cull.proxyOn = oc.proxy;
+  cull.doorSource = oc.doors;
+  cull.queries = oc.queries;
   cull.safeFrame(doorwayCullEnabled(doorwayCullConditions(inputs)), registry, camera);
 }

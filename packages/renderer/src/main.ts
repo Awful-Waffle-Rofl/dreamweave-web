@@ -166,10 +166,12 @@ import { loadTierMeta } from './dreamweave/gfx/tierMeta.js';
 import { agentChatConsoleLine, automationChatHandled, connectScreenOrigin, guardBridgeListener, guardPairingChat, guardStartAgent, guardStartAutoPlay, pluginSurfacesAllowed } from './dreamweave/automationEntry.js';
 import { dreamweaveWorld, loadDirectoryFor } from './dreamweave/world.js';
 import { createArrivalRing } from './dreamweave/world/ArrivalRing.js';
-import { DoorwayRectCull, cullCastersOn, cullCastersToggle, doorwayCullOn, doorwayFloodDryOn, doorwayFloodOn, runDoorwayRectCull } from './dreamweave/world/doorwayRectCull.js';
+import { DoorwayRectCull, cullCastersOn, cullCastersToggle, doorCloseDryOn, doorCloseOn, doorwayCullOn, doorwayFloodDryOn, doorwayFloodOn, doorwayQueryDryOn, doorwayQueryOn, doorwayQueryProxyOn, doorwayQuerySuspendOn, runDoorwayRectCull } from './dreamweave/world/doorwayRectCull.js';
+import { DoorwayQueries, applyQuerySuspension, wireQueryResets, type QueryGL } from './dreamweave/world/doorwayQuery.js';
+import type { DoorProbe } from './dreamweave/world/doorwayDoors.js';
 import { cullHiddenCasters, sunShadowsLive } from './dreamweave/gfx/shadows/live.js';
 import { furnitureClipOn, safeSyncFurnitureClip } from './dreamweave/world/furnitureClip.js';
-import { objectClipOn, safeSyncObjectClip } from './dreamweave/world/objectClip.js';
+import { objectClipOn, objectClipRoots, safeSyncObjectClip } from './dreamweave/world/objectClip.js';
 import { wireActionRootMotion } from './dreamweave/world/actionRootMotion.js';
 import { wireRemoteCorrection } from './dreamweave/world/remoteCorrection.js';
 import { wireSpellLightTint } from './dreamweave/gfx/lights/spellLightTint.js';
@@ -1561,7 +1563,7 @@ async function main() {
   suppressPageContextMenu(document);
 
   runtimeConfig = await loadRuntimeConfig();
-  // DreamWeave fork: the edition and its feature switches, read once (dreamweave/edition.ts).
+  // DreamWeave fork: the edition, its feature switches and config.json's `doorwayCull: false` kill switch, read once (dreamweave/edition.ts).
   setEdition(runtimeConfig);
   if (isDreamWeave()) document.title = 'DreamWeave';
   // Enhanced Graphics: track retail materials for a shader-extension change, before the first one exists.
@@ -3030,10 +3032,28 @@ async function main() {
   let furnitureClipDebugOn = true; // acDebug.setFurnitureClip A/B toggle (dreamweave/world/furnitureClip.ts)
   let objectClipDebugOn = true; // acDebug.setObjectClip A/B toggle (dreamweave/world/objectClip.ts)
   let cullCastersDebugOn = true; // acDebug.setCullCasters A/B toggle (the caster rule in dreamweave/world/doorwayRectCull.ts)
-  // acDebug.setDoorwayFlood: null follows `?doorwayflood=` (off by default), a boolean overrides it; `dry` computes and tags (userData.dwWouldCull), hides nothing.
+  // acDebug.setDoorwayFlood: null follows `?doorwayflood=` (on by default in the DreamWeave edition), a boolean overrides it; `dry` computes and tags (userData.dwWouldCull), hides nothing.
   let doorwayFloodDebug: boolean | null = null;
   let doorwayFloodDry = false;
+  // Doorway occlusion (dreamweave/world/doorwayDoors.ts, doorwayQuery.ts), both on by default in the DreamWeave edition; acDebug.setDoorClose / setDoorwayQuery override the page switches, `dry` tags and hides nothing.
+  let doorCloseDebug: boolean | null = null;
+  let doorCloseDry = false;
+  let doorwayQueryDebug: boolean | null = null;
+  let doorwayQueryDry = false;
+  let doorwayQueryProxyDebug: boolean | null = null;
+  let doorwayQuerySuspendDebug: boolean | null = null;
+  let doorwayQueries: DoorwayQueries | null = null;
+  function doorwayQueriesNow(): DoorwayQueries | null {
+    if (doorwayQueries) return doorwayQueries;
+    const r = sceneManager.renderer;
+    const gl = r?.getContext() as unknown as (QueryGL & { createQuery?: unknown }) | null | undefined;
+    if (!gl || typeof gl.createQuery !== 'function') return null; // not a WebGL2 context: rule 2 stays off
+    doorwayQueries = new DoorwayQueries(gl, () => sceneManager.camera);
+    applyQuerySuspension(doorwayQueries, doorwayQuerySuspendDebug, doorwayQuerySuspendOn());
+    return doorwayQueries;
+  }
   function applyDoorwayRectCull(): void {
+    applyQuerySuspension(doorwayQueries, doorwayQuerySuspendDebug, doorwayQuerySuspendOn());
     safeSyncFurnitureClip(furnitureClipOn() && furnitureClipDebugOn, surfaceCellRegistry);
     // After serverObjectManager.updateInteriorVisibility (this frame's live object cells); none before it exists.
     const som = serverObjectManager;
@@ -3043,6 +3063,13 @@ async function main() {
       landscapeVisible: landblockObjects.landscapeVisible, indoorView: sceneManager.indoorView, renderer: sceneManager.renderer,
       cullCastersPage: cullCastersOn(), cullCastersDebug: cullCastersDebugOn,
       flood: { pageSwitch: doorwayFloodOn(), debugOverride: doorwayFloodDebug, dry: doorwayFloodDry || doorwayFloodDryOn(), cellData: (id) => envCellRenderer.getCellCollisionData(id), generation: landblockObjects.surfaceCellGeneration },
+      occlusion: {
+        close: { pageSwitch: doorCloseOn(), debugOverride: doorCloseDebug, dry: doorCloseDry || doorCloseDryOn() },
+        query: { pageSwitch: doorwayQueryOn(), debugOverride: doorwayQueryDebug, dry: doorwayQueryDry || doorwayQueryDryOn() },
+        proxy: doorwayQueryProxyDebug ?? doorwayQueryProxyOn(),
+        doors: som ? (out) => som.collectDoors(out) : null,
+        queries: (doorwayQueryDebug ?? doorwayQueryOn()) ? doorwayQueriesNow() : doorwayQueries,
+      },
     }, surfaceCellRegistry, sceneManager.camera);
   }
   /** No punch draws while the landscape is hidden: release every clip so no cell is held to an empty stencil. */
@@ -18000,7 +18027,7 @@ async function main() {
       setObjectClip: (on: boolean) => { objectClipDebugOn = !!on; applyDoorwayRectCull(); return { on: objectClipDebugOn, ...doorwayRectCull.stats }; },
       /**
        * DreamWeave perf - A/B: the doorway flood (dreamweave/world/doorwayFlood.ts): walls, furniture and object parts tested against the rectangles of the retail portal walk
-       * through their own doorway instead of the union of every punch. Off by default (`?doorwayflood=1` turns it on where URL overrides are honoured); a value overrides that
+       * through their own doorway instead of the union of every punch. On by default in the DreamWeave edition (`?doorwayflood=0` turns it off); a value overrides that
        * switch, `null` follows it again, `dry` (second argument) computes and tags what it would hide (userData.dwWouldCull) and hides nothing. No argument reports only.
        * Re-applied at once for a direct sceneManager.render().
        */
@@ -18011,6 +18038,59 @@ async function main() {
           applyDoorwayRectCull();
         }
         return { on: doorwayFloodDebug ?? doorwayFloodOn(), override: doorwayFloodDebug, dry: doorwayFloodDry || doorwayFloodDryOn(), ...doorwayRectCull.stats };
+      },
+      /** DreamWeave perf (doorway occlusion diagnostics): every visible doorway punch with its on-screen rectangle, distance and the occlusion rules' state. */
+      doorwayGateDiag: () => doorwayRectCull.gateDiag(surfaceCellRegistry, sceneManager.camera),
+      /**
+       * Debug (doorway occlusion): for each three-world point, the fraction (0..1) along the line from the camera at which the terrain height first rises above the
+       * line (a ray march every metre against terrainCollision), or -1 when the terrain never blocks it. Answers "is this doorway behind terrain".
+       */
+      terrainBlocksLine: (pts: Array<[number, number, number]>) => {
+        const c = sceneManager.camera.position;
+        return pts.map(([x, y, z]) => {
+          const len = Math.hypot(x - c.x, y - c.y, z - c.z);
+          const n = Math.max(2, Math.ceil(len));
+          for (let i = 1; i < n; i++) {
+            const f = i / n;
+            const px = c.x + (x - c.x) * f, py = c.y + (y - c.y) * f, pz = c.z + (z - c.z) * f;
+            const h = terrainCollision.getHeightAt(px, pz);
+            if (h !== null && h !== undefined && h > py + 0.25) return Math.round(f * 1000) / 1000;
+          }
+          return -1;
+        });
+      },
+      /** Debug: every door the world holds with the raw state the closed-door rule reads (setup, cell, clip and pairing information included). */
+      doorProbes: () => {
+        const out: DoorProbe[] = [];
+        serverObjectManager?.collectDoors(out);
+        return out.map((d) => ({ guid: d.guid, setupId: d.setupId, ethereal: d.ethereal, motionKnown: d.motionKnown, pending: d.pending, moving: d.moving, substate: '0x' + d.substate.toString(16), pos: [d.root.position.x, d.root.position.y, d.root.position.z], objCellId: d.root.userData.objCellId ?? null, clipped: objectClipRoots.includes(d.root), blocksGate: [...doorwayRectCull.doorTracker.blocked.values()].some((l) => l.includes(d.root)) }));
+      },
+      /**
+       * DreamWeave perf - A/B: doorway occlusion rule 1 (dreamweave/world/doorwayDoors.ts): a closed, opaque door blocks its doorway, so the walls, furniture and
+       * object parts behind it lose their rectangle (the door's own parts and the punch stay). On by default in the DreamWeave edition (`?doorclose=0` turns it off); a value overrides the page switch, `null`
+       * follows it again, `dry` tags what it would hide (userData.dwWouldCull) and hides nothing. No argument reports only. Re-applied at once.
+       */
+      setDoorClose: (on?: boolean | null, dry?: boolean) => {
+        if (on !== undefined) { doorCloseDebug = on === null ? null : !!on; doorCloseDry = !!dry; applyDoorwayRectCull(); }
+        return { on: doorCloseDebug ?? doorCloseOn(), override: doorCloseDebug, dry: doorCloseDry || doorCloseDryOn(), ...doorwayRectCull.stats, doorTracker: { ...doorwayRectCull.doorTracker.stats } };
+      },
+      /**
+       * DreamWeave perf - A/B: doorway occlusion rule 2 (dreamweave/world/doorwayQuery.ts): a doorway whose mark draw reads zero samples twice in a row opens nothing.
+       * On by default in the DreamWeave edition (`?doorwayquery=0` turns it off); `proxy` (third argument, or `?doorwayqueryproxy=1`) adds a late proxy draw per doorway. Overrides, `null` and `dry` as setDoorClose.
+       */
+      /** Suspend (true) or resume (false) the doorway queries; null follows `?doorwayquerysuspend=`. Answers whether they are suspended now. */
+      setDoorwayQuerySuspend: (on?: boolean | null) => {
+        if (on !== undefined) { doorwayQuerySuspendDebug = on === null ? null : !!on; applyQuerySuspension(doorwayQueries, doorwayQuerySuspendDebug, doorwayQuerySuspendOn()); }
+        return { suspended: doorwayQueries?.suspended ?? false, override: doorwayQuerySuspendDebug, page: doorwayQuerySuspendOn() };
+      },
+      setDoorwayQuery: (on?: boolean | null, dry?: boolean, proxy?: boolean | null) => {
+        if (on !== undefined) {
+          doorwayQueryDebug = on === null ? null : !!on;
+          doorwayQueryDry = !!dry;
+          if (proxy !== undefined) doorwayQueryProxyDebug = proxy;
+          applyDoorwayRectCull();
+        }
+        return { on: doorwayQueryDebug ?? doorwayQueryOn(), override: doorwayQueryDebug, dry: doorwayQueryDry || doorwayQueryDryOn(), proxy: doorwayQueryProxyDebug ?? doorwayQueryProxyOn(), ...doorwayRectCull.stats, queries: doorwayQueries ? { ...doorwayQueries.stats } : null };
       },
       /** DreamWeave perf - A/B: cull clipped furniture and object parts that cast a sun shadow, the shadow pass drawing them from its list (default on; `?cullcasters=0` is the page switch); re-applied at once. */
       setCullCasters: (on?: boolean) => {
@@ -23540,6 +23620,8 @@ async function main() {
     const gfxSoftware = () => dwSoftwareGpu;
     const gfx = createGfxSettings({ isSoftware: gfxSoftware });
     gfxForReport = gfx;
+    // A preset change re-keys the render path (targets, MSAA, effects): every doorway answer is about the old one (doorwayQuery.ts, F8).
+    wireQueryResets((fn) => gfx.subscribe(fn), () => doorwayQueries);
     (gameUI as { setGfxController?: (c: typeof gfx, s: () => boolean) => void }).setGfxController?.(gfx, gfxSoftware);
     // The horizon ring reads landblocks without loading them, coloured by each terrain type's base texture.
     const horizonLand = createLandHeights({

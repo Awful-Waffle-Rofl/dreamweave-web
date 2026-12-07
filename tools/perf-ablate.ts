@@ -30,7 +30,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { ABLATIONS, ABLATION_NAMES, ablationByName, type Ablation } from './lib/ablations.ts';
+import { ABLATIONS, ABLATION_NAMES, ablationBaseParams, ablationByName, type Ablation } from './lib/ablations.ts';
 import {
   ABLATE_SCHEMA, PRIMARY_METRIC, ScheduleError, analyze, assertFloorSupport, buildSchedule, runSchedule,
   type AblateAnalysis, type AblationRow,
@@ -176,6 +176,7 @@ export function parseArgs(argv: string[], now: () => Date = () => new Date()): A
   if (ablate.length === 0) throw new Error('--ablate named no ablation');
   if (new Set(ablate).size !== ablate.length) throw new Error('--ablate names an ablation twice');
   for (const n of ablate) ablationByName(n); // throws for an unknown name
+  ablationBaseParams(ablate); // throws when two rows need different page switches (their base arms cannot share a page)
   const slices = int('slices', DEFAULT_SLICES, MIN_SESSIONS_PER_ARM);
   assertFloorSupport(slices, ablate.length);
   const label = typeof flags.get('label') === 'string' ? (flags.get('label') as string) : `ablate-${scenario}-${now().toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z')}`;
@@ -367,13 +368,18 @@ export function formatSummary(r: AblateResult): string[] {
  * The URL one perf-ablate session loads: the perf account's login URL (page origin = AC_BASE, so `perf-ab --screen` points the child at its own static server by
  * setting AC_BASE for it), `diag=1`, `debug=1` and the scenario's pins, then the user's `--param`s. `debug=1` is what a production-shaped build (the static
  * server's) needs to install `window.__ac` / `window.acDebug` (the same reason as perf-ab-session's sessionGameUrl); the Vite dev server always has them, so it
- * changes nothing there. It sits before the user's params so one can still rewrite the URL text (the page's gate is key presence, so `debug=0` does not turn
+ * changes nothing there. A doorway row's `baseParams` (its rule explicitly off) follow the pins and precede the user's. It sits before the user's params so one can still rewrite the URL text (the page's gate is key presence, so `debug=0` does not turn
  * the globals off).
  */
 export async function ablateGameUrl(pins: Pick<PerfScenario, 'pins'>['pins'], env: NodeJS.ProcessEnv = process.env, argv: string[] = process.argv.slice(2)): Promise<string> {
   const { gameUrl, paramArgs, withToolDiagnostics } = await import('./lib/game-session.ts');
   const base = gameUrl({ role: 'perf', cb: 'perf-ablate', params: [], env });
-  const params = withToolDiagnostics(base, [['debug', '1'], ['degmul', String(pins.degmul)], ['renderAdapt', String(pins.renderAdapt)], ...paramArgs(argv)]);
+  const user = paramArgs(argv);
+  // The base arm of a doorway row must LACK its rule (the rules are on by default): each named ablation's baseParams, before the caller's own params (a repeated key: the last value wins, gameUrl's withParams).
+  const ai = argv.indexOf('--ablate');
+  const names = ai >= 0 && argv[ai + 1] !== undefined ? argv[ai + 1].split(',').map((x) => x.trim()).filter(Boolean) : [];
+  const fromAblations = ablationBaseParams(names);
+  const params = withToolDiagnostics(base, [['debug', '1'], ['degmul', String(pins.degmul)], ['renderAdapt', String(pins.renderAdapt)], ...fromAblations, ...user]);
   return gameUrl({ role: 'perf', cb: 'perf-ablate', params, env });
 }
 

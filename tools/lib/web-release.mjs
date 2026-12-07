@@ -81,6 +81,8 @@ export function buildConfig(env) {
       ...(worldMapUrl(env.worldMapUrl) ? { worldMapUrl: worldMapUrl(env.worldMapUrl) } : {}),
       // The FPS meter starts shown only where the env file says `"showFramerate": true` (the stage env).
       ...(env.showFramerate === true ? { showFramerate: true } : {}),
+      // The doorway cull's deployment kill switch: the key exists only when the env file says `"doorwayCull": false` (RuntimeConfig.ts doorwayCull).
+      ...(env.doorwayCull === false ? { doorwayCull: false } : {}),
     };
   }
   return {
