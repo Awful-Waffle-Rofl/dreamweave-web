@@ -95,7 +95,7 @@ export const FLAG = { stencilW: 1, transparent: 2, alphaTest: 4, elig: 8, tagged
  * Page-side source: no imports, no TypeScript, no backticks, no `${`.
  */
 export const SWEEP_PAGE_SRC = String.raw`async function sweepInstall(renderer, worldScene, nextFrame, subsystemSrc, reasonSrc, options, deps) {
-  const o = Object.assign({ naive: true, shadowFrames: 4, pixel: true, tolN: 16, tolD: 10, tolN2: 4, tolD2: 32, tolN3: 64, bisectBudget: 32, posTries: 5, why: true }, options || {});
+  const o = Object.assign({ naive: true, shadowFrames: 4, pixel: true, tolN: 16, tolD: 10, tolN2: 4, tolD2: 32, tolN3: 64, bisectBudget: 32, posTries: 12, darkLuma: 12, why: true }, options || {});
   const subsystemOf = (new Function('return (' + subsystemSrc + ')'))();
   const reasonOf = (new Function('return (' + reasonSrc + ')'))();
   const gl = renderer.getContext();
@@ -884,6 +884,20 @@ export const SWEEP_PAGE_SRC = String.raw`async function sweepInstall(renderer, w
       }
       if (det.n > 0) { out.detail = { max: det.max, at: det.at }; try { out.detail.who = det.at.slice(0, 3).map((q) => whoCovers(q[0], q[1])); } catch (e) { dnotes.push('who failed: ' + String(e && e.message || e).slice(0, 100)); } if (det.n > o.tolN || det.max > o.tolD) addCrop('deterministic', bufA, bufB, det.at[0][0], det.at[0][1]); }
       if (posList.length) {
+        // a mesh that sits on a nearly black patch of the frame (a dark interior over a black clear) changes nothing when hidden whatever the pipeline does, so those are tried LAST:
+        // the mean luminance of a patch of the baseline frame around the object's projected centre decides (the rest keep the largest-on-screen-first order)
+        const lumaAt = (cand) => {
+          const pp = projectPx(cand.ob);
+          if (!pp) return 255;
+          const half = Math.max(2, Math.min(16, Math.round(cand.rad / 2)));
+          const x0 = Math.max(0, Math.round(pp.x) - half), x1 = Math.min(w - 1, Math.round(pp.x) + half), y0 = Math.max(0, Math.round(pp.y) - half), y1 = Math.min(h - 1, Math.round(pp.y) + half);
+          const step = Math.max(1, half >> 2);
+          let sum = 0, cnt = 0;
+          for (let yy = y0; yy <= y1; yy += step) for (let xx = x0; xx <= x1; xx += step) { const i = (yy * w + xx) * 4; sum += 0.2126 * bufA[i] + 0.7152 * bufA[i + 1] + 0.0722 * bufA[i + 2]; cnt++; }
+          return cnt ? sum / cnt : 255;
+        };
+        for (const c of posList) c.dark = lumaAt(c) < o.darkLuma;
+        posList.sort((a, b) => (a.dark ? 1 : 0) - (b.dark ? 1 : 0) || b.rad - a.rad);
         let best = null;
         const tried = [];
         for (const cand of posList.slice(0, o.posTries)) {

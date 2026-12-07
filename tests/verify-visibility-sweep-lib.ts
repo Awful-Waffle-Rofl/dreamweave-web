@@ -483,6 +483,56 @@ describe('follow-up R1 to R5 (re-review of 6cd19bf9)', () => {
     expect((await run(mutant)).positive!.name, 'mutant: the first candidate (noise-sized change) is accepted').toBe('server_a');
   });
 
+  /** A big mesh on the dark left half of the frame and a smaller one on the bright right half; hiding either changes 100 px. */
+  async function darkFirstScene(src: string, opts: Record<string, unknown> = {}): Promise<PixelControls> {
+    const rig = createDepthModelRig();
+    const dark = rig.mesh('server_dark_big', { depth: 0.1 }, 1); dark.position.set(-1.5, 0, 0); dark.scale.set(3, 3, 3); dark.updateMatrixWorld();
+    const lit = rig.mesh('server_lit_small', { depth: 0.2, px: 'tr' }, 2); lit.position.set(1.5, 0, 0); lit.updateMatrixWorld();
+    (rig.renderer as unknown as { readRenderTargetPixels: (...x: unknown[]) => void }).readRenderTargetPixels = (_rt: unknown, _x: unknown, _y: unknown, w: unknown, h: unknown, out: unknown) => {
+      const o = out as Uint8Array, W = w as number, H = h as number; o.fill(0);
+      for (let yy = 0; yy < H; yy++) for (let xx = Math.floor(W / 2); xx < W; xx++) { const i = (yy * W + xx) * 4; o[i] = 200; o[i + 1] = 200; o[i + 2] = 200; }
+      if (!dark.visible) for (let i = 0; i < 100; i++) o[i * 4] = 9;
+      if (!lit.visible) for (let i = 0; i < 100; i++) o[(W * H - 1 - i) * 4] = 9;
+    };
+    const api = await setup(rig, { pixel: true, ...opts }, src);
+    const px = (await api.capture()).round.pixel!;
+    api.dispose();
+    return px;
+  }
+  it('positive candidates on a nearly black patch of the frame are tried LAST, the rest largest first; 12 candidates are tried by default', async () => {
+    const px = await darkFirstScene(SWEEP_PAGE_SRC);
+    expect(px.positive!.tried!.map((x) => x.name), 'the lit one first although the dark one is bigger').toEqual(['server_lit_small']);
+    expect(px.positive!.name).toBe('server_lit_small');
+    // with both forced to be tried (the lit one changes nothing), the dark one follows
+    const mutant = mut(SWEEP_PAGE_SRC, "posList.sort((a, b) => (a.dark ? 1 : 0) - (b.dark ? 1 : 0) || b.rad - a.rad);", "posList.sort((a, b) => b.rad - a.rad);");
+    expect((await darkFirstScene(mutant)).positive!.tried![0].name, 'mutant: biggest first, the dark one').toBe('server_dark_big');
+    // the default is 12 tries (pinned in the page source), and every try counts: four hopeless-to-working candidates in four regions, the smallest is the one that works
+    expect(SWEEP_PAGE_SRC).toContain('posTries: 12,');
+    const run = async (src: string) => {
+      const rig = createDepthModelRig();
+      const ms: THREE.Mesh[] = [];
+      ['c', 'tr', 'br', 'bl'].forEach((r, k) => { const m = rig.mesh('server_c' + k, { depth: 0.1, px: r }, k); m.scale.set(3 - k * 0.5, 3 - k * 0.5, 3 - k * 0.5); m.updateMatrixWorld(); ms.push(m); });
+      (rig.renderer as unknown as { readRenderTargetPixels: (...x: unknown[]) => void }).readRenderTargetPixels = (_rt: unknown, _x: unknown, _y: unknown, w: unknown, h: unknown, out: unknown) => {
+        const o = out as Uint8Array; o.fill(200);
+        if (!ms[3].visible) for (let i = 0; i < 100; i++) o[i * 4] = 9;
+      };
+      const api = await setup(rig, { pixel: true }, src);
+      const p = (await api.capture()).round.pixel!;
+      api.dispose();
+      return p;
+    };
+    const ok = await run(SWEEP_PAGE_SRC);
+    expect(ok.positive!.name, 'the fourth candidate is reached').toBe('server_c3');
+    expect(judgePixel(ok, TINY)).toEqual([]);
+    const few = await run(mut(SWEEP_PAGE_SRC, "posTries: 12,", "posTries: 3,"));
+    expect(judgePixel(few, TINY).join(' '), 'with 3 tries it is not').toContain('hiding a visible object');
+  });
+  it('the pass rule is unchanged: a candidate must still change more than 16 px by more than 1/255, whichever is tried first', async () => {
+    const weak = (diff: number, max: number): PixelControls => ({ deterministic: 0, deterministicMax: 0, positive: { name: 'x', diff, max, draws: 0 }, negative: { name: 'z', diff: 0, draws: 0, max: 0 }, notes: [] });
+    expect(judgePixel(weak(16, 255)).join(' ')).toContain('hiding a visible object');
+    expect(judgePixel(weak(17, 1)).join(' ')).toContain('at most 1/255');
+    expect(judgePixel(weak(17, 2))).toEqual([]);
+  });
   it('R2: a draw the naive stage sampled but the replay reads empty is counted VISIBLE with why 5, in no waste total, and tallied; the mutant leaves it in noRaster', async () => {
     const run = async (src: string) => {
       const rig = createDepthModelRig();
