@@ -13816,6 +13816,8 @@ async function main() {
           // CORE.17.k.b.b.c.c.a.a.c.a.a.a.a.a.a — the VendorProfile fields
           // VendorSellUI::DragItemAcceptable's InqAcceptability reads.
           { itemTypes: parsed.merchandiseItemTypes ?? 0, minValue: parsed.merchandiseMinValue ?? 0, maxValue: parsed.merchandiseMaxValue ?? 0, dealsMagic: !!parsed.dealMagicalItems },
+          // The vendor object's wcid: the mule vendor (quickMoveRepeat.ts MULE_VENDOR_WCID) lets a stacked ware be quick-bought repeatedly.
+          vendorObj?.weenieClassId,
         );
         if (hasAltCurrency) {
           console.log(`[AC] Vendor trades in alt currency: ${parsed.altCurrencyName} (player holds ${parsed.altCurrencyAmount})`);
