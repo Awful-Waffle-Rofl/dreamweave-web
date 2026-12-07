@@ -18,7 +18,7 @@ function round(rows: SweepRow[], extra: Partial<SweepRound> = {}): SweepRound {
   const codes = new Array(9).fill(0) as number[];
   for (const r of rows) codes[r[2]]++;
   return {
-    rows, codes, controls: {}, pixel: null, fidelity: { real: rows.length, seq: rows.length, mismatch: 0 }, ms: 10, cpu: { meshes: rows.length, outsideNotSubmitted: 0 }, size: [100, 100], unresolved: 0, ...extra,
+    rows, codes, controls: {}, pixel: null, fidelity: { real: rows.length, seq: rows.length, mismatch: 0 }, ms: 10, cpu: { meshes: rows.length, outsideNotSubmitted: 0 }, size: [100, 100], unresolved: 0, suspects: 0, samples: 4, ...extra,
   };
 }
 const pose = (index: number, rows: SweepRow[], extra: Partial<PoseRecord> = {}): PoseRecord => ({
@@ -66,21 +66,23 @@ describe('aggregateSweep', () => {
   it('per object visibility: poses in which the object was visible over the poses it was submitted in', () => {
     const by = (n: string) => a.objects.find((o) => o.key.includes(`|${n}|`))!;
     expect([by('A').submitted, by('A').visible, by('A').freq]).toEqual([3, 3, 1]);
-    expect([by('B').submitted, by('B').visible]).toEqual([3, 1]);
-    expect(by('B').freq).toBeCloseTo(1 / 3);
-    expect(by('B').zeroByCode[REASON.objects]).toBe(2);
+    expect([by('B').submitted, by('B').visible]).toEqual([2, 1]);
+    expect(by('B').freq).toBeCloseTo(1 / 2);
+    // pose 1's zero draw of B is doorway-tagged: the rule's own target, out of the rankings and counted apart
+    expect(by('B').zeroByCode[REASON.objects]).toBe(1);
+    expect(by('B').taggedZero).toBe(1);
     // infrastructure is neither submitted nor visible
     expect(by('E').submitted).toBe(0);
     expect(a.neverVisible).toEqual([]);
     expect(a.topObjects.objects[0].key).toContain('|B|');
-    expect(a.topObjects.objects[0].poses).toBe(2);
+    expect(a.topObjects.objects[0].poses).toBe(1);
     expect(a.topObjects.terrain[0].key).toContain('|C|');
   });
   it('setups: mean draws per pose over ALL trusted poses, keyed by subsystem, kind and material', () => {
     const s = a.topSetups.objects[0];
     expect(s.key).toBe('server|S|MeshBasicMaterial');
-    expect(s.meanPerPose).toBeCloseTo(2 / 3);
-    expect(s.poses).toBe(2);
+    expect(s.meanPerPose).toBeCloseTo(1 / 3);
+    expect(s.poses).toBe(1);
   });
   it('an object zero in every pose it was submitted lands in neverVisible', () => {
     const t2 = table(['Z']);
@@ -111,6 +113,22 @@ describe('aggregateSweep', () => {
     expect(g.controls.posesFailed).toBe(1);
     expect(Object.keys(g.controls.problems).filter((k) => k.startsWith('vc_control_offscreen'))).toEqual(['vc_control_offscreen stage n: wanted 0 got 1', 'vc_control_offscreen stage f: wanted 0 got 1', 'vc_control_offscreen stage c: wanted 0 got 1']);
     expect(g.pixel).toEqual({ posesRun: 1, positiveOk: 1, negativeOk: 0, deterministicOk: 1, falseZeros: 1 });
+  });
+  it('doorway-tagged zero draws are counted apart and stay out of every ranking (F9)', () => {
+    const t2 = table(['A', 'B']);
+    const g = aggregateSweep([pose(0, [R(0, 0, 1), R(1, REASON.objects, 0, FLAG.tagged)]), pose(1, [R(0, 0, 1), R(1, REASON.objects, 0, FLAG.tagged)])], t2);
+    expect(g.wastedMean).toBe(1);
+    expect(g.wastedUntaggedMean).toBe(0);
+    const obs = g.buckets.find((b) => b.name === 'objects')!;
+    expect([obs.mean, obs.taggedMean, obs.untaggedMean]).toEqual([1, 1, 0]);
+    expect(g.topObjects.objects).toEqual([]);
+    expect(g.topSetups.objects).toEqual([]);
+    expect(g.neverVisible).toEqual([]);
+    expect(g.objects.find((o) => o.key.includes('|B|'))!.taggedZero).toBe(2);
+  });
+  it('precision suspects are averaged over trusted poses', () => {
+    const g = aggregateSweep([pose(0, [R(0, 0, 1)], { rounds: [round([R(0, 0, 1)], { suspects: 3 })] }), pose(1, [R(0, 0, 1)])], table(['A']));
+    expect(g.precision).toEqual({ suspectMean: 1.5, posesWithSuspects: 1 });
   });
   it('percentile interpolates linearly and is NaN on nothing', () => {
     expect(percentile([1, 2, 3, 4], 50)).toBe(2.5);

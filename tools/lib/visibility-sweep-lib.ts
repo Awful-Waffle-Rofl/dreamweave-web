@@ -24,6 +24,12 @@
  * samples in the final stage is visible. Draws that are infrastructure (control meshes, portal punch, stencil writers, pure markers) and draws
  * three issued no call for are counted apart and never as waste.
  *
+ * Two phases per pose. Phase 1 runs inside the game's own main render() and only ISSUES queries (the seven stages above, a LEQUAL + polygon-offset cross-check
+ * of every EQUAL query, and a stage of their own for the two pre-pass controls); phase 2 polls QUERY_RESULT_AVAILABLE on later frames and reads a result only once it
+ * is available, so a result is never read in the task that issued it and an unanswered query stays -1, never 0. The scene background is taken off for each stage (a Color
+ * background makes three clear depth and stencil inside render()). The replay target copies the game's scene target (MSAA samples, colour type). The pixel controls
+ * (determinism, hide a visible mesh, hide the WHOLE zero set) run in a second window, a later main render of the same capture.
+ *
  * What it does NOT say: a draw WITH samples is not proof it changes a colour (a transparent draw may add nothing visible); alphaTest and transparent
  * draws never occlude in the pre-pass (so a tree cutout hiding a wall is not credited, which can only UNDER-count zeros); pooled and batched
  * meshes are one draw, so a zero says the whole pool is hidden. Counts, never costs.
@@ -77,7 +83,7 @@ export const REASON_SRC = String.raw`function reasonOf(i) {
 // Page side
 
 /** Draw-row flag bits (SweepRow[3]). */
-export const FLAG = { stencilW: 1, transparent: 2, alphaTest: 4, elig: 8, tagged: 16, casterKept: 32, inconsistent: 64, control: 128 } as const;
+export const FLAG = { stencilW: 1, transparent: 2, alphaTest: 4, elig: 8, tagged: 16, casterKept: 32, inconsistent: 64, control: 128, precision: 256 } as const;
 
 /**
  * `async function sweepInstall(renderer, worldScene, nextFrame, subsystemSrc, reasonSrc, options, deps)` -> the session API:
@@ -95,9 +101,11 @@ export const SWEEP_PAGE_SRC = String.raw`async function sweepInstall(renderer, w
   if (!gl || typeof gl.createQuery !== 'function' || typeof gl.beginQuery !== 'function') throw new Error('NO_QUERIES: the renderer has no WebGL2 query support');
   const ANY = gl.ANY_SAMPLES_PASSED;
   const RESULT = gl.QUERY_RESULT;
+  const AVAILABLE = gl.QUERY_RESULT_AVAILABLE;
   const EQUAL = 4, LEQUAL = 3, STENCIL_KEEP = 7680;
   const TERRAIN = { 'terrain-base': 1, 'terrain-overlay': 1 };
   const BUILDING = { buildings: 1, 'env-cell': 1, dungeon: 1 };
+  const ANIMATED = { water: 1, particles: 1, 'nav-lines': 1, nametags: 1 };
   const NOT_VISUAL = { 'terrain-base': 1, 'terrain-overlay': 1, sky: 1, horizon: 1, water: 1, particles: 1, nametags: 1, 'nav-lines': 1, 'portal-punch': 1, control: 1 };
   const objIndex = new Map();
   const objects = [];
@@ -113,7 +121,7 @@ export const SWEEP_PAGE_SRC = String.raw`async function sweepInstall(renderer, w
   const orig = renderer.renderBufferDirect;
   const ownRender = Object.prototype.hasOwnProperty.call(renderer, 'render');
   const origRender = renderer.render;
-  const S = { mode: 'off', armed: false, mainRenders: 0, window: false, inExtras: false, rounds: [], seq: [], idx: 0, mismatch: 0, shadow: new Map(), shadowDraws: 0, realMain: 0, hide: null, hideDraws: 0, rt: null, pending: [], errors: [], done: false, disposed: false, poseSeq: 0 };
+  const S = { mode: 'off', armed: false, mainRenders: 0, mainThisFrame: 0, perFrame: [], window: false, inExtras: false, job: null, pixelJob: null, ppMap: new Map(), indoor: false, seq: [], idx: 0, mismatch: 0, shadow: new Map(), shadowDraws: 0, realMain: 0, hide: null, hideDraws: 0, rt: null, pending: [], errors: [], done: false, disposed: false, poseSeq: 0 };
   const err = (e) => { S.errors.push(String(e && e.message ? e.message : e).slice(0, 200)); };
   const r1 = (v) => Math.round(v * 10) / 10;
   const nameChain = (n0) => { const out = []; for (let n = n0; n && out.length < 4; n = n.parent) if (n.name) out.push(String(n.name).slice(0, 80)); return out; };
@@ -233,6 +241,13 @@ export const SWEEP_PAGE_SRC = String.raw`async function sweepInstall(renderer, w
     // the back-face pair: one quad each way, FrontSide, depth test off. Exactly one of them rasterises, whichever way the scene root's handedness falls.
     make('vc_control_face_a', at(-1 + hx, -1 + hy, false, '0.0'), (m) => { m.side = 0; });
     make('vc_control_face_b', at(-1 + hx, -1 + hy, true, '0.0'), (m) => { m.side = 0; });
+    // MSAA parity (recorded, never judged: the sample pattern is the driver's): a sliver 0.15 px wide whose centre sits 0.375 px right of a pixel centre, so it covers the
+    // standard 4x pattern's right sample of that pixel and no pixel centre. It reads 1 on a 4x target and 0 on a 1x one.
+    const pxw = 2 / Math.max(1, gl.drawingBufferWidth);
+    const pxh = 2 / Math.max(1, gl.drawingBufferHeight);
+    const col = 2;
+    const tcx = -1 + (col + 0.5) * pxw + 0.375 * pxw;
+    make('vc_control_thin', 'gl_Position = vec4(vec2(' + tcx.toFixed(8) + ', ' + (1 - 3 * pxh).toFixed(8) + ') + vec2(position.x * ' + (0.075 * pxw).toFixed(9) + ', position.y * ' + (2 * pxh).toFixed(8) + '), 0.0, 1.0);');
   };
   const removeControls = () => {
     for (const m of controls) { worldScene.remove(m); if (m.geometry) m.geometry.dispose(); if (m.material) m.material.dispose(); }
@@ -240,22 +255,23 @@ export const SWEEP_PAGE_SRC = String.raw`async function sweepInstall(renderer, w
   };
 
   // ---- drawing helpers
-  const run = (m, color, depthW, depthF, depthT, camera, scene, geometry, ob, group) => {
-    const c0 = m.colorWrite, w0 = m.depthWrite, f0 = m.depthFunc, t0 = m.depthTest;
+  const run = (m, color, depthW, depthF, depthT, camera, scene, geometry, ob, group, po) => {
+    const c0 = m.colorWrite, w0 = m.depthWrite, f0 = m.depthFunc, t0 = m.depthTest, po0 = m.polygonOffset, pf0 = m.polygonOffsetFactor, pu0 = m.polygonOffsetUnits;
     m.colorWrite = color; m.depthWrite = depthW;
     if (depthF !== undefined) m.depthFunc = depthF;
     if (depthT !== undefined) m.depthTest = depthT;
+    if (po) { m.polygonOffset = true; m.polygonOffsetFactor = -1; m.polygonOffsetUnits = -1; }
     try { orig.call(renderer, camera, scene, geometry, m, ob, group); }
-    finally { m.colorWrite = c0; m.depthWrite = w0; m.depthFunc = f0; m.depthTest = t0; }
+    finally { m.colorWrite = c0; m.depthWrite = w0; m.depthFunc = f0; m.depthTest = t0; m.polygonOffset = po0; m.polygonOffsetFactor = pf0; m.polygonOffsetUnits = pu0; }
   };
-  const queried = (d, field, depthW, depthF, depthT, camera, scene, geometry, group) => {
+  const queried = (d, field, depthW, depthF, depthT, camera, scene, geometry, group, po) => {
     let q = null;
     let began = false;
     const calls0 = renderer.info.render.calls;
     try {
       q = freeQ.pop() || gl.createQuery(); allQ.add(q);
       gl.beginQuery(ANY, q); began = true;
-      run(d.material, false, depthW, depthF, depthT, camera, scene, geometry, d.object, group);
+      run(d.material, false, depthW, depthF, depthT, camera, scene, geometry, d.object, group, po);
     } catch (e) { err(e); }
     finally { if (began) { try { gl.endQuery(ANY); } catch (e2) { err(e2); } } }
     if (q && began) S.pending.push({ q: q, d: d, field: field, issued: renderer.info.render.calls > calls0 });
@@ -267,14 +283,23 @@ export const SWEEP_PAGE_SRC = String.raw`async function sweepInstall(renderer, w
     const sub = subs[objects[oi].s];
     const sw = stencilWriter(m);
     const control = !!(ob.userData && ob.userData.vcControl);
+    const pp = control && /^vc_control_pp_/.test(ob.name);
     const elig = !m.transparent && !(m.alphaTest > 0) && !m.alphaToCoverage && m.depthWrite !== false && m.depthTest !== false && !sw && !(m.transmission > 0);
     const cls = TERRAIN[sub] ? 'T' : BUILDING[sub] ? 'B' : 'O';
     const infra = control || sw || sub === 'portal-punch' || (m.colorWrite === false && m.depthWrite === false);
-    return { object: ob, material: m, gs: group ? group.start : -1, o: oi, m: mi, sub: sub, cls: cls, elig: elig, sw: sw, infra: infra, control: control, name: control ? ob.name : '', tag: wouldCull(ob), n: -2, f: -2, c: -2, t: -2, b: -2, issued: true, code: 0 };
+    return { object: ob, material: m, gs: group ? group.start : -1, o: oi, m: mi, sub: sub, cls: cls, elig: elig, sw: sw, infra: infra, control: control, pp: pp, name: control ? ob.name : '', tag: wouldCull(ob), n: -2, f: -2, c: -2, t: -2, b: -2, fb: -2, precision: false, issued: true, code: 0 };
   };
 
   const extraDraw = (mode, camera, scene, geometry, m, ob, group) => {
     if (mode === 'IMG') { if (ob === S.hide) S.hideDraws++; return orig.call(renderer, camera, scene, geometry, m, ob, group); }
+    // The two pre-pass controls get a stage of their own, so their depth never shares a buffer with the real draws (a 4x4 px corner would otherwise hide a real draw's only pixels).
+    if (mode === 'PPP' || mode === 'PPQ') {
+      const dp = S.ppMap.get(ob);
+      if (!dp || dp.material !== m) return undefined;
+      if (mode === 'PPP') run(m, false, true, undefined, undefined, camera, scene, geometry, ob, group);
+      else { queried(dp, 'f', false, EQUAL, undefined, camera, scene, geometry, group); queried(dp, 'c', false, undefined, false, camera, scene, geometry, group); }
+      return undefined;
+    }
     let d;
     if (mode === 'N') { d = describe(ob, m, group); S.seq.push(d); }
     else {
@@ -285,21 +310,27 @@ export const SWEEP_PAGE_SRC = String.raw`async function sweepInstall(renderer, w
       if (o.naive) queried(d, 'n', m.depthWrite, undefined, undefined, camera, scene, geometry, group);
       else run(m, false, m.depthWrite, undefined, undefined, camera, scene, geometry, ob, group);
     } else if (mode === 'FP') {
+      if (d.pp) return undefined;
       if (d.elig) run(m, false, true, undefined, undefined, camera, scene, geometry, ob, group);
       else if (d.sw) run(m, false, m.depthWrite, undefined, undefined, camera, scene, geometry, ob, group);
     } else if (mode === 'FQ') {
-      if (d.sw) run(m, false, false, LEQUAL, undefined, camera, scene, geometry, ob, group);
+      if (d.pp) return undefined;
+      // a stencil writer is replayed with its OWN depth state (depthWrite off so the final depth stays final), so the clip the frame had is rebuilt the way the frame built it
+      if (d.sw) run(m, false, false, undefined, undefined, camera, scene, geometry, ob, group);
       else {
         queried(d, 'f', false, d.elig ? EQUAL : undefined, undefined, camera, scene, geometry, group);
         queried(d, 'c', false, undefined, false, camera, scene, geometry, group);
       }
+    } else if (mode === 'FB') {
+      // the precision cross-check: an opaque depth-writer again, LEQUAL with a small pull toward the camera; a draw that reads 0 under EQUAL and samples here is a depth mismatch, not an occluded draw
+      if (d.elig && !d.control) queried(d, 'fb', false, LEQUAL, undefined, camera, scene, geometry, group, true);
     } else if (mode === 'TP' || mode === 'BP') {
       const inSet = d.cls === 'T' || (mode === 'BP' && d.cls === 'B');
       if (d.sw) run(m, false, m.depthWrite, undefined, undefined, camera, scene, geometry, ob, group);
-      else if (inSet && d.elig) run(m, false, true, undefined, undefined, camera, scene, geometry, ob, group);
+      else if (inSet && d.elig && !d.pp) run(m, false, true, undefined, undefined, camera, scene, geometry, ob, group);
     } else if (mode === 'TQ' || mode === 'BQ') {
       const inSet = d.cls === 'T' || (mode === 'BQ' && d.cls === 'B');
-      if (d.sw) run(m, false, false, LEQUAL, undefined, camera, scene, geometry, ob, group);
+      if (d.sw) run(m, false, false, undefined, undefined, camera, scene, geometry, ob, group);
       else if (!inSet && !d.infra) queried(d, mode === 'TQ' ? 't' : 'b', false, d.elig ? LEQUAL : undefined, undefined, camera, scene, geometry, group);
     }
     return undefined;
@@ -313,7 +344,7 @@ export const SWEEP_PAGE_SRC = String.raw`async function sweepInstall(renderer, w
           if (scene === null) {
             const oi = objIdOf(ob);
             S.shadow.set(oi, (S.shadow.get(oi) || 0) + 1); S.shadowDraws++;
-          } else if (scene === worldScene) S.realMain++;
+          } else if (scene === worldScene && isMainTarget(renderer.getRenderTarget())) S.realMain++;
         } catch (e) { err(e); }
       }
       return orig.call(this, camera, scene, geometry, material, ob, group);
@@ -322,39 +353,70 @@ export const SWEEP_PAGE_SRC = String.raw`async function sweepInstall(renderer, w
     return extraDraw(mode, camera, scene, geometry, material, ob, group);
   };
 
-  // ---- one round: the staged census of one main render
+  // ---- one round: the staged census of one main render, in two phases.
+  // Phase 1 runs inside the world's main render() call (every game state of that frame in place): the stages ISSUE their queries and read nothing.
+  // Phase 2 runs on later frames: it polls QUERY_RESULT_AVAILABLE and reads QUERY_RESULT only for queries that report available, so a result is never read in the task
+  // that issued it, and a query that never answers stays -1 (an unanswered draw makes the pose untrusted) instead of reading as 0.
   const ensureRT = (w, h, target0) => {
-    if (S.rt && S.rt.width === w && S.rt.height === h) return;
+    const samples = target0 && typeof target0.samples === 'number' ? target0.samples : (deps && typeof deps.samples === 'number' ? deps.samples : 4);
+    if (S.rt && S.rt.width === w && S.rt.height === h && S.rt.samples === samples) return;
     if (S.rt) S.rt.dispose();
     const RT = (deps && deps.RenderTarget) || (target0 && target0.constructor);
     if (!RT) throw new Error('NO_RT_CLASS: the main render goes to the canvas and no WebGLRenderTarget class was given (is the gfx pipeline off?)');
-    S.rt = new RT(w, h, { depthBuffer: true, stencilBuffer: true, samples: 0 });
+    // The game's own scene target: MSAA samples and colour format. The resolve flags stay at three's defaults on purpose: with resolveDepthBuffer false three allocates its own depth
+    // and may invalidate it after every render, and these stages carry the pre-pass depth from one render() call to the next.
+    const opt = { depthBuffer: true, stencilBuffer: true, samples: samples };
+    if (target0 && target0.texture) { opt.type = target0.texture.type; opt.format = target0.texture.format; }
+    S.rt = new RT(w, h, opt);
   };
+  const FRESH = { N: 1, FP: 1, TP: 1, BP: 1, PPP: 1 };
+  const STENCIL_ONLY = { FQ: 1, TQ: 1, BQ: 1, PPQ: 1 };
+  /** One render of scene into the sweep target. The scene background is taken off for the stage: a Color background makes three clear colour, depth and stencil inside render() whatever autoClear says. */
   const stage = (mode, scene, camera) => {
     S.mode = mode; S.idx = 0;
+    const bg0 = scene.background;
+    scene.background = null;
     try {
       renderer.setRenderTarget(S.rt);
       renderer.autoClear = false;
-      // The query stages draw into the depth the pre-pass just wrote: only the stencil is cleared (the stencil writers are replayed in order, so a clipped draw sees the stencil its place in the frame had).
-      if (mode === 'FQ' || mode === 'TQ' || mode === 'BQ') renderer.clear(false, false, true);
-      else renderer.clear(true, true, true);
+      if (FRESH[mode]) renderer.clear(true, true, true);
+      else if (STENCIL_ONLY[mode]) renderer.clear(false, false, true);
       origRender.call(renderer, scene, camera);
-    } finally { S.mode = 'off'; }
-    if (mode !== 'N' && S.idx !== S.seq.length) S.mismatch++;
+    } finally { S.mode = 'off'; scene.background = bg0; }
+    if (mode !== 'N' && mode !== 'PPP' && mode !== 'PPQ' && S.idx !== S.seq.length) S.mismatch++;
   };
-  const resolveAll = () => {
+  const dropQuery = (q) => { try { gl.deleteQuery(q); } catch (e) { /* gone */ } allQ.delete(q); };
+  /** Read what has answered; leave the rest pending. Reads QUERY_RESULT only after QUERY_RESULT_AVAILABLE said true. */
+  const readAvailable = () => {
+    const rest = [];
     for (const e of S.pending) {
-      let r = 0;
-      try { r = e.issued ? (gl.getQueryParameter(e.q, RESULT) ? 1 : 0) : 0; } catch (x) { err(x); r = -3; }
-      e.d[e.field] = r;
-      if (e.field === 'f' && !e.issued) e.d.issued = false;
+      if (!e.issued) { e.d[e.field] = 0; if (e.field === 'f') e.d.issued = false; freeQ.push(e.q); continue; }
+      let av = false;
+      try { av = gl.getQueryParameter(e.q, AVAILABLE) === true; } catch (x) { err(x); e.d[e.field] = -3; dropQuery(e.q); continue; }
+      if (!av) { rest.push(e); continue; }
+      let v = null;
+      try { v = gl.getQueryParameter(e.q, RESULT); } catch (x) { err(x); e.d[e.field] = -3; dropQuery(e.q); continue; }
+      e.d[e.field] = v ? 1 : 0;
       freeQ.push(e.q);
     }
     S.pending.length = 0;
+    for (const e of rest) S.pending.push(e);
+  };
+  const dropPending = () => { for (const e of S.pending) { if (e.d && e.d[e.field] === -2) e.d[e.field] = -1; dropQuery(e.q); } S.pending.length = 0; };
+  const pollAll = async () => {
+    const t0 = performance.now();
+    for (let k = 0; k < (o.pollFrames || 90); k++) {
+      readAvailable();
+      if (!S.pending.length) return;
+      if (performance.now() - t0 > (o.pollMs || 4000)) break;
+      await nextFrame();
+      S.perFrame.push(S.mainThisFrame); S.mainThisFrame = 0;
+    }
+    dropPending();
   };
   const imageDiff = (a, b) => { let n = 0; for (let i = 0; i < a.length; i += 4) if (a[i] !== b[i] || a[i + 1] !== b[i + 1] || a[i + 2] !== b[i + 2]) n++; return n; };
 
-  const runRound = (scene, camera, target0) => {
+  const phase1 = (scene, camera, target0) => {
     const t0 = performance.now();
     const w = target0 ? target0.width : renderer.domElement.width;
     const h = target0 ? target0.height : renderer.domElement.height;
@@ -367,42 +429,35 @@ export const SWEEP_PAGE_SRC = String.raw`async function sweepInstall(renderer, w
     const realMain = S.realMain;
     S.inExtras = true;
     renderer.shadowMap.autoUpdate = false; renderer.shadowMap.needsUpdate = false;
-    const round = { rows: [], codes: [0, 0, 0, 0, 0, 0, 0, 0, 0], controls: {}, pixel: null, fidelity: { real: realMain, seq: 0, mismatch: 0 }, ms: 0, cpu: { meshes: 0, outsideNotSubmitted: 0 }, size: [w, h], unresolved: 0 };
+    const job = { scene: scene, camera: camera, w: w, h: h, real: realMain, ms: 0, cpu: { meshes: 0, outsideNotSubmitted: 0 }, samples: S.rt.samples };
     try {
-      S.seq = []; S.pending.length = 0; S.mismatch = 0;
-      stage('N', scene, camera); stage('FP', scene, camera); stage('FQ', scene, camera);
+      S.seq = []; S.pending.length = 0; S.mismatch = 0; S.ppMap = new Map();
+      stage('N', scene, camera);
+      for (const d of S.seq) if (d.pp) S.ppMap.set(d.object, d);
+      stage('FP', scene, camera); stage('FQ', scene, camera); stage('FB', scene, camera);
       stage('TP', scene, camera); stage('TQ', scene, camera); stage('BP', scene, camera); stage('BQ', scene, camera);
-      resolveAll();
-      // the CPU stages and the ladder
+      stage('PPP', scene, camera); stage('PPQ', scene, camera);
+      // the CPU stages are taken now, against this frame's camera
       const planes = planesOf(camera);
       const cpu = new Map();
-      const cpuFor = (d) => { let c = cpu.get(d.object); if (!c) { c = cpuOf(d.object, planes, camera, h); cpu.set(d.object, c); } return c; };
-      const objSeen = new Map();
       for (const d of S.seq) {
-        const c = d.control ? { outside: false, sub1: false, rad: -1 } : cpuFor(d);
-        const inconsistent = d.f === 1 && (d.t === 0 || d.b === 0);
-        d.code = reasonOf({ infra: d.infra, noDraw: d.issued === false, f: d.f, outside: c.outside, sub1: c.sub1, c: d.c, t: d.t, b: d.b });
-        if (!d.infra && d.issued !== false && (d.f < 0 || d.c < 0)) round.unresolved++;
-        if (d.control) { round.controls[d.name] = { n: d.n, f: d.f, c: d.c }; continue; }
-        round.codes[d.code]++;
-        const fl = (d.sw ? 1 : 0) | (d.material.transparent ? 2 : 0) | (d.material.alphaTest > 0 ? 4 : 0) | (d.elig ? 8 : 0) | (d.tag ? 16 + (d.tag === 2 ? 16 : 0) : 0) | (inconsistent ? 64 : 0);
-        round.rows.push([d.o, d.m, d.code, fl, d.n, c.rad < 0 ? -1 : Math.round(c.rad * 10) / 10]);
-        let s = objSeen.get(d.object);
-        if (!s) { s = { vis: 0, zero: 0, infra: 0 }; objSeen.set(d.object, s); }
-        if (d.code === 0) s.vis++; else if (d.code >= 1 && d.code <= 6) s.zero++; else s.infra++;
+        if (d.control) { d.cpuv = { outside: false, sub1: false, rad: -1 }; continue; }
+        let c = cpu.get(d.object);
+        if (!c) { c = cpuOf(d.object, planes, camera, h); cpu.set(d.object, c); }
+        d.cpuv = c;
       }
-      round.fidelity.seq = S.seq.length; round.fidelity.mismatch = S.mismatch;
-      // meshes three never submitted because they are outside the frustum (informational)
+      job.cpuMap = cpu;
       let meshes = 0, outsideNotSubmitted = 0;
       scene.traverse((ob) => {
         if (!ob.isMesh || ob.frustumCulled === false || !chainVisible(ob)) return;
         meshes++;
-        const s = sphereOf(ob);
-        if (!s) return;
-        for (let i = 0; i < 6; i++) if (planes[i][0] * s.x + planes[i][1] * s.y + planes[i][2] * s.z + planes[i][3] < -s.r) { outsideNotSubmitted++; break; }
+        const sp = sphereOf(ob);
+        if (!sp) return;
+        for (let i = 0; i < 6; i++) if (planes[i][0] * sp.x + planes[i][1] * sp.y + planes[i][2] * sp.z + planes[i][3] < -sp.r) { outsideNotSubmitted++; break; }
       });
-      round.cpu = { meshes: meshes, outsideNotSubmitted: outsideNotSubmitted };
-      if (o.pixel) round.pixel = pixelControls(scene, camera, objSeen, cpu, w, h);
+      job.cpu = { meshes: meshes, outsideNotSubmitted: outsideNotSubmitted };
+      job.seq = S.seq; job.mismatch = S.mismatch;
+      job.indoor = !!(deps && typeof deps.indoorView === 'function' && deps.indoorView());
     } finally {
       S.mode = 'off'; S.inExtras = false;
       renderer.shadowMap.autoUpdate = shAuto0; renderer.shadowMap.needsUpdate = shNeeds0;
@@ -410,44 +465,99 @@ export const SWEEP_PAGE_SRC = String.raw`async function sweepInstall(renderer, w
       renderer.setRenderTarget(target0);
       infoR.calls = info0.calls; infoR.triangles = info0.triangles; infoR.points = info0.points; infoR.lines = info0.lines; infoR.frame = info0.frame;
     }
-    round.ms = Math.round((performance.now() - t0) * 10) / 10;
+    job.ms = Math.round((performance.now() - t0) * 10) / 10;
+    return job;
+  };
+
+  /** Phase 2, after every query has answered: the ladder, the rows, the object table the pixel controls use. */
+  const finishRound = (job) => {
+    const round = { rows: [], codes: [0, 0, 0, 0, 0, 0, 0, 0, 0], controls: {}, pixel: null, fidelity: { real: job.real, seq: job.seq.length, mismatch: job.mismatch }, ms: job.ms, cpu: job.cpu, size: [job.w, job.h], unresolved: 0, suspects: 0, samples: job.samples };
+    const objSeen = new Map();
+    for (const d of job.seq) {
+      // a draw that read zero under EQUAL but samples under LEQUAL with a pull toward the camera is a depth mismatch, not an occluded draw: counted visible (the conservative direction)
+      if (d.elig && !d.control && d.f === 0 && d.fb === 1) { d.f = 1; d.precision = true; round.suspects++; }
+      const c = d.cpuv;
+      const inconsistent = d.f === 1 && !d.precision && (d.t === 0 || d.b === 0);
+      d.code = reasonOf({ infra: d.infra, noDraw: d.issued === false, f: d.f, outside: c.outside, sub1: c.sub1, c: d.c, t: d.t, b: d.b });
+      if (!d.infra && d.issued !== false && (d.n === -1 || d.f < 0 || d.c < 0 || d.fb === -1 || (d.f === 0 && (d.t === -1 || d.b === -1)))) round.unresolved++;
+      if (d.control) { round.controls[d.name] = { n: d.n, f: d.f, c: d.c }; continue; }
+      round.codes[d.code]++;
+      const fl = (d.sw ? 1 : 0) | (d.material.transparent ? 2 : 0) | (d.material.alphaTest > 0 ? 4 : 0) | (d.elig ? 8 : 0) | (d.tag ? 16 + (d.tag === 2 ? 16 : 0) : 0) | (inconsistent ? 64 : 0) | (d.precision ? 256 : 0);
+      round.rows.push([d.o, d.m, d.code, fl, d.n, c.rad < 0 ? -1 : Math.round(c.rad * 10) / 10]);
+      let sn = objSeen.get(d.object);
+      if (!sn) { sn = { vis: 0, zero: 0, infra: 0 }; objSeen.set(d.object, sn); }
+      if (d.code === 0) sn.vis++; else if (d.code >= 1 && d.code <= 6) sn.zero++; else sn.infra++;
+    }
+    job.objSeen = objSeen;
     return round;
   };
 
-  // ---- pixel controls: hide one visible object (the image must change) and one zero object (it must not), against a repeat render (determinism)
-  const pixelControls = (scene, camera, objSeen, cpu, w, h) => {
+  // ---- pixel controls, in a second window (a later main render of the same capture, once the verdicts are in):
+  //   determinism   two renders of the frame must be pixel-identical (animated subsystems are hidden for every render here, the clock and sky emitters are pinned by the scenario)
+  //   positive      hide the largest object the verdicts call visible: the image MUST change (a hidden mesh submits no draw, which is what "its query reads 0" can honestly mean)
+  //   negative      hide the WHOLE zero set at once: the image must NOT change. A difference means some zero verdict is false; the set is bisected to name the offenders.
+  const pixelControls = (job, scene, camera, w, h) => {
+    const objSeen = job.objSeen;
+    const cpu = job.cpuMap;
     const bufA = new Uint8Array(w * h * 4);
     const bufB = new Uint8Array(w * h * 4);
-    const img = (hide, out) => {
-      const prev = hide ? hide.visible : true;
-      if (hide) hide.visible = false;
-      S.hide = hide; S.hideDraws = 0; S.mode = 'IMG';
+    const img = (hideList, out) => {
+      const prev = hideList.map((ob) => ob.visible);
+      const bg0 = scene.background;
+      for (const ob of hideList) ob.visible = false;
+      scene.background = null;
+      S.hide = hideList.length === 1 ? hideList[0] : null; S.hideDraws = 0; S.mode = 'IMG';
       try {
         renderer.setRenderTarget(S.rt); renderer.autoClear = false; renderer.clear(true, true, true);
         origRender.call(renderer, scene, camera);
         renderer.readRenderTargetPixels(S.rt, 0, 0, w, h, out);
-      } finally { S.mode = 'off'; if (hide) hide.visible = prev; S.hide = null; }
+      } finally { S.mode = 'off'; scene.background = bg0; hideList.forEach((ob, i) => { ob.visible = prev[i]; }); S.hide = null; }
       return S.hideDraws;
     };
     const hideable = (ob) => ob.isMesh && !ob.userData.vcControl && !ob.children.some((c) => c.isMesh);
+    const nameOf = (ob) => ob.name || (ob.parent && ob.parent.name) || '?';
     let pos = null, posRad = -1;
     const zeros = [];
-    for (const [ob, s] of objSeen) {
+    for (const [ob, sn] of objSeen) {
       if (!hideable(ob)) continue;
       const sub = subs[objects[objIdOf(ob)].s];
-      if (s.vis > 0 && s.zero === 0 && !NOT_VISUAL[sub] && !ob.isInstancedMesh && !ob.isBatchedMesh) {
+      if (sn.vis > 0 && sn.zero === 0 && !NOT_VISUAL[sub] && !ob.isInstancedMesh && !ob.isBatchedMesh) {
         const c = cpu.get(ob);
         const rad = c ? c.rad : 0;
         if (rad > posRad) { posRad = rad; pos = ob; }
-      } else if (s.vis === 0 && s.zero > 0 && s.infra === 0 && !NOT_VISUAL[sub]) zeros.push(ob);
+      } else if (sn.vis === 0 && sn.zero > 0 && sn.infra === 0 && !NOT_VISUAL[sub]) zeros.push(ob);
     }
-    const neg = zeros.length ? zeros[(S.poseSeq * 7) % zeros.length] : null;
+    // animated subsystems are hidden for the whole pixel window, so a time-driven shader cannot fail the determinism control
+    const anim = [];
+    scene.traverse((ob) => { if ((ob.isMesh || ob.isPoints || ob.isLine || ob.isSprite) && ob.visible && !ob.userData.vcControl && ANIMATED[subsystemOf(ob)]) anim.push(ob); });
+    const animPrev = anim.map((ob) => ob.visible);
+    for (const ob of anim) ob.visible = false;
     const out = { base: 0, positive: null, negative: null, deterministic: null, notes: [] };
-    img(null, bufA);
-    img(null, bufB);
-    out.deterministic = imageDiff(bufA, bufB);
-    if (pos) { const hd = img(pos, bufB); out.positive = { name: pos.name || (pos.parent && pos.parent.name) || '?', diff: imageDiff(bufA, bufB), draws: hd }; } else out.notes.push('no visible mesh to hide');
-    if (neg) { const hd = img(neg, bufB); out.negative = { name: neg.name || (neg.parent && neg.parent.name) || '?', diff: imageDiff(bufA, bufB), draws: hd }; } else out.notes.push('no zero-sample mesh to hide');
+    try {
+      img([], bufA);
+      img([], bufB);
+      out.deterministic = imageDiff(bufA, bufB);
+      if (pos) { const hd = img([pos], bufB); out.positive = { name: nameOf(pos), diff: imageDiff(bufA, bufB), draws: hd }; } else out.notes.push('no visible mesh to hide');
+      if (zeros.length) {
+        img(zeros, bufB);
+        const diff = imageDiff(bufA, bufB);
+        out.negative = { name: 'the whole zero set (' + zeros.length + ' objects)', diff: diff, draws: 0, count: zeros.length, offenders: [] };
+        if (diff > 0 && zeros.length > 1) {
+          let budget = 16;
+          const bis = (list) => {
+            if (budget <= 0) { out.negative.offenders.push('(bisect budget spent)'); return; }
+            budget--;
+            img(list, bufB);
+            if (imageDiff(bufA, bufB) === 0) return;
+            if (list.length === 1) { out.negative.offenders.push(nameOf(list[0])); return; }
+            const mid = list.length >> 1;
+            bis(list.slice(0, mid)); bis(list.slice(mid));
+          };
+          const mid = zeros.length >> 1;
+          bis(zeros.slice(0, mid)); bis(zeros.slice(mid));
+        } else if (diff > 0) out.negative.offenders.push(nameOf(zeros[0]));
+      } else out.notes.push('no zero-sample mesh to hide');
+    } finally { anim.forEach((ob, i) => { ob.visible = animPrev[i]; }); }
     return out;
   };
 
@@ -456,14 +566,33 @@ export const SWEEP_PAGE_SRC = String.raw`async function sweepInstall(renderer, w
   const wrapRender = function (scene, camera) {
     const t = renderer.getRenderTarget();
     const main = S.armed && !S.inExtras && scene === worldScene && isMainTarget(t);
-    if (main) S.realMain = 0;
+    // only the capture frame's shadow draws and main-pass draws are counted: reset where each main render starts
+    if (main) { S.mainThisFrame++; if (!S.done) { S.realMain = 0; S.shadow = new Map(); S.shadowDraws = 0; } }
     const res = origRender.apply(this, arguments);
     if (main) {
       S.mainRenders++;
       if (S.mainRenders >= o.shadowFrames && !S.done) {
-        try { S.rounds.push(runRound(scene, camera, t)); S.cameraAt = { pos: [camera.position.x, camera.position.y, camera.position.z], fov: camera.fov, aspect: camera.aspect, near: camera.near, far: camera.far }; }
-        catch (e) { err(e); S.rounds.push(null); }
+        try {
+          S.job = phase1(scene, camera, t);
+          S.cameraAt = { pos: [camera.position.x, camera.position.y, camera.position.z], fov: camera.fov, aspect: camera.aspect, near: camera.near, far: camera.far };
+        } catch (e) { err(e); }
         S.done = true;
+      } else if (S.pixelJob && !S.pixelJob.done) {
+        const pj = S.pixelJob;
+        pj.done = true;
+        const infoR = renderer.info.render;
+        const info0 = { calls: infoR.calls, triangles: infoR.triangles, points: infoR.points, lines: infoR.lines, frame: infoR.frame };
+        const autoClear0 = renderer.autoClear;
+        S.inExtras = true;
+        try {
+          const w = t ? t.width : renderer.domElement.width, h = t ? t.height : renderer.domElement.height;
+          ensureRT(w, h, t);
+          pj.result = pixelControls(pj.job, scene, camera, w, h);
+        } catch (e) { err(e); }
+        finally {
+          S.mode = 'off'; S.inExtras = false; renderer.autoClear = autoClear0; renderer.setRenderTarget(t);
+          infoR.calls = info0.calls; infoR.triangles = info0.triangles; infoR.points = info0.points; infoR.lines = info0.lines; infoR.frame = info0.frame;
+        }
       }
     }
     return res;
@@ -471,30 +600,42 @@ export const SWEEP_PAGE_SRC = String.raw`async function sweepInstall(renderer, w
   renderer.render = wrapRender;
   renderer.renderBufferDirect = wrapRbd;
 
+  const tick = async () => { await nextFrame(); S.perFrame.push(S.mainThisFrame); S.mainThisFrame = 0; };
+
   const capture = async (poseSeq) => {
     if (S.disposed) throw new Error('DISPOSED');
     S.poseSeq = poseSeq || 0;
     makeControls();
-    S.rounds = []; S.errors.length = 0; S.shadow = new Map(); S.shadowDraws = 0; S.mainRenders = 0; S.done = false; S.armed = true; S.cameraAt = null;
-    let renders = 0;
+    S.job = null; S.pixelJob = null; S.errors.length = 0; S.shadow = new Map(); S.shadowDraws = 0; S.mainRenders = 0; S.mainThisFrame = 0; S.perFrame = []; S.done = false; S.armed = true; S.cameraAt = null;
     let frames = 0;
+    let round = null;
     try {
-      for (let guard = 0; guard < o.shadowFrames + 60 && !S.done; guard++) { await nextFrame(); frames++; }
+      for (let guard = 0; guard < o.shadowFrames + 60 && !S.done; guard++) { await tick(); frames++; }
       if (!S.done) throw new Error('NO_MAIN_RENDER: the world scene had no main render in ' + frames + ' frames');
-      const mainAtDone = S.mainRenders;
-      await nextFrame();
-      renders = S.mainRenders - mainAtDone;
-    } finally { S.armed = false; removeControls(); }
+      removeControls();
+      // phase 2: the queries answer on later frames
+      await tick();
+      await pollAll();
+      if (S.job && !S.errors.length) {
+        round = finishRound(S.job);
+        if (o.pixel) {
+          S.pixelJob = { job: S.job, done: false, result: null };
+          for (let guard = 0; guard < 60 && !S.pixelJob.done; guard++) await tick();
+          if (!S.pixelJob.done) throw new Error('NO_PIXEL_WINDOW: no main render for the pixel controls in 60 frames');
+          round.pixel = S.pixelJob.result;
+        }
+      }
+    } finally { S.armed = false; removeControls(); dropPending(); }
     let glErrors = 0;
     try { for (let i = 0; i < 8; i++) if (gl.getError() !== 0) glErrors++; else break; } catch (e) { /* none */ }
-    const round = S.rounds[S.rounds.length - 1];
     if (!round || S.errors.length) throw new Error('CAPTURE_FAILED: ' + (S.errors[0] || 'no round'));
     const shadow = [];
     for (const [oi, n] of S.shadow) shadow.push([oi, n]);
     const newObjects = objects.slice(objEmitted); objEmitted = objects.length;
     const newMaterials = mats.slice(matEmitted).map((m, k) => ({ i: matEmitted + k, type: m.type, side: m.side, transparent: m.transparent === true, alphaTest: m.alphaTest || 0, depthWrite: m.depthWrite !== false, depthTest: m.depthTest !== false, colorWrite: m.colorWrite !== false, stencilW: stencilWriter(m) }));
     matEmitted = mats.length;
-    return { round: round, shadow: shadow, shadowDraws: S.shadowDraws, newObjects: newObjects, newMaterials: newMaterials, subsystems: subs.slice(), framesAfter: renders, multiPass: renders > 1, glErrors: glErrors, errors: S.errors.slice(), camera: S.cameraAt, extraMainRenders: renders };
+    const maxMain = S.perFrame.reduce((a, b) => Math.max(a, b), 0);
+    return { round: round, shadow: shadow, shadowDraws: S.shadowDraws, newObjects: newObjects, newMaterials: newMaterials, subsystems: subs.slice(), framesAfter: S.perFrame.length, multiPass: maxMain > 1, indoorView: S.job ? S.job.indoor === true : false, glErrors: glErrors, errors: S.errors.slice(), camera: S.cameraAt, extraMainRenders: Math.max(0, maxMain - 1) };
   };
 
   // ---- candidate positions
@@ -568,7 +709,8 @@ export interface ControlRead { n: number; f: number; c: number }
 export interface PixelControls {
   deterministic: number | null;
   positive: { name: string; diff: number; draws: number } | null;
-  negative: { name: string; diff: number; draws: number } | null;
+  /** Hiding the WHOLE zero set: diff must be 0. count = objects hidden, offenders = names found by bisecting when it was not. */
+  negative: { name: string; diff: number; draws: number; count?: number; offenders?: string[] } | null;
   notes: string[];
 }
 export interface SweepRound {
@@ -583,6 +725,10 @@ export interface SweepRound {
   size: [number, number];
   /** Draws (not infrastructure) whose final-stage or no-raster query never answered or failed; a pose with any is not trusted. */
   unresolved: number;
+  /** Draws that read zero under EQUAL but sampled under LEQUAL with a pull toward the camera: counted visible, reported here. */
+  suspects: number;
+  /** MSAA samples of the sweep's render target (the game's scene target's). */
+  samples: number;
 }
 /** What the page's capture() answers. */
 export interface SweepCapture {
@@ -594,6 +740,8 @@ export interface SweepCapture {
   subsystems: string[];
   framesAfter: number;
   multiPass: boolean;
+  /** The game's indoor-view multi-pass was active at the window. */
+  indoorView: boolean;
   glErrors: number;
   errors: string[];
   camera: { pos: [number, number, number]; fov: number; aspect: number; near: number; far: number } | null;
@@ -647,7 +795,20 @@ export function judgePixel(p: PixelControls | null): string[] {
   if (p.deterministic !== 0) out.push(`two renders of the same frame differed in ${p.deterministic} pixels (the pixel controls are unreliable)`);
   if (p.positive && p.positive.diff <= 0) out.push(`hiding a visible object (${p.positive.name}) changed no pixel`);
   if (p.positive && p.positive.draws !== 0) out.push(`the hidden visible object (${p.positive.name}) still submitted ${p.positive.draws} draws`);
-  if (p.negative && p.negative.diff !== 0) out.push(`hiding a zero-sample object (${p.negative.name}) changed ${p.negative.diff} pixels: a false zero`);
+  if (p.negative && p.negative.diff !== 0) out.push(`hiding ${p.negative.name} changed ${p.negative.diff} pixels: false zero verdicts${p.negative.offenders && p.negative.offenders.length ? ' (' + p.negative.offenders.slice(0, 5).join(', ') + ')' : ''}`);
+  return out;
+}
+
+/** Problems with the replay itself: it must be the game's one frame, drawn the way the game drew it (empty = fine). */
+export function judgeCapture(cap: SweepCapture): string[] {
+  const out: string[] = [];
+  const f = cap.round.fidelity;
+  if (f.mismatch > 0) out.push(`replay mismatch: ${f.mismatch} draws did not line up with the first replay`);
+  if (f.real !== f.seq) out.push(`replay draw count ${f.seq} != the frame's own ${f.real}`);
+  if (cap.multiPass) out.push('the world drew more than once in a frame (multi-pass): one replayed render is not the final image');
+  if (cap.indoorView) out.push('the indoor view was active (it draws the world in several passes): not the one-render frame the sweep replays');
+  if (cap.round.unresolved > 0) out.push(`${cap.round.unresolved} draws had no answer`);
+  if (cap.glErrors > 0) out.push(`${cap.glErrors} GL errors after the capture`);
   return out;
 }
 
@@ -716,6 +877,8 @@ export function drawsToMs(draws: number): number { return draws * MS_PER_DRAW; }
 
 /** One pose, as the aggregation consumes it. */
 export interface PoseRecord {
+  /** The world drew more than once in a frame, or the indoor view was active (set from the capture; judgeCapture names it). */
+  multiPass?: boolean;
   location: string;
   index: number;
   /** Position id within the location (several yaws share one). */
@@ -732,8 +895,8 @@ export interface PoseRecord {
   ms: number;
 }
 
-export interface BucketStat { code: number; name: ReasonName; label: string; mean: number; p50: number; p90: number; max: number; msMean: number; taggedMean: number; poses: number }
-export interface ObjectStat { key: string; subsystem: string; kind: string; submitted: number; visible: number; freq: number; zeroByCode: number[]; instances: number }
+export interface BucketStat { code: number; name: ReasonName; label: string; mean: number; p50: number; p90: number; max: number; msMean: number; taggedMean: number; /** mean draws per pose NOT tagged by a doorway rule (the rule's own targets removed) */ untaggedMean: number; poses: number }
+export interface ObjectStat { key: string; subsystem: string; kind: string; submitted: number; visible: number; freq: number; /** zero draws by reason, doorway-tagged draws NOT included */ zeroByCode: number[]; /** zero draws a doorway rule already culls (dry mode tags them): counted here, never in the rankings */ taggedZero: number; instances: number }
 export interface SetupStat { key: string; meanPerPose: number; poses: number; code: number }
 export interface TopRow { key: string; poses: number; extra: string }
 
@@ -747,6 +910,8 @@ export interface SweepAggregate {
   wastedP50: number;
   wastedP90: number;
   wastedMsMean: number;
+  /** wasted draws per pose with the doorway-tagged draws removed: the number to rank from in a dry pass */
+  wastedUntaggedMean: number;
   buckets: BucketStat[];
   infraMean: number;
   noDrawMean: number;
@@ -758,6 +923,7 @@ export interface SweepAggregate {
   shadow: { posesWithShadow: number; drawsMean: number; casterObjectsMean: number; invisibleCasterDrawsMean: number; notSubmittedMainMean: number; invisibleShareMean: number };
   frustum: { meshesMean: number; outsideNotSubmittedMean: number };
   inconsistentMean: number;
+  precision: { suspectMean: number; posesWithSuspects: number };
   controls: { posesJudged: number; posesFailed: number; problems: Record<string, number> };
   pixel: { posesRun: number; positiveOk: number; negativeOk: number; deterministicOk: number; falseZeros: number };
   fidelity: { posesMismatched: number; realVsSeqMeanDelta: number };
@@ -794,7 +960,7 @@ export function aggregateSweep(poses: PoseRecord[], table: ObjectTable, opts: { 
     const vals = perPoseCodes.map((c) => c[code]);
     return {
       code, name, label: REASON_LABEL[name], mean: mean(vals), p50: percentile(vals, 50), p90: percentile(vals, 90), max: vals.length ? Math.max(...vals) : NaN,
-      msMean: WASTE_CODES.includes(code) ? drawsToMs(mean(vals)) : 0, taggedMean: mean(perPoseTagged.map((t) => t[code])), poses: vals.filter((v) => v > 0).length,
+      msMean: WASTE_CODES.includes(code) ? drawsToMs(mean(vals)) : 0, taggedMean: mean(perPoseTagged.map((t) => t[code])), untaggedMean: mean(perPoseCodes.map((c, i) => c[code] - perPoseTagged[i][code])), poses: vals.filter((v) => v > 0).length,
     };
   });
 
@@ -829,8 +995,10 @@ export function aggregateSweep(poses: PoseRecord[], table: ObjectTable, opts: { 
         if (!o) continue;
         const k = key(row[0]);
         let s = stats.get(k);
-        if (!s) { s = { key: k, subsystem: table.subsystems[o.s] ?? '?', kind: o.k, submitted: 0, visible: 0, freq: 0, zeroByCode: new Array(9).fill(0) as number[], instances: o.i, poseSeen: new Set<number>() }; stats.set(k, s); }
+        if (!s) { s = { key: k, subsystem: table.subsystems[o.s] ?? '?', kind: o.k, submitted: 0, visible: 0, freq: 0, zeroByCode: new Array(9).fill(0) as number[], taggedZero: 0, instances: o.i, poseSeen: new Set<number>() }; stats.set(k, s); }
         if (row[2] === REASON.infra || row[2] === REASON.noDraw) continue;
+        // a zero draw that a doorway rule already culls is the rule's, not a new finding: out of the rankings
+        if ((row[3] & FLAG.tagged) && WASTE_CODES.includes(row[2])) { s.taggedZero++; continue; }
         if (!seenHere.has(k)) { seenHere.add(k); s.submitted++; }
         s.zeroByCode[row[2]]++;
         if (row[2] === 0) s.poseSeen.add(pi);
@@ -846,7 +1014,7 @@ export function aggregateSweep(poses: PoseRecord[], table: ObjectTable, opts: { 
     }
   });
   const objects: ObjectStat[] = [];
-  for (const s of stats.values()) { s.visible = s.poseSeen.size; s.freq = s.submitted > 0 ? s.visible / s.submitted : 0; objects.push({ key: s.key, subsystem: s.subsystem, kind: s.kind, submitted: s.submitted, visible: s.visible, freq: s.freq, zeroByCode: s.zeroByCode, instances: s.instances }); }
+  for (const s of stats.values()) { s.visible = s.poseSeen.size; s.freq = s.submitted > 0 ? s.visible / s.submitted : 0; objects.push({ key: s.key, subsystem: s.subsystem, kind: s.kind, submitted: s.submitted, visible: s.visible, freq: s.freq, zeroByCode: s.zeroByCode, taggedZero: s.taggedZero, instances: s.instances }); }
   const neverVisible = objects.filter((o) => o.submitted > 0 && o.visible === 0).sort((a, b) => b.submitted - a.submitted).slice(0, top);
   const topObjects: Record<string, TopRow[]> = {};
   for (const code of WASTE_CODES) {
@@ -903,12 +1071,13 @@ export function aggregateSweep(poses: PoseRecord[], table: ObjectTable, opts: { 
   return {
     poses: poses.length, posesOk: used.length,
     drawsMean: mean(perPoseCodes.map((c) => total(c) - c[REASON.infra])),
-    wastedMean: mean(wasteByPose), wastedP50: percentile(wasteByPose, 50), wastedP90: percentile(wasteByPose, 90), wastedMsMean: drawsToMs(mean(wasteByPose)),
+    wastedMean: mean(wasteByPose), wastedUntaggedMean: mean(perPoseCodes.map((c, i) => waste(c) - WASTE_CODES.reduce((x, k) => x + perPoseTagged[i][k], 0))), wastedP50: percentile(wasteByPose, 50), wastedP90: percentile(wasteByPose, 90), wastedMsMean: drawsToMs(mean(wasteByPose)),
     buckets, infraMean: mean(perPoseCodes.map((c) => c[REASON.infra])), noDrawMean: mean(perPoseCodes.map((c) => c[REASON.noDraw])),
     naive, objects, neverVisible, topObjects, topSetups: setupTop,
     shadow: { posesWithShadow: shadowAcc.withShadow, drawsMean: mean(shadowAcc.draws), casterObjectsMean: mean(shadowAcc.casters), invisibleCasterDrawsMean: mean(shadowAcc.invisibleDraws), notSubmittedMainMean: mean(shadowAcc.notSubmitted), invisibleShareMean: mean(shadowAcc.share) },
     frustum: { meshesMean: mean(frustum.meshes), outsideNotSubmittedMean: mean(frustum.out) },
     inconsistentMean: used.length ? inconsistent / used.length : 0,
+    precision: { suspectMean: mean(used.map((p) => p.rounds.reduce((x, r) => x + (r.suspects ?? 0), 0))), posesWithSuspects: used.filter((p) => p.rounds.some((r) => (r.suspects ?? 0) > 0)).length },
     controls: { posesJudged: ctl.judged, posesFailed: ctl.failed, problems: ctl.problems },
     pixel: { posesRun: pix.run, positiveOk: pix.positiveOk, negativeOk: pix.negativeOk, deterministicOk: pix.deterministicOk, falseZeros: pix.falseZeros },
     fidelity: { posesMismatched: mismatched, realVsSeqMeanDelta: mean(realVsSeq) },

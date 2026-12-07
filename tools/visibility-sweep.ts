@@ -31,7 +31,7 @@ import {
 } from './lib/perf-scenario.ts';
 import { cameraZoomToJs } from './lib/camera-pins.ts';
 import {
-  REASON_SRC, SUBSYSTEM_SRC, SWEEP_PAGE_SRC, aggregateSweep, judgeControls, judgePixel, selectPositions, yawHeadings,
+  REASON_SRC, SUBSYSTEM_SRC, SWEEP_PAGE_SRC, aggregateSweep, judgeCapture, judgeControls, judgePixel, selectPositions, yawHeadings,
   type Candidate, type ObjectTable, type PoseRecord, type SweepCapture,
 } from './lib/visibility-sweep-lib.ts';
 import { METHOD_NOTES, formatSweepSummary, renderSweepHtml, summarizePose, type LocationResult, type PoseSummary, type SweepFile } from './lib/visibility-sweep-report.ts';
@@ -169,7 +169,7 @@ export function installTask(opts: { naive: boolean; pixel: boolean; doorway: 'ke
     requestAnimationFrame(() => { clearTimeout(t); res(undefined); });
   });
   const install = (${SWEEP_PAGE_SRC});
-  window.__visSweep = await install(sm.renderer, sm.scene, next, ${JSON.stringify(SUBSYSTEM_SRC)}, ${JSON.stringify(REASON_SRC)}, ${JSON.stringify({ naive: opts.naive, pixel: opts.pixel, shadowFrames: 4 })}, undefined);
+  window.__visSweep = await install(sm.renderer, sm.scene, next, ${JSON.stringify(SUBSYSTEM_SRC)}, ${JSON.stringify(REASON_SRC)}, ${JSON.stringify({ naive: opts.naive, pixel: opts.pixel, shadowFrames: 4 })}, { indoorView: () => !!(window.__ac.sceneManager && window.__ac.sceneManager.indoorView) });
   return { doorway: dw, hasDoorwayRules: typeof d.setDoorwayQuery === 'function' };
 })()`;
 }
@@ -297,11 +297,8 @@ export async function runLocation(page: PerfPage, scenario: PerfScenario, opts: 
         table.objects.push(...cap.newObjects); table.materials.push(...cap.newMaterials); table.subsystems = cap.subsystems;
         const doorway = await page.evaluate(DOORWAY_TASK);
         const r = cap.round;
-        const problems = [...judgeControls(r.controls), ...judgePixel(r.pixel)];
-        if (r.fidelity.mismatch > 0) problems.push(`replay mismatch: ${r.fidelity.mismatch} draws did not line up with the first replay`);
-        if (r.unresolved > 0) problems.push(`${r.unresolved} draws had no answer`);
-        if (cap.glErrors > 0) problems.push(`${cap.glErrors} GL errors after the capture`);
-        const pose: PoseRecord = { location: scenario.name, index: poseIdx, posIndex: pi, yawDeg: headings[k], x: c.x, z: c.z, ok: problems.length === 0, problems, rounds: [r], shadow: cap.shadow, shadowDraws: cap.shadowDraws, doorway, ms: deps.clock() - p0 };
+        const problems = [...judgeControls(r.controls), ...judgePixel(r.pixel), ...judgeCapture(cap)];
+        const pose: PoseRecord = { location: scenario.name, index: poseIdx, posIndex: pi, yawDeg: headings[k], x: c.x, z: c.z, ok: problems.length === 0, problems, rounds: [r], shadow: cap.shadow, shadowDraws: cap.shadowDraws, doorway, ms: deps.clock() - p0, multiPass: cap.multiPass || cap.indoorView };
         poses.push(pose);
         summaries.push(summarizePose(pose, cap.camera, keepRows));
         poseIdx++;

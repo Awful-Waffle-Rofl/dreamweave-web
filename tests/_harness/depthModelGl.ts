@@ -12,7 +12,22 @@
 import * as THREE from 'three';
 import { createStubGl } from './stubGl.ts';
 
-export interface DrawModel { depth: number; px?: string; cover?: boolean; back?: boolean }
+export interface DrawModel {
+  depth: number; px?: string; cover?: boolean; back?: boolean;
+  /** The fragment depth of this draw is `depth + drift` when it is drawn WITHOUT a negative polygon offset, so EQUAL against its own pre-pass depth misses (a precision failure). */
+  drift?: number;
+  /** A false zero: occlusion queries never see the draw, the image does. */
+  blind?: boolean;
+}
+
+export interface DepthModelOptions {
+  /** sync: a query answers as soon as it ends (default). late: it becomes available when the NEXT frame() starts, QUERY_RESULT is null before. never: never available. */
+  queries?: 'sync' | 'late' | 'never';
+  /** late: frames a query needs to become available after the frame it ended in (default 1). */
+  latency?: number;
+  /** Render the frames into a render target with this many MSAA samples (the game's scene target), not the canvas. */
+  samples?: number;
+}
 
 /** The control meshes the sweep adds, by name: where they land and how deep (corners are separate regions so the controls do not interfere). */
 export const CONTROL_MODEL: Record<string, DrawModel> = {
@@ -26,6 +41,7 @@ export const CONTROL_MODEL: Record<string, DrawModel> = {
   vc_control_pp_near: { depth: 0.001, px: 'br' },
   vc_control_face_a: { depth: 0.0, px: 'bl' },
   vc_control_face_b: { depth: 0.0, px: 'bl', back: true },
+  vc_control_thin: { depth: 0.0, px: 'tl' },
 };
 
 export interface DepthModelRig {
@@ -39,18 +55,25 @@ export interface DepthModelRig {
   /** Add a unit box with a model. */
   mesh(name: string, model: DrawModel, renderOrder?: number, material?: THREE.Material): THREE.Mesh;
   frame(): Promise<void>;
+  /** The render target the frames go to (null: the canvas). */
+  target: THREE.WebGLRenderTarget | null;
+  /** Region -> stencil value last written there. */
+  stencil: Map<string, number>;
 }
 
-export function createDepthModelRig(): DepthModelRig {
+export function createDepthModelRig(opts: DepthModelOptions = {}): DepthModelRig {
   const stub = createStubGl(64, 64);
   const g = stub.gl as unknown as Record<string, number> & WebGL2RenderingContext;
   const cmpName = new Map<number, string>([[g.NEVER, 'NEVER'], [g.LESS, 'LESS'], [g.EQUAL, 'EQUAL'], [g.LEQUAL, 'LEQUAL'], [g.GREATER, 'GREATER'], [g.NOTEQUAL, 'NOTEQUAL'], [g.GEQUAL, 'GEQUAL'], [g.ALWAYS, 'ALWAYS']]);
-  const st = { depthTest: false, depthMask: true, depthFunc: 'LESS', colorMask: true, cull: false, stencil: false, stencilFunc: 'ALWAYS' };
+  const st = { depthTest: false, depthMask: true, depthFunc: 'LESS', colorMask: true, cull: false, stencil: false, stencilFunc: 'ALWAYS', stencilRef: 0, stencilWriteMask: 0xff, stencilZPass: 7680, polyOffset: false, poFactor: 0 };
+  const stencilBuf = new Map<string, number>();
+  const queryMode = opts.queries ?? 'sync';
   const buf = new Map<string, number>();
   const image = new Map<string, string>();
   let current: THREE.Object3D | null = null;
   const draws: DepthModelRig['draws'] = [];
-  interface Q { hit: boolean }
+  interface Q { hit: boolean; ready: boolean }
+  const ended: Array<{ q: Q; age: number }> = [];
   let open: Q | null = null;
   const passes = (fn: string, d: number, b: number): boolean => {
     switch (fn) {
@@ -66,38 +89,50 @@ export function createDepthModelRig(): DepthModelRig {
     const px = m.px ?? 'c';
     let sampled = m.cover !== false;
     if (sampled && m.back && st.cull) sampled = false;
-    if (sampled && st.stencil && st.stencilFunc === 'NEVER') sampled = false;
-    if (sampled && st.depthTest && !passes(st.depthFunc, m.depth, buf.get(px) ?? 1)) sampled = false;
+    if (sampled && st.stencil) {
+      const cur = stencilBuf.get(px) ?? 0;
+      if (st.stencilFunc === 'NEVER') sampled = false;
+      else if (st.stencilFunc === 'EQUAL' && cur !== st.stencilRef) sampled = false;
+    }
+    // the depth this draw carries: a drift misses an EQUAL test against its own pre-pass depth, a negative polygon offset pulls it toward the camera
+    const mine = m.depth + ((m.drift ?? 0) !== 0 && !(st.polyOffset && st.poFactor < 0) ? (m.drift ?? 0) : 0) - (st.polyOffset && st.poFactor < 0 ? 0.01 : 0);
+    if (sampled && st.depthTest && !passes(st.depthFunc, mine, buf.get(px) ?? 1)) sampled = false;
     if (sampled) {
-      if (open) open.hit = true;
+      if (open && !m.blind) open.hit = true;
       if (st.depthMask && st.depthTest) buf.set(px, m.depth);
       if (st.colorMask) image.set(px, o.name);
+      if (st.stencil && st.stencilZPass === 7681 && st.stencilWriteMask !== 0) stencilBuf.set(px, st.stencilRef);
     }
     draws.push({ name: o.name, inQuery: open !== null, depthTest: st.depthTest, depthMask: st.depthMask, depthFunc: st.depthFunc, colorMask: st.colorMask, sampled });
   };
   const fake = new Proxy(g, {
     get(target, prop) {
       switch (prop) {
-        case 'enable': return (cap: number) => { if (cap === g.DEPTH_TEST) st.depthTest = true; else if (cap === g.CULL_FACE) st.cull = true; else if (cap === g.STENCIL_TEST) st.stencil = true; return target.enable(cap); };
-        case 'disable': return (cap: number) => { if (cap === g.DEPTH_TEST) st.depthTest = false; else if (cap === g.CULL_FACE) st.cull = false; else if (cap === g.STENCIL_TEST) st.stencil = false; return target.disable(cap); };
+        case 'enable': return (cap: number) => { if (cap === g.DEPTH_TEST) st.depthTest = true; else if (cap === g.CULL_FACE) st.cull = true; else if (cap === g.STENCIL_TEST) st.stencil = true; else if (cap === g.POLYGON_OFFSET_FILL) st.polyOffset = true; return target.enable(cap); };
+        case 'disable': return (cap: number) => { if (cap === g.DEPTH_TEST) st.depthTest = false; else if (cap === g.CULL_FACE) st.cull = false; else if (cap === g.STENCIL_TEST) st.stencil = false; else if (cap === g.POLYGON_OFFSET_FILL) st.polyOffset = false; return target.disable(cap); };
         case 'depthFunc': return (f: number) => { st.depthFunc = cmpName.get(f) ?? 'LESS'; };
         case 'depthMask': return (m: boolean) => { st.depthMask = !!m; };
         case 'colorMask': return (r: boolean) => { st.colorMask = !!r; };
-        case 'stencilFunc': return (f: number, r: number, m: number) => { st.stencilFunc = f === 512 ? 'NEVER' : 'ALWAYS'; return target.stencilFunc(f, r, m); }; // three passes its own StencilFunc numbers, which are the real GL values
-        case 'clear': return (mask: number) => { if (mask & g.DEPTH_BUFFER_BIT) buf.clear(); if (mask & g.COLOR_BUFFER_BIT) image.clear(); return target.clear(mask); };
+        case 'stencilFunc': return (f: number, r: number, m: number) => { st.stencilFunc = f === 512 ? 'NEVER' : f === 514 ? 'EQUAL' : 'ALWAYS'; st.stencilRef = r; return target.stencilFunc(f, r, m); }; // three passes its own StencilFunc numbers, which are the real GL values
+        case 'stencilMask': return (m: number) => { st.stencilWriteMask = m; return target.stencilMask(m); };
+        case 'stencilOp': return (fail: number, zfail: number, zpass: number) => { st.stencilZPass = zpass; return target.stencilOp(fail, zfail, zpass); };
+        case 'polygonOffset': return (factor: number, units: number) => { st.poFactor = factor; return target.polygonOffset(factor, units); };
+        case 'clear': return (mask: number) => { if (mask & g.DEPTH_BUFFER_BIT) buf.clear(); if (mask & g.COLOR_BUFFER_BIT) image.clear(); if (mask & g.STENCIL_BUFFER_BIT) stencilBuf.clear(); return target.clear(mask); };
         case 'drawElements': case 'drawArrays': case 'drawElementsInstanced': case 'drawArraysInstanced':
           return () => { onDraw(); return (target as unknown as Record<string, () => void>)[prop as string](); };
-        case 'createQuery': return () => ({ hit: false } as Q);
+        case 'createQuery': return () => ({ hit: false, ready: queryMode === 'sync' } as Q);
         case 'deleteQuery': return () => undefined;
-        case 'beginQuery': return (_t: number, q: Q) => { if (open) throw new Error('nested query'); q.hit = false; open = q; };
-        case 'endQuery': return () => { open = null; };
-        case 'getQueryParameter': return (q: Q, p: number) => (p === g.QUERY_RESULT_AVAILABLE ? true : q.hit);
+        case 'beginQuery': return (_t: number, q: Q) => { if (open) throw new Error('nested query'); q.hit = false; q.ready = queryMode === 'sync'; open = q; };
+        case 'endQuery': return () => { if (open) ended.push({ q: open, age: 0 }); open = null; };
+        // late / never: a result is not available in the task that issued it, and reading it anyway answers null, like a real query
+        case 'getQueryParameter': return (q: Q, p: number) => (p === g.QUERY_RESULT_AVAILABLE ? q.ready : q.ready ? q.hit : null);
         default: { const v = (target as unknown as Record<string | symbol, unknown>)[prop]; return typeof v === 'function' ? (v as (...a: unknown[]) => unknown).bind(target) : v; }
       }
     },
   });
   const renderer = new THREE.WebGLRenderer({ canvas: stub.canvas, context: fake as unknown as WebGL2RenderingContext, stencil: true });
   renderer.setSize(64, 64, false);
+  const target = opts.samples !== undefined ? new THREE.WebGLRenderTarget(64, 64, { samples: opts.samples, depthBuffer: true, stencilBuffer: true, type: THREE.HalfFloatType }) : null;
   // Which object the stub is drawing right now: the sweep's wrapper sits on top of this one.
   const realRbd = renderer.renderBufferDirect;
   renderer.renderBufferDirect = function (this: THREE.WebGLRenderer, ...args: Parameters<typeof realRbd>) { current = args[4] as THREE.Object3D; return realRbd.apply(this, args); } as typeof realRbd;
@@ -110,13 +145,18 @@ export function createDepthModelRig(): DepthModelRig {
   plain.name = 'vis_plain'; plain.userData.m = { depth: 0.9, cover: false };
   scene.add(plain);
   return {
-    renderer, scene, camera, draws, image,
+    renderer, scene, camera, draws, image, target, stencil: stencilBuf,
     mesh(name, model, renderOrder = 0, material?: THREE.Material) {
       const m = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), material ?? new THREE.MeshBasicMaterial());
       m.name = name; m.userData.m = model; m.renderOrder = renderOrder;
       scene.add(m);
       return m;
     },
-    async frame() { renderer.render(scene, camera); },
+    async frame() {
+      // late queries: everything that ended before this frame started is now available
+      if (queryMode === 'late') { for (const e of ended) { e.age++; if (e.age >= (opts.latency ?? 1)) e.q.ready = true; } }
+      if (target) renderer.setRenderTarget(target);
+      renderer.render(scene, camera);
+    },
   };
 }

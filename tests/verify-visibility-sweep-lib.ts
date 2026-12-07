@@ -11,7 +11,7 @@ import { describe, expect, it } from 'vitest';
 import * as THREE from 'three';
 import { createDepthModelRig, type DepthModelRig, type DrawModel } from './_harness/depthModelGl.ts';
 import {
-  REASON, REASON_SRC, SWEEP_PAGE_SRC, SUBSYSTEM_SRC, judgeControls, judgePixel,
+  REASON, REASON_SRC, SWEEP_PAGE_SRC, SUBSYSTEM_SRC, FLAG, judgeCapture, judgeControls, judgePixel,
   type ControlRead, type SweepCapture,
 } from '../tools/lib/visibility-sweep-lib.ts';
 
@@ -19,8 +19,8 @@ interface Api { capture(seq?: number): Promise<SweepCapture>; candidates(spec: u
 type Install = (renderer: unknown, scene: unknown, next: () => Promise<void>, subsystemSrc: string, reasonSrc: string, options: unknown, deps: unknown) => Promise<Api>;
 const compile = (src: string): Install => new Function(`return (${src})`)() as Install;
 
-async function setup(rig: DepthModelRig, opts: Record<string, unknown> = {}, pageSrc = SWEEP_PAGE_SRC, reasonSrc = REASON_SRC): Promise<Api> {
-  return compile(pageSrc)(rig.renderer, rig.scene, () => rig.frame(), SUBSYSTEM_SRC, reasonSrc, { shadowFrames: 1, pixel: false, ...opts }, { RenderTarget: THREE.WebGLRenderTarget });
+async function setup(rig: DepthModelRig, opts: Record<string, unknown> = {}, pageSrc = SWEEP_PAGE_SRC, reasonSrc = REASON_SRC, deps: Record<string, unknown> = {}, next: () => Promise<void> = () => rig.frame()): Promise<Api> {
+  return compile(pageSrc)(rig.renderer, rig.scene, next, SUBSYSTEM_SRC, reasonSrc, { shadowFrames: 1, pixel: false, ...opts }, { RenderTarget: THREE.WebGLRenderTarget, ...deps });
 }
 
 interface Seen { code: number; naive: number; flags: number }
@@ -93,7 +93,8 @@ describe('the depth pre-pass: an object drawn before its occluder', () => {
     coveredBehindOccluder(rig1);
     const api1 = await setup(rig1, {}, noPrepass(SWEEP_PAGE_SRC));
     const s1 = byName(await api1.capture());
-    expect(s1.get('server_2_B')!.code, 'mutant 1: the nearest draw reads 0').not.toBe(REASON.visible);
+    // EQUAL against an empty buffer reads 0 for everything; the LEQUAL cross-check then calls all of them visible precision suspects, so the covered draw is no longer found
+    expect(s1.get('server_1_A')!.code, 'mutant 1: the covered draw is no longer found').not.toBe(REASON.objects);
     api1.dispose();
     // (2) no pre-pass and no EQUAL either: this is the old census, and the covered draw samples
     const rig2 = createDepthModelRig();
@@ -264,5 +265,361 @@ describe('judgeControls', () => {
     expect(judgeControls(b).length).toBe(1);
     const c = ok(); delete c.vc_control_stencilfail;
     expect(judgeControls(c)).toEqual(['vc_control_stencilfail: not drawn']);
+  });
+});
+
+/** The model's colour winner per region, as an image: one pixel per region, the object name folded into a byte. Objects named dw_water flicker on every readback (a time-driven shader). */
+function fakeReadback(rig: DepthModelRig): void {
+  const regions = ['c', 'tr', 'br', 'bl'];
+  let tick = 0;
+  (rig.renderer as unknown as { readRenderTargetPixels: (...a: unknown[]) => void }).readRenderTargetPixels = (_rt: unknown, _x: unknown, _y: unknown, _w: unknown, _h: unknown, out: unknown) => {
+    const o = out as Uint8Array;
+    o.fill(0);
+    tick++;
+    regions.forEach((r, i) => {
+      const n = rig.image.get(r) ?? '';
+      let h = 0; for (let k = 0; k < n.length; k++) h = (h * 31 + n.charCodeAt(k)) & 255;
+      if (n.startsWith('dw_water')) h = (h + tick) & 255;
+      o[i * 4] = h; o[i * 4 + 1] = n.length;
+    });
+  };
+}
+
+describe('review F1: a scene background must not clear the pre-pass depth', () => {
+  it('with a Color background (the game\'s) the covered draw is still found and the controls hold', async () => {
+    const rig = createDepthModelRig();
+    rig.scene.background = new THREE.Color(0x87ceeb);
+    const bg = rig.scene.background;
+    coveredBehindOccluder(rig);
+    const api = await setup(rig);
+    const cap = await api.capture();
+    const seen = byName(cap);
+    expect(seen.get('server_1_A')!.code).toBe(REASON.objects);
+    expect(seen.get('server_2_B')!.code).toBe(REASON.visible);
+    expect(judgeControls(cap.round.controls)).toEqual([]);
+    expect(rig.scene.background, 'the background is put back').toBe(bg);
+    api.dispose();
+  });
+  it('MUTATION: leaving the background on wipes the depth between stages (pp_near reads 0)', async () => {
+    const rig = createDepthModelRig();
+    rig.scene.background = new THREE.Color(0x87ceeb);
+    coveredBehindOccluder(rig);
+    const src = mut(SWEEP_PAGE_SRC, "    const bg0 = scene.background;\n    scene.background = null;\n    try {\n      renderer.setRenderTarget(S.rt);\n      renderer.autoClear = false;\n      if (FRESH[mode])", "    const bg0 = scene.background;\n    try {\n      renderer.setRenderTarget(S.rt);\n      renderer.autoClear = false;\n      if (FRESH[mode])");
+    const api = await setup(rig, {}, src);
+    const cap = await api.capture();
+    // the wiped depth makes EQUAL miss everything; the LEQUAL cross-check then rescues every draw as a precision suspect, so the covered draw is lost and the controls fail
+    expect(byName(cap).get('server_1_A')!.code, 'mutant: the covered draw is no longer found').not.toBe(REASON.objects);
+    expect(judgeControls(cap.round.controls).length, 'mutant: a pre-pass control fails').toBeGreaterThan(0);
+    api.dispose();
+  });
+});
+
+describe('review F2: results are read on later frames, only once available', () => {
+  it('queries that answer two frames late give the right verdicts', async () => {
+    const rig = createDepthModelRig({ queries: 'late', latency: 2 });
+    coveredBehindOccluder(rig);
+    const api = await setup(rig);
+    const cap = await api.capture();
+    const seen = byName(cap);
+    expect(seen.get('server_1_A')!.code).toBe(REASON.objects);
+    expect(seen.get('server_2_B')!.code).toBe(REASON.visible);
+    expect(seen.get('server_2_B')!.naive).toBe(1);
+    expect(judgeControls(cap.round.controls)).toEqual([]);
+    expect(cap.round.unresolved).toBe(0);
+    api.dispose();
+  });
+  it('MUTATION: reading a result without asking whether it is available reads null as zero (every draw hidden)', async () => {
+    const rig = createDepthModelRig({ queries: 'late', latency: 2 });
+    coveredBehindOccluder(rig);
+    const src = mut(SWEEP_PAGE_SRC, "av = gl.getQueryParameter(e.q, AVAILABLE) === true;", "av = true;");
+    const api = await setup(rig, {}, src);
+    const cap = await api.capture();
+    expect(byName(cap).get('server_2_B')!.code, 'mutant: the occluder reads hidden').not.toBe(REASON.visible);
+    expect(judgeControls(cap.round.controls).length).toBeGreaterThan(0);
+    api.dispose();
+  });
+  it('a query that never answers stays unanswered: the draw is not read as zero and the pose is not trusted', async () => {
+    const rig = createDepthModelRig({ queries: 'never' });
+    coveredBehindOccluder(rig);
+    const api = await setup(rig, { pollFrames: 4, pollMs: 100000 });
+    const cap = await api.capture();
+    expect(cap.round.unresolved).toBeGreaterThan(0);
+    expect(cap.round.rows.some((r) => r[4] === 0), 'no naive read defaulted to 0').toBe(false);
+    expect(judgeCapture(cap).join(' ')).toContain('had no answer');
+    api.dispose();
+  });
+});
+
+describe('review F3: the replay target is the game\'s scene target', () => {
+  it('copies the MSAA sample count and the colour type from the target the world renders to', async () => {
+    const rig = createDepthModelRig({ samples: 4 });
+    coveredBehindOccluder(rig);
+    const api = await setup(rig);
+    const cap = await api.capture();
+    const rt = (api.state as { rt: THREE.WebGLRenderTarget }).rt;
+    expect(rt.samples).toBe(4);
+    expect(rt.texture.type).toBe(THREE.HalfFloatType);
+    expect(cap.round.samples).toBe(4);
+    expect(byName(cap).get('server_1_A')!.code).toBe(REASON.objects);
+    api.dispose();
+  });
+  it('a 1x scene target gets a 1x replay target; the canvas defaults to 4x', async () => {
+    const rig1 = createDepthModelRig({ samples: 0 });
+    coveredBehindOccluder(rig1);
+    const api1 = await setup(rig1);
+    await api1.capture();
+    expect((api1.state as { rt: THREE.WebGLRenderTarget }).rt.samples).toBe(0);
+    api1.dispose();
+    const rig2 = createDepthModelRig();
+    coveredBehindOccluder(rig2);
+    const api2 = await setup(rig2);
+    await api2.capture();
+    expect((api2.state as { rt: THREE.WebGLRenderTarget }).rt.samples).toBe(4);
+    api2.dispose();
+  });
+  it('MUTATION: a 1x replay target against a 4x scene target is caught by the sample assertion', async () => {
+    const rig = createDepthModelRig({ samples: 4 });
+    coveredBehindOccluder(rig);
+    const src = mut(SWEEP_PAGE_SRC, "const opt = { depthBuffer: true, stencilBuffer: true, samples: samples };", "const opt = { depthBuffer: true, stencilBuffer: true, samples: 0 };");
+    const api = await setup(rig, {}, src);
+    await api.capture();
+    expect((api.state as { rt: THREE.WebGLRenderTarget }).rt.samples).not.toBe(4);
+    api.dispose();
+  });
+  it('records the sub-pixel control but never judges it', async () => {
+    const rig = createDepthModelRig();
+    coveredBehindOccluder(rig);
+    const api = await setup(rig);
+    const cap = await api.capture();
+    expect(cap.round.controls.vc_control_thin).toBeDefined();
+    expect(judgeControls({ ...cap.round.controls, vc_control_thin: { n: 0, f: 0, c: 0 } })).toEqual([]);
+    api.dispose();
+  });
+});
+
+describe('review F4: the zero set is hidden whole and the image must not change', () => {
+  function falseZeroScene(rig: DepthModelRig): void {
+    fakeReadback(rig);
+    rig.mesh('server_vis', { depth: 0.1 }, 3);
+    rig.mesh('server_hidden_a', { depth: 0.3 }, 1);
+    rig.mesh('server_hidden_b', { depth: 0.5 }, 2);
+    // a false zero: no query ever sees it, the image does
+    rig.mesh('server_blind', { depth: 0.2, px: 'tr', blind: true }, 9);
+  }
+  it('all-true zeros: hiding every one leaves the image alone', async () => {
+    const rig = createDepthModelRig();
+    fakeReadback(rig);
+    rig.mesh('server_vis', { depth: 0.1 }, 3);
+    rig.mesh('server_hidden_a', { depth: 0.3 }, 1);
+    rig.mesh('server_hidden_b', { depth: 0.5 }, 2);
+    const api = await setup(rig, { pixel: true });
+    const px = (await api.capture()).round.pixel!;
+    expect(px.negative!.count).toBeGreaterThanOrEqual(2);
+    expect(px.negative!.diff).toBe(0);
+    expect(judgePixel(px)).toEqual([]);
+    api.dispose();
+  });
+  it('a false zero among the zeros fails the pose and is named by bisecting', async () => {
+    const rig = createDepthModelRig();
+    falseZeroScene(rig);
+    const api = await setup(rig, { pixel: true });
+    const px = (await api.capture()).round.pixel!;
+    expect(px.negative!.diff).toBeGreaterThan(0);
+    expect(px.negative!.offenders).toEqual(['server_blind']);
+    expect(judgePixel(px).join(' ')).toContain('server_blind');
+    api.dispose();
+  });
+  it('MUTATION: hiding one zero object (the old control) misses the false zero', async () => {
+    const rig = createDepthModelRig();
+    falseZeroScene(rig);
+    const src = mut(SWEEP_PAGE_SRC, "        img(zeros, bufB);\n        const diff = imageDiff(bufA, bufB);", "        img([zeros[0]], bufB);\n        const diff = imageDiff(bufA, bufB);");
+    const api = await setup(rig, { pixel: true }, src);
+    const px = (await api.capture()).round.pixel!;
+    expect(px.negative!.diff, 'mutant: the one hidden zero is a true zero').toBe(0);
+    api.dispose();
+  });
+});
+
+describe('review F5: the precision fallback and the stencil replay', () => {
+  it('a draw that misses EQUAL against its own pre-pass depth but passes LEQUAL with a pull toward the camera is counted visible and reported', async () => {
+    const rig = createDepthModelRig();
+    rig.mesh('server_drift', { depth: 0.5, drift: 0.001 }, 1);
+    rig.mesh('server_ok', { depth: 0.5, px: 'tr' }, 2);
+    const api = await setup(rig);
+    const cap = await api.capture();
+    const row = cap.round.rows.find((r) => cap.newObjects[r[0]].n === 'server_drift')!;
+    expect(row[2]).toBe(REASON.visible);
+    expect(row[3] & FLAG.precision).toBe(FLAG.precision);
+    expect(cap.round.suspects).toBe(1);
+    expect(byName(cap).get('server_ok')!.flags & FLAG.precision).toBe(0);
+    api.dispose();
+  });
+  it('MUTATION: without the fallback the drifting draw is called hidden', async () => {
+    const rig = createDepthModelRig();
+    rig.mesh('server_drift', { depth: 0.5, drift: 0.001 }, 1);
+    const src = mut(SWEEP_PAGE_SRC, "if (d.elig && !d.control && d.f === 0 && d.fb === 1) {", "if (false) {");
+    const api = await setup(rig, {}, src);
+    const seen = byName(await api.capture());
+    expect(seen.get('server_drift')!.code).not.toBe(REASON.visible);
+    api.dispose();
+  });
+  function clipScene(rig: DepthModelRig): void {
+    const marker = new THREE.MeshBasicMaterial({ colorWrite: false, depthWrite: false, stencilWrite: true, stencilFunc: THREE.AlwaysStencilFunc, stencilRef: 128, stencilZPass: THREE.ReplaceStencilOp, stencilWriteMask: 0xff });
+    const cell = new THREE.MeshBasicMaterial({ stencilWrite: true, stencilFunc: THREE.EqualStencilFunc, stencilRef: 128, stencilWriteMask: 0 });
+    rig.mesh('portal_punch', { depth: 0.3, px: 'c' }, 1, marker);
+    rig.mesh('envcell_clipped', { depth: 0.5, px: 'c' }, 2, cell);
+  }
+  it('a draw clipped by a stencil the frame wrote is queried against the replayed stencil', async () => {
+    const rig = createDepthModelRig();
+    clipScene(rig);
+    const api = await setup(rig);
+    const seen = byName(await api.capture());
+    expect(seen.get('envcell_clipped')!.code).toBe(REASON.visible);
+    expect(seen.get('portal_punch')!.code, 'the writer is infrastructure').toBe(REASON.infra);
+    api.dispose();
+  });
+  it('MUTATION: without the stencil replay in the final stage the clipped draw reads hidden', async () => {
+    const rig = createDepthModelRig();
+    clipScene(rig);
+    const src = mut(SWEEP_PAGE_SRC, "      if (d.sw) run(m, false, false, undefined, undefined, camera, scene, geometry, ob, group);\n      else {\n        queried(d, 'f',", "      if (d.sw) return undefined;\n      else {\n        queried(d, 'f',");
+    const api = await setup(rig, {}, src);
+    const seen = byName(await api.capture());
+    expect(seen.get('envcell_clipped')!.code).not.toBe(REASON.visible);
+    api.dispose();
+  });
+});
+
+describe('review F6: replay fidelity gates the pose', () => {
+  it('a frame that draws the world twice is multi-pass and the pose is not trusted', async () => {
+    const rig = createDepthModelRig();
+    coveredBehindOccluder(rig);
+    const api = await setup(rig, {}, SWEEP_PAGE_SRC, REASON_SRC, {}, async () => { rig.renderer.render(rig.scene, rig.camera); rig.renderer.render(rig.scene, rig.camera); });
+    const cap = await api.capture();
+    expect(cap.multiPass).toBe(true);
+    expect(judgeCapture(cap).join(' ')).toContain('multi-pass');
+    api.dispose();
+  });
+  it('MUTATION: without the per-frame main-render count a two-render frame passes as one', async () => {
+    const rig = createDepthModelRig();
+    coveredBehindOccluder(rig);
+    const src = mut(SWEEP_PAGE_SRC, "multiPass: maxMain > 1,", "multiPass: false,");
+    const api = await setup(rig, {}, src, REASON_SRC, {}, async () => { rig.renderer.render(rig.scene, rig.camera); rig.renderer.render(rig.scene, rig.camera); });
+    const cap = await api.capture();
+    expect(judgeCapture(cap).join(' ')).not.toContain('multi-pass');
+    api.dispose();
+  });
+  it('a single render per frame is not multi-pass; an active indoor view is reported', async () => {
+    const rig = createDepthModelRig();
+    coveredBehindOccluder(rig);
+    const api = await setup(rig);
+    const cap = await api.capture();
+    expect(cap.multiPass).toBe(false);
+    expect(judgeCapture(cap)).toEqual([]);
+    api.dispose();
+    const rig2 = createDepthModelRig();
+    coveredBehindOccluder(rig2);
+    const api2 = await setup(rig2, {}, SWEEP_PAGE_SRC, REASON_SRC, { indoorView: () => true });
+    const cap2 = await api2.capture();
+    expect(cap2.indoorView).toBe(true);
+    expect(judgeCapture(cap2).join(' ')).toContain('indoor view');
+    api2.dispose();
+  });
+  it('judgeCapture names a draw-count difference and a replay mismatch', async () => {
+    const rig = createDepthModelRig();
+    coveredBehindOccluder(rig);
+    const api = await setup(rig);
+    const cap = await api.capture();
+    api.dispose();
+    const bad = { ...cap, round: { ...cap.round, fidelity: { real: 5, seq: 7, mismatch: 2 } } };
+    const text = judgeCapture(bad).join(' | ');
+    expect(text).toContain('replay draw count 7 != the frame\'s own 5');
+    expect(text).toContain('replay mismatch: 2');
+  });
+  it('the replay\'s draw count equals the frame\'s own on a clean scene', async () => {
+    const rig = createDepthModelRig();
+    coveredBehindOccluder(rig);
+    const api = await setup(rig);
+    const cap = await api.capture();
+    expect(cap.round.fidelity.real).toBe(cap.round.fidelity.seq);
+    expect(cap.round.fidelity.real).toBeGreaterThan(0);
+    api.dispose();
+  });
+});
+
+describe('review F7: the pre-pass controls stay out of the real draws\' depth', () => {
+  it('a real draw whose only pixels are the controls\' corner reads visible', async () => {
+    const rig = createDepthModelRig();
+    rig.mesh('server_corner', { depth: 0.5, px: 'br' }, 1);
+    const api = await setup(rig);
+    const cap = await api.capture();
+    expect(byName(cap).get('server_corner')!.code).toBe(REASON.visible);
+    expect(cap.round.controls.vc_control_pp_far).toEqual({ n: 1, f: 0, c: 1 });
+    expect(cap.round.controls.vc_control_pp_near).toEqual({ n: 1, f: 1, c: 1 });
+    api.dispose();
+  });
+  it('MUTATION: the controls in the shared pre-pass hide the corner draw', async () => {
+    const rig = createDepthModelRig();
+    rig.mesh('server_corner', { depth: 0.5, px: 'br' }, 1);
+    const src = mut(SWEEP_PAGE_SRC, "    } else if (mode === 'FP') {\n      if (d.pp) return undefined;\n", "    } else if (mode === 'FP') {\n");
+    const api = await setup(rig, {}, src);
+    const seen = byName(await api.capture());
+    expect(seen.get('server_corner')!.code).not.toBe(REASON.visible);
+    api.dispose();
+  });
+});
+
+describe('review F8: shadow draws are those of the capture frame only', () => {
+  function shadowCaster(rig: DepthModelRig, per: number): void {
+    const m = rig.mesh('server_caster', { depth: 0.5 }, 1);
+    const geo = new THREE.BoxGeometry(1, 1, 1);
+    const mat = new THREE.MeshBasicMaterial();
+    const holder = new THREE.Mesh(geo, mat); holder.name = 'server_shadowed';
+    // a main-pass draw that makes `per` shadow-pass draws (scene null) while the frame renders, like three's shadow map pass does
+    m.onBeforeRender = () => { for (let i = 0; i < per; i++) rig.renderer.renderBufferDirect(rig.camera, null as never, geo, mat, holder, null as never); };
+  }
+  it('counts one frame of shadow draws even when several frames were rendered before the capture', async () => {
+    const rig = createDepthModelRig();
+    shadowCaster(rig, 2);
+    const api = await setup(rig, { shadowFrames: 3 });
+    const cap = await api.capture();
+    expect(cap.shadowDraws).toBe(2);
+    expect(cap.shadow.reduce((a, r) => a + r[1], 0)).toBe(2);
+    api.dispose();
+  });
+  it('MUTATION: without the per-frame reset the settle frames pile up', async () => {
+    const rig = createDepthModelRig();
+    shadowCaster(rig, 2);
+    const src = mut(SWEEP_PAGE_SRC, "if (!S.done) { S.realMain = 0; S.shadow = new Map(); S.shadowDraws = 0; } }", "if (!S.done) { S.realMain = 0; } }");
+    const api = await setup(rig, { shadowFrames: 3 }, src);
+    const cap = await api.capture();
+    expect(cap.shadowDraws).toBeGreaterThan(2);
+    api.dispose();
+  });
+});
+
+describe('review F10: animation cannot fail the determinism control', () => {
+  function waterScene(rig: DepthModelRig): void {
+    fakeReadback(rig);
+    rig.mesh('server_vis', { depth: 0.1 }, 3);
+    rig.mesh('dw_water_plane', { depth: 0.6, px: 'br' }, 4);
+  }
+  it('a time-driven water draw is hidden for the pixel renders, so two renders match; it is shown again after', async () => {
+    const rig = createDepthModelRig();
+    waterScene(rig);
+    const water = rig.scene.children.find((c) => c.name === 'dw_water_plane')!;
+    const api = await setup(rig, { pixel: true });
+    const px = (await api.capture()).round.pixel!;
+    expect(px.deterministic).toBe(0);
+    expect(water.visible).toBe(true);
+    api.dispose();
+  });
+  it('MUTATION: with the animated subsystems left on, the same scene fails determinism', async () => {
+    const rig = createDepthModelRig();
+    waterScene(rig);
+    const src = mut(SWEEP_PAGE_SRC, "    for (const ob of anim) ob.visible = false;\n", "");
+    const api = await setup(rig, { pixel: true }, src);
+    const px = (await api.capture()).round.pixel!;
+    expect(px.deterministic).toBeGreaterThan(0);
+    api.dispose();
   });
 });
