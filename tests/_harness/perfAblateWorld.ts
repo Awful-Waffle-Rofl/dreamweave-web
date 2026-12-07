@@ -89,7 +89,7 @@ export const FAKE_GPU = 'ANGLE (NVIDIA, NVIDIA GeForce RTX 4070 Direct3D11 vs_5_
 
 export const FAKE_COSTS = { animPerAnimated: 0.4, animBase: 0.1, hud: 0.8, matrixPerNode: 0.0004, draw: 0.03, gfxHook: 0.2 } as const;
 
-export const FULL_WORLD: WorldSpec = { scenery: 5, statics: 3, buildings: 4, terrain: 6, objects: 8, animated: 8, particles: 3, veil: true, heldCasters: 3, floodRooms: 8 };
+export const FULL_WORLD: WorldSpec = { scenery: 5, statics: 3, buildings: 4, terrain: 6, objects: 8, animated: 8, particles: 3, veil: true, heldCasters: 3, cellMeshes: 3, floodRooms: 8 };
 
 /** A ServerObject as the manager holds it: `mesh` (ServerObject.mesh) and the cull state applyVisibility reads (here one flag standing for _culledByCell / lostCell / outOfWorld / PhysicsState hide). */
 export interface FakeObject { guid: number; name: string; mesh: THREE.Object3D; hiddenByGame: boolean }

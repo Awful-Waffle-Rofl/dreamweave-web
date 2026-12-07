@@ -44,3 +44,11 @@ Read the verdicts the way the report states them. A card whose run was interrupt
 - `error`, or any interrupted run: the entry stays `queued` for the next night, and two such runs in a row stop the night. Usually the stack failed, but a candidate-specific failure (an unresolvable `--base` or `--cand`, a refused pin) repeats every night: if the same entry fails twice, set it back to `idea` and fix it.
 
 Record each owner answer with `ledger decide <id> accepted|rejected|shelved --reason "<text>"` and commit the ledger entry, so the next session does not retry a decided idea.
+
+## 5. Three.js per-draw counters (a measurement build, never shipped)
+
+A profile says a share of `renderer.render` is three's per-draw path (`setProgram`, `WebGLUniforms.upload`, `renderBufferDirect`); it does not say which branches of that path the scene actually takes. `tools/three-overhead-census.ts` answers that with counts, from a build made with `ACJS_THREE_COUNTERS=1`: `tools/lib/three-counters.ts` injects counters into `node_modules/three/build/three.module.js` at build time (the Vite plugin is absent without the variable, so the default build is byte-for-byte unchanged: `bash tools/three-counters-build-proof.sh` builds both and compares hashes). The page then has `window.__threeCounters`, a ring of the last 120 frames.
+
+- Run: serve the counter build (`node --import tsx tools/serve-build.ts <dist dir> <port>`), attach as for `perf-ablate`, then `npx tsx tools/three-overhead-census.ts --scenario town-40fps [--param objbatch=0] [--label L]`. It writes `~/perf-lab/probes/three-census-<utc>.json` (summary and the raw frames). Any other build refuses with exit 3.
+- The counters are counts, not costs (section 1): the hooks add work, so a counter build's frame times mean nothing. Use them to say which branch a scene pays for (a material whose `version` moves every draw, light uniforms re-uploaded after every program switch), then measure that branch's cost with a profile or an ablation before acting on it.
+- A three upgrade that moves an injected anchor makes the build fail naming the anchor (`EDITS` in `tools/lib/three-counters.ts`); update the anchors, never skip one.

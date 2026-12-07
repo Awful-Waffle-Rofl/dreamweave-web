@@ -111,7 +111,8 @@ describe('wireWindowSnap', () => {
       f.wiring.onPlayerDescription();
       f.direct(UI_LAYOUT_UPDATE, GOLDEN.update);
       const hooks = f.gameUI.windowSnap!;
-      f.sent.length = 0;
+      f.sent.length = 0; // (the load itself saved once: the golden layout predates window 21's dock)
+      vi.advanceTimersByTime(SAVE_MIN_INTERVAL_MS);
       hooks.drop(14, { x: 600, y: 300, w: 150, h: 150 }, true); // alt: unsnapped, first save sends at once
       expect(f.sent.map(opcodeOf)).toEqual([UI_LAYOUT_SAVE]);
       hooks.dragMove(8, { x: 3, y: 3, w: 400, h: 100 }, false);

@@ -10,8 +10,8 @@ export const CT_HOLD_FRACTION = 0.5;
 
 export const CT_MAX_PER_TARGET = 8;
 export const CT_POOL_MAX = 96;
-export const CT_FONT_PX = 18;
-export const CT_SMALL_FONT_PX = 14;
+export const CT_FONT_PX = 27;
+export const CT_SMALL_FONT_PX = 21;
 
 export const DEBUFF_ICON_PX = 20;
 export const DEBUFF_GAP_PX = 2;

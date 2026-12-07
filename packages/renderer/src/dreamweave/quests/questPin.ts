@@ -81,6 +81,15 @@ export function questPinDecision(pin: TrackerPin | null, viewerIndoors: boolean,
   );
 }
 
+/**
+ * Whether the quest pin has a dot on the world map (and the map panel) for a viewer at `viewerCellId` (the radar's viewer cell). An indoor
+ * pin's dot would sit at its dungeon landblock's "outside" cell, which is no place on the world map, so it has one only while the viewer
+ * is in that landblock; every other pin kind is placed by its own cell and is not affected.
+ */
+export function questPinMapVisible(pin: TrackerPin, viewerCellId: number): boolean {
+  return pin.mode !== 'indoor' || sameLandblock(pin.cellId, viewerCellId);
+}
+
 /** What main.ts hands the watch: the edition test and the two stores' state. `pinHidden` is read ONLY while a tracker exists. */
 export interface QuestPinWatchDeps {
   isDreamWeave(): boolean;
