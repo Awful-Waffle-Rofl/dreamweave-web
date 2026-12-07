@@ -108,6 +108,12 @@ export interface FakeWorld {
   tick(): void;
   /** Mean drawn meshes per frame by scene-node name prefix, over the next `frames` frames (host-side, independent of the page tasks). */
   drawsByPrefix(prefix: string, frames: number): number;
+  /** Streaming creates a pool mesh (the mesh count is not fixed): it takes the current flag, and the rebuild hook sees it while culling is on. */
+  growTerrainPool(): THREE.Mesh;
+  /** Whether the page's terrain rebuild hook is installed. */
+  hasTerrainHook(): boolean;
+  /** Install (or with null remove) the terrain rebuild hook, as applyTerrainCull does at boot. */
+  installTerrainHook(h: ((m: THREE.Mesh) => void) | null): void;
 }
 
 const mesh = (name: string, instanced = false): THREE.Mesh => {
