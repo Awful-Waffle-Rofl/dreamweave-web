@@ -342,7 +342,9 @@ describe('pixel controls', () => {
       const rig = createDepthModelRig();
       rig.mesh('server_vis', { depth: 0.1 }, 3);
       (rig.renderer as unknown as { readRenderTargetPixels: (...a: unknown[]) => void }).readRenderTargetPixels = (_rt: unknown, _x: unknown, _y: unknown, _w: unknown, _h: unknown, out: unknown) => {
-        const o = out as Uint8Array; o.fill(0); o[0] = Math.floor(Math.random() * 200) + 1;
+        const o = out as Uint8Array; o.fill(0);
+        // 64 random bytes: two unseeded renders collide only with probability 200^-64 (one byte flaked about 1 run in 200)
+        for (let i = 0; i < Math.min(64, o.length); i++) o[i] = Math.floor(Math.random() * 200) + 1;
       };
       const api = await setup(rig, { pixel: true }, src);
       const px = (await api.capture()).round.pixel!;
@@ -549,6 +551,24 @@ describe('follow-up R1 to R5 (re-review of 6cd19bf9)', () => {
     expect((await api2.capture()).round.pixel!.positive!.pool, 'mutant: no pool recorded').toBeUndefined();
     api2.dispose();
   });
+  it('an empty candidate list keeps the pool: the note names why nothing could be hidden', async () => {
+    const rig = createDepthModelRig();
+    fakeReadback(rig);
+    rig.mesh('server_glass', { depth: 0.2, px: 'tr' }, 4, new THREE.MeshBasicMaterial({ transparent: true }));
+    const api = await setup(rig, { pixel: true });
+    const px = (await api.capture()).round.pixel!;
+    api.dispose();
+    const note = px.notes.find((n) => n.startsWith('no visible mesh to hide'));
+    expect(note, 'the note is there').toBeDefined();
+    expect(JSON.parse(note!.slice(note!.indexOf('{'))).material, 'and carries the pool: the blended mesh was left out for its material').toBeGreaterThanOrEqual(1);
+    const lost = mut(SWEEP_PAGE_SRC, "out.notes.push('no visible mesh to hide: ' + JSON.stringify(pool));", "out.notes.push('no visible mesh to hide');");
+    const rig2 = createDepthModelRig(); fakeReadback(rig2);
+    rig2.mesh('server_glass', { depth: 0.2, px: 'tr' }, 4, new THREE.MeshBasicMaterial({ transparent: true }));
+    const api2 = await setup(rig2, { pixel: true }, lost);
+    const note2 = (await api2.capture()).round.pixel!.notes.find((n) => n.startsWith('no visible mesh to hide'))!;
+    api2.dispose();
+    expect(note2, 'mutant: the pool is lost').not.toContain('{');
+  });
   /** A big mesh with six materials, three plain and three stencil-NEVER: three visible draws and three zero draws (a mixed object), and a smaller pure-visible one that changes nothing when hidden. */
   async function mixedScene(src: string): Promise<PixelControls> {
     const rig = createDepthModelRig();
@@ -572,6 +592,8 @@ describe('follow-up R1 to R5 (re-review of 6cd19bf9)', () => {
     expect(px.positive!.pool!.mixed, 'one mixed candidate').toBe(1);
     expect(px.positive!.tried!.map((t) => t.name), 'the pure one first although the mixed one is bigger').toEqual(['server_pure', 'server_mixed']);
     expect(px.positive!.name).toBe('server_mixed');
+    expect(px.positive!.mixed, 'the pass through a mixed object is recorded as such').toBe(true);
+    expect(px.positive!.tried!.map((t) => t.mixed), 'pure first, mixed second').toEqual([false, true]);
     expect(px.positive!.diff).toBe(100);
     expect(judgePixel(px, TINY)).toEqual([]);
     // mutant 1: mixed objects are not candidates (the old pool): nothing changes the image and the positive control fails
@@ -580,6 +602,9 @@ describe('follow-up R1 to R5 (re-review of 6cd19bf9)', () => {
     // mutant 2: mixed objects are not ranked after the pure ones
     const unranked = mut(mut(SWEEP_PAGE_SRC, "posList.sort((a, b) => (a.dark ? 1 : 0) - (b.dark ? 1 : 0) || (a.mixed ? 1 : 0) - (b.mixed ? 1 : 0) || b.rad - a.rad);", "posList.sort((a, b) => (a.dark ? 1 : 0) - (b.dark ? 1 : 0) || b.rad - a.rad);"), "posList.sort((a, b) => (a.mixed ? 1 : 0) - (b.mixed ? 1 : 0) || b.rad - a.rad);", "posList.sort((a, b) => b.rad - a.rad);");
     expect((await mixedScene(unranked)).positive!.tried![0].name, 'mutant: the bigger mixed object first').toBe('server_mixed');
+    // mutant 3: the flag is not recorded on the tried entries
+    const noFlag = mut(SWEEP_PAGE_SRC, "rad: Math.round(cand.rad), mixed: cand.mixed });", "rad: Math.round(cand.rad) });");
+    expect((await mixedScene(noFlag)).positive!.tried![1].mixed, 'mutant: no mixed flag').toBeUndefined();
   });
   it('the pass rule is unchanged: a candidate must still change more than 16 px by more than 1/255, whichever is tried first', async () => {
     const weak = (diff: number, max: number): PixelControls => ({ deterministic: 0, deterministicMax: 0, positive: { name: 'x', diff, max, draws: 0 }, negative: { name: 'z', diff: 0, draws: 0, max: 0 }, notes: [] });
@@ -1343,6 +1368,7 @@ describe('review F5: the precision fallback and the stencil replay', () => {
     const cap = await run(broken);
     expect(cap.round.stencilMismatch, 'not a why-5 (c is read in game order)').toBe(0);
     expect(judgeSuspects(cap.round), 'nor a precision suspect: the cross-check inherits the lost marks').toEqual([]);
+    expect(judgePass(cap.round), 'nothing in the pass judge sees it: only the pixel control can').toEqual([]);
     const neg = cap.round.pixel!.negative!;
     expect(neg.rescuedNames!.slice().sort(), 'the three clipped draws are the false zeros').toEqual(['envcell_clipped0', 'envcell_clipped1', 'envcell_clipped2']);
     expect(judgePixel(cap.round.pixel!, TINY).join(' ')).toContain('over the 10% cap');
@@ -1350,7 +1376,8 @@ describe('review F5: the precision fallback and the stencil replay', () => {
     const noNeg = mut(broken, "      if (zeros.length) {\n        img(zeros, bufB);", "      if (false) {\n        img(zeros, bufB);");
     const blind = await run(noNeg);
     expect(blind.round.pixel!.negative, 'mutant: without the negative control').toBeNull();
-    expect(judgePixel(blind.round.pixel!, TINY).join(' ')).not.toContain('over the 10% cap');
+    expect(judgePixel(blind.round.pixel!, TINY), 'mutant: nothing in the pixel judge catches it either').toEqual([]);
+    expect(judgePass(blind.round), 'nor the pass judge').toEqual([]);
   });
 });
 

@@ -947,15 +947,15 @@ export const SWEEP_PAGE_SRC = String.raw`async function sweepInstall(renderer, w
         for (const cand of posList.slice(0, o.posTries)) {
           const hd = img([cand.ob], bufB);
           const st = imageStat(bufA, bufB, w);
-          const rec = { name: nameOf(cand.ob), diff: st.n, max: st.max, draws: hd, detail: describeOb(cand.ob) };
-          tried.push({ name: rec.name, diff: st.n, max: st.max, rad: Math.round(cand.rad) });
+          const rec = { name: nameOf(cand.ob), diff: st.n, max: st.max, draws: hd, detail: describeOb(cand.ob), mixed: cand.mixed };
+          tried.push({ name: rec.name, diff: st.n, max: st.max, rad: Math.round(cand.rad), mixed: cand.mixed });
           const good = rec.diff > o.tolN && rec.max > 1;
           if (!best || (good && !(best.diff > o.tolN && best.max > 1)) || (!good && rec.diff > best.diff && !(best.diff > o.tolN && best.max > 1))) best = rec;
           if (good) break;
         }
         out.positive = Object.assign({}, best, { tried: tried, pool: pool });
         if (best.diff <= o.tolN || best.max <= 1) { const bo = posList.find((e) => nameOf(e.ob) === best.name); const pp = bo ? projectPx(bo.ob) : null; if (bo && pp) { img([bo.ob], bufB); addCrop('positive', bufA, bufB, pp.x, pp.y); } }
-      } else out.notes.push('no visible mesh to hide');
+      } else out.notes.push('no visible mesh to hide: ' + JSON.stringify(pool));
       if (zeros.length) {
         img(zeros, bufB);
         const ng = imageStat(bufA, bufB, w, true);
@@ -1370,7 +1370,7 @@ export interface PixelControls {
   /** Where they were, and which drawn objects cover those pixels (only when it differed). */
   detail?: { max: number; at: number[][]; who?: string[][] };
   /** Hiding one visible mesh: the best of the candidates tried (largest on screen first); `tried` lists each one with the pixels it changed. */
-  positive: { name: string; diff: number; draws: number; max?: number; detail?: string; tried?: Array<{ name: string; diff: number; max: number; rad: number }>; pool?: { vis: number; cand: number /* mixed of them also have zero draws */; notHideable: number; mixed: number; instanced: number; material: number; notVisual: number } } | null;
+  positive: { name: string; diff: number; draws: number; max?: number; detail?: string; mixed?: boolean; tried?: Array<{ name: string; diff: number; max: number; rad: number; mixed?: boolean }>; pool?: { vis: number; cand: number /* mixed of them also have zero draws */; notHideable: number; mixed: number; instanced: number; material: number; notVisual: number } } | null;
   /** Hiding the WHOLE zero set: the diff must stay within the tolerance. count = objects hidden, offenders = names found by bisecting when it was not. */
   negative: {
     name: string; diff: number; draws: number; count?: number; offenders?: string[]; max?: number; at?: number[][]; who?: string[][] | null;
