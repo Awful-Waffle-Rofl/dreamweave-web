@@ -178,11 +178,10 @@ export function createViewerObjectSweep(physics: (setupId: number) => ObjectPhys
   const ld = { x: 0, y: 0, z: 0 };
 
   /** The part-BSP blocker's collision in its own frame, built on a first sight and re-registered only when its shape changes (a door swinging). */
-  function entryFor(b: CreatureBlocker, model: ObjectPhysicsModel | null): Entry {
+  function entryFor(b: CreatureBlocker, model: ObjectPhysicsModel | null, epoch: number): Entry {
     const n = shapeOf(b, scratch);
     let e = cache.get(b.guid);
     if (e && sameShape(e.sig, scratch, n)) { e.used = clips; return e; }
-    const epoch = datMissEpoch();
     const collision = e?.collision ?? new DungeonCollision();
     for (const k of e?.keys ?? []) collision.removeKey(k);
     const own = { ...b, worldX: 0, worldY: 0, worldZ: 0, quat: IDENTITY };
@@ -239,10 +238,12 @@ export function createViewerObjectSweep(physics: (setupId: number) => ObjectPhys
 
   /** One blocker's contact distance along the boom (world pivot / direction), or `limit`. */
   function contactWith(b: CreatureBlocker, pivot: { x: number; y: number; z: number }, dx: number, dy: number, dz: number, limit: number): number {
+    // The miss epoch is read before the first lookup, so a miss that lookup notes also keeps the entry out of the cache.
+    const epoch = datMissEpoch();
     const model = physics(b.setupId);
     if (!model) return limit;
     if (usesBsp(b, model)) {
-      const e = entryFor(b, model);
+      const e = entryFor(b, model, epoch);
       if (!e.collision) return limit;
       toLocal(b.quat, pivot.x - b.worldX, pivot.y - b.worldY, pivot.z - b.worldZ, lp);
       toLocal(b.quat, dx, dy, dz, ld);

@@ -176,14 +176,19 @@ describe('synthetic door: the boom meets a closed door, not an open leaf out of 
     expect(clip(r, s, { x: -0.5, y: 1 }, { x: 1, y: 0 })).toBe(0.5);
   });
 
-  it('a model built across a streamed dat miss is not kept: the next frame builds it again', () => {
+  it('a model built across a streamed dat miss is not kept: it is cached once the dat is resident', () => {
     const r = mk(OFF);
     let resident = false;
-    const s = createViewerObjectSweep((id) => { if (!resident) { noteDatMiss(); return null; } return r.physics(id); });
-    expect(throughDoorway(r, s)).toBe(BOOM);
+    // The model resolves every time, but while the dat is not resident each lookup notes a streamed miss (a part GfxObj not loaded yet).
+    const s = createViewerObjectSweep((id) => { if (!resident) noteDatMiss(); return r.physics(id); });
+    const contact = 3 - 0.1 - R;
+    expect(throughDoorway(r, s)).toBeCloseTo(contact, 1);
+    expect(s.size).toBe(0);
+    expect(throughDoorway(r, s)).toBeCloseTo(contact, 1);
     expect(s.size).toBe(0);
     resident = true;
-    expect(throughDoorway(r, s)).toBeCloseTo(3 - 0.1 - R, 1);
+    expect(throughDoorway(r, s)).toBeCloseTo(contact, 1);
+    expect(s.size).toBe(1);
   });
 });
 
