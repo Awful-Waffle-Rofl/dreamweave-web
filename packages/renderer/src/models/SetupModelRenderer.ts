@@ -26,6 +26,38 @@ function poseSetupPart(part: THREE.Object3D, frame: { origin: { x: number; y: nu
 /** Scratch node buildSetupMesh poses a dormant part's placement on (poseSetupPart's maths, no allocation per part). */
 const dormantScratch = new THREE.Object3D();
 
+/**
+ * A transform-only anchor (a batched static's DefaultScript, EnvCellRenderer / LandblockObjectStreamer) has no
+ * `part_N` nodes, so an emitter whose CreateParticle hook names a part (PhysicsScriptPlayer.emitterParentNode)
+ * fell back to the anchor's own frame and lost the part's placement: a Setup whose part rests above the object
+ * origin drew its flames that far low (the Viamont Staging Area chandeliers, Setup 0x02000b50: part 0 rests 1.77 m
+ * up, its six candle hooks sit 1.33 m below the part). Retail's ParticleEmitter::SetParenting @ 0051c190 rides the
+ * CPhysicsPart, which sits at the placement frame.
+ *
+ * Record the Setup's Resting placement of every part that is not at the object origin as a dormant part
+ * (ElidedParts): the node is built only if an emitter asks for it (partOrMaterialize), so an anchor whose script
+ * names no part, or a part at the origin (every one-part pine), costs nothing and keeps the anchor as the frame.
+ * Returns how many parts were recorded.
+ */
+export function recordAnchorParts(anchor: THREE.Object3D, setup: Pick<SetupModel, 'parts' | 'placementFrames' | 'defaultScale' | 'parentIndex'>): number {
+  let recorded = 0;
+  for (const placement of getPartPlacements(setup)) {
+    const o = placement.frame.origin, q = placement.frame.orientation;
+    if (o.x === 0 && o.y === 0 && o.z === 0 && q.x === 0 && q.y === 0 && q.z === 0 && q.w === 1) continue;
+    poseSetupPart(dormantScratch, placement.frame);
+    dormantScratch.scale.set(1, 1, 1);
+    if (placement.scale) dormantScratch.scale.set(placement.scale.x, placement.scale.z, placement.scale.y);
+    elidePart(anchor, placement.partIndex, {
+      gfxObjId: placement.gfxObjId,
+      position: dormantScratch.position.clone(),
+      quaternion: dormantScratch.quaternion.clone(),
+      scale: placement.scale ? dormantScratch.scale.clone() : null,
+    });
+    recorded++;
+  }
+  return recorded;
+}
+
 export class SetupModelRenderer {
   private portalDb: DatDatabase;
   private modelRenderer: ModelRenderer;

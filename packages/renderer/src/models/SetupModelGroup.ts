@@ -57,7 +57,7 @@ export function resolvedPlacementFrameId(
  * placement unless a key is given (BUG.parent-event-placement-dropped —
  * a missing key falls back to Default, see placementFrameOf).
  */
-export function getPartPlacements(setup: SetupModel, placementKey: number = PLACEMENT_RESTING): PartPlacement[] {
+export function getPartPlacements(setup: Pick<SetupModel, 'parts' | 'placementFrames' | 'defaultScale' | 'parentIndex'>, placementKey: number = PLACEMENT_RESTING): PartPlacement[] {
   const placements: PartPlacement[] = [];
   const placementFrame = placementFrameOf(setup, placementKey);
 

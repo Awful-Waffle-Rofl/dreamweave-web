@@ -8,7 +8,7 @@ import { Environment, type CellStruct } from '@ac/dat-parser/file-types/Environm
 import type { Frame } from '@ac/dat-parser/file-types/Frame.js';
 import { prepareSurfaceMesh, surfaceRenderOrder, type MaterialFactory } from '../models/MaterialFactory.js';
 import { applyRetailLighting, cellObjectVariantOf, eraLightColor, retailLightRange, retailStaticLightDecay, setCellLighting, SURFACE_LUMINOSITY_KEY } from '../models/RetailLighting.js';
-import type { SetupModelRenderer } from '../models/SetupModelRenderer.js';
+import { recordAnchorParts, type SetupModelRenderer } from '../models/SetupModelRenderer.js';
 import { surfaceIsTextured, type ModelRenderer } from '../models/ModelRenderer.js';
 import { clampedSurfaceBatches } from '../models/GfxObjMesh.js';
 import type { SceneryInstancer, InstanceEntry } from '../terrain/SceneryInstancer.js';
@@ -553,7 +553,11 @@ export class EnvCellRenderer {
             anchor.position.copy(offset);
             anchor.quaternion.copy(localQuat);
             if (setup.lights.size > 0) this.attachDatLights(anchor, setup.lights.values());
-            if (setup.defaultScript) tagStaticScriptAnchor(anchor, stab.id, setup.defaultScript);
+            if (setup.defaultScript) {
+              tagStaticScriptAnchor(anchor, stab.id, setup.defaultScript);
+              // The script's part-attached emitters ride the part's placement, not the object origin.
+              recordAnchorParts(anchor, setup);
+            }
             group.add(anchor);
           }
         }
