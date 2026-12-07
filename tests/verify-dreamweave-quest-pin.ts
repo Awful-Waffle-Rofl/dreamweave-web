@@ -166,6 +166,26 @@ describe('the quest pin beam pool entry', () => {
     expect(overlay.ringOf(1)!.scale.x).toBe(1.5);
   });
 
+  it('the indoor marker keeps the column at full intensity and draws the ring at radius 1.0, half intensity', () => {
+    const { overlay, camera } = setup();
+    const p = qpin({ mode: 'indoor', cellId: INDOOR });
+    const w = pinWorld(p);
+    const gold = new THREE.Color(QUEST_PIN_COLOR);
+    // First dim the beam outdoors (near), so the indoor pass has to restore full intensity on the column.
+    const outdoor = qpin();
+    const wo = pinWorld(outdoor);
+    camera.position.set(wo.x - 10, wo.y, wo.z);
+    overlay.updateQuest(outdoor, { x: wo.x - 10, y: wo.y, z: wo.z }, false, OUTDOOR, camera);
+    expect((overlay.beamOf(6)!.material as THREE.MeshBasicMaterial).color.g).toBeCloseTo(gold.g * 0.35, 5);
+    camera.position.set(w.x - 3, w.y, w.z);
+    overlay.updateQuest(p, { x: w.x - 3, y: w.y, z: w.z }, true, INDOOR, camera);
+    const column = overlay.beamOf(6)!, ring = overlay.ringOf(6)!;
+    expect(column.visible && ring.visible).toBe(true);
+    expect((column.material as THREE.MeshBasicMaterial).color.getHexString()).toBe(gold.getHexString());
+    expect((ring.material as THREE.MeshBasicMaterial).color.g).toBeCloseTo(gold.g * QUEST_RING_INTENSITY, 5);
+    expect(ring.scale.x).toBe(QUEST_RING_RADIUS);
+  });
+
   it('indoors the tall beam never draws; an IndoorMarker is a short column with a ring and a label', () => {
     const { overlay, camera } = setup();
     const beam = qpin();

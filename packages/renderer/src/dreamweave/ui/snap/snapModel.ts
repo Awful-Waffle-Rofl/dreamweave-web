@@ -37,7 +37,11 @@ export interface ScreenSnap { h?: HEdge; v?: VEdge; dx?: number; dy?: number }
 export interface FollowSnap { to: number; edge: Side; align?: Side; o?: number }
 export type WindowSnap = ScreenSnap | FollowSnap;
 export const isFollow = (s: WindowSnap): s is FollowSnap => 'to' in s;
-export interface UiLayout { windows: Map<number, WindowSnap> }
+export interface UiLayout {
+  windows: Map<number, WindowSnap>;
+  /** The one-shot Quests & Pins dock migration has run for this layout (stored as `qpm: 1`); an old-dock entry after that is the player's own. */
+  qpDockMigrated?: boolean;
+}
 export interface Rect { x: number; y: number; w: number; h: number }
 export interface Screen { w: number; h: number }
 export interface SnapResult { snap: WindowSnap | null; rect: Rect; guides: Rect[] }
@@ -112,7 +116,7 @@ export function parseUiLayout(json: string): UiLayout | null {
       if (snap) windows.set(id, snap);
     }
   }
-  return { windows };
+  return { windows, qpDockMigrated: d.qpm === 1 };
 }
 
 export function serializeUiLayout(layout: UiLayout): string {
@@ -134,11 +138,12 @@ export function serializeUiLayout(layout: UiLayout): string {
       windows[String(id)] = o;
     }
   }
-  return JSON.stringify({ v: LAYOUT_VERSION, windows });
+  return layout.qpDockMigrated ? JSON.stringify({ v: LAYOUT_VERSION, windows, qpm: 1 }) : JSON.stringify({ v: LAYOUT_VERSION, windows });
 }
 
 export function defaultLayout(): UiLayout {
   return {
+    qpDockMigrated: true,
     windows: new Map<number, WindowSnap>([
       [8, { h: 'left', v: 'bottom', dx: 0, dy: 0 }],
       [9, { to: 10, edge: 'top', align: 'right' }],

@@ -1,6 +1,6 @@
 /**
  * DreamWeave Quests & Pins: ONE window (window id 21) for the tracked quest and the map indicators, replacing the old quest tracker
- * overlay and the Pins panel. A DOM window on the page, docked above the chat by default, snappable and resizable from its top-right
+ * overlay and the Pins panel. A DOM window on the page, docked top-left under the HUD row by default, snappable and resizable from its bottom-right
  * corner, foldable to its title bar, closable (a HUD icon reopens it). It holds no quest or pin state: main.ts hands it a TrackerView
  * and the pin rows every frame, and every action is a callback in `deps`. Server text and pin labels only ever reach the DOM
  * through textContent / input.value.
@@ -107,13 +107,14 @@ function css(): string {
   return `
 ${r}{position:fixed;box-sizing:border-box;padding:8px 10px;display:flex;flex-direction:column;gap:6px;
   background:#16140a;border:1px solid #c9a04a;border-radius:8px;box-shadow:0 6px 24px rgba(0,0,0,.6);color:#e9e1c8;font:13px/1.35 Inter,system-ui,sans-serif;user-select:none}
-${r}.dwqp-sized .dwqp-body{flex:1;min-height:0;overflow-y:auto}
-${r} .dwqp-body{display:flex;flex-direction:column;gap:6px}
+${r}{max-height:calc(100vh - ${QUESTS_PINS_DEFAULT_DY}px)}
+${r}.dwqp-sized .dwqp-body{flex:1}
+${r} .dwqp-body{display:flex;flex-direction:column;gap:6px;min-height:0;overflow-y:auto}
 ${r} .dwqp-title{cursor:move;font-weight:600;color:#e4cc83;display:flex;justify-content:space-between;gap:6px;padding-right:12px}
 ${r} .dwqp-title-text{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 ${r} .dwqp-fold,${r} .dwqp-x{flex:none;cursor:pointer;color:#b9ae8a;width:16px;text-align:center}
-${r} .dwqp-grip{position:absolute;right:1px;top:1px;width:14px;height:14px;cursor:nesw-resize;
-  background:linear-gradient(225deg,transparent 50%,#c9a04a 50%,#c9a04a 58%,transparent 58%,transparent 72%,#c9a04a 72%,#c9a04a 80%,transparent 80%)}
+${r} .dwqp-grip{position:absolute;right:1px;bottom:1px;width:14px;height:14px;cursor:nwse-resize;
+  background:linear-gradient(135deg,transparent 50%,#c9a04a 50%,#c9a04a 58%,transparent 58%,transparent 72%,#c9a04a 72%,#c9a04a 80%,transparent 80%)}
 ${r} .dwqp-qhead{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
 ${r} .dwqp-qtitle{font-weight:600;color:#e4cc83;min-width:0;overflow-wrap:anywhere}
 ${r} .dwqp-pill{border:1px solid #2a2614;border-radius:10px;padding:0 6px;font-size:11px;color:#b9ae8a;white-space:nowrap}
@@ -591,7 +592,7 @@ export class QuestsPinsPanel {
     this.redraw();
   }
 
-  /** The resize grip at the top-right corner: the window grows upward and rightward, its bottom-left corner stays (a snapped window keeps its edge). */
+  /** The resize grip at the bottom-right corner: the window grows downward and rightward, its top-left corner stays (the window is docked by its top). */
   private buildGrip(): HTMLElement {
     const grip = this.el('div', 'dwqp-grip');
     grip.title = 'Drag to resize';
@@ -606,10 +607,9 @@ export class QuestsPinsPanel {
       const move = (m: MouseEvent): void => {
         const maxW = Math.max(QP_WIDTH_MIN, Math.min(QP_WIDTH_MAX, w.innerWidth - r.left));
         const nw = Math.min(Math.max(QP_WIDTH_MIN, r.width + m.clientX - startX), maxW);
-        const bottom = r.top + r.height;
-        const nh = Math.min(Math.max(140, r.height - (m.clientY - startY)), Math.max(140, bottom));
-        const at = this.deps.adjustResize?.({ x: Math.round(r.left), y: Math.round(bottom - nh), w: Math.round(nw), h: Math.round(nh) })
-          ?? { x: Math.round(r.left), y: Math.round(bottom - nh), w: Math.round(nw), h: Math.round(nh) };
+        const nh = Math.min(Math.max(140, r.height + (m.clientY - startY)), Math.max(140, w.innerHeight - r.top));
+        const at = this.deps.adjustResize?.({ x: Math.round(r.left), y: Math.round(r.top), w: Math.round(nw), h: Math.round(nh) })
+          ?? { x: Math.round(r.left), y: Math.round(r.top), w: Math.round(nw), h: Math.round(nh) };
         last = { x: Math.round(at.x), y: Math.round(at.y), w: Math.round(at.w), h: Math.round(at.h) };
         placePanel(root, last.x, last.y);
         root.style.width = `${last.w}px`;

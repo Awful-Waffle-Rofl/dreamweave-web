@@ -2,6 +2,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { loadDomWindow } from './_harness/dom.js';
 import { AUTO_HUD_ROOT_ID, createAutoPlayHud } from '../packages/renderer/src/dreamweave/autoplay/AutoPlayHud.js';
+import { ZLayer } from '../packages/renderer/src/ui/ZIndexRegistry.js';
 import { AUTO_STATUS } from '../packages/renderer/src/dreamweave/autoplay/copy.js';
 
 async function setup(opts: { reduced?: boolean; store?: Record<string, string>; keepStore?: boolean } = {}) {
@@ -74,6 +75,26 @@ describe('auto-play HUD', () => {
     // Every control blurs after a click, so focus is on the body: Escape arrives there.
     doc.body.dispatchEvent(new win.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
     expect(tray.hidden).toBe(true);
+  });
+
+  it('an open tray lifts the HUD row above the floating panels; every close path puts it back', async () => {
+    const { win, doc, hud, more, tray, root } = await setup();
+    const open = (): void => { if (tray.hidden) more.click(); };
+    expect(root.style.zIndex).toBe(String(ZLayer.HUD_TOOLBAR));
+    expect(ZLayer.PANEL_MAX).toBeGreaterThan(ZLayer.PANEL_BASE);
+    open();
+    expect(root.style.zIndex).toBe(String(ZLayer.PANEL_MAX));
+    more.click(); // the arrow again
+    expect(root.style.zIndex).toBe(String(ZLayer.HUD_TOOLBAR));
+    open();
+    doc.body.dispatchEvent(new win.Event('pointerdown', { bubbles: true })); // outside press
+    expect(root.style.zIndex).toBe(String(ZLayer.HUD_TOOLBAR));
+    open();
+    doc.body.dispatchEvent(new win.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    expect(root.style.zIndex).toBe(String(ZLayer.HUD_TOOLBAR));
+    open();
+    hud.setVisible(false);
+    expect(root.style.zIndex).toBe(String(ZLayer.HUD_TOOLBAR));
   });
 
   it('Escape reaches other listeners (use-on-target cancel): it is never stopped, open or closed', async () => {

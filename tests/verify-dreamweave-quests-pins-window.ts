@@ -764,10 +764,10 @@ describe('Quests & Pins window DOM', () => {
     expect(root()!.style.left).toBe('7px');
     expect(places.at(-1)).toEqual([340, 222]);
   });
-  it('the fallback place, with no saved spot and no layout, is the left edge above the bottom; a saved spot is clamped and used', async () => {
+  it('the fallback place, with no saved spot and no layout, is the top-left under the HUD row; a saved spot is clamped and used', async () => {
     const a = await make();
     a.panel.update(0, 1, 0, () => questView());
-    expect([a.root()!.style.left, a.root()!.style.bottom]).toEqual(['0px', '220px']);
+    expect([a.root()!.style.left, a.root()!.style.top, a.root()!.style.bottom]).toEqual(['8px', '84px', '']);
     const b = await make({ loadGeometry: () => ({ x: 100, y: 200, w: 400 }) });
     b.panel.update(0, 1, 0, () => questView());
     expect([b.root()!.style.left, b.root()!.style.top, b.root()!.style.width]).toEqual(['100px', '200px', '400px']);
@@ -780,22 +780,32 @@ describe('Quests & Pins window DOM', () => {
     narrow.panel.update(0, 1, 0, () => questView());
     expect([narrow.root()!.style.width, narrow.root()!.style.height]).toEqual(['290px', '']);
   });
-  it('the grip at the top-right grows the window upward and rightward through adjustResize and saves the size', async () => {
+  it('the grip at the bottom-right grows the window downward and rightward through adjustResize and saves the size; the top stays', async () => {
     const seen: Array<{ x: number; y: number; w: number; h: number }> = [];
     const { doc, panel, root, geoms } = await make({ adjustResize: (r) => { seen.push({ ...r }); return { ...r }; } });
     panel.update(0, 1, 0, () => questView());
-    root()!.getBoundingClientRect = () => ({ left: 100, top: 400, width: 340, height: 200, right: 440, bottom: 600, x: 100, y: 400, toJSON: () => ({}) }) as DOMRect;
+    root()!.getBoundingClientRect = () => ({ left: 100, top: 84, width: 340, height: 200, right: 440, bottom: 284, x: 100, y: 84, toJSON: () => ({}) }) as DOMRect;
     const W = doc.defaultView as any;
     const grip = root()!.querySelector('.dwqp-grip') as HTMLElement;
-    grip.dispatchEvent(new W.MouseEvent('mousedown', { bubbles: true, cancelable: true, clientX: 440, clientY: 400 }));
-    W.dispatchEvent(new W.MouseEvent('mousemove', { clientX: 500, clientY: 360 })); // 60 right, 40 up
-    expect(seen.at(-1)).toEqual({ x: 100, y: 360, w: 400, h: 240 }); // the bottom edge stays at 600
-    expect([root()!.style.left, root()!.style.top, root()!.style.width, root()!.style.height]).toEqual(['100px', '360px', '400px', '240px']);
-    W.dispatchEvent(new W.MouseEvent('mousemove', { clientX: 900, clientY: 0 }));
-    expect(seen.at(-1)).toMatchObject({ w: 460 }); // capped at 460
+    grip.dispatchEvent(new W.MouseEvent('mousedown', { bubbles: true, cancelable: true, clientX: 440, clientY: 284 }));
+    W.dispatchEvent(new W.MouseEvent('mousemove', { clientX: 500, clientY: 324 })); // 60 right, 40 down
+    expect(seen.at(-1)).toEqual({ x: 100, y: 84, w: 400, h: 240 }); // the top edge stays at 84
+    expect([root()!.style.left, root()!.style.top, root()!.style.width, root()!.style.height]).toEqual(['100px', '84px', '400px', '240px']);
+    W.dispatchEvent(new W.MouseEvent('mousemove', { clientX: 900, clientY: 5000 }));
+    expect(seen.at(-1)).toMatchObject({ w: 460, h: W.innerHeight - 84 }); // width capped at 460, height at the viewport bottom
     W.dispatchEvent(new W.MouseEvent('mouseup', {}));
     expect(geoms.at(-1)).toMatchObject({ w: 460 });
     expect(geoms.at(-1)!.h).toBeGreaterThan(139);
+  });
+  it('the progress bar reaches the DOM: a skipped optional step and an optional one ahead get their classes and a title each', async () => {
+    const { panel, root } = await make();
+    panel.update(0, 1, 0, () => questView({ currentStep: 2 }, [
+      step({ state: 'done', text: 'a' }), step({ state: 'todo', optional: true, text: 'b' }), step({ state: 'current', text: 'c' }),
+      step({ state: 'todo', optional: true, text: 'd' }), step({ state: 'todo', text: 'e' }),
+    ]));
+    const segs = [...root()!.querySelectorAll('.dwqp-seg')] as HTMLElement[];
+    expect(segs.map((e) => e.className.replace('dwqp-seg ', ''))).toEqual(['dwqp-seg-done', 'dwqp-seg-skipped', 'dwqp-seg-current', 'dwqp-seg-optional', 'dwqp-seg-ahead']);
+    expect(segs.map((e) => e.title)).toEqual(['Step 1: done', 'Step 2: optional, skipped', 'Step 3: current', 'Step 4: optional, ahead', 'Step 5: ahead']);
   });
   it('the resize grip is not offered while collapsed; collapsing drops the saved height and expanding restores it', async () => {
     const { panel, root } = await make({ loadGeometry: () => ({ w: 340, h: 300 }) });

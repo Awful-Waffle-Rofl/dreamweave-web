@@ -69,7 +69,9 @@ describe('steps: compact and expanded', () => {
   });
   it('a finished quest with an undone optional step shows it as skipped', () => {
     const v = view({ complete: true }, [step({ state: 'done' }), step({ state: 'todo', optional: true }), step({ state: 'done' })]);
-    expect(buildStepsView(v, false).segments).toEqual(['done', 'skipped', 'done']);
+    const s = buildStepsView(v, false);
+    expect(s.segments).toEqual(['done', 'skipped', 'done']);
+    expect(s.progressText).toBe('Complete (1 optional skipped)'); // never "All 3 steps done" beside a skipped notch
   });
   it('segmentTitle: one tooltip per state', () => {
     expect(segmentTitle('skipped', 2)).toBe('Step 2: optional, skipped');

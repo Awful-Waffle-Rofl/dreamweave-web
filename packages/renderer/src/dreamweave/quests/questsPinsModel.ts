@@ -141,7 +141,7 @@ export function buildStepsView(view: Pick<TrackerView, 'rows' | 'complete'>, exp
   const currentNumber = cur >= 0 ? cur + 1 : total;
   return {
     currentIndex: cur, currentNumber, total, done, ahead, skipped, segments,
-    progressText: cur >= 0 ? `Step ${currentNumber} of ${total}` : `All ${total} steps done`,
+    progressText: cur >= 0 ? `Step ${currentNumber} of ${total}` : skipped > 0 ? `Complete (${skipped} optional skipped)` : `All ${total} steps done`,
     toggleText: expanded ? QP_HIDE_STEPS_TEXT : `Show all ${total} steps (${done} done${extra}, ${ahead} ahead)`,
   };
 }

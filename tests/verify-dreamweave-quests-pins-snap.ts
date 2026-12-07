@@ -89,6 +89,28 @@ describe('window 21 default dock', () => {
     expect(t.saves).toHaveLength(1);
     expect(parseUiLayout(t.saves[0])!.windows.get(21)).toEqual({ h: 'left', v: 'top', dx: 8, dy: 84 });
   });
+  it('the migration is one-shot: it fires once and saves the marker; reloading the result changes and saves nothing', () => {
+    const t = make({ 8: CHAT, 21: QP });
+    t.c.onLayoutLoaded('{"v":1,"windows":{"21":{"to":"8","edge":"top","align":"left"}}}');
+    expect(t.saves).toHaveLength(1);
+    expect(JSON.parse(t.saves[0]).qpm).toBe(1);
+    const t2 = make({ 8: CHAT, 21: QP });
+    t2.c.onLayoutLoaded(t.saves[0]);
+    expect(t2.saves).toHaveLength(0);
+    expect(t2.c.placeFor(21, 340, 180)).toEqual({ x: 8, y: 84 });
+  });
+  it('a player who docks it above the chat after the migration keeps it there across a reload', () => {
+    const t = make({ 8: CHAT, 21: QP });
+    t.c.onLayoutLoaded('{"v":1,"windows":{"21":{"to":"8","edge":"top","align":"left"}}}'); // migrates, marker saved
+    t.c.drop(21, { x: 3, y: 384, w: 340, h: 180 }, false); // drag it back onto the chat's top edge
+    const saved = t.saves.at(-1)!;
+    expect(parseUiLayout(saved)!.windows.get(21)).toEqual({ to: 8, edge: 'top', align: 'left' });
+    const t2 = make({ 8: CHAT, 21: QP });
+    t2.c.onLayoutLoaded(saved);
+    expect(parseUiLayout(saved)!.qpDockMigrated).toBe(true);
+    expect(t2.saves).toHaveLength(0);
+    expect(t2.c.placeFor(21, 340, 180)).toEqual({ x: 0, y: 568 - 180 });
+  });
   it('any other saved entry for 21 is kept (a changed offset, another leader, another alignment, a different screen snap)', () => {
     const kept = [
       '{"to":"8","edge":"top","align":"left","o":30}',

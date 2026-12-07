@@ -81,7 +81,9 @@ export class SnapController implements WindowSnapHooks {
     return m;
   }
 
-  private save(): void { this.deps.save(serializeUiLayout(this.layout)); }
+  /** Every layout this controller holds carries the migration marker: it is set once a layout has loaded, so saves always persist it. */
+  private ser(l: UiLayout): string { return serializeUiLayout({ windows: l.windows, qpDockMigrated: true }); }
+  private save(): void { this.deps.save(this.ser(this.layout)); }
 
   placeFor(windowId: number, w?: number, h?: number): Pos | null {
     if (!this.isLoaded && !this.touched.has(windowId)) return null;
@@ -107,8 +109,9 @@ export class SnapController implements WindowSnapHooks {
         if (d && !base.windows.has(id) && !this.touched.has(id) && !this.deps.fallback(id)) { base.windows.set(id, d); mustSave = true; }
       }
       // Quests & Pins used to default to docking above the chat; an entry still exactly that moves to the new default.
+      // One-shot: once a layout carries the marker, an old-dock entry is the player's own choice and stays.
       const qp = defaults.windows.get(QUESTS_PINS_WINDOW_ID);
-      if (qp && !this.touched.has(QUESTS_PINS_WINDOW_ID) && isOldQuestsPinsDock(base.windows.get(QUESTS_PINS_WINDOW_ID))) {
+      if (qp && !parsed.qpDockMigrated && !this.touched.has(QUESTS_PINS_WINDOW_ID) && isOldQuestsPinsDock(base.windows.get(QUESTS_PINS_WINDOW_ID))) {
         base.windows.set(QUESTS_PINS_WINDOW_ID, qp); mustSave = true;
       }
     } else {
@@ -136,9 +139,9 @@ export class SnapController implements WindowSnapHooks {
       if (this.touched.has(id) || !isFollow(s)) continue;
       if (wouldLoop(base, id, s.to)) base.windows.delete(id);
     }
-    const before = serializeUiLayout(base);
+    const before = this.ser(base);
     this.layout = convertOrphans(base, this.deps.rects(), this.deps.screen());
-    if (serializeUiLayout(this.layout) !== before) mustSave = true;
+    if (this.ser(this.layout) !== before) mustSave = true;
     if (this.droppedBeforeLoad) mustSave = true;
     this.isLoaded = true;
     this.droppedBeforeLoad = false;
