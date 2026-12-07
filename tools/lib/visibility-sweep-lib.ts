@@ -392,7 +392,10 @@ export const SWEEP_PAGE_SRC = String.raw`async function sweepInstall(renderer, w
       }
     } else if (mode === 'WQ') {
       // why a draw that rasterises nothing rasterises nothing: only meaningful for draws the c query answered 0, but the answer is not known while issuing, so every real draw gets the three
-      if (!o.why || d.pp || d.control || d.sw || d.infra) return undefined;
+      if (!o.why || d.pp || d.control) return undefined;
+      // the stencil writers are replayed (as FQ does) so a stencil-tested draw meets the marks the frame made: otherwise every one of them reads stencil-rejected whatever its real cause
+      if (d.sw) { run(m, false, false, undefined, undefined, camera, scene, geometry, ob, group); return undefined; }
+      if (d.infra) return undefined;
       whyQ(d, 'w1', 1, camera, scene, geometry, group);
       whyQ(d, 'w2', 2, camera, scene, geometry, group);
       whyQ(d, 'w3', 3, camera, scene, geometry, group);
@@ -668,7 +671,7 @@ export const SWEEP_PAGE_SRC = String.raw`async function sweepInstall(renderer, w
 
   /** Phase 2, after every query has answered: the ladder, the rows, the object table the pixel controls use. */
   const finishRound = (job) => {
-    const round = { rows: [], codes: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0], controls: {}, pixel: null, hasControls: job.hasControls, fidelity: { real: job.real, seq: job.seq.filter((x) => !x.control).length, mismatch: job.mismatch + job.coverMismatch }, ms: job.ms, cpu: job.cpu, size: [job.w, job.h], unresolved: 0, suspects: 0, judged: 0, samples: job.samples };
+    const round = { rows: [], codes: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0], controls: {}, pixel: null, hasControls: job.hasControls, fidelity: { real: job.real, seq: job.seq.filter((x) => !x.control).length, mismatch: job.mismatch + job.coverMismatch }, ms: job.ms, cpu: job.cpu, size: [job.w, job.h], unresolved: 0, suspects: 0, stencilMismatch: 0, judged: 0, samples: job.samples };
     const objSeen = new Map();
     for (const d of job.seq) {
       // a draw that read zero under EQUAL but samples under LEQUAL with a pull toward the camera is a depth mismatch, not an occluded draw: counted visible (the conservative direction)
@@ -679,12 +682,13 @@ export const SWEEP_PAGE_SRC = String.raw`async function sweepInstall(renderer, w
       if (!d.infra && d.issued !== false && (d.n === -1 || d.f < 0 || d.c < 0 || d.fb === -1 || (d.f === 1 && (d.k === -1 || d.k === -3)) || (d.f === 0 && (d.t === -1 || d.b === -1)))) round.unresolved++;
       if (d.control) { round.controls[d.name] = { n: d.n, f: d.f, c: d.c }; continue; }
       if (!d.infra && d.issued !== false) round.judged++;
+      // 1 back-facing only, 2 alpha discard, 3 stencil, 5 the replay reads nothing but the game-order naive stage sampled the draw, so it cannot be back-facing, alpha or stencil in the game's frame (a replay mismatch: counted VISIBLE, the conservative reading, and kept out of every waste total), 4 nothing even with all three relaxed, 11-16 see frustumWhy, 0 unknown or not asked
+      let why = 0;
+      if (d.code === 3) why = d.n > 0 ? 5 : d.w1 > 0 ? 1 : d.w2 > 0 ? 2 : d.w3 > 0 ? 3 : d.w3 === 0 ? 4 : 0;
+      else if (d.code === 1) why = d.fwhy || 0;
+      if (why === 5) { d.code = 0; round.stencilMismatch++; }
       round.codes[d.code]++;
       const fl = (d.sw ? 1 : 0) | (d.material.transparent ? 2 : 0) | (d.material.alphaTest > 0 ? 4 : 0) | (d.elig ? 8 : 0) | (d.tag ? 16 + (d.tag === 2 ? 16 : 0) : 0) | (inconsistent ? 64 : 0) | (d.precision ? 256 : 0);
-      // 1 back-facing only, 2 alpha discard, 3 stencil, 5 stencil in this replay but the game-order naive stage sampled the draw (a replay mismatch: suspect), 4 nothing even with all three relaxed (degenerate, behind the camera, scissor-clipped); 11-14 see frustumWhy; 0 unknown or not asked
-      let why = 0;
-      if (d.code === 3) why = d.w1 > 0 ? 1 : d.w2 > 0 ? 2 : d.w3 > 0 ? (d.n > 0 ? 5 : 3) : d.w3 === 0 ? 4 : 0;
-      else if (d.code === 1) why = d.fwhy || 0;
       round.rows.push([d.o, d.m, d.code, fl, d.n, c.rad < 0 ? -1 : Math.round(c.rad * 10) / 10, why]);
       let sn = objSeen.get(d.object);
       if (!sn) { sn = { vis: 0, zero: 0, infra: 0 }; objSeen.set(d.object, sn); }
@@ -806,9 +810,11 @@ export const SWEEP_PAGE_SRC = String.raw`async function sweepInstall(renderer, w
           g.drawImage(tmp, 0, 0, cw, ch, k * (cw * S4 + 4), 0, cw * S4, ch * S4);
         }
         return { x: x0, y: y0, w: cw, h: ch, png: cv.toDataURL('image/png').split(',')[1] };
-      } catch (e) { err(e); return null; }
+      } catch (e) { dnotes.push('crop failed: ' + String(e && e.message || e).slice(0, 100)); return null; }
     };
     const crops = [];
+    // a failure while building a diagnostic is a note, never a capture error (a broken canvas must not cost the pose)
+    const dnotes = [];
     const addCrop = (control, a, b, cx, cy) => { const c = cropPng(a, b, cx, cy); if (c && crops.length < 4) crops.push(Object.assign({ control: control }, c)); };
     // the drawn objects whose projected sphere covers the pixel: the likely owners of a pixel that changed
     const whoCovers = (x, y) => {
@@ -849,7 +855,7 @@ export const SWEEP_PAGE_SRC = String.raw`async function sweepInstall(renderer, w
     // after the hide: what changes from here on is the render's doing, not ours
     scene.traverse((ob) => { if (!ob.userData.vcControl) sigs0.set(ob, sigOf(ob)); });
     posList.sort((a, b) => b.rad - a.rad);
-    const out = { base: 0, positive: null, negative: null, deterministic: null, notes: [], crops: crops };
+    const out = { base: 0, positive: null, negative: null, deterministic: null, notes: dnotes, crops: crops };
     // time stands still for the window: a shader or light that reads the clock while it is drawn must give the same image twice
     const perf = typeof performance !== 'undefined' ? performance : null;
     const perfOwn = !!(perf && Object.prototype.hasOwnProperty.call(perf, 'now'));
@@ -869,12 +875,12 @@ export const SWEEP_PAGE_SRC = String.raw`async function sweepInstall(renderer, w
       out.deterministicMax = det.max;
       if (det.n > 0) {
         // frame parity: a third render equal to the first and not the second means something toggles on alternate renders
-        try { const bufC = new Uint8Array(bufA.length); img([], bufC); out.parity = { acN: imageStat(bufA, bufC, w).n, bcN: imageStat(bufB, bufC, w).n }; } catch (e) { err(e); }
+        try { const bufC = new Uint8Array(bufA.length); img([], bufC); out.parity = { acN: imageStat(bufA, bufC, w).n, bcN: imageStat(bufB, bufC, w).n }; } catch (e) { dnotes.push('parity failed: ' + String(e && e.message || e).slice(0, 100)); }
         const moved = [];
         scene.traverse((ob) => { if (moved.length < 8 && sigs0.has(ob) && sigs0.get(ob) !== sigOf(ob)) moved.push(describeOb(ob).slice(0, 150)); });
         out.moved = moved;
       }
-      if (det.n > 0) { out.detail = { max: det.max, at: det.at }; try { out.detail.who = det.at.slice(0, 3).map((q) => whoCovers(q[0], q[1])); } catch (e) { err(e); } if (det.n > o.tolN || det.max > o.tolD) addCrop('deterministic', bufA, bufB, det.at[0][0], det.at[0][1]); }
+      if (det.n > 0) { out.detail = { max: det.max, at: det.at }; try { out.detail.who = det.at.slice(0, 3).map((q) => whoCovers(q[0], q[1])); } catch (e) { dnotes.push('who failed: ' + String(e && e.message || e).slice(0, 100)); } if (det.n > o.tolN || det.max > o.tolD) addCrop('deterministic', bufA, bufB, det.at[0][0], det.at[0][1]); }
       if (posList.length) {
         let best = null;
         const tried = [];
@@ -883,18 +889,19 @@ export const SWEEP_PAGE_SRC = String.raw`async function sweepInstall(renderer, w
           const st = imageStat(bufA, bufB, w);
           const rec = { name: nameOf(cand.ob), diff: st.n, max: st.max, draws: hd, detail: describeOb(cand.ob) };
           tried.push({ name: rec.name, diff: st.n, max: st.max, rad: Math.round(cand.rad) });
-          if (!best || rec.diff > best.diff) best = rec;
-          if (rec.diff > o.tolN) break;
+          const good = rec.diff > o.tolN && rec.max > 1;
+          if (!best || (good && !(best.diff > o.tolN && best.max > 1)) || (!good && rec.diff > best.diff && !(best.diff > o.tolN && best.max > 1))) best = rec;
+          if (good) break;
         }
         out.positive = Object.assign({}, best, { tried: tried });
-        if (best.diff <= o.tolN) { const bo = posList.find((e) => nameOf(e.ob) === best.name); const pp = bo ? projectPx(bo.ob) : null; if (bo && pp) { img([bo.ob], bufB); addCrop('positive', bufA, bufB, pp.x, pp.y); } }
+        if (best.diff <= o.tolN || best.max <= 1) { const bo = posList.find((e) => nameOf(e.ob) === best.name); const pp = bo ? projectPx(bo.ob) : null; if (bo && pp) { img([bo.ob], bufB); addCrop('positive', bufA, bufB, pp.x, pp.y); } }
       } else out.notes.push('no visible mesh to hide');
       if (zeros.length) {
         img(zeros, bufB);
         const ng = imageStat(bufA, bufB, w);
         const diff = ng.n;
         let negWho = null;
-        if (diff > 0) { try { negWho = ng.at.slice(0, 3).map((q) => whoCovers(q[0], q[1])); } catch (e) { err(e); } if (diff > o.tolN || ng.max > o.tolD) addCrop('negative', bufA, bufB, ng.at[0][0], ng.at[0][1]); }
+        if (diff > 0) { try { negWho = ng.at.slice(0, 3).map((q) => whoCovers(q[0], q[1])); } catch (e) { dnotes.push('who failed: ' + String(e && e.message || e).slice(0, 100)); } if (diff > o.tolN || ng.max > o.tolD) addCrop('negative', bufA, bufB, ng.at[0][0], ng.at[0][1]); }
         out.negative = { name: 'the whole zero set (' + zeros.length + ' objects)', diff: diff, draws: 0, count: zeros.length, offenders: [], max: ng.max, at: ng.at, who: negWho };
         if ((diff > o.tolN || ng.max > o.tolD) && zeros.length > 1) {
           let budget = 16;
@@ -1212,7 +1219,7 @@ export const SWEEP_PAGE_SRC = String.raw`async function sweepInstall(renderer, w
 /** One draw of one pose: [object index, material index, reason code, flag bits, naive samples (1, 0, -2 none), projected radius px (-1 unknown)]. */
 /** [object, material, reason code, flags, naive samples, projected radius px, why (noRaster 1-4, frustum 11-14, 0 = none)] */
 export type SweepRow = [number, number, number, number, number, number, number?];
-export const WHY_NAMES: Readonly<Record<number, string>> = { 1: 'back-facing only (both faces would rasterise)', 2: 'alpha discard (rasterises with the discard off)', 3: 'stencil rejected (rasterises with the stencil test off)', 5: 'stencil rejected in the replay but SAMPLED in the game-order naive stage (replay stencil mismatch: suspect, not trusted as waste)', 4: 'nothing even with faces, alpha and stencil relaxed: degenerate, behind the camera plane or scissor-clipped', 11: 'frustumCulled=false and the geometry box is wholly outside the frustum (a bounds cull would remove it)', 15: 'frustumCulled=false and the box reaches into the frustum (region-wide mesh; its zero draws are in the parts out of view)', 16: 'frustumCulled=false on an instanced or batched object (instance bounds never tested)', 12: 'instanced, batched or skinned (three tests another volume)', 13: 'ordinary mesh three should have culled (suspect: frame/test discrepancy)', 14: 'bounding sphere outside but the geometry box is inside the frustum (bad bounds)' };
+export const WHY_NAMES: Readonly<Record<number, string>> = { 1: 'back-facing only (both faces would rasterise)', 2: 'alpha discard (rasterises with the discard off)', 3: 'stencil rejected (rasterises with the stencil test off)', 5: 'reads zero in the replay but SAMPLED in the game-order naive stage (a replay mismatch, probably stencil: counted visible, in no waste total)', 4: 'nothing even with faces, alpha and stencil relaxed: degenerate, behind the camera plane or scissor-clipped', 11: 'frustumCulled=false and the geometry box is wholly outside the frustum (a bounds cull would remove it)', 15: 'frustumCulled=false and the box reaches into the frustum (region-wide mesh; its zero draws are in the parts out of view)', 16: 'frustumCulled=false on an instanced or batched object (instance bounds never tested)', 12: 'instanced, batched or skinned (three tests another volume)', 13: 'ordinary mesh three should have culled (suspect: frame/test discrepancy)', 14: 'bounding sphere outside but the geometry box is inside the frustum (bad bounds)' };
 
 export interface SweepObject { n: string; p: string[]; c: number; ck: string; k: string; i: number; s: number; pos: [number, number, number] }
 export interface SweepMaterial { i: number; type: string; side: number; transparent: boolean; alphaTest: number; depthWrite: boolean; depthTest: boolean; colorWrite: boolean; stencilW: boolean }
@@ -1276,6 +1283,8 @@ export interface SweepRound {
   unresolved: number;
   /** Draws that read zero under EQUAL but sampled under LEQUAL with a pull toward the camera: counted visible, reported here. */
   suspects: number;
+  /** Draws the replay read stencil-rejected but the game-order naive stage sampled (why 5): counted visible, kept out of every waste total. */
+  stencilMismatch?: number;
   /** Draws judged by the ladder (not infrastructure, not a control, not unissued): the denominator of the suspect share. */
   judged: number;
   /** MSAA samples of the sweep's render target (the game's scene target's). */
@@ -1376,6 +1385,8 @@ export function judgePixel(p: PixelControls | null, tol: PixelTol = DEFAULT_TOL)
   const detOk = p.deterministic === 0 || (p.deterministic !== null && tolerated(p.deterministic, p.deterministicMax, tol));
   if (!detOk) out.push(`two renders of the same frame differed in ${p.deterministic} pixels${p.deterministicMax !== undefined ? ` (largest channel delta ${p.deterministicMax}/255; tolerated: at most ${tol.n} pixels and ${tol.d}/255)` : ''} (the pixel controls are unreliable)`);
   if (p.positive && p.positive.diff <= tol.n) out.push(`hiding a visible object (${p.positive.name}${p.positive.tried && p.positive.tried.length > 1 ? `, best of ${p.positive.tried.length} tried` : ''}) changed ${p.positive.diff} pixels, not more than the ${tol.n} that are tolerated elsewhere`);
+  // a positive that changed only by one 8-bit level could be the same noise the determinism tolerance lets through: it must also change a pixel by more than 1/255
+  if (p.positive && p.positive.diff > tol.n && p.positive.max !== undefined && p.positive.max <= 1) out.push(`hiding a visible object (${p.positive.name}) changed ${p.positive.diff} pixels but by at most 1/255: that is noise, not the object`);
   if (p.positive && p.positive.draws !== 0) out.push(`the hidden visible object (${p.positive.name}) still submitted ${p.positive.draws} draws`);
   const negOk = p.negative !== null && (p.negative.diff === 0 || tolerated(p.negative.diff, p.negative.max, tol));
   if (p.negative && !negOk) out.push(`hiding ${p.negative.name} changed ${p.negative.diff} pixels: false zero verdicts${p.negative.offenders && p.negative.offenders.length ? ' (' + p.negative.offenders.slice(0, 5).join(', ') + ')' : ''}`);
@@ -1572,6 +1583,8 @@ export interface SweepAggregate {
   frustum: { meshesMean: number; outsideNotSubmittedMean: number };
   inconsistentMean: number;
   precision: { suspectMean: number; posesWithSuspects: number };
+  /** Mean draws per pose the replay read stencil-rejected while the naive stage sampled them: counted visible, in no waste total. */
+  stencilMismatchMean: number;
   controls: { posesJudged: number; posesFailed: number; problems: Record<string, number> };
   pixel: { posesRun: number; positiveOk: number; negativeOk: number; deterministicOk: number; falseZeros: number };
   fidelity: { posesMismatched: number; realVsSeqMeanDelta: number };
@@ -1590,7 +1603,14 @@ function topN<T>(items: T[], n: number, cmp: (a: T, b: T) => number): T[] { retu
 /** Fold the poses into the report's numbers. Pure. */
 export function aggregateSweep(poses: PoseRecord[], table: ObjectTable, opts: { topN?: number } = {}): SweepAggregate {
   const top = opts.topN ?? 20;
-  const used = poses.filter((p) => p.ok && p.rounds.length > 0);
+  // a draw with why 5 (the replay read nothing, the game-order naive stage sampled it) is counted visible: files written before that rule still carry it as noRaster, so it is re-labelled here
+  const asVisible = (r: SweepRound): SweepRound => {
+    if (!r.rows.some((row) => row[6] === 5 && row[2] === REASON.noRaster)) return r;
+    const codes = r.codes.slice();
+    const rows = r.rows.map((row) => { if (row[6] === 5 && row[2] === REASON.noRaster) { codes[REASON.noRaster]--; codes[REASON.visible]++; return [row[0], row[1], REASON.visible, ...row.slice(3)] as SweepRow; } return row; });
+    return { ...r, rows, codes };
+  };
+  const used = poses.filter((p) => p.ok && p.rounds.length > 0).map((p) => ({ ...p, rounds: p.rounds.map(asVisible) }));
   const perPoseCodes: number[][] = used.map((p) => {
     const c = new Array(REASON_NAMES.length).fill(0) as number[];
     for (const r of p.rounds) for (let i = 0; i < REASON_NAMES.length; i++) c[i] += r.codes[i] ?? 0;
@@ -1761,6 +1781,7 @@ export function aggregateSweep(poses: PoseRecord[], table: ObjectTable, opts: { 
     shadow: { posesWithShadow: shadowAcc.withShadow, drawsMean: mean(shadowAcc.draws), casterObjectsMean: mean(shadowAcc.casters), invisibleCasterDrawsMean: mean(shadowAcc.invisibleDraws), notSubmittedMainMean: mean(shadowAcc.notSubmitted), invisibleShareMean: mean(shadowAcc.share) },
     frustum: { meshesMean: mean(frustum.meshes), outsideNotSubmittedMean: mean(frustum.out) },
     inconsistentMean: used.length ? inconsistent / used.length : 0,
+    stencilMismatchMean: mean(used.map((p) => p.rounds.reduce((x, r) => x + r.rows.filter((row) => row[6] === 5).length, 0))),
     precision: { suspectMean: mean(used.map((p) => p.rounds.reduce((x, r) => x + (r.suspects ?? 0), 0))), posesWithSuspects: used.filter((p) => p.rounds.some((r) => (r.suspects ?? 0) > 0)).length },
     controls: { posesJudged: ctl.judged, posesFailed: ctl.failed, problems: ctl.problems },
     pixel: { posesRun: pix.run, positiveOk: pix.positiveOk, negativeOk: pix.negativeOk, deterministicOk: pix.deterministicOk, falseZeros: pix.falseZeros },

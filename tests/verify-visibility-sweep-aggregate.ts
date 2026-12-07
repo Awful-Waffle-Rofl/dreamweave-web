@@ -337,6 +337,22 @@ describe('indoor frames in the aggregate and the report', () => {
   });
 });
 
+describe('aggregateSweep why 5 (replay mismatch)', () => {
+  const t = table(['A', 'B']);
+  const W = (o: number, code: number, why: number): SweepRow => [o, 0, code, 0, 1, 10, why];
+  // a file written before the rule carries the why-5 draw as noRaster; one written after carries it as visible: both aggregate the same
+  const old = [pose(0, [W(0, REASON.noRaster, 1), W(1, REASON.noRaster, 5)])];
+  const fresh = [pose(0, [W(0, REASON.noRaster, 1), W(1, REASON.visible, 5)])];
+  it('is counted visible, in no waste total and not in the noRaster why breakdown, whichever way the file labelled it', () => {
+    for (const poses of [old, fresh]) {
+      const a = aggregateSweep(poses, t, { topN: 10 });
+      expect(a.wastedMean, 'only the genuine noRaster draw is waste').toBe(1);
+      expect(a.whyBreakdown.noRaster.byWhy.map((x) => [x.why, x.meanPerPose])).toEqual([[1, 1]]);
+      expect(a.stencilMismatchMean).toBe(1);
+    }
+  });
+});
+
 describe('aggregateSweep why breakdown', () => {
   it('sums noRaster and frustum draws by why and ranks the setups', () => {
     const t = table(['A', 'B', 'C']);

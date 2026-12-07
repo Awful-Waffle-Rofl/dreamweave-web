@@ -25,10 +25,10 @@ async function setup(rig: DepthModelRig, opts: Record<string, unknown> = {}, pag
   return compile(pageSrc)(rig.renderer, rig.scene, next, SUBSYSTEM_SRC, reasonSrc, { shadowFrames: 1, pixel: false, tolN: 0, tolD: 0, ...opts }, { RenderTarget: THREE.WebGLRenderTarget, ...deps });
 }
 
-interface Seen { code: number; naive: number; flags: number }
+interface Seen { code: number; naive: number; flags: number; why: number }
 const byName = (cap: SweepCapture): Map<string, Seen> => {
   const m = new Map<string, Seen>();
-  for (const r of cap.round.rows) m.set(cap.newObjects[r[0]].n, { code: r[2], naive: r[4], flags: r[3] });
+  for (const r of cap.round.rows) m.set(cap.newObjects[r[0]].n, { code: r[2], naive: r[4], flags: r[3], why: r[6] ?? 0 });
   return m;
 };
 
@@ -156,7 +156,7 @@ describe('the reason ladder: one object per bucket', () => {
     const base = await mk(SWEEP_PAGE_SRC);
     expect(base[2], 'noRaster').toBe(REASON.noRaster);
     expect(base[6], 'stencil').toBe(3);
-    const mutant = mut(SWEEP_PAGE_SRC, "(d.n > 0 ? 5 : 3)", "(d.n >= 0 ? 5 : 3)");
+    const mutant = mut(SWEEP_PAGE_SRC, "why = d.n > 0 ? 5 :", "why = d.n >= 0 ? 5 :");
     expect((await mk(mutant))[6], 'mutant: the naive-sampled branch decides').toBe(5);
   });
   it('MUTATION: leaving the face cull on in the why stage reads the back face as geometry (4), not back-facing (1)', async () => {
@@ -445,6 +445,152 @@ describe('pixel controls', () => {
   });
 });
 
+describe('follow-up R1 to R5 (re-review of 6cd19bf9)', () => {
+  const PUNCH_FQ = "      if (d.sw) run(m, false, false, undefined, undefined, camera, scene, geometry, ob, group);\n      else {\n        queried(d, 'f'";
+  /** A stencil punch (writes 1 over region tr, no colour, no depth) drawn first, and a mesh held to it by an Equal stencil test. */
+  function punchScene(rig: DepthModelRig, back: boolean): void {
+    fakeReadback(rig);
+    const marker = new THREE.MeshBasicMaterial({ colorWrite: false, depthWrite: false, stencilWrite: true, stencilFunc: THREE.AlwaysStencilFunc, stencilRef: 128, stencilZPass: THREE.ReplaceStencilOp, stencilWriteMask: 0xff });
+    const cell = new THREE.MeshBasicMaterial({ stencilWrite: true, stencilFunc: THREE.EqualStencilFunc, stencilRef: 128, stencilWriteMask: 0 });
+    rig.mesh('portal_punch', { depth: 0.3, px: 'c' }, 1, marker);
+    rig.mesh('envcell_clipped', { depth: 0.5, px: 'c', back }, 2, cell);
+  }
+  const rowOf = (cap: SweepCapture, n: string) => cap.round.rows.find((x) => cap.newObjects[x[0]].n === n)!;
+
+  it('R1: a positive that changed only by 1/255 does not pass (judge), a later candidate that changes more is chosen (page); the mutants fail', async () => {
+    const mkp = (diff: number, max: number | undefined): PixelControls => ({ deterministic: 60, deterministicMax: 1, positive: { name: 'twin', diff, draws: 0, ...(max === undefined ? {} : { max }) }, negative: { name: 'z', diff: 0, draws: 0, max: 0 }, notes: [] });
+    expect(judgePixel(mkp(60, 1)).join(' ')).toContain('at most 1/255');
+    expect(judgePixel(mkp(60, 2))).toEqual([]);
+    expect(judgePixel(mkp(60, undefined)), 'an older file without a delta is not failed for lacking one').toEqual([]);
+    const run = async (src: string) => {
+      const rig = createDepthModelRig();
+      const a = rig.mesh('server_a', { depth: 0.1 }, 1); a.scale.set(3, 3, 3); a.updateMatrixWorld();
+      const b = rig.mesh('server_b', { depth: 0.2, px: 'tr' }, 2);
+      (rig.renderer as unknown as { readRenderTargetPixels: (...x: unknown[]) => void }).readRenderTargetPixels = (_rt: unknown, _x: unknown, _y: unknown, _w: unknown, _h: unknown, out: unknown) => {
+        const o = out as Uint8Array; o.fill(0);
+        if (!a.visible) for (let i = 0; i < 100; i++) o[i * 4] = 1; // hiding the biggest changes 100 px by one level
+        if (!b.visible) for (let i = 0; i < 100; i++) o[i * 4 + 1] = 50; // hiding the second changes 100 px a lot
+      };
+      const api = await setup(rig, { pixel: true }, src);
+      const px = (await api.capture()).round.pixel!;
+      api.dispose();
+      return px;
+    };
+    const ok = await run(SWEEP_PAGE_SRC);
+    expect(ok.positive!.tried![0].max).toBe(1);
+    expect(ok.positive!.name, 'the second candidate, the one that changes more than a level').toBe('server_b');
+    const mutant = mut(SWEEP_PAGE_SRC, "const good = rec.diff > o.tolN && rec.max > 1;", "const good = rec.diff > o.tolN;");
+    expect((await run(mutant)).positive!.name, 'mutant: the first candidate (noise-sized change) is accepted').toBe('server_a');
+  });
+
+  it('R2: a draw the naive stage sampled but the replay reads empty is counted VISIBLE with why 5, in no waste total, and tallied; the mutant leaves it in noRaster', async () => {
+    const run = async (src: string) => {
+      const rig = createDepthModelRig();
+      punchScene(rig, false);
+      const api = await setup(rig, {}, src);
+      const cap = await api.capture();
+      api.dispose();
+      return cap;
+    };
+    // the replay "loses" the stencil writers in FQ: the clipped draw then reads empty there although the game-order naive stage sampled it
+    const lossyFq = mut(SWEEP_PAGE_SRC, PUNCH_FQ, "      if (d.sw) return undefined;\n      else {\n        queried(d, 'f'");
+    const lossy = mut(lossyFq, "      if (d.sw) { run(m, false, false, undefined, undefined, camera, scene, geometry, ob, group); return undefined; }\n      if (d.infra) return undefined;\n", "      if (d.sw || d.infra) return undefined;\n");
+    const cap = await run(lossy);
+    const r = rowOf(cap, 'envcell_clipped');
+    expect(r[6], 'why 5').toBe(5);
+    expect(r[2], 'counted visible').toBe(REASON.visible);
+    expect(cap.round.stencilMismatch).toBe(1);
+    const base = cap.round.codes[REASON.noRaster]; // the rig's own plain mesh is the only other noRaster draw
+    expect(base, 'the suspect draw is in no waste bucket').toBe(1);
+    const noFix = mut(lossy, "      if (why === 5) { d.code = 0; round.stencilMismatch++; }\n", "");
+    const bad = await run(noFix);
+    expect(rowOf(bad, 'envcell_clipped')[2], 'mutant: the suspect draw stays in noRaster').toBe(REASON.noRaster);
+    expect(bad.round.codes[REASON.noRaster], 'mutant: and in the waste total').toBe(base + 1);
+    // the honest replay: no mismatch, no why 5
+    const honest = rowOf(await run(SWEEP_PAGE_SRC), 'envcell_clipped');
+    expect(honest[6]).not.toBe(5);
+  });
+
+  it('R3: the why stage replays the stencil writers, so a back-facing draw behind a passing stencil test is labelled back-facing (1), not stencil (3)', async () => {
+    const run = async (src: string) => {
+      const rig = createDepthModelRig();
+      punchScene(rig, true);
+      const api = await setup(rig, {}, src);
+      const cap = await api.capture();
+      api.dispose();
+      return rowOf(cap, 'envcell_clipped');
+    };
+    const base = await run(SWEEP_PAGE_SRC);
+    expect(base[2], 'noRaster').toBe(REASON.noRaster);
+    expect(base[6], 'back-facing').toBe(1);
+    const mutant = mut(SWEEP_PAGE_SRC, "      if (d.sw) { run(m, false, false, undefined, undefined, camera, scene, geometry, ob, group); return undefined; }\n      if (d.infra) return undefined;\n", "      if (d.sw || d.infra) return undefined;\n");
+    expect((await run(mutant))[6], 'mutant: without the writers every stencil-tested draw reads stencil').toBe(3);
+  });
+
+  it('R4: the frozen clock and Math.random are restored after a capture, and also when the capture throws inside the window', async () => {
+    const snap = () => ({ pn: performance.now, dn: Date.now, rn: Math.random, own: Object.prototype.hasOwnProperty.call(performance, 'now') });
+    const before = snap();
+    const run = async (src: string, throwIt: boolean) => {
+      const rig = createDepthModelRig();
+      rig.mesh('server_vis', { depth: 0.1 }, 3);
+      let k = 0;
+      (rig.renderer as unknown as { readRenderTargetPixels: (...x: unknown[]) => void }).readRenderTargetPixels = (_rt: unknown, _x: unknown, _y: unknown, _w: unknown, _h: unknown, out: unknown) => {
+        (out as Uint8Array).fill(0); k++;
+        if (throwIt && k === 3) throw new Error('READBACK_BOOM');
+      };
+      const api = await setup(rig, { pixel: true }, src);
+      let err: unknown = null;
+      try { await api.capture(); } catch (e) { err = e; }
+      api.dispose();
+      return err;
+    };
+    await run(SWEEP_PAGE_SRC, false);
+    const a = snap();
+    expect(a.pn, 'performance.now restored').toBe(before.pn); expect(a.dn, 'Date.now restored').toBe(before.dn); expect(a.rn, 'Math.random restored').toBe(before.rn); expect(a.own).toBe(before.own);
+    const e = await run(SWEEP_PAGE_SRC, true);
+    expect(String(e), 'the throw is reported').toContain('BOOM');
+    const b = snap();
+    expect(b.pn, 'performance.now restored after a throw').toBe(before.pn); expect(b.dn).toBe(before.dn); expect(b.rn, 'Math.random restored after a throw').toBe(before.rn);
+    // mutants: a restore that is skipped must be caught
+    const noRandom = mut(SWEEP_PAGE_SRC, "      Math.random = random0;\n", "");
+    await run(noRandom, true);
+    expect(Math.random, 'mutant: Math.random leaks').not.toBe(before.rn);
+    Math.random = before.rn;
+    const noDate = mut(SWEEP_PAGE_SRC, "      Date.now = dateNow0;\n", "");
+    await run(noDate, false);
+    expect(Date.now, 'mutant: Date.now leaks').not.toBe(before.dn);
+    Date.now = before.dn;
+  });
+
+  it('R5: a canvas that throws while a crop is built costs a note, not the pose; the mutant (err on failure) fails the capture', async () => {
+    const g = globalThis as unknown as { document?: unknown };
+    const had = Object.prototype.hasOwnProperty.call(g, 'document');
+    const doc0 = g.document;
+    g.document = { createElement: () => { throw new Error('CANVAS_BROKEN'); } };
+    try {
+      const run = async (src: string) => {
+        const rig = createDepthModelRig();
+        rig.mesh('server_flicker', { depth: 0.1 }, 3);
+        let k = 0;
+        (rig.renderer as unknown as { readRenderTargetPixels: (...x: unknown[]) => void }).readRenderTargetPixels = (_rt: unknown, _x: unknown, _y: unknown, _w: unknown, _h: unknown, out: unknown) => { const o = out as Uint8Array; o.fill(0); k++; o[0] = k & 1 ? 10 : 200; };
+        const api = await setup(rig, { pixel: true }, src);
+        try { return { cap: await api.capture(), err: null as unknown }; } catch (e) { return { cap: null, err: e }; } finally { api.dispose(); }
+      };
+      const ok = await run(SWEEP_PAGE_SRC);
+      expect(ok.err, 'the capture survives').toBeNull();
+      const px = ok.cap!.round.pixel!;
+      expect(px.deterministic, 'the control still failed (the diff is real)').toBeGreaterThan(0);
+      expect(px.crops!.length).toBe(0);
+      expect(px.notes.join(' ')).toContain('crop failed: CANVAS_BROKEN');
+      const mutant = mut(SWEEP_PAGE_SRC, "      } catch (e) { dnotes.push('crop failed: ' + String(e && e.message || e).slice(0, 100)); return null; }", "      } catch (e) { err(e); return null; }");
+      const bad = await run(mutant);
+      expect(String(bad.err), 'mutant: the pose is lost').toContain('CANVAS_BROKEN');
+    } finally {
+      if (had) g.document = doc0; else delete g.document;
+    }
+  });
+});
+
 describe('judgeControls', () => {
   const ok = (): Record<string, ControlRead> => ({
     vc_control_offscreen: { n: 0, f: 0, c: 0 }, vc_control_fullscreen: { n: 1, f: 1, c: 1 }, vc_control_depthpass: { n: 1, f: 1, c: 1 }, vc_control_depthoccluder: { n: 1, f: 1, c: 1 },
@@ -683,7 +829,10 @@ describe('review F5: the precision fallback and the stencil replay', () => {
     const src = mut(SWEEP_PAGE_SRC, "      if (d.sw) run(m, false, false, undefined, undefined, camera, scene, geometry, ob, group);\n      else {\n        queried(d, 'f',", "      if (d.sw) return undefined;\n      else {\n        queried(d, 'f',");
     const api = await setup(rig, {}, src);
     const seen = byName(await api.capture());
-    expect(seen.get('envcell_clipped')!.code).not.toBe(REASON.visible);
+    // the replay lost the clip, yet the game-order naive stage sampled the draw: it is never a silent noRaster. The cross-check calls it a precision suspect, or the why stage calls it 5; either way it is counted visible
+    const s = seen.get('envcell_clipped')!;
+    expect(s.code).toBe(REASON.visible);
+    expect((s.flags & 256) !== 0 || s.why === 5, 'flagged as a replay disagreement').toBe(true);
     api.dispose();
   });
 });

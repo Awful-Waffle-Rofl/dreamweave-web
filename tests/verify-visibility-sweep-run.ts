@@ -109,6 +109,18 @@ describe('the smoke gate and per-location trust', () => {
     expect(note).toContain('pixel tolerance used on 20 of 20');
     expect(note).toContain('largest delta 19/255');
   });
+  it('a crop that cannot be saved is a note, not a failed pose', async () => {
+    const mk = (n: number, bad: boolean): SweepCapture => {
+      const c = capture(bad);
+      // a malformed crop list makes the saver itself throw (not just one failed file write)
+      c.round.pixel = { deterministic: 0, deterministicMax: 0, positive: { name: 'wall', diff: 500, max: 40, draws: 0 }, negative: { name: 'zero set', diff: 0, draws: 0, max: 0 }, notes: [] as string[], crops: {} as unknown as never[] };
+      return c;
+    };
+    const lg = { captures: [] as number[], disposed: 0 };
+    const run = await runLocation(fakePage(() => false, lg, mk), scenario, opts(), deps([]));
+    expect(run.result.poses.every((p) => p.ok), 'every pose survives').toBe(true);
+    expect(run.result.poses[0].pixel!.notes.join(' ')).toContain('crops not saved');
+  });
   it('a systematic control failure aborts the location after exactly 5 poses, names the problem and still disposes the page', async () => {
     const lg = { captures: [] as number[], disposed: 0 };
     const lines: string[] = [];

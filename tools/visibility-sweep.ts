@@ -381,7 +381,8 @@ export async function runLocation(page: PerfPage, scenario: PerfScenario, opts: 
           table.objects.push(...cap.newObjects); table.materials.push(...cap.newMaterials); table.subsystems = cap.subsystems;
           const doorway = await page.evaluate(DOORWAY_TASK);
           const r = cap.round;
-          if (r.pixel) saveCrops(r.pixel, join(opts.outDir, 'crops'), `${opts.label ?? 'sweep'}-${scenario.name}-pose${poseIdx}`);
+          // a crop is a diagnostic: failing to save one never costs the pose
+          if (r.pixel) { try { saveCrops(r.pixel, join(opts.outDir, 'crops'), `${opts.label ?? 'sweep'}-${scenario.name}-pose${poseIdx}`); } catch (e) { r.pixel.notes.push(`crops not saved: ${(e as Error).message.slice(0, 100)}`); r.pixel.crops = []; } }
           // an indoor frame is judged pass by pass: a pass that cannot be replayed faithfully is reported as unjudged with its counts and is left out of the numbers; the frame's controls are those of its passes
           const split = splitPasses(cap);
           const problems = cap.indoorFrame ? [...judgePixel(r.pixel), ...judgeCapture(cap)] : [...judgeControls(r.controls), ...judgePixel(r.pixel), ...judgeCapture(cap)];
@@ -492,7 +493,6 @@ async function settleCamera(page: PerfPage): Promise<void> {
 
 export interface SweepOutcome { file: SweepFile | null; path: string | null; htmlPath: string | null; exitCode: number }
 
-/** Writes `text` to `path` through a temporary file in the same directory and a rename, so a reader (or a kill) never sees half a file. */
 /** Writes each crop PNG a failed pixel control sent (page base64) under dir and replaces the base64 by the file name, so the JSON stays small. A failed write keeps the crop's coordinates. */
 export function saveCrops(px: NonNullable<PixelControls>, dir: string, stem: string, io: { mkdir: (d: string) => void; write: (p: string, b: Buffer) => void } = { mkdir: (d) => { mkdirSync(d, { recursive: true }); }, write: (p, b) => writeFileSync(p, b) }): void {
   if (!px.crops || px.crops.length === 0) return;
@@ -508,6 +508,7 @@ export function saveCrops(px: NonNullable<PixelControls>, dir: string, stem: str
   }
 }
 
+/** Writes `text` to `path` through a temporary file in the same directory and a rename, so a reader (or a kill) never sees half a file. */
 export function writeAtomic(path: string, text: string, io: { write: (p: string, t: string) => void; rename: (from: string, to: string) => void } = { write: writeFileSync, rename: renameSync }): void {
   const tmp = `${path}.tmp`;
   io.write(tmp, text);
