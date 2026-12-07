@@ -32094,6 +32094,13 @@ export class GameUI {
           content.appendChild(this.buildOptionsSeparator());
         }
       }
+      // Combat overlays: own store (dreamweave/combat/combatOverlaySettings.ts), every era (owner ruling 2026-12-05), not in the shared save.
+      // Shown after both Character-page branches (era page and normal page); not a retail row.
+      if (isDreamWeave()) {
+        this.addSectionHeader(content, 'Combat Overlays', true);
+        this.addCombatOverlayRows(content);
+        content.appendChild(this.buildOptionsSeparator());
+      }
     } else if (this.optionsTab === 'chat') {
       // VISUAL3.63 — retail Chat Options tab structure: "General Chat
       // Options" (opacity sliders) → "Main Chat Window" (12 channels) →
@@ -32460,12 +32467,6 @@ export class GameUI {
         // Enhanced map: kept in its own store (dreamweave/map/enhancedMapSetting.ts), not in the shared options save.
         this.optionsSettings[MAP_OPTION_KEY] = isEnhancedMapEnabled();
         this.addToggleRow(content, MAP_OPTION_LABEL, MAP_OPTION_KEY, (on) => setEnhancedMapEnabled(on));
-        // Combat overlays: own store (dreamweave/combat/combatOverlaySettings.ts), every era, not in the shared save.
-        const co = readCombatOverlayToggles();
-        this.optionsSettings[DEBUFF_ICONS_OPTION_KEY] = co.debuffIcons;
-        this.optionsSettings[COMBAT_TEXT_OPTION_KEY] = co.combatText;
-        this.addToggleRow(content, DEBUFF_ICONS_OPTION_LABEL, DEBUFF_ICONS_OPTION_KEY, (on) => setDebuffIconsEnabled(on));
-        this.addToggleRow(content, COMBAT_TEXT_OPTION_LABEL, COMBAT_TEXT_OPTION_KEY, (on) => setCombatTextEnabled(on));
         // Ctrl+click quick move: own store (dreamweave/input/quickMoveSettings.ts), not in the shared save.
         this.optionsSettings[QUICK_MOVE_OPTION_KEY] = readQuickMoveEnabled();
         this.addToggleRow(content, QUICK_MOVE_OPTION_LABEL, QUICK_MOVE_OPTION_KEY, (on) => setQuickMoveEnabled(on));
@@ -32645,13 +32646,14 @@ export class GameUI {
       const word = rules.characterDefaultsWord;
       return {
         ...GameUI.OPTIONS_DEFAULTS, ...GameUI.CHARACTER_PAGE_DEFAULTS,
+        ...(isDreamWeave() ? { [DEBUFF_ICONS_OPTION_KEY]: true, [COMBAT_TEXT_OPTION_KEY]: true } : {}), // Combat Overlays rows live on this page
         ...(word !== null && rules.characterOptionsPage ? eraCharacterPageDefaults(rules.characterOptionsPage, word) : {}),
       };
     }
     const defaults: Record<string, boolean | number | string> = {
       ...GameUI.OPTIONS_DEFAULTS, ...rules.optionDefaults, ...rules.configDefaultsValues,
       [DECAL_PLUGINS_OPTION_KEY]: rules.decalPlugins,
-      ...(isDreamWeave() ? { [MAP_OPTION_KEY]: true, [DEBUFF_ICONS_OPTION_KEY]: true, [COMBAT_TEXT_OPTION_KEY]: true, [QUICK_MOVE_OPTION_KEY]: true, [ITEM_POPOVER_ENABLED_OPTION_KEY]: true, [ITEM_POPOVER_DWELL_OPTION_KEY]: ITEM_POPOVER_DEFAULT_DWELL_MS, ...(this.questsPinsControl ? { [QP_OPTION_KEY]: true } : {}) } : {}), // Enhanced map, combat overlays, quick move, item popover and the Quests & Pins window defaults
+      ...(isDreamWeave() ? { [MAP_OPTION_KEY]: true, [QUICK_MOVE_OPTION_KEY]: true, [ITEM_POPOVER_ENABLED_OPTION_KEY]: true, [ITEM_POPOVER_DWELL_OPTION_KEY]: ITEM_POPOVER_DEFAULT_DWELL_MS, ...(this.questsPinsControl ? { [QP_OPTION_KEY]: true } : {}) } : {}), // Enhanced map, quick move, item popover and the Quests & Pins window defaults
     };
     for (const k of rules.configDefaultsKeep) {
       if (this.optionsSettings[k] !== undefined) defaults[k] = this.optionsSettings[k];
@@ -33842,6 +33844,15 @@ export class GameUI {
     if (suffix) return { stringId: chatFilterHelpId(suffix), tableId: CHAT_OPTIONS_STRING_TABLE };
     const slider = (CHAT_OPACITY_OPTION_DESCS as Record<string, { tooltipId: number }>)[key];
     return slider ? { stringId: slider.tooltipId, tableId: CHAT_OPTIONS_STRING_TABLE } : undefined;
+  }
+
+  /** DreamWeave combat overlay toggles (Character tab): own store, not the shared options save. */
+  private addCombatOverlayRows(container: HTMLElement): void {
+    const co = readCombatOverlayToggles();
+    this.optionsSettings[DEBUFF_ICONS_OPTION_KEY] = co.debuffIcons;
+    this.optionsSettings[COMBAT_TEXT_OPTION_KEY] = co.combatText;
+    this.addToggleRow(container, DEBUFF_ICONS_OPTION_LABEL, DEBUFF_ICONS_OPTION_KEY, (on) => setDebuffIconsEnabled(on));
+    this.addToggleRow(container, COMBAT_TEXT_OPTION_LABEL, COMBAT_TEXT_OPTION_KEY, (on) => setCombatTextEnabled(on));
   }
 
   /**
