@@ -834,6 +834,16 @@ export const SWEEP_PAGE_SRC = String.raw`async function sweepInstall(renderer, w
       out.sort((a, b) => a.rad - b.rad);
       return out.slice(0, 4).map((e) => e.d);
     };
+    // the objects of list whose projected sphere covers one of the changed pixels (x, y from the bottom left): where a false zero has to be, since it is what changed those pixels
+    const coveringAny = (list, at) => {
+      const out = [];
+      for (const ob of list) {
+        const pp = projectPx(ob); if (!pp) continue;
+        const c = cpuFor(ob); const rad = c ? c.rad : 0; if (rad <= 0) continue;
+        for (let k = 0; k < at.length; k++) if (Math.hypot(pp.x - at[k][0], pp.y - at[k][1]) <= rad + 2) { out.push(ob); break; }
+      }
+      return out;
+    };
     // positive-control candidates: opaque meshes that write colour, every draw visible, largest on screen first. Hiding ONE of them must change the image; a candidate that does not
     // (a coplanar twin drawn over it, an object another draw overpaints exactly) is recorded and the next one is tried, so one such object cannot fail the pose, while a broken pixel
     // pipeline (nothing hidden ever changes the image) fails every candidate.
@@ -857,7 +867,7 @@ export const SWEEP_PAGE_SRC = String.raw`async function sweepInstall(renderer, w
     // after the hide: what changes from here on is the render's doing, not ours
     scene.traverse((ob) => { if (!ob.userData.vcControl) sigs0.set(ob, sigOf(ob)); });
     posList.sort((a, b) => b.rad - a.rad);
-    const out = { base: 0, positive: null, negative: null, deterministic: null, notes: dnotes, crops: crops };
+    const out = { base: 0, positive: null, negative: null, deterministic: null, drift: null, notes: dnotes, crops: crops };
     // time stands still for the window: a shader or light that reads the clock while it is drawn must give the same image twice
     const perf = typeof performance !== 'undefined' ? performance : null;
     const perfOwn = !!(perf && Object.prototype.hasOwnProperty.call(perf, 'now'));
@@ -935,8 +945,28 @@ export const SWEEP_PAGE_SRC = String.raw`async function sweepInstall(renderer, w
             const mid = list.length >> 1;
             bis(list.slice(0, mid)); bis(list.slice(mid));
           };
-          if (zeros.length === 1) rescued.push(zeros[0]);
-          else { const mid = zeros.length >> 1; bis(zeros.slice(0, mid)); bis(zeros.slice(mid)); }
+          // seeded: the objects covering the changed pixels are the suspects. Hiding every zero object EXCEPT them is one render: when that is clean, the offenders are among the suspects
+          // (a typical rescue is a few renders, not 2 * log2 of the zero set), and only the suspects are bisected. When it is not clean the whole set is bisected as before.
+          let seeded = false;
+          if (zeros.length > 1 && neg.bisectRenders < o.bisectBudget) {
+            const sus = coveringAny(zeros, ng.at);
+            if (sus.length > 0 && sus.length < zeros.length) {
+              const susSet = new Set(sus);
+              neg.bisectRenders++;
+              img(zeros.filter((ob) => !susSet.has(ob)), bufB);
+              const sd = imageStat(bufA, bufB, w);
+              if (tolOk(sd.n, sd.max)) {
+                seeded = true;
+                neg.seeded = sus.length;
+                if (sus.length === 1) rescued.push(sus[0]);
+                else { const mid = sus.length >> 1; bis(sus.slice(0, mid)); bis(sus.slice(mid)); }
+              }
+            }
+          }
+          if (!seeded) {
+            if (zeros.length === 1) rescued.push(zeros[0]);
+            else { const mid = zeros.length >> 1; bis(zeros.slice(0, mid)); bis(zeros.slice(mid)); }
+          }
           neg.rescued = rescued.length;
           neg.rescuedNames = rescued.slice(0, 20).map(nameOf);
           neg.offenders = neg.rescuedNames.slice(0, 8);
@@ -949,10 +979,20 @@ export const SWEEP_PAGE_SRC = String.raw`async function sweepInstall(renderer, w
             neg.recheck = { diff: rc.n, max: rc.max, hidden: reduced.length };
             neg.diff = rc.n; neg.max = rc.max; neg.at = rc.at;
             // only a pose whose reduced zero set is clean keeps its rescue: the rows of the rescued objects become visible (applied where the capture is assembled)
-            if (tolOk(rc.n, rc.max)) neg.rescuedIdx = rescued.map(objIdOf);
+            if (tolOk(rc.n, rc.max)) {
+              neg.rescuedIdx = rescued.map(objIdOf);
+              // a pose that keeps its rescue is not a failed pose: the crop and the owners of the FIRST read (the rescued objects) are not what a reader should take for its negative control
+              for (let k = crops.length - 1; k >= 0; k--) if (crops[k].control === 'negative') crops.splice(k, 1);
+              neg.who = null;
+              if (rc.n > 0) { try { neg.who = rc.at.slice(0, 3).map((q) => whoCovers(q[0], q[1])); } catch (e) { dnotes.push('who failed: ' + String(e && e.message || e).slice(0, 100)); } }
+            }
           }
         }
       } else out.notes.push('no zero-sample mesh to hide');
+      // drift: the baseline was render 2 of the window and every control since has rendered again; one more plain render must still equal it, or the controls compared against a moving baseline
+      img([], bufB);
+      const dr = imageStat(bufA, bufB, w);
+      out.drift = { n: dr.n, max: dr.max };
     } finally {
       anim.forEach((ob, i) => { ob.visible = animPrev[i]; });
       if (perf) { if (perfOwn) perf.now = perfNow0; else delete perf.now; }
@@ -1281,6 +1321,8 @@ export interface PixelControls {
   /** Pixels that differ between two renders of the same frame, and the largest channel delta among them. */
   deterministic: number | null;
   deterministicMax?: number;
+  /** One more plain render at the END of the window against the baseline: the pixels that moved while the controls ran (absent in older results). */
+  drift?: { n: number; max: number } | null;
   /** Objects whose state (transform, instance count and matrices, geometry, material, uniforms) changed between the first render of the window and the end: what animates. */
   moved?: string[];
   /** When two renders differed: pixels differing between render 1 and 3 (acN) and 2 and 3 (bcN). acN 0 with bcN > 0 = something toggles on alternate renders. */
@@ -1296,6 +1338,8 @@ export interface PixelControls {
     initialDiff?: number; initialMax?: number;
     /** Objects reclassified visible, the first 20 by name, the draws that became visible, the bisect renders spent, whether the budget ran out, and how many objects were rescued only because it did. */
     rescued?: number; rescuedNames?: string[]; rescuedDraws?: number; bisectRenders?: number; budgetSpent?: boolean; unexplained?: number;
+    /** How many zero objects covered the changed pixels and were bisected instead of the whole zero set (absent when the whole set was bisected). */
+    seeded?: number;
     /** The read with the rescued objects left visible and the rest hidden. */
     recheck?: { diff: number; max: number; hidden: number };
   } | null;
@@ -1439,6 +1483,9 @@ export function judgeControls(controls: Record<string, ControlRead>): string[] {
   return problems;
 }
 
+/** A pose is untrusted when more than this share of its zero-set objects had to be rescued (reclassified visible): a pose with that many false zeros has a verdict error, not a few outliers, and rescuing them would shrink the waste number of exactly the poses with the most zero draws. */
+export const RESCUE_CAP = 0.10;
+
 /** Problems with one round's pixel controls (empty = fine or not run). */
 export function judgePixel(p: PixelControls | null, tol: PixelTol = DEFAULT_TOL): string[] {
   if (!p) return [];
@@ -1451,6 +1498,12 @@ export function judgePixel(p: PixelControls | null, tol: PixelTol = DEFAULT_TOL)
   if (p.positive && p.positive.draws !== 0) out.push(`the hidden visible object (${p.positive.name}) still submitted ${p.positive.draws} draws`);
   const negOk = p.negative !== null && (p.negative.diff === 0 || tolerated(p.negative.diff, p.negative.max, tol));
   if (p.negative && !negOk) out.push(`hiding ${p.negative.name} changed ${p.negative.diff} pixels: false zero verdicts${p.negative.offenders && p.negative.offenders.length ? ' (' + p.negative.offenders.slice(0, 5).join(', ') + ')' : ''}`);
+  const neg = p.negative;
+  // a spent bisect budget means objects were declared visible with no pixel test at all: the pose stays untrusted
+  if (neg && neg.budgetSpent) out.push(`the zero-set bisect ran out of its budget (${neg.bisectRenders ?? '?'} renders): ${neg.unexplained ?? '?'} objects were reclassified visible without a pixel test`);
+  if (neg && neg.count && neg.rescued !== undefined && neg.rescued / neg.count > RESCUE_CAP) out.push(`${neg.rescued} of ${neg.count} zero objects (${(neg.rescued / neg.count * 100).toFixed(1)}%) had to be rescued as false zeros: over the ${RESCUE_CAP * 100}% cap, the zero verdicts of this pose are not trusted`);
+  // the baseline must still be the image after every extra render of the window
+  if (p.drift && p.drift.n > 0 && !tolerated(p.drift.n, p.drift.max, tol)) out.push(`the baseline image drifted over the window: one more plain render differed in ${p.drift.n} pixels (largest channel delta ${p.drift.max}/255) (the pixel controls are unreliable)`);
   return out;
 }
 
