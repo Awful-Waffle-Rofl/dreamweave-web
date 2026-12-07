@@ -12,16 +12,16 @@ import { existsSync } from 'node:fs';
 import { beforeAll, describe, expect, it } from 'vitest';
 import * as THREE from 'three';
 import {
-  DOORWAY_FLOOD_OFF, DOORWAY_OCCLUSION_OFF, DOORWAY_WOULD_CULL_KEY, DoorwayRectCull, doorwayFloodMode, markWallDrawn, runDoorwayRectCull, type DoorwayCullBlock, type DoorwayFloodInputs, type DoorwayCullGate,
+  DOORWAY_FLOOD_OFF, DOORWAY_OCCLUSION_OFF, DOORWAY_WOULD_CULL_CASTER_KEPT_KEY, DOORWAY_WOULD_CULL_KEY, DoorwayRectCull, doorwayFloodMode, markWallDrawn, runDoorwayRectCull, type DoorwayCullBlock, type DoorwayFloodInputs, type DoorwayCullGate,
 } from '../packages/renderer/src/dreamweave/world/doorwayRectCull.js';
 import {
-  DoorwayFlood, floodGateCells, outsideFacesCamera, polygonNdcRect, portalOpenFrom, rectMeetsAny, roomRectsFor, type FloodRect, type FloodRules, type FloodView,
+  DoorwayFlood, FLOOD_NEAR_PLANE, floodGateCells, outsideFacesCamera, polygonNdcRect, portalOpenFrom, rectMeetsAny, roomRectsFor, type FloodRect, type FloodRules, type FloodView,
 } from '../packages/renderer/src/dreamweave/world/doorwayFlood.js';
 import { cellPortalGraph, portalClipRect, type CellPortalData, type CellPortalView, type PortalGraph } from '../packages/renderer/src/scene/IndoorView.js';
 import { portalPunchMarkMaterial, setCellStencilClip } from '../packages/renderer/src/world/PortalPunch.js';
 import { furnitureClipped, syncFurnitureClip } from '../packages/renderer/src/dreamweave/world/furnitureClip.js';
 import { syncObjectClip } from '../packages/renderer/src/dreamweave/world/objectClip.js';
-import { cullHiddenCasters } from '../packages/renderer/src/dreamweave/gfx/shadows/live.js';
+import { cullHiddenCasters, sunShadowsLive } from '../packages/renderer/src/dreamweave/gfx/shadows/live.js';
 import { DAT_PATHS, openDat } from './_harness/dat.js';
 import { createStubRenderer } from './_harness/stubGl.js';
 
@@ -155,6 +155,82 @@ describe('doorwayFlood: floodGateCells (synthetic building)', () => {
     const out = new Map<number, FloodRect>();
     floodGateCells(graph, new Set([0x100, 0x101]), SEED, view, out);
     expect(out.get(0x101)).toEqual(SEED);
+  });
+
+  /** A through-hall: the front door (OUT, z -4) opens into A; B beyond has a REAR door (OUT, z -12, the camera on its room's side); X is a wing of the same building no cell portal in view reaches. */
+  const hall = (): { graph: Map<number, CellPortalView[]>; cells: Set<number> } => ({
+    graph: new Map<number, CellPortalView[]>([
+      [0x100, [portal(OUT, -4, -1, 1, -1.5, 1.5, false), portal(0x101, -8, -1, 1, -1, 1, true)]],
+      [0x101, [portal(0x100, -8, -1, 1, -1, 1, false), portal(OUT, -12, -1, 1, -1, 1, true)]],
+      [0x107, []],
+    ]),
+    cells: new Set([0x100, 0x101, 0x107]),
+  });
+
+  it('F1 through-hall: a cell no portal in view reaches takes the rectangle of the rear door a reached room looks out of; with the rule off it is unreached', () => {
+    const { graph, cells } = hall();
+    const out = new Map<number, FloodRect>();
+    expect(floodGateCells(graph, cells, SEED, view, out)).toBe(1);
+    expect(reached(out)).toEqual([0x100, 0x101, 0x107]);
+    const x = out.get(0x107)!;
+    expect(x.x0).toBeCloseTo(-1 / 12, 6); expect(x.x1).toBeCloseTo(1 / 12, 6); // the rear door at 12 m, 2 m wide
+    expect(x.y0).toBeCloseTo(-1 / 12, 6); expect(x.y1).toBeCloseTo(1 / 12, 6);
+    expect(x.x0).toBeGreaterThanOrEqual(SEED.x0); expect(x.x1).toBeLessThanOrEqual(SEED.x1); // never outside the seed
+    const off = new Map<number, FloodRect>();
+    floodGateCells(graph, cells, SEED, view, off, { throughHalls: false });
+    expect(reached(off)).toEqual([0x100, 0x101]);
+  });
+
+  it('F1 through-hall: a rear door the camera cannot look out of (the closed side) leaks nothing, and one outside the seed leaks nothing', () => {
+    const closed = hall();
+    closed.graph.set(0x101, [portal(0x100, -8, -1, 1, -1, 1, false), portal(OUT, -12, -1, 1, -1, 1, false)]); // the camera is on its OUTSIDE
+    const out = new Map<number, FloodRect>();
+    floodGateCells(closed.graph, closed.cells, SEED, view, out);
+    expect(reached(out)).toEqual([0x100, 0x101]);
+    const wide = hall();
+    wide.graph.set(0x101, [portal(0x100, -8, -1, 1, -1, 1, false), portal(OUT, -12, 40, 42, -1, 1, true)]); // off to the side of everything in view
+    floodGateCells(wide.graph, wide.cells, SEED, view, out);
+    expect(reached(out)).toEqual([0x100, 0x101]);
+  });
+
+  it('F1 through-hall: the extension goes on from the cells it gives a rectangle to (their own portals are crossed with the normal rules)', () => {
+    const { graph, cells } = hall();
+    graph.set(0x107, [portal(0x108, -9, -1, 1, -1, 1, true)]);
+    graph.set(0x108, []);
+    cells.add(0x108);
+    const out = new Map<number, FloodRect>();
+    floodGateCells(graph, cells, SEED, view, out);
+    expect(reached(out)).toEqual([0x100, 0x101, 0x107, 0x108]);
+  });
+
+  it('F1 facade-hugging: a camera within FLOOD_NEAR_PLANE of an outside portal plane of the gate walks nothing (the gate falls back); with the guard off it walks', () => {
+    const near = new Map<number, CellPortalView[]>([[0x100, [portal(OUT, -0.3, -1, 1, -1, 1, false), portal(0x101, -8, -1, 1, -1, 1, true)]], [0x101, []]]);
+    const out = new Map<number, FloodRect>();
+    expect(floodGateCells(near, new Set([0x100, 0x101]), SEED, view, out)).toBe(0);
+    expect(out.size).toBe(0);
+    expect(floodGateCells(near, new Set([0x100, 0x101]), SEED, view, out, { nearGuard: false })).toBe(1);
+    expect(out.has(0x101)).toBe(true);
+    // Just outside the band: walked.
+    const far = new Map<number, CellPortalView[]>([[0x100, [portal(OUT, -(FLOOD_NEAR_PLANE + 0.05), -1, 1, -1, 1, false)]]]);
+    expect(floodGateCells(far, new Set([0x100]), SEED, view, out)).toBe(1);
+  });
+
+  it('F5 doorway reveal: a camera between the cell portal plane and the doorway (a cell whose own outside plane it is behind) cannot leave that cell unseeded while a second cell seeds', () => {
+    // P's outside plane is 0.2 m behind the camera (the camera is on its closed side, so P would not seed); Q's door at 4 m seeds.
+    const g = new Map<number, CellPortalView[]>([[0x100, [portal(OUT, 0.2, -1, 1, -1, 1, false)]], [0x108, [portal(OUT, -4, -1, 1, -1, 1, false)]]]);
+    const out = new Map<number, FloodRect>();
+    expect(floodGateCells(g, new Set([0x100, 0x108]), SEED, view, out, { nearGuard: false })).toBe(1);
+    expect(out.has(0x100)).toBe(false); // the reviewer's scenario: the doorway's own cell is hidden
+    expect(floodGateCells(g, new Set([0x100, 0x108]), SEED, view, out)).toBe(0); // with the guard the gate falls back to the union: nothing of it is hidden
+  });
+
+  it('F3 a walk that hits its iteration bound falls back (0 seeded, nothing reached) instead of leaving the unvisited cells unreached', () => {
+    const { graph, cells } = building();
+    const out = new Map<number, FloodRect>();
+    expect(floodGateCells(graph, cells, SEED, view, out, { maxSteps: 1 })).toBe(0);
+    expect(out.size).toBe(0);
+    expect(floodGateCells(graph, cells, SEED, view, out, { maxSteps: 100 })).toBe(1);
+    expect(out.size).toBe(3);
   });
 
   it('polygonNdcRect: a polygon wholly behind the eye has no rectangle, one crossing the eye has a finite rectangle that holds its visible part', () => {
@@ -305,7 +381,7 @@ describe('doorway flood in the cull (fixtures)', () => {
     expect(r.cull.stats).toMatchObject({ culled: 0, furnitureCulled: 0, objectPartsCulled: 0, floodCulled: 0, floodGates: 0 });
   });
 
-  it('flood on: a wall is tested against its own room only; furniture and object parts against their room and its neighbours', () => {
+  it('flood on: a wall is tested against its own room only; furniture against its room and its neighbours; an object part against every room its gate reaches', () => {
     const r = rig();
     r.cull.update(r.reg, cam());
     // Reached: A (seeded) and B (portal in view). C is behind a portal off to the right, D behind B (portal far off), H behind C.
@@ -314,8 +390,9 @@ describe('doorway flood in the cull (fixtures)', () => {
     expect(visibleRooms(r, (x) => x.wall)).toEqual([0x100, 0x101]);
     // Neighbours of a reached room keep theirs: C (next to A), D (next to B); H (next to the unreached C) goes.
     expect(visibleRooms(r, (x) => x.furniture)).toEqual([0x100, 0x101, 0x102, 0x103]);
-    expect([...r.parts].filter(([, p]) => p.visible).map(([i]) => i)).toEqual([0x100, 0x101, 0x102, 0x103]);
-    expect(r.cull.stats).toMatchObject({ culled: 3, furnitureCulled: 1, objectPartsCulled: 1, floodCulled: 5, floodGates: 1, floodFallbackGates: 0, floodRooms: 2 });
+    // An object part is bounded by the rooms of its whole gate (its recorded cell can lag the mesh): every part over the reached rooms stays, wherever it is recorded (F2).
+    expect([...r.parts].filter(([, p]) => p.visible).map(([i]) => i)).toEqual([0x100, 0x101, 0x102, 0x103, 0x105]);
+    expect(r.cull.stats).toMatchObject({ culled: 3, furnitureCulled: 1, objectPartsCulled: 0, floodCulled: 4, floodGates: 1, floodFallbackGates: 0, floodRooms: 2 });
     r.cull.afterRender();
     expect(visibleRooms(r, (x) => x.furniture)).toEqual([0x100, 0x101, 0x102, 0x103, 0x105]); // one-draw hides
     expect(visibleRooms(r, (x) => x.wall)).toEqual([0x100, 0x101]); // walls stay hidden between updates
@@ -337,16 +414,16 @@ describe('doorway flood in the cull (fixtures)', () => {
     r.cull.update(r.reg, cam());
     expect(far.wall.visible).toBe(false);
     expect(r.cull.stats.culled).toBe(3);
-    expect(r.cull.stats.floodCulled).toBe(4); // C and D walls, H furniture and part: the H wall was the union's
+    expect(r.cull.stats.floodCulled).toBe(3); // C and D walls, H furniture: the H wall was the union's
   });
 
   it('dry run: nothing is hidden, every mesh the flood would hide is tagged for the census, and afterRender clears the tags', () => {
     const r = rig();
     r.cull.floodMode = 'dry';
     r.cull.update(r.reg, cam());
-    expect(r.cull.stats).toMatchObject({ culled: 0, furnitureCulled: 0, objectPartsCulled: 0, floodCulled: 5, floodDry: true });
+    expect(r.cull.stats).toMatchObject({ culled: 0, furnitureCulled: 0, objectPartsCulled: 0, floodCulled: 4, floodDry: true });
     const tagged = [...r.rooms.values()].flatMap((x) => [x.wall, x.furniture]).concat([...r.parts.values()]).filter((m) => m.userData[DOORWAY_WOULD_CULL_KEY] === true);
-    expect(tagged.map((m) => m.name || (m.userData.cellGeometry ? 'wall' : 'furn')).length).toBe(5);
+    expect(tagged.length).toBe(4);
     expect(tagged.filter((m) => m.userData.cellGeometry).map((m) => m.parent!.name).sort()).toEqual(['cell_102', 'cell_103', 'cell_105']);
     expect([...r.rooms.values()].every((x) => x.wall.visible && x.furniture.visible)).toBe(true);
     expect([...r.parts.values()].every((p) => p.visible)).toBe(true);
@@ -417,14 +494,20 @@ describe('doorway flood in the cull (fixtures)', () => {
     expect(r.cull.stats).toMatchObject({ floodGates: 0, floodCulled: 0 });
   });
 
-  it('the portal graph is cached per block and rebuilt only when the surface-cell generation (or the block\'s gate list) changes', () => {
+  it('F4 the portal graph is cached per block: another block\'s surface-cell generation bump rebuilds nothing; the block\'s own gate list (identity or cell count) does', () => {
     const r = rig();
     for (let i = 0; i < 5; i++) { r.cull.update(r.reg, cam()); r.cull.afterRender(); }
     expect(r.cull.flood.builds).toBe(1);
-    r.cull.floodGeneration = 2;
+    // The generation is global (every block streaming in or out, every demand cell mesh bumps it): it must not rebuild this block.
+    for (let g = 2; g < 8; g++) { r.cull.floodGeneration = g; r.cull.update(r.reg, cam()); r.cull.afterRender(); }
+    expect(r.cull.flood.builds).toBe(1);
+    // The block's own gate list: a new array (a landblock that unloaded and loaded again)...
+    r.reg.get(LB)!.gates = [...r.reg.get(LB)!.gates!];
     r.cull.update(r.reg, cam());
     expect(r.cull.flood.builds).toBe(2);
-    r.reg.get(LB)!.gates = [...r.reg.get(LB)!.gates!];
+    // ...or one that names more cells.
+    r.graph.set(0x106, []);
+    r.gate.cells.push(0x106);
     r.cull.update(r.reg, cam());
     expect(r.cull.flood.builds).toBe(3);
     // A block that left the registry drops its graph.
@@ -442,6 +525,87 @@ describe('doorway flood in the cull (fixtures)', () => {
         expect(rc.y0).toBeGreaterThanOrEqual(-0.2 - 1e-9); expect(rc.y1).toBeLessThanOrEqual(0.2 + 1e-9);
       }
     }
+  });
+
+  it('F2 object parts: bounded by every room their gate reaches, so a part whose recorded cell lags the mesh stays; one over ANOTHER gate\'s doorway only is hidden', () => {
+    const r = rig();
+    // A second building: its own doorway at NDC x 0.45..0.65, one cell with an outside door.
+    r.graph.set(0x106, [portal(OUT, -10, 4.5, 6.5, -2, 2, false)]);
+    const room2 = room(0x106);
+    const door2 = door(); door2.position.x = 5.5; door2.updateMatrixWorld(true);
+    const block = r.reg.get(LB)!;
+    r.reg.set(LB, { meshes: new Map([...block.meshes, [0x106, room2.group]]), gates: [...block.gates!, { punch: door2, cells: [0x106], punchComplete: true }] });
+    // The part recorded in room A moves over the second doorway (a recorded cell that lags, or a part that left its building): over the union, not over A's gate.
+    const stray = r.parts.get(0x100)!;
+    stray.parent!.position.set(8, 0, -14); stray.parent!.updateMatrixWorld(true);
+    r.cull.floodMode = 'off';
+    r.cull.update(r.reg, cam());
+    expect(stray.visible).toBe(true); // the union keeps it (it overlaps the second punch)
+    r.cull.afterRender();
+    r.cull.floodMode = 'on';
+    r.cull.update(r.reg, cam());
+    expect(r.cull.stats.floodGates).toBe(2);
+    expect(stray.visible).toBe(false);
+    // A part recorded in an UNREACHED room of the gate but standing over a reached room is kept (the recorded cell lags the mesh).
+    expect(r.parts.get(0x105)!.visible).toBe(true);
+    expect(r.parts.get(0x103)!.visible).toBe(true);
+    r.cull.afterRender();
+  });
+
+  it('F2 roomRectsFor "gate": every room rectangle of every gate holding the cell; null for a fallback cell; empty for a cell no walk reached in a gate with no reached room', () => {
+    const r = rig();
+    r.cull.update(r.reg, cam());
+    const res = r.cull.flood.result(LB)!;
+    const scratch: FloodRect[] = [];
+    expect(roomRectsFor(res, 0x105, 'gate', scratch)!.length).toBe(2); // rooms 0x100 and 0x101, though 0x105 itself is unreached
+    expect(roomRectsFor(res, 0x105, false, scratch)).toEqual([]);
+    expect(roomRectsFor(res, 0x999, 'gate', scratch)).toBeNull();
+    res.fallback.add(0x105);
+    expect(roomRectsFor(res, 0x105, 'gate', scratch)).toBeNull();
+  });
+
+  it('F6 a caster only the flood hides is listed in cullHiddenCasters for the shadow pass, and the list is emptied after the draw', () => {
+    const r = rig();
+    const caster = r.rooms.get(0x105)!.furniture; // room H is two portals away: neither reached nor next to a reached room
+    const keeper = r.rooms.get(0x101)!.furniture; // reached room: not hidden
+    caster.castShadow = true; keeper.castShadow = true;
+    sunShadowsLive.on = true;
+    try {
+      r.cull.cullCasters = true;
+      r.cull.update(r.reg, cam());
+      expect(caster.visible).toBe(false); // hidden by the flood only: room H is out of reach, its furniture overlaps the union
+      expect(keeper.visible).toBe(true);
+      expect(cullHiddenCasters).toContain(caster);
+      expect(cullHiddenCasters).not.toContain(keeper);
+      r.cull.afterRender();
+      expect(cullHiddenCasters.length).toBe(0);
+      expect(caster.visible).toBe(true);
+      // The old rule (casters kept while the pass can draw): the flood does not hide it either.
+      r.cull.cullCasters = false;
+      r.cull.update(r.reg, cam());
+      expect(caster.visible).toBe(true);
+      expect(cullHiddenCasters.length).toBe(0);
+    } finally { sunShadowsLive.on = false; cullHiddenCasters.length = 0; }
+  });
+
+  it('dry run tags a caster it would hide with the caster-kept key too (the census ignores its shadow-pass samples), a non-caster only with the cull key, and lists nothing', () => {
+    const r = rig();
+    const caster = r.rooms.get(0x105)!.furniture, plain = r.rooms.get(0x102)!.wall;
+    caster.castShadow = true;
+    sunShadowsLive.on = true;
+    try {
+      r.cull.floodMode = 'dry';
+      r.cull.update(r.reg, cam());
+      expect(caster.visible).toBe(true);
+      expect(caster.userData[DOORWAY_WOULD_CULL_KEY]).toBe(true);
+      expect(caster.userData[DOORWAY_WOULD_CULL_CASTER_KEPT_KEY]).toBe(true);
+      expect(plain.userData[DOORWAY_WOULD_CULL_KEY]).toBe(true);
+      expect(plain.userData[DOORWAY_WOULD_CULL_CASTER_KEPT_KEY]).toBeUndefined();
+      expect(cullHiddenCasters.length).toBe(0);
+      r.cull.afterRender();
+      expect(caster.userData[DOORWAY_WOULD_CULL_CASTER_KEPT_KEY]).toBeUndefined();
+      expect(caster.userData[DOORWAY_WOULD_CULL_KEY]).toBeUndefined();
+    } finally { sunShadowsLive.on = false; cullHiddenCasters.length = 0; }
   });
 
   it('roomRectsFor: no answer (null) for a cell the flood does not know or that fell back, an empty list for an unreached known cell', () => {
@@ -634,4 +798,128 @@ describe.skipIf(!HAS_DATS)('doorway flood: Holtburg 0xA9B4 (DATs)', () => {
     expect(hidden).toBe(real.cull.stats.culled + real.cull.stats.furnitureCulled + real.cull.stats.objectPartsCulled - real.cull.stats.floodCulled);
     real.cull.release();
   });
+
+  /** Seeded generator (mulberry32): the probe's poses are the same on every run. */
+  const rng = (seed: number): (() => number) => () => { seed = (seed + 0x6d2b79f5) | 0; let t = Math.imul(seed ^ (seed >>> 15), 1 | seed); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+
+  interface ProbeResult { poses: number; skipped: number; rays: number; nearest: number; crossBuilding: number; violations: string[]; violationsOff: string[] }
+  let probe: ProbeResult | null = null;
+
+  /**
+   * F1 (#278 review): the ray-cast probe. For POSES_PER_GATE seeded camera poses on a ring around every open doorway of the census world
+   * (1.2 to 35 m out, 0.3 to 5 m up, aimed at the doorway with a jitter), sample points of each open punch's on-screen triangles, cast a ray from
+   * the eye through each, and take the NEAREST interior mesh beyond the punch: what the union renderer shows there. If the dry run tagged that mesh
+   * and it stands in the SAME gate's stab list as the punch the ray passed through, the flood would hide a pixel the union renderer shows (a ray that
+   * left by a rear door and met a wing of the same building, or a camera hugging the facade). Rays that land in ANOTHER building's rooms are the design
+   * note's known divergence and only counted. The same rays judge the flood with the F1 rules off (`throughHalls`, `nearGuard`), which must find some: a zero
+   * from a probe that cannot find anything would prove nothing.
+   */
+  const POSES_PER_GATE = 40;
+  const runProbe = async (): Promise<ProbeResult> => {
+    if (probe) return probe;
+    const { frameStep, terrainHeightAt } = await import('../tools/lib/draw-census/frame.js');
+    const { punchWorldTriangles } = await import('../packages/renderer/src/dreamweave/world/doorwayRectCull.js');
+    last?.release(); last = null;
+    const registry = world.landblockObjects.surfaceCellRegistry;
+    const camera = world.sceneManager.camera as THREE.PerspectiveCamera;
+    const groups = new Map<THREE.Object3D, { block: number; idx: number }>();
+    for (const [block, b] of registry) for (const [idx, g] of b.meshes) groups.set(g, { block, idx });
+    const gates: { block: number; gate: DoorwayCullGate; center: THREE.Vector3 }[] = [];
+    for (const [block, b] of registry) {
+      for (const gate of b.gates ?? []) {
+        const tris = gate.punch ? punchWorldTriangles(gate.punch) : null;
+        if (!tris || !gate.cells || !gate.punchComplete) continue;
+        const c = new THREE.Vector3();
+        for (let i = 0; i < tris.length; i += 3) c.add(new THREE.Vector3(tris[i], tris[i + 1], tris[i + 2]));
+        c.multiplyScalar(3 / tris.length);
+        gates.push({ block, gate, center: c });
+      }
+    }
+    const make = (rules: FloodRules): DoorwayRectCull => {
+      const c = new DoorwayRectCull();
+      c.flood.rules = rules; c.floodMode = 'dry';
+      c.floodData = (id) => world.envCellRenderer.getCellCollisionData(id);
+      return c;
+    };
+    const on = make({}), off = make({ throughHalls: false, nearGuard: false });
+    const rnd = rng(0x278);
+    const ray = new THREE.Raycaster();
+    const vp = new THREE.Matrix4();
+    const res: ProbeResult = { poses: 0, skipped: 0, rays: 0, nearest: 0, crossBuilding: 0, violations: [], violationsOff: [] };
+    const pt = new THREE.Vector3(), dir = new THREE.Vector3(), a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3();
+    for (const g of gates) {
+      for (let k = 0; k < POSES_PER_GATE; k++) {
+        const ang = rnd() * Math.PI * 2, dist = 1.2 + rnd() * 33.8;
+        const ex = g.center.x + Math.cos(ang) * dist, ez = g.center.z + Math.sin(ang) * dist;
+        let gy: number;
+        try { gy = terrainHeightAt(world, ex, ez); } catch { res.skipped++; continue; }
+        const ey = gy + 0.3 + rnd() * 4.7;
+        camera.position.set(ex, ey, ez);
+        const j = Math.max(1, dist * 0.35);
+        camera.lookAt(g.center.x + (rnd() - 0.5) * 2 * j, g.center.y + (rnd() - 0.5) * j, g.center.z + (rnd() - 0.5) * 2 * j);
+        camera.updateMatrixWorld(true);
+        try { frameStep(world, { playerX: ex, playerZ: ez, feetY: gy, surfaceCellId: 0, objects: null, doorwayCull: false }); } catch { res.skipped++; continue; }
+        const list: THREE.Mesh[] = [];
+        for (const grp of groups.keys()) if (grp.visible) grp.traverse((o) => { const m = o as THREE.Mesh; if (m.isMesh) { list.push(m); markWallDrawn(m); } });
+        on.update(registry, camera);
+        const tagOn = new Set<THREE.Object3D>(list.filter((m) => m.userData[DOORWAY_WOULD_CULL_KEY] === true));
+        on.afterRender();
+        off.update(registry, camera);
+        const tagOff = new Set<THREE.Object3D>(list.filter((m) => m.userData[DOORWAY_WOULD_CULL_KEY] === true));
+        off.afterRender();
+        res.poses++;
+        const visible = list.filter((m) => { for (let o: THREE.Object3D | null = m; o; o = o.parent) if (!o.visible) return false; return true; });
+        vp.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+        const eye = camera.position;
+        for (const open of gates) {
+          const punch = open.gate.punch;
+          if (!punch || !punch.visible) continue;
+          const tris = punchWorldTriangles(punch)!;
+          for (let t = 0; t < tris.length; t += 9) {
+            a.set(tris[t], tris[t + 1], tris[t + 2]); b.set(tris[t + 3], tris[t + 4], tris[t + 5]); c.set(tris[t + 6], tris[t + 7], tris[t + 8]);
+            for (let u = 0; u < 4; u++) for (let v = 0; v < 4 - u; v++) {
+              const wa = (u + 0.5) / 4, wb = (v + 0.5) / 4;
+              if (wa + wb >= 1) continue;
+              pt.copy(a).multiplyScalar(1 - wa - wb).addScaledVector(b, wa).addScaledVector(c, wb);
+              const ndc = pt.clone().applyMatrix4(vp);
+              const w = vp.elements[3] * pt.x + vp.elements[7] * pt.y + vp.elements[11] * pt.z + vp.elements[15];
+              if (w <= 0 || Math.abs(ndc.x) > 1 || Math.abs(ndc.y) > 1) continue;
+              dir.copy(pt).sub(eye);
+              const tPunch = dir.length();
+              ray.set(eye, dir.normalize());
+              ray.near = tPunch + 1e-3;
+              const hit = ray.intersectObjects(visible, false)[0];
+              res.rays++;
+              if (!hit) continue;
+              res.nearest++;
+              let cell: { block: number; idx: number } | undefined;
+              for (let o: THREE.Object3D | null = hit.object; o && !cell; o = o.parent) cell = groups.get(o);
+              if (!cell) continue;
+              const sameGate = cell.block === open.block && open.gate.cells!.includes(cell.idx);
+              if (!sameGate) { if (tagOn.has(hit.object)) res.crossBuilding++; continue; }
+              const label = `pose ${res.poses} gate ${open.block.toString(16)}:${open.gate.cells![0].toString(16)} cell ${cell.idx.toString(16)} ${hit.object.name || hit.object.parent?.name || ''} t=${hit.distance.toFixed(1)}`;
+              if (tagOn.has(hit.object)) res.violations.push(label);
+              if (tagOff.has(hit.object)) res.violationsOff.push(label);
+            }
+          }
+        }
+      }
+    }
+    on.release(); off.release();
+    probe = res;
+    return res;
+  };
+
+  it('F1 ray probe: no ray through an open doorway meets a flood-tagged mesh of its own gate as the nearest interior surface (through-halls, facade-hugging)', async () => {
+    const r = await runProbe();
+    // Not vacuous: poses ran, many rays reached an interior surface.
+    expect(r.poses).toBeGreaterThan(500);
+    expect(r.nearest).toBeGreaterThan(2000);
+    expect(r.violations.slice(0, 8)).toEqual([]);
+  }, 1_800_000);
+
+  it('F1 ray probe control: the same rays with the through-hall extension and the facade guard OFF do find same-gate tagged hits (the probe can see what the rules fix)', async () => {
+    const r = await runProbe();
+    expect(r.violationsOff.length).toBeGreaterThan(0);
+  }, 1_800_000);
 });

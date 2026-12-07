@@ -68,6 +68,8 @@ export interface WorldSpec {
   floodRooms?: number;
   /** The page switches `?doorwayflood=`, `?doorwayquery=`, `?doorclose=` as the page was opened (default off: a perf-ablate doorway row opens its page with its own rule explicitly off). */
   pageFlood?: boolean; pageQuery?: boolean; pageDoorclose?: boolean;
+  /** The page was opened with `?doorwayflooddry=1`: the flood computes and tags but hides nothing, and every `setDoorwayFlood` answer says `dry: true`. Default false. */
+  floodDry?: boolean;
   /**
    * The sun shadow caster pass is running: each frame the gfx hook calls renderer.shadowMap.render, which draws this many casters (default 12 when
    * `true`) and then the doorway-held casters (`heldCasters`). Absent = the pass is gated off (night, interior, a preset without shadows): nothing calls
@@ -314,7 +316,7 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
       setDoorwayFlood: (on?: boolean | null, _dry?: boolean) => {
         if (on !== undefined) floodOverride = on === null ? null : !!on;
         const live = floodOn();
-        return { on: floodOn(), override: floodOverride, dry: false, floodCulled: live ? floodHidden.length : 0, floodGates: live ? 1 : 0, floodFallbackGates: 0, floodRooms: live ? 2 : 0,
+        return { on: floodOn(), override: floodOverride, dry: spec.floodDry === true, floodCulled: live ? floodHidden.length : 0, floodGates: live ? 1 : 0, floodFallbackGates: 0, floodRooms: live ? 2 : 0,
           // the cull's own counts (DoorwayCullStats): the meshes held to the punch, and those hidden for this draw by every rule
           clippedMeshes: floodRoomMeshes.length, culled: hiddenNow(), furnitureClipped: FURNITURE_CLIPPED, furnitureCulled: furnitureCulledNow(), objectPartsClipped: PARTS_CLIPPED, objectPartsCulled: partsCulledNow() };
       },

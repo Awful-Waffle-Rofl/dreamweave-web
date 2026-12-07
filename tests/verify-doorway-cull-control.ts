@@ -8,7 +8,7 @@ import * as THREE from 'three';
 import { createStubRenderer } from './_harness/stubGl.js';
 import { portalPunchMarkMaterial, setCellStencilClip } from '../packages/renderer/src/world/PortalPunch.js';
 import { DOORWAY_CULLED_KEY, DoorwayRectCull, markWallDrawn, type DoorwayCullBlock } from '../packages/renderer/src/dreamweave/world/doorwayRectCull.js';
-import { buildNullDrawsTask } from '../tools/lib/doorway-cull-control.js';
+import { buildInPlaceNullsTask, buildNullDrawsTask } from '../tools/lib/doorway-cull-control.js';
 
 function wall(x0: number, x1: number, d: number): THREE.Group {
   const group = new THREE.Group();
@@ -139,5 +139,54 @@ describe('doorway-cull control: AB=flood copies only what the flood hides beyond
     expect(calls).toEqual(['flood false', 'flood true', 'flood false']);
     expect(page.__nullDraws!.map((c) => c.geometry)).toEqual([extra.geometry]);
     expect(n).toBe(1);
+  });
+});
+
+describe('doorway-cull control: the matched in-place control (CONTROL=inplace)', () => {
+  /** The stand-in flood hides the `inside` wall's group (an ancestor hide, as an object part group is hidden) when it is on. */
+  function inplaceSetup() {
+    const s = setup();
+    const dbg = s.page.acDebug as Record<string, (b?: boolean) => unknown>;
+    const setRect = dbg.setDoorwayRectCull;
+    const calls: string[] = [];
+    dbg.setDoorwayFlood = (on?: boolean) => { calls.push(`flood ${on}`); setRect(true); s.inside.visible = !on; return {}; };
+    return { ...s, calls };
+  }
+  it('B draws the same list as A, draw for draw, and only the flood-hidden mesh writes nothing; A is untouched', () => {
+    const { page, frame, inside, outside, calls } = inplaceSetup();
+    const n = run(page, buildInPlaceNullsTask());
+    expect(n).toBe(1);
+    expect(calls).toEqual(['flood false', 'flood true', 'flood false']); // the flood is left off, the union cull on
+    expect(inside.visible).toBe(true);
+    calls.length = 0;
+    page.__abSet!(false);
+    expect(calls).toEqual(['flood false']); // every switch re-applies the union cull with the flood off
+    const a = frame();
+    page.__abSet!(true);
+    expect(calls).toEqual(['flood false', 'flood false']);
+    const b = frame();
+    expect(b.map((d) => d.obj)).toEqual(a.map((d) => d.obj));
+    const target = inside.children[0];
+    const mine = (d: { obj: THREE.Object3D | null }) => d.obj === target;
+    expect(a.filter(mine).length).toBe(2);
+    expect(b.filter(mine).length).toBe(2);
+    expect(b.filter(mine).every((d) => !d.color && !d.depth && !d.stencil)).toBe(true);
+    expect(a.filter(mine).every((d) => d.color && d.depth)).toBe(true);
+    // Every other draw is identical in A and B (state included).
+    expect(b.filter((d) => !mine(d)).map((d) => [d.color, d.depth, d.stencil])).toEqual(a.filter((d) => !mine(d)).map((d) => [d.color, d.depth, d.stencil]));
+    expect(b.some((d) => d.obj === outside.children[0] && (!d.color || !d.depth))).toBe(false);
+    // The write flags are back after the draw.
+    for (const m of (target as THREE.Mesh).material as THREE.Material[]) expect([m.colorWrite, m.depthWrite]).toEqual([true, true]);
+  });
+  it('the undo hook puts the mesh handlers back', () => {
+    const { page, frame, inside } = inplaceSetup();
+    const target = inside.children[0];
+    const before = target.onBeforeRender;
+    run(page, buildInPlaceNullsTask());
+    expect(target.onBeforeRender).not.toBe(before);
+    page.__abSet!(true);
+    (page as unknown as { __inplaceUndo: () => void }).__inplaceUndo();
+    expect(target.onBeforeRender).toBe(before);
+    expect(frame().filter((d) => d.obj === target).every((d) => d.color && d.depth)).toBe(true);
   });
 });

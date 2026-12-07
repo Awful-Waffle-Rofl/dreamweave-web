@@ -485,7 +485,7 @@ const FLOOD_CONTROL_DROP = 0.02;
 
 const doorwayFlood: Ablation = {
   name: DOORWAY_FLOOD_NAME,
-  describe: 'turns the doorway flood ON (acDebug.setDoorwayFlood(true); the page is opened with ?doorwayflood=0, the flood being on by default): walls, furniture and object parts of a building seen from outdoors are tested against the rectangles of the retail portal walk through their own doorway instead of the union of every punch, so rooms the walk does not reach stop being drawn; nothing else changes; it refuses when the flood is already on in the page or culls nothing at this spot, and the control needs a doorway-clipped interior in view',
+  describe: 'turns the doorway flood ON (acDebug.setDoorwayFlood(true); the page is opened with ?doorwayflood=0, the flood being on by default): walls, furniture and object parts of a building seen from outdoors are tested against the rectangles of the retail portal walk through their own doorway instead of the union of every punch, so rooms the walk does not reach stop being drawn; nothing else changes; it refuses when the flood is already on in the page, culls nothing at this spot or is in dry mode, and the control needs a doorway-clipped interior in view',
   baseParams: [['doorwayflood', '0']],
   apply: `(() => {
     const d = (${AC_DEBUG}); if (!d || typeof d.setDoorwayFlood !== 'function') throw new Error(${JSON.stringify(DOORWAY_FLOOD_NAME)} + ': acDebug.setDoorwayFlood is missing (renamed, or the page predates the candidate)');
@@ -494,6 +494,7 @@ const doorwayFlood: Ablation = {
     if (cur.on) throw new Error(${JSON.stringify(DOORWAY_FLOOD_NAME)} + ': the doorway flood is already on in the base arm (it is on by default), so the row would measure nothing: open the page with ?doorwayflood=0 (perf-ablate adds it unless --param doorwayflood= says otherwise)');
     const was = cur.override;
     const r = d.setDoorwayFlood(true);
+    if (r.dry) { d.setDoorwayFlood(was === undefined ? null : was); throw new Error(${JSON.stringify(DOORWAY_FLOOD_NAME)} + ': the flood is in dry mode (?doorwayflooddry=1 or setDoorwayFlood(on, true)): it computes and tags but hides nothing, so the row would measure nothing; open the page without ?doorwayflooddry'); }
     if (!((r.floodCulled | 0) > 0)) { d.setDoorwayFlood(was === undefined ? null : was); throw new Error(${JSON.stringify(DOORWAY_FLOOD_NAME)} + ': the flood culled nothing at this spot (floodGates ' + (r.floodGates | 0) + ', floodRooms ' + (r.floodRooms | 0) + ', floodFallbackGates ' + (r.floodFallbackGates | 0) + '): no open doorway has a room the walk does not reach, so the row would measure nothing'); }
     S[${JSON.stringify(DOORWAY_FLOOD_NAME)}] = { was: was === undefined ? null : was };
     return { was: was === undefined ? null : was, on: r.on, floodCulled: r.floodCulled | 0, floodGates: r.floodGates | 0, floodRooms: r.floodRooms | 0, touched: [] };

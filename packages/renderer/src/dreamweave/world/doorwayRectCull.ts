@@ -45,7 +45,7 @@
  * reach still goes down the draw list whenever it overlaps ANY doorway on screen. With the flood on, each open gate with a
  * complete punch is walked from its doorway through its own cells (retail PView::DrawPortal -> ConstructView), and a wall is
  * tested against its own room's rectangles only, a furniture mesh or object part against its own room's plus those of the
- * rooms sharing a cell portal with it (an object can straddle two). A cell the flood has no answer for (the block's cell
+ * rooms sharing a cell portal with it (an object can straddle two), an object part against every room its gate reaches. A cell the flood has no answer for (the block's cell
  * data is not loaded, or its gate has no outside opening facing the camera) is tested against the union, as before. Every
  * flood rectangle is inside its gate's punch rectangle, so the flood only culls more, never less; the first-draw guard, the
  * one-draw hides, the caster list and the release on indoor frames are unchanged, and `floodCulled` counts what the flood
@@ -693,10 +693,10 @@ export class DoorwayRectCull {
   }
 
   /** The configuration's verdict on a mesh whose screen rectangle is `rect`: 0 keep, 1 the union misses it, 2 the union meets it but the flood misses its room(s). */
-  private verdict(ev: CullEval, blockKey: number, cell: number, rect: NdcRect, withNeighbours: boolean): 0 | 1 | 2 {
+  private verdict(ev: CullEval, blockKey: number, cell: number, rect: NdcRect, scope: boolean | 'gate'): 0 | 1 | 2 {
     if (!rectMeetsUnion(rect, ev.union, ev.count, this.margin)) return 1;
     if (!ev.floodOn || cell < 0) return 0;
-    const rects = roomRectsFor(ev.flood.result(blockKey), cell, withNeighbours, this.roomScratch);
+    const rects = roomRectsFor(ev.flood.result(blockKey), cell, scope, this.roomScratch);
     return rects !== null && !rectMeetsAny(rect, rects, this.margin) ? 2 : 0;
   }
 
@@ -1091,14 +1091,14 @@ export class DoorwayRectCull {
         st.objectPartsClipped++;
         if ((mesh.castShadow && sunShadowsLive.on && !cullCasters) || (mesh as THREE.SkinnedMesh).isSkinnedMesh) continue;
         if (!furnitureNdcRect(mesh, e, rect)) continue;
-        // The object's own cell (objectClip.ts) and the rooms sharing a cell portal with it; an object with no known cell is kept
+        // Every room the object's gate reaches (its recorded cell can lag the mesh the server moved, and a part can span more than two cells); an object with no known cell is kept
         // where the union meets it. A door a closed gate's rule left standing is never culled.
         const cellKey = rootCell;
         const bk = cellKey === undefined ? 0 : Math.floor(cellKey / 65536), cc = cellKey === undefined ? -1 : cellKey % 65536;
-        const va = keepA ? 0 : this.verdict(A, bk, cc, rect, true);
+        const va = keepA ? 0 : this.verdict(A, bk, cc, rect, 'gate');
         if (va === 0) {
           if (W && !keepW) {
-            const vw = this.verdict(W, bk, cc, rect, true);
+            const vw = this.verdict(W, bk, cc, rect, 'gate');
             if (vw !== 0) {
               if (!wallDrawnOnce(mesh)) { st.keptFirstDraw++; continue; }
               if (vw === 2 && floodDryMode) st.floodCulled++;
