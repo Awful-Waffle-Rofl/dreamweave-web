@@ -3,7 +3,7 @@
 // `<stem>-<hash>.woff2` in the vite output assets dir. Vite only bundles an asset
 // referenced as new URL(<string or template literal>, import.meta.url); a variable
 // first argument works in dev and vitest but 404s in production.
-// Usage: node tools/check-built-assets.mjs [outDir]   (default dist/web; reads <outDir>/assets)
+// Usage: node tools/check-built-assets.mjs [outDir] [--root <dir>]   (outDir default dist/web, reads <outDir>/assets; root default = this repo)
 import { existsSync, readdirSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -27,21 +27,36 @@ export function findSourceFonts(root) {
   return out.sort();
 }
 
-/** Source fonts with no `<stem>-<hash>.woff2` in assetsDir (hash = non-empty, no dots or slashes). */
+const escapeRegExp = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+// Fonts under Vite's assetsInlineLimit (4096 B) are inlined as data URIs, not emitted, so this check would flag them.
+/** Source fonts with no `<stem>-<hash>.woff2` in assetsDir (hash = 8 chars of [A-Za-z0-9_-]). */
 export function findMissingFonts(root, assetsDir) {
   const emitted = existsSync(assetsDir) ? readdirSync(assetsDir) : [];
   return findSourceFonts(root).filter((font) => {
-    const stem = basename(font, '.woff2');
-    return !emitted.some((f) => f.startsWith(`${stem}-`) && f.endsWith('.woff2') && /^[^./\\]+$/.test(f.slice(stem.length + 1, -'.woff2'.length)));
+    const re = new RegExp('^' + escapeRegExp(basename(font, '.woff2')) + '-[A-Za-z0-9_-]{8}\\.woff2$');
+    return !emitted.some((f) => re.test(f));
   });
 }
 
 function main() {
-  const root = resolve(fileURLToPath(import.meta.url), '..', '..');
-  const outDir = resolve(process.argv[2] ?? join(root, 'dist/web'));
+  const args = process.argv.slice(2);
+  const ri = args.indexOf('--root');
+  let rootArg;
+  if (ri >= 0) {
+    rootArg = args[ri + 1];
+    if (!rootArg) { console.error('check-built-assets: --root needs a directory'); process.exit(2); }
+    args.splice(ri, 2);
+  }
+  const root = rootArg ? resolve(rootArg) : resolve(fileURLToPath(import.meta.url), '..', '..');
+  const outDir = resolve(args[0] ?? join(root, 'dist/web'));
   const assetsDir = join(outDir, 'assets');
   if (!existsSync(assetsDir)) {
     console.error(`check-built-assets: no assets dir at ${assetsDir} (did vite build run?)`);
+    process.exit(1);
+  }
+  if (findSourceFonts(root).length === 0) {
+    console.error(`check-built-assets: found 0 source .woff2 under ${root}/packages/*/src; the scan is broken or the fonts moved`);
     process.exit(1);
   }
   const missing = findMissingFonts(root, assetsDir);

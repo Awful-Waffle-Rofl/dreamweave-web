@@ -82,6 +82,19 @@ describe('vite.config.ts reaches the image build', () => {
     }
   });
 
+  it('every build-stage COPY source in deploy/web/Dockerfile is archived by CONTEXT_PATHS and allowed by .dockerignore', () => {
+    const copies = dockerCopySources(read('deploy/web/Dockerfile'));
+    const ignore = read('.dockerignore');
+    const context = execFileSync('bash', [resolve(ROOT, 'tools/build-push-images.sh'), '--print-context-paths'], { encoding: 'utf8' }).split('\n').filter(Boolean);
+    expect(copies.length).toBeGreaterThan(5);
+    for (const c of copies) {
+      const glob = c.includes('*');
+      // A glob source is covered when a context path matches it; a plain source when a context path covers it.
+      expect(context.some((p) => covers(p, c) || (glob && covers(c, p))), `build-push-images.sh CONTEXT_PATHS covers COPY ${c}`).toBe(true);
+      if (!glob) expect(dockerAllows(ignore, c), `.dockerignore allows COPY ${c}`).toBe(true);
+    }
+  });
+
   it('the helpers model the lists the way Docker does (a re-allow after an ignore; a dir copy covers its files)', () => {
     expect(dockerAllows('tools\n!tools/lib/a.ts\n', 'tools/lib/a.ts')).toBe(true);
     expect(dockerAllows('tools\n!tools/lib/a.ts\n', 'tools/lib/b.ts')).toBe(false);
