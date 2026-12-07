@@ -60,6 +60,14 @@ export interface WorldSpec {
   /** Furniture and object parts held to a doorway punch that cast a sun shadow (the cull-casters candidate hides them for the world draw). Default 0. */
   heldCasters?: number;
   /**
+   * Meshes under one cell group held to a doorway punch (userData.portalPunchClip, world/PortalPunch.ts): walls and furniture of the building seen from outdoors.
+   * With the doorway flood on (`acDebug.setDoorwayFlood(true)`; off by default) the second half of them is hidden for the world draw, as the flood's per-room
+   * rectangles hide rooms the retail portal walk does not reach. Default 0.
+   */
+  floodRooms?: number;
+  /** The page was opened with `?doorwayflooddry=1`: the flood computes and tags but hides nothing, and every `setDoorwayFlood` answer says `dry: true`. Default false. */
+  floodDry?: boolean;
+  /**
    * The sun shadow caster pass is running: each frame the gfx hook calls renderer.shadowMap.render, which draws this many casters (default 12 when
    * `true`) and then the doorway-held casters (`heldCasters`). Absent = the pass is gated off (night, interior, a preset without shadows): nothing calls
    * shadowMap.render, so the held casters are drawn nowhere. `classic` has no pass either, whatever this says.
@@ -78,7 +86,7 @@ export const FAKE_GPU = 'ANGLE (NVIDIA, NVIDIA GeForce RTX 4070 Direct3D11 vs_5_
 
 export const FAKE_COSTS = { animPerAnimated: 0.4, animBase: 0.1, hud: 0.8, matrixPerNode: 0.0004, draw: 0.03, gfxHook: 0.2 } as const;
 
-export const FULL_WORLD: WorldSpec = { scenery: 5, statics: 3, buildings: 4, terrain: 6, objects: 8, animated: 8, particles: 3, veil: true, heldCasters: 3, cellMeshes: 3 };
+export const FULL_WORLD: WorldSpec = { scenery: 5, statics: 3, buildings: 4, terrain: 6, objects: 8, animated: 8, particles: 3, veil: true, heldCasters: 3, cellMeshes: 3, floodRooms: 8 };
 
 /** A ServerObject as the manager holds it: `mesh` (ServerObject.mesh) and the cull state applyVisibility reads (here one flag standing for _culledByCell / lostCell / outOfWorld / PhysicsState hide). */
 export interface FakeObject { guid: number; name: string; mesh: THREE.Object3D; hiddenByGame: boolean }
@@ -169,6 +177,16 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
     add(g);
   }
   let cullCastersOn = true; // acDebug.setCullCasters (main.ts)
+  // The doorway flood's candidates: meshes of a punch-held cell group (PortalPunch.ts setCellStencilClip tags the group). The flood is off by default (main.ts doorwayFloodDebug null,
+  // `?doorwayflood=` off); with it on the second half is unseen by the walk and hidden for the draw (DoorwayRectCull.update), shown again after it (afterRender).
+  const floodRoomMeshes: THREE.Mesh[] = [];
+  if ((spec.floodRooms ?? 0) > 0) {
+    const g = new THREE.Group(); g.name = 'doorway_cell'; g.userData.portalPunchClip = true;
+    for (let i = 0; i < (spec.floodRooms ?? 0); i++) { const m = mesh(`room_mesh_${i}`); floodRoomMeshes.push(m); g.add(m); }
+    add(g);
+  }
+  const floodHidden = floodRoomMeshes.slice(Math.ceil(floodRoomMeshes.length / 2));
+  let floodOverride: boolean | null = null; // acDebug.setDoorwayFlood (main.ts)
 
   const ME = 0x50000001;
   const objects = new Map<number, FakeObject>();
@@ -264,7 +282,15 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
   const win: Record<string, any> = {
     devicePixelRatio: spec.dpr ?? 1,
     // main.ts acDebug.setCullCasters: no argument reports only.
-    acDebug: { setCullCasters: (on?: boolean) => { if (on !== undefined) cullCastersOn = !!on; return { on: cullCastersOn, objectPartsCulled: cullCastersOn ? held.length : 0 }; } },
+    acDebug: {
+      setCullCasters: (on?: boolean) => { if (on !== undefined) cullCastersOn = !!on; return { on: cullCastersOn, objectPartsCulled: cullCastersOn ? held.length : 0 }; },
+      // main.ts acDebug.setDoorwayFlood: no argument reports only; null follows the page switch (off); the stats are the cull's.
+      setDoorwayFlood: (on?: boolean | null, _dry?: boolean) => {
+        if (on !== undefined) floodOverride = on === null ? null : !!on;
+        const live = floodOverride === true;
+        return { on: floodOverride ?? false, override: floodOverride, dry: spec.floodDry === true, floodCulled: live ? floodHidden.length : 0, floodGates: live ? 1 : 0, floodFallbackGates: 0, floodRooms: live ? 2 : 0 };
+      },
+    },
     __ac: {
       framePhases, sceneManager, serverObjectManager: som, gameUI,
       landblockObjects: { loadedBuildingMeshes: new Map([[0xa8b4, buildingFallbacks]]) },
@@ -293,7 +319,9 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
     framePhases.mark(PHASE.hud);
     // DoorwayRectCull.update (main.ts applyDoorwayRectCull, just before the draw): with the cull-casters rule on, the held casters are hidden for the draw and tagged.
     if (cullCastersOn) for (const m of held) { m.visible = false; m.userData.dwDoorwayCullEpoch = frameNo; }
+    if (floodOverride === true) for (const m of floodHidden) m.visible = false;
     sceneManager.render();
+    for (const m of floodHidden) m.visible = true;
     for (const m of held) { delete m.userData.dwDoorwayCullEpoch; m.visible = true; } // DoorwayRectCull.afterRender
     framePhases.mark(PHASE.render);
     if (spec.reshowScenery) for (const c of scene.children) if (c.name.startsWith('sceneryinst_')) c.visible = true; // the game wins the race

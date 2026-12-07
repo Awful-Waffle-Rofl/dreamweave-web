@@ -35,7 +35,7 @@ export function failedPinLines(report: PinReport): string[] {
 
 /** One entry of `window.__abLog` (doorway-cull-ab-scripts.ts abSetScript): the state a switch answered. */
 export interface AbLogEntry {
-  on: boolean; culled: number; casters?: number; shadowsLive?: boolean | null; active?: string | null; shadowsEffect?: boolean | null; gate?: boolean | null; strength?: number | null;
+  on: boolean; culled: number; casters?: number; floodCulled?: number; floodGates?: number; floodFallbackGates?: number; floodRooms?: number; shadowsLive?: boolean | null; active?: string | null; shadowsEffect?: boolean | null; gate?: boolean | null; strength?: number | null;
 }
 
 export interface AbLogSummary {
@@ -120,5 +120,40 @@ export function summarizeShadowHalf(rows: ReadonlyArray<{ preset: string; pose: 
   return {
     exercised: yes.length, total: flagged.length, ok,
     line: `shadow half exercised in ${yes.length} of ${flagged.length} rows${yes.length ? ` (${yes.map(name).join(', ')})` : ''}${ok ? '' : ': NO row did, so this run says nothing about the shadow pass'}`,
+  };
+}
+
+export interface FloodLogSummary {
+  /** The whole cull's hides (walls, furniture, object parts), the largest count on each side. */
+  culled: { a: number; b: number };
+  /** Meshes the flood hid beyond the union, the largest count on each side (A must stay 0). */
+  floodCulled: { a: number; b: number };
+  /** Gates the flood walked and those that fell back to the union, on side B. */
+  floodGates: number;
+  floodFallbackGates: number;
+  /** Switches whose state makes the toggle a no-op or the capture a different preset (empty when the run is clean). */
+  problems: string[];
+  switches: number;
+}
+
+/**
+ * What the switches of one AB=flood row say. A is the flood off, so its floodCulled must be 0; B must have hid something at a pose where the
+ * check is `mustCull` (the town view), or the toggle changed nothing and a diff of 0 proves nothing. A switch answered under a different preset means the
+ * frame-time controller shed it.
+ */
+export function summarizeFloodLog(log: readonly AbLogEntry[], preset: string, mustCull: boolean): FloodLogSummary {
+  const side = (on: boolean, f: (e: AbLogEntry) => number): number => Math.max(0, ...log.filter((e) => e.on === on).map(f));
+  const problems: string[] = [];
+  const a = side(false, (e) => e.floodCulled ?? 0), b = side(true, (e) => e.floodCulled ?? 0);
+  if (log.length === 0) problems.push('no switch was logged (the A/B never ran)');
+  if (a !== 0) problems.push(`the flood hid ${a} meshes on side A (it must be off there)`);
+  if (mustCull && !(b > 0)) problems.push(`the flood hid nothing on side B (floodCulled ${b}): the toggle changed nothing, so diff 0 proves nothing`);
+  const wrong = log.filter((e) => e.active !== undefined && e.active !== null && e.active !== preset);
+  if (wrong.length > 0) problems.push(`the active preset was ${[...new Set(wrong.map((e) => e.active))].join(',')} (not ${preset}) at ${wrong.length} of ${log.length} switches: the controller shed it`);
+  return {
+    culled: { a: side(false, (e) => e.culled), b: side(true, (e) => e.culled) },
+    floodCulled: { a, b },
+    floodGates: side(true, (e) => e.floodGates ?? 0), floodFallbackGates: side(true, (e) => e.floodFallbackGates ?? 0),
+    problems, switches: log.length,
   };
 }

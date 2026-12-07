@@ -17,7 +17,8 @@
  * render can move between them. The pass rule is unchanged. A heading with a nonzero diff or repeat also logs where
  * (pixelAB `locate`; LOCATE=0 off): the changed pixels by 32 px cluster, the meshes drawn there, and a pure-repeat
  * control (A twice with no B between) that tells a scene moving by itself from state the B render left behind.
- * CONTROL=nulls: the same capture with the cull OFF on both sides; B instead ADDS one draw per wall the cull would hide
+ * CONTROL=inplace (AB=flood only): the matched control: union cull on and flood off on both sides, B draws every mesh the flood would hide as a zero-pixel draw in its own list position (doorway-cull-control.ts buildInPlaceNullsTask); callsB must equal callsA.
+ * CONTROL=nulls (AB=flood too: the copies are then only what the flood hides beyond the union cull): the same capture with the cull OFF on both sides; B instead ADDS one draw per wall the cull would hide
  * at this heading, each a copy of that wall (its geometry, its world matrix, a clone of its materials) that cannot write
  * anything: colorWrite, depthWrite and stencilWrite all false (no stencil test either). Those draws change the draw
  * list by the same count and the same programs but provably write no pixel, so a diff here is the GPU/driver
@@ -26,6 +27,11 @@
  * Background (2026-12-03 live runs): at yaw 210 every nonzero diff (1-9 px, maxD 1) came with a nonzero repeat
  * (1-13 px) on both presets, before this freeze. Exit 0 all pass, 1 a row failed, 2 the page lacks the debug hooks.
  *
+ * AB=flood (perf-lab candidate doorway-flood): the cull stays ON on both sides and the A/B is the doorway flood, `acDebug.setDoorwayFlood(false)` against `(true)`
+ * (dreamweave/world/doorwayFlood.ts). Poses: the outdoor park headings (Classic and High), the indoor pose, and the town-40fps and town-noon scenarios
+ * (SCENARIOS=a,b; '' for none; pinned by gotoScenarioTask, run once each at their own preset and time of day). Pass, per row: diff 0 and same-mode repeat 0 (as AB=cull);
+ * a town or park row must hide something with the flood on (floodCulled > 0 on B, 0 on A) and draw fewer calls (callsB < callsA); the indoor pose draws what it draws.
+ * Open the page with `--param debug=1` on a production build (no window.__ac otherwise). CONTROL=nulls with AB=flood is the noise control.
  * AB=casters (perf-lab candidate doorway-cull-casters): the cull stays ON on both sides and the A/B is the caster rule,
  * `acDebug.setCullCasters(off)` against `(on)`: A keeps a clipped furniture mesh or object part that casts a sun shadow in
  * the world draw (the old rule), B hides it for the world draw and lets the shadow pass show it
@@ -63,13 +69,14 @@ import { DOORWAY_CULLED_KEY } from '../packages/renderer/src/dreamweave/world/do
 import {
   ACTIVE_PRESET_SCRIPT, AFTER_ROW_SCRIPT, READ_AB_LOG_SCRIPT, REMOVE_NULL_DRAWS_SCRIPT, RESET_AB_LOG_SCRIPT, RESTORE_PAGE_SCRIPT, abSetScript, freezeTimeScript, hookCheckScript, presetScript,
 } from './lib/doorway-cull-ab-scripts.ts';
-import { buildNullDrawsTask } from './lib/doorway-cull-control.ts';
-import { CASTER_RENDERS_BEFORE_GRAB, failedPinLines, noiseLine, pinnedSessionUrl, pixelWhy, probeOutFile, shadowHalfExercised, summarizeAbLog, summarizeShadowHalf, type AbLogEntry } from './lib/doorway-cull-ab-session.ts';
+import { buildInPlaceNullsTask, buildNullDrawsTask } from './lib/doorway-cull-control.ts';
+import { CASTER_RENDERS_BEFORE_GRAB, failedPinLines, noiseLine, pinnedSessionUrl, pixelWhy, probeOutFile, shadowHalfExercised, summarizeAbLog, summarizeFloodLog, summarizeShadowHalf, type AbLogEntry } from './lib/doorway-cull-ab-session.ts';
 import { gotoScenarioTask, loadScenario, yawForCompass, type PerfScenario } from './lib/perf-scenario.ts';
 
 const AB = process.env.AB ?? 'cull';
-if (AB !== 'cull' && AB !== 'casters') throw new Error(`AB=${AB}: use cull or casters`);
+if (AB !== 'cull' && AB !== 'casters' && AB !== 'flood') throw new Error(`AB=${AB}: use cull, casters or flood`);
 const CASTERS = AB === 'casters';
+const FLOOD = AB === 'flood';
 const TELE = process.env.TELE ?? '@teleloc 0xA9B40019 [84.3 5.0 94] 0.9969 0 0 -0.0785';
 /** A Holtburg interior cell (tools/capture-core17kbbccaaacaaaa-salvage-drag-accept.ts:30). */
 const INDOOR_TELE = process.env.INDOOR_TELE ?? (CASTERS ? '' : '@teleloc 0xA9B4016A [77.4 36.2 94.01] 1 0 0 0');
@@ -91,27 +98,32 @@ const CONTROL = process.env.CONTROL ?? '';
  */
 const PARTICLES = process.env.PARTICLES ?? 'hide';
 if (PARTICLES !== 'hide' && PARTICLES !== 'show') throw new Error(`PARTICLES=${PARTICLES}: use hide or show`);
-if (CONTROL !== '' && CONTROL !== 'nulls') throw new Error(`CONTROL=${CONTROL}: the only control is 'nulls'`);
+if (CONTROL !== '' && CONTROL !== 'nulls' && CONTROL !== 'inplace') throw new Error(`CONTROL=${CONTROL}: use nulls or inplace`);
+if (CONTROL === 'inplace' && !FLOOD) throw new Error('CONTROL=inplace is the AB=flood matched control');
 if (CASTERS && CONTROL) throw new Error('AB=casters has no CONTROL variant');
+/** AB=flood and AB=casters run the town scenarios' poses (their own preset, tier rows and time of day, pinned by gotoScenarioTask); the flood default is both town scenarios. */
+const SCENARIOS = (process.env.SCENARIOS ?? (FLOOD ? 'town-40fps,town-noon' : 'town-40fps')).split(',').map((x) => x.trim()).filter(Boolean);
 
 
-interface Row { preset: string; pose: 'outdoor' | 'indoor' | 'town'; time: number | null; casterCulled?: { a: number; b: number }; culledTotal?: { a: number; b: number }; abLog?: AbLogEntry[]; noise?: string[]; indoorView: boolean; cullStats: unknown; pixels: PixelResult[]; pass: boolean; why: string[]; particlesHidden: Record<number, number>; control?: string; nullDraws?: Record<number, number> }
+interface Row { preset: string; pose: 'outdoor' | 'indoor' | 'town'; time: number | null; scenario?: string; floodCulled?: { a: number; b: number }; floodGates?: number; floodFallbackGates?: number; casterCulled?: { a: number; b: number }; culledTotal?: { a: number; b: number }; abLog?: AbLogEntry[]; noise?: string[]; indoorView: boolean; cullStats: unknown; pixels: PixelResult[]; pass: boolean; why: string[]; particlesHidden: Record<number, number>; control?: string; nullDraws?: Record<number, number> }
 
 // AB=casters opens the page with the town scenario's two URL switches (?degmul=, ?renderAdapt=), so the whole session, the park poses included, runs with the
 // degrade controller pinned and dynamic resolution off, and the scenario's pins can hold at the town pose (they are read once at page load).
-const townScenario = CASTERS ? loadScenario('town-40fps') : null;
+const townScenarios: PerfScenario[] = CASTERS || FLOOD ? SCENARIOS.map((n) => loadScenario(n)) : [];
+const townScenario = townScenarios[0] ?? null;
 // --attach [endpoint] / AC_ATTACH attach to a running browser (the live-stack Edge); otherwise launch on the GPU.
 const { browser, page } = await enterWorld({ gpu: true, attach: sessionArgs().attach, timeoutMs: 420000, ...(townScenario ? { url: pinnedSessionUrl(townScenario) } : {}) });
 const rows: Row[] = [];
 let code = 0;
 try {
-  const hooks = await page.evaluate(hookCheckScript(CASTERS)) as string;
+  const hooks = await page.evaluate(hookCheckScript(AB)) as string;
   if (hooks) { console.error(`[probe-doorway-cull-ab] the page lacks ${hooks} (a build without the cull, or not the DreamWeave edition)`); code = 2; }
   else {
     await page.evaluate(freezeTimeScript(TIMES[0]));
     if (!CONTROL) {
-      // AB=casters: the cull stays on, A = the old caster rule, B = casters culled; every switch is logged with the culled count the toggle answered.
-      await page.evaluate(abSetScript(CASTERS));
+      // AB=casters: the cull stays on, A = the old caster rule, B = casters culled; AB=flood: the cull stays on, A = the flood off, B = the flood on.
+      // Every switch is logged with the culled count the toggle answered.
+      await page.evaluate(abSetScript(AB));
     }
     interface Run { pose: 'outdoor' | 'indoor' | 'town'; tele: string; yaws: number[]; time: number | null; scenario?: PerfScenario }
     const runs: Run[] = [];
@@ -119,11 +131,8 @@ try {
       runs.push({ pose: 'outdoor', tele: TELE, yaws: YAWS, time });
       if (INDOOR_TELE) runs.push({ pose: 'indoor', tele: INDOOR_TELE, yaws: [YAWS[0]], time });
     }
-    if (CASTERS) {
-      // The owner's captured town view (perf-lab/scenarios/town-40fps.json): its own preset, tier rows and time of day, pinned by gotoScenarioTask.
-      const sc = townScenario!;
-      runs.push({ pose: 'town', tele: sc.teleport, yaws: [(yawForCompass(sc.heading) * 180) / Math.PI], time: sc.pins.timeOfDay, scenario: sc });
-    }
+    // The owner's captured town views (perf-lab/scenarios/town-40fps.json, town-noon.json): their own preset, tier rows and time of day, pinned by gotoScenarioTask.
+    for (const sc of townScenarios) runs.push({ pose: 'town', tele: sc.teleport, yaws: [(yawForCompass(sc.heading) * 180) / Math.PI], time: sc.pins.timeOfDay, scenario: sc });
     let lastTele = '';
     for (const { pose, tele, yaws, time, scenario } of runs) {
       if (scenario) {
@@ -146,15 +155,21 @@ try {
         await page.waitForTimeout(scenario ? 1000 : 5000); // program warm-up after the switch
         const active = await page.evaluate(ACTIVE_PRESET_SCRIPT) as string;
         if (active !== preset) throw new Error(`preset ${preset} did not become active (active is ${active})`);
-        if (CASTERS) await page.evaluate(RESET_AB_LOG_SCRIPT);
+        if (CASTERS || FLOOD) await page.evaluate(RESET_AB_LOG_SCRIPT);
         const nullCounts = new Map<number, number>();
         const particlesHidden = new Map<number, number>();
         const pixels = await pixelAB(page, yaws, (s) => console.log(`[${preset} ${pose}${time === null ? '' : ' ' + time}] ${s}`), {
-          freeze: FREEZE, locate: LOCATE, rendersBeforeGrab: CASTERS ? CASTER_RENDERS_BEFORE_GRAB : 0, locateHiddenKey: CONTROL ? undefined : DOORWAY_CULLED_KEY,
+          freeze: FREEZE, locate: LOCATE, rendersBeforeGrab: CASTERS || FLOOD ? CASTER_RENDERS_BEFORE_GRAB : 0, locateHiddenKey: CONTROL ? undefined : DOORWAY_CULLED_KEY,
           beforeCapture: async (yaw) => {
             if (PARTICLES === 'hide') particlesHidden.set(yaw, await page.evaluate(hideParticlesTask()) as number);
             if (!CONTROL) return;
-            const n = await page.evaluate(buildNullDrawsTask(DOORWAY_CULLED_KEY)) as number;
+            if (CONTROL === 'inplace') {
+              const n = await page.evaluate(buildInPlaceNullsTask()) as number;
+              nullCounts.set(yaw, n);
+              console.log(`[${preset} ${pose}] CONTROL inplace at ${yaw}: ${n} flood-hidden meshes drawn as zero-pixel draws in place on B (union cull on, flood off on both sides)`);
+              return;
+            }
+            const n = await page.evaluate(buildNullDrawsTask(DOORWAY_CULLED_KEY, FLOOD)) as number;
             nullCounts.set(yaw, n);
             console.log(`[${preset} ${pose}] CONTROL nulls at ${yaw}: ${n} null draws (B shows them, the cull stays off)`);
           },
@@ -170,7 +185,8 @@ try {
         if (CONTROL) {
           for (const p of pixels) {
             const n = nullCounts.get(p.yaw) ?? 0;
-            if (pose === 'outdoor' && n === 0) why.push(`yaw ${p.yaw}: control built no null draws (the cull hides nothing here)`);
+            if (CONTROL === 'inplace') { if (n === 0) why.push(`yaw ${p.yaw}: the flood hides nothing here, so there is nothing to null`); if (p.callsB !== p.callsA) why.push(`yaw ${p.yaw}: in-place control callsB ${p.callsB} != callsA ${p.callsA}`); }
+            else if (pose === 'outdoor' && n === 0) why.push(`yaw ${p.yaw}: control built no null draws (the cull hides nothing here)`);
             else if (p.callsB - p.callsA < n) why.push(`yaw ${p.yaw}: control callsB - callsA = ${p.callsB - p.callsA}, expected at least ${n} (null draws not drawn)`);
           }
         } else if (!CASTERS && pose === 'outdoor' && !pixels.some((p) => p.callsB < p.callsA)) why.push('outdoor: callsB < callsA at no heading (the cull removed nothing)');
@@ -187,11 +203,22 @@ try {
           noise = pixels.filter((p) => p.diff !== 0 || p.sameModeRepeatDiff !== 0).map(noiseLine);
           for (const n of noise) console.log(`[${preset} ${pose} ${time}] info (not judged) ${n}`);
         }
+        let floodSum: ReturnType<typeof summarizeFloodLog> | undefined;
+        if (FLOOD && !CONTROL) {
+          // What the toggle took out of the draw list, from the stats each switch answered (the cull's update on that side), and the state it was answered in.
+          abLog = await page.evaluate(READ_AB_LOG_SCRIPT) as AbLogEntry[];
+          // At the town pose and the outdoor park the flood must hide something on side B, and a town row must draw fewer calls with it (the indoor pose stands the cull down: B draws what A draws).
+          floodSum = summarizeFloodLog(abLog, preset, pose === 'town');
+          console.log(`[${preset} ${pose} ${time}] whole cull hides: A ${floodSum.culled.a}, B ${floodSum.culled.b}; flood hid on B ${floodSum.floodCulled.b} (A ${floodSum.floodCulled.a}); gates walked ${floodSum.floodGates}, fell back ${floodSum.floodFallbackGates}; ${floodSum.switches} switches`);
+          for (const pr of floodSum.problems) why.push(pr);
+          if (pose === 'town') for (const p of pixels) if (!(p.callsB < p.callsA)) why.push(`yaw ${p.yaw}: town callsB ${p.callsB} is not below callsA ${p.callsA} (the flood removed no draw)`);
+          if (pose === 'outdoor' && !pixels.some((p) => p.callsB < p.callsA)) why.push('outdoor: callsB < callsA at no heading (the flood removed no draw)');
+        }
         if (pose === 'indoor' && !after.indoorView) why.push('indoor pose: the indoor view is not active (the camera is not in a cell that sees outside); move INDOOR_TELE');
         const pass = why.length === 0;
         if (!pass) code = 1;
         console.log(`[${preset} ${pose}${time === null ? '' : ' ' + time}] ${pass ? 'PASS' : 'FAIL'} ${why.join('; ')} stats ${JSON.stringify(after.stats)}`);
-        rows.push({ preset, pose, time, ...(casterCulled ? { casterCulled, culledTotal, abLog, noise, shadowHalfExercised: shadowHalf } : {}), indoorView: after.indoorView, cullStats: after.stats, pixels, pass, why, particlesHidden: Object.fromEntries(particlesHidden), ...(CONTROL ? { control: CONTROL, nullDraws: Object.fromEntries(nullCounts) } : {}) });
+        rows.push({ preset, pose, time, ...(scenario ? { scenario: scenario.name } : {}), ...(floodSum ? { abLog, culledTotal: floodSum.culled, floodCulled: floodSum.floodCulled, floodGates: floodSum.floodGates, floodFallbackGates: floodSum.floodFallbackGates } : {}), ...(casterCulled ? { casterCulled, culledTotal, abLog, noise, shadowHalfExercised: shadowHalf } : {}), indoorView: after.indoorView, cullStats: after.stats, pixels, pass, why, particlesHidden: Object.fromEntries(particlesHidden), ...(CONTROL ? { control: CONTROL, nullDraws: Object.fromEntries(nullCounts) } : {}) });
       }
     }
   }

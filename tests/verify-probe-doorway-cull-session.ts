@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { SH_FAR_EVERY } from '../packages/renderer/src/dreamweave/gfx/shadows/constants.ts';
 import {
-  CASTER_RENDERS_BEFORE_GRAB, failedPinLines, noiseLine, pinnedSessionUrl, pixelWhy, probeOutFile, shadowHalfExercised, summarizeAbLog, summarizeShadowHalf, type AbLogEntry,
+  CASTER_RENDERS_BEFORE_GRAB, failedPinLines, noiseLine, pinnedSessionUrl, pixelWhy, probeOutFile, shadowHalfExercised, summarizeAbLog, summarizeFloodLog, summarizeShadowHalf, type AbLogEntry,
 } from '../tools/lib/doorway-cull-ab-session.ts';
 import { judgePins, loadScenario, type PinState } from '../tools/lib/perf-scenario.ts';
 
@@ -107,6 +107,30 @@ describe('summarizeAbLog: what the toggle changed, and whether the run was fit t
     expect(s.problems).toEqual([]);
     expect(s.casterCulled).toEqual({ a: 0, b: 0 });
     expect(s.culledTotal).toEqual({ a: 80, b: 414 });
+  });
+});
+
+describe('summarizeFloodLog: AB=flood, whether the toggle changed anything and the run was fit to say', () => {
+  const f = (on: boolean, floodCulled: number, extra: Partial<AbLogEntry> = {}): AbLogEntry => ({ on, culled: 100 + floodCulled, floodCulled, floodGates: on ? 6 : 0, floodFallbackGates: 0, floodRooms: on ? 9 : 0, active: 'high', ...extra });
+
+  it('takes the largest count per side; a clean town run has the flood hide something on B and nothing on A', () => {
+    const s = summarizeFloodLog([f(false, 0), f(true, 41), f(false, 0), f(true, 43)], 'high', true);
+    expect(s.culled).toEqual({ a: 100, b: 143 });
+    expect(s.floodCulled).toEqual({ a: 0, b: 43 });
+    expect(s.floodGates).toBe(6);
+    expect(s.problems).toEqual([]);
+    expect(s.switches).toBe(4);
+  });
+
+  it('a toggle that hid nothing on B fails a pose that must cull (diff 0 would prove nothing), and passes one that need not', () => {
+    expect(summarizeFloodLog([f(false, 0), f(true, 0)], 'high', true).problems.join('|')).toMatch(/hid nothing on side B/);
+    expect(summarizeFloodLog([f(false, 0), f(true, 0)], 'high', false).problems).toEqual([]);
+  });
+
+  it('the flood leaking onto side A is a problem, and so is a run with no switch or another preset', () => {
+    expect(summarizeFloodLog([f(false, 3), f(true, 41)], 'high', true).problems.join('|')).toMatch(/hid 3 meshes on side A/);
+    expect(summarizeFloodLog([], 'high', true).problems.join('|')).toMatch(/no switch was logged/);
+    expect(summarizeFloodLog([f(false, 0, { active: 'medium' }), f(true, 41)], 'high', true).problems.join('|')).toMatch(/active preset was medium \(not high\)/);
   });
 });
 
