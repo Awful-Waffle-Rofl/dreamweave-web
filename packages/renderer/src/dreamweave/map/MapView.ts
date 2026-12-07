@@ -57,7 +57,11 @@ export interface MapHouse { cell: Cell; iconId: number }
 
 /** A world pin on the map: its cell centre (view cells), slot colour and label (the hover text). */
 /** `kind` absent or `pin`: a round player pin. `quest`: the quest pin's diamond. `quest-x`: an unreachable quest target's X. */
-export interface MapPin { cell: Cell; color: string; label: string; kind?: 'pin' | 'quest' | 'quest-x' }
+/**
+ * Nav-to route marks (nav/navMapPins.ts) ride the same list: `nav` a small hollow circle at a waypoint, `nav-walk` a dashed line and `nav-jump`
+ * a dotted arc from `cell` to `to`. They are never hovered.
+ */
+export interface MapPin { cell: Cell; color: string; label: string; kind?: 'pin' | 'quest' | 'quest-x' | 'nav' | 'nav-walk' | 'nav-jump'; to?: Cell }
 
 export interface MapViewCallbacks {
   onHover?: (text: string | null) => void;
@@ -518,14 +522,45 @@ export class MapView {
   private pinAt(x: number, y: number): MapPin | null {
     for (let i = this.pins.length - 1; i >= 0; i--) {
       const pin = this.pins[i]!;
+      if (pin.kind === 'nav' || pin.kind === 'nav-walk' || pin.kind === 'nav-jump') continue;
       const p = cellToScreen(this.ctx, this.view, pin.cell.x, pin.cell.y);
       if (Math.hypot(x - p.x, y - p.y) <= PIN_HOVER_PX) return pin;
     }
     return null;
   }
 
-  private drawPins(g: CanvasRenderingContext2D): void {
+  /** The Nav-to route under the pins: dashed walking legs, dotted jump arcs, hollow circles at the waypoints. */
+  private drawNavRoute(g: CanvasRenderingContext2D): void {
     for (const pin of this.pins) {
+      const k = pin.kind;
+      if (k !== 'nav' && k !== 'nav-walk' && k !== 'nav-jump') continue;
+      const a = cellToScreen(this.ctx, this.view, pin.cell.x, pin.cell.y);
+      if (k === 'nav') {
+        if (a.x < -PIN_RADIUS_PX || a.y < -PIN_RADIUS_PX || a.x > this.ctx.vp.w + PIN_RADIUS_PX || a.y > this.ctx.vp.h + PIN_RADIUS_PX) continue;
+        g.beginPath(); g.arc(a.x, a.y, PIN_RADIUS_PX, 0, Math.PI * 2);
+        g.lineWidth = 3; g.strokeStyle = INK; g.stroke();
+        g.lineWidth = 1.6; g.strokeStyle = pin.color; g.stroke();
+        continue;
+      }
+      if (!pin.to) continue;
+      const b = cellToScreen(this.ctx, this.view, pin.to.x, pin.to.y);
+      g.beginPath(); g.moveTo(a.x, a.y);
+      if (k === 'nav-jump') {
+        // A shallow arc: the control point sits a quarter of the span off the midpoint.
+        g.quadraticCurveTo((a.x + b.x) / 2 + (a.y - b.y) / 4, (a.y + b.y) / 2 + (b.x - a.x) / 4, b.x, b.y);
+      } else g.lineTo(b.x, b.y);
+      g.lineCap = 'round';
+      g.setLineDash(k === 'nav-jump' ? [2, 4] : [6, 4]);
+      g.lineWidth = 3; g.strokeStyle = INK; g.globalAlpha = 0.5; g.stroke();
+      g.globalAlpha = 1; g.lineWidth = 1.5; g.strokeStyle = pin.color; g.stroke();
+      g.setLineDash([]);
+    }
+  }
+
+  private drawPins(g: CanvasRenderingContext2D): void {
+    this.drawNavRoute(g);
+    for (const pin of this.pins) {
+      if (pin.kind === 'nav' || pin.kind === 'nav-walk' || pin.kind === 'nav-jump') continue;
       const p = cellToScreen(this.ctx, this.view, pin.cell.x, pin.cell.y);
       if (p.x < -PIN_RADIUS_PX || p.y < -PIN_RADIUS_PX || p.x > this.ctx.vp.w + PIN_RADIUS_PX || p.y > this.ctx.vp.h + PIN_RADIUS_PX) continue;
       if (pin.kind === 'quest') {

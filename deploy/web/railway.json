@@ -11,6 +11,8 @@
       "tools/lib/vite-no-reload.ts",
       "tools/lib/edition-html.mjs",
       "tools/lib/diag-build.ts",
+      "tools/lib/three-counters.ts",
+      "tools/lib/three-counters-runtime.js",
       "vite.config.ts",
       "package.json",
       "package-lock.json",

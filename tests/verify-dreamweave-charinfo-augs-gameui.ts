@@ -128,4 +128,39 @@ describe('Character Information panel, DreamWeave augmentation list (real GameUI
     expect(texts.some((t) => t?.includes('pack-carrying'))).toBe(true);
     ui.charInfoAugPropertyChanged(333); // no list: nothing to redraw, and no throw
   });
+
+  describe('Quest Stamps section', () => {
+    const fakeSource = () => {
+      const listeners = new Set<() => void>();
+      const stamps = { ownCount: 1, accountTotal: 2, highWater: 2, enabled: true, rows: [] };
+      return { listeners, src: { stamps: () => stamps, subscribe: (fn: () => void) => { listeners.add(fn); return () => { listeners.delete(fn); }; } } };
+    };
+    for (const mode of ['eor', 'ac1999'] as const) {
+      it(`mounts in ${mode} mode and releases its listener on close`, () => {
+        setEdition({ edition: 'dreamweave', features: { automation: false, telemetry: false } } as never);
+        const { listeners, src } = fakeSource();
+        ui.charInfoStampsSource = src;
+        ui.characterInfoMode = mode;
+        try {
+          const viewport = open();
+          expect(viewport.querySelector('[data-char-info-stamps]')).not.toBeNull();
+          expect(listeners.size).toBe(1);
+          els.get(0x100000fc)!.click();
+          expect(listeners.size).toBe(0);
+        } finally {
+          ui.charInfoStampsSource = null;
+          ui.characterInfoMode = 'eor';
+        }
+      });
+    }
+    it('upstream edition or no source: no section', () => {
+      setEdition({ edition: 'webac', features: { automation: true, telemetry: true } } as never);
+      const { listeners, src } = fakeSource();
+      ui.charInfoStampsSource = src;
+      try {
+        expect(open().querySelector('[data-char-info-stamps]')).toBeNull();
+        expect(listeners.size).toBe(0);
+      } finally { ui.charInfoStampsSource = null; }
+    });
+  });
 });

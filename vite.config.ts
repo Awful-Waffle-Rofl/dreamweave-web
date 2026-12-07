@@ -4,6 +4,7 @@ import { existsSync, readFileSync } from 'fs';
 import { headFromStatPlugin } from './tools/lib/vite-head-from-stat';
 import { noReloadClientPlugin, noReloadServerOptions } from './tools/lib/vite-no-reload';
 import { diagBuild, diagBuildConfig, diagHtml } from './tools/lib/diag-build';
+import { threeCountersPlugin } from './tools/lib/three-counters';
 // @ts-expect-error -- a plain .mjs tool without type declarations
 import { applyEdition } from './tools/lib/edition-html.mjs';
 
@@ -68,7 +69,8 @@ export default defineConfig(({ command }) => {
   // reading all 926 MB through sirv (OPS.vite-head-dat-stall).
   // noReloadClientPlugin: under ACJS_VITE_NO_RELOAD=1, /@vite/client is an inert stand-in with no socket
   // (tools/lib/vite-no-reload.ts), so a no-reload page logs no failed-WebSocket errors.
-  plugins: [emitBuildId(buildId), editionHtml(edition), headFromStatPlugin(), noReloadClientPlugin() as Plugin | null,
+  // threeCountersPlugin: null unless ACJS_THREE_COUNTERS=1 at build time (a measurement build, tools/lib/three-counters.ts; never shipped).
+  plugins: [emitBuildId(buildId), editionHtml(edition), headFromStatPlugin(), noReloadClientPlugin() as Plugin | null, threeCountersPlugin(),
     // DreamWeave fork: index.html says whether this bundle kept diagnostics (tools/lib/diag-build.ts diagHtml).
     { name: 'acjs-diag-html', apply: 'build', transformIndexHtml: (html: string) => diagHtml(html, edition, keepDiag) } as Plugin],
   root: resolve(__dirname, 'packages/renderer'),

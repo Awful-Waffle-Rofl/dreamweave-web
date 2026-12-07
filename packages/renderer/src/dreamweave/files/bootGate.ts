@@ -22,17 +22,18 @@ export interface BootGateDeps {
   /** Roles whose file on disk is absent or not the recorded size (localSource.damagedLocalFiles). */
   verifyFiles(state: DatStateV1): Promise<DatRole[]>;
   /** Show the first-run screen; resolves when the player finished getting the files. */
-  showFirstRun(): Promise<void>;
+  showFirstRun(state?: DatStateV1 | null): Promise<void>;
   /** A bound game folder is usable (datSource.folderFilesReady). Absent, or false: OPFS decides. */
   folderReady?(): Promise<boolean>;
 }
 
-async function isReady(deps: BootGateDeps): Promise<boolean> {
+async function isReady(deps: BootGateDeps, seen: { state: DatStateV1 | null }): Promise<boolean> {
   if (deps.folderReady) {
     try { if (await deps.folderReady()) return true; } catch { /* a failed folder check leaves it to OPFS */ }
   }
   let state: DatStateV1 | null;
   try { state = await deps.readState(); } catch { return false; }
+  seen.state = state;
   if (!bootReadiness(state).ready) return false;
   try { return (await deps.verifyFiles(state!)).length === 0; } catch { return false; }
 }
@@ -40,10 +41,11 @@ async function isReady(deps: BootGateDeps): Promise<boolean> {
 /** Resolves once the required game files are ready. Returns whether the first-run screen was shown. */
 export async function runBootGate(deps: BootGateDeps): Promise<{ firstRun: boolean }> {
   try { await deps.sweep(); } catch { /* a failed sweep only leaves scratch files; readiness decides */ }
-  if (await isReady(deps)) return { firstRun: false };
+  const seen: { state: DatStateV1 | null } = { state: null };
+  if (await isReady(deps, seen)) return { firstRun: false };
   for (;;) {
-    await deps.showFirstRun();
-    if (await isReady(deps)) return { firstRun: true };
+    await deps.showFirstRun(seen.state); // the state the verdict was read from: it says WHY (a refused stored version)
+    if (await isReady(deps, seen)) return { firstRun: true };
     // A screen that reports done without the files being ready must not spin the event loop.
     await new Promise((r) => setTimeout(r, 0));
   }

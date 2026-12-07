@@ -7,7 +7,8 @@
  *  - A target's anchor is projected once per frame however many numbers or icons hang from it.
  *  - Every style write skips when the rounded value is unchanged, so a still scene writes nothing.
  *  - `frame()` never reads layout (no getBoundingClientRect, no offset*): the host passes a cached viewport.
- *  - The root is `pointer-events: none` and nothing inside sets it back, so clicks reach the 3D world.
+ *  - The root is `pointer-events: none` and nothing inside sets it back, so clicks reach the 3D world. A debuff icon's
+ *    name shows through a host-fed pointer position (`setPointer`) tested against the icon rects laid out this frame.
  */
 import * as THREE from 'three';
 import { NAMETAG_FONT_FACE } from '../../scene/Nametags.js';
@@ -18,6 +19,7 @@ import {
   DEBUFF_MAX_ICONS, DEBUFF_MAX_ROWS, DEBUFF_RANGE_M,
 } from './constants.js';
 import type { CombatOverlayToggles } from './combatOverlaySettings.js';
+import { debuffOverride } from './debuffOverrides.js';
 import type { DebuffStore } from './debuffStore.js';
 import { firstPersonAnchor, projectToScreen, type ScreenPoint } from './headAnchor.js';
 import type { CombatTextEvent, DebuffSlot, Vec3Like } from './types.js';
@@ -27,6 +29,8 @@ const ROOT_ID = 'dw-combat-overlay';
 const ROW_NUMBER_LIFT_PX = 24;
 export const Z_RENORMALISE_AT = 1e6;
 const ICON_RETRY_MS = 2000;
+/** Estimated tooltip height (12 px text, 2 px padding, 1 px border), for clamping without a layout read. */
+const TIP_EST_H_PX = 20;
 const ICON_PITCH_PX = DEBUFF_ICON_PX + DEBUFF_GAP_PX;
 const RANGE2 = DEBUFF_RANGE_M * DEBUFF_RANGE_M;
 const NO_URL_BG = '#808080';
@@ -45,6 +49,8 @@ export interface CombatOverlayHost {
   /** The object's ORIGIN (feet), the point the Nametags 35 m rule measures from; selfPos is the matching self point. */
   originOf(guid: number, out: Vec3Like): boolean;
   iconUrl(spellId: number): string | null;
+  /** The spell's own name for the hover text; absent or null leaves the icon without one. Overrides win over it. */
+  spellName?(spellId: number): string | null;
 }
 
 export interface NumberMotion { risePx: number; opacity: number; scale: number; alive: boolean }
@@ -115,6 +121,11 @@ export class CombatOverlay {
   private root: HTMLElement | null = null;
   private rootHidden = false;
   private disposed = false;
+  private readonly hits: Array<{ x: number; y: number; name: string }> = [];
+  private hitCount = 0;
+  private ptrX = 0; private ptrY = 0; private ptrOn = false;
+  private tip: HTMLElement | null = null;
+  private tipShown = false; private tipText = ''; private tipX = NaN; private tipY = NaN;
 
   private readonly targets = new Map<number, Target>();
   private readonly targetList: Target[] = [];
@@ -164,6 +175,7 @@ export class CombatOverlay {
       // Nothing left to draw: take the empty layer out of the page too.
       this.root.remove();
       this.root = null;
+      this.dropTip();
       this.rootHidden = false;
     }
   }
@@ -204,6 +216,77 @@ export class CombatOverlay {
 
   frame(nowMs: number, debuffs: DebuffStore | null, hidden: boolean): void {
     if (this.disposed) return;
+    this.hitCount = 0; // the icon rects are rebuilt each frame, so a vanished icon stops answering at once
+    this.frameInner(nowMs, debuffs, hidden);
+    this.updateTooltip();
+  }
+
+  /**
+   * The pointer in client px (the host's mousemove over the game canvas), or null when it left. Only stored: the
+   * hit-test and the tooltip run in the next `frame()`, so mousemove costs one assignment and work stays on frames.
+   */
+  setPointer(x: number, y: number): void { this.ptrX = x; this.ptrY = y; this.ptrOn = true; }
+  clearPointer(): void { this.ptrOn = false; }
+
+  /** The name of the debuff icon laid out under the client point, or null. Uses the rects of the last `frame()`. */
+  hoverName(x: number, y: number): string | null {
+    for (let i = this.hitCount - 1; i >= 0; i--) {
+      const h = this.hits[i];
+      if (x >= h.x && x < h.x + DEBUFF_ICON_PX && y >= h.y && y < h.y + DEBUFF_ICON_PX) return h.name;
+    }
+    return null;
+  }
+
+  private addHit(x: number, y: number, name: string | null): void {
+    if (name === null) return;
+    const h = this.hits[this.hitCount] ?? (this.hits[this.hitCount] = { x: 0, y: 0, name: '' });
+    h.x = x; h.y = y; h.name = name;
+    this.hitCount++;
+  }
+
+  /** The tooltip element goes with its root; every cache that described it is reset so a rebuilt one is positioned again. */
+  private dropTip(): void {
+    this.tip = null; this.tipShown = false; this.tipText = ''; this.tipX = NaN; this.tipY = NaN;
+  }
+
+  private updateTooltip(): void {
+    const name = this.ptrOn && !this.rootHidden ? this.hoverName(this.ptrX, this.ptrY) : null;
+    if (name === null) {
+      if (this.tip && this.tipShown) { this.tip.style.display = 'none'; this.tipShown = false; this.stats.styleWrites++; }
+      return;
+    }
+    if (!this.root) return;
+    if (!this.tip) {
+      const el = this.make('div');
+      el.setAttribute('data-dw-tip', '');
+      const s = el.style;
+      s.position = 'absolute'; s.left = '0'; s.top = '0';
+      s.pointerEvents = 'none';
+      s.display = 'none';
+      s.padding = '2px 6px';
+      s.background = 'rgba(0,0,0,0.85)';
+      s.color = '#fff';
+      s.font = `12px ${NAMETAG_FONT_FACE}`;
+      s.whiteSpace = 'nowrap';
+      s.border = '1px solid #555';
+      s.borderRadius = '3px';
+      this.root.appendChild(el);
+      this.tip = el;
+    }
+    if (this.tipText !== name) { this.tip.textContent = name; this.tipText = name; }
+    // Kept inside the viewport without reading layout: the size is estimated from the text (12 px font, about 7 px a glyph).
+    const estW = name.length * 7 + 14;
+    let tx = Math.round(this.ptrX + 12), ty = Math.round(this.ptrY + 18);
+    const right = this.vpLeft + this.vpW, bottom = this.vpTop + this.vpH;
+    if (tx + estW > right) tx = right - estW;
+    if (tx < this.vpLeft) tx = this.vpLeft;
+    if (ty + TIP_EST_H_PX > bottom) ty = Math.round(this.ptrY - 6 - TIP_EST_H_PX);
+    if (ty < this.vpTop) ty = this.vpTop;
+    if (tx !== this.tipX || ty !== this.tipY) { this.tip.style.transform = `translate(${tx}px, ${ty}px)`; this.tipX = tx; this.tipY = ty; this.stats.styleWrites++; }
+    if (!this.tipShown) { this.tip.style.display = ''; this.tipShown = true; this.stats.styleWrites++; }
+  }
+
+  private frameInner(nowMs: number, debuffs: DebuffStore | null, hidden: boolean): void {
     const wantRows = this.toggles.debuffIcons && debuffs !== null && debuffs.size > 0;
     const wantText = this.toggles.combatText && this.stats.liveNumbers > 0;
     if (!wantRows) { if (this.liveRows > 0) this.releaseAllRows(); this.stats.rows = 0; }
@@ -251,6 +334,7 @@ export class CombatOverlay {
     this.rowPool.length = 0;
     this.root?.remove();
     this.root = null;
+    this.dropTip();
     this.disposed = true;
   }
 
@@ -472,14 +556,18 @@ export class CombatOverlay {
     // The last `shown` live slots in registry (wire) order, the rightmost being the last listed: find where they start, then walk forward.
     let start = slots.length;
     for (let need = shown; need > 0 && start > 0;) { start--; if (slots[start].expiresAtMs > nowMs) need--; }
+    const rowX = Math.round(t.anchor.x + this.vpLeft - ((shown + (extra > 0 ? 1 : 0)) * ICON_PITCH_PX - DEBUFF_GAP_PX) / 2);
+    const rowY = Math.round(t.anchor.y + this.vpTop - DEBUFF_ICON_PX);
     let k = 0;
     for (let i = start; i < slots.length && k < shown; i++) {
       const slot = slots[i];
       const remaining = slot.expiresAtMs - nowMs;
       if (!(remaining > 0)) continue;
       const v = this.iconView(r, k);
+      const over = debuffOverride(slot.spellId);
       if (v.spellId !== slot.spellId) { v.spellId = slot.spellId; v.el.setAttribute('data-spell', String(slot.spellId)); }
-      const url = this.urlFor(slot.spellId, nowMs);
+      const url = over ? over.iconUrl : this.urlFor(slot.spellId, nowMs);
+      this.addHit(rowX + k * ICON_PITCH_PX, rowY, over ? over.name : (this.host.spellName?.(slot.spellId) ?? null));
       if (!v.urlSet || v.url !== url) {
         v.url = url; v.urlSet = true;
         if (url !== null) v.el.setAttribute('src', url); else v.el.removeAttribute('src');

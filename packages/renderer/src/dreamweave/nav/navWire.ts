@@ -1,0 +1,154 @@
+/**
+ * DreamWeave Nav-to route feed, v1 wire (browser side, no UI).
+ *
+ * The contract is frozen in the ACE repo at Docs/WebClient/nav-route-v1.md:
+ *  - C2S 0x44570014 NavRequest: an 8-byte body (version, op, indicator, reserved);
+ *  - S2C 0x44570015 NavRoute: a 16-byte header, then `count` length-prefixed step entries.
+ * The parse function takes the payload only (the opcode already consumed); the build function includes the opcode.
+ *
+ * The inbound payload is untrusted: every failure is a typed result, never a throw. Pure: no DOM, no network, no clock.
+ * u32 values are UNSIGNED everywhere (`>>> 0`).
+ */
+
+export const NAV_REQUEST = 0x44570014;
+export const NAV_ROUTE = 0x44570015;
+export const NAV_WIRE_VERSION = 1;
+
+export enum NavStepKind { Walk = 0, Portal = 1, Talk = 2, Recall = 3, Gem = 4 }
+export enum NavStepFlag { Locked = 1, Indoor = 2, NoWaypoint = 4, ToIndoor = 8 }
+export enum NavClearReason {
+  None = 0, Stopped = 1, Arrived = 2, TargetGone = 3, NoRoute = 4, OtherRealm = 5, NotHere = 6, GraphFailed = 7, Disabled = 8,
+}
+export enum NavRouteKind { Snapshot = 0, Cleared = 1, Disabled = 2, Pending = 3 }
+export enum NavOp { Subscribe = 0, Start = 1, Stop = 2 }
+
+export interface NavStep {
+  kind: NavStepKind;
+  /** NavStepFlag bits. */
+  flags: number;
+  /** Unsigned 32-bit full cell id where the step starts. */
+  cell: number;
+  /** Landblock-local metres. */
+  x: number;
+  y: number;
+  z: number;
+  realm: number;
+  /** Walk legs: metres to walk; other steps 0 or the planner's leg length. */
+  distance: number;
+  /** Where the step lands; 0 for a walk. */
+  toCell: number;
+  toX: number;
+  toY: number;
+  toZ: number;
+  label: string;
+}
+
+export interface NavRouteMsg {
+  kind: 'snapshot' | 'cleared' | 'disabled' | 'pending';
+  /** 0 to 5; 0 on Disabled. */
+  indicator: number;
+  serverNowUnix: number;
+  /** Snapshot: index of the step the player is on; else 0. */
+  current: number;
+  /** Cleared: the NavClearReason; else 0. */
+  reason: number;
+  /** Empty unless kind is 'snapshot'. */
+  steps: NavStep[];
+}
+
+export type NavWireErrorReason = 'too_short' | 'version' | 'kind' | 'count' | 'truncated' | 'entry' | 'utf8';
+export interface NavWireError { reason: NavWireErrorReason; detail: string }
+export type NavRouteParse = { ok: true; msg: NavRouteMsg } | { ok: false; error: NavWireError };
+
+const HEADER_BYTES = 16;
+/** kind, flags, cell, xyz, realm, distance, toCell, toXyz, label length prefix. */
+const MIN_ENTRY_BYTES = 1 + 1 + 4 + 12 + 2 + 4 + 4 + 12 + 2;
+const MAX_STEPS = 16;
+const MAX_INDICATOR = 5;
+const KIND_NAMES: Record<number, NavRouteMsg['kind']> = { 0: 'snapshot', 1: 'cleared', 2: 'disabled', 3: 'pending' };
+
+const bad = (reason: NavWireErrorReason, detail: string): { ok: false; error: NavWireError } => ({ ok: false, error: { reason, detail } });
+
+/** Parses an S2C NavRoute body (the bytes after the opcode). Never throws. */
+export function parseNavRoute(bytes: Uint8Array): NavRouteParse {
+  try {
+    return parse(bytes);
+  } catch (e) {
+    return bad('entry', `unexpected: ${e instanceof Error ? e.message : String(e)}`);
+  }
+}
+
+function parse(bytes: Uint8Array): NavRouteParse {
+  if (!(bytes instanceof Uint8Array)) return bad('too_short', 'not a byte array');
+  const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  // The version is checked first whenever it is readable, so a future-version message shorter than the v1 header
+  // still reports 'version' rather than 'too_short'.
+  if (bytes.length >= 4) {
+    const version = dv.getUint32(0, true);
+    if (version !== NAV_WIRE_VERSION) return bad('version', `unsupported version ${version}`);
+  }
+  if (bytes.length < HEADER_BYTES) return bad('too_short', `header needs ${HEADER_BYTES} bytes`);
+  const kind = KIND_NAMES[dv.getUint8(4)];
+  if (kind === undefined) return bad('kind', `unknown kind ${dv.getUint8(4)}`);
+  const indicator = dv.getUint8(5);
+  if (indicator > MAX_INDICATOR) return bad('entry', `indicator ${indicator} above ${MAX_INDICATOR}`);
+  const count = dv.getUint16(6, true);
+  const serverNowUnix = dv.getUint32(8, true);
+  const current = dv.getUint8(12);
+  const reason = dv.getUint8(13);
+  // Entries on a message that is not a Snapshot are ignored.
+  if (kind !== 'snapshot') return { ok: true, msg: { kind, indicator, serverNowUnix, current: 0, reason, steps: [] } };
+  if (count > MAX_STEPS) return bad('count', `count ${count} exceeds ${MAX_STEPS}`);
+
+  const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+  const steps: NavStep[] = [];
+  let pos = HEADER_BYTES;
+  for (let i = 0; i < count; i++) {
+    if (pos + 2 > bytes.length) return bad('truncated', `entry ${i}: missing length`);
+    const len = dv.getUint16(pos, true);
+    const start = pos + 2;
+    const end = start + len;
+    if (len < MIN_ENTRY_BYTES) return bad('entry', `entry ${i}: length ${len} below ${MIN_ENTRY_BYTES}`);
+    if (end > bytes.length) return bad('truncated', `entry ${i}: needs ${len} bytes, ${bytes.length - start} remain`);
+    const stepKind = dv.getUint8(start);
+    if (stepKind > NavStepKind.Gem) return bad('entry', `entry ${i}: unknown step kind ${stepKind}`);
+    const labelAt = start + 40;
+    const labelLen = dv.getUint16(labelAt, true);
+    if (labelAt + 2 + labelLen > end) return bad('entry', `entry ${i}: label exceeds entry`);
+    let label: string;
+    try {
+      label = decoder.decode(bytes.subarray(labelAt + 2, labelAt + 2 + labelLen));
+    } catch {
+      return bad('utf8', `entry ${i}: invalid UTF-8`);
+    }
+    steps.push({
+      kind: stepKind,
+      flags: dv.getUint8(start + 1),
+      cell: dv.getUint32(start + 2, true) >>> 0,
+      x: dv.getFloat32(start + 6, true),
+      y: dv.getFloat32(start + 10, true),
+      z: dv.getFloat32(start + 14, true),
+      realm: dv.getUint16(start + 18, true),
+      distance: dv.getFloat32(start + 20, true),
+      toCell: dv.getUint32(start + 24, true) >>> 0,
+      toX: dv.getFloat32(start + 28, true),
+      toY: dv.getFloat32(start + 32, true),
+      toZ: dv.getFloat32(start + 36, true),
+      label,
+    });
+    pos = end; // skips any unknown trailing bytes inside the entry
+  }
+  return { ok: true, msg: { kind, indicator, serverNowUnix, current, reason, steps } };
+}
+
+/** The full C2S NavRequest message: opcode, then version, op, indicator, reserved. Subscribe sends indicator 0. */
+export function buildNavRequestMessage(op: NavOp, indicator = 0): Uint8Array {
+  const b = new Uint8Array(12);
+  const v = new DataView(b.buffer);
+  v.setUint32(0, NAV_REQUEST, true);
+  v.setUint32(4, NAV_WIRE_VERSION, true);
+  v.setUint8(8, op);
+  v.setUint8(9, op === NavOp.Subscribe ? 0 : indicator & 255);
+  v.setUint16(10, 0, true);
+  return b;
+}

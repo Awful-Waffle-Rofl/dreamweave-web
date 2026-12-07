@@ -229,6 +229,21 @@ export const SKY_ROOTS_JS = `() => {
   return out;
 }`;
 
+/**
+ * The interior cell groups: every scene node named `envcell_<id>` (EnvCellRenderer.createCellMesh), found by a walk that does not descend into one, so
+ * the batched furniture pools (`envfurninst_*`) and per-object stabs that hang under a cell group go with it. Cell groups are top-level scene children
+ * today (LandblockObjectStreamer.buildCellMesh addToScene); the walk does not depend on that.
+ */
+export const ENVCELL_ROOTS_JS = `() => {
+  const out = []; const stack = [${SCENE}];
+  while (stack.length) {
+    const n = stack.pop();
+    if (typeof n.name === 'string' && n.name.indexOf('envcell_') === 0) { out.push(n); continue; }
+    for (let i = 0; i < n.children.length; i++) stack.push(n.children[i]);
+  }
+  return out;
+}`;
+
 /** Particle objects by name (inline-ab PARTICLE_NAME_SOURCE). */
 export const PARTICLE_ROOTS_JS = `() => { const re = new RegExp(${JSON.stringify(PARTICLE_NAME_SOURCE)}); const out = []; ${SCENE}.traverse((o) => { if (re.test(o.name)) out.push(o); }); return out; }`;
 
@@ -533,6 +548,29 @@ const shadowsOff: Ablation = {
   control: { quantity: 'shadow caster draws per frame', observe: OBSERVE_SHADOW_DRAWS_JS, expect: { kind: 'zero' } },
 };
 
+/**
+ * interiors.hidden: the interior cell groups (envcell_*, with their batched furniture and stabs) are hidden for the duration of every renderer.render call.
+ * Writing `visible = false` once is NOT enough: the frame loop rewrites each cell mesh's `visible` every frame (main.ts updateSurfaceCellVisibility ->
+ * applySurfaceCellVisibility, buildingCells.ts:368 and :373), the same trap objects.hidden documents. So the stub wraps `renderer.render`: it hides the groups
+ * that are visible, runs the real render, and shows exactly those groups again in a finally (only while they still read false), so the game's own visibility state is never left changed. The group list is
+ * walked once per JS task, not once per render call (the shadow carrier, each indoor-view group, the AO resolve and the composite all call renderer.render in one frame).
+ */
+const interiorsHidden: Ablation = {
+  name: 'interiors.hidden',
+  describe: 'hides the interior cell groups (envcell_*, with the batched furniture and per-object stabs under them) for each renderer.render call: a stub on renderer.render hides the groups that are visible, runs the real render and shows the same groups again after it, because the frame loop rewrites their visible flag every frame (applySurfaceCellVisibility); sheds draw submission (and their shadow-caster draws) and the render-time matrix walk; the doorway portal punches (portal_punch) and the interiors\' server objects are not cell groups and stay; showing a hidden, stale top-level subtree again makes HiddenSubtreeMatrixSkip\'s setter force a subtree matrix update, which is charged to the ablated slice (a small overstatement of cost); with the player inside a building the row removes the room the viewer stands in',
+  apply: stubApply('interiors.hidden', 'window.__ac.sceneManager.renderer', 'render', `function () {
+    const rec = window.__perfAbl['interiors.hidden']; const hidden = [];
+    // One scene walk per JS task (a frame's render calls all run inside the frame callback), not one per render call: the cache is dropped by a microtask, which runs once the task ends.
+    if (!rec.roots) { rec.roots = (${ENVCELL_ROOTS_JS})(); Promise.resolve().then(() => { rec.roots = null; }); }
+    for (const o of rec.roots) if (o.visible) { o.visible = false; hidden.push(o); }
+    rec.swallowed += hidden.length;
+    // Only the groups this call hid are touched, and only while they still read false: a group the game wrote true during the render keeps what it wrote.
+    try { return rec.fn.apply(this, arguments); } finally { for (const o of hidden) if (o.visible === false) o.visible = true; }
+  }`),
+  revert: stubRevert('interiors.hidden', 'window.__ac.sceneManager.renderer', 'render'),
+  control: { quantity: 'draws per frame under the interior cell groups', observe: observeDrawsJs(ENVCELL_ROOTS_JS), expect: { kind: 'zero' } },
+};
+
 /** The v1 catalog, in the plan's order. */
 export const ABLATIONS: readonly Ablation[] = [
   objectsAnim,
@@ -549,6 +587,7 @@ export const ABLATIONS: readonly Ablation[] = [
   shadowsOff,
   renderNull,
   objectsCullCastersOff,
+  interiorsHidden,
   doorwayFlood,
 ];
 
@@ -583,6 +622,7 @@ export function fingerprintTask(): string {
       'gameUI.updateHUD': own(ac.gameUI, 'updateHUD') ? idOf(ac.gameUI.updateHUD) : 'proto',
       'sceneManager.frameHook': idOf(sm.frameHook),
       'acDebug.cullCasters': dbg && typeof dbg.setCullCasters === 'function' ? String(dbg.setCullCasters().on) : 'none',
+      'renderer.render': own(sm.renderer, 'render') ? idOf(sm.renderer.render) : 'proto',
       'acDebug.doorwayFlood': dbg && typeof dbg.setDoorwayFlood === 'function' ? String(dbg.setDoorwayFlood().override) : 'none',
       'renderer.shadowMap.render': sm.renderer.shadowMap ? (own(sm.renderer.shadowMap, 'render') ? idOf(sm.renderer.shadowMap.render) : 'proto') : 'none',
       'renderer.renderBufferDirect': own(sm.renderer, 'renderBufferDirect') ? idOf(sm.renderer.renderBufferDirect) : 'proto',
