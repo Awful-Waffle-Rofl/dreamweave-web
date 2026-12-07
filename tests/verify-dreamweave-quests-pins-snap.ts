@@ -117,6 +117,17 @@ describe('window 21 default dock', () => {
     expect(t2.saves).toHaveLength(0);
     expect(t2.c.placeFor(21, 340, 180)).toEqual({ x: 0, y: 568 - 180 });
   });
+  it('a host whose flag storage throws still migrates only once per session', () => {
+    const t = make({ 8: CHAT, 21: QP });
+    const c = new SnapController({
+      screen: () => S, rects: () => new Map([[8, CHAT], [21, QP]]), fallback: () => null, applyPositions: () => {}, clearGeometry: () => {}, showGuides: () => {},
+      save: (j) => { t.saves.push(j); }, qpDockMigrated: () => false, markQpDockMigrated: () => { /* storage disabled: the host swallows the failure and nothing is stored */ },
+    });
+    c.onLayoutLoaded('{"v":1,"windows":{"21":{"to":"8","edge":"top","align":"left"}}}'); // migrates; nothing persisted
+    expect(c.placeFor(21, 340, 180)).toEqual({ x: 8, y: 84 });
+    c.onLayoutLoaded('{"v":1,"windows":{"21":{"to":"8","edge":"top","align":"left"}}}'); // a later load whose entry is the player's own
+    expect(c.placeFor(21, 340, 180)).toEqual({ x: 0, y: 568 - 180 }); // stays: the in-memory flag held
+  });
   it('the serialized layout is exactly {v, windows}: the server rejects any other root key', () => {
     const t = make({ 8: CHAT, 21: QP });
     t.c.onLayoutLoaded('{"v":1,"windows":{"21":{"to":"8","edge":"top","align":"left"}}}');

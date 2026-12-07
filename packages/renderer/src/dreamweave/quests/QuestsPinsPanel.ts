@@ -24,7 +24,7 @@ import {
 } from './questTrackerPanelModel.js';
 import {
   DEFAULT_QP_UI, QP_REFRESH_MS, QP_TITLE, QP_WIDTH_DEFAULT, QP_WIDTH_MAX, QP_WIDTH_MIN, StartedNotices,
-  buildIndicators, buildStepsView, clampQpSize, collapsedTitle, indicatorActions, kindPill, levelPill, pinSlotsToToggle, questsPinsBackgroundAlpha, rewardTip, segmentTitle, splitStepText, stampCount, stampPillText,
+  buildIndicators, buildStepsView, clampQpSize, collapsedTitle, indicatorActions, kindPill, levelPill, pinSlotsToToggle, questsPinsBackgroundAlpha, rewardTip, segmentTitle, tipPosition, splitStepText, stampCount, stampPillText,
   NAV_STOP_TEXT, buildNavBox, navButtonView, navIndicatorOf, type NavBoxView,
   startedSubline, stepsExpanded, visibleSteps, type IndicatorRow, type IndicatorsView, type QpUiState, type StepsView,
 } from './questsPinsModel.js';
@@ -116,6 +116,8 @@ ${r} .dwqp-title-text{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;
 ${r} .dwqp-fold,${r} .dwqp-x{flex:none;cursor:pointer;color:#b9ae8a;width:16px;text-align:center}
 ${r} .dwqp-grip{position:absolute;right:1px;bottom:1px;width:9px;height:9px;cursor:nwse-resize;
   background:linear-gradient(135deg,transparent 50%,#c9a04a 50%,#c9a04a 58%,transparent 58%,transparent 72%,#c9a04a 72%,#c9a04a 80%,transparent 80%)}
+/* A 14px hit area around the 9px grip, kept inside the root padding on its inner sides so it never covers the body's scrollbar. */
+${r} .dwqp-grip::after{content:"";position:absolute;right:-6px;bottom:-6px;width:14px;height:14px}
 ${r} .dwqp-qhead{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
 ${r} .dwqp-qtitle{font-weight:600;color:#e4cc83;min-width:0;overflow-wrap:anywhere}
 ${r} .dwqp-pill{border:1px solid #2a2614;border-radius:10px;padding:0 6px;font-size:11px;color:#b9ae8a;white-space:nowrap}
@@ -123,7 +125,7 @@ ${r} .dwqp-bagwrap{position:relative;flex:none}
 ${r} .dwqp-bag{display:flex;align-items:center;justify-content:center;width:24px;height:24px;padding:0;background:none;border:1px solid transparent;border-radius:6px;color:#e4cc83;cursor:default}
 ${r} .dwqp-bag:hover,${r} .dwqp-bag:focus-visible{border-color:#c9a04a;outline:none}
 ${r} .dwqp-bag.dwqp-dim{opacity:.4}
-${r} .dwqp-tip{display:none;position:fixed;margin-top:4px;z-index:1;width:max-content;max-width:240px;box-sizing:border-box;padding:6px 8px;background:#16140a;border:1px solid #c9a04a;border-radius:6px;box-shadow:0 6px 24px rgba(0,0,0,.6);user-select:text}
+${r} .dwqp-tip{display:none;position:fixed;left:0;top:0;z-index:1;width:max-content;max-width:240px;box-sizing:border-box;padding:6px 8px;background:#16140a;border:1px solid #c9a04a;border-radius:6px;box-shadow:0 6px 24px rgba(0,0,0,.6);user-select:text}
 ${r} .dwqp-bagwrap:hover .dwqp-tip,${r} .dwqp-bagwrap:focus-within .dwqp-tip{display:block}
 ${r} .dwqp-tip-head{color:#e4cc83;font-weight:600}
 ${r} .dwqp-tip-line{color:#e9e1c8;font-size:12px}
@@ -705,6 +707,17 @@ export class QuestsPinsPanel {
     tipEl.appendChild(this.el('div', 'dwqp-tip-head', tip.header));
     for (const l of tip.lines) tipEl.appendChild(this.el('div', 'dwqp-tip-line', l));
     wrap.append(bag, tipEl);
+    // The tip is position:fixed (a scroll box cannot clip it), so it is placed from the bag's rect each time it opens.
+    const placeTip = (): void => {
+      const w = this.doc.defaultView;
+      tipEl.style.display = 'block';
+      const pos = tipPosition(bag.getBoundingClientRect(), tipEl.offsetWidth, tipEl.offsetHeight, w?.innerWidth ?? 1024, w?.innerHeight ?? 768);
+      tipEl.style.display = '';
+      tipEl.style.left = `${pos.left}px`;
+      tipEl.style.top = `${pos.top}px`;
+    };
+    wrap.addEventListener('mouseenter', placeTip);
+    wrap.addEventListener('focusin', placeTip);
     head.appendChild(wrap);
     return head;
   }

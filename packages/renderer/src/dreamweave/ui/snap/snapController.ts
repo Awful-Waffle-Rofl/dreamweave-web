@@ -45,7 +45,7 @@ export class SnapController implements WindowSnapHooks {
   private layout: UiLayout = { windows: new Map() };
   private isLoaded = false;
   private memMigrated = false;
-  private qpMigrated(): boolean { return this.deps.qpDockMigrated ? this.deps.qpDockMigrated() : this.memMigrated; }
+  private qpMigrated(): boolean { return this.memMigrated || !!this.deps.qpDockMigrated?.(); }
   private touched = new Set<number>();
   private droppedBeforeLoad = false;
   private dragging = new Set<number>();
@@ -151,7 +151,8 @@ export class SnapController implements WindowSnapHooks {
     if (this.droppedBeforeLoad) mustSave = true;
     this.isLoaded = true;
     this.droppedBeforeLoad = false;
-    if (this.deps.markQpDockMigrated) this.deps.markQpDockMigrated(); else this.memMigrated = true;
+    this.memMigrated = true; // in memory too: a host whose storage throws still migrates once per session
+    this.deps.markQpDockMigrated?.();
     this.deps.applyPositions(this.visibleOnly(this.resolve()));
     if (mustSave) this.save();
   }

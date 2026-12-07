@@ -10021,6 +10021,7 @@ async function main() {
       send: (bytes) => { aceConnection.sendMessage(bytes, GameMessageGroup.UIQueue); },
       log: (text) => console.warn(`[AC] ${text}`),
       // The one-shot Quests & Pins dock migration flag, per character like the quest UI choices (never in the layout JSON).
+      // It is per BROWSER (localStorage): a new browser or cleared site data re-runs the migration once.
       qpDockMigrated: () => { try { return pageStorage('local').getItem(`dw-qp-dock-migrated:${pinsPanelScope}`) === '1'; } catch { return false; } },
       markQpDockMigrated: () => { try { pageStorage('local').setItem(`dw-qp-dock-migrated:${pinsPanelScope}`, '1'); } catch { /* storage disabled: once per session */ } },
     });

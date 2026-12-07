@@ -811,6 +811,20 @@ describe('Quests & Pins window DOM', () => {
     panel.update(30, 4, 0, () => questView({ title: 'C' }));
     expect(root()!.classList.contains('dwqp-capped')).toBe(false);
   });
+  it('opening the reward tooltip places it from the bag rect, clamped inside the viewport', async () => {
+    const { doc, panel, root } = await make();
+    panel.update(0, 1, 0, () => questView());
+    const W = doc.defaultView as any;
+    const wrap = root()!.querySelector('.dwqp-bagwrap') as HTMLElement;
+    const bag = wrap.querySelector('.dwqp-bag') as HTMLElement;
+    const tip = wrap.querySelector('.dwqp-tip') as HTMLElement;
+    Object.defineProperty(tip, 'offsetWidth', { configurable: true, value: 240 });
+    Object.defineProperty(tip, 'offsetHeight', { configurable: true, value: 80 });
+    bag.getBoundingClientRect = () => ({ left: W.innerWidth - 30, top: 100, bottom: 124, right: W.innerWidth - 6, x: 0, y: 0, width: 24, height: 24, toJSON: () => ({}) }) as DOMRect;
+    wrap.dispatchEvent(new W.MouseEvent('mouseenter'));
+    expect([tip.style.left, tip.style.top]).toEqual([`${W.innerWidth - 240 - 4}px`, '128px']);
+    expect(tip.style.display).toBe(''); // the CSS hover rule owns visibility
+  });
   it('the progress bar reaches the DOM: a skipped optional step and an optional one ahead get their classes and a title each', async () => {
     const { panel, root } = await make();
     panel.update(0, 1, 0, () => questView({ currentStep: 2 }, [

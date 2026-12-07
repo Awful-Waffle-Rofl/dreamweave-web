@@ -250,6 +250,17 @@ export interface RewardTip {
 }
 
 /** The reward tooltip: the server's lines when derived; a working line while pending; "Reward not listed" when unknown (or derived with nothing to show). */
+/**
+ * Where the fixed reward tooltip goes: its left edge under the bag's, clamped inside the viewport (4px margin); 4px below the
+ * bag, or above it when it would run off the bottom. Pure.
+ */
+export function tipPosition(bag: { left: number; top: number; bottom: number }, tipW: number, tipH: number, vw: number, vh: number): { left: number; top: number } {
+  const left = Math.max(4, Math.min(bag.left, vw - tipW - 4));
+  const below = bag.bottom + 4;
+  const top = below + tipH > vh - 4 ? Math.max(4, bag.top - tipH - 4) : below;
+  return { left, top };
+}
+
 export function rewardTip(reward: QuestReward): RewardTip {
   if (reward.status === 'pending') return { header: 'Reward', lines: [QP_REWARD_PENDING_TEXT], dim: false };
   if (reward.status === 'derived' && reward.lines.length > 0) return { header: 'Reward', lines: [...reward.lines], dim: false };

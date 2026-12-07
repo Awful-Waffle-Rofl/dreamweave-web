@@ -12,7 +12,7 @@ import { dropLegacyTrackerPosition } from '../packages/renderer/src/dreamweave/q
 import { loadFloatyWindowStates, saveFloatyWindowState, QUEST_TRACKER_WINDOW_ID } from '../packages/renderer/src/ui/FloatyWindowModel.js';
 import {
   QP_TITLE, QP_TOAST_MS, StartedNotices, buildIndicators, buildStepsView, clampQpSize, collapsedTitle, indicatorActions, kindPill, levelPill,
-  parseQpUi, pinSlotsToToggle, questsPinsBackgroundAlpha, rewardTip, segmentTitle, splitStepText, stampCount, stampPillText, startedSubline, stepsExpanded, visibleSteps, withoutLegacyPosition,
+  parseQpUi, pinSlotsToToggle, questsPinsBackgroundAlpha, rewardTip, segmentTitle, tipPosition, splitStepText, stampCount, stampPillText, startedSubline, stepsExpanded, visibleSteps, withoutLegacyPosition,
 } from '../packages/renderer/src/dreamweave/quests/questsPinsModel.js';
 
 function quest(over: Partial<TrackerQuest> = {}): TrackerQuest {
@@ -96,6 +96,20 @@ describe('steps: compact and expanded', () => {
     expect(stepsExpanded({ stepsFor: 'Mite_Maze' }, 'Mite_Maze')).toBe(true);
     expect(stepsExpanded({ stepsFor: 'Mite_Maze' }, 'Other')).toBe(false);
     expect(stepsExpanded({ stepsFor: '' }, '')).toBe(false);
+  });
+});
+
+describe('tipPosition: the fixed reward tooltip', () => {
+  const bag = { left: 100, top: 120, bottom: 144 };
+  it('sits 4px below the bag, left edges aligned', () => {
+    expect(tipPosition(bag, 200, 80, 1024, 768)).toEqual({ left: 100, top: 148 });
+  });
+  it('a bag near the right edge pulls the tip left to stay 4px inside; a bag near the left edge clamps to 4', () => {
+    expect(tipPosition({ left: 900, top: 120, bottom: 144 }, 240, 80, 1000, 768).left).toBe(1000 - 240 - 4);
+    expect(tipPosition({ left: -20, top: 120, bottom: 144 }, 240, 80, 1000, 768).left).toBe(4);
+  });
+  it('a bag near the bottom flips the tip above it', () => {
+    expect(tipPosition({ left: 100, top: 700, bottom: 724 }, 200, 80, 1024, 768)).toEqual({ left: 100, top: 700 - 80 - 4 });
   });
 });
 
