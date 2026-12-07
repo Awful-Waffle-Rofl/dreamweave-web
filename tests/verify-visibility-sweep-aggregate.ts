@@ -336,3 +336,38 @@ describe('indoor frames in the aggregate and the report', () => {
     expect(formatLocationSummary(f.locations[0]).join('\n')).not.toContain('-- indoor poses');
   });
 });
+
+describe('aggregateSweep why breakdown', () => {
+  it('sums noRaster and frustum draws by why and ranks the setups', () => {
+    const t = table(['A', 'B', 'C']);
+    const W = (o: number, code: number, why: number): SweepRow => [o, 0, code, 0, 1, 10, why];
+    const poses = [
+      pose(0, [W(0, REASON.noRaster, 1), W(1, REASON.noRaster, 1), W(2, REASON.noRaster, 4), W(0, REASON.frustum, 11)]),
+      pose(1, [W(0, REASON.noRaster, 1), W(2, REASON.noRaster, 3), W(1, REASON.frustum, 14)]),
+    ];
+    const a = aggregateSweep(poses, t, { topN: 10 });
+    const nr = a.whyBreakdown.noRaster;
+    expect(nr.byWhy.map((x) => [x.why, x.meanPerPose])).toEqual([[1, 1.5], [3, 0.5], [4, 0.5]]);
+    expect(nr.top[0].why).toBe(1);
+    expect(a.whyBreakdown.frustum.byWhy.map((x) => x.why).sort()).toEqual([11, 14]);
+  });
+});
+
+describe('aggregateSweep subsystem matrix', () => {
+  it('sums draws per subsystem and reason, per pose', () => {
+    const t = table(['A', 'B']);
+    const poses = [
+      pose(0, [R(0, REASON.visible, 1), R(0, REASON.noRaster, 0), R(1, REASON.terrain, 0), R(1, REASON.infra, -2)]),
+      pose(1, [R(0, REASON.noRaster, 0), R(1, REASON.terrain, 0)]),
+    ];
+    const m = aggregateSweep(poses, t, { topN: 10 }).subsystemMatrix;
+    expect(m.length).toBe(1);
+    expect(m[0].subsystem).toBe('server');
+    expect(m[0].total).toBe(2.5);
+    expect(m[0].byCode[REASON.noRaster]).toBe(1);
+    expect(m[0].byCode[REASON.terrain]).toBe(1);
+    expect(m[0].byCode[REASON.visible]).toBe(0.5);
+    expect(m[0].byCode[REASON.infra], 'infra rows are excluded').toBe(0);
+  });
+});
+

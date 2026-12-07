@@ -92,6 +92,23 @@ describe('the smoke gate and per-location trust', () => {
     expect(run.result.poses.every((p) => p.trusted)).toBe(true);
     expect(lg.disposed).toBe(1);
   });
+  it('a tolerated pixel difference keeps the pose trusted and is listed in the location notes; one over the limit fails the pose', async () => {
+    const mk = (n: number, bad: boolean): SweepCapture => {
+      const c = capture(bad);
+      // every pose: 2 px at 19/255 in both renders (speckle tier) and a positive control that changed plenty
+      const px = { deterministic: 2, deterministicMax: 19, positive: { name: 'wall', diff: 500, draws: 0 }, negative: { name: 'zero set', diff: 2, draws: 0, max: 19 }, notes: [] as string[] };
+      c.round.pixel = n === 3 ? { ...px, deterministic: 40 } : px;
+      return c;
+    };
+    const lg = { captures: [] as number[], disposed: 0 };
+    const run = await runLocation(fakePage(() => false, lg, mk), scenario, opts(), deps([]));
+    const bad = run.result.poses.filter((p) => !p.ok);
+    expect(bad.length, 'only the pose over the limit fails').toBe(1);
+    expect(bad[0].problems.join(' ')).toContain('differed in 40 pixels');
+    const note = run.result.notes.join(' ');
+    expect(note).toContain('pixel tolerance used on 20 of 20');
+    expect(note).toContain('largest delta 19/255');
+  });
   it('a systematic control failure aborts the location after exactly 5 poses, names the problem and still disposes the page', async () => {
     const lg = { captures: [] as number[], disposed: 0 };
     const lines: string[] = [];

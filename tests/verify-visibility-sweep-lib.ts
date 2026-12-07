@@ -11,16 +11,18 @@ import { describe, expect, it } from 'vitest';
 import * as THREE from 'three';
 import { createDepthModelRig, type DepthModelRig, type DrawModel } from './_harness/depthModelGl.ts';
 import {
-  REASON, REASON_SRC, SWEEP_PAGE_SRC, SUBSYSTEM_SRC, FLAG, judgeCapture, judgeControls, judgePixel,
-  type ControlRead, type SweepCapture,
+  REASON, REASON_SRC, SWEEP_PAGE_SRC, SUBSYSTEM_SRC, FLAG, judgeCapture, judgeControls, judgePixel, pixelTolerated,
+  type ControlRead, type SweepCapture, type PixelControls,
 } from '../tools/lib/visibility-sweep-lib.ts';
 
+/** The rig's readback is a handful of pixels: any change counts (the production tolerance is 16 px at 10/255, tested apart). */
+const TINY = { n: 0, d: 0 };
 interface Api { capture(seq?: number): Promise<SweepCapture>; candidates(spec: unknown): unknown; dispose(): void; state: Record<string, unknown> }
 type Install = (renderer: unknown, scene: unknown, next: () => Promise<void>, subsystemSrc: string, reasonSrc: string, options: unknown, deps: unknown) => Promise<Api>;
 const compile = (src: string): Install => new Function(`return (${src})`)() as Install;
 
 async function setup(rig: DepthModelRig, opts: Record<string, unknown> = {}, pageSrc = SWEEP_PAGE_SRC, reasonSrc = REASON_SRC, deps: Record<string, unknown> = {}, next: () => Promise<void> = () => rig.frame()): Promise<Api> {
-  return compile(pageSrc)(rig.renderer, rig.scene, next, SUBSYSTEM_SRC, reasonSrc, { shadowFrames: 1, pixel: false, ...opts }, { RenderTarget: THREE.WebGLRenderTarget, ...deps });
+  return compile(pageSrc)(rig.renderer, rig.scene, next, SUBSYSTEM_SRC, reasonSrc, { shadowFrames: 1, pixel: false, tolN: 0, tolD: 0, ...opts }, { RenderTarget: THREE.WebGLRenderTarget, ...deps });
 }
 
 interface Seen { code: number; naive: number; flags: number }
@@ -122,6 +124,51 @@ describe('the reason ladder: one object per bucket', () => {
     const b = rig.mesh('server_speck', { depth: 0.0, cover: false }); b.geometry = new THREE.BoxGeometry(0.001, 0.001, 0.001); b.frustumCulled = false;
     rig.mesh('server_back_face', { depth: 0.0, back: true });
   }
+  it('WHY: a back face reads back-facing, a forced out-of-frustum draw reads frustumCulled=false; with the why stage off nothing is asked', async () => {
+    const rig = createDepthModelRig();
+    bucketScene(rig);
+    const api = await setup(rig);
+    const cap = await api.capture();
+    const whyOf = (n: string): number | undefined => { const r = cap.round.rows.find((x) => cap.newObjects[x[0]].n === n); return r ? r[6] : undefined; };
+    expect(whyOf('server_back_face')).toBe(1);
+    expect(whyOf('server_out_of_frustum')).toBe(11);
+    expect(whyOf('server_vis'), 'a visible draw has no why').toBe(0);
+    api.dispose();
+    const rig2 = createDepthModelRig();
+    bucketScene(rig2);
+    const off = await setup(rig2, { why: false });
+    const cap2 = await off.capture();
+    expect(cap2.round.rows.find((x) => cap2.newObjects[x[0]].n === 'server_back_face')![6], 'not asked').toBe(0);
+    off.dispose();
+  });
+  it('WHY 3 vs 5: a stencil-Never draw that the naive stage also found empty is stencil (3); a draw the naive stage sampled would be the suspect 5', async () => {
+    const mk = async (src: string) => {
+      const rig = createDepthModelRig();
+      rig.mesh('server_vis', { depth: 0.1 }, 3);
+      const m = rig.mesh('server_stencilled', { depth: 0.3, px: 'tr' }, 4) as THREE.Mesh;
+      const mat = m.material as THREE.Material;
+      mat.stencilWrite = true; mat.stencilFunc = THREE.NeverStencilFunc; mat.stencilRef = 1;
+      const api = await setup(rig, {}, src);
+      const cap = await api.capture();
+      api.dispose();
+      return cap.round.rows.find((x) => cap.newObjects[x[0]].n === 'server_stencilled')!;
+    };
+    const base = await mk(SWEEP_PAGE_SRC);
+    expect(base[2], 'noRaster').toBe(REASON.noRaster);
+    expect(base[6], 'stencil').toBe(3);
+    const mutant = mut(SWEEP_PAGE_SRC, "(d.n > 0 ? 5 : 3)", "(d.n >= 0 ? 5 : 3)");
+    expect((await mk(mutant))[6], 'mutant: the naive-sampled branch decides').toBe(5);
+  });
+  it('MUTATION: leaving the face cull on in the why stage reads the back face as geometry (4), not back-facing (1)', async () => {
+    const rig = createDepthModelRig();
+    bucketScene(rig);
+    const src = mut(SWEEP_PAGE_SRC, "      m.side = 2;\n      if (step >= 2", "      if (step >= 2");
+    const api = await setup(rig, {}, src);
+    const cap = await api.capture();
+    const r = cap.round.rows.find((x) => cap.newObjects[x[0]].n === 'server_back_face')!;
+    expect(r[6]).toBe(4);
+    api.dispose();
+  });
   it('names the first stage that reads zero', async () => {
     const rig = createDepthModelRig();
     bucketScene(rig);
@@ -240,8 +287,157 @@ describe('pixel controls', () => {
     expect(px.positive!.diff).toBeGreaterThan(0);
     expect(px.positive!.draws, 'a hidden object submits no draw').toBe(0);
     expect(px.negative!.diff).toBe(0);
-    expect(judgePixel(px)).toEqual([]);
+    expect(judgePixel(px, TINY)).toEqual([]);
     api.dispose();
+  });
+  it('PIXEL TOLERANCE: a few sub-perceptual pixels pass and are listed; anything above 16 px or 10/255 fails; the positive control is never tolerated', () => {
+    const base = { positive: { name: 'big', diff: 900, draws: 0 }, notes: [] as string[] };
+    const mk = (det: number, detMax: number, neg: number, negMax: number): PixelControls => ({ ...base, deterministic: det, deterministicMax: detMax, negative: { name: 'zero set', diff: neg, draws: 0, max: negMax } });
+    // inside: 12 px at 8/255 on both controls
+    expect(judgePixel(mk(12, 8, 12, 8))).toEqual([]);
+    expect(pixelTolerated(mk(12, 8, 12, 8))).toEqual([{ control: 'deterministic', n: 12, max: 8 }, { control: 'negative', n: 12, max: 8 }]);
+    expect(pixelTolerated(mk(0, 0, 0, 0))).toEqual([]);
+    // the edges: exactly 16 px at exactly 10/255 still passes; one more pixel or one more level fails
+    expect(judgePixel(mk(16, 10, 16, 10))).toEqual([]);
+    expect(judgePixel(mk(17, 10, 0, 0)).join(' ')).toContain('differed in 17 pixels');
+    expect(judgePixel(mk(16, 11, 0, 0)).join(' ')).toContain('largest channel delta 11/255');
+    // the speckle tier: up to 4 px at up to 32/255 pass (2 px at 19 was seen live), 5 px at 19 or 4 px at 33 do not
+    expect(judgePixel(mk(2, 19, 2, 19))).toEqual([]);
+    expect(judgePixel(mk(4, 32, 0, 0))).toEqual([]);
+    expect(judgePixel(mk(5, 19, 0, 0)).join(' ')).toContain('differed in 5 pixels');
+    expect(judgePixel(mk(4, 33, 0, 0)).join(' ')).toContain('differed in 4 pixels');
+    expect(judgePixel(mk(0, 0, 77, 110)).join(' ')).toContain('false zero');
+    // the one-level tier: 64 px at 1/255 pass, 65 px or 2/255 over the pixel cap do not
+    expect(judgePixel(mk(64, 1, 64, 1))).toEqual([]);
+    expect(judgePixel(mk(65, 1, 0, 0)).join(' ')).toContain('differed in 65 pixels');
+    expect(judgePixel(mk(17, 2, 0, 0)).join(' ')).toContain('differed in 17 pixels');
+    expect(judgePixel(mk(0, 0, 17, 3)).join(' ')).toContain('false zero');
+    expect(judgePixel(mk(0, 0, 3, 40)).join(' ')).toContain('false zero');
+    // a diff with no recorded delta is not tolerated (an older file, or a probe that lost it)
+    expect(judgePixel({ ...mk(3, 0, 0, 0), deterministicMax: undefined }).join(' ')).toContain('differed in 3 pixels');
+    // the positive control: hiding a visible object must change MORE than the tolerance
+    expect(judgePixel({ ...mk(0, 0, 0, 0), positive: { name: 'wall', diff: 16, draws: 0 } }).join(' ')).toContain('wall');
+    expect(judgePixel({ ...mk(0, 0, 0, 0), positive: { name: 'wall', diff: 17, draws: 0 } })).toEqual([]);
+    expect(judgePixel({ ...mk(0, 0, 0, 0), positive: { name: 'wall', diff: 900, draws: 4 } }).join(' ')).toContain('still submitted 4 draws');
+  });
+  it('POSITIVE CANDIDATES skip a no-depth-write mesh (a sky dome: hiding it changed 0 to 4 px live); the mutant picks it', async () => {
+    const mk = async (src: string) => {
+      const rig = createDepthModelRig();
+      fakeReadback(rig);
+      rig.mesh('server_vis', { depth: 0.1 }, 3);
+      const sky = rig.mesh('server_sky', { depth: 0.9, px: 'tr' }, 4) as THREE.Mesh;
+      (sky.material as THREE.Material).depthWrite = false;
+      sky.scale.set(50, 50, 50); sky.updateMatrixWorld();
+      const api = await setup(rig, { pixel: true }, src);
+      const px = (await api.capture()).round.pixel!;
+      api.dispose();
+      return px;
+    };
+    expect((await mk(SWEEP_PAGE_SRC)).positive!.name).toBe('server_vis');
+    const mutant = mut(SWEEP_PAGE_SRC, "m0.colorWrite === false || m0.depthWrite === false || m0.alphaTest > 0", "m0.colorWrite === false || m0.alphaTest > 0");
+    expect((await mk(mutant)).positive!.tried![0].name).toBe('server_sky');
+  });
+  it('RANDOM STANDS STILL: a readback that draws random numbers gives the same image twice and names nothing moved; without the reseed it differs', async () => {
+    const run = async (src: string) => {
+      const rig = createDepthModelRig();
+      rig.mesh('server_vis', { depth: 0.1 }, 3);
+      (rig.renderer as unknown as { readRenderTargetPixels: (...a: unknown[]) => void }).readRenderTargetPixels = (_rt: unknown, _x: unknown, _y: unknown, _w: unknown, _h: unknown, out: unknown) => {
+        const o = out as Uint8Array; o.fill(0); o[0] = Math.floor(Math.random() * 200) + 1;
+      };
+      const api = await setup(rig, { pixel: true }, src);
+      const px = (await api.capture()).round.pixel!;
+      api.dispose();
+      return px;
+    };
+    expect((await run(SWEEP_PAGE_SRC)).deterministic).toBe(0);
+    const unseeded = mut(SWEEP_PAGE_SRC, "    const img = (hideList, out) => {\n      reseed();\n", "    const img = (hideList, out) => {\n");
+    expect((await run(unseeded)).deterministic, 'mutant: the random numbers differ between the renders').toBeGreaterThan(0);
+  });
+  it('PIN BEAM: the World Pins beam sprite (it pulses between two renders) is hidden for the pixel window and shown again; the mutant leaves it and the renders differ', async () => {
+    const run = async (src: string) => {
+      const rig = createDepthModelRig();
+      rig.mesh('server_vis', { depth: 0.1 }, 3);
+      const g = new THREE.Group(); g.name = 'pin-beam-warmup';
+      const sp = new THREE.Sprite(new THREE.SpriteMaterial({ transparent: true, depthWrite: false }));
+      g.add(sp); rig.scene.add(g); g.updateMatrixWorld(true);
+      let k = 0;
+      (rig.renderer as unknown as { readRenderTargetPixels: (...a: unknown[]) => void }).readRenderTargetPixels = (_rt: unknown, _x: unknown, _y: unknown, _w: unknown, _h: unknown, out: unknown) => {
+        const o = out as Uint8Array; o.fill(0); k++; o[0] = sp.visible ? (k & 255) + 1 : 0;
+      };
+      const api = await setup(rig, { pixel: true }, src);
+      const px = (await api.capture()).round.pixel!;
+      api.dispose();
+      expect(sp.visible, 'shown again afterwards').toBe(true);
+      return px;
+    };
+    expect((await run(SWEEP_PAGE_SRC)).deterministic).toBe(0);
+    const mutant = mut(SWEEP_PAGE_SRC, " || ANIMATED_NAME.test(ob.name || (ob.parent && ob.parent.name) || '')", "");
+    expect((await run(mutant)).deterministic).toBeGreaterThan(0);
+  });
+  it('WARM-UP RENDER: a first render that differs from every later one (a one-time state change) does not fail the determinism control; without the warm-up it does', async () => {
+    const run = async (src: string) => {
+      const rig = createDepthModelRig();
+      rig.mesh('server_vis', { depth: 0.1 }, 3);
+      let k = 0;
+      (rig.renderer as unknown as { readRenderTargetPixels: (...a: unknown[]) => void }).readRenderTargetPixels = (_rt: unknown, _x: unknown, _y: unknown, _w: unknown, _h: unknown, out: unknown) => {
+        const o = out as Uint8Array; o.fill(0); k++; o[0] = k === 1 ? 77 : 5; // only the very first readback of the capture differs
+      };
+      const api = await setup(rig, { pixel: true }, src);
+      const px = (await api.capture()).round.pixel!;
+      api.dispose();
+      return px;
+    };
+    expect((await run(SWEEP_PAGE_SRC)).deterministic).toBe(0);
+    const mutant = mut(SWEEP_PAGE_SRC, "      img([], bufB);\n      img([], bufA);\n      img([], bufB);\n      const det", "      img([], bufA);\n      img([], bufB);\n      const det");
+    expect((await run(mutant)).deterministic).toBeGreaterThan(0);
+  });
+  it('MOVED: a mesh that changes between the two renders is named in the diagnostics', async () => {
+    const rig = createDepthModelRig();
+    const m = rig.mesh('server_flicker', { depth: 0.1 }, 3) as THREE.Mesh;
+    let k = 0;
+    (rig.renderer as unknown as { readRenderTargetPixels: (...a: unknown[]) => void }).readRenderTargetPixels = (_rt: unknown, _x: unknown, _y: unknown, _w: unknown, _h: unknown, out: unknown) => {
+      const o = out as Uint8Array; o.fill(0); k++; o[0] = k & 1 ? 10 : 200;
+      m.position.x += 0.0001; m.updateMatrixWorld(); // the "animation": it moves a hair every render
+    };
+    const api = await setup(rig, { pixel: true });
+    const px = (await api.capture()).round.pixel!;
+    expect(px.deterministic).toBeGreaterThan(0);
+    expect(px.moved!.join(' ')).toContain('server_flicker');
+    expect(px.parity, 'render 1 equals render 3 and differs from 2: a toggle on alternate renders').toEqual({ acN: 0, bcN: px.deterministic });
+    api.dispose();
+  });
+  it('POSITIVE CONTROL: a readback that ignores the scene (nothing hidden ever changes the image) fails every candidate and fails the pose', async () => {
+    const rig = createDepthModelRig();
+    fakeReadback(rig);
+    (rig.renderer as unknown as { readRenderTargetPixels: (...a: unknown[]) => void }).readRenderTargetPixels = (_rt: unknown, _x: unknown, _y: unknown, _w: unknown, _h: unknown, out: unknown) => { (out as Uint8Array).fill(7); };
+    rig.mesh('server_vis', { depth: 0.1 }, 3);
+    rig.mesh('server_vis2', { depth: 0.2, px: 'tr' }, 4);
+    rig.mesh('server_vis3', { depth: 0.3, px: 'br' }, 5);
+    const api = await setup(rig, { pixel: true });
+    const px = (await api.capture()).round.pixel!;
+    expect(px.positive!.tried!.length, 'every candidate was tried').toBeGreaterThanOrEqual(3);
+    expect(px.positive!.tried!.every((c) => c.diff === 0)).toBe(true);
+    expect(judgePixel(px, TINY).join(' ')).toContain('changed 0 pixels');
+    api.dispose();
+  });
+  it('TIME STANDS STILL: a readback that reads the clock gives the same image twice; without the freeze it does not', async () => {
+    const clockRig = async (src: string) => {
+      const rig = createDepthModelRig();
+      rig.mesh('server_vis', { depth: 0.1 }, 3);
+      (rig.renderer as unknown as { readRenderTargetPixels: (...a: unknown[]) => void }).readRenderTargetPixels = (_rt: unknown, _x: unknown, _y: unknown, _w: unknown, _h: unknown, out: unknown) => {
+        const o = out as Uint8Array; o.fill(0);
+        const t0 = process.hrtime.bigint(); while (process.hrtime.bigint() - t0 < 2_500_000n) { /* let the REAL clock move (the page's performance.now may be frozen) */ }
+        // a time-driven shader: the pixel depends on the clock the page sees
+        o[0] = Math.floor(performance.now() * 10) & 255;
+      };
+      const api = await setup(rig, { pixel: true }, src);
+      const px = (await api.capture()).round.pixel!;
+      api.dispose();
+      return px;
+    };
+    expect((await clockRig(SWEEP_PAGE_SRC)).deterministic, 'frozen clock: two renders match').toBe(0);
+    const unfrozen = mut(SWEEP_PAGE_SRC, "    if (perf) perf.now = () => frozenT;\n    Date.now = () => frozenD;\n", "");
+    expect((await clockRig(unfrozen)).deterministic, 'mutant: the clock runs and the renders differ').toBeGreaterThan(0);
   });
   it('judgePixel names every failure', () => {
     expect(judgePixel(null)).toEqual([]);
@@ -419,7 +615,7 @@ describe('review F4: the zero set is hidden whole and the image must not change'
     const px = (await api.capture()).round.pixel!;
     expect(px.negative!.count).toBeGreaterThanOrEqual(2);
     expect(px.negative!.diff).toBe(0);
-    expect(judgePixel(px)).toEqual([]);
+    expect(judgePixel(px, TINY)).toEqual([]);
     api.dispose();
   });
   it('a false zero among the zeros fails the pose and is named by bisecting', async () => {
@@ -429,13 +625,13 @@ describe('review F4: the zero set is hidden whole and the image must not change'
     const px = (await api.capture()).round.pixel!;
     expect(px.negative!.diff).toBeGreaterThan(0);
     expect(px.negative!.offenders).toEqual(['server_blind']);
-    expect(judgePixel(px).join(' ')).toContain('server_blind');
+    expect(judgePixel(px, TINY).join(' ')).toContain('server_blind');
     api.dispose();
   });
   it('MUTATION: hiding one zero object (the old control) misses the false zero', async () => {
     const rig = createDepthModelRig();
     falseZeroScene(rig);
-    const src = mut(SWEEP_PAGE_SRC, "        img(zeros, bufB);\n        const diff = imageDiff(bufA, bufB);", "        img([zeros[0]], bufB);\n        const diff = imageDiff(bufA, bufB);");
+    const src = mut(SWEEP_PAGE_SRC, "        img(zeros, bufB);\n        const ng = imageStat(bufA, bufB, w);", "        img([zeros[0]], bufB);\n        const ng = imageStat(bufA, bufB, w);");
     const api = await setup(rig, { pixel: true }, src);
     const px = (await api.capture()).round.pixel!;
     expect(px.negative!.diff, 'mutant: the one hidden zero is a true zero').toBe(0);
@@ -644,7 +840,7 @@ describe('re-review N1: the replay target must be 8-bit readable even when the g
     const px = cap.round.pixel!;
     expect(px.positive!.name).toBe('server_vis');
     expect(px.positive!.diff, 'hiding the visible mesh changes the image').toBeGreaterThan(0);
-    expect(judgePixel(px)).toEqual([]);
+    expect(judgePixel(px, TINY)).toEqual([]);
     api.dispose();
   });
   it('the real three readback is called with an UnsignedByte read into a Uint8Array', async () => {
@@ -669,7 +865,7 @@ describe('re-review N1: the replay target must be 8-bit readable even when the g
     const src = mut(SWEEP_PAGE_SRC, "    const opt = { depthBuffer: true, stencilBuffer: true, samples: samples };\n", "    const opt = { depthBuffer: true, stencilBuffer: true, samples: samples };\n    if (target0 && target0.texture) { opt.type = target0.texture.type; opt.format = target0.texture.format; }\n");
     const api = await setup(rig, { pixel: true }, src);
     let failed = false;
-    try { const px = (await api.capture()).round.pixel; failed = !px || judgePixel(px).length > 0; } catch { failed = true; }
+    try { const px = (await api.capture()).round.pixel; failed = !px || judgePixel(px, TINY).length > 0; } catch { failed = true; }
     expect(failed, 'the type copy must be caught by this test').toBe(true);
     api.dispose();
   });
@@ -692,7 +888,7 @@ describe('re-review N3: terrain zero draws are in the whole-zero-set control', (
     expect(byName(cap).get('terrainpool')!.code).toBeLessThanOrEqual(6);
     const px = cap.round.pixel!;
     expect(px.negative!.offenders).toEqual(['terrainpool']);
-    expect(judgePixel(px).join(' ')).toContain('terrainpool');
+    expect(judgePixel(px, TINY).join(' ')).toContain('terrainpool');
     api.dispose();
   });
   it('MUTATION: with terrain left out of the zero set the same false zero ships unnoticed', async () => {

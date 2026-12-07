@@ -39,8 +39,8 @@ import {
 } from './lib/perf-scenario.ts';
 import { cameraZoomToJs } from './lib/camera-pins.ts';
 import {
-  REASON_SRC, SUBSYSTEM_SRC, SWEEP_PAGE_SRC, aggregateSweep, judgeCapture, judgeControls, judgePixel, selectPositions, splitPasses, yawHeadings,
-  type Candidate, type ObjectTable, type PoseRecord, type SweepCapture,
+  REASON_SRC, SUBSYSTEM_SRC, SWEEP_PAGE_SRC, aggregateSweep, judgeCapture, judgeControls, judgePixel, pixelTolerated, selectPositions, splitPasses, yawHeadings,
+  type Candidate, type PixelControls, type ObjectTable, type PoseRecord, type SweepCapture,
 } from './lib/visibility-sweep-lib.ts';
 import { METHOD_NOTES, TRUSTED_SHARE, formatSweepSummary, renderSweepHtml, summarizePose, type GroupResult, type LocationKind, type LocationResult, type PoseSummary, type SweepFile } from './lib/visibility-sweep-report.ts';
 
@@ -381,6 +381,7 @@ export async function runLocation(page: PerfPage, scenario: PerfScenario, opts: 
           table.objects.push(...cap.newObjects); table.materials.push(...cap.newMaterials); table.subsystems = cap.subsystems;
           const doorway = await page.evaluate(DOORWAY_TASK);
           const r = cap.round;
+          if (r.pixel) saveCrops(r.pixel, join(opts.outDir, 'crops'), `${opts.label ?? 'sweep'}-${scenario.name}-pose${poseIdx}`);
           // an indoor frame is judged pass by pass: a pass that cannot be replayed faithfully is reported as unjudged with its counts and is left out of the numbers; the frame's controls are those of its passes
           const split = splitPasses(cap);
           const problems = cap.indoorFrame ? [...judgePixel(r.pixel), ...judgeCapture(cap)] : [...judgeControls(r.controls), ...judgePixel(r.pixel), ...judgeCapture(cap)];
@@ -413,6 +414,12 @@ export async function runLocation(page: PerfPage, scenario: PerfScenario, opts: 
     const share = mine.length ? (mine.length - bad.length) / mine.length : 0;
     // Trust is decided per group: poses were captured, the smoke gate did not fire, and nearly every pose held every control. The failed poses are left out of the numbers either way (aggregateSweep keeps only ok poses).
     const trusted = mine.length > 0 && aborted === null && share >= TRUSTED_SHARE;
+    // every difference the pixel controls tolerated is listed (never silent): how many poses, and the largest
+    const tol = mine.map((p) => pixelTolerated(p.pixel ?? null)).filter((t) => t.length > 0);
+    if (tol.length) {
+      const all = tol.flat();
+      gnotes.push(`${scenario.name}: pixel tolerance used on ${tol.length} of ${mine.length} ${label}poses (${all.length} control reads; largest ${Math.max(...all.map((t) => t.n))} px, largest delta ${Math.max(...all.map((t) => t.max))}/255; limits: 16 px at 10/255, 4 px at 32/255, 64 px at 1/255)`);
+    }
     const first = [...new Set(bad.flatMap((p) => p.problems))].slice(0, 4);
     if (bad.length) {
       const msg = `${scenario.name}: ${bad.length} of ${mine.length} ${label}poses failed a control (${first.join('; ')})`;
@@ -486,6 +493,21 @@ async function settleCamera(page: PerfPage): Promise<void> {
 export interface SweepOutcome { file: SweepFile | null; path: string | null; htmlPath: string | null; exitCode: number }
 
 /** Writes `text` to `path` through a temporary file in the same directory and a rename, so a reader (or a kill) never sees half a file. */
+/** Writes each crop PNG a failed pixel control sent (page base64) under dir and replaces the base64 by the file name, so the JSON stays small. A failed write keeps the crop's coordinates. */
+export function saveCrops(px: NonNullable<PixelControls>, dir: string, stem: string, io: { mkdir: (d: string) => void; write: (p: string, b: Buffer) => void } = { mkdir: (d) => { mkdirSync(d, { recursive: true }); }, write: (p, b) => writeFileSync(p, b) }): void {
+  if (!px.crops || px.crops.length === 0) return;
+  for (const c of px.crops) {
+    if (!c.png) continue;
+    try {
+      io.mkdir(dir);
+      const file = join(dir, `${stem}-${c.control}.png`.replace(/[^A-Za-z0-9._-]/g, '_'));
+      io.write(file, Buffer.from(c.png, 'base64'));
+      c.file = file;
+    } catch { /* the coordinates stay in the record */ }
+    delete c.png;
+  }
+}
+
 export function writeAtomic(path: string, text: string, io: { write: (p: string, t: string) => void; rename: (from: string, to: string) => void } = { write: writeFileSync, rename: renameSync }): void {
   const tmp = `${path}.tmp`;
   io.write(tmp, text);

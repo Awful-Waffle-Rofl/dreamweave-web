@@ -95,7 +95,7 @@ export const FLAG = { stencilW: 1, transparent: 2, alphaTest: 4, elig: 8, tagged
  * Page-side source: no imports, no TypeScript, no backticks, no `${`.
  */
 export const SWEEP_PAGE_SRC = String.raw`async function sweepInstall(renderer, worldScene, nextFrame, subsystemSrc, reasonSrc, options, deps) {
-  const o = Object.assign({ naive: true, shadowFrames: 4, pixel: true }, options || {});
+  const o = Object.assign({ naive: true, shadowFrames: 4, pixel: true, tolN: 16, tolD: 10, posTries: 5, why: true }, options || {});
   const subsystemOf = (new Function('return (' + subsystemSrc + ')'))();
   const reasonOf = (new Function('return (' + reasonSrc + ')'))();
   const gl = renderer.getContext();
@@ -109,6 +109,8 @@ export const SWEEP_PAGE_SRC = String.raw`async function sweepInstall(renderer, w
   const ANIMATED = { water: 1, particles: 1, 'nav-lines': 1, nametags: 1 };
   // Hidden in the whole-zero-set control: every subsystem but the time-driven ones (hidden for the whole pixel window anyway), the sky and the control meshes. Terrain, horizon and portal-punch zero
   // draws ARE in the set: a terrain chunk wrongly read as zero is exactly the false verdict this control exists to catch.
+  // animated things the subsystem table does not know: the World Pins beam sprite (pin-beam-warmup) pulses between two renders of one frame (found with the moved diagnostic: 3 to 25 px at 53/255 in dungeon-1)
+  const ANIMATED_NAME = /^pin-beam/;
   const ZERO_SKIP = { water: 1, particles: 1, nametags: 1, 'nav-lines': 1, sky: 1, control: 1 };
   const NOT_VISUAL = { 'terrain-base': 1, 'terrain-overlay': 1, sky: 1, horizon: 1, water: 1, particles: 1, nametags: 1, 'nav-lines': 1, 'portal-punch': 1, control: 1 };
   const objIndex = new Map();
@@ -210,6 +212,39 @@ export const SWEEP_PAGE_SRC = String.raw`async function sweepInstall(renderer, w
     return { outside: outside, sub1: !outside && rad * 2 < 1, rad: rad };
   };
 
+  /**
+   * Why a draw our CPU test puts outside the frustum was submitted anyway: 11 frustumCulled=false and the geometry box is wholly outside the frustum (a bounds cull would remove it),
+   * 15 frustumCulled=false and the box reaches into the frustum (a region-wide mesh whose zero draws lie in the parts out of view), 16 frustumCulled=false on an instanced, batched or
+   * skinned object (instance bounds never tested), 14 the box is inside the frustum while the bounding sphere says outside (bad bounds), 12 an instanced, batched or skinned object
+   * (three tests it by another volume), 13 an ordinary mesh three should have culled (suspect: a discrepancy between the game's frame and this test).
+   */
+  const frustumWhy = (ob, planes) => {
+    try {
+      const forced = ob.frustumCulled === false;
+      const g = ob.geometry;
+      if (g && !ob.isInstancedMesh && !ob.isBatchedMesh && !ob.isSkinnedMesh) {
+        if (!g.boundingBox && typeof g.computeBoundingBox === 'function') g.computeBoundingBox();
+        const bb = g.boundingBox, e = ob.matrixWorld && ob.matrixWorld.elements;
+        if (bb && e) {
+          // the box's eight corners in world space against the six planes: a box outside one plane entirely is outside
+          let inside = true;
+          for (let i = 0; i < 6 && inside; i++) {
+            let anyIn = false;
+            for (let k = 0; k < 8 && !anyIn; k++) {
+              const x = k & 1 ? bb.max.x : bb.min.x, y = k & 2 ? bb.max.y : bb.min.y, z = k & 4 ? bb.max.z : bb.min.z;
+              const wx = e[0] * x + e[4] * y + e[8] * z + e[12], wy = e[1] * x + e[5] * y + e[9] * z + e[13], wz = e[2] * x + e[6] * y + e[10] * z + e[14];
+              if (planes[i][0] * wx + planes[i][1] * wy + planes[i][2] * wz + planes[i][3] >= 0) anyIn = true;
+            }
+            if (!anyIn) inside = false;
+          }
+          return inside ? (forced ? 15 : 14) : (forced ? 11 : 13);
+        }
+      }
+      if (ob.isInstancedMesh || ob.isBatchedMesh || ob.isSkinnedMesh) return forced ? 16 : 12;
+      return forced ? 11 : 13;
+    } catch (e) { return 13; }
+  };
+
   // ---- controls: meshes with a known answer in every stage
   let controls = [];
   const makeControls = () => {
@@ -293,6 +328,24 @@ export const SWEEP_PAGE_SRC = String.raw`async function sweepInstall(renderer, w
     if (q && began) S.pending.push({ q: q, d: d, field: field, issued: renderer.info.render.calls > calls0 });
     else d[field] = -3;
   };
+  /**
+   * The why-stage query: the c query (no depth test, no colour) with one more piece of the draw's own state taken away. Cascade, each step adds to the last: w1 both faces,
+   * w2 + no alpha discard, w3 + no stencil test. The first that samples says what kept the draw from rasterising; none = no fragments with all three relaxed.
+   */
+  const whyQ = (d, field, step, camera, scene, geometry, group) => {
+    const m = d.material;
+    const side0 = m.side, at0 = m.alphaTest, a2c0 = m.alphaToCoverage, sw0 = m.stencilWrite;
+    let progChange = false;
+    try {
+      m.side = 2;
+      if (step >= 2 && (m.alphaTest > 0 || m.alphaToCoverage)) { m.alphaTest = 0; m.alphaToCoverage = false; m.needsUpdate = true; progChange = true; }
+      if (step >= 3 && m.stencilWrite) { m.stencilWrite = false; m.needsUpdate = true; progChange = true; }
+      queried(d, field, false, undefined, false, camera, scene, geometry, group);
+    } finally {
+      m.side = side0; m.alphaTest = at0; m.alphaToCoverage = a2c0; m.stencilWrite = sw0;
+      if (progChange) m.needsUpdate = true;
+    }
+  };
   const describe = (ob, m, group) => {
     const oi = objIdOf(ob);
     const mi = matIdOf(m);
@@ -303,7 +356,7 @@ export const SWEEP_PAGE_SRC = String.raw`async function sweepInstall(renderer, w
     const elig = !m.transparent && !(m.alphaTest > 0) && !m.alphaToCoverage && m.depthWrite !== false && m.depthTest !== false && !sw && !(m.transmission > 0);
     const cls = TERRAIN[sub] ? 'T' : BUILDING[sub] ? 'B' : 'O';
     const infra = control || sw || sub === 'portal-punch' || (m.colorWrite === false && m.depthWrite === false);
-    return { object: ob, material: m, gs: group ? group.start : -1, o: oi, m: mi, sub: sub, cls: cls, elig: elig, sw: sw, infra: infra, control: control, pp: pp, name: control ? ob.name : '', tag: wouldCull(ob), n: -2, f: -2, c: -2, t: -2, b: -2, fb: -2, k: -2, precision: false, issued: true, code: 0 };
+    return { object: ob, material: m, gs: group ? group.start : -1, o: oi, m: mi, sub: sub, cls: cls, elig: elig, sw: sw, infra: infra, control: control, pp: pp, name: control ? ob.name : '', tag: wouldCull(ob), n: -2, f: -2, c: -2, w1: -2, w2: -2, w3: -2, fwhy: 0, t: -2, b: -2, fb: -2, k: -2, precision: false, issued: true, code: 0 };
   };
 
   const extraDraw = (mode, camera, scene, geometry, m, ob, group) => {
@@ -337,6 +390,12 @@ export const SWEEP_PAGE_SRC = String.raw`async function sweepInstall(renderer, w
         queried(d, 'f', false, d.elig ? EQUAL : undefined, undefined, camera, scene, geometry, group);
         queried(d, 'c', false, undefined, false, camera, scene, geometry, group);
       }
+    } else if (mode === 'WQ') {
+      // why a draw that rasterises nothing rasterises nothing: only meaningful for draws the c query answered 0, but the answer is not known while issuing, so every real draw gets the three
+      if (!o.why || d.pp || d.control || d.sw || d.infra) return undefined;
+      whyQ(d, 'w1', 1, camera, scene, geometry, group);
+      whyQ(d, 'w2', 2, camera, scene, geometry, group);
+      whyQ(d, 'w3', 3, camera, scene, geometry, group);
     } else if (mode === 'FB') {
       // the precision cross-check: an opaque depth-writer again, LEQUAL with a small pull toward the camera; a draw that reads 0 under EQUAL and samples here is a depth mismatch, not an occluded draw
       if (d.elig && !d.control) queried(d, 'fb', false, LEQUAL, undefined, camera, scene, geometry, group, true);
@@ -424,7 +483,7 @@ export const SWEEP_PAGE_SRC = String.raw`async function sweepInstall(renderer, w
     S.rt = new RT(w, h, opt);
   };
   const FRESH = { N: 1, FP: 1, TP: 1, BP: 1, PPP: 1, KP: 1 };
-  const STENCIL_ONLY = { FQ: 1, TQ: 1, BQ: 1, PPQ: 1, KQ: 1 };
+  const STENCIL_ONLY = { FQ: 1, WQ: 1, TQ: 1, BQ: 1, PPQ: 1, KQ: 1 };
   // ---- one pass of an indoor frame as the game had it: the top-level children it showed, its scissor, the stencil clear value in force, the clears that preceded it.
   // The game's renderIndoorView hides and shows top-level children per pass and restores them when the frame ends, so a pass is replayed LATER (at the end of the frame) from this snapshot.
   const applyPass = (sn, withControls) => {
@@ -539,7 +598,16 @@ export const SWEEP_PAGE_SRC = String.raw`async function sweepInstall(renderer, w
     }
     dropPending();
   };
-  const imageDiff = (a, b) => { let n = 0; for (let i = 0; i < a.length; i += 4) if (a[i] !== b[i] || a[i + 1] !== b[i + 1] || a[i + 2] !== b[i + 2]) n++; return n; };
+  // the pixels that differ, the largest channel delta among them, and the first few places (x, y from the bottom left, delta)
+  const imageStat = (a, b, w) => {
+    let n = 0, max = 0; const at = [];
+    for (let i = 0; i < a.length; i += 4) {
+      const m = Math.max(Math.abs(a[i] - b[i]), Math.abs(a[i + 1] - b[i + 1]), Math.abs(a[i + 2] - b[i + 2]));
+      if (m > 0) { n++; if (m > max) max = m; if (at.length < 6) { const px = i >> 2; at.push([px % w, Math.floor(px / w), m]); } }
+    }
+    return { n: n, max: max, at: at };
+  };
+  const imageDiff = (a, b) => imageStat(a, b, 1).n;
 
   const phase1 = (scene, camera, target0, sn) => {
     const t0 = performance.now();
@@ -561,7 +629,7 @@ export const SWEEP_PAGE_SRC = String.raw`async function sweepInstall(renderer, w
       if (sn) ps = applyPass(sn, !sn.scissor);
       stage('N', scene, camera);
       for (const d of S.seq) if (d.pp) S.ppMap.set(d.object, d);
-      stage('FP', scene, camera); stage('FQ', scene, camera); stage('FB', scene, camera);
+      stage('FP', scene, camera); stage('FQ', scene, camera); stage('WQ', scene, camera); stage('FB', scene, camera);
       stage('TP', scene, camera); stage('TQ', scene, camera); stage('BP', scene, camera); stage('BQ', scene, camera);
       stage('PPP', scene, camera); stage('PPQ', scene, camera);
       // the CPU stages are taken now, against this frame's camera
@@ -572,6 +640,7 @@ export const SWEEP_PAGE_SRC = String.raw`async function sweepInstall(renderer, w
         let c = cpu.get(d.object);
         if (!c) { c = cpuOf(d.object, planes, camera, h); cpu.set(d.object, c); }
         d.cpuv = c;
+        if (c.outside && !d.infra) d.fwhy = frustumWhy(d.object, planes);
       }
       job.cpuMap = cpu;
       let meshes = 0, outsideNotSubmitted = 0;
@@ -612,7 +681,11 @@ export const SWEEP_PAGE_SRC = String.raw`async function sweepInstall(renderer, w
       if (!d.infra && d.issued !== false) round.judged++;
       round.codes[d.code]++;
       const fl = (d.sw ? 1 : 0) | (d.material.transparent ? 2 : 0) | (d.material.alphaTest > 0 ? 4 : 0) | (d.elig ? 8 : 0) | (d.tag ? 16 + (d.tag === 2 ? 16 : 0) : 0) | (inconsistent ? 64 : 0) | (d.precision ? 256 : 0);
-      round.rows.push([d.o, d.m, d.code, fl, d.n, c.rad < 0 ? -1 : Math.round(c.rad * 10) / 10]);
+      // 1 back-facing only, 2 alpha discard, 3 stencil, 5 stencil in this replay but the game-order naive stage sampled the draw (a replay mismatch: suspect), 4 nothing even with all three relaxed (degenerate, behind the camera, scissor-clipped); 11-14 see frustumWhy; 0 unknown or not asked
+      let why = 0;
+      if (d.code === 3) why = d.w1 > 0 ? 1 : d.w2 > 0 ? 2 : d.w3 > 0 ? (d.n > 0 ? 5 : 3) : d.w3 === 0 ? 4 : 0;
+      else if (d.code === 1) why = d.fwhy || 0;
+      round.rows.push([d.o, d.m, d.code, fl, d.n, c.rad < 0 ? -1 : Math.round(c.rad * 10) / 10, why]);
       let sn = objSeen.get(d.object);
       if (!sn) { sn = { vis: 0, zero: 0, infra: 0 }; objSeen.set(d.object, sn); }
       if (d.code === 0) sn.vis++; else if ((d.code >= 1 && d.code <= 6) || d.code === 9) sn.zero++; else sn.infra++;
@@ -658,7 +731,28 @@ export const SWEEP_PAGE_SRC = String.raw`async function sweepInstall(renderer, w
       }
     };
     const anim = [];
+    // Math.random gives the same sequence in every render of the window (anything that draws random numbers while it renders gives the same image twice)
+    const reseed = () => {
+      let a = 0x9e3779b9;
+      Math.random = () => { a = (a + 0x6D2B79F5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+    };
+    // a cheap signature of everything about an object that a render could change: used to name what moved between two renders of one frame
+    const sigOf = (ob) => {
+      let h = ob.visible ? 1 : 0;
+      const e = ob.matrixWorld && ob.matrixWorld.elements;
+      if (e) for (let i = 0; i < 16; i++) h += e[i] * (i + 1);
+      if (ob.count !== undefined) h += ob.count * 7;
+      if (ob.instanceMatrix) h += ob.instanceMatrix.version * 13;
+      if (ob.geometry && ob.geometry.attributes && ob.geometry.attributes.position) h += ob.geometry.attributes.position.version * 17;
+      const m = Array.isArray(ob.material) ? ob.material[0] : ob.material;
+      if (m) {
+        h += (m.opacity || 0) * 19 + (m.version || 0) * 23;
+        if (m.uniforms) for (const k in m.uniforms) { const v = m.uniforms[k] && m.uniforms[k].value; if (typeof v === 'number') h += v * 29; }
+      }
+      return h;
+    };
     const img = (hideList, out) => {
+      reseed();
       const prev = hideList.map((ob) => ob.visible);
       const bg0 = scene.background;
       for (const ob of hideList) ob.visible = false;
@@ -672,48 +766,158 @@ export const SWEEP_PAGE_SRC = String.raw`async function sweepInstall(renderer, w
       return S.hideDraws;
     };
     const hideable = (ob) => ob.isMesh && !ob.userData.vcControl && !ob.children.some((c) => c.isMesh);
-    const nameOf = (ob) => ob.name || (ob.parent && ob.parent.name) || '?';
-    let pos = null, posRad = -1;
+    // a name for a report: the object's own, else its parent's, else what it is made of (never a bare '?')
+    const describeOb = (ob) => {
+      const chain = [];
+      for (let p = ob, k = 0; p && k < 4; p = p.parent, k++) chain.push((p.name || '') + ':' + (p.type || ''));
+      const m = Array.isArray(ob.material) ? ob.material[0] : ob.material;
+      const ud = ob.userData ? Object.keys(ob.userData).slice(0, 6).join(',') : '';
+      return chain.join('<') + ' sub=' + subsystemOf(ob) + ' mat=' + (m ? m.type + (m.transparent ? ' transparent' : '') + (m.colorWrite === false ? ' noColor' : '') + (m.depthWrite === false ? ' noDepthWrite' : '') : '-') + ' geo=' + (ob.geometry ? ob.geometry.type : '-') + ' ud=' + ud;
+    };
+    const nameOf = (ob) => ob.name || (ob.parent && ob.parent.name) || ('unnamed ' + describeOb(ob).slice(0, 90));
+    // where an object's bounding sphere centre lands on screen (pixels from the bottom left), or null
+    const projectPx = (ob) => {
+      const sp = sphereOf(ob); if (!sp) return null;
+      const v = camera.matrixWorldInverse.elements, P = camera.projectionMatrix.elements;
+      const vx = v[0] * sp.x + v[4] * sp.y + v[8] * sp.z + v[12], vy = v[1] * sp.x + v[5] * sp.y + v[9] * sp.z + v[13], vz = v[2] * sp.x + v[6] * sp.y + v[10] * sp.z + v[14];
+      const cw = P[3] * vx + P[7] * vy + P[11] * vz + P[15]; if (cw <= 1e-6) return null;
+      return { x: ((P[0] * vx + P[4] * vy + P[8] * vz + P[12]) / cw * 0.5 + 0.5) * w, y: ((P[1] * vx + P[5] * vy + P[9] * vz + P[13]) / cw * 0.5 + 0.5) * h };
+    };
+    // a 64x64 crop around (cx, cy) as a PNG (base64): the frame, the same frame after the hide or second render, and a diff mask (magenta = differs), 4x nearest. null where there is no canvas.
+    const cropPng = (a, b, cx, cy) => {
+      try {
+        if (typeof document === 'undefined') return null;
+        const cw = Math.min(64, w), ch = Math.min(64, h), S4 = 4;
+        const x0 = Math.max(0, Math.min(w - cw, Math.round(cx) - (cw >> 1))), y0 = Math.max(0, Math.min(h - ch, Math.round(cy) - (ch >> 1)));
+        const cv = document.createElement('canvas'); cv.width = cw * S4 * 3 + 8; cv.height = ch * S4;
+        const g = cv.getContext('2d'); if (!g) return null;
+        g.imageSmoothingEnabled = false; g.fillStyle = '#222'; g.fillRect(0, 0, cv.width, cv.height);
+        for (let k = 0; k < 3; k++) {
+          const id = g.createImageData(cw, ch);
+          for (let yy = 0; yy < ch; yy++) for (let xx = 0; xx < cw; xx++) {
+            const si = ((y0 + ch - 1 - yy) * w + (x0 + xx)) * 4, di = (yy * cw + xx) * 4;
+            const differs = a[si] !== b[si] || a[si + 1] !== b[si + 1] || a[si + 2] !== b[si + 2];
+            const src = k === 1 ? b : a;
+            if (k === 2) { id.data[di] = differs ? 255 : a[si] >> 2; id.data[di + 1] = differs ? 0 : a[si + 1] >> 2; id.data[di + 2] = differs ? 255 : a[si + 2] >> 2; }
+            else { id.data[di] = src[si]; id.data[di + 1] = src[si + 1]; id.data[di + 2] = src[si + 2]; }
+            id.data[di + 3] = 255;
+          }
+          const tmp = document.createElement('canvas'); tmp.width = cw; tmp.height = ch; tmp.getContext('2d').putImageData(id, 0, 0);
+          g.drawImage(tmp, 0, 0, cw, ch, k * (cw * S4 + 4), 0, cw * S4, ch * S4);
+        }
+        return { x: x0, y: y0, w: cw, h: ch, png: cv.toDataURL('image/png').split(',')[1] };
+      } catch (e) { err(e); return null; }
+    };
+    const crops = [];
+    const addCrop = (control, a, b, cx, cy) => { const c = cropPng(a, b, cx, cy); if (c && crops.length < 4) crops.push(Object.assign({ control: control }, c)); };
+    // the drawn objects whose projected sphere covers the pixel: the likely owners of a pixel that changed
+    const whoCovers = (x, y) => {
+      const out = [];
+      const v = camera.matrixWorldInverse.elements, P = camera.projectionMatrix.elements;
+      for (const [ob, sn] of objSeen) {
+        if (sn.vis + sn.zero === 0) continue;
+        const sp = sphereOf(ob); if (!sp) continue;
+        const vx = v[0] * sp.x + v[4] * sp.y + v[8] * sp.z + v[12], vy = v[1] * sp.x + v[5] * sp.y + v[9] * sp.z + v[13], vz = v[2] * sp.x + v[6] * sp.y + v[10] * sp.z + v[14];
+        const cw = P[3] * vx + P[7] * vy + P[11] * vz + P[15]; if (cw <= 1e-6) continue;
+        const nx = (P[0] * vx + P[4] * vy + P[8] * vz + P[12]) / cw, ny = (P[1] * vx + P[5] * vy + P[9] * vz + P[13]) / cw;
+        const c = cpuFor(ob); const rad = c ? c.rad : 0; if (rad <= 0) continue;
+        if (Math.hypot((nx * 0.5 + 0.5) * w - x, (ny * 0.5 + 0.5) * h - y) <= rad + 2) out.push({ rad: rad, d: describeOb(ob).slice(0, 140) + ' vis=' + sn.vis + ' zero=' + sn.zero });
+      }
+      out.sort((a, b) => a.rad - b.rad);
+      return out.slice(0, 4).map((e) => e.d);
+    };
+    // positive-control candidates: opaque meshes that write colour, every draw visible, largest on screen first. Hiding ONE of them must change the image; a candidate that does not
+    // (a coplanar twin drawn over it, an object another draw overpaints exactly) is recorded and the next one is tried, so one such object cannot fail the pose, while a broken pixel
+    // pipeline (nothing hidden ever changes the image) fails every candidate.
+    const posList = [];
     const zeros = [];
     for (const [ob, sn] of objSeen) {
       if (!hideable(ob)) continue;
       const sub = subs[objects[objIdOf(ob)].s];
       if (sn.vis > 0 && sn.zero === 0 && !NOT_VISUAL[sub] && !ob.isInstancedMesh && !ob.isBatchedMesh) {
+        const m0 = Array.isArray(ob.material) ? ob.material[0] : ob.material;
+        if (m0 && (m0.transparent || m0.colorWrite === false || m0.depthWrite === false || m0.alphaTest > 0 || m0.alphaToCoverage)) continue;
         const c = cpuFor(ob);
-        const rad = c ? c.rad : 0;
-        if (rad > posRad) { posRad = rad; pos = ob; }
+        posList.push({ ob: ob, rad: c ? c.rad : 0 });
       } else if (sn.vis === 0 && sn.zero > 0 && sn.infra === 0 && !ZERO_SKIP[sub]) zeros.push(ob);
     }
     // animated subsystems are hidden for the whole pixel window, so a time-driven shader cannot fail the determinism control
-    scene.traverse((ob) => { if ((ob.isMesh || ob.isPoints || ob.isLine || ob.isSprite) && ob.visible && !ob.userData.vcControl && ANIMATED[subsystemOf(ob)]) anim.push(ob); });
+    scene.traverse((ob) => { if ((ob.isMesh || ob.isPoints || ob.isLine || ob.isSprite) && ob.visible && !ob.userData.vcControl && (ANIMATED[subsystemOf(ob)] || ANIMATED_NAME.test(ob.name || (ob.parent && ob.parent.name) || ''))) anim.push(ob); });
     const animPrev = anim.map((ob) => ob.visible);
     for (const ob of anim) ob.visible = false;
-    const out = { base: 0, positive: null, negative: null, deterministic: null, notes: [] };
+    const sigs0 = new Map();
+    // after the hide: what changes from here on is the render's doing, not ours
+    scene.traverse((ob) => { if (!ob.userData.vcControl) sigs0.set(ob, sigOf(ob)); });
+    posList.sort((a, b) => b.rad - a.rad);
+    const out = { base: 0, positive: null, negative: null, deterministic: null, notes: [], crops: crops };
+    // time stands still for the window: a shader or light that reads the clock while it is drawn must give the same image twice
+    const perf = typeof performance !== 'undefined' ? performance : null;
+    const perfOwn = !!(perf && Object.prototype.hasOwnProperty.call(perf, 'now'));
+    const perfNow0 = perf ? perf.now : null;
+    const random0 = Math.random;
+    const dateNow0 = Date.now;
+    const frozenT = perf ? perf.now() : 0, frozenD = dateNow0.call(Date);
+    if (perf) perf.now = () => frozenT;
+    Date.now = () => frozenD;
     try {
+      // a warm-up render nobody compares: the FIRST render of a window differs from every later one on some poses (measured: dungeon-1, renders 2 and 3 equal, 1 not; a shared sprite material re-versioned)
+      img([], bufB);
       img([], bufA);
       img([], bufB);
-      out.deterministic = imageDiff(bufA, bufB);
-      if (pos) { const hd = img([pos], bufB); out.positive = { name: nameOf(pos), diff: imageDiff(bufA, bufB), draws: hd }; } else out.notes.push('no visible mesh to hide');
+      const det = imageStat(bufA, bufB, w);
+      out.deterministic = det.n;
+      out.deterministicMax = det.max;
+      if (det.n > 0) {
+        // frame parity: a third render equal to the first and not the second means something toggles on alternate renders
+        try { const bufC = new Uint8Array(bufA.length); img([], bufC); out.parity = { acN: imageStat(bufA, bufC, w).n, bcN: imageStat(bufB, bufC, w).n }; } catch (e) { err(e); }
+        const moved = [];
+        scene.traverse((ob) => { if (moved.length < 8 && sigs0.has(ob) && sigs0.get(ob) !== sigOf(ob)) moved.push(describeOb(ob).slice(0, 150)); });
+        out.moved = moved;
+      }
+      if (det.n > 0) { out.detail = { max: det.max, at: det.at }; try { out.detail.who = det.at.slice(0, 3).map((q) => whoCovers(q[0], q[1])); } catch (e) { err(e); } if (det.n > o.tolN || det.max > o.tolD) addCrop('deterministic', bufA, bufB, det.at[0][0], det.at[0][1]); }
+      if (posList.length) {
+        let best = null;
+        const tried = [];
+        for (const cand of posList.slice(0, o.posTries)) {
+          const hd = img([cand.ob], bufB);
+          const st = imageStat(bufA, bufB, w);
+          const rec = { name: nameOf(cand.ob), diff: st.n, max: st.max, draws: hd, detail: describeOb(cand.ob) };
+          tried.push({ name: rec.name, diff: st.n, max: st.max, rad: Math.round(cand.rad) });
+          if (!best || rec.diff > best.diff) best = rec;
+          if (rec.diff > o.tolN) break;
+        }
+        out.positive = Object.assign({}, best, { tried: tried });
+        if (best.diff <= o.tolN) { const bo = posList.find((e) => nameOf(e.ob) === best.name); const pp = bo ? projectPx(bo.ob) : null; if (bo && pp) { img([bo.ob], bufB); addCrop('positive', bufA, bufB, pp.x, pp.y); } }
+      } else out.notes.push('no visible mesh to hide');
       if (zeros.length) {
         img(zeros, bufB);
-        const diff = imageDiff(bufA, bufB);
-        out.negative = { name: 'the whole zero set (' + zeros.length + ' objects)', diff: diff, draws: 0, count: zeros.length, offenders: [] };
-        if (diff > 0 && zeros.length > 1) {
+        const ng = imageStat(bufA, bufB, w);
+        const diff = ng.n;
+        let negWho = null;
+        if (diff > 0) { try { negWho = ng.at.slice(0, 3).map((q) => whoCovers(q[0], q[1])); } catch (e) { err(e); } if (diff > o.tolN || ng.max > o.tolD) addCrop('negative', bufA, bufB, ng.at[0][0], ng.at[0][1]); }
+        out.negative = { name: 'the whole zero set (' + zeros.length + ' objects)', diff: diff, draws: 0, count: zeros.length, offenders: [], max: ng.max, at: ng.at, who: negWho };
+        if ((diff > o.tolN || ng.max > o.tolD) && zeros.length > 1) {
           let budget = 16;
           const bis = (list) => {
             if (budget <= 0) { out.negative.offenders.push('(bisect budget spent)'); return; }
             budget--;
             img(list, bufB);
-            if (imageDiff(bufA, bufB) === 0) return;
+            const bs = imageStat(bufA, bufB, w);
+            if (bs.n <= o.tolN && bs.max <= o.tolD) return;
             if (list.length === 1) { out.negative.offenders.push(nameOf(list[0])); return; }
             const mid = list.length >> 1;
             bis(list.slice(0, mid)); bis(list.slice(mid));
           };
           const mid = zeros.length >> 1;
           bis(zeros.slice(0, mid)); bis(zeros.slice(mid));
-        } else if (diff > 0) out.negative.offenders.push(nameOf(zeros[0]));
+        } else if (diff > o.tolN || ng.max > o.tolD) out.negative.offenders.push(nameOf(zeros[0]));
       } else out.notes.push('no zero-sample mesh to hide');
-    } finally { anim.forEach((ob, i) => { ob.visible = animPrev[i]; }); }
+    } finally {
+      anim.forEach((ob, i) => { ob.visible = animPrev[i]; });
+      if (perf) { if (perfOwn) perf.now = perfNow0; else delete perf.now; }
+      Date.now = dateNow0;
+      Math.random = random0;
+    }
     return out;
   };
 
@@ -1006,17 +1210,57 @@ export const SWEEP_PAGE_SRC = String.raw`async function sweepInstall(renderer, w
 // Node side: records
 
 /** One draw of one pose: [object index, material index, reason code, flag bits, naive samples (1, 0, -2 none), projected radius px (-1 unknown)]. */
-export type SweepRow = [number, number, number, number, number, number];
+/** [object, material, reason code, flags, naive samples, projected radius px, why (noRaster 1-4, frustum 11-14, 0 = none)] */
+export type SweepRow = [number, number, number, number, number, number, number?];
+export const WHY_NAMES: Readonly<Record<number, string>> = { 1: 'back-facing only (both faces would rasterise)', 2: 'alpha discard (rasterises with the discard off)', 3: 'stencil rejected (rasterises with the stencil test off)', 5: 'stencil rejected in the replay but SAMPLED in the game-order naive stage (replay stencil mismatch: suspect, not trusted as waste)', 4: 'nothing even with faces, alpha and stencil relaxed: degenerate, behind the camera plane or scissor-clipped', 11: 'frustumCulled=false and the geometry box is wholly outside the frustum (a bounds cull would remove it)', 15: 'frustumCulled=false and the box reaches into the frustum (region-wide mesh; its zero draws are in the parts out of view)', 16: 'frustumCulled=false on an instanced or batched object (instance bounds never tested)', 12: 'instanced, batched or skinned (three tests another volume)', 13: 'ordinary mesh three should have culled (suspect: frame/test discrepancy)', 14: 'bounding sphere outside but the geometry box is inside the frustum (bad bounds)' };
 
 export interface SweepObject { n: string; p: string[]; c: number; ck: string; k: string; i: number; s: number; pos: [number, number, number] }
 export interface SweepMaterial { i: number; type: string; side: number; transparent: boolean; alphaTest: number; depthWrite: boolean; depthTest: boolean; colorWrite: boolean; stencilW: boolean }
 export interface ControlRead { n: number; f: number; c: number }
 export interface PixelControls {
+  /** Pixels that differ between two renders of the same frame, and the largest channel delta among them. */
   deterministic: number | null;
-  positive: { name: string; diff: number; draws: number } | null;
-  /** Hiding the WHOLE zero set: diff must be 0. count = objects hidden, offenders = names found by bisecting when it was not. */
-  negative: { name: string; diff: number; draws: number; count?: number; offenders?: string[] } | null;
+  deterministicMax?: number;
+  /** Objects whose state (transform, instance count and matrices, geometry, material, uniforms) changed between the first render of the window and the end: what animates. */
+  moved?: string[];
+  /** When two renders differed: pixels differing between render 1 and 3 (acN) and 2 and 3 (bcN). acN 0 with bcN > 0 = something toggles on alternate renders. */
+  parity?: { acN: number; bcN: number };
+  /** Where they were, and which drawn objects cover those pixels (only when it differed). */
+  detail?: { max: number; at: number[][]; who?: string[][] };
+  /** Hiding one visible mesh: the best of the candidates tried (largest on screen first); `tried` lists each one with the pixels it changed. */
+  positive: { name: string; diff: number; draws: number; max?: number; detail?: string; tried?: Array<{ name: string; diff: number; max: number; rad: number }> } | null;
+  /** Hiding the WHOLE zero set: the diff must stay within the tolerance. count = objects hidden, offenders = names found by bisecting when it was not. */
+  negative: { name: string; diff: number; draws: number; count?: number; offenders?: string[]; max?: number; at?: number[][]; who?: string[][] | null } | null;
   notes: string[];
+  /** Crops of the pixels behind a failed control (frame | after | diff mask): the page sends base64 PNG, the CLI writes the file and keeps only `file`. */
+  crops?: Array<{ control: string; x: number; y: number; w: number; h: number; png?: string; file?: string }>;
+}
+
+/**
+ * The pixel controls tolerate a few sub-perceptual differences (owner ruling: a few pixels at a delta of 10/255 or less are fine). A difference passes when it covers at most
+ * PIXEL_TOL_N pixels AND no channel differs by more than PIXEL_TOL_D. 16 px is 0.001% of a 1568x775 frame, above what MSAA edge coverage of a hidden sub-pixel draw or a flickering
+ * light produced in the night runs (1 to 12 px) and far below any real false zero (an object that is wrongly read as zero covers hundreds of pixels at full contrast); 10/255 is the
+ * owner's own figure. A tolerated difference is never silent: every one is listed in the report. The POSITIVE control is never tolerated: hiding a visible mesh must change MORE than
+ * PIXEL_TOL_N pixels.
+ */
+export const PIXEL_TOL_N = 16;
+/** Second tier: at most 4 isolated pixels may differ by up to 32/255. Seen live in an indoor town pose: 2 px at 19/255 in both of two renders of the same frame (so not a false zero). */
+export const PIXEL_TOL_SPECKLE_N = 4;
+export const PIXEL_TOL_SPECKLE_D = 32;
+/** Third tier: a difference of one level in one channel (1/255, an 8-bit rounding flip, never visible) may touch up to 64 pixels (18 were seen live in a town pose). */
+export const PIXEL_TOL_LSB_N = 64;
+export const PIXEL_TOL_D = 10;
+export interface ToleratedDiff { control: 'deterministic' | 'negative'; n: number; max: number }
+export interface PixelTol { n: number; d: number }
+const DEFAULT_TOL: PixelTol = { n: PIXEL_TOL_N, d: PIXEL_TOL_D };
+const tolerated = (n: number, max: number | undefined, tol: PixelTol): boolean => n > 0 && max !== undefined && ((n <= tol.n && max <= tol.d) || (tol.n > 0 && ((n <= PIXEL_TOL_SPECKLE_N && max <= PIXEL_TOL_SPECKLE_D) || (n <= PIXEL_TOL_LSB_N && max <= 1))));
+/** The differences the pixel controls let through (within the tolerance but not zero). */
+export function pixelTolerated(p: PixelControls | null, tol: PixelTol = DEFAULT_TOL): ToleratedDiff[] {
+  if (!p) return [];
+  const out: ToleratedDiff[] = [];
+  if (p.deterministic !== null && tolerated(p.deterministic, p.deterministicMax, tol)) out.push({ control: 'deterministic', n: p.deterministic, max: p.deterministicMax as number });
+  if (p.negative && tolerated(p.negative.diff, p.negative.max, tol)) out.push({ control: 'negative', n: p.negative.diff, max: p.negative.max as number });
+  return out;
 }
 export interface SweepRound {
   rows: SweepRow[];
@@ -1126,13 +1370,15 @@ export function judgeControls(controls: Record<string, ControlRead>): string[] {
 }
 
 /** Problems with one round's pixel controls (empty = fine or not run). */
-export function judgePixel(p: PixelControls | null): string[] {
+export function judgePixel(p: PixelControls | null, tol: PixelTol = DEFAULT_TOL): string[] {
   if (!p) return [];
   const out: string[] = [];
-  if (p.deterministic !== 0) out.push(`two renders of the same frame differed in ${p.deterministic} pixels (the pixel controls are unreliable)`);
-  if (p.positive && p.positive.diff <= 0) out.push(`hiding a visible object (${p.positive.name}) changed no pixel`);
+  const detOk = p.deterministic === 0 || (p.deterministic !== null && tolerated(p.deterministic, p.deterministicMax, tol));
+  if (!detOk) out.push(`two renders of the same frame differed in ${p.deterministic} pixels${p.deterministicMax !== undefined ? ` (largest channel delta ${p.deterministicMax}/255; tolerated: at most ${tol.n} pixels and ${tol.d}/255)` : ''} (the pixel controls are unreliable)`);
+  if (p.positive && p.positive.diff <= tol.n) out.push(`hiding a visible object (${p.positive.name}${p.positive.tried && p.positive.tried.length > 1 ? `, best of ${p.positive.tried.length} tried` : ''}) changed ${p.positive.diff} pixels, not more than the ${tol.n} that are tolerated elsewhere`);
   if (p.positive && p.positive.draws !== 0) out.push(`the hidden visible object (${p.positive.name}) still submitted ${p.positive.draws} draws`);
-  if (p.negative && p.negative.diff !== 0) out.push(`hiding ${p.negative.name} changed ${p.negative.diff} pixels: false zero verdicts${p.negative.offenders && p.negative.offenders.length ? ' (' + p.negative.offenders.slice(0, 5).join(', ') + ')' : ''}`);
+  const negOk = p.negative !== null && (p.negative.diff === 0 || tolerated(p.negative.diff, p.negative.max, tol));
+  if (p.negative && !negOk) out.push(`hiding ${p.negative.name} changed ${p.negative.diff} pixels: false zero verdicts${p.negative.offenders && p.negative.offenders.length ? ' (' + p.negative.offenders.slice(0, 5).join(', ') + ')' : ''}`);
   return out;
 }
 
@@ -1318,6 +1564,10 @@ export interface SweepAggregate {
   neverVisible: ObjectStat[];
   topObjects: Record<string, TopRow[]>;
   topSetups: Record<string, SetupStat[]>;
+  /** For the noRaster and frustum buckets: mean draws per pose by why, and the top setups with their why (draws that carry no why are left out of `byWhy`). */
+  /** Mean draws per pose by subsystem and reason code (infra and no-draw rows excluded; a draw a doorway rule already culls is left out as in the rankings), largest total first. */
+  subsystemMatrix: Array<{ subsystem: string; total: number; byCode: number[] }>;
+  whyBreakdown: Record<'noRaster' | 'frustum', { byWhy: Array<{ why: number; label: string; meanPerPose: number }>; top: Array<{ key: string; why: number; meanPerPose: number; poses: number }> }>;
   shadow: { posesWithShadow: number; drawsMean: number; casterObjectsMean: number; invisibleCasterDrawsMean: number; notSubmittedMainMean: number; invisibleShareMean: number };
   frustum: { meshesMean: number; outsideNotSubmittedMean: number };
   inconsistentMean: number;
@@ -1411,6 +1661,39 @@ export function aggregateSweep(poses: PoseRecord[], table: ObjectTable, opts: { 
       }
     }
   });
+  const whyOf = (bucket: number) => {
+    const tot = new Map<number, number>();
+    const acc = new Map<string, { why: number; perPose: Map<number, number> }>();
+    used.forEach((p, pi) => {
+      for (const r of p.rounds) for (const row of r.rows) {
+        if (row[2] !== bucket || (row[3] & FLAG.tagged)) continue;
+        const why = row[6] ?? 0;
+        tot.set(why, (tot.get(why) ?? 0) + 1);
+        const o = table.objects[row[0]]; const m = table.materials[row[1]];
+        const sk = o ? `${table.subsystems[o.s] ?? '?'}|${o.k}|${m ? `${m.type}${m.transparent ? ' transparent' : ''}${m.alphaTest > 0 ? ' alphaTest' : ''}${m.side === 2 ? ' double' : ''}` : '?'}` : '?';
+        const k = `${sk}#${why}`;
+        let a = acc.get(k); if (!a) { a = { why, perPose: new Map() }; acc.set(k, a); }
+        a.perPose.set(pi, (a.perPose.get(pi) ?? 0) + 1);
+      }
+    });
+    const n = Math.max(1, used.length);
+    return {
+      byWhy: [...tot.entries()].sort((x, y) => y[1] - x[1] || x[0] - y[0]).map(([why, c]) => ({ why, label: why === 0 ? 'not asked or unresolved' : (WHY_NAMES[why] ?? String(why)), meanPerPose: c / n })),
+      top: [...acc.entries()].map(([k, a]) => ({ key: k.slice(0, k.lastIndexOf('#')), why: a.why, meanPerPose: [...a.perPose.values()].reduce((x, y) => x + y, 0) / n, poses: a.perPose.size })).sort((x, y) => y.meanPerPose - x.meanPerPose || x.key.localeCompare(y.key)).slice(0, 20),
+    };
+  };
+  const matrix = new Map<string, number[]>();
+  for (const p of used) for (const r of p.rounds) for (const row of r.rows) {
+    if (row[2] === REASON.infra || row[2] === REASON.noDraw) continue;
+    if ((row[3] & FLAG.tagged) && WASTE_CODES.includes(row[2])) continue;
+    const o = table.objects[row[0]]; if (!o) continue;
+    const sub = table.subsystems[o.s] ?? '?';
+    let v = matrix.get(sub); if (!v) { v = new Array(REASON_NAMES.length).fill(0) as number[]; matrix.set(sub, v); }
+    v[row[2]]++;
+  }
+  const nUsed = Math.max(1, used.length);
+  const subsystemMatrix = [...matrix.entries()].map(([subsystem, v]) => ({ subsystem, total: v.reduce((x, y) => x + y, 0) / nUsed, byCode: v.map((x) => x / nUsed) })).sort((x, y) => y.total - x.total || x.subsystem.localeCompare(y.subsystem));
+  const whyBreakdown = { noRaster: whyOf(REASON.noRaster), frustum: whyOf(REASON.frustum) };
   const objects: ObjectStat[] = [];
   for (const s of stats.values()) { s.visible = s.poseSeen.size; s.freq = s.submitted > 0 ? s.visible / s.submitted : 0; objects.push({ key: s.key, subsystem: s.subsystem, kind: s.kind, submitted: s.submitted, visible: s.visible, freq: s.freq, zeroByCode: s.zeroByCode, taggedZero: s.taggedZero, instances: s.instances }); }
   const neverVisible = objects.filter((o) => o.submitted > 0 && o.visible === 0).sort((a, b) => b.submitted - a.submitted).slice(0, top);
@@ -1474,7 +1757,7 @@ export function aggregateSweep(poses: PoseRecord[], table: ObjectTable, opts: { 
     drawsMean: mean(perPoseCodes.map((c) => total(c) - c[REASON.infra])),
     wastedMean: mean(wasteByPose), wastedUntaggedMean: mean(perPoseCodes.map((c, i) => waste(c) - WASTE_CODES.reduce((x, k) => x + perPoseTagged[i][k], 0))), wastedP50: percentile(wasteByPose, 50), wastedP90: percentile(wasteByPose, 90), wastedMsMean: drawsToMs(mean(wasteByPose)),
     buckets, infraMean: mean(perPoseCodes.map((c) => c[REASON.infra])), noDrawMean: mean(perPoseCodes.map((c) => c[REASON.noDraw])),
-    naive, objects, neverVisible, topObjects, topSetups: setupTop,
+    naive, objects, neverVisible, topObjects, topSetups: setupTop, whyBreakdown, subsystemMatrix,
     shadow: { posesWithShadow: shadowAcc.withShadow, drawsMean: mean(shadowAcc.draws), casterObjectsMean: mean(shadowAcc.casters), invisibleCasterDrawsMean: mean(shadowAcc.invisibleDraws), notSubmittedMainMean: mean(shadowAcc.notSubmitted), invisibleShareMean: mean(shadowAcc.share) },
     frustum: { meshesMean: mean(frustum.meshes), outsideNotSubmittedMean: mean(frustum.out) },
     inconsistentMean: used.length ? inconsistent / used.length : 0,

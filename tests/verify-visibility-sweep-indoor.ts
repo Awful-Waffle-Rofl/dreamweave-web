@@ -11,6 +11,8 @@ import { createDepthModelRig, type DepthModelRig } from './_harness/depthModelGl
 import type { SweepRound } from '../tools/lib/visibility-sweep-lib.ts';
 import { REASON, REASON_SRC, SWEEP_PAGE_SRC, SUBSYSTEM_SRC, judgeCapture, judgeControls, judgePass, judgePixel, splitPasses, type SweepCapture } from '../tools/lib/visibility-sweep-lib.ts';
 
+/** The rig's readback is a handful of pixels: any change counts (the production tolerance is 16 px at 10/255, tested apart). */
+const TINY = { n: 0, d: 0 };
 interface Api { capture(seq?: number): Promise<SweepCapture>; candidates(spec: unknown): { tested: number; found: Array<Record<string, number>>; errors: string[] }; dispose(): void; state: Record<string, unknown> }
 type Install = (renderer: unknown, scene: unknown, next: () => Promise<void>, subsystemSrc: string, reasonSrc: string, options: unknown, deps: unknown) => Promise<Api>;
 const compile = (src: string): Install => new Function(`return (${src})`)() as Install;
@@ -62,7 +64,7 @@ function tent(opts: { second?: boolean; backdrop?: boolean; timer?: boolean; dis
 
 async function setup(t: Tent, opts: Record<string, unknown> = {}, src = SWEEP_PAGE_SRC, deps: Record<string, unknown> = {}): Promise<Api> {
   const next = () => t.rig.frame(() => t.host.drawWorld());
-  return compile(src)(t.rig.renderer, t.rig.scene, next, SUBSYSTEM_SRC, REASON_SRC, { shadowFrames: 2, pixel: false, ...opts }, { RenderTarget: THREE.WebGLRenderTarget, frameHost: t.host, indoorView: () => true, ...deps });
+  return compile(src)(t.rig.renderer, t.rig.scene, next, SUBSYSTEM_SRC, REASON_SRC, { shadowFrames: 2, pixel: false, tolN: 0, tolD: 0, ...opts }, { RenderTarget: THREE.WebGLRenderTarget, frameHost: t.host, indoorView: () => true, ...deps });
 }
 
 const seenIn = (cap: SweepCapture, pass: number): Map<string, number> => {
@@ -235,7 +237,20 @@ describe('indoor replay: the pixel controls run over the whole frame', () => {
     expect(px.negative!.count, 'tree, far and the wall are the zeros').toBeGreaterThanOrEqual(2);
     expect(px.negative!.diff).toBe(0);
     expect(px.positive!.diff).toBeGreaterThan(0);
-    expect(judgePixel(px)).toEqual([]);
+    expect(judgePixel(px, TINY)).toEqual([]);
+    api.dispose();
+  });
+  it('POSITIVE CANDIDATES: when the largest visible mesh changes nothing, the next one is tried and every try is recorded', async () => {
+    const t = tent();
+    fakeReadback(t.rig);
+    (t.rig.scene.children.find((c) => c.name === 'server_tree') as THREE.Mesh).scale.set(6, 6, 6);
+    const src = mut(SWEEP_PAGE_SRC, "      for (const c of cells) go(c, 'KC');\n", "");
+    const api = await setup(t, { pixel: true }, src);
+    const px = (await api.capture()).round.pixel!;
+    expect(px.positive!.tried![0].name).toBe('server_tree');
+    expect(px.positive!.tried![0].diff).toBe(0);
+    expect(px.positive!.tried!.length).toBeGreaterThan(1);
+    expect(px.positive!.diff, 'a later candidate changed the image').toBeGreaterThan(0);
     api.dispose();
   });
   it('MUTATION: a covered draw wrongly read visible is caught by the positive control (the image does not change when it is hidden)', async () => {
@@ -244,11 +259,12 @@ describe('indoor replay: the pixel controls run over the whole frame', () => {
     // the tree is the biggest visible draw in the mutant: hiding it changes nothing in the final image
     (t.rig.scene.children.find((c) => c.name === 'server_tree') as THREE.Mesh).scale.set(6, 6, 6);
     const src = mut(SWEEP_PAGE_SRC, "      for (const c of cells) go(c, 'KC');\n", "");
-    const api = await setup(t, { pixel: true }, src);
+    // one try: the strict form of the control (the default tries a few candidates and is proven in the lib tests)
+    const api = await setup(t, { pixel: true, posTries: 1 }, src);
     const px = (await api.capture()).round.pixel!;
     expect(px.positive!.name).toBe('server_tree');
     expect(px.positive!.diff).toBe(0);
-    expect(judgePixel(px).join(' ')).toContain('changed no pixel');
+    expect(judgePixel(px, TINY).join(' ')).toContain('changed 0 pixels');
     api.dispose();
   });
 });

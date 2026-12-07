@@ -3,7 +3,7 @@
  * asset, no script). Pure functions over SweepFile; tests/verify-visibility-sweep-lib.ts pins the shape.
  */
 import {
-  MS_PER_90_DRAWS, REASON, REASON_LABEL, REASON_NAMES, WASTE_CODES,
+  MS_PER_90_DRAWS, REASON, REASON_LABEL, REASON_NAMES, WASTE_CODES, WHY_NAMES,
   type GpuInfo, type PassRecord, type PoseRecord, type ReasonName, type SweepAggregate, type SweepRound, type UnjudgedPass,
 } from './visibility-sweep-lib.ts';
 
@@ -120,7 +120,7 @@ export const METHOD_NOTES = [
   'Stage N repeats the old census (each draw queried at its place in the frame, real depth state) as a comparison. It has NO depth pre-pass: an object drawn before its occluder reads as visible.',
   'The final image: a depth pre-pass writes every opaque depth-writing draw (colour off), then each draw is re-issued inside its own gl.ANY_SAMPLES_PASSED query with depthWrite off and depthFunc EQUAL (same program, same vertices, so the pre-pass depth is bit-identical). Stencil writers are replayed in order. Transparent, alpha-blended, alpha-to-coverage and alphaTest draws write no pre-pass depth and are queried against the opaque depth as-is, so an alphaTest cutout never hides what is behind it here: that can only UNDER-count zero draws.',
   'Reasons name the FIRST stage at which a draw reads zero: a outside the frustum and b under 1 px are CPU tests on the bounding sphere; c is a query with the depth test off (rasterises nothing: back-facing, degenerate, clipped, all discarded); d is a query against terrain only; e against terrain plus building shells (buildings pool, env cells, dungeon cells); f is the full final image. A terrain draw is not tested against terrain, a building draw not against buildings.',
-  'Pixel controls (a later render of the same frame): two renders must match; hiding the largest visible mesh must change the image; hiding the WHOLE zero set (terrain, horizon and portal-punch zero draws included; NOT the sky, water, particles, nametags or nav-lines, which are time-driven or full-screen backdrops, so their zero verdicts are not pixel-checked) must change nothing. The replay target is 8-bit so the readback works at any game preset.',
+  'Pixel controls (a later render of the same frame; time and Math.random stand still, and the pin beam and the animated subsystems are hidden for the window): two renders must match; hiding a visible opaque mesh must change the image by MORE than 16 pixels (the largest few candidates are tried, largest on screen first, a sky dome or other no-depth-write mesh is never a candidate, and every try is recorded; the positive control is never tolerated); hiding the WHOLE zero set (terrain, horizon and portal-punch zero draws included; NOT the sky, water, particles, nametags or nav-lines, which are time-driven or full-screen backdrops, so their zero verdicts are not pixel-checked) must change nothing. Two renders and the zero-set hide may differ within a bounded tolerance, and every tolerated difference is recorded: at most 16 px at 10/255, or at most 4 px at 32/255, or at most 64 px at 1/255 (one 8-bit level); anything beyond fails the pose. A failed control saves a crop PNG (frame, after, diff mask) and the objects whose state changed between the two renders. The replay target is 8-bit so the readback works at any game preset.',
   'Trust: a pose is trusted when every control and fidelity check held and at most 5% of its judged draws needed the LEQUAL precision rescue; a location is trusted when at least 95% of its poses are; a location aborts after 5 consecutive untrusted poses. Untrusted poses are left out of every number.',
   'Infrastructure draws (control meshes, portal punch, stencil writers, pure markers) and draws three issued no call for are counted apart and are never waste.',
   'The replay renders into a target with the game scene target\'s MSAA sample count in 8-bit colour (a thin draw that covers a sample but no pixel centre still counts), and the scene background is taken off for each stage (a Color background makes three clear depth and stencil inside render()). Queries are issued inside the game\'s own main render, then read on later frames only after QUERY_RESULT_AVAILABLE says true; a query that never answers stays unanswered and makes the pose untrusted, never zero.',
@@ -322,6 +322,17 @@ function locationHtml(l: LocationResult): string {
     h.push(rows.length ? table(['object (subsystem | names | kind | position)', 'draws', 'detail'], rows.map((r) => [r.key, r.poses, r.extra]), [1]) : '<p class="note">none</p>');
     const setups = a.topSetups[name] ?? [];
     if (setups.length) h.push(table(['setup (subsystem | kind | material)', 'mean draws/pose', 'poses'], setups.map((s) => [s.key, f2(s.meanPerPose), s.poses]), [1, 2]));
+  }
+  if (a.subsystemMatrix && a.subsystemMatrix.length) {
+    h.push('<h3>Mean draws per pose by subsystem and reason</h3>');
+    h.push(table(['subsystem', 'draws', ...REASON_NAMES], a.subsystemMatrix.map((m) => [m.subsystem, f1(m.total), ...m.byCode.map((v) => (v === 0 ? '' : f1(v)))]), REASON_NAMES.map((_, i) => i + 1).concat([1])));
+  }
+  for (const bucket of ['noRaster', 'frustum'] as const) {
+    const wb = a.whyBreakdown?.[bucket];
+    if (!wb || wb.byWhy.length === 0) continue;
+    h.push(`<h3>Why: ${esc(REASON_LABEL[bucket])}</h3>`);
+    h.push(table(['why', 'mean draws/pose'], wb.byWhy.map((w) => [w.label, f2(w.meanPerPose)]), [1]));
+    h.push(table(['top 20 setups (subsystem | kind | material)', 'why', 'mean draws/pose', 'poses'], wb.top.map((t) => [t.key, WHY_NAMES[t.why] ?? (t.why === 0 ? 'not asked' : String(t.why)), f2(t.meanPerPose), t.poses]), [2, 3]));
   }
   h.push('<h3>Objects never visible in any pose where they were submitted</h3>');
   h.push(a.neverVisible.length ? table(['object', 'subsystem', 'kind', 'poses submitted'], a.neverVisible.map((o) => [o.key, o.subsystem, o.kind, o.submitted]), [3]) : '<p class="note">none</p>');
