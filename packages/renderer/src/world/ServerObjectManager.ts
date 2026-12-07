@@ -65,6 +65,7 @@ import { DatReader } from '@ac/dat-parser/DatReader.js';
 import { readDidMapper } from '@ac/dat-parser/file-types/DidMapper.js';
 import { AnimationHookType, type AnimationHook, type EtherealHookData } from '@ac/dat-parser/file-types/AnimationHook.js';
 import type { DoorProbe } from '../dreamweave/world/doorwayDoors.js';
+import { RemoteSequenceTable } from './RemoteSequenceTable.js';
 import { MotionManager } from '../animation/MotionManager.js';
 import { MotionCommand, MotionStance, motionCommandFromWireIndex, isSubstateCommand, isActionCommand } from '../animation/MotionCommands.js';
 
@@ -329,6 +330,11 @@ export interface ServerObject {
   physics?: RemotePhysicsObject;
   /** The motion interpreter's interpreted state (world/RemoteMotion.ts) — full MotionCommand ids. */
   motionState?: InterpretedMotion;
+  /**
+   * MOVE.observer-strafe-turn - the object's own motion table state, kept between its movement messages
+   * (world/RemoteSequenceTable.ts): what its sequence's velocity / omega and substate come from.
+   */
+  seqTable?: RemoteSequenceTable;
   /** `CMotionInterp::my_run_rate` — set by a MoveTo's RunRate. */
   myRunRate?: number;
   /** The object's MoveToManager (controllers/MoveToManager.ts), made on its first MoveTo / TurnTo. */
@@ -3104,6 +3110,8 @@ export class ServerObjectManager {
       // stops missiles) until its DeleteObject; dyingObjects only gates targeting.
       const deadObj = this.objects.get(guid);
       if (deadObj?.motionState) Object.assign(deadObj.motionState, readyMotion(), { forward: MotionCommand.Dead, forwardSpeed });
+      // A fresh motion table state for the corpse (the next frame makes it at Dead): no modifier outlives the death.
+      if (deadObj) deadObj.seqTable = undefined;
       return;
     }
 
@@ -3194,6 +3202,9 @@ export class ServerObjectManager {
         const turn = turnCmd > 0 ? full(turnCmd) : 0;
         st.turn = turn === MotionCommand.TurnLeft ? MotionCommand.TurnRight : turn;
         st.turnSpeed = turn === MotionCommand.TurnLeft ? -turnSpeed : turnSpeed;
+        // move_to_interpreted_state @ 005289c0 -> apply_current_movement: the whole state through the object's
+        // own motion table, every message (MOVE.observer-strafe-turn).
+        if (obj && !forwardIsAction) this.applyRemoteSequence(obj, mm);
       }
       if (forwardIsAction) {
         // An ACTION-class forward command is a one-shot (setForwardMotion queues it).
@@ -3342,7 +3353,8 @@ export class ServerObjectManager {
       let seqStep: SequenceStepInfo | undefined;
       if (anim && obj.guid !== this.localPlayerGuid) {
         const mm = anim.motionManager;
-        const physics = sequencePhysicsFor(mm.activeMotionTable, mm.currentStyleId, this.appliedMotionState(obj));
+        const seq = this.syncRemoteSequence(obj, mm);
+        const physics = seq ? seq.physics() : sequencePhysicsFor(mm.activeMotionTable, mm.currentStyleId, this.appliedMotionState(obj));
         const motion = { frame: identityFrame(), velocity: physics.velocity, omega: physics.omega };
         // MOVE.chunked-motion-judder — how the sequence stepped, for the draw lag.
         const player = mm.animationPlayer as AnimationPlayer | undefined;
@@ -3712,11 +3724,41 @@ export class ServerObjectManager {
    */
   private appliedMotionState(obj: ServerObject): InterpretedMotion {
     const st = obj.motionState ?? readyMotion();
+    return appliedMotion(st, this.contactAllows(obj, st.forward));
+  }
+
+  /** `contact_allows_move @ 00528240` for `motion` on this object now. */
+  private contactAllows(obj: ServerObject, motion: number): boolean {
     const body = obj.physics;
     const isCreature = (obj.itemType & ItemType.Creature) !== 0;
     const gravity = ((body ? body.state : obj.physicsState) & PhysicsState.Gravity) !== 0;
     const onGround = !body || (body.contact && body.onWalkable);
-    return appliedMotion(st, contactAllowsMove(st.forward, isCreature, gravity, onGround));
+    return contactAllowsMove(motion, isCreature, gravity, onGround);
+  }
+
+  /**
+   * MOVE.observer-strafe-turn - the object's motion table state for its current table and style (world/
+   * RemoteSequenceTable.ts). A new one, for a first use or a changed table / style, starts at the style's default
+   * substate and takes the current interpreted state at once. Null with no motion table.
+   */
+  private syncRemoteSequence(obj: ServerObject, mm: MotionManager): RemoteSequenceTable | null {
+    const table = mm.activeMotionTable;
+    if (!table || !obj.motionState) return null;
+    const style = mm.currentStyleId || table.defaultStyle;
+    const cur = obj.seqTable;
+    if (cur && cur.table === table && cur.style === style) return cur;
+    const fresh = new RemoteSequenceTable(table, style);
+    obj.seqTable = fresh;
+    fresh.applyState(obj.motionState, this.contactAllows(obj, obj.motionState.forward));
+    return fresh;
+  }
+
+  /** `apply_interpreted_movement @ 00528600`: the whole interpreted state through the object's motion table. */
+  private applyRemoteSequence(obj: ServerObject, mm: MotionManager): void {
+    const had = obj.seqTable;
+    const seq = this.syncRemoteSequence(obj, mm);
+    // A table just made has taken the state already.
+    if (seq && seq === had && obj.motionState) seq.applyState(obj.motionState, this.contactAllows(obj, obj.motionState.forward));
   }
 
   /**
@@ -3737,6 +3779,7 @@ export class ServerObjectManager {
     const mm = this.animatedObjects.get(obj.guid)?.motionManager;
     if (!mm || mm.isDead) return;
     mm.removeLinkAnimations();
+    this.applyRemoteSequence(obj, mm);
     this.playMotionState(obj, mm);
   }
 
@@ -3767,6 +3810,13 @@ export class ServerObjectManager {
       mm.setForwardMotion(MotionManager.compositeKey(style, st.forward), st.forwardSpeed);
       return;
     }
+    // MOVE.observer-strafe-turn - the substate the object's own table holds (its history: A then C plays the
+    // turn cycle with the sidestep as a modifier, as on the mover's screen); the stateless resolve without one.
+    const seq = this.syncRemoteSequence(obj, mm);
+    if (seq) {
+      mm.setForwardMotion(MotionManager.compositeKey(style, seq.state.substate), seq.state.substateMod);
+      return;
+    }
     mm.setForwardMotion(MotionManager.compositeKey(style, r.substate), r.substateSpeed);
   }
 
@@ -3793,6 +3843,9 @@ export class ServerObjectManager {
         if (!st || !m) return 0xb; // NoMotionInterpreter
         const a = motion(cmd, speed, holdKey);
         applyInterpretedMotion(st, a.motion, a.speed);
+        // DoInterpretedMotion @ 00528360: this one command through the table, when contact allows it.
+        const seq = this.syncRemoteSequence(obj, m);
+        if (seq && this.contactAllows(obj, a.motion)) seq.state.doMotion(a.motion, a.speed);
         this.playMotionState(obj, m);
         return 0;
       },
@@ -3800,7 +3853,10 @@ export class ServerObjectManager {
         const st = obj.motionState;
         const m = mm();
         if (!st || !m) return 0xb;
-        removeInterpretedMotion(st, motion(cmd, speed, holdKey).motion);
+        const stopped = motion(cmd, speed, holdKey).motion;
+        removeInterpretedMotion(st, stopped);
+        // StopInterpretedMotion @ 00528470: this one command off the table.
+        this.syncRemoteSequence(obj, m)?.state.stopMotion(stopped);
         this.playMotionState(obj, m);
         return 0;
       },
@@ -3809,6 +3865,7 @@ export class ServerObjectManager {
         const m = mm();
         if (!st || !m) return;
         Object.assign(st, readyMotion());
+        this.applyRemoteSequence(obj, m);
         this.playMotionState(obj, m);
       },
       motionsPending: () => { const m = mm(); return !!m && (m.isPlayingAction || m.isChangingStyle); },
