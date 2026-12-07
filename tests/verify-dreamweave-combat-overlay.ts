@@ -75,7 +75,8 @@ function makeHost(): FakeHost {
   return h;
 }
 
-const VIEWPORT = { left: 0, top: 0, width: 1000, height: 800 };
+let VIEWPORT = { left: 0, top: 0, width: 1000, height: 800 };
+const VIEWPORT_DEFAULT = VIEWPORT;
 /** Straight ahead of the camera: projects to the viewport centre, (500, 400). */
 const AHEAD = (dist = 10): Vec3Like => ({ x: 0, y: 0, z: -dist });
 const BEHIND: Vec3Like = { x: 0, y: 0, z: 10 };
@@ -93,6 +94,7 @@ let overlay: CombatOverlay;
 const ON = { debuffIcons: true, combatText: true };
 
 beforeEach(() => {
+  VIEWPORT = VIEWPORT_DEFAULT;
   win.document.body.innerHTML = '';
   host = makeHost();
   host.pos.set(1, AHEAD());
@@ -128,12 +130,13 @@ describe('CombatOverlay', () => {
     expect(n.length).toBe(1);
     expect(n[0].textContent).toBe('42');
     const col = n[0].style.color.toLowerCase();
-    expect(col === '#ff4a3d' || col === 'rgb(255, 74, 61)').toBe(true);
-    expect(xf(n[0])).toMatchObject({ x: 500, y: 400, s: 1 });
+    expect(col === '#ff6b57' || col === 'rgb(255, 107, 87)').toBe(true);
+    expect(xf(n[0])).toMatchObject({ x: 500, y: 400, s: 1.8 }); // age 0 is the first frame of the stamp
     expect(root()!.style.position).toBe('fixed');
   });
 
   it('text and colour by kind', () => {
+    VIEWPORT = { ...VIEWPORT_DEFAULT, height: 1080 }; // 1080p: the spec sizes exactly
     const colourOf = (el: HTMLElement): string => {
       const c = el.style.color.toLowerCase();
       return c.startsWith('rgb') ? '#' + (c.match(/\d+/g) ?? []).map((v) => Number(v).toString(16).padStart(2, '0')).join('') : c;
@@ -144,13 +147,24 @@ describe('CombatOverlay', () => {
     overlay.spawn(1, ev(0, { kind: 'resist', small: true }), 0);
     overlay.frame(0, null, false);
     const by = new Map(numbers().map((e) => [e.textContent, e]));
-    expect(colourOf(by.get('+7')!)).toBe('#3ddc6a');
+    expect(colourOf(by.get('+7')!)).toBe('#63e08c');
     expect(colourOf(by.get('9')!)).toBe('#ffd23f');
-    expect(by.get('9')!.style.fontWeight).toBe('bold');
-    expect(colourOf(by.get('Evade')!)).toBe('#bdbdbd');
-    expect(by.get('Evade')!.style.fontSize).toBe('21px');
-    expect(by.get('Resist')!.style.fontSize).toBe('21px');
-    expect(by.get('+7')!.style.fontSize).toBe('27px');
+    expect(by.get('9')!.style.fontWeight).toBe('700');
+    expect(by.get('9')!.style.fontSize).toBe('59px');
+    expect(by.get('+7')!.style.fontSize).toBe('44px');
+    expect(by.get('+7')!.style.fontFamily).toContain('Space Grotesk');
+    expect(colourOf(by.get('Evade')!)).toBe('#eef0f2');
+    // misses are small here: 22 px x 21/27, Inter 800, uppercase, 0.22em tracking, ruled by data-dw-miss
+    expect(by.get('Evade')!.style.fontSize).toBe('17.11px');
+    expect(by.get('Resist')!.style.fontSize).toBe('17.11px');
+    for (const k of ['Evade', 'Resist']) {
+      const st = by.get(k)!.style;
+      expect([st.fontWeight, st.textTransform, st.letterSpacing]).toEqual(['800', 'uppercase', '0.22em']);
+      expect(st.fontFamily).toContain('Inter');
+      expect(by.get(k)!.hasAttribute('data-dw-miss')).toBe(true);
+    }
+    expect(by.get('+7')!.hasAttribute('data-dw-miss')).toBe(false);
+    expect(by.get('Evade')!.style.textShadow).toBe('0 2px 0 rgba(0,0,0,.85), 0 0 3px rgba(0,0,0,.8), -1px 0 rgba(0,0,0,.6), 1px 0 rgba(0,0,0,.6)');
   });
 
   it('newest on top', () => {
@@ -192,31 +206,49 @@ describe('CombatOverlay', () => {
     expect(texts.has('5')).toBe(true);
   });
 
-  it('numberMotion curve', () => {
-    const o = { risePx: 0, opacity: 0, scale: 0, alive: false };
-    numberMotion(0, false, o);
-    expect(o).toMatchObject({ risePx: 0, opacity: 1, scale: 1, alive: true });
-    numberMotion(450, false, o);
-    expect(o.opacity).toBe(1);
-    expect(o.risePx).toBeCloseTo(30, 9);
-    numberMotion(675, false, o);
-    expect(o.opacity).toBeCloseTo(0.5, 9);
-    numberMotion(899, false, o);
-    expect(o.alive).toBe(true);
-    expect(o.risePx).toBeCloseTo(60, 0);
-    expect(o.risePx).toBeLessThan(60);
-    numberMotion(900, false, o);
-    expect(o.alive).toBe(false);
-    numberMotion(0, true, o);
-    expect(o.scale).toBeGreaterThan(1.4);
-    expect(o.scale).toBeCloseTo(1.4 * 1.3, 9);
-    numberMotion(60, true, o);
-    expect(o.scale).toBeGreaterThan(1.4);
-    expect(o.scale).toBeLessThan(1.4 * 1.3);
-    numberMotion(120, true, o);
-    expect(o.scale).toBe(1.4);
-    numberMotion(500, true, o);
-    expect(o.scale).toBe(1.4);
+  it('numberMotion golden samples (normal)', () => {
+    const o = { risePx: 0, opacity: 0, scale: 0, dxPx: 0, alive: false };
+    const at = (age: number): typeof o => { numberMotion(age, false, o); return { ...o }; };
+    expect(at(0)).toEqual({ risePx: 0, opacity: 0, scale: 1.8, dxPx: 0, alive: true });
+    expect(at(30)).toMatchObject({ risePx: 0, scale: 1.4, alive: true });
+    expect(at(30).opacity).toBeCloseTo(0.5, 12);
+    expect(at(60)).toEqual({ risePx: 0, opacity: 1, scale: 1, dxPx: 0, alive: true });
+    expect(at(96).risePx).toBeCloseTo(130 * 36 / 1140, 12);
+    expect(at(600)).toMatchObject({ opacity: 1, scale: 1, alive: true });
+    expect(at(600).risePx).toBeCloseTo(130 * 540 / 1140, 12);
+    expect(at(864)).toMatchObject({ opacity: 1 });
+    expect(at(864).risePx).toBeCloseTo(130 * 804 / 1140, 12);
+    expect(at(1032).opacity).toBeCloseTo(0.5, 12);
+    expect(at(1199).alive).toBe(true);
+    expect(at(1199).risePx).toBeLessThan(130);
+    expect(at(1200)).toMatchObject({ risePx: 130, opacity: 0, scale: 1, alive: false });
+  });
+
+  it('numberMotion golden samples (crit)', () => {
+    const o = { risePx: 0, opacity: 0, scale: 0, dxPx: 0, alive: false };
+    const at = (age: number): typeof o => { numberMotion(age, true, o); return { ...o }; };
+    expect(at(0)).toEqual({ risePx: 0, opacity: 0, scale: 2.6, dxPx: 0, alive: true });
+    expect(at(30).scale).toBeCloseTo((2.6 + 0.95) / 2, 12);
+    expect(at(60)).toEqual({ risePx: 0, opacity: 1, scale: 0.95, dxPx: 0, alive: true });
+    expect(at(96)).toMatchObject({ scale: 1.05, dxPx: -3 });
+    expect(at(132)).toMatchObject({ scale: 1, dxPx: 3 });
+    expect(at(150).dxPx).toBeCloseTo(3 / 2, 12);
+    expect(at(168).dxPx).toBe(0);
+    expect(at(600)).toMatchObject({ opacity: 1, scale: 1, dxPx: 0 });
+    expect(at(600).risePx).toBeCloseTo(130 * 540 / 1140, 12);
+    expect(at(864).opacity).toBe(1);
+    expect(at(1200)).toMatchObject({ risePx: 130, opacity: 0, alive: false });
+  });
+
+  it('the rise is linear: equal deltas over equal intervals after 60 ms, none before', () => {
+    const o = { risePx: 0, opacity: 0, scale: 0, dxPx: 0, alive: false };
+    const rise = (age: number): number => { numberMotion(age, false, o); return o.risePx; };
+    expect(rise(0)).toBe(0);
+    expect(rise(60)).toBe(0);
+    const step = 57; // 60 + 20 * 57 = 1200
+    const first = rise(60 + step) - rise(60);
+    for (let k = 1; k < 20; k++) expect(rise(60 + (k + 1) * step) - rise(60 + k * step)).toBeCloseTo(first, 9);
+    expect(rise(1200)).toBeCloseTo(130, 9);
   });
 
   it('expiry returns elements to the pool', () => {
@@ -224,12 +256,12 @@ describe('CombatOverlay', () => {
     overlay.spawn(1, ev(2), 0);
     overlay.frame(0, null, false);
     const created = overlay.stats.elementsCreated;
-    overlay.frame(901, null, false);
+    overlay.frame(1201, null, false);
     expect(overlay.stats.liveNumbers).toBe(0);
     expect(numbers().every((e) => e.style.display === 'none')).toBe(true);
-    overlay.spawn(1, ev(3), 1000);
-    overlay.spawn(1, ev(4), 1000);
-    overlay.frame(1000, null, false);
+    overlay.spawn(1, ev(3), 1300);
+    overlay.spawn(1, ev(4), 1300);
+    overlay.frame(1300, null, false);
     expect(overlay.stats.elementsCreated).toBe(created);
     expect(numbers().length).toBe(2);
     expect(overlay.stats.liveNumbers).toBe(2);
@@ -245,12 +277,14 @@ describe('CombatOverlay', () => {
     expect(root()!.style.display).not.toBe('none');
     const n = numbers()[0];
     expect(n.style.display).not.toBe('none');
-    expect(Number(n.style.opacity)).toBeCloseTo(1 - 50 / 450, 1); // aged 500 ms while hidden part of the time
+    expect(Number(n.style.opacity)).toBe(1); // aged 500 ms while hidden part of the time: still inside the 864 ms hold
+    overlay.frame(1032, null, false);
+    expect(Number(n.style.opacity)).toBeCloseTo(0.5, 2);
     host.pos.set(1, BEHIND);
-    overlay.frame(600, null, false);
+    overlay.frame(1100, null, false);
     expect(n.style.display).toBe('none');
     expect(overlay.stats.liveNumbers).toBe(1);
-    overlay.frame(901, null, false);
+    overlay.frame(1201, null, false);
     expect(overlay.stats.liveNumbers).toBe(0);
   });
 
@@ -682,7 +716,7 @@ describe('CombatOverlay', () => {
     const small = new CombatOverlay(host, { zRenormaliseAt: 10 });
     small.setToggles(ON);
     for (let g = 500; g < 506; g++) small.spawn(g, ev(g), 0); // z 1..6
-    small.frame(1000, null, false); // all expire: the counter stays at 6
+    small.frame(1300, null, false); // all expire: the counter stays at 6
     for (let g = 600; g < 606; g++) small.spawn(g, ev(g), 2000); // the 5th crosses 10 and renumbers the 5 live to 1..5
     small.frame(2000, null, false);
     const z = numbers().filter((e) => Number(e.textContent) >= 600).sort((a, b) => Number(a.textContent) - Number(b.textContent))
@@ -709,15 +743,67 @@ describe('CombatOverlay', () => {
     expect(rowEls().length).toBe(1);
     expect(xf(n42).y).toBe(400); // rise 0 at age 0: no 24 px snap
     overlay.frame(450, store, false);
-    expect(xf(n42).y).toBe(400 - 30);
+    expect(xf(n42).y).toBe(400 - Math.round(0.75 * 130 * 390 / 1140));
     overlay.spawn(1, ev(43), 450); // spawned over the row: starts 24 px higher
     overlay.frame(450, store, false);
     const n43 = numbers().find((e) => e.textContent === '43')!;
     expect(xf(n43).y).toBe(400 - 24);
     // The row going away moves nobody either.
     overlay.frame(500, null, false);
-    expect(xf(n42).y).toBe(400 - Math.round(60 * 500 / 900));
-    expect(xf(n43).y).toBe(400 - 24 - Math.round(60 * 50 / 900));
+    expect(xf(n42).y).toBe(400 - Math.round(0.75 * 130 * 440 / 1140));
+    expect(xf(n43).y).toBe(400 - 24); // age 50 ms: still inside the stamp, no rise yet
+    overlay.frame(600, null, false);
+    expect(xf(n43).y).toBe(400 - 24 - Math.round(0.75 * 130 * 90 / 1140));
+  });
+
+  it('every pixel value scales with the cached viewport height: 1080 exact, 2160 double, 600 clamps to 0.75', () => {
+    const sizes = (h: number): { hit: string; crit: string; miss: string; riseY: number; shake: number; s: string } => {
+      overlay.dispose();
+      VIEWPORT = { ...VIEWPORT_DEFAULT, height: h };
+      overlay = new CombatOverlay(host);
+      overlay.setToggles(ON);
+      overlay.spawn(1, ev(1), 0);
+      overlay.spawn(1, ev(2, { crit: true }), 0);
+      overlay.spawn(1, ev(0, { kind: 'evade' }), 0);
+      overlay.frame(0, null, false);
+      const y0 = xf(numbers().find((e) => e.textContent === '1')!).y;
+      overlay.frame(1200 - 1, null, false); // near the end of the life: rise ~130 x s
+      const n = numbers().find((e) => e.textContent === '1')!;
+      const riseY = y0 - xf(n).y;
+      overlay.frame(132, null, false); // crit shake +3 px at 132 ms
+      const cx = xf(numbers().find((e) => e.textContent === '2')!).x;
+      overlay.frame(0, null, false);
+      const cx0 = xf(numbers().find((e) => e.textContent === '2')!).x;
+      const by = new Map(numbers().map((e) => [e.textContent, e]));
+      return { hit: by.get('1')!.style.fontSize, crit: by.get('2')!.style.fontSize, miss: by.get('Evade')!.style.fontSize, riseY, shake: cx - cx0,
+        s: root()!.style.getPropertyValue('--dw-ct-s') };
+    };
+    const a = sizes(1080);
+    expect([a.hit, a.crit, a.miss, a.s]).toEqual(['44px', '59px', '22px', '1']);
+    expect(a.riseY).toBeGreaterThan(129); expect(a.riseY).toBeLessThanOrEqual(130);
+    expect(a.shake).toBe(3);
+    const b = sizes(2160);
+    expect([b.hit, b.crit, b.miss, b.s]).toEqual(['88px', '118px', '44px', '2']);
+    expect(b.riseY).toBeGreaterThan(258); expect(b.riseY).toBeLessThanOrEqual(260);
+    expect(b.shake).toBe(6);
+    const c = sizes(600);
+    expect([c.hit, c.crit, c.miss, c.s]).toEqual(['33px', '44.25px', '16.5px', '0.75']);
+    expect(c.riseY).toBeGreaterThanOrEqual(96); expect(c.riseY).toBeLessThanOrEqual(98);
+    expect(c.shake).toBe(2); // 3 x 0.75 = 2.25, written rounded to whole px
+    const d = sizes(4000); // above the ceiling
+    expect(d.s).toBe('2');
+  });
+
+  it('a viewport height change rewrites the font size once, and a still one writes nothing', () => {
+    overlay.spawn(1, ev(5), 0);
+    overlay.frame(100, null, false);
+    const n = numbers()[0];
+    const w0 = overlay.stats.styleWrites;
+    overlay.frame(100, null, false);
+    expect(overlay.stats.styleWrites).toBe(w0);
+    VIEWPORT = { ...VIEWPORT_DEFAULT, height: 1080 };
+    overlay.frame(200, null, false);
+    expect(n.style.fontSize).toBe('44px');
   });
 
   it('a crit scales from its bottom edge', () => {
