@@ -19,6 +19,12 @@ import type { Frame } from '@ac/dat-parser/file-types/Frame.js';
  * transplantPartChildren + PhysicsScriptPlayer.transferParts) does not carry dormant records, so that build must
  * keep `elideNeverDrawn` false.
  *
+ * The same dormant-part records serve a second user that is NOT gated by `?elideparts=`: a transform-only static-script
+ * anchor (a batched cell stab, landblock static or scenery piece that plays its Setup's DefaultScript) has no mesh and
+ * no `part_N` nodes at all, so `recordAnchorParts` (SetupModelRenderer) records its off-origin parts' Resting placement
+ * and an emitter that names a part materializes the node it rides, exactly as on a server object. That is a
+ * correctness path (the emitter must sit on the part, not the object origin), so the perf switch does not touch it.
+ *
  * The records live in module WeakMaps, not on `userData`: three's `Object3D.clone` serializes userData through JSON,
  * which would turn a Map into `{}` (the examine portrait clones a live mesh). A clone simply has no dormant parts.
  */
