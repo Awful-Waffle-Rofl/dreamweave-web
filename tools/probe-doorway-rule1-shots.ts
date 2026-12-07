@@ -10,6 +10,8 @@
  *   5. region-N-context-3x.png: about 200x120 px around it at 3x, the same three panels (the A panel carries a thin yellow outline of the crop above).
  *   rule1-shots.json: region boxes (screen px, origin top-left as in the PNGs, and the bottom-up GL rows the probes use), nearest door by its projected box, the camera-to-door
  *   distance, the pixels with their A and B colours, and the max per-channel delta.
+ * The verdict against the accepted residual (tools/lib/rule1-residual.ts RULE1_PIXEL_BOUND: at most 32 differing pixels, max channel delta 12, every one in the bottom rows of a
+ * closed door) is written to rule1-shots.json as `rule1Bound` and printed; the probe exits 5 when it fails (3 when nothing differs, as before). The census allow-list excuse relies on it.
  * Regions are the diff pixels merged when closer than MERGE_PX (default 24). Env: SCENARIO (town-40fps), OUT, MERGE_PX. Open the page with `--param debug=1` on a production build.
  */
 import { mkdirSync, writeFileSync } from 'node:fs';
@@ -20,6 +22,7 @@ import { enterWorld, sessionArgs } from './lib/game-session.ts';
 import { pinnedSessionUrl } from './lib/doorway-cull-ab-session.ts';
 import { gotoScenarioTask, loadScenario } from './lib/perf-scenario.ts';
 import { RESTORE_RULES_JS, RULE1_SWITCH_JS } from './lib/doorway-cull-ab-scripts.ts';
+import { RULE1_PIXEL_BOUND, RULE1_TRIAGE_DOC, rule1PixelBound, type PixelBoundVerdict } from './lib/rule1-residual.ts';
 
 const SCENARIO = process.env.SCENARIO ?? 'town-40fps';
 const OUT = process.env.OUT ?? join(homedir(), 'perf-lab', 'probes', 'rule1-shots');
@@ -191,7 +194,8 @@ export function writeShots(out: string, A: Frame, B: Frame, doors: DoorBox[], ex
       pixels: r.pixels.map((p) => ({ x: p.x, yTopLeft: A.h - 1 - p.y, a: p.a, b: p.b, delta: p.d })),
     };
   });
-  const res = { scenario: SCENARIO, width: A.w, height: A.h, diffPixels: diff.length, maxDelta: diff.reduce((m, p) => Math.max(m, p.d), 0), mergePx: MERGE_PX, regions: info,
+  const rule1Bound = rule1PixelBound(diff.map((p) => ({ x: p.x, y: p.y, d: p.d })), doors.map((d) => ({ name: d.name, px: d.px })));
+  const res = { scenario: SCENARIO, width: A.w, height: A.h, diffPixels: diff.length, maxDelta: diff.reduce((m, p) => Math.max(m, p.d), 0), mergePx: MERGE_PX, rule1Bound, boundDoc: RULE1_TRIAGE_DOC, regions: info,
     files: ['1-A-full.png', '2-B-full.png', '3-diffmap.png'], notes: 'A = flood on, doorclose off; B = flood on, doorclose on. Crops are A | B | |A-B| x20 (nearest neighbour). The context panel A carries a yellow outline of the crop window.', ...extra };
   writeFileSync(join(out, 'rule1-shots.json'), JSON.stringify(res, null, 1));
   return res;
@@ -209,7 +213,10 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     const A: Frame = { w: r.w, h: r.h, px: new Uint8Array(Buffer.from(r.a, 'base64')) }, B: Frame = { w: r.w, h: r.h, px: new Uint8Array(Buffer.from(r.b, 'base64')) };
     const res = writeShots(OUT, A, B, r.doorBoxes, { cameraPos: r.camPos, doorBoxes: r.doorBoxes, glVersion: r.renderer, at: new Date().toISOString() });
     console.log(`[rule1-shots] ${SCENARIO}: ${res.diffPixels} diff pixels (max ${res.maxDelta}) in ${(res.regions as unknown[]).length} regions; wrote ${OUT}`);
+    const bound = res.rule1Bound as PixelBoundVerdict;
+    console.log(`[rule1-shots] ${SCENARIO}: pixel bound (${RULE1_PIXEL_BOUND.maxPixels} px, delta ${RULE1_PIXEL_BOUND.maxDelta}, door-bottom rows): ${bound.ok ? 'OK' : `FAILED: ${bound.problems.join('; ')}`}`);
     if (res.diffPixels === 0) code = 3;
+    else if (!bound.ok) code = 5;
   } finally { await browser.close(); }
   process.exit(code);
 }
