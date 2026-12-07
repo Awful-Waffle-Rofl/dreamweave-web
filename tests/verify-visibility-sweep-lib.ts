@@ -527,6 +527,28 @@ describe('follow-up R1 to R5 (re-review of 6cd19bf9)', () => {
     const few = await run(mut(SWEEP_PAGE_SRC, "posTries: 12,", "posTries: 3,"));
     expect(judgePixel(few, TINY).join(' '), 'with 3 tries it is not').toContain('hiding a visible object');
   });
+  it('the positive control reports its candidate pool (why it has the size it has) and a failing positive names it', async () => {
+    const rig = createDepthModelRig();
+    fakeReadback(rig);
+    rig.mesh('server_vis', { depth: 0.1 }, 3);
+    rig.mesh('server_glass', { depth: 0.2, px: 'tr' }, 4, new THREE.MeshBasicMaterial({ transparent: true }));
+    rig.mesh('server_hidden', { depth: 0.5 }, 1);
+    const api = await setup(rig, { pixel: true });
+    const px = (await api.capture()).round.pixel!;
+    api.dispose();
+    const pool = px.positive!.pool!;
+    expect(pool.cand, 'the opaque visible meshes are candidates').toBeGreaterThanOrEqual(1);
+    expect(pool.material, 'the blended one is left out for its material').toBe(1);
+    expect(pool.mixed).toBe(0);
+    expect(pool.vis).toBe(pool.cand + pool.material + pool.instanced + pool.mixed + pool.notVisual + pool.notHideable);
+    const weak = { ...px, positive: { ...px.positive!, diff: 0, max: 0, tried: [{ name: 'a', diff: 0, max: 0, rad: 5 }, { name: 'b', diff: 0, max: 0, rad: 4 }], pool: { vis: 9, cand: 2, notHideable: 0, mixed: 6, instanced: 0, material: 1, notVisual: 0 } } };
+    expect(judgePixel(weak, TINY).join(' ')).toContain('pool: 2 candidates of 9 objects with a visible draw, 6 left out for zero draws too');
+    const mutant = mut(SWEEP_PAGE_SRC, "{ tried: tried, pool: pool }", "{ tried: tried }");
+    const rig2 = createDepthModelRig(); fakeReadback(rig2); rig2.mesh('server_vis', { depth: 0.1 }, 3); rig2.mesh('server_hidden', { depth: 0.5 }, 1);
+    const api2 = await setup(rig2, { pixel: true }, mutant);
+    expect((await api2.capture()).round.pixel!.positive!.pool, 'mutant: no pool recorded').toBeUndefined();
+    api2.dispose();
+  });
   it('the pass rule is unchanged: a candidate must still change more than 16 px by more than 1/255, whichever is tried first', async () => {
     const weak = (diff: number, max: number): PixelControls => ({ deterministic: 0, deterministicMax: 0, positive: { name: 'x', diff, max, draws: 0 }, negative: { name: 'z', diff: 0, draws: 0, max: 0 }, notes: [] });
     expect(judgePixel(weak(16, 255)).join(' ')).toContain('hiding a visible object');

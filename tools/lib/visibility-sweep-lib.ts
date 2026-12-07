@@ -862,14 +862,20 @@ export const SWEEP_PAGE_SRC = String.raw`async function sweepInstall(renderer, w
     // pipeline (nothing hidden ever changes the image) fails every candidate.
     const posList = [];
     const zeros = [];
+    // why the pool is the size it is (reported with the positive control): objects with a visible draw, those that are candidates, and the visible ones left out because they are not hideable
+    // meshes, have zero draws too (mixed), are instanced or batched, or have a material that writes no colour or blends
+    const pool = { vis: 0, cand: 0, notHideable: 0, mixed: 0, instanced: 0, material: 0, notVisual: 0 };
     for (const [ob, sn] of objSeen) {
-      if (!hideable(ob)) continue;
+      if (sn.vis > 0) pool.vis++;
+      if (!hideable(ob)) { if (sn.vis > 0) pool.notHideable++; continue; }
       const sub = subs[objects[objIdOf(ob)].s];
+      if (sn.vis > 0) { if (NOT_VISUAL[sub]) pool.notVisual++; else if (ob.isInstancedMesh || ob.isBatchedMesh) pool.instanced++; else if (sn.zero > 0) pool.mixed++; }
       if (sn.vis > 0 && sn.zero === 0 && !NOT_VISUAL[sub] && !ob.isInstancedMesh && !ob.isBatchedMesh) {
         const m0 = Array.isArray(ob.material) ? ob.material[0] : ob.material;
-        if (m0 && (m0.transparent || m0.colorWrite === false || m0.depthWrite === false || m0.alphaTest > 0 || m0.alphaToCoverage)) continue;
+        if (m0 && (m0.transparent || m0.colorWrite === false || m0.depthWrite === false || m0.alphaTest > 0 || m0.alphaToCoverage)) { pool.material++; continue; }
         const c = cpuFor(ob);
         posList.push({ ob: ob, rad: c ? c.rad : 0 });
+        pool.cand++;
       } else if (sn.vis === 0 && sn.zero > 0 && sn.infra === 0 && !ZERO_SKIP[sub]) zeros.push(ob);
     }
     // animated subsystems are hidden for the whole pixel window, so a time-driven shader cannot fail the determinism control
@@ -932,7 +938,7 @@ export const SWEEP_PAGE_SRC = String.raw`async function sweepInstall(renderer, w
           if (!best || (good && !(best.diff > o.tolN && best.max > 1)) || (!good && rec.diff > best.diff && !(best.diff > o.tolN && best.max > 1))) best = rec;
           if (good) break;
         }
-        out.positive = Object.assign({}, best, { tried: tried });
+        out.positive = Object.assign({}, best, { tried: tried, pool: pool });
         if (best.diff <= o.tolN || best.max <= 1) { const bo = posList.find((e) => nameOf(e.ob) === best.name); const pp = bo ? projectPx(bo.ob) : null; if (bo && pp) { img([bo.ob], bufB); addCrop('positive', bufA, bufB, pp.x, pp.y); } }
       } else out.notes.push('no visible mesh to hide');
       if (zeros.length) {
@@ -1343,7 +1349,7 @@ export interface PixelControls {
   /** Where they were, and which drawn objects cover those pixels (only when it differed). */
   detail?: { max: number; at: number[][]; who?: string[][] };
   /** Hiding one visible mesh: the best of the candidates tried (largest on screen first); `tried` lists each one with the pixels it changed. */
-  positive: { name: string; diff: number; draws: number; max?: number; detail?: string; tried?: Array<{ name: string; diff: number; max: number; rad: number }> } | null;
+  positive: { name: string; diff: number; draws: number; max?: number; detail?: string; tried?: Array<{ name: string; diff: number; max: number; rad: number }>; pool?: { vis: number; cand: number; notHideable: number; mixed: number; instanced: number; material: number; notVisual: number } } | null;
   /** Hiding the WHOLE zero set: the diff must stay within the tolerance. count = objects hidden, offenders = names found by bisecting when it was not. */
   negative: {
     name: string; diff: number; draws: number; count?: number; offenders?: string[]; max?: number; at?: number[][]; who?: string[][] | null;
@@ -1508,7 +1514,7 @@ export function judgePixel(p: PixelControls | null, tol: PixelTol = DEFAULT_TOL)
   const out: string[] = [];
   const detOk = p.deterministic === 0 || (p.deterministic !== null && tolerated(p.deterministic, p.deterministicMax, tol));
   if (!detOk) out.push(`two renders of the same frame differed in ${p.deterministic} pixels${p.deterministicMax !== undefined ? ` (largest channel delta ${p.deterministicMax}/255; tolerated: at most ${tol.n} pixels and ${tol.d}/255)` : ''} (the pixel controls are unreliable)`);
-  if (p.positive && p.positive.diff <= tol.n) out.push(`hiding a visible object (${p.positive.name}${p.positive.tried && p.positive.tried.length > 1 ? `, best of ${p.positive.tried.length} tried` : ''}) changed ${p.positive.diff} pixels, not more than the ${tol.n} that are tolerated elsewhere`);
+  if (p.positive && p.positive.diff <= tol.n) out.push(`hiding a visible object (${p.positive.name}${p.positive.tried && p.positive.tried.length > 1 ? `, best of ${p.positive.tried.length} tried` : ''}${p.positive.pool ? `; pool: ${p.positive.pool.cand} candidates of ${p.positive.pool.vis} objects with a visible draw, ${p.positive.pool.mixed} left out for zero draws too, ${p.positive.pool.instanced} instanced, ${p.positive.pool.material} blended or colourless` : ''}) changed ${p.positive.diff} pixels, not more than the ${tol.n} that are tolerated elsewhere`);
   // a positive that changed only by one 8-bit level could be the same noise the determinism tolerance lets through: it must also change a pixel by more than 1/255
   if (p.positive && p.positive.diff > tol.n && p.positive.max !== undefined && p.positive.max <= 1) out.push(`hiding a visible object (${p.positive.name}) changed ${p.positive.diff} pixels but by at most 1/255: that is noise, not the object`);
   if (p.positive && p.positive.draws !== 0) out.push(`the hidden visible object (${p.positive.name}) still submitted ${p.positive.draws} draws`);
