@@ -136,6 +136,7 @@ function notModeled(serverObjects: CensusResult['serverObjects'], why: string | 
       ? ['server objects stand in their CreateObject pose: no animation, movement, spawning, or later appearance updates; object maintenance (cells leaving the world) is not run']
       : [`server objects (${why})`]),
     'the player figure and its wielded items',
+    'doorway occlusion rules 1 (closed doors) and 2 (hidden doorways): on by default in the page, not modeled here (the doorway flood is; see --no-doorway-flood)',
     'particles, static and scenery scripts, nametags and markers',
     'GC and allocation; game-code JS (animation, physics, network, UI/DOM, picking raycasts)',
     'GPU cost: shader, fill, overdraw, triangles',
@@ -341,7 +342,7 @@ async function run(args: Args, log: (...a: unknown[]) => void): Promise<number> 
     commit, dats: { portal: datIdentity(join(REPO, 'dat', 'client_portal.dat')), cell: datIdentity(join(REPO, 'dat', 'client_cell_1.dat')) },
     spot: { landblock: spotName(args.spot), x: pos.x, z: pos.z, feetY: Math.round(feetY * 1000) / 1000 },
     viewport: { width: 1568, height: 775 }, degMul: DEG_MUL, timeOfDay: TIME_OF_DAY, dayGroup: DAY_GROUP,
-    headingCount: live ? live.headings.length : args.headings, framesOverride: args.frames, poses: live ? 'recorded' : 'rig', serverObjects,
+    headingCount: live ? live.headings.length : args.headings, framesOverride: args.frames, poses: live ? 'recorded' : 'rig', doorwayFlood: censusDoorwayFlood ? 'on' : 'off', serverObjects,
     notModeled: notModeled(serverObjects, whyNoObjects, gaps), calibration: calibrationInfo(args.spot), rows,
   };
   mkdirSync(OUT_DIR, { recursive: true });

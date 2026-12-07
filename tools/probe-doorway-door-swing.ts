@@ -12,6 +12,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { enterWorld, sessionArgs, teleloc } from './lib/game-session.ts';
 import { probeOutFile } from './lib/doorway-cull-ab-session.ts';
+import { DOOR_SWING_RESTORE_SCRIPT, DOOR_SWING_SETUP_SCRIPT } from './lib/doorway-cull-ab-scripts.ts';
 
 const DOOR = 0x7a9b4003;
 const { browser, page } = await enterWorld({ gpu: true, attach: sessionArgs().attach, timeoutMs: 420000 });
@@ -31,7 +32,7 @@ const sampleScript = (ms: number): string => `new Promise((resolve) => {
 try {
   await teleloc(page, '0xA9B4001E 73.1 127.5 66', 20_000);
   await page.waitForTimeout(6000);
-  await page.evaluate('window.acDebug.setDoorwayFlood(true, false); window.acDebug.setDoorClose(true, false)');
+  await page.evaluate(DOOR_SWING_SETUP_SCRIPT);
   await page.waitForTimeout(2500);
   const before = await page.evaluate(sampleScript(500)) as Sample[];
   const probe = await page.evaluate(`window.acDebug.doorProbes().find((d) => d.guid === ${DOOR}) ?? null`);
@@ -72,7 +73,7 @@ try {
   writeFileSync(file, JSON.stringify({ before, phases }, null, 1));
   console.log('wrote', file);
 } finally {
-  await page.evaluate('window.acDebug.setDoorClose(null); window.acDebug.setDoorwayFlood(null)').catch(() => {});
+  await page.evaluate(DOOR_SWING_RESTORE_SCRIPT).catch(() => {});
   await browser.close();
 }
 process.exit(code);

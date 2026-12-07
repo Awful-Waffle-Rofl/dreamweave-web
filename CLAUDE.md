@@ -145,7 +145,7 @@ Read `NOTICE.md` for what this fork is and is not.
   removed, which takes a few seconds, so keep the outer `timeout -k` grace at 30 s. A new patch family adds a provider
   to `PROVIDERS` in that file. Its pure parts and exit codes have a selftest: `npx tsx tools/glsl-compile-check.selftest.ts`.
 - Perf checks follow the tiered standard in `docs/performance-budgets.md` ("Perf testing standard"): every
-  renderer/world/streaming/gfx PR runs `npx tsx tools/draw-census.ts --check` (Node, seconds, no live stack); a
+  renderer/world/streaming/gfx PR runs `npx tsx tools/draw-census.ts --check` (Node, seconds, no live stack; the doorway walk is ON by default there, as in the page, and `--check --no-doorway-flood` checks the explicit-off path against its own baseline `baseline-a9b4-floodoff.json`; run both when the doorway cull changes; the two occlusion rules are not modeled); a
   live run happens only when the cost is of a kind the census cannot see, using that section's one-line table, in
   its own worktree and account, in the background with a time budget; the full `measure-perf --ratchet` and
   `perf-soak` run once per batch, not per PR.

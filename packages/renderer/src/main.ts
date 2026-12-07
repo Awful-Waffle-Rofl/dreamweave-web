@@ -166,7 +166,7 @@ import { loadTierMeta } from './dreamweave/gfx/tierMeta.js';
 import { agentChatConsoleLine, automationChatHandled, connectScreenOrigin, guardBridgeListener, guardPairingChat, guardStartAgent, guardStartAutoPlay, pluginSurfacesAllowed } from './dreamweave/automationEntry.js';
 import { dreamweaveWorld, loadDirectoryFor } from './dreamweave/world.js';
 import { createArrivalRing } from './dreamweave/world/ArrivalRing.js';
-import { DoorwayRectCull, cullCastersOn, cullCastersToggle, doorCloseDryOn, doorCloseOn, doorwayCullOn, doorwayFloodDryOn, doorwayFloodOn, doorwayQueryDryOn, doorwayQueryOn, doorwayQueryProxyOn, doorwayQuerySuspendOn, runDoorwayRectCull } from './dreamweave/world/doorwayRectCull.js';
+import { DoorwayRectCull, setDoorwayCullConfig, cullCastersOn, cullCastersToggle, doorCloseDryOn, doorCloseOn, doorwayCullOn, doorwayFloodDryOn, doorwayFloodOn, doorwayQueryDryOn, doorwayQueryOn, doorwayQueryProxyOn, doorwayQuerySuspendOn, runDoorwayRectCull } from './dreamweave/world/doorwayRectCull.js';
 import { DoorwayQueries, applyQuerySuspension, wireQueryResets, type QueryGL } from './dreamweave/world/doorwayQuery.js';
 import type { DoorProbe } from './dreamweave/world/doorwayDoors.js';
 import { cullHiddenCasters, sunShadowsLive } from './dreamweave/gfx/shadows/live.js';
@@ -1546,6 +1546,8 @@ async function main() {
   runtimeConfig = await loadRuntimeConfig();
   // DreamWeave fork: the edition and its feature switches, read once (dreamweave/edition.ts).
   setEdition(runtimeConfig);
+  // DreamWeave fork: config.json `doorwayCull: false` is the deployment kill switch of the doorway cull, walk and occlusion rules (doorwayRectCull.ts).
+  setDoorwayCullConfig(runtimeConfig);
   if (isDreamWeave()) document.title = 'DreamWeave';
   // Enhanced Graphics: track retail materials for a shader-extension change, before the first one exists.
   if (isDreamWeave()) enableRetailExtensionTracking();

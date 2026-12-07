@@ -803,7 +803,7 @@ describe.skipIf(!HAS_DATS)('doorway flood: Holtburg 0xA9B4 (DATs)', () => {
   const rng = (seed: number): (() => number) => () => { seed = (seed + 0x6d2b79f5) | 0; let t = Math.imul(seed ^ (seed >>> 15), 1 | seed); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
 
   interface ProbeResult { poses: number; skipped: number; rays: number; nearest: number; crossBuilding: number; violations: string[]; violationsOff: string[] }
-  let probe: ProbeResult | null = null;
+  const probes = new Map<boolean, ProbeResult>();
 
   /**
    * F1 (#278 review): the ray-cast probe. For POSES_PER_GATE seeded camera poses on a ring around every open doorway of the census world
@@ -815,8 +815,14 @@ describe.skipIf(!HAS_DATS)('doorway flood: Holtburg 0xA9B4 (DATs)', () => {
    * from a probe that cannot find anything would prove nothing.
    */
   const POSES_PER_GATE = 40;
-  const runProbe = async (): Promise<ProbeResult> => {
-    if (probe) return probe;
+  /**
+   * `occlusionOn`: the door rule (rule 1) and the hidden-doorway rule (rule 2) are switched on as well, as the page runs by default. The census world holds no
+   * door objects and no GL query manager, so both rules are inert here: the variant pins that switching them on adds no tag to what the flood alone tags (a rule that
+   * leaked into the walk with nothing to act on would show here). Their effect on a real door or a real query is the live census oracle's.
+   */
+  const runProbe = async (occlusionOn = false): Promise<ProbeResult> => {
+    const cached = probes.get(occlusionOn);
+    if (cached) return cached;
     const { frameStep, terrainHeightAt } = await import('../tools/lib/draw-census/frame.js');
     const { punchWorldTriangles } = await import('../packages/renderer/src/dreamweave/world/doorwayRectCull.js');
     last?.release(); last = null;
@@ -839,6 +845,7 @@ describe.skipIf(!HAS_DATS)('doorway flood: Holtburg 0xA9B4 (DATs)', () => {
       const c = new DoorwayRectCull();
       c.flood.rules = rules; c.floodMode = 'dry';
       c.floodData = (id) => world.envCellRenderer.getCellCollisionData(id);
+      if (occlusionOn) { c.doorMode = 'on'; c.doorSource = (out) => { out.length = 0; }; c.queryMode = 'on'; }
       return c;
     };
     const on = make({}), off = make({ throughHalls: false, nearGuard: false });
@@ -906,7 +913,7 @@ describe.skipIf(!HAS_DATS)('doorway flood: Holtburg 0xA9B4 (DATs)', () => {
       }
     }
     on.release(); off.release();
-    probe = res;
+    probes.set(occlusionOn, res);
     return res;
   };
 
@@ -916,6 +923,15 @@ describe.skipIf(!HAS_DATS)('doorway flood: Holtburg 0xA9B4 (DATs)', () => {
     expect(r.poses).toBeGreaterThan(500);
     expect(r.nearest).toBeGreaterThan(2000);
     expect(r.violations.slice(0, 8)).toEqual([]);
+  }, 1_800_000);
+
+  it('F1 ray probe with the door rule and the hidden-doorway rule switched on: still no same-gate tagged hit, and the same tags as the flood alone', async () => {
+    const r = await runProbe(true), base = await runProbe(false);
+    expect(r.poses).toBeGreaterThan(500);
+    expect(r.nearest).toBeGreaterThan(2000);
+    expect(r.violations.slice(0, 8)).toEqual([]);
+    expect(r.violationsOff).toEqual(base.violationsOff);
+    expect(r.crossBuilding).toBe(base.crossBuilding);
   }, 1_800_000);
 
   it('F1 ray probe control: the same rays with the through-hall extension and the facade guard OFF do find same-gate tagged hits (the probe can see what the rules fix)', async () => {

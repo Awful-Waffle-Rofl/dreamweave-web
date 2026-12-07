@@ -15,6 +15,7 @@ import { dirname } from 'node:path';
 import { enterWorld, sessionArgs } from './lib/game-session.ts';
 import { pinnedSessionUrl, probeOutFile } from './lib/doorway-cull-ab-session.ts';
 import { gotoScenarioTask, loadScenario } from './lib/perf-scenario.ts';
+import { RESTORE_RULES_JS, RULE1_SWITCH_JS } from './lib/doorway-cull-ab-scripts.ts';
 
 const SCENARIOS = (process.env.SCENARIOS ?? 'town-40fps').split(',').map((x) => x.trim()).filter(Boolean);
 const LIMIT = Number(process.env.LIMIT ?? 40);
@@ -30,7 +31,7 @@ export function rule1DiffTask(limit: number, trace = 2): string {
   let seed = 0; const reseed = () => { seed = 0x9e3779b9; };
   const seeded = () => { seed = (seed + 0x6d2b79f5) | 0; let t = seed; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
   Object.defineProperty(perf, 'now', { value: () => t0, configurable: true, writable: true }); Date.now = () => d0; Math.random = seeded;
-  const setRule = (b) => { d.setDoorwayFlood(true, false); d.setDoorClose(b ? true : false, false); };
+  ${RULE1_SWITCH_JS}
   const PRE = 3;
   const render = () => { reseed(); sm.render(); };
   const grab = () => { for (let i = 0; i < PRE; i++) render(); render(); const px = new Uint8Array(w * h * 4); gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, px); return px; };
@@ -213,7 +214,7 @@ export function rule1DiffTask(limit: number, trace = 2): string {
   } finally {
     R.renderBufferDirect = rbd; limit = Infinity;
     if (Object.prototype.hasOwnProperty.call(perf, 'now')) delete perf.now; Date.now = realDate; Math.random = realRandom;
-    try { d.setDoorClose(null); d.setDoorwayFlood(null); } catch (e) { /* restoring */ }
+    try { ${RESTORE_RULES_JS} } catch (e) { /* restoring */ }
   }
 })()`;
 }

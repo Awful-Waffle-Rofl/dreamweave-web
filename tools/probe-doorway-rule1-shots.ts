@@ -19,6 +19,7 @@ import { PNG } from 'pngjs';
 import { enterWorld, sessionArgs } from './lib/game-session.ts';
 import { pinnedSessionUrl } from './lib/doorway-cull-ab-session.ts';
 import { gotoScenarioTask, loadScenario } from './lib/perf-scenario.ts';
+import { RESTORE_RULES_JS, RULE1_SWITCH_JS } from './lib/doorway-cull-ab-scripts.ts';
 
 const SCENARIO = process.env.SCENARIO ?? 'town-40fps';
 const OUT = process.env.OUT ?? join(homedir(), 'perf-lab', 'probes', 'rule1-shots');
@@ -34,7 +35,7 @@ export function shotsTask(): string {
   let seed = 0; const reseed = () => { seed = 0x9e3779b9; };
   const seeded = () => { seed = (seed + 0x6d2b79f5) | 0; let t = seed; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
   Object.defineProperty(perf, 'now', { value: () => t0, configurable: true, writable: true }); Date.now = () => d0; Math.random = seeded;
-  const setRule = (b) => { d.setDoorwayFlood(true, false); d.setDoorClose(b ? true : false, false); };
+  ${RULE1_SWITCH_JS}
   const render = () => { reseed(); sm.render(); };
   const grab = () => { for (let i = 0; i < 3; i++) render(); render(); const px = new Uint8Array(w * h * 4); gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, px); return px; };
   const b64 = (u8) => { let s = ''; for (let i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000)); return btoa(s); };
@@ -59,7 +60,7 @@ export function shotsTask(): string {
     return { w, h, camPos, doorBoxes, a: b64(A), b: b64(B), renderer: gl.getParameter(gl.VERSION) };
   } finally {
     if (Object.prototype.hasOwnProperty.call(perf, 'now')) delete perf.now; Date.now = realDate; Math.random = realRandom;
-    try { d.setDoorClose(null); d.setDoorwayFlood(null); } catch (e) { /* restoring */ }
+    try { ${RESTORE_RULES_JS} } catch (e) { /* restoring */ }
   }
 })()`;
 }

@@ -3,7 +3,7 @@
  "tool": "draw-census",
  "label": "baseline",
  "generatedAt": "",
- "commit": "6f216759fcdf64eb6ed7b7f7c31a85406f8a0778",
+ "commit": "c4e65dcf961e6e73214b9046df1c64977347de9e",
  "dats": {
   "portal": {
    "file": "client_portal.dat",
@@ -32,6 +32,7 @@
  "headingCount": 12,
  "framesOverride": null,
  "poses": "rig",
+ "doorwayFlood": "off",
  "serverObjects": {
   "modeled": true,
   "fixture": "tests/fixtures/draw-census/a9b4-objects.json.gz",
@@ -44,6 +45,7 @@
   "high@ldd15: star veil not drawn (sky state ready, gate dome-hidden)",
   "server objects stand in their CreateObject pose: no animation, movement, spawning, or later appearance updates; object maintenance (cells leaving the world) is not run",
   "the player figure and its wielded items",
+  "doorway occlusion rules 1 (closed doors) and 2 (hidden doorways): on by default in the page, not modeled here (the doorway flood is; see --no-doorway-flood)",
   "particles, static and scenery scripts, nametags and markers",
   "GC and allocation; game-code JS (animation, physics, network, UI/DOM, picking raycasts)",
   "GPU cost: shader, fill, overdraw, triangles",
@@ -58,10 +60,10 @@
   "file": "tests/fixtures/draw-census/calibration-a9b4.json",
   "recordedAtCommit": "d637a2971ce92c88f038ad5fc4ee89d98700950b",
   "since": "2026-12-03T23:19:16.184Z",
-  "ageCommits": 46,
+  "ageCommits": 74,
   "preset": "classic",
   "ldd": 8,
-  "warn": null
+  "warn": "calibration is 74 renderer/census commits old (over 50): recalibrate (tools/draw-census-live.ts, then --calibrate)"
  },
  "rows": [
   {

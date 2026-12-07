@@ -22,6 +22,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { enterWorld, sessionArgs } from './lib/game-session.ts';
 import { pinnedSessionUrl, probeOutFile } from './lib/doorway-cull-ab-session.ts';
+import { RESTORE_RULES_JS, RULE2_SWITCH_JS } from './lib/doorway-cull-ab-scripts.ts';
 import { gotoScenarioTask, loadScenario, yawForCompass } from './lib/perf-scenario.ts';
 
 const SCENARIOS = (process.env.SCENARIOS ?? 'town-40fps').split(',').map((x) => x.trim()).filter(Boolean);
@@ -74,7 +75,7 @@ export function movingTask(c: MovingConfig): string {
   // The doorway rectangles are where an interior is drawn: a missing interior is a diff inside them. Whole-frame diffs carry scene noise (sky, water, particles) that swamps a doorway 70 m away.
   const diffMasked = (p, q, rects) => { let n = 0, m = 0; for (const r of rects) for (let y = r[1]; y <= r[3]; y++) for (let x = r[0]; x <= r[2]; x++) { const i = (y * sw + x) * 3; const dd = Math.max(Math.abs(p[i] - q[i]), Math.abs(p[i + 1] - q[i + 1]), Math.abs(p[i + 2] - q[i + 2])); if (dd > THRESH) n++; if (dd > m) m = dd; } return { n, m }; };
   const diff = (p, q) => { let n = 0, m = 0; for (let i = 0; i < p.length; i += 3) { const dd = Math.max(Math.abs(p[i] - q[i]), Math.abs(p[i + 1] - q[i + 1]), Math.abs(p[i + 2] - q[i + 2])); if (dd > THRESH) n++; if (dd > m) m = dd; } return { n, m }; };
-  const rule = (on) => { d.setDoorwayFlood(true, false); d.setDoorwayQuery(on ? true : false, false); };
+  ${RULE2_SWITCH_JS}
   // Positive control: a pass that skips every cell-geometry draw (the interiors the rule would wrongly hide) must be seen by the same masked comparison.
   const R = sm.renderer; const origRbd = R.renderBufferDirect; let skipCells = false;
   R.renderBufferDirect = function (camera, scene, geometry, material, object, group) { if (skipCells && object.userData && object.userData.cellGeometry === true) return; return origRbd.call(this, camera, scene, geometry, material, object, group); };
@@ -119,7 +120,7 @@ export function movingTask(c: MovingConfig): string {
       out.speeds.push({ positiveControl: ctl ? { framesDetected: ctlDetected, maxMaskedDiff: ctlMax } : null, speed, framesA1: a1.map.frames.length, framesB: b.map.frames.length, framesA2: a2.map.frames.length, steps: a1.frames, compared: comparedFrames, unmatchedBFrames: unmatched, maxNoiseSamples: maxNoise, limit, missingInteriorFrames: missing, worstDiffSamples: worst, framesRuleHidAnything: hidFrames, maxQueryHiddenGates: maxHid, queryStats: qstats.queries, rows: rows.sort((p, q) => q.diffSamples - p.diffSamples).slice(0, 40) });
     }
   } finally {
-    sm.render = origRender; R.renderBufferDirect = origRbd; if (Object.prototype.hasOwnProperty.call(perf, 'now')) delete perf.now; Date.now = realDate; Math.random = realRandom; try { d.setDoorwayQuery(null); d.setDoorwayFlood(null); d.freezeTimeOfDay(null); } catch (e) { /* restoring */ }
+    sm.render = origRender; R.renderBufferDirect = origRbd; if (Object.prototype.hasOwnProperty.call(perf, 'now')) delete perf.now; Date.now = realDate; Math.random = realRandom; try { ${RESTORE_RULES_JS} d.freezeTimeOfDay(null); } catch (e) { /* restoring */ }
   }
   return out;
 })()`;
@@ -185,7 +186,7 @@ export function emergeTask(c: EmergeConfig): string {
     return r;
   };
   const diffMasked = (p, q, rect) => { let n = 0, m = 0; if (!rect) return { n, m }; for (let y = rect[1]; y <= rect[3]; y++) for (let x = rect[0]; x <= rect[2]; x++) { const i = (y * sw + x) * 3; const dd = Math.max(Math.abs(p[i] - q[i]), Math.abs(p[i + 1] - q[i + 1]), Math.abs(p[i + 2] - q[i + 2])); if (dd > THRESH) n++; if (dd > m) m = dd; } return { n, m }; };
-  const rule = (on) => { d.setDoorwayFlood(true, false); d.setDoorwayQuery(on ? true : false, false); };
+  ${RULE2_SWITCH_JS}
   const out = { w, h };
   try {
     d.freezeTimeOfDay(window.__movingTime ?? 0.5);
@@ -267,7 +268,7 @@ export function emergeTask(c: EmergeConfig): string {
     pose = null; run = null; skipCells = false;
     cam.updateMatrixWorld = origUMW; sm.render = origRender; R.renderBufferDirect = origRbd;
     if (Object.prototype.hasOwnProperty.call(perf, 'now')) delete perf.now; Date.now = realDate; Math.random = realRandom;
-    try { d.setDoorwayQuery(null); d.setDoorwayFlood(null); d.freezeTimeOfDay(null); } catch (e) { /* restoring */ }
+    try { ${RESTORE_RULES_JS} d.freezeTimeOfDay(null); } catch (e) { /* restoring */ }
   }
   return out;
 })()`;

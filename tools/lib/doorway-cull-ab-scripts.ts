@@ -31,6 +31,14 @@ export function hookCheckScript(mode: boolean | AbMode): string {
 }
 
 /**
+ * The doorway walk and both occlusion rules are ON by default, and a toggle that is not one of them (the union cull itself, the caster list) would be measured with them live on both sides:
+ * its A/B would price their interplay, not itself. This holds the flood (when `flood`) and both rules explicitly off through the acDebug overrides (a page without a hook has none to hold).
+ */
+export function holdOcclusionOffScript(flood: boolean): string {
+  return `${flood ? "if (typeof window.acDebug.setDoorwayFlood === 'function') window.acDebug.setDoorwayFlood(false); " : ''}if (typeof window.acDebug.setDoorClose === 'function') window.acDebug.setDoorClose(false, false); if (typeof window.acDebug.setDoorwayQuery === 'function') window.acDebug.setDoorwayQuery(false, false);`;
+}
+
+/**
  * Installs `window.__abSet(b)`, the switch pixelAB flips between its A (false) and B (true) renders. AB=casters: the cull stays on, the toggle is
  * `acDebug.setCullCasters`, and every switch is logged (`window.__abLog`) with the counts it answered (culled, casters hidden) and the state it was answered in. Otherwise the toggle is the cull itself.
  */
@@ -98,6 +106,8 @@ export function abSetScript(mode: boolean | AbMode, proxy = false): string {
   return m === 'casters'
     ? `(() => {
         window.acDebug.setDoorwayRectCull(true); window.__abLog = [];
+        // The flood and both occlusion rules are on by default: held off on both sides, so the A/B is the caster list alone.
+        ${holdOcclusionOffScript(true)}
         // What the page holds when a switch is answered: the preset in force and whether it carries shadows (a frame-time shed lowers both), the shadow pass gate.
         const state = () => {
           const ac = window.__ac, out = { active: null, shadowsEffect: null, gate: null, strength: null };
@@ -111,7 +121,7 @@ export function abSetScript(mode: boolean | AbMode, proxy = false): string {
           return r;
         };
       })()`
-    : `window.__abSet = (b) => window.acDebug.setDoorwayRectCull(b)`;
+    : `(() => { ${holdOcclusionOffScript(true)} window.__abSet = (b) => window.acDebug.setDoorwayRectCull(b); })()`;
 }
 
 /** Sets the preset (unless the scenario pinned its own) and the water mirror to full rate. */
@@ -138,3 +148,16 @@ export const ACTIVE_PRESET_SCRIPT = 'window.__ac.gfx.get().active';
 export const REMOVE_NULL_DRAWS_SCRIPT = `(() => { for (const o of window.__nullDraws ?? []) o.removeFromParent(); window.__nullDraws = []; window.__inplaceUndo?.(); })()`;
 /** Puts the page back after the run: the cull and the caster toggle on, the clock free. */
 export const RESTORE_PAGE_SCRIPT = `(() => { try { window.acDebug.setDoorwayRectCull(true); if (typeof window.acDebug.setCullCasters === 'function') window.acDebug.setCullCasters(true); if (typeof window.acDebug.setDoorwayFlood === 'function') window.acDebug.setDoorwayFlood(null); if (typeof window.acDebug.setDoorClose === 'function') window.acDebug.setDoorClose(null); if (typeof window.acDebug.setDoorwayQuery === 'function') window.acDebug.setDoorwayQuery(null); window.acDebug.freezeTimeOfDay(null); } catch {} })()`;
+
+/**
+ * In-page fragments (`d` is window.acDebug) for the single-rule probes (probe-doorway-rule1-diff / -rule1-shots / -moving-ab): the flood and both occlusion rules are ON by default,
+ * so an A/B of one rule holds the OTHER rule explicitly off on both sides (a rule left on would sit in both renders and in the diff). Rule 1 needs the flood and rule 2 does not;
+ * both are probed with the flood live, as the page runs.
+ */
+export const RULE1_SWITCH_JS = 'const setRule = (b) => { d.setDoorwayFlood(true, false); d.setDoorwayQuery(false, false); d.setDoorClose(b ? true : false, false); };';
+export const RULE2_SWITCH_JS = 'const rule = (on) => { d.setDoorwayFlood(true, false); d.setDoorClose(false, false); d.setDoorwayQuery(on ? true : false, false); };';
+/** Gives every override back to the page (null follows the page switch), whichever rule the probe was driving. */
+export const RESTORE_RULES_JS = 'd.setDoorClose(null); d.setDoorwayQuery(null); d.setDoorwayFlood(null);';
+/** The door-swing probe's setup: the flood and rule 1 live, rule 2 held off (the probe watches rule 1's door alone). */
+export const DOOR_SWING_SETUP_SCRIPT = 'window.acDebug.setDoorwayFlood(true, false); window.acDebug.setDoorwayQuery(false, false); window.acDebug.setDoorClose(true, false)';
+export const DOOR_SWING_RESTORE_SCRIPT = 'window.acDebug.setDoorClose(null); window.acDebug.setDoorwayQuery(null); window.acDebug.setDoorwayFlood(null)';

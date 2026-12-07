@@ -3,7 +3,7 @@
  "tool": "draw-census",
  "label": "baseline",
  "generatedAt": "",
- "commit": "0ea1fff2eb4eb253be4ce8b551c5f9af94299fe3",
+ "commit": "c4e65dcf961e6e73214b9046df1c64977347de9e",
  "dats": {
   "portal": {
    "file": "client_portal.dat",
@@ -32,6 +32,7 @@
  "headingCount": 12,
  "framesOverride": null,
  "poses": "rig",
+ "doorwayFlood": "on",
  "serverObjects": {
   "modeled": true,
   "fixture": "tests/fixtures/draw-census/a9b4-objects.json.gz",
@@ -44,6 +45,7 @@
   "high@ldd15: star veil not drawn (sky state ready, gate dome-hidden)",
   "server objects stand in their CreateObject pose: no animation, movement, spawning, or later appearance updates; object maintenance (cells leaving the world) is not run",
   "the player figure and its wielded items",
+  "doorway occlusion rules 1 (closed doors) and 2 (hidden doorways): on by default in the page, not modeled here (the doorway flood is; see --no-doorway-flood)",
   "particles, static and scenery scripts, nametags and markers",
   "GC and allocation; game-code JS (animation, physics, network, UI/DOM, picking raycasts)",
   "GPU cost: shader, fill, overdraw, triangles",
@@ -58,10 +60,10 @@
   "file": "tests/fixtures/draw-census/calibration-a9b4.json",
   "recordedAtCommit": "d637a2971ce92c88f038ad5fc4ee89d98700950b",
   "since": "2026-12-03T23:19:16.184Z",
-  "ageCommits": 71,
+  "ageCommits": 74,
   "preset": "classic",
   "ldd": 8,
-  "warn": "calibration is 71 renderer/census commits old (over 50): recalibrate (tools/draw-census-live.ts, then --calibrate)"
+  "warn": "calibration is 74 renderer/census commits old (over 50): recalibrate (tools/draw-census-live.ts, then --calibrate)"
  },
  "rows": [
   {
@@ -327,14 +329,14 @@
      "heading": 6,
      "yaw": 3.141593,
      "sector": 6,
-     "draws": 625,
+     "draws": 626,
      "buckets": {
       "?": 1,
       "bldginst_#": 19,
       "bldginst_#_lod1": 2,
       "bldginst_#_lod2": 41,
       "blendmerge": 120,
-      "envcell_#": 62,
+      "envcell_#": 63,
       "envfurninst_#": 63,
       "envfurninst_#_lod1": 11,
       "envfurninst_#_lod2": 6,
@@ -356,17 +358,17 @@
       "terrainpool": 17
      },
      "blend": {
-      "opaque": 451,
+      "opaque": 452,
       "transparent": 174
      },
      "passes": [
       {
        "key": "render:Scene>screen",
-       "draws": 625
+       "draws": 626
       }
      ],
-     "distinctMaterials": 457,
-     "distinctGeometries": 548,
+     "distinctMaterials": 458,
+     "distinctGeometries": 549,
      "matrixWalk": {
       "visits": 4115,
       "recomposes": 3342
@@ -607,14 +609,14 @@
     }
    ],
    "totals": {
-    "meanDraws": 404.3,
+    "meanDraws": 404.4,
     "maxDraws": 713,
     "minDraws": 238,
     "meanPasses": 1
    },
    "estimate": {
     "frameMs": 3.4,
-    "fps": 291,
+    "fps": 290.9,
     "calibration": "uncalibrated"
    }
   },
@@ -904,13 +906,13 @@
      "heading": 6,
      "yaw": 3.141593,
      "sector": 6,
-     "draws": 653,
+     "draws": 654,
      "buckets": {
       "?": 2,
       "bldginst_#": 21,
       "bldginst_#_lod2": 41,
       "blendmerge": 132,
-      "envcell_#": 62,
+      "envcell_#": 63,
       "envfurninst_#": 73,
       "envfurninst_#_lod1": 6,
       "envfurninst_#_lod2": 8,
@@ -929,21 +931,21 @@
       "terrainpool": 17
      },
      "blend": {
-      "opaque": 464,
+      "opaque": 465,
       "transparent": 189
      },
      "passes": [
       {
        "key": "render:Scene>rt1568x775",
-       "draws": 652
+       "draws": 653
       },
       {
        "key": "render:Mesh>screen",
        "draws": 1
       }
      ],
-     "distinctMaterials": 466,
-     "distinctGeometries": 567,
+     "distinctMaterials": 467,
+     "distinctGeometries": 568,
      "matrixWalk": {
       "visits": 3547,
       "recomposes": 2784
@@ -1191,7 +1193,7 @@
     }
    ],
    "totals": {
-    "meanDraws": 431.2,
+    "meanDraws": 431.3,
     "maxDraws": 743,
     "minDraws": 259,
     "meanPasses": 2
@@ -1670,7 +1672,7 @@
      "heading": 6,
      "yaw": 3.141593,
      "sector": 6,
-     "draws": 722,
+     "draws": 723,
      "buckets": {
       "?": 19,
       "bldginst_#": 21,
@@ -1678,7 +1680,7 @@
       "bldginst_#_lod2": 14,
       "blendmerge": 149,
       "dw-horizon-sector": 11,
-      "envcell_#": 62,
+      "envcell_#": 63,
       "envfurninst_#": 74,
       "envfurninst_#_lod1": 8,
       "envfurninst_#_lod2": 11,
@@ -1698,13 +1700,13 @@
      },
      "blend": {
       "additive": 1,
-      "opaque": 511,
+      "opaque": 512,
       "transparent": 210
      },
      "passes": [
       {
        "key": "render:Scene>rt1568x775",
-       "draws": 704
+       "draws": 705
       },
       {
        "key": "render:Mesh>rt784x387",
@@ -1739,8 +1741,8 @@
        "draws": 1
       }
      ],
-     "distinctMaterials": 504,
-     "distinctGeometries": 617,
+     "distinctMaterials": 505,
+     "distinctGeometries": 618,
      "matrixWalk": {
       "visits": 3512,
       "recomposes": 2730
@@ -2129,7 +2131,7 @@
     }
    ],
    "totals": {
-    "meanDraws": 482.3,
+    "meanDraws": 482.4,
     "maxDraws": 810,
     "minDraws": 308,
     "meanPasses": 9
@@ -2646,14 +2648,14 @@
      "heading": 6,
      "yaw": 3.141593,
      "sector": 6,
-     "draws": 1084,
+     "draws": 1085,
      "buckets": {
       "?": 19,
       "bldginst_#": 95,
       "bldginst_#_lod1": 10,
       "blendmerge": 174,
       "dw-horizon-sector": 18,
-      "envcell_#": 62,
+      "envcell_#": 63,
       "envfurninst_#": 124.25,
       "envfurninst_#_lod1": 15.25,
       "envfurninst_#_lod2": 31.25,
@@ -2674,7 +2676,7 @@
      "blend": {
       "additive": 1,
       "alphatest": 37.8,
-      "opaque": 808.3,
+      "opaque": 809.3,
       "transparent": 237
      },
      "passes": [
@@ -2684,7 +2686,7 @@
       },
       {
        "key": "render:Scene>rt1568x775",
-       "draws": 770
+       "draws": 771
       },
       {
        "key": "render:Mesh>rt784x387",
@@ -2719,8 +2721,8 @@
        "draws": 1
       }
      ],
-     "distinctMaterials": 548.8,
-     "distinctGeometries": 749.3,
+     "distinctMaterials": 549.8,
+     "distinctGeometries": 750.3,
      "matrixWalk": {
       "visits": 3456,
       "recomposes": 2661
@@ -3409,14 +3411,14 @@
      "heading": 6,
      "yaw": 3.141593,
      "sector": 6,
-     "draws": 637,
+     "draws": 638,
      "buckets": {
       "?": 1,
       "bldginst_#": 19,
       "bldginst_#_lod1": 2,
       "bldginst_#_lod2": 41,
       "blendmerge": 132,
-      "envcell_#": 62,
+      "envcell_#": 63,
       "envfurninst_#": 63,
       "envfurninst_#_lod1": 11,
       "envfurninst_#_lod2": 6,
@@ -3438,17 +3440,17 @@
       "terrainpool": 17
      },
      "blend": {
-      "opaque": 451,
+      "opaque": 452,
       "transparent": 186
      },
      "passes": [
       {
        "key": "render:Scene>screen",
-       "draws": 637
+       "draws": 638
       }
      ],
-     "distinctMaterials": 460,
-     "distinctGeometries": 560,
+     "distinctMaterials": 461,
+     "distinctGeometries": 561,
      "matrixWalk": {
       "visits": 4127,
       "recomposes": 3342
@@ -3689,14 +3691,14 @@
     }
    ],
    "totals": {
-    "meanDraws": 416.3,
+    "meanDraws": 416.4,
     "maxDraws": 725,
     "minDraws": 250,
     "meanPasses": 1
    },
    "estimate": {
     "frameMs": 3.5,
-    "fps": 282.6,
+    "fps": 282.5,
     "calibration": "uncalibrated"
    }
   }

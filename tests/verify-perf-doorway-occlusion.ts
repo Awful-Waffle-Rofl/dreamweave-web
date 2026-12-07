@@ -513,6 +513,22 @@ describe('runDoorwayRectCull carries the occlusion inputs', () => {
     expect(r.cull.stats.tagged).toBeGreaterThan(0);
   });
 
+  it('the master switch (doorwaycull=0 / config doorwayCull:false, as doorwayCullOn() answers it) takes the flood and both rules down: nothing is hidden or tagged whatever their own switches and overrides say (review F5)', () => {
+    const r = rig();
+    const doors = (out: DoorProbe[]): void => { out.length = 0; out.push(r.probe); };
+    const flood = { pageSwitch: true, debugOverride: true, dry: false, cellData: cellData(), generation: 1 };
+    const close = { pageSwitch: true, debugOverride: true, dry: false };
+    const run = (master: boolean): void => runDoorwayRectCull(r.cull, { ...base, pageSwitch: master, flood, occlusion: occ({ doors, close, query: { pageSwitch: true, debugOverride: true, dry: false } }) } as RunDoorwayCullInputs, r.reg, cam());
+    // control: the master on, the same inputs hide the room behind the closed door (the wall of the second room)
+    for (let i = 0; i < 3; i++) { run(true); if (i < 2) r.cull.afterRender(); }
+    expect(walls(r)).toEqual([true, false]);
+    r.cull.afterRender();
+    // the master off: everything shown, no rule engaged
+    for (let i = 0; i < 3; i++) { run(false); r.cull.afterRender(); }
+    expect(allVisible(r)).toBe(true);
+    expect([r.cull.stats.culled, r.cull.stats.floodCulled, r.cull.stats.doorBlockedGates, r.cull.stats.tagged]).toEqual([0, 0, 0, 0]);
+  });
+
   it('with no door source the door rule is off, and with no query manager the query rule is off', () => {
     const r = rig();
     runDoorwayRectCull(r.cull, { ...base, occlusion: occ({ close: { pageSwitch: true, debugOverride: true, dry: false }, query: { pageSwitch: true, debugOverride: true, dry: false } }) } as RunDoorwayCullInputs, r.reg, cam());
@@ -652,6 +668,30 @@ describe('the doorway flood and both occlusion rules default ON in the DreamWeav
       expect(await switches('?doorclose=0', 'dreamweave', urlOverrides), `close off, overrides ${urlOverrides}`).toMatchObject({ flood: true, close: false, query: true });
       expect(await switches('?doorwayquery=0', 'dreamweave', urlOverrides), `query off, overrides ${urlOverrides}`).toMatchObject({ flood: true, close: true, query: false });
     }
+  });
+  it('`?doorwaycull=0` is the master kill switch: it turns the flood and both rules off with the cull, on a build without URL overrides as on a tooling build, and each rule stays off by itself (review F5)', async () => {
+    for (const urlOverrides of [false, true]) {
+      expect(await switches('?doorwaycull=0', 'dreamweave', urlOverrides), `overrides ${urlOverrides}`).toMatchObject({ flood: false, close: false, query: false });
+      // with the individual rules ASKED for on (a tooling build honours =1): the master still wins
+      expect(await switches('?doorwaycull=0&doorwayflood=1&doorclose=1&doorwayquery=1', 'dreamweave', urlOverrides), `overrides ${urlOverrides}`).toMatchObject({ flood: false, close: false, query: false });
+    }
+    // the master reads the same on its own accessor, and a different value leaves everything as it was
+    vi.resetModules(); vi.stubEnv('VITE_ACJS_EDITION', 'dreamweave'); vi.stubEnv('DEV', false); vi.stubEnv('VITE_ACJS_URL_OVERRIDES', ''); vi.stubGlobal('location', { search: '?doorwaycull=0' });
+    expect((await import('../packages/renderer/src/dreamweave/world/doorwayRectCull.js')).doorwayCullOn()).toBe(false);
+    expect(await switches('?doorwaycull=1', 'dreamweave')).toMatchObject({ flood: true, close: true, query: true });
+  });
+  it('the runtime-config key (config.json "doorwayCull": false) does the same, from setDoorwayCullConfig, and a config without it changes nothing', async () => {
+    vi.resetModules(); vi.stubEnv('VITE_ACJS_EDITION', 'dreamweave'); vi.stubEnv('DEV', false); vi.stubEnv('VITE_ACJS_URL_OVERRIDES', ''); vi.stubGlobal('location', { search: '' });
+    const m = await import('../packages/renderer/src/dreamweave/world/doorwayRectCull.js');
+    const read = () => ({ cull: m.doorwayCullOn(), flood: m.doorwayFloodOn(), close: m.doorCloseOn(), query: m.doorwayQueryOn() });
+    expect(read()).toEqual({ cull: true, flood: true, close: true, query: true });
+    m.setDoorwayCullConfig({ doorwayCull: false });
+    expect(read()).toEqual({ cull: false, flood: false, close: false, query: false });
+    m.setDoorwayCullConfig({});   // a config without the key
+    expect(read()).toEqual({ cull: true, flood: true, close: true, query: true });
+    m.setDoorwayCullConfig({ doorwayCull: false });
+    m.setDoorwayCullConfig(null);
+    expect(read().cull).toBe(true);
   });
   it('the upstream edition keeps all three off (and =1 does not turn them on there without URL overrides)', async () => {
     expect(await switches('', 'webac')).toMatchObject({ flood: false, close: false, query: false });

@@ -66,7 +66,7 @@ export interface WorldSpec {
    * rectangles hide rooms the retail portal walk does not reach. Default 0.
    */
   floodRooms?: number;
-  /** The page switches `?doorwayflood=`, `?doorwayquery=`, `?doorclose=` as the page was opened (default off: a perf-ablate doorway row opens its page with its own rule explicitly off). */
+  /** The page switches `?doorwayflood=`, `?doorwayquery=`, `?doorclose=` as the page was opened (default ON for all three, as the DreamWeave edition ships them, so a test can see a rule leaking into a row; `pageFlagsFor` gives the flags of a page a perf-ablate row opens). */
   pageFlood?: boolean; pageQuery?: boolean; pageDoorclose?: boolean;
   /** The page was opened with `?doorwayflooddry=1`: the flood computes and tags but hides nothing, and every `setDoorwayFlood` answer says `dry: true`. Default false. */
   floodDry?: boolean;
@@ -190,9 +190,9 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
   }
   const floodHidden = floodRoomMeshes.slice(Math.ceil(floodRoomMeshes.length / 2));
   let floodOverride: boolean | null = null; // acDebug.setDoorwayFlood (main.ts)
-  // The page switches (`?doorwayflood=`, `?doorwayquery=`, `?doorclose=`): on by default in the DreamWeave edition, and a perf-ablate doorway row opens the page with its own rule explicitly
-  // OFF (Ablation.baseParams), so the fake defaults to that page (all three off); a spec turns a switch on to model a page opened without the param (the rows must then refuse).
-  const pageFlood = spec.pageFlood ?? false, pageQuery = spec.pageQuery ?? false, pageDoorclose = spec.pageDoorclose ?? false;
+  // The page switches (`?doorwayflood=`, `?doorwayquery=`, `?doorclose=`): all three ON by default in the DreamWeave edition, so the fake defaults to that page and a row that does not
+  // hold a rule it is not measuring OFF (Ablation.baseParams) shows the leak; a spec turns a switch off to model the page a perf-ablate row opens (`pageFlagsFor`).
+  const pageFlood = spec.pageFlood ?? true, pageQuery = spec.pageQuery ?? true, pageDoorclose = spec.pageDoorclose ?? true;
   const floodOn = (): boolean => floodOverride ?? pageFlood;
   const queryOn = (): boolean => queryOverride ?? pageQuery;
   const doorOn = (): boolean => doorOverride ?? pageDoorclose;
@@ -200,7 +200,8 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
   const queryHidden = floodRoomMeshes.slice(0, Math.min(2, floodRoomMeshes.length));
   let queryOverride: boolean | null = null; let queryDry = false;
   const queryStatsFake = { issued: 0, results: 0, suspendedDraws: 0, skippedForeign: 0, watchdog: false };
-  const queryLive = (): boolean => queryOn() && !queryDry && floodOn();
+  // Rule 2 does not need the flood (doorwayRectCull.ts: queryRule = queryMode !== 'off' && queries.supported).
+  const queryLive = (): boolean => queryOn() && !queryDry;
   // Doorway occlusion rule 1 (acDebug.setDoorClose): with the flood live and the rule on and not dry, flood rooms 2 and 3 are hidden too (the rooms behind two closed doors); `blocked` is the gates a closed door blocks.
   const doorHidden = floodRoomMeshes.slice(2, Math.min(4, floodRoomMeshes.length));
   let doorOverride: boolean | null = null; let doorDry = false;
@@ -411,4 +412,14 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
       return n / frames;
     },
   };
+}
+
+/** The page flags of the page a perf-ablate session opens for these base params (`?doorwayflood=0` -> pageFlood false, ...): what Ablation.baseParams asks for, as a fake-world spec. */
+export function pageFlagsFor(params: ReadonlyArray<readonly [string, string]>): Pick<WorldSpec, 'pageFlood' | 'pageQuery' | 'pageDoorclose'> {
+  const out: { pageFlood?: boolean; pageQuery?: boolean; pageDoorclose?: boolean } = {};
+  for (const [k, v] of params) {
+    const on = !['0', 'false', 'off', 'no'].includes(v.toLowerCase());
+    if (k === 'doorwayflood') out.pageFlood = on; else if (k === 'doorwayquery') out.pageQuery = on; else if (k === 'doorclose') out.pageDoorclose = on;
+  }
+  return out;
 }

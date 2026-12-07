@@ -12,7 +12,7 @@ import { rule1DiffTask } from '../tools/probe-doorway-rule1-diff.ts';
 import { emergeTask, movingTask } from '../tools/probe-doorway-moving-ab.ts';
 import {
   ACTIVE_PRESET_SCRIPT, AFTER_ROW_SCRIPT, abModeOf, isRuleMode, READ_AB_LOG_SCRIPT, REMOVE_NULL_DRAWS_SCRIPT, RESET_AB_LOG_SCRIPT, RESTORE_PAGE_SCRIPT, abSetScript, freezeTimeScript,
-  hookCheckScript, presetScript,
+  hookCheckScript, presetScript, DOOR_SWING_RESTORE_SCRIPT, DOOR_SWING_SETUP_SCRIPT, RESTORE_RULES_JS, RULE1_SWITCH_JS, RULE2_SWITCH_JS, holdOcclusionOffScript,
 } from '../tools/lib/doorway-cull-ab-scripts.ts';
 
 interface Calls { log: string[] }
@@ -63,6 +63,10 @@ describe('probe-doorway-cull-ab page scripts run with nothing but window', () =>
       inPage(abSetScript(casters), win);
       const set = win.__abSet as (b: boolean) => unknown;
       expect(typeof set).toBe('function');
+      // The flood and both occlusion rules are on by default: held explicitly off on both sides, so the toggle is the only difference (review F3).
+      expect(c.log).toEqual(casters
+        ? ['cull true', 'flood false', 'close false false', 'query false false undefined']
+        : ['flood false', 'close false false', 'query false false undefined']);
       c.log.length = 0;
       set(true); set(false);
       if (casters) {
@@ -243,5 +247,75 @@ describe('probe-doorway-cull-ab page scripts run with nothing but window', () =>
 
   it('a script that uses a Node identifier bare fails here with a ReferenceError (the guard works)', () => {
     expect(() => inPage(`(() => { if (CASTERS) return 1; return 0; })()`, stubWindow({ log: [] }))).toThrow(/CASTERS is not defined/);
+  });
+});
+
+describe('single-rule probes hold the rule they are not testing explicitly off (review F4)', () => {
+  /** Runs an in-page fragment against a stub `d` that logs every acDebug call it gets. */
+  const calls = (fragment: string, then: string): string[] => {
+    const log: string[] = [];
+    const d = {
+      setDoorwayFlood: (...a: unknown[]) => { log.push(`flood ${a.map(String).join(' ')}`); return {}; },
+      setDoorClose: (...a: unknown[]) => { log.push(`close ${a.map(String).join(' ')}`); return {}; },
+      setDoorwayQuery: (...a: unknown[]) => { log.push(`query ${a.map(String).join(' ')}`); return {}; },
+    };
+    runInNewContext(`${fragment} ${then}`, { d });
+    return log;
+  };
+  it('rule 1 probes (rule1-diff, rule1-shots): the flood is live, rule 2 is held off, rule 1 is the toggle; restore gives all three back to the page', () => {
+    expect(calls(RULE1_SWITCH_JS, 'setRule(true); setRule(false);')).toEqual([
+      'flood true false', 'query false false', 'close true false',
+      'flood true false', 'query false false', 'close false false',
+    ]);
+    expect(calls('', RESTORE_RULES_JS)).toEqual(['close null', 'query null', 'flood null']);
+  });
+  it('the moving / emerge probes (rule 2): the flood is live, rule 1 is held off, rule 2 is the toggle', () => {
+    expect(calls(RULE2_SWITCH_JS, 'rule(true); rule(false);')).toEqual([
+      'flood true false', 'close false false', 'query true false',
+      'flood true false', 'close false false', 'query false false',
+    ]);
+  });
+  it('the door-swing probe watches rule 1 alone: rule 2 held off at setup, every override given back at the end', () => {
+    const run = (script: string): string[] => {
+      const log: string[] = [];
+      const acDebug = {
+        setDoorwayFlood: (...a: unknown[]) => { log.push(`flood ${a.map(String).join(' ')}`); return {}; },
+        setDoorClose: (...a: unknown[]) => { log.push(`close ${a.map(String).join(' ')}`); return {}; },
+        setDoorwayQuery: (...a: unknown[]) => { log.push(`query ${a.map(String).join(' ')}`); return {}; },
+      };
+      runInNewContext(script, { window: { acDebug } });
+      return log;
+    };
+    expect(run(DOOR_SWING_SETUP_SCRIPT)).toEqual(['flood true false', 'query false false', 'close true false']);
+    expect(run(DOOR_SWING_RESTORE_SCRIPT)).toEqual(['close null', 'query null', 'flood null']);
+  });
+  it('holdOcclusionOffScript holds both rules off (and the flood when asked), and names no hook a page does not have', () => {
+    const run = (flood: boolean, drop: string[] = []): string[] => {
+      const log: string[] = [];
+      const acDebug: Record<string, unknown> = {
+        setDoorwayFlood: (...a: unknown[]) => { log.push(`flood ${a.map(String).join(' ')}`); },
+        setDoorClose: (...a: unknown[]) => { log.push(`close ${a.map(String).join(' ')}`); },
+        setDoorwayQuery: (...a: unknown[]) => { log.push(`query ${a.map(String).join(' ')}`); },
+      };
+      for (const k of drop) delete acDebug[k];
+      runInNewContext(holdOcclusionOffScript(flood), { window: { acDebug } });
+      return log;
+    };
+    expect(run(true)).toEqual(['flood false', 'close false false', 'query false false']);
+    expect(run(false)).toEqual(['close false false', 'query false false']);
+    expect(run(true, ['setDoorClose', 'setDoorwayQuery'])).toEqual(['flood false']);
+  });
+  it('the probe files use those fragments rather than their own copies (a source pin: an inline setRule would bypass the held-off rule)', () => {
+    const read = (f: string): string => readFileSync(resolve(__dirname, '..', 'tools', f), 'utf8');
+    for (const f of ['probe-doorway-rule1-diff.ts', 'probe-doorway-rule1-shots.ts']) {
+      const t = read(f);
+      expect(t, f).toContain('${RULE1_SWITCH_JS}');
+      expect(t, f).toContain('${RESTORE_RULES_JS}');
+      expect(t, f).not.toMatch(/const setRule = \(b\) =>/);
+    }
+    const mv = read('probe-doorway-moving-ab.ts');
+    expect(mv.match(/\$\{RULE2_SWITCH_JS\}/g)?.length).toBe(2);
+    expect(mv).not.toMatch(/const rule = \(on\) =>/);
+    expect(read('probe-doorway-door-swing.ts')).toContain('DOOR_SWING_SETUP_SCRIPT');
   });
 });
