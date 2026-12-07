@@ -9,11 +9,14 @@
  * part BSPs at the current animation frame (HasPhysicsBSP), else CylSpheres,
  * else Spheres.
  *
+ * The last describe (the real door, Setup 0x020019FF) needs the end-of-retail portal.dat: run with
+ * ACJS_DAT_DIR=$HOME/ace-dats, or it is skipped (and the run still prints passed).
+ *
  * Driven through the real ServerObjectManager (createObject, the door's
  * animation) -> getViewerBlockersNear -> ViewerObjectSweep.clip, the camera
  * step's own path, on the synthetic door (CI) and on the real DAT door.
  */
-import { describe, it, expect, beforeAll } from 'vitest';
+import { describe, it, expect, beforeAll, vi } from 'vitest';
 import { existsSync } from 'node:fs';
 import * as THREE from 'three';
 import { ItemType, ObjectDescriptionFlag, PhysicsState } from '@ac/shared';
@@ -25,7 +28,8 @@ import type { DatDatabase } from '../packages/dat-parser/src/DatDatabase.js';
 import type { CreatureBlocker } from '../packages/renderer/src/world/CreatureCollision.js';
 import { resolveObjectPhysics, type ObjectPhysicsModel } from '../packages/renderer/src/world/ObjectCollision.js';
 import { ServerObjectManager } from '../packages/renderer/src/world/ServerObjectManager.js';
-import { createViewerObjectSweep, type ViewerBlockerSource } from '../packages/renderer/src/scene/ViewerObjectSweep.js';
+import { DungeonCollision } from '../packages/renderer/src/world/DungeonCollision.js';
+import { boomDistanceWithObjects, createViewerObjectSweep, type ViewerBlockerSource } from '../packages/renderer/src/scene/ViewerObjectSweep.js';
 import { DAT_PATHS, openDat } from './_harness/dat.js';
 import {
   DOOR_CELL, DOOR_STATE, OFF, ON, SYN_SETUP, SYN_TABLE, makeDoor, motionEvent, objectData, synPhysics, synPortal, tick,
@@ -46,7 +50,11 @@ function clip(rig: DoorRig, sweep: ReturnType<typeof createViewerObjectSweep>, f
 
 describe('synthetic door: the boom meets a closed door, not an open leaf out of its line (CI)', () => {
   // The slab is hinged at the origin; closed it spans y in [0, 2] at x in [-0.1, 0.1]; open it lies along -X at y in [-0.1, 0.1].
-  const mk = (initial: number) => makeDoor({ portal: synPortal(), setupId: SYN_SETUP, motionTableId: SYN_TABLE, physics: synPhysics, numParts: 1, initial, state: DOOR_STATE });
+  const mk = (initial: number, rot?: { w: number; z: number }) => {
+    const r = makeDoor({ portal: synPortal(), setupId: SYN_SETUP, motionTableId: SYN_TABLE, physics: synPhysics, numParts: 1, initial, state: DOOR_STATE, rot });
+    r.som.objectPhysics = r.physics; // main.ts sets it; the candidate cull reads each model's reach from it
+    return r;
+  };
   /** Along +X through the doorway at y = 1 (the closed slab's middle). */
   const throughDoorway = (r: DoorRig, s: ReturnType<typeof createViewerObjectSweep>) => clip(r, s, { x: -3, y: 1 }, { x: 1, y: 0 });
   /** Along +Y at x = -1 (the open leaf's line, clear of the closed slab). */
@@ -129,13 +137,43 @@ describe('synthetic door: the boom meets a closed door, not an open leaf out of 
     expect(s.size).toBe(0);
   });
 
-  it('a static door is built once, not every frame', () => {
+  it('a static door keeps one collision, and one that moves or turns every frame builds none', () => {
     const r = mk(OFF);
-    let builds = 0;
-    const s = createViewerObjectSweep((id) => { builds++; return r.physics(id); });
-    for (let i = 0; i < 50; i++) throughDoorway(r, s);
-    // one build: the sweep's own model lookup plus addCreatureObstacles' (the door's physics model is resolved twice per build)
-    expect(builds).toBe(2);
+    const spy = vi.spyOn(DungeonCollision.prototype, 'sweepSphere');
+    const adds = vi.spyOn(DungeonCollision.prototype, 'addGfxObjCollision');
+    try {
+      const s = createViewerObjectSweep(r.physics);
+      for (let i = 0; i < 50; i++) throughDoorway(r, s);
+      expect(adds).toHaveBeenCalledTimes(1);
+      expect(new Set(spy.mock.contexts).size).toBe(1);
+      // The door slides and turns a little every frame (a moving object, or a pose the server keeps updating).
+      const door = r.som.getObject(r.guid)!;
+      for (let i = 0; i < 60; i++) {
+        door.worldZ += 0.02;
+        door.mesh!.quaternion.setFromAxisAngle(new THREE.Vector3(0, 1, 0), i * 0.01);
+        door.mesh!.position.set(door.worldX, door.worldY, door.worldZ);
+        throughDoorway(r, s);
+      }
+      expect(adds).toHaveBeenCalledTimes(1);
+      expect(new Set(spy.mock.contexts).size).toBe(1);
+    } finally { spy.mockRestore(); adds.mockRestore(); }
+  });
+
+  it('a door turned 90 degrees clips along its turned slab (the boom is carried into the door\'s own frame)', () => {
+    const r = mk(OFF, { w: Math.SQRT1_2, z: Math.SQRT1_2 });
+    const s = createViewerObjectSweep(r.physics);
+    // Turned a quarter about +Z the slab spans x in [-2, 0] at y in [-0.1, 0.1]; along +Y at x = -1 it stops 0.3 m short of y = -0.1.
+    expect(clip(r, s, { x: -1, y: -3 }, { x: 0, y: 1 })).toBeCloseTo(3 - 0.1 - R, 1);
+    expect(clip(r, s, { x: -3, y: 1 }, { x: 1, y: 0 })).toBe(BOOM);
+  });
+
+  it('a pivot already overlapping the door is not pulled in: the boom is kept', () => {
+    const r = mk(OFF);
+    const s = createViewerObjectSweep(r.physics);
+    // 0.2 m from the slab face (inside the 0.3 m viewer sphere), facing it.
+    expect(clip(r, s, { x: -0.3, y: 1 }, { x: 1, y: 0 })).toBe(BOOM);
+    // 0.4 m from it is a real contact, and floors at 0.5.
+    expect(clip(r, s, { x: -0.5, y: 1 }, { x: 1, y: 0 })).toBe(0.5);
   });
 
   it('a model built across a streamed dat miss is not kept: the next frame builds it again', () => {
@@ -196,6 +234,33 @@ describe('cylinder and sphere objects block by their shapes', () => {
     // 3 m out the rising boom is 3 m higher than the cylinder's 2 m top
     expect(s.clip(source(blocker(1)), pivot, 1, 1, 0, BOOM, BOOM)).toBe(BOOM);
     expect(s.clip(source(blocker(1)), new THREE.Vector3(97, 13, 50), 1, -0.5, 0, BOOM, BOOM)).toBeLessThan(BOOM);
+  });
+
+  it('a pivot already inside a shape keeps the boom (getCameraDistance\'s cylinder rule), whatever the shape', () => {
+    const s = createViewerObjectSweep(physics);
+    // Cylinder at x = 100, radius 0.5: the viewer sphere overlaps it within 0.8 m of its axis.
+    expect(s.clip(source(blocker(1)), new THREE.Vector3(99.3, 11, 50), 1, 0, 0, BOOM, BOOM)).toBe(BOOM);
+    // 0.9 m from the axis is clear of the 0.8 m overlap: a real contact 0.1 m on, floored at 0.5.
+    expect(s.clip(source(blocker(1)), new THREE.Vector3(99.1, 11, 50), 1, 0, 0, BOOM, BOOM)).toBe(0.5);
+    // A sphere at the pivot itself (a projectile spawned on the player), and one just behind it.
+    expect(s.clip(source(blocker(2)), new THREE.Vector3(100, 11, 50), 1, 0, 0, BOOM, BOOM)).toBe(BOOM);
+    expect(s.clip(source(blocker(2)), new THREE.Vector3(100.5, 11, 50), -1, 0, 0, BOOM, BOOM)).toBe(BOOM);
+  });
+
+  it('a missile flying every frame constructs no collision: one shared scratch holds each shape for its sweep only', () => {
+    const s = createViewerObjectSweep(physics);
+    const spy = vi.spyOn(DungeonCollision.prototype, 'sweepSphere');
+    try {
+      const results: number[] = [];
+      for (let i = 0; i < 100; i++) {
+        const b = blocker(2, 0, -2 + i * 0.05); // from 1 m ahead of the pivot (x = 98 + ...) on
+        results.push(s.clip(source(b), pivot, 1, 0, 0, BOOM, BOOM));
+      }
+      expect(new Set(spy.mock.contexts).size).toBe(1);
+      expect(s.size).toBe(0);
+      // blocker(2) sits at x = 100 + dx; the pivot at 97: contact at 3 + dx - 0.5 - 0.3 while it is ahead
+      expect(results[60]).toBeCloseTo(3 + (-2 + 60 * 0.05) - 0.5 - R, 1);
+    } finally { spy.mockRestore(); }
   });
 
   it('the nearest of several blockers wins', () => {
@@ -276,10 +341,88 @@ describe('getViewerBlockersNear: the retail viewer filter', () => {
   });
 });
 
+// -- the camera step's composition -------------------------------------
+
+describe('boomDistanceWithObjects: what main.ts runs after the landblock clip', () => {
+  const door = () => makeDoor({ portal: synPortal(), setupId: SYN_SETUP, motionTableId: SYN_TABLE, physics: synPhysics, numParts: 1, initial: OFF, state: DOOR_STATE });
+  const pivotAt = (r: DoorRig) => new THREE.Vector3(r.ox - 3, r.floor + 1.5, r.oy + 1);
+
+  it('clips the landblock distance by the door', () => {
+    const r = door();
+    const s = createViewerObjectSweep(r.physics);
+    expect(boomDistanceWithObjects(s, r.som, pivotAt(r), 1, 0, 0, BOOM, BOOM)).toBeCloseTo(3 - 0.1 - R, 1);
+    // ... and never lengthens what the landblock already clipped
+    expect(boomDistanceWithObjects(s, r.som, pivotAt(r), 1, 0, 0, BOOM, 1.5)).toBe(1.5);
+  });
+
+  it('no manager (not in the world yet): the landblock distance, unchanged', () => {
+    const s = createViewerObjectSweep(() => null);
+    expect(boomDistanceWithObjects(s, null, new THREE.Vector3(), 1, 0, 0, BOOM, 4.2)).toBe(4.2);
+    expect(boomDistanceWithObjects(s, undefined, new THREE.Vector3(), 1, 0, 0, BOOM, 4.2)).toBe(4.2);
+  });
+
+  it('first person / a zero boom: unchanged, and the manager is not asked', () => {
+    const r = door();
+    const s = createViewerObjectSweep(r.physics);
+    const spy = vi.spyOn(r.som, 'getViewerBlockersNear');
+    expect(boomDistanceWithObjects(s, r.som, pivotAt(r), 1, 0, 0, 0, 0.7)).toBe(0.7);
+    expect(boomDistanceWithObjects(s, r.som, pivotAt(r), 0, 0, 0, BOOM, BOOM)).toBe(BOOM);
+    expect(spy).not.toHaveBeenCalled();
+  });
+
+  it('no blockers near: unchanged', () => {
+    const r = door();
+    const s = createViewerObjectSweep(r.physics);
+    expect(boomDistanceWithObjects(s, r.som, new THREE.Vector3(r.ox - 300, r.floor + 1.5, r.oy + 300), 1, 0, 0, BOOM, 5.5)).toBe(5.5);
+  });
+});
+
+// -- an object that reaches further than its Setup radius ---------------
+
+describe('a part BSP far from its origin is still a candidate', () => {
+  const IDQ = { w: 1, x: 0, y: 0, z: 0 };
+  // The synthetic slab (x in [-0.1, 0.1], y in [0, 2] part-local) placed 4 m up the object's +Y: a wide gate hinged at one end.
+  const base = synPhysics(SYN_SETUP)!;
+  const far: ObjectPhysicsModel = { ...base, parts: [{ ...base.parts[0], frame: { origin: { x: 0, y: 4, z: 0 }, orientation: IDQ } }] };
+  const rig = () => {
+    const smr = {
+      createSetupMeshWithOverrides: () => new THREE.Group(),
+      loadSetupModel: () => ({ defaultAnimation: 0, defaultMotionTable: 0, cylSpheres: [], spheres: [], radius: 0.5, height: 1 }),
+    };
+    const m = new ServerObjectManager(smr as never, { loadPaletteColors: () => null } as never, new THREE.Scene());
+    m.setPlayerGuid(0x50000001);
+    m.objectPhysics = () => far;
+    const o = m.createObject(objectData({
+      guid: 0x7100, name: 'gate', setupId: 0x02000f78, itemType: 0x80, physicsState: DOOR_STATE,
+      position: { landblock: DOOR_CELL, x: 100, y: 120, z: 12, rw: 1, rx: 0, ry: 0, rz: 0 },
+    }))!;
+    return { m, o };
+  };
+
+  it('is returned for a boom passing 5 m from the origin, and clips it', () => {
+    const { m, o } = rig();
+    expect(o.collisionRadius).toBeLessThan(1);
+    const pivot = new THREE.Vector3(o.worldX - 3, o.worldY + 1.5, o.worldZ + 5);
+    const s = createViewerObjectSweep(() => far);
+    expect(m.getViewerBlockersNear(pivot.x, pivot.z, 12, [], pivot.x + 6, pivot.z)).toHaveLength(1);
+    expect(s.clip(m, pivot, 1, 0, 0, BOOM, BOOM)).toBeCloseTo(3 - 0.1 - R, 1);
+  });
+
+  it('is not returned for a boom beyond its reach', () => {
+    const { m, o } = rig();
+    expect(m.getViewerBlockersNear(o.worldX - 3, o.worldZ + 14, 20, [], o.worldX + 3, o.worldZ + 14)).toHaveLength(0);
+  });
+});
+
 // -- the real door ----------------------------------------------------
 
 const SETUP = 0x020019ff;
 const TABLE = 0x09000202;
+
+// With ACJS_DAT_DIR set the DATs must be found, or the run reports passed without having tested the real door.
+it.skipIf(!process.env.ACJS_DAT_DIR)('ACJS_DAT_DIR names a folder holding client_portal.dat', () => {
+  expect(existsSync(DAT_PATHS.portal)).toBe(true);
+});
 
 describe.skipIf(!existsSync(DAT_PATHS.portal))('end of retail: door Setup 0x020019FF (MotionTable 0x09000202)', () => {
   let db: DatDatabase;
@@ -297,10 +440,6 @@ describe.skipIf(!existsSync(DAT_PATHS.portal))('end of retail: door Setup 0x0200
   // Closed, the leaf spans x in [-0.95, 0.97] across the doorway (its normal is Y); open (frame 29) it lies along x ~ -0.95, y in [-1.9, 0].
   const throughDoorway = (r: DoorRig, s: ReturnType<typeof createViewerObjectSweep>) => clip(r, s, { x: 0, y: 4 }, { x: 0, y: -1 });
   const acrossOpenLeaf = (r: DoorRig, s: ReturnType<typeof createViewerObjectSweep>) => clip(r, s, { x: 1.5, y: -1 }, { x: -1, y: 0 });
-
-  it('the DATs are present (the suite did not silently skip)', () => {
-    expect(existsSync(DAT_PATHS.portal)).toBe(true);
-  });
 
   it('closed (Off): the doorway clips the boom near the leaf; the open leaf\'s line is clear', () => {
     const r = rig(OFF);

@@ -59,7 +59,7 @@ import { SceneManager } from './scene/SceneManager.js';
 import { CameraController } from './scene/CameraController.js';
 import { CAMERA_DEFAULT_PIVOT_Z, CAMERA_IN_HEAD_Y, TRACK_TARGET_OFFSET_Z, blipResetsViewer, cameraPlayerTranslucency } from './scene/RetailCamera.js';
 import { surfaceViewerCell, surfaceViewerDistance, type SurfaceViewerWorld } from './scene/ViewerBoom.js';
-import { createViewerObjectSweep } from './scene/ViewerObjectSweep.js';
+import { boomDistanceWithObjects, createViewerObjectSweep } from './scene/ViewerObjectSweep.js';
 import { cameraGateView, cellPortalGraph, outsidePortalPolygons, type IndoorViewContext, type PortalGraph, type PortalPolygon } from './scene/IndoorView.js';
 import { RetailCameraRig } from './scene/RetailCameraRig.js';
 import { RendererWarmup, PARALLEL_COMPILE_EXT, programSignature } from './scene/RendererWarmup.js';
@@ -2708,9 +2708,9 @@ async function main() {
   // with the dungeon state) because the landblock object streamer below
   // registers into it.
   const outdoorCollision = new DungeonCollision(); // reuse for outdoor building meshes
-  /** The surface camera sweep's world (scene/ViewerBoom.ts); isCellSeenOutside is hoisted. */
   /** BUG.camera-through-server-objects: the camera boom's clip by server objects (scene/ViewerObjectSweep.ts). */
   const viewerObjectSweep = createViewerObjectSweep(objectPhysics);
+  /** The surface camera sweep's world (scene/ViewerBoom.ts); isCellSeenOutside is hoisted. */
   const surfaceViewerWorld: SurfaceViewerWorld = {
     collision: outdoorCollision, terrain: terrainCollision, seenOutside: (id) => isCellSeenOutside(id),
   };
@@ -22995,9 +22995,7 @@ async function main() {
           ? dungeonCollision.getCameraDistance(pPos, behindX, behindZ, soughtDist, soughtUp)
           : surfaceViewerDistance(surfaceViewerWorld, currentSurfaceCellId, pPos, behindX, soughtUp, behindZ, soughtDist);
         // BUG.camera-through-server-objects - and by the server's objects (doors, chests, statues; never creatures).
-        const cameraDist = serverObjectManager
-          ? viewerObjectSweep.clip(serverObjectManager, pPos, behindX, soughtUp, behindZ, soughtDist, landDist)
-          : landDist;
+        const cameraDist = boomDistanceWithObjects(viewerObjectSweep, serverObjectManager, pPos, behindX, soughtUp, behindZ, soughtDist, landDist);
         cameraScale = cameraDist / soughtDist;
         camPos.x = playerDrawX + behindX * cameraScale;
         camPos.z = playerDrawZ + behindZ * cameraScale;

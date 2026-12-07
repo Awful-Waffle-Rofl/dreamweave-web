@@ -15,14 +15,26 @@
  * clipped through every placed object.
  *
  * ServerObjectManager.getViewerBlockersNear is the retail filter (the part
- * that decides WHO blocks); this module is the sweep itself: each blocker is
+ * that decides WHO blocks); this module is the sweep itself. Every blocker is
  * registered through addCreatureObstacles - the movement step's own shapes,
- * partFrames included, so an open door is its swung leaf - in a private
- * DungeonCollision kept per object, and the viewer sphere is swept along the
- * boom against it.
+ * partFrames included, so an open door is its swung leaf - and the viewer
+ * sphere is swept along the boom against it:
+ *
+ *  - a part-BSP object (a door, a gate, a statue) keeps one DungeonCollision
+ *    in ITS OWN frame (origin, identity heading), keyed on what shapes it
+ *    (Setup, state, scale, part frames), and the boom is carried into that
+ *    frame: moving or turning it only changes the transform;
+ *  - a CylSphere / Sphere object (a missile in flight, a chest, a sign) is
+ *    registered in one shared scratch collision for the sweep and removed
+ *    again: its cylinders stay upright in the WORLD whatever its heading
+ *    (CylSphere.IntersectsSphere), so they cannot be carried in a local frame.
+ *
+ * An object the viewer sphere already overlaps at the pivot is skipped, as
+ * DungeonCollision.getCameraDistance keeps maxDist for a pivot inside a
+ * scenery cylinder: there is no sensible place to pull the camera back to.
  */
 import { addCreatureObstacles, type CreatureBlocker } from '../world/CreatureCollision.js';
-import { DungeonCollision } from '../world/DungeonCollision.js';
+import { DungeonCollision, type CollisionKey } from '../world/DungeonCollision.js';
 import type { ObjectPhysicsModel } from '../world/ObjectCollision.js';
 import { datMissEpoch, noDatMissSince } from '@ac/dat-parser/streaming/DatMiss.js';
 import { PhysicsState } from '@ac/shared';
@@ -51,6 +63,18 @@ export interface ViewerObjectSweep {
   readonly size: number;
 }
 
+/**
+ * The camera step's composition: the landblock's clip (`landDist`, from DungeonCollision / the surface sweep), then the
+ * server objects'. No manager (not in the world yet), or a boom too short to sweep (first person), leaves it unchanged.
+ */
+export function boomDistanceWithObjects(
+  sweep: ViewerObjectSweep, source: ViewerBlockerSource | null | undefined, pivot: { x: number; y: number; z: number },
+  behindX: number, behindY: number, behindZ: number, soughtDist: number, landDist: number,
+): number {
+  if (!source || !(soughtDist > 0.01)) return landDist;
+  return sweep.clip(source, pivot, behindX, behindY, behindZ, soughtDist, landDist);
+}
+
 /** How far past the viewer sphere and the farthest boom end a blocker is looked for (m): its own size. */
 const REACH_MARGIN = 2;
 /** The bisection that places the contact inside the sweep's last step (the step is at most the sphere radius, 0.3 m). */
@@ -61,11 +85,13 @@ const MIN_BOOM = 0.5;
 /** A cache entry not used for this many clips is dropped (a camera that left the object behind). */
 const STALE_AFTER = 1200;
 const PRUNE_EVERY = 256;
+const IDENTITY = { w: 1, x: 0, y: 0, z: 0 };
 
 interface Entry {
   sig: number[];
   collision: DungeonCollision | null;
-  /** Radius (m) around the object's origin holding all its collision at this pose; Infinity = unknown. */
+  keys: CollisionKey[];
+  /** Radius (m) around the object's origin holding all its collision; Infinity = unknown. */
   bound: number;
   used: number;
 }
@@ -75,6 +101,11 @@ function sphereRadiusOf(gfx: { physicsBSP?: { rootNode?: unknown } | null } | nu
   return s ? Math.hypot(s.origin.x, s.origin.y, s.origin.z) + s.radius : Infinity;
 }
 
+/** Does addCreatureObstacles register this blocker's part BSPs (rather than its CylSpheres / Spheres)? */
+function usesBsp(b: CreatureBlocker, model: ObjectPhysicsModel): boolean {
+  return (b.physicsState & PhysicsState.HasPhysicsBSP) !== 0 && model.hasPhysicsBSP;
+}
+
 /**
  * A radius around the blocker's origin that holds every shape addCreatureObstacles
  * registers for it (the shape set it picks: part BSPs when HasPhysicsBSP, else CylSpheres, else Spheres).
@@ -82,7 +113,7 @@ function sphereRadiusOf(gfx: { physicsBSP?: { rootNode?: unknown } | null } | nu
 function boundOf(b: CreatureBlocker, model: ObjectPhysicsModel): number {
   const scale = b.scale || 1;
   let r = 0;
-  if ((b.physicsState & PhysicsState.HasPhysicsBSP) !== 0 && model.hasPhysicsBSP) {
+  if (usesBsp(b, model)) {
     model.parts.forEach((p, i) => {
       if (!p.gfx?.physicsBSP || p.gfx.physicsPolygons.size === 0) return;
       const o = (b.partFrames?.[i] ?? p.frame).origin;
@@ -98,12 +129,10 @@ function boundOf(b: CreatureBlocker, model: ObjectPhysicsModel): number {
   return r;
 }
 
-/** Fill `out` with the blocker's pose as numbers: everything the built collision depends on. */
-function poseOf(b: CreatureBlocker, out: number[]): number {
+/** Fill `out` with what shapes a part-BSP blocker, as numbers: its pose is not part of it (the collision is in its own frame). */
+function shapeOf(b: CreatureBlocker, out: number[]): number {
   let n = 0;
   out[n++] = b.setupId; out[n++] = b.physicsState; out[n++] = b.scale;
-  out[n++] = b.worldX; out[n++] = b.worldY; out[n++] = b.worldZ;
-  out[n++] = b.quat.w; out[n++] = b.quat.x; out[n++] = b.quat.y; out[n++] = b.quat.z;
   const f = b.partFrames;
   if (f) {
     for (let i = 0; i < f.length; i++) {
@@ -116,7 +145,7 @@ function poseOf(b: CreatureBlocker, out: number[]): number {
   return n;
 }
 
-function samePose(sig: number[], scratch: number[], n: number): boolean {
+function sameShape(sig: number[], scratch: number[], n: number): boolean {
   if (sig.length !== n) return false;
   for (let i = 0; i < n; i++) {
     const a = sig[i], c = scratch[i];
@@ -125,46 +154,59 @@ function samePose(sig: number[], scratch: number[], n: number): boolean {
   return true;
 }
 
+/** Rotate THREE vector (x, y, z) by the conjugate of the AC quaternion `q` (THREE (x, y, z) = AC (x, z, y)); the object's world -> local. */
+function toLocal(q: { w: number; x: number; y: number; z: number }, x: number, y: number, z: number, out: { x: number; y: number; z: number }): void {
+  // AC vector a = (x, z, y); u = -(q.x, q.y, q.z) (the conjugate); v' = a + w t + u x t, t = 2 u x a.
+  const ax = x, ay = z, az = y;
+  const ux = -q.x, uy = -q.y, uz = -q.z;
+  const tx = 2 * (uy * az - uz * ay), ty = 2 * (uz * ax - ux * az), tz = 2 * (ux * ay - uy * ax);
+  const rx = ax + q.w * tx + (uy * tz - uz * ty);
+  const ry = ay + q.w * ty + (uz * tx - ux * tz);
+  const rz = az + q.w * tz + (ux * ty - uy * tx);
+  out.x = rx; out.y = rz; out.z = ry;
+}
+
 export function createViewerObjectSweep(physics: (setupId: number) => ObjectPhysicsModel | null): ViewerObjectSweep {
   const cache = new Map<number, Entry>();
   const blockers: CreatureBlocker[] = [];
   const scratch: number[] = [];
+  /** Shared by every CylSphere / Sphere blocker: registered for its sweep, removed after. */
+  let shapes: DungeonCollision | null = null;
   let clips = 0;
   const r = DungeonCollision.VIEWER_SPHERE_RADIUS;
+  const lp = { x: 0, y: 0, z: 0 };
+  const ld = { x: 0, y: 0, z: 0 };
 
-  /** The pose's cached collision, built (or rebuilt after a move / a door swing) on a miss. */
-  function entryFor(b: CreatureBlocker): Entry {
-    const n = poseOf(b, scratch);
+  /** The part-BSP blocker's collision in its own frame, built on a first sight and re-registered only when its shape changes (a door swinging). */
+  function entryFor(b: CreatureBlocker, model: ObjectPhysicsModel | null): Entry {
+    const n = shapeOf(b, scratch);
     let e = cache.get(b.guid);
-    if (e && samePose(e.sig, scratch, n)) { e.used = clips; return e; }
+    if (e && sameShape(e.sig, scratch, n)) { e.used = clips; return e; }
     const epoch = datMissEpoch();
-    let collision: DungeonCollision | null = null;
-    const model = physics(b.setupId);
-    let bound = Infinity;
-    if (model) {
-      collision = new DungeonCollision();
-      if (addCreatureObstacles(collision, [b], physics).length === 0) collision = null;
-      else bound = boundOf(b, model);
-    }
-    e = { sig: scratch.slice(0, n), collision, bound, used: clips };
+    const collision = e?.collision ?? new DungeonCollision();
+    for (const k of e?.keys ?? []) collision.removeKey(k);
+    const own = { ...b, worldX: 0, worldY: 0, worldZ: 0, quat: IDENTITY };
+    const keys = model ? addCreatureObstacles(collision, [own], physics) : [];
+    e = { sig: scratch.slice(0, n), collision: keys.length > 0 ? collision : null, keys, bound: model && keys.length > 0 ? boundOf(b, model) : Infinity, used: clips };
     // RELEASE.dat-streaming - a model built across a streamed miss (its GfxObj physics BSP not resident yet)
     // is not kept: the next clip builds it again instead of letting the camera pass through until the object moves.
     if (noDatMissSince(epoch)) cache.set(b.guid, e); else cache.delete(b.guid);
     return e;
   }
 
-  /** Metres along the boom (unit `d` from `p`) to the sphere's first contact with `e`, within [0, limit], or `limit` when clear. */
+  /**
+   * Metres along the boom (unit `d` from `p`, both in the collision's frame) to the sphere's first contact with `coll`,
+   * within [0, limit], or `limit` when clear. `bound` is the radius around (cx, cy, cz) holding all the collision.
+   */
   function contact(
-    e: Entry, b: CreatureBlocker, p: { x: number; y: number; z: number },
-    dx: number, dy: number, dz: number, limit: number,
+    coll: DungeonCollision, bound: number, cx: number, cy: number, cz: number,
+    p: { x: number; y: number; z: number }, dx: number, dy: number, dz: number, limit: number,
   ): number {
-    const coll = e.collision;
-    if (!coll) return limit;
     // The boom's stretch inside the object's bound sphere (+ the viewer sphere): nothing outside it can touch.
     let s0 = 0, s1 = limit;
-    if (e.bound !== Infinity) {
-      const rr = e.bound + r + 0.05;
-      const ox = p.x - b.worldX, oy = p.y - b.worldY, oz = p.z - b.worldZ;
+    if (bound !== Infinity) {
+      const rr = bound + r + 0.05;
+      const ox = p.x - cx, oy = p.y - cy, oz = p.z - cz;
       const bq = ox * dx + oy * dy + oz * dz;
       const disc = bq * bq - (ox * ox + oy * oy + oz * oz - rr * rr);
       if (disc < 0) return limit;
@@ -176,6 +218,12 @@ export function createViewerObjectSweep(physics: (setupId: number) => ObjectPhys
     const from = { x: p.x + dx * s0, y: p.y + dy * s0, z: p.z + dz * s0 };
     const hit = coll.sweepSphere(from, { x: p.x + dx * s1, y: p.y + dy * s1, z: p.z + dz * s1 }, r);
     if (!hit) return limit;
+    const touchedAt = (s: number): boolean => {
+      const c = { x: p.x + dx * s, y: p.y + dy * s, z: p.z + dz * s };
+      return coll.sweepSphere(c, { x: c.x + dx * PROBE_STEP, y: c.y + dy * PROBE_STEP, z: c.z + dz * PROBE_STEP }, r) !== null;
+    };
+    // Already overlapping at the pivot: skip (getCameraDistance's cylinder rule), do not floor the boom to 0.5 m.
+    if (s0 === 0 && hit.t === 0 && touchedAt(0)) return limit;
     // sweepSphere tests at steps of at most the radius and reports the last free step; place the contact inside the next one
     // (retail's PerfectClip finds it exactly), so the camera does not creep in 0.3 m jumps as the player turns.
     const len = s1 - s0;
@@ -184,11 +232,30 @@ export function createViewerObjectSweep(physics: (setupId: number) => ObjectPhys
     let hi = Math.min(limit, lo + step);
     for (let i = 0; i < REFINE_ITERATIONS; i++) {
       const mid = (lo + hi) / 2;
-      const c = { x: p.x + dx * mid, y: p.y + dy * mid, z: p.z + dz * mid };
-      const touched = coll.sweepSphere(c, { x: c.x + dx * PROBE_STEP, y: c.y + dy * PROBE_STEP, z: c.z + dz * PROBE_STEP }, r);
-      if (touched) hi = mid; else lo = mid;
+      if (touchedAt(mid)) hi = mid; else lo = mid;
     }
     return lo;
+  }
+
+  /** One blocker's contact distance along the boom (world pivot / direction), or `limit`. */
+  function contactWith(b: CreatureBlocker, pivot: { x: number; y: number; z: number }, dx: number, dy: number, dz: number, limit: number): number {
+    const model = physics(b.setupId);
+    if (!model) return limit;
+    if (usesBsp(b, model)) {
+      const e = entryFor(b, model);
+      if (!e.collision) return limit;
+      toLocal(b.quat, pivot.x - b.worldX, pivot.y - b.worldY, pivot.z - b.worldZ, lp);
+      toLocal(b.quat, dx, dy, dz, ld);
+      return contact(e.collision, e.bound, 0, 0, 0, lp, ld.x, ld.y, ld.z, limit);
+    }
+    const coll = shapes ??= new DungeonCollision();
+    const keys = addCreatureObstacles(coll, [b], physics);
+    try {
+      if (keys.length === 0) return limit;
+      return contact(coll, boundOf(b, model), b.worldX, b.worldY, b.worldZ, pivot, dx, dy, dz, limit);
+    } finally {
+      for (const k of keys) coll.removeKey(k);
+    }
   }
 
   return {
@@ -197,11 +264,12 @@ export function createViewerObjectSweep(physics: (setupId: number) => ObjectPhys
       if (len < 0.001 || !(clipped > 0)) return clipped;
       clips++;
       const dx = behindX / len, dy = behindY / len, dz = behindZ / len;
-      const reach = soughtDist + r + REACH_MARGIN;
-      source.getViewerBlockersNear(pivot.x, pivot.z, reach, blockers, pivot.x + dx * soughtDist, pivot.z + dz * soughtDist);
+      // Only the stretch the landblock left is swept, so only objects near it are candidates.
+      const span = Math.min(soughtDist, clipped);
+      source.getViewerBlockersNear(pivot.x, pivot.z, span + r + REACH_MARGIN, blockers, pivot.x + dx * span, pivot.z + dz * span);
       let best = clipped;
       for (const b of blockers) {
-        const found = contact(entryFor(b), b, pivot, dx, dy, dz, best);
+        const found = contactWith(b, pivot, dx, dy, dz, best);
         if (found < best) best = found;
       }
       blockers.length = 0;
