@@ -23,6 +23,7 @@ tools
 !tools/lib/diag-build.ts
 !tools/lib/three-counters.ts
 !tools/lib/three-counters-runtime.js
+!tools/check-built-assets.mjs
 
 # DreamWeave relay secrets (copy of services/ws-tcp-bridge/dreamweave.env.template)
 dreamweave.env
