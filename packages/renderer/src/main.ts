@@ -148,7 +148,7 @@ import { PingLatencyTracker } from './network/PingLatencyTracker.js';
 import { GameActions } from './network/GameActions.js';
 import { pageDebugToolsEnabled, harnessDegMulPin } from './utils/debugTools.js';
 import { autoPlayAllowed, automationAllowed, edition, equipAutoReplace, isDreamWeave, setEdition } from './dreamweave/edition.js';
-import { autoSortWieldOptions, runWearStep } from './dreamweave/inventory/equipReplace.js';
+import { autoSortWieldOptions, runWearStep, wearReplaceRefusal } from './dreamweave/inventory/equipReplace.js';
 import { diagnosticsOn } from './dreamweave/diagnostics.js';
 import { DW_DIAG_BUILD } from './dreamweave/diagBuild.js';
 import { WorldSession } from './dreamweave/worldSession.js';
@@ -482,7 +482,7 @@ import {
 } from './inventory/ItemHolderPlacement.js';
 import { attemptPlaceIn3D, canBeginWorldDrag, WorldDropHandoff, PLACE_IN_3D_STRINGS, type PlaceIn3DAction, type PlaceIn3DItem, type PlaceIn3DTarget } from './inventory/AttemptPlaceIn3D.js';
 import { combatButtonDropWields, itemListDragOverState, type ShortcutSlotDragObject } from './ui/UIItemDragAccept.js';
-import { acceptPaperdollDrop, autoSortDecision, autoWieldPrecheck, eraAutoWieldLine, type AutoWieldPrecheckOptions, PAPERDOLL_WEARABLE_MASK, paperdollBandDragAcceptState, paperdollSlotDragAcceptState, type PaperdollDropObject, type PaperdollDropTarget, type PaperdollWearContext } from './inventory/PaperdollDragObject.js';
+import { acceptPaperdollDrop, autoSortDecision, autoWieldPrecheck, eraAutoWieldLine, type AutoWieldPrecheckOptions, PAPERDOLL_STRINGS, PAPERDOLL_WEARABLE_MASK, paperdollBandDragAcceptState, paperdollSlotDragAcceptState, type PaperdollDropObject, type PaperdollDropTarget, type PaperdollWearContext } from './inventory/PaperdollDragObject.js';
 import { applyServerWieldObject } from './inventory/ServerWieldObject.js';
 import { SelectionHistory, giveSelectedObject, dropSelectedObject } from './inventory/GiveDropCommands.js';
 import { appearanceLookKey } from './ui/PaperdollRedrawGate.js';
@@ -7895,6 +7895,11 @@ async function main() {
    * (onInventoryPut) until nothing covers the item, when the wear goes out exactly as a plain band drop sends it.
    */
   function continueWearReplace(item: InventoryItem, seen: Set<number>, retry: boolean, ground = false): boolean {
+    /** "You must remove your <blocker> to wear that": what the non-replace path says for a covered wear. */
+    const blockedLine = (blockerId: number): string => {
+      const b = playerState.equipment.getAll().find((e) => e.id === blockerId);
+      return PAPERDOLL_STRINGS.mustRemoveToWear.replace('%s', b ? getAppropriateName(b.name, b.pluralName, b.stackSize) : 'armor');
+    };
     return runWearStep({
       decide: (skipGate) => {
         const ctx = paperdollWearContext();
@@ -7912,6 +7917,17 @@ async function main() {
           name: getAppropriateName(blocker.name, blocker.pluralName, blocker.stackSize),
         };
       },
+      blockedLine,
+      // Before anything comes off: the refusals the server would give after the player was already stripped.
+      refusal: (firstBlockerId) => wearReplaceRefusal({
+        itemName: getAppropriateName(item.name, item.pluralName, item.stackSize),
+        blockedLine: blockedLine(firstBlockerId),
+        inTrade: gameUI.tradeStateGuids().has(item.id),
+        ground,
+        inCombat: gameUI.hudState.combatMode !== CombatMode.NonCombat,
+        appraisal: itemPopover?.cache.get(item.id)?.data ?? null,
+        viewer: playerSkillTable ? viewerSnapshotFrom(playerState, playerSkillTable) : null,
+      }),
       // An object off the ground is picked up and worn by the server: nothing is equipped locally before it says so.
       sendWear: (location) => ground
         ? !!sendGameAction?.(GameActionType.GetAndWieldItem, buildGetAndWieldItemPayload(item.id, location))

@@ -309,6 +309,9 @@ export function acceptPaperdollDrop(
   }
   if ((slot & fits) === 0) return { wieldLocation: null };
   if ((slot & PAPERDOLL_AUTOWEAR_SLOT_MASK) !== 0) return autoWear(obj, ctx);
+  // DreamWeave equipAutoReplace(): the armor body slots (0x200-0x4000) are wears too: ACE widens a Clothing wield to the
+  // whole valid mask and refuses on a ClothingPriority overlap, so a single-bit AutoWield there would strip nothing.
+  if (ctx.autoReplace && (slot & PAPERDOLL_WEARABLE_MASK) !== 0) return autoWear(obj, ctx);
   return autoWield(obj, side, ctx);
 }
 

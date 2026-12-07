@@ -11,7 +11,8 @@ import {
   type PaperdollDropObject, type PaperdollEquippedObject, type PaperdollWearContext,
 } from '../packages/renderer/src/inventory/PaperdollDragObject.js';
 import {
-  autoSortWieldOptions, autoWearBlockers, runWearStep, type WearDequipResult,
+  autoSortWieldOptions, autoWearBlockers, runWearStep, wearReplaceRefusal, WEAR_NOT_AT_PEACE_LINE,
+  type WearDequipResult, type WearRefusalFacts, type WearStepDeps,
 } from '../packages/renderer/src/dreamweave/inventory/equipReplace.js';
 import { equipAutoReplace, inventorySlotsViewOnly, resetEdition, setEdition } from '../packages/renderer/src/dreamweave/edition.js';
 import { mountGameUI, type GameUIFixture } from './_harness/gameui.js';
@@ -61,9 +62,16 @@ describe('the wear decision under autoReplace', () => {
     expect(out.notice).toBeUndefined();
     expect(out.wearReplace).toEqual({ location: LOC_BODY | LOC_ARMS, blockerIds: [BREASTPLATE.id, SLEEVES.id] });
   });
-  it('an armor-slot drop goes the same way', () => {
+  it('a drop on the Shirt slot goes the same way', () => {
     const out = acceptPaperdollDrop(HAUBERK, { kind: 'slot', mask: 0x2 }, ctxOf([BREASTPLATE, SLEEVES]));
     expect(out.wearReplace?.blockerIds).toEqual([BREASTPLATE.id, SLEEVES.id]);
+  });
+  it('the hauberk on the Chest armor slot (0x200) takes the breastplate and sleeves off first', () => {
+    const hauberk = carried(0x201, 'Hauberk', 0x1e00, 0x1a);
+    const out = acceptPaperdollDrop(hauberk, { kind: 'slot', mask: EquipMask.ChestArmor }, ctxOf([
+      piece(0x101, 'Breastplate', 0x200, 0x2, 0x200), piece(0x102, 'Sleeves', 0x1800, 0x18, 0x1800)]));
+    expect(out.wieldLocation).toBeNull();
+    expect(out.wearReplace).toEqual({ location: 0x1e00, blockerIds: [0x101, 0x102] });
   });
   it('no overlap wears at once, with the whole valid mask', () => {
     const out = acceptPaperdollDrop(HAUBERK, { kind: 'band' }, ctxOf([GREAVES]));
@@ -94,7 +102,11 @@ describe('the wear decision under autoReplace', () => {
 });
 
 /** A simulated server and pack around runWearStep: dequips take effect at once, the confirmation is the loop's next turn. */
-function simulate(start: PaperdollEquippedObject[], item: PaperdollDropObject, opts: { packFull?: boolean; blockerComesBack?: number } = {}) {
+const blockedLine = (id: number, from: PaperdollEquippedObject[]): string =>
+  PAPERDOLL_STRINGS.mustRemoveToWear.replace('%s', from.find((e) => e.id === id)?.name ?? 'armor');
+
+function simulate(start: PaperdollEquippedObject[], item: PaperdollDropObject,
+  opts: { packFull?: boolean; blockerComesBack?: number; refusal?: string } = {}) {
   let equipped = [...start];
   const lines: string[] = [];
   const sentWear: number[] = [];
@@ -117,12 +129,42 @@ function simulate(start: PaperdollEquippedObject[], item: PaperdollDropObject, o
     sendWear: (loc: number) => { sentWear.push(loc); return true; },
     say: (line: string) => { lines.push(line); },
     pend: (p: { blockingId: number; containerId: number } | null) => { pending = p; },
+    blockedLine: (id: number) => blockedLine(id, start),
+    refusal: () => opts.refusal ?? null,
   };
   const first = runWearStep(deps, seen, false);
   let rounds = 0;
   while (pending && rounds++ < 10) { runWearStep(deps, seen, true); } // the dequip left the gate closed: the retry must skip it
   return { first, lines, sentWear, dequipped, equipped: () => equipped, rounds };
 }
+
+// Every Slots-view body slot, as GameUI builds them (checked against the real panel below), is a wear target.
+const BODY_MASKS: Array<[string, number]> = [
+  ['Head', EquipMask.HeadWear], ['Chest', EquipMask.ChestArmor], ['Abdomen', EquipMask.AbdomenArmor],
+  ['Upper Arms', EquipMask.UpperArmArmor], ['Lower Arms', EquipMask.LowerArmArmor], ['Hands', EquipMask.HandWear],
+  ['Upper Legs', EquipMask.UpperLegArmor], ['Lower Legs', EquipMask.LowerLegArmor], ['Feet', EquipMask.FootWear],
+];
+describe('a drop on any body slot is a wear (every Slots-view body slot)', () => {
+  for (const [label, mask] of BODY_MASKS) {
+    it(`${label} (0x${mask.toString(16)}): a covering worn piece is taken off first, the whole valid mask is worn`, () => {
+      const item = carried(0x400, 'Piece', mask | 0x1000000, 0x2); // valid = this slot plus a bit the slot is not
+      const covering = piece(0x401, 'Covering', 0x40000000, 0x2, 0x40000000);
+      const out = acceptPaperdollDrop(item, { kind: 'slot', mask }, ctxOf([covering]));
+      expect(out.wieldLocation).toBeNull();
+      expect(out.wearReplace).toEqual({ location: mask | 0x1000000, blockerIds: [0x401] });
+    });
+    it(`${label}: no overlap wears at once with the whole valid mask; switch off keeps upstream's drop`, () => {
+      const item = carried(0x400, 'Piece', mask | 0x1000000, 0x2);
+      expect(acceptPaperdollDrop(item, { kind: 'slot', mask }, ctxOf([]))).toEqual({ wieldLocation: mask | 0x1000000 });
+      const off = acceptPaperdollDrop(item, { kind: 'slot', mask }, ctxOf([], { autoReplace: false }));
+      expect(off.wearReplace).toBeUndefined();
+    });
+  }
+  it('a slot the item does not fit is still refused (nothing to replace)', () => {
+    const item = carried(0x400, 'Piece', EquipMask.ChestArmor, 0x2);
+    expect(acceptPaperdollDrop(item, { kind: 'slot', mask: EquipMask.LowerLegArmor }, ctxOf([BREASTPLATE]))).toEqual({ wieldLocation: null });
+  });
+});
 
 describe('runWearStep: take the covering pieces off one at a time, then wear', () => {
   it('a hauberk over a breastplate and sleeves: both come off, in order, then one wear with the whole mask', () => {
@@ -146,23 +188,88 @@ describe('runWearStep: take the covering pieces off one at a time, then wear', (
     expect(r.lines[0]).toContain('Breastplate');
     expect(r.lines[0]).toContain(AUTOWIELD_CANNOT_UNWIELD_SUFFIX.replace('%s', 'Breastplate'));
   });
-  it('a blocker that will not stay off is not taken off twice, and the wear is never sent over it', () => {
+  it('a blocker that will not stay off is not taken off twice, the wear is never sent over it, and the player is told', () => {
     const r = simulate([BREASTPLATE, SLEEVES], HAUBERK, { blockerComesBack: BREASTPLATE.id });
     expect(r.dequipped.filter((id) => id === BREASTPLATE.id)).toHaveLength(1);
     expect(r.sentWear).toEqual([]);
+    expect(r.lines[r.lines.length - 1]).toBe('You must remove your Breastplate to wear that');
   });
-  it('the retry bypasses the request gate that the dequip left closed; the first step does not', () => {
+  it('a blocker that vanished from our record before its dequip: nothing sent, the player is told', () => {
+    const lines: string[] = [];
+    const ok = runWearStep({
+      decide: () => ({ wieldLocation: null, wearReplace: { location: 1, blockerIds: [BREASTPLATE.id] } }),
+      dequip: () => null, sendWear: () => { throw new Error('must not wear'); },
+      say: (l) => lines.push(l), pend: () => {}, blockedLine: (id) => blockedLine(id, [BREASTPLATE]), refusal: () => null,
+    }, new Set(), false);
+    expect(ok).toBe(true);
+    expect(lines).toEqual(['You must remove your Breastplate to wear that']);
+  });
+  it('a refusal up front (trade, not at peace, unmet requirement) dequips nothing and wears nothing', () => {
+    const r = simulate([BREASTPLATE, SLEEVES], HAUBERK, { refusal: 'refused up front' });
+    expect(r.lines).toEqual(['refused up front']);
+    expect(r.dequipped).toEqual([]);
+    expect(r.sentWear).toEqual([]);
+    expect(r.equipped().map((e) => e.id)).toEqual([BREASTPLATE.id, SLEEVES.id]);
+  });
+  it('the refusal is asked once, before the first dequip only (never on a retry)', () => {
+    let asked = 0;
+    const deps: WearStepDeps = {
+      decide: () => ({ wieldLocation: null, wearReplace: { location: 1, blockerIds: [BREASTPLATE.id, SLEEVES.id] } }),
+      dequip: (id) => ({ sent: true, containerId: PLAYER, name: String(id) }),
+      sendWear: () => true, say: () => {}, pend: () => {}, blockedLine: () => 'x',
+      refusal: () => { asked++; return null; },
+    };
+    const seen = new Set<number>();
+    runWearStep(deps, seen, false);
+    runWearStep(deps, seen, true);
+    expect(asked).toBe(1);
+  });
+  it('the first step does not skip the request gate (the retry does, see the hauberk test)', () => {
     // First step with the gate closed: acceptPaperdollDrop's own refusal line, nothing dequipped.
     let equipped = [BREASTPLATE];
     const lines: string[] = [];
     const ok = runWearStep({
       decide: () => acceptPaperdollDrop(HAUBERK, { kind: 'band' }, ctxOf(equipped, { readyRefusal: 'one item at a time' })),
       dequip: () => { equipped = []; return { sent: true, containerId: PLAYER, name: 'x' }; },
-      sendWear: () => true, say: (l) => lines.push(l), pend: () => {},
+      sendWear: () => true, say: (l) => lines.push(l), pend: () => {}, blockedLine: () => 'x', refusal: () => null,
     }, new Set(), false);
     expect(ok).toBe(true);
     expect(lines).toEqual(['one item at a time']);
     expect(equipped).toEqual([BREASTPLATE]);
+  });
+});
+
+describe('wearReplaceRefusal: foreseeable refusals come before anything is taken off', () => {
+  const viewer = {
+    skills: new Map(), attributes: new Map(), vitals: new Map(), level: 30,
+  } as unknown as NonNullable<WearRefusalFacts['viewer']>;
+  const levelReq = (diff: number) => ({ propertiesInt: new Map<number, number>([[158, 7], [159, 0], [160, diff]]) });
+  const facts = (over: Partial<WearRefusalFacts> = {}): WearRefusalFacts => ({
+    itemName: 'Hauberk', blockedLine: 'You must remove your Breastplate to wear that',
+    inTrade: false, ground: false, inCombat: false, appraisal: null, viewer, ...over,
+  });
+  it('nothing in the way: no refusal', () => { expect(wearReplaceRefusal(facts())).toBeNull(); });
+  it('an item in a trade: the covered-wear line', () => {
+    expect(wearReplaceRefusal(facts({ inTrade: true }))).toBe('You must remove your Breastplate to wear that');
+  });
+  it('a ground object while not at peace: the server wording; carried in combat is not refused here', () => {
+    expect(wearReplaceRefusal(facts({ ground: true, inCombat: true }))).toBe(WEAR_NOT_AT_PEACE_LINE);
+    expect(wearReplaceRefusal(facts({ ground: true, inCombat: false }))).toBeNull();
+    expect(wearReplaceRefusal(facts({ ground: false, inCombat: true }))).toBeNull();
+  });
+  it('a cached appraisal with an unmet level requirement: the client wield-failure line naming the item', () => {
+    expect(wearReplaceRefusal(facts({ appraisal: levelReq(80) }))).toBe("The Hauberk can't be wielded");
+  });
+  it('a met requirement, or no cached appraisal: proceed', () => {
+    expect(wearReplaceRefusal(facts({ appraisal: levelReq(20) }))).toBeNull();
+    expect(wearReplaceRefusal(facts({ appraisal: null }))).toBeNull();
+  });
+  it('a requirement the client cannot judge gives no mark and no refusal (a skill the snapshot lacks)', () => {
+    const skillReq = { propertiesInt: new Map<number, number>([[158, 1], [159, 6], [160, 300]]) };
+    expect(wearReplaceRefusal(facts({ appraisal: skillReq }))).toBeNull();
+  });
+  it('no viewer snapshot yet: proceed', () => {
+    expect(wearReplaceRefusal(facts({ appraisal: levelReq(80), viewer: null }))).toBeNull();
   });
 });
 
@@ -259,6 +366,12 @@ describe('the inventory shows the Slots view only (GameUI in happy-dom)', () => 
     expect(portraitCalls).toEqual([]);
     expect(paperdoll().querySelector('canvas[data-paperdoll-portrait]')).toBeNull();
     expect(H.ui.paperdollPortraitEl).toBeNull();
+  });
+  it('the body-slot table the drop tests walk is the panel\'s own list (no slot is missed)', () => {
+    dw();
+    open();
+    const shown: number[] = H.ui.inventoryShownEquipSlots().body.map((d: { mask: number }) => d.mask);
+    expect([...shown].sort((x, y) => x - y)).toEqual(BODY_MASKS.map(([, m]) => m).sort((x, y) => x - y));
   });
   it('upstream: the portrait is built first, with the Slots toggle', () => {
     upstream();
