@@ -165,7 +165,7 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
   if (spec.buildings > 0) { const f = mesh('building_fallback'); f.userData.acLandCell = true; add(f); buildingFallbacks.push(f); }
   for (let i = 0; i < (spec.cellMeshes ?? 0); i++) { const c = mesh(`envcell_${hex8(0xa8b40100 + i)}`); add(c); buildingFallbacks.push(c); }
   const terrainMeshes: THREE.Mesh[] = [];
-  for (let i = 0; i < spec.terrain; i++) { const t = mesh(''); terrainMeshes.push(t); add(t); }
+  for (let i = 0; i < spec.terrain; i++) { const t = mesh(''); t.frustumCulled = false; terrainMeshes.push(t); add(t); } // the pools build their meshes with frustumCulled false (terrain frustum culling is off by default)
   const skyObject = mesh('');
   add(skyObject);
   const skyObjectsGroup = new THREE.Group(); skyObjectsGroup.name = 'sky_objects'; skyObjectsGroup.add(mesh('sun')); add(skyObjectsGroup);
@@ -291,7 +291,12 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
     render(s: THREE.Scene, cam: THREE.Camera): void {
       this.info.render.calls = 0; this.info.render.triangles = 0;
       s.updateMatrixWorld();
-      s.traverseVisible((o) => { if ((o as THREE.Mesh).isMesh) this.renderBufferDirect(cam, s, (o as THREE.Mesh).geometry, (o as THREE.Mesh).material, o, null); });
+      s.traverseVisible((o) => {
+        if (!(o as THREE.Mesh).isMesh) return;
+        // three's frustum test: a pool mesh with frustumCulled on and out of view (the fake: every other one) is not submitted.
+        if (o.frustumCulled && terrainMeshes.indexOf(o as THREE.Mesh) % 2 === 1) return;
+        this.renderBufferDirect(cam, s, (o as THREE.Mesh).geometry, (o as THREE.Mesh).material, o, null);
+      });
     }
   }
   const renderer = new FakeRenderer();
@@ -339,7 +344,7 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
     __ac: {
       framePhases, sceneManager, serverObjectManager: som, gameUI,
       landblockObjects: { loadedBuildingMeshes: new Map([[0xa8b4, buildingFallbacks]]) },
-      terrainRenderer: { poolMeshes: () => [...terrainMeshes] },
+      terrainRenderer: { poolMeshes: () => [...terrainMeshes], setTerrainFrustumCull: (on: boolean) => { for (const m of terrainMeshes) m.frustumCulled = on; } },
       skybox: { skyObject, skyObjectsGroup },
       degradeLod: { controller: { degMul: 1 } },
       contentSize: { sceneChildren: scene.children.length },
