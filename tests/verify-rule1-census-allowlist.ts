@@ -11,12 +11,18 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { analyzeCensus, type CensusDrawRow, type CensusRecord, type PassKind } from '../tools/lib/visibility-census-lib.ts';
 import {
-  RULE1_PIXEL_BOUND, RULE1_RESIDUAL_ALLOWLIST, RULE1_TRIAGE_DOC, classifyFalseCulls, formatExcused, isRule1OnlyRun, residualEntryFor, rule1PixelBound,
+  PAGE_RULE_STATE_SRC, RULE1_PIXEL_BOUND, RULE1_RESIDUAL_ALLOWLIST, RULE1_TRIAGE_DOC, classifyFalseCulls, formatExcused, isRule1OnlyRun, isRule1OnlyState, residualEntryFor,
+  rule1PixelBound, scopeProblem, type PageRuleState,
 } from '../tools/lib/rule1-residual.ts';
-import { EXIT_FALSE_CULL, runCensus, type CensusDeps, type CensusOptions } from '../tools/visibility-census.ts';
+import { EXIT_FALSE_CULL, runCensus, visibilityCensusTask, type CensusDeps, type CensusOptions } from '../tools/visibility-census.ts';
+import { gameUrl, withParams } from '../tools/lib/game-session.ts';
 import type { PerfScenario } from '../tools/lib/perf-scenario.ts';
 
 const REPO = join(dirname(fileURLToPath(import.meta.url)), '..');
+
+/** What the page reports on the close-only run: rule 1 on and dry, rule 2 and the flood on and not dry. */
+const RULE1_ONLY_STATE: PageRuleState = { close: { on: true, dry: true }, query: { on: true, dry: false }, flood: { on: true, dry: false } };
+const stateWith = (over: Partial<PageRuleState>): PageRuleState => ({ ...RULE1_ONLY_STATE, ...over });
 
 // ---------------------------------------------------------------------------------------------------------------------------------
 // A synthetic census record: a main pass (and optionally a shadow pass) per frame, one tagged draw per object.
@@ -72,7 +78,9 @@ function deps(rec: CensusRecord, scenarioName = 'town-40fps'): CensusDeps & { lo
   return Object.assign(base, { logs });
 }
 
-async function run(rec: CensusRecord, over: Partial<CensusOptions> = {}, scenarioName = 'town-40fps'): Promise<{ code: number; logs: string[]; gate: Awaited<ReturnType<typeof runCensus>>['file'] }> {
+async function run(rec: CensusRecord, over: Partial<CensusOptions> = {}, scenarioName = 'town-40fps', ruleState: PageRuleState | null | 'absent' = RULE1_ONLY_STATE): Promise<{ code: number; logs: string[]; gate: Awaited<ReturnType<typeof runCensus>>['file'] }> {
+  const holder = rec as CensusRecord & { ruleState?: PageRuleState | null };
+  if (ruleState === 'absent') delete holder.ruleState; else holder.ruleState = ruleState;   // 'absent': the record has no ruleState property at all
   const { mkdtempSync, rmSync } = await import('node:fs');
   const { tmpdir } = await import('node:os');
   const dir = mkdtempSync(join(tmpdir(), 'rule1-allow-'));
@@ -102,6 +110,68 @@ describe('rule 1 census allow-list: the scope', () => {
     expect(isRule1OnlyRun(['doorclosedry=1', 'doorwayquerydry=0'])).toBe(true);    // a switch turned off is not dry
   });
 
+  // The review's spellings (F1). The tools build the page URL with withParams, whose LAST value of a key wins, so the argv check must read the last value too.
+  it('argv spellings: the last value of a repeated key wins, as it does in the URL the page gets', () => {
+    expect(isRule1OnlyRun(['doorclosedry=1', 'doorwayquerydry=0', 'doorwayquerydry=1'])).toBe(false);   // rule 2 IS dry on the page
+    expect(isRule1OnlyRun(['doorclosedry=1', 'doorwayquerydry=1', 'doorwayquerydry=0'])).toBe(true);    // turned off again
+    expect(isRule1OnlyRun(['doorclosedry=1', 'doorclosedry=0'])).toBe(false);                            // rule 1 not dry on the page
+    expect(isRule1OnlyRun(['doorclosedry=0', 'doorclosedry=1'])).toBe(true);
+    expect(isRule1OnlyRun(['doorclosedry=1', 'doorwayflooddry=0', 'doorwayflooddry=true'])).toBe(false);
+  });
+
+  it('argv and the page URL agree on the last-wins spelling (withParams is the URL the census loads)', () => {
+    const url = (params: Array<[string, string]>, base = 'http://h/?ace'): string => withParams(base, params);
+    const dry = (u: string, k: string): string | null => new URL(u).searchParams.get(k);
+    const u = url([['doorclosedry', '1'], ['doorwayquerydry', '0'], ['doorwayquerydry', '1']]);
+    expect(dry(u, 'doorwayquerydry')).toBe('1');
+    expect(isRule1OnlyRun(['doorclosedry=1', 'doorwayquerydry=0', 'doorwayquerydry=1'])).toBe(false);
+    // The AC_URL spelling: the URL itself carries a switch argv never named.
+    const env = { AC_URL: 'http://h/?ace&account=a&password=b&doorwayquerydry=1' } as NodeJS.ProcessEnv;
+    const fromEnv = gameUrl({ role: 'perf', cb: 'x', params: [['doorclosedry', '1']], env });
+    expect(dry(fromEnv, 'doorwayquerydry')).toBe('1');
+    expect(isRule1OnlyRun(['doorclosedry=1'])).toBe(true);                // argv alone is fooled ...
+    expect(isRule1OnlyState(stateWith({ query: { on: true, dry: true } }))).toBe(false);   // ... the page's own report is not
+    const fromEnvFlood = gameUrl({ role: 'perf', cb: 'x', params: [['doorclosedry', '1']], env: { AC_URL: 'http://h/?ace&account=a&password=b&doorwayflooddry=true' } as NodeJS.ProcessEnv });
+    expect(dry(fromEnvFlood, 'doorwayflooddry')).toBe('true');
+    expect(isRule1OnlyRun(['doorclosedry=1'])).toBe(true);
+    expect(isRule1OnlyState(stateWith({ flood: { on: true, dry: true } }))).toBe(false);
+  });
+
+  it('page state: only rule 1 on and dry, with rule 2 and the flood not dry, is in scope; missing or malformed state is not', () => {
+    expect(isRule1OnlyState(RULE1_ONLY_STATE)).toBe(true);
+    expect(isRule1OnlyState(stateWith({ close: { on: true, dry: false } }))).toBe(false);   // rule 1 live, not dry
+    expect(isRule1OnlyState(stateWith({ close: { on: false, dry: true } }))).toBe(false);   // rule 1 off
+    expect(isRule1OnlyState(stateWith({ query: { on: true, dry: true } }))).toBe(false);
+    expect(isRule1OnlyState(stateWith({ query: { on: false, dry: true } }))).toBe(false);    // a dry rule 2 excludes the run even when it reports off
+    expect(isRule1OnlyState(stateWith({ flood: { on: true, dry: true } }))).toBe(false);
+    expect(isRule1OnlyState(null)).toBe(false);
+    expect(isRule1OnlyState(undefined)).toBe(false);
+    expect(isRule1OnlyState({ close: { on: true, dry: true } } as unknown as PageRuleState)).toBe(false);
+    expect(scopeProblem(['doorclosedry=1'], RULE1_ONLY_STATE)).toBeNull();
+    expect(scopeProblem(['doorclosedry=1'], null)).toMatch(/did not report/);
+    expect(scopeProblem(['debug=1'], RULE1_ONLY_STATE)).toMatch(/--param does not say/);               // the argv check is an additional AND
+    expect(scopeProblem(['doorclosedry=1'], stateWith({ query: { on: true, dry: true } }))).toMatch(/not the run where only rule 1 is dry/);
+  });
+
+  it('the page expression reports the three rules without passing an argument (report-only) and answers null when anything is missing', () => {
+    const calls: unknown[][] = [];
+    const getter = (s: unknown) => function (this: unknown, ...a: unknown[]) { calls.push(a); return s; };
+    const mk = (d: unknown): unknown => new Function('window', `return ${PAGE_RULE_STATE_SRC};`)({ acDebug: d });
+    const full = { setDoorClose: getter({ on: true, override: null, dry: true }), setDoorwayQuery: getter({ on: true, dry: false, proxy: false }), setDoorwayFlood: getter({ on: true, dry: false }) };
+    expect(mk(full)).toEqual(RULE1_ONLY_STATE);
+    expect(calls).toEqual([[], [], []]);                                  // no argument: nothing was changed
+    expect(mk(undefined)).toBeNull();
+    expect(mk({ ...full, setDoorwayFlood: undefined })).toBeNull();
+    expect(mk({ ...full, setDoorClose: () => { throw new Error('boom'); } })).toBeNull();
+    expect(mk({ ...full, setDoorwayQuery: () => 'x' })).toBeNull();
+  });
+
+  it('the census page task reads the rule state in the same evaluate as the capture', () => {
+    const task = visibilityCensusTask(2);
+    expect(task).toContain('rec.ruleState');
+    expect(task).toContain('setDoorwayQuery');
+  });
+
   it('the allow-list covers one (scenario, cell) pair once, every entry cites the triage file, and the file names the cell', () => {
     expect(existsSync(join(REPO, RULE1_TRIAGE_DOC))).toBe(true);
     const doc = readFileSync(join(REPO, RULE1_TRIAGE_DOC), 'utf8');
@@ -115,6 +185,27 @@ describe('rule 1 census allow-list: the scope', () => {
       expect(doc, key).toContain(e.door);
     }
     expect(RULE1_RESIDUAL_ALLOWLIST.map((e) => e.scenario).sort()).toEqual(['town-40fps', 'town-40fps', 'town-40fps', 'town-40fps', 'town-40fps', 'town-noon', 'town-noon', 'town-noon', 'town-noon', 'town-noon']);
+  });
+
+  it('`door` is documentation only: a listed cell is excused whatever door label the entry carries (documents the current behaviour)', () => {
+    const rows = analyzeCensus(listedFalseCull()).wouldCull.rows;
+    const entry = residualEntryFor(rows[0], 'town-40fps');
+    expect(entry?.door).toBe('7A9B401E');
+    const saved = RULE1_RESIDUAL_ALLOWLIST.find((e) => e === entry)!;
+    const original = saved.door;
+    try {
+      (saved as { door: string }).door = 'WRONG-DOOR';
+      expect(residualEntryFor(rows[0], 'town-40fps')).toBe(entry);
+    } finally { (saved as { door: string }).door = original; }
+    const src = readFileSync(join(REPO, 'tools/lib/rule1-residual.ts'), 'utf8');
+    expect(src).toMatch(/`door` is DOCUMENTATION ONLY/);
+  });
+
+  it('the town-noon entries are marked inferred in their comments until a live close-only noon run confirms them (source scan)', () => {
+    const src = readFileSync(join(REPO, 'tools/lib/rule1-residual.ts'), 'utf8').split('\n');
+    const noon = src.map((l, i) => ({ l, i })).filter(({ l }) => /^\s*\{ scenario: 'town-noon'/.test(l));
+    expect(noon.length).toBe(5);
+    for (const { i } of noon) expect(src[i - 1], `line ${i + 1}`).toMatch(/INFERRED/);
   });
 
   it('every allow-list entry is preceded by a comment citing the triage file (source scan)', () => {
@@ -148,6 +239,53 @@ describe('rule 1 census allow-list: the gate', () => {
       expect(r.logs.join('\n')).not.toContain('excused false culls');
       expect(r.gate?.falseCullGate).toMatchObject({ scope: 'strict', excused: [] });
     }
+  });
+
+  it('the same cell fails when the PAGE reports rule 2 or the flood dry, even though argv says rule 1 only (AC_URL, a repeated key)', async () => {
+    const cases: Array<[string, PageRuleState | null | 'absent']> = [
+      ['rule 2 dry on the page', stateWith({ query: { on: true, dry: true } })],
+      ['flood dry on the page', stateWith({ flood: { on: true, dry: true } })],
+      ['rule 1 not dry on the page', stateWith({ close: { on: true, dry: false } })],
+      ['page state not reported (null)', null],
+      ['page state absent (no ruleState on the record)', 'absent'],
+    ];
+    for (const [label, state] of cases) {
+      const r = await run(listedFalseCull(), {}, 'town-40fps', state);
+      expect(r.code, label).toBe(EXIT_FALSE_CULL);
+      expect(r.gate?.falseCullGate, label).toMatchObject({ scope: 'strict', excused: [] });
+      expect(r.logs.join('\n'), label).toContain('rule 1 allow-list not applied');
+      expect(r.logs.join('\n'), label).not.toContain('excused false culls');
+    }
+    // positive control: the same record with the page reporting rule 1 only passes
+    expect((await run(listedFalseCull(), {}, 'town-40fps', RULE1_ONLY_STATE)).code).toBe(0);
+    // and a repeated key on argv, with a page that agrees, is strict through the argv half too
+    const r = await run(listedFalseCull(), { params: ['doorclosedry=1', 'doorwayquerydry=0', 'doorwayquerydry=1'] });
+    expect(r.code).toBe(EXIT_FALSE_CULL);
+  });
+
+  it('the rule state the page reported is written into the census file', async () => {
+    const r = await run(listedFalseCull());
+    expect(r.gate?.ruleState).toEqual(RULE1_ONLY_STATE);
+    expect(r.gate?.falseCullGate?.pageRules).toEqual(RULE1_ONLY_STATE);
+  });
+
+  it('the excused heading is printed once per run, in the log, never again on stdout', async () => {
+    const { main } = await import('../tools/visibility-census.ts');
+    const out: string[] = [];
+    const orig = console.log;
+    console.log = (...a: unknown[]) => { out.push(a.join(' ')); };
+    const { mkdtempSync, rmSync } = await import('node:fs');
+    const { tmpdir } = await import('node:os');
+    const dir = mkdtempSync(join(tmpdir(), 'rule1-allow-main-'));
+    const rec = listedFalseCull();
+    (rec as CensusRecord & { ruleState?: PageRuleState }).ruleState = RULE1_ONLY_STATE;
+    const d = deps(rec);
+    try {
+      const code = await main(['--scenario', 'town-40fps', '--frames', '2', '--out-dir', dir, '--attended', '--fail-on-false-cull', '--param', 'doorclosedry=1'], d);
+      expect(code).toBe(0);
+    } finally { console.log = orig; rmSync(dir, { recursive: true, force: true }); }
+    const all = [...d.logs, ...out].join('\n');
+    expect(all.split('### excused false culls').length - 1).toBe(1);
   });
 
   it('the same cell in a scenario that is not listed still fails', async () => {
@@ -197,9 +335,9 @@ describe('rule 1 census allow-list: the gate', () => {
     expect(residualEntryFor(rows[0], 'town-40fps')?.door).toBe('7A9B401E');
     expect(residualEntryFor(rows[0], 'town-noon')?.door).toBe('7A9B401E');
     expect(residualEntryFor(rows[0], 'dungeon-1')).toBeNull();
-    expect(classifyFalseCulls(rows, 'town-40fps', ['doorclosedry=1']).excused.length).toBe(1);
-    expect(classifyFalseCulls(rows, 'town-40fps', []).failing.length).toBe(1);
-    expect(formatExcused(classifyFalseCulls(rows, 'town-40fps', []))).toEqual([]);
+    expect(classifyFalseCulls(rows, 'town-40fps', ['doorclosedry=1'], RULE1_ONLY_STATE).excused.length).toBe(1);
+    expect(classifyFalseCulls(rows, 'town-40fps', [], RULE1_ONLY_STATE).failing.length).toBe(1);
+    expect(formatExcused(classifyFalseCulls(rows, 'town-40fps', [], RULE1_ONLY_STATE))).toEqual([]);
   });
 });
 

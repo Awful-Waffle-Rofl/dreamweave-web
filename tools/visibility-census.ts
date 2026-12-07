@@ -33,7 +33,7 @@ import { EXIT_PREFLIGHT_ERROR, EXIT_PREFLIGHT_SKIP, idleOverrideProblem } from '
 import { liveRunner, preflightPorts, preflightPortsFlag } from './perf-ablate.ts';
 import { formatRenderer, readRenderer, type RendererRecord } from './lib/perf-renderer.ts';
 import { gotoScenarioTask, loadScenario, type PerfPage, type PerfScenario } from './lib/perf-scenario.ts';
-import { classifyFalseCulls, formatExcused, type FalseCullGate } from './lib/rule1-residual.ts';
+import { PAGE_RULE_STATE_SRC, classifyFalseCulls, formatExcused, type FalseCullGate, type PageRuleState } from './lib/rule1-residual.ts';
 
 export const DEFAULT_OUT_DIR = join(homedir(), 'perf-lab', 'probes');
 /** 8 frames: the far shadow cascade runs only every few frames (SH_FAR_EVERY = 4), so fewer would see each far-cascade draw once and a single frame is not evidence. */
@@ -117,6 +117,8 @@ export function visibilityCensusTask(frames: number, opts: { frameTimeoutMs?: nu
   let buildId = 'unknown';
   try { buildId = (await (await fetch(new URL('build-id.txt', location.href).href, { cache: 'no-store' })).text()).trim() || 'unknown'; } catch (e) { /* keep unknown */ }
   rec.buildId = buildId;
+  // The rules' own report of their state (acDebug getters called with no argument: report-only), read in the same evaluate as the capture: the gate's scope comes from this, not from argv.
+  try { rec.ruleState = (${PAGE_RULE_STATE_SRC}); } catch (e) { rec.ruleState = null; }
   return rec;
 })()`;
 }
@@ -134,10 +136,12 @@ export interface CensusFile {
   notes: string[];
   subsystems: Record<string, string>;
   analysis: CensusAnalysis;
+  /** The three doorway rules' state the live page reported at capture (null: not reported). The gate's scope is decided from it. */
+  ruleState?: PageRuleState | null;
   /** How --fail-on-false-cull split the false culls (tools/lib/rule1-residual.ts); present only when the flag was given. */
   falseCullGate?: FalseCullGate;
   /** The raw capture the analysis was computed from. */
-  record: CensusRecord & { buildId?: string };
+  record: CensusRecord & { buildId?: string; ruleState?: PageRuleState | null };
 }
 
 export const NOTES = [
@@ -207,9 +211,9 @@ export async function runCensus(opts: CensusOptions, deps: CensusDeps): Promise<
       if (!went.report.held) { deps.log(`[visibility-census] ${scenario.name}: a pin did not hold`); return EXIT_REFUSED; }
       const renderer = await readRenderer(session.page);
       deps.log(`[visibility-census] renderer ${formatRenderer(renderer)}; recording ${opts.frames} frames`);
-      let rec: CensusRecord & { buildId?: string };
+      let rec: CensusRecord & { buildId?: string; ruleState?: PageRuleState | null };
       try {
-        rec = (await session.page.evaluate(visibilityCensusTask(opts.frames))) as CensusRecord & { buildId?: string };
+        rec = (await session.page.evaluate(visibilityCensusTask(opts.frames))) as CensusRecord & { buildId?: string; ruleState?: PageRuleState | null };
       } catch (e) {
         const msg = (e as Error).message ?? String(e);
         if (msg.includes('NO_RENDERER')) { deps.log('[visibility-census] the page has no window.__ac.sceneManager.renderer: load it with debug=1'); return EXIT_REFUSED; }
@@ -230,8 +234,8 @@ export async function runCensus(opts: CensusOptions, deps: CensusDeps): Promise<
         return EXIT_REFUSED;
       }
       const at = deps.now();
-      const gate = opts.failOnFalseCull ? classifyFalseCulls(analysis.wouldCull.rows, scenario.name, opts.params) : null;
-      const file: CensusFile = { schema: 1, kind: 'visibility-census', at: at.toISOString(), scenario: scenario.name, params: opts.params, label: opts.label, frames: opts.frames, buildId: rec.buildId ?? 'unknown', renderer, notes: NOTES, subsystems: SUBSYSTEMS, analysis, ...(gate ? { falseCullGate: gate } : {}), record: rec };
+      const gate = opts.failOnFalseCull ? classifyFalseCulls(analysis.wouldCull.rows, scenario.name, opts.params, rec.ruleState ?? null) : null;
+      const file: CensusFile = { schema: 1, kind: 'visibility-census', at: at.toISOString(), scenario: scenario.name, params: opts.params, label: opts.label, frames: opts.frames, buildId: rec.buildId ?? 'unknown', ruleState: rec.ruleState ?? null, renderer, notes: NOTES, subsystems: SUBSYSTEMS, analysis, ...(gate ? { falseCullGate: gate } : {}), record: rec };
       mkdirSync(opts.outDir, { recursive: true });
       const path = join(opts.outDir, `visibility-census-${utcStamp(at)}.json`);
       writeFileSync(path, JSON.stringify(file, null, 2) + '\n');
@@ -243,7 +247,9 @@ export async function runCensus(opts: CensusOptions, deps: CensusDeps): Promise<
       if (opts.failOnFalseCull && analysis.wouldCull.taggedDistinct === 0) { deps.log('[visibility-census] --fail-on-false-cull was set and no draw carried dwWouldCull (a tag set on an object that is not drawn, a misspelled key, or one set after the render): the gate would pass on nothing'); return EXIT_UNTRUSTED; }
       if (gate) {
         deps.log(`[visibility-census] dry-run gate: ${analysis.wouldCull.taggedDistinct} distinct tagged draws, ${analysis.wouldCull.falseCulls} false culls${gate.excused.length > 0 ? ` (${gate.excused.length} excused by the rule 1 allow-list, ${gate.failing.length} failing)` : ''}`);
+        // The excused rows are printed here and only here (the night script merges stderr and stdout, so a second print in main would repeat the heading); they are also in the file's falseCullGate.
         for (const l of formatExcused(gate)) deps.log(l);
+        if (gate.scope === 'strict' && gate.failing.length > 0 && analysis.wouldCull.falseCulls > 0) deps.log(`[visibility-census] rule 1 allow-list not applied: ${gate.strictBecause}`);
         if (gate.failing.length > 0) { deps.log(`[visibility-census] ${gate.failing.length} FALSE CULLS: draws tagged dwWouldCull had samples (${gate.failing.filter((r) => r.pass === 'main').length} in a main pass)`); return EXIT_FALSE_CULL; }
       }
       return 0;
@@ -268,7 +274,6 @@ export async function main(argv: string[], deps?: CensusDeps): Promise<number> {
     else {
       console.log(`scenario ${file.scenario}${file.params.length ? ` params ${file.params.join(' ')}` : ''} build ${file.buildId}`);
       for (const l of formatCensusSummary(file.analysis)) console.log(l);
-      if (file.falseCullGate) for (const l of formatExcused(file.falseCullGate)) console.log(l);
     }
   }
   return exitCode;
