@@ -24,6 +24,7 @@
  */
 import { spawn } from 'node:child_process';
 import { mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { ALT_PROBE_ARGS, gpuBusyMaxPctFrom, gpuBusyReason, parseAltProbe, parseGpuUtil, parseNetstatListeners, perfHostFrom, perfHostProblem, type PerfHost } from './perf-host.ts';
 
 export interface RunResult { code: number; stdout: string }
 /** Run a command; reject on spawn failure or timeout. */
@@ -37,9 +38,17 @@ export const EXIT_PREFLIGHT_ERROR = 2;
 export const IDLE_MIN_SECS = 1200;
 /** The env var that lowers (or raises) the idle minimum for one run: `PERF_IDLE_MIN_SECS=0` runs a perf-ab A/B with the owner present (docs/perf-lab.md). */
 export const IDLE_MIN_ENV = 'PERF_IDLE_MIN_SECS';
-/** Why the override in `env` is unusable (the message idleMinSecsFrom throws), or null. A CLI calls this once at start so a bad value stops the run before any lock or login. */
+/**
+ * Why a launch-time override in `env` is unusable, or null: the idle minimum (the message idleMinSecsFrom throws) first, then PERF_HOST (perf-host.ts) and, in alt mode,
+ * the GPU busy threshold. A CLI calls this once at start so a bad value stops the run before any lock or login. (The name predates PERF_HOST; every live tool already calls it, so
+ * the new variables are checked at the same one place.)
+ */
 export function idleOverrideProblem(env: NodeJS.ProcessEnv = process.env): string | null {
-  try { idleMinSecsFrom(env); return null; } catch (e) { return (e as Error).message; }
+  try { idleMinSecsFrom(env); } catch (e) { return (e as Error).message; }
+  const host = perfHostProblem(env);
+  if (host) return host;
+  if (perfHostFrom(env) === 'alt') { try { gpuBusyMaxPctFrom(env); } catch (e) { return (e as Error).message; } }
+  return null;
 }
 /**
  * The idle minimum in force: `PERF_IDLE_MIN_SECS` when set, else IDLE_MIN_SECS. It must be a plain non-negative finite number of seconds; anything else
@@ -93,6 +102,15 @@ export interface PreflightOpts {
   log?: (line: string) => void;
   /** Millisecond clock for the durations in the log (a test injects a fake one). Default Date.now. */
   now?: () => number;
+  /** Which machine this is (perf-host.ts): default perfHostFrom(process.env), i.e. PERF_HOST. Never detected. */
+  host?: PerfHost;
+  /** Alt mode: GPU utilization (percent) above which the run is skipped. Default PERF_GPU_BUSY_MAX_PCT, else 15. */
+  gpuBusyMaxPct?: number;
+  /** Alt mode: how many nvidia-smi readings to take (default 3) and the pause between them in ms (default 1000; nvidia-smi's own figure is an average over its last sample period). */
+  gpuSamples?: number;
+  gpuSampleGapMs?: number;
+  /** Pause between GPU readings; default setTimeout (a test injects an instant one). */
+  sleep?: (ms: number) => Promise<void>;
 }
 
 /** A check that gets no time limit of its own is cut off after this long (powershell.exe cold start can take a few seconds). */
@@ -100,6 +118,8 @@ export const DEFAULT_CHECK_TIMEOUT_MS = 20_000;
 /** The whole preflight is cut off after this long, whatever the checks are doing. */
 export const DEFAULT_OVERALL_TIMEOUT_MS = 60_000;
 export const CHECK_NAMES = ['bridge health', 'Windows idle time', 'acclient.exe check', 'ss port check', 'Windows port check', 'session check', 'Windows CPU'] as const;
+/** The alt PC's checks (PERF_HOST=alt): no acclient and no console-session check, the probe for idle (and the CPU fact), netstat for listeners, and the GPU-busy gate. */
+export const ALT_CHECK_NAMES = ['bridge health', 'alt probe idle time', 'ss port check', 'netstat port check', 'GPU busy'] as const;
 const defaultLog = (line: string): void => { try { process.stderr.write(`${line}\n`); } catch { /* a closed log pipe must not fail a preflight */ } };
 
 export interface PreflightFacts {
@@ -112,6 +132,10 @@ export interface PreflightFacts {
   psSession: number | null;
   interactiveSession: number | null;
   windowsCpuPct: number | null;
+  /** Alt mode only (the keys are absent on the main PC, so its recorded facts are unchanged): the mode, the PEAK GPU utilization over the readings (percent), and the probe's free RAM (GB). */
+  host?: PerfHost;
+  gpuBusyPct?: number | null;
+  freeRamGb?: number | null;
 }
 export interface PreflightResult { ok: boolean; reasons: string[]; errors: string[]; facts: PreflightFacts }
 
@@ -226,6 +250,11 @@ export function parseDecimal(out: string): number | null {
 }
 
 export async function preflight(opts: PreflightOpts = {}): Promise<PreflightResult> {
+  let host: PerfHost;
+  try { host = opts.host ?? perfHostFrom(); } catch (e) {
+    // a mistyped PERF_HOST must stop the run, as an error (exit 2), never pick a mode
+    return { ok: false, reasons: [], errors: [(e as Error).message], facts: { bridgeSessions: null, otherSessions: null, idleSecs: null, acclientProcesses: null, busyPorts: null, psSession: null, interactiveSession: null, windowsCpuPct: null } };
+  }
   const run = opts.run ?? defaultRun;
   const health = opts.health ?? defaultHealth;
   const log = opts.log ?? defaultLog;
@@ -241,15 +270,16 @@ export async function preflight(opts: PreflightOpts = {}): Promise<PreflightResu
   const facts: PreflightFacts = { bridgeSessions: null, otherSessions: null, idleSecs: null, acclientProcesses: null, busyPorts: null, psSession: null, interactiveSession: null, windowsCpuPct: null };
 
   // Each check is independent: one failing must not hide the others' skip reasons.
-  const checks: Array<(to: number) => Promise<void>> = [
-    async (to) => {
-      const s = await bounded(health(to), to + 500, 'bridge health');
-      facts.bridgeSessions = s;
-      if (s === 'down') { facts.otherSessions = 0; return; }
-      // The probe's own socket is one session (tools/recreate-ace-server.sh does the same subtraction).
-      facts.otherSessions = Math.max(0, s - 1 - (opts.ownSessions ?? 0));
-      if (facts.otherSessions > 0) reasons.push(`${facts.otherSessions} other bridge session(s) open`);
-    },
+  const bridgeHealthCheck = async (to: number): Promise<void> => {
+    const s = await bounded(health(to), to + 500, 'bridge health');
+    facts.bridgeSessions = s;
+    if (s === 'down') { facts.otherSessions = 0; return; }
+    // The probe's own socket is one session (tools/recreate-ace-server.sh does the same subtraction).
+    facts.otherSessions = Math.max(0, s - 1 - (opts.ownSessions ?? 0));
+    if (facts.otherSessions > 0) reasons.push(`${facts.otherSessions} other bridge session(s) open`);
+  };
+  const mainChecks: Array<(to: number) => Promise<void>> = [
+    bridgeHealthCheck,
     async (to) => {
       const r = await bounded(run('powershell.exe', ['-NoProfile', '-Command', IDLE_PS], to), to + 500, 'Windows idle time');
       const secs = parseDecimal(exited0(r, 'Windows idle time'));
@@ -294,13 +324,57 @@ export async function preflight(opts: PreflightOpts = {}): Promise<PreflightResu
       facts.windowsCpuPct = pct;
     },
   ];
+  // The alt PC (PERF_HOST=alt): standard user in session 0, so CIM, tasklist and Get-NetTCPConnection are denied and GetLastInputInfo sees the wrong session.
+  // Every check keeps the main PC's fail-closed rule: a reading that cannot be taken or parsed is an error, never a pass.
+  const altChecks: Array<(to: number) => Promise<void>> = [
+    bridgeHealthCheck,
+    async (to) => {
+      // The altpc probe reports the CONSOLE user's idle time; its cpu and free RAM ride along as facts for the record.
+      const r = await bounded(run('powershell.exe', [...ALT_PROBE_ARGS], to), to + 500, 'alt probe idle time');
+      const p = parseAltProbe(exited0(r, 'alt probe'));
+      facts.windowsCpuPct = p.cpuPct30s;
+      facts.freeRamGb = p.freeRamGb;
+      if (p.idleInputS === null) throw new Error('alt probe: idle_input_s is null (the console user\'s input time could not be read), so nobody can be ruled out: refusing');
+      facts.idleSecs = p.idleInputS;
+      if (p.idleInputS < idleMin) reasons.push(`console input ${Math.round(p.idleInputS)} s ago (need ${idleMin} s idle)`);
+    },
+    async (to) => {
+      const r = await bounded(run('ss', ['-ltn'], to), to + 500, 'ss -ltn');
+      for (const p of parseListeningPorts(exited0(r, 'ss -ltn'))) listening.add(p);
+    },
+    async (to) => {
+      const r = await bounded(run('netstat.exe', ['-ano'], to), to + 500, 'netstat');
+      for (const p of parseNetstatListeners(exited0(r, 'netstat.exe'))) listening.add(p);
+    },
+    async (to) => {
+      // Games and video use the GPU with no input at all, so idle time alone cannot clear the box. A missing nvidia-smi is an error here, never a pass.
+      const n = Math.max(1, Math.floor(opts.gpuSamples ?? 3));
+      const gap = opts.gpuSampleGapMs ?? 1000;
+      const sleep = opts.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+      const samples: number[] = [];
+      for (let i = 0; i < n; i++) {
+        if (i > 0 && gap > 0) await sleep(gap);
+        const r = await bounded(run('nvidia-smi.exe', ['--query-gpu=utilization.gpu', '--format=csv,noheader,nounits'], to), to + 500, 'nvidia-smi');
+        samples.push(...parseGpuUtil(exited0(r, 'nvidia-smi.exe')));
+      }
+      facts.gpuBusyPct = Math.max(...samples);
+      const why = gpuBusyReason(samples, opts.gpuBusyMaxPct ?? gpuBusyMaxPctFrom());
+      if (why) reasons.push(why);
+    },
+  ];
+  const checks = host === 'alt' ? altChecks : mainChecks;
+  const checkNames: readonly string[] = host === 'alt' ? ALT_CHECK_NAMES : CHECK_NAMES;
+  if (host === 'alt') {
+    facts.host = 'alt'; facts.gpuBusyPct = null; facts.freeRamGb = null;
+    log(`preflight: host alt (PERF_HOST): idle from the altpc probe, ports from netstat.exe, GPU busy gate; acclient and console-session checks skipped`);
+  }
   // Every check runs under its own hard time limit and logs its duration; the whole preflight has a cap too. A check that hits its limit is an ERROR
   // naming the check (an unknown is not a green light). The Windows CPU reading is a fact for the record only: a hang there is logged, never an error.
   log(`preflight: start (${checks.length} checks, limit ${DEFAULT_CHECK_TIMEOUT_MS / 1000} s each unless overridden, overall cap ${overallMs / 1000} s)`);
   const t0 = clock();
-  const running = new Set<string>(CHECK_NAMES);
+  const running = new Set<string>(checkNames);
   const timedChecks = checks.map(async (c, i) => {
-    const name = CHECK_NAMES[i]!;
+    const name = checkNames[i]!;
     const to = limitOf(name);
     const t = clock();
     const secs = (): string => ((clock() - t) / 1000).toFixed(1);
@@ -323,7 +397,7 @@ export async function preflight(opts: PreflightOpts = {}): Promise<PreflightResu
     for (const name of stuck) if (name !== 'Windows CPU') errors.push(`${name}: preflight overall cap of ${overallMs / 1000} s exceeded while this check was still running`);
     log(`preflight: OVERALL CAP of ${overallMs / 1000} s hit; still running: ${stuck.join(', ')}`);
   } else {
-    (first as PromiseSettledResult<void>[]).forEach((r, i) => { if (r.status === 'rejected' && CHECK_NAMES[i] !== 'Windows CPU') errors.push(`${CHECK_NAMES[i]}: ${(r.reason as Error).message}`); });
+    (first as PromiseSettledResult<void>[]).forEach((r, i) => { if (r.status === 'rejected' && checkNames[i] !== 'Windows CPU') errors.push(`${checkNames[i]}: ${(r.reason as Error).message}`); });
   }
 
   facts.busyPorts = ports.filter((p) => listening.has(p));

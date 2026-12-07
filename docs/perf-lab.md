@@ -52,3 +52,48 @@ A profile says a share of `renderer.render` is three's per-draw path (`setProgra
 - Run: serve the counter build (`node --import tsx tools/serve-build.ts <dist dir> <port>`), attach as for `perf-ablate`, then `npx tsx tools/three-overhead-census.ts --scenario town-40fps [--param objbatch=0] [--label L]`. It writes `~/perf-lab/probes/three-census-<utc>.json` (summary and the raw frames). Any other build refuses with exit 3.
 - The counters are counts, not costs (section 1): the hooks add work, so a counter build's frame times mean nothing. Use them to say which branch a scene pays for (a material whose `version` moves every draw, light uniforms re-uploaded after every program switch), then measure that branch's cost with a profile or an ablation before acting on it.
 - A three upgrade that moves an injected anchor makes the build fail naming the anchor (`EDITS` in `tools/lib/three-counters.ts`); update the anchors, never skip one.
+
+## 6. Running on the alt PC (`PERF_HOST=alt`)
+
+The lab was written for the owner's main PC. The alt PC is a second Windows machine where the lab runs as a STANDARD (non-admin) user in Windows session 0 over SSH, with WSL beside it. There the main PC's readings do not work: `Get-CimInstance` (any class), `tasklist.exe` and `Get-NetTCPConnection` are denied, `GetLastInputInfo` reports session 0's own idle time (never the console user's), and the console-session query throws. `PERF_HOST=alt` swaps those readings for ones that do work. The mode is selected by that variable only, never detected, and a value other than `alt`, `main` or unset is an error (`tools/lib/perf-host.ts`). Every live tool already calls `idleOverrideProblem()` at start, which now also rejects a bad `PERF_HOST` (and, in alt mode, a bad `PERF_GPU_BUSY_MAX_PCT`) before any lock or login.
+
+**What the preflight checks in alt mode** (`tools/lib/perf-preflight.ts`; exit codes unchanged: 10 skip, 2 error; every unreadable or unparsable reading is an error, never a pass):
+
+| Check | Main PC | Alt PC |
+|---|---|---|
+| Idle | `GetLastInputInfo` through powershell | `powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\altpc\probe.ps1` (the altpc probe), its `idle_input_s`: the CONSOLE user's keyboard and mouse idle time. A `null`, a missing key or unparsable output is an error (exit 2). Under the same 1200 s minimum and the same `PERF_IDLE_MIN_SECS` override |
+| acclient.exe | `tasklist.exe` | skipped (denied) |
+| Console session | session-id query | skipped (it throws; the probe reads the console user itself) |
+| Listening ports | `ss -ltn` plus `Get-NetTCPConnection` | `ss -ltn` plus `netstat.exe -ano` (LISTENING TCP rows) |
+| GPU busy | none | `nvidia-smi.exe --query-gpu=utilization.gpu --format=csv,noheader,nounits`, 3 readings 1 s apart; the peak over the readings and GPUs above 15% skips (exit 10), because a game or a video uses the GPU with no input at all. `PERF_GPU_BUSY_MAX_PCT=<0..100>` moves the threshold. A missing or unreadable `nvidia-smi.exe` is an error in alt mode |
+| CPU | `Get-CimInstance` (a fact) | the probe's `cpu_pct_30s` (a fact), plus `free_ram_gb` |
+| Bridge sessions | bridge `health` | unchanged |
+
+The recorded facts gain `host`, `gpuBusyPct` and `freeRamGb` in alt mode only; the main PC's facts keep exactly their old keys.
+
+**The floor key's GPU.** A floor key holds the real GPU names and driver versions so a driver update gets fresh floors. It used to come only from `Get-CimInstance Win32_VideoController`; where CIM is denied the query printed nothing and the key silently became `unknown-gpu` with no drivers. `machineInfo` (`tools/perf-ab.ts`, `tools/lib/machine-gpu.ts`) now tries, in order: CIM (first, so the main PC's key is exactly what it was and its floors on disk keep matching), the attached browser's CDP `SystemInfo.getInfo` (`gpu.devices`: the adapters and driver versions Edge itself sees; needs `--attach` or `AC_ATTACH`), then `nvidia-smi.exe` (its driver number, 610.88, is not the Windows driver version, 32.0.16.1088, so a run that falls back to it gets a different key than a CDP run of the same machine: a floor rebuild, never a wrong comparison). With no source, or only a software rasteriser (SwiftShader, llvmpipe), `perf-ab` exits 2 saying what each source answered, and writes no floor. The log line names the source: `GPU from cim|cdp|nvidia-smi`. The host name is part of the key, so the alt PC's floors never mix with the main PC's.
+
+**Crowd spawning on the alt PC.** `crowd-npcs` and any scenario with `population.spawn` stay local-only with no override (section 2): the bridge the page holds must be loopback. The ACE they reach, however, is on the main PC across the LAN, so the bridge's UPSTREAM is not loopback, and the owner approved (2026-12-07) exactly one allowance for that. In alt mode the gate (`tools/lib/crowd-upstream.ts`) additionally requires the bridge's upstream to be loopback or a private-LAN IPv4 literal named in `PERF_CROWD_ALLOW_UPSTREAM` (comma list, for example `PERF_CROWD_ALLOW_UPSTREAM=192.168.1.20`). Public addresses, private ones not listed, hostnames (never resolved), IPv6, a multi-server bridge and an upstream that cannot be determined all refuse with `CrowdTargetError` and nothing sent; an entry in the env that is not a private-LAN literal refuses the whole list. The page cannot say where its bridge forwards, so the gate reads it from the bridge PROCESS: `ss -ltnp` finds the listener on the bridge's port, and its command line and `BRIDGE_TARGET` give the target with the bridge's own precedence (argv[1], then `BRIDGE_TARGET`, then 127.0.0.1). So the bridge must run in the alt PC's WSL (`npx tsx services/ws-tcp-bridge/src/bridge.ts 9090 <ACE host> 9000`); a bridge running on the Windows side cannot be inspected and refuses. Each use logs `[crowd-upstream] LAN allowance used: bridge ws://127.0.0.1:9090 forwards to <ip> ...`. On the main PC (no `PERF_HOST`) nothing changed and the variable is ignored.
+
+**The Edge launcher.** `tools/perf-edge.ts` is the launch command the night scripts carried (`/home/danie/perf-lab/queue-*`), in the repo and tested:
+
+```
+npx tsx tools/perf-edge.ts --machine alt --port 9345 --profile dw-perf     # prints PID=<Windows browser pid>; progress on stderr
+npx tsx tools/perf-edge.ts stop --port 9345                                 # CDP Browser.close, then the reported pid if it is still up
+```
+
+Flags: headless=new, `--ignore-gpu-blocklist --use-angle=d3d11` (the real GPU), `--mute-audio`, `--remote-debugging-port`, a throwaway profile under the Windows `%TEMP%` (`--profile-root` when `cmd.exe` is unavailable), `--window-size=1280,800` and the pointer blink settings. `--machine` is required and picks only the wait (main 60 s, alt 180 s; `--wait-s` overrides), because a cold CDP start on the alt PC is slow. A port that already answers is exit 10: it never attaches to an Edge it did not start. Stop it with `stop`, never by killing the WSL launcher: killing the launcher leaves the Edge running (measured 2026-12-07). `--dry-run` prints the command.
+
+**A run on the alt PC** (inside the alt PC's WSL, with the repo checked out and `npm ci` done):
+
+```
+export PERF_HOST=alt
+# only for a crowd scenario: the main PC's ACE, and a bridge started by hand in this WSL pointing at it
+# export PERF_CROWD_ALLOW_UPSTREAM=<main PC LAN address>; npx tsx services/ws-tcp-bridge/src/bridge.ts 9090 $PERF_CROWD_ALLOW_UPSTREAM 9000 &
+npx tsx tools/perf-edge.ts --machine alt --port 9345 --profile dw-perf
+AC_ATTACH=http://127.0.0.1:9345 AC_BASE=... AC_BRIDGE=ws://127.0.0.1:9090 AC_DW_FILES_DIR=... AC_DW_FILES_DIR_BROWSER='C:\...' \
+  npx tsx tools/perf-ab.ts --aa --base <rev> --scenarios town-40fps       # floors first, as on the main PC
+npx tsx tools/perf-edge.ts stop --port 9345
+```
+
+The lab's own rules apply unchanged (own worktree, a time budget, never `flock` around a perf tool, floors first). Floors are per machine: build them on the alt PC before comparing a candidate there, and never compare an alt-PC number with a main-PC one. What this section could not verify: the alt PC itself was not contacted when it was written, so the probe path, the `netstat.exe` and `nvidia-smi.exe` readings under the standard user, the Edge wait times and `Browser.close` there are taken from the spike's report until the first live run.

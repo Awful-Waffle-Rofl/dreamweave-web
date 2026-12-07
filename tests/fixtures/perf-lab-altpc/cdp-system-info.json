@@ -1,0 +1,41 @@
+{
+ "id": 1,
+ "result": {
+  "gpu": {
+   "devices": [
+    {
+     "vendorId": 4318,
+     "deviceId": 9986,
+     "subSysId": 1360532578,
+     "revision": 161,
+     "vendorString": "",
+     "deviceString": "NVIDIA GeForce RTX 4080 SUPER",
+     "driverVendor": "NVIDIA",
+     "driverVersion": "32.0.16.1088"
+    },
+    {
+     "vendorId": 4098,
+     "deviceId": 5710,
+     "subSysId": 2115507298,
+     "revision": 194,
+     "vendorString": "",
+     "deviceString": "AMD Radeon(TM) Graphics",
+     "driverVendor": "",
+     "driverVersion": "32.0.11024.2"
+    },
+    {
+     "vendorId": 5140,
+     "deviceId": 140,
+     "subSysId": 0,
+     "revision": 0,
+     "vendorString": "",
+     "deviceString": "Microsoft Basic Render Driver",
+     "driverVendor": "",
+     "driverVersion": "10.0.26100.9818"
+    }
+   ]
+  },
+  "modelName": "",
+  "modelVersion": ""
+ }
+}
