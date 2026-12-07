@@ -463,6 +463,60 @@ const objectsCullCastersOff: Ablation = {
 };
 
 /**
+ * doorway.flood: the perf-lab candidate doorway-flood (dreamweave/world/doorwayFlood.ts). The flood is OFF by default, so this entry turns it ON (a
+ * removes-work entry like the hidden kinds: its delta is the cost of the interior draws the flood stops submitting, not a saving put back): walls, furniture and object
+ * parts of a building seen from outdoors are tested against the rectangles of the retail portal walk through their own doorway instead of the union of every punch.
+ * Apply remembers the toggle's override (`acDebug.setDoorwayFlood()` with no argument reports it) and answers `floodCulled`; it REFUSES when the flood culls
+ * nothing at this spot (no open doorway with a room the walk does not reach), because the row would then measure the toggle, not the candidate. Revert puts
+ * the override back (null follows the page switch).
+ *
+ * The control counts the interior draws the flood acts on: every renderBufferDirect call (a world draw, scene not null) of a mesh under a cell group held to the
+ * doorway punch (userData.portalPunchClip, PortalPunch.ts CELL_CLIP_KEY): walls and furniture. With the flood on that count must drop by CONTROL_DROP; with no
+ * clipped interior in view the base is 0 and the row is refused as vacuous.
+ */
+const DOORWAY_FLOOD_NAME = 'doorway.flood';
+/** PortalPunch.ts CELL_CLIP_KEY: the userData flag on a cell group whose structure and furniture are held to the punch. tests/verify-perf-ablate.ts pins that the two agree. */
+export const CELL_CLIP_TAG_KEY = 'portalPunchClip';
+const FLOOD_CONTROL_DROP = 0.02;
+
+const doorwayFlood: Ablation = {
+  name: DOORWAY_FLOOD_NAME,
+  describe: 'turns the doorway flood ON (acDebug.setDoorwayFlood(true); it is off by default): walls, furniture and object parts of a building seen from outdoors are tested against the rectangles of the retail portal walk through their own doorway instead of the union of every punch, so rooms the walk does not reach stop being drawn; nothing else changes; it refuses when the flood culls nothing at this spot or is in dry mode (it hides nothing then), and the control needs a doorway-clipped interior in view',
+  apply: `(() => {
+    const d = (${AC_DEBUG}); if (!d || typeof d.setDoorwayFlood !== 'function') throw new Error(${JSON.stringify(DOORWAY_FLOOD_NAME)} + ': acDebug.setDoorwayFlood is missing (renamed, or the page predates the candidate)');
+    const S = (window.__perfAbl ||= {}); if (S[${JSON.stringify(DOORWAY_FLOOD_NAME)}]) { const r0 = d.setDoorwayFlood(true); return { already: true, floodCulled: r0.floodCulled | 0, touched: [] }; }
+    const was = d.setDoorwayFlood().override;
+    const r = d.setDoorwayFlood(true);
+    if (r.dry) { d.setDoorwayFlood(was === undefined ? null : was); throw new Error(${JSON.stringify(DOORWAY_FLOOD_NAME)} + ': the flood is in dry mode (?doorwayflooddry=1 or setDoorwayFlood(on, true)): it computes and tags but hides nothing, so the row would measure nothing; open the page without ?doorwayflooddry'); }
+    if (!((r.floodCulled | 0) > 0)) { d.setDoorwayFlood(was === undefined ? null : was); throw new Error(${JSON.stringify(DOORWAY_FLOOD_NAME)} + ': the flood culled nothing at this spot (floodGates ' + (r.floodGates | 0) + ', floodRooms ' + (r.floodRooms | 0) + ', floodFallbackGates ' + (r.floodFallbackGates | 0) + '): no open doorway has a room the walk does not reach, so the row would measure nothing'); }
+    S[${JSON.stringify(DOORWAY_FLOOD_NAME)}] = { was: was === undefined ? null : was };
+    return { was: was === undefined ? null : was, on: r.on, floodCulled: r.floodCulled | 0, floodGates: r.floodGates | 0, floodRooms: r.floodRooms | 0, touched: [] };
+  })()`,
+  revert: `(() => {
+    const S = window.__perfAbl; const rec = S && S[${JSON.stringify(DOORWAY_FLOOD_NAME)}]; if (!rec) return { restored: false, replacedByGame: false, gameOwned: [] };
+    const d = (${AC_DEBUG}); const r = d && typeof d.setDoorwayFlood === 'function' ? d.setDoorwayFlood(rec.was) : null;
+    delete S[${JSON.stringify(DOORWAY_FLOOD_NAME)}];
+    return { restored: !!r && r.override === rec.was, replacedByGame: false, gameOwned: [] };
+  })()`,
+  control: {
+    quantity: 'world draws per frame of meshes under a cell group held to the doorway punch (the interior walls and furniture the flood acts on)',
+    observe: `(async () => {
+      ${FRAMES_JS}
+      const r = window.__ac.sceneManager.renderer;
+      const own = Object.prototype.hasOwnProperty.call(r, 'renderBufferDirect'); const orig = r.renderBufferDirect; let n = 0;
+      r.renderBufferDirect = function (camera, scene, geometry, material, object, group) {
+        if (scene !== null) { for (let p = object; p; p = p.parent) { if (p.userData && p.userData[${JSON.stringify(CELL_CLIP_TAG_KEY)}] === true) { n++; break; } } }
+        return orig.call(this, camera, scene, geometry, material, object, group);
+      };
+      const start = f0();
+      try { await frames(${CONTROL_FRAMES}); } finally { if (own) r.renderBufferDirect = orig; else delete r.renderBufferDirect; }
+      return n / ran(start);
+    })()`,
+    expect: { kind: 'dropBy', frac: FLOOD_CONTROL_DROP },
+  },
+};
+
+/**
  * Real shadow caster draws per frame: every renderBufferDirect call made while three's `shadowMap.render` is on the stack (the sun pass's cascades;
  * every caster draw comes from dreamweave/gfx/shadows/pass.ts drawCascade, and three's own call inside the carrier render draws nothing). The observation
  * wraps `shadowMap.render` for CONTROL_FRAMES frames and puts it back, so with the ablation applied it wraps the stub and counts 0; with shadows
@@ -534,6 +588,7 @@ export const ABLATIONS: readonly Ablation[] = [
   renderNull,
   objectsCullCastersOff,
   interiorsHidden,
+  doorwayFlood,
 ];
 
 export const ABLATION_NAMES: readonly string[] = ABLATIONS.map((a) => a.name);
@@ -568,6 +623,7 @@ export function fingerprintTask(): string {
       'sceneManager.frameHook': idOf(sm.frameHook),
       'acDebug.cullCasters': dbg && typeof dbg.setCullCasters === 'function' ? String(dbg.setCullCasters().on) : 'none',
       'renderer.render': own(sm.renderer, 'render') ? idOf(sm.renderer.render) : 'proto',
+      'acDebug.doorwayFlood': dbg && typeof dbg.setDoorwayFlood === 'function' ? String(dbg.setDoorwayFlood().override) : 'none',
       'renderer.shadowMap.render': sm.renderer.shadowMap ? (own(sm.renderer.shadowMap, 'render') ? idOf(sm.renderer.shadowMap.render) : 'proto') : 'none',
       'renderer.renderBufferDirect': own(sm.renderer, 'renderBufferDirect') ? idOf(sm.renderer.renderBufferDirect) : 'proto',
       'hudContainer.visibility': c && c.style ? String(c.style.visibility) : 'none',

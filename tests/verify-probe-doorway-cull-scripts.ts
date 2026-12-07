@@ -9,7 +9,7 @@ import { resolve } from 'node:path';
 import { runInNewContext } from 'node:vm';
 import { describe, expect, it } from 'vitest';
 import {
-  ACTIVE_PRESET_SCRIPT, AFTER_ROW_SCRIPT, READ_AB_LOG_SCRIPT, REMOVE_NULL_DRAWS_SCRIPT, RESET_AB_LOG_SCRIPT, RESTORE_PAGE_SCRIPT, abSetScript, freezeTimeScript,
+  ACTIVE_PRESET_SCRIPT, AFTER_ROW_SCRIPT, abModeOf, READ_AB_LOG_SCRIPT, REMOVE_NULL_DRAWS_SCRIPT, RESET_AB_LOG_SCRIPT, RESTORE_PAGE_SCRIPT, abSetScript, freezeTimeScript,
   hookCheckScript, presetScript,
 } from '../tools/lib/doorway-cull-ab-scripts.ts';
 
@@ -21,6 +21,7 @@ function stubWindow(c: Calls, drop: string[] = []): Record<string, unknown> {
   const acDebug: Record<string, unknown> = {
     setDoorwayRectCull: (b: boolean) => { c.log.push(`cull ${b}`); return stats; },
     setCullCasters: (b?: boolean) => { c.log.push(`casters ${b}`); return { on: b, ...stats, castersHidden: b ? 5 : 0, shadowsLive: true }; },
+    setDoorwayFlood: (b?: boolean | null) => { c.log.push(`flood ${b}`); return { on: !!b, override: b ?? null, ...stats, culled: 2, floodCulled: b ? 9 : 0, floodGates: b ? 4 : 0, floodFallbackGates: 0, floodRooms: b ? 6 : 0 }; },
     setPlayerYaw: () => undefined,
     freezeTimeOfDay: (t: number | null) => { c.log.push(`time ${t}`); },
   };
@@ -74,6 +75,34 @@ describe('probe-doorway-cull-ab page scripts run with nothing but window', () =>
     });
   }
 
+  it('AB=flood: the hook check names the flood hook, __abSet switches the flood only (the cull stays on) and logs what each switch answered', () => {
+    expect(inPage(hookCheckScript('flood'), stubWindow({ log: [] }))).toBe('');
+    expect(inPage(hookCheckScript('flood'), stubWindow({ log: [] }, ['setDoorwayFlood']))).toBe('acDebug.setDoorwayFlood');
+    // The other modes do not need it.
+    expect(inPage(hookCheckScript('cull'), stubWindow({ log: [] }, ['setDoorwayFlood']))).toBe('');
+    expect(inPage(hookCheckScript('casters'), stubWindow({ log: [] }, ['setDoorwayFlood']))).toBe('');
+    const c: Calls = { log: [] };
+    const win = stubWindow(c);
+    inPage(abSetScript('flood'), win);
+    expect(c.log).toEqual(['cull true', 'flood false']);
+    c.log.length = 0;
+    const set = win.__abSet as (b: boolean) => unknown;
+    set(true); set(false);
+    expect(c.log).toEqual(['flood true', 'flood false']);
+    expect(win.__abLog).toEqual([
+      { on: true, culled: 9, floodCulled: 9, floodGates: 4, floodFallbackGates: 0, floodRooms: 6, active: 'high' },
+      { on: false, culled: 9, floodCulled: 0, floodGates: 0, floodFallbackGates: 0, floodRooms: 0, active: 'high' },
+    ]);
+    inPage(RESET_AB_LOG_SCRIPT, win);
+    expect(win.__abLog).toEqual([]);
+  });
+
+  it('a boolean still means the casters rule (true) or the cull (false), as before AB=flood', () => {
+    expect(abModeOf(true)).toBe('casters');
+    expect(abModeOf(false)).toBe('cull');
+    expect(abModeOf('flood')).toBe('flood');
+  });
+
   it('a page whose gfx handles throw still logs the switch (the state fields read null)', () => {
     const c: Calls = { log: [] };
     const win = stubWindow(c);
@@ -102,7 +131,7 @@ describe('probe-doorway-cull-ab page scripts run with nothing but window', () =>
     expect(win.__nullDraws).toEqual([]);
     c.log.length = 0;
     inPage(RESTORE_PAGE_SCRIPT, win);
-    expect(c.log).toEqual(['cull true', 'casters true', 'time null']);
+    expect(c.log).toEqual(['cull true', 'casters true', 'flood null', 'time null']);
   });
 
   it('the probe evaluates only builder output: no template literal is passed to page.evaluate in tools/probe-doorway-cull-ab.ts', () => {
@@ -116,7 +145,8 @@ describe('probe-doorway-cull-ab page scripts run with nothing but window', () =>
     expect(src).toContain('url: pinnedSessionUrl(townScenario)');
     expect(src).toContain('failedPinLines(g.report!)');
     expect(src).toContain('summarizeAbLog(abLog, preset)');
-    expect(src).toContain('rendersBeforeGrab: CASTERS ? CASTER_RENDERS_BEFORE_GRAB : 0');
+    expect(src).toContain('rendersBeforeGrab: CASTERS || FLOOD ? CASTER_RENDERS_BEFORE_GRAB : 0');
+    expect(src).toContain('summarizeFloodLog(abLog, preset, pose === \'town\')');
     expect(src).toContain('probeOutFile({');
     expect(src).toContain('pixelWhy(pixels, !CASTERS)');
     expect(src).toContain('summarizeShadowHalf(rows)');

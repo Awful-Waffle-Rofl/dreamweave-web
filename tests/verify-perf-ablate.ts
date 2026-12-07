@@ -11,7 +11,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import {
-  ABLATIONS, ABLATION_NAMES, CONTROL_FRAMES, CULL_TAG_KEY, ablationByName, diffFingerprints, fingerprintTask, judgeControl, restoreCheck,
+  ABLATIONS, ABLATION_NAMES, CELL_CLIP_TAG_KEY, CONTROL_FRAMES, CULL_TAG_KEY, ablationByName, diffFingerprints, fingerprintTask, judgeControl, restoreCheck,
   type Ablation, type SceneFingerprint,
 } from '../tools/lib/ablations.ts';
 import {
@@ -43,7 +43,7 @@ describe('catalog', () => {
   it('has the v1 entries, each with apply, revert and a control', () => {
     expect(ABLATION_NAMES).toEqual(expect.arrayContaining([
       'objects.anim', 'objects.anim.remote', 'objects.hidden', 'buildings.hidden', 'scenery.hidden', 'terrain.hidden', 'particles.hidden', 'sky.hidden', 'hud.hidden', 'shadows.off', 'render.null',
-      'objects.cullcasters-off',
+      'objects.cullcasters-off', 'doorway.flood',
     ]));
     expect(new Set(ABLATION_NAMES).size).toBe(ABLATION_NAMES.length);
     for (const a of ABLATIONS) {
@@ -258,6 +258,57 @@ describe('controls', () => {
   });
   it('objects.cullcasters-off tags with the key the cull really writes (DOORWAY_CULLED_KEY)', () => {
     expect(CULL_TAG_KEY).toBe(DOORWAY_CULLED_KEY);
+  });
+  it('doorway.flood: the control counts the interior draws under a punch-held cell group (host-side count agrees), and drops once the flood is on', async () => {
+    const a = ablationByName('doorway.flood');
+    const w = createFakeWorld(FULL_WORLD);
+    expect(await w.page.evaluate(a.control.observe)).toBe(w.drawsByPrefix('doorway_cell', 3));
+    expect(await w.page.evaluate(a.control.observe)).toBe(FULL_WORLD.floodRooms);
+    await w.page.evaluate(a.apply);
+    expect(await w.page.evaluate(a.control.observe)).toBe(FULL_WORLD.floodRooms! / 2);
+    await w.page.evaluate(a.revert);
+    expect(await w.page.evaluate(a.control.observe)).toBe(FULL_WORLD.floodRooms);
+  });
+  it('doorway.flood: apply answers floodCulled and turns the flood on; revert puts back the override it found (a page that had it forced off stays off)', async () => {
+    const a = ablationByName('doorway.flood');
+    const w = createFakeWorld(FULL_WORLD);
+    const dbg = w.page.win.acDebug;
+    const info = (await w.page.evaluate(a.apply)) as { was: boolean | null; on: boolean; floodCulled: number };
+    expect([info.was, info.on]).toEqual([null, true]);
+    expect(info.floodCulled).toBeGreaterThan(0);
+    const rev = (await w.page.evaluate(a.revert)) as { restored: boolean };
+    expect([rev.restored, dbg.setDoorwayFlood().override]).toEqual([true, null]);
+    dbg.setDoorwayFlood(false);
+    const off = (await w.page.evaluate(a.apply)) as { was: boolean | null };
+    expect(off.was).toBe(false);
+    await w.page.evaluate(a.apply); // a second apply keeps the first record
+    expect(((await w.page.evaluate(a.revert)) as { restored: boolean }).restored).toBe(true);
+    expect(dbg.setDoorwayFlood().override).toBe(false);
+  });
+  it('doorway.flood: a spot where the flood culls nothing refuses at apply (the row would measure the toggle) and leaves the override as found', async () => {
+    const w = createFakeWorld({ ...FULL_WORLD, floodRooms: 0 });
+    await expect(w.page.evaluate(ablationByName('doorway.flood').apply)).rejects.toThrow(/the flood culled nothing at this spot/);
+    expect(w.page.win.acDebug.setDoorwayFlood().override).toBe(null);
+    // And with no punch-held interior in view the control's base is 0: vacuous.
+    expect(await w.page.evaluate(ablationByName('doorway.flood').control.observe)).toBe(0);
+  });
+  it('doorway.flood: a page in dry mode (?doorwayflooddry=1) refuses at apply (the flood hides nothing there) and leaves the override as found', async () => {
+    const w = createFakeWorld({ ...FULL_WORLD, floodDry: true });
+    await expect(w.page.evaluate(ablationByName('doorway.flood').apply)).rejects.toThrow(/the flood is in dry mode/);
+    expect(w.page.win.acDebug.setDoorwayFlood().override).toBe(null);
+  });
+  it('doorway.flood: a page without acDebug.setDoorwayFlood refuses at apply, naming the missing handle', async () => {
+    const w = createFakeWorld(FULL_WORLD);
+    delete w.page.win.acDebug;
+    await expect(w.page.evaluate(ablationByName('doorway.flood').apply)).rejects.toThrow(/acDebug\.setDoorwayFlood is missing/);
+  });
+  it('doorway.flood removes work (no addsWork), and its tag key is the one PortalPunch.ts writes on a clipped cell group', async () => {
+    expect(ablationByName('doorway.flood').addsWork).toBeUndefined();
+    expect(CELL_CLIP_TAG_KEY).toBe('portalPunchClip');
+    const { setCellStencilClip } = await import('../packages/renderer/src/world/PortalPunch.js');
+    const group = new THREE.Group();
+    setCellStencilClip(group, true);
+    expect(group.userData[CELL_CLIP_TAG_KEY]).toBe(true);
   });
   it('judgeControl: zero, dropBy, empty and non-finite inputs', () => {
     const zero = { kind: 'zero' } as const;
