@@ -116,14 +116,21 @@ export class QuestDirectionMarker {
     this.text.style.cssText = `position:absolute;left:-40px;top:${MARKER_PX / 2 + 1}px;width:80px;text-align:center;`
       + `font:600 11px/1.1 sans-serif;color:${QUEST_PIN_COLOR};text-shadow:0 0 2px ${OUTLINE},0 0 2px ${OUTLINE},1px 1px 1px ${OUTLINE};pointer-events:none;`;
     root.appendChild(this.text);
-    if (this.mount) this.mount(root); else d.body.appendChild(root);
+    this.attach(root);
     this.root = root;
     return true;
+  }
+
+  /** Put the root where the caller says (default document.body). */
+  private attach(root: HTMLDivElement): void {
+    if (this.mount) this.mount(root); else this.doc!.body.appendChild(root);
   }
 
   private apply(p: QuestDirectionPlacement, dist: number): void {
     if (!this.ensureDom()) return;
     const root = this.root!;
+    // GameUI clears its HUD container (innerHTML) on every showGame, which detaches the root: mount it again.
+    if (!root.isConnected) this.attach(root);
     if (!this.shown) { root.style.display = 'block'; this.shown = true; }
     if (this.lastKind !== p.kind) {
       this.lastKind = p.kind;
