@@ -51,6 +51,7 @@
  */
 
 import { resolveAutoWield, blocksUseOfShield, getAppropriateName, UISlotSide, AUTOWIELD_RINGS_FULL, type ShieldBlockRule } from '@ac/shared';
+import { autoWearBlockers } from '../dreamweave/inventory/equipReplace.js';
 
 /** The wearable EquipMask bits AcceptPaperDollDragObject / AutoWearIsLegal test (clothing + armor + cloak; jewelry and weapons are not worn). */
 export const PAPERDOLL_WEARABLE_MASK = 0x8007fff;
@@ -128,6 +129,11 @@ export interface PaperdollWearContext {
   dualWieldShieldSlot?: boolean;
   /** EraClientRules.shieldBlockRule: which weapons keep a shield off. Absent = 'eor'. */
   shieldBlockRule?: ShieldBlockRule;
+  /**
+   * DreamWeave equipAutoReplace(): a covered wear takes every conflicting piece off first (dreamweave/inventory/
+   * equipReplace.ts) instead of refusing, and the band's drag state accepts. Absent = false (retail).
+   */
+  autoReplace?: boolean;
 }
 
 export interface PaperdollDropOutcome {
@@ -142,6 +148,11 @@ export interface PaperdollDropOutcome {
    * `side` (the occupant to the backpack with "Moving X to your backpack", then the wield).
    */
   swap?: { side: UISlotSide };
+  /**
+   * DreamWeave equipAutoReplace(): the wear is covered by these equipped items (ClothingPriority overlap): take them
+   * off one at a time, then wear with `location` (the whole valid mask). Nothing is sent by this outcome itself.
+   */
+  wearReplace?: { location: number; blockerIds: number[] };
 }
 
 const fmt = (template: string, name: string) => template.replace('%s', name);
@@ -158,6 +169,12 @@ function autoWear(obj: PaperdollDropObject, ctx: PaperdollWearContext): Paperdol
   if ((priority & priorityMask) === 0) return { wieldLocation: valid };
   if (ctx.equipped.some((e) => e.id === obj.id && e.slot !== 0)) {
     return { wieldLocation: null, notice: fmt(PAPERDOLL_STRINGS.alreadyBeingWorn, appropriate(obj)) };
+  }
+  if (ctx.autoReplace) {
+    // DreamWeave: ACE refuses on ClothingPriority overlap alone, so every overlapping item comes off.
+    const blockers = autoWearBlockers(obj, ctx.equipped);
+    if (blockers.length === 0) return { wieldLocation: valid };
+    return { wieldLocation: null, wearReplace: { location: valid, blockerIds: blockers.map((b) => b.id) } };
   }
   // GetObjectAtLocation(inventoryMask & valid, priority): the first placement
   // whose priority meets `priority` (or any, for priority 0) at those bits.
@@ -321,6 +338,7 @@ export function autoSortDecision(
   if ((valid & PAPERDOLL_WEARABLE_MASK) !== 0) {
     const wear = autoWear(obj, ctx);
     if (wear.wieldLocation !== null) return { kind: 'wear', location: wear.wieldLocation };
+    if (wear.wearReplace) return { kind: 'wear', location: wear.wearReplace.location };
     // AutoWearIsLegal's `worn` out-param: the object is on the player already — AutoSort stops.
     if (ctx.equipped.some((e) => e.id === obj.id && e.slot !== 0)) return { kind: 'none', notice: wear.notice };
     notice = wear.notice;
@@ -365,7 +383,8 @@ export function paperdollBandDragAcceptState(obj: PaperdollDropObject, ctx: Pape
   const priorityMask = ctx.equipped.reduce((m, e) => m | (e.clothingPriority ?? 0), 0);
   if ((priority & priorityMask) === 0) return DRAG_ACCEPT;
   if (ctx.equipped.some((e) => e.id === obj.id && e.slot !== 0)) return null;
-  return DRAG_REFUSE;
+  // DreamWeave equipAutoReplace(): a covered wear is accepted (the drop takes the covering items off first).
+  return ctx.autoReplace ? DRAG_ACCEPT : DRAG_REFUSE;
 }
 
 /**

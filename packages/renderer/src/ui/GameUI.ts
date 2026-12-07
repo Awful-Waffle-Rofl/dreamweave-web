@@ -66,7 +66,7 @@ import { attachVTankFileDrop, guardPageFileDrops, pickVTankFiles } from './autom
 import { renderVvsText, vvsFieldStyle, VVS_COLORS, VVS_TAB_PX } from './automation/vvsText.js';
 import { renderUbMainWindow, UB_MAIN_SIZE, type UbMainSource } from './automation/UbMainWindow.js';
 import { renderVvsBar, VVS_BAR, type VvsBarEntry } from './automation/VvsBar.js';
-import { automationAllowed, brandText, isDreamWeave } from '../dreamweave/edition.js';
+import { automationAllowed, brandText, inventorySlotsViewOnly, isDreamWeave } from '../dreamweave/edition.js';
 import { clearPinMapIcons, mapPixelToPinCoords, pinMapMarkers, renderPinMapIcons, type PinsMapHost } from '../dreamweave/pins/pinMapChat.js';
 import { addTierButtons, gfxDefaultsStep, gfxResetStep, gfxSwitchSchedulerFor, runTierChange, updateTierButtons, type TierButtonsHost } from '../dreamweave/gfx/tierButtons.js';
 import { visibleTierRows } from '../dreamweave/gfx/qualityTiers.js';
@@ -18693,7 +18693,7 @@ export class GameUI {
       // selected. The old 17x17 green orb 0x0600191a at 0.7 opacity when off
       // was an invention; retail's portrait view shows the dim state-1 gem.
       // No body-region slots in the era (1999): no gem to switch to them.
-      if (this.paperdollHasBodySlots()) this.buildPaperdollSlotsGem(paperdollEl);
+      if (this.paperdollHasBodySlots() && !inventorySlotsViewOnly()) this.buildPaperdollSlotsGem(paperdollEl);
     }
 
     // ── Right strip: element 0x100001ce at (239,23) 61x339 ──
@@ -19012,7 +19012,8 @@ export class GameUI {
     // BUG.ac1999-eor-ui-values - the era's slots (EraClientRules.equipSlotMask): the 1999
     // InventoryPanel has no body-region view, so it always shows the portrait.
     const eraSlots = this.clientRules.equipSlotMask;
-    const bodySlots = this.inventorySlotsView && this.paperdollHasBodySlots();
+    // DreamWeave inventorySlotsViewOnly(): the Slots view always (no portrait, no toggle) wherever the era has body slots.
+    const bodySlots = (this.inventorySlotsView || inventorySlotsViewOnly()) && this.paperdollHasBodySlots();
     return {
       bodySlots,
       body: bodySlots ? INVENTORY_BODY_SLOTS.filter(sd => (sd.mask & eraSlots) !== 0) : [],

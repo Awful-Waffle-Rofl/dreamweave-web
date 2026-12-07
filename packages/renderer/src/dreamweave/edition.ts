@@ -96,6 +96,22 @@ export function automationAllowed(): boolean { return state().features.automatio
 export function autoPlayAllowed(): boolean { return isDreamWeave(); }
 
 /**
+ * The equip auto-replace switch (owner ruling 2026-12-07): wearing an item whose slot or coverage is taken takes the
+ * conflicting pieces off first (one at a time, to the backpack) and then wears it, instead of refusing with
+ * "You must remove your X to wear that". Jewelry that fits two slots goes to an empty slot first, and replaces the
+ * slot drawn on the left of the inventory paperdoll (the RIGHT-hand mask: the figure is mirrored) when both are full.
+ * On exactly in the DreamWeave edition; upstream keeps the retail refusals. A code constant, never a config value.
+ */
+export function equipAutoReplace(): boolean { return isDreamWeave(); }
+
+/**
+ * The inventory shows the Slots view only (owner ruling 2026-12-07): no rendered 3D figure and no view toggle, which
+ * new players found confusing. On exactly in the DreamWeave edition, and only where the era's paperdoll has body
+ * slots at all (GameUI keeps the portrait where it does not). A code constant, never a config value.
+ */
+export function inventorySlotsViewOnly(): boolean { return isDreamWeave(); }
+
+/**
  * Whether the client may send telemetry (the error, pre-world, world, automation, portal, objsend, move-limiter and
  * refusal reporters, and the web-origin reports). Off in the DreamWeave edition until an owner-approved backend exists.
  */
