@@ -1,6 +1,6 @@
 /**
- * DreamWeave combat overlay Options rows (Debuff icons over enemies, Floating combat text): present in every era in the
- * DreamWeave edition, ON by default, backed by their own store and never written to the shared options save.
+ * DreamWeave combat overlay Options rows (Debuff icons over enemies, Floating combat text): shown on the Character tab
+ * (under a "Combat Overlays" header, never on Config) in every era in the DreamWeave edition, ON by default, backed by their own store and never written to the shared options save.
  */
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { mountGameUI, stubLayoutRender, type GameUIFixture } from './_harness/gameui.js';
@@ -42,6 +42,10 @@ describe('GameUI Options: combat overlay rows', () => {
   const row = (k: string): HTMLElement | null => H.ui.optionsPanel?.querySelector(`[data-option-key="${k}"]`) ?? null;
   const open = (): void => {
     if (H.ui.optionsPanelPage !== null) H.ui.toggleOptionsPanel();
+    H.ui.toggleOptionsPage('character');
+  };
+  const openConfig = (): void => {
+    if (H.ui.optionsPanelPage !== null) H.ui.toggleOptionsPanel();
     H.ui.showOptionsConfigPage(false);
   };
   const dw = (): void => setEdition({ edition: 'dreamweave', features: { automation: false } });
@@ -54,11 +58,25 @@ describe('GameUI Options: combat overlay rows', () => {
       expect(row(k)!.dataset.optionOn, k).toBe('1');
     }
   });
-  it('rows present in ac1999-retail too', () => {
+  it('rows sit under a Combat Overlays header on the Character tab', () => {
+    dw();
+    open();
+    expect(H.ui.optionsPanelPage).toBe('character');
+    expect(H.ui.optionsPanel?.textContent).toContain('Combat Overlays');
+  });
+  it('rows are NOT on the Config tab', () => {
+    dw();
+    openConfig();
+    expect(H.ui.optionsPanelPage).toBe('config');
+    for (const k of KEYS) expect(row(k), k).toBeNull();
+  });
+  it('rows present in ac1999-retail too (the era Character page branch)', () => {
     dw();
     H.ui.setOptionsEra('ac1999-retail');
     open();
+    expect(H.ui.optionsPanelPage).toBe('character');
     for (const k of KEYS) expect(row(k), k).not.toBeNull();
+    expect(H.ui.optionsPanel?.textContent).toContain('Combat Overlays');
   });
   it('webac edition has no rows', () => {
     setEdition({ edition: 'webac', features: { automation: true } });

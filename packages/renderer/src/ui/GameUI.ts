@@ -32063,6 +32063,13 @@ export class GameUI {
           content.appendChild(this.buildOptionsSeparator());
         }
       }
+      // Combat overlays: own store (dreamweave/combat/combatOverlaySettings.ts), every era (owner ruling 2026-12-05), not in the shared save.
+      // Shown after both Character-page branches (era page and normal page); not a retail row.
+      if (isDreamWeave()) {
+        this.addSectionHeader(content, 'Combat Overlays', true);
+        this.addCombatOverlayRows(content);
+        content.appendChild(this.buildOptionsSeparator());
+      }
     } else if (this.optionsTab === 'chat') {
       // VISUAL3.63 — retail Chat Options tab structure: "General Chat
       // Options" (opacity sliders) → "Main Chat Window" (12 channels) →
@@ -32429,12 +32436,6 @@ export class GameUI {
         // Enhanced map: kept in its own store (dreamweave/map/enhancedMapSetting.ts), not in the shared options save.
         this.optionsSettings[MAP_OPTION_KEY] = isEnhancedMapEnabled();
         this.addToggleRow(content, MAP_OPTION_LABEL, MAP_OPTION_KEY, (on) => setEnhancedMapEnabled(on));
-        // Combat overlays: own store (dreamweave/combat/combatOverlaySettings.ts), every era, not in the shared save.
-        const co = readCombatOverlayToggles();
-        this.optionsSettings[DEBUFF_ICONS_OPTION_KEY] = co.debuffIcons;
-        this.optionsSettings[COMBAT_TEXT_OPTION_KEY] = co.combatText;
-        this.addToggleRow(content, DEBUFF_ICONS_OPTION_LABEL, DEBUFF_ICONS_OPTION_KEY, (on) => setDebuffIconsEnabled(on));
-        this.addToggleRow(content, COMBAT_TEXT_OPTION_LABEL, COMBAT_TEXT_OPTION_KEY, (on) => setCombatTextEnabled(on));
         // Ctrl+click quick move: own store (dreamweave/input/quickMoveSettings.ts), not in the shared save.
         this.optionsSettings[QUICK_MOVE_OPTION_KEY] = readQuickMoveEnabled();
         this.addToggleRow(content, QUICK_MOVE_OPTION_LABEL, QUICK_MOVE_OPTION_KEY, (on) => setQuickMoveEnabled(on));
@@ -32614,6 +32615,7 @@ export class GameUI {
       const word = rules.characterDefaultsWord;
       return {
         ...GameUI.OPTIONS_DEFAULTS, ...GameUI.CHARACTER_PAGE_DEFAULTS,
+        ...(isDreamWeave() ? { [DEBUFF_ICONS_OPTION_KEY]: true, [COMBAT_TEXT_OPTION_KEY]: true } : {}), // Combat Overlays rows live on this page
         ...(word !== null && rules.characterOptionsPage ? eraCharacterPageDefaults(rules.characterOptionsPage, word) : {}),
       };
     }
@@ -33818,6 +33820,15 @@ export class GameUI {
    * the Ignore bit). `options1Mask`: an era-only options_ bit with no CharacterOption code, sent
    * whole through onCharacterOptionBits (EraCharacterOption).
    */
+  /** DreamWeave combat overlay toggles (Character tab): own store, not the shared options save. */
+  private addCombatOverlayRows(container: HTMLElement): void {
+    const co = readCombatOverlayToggles();
+    this.optionsSettings[DEBUFF_ICONS_OPTION_KEY] = co.debuffIcons;
+    this.optionsSettings[COMBAT_TEXT_OPTION_KEY] = co.combatText;
+    this.addToggleRow(container, DEBUFF_ICONS_OPTION_LABEL, DEBUFF_ICONS_OPTION_KEY, (on) => setDebuffIconsEnabled(on));
+    this.addToggleRow(container, COMBAT_TEXT_OPTION_LABEL, COMBAT_TEXT_OPTION_KEY, (on) => setCombatTextEnabled(on));
+  }
+
   private addToggleRow(container: HTMLElement, label: string, key: string, onApply?: (on: boolean) => void, inverted = false, options1Mask?: number, hint?: string): void {
     // SWEEP1999.character — an option the era pins (EraClientRules.optionPins: one its client never
     // had, e.g. 1999's Use Mouse Turning) has no row to set it.
