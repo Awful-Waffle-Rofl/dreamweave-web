@@ -10,13 +10,16 @@
  * Method, per pose (one main render() of the world scene, repeated into a render target of the same size; the game's own frame is untouched
  * apart from the time the extra renders take). All renders replay three's own render list through the wrapped renderBufferDirect, so
  * onBeforeRender, skinning, instancing and the material's program are exactly the frame's:
- *   N   the old census, kept as a comparison: each draw queried at its place in the frame, real depth state.
+ *   N   the old census, kept as a comparison: each draw queried at its place in the frame, real depth state. It also issues the c query (below): the draw queried a second
+ *       time with the depth test OFF, still in the game's order, so the stencil marks it meets are the ones the frame made against the depth of that moment.
  *   FP  depth PRE-PASS: every opaque depth-writing draw drawn depth-only (colorWrite off, depthWrite on). Stencil-writing draws are replayed as they
  *       are (colour off) so stencil-clipped draws see the stencil the frame had. Transparent, alpha-blended, alpha-to-coverage and alphaTest draws do
  *       not write this depth.
  *   FQ  every draw re-issued inside its own query with depthWrite off: an opaque depth-writer with depthFunc EQUAL (the pre-pass wrote exactly this
- *       draw's depth, same program, so equal is bit-stable), everything else as-is against the opaque depth. A second query of the same draw with the
- *       depth test OFF says whether the draw rasterises anything at all (back-facing, degenerate, clipped, all alpha-discarded).
+ *       draw's depth, same program, so equal is bit-stable), everything else as-is against the opaque depth. (The c query, which says whether the draw
+ *       rasterises anything at all (back-facing, degenerate, clipped, all alpha-discarded), is NOT read here: the stencil writers are re-made against the
+ *       FINAL depth in this stage, where a nearer draw drawn later erases a portal punch's mark, so a clipped draw under it would read c = 0 although the
+ *       frame drew it. c is read in stage N.)
  *   TP/TQ, BP/BQ  the same pair with only TERRAIN as occluders, then TERRAIN + BUILDING SHELLS (buildings pool, env cells, dungeon cells), the queried
  *       draws using LEQUAL against a buffer that does not hold themselves.
  * Reason ladder, first stage at which a draw reads zero (reasonOf): a outside the frustum (CPU), b projected under 1 px (CPU), c rasterises nothing
@@ -24,7 +27,7 @@
  * samples in the final stage is visible. Draws that are infrastructure (control meshes, portal punch, stencil writers, pure markers) and draws
  * three issued no call for are counted apart and never as waste.
  *
- * Two phases per pose. Phase 1 runs inside the game's own main render() and only ISSUES queries (the seven stages above, a LEQUAL + polygon-offset cross-check
+ * Two phases per pose. Phase 1 runs inside the game's own main render() and only ISSUES queries (the stages above, a LEQUAL + polygon-offset cross-check
  * of every EQUAL query, and a stage of their own for the two pre-pass controls); phase 2 polls QUERY_RESULT_AVAILABLE on later frames and reads a result only once it
  * is available, so a result is never read in the task that issued it and an unanswered query stays -1, never 0. The scene background is taken off for each stage (a Color
  * background makes three clear depth and stencil inside render()). The replay target copies the game's scene target (MSAA samples only; the colour stays 8-bit so the pixel controls can read it back). The pixel controls
@@ -331,6 +334,8 @@ export const SWEEP_PAGE_SRC = String.raw`async function sweepInstall(renderer, w
   /**
    * The why-stage query: the c query (no depth test, no colour) with one more piece of the draw's own state taken away. Cascade, each step adds to the last: w1 both faces,
    * w2 + no alpha discard, w3 + no stencil test. The first that samples says what kept the draw from rasterising; none = no fragments with all three relaxed.
+   * These run in stage WQ under the stencil the REPLAY rebuilds (writers replayed against the final depth), not the game-order stencil c reads: a draw whose punch mark the replay
+   * lost behind a nearer draw can read w1 and w2 as 0 and be labelled "stencil rejected" (3) although it is back-facing (1). The waste bucket (c) is right, only the sub-label is not.
    */
   const whyQ = (d, field, step, camera, scene, geometry, group) => {
     const m = d.material;
@@ -686,7 +691,7 @@ export const SWEEP_PAGE_SRC = String.raw`async function sweepInstall(renderer, w
       if (!d.infra && d.issued !== false && (d.n === -1 || d.f < 0 || d.c < 0 || d.fb === -1 || (d.f === 1 && (d.k === -1 || d.k === -3)) || (d.f === 0 && (d.t === -1 || d.b === -1)))) round.unresolved++;
       if (d.control) { round.controls[d.name] = { n: d.n, f: d.f, c: d.c }; continue; }
       if (!d.infra && d.issued !== false) round.judged++;
-      // 1 back-facing only, 2 alpha discard, 3 stencil, 5 the replay reads nothing but the game-order naive stage sampled the draw, so it cannot be back-facing, alpha or stencil in the game's frame (a replay mismatch: counted VISIBLE, the conservative reading, and kept out of every waste total), 4 nothing even with all three relaxed, 11-16 see frustumWhy, 0 unknown or not asked
+      // 1 back-facing only, 2 alpha discard, 3 stencil, 5 the c query reads nothing but the naive query of the same draw (same stage, same stencil, c is the superset) sampled it, so it cannot be back-facing, alpha or stencil in the game's frame (a driver fault or a changed query order: counted VISIBLE, the conservative reading, kept out of every waste total and out of the 5% cap), 4 nothing even with all three relaxed, 11-16 see frustumWhy, 0 unknown or not asked
       let why = 0;
       if (d.code === 3) why = d.n > 0 ? 5 : d.w1 > 0 ? 1 : d.w2 > 0 ? 2 : d.w3 > 0 ? 3 : d.w3 === 0 ? 4 : 0;
       else if (d.code === 1) why = d.fwhy || 0;
@@ -1320,7 +1325,7 @@ export const SWEEP_PAGE_SRC = String.raw`async function sweepInstall(renderer, w
 /** One draw of one pose: [object index, material index, reason code, flag bits, naive samples (1, 0, -2 none), projected radius px (-1 unknown)]. */
 /** [object, material, reason code, flags, naive samples, projected radius px, why (noRaster 1-4, frustum 11-14, 0 = none)] */
 export type SweepRow = [number, number, number, number, number, number, number?];
-export const WHY_NAMES: Readonly<Record<number, string>> = { 1: 'back-facing only (both faces would rasterise)', 2: 'alpha discard (rasterises with the discard off)', 3: 'stencil rejected (rasterises with the stencil test off)', 5: 'reads zero in the replay but SAMPLED in the game-order naive stage (a replay mismatch, probably stencil: counted visible, in no waste total)', 4: 'nothing even with faces, alpha and stencil relaxed: degenerate, behind the camera plane or scissor-clipped', 11: 'frustumCulled=false and the geometry box is wholly outside the frustum (a bounds cull would remove it)', 15: 'frustumCulled=false and the box reaches into the frustum (region-wide mesh; its zero draws are in the parts out of view)', 16: 'frustumCulled=false on an instanced or batched object (instance bounds never tested)', 12: 'instanced, batched or skinned (three tests another volume)', 13: 'ordinary mesh three should have culled (suspect: frame/test discrepancy)', 14: 'bounding sphere outside but the geometry box is inside the frustum (bad bounds)' };
+export const WHY_NAMES: Readonly<Record<number, string>> = { 1: 'back-facing only (both faces would rasterise)', 2: 'alpha discard (rasterises with the discard off)', 3: 'stencil rejected (rasterises with the stencil test off)', 5: 'the naive query sampled the draw but its own no-depth-test query (a superset of it, same stencil, same stage) read zero: a driver fault or a changed query order, never seen in a healthy run (counted visible, in no waste total, NOT part of the 5% cap)', 4: 'nothing even with faces, alpha and stencil relaxed: degenerate, behind the camera plane or scissor-clipped', 11: 'frustumCulled=false and the geometry box is wholly outside the frustum (a bounds cull would remove it)', 15: 'frustumCulled=false and the box reaches into the frustum (region-wide mesh; its zero draws are in the parts out of view)', 16: 'frustumCulled=false on an instanced or batched object (instance bounds never tested)', 12: 'instanced, batched or skinned (three tests another volume)', 13: 'ordinary mesh three should have culled (suspect: frame/test discrepancy)', 14: 'bounding sphere outside but the geometry box is inside the frustum (bad bounds)' };
 
 export interface SweepObject { n: string; p: string[]; c: number; ck: string; k: string; i: number; s: number; pos: [number, number, number] }
 export interface SweepMaterial { i: number; type: string; side: number; transparent: boolean; alphaTest: number; depthWrite: boolean; depthTest: boolean; colorWrite: boolean; stencilW: boolean }
@@ -1397,7 +1402,7 @@ export interface SweepRound {
   unresolved: number;
   /** Draws that read zero under EQUAL but sampled under LEQUAL with a pull toward the camera: counted visible, reported here. */
   suspects: number;
-  /** Draws the replay read stencil-rejected but the game-order naive stage sampled (why 5): counted visible, kept out of every waste total. */
+  /** Draws whose naive query sampled but whose no-depth-test c query (same stage, same stencil, a superset) read zero (why 5): a driver fault or a changed query order. Counted visible, kept out of every waste total, a diagnostic only: NOT part of the 5% replay cap (it used to compare the game-order stencil with the replay-rebuilt one; c is read in game order now, so it cannot do that any more). */
   stencilMismatch?: number;
   /** The first few of those draws with their own stencil state (func is three's StencilFunc constant, Equal 514, NotEqual 517), so a run can name the mechanism. Absent in older files. */
   why5?: Why5Sample[];
@@ -1552,12 +1557,18 @@ export const UNJUDGED_CAP = 0.5;
 
 /** A pose is untrusted when more than this share of its judged draws needed the LEQUAL precision rescue (a systematic EQUAL failure would otherwise shrink the waste number unseen). */
 export const SUSPECT_CAP = 0.05;
-/** Draws the replay disagreed with, as a share of the judged draws: the precision suspects (zero under EQUAL, sampled under LEQUAL) plus the why-5 draws (zero in the replay, sampled by the naive stage). Both are counted visible, so a replay that fails systematically would otherwise shrink the waste number without failing the pose. */
-export function judgeSuspects(r: Pick<SweepRound, 'judged' | 'suspects' | 'stencilMismatch'>): string[] {
-  const n = r.suspects + (r.stencilMismatch ?? 0);
+/**
+ * The precision suspects (zero under EQUAL, sampled under the LEQUAL cross-check) as a share of the judged draws. They are counted visible, so a replay that fails systematically
+ * would otherwise shrink the waste number without failing the pose. This is the replay-fidelity check for the stencil writers too: the cross-check stage inherits the marks the why
+ * stage rebuilt, so a broken writer replay in the final stage turns every clipped draw into a suspect (pinned in the lib tests). The why-5 count (stencilMismatch) is NOT in this
+ * share any more: c is read in the game-order stage, so n and c of one draw cannot disagree. A replay that loses the writers in the why stage as well is caught by the pixel negative
+ * control, not here.
+ */
+export function judgeSuspects(r: Pick<SweepRound, 'judged' | 'suspects'>): string[] {
+  const n = r.suspects;
   const share = r.judged > 0 ? n / r.judged : 0;
   if (share <= SUSPECT_CAP) return [];
-  return [`${n} of ${r.judged} draws (${(share * 100).toFixed(1)}%) were read differently by the replay and by the cross-check (${r.suspects} zero under EQUAL but sampled under LEQUAL, ${r.stencilMismatch ?? 0} zero in the replay but sampled by the naive stage): the replay is not trusted (cap ${SUSPECT_CAP * 100}%)`];
+  return [`${n} of ${r.judged} draws (${(share * 100).toFixed(1)}%) read zero under EQUAL but were sampled by the LEQUAL cross-check: the replay is not trusted (cap ${SUSPECT_CAP * 100}%)`];
 }
 
 /** Problems with the replay itself: it must be the game's one frame, drawn the way the game drew it (empty = fine). */

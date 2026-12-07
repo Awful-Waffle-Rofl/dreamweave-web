@@ -533,7 +533,7 @@ describe('follow-up R1 to R5 (re-review of 6cd19bf9)', () => {
     expect(judgePixel(weak(17, 1)).join(' ')).toContain('at most 1/255');
     expect(judgePixel(weak(17, 2))).toEqual([]);
   });
-  it('R2: a draw the naive stage sampled but the replay reads empty is counted VISIBLE with why 5, in no waste total, and tallied; the mutant leaves it in noRaster', async () => {
+  it('R2 (the why-5 safety net, tested by INJECTION: no real scene reaches it): a draw whose naive query sampled but whose c query reads zero is counted VISIBLE with why 5, tallied, in no waste total and recorded with its stencil state; the mutant leaves it in noRaster', async () => {
     const run = async (src: string) => {
       const rig = createDepthModelRig();
       punchScene(rig, false);
@@ -542,15 +542,18 @@ describe('follow-up R1 to R5 (re-review of 6cd19bf9)', () => {
       api.dispose();
       return cap;
     };
-    // the replay "loses" the stencil clip (the writers in FQ and WQ, and the c read in game order): the clipped draw then reads empty there although the game-order naive stage sampled it
-    const lossyFq = mut(mut(SWEEP_PAGE_SRC, PUNCH_FQ, "      if (d.sw) return undefined;\n      else {\n        queried(d, 'f'"), "      if (d.sw) { run(m, false, false, undefined, undefined, camera, scene, geometry, ob, group); return undefined; }\n      if (d.infra) return undefined;\n", "      if (d.sw || d.infra) return undefined;\n");
+    // c is forced to 0 for stencil-tested draws (the only way to reach the rule: n and c are read back to back under one stencil, c a superset of n), and the writers are lost in FQ and WQ so that f
+    // and the cross-check read 0 too (otherwise the draw is visible by f, or a precision suspect, before the why rule is reached). The real replay-fidelity coverage is the F1 tests below.
+    const PUNCH_FQ2 = "      if (d.sw) run(m, false, false, undefined, undefined, camera, scene, geometry, ob, group);\n      else {\n        queried(d, 'f'";
+    const lossyFq = mut(mut(SWEEP_PAGE_SRC, PUNCH_FQ2, "      if (d.sw) return undefined;\n      else {\n        queried(d, 'f'"), "      if (d.sw) { run(m, false, false, undefined, undefined, camera, scene, geometry, ob, group); return undefined; }\n      if (d.infra) return undefined;\n", "      if (d.sw || d.infra) return undefined;\n");
     const lossy = mut(lossyFq, "      if (!d.sw && !d.pp) queried(d, 'c', false, undefined, false, camera, scene, geometry, group);\n", "      if (!d.sw && !d.pp) { if (m.stencilWrite) d.c = 0; else queried(d, 'c', false, undefined, false, camera, scene, geometry, group); }\n");
     const cap = await run(lossy);
     const r = rowOf(cap, 'envcell_clipped');
     expect(r[6], 'why 5').toBe(5);
     expect(r[2], 'counted visible').toBe(REASON.visible);
     expect(cap.round.stencilMismatch).toBe(1);
-    expect(cap.round.why5, 'the mismatch names the draw with its own stencil state').toEqual([expect.objectContaining({ name: 'envcell_clipped', sub: 'env-cell', stencilFunc: THREE.EqualStencilFunc, stencilWrite: true, stencilWriteMask: 0, stencilRef: 128, n: 1, c: 0 })]);
+    expect(cap.round.why5, 'the draw is named with its own stencil state').toEqual([expect.objectContaining({ name: 'envcell_clipped', sub: 'env-cell', stencilFunc: THREE.EqualStencilFunc, stencilWrite: true, stencilWriteMask: 0, stencilRef: 128, n: 1, c: 0 })]);
+    expect(judgeSuspects(cap.round), 'and it is not in the replay cap').toEqual([]);
     const base = cap.round.codes[REASON.noRaster]; // the rig's own plain mesh is the only other noRaster draw
     expect(base, 'the suspect draw is in no waste bucket').toBe(1);
     const noFix = mut(lossy, "      if (why === 5) {\n        d.code = 0; round.stencilMismatch++;", "      if (false) {\n        d.code = 0; round.stencilMismatch++;");
@@ -558,9 +561,9 @@ describe('follow-up R1 to R5 (re-review of 6cd19bf9)', () => {
     expect(rowOf(bad, 'envcell_clipped')[2], 'mutant: the suspect draw stays in noRaster').toBe(REASON.noRaster);
     expect(bad.round.codes[REASON.noRaster], 'mutant: and in the waste total').toBe(base + 1);
     // the honest replay: no mismatch, no why 5
-    const honest = rowOf(await run(SWEEP_PAGE_SRC), 'envcell_clipped');
-    expect(honest[6]).not.toBe(5);
-    expect((await run(SWEEP_PAGE_SRC)).round.why5, 'the honest replay records none').toEqual([]);
+    const honest = await run(SWEEP_PAGE_SRC);
+    expect(rowOf(honest, 'envcell_clipped')[6]).not.toBe(5);
+    expect(honest.round.why5, 'the honest replay records none').toEqual([]);
   });
 
   /** The game's order: ground first, then the punch mark over it (passes where the portal is in front of the ground), then a cell draw held to the mark by an Equal test, then a NEARER opaque draw that covers the same pixels. */
@@ -595,6 +598,33 @@ describe('follow-up R1 to R5 (re-review of 6cd19bf9)', () => {
     const old = mut(mut(SWEEP_PAGE_SRC, NEW_C, ''), FQ_F, FQ_F + "        queried(d, 'c', false, undefined, false, camera, scene, geometry, group);\n");
     const o = rowOf(await run(old), 'envcell_clipped');
     expect(o[6], 'mutant (c read in the final stage): why 5, the false replay mismatch').toBe(5);
+  });
+  it('R7: c is read at the draw\'s place in the frame: a punch drawn AFTER the clipped draw has not marked yet, so the draw reads clipped (noRaster, n = 0), not as the end-of-frame stencil would have it', async () => {
+    const scene = (rig: DepthModelRig): void => {
+      const marker = new THREE.MeshBasicMaterial({ colorWrite: false, depthWrite: false, stencilWrite: true, stencilFunc: THREE.AlwaysStencilFunc, stencilRef: 128, stencilZPass: THREE.ReplaceStencilOp, stencilWriteMask: 0x80 });
+      // alphaTest keeps the cell out of the pre-pass and the LEQUAL cross-check (a cross-check inherits the end-of-frame marks and would rescue the draw as a precision suspect, hiding what c read)
+      const cell = new THREE.MeshBasicMaterial({ stencilWrite: true, stencilFunc: THREE.EqualStencilFunc, stencilRef: 128, stencilWriteMask: 0, alphaTest: 0.5 });
+      rig.mesh('server_ground', { depth: 0.9, px: 'c' }, -10);
+      rig.mesh('envcell_clipped', { depth: 0.6, px: 'c' }, 0, cell);
+      rig.mesh('portal_punch', { depth: 0.5, px: 'c' }, 1, marker); // after the clipped draw
+    };
+    const run = async (src: string) => {
+      const rig = createDepthModelRig();
+      scene(rig);
+      const api = await setup(rig, {}, src);
+      const cap = await api.capture();
+      api.dispose();
+      return cap;
+    };
+    const r = rowOf(await run(SWEEP_PAGE_SRC), 'envcell_clipped');
+    expect(r[4], 'the naive stage found it clipped: the punch had not marked yet').toBe(0);
+    expect(r[2], 'rasterises nothing in the game\'s frame').toBe(REASON.noRaster);
+    expect(r[6], 'stencil rejected (relaxing the stencil makes it rasterise), never a mismatch').toBe(3);
+    // mutant: c is deferred until the next stencil writer has run (a c read AFTER the writers that follow the draw): the late punch has marked, so c samples and the draw is no longer noRaster
+    const C = "      if (!d.sw && !d.pp) queried(d, 'c', false, undefined, false, camera, scene, geometry, group);\n";
+    const late = mut(SWEEP_PAGE_SRC, C, "      if (!d.sw && !d.pp) (S.lateC || (S.lateC = [])).push(() => queried(d, 'c', false, undefined, false, camera, scene, geometry, group));\n      if (d.sw && S.lateC) { const q = S.lateC; S.lateC = null; for (const f of q) f(); }\n");
+    const m = rowOf(await run(late), 'envcell_clipped');
+    expect(m[2], 'mutant: c at the end of the stage sees the punch').not.toBe(REASON.noRaster);
   });
   it('R3: the why stage replays the stencil writers, so a back-facing draw behind a passing stencil test is labelled back-facing (1), not stencil (3)', async () => {
     const run = async (src: string) => {
@@ -676,16 +706,16 @@ describe('follow-up R1 to R5 (re-review of 6cd19bf9)', () => {
   });
 });
 
-describe('L2: the replay-disagreement share counts why-5 draws too', () => {
-  it('6% why-5 draws fail the pass and the capture; 4% do not; suspects and why-5 add up', () => {
+describe('L2 (retired): why-5 draws are a diagnostic, the replay cap is the precision suspects alone', () => {
+  it('suspects over 5% fail the pass and the capture; why-5 draws never do (c is read in game order, so n and c of one draw cannot disagree)', () => {
     const r = (suspects: number, stencilMismatch: number, judged = 100) => ({ judged, suspects, stencilMismatch });
-    expect(judgeSuspects(r(0, 6)).join(' ')).toContain('6 of 100');
-    expect(judgeSuspects(r(0, 4))).toEqual([]);
-    expect(judgeSuspects(r(3, 3)).length, '3 + 3 is over the cap together').toBe(1);
-    expect(judgeSuspects({ judged: 100, suspects: 1 })).toEqual([]);
-    const round = { rows: [], codes: new Array(10).fill(0), controls: {}, pixel: null, fidelity: { real: 1, seq: 1, mismatch: 0 }, ms: 1, cpu: { meshes: 1, outsideNotSubmitted: 0 }, size: [10, 10], unresolved: 0, suspects: 0, stencilMismatch: 6, judged: 100, hasControls: false, cover: 'n/a' } as unknown as SweepRound;
+    expect(judgeSuspects(r(6, 0)).join(' ')).toContain('6 of 100');
+    expect(judgeSuspects(r(5, 0))).toEqual([]);
+    expect(judgeSuspects(r(0, 50)), 'why-5 draws are not in the cap').toEqual([]);
+    expect(judgeSuspects(r(3, 3)), 'and do not add to the suspects').toEqual([]);
+    const round = { rows: [], codes: new Array(10).fill(0), controls: {}, pixel: null, fidelity: { real: 1, seq: 1, mismatch: 0 }, ms: 1, cpu: { meshes: 1, outsideNotSubmitted: 0 }, size: [10, 10], unresolved: 0, suspects: 6, stencilMismatch: 0, judged: 100, hasControls: false, cover: 'n/a' } as unknown as SweepRound;
     expect(judgePass(round).join(' ')).toContain('replay is not trusted');
-    expect(judgePass({ ...round, stencilMismatch: 4 }).join(' ')).not.toContain('replay is not trusted');
+    expect(judgePass({ ...round, suspects: 4, stencilMismatch: 50 }).join(' ')).not.toContain('replay is not trusted');
   });
 });
 
@@ -1170,8 +1200,54 @@ describe('review F5: the precision fallback and the stencil replay', () => {
     // the replay lost the clip, yet the game-order naive stage sampled the draw: it is never a silent noRaster. The cross-check calls it a precision suspect, or the why stage calls it 5; either way it is counted visible
     const s = seen.get('envcell_clipped')!;
     expect(s.code).toBe(REASON.visible);
-    expect((s.flags & 256) !== 0 || s.why === 5, 'flagged as a replay disagreement').toBe(true);
+    expect((s.flags & 256) !== 0, 'flagged as a precision suspect (the cross-check stage still has the marks the why stage rebuilt)').toBe(true);
+    expect(s.why, 'never a why-5: c is read in game order').not.toBe(5);
+    const cap = await (async () => { const rig2 = createDepthModelRig(); clipScene(rig2); const api2 = await setup(rig2, {}, src); const c2 = await api2.capture(); api2.dispose(); return c2; })();
+    expect(cap.round.suspects).toBe(1);
+    expect(cap.round.stencilMismatch).toBe(0);
+    expect(judgeSuspects(cap.round).join(' '), 'a broken FQ writer replay fails the pose through the 5% cap on precision suspects').toContain('the replay is not trusted');
+    expect(judgePass(cap.round).join(' ')).toContain('the replay is not trusted');
     api.dispose();
+  });
+  /** Three punches and the cells they clip in three regions, a visible object and true zeros behind it: the pixel controls read this one. */
+  function clippedRegionsScene(rig: DepthModelRig): void {
+    fakeReadback(rig);
+    rig.mesh('server_vis', { depth: 0.1, px: 'bl' }, 40);
+    for (let k = 0; k < 7; k++) rig.mesh('server_hidden' + k, { depth: 0.3 + k * 0.01, px: 'bl' }, 41 + k);
+    ['c', 'tr', 'br'].forEach((px, k) => {
+      const marker = new THREE.MeshBasicMaterial({ colorWrite: false, depthWrite: false, stencilWrite: true, stencilFunc: THREE.AlwaysStencilFunc, stencilRef: 128, stencilZPass: THREE.ReplaceStencilOp, stencilWriteMask: 0x80 });
+      const cell = new THREE.MeshBasicMaterial({ stencilWrite: true, stencilFunc: THREE.EqualStencilFunc, stencilRef: 128, stencilWriteMask: 0 });
+      rig.mesh('portal_punch' + k, { depth: 0.3, px }, 1 + k * 2, marker);
+      rig.mesh('envcell_clipped' + k, { depth: 0.5, px }, 2 + k * 2, cell);
+    });
+  }
+  it('F1: a replay that loses the stencil writers in BOTH the final and the why stage (no precision suspect, no why 5) is caught by the pixel negative control: the clipped draws are false zeros and the pose fails on the rescue cap', async () => {
+    const run = async (src: string) => {
+      const rig = createDepthModelRig();
+      clippedRegionsScene(rig);
+      const api = await setup(rig, { pixel: true }, src);
+      const cap = await api.capture();
+      api.dispose();
+      return cap;
+    };
+    const healthy = await run(SWEEP_PAGE_SRC);
+    expect(judgePixel(healthy.round.pixel!, TINY), 'healthy replay: the pixel controls pass').toEqual([]);
+    expect(judgeSuspects(healthy.round)).toEqual([]);
+    expect(healthy.round.pixel!.negative!.rescued).toBe(0);
+    const PUNCH_FQ = "      if (d.sw) run(m, false, false, undefined, undefined, camera, scene, geometry, ob, group);\n      else {\n        queried(d, 'f'";
+    const noFq = mut(SWEEP_PAGE_SRC, PUNCH_FQ, "      if (d.sw) return undefined;\n      else {\n        queried(d, 'f'");
+    const broken = mut(noFq, "      if (d.sw) { run(m, false, false, undefined, undefined, camera, scene, geometry, ob, group); return undefined; }\n      if (d.infra) return undefined;\n", "      if (d.sw || d.infra) return undefined;\n");
+    const cap = await run(broken);
+    expect(cap.round.stencilMismatch, 'not a why-5 (c is read in game order)').toBe(0);
+    expect(judgeSuspects(cap.round), 'nor a precision suspect: the cross-check inherits the lost marks').toEqual([]);
+    const neg = cap.round.pixel!.negative!;
+    expect(neg.rescuedNames!.slice().sort(), 'the three clipped draws are the false zeros').toEqual(['envcell_clipped0', 'envcell_clipped1', 'envcell_clipped2']);
+    expect(judgePixel(cap.round.pixel!, TINY).join(' ')).toContain('over the 10% cap');
+    // mutant: the cap term removed from judgePixel is pinned by the cap tests above; here the negative control itself is mutated away (no zero-set hide) and nothing catches the break
+    const noNeg = mut(broken, "      if (zeros.length) {\n        img(zeros, bufB);", "      if (false) {\n        img(zeros, bufB);");
+    const blind = await run(noNeg);
+    expect(blind.round.pixel!.negative, 'mutant: without the negative control').toBeNull();
+    expect(judgePixel(blind.round.pixel!, TINY).join(' ')).not.toContain('over the 10% cap');
   });
 });
 
@@ -1404,7 +1480,7 @@ describe('re-review N5: a large share of precision suspects makes the pose untru
     const cap = await driftCapture();
     expect(cap.round.suspects).toBe(1);
     expect(cap.round.judged, 'the suspect and the clean draw are both judged').toBeGreaterThanOrEqual(2);
-    expect(judgeCapture(cap).join(' ')).toContain('zero under EQUAL but sampled under LEQUAL');
+    expect(judgeCapture(cap).join(' ')).toContain('zero under EQUAL but were sampled by the LEQUAL cross-check');
     expect(judgeCapture({ ...cap, round: { ...cap.round, suspects: 0 } })).toEqual([]);
   });
   it('the cap is 5% of the judged draws: 1 in 20 is allowed, 2 in 20 is not', async () => {
