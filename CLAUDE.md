@@ -55,6 +55,8 @@ Read `NOTICE.md` for what this fork is and is not.
   client is enabled. Perf tools that log in by URL (`?ace&account=..`) skip the door, so their pre-game numbers
   are not door-path numbers.
 
+**Vite only bundles an asset referenced as `new URL(<string or template literal>, import.meta.url)`.** A variable first argument works under `vite dev` and in vitest but is left unrewritten by `vite build`, so the file is never emitted and 404s in production - silently, when `font-display: swap` falls back to another font. Real case (2026-12-06, PR #306): the combat-text fonts. `tools/check-built-assets.mjs` runs after the web image's vite build and fails when a source `.woff2` has no hashed copy in the build output.
+
 ## Tests
 
 - A full `npm test` on a CLEAN `origin/main` already fails about 51 files, because upstream's reference
