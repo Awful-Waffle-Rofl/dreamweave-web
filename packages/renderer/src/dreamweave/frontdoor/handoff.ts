@@ -27,6 +27,7 @@
  */
 import type { CharacterSlot, Session } from './state.js';
 import type { WorldSession } from '../worldSession.js';
+import { isNeverPlayed } from '../select/summaries.js';
 
 /**
  * The hand-off's player-facing text (re-exported by copy.ts, the index of every front door string). It lives here so
@@ -53,6 +54,15 @@ export interface HandoffDoor {
 }
 
 export interface HandoffLogin { username: string; password: string; guid: number; name: string }
+
+/**
+ * True when the character the player pressed Play on has never logged out of the world: its summary says
+ * `last_played_unix === null` (isNeverPlayed). No summary (the list had none, or it does not carry this guid) is NOT first play, so an
+ * existing character never gets the new-character defaults by accident.
+ */
+export function isFirstPlay(session: Readonly<Pick<Session, 'summaries'>>, guid: number): boolean {
+  return isNeverPlayed(session.summaries?.characters.find((c) => c.guid === guid));
+}
 
 /** The engine's CharacterList slot, as main.ts builds it (id is the guid in decimal). */
 export interface EngineSlot { id: string; name: string; deleteTime?: number }
@@ -127,6 +137,10 @@ export class FrontDoorHandoff {
   private pending: HandoffLogin | null = null;
   private target: number | null = null;
   private entered: number | null = null;
+  /** The Play under way is a character's first entry into the world (isFirstPlay); handed out once by takeFirstPlay. */
+  private firstPlay = false;
+  /** Guids this page has already taken first-play for: a stale summary must not hand the defaults out twice. */
+  private readonly firstPlayTaken = new Set<number>();
   private waiter: ((l: HandoffLogin) => void) | null = null;
   private gen = 0;
   private deliveringGen = -1;
@@ -185,6 +199,7 @@ export class FrontDoorHandoff {
     this.cancelRefresh(); // a re-list starting now would be a headless login beside the engine's
     Object.assign(this.perfMarks, { playAt: this.perfNow(), releasedAt: null, enterAt: null, worldAt: null, suspendMs: null, dollFramesAtPlay: this.doll(), dollFramesAtRelease: null, dollFramesAtWorld: null });
     this.pending = { username: session.username, password: session.password, guid: slot.guid, name: slot.name };
+    this.firstPlay = isFirstPlay(session, slot.guid) && !this.firstPlayTaken.has(slot.guid);
     this.phase = 'pending';
     this.gen++;
     this.armEnterTimer();
@@ -202,6 +217,19 @@ export class FrontDoorHandoff {
     this.notice = null;
     this.perfMarks.takeLoginAt = this.perfNow();
     return new Promise<HandoffLogin>((resolve) => { this.waiter = resolve; this.deliver(); });
+  }
+
+  /**
+   * main.ts, at the first PlayerDescription of a session: true exactly once for a brand-new character the door sent in
+   * (the new-character HUD defaults apply then). False with no door, for an existing character, and on every later call.
+   */
+  takeFirstPlay(): boolean {
+    if (!this.door || !this.firstPlay || (this.phase !== 'connecting' && this.phase !== 'entering' && this.phase !== 'world')) return false;
+    const guid = this.target ?? this.entered;
+    this.firstPlay = false;
+    if (guid === null || this.firstPlayTaken.has(guid)) return false;
+    this.firstPlayTaken.add(guid);
+    return true;
   }
 
   /** Engine progress toward the world (the server's enter-ready, PlayerCreate, an enter retry): the timeout restarts. */
@@ -276,6 +304,7 @@ export class FrontDoorHandoff {
     const d = this.door;
     this.door = null;
     this.pending = null;
+    this.firstPlay = false;
     this.waiter = null;
     d?.dispose();
   }
@@ -290,6 +319,7 @@ export class FrontDoorHandoff {
     this.phase = 'door';
     this.target = null;
     this.pending = null;
+    this.firstPlay = false;
     this.gen++;
     const cause = notice !== null ? this.noticeCause ?? undefined : undefined;
     this.noticeCause = null;

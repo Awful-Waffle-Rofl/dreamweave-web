@@ -33,6 +33,7 @@ import { EXIT_PREFLIGHT_ERROR, EXIT_PREFLIGHT_SKIP, idleOverrideProblem } from '
 import { liveRunner, preflightPorts, preflightPortsFlag } from './perf-ablate.ts';
 import { formatRenderer, readRenderer, type RendererRecord } from './lib/perf-renderer.ts';
 import { gotoScenarioTask, loadScenario, type PerfPage, type PerfScenario } from './lib/perf-scenario.ts';
+import { PAGE_RULE_STATE_SRC, classifyFalseCulls, formatExcused, type FalseCullGate, type PageRuleState } from './lib/rule1-residual.ts';
 
 export const DEFAULT_OUT_DIR = join(homedir(), 'perf-lab', 'probes');
 /** 8 frames: the far shadow cascade runs only every few frames (SH_FAR_EVERY = 4), so fewer would see each far-cascade draw once and a single frame is not evidence. */
@@ -59,7 +60,7 @@ export const USAGE = [
   '  --label      a name recorded in the JSON',
   '  --attach     attach to a running Edge (default: AC_ATTACH), like perf-ablate',
   '  --attended   the owner is at the machine: the preflight idle minimum is 0',
-  '  --fail-on-false-cull  exit 5 when a draw tagged userData.dwWouldCull (a cull candidate in dry-run mode) had a sample in a frame it was tagged in; a draw that also carries userData.dwWouldCullCasterKept (a shadow caster the real cull hands to the shadow pass) is excused its shadow-pass samples, never its main-pass ones',
+  '  --fail-on-false-cull  exit 5 when a draw tagged userData.dwWouldCull (a cull candidate in dry-run mode) had a sample in a frame it was tagged in; a draw that also carries userData.dwWouldCullCasterKept (a shadow caster the real cull hands to the shadow pass) is excused its shadow-pass samples, never its main-pass ones. In the run where only rule 1 is dry (--param doorclosedry=1, rule 2 and the flood not dry) a main-pass env-cell false cull in the rule 1 allow-list (tools/lib/rule1-residual.ts) is excused too and printed under its own heading; every other run, scenario, subsystem and pass stays strict',
   '  --out-dir    where visibility-census-<utc>.json goes (default ~/perf-lab/probes)',
   '  --json       print the result JSON instead of the summary',
   'Any build with debug=1 works (the page exposes window.__ac.sceneManager); no counter build is needed.',
@@ -116,6 +117,8 @@ export function visibilityCensusTask(frames: number, opts: { frameTimeoutMs?: nu
   let buildId = 'unknown';
   try { buildId = (await (await fetch(new URL('build-id.txt', location.href).href, { cache: 'no-store' })).text()).trim() || 'unknown'; } catch (e) { /* keep unknown */ }
   rec.buildId = buildId;
+  // The rules' own report of their state (acDebug getters called with no argument: report-only), read in the same evaluate as the capture: the gate's scope comes from this, not from argv.
+  try { rec.ruleState = (${PAGE_RULE_STATE_SRC}); } catch (e) { rec.ruleState = null; }
   return rec;
 })()`;
 }
@@ -133,8 +136,12 @@ export interface CensusFile {
   notes: string[];
   subsystems: Record<string, string>;
   analysis: CensusAnalysis;
+  /** The three doorway rules' state the live page reported at capture (null: not reported). The gate's scope is decided from it. */
+  ruleState?: PageRuleState | null;
+  /** How --fail-on-false-cull split the false culls (tools/lib/rule1-residual.ts); present only when the flag was given. */
+  falseCullGate?: FalseCullGate;
   /** The raw capture the analysis was computed from. */
-  record: CensusRecord & { buildId?: string };
+  record: CensusRecord & { buildId?: string; ruleState?: PageRuleState | null };
 }
 
 export const NOTES = [
@@ -204,9 +211,9 @@ export async function runCensus(opts: CensusOptions, deps: CensusDeps): Promise<
       if (!went.report.held) { deps.log(`[visibility-census] ${scenario.name}: a pin did not hold`); return EXIT_REFUSED; }
       const renderer = await readRenderer(session.page);
       deps.log(`[visibility-census] renderer ${formatRenderer(renderer)}; recording ${opts.frames} frames`);
-      let rec: CensusRecord & { buildId?: string };
+      let rec: CensusRecord & { buildId?: string; ruleState?: PageRuleState | null };
       try {
-        rec = (await session.page.evaluate(visibilityCensusTask(opts.frames))) as CensusRecord & { buildId?: string };
+        rec = (await session.page.evaluate(visibilityCensusTask(opts.frames))) as CensusRecord & { buildId?: string; ruleState?: PageRuleState | null };
       } catch (e) {
         const msg = (e as Error).message ?? String(e);
         if (msg.includes('NO_RENDERER')) { deps.log('[visibility-census] the page has no window.__ac.sceneManager.renderer: load it with debug=1'); return EXIT_REFUSED; }
@@ -227,7 +234,8 @@ export async function runCensus(opts: CensusOptions, deps: CensusDeps): Promise<
         return EXIT_REFUSED;
       }
       const at = deps.now();
-      const file: CensusFile = { schema: 1, kind: 'visibility-census', at: at.toISOString(), scenario: scenario.name, params: opts.params, label: opts.label, frames: opts.frames, buildId: rec.buildId ?? 'unknown', renderer, notes: NOTES, subsystems: SUBSYSTEMS, analysis, record: rec };
+      const gate = opts.failOnFalseCull ? classifyFalseCulls(analysis.wouldCull.rows, scenario.name, opts.params, rec.ruleState ?? null) : null;
+      const file: CensusFile = { schema: 1, kind: 'visibility-census', at: at.toISOString(), scenario: scenario.name, params: opts.params, label: opts.label, frames: opts.frames, buildId: rec.buildId ?? 'unknown', ruleState: rec.ruleState ?? null, renderer, notes: NOTES, subsystems: SUBSYSTEMS, analysis, ...(gate ? { falseCullGate: gate } : {}), record: rec };
       mkdirSync(opts.outDir, { recursive: true });
       const path = join(opts.outDir, `visibility-census-${utcStamp(at)}.json`);
       writeFileSync(path, JSON.stringify(file, null, 2) + '\n');
@@ -237,8 +245,13 @@ export async function runCensus(opts: CensusOptions, deps: CensusDeps): Promise<
       if (analysis.sampledNoCall > 0) { deps.log(`[visibility-census] ${analysis.sampledNoCall} draws had samples while three's draw-call counter said no call was made: the counter is lying, the census is not trustworthy`); return EXIT_UNTRUSTED; }
       if (analysis.unresolved > 0 || analysis.notQueried > 0) { deps.log(`[visibility-census] ${analysis.unresolved} queries never answered and ${analysis.notQueried} draws had no query: the census is not trustworthy`); return EXIT_UNTRUSTED; }
       if (opts.failOnFalseCull && analysis.wouldCull.taggedDistinct === 0) { deps.log('[visibility-census] --fail-on-false-cull was set and no draw carried dwWouldCull (a tag set on an object that is not drawn, a misspelled key, or one set after the render): the gate would pass on nothing'); return EXIT_UNTRUSTED; }
-      if (opts.failOnFalseCull) deps.log(`[visibility-census] dry-run gate: ${analysis.wouldCull.taggedDistinct} distinct tagged draws, ${analysis.wouldCull.falseCulls} false culls`);
-      if (opts.failOnFalseCull && analysis.wouldCull.falseCulls > 0) { deps.log(`[visibility-census] ${analysis.wouldCull.falseCulls} FALSE CULLS: draws tagged dwWouldCull had samples (${analysis.wouldCull.falseCullsMain} in a main pass)`); return EXIT_FALSE_CULL; }
+      if (gate) {
+        deps.log(`[visibility-census] dry-run gate: ${analysis.wouldCull.taggedDistinct} distinct tagged draws, ${analysis.wouldCull.falseCulls} false culls${gate.excused.length > 0 ? ` (${gate.excused.length} excused by the rule 1 allow-list, ${gate.failing.length} failing)` : ''}`);
+        // The excused rows are printed here and only here (the night script merges stderr and stdout, so a second print in main would repeat the heading); they are also in the file's falseCullGate.
+        for (const l of formatExcused(gate)) deps.log(l);
+        if (gate.scope === 'strict' && gate.failing.length > 0 && analysis.wouldCull.falseCulls > 0) deps.log(`[visibility-census] rule 1 allow-list not applied: ${gate.strictBecause}`);
+        if (gate.failing.length > 0) { deps.log(`[visibility-census] ${gate.failing.length} FALSE CULLS: draws tagged dwWouldCull had samples (${gate.failing.filter((r) => r.pass === 'main').length} in a main pass)`); return EXIT_FALSE_CULL; }
+      }
       return 0;
     } finally {
       try { await session?.close(); } finally { await deps.closeOwnPages(); }

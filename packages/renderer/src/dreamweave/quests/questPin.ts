@@ -81,12 +81,38 @@ export function questPinDecision(pin: TrackerPin | null, viewerIndoors: boolean,
   );
 }
 
+/**
+ * Whether the screen-space direction marker shows for an effective pin. Not the radar's rule: the marker answers "which way do I go
+ * even behind a wall", so it shows for an indoor pin seen from OUTSIDE in the same landblock (an NPC inside a building you stand
+ * outside of) and for a beam pin seen from inside a building (not a dungeon) in a different landblock. The one thing that must hold is
+ * a shared coordinate frame: a dungeon viewer only sees pins in its own landblock, and an indoor pin in another landblock is a
+ * dungeon-frame position that means nothing from here. Unreachable pins never show (other realm, disabled, hidden and untracked
+ * never reach here: effectiveQuestPin returns null).
+ */
+export function questDirectionMarkerVisible(pin: TrackerPin | null, playerInDungeon: boolean, viewerCellId: number): boolean {
+  if (!pin || pin.mode === 'unreachable') return false;
+  const lbOk = sameLandblock(pin.cellId, viewerCellId);
+  if (playerInDungeon) return lbOk;
+  return pin.mode === 'indoor' ? lbOk : true;
+}
+
+/**
+ * Whether the quest pin has a dot on the world map (and the map panel) for a viewer at `viewerCellId` (the radar's viewer cell). An indoor
+ * pin's dot would sit at its dungeon landblock's "outside" cell, which is no place on the world map, so it has one only while the viewer
+ * is in that landblock; every other pin kind is placed by its own cell and is not affected.
+ */
+export function questPinMapVisible(pin: TrackerPin, viewerCellId: number): boolean {
+  return pin.mode !== 'indoor' || sameLandblock(pin.cellId, viewerCellId);
+}
+
 /** What main.ts hands the watch: the edition test and the two stores' state. `pinHidden` is read ONLY while a tracker exists. */
 export interface QuestPinWatchDeps {
   isDreamWeave(): boolean;
   store: { readonly tracker: TrackerState | null; readonly disabled: boolean };
   /** The tracker panel: its `pinHidden` getter loads the saved UI state, which needs the character's scope, so it is not touched without a tracker. */
   panel: { readonly pinHidden: boolean };
+  /** Directions (questDirections.ts): while on, the pin it returns is the current leg's waypoint instead of the step's target. */
+  directions?: { pinFor(base: TrackerPin | null, questId: string, stepIndex: number): TrackerPin | null };
 }
 
 /**
@@ -101,10 +127,28 @@ export class QuestPinWatch {
 
   get(): TrackerPin | null {
     const t = this.deps.store.tracker;
-    const pin = this.deps.isDreamWeave() && t ? effectiveQuestPin(t, this.deps.store.disabled, this.deps.panel.pinHidden) : null;
+    const base = this.deps.isDreamWeave() && t ? effectiveQuestPin(t, this.deps.store.disabled, this.deps.panel.pinHidden) : null;
+    // The directions see the tracked quest and its current step on every call, even with no pin to show, so a step change always ends them.
+    const dir = this.deps.directions;
+    const tracked = !!t && !this.deps.store.disabled && t.quest.hasQuest;
+    const pin = dir ? dir.pinFor(base, tracked ? t.quest.questId : '', tracked ? currentStepIndexOfState(t) : -1) : base;
     if (pin !== this.last) { this.last = pin; this.version++; }
     return pin;
   }
+}
+
+/**
+ * The index of the step the quest pin belongs to (the current step), or -1: the server marks one current; else the quest block's index
+ * (a step it left Todo); else, in an unfinished quest, the first step not done. The same rule buildTrackerView + buildStepsView apply, so the
+ * panel's Directions button and the pin watch name the same step.
+ */
+export function currentStepIndexOfState(state: TrackerState | null): number {
+  if (!state || !state.quest.hasQuest) return -1;
+  const q = state.quest;
+  const steps = state.steps;
+  const cur = steps.findIndex((s, i) => s.state === 'current' || (s.state === 'todo' && q.currentStep === i && !q.complete));
+  if (cur >= 0) return cur;
+  return q.complete ? -1 : steps.findIndex((s) => s.state === 'todo');
 }
 
 /** The wcid of the current step's NPC, or null when that step has no Npc flag (or no current step). A Hidden step carries none. */

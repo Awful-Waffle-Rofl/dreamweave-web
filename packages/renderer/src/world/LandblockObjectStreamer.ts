@@ -53,6 +53,7 @@ import {
 import { DegradeLod } from '../models/DegradeLod.js';
 import { disposeObjectTree } from '../models/MaterialOwnership.js';
 import { placementFrameOf, PLACEMENT_RESTING } from '../models/SetupModelGroup.js';
+import { recordAnchorParts } from '../models/SetupModelRenderer.js';
 import { createPortalPunch, retailPortalPunchDrawn } from './PortalPunch.js';
 import { tagStaticScriptAnchor } from './StaticScriptDriver.js';
 import { tagStaticDefaultAnimation } from './StaticAnimationDriver.js';
@@ -850,6 +851,7 @@ export class LandblockObjectStreamer {
         anchor.name = `scenery_script_${(entry.objId >>> 0).toString(16)}`;
         entry.matrix.decompose(anchor.position, anchor.quaternion, anchor.scale);
         tagStaticScriptAnchor(anchor, entry.objId, scriptId);
+        if (setup) recordAnchorParts(anchor, setup);
         this.placeScriptedObject(block, anchor);
       }
       return false;
@@ -1023,12 +1025,14 @@ export class LandblockObjectStreamer {
         // VISUAL.dat-static-default-scripts — the batched static's DefaultScript
         // plays on a transform-only anchor at its drawn frame.
         if (highByte === PortalFileType.Setup) {
-          const scriptId = d.setupModels.loadSetupModel(stab.id)?.defaultScript ?? 0;
-          if (scriptId) {
+          const setup = d.setupModels.loadSetupModel(stab.id);
+          const scriptId = setup?.defaultScript ?? 0;
+          if (setup && scriptId) {
             const anchor = new THREE.Object3D();
             anchor.name = `static_script_${(stab.id >>> 0).toString(16)}`;
             block.staticEntries[block.staticEntries.length - 1].matrix.decompose(anchor.position, anchor.quaternion, anchor.scale);
             tagStaticScriptAnchor(anchor, stab.id, scriptId);
+            recordAnchorParts(anchor, setup);
             this.placeScriptedObject(block, anchor);
           }
           d.staticPlaced?.(blockKey, stab.id, block.staticEntries[block.staticEntries.length - 1].matrix);

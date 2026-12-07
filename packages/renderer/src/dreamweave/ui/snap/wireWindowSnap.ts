@@ -21,6 +21,9 @@ export interface WireWindowSnapDeps {
   /** Sends one whole game message (opcode included). */
   send(bytes: Uint8Array): void;
   log(text: string): void;
+  /** The per-character one-shot flag of the Quests & Pins dock migration (see SnapControllerDeps). Optional: in-memory when absent. */
+  qpDockMigrated?(): boolean;
+  markQpDockMigrated?(): void;
 }
 
 export interface WindowSnapWiring {
@@ -57,6 +60,8 @@ export function wireWindowSnap(deps: WireWindowSnapDeps): WindowSnapWiring {
     clearGeometry: (ids) => gameUI.resetSnapWindowGeometry(ids),
     showGuides: (g) => guides.show(g),
     save: (json) => session.save(json),
+    qpDockMigrated: deps.qpDockMigrated,
+    markQpDockMigrated: deps.markQpDockMigrated,
   });
   controller = ctl;
   gameUI.windowSnap = ctl;

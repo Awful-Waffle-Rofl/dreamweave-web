@@ -14,7 +14,7 @@ import type { KeybindAction } from './KeybindActions.generated.js';
 /** Show/Hide Spell Research Page (1999 SpellResearchPanel). Not an ActionMap id. */
 export const SPELL_RESEARCH_PAGE_ACTION = 0x1000f001;
 
-/** DreamWeave world pins (dreamweave/pins): Toggle pins panel, and Pin selected target. Client-only, unbound by default. */
+/** DreamWeave world pins (dreamweave/pins): Toggle the Pins window, and Pin selected target. Client-only, unbound by default. */
 export const PINS_PANEL_ACTION = 0x1000f002;
 export const PIN_TARGET_ACTION = 0x1000f003;
 
@@ -49,8 +49,8 @@ export const CLIENT_KEYBIND_ACTIONS: readonly KeybindAction[] = Object.freeze([
     desc: 'Opens or closes the Create Spell page of the magic panel.',
   },
   {
-    id: PINS_PANEL_ACTION, cls: ActionClass.UI, name: 'Toggle pins panel',
-    desc: 'Opens or closes the world pins panel (DreamWeave).',
+    id: PINS_PANEL_ACTION, cls: ActionClass.UI, name: 'Show/Hide Pins',
+    desc: 'Opens or closes the Pins window (DreamWeave).',
   },
   {
     id: PIN_TARGET_ACTION, cls: ActionClass.UI, name: 'Pin selected target',
@@ -61,12 +61,12 @@ export const CLIENT_KEYBIND_ACTIONS: readonly KeybindAction[] = Object.freeze([
     desc: 'Opens or closes the pop-out World Map window.',
   },
   {
-    id: QUEST_TRACKER_ACTION, cls: ActionClass.UI, name: 'Toggle quest tracker',
-    desc: 'Shows or hides the quest tracker overlay (DreamWeave).',
+    id: QUEST_TRACKER_ACTION, cls: ActionClass.UI, name: 'Show/Hide Quests & Pins',
+    desc: 'Opens or closes the Quests & Pins window (DreamWeave).',
   },
   {
-    id: QUEST_LOG_ACTION, cls: ActionClass.UI, name: 'Show/Hide quest log',
-    desc: 'Opens or closes the quest log (DreamWeave).',
+    id: QUEST_LOG_ACTION, cls: ActionClass.UI, name: 'Show/Hide quest list',
+    desc: 'Opens or closes the quest list (DreamWeave).',
   },
 ]);
 

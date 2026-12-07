@@ -1,17 +1,33 @@
 /** Shared constants for the combat overlays (floating combat text and debuff icons). */
 
-export const CT_COLOR = { damage: '#FF4A3D', heal: '#3DDC6A', crit: '#FFD23F', muted: '#BDBDBD' } as const;
+export const CT_COLOR = { damage: '#FF6B57', heal: '#63E08C', crit: '#FFD23F', muted: '#EEF0F2' } as const;
 
-export const CT_CRIT_SCALE = 1.4;
-export const CT_POP_MS = 120;
-export const CT_RISE_PX = 60;
-export const CT_LIFE_MS = 900;
-export const CT_HOLD_FRACTION = 0.5;
+/** "Stamp, constant-speed rise" (owner pick 2026-12-06). Sizes in px; `small` scales all three by CT_SMALL_FONT_PX / CT_FONT_PX. */
+export const CT_HIT_PX = 44;
+export const CT_CRIT_PX = 59;
+export const CT_MISS_PX = 22;
+/** Every pixel value below is a 1080p value; the overlay multiplies them by viewportHeight / 1080 clamped to [0.75, 2]. */
+export const CT_DESIGN_HEIGHT_PX = 1080;
+export const CT_SCALE_MIN = 0.75;
+export const CT_SCALE_MAX = 2;
+export const CT_LIFE_MS = 1200;
+/** The stamp: every number lands in this long (scale from CT_STAMP_SCALE to 1, opacity 0 to 1); the rise starts with it ending. */
+export const CT_STAMP_MS = 60;
+export const CT_STAMP_SCALE = 1.8;
+export const CT_CRIT_STAMP_SCALE = 2.6;
+/** Crit settle keyframes (ms from birth): scale 0.95 at 60, 1.05 at 96, 1.0 at 132; shake x 0, -3, +3, 0 at 60/96/132/168. */
+export const CT_CRIT_KEYS_MS = [60, 96, 132, 168] as const;
+export const CT_CRIT_SHAKE_PX = 3;
+/** Linear rise from CT_STAMP_MS to CT_LIFE_MS, no easing. */
+export const CT_RISE_PX = 130;
+/** Opacity holds 1 until this fraction of the life, then falls linearly to 0. */
+export const CT_HOLD_FRACTION = 0.72;
 
 export const CT_MAX_PER_TARGET = 8;
 export const CT_POOL_MAX = 96;
-export const CT_FONT_PX = 18;
-export const CT_SMALL_FONT_PX = 14;
+/** The legacy hit size the small variant's ratio is measured against (21 / 27). */
+export const CT_FONT_PX = 27;
+export const CT_SMALL_FONT_PX = 21;
 
 export const DEBUFF_ICON_PX = 20;
 export const DEBUFF_GAP_PX = 2;

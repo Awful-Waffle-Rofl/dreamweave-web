@@ -1222,6 +1222,20 @@ describe('N4: the screening child loads the same served build and URL as the ses
     expect(c.args[1]).toMatch(/tools\/perf-ablate\.ts$/);
   });
 
+  it('a doorway row opens the page with its own rule AND every rule it is not measuring explicitly off (the rules are on by default), and a --param of the caller for that key wins', async () => {
+    const urlFor = async (ablate: string, extra: string[] = []) => new URL(await ablateGameUrl(SC[0].pins, CALLER, ['--scenario', 'town-40fps', '--ablate', ablate, ...extra]));
+    const sw = (u: URL) => ({ flood: u.searchParams.getAll('doorwayflood'), query: u.searchParams.getAll('doorwayquery'), close: u.searchParams.getAll('doorclose') });
+    // the flood row: flood and both rules off (rule 1 turns on with the flood, rule 2 hides rooms of its own)
+    expect(sw(await urlFor('doorway.flood'))).toEqual({ flood: ['0'], query: ['0'], close: ['0'] });
+    // the rule rows: the flood stays at its default (on), the other rule is off, and so is the row's own
+    expect(sw(await urlFor('doorway.query'))).toEqual({ flood: [], query: ['0'], close: ['0'] });
+    expect(sw(await urlFor('doorway.doorclose'))).toEqual({ flood: [], query: ['0'], close: ['0'] });
+    expect(sw(await urlFor('doorway.query,doorway.doorclose'))).toEqual({ flood: [], query: ['0'], close: ['0'] });
+    expect(sw(await urlFor('objects.anim'))).toEqual({ flood: [], query: [], close: [] });
+    expect(sw(await urlFor('doorway.flood', ['--param', 'doorwayflood=1'])).flood).toEqual(['1']);
+    expect(sw(await urlFor('doorway.query', ['--param', 'doorclose=1'])).close).toEqual(['1']);
+  });
+
   it('the consumer: the page gate (a production-shaped build) enables the globals for the child URL', async () => {
     const c = child();
     expect(debugToolsEnabled(false, new URL(await ablateGameUrl(SC[0].pins, c.env, c.args)).search, true)).toBe(true);

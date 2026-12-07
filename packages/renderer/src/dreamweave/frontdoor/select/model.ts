@@ -4,7 +4,7 @@
  */
 import type { CharacterSlot } from '../state.js';
 import {
-  formatDetailLine, formatLastPlayed, formatOfflineBonus, sortSummaries,
+  formatDetailLine, formatLastPlayed, formatOfflineBonus, isNeverPlayed, sortSummaries,
   type CharacterSummaries, type CharacterSummary,
 } from '../../select/summaries.js';
 
@@ -56,7 +56,7 @@ export function buildCards(slots: readonly CharacterSlot[], summaries: Character
       level: summary ? summary.level : null,
       detail: stripLevel(headline), headline,
       lastPlayed: summary ? formatLastPlayed(summary.last_played_unix, now) : null,
-      neverPlayed: !!summary && summary.last_played_unix === null,
+      neverPlayed: isNeverPlayed(summary),
       bonus: summary ? formatOfflineBonus(summary.offline_bonus) : null,
       bonusOff: !!summary && summary.offline_bonus.enabled && summary.offline_bonus.disabled,
       summary,

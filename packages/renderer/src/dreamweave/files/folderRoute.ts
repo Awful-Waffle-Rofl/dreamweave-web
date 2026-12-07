@@ -24,7 +24,7 @@
  * Whether a folder's files are usable is decided only by datSource.ts; this module maps its verdicts to player text.
  */
 import type { FolderPick } from '../frontdoor/folderPicker.js';
-import { resolveActiveSource, quickCheck, type ActiveSource, type FolderProblem, type QuickCheckResult } from './datSource.js';
+import { resolveActiveSource, quickCheck, type ActiveSource, type FolderProblem, type QuickCheckResult, type RoleCheck } from './datSource.js';
 import {
   getFolderBinding, setFolderBinding, setSessionFolderBinding,
   type FolderBindingV1, type FolderDirHandle, type FolderFile,
@@ -49,6 +49,24 @@ export function folderProblemLine(folderName: string, reason: string): string {
   return fill(FOLDER_COPY.folderProblemText, { name: folderName, reason });
 }
 
+/** The first required file of a folder that is not usable, in role order (the order the check reports it). */
+function firstBadRole(check: QuickCheckResult): RoleCheck | null {
+  for (const role of REQUIRED_ROLES) if (check.roles[role].status !== 'ok') return check.roles[role];
+  return null;
+}
+
+/**
+ * The whole problem line for a folder whose check failed. A wrong-version file gets its own line (file, both
+ * versions, what to do); every other failure is the generic line around its reason.
+ */
+export function folderCheckLine(folderName: string, check: QuickCheckResult): string {
+  const c = firstBadRole(check);
+  if (c?.status === 'version') {
+    return fill(FOLDER_COPY.versionProblemText, { file: DAT_FILE_NAMES[c.role], name: folderName, found: String(c.found), need: String(c.expected) });
+  }
+  return folderProblemLine(folderName, reasonFromCheck(check));
+}
+
 /** The reason of the first required file that is not usable (the order is the role order, as the check reports it). */
 function reasonFromCheck(check: QuickCheckResult): string {
   for (const role of REQUIRED_ROLES) {
@@ -65,7 +83,7 @@ function reasonFromCheck(check: QuickCheckResult): string {
   return FOLDER_COPY.reasonAccess;
 }
 
-const reasonFromProblem = (p: FolderProblem): string => (p.status === 'files' ? reasonFromCheck(p.check) : FOLDER_COPY.reasonAccess);
+const lineFromProblem = (p: FolderProblem): string => (p.status === 'files' ? folderCheckLine(p.folderName, p.check) : folderProblemLine(p.folderName, FOLDER_COPY.reasonAccess));
 
 export interface FolderRouteDeps {
   /** Default datSource.resolveActiveSource. */
@@ -103,7 +121,7 @@ export async function detectFolderScreen(deps: FolderRouteDeps = {}): Promise<Fo
     if (!binding) return null;
     return { kind: 'reconnect', folderName: p.folderName, handle: binding.handle };
   }
-  return { kind: 'problem', folderName: p.folderName, text: folderProblemLine(p.folderName, reasonFromProblem(p)) };
+  return { kind: 'problem', folderName: p.folderName, text: lineFromProblem(p) };
 }
 
 /**
@@ -172,7 +190,7 @@ async function bindInstall(handle: FolderDirHandle, folderName: string, storable
   try { check = await (deps.check ?? quickCheck)(binding); } catch {
     return { kind: 'problem', folderName, text: folderProblemLine(folderName, FOLDER_COPY.reasonAccess) };
   }
-  if (!check.ok) return { kind: 'problem', folderName, text: folderProblemLine(folderName, reasonFromCheck(check)) };
+  if (!check.ok) return { kind: 'problem', folderName, text: folderCheckLine(folderName, check) };
   const bound: FolderBindingV1 = { ...binding, files: { ...check.refreshed } };
   if (storable) {
     try { await (deps.save ?? setFolderBinding)(bound); return { kind: 'bound', remembered: true }; } catch { /* no IndexedDB: this session only */ }

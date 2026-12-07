@@ -4,6 +4,7 @@ import { GameFilesClient } from './GameFilesClient.js';
 import { showFirstRunScreen, type FirstRunOptions } from './firstRun.js';
 import { damagedLocalFiles } from './localSource.js';
 import { folderFilesReady } from './datSource.js';
+import { versionNotice } from './storedVersion.js';
 import type { RuntimeConfig } from '../../config/RuntimeConfig.js';
 import type { Onboarding } from '../onboarding/entry.js';
 import { mountFrontDoor, type FrontDoor, type MountOptions } from '../frontdoor/index.js';
@@ -76,14 +77,14 @@ export async function dreamweaveBootGate(deps: BootEntryDeps = {}): Promise<{ fi
       readState: () => client.readState(),
       verifyFiles: deps.verifyFiles ?? ((state) => damagedLocalFiles(state)),
       folderReady: deps.folderReady ?? (() => folderFilesReady({ warn: true })),
-      showFirstRun: async () => {
+      showFirstRun: async (state) => {
         if (useFrontDoor) {
           const d = mount();
           if (d) { d.needFiles(); await d.whenFilesReady(); return; }
         }
         if (useFrontDoor && doorFailed) onboarding = await buildOnboarding();
         const creator = onboarding && (await onboarding.needsCharacter().catch(() => false)) ? onboarding.firstRunEntry() : null;
-        await (deps.showFirstRun ?? ((c, o) => showFirstRunScreen(c, o)))(client as GameFilesClient, { creator });
+        await (deps.showFirstRun ?? ((c, o) => showFirstRunScreen(c, o)))(client as GameFilesClient, { creator, versionNotice: versionNotice(state ?? null) });
       },
     });
   } finally {

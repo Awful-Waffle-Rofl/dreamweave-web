@@ -7,26 +7,49 @@
  *  - A target's anchor is projected once per frame however many numbers or icons hang from it.
  *  - Every style write skips when the rounded value is unchanged, so a still scene writes nothing.
  *  - `frame()` never reads layout (no getBoundingClientRect, no offset*): the host passes a cached viewport.
- *  - The root is `pointer-events: none` and nothing inside sets it back, so clicks reach the 3D world.
+ *  - The root is `pointer-events: none` and nothing inside sets it back, so clicks reach the 3D world. A debuff icon's
+ *    name shows through a host-fed pointer position (`setPointer`) tested against the icon rects laid out this frame.
  */
 import * as THREE from 'three';
 import { NAMETAG_FONT_FACE } from '../../scene/Nametags.js';
 import { ZLayer } from '../../ui/ZIndexRegistry.js';
 import {
-  CHOOSE_INTERVAL_MS, CT_COLOR, CT_CRIT_SCALE, CT_FONT_PX, CT_HOLD_FRACTION, CT_LIFE_MS, CT_MAX_PER_TARGET, CT_POOL_MAX,
-  CT_POP_MS, CT_RISE_PX, CT_SMALL_FONT_PX, DEBUFF_BLINK_MS, DEBUFF_BLINK_PERIOD_MS, DEBUFF_GAP_PX, DEBUFF_ICON_PX,
+  CHOOSE_INTERVAL_MS, CT_COLOR, CT_CRIT_KEYS_MS, CT_CRIT_PX, CT_CRIT_SHAKE_PX, CT_CRIT_STAMP_SCALE, CT_FONT_PX, CT_HIT_PX,
+  CT_HOLD_FRACTION, CT_LIFE_MS, CT_MAX_PER_TARGET, CT_MISS_PX, CT_POOL_MAX, CT_RISE_PX, CT_SMALL_FONT_PX, CT_STAMP_MS,
+  CT_STAMP_SCALE, CT_DESIGN_HEIGHT_PX, CT_SCALE_MAX, CT_SCALE_MIN, DEBUFF_BLINK_MS, DEBUFF_BLINK_PERIOD_MS, DEBUFF_GAP_PX, DEBUFF_ICON_PX,
   DEBUFF_MAX_ICONS, DEBUFF_MAX_ROWS, DEBUFF_RANGE_M,
 } from './constants.js';
 import type { CombatOverlayToggles } from './combatOverlaySettings.js';
+import { debuffOverride } from './debuffOverrides.js';
 import type { DebuffStore } from './debuffStore.js';
 import { firstPersonAnchor, projectToScreen, type ScreenPoint } from './headAnchor.js';
 import type { CombatTextEvent, DebuffSlot, Vec3Like } from './types.js';
 
 const ROOT_ID = 'dw-combat-overlay';
+const NUMBER_FONT = `'Space Grotesk', ${NAMETAG_FONT_FACE}`;
+const MISS_FONT = `'Inter', ${NAMETAG_FONT_FACE}`;
+const CT_TEXT_SHADOW = '0 2px 0 rgba(0,0,0,.85), 0 0 3px rgba(0,0,0,.8), -1px 0 rgba(0,0,0,.6), 1px 0 rgba(0,0,0,.6)';
+// Vite only bundles `new URL(<string or template literal>, import.meta.url)`: a bare identifier as the first argument is left
+// as is and 404s in a production build (a test pins this). Space Grotesk goes through the template form; Inter, which the
+// front door already ships, is an inline literal.
+const fontUrl = (file: string): string => new URL(`./fonts/${file}`, import.meta.url).href;
+const STYLE_ID = 'dw-combat-overlay-style';
+/** One stylesheet for the whole overlay, injected once into the document head: the two self-hosted faces (see NOTICE.md) and the rule either side of a miss. */
+function overlayCss(): string {
+  const spaceGrotesk = fontUrl('space-grotesk-latin-700-normal.woff2');
+  const inter = new URL('../frontdoor/fonts/inter-latin-wght-normal.woff2', import.meta.url).href;
+  return `@font-face{font-family:'Space Grotesk';font-style:normal;font-weight:700;font-display:swap;src:url('${spaceGrotesk}') format('woff2')}
+@font-face{font-family:'Inter';font-style:normal;font-weight:100 900;font-display:swap;src:url('${inter}') format('woff2')}
+#${ROOT_ID} [data-dw-miss]::before,#${ROOT_ID} [data-dw-miss]::after{content:'';display:inline-block;width:calc(24px * var(--dw-ct-s,1) * var(--dw-ct-k,1));height:calc(2px * var(--dw-ct-s,1) * var(--dw-ct-k,1));background:currentColor;vertical-align:middle;margin:0 0.5em;box-shadow:0 2px 0 rgba(0,0,0,.85),0 0 3px rgba(0,0,0,.8)}
+#${ROOT_ID} [data-dw-miss]::after{margin-left:0.28em}`;
+}
+
 /** The player-facing gap: a number over a debuff row starts this far above the anchor the row stands on. */
 const ROW_NUMBER_LIFT_PX = 24;
 export const Z_RENORMALISE_AT = 1e6;
 const ICON_RETRY_MS = 2000;
+/** Estimated tooltip height (12 px text, 2 px padding, 1 px border), for clamping without a layout read. */
+const TIP_EST_H_PX = 20;
 const ICON_PITCH_PX = DEBUFF_ICON_PX + DEBUFF_GAP_PX;
 const RANGE2 = DEBUFF_RANGE_M * DEBUFF_RANGE_M;
 const NO_URL_BG = '#808080';
@@ -45,18 +68,37 @@ export interface CombatOverlayHost {
   /** The object's ORIGIN (feet), the point the Nametags 35 m rule measures from; selfPos is the matching self point. */
   originOf(guid: number, out: Vec3Like): boolean;
   iconUrl(spellId: number): string | null;
+  /** The spell's own name for the hover text; absent or null leaves the icon without one. Overrides win over it. */
+  spellName?(spellId: number): string | null;
 }
 
-export interface NumberMotion { risePx: number; opacity: number; scale: number; alive: boolean }
+export interface NumberMotion { risePx: number; opacity: number; scale: number; dxPx: number; alive: boolean }
 
-/** The whole motion of one number at `ageMs`: rises linearly, holds opacity to 50%, fades to 0, crits pop for 120 ms. */
+const lerp = (a: number, b: number, t: number): number => a + (b - a) * t;
+
+/**
+ * The whole motion of one number at `ageMs` ("Stamp, constant-speed rise"). Stamp, 0 to 60 ms: scale 1.8 to 1.0 (a crit
+ * 2.6 to 0.95) while opacity goes 0 to 1. A crit then settles: scale 1.05 at 96 ms and 1.0 at 132 ms, with a sideways
+ * shake of -3 px at 96, +3 px at 132 and 0 at 168. Rise: from 60 ms to the end of the 1200 ms life, 0 to 130 px at
+ * constant speed (no easing). Opacity holds 1 until 72% of the life, then falls linearly to 0.
+ */
 export function numberMotion(ageMs: number, crit: boolean, out: NumberMotion): void {
   const age = ageMs > 0 ? ageMs : 0;
   out.alive = age < CT_LIFE_MS;
-  const t = age < CT_LIFE_MS ? age / CT_LIFE_MS : 1;
-  out.risePx = CT_RISE_PX * t;
-  out.opacity = t <= CT_HOLD_FRACTION ? 1 : Math.max(0, 1 - (t - CT_HOLD_FRACTION) / (1 - CT_HOLD_FRACTION));
-  out.scale = !crit ? 1 : age < CT_POP_MS ? CT_CRIT_SCALE * (1 + 0.3 * (1 - age / CT_POP_MS)) : CT_CRIT_SCALE;
+  const a = age < CT_LIFE_MS ? age : CT_LIFE_MS;
+  out.risePx = a <= CT_STAMP_MS ? 0 : CT_RISE_PX * (a - CT_STAMP_MS) / (CT_LIFE_MS - CT_STAMP_MS);
+  const holdEnd = CT_LIFE_MS * CT_HOLD_FRACTION;
+  out.opacity = a < CT_STAMP_MS ? a / CT_STAMP_MS : a <= holdEnd ? 1 : Math.max(0, 1 - (a - holdEnd) / (CT_LIFE_MS - holdEnd));
+  out.dxPx = 0;
+  if (a < CT_STAMP_MS) {
+    out.scale = crit ? lerp(CT_CRIT_STAMP_SCALE, 0.95, a / CT_STAMP_MS) : lerp(CT_STAMP_SCALE, 1, a / CT_STAMP_MS);
+    return;
+  }
+  if (!crit) { out.scale = 1; return; }
+  const [k0, k1, k2, k3] = CT_CRIT_KEYS_MS;
+  if (a < k1) { out.scale = lerp(0.95, 1.05, (a - k0) / (k1 - k0)); out.dxPx = lerp(0, -CT_CRIT_SHAKE_PX, (a - k0) / (k1 - k0)); }
+  else if (a < k2) { out.scale = lerp(1.05, 1, (a - k1) / (k2 - k1)); out.dxPx = lerp(-CT_CRIT_SHAKE_PX, CT_CRIT_SHAKE_PX, (a - k1) / (k2 - k1)); }
+  else { out.scale = 1; out.dxPx = a < k3 ? lerp(CT_CRIT_SHAKE_PX, 0, (a - k2) / (k3 - k2)) : 0; }
 }
 
 /** Whether a debuff icon is drawn at `remainingMs`: always until the last 5 s, then 250 ms on, 250 ms off, on first. */
@@ -78,6 +120,8 @@ interface NumberSlot {
   bornMs: number; crit: boolean; seq: number;
   /** Fixed at spawn: 24 px when a row stood under the number then, else 0. A row appearing later never moves a number in flight. */
   liftPx: number;
+  /** The 1080p font size (before the screen-height factor); the live size is basePx x ctScale. */
+  basePx: number;
 }
 
 interface IconView { el: HTMLElement; c: StyleCache; spellId: number; url: string | null; urlSet: boolean }
@@ -115,6 +159,11 @@ export class CombatOverlay {
   private root: HTMLElement | null = null;
   private rootHidden = false;
   private disposed = false;
+  private readonly hits: Array<{ x: number; y: number; name: string }> = [];
+  private hitCount = 0;
+  private ptrX = 0; private ptrY = 0; private ptrOn = false;
+  private tip: HTMLElement | null = null;
+  private tipShown = false; private tipText = ''; private tipX = NaN; private tipY = NaN;
 
   private readonly targets = new Map<number, Target>();
   private readonly targetList: Target[] = [];
@@ -127,6 +176,8 @@ export class CombatOverlay {
 
   private frameNo = 0;
   private vpLeft = 0; private vpTop = 0; private vpW = 0; private vpH = 0;
+  /** Screen-height factor for every number pixel value (specified at 1080p), recomputed only when the cached viewport height changes. */
+  private ctScale = 1; private ctScaleForH = NaN; private ctScaleWritten = NaN;
   private cam: THREE.Camera | null = null;
   private selfG = 0;
   private firstPerson = false;
@@ -135,7 +186,7 @@ export class CombatOverlay {
   private readonly scratch = new THREE.Vector3();
   private readonly world: Vec3Like = { x: 0, y: 0, z: 0 };
   private readonly selfWorld: Vec3Like = { x: 0, y: 0, z: 0 };
-  private readonly motion: NumberMotion = { risePx: 0, opacity: 1, scale: 1, alive: true };
+  private readonly motion: NumberMotion = { risePx: 0, opacity: 1, scale: 1, dxPx: 0, alive: true };
 
   // Debuff row choice (4 Hz).
   private chooseId = 0;
@@ -164,14 +215,35 @@ export class CombatOverlay {
       // Nothing left to draw: take the empty layer out of the page too.
       this.root.remove();
       this.root = null;
+      this.dropTip();
       this.rootHidden = false;
     }
+  }
+
+  /** s = viewport height / 1080, clamped to [0.75, 2]; from the host's cached viewport, so no layout read. */
+  private refreshScale(): void {
+    if (this.vpH !== this.ctScaleForH) {
+      this.ctScaleForH = this.vpH;
+      this.ctScale = Math.min(CT_SCALE_MAX, Math.max(CT_SCALE_MIN, this.vpH / CT_DESIGN_HEIGHT_PX));
+    }
+    if (this.root && this.ctScaleWritten !== this.ctScale) {
+      this.root.style.setProperty('--dw-ct-s', String(this.ctScale));
+      this.ctScaleWritten = this.ctScale;
+      this.stats.styleWrites++;
+    }
+  }
+
+  private setFontPx(s: NumberSlot): void {
+    const fs = Math.round(s.basePx * this.ctScale * 100) / 100;
+    if (s.c.fs !== fs) { s.el.style.fontSize = `${fs}px`; s.c.fs = fs; this.stats.styleWrites++; }
   }
 
   spawn(targetGuid: number, ev: CombatTextEvent, nowMs: number): void {
     if (this.disposed || !this.toggles.combatText) return;
     targetGuid >>>= 0; // one key per creature however the caller signed it
+    if (this.vpH === 0) { const vp = this.host.viewport(); this.vpH = vp.height; } // spawned before the first frame
     this.ensureRoot();
+    this.refreshScale();
     const t = this.targetFor(targetGuid);
     if (t.nums.length >= CT_MAX_PER_TARGET) this.releaseNumber(t.nums.shift()!);
     if (this.stats.liveNumbers >= CT_POOL_MAX) this.dropOldestAnywhere();
@@ -186,10 +258,21 @@ export class CombatOverlay {
     s.liftPx = t.rowShown ? ROW_NUMBER_LIFT_PX : 0;
     if (s.c.text !== text) { s.el.textContent = text; s.c.text = text; }
     if (s.c.color !== color) { s.el.style.color = color; s.c.color = color; this.stats.styleWrites++; }
-    const fs = ev.small ? CT_SMALL_FONT_PX : CT_FONT_PX;
-    if (s.c.fs !== fs) { s.el.style.fontSize = `${fs}px`; s.c.fs = fs; this.stats.styleWrites++; }
-    const fw = crit ? 'bold' : 'normal';
-    if (s.c.fw !== fw) { s.el.style.fontWeight = fw; s.c.fw = fw; this.stats.styleWrites++; }
+    const base = muted ? CT_MISS_PX : crit ? CT_CRIT_PX : CT_HIT_PX;
+    s.basePx = ev.small ? base * CT_SMALL_FONT_PX / CT_FONT_PX : base;
+    this.setFontPx(s);
+    // The face: numbers are Space Grotesk 700, misses Inter 800 uppercase with a rule either side (the data-dw-miss CSS).
+    const fw = muted ? (ev.small ? 'miss-small' : 'miss') : 'num';
+    if (s.c.fw !== fw) {
+      const st = s.el.style;
+      st.fontFamily = muted ? MISS_FONT : NUMBER_FONT;
+      st.fontWeight = muted ? '800' : '700';
+      st.textTransform = muted ? 'uppercase' : 'none';
+      st.letterSpacing = muted ? '0.22em' : ''; // '' clears it (the 'normal' keyword is dropped by happy-dom and left the miss spacing behind)
+      if (muted) { s.el.setAttribute('data-dw-miss', ''); st.setProperty('--dw-ct-k', ev.small ? String(Math.round(CT_SMALL_FONT_PX / CT_FONT_PX * 10000) / 10000) : '1'); }
+      else { s.el.removeAttribute('data-dw-miss'); st.removeProperty('--dw-ct-k'); }
+      s.c.fw = fw; this.stats.styleWrites++;
+    }
     this.setZ(s, ++this.zCounter);
     t.nums.push(s);
     this.stats.liveNumbers++;
@@ -204,6 +287,77 @@ export class CombatOverlay {
 
   frame(nowMs: number, debuffs: DebuffStore | null, hidden: boolean): void {
     if (this.disposed) return;
+    this.hitCount = 0; // the icon rects are rebuilt each frame, so a vanished icon stops answering at once
+    this.frameInner(nowMs, debuffs, hidden);
+    this.updateTooltip();
+  }
+
+  /**
+   * The pointer in client px (the host's mousemove over the game canvas), or null when it left. Only stored: the
+   * hit-test and the tooltip run in the next `frame()`, so mousemove costs one assignment and work stays on frames.
+   */
+  setPointer(x: number, y: number): void { this.ptrX = x; this.ptrY = y; this.ptrOn = true; }
+  clearPointer(): void { this.ptrOn = false; }
+
+  /** The name of the debuff icon laid out under the client point, or null. Uses the rects of the last `frame()`. */
+  hoverName(x: number, y: number): string | null {
+    for (let i = this.hitCount - 1; i >= 0; i--) {
+      const h = this.hits[i];
+      if (x >= h.x && x < h.x + DEBUFF_ICON_PX && y >= h.y && y < h.y + DEBUFF_ICON_PX) return h.name;
+    }
+    return null;
+  }
+
+  private addHit(x: number, y: number, name: string | null): void {
+    if (name === null) return;
+    const h = this.hits[this.hitCount] ?? (this.hits[this.hitCount] = { x: 0, y: 0, name: '' });
+    h.x = x; h.y = y; h.name = name;
+    this.hitCount++;
+  }
+
+  /** The tooltip element goes with its root; every cache that described it is reset so a rebuilt one is positioned again. */
+  private dropTip(): void {
+    this.tip = null; this.tipShown = false; this.tipText = ''; this.tipX = NaN; this.tipY = NaN;
+  }
+
+  private updateTooltip(): void {
+    const name = this.ptrOn && !this.rootHidden ? this.hoverName(this.ptrX, this.ptrY) : null;
+    if (name === null) {
+      if (this.tip && this.tipShown) { this.tip.style.display = 'none'; this.tipShown = false; this.stats.styleWrites++; }
+      return;
+    }
+    if (!this.root) return;
+    if (!this.tip) {
+      const el = this.make('div');
+      el.setAttribute('data-dw-tip', '');
+      const s = el.style;
+      s.position = 'absolute'; s.left = '0'; s.top = '0';
+      s.pointerEvents = 'none';
+      s.display = 'none';
+      s.padding = '2px 6px';
+      s.background = 'rgba(0,0,0,0.85)';
+      s.color = '#fff';
+      s.font = `12px ${NAMETAG_FONT_FACE}`;
+      s.whiteSpace = 'nowrap';
+      s.border = '1px solid #555';
+      s.borderRadius = '3px';
+      this.root.appendChild(el);
+      this.tip = el;
+    }
+    if (this.tipText !== name) { this.tip.textContent = name; this.tipText = name; }
+    // Kept inside the viewport without reading layout: the size is estimated from the text (12 px font, about 7 px a glyph).
+    const estW = name.length * 7 + 14;
+    let tx = Math.round(this.ptrX + 12), ty = Math.round(this.ptrY + 18);
+    const right = this.vpLeft + this.vpW, bottom = this.vpTop + this.vpH;
+    if (tx + estW > right) tx = right - estW;
+    if (tx < this.vpLeft) tx = this.vpLeft;
+    if (ty + TIP_EST_H_PX > bottom) ty = Math.round(this.ptrY - 6 - TIP_EST_H_PX);
+    if (ty < this.vpTop) ty = this.vpTop;
+    if (tx !== this.tipX || ty !== this.tipY) { this.tip.style.transform = `translate(${tx}px, ${ty}px)`; this.tipX = tx; this.tipY = ty; this.stats.styleWrites++; }
+    if (!this.tipShown) { this.tip.style.display = ''; this.tipShown = true; this.stats.styleWrites++; }
+  }
+
+  private frameInner(nowMs: number, debuffs: DebuffStore | null, hidden: boolean): void {
     const wantRows = this.toggles.debuffIcons && debuffs !== null && debuffs.size > 0;
     const wantText = this.toggles.combatText && this.stats.liveNumbers > 0;
     if (!wantRows) { if (this.liveRows > 0) this.releaseAllRows(); this.stats.rows = 0; }
@@ -221,6 +375,7 @@ export class CombatOverlay {
     if (!hidden) {
       const vp = this.host.viewport();
       this.vpLeft = vp.left; this.vpTop = vp.top; this.vpW = vp.width; this.vpH = vp.height;
+      this.refreshScale();
       this.cam = this.host.camera();
       this.selfG = this.host.selfGuid();
       this.firstPerson = this.host.isFirstPerson();
@@ -251,6 +406,7 @@ export class CombatOverlay {
     this.rowPool.length = 0;
     this.root?.remove();
     this.root = null;
+    this.dropTip();
     this.disposed = true;
   }
 
@@ -273,9 +429,17 @@ export class CombatOverlay {
     s.overflow = 'hidden';
     s.userSelect = 'none';
     const doc = this.host.document;
+    if (!doc.getElementById(STYLE_ID)) { // once per document, not per root: a rebuilt root must not re-register the @font-face rules
+      const css = doc.createElement('style'); // not counted in stats.elementsCreated: it is the stylesheet, not a pooled element
+      css.id = STYLE_ID;
+      css.textContent = overlayCss();
+      (doc.head ?? doc.documentElement).appendChild(css);
+    }
+    this.ctScaleWritten = NaN; // a rebuilt root has no --dw-ct-s yet
     (doc.body ?? doc.documentElement).appendChild(r);
     this.root = r;
     this.rootHidden = false;
+    this.refreshScale();
   }
 
   // --- numbers -------------------------------------------------------------------------------------------------
@@ -291,13 +455,13 @@ export class CombatOverlay {
     s.display = 'none';
     s.whiteSpace = 'nowrap';
     s.pointerEvents = 'none';
-    s.fontFamily = NAMETAG_FONT_FACE;
-    s.textShadow = '-1px 0 #000,1px 0 #000,0 -1px #000,0 1px #000';
+    s.fontFamily = NUMBER_FONT;
+    s.textShadow = CT_TEXT_SHADOW;
     s.setProperty('translate', '-50% -100%');
     s.transformOrigin = '50% 100%'; // a crit scales up from its bottom edge, so it never sinks onto the row below
     s.willChange = 'transform, opacity';
     this.root!.appendChild(el);
-    return { el, c: newCache('none'), bornMs: 0, crit: false, seq: 0, liftPx: 0 };
+    return { el, c: newCache('none'), bornMs: 0, crit: false, seq: 0, liftPx: 0, basePx: 0 };
   }
 
   private releaseNumber(s: NumberSlot): void {
@@ -319,6 +483,7 @@ export class CombatOverlay {
   private updateNumbers(t: Target, nowMs: number, hidden: boolean): void {
     const ok = !hidden && this.anchorOf(t);
     const m = this.motion;
+    const k = this.ctScale;
     const baseX = t.anchor.x + this.vpLeft;
     const baseY = t.anchor.y + this.vpTop;
     let w = 0;
@@ -329,7 +494,8 @@ export class CombatOverlay {
       t.nums[w++] = s;
       if (hidden) continue;
       if (!ok) { this.setDisplay(s.el, s.c, 'none'); continue; }
-      this.setTransform(s.el, s.c, baseX, baseY - s.liftPx - m.risePx, m.scale);
+      this.setTransform(s.el, s.c, baseX + m.dxPx * k, baseY - s.liftPx - m.risePx * k, m.scale);
+      this.setFontPx(s);
       this.setOpacity(s.el, s.c, m.opacity);
       this.setDisplay(s.el, s.c, '');
     }
@@ -472,14 +638,18 @@ export class CombatOverlay {
     // The last `shown` live slots in registry (wire) order, the rightmost being the last listed: find where they start, then walk forward.
     let start = slots.length;
     for (let need = shown; need > 0 && start > 0;) { start--; if (slots[start].expiresAtMs > nowMs) need--; }
+    const rowX = Math.round(t.anchor.x + this.vpLeft - ((shown + (extra > 0 ? 1 : 0)) * ICON_PITCH_PX - DEBUFF_GAP_PX) / 2);
+    const rowY = Math.round(t.anchor.y + this.vpTop - DEBUFF_ICON_PX);
     let k = 0;
     for (let i = start; i < slots.length && k < shown; i++) {
       const slot = slots[i];
       const remaining = slot.expiresAtMs - nowMs;
       if (!(remaining > 0)) continue;
       const v = this.iconView(r, k);
+      const over = debuffOverride(slot.spellId);
       if (v.spellId !== slot.spellId) { v.spellId = slot.spellId; v.el.setAttribute('data-spell', String(slot.spellId)); }
-      const url = this.urlFor(slot.spellId, nowMs);
+      const url = over ? over.iconUrl : this.urlFor(slot.spellId, nowMs);
+      this.addHit(rowX + k * ICON_PITCH_PX, rowY, over ? over.name : (this.host.spellName?.(slot.spellId) ?? null));
       if (!v.urlSet || v.url !== url) {
         v.url = url; v.urlSet = true;
         if (url !== null) v.el.setAttribute('src', url); else v.el.removeAttribute('src');

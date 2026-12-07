@@ -1,0 +1,65 @@
+/**
+ * Nav-to on the two maps: the whole REMAINING route as a flat list of MapPin primitives, which ride the existing pin list
+ * (MapView draws them under the pins). Pure: no DOM.
+ *
+ * The server's step shape (see navWaypoint.ts): a step's cell/xyz is the place to reach, and its `to` is where it lands. So, per step from
+ * the current one on:
+ *  - `nav-walk`: a dashed leg from the previous landing (the prior step's `to`; for the first step, `start`, the player's cell) to the
+ *    step's own place, for every step that is not NoWaypoint (a Recall's place is where it was cast);
+ *  - `nav`: a small hollow gray circle at the step's own place (not for a NoWaypoint step);
+ *  - `nav-jump`: a dotted arc from the step's place to where a portal, NPC teleport, recall or gem lands.
+ *
+ * Nothing is drawn at or to a dungeon or building end (an indoor cell, or a jump that lands indoors): the map has no place for it.
+ * `dots` false (a quest route, whose waypoint is the gold quest pin) leaves out the hollow gray circles; the legs and jumps stay.
+ * Steps before the current one are done and not drawn. A step in another realm than `playerRealm` (null: unknown) is skipped.
+ */
+import { gidToLcoord, getOutsideLcoord } from '../../ui/MapMarkers.js';
+import { houseToMapHouse } from '../map/mapCells.js';
+import type { MapPin } from '../map/MapView.js';
+import type { Cell } from '../map/mapViewModel.js';
+import type { NavState } from './navStore.js';
+import { NAV_COLOR, isIndoorCell } from './navWaypoint.js';
+import { NavStepFlag, NavStepKind } from './navWire.js';
+
+/** The view cell of an OUTDOOR cell id at landblock-local (x, y), or null for an indoor cell or an id no landblock owns. */
+function outdoorCell(cellId: number, x: number, y: number): Cell | null {
+  if (isIndoorCell(cellId)) return null;
+  const l = getOutsideLcoord({ cell: cellId, x, y });
+  return l ? houseToMapHouse(l.x, l.y) : null;
+}
+
+/** The map cell of the player's outdoor cell (the route's start for the first leg), or null while indoors or on an invalid id. */
+export function navStartCell(surfaceCellId: number, indoors: boolean): Cell | null {
+  if (indoors) return null;
+  const l = gidToLcoord(surfaceCellId >>> 0);
+  return l ? houseToMapHouse(l.x, l.y) : null;
+}
+
+export function navMapPins(state: NavState, start: Cell | null, playerRealm: number | null, dots = true): MapPin[] {
+  const out: MapPin[] = [];
+  if (state.kind !== 'route') return out;
+  const steps = state.steps;
+  // Where the player lands after the steps before the current one: unknown (null) when that step lands indoors or does not jump.
+  let from: Cell | null = start;
+  if (state.current > 0) {
+    const prev = steps[state.current - 1]!;
+    from = prev.toCell !== 0 && (prev.flags & NavStepFlag.ToIndoor) === 0 ? outdoorCell(prev.toCell, prev.toX, prev.toY) : null;
+  }
+  for (let i = state.current; i < steps.length; i++) {
+    const s = steps[i]!;
+    const inRealm = playerRealm === null || s.realm === playerRealm;
+    const at = inRealm ? outdoorCell(s.cell, s.x, s.y) : null;
+    const noWaypoint = (s.flags & NavStepFlag.NoWaypoint) !== 0;
+    if (at && !noWaypoint) {
+      if (from) out.push({ cell: from, color: NAV_COLOR, label: '', kind: 'nav-walk', to: at });
+      if (dots) out.push({ cell: at, color: NAV_COLOR, label: '', kind: 'nav' });
+    }
+    let landed: Cell | null = null;
+    if (s.kind !== NavStepKind.Walk && s.toCell !== 0 && (s.flags & NavStepFlag.ToIndoor) === 0) {
+      landed = outdoorCell(s.toCell, s.toX, s.toY);
+      if (at && landed) out.push({ cell: at, color: NAV_COLOR, label: '', kind: 'nav-jump', to: landed });
+    }
+    from = landed;
+  }
+  return out;
+}

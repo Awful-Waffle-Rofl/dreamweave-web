@@ -55,6 +55,8 @@ export const RADAR_WINDOW_ID = 14;
  * row of the inherited classic content (0x21000016:0x10000191, 300x122).
  */
 export const TOOLBAR_WINDOW_ID = 10;
+/** The toolbar's fixed width in px (p63=p61=310). */
+export const TOOLBAR_WIDTH = 310;
 /** The toolbar's authored placement with nothing stored: flush to the HUD's bottom-right corner (no left/top). */
 export const TOOLBAR_DEFAULT_ANCHOR = { right: '0px', bottom: '0px' } as const;
 export const VITALS_SIDE_BY_SIDE_WINDOW_ID = 17;
@@ -67,11 +69,19 @@ export const VITALS_SIDE_BY_SIDE_WINDOW_ID = 17;
 export const POWERBAR_WINDOW_ID = 13;
 /** The power bar's authored left/top (design px) with nothing stored. */
 export const POWERBAR_DEFAULT_POS = { x: 95, y: 400 } as const;
-/** DreamWeave world pins panel (dreamweave/pins/PinsPanel): our own window id, position persistence only. Unused by retail's layouts. */
-export const PINS_WINDOW_ID = 20;
-/** DreamWeave quest tracker overlay and quest log (dreamweave/quests): our own window ids, position persistence only. */
+/** DreamWeave Quests & Pins window (dreamweave/quests) and Quest List: our own window ids, geometry persistence and window snapping. Unused by retail's layouts (id 20 was the retired Pins panel). */
 export const QUEST_TRACKER_WINDOW_ID = 21;
 export const QUEST_LOG_WINDOW_ID = 22;
+/** DreamWeave Pins window (dreamweave/pins/PinsWindow.ts): the player's pins, split from the Quests & Pins window. Also unused by retail's layouts. */
+export const PINS_WINDOW_ID = 23;
+/**
+ * Window ids that exist only in the DreamWeave web client. Their geometry stays in this browser's local storage and never goes into
+ * the server-side PlayerModule chat-window options: that blob is a placement array sized to the highest id, shared with the
+ * retail desktop client, whose array cap and use of ids above its own layout's are not verified.
+ */
+export function isClientLocalWindowId(windowId: number): boolean {
+  return windowId === QUEST_TRACKER_WINDOW_ID || windowId === QUEST_LOG_WINDOW_ID || windowId === PINS_WINDOW_ID;
+}
 
 /** gmPowerbarUI's PowerBarMode → the widget state it selects. */
 export type PowerBarMode = 'jump' | 'melee' | 'missile' | 'ddd';

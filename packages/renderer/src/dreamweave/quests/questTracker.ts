@@ -1,7 +1,12 @@
 /**
- * DreamWeave quest tracker feed, v1 wire (browser side, no UI).
+ * DreamWeave quest tracker feed, v1 and v2 wire (browser side, no UI).
  *
- * The contract is frozen in the ACE repo at Docs/WebClient/quest-tracker-v1.md:
+ * v2 (ACE Docs/WebClient/quest-tracker-v2.md) adds a quest block tail (levels, kind, reward summary), a log entry tail
+ * (kind, MaxSolvesReached), kind 3 QuestStarted, kind 4 Stamps and request op 8 List. The header's version field says which
+ * one a session speaks; v1 data is filled with defaults (kind 'unknown', reward status 'unknown', levels 0) so callers
+ * never branch on the version.
+ *
+ * The v1 contract is frozen in the ACE repo at Docs/WebClient/quest-tracker-v1.md:
  *  - C2S 0x4457000C QuestTrackerSubscribe: u32 version, u32 flags (0);
  *  - S2C 0x4457000D QuestTrackerUpdate: a 12-byte header, then a body by kind (0 Tracker, 1 Log, 2 Disabled);
  *  - C2S 0x4457000E QuestTrackerRequest: u32 version, u8 op (1 Track, 2 Untrack, 3 Random, 4 Log, 5 Done, 6 MarkStep, 7 UnmarkStep), u8 reserved, u16 page, string questId.
@@ -18,7 +23,12 @@
 export const QUEST_TRACKER_SUBSCRIBE = 0x4457000c;
 export const QUEST_TRACKER_UPDATE = 0x4457000d;
 export const QUEST_TRACKER_REQUEST = 0x4457000e;
+/** The version field of every Request (ops 1 to 8 alike, per the v2 contract). */
 export const QUEST_TRACKER_VERSION = 1;
+/** The highest wire version this reader parses; the Subscribe carries it and the server answers in min(client, server). */
+export const QUEST_TRACKER_WIRE_VERSION = 2;
+export const MAX_STAMP_ROWS = 64;
+export const MAX_REWARD_LINES = 4;
 
 export const MAX_TRACKER_STEPS = 32;
 export const MAX_LOG_ENTRIES = 256;
@@ -58,10 +68,30 @@ export interface TrackerQuest {
   title: string;
   wikiUrl: string;
   attribution: string;
+  /** v2 tail; 0 when the guide has none (and for every v1 message). */
+  levelMin: number;
+  levelMax: number;
+  /** v2 tail; 'unknown' for v1 and for a kind byte this reader does not know. */
+  kind: QuestKind;
+  reward: QuestReward;
+}
+export type QuestKind = 'unknown' | 'once' | 'daily' | 'repeatable';
+export type RewardStatus = 'pending' | 'derived' | 'unknown';
+export interface QuestReward {
+  /** 'unknown' means nothing could be derived: show "Reward not listed", never "no reward". 'pending' means a summary is still being computed. */
+  status: RewardStatus;
+  /** flags bit0 / bit1 / bit2. */
+  random: boolean;
+  varies: boolean;
+  partial: boolean;
+  /** At most 4 lines. */
+  lines: string[];
 }
 export interface TrackerStep {
   state: StepState;
   optional: boolean;
+  /** Step flags bit7: a guided optional step. It can be the current step; its Mark (op 6) means Skip and Unmark (op 7) means Unskip. Never set by an older server. */
+  guided: boolean;
   manual: boolean;
   /** Step flags bit4: the server would accept op 6 (MarkStep) for this step now. Old servers never set it; never set on a Hidden step. */
   markable: boolean;
@@ -105,18 +135,45 @@ export interface LogEntry {
   availableAtUnix: number;
   questId: string;
   title: string;
+  /** v2 entry tail; 'unknown' for v1. */
+  kind: QuestKind;
+  /** v2 entry tail flags2 bit0: the character holds the solve limit of the guide's cooldown stamp. False for v1. */
+  maxSolvesReached: boolean;
+}
+/** Kind 3 body: a guide the character has just begun (never the tracked quest). v2 only. */
+export interface QuestStarted { questId: string; title: string; levelMin: number; kind: QuestKind }
+export interface StampLadderRow {
+  /** Stamps needed. */
+  threshold: number;
+  reached: boolean;
+  gem: boolean;
+  gemClaimed: boolean;
+  label: string;
+}
+/** Kind 4 body: the quest stamp milestone ladder. v2 only. */
+export interface StampsState {
+  ownCount: number;
+  accountTotal: number;
+  /** The account high-water mark the ladder is counted from. */
+  highWater: number;
+  /** Header flags bit0: the milestone system is on. */
+  enabled: boolean;
+  rows: StampLadderRow[];
 }
 
-export interface QuestTrackerTracker { version: 1; kind: 'tracker'; serverNowUnix: number; quest: TrackerQuest; steps: TrackerStep[]; pin: TrackerPin | null }
-export interface QuestTrackerLog { version: 1; kind: 'log'; serverNowUnix: number; page: number; pages: number; entries: LogEntry[] }
-export interface QuestTrackerDisabled { version: 1; kind: 'disabled'; serverNowUnix: number }
-export type QuestTrackerUpdate = QuestTrackerTracker | QuestTrackerLog | QuestTrackerDisabled;
+export type QuestWireVersion = 1 | 2;
+export interface QuestTrackerTracker { version: QuestWireVersion; kind: 'tracker'; serverNowUnix: number; quest: TrackerQuest; steps: TrackerStep[]; pin: TrackerPin | null }
+export interface QuestTrackerLog { version: QuestWireVersion; kind: 'log'; serverNowUnix: number; page: number; pages: number; entries: LogEntry[] }
+export interface QuestTrackerDisabled { version: QuestWireVersion; kind: 'disabled'; serverNowUnix: number }
+export interface QuestTrackerStarted { version: 2; kind: 'started'; serverNowUnix: number; started: QuestStarted }
+export interface QuestTrackerStamps { version: 2; kind: 'stamps'; serverNowUnix: number; stamps: StampsState }
+export type QuestTrackerUpdate = QuestTrackerTracker | QuestTrackerLog | QuestTrackerDisabled | QuestTrackerStarted | QuestTrackerStamps;
 
 export type QuestTrackerErrorReason = 'too_short' | 'version' | 'kind' | 'count' | 'truncated' | 'entry' | 'utf8';
 export interface QuestTrackerError { reason: QuestTrackerErrorReason; detail: string }
 export type QuestTrackerParse = { ok: true; msg: QuestTrackerUpdate } | { ok: false; error: QuestTrackerError };
 
-export type QuestTrackerOp = 1 | 2 | 3 | 4 | 5 | 6 | 7;
+export type QuestTrackerOp = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8;
 export const OP_TRACK = 1;
 export const OP_UNTRACK = 2;
 export const OP_RANDOM = 3;
@@ -127,6 +184,8 @@ export const OP_DONE = 5;
 export const OP_MARK_STEP = 6;
 /** Takes a player's mark off one step: same fields as op 6. Send it only for a step whose Marked flag (bit5) is set. */
 export const OP_UNMARK_STEP = 7;
+/** v2: asks for the whole catalog as ONE Log update (page 0, pages 1, up to 256 entries). Send it only after a v2 header: an old server drops it. */
+export const OP_LIST = 8;
 
 /** The C2S Subscribe body (without the opcode): u32 version, u32 flags 0, little-endian. */
 export function buildSubscribe(version = QUEST_TRACKER_VERSION): Uint8Array {
@@ -164,6 +223,9 @@ export function buildRequest(op: QuestTrackerOp, page = 0, questId = ''): Uint8A
 }
 
 const bad = (reason: QuestTrackerErrorReason, detail: string): { ok: false; error: QuestTrackerError } => ({ ok: false, error: { reason, detail } });
+const KINDS: QuestKind[] = ['unknown', 'once', 'daily', 'repeatable'];
+const toKind = (n: number): QuestKind => KINDS[n] ?? 'unknown';
+const REWARD_STATUSES: RewardStatus[] = ['pending', 'derived', 'unknown'];
 const toTier = (n: number): QuestTier => (n >= 1 && n <= 3 ? (n as QuestTier) : 0);
 const STEP_STATES: StepState[] = ['todo', 'current', 'done', 'hidden'];
 const PIN_MODES: Record<number, PinMode> = { 1: 'beam', 2: 'indoor', 3: 'unreachable' };
@@ -223,9 +285,11 @@ function parse(bytes: Uint8Array): QuestTrackerParse {
   const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   // The version is checked first whenever it is readable, so a future-version message shorter than the v1 header
   // still reports 'version' rather than 'too_short'.
+  let version: QuestWireVersion = 1;
   if (bytes.length >= 4) {
-    const version = dv.getUint32(0, true);
-    if (version !== QUEST_TRACKER_VERSION) return bad('version', `unsupported version ${version}`);
+    const v = dv.getUint32(0, true);
+    if (v !== 1 && v !== 2) return bad('version', `unsupported version ${v}`);
+    version = v;
   }
   if (bytes.length < HEADER_BYTES) return bad('too_short', `header needs ${HEADER_BYTES} bytes`);
   const kindByte = dv.getUint8(4);
@@ -233,19 +297,26 @@ function parse(bytes: Uint8Array): QuestTrackerParse {
   const serverNowUnix = dv.getUint32(8, true);
   switch (kindByte) {
     case 2:
-      return { ok: true, msg: { version: 1, kind: 'disabled', serverNowUnix } }; // bytes after the header are ignored
+      return { ok: true, msg: { version, kind: 'disabled', serverNowUnix } }; // bytes after the header are ignored
     case 0:
       if (count > MAX_TRACKER_STEPS) return bad('count', `count ${count} exceeds ${MAX_TRACKER_STEPS}`);
-      return { ok: true, msg: parseTracker(dv, bytes, count, serverNowUnix) };
+      return { ok: true, msg: parseTracker(dv, bytes, count, serverNowUnix, version) };
     case 1:
       if (count > MAX_LOG_ENTRIES) return bad('count', `count ${count} exceeds ${MAX_LOG_ENTRIES}`);
-      return { ok: true, msg: parseLog(dv, bytes, count, serverNowUnix) };
+      return { ok: true, msg: parseLog(dv, bytes, count, serverNowUnix, version) };
+    case 3:
+      if (version < 2) return bad('kind', 'kind 3 needs version 2');
+      return { ok: true, msg: parseStarted(dv, bytes, serverNowUnix) };
+    case 4:
+      if (version < 2) return bad('kind', 'kind 4 needs version 2');
+      if (count > MAX_STAMP_ROWS) return bad('count', `count ${count} exceeds ${MAX_STAMP_ROWS}`);
+      return { ok: true, msg: parseStamps(dv, bytes, count, serverNowUnix) };
     default:
       return bad('kind', `unknown kind ${kindByte}`);
   }
 }
 
-function parseTracker(dv: DataView, bytes: Uint8Array, count: number, serverNowUnix: number): QuestTrackerTracker {
+function parseTracker(dv: DataView, bytes: Uint8Array, count: number, serverNowUnix: number, version: QuestWireVersion): QuestTrackerTracker {
   let pos = HEADER_BYTES;
 
   const qb = span(dv, bytes, pos, MIN_QUEST_BLOCK, 'quest block');
@@ -270,7 +341,12 @@ function parseTracker(dv: DataView, bytes: Uint8Array, count: number, serverNowU
     title: q.str(),
     wikiUrl: q.str(),
     attribution: q.str(),
+    levelMin: 0,
+    levelMax: 0,
+    kind: 'unknown',
+    reward: { status: 'unknown', random: false, varies: false, partial: false, lines: [] },
   };
+  if (version >= 2) readQuestTail(q, quest);
   pos = qb.end; // skips any unknown tail of the quest block
 
   const steps: TrackerStep[] = [];
@@ -286,7 +362,7 @@ function parseTracker(dv: DataView, bytes: Uint8Array, count: number, serverNowU
     const hidden = state === 'hidden';
     steps.push({
       state, optional: (flags & 2) !== 0, manual: (flags & 4) !== 0,
-      markable: !hidden && (flags & 16) !== 0, marked: !hidden && (flags & 32) !== 0, earnsStamp: !hidden && (flags & 64) !== 0,
+      markable: !hidden && (flags & 16) !== 0, marked: !hidden && (flags & 32) !== 0, earnsStamp: !hidden && (flags & 64) !== 0, guided: !hidden && (flags & 2) !== 0 && (flags & 128) !== 0,
       counter: hidden ? null : counter, npcWcid: hidden ? null : npcWcid, text: hidden ? '' : text,
     });
     pos = sp.end;
@@ -306,7 +382,53 @@ function parseTracker(dv: DataView, bytes: Uint8Array, count: number, serverNowU
       if (!(e instanceof Fail)) throw e;
     }
   }
-  return { version: 1, kind: 'tracker', serverNowUnix, quest, steps, pin };
+  return { version, kind: 'tracker', serverNowUnix, quest, steps, pin };
+}
+
+/** The v2 quest block tail: levels, kind, reward summary. A kind or status byte this reader does not know degrades to 'unknown'. */
+function readQuestTail(q: Cursor, quest: TrackerQuest): void {
+  quest.levelMin = q.u16();
+  quest.levelMax = q.u16();
+  quest.kind = toKind(q.u8());
+  const status = REWARD_STATUSES[q.u8()] ?? 'unknown';
+  const flags = q.u8();
+  const lineCount = q.u8();
+  const lines: string[] = [];
+  for (let i = 0; i < lineCount; i++) {
+    const line = q.str();
+    if (lines.length < MAX_REWARD_LINES) lines.push(line);
+  }
+  quest.reward = { status, random: (flags & 1) !== 0, varies: (flags & 2) !== 0, partial: (flags & 4) !== 0, lines };
+}
+
+function parseStarted(dv: DataView, bytes: Uint8Array, serverNowUnix: number): QuestTrackerStarted {
+  // Self-delimiting like every other block: a u16 length, then the fields; bytes a later version appends are skipped.
+  const sp = span(dv, bytes, HEADER_BYTES, 0, 'quest started');
+  const c = new Cursor(dv, bytes, sp.start, sp.end, 'quest started');
+  const questId = c.str();
+  const title = c.str();
+  const levelMin = c.u16();
+  const kind = toKind(c.u8());
+  return { version: 2, kind: 'started', serverNowUnix, started: { questId, title, levelMin, kind } };
+}
+
+function parseStamps(dv: DataView, bytes: Uint8Array, count: number, serverNowUnix: number): QuestTrackerStamps {
+  const c = new Cursor(dv, bytes, HEADER_BYTES, bytes.length, 'stamps');
+  const ownCount = c.u32();
+  const accountTotal = c.u32();
+  const highWater = c.u32();
+  const enabled = (c.u8() & 1) !== 0;
+  let pos = c.pos;
+  const rows: StampLadderRow[] = [];
+  for (let i = 0; i < count; i++) {
+    const sp = span(dv, bytes, pos, 5, `stamp row ${i}`);
+    const r = new Cursor(dv, bytes, sp.start, sp.end, `stamp row ${i}`);
+    const threshold = r.u32();
+    const flags = r.u8();
+    rows.push({ threshold, reached: (flags & 1) !== 0, gem: (flags & 2) !== 0, gemClaimed: (flags & 4) !== 0, label: r.str() });
+    pos = sp.end; // a reader skips to the end of a row by rowLength
+  }
+  return { version: 2, kind: 'stamps', serverNowUnix, stamps: { ownCount, accountTotal, highWater, enabled, rows } };
 }
 
 function readPin(c: Cursor): TrackerPin | null {
@@ -323,7 +445,7 @@ function readPin(c: Cursor): TrackerPin | null {
   return { mode, gated: (flags & 1) !== 0, routeWaypoint: (flags & 2) !== 0, otherRealm: (flags & 4) !== 0, cellId, x, y, z, realmId, label, place };
 }
 
-function parseLog(dv: DataView, bytes: Uint8Array, count: number, serverNowUnix: number): QuestTrackerLog {
+function parseLog(dv: DataView, bytes: Uint8Array, count: number, serverNowUnix: number, version: QuestWireVersion): QuestTrackerLog {
   if (bytes.length < HEADER_BYTES + 4) throw new Fail('truncated', 'log: missing page and pages');
   const page = dv.getUint16(HEADER_BYTES, true);
   const pages = dv.getUint16(HEADER_BYTES + 2, true);
@@ -333,7 +455,7 @@ function parseLog(dv: DataView, bytes: Uint8Array, count: number, serverNowUnix:
     const sp = span(dv, bytes, pos, MIN_LOG_ENTRY, `log entry ${i}`);
     const c = new Cursor(dv, bytes, sp.start, sp.end, `log entry ${i}`);
     const f = c.u8();
-    entries.push({
+    const entry: LogEntry = {
       primary: (f & 1) !== 0,
       started: (f & 2) !== 0,
       complete: (f & 4) !== 0,
@@ -346,8 +468,15 @@ function parseLog(dv: DataView, bytes: Uint8Array, count: number, serverNowUnix:
       availableAtUnix: c.u32(),
       questId: c.str(),
       title: c.str(),
-    });
+      kind: 'unknown',
+      maxSolvesReached: false,
+    };
+    if (version >= 2) {
+      entry.kind = toKind(c.u8());
+      entry.maxSolvesReached = (c.u8() & 1) !== 0;
+    }
+    entries.push(entry);
     pos = sp.end;
   }
-  return { version: 1, kind: 'log', serverNowUnix, page, pages, entries };
+  return { version, kind: 'log', serverNowUnix, page, pages, entries };
 }

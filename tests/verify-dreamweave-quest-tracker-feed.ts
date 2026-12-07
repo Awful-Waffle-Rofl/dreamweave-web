@@ -19,6 +19,9 @@ for (const line of readFileSync(resolve(__dirname, 'fixtures/dreamweave-quest-tr
   if (m) GOLDEN[m[1]] = fromHex(m[2]);
 }
 const NOW = 1795000000;
+/** What a v1 message gets for the v2 fields, so later code never branches on the version. */
+const V1_QUEST = { levelMin: 0, levelMax: 0, kind: 'unknown', reward: { status: 'unknown', random: false, varies: false, partial: false, lines: [] as string[] } };
+const V1_ENTRY = { kind: 'unknown', maxSolvesReached: false };
 /** The quest block's flags byte: 12-byte header, then the u16 block length. */
 const HEADER_FLAGS_AT = 14;
 
@@ -98,11 +101,11 @@ describe('quest tracker v1: golden messages', () => {
     expect(m.quest).toEqual({
       hasQuest: true, exclusive: false, complete: false, cooldown: false, attributed: true, guideMissing: false, manualFinish: false,
       tier: 1, currentStep: 0, availableAtUnix: 0,
-      questId: 'TrainingAcademy', title: 'Training Academy', wikiUrl: 'https://wiki.example/Training_Academy', attribution: 'Fandom',
+      questId: 'TrainingAcademy', title: 'Training Academy', wikiUrl: 'https://wiki.example/Training_Academy', attribution: 'Fandom', ...V1_QUEST,
     });
     expect(m.steps).toEqual([
-      { state: 'current', optional: false, manual: false, markable: false, marked: false, earnsStamp: false, counter: { have: 3, need: 10 }, npcWcid: null, text: 'Kill 10 drudges' },
-      { state: 'todo', optional: false, manual: false, markable: false, marked: false, earnsStamp: false, counter: null, npcWcid: 30991, text: 'Return to the Greeter' },
+      { state: 'current', optional: false, manual: false, markable: false, marked: false, earnsStamp: false, guided: false, counter: { have: 3, need: 10 }, npcWcid: null, text: 'Kill 10 drudges' },
+      { state: 'todo', optional: false, manual: false, markable: false, marked: false, earnsStamp: false, guided: false, counter: null, npcWcid: 30991, text: 'Return to the Greeter' },
     ]);
     expect(m.pin).toEqual({
       mode: 'beam', gated: false, routeWaypoint: false, otherRealm: false, cellId: 0xa9b40022,
@@ -115,8 +118,8 @@ describe('quest tracker v1: golden messages', () => {
     expect(m.quest.hasQuest).toBe(true);
     expect(m.quest.currentStep).toBe(0);
     expect(m.steps).toEqual([
-      { state: 'current', optional: true, manual: true, markable: false, marked: false, earnsStamp: false, counter: null, npcWcid: null, text: 'Find the lever' },
-      { state: 'hidden', optional: true, manual: false, markable: false, marked: false, earnsStamp: false, counter: null, npcWcid: null, text: '' },
+      { state: 'current', optional: true, manual: true, markable: false, marked: false, earnsStamp: false, guided: false, counter: null, npcWcid: null, text: 'Find the lever' },
+      { state: 'hidden', optional: true, manual: false, markable: false, marked: false, earnsStamp: false, guided: false, counter: null, npcWcid: null, text: '' },
     ]);
     expect(m.pin).toEqual({
       mode: 'unreachable', gated: true, routeWaypoint: false, otherRealm: true, cellId: 0x01ab0105,
@@ -136,8 +139,8 @@ describe('quest tracker v1: golden messages', () => {
     expect(m.kind).toBe('log');
     expect([m.page, m.pages]).toEqual([0, 2]);
     expect(m.entries).toEqual([
-      { primary: true, started: true, complete: false, cooldown: false, exclusive: false, eligible: true, tier: 1, levelMin: 1, levelMax: 15, availableAtUnix: 0, questId: 'TrainingAcademy', title: 'Training Academy' },
-      { primary: false, started: false, complete: true, cooldown: true, exclusive: false, eligible: false, tier: 2, levelMin: 40, levelMax: 60, availableAtUnix: 1795003600, questId: 'Mite_Maze', title: 'Mite Maze' },
+      { primary: true, started: true, complete: false, cooldown: false, exclusive: false, eligible: true, tier: 1, levelMin: 1, levelMax: 15, availableAtUnix: 0, questId: 'TrainingAcademy', title: 'Training Academy', ...V1_ENTRY },
+      { primary: false, started: false, complete: true, cooldown: true, exclusive: false, eligible: false, tier: 2, levelMin: 40, levelMax: 60, availableAtUnix: 1795003600, questId: 'Mite_Maze', title: 'Mite Maze', ...V1_ENTRY },
     ]);
   });
   it('Tracker, ManualFinish (flags 0x41): bit6 read, Complete clear; after Done (0x05): Complete set, ManualFinish clear', () => {
@@ -145,11 +148,11 @@ describe('quest tracker v1: golden messages', () => {
     expect(GOLDEN.trackerManualFinishDone[HEADER_FLAGS_AT]).toBe(0x05);
     const before = ok(GOLDEN.trackerManualFinish) as QuestTrackerTracker;
     expect(before.quest).toMatchObject({ hasQuest: true, complete: false, manualFinish: true, tier: 2, currentStep: 0, questId: 'Walk_About', title: 'Walk About' });
-    expect(before.steps).toEqual([{ state: 'current', optional: false, manual: true, markable: false, marked: false, earnsStamp: false, counter: null, npcWcid: null, text: 'Walk the old road' }]);
+    expect(before.steps).toEqual([{ state: 'current', optional: false, manual: true, markable: false, marked: false, earnsStamp: false, guided: false, counter: null, npcWcid: null, text: 'Walk the old road' }]);
     expect(before.pin).toBeNull();
     const after = ok(GOLDEN.trackerManualFinishDone) as QuestTrackerTracker;
     expect(after.quest).toMatchObject({ hasQuest: true, complete: true, manualFinish: false, currentStep: null });
-    expect(after.steps).toEqual([{ state: 'done', optional: false, manual: true, markable: false, marked: false, earnsStamp: false, counter: null, npcWcid: null, text: 'Walk the old road' }]);
+    expect(after.steps).toEqual([{ state: 'done', optional: false, manual: true, markable: false, marked: false, earnsStamp: false, guided: false, counter: null, npcWcid: null, text: 'Walk the old road' }]);
   });
   it('an unknown flag bit (bit7) is ignored and bit6 alone does not set Complete', () => {
     const b = Uint8Array.from(GOLDEN.trackerManualFinish);
@@ -164,37 +167,37 @@ describe('quest tracker v1: golden messages', () => {
   const HIVE_URL = 'https://wiki.example/Hive_Cleanup';
   const hiveQuest = (over: Record<string, unknown> = {}) => ({
     hasQuest: true, exclusive: false, complete: false, cooldown: false, attributed: false, guideMissing: false, manualFinish: false, tier: 1, currentStep: 0, availableAtUnix: 0,
-    questId: 'Hive_Cleanup', title: 'Hive Cleanup', wikiUrl: HIVE_URL, attribution: '', ...over,
+    questId: 'Hive_Cleanup', title: 'Hive Cleanup', wikiUrl: HIVE_URL, attribution: '', ...V1_QUEST, ...over,
   });
   it('IndoorMarker pin: mode, no flags, the indoor cell, the Foreman label, a Done step and the Npc step', () => {
     const m = ok(GOLDEN.trackerIndoorMarker) as QuestTrackerTracker;
     expect(m.serverNowUnix).toBe(NOW);
     expect(m.quest).toEqual(hiveQuest({ currentStep: 1 }));
     expect(m.steps).toEqual([
-      { state: 'done', optional: false, manual: false, markable: false, marked: false, earnsStamp: false, counter: null, npcWcid: null, text: 'Enter the hive' },
-      { state: 'current', optional: false, manual: false, markable: false, marked: false, earnsStamp: false, counter: null, npcWcid: 29331, text: 'Speak to the Foreman' },
+      { state: 'done', optional: false, manual: false, markable: false, marked: false, earnsStamp: false, guided: false, counter: null, npcWcid: null, text: 'Enter the hive' },
+      { state: 'current', optional: false, manual: false, markable: false, marked: false, earnsStamp: false, guided: false, counter: null, npcWcid: 29331, text: 'Speak to the Foreman' },
     ]);
     expect(m.pin).toEqual({ mode: 'indoor', gated: false, routeWaypoint: false, otherRealm: false, cellId: 0x01ab0105, x: 12.5, y: -3.5, z: 6, realmId: 0, label: 'Foreman', place: '' });
   });
   it('Beam pin with Gated and RouteWaypoint: both flags, the portal label and the place', () => {
     const m = ok(GOLDEN.trackerRouteWaypointGated) as QuestTrackerTracker;
     expect(m.quest).toEqual(hiveQuest());
-    expect(m.steps).toEqual([{ state: 'current', optional: false, manual: false, markable: false, marked: false, earnsStamp: false, counter: null, npcWcid: null, text: 'Reach the hive' }]);
+    expect(m.steps).toEqual([{ state: 'current', optional: false, manual: false, markable: false, marked: false, earnsStamp: false, guided: false, counter: null, npcWcid: null, text: 'Reach the hive' }]);
     expect(m.pin).toEqual({ mode: 'beam', gated: true, routeWaypoint: true, otherRealm: false, cellId: 0xa9b40022, x: 84.5, y: 102.25, z: 20, realmId: 0, label: 'Portal to Holtburg', place: 'Holtburg' });
   });
   it('Unreachable pin whose label is the reason, with no flags and no place', () => {
     const m = ok(GOLDEN.trackerUnreachableLabel) as QuestTrackerTracker;
     expect(m.quest.tier).toBe(2);
     expect(m.quest.questId).toBe('Mite_Maze');
-    expect(m.steps).toEqual([{ state: 'current', optional: false, manual: false, markable: false, marked: false, earnsStamp: false, counter: null, npcWcid: null, text: 'Find the lever' }]);
+    expect(m.steps).toEqual([{ state: 'current', optional: false, manual: false, markable: false, marked: false, earnsStamp: false, guided: false, counter: null, npcWcid: null, text: 'Find the lever' }]);
     expect(m.pin).toEqual({ mode: 'unreachable', gated: false, routeWaypoint: false, otherRealm: false, cellId: 0x01ab0105, x: 12, y: -3.5, z: 6, realmId: 0, label: 'Use a portal gem or recall', place: '' });
   });
   it('Complete and on cooldown: the flags, the cooldown time, no current step, every step done, no pin', () => {
     const m = ok(GOLDEN.trackerCompleteCooldown) as QuestTrackerTracker;
     expect(m.quest).toEqual(hiveQuest({ exclusive: true, complete: true, cooldown: true, currentStep: null, availableAtUnix: 1795003600 }));
     expect(m.steps).toEqual([
-      { state: 'done', optional: false, manual: false, markable: false, marked: false, earnsStamp: false, counter: null, npcWcid: null, text: 'Enter the hive' },
-      { state: 'done', optional: false, manual: false, markable: false, marked: false, earnsStamp: false, counter: null, npcWcid: 29331, text: 'Speak to the Foreman' },
+      { state: 'done', optional: false, manual: false, markable: false, marked: false, earnsStamp: false, guided: false, counter: null, npcWcid: null, text: 'Enter the hive' },
+      { state: 'done', optional: false, manual: false, markable: false, marked: false, earnsStamp: false, guided: false, counter: null, npcWcid: 29331, text: 'Speak to the Foreman' },
     ]);
     expect(m.pin).toBeNull();
   });
@@ -202,7 +205,7 @@ describe('quest tracker v1: golden messages', () => {
     const m = ok(GOLDEN.trackerGuideMissing) as QuestTrackerTracker;
     expect(m.quest).toEqual({
       hasQuest: true, exclusive: false, complete: false, cooldown: false, attributed: false, guideMissing: true, manualFinish: false, tier: 0, currentStep: null, availableAtUnix: 0,
-      questId: 'Old_Quest', title: 'Old Quest', wikiUrl: 'https://wiki.example/Old_Quest', attribution: '',
+      questId: 'Old_Quest', title: 'Old Quest', wikiUrl: 'https://wiki.example/Old_Quest', attribution: '', ...V1_QUEST,
     });
     expect(m.steps).toEqual([]);
     expect(m.pin).toBeNull();
@@ -212,8 +215,8 @@ describe('quest tracker v1: golden messages', () => {
     expect(m.kind).toBe('log');
     expect([m.page, m.pages]).toEqual([2, 5]);
     expect(m.entries).toEqual([
-      { primary: false, started: false, complete: false, cooldown: false, exclusive: true, eligible: true, tier: 1, levelMin: 20, levelMax: 0, availableAtUnix: 0, questId: 'Hive_Cleanup', title: 'Hive Cleanup' },
-      { primary: false, started: true, complete: true, cooldown: true, exclusive: false, eligible: false, tier: 3, levelMin: 0, levelMax: 0, availableAtUnix: 1795003600, questId: 'Old_Quest', title: 'Old Quest' },
+      { primary: false, started: false, complete: false, cooldown: false, exclusive: true, eligible: true, tier: 1, levelMin: 20, levelMax: 0, availableAtUnix: 0, questId: 'Hive_Cleanup', title: 'Hive Cleanup', ...V1_ENTRY },
+      { primary: false, started: true, complete: true, cooldown: true, exclusive: false, eligible: false, tier: 3, levelMin: 0, levelMax: 0, availableAtUnix: 1795003600, questId: 'Old_Quest', title: 'Old Quest', ...V1_ENTRY },
     ]);
   });
   it('Disabled ignores bytes after the header', () => {
@@ -240,10 +243,11 @@ describe('quest tracker v1: malformed input never throws or reads out of bounds'
     expect(reason(null as unknown as Uint8Array)).toBe('too_short');
   });
   it('another version, an unknown kind and oversize counts are typed errors', () => {
-    const v2 = Uint8Array.from(GOLDEN.disabled);
-    v2[0] = 2;
-    expect(reason(v2)).toBe('version');
-    expect(reason(Uint8Array.from(header(3, 0)))).toBe('kind');
+    const v3 = Uint8Array.from(GOLDEN.disabled);
+    v3[0] = 3;
+    expect(reason(v3)).toBe('version');
+    expect(reason(Uint8Array.from(header(5, 0)))).toBe('kind');
+    expect(reason(Uint8Array.from(header(3, 0)))).toBe('kind'); // kinds 3 and 4 need a version 2 header
     expect(reason(Uint8Array.from([...header(0, 33), ...questBlock(), ...u16(0)]))).toBe('count');
     expect(reason(Uint8Array.from([...header(1, 257), 0, 0, 0, 0]))).toBe('count');
   });
@@ -313,7 +317,7 @@ describe('quest tracker v1: unknown tails and step flags', () => {
     ]);
     const m = ok(msg) as QuestTrackerTracker;
     expect(m.quest.title).toBe('Title');
-    expect(m.steps).toEqual([{ state: 'done', optional: false, manual: false, markable: false, marked: false, earnsStamp: false, counter: null, npcWcid: null, text: 'done' }]);
+    expect(m.steps).toEqual([{ state: 'done', optional: false, manual: false, markable: false, marked: false, earnsStamp: false, guided: false, counter: null, npcWcid: null, text: 'done' }]);
     expect(m.pin?.label).toBe('L');
     expect(m.pin?.place).toBe('P');
     expect(m.pin?.cellId).toBe(0x01020304);
@@ -361,7 +365,13 @@ describe('quest tracker v1: unknown tails and step flags', () => {
     const steps = [...step(1, 128, [], 'e'), ...step(1, 64 | 1 | 8, [...u16(2), ...u16(5), ...u32(77)], 'f')];
     const m = ok(trackerWith([], steps, [], 2)) as QuestTrackerTracker;
     expect(m.steps[0].earnsStamp).toBe(false);
+    expect(m.steps[0].guided).toBe(false); // Guided needs the Optional bit too
     expect(m.steps[1]).toMatchObject({ earnsStamp: true, counter: { have: 2, need: 5 }, npcWcid: 77, text: 'f' });
+  });
+  it('step flag bit7 (128) with Optional (2) is Guided, with Markable and Marked read beside it; never on a hidden step', () => {
+    const steps = [...step(1, 128 | 2 | 16, [], 'a'), ...step(0, 128 | 2 | 32, [], 'b'), ...step(1, 2 | 16, [], 'c'), ...step(3, 128 | 2, [], '')];
+    const m = ok(trackerWith([], steps, [], 4)) as QuestTrackerTracker;
+    expect(m.steps.map((x) => [x.guided, x.optional, x.markable, x.marked])).toEqual([[true, true, true, false], [true, true, false, true], [false, true, true, false], [false, true, false, false]]);
   });
   it('currentStep 0xFF is none, a tier above 3 reads as none, multi-byte text round-trips', () => {
     const body = [0x21, 9, 0xff, 0, ...u32(5), ...str('q'), ...str('T\u00e9\u20ac'), ...str(''), ...str('')];
@@ -451,7 +461,7 @@ describe('quest tracker v1: feed', () => {
     expect(feed.subscribeOnce()).toBe(true);
     expect(feed.subscribeOnce()).toBe(false);
     expect(sent.length).toBe(1);
-    expect(Array.from(sent[0])).toEqual(Array.from(buildSubscribeMessage()));
+    expect(Array.from(sent[0])).toEqual(Array.from(buildSubscribeMessage(2))); // v2: the highest version this client parses
     feed.reset();
     expect(feed.subscribeOnce()).toBe(true);
     expect(sent.length).toBe(2);

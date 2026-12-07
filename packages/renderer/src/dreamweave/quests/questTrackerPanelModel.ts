@@ -1,20 +1,26 @@
 /**
- * DreamWeave quest tracker: the overlay panel's pure view model (rows, cooldown text, states). No DOM, no clock of its own:
+ * DreamWeave quest tracker: the Quests & Pins window's pure quest view model (rows, cooldown text, states). No DOM, no clock of its own:
  * the local clock is passed in and corrected by the store's skew, so the cooldown line follows the SERVER's clock.
  * Quest, step and attribution text come from the server's guide data and only ever reach the DOM through textContent.
  */
 import type { TrackerState } from './questTrackerStore.js';
-import type { TrackerQuest } from './questTracker.js';
+import type { QuestKind, QuestReward, TrackerQuest } from './questTracker.js';
 import { questPinLine } from './questPin.js';
 
 export const TRACKER_EMPTY_TEXT = 'No quest tracked';
-export const TRACKER_EMPTY_HINT = 'Pick a random quest, or choose one from the quest log.';
 export const TRACKER_GUIDE_MISSING_TEXT = 'This quest has no step guide yet.';
 export const TRACKER_COMPLETE_TEXT = 'Complete';
 export const TRACKER_HIDDEN_STEP_TEXT = '?';
 export const TRACKER_MARK_COMPLETE_TEXT = 'Mark complete';
 export const TRACKER_MARK_STEP_TEXT = 'Mark done';
 export const TRACKER_UNMARK_STEP_TEXT = 'Unmark';
+export const TRACKER_SKIP_STEP_TEXT = 'Skip';
+export const TRACKER_UNSKIP_STEP_TEXT = 'Unskip';
+
+/** A guided optional step that is skipped: the player skipped it (marked, not done), or it was passed over (a later step is done or current, or the quest is complete). */
+export function isSkippedGuided(r: Pick<TrackerRowView, 'skipped'>): boolean {
+  return r.skipped;
+}
 
 export type TrackerMode = 'disabled' | 'empty' | 'quest';
 export type TrackerMark = 'done' | 'current' | 'todo' | 'hidden';
@@ -33,6 +39,10 @@ export interface TrackerRowView {
   marked: boolean;
   /** Finishing this step earns a quest stamp (never on a hidden step). */
   earnsStamp: boolean;
+  /** A guided optional step: its button reads Skip / Unskip, and a marked one is skipped, not done (never on a hidden step). */
+  guided: boolean;
+  /** A guided step that is skipped or passed over: struck gray, the strip's skipped state, never offered Skip. Derived in buildTrackerView. */
+  skipped: boolean;
 }
 
 export interface TrackerView {
@@ -46,18 +56,25 @@ export interface TrackerView {
   manualFinish: boolean;
   /** "Available again in 14h 5m" when the Cooldown flag is set, else null. */
   cooldownText: string | null;
-  /** "Source: <attribution>" when the Attributed flag is set and the server sent one, else null. */
+  /** The cooldown's short form for the clock icon ("3h 12m", "45m", "<1m", "now", "On cooldown"); cooldownText stays the full sentence for its tooltip. */
+  cooldownBrief: string | null;
+  /** The server's attribution text, verbatim, when the Attributed flag is set and the server sent one, else null. Shown as the Source wiki button's tooltip. */
   attributionText: string | null;
   /** An http(s) link, or '' (never a javascript: or data: URL, whatever the server sent). */
   wikiUrl: string;
   rows: TrackerRowView[];
+  /** The quest's minimum level, 0 when it has none. */
+  levelMin: number;
+  kind: QuestKind;
+  reward: QuestReward;
   /** The pin line ("Pin: <label>" or "Not reachable from here"), or null with no pin. Shown whether or not the player hid the pin. */
   pinLine: { text: string; unreachable: boolean } | null;
 }
 
 const EMPTY_VIEW: TrackerView = {
   mode: 'empty', title: '', questId: '', exclusive: false, complete: false, guideMissing: false, manualFinish: false,
-  cooldownText: null, attributionText: null, wikiUrl: '', rows: [], pinLine: null,
+  cooldownText: null, cooldownBrief: null, attributionText: null, wikiUrl: '', rows: [], pinLine: null,
+  levelMin: 0, kind: 'unknown', reward: { status: 'unknown', random: false, varies: false, partial: false, lines: [] },
 };
 
 /** A link the overlay may open: http or https only. */
@@ -89,6 +106,15 @@ export function cooldownLine(availableAtUnix: number, serverNowUnix: number): st
   return left ? `Available again in ${left}` : 'Available now';
 }
 
+/** The short form of a cooldown for the clock icon: "3h 12m", "45m", "2d 4h", "<1m", "now"; "On cooldown" with no time; null without the flag. */
+export function cooldownBriefFor(flag: boolean, availableAtUnix: number, serverNowUnix: number): string | null {
+  if (!flag) return null;
+  if (availableAtUnix <= 0) return ON_COOLDOWN_TEXT;
+  const sec = availableAtUnix - serverNowUnix;
+  if (!(sec > 0)) return 'now';
+  return sec < 60 ? '<1m' : formatRemaining(sec);
+}
+
 /** The estimated server clock, in unix seconds, from the local clock in ms and the store's skew. */
 export function serverNowFor(state: { skewSec: number }, localNowMs: number): number {
   return localNowMs / 1000 + state.skewSec;
@@ -115,14 +141,15 @@ export function openWikiUrl(url: string, win: { open(url: string, target: string
   return true;
 }
 
-function questFlagsView(q: TrackerQuest, state: TrackerState, localNowMs: number): Pick<TrackerView, 'cooldownText' | 'attributionText'> {
+function questFlagsView(q: TrackerQuest, state: TrackerState, localNowMs: number): Pick<TrackerView, 'cooldownText' | 'cooldownBrief' | 'attributionText'> {
   return {
     cooldownText: cooldownTextFor(q.cooldown, q.availableAtUnix, serverNowFor(state, localNowMs)),
+    cooldownBrief: cooldownBriefFor(q.cooldown, q.availableAtUnix, serverNowFor(state, localNowMs)),
     attributionText: q.attributed && q.attribution ? q.attribution : null,
   };
 }
 
-/** The overlay's view: Disabled hides it, no quest is the empty state, otherwise the quest with its steps in wire order. */
+/** The window's quest view: Disabled hides it, no quest is the empty state, otherwise the quest with its steps in wire order. */
 export function buildTrackerView(state: TrackerState | null, disabled: boolean, localNowMs: number): TrackerView {
   if (disabled) return { ...EMPTY_VIEW, mode: 'disabled' };
   if (!state || !state.quest.hasQuest) return EMPTY_VIEW;
@@ -139,54 +166,20 @@ export function buildTrackerView(state: TrackerState | null, disabled: boolean, 
       markable: mark !== 'hidden' && s.markable,
       marked: mark !== 'hidden' && s.marked,
       earnsStamp: mark !== 'hidden' && s.earnsStamp,
+      guided: mark !== 'hidden' && s.guided,
+      skipped: false,
     };
+  });
+  // A guided step the quest moved past without the player skipping it (a later step is done or current) is passed over: it reads skipped and offers nothing.
+  rows.forEach((r, i) => {
+    if (!r.guided) return;
+    if (r.mark === 'done') return;
+    const passed = !r.marked && r.mark === 'todo' && (q.complete || rows.slice(i + 1).some((x) => x.mark === 'done' || x.mark === 'current'));
+    r.skipped = r.marked || passed;
+    if (passed) r.markable = false;
   });
   return {
     mode: 'quest', title: q.title, questId: q.questId, exclusive: q.exclusive, complete: q.complete, guideMissing: q.guideMissing, manualFinish: q.manualFinish && !q.complete,
-    wikiUrl: safeWikiUrl(q.wikiUrl), rows, pinLine: questPinLine(state, disabled), ...questFlagsView(q, state, localNowMs),
+    wikiUrl: safeWikiUrl(q.wikiUrl), rows, levelMin: q.levelMin, kind: q.kind, reward: q.reward, pinLine: questPinLine(state, disabled), ...questFlagsView(q, state, localNowMs),
   };
-}
-
-/** Whether a view needs the once-a-second redraw (a cooldown line counts down). */
-export function trackerNeedsTick(view: TrackerView): boolean {
-  return view.cooldownText !== null && view.cooldownText !== 'Available now' && view.cooldownText !== ON_COOLDOWN_TEXT;
-}
-
-/** The overlay's width and its right margin (px), shared with the Pins panel's default spot and the dock rule. */
-export const QUEST_TRACKER_WIDTH = 290;
-export const QUEST_TRACKER_DOCK_RIGHT = 24;
-
-export interface DockRect { left: number; right: number; bottom: number }
-
-/**
- * The lowest bottom edge (viewport px) the overlay must dock under: the radar always, and the Pins panel only when it overlaps the
- * overlay's own column horizontally (its default spot sits beside the overlay, so it does not push the overlay down; one dragged over the
- * column does). 0 for none.
- */
-export function questDockBottom(viewportWidth: number, radar: DockRect | null, pins: DockRect | null): number {
-  const colRight = viewportWidth - QUEST_TRACKER_DOCK_RIGHT;
-  const colLeft = colRight - QUEST_TRACKER_WIDTH;
-  let bottom = radar ? radar.bottom : 0;
-  if (pins && pins.left < colRight && pins.right > colLeft) bottom = Math.max(bottom, pins.bottom);
-  return bottom;
-}
-
-/** The player's saved overlay choices: closed (they closed it, so a new quest does not reopen it) and collapsed (title bar only). */
-export interface TrackerUiState { closed: boolean; collapsed: boolean }
-export const DEFAULT_TRACKER_UI: TrackerUiState = { closed: false, collapsed: false };
-
-/** Reads a saved choice defensively: anything that is not a boolean falls back to the default. */
-export function parseTrackerUi(raw: string | null | undefined): TrackerUiState {
-  if (!raw) return { ...DEFAULT_TRACKER_UI };
-  try {
-    const o = JSON.parse(raw) as Record<string, unknown>;
-    return { closed: o.closed === true, collapsed: o.collapsed === true };
-  } catch {
-    return { ...DEFAULT_TRACKER_UI };
-  }
-}
-
-/** Whether the overlay should be on screen with no player action: a tracked quest, not closed by the player, not Disabled. */
-export function trackerAutoShows(view: TrackerView, ui: TrackerUiState): boolean {
-  return view.mode === 'quest' && !ui.closed;
 }

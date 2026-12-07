@@ -313,6 +313,8 @@ export interface CensusResult {
   /** --frames when given (every row), else null: each row uses defaultCensusFrames (rows[].framesPerHeading). */
   framesOverride: number | null;
   poses: 'rig' | 'recorded';
+  /** The doorway flood's state the rows ran with (on by default; `--no-doorway-flood` is off): a result is comparable only with one of the same state, so a swapped baseline file is a setup mismatch. Absent in a result recorded before the field existed. */
+  doorwayFlood?: 'on' | 'off';
   serverObjects: { modeled: boolean; fixture: string | null; count: number };
   notModeled: string[];
   calibration: { file: string; recordedAtCommit: string; since: string | null; ageCommits: number | null; preset: CensusPreset; ldd: number; warn: string | null } | null;
@@ -370,7 +372,7 @@ export function censusSetup(r: CensusResult): string {
 function setupFields(r: CensusResult): Record<string, unknown> {
   return {
     schema: r.schema, dats: r.dats, spot: r.spot, viewport: r.viewport, degMul: r.degMul, timeOfDay: r.timeOfDay,
-    dayGroup: r.dayGroup, headingCount: r.headingCount, poses: r.poses, serverObjects: r.serverObjects,
+    dayGroup: r.dayGroup, headingCount: r.headingCount, poses: r.poses, doorwayFlood: r.doorwayFlood ?? null, serverObjects: r.serverObjects,
     rows: r.rows.map((x) => ({ id: x.id, framesPerHeading: x.framesPerHeading, config: x.config })),
   };
 }

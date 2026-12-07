@@ -122,6 +122,10 @@ export class CombatOverlayWiring {
     this.overlay.frame(nowMs, this.toggles.debuffIcons ? this.store : null, this.deps.worldHidden());
   }
 
+  /** The pointer over the game canvas, client px; the overlay hit-tests it against its debuff icons on the next frame. */
+  setPointer(x: number, y: number): void { this.overlay.setPointer(x, y); }
+  clearPointer(): void { this.overlay.clearPointer(); }
+
   dispose(): void {
     this.disposed = true;
     this.unsubscribe();

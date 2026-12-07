@@ -188,6 +188,31 @@ export function addObjectCollision(
   return keys;
 }
 
+const modelReachCache = new WeakMap<ObjectPhysicsModel, number>();
+
+/**
+ * BUG.camera-through-server-objects - a radius (m, at scale 1) around the object's origin that holds every
+ * shape FindObjCollisions could test for it: each part BSP (the part's placement origin plus its physics sphere,
+ * so a leaf that swings about its own origin stays inside), each CylSphere and each Sphere. Infinity when a BSP
+ * part has no sphere (no bound known). Cached per model.
+ */
+export function objectModelReach(model: ObjectPhysicsModel): number {
+  let r = modelReachCache.get(model);
+  if (r !== undefined) return r;
+  r = 0;
+  for (const p of model.parts) {
+    if (!p.gfx?.physicsBSP) continue;
+    const sphere = bspSphere(p.gfx);
+    if (!sphere) { r = Infinity; break; }
+    const o = p.frame.origin;
+    r = Math.max(r, (Math.hypot(o.x, o.y, o.z) + Math.hypot(sphere.origin.x, sphere.origin.y, sphere.origin.z) + sphere.radius) * (p.defaultScale?.z ?? 1));
+  }
+  for (const c of model.cylSpheres) r = Math.max(r, Math.hypot(c.origin.x, c.origin.y, c.origin.z) + Math.hypot(c.radius, c.height));
+  for (const sp of model.spheres) r = Math.max(r, Math.hypot(sp.origin.x, sp.origin.y, sp.origin.z) + sp.radius);
+  modelReachCache.set(model, r);
+  return r;
+}
+
 /** What a missile sweep reads off a server object: its Setup, physics origin (THREE world) and mesh frame. */
 export interface MissileSweepObject {
   guid: number;
