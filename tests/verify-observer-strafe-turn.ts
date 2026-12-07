@@ -15,7 +15,7 @@
  *
  * The two are not the same process, so they need not always agree: the mover's keys each send ONE command to its
  * table (CMotionInterp::DoMotion @ 00528d20 -> DoInterpretedMotion), while the observer re-applies the whole state
- * per message. Z, D, X then releasing X is a case where retail's own model splits them (the last test).
+ * per message. Z, D, X then releasing X is a case where the MotionTableState model splits them (not a retail capture).
  */
 import { beforeAll, describe, expect, it } from 'vitest';
 import { existsSync } from 'node:fs';
@@ -28,7 +28,7 @@ import { ServerObjectManager } from '../packages/renderer/src/world/ServerObject
 import { adjustMotion, HoldKey } from '../packages/renderer/src/world/RemoteMotion.js';
 import { applySequencePhysics, type SequenceMotion } from '../packages/renderer/src/animation/SequenceFrame.js';
 import { MotionManager } from '../packages/renderer/src/animation/MotionManager.js';
-import { MotionCommand } from '../packages/renderer/src/animation/MotionCommands.js';
+import { MotionCommand, motionCommandFromWireIndex, isActionCommand } from '../packages/renderer/src/animation/MotionCommands.js';
 import { CharacterAnimController } from '../packages/renderer/src/animation/CharacterAnimController.js';
 import { CameraController } from '../packages/renderer/src/scene/CameraController.js';
 import { KeybindRegistry } from '../packages/renderer/src/input/KeybindRegistry.js';
@@ -41,6 +41,11 @@ const FRAME = 1 / 60;
 const ME = 0x50000001;
 const LB = 0xA9B40017;
 const haveDat = existsSync(DAT_PATHS.portal);
+/** A wire index whose full command is action-class (isActionCommand). */
+const ACTION_WIRE = (() => {
+  for (let w = 1; w < 0x200; w++) { const m = motionCommandFromWireIndex(w); if (m !== undefined && isActionCommand(m)) return w; }
+  throw new Error('no action-class wire index');
+})();
 
 /** The mover: the shipped local wiring (verify-strafe-turn-retail.ts makeRig). */
 function moverRig() {
@@ -66,10 +71,14 @@ function moverRig() {
  * x -0.65 for a backward step, the sidestep / turn as the Right command at a signed speed), running.
  */
 function stateFor(cam: CameraController): Uint8Array {
-  const adj = (m: number) => adjustMotion(m, 1, HoldKey.Run, HoldKey.Run, RUN_RATE);
-  const fwd = cam.isMovingForward ? adj(MotionCommand.WalkForward) : cam.isMovingBackward ? adj(MotionCommand.WalkBackwards) : null;
-  const side = cam.isStrafingLeft ? adj(MotionCommand.SideStepLeft) : cam.isStrafingRight ? adj(MotionCommand.SideStepRight) : null;
-  const turn = cam.isTurningLeft ? adj(MotionCommand.TurnLeft) : cam.isTurningRight ? adj(MotionCommand.TurnRight) : null;
+  // ACE MovementData.cs:106-147, written out (speed = the run rate with HoldKey.Run).
+  const sideSpeed = Math.max(-3, Math.min(3, RUN_RATE * 3.12 / 1.25 * 0.5));
+  const fwd = cam.isMovingForward ? { motion: MotionCommand.RunForward, speed: RUN_RATE }
+    : cam.isMovingBackward ? { motion: MotionCommand.WalkForward, speed: RUN_RATE * -0.65 } : null;
+  const side = cam.isStrafingLeft ? { motion: MotionCommand.SideStepRight, speed: -sideSpeed }
+    : cam.isStrafingRight ? { motion: MotionCommand.SideStepRight, speed: sideSpeed } : null;
+  const turn = cam.isTurningLeft ? { motion: MotionCommand.TurnRight, speed: -1.5 }
+    : cam.isTurningRight ? { motion: MotionCommand.TurnRight, speed: 1.5 } : null;
   const flags = 0x1 | (fwd ? 0x2 | 0x4 : 0) | (side ? 0x8 | 0x10 : 0) | (turn ? 0x20 | 0x40 : 0);
   const bytes: number[] = [0, 0, 0, 0, 0, 0, 0, 0, 0x3d, 0];
   const push32 = (v: number) => bytes.push(...new Uint8Array(new Uint32Array([v]).buffer));
@@ -187,10 +196,35 @@ describe.skipIf(!haveDat)('MOVE.observer-strafe-turn: the observer\'s sequence p
     expect(obs.last.physics!.velocity.x).toBeCloseTo(2 * 1.25 * side, 4);
   });
 
-  it('Z, D, X, release X: the observer turns once while the mover\'s table doubles the turn (the whole state per message)', () => {
+  it('Z, D, X, release X: per the MotionTableState model the mover turns twice and stands, the observer turns once and slides', () => {
     const { mover, obs } = run([...SCENARIOS['Z, D, X'], ['up', 'KeyX']]);
-    expect(mover.mm.motionTableState!.omega.z).toBeCloseTo(-2 * 1.5 * 1.5, 5);
+    const mine = mover.mm.motionTableState!.physics();
+    expect(mine.omega.z).toBeCloseTo(-2 * 1.5 * 1.5, 5);
+    expect(mine.velocity.x).toBeCloseTo(0, 5);
     expect(obs.last.physics!.omega.z).toBeCloseTo(-1.5 * 1.5, 5);
+    expect(obs.last.physics!.velocity.x).toBeCloseTo(-2 * 1.25 * Math.min(3, RUN_RATE * 3.12 / 1.25 * 0.5), 4);
+  });
+
+  it('the same state sent again changes nothing (each message re-applies the whole state)', () => {
+    const { mover, obs } = run(SCENARIOS['A, C, tap X']);
+    const before = { ...obs.last.physics! };
+    for (let i = 0; i < 3; i++) { obs.send(stateFor(mover.cam)); obs.frames(2); }
+    expect(obs.last.physics!.omega.z).toBeCloseTo(before.omega.z, 6);
+    expect(obs.last.physics!.velocity.x).toBeCloseTo(before.velocity.x, 6);
+  });
+
+  it('an action-class forward still applies the turn it carries', () => {
+    const { obs } = run(SCENARIOS['A, C']);
+    // Forward = an action command (wire 0x0087 maps to a 0x10000000-class motion), turn dropped: the table stops turning.
+    const bytes: number[] = [0, 0, 0, 0, 0, 0, 0, 0, 0x3d, 0];
+    const push32 = (v: number) => bytes.push(...new Uint8Array(new Uint32Array([v]).buffer));
+    const pushF = (v: number) => bytes.push(...new Uint8Array(new Float32Array([v]).buffer));
+    push32(0x1 | 0x2 | 0x4);
+    bytes.push(0x3d, 0, ACTION_WIRE & 0xff, ACTION_WIRE >> 8);
+    pushF(1);
+    obs.send(new Uint8Array(bytes));
+    obs.frames(2);
+    expect(obs.last.physics!.omega.z).toBeCloseTo(0, 6);
   });
 
   it('A, C: the observer plays the turn cycle with the sidestep as its modifier, as the mover does', () => {

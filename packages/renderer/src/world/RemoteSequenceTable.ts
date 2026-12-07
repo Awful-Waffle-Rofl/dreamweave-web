@@ -28,6 +28,8 @@ import type { SequencePhysics } from '../animation/SequenceFrame.js';
 
 export class RemoteSequenceTable {
   readonly state: MotionTableState;
+  /** The contact the last applyState saw (contact_allows_move for the forward command). */
+  allowsMove = true;
 
   constructor(readonly table: MotionTable, readonly style: number) {
     this.state = new MotionTableState(table, () => style, () => {});
@@ -44,6 +46,7 @@ export class RemoteSequenceTable {
    */
   applyState(st: InterpretedMotion, allowsMove: boolean): void {
     const ts = this.state;
+    this.allowsMove = allowsMove;
     if (!allowsMove) {
       ts.doMotion(MotionCommand.Falling, 1);
     } else {

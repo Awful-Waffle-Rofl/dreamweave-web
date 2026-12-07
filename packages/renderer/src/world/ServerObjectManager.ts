@@ -3204,7 +3204,8 @@ export class ServerObjectManager {
         st.turnSpeed = turn === MotionCommand.TurnLeft ? -turnSpeed : turnSpeed;
         // move_to_interpreted_state @ 005289c0 -> apply_current_movement: the whole state through the object's
         // own motion table, every message (MOVE.observer-strafe-turn).
-        if (obj && !forwardIsAction) this.applyRemoteSequence(obj, mm);
+        // An action-class forward leaves the forward as it was; the sidestep and turn still apply (:282231-282250).
+        if (obj) this.applyRemoteSequence(obj, mm);
       }
       if (forwardIsAction) {
         // An ACTION-class forward command is a one-shot (setForwardMotion queues it).
@@ -3745,11 +3746,17 @@ export class ServerObjectManager {
     const table = mm.activeMotionTable;
     if (!table || !obj.motionState) return null;
     const style = mm.currentStyleId || table.defaultStyle;
+    const allows = this.contactAllows(obj, obj.motionState.forward);
     const cur = obj.seqTable;
-    if (cur && cur.table === table && cur.style === style) return cur;
+    if (cur && cur.table === table && cur.style === style) {
+      // Contact can change without a hitGround / leaveGround (RemotePhysics' sphereless placement): re-apply then,
+      // as appliedMotionState did every frame.
+      if (cur.allowsMove !== allows) cur.applyState(obj.motionState, allows);
+      return cur;
+    }
     const fresh = new RemoteSequenceTable(table, style);
     obj.seqTable = fresh;
-    fresh.applyState(obj.motionState, this.contactAllows(obj, obj.motionState.forward));
+    fresh.applyState(obj.motionState, allows);
     return fresh;
   }
 
