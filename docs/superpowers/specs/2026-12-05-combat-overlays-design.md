@@ -107,9 +107,10 @@ The builder catalogues the exact ACE format strings for spell, DoT, drain and he
 **Name -> object resolution:** prefer the current selection when its name matches; otherwise the nearest visible creature with that name within 60 m; no match = no number. Known limit: two same-named monsters side by side may show a number over the wrong one.
 
 **Motion and stacking:**
-- A number spawns at the head anchor and rises about 60 px over 900 ms. It holds full opacity for the first 50%, then fades.
+- A number spawns at the head anchor and lives 1200 ms ("Stamp, constant-speed rise", owner pick 2026-12-06, superseding the first 900 ms look). It stamps in over 60 ms (scale 1.8 to 1.0, opacity 0 to 1; a crit 2.6 to 0.95, then settles through 1.05 at 96 ms and 1.0 at 132 ms with a sideways shake of -3 px, +3 px, 0 at 96, 132 and 168 ms), then rises 130 px at constant speed (linear, no easing) until the end. Opacity holds 1 until 72% of the life, then falls linearly to 0.
 - Every new number starts at the origin and gets a higher z-index than the ones before it, so the newest is always on top. Older ones keep rising; nothing is pushed sideways.
-- Colours: damage `#FF4A3D`, heal `#3DDC6A`, critical `#FFD23F` bold at 1.4x size with a 120 ms scale pop. A critical heal is yellow and bold too. All text gets a 1 px dark outline for contrast on snow and sky.
+- Fonts and colours: numbers Space Grotesk 700, misses Inter 800 (both self-hosted, see NOTICE.md). Hit 44 px, crit 59 px, miss 22 px, the small variant x 21/27. Damage `#FF6B57`, heal `#63E08C`, critical `#FFD23F`, miss `#EEF0F2`. Text shadow `0 2px 0 rgba(0,0,0,.85), 0 0 3px rgba(0,0,0,.8), -1px 0 rgba(0,0,0,.6), 1px 0 rgba(0,0,0,.6)`. A miss (Evade / Resist) is uppercase with 0.22em tracking and a 24 x 2 px rule in the text colour on each side, 0.5em away.
+- Every pixel value above (sizes, the 130 px rise, the 3 px shake, the rule) is a 1080p value times viewportHeight / 1080, clamped to [0.75, 2], from the cached viewport.
 - Per target, at most 8 numbers alive; the oldest is dropped. Elements are pooled.
 
 ### 5. Settings (web)

@@ -82,3 +82,14 @@ are licensed under the SIL Open Font License 1.1; the licence texts sit beside t
 
 The woff2 files are the Latin subsets published in the `@fontsource/cinzel` 5.3.0 and `@fontsource-variable/inter`
 5.3.0 packages (fetched once with `npm pack`; they are not npm dependencies of this repository).
+
+The combat overlay's floating combat text (`packages/renderer/src/dreamweave/combat/`) adds one more self-hosted face,
+declared with `@font-face` in the overlay's own injected stylesheet. It reuses the front door's `inter-latin-wght-normal.woff2`
+for the miss labels (Inter 800).
+
+| Font | Licence | Files |
+|---|---|---|
+| [Space Grotesk](https://github.com/floriankarsten/space-grotesk) (Copyright 2020 The Space Grotesk Project Authors) | SIL OFL 1.1 | `combat/fonts/space-grotesk-latin-700-normal.woff2`, `combat/fonts/OFL-SpaceGrotesk.txt` |
+
+The woff2 is the Latin 700 subset published in the `@fontsource/space-grotesk` 5.3.1 package (fetched once with `npm pack`;
+not an npm dependency of this repository).
