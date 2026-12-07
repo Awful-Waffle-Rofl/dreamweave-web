@@ -78,6 +78,30 @@ describe('steps: compact and expanded', () => {
     expect(segmentTitle('optional', 5)).toBe('Step 5: optional, ahead');
     expect(['done', 'current', 'ahead'].map((x) => segmentTitle(x as 'done', 1))).toEqual(['Step 1: done', 'Step 1: current', 'Step 1: ahead']);
   });
+  it('segmentTitle: an optional step says so in every state, and a stamp it still pays is named', () => {
+    expect(['done', 'current', 'ahead'].map((x) => segmentTitle(x as 'done', 3, { optional: true }))).toEqual(['Step 3: optional, done', 'Step 3: optional, current', 'Step 3: optional, ahead']);
+    expect(segmentTitle('skipped', 2, { optional: true, stamp: true })).toBe('Step 2: optional, skipped, earns a quest stamp');
+    expect(segmentTitle('optional', 5, { optional: true, stamp: true })).toBe('Step 5: optional, ahead, earns a quest stamp');
+    expect(segmentTitle('current', 1, { stamp: true })).toBe('Step 1: current, earns a quest stamp');
+  });
+  it('segmentViews: every optional step is flagged in every state; the stamp square is only for an optional step that still earns one', () => {
+    const v = view({}, [
+      step({ state: 'done', optional: true, earnsStamp: true }), // done: the stamp is no longer to earn
+      step({ state: 'todo', optional: true, earnsStamp: true }), // skipped, still payable
+      step({ state: 'current', optional: true, earnsStamp: true }),
+      step({ state: 'todo', optional: true, earnsStamp: true }), // ahead optional
+      step({ state: 'todo', optional: true }), // optional, no stamp
+      step({ state: 'todo', earnsStamp: true }), // a required step's stamp is the list's business, not the strip's
+      step({ state: 'hidden', optional: true, earnsStamp: true }), // hidden reveals nothing
+    ]);
+    const sv = buildStepsView(v, false).segmentViews;
+    expect(sv.map((x) => [x.state, x.optional, x.stamp])).toEqual([
+      ['done', true, false], ['skipped', true, true], ['current', true, true], ['optional', true, true], ['optional', true, false], ['ahead', false, false], ['ahead', false, false],
+    ]);
+    expect(sv[1]!.title).toBe('Step 2: optional, skipped, earns a quest stamp');
+    expect(sv[0]!.title).toBe('Step 1: optional, done');
+    expect(sv[5]!.title).toBe('Step 6: ahead');
+  });
   it('with no step marked current the first unfinished step is the current one; a complete quest has none and says so', () => {
     const noCurrent = view({ currentStep: null }, [step({ state: 'done' }), step({ state: 'todo' }), step({ state: 'todo' })]);
     const s = buildStepsView(noCurrent, false);

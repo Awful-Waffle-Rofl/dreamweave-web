@@ -97,11 +97,18 @@ export function withoutLegacyPosition(s: { x?: number; y?: number; w?: number; h
  */
 export type SegmentState = 'done' | 'current' | 'ahead' | 'skipped' | 'optional';
 
-/** The segment's hover text: "Step 2: optional, skipped". */
-export function segmentTitle(state: SegmentState, stepNumber: number): string {
-  const label = state === 'skipped' ? 'optional, skipped' : state === 'optional' ? 'optional, ahead' : state;
-  return `Step ${stepNumber}: ${label}`;
+/**
+ * The segment's hover text: "Step 2: optional, skipped". An optional step says so in every state ("Step 2: optional, done"), and a step
+ * that still earns a quest stamp adds ", earns a quest stamp".
+ */
+export function segmentTitle(state: SegmentState, stepNumber: number, flags: { optional?: boolean; stamp?: boolean } = {}): string {
+  let label: string = state === 'skipped' ? 'optional, skipped' : state === 'optional' ? 'optional, ahead' : state;
+  if (flags.optional && state !== 'skipped' && state !== 'optional') label = `optional, ${state}`;
+  return `Step ${stepNumber}: ${label}${flags.stamp ? ', earns a quest stamp' : ''}`;
 }
+
+/** One progress-strip segment: its colour state, whether the step is optional (dashed outline), whether it still earns a stamp (small square), its tooltip. */
+export interface SegmentView { state: SegmentState; optional: boolean; stamp: boolean; title: string }
 
 export interface StepsView {
   /** Zero-based index of the row the compact view shows, or -1 when no step is current (a complete quest, a quest with no steps). */
@@ -118,6 +125,8 @@ export interface StepsView {
   progressText: string;
   /** One state per step, in wire order. */
   segments: SegmentState[];
+  /** The same segments with their optional and stamp marks and tooltips, for the strip. */
+  segmentViews: SegmentView[];
   /** The link that expands the list; "Hide steps" when it is expanded. */
   toggleText: string;
 }
@@ -135,12 +144,19 @@ export function buildStepsView(view: Pick<TrackerView, 'rows' | 'complete'>, exp
     if (r.optional && r.mark !== 'hidden') return cur < 0 || i < cur ? 'skipped' : 'optional';
     return 'ahead';
   });
+  // Optional means the dashed outline in EVERY state; a hidden step reveals nothing. The stamp square is for an optional step that still pays one.
+  const segmentViews = segments.map((state, i): SegmentView => {
+    const r = rows[i]!;
+    const optional = r.optional && r.mark !== 'hidden';
+    const stamp = optional && r.earnsStamp && r.mark !== 'done';
+    return { state, optional, stamp, title: segmentTitle(state, i + 1, { optional, stamp }) };
+  });
   const ahead = segments.filter((x) => x === 'ahead' || x === 'optional').length;
   const skipped = segments.filter((x) => x === 'skipped').length;
   const extra = skipped > 0 ? `, ${skipped} optional skipped` : '';
   const currentNumber = cur >= 0 ? cur + 1 : total;
   return {
-    currentIndex: cur, currentNumber, total, done, ahead, skipped, segments,
+    currentIndex: cur, currentNumber, total, done, ahead, skipped, segments, segmentViews,
     progressText: cur >= 0 ? `Step ${currentNumber} of ${total}` : skipped > 0 ? `Complete (${skipped} optional skipped)` : `All ${total} steps done`,
     toggleText: expanded ? QP_HIDE_STEPS_TEXT : `Show all ${total} steps (${done} done${extra}, ${ahead} ahead)`,
   };

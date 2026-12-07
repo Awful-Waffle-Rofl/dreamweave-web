@@ -413,7 +413,7 @@ describe('Quests & Pins window DOM', () => {
     panel.update(0, 1, 0, () => questView({}, FIVE));
     const r = root()!;
     expect(r.querySelector('.dwqp-progress')!.textContent).toBe('Step 3 of 5');
-    expect([...r.querySelectorAll('.dwqp-seg')].map((s) => s.className.replace('dwqp-seg dwqp-seg-', ''))).toEqual(['done', 'done', 'current', 'ahead', 'ahead']);
+    expect([...r.querySelectorAll('.dwqp-seg')].map((s) => s.className.replace('dwqp-seg dwqp-seg-', ''))).toEqual(['done', 'done', 'current', 'ahead', 'ahead']); // none optional: no dashed class
     expect([...r.querySelectorAll('.dwqp-step')].map((s) => s.querySelector('.dwqp-text')!.textContent)).toEqual(['3. three']);
     const link = btn(r, 'Show all 5 steps (2 done, 2 ahead)')!;
     click(link);
@@ -825,15 +825,21 @@ describe('Quests & Pins window DOM', () => {
     expect([tip.style.left, tip.style.top]).toEqual([`${W.innerWidth - 240 - 4}px`, '128px']);
     expect(tip.style.display).toBe(''); // the CSS hover rule owns visibility
   });
-  it('the progress bar reaches the DOM: a skipped optional step and an optional one ahead get their classes and a title each', async () => {
+  it('the progress bar reaches the DOM: every optional step is dashed in every state; a stamp the optional step still pays is a small square; titles say so', async () => {
     const { panel, root } = await make();
     panel.update(0, 1, 0, () => questView({ currentStep: 2 }, [
-      step({ state: 'done', text: 'a' }), step({ state: 'todo', optional: true, text: 'b' }), step({ state: 'current', text: 'c' }),
-      step({ state: 'todo', optional: true, text: 'd' }), step({ state: 'todo', text: 'e' }),
+      step({ state: 'done', text: 'a', optional: true, earnsStamp: true }), step({ state: 'todo', optional: true, text: 'b', earnsStamp: true }), step({ state: 'current', text: 'c', optional: true }),
+      step({ state: 'todo', optional: true, text: 'd', earnsStamp: true }), step({ state: 'todo', text: 'e', earnsStamp: true }),
     ]));
     const segs = [...root()!.querySelectorAll('.dwqp-seg')] as HTMLElement[];
-    expect(segs.map((e) => e.className.replace('dwqp-seg ', ''))).toEqual(['dwqp-seg-done', 'dwqp-seg-skipped', 'dwqp-seg-current', 'dwqp-seg-optional', 'dwqp-seg-ahead']);
-    expect(segs.map((e) => e.title)).toEqual(['Step 1: done', 'Step 2: optional, skipped', 'Step 3: current', 'Step 4: optional, ahead', 'Step 5: ahead']);
+    expect(segs.map((e) => e.className.replace('dwqp-seg ', ''))).toEqual([
+      'dwqp-seg-done dwqp-seg-opt', 'dwqp-seg-skipped dwqp-seg-opt', 'dwqp-seg-current dwqp-seg-opt', 'dwqp-seg-optional dwqp-seg-opt', 'dwqp-seg-ahead',
+    ]);
+    expect(segs.map((e) => e.title)).toEqual([
+      'Step 1: optional, done', 'Step 2: optional, skipped, earns a quest stamp', 'Step 3: optional, current', 'Step 4: optional, ahead, earns a quest stamp', 'Step 5: ahead',
+    ]);
+    // The square sits in the skipped and the ahead optional segments only (done earned it already; the required step's stamp is the list's).
+    expect(segs.map((e) => e.querySelector('.dwqp-seg-stamp') !== null)).toEqual([false, true, false, true, false]);
   });
   it('the resize grip is not offered while collapsed; collapsing drops the saved height and expanding restores it', async () => {
     const { panel, root } = await make({ loadGeometry: () => ({ w: 340, h: 300 }) });

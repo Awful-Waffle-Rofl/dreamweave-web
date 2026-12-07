@@ -24,7 +24,7 @@ import {
 } from './questTrackerPanelModel.js';
 import {
   DEFAULT_QP_UI, QP_REFRESH_MS, QP_TITLE, QP_WIDTH_DEFAULT, QP_WIDTH_MAX, QP_WIDTH_MIN, StartedNotices,
-  buildIndicators, buildStepsView, clampQpSize, collapsedTitle, indicatorActions, kindPill, levelPill, pinSlotsToToggle, questsPinsBackgroundAlpha, rewardTip, segmentTitle, tipPosition, splitStepText, stampCount, stampPillText,
+  buildIndicators, buildStepsView, clampQpSize, collapsedTitle, indicatorActions, kindPill, levelPill, pinSlotsToToggle, questsPinsBackgroundAlpha, rewardTip, tipPosition, splitStepText, stampCount, stampPillText,
   NAV_STOP_TEXT, buildNavBox, navButtonView, navIndicatorOf, type NavBoxView,
   startedSubline, stepsExpanded, visibleSteps, type IndicatorRow, type IndicatorsView, type QpUiState, type StepsView,
 } from './questsPinsModel.js';
@@ -132,11 +132,14 @@ ${r} .dwqp-tip-line{color:#e9e1c8;font-size:12px}
 ${r} .dwqp-badge{display:inline-block;border:1px solid #c9a04a;border-radius:4px;padding:0 5px;font-size:11px;color:#e4cc83;align-self:flex-start}
 ${r} .dwqp-progress{color:#b9ae8a;font-size:12px}
 ${r} .dwqp-bar{display:flex;gap:3px;align-items:center}
-${r} .dwqp-seg{flex:1;height:5px;border-radius:2px;box-sizing:border-box;border:1px solid #5c4b22}
+${r} .dwqp-seg{position:relative;flex:1;height:8px;border-radius:2px;box-sizing:border-box;border:1px solid #5c4b22}
 ${r} .dwqp-seg-done{background:#7fc47f;border-color:#7fc47f}
 ${r} .dwqp-seg-current{background:#ffd24a;border-color:#ffd24a}
-${r} .dwqp-seg-skipped{height:3px;background:#8a8470;border-color:#8a8470}
-${r} .dwqp-seg-optional{border-style:dashed}
+${r} .dwqp-seg-skipped{background:#8a8470;border-color:#8a8470}
+/* Optional: a bright dashed outline in every state, over the state's own fill. */
+${r} .dwqp-seg.dwqp-seg-opt{border:2px dashed #f4ecd0}
+/* A stamp the optional step still pays: the stamp icon's gold, a small square centred in the segment, ringed dark so it reads on any fill. */
+${r} .dwqp-seg-stamp{position:absolute;left:50%;top:50%;width:4px;height:4px;margin:-2px 0 0 -2px;background:#e4cc83;box-shadow:0 0 0 1px #16140a}
 ${r} .dwqp-steps{display:flex;flex-direction:column;gap:3px;max-height:40vh;overflow-y:auto}
 ${r} .dwqp-step{display:flex;gap:6px;align-items:flex-start}
 ${r} .dwqp-text{flex:1;min-width:0;user-select:text}
@@ -730,11 +733,12 @@ export class QuestsPinsPanel {
     const bar = this.el('div', 'dwqp-bar');
     bar.setAttribute('role', 'img');
     bar.setAttribute('aria-label', s.progressText);
-    s.segments.forEach((seg, i) => {
-      const span = this.el('span', `dwqp-seg dwqp-seg-${seg}`);
-      span.title = segmentTitle(seg, i + 1);
+    for (const seg of s.segmentViews) {
+      const span = this.el('span', `dwqp-seg dwqp-seg-${seg.state}${seg.optional ? ' dwqp-seg-opt' : ''}`);
+      span.title = seg.title;
+      if (seg.stamp) span.appendChild(this.el('span', 'dwqp-seg-stamp'));
       bar.appendChild(span);
-    });
+    }
     out.push(bar);
     const shown = visibleSteps(view, s, expanded);
     if (shown.length > 0) {
