@@ -148,7 +148,7 @@ export class Dungeon3DWindow {
       this.floorIdx = i.floor.index; this.floorCnt = i.floor.count; this.questOut = i.questOutside;
       this.questLbl = i.questLabel; this.questFl = i.questFloor;
       this.subEl.textContent = i.floor.count > 0 ? `Floor ${i.floor.index} of ${i.floor.count}` : '';
-      const note = i.questOutside ? 'Quest pin is outside this dungeon' : i.questLabel ? `Quest: ${i.questLabel}, floor ${i.questFloor}` : '';
+      const note = i.questOutside ? 'Quest pin is outside this dungeon' : i.questLabel ? i.questFloor > 0 ? `Quest: ${i.questLabel}, floor ${i.questFloor}` : `Quest: ${i.questLabel}` : '';
       this.noteEl.textContent = note;
       this.noteEl.style.display = note ? 'block' : 'none';
       this.modeDirty = true; this.dirty = true;

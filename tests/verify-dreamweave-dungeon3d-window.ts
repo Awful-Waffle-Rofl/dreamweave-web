@@ -354,6 +354,8 @@ describe('Dungeon 3D window quest note', () => {
     expect(shown()).toBe('Quest: Find the key, floor 3');
     r.win.frame(IN({ questLabel: 'Find the key', questFloor: 2 }));
     expect(shown()).toBe('Quest: Find the key, floor 2');
+    r.win.frame(IN({ questLabel: 'Find the key', questFloor: 0 })); // mesh still building: floor unknown
+    expect(shown()).toBe('Quest: Find the key');
     r.win.frame(IN({ questOutside: true }));
     expect(shown()).toBe('Quest pin is outside this dungeon');
     r.win.frame(IN());
