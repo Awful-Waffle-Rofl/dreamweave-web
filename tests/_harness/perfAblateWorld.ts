@@ -70,6 +70,8 @@ export interface WorldSpec {
   pageFlood?: boolean; pageQuery?: boolean; pageDoorclose?: boolean;
   /** The page was opened with `?doorwayflooddry=1`: the flood computes and tags but hides nothing, and every `setDoorwayFlood` answer says `dry: true`. Default false. */
   floodDry?: boolean;
+  /** The page switches of the planes stage (`?doorwayplanes=`, OFF by default; `?doorwayplanesdry=1` tags and hides nothing) and whether the stage has anything to hide at this spot (default true). */
+  pagePlanes?: boolean; planesDry?: boolean; planesCulls?: boolean;
   /**
    * The sun shadow caster pass is running: each frame the gfx hook calls renderer.shadowMap.render, which draws this many casters (default 12 when
    * `true`) and then the doorway-held casters (`heldCasters`). Absent = the pass is gated off (night, interior, a preset without shadows): nothing calls
@@ -213,8 +215,11 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
   const doorEngaged = (): boolean => doorLive() && doorRuns >= DOOR_CLOSE_AFTER_FRAMES;
   // The cull's clipped furniture and object-part counts (DoorwayCullStats furnitureClipped/Culled, objectPartsClipped/Culled): the flood hides 2 furniture and 1 part, rule 2 one more furniture, rule 1 two furniture and one part.
   const FURNITURE_CLIPPED = 6, PARTS_CLIPPED = 4;
-  const furnitureCulledNow = (): number => (floodOn() ? 2 : 0) + (queryLive() ? 1 : 0) + (doorEngaged() ? 2 : 0);
-  const partsCulledNow = (): number => (floodOn() ? 1 : 0) + (doorEngaged() ? 1 : 0);
+  // The planes stage (acDebug.setDoorwayPlanes, main.ts): OFF by default; live it hides 2 more furniture and 1 more part (stats only: `planesCulled` is a subset of the culled counters).
+  let planesOverride: boolean | null = null; let planesDryNow = false;
+  const planesLive = (): boolean => (planesOverride ?? spec.pagePlanes ?? false) && !(planesDryNow || spec.planesDry === true) && spec.planesCulls !== false;
+  const furnitureCulledNow = (): number => (floodOn() ? 2 : 0) + (queryLive() ? 1 : 0) + (doorEngaged() ? 2 : 0) + (planesLive() ? 2 : 0);
+  const partsCulledNow = (): number => (floodOn() ? 1 : 0) + (doorEngaged() ? 1 : 0) + (planesLive() ? 1 : 0);
   const hiddenNow = (): number => (floodOn() ? floodHidden.length : 0) + (queryLive() ? queryHidden.filter((m) => !floodHidden.includes(m)).length : 0) + (doorEngaged() ? doorHidden.filter((m) => !floodHidden.includes(m) && !queryHidden.includes(m)).length : 0);
 
   const ME = 0x50000001;
@@ -326,6 +331,13 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
         if (on !== undefined) { doorOverride = on === null ? null : !!on; doorDry = !!dry; if (doorOn()) doorRuns++; else doorRuns = 0; }
         const e = doorEngaged();
         return { on: doorOn(), override: doorOverride, dry: doorDry, doors: 3, doorsClosed: e ? 2 : 0, doorsPaired: e ? 2 : 0, doorsSeeThrough: 0, doorBlockedGates: e ? doorFake.blocked : 0, culled: hiddenNow() };
+      },
+      // main.ts acDebug.setDoorwayPlanes: no argument reports only; null follows the page switch (off); `dry` (or the page's ?doorwayplanesdry=1) tags and hides nothing; the stats are the cull's.
+      setDoorwayPlanes: (on?: boolean | null, dry?: boolean) => {
+        if (on !== undefined) { planesOverride = on === null ? null : !!on; planesDryNow = !!dry; }
+        const live = planesLive();
+        return { on: planesOverride ?? spec.pagePlanes ?? false, override: planesOverride, dry: planesDryNow || spec.planesDry === true, planesCulled: live ? 3 : 0, planesBehindResolved: live ? 1 : 0, planesOpenings: live ? 2 : 0,
+          clippedMeshes: floodRoomMeshes.length, culled: hiddenNow(), furnitureClipped: FURNITURE_CLIPPED, furnitureCulled: furnitureCulledNow(), objectPartsClipped: PARTS_CLIPPED, objectPartsCulled: partsCulledNow() };
       },
       // main.ts acDebug.setDoorwayQuery: no argument reports only; the rule's manager counters ride in `queries`.
       setDoorwayQuery: (on?: boolean | null, dry?: boolean, _proxy?: boolean | null) => {

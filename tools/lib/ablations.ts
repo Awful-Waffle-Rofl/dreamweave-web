@@ -603,6 +603,62 @@ const doorwayQuery: Ablation = {
 };
 
 /**
+ * doorway.planes: the second stage of the doorway cull (dreamweave/world/portalViews.ts, PR #312), measured ON TOP of whatever the page runs (the flood and both occlusion rules are on by default;
+ * the stage is OFF by default, so the base arm is the page as it opens and no baseParams are needed). This entry turns the stage on (`acDebug.setDoorwayPlanes(true, false)`): walls, furniture and
+ * object parts the rectangle cull KEPT are tested again from their true bound against the doorway as world half-spaces, behind-the-eye bounds included. A removes-work entry. Apply remembers
+ * the override and the dry flag, and REFUSES when the stage is already on in the page (the base arm must lack it), when the page is in dry mode (`?doorwayplanesdry=1`: it tags and hides nothing), and
+ * when the stage culls nothing at this spot (`planesCulled` 0: indoors, no doorway in view, or nothing left for it to hide), because the row would then measure the toggle, not the stage.
+ * Revert puts the override and dry flag back and answers the stage's counters read BEFORE the switch-off (`planesStats`), which ride in each slice's `revertInfo`.
+ *
+ * The control reads the cull's own counts, as doorway.query does (no renderBufferDirect wrapper, so no mesh counts of the scene are involved): interior meshes held to a punch that the cull
+ * considered and did not hide, (clippedMeshes - culled) + (furnitureClipped - furnitureCulled) + (objectPartsClipped - objectPartsCulled); `planesCulled` is a subset of the culled counters, so with
+ * the stage on that count must drop by PLANES_CONTROL_DROP. The scene fingerprint carries the stage's switch as one scalar handle (`acDebug.doorwayPlanes`: override/dry), so a revert that leaves
+ * the override behind fails the restore check.
+ */
+const DOORWAY_PLANES_NAME = 'doorway.planes';
+const PLANES_CONTROL_DROP = 0.02;
+
+const doorwayPlanes: Ablation = {
+  name: DOORWAY_PLANES_NAME,
+  describe: 'turns the doorway planes stage ON (acDebug.setDoorwayPlanes(true, false); the page switch ?doorwayplanes= is off by default) on top of the cull the page runs (flood and rules as they default): the walls, furniture and object parts the rectangle cull kept are tested again from their true bound against the doorway as world half-spaces, behind-the-eye bounds included, and the ones outside every opening stop being drawn; it refuses when the stage is already on in the page, the page is in dry mode (?doorwayplanesdry=1) or the stage culls nothing at this spot, and the control needs interior meshes held to a punch in view',
+  apply: `(() => {
+    const d = (${AC_DEBUG}); if (!d || typeof d.setDoorwayPlanes !== 'function') throw new Error(${JSON.stringify(DOORWAY_PLANES_NAME)} + ': acDebug.setDoorwayPlanes is missing (renamed, or the page predates the candidate)');
+    const S = (window.__perfAbl ||= {}); if (S[${JSON.stringify(DOORWAY_PLANES_NAME)}]) { const r0 = d.setDoorwayPlanes(true, false); return { already: true, planesCulled: r0.planesCulled | 0, touched: [] }; }
+    const was = d.setDoorwayPlanes();
+    if (was.on && !was.dry) throw new Error(${JSON.stringify(DOORWAY_PLANES_NAME)} + ': the doorway planes stage is already on in the base arm, so the row would measure nothing: open the page without ?doorwayplanes=1');
+    const wasOverride = was.override === undefined ? null : was.override; const wasDry = !!was.dry;
+    const r = d.setDoorwayPlanes(true, false);
+    if (r.dry) { d.setDoorwayPlanes(wasOverride, wasDry); throw new Error(${JSON.stringify(DOORWAY_PLANES_NAME)} + ': the stage is in dry mode (?doorwayplanesdry=1): it tags and hides nothing, so the row would measure nothing; open the page without ?doorwayplanesdry'); }
+    if (!((r.planesCulled | 0) > 0)) { d.setDoorwayPlanes(wasOverride, wasDry); throw new Error(${JSON.stringify(DOORWAY_PLANES_NAME)} + ': the planes stage culled nothing at this spot (planesOpenings ' + (r.planesOpenings | 0) + ', clippedMeshes ' + (r.clippedMeshes | 0) + '): indoors, no doorway in view, or nothing left for it to hide, so the row would measure nothing'); }
+    S[${JSON.stringify(DOORWAY_PLANES_NAME)}] = { override: wasOverride, dry: wasDry };
+    return { was: wasOverride, wasDry, on: r.on, planesCulled: r.planesCulled | 0, planesBehindResolved: r.planesBehindResolved | 0, planesOpenings: r.planesOpenings | 0, touched: [] };
+  })()`,
+  revert: `(() => {
+    const S = window.__perfAbl; const rec = S && S[${JSON.stringify(DOORWAY_PLANES_NAME)}]; if (!rec) return { restored: false, replacedByGame: false, gameOwned: [] };
+    const d = (${AC_DEBUG});
+    const before = d && typeof d.setDoorwayPlanes === 'function' ? d.setDoorwayPlanes() : null;
+    const planesStats = before ? { planesCulled: before.planesCulled | 0, planesBehindResolved: before.planesBehindResolved | 0, planesOpenings: before.planesOpenings | 0, culled: before.culled | 0 } : null;
+    const r = d && typeof d.setDoorwayPlanes === 'function' ? d.setDoorwayPlanes(rec.override, rec.dry) : null;
+    delete S[${JSON.stringify(DOORWAY_PLANES_NAME)}];
+    return { restored: !!r && r.override === rec.override, replacedByGame: false, gameOwned: [], planesStats };
+  })()`,
+  control: {
+    quantity: 'interior meshes held to a doorway punch that the cull considered and did not hide, per frame (clipped walls + furniture + object parts minus those hidden)',
+    observe: `(async () => {
+      const d = (${AC_DEBUG}); if (!d || typeof d.setDoorwayPlanes !== 'function') throw new Error('observe: acDebug.setDoorwayPlanes is missing');
+      let sum = 0, n = 0;
+      for (let i = 0; i < ${CONTROL_FRAMES}; i++) {
+        await new Promise((res) => requestAnimationFrame(() => res()));
+        const s = d.setDoorwayPlanes();
+        sum += ((s.clippedMeshes | 0) - (s.culled | 0)) + ((s.furnitureClipped | 0) - (s.furnitureCulled | 0)) + ((s.objectPartsClipped | 0) - (s.objectPartsCulled | 0)); n++;
+      }
+      return n ? sum / n : 0;
+    })()`,
+    expect: { kind: 'dropBy', frac: PLANES_CONTROL_DROP },
+  },
+};
+
+/**
  * doorway.doorclose: the perf-lab candidate doorway-occlusion rule 1 (dreamweave/world/doorwayDoors.ts), measured ON TOP of the doorway flood: the flood must already be on and live
  * (it is on by default; the page is opened with `?doorclose=0&doorwayquery=0` through baseParams, so BOTH arms run the flood, rule 2 is off in both, and only the ablated arm runs rule 1; apply refuses when rule 2 is on), and this entry turns the rule on (`acDebug.setDoorClose(true, false)`): a closed, opaque door
  * blocks its doorway, so the walls, furniture and object parts behind it lose their rectangle and stop being drawn (the door's own parts and the punch stay). A removes-work entry.
@@ -739,6 +795,7 @@ export const ABLATIONS: readonly Ablation[] = [
   doorwayFlood,
   doorwayQuery,
   doorwayDoorclose,
+  doorwayPlanes,
 ];
 
 export const ABLATION_NAMES: readonly string[] = ABLATIONS.map((a) => a.name);
@@ -776,6 +833,7 @@ export function fingerprintTask(): string {
       'acDebug.doorwayFlood': dbg && typeof dbg.setDoorwayFlood === 'function' ? String(dbg.setDoorwayFlood().override) : 'none',
       'acDebug.doorClose': dbg && typeof dbg.setDoorClose === 'function' ? String(dbg.setDoorClose().override) + '/' + String(!!dbg.setDoorClose().dry) : 'none',
       'acDebug.doorwayQuery': dbg && typeof dbg.setDoorwayQuery === 'function' ? String(dbg.setDoorwayQuery().override) + '/' + String(!!dbg.setDoorwayQuery().dry) : 'none',
+      'acDebug.doorwayPlanes': dbg && typeof dbg.setDoorwayPlanes === 'function' ? String(dbg.setDoorwayPlanes().override) + '/' + String(!!dbg.setDoorwayPlanes().dry) : 'none',
       'renderer.shadowMap.render': sm.renderer.shadowMap ? (own(sm.renderer.shadowMap, 'render') ? idOf(sm.renderer.shadowMap.render) : 'proto') : 'none',
       'renderer.renderBufferDirect': own(sm.renderer, 'renderBufferDirect') ? idOf(sm.renderer.renderBufferDirect) : 'proto',
       'hudContainer.visibility': c && c.style ? String(c.style.visibility) : 'none',
