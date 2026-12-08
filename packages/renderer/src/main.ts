@@ -283,6 +283,7 @@ import { ReportIssueSender, collectDiagnostics } from './dreamweave/reportissue/
 import { buildHudIcons, closeReportIssueForm, setQuestsIconVisible, openReportIssueForm, openWebPagePanelExclusive } from './dreamweave/reportissue/ReportIssueForm.js';
 import { patrolPlanAt } from './dreamweave/autoplay/patrolRing.js';
 import { dungeonPatrolPlanAsync, portalSpots } from './dreamweave/autoplay/dungeonTour.js';
+import { createPlannerHolder, datsOf, planDungeonPatrol } from './dreamweave/autoplay/planner/plannerWiring.js';
 import { createEngageFilter, createEngageRange } from './dreamweave/autoplay/engage.js';
 import { QuestStatusStore } from './dreamweave/quests/questStatusStore.js';
 import { QuestTrackerStore } from './dreamweave/quests/questTrackerStore.js';
@@ -4429,6 +4430,8 @@ async function main() {
   let patrolMarkersAt = -Infinity;
   // The dungeon cell graph the route ribbon's legs follow (set where the agent's graphs are built; null before).
   let patrolCellGraph: ((landblock: number) => CellGraph) | null = null;
+  // The auto-play planning worker (dreamweave/autoplay/planner): Patrol's dungeon tour and the ribbon's legs; null unless auto-play is allowed.
+  const plannerHolder = createPlannerHolder({ dats: datsOf(cellDb, worldPortalDb), landHeightTable: () => landHeightTable });
   /** The upper-left Automations icon (Fight toggle, circling light); shown in the world, hidden in portal space. */
   let autoPlayHud: AutoPlayHud | null = null;
   let reportIssueSender: ReportIssueSender | null = null; // for teardownWorldState (the const below is declared later)
@@ -6980,6 +6983,7 @@ async function main() {
     if (autoPlayAllowed()) threadZoneFeed.reset(); // auto-play's Thread zone is unknown again until the next session's answer
     commandList.onTeardown(); // the chat popup's server command list is the next session's to ask for
     autoPlay?.sessionEnded(); // DreamWeave fork: a held portal line is not said after a logout
+    plannerHolder.dispose(); // DreamWeave fork: so is the auto-play planning worker, ended with the session
     if (isDreamWeave()) { closeWebPagePanel(); closeReportIssueForm(); reportIssueSender?.reset(); } // DreamWeave fork: the previous character's signed-in market page and open report form go with the session
     // RELEASE.first-minute — every way out of the world comes through here; the call sites
     // name the exit first, so this only closes a session none of them named.
@@ -20050,7 +20054,8 @@ async function main() {
       const dungeonPlan = (isStale?: () => boolean) => {
         const s = agentHost.self();
         if (!s) return null;
-        return dungeonPatrolPlanAsync(agentCellGraph(s.cell), s.cell, { x: s.x, y: s.y, z: s.z }, portalSpots(agentHost.objects(), s.cell), { isStale });
+        const start = { x: s.x, y: s.y, z: s.z }, portals = portalSpots(agentHost.objects(), s.cell);
+        return planDungeonPatrol(plannerHolder.get(), { cell: s.cell, start, portals }, isStale, () => dungeonPatrolPlanAsync(agentCellGraph(s.cell), s.cell, start, portals, { isStale }));
       };
       // Auto-play's weapon pick and status lines (dreamweave/autoplay/gear.ts): appraised inventory, the live item quick bar, recipes.
       const gear = createAutoGear({
@@ -22282,7 +22287,7 @@ async function main() {
     patrolMarkers.setPoints(count === patrolScratch.length ? patrolScratch : patrolScratch.slice(0, count), 0);
     updatePatrolRibbon(patrolPath, patrolMarkers, {
       route: patrolRoute, next: patrolNext, inDungeon, dungeonCellId: dungeonLandblockId, ctx, now,
-      feetX: playerWorldX, feetY: playerFeetY, feetZ: playerWorldZ, graph: (cell) => patrolCellGraph?.(cell) ?? null,
+      feetX: playerWorldX, feetY: playerFeetY, feetZ: playerWorldZ, graph: (cell) => patrolCellGraph?.(cell) ?? null, remote: plannerHolder.get(),
     });
   }
   let questMarkersAt = 0;

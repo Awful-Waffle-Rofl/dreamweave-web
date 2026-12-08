@@ -1,0 +1,562 @@
+/**
+ * DreamWeave fork, auto-play planning worker, page side (dreamweave/autoplay/planner/plannerClient.ts and plannerWiring.ts):
+ *
+ * - Fallback on each failure kind (no Worker, the constructor throws, onerror, onmessageerror, a `failed` reply, a reply that is not what was
+ *   asked, a timeout, a page that cannot read the dats, a post that throws): the main-thread function answers, each request settles
+ *   exactly once, the worker is terminated and never tried again, for the tour and for the legs alike.
+ * - A reply for a request the page no longer waits on is ignored (answered by the fallback, dropped, disposed, a made-up id).
+ * - No buffer from the page's dat source is ever transferred: the bytes answer is posted with no transfer list, and over a REAL
+ *   MessageChannel the source's cached buffers are still attached after a whole tour.
+ * - The guard returns null unless auto-play is allowed, and the holder makes no worker then.
+ * - The controller: a plan that arrives after the Thread zone went `inside`, after a turn-off, or after a portal starts nothing.
+ * - The ribbon: straight placeholder legs until the answer lands, the answer replaces them, `notReady` asks again after the graph retry
+ *   time, a worker that fails hands the route back to the local planner.
+ */
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { existsSync } from 'node:fs';
+import { AgentApi } from '../packages/renderer/src/agent/AgentApi.ts';
+import type { LoadoutInput } from '../packages/renderer/src/agent/macro/defaultLoadout.ts';
+import { cellStandPoint, loadCellGraph, type Vec3 } from '../packages/renderer/src/agent/cellPath.ts';
+import { guardAutoPlayWorker } from '../packages/renderer/src/dreamweave/automationEntry.ts';
+import { AutoPlayController, type RoutePoint } from '../packages/renderer/src/dreamweave/autoplay/controller.ts';
+import { AUTO_COPY } from '../packages/renderer/src/dreamweave/autoplay/copy.ts';
+import { dungeonPatrolPlan } from '../packages/renderer/src/dreamweave/autoplay/dungeonTour.ts';
+import { PLANNER_TIMEOUT_MS, PlannerClient, type PlannerClientDeps, type PlannerDats, type PlannerWorkerLike } from '../packages/renderer/src/dreamweave/autoplay/planner/plannerClient.ts';
+import { createPlannerHolder, datsOf, planDungeonPatrol } from '../packages/renderer/src/dreamweave/autoplay/planner/plannerWiring.ts';
+import type { PlannerReply, PlannerRequest, TourPlan } from '../packages/renderer/src/dreamweave/autoplay/planner/protocol.ts';
+import { updatePatrolRibbon } from '../packages/renderer/src/dreamweave/autoplay/patrolRibbonUpdate.ts';
+import { GRAPH_RETRY_MS, RibbonBuffers, RoutePathPlanner, straightLeg } from '../packages/renderer/src/dreamweave/autoplay/routePath.ts';
+import { resetEdition, setEdition } from '../packages/renderer/src/dreamweave/edition.ts';
+import { FakeHost } from './_harness/agentFake.ts';
+import { DAT_PATHS, openDat } from './_harness/dat.ts';
+import { channelWorker } from './_harness/plannerScope.ts';
+
+const DW = { edition: 'dreamweave', features: { automation: false } } as const;
+beforeEach(() => setEdition(DW));
+afterEach(() => { resetEdition(); vi.useRealTimers(); });
+
+/** A worker the test drives by hand. */
+class FakeWorker implements PlannerWorkerLike {
+  posted: PlannerRequest[] = [];
+  transfers: Array<Transferable[] | undefined> = [];
+  terminated = 0;
+  throwOnPost = false;
+  onmessage: PlannerWorkerLike['onmessage'] = null;
+  onerror: PlannerWorkerLike['onerror'] = null;
+  onmessageerror: PlannerWorkerLike['onmessageerror'] = null;
+  postMessage(m: PlannerRequest, t?: Transferable[]): void {
+    if (this.throwOnPost) throw new Error('post failed');
+    // Real structured-clone semantics for what the page posts (an uncloneable value throws here as in a browser).
+    this.posted.push(structuredClone(m, t ? { transfer: t } : undefined));
+    this.transfers.push(t);
+  }
+  terminate(): void { this.terminated++; }
+  reply(m: PlannerReply): void { this.onmessage?.({ data: m }); }
+  last(type: PlannerRequest['type']): PlannerRequest & { req: number } {
+    return [...this.posted].reverse().find((p) => p.type === type) as PlannerRequest & { req: number };
+  }
+}
+
+const PLAN: TourPlan = { route: { name: 'DreamWeave Patrol', mode: 'circular', points: ['1.0000N, 2.0000E'], z: [0] }, hold: null, noDrops: true };
+const LOCAL_PLAN: TourPlan = { refused: 'LOCAL' };
+const TOUR = { landblock: 0x01d20000, cell: 0x01d20100, start: { x: 1, y: 2, z: 3 }, portals: [] as Vec3[] };
+const noDats: PlannerDats = { cell: () => null, portal: () => null };
+
+function make(over: Partial<PlannerClientDeps> & { workers?: FakeWorker[]; throwOnMake?: boolean; none?: boolean } = {}) {
+  const workers: FakeWorker[] = over.workers ?? [];
+  let made = 0;
+  const client = new PlannerClient({
+    makeWorker: over.makeWorker ?? (() => {
+      made++;
+      if (over.throwOnMake) throw new Error('no worker for you');
+      if (over.none) return null;
+      const w = new FakeWorker();
+      workers.push(w);
+      return w;
+    }),
+    dats: over.dats ?? noDats,
+    landHeightTable: over.landHeightTable ?? (() => null),
+    timeoutMs: over.timeoutMs,
+  });
+  return { client, workers, made: () => made };
+}
+
+/** Counts how many times each request settled and with what. */
+function track<T>(p: Promise<T>): { results: Array<{ ok: true; v: T } | { ok: false; e: unknown }>; settled(): Promise<void> } {
+  const results: Array<{ ok: true; v: T } | { ok: false; e: unknown }> = [];
+  p.then((v) => results.push({ ok: true, v }), (e) => results.push({ ok: false, e }));
+  return { results, settled: async () => { await Promise.resolve(); await Promise.resolve(); await Promise.resolve(); } };
+}
+
+describe('the fallback: every failure kind answers from the main thread, once, and the worker is not tried again', () => {
+  const kinds: Array<[string, (w: FakeWorker | null, vi_: typeof vi) => void, { throwOnMake?: boolean; none?: boolean }]> = [
+    ['no Worker global (makeWorker answers null)', () => {}, { none: true }],
+    ['the constructor throws', () => {}, { throwOnMake: true }],
+    ['onerror', (w) => w!.onerror?.({ message: 'boom' }), {}],
+    ['onmessageerror', (w) => w!.onmessageerror?.({}), {}],
+    ['a failed reply', (w) => w!.reply({ type: 'failed', req: w!.last('tour').req, message: 'x' }), {}],
+    ['a reply that is not what was asked (legs for a tour)', (w) => w!.reply({ type: 'legs', req: w!.last('tour').req, polylines: [] }), {}],
+    ['a reply with no plan', (w) => w!.reply({ type: 'tour', req: w!.last('tour').req, plan: undefined as never }), {}],
+    ['a non-object message', (w) => w!.onmessage?.({ data: null as never }), {}],
+    ['a timeout', () => { vi.advanceTimersByTime(PLANNER_TIMEOUT_MS + 1); }, {}],
+    ['a post that throws', (w) => { w!.throwOnPost = true; w!.reply({ type: 'need', req: w!.last('tour').req, cell: [1], portal: [] }); }, {}],
+    ['a page that cannot read the dats', (w) => w!.reply({ type: 'need', req: w!.last('tour').req, cell: [1], portal: [] }), { /* dats below throw */ }],
+  ];
+  it.each(kinds)('the tour, on %s', async (name, trigger, opts) => {
+    vi.useFakeTimers();
+    const dats: PlannerDats = name.includes('cannot read') ? { cell: () => { throw new Error('dat read failed'); }, portal: () => null } : noDats;
+    const { client, workers, made } = make({ ...opts, dats });
+    const local = vi.fn(async () => LOCAL_PLAN);
+    const t = track(client.tour(TOUR, local));
+    if (workers[0]) trigger(workers[0], vi); else trigger(null, vi);
+    await vi.advanceTimersByTimeAsync(0);
+    await t.settled();
+    expect(t.results).toEqual([{ ok: true, v: LOCAL_PLAN }]); // settled exactly once, with the main thread's answer
+    expect(local).toHaveBeenCalledTimes(1);
+    expect(client.available()).toBe(false);
+    if (workers[0]) expect(workers[0].terminated).toBe(1);
+    // Not tried again this session: the next requests never make a worker, and are answered by the main thread.
+    const madeBefore = made();
+    const again = await client.tour(TOUR, local);
+    expect(again).toEqual(LOCAL_PLAN);
+    expect(local).toHaveBeenCalledTimes(2);
+    expect(await client.legs({ landblock: TOUR.landblock, lbX: 0, lbY: 0, points: [] })).toBeNull();
+    expect(made()).toBe(madeBefore);
+    // A reply that straggles in from the dead worker changes nothing.
+    workers[0]?.reply({ type: 'tour', req: 1, plan: PLAN });
+    await t.settled();
+    expect(t.results).toHaveLength(1);
+  });
+
+  it.each(kinds.filter(([n]) => !n.includes('legs for a tour') && !n.includes('no plan')))('the legs, on %s: null (the ribbon plans them itself), once', async (name, trigger, opts) => {
+    vi.useFakeTimers();
+    const dats: PlannerDats = name.includes('cannot read') ? { cell: () => { throw new Error('dat read failed'); }, portal: () => null } : noDats;
+    const { client, workers } = make({ ...opts, dats });
+    const t = track(client.legs({ landblock: TOUR.landblock, lbX: 0, lbY: 0, points: [{ x: 0, y: 0, z: 0 }, { x: 5, y: 0, z: 5 }] }));
+    const w = workers[0] ?? null;
+    if (name.includes('failed reply')) w!.reply({ type: 'failed', req: w!.last('legs').req, message: 'x' });
+    else if (name.includes('cannot read') || name.includes('post that throws')) { if (name.includes('post that')) w!.throwOnPost = true; w!.reply({ type: 'need', req: w!.last('legs').req, cell: [1], portal: [] }); }
+    else trigger(w, vi);
+    await vi.advanceTimersByTimeAsync(0);
+    await t.settled();
+    expect(t.results).toEqual([{ ok: true, v: null }]);
+    expect(client.available()).toBe(false);
+  });
+
+  it('a tour and legs pending together both fall back at one failure: each settles once', async () => {
+    const { client, workers } = make();
+    const local = vi.fn(async () => LOCAL_PLAN);
+    const a = track(client.tour(TOUR, local));
+    const b = track(client.legs({ landblock: TOUR.landblock, lbX: 0, lbY: 0, points: [{ x: 0, y: 0, z: 0 }, { x: 5, y: 0, z: 5 }] }));
+    workers[0].onerror?.({});
+    await a.settled(); await b.settled();
+    expect(a.results).toEqual([{ ok: true, v: LOCAL_PLAN }]);
+    expect(b.results).toEqual([{ ok: true, v: null }]);
+    expect(local).toHaveBeenCalledTimes(1);
+    expect(workers).toHaveLength(1);
+  });
+
+  it('a throwing main-thread fallback REJECTS (never hangs) and still settles once', async () => {
+    const { client, workers } = make();
+    const t = track(client.tour(TOUR, async () => { throw new Error('graph build failed'); }));
+    workers[0].onerror?.({});
+    await t.settled(); await t.settled();
+    expect(t.results).toHaveLength(1);
+    expect(t.results[0].ok).toBe(false);
+  });
+
+  it('the worker starts lazily on the first request, and the init message carries the LandHeightTable as a copy', () => {
+    const table = new Float32Array([1, 2, 3]);
+    const { client, workers, made } = make({ landHeightTable: () => table });
+    expect(made()).toBe(0);
+    void client.tour(TOUR, async () => LOCAL_PLAN);
+    expect(made()).toBe(1);
+    const init = workers[0].posted[0] as Extract<PlannerRequest, { type: 'init' }>;
+    expect(init.type).toBe('init');
+    expect([...init.landHeightTable!]).toEqual([1, 2, 3]);
+    expect(init.landHeightTable!.buffer).not.toBe(table.buffer); // cloned, so the page's table is untouched
+    expect(workers[0].transfers[0]).toBeUndefined();
+  });
+});
+
+describe('request ids and stale replies', () => {
+  it('every request carries a distinct id, and a reply is matched to its own', async () => {
+    const { client, workers } = make();
+    const a = track(client.tour(TOUR, async () => LOCAL_PLAN));
+    const b = track(client.tour(TOUR, async () => LOCAL_PLAN));
+    const [ra, rb] = workers[0].posted.filter((p) => p.type === 'tour').map((p) => (p as { req: number }).req);
+    expect(ra).not.toBe(rb);
+    workers[0].reply({ type: 'tour', req: rb, plan: PLAN });
+    await a.settled();
+    expect(a.results).toEqual([]);
+    expect(b.results).toEqual([{ ok: true, v: PLAN }]);
+    workers[0].reply({ type: 'tour', req: ra, plan: LOCAL_PLAN });
+    await a.settled();
+    expect(a.results).toEqual([{ ok: true, v: LOCAL_PLAN }]);
+  });
+
+  it('a reply for an id nobody waits on is ignored: it does not fail the worker, change an answer or settle anything twice', async () => {
+    const { client, workers } = make();
+    const t = track(client.tour(TOUR, async () => LOCAL_PLAN));
+    const req = workers[0].last('tour').req;
+    workers[0].reply({ type: 'tour', req: 9999, plan: PLAN }); // never asked
+    workers[0].reply({ type: 'tour', req, plan: PLAN });
+    workers[0].reply({ type: 'tour', req, plan: LOCAL_PLAN }); // a second answer to the same request
+    workers[0].reply({ type: 'failed', req, message: 'late' });
+    await t.settled();
+    expect(t.results).toEqual([{ ok: true, v: PLAN }]);
+    expect(client.available()).toBe(true);
+    expect(workers[0].terminated).toBe(0);
+  });
+
+  it('a request answered by the fallback ignores the worker\'s later reply for it', async () => {
+    const { client, workers } = make();
+    const t = track(client.tour(TOUR, async () => LOCAL_PLAN));
+    const req = workers[0].last('tour').req;
+    workers[0].onerror?.({});
+    await t.settled();
+    workers[0].reply({ type: 'tour', req, plan: PLAN });
+    await t.settled();
+    expect(t.results).toEqual([{ ok: true, v: LOCAL_PLAN }]);
+  });
+
+  it('a request the caller no longer wants (isStale) is dropped at the next reply and the worker is told to cancel it', async () => {
+    const { client, workers } = make();
+    let stale = false;
+    const t = track(client.tour(TOUR, async () => LOCAL_PLAN, () => stale));
+    const req = workers[0].last('tour').req;
+    stale = true;
+    workers[0].reply({ type: 'need', req, cell: [1], portal: [] });
+    await t.settled();
+    expect(t.results).toEqual([{ ok: true, v: { refused: AUTO_COPY.patrolTourIncomplete } }]);
+    expect(workers[0].posted.at(-1)).toEqual({ type: 'cancel', req });
+    expect(workers[0].posted.some((p) => p.type === 'bytes')).toBe(false); // main did not read the dats for a request nobody wants
+    expect(client.available()).toBe(true);
+  });
+
+  it('dispose terminates the worker and settles what is pending; a later reply is ignored; the next request starts a new worker', async () => {
+    const { client, workers } = make();
+    const t = track(client.tour(TOUR, async () => LOCAL_PLAN));
+    const req = workers[0].last('tour').req;
+    client.dispose();
+    await t.settled();
+    expect(t.results).toHaveLength(1);
+    expect(workers[0].terminated).toBe(1);
+    workers[0].reply({ type: 'tour', req, plan: PLAN });
+    await t.settled();
+    expect(t.results).toHaveLength(1);
+    expect(client.available()).toBe(true);
+    void client.tour(TOUR, async () => LOCAL_PLAN);
+    expect(workers).toHaveLength(2);
+  });
+
+  it('drop is forwarded while a worker exists', () => {
+    const { client, workers } = make();
+    client.drop(TOUR.landblock); // no worker yet: nothing to tell
+    void client.tour(TOUR, async () => LOCAL_PLAN);
+    client.drop(TOUR.landblock);
+    expect(workers[0].posted.at(-1)).toEqual({ type: 'drop', landblock: TOUR.landblock });
+  });
+});
+
+describe('no buffer the page\'s dat source returned is ever transferred', () => {
+  it('the bytes answer is posted with no transfer list, and the source\'s shared buffer is still attached afterwards', () => {
+    const shared = new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8]).buffer;
+    const dats: PlannerDats = { cell: () => shared, portal: () => shared }; // a resident source: the same ArrayBuffer every call
+    const { client, workers } = make({ dats });
+    void client.tour(TOUR, async () => LOCAL_PLAN);
+    const w = workers[0];
+    w.reply({ type: 'need', req: w.last('tour').req, cell: [10, 11], portal: [20] });
+    const bytes = w.last('bytes') as Extract<PlannerRequest, { type: 'bytes' }>;
+    expect(bytes.cell.map(([id]) => id)).toEqual([10, 11]);
+    expect(w.transfers.at(-1)).toBeUndefined(); // no transfer list
+    expect(shared.byteLength).toBe(8); // not detached
+    expect(bytes.cell[0][1]).not.toBe(shared); // what the worker got is a copy
+    expect([...new Uint8Array(bytes.cell[0][1]!)]).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
+    // Control: a transfer WOULD have detached it (so the byteLength check above can fail).
+    const probe = new ArrayBuffer(8);
+    structuredClone(probe, { transfer: [probe] });
+    expect(probe.byteLength).toBe(0);
+  });
+
+  it('a null (a file the page does not have) is passed as null', () => {
+    const { client, workers } = make({ dats: noDats });
+    void client.tour(TOUR, async () => LOCAL_PLAN);
+    workers[0].reply({ type: 'need', req: workers[0].last('tour').req, cell: [1], portal: [2] });
+    const bytes = workers[0].last('bytes') as Extract<PlannerRequest, { type: 'bytes' }>;
+    expect(bytes.cell).toEqual([[1, null]]);
+    expect(bytes.portal).toEqual([[2, null]]);
+  });
+});
+
+const HAVE_DATS = existsSync(DAT_PATHS.cell) && existsSync(DAT_PATHS.portal);
+describe.skipIf(!HAVE_DATS)('the client against a real core over a real MessageChannel and the real dats', () => {
+  it('a whole tour and its legs: the source\'s cached buffers stay attached, and the answers are the main thread\'s', async () => {
+    const cellDb = openDat(DAT_PATHS.cell), portalDb = openDat(DAT_PATHS.portal);
+    // A resident-style source: the SAME ArrayBuffer for an id on every call.
+    const cache = new Map<string, ArrayBuffer | null>();
+    const cached = (db: typeof cellDb, tag: string) => (id: number) => {
+      const k = `${tag}${id}`;
+      if (!cache.has(k)) cache.set(k, db.getFileData(id));
+      return cache.get(k)!;
+    };
+    const lb = 0x039d0000;
+    const g = loadCellGraph(cellDb, portalDb, lb);
+    const first = [...g.floors!.keys()].sort((a, b) => a - b).find((c) => !g.airCells?.has(c))!;
+    const start = cellStandPoint(g, first)!;
+    const w = channelWorker();
+    const { client } = make({ makeWorker: () => w, dats: { cell: cached(cellDb, 'c'), portal: cached(portalDb, 'p') } });
+    const plan = await client.tour({ landblock: lb, cell: first, start, portals: [] }, async () => { throw new Error('fell back'); });
+    expect(plan).toEqual(dungeonPatrolPlan(g, first, start, []));
+    expect(cache.size).toBeGreaterThan(50);
+    for (const [k, b] of cache) if (b) expect(b.byteLength, `buffer ${k} detached`).toBeGreaterThan(0);
+    expect(w.posted.filter((p) => p.type === 'bytes').length).toBeGreaterThanOrEqual(3);
+    const answer = await client.legs({ landblock: lb, lbX: 0x03 * 192, lbY: 0x9d * 192, points: [{ x: 600, y: -30, z: 18000 }, { x: 610, y: -30, z: 18010 }] });
+    expect(answer && 'legs' in answer ? answer.legs : null).toHaveLength(2);
+    for (const [k, b] of cache) if (b) expect(b.byteLength, `buffer ${k} detached`).toBeGreaterThan(0);
+    client.dispose();
+    expect(w.terminated).toBe(1);
+  }, 60_000);
+});
+
+describe('the guard and the holder', () => {
+  it('guardAutoPlayWorker makes nothing and answers null unless auto-play is allowed', () => {
+    const make1 = vi.fn(() => ({ worker: true }));
+    setEdition({ edition: 'webac', features: { automation: true } });
+    expect(guardAutoPlayWorker(make1)()).toBeNull();
+    setEdition({ edition: 'webac', features: { automation: false } });
+    expect(guardAutoPlayWorker(make1)()).toBeNull();
+    expect(make1).not.toHaveBeenCalled();
+    setEdition(DW);
+    expect(guardAutoPlayWorker(make1)()).toEqual({ worker: true });
+    expect(make1).toHaveBeenCalledTimes(1);
+  });
+
+  it('the holder: no client (so no worker, ever) when auto-play is not allowed; one client when it is; dispose reaches its worker', () => {
+    const workers: FakeWorker[] = [];
+    const holder = createPlannerHolder({ dats: datsOf({ getFileData: () => null }, { getFileData: () => null }), landHeightTable: () => undefined, makeWorker: () => { const w = new FakeWorker(); workers.push(w); return w; } });
+    setEdition({ edition: 'webac', features: { automation: true } });
+    expect(holder.get()).toBeNull();
+    expect(workers).toHaveLength(0);
+    setEdition(DW);
+    const c = holder.get();
+    expect(c).not.toBeNull();
+    expect(holder.get()).toBe(c);
+    void c!.tour(TOUR, async () => LOCAL_PLAN);
+    expect(workers).toHaveLength(1);
+    holder.dispose();
+    expect(workers[0].terminated).toBe(1);
+  });
+
+  it('planDungeonPatrol: the main-thread plan with no client; the worker\'s with one', async () => {
+    const local = vi.fn(async () => LOCAL_PLAN);
+    expect(await planDungeonPatrol(null, { cell: TOUR.cell, start: TOUR.start, portals: [] }, undefined, local)).toEqual(LOCAL_PLAN);
+    const { client, workers } = make();
+    const p = planDungeonPatrol(client, { cell: 0x01d20105, start: TOUR.start, portals: [] }, undefined, local);
+    const sent = workers[0].last('tour') as Extract<PlannerRequest, { type: 'tour' }>;
+    expect(sent.landblock).toBe(0x01d20000); // the landblock of the cell id
+    expect(sent.cell).toBe(0x01d20105);
+    workers[0].reply({ type: 'tour', req: sent.req, plan: PLAN });
+    expect(await p).toEqual(PLAN);
+    expect(local).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('the controller with a plan that comes from the worker', () => {
+  const SWORD = 0x50000301;
+  const HEAVY = 44;
+  type Zone = 'outside' | 'inside' | 'unknown';
+  function setup() {
+    const host = new FakeHost();
+    const api = new AgentApi(host);
+    (host as unknown as { skillList: () => unknown[] }).skillList = () => [{ id: HEAVY, name: 'Heavy Weapons', training: 'trained', base: 200, buffed: 200 }];
+    host.inv = [{ guid: SWORD, name: 'Yaoji', where: 'equipped', slot: 'MeleeWeapon', itemType: 0x1 }] as never;
+    host.appraisalDatas.set(SWORD, { int: { 48: HEAVY }, float: {}, string: {}, bool: {}, did: {}, spells: [] });
+    host.appraised.push(SWORD);
+    const said: string[] = [];
+    let zone: Zone = 'outside';
+    const input = (): LoadoutInput => ({ items: [{ guid: SWORD, name: 'Yaoji', itemType: 0x1, ints: { 48: HEAVY } }], skills: api.skillList() });
+    const w = make();
+    const calls: Array<{ points: ReadonlyArray<RoutePoint>; next: number }> = [];
+    const c = new AutoPlayController({
+      engageRangeM: () => 8, startRuntime: () => {}, routine: () => api.routine, loadout: async () => input(), threadState: () => zone,
+      engage: () => true, say: (l) => { said.push(l); }, now: () => 0,
+      // main.ts's wiring: the plan through the planner client, the main-thread build as the fallback.
+      patrolPlan: async (isStale) => planDungeonPatrol(w.client, { cell: TOUR.cell, start: TOUR.start, portals: [] }, isStale, async () => LOCAL_PLAN),
+    });
+    c.onRouteProgress = (points, next) => { calls.push({ points, next }); };
+    const answer = () => w.workers[0].reply({ type: 'tour', req: w.workers[0].last('tour').req, plan: PLAN_REAL });
+    return { api, c, said, calls, w, setZone: (z: Zone) => { zone = z; }, answer };
+  }
+  // A real tour plan (the route the controller will start), from a hand-built graph.
+  const PLAN_REAL: TourPlan = (() => {
+    const lb = 0x01d20000;
+    const cell = (n: number) => (lb | (0x100 + n)) >>> 0;
+    const sq = (x0: number, y0: number, s: number) => ({ pts: [{ x: x0, y: y0, z: 0 }, { x: x0 + s, y: y0, z: 0 }, { x: x0 + s, y: y0 + s, z: 0 }, { x: x0, y: y0 + s, z: 0 }], n: { x: 0, y: 0, z: 1 }, d: 0 });
+    const door = (a: number, b: number, x: number) => [{ a, b, at: { x, y: 5, z: 1.5 }, normal: { x: 1, y: 0, z: 0 }, height: 3, bottom: 0 }, { a: b, b: a, at: { x, y: 5, z: 1.5 }, normal: { x: -1, y: 0, z: 0 }, height: 3, bottom: 0 }];
+    const doors = new Map<number, ReturnType<typeof door>>();
+    const floors = new Map<number, ReturnType<typeof sq>[]>();
+    const centers = new Map<number, Vec3>();
+    const N = 6;
+    for (let i = 0; i < N; i++) { doors.set(cell(i), []); floors.set(cell(i), [sq(i * 20, 0, 20)]); centers.set(cell(i), { x: i * 20 + 10, y: 5, z: 1 }); }
+    for (let i = 1; i < N; i++) { const [a, b] = door(cell(i - 1), cell(i), i * 20); doors.get(cell(i - 1))!.push(a); doors.get(cell(i))!.push(b); }
+    const g = { landblock: lb, doors, floors, centers, complete: true } as never;
+    const plan = dungeonPatrolPlan(g, cell(0), { x: 10, y: 5, z: 0 }, []);
+    if (!('route' in plan)) throw new Error('fixture tour refused');
+    return plan;
+  })();
+
+  it('the plan resolves after the Thread zone went inside (a server update the controller was told of): nothing starts', async () => {
+    const { api, c, said, calls, answer } = setup();
+    const on = c.setPatrol(true);
+    expect(c.state).toEqual({ fight: true, patrol: true });
+    c.onThreadState('inside'); // stops the run: the generation moves on
+    expect(c.state).toEqual({ fight: false, patrol: false });
+    answer();
+    await on;
+    expect(c.state).toEqual({ fight: false, patrol: false });
+    expect(api.routine.loadedProfile).toBeNull();
+    expect(calls).toEqual([]);
+    expect(said).toEqual([AUTO_COPY.thread]);
+  });
+
+  it('the zone turns inside without the controller being told: the check after the await still refuses to start', async () => {
+    const { api, c, said, calls, setZone, answer } = setup();
+    const on = c.setPatrol(true);
+    setZone('inside');
+    answer();
+    await on;
+    expect(c.state).toEqual({ fight: false, patrol: false });
+    expect(api.routine.loadedProfile).toBeNull();
+    expect(calls).toEqual([]);
+    expect(said).toEqual([AUTO_COPY.thread]); // the controller's own check after the await said why
+  });
+
+  it('a turn-off while the plan is pending: nothing starts when it arrives', async () => {
+    const { api, c, calls, answer } = setup();
+    const on = c.setPatrol(true);
+    c.stop('player');
+    answer();
+    await on;
+    expect(c.state).toEqual({ fight: false, patrol: false });
+    expect(api.routine.loadedProfile).toBeNull();
+    expect(calls).toEqual([]);
+  });
+
+  it('the session ending (logout) disposes the worker and nothing starts', async () => {
+    const { api, c, calls, w } = setup();
+    const on = c.setPatrol(true);
+    c.sessionEnded();
+    w.client.dispose();
+    await on;
+    expect(api.routine.loadedProfile).toBeNull();
+    expect(calls).toEqual([]);
+    expect(w.workers[0].terminated).toBe(1);
+  });
+
+  it('control: the same plan with the zone outside and no stop starts Patrol (the checks above are what stops it)', async () => {
+    const { api, c, calls, answer } = setup();
+    const on = c.setPatrol(true);
+    answer();
+    await on;
+    expect(c.state).toEqual({ fight: true, patrol: true });
+    expect(api.routine.loadedProfile).not.toBeNull();
+    expect(calls.length).toBeGreaterThan(0);
+    await c.setFight(false);
+  });
+
+  it('a worker that fails while the plan is pending: the main-thread plan starts the run', async () => {
+    const { c, w, calls } = setup();
+    const on = c.setPatrol(true);
+    w.workers[0].onerror?.({});
+    await on;
+    // The fallback here is a refusal (LOCAL_PLAN): said, nothing started - the point is that the request settled.
+    expect(c.state).toEqual({ fight: false, patrol: false });
+    expect(calls).toEqual([]);
+  });
+});
+
+describe('the route ribbon with the worker', () => {
+  const ctx = { inDungeon: true, lbX: 0, lbY: 0, offX: 0, offY: 0, feetY: 0, groundY: () => 0 };
+  const route: RoutePoint[] = [{ x: 10, y: 0, z: 10 }, { x: 40, y: 0, z: 10 }, { x: 40, y: 0, z: 40 }];
+  const sink = () => ({ ribbonBuffers: new RibbonBuffers(), showRibbon: vi.fn() });
+  const input = (over: Record<string, unknown> = {}) => ({
+    route, next: 1, inDungeon: true, dungeonCellId: 0x01d20105, ctx, feetX: 12, feetY: 0, feetZ: 10, graph: () => { throw new Error('the graph must not be built here'); }, now: 0, ...over,
+  });
+  const polylines = () => route.map((a, i) => { const b = route[(i + 1) % route.length]; return new Float64Array([a.x, 1, a.z, (a.x + b.x) / 2, 1, (a.z + b.z) / 2 + 1, b.x, 1, b.z]); });
+
+  it('straight placeholder legs at once, the worker\'s polylines when they land; the graph is not built on the main thread', async () => {
+    const planner = new RoutePathPlanner();
+    let resolve!: (a: { legs: Float64Array[] }) => void;
+    const legs = vi.fn(() => new Promise<{ legs: Float64Array[] }>((r) => { resolve = r; }));
+    const remote = { available: () => true, legs };
+    const s = sink();
+    const v1 = updatePatrolRibbon(planner, s, input({ remote }));
+    expect(legs).toHaveBeenCalledTimes(1);
+    expect(legs.mock.calls[0]).toEqual([{ landblock: 0x01d20000, lbX: 0, lbY: 0, points: route }]);
+    expect(planner.legs.every((l) => l && l.length > 0)).toBe(true); // placeholders: straight lines
+    expect(planner.legs[0]).toEqual(straightLeg(route[0], route[1]));
+    expect(v1).toBeGreaterThan(0); // something is drawn at once
+    updatePatrolRibbon(planner, s, input({ remote, now: 250 }));
+    expect(legs).toHaveBeenCalledTimes(1); // asked once for the route
+    const answer = polylines();
+    resolve({ legs: answer });
+    await Promise.resolve(); await Promise.resolve();
+    expect(planner.legs).toEqual(answer);
+    updatePatrolRibbon(planner, s, input({ remote, now: 500 }));
+    expect(legs).toHaveBeenCalledTimes(1);
+    expect(planner.legs).toEqual(answer); // kept
+  });
+
+  it('a new route asks again; an answer for the old route is ignored', async () => {
+    const planner = new RoutePathPlanner();
+    const resolvers: Array<(a: { legs: Float64Array[] }) => void> = [];
+    const remote = { available: () => true, legs: vi.fn(() => new Promise<{ legs: Float64Array[] }>((r) => { resolvers.push(r); })) };
+    updatePatrolRibbon(planner, sink(), input({ remote }));
+    const route2: RoutePoint[] = [{ x: 10, y: 0, z: 10 }, { x: 60, y: 0, z: 10 }];
+    updatePatrolRibbon(planner, sink(), input({ remote, route: route2, now: 250 }));
+    expect(remote.legs).toHaveBeenCalledTimes(2);
+    resolvers[0]({ legs: polylines() }); // the old route's answer
+    await Promise.resolve(); await Promise.resolve();
+    expect(planner.legs).toHaveLength(2);
+    expect(planner.legs[0]).toEqual(straightLeg(route2[0], route2[1])); // still the new route's placeholders
+  });
+
+  it('notReady: asks again only after GRAPH_RETRY_MS', async () => {
+    const planner = new RoutePathPlanner();
+    const legs = vi.fn(async () => ({ notReady: true as const }));
+    const remote = { available: () => true, legs };
+    updatePatrolRibbon(planner, sink(), input({ remote, now: 0 }));
+    await Promise.resolve(); await Promise.resolve();
+    updatePatrolRibbon(planner, sink(), input({ remote, now: GRAPH_RETRY_MS - 1 }));
+    expect(legs).toHaveBeenCalledTimes(1);
+    updatePatrolRibbon(planner, sink(), input({ remote, now: GRAPH_RETRY_MS + 1 }));
+    expect(legs).toHaveBeenCalledTimes(2);
+  });
+
+  it('a worker that is gone (null answer, then available() false): the route is planned locally, as before', async () => {
+    const planner = new RoutePathPlanner();
+    let up = true;
+    const remote = { available: () => up, legs: vi.fn(async () => { up = false; return null; }) };
+    const graph = vi.fn(() => null);
+    updatePatrolRibbon(planner, sink(), input({ remote, graph }));
+    await Promise.resolve(); await Promise.resolve();
+    expect(graph).not.toHaveBeenCalled();
+    updatePatrolRibbon(planner, sink(), input({ remote, graph, now: 250 }));
+    expect(graph).toHaveBeenCalledTimes(1); // the local path asked main's graph (none yet: it retries later, as it always did)
+    expect(remote.legs).toHaveBeenCalledTimes(1);
+  });
+
+  it('outdoors, and with no remote, nothing changes: straight legs / the local planner', () => {
+    const p1 = new RoutePathPlanner();
+    const remote = { available: () => true, legs: vi.fn(async () => null) };
+    updatePatrolRibbon(p1, sink(), input({ remote, inDungeon: false, ctx: { ...ctx, inDungeon: false } }));
+    expect(remote.legs).not.toHaveBeenCalled();
+    expect(p1.legs[0]).toEqual(straightLeg(route[0], route[1]));
+    const p2 = new RoutePathPlanner();
+    const graph = vi.fn(() => null);
+    updatePatrolRibbon(p2, sink(), input({ graph }));
+    expect(graph).toHaveBeenCalledTimes(1);
+  });
+});
+

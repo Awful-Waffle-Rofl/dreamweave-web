@@ -68,6 +68,9 @@ export function cellGraphLegDeps(g: CellGraph): LegDeps {
 
 export interface DungeonLegCtx { lbX: number; lbY: number; deps: LegDeps }
 
+/** What the planner worker answers for a route's legs: one flat polyline per leg, `notReady` (its graph is incomplete: ask again later), or null (it is gone: plan here). */
+export type RemoteLegsAnswer = { legs: Float64Array[] } | { notReady: true } | null;
+
 /** A straight leg `a` to `b` sampled every LEG_SAMPLE_M (flat x, y, z; a NaN y is the ground's). */
 export function straightLeg(a: RoutePoint, b: RoutePoint): Float64Array {
   const len = Math.hypot(b.x - a.x, b.z - a.z);
@@ -121,10 +124,21 @@ export class RoutePathPlanner {
   private awaitingGraph = false;
   private retryAt = 0;
 
-  /** Whether `sync` would keep the cached legs. */
-  private same(points: ReadonlyArray<RoutePoint>, dungeonKey: number): boolean {
+  /** Whether the cached legs are for this route and dungeon (planned, or being planned by the worker). */
+  private sameRoute(points: ReadonlyArray<RoutePoint>, dungeonKey: number): boolean {
     return points === this.points && dungeonKey === this.dungeonKey;
   }
+
+  /** Whether `sync` would keep the cached legs: the same route, and not one still waiting on the planner worker (that is planned here instead). */
+  private same(points: ReadonlyArray<RoutePoint>, dungeonKey: number): boolean {
+    return this.sameRoute(points, dungeonKey) && !this.remote;
+  }
+
+  /** A dungeon route whose legs the planner worker is planning (planner/plannerClient.ts); null once they landed or when planned here. */
+  private remote: { inFlight: boolean; retryAt: number } | null = null;
+  /** Bumped at every new route, so an answer for an earlier one is ignored. */
+  private remoteToken = 0;
+  private remoteNow = 0;
 
   /**
    * Sets the route. The legs are kept while the same array is passed with the same `dungeonKey` (-1 outdoors, else the
@@ -135,6 +149,8 @@ export class RoutePathPlanner {
     if (this.same(points, dungeonKey) && now < this.retryAt) return;
     this.points = points;
     this.dungeonKey = dungeonKey;
+    this.remote = null;
+    this.remoteToken++;
     const n = points.length;
     this.legs = new Array<Float64Array | null>(n >= 2 ? n : 0).fill(null);
     this.dungeon = null;
@@ -148,6 +164,55 @@ export class RoutePathPlanner {
     // No graph yet (or one still streaming): draw no legs and look again after GRAPH_RETRY_MS, rather than cache straight lines
     // through walls or load the landblock four times a second.
     if (!this.dungeon) { this.awaitingGraph = true; this.retryAt = now + GRAPH_RETRY_MS; }
+  }
+
+  /**
+   * `sync` for a dungeon route whose legs the planner worker plans (updatePatrolRibbon, while the worker is available): straight
+   * placeholder legs now, all of `ask`'s polylines when they land (one `ask` per route; the same route and dungeon keep what
+   * is cached). `notReady` (the worker's graph is incomplete: a file is still streaming) asks again after GRAPH_RETRY_MS, like
+   * the local graph retry. A null answer (the worker failed) forgets the route, so the next `sync` plans it here, as before.
+   */
+  syncRemote(points: ReadonlyArray<RoutePoint>, dungeonKey: number, ask: () => Promise<RemoteLegsAnswer>, now: number = performance.now()): void {
+    this.remoteNow = now;
+    if (this.sameRoute(points, dungeonKey)) {
+      const r = this.remote;
+      if (r && !r.inFlight && now >= r.retryAt) this.askRemote(r, ask);
+      return;
+    }
+    this.points = points;
+    this.dungeonKey = dungeonKey;
+    this.remote = null;
+    this.remoteToken++;
+    this.dungeon = null;
+    this.awaitingGraph = false;
+    const n = points.length;
+    this.legs = new Array<Float64Array | null>(n >= 2 ? n : 0).fill(null);
+    if (n < 2) return;
+    for (let i = 0; i < n; i++) this.legs[i] = straightLeg(points[i], points[(i + 1) % n]);
+    const r = { inFlight: false, retryAt: 0 };
+    this.remote = r;
+    this.askRemote(r, ask);
+  }
+
+  private askRemote(r: { inFlight: boolean; retryAt: number }, ask: () => Promise<RemoteLegsAnswer>): void {
+    const token = this.remoteToken;
+    const n = this.legs.length;
+    r.inFlight = true;
+    let answer: Promise<RemoteLegsAnswer>;
+    try { answer = ask(); } catch { answer = Promise.resolve(null); }
+    answer.then((a) => {
+      if (token !== this.remoteToken || this.remote !== r) return; // another route since, or planned here since
+      r.inFlight = false;
+      if (a && 'legs' in a && a.legs.length === n) { this.legs = a.legs.slice(); this.remote = null; return; }
+      if (a && 'notReady' in a) { r.retryAt = this.remoteNow + GRAPH_RETRY_MS; return; }
+      // The worker is gone (or answered what was not asked): forget the route; the next `sync` plans it here.
+      this.remote = null;
+      this.points = [];
+    }, () => {
+      if (token !== this.remoteToken || this.remote !== r) return;
+      this.remote = null;
+      this.points = [];
+    });
   }
 
   /** Plans unplanned dungeon legs, the one the character is on (ending at `next`) first, for about `budgetMs`. Returns whether any is left. */

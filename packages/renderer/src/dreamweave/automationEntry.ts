@@ -55,6 +55,15 @@ export function guardStartAutoPlay(start: (exposeApi: false) => void): () => voi
 }
 
 /**
+ * The auto-play planning worker (dreamweave/autoplay/planner): made only while `autoPlayAllowed()` (the predicate
+ * `guardStartAutoPlay` follows), otherwise null, so no worker exists unless auto-play may run. The worker only computes data
+ * (it has no socket and no AgentApi); the Thread-zone check stays in the controller on the main thread, after the plan arrives.
+ */
+export function guardAutoPlayWorker<T>(make: () => T): () => T | null {
+  return () => (autoPlayAllowed() ? make() : null);
+}
+
+/**
  * main.ts's `[AC:Chat]` console line for each chat line while an agent runs (tools/ac-agent/daemon.ts and
  * tools/ac1999-playthrough.ts read it). Upstream: whenever an agent runs, whether or not the page API is exposed (the
  * relay's and automation access's agents start without it). DreamWeave: auto-play's routine counts as an agent running,
