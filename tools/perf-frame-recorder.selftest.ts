@@ -5,7 +5,7 @@
  */
 import { runInNewContext } from 'node:vm';
 import { FRAME_PHASES } from '../packages/renderer/src/telemetry/MainThreadCost.ts';
-import { COST_KEYS, CONTEXT_KEYS, costOf, installFrameRecorderTask, readFrameRecorderTask, resetFrameRecorderTask, uninstallFrameRecorderTask, type FrameRecording } from './lib/perf-frame-recorder.ts';
+import { COST_KEYS, CONTEXT_KEYS, costOf, gpuSummary, meanCost, installFrameRecorderTask, readFrameRecorderTask, resetFrameRecorderTask, uninstallFrameRecorderTask, type FrameRecording } from './lib/perf-frame-recorder.ts';
 
 let fail = 0;
 const eq = (name: string, got: unknown, want: unknown): void => {
@@ -13,21 +13,42 @@ const eq = (name: string, got: unknown, want: unknown): void => {
   if (g !== w) { fail++; console.error(`FAIL ${name}\n  got  ${g}\n  want ${w}`); } else console.log(`ok   ${name}`);
 };
 
-function fakePage(opts: { enabled?: boolean; noRenderer?: boolean } = {}) {
+/** A fake WebGL2 context with EXT_disjoint_timer_query_webgl2: each query's result is `gpuNs[queryIndex]` (a number of ns) once `ready`; `disjoint` flips GPU_DISJOINT_EXT. */
+function fakeGl(o: { gpuNs: number[]; ready?: (id: number) => boolean; disjoint?: () => boolean; beginThrows?: boolean; endThrows?: boolean }) {
+  let made = 0;
+  const deleted: number[] = [];
+  const gl = {
+    QUERY_RESULT_AVAILABLE: 1, QUERY_RESULT: 2, deleted,
+    createQuery: () => ({ id: made++ }),
+    beginQuery: () => { if (o.beginThrows) throw new Error('beginQuery failed'); },
+    endQuery: () => { if (o.endThrows) throw new Error('endQuery failed'); },
+    deleteQuery: (q: { id: number }) => { deleted.push(q.id); },
+    getParameter: (p: number) => (p === 77 ? (o.disjoint?.() ?? false) : null),
+    getQueryParameter: (q: { id: number }, what: number) => (what === 1 ? (o.ready?.(q.id) ?? true) : o.gpuNs[q.id]),
+    getExtension: (n: string) => (n === 'EXT_disjoint_timer_query_webgl2' ? { TIME_ELAPSED_EXT: 3, GPU_DISJOINT_EXT: 77 } : null),
+  };
+  return gl;
+}
+
+function fakePage(opts: { enabled?: boolean; noRenderer?: boolean; gl?: ReturnType<typeof fakeGl> | null; renders?: number } = {}) {
   let clock = 0;
   const scene = { updateMatrixWorld() { clock += 2; } };           // own method on the instance
-  class Renderer { info = { render: { calls: 123, triangles: 4567 } }; render(s: typeof scene) { clock += 1; s.updateMatrixWorld(); clock += 3; } }
+  class Renderer {
+    info = { render: { calls: 123, triangles: 4567 } };
+    render(s: typeof scene) { clock += 1; s.updateMatrixWorld(); clock += 3; }
+    getContext() { return opts.gl ?? { getExtension: () => null }; }
+  }
   const renderer = new Renderer();                                    // render lives on the prototype: install must not leave an own property
   class Timer { enabled = true; frames = 0; frameMs = new Float64Array(FRAME_PHASES.length); begin() { this.frames++; this.frameMs.fill(0); } }
   const fp = new Timer(); fp.enabled = opts.enabled ?? true;
   const rafs: Array<(t: number) => void> = [];
   const win: Record<string, unknown> = {
-    __ac: { framePhases: fp, sceneManager: { scene, renderer: opts.noRenderer ? null : renderer }, degradeLod: { controller: { degMul: 0.75 } },
+    __ac: { framePhases: fp, sceneManager: { scene, renderer: opts.noRenderer ? null : renderer, render() { for (let i = 0; i < (opts.renders ?? 1); i++) renderer.render(scene); } }, degradeLod: { controller: { degMul: 0.75 } },
       serverObjectManager: { getAllObjects: () => new Map([[1, 1], [2, 2], [3, 3]]) }, contentSize: { objects: 9 } },
   };
   const ctx = { window: win, performance: { now: () => clock }, requestAnimationFrame: (f: (t: number) => void) => { rafs.push(f); return rafs.length; }, Object, Math, Float64Array };
   const run = (js: string): unknown => runInNewContext(js, ctx);
-  const frame = (): void => { fp.begin(); fp.frameMs[FRAME_PHASES.indexOf('anim')] = 5; renderer.render(scene); fp.frameMs[FRAME_PHASES.indexOf('render')] = 6; clock += 10; const f = rafs.shift(); if (f) f(clock); };
+  const frame = (): void => { fp.begin(); fp.frameMs[FRAME_PHASES.indexOf('anim')] = 5; (win.__ac as { sceneManager: { render(): void } }).sceneManager.render(); fp.frameMs[FRAME_PHASES.indexOf('render')] = 6; clock += 10; const f = rafs.shift(); if (f) f(clock); };
   return { scene, renderer, fp, win, run, frame, tick: (): void => { clock += 1; } };
 }
 
@@ -47,11 +68,12 @@ eq('render.submit = render minus matrix', rec.frames[1].cost['render.submit'], 4
 eq('phase ms are copied (anim)', rec.frames[1].cost.anim, 5);
 eq('cost keys are a subset of the declared ms keys', rec.frames.every((f) => Object.keys(f.cost).every((k) => COST_KEYS.includes(k))), true);
 eq('every declared phase is a cost key', FRAME_PHASES.every((ph) => ph in rec.frames[1].cost), true);
-eq('context holds the counts', rec.frames[1].context, { drawCalls: 123, triangles: 4567, degMul: 0.75 });
+eq('context holds the counts', rec.frames[1].context, { drawCalls: 123, drawCallsTotal: 123, triangles: 4567, degMul: 0.75 });
+eq('no GPU timer extension: gpuMs is ABSENT from every frame (never 0), gpuTimer false', [rec.frames.some((f) => 'gpuMs' in f.cost), rec.context.gpuTimer, meanCost(rec.frames, 'gpuMs'), gpuSummary(rec.frames)], [false, false, null, { ms: null, measured: 0, frames: 4 }]);
 eq('no context key leaks into cost', rec.frames.every((f) => CONTEXT_KEYS.every((k) => !(k in f.cost))), true);
 eq('no cost key leaks into context', rec.frames.every((f) => Object.keys(f.context).every((k) => (CONTEXT_KEYS as readonly string[]).includes(k))), true);
-eq('session context (server objects, contentSize)', rec.context, { serverObjects: 3, contentSize: { objects: 9 } });
-eq('costOf accepts a recorded frame', Object.keys(costOf(rec.frames[0])).length, COST_KEYS.length);
+eq('session context (gpuTimer, server objects, contentSize)', rec.context, { gpuTimer: false, serverObjects: 3, contentSize: { objects: 9 } });
+eq('costOf accepts a recorded frame (every cost key but the unmeasured gpuMs)', Object.keys(costOf(rec.frames[0])).length, COST_KEYS.length - 1);
 let threw = '';
 try { costOf({ cost: { drawCalls: 123 }, context: {} }); } catch (e) { threw = (e as Error).message; }
 eq('costOf refuses a count placed under cost', /not a ms key/.test(threw), true);
@@ -79,6 +101,113 @@ eq('uninstall twice is a no-op', p.run(uninstallFrameRecorderTask()), false);
   let threw = false;
   try { u.run('"use strict";' + installFrameRecorderTask()); } catch { threw = true; }
   eq('wrapping fails part-way: scene wrapper unwound, no handle', [threw, u.scene.updateMatrixWorld === origU, u.run('window.__perfRec === undefined')], [true, true, true]);
+}
+// drawCallsTotal with three's real counter semantics: render() resets info.render at its START only while info.autoReset is on; the gfx pipeline's post passes and the indoor
+// view's passes run with it off, so the counter is cumulative across their calls and the frame total must sum INCREMENTS, not reads.
+{
+  type Draws = { draws: number; updateMatrixWorld(): void; after?: () => void };
+  const dr = (n: number): Draws => ({ draws: n, updateMatrixWorld() { /* no matrices in the fake */ } });
+  type Three = { info: { autoReset: boolean; render: { calls: number; triangles: number }; reset(): void }; render(s: Draws): void };
+  const mk = (script: (r: Three) => void) => {
+    class ThreeLike {
+      info = { autoReset: true, render: { calls: 0, triangles: 0 }, reset() { this.render.calls = 0; this.render.triangles = 0; } };
+      render(s: Draws) { s.updateMatrixWorld(); if (this.info.autoReset) this.info.reset(); this.info.render.calls += s.draws; if (s.after) s.after(); }
+      getContext() { return { getExtension: () => null }; }
+    }
+    const renderer = new ThreeLike();
+    let clock = 0;
+    const scene = { updateMatrixWorld() { clock += 1; } };
+    class Timer { enabled = true; frameMs = new Float64Array(FRAME_PHASES.length); begin() { this.frameMs.fill(0); } }
+    const fp = new Timer();
+    const win: Record<string, unknown> = { __ac: { framePhases: fp, sceneManager: { scene, renderer, render() { script(renderer); } }, degradeLod: { controller: { degMul: 1 } } } };
+    const ctx = { window: win, performance: { now: () => clock }, requestAnimationFrame: () => 1, Object, Math, Float64Array };
+    const run = (js: string): unknown => runInNewContext(js, ctx);
+    run(installFrameRecorderTask()); run('window.__ac.framePhases.begin()');
+    for (let i = 0; i < 3; i++) { (win.__ac as { sceneManager: { render(): void } }).sceneManager.render(); run('window.__ac.framePhases.begin()'); }
+    return (run(readFrameRecorderTask()) as FrameRecording).frames;
+  };
+  // The Enhanced pipeline's frame (GfxPipeline.renderFrame): the world draws 500 with autoReset on, then autoReset goes off for the depth resolve, two passes and the composite;
+  // at the end the world's snapshot is written back and autoReset restored. True draws: 500 + 1 + 3 + 3 + 1 = 508. The reads are 500, 501, 504, 507, 508.
+  const pipeline = (r: Three): void => {
+    r.render(dr(500)); r.info.autoReset = false; r.render(dr(1)); r.render(dr(3)); r.render(dr(3)); r.render(dr(1));
+    r.info.render.calls = 500; r.info.autoReset = true;
+  };
+  const f1 = mk(pipeline);
+  eq('pipeline frame (autoReset off for the passes): drawCallsTotal is the TRUE 508, not the sum of the cumulative reads (2520)', f1.slice(1).map((f) => f.context.drawCallsTotal), [508, 508]);
+  // The indoor view's frame (IndoorView): reset once, autoReset off, three render calls of 100 / 50 / 25: reads 100, 150, 175; true 175.
+  const f2 = mk((r) => { r.info.reset(); r.info.autoReset = false; r.render(dr(100)); r.render(dr(50)); r.render(dr(25)); r.info.autoReset = true; });
+  eq('indoor multi-group frame: drawCallsTotal 175 (not 425), drawCalls (the last read) is the same 175', [f2[1].context.drawCallsTotal, f2[1].context.drawCalls], [175, 175]);
+  // autoReset on for every call (Classic): each call's read is its own count, so the sum is the sum of the reads.
+  const f3 = mk((r) => { r.render(dr(40)); r.render(dr(7)); });
+  eq('autoReset on for every call: the sum of the reads, 47, drawCalls the last call 7', [f3[1].context.drawCallsTotal, f3[1].context.drawCalls], [47, 7]);
+  // R4-3 (b): a probe-style rewind (water/skyCapture.ts, haze/probe.ts): the capture renders with autoReset off, then writes info.render back AFTER its render calls returned. The next call's
+  // start value must be re-read (calls0), not remembered from the previous call: 10 (autoReset on), 4 more (off, reads 10 -> 14), rewind the counter to 1, 3 more (reads 1 -> 4) = 17.
+  const f4 = mk((r) => { r.render(dr(10)); r.info.autoReset = false; r.render(dr(4)); r.info.render.calls = 1; r.render(dr(3)); r.info.autoReset = true; });
+  eq('counter rewound between calls: drawCallsTotal 10 + 4 + 3 = 17 (a calls0 remembered from the first read would give 19; the last read is 4)', [f4[1].context.drawCallsTotal, f4[1].context.drawCalls], [17, 4]);
+  // R4-3 (a): a render call nested inside another with autoReset ON (no call site does this today; the shadow carrier calls shadowMap.render, not renderer.render). The inner call resets the
+  // counter, so the outer call's own draws are gone from it, and only the OUTERMOST call's end read is used: 6, not the 16 GL draws. A KNOWN under-count, pinned so a call site that starts
+  // doing this fails here instead of quietly shrinking the number; the inner call's own 6 must not be added a second time either (7 + 6 = 13 would be a double count).
+  const f5 = mk((r) => { r.render({ draws: 10, updateMatrixWorld() { /* none */ }, after: () => r.render(dr(6)) }); });
+  eq('nested render with autoReset on: only the outermost call counts, and it reads what the inner reset left (6): a known under-count', [f5[1].context.drawCallsTotal, f5[1].context.drawCalls], [6, 6]);
+  // a nested render with autoReset OFF (the passes inside a pipeline frame): the outer delta covers the inner draws, so nothing is lost: 500, then outer 2 + nested 3 = 505.
+  const f6 = mk((r) => { r.render(dr(500)); r.info.autoReset = false; r.render({ draws: 2, updateMatrixWorld() { /* none */ }, after: () => r.render(dr(3)) }); r.info.render.calls = 500; r.info.autoReset = true; });
+  eq('nested render with autoReset off: the outer delta includes the inner draws, 500 + 2 + 3 = 505', f6[1].context.drawCallsTotal, 505);
+  // a renderer with no autoReset flag at all counts as autoReset on: the fakePage block above (info is only {render}) pins that, 123 + 123 = 246.
+}
+// gpuMs: measured frames carry it, an unlanded or disjoint result does not (never 0); drawCallsTotal sums every render call of the frame.
+{
+  let landed = true;
+  const g = fakeGl({ gpuNs: [2_000_000, 4_000_000, 6_000_000, 8_000_000, 10_000_000, 12_000_000], ready: () => landed });
+  const d = fakePage({ gl: g, renders: 2 });
+  d.run(installFrameRecorderTask());
+  d.run(`window.__ac.framePhases.begin()`);
+  for (let i = 0; i < 4; i++) d.frame();
+  const r = d.run(readFrameRecorderTask()) as FrameRecording;
+  // frame 0 ran no render (the recording starts at the first begin), so it carries no query and no gpuMs: absent, not 0 (JSON null = undefined here)
+eq('GPU timer present and landed: frames carry gpuMs in ms (ns / 1e6), never 0; the frame with no render has none', r.frames.map((f) => f.cost.gpuMs ?? null), [null, 2, 4, 6]);
+  eq('gpuTimer is true', r.context.gpuTimer, true);
+  eq('drawCallsTotal sums both renders of the frame; drawCalls is the last one', [r.frames[1].context.drawCalls, r.frames[1].context.drawCallsTotal], [123, 246]);
+  eq('meanCost(gpuMs) is over the measured frames only', meanCost(r.frames, 'gpuMs'), 4);
+  eq('gpuSummary: median, measured, frames', gpuSummary(r.frames), { ms: 4, measured: 3, frames: 4 });
+  eq('costOf accepts a frame with gpuMs', costOf(r.frames[1]).gpuMs, 2);
+  // results that have not landed: the frames carry no gpuMs
+  landed = false;
+  const late = fakePage({ gl: fakeGl({ gpuNs: [1e6, 1e6, 1e6, 1e6], ready: () => false }) });
+  late.run(installFrameRecorderTask()); late.run(`window.__ac.framePhases.begin()`);
+  for (let i = 0; i < 3; i++) late.frame();
+  const lr = late.run(readFrameRecorderTask()) as FrameRecording;
+  eq('results that never landed: gpuMs absent on every frame, never 0; the timer exists', [lr.frames.some((f) => 'gpuMs' in f.cost), lr.context.gpuTimer, gpuSummary(lr.frames).ms], [false, true, null]);
+  // a disjoint GPU: unavailable, not zero
+  const dis = fakePage({ gl: fakeGl({ gpuNs: [1e6, 1e6, 1e6, 1e6], disjoint: () => true }) });
+  dis.run(installFrameRecorderTask()); dis.run(`window.__ac.framePhases.begin()`);
+  for (let i = 0; i < 3; i++) dis.frame();
+  const dr = dis.run(readFrameRecorderTask()) as FrameRecording;
+  eq('a disjoint GPU: gpuMs absent, never 0', dr.frames.some((f) => 'gpuMs' in f.cost), false);
+  // F7: the disjoint flag reads true ONCE (reading clears it) while a query is still in flight: that query lands later with an overlapped result and must not be reported
+  let disjOnce = false; const unready = new Set<number>();
+  const mid = fakePage({ gl: fakeGl({ gpuNs: [2e6, 4e6, 6e6, 8e6, 10e6], ready: (id) => !unready.has(id), disjoint: () => { const v = disjOnce; disjOnce = false; return v; } }) });
+  mid.run(installFrameRecorderTask()); mid.run(`window.__ac.framePhases.begin()`);
+  mid.frame(); mid.frame();            // queries 0 and 1 issued
+  unready.add(1); disjOnce = true;     // the GPU goes disjoint while query 1 is still in flight
+  mid.frame(); mid.frame();            // query 2 and 3 issued after the event
+  unready.clear();                     // query 1 now lands with a result the event overlapped
+  const mr = mid.run(readFrameRecorderTask()) as FrameRecording;
+  eq('F7: a query in flight when the disjoint flag was read is never reported; queries issued after it are', mr.frames.map((f) => f.cost.gpuMs ?? null), [null, 2, null, 6, 8].slice(0, mr.frames.length));
+  // F10: a query whose begin or end throws is deleted, never leaked, and its frame has no gpuMs
+  for (const which of ['beginThrows', 'endThrows'] as const) {
+    const gl = fakeGl({ gpuNs: [1e6, 1e6, 1e6, 1e6], [which]: true });
+    const lk = fakePage({ gl }); lk.run(installFrameRecorderTask()); lk.run(`window.__ac.framePhases.begin()`);
+    for (let i = 0; i < 3; i++) lk.frame();
+    const kr = lk.run(readFrameRecorderTask()) as FrameRecording;
+    eq(`F10: ${which}: every created query was deleted (3 renders), no frame has gpuMs`, [gl.deleted.length, kr.frames.some((f) => 'gpuMs' in f.cost)], [3, false]);
+  }
+  // uninstall restores sceneManager.render
+  const u = fakePage({ gl: fakeGl({ gpuNs: [1e6] }) });
+  const sm = (u.win.__ac as { sceneManager: { render(): void } }).sceneManager; const origRender = sm.render;
+  u.run(installFrameRecorderTask());
+  eq('install wrapped sceneManager.render', sm.render !== origRender, true);
+  u.run(uninstallFrameRecorderTask());
+  eq('uninstall restored sceneManager.render', sm.render === origRender, true);
 }
 if (fail) { console.error(`${fail} check(s) failed`); process.exit(1); }
 console.log('all checks passed');

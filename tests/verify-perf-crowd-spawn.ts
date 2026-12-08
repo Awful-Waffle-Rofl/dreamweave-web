@@ -652,10 +652,10 @@ const GUARD = /(?<!function )(?:assertLocalCrowdTarget|guardCrowdSession|refuseN
 
 describe('wiring (source scans: the live tools cannot drift from the rules)', () => {
   /** Files that import crowd-spawn but never log in: crowd-spawn itself, and perf-scenario's lib, which only asks crowdPlanProblems for the schema check. */
-  const NEVER_LOGS_IN = ['lib/crowd-spawn.ts', 'lib/perf-scenario.ts'];
+  const NEVER_LOGS_IN = ['lib/crowd-spawn.ts', 'lib/perf-scenario.ts', 'gen-crowd-scenarios.ts']; // the generator imports worldToCell only and writes files
   it('exactly the known tools import crowd-spawn, so a NEW one has to be looked at here', () => {
     const importers = toolFiles().filter((f) => IMPORTS_CROWD.test(f.text)).map((f) => f.rel).sort();
-    expect(importers).toEqual(['lib/perf-ab-session.ts', 'lib/perf-scenario.ts', 'perf-ablate.ts', 'perf-scenario.ts', 'perf-world-reset.ts']);
+    expect(importers).toEqual(['gen-crowd-scenarios.ts', 'lib/perf-ab-session.ts', 'lib/perf-scenario.ts', 'perf-ablate.ts', 'perf-crowd-restore.ts', 'perf-drawcall-probe.ts', 'perf-scenario.ts', 'perf-world-reset.ts']);
   });
   it('every tool that imports crowd-spawn and logs in calls the local-target guard, and every enterWorld( is preceded by a guard CALL in the same function', () => {
     for (const f of toolFiles().filter((x) => IMPORTS_CROWD.test(x.text) && !NEVER_LOGS_IN.includes(x.rel))) {
@@ -688,7 +688,7 @@ describe('wiring (source scans: the live tools cannot drift from the rules)', ()
       expect(check, `${fn}: the page check must come before its first page call`).toBeLessThan(firstSend);
     }
     const goto = toolFiles().find((f) => f.rel === 'lib/perf-scenario.ts')!.text;
-    const at = goto.indexOf('export async function gotoScenarioTask(');
+    const at = goto.indexOf('async function gotoScenarioInner('); // gotoScenarioTask is the thin wrapper that removes the chat tap; the body, guard included, is the inner function
     const body = goto.slice(at, goto.indexOf('\n}\n', at));
     expect(body.indexOf('await assertLocalCrowdPage(page)')).toBeGreaterThan(-1);
     expect(body.indexOf('await assertLocalCrowdPage(page)')).toBeLessThan(body.indexOf('sendChat'));
@@ -906,5 +906,304 @@ describe('perf-ab session helpers', () => {
     const e = (() => { try { guardCrowdSession([plain, crowd()], remote); } catch (x) { return x; } return null; })();
     expect(e).toBeInstanceOf(RunStop);
     expect((e as InstanceType<typeof RunStop>).message).toMatch(/refused: crowd spawning is local only/);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------------------------------
+// stands, crowdId, the nested plan and the stationarity gate (the crowd perf matrix)
+
+import {
+  STATIONARY_TOL_M, crowdScope, crowdSnapshotOf, judgeStationarity, ledgerNameOf, snapshotCrowdTask, type CrowdSnapshot,
+} from '../tools/lib/crowd-spawn.ts';
+import { CROWD_ML_ID, CROWD_WCID, buildCrowdScenarios, excStands, indoorCellAt, mlStands } from '../tools/gen-crowd-scenarios.ts';
+
+/** The corridor scenario, N stands: a hand-built scenario on the excavation drop (realm 1), independent of the generator. */
+function excSmall(): PerfScenario {
+  const s = clone(crowd());
+  s.name = 'exc-small'; s.realm = 1;
+  s.teleport = telelocFor(0x02E70285, 10, -550, 18.01, 32); s.heading = 32;
+  s.population = {
+    mode: 'live', crowdId: 'exc-small-crowd',
+    spawn: [{ wcid: 1008454, stands: [
+      { teleloc: telelocFor(0x02E7028D, 18, -541, 18.01, 180), heading: 180 },
+      { teleloc: telelocFor(0x02E7028D, 20, -541, 18.01, 180), heading: 180 },
+      { teleloc: telelocFor(0x02E7028C, 22, -527, 18.01, 0), heading: 0 },
+    ] }],
+    expect: { radiusM: 40, byWcid: { '1008454': 3 }, tolerancePct: 10 },
+  };
+  return s;
+}
+const ownRealmFree = (s: PerfScenario): PerfScenario => s;
+
+describe('stands (explicit stand points) and crowdId: schema', () => {
+  const base = (): Record<string, any> => clone(excSmall()) as unknown as Record<string, any>;
+  const bad = (mut: (s: Record<string, any>) => void): string[] => { const s = base(); mut(s); return validateScenario(s); };
+  it('a stands scenario with a crowdId is valid and serializes with the stands after the wcid and the crowdId right after mode', () => {
+    expect(validateScenario(base())).toEqual([]);
+    const j = JSON.parse(serializeScenario(excSmall()));
+    expect(Object.keys(j.population)).toEqual(['mode', 'crowdId', 'spawn', 'expect']);
+    expect(Object.keys(j.population.spawn[0])).toEqual(['wcid', 'stands']);
+    expect(j.population.spawn[0].stands[0]).toEqual({ teleloc: '@teleloc 0x02E7028D [18 -541 18.01] 0 0 0 -1', heading: 180 });
+  });
+  it('a crowdId without a spawn is valid (the N=0 variant of a location), and a malformed one is refused', () => {
+    expect(bad((s) => { delete s.population.spawn; })).toEqual([]);
+    expect(bad((s) => { s.population.crowdId = 'Not Valid'; })[0]).toMatch(/^population\.crowdId: must be lowercase letters/);
+    expect(bad((s) => { s.population.crowdId = 7; })[0]).toMatch(/^population\.crowdId: must be lowercase letters/);
+  });
+  it('refuses a stands entry that also has a ring or offsets or a count, an empty list, and a stand with a bad teleloc or heading', () => {
+    expect(bad((s) => { s.population.spawn[0].ring = { radiusM: 12 }; })[0]).toMatch(/needs exactly one of "ring" \(with "count"\), "offsets" or "stands"/);
+    expect(bad((s) => { s.population.spawn[0].offsets = [{ eastM: 5, northM: 5 }]; })[0]).toMatch(/needs exactly one of/);
+    expect(bad((s) => { s.population.spawn[0].count = 3; })[0]).toMatch(/spawn\[0\]\.count: is only for a ring/);
+    expect(bad((s) => { s.population.spawn[0].stands = []; })[0]).toMatch(/spawn\[0\]\.stands: must be a non-empty list/);
+    expect(bad((s) => { s.population.spawn[0].stands[0].teleloc = 'nowhere'; })[0]).toMatch(/stands\[0\]\.teleloc: must be "@teleloc/);
+    expect(bad((s) => { s.population.spawn[0].stands[0].heading = 360; })[0]).toMatch(/stands\[0\]\.heading: must be compass degrees in \[0, 360\)/);
+    expect(bad((s) => { s.population.spawn[0].stands[0].extra = 1; })[0]).toMatch(/stands\[0\]\.extra: unknown field/);
+  });
+  it('a stand\'s quaternion must be unit length and face its heading (within 0.5 degrees)', () => {
+    expect(bad((s) => { s.population.spawn[0].stands[0].teleloc = '@teleloc 0x02E7028D [18 -541 18.01] 0.5 0 0 -0.5'; })[0]).toMatch(/stands\[0\]\.teleloc: quaternion must have unit length/);
+    expect(bad((s) => { s.population.spawn[0].stands[0].heading = 90; })[0]).toMatch(/stands\[0\]\.teleloc: quaternion faces compass 180\.00, but heading is 90/);
+    expect(bad((s) => { s.population.spawn[0].stands[0].heading = 180.4; })).toEqual([]);
+  });
+  it('the stands count toward the 120-object limit', () => {
+    expect(bad((s) => { s.population.spawn[0].stands = Array.from({ length: 121 }, () => ({ teleloc: telelocFor(0x02E7028D, 20, -541, 18.01, 180), heading: 180 })); }).some((l) => /spawns 121 objects; at most 120/.test(l))).toBe(true);
+  });
+});
+
+describe('stands: planning and spawning', () => {
+  it('the spot of a stand is the stand point plus 5 m along its own heading (ACE puts the object in front of the character)', () => {
+    const s = excSmall();
+    const spots = planSpawns(s);
+    const lbx = 0x02, lby = 0xE7;
+    // stand 0: (18, -541) facing south -> spot (18, -546); stand 2: (22, -527) facing north -> spot (22, -522)
+    expect([spots[0].wx - (lbx * 192 + 18), spots[0].wz - (lby * 192 - 546)].map((v) => Math.abs(v) < 1e-6)).toEqual([true, true]);
+    expect([spots[2].wx - (lbx * 192 + 22), spots[2].wz - (lby * 192 - 522)].map((v) => Math.abs(v) < 1e-6)).toEqual([true, true]);
+    expect(spots[0].stand).toEqual({ teleloc: '@teleloc 0x02E7028D [18 -541 18.01] 0 0 0 -1', heading: 180 });
+    const o = scenarioOrigin(s);
+    expect(spots[0].eastM).toBeCloseTo(spots[0].wx - o.wx, 9);
+    expect(spots[0].northM).toBeCloseTo(spots[0].wz - o.wz, 9);
+  });
+  it('a sound plan has no problems; a stand outside the scenario landblock, or one whose spot is too far or too close, is named', () => {
+    expect(crowdPlanProblems(excSmall())).toEqual([]);
+    const other = excSmall(); other.population.spawn![0].stands![0] = { teleloc: telelocFor(0x02E80101, 18, -541, 18.01, 180), heading: 180 };
+    expect(crowdPlanProblems(other).join('\n')).toMatch(/stand 0 \(wcid 1008454\): .* is not in the scenario's landblock 0x02E7/);
+    const far = excSmall(); far.population.spawn![0].stands![1] = { teleloc: telelocFor(0x02E7028D, 190, -541, 18.01, 180), heading: 180 };
+    expect(crowdPlanProblems(far).join('\n')).toMatch(/stand 1 .* from the scenario position \(at most 120 m\)/);
+    const near = excSmall(); near.population.spawn![0].stands![1] = { teleloc: telelocFor(0x02E70285, 10, -545, 18.01, 180), heading: 180 };
+    expect(crowdPlanProblems(near).join('\n')).toMatch(/stand 1 .* within 3 m of the player/);
+  });
+  it('spawnCrowdTask stands at the stand\'s own teleloc, VERBATIM, with no terrain read (an interior has none), and each object lands on its spot', async () => {
+    const s = excSmall();
+    const srv = new FakeServer({ noTerrain: true }, s.teleport); // a ring plan would throw "no terrain height"; stands never ask
+    const r = await spawnCrowdTask(srv.page, s, opts(srv));
+    expect(r).toMatchObject({ planned: 3, spawned: 3 });
+    const tele = srv.commands.filter((c) => c.startsWith('@teleloc'));
+    expect(tele).toEqual([...s.population.spawn![0].stands!.map((st) => st.teleloc), s.teleport]);
+    for (const p of planSpawns(s)) expect(dyn(srv).some((o) => Math.hypot(o.x - p.wx, o.z - p.wz) < 0.05), `spot ${p.index}`).toBe(true);
+    expect(srv.trace.some((t) => t.includes('terrainCollision'))).toBe(false);
+  });
+  it('a ring plan on a world with no terrain still fails the old way (the stands path did not loosen it)', async () => {
+    const s = small();
+    const srv = new FakeServer({ noTerrain: true }, s.teleport);
+    await expect(spawnCrowdTask(srv.page, s, opts(srv))).rejects.toThrow(/no terrain height at the stand point/);
+  });
+});
+
+describe('crowdId: one ledger for every variant at a location', () => {
+  const variant = (n: number): PerfScenario => {
+    const s = excSmall(); s.name = `exc-small-n${n}`;
+    s.population.spawn![0].stands = s.population.spawn![0].stands!.slice(0, n);
+    s.population.expect = { radiusM: 40, byWcid: { '1008454': n }, tolerancePct: 10 };
+    return s;
+  };
+  it('the ledger is named by the crowdId (not the scenario), and defaults to the scenario name without one', () => {
+    expect(ledgerNameOf(excSmall())).toBe('exc-small-crowd');
+    expect(ledgerNameOf(small())).toBe('crowd-npcs');
+  });
+  it('growing the crowd from 2 to 3 (two variants, one ledger) spawns only the missing one and leaves the first two objects as they were', async () => {
+    const a = variant(2), b = variant(3);
+    const srv = new FakeServer({}, a.teleport);
+    await spawnCrowdTask(srv.page, a, opts(srv));
+    const first = dyn(srv).map((o) => o.guid).sort();
+    expect(first).toHaveLength(2);
+    expect(readLedger('exc-small-crowd', ledgerDir).map((e) => e.guid).sort()).toEqual(first);
+    expect(existsSync(ledgerPath('exc-small-n2', ledgerDir))).toBe(false);
+    const mark = srv.commands.length;
+    const r = await spawnCrowdTask(srv.page, b, opts(srv));
+    expect(r).toMatchObject({ planned: 3, already: 2, spawned: 1 });
+    expect(srv.commands.slice(mark).filter((c) => c.startsWith('@createliveops'))).toHaveLength(1);
+    expect(dyn(srv)).toHaveLength(3);
+    expect(first.every((g) => dyn(srv).some((o) => o.guid === g))).toBe(true);
+    expect(readLedger('exc-small-crowd', ledgerDir)).toHaveLength(3);
+  });
+  it('a natural creature of the crowd\'s own wcid in the area is not the crowd: it fills no spot, is not counted extra, and survives the cleanup', async () => {
+    const s = variant(3);
+    const o = scenarioOrigin(s);
+    // a natural Gigas standing right on the second spot: without a crowdId it would be taken for the crowd member there
+    const spots = planSpawns(s);
+    const natural: FakeObj = { guid: 0x80004444, wcid: 1008454, x: spots[1].wx + 0.5, z: spots[1].wz };
+    const srv = new FakeServer({ statics: [] }, s.teleport);
+    srv.objects.push(natural);
+    const r = await spawnCrowdTask(srv.page, s, opts(srv));
+    expect(r).toMatchObject({ planned: 3, already: 0, spawned: 3 });
+    expect(dyn(srv)).toHaveLength(4);
+    expect(readLedger('exc-small-crowd', ledgerDir).map((e) => e.guid)).not.toContain(natural.guid);
+    expect(crowdScope(s, srv.objects, readLedger('exc-small-crowd', ledgerDir)).map((x) => x.guid)).not.toContain(natural.guid);
+    // the old behaviour, for contrast: with no crowdId the natural creature counts as present and one spawn fewer is made
+    const plain = variant(3); delete plain.population.crowdId; plain.name = 'exc-small-plain';
+    const srv2 = new FakeServer({}, plain.teleport); srv2.objects.push({ ...natural });
+    const r2 = await spawnCrowdTask(srv2.page, plain, opts(srv2)).catch((e: Error) => e);
+    expect(r2 instanceof Error ? 'threw' : (r2 as { spawned: number }).spawned).not.toBe(3);
+    // cleanup removes the ledger's guids and only those
+    const c = await cleanupCrowdTask(srv.page, s, opts(srv));
+    expect(c).toMatchObject({ removed: 3, remaining: 0 });
+    expect(dyn(srv).map((x) => x.guid)).toEqual([natural.guid]);
+    void o;
+  });
+  it('the cleanup of ANY variant removes the whole shared crowd', async () => {
+    const small2 = variant(2), big = variant(3);
+    const srv = new FakeServer({}, big.teleport);
+    await spawnCrowdTask(srv.page, big, opts(srv));
+    const c = await cleanupCrowdTask(srv.page, small2, opts(srv));
+    expect(c.removed).toBe(3);
+    expect(dyn(srv)).toHaveLength(0);
+    expect(readLedger('exc-small-crowd', ledgerDir)).toEqual([]);
+  });
+  it('a scenario with a crowdId and no spawn (N=0) spawns nothing and sends no command', async () => {
+    const s = variant(2); delete s.population.spawn; s.population.expect = { radiusM: 40, byWcid: { '1008454': 0 }, tolerancePct: 10 };
+    const srv = new FakeServer({}, s.teleport);
+    expect(await spawnCrowdTask(srv.page, s, opts(srv))).toEqual({ planned: 0, already: 0, spawned: 0, ms: 0 });
+    expect(srv.commands).toEqual([]);
+  });
+});
+
+describe('the stationarity gate (judgeStationarity, snapshotCrowdTask)', () => {
+  const m = (guid: number, x: number, z: number, wcid = 7) => ({ guid, wcid, x, z });
+  const snap = (members: ReturnType<typeof m>[]): CrowdSnapshot => ({ members, posHash: members.map((x) => `${x.guid}:${Math.round(x.x)}`).join(',') });
+  it('the same members within the tolerance are stationary; the verdict carries counts, the hashes and the largest move', () => {
+    const a = snap([m(1, 100, 100), m(2, 110, 100)]);
+    const b = snap([m(1, 100.2, 100), m(2, 110, 100.3)]);
+    const v = judgeStationarity(a, b);
+    expect(v).toMatchObject({ stationary: true, startCount: 2, endCount: 2, moved: [], missing: [], added: [], reasons: [] });
+    expect(v.maxMoveM).toBeCloseTo(0.3, 9);
+    expect(STATIONARY_TOL_M).toBe(0.5);
+  });
+  it('a member that moved more than the tolerance makes the run not stationary and is named with its distance', () => {
+    const v = judgeStationarity(snap([m(1, 100, 100), m(2, 110, 100)]), snap([m(1, 100, 100), m(2, 110.6, 100)]));
+    expect(v.stationary).toBe(false);
+    expect(v.moved).toEqual([{ guid: 2, wcid: 7, distM: expect.closeTo(0.6, 9) }]);
+    expect(v.reasons[0]).toMatch(/1 member\(s\) moved more than 0\.5 m \(largest 0\.60 m, guid 0x2\)/);
+  });
+  it('the tolerance is exact: 0.5 m is still, 0.51 m is moved', () => {
+    expect(judgeStationarity(snap([m(1, 0, 0)]), snap([m(1, 0.5, 0)])).stationary).toBe(true);
+    expect(judgeStationarity(snap([m(1, 0, 0)]), snap([m(1, 0.51, 0)])).stationary).toBe(false);
+  });
+  it('a member gone, one that appeared, and an empty start each make the run not stationary', () => {
+    const a = snap([m(1, 0, 0), m(2, 5, 0)]);
+    expect(judgeStationarity(a, snap([m(1, 0, 0)]))).toMatchObject({ stationary: false, missing: [2] });
+    expect(judgeStationarity(a, snap([m(1, 0, 0), m(2, 5, 0), m(3, 9, 9)]))).toMatchObject({ stationary: false, added: [3] });
+    const e = judgeStationarity(snap([]), snap([]));
+    expect(e.stationary).toBe(false);
+    expect(e.reasons[0]).toMatch(/empty at the start/);
+  });
+  it('a half-metre rounding flip of the position hash is NOT movement (the verdict is the displacement, the hash is only reported)', () => {
+    const a = snap([m(1, 100.49, 0)]), b = snap([m(1, 100.51, 0)]);
+    expect(a.posHash).not.toBe(b.posHash);
+    const v = judgeStationarity(a, b);
+    expect([v.stationary, v.hashesEqual]).toEqual([true, false]);
+  });
+  it('snapshotCrowdTask reads only the ledger\'s members (a same-wcid creature that is not in the ledger is not in it), and null for a scenario with no spawn', async () => {
+    const s = excSmall();
+    const srv = new FakeServer({}, s.teleport);
+    await spawnCrowdTask(srv.page, s, opts(srv));
+    const spots = planSpawns(s);
+    srv.objects.push({ guid: 0x80004445, wcid: 1008454, x: spots[0].wx + 1, z: spots[0].wz });
+    const snapNow = (await snapshotCrowdTask(srv.page, s, { ledgerDir }))!;
+    expect(snapNow.members).toHaveLength(3);
+    expect(snapNow.members.map((x) => x.guid)).not.toContain(0x80004445);
+    const none = excSmall(); delete none.population.spawn;
+    expect(await snapshotCrowdTask(srv.page, none, { ledgerDir })).toBeNull();
+    // the live crowd, judged against itself later: unchanged is stationary, a creature that walked 2 m is not
+    const later = (await snapshotCrowdTask(srv.page, s, { ledgerDir }))!;
+    expect(judgeStationarity(snapNow, later).stationary).toBe(true);
+    dyn(srv).find((o) => o.guid === snapNow.members[0].guid)!.x += 2;
+    const walked = (await snapshotCrowdTask(srv.page, s, { ledgerDir }))!;
+    expect(judgeStationarity(snapNow, walked)).toMatchObject({ stationary: false, moved: [expect.objectContaining({ guid: snapNow.members[0].guid })] });
+    void crowdSnapshotOf; void ownRealmFree;
+  });
+});
+
+describe('the generated crowd scenarios (tools/gen-crowd-scenarios.ts): the nested plan and what the spawn step receives', () => {
+  const all = (): Map<string, PerfScenario> => new Map(buildCrowdScenarios().map((s) => [s.name, s]));
+  const spotKey = (p: ReturnType<typeof planSpawns>[number]): string => `${p.wcid}|${p.stand?.teleloc}|${p.stand?.heading}|${p.wx.toFixed(6)}|${p.wz.toFixed(6)}`;
+  it('the N=40 plan\'s first 20 spots ARE the N=20 plan (same wcid, same stand, same spot, same order), at both locations', () => {
+    const m = all();
+    for (const [n20, n40] of [['crowd-ml-n20-day', 'crowd-ml-n40-day'], ['crowd-ml-n20-night', 'crowd-ml-n40-night'], ['crowd-exc-n20', 'crowd-exc-n40']]) {
+      const p20 = planSpawns(m.get(n20)!), p40 = planSpawns(m.get(n40)!);
+      expect(p20, n20).toHaveLength(20);
+      expect(p40, n40).toHaveLength(40);
+      expect(p40.slice(0, 20).map(spotKey), n40).toEqual(p20.map(spotKey));
+    }
+  });
+  it('the nested plan holds across the day and night variants too (one crowd serves both), and no spot repeats', () => {
+    const m = all();
+    expect(planSpawns(m.get('crowd-ml-n40-night')!).map(spotKey)).toEqual(planSpawns(m.get('crowd-ml-n40-day')!).map(spotKey));
+    for (const n of ['crowd-ml-n40-day', 'crowd-exc-n40']) {
+      const keys = planSpawns(m.get(n)!).map(spotKey);
+      expect(new Set(keys).size).toBe(40);
+    }
+  });
+  it('growing a live crowd 20 -> 40 creates exactly the 20 new stands and keeps the first 20 guids (ML ring, fake ACE)', async () => {
+    const m = all();
+    const a = m.get('crowd-ml-n20-day')!, b = m.get('crowd-ml-n40-day')!;
+    const srv = new FakeServer({}, a.teleport);
+    await spawnCrowdTask(srv.page, a, opts(srv));
+    const first = dyn(srv).map((o) => o.guid).sort();
+    expect(first).toHaveLength(20);
+    const mark = srv.commands.length;
+    const r = await spawnCrowdTask(srv.page, b, opts(srv));
+    expect(r).toMatchObject({ planned: 40, already: 20, spawned: 20 });
+    const sentStands = srv.commands.slice(mark).filter((c) => c.startsWith('@teleloc')).slice(0, -1);
+    expect(sentStands).toEqual(b.population.spawn![0].stands!.slice(20).map((st) => st.teleloc));
+    expect(first.every((g) => dyn(srv).some((o) => o.guid === g))).toBe(true);
+    expect(readLedger(CROWD_ML_ID, ledgerDir)).toHaveLength(40);
+    for (const p of planSpawns(b)) expect(dyn(srv).some((o) => Math.hypot(o.x - p.wx, o.z - p.wz) < 0.05), `spot ${p.index}`).toBe(true);
+  });
+  it('the ML ring: every spot is 15 m from the centre, facing in; the first spots are the ones the spawncheck recorded (54.5,115.5), (56.85,115.32)', () => {
+    const s = all().get('crowd-ml-n40-day')!;
+    const o = scenarioOrigin(s);
+    const spots = planSpawns(s);
+    for (const p of spots) expect(Math.hypot(p.eastM, p.northM), `${p.index}`).toBeCloseTo(15, 1);
+    const local = (p: (typeof spots)[number]) => [Math.round((p.wx - 0x1F * 192) * 100) / 100, Math.round((p.wz - 0xB5 * 192) * 100) / 100];
+    expect(local(spots[0])).toEqual([54.5, 115.5]);           // ring point 0 (north)
+    const p1 = local(spots.find((p) => p.stand!.heading === 189)!);
+    expect(p1[0]).toBeCloseTo(56.85, 1); expect(p1[1]).toBeCloseTo(115.32, 1); // ring point 1 (9 degrees): the odd points come after the 20 even ones
+    expect(spots.findIndex((p) => p.stand!.heading === 189)).toBe(20);
+    expect(o.wx).toBeCloseTo(0x1F * 192 + 54.5, 6);
+  });
+  it('the excavation spots are the recorded corridor spots: every one within 0.26 m of a recorded row/column point, all 40 distinct, 33 exact', () => {
+    const s = all().get('crowd-exc-n40')!;
+    const rows = [...Array.from({ length: 13 }, (_, k) => -546 + 2 * k)];
+    const rec = [...rows.flatMap((y) => [18, 20, 22].map((x) => [x, y])), [20, -520]];
+    const spots = planSpawns(s).map((p) => [Math.round((p.wx - 2 * 192) * 100) / 100, Math.round((p.wz - 0xE7 * 192) * 100) / 100]);
+    const used = new Set<string>();
+    let exact = 0;
+    for (const [x, y] of spots) {
+      const best = rec.map(([rx, ry]) => ({ k: `${rx},${ry}`, d: Math.hypot(x - rx, y - ry) })).sort((a, b) => a.d - b.d)[0];
+      expect(best.d, `${x},${y}`).toBeLessThanOrEqual(0.26);
+      if (best.d < 1e-9) exact++;
+      used.add(best.k);
+    }
+    expect(used.size).toBe(40);
+    expect(exact).toBe(33);
+  });
+  it('every excavation stand carries a cell the recorded rows say is right: a stand between two rows of one cell is in that cell', () => {
+    for (const st of excStands()) {
+      const t = parseTeleport(st.teleloc);
+      expect(t.cell >>> 16).toBe(0x02E7);
+      expect(indoorCellAt(t.y).cell).toBe(t.cell);
+    }
+    expect(excStands().filter((s) => !s.certain)).toHaveLength(7); // rows -540, -530 (3 each) and the centre spot: the assumed-grid stands, named so they can be checked live
+    expect(mlStands()).toHaveLength(40);
+    expect(CROWD_WCID).toBe(1008454);
   });
 });

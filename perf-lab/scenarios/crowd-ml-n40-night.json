@@ -1,0 +1,216 @@
+{
+  "schema": 1,
+  "name": "crowd-ml-n40-night",
+  "teleport": "@teleloc 0x1FB50015 [54.5 100.5 90.01] 1 0 0 0",
+  "realm": 1,
+  "prep": [
+    "@attackable off"
+  ],
+  "heading": 0,
+  "pitch": 0,
+  "cameraDistance": 2.87,
+  "preset": "high",
+  "tier": {
+    "landscapeDrawDistance": 15,
+    "degradeDistance": 100,
+    "adaptiveDegrade": true,
+    "adaptiveDegradeBias": 1
+  },
+  "pins": {
+    "degmul": 1,
+    "renderAdapt": 0,
+    "timeOfDay": 0.9533,
+    "dayGroup": 15,
+    "skyEmitters": "hidden"
+  },
+  "population": {
+    "mode": "live",
+    "crowdId": "crowd-ml",
+    "spawn": [
+      {
+        "wcid": 1008454,
+        "stands": [
+          {
+            "teleloc": "@teleloc 0x1FB50016 [54.5 120.5 90.01] 0 0 0 -1",
+            "heading": 180
+          },
+          {
+            "teleloc": "@teleloc 0x1FB50015 [60.68 119.52 90.01] -0.1564 0 0 -0.9877",
+            "heading": 198
+          },
+          {
+            "teleloc": "@teleloc 0x1FB50015 [66.26 116.68 90.01] -0.309 0 0 -0.9511",
+            "heading": 216
+          },
+          {
+            "teleloc": "@teleloc 0x1FB50015 [70.68 112.26 90.01] -0.454 0 0 -0.891",
+            "heading": 234
+          },
+          {
+            "teleloc": "@teleloc 0x1FB5001D [73.52 106.68 90.01] -0.5878 0 0 -0.809",
+            "heading": 252
+          },
+          {
+            "teleloc": "@teleloc 0x1FB5001D [74.5 100.5 90.01] -0.7071 0 0 -0.7071",
+            "heading": 270
+          },
+          {
+            "teleloc": "@teleloc 0x1FB5001C [73.52 94.32 90.01] -0.809 0 0 -0.5878",
+            "heading": 288
+          },
+          {
+            "teleloc": "@teleloc 0x1FB50014 [70.68 88.74 90.01] -0.891 0 0 -0.454",
+            "heading": 306
+          },
+          {
+            "teleloc": "@teleloc 0x1FB50014 [66.26 84.32 90.01] -0.9511 0 0 -0.309",
+            "heading": 324
+          },
+          {
+            "teleloc": "@teleloc 0x1FB50014 [60.68 81.48 90.01] -0.9877 0 0 -0.1564",
+            "heading": 342
+          },
+          {
+            "teleloc": "@teleloc 0x1FB50014 [54.5 80.5 90.01] 1 0 0 0",
+            "heading": 0
+          },
+          {
+            "teleloc": "@teleloc 0x1FB50014 [48.32 81.48 90.01] 0.9877 0 0 -0.1564",
+            "heading": 18
+          },
+          {
+            "teleloc": "@teleloc 0x1FB5000C [42.74 84.32 90.01] 0.9511 0 0 -0.309",
+            "heading": 36
+          },
+          {
+            "teleloc": "@teleloc 0x1FB5000C [38.32 88.74 90.01] 0.891 0 0 -0.454",
+            "heading": 54
+          },
+          {
+            "teleloc": "@teleloc 0x1FB5000C [35.48 94.32 90.01] 0.809 0 0 -0.5878",
+            "heading": 72
+          },
+          {
+            "teleloc": "@teleloc 0x1FB5000D [34.5 100.5 90.01] 0.7071 0 0 -0.7071",
+            "heading": 90
+          },
+          {
+            "teleloc": "@teleloc 0x1FB5000D [35.48 106.68 90.01] 0.5878 0 0 -0.809",
+            "heading": 108
+          },
+          {
+            "teleloc": "@teleloc 0x1FB5000D [38.32 112.26 90.01] 0.454 0 0 -0.891",
+            "heading": 126
+          },
+          {
+            "teleloc": "@teleloc 0x1FB5000D [42.74 116.68 90.01] 0.309 0 0 -0.9511",
+            "heading": 144
+          },
+          {
+            "teleloc": "@teleloc 0x1FB50015 [48.32 119.52 90.01] 0.1564 0 0 -0.9877",
+            "heading": 162
+          },
+          {
+            "teleloc": "@teleloc 0x1FB50016 [57.63 120.25 90.01] -0.0785 0 0 -0.9969",
+            "heading": 189
+          },
+          {
+            "teleloc": "@teleloc 0x1FB50015 [63.58 118.32 90.01] -0.2334 0 0 -0.9724",
+            "heading": 207
+          },
+          {
+            "teleloc": "@teleloc 0x1FB50015 [68.64 114.64 90.01] -0.3827 0 0 -0.9239",
+            "heading": 225
+          },
+          {
+            "teleloc": "@teleloc 0x1FB5001D [72.32 109.58 90.01] -0.5225 0 0 -0.8526",
+            "heading": 243
+          },
+          {
+            "teleloc": "@teleloc 0x1FB5001D [74.25 103.63 90.01] -0.6494 0 0 -0.7604",
+            "heading": 261
+          },
+          {
+            "teleloc": "@teleloc 0x1FB5001D [74.25 97.37 90.01] -0.7604 0 0 -0.6494",
+            "heading": 279
+          },
+          {
+            "teleloc": "@teleloc 0x1FB5001C [72.32 91.42 90.01] -0.8526 0 0 -0.5225",
+            "heading": 297
+          },
+          {
+            "teleloc": "@teleloc 0x1FB50014 [68.64 86.36 90.01] -0.9239 0 0 -0.3827",
+            "heading": 315
+          },
+          {
+            "teleloc": "@teleloc 0x1FB50014 [63.58 82.68 90.01] -0.9724 0 0 -0.2334",
+            "heading": 333
+          },
+          {
+            "teleloc": "@teleloc 0x1FB50014 [57.63 80.75 90.01] -0.9969 0 0 -0.0785",
+            "heading": 351
+          },
+          {
+            "teleloc": "@teleloc 0x1FB50014 [51.37 80.75 90.01] 0.9969 0 0 -0.0785",
+            "heading": 9
+          },
+          {
+            "teleloc": "@teleloc 0x1FB5000C [45.42 82.68 90.01] 0.9724 0 0 -0.2334",
+            "heading": 27
+          },
+          {
+            "teleloc": "@teleloc 0x1FB5000C [40.36 86.36 90.01] 0.9239 0 0 -0.3827",
+            "heading": 45
+          },
+          {
+            "teleloc": "@teleloc 0x1FB5000C [36.68 91.42 90.01] 0.8526 0 0 -0.5225",
+            "heading": 63
+          },
+          {
+            "teleloc": "@teleloc 0x1FB5000D [34.75 97.37 90.01] 0.7604 0 0 -0.6494",
+            "heading": 81
+          },
+          {
+            "teleloc": "@teleloc 0x1FB5000D [34.75 103.63 90.01] 0.6494 0 0 -0.7604",
+            "heading": 99
+          },
+          {
+            "teleloc": "@teleloc 0x1FB5000D [36.68 109.58 90.01] 0.5225 0 0 -0.8526",
+            "heading": 117
+          },
+          {
+            "teleloc": "@teleloc 0x1FB5000D [40.36 114.64 90.01] 0.3827 0 0 -0.9239",
+            "heading": 135
+          },
+          {
+            "teleloc": "@teleloc 0x1FB5000D [45.42 118.32 90.01] 0.2334 0 0 -0.9724",
+            "heading": 153
+          },
+          {
+            "teleloc": "@teleloc 0x1FB50016 [51.37 120.25 90.01] 0.0785 0 0 -0.9969",
+            "heading": 171
+          }
+        ]
+      }
+    ],
+    "expect": {
+      "radiusM": 60,
+      "byWcid": {
+        "1008454": 40
+      },
+      "tolerancePct": 10
+    }
+  },
+  "measure": {
+    "settleMs": 15000,
+    "secs": 20,
+    "throttle": 1,
+    "motion": "still"
+  },
+  "source": {
+    "capturedFrom": "local",
+    "buildId": "gen-crowd-scenarios",
+    "at": "2026-12-07T00:00:00.000Z"
+  },
+  "notes": "Marae plateau crowd (realm 1, landblock 0x1FB5), night: 40 of 40 Deepvein Gigas on a 15 m ring around the character, facing in. Generated by tools/gen-crowd-scenarios.ts (do not edit by hand): the nine crowd scenarios share one generator so the variants cannot drift. The spawn lists are nested (N=40 starts with the N=20 list), the ledger is shared (crowdId crowd-ml), pins are copied from town-40fps."
+}
