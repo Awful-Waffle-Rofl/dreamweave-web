@@ -25,6 +25,8 @@ import { AppearanceManager } from '../packages/renderer/src/models/AppearanceMan
 import { ServerObjectManager } from '../packages/renderer/src/world/ServerObjectManager.js';
 import { setElidePartsOverride } from '../packages/renderer/src/dreamweave/perf/perfSwitch.js';
 import { lodFastOn, setLodFastOverride } from '../packages/renderer/src/dreamweave/perf/lodFast.js';
+import { LOD_FAST_REACH_RESAMPLE } from '../packages/renderer/src/models/DegradeLod.js';
+import { MotionCommand } from '../packages/renderer/src/animation/MotionCommands.js';
 import { DAT_PATHS, openDat } from './_harness/dat.js';
 
 const CREATURES = [
@@ -166,6 +168,62 @@ describe.skipIf(!existsSync(DAT_PATHS.portal))('lod fast on the real dat', () =>
     expect(seen.size).toBeGreaterThanOrEqual(3);
     expect(skippedB).toBeGreaterThan(evaluatedA / 2);
   });
+
+  // Review 3 A1: poses the idle never shows (run, walk, attack, death) at Degrade Distance 0 and 20, the viewer parked close
+  // (the per-part branch) and creeping, objects held in place: the reach the group was built with is outgrown by the pose
+  // while nothing else moves, which only the reach resample catches.
+  for (const dd of [0, 20]) it(`walk, run, attack and death motions at degrade distance ${dd}: every node identical every frame`, () => {
+    const A = world(portal), B = world(portal);
+    for (const w of [A, B]) w.lod.setPrefs({ degradeDistance: dd });
+    const rootsA: THREE.Object3D[] = [], rootsB: THREE.Object3D[] = [], spots: THREE.Vector3[] = [], guids: number[] = [];
+    for (let i = 0; i < 12; i++) {
+      const c = CREATURES[i % CREATURES.length], guid = 0x80003000 + i;
+      const ang = i * 2.399963, d = 1.5 + i * 0.9;
+      const at = new THREE.Vector3(Math.sin(ang) * d, 0, Math.cos(ang) * d);
+      const a = create(A.som, c, guid), b = create(B.som, c, guid);
+      a.position.copy(at); b.position.copy(at);
+      rootsA.push(a); rootsB.push(b); spots.push(at); guids.push(guid);
+    }
+    const viewer = new THREE.Vector3();
+    const dt = 1 / 30;
+    const reachOf = (root: THREE.Object3D): number => {
+      const o = new THREE.Vector3().setFromMatrixPosition(root.matrixWorld);
+      let r = 0; root.traverse((n) => { if (/^part_/.test(n.name)) r = Math.max(r, new THREE.Vector3().setFromMatrixPosition(n.matrixWorld).distanceTo(o)); });
+      return r;
+    };
+    const idleReach = new Map<number, number>(), maxReach = new Map<number, number>();
+    let changes = 0, skipped = 0;
+    let prev: string[] | null = null;
+    const mm = (w: World, g: number) => w.som.getAnimated(g)?.motionManager;
+    for (let f = 0; f < 720; f++) {
+      const all = (fn: (m: NonNullable<ReturnType<typeof mm>>, i: number) => void): void => {
+        for (const w of [A, B]) guids.forEach((g, i) => { const m = mm(w, g); if (m) fn(m, i); });
+      };
+      if (f === 60) all((m, i) => { m.setForwardMotion(i % 2 ? MotionCommand.RunForward : MotionCommand.WalkForward, 1); });
+      if (f === 200) all((m) => { m.setForwardMotion(MotionCommand.Ready, 1); m.setStance(MotionCommand.HandCombat); });
+      if (f >= 240 && f < 480 && f % 40 === 0) all((m, i) => { m.queueAction([MotionCommand.AttackHigh1, MotionCommand.AttackMed1, MotionCommand.AttackLow1][(i + f / 40) % 3], 1); });
+      if (f === 500) all((m) => { m.playDeath(MotionCommand.Dead & 0xffff, 1); });
+      A.som.updateAnimations(dt);
+      B.som.updateAnimations(dt);
+      for (let i = 0; i < spots.length; i++) { rootsA[i].position.copy(spots[i]); rootsB[i].position.copy(spots[i]); }
+      A.scene.updateMatrixWorld();
+      B.scene.updateMatrixWorld();
+      // Parked about 4..14 m from the pack (inside the per-part radius of the near ones), creeping.
+      viewer.set(Math.sin(f * 0.01) * 3, 1.6, 8 + Math.sin(f * 0.004) * 5);
+      setLodFastOverride(false); A.lod.updateParts(viewer, A.scene);
+      setLodFastOverride(true); B.lod.updateParts(viewer, B.scene);
+      skipped += B.lod.lastUpdate.fastSkipped;
+      const sa = snapshot(rootsA), sb = snapshot(rootsB);
+      for (let i = 0; i < sa.length; i++) if (sa[i] !== sb[i]) expect(sb[i], `frame ${f}`).toBe(sa[i]);
+      if (prev && prev.length === sa.length) for (let i = 0; i < sa.length; i++) if (sa[i] !== prev[i]) changes++;
+      prev = sa;
+      rootsA.forEach((r, i) => { const x = reachOf(r); if (f === 50) idleReach.set(i, x); maxReach.set(i, Math.max(maxReach.get(i) ?? 0, x)); });
+    }
+    // Not vacuous: the motions reached farther than the idle pose did for some creature, levels changed, and the grouped path skipped work.
+    expect([...maxReach].some(([i, r]) => r > (idleReach.get(i) ?? 0) * 1.15)).toBe(true);
+    expect(changes).toBeGreaterThan(0);
+    expect(skipped).toBeGreaterThan(0);
+  });
 });
 
 describe('lod fast (plain graphs)', () => {
@@ -278,5 +336,129 @@ describe('lod fast (plain graphs)', () => {
       if (f === 10) [A, B].forEach((w, k) => holders[k].add(w.root.children[0]));
     });
     expect(changes).toBeGreaterThanOrEqual(1);
+  });
+
+  it('an object translating across band edges with the viewer still, and a viewer teleporting between bands, agree every frame', () => {
+    const A = mkBands([new THREE.Vector3(0.5, 0, 0)]), B = mkBands([new THREE.Vector3(0.5, 0, 0)]);
+    const jumps = [3, 300, 5.5, 2, 40, 4.5];
+    const changes = twinRun(A, B, 300, (f, viewer) => {
+      if (f < 150) { viewer.set(0, 0, 0); for (const w of [A, B]) w.root.position.set(0, 0, 2 + f * 0.05); }
+      else { for (const w of [A, B]) w.root.position.set(0, 0, 0); viewer.set(0, 0, jumps[Math.floor((f - 150) / 25) % jumps.length]); }
+    });
+    expect(changes).toBeGreaterThanOrEqual(6);
+  });
+
+  it('a part equipped into an existing group mid-run is levelled on both paths, and only the touched group is evaluated (review 3 A2)', () => {
+    const offs = [new THREE.Vector3(0.5, 0, 0), new THREE.Vector3(-0.5, 0, 0)];
+    const A = mkBands(offs), B = mkBands(offs);
+    // Two more objects in B's world (and A's), so a full rebuild would show as three groups evaluated.
+    const extra = (w: ReturnType<typeof mkBands>, x: number): THREE.Group => {
+      const root = new THREE.Group(); root.position.set(x, 0, 0); w.scene.add(root);
+      const part = new THREE.Group(); part.add(new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.2, 0.2), new THREE.MeshBasicMaterial())); root.add(part);
+      w.lod.attachPart(part, 0x01000011, () => { const g = new THREE.Group(); g.add(new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.2, 0.2), new THREE.MeshBasicMaterial())); return g; }, root);
+      return root;
+    };
+    for (const w of [A, B]) { extra(w, 30); extra(w, -30); }
+    const equip = (w: ReturnType<typeof mkBands>): void => {
+      const part = new THREE.Group(); part.position.set(0, 0.8, 0.3); part.add(new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.2, 0.2), new THREE.MeshBasicMaterial()));
+      w.root.add(part);
+      w.lod.attachPart(part, 0x01000011, () => { const g = new THREE.Group(); g.add(new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.2, 0.2), new THREE.MeshBasicMaterial())); return g; }, w.root);
+    };
+    let evaluatedOnEquip = -1;
+    twinRun(A, B, 60, (f, viewer) => {
+      viewer.set(0, 0, 5);
+      if (f === 30) { equip(A); equip(B); }
+      if (f === 31) evaluatedOnEquip = B.lod.lastUpdate.groupsEvaluated; // read after frame 30's update
+      if (f === 45) for (const w of [A, B]) w.lod.resetParts(); // levels set outside updateParts: every range is dropped
+    });
+    expect(evaluatedOnEquip).toBe(1);
+    expect(B.lod.partCount).toBe(5);
+  });
+
+  it('parts of different objects under one parent (fallback statics under a landblock group) agree every frame (never one shared range)', () => {
+    const mk = (): ReturnType<typeof mkBands> => {
+      const w = mkBands([]);
+      const xs = [0, 3, 7, 12];
+      for (const x of xs) {
+        const part = new THREE.Group(); part.position.set(x, 0, 0);
+        part.add(new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.2, 0.2), new THREE.MeshBasicMaterial()));
+        w.root.add(part);
+        w.lod.attachPart(part, 0x01000011, () => { const g = new THREE.Group(); g.add(new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.2, 0.2), new THREE.MeshBasicMaterial())); return g; }, part);
+      }
+      return w;
+    };
+    const A = mk(), B = mk();
+    const changes = twinRun(A, B, 200, (f, viewer) => { viewer.set(-3 + f * 0.1, 0, 1); });
+    expect(changes).toBeGreaterThanOrEqual(6);
+    expect(B.lod.lastUpdate.fastSkipped).toBe(0);
+  });
+
+  it('an object that moves away under a shared parent is levelled the same frame (a mixed group never borrows its first object\'s range)', () => {
+    const mk = (): ReturnType<typeof mkBands> => {
+      const w = mkBands([]);
+      for (const x of [0, 0.4]) {
+        const part = new THREE.Group(); part.position.set(x, 0, 0);
+        part.add(new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.2, 0.2), new THREE.MeshBasicMaterial()));
+        w.root.add(part);
+        w.lod.attachPart(part, 0x01000011, () => { const g = new THREE.Group(); g.add(new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.2, 0.2), new THREE.MeshBasicMaterial())); return g; }, part);
+      }
+      return w;
+    };
+    const A = mk(), B = mk();
+    // Viewer 0.5 m from the first object: inside level 0's range even after a shared slack of 0.4 * 2 + 2 m. The second object
+    // jumps to 10 m at frame 20 (between the resamples at 14 and 29): level 2 on the per-part path that frame.
+    const viewer = new THREE.Vector3(0, 0, 0.5);
+    let changedAt = -1;
+    let prev = '';
+    for (let f = 0; f < 40; f++) {
+      if (f === 20) for (const w of [A, B]) w.root.children[1].position.set(10, 0, 0);
+      for (const w of [A, B]) w.scene.updateMatrixWorld();
+      setLodFastOverride(false); A.lod.updateParts(viewer, A.scene);
+      setLodFastOverride(true); B.lod.updateParts(viewer, B.scene);
+      const a = JSON.stringify(snapshot([A.scene]));
+      if (f > 0 && a !== prev && changedAt < 0) changedAt = f;
+      prev = a;
+      expect(JSON.stringify(snapshot([B.scene])), `frame ${f}`).toBe(a);
+    }
+    expect(changedAt, 'the move changes the per-part level (non-vacuous)').toBe(20);
+  });
+
+  it('a limb that jumps far past its slack while the root stays still is levelled again within LOD_FAST_REACH_RESAMPLE frames (the reach resample)', () => {
+    const A = mkBands([new THREE.Vector3(0.3, 0, 0)]), B = mkBands([new THREE.Vector3(0.3, 0, 0)]);
+    const viewer = new THREE.Vector3(0, 0, 1); // origin 1 m, inside level 0's range less the slack (4 - 2.6 m); the jumped limb at 11 m: level 2
+    let caughtAt = -1;
+    for (let f = 0; f < 60; f++) {
+      if (f === 20) for (const w of [A, B]) w.root.children[0].position.set(0, 0, -10);
+      for (const w of [A, B]) w.scene.updateMatrixWorld();
+      setLodFastOverride(false); A.lod.updateParts(viewer, A.scene);
+      setLodFastOverride(true); B.lod.updateParts(viewer, B.scene);
+      const same = JSON.stringify(snapshot([A.scene])) === JSON.stringify(snapshot([B.scene]));
+      if (f < 20) expect(same, `frame ${f}`).toBe(true);
+      if (f >= 20 && same && caughtAt < 0) caughtAt = f;
+      if (caughtAt >= 0) expect(same, `frame ${f} (after the catch at ${caughtAt})`).toBe(true);
+    }
+    expect(caughtAt).toBeGreaterThanOrEqual(20);
+    expect(caughtAt).toBeLessThan(20 + LOD_FAST_REACH_RESAMPLE + 1);
+  });
+
+  it('a limb that swings out by less than the slack between two resamples keeps the per-part level every frame (the slack covers the frames in between)', () => {
+    const A = mkBands([new THREE.Vector3(0.3, 0, 0)]), B = mkBands([new THREE.Vector3(0.3, 0, 0)]);
+    // Origin 3.5 m from the viewer: level 0 (under 4 m) by 0.5 m. With the slack (0.3 * 2 + 2 m) the group is never in range and
+    // is evaluated every frame; with no slack it would be in range, and the swing at frame 20 (between the resamples at frames 14
+    // and 29) would keep level 0 for nine frames while the per-part path gives level 1.
+    const viewer = new THREE.Vector3(0, 0, 3.5);
+    let changedAt = -1;
+    let prev = '';
+    for (let f = 0; f < 40; f++) {
+      if (f === 20) for (const w of [A, B]) w.root.children[0].position.set(0, 0, -0.8);
+      for (const w of [A, B]) w.scene.updateMatrixWorld();
+      setLodFastOverride(false); A.lod.updateParts(viewer, A.scene);
+      setLodFastOverride(true); B.lod.updateParts(viewer, B.scene);
+      const a = JSON.stringify(snapshot([A.scene]));
+      if (f > 0 && a !== prev && changedAt < 0) changedAt = f;
+      prev = a;
+      expect(JSON.stringify(snapshot([B.scene])), `frame ${f}`).toBe(a);
+    }
+    expect(changedAt, 'the swing changes the per-part level (non-vacuous)').toBe(20);
   });
 });

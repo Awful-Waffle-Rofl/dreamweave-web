@@ -504,6 +504,14 @@ type DistanceSource = 'part' | 'object' | 'cell';
  */
 export const LOD_FAST_REACH_FRACTION = 1.0;
 export const LOD_FAST_REACH_M = 2.0;
+/**
+ * The sampled reach is not a bound: a pose the group was never evaluated in (an attack lunge, a death fall, a run) can reach
+ * further while the viewer and the object stand still, so the range is never re-tested. Every LOD_FAST_REACH_RESAMPLE frames
+ * (staggered across groups) a skipped per-part group measures its parts' reach again, and is evaluated (its slack rebuilt) the
+ * frame the reach has grown past the one its range was built with: the slack's margin (the fraction and the metres) is what
+ * covers the frames in between, so the resample fires while the pose is still inside it.
+ */
+export const LOD_FAST_REACH_RESAMPLE = 15;
 
 /** One object's parts for the grouped path (DegradeLod.updateGrouped). */
 interface LodGroup {
@@ -520,8 +528,17 @@ interface LodGroup {
   hi: number;
   scale: number;
   object: THREE.Object3D | null;
-  /** Running maximum of the parts' sort-centre distance from the origin (world units at `scale`), over every evaluation. */
+  /** Running maximum of the parts' sort-centre distance from the origin (world units at `scale`), over every evaluation and resample. */
   reach: number;
+  /** Every entry draws from the same object (`object ?? key`): only such a group can ever be skipped (decided at rebuild). */
+  solo: boolean;
+  /** rebuildGroups' scratch: this rebuild's entries, swapped with `entries` (no allocation per rebuild). */
+  next: PartEntry[];
+}
+
+/** selectDegradeLevel's threshold for one level at `bias` (levelRange's, hoisted: no closure per call). */
+function levelThreshold(l: GfxObjLOD, bias: number): number {
+  return bias >= 0 ? l.idealDist - (l.idealDist - l.maxDist) * bias : (l.idealDist - l.minDist) * bias + l.idealDist;
 }
 
 /** The grouped path's accumulator over one object's parts. */
@@ -541,13 +558,9 @@ export function levelRange(
 ): [number, number] {
   const n = degrades.length;
   if (n === 0 || disabled || forceLevel !== -1) { out[0] = -Infinity; out[1] = Infinity; return out; }
-  const threshold = (i: number): number => {
-    const l = degrades[i];
-    return bias >= 0 ? l.idealDist - (l.idealDist - l.maxDist) * bias : (l.idealDist - l.minDist) * bias + l.idealDist;
-  };
   let below = -Infinity; // d must be >= every earlier threshold
-  for (let i = 0; i < level && i < n; i++) below = Math.max(below, threshold(i));
-  const above = level >= n - 1 ? Infinity : threshold(level);
+  for (let i = 0; i < level && i < n; i++) below = Math.max(below, levelThreshold(degrades[i], bias));
+  const above = level >= n - 1 ? Infinity : levelThreshold(degrades[level], bias);
   // d = max(0, dist - dd): d >= below holds for every dist when below <= 0; d < above never holds when above <= 0.
   out[0] = below <= 0 ? -Infinity : below + degradeDistance;
   out[1] = above === Infinity ? Infinity : above <= 0 ? -Infinity : above + degradeDistance;
@@ -1021,6 +1034,7 @@ export class DegradeLod {
     // A range stays true whichever path set the levels meanwhile (a level the per-part path changed is the level the
     // object's metric now selects), so only a change to the registered set rebuilds the groups.
     if (this.groupsVersion !== this.partsVersion) this.rebuildGroups();
+    const frame = ++this.groupFrame;
     for (let gi = 0; gi < this.groups.length; gi++) {
       const g = this.groups[gi];
       const entries = g.entries;
@@ -1052,7 +1066,11 @@ export class DegradeLod {
         continue;
       }
       if ((bits & ANC_GATED_HIDDEN) !== 0 && (bits & ANC_EXCLUDED) === 0) { stats.skippedHidden += entries.length; g.valid = false; continue; }
-      if (g.valid && g.bits === bits && g.epoch === epoch && this.stillInRange(g, viewerPos)) { stats.fastSkipped += entries.length; continue; }
+      // Parts of different objects under one parent (fallback statics and buildings under a landblock group) can never share
+      // a range: they take the per-part path with no range bookkeeping.
+      if (!g.solo) { for (let i = 0; i < entries.length; i++) this.evaluateEntry(entries[i], bits, viewerPos, null); continue; }
+      if (g.valid && g.bits === bits && g.epoch === epoch && this.stillInRange(g, viewerPos)
+        && (g.from !== 'part' || (frame + gi) % LOD_FAST_REACH_RESAMPLE !== 0 || this.groupReach(g) <= g.reach)) { stats.fastSkipped += entries.length; continue; }
       stats.groupsEvaluated++;
       const acc = _acc;
       acc.eligible = true; acc.from = null; acc.landCell = null; acc.lo = -Infinity; acc.hi = Infinity; acc.reach = 0;
@@ -1062,8 +1080,7 @@ export class DegradeLod {
       g.valid = acc.eligible;
       if (!acc.eligible) continue;
       g.object = entries[0].object ?? g.key;
-      for (let i = 1; i < entries.length; i++) if ((entries[i].object ?? g.key) !== g.object) { g.valid = false; break; }
-      if (!g.valid || !g.object) { g.valid = false; continue; }
+      if (!g.object) { g.valid = false; continue; }
       g.scale = partScaleZ(g.object.matrixWorld);
       g.landCell = acc.landCell === true;
       g.from = acc.from;
@@ -1076,6 +1093,19 @@ export class DegradeLod {
       if (Number.isFinite(g.hi)) g.hi -= 1e-6 * Math.max(1, Math.abs(g.hi));
       if (!(g.lo < g.hi)) g.valid = false;
     }
+  }
+
+  /** The largest sort-centre distance of a solo group's parts from its object's origin now (the resample of `reach`). */
+  private groupReach(g: LodGroup): number {
+    const e = g.object!.matrixWorld.elements;
+    _op.set(e[12], e[13], e[14]);
+    let reach = 0;
+    for (let i = 0; i < g.entries.length; i++) {
+      const entry = g.entries[i];
+      const r = _d.copy(entry.chain.sortCenter).applyMatrix4(entry.part.matrixWorld).distanceTo(_op);
+      if (r > reach) reach = r;
+    }
+    return reach;
   }
 
   /** The grouped path's per-object test (see updateGrouped). */
@@ -1110,22 +1140,47 @@ export class DegradeLod {
     return this.epoch;
   }
 
-  /** The registered parts by parent (the ancestor memo's key), in registration order. */
+  /**
+   * The registered parts by parent (the ancestor memo's key), in registration order. Incremental in effect: a group whose
+   * entries are exactly the ones it had (same parts, same order) keeps its range, so a spawn, a death, an equip or a streamed
+   * landblock re-evaluates only the groups it touched; a changed group is evaluated next frame and keeps its reach.
+   */
   private rebuildGroups(): void {
-    const byKey = new Map<THREE.Object3D | null, LodGroup>();
+    const byKey = this.groupByKey;
+    for (let i = 0; i < this.groups.length; i++) this.groups[i].next.length = 0;
     this.groups.length = 0;
     for (const entry of this.parts) {
       const key = entry.part.parent;
       let g = byKey.get(key);
       if (!g) {
-        g = { key, entries: [], valid: false, epoch: -1, bits: -1, from: null, landCell: false, lo: 0, hi: 0, scale: 0, object: null, reach: 0 };
+        g = { key, entries: [], next: [], valid: false, epoch: -1, bits: -1, from: null, landCell: false, lo: 0, hi: 0, scale: 0, object: null, reach: 0, solo: true };
         byKey.set(key, g);
-        this.groups.push(g);
       }
-      g.entries.push(entry);
+      if (g.next.length === 0) this.groups.push(g);
+      g.next.push(entry);
+    }
+    for (const [key, g] of byKey) {
+      const next = g.next;
+      if (next.length === 0) { g.entries.length = 0; byKey.delete(key); continue; }
+      let same = next.length === g.entries.length;
+      for (let i = 0; same && i < next.length; i++) if (next[i] !== g.entries[i]) same = false;
+      if (!same) g.valid = false;
+      g.next = g.entries; g.entries = next;
+      const obj = next[0].object ?? key;
+      let solo = true;
+      for (let i = 1; i < next.length; i++) if ((next[i].object ?? key) !== obj) { solo = false; break; }
+      g.solo = solo;
     }
     this.groupsVersion = this.partsVersion;
   }
+
+  /** Every group's range dropped (levels were set outside updateParts). */
+  private invalidateGroups(): void {
+    for (let i = 0; i < this.groups.length; i++) this.groups[i].valid = false;
+  }
+
+  private readonly groupByKey = new Map<THREE.Object3D | null, LodGroup>();
+  private groupFrame = 0;
 
   private groups: LodGroup[] = [];
   private groupsVersion = -1;
@@ -1276,6 +1331,7 @@ export class DegradeLod {
   resetParts(): void {
     for (const entry of this.parts) if (entry.level !== 0) this.applyLevel(entry, 0);
     this.partsVersion++;
+    this.invalidateGroups();
   }
 
   /** Debug census: registered parts by current level. */

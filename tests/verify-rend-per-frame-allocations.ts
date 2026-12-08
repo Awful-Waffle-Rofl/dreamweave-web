@@ -14,7 +14,7 @@
  *    closure, and rescans an off-screen root's subtree only when its top
  *    two levels change shape or on its staggered turn.
  */
-import { describe, it, expect, vi } from 'vitest';
+import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
 import * as THREE from 'three';
 import { makePlane } from '@ac/shared';
 import type { PhysicsPolygon } from '@ac/shared';
@@ -28,6 +28,7 @@ import { TextureManager } from '@ac/renderer/models/TextureManager.js';
 import { DegradeLod, type DegradeChain } from '../packages/renderer/src/models/DegradeLod.js';
 import { DungeonCollision } from '@ac/renderer/world/DungeonCollision.js';
 import { OffscreenObjects, RESCAN_FRAMES, setOffscreenObjectsOverride } from '../packages/renderer/src/dreamweave/perf/offscreenObjects.js';
+import { setLodFastOverride } from '../packages/renderer/src/dreamweave/perf/lodFast.js';
 import { installHiddenSubtreeMatrixSkip, refreshSubtree, setVisibleQuiet } from '../packages/renderer/src/scene/HiddenSubtreeMatrixSkip.js';
 import type { GfxObjLOD } from '@ac/dat-parser';
 
@@ -307,7 +308,10 @@ function meshGroup(): THREE.Object3D {
   return g;
 }
 
-describe('DegradeLod.updateParts — per-call ancestor memo', () => {
+// Both paths: the per-part loop and the lod fast grouped path (dreamweave/perf/lodFast.ts), whose groups key on the same parent.
+for (const lodFast of [false, true]) describe(`DegradeLod.updateParts — per-call ancestor memo${lodFast ? ' (lod fast on)' : ''}`, () => {
+  beforeEach(() => { setLodFastOverride(lodFast); });
+  afterEach(() => { setLodFastOverride(null); });
   function setup() {
     const lodSys = new DegradeLod(null);
     lodSys.setChain(GFX, CHAIN);

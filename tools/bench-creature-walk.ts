@@ -30,6 +30,11 @@
  * mean, the turn-away and turn-back frames, and the fewest parts the object batch held registered during the hold (a drop means a
  * release, and the turn back then re-registers).
  *
+ * `--lod [--churn N]` times DegradeLod.updateParts with the lodfast switch off and on (alternating pairs); with `--churn N`, every
+ * N frame pairs one creature is deleted and created again before EACH arm (a spawn / despawn: the registered set changes), so the
+ * cost of a changed set (the group rebuild and what it re-evaluates) is in the timed frames; `--churn-burst K` does K at once (a
+ * streamed landblock's worth of registrations).
+ *
  * Needs the client dats: ACJS_DAT_DIR (the folder that holds client_portal.dat and client_cell_1.dat), else `<repo>/dat`.
  */
 import { readFileSync, writeFileSync } from 'node:fs';
@@ -61,6 +66,7 @@ const FRAME_MS = 1000 / 60;
 const hr = (): number => Number(process.hrtime.bigint()) / 1e3;
 const med = (xs: number[]): number => { const s = [...xs].sort((p, q) => p - q); return s[Math.floor(s.length / 2)]; };
 const r2 = (x: number): number => Math.round(x * 100) / 100;
+const pctOf = (xs: number[], q: number): number => { const s = [...xs].sort((p, q2) => p - q2); return s[Math.min(s.length - 1, Math.floor(q * s.length))] ?? 0; };
 
 const { TIER_ROWS } = await import('../packages/renderer/src/dreamweave/gfx/qualityTiers.js');
 const { assembleCensusWorld, openCensusDats } = await import('./lib/draw-census/world.js');
@@ -522,12 +528,25 @@ async function benchLod(): Promise<never> {
     (on ? evalB : evalA).push(lod.lastUpdate.evaluated);
     return t1 - t0;
   };
+  const CHURN = Number(arg('churn', '0')), BURST = Math.max(1, Number(arg('churn-burst', '1')));
+  let churned = 0;
+  /** Despawn and respawn BURST creatures (the next ones in turn): their parts leave the registry and come back as new entries. */
+  const churn = (): void => {
+    for (let k = 0; k < BURST; k++) {
+      const idx = churned++ % spawn.spots.length;
+      som.deleteObject(0x80000100 + idx);
+      som.createObject(createData(spawn.spots[idx], idx) as never);
+    }
+  };
+  const evalOnChurnA: number[] = [], evalOnChurnB: number[] = [];
   for (let i = 0; i < 240; i++) { view(i); once(false); if (fast) once(true); }
   for (let i = 0; i < FRAMES; i++) {
     view(i);
-    if (!fast) { tA.push(once(false)); continue; }
+    const doChurn = CHURN > 0 && i % CHURN === 0;
+    const arm = (on: boolean): number => { if (doChurn) churn(); const t = once(on); if (doChurn) (on ? evalOnChurnB : evalOnChurnA).push(lod.lastUpdate.evaluated); return t; };
+    if (!fast) { tA.push(arm(false)); continue; }
     let a, b;
-    if (i % 2 === 0) { a = once(false); b = once(true); } else { b = once(true); a = once(false); }
+    if (i % 2 === 0) { a = arm(false); b = arm(true); } else { b = arm(true); a = arm(false); }
     tA.push(a); tB.push(b); d.push(b - a);
   }
   const mean = (xs: number[]): number => xs.reduce((p, q) => p + q, 0) / Math.max(1, xs.length);
@@ -536,6 +555,7 @@ async function benchLod(): Promise<never> {
     off: { updatePartsUs: r2(med(tA)), perPartUs: r2(med(tA) / lod.partCount), evaluatedPerFrame: r2(mean(evalA)) },
     ...(fast ? { on: { updatePartsUs: r2(med(tB)), evaluatedPerFrame: r2(mean(evalB)) }, pairedDeltaUs: r2(med(d)) } : {}),
     levelCensusEnd: lod.levelCensus(),
+    ...(CHURN > 0 ? { churn: { every: CHURN, burst: BURST, events: churned, evaluatedOnChurnOff: r2(mean(evalOnChurnA)), evaluatedOnChurnOn: r2(mean(evalOnChurnB)), p99OffUs: r2(pctOf(tA, 0.99)), p99OnUs: r2(pctOf(tB, 0.99)) } } : {}),
   };
   console.log = log;
   console.log(JSON.stringify(res, null, 1));

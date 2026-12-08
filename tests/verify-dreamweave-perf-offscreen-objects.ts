@@ -37,6 +37,7 @@ import {
   installHiddenSubtreeMatrixSkip, refreshSubtree, setVisibleQuiet, skippedSubtreeCount,
 } from '../packages/renderer/src/scene/HiddenSubtreeMatrixSkip.js';
 import { setElidePartsOverride } from '../packages/renderer/src/dreamweave/perf/perfSwitch.js';
+import { setLodFastOverride } from '../packages/renderer/src/dreamweave/perf/lodFast.js';
 import { sliceSphere } from '../packages/renderer/src/dreamweave/gfx/shadows/cascade.js';
 import { SH_NEAR_SPLIT_M, SH_PULLBACK_M } from '../packages/renderer/src/dreamweave/gfx/shadows/constants.js';
 import {
@@ -151,9 +152,11 @@ function placeCamera(cam: THREE.PerspectiveCamera, yaw: number): void {
 describe.skipIf(!existsSync(DAT_PATHS.portal))('offscreen objects on the real dat', () => {
   let portal: DatDatabase;
   beforeAll(() => { portal = openDat(DAT_PATHS.portal); setElidePartsOverride(true); });
-  afterEach(() => { setOffscreenObjectsOverride(null); setCreatureWalkOverride(null); });
+  afterEach(() => { setOffscreenObjectsOverride(null); setCreatureWalkOverride(null); setLodFastOverride(null); });
 
-  it('twin worlds under an orbiting camera: same draw list and matrices every frame (entries included), no stale pose before the draw', () => {
+  // Second pass: B's DegradeLod on the grouped path (lod fast) while A keeps the per-part loop, so suppression and the grouped
+  // ranges are exercised together (a suppressed root's group goes invalid and is evaluated again the frame it is woken).
+  for (const lodFastB of [false, true]) it(`twin worlds under an orbiting camera: same draw list and matrices every frame (entries included), no stale pose before the draw${lodFastB ? '; B with lod fast' : ''}`, () => {
     setOffscreenObjectsOverride(true);
     const A = world(portal), B = world(portal);
     const RADII = [3.5, 6, 9, 13, 18, 24, 31, 38, 46, 55, 5, 11, 21, 35, 50, 8];
@@ -176,7 +179,7 @@ describe.skipIf(!existsSync(DAT_PATHS.portal))('offscreen objects on the real da
     const edited = { suppressed: 0, drawn: 0 };
     const camA = new THREE.PerspectiveCamera(65, 16 / 9, 0.1, 500), camB = camA.clone();
     const dt = 1 / 30;
-    let worstDraw = 0, worstPre = 0, skipped = 0, entries = 0, lodSkipped = 0, framesWithSkip = 0, walkSkipped = 0;
+    let worstDraw = 0, worstPre = 0, skipped = 0, entries = 0, lodSkipped = 0, framesWithSkip = 0, walkSkipped = 0, fastSkipped = 0;
     let suppressedBefore = new Set<number>();
     for (let f = 0; f < 320; f++) {
       if (f === 100 || f === 180) {
@@ -222,9 +225,12 @@ describe.skipIf(!existsSync(DAT_PATHS.portal))('offscreen objects on the real da
         const a = nodes(rootsA[i]).map((o) => o.matrixWorld);
         worstPre = Math.max(worstPre, Math.min(diff(b, a), diff(b, freshWorld(rootsB[i]))));
       }
+      if (lodFastB) setLodFastOverride(false);
       A.lod.updateParts(camA.position, A.scene);
+      if (lodFastB) setLodFastOverride(true);
       B.lod.updateParts(camB.position, B.scene);
       lodSkipped += B.lod.lastUpdate.skippedHidden;
+      fastSkipped += B.lod.lastUpdate.fastSkipped;
       off.beforeDraw(camB, false);
       A.scene.updateMatrixWorld();
       B.scene.updateMatrixWorld();
@@ -243,6 +249,7 @@ describe.skipIf(!existsSync(DAT_PATHS.portal))('offscreen objects on the real da
     expect(framesWithSkip).toBeGreaterThan(200);
     expect(skipped).toBeGreaterThan(320);
     expect(lodSkipped).toBeGreaterThan(0);
+    if (lodFastB) expect(fastSkipped).toBeGreaterThan(0); else expect(fastSkipped).toBe(0);
     expect(walkSkipped).toBeGreaterThanOrEqual(skipped);
     expect(entries).toBeGreaterThan(10);
     expect(edited.suppressed).toBeGreaterThanOrEqual(4);
