@@ -139,4 +139,26 @@ describe('the real page switches and the config.json kill switch (a fresh module
     clip.clipDebug = null; clip.clipDry = true;
     expect(clip.mode().clip, 'dry').toBe(2);
   });
+  it('the dry twin honours the off switches: ?backdropclip=0, config "backdropClip": false and the master cull leave mode() at 0 even with ?backdropclipdry=1; with the clip on, dry is 2 (review of #343, F2)', async () => {
+    const mode = async (search: string, config: Record<string, unknown> | null = null, setup?: (c: { clipDebug: boolean | null; clipDry: boolean }) => void): Promise<number> => {
+      vi.resetModules(); vi.stubEnv('VITE_ACJS_EDITION', 'dreamweave'); vi.stubEnv('DEV', false); vi.stubEnv('VITE_ACJS_URL_OVERRIDES', '1'); vi.stubGlobal('location', { search });
+      const m = await import('../packages/renderer/src/dreamweave/world/backdropClip.js');
+      if (config) {
+        const ed = await import('../packages/renderer/src/dreamweave/edition.js');
+        const rc = await import('../packages/renderer/src/config/RuntimeConfig.js');
+        ed.setEdition(rc.resolveRuntimeConfig(config, '', false));
+      }
+      const clip = new m.BackdropClip();
+      setup?.(clip);
+      return clip.mode().clip;
+    };
+    expect(await mode('?backdropclipdry=1'), 'on by default, dry asked: dry').toBe(2);
+    expect(await mode(''), 'on by default: live').toBe(1);
+    expect(await mode('?backdropclip=0&backdropclipdry=1'), '?backdropclip=0 beats the dry param').toBe(0);
+    expect(await mode('?backdropclipdry=1', { edition: 'dreamweave', backdropClip: false }), 'the config kill switch beats the dry param').toBe(0);
+    expect(await mode('?doorwaycull=0&backdropclipdry=1'), 'the master cull off beats the dry param').toBe(0);
+    // acDebug.setBackdropClip(true, true), what the visibility sweep does, still tags whatever the page says; (false, true) is off
+    expect(await mode('?backdropclip=0', null, (c) => { c.clipDebug = true; c.clipDry = true; })).toBe(2);
+    expect(await mode('', null, (c) => { c.clipDebug = false; c.clipDry = true; })).toBe(0);
+  });
 });

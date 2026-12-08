@@ -18221,7 +18221,7 @@ async function main() {
       },
       /**
        * DreamWeave perf (Round 1 H, dreamweave/world/backdropClip.ts): the indoor frame's landscape backdrop draws whose bounds lie outside every opening the viewer sees (outside portals, see-through cell
-       * surfaces, undrawn polygons) are hidden for that one render. ON by default in DreamWeave (`?backdropclip=0` or config.json `backdropClip: false` turn it off; the upstream edition needs `?backdropclip=1` on a build that honours URL overrides); a value overrides the page switch, `null` follows it again, `dry`
+       * surfaces, undrawn polygons) are hidden for that one render. ON by default in DreamWeave (`?backdropclip=0` or config.json `backdropClip: false` turn it off; the upstream edition never runs it: `backdropClipHook` gives it no hook); a value overrides the page switch, `null` follows it again, `dry`
        * (second argument) tags what it would hide (userData.dwWouldCull) and hides nothing. No argument reports only.
        */
       setBackdropClip: (on?: boolean | null, dry?: boolean) => {

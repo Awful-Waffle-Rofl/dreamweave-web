@@ -38,7 +38,7 @@ const backdropClipPage = pagePerfSwitch('backdropclip', BACKDROP_CLIP_DREAMWEAVE
  * Whether the backdrop clip is on. Resolution, in order (terrainCull's and the doorway planes' shape):
  *   - the master `?doorwaycull=0` / config.json `"doorwayCull": false` stands the whole doorway cull down, this clip with it;
  *   - config.json `"backdropClip": false` (DreamWeave edition only; handed over by setEdition) is this clip's own deployment kill switch: off for everyone, whatever the URL says;
- *   - `?backdropclip=0` turns it off on every build; `?backdropclip=1` turns it on only where URL overrides are honoured (the upstream edition gets it that way);
+ *   - `?backdropclip=0` turns it off on every build; `?backdropclip=1` turns it on only where URL overrides are honoured (the upstream edition never runs the clip anyway: `backdropClipHook` gives it no hook, so this function is only read there by tests);
  *   - otherwise the DreamWeave edition's default, on; the upstream edition's, off.
  */
 export const backdropClipOn: () => boolean = () => doorwayCullOn() && !backdropClipConfigOff() && backdropClipPage();
@@ -147,10 +147,11 @@ export class BackdropClip implements BackdropClipHook {
   private readonly tagged: THREE.Object3D[] = [];
   private readonly taggedKept: THREE.Object3D[] = [];
 
-  /** The switches in force: acDebug's override wins over the page switch, and a dry flag (either source) tags instead of acting. */
+  /** The switches in force: acDebug's override wins over the page switch, and a dry flag (either source) tags instead of acting, but only while the clip is on (an off switch leaves the dry twin inert, as the planes stage's does). */
   mode(): BackdropClipMode {
     this.stats.seen++;
-    return MODES[resolve(this.clipDebug ?? backdropClipOn(), this.clipDry || backdropClipDryOn())];
+    const on = this.clipDebug ?? backdropClipOn();
+    return MODES[resolve(on, this.clipDry || backdropClipDryOn())];
   }
 
   begin(frame: BackdropClipFrame): { end(): void } {
@@ -294,8 +295,9 @@ export class BackdropClip implements BackdropClipHook {
 /** One shared, never-mutated mode object per switch value, so `mode()` allocates nothing per frame (the default is off, and off must cost nothing). */
 const MODES: readonly Readonly<BackdropClipMode>[] = Object.freeze([Object.freeze({ clip: 0 as const }), Object.freeze({ clip: 1 as const }), Object.freeze({ clip: 2 as const })]);
 
+/** Off is off: the dry twin is a way of running the clip without acting, so it follows the switches that turn the clip off (`?backdropclip=0`, the config kill switch, the master cull). */
 function resolve(on: boolean, dry: boolean): BackdropClipSwitch {
-  return dry ? 2 : on ? 1 : 0;
+  return !on ? 0 : dry ? 2 : 1;
 }
 
 /**
