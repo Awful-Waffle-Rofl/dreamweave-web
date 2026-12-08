@@ -2,8 +2,11 @@
  * tools/sim-accounts-provision.ts: the pure parts (plan, local-target refusal, command text, dry-run text). No login, no server.
  * Every password here is an obviously fake value.
  */
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { PROVISION, accountCreateCommand, assertLocalTarget, formatPlan, parseArgs, planProvision } from '../tools/sim-accounts-provision.ts';
+import { PROVISION, accountCreateCommand, assertLocalTarget, formatPlan, loginUrl, newAccountStaffProblem, parseArgs, planProvision, run, scrubPasswords } from '../tools/sim-accounts-provision.ts';
 
 const FAKE = (n: number): string => `fakepassword${String(n).padStart(2, '0')}`; // 14 letters and digits
 const config = (over: Record<string, unknown> = {}): unknown => ({
@@ -59,9 +62,24 @@ describe('assertLocalTarget', () => {
     expect(() => assertLocalTarget(urlFor(bridge))).not.toThrow();
   });
 
-  it('refuses a remote page host when the URL has no bridge, and an unparseable URL', () => {
-    expect(() => assertLocalTarget('https://play.acdreamweave.com/?ace&account=simb01')).toThrow(/non-local/);
-    expect(() => assertLocalTarget('not a url')).toThrow(/non-local/);
+  it.each([
+    ['a remote page host with a local bridge', 'https://evil.example.com/?ace&bridge=ws://localhost:9090&account=a&password=x'],
+    ['a protocol-relative bridge to a remote host', 'http://localhost:3000/?ace&bridge=//evil.example.com:9090'],
+    ['a garbage bridge', 'http://localhost:3000/?ace&bridge=garbage&account=a'],
+    ['a duplicated bridge', 'http://localhost:3000/?ace&bridge=ws://localhost:9090&bridge=ws://localhost:9091'],
+    ['a duplicated bridge, second remote', 'http://localhost:3000/?ace&bridge=ws://localhost:9090&bridge=wss://evil.example.com'],
+    ['a missing bridge', 'http://localhost:3000/?ace&account=a'],
+    ['an empty bridge', 'http://localhost:3000/?ace&bridge='],
+    ['an unparseable URL', 'not a url'],
+  ])('refuses %s', (_label, url) => {
+    expect(() => assertLocalTarget(url)).toThrow(/refusing to provision/);
+  });
+
+  it.each([
+    'http://127.0.0.1:3000/?ace&bridge=ws://localhost:9090',
+    'http://localhost:3000/?ace&bridge=ws://127.0.0.1:9090&account=a&password=x',
+  ])('accepts %s', (url) => {
+    expect(() => assertLocalTarget(url)).not.toThrow();
   });
 });
 
@@ -92,5 +110,54 @@ describe('parseArgs', () => {
     expect(() => parseArgs([])).toThrow(/usage/);
     expect(() => parseArgs(['--config'])).toThrow();
     expect(() => parseArgs(['--config', '/x', '--bogus'])).toThrow(/unknown/);
+  });
+});
+
+describe('newAccountStaffProblem', () => {
+  it('staff true is fine', () => { expect(newAccountStaffProblem('simb01', true)).toBeNull(); });
+  it('a plain Player gets the exact fix text', () => {
+    expect(newAccountStaffProblem('simb02', false)).toBe(
+      'simb02: accountcreate did not take effect (the account is a plain Player). Fix with: set-accountaccess simb02 4 from an Admin account, then rerun.');
+  });
+  it('an unreadable staff flag is an error too', () => { expect(newAccountStaffProblem('simb03', null)).toMatch(/simb03: .*could not report staff status/); });
+});
+
+describe('scrubPasswords', () => {
+  it('replaces every occurrence of every password and nothing else', () => {
+    const msg = `boom ${FAKE(1)} and again ${FAKE(1)}; also ${FAKE(2)} (simb01)`;
+    const out = scrubPasswords(msg, [FAKE(1), FAKE(2), FAKE(3)]);
+    expect(out).toBe('boom *** and again ***; also *** (simb01)');
+    expect(scrubPasswords('same', [''])).toBe('same');
+  });
+});
+
+describe('loginUrl', () => {
+  it('ignores a pre-set AC_URL and names the requested account and password', () => {
+    const saved = { url: process.env.AC_URL, acc: process.env.AC_ACCOUNT, pw: process.env.AC_PASSWORD };
+    process.env.AC_URL = 'https://evil.example.com/?ace&bridge=wss://evil.example.com&account=other&password=other';
+    try {
+      const url = loginUrl('simb01', FAKE(1));
+      expect(url).not.toContain('evil.example.com');
+      expect(new URL(url).searchParams.get('account')).toBe('simb01');
+      expect(new URL(url).searchParams.get('password')).toBe(FAKE(1));
+      expect(() => assertLocalTarget(url)).not.toThrow();
+    } finally {
+      for (const [k, v] of [['AC_URL', saved.url], ['AC_ACCOUNT', saved.acc], ['AC_PASSWORD', saved.pw]] as const) {
+        if (v === undefined) delete process.env[k]; else process.env[k] = v;
+      }
+    }
+  });
+});
+
+describe('run: config file errors', () => {
+  it('a config that is not valid JSON throws a detail-free message naming the path', async () => {
+    const d = mkdtempSync(join(tmpdir(), 'sim-prov-'));
+    const f = join(d, 'c.json');
+    writeFileSync(f, `{"accounts": [{"name": "simb01", "password": "${FAKE(1)}" oops`);
+    try {
+      const err = await run(f, true).then(() => null, (e: Error) => e);
+      expect(err?.message).toBe(`config file is not valid JSON (${f})`);
+      expect(err?.message).not.toContain(FAKE(1));
+    } finally { rmSync(d, { recursive: true, force: true }); }
   });
 });

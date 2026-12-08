@@ -7,13 +7,15 @@
  *
  * Run under a lease on `testacjs` (AC_ACCOUNT=testacjs). Exit 0 done, 64 usage, 78 the login account is not staff, 2 anything else.
  * The server's reply to accountcreate cannot be read from the page, so a rerun is safe because every new account is then logged in
- * once with a character: an account that does not exist fails that login (and says which).
+ * once with a character. The local server auto-creates an unknown account at Player level on login, so a login proves nothing: each new
+ * account's staff flag is read in the world (readStaff) and a plain Player fails the run. That check cannot tell Developer from Admin
+ * (nor level 4 from any other staff level), so the controller confirms the level in the database afterwards.
  */
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { serverTargetOf } from './lib/account-lock.ts';
-import { adminCommand, enterWorld, gameUrl, redactSecrets } from './lib/game-session.ts';
+import { serverTargetOf, targetOfHost } from './lib/account-lock.ts';
+import { adminCommand, enterWorld, gameUrl, readStaff, redactSecrets } from './lib/game-session.ts';
 
 /** [account, character]. Character names are letters only. */
 export const PROVISION: ReadonlyArray<readonly [string, string]> = [
@@ -47,10 +49,34 @@ export function planProvision(simConfig: unknown): ProvisionEntry[] {
   return out;
 }
 
-/** Refuses any game URL whose server is not the local one. Call before anything is opened. */
+/**
+ * Refuses any game URL that is not entirely local: the page host is local, there is exactly one `bridge=` parameter, it parses as a URL
+ * and its host is local, and serverTargetOf agrees. Anything unparseable, empty or duplicated throws. Call before anything is opened.
+ */
 export function assertLocalTarget(gameUrlText: string): void {
+  const refuse = (why: string): never => { throw new Error(`refusing to provision accounts on a non-local server (${why})`); };
+  let u: URL;
+  try { u = new URL(gameUrlText); } catch { return refuse('the game URL does not parse'); }
+  if (targetOfHost(u.hostname) !== 'local') return refuse(`page host ${u.hostname || 'empty'}`);
+  const bridges = u.searchParams.getAll('bridge');
+  if (bridges.length !== 1) return refuse(bridges.length === 0 ? 'no bridge parameter' : 'more than one bridge parameter');
+  let bridgeHost: string;
+  try { bridgeHost = new URL(bridges[0]).hostname; } catch { return refuse('the bridge does not parse as a URL'); }
+  if (targetOfHost(bridgeHost) !== 'local') return refuse(`bridge host ${bridgeHost || 'empty'}`);
   const target = serverTargetOf(gameUrlText);
-  if (target !== 'local') throw new Error(`refusing to provision accounts on a non-local server (target: ${target})`);
+  if (target !== 'local') return refuse(`target: ${target}`);
+}
+
+/** What to do with a new account's staff reading: null = fine, else the error text. */
+export function newAccountStaffProblem(name: string, staff: boolean | null): string | null {
+  if (staff === true) return null;
+  if (staff === null) return `${name}: the page could not report staff status, so accountcreate cannot be confirmed. Check the level in the database, then rerun.`;
+  return `${name}: accountcreate did not take effect (the account is a plain Player). Fix with: set-accountaccess ${name} 4 from an Admin account, then rerun.`;
+}
+
+/** Replaces every given password occurring in `text` with ***. */
+export function scrubPasswords(text: string, passwords: ReadonlyArray<string>): string {
+  return passwords.filter((p) => p !== '').reduce((t, p) => t.split(p).join('***'), text);
 }
 
 /** The ACE console form of the command (adminCommand adds the leading "@" itself). */
@@ -67,7 +93,7 @@ export function formatPlan(plan: ReadonlyArray<ProvisionEntry>): string {
 }
 
 const log = (s: string): void => console.log(redactSecrets(`sim-accounts-provision: ${s}`));
-function loginUrl(account: string, password: string | undefined): string {
+export function loginUrl(account: string, password: string | undefined): string {
   const env: NodeJS.ProcessEnv = { ...process.env, AC_ACCOUNT: account };
   delete env.AC_URL; // a prebuilt URL would name another account
   if (password !== undefined) env.AC_PASSWORD = password; // undefined (testacjs): the environment's AC_PASSWORD, else gameUrl's account-name default
@@ -75,7 +101,10 @@ function loginUrl(account: string, password: string | undefined): string {
 }
 
 export async function run(configPath: string, dryRun: boolean): Promise<void> {
-  const plan = planProvision(JSON.parse(readFileSync(configPath, 'utf8')));
+  let parsed: unknown;
+  try { parsed = JSON.parse(readFileSync(configPath, 'utf8')); } catch { throw new Error(`config file is not valid JSON (${configPath})`); }
+  const plan = planProvision(parsed);
+  knownPasswords = plan.map((p) => p.password);
   if (dryRun) { console.log(formatPlan(plan)); return; }
   const account = (process.env.AC_ACCOUNT ?? '').toLowerCase();
   if (account !== ADMIN_ACCOUNT) throw new UsageError(`AC_ACCOUNT must be ${ADMIN_ACCOUNT} (got ${account || 'nothing'}); run under a lease on it`);
@@ -94,12 +123,21 @@ export async function run(configPath: string, dryRun: boolean): Promise<void> {
     const url = loginUrl(p.name, p.password);
     assertLocalTarget(url);
     log(`logging in ${p.name} (character "${p.character}")`);
-    const s = await enterWorld({ url, createCharacter: p.character, settleMs: 2000 });
-    log(`${p.name} in world`);
-    await s.browser.close().catch(() => {});
+    let s: Awaited<ReturnType<typeof enterWorld>>;
+    try { s = await enterWorld({ url, createCharacter: p.character, settleMs: 2000 }); } catch {
+      throw new Error(`${p.name}: login failed after accountcreate (does the account already exist with another password, or is testacjs not Admin?)`);
+    }
+    try {
+      log(`${p.name} in world`);
+      const problem = newAccountStaffProblem(p.name, await readStaff(s.page));
+      if (problem) throw new Error(problem);
+    } finally { await s.browser.close().catch(() => {}); }
   }
   log('done');
 }
+
+/** Every plan password of this run, so the final error text can be scrubbed. */
+let knownPasswords: string[] = [];
 
 class UsageError extends Error {}
 
@@ -119,7 +157,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     const a = parseArgs(process.argv.slice(2));
     await run(a.config, a.dryRun);
   })().catch((e: unknown) => {
-    const msg = redactSecrets(e instanceof Error ? e.message : String(e));
+    const msg = scrubPasswords(redactSecrets(e instanceof Error ? e.message : String(e)), knownPasswords);
     if (e instanceof UsageError) { console.error(msg); process.exit(64); }
     console.error(`sim-accounts-provision: ${msg}`);
     process.exit(2);
