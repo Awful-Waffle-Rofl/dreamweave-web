@@ -1,7 +1,9 @@
 /**
  * perf-drawcall-probe - a one-frame draw-call census of a perf scenario (the evidence tool behind the frame recorder's `drawCalls` / `drawCallsTotal`).
  *
- *   npx tsx tools/perf-drawcall-probe.ts --scenario <name> [--frames 3]
+ *   npx tsx tools/perf-drawcall-probe.ts --scenario <name> [--frames 3] [--attended]
+ *
+ * `--attended` is for the OWNER at the machine (the same meaning as perf-ablate's): the preflight's Windows-idle minimum becomes 0, every other check still runs.
  *
  * One login (as the perf account, under runLive), the scenario's own goto (its realm, prep and teleport; no spawn), then for `--frames` frames it records, for every
  * `renderer.render()` call of every `sceneManager.render()`: the renderer's own `info.render.calls` before and after the call, whether `info.autoReset` was on, the render
@@ -132,13 +134,13 @@ async function run(s: PerfScenario, frames: number): Promise<number> {
 }
 
 async function main(): Promise<number> {
-  const idleBad = idleOverrideProblem();
-  if (idleBad) { console.error(`perf-drawcall-probe: ${idleBad}`); return 2; }
+  const attended = argv.includes('--attended');
+  if (!attended) { const idleBad = idleOverrideProblem(); if (idleBad) { console.error(`perf-drawcall-probe: ${idleBad}`); return 2; } }
   const name = arg('--scenario');
   const frames = Number(arg('--frames') ?? 3);
-  if (!name || !Number.isInteger(frames) || frames < 1 || frames > 30) { console.error('usage: perf-drawcall-probe --scenario <name> [--frames 1..30]'); return 2; }
+  if (!name || !Number.isInteger(frames) || frames < 1 || frames > 30) { console.error('usage: perf-drawcall-probe --scenario <name> [--frames 1..30] [--attended]'); return 2; }
   const s = loadScenario(name); // a bad name fails before the preflight and the lock
-  try { return await runLive(() => run(s, frames), resetLiveOpts()); }
+  try { return await runLive(() => run(s, frames), { ...resetLiveOpts(), ...(attended ? { idleMinSecs: 0 } : {}) }); }
   catch (e) { if (e instanceof CrowdTargetError) { console.error(`perf-drawcall-probe: refused: ${e.message}`); return 2; } throw e; }
 }
 
