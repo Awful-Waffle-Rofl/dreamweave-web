@@ -1025,24 +1025,13 @@ export class DegradeLod {
       const g = this.groups[gi];
       const entries = g.entries;
       if (entries.length === 0) continue;
-      const bits = g.key ? this.ancestorBits(g.key, worldScene) : 0;
-      if ((bits & ANC_IN_SCENE) === 0) {
-        for (let i = 0; i < entries.length; i++) { this.parts.delete(entries[i]); this.unresolved.delete(entries[i]); }
-        entries.length = 0;
-        this.partsVersion++;
-        continue;
-      }
-      if ((bits & ANC_GATED_HIDDEN) !== 0 && (bits & ANC_EXCLUDED) === 0) { stats.skippedHidden += entries.length; g.valid = false; continue; }
-      if (g.valid && g.bits === bits && g.epoch === epoch && this.stillInRange(g, viewerPos)) { stats.fastSkipped += entries.length; continue; }
-      stats.groupsEvaluated++;
+      // A part reparented since the groups were built: checked before anything is
+      // read off the group's key, since the part's own ancestors now decide its marks, its scene membership and its distance.
+      // A part removed from the registry bumps partsVersion, so the groups were rebuilt without it above.
       let moved = false;
-      for (let i = 0; i < entries.length; i++) {
-        const entry = entries[i];
-        if (entry.part.parent !== g.key || !this.parts.has(entry)) { moved = true; break; }
-      }
+      for (let i = 0; i < entries.length; i++) if (entries[i].part.parent !== g.key) { moved = true; break; }
       if (moved) {
-        // A part was reparented or dropped since the groups were built: these parts take the per-part path this once, and
-        // the groups are rebuilt next call.
+        // These parts take the per-part path this once, and the groups are rebuilt next call.
         this.partsVersion++;
         g.valid = false;
         for (let i = 0; i < entries.length; i++) {
@@ -1055,6 +1044,16 @@ export class DegradeLod {
         }
         continue;
       }
+      const bits = g.key ? this.ancestorBits(g.key, worldScene) : 0;
+      if ((bits & ANC_IN_SCENE) === 0) {
+        for (let i = 0; i < entries.length; i++) { this.parts.delete(entries[i]); this.unresolved.delete(entries[i]); }
+        entries.length = 0;
+        this.partsVersion++;
+        continue;
+      }
+      if ((bits & ANC_GATED_HIDDEN) !== 0 && (bits & ANC_EXCLUDED) === 0) { stats.skippedHidden += entries.length; g.valid = false; continue; }
+      if (g.valid && g.bits === bits && g.epoch === epoch && this.stillInRange(g, viewerPos)) { stats.fastSkipped += entries.length; continue; }
+      stats.groupsEvaluated++;
       const acc = _acc;
       acc.eligible = true; acc.from = null; acc.landCell = null; acc.lo = -Infinity; acc.hi = Infinity; acc.reach = 0;
       for (let i = 0; i < entries.length; i++) this.evaluateEntry(entries[i], bits, viewerPos, acc);

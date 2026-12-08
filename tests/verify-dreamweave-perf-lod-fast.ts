@@ -208,4 +208,75 @@ describe('lod fast (plain graphs)', () => {
     }
     expect(levels([A.scene]).get(1)).toBeGreaterThan(0);
   });
+
+  /** One object (root at the origin), one part per offset, on a three-level Normal chain: level 0 below 4 m, 1 to 6 m, 2 beyond. */
+  const mkBands = (offsets: readonly THREE.Vector3[]): { lod: DegradeLod; scene: THREE.Scene; root: THREE.Group } => {
+    const lod = new DegradeLod(null);
+    lod.setPrefs({ degradeDistance: 0 });
+    const chain: DegradeChain = {
+      infoId: 2, levelIds: [0x01000011, 0x01000012, 0x01000013], sortCenter: new THREE.Vector3(),
+      degrades: [
+        { gfxObjId: 0x01000011, degradeMode: 1, minDist: 4, idealDist: 4, maxDist: 4 },
+        { gfxObjId: 0x01000012, degradeMode: 1, minDist: 6, idealDist: 6, maxDist: 6 },
+        { gfxObjId: 0x01000013, degradeMode: 1, minDist: 1e9, idealDist: 1e9, maxDist: 1e9 },
+      ],
+    } as unknown as DegradeChain;
+    lod.setChain(0x01000011, chain);
+    const scene = new THREE.Scene();
+    const root = new THREE.Group();
+    scene.add(root);
+    for (const at of offsets) {
+      const part = new THREE.Group();
+      part.position.copy(at);
+      part.add(new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.2, 0.2), new THREE.MeshBasicMaterial()));
+      root.add(part);
+      lod.attachPart(part, 0x01000011, () => { const g = new THREE.Group(); g.add(new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.2, 0.2), new THREE.MeshBasicMaterial())); return g; }, root);
+    }
+    return { lod, scene, root };
+  };
+  const twinRun = (A: ReturnType<typeof mkBands>, B: ReturnType<typeof mkBands>, frames: number, step: (f: number, viewer: THREE.Vector3) => void): number => {
+    const viewer = new THREE.Vector3();
+    let changes = 0;
+    let prev = snapshot([A.scene]);
+    for (let f = 0; f < frames; f++) {
+      step(f, viewer);
+      for (const w of [A, B]) w.scene.updateMatrixWorld();
+      setLodFastOverride(false); A.lod.updateParts(viewer, A.scene);
+      setLodFastOverride(true); B.lod.updateParts(viewer, B.scene);
+      const sa = snapshot([A.scene]);
+      expect(snapshot([B.scene]), `frame ${f}`).toEqual(sa);
+      for (let i = 0; i < sa.length; i++) if (sa[i] !== prev[i]) changes++;
+      prev = sa;
+    }
+    return changes;
+  };
+
+  it('per-part distances: a limb swinging across a band edge while the origin stays put changes level on both paths (the reach slack)', () => {
+    const A = mkBands([new THREE.Vector3(1.5, 0, 0)]), B = mkBands([new THREE.Vector3(1.5, 0, 0)]);
+    // The viewer stands 3 m away (inside the 5 m per-part radius); the root turns, so the part's distance runs 1.5 .. 4.5 m.
+    const changes = twinRun(A, B, 260, (f, viewer) => {
+      viewer.set(0, 0, 3);
+      for (const w of [A, B]) w.root.rotation.y = f * 0.05;
+    });
+    expect(changes).toBeGreaterThanOrEqual(4);
+  });
+
+  it('a change of distance branch (object distance to per-part distance at 5 m) is evaluated, not taken on the old range', () => {
+    const A = mkBands([new THREE.Vector3(0, 0, 1.5)]), B = mkBands([new THREE.Vector3(0, 0, 1.5)]);
+    // The viewer walks in along the part's side: at 5.2 m the object distance gives level 1 (4 .. 6 m); just inside 5 m the part,
+    // 1.5 m nearer, is under 4 m (level 0) while the origin distance is still inside the old range.
+    const changes = twinRun(A, B, 120, (f, viewer) => { viewer.set(0, 0, 7 - f * 0.04); });
+    expect(changes).toBeGreaterThanOrEqual(2);
+    expect(B.lod.lastUpdate.evaluated + (B.lod.lastUpdate as { fastSkipped?: number }).fastSkipped!).toBe(1);
+  });
+
+  it('a part reparented under a no-degrade group between frames takes the new parent\'s marks on both paths (the group is not trusted)', () => {
+    const A = mkBands([new THREE.Vector3(1.5, 0, 0)]), B = mkBands([new THREE.Vector3(1.5, 0, 0)]);
+    const holders = [A, B].map((w) => { const g = new THREE.Group(); g.userData[DegradeLod.NO_DEGRADE_KEY] = true; w.scene.add(g); return g; });
+    const changes = twinRun(A, B, 40, (f, viewer) => {
+      viewer.set(0, 0, 12); // level 2 until the move, level 0 (no degrade) after it
+      if (f === 10) [A, B].forEach((w, k) => holders[k].add(w.root.children[0]));
+    });
+    expect(changes).toBeGreaterThanOrEqual(1);
+  });
 });
