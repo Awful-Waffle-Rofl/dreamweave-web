@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { AP_SPAN_NAMES } from '../packages/renderer/src/dreamweave/autoplay/apSpans.js';
 import { ROUTINE_PHASES } from '../packages/renderer/src/telemetry/MainThreadCost.js';
 import { seriesOfFrames } from '../tools/lib/perf-ab-lib.js';
-import { distStats, parseAutoplayMode, withAutoplayKeys, percentile, ribbonGraphShare, ribbonStepShare, routinePartStats, runFlags, spanStats, turnOnSet } from '../tools/lib/autoplay-probe-lib.js';
+import { distStats, parseAutoplayMode, parseZoneWait, zoneWaitDecision, ZONE_REFUSED_EXIT, ZONE_UNANSWERED_EXIT, withAutoplayKeys, percentile, ribbonGraphShare, ribbonStepShare, routinePartStats, runFlags, spanStats, turnOnSet } from '../tools/lib/autoplay-probe-lib.js';
 
 const ap = (o: Partial<Record<(typeof AP_SPAN_NAMES)[number], number>>): number[] => AP_SPAN_NAMES.map((n) => o[n] ?? 0);
 const routine = (o: Partial<Record<(typeof ROUTINE_PHASES)[number], number>>): number[] => ROUTINE_PHASES.map((n) => o[n] ?? 0);
@@ -108,6 +108,37 @@ describe('hitch-probe autoplay report', () => {
     expect(Object.keys(withAutoplayKeys(base, null, []))).toEqual(Object.keys(base));
     expect(Object.keys(withAutoplayKeys(base, 'fight', [{ a: 1 }]))).toEqual([...Object.keys(base), 'autoplayMode', 'autoplay']);
     expect(withAutoplayKeys(base, 'patrol', [])).toMatchObject({ autoplayMode: 'patrol', autoplay: [] });
+  });
+
+  it('zoneWaitDecision: every branch, including the boundary at exactly the limit', () => {
+    const L = 10000;
+    expect(zoneWaitDecision(['outside'], 0, L)).toEqual({ action: 'proceed' });
+    expect(zoneWaitDecision(['unknown', 'unknown', 'outside'], 9000, L)).toEqual({ action: 'proceed' });
+    expect(zoneWaitDecision(['outside'], 99999, L)).toEqual({ action: 'proceed' }); // known beats a late clock
+    expect(zoneWaitDecision(['unknown'], 0, L)).toEqual({ action: 'wait' });
+    expect(zoneWaitDecision([], 0, L)).toEqual({ action: 'wait' });
+    expect(zoneWaitDecision(['unknown'], 9999, L)).toEqual({ action: 'wait' });
+    const unanswered = zoneWaitDecision(['unknown'], 10000, L); // exactly the limit fails
+    expect(unanswered).toMatchObject({ action: 'fail', exit: ZONE_UNANSWERED_EXIT });
+    expect((unanswered as { message: string }).message).toMatch(/never answered.*ACE #2454.*Nothing was measured/);
+    expect(zoneWaitDecision([], 10001, L)).toMatchObject({ action: 'fail', exit: ZONE_UNANSWERED_EXIT });
+    const inside = zoneWaitDecision(['unknown', 'inside'], 100, L); // at once, no waiting
+    expect(inside).toMatchObject({ action: 'fail', exit: ZONE_REFUSED_EXIT });
+    expect((inside as { message: string }).message).toMatch(/inside a Thread/);
+    const none = zoneWaitDecision(['no-hook'], 0, L);
+    expect(none).toMatchObject({ action: 'fail', exit: ZONE_REFUSED_EXIT });
+    expect((none as { message: string }).message).toMatch(/no __ac.autoPlayZone hook/);
+    expect(zoneWaitDecision(['unknown'], 0, 0)).toMatchObject({ action: 'fail', exit: ZONE_UNANSWERED_EXIT }); // --zone-wait 0: one look
+    expect(new Set([ZONE_REFUSED_EXIT, ZONE_UNANSWERED_EXIT, 2, 4, 64, 73, 75, 78]).size).toBe(8);
+  });
+
+  it('parseZoneWait: default 10 s, seconds to ms, a bad value is a usage error', () => {
+    expect(parseZoneWait(undefined)).toEqual({ ms: 10000 });
+    expect(parseZoneWait('2.5')).toEqual({ ms: 2500 });
+    expect(parseZoneWait('0')).toEqual({ ms: 0 });
+    expect(parseZoneWait('-1').error).toMatch(/--zone-wait/);
+    expect(parseZoneWait('abc').error).toMatch(/--zone-wait/);
+    expect(parseZoneWait('').error).toMatch(/--zone-wait/);
   });
 
   it('parseAutoplayMode: absent is no mode; a value other than patrol or fight, or no --run, is a usage error', () => {

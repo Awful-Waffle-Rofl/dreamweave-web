@@ -165,7 +165,7 @@ import { untouchedValues, visibleTierRows, type DetectProbe } from './dreamweave
 import { notify as tipsNotify, notifyLevel as tipsNotifyLevel, setTipsKeyRegistrySource, setTipsTargetModeProbe, showTipsNotice, visibleModal } from './dreamweave/tips/index.js';
 import { createSlowPromptDriver, handOverSlowPrompt, prepareSlowPrompt, type RunSlowPromptDeps, type SlowPromptDriver } from './dreamweave/gfx/slowPrompt.js';
 import { loadTierMeta } from './dreamweave/gfx/tierMeta.js';
-import { agentChatConsoleLine, automationChatHandled, connectScreenOrigin, guardBridgeListener, guardPairingChat, createAutoPlayDebugRun, guardStartAgent, guardStartAutoPlay, pluginSurfacesAllowed } from './dreamweave/automationEntry.js';
+import { agentChatConsoleLine, automationChatHandled, connectScreenOrigin, guardBridgeListener, guardPairingChat, createAutoPlayDebugRun, createAutoPlayZoneGetter, guardStartAgent, guardStartAutoPlay, pluginSurfacesAllowed } from './dreamweave/automationEntry.js';
 import { dreamweaveWorld, loadDirectoryFor } from './dreamweave/world.js';
 import { createArrivalRing } from './dreamweave/world/ArrivalRing.js';
 import { DoorwayRectCull, cullCastersOn, cullCastersToggle, doorCloseDryOn, doorCloseOn, doorwayCullOn, doorwayFloodDryOn, doorwayFloodOn, doorwayPlanesDryOn, doorwayPlanesOn, doorwayQueryDryOn, doorwayQueryOn, doorwayQueryProxyOn, doorwayQuerySuspendOn, runDoorwayRectCull } from './dreamweave/world/doorwayRectCull.js';
@@ -23713,6 +23713,7 @@ async function main() {
     retainPrograms: () => { sceneManager.programRetention.retainNew(); },
   });
 
+  const autoPlayZoneGetter = createAutoPlayZoneGetter({ diag: apOn, threadState: () => threadZoneFeed.state });
   const autoPlayDebugRun = createAutoPlayDebugRun({ diag: apOn, controller: () => autoPlay, threadState: () => threadZoneFeed.state });
   // Expose for debugging
   exposeDebugGlobal('__ac', {
@@ -23749,6 +23750,7 @@ async function main() {
     // Auto-play Phase 0 (?diag=1 only; no property otherwise): the ap:* span sums, and the hook that sets the auto-play run without the HUD.
     ...(apSpans.enabled ? { apSpans } : {}),
     ...(autoPlayDebugRun ? { autoPlayRun: autoPlayDebugRun } : {}),
+    ...(autoPlayZoneGetter ? { autoPlayZone: autoPlayZoneGetter } : {}),
     sweepUnusedResources,
     sceneManager, cameraController, cameraRig, terrainRenderer, terrainManager,
     textureManager, uiTextureManager, materialFactory, modelRenderer, setupModelRenderer,
