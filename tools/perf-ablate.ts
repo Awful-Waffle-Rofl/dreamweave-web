@@ -12,7 +12,7 @@
  * and the within-session base/base noise floor, all from tools/lib/perf-stats.ts. A row whose control did not observe the effect, or whose revert did
  * not restore the scene, is REFUSED: it carries the evidence and no deltas.
  *
- * Writes <runs-dir>/<label>/ablate.json (default runs dir /home/danie/perf-lab/runs).
+ * Writes <runs-dir>/<label>/ablate.json (default runs dir ~/perf-lab/runs).
  *
  * Exit codes (the perf-lab convention, tools/lib/perf-preflight.ts): 0 every requested row has a verdict; 10 the preflight skipped (a reason, e.g. the owner is
  * active); 2 the preflight could not decide (a check errored); 64 (EX_USAGE) bad arguments or an unknown scenario; 3 the page renders on a software rasteriser

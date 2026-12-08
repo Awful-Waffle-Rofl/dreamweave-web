@@ -5,7 +5,7 @@
  * it set but the DATs missing the suite FAILS (a typo must not read as green).
  *
  * Goldens: taken ONCE from the PROTOTYPE's code path, not from the module under test:
- *   /home/danie/repos/dw-map-mockup/scripts/golden-full.mts
+ *   ~/repos/dw-map-mockup/scripts/golden-full.mts
  *   sha256 a8ecf08e144495d4b9fd3c77f49d99d3a8395ecf6c39131c92202271c226ebf2
  * That script is dw-map-mockup scripts/build-hd.mts (STEPS=3) with its output
  * replaced by the sha256 of the full 4080x4080 RGBA buffer after the building

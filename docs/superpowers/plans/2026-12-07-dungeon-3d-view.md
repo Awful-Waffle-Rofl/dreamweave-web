@@ -8,7 +8,7 @@
 
 **Tech Stack:** TypeScript, three.js ^0.186.1 (colour management on by default), vitest + happy-dom, `tests/_harness/stubGl.ts` `createStubRenderer`.
 
-**Spec:** `docs/superpowers/specs/2026-12-07-dungeon-3d-view-design.md` (read it; the approved mockup is `/home/danie/repos/dw-dungeon3d-mockup/index.html`, a behaviour reference only: its r128 colours, per-draw allocations and permanent rAF loop are NOT to be copied).
+**Spec:** `docs/superpowers/specs/2026-12-07-dungeon-3d-view-design.md` (read it; the approved mockup is `~/repos/dw-dungeon3d-mockup/index.html`, a behaviour reference only: its r128 colours, per-draw allocations and permanent rAF loop are NOT to be copied).
 
 ## Global Constraints
 

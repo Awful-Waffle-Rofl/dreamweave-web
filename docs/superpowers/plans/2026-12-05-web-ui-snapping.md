@@ -39,7 +39,7 @@
 
 ## ACE PR 1 - `WebUiLayout` property + store/load path (branch `feat/web-ui-layout`)
 
-Worktree: `git -C /home/danie/repos/ACE worktree add /home/danie/repos/ACE-wt/web-ui-layout -b feat/web-ui-layout origin/master`. Every path below is relative to that root.
+Worktree: `git -C ~/repos/ACE worktree add ~/repos/ACE-wt/web-ui-layout -b feat/web-ui-layout origin/master`. Every path below is relative to that root.
 
 ### Task ACE1: Reserve the id, add the enum member and the opcodes (worker)
 
@@ -187,7 +187,7 @@ StringAssert.Contains(doc, UiLayoutWireTests.GoldenUpdateHex); StringAssert.Cont
 
 ## dw-web PR A - pure snap model (branch `feat/ui-snap-model`)
 
-Worktree: `git -C /home/danie/repos/dreamweave-web worktree add /home/danie/repos/dreamweave-web-wt/ui-snap-model -b feat/ui-snap-model origin/main`, then `npm ci`.
+Worktree: `git -C ~/repos/dreamweave-web worktree add ~/repos/dreamweave-web-wt/ui-snap-model -b feat/ui-snap-model origin/main`, then `npm ci`.
 
 ### Task A1: `snapModel.ts` (worker)
 

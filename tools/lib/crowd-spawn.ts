@@ -23,7 +23,7 @@
  * One owner-approved allowance (2026-12-07, alt PC only, PERF_HOST=alt): the bridge must still be loopback, and its upstream must be loopback or a
  * private-LAN IPv4 named in PERF_CROWD_ALLOW_UPSTREAM (crowd-upstream.ts); on the main PC nothing changed.
  *
- * THE LEDGER. Each confirmed spawn's guid is written to /home/danie/perf-lab/crowd/<scenario>.json BEFORE the next spot, and cleanup deletes only
+ * THE LEDGER. Each confirmed spawn's guid is written to ~/perf-lab/crowd/<scenario>.json BEFORE the next spot, and cleanup deletes only
  * what the ledger lists and the client still holds (guid AND wcid must match: ACE recycles dynamic guids). The wcid-plus-radius sweep is the explicit
  * `perf-world-reset --crowd <name> --sweep`, because it would also delete an object somebody else placed.
  *
