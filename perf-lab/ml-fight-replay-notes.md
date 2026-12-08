@@ -67,7 +67,7 @@ All eight exist in the catalog and combine in one session (no two ask for differ
 ## Live run (do not run unattended; needs the local server, the Developer perf account, the attached Edge)
 
 ```
-cd /home/danie/repos/dw-web-wt-ml-fight-spawn
+cd ~/repos/dw-web-wt-ml-fight-spawn
 npx tsx tools/perf-ablate.ts --scenario ml-fight-replay --ablate lights.weapons.off,lights.setup.off,lights.all.off,shadows.off,shadows+lights.off,objects.anim,objects.hidden,particles.hidden --slices 8 --label ml-fight-replay-<sha8>
 npx tsx tools/perf-crowd-restore.ts --crowd ml-fight-replay --restore       # afterwards: realm 0 and @attackable on
 ```
