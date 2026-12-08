@@ -53,6 +53,9 @@ export function createStartView(d: StartDeps): ViewHandle {
     if (pw.input.value !== cur.password) d.account.setPassword(pw.input.value);
   };
   for (const i of [name.input, pw.input]) for (const t of ['input', 'change'] as const) i.addEventListener(t, pullFields);
+  // Fields filled with no event leave the state empty, so Continue is disabled and a submit cannot be reached: focusing
+  // or pressing anywhere in the form pulls the values first, which enables Continue.
+  for (const t of ['focusin', 'pointerdown'] as const) form.addEventListener(t, pullFields);
   form.addEventListener('submit', (e) => { e.preventDefault(); pullFields(); void d.account.continue(); });
   acct.body.append(hint, form);
 

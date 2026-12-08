@@ -820,6 +820,14 @@ describe('the Start form keeps what the browser filled', () => {
   const setBoth = (r: Rig, n: string, p: string) => { nameOf(r).value = n; (r.doc.getElementById('dwfd-pw') as HTMLInputElement).value = p; };
   const fire = (r: Rig, id: string, t = 'input') => r.doc.getElementById(id)!.dispatchEvent(new r.win.Event(t, { bubbles: true }));
   const cont = (r: Rig) => q<HTMLButtonElement>(r, 'form button[type="submit"]');
+  // FilesFlow listens to progress only once a download runs, so start a real one: a bare emit reaches no listener.
+  const startDownload = async (r: Rig) => {
+    const consent = q<HTMLInputElement>(r, '.dwfd-option[data-primary] input');
+    consent.checked = true;
+    consent.dispatchEvent(new r.win.Event('change', { bubbles: true }));
+    q<HTMLButtonElement>(r, '.dwfd-option[data-primary] button').click();
+    await ticks(1);
+  };
   const tick = (r: Rig) => r.client.emit(progress({ bytesDone: 1, bytesTotal: 500, etaSeconds: 60 }));
 
   it('B: both values set, then only the username fires input: the password survives and Continue is enabled', async () => {
@@ -831,34 +839,40 @@ describe('the Start form keeps what the browser filled', () => {
     expect(r.door.state().account.password).toBe('hunter2hunter2');
   });
 
-  it('C: a password lands with no event, then any store update (a progress tick): it is not wiped', async () => {
+  it('C: values land with no event at all, then a download progress tick: nothing is wiped', async () => {
     const r = await rig();
-    type(r, 'dwfd-acct', 'lanternrunner');
-    (r.doc.getElementById('dwfd-pw') as HTMLInputElement).value = 'hunter2hunter2';
+    await startDownload(r);
+    setBoth(r, 'lanternrunner', 'hunter2hunter2');
     tick(r);
-    await ticks(3);
+    tick(r);
+    expect(r.door.state().files.kind).toBe('downloading'); // the update really ran
+    expect(nameOf(r).value).toBe('lanternrunner');
     expect(pwOf(r)).toBe('hunter2hunter2');
     fire(r, 'dwfd-pw', 'change');
     expect(cont(r).disabled).toBe(false);
   });
 
-  it('a progress tick after the fields were filled does not touch them', async () => {
+  it('a password filled with no event, after the name was typed, survives a progress tick', async () => {
     const r = await rig();
-    setBoth(r, 'lanternrunner', 'hunter2hunter2');
-    fire(r, 'dwfd-pw');
+    await startDownload(r);
+    type(r, 'dwfd-acct', 'lanternrunner');
+    (r.doc.getElementById('dwfd-pw') as HTMLInputElement).value = 'hunter2hunter2';
     tick(r);
-    tick(r);
-    await ticks(3);
-    expect(nameOf(r).value).toBe('lanternrunner');
+    expect(r.door.state().files.kind).toBe('downloading');
     expect(pwOf(r)).toBe('hunter2hunter2');
   });
 
-  it('submit reads DOM values that were filled with no events at all', async () => {
-    const r = await rig();
-    setBoth(r, 'LanternRunner', 'hunter2hunter2');
-    q<HTMLFormElement>(r, 'form').dispatchEvent(new r.win.Event('submit', { cancelable: true, bubbles: true }));
-    await ticks(10);
-    expect(r.lists).toEqual([{ username: 'lanternrunner', password: 'hunter2hunter2' }]);
+  it('values filled with no event: focusing or pressing in the form enables Continue, and the real click signs in with them', async () => {
+    for (const t of ['focusin', 'pointerdown']) {
+      const r = await rig();
+      setBoth(r, 'LanternRunner', 'hunter2hunter2');
+      expect(cont(r).disabled).toBe(true); // the state has not seen them: a submit could not be reached
+      q<HTMLFormElement>(r, 'form').dispatchEvent(new r.win.Event(t, { bubbles: true }));
+      expect(cont(r).disabled).toBe(false);
+      cont(r).click();
+      await ticks(10);
+      expect(r.lists).toEqual([{ username: 'lanternrunner', password: 'hunter2hunter2' }]);
+    }
   });
 
   it('a password event does not clear the name-change result (only a changed name does)', async () => {
