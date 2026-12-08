@@ -93,14 +93,34 @@ describe('PatrolMarkerOverlay', () => {
   });
 });
 
+describe('PatrolMarkerOverlay ring occlusion', () => {
+  it('both ring materials are depth-tested, not depth-written, with a negative polygon offset', () => {
+    const o = new PatrolMarkerOverlay(new THREE.Group());
+    o.setPoints([{ x: 0, y: 0, z: 0 }, { x: 1, y: 0, z: 1 }], 0);
+    for (const m of meshes(o)) {
+      const mat = m.material as THREE.MeshBasicMaterial;
+      expect(mat.depthTest).toBe(true);
+      expect(mat.depthWrite).toBe(false);
+      expect(mat.polygonOffset).toBe(true);
+      expect(mat.polygonOffsetFactor).toBeLessThan(0);
+      expect(mat.polygonOffsetUnits).toBeLessThan(0);
+      expect(mat.transparent).toBe(true);
+      expect(m.renderOrder).toBe(11);
+    }
+  });
+});
+
 describe('PatrolMarkerOverlay ribbon', () => {
-  it('is transparent, vertex-coloured, depthWrite and depthTest off, fog off, never raycast; hidden until a ribbon is shown', () => {
+  it('is transparent, vertex-coloured, depthTest on and depthWrite off with a negative polygon offset, fog off, never raycast; hidden until a ribbon is shown', () => {
     const o = new PatrolMarkerOverlay(new THREE.Group());
     const mat = o.ribbon.material as THREE.MeshBasicMaterial;
     expect(mat.transparent).toBe(true);
     expect(mat.vertexColors).toBe(true);
     expect(mat.depthWrite).toBe(false);
-    expect(mat.depthTest).toBe(false); // slopes never hide it
+    expect(mat.depthTest).toBe(true); // walls, ceilings and hills occlude it
+    expect(mat.polygonOffset).toBe(true); // wins against the floor it lies on
+    expect(mat.polygonOffsetFactor).toBeLessThan(0);
+    expect(mat.polygonOffsetUnits).toBeLessThan(0);
     expect(mat.fog).toBe(false);
     expect(mat.opacity).toBe(PATROL_RIBBON_OPACITY);
     expect(o.ribbon.visible).toBe(false);
