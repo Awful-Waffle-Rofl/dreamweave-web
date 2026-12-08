@@ -108,6 +108,14 @@ describe('NavWaypointOverlay: the world marker', () => {
     expect(overlay.ringMesh.visible).toBe(false); // the ring is for the last 60 m
     expect(scene.children.filter((c) => c.visible)).toHaveLength(2); // beam and label
   });
+  it('the waypoint beam is not lifted: it still starts at y 0 at the flat 0.55 base (origin/main values)', () => {
+    const { overlay, camera } = setup();
+    overlay.update(store(GOLDEN, 2).state, westOf(GOLD_OUT, 100.5, 50.25, 12, 340, camera), false, OUTDOOR_VIEW, 1, camera);
+    const g = overlay.beamMesh.geometry;
+    g.computeBoundingBox();
+    expect(g.boundingBox!.min.y).toBe(0);
+    expect(g.getAttribute('color').getX(0)).toBeCloseTo(0.55, 6);
+  });
   it('the ring shows within 60 m', () => {
     const { overlay, camera } = setup();
     overlay.update(store(GOLDEN, 2).state, westOf(GOLD_OUT, 100.5, 50.25, 12, 40, camera), false, OUTDOOR_VIEW, 1, camera);
