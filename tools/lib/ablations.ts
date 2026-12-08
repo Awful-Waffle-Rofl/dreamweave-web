@@ -1195,6 +1195,48 @@ const creatureOffscreenOff: Ablation = {
   },
 };
 
+/**
+ * lod.fast.off: the A/B for perf-lab lead 4 (packages/renderer/src/dreamweave/perf/lodFast.ts, `?lodfast=`). It ADDS work: with the switch on
+ * (the DreamWeave default) DegradeLod.updateParts tests each server object once per frame against the range of its distance over which none
+ * of its parts can change degrade level, and evaluates the parts only when it left that range (or a degrade parameter changed); the row puts
+ * the per-part loop back through `acDebug.setLodFast(false)`, so its delta (the lod phase) is the candidate's saving. Both paths give every
+ * part the same level, so the flip is safe live. Apply remembers the override it found and revert puts it back. The control counts parts
+ * the grouped path skipped per frame (the report's `skipped`, reset by each read): above 0 on, 0 off.
+ */
+const LOD_FAST_NAME = 'lod.fast.off';
+
+const lodFastOff: Ablation = {
+  name: LOD_FAST_NAME,
+  addsWork: true,
+  describe: 'puts DegradeLod.updateParts\' per-part loop back (acDebug.setLodFast(false)) in place of the per-object range test (dreamweave/perf/lodFast.ts), which evaluates an object\'s parts only when one of them could change degrade level; every part takes the same level either way, so the row\'s delta (the lod phase) is what the lod-fast candidate saves',
+  apply: `(() => {
+    const d = (${AC_DEBUG}); if (!d || typeof d.setLodFast !== 'function') throw new Error(${JSON.stringify(LOD_FAST_NAME)} + ': acDebug.setLodFast is missing (renamed, or the page predates the candidate)');
+    const S = (window.__perfAbl ||= {}); if (S[${JSON.stringify(LOD_FAST_NAME)}]) return { already: true, touched: [] };
+    const cur = d.setLodFast();
+    S[${JSON.stringify(LOD_FAST_NAME)}] = { was: cur.override };
+    const r = d.setLodFast(false);
+    return { was: cur.override, wasOn: cur.on, on: r.on, touched: [] };
+  })()`,
+  revert: `(() => {
+    const S = window.__perfAbl; const rec = S && S[${JSON.stringify(LOD_FAST_NAME)}]; if (!rec) return { restored: false, replacedByGame: false, gameOwned: [] };
+    const d = (${AC_DEBUG}); const r = d && typeof d.setLodFast === 'function' ? d.setLodFast(rec.was) : null;
+    delete S[${JSON.stringify(LOD_FAST_NAME)}];
+    return { restored: !!r && r.override === rec.was, replacedByGame: false, gameOwned: [] };
+  })()`,
+  control: {
+    quantity: 'degrade parts the grouped path left alone per frame (acDebug.setLodFast().skipped)',
+    observe: `(async () => {
+      ${FRAMES_JS}
+      const d = (${AC_DEBUG}); if (!d || typeof d.setLodFast !== 'function') throw new Error('observe: acDebug.setLodFast is missing');
+      d.setLodFast();
+      const start = f0();
+      await frames(${CONTROL_FRAMES});
+      return d.setLodFast().skipped / ran(start);
+    })()`,
+    expect: { kind: 'zero' },
+  },
+};
+
 /** The v1 catalog, in the plan's order. */
 export const ABLATIONS: readonly Ablation[] = [
   objectsAnim,
@@ -1227,6 +1269,7 @@ export const ABLATIONS: readonly Ablation[] = [
   particlesUpdateOff,
   creatureWalkOff,
   creatureOffscreenOff,
+  lodFastOff,
 ];
 
 export const ABLATION_NAMES: readonly string[] = ABLATIONS.map((a) => a.name);
@@ -1266,10 +1309,11 @@ export function fingerprintTask(): string {
       'acDebug.doorClose': dbg && typeof dbg.setDoorClose === 'function' ? String(dbg.setDoorClose().override) + '/' + String(!!dbg.setDoorClose().dry) : 'none',
       'acDebug.doorwayQuery': dbg && typeof dbg.setDoorwayQuery === 'function' ? String(dbg.setDoorwayQuery().override) + '/' + String(!!dbg.setDoorwayQuery().dry) : 'none',
       'acDebug.doorwayPlanes': dbg && typeof dbg.setDoorwayPlanes === 'function' ? String(dbg.setDoorwayPlanes().override) + '/' + String(!!dbg.setDoorwayPlanes().dry) : 'none',
-      // The two perf-lab candidate switches (creature.walk.off, creature.offscreen.off). A no-argument call reports the override; it also
+      // The perf-lab candidate switches (creature.walk.off, creature.offscreen.off, lod.fast.off). A no-argument call reports the override; it also
       // resets that report's per-frame counter, which each row's control resets itself before it counts.
       'acDebug.creatureWalk': dbg && typeof dbg.setCreatureWalk === 'function' ? String(dbg.setCreatureWalk().override) : 'none',
       'acDebug.offscreenObjects': dbg && typeof dbg.setOffscreenObjects === 'function' ? String(dbg.setOffscreenObjects().override) : 'none',
+      'acDebug.lodFast': dbg && typeof dbg.setLodFast === 'function' ? String(dbg.setLodFast().override) : 'none',
       'renderer.shadowMap.render': sm.renderer.shadowMap ? (own(sm.renderer.shadowMap, 'render') ? idOf(sm.renderer.shadowMap.render) : 'proto') : 'none',
       'renderer.renderBufferDirect': own(sm.renderer, 'renderBufferDirect') ? idOf(sm.renderer.renderBufferDirect) : 'proto',
       'terrainPool.frustumCulled': ac.terrainRenderer && typeof ac.terrainRenderer.poolMeshes === 'function' ? (ac.terrainRenderer.poolMeshes().some((m) => m.frustumCulled) ? 'on' : 'off') : 'none', // a scalar: pool meshes come and go while streaming, so a per-mesh string would refuse every row's restore check

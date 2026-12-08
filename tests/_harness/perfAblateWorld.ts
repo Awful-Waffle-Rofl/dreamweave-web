@@ -229,6 +229,11 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
   let offscreenOverride: boolean | null = null;
   let offscreenSkipped = 0;
   const offscreenLive = (): boolean => offscreenOverride ?? true;
+  // acDebug.setLodFast (main.ts, dreamweave/perf/lodFast.ts): the DreamWeave page default is on; `skipped` counts two parts per visible server
+  // root per frame while on (their object could not change level), reset by each report.
+  let lodFastOverride: boolean | null = null;
+  let lodFastSkipped = 0;
+  const lodFastLive = (): boolean => lodFastOverride ?? true;
   let creatureWalks = 0;
   const creatureWalkLive = (): boolean => creatureWalkOverride ?? true;
   // The doorway flood's candidates: meshes of a punch-held cell group (PortalPunch.ts setCellStencilClip tags the group). The flood is off by default (main.ts doorwayFloodDebug null,
@@ -419,6 +424,11 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
         const skipped = offscreenSkipped; offscreenSkipped = 0;
         return { on: offscreenLive(), override: offscreenOverride, skipped };
       },
+      setLodFast: (on?: boolean | null) => {
+        if (on !== undefined) lodFastOverride = on === null ? null : !!on;
+        const skipped = lodFastSkipped; lodFastSkipped = 0;
+        return { on: lodFastLive(), override: lodFastOverride, skipped, evaluated: 0, registered: 0 };
+      },
       setCreatureWalk: (on?: boolean | null) => {
         if (on !== undefined) creatureWalkOverride = on === null ? null : !!on;
         const walks = creatureWalks; creatureWalks = 0;
@@ -509,6 +519,7 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
     sceneManager.render();
     // The owned walk runs once per visible server root inside the render's scene walk (HiddenSubtreeMatrixSkip skips a hidden root).
     if (creatureWalkLive()) for (const c of scene.children) if (c.name.startsWith('server_') && c.visible) creatureWalks++;
+    if (lodFastLive()) for (const c of scene.children) if (c.name.startsWith('server_') && c.visible) lodFastSkipped += 2;
     if (offscreenLive()) { let k = 0; for (const c of scene.children) if (c.name.startsWith('server_') && c.visible && (k++ & 1) === 1) offscreenSkipped++; }
     for (const m of floodHidden) m.visible = true;
     for (const m of queryHidden) m.visible = true;

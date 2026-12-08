@@ -292,6 +292,7 @@ if (CENSUS) {
 // ---- timing ----
 if (argv.includes('--offscreen')) await benchOffscreen();
 if (argv.includes('--turn')) await benchTurn();
+if (argv.includes('--lod')) await benchLod();
 const mini = new THREE.Scene();
 for (const r of roots) mini.add(r);
 mini.updateMatrixWorld(true);
@@ -470,6 +471,72 @@ async function benchTurn(): Promise<never> {
   });
   const res = { mode: 'turn', tier: TIER, hold: HOLD, cycles: CYCLES, creatures: roots.length, off: sum(arms.off), on: sum(arms.on), stats: oo.readStats() };
   reg.dispose();
+  console.log = log;
+  console.log(JSON.stringify(res, null, 1));
+  if (JSON_OUT) writeFileSync(JSON_OUT, JSON.stringify(res, null, 1));
+  process.exit(0);
+}
+
+/**
+ * `--lod`: the census of what DegradeLod.updateParts walks for the pack (registered parts, per object, by level, chain
+ * band edges) and its per-call cost while the rig camera sweeps the pack, with the lodfast switch (when present) off and
+ * on in alternating pairs.
+ */
+async function benchLod(): Promise<never> {
+  let fast: { setLodFastOverride(on: boolean | null): void } | null = null;
+  try { fast = await import('../packages/renderer/src/dreamweave/perf/lodFast.js'); } catch { fast = null; }
+  const lod = world.degradeLod as unknown as {
+    partCount: number; levelCensus(): Record<number, number>; lastUpdate: Record<string, number>;
+    updateParts(v: THREE.Vector3, s: THREE.Object3D): void; tick(dt: number): void; effectiveDegradeDistance: number; bias: number;
+    objectDistance2dSq: number; parts: Set<{ part: THREE.Object3D; object: THREE.Object3D | null; chain: { degrades: { idealDist: number; minDist: number; maxDist: number }[] } }>;
+  };
+  const scene = world.sceneManager.scene;
+  const view = (i: number): void => {
+    placeCamera(world, { kind: 'rig', x: px, z: pz, yaw: ((PLAYER.heading + 3 * i) * Math.PI) / 180 }, PLAYER.z);
+    cam.updateMatrixWorld(true);
+    cam.getWorldPosition(viewer);
+  };
+  const step = (): void => { clock.advance(FRAME_MS); som.updateAnimations(FRAME_MS / 1000); lod.tick(FRAME_MS / 1000); scene.updateMatrixWorld(); };
+  view(0); step(); lod.updateParts(viewer, scene);
+  const perObject = new Map<THREE.Object3D, number>();
+  const levels = new Map<number, number>();
+  for (const e of lod.parts) {
+    const o = e.object ?? e.part.parent ?? e.part;
+    perObject.set(o, (perObject.get(o) ?? 0) + 1);
+    levels.set(e.chain.degrades.length, (levels.get(e.chain.degrades.length) ?? 0) + 1);
+  }
+  const edges = new Set<string>();
+  for (const e of lod.parts) edges.add(e.chain.degrades.map((l) => `${l.minDist}/${l.idealDist}/${l.maxDist}`).join(' | '));
+  const census = {
+    registeredParts: lod.partCount, objects: perObject.size, partsPerObject: [...new Set(perObject.values())].sort((a, b) => a - b),
+    chainLengths: Object.fromEntries(levels), distinctChains: edges.size, chains: [...edges].slice(0, 12),
+    levelCensus: lod.levelCensus(), lastUpdate: { ...lod.lastUpdate },
+    degradeDistance: lod.effectiveDegradeDistance, bias: lod.bias, objectSortDistance: Math.sqrt(lod.objectDistance2dSq),
+  };
+  const tA: number[] = [], tB: number[] = [], d: number[] = [];
+  const evalA: number[] = [], evalB: number[] = [];
+  const once = (on: boolean): number => {
+    fast?.setLodFastOverride(on);
+    step();
+    const t0 = hr(); lod.updateParts(viewer, scene); const t1 = hr();
+    (on ? evalB : evalA).push(lod.lastUpdate.evaluated);
+    return t1 - t0;
+  };
+  for (let i = 0; i < 240; i++) { view(i); once(false); if (fast) once(true); }
+  for (let i = 0; i < FRAMES; i++) {
+    view(i);
+    if (!fast) { tA.push(once(false)); continue; }
+    let a, b;
+    if (i % 2 === 0) { a = once(false); b = once(true); } else { b = once(true); a = once(false); }
+    tA.push(a); tB.push(b); d.push(b - a);
+  }
+  const mean = (xs: number[]): number => xs.reduce((p, q) => p + q, 0) / Math.max(1, xs.length);
+  const res = {
+    mode: 'lod', tier: TIER, frames: FRAMES, census,
+    off: { updatePartsUs: r2(med(tA)), perPartUs: r2(med(tA) / lod.partCount), evaluatedPerFrame: r2(mean(evalA)) },
+    ...(fast ? { on: { updatePartsUs: r2(med(tB)), evaluatedPerFrame: r2(mean(evalB)) }, pairedDeltaUs: r2(med(d)) } : {}),
+    levelCensusEnd: lod.levelCensus(),
+  };
   console.log = log;
   console.log(JSON.stringify(res, null, 1));
   if (JSON_OUT) writeFileSync(JSON_OUT, JSON.stringify(res, null, 1));

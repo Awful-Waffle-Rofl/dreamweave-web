@@ -46,6 +46,7 @@ describe('catalog', () => {
       'objects.anim', 'objects.anim.remote', 'objects.hidden', 'buildings.hidden', 'scenery.hidden', 'terrain.hidden', 'particles.hidden', 'sky.hidden', 'hud.hidden', 'shadows.off', 'render.null',
       'objects.cullcasters-off', 'doorway.flood', 'doorway.query', 'doorway.doorclose', 'doorway.planes', 'terrain.cull',
       'lights.weapons.off', 'lights.setup.off', 'lights.all.off', 'shadows+lights.off', 'creature.walk.off', 'creature.offscreen.off',
+      'lod.fast.off',
     ]));
     expect(new Set(ABLATION_NAMES).size).toBe(ABLATION_NAMES.length);
     for (const a of ABLATIONS) {
@@ -338,6 +339,24 @@ describe('controls', () => {
     const w = createFakeWorld(FULL_WORLD);
     delete w.page.win.acDebug.setOffscreenObjects;
     await expect(w.page.evaluate(ablationByName('creature.offscreen.off').apply)).rejects.toThrow(/acDebug\.setOffscreenObjects is missing/);
+  });
+  it('lod.fast.off: adds work, flips the grouped path off and back to the override it found, and the control reads 0 off', async () => {
+    const a = ablationByName('lod.fast.off');
+    expect(a.addsWork).toBe(true);
+    const w = createFakeWorld(FULL_WORLD);
+    const base = (await w.page.evaluate(a.control.observe)) as number;
+    expect(base).toBeGreaterThan(0);
+    const applied = (await w.page.evaluate(a.apply)) as { was: boolean | null; on: boolean };
+    expect(applied).toMatchObject({ was: null, on: false });
+    expect(await w.page.evaluate(a.control.observe)).toBe(0);
+    const reverted = (await w.page.evaluate(a.revert)) as { restored: boolean };
+    expect(reverted.restored).toBe(true);
+    expect(await w.page.evaluate(a.control.observe)).toBeGreaterThan(0);
+  });
+  it('lod.fast.off: a page without acDebug.setLodFast refuses at apply, naming the missing handle', async () => {
+    const w = createFakeWorld(FULL_WORLD);
+    delete w.page.win.acDebug.setLodFast;
+    await expect(w.page.evaluate(ablationByName('lod.fast.off').apply)).rejects.toThrow(/acDebug\.setLodFast is missing/);
   });
   it('objects.cullcasters-off tags with the key the cull really writes (DOORWAY_CULLED_KEY)', () => {
     expect(CULL_TAG_KEY).toBe(DOORWAY_CULLED_KEY);
