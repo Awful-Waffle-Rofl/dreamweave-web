@@ -655,7 +655,7 @@ describe('wiring (source scans: the live tools cannot drift from the rules)', ()
   const NEVER_LOGS_IN = ['lib/crowd-spawn.ts', 'lib/perf-scenario.ts', 'gen-crowd-scenarios.ts']; // the generator imports worldToCell only and writes files
   it('exactly the known tools import crowd-spawn, so a NEW one has to be looked at here', () => {
     const importers = toolFiles().filter((f) => IMPORTS_CROWD.test(f.text)).map((f) => f.rel).sort();
-    expect(importers).toEqual(['gen-crowd-scenarios.ts', 'lib/perf-ab-session.ts', 'lib/perf-scenario.ts', 'perf-ablate.ts', 'perf-crowd-restore.ts', 'perf-scenario.ts', 'perf-world-reset.ts']);
+    expect(importers).toEqual(['gen-crowd-scenarios.ts', 'lib/perf-ab-session.ts', 'lib/perf-scenario.ts', 'perf-ablate.ts', 'perf-crowd-restore.ts', 'perf-drawcall-probe.ts', 'perf-scenario.ts', 'perf-world-reset.ts']);
   });
   it('every tool that imports crowd-spawn and logs in calls the local-target guard, and every enterWorld( is preceded by a guard CALL in the same function', () => {
     for (const f of toolFiles().filter((x) => IMPORTS_CROWD.test(x.text) && !NEVER_LOGS_IN.includes(x.rel))) {

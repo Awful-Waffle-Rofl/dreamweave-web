@@ -102,6 +102,46 @@ eq('uninstall twice is a no-op', p.run(uninstallFrameRecorderTask()), false);
   try { u.run('"use strict";' + installFrameRecorderTask()); } catch { threw = true; }
   eq('wrapping fails part-way: scene wrapper unwound, no handle', [threw, u.scene.updateMatrixWorld === origU, u.run('window.__perfRec === undefined')], [true, true, true]);
 }
+// drawCallsTotal with three's real counter semantics: render() resets info.render at its START only while info.autoReset is on; the gfx pipeline's post passes and the indoor
+// view's passes run with it off, so the counter is cumulative across their calls and the frame total must sum INCREMENTS, not reads.
+{
+  type Draws = { draws: number; updateMatrixWorld(): void };
+  const dr = (n: number): Draws => ({ draws: n, updateMatrixWorld() { /* no matrices in the fake */ } });
+  type Three = { info: { autoReset: boolean; render: { calls: number; triangles: number }; reset(): void }; render(s: Draws): void };
+  const mk = (script: (r: Three) => void) => {
+    class ThreeLike {
+      info = { autoReset: true, render: { calls: 0, triangles: 0 }, reset() { this.render.calls = 0; this.render.triangles = 0; } };
+      render(s: Draws) { s.updateMatrixWorld(); if (this.info.autoReset) this.info.reset(); this.info.render.calls += s.draws; }
+      getContext() { return { getExtension: () => null }; }
+    }
+    const renderer = new ThreeLike();
+    let clock = 0;
+    const scene = { updateMatrixWorld() { clock += 1; } };
+    class Timer { enabled = true; frameMs = new Float64Array(FRAME_PHASES.length); begin() { this.frameMs.fill(0); } }
+    const fp = new Timer();
+    const win: Record<string, unknown> = { __ac: { framePhases: fp, sceneManager: { scene, renderer, render() { script(renderer); } }, degradeLod: { controller: { degMul: 1 } } } };
+    const ctx = { window: win, performance: { now: () => clock }, requestAnimationFrame: () => 1, Object, Math, Float64Array };
+    const run = (js: string): unknown => runInNewContext(js, ctx);
+    run(installFrameRecorderTask()); run('window.__ac.framePhases.begin()');
+    for (let i = 0; i < 3; i++) { (win.__ac as { sceneManager: { render(): void } }).sceneManager.render(); run('window.__ac.framePhases.begin()'); }
+    return (run(readFrameRecorderTask()) as FrameRecording).frames;
+  };
+  // The Enhanced pipeline's frame (GfxPipeline.renderFrame): the world draws 500 with autoReset on, then autoReset goes off for the depth resolve, two passes and the composite;
+  // at the end the world's snapshot is written back and autoReset restored. True draws: 500 + 1 + 3 + 3 + 1 = 508. The reads are 500, 501, 504, 507, 508.
+  const pipeline = (r: Three): void => {
+    r.render(dr(500)); r.info.autoReset = false; r.render(dr(1)); r.render(dr(3)); r.render(dr(3)); r.render(dr(1));
+    r.info.render.calls = 500; r.info.autoReset = true;
+  };
+  const f1 = mk(pipeline);
+  eq('pipeline frame (autoReset off for the passes): drawCallsTotal is the TRUE 508, not the sum of the cumulative reads (2520)', f1.slice(1).map((f) => f.context.drawCallsTotal), [508, 508]);
+  // The indoor view's frame (IndoorView): reset once, autoReset off, three render calls of 100 / 50 / 25: reads 100, 150, 175; true 175.
+  const f2 = mk((r) => { r.info.reset(); r.info.autoReset = false; r.render(dr(100)); r.render(dr(50)); r.render(dr(25)); r.info.autoReset = true; });
+  eq('indoor multi-group frame: drawCallsTotal 175 (not 425), drawCalls (the last read) is the same 175', [f2[1].context.drawCallsTotal, f2[1].context.drawCalls], [175, 175]);
+  // autoReset on for every call (Classic): each call's read is its own count, so the sum is the sum of the reads.
+  const f3 = mk((r) => { r.render(dr(40)); r.render(dr(7)); });
+  eq('autoReset on for every call: the sum of the reads, 47, drawCalls the last call 7', [f3[1].context.drawCallsTotal, f3[1].context.drawCalls], [47, 7]);
+  // a renderer with no autoReset flag at all counts as autoReset on: the fakePage block above (info is only {render}) pins that, 123 + 123 = 246.
+}
 // gpuMs: measured frames carry it, an unlanded or disjoint result does not (never 0); drawCallsTotal sums every render call of the frame.
 {
   let landed = true;

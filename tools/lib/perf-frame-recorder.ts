@@ -16,10 +16,15 @@
  * Install throws (before wrapping anything; a failure part-way unwinds what it wrapped) when FramePhaseTimer is disabled: DreamWeave
  * builds it off without ?diag=1, and every phase would then record 0 ms.
  * `render.submit` is ALL renderer.render time in the frame (the main pass plus any mirror / post / composite renders), less the
- * matrix time inside them; `drawCalls` / `triangles` are renderer.info of the LAST render call of the frame (world + post), never a cost.
- * `drawCallsTotal` is the SUM of `renderer.info.render.calls` over the frame's outermost render calls (the main pass, the mirror, the post and composite
- * passes), so a frame that draws the scene twice reads twice; a count, so context. A render call nested inside another one keeps only what the outer call's
- * counter still holds after the inner one reset it (three resets `info` at the start of each render call).
+ * matrix time inside them; `drawCalls` / `triangles` are renderer.info as read after the LAST render call of the frame, never a cost: with the gfx pipeline's or the indoor
+ * view's autoReset off that counter is cumulative since the world render reset it, so it is the frame's world + post count; the shadow pass's own draws (the `dwShadow.carrier` render, 71 to 320 a
+ * frame on the outdoor frames measured, autoReset on) come BEFORE the world render, which resets the counter, so they are not in it; in a frame whose calls all reset it, only the last call's.
+ * `drawCallsTotal` is the frame's draw calls summed over its outermost render calls (the main pass, the mirror, the post and composite passes), so a frame that draws the scene
+ * twice counts twice; a count, so context. Each call adds what IT drew: `info.render.calls` read after the call while three's autoReset was on (it resets at the start of a call),
+ * and the rise of the counter over the call while autoReset was off (then the counter is cumulative: summing the reads counted the early draws again for every later call, 5x to 20x
+ * on a pipeline frame). Measured live with tools/perf-drawcall-probe.ts (real WebGL draws counted at the context): an outdoor pipeline frame is 2 scene renders (shadow carrier, world) plus
+ * 19 post render calls (an empty depth resolve and 18 one-draw passes, the last to the canvas), the old sum read 10074 against a true 592 (589 plain draws + 3 multi-draw calls), the new sum 592; an indoor frame 1462 against 246, the new sum 246. A render call nested inside another one keeps only what the outer call's counter still holds after
+ * the inner one reset it (autoReset on).
  *
  * `gpuMs` (cost, ms) is the frame's GPU time by the gfx-ab method (tools/gfx-ab.ts INSTALL_RECORDER_JS): one EXT_disjoint_timer_query_webgl2 TIME_ELAPSED query
  * around the whole `sceneManager.render()` (the scene pass plus every pipeline pass), read back a few frames later and attached to its frame. It is ABSENT
@@ -90,11 +95,15 @@ export function installFrameRecorderTask(): string {
       const t = performance.now(); const r = orig.apply(this, arguments); rec.matrix += performance.now() - t; return r;
     });
     wrap(renderer, 'render', (orig) => function () {
+      // three resets renderer.info at the START of a render call only while info.autoReset is on (the default). The gfx pipeline's post passes and the indoor view's passes run with it OFF,
+      // and then info.render.calls is CUMULATIVE since the last reset: this call's own draws are what it added, so the frame total sums increments, not reads (summing the reads counts
+      // the early draws again for every later call: 20x on a frame of 20 render calls). Read the flag and the counter BEFORE the call, as the call itself reads the flag first.
+      const inf0 = renderer.info; const autoReset = !inf0 || inf0.autoReset !== false; const calls0 = inf0 && inf0.render ? inf0.render.calls : 0;
       rec.depth++; const t = performance.now();
       try { return orig.apply(this, arguments); }
       finally {
         const d = performance.now() - t; rec.depth--; rec.submit += d;
-        const info = renderer.info && renderer.info.render; if (info) { rec.calls = info.calls; rec.tris = info.triangles; if (rec.depth === 0) rec.callsTotal += info.calls; }
+        const info = renderer.info && renderer.info.render; if (info) { rec.calls = info.calls; rec.tris = info.triangles; if (rec.depth === 0) rec.callsTotal += autoReset ? info.calls : info.calls - calls0; }
       }
     });
     if (rec.ext && typeof sm.render === 'function') {
