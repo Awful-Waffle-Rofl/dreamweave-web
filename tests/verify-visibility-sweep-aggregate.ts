@@ -7,7 +7,7 @@ import {
   FLAG, REASON, aggregateSweep, drawsToMs, percentile, selectPositions, yawHeadings, MS_PER_90_DRAWS,
   type Candidate, type ObjectTable, type PoseRecord, type SweepMaterial, type SweepObject, type SweepRound, type SweepRow,
 } from '../tools/lib/visibility-sweep-lib.ts';
-import { bucketChartSvg, formatLocationSummary, indoorTotals, rankIndoorPoses, renderSweepHtml, summarizePose, type LocationResult, type PoseSummary, type SweepFile } from '../tools/lib/visibility-sweep-report.ts';
+import { bucketChartSvg, describeFalseCulls, formatLocationSummary, indoorTotals, rankIndoorPoses, renderSweepHtml, summarizePose, type LocationResult, type PoseSummary, type SweepFile } from '../tools/lib/visibility-sweep-report.ts';
 import type { PassRecord } from '../tools/lib/visibility-sweep-lib.ts';
 import { locationKind, parseArgs, planLocation, utcStamp } from '../tools/visibility-sweep.ts';
 
@@ -438,3 +438,22 @@ describe('aggregateSweep subsystem matrix', () => {
   });
 });
 
+
+describe('describeFalseCulls: a dry tag on a draw that reached the final image', () => {
+  const t = table(['tree', 'rock', 'wall']);
+  it('names the tagged draws that read visible, apart from the precision suspects, and counts the poses', () => {
+    const poses = [
+      pose(0, [R(0, REASON.visible, 1, FLAG.tagged), R(1, REASON.terrain, 0, FLAG.tagged), R(2, REASON.visible, 1)]),
+      pose(1, [R(1, REASON.visible, 1, FLAG.tagged | FLAG.precision)]),
+      pose(2, [R(2, REASON.covered, 0, FLAG.tagged)]),
+    ];
+    const n = describeFalseCulls('L', 'indoor ', poses, t)!;
+    expect(n).toContain('2 tagged draws reached a pixel of the final image, in 2 of 3 indoor poses');
+    expect(n).toContain('1 of them are LEQUAL precision suspects');
+    expect(n).toContain('not suspects: tree [server] pose 0 pass 0');
+    expect(n).not.toContain('rock [server] pose');
+  });
+  it('is null when every tagged draw is waste, and when nothing is tagged (a visible draw nobody tagged is not a false cull)', () => {
+    expect(describeFalseCulls('L', '', [pose(0, [R(0, REASON.terrain, 0, FLAG.tagged), R(1, REASON.visible, 1)])], t)).toBeNull();
+  });
+});

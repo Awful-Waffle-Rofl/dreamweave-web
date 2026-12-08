@@ -42,7 +42,7 @@ import {
   REASON_SRC, SUBSYSTEM_SRC, SWEEP_PAGE_SRC, aggregateSweep, judgeCapture, judgeControls, judgePixel, pixelTolerated, selectPositions, splitPasses, yawHeadings,
   type Candidate, type PixelControls, type ObjectTable, type PoseRecord, type SweepCapture,
 } from './lib/visibility-sweep-lib.ts';
-import { METHOD_NOTES, TRUSTED_SHARE, formatSweepSummary, renderSweepHtml, summarizePose, type GroupResult, type LocationKind, type LocationResult, type PoseSummary, type SweepFile } from './lib/visibility-sweep-report.ts';
+import { METHOD_NOTES, TRUSTED_SHARE, describeFalseCulls, formatSweepSummary, renderSweepHtml, summarizePose, type GroupResult, type LocationKind, type LocationResult, type PoseSummary, type SweepFile } from './lib/visibility-sweep-report.ts';
 
 export const DEFAULT_OUT_DIR = join(homedir(), 'perf-lab', 'probes');
 export const DEFAULT_LOCATIONS = ['town-noon', 'a9b4-census', 'dungeon-1'];
@@ -427,6 +427,8 @@ export async function runLocation(page: PerfPage, scenario: PerfScenario, opts: 
       const kept = resc.filter((n) => (n.rescuedDraws ?? 0) > 0);
       gnotes.push(`${scenario.name}: zero-set rescue on ${resc.length} of ${mine.length} ${label}poses (${kept.length} kept: ${kept.reduce((a, n) => a + (n.rescuedDraws ?? 0), 0)} draws reclassified visible, ${kept.reduce((a, n) => a + (n.rescued ?? 0), 0)} objects; ${resc.length - kept.length} failed the re-check and the pose with it); bisect renders per rescued pose: most ${Math.max(...resc.map((n) => n.bisectRenders ?? 0))}; budget spent in ${resc.filter((n) => n.budgetSpent).length} poses (${resc.reduce((a, n) => a + (n.unexplained ?? 0), 0)} objects rescued unexplained)`);
     }
+    const falseCulls = describeFalseCulls(scenario.name, label, mine, table);
+    if (falseCulls) gnotes.push(falseCulls);
     const first = [...new Set(bad.flatMap((p) => p.problems))].slice(0, 4);
     if (bad.length) {
       const msg = `${scenario.name}: ${bad.length} of ${mine.length} ${label}poses failed a control (${first.join('; ')})`;

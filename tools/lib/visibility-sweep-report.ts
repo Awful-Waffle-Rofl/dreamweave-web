@@ -3,8 +3,8 @@
  * asset, no script). Pure functions over SweepFile; tests/verify-visibility-sweep-lib.ts pins the shape.
  */
 import {
-  MS_PER_90_DRAWS, REASON, REASON_LABEL, REASON_NAMES, WASTE_CODES, WHY_NAMES,
-  type GpuInfo, type PassRecord, type PoseRecord, type ReasonName, type SweepAggregate, type SweepRound, type UnjudgedPass, type Why5Sample,
+  FLAG, MS_PER_90_DRAWS, REASON, REASON_LABEL, REASON_NAMES, WASTE_CODES, WHY_NAMES,
+  type GpuInfo, type ObjectTable, type PassRecord, type PoseRecord, type ReasonName, type SweepAggregate, type SweepRound, type UnjudgedPass, type Why5Sample,
 } from './visibility-sweep-lib.ts';
 
 /** One pose as kept in the file: everything but the per-draw rows, which are optional (they dominate the size). */
@@ -396,6 +396,23 @@ export function renderSweepHtml(file: SweepFile): string {
 // Pose summaries
 
 /** Fold a captured pose into its file form. `keepRows` keeps the raw draw rows. */
+/**
+ * A dry tag (userData.dwWouldCull: a draw some rule WOULD hide) on a draw that reached a pixel of the final image is a false cull of that rule. One note line for a
+ * group's poses, or null when there is none: the count, the poses, and the draws that are not LEQUAL precision suspects by name (a suspect is a draw the sweep read
+ * visible only through its precision rescue, so it is named as such and never hidden). `label` is the group's prefix ('indoor ' or '').
+ */
+export function describeFalseCulls(location: string, label: string, mine: readonly PoseRecord[], table: ObjectTable): string | null {
+  const tv: Array<{ pose: number; pass: number; name: string; sub: string; precision: boolean }> = [];
+  for (const p of mine) for (const q of p.rounds) for (const row of q.rows) {
+    if (!(row[3] & FLAG.tagged) || row[2] !== REASON.visible) continue;
+    const o = table.objects[row[0]];
+    tv.push({ pose: p.index, pass: q.pass?.index ?? 0, name: o ? o.n : '?', sub: o ? (table.subsystems[o.s] ?? '?') : '?', precision: (row[3] & FLAG.precision) !== 0 });
+  }
+  if (tv.length === 0) return null;
+  const hard = tv.filter((t) => !t.precision);
+  return `${location}: DRY TAGS ON VISIBLE DRAWS (false culls): ${tv.length} tagged draws reached a pixel of the final image, in ${new Set(tv.map((t) => t.pose)).size} of ${mine.length} ${label}poses; ${tv.length - hard.length} of them are LEQUAL precision suspects; ${hard.length ? `not suspects: ${hard.slice(0, 8).map((t) => `${t.name} [${t.sub}] pose ${t.pose} pass ${t.pass}`).join(', ')}` : 'none else'}`;
+}
+
 export function summarizePose(p: PoseRecord, camera: PoseSummary['camera'], keepRows: boolean): PoseSummary {
   const r = p.rounds[0];
   const codes = new Array(REASON_NAMES.length).fill(0) as number[];
