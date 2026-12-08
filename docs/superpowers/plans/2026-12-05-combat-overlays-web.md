@@ -24,7 +24,7 @@ STAGE: design - the web-client plan for the combat overlays is written; nothing 
 
 **Tech stack:** TypeScript, three.js (`Vector3.project` with a scratch vector), happy-dom with vitest, and localStorage for settings, as `enhancedMapSetting.ts` does.
 
-**Spec:** `/home/danie/repos/dreamweave-web-wt-combat-overlays/docs/superpowers/specs/2026-12-05-combat-overlays-design.md`
+**Spec:** `~/repos/dreamweave-web-wt-combat-overlays/docs/superpowers/specs/2026-12-05-combat-overlays-design.md`
 
 ## Global constraints
 
@@ -60,11 +60,11 @@ STAGE: design - the web-client plan for the combat overlays is written; nothing 
 
 ## Execution notes for every task
 
-- Worktree: `/home/danie/repos/dreamweave-web-wt-combat-overlays`, branch `feat/combat-overlays`. It has no `node_modules` or `dat` yet. Task 0 runs `npm ci` first.
+- Worktree: `~/repos/dreamweave-web-wt-combat-overlays`, branch `feat/combat-overlays`. It has no `node_modules` or `dat` yet. Task 0 runs `npm ci` first.
 - Only one agent writes to a worktree at a time. Tasks marked parallel each get their own worktree off `feat/combat-overlays` after Task 0's commit; the orchestrator merges them back. At most 3 agents run at once.
 - Single-file test command (memory is capped by the repo config at 1.5 GB heap per worker, and `ACJS_TEST_WORKERS=1` limits workers; no test here loads dats):
   ```
-  cd /home/danie/repos/dreamweave-web-wt-combat-overlays && ACJS_TEST_LOCK=0 ACJS_TEST_WORKERS=1 timeout -k 30 300 npx vitest run tests/<file>.ts
+  cd ~/repos/dreamweave-web-wt-combat-overlays && ACJS_TEST_LOCK=0 ACJS_TEST_WORKERS=1 timeout -k 30 300 npx vitest run tests/<file>.ts
   ```
 - Typecheck before every commit:
   ```

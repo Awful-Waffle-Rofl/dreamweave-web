@@ -4,8 +4,8 @@
   "at": "2026-12-05T08:52:57.386Z",
   "hypothesis": "The doorway rect cull keeps about 300 invisible doorway-held caster parts (NPCs inside shops) in the main pass because of the castShadow keep-rule; hiding them from the main pass while still drawing them into both shadow cascades should cut object draw submission at the town view with no pixel change.",
   "evidence": [
-    "/home/danie/perf-lab/runs/town-40fps-2/ablate.json objects.hidden -4.95 ms (render.submit -4.675)",
-    "/home/danie/perf-lab/probes/doorway-cull-ab-2026-12-05T01-48-34-024Z-casters-4.json town pose 1317 -> 1022 draws, 295 casters hidden, A-vs-B diff 0"
+    "~/perf-lab/runs/town-40fps-2/ablate.json objects.hidden -4.95 ms (render.submit -4.675)",
+    "~/perf-lab/probes/doorway-cull-ab-2026-12-05T01-48-34-024Z-casters-4.json town pose 1317 -> 1022 draws, 295 casters hidden, A-vs-B diff 0"
   ],
   "branch": "origin/perf/doorway-cull-casters",
   "pr": "Awful-Waffle-Rofl/dreamweave-web#197",

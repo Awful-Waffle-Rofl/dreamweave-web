@@ -14,7 +14,7 @@
  * usual environment (CLAUDE.md live-stack section): an attached muted Edge (--attach), AC_DW_FILES_DIR and AC_DW_FILES_DIR_BROWSER in Windows spelling.
  * `--screen` may run perf-ablate as a child BEFORE any lock is taken (the child takes its own).
  *
- * Writes <runs-dir>/<label>/result.json (and aa.json for --aa), report.md and the pixel PNGs; default runs dir /home/danie/perf-lab/runs.
+ * Writes <runs-dir>/<label>/result.json (and aa.json for --aa), report.md and the pixel PNGs; default runs dir ~/perf-lab/runs.
  * Exit codes (perf-lab convention): 0 a result was written; 3 nothing comparable (every scenario not-comparable) or a refused pin / teleport; 10 preflight
  * skip; 2 preflight or unexpected error; 64 bad arguments; 75 another tool holds the account.
  */

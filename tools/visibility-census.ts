@@ -11,7 +11,7 @@
  *
  * It attaches the way tools/material-audit.ts does (game-session's enterWorld, AC_ATTACH or --attach; a `debug=1` page exposes window.__ac), reaches the
  * scenario spot through perf-scenario's gotoScenarioTask, and needs no special build. It writes <out-dir>/visibility-census-<utc>.json (default
- * /home/danie/perf-lab/probes) with the raw record and the analysis, and prints a markdown table per pass and subsystem.
+ * ~/perf-lab/probes) with the raw record and the analysis, and prints a markdown table per pass and subsystem.
  *
  * Counts, never costs: the query wrapper adds work of its own to the frames it records.
  *

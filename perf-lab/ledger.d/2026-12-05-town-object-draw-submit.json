@@ -4,8 +4,8 @@
   "at": "2026-12-05T21:47:52.286Z",
   "hypothesis": "The 534 server-object draws cost about 5 ms of 17 ms per-frame work at the owner's town-40fps view, almost all in render.submit; batching or merging object draws should cut it.",
   "evidence": [
-    "/home/danie/perf-lab/runs/town-40fps-2/ablate.json objects.hidden -4.95 ms (render.submit -4.675)",
-    "tools/probe-object-batch.ts on perf/object-batch-probe 88df5526 (/home/danie/perf-lab/probes/object-batch-20261205T180315Z.json): high preset 68-82% of server-object main-pass draws foldable into 21-25 classes, texture layers byte-exact; candidate = #249 BatchedMesh proxy mirror with the switch on by default (perf/object-batch-ab)"
+    "~/perf-lab/runs/town-40fps-2/ablate.json objects.hidden -4.95 ms (render.submit -4.675)",
+    "tools/probe-object-batch.ts on perf/object-batch-probe 88df5526 (~/perf-lab/probes/object-batch-20261205T180315Z.json): high preset 68-82% of server-object main-pass draws foldable into 21-25 classes, texture layers byte-exact; candidate = #249 BatchedMesh proxy mirror with the switch on by default (perf/object-batch-ab)"
   ],
   "branch": "origin/perf/object-batch-ab",
   "pr": "Awful-Waffle-Rofl/dreamweave-web#249",
@@ -29,7 +29,7 @@
     }
   },
   "decision": "accepted",
-  "reason": "Night run interrupted by the screen clock bug (#253); direct perf-ab 03044af8 -> f38c5b04 improved: town-40fps -0.70 ms, town-noon -0.75 ms, pixels inside floor (/home/danie/perf-lab/runs/ab-2026-12-05-objbatch-noscreen/result.json). Owner accepted default on, #252.",
+  "reason": "Night run interrupted by the screen clock bug (#253); direct perf-ab 03044af8 -> f38c5b04 improved: town-40fps -0.70 ms, town-noon -0.75 ms, pixels inside floor (~/perf-lab/runs/ab-2026-12-05-objbatch-noscreen/result.json). Owner accepted default on, #252.",
   "exitCode": 3,
   "interrupted": {
     "reason": "the screening perf-ablate run for town-noon / objects.hidden left no usable row (refused or missing)",

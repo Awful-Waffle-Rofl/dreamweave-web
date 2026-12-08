@@ -148,7 +148,9 @@ describe('githooks/pre-push: TypeScript detection survives big diffs', () => {
     rmSync(marker, { force: true });
     writeFileSync(join(bin, 'npx'), `#!/bin/bash\ntouch '${marker}'\nexit 0\n`);
     chmodSync(join(bin, 'npx'), 0o755);
-    const r = spawnSync('bash', [PREPUSH], { cwd: repo, input: lines, encoding: 'utf8', env: { ...process.env, ...GIT_ENV, PATH: `${bin}:${process.env.PATH}` } });
+    // These repos have no origin/main, which the privacy scan refuses (tests/verify-privacy-scan.ts), so it is told to skip that.
+    const env = { ...process.env, ...GIT_ENV, DREAMWEAVE_PRIVACY_NO_FETCH: '1', PATH: `${bin}:${process.env.PATH}` };
+    const r = spawnSync('bash', [PREPUSH], { cwd: repo, input: lines, encoding: 'utf8', env });
     return { code: r.status, tsc: existsSync(marker), err: r.stderr };
   }
   it('runs tsc when a pushed commit with thousands of files includes a .ts (the SIGPIPE case)', () => {

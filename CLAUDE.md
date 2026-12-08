@@ -103,7 +103,7 @@ Read `NOTICE.md` for what this fork is and is not.
   Keep the `-n`: a plain `ln -s ~/ace-dats dat` run a second time, with `dat` already linked, follows the link
   and creates a self-loop `~/ace-dats/ace-dats` inside the shared dat folder. Vite's file watcher then dies on
   ELOOP the moment any worktree serving a `dat` link to that folder starts, so the dev page never opens
-  [obs 2026-12-05: `~/ace-dats/ace-dats -> /home/danie/ace-dats` dated Dec 4, and the Vite log's ELOOP stat on
+  [obs 2026-12-05: `~/ace-dats/ace-dats -> ~/ace-dats` dated Dec 4, and the Vite log's ELOOP stat on
   `dat/ace-dats/ace-dats/...`]. Remove the `dat` link before serving Vite from a worktree.
   `ACJS_DAT_DIR` must name the folder that holds `client_portal.dat` itself (in WSL, `~/ace-dats`), not a folder
   containing `dat/`: `dataPath` strips the `dat/` segment (`tests/_harness/dat.ts:53`), so a wrong value skips
@@ -179,6 +179,56 @@ Read `NOTICE.md` for what this fork is and is not.
   `lastSentPosition`) and the immediate send on a cell change. A free-running 1 Hz timer understates the lag after a
   stop and hides the bug [obs dreamweave-web#257 review: two findings were invisible to the first `patrolSim`
   for this reason; `tests/_harness/patrolSim.ts:61` now drives the real rule].
+
+## Privacy scan
+
+This repository is PUBLIC, so every push is scanned for the owner's private details. `tools/githooks/pre-push`
+runs `tools/privacy-scan.mjs` first, on every pushed ref, over what the push ADDS: the lines (each new commit, and
+the net diff; a file git calls binary is scanned as text), the message of every new commit, the path of every file
+added or renamed to, the author and committer identity of every new commit, annotated tag messages and ref names.
+Commits already on `origin/main` are never scanned, and the net diff starts at the merge-base with it, so a branch
+rebased onto (or merged with) a main that carries old matches is judged by its own content. The cost: a leak an
+earlier, overridden push already published is read again by the next push of that branch. A UTF-16 file is scanned
+with its NULs stripped as well. Rules live in `tools/privacy-scan-lib.mjs`.
+
+- **Layer A (committed, generic):** personal home paths (`/home/<user>`, `/Users/<user>`, `C:\Users\<user>` in
+  single, double and forward-slash form, plus the Git Bash `/c/Users`, Cygwin and `\\wsl$\...\home\<user>`
+  spellings), RFC 1918 IPv4 literals and email addresses. Placeholder users (`user`, `you`, `jdoe`, `example`,
+  `runner`, one-letter names, system folders), the exact documented example addresses listed in the lib
+  (`192.168.1.50`, `10.0.0.1`...), `@example.com`, `git@github.com` and noreply addresses pass. A documented value in
+  file CONTENT that must look real takes `privacy-scan: allow <the exact value>` on the same line; it waives only the
+  whole values it names (tokens separated by spaces or commas; prose after the marker covers nothing), and never in
+  a commit message or file name. Layer A does not read commit identities in CI.
+  Known limit: a large compressed binary is scanned as text and can produce a stray email-shaped hit (about one
+  per 15 MB of random bytes, none in this tree's real images and fonts); a waiver cannot live inside a binary, so
+  the only exit is the one-off override.
+- **Layer B (personal, never in the repo):** extended regexes, one per line (`#` comments, case-insensitive,
+  JavaScript syntax with `[[:digit:]]`-style classes and `\<` `\>` word edges translated; `(?i)` is not supported),
+  read from `$DREAMWEAVE_PRIVATE_PATTERNS`, default `~/.config/dreamweave/private-patterns.txt` (keep it mode 600).
+  A hit prints file:line and the matched text, never which pattern matched. A missing DEFAULT file skips Layer B with
+  a one-line notice. Anything that would leave a pattern unenforced blocks the push (exit 2, naming the line
+  NUMBER only): an unreadable file, a missing file at an explicit `$DREAMWEAVE_PRIVATE_PATTERNS`, an invalid, empty-
+  matching or zero-width pattern. Never copy a value from that file into the repo, a test, a doc or a spec.
+- **CI:** the `privacy-scan` workflow (a workflow of its own, so docs-only PRs are scanned too) runs Layer A on
+  every PR, with the scanner taken from the BASE branch so a PR cannot weaken its own check. Only the PR that adds the
+  scanner (base has none) judges itself, with a printed BOOTSTRAP notice; any other PR on a base without a scanner
+  fails. Editing `privacy-scan.yml` itself is still a reviewed change, and the check only blocks a merge once it is
+  marked required in the branch settings.
+- **Rewritten history:** the hook first refreshes `origin/main`, and refuses a ref that shares no history with it:
+  that branch was built before a history rewrite, and pushing it would bring the old commits back. Rebase it onto the
+  new main. A failed refresh, a shallow clone or a missing `origin/main` exits 2, because the check would prove
+  nothing; `DREAMWEAVE_PRIVACY_NO_FETCH=1` accepts a stale or missing `origin/main` (no refresh, no rewrite check).
+  The push that rewrites main itself needs the override.
+- **Your commit identity is scanned, and the owner's usual one is refused.** The author and committer name and email of
+  every pushed commit go through Layer A (email) and Layer B. Set this repository's identity to the GitHub noreply
+  address once: `git config user.name <github login>` and `git config user.email <id>+<login>@users.noreply.github.com`
+  (the shared repo config covers every worktree). Commits already made under the old identity must be re-authored
+  before they are pushed (`git rebase --exec 'git commit --amend --reset-author --no-edit' origin/main`); a
+  `.mailmap` does not help because the scan reads the stored address. The override is a one-off, not a workaround.
+- **Refused push:** fix the lines, or override once with `DREAMWEAVE_ALLOW_PRIVATE_PUSH=1 git push ...` (a loud
+  warning lists every hit; say so in the report). A scan that itself fails (exit 2) or hangs (the hook allows
+  `DREAMWEAVE_PRIVACY_TIMEOUT`, default 60 s, then exits 124) also blocks.
+- Tests: `tests/verify-privacy-scan.ts`; its fixtures are invented and assembled at runtime, so keep new ones that way.
 
 ## Enhanced graphics (dreamweave/gfx)
 

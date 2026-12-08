@@ -1,5 +1,5 @@
 /**
- * DreamWeave perf (doorway cull stage 2, design: /home/danie/repos/dw-web-r1-bh-design.md "Conservative-bounds rule"):
+ * DreamWeave perf (doorway cull stage 2, design: ~/repos/dw-web-r1-bh-design.md "Conservative-bounds rule"):
  * a screen opening as WORLD half-spaces, and bound-versus-opening tests that never need a bound to be in front of the eye.
  *
  * Why not the rectangle test. doorwayRectCull.ts tests the NDC rectangle of a bound's 8 corners against a rectangle of the

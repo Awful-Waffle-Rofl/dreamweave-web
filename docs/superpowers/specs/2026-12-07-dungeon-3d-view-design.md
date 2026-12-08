@@ -3,7 +3,7 @@
 Status: approved by the owner 2026-12-07 ("Approve as shown", against the interactive mockup).
 Reading copies: design doc https://claude.ai/artifact/Agr1WeaL71mDb73dj4UCxc, mockup
 https://claude.ai/artifact/EVWR1eKNeiC9eFNQGZTnAX (source kept outside the repo at
-`/home/danie/repos/dw-dungeon3d-mockup/index.html`).
+`~/repos/dw-dungeon3d-mockup/index.html`).
 
 ## Intent
 

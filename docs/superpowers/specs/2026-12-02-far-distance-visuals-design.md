@@ -15,7 +15,7 @@ buildings) exist only in the 3x3 landblocks around the player, as in retail (`ob
 reduced resolution (`landblockDetailReduction`, same file).
 
 A throwaway spike (branch `spike/far-terrain`, local only, never to merge; captures in
-`C:\Users\danie\Documents\dw-far-terrain-spike\review.md`) showed:
+`C:\Users\<windows-user>\Documents\dw-far-terrain-spike\review.md`) showed:
 
 - **The retail fog end hides terrain the client already draws.** The Sunny day group's fog runs 150 m
   to 2400 m. At draw distance 15 (about 2.9 km) the client already loads mountains, rivers and valleys

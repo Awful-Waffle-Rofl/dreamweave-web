@@ -456,8 +456,8 @@ describe('the main-PC default path is unchanged', () => {
 
 const CDP = fxJson('cdp-system-info.json');
 const CIM_MAIN = { gpus: ['NVIDIA GeForce RTX 4080 SUPER', 'AMD Radeon(TM) Graphics'], drivers: ['32.0.16.1088', '32.0.11024.2'], edge: 'Edg/158.0.4370.61' };
-/** The floor key the main PC's crowd-npcs floors on disk carry (/home/danie/perf-lab/floors/58cfc49593-crowd-npcs-...json), produced by origin/main's machineInfo. */
-const MAIN_PC_KEY = '58cfc49593';
+/** The floor key of a main-PC-shaped machine (host 'bench-pc', the GPUs, drivers and Edge above), computed with origin/main's machineFingerprint before the key's inputs changed. The pin it replaces held the real host name; only the invented host differs. */
+const MAIN_PC_KEY = '6a5bae43c1';
 
 describe('the GPU part of the floor key', () => {
   it('parses the real CDP devices: real GPUs and driver versions, the Microsoft Basic Render Driver dropped', () => {
@@ -494,16 +494,16 @@ describe('the GPU part of the floor key', () => {
 
   it('MAIN PC: machineInfo through CIM gives the same key as the floors on disk (golden from origin/main\'s code), and never calls CDP or nvidia-smi', async () => {
     let touched = 0;
-    const m = await machineInfo([], { host: 'Daniel-LivingRm', cim: async () => ({ ...CIM_MAIN }), cdp: async () => { touched++; return CDP; }, smi: async () => { touched++; return ''; } });
+    const m = await machineInfo([], { host: 'bench-pc', cim: async () => ({ ...CIM_MAIN }), cdp: async () => { touched++; return CDP; }, smi: async () => { touched++; return ''; } });
     expect(m.gpuSource).toBe('cim');
     expect(touched).toBe(0);
     expect(m.gpus).toEqual(CIM_MAIN.gpus);
     // the attached browser's version string is what nights record (Edg/...), and it comes from /json/version, not from CIM's installed-file version
-    expect(machineFingerprint({ host: 'Daniel-LivingRm', gpus: CIM_MAIN.gpus, drivers: CIM_MAIN.drivers, edge: CIM_MAIN.edge })).toBe(MAIN_PC_KEY);
+    expect(machineFingerprint({ host: 'bench-pc', gpus: CIM_MAIN.gpus, drivers: CIM_MAIN.drivers, edge: CIM_MAIN.edge })).toBe(MAIN_PC_KEY);
   });
   it('the CDP reading of the main PC\'s own browser names the same GPUs and drivers as CIM, so even a CDP-sourced key equals the CIM key', () => {
     const c = parseCdpGpuInfo(CDP);
-    expect(machineFingerprint({ host: 'Daniel-LivingRm', gpus: c.gpus, drivers: c.drivers, edge: CIM_MAIN.edge })).toBe(MAIN_PC_KEY);
+    expect(machineFingerprint({ host: 'bench-pc', gpus: c.gpus, drivers: c.drivers, edge: CIM_MAIN.edge })).toBe(MAIN_PC_KEY);
   });
   it('ALT PC: CIM denied (it returns nothing) falls to the attached browser, then to nvidia-smi', async () => {
     const viaCdp = await machineInfo(['--attach', 'http://127.0.0.1:9345'], { host: 'alt', cim: async () => ({ gpus: [], drivers: [], edge: null }), browserVersion: async () => CIM_MAIN.edge, cdp: async (ep) => { expect(ep).toBe('http://127.0.0.1:9345'); return CDP; }, smi: async () => { throw new Error('should not be asked'); } });
@@ -546,7 +546,7 @@ describe('the GPU part of the floor key', () => {
     // an attached browser that gives no version is the same refusal
     await expect(machineInfo(['--attach', 'http://127.0.0.1:9345'], { host: 'alt', cim: async () => ({ ...CIM_MAIN, edge: null }), browserVersion: async () => null })).rejects.toBeInstanceOf(NoEdgeError);
     // found: the key is the golden main-PC key
-    const m = await machineInfo(['--attach', 'http://127.0.0.1:9345'], { host: 'Daniel-LivingRm', cim: async () => ({ ...CIM_MAIN, edge: null }), browserVersion: async () => 'Edg/158.0.4370.61' });
+    const m = await machineInfo(['--attach', 'http://127.0.0.1:9345'], { host: 'bench-pc', cim: async () => ({ ...CIM_MAIN, edge: null }), browserVersion: async () => 'Edg/158.0.4370.61' });
     expect(m.fingerprint).toBe(MAIN_PC_KEY);
   });
 });
@@ -555,15 +555,15 @@ describe('the GPU part of the floor key', () => {
 
 describe('private-LAN addresses and the allowlist env', () => {
   it('accepts only RFC 1918 dotted-quad literals', () => {
-    for (const ok of ['10.0.0.1', '10.255.255.255', '172.16.0.1', '172.31.255.254', '192.168.1.2', '192.168.0.0']) expect(isPrivateLanIPv4(ok), ok).toBe(true);
-    for (const bad of ['8.8.8.8', '150.171.22.17', '172.15.0.1', '172.32.0.1', '192.169.1.1', '127.0.0.1', '169.254.1.1', '100.64.0.1', '0.0.0.0', '192.168.1', '192.168.1.256', '192.168.01.2', '192.168.1.2.3', 'localhost', 'play.example.com', '::1', 'fd00::1', '192.168.1.0/24', '192.168.1.*', ' 192.168.1.2', '']) expect(isPrivateLanIPv4(bad), JSON.stringify(bad)).toBe(false);
+    for (const ok of ['10.0.0.1', '10.255.255.255', '172.16.0.1', '172.31.255.254', '192.168.1.50', '192.168.0.0']) expect(isPrivateLanIPv4(ok), ok).toBe(true);
+    for (const bad of ['8.8.8.8', '150.171.22.17', '172.15.0.1', '172.32.0.1', '192.169.1.1', '127.0.0.1', '169.254.1.1', '100.64.0.1', '0.0.0.0', '192.168.1', '192.168.1.256', '192.168.01.2', '192.168.1.50.3', 'localhost', 'play.example.com', '::1', 'fd00::1', '192.168.1.0/24', '192.168.1.*', ' 192.168.1.50', '']) expect(isPrivateLanIPv4(bad), JSON.stringify(bad)).toBe(false);
   });
   it('parses a comma list; unset or empty is nothing allowed; any bad entry throws the whole list', () => {
     expect(parseUpstreamAllowlist(undefined)).toEqual([]);
     expect(parseUpstreamAllowlist('  ')).toEqual([]);
-    expect(parseUpstreamAllowlist('192.168.1.2')).toEqual(['192.168.1.2']);
-    expect(parseUpstreamAllowlist('192.168.1.2, 10.0.0.5')).toEqual(['192.168.1.2', '10.0.0.5']);
-    for (const bad of ['8.8.8.8', '192.168.1.2,8.8.8.8', 'stage.example.com', '192.168.1.0/24', '192.168.1.2,', '192.168.1.2;10.0.0.5', '*']) expect(() => parseUpstreamAllowlist(bad), bad).toThrow(/not a private-LAN IPv4/);
+    expect(parseUpstreamAllowlist('192.168.1.50')).toEqual(['192.168.1.50']);
+    expect(parseUpstreamAllowlist('192.168.1.50, 10.0.0.5')).toEqual(['192.168.1.50', '10.0.0.5']);
+    for (const bad of ['8.8.8.8', '192.168.1.50,8.8.8.8', 'stage.example.com', '192.168.1.0/24', '192.168.1.50,', '192.168.1.50;10.0.0.5', '*']) expect(() => parseUpstreamAllowlist(bad), bad).toThrow(/not a private-LAN IPv4/);
   });
 });
 
@@ -956,10 +956,10 @@ describe('the Edge launcher', () => {
   });
   it('the real captured SystemInfo.getInfo command line (quoted user-data-dir) passes the ownership check for its own port and profile only', () => {
     const cl = (fxJson('cdp-system-info.json') as { result: { commandLine: string } }).result.commandLine;
-    const profile = 'C:\\Users\\danie\\AppData\\Local\\Temp\\dw-altpc-fx';
+    const profile = 'C:\\Users\\jdoe\\AppData\\Local\\Temp\\dw-altpc-fx';
     expect(commandLineMismatch(cl, 9382, profile)).toBeNull();
     expect(commandLineMismatch(cl, 9345, profile)).toMatch(/no --remote-debugging-port=9345/);
-    expect(commandLineMismatch(cl, 9382, 'C:\\Users\\danie\\AppData\\Local\\Temp\\dw-perf')).toMatch(/--user-data-dir is/);
+    expect(commandLineMismatch(cl, 9382, 'C:\\Users\\jdoe\\AppData\\Local\\Temp\\dw-perf')).toMatch(/--user-data-dir is/);
   });
   it('F2: the force-kill is for the one verified pid only: never taskkill /T', () => {
     expect(taskkillArgs(33444)).toEqual(['/PID', '33444', '/F']);
