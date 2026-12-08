@@ -3,7 +3,7 @@
 Inputs for the overnight perf lab (plan: `docs/superpowers/specs/2026-12-03-perf-lab-plan.md`).
 
 - `scenarios/<name>.json` - one measured view each (schema v1: teleport, heading, pitch, camera boom, preset and tier rows, pins, population, measure window, source). The schema, validation and the page-side pin code live in `tools/lib/perf-scenario.ts`; every live perf tool calls its `applyPinsTask` and carries no pin code of its own.
-- `sets.json` - named lists of scenarios (`smoke`, `town`, `nightly`, `crowd`, `pinned`; `"*"` means every scenario file).
+- `sets.json` - named lists of scenarios (`smoke`, `town`, `nightly`, `crowd`, `pinned`, `captures`; `"*"` means every scenario file).
 - `backlog.json` - one entry per hypothesis (`idea`, `queued`, `done`, `shelved`); validated by `tools/lib/perf-lab-backlog.ts`.
 - `ledger.d/<yyyy-mm-dd>-<id>.json` - one file per experiment, written atomically by the runner.
 
@@ -45,7 +45,7 @@ LOCAL SERVER ONLY, NO OVERRIDE. The tools reach the local ACE through the page's
 
 - `tent-a1a4`: the owner's tent (landblock 0xA1A4, env cell 0x0165) at the exact position and orientation of the `@teleloc` line in their screenshot (21.43 FPS, almost nothing in view but one doorway). It is in `sets.json` as `pinned` only, never in `nightly`: it is the visibility sweep's pinned indoor location (`tools/visibility-sweep.ts --location tent-a1a4`, which takes 16 yaws round the heading).
 
-- `ml-fight`: the owner's stage capture (2026-12-07, `/perfview save`) of a fight at Marae Lassel in realm 1, landblock 0x15B3, at dusk, where the client ran in the 20s of FPS: 49 hostile creatures of 7 wcids within 60 m (the scenario's population expectation). It is in `sets.json` as `captures` only, never in `nightly`: the pack is a live expectation with no spawn plan, so the scenario is run by name against a server where that pack stands.
+- `ml-fight`: the owner's stage capture (2026-12-07, `/perfview save`) of a fight at Marae Lassel in realm 1, landblock 0x15B3, at dusk, where the client ran in the 20s of FPS: 49 hostile creatures of 7 wcids within 60 m (the scenario's population expectation). It is in `sets.json` as `captures` only, never in `nightly`: the pack was a passing fight on stage, which no local server holds and no spawn plan rebuilds yet, so the scenario is run by name against a server where that pack stands.
 
 ```
 npx tsx tools/perf-scenario.ts goto crowd-npcs                 # LIVE: spawns, pins, reports, removes the crowd

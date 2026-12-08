@@ -42,7 +42,7 @@ describe('seeds', () => {
     // tent-a1a4 (the owner's tent, a pinned location of the visibility sweep) is in no nightly set: it is the sweep's own and is run by name
     expect(loadSet('pinned')).toEqual(['tent-a1a4']);
     expect(loadSet('nightly')).not.toContain('tent-a1a4');
-    // ml-fight (the owner's stage capture of a 49-creature fight at Marae Lassel) is in `captures` only: its population is a live expectation, so it is run by name where that pack stands
+    // ml-fight (the owner's stage capture of a 49-creature fight at Marae Lassel) is in `captures` only: the pack was a passing fight on stage that no local server holds, so it is run by name where that pack stands
     expect(loadSet('captures')).toEqual(['ml-fight']);
     expect(loadSet('nightly')).not.toContain('ml-fight');
     expect([...loadSet('nightly'), ...loadSet('crowd'), ...loadSet('pinned'), ...loadSet('captures')].sort()).toEqual(SEEDS);
