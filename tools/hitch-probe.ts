@@ -28,7 +28,22 @@
  * SwiftShader makes GPU-bound frames slow everywhere: use --gpu for frame numbers.
  * Usage: npx tsx tools/hitch-probe.ts [--stops Arwic,Cragstone] [--min-ms 100] [--gpu] [--attach http://127.0.0.1:9345] [--profiler-settle-ms 2000]
  *          [--run 60 --steady 20 --yaw 90 --throttle 4] [--draw-distance 3] [--pin-adapt]
+ *          [--run SECS --autoplay patrol|fight] [--start '@teleloc 0x86020115 [190 -240 -11.5] 1 0 0 0']
  *          [--eval 'js run once after arrival (A/B toggles)'] [--tag name]
+ *   --autoplay MODE    (auto-play Phase 0; needs --run SECS; the worker scope doc, section 4) in place of the steady and run phases, turn auto-play
+ *                      on through the `?diag=1` hook `__ac.autoPlayRun(attack, nav)` (it goes through the auto-play guards: refused inside a Thread or
+ *                      when auto-play is not allowed, which ends the run with exit 3), record for SECS seconds under --throttle, turn it off. The
+ *                      phase is named `<stop>:autoplay`. `patrol` is the HUD's Nav-only run (attack false, nav true: the route walked, nothing
+ *                      fought); `fight` is the HUD's Attack-only run (attack true, nav false: Auto Fight, no route), which needs hostile creatures
+ *                      around (the perf-lab scenario autoplay-fight spawns some). The report adds, per stop (JSON `autoplay`, and printed):
+ *                        - the "turn-on" set: every long task and Long Animation Frame that STARTS within 2 s after the turn-on call, with durations;
+ *                        - per `ap:*` span (ap:graph, ap:tour, ap:route, ap:ribbon-step, ap:lof, ap:probe; `performance.measure` entries from
+ *                          dreamweave/autoplay/apSpans.ts, each call one entry; tour slices are one entry each): count, p50, p95, p99 and max ms;
+ *                        - per-frame p95 / p99 (and p50, max) of each routine part (scan, meta, plan, loot, nav, upkeep, other);
+ *                        - the share of frames in which ap:ribbon-step + ap:graph exceeds 4 ms.
+ *                      Spans nest (ap:graph runs inside ap:route and the tour's first slice), so do not add them to each other. Percentiles are the
+ *                      probe's own (sorted, index floor(p * n)); the math is tools/lib/autoplay-probe-lib.ts. Start where the mode has something
+ *                      to do: patrol in a dungeon with `--start` (the turn-on tour is the point), fight in the autoplay-fight scenario's spot.
  *   --draw-distance N  set Landscape Draw Distance (the reporter's adaptive steps had it at 3).
  *   --pin-adapt        stop dynamic resolution from changing ratio / distance during the
  *                      measured phases (A/B runs need the same load on both sides).
@@ -89,6 +104,7 @@ import { resolve } from 'node:path';
 import type { Page } from 'playwright';
 import { REPO, adminCommand, enterWorld, gameUrl, sessionArgs, watchSessionEvents } from './lib/game-session.ts';
 import { profileArea } from './lib/profile-area.ts';
+import { parseAutoplayMode, ribbonGraphShare, routinePartStats, runFlags, spanStats, turnOnSet, TURN_ON_WINDOW_MS, RIBBON_GRAPH_THRESHOLD_MS, type ApFrameRow, type ApMeasure } from './lib/autoplay-probe-lib.ts';
 import { CONTENT_SIZE_JS, FIRST_DRAW_UPLOADS_JS, HITCH_PROBE_PAGE_SCRIPTS, INVALID_RUN_EXIT, classifySession, firstFatalSince, measureWindowOf, teleportWaitState, WARM_TIMELINE_JS, firstDrawInWindow, contentSizeInWindow, firstStateStart, overlapsContentRead, tagArg, timelineDropped, timelineInWindow, warmTimelineSummary, type ContentSize, type ContentSizeSample, type WarmTimelineDump } from './lib/perf-measure-lib.ts';
 import { PORTAL_TUNNEL_FRAMES_JS, RENDERER_WARMUP_JS, STALL_PROBE_JS, compileTraceInWindow, numericStats, phaseWindow, stateDurations, throttleUsageError, warmupDelta, coverSplit, coveredCadence, localTargetError, longFrameStates, normalizeTunnelFrames, chooseProfileClock, mapProfileSamples, phaseAt, profileTimeToPage, stateRecordOf, tagLongFrame, tunnelCadence, type PhaseChange, type RafRecord, type StateRecord, type WarmupSample } from './lib/perf-measure-lib.ts';
 
@@ -103,6 +119,9 @@ const YAW_DEG = Number(arg('yaw') ?? 90); // 90 = WEST (0 = south, 270 = east): 
 const THROTTLE = Number(arg('throttle') ?? 1);
 const DRAW_DISTANCE = arg('draw-distance') ? Number(arg('draw-distance')) : null;
 const PIN_ADAPT = args.includes('--pin-adapt');
+const autoplayArg = parseAutoplayMode(arg('autoplay'), args.includes('--autoplay'), RUN_SECS);
+if (autoplayArg.error) { console.error(`[hitch-probe] ${autoplayArg.error}`); process.exit(2); }
+const AUTOPLAY = autoplayArg.mode;
 const EVAL = arg('eval');
 const tagged = tagArg(args);
 if (tagged.error) { console.error(`[hitch-probe] ${tagged.error}`); process.exit(2); }
@@ -163,7 +182,7 @@ await page.evaluate(`(() => { window.__loaf = []; window.__lt = []; window.__pha
     if (last >= 0) window.__frames.push({ phase: window.__phase, t, d: t - last });
     last = t;
     const fp = window.__ac && window.__ac.framePhases;
-    if (fp && fp.frames !== lastFp) { if (lastFp >= 0) window.__fp.push({ phase: window.__phase, ms: Array.from(fp.frameMs) }); lastFp = fp.frames; }
+    if (fp && fp.frames !== lastFp) { if (lastFp >= 0) window.__fp.push({ phase: window.__phase, ms: Array.from(fp.frameMs), routine: Array.from(fp.routineMs || []), ap: window.__ac.apSpans ? window.__ac.apSpans.takeFrame() : [] }); lastFp = fp.frames; }
     requestAnimationFrame(tick);
   });
   setInterval(() => { const c = window.acDebug && window.acDebug.collisionState && window.acDebug.collisionState(); if (c) window.__pos.push({ phase: window.__phase, t: performance.now(), x: c.x, z: c.z }); }, 500);
@@ -192,6 +211,8 @@ async function timed(name: string, fn: () => Promise<void>): Promise<void> {
 type FirstDrawDump = { frames: Array<{ t: number; textures: number; geometries: number; netTextures?: number; netGeometries?: number; renderMs: number }> };
 interface ArriveCapture { stop: string; phase: string; t0: number; t1: number; warmBefore: WarmupSample | null; warmAfter: WarmupSample | null; compileFrames: Array<{ at: number }> | null; afterProbeMs: number | null; timeline: WarmTimelineDump | null; contentAfter: ContentSize | null; firstDraw: FirstDrawDump | null }
 const arriveCaptures: ArriveCapture[] = [];
+/** `--autoplay`: one entry per stop, written when auto-play was turned on (page clock). */
+const autoplayRuns: Array<{ stop: string; mode: 'patrol' | 'fight'; attack: boolean; nav: boolean; turnOnAt: number; turnOnCallMs: number; phase: string }> = [];
 async function captureArrive(stop: string, run: () => Promise<void>): Promise<void> {
   const warmBefore = await page.evaluate(RENDERER_WARMUP_JS) as WarmupSample | null;
   const t0 = await page.evaluate('performance.now()') as number;
@@ -247,6 +268,25 @@ for (const stop of STOPS) {
     await page.mouse.click(780, 250);
     if (THROTTLE > 1) await cdp.send('Emulation.setCPUThrottlingRate', { rate: THROTTLE });
     if (PIN_ADAPT) await page.evaluate(`(() => { const d = window.__ac.sceneManager.dynamicResolution; if (d && !d.__pinned) { d.__pinned = true; d.frame = () => {}; } })()`);
+    if (AUTOPLAY) {
+      const flags = runFlags(AUTOPLAY);
+      await timed(`${stop}:autoplay`, async () => {
+        const on = await page.evaluate(`(() => { const t = performance.now(); const hook = window.__ac && window.__ac.autoPlayRun;
+          if (!hook) return Promise.resolve({ t, ms: 0, r: { ok: false, reason: 'no-hook (is the page ?diag=1 and the DreamWeave edition?)' } });
+          return hook(${flags.attack}, ${flags.nav}).then((r) => ({ t, ms: performance.now() - t, r })); })()`) as { t: number; ms: number; r: { ok: boolean; reason?: string } };
+        if (!on.r.ok) {
+          console.error(`[hitch-probe] auto-play ${AUTOPLAY} was refused: ${on.r.reason}`);
+          if (THROTTLE > 1) await cdp.send('Emulation.setCPUThrottlingRate', { rate: 1 }).catch(() => {});
+          await browser.close();
+          process.exit(3);
+        }
+        autoplayRuns.push({ stop, mode: AUTOPLAY, attack: flags.attack, nav: flags.nav, turnOnAt: on.t, turnOnCallMs: on.ms, phase: `${stop}:autoplay` });
+        await page.waitForTimeout(RUN_SECS * 1000);
+        await page.evaluate('window.__ac.autoPlayRun(false, false)');
+      });
+      if (THROTTLE > 1) await cdp.send('Emulation.setCPUThrottlingRate', { rate: 1 });
+      continue;
+    }
     await timed(`${stop}:steady`, async () => {
       await page.keyboard.down('KeyW'); await page.keyboard.down('KeyD');
       await page.waitForTimeout(STEADY_SECS * 1000);
@@ -303,7 +343,9 @@ const loaf0 = await page.evaluate('window.__loaf') as Array<{ phase: string; ren
 const lt0 = await page.evaluate('window.__lt') as Array<{ phase: string; start: number; dur: number }>;
 const phaseChanges = await page.evaluate('window.__phaseChanges') as PhaseChange[];
 const frames0 = await page.evaluate('window.__frames') as Array<{ phase: string; t: number; d: number }>;
-const fps = await page.evaluate('window.__fp') as Array<{ phase: string; ms: number[] }>;
+const fps = await page.evaluate('window.__fp') as Array<{ phase: string; ms: number[]; routine?: number[]; ap?: number[] }>;
+// `--autoplay`: every ap:* performance.measure the page recorded (page clock), read before the browser closes.
+const apMeasures = AUTOPLAY ? await page.evaluate(`performance.getEntriesByType('measure').filter((e) => e.name.startsWith('ap:')).map((e) => ({ name: e.name, start: e.startTime, dur: e.duration }))`) as ApMeasure[] : [];
 const pos = await page.evaluate('window.__pos') as Array<{ phase: string; t: number; x: number; z: number }>;
 const stateFr = await page.evaluate('window.__fr') as RafRecord[];
 const contentSamples = await page.evaluate('window.__cs || null') as ContentSizeSample[] | null;
@@ -401,6 +443,36 @@ if (RUN_SECS > 0) {
   }
 }
 
+// `--autoplay`: the turn-on set, the ap:* span stats, the routine parts per frame and the ribbon + graph share, per stop (tools/lib/autoplay-probe-lib.ts).
+const autoplayReports = autoplayRuns.map((run) => {
+  const w = phaseTimes.get(run.phase) ?? { t0: run.turnOnAt, t1: run.turnOnAt };
+  const rows: ApFrameRow[] = fps.filter((f) => f.phase === run.phase).map((f) => ({ routine: f.routine ?? [], ap: f.ap ?? [] }));
+  const tasks = turnOnSet(lt0, run.turnOnAt).map((e) => ({ start: Math.round(e.start), afterTurnOnMs: Math.round(e.start - run.turnOnAt), dur: Math.round(e.dur) }));
+  const loafs = turnOnSet(loaf0, run.turnOnAt).map((e) => ({ start: Math.round(e.start), afterTurnOnMs: Math.round(e.start - run.turnOnAt), dur: Math.round(e.dur), blockingMs: Math.round(e.block) }));
+  return {
+    stop: run.stop, mode: run.mode, attack: run.attack, nav: run.nav, throttle: THROTTLE, turnOnAt: Math.round(run.turnOnAt), turnOnCallMs: Math.round(run.turnOnCallMs),
+    window: { start: Math.round(w.t0), end: Math.round(w.t1) },
+    turnOn: { windowMs: TURN_ON_WINDOW_MS, longTasks: tasks, longAnimationFrames: loafs },
+    spans: spanStats(apMeasures, w.t0, w.t1),
+    routineParts: routinePartStats(rows),
+    ribbonGraph: { thresholdMs: RIBBON_GRAPH_THRESHOLD_MS, ...ribbonGraphShare(rows) },
+    frameRows: rows.length,
+    framesWithoutApSums: rows.filter((r) => r.ap.length === 0).length,
+  };
+});
+const f1 = (v: number | null): string => (v === null ? '-' : v.toFixed(2));
+for (const a of autoplayReports) {
+  console.log(`\n##### auto-play ${a.mode} at ${a.stop} @${a.throttle}x: turned on at ${a.turnOnAt} ms (the call took ${a.turnOnCallMs} ms), ${a.frameRows} frame rows${a.framesWithoutApSums ? `, ${a.framesWithoutApSums} without ap sums (page not ?diag=1?)` : ''}`);
+  console.log(`  turn-on set (starts within ${a.turnOn.windowMs} ms of turn-on): ${a.turnOn.longTasks.length} long tasks, ${a.turnOn.longAnimationFrames.length} long animation frames`);
+  for (const t of a.turnOn.longTasks) console.log(`    long task  +${String(t.afterTurnOnMs).padStart(5)} ms  ${t.dur} ms`);
+  for (const t of a.turnOn.longAnimationFrames) console.log(`    LoAF       +${String(t.afterTurnOnMs).padStart(5)} ms  ${t.dur} ms (blocking ${t.blockingMs})`);
+  console.log('  ap spans (ms per call):  count   p50   p95   p99   max');
+  for (const [n, d] of Object.entries(a.spans)) console.log(`    ${n.padEnd(15)} ${String(d.count).padStart(8)} ${f1(d.p50).padStart(5)} ${f1(d.p95).padStart(5)} ${f1(d.p99).padStart(5)} ${f1(d.max).padStart(5)}`);
+  console.log('  routine parts (ms per frame):   p50   p95   p99   max');
+  for (const [n, d] of Object.entries(a.routineParts)) console.log(`    ${n.padEnd(15)} ${f1(d.p50).padStart(5)} ${f1(d.p95).padStart(5)} ${f1(d.p99).padStart(5)} ${f1(d.max).padStart(5)}`);
+  console.log(`  frames with ap:ribbon-step + ap:graph > ${a.ribbonGraph.thresholdMs} ms: ${a.ribbonGraph.over} of ${a.ribbonGraph.frames} (${a.ribbonGraph.share === null ? '-' : (a.ribbonGraph.share * 100).toFixed(2) + '%'})`);
+}
+
 const long = loaf.filter((e) => e.dur >= MIN_MS);
 // Portal state around each long frame (tagLongFrame; tunnel = before || after) and the tunnel cadence of each arrive phase.
 // tunnel = teleport animation active (isTunnelVisible), NOT world covered; covered = isWorldCovered = the TUNNEL is on screen
@@ -471,7 +543,7 @@ for (const [k, v] of Object.entries(arriveCadence)) console.log(`  ${k.padEnd(22
 console.log('\nlong frames per phase (>= ' + MIN_MS + ' ms):'); for (const [k, v] of perPhase) console.log(`  ${k.padEnd(22)} ${v.n}  max ${Math.round(v.max)} ms`);
 mkdirSync(resolve(REPO, 'verification/perf'), { recursive: true });
 const file = resolve(REPO, `verification/perf/hitch-${new Date().toISOString().replace(/[:.]/g, '-')}${TAG ? '-' + TAG : ''}.json`);
-writeFileSync(file, JSON.stringify({ startedAt: STARTED_AT, invalid, measureWindow: { start: new Date(measureStartWall).toISOString(), end: new Date(measureEndWall).toISOString() }, sessionEvents, loginCompleteTimeouts, phaseAttribution: 'start', frameAttribution: { rafGaps: 'start', frameStepPhases: 'end', positions: 'sample' }, profileMapping: clock.mapping, profileClockOffsetMs: +clock.offsetMs.toFixed(3), endTimeInBracket: clock.endTimeInBracket, profileSamplesClamped, profilerStartMs: +profilerStartMs.toFixed(1), settleMs: PROFILER_SETTLE_MS, startBracket: { t0Page, t1Page }, stopBracket, profileStartAnchorDeltaMs: +profileStartAnchorDeltaMs.toFixed(1), phaseChanges, stops: STOPS, minMs: MIN_MS, run: RUN_SECS, steady: STEADY_SECS, yaw: YAW_DEG, throttle: THROTTLE, drawDistance: DRAW_DISTANCE, pinAdapt: PIN_ADAPT, eval: EVAL ?? null, url: pageUrl, summaries, arrive, arriveCadence, arriveCoveredCadence, coverSplit: { all: coverSplit(report), perPhase: Object.fromEntries([...new Set(report.map((r) => r.phaseAtStart))].map((p) => [p, coverSplit(report.filter((r) => r.phaseAtStart === p))])) }, path: pos.filter((q, i) => i % 4 === 0).map((q) => ({ phase: q.phase, t: Math.round(q.t), x: Math.round(q.x), z: Math.round(q.z) })), longTasks: lt.map((e) => ({ phase: e.phase, phaseAtStart: e.phaseAtStart, start: Math.round(e.start), dur: Math.round(e.dur) })), report, progs }, null, 1) + '\n');
+writeFileSync(file, JSON.stringify({ startedAt: STARTED_AT, invalid, measureWindow: { start: new Date(measureStartWall).toISOString(), end: new Date(measureEndWall).toISOString() }, sessionEvents, loginCompleteTimeouts, phaseAttribution: 'start', frameAttribution: { rafGaps: 'start', frameStepPhases: 'end', positions: 'sample' }, profileMapping: clock.mapping, profileClockOffsetMs: +clock.offsetMs.toFixed(3), endTimeInBracket: clock.endTimeInBracket, profileSamplesClamped, profilerStartMs: +profilerStartMs.toFixed(1), settleMs: PROFILER_SETTLE_MS, startBracket: { t0Page, t1Page }, stopBracket, profileStartAnchorDeltaMs: +profileStartAnchorDeltaMs.toFixed(1), phaseChanges, stops: STOPS, minMs: MIN_MS, run: RUN_SECS, autoplayMode: AUTOPLAY, steady: STEADY_SECS, yaw: YAW_DEG, throttle: THROTTLE, drawDistance: DRAW_DISTANCE, pinAdapt: PIN_ADAPT, eval: EVAL ?? null, url: pageUrl, summaries, autoplay: autoplayReports, arrive, arriveCadence, arriveCoveredCadence, coverSplit: { all: coverSplit(report), perPhase: Object.fromEntries([...new Set(report.map((r) => r.phaseAtStart))].map((p) => [p, coverSplit(report.filter((r) => r.phaseAtStart === p))])) }, path: pos.filter((q, i) => i % 4 === 0).map((q) => ({ phase: q.phase, t: Math.round(q.t), x: Math.round(q.x), z: Math.round(q.z) })), longTasks: lt.map((e) => ({ phase: e.phase, phaseAtStart: e.phaseAtStart, start: Math.round(e.start), dur: Math.round(e.dur) })), report, progs }, null, 1) + '\n');
 console.log('wrote', file);
 if (invalid) {
   console.error(`[hitch-probe] INVALID RUN: ${invalid.reason} (${file}; not a measurement, rerun it on an account nothing else uses)`);
