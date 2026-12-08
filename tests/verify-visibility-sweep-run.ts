@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import {
   INDOOR_SHARE, INDOOR_YAWS, PINNED_LOCATIONS, pinnedCandidate, pinnedHeadings, planLocation, locationKind,
-  CAMERA_SIG_TASK, CAPTURE, DISPOSE_TASK, DOORWAY_TASK, EXIT_ABORTED, EXIT_UNTRUSTED, LOCATE_TASK, SMOKE_ABORT_POSES, parseArgs, repinCameraTask, runLocation, runSweep, setYawTask,
+  CAMERA_SIG_TASK, CAPTURE, DISPOSE_TASK, installTask, DOORWAY_TASK, EXIT_ABORTED, EXIT_UNTRUSTED, LOCATE_TASK, SMOKE_ABORT_POSES, parseArgs, repinCameraTask, runLocation, runSweep, setYawTask,
   type SweepDeps,
 } from '../tools/visibility-sweep.ts';
 import { parseTeleport, readPinsJs, type PerfPage, type PerfScenario } from '../tools/lib/perf-scenario.ts';
@@ -425,5 +425,38 @@ describe('an indoor-group abort exits 5 (T2)', () => {
       expect(out.exitCode).toBe(EXIT_ABORTED);
       expect(out.path).not.toBeNull();
     } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+});
+
+describe('--doorway dry puts every doorway rule dry, the planes stage included (review 312b F1)', () => {
+  // runs the real page task against a fake window; the task throws after the dry calls (no real sweep page), which is all this needs
+  const run = async (doorway: 'keep' | 'dry'): Promise<string[]> => {
+    const calls: string[] = [];
+    const rec = (n: string) => (...a: unknown[]) => { calls.push(`${n}(${a.map(String).join(',')})`); return { ok: true }; };
+    const acDebug: Record<string, unknown> = {};
+    for (const n of ['setDoorwayFlood', 'setDoorClose', 'setDoorwayQuery', 'setDoorwayPlanes', 'setDoorwayQuerySuspend']) acDebug[n] = rec(n);
+    const win = { acDebug, __ac: { sceneManager: { renderer: {}, scene: {} } }, __visSweep: undefined as unknown };
+    const fn = new Function('window', 'requestAnimationFrame', `return ${installTask({ naive: false, pixel: false, doorway })}`);
+    try { await fn(win, (cb: () => void) => cb()); } catch { /* the sweep page itself is not built here */ }
+    return calls;
+  };
+  it('dry sets the planes stage dry next to flood, rule 1 and rule 2; keep touches none of them', async () => {
+    const dry = await run('dry');
+    expect(dry).toContain('setDoorwayPlanes(true,true)');
+    expect(dry).toContain('setDoorwayFlood(true,true)');
+    expect(dry).toContain('setDoorClose(true,true)');
+    expect(dry).toContain('setDoorwayQuery(true,true)');
+    const keep = await run('keep');
+    expect(keep.filter((c) => c.startsWith('setDoorwayPlanes'))).toEqual([]);
+  });
+  it('dispose puts the planes override back to the page switch (null), like the other rules', () => {
+    const calls: string[] = [];
+    const acDebug: Record<string, unknown> = {};
+    for (const n of ['setDoorwayFlood', 'setDoorClose', 'setDoorwayQuery', 'setDoorwayPlanes', 'setDoorwayQuerySuspend']) acDebug[n] = (...a: unknown[]) => { calls.push(`${n}(${a.map(String).join(',')})`); };
+    new Function('window', `return ${DISPOSE_TASK}`)({ acDebug });
+    expect(calls).toContain('setDoorwayPlanes(null)');
+  });
+  it('the help text names the planes stage', () => {
+    expect(readFileSync(join(__dirname, '../tools/visibility-sweep.ts'), 'utf8')).toMatch(/dry: flood, rule 1, rule 2 and the planes stage only tag/);
   });
 });

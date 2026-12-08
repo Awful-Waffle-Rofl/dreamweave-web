@@ -317,6 +317,8 @@ export interface CensusResult {
   doorwayFlood?: 'on' | 'off';
   /** The terrain pools' frustum culling state the rows ran with (on by default since #315; `--no-terrain-cull` is off): the cull changes terrain draw counts (about 70 on heading 0), so a result is comparable only with one of the same state. Absent in a result recorded before the field existed, which compares as 'off' (those predate the default flip). */
   terrainCull?: 'on' | 'off';
+  /** The doorway planes stage's state the rows ran with (on by default since PR #312; `--no-doorway-planes` is off): the stage hides walls, furniture and parts the rectangle stage kept, so a result is comparable only with one of the same state. Absent in a result recorded before the field existed, which compares as 'off' (those predate the stage). */
+  doorwayPlanes?: 'on' | 'off';
   serverObjects: { modeled: boolean; fixture: string | null; count: number };
   notModeled: string[];
   calibration: { file: string; recordedAtCommit: string; since: string | null; ageCommits: number | null; preset: CensusPreset; ldd: number; warn: string | null } | null;
@@ -374,7 +376,7 @@ export function censusSetup(r: CensusResult): string {
 function setupFields(r: CensusResult): Record<string, unknown> {
   return {
     schema: r.schema, dats: r.dats, spot: r.spot, viewport: r.viewport, degMul: r.degMul, timeOfDay: r.timeOfDay,
-    dayGroup: r.dayGroup, headingCount: r.headingCount, poses: r.poses, doorwayFlood: r.doorwayFlood ?? null, terrainCull: r.terrainCull ?? 'off', serverObjects: r.serverObjects,
+    dayGroup: r.dayGroup, headingCount: r.headingCount, poses: r.poses, doorwayFlood: r.doorwayFlood ?? null, terrainCull: r.terrainCull ?? 'off', doorwayPlanes: r.doorwayPlanes ?? 'off', serverObjects: r.serverObjects,
     rows: r.rows.map((x) => ({ id: x.id, framesPerHeading: x.framesPerHeading, config: x.config })),
   };
 }

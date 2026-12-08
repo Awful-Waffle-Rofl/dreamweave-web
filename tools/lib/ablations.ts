@@ -482,6 +482,7 @@ const objectsCullCastersOff: Ablation = {
 };
 
 /**
+ * (Every doorway row's base arm also opens with ?doorwayplanes=0: the planes stage is on by default since PR #312 and would hide more on top of the rule this row prices. The doorway row deltas are STANDALONE (the other rules and planes held off in the base arm), so they must not be summed or read as what a rule buys in production: the planes row is the only marginal-on-the-full-stack figure.)
  * doorway.flood: the perf-lab candidate doorway-flood (dreamweave/world/doorwayFlood.ts). The flood is ON by default (owner ruling 2026-12-06), so the row opens the page with ?doorwayflood=0&doorwayquery=0&doorclose=0 (baseParams: the base arm lacks the flood AND both occlusion rules, rule 1 turning on with the flood and rule 2 hiding rooms of its own, so the delta is the flood alone; apply refuses when either rule is on) and this entry turns it ON (a
  * removes-work entry like the hidden kinds: its delta is the cost of the interior draws the flood stops submitting, not a saving put back): walls, furniture and object
  * parts of a building seen from outdoors are tested against the rectangles of the retail portal walk through their own doorway instead of the union of every punch.
@@ -501,16 +502,16 @@ const FLOOD_CONTROL_DROP = 0.02;
 const doorwayFlood: Ablation = {
   name: DOORWAY_FLOOD_NAME,
   describe: 'turns the doorway flood ON (acDebug.setDoorwayFlood(true); the page is opened with ?doorwayflood=0, the flood being on by default): walls, furniture and object parts of a building seen from outdoors are tested against the rectangles of the retail portal walk through their own doorway instead of the union of every punch, so rooms the walk does not reach stop being drawn; the page is opened with both occlusion rules off too (?doorclose=0&doorwayquery=0), so only the flood changes; it refuses when the flood is already on in the page, either rule is on, the flood culls nothing at this spot or is in dry mode, and the control needs a doorway-clipped interior in view',
-  baseParams: [['doorwayflood', '0'], ['doorwayquery', '0'], ['doorclose', '0']],
+  baseParams: [['doorwayflood', '0'], ['doorwayquery', '0'], ['doorclose', '0'], ['doorwayplanes', '0']],
   apply: `(() => {
     const d = (${AC_DEBUG}); if (!d || typeof d.setDoorwayFlood !== 'function') throw new Error(${JSON.stringify(DOORWAY_FLOOD_NAME)} + ': acDebug.setDoorwayFlood is missing (renamed, or the page predates the candidate)');
     const S = (window.__perfAbl ||= {}); if (S[${JSON.stringify(DOORWAY_FLOOD_NAME)}]) { const r0 = d.setDoorwayFlood(true); return { already: true, floodCulled: r0.floodCulled | 0, touched: [] }; }
     const cur = d.setDoorwayFlood();
     if (cur.on) throw new Error(${JSON.stringify(DOORWAY_FLOOD_NAME)} + ': the doorway flood is already on in the base arm (it is on by default), so the row would measure nothing: open the page with ?doorwayflood=0 (perf-ablate adds it unless --param doorwayflood= says otherwise)');
     // Rule 1 needs the flood and rule 2 hides rooms of its own: either one live in the base arm would be switched on (rule 1) or priced (rule 2) by this row too.
-    for (const [fn, label] of [['setDoorClose', 'rule 1 (?doorclose=0)'], ['setDoorwayQuery', 'rule 2 (?doorwayquery=0)']]) {
+    for (const [fn, label] of [['setDoorClose', 'rule 1 (?doorclose=0)'], ['setDoorwayQuery', 'rule 2 (?doorwayquery=0)'], ['setDoorwayPlanes', 'the planes stage (?doorwayplanes=0)']]) {
       const rs = typeof d[fn] === 'function' ? d[fn]() : null;
-      if (rs && rs.on && !rs.dry) throw new Error(${JSON.stringify(DOORWAY_FLOOD_NAME)} + ': ' + label + ' is on in the base arm, so the row would price it together with the flood (rule 1 turns on with the flood; both rules are on by default): open the page with ?doorclose=0&doorwayquery=0 (perf-ablate adds them unless --param says otherwise)');
+      if (rs && rs.on && !rs.dry) throw new Error(${JSON.stringify(DOORWAY_FLOOD_NAME)} + ': ' + label + ' is on in the base arm, so the row would price it together with the flood (rule 1 turns on with the flood; both rules and the planes stage are on by default): open the page with ?doorclose=0&doorwayquery=0&doorwayplanes=0 (perf-ablate adds them unless --param says otherwise)');
     }
     const was = cur.override;
     const r = d.setDoorwayFlood(true);
@@ -544,6 +545,7 @@ const doorwayFlood: Ablation = {
 };
 
 /**
+ * (Every doorway row's base arm also opens with ?doorwayplanes=0: the planes stage is on by default since PR #312 and would hide more on top of the rule this row prices. The doorway row deltas are STANDALONE (the other rules and planes held off in the base arm), so they must not be summed or read as what a rule buys in production: the planes row is the only marginal-on-the-full-stack figure.)
  * doorway.query: the perf-lab candidate doorway-occlusion rule 2 (dreamweave/world/doorwayQuery.ts), measured ON TOP of the doorway flood: the flood must already be
  * on and live (it is on by default; the page is opened with `?doorwayquery=0&doorclose=0` through baseParams, so BOTH arms run the flood, rule 1 is off in both, and only the ablated arm runs rule 2; apply refuses when rule 1 is on), and this entry turns the rule on (`acDebug.setDoorwayQuery(true, false)`):
  * a doorway whose portal-punch mark draw reads zero samples opens nothing, so the rooms only it reaches stop being drawn. A removes-work entry. Apply remembers the
@@ -561,7 +563,7 @@ const QUERY_CONTROL_DROP = 0.02;
 const doorwayQuery: Ablation = {
   name: DOORWAY_QUERY_NAME,
   describe: 'turns doorway occlusion rule 2 ON (acDebug.setDoorwayQuery(true, false); the page is opened with ?doorwayquery=0, the rule being on by default) on top of the doorway flood, which must be on in the page (its default; never --param doorwayflood=0): a doorway whose portal-punch mark draw reads zero samples opens nothing, so the walls, furniture and object parts only it reaches stop being drawn; rule 1 is held off in both arms (?doorclose=0); it refuses when the rule is already on in the page, rule 1 is on, the flood is off or dry or the watchdog already latched the queries off, and the control needs interior meshes held to a punch in view',
-  baseParams: [['doorwayquery', '0'], ['doorclose', '0']],
+  baseParams: [['doorwayquery', '0'], ['doorclose', '0'], ['doorwayplanes', '0']],
   apply: `(() => {
     const d = (${AC_DEBUG}); if (!d || typeof d.setDoorwayQuery !== 'function' || typeof d.setDoorwayFlood !== 'function') throw new Error(${JSON.stringify(DOORWAY_QUERY_NAME)} + ': acDebug.setDoorwayQuery or setDoorwayFlood is missing (renamed, or the page predates the candidate)');
     const S = (window.__perfAbl ||= {}); if (S[${JSON.stringify(DOORWAY_QUERY_NAME)}]) { const r0 = d.setDoorwayQuery(true, false); return { already: true, queryHiddenGates: r0.queryHiddenGates | 0, touched: [] }; }
@@ -569,6 +571,8 @@ const doorwayQuery: Ablation = {
     if (!fl.on || fl.dry) throw new Error(${JSON.stringify(DOORWAY_QUERY_NAME)} + ': the doorway flood is ' + (fl.dry ? 'in dry mode' : 'off') + ': the row is measured on top of a live flood (on by default; the page must not be opened with ?doorwayflood=0), otherwise it would price the flood');
     const r1 = typeof d.setDoorClose === 'function' ? d.setDoorClose() : null;
     if (r1 && r1.on && !r1.dry) throw new Error(${JSON.stringify(DOORWAY_QUERY_NAME)} + ': rule 1 is on in the base arm (it is on by default), so the row would price it too: open the page with ?doorclose=0 (perf-ablate adds it unless --param doorclose= says otherwise)');
+    const ps = typeof d.setDoorwayPlanes === 'function' ? d.setDoorwayPlanes() : null;
+    if (ps && ps.on && !ps.dry) throw new Error(${JSON.stringify(DOORWAY_QUERY_NAME)} + ': the planes stage is on in the base arm (on by default), so the row would price it together with the rule: open the page with ?doorwayplanes=0 (perf-ablate adds it unless --param doorwayplanes= says otherwise)');
     const was = d.setDoorwayQuery();
     if (was.on && !was.dry) throw new Error(${JSON.stringify(DOORWAY_QUERY_NAME)} + ': rule 2 is already on in the base arm (it is on by default), so the row would measure nothing: open the page with ?doorwayquery=0 (perf-ablate adds it unless --param doorwayquery= says otherwise)');
     const wasOverride = was.override === undefined ? null : was.override; const wasDry = !!was.dry;
@@ -603,6 +607,65 @@ const doorwayQuery: Ablation = {
 };
 
 /**
+ * doorway.planes: the second stage of the doorway cull (dreamweave/world/portalViews.ts, PR #312), measured ON TOP of whatever the page runs (the flood and both occlusion rules are on by default).
+ * The stage is ON by default in DreamWeave (owner ruling after the PR #312 live proof), so the row opens the page with ?doorwayplanes=0 (baseParams: off in the base arm, and the config kill
+ * switch cannot turn it on), as terrain.cull does. This entry turns the stage on (`acDebug.setDoorwayPlanes(true, false)`): walls, furniture and
+ * object parts the rectangle cull KEPT are tested again from their true bound against the doorway as world half-spaces, behind-the-eye bounds included. A removes-work entry. Apply remembers
+ * the override and the dry flag, and REFUSES when the stage is already on in the page (the base arm must lack it: it is on by default, so ?doorwayplanes=0 opens it off), when the page is in dry mode (`?doorwayplanesdry=1`: it tags and hides nothing), and
+ * when the stage culls nothing at this spot (`planesCulled` 0: indoors, no doorway in view, or nothing left for it to hide), because the row would then measure the toggle, not the stage.
+ * Revert puts the override and dry flag back and answers the stage's counters read BEFORE the switch-off (`planesStats`), which ride in each slice's `revertInfo`.
+ *
+ * The control reads the cull's own counts, as doorway.query does (no renderBufferDirect wrapper, so no mesh counts of the scene are involved): interior meshes held to a punch that the cull
+ * considered and did not hide, (clippedMeshes - culled) + (furnitureClipped - furnitureCulled) + (objectPartsClipped - objectPartsCulled); `planesCulled` is a subset of the culled counters, so with
+ * the stage on that count must drop by PLANES_CONTROL_DROP. The scene fingerprint carries the stage's switch as one scalar handle (`acDebug.doorwayPlanes`: override/dry), so a revert that leaves
+ * the override behind fails the restore check.
+ */
+const DOORWAY_PLANES_NAME = 'doorway.planes';
+const PLANES_CONTROL_DROP = 0.02;
+
+const doorwayPlanes: Ablation = {
+  name: DOORWAY_PLANES_NAME,
+  baseParams: [['doorwayplanes', '0']],
+  describe: 'turns the doorway planes stage ON (acDebug.setDoorwayPlanes(true, false); the page is opened with ?doorwayplanes=0, the stage being on by default) on top of the cull the page runs (flood and rules as they default): the walls, furniture and object parts the rectangle cull kept are tested again from their true bound against the doorway as world half-spaces, behind-the-eye bounds included, and the ones outside every opening stop being drawn; it refuses when the stage is already on in the page (it is on by default), the page is in dry mode (?doorwayplanesdry=1) or the stage culls nothing at this spot, and the control needs interior meshes held to a punch in view',
+  apply: `(() => {
+    const d = (${AC_DEBUG}); if (!d || typeof d.setDoorwayPlanes !== 'function') throw new Error(${JSON.stringify(DOORWAY_PLANES_NAME)} + ': acDebug.setDoorwayPlanes is missing (renamed, or the page predates the candidate)');
+    const S = (window.__perfAbl ||= {}); if (S[${JSON.stringify(DOORWAY_PLANES_NAME)}]) { const r0 = d.setDoorwayPlanes(true, false); return { already: true, planesCulled: r0.planesCulled | 0, touched: [] }; }
+    const was = d.setDoorwayPlanes();
+    if (was.on && !was.dry) throw new Error(${JSON.stringify(DOORWAY_PLANES_NAME)} + ': the doorway planes stage is already on in the base arm (it is on by default), so the row would measure nothing: open the page with ?doorwayplanes=0 (perf-ablate adds it unless --param doorwayplanes= says otherwise)');
+    const wasOverride = was.override === undefined ? null : was.override; const wasDry = !!was.dry;
+    const r = d.setDoorwayPlanes(true, false);
+    if (r.dry) { d.setDoorwayPlanes(wasOverride, wasDry); throw new Error(${JSON.stringify(DOORWAY_PLANES_NAME)} + ': the stage is in dry mode (?doorwayplanesdry=1): it tags and hides nothing, so the row would measure nothing; open the page without ?doorwayplanesdry'); }
+    if (!((r.planesCulled | 0) > 0)) { d.setDoorwayPlanes(wasOverride, wasDry); throw new Error(${JSON.stringify(DOORWAY_PLANES_NAME)} + ': the planes stage culled nothing at this spot (planesOpenings ' + (r.planesOpenings | 0) + ', clippedMeshes ' + (r.clippedMeshes | 0) + '): indoors, no doorway in view, or nothing left for it to hide, so the row would measure nothing'); }
+    S[${JSON.stringify(DOORWAY_PLANES_NAME)}] = { override: wasOverride, dry: wasDry };
+    return { was: wasOverride, wasDry, on: r.on, planesCulled: r.planesCulled | 0, planesBehindResolved: r.planesBehindResolved | 0, planesOpenings: r.planesOpenings | 0, touched: [] };
+  })()`,
+  revert: `(() => {
+    const S = window.__perfAbl; const rec = S && S[${JSON.stringify(DOORWAY_PLANES_NAME)}]; if (!rec) return { restored: false, replacedByGame: false, gameOwned: [] };
+    const d = (${AC_DEBUG});
+    const before = d && typeof d.setDoorwayPlanes === 'function' ? d.setDoorwayPlanes() : null;
+    const planesStats = before ? { planesCulled: before.planesCulled | 0, planesBehindResolved: before.planesBehindResolved | 0, planesOpenings: before.planesOpenings | 0, culled: before.culled | 0 } : null;
+    const r = d && typeof d.setDoorwayPlanes === 'function' ? d.setDoorwayPlanes(rec.override, rec.dry) : null;
+    delete S[${JSON.stringify(DOORWAY_PLANES_NAME)}];
+    return { restored: !!r && r.override === rec.override, replacedByGame: false, gameOwned: [], planesStats };
+  })()`,
+  control: {
+    quantity: 'interior meshes held to a doorway punch that the cull considered and did not hide, per frame (clipped walls + furniture + object parts minus those hidden)',
+    observe: `(async () => {
+      const d = (${AC_DEBUG}); if (!d || typeof d.setDoorwayPlanes !== 'function') throw new Error('observe: acDebug.setDoorwayPlanes is missing');
+      let sum = 0, n = 0;
+      for (let i = 0; i < ${CONTROL_FRAMES}; i++) {
+        await new Promise((res) => requestAnimationFrame(() => res()));
+        const s = d.setDoorwayPlanes();
+        sum += ((s.clippedMeshes | 0) - (s.culled | 0)) + ((s.furnitureClipped | 0) - (s.furnitureCulled | 0)) + ((s.objectPartsClipped | 0) - (s.objectPartsCulled | 0)); n++;
+      }
+      return n ? sum / n : 0;
+    })()`,
+    expect: { kind: 'dropBy', frac: PLANES_CONTROL_DROP },
+  },
+};
+
+/**
+ * (Every doorway row's base arm also opens with ?doorwayplanes=0: the planes stage is on by default since PR #312 and would hide more on top of the rule this row prices. The doorway row deltas are STANDALONE (the other rules and planes held off in the base arm), so they must not be summed or read as what a rule buys in production: the planes row is the only marginal-on-the-full-stack figure.)
  * doorway.doorclose: the perf-lab candidate doorway-occlusion rule 1 (dreamweave/world/doorwayDoors.ts), measured ON TOP of the doorway flood: the flood must already be on and live
  * (it is on by default; the page is opened with `?doorclose=0&doorwayquery=0` through baseParams, so BOTH arms run the flood, rule 2 is off in both, and only the ablated arm runs rule 1; apply refuses when rule 2 is on), and this entry turns the rule on (`acDebug.setDoorClose(true, false)`): a closed, opaque door
  * blocks its doorway, so the walls, furniture and object parts behind it lose their rectangle and stop being drawn (the door's own parts and the punch stay). A removes-work entry.
@@ -621,7 +684,7 @@ const DOORCLOSE_CONTROL_DROP = 0.02;
 const doorwayDoorclose: Ablation = {
   name: DOORWAY_DOORCLOSE_NAME,
   describe: 'turns doorway occlusion rule 1 ON (acDebug.setDoorClose(true, false); the page is opened with ?doorclose=0, the rule being on by default) on top of the doorway flood, which must be on in the page (its default; never --param doorwayflood=0): a closed, opaque door blocks its doorway, so the walls, furniture and object parts behind it stop being drawn; rule 2 is held off in both arms (?doorwayquery=0); it refuses when the rule is already on in the page, rule 2 is on, the flood is off or dry or the cull counts no gate a closed door blocks here, and the control needs interior meshes held to a punch in view',
-  baseParams: [['doorclose', '0'], ['doorwayquery', '0']],
+  baseParams: [['doorclose', '0'], ['doorwayquery', '0'], ['doorwayplanes', '0']],
   apply: `(() => {
     const d = (${AC_DEBUG}); if (!d || typeof d.setDoorClose !== 'function' || typeof d.setDoorwayFlood !== 'function') throw new Error(${JSON.stringify(DOORWAY_DOORCLOSE_NAME)} + ': acDebug.setDoorClose or setDoorwayFlood is missing (renamed, or the page predates the candidate)');
     const S = (window.__perfAbl ||= {}); if (S[${JSON.stringify(DOORWAY_DOORCLOSE_NAME)}]) { const r0 = d.setDoorClose(true, false); return { already: true, doorBlockedGates: r0.doorBlockedGates | 0, touched: [] }; }
@@ -629,6 +692,8 @@ const doorwayDoorclose: Ablation = {
     if (!fl.on || fl.dry) throw new Error(${JSON.stringify(DOORWAY_DOORCLOSE_NAME)} + ': the doorway flood is ' + (fl.dry ? 'in dry mode' : 'off') + ': the row is measured on top of a live flood (on by default; the page must not be opened with ?doorwayflood=0), otherwise it would price the flood');
     const r2 = typeof d.setDoorwayQuery === 'function' ? d.setDoorwayQuery() : null;
     if (r2 && r2.on && !r2.dry) throw new Error(${JSON.stringify(DOORWAY_DOORCLOSE_NAME)} + ': rule 2 is on in the base arm (it is on by default), so the row would price it too: open the page with ?doorwayquery=0 (perf-ablate adds it unless --param doorwayquery= says otherwise)');
+    const ps = typeof d.setDoorwayPlanes === 'function' ? d.setDoorwayPlanes() : null;
+    if (ps && ps.on && !ps.dry) throw new Error(${JSON.stringify(DOORWAY_DOORCLOSE_NAME)} + ': the planes stage is on in the base arm (on by default), so the row would price it together with the rule: open the page with ?doorwayplanes=0 (perf-ablate adds it unless --param doorwayplanes= says otherwise)');
     const was = d.setDoorClose();
     if (was.on && !was.dry) throw new Error(${JSON.stringify(DOORWAY_DOORCLOSE_NAME)} + ': rule 1 is already on in the base arm (it is on by default), so the row would measure nothing: open the page with ?doorclose=0 (perf-ablate adds it unless --param doorclose= says otherwise)');
     const wasOverride = was.override === undefined ? null : was.override; const wasDry = !!was.dry;
@@ -791,6 +856,7 @@ export const ABLATIONS: readonly Ablation[] = [
   doorwayQuery,
   doorwayDoorclose,
   terrainCull,
+  doorwayPlanes,
 ];
 
 export const ABLATION_NAMES: readonly string[] = ABLATIONS.map((a) => a.name);
@@ -828,6 +894,7 @@ export function fingerprintTask(): string {
       'acDebug.doorwayFlood': dbg && typeof dbg.setDoorwayFlood === 'function' ? String(dbg.setDoorwayFlood().override) : 'none',
       'acDebug.doorClose': dbg && typeof dbg.setDoorClose === 'function' ? String(dbg.setDoorClose().override) + '/' + String(!!dbg.setDoorClose().dry) : 'none',
       'acDebug.doorwayQuery': dbg && typeof dbg.setDoorwayQuery === 'function' ? String(dbg.setDoorwayQuery().override) + '/' + String(!!dbg.setDoorwayQuery().dry) : 'none',
+      'acDebug.doorwayPlanes': dbg && typeof dbg.setDoorwayPlanes === 'function' ? String(dbg.setDoorwayPlanes().override) + '/' + String(!!dbg.setDoorwayPlanes().dry) : 'none',
       'renderer.shadowMap.render': sm.renderer.shadowMap ? (own(sm.renderer.shadowMap, 'render') ? idOf(sm.renderer.shadowMap.render) : 'proto') : 'none',
       'renderer.renderBufferDirect': own(sm.renderer, 'renderBufferDirect') ? idOf(sm.renderer.renderBufferDirect) : 'proto',
       'terrainPool.frustumCulled': ac.terrainRenderer && typeof ac.terrainRenderer.poolMeshes === 'function' ? (ac.terrainRenderer.poolMeshes().some((m) => m.frustumCulled) ? 'on' : 'off') : 'none', // a scalar: pool meshes come and go while streaming, so a per-mesh string would refuse every row's restore check

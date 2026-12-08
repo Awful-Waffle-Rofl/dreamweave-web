@@ -98,6 +98,12 @@ export interface RuntimeConfig {
    */
   terrainCull?: false;
   /**
+   * DreamWeave fork: the doorway cull's second stage's deployment kill switch (dreamweave/world/portalViews.ts, handed over by setEdition and read by
+   * dreamweave/world/doorwayRectCull.ts). The stage is on by default; config.json `"doorwayPlanes": false` turns it off for every player (the same as `?doorwayplanes=0`, and not
+   * overridable by `?doorwayplanes=1`) and leaves the rest of the doorway cull running. Present only when false.
+   */
+  doorwayPlanes?: false;
+  /**
    * DreamWeave fork: where the front door's character preview fetches the hosted character-creation set
    * (docs/chargen-set.md): a same-origin path ending `/chargen/v1/`. config.json only. Absent = `/chargen/v1/` on the
    * page's own origin. Same-origin only on purpose: the CSP's connect-src needs no new host for it.
@@ -214,6 +220,7 @@ export function resolveRuntimeConfig(file: unknown, search: string, allowOverrid
     if (dreamweave && (file as Record<string, unknown>).showFramerate === true) cfg.showFramerate = true;
     if (dreamweave && (file as Record<string, unknown>).doorwayCull === false) cfg.doorwayCull = false;
     if (dreamweave && (file as Record<string, unknown>).terrainCull === false) cfg.terrainCull = false;
+    if (dreamweave && (file as Record<string, unknown>).doorwayPlanes === false) cfg.doorwayPlanes = false;
     const setUrl = (file as Record<string, unknown>).chargenSetUrl;
     if (dreamweave && typeof setUrl === 'string' && CHARGEN_SET_PATH.test(setUrl)) cfg.chargenSetUrl = setUrl;
     const mapUrl = (file as Record<string, unknown>).worldMapUrl;
