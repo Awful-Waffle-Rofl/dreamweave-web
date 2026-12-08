@@ -841,6 +841,24 @@ describe('review round 2: R1 (RESTORE-OWED repaired by goto), N4 (no restore aft
     expect(src.match(/const url = await perfLoginUrl\('perf-world-reset'\)/g)?.length).toBe(2);
     expect(src).not.toMatch(/gameUrl\(\{ role: 'perf', cb: 'perf-world-reset' \}\)/);
   });
+  it('R4-2: perfLoginUrl keeps a tool\'s extra params and adds debug=1 (unless the extras set debug)', async () => {
+    const env = { AC_BASE: 'http://127.0.0.1:3233/', AC_BRIDGE: 'ws://127.0.0.1:9090', AC_ACCOUNT: 'perfacjs' } as NodeJS.ProcessEnv;
+    const u = new URL(await perfLoginUrl('perf-scenario', env, [['degmul', '2'], ['renderAdapt', '0']]));
+    expect(u.searchParams.get('degmul')).toBe('2');
+    expect(u.searchParams.get('renderAdapt')).toBe('0');
+    expect(u.searchParams.get('debug')).toBe('1');
+    expect(u.searchParams.get('diag')).toBe('1');
+    const own = new URL(await perfLoginUrl('perf-scenario', env, [['debug', '0']]));
+    expect(own.searchParams.getAll('debug')).toEqual(['0']);
+  });
+  it('R4-2: perf-scenario goto and draw-census-live log in through perfLoginUrl with their own cb, never a bare gameUrl (window.__ac needs debug=1 on a production-shaped build)', () => {
+    const goto = readFileSync(join(__dirname, '..', 'tools', 'perf-scenario.ts'), 'utf8');
+    expect(goto.match(/await perfLoginUrl\('perf-scenario', process\.env, \[\['degmul'/g)?.length).toBe(1);
+    expect(goto).not.toMatch(/gameUrl\(\{ role: 'perf'/);
+    const census = readFileSync(join(__dirname, '..', 'tools', 'draw-census-live.ts'), 'utf8');
+    expect(census.match(/await perfLoginUrl\('draw-census-live', process\.env, \[\['degmul'/g)?.length).toBe(1);
+    expect(census).not.toMatch(/gameUrl\(\{ role: 'perf'/);
+  });
   it('N4: a CrowdTargetError thrown mid-loop propagates and the restore commands are NOT sent to that page', async () => {
     const noRestore = { crowds: ['x'], sweep: false, restore: true, home: 'town-noon' };
     const r = realmWorld({ start: 1, lagWaits: 1 });

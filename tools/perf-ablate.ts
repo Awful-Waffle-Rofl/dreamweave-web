@@ -353,12 +353,16 @@ async function sessionBody(opts: AblateOptions, deps: PerfAblateDeps, scenario: 
   // ablate.json and the summary as refused-vacuous, and does not make the session exit 3. Any other refusal (revert did not restore, control not observed, too few slices) does.
   const refused = Object.values(rows).some((r) => r.refused && !r.vacuous);
   for (const [n, r] of Object.entries(rows)) if (r.refused && r.vacuous) deps.log(`[perf-ablate] ${n}: refused as vacuous (nothing to remove here); recorded as data, the exit code is not affected`);
+  // The exception: a session in which EVERY row is vacuous measured nothing. A teleport that landed in the wrong place, a crowd that never drew, a throttled page or an observer that
+  // does not see the draws all read base 0 on every row, and look exactly like a place with nothing to remove. One measured row makes the others data; none makes the session a hole.
+  const allVacuous = Object.keys(rows).length > 0 && Object.values(rows).every((r) => r.refused && r.vacuous);
+  if (allVacuous) deps.log('[perf-ablate] every row was vacuous: the place shows nothing to ablate (a wrong teleport, a crowd that did not draw or a page that was throttled reads the same); exit 3');
   const drift = !endPins.held;
   for (const c of endPins.checks.filter((x) => !x.ok)) deps.log(`[perf-ablate] end pin FAIL ${c.pin}: want ${JSON.stringify(c.want)} got ${JSON.stringify(c.got)}`);
   if (drift) deps.log('[perf-ablate] a pin no longer held at the end of the run: the numbers are not trustworthy');
   const crowdMoved = crowd !== null && !crowd.stationary;
   if (crowd) deps.log(`[perf-ablate] crowd stationarity: ${crowd.stationary ? `stationary (${crowd.endCount} member(s), largest move ${crowd.maxMoveM.toFixed(2)} m, hash ${crowd.hashesEqual ? 'equal' : `${crowd.startHash} -> ${crowd.endHash}`})` : `NOT stationary, the run is untrusted: ${crowd.reasons.join('; ')}`}`);
-  return { result, exitCode: refused || drift || crowdMoved ? EXIT_REFUSED : 0 };
+  return { result, exitCode: refused || allVacuous || drift || crowdMoved ? EXIT_REFUSED : 0 };
 
 }
 

@@ -38,7 +38,8 @@ import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
 import { gzipSync } from 'node:zlib';
 import type { Page } from 'playwright';
-import { closeOwnPageWithBrowser, enterWorld, exitAfterClosingOwnPages, gameUrl, paramArgs, sessionArgs, withToolDiagnostics } from './lib/game-session.js';
+import { closeOwnPageWithBrowser, enterWorld, exitAfterClosingOwnPages, paramArgs, sessionArgs } from './lib/game-session.js';
+import { perfLoginUrl } from './lib/perf-login-url.js';
 import { DRAW_CENSUS_SRC, CENSUS_CATEGORY_SRC } from './lib/scene-census.js';
 import { CENSUS_PRESETS, HEADING_BINS, LIVE_RECORDING_SCHEMA, headingYaw, tierConfigRows, type CensusConfigRows, type CensusPreset, type LiveRecording } from './lib/draw-census-lib.js';
 import { TIER_ROWS } from '../packages/renderer/src/dreamweave/gfx/qualityTiers.js';
@@ -164,9 +165,8 @@ const OBJECTS_JS = `(() => {
 
 async function main(): Promise<number> {
   const a = parse(process.argv.slice(2));
-  const base = gameUrl({ role: 'perf', cb: 'draw-census-live', params: [] });
-  const params = withToolDiagnostics(base, [['degmul', '1'], ['renderAdapt', '0'], ...paramArgs()]);
-  const url = gameUrl({ role: 'perf', cb: 'draw-census-live', params });
+  // debug=1 (through perfLoginUrl): the census reads window.__ac, which a production-shaped build installs only with it.
+  const url = await perfLoginUrl('draw-census-live', process.env, [['degmul', '1'], ['renderAdapt', '0'], ...paramArgs()]);
   const { browser, page } = await enterWorld({ url, role: 'perf', cb: 'draw-census-live', needsStaff: true, timing: true, viewport: VIEW, ...sessionArgs() });
   closeOwnPageWithBrowser(browser, page);
 

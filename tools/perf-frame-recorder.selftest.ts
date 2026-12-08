@@ -105,13 +105,13 @@ eq('uninstall twice is a no-op', p.run(uninstallFrameRecorderTask()), false);
 // drawCallsTotal with three's real counter semantics: render() resets info.render at its START only while info.autoReset is on; the gfx pipeline's post passes and the indoor
 // view's passes run with it off, so the counter is cumulative across their calls and the frame total must sum INCREMENTS, not reads.
 {
-  type Draws = { draws: number; updateMatrixWorld(): void };
+  type Draws = { draws: number; updateMatrixWorld(): void; after?: () => void };
   const dr = (n: number): Draws => ({ draws: n, updateMatrixWorld() { /* no matrices in the fake */ } });
   type Three = { info: { autoReset: boolean; render: { calls: number; triangles: number }; reset(): void }; render(s: Draws): void };
   const mk = (script: (r: Three) => void) => {
     class ThreeLike {
       info = { autoReset: true, render: { calls: 0, triangles: 0 }, reset() { this.render.calls = 0; this.render.triangles = 0; } };
-      render(s: Draws) { s.updateMatrixWorld(); if (this.info.autoReset) this.info.reset(); this.info.render.calls += s.draws; }
+      render(s: Draws) { s.updateMatrixWorld(); if (this.info.autoReset) this.info.reset(); this.info.render.calls += s.draws; if (s.after) s.after(); }
       getContext() { return { getExtension: () => null }; }
     }
     const renderer = new ThreeLike();
@@ -140,6 +140,18 @@ eq('uninstall twice is a no-op', p.run(uninstallFrameRecorderTask()), false);
   // autoReset on for every call (Classic): each call's read is its own count, so the sum is the sum of the reads.
   const f3 = mk((r) => { r.render(dr(40)); r.render(dr(7)); });
   eq('autoReset on for every call: the sum of the reads, 47, drawCalls the last call 7', [f3[1].context.drawCallsTotal, f3[1].context.drawCalls], [47, 7]);
+  // R4-3 (b): a probe-style rewind (water/skyCapture.ts, haze/probe.ts): the capture renders with autoReset off, then writes info.render back AFTER its render calls returned. The next call's
+  // start value must be re-read (calls0), not remembered from the previous call: 10 (autoReset on), 4 more (off, reads 10 -> 14), rewind the counter to 1, 3 more (reads 1 -> 4) = 17.
+  const f4 = mk((r) => { r.render(dr(10)); r.info.autoReset = false; r.render(dr(4)); r.info.render.calls = 1; r.render(dr(3)); r.info.autoReset = true; });
+  eq('counter rewound between calls: drawCallsTotal 10 + 4 + 3 = 17 (a calls0 remembered from the first read would give 19; the last read is 4)', [f4[1].context.drawCallsTotal, f4[1].context.drawCalls], [17, 4]);
+  // R4-3 (a): a render call nested inside another with autoReset ON (no call site does this today; the shadow carrier calls shadowMap.render, not renderer.render). The inner call resets the
+  // counter, so the outer call's own draws are gone from it, and only the OUTERMOST call's end read is used: 6, not the 16 GL draws. A KNOWN under-count, pinned so a call site that starts
+  // doing this fails here instead of quietly shrinking the number; the inner call's own 6 must not be added a second time either (7 + 6 = 13 would be a double count).
+  const f5 = mk((r) => { r.render({ draws: 10, updateMatrixWorld() { /* none */ }, after: () => r.render(dr(6)) }); });
+  eq('nested render with autoReset on: only the outermost call counts, and it reads what the inner reset left (6): a known under-count', [f5[1].context.drawCallsTotal, f5[1].context.drawCalls], [6, 6]);
+  // a nested render with autoReset OFF (the passes inside a pipeline frame): the outer delta covers the inner draws, so nothing is lost: 500, then outer 2 + nested 3 = 505.
+  const f6 = mk((r) => { r.render(dr(500)); r.info.autoReset = false; r.render({ draws: 2, updateMatrixWorld() { /* none */ }, after: () => r.render(dr(3)) }); r.info.render.calls = 500; r.info.autoReset = true; });
+  eq('nested render with autoReset off: the outer delta includes the inner draws, 500 + 2 + 3 = 505', f6[1].context.drawCallsTotal, 505);
   // a renderer with no autoReset flag at all counts as autoReset on: the fakePage block above (info is only {render}) pins that, 123 + 123 = 246.
 }
 // gpuMs: measured frames carry it, an unlanded or disjoint result does not (never 0); drawCallsTotal sums every render call of the frame.
