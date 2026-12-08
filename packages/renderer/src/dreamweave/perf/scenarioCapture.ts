@@ -192,10 +192,15 @@ export interface PerfViewDeps {
   download: (fileName: string, text: string) => void;
   /** One chat line to the player. */
   print: (line: string) => void;
+  /**
+   * `/perfview blackframes`: the black-frame watcher's summary lines and its export JSON, or null when the page has no watcher
+   * (a deployed build). Optional so every existing caller and test stays valid.
+   */
+  blackFrames?: () => { lines: string[]; json: string } | null;
 }
 
 const PERFVIEW_RE = /^\s*\/perfview(?:\s+(.*?))?\s*$/i;
-const USAGE = 'Usage: /perfview save <name>  (name: lowercase letters, digits and hyphens)';
+const USAGE = 'Usage: /perfview save <name>  (name: lowercase letters, digits and hyphens) | /perfview blackframes';
 
 /**
  * Routes `/perfview save <name>`. Returns true when the line was handled; false for any line that is not a /perfview command or
@@ -207,6 +212,14 @@ export function perfViewChatHandled(message: string, deps: PerfViewDeps): boolea
   if (!(deps.diagnosticsOn() || deps.isStaff())) return false;
   const words = (m[1] ?? '').split(/\s+/).filter(Boolean);
   const [sub, arg] = words;
+  // /perfview blackframes: print the black-frame watcher's incidents to chat and download its JSON, through the same download path as `save`.
+  if (sub?.toLowerCase() === 'blackframes' && words.length === 1) {
+    const bf = deps.blackFrames?.() ?? null;
+    if (!bf) { deps.print('/perfview blackframes: the black-frame watcher is not on this page (open it with ?blackframe=1 on a dev or overrides build).'); return true; }
+    for (const line of bf.lines) deps.print(line);
+    deps.download(`dwblackframes-${deps.now().toISOString().replace(/[:.]/g, '-')}.json`, bf.json + '\n');
+    return true;
+  }
   if (sub?.toLowerCase() !== 'save' || arg === undefined || words.length > 2) { deps.print(USAGE); return true; }
   if (!NAME_RE.test(arg)) { deps.print(`/perfview save: bad name "${arg}". ${USAGE}`); return true; }
   const state = deps.read();

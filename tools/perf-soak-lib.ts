@@ -137,3 +137,49 @@ export function rssBreaches(first: { procRssMB?: number | null }, last: { procRs
 export function soakOkLine(attached: boolean): string {
   return attached ? 'soak budget: OK (RSS not checked)' : 'soak budget: OK';
 }
+
+/**
+ * `--blackframe` (the black-frame watcher, packages/renderer/src/dreamweave/perf/blackFrameInstall.ts): what the soak reads back and prints.
+ * The page runs with `?blackframe=1`; at every sample the tool notes how many incidents the watcher holds, and at the end it
+ * writes the watcher's own export into the soak JSON. Informational: an incident is never a soak budget breach, because the
+ * watcher has never seen a real black frame and its false-positive rate on a long run is exactly what a soak shows.
+ */
+export const BLACKFRAME_PARAM: [string, string] = ['blackframe', '1'];
+/**
+ * `--renderadapt`: load the page with `?renderAdapt=1`. An automated browser (navigator.webdriver, which every Playwright tool is)
+ * runs with dynamic resolution OFF (scene/RenderScale.ts renderAdaptConfigFor), and the owner's real browser has it ON; the
+ * recon's leading suspect for a black frame is a pixel-ratio step applied after the frame's draw, which can only happen with it on.
+ * Frame-time budgets of a run with this flag are not comparable with a run without it.
+ */
+export const RENDERADAPT_PARAM: [string, string] = ['renderAdapt', '1'];
+
+/** The slice of the watcher's export the soak prints (BlackFrameWatcher.exportJson). */
+export interface BlackFrameExport {
+  stats?: { frames: number; lumaResults: number; incidents: number; dropped: number; backgroundBeats?: number; sampleCostUs?: { avg: number; p99: number; max: number; n: number } };
+  incidents?: Array<{ id: number; kind: string; frame: number; at: string; why: string; before?: Array<{ flags?: string[] }> }>;
+}
+
+/** Where each incident was raised: the first sample whose incident count passed it (`seen` is the count at each sample, in order). */
+export function incidentStops(samples: ReadonlyArray<{ stop: string; phase: string; blackFrames?: number }>, incidentCount: number): string[] {
+  const out: string[] = [];
+  for (let i = 0; i < incidentCount; i++) {
+    const s = samples.find((x) => (x.blackFrames ?? 0) > i);
+    out.push(s ? `${s.stop}/${s.phase}` : 'after the last sample');
+  }
+  return out;
+}
+
+/** The soak's black-frame summary: one headline, then one line per incident. `null` (no watcher in the page) is said, never skipped. */
+export function blackFrameLines(report: BlackFrameExport | null, samples: ReadonlyArray<{ stop: string; phase: string; blackFrames?: number }> = []): string[] {
+  if (!report?.stats) return ['black frames: the page has no watcher (is this a dev server or URL-overrides build? the flag is ?blackframe=1)'];
+  const s = report.stats;
+  const inc = report.incidents ?? [];
+  const cost = s.sampleCostUs && s.sampleCostUs.n ? `; watcher cost per frame avg ${s.sampleCostUs.avg} us, p99 ${s.sampleCostUs.p99} us, max ${s.sampleCostUs.max} us (page-measured, ring window)` : '';
+  const out = [`black frames: ${inc.length} incident(s) in ${s.frames} frames (${s.lumaResults} sampled${s.dropped ? `, ${s.dropped} older incident(s) dropped` : ''})${cost}; informational, not a soak budget`];
+  const stops = incidentStops(samples, inc.length);
+  inc.forEach((i, k) => {
+    const flags = i.before?.[i.before.length - 1]?.flags ?? [];
+    out.push(`  #${i.id} ${i.kind} at frame ${i.frame} near ${stops[k]} (${i.at}): ${i.why}${flags.length ? ` [${flags.join(',')}]` : ''}`);
+  });
+  return out;
+}
