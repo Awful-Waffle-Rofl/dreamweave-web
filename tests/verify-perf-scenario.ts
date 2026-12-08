@@ -3,7 +3,7 @@
  * the page tasks run against a fake page, and applyPinsJs runs in a vm with a fake window (acDebug + __ac) that records its calls.
  */
 import { describe, it, expect } from 'vitest';
-import { mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runInNewContext } from 'node:vm';
@@ -18,7 +18,7 @@ import {
 import { crowdScenarioFiles } from '../tools/gen-crowd-scenarios.ts';
 import { parseRestoreArgs, restoreSession } from '../tools/perf-crowd-restore.ts';
 import { cmdCheck, cmdImport, cmdList } from '../tools/perf-scenario.ts';
-import { CrowdTargetError } from '../tools/lib/crowd-spawn.ts';
+import { CrowdTargetError, restoreOwedPath } from '../tools/lib/crowd-spawn.ts';
 import { farLimitBoom } from '../packages/renderer/src/dreamweave/perf/cameraFarLimit.ts';
 import { RealmError, parseRealmLine, restoreRealmTask } from '../tools/lib/perf-realm.ts';
 
@@ -728,6 +728,105 @@ describe('review fixes F2, F6, F10 (restore always runs, loopback guard for real
     const g2 = await gotoScenarioTask(slow, realmScenario({ realm: 1 }), { arriveTimeoutMs: 30 });
     expect(g2.arrived).toBe(false);
     expect(b.ui.addSystemMessage).toBe(b.origSys);
+  });
+});
+
+describe('review round 2: R1 (RESTORE-OWED repaired by goto), N4 (no restore after a mid-loop CrowdTargetError)', () => {
+  const REMOTE = 'wss://stage.example.com/ws';
+  /** Run `fn` with a RESTORE-OWED marker file and PERF_RESTORE_OWED_FILE pointing at it (vitest points the variable at a path that never exists otherwise). */
+  async function withMarker<T>(fn: (marker: string) => Promise<T>, write = true): Promise<T> {
+    const dir = mkdtempSync(join(tmpdir(), 'owed-'));
+    const marker = join(dir, 'RESTORE-OWED');
+    if (write) writeFileSync(marker, 'RESTORE OWED since test\nARGS=--restore\n');
+    const prev = process.env.PERF_RESTORE_OWED_FILE;
+    process.env.PERF_RESTORE_OWED_FILE = marker;
+    try { return await fn(marker); } finally { if (prev === undefined) delete process.env.PERF_RESTORE_OWED_FILE; else process.env.PERF_RESTORE_OWED_FILE = prev; }
+  }
+  it('R1: with the marker present, ANY scenario (no realm, no prep) first sends @attackable on and @telerealm 0, verified from @realm, then its own teleport; the marker is deleted', async () => {
+    await withMarker(async (marker) => {
+      const r = realmWorld({ start: 1, lagWaits: 1 });
+      const s = realmScenario();
+      expect(s.realm).toBeUndefined(); expect(s.prep).toBeUndefined();
+      const logs: string[] = [];
+      const g = await gotoScenarioTask(r.page, s, { log: (m) => logs.push(m) });
+      expect(g.arrived).toBe(true);
+      expect(sends(r.calls).filter((c) => c !== '@realm')).toEqual(['@attackable on', '@telerealm 0', s.teleport]);
+      expect(r.state.realm).toBe(0);
+      expect(existsSync(marker)).toBe(false);
+      expect(logs.join('\n')).toMatch(/RESTORE-OWED repaired/);
+      expect(r.ui.addSystemMessage).toBe(r.origSys); // the tap is off
+    });
+  });
+  it('R1: a scenario with its own realm is repaired to realm 0 first, then enters its realm', async () => {
+    await withMarker(async (marker) => {
+      const r = realmWorld({ start: 1, lagWaits: 1 });
+      const g = await gotoScenarioTask(r.page, realmScenario({ realm: 1, prep: ['@attackable off'] }), { log: () => undefined });
+      expect(g.arrived).toBe(true);
+      const out = sends(r.calls).filter((c) => c !== '@realm');
+      expect(out.slice(0, 4)).toEqual(['@attackable on', '@telerealm 0', '@attackable off', '@telerealm 1']);
+      expect(existsSync(marker)).toBe(false);
+    });
+  });
+  it('R1 control: without a marker goto sends nothing extra', async () => {
+    await withMarker(async () => {
+      const r = realmWorld({ start: 1, lagWaits: 1 });
+      const s = realmScenario();
+      expect((await gotoScenarioTask(r.page, s)).arrived).toBe(true);
+      expect(sends(r.calls)).toEqual([s.teleport]);
+      expect(r.state.realm).toBe(1);
+    }, false);
+  });
+  it('R1: a repair whose realm 0 never reads back keeps the marker, returns arrived:false with a RESTORE-OWED error and sends no teleport', async () => {
+    await withMarker(async (marker) => {
+      const r = realmWorld({ start: 1, ignoreTelerealm: true });
+      let t = 0;
+      const s = realmScenario();
+      const g = await gotoScenarioTask(r.page, s, { log: () => undefined, realm: { switchTimeoutMs: 20_000, now: () => (t += 5000) } });
+      expect(g.arrived).toBe(false);
+      expect(g.realmError).toMatch(/RESTORE-OWED repair: realm 0 never confirmed/);
+      expect(existsSync(marker)).toBe(true);
+      expect(sends(r.calls)).not.toContain(s.teleport);
+      expect(r.ui.addSystemMessage).toBe(r.origSys);
+    });
+  });
+  it('R1: a page on a non-local server is left alone: no command, the marker stays, the scenario still runs', async () => {
+    await withMarker(async (marker) => {
+      const r = realmWorld({ start: 1, bridge: REMOTE });
+      const s = realmScenario();
+      const g = await gotoScenarioTask(r.page, s, { log: () => undefined });
+      expect(g.arrived).toBe(true);
+      expect(sends(r.calls)).toEqual([s.teleport]);
+      expect(existsSync(marker)).toBe(true);
+    });
+  });
+  it('R1: under vitest the marker variable points at a path that never exists, so a real RESTORE-OWED marker can never reach a goto test (vitest.config.ts test.env)', () => {
+    expect(process.env.PERF_RESTORE_OWED_FILE).toBe('/nonexistent-dir/dw-restore-owed-vitest');
+    expect(existsSync(restoreOwedPath())).toBe(false);
+  });
+  it('N4: a CrowdTargetError thrown mid-loop propagates and the restore commands are NOT sent to that page', async () => {
+    const noRestore = { crowds: ['x'], sweep: false, restore: true, home: 'town-noon' };
+    const r = realmWorld({ start: 1, lagWaits: 1 });
+    await expect(restoreSession(r.page, noRestore, [realmScenario({ name: 'x' })], null, {
+      goto: async () => { throw new CrowdTargetError('the page is no longer local'); },
+      cleanup: async () => ({ remaining: 0 }), sweep: async () => ({ remaining: 0 }), log: () => undefined, err: () => undefined,
+    })).rejects.toThrow(CrowdTargetError);
+    expect(sends(r.calls)).toEqual([]);
+    expect(r.state.realm).toBe(1);
+  });
+});
+
+describe('review round 2: N5 (each exported function keeps its own doc comment)', () => {
+  it('the doc comment directly above gotoScenarioTask is its own (the teleport and pins), and the one above needsLocalOnly is its own', () => {
+    const src = readFileSync(join(__dirname, '..', 'tools', 'lib', 'perf-scenario.ts'), 'utf8');
+    const docAbove = (decl: string): string => {
+      const at = src.indexOf(decl);
+      expect(at, decl).toBeGreaterThan(0);
+      const end = src.lastIndexOf('*/', at);
+      expect(src.slice(end + 2, at).trim(), `nothing but the doc comment sits between it and ${decl}`).toBe('');
+      return src.slice(src.lastIndexOf('/**', end), end + 2);
+    };
+    expect(docAbove('export async function gotoScenarioTask(')).toMatch(/Teleport to the scenario and wait until the server has the player/);
+    expect(docAbove('export function needsLocalOnly(')).toMatch(/Whether a scenario's commands are crowd-matrix commands/);
   });
 });
 

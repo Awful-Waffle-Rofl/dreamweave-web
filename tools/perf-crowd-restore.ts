@@ -56,12 +56,14 @@ export interface RestoreDeps {
 /**
  * The work of one restore login, on a page that is already in the world. Order: the loopback check on the page (before any command, with or without a crowd: the
  * restore alone sends admin commands too), then each crowd removal, each in its own try/catch (a crowd that cannot be removed is logged and makes the exit non-zero, and
- * the next one still runs), then, with `--restore`, ALWAYS `@attackable on` and `@telerealm 0`: the restore is the last thing done whatever the removals did. Returns the exit code
+ * the next one still runs), then, with `--restore`, ALWAYS `@attackable on` and `@telerealm 0`: the restore is the last thing done whatever the removals did (except after a CrowdTargetError: the page stopped being local, so nothing more is sent to it). Returns the exit code
  * (0 all done, 3 something was not).
  */
 export async function restoreSession(page: PerfPage, o: RestoreOptions, scenarios: readonly PerfScenario[], home: PerfScenario | null, d: RestoreDeps): Promise<number> {
   await assertLocalCrowdPage(page); // throws CrowdTargetError with nothing sent
   let code = 0;
+  // A CrowdTargetError mid-loop means the page is no longer a local one: the finally below must NOT send the restore commands to it (the first assert said local, this one says it changed).
+  let notLocal = false;
   try {
     for (const s of scenarios) {
       try {
@@ -71,12 +73,12 @@ export async function restoreSession(page: PerfPage, o: RestoreOptions, scenario
         d.log(`${s.name}: ${JSON.stringify(r)}`);
         if (r.remaining > 0) { d.err(`[perf-crowd-restore] ${s.name}: ${r.remaining} spawned object(s) are still listed (they expire after their lifespan)`); code = 3; }
       } catch (e) {
-        if (e instanceof CrowdTargetError) throw e;
+        if (e instanceof CrowdTargetError) { notLocal = true; throw e; }
         d.err(`[perf-crowd-restore] ${s.name}: the crowd removal failed: ${(e as Error).message}`); code = 3;
       }
     }
   } finally {
-    if (o.restore) {
+    if (o.restore && !notLocal) {
       try { const r = await restoreRealmTask(page, { log: d.log, homeTeleport: home?.teleport, ...d.realm }); d.log(`restored: @attackable on, realm ${r.id} (${r.line})`); }
       catch (e) { if (e instanceof RealmError) { d.err(`[perf-crowd-restore] realm 0 did not read back: ${e.message}`); } else { d.err(`[perf-crowd-restore] the restore failed: ${(e as Error).message}`); } code = 3; }
     }

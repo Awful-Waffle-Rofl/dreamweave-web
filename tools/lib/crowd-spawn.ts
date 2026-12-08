@@ -375,6 +375,11 @@ export function crowdScope(s: Pick<PerfScenario, 'population'>, objects: readonl
 
 /** The ledger directory: PERF_CROWD_LEDGER_DIR (the tests), else ~/perf-lab/crowd. */
 export function ledgerDirOf(env: NodeJS.ProcessEnv = process.env): string { return env.PERF_CROWD_LEDGER_DIR || DEFAULT_CROWD_LEDGER_DIR; }
+/**
+ * The marker the night step writes when its end-of-run restore was refused: PERF_RESTORE_OWED_FILE (the night script exports its OWED path; vitest points it at a path that never exists, so a real
+ * marker never leaks into a unit test), else RESTORE-OWED next to the ledgers. Every goto repairs the account while it exists (perf-scenario repairOwedAccount).
+ */
+export function restoreOwedPath(env: NodeJS.ProcessEnv = process.env): string { return env.PERF_RESTORE_OWED_FILE || join(DEFAULT_CROWD_LEDGER_DIR, 'RESTORE-OWED'); }
 export function ledgerPath(name: string, dir: string = DEFAULT_CROWD_LEDGER_DIR): string { return join(dir, `${name}.json`); }
 
 /** The scenario's ledger; [] when there is none. A ledger that cannot be parsed throws: guessing "empty" would leave spawns that no cleanup will ever find. */

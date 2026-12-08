@@ -11,7 +11,7 @@
  * Units: `heading` is compass degrees (0 = north, 90 = east, clockwise: the radar's sense), `pitch` is degrees with + up,
  * `cameraDistance` is the boom length in metres (the player's wheel-notch zoom, so it lands on the first notch at or past it).
  */
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, unlinkSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { GFX_PRESET_ORDER, type GfxPreset } from '../../packages/renderer/src/dreamweave/gfx/contract.ts';
@@ -21,9 +21,9 @@ import { cameraZoomToJs } from './camera-pins.ts';
 import { farLimitBoom } from '../../packages/renderer/src/dreamweave/perf/cameraFarLimit.ts';
 import { presetEffects } from '../../packages/renderer/src/dreamweave/gfx/GfxSettings.ts';
 // crowd-spawn imports this file back; every use is inside a function, so the cycle never reads a binding before it exists.
-import { assertLocalCrowdPage, crowdPlanProblems } from './crowd-spawn.ts';
+import { CrowdTargetError, assertLocalCrowdPage, crowdPlanProblems, restoreOwedPath } from './crowd-spawn.ts';
 import { HIDE_SKY_EMITTERS_JS, TIER_OPTIONS_JS, textureTierSettledJs } from './gfx-ab-lib.ts';
-import { RealmError, enterRealmTask, readRealmTask, runPrepTask, uninstallChatTapJs } from './perf-realm.ts';
+import { RealmError, enterRealmTask, readRealmTask, restoreRealmTask, runPrepTask, uninstallChatTapJs } from './perf-realm.ts';
 
 export const SCENARIO_SCHEMA = 1;
 export const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -655,13 +655,6 @@ export interface GotoResult {
 }
 
 /**
- * Teleport to the scenario and wait until the server has the player at the target (the same cell, x and y within ARRIVE_TOLERANCE_M),
- * apply the pins, poll the tier settle (draw-distance restream, HiFi mount), wait `measure.settleMs`, re-apply the sky-emitter pin only
- * (the one pin late spawns undo), let ~500 ms of frames pass, and judge a PURE read: what the page holds after frames ran, not what the
- * setters answered. Returns arrived:false (no report) when the teleport never landed. A scenario with `population.spawn` runs the spawn step
- * (tools/lib/crowd-spawn.ts) right after the arrival; a spawn that fails throws CrowdSpawnError.
- */
-/**
  * Whether a scenario's commands are crowd-matrix commands that must reach the LOCAL server only: it spawns, it sets a realm, it sends prep commands (`@attackable off` persists on
  * the character), or it names a crowd ledger (the N=0 variants carry no spawn). One predicate for every guard site (goto, perf-ablate's login, perf-ab's session guard).
  */
@@ -669,6 +662,14 @@ export function needsLocalOnly(s: Pick<PerfScenario, 'population' | 'prep' | 're
   return !!s.population.spawn?.length || !!s.prep?.length || s.realm !== undefined || s.population.crowdId !== undefined;
 }
 
+/**
+ * Teleport to the scenario and wait until the server has the player at the target (the same cell, x and y within ARRIVE_TOLERANCE_M),
+ * apply the pins, poll the tier settle (draw-distance restream, HiFi mount), wait `measure.settleMs`, re-apply the sky-emitter pin only
+ * (the one pin late spawns undo), let ~500 ms of frames pass, and judge a PURE read: what the page holds after frames ran, not what the
+ * setters answered. Returns arrived:false (no report) when the teleport never landed. A scenario with `population.spawn` runs the spawn step
+ * (tools/lib/crowd-spawn.ts) right after the arrival; a spawn that fails throws CrowdSpawnError.
+ * Before anything else, a RESTORE-OWED marker (restoreOwedPath: the night step could not restore the account) is repaired first, for EVERY scenario: see `repairOwedAccount`.
+ */
 export async function gotoScenarioTask(
   page: PerfPage, s: PerfScenario,
   opts: Parameters<typeof gotoScenarioInner>[2] = {},
@@ -680,6 +681,31 @@ export async function gotoScenarioTask(
   }
 }
 
+/**
+ * The RESTORE-OWED repair. When the marker file exists (the night step writes it when its end-of-run restore was refused), the account may be in realm 1 and
+ * unattackable, and a measurement taken there is a different world: so, whatever the scenario, send `@attackable on` and `@telerealm 0` (verified from the
+ * `@realm` reply, restoreRealmTask) BEFORE the scenario's own prep, realm and teleport, then delete the marker. A page that is not connected to the LOCAL server is left
+ * alone (no admin command goes to it) and the marker stays. A realm that does not read back keeps the marker and answers the error text, which goto returns as `realmError`
+ * (nothing past the repair ran). Null when there was nothing owed or the repair is done.
+ */
+async function repairOwedAccount(page: PerfPage, opts: { realm?: { switchTimeoutMs?: number; now?: () => number }; log?: (m: string) => void }): Promise<string | null> {
+  const marker = restoreOwedPath();
+  if (!existsSync(marker)) return null;
+  const log = opts.log ?? ((m: string) => console.log(`[perf-scenario] ${m}`));
+  try { await assertLocalCrowdPage(page); } catch (e) {
+    if (e instanceof CrowdTargetError) { log(`RESTORE-OWED marker ${marker} found but this page is not on the local server: nothing was sent, the marker stays`); return null; }
+    throw e;
+  }
+  log(`RESTORE-OWED marker ${marker} found: sending @attackable on and @telerealm 0 before the scenario`);
+  try { await restoreRealmTask(page, { log, ...opts.realm }); } catch (e) {
+    if (e instanceof RealmError) return `RESTORE-OWED repair: ${e.message} (the marker ${marker} stays)`;
+    throw e;
+  }
+  try { unlinkSync(marker); } catch (e) { if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e; }
+  log(`RESTORE-OWED repaired, marker removed`);
+  return null;
+}
+
 async function gotoScenarioInner(
   page: PerfPage, s: PerfScenario,
   opts: {
@@ -688,11 +714,16 @@ async function gotoScenarioInner(
     spawn?: false | ((page: PerfPage, s: PerfScenario) => Promise<unknown>);
     /** The realm switch's wait (tests give it a fake clock): switchTimeoutMs bounds the confirmation loop. */
     realm?: { switchTimeoutMs?: number; now?: () => number };
+    /** Where the RESTORE-OWED repair reports (default: console.log). */
+    log?: (m: string) => void;
   } = {},
 ): Promise<GotoResult> {
   // A scenario that spawns (and so sends @createliveops / @teleloc / @delete): the page must be connected to the LOCAL server before the first command, the
   // scenario's own @teleloc included (also with spawn:false, which goes on to delete). Judged on what the page really connects to, so an attached browser is fine. Throws CrowdTargetError.
   if (needsLocalOnly(s)) await assertLocalCrowdPage(page);
+  // The night step leaves a RESTORE-OWED marker when it could not put the account back (realm 0, attackable): every lab step repairs that before it measures anything.
+  const owed = await repairOwedAccount(page, opts);
+  if (owed) return { arrived: false, report: null, realmError: owed };
   // Prep commands first (`@attackable off`), then the realm switch; @teleloc keeps the instance it finds, so the realm must already be right when it is sent.
   if (s.prep?.length) await runPrepTask(page, s.prep);
   if (s.realm !== undefined) {
