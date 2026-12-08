@@ -86,11 +86,22 @@ export async function restoreSession(page: PerfPage, o: RestoreOptions, scenario
   return code;
 }
 
+/**
+ * The restore login's URL: the perf account's login URL like perf-ablate's session (`ablateGameUrl`): `diag=1` and `debug=1`. `debug=1` is what a production-shaped build (the night step's
+ * static server) needs to install `window.__ac` / `window.acDebug`; without it the login waits 120 s for a first-run screen or `window.__ac` that never comes ("AC_DW_FILES_DIR is set but
+ * neither the first-run screen nor window.__ac appeared") and the restore fails with exit 2 on every try. The Vite dev server always has the globals, so it changes nothing there.
+ */
+export async function restoreGameUrl(env: NodeJS.ProcessEnv = process.env): Promise<string> {
+  const { gameUrl, withToolDiagnostics } = await import('./lib/game-session.ts');
+  const base = gameUrl({ role: 'perf', cb: 'perf-crowd-restore', params: [], env });
+  return gameUrl({ role: 'perf', cb: 'perf-crowd-restore', params: withToolDiagnostics(base, [['debug', '1']]), env });
+}
+
 async function run(o: RestoreOptions): Promise<number> {
   const scenarios = o.crowds.map((n) => { const s = loadScenario(n); if (!hasCrowd(s)) throw new Error(`scenario ${n} has no population.spawn`); return s; });
   const home = o.restore ? loadScenario(o.home) : null;
-  const { closeOwnPageWithBrowser, enterWorld, gameUrl, sessionArgs } = await import('./lib/game-session.ts');
-  const url = gameUrl({ role: 'perf', cb: 'perf-crowd-restore' });
+  const { closeOwnPageWithBrowser, enterWorld, sessionArgs } = await import('./lib/game-session.ts');
+  const url = await restoreGameUrl();
   assertLocalCrowdTarget(url); // always: the removals and the restore all send admin commands (local server only, no override)
   const { browser, page } = await enterWorld({ url, role: 'perf', cb: 'perf-crowd-restore', needsStaff: true, ...sessionArgs() });
   closeOwnPageWithBrowser(browser, page);

@@ -89,7 +89,8 @@ export function ablationAddsWork(name: string): boolean {
   return ABLATIONS.find((a) => a.name === name)?.addsWork === true;
 }
 
-export interface ControlJudgement { ok: boolean; reason: string }
+/** `vacuous` is true only for the refusal "the base quantity was 0": the ablation had nothing to remove at this place, which is data about the place, not a fault of the run. */
+export interface ControlJudgement { ok: boolean; reason: string; vacuous?: boolean }
 
 /**
  * Judge a control from its base and ablated observations. A control that would pass with nothing measured fails here: an empty list, a
@@ -99,7 +100,7 @@ export function judgeControl(expect: ControlExpect, base: readonly number[], abl
   if (base.length === 0 || ablated.length === 0) return { ok: false, reason: `no observation (base ${base.length}, ablated ${ablated.length})` };
   for (const v of [...base, ...ablated]) if (typeof v !== 'number' || !Number.isFinite(v)) return { ok: false, reason: `non-finite observation ${String(v)}` };
   const minBase = Math.min(...base);
-  if (!(minBase > 0)) return { ok: false, reason: `vacuous: the base quantity was ${minBase} in at least one base slice, so the ablation had nothing to remove` };
+  if (!(minBase > 0)) return { ok: false, vacuous: true, reason: `vacuous: the base quantity was ${minBase} in at least one base slice, so the ablation had nothing to remove` };
   const maxAbl = Math.max(...ablated);
   if (expect.kind === 'zero') {
     return maxAbl === 0

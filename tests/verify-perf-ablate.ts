@@ -187,6 +187,14 @@ describe('controls', () => {
     const w = createFakeWorld(FULL_WORLD);
     expect(await w.page.evaluate(ablationByName('objects.anim').control.observe)).toBe(1);
   });
+  it('judgeControl marks ONLY the base-0 refusal as vacuous (the other failures are faults, not data)', () => {
+    const zero = { kind: 'zero' } as Parameters<typeof judgeControl>[0];
+    expect(judgeControl(zero, [0, 0], [0, 0])).toMatchObject({ ok: false, vacuous: true });
+    expect(judgeControl(zero, [3, 3], [2, 0])).toMatchObject({ ok: false });
+    expect(judgeControl(zero, [3, 3], [2, 0]).vacuous).toBeUndefined();
+    expect(judgeControl(zero, [], [0]).vacuous).toBeUndefined();
+    expect(judgeControl(zero, [3, 3], [0, 0])).toEqual({ ok: true, reason: 'base >= 3, ablated 0' });
+  });
   it('a control with nothing to observe is vacuous and fails (zero draws everywhere would pass a naive check)', async () => {
     const w = createFakeWorld({ ...FULL_WORLD, scenery: 0 });
     const a = ablationByName('scenery.hidden');
@@ -1240,6 +1248,39 @@ describe('perf-ablate CLI', () => {
     expect(file.ablations['scenery.hidden'].refused).toBe(true);
     expect(file.ablations['scenery.hidden'].work).toBeUndefined();
     expect(file.ablations['hud.hidden'].refused).toBe(false);
+  });
+  it('a row refused ONLY as vacuous (nothing to remove at this place) is data: exit 0, the row is in ablate.json as refused + vacuous, the summary says so, and the log names it', async () => {
+    const w = createFakeWorld({ ...FULL_WORLD, buildings: 0 });
+    const o = opts({ ablate: ['buildings.hidden', 'hud.hidden'], label: 'vacuous' });
+    const { d, logs } = deps(w);
+    const r = await runAblate(o, d);
+    expect(r.exitCode).toBe(0);
+    const file = JSON.parse(readFileSync(join(o.runsDir, 'vacuous', 'ablate.json'), 'utf8'));
+    expect(file.ablations['buildings.hidden'].refused).toBe(true);
+    expect(file.ablations['buildings.hidden'].vacuous).toBe(true);
+    expect(file.ablations['buildings.hidden'].reason).toMatch(/vacuous/);
+    expect(file.ablations['buildings.hidden'].work).toBeUndefined();
+    expect(file.ablations['hud.hidden'].refused).toBe(false);
+    expect(file.ablations['hud.hidden'].vacuous).toBeUndefined();
+    expect(logs.join('\n')).toMatch(/buildings\.hidden: refused as vacuous/);
+    expect([formatSummary(r.result!)].flat().join('\n')).toMatch(/buildings\.hidden\s+REFUSED \(vacuous: data, not an error\)/);
+  });
+  it('a vacuous row does not hide a REAL refusal: with a row refused for another reason the run still exits 3', async () => {
+    const w = createFakeWorld({ ...FULL_WORLD, buildings: 0, reshowScenery: true });
+    const o = opts({ ablate: ['buildings.hidden', 'scenery.hidden'], label: 'mixed' });
+    const r = await runAblate(o, deps(w).d);
+    expect(r.exitCode).toBe(3);
+    const file = JSON.parse(readFileSync(join(o.runsDir, 'mixed', 'ablate.json'), 'utf8'));
+    expect(file.ablations['buildings.hidden'].vacuous).toBe(true);
+    expect(file.ablations['scenery.hidden'].refused).toBe(true);
+    expect(file.ablations['scenery.hidden'].vacuous).toBeUndefined();
+  });
+  it('a vacuous row does not hide a failed pin or a moved crowd: those still exit 3', async () => {
+    const w = createFakeWorld({ ...FULL_WORLD, buildings: 0 });
+    const moved = { pin: 'timeOfDay', want: 0.9533, got: 0.97, ok: false };
+    const drifted: PinReport = { held: false, checks: [{ pin: 'preset', want: 'high', got: 'high', ok: true }, moved], state: {} as PinState };
+    const o = opts({ ablate: ['buildings.hidden', 'hud.hidden'], label: 'vacuous-drift' });
+    expect((await runAblate(o, deps(w, { readPins: async () => drifted }).d)).exitCode).toBe(3);
   });
   it('a pin that no longer holds at the end exits 3, logs which pin moved and records it in ablate.json', async () => {
     const w = createFakeWorld(FULL_WORLD);

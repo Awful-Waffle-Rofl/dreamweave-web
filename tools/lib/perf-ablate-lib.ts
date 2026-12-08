@@ -237,6 +237,8 @@ export interface AblationRow {
   refused: boolean;
   /** Why the row was refused (failed control, revert did not restore, no slices). */
   reason?: string;
+  /** The refusal is the vacuous control only (the base quantity was 0: nothing to remove at this place). It is data about the place, so it does not make the session exit 3; every other refusal does. */
+  vacuous?: true;
   control: ControlJudgement & { quantity: string; base: number[]; ablated: number[] };
   /** Touched nodes (largest per slice) and the differences on them and on the patched handles across every ablation slice: a mismatch refuses the row. */
   restore: RestoreCheck;
@@ -327,7 +329,7 @@ export function analyze(records: readonly SliceRecord[], ablations: readonly Abl
     else if (mergedKeys > 0) { row.refused = true; row.reason = `${mergedKeys} key(s) were added to the swapped maps during the real call and merged back: the ablated frames saw a different population, so the run is biased`; }
     else if (replacedByGame) { row.refused = true; row.reason = 'the game replaced the stubbed property mid-slice: revert left the game\'s value, so base and ablation slices are not comparable'; }
     else if (restore.mismatched.length > 0) { row.refused = true; row.reason = `revert did not restore what the ablation touched: ${restore.mismatched.slice(0, 5).join('; ')}`; }
-    else if (!judged.ok) { row.refused = true; row.reason = `control failed: ${judged.reason}`; }
+    else if (!judged.ok) { row.refused = true; row.reason = `control failed: ${judged.reason}`; if (judged.vacuous) row.vacuous = true; }
     if (!row.refused) {
       const phases: Record<string, MetricRow> = {};
       keys.forEach((k, i) => {

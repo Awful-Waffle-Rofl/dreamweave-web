@@ -16,9 +16,9 @@ import {
   serializeScenario, telelocFor, validateScenario, yawForCompass, type PerfScenario, type PinState,
 } from '../tools/lib/perf-scenario.ts';
 import { crowdScenarioFiles } from '../tools/gen-crowd-scenarios.ts';
-import { parseRestoreArgs, restoreSession } from '../tools/perf-crowd-restore.ts';
+import { parseRestoreArgs, restoreGameUrl, restoreSession } from '../tools/perf-crowd-restore.ts';
 import { cmdCheck, cmdImport, cmdList } from '../tools/perf-scenario.ts';
-import { CrowdTargetError, restoreOwedPath } from '../tools/lib/crowd-spawn.ts';
+import { CrowdTargetError, assertLocalCrowdTarget, restoreOwedPath } from '../tools/lib/crowd-spawn.ts';
 import { farLimitBoom } from '../packages/renderer/src/dreamweave/perf/cameraFarLimit.ts';
 import { RealmError, parseRealmLine, restoreRealmTask } from '../tools/lib/perf-realm.ts';
 
@@ -802,6 +802,22 @@ describe('review round 2: R1 (RESTORE-OWED repaired by goto), N4 (no restore aft
   it('R1: under vitest the marker variable points at a path that never exists, so a real RESTORE-OWED marker can never reach a goto test (vitest.config.ts test.env)', () => {
     expect(process.env.PERF_RESTORE_OWED_FILE).toBe('/nonexistent-dir/dw-restore-owed-vitest');
     expect(existsSync(restoreOwedPath())).toBe(false);
+  });
+  it('smoke fix: the restore login URL carries debug=1 (a production-shaped build installs window.__ac only then), diag=1, the perf account and the local server, like perf-ablate\'s', async () => {
+    const env = { AC_BASE: 'http://127.0.0.1:3233/', AC_BRIDGE: 'ws://127.0.0.1:9090', AC_ACCOUNT: 'perfacjs' } as NodeJS.ProcessEnv;
+    const url = new URL(await restoreGameUrl(env));
+    expect(url.origin).toBe('http://127.0.0.1:3233');
+    expect(url.searchParams.get('debug')).toBe('1');
+    expect(url.searchParams.get('diag')).toBe('1');
+    expect(url.searchParams.get('account')).toBe('perfacjs');
+    expect(url.searchParams.get('bridge')).toBe('ws://127.0.0.1:9090');
+    expect(url.searchParams.get('cb')).toBe('perf-crowd-restore');
+    expect(() => assertLocalCrowdTarget(url.toString())).not.toThrow();
+  });
+  it('smoke fix: the restore tool logs in with restoreGameUrl (debug=1), not the bare gameUrl', () => {
+    const src = readFileSync(join(__dirname, '..', 'tools', 'perf-crowd-restore.ts'), 'utf8');
+    expect(src).toMatch(/const url = await restoreGameUrl\(\);/);
+    expect(src).not.toMatch(/gameUrl\(\{ role: 'perf', cb: 'perf-crowd-restore' \}\)/);
   });
   it('N4: a CrowdTargetError thrown mid-loop propagates and the restore commands are NOT sent to that page', async () => {
     const noRestore = { crowds: ['x'], sweep: false, restore: true, home: 'town-noon' };

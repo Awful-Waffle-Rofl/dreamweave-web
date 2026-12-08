@@ -17,7 +17,7 @@
  * Exit codes (the perf-lab convention, tools/lib/perf-preflight.ts): 0 every requested row has a verdict; 10 the preflight skipped (a reason, e.g. the owner is
  * active); 2 the preflight could not decide (a check errored); 64 (EX_USAGE) bad arguments or an unknown scenario; 3 the page renders on a software rasteriser
  * (SwiftShader, llvmpipe, Microsoft Basic Render Driver: tools/lib/perf-renderer.ts), the teleport never landed, a pin did not
- * hold, the population did not settle or match, or a row was refused; 1 an unexpected failure (records.partial.json holds what was recorded); 75 another tool holds the account (game-session).
+ * hold, the population did not settle or match, or a row was refused for any reason but being VACUOUS (its base quantity was 0: recorded as data, exit unchanged); 1 an unexpected failure (records.partial.json holds what was recorded); 75 another tool holds the account (game-session).
  *
  * LIVE WIRING (plan section 5): the live path runs under `runLive` (tools/lib/perf-preflight.ts): the live-stack lock and the vitest lock first, then the
  * preflight (Windows idle time, bridge sessions, acclient.exe, ports), then the session; the lock is held until the session is closed. The preflight
@@ -234,7 +234,7 @@ const NOTES = [
   'verdict is perf-stats with the ablated arm as the candidate: improved = ablated frames faster than base by more than the floor and a CI excluding 0 (the kind costs measurable time); neutral = not distinguishable from the within-session noise floor, NOT zero cost.',
   'the CI and the floor cover slice-to-slice variation inside this ONE session only; they say nothing about session-to-session variation. Use perf-ab for any cross-session claim.',
   'context holds counts (draw calls, triangles, apply info): never cost.',
-  'a refused row failed its control (the effect was not observed, or the base quantity was already 0), did not restore what it touched, or had a stub replaced by the game mid-slice; it has no deltas.',
+  'a refused row failed its control (the effect was not observed, or the base quantity was already 0), did not restore what it touched, or had a stub replaced by the game mid-slice; it has no deltas. A row with vacuous: true was refused only because its base quantity was 0 (nothing to remove at this place): data about the place, and it does not change the exit code.',
   'kinds whose roots are top-level scene children (pooled scenery, statics and buildings, server objects, terrain pools, the retail sky) shed their matrix walk AND their draw submission; particles and the Veil are nested and shed only the submission.',
   'objects.anim stubs ALL of ServerObjectManager.updateAnimations: creature sequences, the local player\'s animation, remote physics, projectiles and default animations. objects.anim.remote keeps the local player\'s.',
   'known limitation: a pooled root that was visible at apply and that the game hides mid-slice is shown again by revert (indistinguishable from the ablation\'s own hide); objects.hidden is protected because its revert has the game re-derive visibility.',
@@ -349,7 +349,10 @@ async function sessionBody(opts: AblateOptions, deps: PerfAblateDeps, scenario: 
   };
   writeFileSync(join(dir, 'ablate.json'), JSON.stringify(result, null, 2) + '\n');
   deps.log(`[perf-ablate] wrote ${join(dir, 'ablate.json')} (raw slices in records.json)`);
-  const refused = Object.values(rows).some((r) => r.refused);
+  // A row refused only because its base quantity was 0 (nothing to remove here: no shadows in a sealed place, no weapon lights where nobody holds a weapon) is DATA about the place: it is in
+  // ablate.json and the summary as refused-vacuous, and does not make the session exit 3. Any other refusal (revert did not restore, control not observed, too few slices) does.
+  const refused = Object.values(rows).some((r) => r.refused && !r.vacuous);
+  for (const [n, r] of Object.entries(rows)) if (r.refused && r.vacuous) deps.log(`[perf-ablate] ${n}: refused as vacuous (nothing to remove here); recorded as data, the exit code is not affected`);
   const drift = !endPins.held;
   for (const c of endPins.checks.filter((x) => !x.ok)) deps.log(`[perf-ablate] end pin FAIL ${c.pin}: want ${JSON.stringify(c.want)} got ${JSON.stringify(c.got)}`);
   if (drift) deps.log('[perf-ablate] a pin no longer held at the end of the run: the numbers are not trustworthy');
@@ -369,7 +372,7 @@ export function formatSummary(r: AblateResult): string[] {
   ];
   if (r.crowd) lines.push(`  crowd ${r.crowd.stationary ? 'stationary' : 'NOT STATIONARY (untrusted): ' + r.crowd.reasons.join('; ')} (${r.crowd.endCount}/${r.crowd.startCount} members, largest move ${r.crowd.maxMoveM.toFixed(2)} m)`);
   for (const [name, row] of Object.entries(r.ablations)) {
-    if (row.refused || !row.work) { lines.push(`  ${name.padEnd(18)} REFUSED: ${row.reason}`); continue; }
+    if (row.refused || !row.work) { lines.push(`  ${name.padEnd(18)} REFUSED${row.vacuous ? ' (vacuous: data, not an error)' : ''}: ${row.reason}`); continue; }
     const w = row.work;
     lines.push(`  ${name.padEnd(18)} delta ${w.deltaMs.toFixed(3)} ms  ci95 [${w.ci95[0].toFixed(3)}, ${w.ci95[1].toFixed(3)}]  floor ${w.floorMs.toFixed(3)}  ${w.verdict}${w.lowPower ? ' (low power)' : ''}  control ${row.control.reason}`);
   }
