@@ -351,7 +351,7 @@ async function run(args: Args, log: (...a: unknown[]) => void): Promise<number> 
     commit, dats: { portal: datIdentity(join(REPO, 'dat', 'client_portal.dat')), cell: datIdentity(join(REPO, 'dat', 'client_cell_1.dat')) },
     spot: { landblock: spotName(args.spot), x: pos.x, z: pos.z, feetY: Math.round(feetY * 1000) / 1000 },
     viewport: { width: 1568, height: 775 }, degMul: DEG_MUL, timeOfDay: TIME_OF_DAY, dayGroup: DAY_GROUP,
-    headingCount: live ? live.headings.length : args.headings, framesOverride: args.frames, poses: live ? 'recorded' : 'rig', doorwayFlood: censusDoorwayFlood ? 'on' : 'off', serverObjects,
+    headingCount: live ? live.headings.length : args.headings, framesOverride: args.frames, poses: live ? 'recorded' : 'rig', doorwayFlood: censusDoorwayFlood ? 'on' : 'off', terrainCull: censusTerrainCull ? 'on' : 'off', serverObjects,
     notModeled: notModeled(serverObjects, whyNoObjects, gaps), calibration: calibrationInfo(args.spot), rows,
   };
   mkdirSync(OUT_DIR, { recursive: true });

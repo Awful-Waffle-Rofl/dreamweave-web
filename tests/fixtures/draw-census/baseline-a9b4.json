@@ -33,6 +33,7 @@
  "framesOverride": null,
  "poses": "rig",
  "doorwayFlood": "on",
+ "terrainCull": "on",
  "serverObjects": {
   "modeled": true,
   "fixture": "tests/fixtures/draw-census/a9b4-objects.json.gz",
