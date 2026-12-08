@@ -1,7 +1,8 @@
 /**
  * DreamWeave world pins: the light beams. One pooled beam per slot (slot N always uses pool entry N, so a pin keeps
  * its mesh, material and label texture for the whole session): an additive, translucent column rising PIN_BEAM_HEIGHT
- * metres from the pin, brightest at the base and fading to nothing at the top, with a thin brighter core. Within
+ * metres from the pin: see-through at the pin (PIN_BEAM_BASE_ALPHA) so it never hides the NPC standing on it, full strength from
+ * PIN_BEAM_RAMP_M up, then fading to nothing at the top, with a thin brighter core. Within
  * PIN_LABEL_RANGE metres a ground ring and a "<label> <distance>" sprite appear too.
  *
  * Every object is a top-level scene child (so the indoor two-pass draw can place it by its position) with
@@ -98,10 +99,10 @@ export function patchFarBeamDepth(vertexShader: string): string {
  * of vertices sits at PIN_BEAM_RAMP_M (when the tube is taller) so the pinBeamBaseAlpha ramp is exact: the colour is the linear
  * fade times that ramp at each ring.
  */
-function addTube(pos: number[], col: number[], idx: number[], radius: number, bottom: number, height: number, ramp: boolean): void {
+function addTube(pos: number[], col: number[], idx: number[], radius: number, bottom: number, height: number, ramp: boolean, fadeStart: number): void {
   const base = pos.length / 3;
   const ys = ramp && height > PIN_BEAM_RAMP_M ? [0, PIN_BEAM_RAMP_M, height] : [0, height];
-  const k = ys.map((y) => bottom * (1 - y / height) * (ramp ? pinBeamBaseAlpha(y) : 1));
+  const k = ys.map((y) => bottom * (1 - Math.max(0, y - fadeStart) / (height - fadeStart)) * (ramp ? pinBeamBaseAlpha(y) : 1));
   const rings = ys.length;
   for (let i = 0; i <= SEGMENTS; i++) {
     const a = (i / SEGMENTS) * Math.PI * 2;
@@ -119,12 +120,14 @@ function addTube(pos: number[], col: number[], idx: number[], radius: number, bo
 /**
  * Beam + core in one geometry (one draw): vertex colours carry the fade, the material's colour carries the slot.
  * `height` is the column's height in metres (the quest pin's indoor column is a short one, so its ramp stays 2 m). `ramp` false
- * leaves the base at full strength (the Nav waypoint's beam, which scales this geometry).
+ * leaves the base at full strength (the Nav waypoint's beam, which scales this geometry). `fadeStart` is the height (metres)
+ * where the linear fade to black begins (0: from the base); the short indoor column starts it at the ramp's top so it reaches
+ * its old full brightness there.
  */
-export function pinBeamGeometry(height: number = PIN_BEAM_HEIGHT, ramp = true): THREE.BufferGeometry {
+export function pinBeamGeometry(height: number = PIN_BEAM_HEIGHT, ramp = true, fadeStart = 0): THREE.BufferGeometry {
   const pos: number[] = [], col: number[] = [], idx: number[] = [];
-  addTube(pos, col, idx, 1, 0.55, height, ramp);
-  addTube(pos, col, idx, CORE_FRACTION, 1, height, ramp);
+  addTube(pos, col, idx, 1, 0.55, height, ramp, fadeStart);
+  addTube(pos, col, idx, CORE_FRACTION, 1, height, ramp, fadeStart);
   const g = new THREE.BufferGeometry();
   g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
   g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
@@ -172,7 +175,7 @@ export class PinBeamOverlay {
   private readonly slots: Slot[] = [];
   private readonly beamGeo = pinBeamGeometry();
   /** The quest pin's short indoor column (a 3 m tube, ramp kept at 2 m). */
-  private readonly indoorGeo = pinBeamGeometry(QUEST_PIN_INDOOR_COLUMN);
+  private readonly indoorGeo = pinBeamGeometry(QUEST_PIN_INDOOR_COLUMN, true, PIN_BEAM_RAMP_M);
   private readonly ringGeo = pinRingGeometry();
   private readonly added = new Set<THREE.Object3D>();
   /** Per update: which slots have a pin to draw (reused, so a frame allocates no flag array). */

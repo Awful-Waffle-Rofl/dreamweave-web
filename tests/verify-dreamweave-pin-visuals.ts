@@ -36,6 +36,17 @@ describe('pin beam base alpha', () => {
     expect(at(PIN_BEAM_HEIGHT)).toBe(0);
   });
 
+  it('the indoor column reaches its old full brightness at 2 m (fade only over the last metre)', () => {
+    const g = pinBeamGeometry(3, true, PIN_BEAM_RAMP_M);
+    const pos = g.getAttribute('position'), col = g.getAttribute('color');
+    const at = (y: number) => { for (let i = 0; i < pos.count; i++) if (Math.abs(pos.getY(i) - y) < 1e-6) return col.getX(i); return NaN; };
+    const oldBase = 0.55;
+    expect(at(2)).toBeGreaterThanOrEqual(0.5 * oldBase);
+    expect(at(2)).toBeCloseTo(oldBase, 6);
+    expect(at(0)).toBeCloseTo(oldBase * PIN_BEAM_BASE_ALPHA, 6);
+    expect(at(3)).toBe(0);
+  });
+
   it('the short indoor column keeps a 2 m ramp, and ramp=false keeps the old flat base', () => {
     const g = pinBeamGeometry(3);
     const pos = g.getAttribute('position');
