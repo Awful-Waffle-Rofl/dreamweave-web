@@ -157,7 +157,8 @@ Read `NOTICE.md` for what this fork is and is not.
   the morning report. Never wrap a perf-lab or perf-ab run in `flock`: the live children take the lock themselves.
   The alt PC (a standard user in Windows session 0 over SSH) runs the same lab with `PERF_HOST=alt`: its own preflight
   readings, a GPU-busy gate, a floor-key GPU read through the browser, a crowd LAN allowance and `tools/perf-edge.ts`
-  (`docs/perf-lab.md` section 6). The mode is never detected.
+  (`docs/perf-lab.md` section 6). The mode is never detected. `npm run perf:alt -- --server-host <ACE host>` runs the whole
+  alt flow from the main PC through `altpc`; its exit 3 means the floor is not complete yet, not a failure (section 7).
 - Some gfx code budgets its per-frame work by wall time (the horizon ring builds against a 2 ms budget), so a
   Node render of the same scene is not deterministic unless the clock is virtual: two draw-census runs differed by
   1-2 `dw-horizon-sector` draws until `tools/lib/draw-census-lib.ts` replaced `performance.now` during a run [obs

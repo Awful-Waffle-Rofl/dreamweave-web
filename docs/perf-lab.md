@@ -97,3 +97,57 @@ npx tsx tools/perf-edge.ts stop --port 9345
 ```
 
 The lab's own rules apply unchanged (own worktree, a time budget, never `flock` around a perf tool, floors first). Floors are per machine: build them on the alt PC before comparing a candidate there, and never compare an alt-PC number with a main-PC one. What this section could not verify: the alt PC itself was not contacted when it was written, so the probe path, the `netstat.exe` and `nvidia-smi.exe` readings under the standard user, the Edge wait times and `Browser.close` there are taken from the spike's report until the first live run.
+
+## 7. Alt PC: one-command run
+
+Section 6 is how the lab behaves on the alt PC. This section is how to start it. One command on the main PC syncs the worktree to the alt PC, takes the perf lease, runs the whole flow there and pulls the results back:
+
+```
+npm run perf:alt -- --server-host <the machine running ACE> [options]
+```
+
+Set `PERF_ALT_SERVER_HOST` once (for example in the shell profile) and `--server-host` can be left off. No address is built into the repo: the host is the LAN name or address of the machine that runs ACE, as the alt PC sees it, and it becomes the bridge's upstream. Needs `altpc` on PATH (the wrapper refuses with exit 75 and starts nothing when it is not). Run it from the worktree root, in the background, with a time budget (the run lasts the perf-ab budget plus a few minutes).
+
+**What it does.** `tools/perf-alt.ts` (the wrapper, `npm run perf:alt`) runs `altpc run --kind perf --budget <ceiling + 20m> --wait 5m --label <label> --own-procs msedge --pull perf-out -- npx tsx tools/perf-lab-alt.ts <flags>`. `tools/perf-lab-alt.ts` then runs inside the alt PC's WSL, in order: a revision for the synced tree (no `.git` is synced, so a parentless commit with fixed dates gives the same sha for the same tree; a directory that already holds a real `.git` keeps its own HEAD and is never touched), the ws-tcp bridge to the ACE host in its own process group (it must be up BEFORE the preflight: a closed port hangs the bridge-health check), `tools/perf-preflight.ts`, headless Edge through `tools/perf-edge.ts`, `tools/perf-alt-prep.ts` (build of the sha, dat import on first entry, the character, and the way out of The Loom for a new character: the Figure of Light, then the object named DreamWeave), and `perf-ab`. Cleanup runs however the run ends, also on a signal: `perf-edge stop`, then a TERM and a KILL of the bridge's whole process group. Each step prints its exit code and time, and the last line is `[perf-lab-alt] RESULT: ...`.
+
+**Exit codes.** `perf-ab`'s exit passes through the alt command, `altpc` and the wrapper unchanged:
+
+| Exit | Meaning |
+|---|---|
+| 0 | a result was written |
+| 3 | **floor not complete yet (an A/A run) or nothing comparable (an A/B run): NOT a failure.** The budget ran out before the pool was full, or the run was interrupted. The partial pool is saved: run the same command again (same `--label` and `--floors-dir`) and it extends the pool. The output says `RESULT: NOT COMPLETE (not a failure)`. An agent once spent an hour treating this as an error |
+| 10 | the preflight skipped the run: the machine was busy, or the owner was active at the alt PC inside the idle window (1200 s by default). Nothing was measured. `--owner-present` turns the idle check off for the run |
+| 2 | an error (the lines above the RESULT line say which step) |
+| 64 | bad arguments (checked before anything is synced or started) |
+| 75 | altpc could not run it (the lease is held, the alt PC is unreachable or busy), or `altpc` is not on PATH, or another tool holds the perf account |
+| 78 | the account lacks the staff access level (a Developer-level account or higher is needed) |
+| 124, 137 | a step hit its time ceiling and was killed |
+
+**Flags** (the wrapper takes all of them; `npx tsx tools/perf-lab-alt.ts --help` lists the alt command's):
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--server-host` | `PERF_ALT_SERVER_HOST`, else required | the machine running ACE |
+| `--scenario` | `dungeon-1` | scenario name, or a comma list |
+| `--label` | `alt-aa-<scenario>` (`alt-ab-` for an A/B; a comma list joins with `_`) | the run's directory name under `perf-out/runs` |
+| `--base`, `--cand` | none (an A/A floor build) | an A/B of two revs; both must exist in the work dir's repository, which holds only the synced tree's own commit, so an A/B between two different trees is not what this command is for: build the alt floor, compare candidates through `tools/perf-lab.ts` |
+| `--pool` | 20 | A/A pool size, an integer of at least 20 (perf-ab refuses less) |
+| `--budget-min` | 70 | perf-ab's budget in minutes |
+| `--timeout-min` | budget + 10 | the hard ceiling for perf-ab; the altpc lease is this plus 20 minutes |
+| `--floors-dir` | `floors` | a directory name under `perf-out/`; give a different one to keep a trial's floors apart from the real ones |
+| `--idle-min` | the preflight default (1200 s) | `PERF_IDLE_MIN_SECS` for the run |
+| `--owner-present` (wrapper only) | off | the owner is at the alt PC: `--idle-min 0` for this run. It changes nothing in altpc's configuration |
+| `--wait` (wrapper only) | `5m` | how long altpc waits for the perf lease |
+| `--account`, `--character`, `--town` | `perfalt`, `Perfalt Bench`, `Shoushi` | the perf account, its character and the character's starting town |
+| `--server-port`, `--bridge-port`, `--edge-port`, `--edge-profile` | 9000, 9090, 9345, `dw-perf` | the ACE port, the bridge's local port, Edge's CDP port and profile name |
+| `--dats-dir` | `/mnt/c/Turbine/Asheron's Call` | the alt PC's client dats as WSL sees them; a `/mnt/<drive>/...` path is also given to the browser as `<DRIVE>:\...` |
+| `--prep-only` | off | stop after build, dat import and character |
+| `--dry-run` | off | print the plan (alt command) or the `altpc` command line (wrapper) and exit 0 |
+
+**Account and password.** Nothing secret lives in the repo. The account and character come from the flags (the defaults are the lab's own `perfalt` / `Perfalt Bench`). The login password is whatever `tools/lib/game-session.ts` uses: the account name, unless `AC_PASSWORD` is set in the environment that runs the alt command. altpc does not forward environment variables on its own: to use another password, name it with `altpc run --env AC_PASSWORD=...` yourself rather than through this wrapper, and never write it into a file in the repo. The account needs a Developer or higher access level (set it with a database change the owner approves, never an ad-hoc write); without it the staff check exits 78.
+
+**Where to point it.** `dungeon-1` (landblock 0x8602, a dungeon) is the alt PC's default scenario: it is away from the areas another perf session uses, so a run does not disturb them. Those areas are Holtburg (landblock 0xA9B4 in realm 0: `town-noon`, `town-40fps`, `a9b4-census`, `tent-a1a4`; and 0xA8B5, `holtburg-town-view`) and, in realm 1, landblocks 0x1FB5 and 0x02E7. They are NOT refused: the command runs any scenario you name, so the choice not to is yours. Crowd scenarios keep the rules of section 6 (local-only, with the LAN allowance named there).
+
+**Things that look like failures and are not.** `altpc: CONTAMINATED (foreign process MsMpEng ...)` is altpc noting Windows Defender or the telemetry runner using CPU in session 0; it is reported, not a reason to throw the run away unless the numbers drift. A floor of 19 sessions after a budgeted run is exit 3: run again. `--own-procs msedge` is what tells altpc that the Edge this command starts is ours.
+
+**Not verified by this section's tests.** The tests (`tests/verify-perf-lab-alt-command.ts`) pin the argument mapping, the exit-code reporting, the cleanup order, the synthetic sha (real git) and the process-group kill (real processes) with fake steps. The live flow itself was run by hand on the alt PC before this command existed (an exit-0 A/A floor and a short run); the command's own first live run is the check of the wiring.

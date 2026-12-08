@@ -23,7 +23,8 @@
     "test:changed": "vitest run --changed origin/main",
     "build:web": "vite build",
     "chargen-set": "tsx tools/build-chargen-set.ts",
-    "world-map": "tsx tools/build-world-map.ts"
+    "world-map": "tsx tools/build-world-map.ts",
+    "perf:alt": "tsx tools/perf-alt.ts"
   },
   "devDependencies": {
     "@types/better-sqlite3": "^7.6.8",
