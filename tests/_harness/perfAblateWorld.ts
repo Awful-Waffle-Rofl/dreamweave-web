@@ -222,6 +222,10 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
     add(g);
   }
   let cullCastersOn = true; // acDebug.setCullCasters (main.ts)
+  // acDebug.setCreatureWalk (main.ts, dreamweave/perf/creatureWalk.ts): the DreamWeave page default is on; `walks` counts each server root's owned walk per render, reset by each report.
+  let creatureWalkOverride: boolean | null = null;
+  let creatureWalks = 0;
+  const creatureWalkLive = (): boolean => creatureWalkOverride ?? true;
   // The doorway flood's candidates: meshes of a punch-held cell group (PortalPunch.ts setCellStencilClip tags the group). The flood is off by default (main.ts doorwayFloodDebug null,
   // `?doorwayflood=` off); with it on the second half is unseen by the walk and hidden for the draw (DoorwayRectCull.update), shown again after it (afterRender).
   const floodRoomMeshes: THREE.Mesh[] = [];
@@ -405,6 +409,11 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
     // main.ts acDebug.setCullCasters: no argument reports only.
     acDebug: {
       setCullCasters: (on?: boolean) => { if (on !== undefined) cullCastersOn = !!on; return { on: cullCastersOn, objectPartsCulled: cullCastersOn ? held.length : 0 }; },
+      setCreatureWalk: (on?: boolean | null) => {
+        if (on !== undefined) creatureWalkOverride = on === null ? null : !!on;
+        const walks = creatureWalks; creatureWalks = 0;
+        return { on: creatureWalkLive(), override: creatureWalkOverride, walks };
+      },
       // main.ts acDebug.setDoorwayFlood: no argument reports only; null follows the page switch (off); the stats are the cull's.
       setDoorwayFlood: (on?: boolean | null, _dry?: boolean) => {
         if (on !== undefined) floodOverride = on === null ? null : !!on;
@@ -488,6 +497,8 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
     if (doorOn()) doorRuns++;   // one cull update per frame
     if (doorEngaged()) for (const m of doorHidden) m.visible = false;
     sceneManager.render();
+    // The owned walk runs once per visible server root inside the render's scene walk (HiddenSubtreeMatrixSkip skips a hidden root).
+    if (creatureWalkLive()) for (const c of scene.children) if (c.name.startsWith('server_') && c.visible) creatureWalks++;
     for (const m of floodHidden) m.visible = true;
     for (const m of queryHidden) m.visible = true;
     for (const m of doorHidden) m.visible = true;

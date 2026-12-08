@@ -1110,6 +1110,49 @@ const particlesUpdateOff: Ablation = {
 };
 
 /** The v1 catalog, in the plan's order. */
+/**
+ * creature.walk.off: the A/B for perf-lab candidate creature-walk (packages/renderer/src/dreamweave/perf/creatureWalk.ts, `?creaturewalk=`). Like
+ * objects.cullcasters-off it ADDS work: with the switch on (the DreamWeave default) every server object's root runs the owned matrix walk; the
+ * row puts three's own recursive walk back through `acDebug.setCreatureWalk(false)`, so its delta (render.matrix) is the candidate's saving.
+ * Both walks produce the same matrices, so the flip is safe live: no scene graph is rebuilt and nothing drawn changes. Apply remembers the
+ * override it found (a no-argument call reports it) and revert puts that override back (null hands the walk back to the page switch).
+ * The control counts owned-walk calls per frame (the report's `walks`, reset by each read): above 0 on, 0 off. A page with no server object in
+ * view, or opened with ?creaturewalk=0, reads 0 in base and the row is refused as vacuous.
+ */
+const CREATURE_WALK_NAME = 'creature.walk.off';
+
+const creatureWalkOff: Ablation = {
+  name: CREATURE_WALK_NAME,
+  addsWork: true,
+  describe: 'puts three\'s own recursive matrix walk back for every server object (acDebug.setCreatureWalk(false)) in place of the owned walk (dreamweave/perf/creatureWalk.ts), which computes the same matrices in one plain function and copies the parent\'s world matrix into identity leaves; nothing drawn changes, so the row\'s delta (render.matrix) is what the creature-walk candidate saves; projectObject and draw submission are not touched',
+  apply: `(() => {
+    const d = (${AC_DEBUG}); if (!d || typeof d.setCreatureWalk !== 'function') throw new Error(${JSON.stringify(CREATURE_WALK_NAME)} + ': acDebug.setCreatureWalk is missing (renamed, or the page predates the candidate)');
+    const S = (window.__perfAbl ||= {}); if (S[${JSON.stringify(CREATURE_WALK_NAME)}]) return { already: true, touched: [] };
+    const cur = d.setCreatureWalk();
+    S[${JSON.stringify(CREATURE_WALK_NAME)}] = { was: cur.override };
+    const r = d.setCreatureWalk(false);
+    return { was: cur.override, wasOn: cur.on, on: r.on, touched: [] };
+  })()`,
+  revert: `(() => {
+    const S = window.__perfAbl; const rec = S && S[${JSON.stringify(CREATURE_WALK_NAME)}]; if (!rec) return { restored: false, replacedByGame: false, gameOwned: [] };
+    const d = (${AC_DEBUG}); const r = d && typeof d.setCreatureWalk === 'function' ? d.setCreatureWalk(rec.was) : null;
+    delete S[${JSON.stringify(CREATURE_WALK_NAME)}];
+    return { restored: !!r && r.override === rec.was, replacedByGame: false, gameOwned: [] };
+  })()`,
+  control: {
+    quantity: 'owned matrix walks per frame (server-object roots walked by the creature walk; acDebug.setCreatureWalk().walks)',
+    observe: `(async () => {
+      ${FRAMES_JS}
+      const d = (${AC_DEBUG}); if (!d || typeof d.setCreatureWalk !== 'function') throw new Error('observe: acDebug.setCreatureWalk is missing');
+      d.setCreatureWalk();
+      const start = f0();
+      await frames(${CONTROL_FRAMES});
+      return d.setCreatureWalk().walks / ran(start);
+    })()`,
+    expect: { kind: 'zero' },
+  },
+};
+
 export const ABLATIONS: readonly Ablation[] = [
   objectsAnim,
   objectsAnimRemote,
@@ -1139,6 +1182,7 @@ export const ABLATIONS: readonly Ablation[] = [
   chatAppendOff,
   combatOverlayOff,
   particlesUpdateOff,
+  creatureWalkOff,
 ];
 
 export const ABLATION_NAMES: readonly string[] = ABLATIONS.map((a) => a.name);
