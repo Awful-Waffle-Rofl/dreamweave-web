@@ -18,14 +18,12 @@ export const HEADER_COPY = {
   navLabel: 'Links',
   website: 'Website',
   discord: 'Discord',
-  source: 'Source code',
   /**
-   * Website and Source are the design's (Main.dc.html). The Discord invite is the server's own: the one the game's
+   * Website is the design's (Main.dc.html). The Discord invite is the server's own: the one the game's
    * welcome text sends (ACE WorldManager.cs) and the market's SiteLinks.Discord use. The design had it pointing at the website.
    */
   websiteHref: 'https://acdreamweave.com',
   discordHref: 'https://discord.gg/p2h3yca4BD',
-  sourceHref: 'https://github.com/Awful-Waffle-Rofl/dreamweave-web',
   // CharacterSelect.dc.html / Creator1.dc.html header
   filesChip: 'Game files',
   filesReadyChip: 'Game files ready',
@@ -46,6 +44,8 @@ export const HEADER_COPY = {
 export const START_COPY = {
   heading: 'Step into Dereth',
   intro: 'DreamWeave is a free Asheron\'s Call server you can play right here in your browser. Two quick things to get started, and they run at the same time.',
+  /** The AGPL-3.0 §13 source offer, in the footer: plain text, no direct link to the repository (owner ruling 2026-12-07). */
+  sourceOffer: 'Source available on request (AGPL-3.0).',
   footer: 'DreamWeave is a free, fan-run server. Asheron\'s Call is a trademark of its owners; DreamWeave isn\'t affiliated with them.',
 
   accountHeading: 'Your account',

@@ -70,6 +70,8 @@ export interface WorldSpec {
   pageFlood?: boolean; pageQuery?: boolean; pageDoorclose?: boolean;
   /** The page was opened with `?doorwayflooddry=1`: the flood computes and tags but hides nothing, and every `setDoorwayFlood` answer says `dry: true`. Default false. */
   floodDry?: boolean;
+  /** The page switches of the planes stage (`?doorwayplanes=`, ON by default in DreamWeave like the page, so a row that does not hold it off through Ablation.baseParams shows the leak; `?doorwayplanesdry=1` tags and hides nothing) and whether the stage has anything to hide at this spot (default true). */
+  pagePlanes?: boolean; planesDry?: boolean; planesCulls?: boolean;
   /**
    * The sun shadow caster pass is running: each frame the gfx hook calls renderer.shadowMap.render, which draws this many casters (default 12 when
    * `true`) and then the doorway-held casters (`heldCasters`). Absent = the pass is gated off (night, interior, a preset without shadows): nothing calls
@@ -114,6 +116,12 @@ export interface FakeWorld {
   tick(): void;
   /** Mean drawn meshes per frame by scene-node name prefix, over the next `frames` frames (host-side, independent of the page tasks). */
   drawsByPrefix(prefix: string, frames: number): number;
+  /** Streaming creates a pool mesh (the mesh count is not fixed): it takes the current flag, and the rebuild hook sees it while culling is on. */
+  growTerrainPool(): THREE.Mesh;
+  /** Whether the page's terrain rebuild hook is installed. */
+  hasTerrainHook(): boolean;
+  /** Install (or with null remove) the terrain rebuild hook, as applyTerrainCull does at boot. */
+  installTerrainHook(h: ((m: THREE.Mesh) => void) | null): void;
 }
 
 const mesh = (name: string, instanced = false): THREE.Mesh => {
@@ -171,7 +179,9 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
   if (spec.buildings > 0) { const f = mesh('building_fallback'); f.userData.acLandCell = true; add(f); buildingFallbacks.push(f); }
   for (let i = 0; i < (spec.cellMeshes ?? 0); i++) { const c = mesh(`envcell_${hex8(0xa8b40100 + i)}`); add(c); buildingFallbacks.push(c); }
   const terrainMeshes: THREE.Mesh[] = [];
-  for (let i = 0; i < spec.terrain; i++) { const t = mesh(''); terrainMeshes.push(t); add(t); }
+  let terrainCullOn = false;
+  let terrainHook: ((m: THREE.Mesh) => void) | null = null;
+  for (let i = 0; i < spec.terrain; i++) { const t = mesh(''); t.frustumCulled = false; terrainMeshes.push(t); add(t); } // the fake is the page of the terrain.cull row, opened with ?terraincull=0 (culling is on by default in the game), so the pool meshes start with frustumCulled false
   const skyObject = mesh('');
   add(skyObject);
   const skyObjectsGroup = new THREE.Group(); skyObjectsGroup.name = 'sky_objects'; skyObjectsGroup.add(mesh('sun')); add(skyObjectsGroup);
@@ -219,8 +229,12 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
   const doorEngaged = (): boolean => doorLive() && doorRuns >= DOOR_CLOSE_AFTER_FRAMES;
   // The cull's clipped furniture and object-part counts (DoorwayCullStats furnitureClipped/Culled, objectPartsClipped/Culled): the flood hides 2 furniture and 1 part, rule 2 one more furniture, rule 1 two furniture and one part.
   const FURNITURE_CLIPPED = 6, PARTS_CLIPPED = 4;
-  const furnitureCulledNow = (): number => (floodOn() ? 2 : 0) + (queryLive() ? 1 : 0) + (doorEngaged() ? 2 : 0);
-  const partsCulledNow = (): number => (floodOn() ? 1 : 0) + (doorEngaged() ? 1 : 0);
+  // The planes stage (acDebug.setDoorwayPlanes, main.ts): ON by default in DreamWeave (a perf-ablate row opens the page with ?doorwayplanes=0, `pageFlagsFor`); live it hides 2 more furniture and 1 more part (stats only: `planesCulled` is a subset of the culled counters).
+  let planesOverride: boolean | null = null; let planesDryNow = false;
+  const pagePlanes = spec.pagePlanes ?? true;
+  const planesLive = (): boolean => (planesOverride ?? pagePlanes) && !(planesDryNow || spec.planesDry === true) && spec.planesCulls !== false;
+  const furnitureCulledNow = (): number => (floodOn() ? 2 : 0) + (queryLive() ? 1 : 0) + (doorEngaged() ? 2 : 0) + (planesLive() ? 2 : 0);
+  const partsCulledNow = (): number => (floodOn() ? 1 : 0) + (doorEngaged() ? 1 : 0) + (planesLive() ? 1 : 0);
   const hiddenNow = (): number => (floodOn() ? floodHidden.length : 0) + (queryLive() ? queryHidden.filter((m) => !floodHidden.includes(m)).length : 0) + (doorEngaged() ? doorHidden.filter((m) => !floodHidden.includes(m) && !queryHidden.includes(m)).length : 0);
 
   const ME = 0x50000001;
@@ -297,7 +311,12 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
     render(s: THREE.Scene, cam: THREE.Camera): void {
       this.info.render.calls = 0; this.info.render.triangles = 0;
       s.updateMatrixWorld();
-      s.traverseVisible((o) => { if ((o as THREE.Mesh).isMesh) this.renderBufferDirect(cam, s, (o as THREE.Mesh).geometry, (o as THREE.Mesh).material, o, null); });
+      s.traverseVisible((o) => {
+        if (!(o as THREE.Mesh).isMesh) return;
+        // three's frustum test: a pool mesh with frustumCulled on and out of view (the fake: every other one) is not submitted.
+        if (o.frustumCulled && terrainMeshes.indexOf(o as THREE.Mesh) % 2 === 1) return;
+        this.renderBufferDirect(cam, s, (o as THREE.Mesh).geometry, (o as THREE.Mesh).material, o, null);
+      });
     }
   }
   const renderer = new FakeRenderer();
@@ -343,6 +362,13 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
         const e = doorEngaged();
         return { on: doorOn(), override: doorOverride, dry: doorDry, doors: 3, doorsClosed: e ? 2 : 0, doorsPaired: e ? 2 : 0, doorsSeeThrough: 0, doorBlockedGates: e ? doorFake.blocked : 0, culled: hiddenNow() };
       },
+      // main.ts acDebug.setDoorwayPlanes: no argument reports only; null follows the page switch; `dry` (or the page's ?doorwayplanesdry=1) tags and hides nothing; the stats are the cull's.
+      setDoorwayPlanes: (on?: boolean | null, dry?: boolean) => {
+        if (on !== undefined) { planesOverride = on === null ? null : !!on; planesDryNow = !!dry; }
+        const live = planesLive();
+        return { on: planesOverride ?? pagePlanes, override: planesOverride, dry: planesDryNow || spec.planesDry === true, planesCulled: live ? 3 : 0, planesBehindResolved: live ? 1 : 0, planesOpenings: live ? 2 : 0,
+          clippedMeshes: floodRoomMeshes.length, culled: hiddenNow(), furnitureClipped: FURNITURE_CLIPPED, furnitureCulled: furnitureCulledNow(), objectPartsClipped: PARTS_CLIPPED, objectPartsCulled: partsCulledNow() };
+      },
       // main.ts acDebug.setDoorwayQuery: no argument reports only; the rule's manager counters ride in `queries`.
       setDoorwayQuery: (on?: boolean | null, dry?: boolean, _proxy?: boolean | null) => {
         if (on !== undefined) { queryOverride = on === null ? null : !!on; queryDry = !!dry; }
@@ -355,7 +381,11 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
     __ac: {
       framePhases, sceneManager, serverObjectManager: som, gameUI, ...(gfxDebug ? { gfxDebug } : {}),
       landblockObjects: { loadedBuildingMeshes: new Map([[0xa8b4, buildingFallbacks]]) },
-      terrainRenderer: { poolMeshes: () => [...terrainMeshes] },
+      // Like the pools: a new mesh takes the current flag; `undefined` keeps the hook, and the hook is called only while culling is on.
+      terrainRenderer: {
+        poolMeshes: () => [...terrainMeshes],
+        setTerrainFrustumCull: (on: boolean, onRebuilt?: ((m: THREE.Mesh) => void) | null) => { terrainCullOn = on; if (onRebuilt !== undefined) terrainHook = onRebuilt; for (const m of terrainMeshes) m.frustumCulled = on; },
+      },
       skybox: { skyObject, skyObjectsGroup },
       degradeLod: { controller: { degMul: 1 } },
       contentSize: { sceneChildren: scene.children.length },
@@ -417,6 +447,11 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
 
   return {
     page, scene, clock: () => clock, som, gameUI, sceneManager, renderer, tick,
+    /** Streaming creates a pool mesh (the mesh count is not fixed): it takes the current flag, and the rebuild hook sees it while culling is on. */
+    growTerrainPool(): THREE.Mesh { const t = mesh(''); t.frustumCulled = terrainCullOn; terrainMeshes.push(t); add(t); if (terrainCullOn) terrainHook?.(t); return t; },
+    /** Whether the page's terrain rebuild hook is installed (test only). */
+    hasTerrainHook: (): boolean => terrainHook !== null,
+    installTerrainHook(h: ((m: THREE.Mesh) => void) | null): void { terrainHook = h; },
     drawsByPrefix(prefix: string, frames: number): number {
       let n = 0;
       const orig = renderer.renderBufferDirect;
@@ -431,11 +466,11 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
 }
 
 /** The page flags of the page a perf-ablate session opens for these base params (`?doorwayflood=0` -> pageFlood false, ...): what Ablation.baseParams asks for, as a fake-world spec. */
-export function pageFlagsFor(params: ReadonlyArray<readonly [string, string]>): Pick<WorldSpec, 'pageFlood' | 'pageQuery' | 'pageDoorclose'> {
-  const out: { pageFlood?: boolean; pageQuery?: boolean; pageDoorclose?: boolean } = {};
+export function pageFlagsFor(params: ReadonlyArray<readonly [string, string]>): Pick<WorldSpec, 'pageFlood' | 'pageQuery' | 'pageDoorclose' | 'pagePlanes'> {
+  const out: { pageFlood?: boolean; pageQuery?: boolean; pageDoorclose?: boolean; pagePlanes?: boolean } = {};
   for (const [k, v] of params) {
     const on = !['0', 'false', 'off', 'no'].includes(v.toLowerCase());
-    if (k === 'doorwayflood') out.pageFlood = on; else if (k === 'doorwayquery') out.pageQuery = on; else if (k === 'doorclose') out.pageDoorclose = on;
+    if (k === 'doorwayflood') out.pageFlood = on; else if (k === 'doorwayquery') out.pageQuery = on; else if (k === 'doorclose') out.pageDoorclose = on; else if (k === 'doorwayplanes') out.pagePlanes = on;
   }
   return out;
 }

@@ -23,7 +23,7 @@ export type DungeonPolyKind = 'floor' | 'stairs' | 'wall' | 'inner' | 'ramped';
  * one (wall, inner, ramped) is drawn as the line between its two farthest-apart points: `a` and `b` are
  * their indices into `pts` (found once, when the map is built).
  */
-export interface DungeonMapPoly { kind: DungeonPolyKind; pts: number[]; z: number; a: number; b: number }
+export interface DungeonMapPoly { kind: DungeonPolyKind; pts: number[]; /** One z per point (`zs.length === pts.length / 2`, same order as `pts`). */ zs: number[]; z: number; a: number; b: number }
 
 export interface DungeonMapCell {
   id: number;
@@ -144,13 +144,15 @@ export function buildDungeonCell(id: number, g: DungeonCellGeometry): DungeonMap
     const kind = classifyPolygon(vs, floorZ);
     if (!kind) continue;
     const pts: number[] = [];
+    const zs: number[] = [];
     for (const v of vs) {
       pts.push(v.x, v.y);
+      zs.push(v.z);
       if (v.x < minX) minX = v.x; if (v.x > maxX) maxX = v.x;
       if (v.y < minY) minY = v.y; if (v.y > maxY) maxY = v.y;
     }
     const [a, b] = kind === 'floor' || kind === 'stairs' ? [0, 0] : farthestPair(pts);
-    out.push({ kind, pts, z: vs.reduce((s, v) => s + v.z, 0) / vs.length, a, b });
+    out.push({ kind, pts, zs, z: vs.reduce((s, v) => s + v.z, 0) / vs.length, a, b });
   }
   return { id, x: origin.x, y: origin.y, z: origin.z, layer: layerOf(origin.z), polys: out, minX, maxX, minY, maxY };
 }

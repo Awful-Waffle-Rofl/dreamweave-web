@@ -132,7 +132,7 @@ describe('square radar inputs from main.ts', () => {
     const made: Array<{ width: number; height: number; getContext(k: '2d'): unknown }> = [];
     const noPath = () => ({ moveTo() {}, lineTo() {}, closePath() {} });
     const cell = { id: 1, x: 0, y: 0, z: 0, layer: 0, minX: 0, maxX: 20, minY: 0, maxY: 20,
-      polys: [{ kind: 'floor', pts: [0, 0, 20, 0, 20, 20, 0, 20], z: 0, a: 0, b: 0 }] };
+      polys: [{ kind: 'floor', pts: [0, 0, 20, 0, 20, 20, 0, 20], zs: [0, 0, 0, 0], z: 0, a: 0, b: 0 }] };
     const map = { landblock: 0x01f60000, cells: new Map([[1, cell]]), layers: new Map([[0, [cell]]]), minX: 0, maxX: 20, minY: 0, maxY: 20, minZ: 0, maxZ: 0 };
     const layer = new DungeonRadarLayerCtor(map as unknown as DungeonMap, noPath, false, (w: number, h: number) => {
       const b = { width: w, height: h, getContext: () => stubCtx() as unknown as CanvasRenderingContext2D };

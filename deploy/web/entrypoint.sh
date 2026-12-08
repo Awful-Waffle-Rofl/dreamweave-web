@@ -17,6 +17,8 @@ ENV_DIR="${ACJS_ENV_DIR:-/etc/acjs/env}"
 # Set only by the env file below: an ambient SHOW_FRAMERATE in the container must never reach a config.json.
 SHOW_FRAMERATE=""
 DOORWAY_CULL_OFF=""
+TERRAIN_CULL_OFF=""
+DOORWAY_PLANES_OFF=""
 EDITION_FILE="${ACJS_EDITION_FILE:-/etc/acjs/edition}"
 env_str() { sed -n "s/^ *\"$2\": *\"\([^\"]*\)\".*/\1/p" "$1" | head -n 1; }
 EDITION=""
@@ -44,6 +46,10 @@ if [ -n "${ACJS_ENV:-}" ]; then
   grep -q '^ *"showFramerate": *true' "$ENV_FILE" && SHOW_FRAMERATE=1 || true
   # The doorway cull's deployment kill switch: only an env file saying `"doorwayCull": false` writes it (no ACJS_* variable, so an ambient setting can never reach a config.json).
   grep -q '^ *"doorwayCull": *false' "$ENV_FILE" && DOORWAY_CULL_OFF=1 || true
+  # Terrain frustum culling (packages/renderer/src/dreamweave/perf/terrainCull.ts) is on by default; its kill switch is written only from an env file saying `"terrainCull": false` (no ACJS_* variable).
+  grep -q '^ *"terrainCull": *false' "$ENV_FILE" && TERRAIN_CULL_OFF=1 || true
+  # The doorway cull's second stage (packages/renderer/src/dreamweave/world/portalViews.ts) is on by default; its kill switch is written only from an env file saying `"doorwayPlanes": false` (no ACJS_* variable).
+  grep -q '^ *"doorwayPlanes": *false' "$ENV_FILE" && DOORWAY_PLANES_OFF=1 || true
 fi
 EDITION="${EDITION:-webac}"
 if [ "$EDITION" = "dreamweave" ]; then
@@ -136,12 +142,16 @@ SHOW_FRAMERATE_JSON=""
 [ "${SHOW_FRAMERATE:-}" != "1" ] || SHOW_FRAMERATE_JSON=',"showFramerate":true'
 DOORWAY_CULL_JSON=""
 [ "${DOORWAY_CULL_OFF:-}" != "1" ] || DOORWAY_CULL_JSON=',"doorwayCull":false'
+TERRAIN_CULL_JSON=""
+[ "${TERRAIN_CULL_OFF:-}" != "1" ] || TERRAIN_CULL_JSON=',"terrainCull":false'
+DOORWAY_PLANES_JSON=""
+[ "${DOORWAY_PLANES_OFF:-}" != "1" ] || DOORWAY_PLANES_JSON=',"doorwayPlanes":false'
 [ "${ACJS_FRONT_DOOR:-}" != "1" ] || FRONT_DOOR_JSON=',"frontDoor":true'
 if [ "$EDITION" = "dreamweave" ]; then
   # DreamWeave fork: one world, no automation (features.automation false), no webAC site pages, and no game-data
   # host of any kind: the asset base, DAT sets and era maps are written empty whatever the environment says.
-  printf '{"assetBase":"","bridgeUrl":"%s","datSet":null,"sourceUrl":%s,"siteLinks":false,"eraAssetBases":{},"eraDatSets":{},"edition":"dreamweave","features":{"automation":false},"chargenCatalogUrl":%s%s%s%s%s%s}\n' \
-    "$(json_escape "$BRIDGE_URL")" "$SOURCE_JSON" "$CHARGEN_JSON" "$FRONT_DOOR_JSON" "$CHARGEN_SET_JSON" "$WORLD_MAP_JSON" "$SHOW_FRAMERATE_JSON" "$DOORWAY_CULL_JSON" > /srv/config.json
+  printf '{"assetBase":"","bridgeUrl":"%s","datSet":null,"sourceUrl":%s,"siteLinks":false,"eraAssetBases":{},"eraDatSets":{},"edition":"dreamweave","features":{"automation":false},"chargenCatalogUrl":%s%s%s%s%s%s%s%s}\n' \
+    "$(json_escape "$BRIDGE_URL")" "$SOURCE_JSON" "$CHARGEN_JSON" "$FRONT_DOOR_JSON" "$CHARGEN_SET_JSON" "$WORLD_MAP_JSON" "$SHOW_FRAMERATE_JSON" "$DOORWAY_CULL_JSON" "$TERRAIN_CULL_JSON" "$DOORWAY_PLANES_JSON" > /srv/config.json
 else
   printf '{"assetBase":"%s","bridgeUrl":"%s","datSet":%s,"sourceUrl":%s,"siteLinks":true,"eraAssetBases":%s,"eraDatSets":%s}\n' \
     "$(json_escape "$ASSET_BASE")" "$(json_escape "$BRIDGE_URL")" "$DAT_SET_JSON" "$SOURCE_JSON" "$ERA_ASSET_BASES_JSON" "$ERA_DAT_SETS_JSON" > /srv/config.json

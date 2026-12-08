@@ -7,7 +7,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as THREE from 'three';
 import {
-  DOORWAY_OCCLUSION_OFF, DOORWAY_FLOOD_OFF, DOORWAY_WOULD_CULL_CASTER_KEPT_KEY, DOORWAY_WOULD_CULL_KEY, DoorwayRectCull, markWallDrawn, runDoorwayRectCull, type DoorwayCullBlock, type DoorwayCullGate,
+  DOORWAY_OCCLUSION_OFF, DOORWAY_FLOOD_OFF, DOORWAY_PLANES_OFF, DOORWAY_WOULD_CULL_CASTER_KEPT_KEY, DOORWAY_WOULD_CULL_KEY, DoorwayRectCull, markWallDrawn, runDoorwayRectCull, type DoorwayCullBlock, type DoorwayCullGate,
   type DoorwayOcclusionInputs, type RunDoorwayCullInputs,
 } from '../packages/renderer/src/dreamweave/world/doorwayRectCull.js';
 import { MOTION_OFF_LOW, MOTION_ON_LOW, type DoorProbe } from '../packages/renderer/src/dreamweave/world/doorwayDoors.js';
@@ -511,7 +511,7 @@ describe('the rules with the flood', () => {
 
 describe('runDoorwayRectCull carries the occlusion inputs', () => {
   const { renderer } = createStubRenderer();
-  const base = { pageSwitch: true, debugOn: true, clipEnabled: true, landscapeVisible: true, indoorView: null, renderer, cullCastersPage: true, cullCastersDebug: true, flood: DOORWAY_FLOOD_OFF };
+  const base = { pageSwitch: true, debugOn: true, clipEnabled: true, landscapeVisible: true, indoorView: null, renderer, cullCastersPage: true, cullCastersDebug: true, flood: DOORWAY_FLOOD_OFF, planes: DOORWAY_PLANES_OFF };
   const occ = (o: Partial<DoorwayOcclusionInputs>): DoorwayOcclusionInputs => ({ ...DOORWAY_OCCLUSION_OFF, ...o });
 
   it('the page switch off with no override is the old cull; an override on runs the rule; a dry input hides nothing', () => {

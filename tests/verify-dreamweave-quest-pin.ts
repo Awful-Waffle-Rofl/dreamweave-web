@@ -195,7 +195,16 @@ describe('the quest pin beam pool entry', () => {
     const ind = qpin({ mode: 'indoor', cellId: INDOOR });
     overlay.updateQuest(ind, far(ind), true, INDOOR, camera);
     expect(overlay.beamOf(6)!.visible).toBe(true);
-    expect(overlay.beamOf(6)!.scale.y).toBeCloseTo(3 / 400);
+    // The column is its own 3 m geometry now (scale 1), so the 2 m alpha ramp is not squashed.
+    const bm = overlay.beamOf(6)!;
+    bm.geometry.computeBoundingBox();
+    expect(bm.geometry.boundingBox!.max.y).toBeCloseTo(3);
+    expect(bm.scale.y).toBe(1);
+    // The overlay's own indoor column is full strength (old base 0.55) at 2 m, not dimmed by its 3 m top fade.
+    const pos = bm.geometry.getAttribute('position'), col = bm.geometry.getAttribute('color');
+    let at2 = NaN;
+    for (let i = 0; i < pos.count; i++) if (Math.abs(pos.getY(i) - 2) < 1e-6) { at2 = col.getX(i); break; }
+    expect(at2).toBeGreaterThanOrEqual(0.5 * 0.55);
     expect(overlay.ringOf(6)!.visible).toBe(true);
     expect(overlay.labelOf(6)!.visible).toBe(true);
     // Another landblock, or outdoors: nothing.
@@ -203,6 +212,31 @@ describe('the quest pin beam pool entry', () => {
     expect(overlay.beamOf(6)!.visible).toBe(false);
     overlay.updateQuest(ind, far(ind), false, OUTDOOR, camera);
     expect(overlay.beamOf(6)!.visible).toBe(false);
+  });
+
+  it('the quest slot swaps back to the 400 m geometry when the pin goes from an indoor marker to an outdoor beam', () => {
+    const { overlay, camera } = setup();
+    const ind = qpin({ mode: 'indoor', cellId: INDOOR });
+    overlay.updateQuest(ind, far(ind), true, INDOOR, camera);
+    const bm = overlay.beamOf(6)!;
+    bm.geometry.computeBoundingBox();
+    expect(bm.geometry.boundingBox!.max.y).toBeCloseTo(3);
+    const beam = qpin();
+    overlay.updateQuest(beam, far(beam), false, OUTDOOR, camera);
+    expect(bm.visible).toBe(true);
+    bm.geometry.computeBoundingBox();
+    expect(bm.geometry.boundingBox!.max.y).toBeCloseTo(400);
+    expect(bm.scale.y).toBe(1);
+  });
+
+  it('beam materials are additive with vertex colours (the RGB ramp only fades under additive blending)', () => {
+    const { overlay } = setup();
+    for (const i of [1, 6]) {
+      const m = overlay.beamOf(i)!.material as THREE.MeshBasicMaterial;
+      expect(m.blending).toBe(THREE.AdditiveBlending);
+      expect(m.vertexColors).toBe(true);
+      expect(m.transparent).toBe(true);
+    }
   });
 
   it('unreachable draws nothing in the world, and clear() hides the entry', () => {

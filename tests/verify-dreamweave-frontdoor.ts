@@ -239,18 +239,21 @@ describe('saveSignedInAccount: the v1 record, written after a login', () => {
 // -------------------------------------------------------------------------
 // AccountFlow against a fake list/save.
 
-function accountHarness(outcome: ListOutcome | (() => Promise<ListOutcome>), over: { stored?: { username: string } | null; saveFails?: boolean | string; offerFails?: 'throw' | 'reject' } = {}) {
+function accountHarness(outcome: ListOutcome | (() => Promise<ListOutcome>), over: { stored?: { username: string } | null; saveFails?: boolean | string; offerFails?: 'throw' | 'reject'; noteFails?: boolean } = {}) {
   const store = createStore();
   const shown: string[] = [];
   const saves: Array<[string, string, string]> = [];
   const forgets: Array<[string, string]> = [];
   const listCalls: Array<{ username: string; password: string; url: string }> = [];
   const offers: Array<[string, string]> = [];
+  const notes: string[] = [];
   const flow = new AccountFlow(store, {
     server: 'dreamweave', bridgeUrl: 'wss://relay.test/relay',
     list: async (o) => { listCalls.push({ username: o.username, password: o.password, url: o.url }); return typeof outcome === 'function' ? outcome() : outcome; },
     save: async (s, u, p) => { if (over.saveFails) throw new Error(typeof over.saveFails === 'string' ? over.saveFails : 'no storage'); saves.push([s, u, p]); },
     forget: async (s, u) => { forgets.push([s, u]); },
+    noteSignedIn: () => { notes.push('in'); if (over.noteFails) throw new Error('no history'); },
+    noteSignedOut: () => { notes.push('out'); },
     offerCredential: (u, p) => {
       offers.push([u, p]);
       if (over.offerFails === 'throw') throw new Error('no credential api');
@@ -261,7 +264,7 @@ function accountHarness(outcome: ListOutcome | (() => Promise<ListOutcome>), ove
     welcomeDelayMs: 0,
   });
   const fill = (name: string, password: string, remember = true) => { flow.setName(name); flow.setPassword(password); flow.setRemember(remember); };
-  return { store, flow, shown, saves, forgets, listCalls, offers, fill };
+  return { store, flow, shown, saves, forgets, listCalls, offers, notes, fill };
 }
 const LISTED_NONE: ListOutcome = { kind: 'listed', accountName: 'lanternrunner', characters: [], slotCount: 11 };
 const LISTED_TWO: ListOutcome = { kind: 'listed', accountName: 'lanternrunner', slotCount: 11, characters: [{ guid: 1, name: 'Aerin', deleted: false }, { guid: 2, name: 'Bram', deleted: false }] };
@@ -630,7 +633,7 @@ interface Rig {
   saves: Array<[string, string, string]>;
   lists: Array<{ username: string; password: string }>;
 }
-async function rig(o: { outcome?: ListOutcome; prefill?: { username: string; password: string } | null; saveFails?: string | true; serverStatus?: FrontDoorDeps['serverStatus'] } = {}): Promise<Rig> {
+async function rig(o: { outcome?: ListOutcome; prefill?: { username: string; password: string } | null; saveFails?: string | true; serverStatus?: FrontDoorDeps['serverStatus']; account?: Partial<FrontDoorDeps['account']> } = {}): Promise<Rig> {
   const { win, doc } = await dom();
   const client = fakeClient();
   const saves: Rig['saves'] = [];
@@ -645,6 +648,7 @@ async function rig(o: { outcome?: ListOutcome; prefill?: { username: string; pas
       list: async (opts) => { lists.push({ username: opts.username, password: opts.password }); return outcome; },
       save: async (s, u, p) => { if (o.saveFails) throw new Error(o.saveFails === true ? 'storage blocked' : o.saveFails); saves.push([s, u, p]); },
       getStored: async () => null,
+      ...o.account,
     },
     files: { client: () => client as unknown as FilesClientLike, pick: async () => [] },
     prefill: async () => o.prefill ?? null,
@@ -716,8 +720,12 @@ describe('the Start screen', () => {
   it('renders the design: heading, intro, both cards, the choose state, the footer; mounted first in <body> at the boot-notice tier', async () => {
     const r = await rig();
     const t = text(r);
-    for (const s of [START_COPY.heading, START_COPY.intro, START_COPY.accountHeading, START_COPY.newHereLead, START_COPY.playedBeforeLead, START_COPY.accountNameLabel, START_COPY.passwordLabel, START_COPY.remember, START_COPY.continue, START_COPY.continueNote, START_COPY.filesHeading, START_COPY.downloadHeading, START_COPY.recommended, START_COPY.downloadText, START_COPY.consent, START_COPY.startDownload, START_COPY.ownHeading, START_COPY.ownTextNoMemory, START_COPY.chooseFolderButton, START_COPY.copyFilesButton, START_COPY.footer, HEADER_COPY.wordmark, HEADER_COPY.website, HEADER_COPY.source]) expect(t).toContain(s);
+    for (const s of [START_COPY.heading, START_COPY.intro, START_COPY.accountHeading, START_COPY.newHereLead, START_COPY.playedBeforeLead, START_COPY.accountNameLabel, START_COPY.passwordLabel, START_COPY.remember, START_COPY.continue, START_COPY.continueNote, START_COPY.filesHeading, START_COPY.downloadHeading, START_COPY.recommended, START_COPY.downloadText, START_COPY.consent, START_COPY.startDownload, START_COPY.ownHeading, START_COPY.ownTextNoMemory, START_COPY.chooseFolderButton, START_COPY.copyFilesButton, START_COPY.footer, HEADER_COPY.wordmark, HEADER_COPY.website, START_COPY.sourceOffer]) expect(t).toContain(s);
     expect(r.doc.querySelector(`.dwfd-nav a[aria-label="${HEADER_COPY.discord}"]`)).not.toBeNull(); // the Discord link is an icon
+    // The AGPL source offer is plain text in the footer: nothing on the Start screen links the repository.
+    expect(r.doc.querySelector('.dwfd-fine > .dwfd-source-offer')!.tagName).toBe('SPAN');
+    expect(r.doc.querySelector('.dwfd-header .dwfd-source-offer')).toBeNull();
+    expect(r.doc.querySelector('a[href*="github.com"]')).toBeNull();
     expect(r.doc.body.firstElementChild!.id).toBe(FRONT_DOOR_ROOT_ID);
     expect(r.door.root.style.zIndex).toBe(String(ZLayer.BOOT_NOTICE));
     expect(FRONT_DOOR_Z).toBeGreaterThan(ZLayer.DEBUG_OVERLAY); // above the boot loading overlay it must be seen over
@@ -807,6 +815,150 @@ describe('the Start screen', () => {
     r.doc.addEventListener('keydown', seen);
     r.doc.getElementById('dwfd-acct')!.dispatchEvent(new r.win.KeyboardEvent('keydown', { key: 'w', bubbles: true }));
     expect(seen).not.toHaveBeenCalled();
+  });
+});
+
+describe('the Start form keeps what the browser filled', () => {
+  const pwOf = (r: Rig) => (r.doc.getElementById('dwfd-pw') as HTMLInputElement).value;
+  const nameOf = (r: Rig) => (r.doc.getElementById('dwfd-acct') as HTMLInputElement);
+  const setBoth = (r: Rig, n: string, p: string) => { nameOf(r).value = n; (r.doc.getElementById('dwfd-pw') as HTMLInputElement).value = p; };
+  const fire = (r: Rig, id: string, t = 'input') => r.doc.getElementById(id)!.dispatchEvent(new r.win.Event(t, { bubbles: true }));
+  const cont = (r: Rig) => q<HTMLButtonElement>(r, 'form button[type="submit"]');
+  // FilesFlow listens to progress only once a download runs, so start a real one: a bare emit reaches no listener.
+  const startDownload = async (r: Rig) => {
+    const consent = q<HTMLInputElement>(r, '.dwfd-option[data-primary] input');
+    consent.checked = true;
+    consent.dispatchEvent(new r.win.Event('change', { bubbles: true }));
+    q<HTMLButtonElement>(r, '.dwfd-option[data-primary] button').click();
+    await ticks(1);
+  };
+  const tick = (r: Rig) => r.client.emit(progress({ bytesDone: 1, bytesTotal: 500, etaSeconds: 60 }));
+
+  it('B: both values set, then only the username fires input: the password survives and Continue is enabled', async () => {
+    const r = await rig();
+    setBoth(r, 'lanternrunner', 'hunter2hunter2');
+    fire(r, 'dwfd-acct');
+    expect(pwOf(r)).toBe('hunter2hunter2');
+    expect(cont(r).disabled).toBe(false);
+    expect(r.door.state().account.password).toBe('hunter2hunter2');
+  });
+
+  it('C: values land with no event at all, then a download progress tick: nothing is wiped', async () => {
+    const r = await rig();
+    await startDownload(r);
+    setBoth(r, 'lanternrunner', 'hunter2hunter2');
+    tick(r);
+    tick(r);
+    expect(r.door.state().files.kind).toBe('downloading'); // the update really ran
+    expect(nameOf(r).value).toBe('lanternrunner');
+    expect(pwOf(r)).toBe('hunter2hunter2');
+    fire(r, 'dwfd-pw', 'change');
+    expect(cont(r).disabled).toBe(false);
+  });
+
+  it('a password filled with no event, after the name was typed, survives a progress tick', async () => {
+    const r = await rig();
+    await startDownload(r);
+    type(r, 'dwfd-acct', 'lanternrunner');
+    (r.doc.getElementById('dwfd-pw') as HTMLInputElement).value = 'hunter2hunter2';
+    tick(r);
+    expect(r.door.state().files.kind).toBe('downloading');
+    expect(pwOf(r)).toBe('hunter2hunter2');
+  });
+
+  it('values filled with no event: focusing or pressing in the form enables Continue, and the real click signs in with them', async () => {
+    for (const t of ['focusin', 'pointerdown']) {
+      const r = await rig();
+      setBoth(r, 'LanternRunner', 'hunter2hunter2');
+      expect(cont(r).disabled).toBe(true); // the state has not seen them: a submit could not be reached
+      q<HTMLFormElement>(r, 'form').dispatchEvent(new r.win.Event(t, { bubbles: true }));
+      expect(cont(r).disabled).toBe(false);
+      cont(r).click();
+      await ticks(10);
+      expect(r.lists).toEqual([{ username: 'lanternrunner', password: 'hunter2hunter2' }]);
+    }
+  });
+
+  it('a password event does not clear the name-change result (only a changed name does)', async () => {
+    const r = await rig({ outcome: { kind: 'failed', reason: 'credentials_refused' } });
+    await signIn(r);
+    expect(r.door.state().account.result.kind).toBe('wrongPassword');
+    fire(r, 'dwfd-pw');
+    expect(r.door.state().account.result.kind).toBe('wrongPassword');
+  });
+
+  it('a prefill and a sign out still update the inputs', async () => {
+    const r = await rig({ prefill: { username: 'lanternrunner', password: 'stored-pw' } });
+    expect(nameOf(r).value).toBe('lanternrunner');
+    expect(pwOf(r)).toBe('stored-pw');
+    await signIn(r);
+    q<HTMLButtonElement>(r, '.dwfd-linkbtn').click();
+    expect(pwOf(r)).toBe('');
+    expect(nameOf(r).value).toBe('lanternrunner');
+  });
+});
+
+describe('noteSignedIn: letting the browser see a sign-in', () => {
+  it('runs after the Start form left the DOM, only on success, only with Remember me on', async () => {
+    const seen: Array<{ formInDom: boolean }> = [];
+    let r!: Rig;
+    r = await rig({ account: { noteSignedIn: () => { seen.push({ formInDom: !!r.doc.getElementById('dwfd-pw') && r.doc.getElementById('dwfd-pw')!.isConnected }); } } });
+    await signIn(r);
+    expect(seen).toEqual([{ formInDom: false }]);
+
+    const bad = await rig({ outcome: { kind: 'failed', reason: 'credentials_refused' }, account: { noteSignedIn: () => { seen.push({ formInDom: true }); } } });
+    await signIn(bad);
+    expect(seen).toHaveLength(1);
+
+    const off = await rig({ account: { noteSignedIn: () => { seen.push({ formInDom: true }); } } });
+    const box = q<HTMLInputElement>(off, '.dwfd-check input');
+    box.checked = false;
+    box.dispatchEvent(new off.win.Event('change', { bubbles: true }));
+    await signIn(off);
+    expect(seen).toHaveLength(1);
+  });
+
+  it('a throwing noteSignedIn does not break sign-in', async () => {
+    const r = await rig({ account: { noteSignedIn: () => { throw new Error('no history'); } } });
+    await signIn(r);
+    expect(r.door.state().view).toBe('character');
+    expect(r.door.state().session).not.toBeNull();
+  });
+
+  it('AccountFlow: noteSignedOut runs on sign out, and noteSignedIn runs after show', async () => {
+    const h = accountHarness(LISTED_TWO);
+    h.fill('lanternrunner', 'hunter2hunter2');
+    await h.flow.continue();
+    expect(h.notes).toEqual(['in']);
+    expect(h.shown).toEqual(['character']);
+    h.flow.signOut();
+    expect(h.notes).toEqual(['in', 'out']);
+    const t = accountHarness(LISTED_TWO, { noteFails: true });
+    t.fill('lanternrunner', 'hunter2hunter2');
+    await t.flow.continue();
+    expect(t.shown).toEqual(['character']);
+  });
+
+  it('mountFrontDoor: pushes #play after sign-in and restores the URL on sign out', async () => {
+    const { win, doc } = await dom();
+    const door = mountFrontDoor({
+      bridgeUrl: 'wss://relay.test/relay', doc, onPlay: () => undefined,
+      overrides: { serverStatus: null, prefill: async () => null, account: { server: 'dreamweave', bridgeUrl: 'wss://relay.test/relay', list: async () => LISTED_TWO, save: async () => undefined, getStored: async () => null, welcomeDelayMs: 0 } },
+    });
+    try {
+      await ticks(2);
+      const before = win.location.href;
+      for (const [id, v] of [['dwfd-acct', 'LanternRunner'], ['dwfd-pw', 'hunter2hunter2']] as const) {
+        const input = doc.getElementById(id) as HTMLInputElement;
+        input.value = v;
+        input.dispatchEvent(new win.Event('input', { bubbles: true }));
+      }
+      doc.querySelector('form')!.dispatchEvent(new win.Event('submit', { cancelable: true, bubbles: true }));
+      await ticks(10);
+      expect(win.location.hash).toBe('#play');
+      door.signOut();
+      expect(win.location.href).toBe(before);
+    } finally { door.dispose(); }
   });
 });
 

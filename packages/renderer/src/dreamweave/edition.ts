@@ -56,6 +56,8 @@ export function resolveEdition(file: unknown, build: Edition | null = buildEditi
 
 let current: EditionState | null = null;
 let doorwayCullOff = false;
+let terrainCullOff = false;
+let doorwayPlanesOff = false;
 const state = (): EditionState => current ?? resolveEdition(null);
 
 /**
@@ -63,19 +65,34 @@ const state = (): EditionState => current ?? resolveEdition(null);
  * `doorwayCull: false` (RuntimeConfig.ts: the key exists only when it is false, and only in the DreamWeave edition) is the deployment kill switch of the doorway
  * cull; it rides this call so main.ts needs no second line (a test cannot read main.ts, and a second call is one more thing to forget).
  */
-export function setEdition(cfg: { edition: Edition; features: EditionFeatures; doorwayCull?: boolean }): void {
+export function setEdition(cfg: { edition: Edition; features: EditionFeatures; doorwayCull?: boolean; terrainCull?: boolean; doorwayPlanes?: boolean }): void {
   current = { edition: cfg.edition, features: { automation: cfg.edition !== 'dreamweave' && cfg.features.automation } };
   doorwayCullOff = cfg.doorwayCull === false;
+  terrainCullOff = cfg.edition === 'dreamweave' && cfg.terrainCull === false;
+  doorwayPlanesOff = cfg.edition === 'dreamweave' && cfg.doorwayPlanes === false;
 }
 
 /** Test hook: back to what the build define alone says (and the doorway cull's config kill switch released). */
-export function resetEdition(): void { current = null; doorwayCullOff = false; }
+export function resetEdition(): void { current = null; doorwayCullOff = false; terrainCullOff = false; doorwayPlanesOff = false; }
 
 /**
  * config.json `"doorwayCull": false` was handed to `setEdition`: the whole doorway cull (union cull, doorway walk, rule 1, rule 2) stands down for this deployment, with no
  * rebuild and no URL. False before `setEdition` runs and for a config without the key. Read by doorwayRectCull.ts `doorwayCullOn`.
  */
 export function doorwayCullConfigOff(): boolean { return doorwayCullOff; }
+
+/**
+ * config.json `"terrainCull": false` was handed to `setEdition` in the DreamWeave edition: the terrain pools' frustum culling stands down for this deployment, with no rebuild and no URL
+ * (dreamweave/perf/terrainCull.ts `terrainCullOn`). False before `setEdition` runs and for a config without the key (culling is on by default in DreamWeave).
+ */
+export function terrainCullConfigOff(): boolean { return terrainCullOff; }
+
+/**
+ * config.json `"doorwayPlanes": false` was handed to `setEdition` in the DreamWeave edition: the doorway cull's second stage (dreamweave/world/portalViews.ts) stands down for this
+ * deployment, with no rebuild and no URL, while stage 1 and the rest of the cull keep running (`"doorwayCull": false` is the master that takes all of it down). False before
+ * `setEdition` runs and for a config without the key (the stage is on by default in DreamWeave).
+ */
+export function doorwayPlanesConfigOff(): boolean { return doorwayPlanesOff; }
 
 export function edition(): Edition { return state().edition; }
 export function isDreamWeave(): boolean { return state().edition === 'dreamweave'; }
@@ -94,6 +111,22 @@ export function automationAllowed(): boolean { return state().features.automatio
  * the relay or the plugin windows. A code constant per edition, never a config value.
  */
 export function autoPlayAllowed(): boolean { return isDreamWeave(); }
+
+/**
+ * The equip auto-replace switch (owner ruling 2026-12-07): wearing an item whose slot or coverage is taken takes the
+ * conflicting pieces off first (one at a time, to the backpack) and then wears it, instead of refusing with
+ * "You must remove your X to wear that". Jewelry that fits two slots goes to an empty slot first, and replaces the
+ * slot drawn on the left of the inventory paperdoll (the RIGHT-hand mask: the figure is mirrored) when both are full.
+ * On exactly in the DreamWeave edition; upstream keeps the retail refusals. A code constant, never a config value.
+ */
+export function equipAutoReplace(): boolean { return isDreamWeave(); }
+
+/**
+ * The inventory shows the Slots view only (owner ruling 2026-12-07): no rendered 3D figure and no view toggle, which
+ * new players found confusing. On exactly in the DreamWeave edition, and only where the era's paperdoll has body
+ * slots at all (GameUI keeps the portrait where it does not). A code constant, never a config value.
+ */
+export function inventorySlotsViewOnly(): boolean { return isDreamWeave(); }
 
 /**
  * Whether the client may send telemetry (the error, pre-world, world, automation, portal, objsend, move-limiter and
