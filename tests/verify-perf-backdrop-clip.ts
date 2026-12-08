@@ -487,3 +487,37 @@ describe('the cull never hides what a sampled pixel inside an opening shows (ran
     expect(keptTotal).toBeGreaterThan(20);
   });
 });
+
+describe('live and dry agree on one scene (randomised, several disjoint openings)', () => {
+  it('the meshes the live clip hides are exactly the ones the dry clip tags; the scissor-dry set is the union rectangle\'s own test (it can differ behind the eye)', () => {
+    let seed = 777;
+    const rnd = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 0x100000000; };
+    let tagged = 0, kept = 0;
+    for (let trial = 0; trial < 80; trial++) {
+      const camera = new THREE.PerspectiveCamera(50 + rnd() * 30, 1.2 + rnd() * 0.8, 0.1, 500);
+      camera.position.set((rnd() - 0.5) * 10, (rnd() - 0.5) * 3, (rnd() - 0.5) * 10);
+      camera.rotation.set((rnd() - 0.5) * 0.4, rnd() * Math.PI * 2, 0);
+      camera.updateMatrixWorld();
+      const openings: ClipRect[] = [{ x0: -0.8, y0: -0.3, x1: -0.5, y1: 0.3 }, { x0: 0.4, y0: -0.2, x1: 0.8, y1: 0.4 }];
+      const union: ClipRect = { x0: -0.8, y0: -0.3, x1: 0.8, y1: 0.4 };
+      const scene = new THREE.Scene();
+      const meshes: THREE.Mesh[] = [];
+      for (let k = 0; k < 60; k++) {
+        const m = new THREE.Mesh(new THREE.SphereGeometry(0.3 + rnd() * 1.5, 6, 4), new THREE.MeshBasicMaterial());
+        m.position.set((rnd() - 0.5) * 80, (rnd() - 0.5) * 30, (rnd() - 0.5) * 80);
+        scene.add(m); meshes.push(m);
+      }
+      scene.updateMatrixWorld();
+      const kids = scene.children;
+      const base = { scene, camera, kids, shown: kids.map(() => true), pass: kids.map(() => PASS_OUTSIDE), openings, union };
+      const live = new BackdropClip(); const runL = live.begin({ ...base, mode: { clip: 1, scissor: 0 } });
+      const hidden = meshes.filter((m) => !m.visible).map((m) => m.id); runL.end();
+      const dry = new BackdropClip(); dry.begin({ ...base, mode: { clip: 2, scissor: 0 } });
+      const tagClip = meshes.filter((m) => m.userData[WOULD_CULL_KEY] === true).map((m) => m.id); dry.expire();
+      expect(hidden.sort()).toEqual(tagClip.sort());
+      tagged += tagClip.length; kept += meshes.length - tagClip.length;
+    }
+    expect(tagged).toBeGreaterThan(300);
+    expect(kept).toBeGreaterThan(30);
+  });
+});
