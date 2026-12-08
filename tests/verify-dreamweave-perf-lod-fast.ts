@@ -223,6 +223,8 @@ describe.skipIf(!existsSync(DAT_PATHS.portal))('lod fast on the real dat', () =>
     expect([...maxReach].some(([i, r]) => r > (idleReach.get(i) ?? 0) * 1.15)).toBe(true);
     expect(changes).toBeGreaterThan(0);
     expect(skipped).toBeGreaterThan(0);
+    // The reach resample fired: some group was re-evaluated because a motion took its parts past the reach its range was built with.
+    expect(B.lod.groupCensus().reachResamples, 'groups re-evaluated by the reach resample').toBeGreaterThan(0);
   });
 });
 
@@ -439,6 +441,89 @@ describe('lod fast (plain graphs)', () => {
     }
     expect(caughtAt).toBeGreaterThanOrEqual(20);
     expect(caughtAt).toBeLessThan(20 + LOD_FAST_REACH_RESAMPLE + 1);
+  });
+
+  /** A part (one small box) under `parent`, registered with the band chain; `object` defaults to `parent`. */
+  const addPart = (w: ReturnType<typeof mkBands>, parent: THREE.Object3D, at: THREE.Vector3, object: THREE.Object3D | null = parent): THREE.Group => {
+    const part = new THREE.Group(); part.position.copy(at);
+    part.add(new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.2, 0.2), new THREE.MeshBasicMaterial()));
+    parent.add(part);
+    w.lod.attachPart(part, 0x01000011, () => { const g = new THREE.Group(); g.add(new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.2, 0.2), new THREE.MeshBasicMaterial())); return g; }, object ?? part);
+    return part;
+  };
+  /** One frame of both worlds: matrices, A on the per-part path, B grouped; returns whether every node agrees. */
+  const step2 = (A: ReturnType<typeof mkBands>, B: ReturnType<typeof mkBands>, viewer: THREE.Vector3): boolean => {
+    for (const w of [A, B]) w.scene.updateMatrixWorld();
+    setLodFastOverride(false); A.lod.updateParts(viewer, A.scene);
+    setLodFastOverride(true); B.lod.updateParts(viewer, B.scene);
+    return JSON.stringify(snapshot([A.scene])) === JSON.stringify(snapshot([B.scene]));
+  };
+
+  it('the reach resample reaches a group within LOD_FAST_REACH_RESAMPLE frames while earlier groups are removed one per frame (the stagger key is fixed per group, review 4 F2)', () => {
+    const mk = (): { w: ReturnType<typeof mkBands>; roots: THREE.Group[]; limb: THREE.Group } => {
+      const w = mkBands([]);
+      const roots: THREE.Group[] = [];
+      let limb: THREE.Group | null = null;
+      for (let i = 0; i < 40; i++) {
+        const r = new THREE.Group(); w.scene.add(r); roots.push(r);
+        limb = addPart(w, r, new THREE.Vector3(0.3, 0, 0));
+      }
+      return { w, roots, limb: limb! };
+    };
+    const A = mk(), B = mk();
+    // Viewer 1 m from every origin: level 0 with the slack. From frame 10 one EARLIER group leaves per frame, so the target's
+    // array index falls by one while the frame rises by one: keyed on the index, its resample turn would never come
+    // ((frame + index) % 15 stays 5). The target's limb jumps to 11 m (level 2) at frame 20.
+    const viewer = new THREE.Vector3(0, 0, 1);
+    let caughtAt = -1;
+    for (let f = 0; f < 60; f++) {
+      if (f >= 10 && f < 45) for (const x of [A, B]) x.w.scene.remove(x.roots[f - 10]);
+      if (f === 20) for (const x of [A, B]) x.limb.position.set(0, 0, -10);
+      const same = step2(A.w, B.w, viewer);
+      if (f < 20) expect(same, `frame ${f}`).toBe(true);
+      if (f >= 20 && same && caughtAt < 0) caughtAt = f;
+      if (caughtAt >= 0) expect(same, `frame ${f} (after the catch at ${caughtAt})`).toBe(true);
+    }
+    expect(caughtAt).toBeGreaterThanOrEqual(20);
+    expect(caughtAt, 'caught within one resample period, during the removals').toBeLessThan(20 + LOD_FAST_REACH_RESAMPLE);
+  });
+
+  it('a rebuild keeps no removed entry (the scratch list is emptied), the last part\'s removal deletes its group, and dispose drops every group (review 4 F3, F4)', () => {
+    const w = mkBands([new THREE.Vector3(0.3, 0, 0), new THREE.Vector3(-0.3, 0, 0), new THREE.Vector3(0, 0.3, 0)]);
+    const other = new THREE.Group(); w.scene.add(other);
+    const lone = addPart(w, other, new THREE.Vector3(0.2, 0, 0));
+    const viewer = new THREE.Vector3(0, 0, 1);
+    setLodFastOverride(true);
+    const run = (n: number): void => { for (let f = 0; f < n; f++) { w.scene.updateMatrixWorld(); w.lod.updateParts(viewer, w.scene); } };
+    run(3);
+    expect(w.lod.groupCensus()).toMatchObject({ groups: 2, keyed: 2, entries: 4, scratch: 0 });
+    w.root.remove(w.root.children[1]); // one part of the first object leaves: pruned, then the group's list shrinks at the rebuild
+    run(3);
+    expect(w.lod.groupCensus(), 'no group holds the removed entry, in its list or its scratch').toMatchObject({ groups: 2, keyed: 2, entries: 3, scratch: 0 });
+    other.remove(lone); // the second object's only part: its group goes
+    run(3);
+    expect(w.lod.groupCensus(), 'the emptied group is deleted').toMatchObject({ groups: 1, keyed: 1, entries: 2, scratch: 0 });
+    w.lod.dispose();
+    expect(w.lod.groupCensus()).toMatchObject({ groups: 0, keyed: 0, entries: 0, scratch: 0 });
+  });
+
+  it('a group built solo that gains another object\'s part mid-run takes the per-part path, and goes back when the part leaves (review 4 F4)', () => {
+    const A = mkBands([new THREE.Vector3(0.3, 0, 0), new THREE.Vector3(-0.3, 0, 0)]), B = mkBands([new THREE.Vector3(0.3, 0, 0), new THREE.Vector3(-0.3, 0, 0)]);
+    const viewer = new THREE.Vector3(0, 0, 0.5);
+    const extra: THREE.Group[] = [];
+    let skippedLate = 0, sawLevel2 = false;
+    for (let f = 0; f < 60; f++) {
+      // Frame 10: a part that is its OWN object, under the same parent. Frame 20: it moves to 10 m (level 2 on the per-part path
+      // that frame): a group still marked solo would hold it at level 0 on the first object's range. Frame 30: it leaves.
+      if (f === 10) for (const w of [A, B]) extra.push(addPart(w, w.root, new THREE.Vector3(0.2, 0, 0), null));
+      if (f === 20) for (const p of extra) p.position.set(10, 0, 0);
+      if (f === 30) for (const p of extra) p.parent!.remove(p);
+      expect(step2(A, B, viewer), `frame ${f}`).toBe(true);
+      if (f >= 40) skippedLate += B.lod.lastUpdate.fastSkipped;
+      if (f >= 20 && f < 30 && (levels([A.scene]).get(2) ?? 0) > 0) sawLevel2 = true;
+    }
+    expect(sawLevel2, 'the moved part reached level 2 on the per-part path (non-vacuous)').toBe(true);
+    expect(skippedLate, 'solo again once the part left: the group skips').toBeGreaterThan(0);
   });
 
   it('a limb that swings out by less than the slack between two resamples keeps the per-part level every frame (the slack covers the frames in between)', () => {

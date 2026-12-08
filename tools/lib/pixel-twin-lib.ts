@@ -153,6 +153,9 @@ export function sampleTwinTask(o: SampleOptions): string {
   let renders = 0, grab = null;
   const out = { ok: true, w, h, arms: {}, cmp: {}, injected: null, camPinDelta: 0 };
   let hidden = [];
+  // The overrides the page had (null: none): put back as they were, not cleared. (Reading them restarts the walk and lodfast counters,
+  // as every arm's reading does.)
+  const prevOv = [dbg.setCreatureWalk().override, dbg.setOffscreenObjects().override, dbg.setLodFast().override];
   Object.defineProperty(perf, 'now', { value: () => t0, configurable: true, writable: true });
   Date.now = () => d0; Math.random = seeded;
   try {
@@ -283,7 +286,10 @@ export function sampleTwinTask(o: SampleOptions): string {
     out.ok = false; out.why = String(e && e.stack || e); return out;
   } finally {
     hidden = [];
-    try { dbg.setCreatureWalk(null); dbg.setOffscreenObjects(null); dbg.setLodFast(null); } catch (e) { /* reported by the next sample's install check */ }
+    // Each setter on its own: one that throws leaves the others restored.
+    try { dbg.setCreatureWalk(prevOv[0] ?? null); } catch (e) { /* reported by the next sample's install check */ }
+    try { dbg.setOffscreenObjects(prevOv[1] ?? null); } catch (e) { /* as above */ }
+    try { dbg.setLodFast(prevOv[2] ?? null); } catch (e) { /* as above */ }
     if (hadOwnRender) sm.render = prevRender; else delete sm.render;
     window.requestAnimationFrame = realRaf;
     if (ownNow) Object.defineProperty(perf, 'now', { value: ownNow, configurable: true, writable: true }); else delete perf.now;

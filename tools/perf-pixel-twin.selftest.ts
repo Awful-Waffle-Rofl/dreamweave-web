@@ -64,6 +64,7 @@ function fakePage(bug: Bug, opts: { behind?: boolean } = {}) {
     camera: { position: vec(3, 0, 0), quaternion: vec(0, 0, 0, 1), scale: vec(1, 1, 1), updateMatrixWorld: () => undefined, matrixWorldInverse: { elements: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1] }, projectionMatrix: { elements: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, -1, -1, 0, 0, -0.1, 0] } },
     hideForDraw: null as Creature | null,
     render(): void {
+      if (g.__throwInRender) throw new Error('the draw threw');
       drawn++;
       const R = M.random();
       const t = (g.performance as { now(): number }).now();
@@ -97,7 +98,7 @@ function fakePage(bug: Bug, opts: { behind?: boolean } = {}) {
   }
   const acDebug = {
     setCreatureWalk: (v?: boolean | null) => { if (v !== undefined) sw.walk = v; const walks = counters.walks; counters.walks = 0; return { on: on('walk'), override: sw.walk, walks }; },
-    setOffscreenObjects: (v?: boolean | null) => { if (v !== undefined) sw.off = v; return { on: on('off'), failed: false, override: sw.off, suppressedNow: on('off') ? 1 : 0 }; },
+    setOffscreenObjects: (v?: boolean | null) => { if (v !== undefined && g.__throwSetOff) throw new Error('setOffscreenObjects threw'); if (v !== undefined) sw.off = v; return { on: on('off'), failed: false, override: sw.off, suppressedNow: on('off') ? 1 : 0 }; },
     setLodFast: (v?: boolean | null) => { if (v !== undefined) sw.lod = v; const r = { on: on('lod'), override: sw.lod, skipped: counters.skipped, evaluated: counters.evaluated }; counters.skipped = 0; counters.evaluated = 0; return r; },
     setPlayerYaw: () => 0,
   };
@@ -191,6 +192,30 @@ const rect = (c: Creature): [number, number, number, number] => [c.rect[0], H - 
   const j = judgeSample(s);
   check('a frame step that re-derives every root\'s visible each frame still lets the positive control hide its creatures (for the draw)',
     j.verdict === 'identical' && (s.cmp.injVsOff?.n ?? 0) >= INJ_MIN_PIXELS && p.creatures.every((c) => c.mesh.visible), JSON.stringify({ j, inj: s.cmp.injVsOff }));
+}
+
+{
+  // A sample that throws mid-arm (inside the INJ arm's draw, its creatures hidden) with overrides the page already had: everything the
+  // task installed is put back, and the switches return to the page's own overrides, not to "none".
+  const p = installed('none');
+  p.sw.walk = false; p.sw.off = true; p.sw.lod = null;
+  const realNow = p.perf.now, realRandom = p.M().random;
+  const s = p.run<SampleResult>(sampleTwinTask({ warm: DEFAULT_WARM, armHook: "(name) => { if (name === 'INJ') window.__throwInRender = true; }" }));
+  p.g.__throwInRender = false;
+  check('a sample that throws mid-arm reports failure and puts back the clock, the random stream, render, rAF, the hidden creatures and the page\'s own overrides',
+    !s.ok && /the draw threw/.test(s.why ?? '') && p.perf.now === realNow && p.M().random === realRandom && p.sm.render === p.renderBefore
+      && p.g.requestAnimationFrame === p.realRaf && p.creatures.every((c) => c.mesh.visible) && p.sw.walk === false && p.sw.off === true && p.sw.lod === null,
+    JSON.stringify({ ok: s.ok, why: (s.why ?? '').slice(0, 80), sw: p.sw, vis: p.creatures.map((c) => c.mesh.visible) }));
+}
+
+{
+  // One restoring setter throws: the others are still put back (each setter has its own try).
+  const p = installed('none');
+  p.sw.walk = false; p.sw.off = null; p.sw.lod = false;
+  const s = p.run<SampleResult>(sampleTwinTask({ warm: DEFAULT_WARM, armHook: "(name) => { if (name === 'ALL2') window.__throwSetOff = true; }" }));
+  p.g.__throwSetOff = false;
+  check('a restoring setter that throws leaves the other switches restored to the page\'s overrides',
+    s.ok && p.sw.walk === false && p.sw.lod === false, JSON.stringify({ ok: s.ok, why: (s.why ?? '').slice(0, 80), sw: p.sw }));
 }
 
 {

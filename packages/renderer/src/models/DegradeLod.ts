@@ -507,9 +507,13 @@ export const LOD_FAST_REACH_M = 2.0;
 /**
  * The sampled reach is not a bound: a pose the group was never evaluated in (an attack lunge, a death fall, a run) can reach
  * further while the viewer and the object stand still, so the range is never re-tested. Every LOD_FAST_REACH_RESAMPLE frames
- * (staggered across groups) a skipped per-part group measures its parts' reach again, and is evaluated (its slack rebuilt) the
- * frame the reach has grown past the one its range was built with: the slack's margin (the fraction and the metres) is what
- * covers the frames in between, so the resample fires while the pose is still inside it.
+ * (staggered across groups by a per-group id fixed at creation, so a rebuild never moves a group's turn) a skipped per-part
+ * group measures its parts' reach again, and is evaluated (its slack rebuilt) the frame the reach has grown past the one its
+ * range was built with. The slack's margin (the fraction and the metres) covers the frames in between.
+ *
+ * The bound, exactly: the grouped path gives the per-part path's levels on every frame, except that a pose excursion beyond the
+ * slack, with a stationary viewer, can leave one part on its previous detail level for at most LOD_FAST_REACH_RESAMPLE - 1
+ * frames, and an excursion shorter than that may never be sampled (it begins and ends between two of the group's resamples).
  */
 export const LOD_FAST_REACH_RESAMPLE = 15;
 
@@ -532,8 +536,10 @@ interface LodGroup {
   reach: number;
   /** Every entry draws from the same object (`object ?? key`): only such a group can ever be skipped (decided at rebuild). */
   solo: boolean;
-  /** rebuildGroups' scratch: this rebuild's entries, swapped with `entries` (no allocation per rebuild). */
+  /** rebuildGroups' scratch: this rebuild's entries, swapped with `entries` (no allocation per rebuild); empty between rebuilds. */
   next: PartEntry[];
+  /** Fixed at creation, from a counter that only rises: the reach resample's stagger (never the group's array index, which a rebuild moves). */
+  id: number;
 }
 
 /** selectDegradeLevel's threshold for one level at `bias` (levelRange's, hoisted: no closure per call). */
@@ -1069,8 +1075,10 @@ export class DegradeLod {
       // Parts of different objects under one parent (fallback statics and buildings under a landblock group) can never share
       // a range: they take the per-part path with no range bookkeeping.
       if (!g.solo) { for (let i = 0; i < entries.length; i++) this.evaluateEntry(entries[i], bits, viewerPos, null); continue; }
-      if (g.valid && g.bits === bits && g.epoch === epoch && this.stillInRange(g, viewerPos)
-        && (g.from !== 'part' || (frame + gi) % LOD_FAST_REACH_RESAMPLE !== 0 || this.groupReach(g) <= g.reach)) { stats.fastSkipped += entries.length; continue; }
+      if (g.valid && g.bits === bits && g.epoch === epoch && this.stillInRange(g, viewerPos)) {
+        if (g.from !== 'part' || (frame + g.id) % LOD_FAST_REACH_RESAMPLE !== 0 || this.groupReach(g) <= g.reach) { stats.fastSkipped += entries.length; continue; }
+        this.reachResamples++;
+      }
       stats.groupsEvaluated++;
       const acc = _acc;
       acc.eligible = true; acc.from = null; acc.landCell = null; acc.lo = -Infinity; acc.hi = Infinity; acc.reach = 0;
@@ -1147,31 +1155,56 @@ export class DegradeLod {
    */
   private rebuildGroups(): void {
     const byKey = this.groupByKey;
-    for (let i = 0; i < this.groups.length; i++) this.groups[i].next.length = 0;
+    // Two group lists swapped per rebuild: `old` is the last rebuild's (every group in byKey), `this.groups` fills afresh. No Map
+    // or Set iterator (the registered set is walked with one bound callback).
+    const old = this.groups;
+    this.groups = this.groupsSpare;
+    this.groupsSpare = old;
     this.groups.length = 0;
-    for (const entry of this.parts) {
-      const key = entry.part.parent;
-      let g = byKey.get(key);
-      if (!g) {
-        g = { key, entries: [], next: [], valid: false, epoch: -1, bits: -1, from: null, landCell: false, lo: 0, hi: 0, scale: 0, object: null, reach: 0, solo: true };
-        byKey.set(key, g);
-      }
-      if (g.next.length === 0) this.groups.push(g);
-      g.next.push(entry);
+    this.parts.forEach(this.addToGroup);
+    for (let i = 0; i < old.length; i++) {
+      const g = old[i];
+      if (g.next.length === 0) { g.entries.length = 0; byKey.delete(g.key); }
     }
-    for (const [key, g] of byKey) {
+    old.length = 0;
+    for (let gi = 0; gi < this.groups.length; gi++) {
+      const g = this.groups[gi];
       const next = g.next;
-      if (next.length === 0) { g.entries.length = 0; byKey.delete(key); continue; }
       let same = next.length === g.entries.length;
       for (let i = 0; same && i < next.length; i++) if (next[i] !== g.entries[i]) same = false;
       if (!same) g.valid = false;
       g.next = g.entries; g.entries = next;
+      // The previous generation (removed parts among them) is not kept past the rebuild.
+      g.next.length = 0;
+      const key = g.key;
       const obj = next[0].object ?? key;
       let solo = true;
       for (let i = 1; i < next.length; i++) if ((next[i].object ?? key) !== obj) { solo = false; break; }
       g.solo = solo;
     }
     this.groupsVersion = this.partsVersion;
+  }
+
+  /** rebuildGroups' per-entry step (bound once: Set.forEach with no closure per rebuild). */
+  private readonly addToGroup = (entry: PartEntry): void => {
+    const key = entry.part.parent;
+    let g = this.groupByKey.get(key);
+    if (!g) {
+      g = { key, entries: [], next: [], valid: false, epoch: -1, bits: -1, from: null, landCell: false, lo: 0, hi: 0, scale: 0, object: null, reach: 0, solo: true, id: this.groupSeq++ };
+      this.groupByKey.set(key, g);
+    }
+    if (g.next.length === 0) this.groups.push(g);
+    g.next.push(entry);
+  };
+
+  /**
+   * The grouped path's bookkeeping now, for tests and probes: groups, the entries they hold, the entries still held in the
+   * rebuild scratch (0 between rebuilds), and the groups the reach resample has re-evaluated since construction.
+   */
+  groupCensus(): { groups: number; keyed: number; entries: number; scratch: number; reachResamples: number } {
+    let entries = 0, scratch = 0;
+    for (let i = 0; i < this.groups.length; i++) { entries += this.groups[i].entries.length; scratch += this.groups[i].next.length; }
+    return { groups: this.groups.length, keyed: this.groupByKey.size, entries, scratch, reachResamples: this.reachResamples };
   }
 
   /** Every group's range dropped (levels were set outside updateParts). */
@@ -1181,8 +1214,12 @@ export class DegradeLod {
 
   private readonly groupByKey = new Map<THREE.Object3D | null, LodGroup>();
   private groupFrame = 0;
+  private groupSeq = 0;
+  /** Groups the reach resample re-evaluated (their reach had grown), since construction. */
+  private reachResamples = 0;
 
   private groups: LodGroup[] = [];
+  private groupsSpare: LodGroup[] = [];
   private groupsVersion = -1;
   /** Bumped by every change to the registered set or to levels made outside updateParts. */
   private partsVersion = 0;
@@ -1323,6 +1360,10 @@ export class DegradeLod {
     this.partsVersion++;
     this.unresolved.clear();
     this.chains.clear();
+    this.groups.length = 0;
+    this.groupsSpare.length = 0;
+    this.groupByKey.clear();
+    this.groupsVersion = -1;
     this.neverDrawnMemo.clear();
     this.retryUnresolved = false;
   }

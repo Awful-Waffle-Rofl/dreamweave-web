@@ -309,7 +309,7 @@ function meshGroup(): THREE.Object3D {
 }
 
 // Both paths: the per-part loop and the lod fast grouped path (dreamweave/perf/lodFast.ts), whose groups key on the same parent.
-for (const lodFast of [false, true]) describe(`DegradeLod.updateParts — per-call ancestor memo${lodFast ? ' (lod fast on)' : ''}`, () => {
+for (const lodFast of [false, true]) describe(`DegradeLod.updateParts - per-call ancestor memo${lodFast ? ' (lod fast on)' : ''}`, () => {
   beforeEach(() => { setLodFastOverride(lodFast); });
   afterEach(() => { setLodFastOverride(null); });
   function setup() {
@@ -365,6 +365,58 @@ for (const lodFast of [false, true]) describe(`DegradeLod.updateParts — per-ca
 });
 
 /* ─────────────── DungeonCollision floor queries ─────────────── */
+
+describe('DegradeLod grouped path (lod fast on) - the reach resample and the group rebuild call no iterator and no clone', () => {
+  afterEach(() => { setLodFastOverride(null); });
+  it('400 frames with a part attached or removed every 10 frames and limbs growing (resamples firing): no Map / Set iterator, no Vector3 clone inside updateParts', () => {
+    setLodFastOverride(true);
+    const lodSys = new DegradeLod(null);
+    lodSys.setChain(GFX, CHAIN);
+    const scene = new THREE.Scene();
+    const roots: THREE.Group[] = [], limbs: THREE.Group[] = [], spare: THREE.Group[] = [];
+    for (let i = 0; i < 20; i++) {
+      // A ring 3 m around the viewer: inside the startup object-sort distance (5 m), so the per-part branch (the one the resample serves).
+      const obj = new THREE.Group(); obj.position.set(Math.sin(i * 0.314) * 3, 0, Math.cos(i * 0.314) * 3); scene.add(obj); roots.push(obj);
+      for (let k = 0; k < 3; k++) {
+        const p = new THREE.Group(); p.position.set(0, k * 0.5, 0); p.add(new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshBasicMaterial())); obj.add(p);
+        lodSys.attachPart(p, GFX, () => meshGroup(), obj);
+        if (k === 2) limbs.push(p);
+      }
+    }
+    // Armed only inside updateParts: the registry edits between frames may iterate as they like.
+    const armed = { on: false };
+    const restores: Array<() => void> = [];
+    const trap = (proto: object, key: PropertyKey, name: string): void => {
+      const o = proto as Record<PropertyKey, (...a: unknown[]) => unknown>;
+      const orig = o[key];
+      o[key] = function (this: unknown, ...a: unknown[]) { if (armed.on) throw new Error(`${name} inside updateParts`); return orig.apply(this, a); };
+      restores.push(() => { o[key] = orig; });
+    };
+    trap(Map.prototype, Symbol.iterator, 'Map iterator'); trap(Map.prototype, 'entries', 'Map.entries'); trap(Map.prototype, 'keys', 'Map.keys'); trap(Map.prototype, 'values', 'Map.values');
+    trap(Set.prototype, Symbol.iterator, 'Set iterator'); trap(Set.prototype, 'values', 'Set.values'); trap(Set.prototype, 'entries', 'Set.entries');
+    trap(THREE.Vector3.prototype, 'clone', 'Vector3.clone');
+    const viewer = new THREE.Vector3(0, 1.6, 0);
+    let rebuilds = 0;
+    try {
+      for (let f = 0; f < 400; f++) {
+        if (f > 0 && f % 10 === 0) {
+          const r = roots[(f / 10) % roots.length];
+          if (f % 20 === 0) { const p = new THREE.Group(); p.add(new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshBasicMaterial())); r.add(p); lodSys.attachPart(p, GFX, () => meshGroup(), r); spare.push(p); }
+          else { const p = spare.shift(); if (p) p.parent?.remove(p); }
+          rebuilds++;
+        }
+        for (const l of limbs) l.position.x += 0.002; // the reach grows: the resample re-evaluates
+        scene.updateMatrixWorld();
+        armed.on = true;
+        try { lodSys.updateParts(viewer, scene); } finally { armed.on = false; }
+      }
+    } finally { for (const r of restores) r(); }
+    const census = lodSys.groupCensus();
+    expect(rebuilds).toBeGreaterThanOrEqual(39);
+    expect(census.reachResamples, 'the resample re-evaluated groups during the run (non-vacuous)').toBeGreaterThan(0);
+    expect(census.scratch).toBe(0);
+  });
+});
 
 describe('DungeonCollision floor queries — per-cell XY bounds reject', () => {
   const T = Math.tan(15 * Math.PI / 180);
