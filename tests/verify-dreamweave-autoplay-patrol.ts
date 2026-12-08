@@ -246,14 +246,15 @@ describe('Patrol on the real engine', () => {
     expect(c.state).toEqual({ fight: true, patrol: true });
   });
 
-  it('after a fight the route walks on from the point nearest the character', async () => {
+  it('after a fight the route goes on to the point it was heading for, even from the far side of the ring', async () => {
     const ring = patrolRing(anchor);
     const c = controller();
     // Started at the anchor: the run's first point is the one nearest it.
     await c.setPatrol(true);
     const first = navPoint()!;
     expect(first).toBeGreaterThanOrEqual(0);
-    // The fight carries the character to the far side of the ring from that point.
+    // The fight carries the character to the far side of the ring from that point, nearer another point: the nearest-point
+    // resume of the first version went there; the route now goes on to the point the run was heading for.
     const far = (first + 4) % RING_POINTS;
     const g = 0x80002004;
     const at = { x: anchor.x + (ring[far].x - anchor.x) * 0.7, y: anchor.y + (ring[far].y - anchor.y) * 0.7 };
@@ -273,11 +274,11 @@ describe('Patrol on the real engine', () => {
       await step(100);
       if (/^route /.test(api.routine.status().acting ?? '')) next = navPoint();
     }
-    expect(next, api.routine.history().join('\n')).toBe(far);
-    // And it walks there (reached within NavCloseStopRange, then on round the ring).
-    let closest = Infinity;
-    for (let t = 0; t < 6000; t += 100) { await step(100); closest = Math.min(closest, dist(me(), ring[far])); }
-    expect(closest, api.routine.history().join('\n')).toBeLessThan(2.5);
+    expect(next, api.routine.history().join('\n')).toBe(first);
+    // And it walks there and reaches it (the route moves on to the point after it).
+    let reached = false;
+    for (let t = 0; t < 20_000 && !reached; t += 100) { await step(100); reached = navPoint() === (first + 1) % RING_POINTS; }
+    expect(reached, api.routine.history().join('\n')).toBe(true);
   });
 
   // Final review Important 1: a restart mid-fight (stop + start) must order a new attack; the old order was cancelled by
@@ -285,6 +286,91 @@ describe('Patrol on the real engine', () => {
   const attacks = (g: number) => host.sent.filter((x) => x.startsWith(`attack ${g.toString(16)} `)).length;
   // Each swing ends as the server's AttackDone would end it, so a new order is never held behind a pending one.
   const fight = async (ms: number) => { for (let t = 0; t < ms; t += 100) { if (host.pending) { host.pending = false; api.pushAttackDone(); } await step(100); } };
+
+  it('after a fight just past a point, the route goes on to the next point, not back to the one it ran by (no reversal)', async () => {
+    const ring = patrolRing(anchor);
+    const c = controller();
+    await c.setPatrol(true);
+    const first = navPoint()!;
+    // The character is a quarter of the way along the leg from the point before `first` to `first`, 4 m inside the ring: the
+    // nearest ring point is the one it has just run by (about 10 m), `first` is about 19 m on.
+    const prev = (first + RING_POINTS - 1) % RING_POINTS;
+    const along = { x: ring[prev].x + (ring[first].x - ring[prev].x) * 0.25, y: ring[prev].y + (ring[first].y - ring[prev].y) * 0.25 };
+    const len = Math.hypot(anchor.x - along.x, anchor.y - along.y);
+    const at = { x: along.x + ((anchor.x - along.x) / len) * 4, y: along.y + ((anchor.y - along.y) / len) * 4 };
+    expect(dist(at, ring[prev])).toBeLessThan(dist(at, ring[first]));
+    host.me.x = at.x - OX; host.me.y = at.y - OY;
+    host.keys.clear();
+    const g = 0x80002006;
+    monster(g, at.x - OX - 96 + 3, at.y - OY - 96);
+    await fight(2000);
+    expect(attacked(g), api.routine.history().join('\n')).toBe(true);
+    host.dying.add(g);
+    host.objs.delete(g);
+    host.pending = false;
+    let next: number | undefined;
+    for (let t = 0; t < 15_000 && next === undefined; t += 100) {
+      await step(100);
+      if (/^route /.test(api.routine.status().acting ?? '')) next = navPoint();
+    }
+    expect(next, api.routine.history().join('\n')).toBe(first);
+  });
+
+  it('a walk stopped by a hit mid-leg does not advance the route: the point is walked again (not skipped, not turned back from)', async () => {
+    const ring = patrolRing(anchor);
+    const c = controller();
+    await c.setPatrol(true);
+    const first = navPoint()!;
+    // On its way to `first`; a hit that is no monster the macro fights (none in sight) stops the walk.
+    await step(1500);
+    expect(navPoint()).toBe(first);
+    api.pushChat('The Drudge Servant slashes your lower leg for 30 points of slashing damage!', 0x15);
+    let stopped = false;
+    for (let t = 0; t < 3000 && !stopped; t += 100) { await step(100); stopped = api.routine.history().some((h) => /under attack/.test(h)); }
+    expect(stopped, api.routine.history().join('\n')).toBe(true);
+    expect(navPoint(), api.routine.history().join('\n')).toBe(first);
+    // And it goes on to reach that point, then the next one.
+    let reached = false;
+    for (let t = 0; t < 30_000 && !reached; t += 500) { await step(500); reached = dist(me(), ring[first]) < 4 || navPoint() === (first + 1) % RING_POINTS; }
+    expect(reached, api.routine.history().join('\n')).toBe(true);
+  });
+
+  it('a point hit on every walk is given up on after CUT_SHORT_MAX tries: the route moves on rather than standing at it', async () => {
+    const c = controller();
+    await c.setPatrol(true);
+    const first = navPoint()!;
+    // A hit every tick for 3 s: the character cannot have run the 28 m to the point (a run is 4 m/s on the fake), so a route that has
+    // moved off it did so by giving up on it.
+    for (let t = 0; t < 3000 && navPoint() === first; t += 100) {
+      api.pushChat('The Drudge Servant slashes your lower leg for 30 points of slashing damage!', 0x15);
+      await step(100);
+    }
+    expect(navPoint(), api.routine.history().join('\n')).not.toBe(first);
+    expect(dist(me(), patrolRing(anchor)[first])).toBeGreaterThan(8);
+  });
+
+  it('a leg with four separate fought engagements does not give its point up (only unfought cut-shorts count)', async () => {
+    const c = controller();
+    await c.setPatrol(true);
+    const first = navPoint()!;
+    for (let k = 0; k < 4; k++) {
+      await step(600);
+      const before = api.routine.history().filter((h) => /under attack/.test(h)).length;
+      api.pushChat('The Drudge Servant slashes your lower leg for 30 points of slashing damage!', 0x15);
+      for (let t = 0; t < 3000 && api.routine.history().filter((h) => /under attack/.test(h)).length === before; t += 100) await step(100);
+      expect(api.routine.history().filter((h) => /under attack/.test(h)).length, api.routine.history().join('\n')).toBe(before + 1);
+      // The attacker is there: fought and killed.
+      const g = 0x80002100 + k;
+      host.add({ guid: g, name: 'Drudge Skulker', itemType: 0x10, objectDescFlags: 0x10, x: host.me.x + 3, y: host.me.y });
+      await fight(2000);
+      expect(attacked(g), api.routine.history().join('\n')).toBe(true);
+      host.dying.add(g); host.objs.delete(g); host.pending = false;
+      // Back to the middle of the ring (every leg about equally near), so the forward resume's geometry is the same each round.
+      host.me.x = 96; host.me.y = 96; host.keys.clear();
+      for (let t = 0; t < 8000 && !/^route /.test(api.routine.status().acting ?? ''); t += 100) await step(100);
+      expect(navPoint(), `after engagement ${k + 1}\n${api.routine.history().join('\n')}`).toBe(first);
+    }
+  });
 
   it('Patrol turned on mid-fight: a new attack order on the same monster within 2 s', async () => {
     const g = 0x80002005;

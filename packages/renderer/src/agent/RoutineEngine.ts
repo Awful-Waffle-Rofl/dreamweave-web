@@ -16,6 +16,7 @@ import {
   type LootRule, type PropTest, type Route, type RoutineAction, type RoutineCondition, type RoutineProfile, type RoutineRule, type VtVcsCategory,
 } from '@ac/shared';
 import { AgentApi, MAP_COORD_ORIGIN, parseMapCoords, type LootDecision } from './AgentApi.ts';
+import { forwardResumeIndex } from '../dreamweave/autoplay/routeResume.ts';
 import { legRolls, routeTurnDeg } from '../dreamweave/autoplay/steer.ts';
 import { MONSTER_LOOK_MAX, VtMacro, vtAttackHeight } from './macro/vtMacro.ts';
 import { matchMonsterRow, type CombatMonster } from './macro/combatPlan.ts';
@@ -466,8 +467,9 @@ export class RoutineEngine {
   /** DreamWeave fork (auto-play Patrol): set or release hold-position's anchor from outside a rule. */
   setHold(hold: { x: number; y: number; meters: number } | null): void { this.hold = hold ? { ...hold } : null; }
   /**
-   * DreamWeave fork (auto-play Patrol): after the macro has fought, a circular route's next leg starts from its point
-   * nearest the character (setNearestWaypoint), not the point it was heading for before the fight. Not reset by start().
+   * DreamWeave fork (auto-play Patrol): after the macro has fought, a circular route goes on from the leg nearest the character,
+   * to that leg's far end (setForwardWaypoint: never back to a point it has run by), not the point it was heading for before the
+   * fight. (The name is from when it picked the nearest point.) Not reset by start().
    */
   resumeNearestAfterFight = false;
   /**
@@ -586,6 +588,7 @@ export class RoutineEngine {
     this.navFails = 0;
     this.navFailSaid = false;
     this.foughtSinceLeg = false;
+    this.cutShort = null;
     this.navWhy = null;
     this.navStill = null;
     this.navIdleSaid.clear();
@@ -942,6 +945,32 @@ export class RoutineEngine {
     this.nav.i = best;
     this.nav.done = false;
     this.note(`route "${this.nav.route.name}": next point ${best + 1}, the nearest (${Math.round(bestD)} m)`);
+    return { ok: true, message: `next point ${best + 1}` };
+  }
+
+  /**
+   * DreamWeave fork (auto-play Patrol, after a fight): the loaded circular route goes on at `nav.i`, the point the run was heading
+   * for (a walk stopped by a hit or a monster does not advance it, visitPoint), so it can neither skip a point nor turn back. Only a
+   * character carried far off the route is placed by geometry (routeResume.ts: the nearer of the two legs next to `nav.i`).
+   * setNearestWaypoint, VTank's arrow, picks the point nearest and turned the patrol round for one it had run by; it is the
+   * fallback when `nav.i` has no coordinates.
+   */
+  setForwardWaypoint(): AgentResult {
+    if (!this.nav) return { ok: false, message: 'no route loaded' };
+    if (this.nav.route.mode !== 'circular') return { ok: false, message: 'the current waypoint is set on circular routes only' };
+    // The live body (the walk's own reading), not the last position sent, which is up to a second old.
+    const me = this.api.bodyPos();
+    if (!me) return { ok: false, message: 'your position is not known yet' };
+    const route = this.nav.route;
+    const pts = route.points.map((pt) => parseMapCoords(pt));
+    const was = this.nav.i;
+    if (pts.length < 2 || !pts[was]) return this.setNearestWaypoint();
+    // A dungeon tour's points carry heights (map units, metres / 240): the forward leg is not the one when it is another floor.
+    const zs = route.z?.length === route.points.length ? route.z.map((h) => (typeof h === 'number' ? h * 240 : null)) : undefined;
+    const best = forwardResumeIndex(pts, was, me, zs);
+    this.nav.i = best;
+    this.nav.done = false;
+    this.note(best === was ? `route "${route.name}": on to point ${best + 1}, where the walk was heading` : `route "${route.name}": next point ${best + 1} (off the route, past point ${was + 1})`);
     return { ok: true, message: `next point ${best + 1}` };
   }
 
@@ -2146,10 +2175,26 @@ export class RoutineEngine {
       this.note(`route "${route.name}" point ${i + 1}: ${said}`);
       const to = this.api.self()?.pos ?? null;
       this.noteNavWalk(route, i, r.ok || !from || !to || Math.hypot(to.x - from.x, to.y - from.y) > NAV_IDLE_M, said);
+      // DreamWeave fork: a walk stopped by a hit or a monster (attacked / aggro) did not get there for a reason that is no fault of the
+      // point: it is walked again after the fight, so the route does not skip it (setForwardWaypoint then resumes on the leg
+      // that ends at it). A point still cut short CUT_SHORT_MAX times in a row is given up on as any unreachable point is, so a
+      // hit the macro never fights (a filtered monster) cannot hold the route at it for ever. Unreachable or timed out: moves on, as before.
+      if (!r.ok && (r.attacked === true || r.aggro === true) && this.cutShortCount(route, i) <= RoutineEngine.CUT_SHORT_MAX) return { advance: false, ok: false, message: said };
+      this.cutShort = null;
       // As before: a walk that didn't get there moves on without the point's steps.
       if (!r.ok || !stopsAt(route, i).length) return { advance: true, ok: r.ok, message: said };
     }
     return this.runStops(route, i, within);
+  }
+
+  /** The point a stop for a hit or a monster last cut short, and how many times in a row (visitPoint). */
+  private cutShort: { route: Route; i: number; n: number } | null = null;
+  /** A route point whose walk is stopped by a hit or a monster is walked again, up to this many times in a row, before the route moves on. */
+  private static readonly CUT_SHORT_MAX = 3;
+  private cutShortCount(route: Route, i: number): number {
+    const c = this.cutShort;
+    this.cutShort = c && c.route === route && c.i === i ? { route, i, n: c.n + 1 } : { route, i, n: 1 };
+    return this.cutShort.n;
   }
 
   /** A route point's stops (recall, pause, say, use a portal/NPC/vendor, jump), in order. */
@@ -2521,7 +2566,9 @@ export class RoutineEngine {
     try {
       if (this.foughtSinceLeg) {
         this.foughtSinceLeg = false;
-        if (this.resumeNearestAfterFight && n.route.mode === 'circular') this.setNearestWaypoint();
+        // A fought hit is progress, not a hit nobody answers: only unfought cut-shorts count toward giving a point up.
+        this.cutShort = null;
+        if (this.resumeNearestAfterFight && n.route.mode === 'circular') this.setForwardWaypoint();
       }
       // Follow/Nav Min (NavCloseStopRange): how near a waypoint counts as reaching it.
       const within = Math.max(0.5, Number(this.settings.NavCloseStopRange) || 2);

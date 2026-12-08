@@ -38,6 +38,9 @@ export interface CameraControllerConfig {
 
 // Base turn rate from MotionTable TurnRight cycle omega (z = -1.5 rad/s)
 const BASE_TURN_RATE = 1.5;
+/** An agent steer target (steerYawToward) not renewed within this long (s) is dropped: the agent ticks about every 0.1 s. */
+const STEER_TARGET_TTL_S = 0.5;
+const TWO_PI = Math.PI * 2;
 /** CameraSet::Rotate (Use Mouse Turning): |f| below 0.02 (0x3f947ae147ae147b) stops the turn. */
 const MOUSE_TURN_STOP = 0.02;
 /** CameraSet::Rotate (Use Mouse Turning): the turn speed caps at 1.5 (0x3ff8000000000000). */
@@ -477,6 +480,14 @@ export class CameraController {
    * (+ = right). 0 = no mouse turn pending.
    */
   private headTurnRemaining = 0;
+
+  /**
+   * DreamWeave fork (auto-play steering, AgentHost.steerYaw): the heading the agent wants and the rate (rad/s) to turn at. The
+   * agent renews it on its own ~10 Hz ticks; update() turns playerYaw toward it every frame, so the body's facing changes
+   * smoothly at the turn rate instead of in 10 Hz jumps. Dropped when reached, on setYaw / a turn key / the mouse turn, when the
+   * server turns the body (serverTurnedBody: a MoveTo or sticky step), or when not renewed within STEER_TARGET_TTL_S.
+   */
+  private steerTarget: { yaw: number; rate: number; until: number } | null = null;
 
   /** 3rd-person boom length the render loop should use (0 in the head). */
   get cameraDistance(): number {
@@ -1512,6 +1523,26 @@ export class CameraController {
     this.mouseDeltaY += deltaY;
   }
 
+  /** Turn playerYaw toward `yaw` (radians, the setYaw's) at `rateRadS` over the following frames (see steerTarget). */
+  steerYawToward(yaw: number, rateRadS: number): void {
+    this.steerTarget = { yaw, rate: Math.max(0, rateRadS), until: this.clock() + STEER_TARGET_TTL_S };
+  }
+
+  /**
+   * The server's MoveTo or the sticky manager turned the body to `yaw` (main.ts, each frame they write the heading): their heading
+   * stands and any agent steer target is dropped, so the two never pull against each other. The agent renews its target on its next tick.
+   */
+  serverTurnedBody(yaw: number): void {
+    this.steerTarget = null;
+    this.playerYaw = yaw;
+  }
+
+  /** Drops the steer target: the agent assigned the heading (setYaw), or means to stop turning. */
+  clearYawSteer(): void { this.steerTarget = null; }
+
+  /** The heading the agent is turning the body toward, if any (radians). */
+  get yawSteerTarget(): number | null { return this.steerTarget?.yaw ?? null; }
+
   /**
    * Update camera position and rotation based on input state.
    * AC-style controls: A/D = keyboard turning, Z/C = strafing.
@@ -1582,6 +1613,21 @@ export class CameraController {
       this.playerYaw += stepYaw;
       this.headTurnRemaining -= stepYaw;
       if (Math.abs(this.headTurnRemaining) < 1e-9) this.headTurnRemaining = 0;
+    }
+
+    // DreamWeave fork (auto-play steering): the agent's heading target, turned toward at the turn rate over this frame. A held
+    // turn key or the mouse turn is the player taking the wheel: the target is dropped. (Not on `_controlledByServer`: a swing or a
+    // server Ready sets it and it stays up until a movement key goes down, with the agent's stand-turns and cast facings turning with
+    // no key. The server turning the body is serverTurnedBody.)
+    if (this.steerTarget) {
+      const st = this.steerTarget;
+      if (keyTurnLeft || keyTurnRight || this.mouseTurn || this.clock() > st.until) this.steerTarget = null;
+      else {
+        const diff = ((((st.yaw - this.playerYaw) % TWO_PI) + TWO_PI + Math.PI) % TWO_PI) - Math.PI;
+        const most = st.rate * dt;
+        if (Math.abs(diff) <= most) { this.playerYaw += diff; this.steerTarget = null; }
+        else this.playerYaw += Math.sign(diff) * most;
+      }
     }
 
     // Movement uses player facing direction, not camera direction. A
