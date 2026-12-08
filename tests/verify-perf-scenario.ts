@@ -239,7 +239,7 @@ describe('import and canonical form', () => {
   });
   it('check passes on the shipped library and fails on a broken file; list prints scenarios and sets', () => {
     expect(cmdCheck('all')).toEqual([]);
-    expect(cmdList().filter((l) => l.startsWith('set '))).toHaveLength(6);
+    expect(cmdList().filter((l) => l.startsWith('set '))).toHaveLength(7);
     const dir = mkdtempSync(join(tmpdir(), 'perf-scn-'));
     const s = clone(seed()) as any; s.pins.degmul = 9;
     writeFileSync(join(dir, 'holtburg-town-view.json'), JSON.stringify(s));
