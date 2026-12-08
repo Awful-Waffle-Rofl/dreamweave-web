@@ -211,7 +211,7 @@ describe('auto-play crafts ammo (vtMacro, through the agent API)', () => {
 
   it('never mid-fight: a monster within Monster Range holds the craft', async () => {
     host.lineOfFire = () => ({ dist: 0, blockedAt: 3 }); // a monster in range the macro cannot shoot: combat has nothing to do, step 8 is reached
-    host.add({ guid: 0x80001001, name: 'Drudge Skulker', itemType: 0x10, objectDescFlags: 0x10, x: 80, y: 29.5 });
+    host.add({ guid: 0x80001001, name: 'Drudge Skulker', itemType: 0x10, objectDescFlags: 0x10, x: 80, y: 27.5 });
     api.routine.start(buildAutoProfile(loadout));
     await step(6000);
     expect(usewith()).toEqual([]);

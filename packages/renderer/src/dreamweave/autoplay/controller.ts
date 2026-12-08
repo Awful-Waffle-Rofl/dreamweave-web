@@ -51,8 +51,14 @@ export interface AutoPlayDeps {
   /** What the character carries, examined (gatherLoadout). */
   loadout(): Promise<LoadoutInput>;
   threadState(): ThreadZoneState;
-  /** The engage rule (engage.ts createEngageFilter), installed as the engine's targetFilter while running. */
-  engage: (o: { guid: number; dist: number }) => boolean;
+  /** The engage rule (engage.ts createEngageFilter), installed as the engine's targetFilter while running; its `why` names what it refused a monster for. */
+  engage: ((o: { guid: number; dist: number }) => boolean) & { why?(guid: number): string | null };
+  /**
+   * The engage range of what is wielded now (engage.ts currentEngageRangeM, main.ts), in metres. The engine takes it as
+   * its Monster Range at every step (RoutineEngine.monsterRange), so a bow's range, a weapon swap or a launcher
+   * appraised after the run began all count, not only what the profile started with. Unset: the profile's AttackDistance.
+   */
+  engageRangeM?(): number;
   /** One System chat line, already prefixed (copy.ts). */
   say(line: string): void;
   /** The largest engage range the loadout can produce (engage.ts loadoutEngageMaxM); unset: melee's. */
@@ -93,6 +99,9 @@ export const ROUTE_POLL_MS = 250;
  * that; past it (no update came) the portal line is said.
  */
 export const PORTAL_LINE_WAIT_MS = 35_000;
+
+/** How often the engine's skipped monster is read for the status line. */
+export const SKIP_POLL_MS = 1000;
 
 /** How often a launcher run checks that it still has ammunition (or can fletch some) before switching to the wand. */
 export const AMMO_WATCH_MS = 1000;
@@ -138,6 +147,10 @@ export class AutoPlayController {
   /** The engine said it has nothing to attack with during a launcher run that has a wand: switch at the next tick. */
   private switchWanted = false;
   private ammoWatchedAt = -Infinity;
+  /** The status section's lines as the run's start said them, and the skip line (a monster in range left alone, and why) added to them. */
+  private statusBase: string[] = [];
+  private skipLine: string | null = null;
+  private skipPolledAt = -Infinity;
 
   onChange: ((s: { fight: boolean; patrol: boolean }) => void) | null = null;
   /**
@@ -228,13 +241,13 @@ export class AutoPlayController {
     this.wire(routine);
     this.reported.clear();
     this.pendingReports = [];
-    routine.targetFilter = this.deps.engage;
+    this.installTargeting(routine, false);
     routine.resumeNearestAfterFight = false;
     routine.routeNoDrops = !!plan.noDrops;
     this.switchWanted = false;
     this.ammoWatchedAt = this.clock();
     const r = routine.start(buildAutoProfile({ items: [], consumables, unexamined: [] }, plan.route, { combat: false }), 'player');
-    if (!r.ok) { routine.targetFilter = null; routine.routeNoDrops = false; this.stop('fault'); return; }
+    if (!r.ok) { this.clearTargeting(routine); routine.routeNoDrops = false; this.stop('fault'); return; }
     routine.setHold(null);
     this.running = true;
     this.run = null;
@@ -349,7 +362,42 @@ export class AutoPlayController {
   }
 
   private emitStatus(lines: string[]): void {
+    this.statusBase = lines;
+    this.skipLine = null;
     try { this.deps.status?.(lines); } catch { /* a listener never breaks the switch */ }
+  }
+
+  /** The engine's tools for this run: the engage rule, why it refused, the weapon's range. Set at a run's start, cleared at its end. */
+  private installTargeting(routine: RoutineEngine, withRange: boolean): void {
+    const engage = this.deps.engage;
+    routine.targetFilter = engage;
+    routine.targetWhy = engage.why ? (g) => engage.why!(g) : null;
+    routine.monsterRange = withRange && this.deps.engageRangeM ? () => this.deps.engageRangeM!() : null;
+  }
+
+  private clearTargeting(routine: RoutineEngine): void {
+    routine.targetFilter = null;
+    routine.targetWhy = null;
+    routine.monsterRange = null;
+  }
+
+  /**
+   * At most once a second while Fight runs: the monster in range the engine left alone, with its reason, as one more line
+   * of the status section (owner 2026-12-07: "I can't tell why each scenario happens"). Never in chat. Gone when nothing is left alone.
+   */
+  private pollSkip(): void {
+    if (!this.running || !this.run) return;
+    const now = this.clock();
+    if (now - this.skipPolledAt < SKIP_POLL_MS) return;
+    this.skipPolledAt = now;
+    const routine = this.deps.routine();
+    if (!routine) return;
+    let sk: ReturnType<RoutineEngine['skipped']> = null;
+    try { sk = routine.skipped(); } catch { sk = null; }
+    const line = sk ? AUTO_STATUS.skipping(sk.name, sk.dist, sk.why) : null;
+    if (line === this.skipLine) return;
+    this.skipLine = line;
+    try { this.deps.status?.(line ? [...this.statusBase, line] : this.statusBase); } catch { /* a listener never breaks the switch */ }
   }
 
   /** Starts `run` (replacing a run of ours, quietly), or stops with 'fault'; true when it started. */
@@ -362,7 +410,7 @@ export class AutoPlayController {
     this.wire(routine);
     this.reported.clear();
     this.pendingReports = [];
-    routine.targetFilter = this.deps.engage;
+    this.installTargeting(routine, true);
     routine.resumeNearestAfterFight = !!plan;
     // Dungeon tour legs only (a route with heights): outdoors a drop is recoverable, and jumps get over fences and steps.
     routine.routeNoDrops = !!plan?.noDrops;
@@ -378,7 +426,7 @@ export class AutoPlayController {
       ...(off ? { offhand: { name: off.name, id: off.guid } } : {}),
     };
     const r = routine.start(buildAutoProfile(loadout, plan?.route, opts), 'player');
-    if (!r.ok) { routine.targetFilter = null; routine.resumeNearestAfterFight = false; routine.routeNoDrops = false; this.stop('fault'); return false; }
+    if (!r.ok) { this.clearTargeting(routine); routine.resumeNearestAfterFight = false; routine.routeNoDrops = false; this.stop('fault'); return false; }
     // After start (which releases any hold): the patrol radius round the anchor.
     routine.setHold(plan?.hold ?? null);
     this.running = true;
@@ -502,7 +550,7 @@ export class AutoPlayController {
     this.switchWanted = false;
     this.clearRoute();
     if (routine) {
-      routine.targetFilter = null;
+      this.clearTargeting(routine);
       routine.resumeNearestAfterFight = false;
       routine.routeNoDrops = false;
       try { routine.setHold(null); } catch { /* releasing never throws into the caller */ }
@@ -550,6 +598,7 @@ export class AutoPlayController {
     const rising = frame.teleporting && !this.wasTeleporting;
     this.wasTeleporting = frame.teleporting;
     this.pollRoute();
+    this.pollSkip();
     if (this.running && !rising) this.watchAmmo();
     if (rising) { try { this.deps.teleported?.(); } catch { /* a listener never breaks the switch */ } }
     if (rising && (this.fight || this.patrol)) this.stop('teleport');

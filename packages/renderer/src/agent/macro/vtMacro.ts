@@ -103,6 +103,12 @@ const opt = (settings: Record<string, string | number | boolean>, name: string):
  */
 const FULL_SCHOOL: Record<string, string> = { war: 'War Magic', life: 'Life Magic', item: 'Item Enchantment', creature: 'Creature Enchantment', void: 'Void Magic' };
 export const fullSchoolName = (s: string): string => FULL_SCHOOL[s.trim().toLowerCase()] ?? s;
+/**
+ * How many objects the macro's looks ask for. A look lists objects of every kind (corpses, loot, NPCs, doors) nearest
+ * first and cuts at this count, so a monster beyond the nearest 25-40 of them was never seen: a field of corpses hid the
+ * next monster (owner 2026-12-07: running by enemies). Cutting is cheap; every object was described already.
+ */
+export const MONSTER_LOOK_MAX = 120;
 
 export class VtMacro {
   private table: unknown = null;
@@ -1119,7 +1125,7 @@ export class VtMacro {
     const fam = this.families();
     const range = num(settings.AttackDistance, vtOption('AttackDistance')!.default as number);
     const petRange = VtMacro.petRange(settings);
-    const snap = this.api.look({ radius: Math.max(range, petRange, 60), max: 40 });
+    const snap = this.api.look({ radius: Math.max(range, petRange, 60), max: MONSTER_LOOK_MAX });
     const me = snap.me;
     if (!me) return null;
     // Death strips item enchantments (VTank's death handler clears its item timers too).
@@ -1435,7 +1441,7 @@ export class VtMacro {
             if (this.lastAttack === null) break;
             if (this.belowMark(settings)) { end = { type: 'vitals-low' }; break; }
             if (this.keepTarget) {
-              const o = this.api.look({ radius: Math.max(range, 60), max: 40 }).nearby.find((x) => x.guid === c.target);
+              const o = this.api.look({ radius: Math.max(range, 60), max: MONSTER_LOOK_MAX }).nearby.find((x) => x.guid === c.target);
               if (o && !this.keepTarget(o)) {
                 this.api.stopAttacking();
                 this.lastAttack = null;

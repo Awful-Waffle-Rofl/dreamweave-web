@@ -3,8 +3,8 @@
  *
  * - buildAutoProfile: VirindiTank's [Default] macro profile in memory, buffs and looting off, Monster Range the
  *   largest engage range the loadout can produce, navigation only with a patrol route.
- * - engageRange / createEngageFilter (owner ruling 2026-12-01): melee 10 m, otherwise 0.9 x the max range of the
- *   weapon or war/void spell in use (10 when unknown); a target needs an open line of fire (unknown is not open)
+ * - engageRange / createEngageFilter (owner rulings 2026-12-01, 2026-12-07): melee 8 m, otherwise 0.9 x the max range of the
+ *   weapon or war/void spell in use (an unappraised launcher: 0.9 x the server's default velocity range; no spell: 8); a target needs an open line of fire (unknown is not open)
  *   and no pet owner. The filter is the engine's targetFilter, so the real macro never fights or walks toward
  *   anything it refuses.
  * - isPlayerTakeover: which movement sources are the player's own (every listed source classified).
@@ -22,7 +22,7 @@ import { MOVEMENT_EVENT_SOURCES, type MovementEventSource } from '../packages/re
 import { getMaxMissileRange } from '../packages/shared/src/combat/MissileRange.ts';
 import type { Route } from '../packages/shared/src/routines/index.ts';
 import {
-  MELEE_ENGAGE_M, RANGED_ENGAGE_FRACTION, attackSpellRangeM, createEngageFilter, currentEngageRangeM, engageRange, loadoutEngageMaxM,
+  MELEE_ENGAGE_M, MISSILE_DEFAULT_RANGE_M, RANGED_ENGAGE_FRACTION, agentRangeInput, attackSpellRangeM, createEngageFilter, currentEngageRangeM, engageRange, loadoutEngageMaxM,
 } from '../packages/renderer/src/dreamweave/autoplay/engage.ts';
 import { AUTO_PROFILE_NAME, buildAutoProfile } from '../packages/renderer/src/dreamweave/autoplay/profile.ts';
 import { isPlayerTakeover } from '../packages/renderer/src/dreamweave/autoplay/takeover.ts';
@@ -49,16 +49,20 @@ const SPELL_TABLE = {
 };
 const withSpellTable = (host: FakeHost): void => { (host as unknown as { spellTableData: () => unknown }).spellTableData = () => SPELL_TABLE; };
 
-describe('engageRange (owner ruling 2026-12-01)', () => {
-  it('melee 10 m; missile and magic 0.9 x the max range; unknown max range falls back to 10', () => {
-    expect(MELEE_ENGAGE_M).toBe(10);
+describe('engageRange (owner rulings 2026-12-01 and 2026-12-07)', () => {
+  it('melee 8 m; missile and magic 0.9 x the max range; an unknown launcher range is the server default velocity\'s, an unknown spell range melee\'s', () => {
+    expect(MELEE_ENGAGE_M).toBe(8);
     expect(RANGED_ENGAGE_FRACTION).toBe(0.9);
-    expect(engageRange('melee', null)).toBe(10);
-    expect(engageRange('melee', 60)).toBe(10);
+    expect(engageRange('melee', null)).toBe(8);
+    expect(engageRange('melee', 60)).toBe(8);
     expect(engageRange('missile', 60)).toBeCloseTo(54, 9);
     expect(engageRange('magic', 50)).toBeCloseTo(45, 9);
-    expect(engageRange('missile', null)).toBe(10);
-    expect(engageRange('magic', null)).toBe(10);
+    // 20 m/s (DEFAULT_MAX_VELOCITY) is a 40.8 m reach: an unappraised bow shoots at 0.9 x that, never at melee range.
+    expect(MISSILE_DEFAULT_RANGE_M).toBeCloseTo(getMaxMissileRange(20), 9);
+    expect(MISSILE_DEFAULT_RANGE_M).toBeCloseTo(40.8163, 3);
+    expect(engageRange('missile', null)).toBeCloseTo(0.9 * MISSILE_DEFAULT_RANGE_M, 9);
+    expect(engageRange('missile', 0)).toBeCloseTo(0.9 * MISSILE_DEFAULT_RANGE_M, 9);
+    expect(engageRange('magic', null)).toBe(8);
   });
 
   it('the style in use comes from what is wielded: a launcher shoots, a caster casts, anything else is melee', () => {
@@ -75,13 +79,13 @@ describe('engageRange (owner ruling 2026-12-01)', () => {
     const bowWielded = [{ guid: BOW, itemType: 0x100, where: 'equipped', slot: 'MissileWeapon' }, { guid: ARROWS, itemType: 0x100, where: 'equipped', slot: 'MissileAmmo' }];
     expect(currentEngageRangeM({ items: bowWielded, launcherMaxRangeM: launcher, spells })).toBeCloseTo(54, 9);
     // Ammunition alone in its slot is no launcher.
-    expect(currentEngageRangeM({ items: [bowWielded[1]], launcherMaxRangeM: launcher, spells })).toBe(10);
+    expect(currentEngageRangeM({ items: [bowWielded[1]], launcherMaxRangeM: launcher, spells })).toBe(8);
     expect(currentEngageRangeM({ items: [{ guid: WAND, itemType: 0x8000, where: 'equipped' }], launcherMaxRangeM: launcher, spells })).toBeCloseTo(45, 9);
-    expect(currentEngageRangeM({ items: [{ guid: SWORD, itemType: 0x1, where: 'equipped' }], launcherMaxRangeM: launcher, spells })).toBe(10);
+    expect(currentEngageRangeM({ items: [{ guid: SWORD, itemType: 0x1, where: 'equipped' }], launcherMaxRangeM: launcher, spells })).toBe(8);
     // A bow in the pack is not in use.
-    expect(currentEngageRangeM({ items: [{ guid: BOW, itemType: 0x100, where: 'main pack' }], launcherMaxRangeM: launcher, spells })).toBe(10);
-    // A launcher whose range is unknown (not appraised): the fallback.
-    expect(currentEngageRangeM({ items: bowWielded, launcherMaxRangeM: () => null, spells })).toBe(10);
+    expect(currentEngageRangeM({ items: [{ guid: BOW, itemType: 0x100, where: 'main pack' }], launcherMaxRangeM: launcher, spells })).toBe(8);
+    // A launcher whose range is unknown (not appraised yet): the server's default velocity's range, not melee's.
+    expect(currentEngageRangeM({ items: bowWielded, launcherMaxRangeM: () => null, spells })).toBeCloseTo(0.9 * MISSILE_DEFAULT_RANGE_M, 9);
   });
 
   it('the largest range the loadout can produce: each listed weapon by its own style', () => {
@@ -90,10 +94,10 @@ describe('engageRange (owner ruling 2026-12-01)', () => {
     ];
     const spells = [{ name: 'Flame Bolt I', school: 'War', projectile: true, range: 50 }];
     const launcher = (g: number) => (g === BOW ? 60 : null);
-    expect(loadoutEngageMaxM({ ids: [SWORD], items, launcherMaxRangeM: launcher, spells })).toBe(10);
+    expect(loadoutEngageMaxM({ ids: [SWORD], items, launcherMaxRangeM: launcher, spells })).toBe(8);
     expect(loadoutEngageMaxM({ ids: [SWORD, BOW], items, launcherMaxRangeM: launcher, spells })).toBeCloseTo(54, 9);
     expect(loadoutEngageMaxM({ ids: [SWORD, WAND], items, launcherMaxRangeM: launcher, spells })).toBeCloseTo(45, 9);
-    expect(loadoutEngageMaxM({ ids: [], items, launcherMaxRangeM: launcher, spells })).toBe(10);
+    expect(loadoutEngageMaxM({ ids: [], items, launcherMaxRangeM: launcher, spells })).toBe(8);
   });
 });
 
@@ -122,14 +126,14 @@ describe('createEngageFilter', () => {
 
 describe('buildAutoProfile', () => {
   const loadout = { items: [{ name: 'Yaoji', id: SWORD }], consumables: ['Healing Kit'], unexamined: [] };
-  it('the [Default] macro with buffs and looting off, Monster Range 10 for a melee loadout, no navigation', () => {
+  it('the [Default] macro with buffs and looting off, Monster Range 8 for a melee loadout, no navigation', () => {
     const p = buildAutoProfile(loadout);
     expect(p.name).toBe(AUTO_PROFILE_NAME);
     expect(p.macro).toBe(true);
     expect(p.modules).toEqual({ buffs: false, vitals: true, combat: true, looting: false, navigation: false, inventory: false, service: false });
     expect(p.settings?.EnableBuffing).toBe(false);
     expect(p.settings?.EnableLooting).toBe(false);
-    expect(p.settings?.AttackDistance).toBe(10);
+    expect(p.settings?.AttackDistance).toBe(8);
     expect(p.settings?.EnableNav).toBe(false);
     // Fletching is auto-play's own (ammoCraftStep): VTank's AutoCraftItems stays off.
     expect(p.settings?.AutoCraftItems).toBe(false);
@@ -145,7 +149,7 @@ describe('buildAutoProfile', () => {
     expect(buildAutoProfile(loadout, undefined, { maxEngageM: engageRange('missile', 60) }).settings?.AttackDistance).toBeCloseTo(54, 9);
     expect(buildAutoProfile(loadout, undefined, { maxEngageM: engageRange('magic', 50) }).settings?.AttackDistance).toBeCloseTo(45, 9);
     // Never below the melee range.
-    expect(buildAutoProfile(loadout, undefined, { maxEngageM: 4 }).settings?.AttackDistance).toBe(10);
+    expect(buildAutoProfile(loadout, undefined, { maxEngageM: 4 }).settings?.AttackDistance).toBe(8);
   });
 
   it('with a patrol route: navigation on, the route loaded', () => {
@@ -259,10 +263,10 @@ describe('Auto Fight on the real engine', () => {
     expect(host.sent.filter((x) => x.startsWith('use'))).toEqual([]);
   });
 
-  it('melee: a monster at 9.5 m with an open line is attacked', async () => {
+  it('melee: a monster at 7.5 m with an open line is attacked', async () => {
     melee();
-    monster(0x80001001, 29.5);
-    // A bow in the pack would make Monster Range 54: the filter's melee 10 m is what holds the line.
+    monster(0x80001001, 27.5);
+    // A bow in the pack would make Monster Range 54: the filter's melee 8 m is what holds the line.
     const c = controller({ maxEngageM: () => 54 });
     await c.setFight(true);
     expect(c.state.fight).toBe(true);
@@ -271,9 +275,9 @@ describe('Auto Fight on the real engine', () => {
     expect(attacked(0x80001001), api.routine.history().join('\n')).toBe(true);
   });
 
-  it('melee: a monster at 10.5 m is not attacked, though within Monster Range', async () => {
+  it('melee: a monster at 8.5 m is not attacked, though within Monster Range', async () => {
     melee();
-    monster(0x80001002, 30.5);
+    monster(0x80001002, 28.5);
     const c = controller({ maxEngageM: () => 54 });
     await c.setFight(true);
     await step(3000);
@@ -328,7 +332,7 @@ describe('Auto Fight on the real engine', () => {
     host.appraised.push(WAND);
     (host as unknown as { skillList: () => unknown[] }).skillList = () => [skill(WAR, 'War Magic')];
     host.spells = () => [{ id: 6, name: 'Heal Self I', school: 'Life', level: 1, self: true }];
-    monster(0x8000100b, 30);
+    monster(0x8000100b, 26);
     const c = controller();
     await c.setFight(true);
     expect(c.state.fight).toBe(true);
