@@ -10,8 +10,8 @@ import {
   NO_HASH, OP_CATALOG, OP_STATUS, QUEST_TRACKER_REQUEST, QUEST_TRACKER_UPDATE, QUEST_TRACKER_WIRE_VERSION, buildHashRequest, buildSubscribe, parseQuestTrackerUpdate,
   type CatalogEntry, type QuestTrackerCatalogChunk, type QuestTrackerCatalogState, type QuestTrackerStatus, type QuestTrackerUpdate,
 } from '../packages/renderer/src/dreamweave/quests/questTracker.js';
-import { CATALOG_RETRY_MS, STATUS_MIN_INTERVAL_MS, catalogHashOf, mergeCatalogStatus, webCryptoDigest } from '../packages/renderer/src/dreamweave/quests/questCatalog.js';
-import { createCatalogCache, createIndexedDbCatalogCache, createMemoryCatalogCache, type CachedCatalog } from '../packages/renderer/src/dreamweave/quests/questCatalogCache.js';
+import { CACHE_LOAD_TIMEOUT_MS, CATALOG_RETRY_MS, STATUS_MIN_INTERVAL_MS, catalogHashOf, mergeCatalogStatus, webCryptoDigest } from '../packages/renderer/src/dreamweave/quests/questCatalog.js';
+import { createCatalogCache, createIndexedDbCatalogCache, createMemoryCatalogCache, type CachedCatalog, type CatalogCache } from '../packages/renderer/src/dreamweave/quests/questCatalogCache.js';
 import { QuestTrackerFeed } from '../packages/renderer/src/dreamweave/quests/questTrackerFeed.js';
 import { QuestTrackerStore } from '../packages/renderer/src/dreamweave/quests/questTrackerStore.js';
 import { loadDomWindow } from './_harness/dom.js';
@@ -59,7 +59,7 @@ const catalogOf = async (ss: Spec[]): Promise<{ raws: Uint8Array[]; hash: string
 };
 
 // ---- a feed with a fake wire
-function rig(opts: { wire?: 1 | 2 | 3; cache?: ReturnType<typeof createMemoryCatalogCache> } = {}) {
+function rig(opts: { wire?: 1 | 2 | 3 | null; cache?: CatalogCache } = {}) {
   const sent: Uint8Array[] = [];
   const timers: Array<{ fn: () => void; at: number }> = [];
   let now = 1_000_000;
@@ -73,8 +73,9 @@ function rig(opts: { wire?: 1 | 2 | 3; cache?: ReturnType<typeof createMemoryCat
   sent.length = 0;
   const deliver = (payload: Uint8Array): void => { feed.onConnectionEvent({ type: 'message', data: { type: 'direct', opcode: QUEST_TRACKER_UPDATE, payload } }); };
   // The negotiated version, as a header would have set it.
-  const wire = opts.wire ?? 3;
-  store.noteWireVersion(wire);
+  // wire: undefined = v3, a number = that version noted directly, null = nothing noted (a test delivers a real header instead).
+  const wire = opts.wire === undefined ? 3 : opts.wire;
+  if (wire !== null) store.noteWireVersion(wire);
   const advance = (ms: number): void => {
     now += ms;
     for (const t of [...timers]) if (t.at <= now) { timers.splice(timers.indexOf(t), 1); t.fn(); }
@@ -423,7 +424,7 @@ describe('Quest List rows show the reward lines', () => {
     const v = buildListView(entries, { ...opts, tab: 'permanent' });
     const row = v.groups.flatMap((g) => g.rows).find((r) => r.questId === 'TrainingAcademy')!;
     expect(row.rewardLines).toEqual(['30,000,000 XP', 'Ring of Might', 'One of 2: Black Robe, Red Robe', 'Plus 5 pyreals']);
-    expect(row.rewardHint).toBe('Chance');
+    expect(row.rewardHint).toBe('Chance · Pick one'); // Random and a pick-list line: both hints show
     const pending = buildListView(entries, { ...opts, tab: 'daily' }).groups.flatMap((g) => g.rows).find((r) => r.questId === 'Mite_Maze')!;
     expect(pending.rewardLines).toEqual([]);
     expect(pending.rewardNote).toBe('Reward being worked out');
@@ -433,6 +434,7 @@ describe('Quest List rows show the reward lines', () => {
   it('hints: chance, pick one, varies, partial', () => {
     const base = { status: 'derived' as const, random: false, varies: false, partial: false, lines: ['A'] };
     expect(rewardHintOf({ ...base, random: true })).toBe('Chance');
+    expect(rewardHintOf({ ...base, random: true, lines: ['One of 2: A, B'] })).toBe('Chance · Pick one');
     expect(rewardHintOf({ ...base, lines: ['One of 2: A, B'] })).toBe('Pick one');
     expect(rewardHintOf({ ...base, varies: true, partial: true })).toBe('Varies by player · May give more');
     expect(rewardHintOf({ ...base })).toBeNull();
@@ -480,7 +482,7 @@ describe('QuestLogPanel rows (DOM) from catalog + status', () => {
     const root = doc.getElementById(QUEST_LOG_ROOT_ID)!;
     const row = root.querySelector('[data-quest-id="TrainingAcademy"]')!;
     expect([...row.querySelectorAll('.dwql-reward')].map((x) => x.textContent)).toEqual(['30,000,000 XP', 'Ring of Might', 'One of 2: Black Robe, Red Robe', 'Plus 5 pyreals']);
-    expect(row.querySelector('.dwql-reward-hint')!.textContent).toBe('Chance');
+    expect(row.querySelector('.dwql-reward-hint')!.textContent).toBe('Chance · Pick one');
     const search = root.querySelector('.dwql-search') as HTMLInputElement;
     search.value = 'zzz';
     search.dispatchEvent(new win.Event('input'));
@@ -488,5 +490,358 @@ describe('QuestLogPanel rows (DOM) from catalog + status', () => {
     search.value = 'academy';
     search.dispatchEvent(new win.Event('input'));
     expect(root.querySelector('[data-quest-id="TrainingAcademy"]')).toBeTruthy();
+  });
+});
+
+// ---- review round 1 (F1 to F11)
+
+/** A Tracker update (kind 0) at the given header version, with no steps and no pin. */
+const trackerBytes = (version: 1 | 2 | 3): Uint8Array => {
+  const tail = version >= 2 ? [...u16(0), ...u16(0), 0, 2, 0, 0] : [];
+  const body = [1, 1, 0, 0, ...u32(0), ...str('q'), ...str('T'), ...str(''), ...str(''), ...tail];
+  return Uint8Array.from([version, 0, 0, 0, 0, 0, 0, 0, ...u32(NOW), ...u16(body.length), ...body, ...u16(0)]);
+};
+const cachedRig = async (n: number, tag = 'g') => {
+  const cache = createMemoryCatalogCache();
+  const c = await catalogOf(specs(n, tag));
+  await cache.save({ hash: c.hash, guideCount: n, raw: Uint8Array.from(c.raws.flatMap((x) => Array.from(x))) });
+  return { c, r: rig({ cache }), cache };
+};
+const count = (r: { sent: Uint8Array[] }, op: number): number => r.sent.filter((m) => m[8] === op).length;
+
+describe('F1: every give-up ends in a visible Retry', () => {
+  const none = () => buildLogView(null, 0);
+  async function panelOver(r: ReturnType<typeof rig>) {
+    const win = await loadDomWindow();
+    const doc: Document = win.document;
+    const panel = new QuestLogPanel(doc, doc.body, {
+      requestPage: () => true, track: () => {}, random: () => {}, requestList: () => r.feed.requestList(), playerLevel: () => 50,
+      loadPosition: () => null, savePosition: () => {}, isDisabled: () => false, onClose: () => r.feed.closeList(),
+    });
+    let rev = 1;
+    const draw = (): void => panel.update(rev, rev++, none, false, () => null, r.store.listStalled);
+    return { panel, doc, draw, root: () => doc.getElementById(QUEST_LOG_ROOT_ID)! };
+  }
+  it('three unanswered asks end in the stalled text with a Retry that asks again', async () => {
+    const r = rig();
+    const h = await panelOver(r);
+    h.panel.open();
+    await settle(() => count(r, 9) === 1);
+    r.deliver(stateBytes('aabbccddeeff0011', 4));
+    r.advance(CATALOG_RETRY_MS + 100);
+    r.advance(CATALOG_RETRY_MS + 100);
+    expect(count(r, 9)).toBe(3);
+    expect(r.store.listStalled).toBe(false);
+    r.advance(CATALOG_RETRY_MS + 100); // the cap: no fourth ask, the UI is told
+    expect(count(r, 9)).toBe(3);
+    expect(r.store.listStalled).toBe(true);
+    h.draw();
+    expect(h.root().textContent).toContain('Still loading');
+    const retry = h.root().querySelector('.dwql-retry') as HTMLElement;
+    expect(retry).toBeTruthy();
+    retry.click();
+    await settle(() => count(r, 9) === 4);
+    expect(r.store.listStalled).toBe(false);
+  });
+  it('two failed verifications end in the same visible state', async () => {
+    const r = rig();
+    const h = await panelOver(r);
+    h.panel.open();
+    await settle(() => count(r, 9) === 1);
+    const other = await catalogOf(specs(2, 'z'));
+    const claimed = '1122334455667788';
+    r.deliver(chunkBytes(claimed, 0, 1, 2, other.raws));
+    await settle(() => r.store.listStalled === false && count(r, 9) === 1);
+    await new Promise((res) => setTimeout(res, 30));
+    r.advance(CATALOG_RETRY_MS + 100); // second ask
+    r.deliver(chunkBytes(claimed, 0, 1, 2, other.raws));
+    await settle(() => r.store.listStalled);
+    h.draw();
+    expect(h.root().querySelector('.dwql-retry')).toBeTruthy();
+  });
+});
+
+describe('F2: the ask cap cannot be reset by round trips', () => {
+  it('stale cache + a download that never completes: op 9 stays at 3 over a simulated minute of Tracker updates and CatalogStates', async () => {
+    const { c, r } = await cachedRig(3);
+    const h2 = '99aabbccddeeff00';
+    void r.feed.requestList();
+    await settle(() => count(r, 9) === 1);
+    expect(toHex(r.sent.find((m) => m[8] === 9)!.subarray(14))).toBe(c.hash);
+    r.deliver(stateBytes(h2, 4));
+    let tenAtGiveUp = -1;
+    for (let t = 0; t < 59_000; t += 1100) {
+      r.advance(1100);
+      r.deliver(trackerBytes(3)); // asks for a status (op 10) while it still may
+      r.deliver(stateBytes(h2, 4)); // the server's answer to a stale op 10, or a push
+      if (r.store.listStalled && tenAtGiveUp < 0) tenAtGiveUp = count(r, 10);
+    }
+    expect(count(r, 9)).toBe(3);
+    expect(r.store.listStalled).toBe(true);
+    expect(count(r, 10)).toBe(tenAtGiveUp); // no status refreshes against a stale catalog after the give-up
+  });
+  it('an explicit open (Retry) starts over', async () => {
+    const { r } = await cachedRig(2);
+    const h2 = '99aabbccddeeff00';
+    void r.feed.requestList();
+    await settle(() => count(r, 9) === 1);
+    r.deliver(stateBytes(h2, 4));
+    for (let i = 0; i < 4; i++) r.advance(CATALOG_RETRY_MS + 100);
+    expect(count(r, 9)).toBe(3);
+    void r.feed.requestList();
+    await settle(() => count(r, 9) === 4);
+  });
+});
+
+describe('F3: closing the window stops status refreshes', () => {
+  it('no op 10 after closeList; reopening asks again', async () => {
+    const { r } = await cachedRig(2);
+    void r.feed.requestList();
+    await settle(() => count(r, 10) === 1);
+    r.feed.closeList();
+    const t = count(r, 10);
+    for (let i = 0; i < 3; i++) { r.advance(2000); r.deliver(trackerBytes(3)); }
+    r.advance(10_000);
+    expect(count(r, 10)).toBe(t);
+    const nine = count(r, 9);
+    void r.feed.requestList();
+    await settle(() => count(r, 9) === nine + 1);
+    expect(count(r, 10)).toBeGreaterThan(t);
+  });
+  it('the panel tells the feed when it closes', async () => {
+    const win = await loadDomWindow();
+    let closed = 0;
+    const panel = new QuestLogPanel(win.document, win.document.body, {
+      requestPage: () => true, track: () => {}, random: () => {}, requestList: () => true, loadPosition: () => null, savePosition: () => {}, isDisabled: () => false, onClose: () => { closed++; },
+    });
+    panel.close(); // not open: nothing to report
+    panel.open();
+    panel.close();
+    panel.close();
+    expect(closed).toBe(1);
+  });
+});
+
+describe('F4: SHA-256 without crypto.subtle', () => {
+  it('the pure-JS hasher reproduces the golden hash when the page has no WebCrypto', async () => {
+    const chunk = ok(G.catalogChunk) as QuestTrackerCatalogChunk;
+    vi.stubGlobal('crypto', {});
+    try {
+      expect(await catalogHashOf(webCryptoDigest, chunk.raw)).toBe(GOLDEN_HASH);
+      expect(await catalogHashOf(webCryptoDigest, [])).toBe('e3b0c44298fc1c14');
+    } finally { vi.unstubAllGlobals(); }
+    expect(await catalogHashOf(webCryptoDigest, chunk.raw)).toBe(GOLDEN_HASH); // the WebCrypto path, same answer
+  });
+});
+
+describe('F5: a hung cache does not block the download', () => {
+  it('a load that never answers counts as empty after the timeout', async () => {
+    const hung: CatalogCache = { load: () => new Promise(() => {}), save: async () => {} };
+    const r = rig({ cache: hung });
+    void r.feed.requestList();
+    await new Promise((res) => setTimeout(res, 20));
+    expect(r.sent.length).toBe(0);
+    r.advance(CACHE_LOAD_TIMEOUT_MS + 100);
+    await settle(() => count(r, 9) === 1);
+    expect(toHex(r.sent[0].subarray(14))).toBe(NO_HASH);
+  });
+  it('an indexedDB open that never calls back falls back to memory', async () => {
+    vi.useFakeTimers();
+    try {
+      const factory = { open: () => ({}) } as unknown as IDBFactory;
+      const c = createIndexedDbCatalogCache(factory);
+      const loaded = c.load();
+      await vi.advanceTimersByTimeAsync(3100);
+      expect(await loaded).toBeNull();
+      await c.save({ hash: GOLDEN_HASH, guideCount: 2, raw: G.entries });
+      expect((await c.load())?.hash).toBe(GOLDEN_HASH);
+    } finally { vi.useRealTimers(); }
+  });
+});
+
+describe('F7 to F9: transfer corners', () => {
+  it('F7: installing H1 keeps the pending ask for the newer H2, so a repeat CatalogState(H2) is not a second ask', async () => {
+    const r = rig();
+    const a = await catalogOf(specs(2, 'a'));
+    const h2 = '99aabbccddeeff00';
+    void r.feed.requestList();
+    await settle(() => count(r, 9) === 1);
+    r.deliver(chunkBytes(a.hash, 0, 1, 2, a.raws)); // verification starts (async)
+    r.deliver(stateBytes(h2, 3)); // a newer catalog is announced while H1 verifies: asked for at once
+    await settle(() => r.feed.catalog.catalog?.hash === a.hash);
+    await settle(() => count(r, 10) >= 1);
+    r.deliver(stateBytes(h2, 3)); // the answer to our op 10
+    expect(count(r, 9)).toBe(2);
+  });
+  it('F8: a download that keeps making progress is not asked for again', async () => {
+    const r = rig();
+    const c = await catalogOf(specs(6));
+    void r.feed.requestList();
+    await settle(() => count(r, 9) === 1);
+    r.deliver(stateBytes(c.hash, 6));
+    for (let i = 0; i < 5; i++) { r.advance(4000); r.deliver(chunkBytes(c.hash, i, 6, 6, [c.raws[i]])); }
+    expect(count(r, 9)).toBe(1);
+    r.advance(4000);
+    r.deliver(chunkBytes(c.hash, 5, 6, 6, [c.raws[5]]));
+    await settle(() => r.feed.catalog.catalog?.hash === c.hash);
+    expect(count(r, 9)).toBe(1);
+  });
+  it('F9: a duplicate send overlapping the verification installs and saves once', async () => {
+    let saves = 0;
+    const inner = createMemoryCatalogCache();
+    const cache: CatalogCache = { load: inner.load, save: async (x) => { saves++; await inner.save(x); } };
+    const r = rig({ cache });
+    const c = await catalogOf(specs(3));
+    void r.feed.requestList();
+    await settle(() => count(r, 9) === 1);
+    r.deliver(chunkBytes(c.hash, 0, 1, 3, c.raws));
+    r.deliver(chunkBytes(c.hash, 0, 1, 3, c.raws)); // the same send again, before the first verify finished
+    await settle(() => r.feed.catalog.catalog !== null);
+    await new Promise((res) => setTimeout(res, 40));
+    expect(saves).toBe(1);
+  });
+});
+
+/** A hand-rolled IndexedDB: one object store keyed by `hash`, async callbacks, optional write failures. */
+function fakeIdb(failPut: (hash: string) => boolean = () => false) {
+  const rows = new Map<string, Record<string, unknown>>();
+  const req = <T>(result: T): IDBRequest<T> => { const r = { result } as unknown as IDBRequest<T>; setTimeout(() => r.onsuccess?.({} as Event), 0); return r; };
+  const factory = {
+    open: () => {
+      const db = {
+        createObjectStore: () => {},
+        transaction: () => {
+          const t = {} as Record<string, unknown> & { oncomplete?: () => void; onabort?: () => void; error?: unknown };
+          const store = {
+            getAll: () => req([...rows.values()]),
+            getAllKeys: () => req([...rows.keys()]),
+            put: (v: Record<string, unknown>) => {
+              if (failPut(v.hash as string)) { setTimeout(() => { t.error = new Error('quota'); t.onabort?.(); }, 0); return; }
+              rows.set(v.hash as string, v);
+            },
+            delete: (k: string) => { rows.delete(k); },
+          };
+          t.objectStore = () => store;
+          setTimeout(() => t.oncomplete?.(), 5);
+          return t;
+        },
+      };
+      const r = { result: db } as unknown as IDBOpenDBRequest;
+      setTimeout(() => { r.onupgradeneeded?.({} as IDBVersionChangeEvent); r.onsuccess?.({} as Event); }, 0);
+      return r;
+    },
+  } as unknown as IDBFactory;
+  return { factory, rows };
+}
+
+describe('F11: the IndexedDB cache against a fake IndexedDB', () => {
+  const rec = (hash: string): CachedCatalog => ({ hash, guideCount: 2, raw: G.entries });
+  it('stores one record: saving a newer hash evicts the old one', async () => {
+    const { factory, rows } = fakeIdb();
+    let t = 1;
+    const c = createIndexedDbCatalogCache(factory, () => t++);
+    await c.save(rec('1111111111111111'));
+    await c.save(rec('2222222222222222'));
+    expect([...rows.keys()]).toEqual(['2222222222222222']);
+    expect((await createIndexedDbCatalogCache(factory).load())?.hash).toBe('2222222222222222');
+  });
+  it('the old copy stays until the new one is stored: a failed write keeps it', async () => {
+    const { factory, rows } = fakeIdb((h) => h === '2222222222222222');
+    const c = createIndexedDbCatalogCache(factory);
+    await c.save(rec('1111111111111111'));
+    await c.save(rec('2222222222222222'));
+    expect([...rows.keys()]).toEqual(['1111111111111111']);
+    expect((await createIndexedDbCatalogCache(factory).load())?.hash).toBe('1111111111111111');
+  });
+  it('F6: two overlapping saves end with only the newer one', async () => {
+    const { factory, rows } = fakeIdb();
+    const c = createIndexedDbCatalogCache(factory);
+    await Promise.all([c.save(rec('1111111111111111')), c.save(rec('2222222222222222'))]);
+    expect([...rows.keys()]).toEqual(['2222222222222222']);
+  });
+  it('load takes the newest record by savedAt and ignores malformed rows', async () => {
+    const { factory, rows } = fakeIdb();
+    rows.set('junk', { hash: 'junk' });
+    rows.set('1111111111111111', { ...rec('1111111111111111'), savedAt: 5 });
+    rows.set('2222222222222222', { ...rec('2222222222222222'), savedAt: 9 });
+    expect((await createIndexedDbCatalogCache(factory).load())?.hash).toBe('2222222222222222');
+  });
+});
+
+describe('F11: negotiation through a real header, and the remaining paths', () => {
+  it('a real version-3 Tracker enables ops 9 and 10; a version-2 Tracker sends only op 8; a version-1 Tracker only op 4', async () => {
+    for (const [v, expected] of [[3, [9]], [2, [8]], [1, [4]]] as const) {
+      const r = rig({ wire: null });
+      r.deliver(trackerBytes(v));
+      expect(r.store.wireVersion).toBe(v);
+      void r.feed.requestList();
+      await new Promise((res) => setTimeout(res, 30));
+      r.deliver(trackerBytes(v));
+      r.advance(10_000);
+      const ops = r.sent.map((m) => m[8]);
+      expect(ops.filter((o) => o === 9 || o === 10 || o === 8 || o === 4)[0]).toBe(expected[0]);
+      if (v < 3) expect(ops.some((o) => o === 9 || o === 10)).toBe(false);
+    }
+  });
+  it('a Tracker update (not only QuestStarted) asks for a status while the list is in use', async () => {
+    const { r } = await cachedRig(2);
+    void r.feed.requestList();
+    await settle(() => count(r, 10) === 1);
+    r.deliver(trackerBytes(3));
+    r.advance(STATUS_MIN_INTERVAL_MS + 10);
+    expect(count(r, 10)).toBe(2);
+  });
+  it('a status for a catalog that is not held does not publish and does not trigger an immediate second ask', async () => {
+    const r = rig();
+    void r.feed.requestList();
+    await settle(() => count(r, 9) === 1);
+    r.deliver(statusBytes('ffeeddccbbaa9988', 0, 2, [[0, 4, 0], [0, 4, 0]]));
+    expect(r.store.fullLog).toBeNull();
+    expect(count(r, 9)).toBe(1); // the open-time ask is inside its 6 s
+    r.advance(CATALOG_RETRY_MS + 100);
+    expect(count(r, 9)).toBe(2);
+  });
+  it('an ask refused by the request limiter is tried again a second later', async () => {
+    const r = rig();
+    for (let i = 0; i < 8; i++) r.feed.track('x');
+    void r.feed.requestList();
+    await new Promise((res) => setTimeout(res, 30));
+    expect(count(r, 9)).toBe(0);
+    r.advance(2100);
+    await settle(() => count(r, 9) === 1);
+  });
+});
+
+describe('F11: DOM build of 1,200 rows (happy-dom number)', () => {
+  it('measures one full render of the list', async () => {
+    const entries = mergeCatalogStatus(
+      { hash: GOLDEN_HASH, entries: Array.from({ length: 1200 }, (_, i): CatalogEntry => ({
+        exclusive: i % 7 === 0, hasCooldown: false, hasReset: false, tier: 1, levelMin: i % 120, levelRec: 0, levelMax: 0, giverWcid: 0, questId: `quest_${i}`, title: `Synthetic Quest ${i}`, giverName: 'Giver', categories: 0,
+        reward: { status: 'derived', random: i % 3 === 0, varies: false, partial: false, lines: ['1,000 XP', 'A Sword of Testing', 'One of 3: A, B, C', 'Plus 5 pyreals'] },
+      })) },
+      { hash: GOLDEN_HASH, serverNowUnix: NOW, records: Array.from({ length: 1200 }, () => ({ primary: false, started: false, complete: false, cooldown: false, eligible: true, maxSolvesReached: false, kind: 'once' as const, group: 'notStarted' as const, availableAtUnix: 0 })) },
+    );
+    const win = await loadDomWindow();
+    const doc: Document = win.document;
+    const panel = new QuestLogPanel(doc, doc.body, {
+      requestPage: () => true, track: () => {}, random: () => {}, requestList: () => true, playerLevel: () => 60,
+      loadPosition: () => null, savePosition: () => {}, isDisabled: () => false,
+    });
+    panel.open();
+    const src = () => ({ entries, serverNowUnix: NOW });
+    const t0 = performance.now();
+    panel.update(1, 1, () => buildLogView(null, 0), false, src);
+    const first = performance.now() - t0;
+    const search = doc.querySelector('.dwql-search') as HTMLInputElement;
+    const times: number[] = [];
+    for (let i = 0; i < 5; i++) {
+      search.value = i % 2 ? 'quest' : 'Quest 1';
+      const t1 = performance.now();
+      search.dispatchEvent(new win.Event('input'));
+      times.push(performance.now() - t1);
+    }
+    expect(doc.querySelectorAll('.dwql-row').length).toBeGreaterThan(0);
+    console.log(`DOM build, 1,200 rows with 4 reward lines each, happy-dom: first render ${first.toFixed(1)} ms; search redraws ${times.map((x) => x.toFixed(1)).join(', ')} ms`);
+    expect(first).toBeLessThan(30_000);
   });
 });

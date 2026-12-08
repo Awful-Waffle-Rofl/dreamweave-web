@@ -74,7 +74,8 @@ export class QuestTrackerFeed {
       nowMs: () => (deps.nowMs ?? Date.now)(),
       sendCatalogRequest: (hash) => this.requestHash(OP_CATALOG, hash),
       sendStatusRequest: (hash) => this.requestHash(OP_STATUS, hash),
-      onEntries: (entries) => deps.store.setFullLog(entries),
+      onEntries: (entries) => { deps.store.setListStalled(false); deps.store.setFullLog(entries); },
+      onFailed: () => deps.store.setListStalled(true),
       log: deps.log,
       schedule: (fn, ms) => (deps.schedule ?? scheduleTimeout)(fn, ms),
     });
@@ -153,7 +154,7 @@ export class QuestTrackerFeed {
     if (this.deps.store.wireVersion === 3) {
       // v3: the catalog comes from the cache and the server (op 9), the status from op 10; both through the catalog client.
       if (!this.subscribed) return false;
-      this.dropList();
+      this.dropList(); // clears listStalled: a Retry shows "Loading" again
       void this.catalog.open();
       return true;
     }
@@ -217,6 +218,9 @@ export class QuestTrackerFeed {
     this.cancelResume = null;
     this.deps.store.setListStalled(false);
   }
+
+  /** The Quest List window closed: stop status refreshes and retries (the verified catalog stays cached). */
+  closeList(): void { this.catalog.pause(); }
 
   /** The session ended (disconnect, logout, world exit): clear the store and re-arm the subscribe. */
   reset(): void {

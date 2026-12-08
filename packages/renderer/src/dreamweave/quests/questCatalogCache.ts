@@ -25,6 +25,8 @@ export interface CatalogCache {
 }
 
 export const CATALOG_DB_NAME = 'dw-quest-catalog';
+/** An open that has not called back by now counts as a failure (the cache then lives in memory). */
+export const IDB_OPEN_TIMEOUT_MS = 3000;
 const STORE = 'catalogs';
 
 export function createMemoryCatalogCache(): CatalogCache {
@@ -48,10 +50,12 @@ const done = (tx: IDBTransaction): Promise<void> =>
 function openDb(factory: IDBFactory): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
     const open = factory.open(CATALOG_DB_NAME, 1);
+    const timer = setTimeout(() => reject(new Error('indexedDB open timed out')), IDB_OPEN_TIMEOUT_MS);
+    const settle = <T>(fn: (v: T) => void) => (v: T): void => { clearTimeout(timer); fn(v); };
     open.onupgradeneeded = () => { open.result.createObjectStore(STORE, { keyPath: 'hash' }); };
-    open.onsuccess = () => resolve(open.result);
-    open.onerror = () => reject(open.error ?? new Error('indexedDB open failed'));
-    open.onblocked = () => reject(new Error('indexedDB open blocked'));
+    open.onsuccess = () => settle(resolve)(open.result);
+    open.onerror = () => settle(reject)(open.error ?? new Error('indexedDB open failed'));
+    open.onblocked = () => settle(reject)(new Error('indexedDB open blocked'));
   });
 }
 
@@ -72,6 +76,25 @@ export function createIndexedDbCatalogCache(factory: IDBFactory, nowMs: () => nu
     broken = true;
   };
   const handle = (): Promise<IDBDatabase> => (db ??= openDb(factory));
+  /** Saves run one after another: two overlapping ones could sweep each other's record away. */
+  let tail: Promise<void> = Promise.resolve();
+  const doSave = async (c: CachedCatalog): Promise<void> => {
+    await memory.save(c); // the session keeps it whatever IndexedDB does
+    if (broken) return;
+    try {
+      const d = await handle();
+      const put = d.transaction(STORE, 'readwrite');
+      put.objectStore(STORE).put({ ...c, savedAt: nowMs() } satisfies StoredCatalog);
+      await done(put);
+      // The new copy is stored: only now drop the others (a failure here leaves an extra old record, which load ignores by savedAt).
+      const sweep = d.transaction(STORE, 'readwrite');
+      const store = sweep.objectStore(STORE);
+      for (const key of (await request(store.getAllKeys())) as IDBValidKey[]) if (key !== c.hash) store.delete(key);
+      await done(sweep);
+    } catch (e) {
+      fail('save', e);
+    }
+  };
   return {
     async load() {
       if (broken) return memory.load();
@@ -85,23 +108,7 @@ export function createIndexedDbCatalogCache(factory: IDBFactory, nowMs: () => nu
         return memory.load();
       }
     },
-    async save(c) {
-      await memory.save(c); // the session keeps it whatever IndexedDB does
-      if (broken) return;
-      try {
-        const d = await handle();
-        const put = d.transaction(STORE, 'readwrite');
-        put.objectStore(STORE).put({ ...c, savedAt: nowMs() } satisfies StoredCatalog);
-        await done(put);
-        // The new copy is stored: only now drop the others (a failure here leaves an extra old record, which load ignores by savedAt).
-        const sweep = d.transaction(STORE, 'readwrite');
-        const store = sweep.objectStore(STORE);
-        for (const key of (await request(store.getAllKeys())) as IDBValidKey[]) if (key !== c.hash) store.delete(key);
-        await done(sweep);
-      } catch (e) {
-        fail('save', e);
-      }
-    },
+    save(c) { return (tail = tail.then(() => doSave(c))); },
   };
 }
 

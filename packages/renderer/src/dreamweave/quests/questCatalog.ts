@@ -17,6 +17,7 @@ import {
   type CatalogEntry, type LogEntry, type QuestTrackerCatalogChunk, type QuestTrackerCatalogState, type QuestTrackerStatus, type StatusRecord,
 } from './questTracker.js';
 import type { CatalogCache } from './questCatalogCache.js';
+import { Sha256 } from '../files/sha256.js';
 
 /** The server floor between two full sends of one catalog is 5 s; the client waits 6 s. */
 export const CATALOG_RETRY_MS = 6000;
@@ -25,14 +26,18 @@ export const CATALOG_MAX_ASKS = 3;
 /** Hash verification failures of one hash before it is given up on. */
 export const CATALOG_MAX_VERIFY_FAILURES = 2;
 export const STATUS_MIN_INTERVAL_MS = 1000;
+/** A cache that has not answered by now counts as holding nothing, so a hung IndexedDB cannot block the download. */
+export const CACHE_LOAD_TIMEOUT_MS = 3000;
 
 export type Digest = (data: Uint8Array) => Promise<Uint8Array>;
 
-/** SHA-256 through WebCrypto. */
+/** SHA-256 through WebCrypto; the repo's pure-JS hasher when the page has no `crypto.subtle` (a plain-http page is not a secure context). */
 export const webCryptoDigest: Digest = async (data) => {
+  const subtle = (globalThis.crypto as Crypto | undefined)?.subtle;
+  if (!subtle) return new Sha256().update(data).digest();
   const copy = new Uint8Array(data.length);
   copy.set(data);
-  return new Uint8Array(await crypto.subtle.digest('SHA-256', copy));
+  return new Uint8Array(await subtle.digest('SHA-256', copy));
 };
 
 const concat = (parts: readonly Uint8Array[]): Uint8Array => {
@@ -65,6 +70,8 @@ export interface QuestCatalogDeps {
   sendStatusRequest(hash: string): boolean;
   /** A merged list changed: the catalog and a status of the same hash are both held. */
   onEntries(entries: LogEntry[]): void;
+  /** The client gave up on the catalog (the cap of asks, or two failed verifications): the UI shows a Retry. `open()` starts over. */
+  onFailed(): void;
   log(text: string): void;
   /** One-shot timer; returns its canceller. */
   schedule(fn: () => void, ms: number): () => void;
@@ -92,6 +99,10 @@ export class QuestCatalogClient {
   private lastStatusMs = -Infinity;
   private cancelTimer: (() => void) | null = null;
   private epoch = 0;
+  /** Hashes ('*' = no hash known yet) given up on. Only open() (an explicit user action or the Retry button) clears them, so a CatalogState or a status round trip cannot restart the asks. */
+  private readonly gaveUp = new Set<string>();
+  /** Hashes whose chunk set is complete and being verified: further chunks of them are duplicates. */
+  private readonly verifying = new Set<string>();
 
   constructor(private readonly deps: QuestCatalogDeps) {}
 
@@ -102,9 +113,13 @@ export class QuestCatalogClient {
   /** The Quest List opened: load the cache (once), then ask for the catalog with the held hash and for the status. */
   async open(): Promise<void> {
     this.wanted = true;
+    // An explicit open (or Retry) starts over: forget earlier give-ups and failed verifications.
+    this.gaveUp.clear();
+    this.verifyFailures.clear();
+    this.pending = null;
     const epoch = this.epoch;
     await this.load();
-    if (epoch !== this.epoch || !this.wanted) return; // the session ended while the cache was loading
+    if (epoch !== this.epoch || !this.wanted) return; // the session ended, or the window closed, while the cache was loading
     if (this.held) this.requestStatus();
     if (!this.pending) this.ask(this.serverHash, this.deps.nowMs());
     this.arm();
@@ -127,6 +142,17 @@ export class QuestCatalogClient {
     this.cancelTimer = null;
   }
 
+  /** The Quest List closed: no more status refreshes or retries; the verified catalog and its cache stay, and open() starts again. */
+  pause(): void {
+    this.wanted = false;
+    this.pending = null;
+    this.statusDirty = false;
+    this.sets.clear();
+    this.statusBuffer = null;
+    this.cancelTimer?.();
+    this.cancelTimer = null;
+  }
+
   /** The Disabled update: the list state goes, the cached catalog stays. */
   disable(): void {
     this.wanted = false;
@@ -139,7 +165,7 @@ export class QuestCatalogClient {
 
   /** Asks for the status (op 10) at most once per second; a request inside the second is sent when it is due. Needs a held catalog. */
   requestStatus(): void {
-    if (!this.wanted || !this.held) return;
+    if (!this.wanted || !this.held || this.gaveUp.size > 0) return; // after a give-up the held catalog is stale: a status for it only makes the server say so
     this.statusDirty = true;
     this.flushStatus();
     this.arm();
@@ -178,6 +204,7 @@ export class QuestCatalogClient {
   onChunk(msg: QuestTrackerCatalogChunk): void {
     if (!this.wanted) return;
     if (this.held && msg.hash === this.held.hash) return; // already held and verified
+    if (this.verifying.has(msg.hash)) return; // a duplicate send overlapping the verification of the same hash
     if (msg.chunkIndex === 0) {
       this.latestHash = msg.hash;
       for (const h of [...this.sets.keys()]) if (h !== msg.hash) this.sets.delete(h); // a newer hash's chunk 0 drops a partial set
@@ -187,9 +214,12 @@ export class QuestCatalogClient {
     if (set && (set.chunkCount !== msg.chunkCount || set.totalGuides !== msg.totalGuides)) { this.sets.delete(msg.hash); set = undefined; }
     if (!set) { set = { chunkCount: msg.chunkCount, totalGuides: msg.totalGuides, parts: new Map() }; this.sets.set(msg.hash, set); }
     set.parts.set(msg.chunkIndex, msg);
+    // A download that is making progress is not re-requested: the 6 s count from the last chunk.
+    if (this.pending && (this.pending.hash === null || this.pending.hash === msg.hash)) { this.pending.hash = msg.hash; this.pending.at = this.deps.nowMs(); this.arm(); }
     if (set.parts.size < set.chunkCount) return;
     this.sets.delete(msg.hash);
-    void this.verifyAndInstall(msg.hash, set);
+    this.verifying.add(msg.hash);
+    void this.verifyAndInstall(msg.hash, set).finally(() => { this.verifying.delete(msg.hash); });
   }
 
   /** Runs due retries; called by the timer and by tests. */
@@ -198,7 +228,7 @@ export class QuestCatalogClient {
     const now = this.deps.nowMs();
     const p = this.pending;
     if (this.wanted && p && now - p.at >= CATALOG_RETRY_MS && !(this.held && this.held.hash === (this.serverHash ?? p.hash))) {
-      if (p.asks >= CATALOG_MAX_ASKS) this.pending = null;
+      if (p.asks >= CATALOG_MAX_ASKS) this.giveUp(this.serverHash ?? p.hash);
       else this.ask(this.serverHash ?? p.hash, now, p.asks);
     }
     this.flushStatus();
@@ -210,8 +240,12 @@ export class QuestCatalogClient {
   private load(): Promise<void> {
     return (this.ready ??= (async () => {
       try {
-        const c = await this.deps.cache.load();
-        if (c) {
+        let cancel = (): void => {};
+        const timeout = new Promise<'timeout'>((res) => { cancel = this.deps.schedule(() => res('timeout'), CACHE_LOAD_TIMEOUT_MS); });
+        const c = await Promise.race([this.deps.cache.load(), timeout]);
+        cancel();
+        if (c === 'timeout') this.deps.log('quest catalog cache: load timed out; downloading without it');
+        else if (c) {
           const parsed = parseRaw(c.raw);
           if (parsed && (await catalogHashOf(this.deps.digest, parsed.raw)) === c.hash) this.held = { hash: c.hash, entries: parsed.entries };
           else this.deps.log('quest catalog cache: the cached copy did not verify; it is ignored');
@@ -230,6 +264,7 @@ export class QuestCatalogClient {
   private noteServerHash(hash: string, fromState: boolean): void {
     if (!this.wanted || !this.loaded) return; // before open() finishes loading, open() itself sends the one request
     if (hash === NO_HASH) return;
+    if (this.gaveUp.has(hash) || this.gaveUp.has('*')) return; // given up on: only open() / Retry asks again
     if (this.held && this.held.hash === hash) { // unchanged: nothing to download
       this.pending = null;
       if (fromState) this.requestStatusIfNeeded();
@@ -285,13 +320,15 @@ export class QuestCatalogClient {
       this.deps.log(`quest catalog: the downloaded catalog did not verify (attempt ${n}); the held copy is kept`);
       // Ask again no sooner than 6 s after the last full send (the pending record still carries that time), unless given up on.
       if (n < CATALOG_MAX_VERIFY_FAILURES) this.pending = { hash, at: this.pending?.at ?? this.deps.nowMs(), asks: Math.min(this.pending?.asks ?? 1, CATALOG_MAX_ASKS - 1) };
-      else this.pending = null;
+      else this.giveUp(hash);
       this.arm();
       return;
     }
     if (this.latestHash !== null && this.latestHash !== hash) return; // a newer catalog started arriving while this one was verified
     this.held = { hash, entries };
-    this.pending = null;
+    this.sets.delete(hash);
+    // A CatalogState for a newer hash may have been asked for while this one was verified: its record stays.
+    if (this.serverHash === null || this.serverHash === hash) this.pending = null;
     this.heldStatus = null; // a status of the previous catalog does not fit the new positions
     this.statusBuffer = null;
     this.verifyFailures.delete(hash);
@@ -299,6 +336,14 @@ export class QuestCatalogClient {
     catch (e) { this.deps.log(`quest catalog cache: save failed (${e instanceof Error ? e.message : String(e)})`); }
     if (epoch !== this.epoch) return;
     this.requestStatus();
+  }
+
+  /** Ends the asks for `hash` (null: no hash known yet) until the next open(); the UI is told so it can offer Retry. */
+  private giveUp(hash: string | null): void {
+    this.pending = null;
+    this.gaveUp.add(hash ?? '*');
+    this.deps.log(`quest catalog: giving up on the catalog download until the list is opened again`);
+    this.deps.onFailed();
   }
 
   private publish(): void {

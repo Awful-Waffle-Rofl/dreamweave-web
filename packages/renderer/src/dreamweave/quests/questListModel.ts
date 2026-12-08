@@ -66,14 +66,14 @@ export const REWARD_UNKNOWN_TEXT = 'Reward not listed';
 
 /**
  * The hint under a row's reward lines, from the summary's flags. Random (a probability roll or random loot) reads 'Chance';
- * a line that starts "One of" (the server's pick-list lines) reads 'Pick one'; Varies and Partial add what they warn about.
+ * a line that starts "One of" (the server's pick-list lines) reads 'Pick one' (both can show); Varies and Partial add what they warn about.
  * The server sends no flag for a pick-list, so that one comes from the line text.
  */
 export function rewardHintOf(r: QuestReward): string | null {
   if (r.status !== 'derived') return null;
   const parts: string[] = [];
   if (r.random) parts.push('Chance');
-  else if (r.lines.some((l) => l.startsWith('One of'))) parts.push('Pick one');
+  if (r.lines.some((l) => l.startsWith('One of'))) parts.push('Pick one');
   if (r.varies) parts.push('Varies by player');
   if (r.partial) parts.push('May give more');
   return parts.length > 0 ? parts.join(' · ') : null;

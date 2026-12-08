@@ -51,6 +51,8 @@ export interface QuestLogPanelDeps {
   placeFor?(w: number, h: number): { x: number; y: number } | null;
   /** The shared window-opacity options (the two chat opacity options, present once set). Absent: fully opaque. */
   windowOpacity?(): ChatOpacityOptions;
+  /** The window closed (the x, the toggle, Disabled or the end of the session): the feed stops refreshing the v3 status. */
+  onClose?(): void;
 }
 
 function css(): string {
@@ -178,6 +180,7 @@ export class QuestLogPanel {
   }
 
   close(): void {
+    if (this.root) this.deps.onClose?.();
     this.root?.remove();
     this.root = null;
     this.opacity = null;
