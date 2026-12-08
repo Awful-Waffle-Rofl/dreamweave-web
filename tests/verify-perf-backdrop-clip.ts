@@ -135,7 +135,10 @@ describe('the draw cull (?backdropclip=)', () => {
     const hidden = ['A', 'B', 'C', 'D', 'E', 'F'].filter((n) => !l.visible.includes(n));
     expect(sorted(d.tagged)).toEqual(sorted(hidden));
     expect(hidden).toEqual(['B', 'C', 'F']);
-    expect(Object.values(w.backdrop).some((m) => WOULD_CULL_KEY in m.userData), 'the tags are cleared after the render').toBe(false);
+    // The tags outlive the render (the sweep reads them while it replays the frame) and go at the next expire(), which main.ts calls once per frame.
+    expect(sorted(['A', 'B', 'C', 'D', 'E', 'F'].filter((n) => w.backdrop[n].userData[WOULD_CULL_KEY] === true))).toEqual(['B', 'C', 'F']);
+    dry.expire();
+    expect(Object.values(w.backdrop).some((m) => WOULD_CULL_KEY in m.userData), 'expire() clears them').toBe(false);
   });
 
   it('a see-through cell surface is an opening: what shows through it still draws (owner ruling: no visible change)', () => {
@@ -266,6 +269,8 @@ describe('the draw cull (?backdropclip=)', () => {
     renderer.render = (s: THREE.Object3D, c: THREE.Camera) => { if (first) { kept.push(w.backdrop.B.userData.dwWouldCullCasterKept === true, w.backdrop.C.userData.dwWouldCullCasterKept === true); first = false; } orig(s, c); };
     renderIndoorView(renderer, w.scene, cam(), ctxOf(clip));
     expect(kept).toEqual([true, false]);
+    expect(w.backdrop.B.userData.dwWouldCullCasterKept, 'still there after the render, for the sweep').toBe(true);
+    clip.expire();
     expect('dwWouldCullCasterKept' in w.backdrop.B.userData).toBe(false);
   });
 });

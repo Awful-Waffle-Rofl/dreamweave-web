@@ -23631,6 +23631,7 @@ async function main() {
       }
       const mem = firstDrawUploads ? sceneManager.renderer?.info.memory : undefined;
       const tex0 = mem ? mem.textures : 0, geo0 = mem ? mem.geometries : 0, r0 = mem ? performance.now() : 0;
+      backdropClip.expire();
       sceneManager.render();
       if (isDreamWeave()) doorwayRectCull.afterRender();
       if (mem && firstDrawUploads) {

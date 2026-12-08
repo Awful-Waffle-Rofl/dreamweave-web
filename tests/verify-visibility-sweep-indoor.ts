@@ -196,6 +196,45 @@ describe('indoor replay: the state each pass had', () => {
   });
 });
 
+describe('indoor replay: a draw hidden for the backdrop render only', () => {
+  /** The backdrop clip (Round 1 H) hides a NESTED backdrop mesh before the backdrop render and restores it right after, so it is visible again by the time the replay runs. */
+  async function hiddenNested(src = SWEEP_PAGE_SRC): Promise<{ cap: SweepCapture; api: Api }> {
+    const t = tent();
+    const far = t.rig.scene.children.find((c) => c.name === 'server_far')!;
+    const group = new THREE.Group();
+    group.name = 'landblock_group';
+    t.rig.scene.add(group);
+    group.add(far);
+    let calls = 0;
+    const draw = t.host.drawWorld;
+    t.host.drawWorld = () => { calls = 0; draw(); };
+    const api = await setup(t, {}, src);
+    const live = t.rig.renderer.render.bind(t.rig.renderer);
+    // installed AFTER the sweep's own wrapper, so it encloses it as the hook's hide encloses the game's render
+    t.rig.renderer.render = ((sc: THREE.Object3D, cam: THREE.Camera) => {
+      if (calls++ !== 0) { live(sc, cam); return; }
+      far.visible = false;
+      try { live(sc, cam); } finally { far.visible = true; }
+    }) as typeof t.rig.renderer.render;
+    return { cap: await api.capture(), api };
+  }
+  it('the replay hides it again: the backdrop pass lines up with the game\'s own draws and does not list it', async () => {
+    const { cap, api } = await hiddenNested();
+    expect(cap.rounds[0].pass!.kind).toBe('backdrop');
+    expect([...seenIn(cap, 0).keys()].sort()).toEqual(['server_near', 'server_tree', 'terrainpool', 'vis_plain']);
+    expect(cap.rounds[0].pass!.draws).toBe(4);
+    expect(cap.rounds.map((r) => r.fidelity.mismatch)).toEqual([0, 0]);
+    expect(judgeCapture(cap)).toEqual([]);
+    api.dispose();
+  });
+  it('MUTATION: a snapshot of the top level only replays the restored draw, and the pass no longer lines up', async () => {
+    const src = mut(SWEEP_PAGE_SRC, "    for (let i = 0; i < kids.length; i++) if (vis[i] === 1) walkHidden(kids[i]);\n", "");
+    const { cap, api } = await hiddenNested(src);
+    expect(judgeCapture(cap).join(' ')).toMatch(/replay draw count|unjudged|mismatch/);
+    api.dispose();
+  });
+});
+
 describe('indoor replay: unjudged passes are reported with their counts, not dropped and not fatal', () => {
   it('one broken pass is unjudged with the game\'s draw and triangle counts; the pose keeps its other pass; most of the frame unjudged fails the pose', async () => {
     const api = await setup(tent());

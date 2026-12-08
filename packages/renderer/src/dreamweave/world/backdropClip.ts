@@ -153,6 +153,7 @@ export class BackdropClip implements BackdropClipHook {
     const st = this.stats;
     st.frames++;
     this.release();
+    this.expire();
     const { views, ids } = this;
     this.viewProj.multiplyMatrices(frame.camera.projectionMatrix, frame.camera.matrixWorldInverse);
     const e = this.viewProj.elements;
@@ -226,7 +227,7 @@ export class BackdropClip implements BackdropClipHook {
   /** Where this backdrop render's entries start in cullHiddenCasters (null: none were listed). */
   private castersBase: number | null = null;
 
-  /** Restore every hide, drop every tag, and take this render's casters off the shadow pass's list. Idempotent. */
+  /** Restore every hide and take this render's casters off the shadow pass's list. Idempotent. The dry tags stay: see `expire`. */
   private release(): void {
     for (const m of this.hidden) m.visible = true;
     this.hidden.length = 0;
@@ -234,6 +235,15 @@ export class BackdropClip implements BackdropClipHook {
       if (cullHiddenCasters.length > this.castersBase) cullHiddenCasters.length = this.castersBase;
       this.castersBase = null;
     }
+  }
+
+  /**
+   * Drop the dry tags. They outlive the backdrop render on purpose (as the doorway cull's do): the visibility sweep reads them while it replays the frame, after the
+   * game's own draws, so a tag cleared with the render would never be seen. main.ts calls this once per frame before the world draw, so a tag is never older
+   * than the frame that set it (no stale tag outdoors, none after a switch is turned off); begin() calls it too.
+   */
+  expire(): void {
+    if (this.tagged.length === 0) return;
     for (const o of this.tagged) { delete o.userData[WOULD_CULL_KEY]; delete o.userData[WOULD_CULL_CASTER_KEPT_KEY]; }
     this.tagged.length = 0;
   }
