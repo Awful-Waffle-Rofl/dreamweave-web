@@ -89,7 +89,8 @@ export function ablationAddsWork(name: string): boolean {
   return ABLATIONS.find((a) => a.name === name)?.addsWork === true;
 }
 
-export interface ControlJudgement { ok: boolean; reason: string }
+/** `vacuous` is true only for the refusal "the base quantity was 0": the ablation had nothing to remove at this place, which is data about the place, not a fault of the run. */
+export interface ControlJudgement { ok: boolean; reason: string; vacuous?: boolean }
 
 /**
  * Judge a control from its base and ablated observations. A control that would pass with nothing measured fails here: an empty list, a
@@ -99,7 +100,7 @@ export function judgeControl(expect: ControlExpect, base: readonly number[], abl
   if (base.length === 0 || ablated.length === 0) return { ok: false, reason: `no observation (base ${base.length}, ablated ${ablated.length})` };
   for (const v of [...base, ...ablated]) if (typeof v !== 'number' || !Number.isFinite(v)) return { ok: false, reason: `non-finite observation ${String(v)}` };
   const minBase = Math.min(...base);
-  if (!(minBase > 0)) return { ok: false, reason: `vacuous: the base quantity was ${minBase} in at least one base slice, so the ablation had nothing to remove` };
+  if (!(minBase > 0)) return { ok: false, vacuous: true, reason: `vacuous: the base quantity was ${minBase} in at least one base slice, so the ablation had nothing to remove` };
   const maxAbl = Math.max(...ablated);
   if (expect.kind === 'zero') {
     return maxAbl === 0
@@ -482,6 +483,7 @@ const objectsCullCastersOff: Ablation = {
 };
 
 /**
+ * (Every doorway row's base arm also opens with ?doorwayplanes=0: the planes stage is on by default since PR #312 and would hide more on top of the rule this row prices. The doorway row deltas are STANDALONE (the other rules and planes held off in the base arm), so they must not be summed or read as what a rule buys in production: the planes row is the only marginal-on-the-full-stack figure.)
  * doorway.flood: the perf-lab candidate doorway-flood (dreamweave/world/doorwayFlood.ts). The flood is ON by default (owner ruling 2026-12-06), so the row opens the page with ?doorwayflood=0&doorwayquery=0&doorclose=0 (baseParams: the base arm lacks the flood AND both occlusion rules, rule 1 turning on with the flood and rule 2 hiding rooms of its own, so the delta is the flood alone; apply refuses when either rule is on) and this entry turns it ON (a
  * removes-work entry like the hidden kinds: its delta is the cost of the interior draws the flood stops submitting, not a saving put back): walls, furniture and object
  * parts of a building seen from outdoors are tested against the rectangles of the retail portal walk through their own doorway instead of the union of every punch.
@@ -501,16 +503,16 @@ const FLOOD_CONTROL_DROP = 0.02;
 const doorwayFlood: Ablation = {
   name: DOORWAY_FLOOD_NAME,
   describe: 'turns the doorway flood ON (acDebug.setDoorwayFlood(true); the page is opened with ?doorwayflood=0, the flood being on by default): walls, furniture and object parts of a building seen from outdoors are tested against the rectangles of the retail portal walk through their own doorway instead of the union of every punch, so rooms the walk does not reach stop being drawn; the page is opened with both occlusion rules off too (?doorclose=0&doorwayquery=0), so only the flood changes; it refuses when the flood is already on in the page, either rule is on, the flood culls nothing at this spot or is in dry mode, and the control needs a doorway-clipped interior in view',
-  baseParams: [['doorwayflood', '0'], ['doorwayquery', '0'], ['doorclose', '0']],
+  baseParams: [['doorwayflood', '0'], ['doorwayquery', '0'], ['doorclose', '0'], ['doorwayplanes', '0']],
   apply: `(() => {
     const d = (${AC_DEBUG}); if (!d || typeof d.setDoorwayFlood !== 'function') throw new Error(${JSON.stringify(DOORWAY_FLOOD_NAME)} + ': acDebug.setDoorwayFlood is missing (renamed, or the page predates the candidate)');
     const S = (window.__perfAbl ||= {}); if (S[${JSON.stringify(DOORWAY_FLOOD_NAME)}]) { const r0 = d.setDoorwayFlood(true); return { already: true, floodCulled: r0.floodCulled | 0, touched: [] }; }
     const cur = d.setDoorwayFlood();
     if (cur.on) throw new Error(${JSON.stringify(DOORWAY_FLOOD_NAME)} + ': the doorway flood is already on in the base arm (it is on by default), so the row would measure nothing: open the page with ?doorwayflood=0 (perf-ablate adds it unless --param doorwayflood= says otherwise)');
     // Rule 1 needs the flood and rule 2 hides rooms of its own: either one live in the base arm would be switched on (rule 1) or priced (rule 2) by this row too.
-    for (const [fn, label] of [['setDoorClose', 'rule 1 (?doorclose=0)'], ['setDoorwayQuery', 'rule 2 (?doorwayquery=0)']]) {
+    for (const [fn, label] of [['setDoorClose', 'rule 1 (?doorclose=0)'], ['setDoorwayQuery', 'rule 2 (?doorwayquery=0)'], ['setDoorwayPlanes', 'the planes stage (?doorwayplanes=0)']]) {
       const rs = typeof d[fn] === 'function' ? d[fn]() : null;
-      if (rs && rs.on && !rs.dry) throw new Error(${JSON.stringify(DOORWAY_FLOOD_NAME)} + ': ' + label + ' is on in the base arm, so the row would price it together with the flood (rule 1 turns on with the flood; both rules are on by default): open the page with ?doorclose=0&doorwayquery=0 (perf-ablate adds them unless --param says otherwise)');
+      if (rs && rs.on && !rs.dry) throw new Error(${JSON.stringify(DOORWAY_FLOOD_NAME)} + ': ' + label + ' is on in the base arm, so the row would price it together with the flood (rule 1 turns on with the flood; both rules and the planes stage are on by default): open the page with ?doorclose=0&doorwayquery=0&doorwayplanes=0 (perf-ablate adds them unless --param says otherwise)');
     }
     const was = cur.override;
     const r = d.setDoorwayFlood(true);
@@ -544,6 +546,7 @@ const doorwayFlood: Ablation = {
 };
 
 /**
+ * (Every doorway row's base arm also opens with ?doorwayplanes=0: the planes stage is on by default since PR #312 and would hide more on top of the rule this row prices. The doorway row deltas are STANDALONE (the other rules and planes held off in the base arm), so they must not be summed or read as what a rule buys in production: the planes row is the only marginal-on-the-full-stack figure.)
  * doorway.query: the perf-lab candidate doorway-occlusion rule 2 (dreamweave/world/doorwayQuery.ts), measured ON TOP of the doorway flood: the flood must already be
  * on and live (it is on by default; the page is opened with `?doorwayquery=0&doorclose=0` through baseParams, so BOTH arms run the flood, rule 1 is off in both, and only the ablated arm runs rule 2; apply refuses when rule 1 is on), and this entry turns the rule on (`acDebug.setDoorwayQuery(true, false)`):
  * a doorway whose portal-punch mark draw reads zero samples opens nothing, so the rooms only it reaches stop being drawn. A removes-work entry. Apply remembers the
@@ -561,7 +564,7 @@ const QUERY_CONTROL_DROP = 0.02;
 const doorwayQuery: Ablation = {
   name: DOORWAY_QUERY_NAME,
   describe: 'turns doorway occlusion rule 2 ON (acDebug.setDoorwayQuery(true, false); the page is opened with ?doorwayquery=0, the rule being on by default) on top of the doorway flood, which must be on in the page (its default; never --param doorwayflood=0): a doorway whose portal-punch mark draw reads zero samples opens nothing, so the walls, furniture and object parts only it reaches stop being drawn; rule 1 is held off in both arms (?doorclose=0); it refuses when the rule is already on in the page, rule 1 is on, the flood is off or dry or the watchdog already latched the queries off, and the control needs interior meshes held to a punch in view',
-  baseParams: [['doorwayquery', '0'], ['doorclose', '0']],
+  baseParams: [['doorwayquery', '0'], ['doorclose', '0'], ['doorwayplanes', '0']],
   apply: `(() => {
     const d = (${AC_DEBUG}); if (!d || typeof d.setDoorwayQuery !== 'function' || typeof d.setDoorwayFlood !== 'function') throw new Error(${JSON.stringify(DOORWAY_QUERY_NAME)} + ': acDebug.setDoorwayQuery or setDoorwayFlood is missing (renamed, or the page predates the candidate)');
     const S = (window.__perfAbl ||= {}); if (S[${JSON.stringify(DOORWAY_QUERY_NAME)}]) { const r0 = d.setDoorwayQuery(true, false); return { already: true, queryHiddenGates: r0.queryHiddenGates | 0, touched: [] }; }
@@ -569,6 +572,8 @@ const doorwayQuery: Ablation = {
     if (!fl.on || fl.dry) throw new Error(${JSON.stringify(DOORWAY_QUERY_NAME)} + ': the doorway flood is ' + (fl.dry ? 'in dry mode' : 'off') + ': the row is measured on top of a live flood (on by default; the page must not be opened with ?doorwayflood=0), otherwise it would price the flood');
     const r1 = typeof d.setDoorClose === 'function' ? d.setDoorClose() : null;
     if (r1 && r1.on && !r1.dry) throw new Error(${JSON.stringify(DOORWAY_QUERY_NAME)} + ': rule 1 is on in the base arm (it is on by default), so the row would price it too: open the page with ?doorclose=0 (perf-ablate adds it unless --param doorclose= says otherwise)');
+    const ps = typeof d.setDoorwayPlanes === 'function' ? d.setDoorwayPlanes() : null;
+    if (ps && ps.on && !ps.dry) throw new Error(${JSON.stringify(DOORWAY_QUERY_NAME)} + ': the planes stage is on in the base arm (on by default), so the row would price it together with the rule: open the page with ?doorwayplanes=0 (perf-ablate adds it unless --param doorwayplanes= says otherwise)');
     const was = d.setDoorwayQuery();
     if (was.on && !was.dry) throw new Error(${JSON.stringify(DOORWAY_QUERY_NAME)} + ': rule 2 is already on in the base arm (it is on by default), so the row would measure nothing: open the page with ?doorwayquery=0 (perf-ablate adds it unless --param doorwayquery= says otherwise)');
     const wasOverride = was.override === undefined ? null : was.override; const wasDry = !!was.dry;
@@ -603,6 +608,65 @@ const doorwayQuery: Ablation = {
 };
 
 /**
+ * doorway.planes: the second stage of the doorway cull (dreamweave/world/portalViews.ts, PR #312), measured ON TOP of whatever the page runs (the flood and both occlusion rules are on by default).
+ * The stage is ON by default in DreamWeave (owner ruling after the PR #312 live proof), so the row opens the page with ?doorwayplanes=0 (baseParams: off in the base arm, and the config kill
+ * switch cannot turn it on), as terrain.cull does. This entry turns the stage on (`acDebug.setDoorwayPlanes(true, false)`): walls, furniture and
+ * object parts the rectangle cull KEPT are tested again from their true bound against the doorway as world half-spaces, behind-the-eye bounds included. A removes-work entry. Apply remembers
+ * the override and the dry flag, and REFUSES when the stage is already on in the page (the base arm must lack it: it is on by default, so ?doorwayplanes=0 opens it off), when the page is in dry mode (`?doorwayplanesdry=1`: it tags and hides nothing), and
+ * when the stage culls nothing at this spot (`planesCulled` 0: indoors, no doorway in view, or nothing left for it to hide), because the row would then measure the toggle, not the stage.
+ * Revert puts the override and dry flag back and answers the stage's counters read BEFORE the switch-off (`planesStats`), which ride in each slice's `revertInfo`.
+ *
+ * The control reads the cull's own counts, as doorway.query does (no renderBufferDirect wrapper, so no mesh counts of the scene are involved): interior meshes held to a punch that the cull
+ * considered and did not hide, (clippedMeshes - culled) + (furnitureClipped - furnitureCulled) + (objectPartsClipped - objectPartsCulled); `planesCulled` is a subset of the culled counters, so with
+ * the stage on that count must drop by PLANES_CONTROL_DROP. The scene fingerprint carries the stage's switch as one scalar handle (`acDebug.doorwayPlanes`: override/dry), so a revert that leaves
+ * the override behind fails the restore check.
+ */
+const DOORWAY_PLANES_NAME = 'doorway.planes';
+const PLANES_CONTROL_DROP = 0.02;
+
+const doorwayPlanes: Ablation = {
+  name: DOORWAY_PLANES_NAME,
+  baseParams: [['doorwayplanes', '0']],
+  describe: 'turns the doorway planes stage ON (acDebug.setDoorwayPlanes(true, false); the page is opened with ?doorwayplanes=0, the stage being on by default) on top of the cull the page runs (flood and rules as they default): the walls, furniture and object parts the rectangle cull kept are tested again from their true bound against the doorway as world half-spaces, behind-the-eye bounds included, and the ones outside every opening stop being drawn; it refuses when the stage is already on in the page (it is on by default), the page is in dry mode (?doorwayplanesdry=1) or the stage culls nothing at this spot, and the control needs interior meshes held to a punch in view',
+  apply: `(() => {
+    const d = (${AC_DEBUG}); if (!d || typeof d.setDoorwayPlanes !== 'function') throw new Error(${JSON.stringify(DOORWAY_PLANES_NAME)} + ': acDebug.setDoorwayPlanes is missing (renamed, or the page predates the candidate)');
+    const S = (window.__perfAbl ||= {}); if (S[${JSON.stringify(DOORWAY_PLANES_NAME)}]) { const r0 = d.setDoorwayPlanes(true, false); return { already: true, planesCulled: r0.planesCulled | 0, touched: [] }; }
+    const was = d.setDoorwayPlanes();
+    if (was.on && !was.dry) throw new Error(${JSON.stringify(DOORWAY_PLANES_NAME)} + ': the doorway planes stage is already on in the base arm (it is on by default), so the row would measure nothing: open the page with ?doorwayplanes=0 (perf-ablate adds it unless --param doorwayplanes= says otherwise)');
+    const wasOverride = was.override === undefined ? null : was.override; const wasDry = !!was.dry;
+    const r = d.setDoorwayPlanes(true, false);
+    if (r.dry) { d.setDoorwayPlanes(wasOverride, wasDry); throw new Error(${JSON.stringify(DOORWAY_PLANES_NAME)} + ': the stage is in dry mode (?doorwayplanesdry=1): it tags and hides nothing, so the row would measure nothing; open the page without ?doorwayplanesdry'); }
+    if (!((r.planesCulled | 0) > 0)) { d.setDoorwayPlanes(wasOverride, wasDry); throw new Error(${JSON.stringify(DOORWAY_PLANES_NAME)} + ': the planes stage culled nothing at this spot (planesOpenings ' + (r.planesOpenings | 0) + ', clippedMeshes ' + (r.clippedMeshes | 0) + '): indoors, no doorway in view, or nothing left for it to hide, so the row would measure nothing'); }
+    S[${JSON.stringify(DOORWAY_PLANES_NAME)}] = { override: wasOverride, dry: wasDry };
+    return { was: wasOverride, wasDry, on: r.on, planesCulled: r.planesCulled | 0, planesBehindResolved: r.planesBehindResolved | 0, planesOpenings: r.planesOpenings | 0, touched: [] };
+  })()`,
+  revert: `(() => {
+    const S = window.__perfAbl; const rec = S && S[${JSON.stringify(DOORWAY_PLANES_NAME)}]; if (!rec) return { restored: false, replacedByGame: false, gameOwned: [] };
+    const d = (${AC_DEBUG});
+    const before = d && typeof d.setDoorwayPlanes === 'function' ? d.setDoorwayPlanes() : null;
+    const planesStats = before ? { planesCulled: before.planesCulled | 0, planesBehindResolved: before.planesBehindResolved | 0, planesOpenings: before.planesOpenings | 0, culled: before.culled | 0 } : null;
+    const r = d && typeof d.setDoorwayPlanes === 'function' ? d.setDoorwayPlanes(rec.override, rec.dry) : null;
+    delete S[${JSON.stringify(DOORWAY_PLANES_NAME)}];
+    return { restored: !!r && r.override === rec.override, replacedByGame: false, gameOwned: [], planesStats };
+  })()`,
+  control: {
+    quantity: 'interior meshes held to a doorway punch that the cull considered and did not hide, per frame (clipped walls + furniture + object parts minus those hidden)',
+    observe: `(async () => {
+      const d = (${AC_DEBUG}); if (!d || typeof d.setDoorwayPlanes !== 'function') throw new Error('observe: acDebug.setDoorwayPlanes is missing');
+      let sum = 0, n = 0;
+      for (let i = 0; i < ${CONTROL_FRAMES}; i++) {
+        await new Promise((res) => requestAnimationFrame(() => res()));
+        const s = d.setDoorwayPlanes();
+        sum += ((s.clippedMeshes | 0) - (s.culled | 0)) + ((s.furnitureClipped | 0) - (s.furnitureCulled | 0)) + ((s.objectPartsClipped | 0) - (s.objectPartsCulled | 0)); n++;
+      }
+      return n ? sum / n : 0;
+    })()`,
+    expect: { kind: 'dropBy', frac: PLANES_CONTROL_DROP },
+  },
+};
+
+/**
+ * (Every doorway row's base arm also opens with ?doorwayplanes=0: the planes stage is on by default since PR #312 and would hide more on top of the rule this row prices. The doorway row deltas are STANDALONE (the other rules and planes held off in the base arm), so they must not be summed or read as what a rule buys in production: the planes row is the only marginal-on-the-full-stack figure.)
  * doorway.doorclose: the perf-lab candidate doorway-occlusion rule 1 (dreamweave/world/doorwayDoors.ts), measured ON TOP of the doorway flood: the flood must already be on and live
  * (it is on by default; the page is opened with `?doorclose=0&doorwayquery=0` through baseParams, so BOTH arms run the flood, rule 2 is off in both, and only the ablated arm runs rule 1; apply refuses when rule 2 is on), and this entry turns the rule on (`acDebug.setDoorClose(true, false)`): a closed, opaque door
  * blocks its doorway, so the walls, furniture and object parts behind it lose their rectangle and stop being drawn (the door's own parts and the punch stay). A removes-work entry.
@@ -621,7 +685,7 @@ const DOORCLOSE_CONTROL_DROP = 0.02;
 const doorwayDoorclose: Ablation = {
   name: DOORWAY_DOORCLOSE_NAME,
   describe: 'turns doorway occlusion rule 1 ON (acDebug.setDoorClose(true, false); the page is opened with ?doorclose=0, the rule being on by default) on top of the doorway flood, which must be on in the page (its default; never --param doorwayflood=0): a closed, opaque door blocks its doorway, so the walls, furniture and object parts behind it stop being drawn; rule 2 is held off in both arms (?doorwayquery=0); it refuses when the rule is already on in the page, rule 2 is on, the flood is off or dry or the cull counts no gate a closed door blocks here, and the control needs interior meshes held to a punch in view',
-  baseParams: [['doorclose', '0'], ['doorwayquery', '0']],
+  baseParams: [['doorclose', '0'], ['doorwayquery', '0'], ['doorwayplanes', '0']],
   apply: `(() => {
     const d = (${AC_DEBUG}); if (!d || typeof d.setDoorClose !== 'function' || typeof d.setDoorwayFlood !== 'function') throw new Error(${JSON.stringify(DOORWAY_DOORCLOSE_NAME)} + ': acDebug.setDoorClose or setDoorwayFlood is missing (renamed, or the page predates the candidate)');
     const S = (window.__perfAbl ||= {}); if (S[${JSON.stringify(DOORWAY_DOORCLOSE_NAME)}]) { const r0 = d.setDoorClose(true, false); return { already: true, doorBlockedGates: r0.doorBlockedGates | 0, touched: [] }; }
@@ -629,6 +693,8 @@ const doorwayDoorclose: Ablation = {
     if (!fl.on || fl.dry) throw new Error(${JSON.stringify(DOORWAY_DOORCLOSE_NAME)} + ': the doorway flood is ' + (fl.dry ? 'in dry mode' : 'off') + ': the row is measured on top of a live flood (on by default; the page must not be opened with ?doorwayflood=0), otherwise it would price the flood');
     const r2 = typeof d.setDoorwayQuery === 'function' ? d.setDoorwayQuery() : null;
     if (r2 && r2.on && !r2.dry) throw new Error(${JSON.stringify(DOORWAY_DOORCLOSE_NAME)} + ': rule 2 is on in the base arm (it is on by default), so the row would price it too: open the page with ?doorwayquery=0 (perf-ablate adds it unless --param doorwayquery= says otherwise)');
+    const ps = typeof d.setDoorwayPlanes === 'function' ? d.setDoorwayPlanes() : null;
+    if (ps && ps.on && !ps.dry) throw new Error(${JSON.stringify(DOORWAY_DOORCLOSE_NAME)} + ': the planes stage is on in the base arm (on by default), so the row would price it together with the rule: open the page with ?doorwayplanes=0 (perf-ablate adds it unless --param doorwayplanes= says otherwise)');
     const was = d.setDoorClose();
     if (was.on && !was.dry) throw new Error(${JSON.stringify(DOORWAY_DOORCLOSE_NAME)} + ': rule 1 is already on in the base arm (it is on by default), so the row would measure nothing: open the page with ?doorclose=0 (perf-ablate adds it unless --param doorclose= says otherwise)');
     const wasOverride = was.override === undefined ? null : was.override; const wasDry = !!was.dry;
@@ -694,6 +760,108 @@ const shadowsOff: Ablation = {
   apply: stubApply('shadows.off', SHADOW_MAP, 'render', `function () { window.__perfAbl['shadows.off'].swallowed++; }`),
   revert: stubRevert('shadows.off', SHADOW_MAP, 'render'),
   control: { quantity: 'shadow caster draws per frame', observe: OBSERVE_SHADOW_DRAWS_JS, expect: { kind: 'zero' } },
+};
+
+/**
+ * The light-source ablations (lights.weapons.off, lights.setup.off, lights.all.off, shadows+lights.off). They flip the game's own debug switches through
+ * `__ac.gfxDebug.set` (the same handle gfx-ab drives): `weaponLights` (weapon and missile lights) and `setupLights` (the retail Setup lights: torches, braziers
+ * and every physics object's own lights, DatLightBudget). Both switches are module state, not scene state, so there is nothing for the scene fingerprint to
+ * compare: the revert asks the report (`gfxDebug.info().lights`) whether each switch is back where apply found it, and answers `restored: false` when not.
+ * The controls read the same report: `weapons` (lights the weapon tracker holds) and `setup` (Setup lights the last budget pass enabled), once per animation
+ * frame for CONTROL_FRAMES frames. A page with no Enhanced graphics (no gfxDebug, or a switch that answers false) throws instead of measuring nothing.
+ */
+const lightsInfoJs = (expr: string, what: string): string => `(async () => {
+    ${FRAMES_JS}
+    const g = window.__ac.gfxDebug; if (!g || typeof g.info !== 'function') throw new Error('observe: __ac.gfxDebug is missing (Enhanced graphics is not installed on this page)');
+    let sum = 0, n = 0;
+    for (let i = 0; i < ${CONTROL_FRAMES}; i++) {
+      await frames(1);
+      const l = g.info().lights;
+      if (!l || typeof l.weapons !== 'number' || typeof l.setup !== 'number') throw new Error('observe: gfxDebug.info().lights is missing or malformed (' + ${JSON.stringify(what)} + ')');
+      sum += (${expr}); n++;
+    }
+    return sum / n;
+  })()`;
+
+/** Flip the named gfxDebug switches off, remembering where each was (the report's `<which>Enabled`). Throws (nothing recorded) when the handle or a switch is missing. */
+function lightSwitchApply(name: string, switches: ReadonlyArray<readonly [string, string]>): string {
+  return `(() => {
+    const g = window.__ac.gfxDebug; if (!g || typeof g.set !== 'function' || typeof g.info !== 'function') throw new Error(${JSON.stringify(name)} + ': __ac.gfxDebug is missing (Enhanced graphics is not installed on this page)');
+    const S = (window.__perfAbl ||= {}); if (S[${JSON.stringify(name)}]) return { already: true, touched: [] };
+    const l0 = g.info().lights; if (!l0) throw new Error(${JSON.stringify(name)} + ': gfxDebug.info().lights is missing');
+    const sw = ${JSON.stringify(switches)}; const prev = {};
+    for (const [sw1, flag] of sw) { if (typeof l0[flag] !== 'boolean') throw new Error(${JSON.stringify(name)} + ': info().lights.' + flag + ' is missing'); prev[sw1] = l0[flag]; }
+    S[${JSON.stringify(name)}] = { prev, swallowed: 0 };
+    for (const [sw1] of sw) if (g.set(sw1, false) !== true) { for (const k of Object.keys(prev)) g.set(k, prev[k]); delete S[${JSON.stringify(name)}]; throw new Error(${JSON.stringify(name)} + ': gfxDebug.set(' + sw1 + ') is not a known switch'); }
+    return { switched: sw.map((x) => x[0]), touched: [] };
+  })()`;
+}
+
+function lightSwitchRevert(name: string, switches: ReadonlyArray<readonly [string, string]>): string {
+  return `(() => {
+    const S = window.__perfAbl; const rec = S && S[${JSON.stringify(name)}]; if (!rec) return { restored: false, replacedByGame: false, gameOwned: [] };
+    const g = window.__ac.gfxDebug; let ok = true;
+    if (g) {
+      for (const k of Object.keys(rec.prev)) g.set(k, rec.prev[k]);
+      const l = g.info().lights; for (const [sw1, flag] of ${JSON.stringify(switches)}) if (!l || l[flag] !== rec.prev[sw1]) ok = false;
+    } else ok = false;
+    delete S[${JSON.stringify(name)}]; return { restored: ok, replacedByGame: !ok, swallowed: 0, mergedKeys: 0, gameOwned: [] };
+  })()`;
+}
+
+const WEAPON_SW = [['weaponLights', 'weaponsEnabled']] as const;
+const SETUP_SW = [['setupLights', 'setupEnabled']] as const;
+const BOTH_SW = [...WEAPON_SW, ...SETUP_SW] as const;
+
+const lightsWeaponsOff: Ablation = {
+  name: 'lights.weapons.off',
+  describe: 'turns the weapon and missile lights off (gfxDebug weaponLights: the Enhanced light set keeps the outdoor static lamps, the weapon tracker is emptied); the retail Setup lights (torches, braziers, object lights) and the sun shadows are not touched',
+  apply: lightSwitchApply('lights.weapons.off', WEAPON_SW),
+  revert: lightSwitchRevert('lights.weapons.off', WEAPON_SW),
+  control: { quantity: 'weapon lights held (gfxDebug.info().lights.weapons)', observe: lightsInfoJs('l.weapons', 'weapons'), expect: { kind: 'zero' } },
+};
+
+const lightsSetupOff: Ablation = {
+  name: 'lights.setup.off',
+  describe: 'turns the retail Setup (DAT) lights off (gfxDebug setupLights: DatLightBudget enables none of the cells\' static torches and braziers nor any object\'s own Setup lights; the fixed light total keeps its fillers so no program recompiles); the weapon lights, the Enhanced outdoor lamps and the sun shadows are not touched',
+  apply: lightSwitchApply('lights.setup.off', SETUP_SW),
+  revert: lightSwitchRevert('lights.setup.off', SETUP_SW),
+  control: { quantity: 'Setup lights enabled (gfxDebug.info().lights.setup)', observe: lightsInfoJs('l.setup', 'setup'), expect: { kind: 'zero' } },
+};
+
+const lightsAllOff: Ablation = {
+  name: 'lights.all.off',
+  describe: 'turns both light sources off at once: the weapon and missile lights and the retail Setup lights (the two switches above); the outdoor static lamps and the sun shadows are not touched',
+  apply: lightSwitchApply('lights.all.off', BOTH_SW),
+  revert: lightSwitchRevert('lights.all.off', BOTH_SW),
+  control: { quantity: 'weapon lights held plus Setup lights enabled', observe: lightsInfoJs('l.weapons + l.setup', 'weapons + setup'), expect: { kind: 'zero' } },
+};
+
+/** Shadow caster draws per frame plus the two light sources, read once per frame: a composite that is 0 only when the sun pass AND both light sources are off. Base reads 0 (vacuous: refused) when either half is 0 on its own. */
+const OBSERVE_SHADOWS_AND_LIGHTS_JS = `(async () => {
+    ${FRAMES_JS}
+    const shadows = await (${OBSERVE_SHADOW_DRAWS_JS.trim()});
+    const lights = await (${lightsInfoJs('l.weapons + l.setup', 'weapons + setup').trim()});
+    // A composite is only a composite when BOTH halves exist in the base scene. With the composite not applied (the base reading), a half that reads 0 (no sun caster pass at night or
+    // in a sealed place, or no lights) makes the row duplicate the other half's ablation, so the base reads 0 and the control refuses the row as vacuous.
+    const S = window.__perfAbl || {};
+    if (!S['shadows.off'] && (shadows <= 0 || lights <= 0)) return 0;
+    return shadows + lights;
+  })()`;
+
+const shadowsLightsOff: Ablation = {
+  name: 'shadows+lights.off',
+  describe: 'shadows.off and lights.all.off together (the sun caster pass skipped, the weapon and Setup lights off): the cost of everything that lights and shades the scene beyond the retail baseline; applied and reverted as one ablation, and the control is the sum of the two quantities, so it reads 0 only when both halves took effect',
+  apply: `(() => {
+    const a = (${stubApply('shadows.off', SHADOW_MAP, 'render', `function () { window.__perfAbl['shadows.off'].swallowed++; }`)});
+    let b; try { b = (${lightSwitchApply('lights.all.off', BOTH_SW)}); } catch (e) { (${stubRevert('shadows.off', SHADOW_MAP, 'render')}); throw e; }
+    return { shadows: a, lights: b, touched: [] };
+  })()`,
+  revert: `(() => {
+    const b = (${lightSwitchRevert('lights.all.off', BOTH_SW)}); const a = (${stubRevert('shadows.off', SHADOW_MAP, 'render')});
+    return { restored: a.restored && b.restored, replacedByGame: a.replacedByGame || b.replacedByGame, swallowed: a.swallowed || 0, mergedKeys: 0, gameOwned: [] };
+  })()`,
+  control: { quantity: 'shadow caster draws per frame plus weapon and Setup lights', observe: OBSERVE_SHADOWS_AND_LIGHTS_JS, expect: { kind: 'zero' } },
 };
 
 /**
@@ -784,6 +952,10 @@ export const ABLATIONS: readonly Ablation[] = [
   hiddenKind('sky.hidden', 'hides the retail sky box and its sky objects (top-level: matrix walk and submit shed) and the Veil sphere and stars (submit only); the scene background colour and fog still apply', SKY_ROOTS_JS),
   hudHidden,
   shadowsOff,
+  lightsWeaponsOff,
+  lightsSetupOff,
+  lightsAllOff,
+  shadowsLightsOff,
   renderNull,
   objectsCullCastersOff,
   interiorsHidden,
@@ -791,6 +963,7 @@ export const ABLATIONS: readonly Ablation[] = [
   doorwayQuery,
   doorwayDoorclose,
   terrainCull,
+  doorwayPlanes,
 ];
 
 export const ABLATION_NAMES: readonly string[] = ABLATIONS.map((a) => a.name);
@@ -818,6 +991,7 @@ export function fingerprintTask(): string {
     const nodes = {}; sm.scene.traverse((o) => { nodes[o.uuid] = o.visible ? 1 : 0; });
     const c = ac.gameUI && ac.gameUI.container;
     const dbg = window.acDebug;
+    const lightsRep = ac.gfxDebug && typeof ac.gfxDebug.info === 'function' ? ac.gfxDebug.info().lights : null;
     const handles = {
       'serverObjectManager.updateAnimations': own(ac.serverObjectManager, 'updateAnimations') ? idOf(ac.serverObjectManager.updateAnimations) : 'proto',
       'serverObjectManager.applyVisibility': own(ac.serverObjectManager, 'applyVisibility') ? idOf(ac.serverObjectManager.applyVisibility) : 'proto',
@@ -828,10 +1002,14 @@ export function fingerprintTask(): string {
       'acDebug.doorwayFlood': dbg && typeof dbg.setDoorwayFlood === 'function' ? String(dbg.setDoorwayFlood().override) : 'none',
       'acDebug.doorClose': dbg && typeof dbg.setDoorClose === 'function' ? String(dbg.setDoorClose().override) + '/' + String(!!dbg.setDoorClose().dry) : 'none',
       'acDebug.doorwayQuery': dbg && typeof dbg.setDoorwayQuery === 'function' ? String(dbg.setDoorwayQuery().override) + '/' + String(!!dbg.setDoorwayQuery().dry) : 'none',
+      'acDebug.doorwayPlanes': dbg && typeof dbg.setDoorwayPlanes === 'function' ? String(dbg.setDoorwayPlanes().override) + '/' + String(!!dbg.setDoorwayPlanes().dry) : 'none',
       'renderer.shadowMap.render': sm.renderer.shadowMap ? (own(sm.renderer.shadowMap, 'render') ? idOf(sm.renderer.shadowMap.render) : 'proto') : 'none',
       'renderer.renderBufferDirect': own(sm.renderer, 'renderBufferDirect') ? idOf(sm.renderer.renderBufferDirect) : 'proto',
       'terrainPool.frustumCulled': ac.terrainRenderer && typeof ac.terrainRenderer.poolMeshes === 'function' ? (ac.terrainRenderer.poolMeshes().some((m) => m.frustumCulled) ? 'on' : 'off') : 'none', // a scalar: pool meshes come and go while streaming, so a per-mesh string would refuse every row's restore check
       'hudContainer.visibility': c && c.style ? String(c.style.visibility) : 'none',
+      // The two light switches (gfxDebug weaponLights / setupLights) are module state, not scene state: the report is the only place they can be read.
+      'gfxDebug.weaponLights': lightsRep ? String(lightsRep.weaponsEnabled) : 'none',
+      'gfxDebug.setupLights': lightsRep ? String(lightsRep.setupEnabled) : 'none',
     };
     return { nodes, handles };
   })()`;

@@ -29,6 +29,7 @@ import { GFX_DEBUG_HANDLE, NO_EFFECTS, type GfxController, type GfxState } from 
 import { NULL_ENV, type GfxWorldEnv } from './env.js';
 import { GfxPipeline } from './GfxPipeline.js';
 import { installLights, setWeaponLightsEnabled } from './lights/index.js';
+import { setSetupLightsEnabled } from '../../effects/DatLightBudget.js';
 import { installLook } from './look/index.js';
 import { installPost } from './post/index.js';
 import { GfxDebugRegistry, GfxEffectsFanout, type GfxFeatureInstaller, type GfxRuntime } from './runtime.js';
@@ -257,6 +258,7 @@ export function installEnhancedGraphics(deps: GfxInstallDeps): GfxInstallation {
       if (deps.debugBag && deps.debugBag[GFX_DEBUG_HANDLE] === controller) delete deps.debugBag[GFX_DEBUG_HANDLE];
       if (deps.debugBag && deps.debugBag[GFX_DEBUG_TOOLS] === debugTools) delete deps.debugBag[GFX_DEBUG_TOOLS];
       setWeaponLightsEnabled(true);
+      setSetupLightsEnabled(true);
     },
   };
 }

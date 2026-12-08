@@ -283,7 +283,7 @@ describe('the front door', () => {
     panel.update(store.get().files);
     const text = panel.el.textContent!;
     expect(text).toContain(START_COPY.reconnectTitle);
-    expect(text).toContain('DreamWeave reads the game files from "Asheron\'s Call". Your browser needs your permission to read that folder again.');
+    expect(text).toContain('DreamWeave reads the game files from "Asheron\'s Call". Your browser needs your permission to read that folder again. If it offers "Allow on every visit", choose that so it stops asking each visit.');
     const allow = [...panel.el.querySelectorAll('button')].find((b) => b.textContent === START_COPY.allowButton)!;
     expect([...panel.el.querySelectorAll('button')].some((b) => b.textContent === START_COPY.otherFolderButton)).toBe(true);
     allow.click();

@@ -17,6 +17,9 @@
     "pinned": [
       "tent-a1a4"
     ],
+    "captures": [
+      "ml-fight"
+    ],
     "nightly": [
       "holtburg-town-view",
       "holtburg-away",
@@ -24,6 +27,17 @@
       "town-noon",
       "a9b4-census",
       "dungeon-1"
+    ],
+    "crowd-matrix": [
+      "crowd-ml-n0-day",
+      "crowd-ml-n0-night",
+      "crowd-ml-n20-day",
+      "crowd-ml-n20-night",
+      "crowd-ml-n40-day",
+      "crowd-ml-n40-night",
+      "crowd-exc-n0",
+      "crowd-exc-n20",
+      "crowd-exc-n40"
     ]
   }
 }

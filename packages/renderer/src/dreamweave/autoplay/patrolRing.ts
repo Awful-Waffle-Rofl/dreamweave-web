@@ -37,17 +37,26 @@ export function outdoorPatrolPlan(anchor: { x: number; y: number }): { route: Ro
   return { route: ringRoute(anchor), hold: { x: anchor.x, y: anchor.y, meters: PATROL_RADIUS_M } };
 }
 
+type DungeonPlan = { route: Route; hold: null; noDrops: true } | { refused: string };
+type PatrolPlanAnswer = { route: Route; hold: { x: number; y: number; meters: number } | null; noDrops?: boolean } | { refused: string };
+
 /**
  * Patrol's plan where the character stands when it is turned on (main.ts's AutoPlayDeps.patrolPlan): outdoors (not a
  * sealed interior: a house's rooms count as outdoors) the ring; in a dungeon, `dungeon`'s plan (dungeonTour.ts
- * dungeonPatrolPlan, null while the runtime has no position or graph); with no position yet, refused.
+ * dungeonPatrolPlanAsync, built in slices so a promise, or null while the runtime has no position or graph); with no
+ * position yet, refused.
  */
 export function patrolPlanAt(where: {
   inDungeon: boolean;
   pos: { x: number; y: number } | null;
-  dungeon?: () => { route: Route; hold: null; noDrops: true } | { refused: string } | null;
-}): { route: Route; hold: { x: number; y: number; meters: number } | null; noDrops?: boolean } | { refused: string } {
-  if (where.inDungeon) return (where.pos ? where.dungeon?.() : null) ?? { refused: AUTO_COPY.patrolNoPosition };
+  dungeon?: () => DungeonPlan | null | Promise<DungeonPlan | null>;
+}): PatrolPlanAnswer | Promise<PatrolPlanAnswer> {
+  if (where.inDungeon) {
+    const plan = where.pos ? where.dungeon?.() : null;
+    // A dungeon plan built in slices is a promise (dungeonTour.ts dungeonPatrolPlanAsync): its null is still the no-position line.
+    if (plan && typeof (plan as Promise<unknown>).then === 'function') return (plan as Promise<DungeonPlan | null>).then((p) => p ?? { refused: AUTO_COPY.patrolNoPosition });
+    return (plan as DungeonPlan | null) ?? { refused: AUTO_COPY.patrolNoPosition };
+  }
   if (!where.pos) return { refused: AUTO_COPY.patrolNoPosition };
   return outdoorPatrolPlan(where.pos);
 }

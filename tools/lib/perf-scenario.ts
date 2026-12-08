@@ -11,7 +11,7 @@
  * Units: `heading` is compass degrees (0 = north, 90 = east, clockwise: the radar's sense), `pitch` is degrees with + up,
  * `cameraDistance` is the boom length in metres (the player's wheel-notch zoom, so it lands on the first notch at or past it).
  */
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, unlinkSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { GFX_PRESET_ORDER, type GfxPreset } from '../../packages/renderer/src/dreamweave/gfx/contract.ts';
@@ -21,8 +21,9 @@ import { cameraZoomToJs } from './camera-pins.ts';
 import { farLimitBoom } from '../../packages/renderer/src/dreamweave/perf/cameraFarLimit.ts';
 import { presetEffects } from '../../packages/renderer/src/dreamweave/gfx/GfxSettings.ts';
 // crowd-spawn imports this file back; every use is inside a function, so the cycle never reads a binding before it exists.
-import { assertLocalCrowdPage, crowdPlanProblems } from './crowd-spawn.ts';
+import { CrowdTargetError, assertLocalCrowdPage, crowdPlanProblems, restoreOwedPath } from './crowd-spawn.ts';
 import { HIDE_SKY_EMITTERS_JS, TIER_OPTIONS_JS, textureTierSettledJs } from './gfx-ab-lib.ts';
+import { RealmError, enterRealmTask, readRealmTask, restoreRealmTask, runPrepTask, uninstallChatTapJs } from './perf-realm.ts';
 
 export const SCENARIO_SCHEMA = 1;
 export const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -61,11 +62,25 @@ export interface SpawnOffset { eastM: number; northM: number }
  * One group of server objects the perf session creates around the scenario position (tools/lib/crowd-spawn.ts): `count` of weenie `wcid` on a `ring`,
  * or one per explicit offset. Local server only; they are real (persisted until deleted or expired) creatures, removed by the session's cleanup.
  */
-export interface SpawnEntry { wcid: number; count?: number; ring?: SpawnRing; offsets?: SpawnOffset[] }
+export interface SpawnEntry { wcid: number; count?: number; ring?: SpawnRing; offsets?: SpawnOffset[]; stands?: SpawnStand[] }
+/**
+ * An explicit stand point: the `@teleloc` the character stands on to create ONE object, and the compass heading it faces there. ACE puts the object 5 m ahead
+ * along that heading (`@createliveops`: Position.InFrontOf), so the spot the object fills is the stand point plus 5 m along `heading`. A stand skips the terrain
+ * height and landblock checks the ring and offsets forms need (the teleloc already says the cell and the height: indoors there is no terrain), and each stand has
+ * its own heading, so a crowd can be created from outside it. The teleloc's quaternion must agree with `heading` within 0.5 degrees.
+ */
+export interface SpawnStand { teleloc: string; heading: number }
 
 /** `spawn` is read by crowd-spawn (goto / perf-ablate / perf-ab); `expect` by the settle gate (perf-world-reset, perf-ablate --settle-population). */
 export interface ScenarioPopulation {
   mode: 'live' | 'hidden';
+  /**
+   * The crowd's identity: the name of its ledger (~/perf-lab/crowd/<crowdId>.json) instead of the scenario's own name, so every variant of one location (day, night, N=20,
+   * N=40) shares ONE ledger and one crowd. With it, the spawn step counts as crowd members only the ledger's guids that are still present (a natural creature of the same
+   * wcid in the area is not the crowd), and the crowd is judged for movement across a run (crowd-spawn's stationarity gate). A scenario with a crowdId and NO spawn is the
+   * location with an empty crowd (the N=0 variant): it spawns nothing, and its `expect` is what judges that no crowd member is left standing.
+   */
+  crowdId?: string;
   /** Objects the session spawns after the teleport arrives and before the pins (mode must be 'live'); `expect.byWcid` then counts them too. */
   spawn?: SpawnEntry[];
   expect?: { radiusM: number; byWcid: Record<string, number>; tolerancePct: number };
@@ -99,6 +114,17 @@ export interface PerfScenario {
   /** A full admin command: `@teleloc 0xLLLLCCCC [x y z] qw qx qy qz`. */
   teleport: string;
   /**
+   * The realm the scenario stands in (ACE realm id, 0 = retail). Optional: a scenario that omits it leaves the character's realm alone (the pre-realm behaviour).
+   * With it, goto sends `@telerealm <realm>` BEFORE the teleport (`@teleloc` keeps the instance) and VERIFIES the realm from the server's `@realm` reply
+   * (`[REALM] id=<n> ...`), before the teleport and again after the arrival; a realm that never reads back fails the run (a leaked realm skews every later run).
+   */
+  realm?: number;
+  /**
+   * Admin commands sent, in order, BEFORE the teleport (and before the realm switch): `["@attackable off"]`. Each starts with `@` and is one line; the
+   * tool-owned commands (@teleloc, @telerealm, @createliveops, @delete) are refused, because goto and the crowd step own them.
+   */
+  prep?: string[];
+  /**
    * Facing, in compass degrees clockwise from north (0 = N, 90 = E, 180 = S), [0, 360). The teleport's quaternion must agree
    * (validated within 0.5 degrees); the pin sets the camera yaw from this field.
    */
@@ -120,6 +146,13 @@ export interface PerfScenario {
   /** Free text: why the scenario exists and how its numbers were derived (name the reference point). Not read by any tool. */
   notes?: string;
 }
+
+/** Most prep commands a scenario may list. */
+export const MAX_PREP = 8;
+/** A prep command: `@name` then optional arguments, one line, at most 120 characters. */
+export const PREP_RE = /^@[A-Za-z][A-Za-z0-9_-]*(?: [^\r\n]*)?$/;
+/** Commands the tools own (goto's teleport and realm switch, the crowd step's create and delete): a prep list may not carry them. */
+export const PREP_FORBIDDEN = ['@teleloc', '@telerealm', '@createliveops', '@create', '@delete'];
 
 /** The slack the boom pin allows below the wanted boom (judgePins), and the check rule allows above the far-limit-reachable one. */
 export const BOOM_TOLERANCE_M = 1e-6;
@@ -153,16 +186,34 @@ function section(e: Errors, root: Record<string, unknown>, key: string, keys: re
 }
 
 function validateSpawn(e: Errors, spawn: unknown, mode: unknown): void {
-  if (!Array.isArray(spawn) || spawn.length === 0) { e.add('population.spawn', 'must be a non-empty list of { wcid, count, ring } or { wcid, offsets }'); return; }
+  if (!Array.isArray(spawn) || spawn.length === 0) { e.add('population.spawn', 'must be a non-empty list of { wcid, count, ring }, { wcid, offsets } or { wcid, stands }'); return; }
   if (mode === 'hidden') e.add('population.spawn', 'needs population.mode "live" (a hidden population shows nothing to measure)');
   let total = 0;
   spawn.forEach((raw, i) => {
     const p = `population.spawn[${i}]`;
     if (!isObj(raw)) { e.add(p, 'must be an object'); return; }
-    checkKeys(e, p, raw, ['wcid', 'count', 'ring', 'offsets']);
+    checkKeys(e, p, raw, ['wcid', 'count', 'ring', 'offsets', 'stands']);
     num(e, `${p}.wcid`, raw.wcid, 1, 0x7fffffff, true);
-    const hasRing = raw.ring !== undefined, hasOffsets = raw.offsets !== undefined;
-    if (hasRing === hasOffsets) { e.add(p, 'needs exactly one of "ring" (with "count") or "offsets"'); return; }
+    const hasRing = raw.ring !== undefined, hasOffsets = raw.offsets !== undefined, hasStands = raw.stands !== undefined;
+    if ([hasRing, hasOffsets, hasStands].filter(Boolean).length !== 1) { e.add(p, 'needs exactly one of "ring" (with "count"), "offsets" or "stands"'); return; }
+    if (hasStands) {
+      if (raw.count !== undefined) e.add(`${p}.count`, 'is only for a ring (stands list their own points)');
+      if (!Array.isArray(raw.stands) || raw.stands.length === 0) { e.add(`${p}.stands`, 'must be a non-empty list of { teleloc, heading }'); return; }
+      total += raw.stands.length;
+      raw.stands.forEach((st: unknown, j: number) => {
+        const q = `${p}.stands[${j}]`;
+        if (!isObj(st)) { e.add(q, 'must be { teleloc, heading }'); return; }
+        checkKeys(e, q, st, ['teleloc', 'heading']);
+        if (typeof st.teleloc !== 'string' || !TELEPORT_RE.test(st.teleloc)) { e.add(`${q}.teleloc`, 'must be "@teleloc 0xLLLLCCCC [x y z] qw qx qy qz"'); return; }
+        if (!isNum(st.heading) || st.heading < 0 || st.heading >= 360) { e.add(`${q}.heading`, 'must be compass degrees in [0, 360)'); return; }
+        const quat = parseTeleport(st.teleloc).q;
+        const len = Math.hypot(quat.w, quat.x, quat.y, quat.z);
+        if (Math.abs(len - 1) > 1e-3) { e.add(`${q}.teleloc`, `quaternion must have unit length within 1e-3 (got ${len.toFixed(4)})`); return; }
+        const compass = ((-acHeadingFromQuaternion(quat.w, quat.x, quat.y, quat.z) * 180) / Math.PI + 720) % 360;
+        if (Math.abs(((compass - st.heading + 540) % 360) - 180) > 0.5) e.add(`${q}.teleloc`, `quaternion faces compass ${compass.toFixed(2)}, but heading is ${st.heading} (must agree within 0.5 degrees)`);
+      });
+      return;
+    }
     if (hasRing) {
       num(e, `${p}.count`, raw.count, 1, MAX_SPAWN_TOTAL, true);
       if (isNum(raw.count)) total += raw.count;
@@ -197,10 +248,18 @@ function validateSpawn(e: Errors, spawn: unknown, mode: unknown): void {
 export function validateScenario(raw: unknown): string[] {
   const e = new Errors();
   if (!isObj(raw)) return ['scenario: must be a JSON object'];
-  checkKeys(e, '', raw, ['schema', 'name', 'teleport', 'heading', 'pitch', 'cameraDistance', 'preset', 'tier', 'pins', 'population', 'measure', 'source', 'notes']);
+  checkKeys(e, '', raw, ['schema', 'name', 'teleport', 'realm', 'prep', 'heading', 'pitch', 'cameraDistance', 'preset', 'tier', 'pins', 'population', 'measure', 'source', 'notes']);
   if (raw.schema !== SCENARIO_SCHEMA) e.add('schema', `must be ${SCENARIO_SCHEMA} (got ${JSON.stringify(raw.schema)})`);
   if (typeof raw.name !== 'string' || !NAME_RE.test(raw.name)) e.add('name', 'must be lowercase letters, digits and hyphens, starting with a letter or digit');
   if (typeof raw.teleport !== 'string' || !TELEPORT_RE.test(raw.teleport)) e.add('teleport', 'must be "@teleloc 0xLLLLCCCC [x y z] qw qx qy qz"');
+  if (raw.realm !== undefined) num(e, 'realm', raw.realm, 0, 65535, true);
+  if (raw.prep !== undefined) {
+    if (!Array.isArray(raw.prep) || raw.prep.length === 0 || raw.prep.length > MAX_PREP) e.add('prep', `must be a list of 1 to ${MAX_PREP} admin commands`);
+    else raw.prep.forEach((c: unknown, i: number) => {
+      if (typeof c !== 'string' || c.length > 120 || !PREP_RE.test(c)) e.add(`prep[${i}]`, 'must be one admin command line starting with "@" (at most 120 characters)');
+      else if (PREP_FORBIDDEN.includes(c.split(' ')[0].toLowerCase())) e.add(`prep[${i}]`, `${c.split(' ')[0]} is owned by the tools (goto's teleport and realm switch, the crowd step), so it cannot be a prep command`);
+    });
+  }
   num(e, 'heading', raw.heading, 0, 360);
   if (typeof raw.teleport === 'string' && TELEPORT_RE.test(raw.teleport) && isNum(raw.heading)) {
     const q = parseTeleport(raw.teleport).q;
@@ -241,9 +300,12 @@ export function validateScenario(raw: unknown): string[] {
     if (!((isNum(g) && Number.isInteger(g) && g >= 0) || (typeof g === 'string' && g.length > 0))) e.add('pins.dayGroup', 'must be a DAT index (integer >= 0) or a non-empty group name');
     if (pins.skyEmitters !== 'hidden' && pins.skyEmitters !== 'shown') e.add('pins.skyEmitters', 'must be "hidden" or "shown"');
   }
-  const pop = section(e, raw, 'population', ['mode', 'spawn', 'expect']);
+  const pop = section(e, raw, 'population', ['mode', 'crowdId', 'spawn', 'expect']);
   if (pop) {
     if (pop.mode !== 'live' && pop.mode !== 'hidden') e.add('population.mode', 'must be "live" or "hidden"');
+    if (pop.crowdId !== undefined) {
+      if (typeof pop.crowdId !== 'string' || !NAME_RE.test(pop.crowdId)) e.add('population.crowdId', 'must be lowercase letters, digits and hyphens, starting with a letter or digit');
+    }
     if (pop.spawn !== undefined) validateSpawn(e, pop.spawn, pop.mode);
     if (pop.expect !== undefined) {
       if (!isObj(pop.expect)) e.add('population.expect', 'must be an object');
@@ -292,6 +354,7 @@ function serializeSpawnEntry(e: SpawnEntry): Record<string, unknown> {
     ...(e.count === undefined ? {} : { count: e.count }),
     ...(e.ring === undefined ? {} : { ring: { radiusM: e.ring.radiusM, ...(e.ring.jitterM === undefined ? {} : { jitterM: e.ring.jitterM }), ...(e.ring.arcDeg === undefined ? {} : { arcDeg: e.ring.arcDeg }) } }),
     ...(e.offsets === undefined ? {} : { offsets: e.offsets.map((o) => ({ eastM: o.eastM, northM: o.northM })) }),
+    ...(e.stands === undefined ? {} : { stands: e.stands.map((st) => ({ teleloc: st.teleloc, heading: st.heading })) }),
   };
 }
 
@@ -301,11 +364,12 @@ function serializeSpawnEntry(e: SpawnEntry): Record<string, unknown> {
  */
 export function serializeScenario(s: PerfScenario): string {
   const ordered = {
-    schema: s.schema, name: s.name, teleport: s.teleport, heading: s.heading, pitch: s.pitch, cameraDistance: s.cameraDistance, preset: s.preset,
+    schema: s.schema, name: s.name, teleport: s.teleport, ...(s.realm === undefined ? {} : { realm: s.realm }), ...(s.prep === undefined ? {} : { prep: [...s.prep] }), heading: s.heading, pitch: s.pitch, cameraDistance: s.cameraDistance, preset: s.preset,
     tier: { landscapeDrawDistance: s.tier.landscapeDrawDistance, degradeDistance: s.tier.degradeDistance, adaptiveDegrade: s.tier.adaptiveDegrade, adaptiveDegradeBias: s.tier.adaptiveDegradeBias },
     pins: { degmul: s.pins.degmul, renderAdapt: s.pins.renderAdapt, timeOfDay: s.pins.timeOfDay, dayGroup: s.pins.dayGroup, skyEmitters: s.pins.skyEmitters },
     population: {
       mode: s.population.mode,
+      ...(s.population.crowdId === undefined ? {} : { crowdId: s.population.crowdId }),
       ...(s.population.spawn === undefined ? {} : { spawn: s.population.spawn.map(serializeSpawnEntry) }),
       ...(s.population.expect === undefined ? {} : { expect: { radiusM: s.population.expect.radiusM, byWcid: Object.fromEntries(Object.entries(s.population.expect.byWcid).sort(([a], [b]) => Number(a) - Number(b))), tolerancePct: s.population.expect.tolerancePct } }),
     },
@@ -584,7 +648,19 @@ export const GOTO_TIER_SETTLE_TIMEOUT_MS = 60_000;
 /** Frames pass between the last write and the judging read. */
 export const GOTO_FRAMES_MS = 500;
 
-export interface GotoResult { arrived: boolean; report: PinReport | null }
+export interface GotoResult {
+  arrived: boolean; report: PinReport | null;
+  /** Why the run stopped before the teleport: the scenario's realm could not be entered or confirmed (arrived is false, nothing past the realm switch ran). */
+  realmError?: string;
+}
+
+/**
+ * Whether a scenario's commands are crowd-matrix commands that must reach the LOCAL server only: it spawns, it sets a realm, it sends prep commands (`@attackable off` persists on
+ * the character), or it names a crowd ledger (the N=0 variants carry no spawn). One predicate for every guard site (goto, perf-ablate's login, perf-ab's session guard).
+ */
+export function needsLocalOnly(s: Pick<PerfScenario, 'population' | 'prep' | 'realm'>): boolean {
+  return !!s.population.spawn?.length || !!s.prep?.length || s.realm !== undefined || s.population.crowdId !== undefined;
+}
 
 /**
  * Teleport to the scenario and wait until the server has the player at the target (the same cell, x and y within ARRIVE_TOLERANCE_M),
@@ -592,18 +668,70 @@ export interface GotoResult { arrived: boolean; report: PinReport | null }
  * (the one pin late spawns undo), let ~500 ms of frames pass, and judge a PURE read: what the page holds after frames ran, not what the
  * setters answered. Returns arrived:false (no report) when the teleport never landed. A scenario with `population.spawn` runs the spawn step
  * (tools/lib/crowd-spawn.ts) right after the arrival; a spawn that fails throws CrowdSpawnError.
+ * Before anything else, a RESTORE-OWED marker (restoreOwedPath: the night step could not restore the account) is repaired first, for EVERY scenario: see `repairOwedAccount`.
  */
 export async function gotoScenarioTask(
+  page: PerfPage, s: PerfScenario,
+  opts: Parameters<typeof gotoScenarioInner>[2] = {},
+): Promise<GotoResult> {
+  try { return await gotoScenarioInner(page, s, opts); }
+  finally {
+    // The realm check taps the chat sink; the tap comes off on EVERY way out (a realm that never confirmed, a teleport that never arrived, a throw), not only the happy one.
+    if (s.realm !== undefined) { try { await page.evaluate(uninstallChatTapJs()); } catch { /* the page may be gone */ } }
+  }
+}
+
+/**
+ * The RESTORE-OWED repair. When the marker file exists (the night step writes it when its end-of-run restore was refused), the account may be in realm 1 and
+ * unattackable, and a measurement taken there is a different world: so, whatever the scenario, send `@attackable on` and `@telerealm 0` (verified from the
+ * `@realm` reply, restoreRealmTask) BEFORE the scenario's own prep, realm and teleport, then delete the marker. A page that is not connected to the LOCAL server is left
+ * alone (no admin command goes to it) and the marker stays. A realm that does not read back keeps the marker and answers the error text, which goto returns as `realmError`
+ * (nothing past the repair ran). Null when there was nothing owed or the repair is done.
+ */
+async function repairOwedAccount(page: PerfPage, opts: { realm?: { switchTimeoutMs?: number; now?: () => number }; log?: (m: string) => void }): Promise<string | null> {
+  const marker = restoreOwedPath();
+  if (!existsSync(marker)) return null;
+  const log = opts.log ?? ((m: string) => console.log(`[perf-scenario] ${m}`));
+  try { await assertLocalCrowdPage(page); } catch (e) {
+    if (e instanceof CrowdTargetError) { log(`RESTORE-OWED marker ${marker} found but this page is not on the local server: nothing was sent, the marker stays`); return null; }
+    throw e;
+  }
+  log(`RESTORE-OWED marker ${marker} found: sending @attackable on and @telerealm 0 before the scenario`);
+  try { await restoreRealmTask(page, { log, ...opts.realm }); } catch (e) {
+    if (e instanceof RealmError) return `RESTORE-OWED repair: ${e.message} (the marker ${marker} stays)`;
+    throw e;
+  }
+  try { unlinkSync(marker); } catch (e) { if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e; }
+  log(`RESTORE-OWED repaired, marker removed`);
+  return null;
+}
+
+async function gotoScenarioInner(
   page: PerfPage, s: PerfScenario,
   opts: {
     arriveTimeoutMs?: number; settleTimeoutMs?: number; settle?: boolean;
     /** The spawn step for a scenario with `population.spawn` (default: crowd-spawn's spawnCrowdTask); `false` skips it (perf-world-reset removes spawns instead). */
     spawn?: false | ((page: PerfPage, s: PerfScenario) => Promise<unknown>);
+    /** The realm switch's wait (tests give it a fake clock): switchTimeoutMs bounds the confirmation loop. */
+    realm?: { switchTimeoutMs?: number; now?: () => number };
+    /** Where the RESTORE-OWED repair reports (default: console.log). */
+    log?: (m: string) => void;
   } = {},
 ): Promise<GotoResult> {
   // A scenario that spawns (and so sends @createliveops / @teleloc / @delete): the page must be connected to the LOCAL server before the first command, the
   // scenario's own @teleloc included (also with spawn:false, which goes on to delete). Judged on what the page really connects to, so an attached browser is fine. Throws CrowdTargetError.
-  if (s.population.spawn?.length) await assertLocalCrowdPage(page);
+  if (needsLocalOnly(s)) await assertLocalCrowdPage(page);
+  // The night step leaves a RESTORE-OWED marker when it could not put the account back (realm 0, attackable): every lab step repairs that before it measures anything.
+  const owed = await repairOwedAccount(page, opts);
+  if (owed) return { arrived: false, report: null, realmError: owed };
+  // Prep commands first (`@attackable off`), then the realm switch; @teleloc keeps the instance it finds, so the realm must already be right when it is sent.
+  if (s.prep?.length) await runPrepTask(page, s.prep);
+  if (s.realm !== undefined) {
+    try { await enterRealmTask(page, s.realm, opts.realm); } catch (e) {
+      if (e instanceof RealmError) return { arrived: false, report: null, realmError: e.message };
+      throw e;
+    }
+  }
   await page.evaluate(`window.acDebug.sendChat(${JSON.stringify(s.teleport)})`);
   const deadline = Date.now() + (opts.arriveTimeoutMs ?? GOTO_ARRIVE_TIMEOUT_MS);
   let arrived = false;
@@ -634,6 +762,12 @@ export async function gotoScenarioTask(
   read.errors = [...applied.errors, ...(skyErr ? [`skyEmitters: ${skyErr}`] : [])];
   const report = judgePins(s, read);
   report.checks.push({ pin: 'tierSettled', want: true, got: tierSettled, ok: tierSettled });
+  // The realm is read back from the server again AFTER the arrival and the spawn: the teleport must not have left it.
+  if (s.realm !== undefined) {
+    const r = await readRealmTask(page);
+    report.checks.push({ pin: 'realm', want: s.realm, got: r ? r.id : null, ok: r !== null && r.id === s.realm });
+    await page.evaluate(uninstallChatTapJs());
+  }
   report.held = report.checks.every((c) => c.ok);
   return { arrived: true, report };
 }

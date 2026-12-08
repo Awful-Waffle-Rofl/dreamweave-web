@@ -27,6 +27,7 @@ import { preflightPorts } from './perf-ablate.ts';
 import { settleAndGate } from './lib/population.ts';
 import { PROBE_SPAWN_WCIDS } from './lib/probe-spawns.ts';
 import { CrowdTargetError, assertLocalCrowdTarget, cleanupCrowdTask, expectWithoutSpawn, hasCrowd, sweepCrowdTask } from './lib/crowd-spawn.ts';
+import { perfLoginUrl } from './lib/perf-login-url.ts';
 
 const argv = process.argv.slice(2);
 const arg = (name: string): string | undefined => { const i = argv.indexOf(name); return i >= 0 ? argv[i + 1] : undefined; };
@@ -39,9 +40,9 @@ async function reset(): Promise<number> {
   const timeoutMs = Number(arg('--timeout-s') ?? 120) * 1000;
   if (!Number.isFinite(radius) || radius <= 0 || !Number.isFinite(timeoutMs) || timeoutMs <= 0) { console.error('perf-world-reset: --radius and --timeout-s must be positive numbers'); return 2; }
 
-  const { closeOwnPageWithBrowser, deleteSpawnsNear, enterWorld, gameUrl, sessionArgs } = await import('./lib/game-session.ts');
+  const { closeOwnPageWithBrowser, deleteSpawnsNear, enterWorld, sessionArgs } = await import('./lib/game-session.ts');
   const { gotoScenarioTask } = await import('./lib/perf-scenario.ts');
-  const url = gameUrl({ role: 'perf', cb: 'perf-world-reset' });
+  const url = await perfLoginUrl('perf-world-reset'); // diag=1 and debug=1, like perf-ablate's session (a production-shaped build installs window.__ac only with debug=1)
   if (hasCrowd(s) && refuseNonLocal(name, url)) return 2;
   const { browser, page } = await enterWorld({ url, role: 'perf', cb: 'perf-world-reset', needsStaff: true, ...sessionArgs() });
   closeOwnPageWithBrowser(browser, page);
@@ -80,9 +81,9 @@ function refuseNonLocal(name: string, url: string): boolean {
 async function crowdReset(name: string, sweep: boolean): Promise<number> {
   const s = loadScenario(name);
   if (!s.population.spawn?.length) { console.error(`perf-world-reset: scenario ${name} has no population.spawn`); return 2; }
-  const { closeOwnPageWithBrowser, enterWorld, gameUrl, sessionArgs } = await import('./lib/game-session.ts');
+  const { closeOwnPageWithBrowser, enterWorld, sessionArgs } = await import('./lib/game-session.ts');
   const { gotoScenarioTask } = await import('./lib/perf-scenario.ts');
-  const url = gameUrl({ role: 'perf', cb: 'perf-world-reset' });
+  const url = await perfLoginUrl('perf-world-reset'); // diag=1 and debug=1, like perf-ablate's session (a production-shaped build installs window.__ac only with debug=1)
   if (refuseNonLocal(name, url)) return 2;
   const { browser, page } = await enterWorld({ url, role: 'perf', cb: 'perf-world-reset', needsStaff: true, ...sessionArgs() });
   closeOwnPageWithBrowser(browser, page);

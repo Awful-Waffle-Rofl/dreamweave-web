@@ -85,6 +85,8 @@ export function buildConfig(env) {
       ...(env.doorwayCull === false ? { doorwayCull: false } : {}),
       // Terrain frustum culling is on by default: the kill switch key exists only when the env file says `"terrainCull": false` (RuntimeConfig.ts terrainCull).
       ...(env.terrainCull === false ? { terrainCull: false } : {}),
+      // The doorway planes stage is on by default: the kill switch key exists only when the env file says `"doorwayPlanes": false` (RuntimeConfig.ts doorwayPlanes).
+      ...(env.doorwayPlanes === false ? { doorwayPlanes: false } : {}),
     };
   }
   return {

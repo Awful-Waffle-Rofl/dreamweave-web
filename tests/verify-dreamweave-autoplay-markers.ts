@@ -93,14 +93,34 @@ describe('PatrolMarkerOverlay', () => {
   });
 });
 
+describe('PatrolMarkerOverlay ring occlusion', () => {
+  it('both ring materials are depth-tested, not depth-written, with a negative polygon offset', () => {
+    const o = new PatrolMarkerOverlay(new THREE.Group());
+    o.setPoints([{ x: 0, y: 0, z: 0 }, { x: 1, y: 0, z: 1 }], 0);
+    for (const m of meshes(o)) {
+      const mat = m.material as THREE.MeshBasicMaterial;
+      expect(mat.depthTest).toBe(true);
+      expect(mat.depthWrite).toBe(false);
+      expect(mat.polygonOffset).toBe(true);
+      expect(mat.polygonOffsetFactor).toBeLessThan(0);
+      expect(mat.polygonOffsetUnits).toBeLessThan(0);
+      expect(mat.transparent).toBe(true);
+      expect(m.renderOrder).toBe(11);
+    }
+  });
+});
+
 describe('PatrolMarkerOverlay ribbon', () => {
-  it('is transparent, vertex-coloured, depthWrite and depthTest off, fog off, never raycast; hidden until a ribbon is shown', () => {
+  it('is transparent, vertex-coloured, depthTest on and depthWrite off with a negative polygon offset, fog off, never raycast; hidden until a ribbon is shown', () => {
     const o = new PatrolMarkerOverlay(new THREE.Group());
     const mat = o.ribbon.material as THREE.MeshBasicMaterial;
     expect(mat.transparent).toBe(true);
     expect(mat.vertexColors).toBe(true);
     expect(mat.depthWrite).toBe(false);
-    expect(mat.depthTest).toBe(false); // slopes never hide it
+    expect(mat.depthTest).toBe(true); // walls, ceilings and hills occlude it
+    expect(mat.polygonOffset).toBe(true); // wins against the floor it lies on
+    expect(mat.polygonOffsetFactor).toBeLessThan(0);
+    expect(mat.polygonOffsetUnits).toBeLessThan(0);
     expect(mat.fog).toBe(false);
     expect(mat.opacity).toBe(PATROL_RIBBON_OPACITY);
     expect(o.ribbon.visible).toBe(false);
@@ -165,7 +185,7 @@ describe('AutoPlayController.onRouteProgress', () => {
     const input = (): LoadoutInput => ({ items: [{ guid: SWORD, name: 'Yaoji', itemType: 0x1, ints: { 48: HEAVY } }], skills: api.skillList() });
     const calls: Array<{ points: ReadonlyArray<RoutePoint>; next: number }> = [];
     const c = new AutoPlayController({
-      startRuntime: () => {}, routine: () => api.routine, loadout: async () => input(), threadState: () => 'outside',
+      engageRangeM: () => 8, startRuntime: () => {}, routine: () => api.routine, loadout: async () => input(), threadState: () => 'outside',
       engage: () => true, say: (l) => { said.push(l); }, patrolPlan: async () => outdoorPatrolPlan(anchor), now: () => clock,
     });
     c.onRouteProgress = (points, next) => { calls.push({ points, next }); };
@@ -236,7 +256,7 @@ describe('AutoPlayController.setRun (Nav only)', () => {
     const said: string[] = [];
     const status: string[][] = [];
     const c = new AutoPlayController({
-      startRuntime: () => {}, routine: () => api.routine, loadout: async () => ({ items: [], skills: [] }), threadState: () => 'outside',
+      engageRangeM: () => 8, startRuntime: () => {}, routine: () => api.routine, loadout: async () => ({ items: [], skills: [] }), threadState: () => 'outside',
       engage: () => true, say: (l) => { said.push(l); }, patrolPlan: async () => outdoorPatrolPlan(anchor), now: () => 0,
       status: (l) => { status.push(l); },
     });
@@ -288,7 +308,7 @@ describe('AutoPlayController Nav-only runs', () => {
     const calls: Array<{ points: ReadonlyArray<RoutePoint>; next: number }> = [];
     const input = (): LoadoutInput => ({ items: [{ guid: SWORD, name: 'Yaoji', itemType: 0x1, ints: { 48: HEAVY } }], skills: api.skillList() });
     const c = new AutoPlayController({
-      startRuntime: () => {}, routine: () => api.routine, loadout: async () => input(), threadState: () => zone.v,
+      engageRangeM: () => 8, startRuntime: () => {}, routine: () => api.routine, loadout: async () => input(), threadState: () => zone.v,
       engage: () => true, say: (l) => { said.push(l); }, patrolPlan: async () => outdoorPatrolPlan({ x: 96, y: 96 }), now: () => 0,
     });
     c.onRouteProgress = (points, next) => { calls.push({ points, next }); };

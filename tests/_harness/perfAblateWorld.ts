@@ -70,6 +70,8 @@ export interface WorldSpec {
   pageFlood?: boolean; pageQuery?: boolean; pageDoorclose?: boolean;
   /** The page was opened with `?doorwayflooddry=1`: the flood computes and tags but hides nothing, and every `setDoorwayFlood` answer says `dry: true`. Default false. */
   floodDry?: boolean;
+  /** The page switches of the planes stage (`?doorwayplanes=`, ON by default in DreamWeave like the page, so a row that does not hold it off through Ablation.baseParams shows the leak; `?doorwayplanesdry=1` tags and hides nothing) and whether the stage has anything to hide at this spot (default true). */
+  pagePlanes?: boolean; planesDry?: boolean; planesCulls?: boolean;
   /**
    * The sun shadow caster pass is running: each frame the gfx hook calls renderer.shadowMap.render, which draws this many casters (default 12 when
    * `true`) and then the doorway-held casters (`heldCasters`). Absent = the pass is gated off (night, interior, a preset without shadows): nothing calls
@@ -83,13 +85,19 @@ export interface WorldSpec {
   dpr?: number;
   /** The context has no WEBGL_debug_renderer_info extension (a masked renderer). */
   maskedGpu?: boolean;
+  /**
+   * Enhanced graphics' light report (`__ac.gfxDebug.info().lights`, packages/renderer/src/dreamweave/gfx/lights/index.ts): the weapon lights the tracker holds and the
+   * retail Setup lights the last budget pass enabled. Each reads 0 once its switch (`gfxDebug.set('weaponLights' | 'setupLights', false)`) is off, as the real ones do.
+   * Absent = no gfxDebug handle at all (a Classic page).
+   */
+  lights?: { weapons: number; setup: number };
 }
 
 export const FAKE_GPU = 'ANGLE (NVIDIA, NVIDIA GeForce RTX 4070 Direct3D11 vs_5_0 ps_5_0, D3D11)';
 
 export const FAKE_COSTS = { animPerAnimated: 0.4, animBase: 0.1, hud: 0.8, matrixPerNode: 0.0004, draw: 0.03, gfxHook: 0.2 } as const;
 
-export const FULL_WORLD: WorldSpec = { scenery: 5, statics: 3, buildings: 4, terrain: 6, objects: 8, animated: 8, particles: 3, veil: true, heldCasters: 3, cellMeshes: 3, floodRooms: 8 };
+export const FULL_WORLD: WorldSpec = { scenery: 5, statics: 3, buildings: 4, terrain: 6, objects: 8, animated: 8, particles: 3, veil: true, heldCasters: 3, cellMeshes: 3, floodRooms: 8, lights: { weapons: 2, setup: 5 } };
 
 /** A ServerObject as the manager holds it: `mesh` (ServerObject.mesh) and the cull state applyVisibility reads (here one flag standing for _culledByCell / lostCell / outOfWorld / PhysicsState hide). */
 export interface FakeObject { guid: number; name: string; mesh: THREE.Object3D; hiddenByGame: boolean }
@@ -221,8 +229,12 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
   const doorEngaged = (): boolean => doorLive() && doorRuns >= DOOR_CLOSE_AFTER_FRAMES;
   // The cull's clipped furniture and object-part counts (DoorwayCullStats furnitureClipped/Culled, objectPartsClipped/Culled): the flood hides 2 furniture and 1 part, rule 2 one more furniture, rule 1 two furniture and one part.
   const FURNITURE_CLIPPED = 6, PARTS_CLIPPED = 4;
-  const furnitureCulledNow = (): number => (floodOn() ? 2 : 0) + (queryLive() ? 1 : 0) + (doorEngaged() ? 2 : 0);
-  const partsCulledNow = (): number => (floodOn() ? 1 : 0) + (doorEngaged() ? 1 : 0);
+  // The planes stage (acDebug.setDoorwayPlanes, main.ts): ON by default in DreamWeave (a perf-ablate row opens the page with ?doorwayplanes=0, `pageFlagsFor`); live it hides 2 more furniture and 1 more part (stats only: `planesCulled` is a subset of the culled counters).
+  let planesOverride: boolean | null = null; let planesDryNow = false;
+  const pagePlanes = spec.pagePlanes ?? true;
+  const planesLive = (): boolean => (planesOverride ?? pagePlanes) && !(planesDryNow || spec.planesDry === true) && spec.planesCulls !== false;
+  const furnitureCulledNow = (): number => (floodOn() ? 2 : 0) + (queryLive() ? 1 : 0) + (doorEngaged() ? 2 : 0) + (planesLive() ? 2 : 0);
+  const partsCulledNow = (): number => (floodOn() ? 1 : 0) + (doorEngaged() ? 1 : 0) + (planesLive() ? 1 : 0);
   const hiddenNow = (): number => (floodOn() ? floodHidden.length : 0) + (queryLive() ? queryHidden.filter((m) => !floodHidden.includes(m)).length : 0) + (doorEngaged() ? doorHidden.filter((m) => !floodHidden.includes(m) && !queryHidden.includes(m)).length : 0);
 
   const ME = 0x50000001;
@@ -320,6 +332,16 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
   }
   const sceneManager = new FakeSceneManager();
 
+  const lightSw = { weaponLights: true, setupLights: true };
+  const gfxDebug = spec.lights ? {
+    set: (name: string, on: boolean | number): boolean => { if (name !== 'weaponLights' && name !== 'setupLights') return false; lightSw[name] = !!on; return true; },
+    info: () => ({
+      lights: {
+        live: 3 + (lightSw.weaponLights ? spec.lights!.weapons : 0), weapons: lightSw.weaponLights ? spec.lights!.weapons : 0, setup: lightSw.setupLights ? spec.lights!.setup : 0,
+        weaponsEnabled: lightSw.weaponLights, setupEnabled: lightSw.setupLights,
+      },
+    }),
+  } : undefined;
   const framePhases = new FramePhaseTimer(() => clock, true);
   const win: Record<string, any> = {
     devicePixelRatio: spec.dpr ?? 1,
@@ -340,6 +362,13 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
         const e = doorEngaged();
         return { on: doorOn(), override: doorOverride, dry: doorDry, doors: 3, doorsClosed: e ? 2 : 0, doorsPaired: e ? 2 : 0, doorsSeeThrough: 0, doorBlockedGates: e ? doorFake.blocked : 0, culled: hiddenNow() };
       },
+      // main.ts acDebug.setDoorwayPlanes: no argument reports only; null follows the page switch; `dry` (or the page's ?doorwayplanesdry=1) tags and hides nothing; the stats are the cull's.
+      setDoorwayPlanes: (on?: boolean | null, dry?: boolean) => {
+        if (on !== undefined) { planesOverride = on === null ? null : !!on; planesDryNow = !!dry; }
+        const live = planesLive();
+        return { on: planesOverride ?? pagePlanes, override: planesOverride, dry: planesDryNow || spec.planesDry === true, planesCulled: live ? 3 : 0, planesBehindResolved: live ? 1 : 0, planesOpenings: live ? 2 : 0,
+          clippedMeshes: floodRoomMeshes.length, culled: hiddenNow(), furnitureClipped: FURNITURE_CLIPPED, furnitureCulled: furnitureCulledNow(), objectPartsClipped: PARTS_CLIPPED, objectPartsCulled: partsCulledNow() };
+      },
       // main.ts acDebug.setDoorwayQuery: no argument reports only; the rule's manager counters ride in `queries`.
       setDoorwayQuery: (on?: boolean | null, dry?: boolean, _proxy?: boolean | null) => {
         if (on !== undefined) { queryOverride = on === null ? null : !!on; queryDry = !!dry; }
@@ -350,7 +379,7 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
     __fakeQueryStats: queryStatsFake, // a test sets watchdog / suspendedDraws here
     __fakeDoorStats: doorFake, // a test sets the gates a closed door blocks here
     __ac: {
-      framePhases, sceneManager, serverObjectManager: som, gameUI,
+      framePhases, sceneManager, serverObjectManager: som, gameUI, ...(gfxDebug ? { gfxDebug } : {}),
       landblockObjects: { loadedBuildingMeshes: new Map([[0xa8b4, buildingFallbacks]]) },
       // Like the pools: a new mesh takes the current flag; `undefined` keeps the hook, and the hook is called only while culling is on.
       terrainRenderer: {
@@ -437,11 +466,11 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
 }
 
 /** The page flags of the page a perf-ablate session opens for these base params (`?doorwayflood=0` -> pageFlood false, ...): what Ablation.baseParams asks for, as a fake-world spec. */
-export function pageFlagsFor(params: ReadonlyArray<readonly [string, string]>): Pick<WorldSpec, 'pageFlood' | 'pageQuery' | 'pageDoorclose'> {
-  const out: { pageFlood?: boolean; pageQuery?: boolean; pageDoorclose?: boolean } = {};
+export function pageFlagsFor(params: ReadonlyArray<readonly [string, string]>): Pick<WorldSpec, 'pageFlood' | 'pageQuery' | 'pageDoorclose' | 'pagePlanes'> {
+  const out: { pageFlood?: boolean; pageQuery?: boolean; pageDoorclose?: boolean; pagePlanes?: boolean } = {};
   for (const [k, v] of params) {
     const on = !['0', 'false', 'off', 'no'].includes(v.toLowerCase());
-    if (k === 'doorwayflood') out.pageFlood = on; else if (k === 'doorwayquery') out.pageQuery = on; else if (k === 'doorclose') out.pageDoorclose = on;
+    if (k === 'doorwayflood') out.pageFlood = on; else if (k === 'doorwayquery') out.pageQuery = on; else if (k === 'doorclose') out.pageDoorclose = on; else if (k === 'doorwayplanes') out.pagePlanes = on;
   }
   return out;
 }

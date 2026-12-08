@@ -57,6 +57,7 @@ export function resolveEdition(file: unknown, build: Edition | null = buildEditi
 let current: EditionState | null = null;
 let doorwayCullOff = false;
 let terrainCullOff = false;
+let doorwayPlanesOff = false;
 const state = (): EditionState => current ?? resolveEdition(null);
 
 /**
@@ -64,14 +65,15 @@ const state = (): EditionState => current ?? resolveEdition(null);
  * `doorwayCull: false` (RuntimeConfig.ts: the key exists only when it is false, and only in the DreamWeave edition) is the deployment kill switch of the doorway
  * cull; it rides this call so main.ts needs no second line (a test cannot read main.ts, and a second call is one more thing to forget).
  */
-export function setEdition(cfg: { edition: Edition; features: EditionFeatures; doorwayCull?: boolean; terrainCull?: boolean }): void {
+export function setEdition(cfg: { edition: Edition; features: EditionFeatures; doorwayCull?: boolean; terrainCull?: boolean; doorwayPlanes?: boolean }): void {
   current = { edition: cfg.edition, features: { automation: cfg.edition !== 'dreamweave' && cfg.features.automation } };
   doorwayCullOff = cfg.doorwayCull === false;
   terrainCullOff = cfg.edition === 'dreamweave' && cfg.terrainCull === false;
+  doorwayPlanesOff = cfg.edition === 'dreamweave' && cfg.doorwayPlanes === false;
 }
 
 /** Test hook: back to what the build define alone says (and the doorway cull's config kill switch released). */
-export function resetEdition(): void { current = null; doorwayCullOff = false; terrainCullOff = false; }
+export function resetEdition(): void { current = null; doorwayCullOff = false; terrainCullOff = false; doorwayPlanesOff = false; }
 
 /**
  * config.json `"doorwayCull": false` was handed to `setEdition`: the whole doorway cull (union cull, doorway walk, rule 1, rule 2) stands down for this deployment, with no
@@ -84,6 +86,13 @@ export function doorwayCullConfigOff(): boolean { return doorwayCullOff; }
  * (dreamweave/perf/terrainCull.ts `terrainCullOn`). False before `setEdition` runs and for a config without the key (culling is on by default in DreamWeave).
  */
 export function terrainCullConfigOff(): boolean { return terrainCullOff; }
+
+/**
+ * config.json `"doorwayPlanes": false` was handed to `setEdition` in the DreamWeave edition: the doorway cull's second stage (dreamweave/world/portalViews.ts) stands down for this
+ * deployment, with no rebuild and no URL, while stage 1 and the rest of the cull keep running (`"doorwayCull": false` is the master that takes all of it down). False before
+ * `setEdition` runs and for a config without the key (the stage is on by default in DreamWeave).
+ */
+export function doorwayPlanesConfigOff(): boolean { return doorwayPlanesOff; }
 
 export function edition(): Edition { return state().edition; }
 export function isDreamWeave(): boolean { return state().edition === 'dreamweave'; }

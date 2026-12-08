@@ -31,10 +31,10 @@
 import { PropertyInt, resolveVtankIds, SPELL_FLAG_SELF_TARGETED, vtItemIs, vtOption, vtStoredValue, type PlanItem, type PlanSkill, type PlanSpell, type RoutineProfile, type Stance, type VtankProfileData } from '@ac/shared';
 import { AgentApi } from '../AgentApi.ts';
 import { beyondSetting } from '../beyondVtank.ts';
-import type { AgentItem, AgentResult } from '../types.ts';
+import type { AgentItem, AgentObject, AgentResult, AgentSelf } from '../types.ts';
 import { buffTimeText } from '../format.ts';
 import { buildBuffFamilies, planBuffs, WEAPON_AURAS, type BuffFamilies, type WeaponAura } from './buffPlan.ts';
-import { blowPoints, buildCombatFamilies, indexMonsterTable, petUnusable, planCombat, planPet, type CombatFamilies, type CombatInput, type CombatMonster, type MonsterFacts } from './combatPlan.ts';
+import { blowPoints, buildCombatFamilies, casterAttackSpell, indexMonsterTable, petUnusable, planCombat, planPet, type CombatFamilies, type CombatInput, type CombatMonster, type MonsterFacts } from './combatPlan.ts';
 import { FellowManager } from './fellowManager.ts';
 import { buildRechargeFamilies, planRecharge, type RechargeFamilies } from './rechargePlan.ts';
 import { planPeaSplit, type SplitTier } from './peaPlan.ts';
@@ -103,6 +103,21 @@ const opt = (settings: Record<string, string | number | boolean>, name: string):
  */
 const FULL_SCHOOL: Record<string, string> = { war: 'War Magic', life: 'Life Magic', item: 'Item Enchantment', creature: 'Creature Enchantment', void: 'Void Magic' };
 export const fullSchoolName = (s: string): string => FULL_SCHOOL[s.trim().toLowerCase()] ?? s;
+/**
+ * How many objects the macro's looks ask for. A look lists objects of every kind (corpses, loot, NPCs, doors) nearest
+ * first and cuts at this count, so a monster beyond the nearest 25-40 of them was never seen: a field of corpses hid the
+ * next monster (owner 2026-12-07: running by enemies). Cutting is cheap; every object was described already.
+ */
+export const MONSTER_LOOK_MAX = 120;
+/** A cast refused as out of range sets that monster aside this long (ms) (the cast closure in decide). */
+export const OUT_OF_RANGE_BLOCK_MS = 5000;
+/** plannedSpellRange reuses the spell list and the items this long (ms). */
+export const PLANNED_INPUTS_MS = 1000;
+/**
+ * A cast the client refused for reach: "X not cast: out of range: ...", "X not cast (waited 3.2 s ...): out of range by the time it could
+ * go out", or the server's own "X not cast at M ... the server refused it: Out of Range! (MissileOutOfRange)" (AgentApi cast).
+ */
+export const isOutOfRangeRefusal = (message: string): boolean => /not cast[^\n]*: out of range|server refused it:[^\n]*out of range/i.test(message);
 
 export class VtMacro {
   private table: unknown = null;
@@ -1114,12 +1129,84 @@ export class VtMacro {
     return this.buffStep(p, settings, { buffing: true, idle: false }, fam, spells, this.skills(), me.level, stance, false);
   }
 
+  /**
+   * The macro's target pool test, shared by decide (which plans against what passes) and wouldEngage (which the routine
+   * engine asks before it breaks a route walk off, so the two cannot disagree): not blacklisted or blocked, not a ghost, allowed by
+   * allowTarget (hold position, a server switch, auto-play's engage filter), reachable for a melee fighter, engaged when
+   * OnlyEngaged is on, not chase-blocked, not barred indoors. `onFellow` and `guardRange` are ProtectFellows' (decide plans with them).
+   */
+  private engagePool(settings: Record<string, string | number | boolean>, me: AgentSelf, range: number): { admits: (o: AgentObject) => boolean; onFellow: Set<number>; guardRange: number } {
+    const stance: Stance = me.combatMode === 'unknown' ? 'peace' : me.combatMode;
+    // Beyond VTank (beyondVtank.ts): a melee fighter leaves alone what it can't walk to, and ProtectFellows fights what is on a fellow first.
+    const skipUnreachable = beyondSetting(settings, 'SkipUnreachableMonsters') && this.fightsMelee(stance);
+    const onFellow = beyondSetting(settings, 'ProtectFellows') ? this.monstersOnFellows() : new Set<number>();
+    const guardRange = Math.max(range, beyondSetting(settings, 'ProtectFellowsDistance'));
+    // A stuck chaser indoors that the doorway route reaches (AgentApi.walkReaches) is the walk's to judge (chaseBarred
+    // below: the long way round, another storey, a fellow left behind): one a walk reaches is one your sword reaches, as
+    // the routine's own far attack walks there (AgentApi.attack's run-up, as ac_attack far=true does by hand). "Bulwark
+    // fights" left every mummy stuck behind a wall alone, and Bulwark fetched each by hand with far=true (Sand Shallow,
+    // 2026-10-19). With no route, or none known (one room; out on the landscape), a stuck chase is still skipped.
+    const unreachable = (o: AgentObject): boolean => skipUnreachable && ((!!o.comingAtYouStuck && !(me.indoors && this.api.walkReaches(o.guid) === true)) || (me.indoors && Math.abs(o.dz) >= AgentApi.OTHER_FLOOR_M));
+    // Indoors, a monster a melee routine would chase the long way round, a storey off by the way there, or away from its
+    // fellow (AgentApi.meleeChaseBar) is no target either; the one you picked by hand is yours to go after.
+    const picked = this.picked?.() ?? null;
+    const chaseBarred = (o: AgentObject): boolean => {
+      if (!skipUnreachable || !me.indoors || o.guid === picked || o.dist > Math.max(range, guardRange)) return false;
+      const why = this.api.meleeChaseBar(o.guid);
+      if (why) this.noteChaseBar(o.guid, o.name, why, false);
+      return !!why;
+    };
+    // OnlyEngaged: the pulls are the player's; the macro fights what is on you or a fellow, coming at either, or picked by hand.
+    const engaged = beyondSetting(settings, 'OnlyEngaged') ? this.engaged() : null;
+    const admits = (o: AgentObject): boolean => !this.blocked.has(o.guid) && !this.targets.excluded(o.guid) && (this.allowTarget?.(o) ?? true) && !unreachable(o)
+      && (!engaged || engaged.has(o.guid) || !!o.attackingYou || !!o.comingAtYou) && !((this.chaseBlocked.get(o.guid) ?? 0) > this.now() && !o.attackingYou) && !chaseBarred(o);
+    return { admits, onFellow, guardRange };
+  }
+
+  /**
+   * DreamWeave fork (auto-play): the reach, in metres, of the spell decide would cast at `m` (the engage range of a caster is
+   * 0.9 x this). The same inputs decide plans with (the carried items with their appraisals: a wand's own element picks the
+   * element; the profile's settings last seen; the spells, skills, families and the monster table), run on the profile's <DEFAULT>
+   * row as AgentApi.casterSpellFor does. Null: nothing is castable at it, or the spell states no range.
+   */
+  private plannedInputs: { at: number; spells: PlanSpell[]; items: PlanItem[]; weapon: string | undefined } | null = null;
+
+  plannedSpellRange(m: CombatMonster): number | null {
+    const table = this.api.spellTableData();
+    const fam = this.families();
+    if (!fam) return null;
+    const me = this.api.self();
+    // The spell list and the items are the same for every monster asked about in the same moment: built once a second, not once per monster.
+    const t = this.now();
+    if (!this.plannedInputs || t - this.plannedInputs.at >= PLANNED_INPUTS_MS || t < this.plannedInputs.at) {
+      const wielded = this.api.inventory().filter((i) => i.where === 'equipped');
+      this.plannedInputs = { at: t, spells: this.spells(), items: this.items(), weapon: wieldedWeapon(wielded)?.item.name };
+    }
+    const memo = this.plannedInputs;
+    const pick = casterAttackSpell({
+      spells: memo.spells, skills: this.skills(), items: memo.items, itemNames: [], wielded: { weapon: memo.weapon },
+      settings: this.lastSettings, families: fam.combat,
+      ...(this.monsterFacts ? { monsterFacts: this.monsterFacts } : {}),
+      ...(table ? { spellInfo: (id: number) => table.spells.get(id) } : {}),
+      ...(me ? { vitals: { health: me.health.cur, maxHealth: me.health.max } } : {}),
+    }, m);
+    return pick?.spell.range !== undefined && pick.spell.range > 0 ? pick.spell.range : null;
+  }
+
+  /**
+   * Whether the macro's pool takes monster `o` now (engagePool): what decide would plan against, before its range and line
+   * of fire. The routine engine breaks a route walk off only for a monster this says yes to.
+   */
+  wouldEngage(settings: Record<string, string | number | boolean>, me: AgentSelf, range: number): (o: AgentObject) => boolean {
+    return this.engagePool(settings, me, range).admits;
+  }
+
   decide(p: RoutineProfile & { vtank: VtankProfileData }, settings: Record<string, string | number | boolean>, ctx: { combat: boolean; buffing: boolean; idle: boolean }): VtStep | null {
     p = this.resolved(p);
     const fam = this.families();
     const range = num(settings.AttackDistance, vtOption('AttackDistance')!.default as number);
     const petRange = VtMacro.petRange(settings);
-    const snap = this.api.look({ radius: Math.max(range, petRange, 60), max: 40 });
+    const snap = this.api.look({ radius: Math.max(range, petRange, 60), max: MONSTER_LOOK_MAX });
     const me = snap.me;
     if (!me) return null;
     // Death strips item enchantments (VTank's death handler clears its item timers too).
@@ -1153,29 +1240,10 @@ export class VtMacro {
     // UseProjectileAwareness: each monster within Monster Range gets the client's line-of-fire test (a bolt or an
     // arrow at it would hit a wall, the ground or an object first); the planner then fights another (combatPlan).
     const aware = opt(settings, 'UseProjectileAwareness') === true;
-    // Beyond VTank (beyondVtank.ts): a melee fighter leaves alone what it can't walk to, and ProtectFellows fights what is on a fellow first.
-    const skipUnreachable = beyondSetting(settings, 'SkipUnreachableMonsters') && this.fightsMelee(stance);
-    const onFellow = beyondSetting(settings, 'ProtectFellows') ? this.monstersOnFellows() : new Set<number>();
-    const guardRange = Math.max(range, beyondSetting(settings, 'ProtectFellowsDistance'));
-    // A stuck chaser indoors that the doorway route reaches (AgentApi.walkReaches) is the walk's to judge (chaseBarred
-    // below: the long way round, another storey, a fellow left behind): one a walk reaches is one your sword reaches, as
-    // the routine's own far attack walks there (AgentApi.attack's run-up, as ac_attack far=true does by hand). "Bulwark
-    // fights" left every mummy stuck behind a wall alone, and Bulwark fetched each by hand with far=true (Sand Shallow,
-    // 2026-10-19). With no route, or none known (one room; out on the landscape), a stuck chase is still skipped.
-    const unreachable = (o: (typeof seen)[number]): boolean => skipUnreachable && ((!!o.comingAtYouStuck && !(me.indoors && this.api.walkReaches(o.guid) === true)) || (me.indoors && Math.abs(o.dz) >= AgentApi.OTHER_FLOOR_M));
-    // Indoors, a monster a melee routine would chase the long way round, a storey off by the way there, or away from its
-    // fellow (AgentApi.meleeChaseBar) is no target either; the one you picked by hand is yours to go after.
+    const { admits, onFellow, guardRange } = this.engagePool(settings, me, range);
     const picked = this.picked?.() ?? null;
-    const chaseBarred = (o: (typeof seen)[number]): boolean => {
-      if (!skipUnreachable || !me.indoors || o.guid === picked || o.dist > Math.max(range, guardRange)) return false;
-      const why = this.api.meleeChaseBar(o.guid);
-      if (why) this.noteChaseBar(o.guid, o.name, why, false);
-      return !!why;
-    };
-    // OnlyEngaged: the pulls are the player's; the macro fights what is on you or a fellow, coming at either, or picked by hand.
-    const engaged = beyondSetting(settings, 'OnlyEngaged') ? this.engaged() : null;
-    const near: CombatMonster[] = seen.filter((o) => !this.blocked.has(o.guid) && !this.targets.excluded(o.guid) && (this.allowTarget?.(o) ?? true) && !unreachable(o)
-      && (!engaged || engaged.has(o.guid) || !!o.attackingYou || !!o.comingAtYou) && !((this.chaseBlocked.get(o.guid) ?? 0) > this.now() && !o.attackingYou) && !chaseBarred(o)).map((o) => {
+    const skipUnreachable = beyondSetting(settings, 'SkipUnreachableMonsters') && this.fightsMelee(stance);
+    const near: CombatMonster[] = seen.filter(admits).map((o) => {
       const blow = this.blows.get(o.guid);
       const lof = aware && (o.dist <= range || onFellow.has(o.guid)) ? this.lineOfFire(o.guid) : null;
       return {
@@ -1393,6 +1461,9 @@ export class VtMacro {
           const res = await this.cast(c.spell.id, c.target);
           // A wall or the ground in the way: leave this one for 15 s rather than casting into the wall again.
           if (!res.ok && /no line of fire/i.test(res.message)) this.blocked.set(c.target, this.now() + 15_000);
+          // DreamWeave fork (auto-play): a cast refused as out of range (the engage range and the plan disagreed by a spell's reach): this one is
+          // left for 5 s so the pool drops it and the route goes on, rather than refused again every step with the character standing still.
+          else if (!res.ok && isOutOfRangeRefusal(res.message)) this.blocked.set(c.target, this.now() + OUT_OF_RANGE_BLOCK_MS);
           this.noteCastAt(c.target, name ?? `#${c.target.toString(16)}`, tm?.health, res, c.spell.name, ts);
           // A debuff counts only once the server says it went on ("You cast Imperil Other I on Drudge
           // Skulker"): a resist, a fizzle or no answer leaves it due, so it is cast again (VTank
@@ -1435,7 +1506,7 @@ export class VtMacro {
             if (this.lastAttack === null) break;
             if (this.belowMark(settings)) { end = { type: 'vitals-low' }; break; }
             if (this.keepTarget) {
-              const o = this.api.look({ radius: Math.max(range, 60), max: 40 }).nearby.find((x) => x.guid === c.target);
+              const o = this.api.look({ radius: Math.max(range, 60), max: MONSTER_LOOK_MAX }).nearby.find((x) => x.guid === c.target);
               if (o && !this.keepTarget(o)) {
                 this.api.stopAttacking();
                 this.lastAttack = null;

@@ -37,13 +37,13 @@ import { type SocialRequest, isSocialRefusal, isSocialRefusalCode } from './soci
 import type { PlanSpell, RoutineProfile } from '@ac/shared';
 import { parseMapCoordsText, isPartialMapCoordsText, missileShot, getProjectileSpeed, DEFAULT_MAX_VELOCITY, MATERIAL_NAMES, EquipMask, WeenieError, weenieErrorText, type MissileShot } from '@ac/shared';
 import { RoutineEngine, type ItemPalette } from './RoutineEngine.ts';
-import { FACE_TIMEOUT_MS, FACE_WITHIN_DEG, ROLL_HOLD_MS, needsStandTurn, rollingRadius, steerDt, stepHeading } from '../dreamweave/autoplay/steer.ts';
+import { FACE_SNAP_DEG, FACE_TIMEOUT_MS, FACE_WITHIN_DEG, ROLL_HOLD_MS, needsStandTurn, rollingRadius, steerDt, stepHeading, turnRateDegPerS, turnRateRadPerS } from '../dreamweave/autoplay/steer.ts';
 import type { AgentTickMarks } from '../telemetry/MainThreadCost.ts';
 import type { RoutineSyncResult } from './RoutineSync.ts';
 import { vtankExprHost, vtankExpressions } from './VtankExprHost.ts';
 import { CAST_NOT_LANDED, SPELL_NOT_KNOWN } from './macro/castReply.ts';
 import { fellowVitaeText, vitaeBuffName, vitaeHeadline, VITAE_SPELL, type FellowshipXpState, type VitaeState } from './vitaeFacts.ts';
-import { buildCombatFamilies, casterAttackSpell, indexMonsterTable, type CombatFamilies, type MonsterFacts } from './macro/combatPlan.ts';
+import { buildCombatFamilies, casterAttackSpell, indexMonsterTable, type CombatFamilies, type CombatMonster, type MonsterFacts } from './macro/combatPlan.ts';
 import { fullSchoolName } from './macro/vtMacro.ts';
 import { HIT_ENVIRONMENT } from './macro/targetTracker.ts';
 import { magicSkillChance } from './magicChance.ts';
@@ -449,6 +449,15 @@ export interface AgentHost {
   clientCommand?(word: string): boolean;
   key(code: string, down: boolean): void;
   setYaw(yaw: number): void;
+  /**
+   * DreamWeave fork (auto-play steering): turn the body toward `yaw` (the setYaw's radians) at `rateRadS`, on the host's own
+   * frames, not in one step: the agent is ticked about 10 times a second and the page draws about 60, so assigning each tick's
+   * heading (setYaw) shows as 10 Hz jumps of up to 13 degrees. Called every tick with the wanted heading; the host drops the
+   * target when it is reached, when a setYaw or a turn key takes over, when the server takes the body, or when it is not renewed
+   * within a few ticks. `yaw` null: drop it now (a walk that has ended leaves none behind). Absent: the walk steps the heading
+   * itself and assigns it (setYaw), as before.
+   */
+  steerYaw?(yaw: number | null, rateRadS?: number): void;
   /**
    * A skill's spell line when it is named otherwise (spellFamilies.skillSpellLines over the whole spell table: "Melee
    * Defense" → Invulnerability), whether or not you know any of it; null when the line is named as the skill, or none.
@@ -4994,7 +5003,7 @@ export class AgentApi {
 
   /** Nearby world objects, nearest first (carried/contained ones excluded). */
   /** `hidden` collects the creatures left out only for standing in a dungeon room yours can't see (observe's `unseen`). */
-  nearby(radius = 60, filter?: string, hidden?: AgentObject[]): AgentObject[] {
+  nearby(radius = 60, filter?: string, hidden?: AgentObject[], onlyKind?: AgentObjectKind): AgentObject[] {
     const me = this.me();
     if (!me) return [];
     const carried = this.host.carriedGuids();
@@ -5002,6 +5011,8 @@ export class AgentApi {
     const out: AgentObject[] = [];
     for (const o of this.host.objects()) {
       if (o.guid === me.s.guid || carried.has(o.guid) || o.wielderId || o.containerId) continue;
+      // DreamWeave fork: only objects of one kind (the routine's yield check wants monsters): the cheap classification before the full description.
+      if (onlyKind && classify(o, this.host.isAttackable(o.guid)) !== onlyKind) continue;
       // Released by the client (out of the server's update range): where it was, not where it is (BUG.ghost-objects).
       if (this.released(o)) continue;
       const d = this.describe(o, me);
@@ -5022,7 +5033,34 @@ export class AgentApi {
       out.push(d);
     }
     hidden?.sort((a, b) => a.dist - b.dist);
-    return out.sort((a, b) => a.dist - b.dist);
+    out.sort((a, b) => a.dist - b.dist);
+    // DreamWeave fork: a one-kind list (the yield check's monsters) carries observe's threat marks too, for the macro's pool.
+    if (onlyKind) this.annotateThreats(out, me);
+    return out;
+  }
+
+  /**
+   * Marks which of `objs` are on you: attackingYou (a blow landed), castingAtYou, comingAtYou (and comingAtYouStuck). Observe's marks
+   * (the macro's pool reads them: OnlyEngaged, the chase-blocked and stuck-chaser rules) and the marks nearby() gives a one-kind list
+   * (DreamWeave fork: the routine's yield check), from one place so the two cannot differ.
+   */
+  private annotateThreats(objs: AgentObject[], me: ReturnType<AgentApi['me']>): void {
+    const attackers = this.attackersOfMe();
+    const coming = me ? new Map(this.comingAt(me.s.guid).map((c) => [c.guid, this.comingAtYouText(c)] as const)) : new Map<number, { text: string; stuck: boolean }>();
+    for (const o of objs) {
+      const n = attackers.get(o.guid);
+      // A caster at range: its spells at you are no CombatEnemy swing, so they don't count in ATTACKING YOU, and one
+      // standing to cast has no MoveTo at you either. Marionettes casting Feeblemind at Bulwark from 14.6 m had no mark at
+      // all (Aerbax Haven, 2026-10-18 21:29:30Z).
+      const cast = !n && !o.dying ? this.castAtYouMark(o.guid) : null;
+      if (cast) o.castingAtYou = cast;
+      if (n) o.attackingYou = n;
+      else if (coming.has(o.guid) && !o.dying) {
+        const c = coming.get(o.guid)!;
+        o.comingAtYou = c.text;
+        if (c.stuck) o.comingAtYouStuck = true;
+      }
+    }
   }
 
   self(): AgentSelf | null {
@@ -5298,22 +5336,7 @@ export class AgentApi {
       const way = this.floorRoute(tobj);
       if (way) target.otherFloorWay = way;
     }
-    const attackers = this.attackersOfMe();
-    const coming = me ? new Map(this.comingAt(me.s.guid).map((c) => [c.guid, this.comingAtYouText(c)] as const)) : new Map<number, { text: string; stuck: boolean }>();
-    for (const o of target ? [target, ...all] : all) {
-      const n = attackers.get(o.guid);
-      // A caster at range: its spells at you are no CombatEnemy swing, so they don't count in ATTACKING YOU, and one
-      // standing to cast has no MoveTo at you either. Marionettes casting Feeblemind at Bulwark from 14.6 m had no mark at
-      // all (Aerbax Haven, 2026-10-18 21:29:30Z).
-      const cast = !n && !o.dying ? this.castAtYouMark(o.guid) : null;
-      if (cast) o.castingAtYou = cast;
-      if (n) o.attackingYou = n;
-      else if (coming.has(o.guid) && !o.dying) {
-        const c = coming.get(o.guid)!;
-        o.comingAtYou = c.text;
-        if (c.stuck) o.comingAtYouStuck = true;
-      }
-    }
+    this.annotateThreats(target ? [target, ...all] : all, me);
     if (opts.levels) this.lookAtLevels(target ? [target, ...all] : all);
     if (target && target.kind === 'monster' && !target.dying) {
       // With a bow or thrown weapon ready, the arrow's own arc (a bolt flies straight; an arrow does not).
@@ -7511,6 +7534,7 @@ export class AgentApi {
     const own = !!this.task || AgentApi.STOP_RELEASES.some((k) => this.agentKeys.has(k)) || attacking || this.chain !== null;
     this.cancelTask('stopped');
     this.rollHold = null;
+    this.host.steerYaw?.(null);
     for (const k of AgentApi.STOP_RELEASES) this.key(k, false);
     // The server's approach to a melee target (its MoveTo after the attack request) runs on with no key held: letting go
     // of keys stopped nothing, and Bulwark ran on 16–19 m after stop_moving (Mountain Keep, 2026-10-16 16:57Z). Retail's
@@ -13670,7 +13694,8 @@ export class AgentApi {
     return this.startTask(label, (now) => {
       const r = walkStep(now);
       return r && !r.lostFellow && !r.rejoinFellow ? { ...after(r), afterApplied: true } : r;
-    }, () => { if (!this.rollHold) release(); }, {
+    // (Also run when the walk finishes: a walk that ends leaves no steer target behind; a rolling arrival's next leg renews it at once.)
+    }, () => { if (!this.rollHold) { release(); this.host.steerYaw?.(null); } }, {
       kind: 'walk', ...(opts.quietDone ? { quiet: true } : {}),
       ...(opts.enterPortal ? { enterPortal: () => targetGuid } : {}),
       // The straight distance and direction left to the goal (not along the route): what a player reads off the map.
@@ -13740,7 +13765,14 @@ export class AgentApi {
     const dt = steerDt(this.steerAt, now);
     this.steerAt = now;
     const before = Math.abs(relDeg(wantDeg - curDeg));
-    const s = stepHeading(curDeg, wantDeg, dt, this.agentKeys.has('KeyW'));
+    const running = this.agentKeys.has('KeyW');
+    // The host turns the body on its own frames (AgentHost.steerYaw); what is left after this tick's share of the turn is what
+    // the stand-turn rules judge, as the stepped heading's remainder was.
+    if (this.host.steerYaw) {
+      this.host.steerYaw(compassToYaw(wantDeg), turnRateRadPerS(running));
+      return { before, remaining: Math.max(0, before - turnRateDegPerS(running) * dt) };
+    }
+    const s = stepHeading(curDeg, wantDeg, dt, running);
     this.host.setYaw(compassToYaw(s.deg));
     return { before, remaining: s.remaining };
   }
@@ -13761,9 +13793,17 @@ export class AgentApi {
       const now = this.host.now();
       const s = stepHeading(me.heading, want, steerDt(last, now), false);
       last = now;
-      if (s.remaining <= FACE_WITHIN_DEG) { this.host.setYaw(compassToYaw(want)); return { ok: true, message: `facing ${Math.round(normDeg(want))}°` }; }
-      this.host.setYaw(compassToYaw(s.deg));
-      if (now >= end || !live()) return live() ? this.turn(toward) : { ok: false, message: 'turn interrupted' };
+      // Hosts that turn on their own frames (AgentHost.steerYaw) are asked for the whole way at the standing rate and finish the
+      // turn themselves: only a residue under FACE_SNAP_DEG is assigned, so the last 10 degrees are no one-frame jump. Hosts
+      // without it step the heading here and snap the last FACE_WITHIN_DEG, as before.
+      if (this.host.steerYaw) {
+        if (Math.abs(relDeg(want - me.heading)) <= FACE_SNAP_DEG) { this.host.setYaw(compassToYaw(want)); return { ok: true, message: `facing ${Math.round(normDeg(want))}°` }; }
+        this.host.steerYaw(compassToYaw(want), turnRateRadPerS(false));
+      } else {
+        if (s.remaining <= FACE_WITHIN_DEG) { this.host.setYaw(compassToYaw(want)); return { ok: true, message: `facing ${Math.round(normDeg(want))}°` }; }
+        this.host.setYaw(compassToYaw(s.deg));
+      }
+      if (now >= end || !live()) { if (!live()) this.host.steerYaw?.(null); return live() ? this.turn(toward) : { ok: false, message: 'turn interrupted' }; }
       await sleep(100);
     }
   }
@@ -14721,6 +14761,29 @@ export class AgentApi {
    * The spell a caster attacks `guid` with: the macro's own choice (casterAttackSpell → planCombat, its <DEFAULT> row) over
    * the spells you know, your magic skills and the era's spell table, or why there is none.
    */
+  /**
+   * DreamWeave fork (auto-play): the reach, in metres, of the attack spell a caster would cast at `guid` now: the range of
+   * casterSpellFor's pick (the macro's own choice for its <DEFAULT> row), or null when there is none or it states no range.
+   */
+  attackSpellRange(guid: number): number | null {
+    // The macro's own pick (its inputs: the wand's appraised element, the profile's settings), once a run has built it.
+    const planned = this.routine.plannedSpellRange(this.combatMonsterFor(guid));
+    if (planned !== undefined) return planned;
+    const pick = this.casterSpellFor(guid);
+    if ('ok' in pick) return null;
+    return pick.spell.range !== undefined && pick.spell.range > 0 ? pick.spell.range : null;
+  }
+
+  /** `guid` as the combat planner sees a monster: where it stands (metres, bearing from you), its health when it is the target. */
+  private combatMonsterFor(guid: number): CombatMonster {
+    const o = this.host.object(guid), me = this.me();
+    const at = o && o.cell ? toGlobal(o.cell, o.x, o.y) : null;
+    const dist = at && me ? Math.hypot(at.x - me.g.x, at.y - me.g.y) : 0;
+    const relBearing = at && me ? Math.round(relDeg(bearing(me.g, at) - me.heading)) : 0;
+    const health = this.host.targetGuid() === guid ? this.host.targetHealth() : undefined;
+    return { guid, name: this.nameOf(guid), dist, relBearing, ...(health !== undefined ? { health } : {}) };
+  }
+
   private casterSpellFor(guid: number): { spell: PlanSpell; why: string; projectile: boolean } | AgentResult {
     const table = this.host.spellTableData?.();
     if (!table) return { ok: false, message: 'the spell table is not loaded yet: no attack spell can be chosen (try again in a moment)' };
@@ -14733,19 +14796,14 @@ export class AgentApi {
       id: s.id, name: s.name, school: fullSchoolName(s.school), category: s.category, power: s.power, self: !!s.self, buff: !!s.buff, duration: s.duration ?? 0,
       ...(s.range !== undefined ? { range: s.range } : {}),
     }]));
-    const o = this.host.object(guid), me = this.me();
-    const at = o && o.cell ? toGlobal(o.cell, o.x, o.y) : null;
-    const dist = at && me ? Math.hypot(at.x - me.g.x, at.y - me.g.y) : 0;
-    const relBearing = at && me ? Math.round(relDeg(bearing(me.g, at) - me.heading)) : 0;
     const caster = this.wieldedCaster();
     const v = this.host.self();
-    const health = this.host.targetGuid() === guid ? this.host.targetHealth() : undefined;
     const pick = casterAttackSpell({
       spells, skills: this.skillList(), items: caster ? [{ guid: caster.guid, name: caster.name, equipped: true, ...(caster.itemType ? { itemType: caster.itemType } : {}) }] : [], itemNames: [],
       wielded: { ...(caster ? { weapon: caster.name } : {}) }, settings: {}, families: this.combatFamilies.fam,
       ...(this.monsterFacts ? { monsterFacts: this.monsterFacts } : {}),
       ...(v ? { vitals: { health: v.health.current, maxHealth: v.health.max } } : {}),
-    }, { guid, name: this.nameOf(guid), dist, relBearing, ...(health !== undefined ? { health } : {}) });
+    }, this.combatMonsterFor(guid));
     if (pick) return pick;
     const known = spells.filter((s) => /^(war|void) magic$/i.test(s.school) && !s.self && !s.buff).map((s) => s.name);
     return {
@@ -16094,6 +16152,11 @@ export class AgentApi {
     const b = me ? this.host.bodyPosition?.() : null;
     if (!me || !b || !b.cell) return me;
     return { ...me, s: { ...me.s, cell: b.cell >>> 0, x: b.x, y: b.y, z: b.z }, g: toGlobal(b.cell, b.x, b.y) };
+  }
+  /** The live body's global position (AgentHost.bodyPosition when the host has one, else self()'s frame); null before one is known. */
+  bodyPos(): { x: number; y: number; z: number } | null {
+    const me = this.liveMe();
+    return me ? { x: me.g.x, y: me.g.y, z: me.s.z } : null;
   }
   /** Portals this near are checked by the sentinel; farther, no stride of any pace reaches one. */
   static readonly SENTINEL_SCAN_M = 30;

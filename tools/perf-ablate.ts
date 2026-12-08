@@ -17,7 +17,7 @@
  * Exit codes (the perf-lab convention, tools/lib/perf-preflight.ts): 0 every requested row has a verdict; 10 the preflight skipped (a reason, e.g. the owner is
  * active); 2 the preflight could not decide (a check errored); 64 (EX_USAGE) bad arguments or an unknown scenario; 3 the page renders on a software rasteriser
  * (SwiftShader, llvmpipe, Microsoft Basic Render Driver: tools/lib/perf-renderer.ts), the teleport never landed, a pin did not
- * hold, the population did not settle or match, or a row was refused; 1 an unexpected failure (records.partial.json holds what was recorded); 75 another tool holds the account (game-session).
+ * hold, the population did not settle or match, or a row was refused for any reason but being VACUOUS (its base quantity was 0: recorded as data, exit unchanged); 1 an unexpected failure (records.partial.json holds what was recorded); 75 another tool holds the account (game-session).
  *
  * LIVE WIRING (plan section 5): the live path runs under `runLive` (tools/lib/perf-preflight.ts): the live-stack lock and the vitest lock first, then the
  * preflight (Windows idle time, bridge sessions, acclient.exe, ports), then the session; the lock is held until the session is closed. The preflight
@@ -39,8 +39,8 @@ import { DEFAULT_PORTS, EXIT_PREFLIGHT_ERROR, EXIT_PREFLIGHT_SKIP, idleOverrideP
 import { MIN_SESSIONS_PER_ARM } from './lib/perf-stats.ts';
 import { formatRenderer, readRenderer, rendererChanges, type RendererRecord } from './lib/perf-renderer.ts';
 import { settleAndGate, type Fingerprint, type SettleGateResult } from './lib/population.ts';
-import { CrowdSpawnError, CrowdTargetError, assertLocalCrowdTarget, cleanupCrowdIfAny, hasCrowd } from './lib/crowd-spawn.ts';
-import { gotoScenarioTask, loadScenario, readPinsTask, type GotoResult, type PerfPage, type PerfScenario, type PinCheck, type PinReport } from './lib/perf-scenario.ts';
+import { CrowdSpawnError, CrowdTargetError, assertLocalCrowdTarget, cleanupCrowdIfAny, judgeStationarity, snapshotCrowdTask, type CrowdSnapshot, type StationarityVerdict } from './lib/crowd-spawn.ts';
+import { gotoScenarioTask, needsLocalOnly, loadScenario, readPinsTask, type GotoResult, type PerfPage, type PerfScenario, type PinCheck, type PinReport } from './lib/perf-scenario.ts';
 
 export const DEFAULT_RUNS_DIR = join(homedir(), 'perf-lab', 'runs');
 export const DEFAULT_SLICES = 8;
@@ -90,6 +90,8 @@ export interface PerfAblateDeps {
   readPins: (page: PerfPage, s: PerfScenario) => Promise<PinReport>;
   /** End-of-run removal of what the scenario's `population.spawn` created (default: crowd-spawn's cleanupCrowdIfAny; absent = none). Runs before the page closes, also after a failed run. */
   cleanup?: (page: PerfPage, s: PerfScenario) => Promise<unknown>;
+  /** The crowd's members as the client holds them now (default: crowd-spawn's snapshotCrowdTask; null = the scenario has no crowd). Read after the settle and again after the last slice: the stationarity gate. Absent = no gate. */
+  crowdSnapshot?: (page: PerfPage, s: PerfScenario) => Promise<CrowdSnapshot | null>;
   now: () => Date;
   log: (s: string) => void;
 }
@@ -222,6 +224,8 @@ export interface AblateResult {
   baseSlices: number;
   /** Base work ms per frame: the median over the base slices of each slice's median work (perf-stats). The scale the deltas sit against. */
   baseWorkMs: number;
+  /** The crowd stationarity gate (a scenario with a crowd): the verdict over the start and end snapshots. `stationary: false` makes the run untrusted (exit 3). Null for a scenario with no crowd. */
+  crowd: StationarityVerdict | null;
   ablations: Record<string, AblationRow & { describe: string }>;
 }
 
@@ -230,7 +234,7 @@ const NOTES = [
   'verdict is perf-stats with the ablated arm as the candidate: improved = ablated frames faster than base by more than the floor and a CI excluding 0 (the kind costs measurable time); neutral = not distinguishable from the within-session noise floor, NOT zero cost.',
   'the CI and the floor cover slice-to-slice variation inside this ONE session only; they say nothing about session-to-session variation. Use perf-ab for any cross-session claim.',
   'context holds counts (draw calls, triangles, apply info): never cost.',
-  'a refused row failed its control (the effect was not observed, or the base quantity was already 0), did not restore what it touched, or had a stub replaced by the game mid-slice; it has no deltas.',
+  'a refused row failed its control (the effect was not observed, or the base quantity was already 0), did not restore what it touched, or had a stub replaced by the game mid-slice; it has no deltas. A row with vacuous: true was refused only because its base quantity was 0 (nothing to remove at this place): data about the place, and it does not change the exit code.',
   'kinds whose roots are top-level scene children (pooled scenery, statics and buildings, server objects, terrain pools, the retail sky) shed their matrix walk AND their draw submission; particles and the Veil are nested and shed only the submission.',
   'objects.anim stubs ALL of ServerObjectManager.updateAnimations: creature sequences, the local player\'s animation, remote physics, projectiles and default animations. objects.anim.remote keeps the local player\'s.',
   'known limitation: a pooled root that was visible at apply and that the game hides mid-slice is shown again by revert (indistinguishable from the ablation\'s own hide); objects.hidden is protected because its revert has the game re-derive visibility.',
@@ -295,7 +299,7 @@ async function sessionBody(opts: AblateOptions, deps: PerfAblateDeps, scenario: 
     throw e;
   }
   const { arrived, report } = went;
-  if (!arrived || !report) { deps.log(`[perf-ablate] ${scenario.name}: the teleport never reached its target cell and position`); return { result: null, exitCode: EXIT_REFUSED }; }
+  if (!arrived || !report) { deps.log(`[perf-ablate] ${scenario.name}: ${went.realmError ? `the realm could not be entered: ${went.realmError}` : 'the teleport never reached its target cell and position'}`); return { result: null, exitCode: EXIT_REFUSED }; }
   for (const c of report.checks.filter((x) => !x.ok)) deps.log(`[perf-ablate] pin FAIL ${c.pin}: want ${JSON.stringify(c.want)} got ${JSON.stringify(c.got)}`);
   if (!report.held) { deps.log(`[perf-ablate] ${scenario.name}: a pin did not hold`); return { result: null, exitCode: EXIT_REFUSED }; }
   // Read again now that the teleport, the pins and the tier settle are done: the canvas size and pixel ratio can change with them (the tier rows, a resize).
@@ -311,6 +315,8 @@ async function sessionBody(opts: AblateOptions, deps: PerfAblateDeps, scenario: 
     if (!g.ok) { deps.log(`[perf-ablate] ${scenario.name}: --settle-population gate failed:\n  ${g.reasons.join('\n  ')}`); return { result: null, exitCode: EXIT_REFUSED }; }
     deps.log(`[perf-ablate] population settled after ${g.reads} reads (${g.fingerprint?.total ?? 0} objects within ${g.fingerprint?.radiusM ?? '?'} m)`);
   }
+  const crowdStart = deps.crowdSnapshot ? await deps.crowdSnapshot(session.page, scenario) : null;
+  if (crowdStart) deps.log(`[perf-ablate] crowd stationarity gate armed: ${crowdStart.members.length} member(s), position hash ${crowdStart.posHash}`);
   const schedule = buildSchedule(opts.ablate, opts.slices);
   deps.log(`[perf-ablate] ${schedule.length} slices of ${opts.sliceMs} ms (about ${Math.round((schedule.length * (opts.sliceMs + opts.settleMs)) / 1000)} s), ablations ${opts.ablate.join(', ')}`);
   let records;
@@ -329,6 +335,9 @@ async function sessionBody(opts: AblateOptions, deps: PerfAblateDeps, scenario: 
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, 'records.json'), JSON.stringify(records) + '\n');
   const endPins = await deps.readPins(session.page, scenario);
+  // The crowd must be where the run began: a creature that walked or died makes the later slices a different scene than the earlier ones.
+  const crowdEnd = crowdStart && deps.crowdSnapshot ? await deps.crowdSnapshot(session.page, scenario) : null;
+  const crowd = crowdStart ? judgeStationarity(crowdStart, crowdEnd ?? { members: [], posHash: 'none' }) : null;
   const analysis = analyze(records, ablations, { cycles: opts.slices, seed: opts.seed });
   const rows: AblateResult['ablations'] = {};
   for (const a of ablations) rows[a.name] = { ...analysis.ablations[a.name], describe: a.describe };
@@ -336,15 +345,24 @@ async function sessionBody(opts: AblateOptions, deps: PerfAblateDeps, scenario: 
     schema: ABLATE_SCHEMA, kind: 'ablate', label: opts.label, scenario: scenario.name, at: deps.now().toISOString(),
     options: { ablate: opts.ablate, slices: opts.slices, sliceMs: opts.sliceMs, settleMs: opts.settleMs, seed: opts.seed, settlePopulation: opts.settlePopulation },
     attended: opts.attended, renderer, rendererAtLogin, notes: NOTES, primaryMetric: PRIMARY_METRIC, preflight: pre, population, pins: report, pinsHeldAtEnd: endPins.held, endPinFailures: endPins.checks.filter((c) => !c.ok),
-    noiseFloors: analysis.noiseFloors, baseSlices: analysis.baseSlices, baseWorkMs: analysis.baseWorkMs, ablations: rows,
+    noiseFloors: analysis.noiseFloors, baseSlices: analysis.baseSlices, baseWorkMs: analysis.baseWorkMs, crowd, ablations: rows,
   };
   writeFileSync(join(dir, 'ablate.json'), JSON.stringify(result, null, 2) + '\n');
   deps.log(`[perf-ablate] wrote ${join(dir, 'ablate.json')} (raw slices in records.json)`);
-  const refused = Object.values(rows).some((r) => r.refused);
+  // A row refused only because its base quantity was 0 (nothing to remove here: no shadows in a sealed place, no weapon lights where nobody holds a weapon) is DATA about the place: it is in
+  // ablate.json and the summary as refused-vacuous, and does not make the session exit 3. Any other refusal (revert did not restore, control not observed, too few slices) does.
+  const refused = Object.values(rows).some((r) => r.refused && !r.vacuous);
+  for (const [n, r] of Object.entries(rows)) if (r.refused && r.vacuous) deps.log(`[perf-ablate] ${n}: refused as vacuous (nothing to remove here); recorded as data, the exit code is not affected`);
+  // The exception: a session in which EVERY row is vacuous measured nothing. A teleport that landed in the wrong place, a crowd that never drew, a throttled page or an observer that
+  // does not see the draws all read base 0 on every row, and look exactly like a place with nothing to remove. One measured row makes the others data; none makes the session a hole.
+  const allVacuous = Object.keys(rows).length > 0 && Object.values(rows).every((r) => r.refused && r.vacuous);
+  if (allVacuous) deps.log('[perf-ablate] every row was vacuous: the place shows nothing to ablate (a wrong teleport, a crowd that did not draw or a page that was throttled reads the same); exit 3');
   const drift = !endPins.held;
   for (const c of endPins.checks.filter((x) => !x.ok)) deps.log(`[perf-ablate] end pin FAIL ${c.pin}: want ${JSON.stringify(c.want)} got ${JSON.stringify(c.got)}`);
   if (drift) deps.log('[perf-ablate] a pin no longer held at the end of the run: the numbers are not trustworthy');
-  return { result, exitCode: refused || drift ? EXIT_REFUSED : 0 };
+  const crowdMoved = crowd !== null && !crowd.stationary;
+  if (crowd) deps.log(`[perf-ablate] crowd stationarity: ${crowd.stationary ? `stationary (${crowd.endCount} member(s), largest move ${crowd.maxMoveM.toFixed(2)} m, hash ${crowd.hashesEqual ? 'equal' : `${crowd.startHash} -> ${crowd.endHash}`})` : `NOT stationary, the run is untrusted: ${crowd.reasons.join('; ')}`}`);
+  return { result, exitCode: refused || allVacuous || drift || crowdMoved ? EXIT_REFUSED : 0 };
 
 }
 
@@ -356,8 +374,9 @@ export function formatSummary(r: AblateResult): string[] {
     `  renderer ${formatRenderer(r.renderer)}`,
     `  base work ${r.baseWorkMs.toFixed(3)} ms/frame (median of the ${r.baseSlices} base slices' medians)`,
   ];
+  if (r.crowd) lines.push(`  crowd ${r.crowd.stationary ? 'stationary' : 'NOT STATIONARY (untrusted): ' + r.crowd.reasons.join('; ')} (${r.crowd.endCount}/${r.crowd.startCount} members, largest move ${r.crowd.maxMoveM.toFixed(2)} m)`);
   for (const [name, row] of Object.entries(r.ablations)) {
-    if (row.refused || !row.work) { lines.push(`  ${name.padEnd(18)} REFUSED: ${row.reason}`); continue; }
+    if (row.refused || !row.work) { lines.push(`  ${name.padEnd(18)} REFUSED${row.vacuous ? ' (vacuous: data, not an error)' : ''}: ${row.reason}`); continue; }
     const w = row.work;
     lines.push(`  ${name.padEnd(18)} delta ${w.deltaMs.toFixed(3)} ms  ci95 [${w.ci95[0].toFixed(3)}, ${w.ci95[1].toFixed(3)}]  floor ${w.floorMs.toFixed(3)}  ${w.verdict}${w.lowPower ? ' (low power)' : ''}  control ${row.control.reason}`);
   }
@@ -387,7 +406,7 @@ async function openLiveSession(s: PerfScenario): Promise<LiveSession> {
   const { closeOwnPageWithBrowser, enterWorld, sessionArgs } = await import('./lib/game-session.ts');
   const url = await ablateGameUrl(s.pins);
   // A scenario with population.spawn sends @createliveops / @teleloc / @delete: local server only, no override (throws CrowdTargetError before any login; the page's own connection is judged after it, before the first command).
-  if (hasCrowd(s)) assertLocalCrowdTarget(url);
+  if (needsLocalOnly(s)) assertLocalCrowdTarget(url);
   const { browser, page } = await enterWorld({ url, role: 'perf', cb: 'perf-ablate', needsStaff: true, timing: true, viewport: { width: 1568, height: 775 }, ...sessionArgs() });
   closeOwnPageWithBrowser(browser, page);
   // close() closes our page and drops the browser connection, so the lock held by runLive outlives the session.
@@ -412,6 +431,7 @@ export function defaultDeps(log: (s: string) => void, ctx: DefaultDepsContext = 
     settle: (p, s) => settleAndGate(p, s.population.expect, { radiusM: s.population.expect?.radiusM ?? SETTLE_DEFAULT_RADIUS_M, timeoutMs: SETTLE_TIMEOUT_MS }),
     readPins: (p, s) => readPinsTask(p, s), now: () => new Date(), log,
     cleanup: (p, s) => cleanupCrowdIfAny(p, s, (m) => log(`[perf-ablate] ${m}`)),
+    crowdSnapshot: (p, s) => snapshotCrowdTask(p, s),
   };
 }
 

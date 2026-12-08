@@ -21,7 +21,7 @@ import { retailLowercase } from '@ac/network';
 import { ACCOUNT_RECORD_KEPT, type DreamWeaveAccountRecord } from '../onboarding/accountStore.js';
 import type { FailureReason, HeadlessListOptions, ListOutcome } from '../onboarding/headlessSession.js';
 import { TODO_COPY, fill } from './copy.js';
-import type { AccountResult, Store, ViewId } from './state.js';
+import type { AccountForm as FrontDoorAccount, AccountResult, Store, ViewId } from './state.js';
 
 export interface AccountFlowDeps {
   server: string;
@@ -41,6 +41,14 @@ export interface AccountFlowDeps {
    * later fills only that one field. Called only when Remember me is on; never awaited, and a failure is ignored.
    */
   offerCredential?(username: string, password: string): Promise<unknown> | void;
+  /**
+   * Tell the browser a sign-in happened: a same-document navigation after the Start form left the DOM, which is what
+   * Chrome's save-password heuristic looks for (the form submit is cancelled and sign-in runs over a WebSocket, so it
+   * sees nothing else). Called after show(...), only when Remember me is on; a throw is ignored.
+   */
+  noteSignedIn?(): void;
+  /** Undo what noteSignedIn did to the URL (sign out). A throw is ignored. */
+  noteSignedOut?(): void;
   /** How long the "Welcome! We created..." line stays before the view changes. */
   welcomeDelayMs?: number;
 }
@@ -77,6 +85,7 @@ export async function offerBrowserCredential(win: Window | null | undefined, use
 export class AccountFlow {
   constructor(private readonly store: Store, private readonly deps: AccountFlowDeps) {}
 
+  current(): FrontDoorAccount { return this.store.get().account; }
   setName(name: string): void { this.store.update((s) => ({ ...s, account: { ...s.account, name, result: { kind: 'none' } } })); }
   setPassword(password: string): void { this.store.update((s) => ({ ...s, account: { ...s.account, password } })); }
   setRemember(remember: boolean): void { this.store.update((s) => ({ ...s, account: { ...s.account, remember } })); }
@@ -121,7 +130,9 @@ export class AccountFlow {
     // Signed out during the welcome pause: the session is gone, so no view change (signOut already went to Start).
     if (!this.store.get().session) { this.result({ kind: 'none' }); return; } // clear busy: the Start form must work again
     this.result({ kind: 'none' });
+    const remembered = this.store.get().account.remember;
     this.deps.show(this.deps.creatorAvailable && !outcome.characters.some((c) => !c.deleted) ? 'creator' : 'character');
+    if (remembered) { try { this.deps.noteSignedIn?.(); } catch { /* optional */ } } // after the Start form left the DOM
   }
 
   private calls = 0;
@@ -165,6 +176,7 @@ export class AccountFlow {
     const who = this.store.get().session?.username ?? null;
     this.store.update((s) => ({ ...s, session: null, play: null, account: { ...s.account, password: '', result: { kind: 'none' } } }));
     this.deps.show('start');
+    try { this.deps.noteSignedOut?.(); } catch { /* optional */ }
     if (who && this.deps.forget) void this.deps.forget(this.deps.server, who).catch(() => undefined);
   }
 }

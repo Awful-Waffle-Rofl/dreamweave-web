@@ -168,7 +168,7 @@ import { loadTierMeta } from './dreamweave/gfx/tierMeta.js';
 import { agentChatConsoleLine, automationChatHandled, connectScreenOrigin, guardBridgeListener, guardPairingChat, guardStartAgent, guardStartAutoPlay, pluginSurfacesAllowed } from './dreamweave/automationEntry.js';
 import { dreamweaveWorld, loadDirectoryFor } from './dreamweave/world.js';
 import { createArrivalRing } from './dreamweave/world/ArrivalRing.js';
-import { DoorwayRectCull, cullCastersOn, cullCastersToggle, doorCloseDryOn, doorCloseOn, doorwayCullOn, doorwayFloodDryOn, doorwayFloodOn, doorwayQueryDryOn, doorwayQueryOn, doorwayQueryProxyOn, doorwayQuerySuspendOn, runDoorwayRectCull } from './dreamweave/world/doorwayRectCull.js';
+import { DoorwayRectCull, cullCastersOn, cullCastersToggle, doorCloseDryOn, doorCloseOn, doorwayCullOn, doorwayFloodDryOn, doorwayFloodOn, doorwayPlanesDryOn, doorwayPlanesOn, doorwayQueryDryOn, doorwayQueryOn, doorwayQueryProxyOn, doorwayQuerySuspendOn, runDoorwayRectCull } from './dreamweave/world/doorwayRectCull.js';
 import { DoorwayQueries, applyQuerySuspension, wireQueryResets, type QueryGL } from './dreamweave/world/doorwayQuery.js';
 import type { DoorProbe } from './dreamweave/world/doorwayDoors.js';
 import { cullHiddenCasters, sunShadowsLive } from './dreamweave/gfx/shadows/live.js';
@@ -270,6 +270,7 @@ import { loadFloatyWindowStates, saveFloatyWindowState, PINS_WINDOW_ID, QUEST_LO
 import { ThreadZoneFeed } from './dreamweave/autoplay/threadZone.js';
 import { wireCommandList } from './dreamweave/chat/commandListWiring.js';
 import { AutoPlayController, type RoutePoint } from './dreamweave/autoplay/controller.js';
+import { agentYawHost } from './dreamweave/autoplay/agentYawHost.js';
 import { routePointsToRender } from './dreamweave/autoplay/routeRender.js';
 import { PatrolMarkerOverlay, createPatrolScratch } from './dreamweave/autoplay/PatrolMarkerOverlay.js';
 import { RoutePathPlanner } from './dreamweave/autoplay/routePath.js';
@@ -281,8 +282,8 @@ import { WEB_PAGE_FAILURE, closeWebPagePanel } from './dreamweave/webpages/WebPa
 import { ReportIssueSender, collectDiagnostics } from './dreamweave/reportissue/reportIssue.js';
 import { buildHudIcons, closeReportIssueForm, setQuestsIconVisible, openReportIssueForm, openWebPagePanelExclusive } from './dreamweave/reportissue/ReportIssueForm.js';
 import { patrolPlanAt } from './dreamweave/autoplay/patrolRing.js';
-import { dungeonPatrolPlan, portalSpots } from './dreamweave/autoplay/dungeonTour.js';
-import { ENGAGE_CACHE_MS, agentRangeInput, cachedFor, createEngageFilter, currentEngageRangeM, loadoutEngageMaxM } from './dreamweave/autoplay/engage.js';
+import { dungeonPatrolPlanAsync, portalSpots } from './dreamweave/autoplay/dungeonTour.js';
+import { createEngageFilter, createEngageRange } from './dreamweave/autoplay/engage.js';
 import { QuestStatusStore } from './dreamweave/quests/questStatusStore.js';
 import { QuestTrackerStore } from './dreamweave/quests/questTrackerStore.js';
 import { QUESTS_PINS_ROOT_ID, QuestsPinsPanel, type QuestsPinsGeometry, type QuestsPinsInput } from './dreamweave/quests/QuestsPinsPanel.js';
@@ -1576,7 +1577,7 @@ async function main() {
   suppressPageContextMenu(document);
 
   runtimeConfig = await loadRuntimeConfig();
-  // DreamWeave fork: the edition, its feature switches and config.json's `doorwayCull: false` kill switch, read once (dreamweave/edition.ts).
+  // DreamWeave fork: the edition, its feature switches and config.json's `doorwayCull: false` / `doorwayPlanes: false` kill switches, read once (dreamweave/edition.ts).
   setEdition(runtimeConfig);
   if (isDreamWeave()) document.title = 'DreamWeave';
   // Enhanced Graphics: track retail materials for a shader-extension change, before the first one exists.
@@ -3053,6 +3054,9 @@ async function main() {
   // acDebug.setDoorwayFlood: null follows `?doorwayflood=` (on by default in the DreamWeave edition), a boolean overrides it; `dry` computes and tags (userData.dwWouldCull), hides nothing.
   let doorwayFloodDebug: boolean | null = null;
   let doorwayFloodDry = false;
+  // acDebug.setDoorwayPlanes: the second stage (dreamweave/world/portalViews.ts), ON by default in DreamWeave (`?doorwayplanes=0` or config.json `doorwayPlanes: false` turn it off); null follows `?doorwayplanes=`, a boolean overrides it, `dry` tags and hides nothing.
+  let doorwayPlanesDebug: boolean | null = null;
+  let doorwayPlanesDry = false;
   // Doorway occlusion (dreamweave/world/doorwayDoors.ts, doorwayQuery.ts), both on by default in the DreamWeave edition; acDebug.setDoorClose / setDoorwayQuery override the page switches, `dry` tags and hides nothing.
   let doorCloseDebug: boolean | null = null;
   let doorCloseDry = false;
@@ -3081,6 +3085,7 @@ async function main() {
       landscapeVisible: landblockObjects.landscapeVisible, indoorView: sceneManager.indoorView, renderer: sceneManager.renderer,
       cullCastersPage: cullCastersOn(), cullCastersDebug: cullCastersDebugOn,
       flood: { pageSwitch: doorwayFloodOn(), debugOverride: doorwayFloodDebug, dry: doorwayFloodDry || doorwayFloodDryOn(), cellData: (id) => envCellRenderer.getCellCollisionData(id), generation: landblockObjects.surfaceCellGeneration },
+      planes: { pageSwitch: doorwayPlanesOn(), debugOverride: doorwayPlanesDebug, dry: doorwayPlanesDry || doorwayPlanesDryOn() },
       occlusion: {
         close: { pageSwitch: doorCloseOn(), debugOverride: doorCloseDebug, dry: doorCloseDry || doorCloseDryOn() },
         query: { pageSwitch: doorwayQueryOn(), debugOverride: doorwayQueryDebug, dry: doorwayQueryDry || doorwayQueryDryOn() },
@@ -6466,7 +6471,7 @@ async function main() {
 
       // Apply server-provided facing direction
       if (arrivalYaw !== undefined) {
-        cameraController.playerYaw = arrivalYaw;
+        cameraController.serverTurnedBody(arrivalYaw);
       }
 
       // Detect surface buildings vs true underground dungeons via the DAT's
@@ -6496,7 +6501,7 @@ async function main() {
       }
       // CORE.18.a — face the server's login heading outdoors too.
       if (arrivalYaw !== undefined) {
-        cameraController.playerYaw = arrivalYaw;
+        cameraController.serverTurnedBody(arrivalYaw);
       }
     }
     // An outdoor or SeenOutside arrival loads the landscape, so the sun
@@ -6718,7 +6723,7 @@ async function main() {
       // Position camera at dungeon height
       cameraController.setPosition(worldX, dungeonFloorY + EYE_HEIGHT, worldZ);
       lastFloorAwareGroundY = dungeonFloorY; // Seed floor tracking for stair detection
-      cameraController.playerYaw = teleportYaw;
+      cameraController.serverTurnedBody(teleportYaw);
 
       // Load terrain around new position (needed for surface buildings)
       terrainRenderer.update(worldX, worldZ);
@@ -6773,7 +6778,7 @@ async function main() {
       // or the floor of the surface cell the server placed us in.
       const groundY = surfaceArrivalGroundY ?? outdoorGroundY(outdoorGroundSources, worldX, worldZ, z);
       cameraController.setPosition(worldX, (groundY ?? z) + EYE_HEIGHT, worldZ);
-      cameraController.playerYaw = teleportYaw;
+      cameraController.serverTurnedBody(teleportYaw);
     }
     if (!skybox.isSealedInterior) skybox.noteLandscapeLoaded();
 
@@ -9006,7 +9011,7 @@ async function main() {
   // The agent API's tick (every 100 ms), run from the frame step once the agent starts.
   let agentFrameTick: ((mark: (phase: number) => void, routineParts?: (ms: ArrayLike<number>) => void) => void) | null = null;
   /** DreamWeave auto-play: the agent runtime's API and loadout source, once startAutoPlayRuntime (or startAgent) has built it. */
-  let autoPlayRuntime: { agent: AgentApi; loadoutGame: LoadoutGame; dungeonPlan: () => ReturnType<typeof dungeonPatrolPlan> | null; gear: ReturnType<typeof createAutoGear> } | null = null;
+  let autoPlayRuntime: { agent: AgentApi; loadoutGame: LoadoutGame; dungeonPlan: (isStale?: () => boolean) => ReturnType<typeof dungeonPatrolPlanAsync> | null; gear: ReturnType<typeof createAutoGear> } | null = null;
   let connectUrl = urlLogin.server ? bridgeUrlWithServer(bridgeUrl, urlLogin.server) : bridgeUrl;
   /** The launcher world's name for the World box (null: the server's own ServerName). */
   let launcherWorldName: string | null = null;
@@ -10234,7 +10239,10 @@ async function main() {
   // Only the session end here; the response goes through the 'message' case below.
   aceConnection.on((e) => { if (e.type === 'disconnected') commandList.onEvent(e as { type: string }); });
   if (autoPlayAllowed()) {
-    const engageRangeM = cachedFor(ENGAGE_CACHE_MS, () => performance.now(), () => (autoPlayRuntime ? currentEngageRangeM(agentRangeInput(autoPlayRuntime.agent)) : 10));
+    // The engage range of what is wielded now (melee 8 m, a launcher's 0.9 x its range, a caster's 0.9 x its spell's); a launcher
+    // not appraised yet is asked for, quietly, and meanwhile has the server's default range, never melee's (engage.ts createEngageRange).
+    const engageRange = createEngageRange(() => autoPlayRuntime?.agent ?? null, () => performance.now());
+    const engageRangeM = engageRange.rangeM;
     autoPlay = new AutoPlayController({
       startRuntime: () => startAutoPlayRuntime(),
       routine: () => autoPlayRuntime?.agent.routine ?? null,
@@ -10246,14 +10254,17 @@ async function main() {
         petOwner: (guid) => serverObjectManager?.getObject(guid)?.petOwner ?? 0,
         now: () => performance.now(),
         rangeM: engageRangeM,
+        rangeFor: engageRange.rangeForM,
+        floorM: engageRange.floorM,
       }),
       say: (line) => gameUI.addSystemMessage(line, chatColorFor(ChatMessageType.System), ChatMessageType.System),
-      maxEngageM: (_input, loadout) => (autoPlayRuntime ? loadoutEngageMaxM({ ...agentRangeInput(autoPlayRuntime.agent), ids: loadout.items.flatMap((i) => (i.id === undefined ? [] : [i.id])) }) : 10),
+      engageRangeM,
+      maxEngageM: (_input, loadout) => engageRange.loadoutMaxM(loadout.items.flatMap((it) => (it.id === undefined ? [] : [it.id]))),
       // Ring vs dungeon by the sealed-interior flag at turn-on; the anchor is where the character stands (agent global metres).
       // In a dungeon: the tour of the cells walkable from there (dungeonTour.ts), clear of its portals.
-      patrolPlan: async () => {
+      patrolPlan: async (isStale) => {
         startAutoPlayRuntime();
-        return patrolPlanAt({ inDungeon: playerInDungeon, pos: autoPlayRuntime?.agent.self()?.pos ?? null, dungeon: () => autoPlayRuntime?.dungeonPlan() ?? null });
+        return patrolPlanAt({ inDungeon: playerInDungeon, pos: autoPlayRuntime?.agent.self()?.pos ?? null, dungeon: () => autoPlayRuntime?.dungeonPlan(isStale) ?? null });
       },
       // Every portal: the zone said before it is stale until the server's update for the arrival.
       teleported: () => threadZoneFeed.invalidate(),
@@ -10635,7 +10646,7 @@ async function main() {
       const host: MoveToHost = {
         position: () => ({ x: playerWorldX, y: playerWorldZ, z: playerFeetY }),
         heading: () => headingForYaw(cameraController.playerYaw),
-        setHeading: (h) => { cameraController.playerYaw = yawForHeading(h); },
+        setHeading: (h) => { cameraController.serverTurnedBody(yawForHeading(h)); },
         radius: () => collision()?.playerRadius ?? DungeonCollision.PLAYER_RADIUS,
         height: () => collision()?.playerHeight ?? DungeonCollision.PLAYER_HEIGHT,
         doMotion: (cmd, speed, holdKey) => {
@@ -18177,6 +18188,30 @@ async function main() {
         }
         return { on: doorwayFloodDebug ?? doorwayFloodOn(), override: doorwayFloodDebug, dry: doorwayFloodDry || doorwayFloodDryOn(), ...doorwayRectCull.stats };
       },
+      /**
+       * DreamWeave perf - A/B: the doorway planes stage (dreamweave/world/portalViews.ts): walls, furniture and object parts the rectangle cull KEPT are tested again from their true
+       * bound against the doorway as world half-spaces, behind-the-eye bounds included. ON by default in DreamWeave (`?doorwayplanes=0` or config.json `doorwayPlanes: false` turn it off; under the master `?doorwaycull=`); a value
+       * overrides the page switch, `null` follows it again, `dry` (second argument) tags what it would hide (userData.dwWouldCull) and hides nothing. No argument reports only.
+       * Re-applied at once for a direct sceneManager.render().
+       */
+      setDoorwayPlanes: (on?: boolean | null, dry?: boolean) => {
+        if (on !== undefined) {
+          doorwayPlanesDebug = on === null ? null : !!on;
+          doorwayPlanesDry = !!dry;
+          applyDoorwayRectCull();
+        }
+        return { on: doorwayPlanesDebug ?? doorwayPlanesOn(), override: doorwayPlanesDebug, dry: doorwayPlanesDry || doorwayPlanesDryOn(), ...doorwayRectCull.stats };
+      },
+      /**
+       * DreamWeave perf (step 0 of the portal-planes design): why each clipped wall, furniture mesh and object part the doorway cull left in the draw list was kept, by kind and reason
+       * (firstDraw, behindEye, noBound, casterKept, skinned, unionOverlap, noCell, floodFallback, roomOverlap, gateScope). `detail` true lists every kept mesh of the latest update
+       * (name, reason, cell) and keeps listing until called with false; the list fills on the next update, which this call re-applies at once.
+       * `active` false means the cull is standing down (indoor view, `?doorwaycull=0`, an unreadable punch): the zero counts then say nothing about what would be kept.
+       */
+      doorwayKeepReasons: (detail?: boolean) => {
+        if (detail !== undefined && doorwayRectCull.keepLogOn !== !!detail) { doorwayRectCull.keepLogOn = !!detail; applyDoorwayRectCull(); }
+        return { active: doorwayRectCull.active, counts: doorwayRectCull.keepReasonCounts(), log: doorwayRectCull.keepLogOn ? doorwayRectCull.keepLog.slice() : null, stats: { ...doorwayRectCull.stats } };
+      },
       /** DreamWeave perf (doorway occlusion diagnostics): every visible doorway punch with its on-screen rectangle, distance and the occlusion rules' state. */
       doorwayGateDiag: () => doorwayRectCull.gateDiag(surfaceCellRegistry, sceneManager.camera),
       /**
@@ -19747,7 +19782,8 @@ async function main() {
         chatPose: (word) => chatPoseTable?.stateFor(word.toLowerCase()) ?? null,
         clientCommand: (word) => !!retailCommands.lookup(word),
         key: (code, down) => { if (down) cameraController.simulateKeyDown(code, 'agent'); else cameraController.simulateKeyUp(code, 'agent'); },
-        setYaw: (yaw) => { cameraController.playerYaw = yaw; cameraController.cameraYawOffset = 0; },
+        // The heading entry points (dreamweave/autoplay/agentYawHost.ts): setYaw assigns, steerYaw turns toward it on the render frames.
+        ...agentYawHost(cameraController),
         // The server moves you along the straight line between two AutonomousPositions: the walk reports each bend near a
         // portal (portalAvoid.chordNeedsReport), the same message the client's own position event sends.
         reportPosition: () => { if (gameStarted) movementSync?.sendAutonomousPositionNow(syncPositionNow()); },
@@ -20011,10 +20047,10 @@ async function main() {
       };
       // Patrol in a dungeon (dreamweave/autoplay/dungeonTour.ts): the tour from the character's cell over this landblock's
       // cell graph, kept clear of the portals standing in it.
-      const dungeonPlan = () => {
+      const dungeonPlan = (isStale?: () => boolean) => {
         const s = agentHost.self();
         if (!s) return null;
-        return dungeonPatrolPlan(agentCellGraph(s.cell), s.cell, { x: s.x, y: s.y, z: s.z }, portalSpots(agentHost.objects(), s.cell));
+        return dungeonPatrolPlanAsync(agentCellGraph(s.cell), s.cell, { x: s.x, y: s.y, z: s.z }, portalSpots(agentHost.objects(), s.cell), { isStale });
       };
       // Auto-play's weapon pick and status lines (dreamweave/autoplay/gear.ts): appraised inventory, the live item quick bar, recipes.
       const gear = createAutoGear({
@@ -22520,7 +22556,7 @@ async function main() {
             steps: physSteps,
             services: movementServices,
           });
-          cameraController.playerYaw = body.yaw;
+          cameraController.serverTurnedBody(body.yaw);
           if (body.moved) {
             playerWorldX = body.moved.x;
             playerWorldZ = body.moved.z;
@@ -22537,7 +22573,7 @@ async function main() {
       const stick = localSticky?.step(physDt) ?? null;
       if (stick) {
         const move = applyStickStep(stick, cameraController.playerYaw, physDt);
-        cameraController.playerYaw = move.yaw;
+        cameraController.serverTurnedBody(move.yaw);
         if (move.speed > 0) {
           const slid = stepMoveToMotion(
             {

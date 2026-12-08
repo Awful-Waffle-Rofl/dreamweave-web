@@ -89,9 +89,10 @@ whatever it is carrying, and a second toggle that hunts an area or a dungeon for
   defaults (heal 75%, stamina 50%, mana 50%).
 - Targets: monsters only (`classify`, `agent/AgentApi.ts:837-845`). Another player's pet is excluded
   explicitly.
-- **Engage rule (owner rulings 2026-12-01): range by fight style, with line of sight.** Range is 10 m
-  when fighting melee, otherwise 90% of the max range of the weapon in use (for a caster, the range of
-  the war/void spell being cast). A monster is a target only if it is within that range AND a clear line runs from the character to it (dungeon walls, terrain and static
+- **Engage rule (owner rulings 2026-12-01, range by weapon 2026-12-07): range by fight style, with line of sight.** Range is 8 m
+  when fighting melee (was 10 m), otherwise 90% of the max range of the weapon in use (for a caster, the range of
+  the war/void spell it can cast; for a launcher not appraised yet, the range of the server's default velocity until it is). It is read from what is wielded at every
+  step, not fixed at turn-on, and combat has priority over the route: a monster coming into range mid-leg breaks the walk off. A monster is a target only if it is within that range AND a clear line runs from the character to it (dungeon walls, terrain and static
   objects block it). A monster without line of sight is ignored, never walked toward, so the character
   never gets stuck running into or attacking a wall. Line of sight reuses the client's collision sweeps
   (`world/DungeonCollision.ts:1641` `sweepSphere`, `world/ObjectCollision.ts:240`,
@@ -106,7 +107,9 @@ whatever it is carrying, and a second toggle that hunts an area or a dungeon for
   of ring points around the anchor, set the engine's `hold` anchor so fights stay inside the radius (targets still pass the engage rule),
   and turn `EnableNav` on. Unreachable points are skipped (existing behaviour).
 - **In a dungeon**: build a tour of the current dungeon from the cell graph (`agent/cellPath.ts`):
-  cells reachable from the current cell without drops, spaced stand points, ordered depth-first,
+  cells reachable from the current cell without drops, kept points chosen as a coverage set
+  (a point covers the cells whose stand point is within 15 m on its storey, owner ruling 2026-12-07: monsters
+  within 15 m aggro, so the route need not visit every corner), ordered as a short circular walk,
   emitted as a circular route with z. Doors are opened when possible; locked doors, lever doors and
   portals are not used; the tour stays in the current landblock.
 - "Outdoors" vs "dungeon" is decided by the cell the player is in when Patrol is turned on.
