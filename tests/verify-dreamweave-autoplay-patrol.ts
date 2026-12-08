@@ -246,14 +246,15 @@ describe('Patrol on the real engine', () => {
     expect(c.state).toEqual({ fight: true, patrol: true });
   });
 
-  it('after a fight the route walks on from the point nearest the character', async () => {
+  it('after a fight the route goes on to the point it was heading for, even from the far side of the ring', async () => {
     const ring = patrolRing(anchor);
     const c = controller();
     // Started at the anchor: the run's first point is the one nearest it.
     await c.setPatrol(true);
     const first = navPoint()!;
     expect(first).toBeGreaterThanOrEqual(0);
-    // The fight carries the character to the far side of the ring from that point.
+    // The fight carries the character to the far side of the ring from that point, nearer another point: the nearest-point
+    // resume of the first version went there; the route now goes on to the point the run was heading for.
     const far = (first + 4) % RING_POINTS;
     const g = 0x80002004;
     const at = { x: anchor.x + (ring[far].x - anchor.x) * 0.7, y: anchor.y + (ring[far].y - anchor.y) * 0.7 };
@@ -273,11 +274,11 @@ describe('Patrol on the real engine', () => {
       await step(100);
       if (/^route /.test(api.routine.status().acting ?? '')) next = navPoint();
     }
-    expect(next, api.routine.history().join('\n')).toBe(far);
-    // And it walks there (reached within NavCloseStopRange, then on round the ring).
-    let closest = Infinity;
-    for (let t = 0; t < 6000; t += 100) { await step(100); closest = Math.min(closest, dist(me(), ring[far])); }
-    expect(closest, api.routine.history().join('\n')).toBeLessThan(2.5);
+    expect(next, api.routine.history().join('\n')).toBe(first);
+    // And it walks there and reaches it (the route moves on to the point after it).
+    let reached = false;
+    for (let t = 0; t < 20_000 && !reached; t += 100) { await step(100); reached = navPoint() === (first + 1) % RING_POINTS; }
+    expect(reached, api.routine.history().join('\n')).toBe(true);
   });
 
   // Final review Important 1: a restart mid-fight (stop + start) must order a new attack; the old order was cancelled by

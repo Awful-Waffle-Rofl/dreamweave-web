@@ -916,9 +916,11 @@ export class RoutineEngine {
   }
 
   /**
-   * DreamWeave fork (auto-play Patrol, after a fight): the loaded circular route goes on from the leg nearest the character, to
-   * that leg's far end, never to a point behind it (routeResume.ts). setNearestWaypoint, VTank's arrow, picks the point nearest
-   * and turned the patrol round for one it had run by. Falls back to it when a point has no coordinates.
+   * DreamWeave fork (auto-play Patrol, after a fight): the loaded circular route goes on at `nav.i`, the point the run was heading
+   * for (a walk stopped by a hit or a monster does not advance it, visitPoint), so it can neither skip a point nor turn back. Only a
+   * character carried far off the route is placed by geometry (routeResume.ts: the nearer of the two legs next to `nav.i`).
+   * setNearestWaypoint, VTank's arrow, picks the point nearest and turned the patrol round for one it had run by; it is the
+   * fallback when `nav.i` has no coordinates.
    */
   setForwardWaypoint(): AgentResult {
     if (!this.nav) return { ok: false, message: 'no route loaded' };
@@ -928,14 +930,14 @@ export class RoutineEngine {
     if (!me) return { ok: false, message: 'your position is not known yet' };
     const route = this.nav.route;
     const pts = route.points.map((pt) => parseMapCoords(pt));
-    if (pts.length < 2 || pts.some((g) => !g)) return this.setNearestWaypoint();
     const was = this.nav.i;
-    // A dungeon tour's points carry heights (map units, metres / 240): a leg on another floor is not the one the character is on.
+    if (pts.length < 2 || !pts[was]) return this.setNearestWaypoint();
+    // A dungeon tour's points carry heights (map units, metres / 240): the forward leg is not the one when it is another floor.
     const zs = route.z?.length === route.points.length ? route.z.map((h) => (typeof h === 'number' ? h * 240 : null)) : undefined;
-    const best = forwardResumeIndex(pts as Array<{ x: number; y: number }>, was, me, zs);
+    const best = forwardResumeIndex(pts, was, me, zs);
     this.nav.i = best;
     this.nav.done = false;
-    this.note(`route "${this.nav.route.name}": next point ${best + 1}, on from the nearest leg (was ${was + 1})`);
+    this.note(best === was ? `route "${route.name}": on to point ${best + 1}, where the walk was heading` : `route "${route.name}": next point ${best + 1} (off the route, past point ${was + 1})`);
     return { ok: true, message: `next point ${best + 1}` };
   }
 

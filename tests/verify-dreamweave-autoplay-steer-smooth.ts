@@ -17,7 +17,7 @@ import { AgentApi, compassToYaw, yawToCompass } from '../packages/renderer/src/a
 import { mapCoordsText } from '../packages/renderer/src/agent/RoutineEngine.ts';
 import { CameraController } from '../packages/renderer/src/scene/CameraController.js';
 import { FACE_SNAP_DEG, turnRateDegPerS, turnRateRadPerS } from '../packages/renderer/src/dreamweave/autoplay/steer.ts';
-import { RESUME_SLACK_M, distToSegment, forwardResumeIndex } from '../packages/renderer/src/dreamweave/autoplay/routeResume.ts';
+import { OFF_ROUTE_M, distToSegment, forwardResumeIndex } from '../packages/renderer/src/dreamweave/autoplay/routeResume.ts';
 import { agentYawHost } from '../packages/renderer/src/dreamweave/autoplay/agentYawHost.ts';
 import { FakeHost, HOLTBURG } from './_harness/agentFake.ts';
 
@@ -328,9 +328,11 @@ describe('the real walk, the body turned a frame at a time (agent ticked every s
   });
 });
 
-describe('routeResume.ts: the way on after a fight is never against the route', () => {
+describe('routeResume.ts: the way on after a fight is the point the run was heading for', () => {
   // A square, clockwise from the north-west corner: 0 (0,40), 1 (40,40), 2 (40,0), 3 (0,0).
   const sq = [{ x: 0, y: 40 }, { x: 40, y: 40 }, { x: 40, y: 0 }, { x: 0, y: 0 }];
+  // A long loop (legs of 100-200 m): a character 200+ m off it is off the route.
+  const big = [{ x: 0, y: 0 }, { x: 100, y: 0 }, { x: 100, y: 200 }, { x: 0, y: 200 }];
 
   it('distToSegment: the perpendicular, or the nearer end', () => {
     expect(distToSegment({ x: 5, y: 3 }, { x: 0, y: 0 }, { x: 10, y: 0 })).toBe(3);
@@ -338,68 +340,49 @@ describe('routeResume.ts: the way on after a fight is never against the route', 
     expect(distToSegment({ x: 3, y: 4 }, { x: 0, y: 0 }, { x: 0, y: 0 })).toBe(5);
   });
 
-  it('just past a point on its way to the next: on to the next, not back to the point it ran by (the nearest point is behind)', () => {
-    // Heading for point 2 (40,0) from point 1 (40,40); a fight left the character 3 m beyond point 1, 2 m inside the square.
-    const me = { x: 38, y: 37 };
-    const nearest = sq.reduce((b, p, i) => (Math.hypot(p.x - me.x, p.y - me.y) < Math.hypot(sq[b].x - me.x, sq[b].y - me.y) ? i : b), 0);
-    expect(nearest).toBe(1); // the old pick: back to the point it has just run by
-    expect(forwardResumeIndex(sq, 2, me)).toBe(2);
-  });
-
-  it('every resume is a leg\'s far end: on a sweep of positions round the square it is never the point just behind the character', () => {
-    for (let k = 0; k < 4; k++) {
-      const a = sq[k], b = sq[(k + 1) % 4];
-      for (const f of [0.1, 0.3, 0.5, 0.7, 0.9]) {
-        // On the leg k to k+1, pushed 2 m off it toward the middle; the run was heading for k+1.
-        const mid = { x: 20, y: 20 };
-        const on = { x: a.x + (b.x - a.x) * f, y: a.y + (b.y - a.y) * f };
-        const len = Math.hypot(mid.x - on.x, mid.y - on.y);
-        const me = { x: on.x + ((mid.x - on.x) / len) * 2, y: on.y + ((mid.y - on.y) / len) * 2 };
-        expect(forwardResumeIndex(sq, (k + 1) % 4, me), `leg ${k} at ${f}`).toBe((k + 1) % 4);
+  it('anywhere near the route it is the point it was heading for, never the nearest leg: a winding leg whose chord is far from its path', () => {
+    // Heading for point 2 (40,0) from point 1 (40,40) by a path that winds back west (a dungeon leg): the character is up at
+    // (5, 38), on that path and 2 m from the chord of the leg 0-1 behind it. The nearest-leg search resumed at point 1 (turned round).
+    expect(forwardResumeIndex(sq, 2, { x: 5, y: 38 })).toBe(2);
+    // And near the chord of the leg beyond (2-3, along y = 0): the nearest-leg search resumed at point 3 (skipped point 2).
+    expect(forwardResumeIndex(sq, 2, { x: 38, y: 2 })).toBe(2);
+    // Every position on a sweep of the square, whichever leg is nearest, goes on to the point it was heading for.
+    for (const next of [0, 1, 2, 3]) {
+      for (const me of [{ x: 20, y: 38 }, { x: 38, y: 20 }, { x: 20, y: 2 }, { x: 2, y: 20 }, { x: 20, y: 20 }, { x: 5, y: 38 }, { x: 38, y: 2 }]) {
+        expect(forwardResumeIndex(sq, next, me), `next ${next} at ${me.x},${me.y}`).toBe(next);
       }
     }
   });
 
-  it('the leg the run was heading along when its point was already given up on (next advanced past it): that point is still ahead', () => {
-    // The walk to point 1 was cut short by the fight, and the engine moved on to 2; the character is still short of 1.
-    expect(forwardResumeIndex(sq, 2, { x: 30, y: 38 })).toBe(1);
-  });
-
-  it('carried far off along a later leg: it goes on to that leg\'s far end (nearer by more than the slack), not the point it was heading for', () => {
-    // Heading for point 1 along 0-1; the fight carried it to the middle of leg 2-3 (the far side).
-    expect(forwardResumeIndex(sq, 1, { x: 20, y: 3 })).toBe(3);
-    // The same distance from the leg it was on and a later one (a tie, or nearer by less than the slack): it keeps the route's order.
-    expect(forwardResumeIndex(sq, 1, { x: 20, y: 20 })).toBe(1);
-    expect(forwardResumeIndex(sq, 1, { x: 20, y: 20 - RESUME_SLACK_M / 2 })).toBe(1);
-  });
-
-  it('a walk cut short before a point leaves that point as next: still on the leg to it, it goes on to it (a 2-point route does not flip back)', () => {
+  it('a 2-point route stopped short of its far end goes on to it, not back', () => {
     const two = [{ x: 0, y: 0 }, { x: 40, y: 0 }];
-    // Heading for B (index 1), stopped at (30, 0): on to B, not back to A.
     expect(forwardResumeIndex(two, 1, { x: 30, y: 0 })).toBe(1);
-    expect(forwardResumeIndex(two, 1, { x: 30, y: 2 })).toBe(1);
-    // The square, heading for point 1: 2.1 m from it, on its leg (the case the engine used to advance past).
-    expect(forwardResumeIndex(sq, 1, { x: 38, y: 38.5 })).toBe(1);
-    // Mid-leg, on it.
-    expect(forwardResumeIndex(sq, 1, { x: 20, y: 38 })).toBe(1);
+    expect(forwardResumeIndex(two, 0, { x: 30, y: 0 })).toBe(0);
   });
 
-  it('heights: a leg on another storey (both ends over a storey off the character) is not the one it is on', () => {
-    // Two squares' legs stacked in x,y: the lower floor at 0 m, the upper at 6 m (points 0-1 low, 2-3 high, along the same line).
-    const pts = [{ x: 0, y: 0 }, { x: 40, y: 0 }, { x: 40, y: 1 }, { x: 0, y: 1 }];
+  it('carried far off the route (over OFF_ROUTE_M from both legs next to it): the nearer of those two legs, the forward one on a tie, never a leg further round', () => {
+    // Heading for point 1 (100,0): legs 0-1 and 1-2. At (300,100) the leg 1-2 (x = 100) is nearer.
+    expect(forwardResumeIndex(big, 1, { x: 300, y: 100 })).toBe(2);
+    // Level with the corner, equally far from both: the point it was heading for.
+    expect(forwardResumeIndex(big, 1, { x: 300, y: -100 })).toBe(1);
+    // Nearer the leg it was on (west of the corner, beyond OFF_ROUTE_M): the point it was heading for.
+    expect(forwardResumeIndex(big, 1, { x: 50, y: -100 })).toBe(1);
+    // Never a leg further round, however near: (0,100) is on leg 3-0 and 100 m from the legs next to point 1.
+    expect(forwardResumeIndex(big, 1, { x: 0, y: 100 })).toBe(1);
+    // Just inside OFF_ROUTE_M of a leg: not off the route.
+    expect(forwardResumeIndex(big, 1, { x: 100 + OFF_ROUTE_M - 1, y: 100 })).toBe(1);
+  });
+
+  it('heights: the forward leg on another storey is not taken, even far off; a point without coordinates leaves the point', () => {
     const zs = [0, 0, 6, 6];
-    // On the low floor at (20, 0.9): the high leg 2-3 is 0.1 m away in plan, the low leg 0-1 is 0.9 m. Plan only: it would take the high one.
-    expect(forwardResumeIndex(pts, 1, { x: 20, y: 0.9 })).toBe(3);
-    expect(forwardResumeIndex(pts, 1, { x: 20, y: 0.9, z: 0 }, zs)).toBe(1);
-    // On the high floor it goes the other way.
-    expect(forwardResumeIndex(pts, 1, { x: 20, y: 0.1, z: 6 }, zs)).toBe(3);
-    // When every leg is another floor's (the height is off all of them) the plan decides.
-    expect(forwardResumeIndex(pts, 1, { x: 20, y: 0.9, z: 50 }, zs)).toBe(3);
+    expect(forwardResumeIndex(big, 1, { x: 300, y: 100, z: 0 }, zs)).toBe(2); // point 1 is on the floor, point 2 is another's, but the leg has a usable end
+    expect(forwardResumeIndex(big, 1, { x: 300, y: 100, z: 50 }, zs)).toBe(1); // both ends of the forward leg are another floor's
+    expect(forwardResumeIndex([big[0], big[1], null, big[3]], 1, { x: 300, y: 100 })).toBe(1);
+    expect(forwardResumeIndex([null, big[1], big[2], big[3]], 1, { x: 300, y: 100 })).toBe(1);
   });
 
   it('degenerate routes', () => {
     expect(forwardResumeIndex([], 0, { x: 0, y: 0 })).toBe(0);
     expect(forwardResumeIndex([{ x: 5, y: 5 }], 0, { x: 0, y: 0 })).toBe(0);
-    expect(forwardResumeIndex([{ x: 0, y: 0 }, { x: 10, y: 0 }], 1, { x: 9, y: 1 })).toBe(1);
   });
 });
