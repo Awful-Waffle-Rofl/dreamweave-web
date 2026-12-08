@@ -386,6 +386,26 @@ async function sessionBody(opts: AblateOptions, deps: PerfAblateDeps, scenario: 
 }
 
 /** One line per ablation (and the work-time floor), for the terminal. */
+/**
+ * One line of GPU evidence for a row, from its recorder context: the GPU ms per frame of the base arm against the ablated one (median, and the mean beside it, because a pass that
+ * runs on some frames only is invisible to a median), the draw calls of every render call of the frame (shadow carrier, world, post), and how many frames the timer answered for.
+ * The timer is one EXT_disjoint_timer_query TIME_ELAPSED around the whole `sceneManager.render()` (perf-frame-recorder.ts), so it includes any time the GPU waited for commands. Null when no frame carried a
+ * GPU time (no extension, or the results never landed): nothing is printed rather than a 0.
+ */
+export function gpuLine(context: Record<string, unknown>): string | null {
+  const g = context.gpu as { base?: { ms: number | null; measured: number; frames: number }; ablated?: { ms: number | null; measured: number; frames: number } } | undefined;
+  if (!g || !g.base || !g.ablated || g.base.ms === null || g.ablated.ms === null) return null;
+  const mean = context.gpuMean as { base: number | null; ablated: number | null } | undefined;
+  const dc = context.drawCallsTotal as { base: number | null; ablated: number | null } | undefined;
+  const f = (x: number | null | undefined): string => (x === null || x === undefined ? '?' : x.toFixed(2));
+  const d = (a: number | null | undefined, b: number | null | undefined): string => (typeof a === 'number' && typeof b === 'number' ? (b - a).toFixed(2) : '?');
+  const parts = [`gpu median ${f(g.base.ms)} -> ${f(g.ablated.ms)} ms (${d(g.base.ms, g.ablated.ms)})`];
+  if (mean) parts.push(`mean ${f(mean.base)} -> ${f(mean.ablated)} ms (${d(mean.base, mean.ablated)})`);
+  if (dc) parts.push(`draws/frame ${f(dc.base)} -> ${f(dc.ablated)}`);
+  parts.push(`timer answered ${g.base.measured}/${g.base.frames} base, ${g.ablated.measured}/${g.ablated.frames} ablated frames`);
+  return parts.join(', ');
+}
+
 export function formatSummary(r: AblateResult): string[] {
   const f = r.noiseFloors[PRIMARY_METRIC];
   const lines = [
@@ -404,6 +424,8 @@ export function formatSummary(r: AblateResult): string[] {
       lines.push(`  ${name.padEnd(18)} OUTSIDE THE FRAME LOOP (work cannot see it): lines/s base ${f(k.linesPerSec?.base)} ablated ${f(k.linesPerSec?.ablated)}, ms inside the call per s base ${f(k.appendMsPerSec?.base)}, long frames (LoAF ms) base ${f(k.loafMs?.base)} ablated ${f(k.loafMs?.ablated)}, frame interval p50/p95 base ${f(iv.base.p50)}/${f(iv.base.p95)} ablated ${f(iv.ablated.p50)}/${f(iv.ablated.p95)} ms`);
     }
     lines.push(`  ${name.padEnd(18)} delta ${w.deltaMs.toFixed(3)} ms  ci95 [${w.ci95[0].toFixed(3)}, ${w.ci95[1].toFixed(3)}]  floor ${w.floorMs.toFixed(3)}  ${w.verdict}${w.lowPower ? ' (low power)' : ''}  control ${row.control.reason}`);
+    const gl = gpuLine(row.context);
+    if (gl) lines.push(`  ${''.padEnd(18)} ${gl}`);
   }
   return lines;
 }

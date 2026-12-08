@@ -11,14 +11,14 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import {
-  ABLATIONS, ABLATION_NAMES, CELL_CLIP_TAG_KEY, CONTROL_FRAMES, CULL_TAG_KEY, ablationAddsWork, ablationBaseParams, ablationByName, diffFingerprints, fingerprintTask, judgeControl, restoreCheck,
+  ABLATIONS, ABLATION_NAMES, CELL_CLIP_TAG_KEY, SHADOW_ROW_NAMES, CONTROL_FRAMES, CULL_TAG_KEY, ablationAddsWork, ablationBaseParams, ablationByName, diffFingerprints, fingerprintTask, judgeControl, restoreCheck,
   type Ablation, type SceneFingerprint,
 } from '../tools/lib/ablations.ts';
 import {
   FLOOR_PAIRS, METRIC_KEYS, ScheduleError, analyze, assertFloorSupport, baseSlicesIn, buildSchedule, distinctSplits, floorOf, metricSeries, runSchedule, type SliceRecord,
 } from '../tools/lib/perf-ablate-lib.ts';
 import { compareArms, diffOfMedians, median, noiseFloor, sessionMedians } from '../tools/lib/perf-stats.ts';
-import { DEFAULT_SLICES, EXIT_REFUSED, EXIT_USAGE, defaultDeps, formatSummary, liveRunner, ownPorts, parseArgs, preflightPorts, runAblate, type AblateOptions, type LiveRunner, type PerfAblateDeps } from '../tools/perf-ablate.ts';
+import { DEFAULT_SLICES, EXIT_REFUSED, EXIT_USAGE, defaultDeps, formatSummary, gpuLine, liveRunner, ownPorts, parseArgs, preflightPorts, runAblate, type AblateOptions, type LiveRunner, type PerfAblateDeps } from '../tools/perf-ablate.ts';
 import { EXIT_PREFLIGHT_ERROR, EXIT_PREFLIGHT_SKIP, withLiveLock, type PreflightResult } from '../tools/lib/perf-preflight.ts';
 import type { SettleGateResult } from '../tools/lib/population.ts';
 import { CrowdSpawnError, CrowdTargetError, type CrowdSnapshot } from '../tools/lib/crowd-spawn.ts';
@@ -198,7 +198,7 @@ describe('controls', () => {
   for (const a of ABLATIONS) {
     it(`${a.name}: observed quantity is above 0 in base and passes its control once applied`, async () => {
       // Both shadow-pass ablations observe the caster pass, which only runs with `shadows` (FULL_WORLD is a world with no pass: night, interior).
-      const w = forAblation(a, a.name === 'shadows.off' || a.name === 'objects.cullcasters-off' || a.name === 'shadows+lights.off' ? { ...FULL_WORLD, shadows: true } : FULL_WORLD);
+      const w = forAblation(a, SHADOW_ROW_NAMES.includes(a.name) ? { ...FULL_WORLD, shadowCasters: true } : a.name === 'shadows.off' || a.name === 'objects.cullcasters-off' || a.name === 'shadows+lights.off' ? { ...FULL_WORLD, shadows: true } : FULL_WORLD);
       const base = (await w.page.evaluate(a.control.observe)) as number;
       expect(base, `${a.name} base quantity`).toBeGreaterThan(0);
       await w.page.evaluate(a.apply);
@@ -2119,7 +2119,7 @@ describe('Classic (frameHook null) world (F11)', () => {
     expect(diffFingerprints(before, await fp(w))).toEqual([]);
   });
   // The ablations whose control needs the shadow pass have their own Classic cases above.
-  for (const a of ABLATIONS.filter((x) => x.name !== 'shadows.off' && x.name !== 'objects.cullcasters-off' && x.name !== 'shadows+lights.off')) {
+  for (const a of ABLATIONS.filter((x) => x.name !== 'shadows.off' && x.name !== 'objects.cullcasters-off' && x.name !== 'shadows+lights.off' && !SHADOW_ROW_NAMES.includes(x.name))) {
     it(`${a.name}: apply/revert restores the fingerprint and the control passes without a gfx hook`, async () => {
       const w = forAblation(a, { ...FULL_WORLD, classic: true });
       const before = await fp(w);
@@ -2727,5 +2727,282 @@ describe('fight rows (remote.transition.off, chat.append.off, combat.overlay.off
     const o = parseArgs(['--scenario', 'ml-fight-replay', '--ablate', rows.join(',')]);
     expect(o).toMatchObject({ scenario: 'ml-fight-replay', ablate: rows, slices: 8 });
     expect(() => assertFloorSupport(o.slices, rows.length)).not.toThrow();
+  });
+});
+
+describe('shadow cost-split rows (shadows.near.off ... shadows.receive.off)', () => {
+  /** A world whose pass has the real shape: a near cascade every frame, a far one every 4th, casters by class, and an armed receiver for the world draw (perfAblateWorld WorldSpec.shadowCasters). */
+  const W: WorldSpec = { ...FULL_WORLD, shadowCasters: true };
+  const CLASSES = ['objects', 'player', 'scenery', 'statics', 'buildings', 'other'] as const;
+  type Draw = { object: THREE.Object3D; cascade: string; colorWrite: boolean | undefined; viewport: { z: number; w: number } | null; receiverArmed: number };
+  /** The class of a caster by the fake's own naming, derived on the host and independent of the page expression under test. */
+  const hostClass = (o: THREE.Object3D): string => {
+    for (let n: THREE.Object3D | null = o; n; n = n.parent) {
+      if (n.name === 'player_character') return 'player';
+      if (n.name.startsWith('server_')) return 'objects';
+      if (n.name.startsWith('sceneryinst_')) return 'scenery';
+      if (n.name.startsWith('staticinst_')) return 'statics';
+      if (n.name.startsWith('bldginst_')) return 'buildings';
+    }
+    return 'other';
+  };
+  const NEAR_PER_FRAME = { objects: FULL_WORLD.objects * 2, player: 2, scenery: FULL_WORLD.scenery, statics: FULL_WORLD.statics, buildings: FULL_WORLD.buildings, other: FULL_WORLD.heldCasters! };
+  const NEAR_TOTAL = Object.values(NEAR_PER_FRAME).reduce((a, b) => a + b, 0);
+  const FAR_TOTAL = FULL_WORLD.scenery + FULL_WORLD.statics + FULL_WORLD.buildings + FULL_WORLD.heldCasters!; // characters never cast in the far cascade
+  const frameCount = (w: ReturnType<typeof createFakeWorld>): number => w.page.win.__ac.framePhases.frames as number;
+  const draws = (w: ReturnType<typeof createFakeWorld>): Draw[] => w.renderer.shadowDraws as Draw[];
+  const observe = async (w: ReturnType<typeof createFakeWorld>, name: string): Promise<{ v: number; frames: number; log: Draw[] }> => {
+    draws(w).length = 0; const f0 = frameCount(w);
+    const v = (await w.page.evaluate(ablationByName(name).control.observe)) as number;
+    return { v, frames: frameCount(w) - f0, log: [...draws(w)] };
+  };
+  const countBy = (log: Draw[], key: (d: Draw) => string): Record<string, number> => { const o: Record<string, number> = {}; for (const d of log) o[key(d)] = (o[key(d)] ?? 0) + 1; return o; };
+  const applyRow = async (w: ReturnType<typeof createFakeWorld>, name: string): Promise<{ census?: { casters: Record<string, number>; terrainCasting: number }; found?: boolean }> => (await w.page.evaluate(ablationByName(name).apply)) as never;
+
+  it('the eleven rows sit together at the end of the catalog (so the merge with other rows is a pure append), remove work and need no page switch', () => {
+    expect(SHADOW_ROW_NAMES).toEqual([
+      'shadows.near.off', 'shadows.far.off', 'shadows.casters.objects.off', 'shadows.casters.player.off', 'shadows.casters.scenery.off', 'shadows.casters.statics.off',
+      'shadows.casters.buildings.off', 'shadows.casters.other.off', 'shadows.fill.off', 'shadows.colorwrite.off', 'shadows.receive.off',
+    ]);
+    expect(ABLATION_NAMES.slice(-SHADOW_ROW_NAMES.length)).toEqual([...SHADOW_ROW_NAMES]);
+    for (const n of SHADOW_ROW_NAMES) { expect(ablationAddsWork(n), n).toBe(false); expect(ablationByName(n).baseParams, n).toBeUndefined(); }
+  });
+
+  it('the fake pass has the real shape: 33 near draws every frame and 15 far draws on every 4th frame (characters are near only)', async () => {
+    const w = createFakeWorld(W);
+    draws(w).length = 0;
+    for (let i = 0; i < 8; i++) w.tick();
+    const byCascade = countBy(draws(w), (d) => d.cascade);
+    expect(byCascade).toEqual({ near: NEAR_TOTAL * 8, far: FAR_TOTAL * 2 });
+    expect(countBy(draws(w).filter((d) => d.cascade === 'far'), (d) => hostClass(d.object))).toEqual({ scenery: 10, statics: 6, buildings: 8, other: 6 });
+  });
+
+  describe('class rows: each drops exactly its own class, in both cascades, and the control counts what reached the GL', () => {
+    for (const cls of CLASSES) {
+      const name = `shadows.casters.${cls}.off`;
+      it(`${name}`, async () => {
+        const w = createFakeWorld(W);
+        const base = await observe(w, name);
+        expect(base.log.length, 'the base window drew casters').toBeGreaterThan(0);
+        const mine = base.log.filter((d) => hostClass(d.object) === cls).length;
+        expect(mine, `${cls} casters were drawn in base`).toBeGreaterThan(0);
+        expect(base.v, 'control agrees with the host count').toBeCloseTo(mine / base.frames, 5);
+        await applyRow(w, name);
+        const abl = await observe(w, name);
+        expect(abl.v).toBe(0);
+        expect(judgeControl(ablationByName(name).control.expect, [base.v], [abl.v]).ok).toBe(true);
+        // nothing else changed: every other class still draws at its base rate (near casters are exact per frame)
+        const rest = countBy(abl.log.filter((d) => d.cascade === 'near'), (d) => hostClass(d.object));
+        for (const other of CLASSES) {
+          if (other === cls) expect(rest[other] ?? 0, `${other} dropped`).toBe(0);
+          else expect((rest[other] ?? 0) / abl.frames, `${other} kept`).toBeCloseTo(NEAR_PER_FRAME[other], 0);
+        }
+        // the row left no wrapper behind: the renderer's draw entry and the pass are the stub and the original, and revert restores the pass
+        expect(Object.prototype.hasOwnProperty.call(w.renderer, 'renderBufferDirect')).toBe(true);
+        const rev = await w.page.evaluate(ablationByName(name).revert) as { restored: boolean; replacedByGame: boolean };
+        expect(rev).toMatchObject({ restored: true, replacedByGame: false });
+        const after = await observe(w, name);
+        expect(after.v).toBeCloseTo(base.v, 0);
+      });
+    }
+    it('the six classes partition the casters: the census at apply counts every castShadow mesh once, and terrain is not among them', async () => {
+      const w = createFakeWorld(W);
+      const info = await applyRow(w, 'shadows.casters.objects.off');
+      expect(info.census).toEqual({ casters: { ...NEAR_PER_FRAME }, terrainCasting: 0 });
+      expect(Object.values(info.census!.casters).reduce((a, b) => a + b, 0)).toBe(NEAR_TOTAL);
+      // a terrain pool mesh that DID cast would be reported, not silently counted as 'other'
+      (w.page.win.__ac.terrainRenderer.poolMeshes() as THREE.Mesh[])[0].castShadow = true;
+      await w.page.evaluate(ablationByName('shadows.casters.objects.off').revert);
+      const again = await applyRow(w, 'shadows.casters.objects.off');
+      expect(again.census!.terrainCasting).toBe(1);
+    });
+    it('a class with no casters in the scene reads 0 in base and the row is refused as vacuous (the control counts a real quantity, so it cannot pass on nothing)', async () => {
+      const w = createFakeWorld({ ...W, statics: 0 });
+      const a = ablationByName('shadows.casters.statics.off');
+      const base = await observe(w, a.name);
+      await applyRow(w, a.name);
+      const abl = await observe(w, a.name);
+      expect([base.v, abl.v]).toEqual([0, 0]);
+      expect(judgeControl(a.control.expect, [base.v], [abl.v])).toMatchObject({ ok: false, vacuous: true });
+    });
+  });
+
+  describe('cascade rows', () => {
+    it('shadows.near.off drops the near cascade (33 per frame) and keeps the far one; the control reads 33 in base and 0 applied', async () => {
+      const w = createFakeWorld(W);
+      const a = ablationByName('shadows.near.off');
+      const base = await observe(w, a.name);
+      expect(base.v).toBeCloseTo(NEAR_TOTAL, 5);
+      await applyRow(w, a.name);
+      const abl = await observe(w, a.name);
+      expect(abl.v).toBe(0);
+      expect(judgeControl(a.control.expect, [base.v], [abl.v]).ok).toBe(true);
+      expect(countBy(abl.log, (d) => d.cascade).near ?? 0).toBe(0);
+      expect(abl.log.every((d) => d.cascade === 'far')).toBe(true);
+    });
+    it('shadows.far.off drops the far cascade, which renders on 1 frame in 4: the control observes long enough to meet it every time, in every phase of the cycle', async () => {
+      const a = ablationByName('shadows.far.off');
+      for (let skip = 0; skip < 4; skip++) {
+        const w = createFakeWorld(W);
+        for (let i = 0; i < skip; i++) w.tick();
+        const base = await observe(w, a.name);
+        expect(base.v, `phase ${skip}`).toBeGreaterThan(0);
+        await applyRow(w, a.name);
+        const abl = await observe(w, a.name);
+        expect(abl.v).toBe(0);
+        expect(judgeControl(a.control.expect, [base.v], [abl.v]).ok, `phase ${skip}`).toBe(true);
+        expect(abl.log.length).toBeGreaterThan(0);
+        expect(abl.log.every((d) => d.cascade === 'near')).toBe(true);
+      }
+      // the 3-frame window every other row uses would miss it in some phases: that is why the multiplier exists
+      expect(a.control.observe).toMatch(/frames\(3 \* 3\)/);
+    });
+  });
+
+  describe('shadows.fill.off', () => {
+    it('keeps every caster draw and sets a 1x1 viewport before each; the control reads the viewport area per draw (millions in base, 1 applied)', async () => {
+      const w = createFakeWorld(W);
+      const a = ablationByName('shadows.fill.off');
+      const base = await observe(w, a.name);
+      expect(base.v).toBeGreaterThan(1e6);
+      expect(base.log.every((d) => d.viewport !== null && d.viewport.z >= 1024)).toBe(true);
+      await applyRow(w, a.name);
+      const abl = await observe(w, a.name);
+      expect(abl.v).toBe(1);
+      expect(judgeControl(a.control.expect, [base.v], [abl.v]).ok).toBe(true);
+      expect(abl.log.every((d) => d.viewport !== null && d.viewport.z === 1 && d.viewport.w === 1)).toBe(true);
+      expect(abl.log.length / abl.frames).toBeGreaterThanOrEqual(NEAR_TOTAL);          // no draw was dropped
+      expect(Object.prototype.hasOwnProperty.call(w.renderer.state, 'viewport')).toBe(true); // the observer's wrapper is gone
+      await w.page.evaluate(a.revert);
+      const after = await observe(w, a.name);
+      expect(after.log.every((d) => d.viewport !== null && d.viewport.z >= 1024)).toBe(true);
+    });
+    it('a mean that would also pass on a world with no pass is refused: with no casters the viewport is never read and the base reads 0', async () => {
+      const w = createFakeWorld(FULL_WORLD);
+      const a = ablationByName('shadows.fill.off');
+      expect(await w.page.evaluate(a.control.observe)).toBe(0);
+    });
+  });
+
+  describe('shadows.colorwrite.off', () => {
+    it('turns colour writes off on the depth material for every draw and puts back what it found, including a material that already had them off', async () => {
+      const w = createFakeWorld(W);
+      const a = ablationByName('shadows.colorwrite.off');
+      const base = await observe(w, a.name);
+      expect(base.v).toBeCloseTo(NEAR_TOTAL, 0);
+      expect(base.log.every((d) => d.colorWrite === true)).toBe(true);
+      await applyRow(w, a.name);
+      const abl = await observe(w, a.name);
+      expect(abl.v).toBe(0);
+      expect(judgeControl(a.control.expect, [base.v], [abl.v]).ok).toBe(true);
+      expect(abl.log.length).toBeGreaterThan(0);                      // every draw still happens: only the colour mask changed
+      expect(abl.log.every((d) => d.colorWrite === false)).toBe(true);
+      await w.page.evaluate(a.revert);
+      expect((await observe(w, a.name)).log.every((d) => d.colorWrite === true)).toBe(true);
+      // a material the page itself had at colorWrite false is not switched on by revert
+      const w2 = createFakeWorld(W);
+      w2.renderer.depthMaterial.colorWrite = false;
+      await applyRow(w2, a.name);
+      await observe(w2, a.name);
+      await w2.page.evaluate(a.revert);
+      expect(w2.renderer.depthMaterial.colorWrite).toBe(false);
+    });
+  });
+
+  describe('shadows.receive.off', () => {
+    it('the world draw reads the receiver disarmed while the pass keeps drawing; revert gives the uniform back as a plain data property', async () => {
+      const w = createFakeWorld(W);
+      const a = ablationByName('shadows.receive.off');
+      const u = w.renderer.properties.get(null).uniforms.dwShOn as { value: number };
+      expect(Object.getOwnPropertyDescriptor(u, 'value')).toMatchObject({ value: expect.any(Number) });
+      const before = await fp(w);
+      w.renderer.worldDrawsArmed = 0;
+      const base = await observe(w, a.name);
+      expect(base.v).toBeGreaterThan(0);
+      expect(w.renderer.worldDrawsArmed).toBeGreaterThan(0);          // the host agrees: draws really ran armed
+      expect((await applyRow(w, a.name)).found).toBe(true);
+      expect((await fp(w)).handles['shadowReceiver.dwShOn']).toBe('accessor');
+      w.renderer.worldDrawsArmed = 0;
+      const abl = await observe(w, a.name);
+      expect(abl.v).toBe(0);
+      expect(w.renderer.worldDrawsArmed).toBe(0);
+      expect(abl.log.length).toBeGreaterThan(0);                      // the caster pass still ran into the maps
+      expect(judgeControl(a.control.expect, [base.v], [abl.v]).ok).toBe(true);
+      const rev = await w.page.evaluate(a.revert) as { restored: boolean };
+      expect(rev.restored).toBe(true);
+      const d = Object.getOwnPropertyDescriptor(u, 'value')!;
+      expect('value' in d && typeof d.get !== 'function').toBe(true);
+      expect(diffFingerprints(before, await fp(w))).toEqual([]);
+      w.renderer.worldDrawsArmed = 0;
+      w.tick();
+      expect(w.renderer.worldDrawsArmed).toBeGreaterThan(0);          // armed again
+    });
+    it('a page with no receiver program (Classic) and a page whose pass is off both read 0 in base (refused as vacuous), and apply/revert still restore the fingerprint', async () => {
+      const a = ablationByName('shadows.receive.off');
+      for (const [why, spec] of [['Classic', { ...W, classic: true }], ['no pass (night, interior)', FULL_WORLD]] as Array<[string, WorldSpec]>) {
+        const w = createFakeWorld(spec);
+        const before = await fp(w);
+        const base = (await w.page.evaluate(a.control.observe)) as number;
+        expect(base, why).toBe(0);
+        expect(judgeControl(a.control.expect, [base], [0]).reason, why).toMatch(/vacuous/);
+        await w.page.evaluate(a.apply);
+        await w.page.evaluate(a.revert);
+        expect(diffFingerprints(before, await fp(w)), why).toEqual([]);
+      }
+    });
+  });
+
+  it('every row is refused as vacuous (data, not a fault) where no pass runs: night, a sealed interior, a preset without shadows, and Classic', async () => {
+    for (const [why, spec] of [['no pass', FULL_WORLD], ['Classic', { ...W, classic: true }]] as Array<[string, WorldSpec]>) {
+      for (const n of SHADOW_ROW_NAMES) {
+        const a = ablationByName(n);
+        const w = createFakeWorld(spec);
+        const before = await fp(w);
+        const base = (await w.page.evaluate(a.control.observe)) as number;
+        expect(base, `${n} on ${why}`).toBe(0);
+        expect(judgeControl(a.control.expect, [base], [0]), `${n} on ${why}`).toMatchObject({ ok: false, vacuous: true });
+        await w.page.evaluate(a.apply);
+        await w.page.evaluate(a.apply); // idempotent
+        await w.page.evaluate(a.revert);
+        expect(diffFingerprints(before, await fp(w)), `${n} on ${why}`).toEqual([]);
+      }
+    }
+  });
+
+  it('a full session runs every row against a pass-shaped world: each row is judged by its own control, none is refused, and the base slices observe all of them', async () => {
+    const { records, ablations } = await record(W, [...SHADOW_ROW_NAMES, 'hud.hidden'], 3);
+    const a = analyze(records, ablations, { cycles: 3, seed: 5 });
+    for (const n of SHADOW_ROW_NAMES) expect(a.ablations[n].refused, `${n}: ${a.ablations[n].reason}`).toBe(false);
+    for (const r of records.filter((x) => x.step.kind === 'base')) for (const n of SHADOW_ROW_NAMES) expect(r.observations[n], n).toBeGreaterThan(0);
+  });
+
+  it('the six class rows partition the casters: stacked (reverse-order revert), they leave no caster draw in either cascade, and reverting brings every class back', async () => {
+    const w = createFakeWorld(W);
+    draws(w).length = 0;
+    for (let i = 0; i < 4; i++) w.tick();
+    expect(new Set(draws(w).map((d) => hostClass(d.object)))).toEqual(new Set(CLASSES));
+    for (const cls of CLASSES) await applyRow(w, `shadows.casters.${cls}.off`);
+    draws(w).length = 0;
+    for (let i = 0; i < 8; i++) w.tick();
+    expect(draws(w)).toEqual([]);                                      // every caster belongs to exactly one class
+    for (const cls of [...CLASSES].reverse()) expect(await w.page.evaluate(ablationByName(`shadows.casters.${cls}.off`).revert)).toMatchObject({ restored: true, replacedByGame: false });
+    for (let i = 0; i < 8; i++) w.tick();
+    expect(new Set(draws(w).map((d) => hostClass(d.object)))).toEqual(new Set(CLASSES));
+  });
+});
+
+describe('gpuLine: the GPU evidence the summary prints beside each row', () => {
+  const ctx = { gpu: { base: { ms: 13.6, measured: 2300, frames: 2300 }, ablated: { ms: 7.5, measured: 2378, frames: 2378 } }, gpuMean: { base: 14.2, ablated: 7.9 }, drawCallsTotal: { base: 965, ablated: 693 } };
+  it('prints the median, the mean, the total draws and how many frames the timer answered for', () => {
+    expect(gpuLine(ctx)).toBe('gpu median 13.60 -> 7.50 ms (-6.10), mean 14.20 -> 7.90 ms (-6.30), draws/frame 965.00 -> 693.00, timer answered 2300/2300 base, 2378/2378 ablated frames');
+  });
+  it('prints nothing, never a 0, when no frame carried a GPU time (no extension, or the results never landed)', () => {
+    expect(gpuLine({ ...ctx, gpu: { base: { ms: null, measured: 0, frames: 10 }, ablated: ctx.gpu.ablated } })).toBeNull();
+    expect(gpuLine({})).toBeNull();
+  });
+  it('the formatted summary of a real row carries the line, and the analysis stores the mean beside the median', async () => {
+    const { records, ablations } = await record(FULL_WORLD, ['hud.hidden'], 3);
+    const a = analyze(records, ablations, { cycles: 3, seed: 5 });
+    expect(a.ablations['hud.hidden'].context.gpuMean).toEqual({ base: null, ablated: null }); // the fake page has no timer: unavailable, never 0
   });
 });

@@ -78,6 +78,14 @@ export interface WorldSpec {
    * shadowMap.render, so the held casters are drawn nowhere. `classic` has no pass either, whatever this says.
    */
   shadows?: boolean | { draws: number };
+  /**
+   * The shadow-pass cost-split rows (shadows.near.off ... shadows.receive.off) need the real pass shape instead of "the first N meshes": with this set the fake pass runs
+   * one `shadowMap.render` call per cascade (a light named `dwShadow.near` every frame, `dwShadow.far` on every 4th frame, as shadows/pass.ts does), draws every caster once per
+   * cascade it casts in through `renderBufferDirect(shadowCamera, null, geometry, <depth material>, object, null)`, and arms the receiver uniform `dwShOn` (found through
+   * `renderer.properties`, as the page finds it) for the world draw. Casters: the local player's and every server object's parts (near cascade only, as characters are),
+   * the pooled scenery, statics and buildings (both cascades) and the doorway-held parts (both). Implies the pass is running.
+   */
+  shadowCasters?: boolean;
   /** The WebGL renderer string the fake context answers for UNMASKED_RENDERER_WEBGL (a real GPU by default). */
   gpu?: string;
   /** The canvas drawing-buffer size and the window's devicePixelRatio the page reports. */
@@ -288,6 +296,18 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
     if (i < (spec.culled ?? 0)) { const o = objects.get(guid)!; o.hiddenByGame = true; o.mesh.visible = false; }
   }
 
+  // The shadow-cost-split caster set (WorldSpec.shadowCasters): the parts of every object group (the local player's included: characters cast in the near cascade only) and the pooled meshes.
+  const depthMaterial = new THREE.MeshDepthMaterial();
+  const casterMeshes: Array<{ m: THREE.Mesh; far: boolean }> = [];
+  if (spec.shadowCasters) {
+    for (const o of objects.values()) o.mesh.traverse((c) => { if ((c as THREE.Mesh).isMesh) { c.castShadow = true; casterMeshes.push({ m: c as THREE.Mesh, far: false }); } });
+    for (const c of scene.children) if (/^(sceneryinst|staticinst|bldginst)_/.test(c.name) && (c as THREE.Mesh).isMesh) { c.castShadow = true; casterMeshes.push({ m: c as THREE.Mesh, far: true }); }
+    for (const m of held) { m.castShadow = true; casterMeshes.push({ m, far: true }); }
+  }
+  const dwShOnUniform = { value: 0 };
+  let shadowFrames = 0;
+  const visibleChain = (o: THREE.Object3D): boolean => { for (let n: THREE.Object3D | null = o; n; n = n.parent) if (!n.visible) return false; return true; };
+
   const fight = spec.fight ?? {};
   const fightIdle = fight.idle === true;
   const transitionsPerFrame = fight.transitionsPerFrame ?? 6, transitionMs = fight.transitionMs ?? 0;
@@ -361,11 +381,47 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
       };
     }
     // three assigns renderBufferDirect in its constructor, so it is an OWN property.
-    renderBufferDirect = (_camera: unknown, _scene: unknown, _geometry: unknown, _material: unknown, _object: unknown, _group: unknown): void => { this.info.render.calls++; this.info.render.triangles += 12; advance(FAKE_COSTS.draw); };
+    renderBufferDirect = (_camera: unknown, _scene: unknown, _geometry: unknown, _material: unknown, _object: unknown, _group: unknown): void => {
+      this.info.render.calls++; this.info.render.triangles += 12; advance(FAKE_COSTS.draw);
+      // Host-side record of what REALLY reached the GL inside the cascade pass (spec.shadowCasters), independent of the page tasks that observe it.
+      if (spec.shadowCasters && this.cascade === null && dwShOnUniform.value > 0.5) this.worldDrawsArmed++;
+      if (this.cascade !== null) this.shadowDraws.push({ object: _object as THREE.Object3D, cascade: this.cascade, colorWrite: (_material as THREE.Material | null)?.colorWrite, viewport: this.state.last ? { z: this.state.last.z, w: this.state.last.w } : null, receiverArmed: dwShOnUniform.value });
+    };
+    /** Set while a cascade's `shadowMap.render` runs (spec.shadowCasters): 'near' or 'far'. */
+    cascade: string | null = null;
+    /** The depth material the fake cascade pass draws with (three's shared MeshDepthMaterial). */
+    depthMaterial = depthMaterial;
+    shadowDraws: Array<{ object: THREE.Object3D; cascade: string; colorWrite: boolean | undefined; viewport: { z: number; w: number } | null; receiverArmed: number }> = [];
+    /** World-pass draws made while the receiver uniform read armed (host-side, what the GPU would have been told). */
+    worldDrawsArmed = 0;
+    /** three's state.viewport (an OWN property of the state object): the shadow map sets one viewport per cascade, a row may set another. */
+    state: { last: { x: number; y: number; z: number; w: number } | null; viewport: (v: { x: number; y: number; z: number; w: number }) => void } = {
+      last: null,
+      viewport: (v) => { this.state.last = { x: v.x, y: v.y, z: v.z, w: v.w }; },
+    };
+    /** three's WebGLProperties as the page reads it: every Enhanced program shares the one receiver uniform object (a Classic page has no receiver program). */
+    properties = {
+      has: (_m: unknown): boolean => !spec.classic,
+      get: (_m: unknown): { uniforms: { dwShOn: { value: number } } } => ({ uniforms: { dwShOn: dwShOnUniform } }),
+    };
     /** three's WebGLShadowMap assigns `render` in its constructor, so it is an OWN property of the shadow map. */
     shadowMap = {
       enabled: false,
-      render: (_lights: unknown, s: THREE.Scene, cam: THREE.Camera): void => {
+      render: (lights: Array<{ name?: string }>, s: THREE.Scene, cam: THREE.Camera): void => {
+        if (spec.shadowCasters) {
+          const far = lights?.[0]?.name === 'dwShadow.far';
+          this.cascade = far ? 'far' : 'near';
+          const size = far ? 1024 : 2048;
+          this.state.viewport({ x: 0, y: 0, z: size, w: size }); // three sets the cascade's viewport before it walks the scene
+          try {
+            for (const c of casterMeshes) {
+              if (far && !c.far) continue;                                  // characters never cast in the far cascade (shadows/casters.ts nearOnlyCasters)
+              if (!visibleChain(c.m) && !held.includes(c.m)) continue;      // three skips an invisible object; the doorway-held parts are revealed for the pass
+              this.renderBufferDirect(cam, null, c.m.geometry, depthMaterial, c.m, null);
+            }
+          } finally { this.cascade = null; }
+          return;
+        }
         const n = typeof spec.shadows === 'object' ? spec.shadows.draws : 12;
         let i = 0;
         s.traverseVisible((o) => { if (i < n && (o as THREE.Mesh).isMesh) { i++; this.renderBufferDirect(cam, s, (o as THREE.Mesh).geometry, (o as THREE.Mesh).material, o, null); } });
@@ -390,7 +446,21 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
   class FakeSceneManager {
     scene = scene; camera = camera; renderer = renderer;
     // DreamWeave's gfx install sets a frameHook that wraps the world draw (dreamweave/gfx/install.ts); classic leaves it null.
-    frameHook: ((r: unknown, draw: () => void) => void) | null = spec.classic ? null : (_r, draw) => { advance(FAKE_COSTS.gfxHook); if (spec.shadows) renderer.shadowMap.render([], scene, camera); draw(); };
+    frameHook: ((r: unknown, draw: () => void) => void) | null = spec.classic ? null : (_r, draw) => {
+      advance(FAKE_COSTS.gfxHook);
+      if (spec.shadowCasters) {
+        // shadows/pass.ts: the near cascade every frame, the far one every SH_FAR_EVERY (4) frames; the receiver is armed for the world draw only (ShadowFrame.render / endFrame).
+        shadowFrames++;
+        dwShOnUniform.value = 0;
+        renderer.shadowMap.render([{ name: 'dwShadow.near' }], scene, camera);
+        if (shadowFrames % 4 === 1) renderer.shadowMap.render([{ name: 'dwShadow.far' }], scene, camera);
+        dwShOnUniform.value = 1;
+        try { draw(); } finally { dwShOnUniform.value = 0; }
+        return;
+      }
+      if (spec.shadows) renderer.shadowMap.render([], scene, camera);
+      draw();
+    };
     render(): void {
       const draw = (): void => renderer.render(scene, camera);
       if (this.frameHook) this.frameHook(renderer, draw); else draw();
@@ -455,7 +525,7 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
     __fakeQueryStats: queryStatsFake, // a test sets watchdog / suspendedDraws here
     __fakeDoorStats: doorFake, // a test sets the gates a closed door blocks here
     __ac: {
-      framePhases, sceneManager, serverObjectManager: som, gameUI, combatOverlay, spellEffects, ...(gfxDebug ? { gfxDebug } : {}),
+      framePhases, sceneManager, serverObjectManager: som, gameUI, get playerModel() { return objects.get(ME)!.mesh; }, combatOverlay, spellEffects, ...(gfxDebug ? { gfxDebug } : {}),
       landblockObjects: { loadedBuildingMeshes: new Map([[0xa8b4, buildingFallbacks]]) },
       // Like the pools: a new mesh takes the current flag; `undefined` keeps the hook, and the hook is called only while culling is on.
       terrainRenderer: {
