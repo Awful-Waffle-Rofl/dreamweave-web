@@ -13,8 +13,11 @@ const square = (x0: number, y0: number, s: number): FloorPoly => ({
   n: { x: 0, y: 0, z: 1 }, d: 0,
 });
 
-/** A corridor of 6 cells of 20 m (start in the first): a tour of at least 2 points, and routable legs. */
-export function smallGraph(lb: number, complete = true): CellGraph {
+/**
+ * A corridor of 6 cells of 20 m (start in the first): a tour of at least 2 points, and routable legs. `withExits`: an `exitFloors`
+ * Map keyed by two of its door OBJECTS (as cellPath's groundExits builds it), which only a single structured clone keeps intact.
+ */
+export function smallGraph(lb: number, complete = true, withExits = false): CellGraph {
   const doors = new Map<number, CellDoor[]>();
   const floors = new Map<number, FloorPoly[]>();
   const centers = new Map<number, Vec3>();
@@ -25,7 +28,12 @@ export function smallGraph(lb: number, complete = true): CellGraph {
     doors.get(a)!.push({ a, b, at: { x, y: 5, z: 1.5 }, normal: { x: 1, y: 0, z: 0 }, height: 3, bottom: 0 });
     doors.get(b)!.push({ a: b, b: a, at: { x, y: 5, z: 1.5 }, normal: { x: -1, y: 0, z: 0 }, height: 3, bottom: 0 });
   }
-  return { landblock: lb, doors, floors, centers, complete };
+  const g: CellGraph = { landblock: lb, doors, floors, centers, complete };
+  if (withExits) {
+    g.exitFloors = new Map();
+    for (const d of [doors.get(cellOf(lb, 0))![0], doors.get(cellOf(lb, 3))![0]]) g.exitFloors.set(d, [square(d.at.x, d.at.y, 4), square(d.at.x + 4, d.at.y, 4)]);
+  }
+  return g;
 }
 
 /** The bytes the fake dats hold for an id (a recognisable copy per id). */

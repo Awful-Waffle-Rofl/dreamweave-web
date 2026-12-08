@@ -16,6 +16,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { existsSync } from 'node:fs';
 import { AgentApi } from '../packages/renderer/src/agent/AgentApi.ts';
 import type { LoadoutInput } from '../packages/renderer/src/agent/macro/defaultLoadout.ts';
+import { setImmediate as realImmediate } from 'node:timers'; // vitest's fake timers patch the global one
 import { isDeepStrictEqual } from 'node:util';
 import { DatReader } from '../packages/dat-parser/src/DatReader.ts';
 import { RegionDesc } from '../packages/dat-parser/src/file-types/RegionDesc.ts';
@@ -24,7 +25,7 @@ import { guardAutoPlayWorker } from '../packages/renderer/src/dreamweave/automat
 import { AutoPlayController, type RoutePoint } from '../packages/renderer/src/dreamweave/autoplay/controller.ts';
 import { AUTO_COPY } from '../packages/renderer/src/dreamweave/autoplay/copy.ts';
 import { dungeonPatrolPlan } from '../packages/renderer/src/dreamweave/autoplay/dungeonTour.ts';
-import { PLANNER_TIMEOUT_MS, PlannerClient, type GraphHandOff, type PlannerClientDeps, type PlannerDats, type PlannerWorkerLike } from '../packages/renderer/src/dreamweave/autoplay/planner/plannerClient.ts';
+import { PLANNER_TIMEOUT_MS, PlannerClient, yieldMacrotask, type GraphHandOff, type PlannerClientDeps, type PlannerDats, type PlannerWorkerLike } from '../packages/renderer/src/dreamweave/autoplay/planner/plannerClient.ts';
 import { createPlannerHolder, datsOf, planDungeonPatrol } from '../packages/renderer/src/dreamweave/autoplay/planner/plannerWiring.ts';
 import type { PlannerReply, PlannerRequest, TourPlan } from '../packages/renderer/src/dreamweave/autoplay/planner/protocol.ts';
 import { updatePatrolRibbon } from '../packages/renderer/src/dreamweave/autoplay/patrolRibbonUpdate.ts';
@@ -33,7 +34,7 @@ import { resetEdition, setEdition } from '../packages/renderer/src/dreamweave/ed
 import { FakeHost } from './_harness/agentFake.ts';
 import { DAT_PATHS, openDat } from './_harness/dat.ts';
 import { channelWorker } from './_harness/plannerScope.ts';
-import { smallGraph } from './_harness/plannerFakeGraph.ts';
+import { cellOf, fakeBytes, scriptedLoader, smallGraph } from './_harness/plannerFakeGraph.ts';
 
 const DW = { edition: 'dreamweave', features: { automation: false } } as const;
 beforeEach(() => setEdition(DW));
@@ -385,6 +386,105 @@ describe('a `need` is answered in slices', () => {
   });
 });
 
+describe('the request timeout measures worker silence, and slices yield through a MessageChannel', () => {
+  const ids = (n: number) => Array.from({ length: n }, (_, i) => 100 + i);
+
+  it('a long sliced answer whose total time passes the timeout many times over does not time out while slices keep flowing', async () => {
+    vi.useFakeTimers();
+    let clock = 0;
+    const dats: PlannerDats = { cell: () => { clock += 1; return new ArrayBuffer(4); }, portal: () => new ArrayBuffer(4) };
+    // Each yield lets a second of (fake) time pass: 40 slices = 40 s, against a 5 s timeout.
+    const { client, workers } = make({ dats, now: () => clock, sliceMs: 1, timeoutMs: 5000, yieldFrame: async () => { await vi.advanceTimersByTimeAsync(1000); } });
+    const local = vi.fn(async () => LOCAL_PLAN);
+    const t = track(client.tour(TOUR, local));
+    const w = workers[0];
+    w.reply({ type: 'need', req: w.last('tour').req, cell: ids(40), portal: [] });
+    await vi.advanceTimersByTimeAsync(0);
+    for (let i = 0; i < 60; i++) await vi.advanceTimersByTimeAsync(0);
+    const slices = w.posted.filter((p) => p.type === 'bytes') as Array<Extract<PlannerRequest, { type: 'bytes' }>>;
+    expect(slices.length).toBe(40);
+    expect(slices.at(-1)!.last).toBe(true);
+    expect(local).not.toHaveBeenCalled();
+    expect(client.available()).toBe(true);
+    expect(w.terminated).toBe(0);
+    // The tour is still pending for the worker's reply, and it can still be answered.
+    w.reply({ type: 'tour', req: w.last('tour').req, plan: PLAN });
+    await t.settled();
+    expect(t.results).toEqual([{ ok: true, v: PLAN }]);
+  });
+
+  it('a `need` arriving restarts the timeout too; real silence still times out, once, and the main thread answers', async () => {
+    vi.useFakeTimers();
+    const { client, workers } = make({ timeoutMs: 5000 });
+    const local = vi.fn(async () => LOCAL_PLAN);
+    const t = track(client.tour(TOUR, local));
+    const w = workers[0];
+    await vi.advanceTimersByTimeAsync(4000);
+    w.reply({ type: 'need', req: w.last('tour').req, cell: [], portal: [] }); // the worker speaks at 4 s
+    await vi.advanceTimersByTimeAsync(4000); // 8 s since the request, 4 s of silence
+    expect(local).not.toHaveBeenCalled();
+    expect(client.available()).toBe(true);
+    await vi.advanceTimersByTimeAsync(1100); // 5.1 s of silence
+    await t.settled();
+    expect(local).toHaveBeenCalledTimes(1);
+    expect(t.results).toEqual([{ ok: true, v: LOCAL_PLAN }]);
+    expect(client.available()).toBe(false);
+    expect(w.terminated).toBe(1);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(local).toHaveBeenCalledTimes(1); // once
+  });
+
+  it('a stalled answer (a slice posted, then nothing) times out from its last slice', async () => {
+    vi.useFakeTimers();
+    const dats: PlannerDats = { cell: () => new ArrayBuffer(4), portal: () => new ArrayBuffer(4) };
+    const { client, workers } = make({ dats, timeoutMs: 5000, sliceMs: 0, now: () => 0, yieldFrame: () => new Promise<void>(() => {}) });
+    const local = vi.fn(async () => LOCAL_PLAN);
+    const t = track(client.tour(TOUR, local));
+    const w = workers[0];
+    await vi.advanceTimersByTimeAsync(3000);
+    w.reply({ type: 'need', req: w.last('tour').req, cell: ids(10), portal: [] }); // one slice goes out, then the yield never returns
+    await vi.advanceTimersByTimeAsync(4900);
+    expect(local).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(200);
+    await t.settled();
+    expect(local).toHaveBeenCalledTimes(1);
+    expect(t.results).toEqual([{ ok: true, v: LOCAL_PLAN }]);
+  });
+
+  it('the default yield is a MessageChannel hop that no timer is needed for; without MessageChannel it falls back to setTimeout(0)', async () => {
+    vi.useFakeTimers(); // every timer frozen: a timer-based yield would never return
+    let done = false;
+    const p = yieldMacrotask().then(() => { done = true; });
+    for (let i = 0; i < 50 && !done; i++) await new Promise<void>((r) => realImmediate(r));
+    expect(done).toBe(true);
+    await p;
+    vi.stubGlobal('MessageChannel', undefined);
+    try {
+      let timerRan = false;
+      const q = yieldMacrotask().then(() => { timerRan = true; });
+      await new Promise<void>((r) => realImmediate(r));
+      expect(timerRan).toBe(false); // waits for the (fake) timer
+      await vi.advanceTimersByTimeAsync(1);
+      await q;
+      expect(timerRan).toBe(true);
+    } finally { vi.unstubAllGlobals(); }
+  });
+
+  it('the client uses it by default: a multi-slice answer completes with no yieldFrame injected, under frozen timers', async () => {
+    vi.useFakeTimers();
+    let clock = 0;
+    const dats: PlannerDats = { cell: () => { clock += 1; return new ArrayBuffer(4); }, portal: () => new ArrayBuffer(4) };
+    const { client, workers } = make({ dats, now: () => clock, sliceMs: 2 });
+    void client.tour(TOUR, async () => LOCAL_PLAN);
+    const w = workers[0];
+    w.reply({ type: 'need', req: w.last('tour').req, cell: ids(10), portal: [] });
+    for (let i = 0; i < 200 && !(w.posted.filter((p) => p.type === 'bytes').at(-1) as { last?: boolean } | undefined)?.last; i++) await new Promise<void>((r) => realImmediate(r));
+    const slices = w.posted.filter((p) => p.type === 'bytes') as Array<Extract<PlannerRequest, { type: 'bytes' }>>;
+    expect(slices.length).toBeGreaterThan(1);
+    expect(slices.at(-1)!.last).toBe(true);
+  });
+});
+
 describe('legs are cancellable like tours', () => {
   const ARGS = { landblock: TOUR.landblock, lbX: 0, lbY: 0, points: [{ x: 0, y: 0, z: 0 }, { x: 5, y: 0, z: 5 }] };
 
@@ -691,6 +791,31 @@ describe.skipIf(!HAVE_DATS)('the client against a real core over a real MessageC
   }, 60_000);
 });
 
+describe('a graph that crossed a real MessageChannel (no dats needed)', () => {
+  it('a hand-built graph with exitFloors keyed by its door objects arrives deep-equal, the keys still the very objects in the door lists', async () => {
+    const LB = 0x01d20000;
+    const built: Array<ReturnType<typeof smallGraph>> = [];
+    const loader = scriptedLoader(() => [{ cell: [LB | 0x100] }], (lb, complete) => { const g = smallGraph(lb, complete, true); built.push(g); return g; });
+    const w = channelWorker({ loadGraph: loader.load });
+    const seeded: CellGraph[] = [];
+    const { client } = make({ makeWorker: () => w, dats: { cell: (id) => fakeBytes(id), portal: (id) => fakeBytes(id) }, graphs: { have: () => false, seed: (_lb, g) => { seeded.push(g); } } });
+    await client.tour({ landblock: LB, cell: cellOf(LB, 0), start: { x: 10, y: 5, z: 0 }, portals: [] }, async () => { throw new Error('fell back'); });
+    expect(seeded).toHaveLength(1);
+    const clone = seeded[0];
+    const original = built[built.length - 1];
+    expect(clone).not.toBe(original); // it crossed a clone, not a reference pass
+    expect(isDeepStrictEqual(clone, original)).toBe(true);
+    const doorObjs = new Set<CellDoor>();
+    for (const ds of clone.doors.values()) for (const d of ds) doorObjs.add(d);
+    const keys = [...clone.exitFloors!.keys()];
+    expect(keys).toHaveLength(2); // control: there is something to check
+    expect(keys.every((k) => doorObjs.has(k))).toBe(true);
+    // Control that the check can fail: a key copied on its own is not one of the door objects.
+    expect(doorObjs.has({ ...keys[0] })).toBe(false);
+    client.dispose();
+  });
+});
+
 describe.skipIf(!HAVE_DATS)('a graph that crossed a real MessageChannel is the graph the main thread would build', () => {
   // 0x0280: a dungeon; 0xa9b4 and 0x49b6: town landblocks, the two with a non-empty exitFloors (keyed by CellDoor objects).
   it.each([['0280', false], ['a9b4', true], ['49b6', true]])('landblock 0x%s: deep-equal, same routes, floorsAt and routeBarrier, exitFloors keys still the door objects', async (lb16, hasExits) => {
@@ -949,7 +1074,7 @@ describe('the route ribbon with the worker', () => {
     expect(stales[1]()).toBe(false); // the new one
   });
 
-  it('legPlan is what routePath re-exports (one implementation, no three.js in the worker\'s import)', async () => {
+  it('routePath re-exports legPlan\'s functions and constants (one implementation of the leg planning)', async () => {
     const lp = await import('../packages/renderer/src/dreamweave/autoplay/legPlan.ts');
     const rp = await import('../packages/renderer/src/dreamweave/autoplay/routePath.ts');
     for (const k of ['straightLeg', 'dungeonLeg', 'cellGraphLegDeps', 'LEG_SAMPLE_M', 'LEG_MAX_SAMPLES'] as const) expect(rp[k], k).toBe(lp[k]);

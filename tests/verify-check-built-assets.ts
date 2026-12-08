@@ -103,6 +103,29 @@ describe('check-built-assets: DreamWeave workers', () => {
     touch(join(assets, 'planner.worker-AbC123_x.js'));
     expect(findMissingWorkers(root, assets)[0].why).toContain('source file is gone');
   });
+  it('the planner chunk has a 240000 byte ceiling: at it passes, one byte over fails naming the likely cause (a heavy import)', () => {
+    withSource();
+    expect(planner.maxBytes).toBe(240_000);
+    writeFileSync(join(assets, 'planner.worker-AbC123_x.js'), Buffer.alloc(240_000, 120));
+    expect(findMissingWorkers(root, assets)).toEqual([]); // exactly at the ceiling
+    writeFileSync(join(assets, 'planner.worker-AbC123_x.js'), Buffer.alloc(240_001, 120));
+    const over = findMissingWorkers(root, assets);
+    expect(over).toHaveLength(1);
+    expect(over[0].why).toContain('240001 bytes, over its 240000 byte ceiling');
+    expect(over[0].why).toContain('three.js');
+    // The CLI exits 1 and prints it, so the build step fails.
+    mkdirSync(join(root, 'packages/a/src'), { recursive: true });
+    touch(join(root, 'packages/a/src/foo.woff2'));
+    touch(join(assets, 'foo-AbC123_x.woff2'));
+    const cli = spawnSync(process.execPath, [resolve(__dirname, '..', 'tools', 'check-built-assets.mjs'), join(root, 'dist/web'), '--root', root], { encoding: 'utf8' });
+    expect(cli.status).toBe(1);
+    expect(cli.stderr).toContain('byte ceiling');
+  });
+  it('a worker listed without maxBytes has no ceiling', () => {
+    touch(join(root, 'packages/a/src/other.worker.ts'));
+    writeFileSync(join(assets, 'other.worker-ZZZZ9999.js'), Buffer.alloc(5_000_000, 120));
+    expect(findMissingWorkers(root, assets, [{ name: 'dw-other', source: 'packages/a/src/other.worker.ts' }])).toEqual([]);
+  });
   it('takes a list: another named worker is checked the same way', () => {
     touch(join(root, 'packages/a/src/other.worker.ts'));
     const list = [{ name: 'dw-other', source: 'packages/a/src/other.worker.ts' }];

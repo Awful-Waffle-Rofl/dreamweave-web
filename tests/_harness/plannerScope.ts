@@ -79,10 +79,10 @@ export function harness(dats: DatReads, opts: {
  * A worker (page side) whose far end is a PlannerCore on the other port of a REAL MessageChannel, so structured clone and
  * transfer semantics are the platform's: what the page posts is cloned (or, in a transfer list, detached) exactly as for a Worker.
  */
-export function channelWorker(opts: { maxRounds?: number } = {}): PlannerWorkerLike & { core: PlannerCore; posted: PlannerRequest[]; terminated: number } {
+export function channelWorker(opts: { maxRounds?: number; loadGraph?: GraphLoader } = {}): PlannerWorkerLike & { core: PlannerCore; posted: PlannerRequest[]; terminated: number } {
   const { port1, port2 } = new MessageChannel();
   const scope: PlannerScope = { onmessage: null, postMessage: (m, t) => port2.postMessage(m, t ?? []) };
-  const core = new Core(scope, { maxRounds: opts.maxRounds });
+  const core = new Core(scope, { maxRounds: opts.maxRounds, loadGraph: opts.loadGraph });
   scope.onmessage = (e) => core.handle(e.data);
   port2.onmessage = (e) => scope.onmessage?.({ data: e.data as PlannerRequest });
   const w = {

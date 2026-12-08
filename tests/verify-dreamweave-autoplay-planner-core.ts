@@ -278,6 +278,57 @@ describe('plannerCore with a scripted graph loader (runs without dats)', () => {
     expect(h.rounds.get(2) ?? 0).toBe(0);
   });
 
+  it('a stale `last` slice from a cancelled owner is not credited to the build that moved to another waiter', async () => {
+    const sl = scriptedLoader(threeStages);
+    const h = harness(fakeDats, { loadGraph: sl.load, answer: () => false });
+    h.send(T(1)); h.send(T(2));
+    await Promise.resolve();
+    expect(h.out).toEqual([{ type: 'need', req: 1, cell: [LB | 0xfffe, LB | 0x100], portal: [] }]);
+    h.send({ type: 'bytes', req: 1, cell: [[LB | 0xfffe, fakeBytes(1)]], portal: [], last: false }); // one id credited, the round goes on
+    h.send({ type: 'cancel', req: 1 }); // the owner leaves: the build moves to request 2
+    expect(h.out.at(-1)).toEqual({ type: 'need', req: 2, cell: [LB | 0x100], portal: [] }); // only what is still missing
+    // The old owner's page (or the wire) delivers the rest of ITS answer, marked last: nobody waits for it.
+    h.send({ type: 'bytes', req: 1, cell: [[LB | 0x100, fakeBytes(2)]], portal: [], last: true });
+    await new Promise((r) => setTimeout(r, 10));
+    expect(sl.calls).toHaveLength(1); // the round did not end: the graph was not read again
+    expect(h.out.filter((m) => m.type === 'need')).toHaveLength(2); // and no further need went out
+    // Request 2's own answer ends the round and the build goes on to the end for it.
+    let seen = 0;
+    for (let i = 0; i < 8; i++) {
+      await new Promise((r) => setTimeout(r, 5));
+      const needs = h.out.filter((m): m is Extract<PlannerReply, { type: 'need' }> => m.type === 'need');
+      if (needs.length > seen) { seen = needs.length; const n = needs[needs.length - 1]; h.send({ type: 'bytes', req: n.req, cell: n.cell.map((id): [number, ArrayBuffer] => [id, fakeBytes(id)]), portal: n.portal.map((id): [number, ArrayBuffer] => [id, fakeBytes(id)]), last: true }); }
+    }
+    expect(h.out.filter((m) => m.type === 'tour')).toEqual([{ type: 'tour', req: 2, plan: mainTour() }]);
+    expect(sl.calls.map((c) => c.stagesComplete)).toEqual([0, 1, 2, 3]);
+  });
+
+  it('a stale slice from a build torn down (every waiter cancelled) does not touch the new build for the same landblock', async () => {
+    const sl = scriptedLoader(threeStages);
+    const h = harness(fakeDats, { loadGraph: sl.load, answer: () => false });
+    h.send(T(1));
+    await Promise.resolve();
+    h.send({ type: 'cancel', req: 1 });
+    await new Promise((r) => setTimeout(r, 5));
+    expect(h.core.buildingLandblocks()).toEqual([]);
+    h.send(T(3));
+    await Promise.resolve();
+    expect(h.out.map((m) => [m.type, (m as { req: number }).req])).toEqual([['need', 1], ['need', 3]]);
+    expect(sl.calls).toHaveLength(2); // one read per build
+    h.send({ type: 'bytes', req: 1, cell: [[LB | 0xfffe, fakeBytes(1)], [LB | 0x100, fakeBytes(2)]], portal: [], last: true }); // the dead build's answer
+    await new Promise((r) => setTimeout(r, 10));
+    expect(sl.calls).toHaveLength(2); // the new build's round was not ended by it
+    expect(h.out.filter((m) => m.type === 'need')).toHaveLength(2);
+    let seen = 1;
+    for (let i = 0; i < 8; i++) {
+      await new Promise((r) => setTimeout(r, 5));
+      const needs = h.out.filter((m): m is Extract<PlannerReply, { type: 'need' }> => m.type === 'need');
+      if (needs.length > seen) { seen = needs.length; const n = needs[needs.length - 1]; h.send({ type: 'bytes', req: n.req, cell: n.cell.map((id): [number, ArrayBuffer] => [id, fakeBytes(id)]), portal: n.portal.map((id): [number, ArrayBuffer] => [id, fakeBytes(id)]), last: true }); }
+      else if (i === 0) h.send({ type: 'bytes', req: 3, cell: [[LB | 0xfffe, fakeBytes(1)], [LB | 0x100, fakeBytes(2)]], portal: [], last: true });
+    }
+    expect(h.out.filter((m) => m.type === 'tour')).toEqual([{ type: 'tour', req: 3, plan: mainTour() }]);
+  });
+
   it('different landblocks build independently; a failed shared build fails every waiter', async () => {
     const h = harness(fakeDats, { loadGraph: scriptedLoader(threeStages).load, maxRounds: 1 });
     h.send(T(1)); h.send(T(2)); h.send(T(3, 0x02d20000));

@@ -24,8 +24,22 @@ import type { CellGraph, Vec3 } from '../../../agent/cellPath.js';
 import type { RemoteLegsAnswer } from '../legPlan.js';
 import type { PlannerPoint, PlannerReply, PlannerRequest, TourPlan } from './protocol.js';
 
-/** How long the worker may take over one request before it is terminated and the main thread plans instead (ms). */
+/** How long the worker may stay SILENT on one request (no `need`, no slice sent) before it is terminated and the main thread plans instead (ms). */
 export const PLANNER_TIMEOUT_MS = 30_000;
+
+/**
+ * A macrotask hop that is not clamped like a timer: a hidden tab runs setTimeout(0) about once a second, which would stretch a
+ * sliced answer of a dozen slices over the request timeout. A MessageChannel message is not throttled that way. Falls back to
+ * setTimeout(0) where there is no MessageChannel.
+ */
+export function yieldMacrotask(): Promise<void> {
+  if (typeof MessageChannel === 'undefined') return new Promise<void>((resolve) => setTimeout(resolve, 0));
+  return new Promise<void>((resolve) => {
+    const c = new MessageChannel();
+    c.port1.onmessage = () => { c.port1.onmessage = null; c.port1.close(); resolve(); };
+    c.port2.postMessage(0);
+  });
+}
 /** The longest the page spends reading dat files for one `bytes` slice (ms): about a quarter of a 60 Hz frame. */
 export const ANSWER_SLICE_MS = 4;
 /** The most bytes one `bytes` slice carries (the clone is made on the page's thread too). */
@@ -69,7 +83,7 @@ export interface PlannerClientDeps {
   sliceMs?: number;
   /** The clock (default performance.now). */
   now?: () => number;
-  /** Gives the frame back between answer slices (default: a macrotask, setTimeout 0, as dungeonTourAsync's). */
+  /** Gives the frame back between answer slices (default yieldMacrotask: a MessageChannel hop, not throttled in a hidden tab). */
   yieldFrame?: () => Promise<void>;
 }
 
@@ -208,6 +222,17 @@ export class PlannerClient implements RemoteLegs {
     this.listeners.set(req, { type, on: on as (m: PlannerReply) => void });
   }
 
+  /**
+   * Restarts a pending request's timeout: it measures the worker's SILENCE (no `need` from it, no slice from us), not the total
+   * time a build takes, so a long sliced answer is not cut off while it keeps flowing.
+   */
+  private touchTimeout(req: number): void {
+    const p = this.pending.get(req);
+    if (!p) return;
+    if (p.timer) clearTimeout(p.timer);
+    p.timer = this.timeout(req);
+  }
+
   private timeout(req: number): ReturnType<typeof setTimeout> {
     return setTimeout(() => { if (this.pending.has(req)) this.fail(); }, this.deps.timeoutMs ?? PLANNER_TIMEOUT_MS);
   }
@@ -252,7 +277,7 @@ export class PlannerClient implements RemoteLegs {
     if (p.isStale?.()) { this.send({ type: 'cancel', req: m.req }); p.drop(); return; }
     if (m.type === 'graph') { this.onGraph(m); return; }
     if (m.type === 'failed') { this.fail(); return; }
-    if (m.type === 'need') { void this.answerNeed(m); return; }
+    if (m.type === 'need') { this.touchTimeout(m.req); void this.answerNeed(m); return; }
     const l = this.listeners.get(m.req);
     if (!l || l.type !== m.type) { this.fail(); return; } // not what was asked
     if (m.type === 'tour' && !(m.plan && typeof m.plan === 'object' && ('route' in m.plan || 'refused' in m.plan))) { this.fail(); return; }
@@ -269,7 +294,7 @@ export class PlannerClient implements RemoteLegs {
     const req = m.req;
     const now = this.deps.now ?? (() => performance.now());
     const sliceMs = this.deps.sliceMs ?? ANSWER_SLICE_MS;
-    const yieldFrame = this.deps.yieldFrame ?? (() => new Promise<void>((r) => setTimeout(r, 0)));
+    const yieldFrame = this.deps.yieldFrame ?? yieldMacrotask;
     const ids: Array<['cell' | 'portal', number]> = [...m.cell.map((id): ['cell', number] => ['cell', id]), ...m.portal.map((id): ['portal', number] => ['portal', id])];
     try {
       if (!ids.length) { w?.postMessage({ type: 'bytes', req, cell: [], portal: [], last: true }); return; }
@@ -287,6 +312,7 @@ export class PlannerClient implements RemoteLegs {
         } while (i < ids.length && bytes < SLICE_BYTES && now() - t0 < sliceMs);
         const last = i >= ids.length;
         w?.postMessage({ type: 'bytes', req, cell, portal, last });
+        this.touchTimeout(req); // a slice went out: the worker has something to work on
         if (last) return;
         await yieldFrame();
         const p = this.pending.get(req);
