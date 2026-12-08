@@ -17,7 +17,7 @@ import { AgentApi, compassToYaw, yawToCompass } from '../packages/renderer/src/a
 import { mapCoordsText } from '../packages/renderer/src/agent/RoutineEngine.ts';
 import { CameraController } from '../packages/renderer/src/scene/CameraController.js';
 import { FACE_SNAP_DEG, turnRateDegPerS, turnRateRadPerS } from '../packages/renderer/src/dreamweave/autoplay/steer.ts';
-import { OFF_ROUTE_M, distToSegment, forwardResumeIndex } from '../packages/renderer/src/dreamweave/autoplay/routeResume.ts';
+import { OFF_ROUTE_MIN_M, distToSegment, forwardResumeIndex, offRouteM } from '../packages/renderer/src/dreamweave/autoplay/routeResume.ts';
 import { agentYawHost } from '../packages/renderer/src/dreamweave/autoplay/agentYawHost.ts';
 import { FakeHost, HOLTBURG } from './_harness/agentFake.ts';
 
@@ -331,8 +331,8 @@ describe('the real walk, the body turned a frame at a time (agent ticked every s
 describe('routeResume.ts: the way on after a fight is the point the run was heading for', () => {
   // A square, clockwise from the north-west corner: 0 (0,40), 1 (40,40), 2 (40,0), 3 (0,0).
   const sq = [{ x: 0, y: 40 }, { x: 40, y: 40 }, { x: 40, y: 0 }, { x: 0, y: 0 }];
-  // A long loop (legs of 100-200 m): a character 200+ m off it is off the route.
-  const big = [{ x: 0, y: 0 }, { x: 100, y: 0 }, { x: 100, y: 200 }, { x: 0, y: 200 }];
+  // A small loop (legs of 40 m, so a leg is off the route beyond 60 m of its chord).
+  const big = [{ x: 0, y: 0 }, { x: 40, y: 0 }, { x: 40, y: 40 }, { x: 0, y: 40 }];
 
   it('distToSegment: the perpendicular, or the nearer end', () => {
     expect(distToSegment({ x: 5, y: 3 }, { x: 0, y: 0 }, { x: 10, y: 0 })).toBe(3);
@@ -360,25 +360,45 @@ describe('routeResume.ts: the way on after a fight is the point the run was head
     expect(forwardResumeIndex(two, 0, { x: 30, y: 0 })).toBe(0);
   });
 
-  it('carried far off the route (over OFF_ROUTE_M from both legs next to it): the nearer of those two legs, the forward one on a tie, never a leg further round', () => {
-    // Heading for point 1 (100,0): legs 0-1 and 1-2. At (300,100) the leg 1-2 (x = 100) is nearer.
-    expect(forwardResumeIndex(big, 1, { x: 300, y: 100 })).toBe(2);
+  it('carried far off the route (over offRouteM from both legs next to it): the nearer of those two legs, the forward one on a tie, never a leg further round', () => {
+    // Heading for point 1 (40,0): legs 0-1 and 1-2, each 40 m long, so off the route beyond 60 m of both. At (200,20) the leg 1-2 (x = 40) is nearer.
+    expect(offRouteM(big[0], big[1])).toBe(60);
+    expect(forwardResumeIndex(big, 1, { x: 200, y: 20 })).toBe(2);
     // Level with the corner, equally far from both: the point it was heading for.
-    expect(forwardResumeIndex(big, 1, { x: 300, y: -100 })).toBe(1);
-    // Nearer the leg it was on (west of the corner, beyond OFF_ROUTE_M): the point it was heading for.
-    expect(forwardResumeIndex(big, 1, { x: 50, y: -100 })).toBe(1);
-    // Never a leg further round, however near: (0,100) is on leg 3-0 and 100 m from the legs next to point 1.
-    expect(forwardResumeIndex(big, 1, { x: 0, y: 100 })).toBe(1);
-    // Just inside OFF_ROUTE_M of a leg: not off the route.
-    expect(forwardResumeIndex(big, 1, { x: 100 + OFF_ROUTE_M - 1, y: 100 })).toBe(1);
+    expect(forwardResumeIndex(big, 1, { x: 200, y: 0 })).toBe(1);
+    // Nearer the leg it was on (west of it, beyond offRouteM): the point it was heading for.
+    expect(forwardResumeIndex(big, 1, { x: -100, y: -100 })).toBe(1);
+    // Never a leg further round: the legs next to point 1 decide, not the leg 3-0 (x = 0), which is right beside (-70, 20).
+    expect(forwardResumeIndex(big, 1, { x: -70, y: 20 })).toBe(1);
+    // Just inside offRouteM of the forward leg: not off the route; just outside both: off it, and the forward leg is nearer.
+    expect(forwardResumeIndex(big, 1, { x: 40 + 59, y: 20 })).toBe(1);
+    expect(forwardResumeIndex(big, 1, { x: 40 + 61, y: 20 })).toBe(2);
+  });
+
+  it('offRouteM scales with the leg: at least OFF_ROUTE_MIN_M, 1.5 x the chord for a long one', () => {
+    expect(offRouteM({ x: 0, y: 0 }, { x: 10, y: 0 })).toBe(OFF_ROUTE_MIN_M);
+    expect(offRouteM({ x: 0, y: 0 }, { x: 100, y: 0 })).toBe(150);
+    expect(offRouteM({ x: 0, y: 0 }, { x: 30, y: 40 })).toBe(OFF_ROUTE_MIN_M * 1.5);
+  });
+
+  it('a winding two-door leg whose path strays over 30 m from its chord: the body on the path goes on to the point it was heading for', () => {
+    // Point 1 (100,0) to point 2 (110,0): a 10 m chord, but the way between them is a loop out east through two doors, to
+    // (160,-40). The body is there, on the path: 64 m from the chord, and 40 m from the chord of the leg beyond (2-3). A fixed 30 m
+    // off-route distance called that off the route, found the leg beyond nearer, and resumed at point 3: point 2 skipped.
+    const winding = [{ x: 0, y: 0 }, { x: 100, y: 0 }, { x: 110, y: 0 }, { x: 210, y: 0 }];
+    const onPath = { x: 160, y: -40 };
+    expect(distToSegment(onPath, winding[1], winding[2])).toBeGreaterThan(30);
+    expect(distToSegment(onPath, winding[2], winding[3])).toBeGreaterThan(30);
+    expect(distToSegment(onPath, winding[2], winding[3])).toBeLessThan(distToSegment(onPath, winding[1], winding[2]));
+    expect(forwardResumeIndex(winding, 2, onPath)).toBe(2);
   });
 
   it('heights: the forward leg on another storey is not taken, even far off; a point without coordinates leaves the point', () => {
     const zs = [0, 0, 6, 6];
-    expect(forwardResumeIndex(big, 1, { x: 300, y: 100, z: 0 }, zs)).toBe(2); // point 1 is on the floor, point 2 is another's, but the leg has a usable end
-    expect(forwardResumeIndex(big, 1, { x: 300, y: 100, z: 50 }, zs)).toBe(1); // both ends of the forward leg are another floor's
-    expect(forwardResumeIndex([big[0], big[1], null, big[3]], 1, { x: 300, y: 100 })).toBe(1);
-    expect(forwardResumeIndex([null, big[1], big[2], big[3]], 1, { x: 300, y: 100 })).toBe(1);
+    expect(forwardResumeIndex(big, 1, { x: 200, y: 20, z: 0 }, zs)).toBe(2); // point 1 is on the floor, point 2 is another's, but the leg has a usable end
+    expect(forwardResumeIndex(big, 1, { x: 200, y: 20, z: 50 }, zs)).toBe(1); // both ends of the forward leg are another floor's
+    expect(forwardResumeIndex([big[0], big[1], null, big[3]], 1, { x: 200, y: 20 })).toBe(1);
+    expect(forwardResumeIndex([null, big[1], big[2], big[3]], 1, { x: 200, y: 20 })).toBe(1);
   });
 
   it('degenerate routes', () => {

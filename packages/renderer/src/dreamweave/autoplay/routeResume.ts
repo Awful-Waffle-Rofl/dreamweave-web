@@ -11,13 +11,23 @@
  *
  * Now there is no search. A walk stopped by a hit or a monster does not advance the route (RoutineEngine.visitPoint), so after the
  * fight `nav.i` IS the point the run was heading for: the way on is to walk to it again, which can neither skip a point nor go
- * against the route. Geometry is a last resort, for a character carried far off the route (OFF_ROUTE_M from both legs next to
- * `next`): then the nearer of those two legs, and the forward one on a tie, never a leg further round.
+ * against the route. Geometry is a last resort, for a character carried far off the route (further than offRouteM of each leg
+ * next to `next`): then the nearer of those two legs, and the forward one on a tie, never a leg further round.
+ *
+ * Far off is measured against the leg, not a fixed distance: offRouteM(leg) = max(OFF_ROUTE_MIN_M, OFF_ROUTE_CHORD_FACTOR x the
+ * leg's chord length). A tour leg winds through doorways, so the body on its real path is far from its chord, and the longer the
+ * chord the further the path can stray (replayed over real dungeon tours: the chord-to-path deviation was 20 m at the 90th
+ * percentile and 49 m at the 99th, past the 30 m this first used).
  */
 import { ROLL_STOREY_M } from './steer.ts';
 
-/** Further than this (m) from both legs next to the point the run was heading for, the character is off the route and the nearer of the two legs decides. */
-export const OFF_ROUTE_M = 30;
+/** The least a leg's off-route distance is (m), however short its chord. */
+export const OFF_ROUTE_MIN_M = 50;
+/** A leg's off-route distance is at least this many times its chord length (a longer leg can wind further from it). */
+export const OFF_ROUTE_CHORD_FACTOR = 1.5;
+/** How far (m) from the leg `a`-`b`, measured to its chord, the character may be and still count as on the route: max(OFF_ROUTE_MIN_M, OFF_ROUTE_CHORD_FACTOR x chord). */
+export const offRouteM = (a: { x: number; y: number }, b: { x: number; y: number }): number =>
+  Math.max(OFF_ROUTE_MIN_M, OFF_ROUTE_CHORD_FACTOR * Math.hypot(b.x - a.x, b.y - a.y));
 /** The forward leg wins only when nearer by more than this (m): a tie keeps the point the run was heading for. */
 export const RESUME_SLACK_M = 0.5;
 
@@ -31,7 +41,7 @@ export function distToSegment(p: { x: number; y: number }, a: { x: number; y: nu
 
 /**
  * The index of the point a circular route goes on to after an interruption: `next` (nav.i, the point the run was heading for),
- * unless the character is further than OFF_ROUTE_M from both the leg that ends at it and the leg that leaves it, and nearer the
+ * unless the character is further than offRouteM from both the leg that ends at it and the leg that leaves it, and nearer the
  * second by more than RESUME_SLACK_M: then the far end of that leg (`next + 1`). With heights (`zs`: metres per point, `me.z`) the
  * forward leg is passed over when both its ends are more than a storey off the character's height. A point without coordinates
  * (null) in either leg leaves `next`.
@@ -47,7 +57,7 @@ export function forwardResumeIndex(
   const a = points[prev], b = points[at], c = points[after];
   if (!a || !b || !c) return at;
   const dCur = distToSegment(me, a, b), dFwd = distToSegment(me, b, c);
-  if (Math.min(dCur, dFwd) <= OFF_ROUTE_M) return at;
+  if (dCur <= offRouteM(a, b) || dFwd <= offRouteM(b, c)) return at;
   const storey = (i: number): boolean => { const z = zs?.[i]; return typeof z !== 'number' || typeof me.z !== 'number' || Math.abs(z - me.z) <= ROLL_STOREY_M; };
   if (!storey(at) && !storey(after)) return at;
   return dFwd < dCur - RESUME_SLACK_M ? after : at;
