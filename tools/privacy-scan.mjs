@@ -172,8 +172,12 @@ function scanRefMetadata(repo, ref, sha, collect) {
 async function scanRange(repo, base, head, layerB, { upstream, identity, ref }) {
   const hits = [];
   const collect = (file, line, text, commit, waiver = true) => {
-    for (const h of scanLayerA(text, { waiver })) hits.push({ file, line, layer: 'A', commit, ...h });
-    if (layerB.regexes.length) for (const h of scanLayerB(text, layerB.regexes, layerB.lines)) hits.push({ file, line, layer: 'B', commit, ...h });
+    // A UTF-16 file (PowerShell 5.1 writes one by default) reaches us as text full of NULs: scan it with them stripped too.
+    for (const t of text.includes('\0') ? [text, text.replace(/\0/g, '')] : [text]) {
+      const have = (layer, h) => hits.some((x) => x.file === file && x.line === line && x.layer === layer && x.text === h.text);
+      for (const h of scanLayerA(t, { waiver })) if (!have('A', h)) hits.push({ file, line, layer: 'A', commit, ...h });
+      if (layerB.regexes.length) for (const h of scanLayerB(t, layerB.regexes, layerB.lines)) if (!have('B', h)) hits.push({ file, line, layer: 'B', commit, ...h });
+    }
   };
   // Every commit the push adds, one by one (a value added in one commit and removed in the next never reaches
   // the net diff below). Merge commits show no diff here; their resolution is covered by the net diff. --text
@@ -182,12 +186,12 @@ async function scanRange(repo, base, head, layerB, { upstream, identity, ref }) 
   const gl = gitLines(repo, ['log', '-p', ...common, '--no-merges', '--format=COMMIT:%H', ...rangeArgs(base, head, upstream)]);
   await scanDiffStream(gl.lines, collect);
   await gl.done;
-  // The net diff starts where the branch leaves the upstream when that is closer than the remote copy of the
-  // branch (a rebase moves the fork point forward), so content that main already has is not re-read.
+  // The net diff starts where the branch leaves the upstream, so what main already has (after a rebase or a
+  // merge from main) is not re-read. The cost: a leak an earlier, overridden push already published is read again.
   let diffBase = base;
   if (upstream && base !== EMPTY_TREE) {
     const mb = git(repo, ['merge-base', head, upstream]);
-    if (mb.ok && mb.out && mb.out !== base && git(repo, ['merge-base', '--is-ancestor', base, mb.out]).ok) diffBase = mb.out;
+    if (mb.ok && mb.out) diffBase = mb.out;
   }
   const g = gitLines(repo, ['diff', ...common, '--ignore-submodules', diffBase, head]);
   await scanDiffStream(g.lines, (file, line, text) => collect(file, line, text, null));

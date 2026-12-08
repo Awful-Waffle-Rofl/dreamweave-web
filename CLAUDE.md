@@ -186,8 +186,10 @@ This repository is PUBLIC, so every push is scanned for the owner's private deta
 runs `tools/privacy-scan.mjs` first, on every pushed ref, over what the push ADDS: the lines (each new commit, and
 the net diff; a file git calls binary is scanned as text), the message of every new commit, the path of every file
 added or renamed to, the author and committer identity of every new commit, annotated tag messages and ref names.
-Commits already on `origin/main` are never scanned, so a branch rebased onto a main that carries old matches is
-judged by its own commits. Rules live in `tools/privacy-scan-lib.mjs`.
+Commits already on `origin/main` are never scanned, and the net diff starts at the merge-base with it, so a branch
+rebased onto (or merged with) a main that carries old matches is judged by its own content. The cost: a leak an
+earlier, overridden push already published is read again by the next push of that branch. A UTF-16 file is scanned
+with its NULs stripped as well. Rules live in `tools/privacy-scan-lib.mjs`.
 
 - **Layer A (committed, generic):** personal home paths (`/home/<user>`, `/Users/<user>`, `C:\Users\<user>` in
   single, double and forward-slash form, plus the Git Bash `/c/Users`, Cygwin and `\\wsl$\...\home\<user>`
@@ -195,7 +197,11 @@ judged by its own commits. Rules live in `tools/privacy-scan-lib.mjs`.
   `runner`, one-letter names, system folders), the exact documented example addresses listed in the lib
   (`192.168.1.50`, `10.0.0.1`...), `@example.com`, `git@github.com` and noreply addresses pass. A documented value in
   file CONTENT that must look real takes `privacy-scan: allow <the exact value>` on the same line; it waives only the
-  values it names, and never in a commit message or file name. Layer A does not read commit identities in CI.
+  whole values it names (tokens separated by spaces or commas; prose after the marker covers nothing), and never in
+  a commit message or file name. Layer A does not read commit identities in CI.
+  Known limit: a large compressed binary is scanned as text and can produce a stray email-shaped hit (about one
+  per 15 MB of random bytes, none in this tree's real images and fonts); a waiver cannot live inside a binary, so
+  the only exit is the one-off override.
 - **Layer B (personal, never in the repo):** extended regexes, one per line (`#` comments, case-insensitive,
   JavaScript syntax with `[[:digit:]]`-style classes and `\<` `\>` word edges translated; `(?i)` is not supported),
   read from `$DREAMWEAVE_PRIVATE_PATTERNS`, default `~/.config/dreamweave/private-patterns.txt` (keep it mode 600).
@@ -213,6 +219,12 @@ judged by its own commits. Rules live in `tools/privacy-scan-lib.mjs`.
   new main. A failed refresh, a shallow clone or a missing `origin/main` exits 2, because the check would prove
   nothing; `DREAMWEAVE_PRIVACY_NO_FETCH=1` accepts a stale or missing `origin/main` (no refresh, no rewrite check).
   The push that rewrites main itself needs the override.
+- **Your commit identity is scanned, and the owner's usual one is refused.** The author and committer name and email of
+  every pushed commit go through Layer A (email) and Layer B. Set this repository's identity to the GitHub noreply
+  address once: `git config user.name <github login>` and `git config user.email <id>+<login>@users.noreply.github.com`
+  (the shared repo config covers every worktree). Commits already made under the old identity must be re-authored
+  before they are pushed (`git rebase --exec 'git commit --amend --reset-author --no-edit' origin/main`); a
+  `.mailmap` does not help because the scan reads the stored address. The override is a one-off, not a workaround.
 - **Refused push:** fix the lines, or override once with `DREAMWEAVE_ALLOW_PRIVATE_PUSH=1 git push ...` (a loud
   warning lists every hit; say so in the report). A scan that itself fails (exit 2) or hangs (the hook allows
   `DREAMWEAVE_PRIVACY_TIMEOUT`, default 60 s, then exits 124) also blocks.

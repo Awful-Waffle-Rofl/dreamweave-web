@@ -48,11 +48,13 @@ jobs:
           rm -rf "$scan_dir"
           mkdir -p "$scan_dir"
           # Captured, not piped into grep -q: under pipefail an early grep exit makes git die of SIGPIPE.
-          scanner_change="$(git diff --name-status "origin/${BASE_REF}...${HEAD_SHA}" -- tools/privacy-scan.mjs || true)"
+          # Rename detection is on and no pathspec hides a rename's source: a file renamed onto the scanner path is
+          # not an "A" row, so it cannot claim the bootstrap.
+          scanner_change="$(git diff --name-status -M "origin/${BASE_REF}...${HEAD_SHA}" || true)"
           if git show "origin/${BASE_REF}:tools/privacy-scan.mjs" > "$scan_dir/privacy-scan.mjs" 2>/dev/null \
             && git show "origin/${BASE_REF}:tools/privacy-scan-lib.mjs" > "$scan_dir/privacy-scan-lib.mjs" 2>/dev/null; then
             echo "privacy-scan: using the scanner from origin/${BASE_REF}"
-          elif [[ "$scanner_change" == A* ]]; then
+          elif [[ $'\n'"$scanner_change"$'\n' == *$'\nA\ttools/privacy-scan.mjs\n'* ]]; then
             # Only the PR that introduces the scanner may judge itself; nothing else gets this fallback.
             echo "::notice::privacy-scan BOOTSTRAP: origin/${BASE_REF} has no scanner yet and this PR adds it, so this run uses the PR head's copy"
             echo "privacy-scan: BOOTSTRAP: origin/${BASE_REF} has no scanner yet and this PR adds it; using the PR head's copy"

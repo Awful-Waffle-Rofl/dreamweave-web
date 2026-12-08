@@ -15,7 +15,7 @@
  * documented example that has to look like a real value). The waiver covers only the values it names; it is not
  * honoured in commit messages or file names, and Layer B ignores it.
  */
-import { readFileSync, existsSync } from 'node:fs';
+import { readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 
@@ -61,16 +61,17 @@ const EMAIL_ALLOWED_LOCAL_AT = new Map([
 /** A "TLD" that is really a file extension: icon@2x.png is not an address. */
 const FILE_EXTENSIONS = new Set([
   'png', 'jpg', 'jpeg', 'gif', 'webp', 'avif', 'svg', 'ico', 'js', 'mjs', 'cjs', 'ts', 'tsx', 'mts', 'cts', 'jsx',
-  'json', 'css', 'html', 'md', 'txt', 'map', 'wasm', 'dat', 'woff', 'woff2', 'ttf', 'otf', 'mp3', 'ogg', 'wav',
-  'yml', 'yaml', 'sh', 'py', 'tsv', 'csv',
+  'json', 'css', 'html', 'txt', 'map', 'wasm', 'dat', 'woff', 'woff2', 'ttf', 'otf', 'mp3', 'ogg', 'wav',
+  'yml', 'yaml', 'tsv', 'csv',
 ]);
 
 // A user name is taken greedily and its trailing . _ - (sentence punctuation) trimmed afterwards, so
 // a path that ends the sentence, or is followed by a dash, still hits.
 const NAME = '[A-Za-z0-9][A-Za-z0-9._-]*';
 // /home/<u> and /Users/<u>: not glued to a preceding word (so https://x.com/home/feed is not a path), except
-// behind a one-letter drive segment (/mnt/c, /c, /cygdrive/c: Git Bash, WSL and Cygwin spellings of C:).
-const UNIX_HOME = new RegExp(`(?:(?<![A-Za-z0-9_.-])|(?<=(?:^|/)[a-z]))/(home|Users)/(${NAME})`, 'g');
+// behind a one-letter drive segment that itself starts the path (/mnt/c, /cygdrive/c, /c: the WSL, Cygwin and
+// Git Bash spellings of C:), so a route like https://x.com/s/home/index is not read as a drive.
+const UNIX_HOME = new RegExp(`(?:(?<![A-Za-z0-9_.-])|(?<=/(?:mnt|cygdrive)/[a-z])|(?<=(?<![A-Za-z0-9_./-])/[a-z]))/(home|Users)/(${NAME})`, 'g');
 // C:\Users\<u> and C:\\Users\\<u> (JSON).
 const WIN_HOME = new RegExp(`[A-Za-z]:\\\\{1,4}Users\\\\{1,4}(${NAME})`, 'gi');
 // \\wsl$\<distro>\home\<u> and \\wsl.localhost\...
@@ -137,11 +138,12 @@ export function scanLayerA(line, opts = {}) {
     }
   }
   if (hits.length === 0 || opts.waiver === false) return hits;
-  // The waiver names the values it covers: "privacy-scan: allow 192.0.2.7 /home/jdoe".
+  // The waiver names the values it covers, whole: "privacy-scan: allow 192.0.2.7, /home/jdoe". Prose after the
+  // marker waives nothing, and a value that merely starts with the hit does not cover it.
   const at = line.indexOf(ALLOW_MARKER);
   if (at < 0) return hits;
-  const waived = line.slice(at + ALLOW_MARKER.length);
-  return hits.filter((h) => !waived.includes(h.text));
+  const waived = new Set(line.slice(at + ALLOW_MARKER.length).split(/[\s,]+/).map((t) => t.replace(/^["'`(]+|["'`).,;:]+$/g, '')));
+  return hits.filter((h) => !waived.has(h.text));
 }
 
 /** Where the personal pattern file lives (env override first). */
@@ -159,7 +161,11 @@ export function patternsPath(env = process.env) {
  * @param {Record<string, string | undefined>} [env]
  */
 export function loadLayerB(path, env = process.env) {
-  if (!existsSync(path)) {
+  try {
+    statSync(path);
+  } catch (e) {
+    // ENOENT is a missing file; anything else (an unreadable parent directory, say) is a file we cannot vouch for.
+    if (/** @type {NodeJS.ErrnoException} */ (e).code !== 'ENOENT') throw new Error('the personal patterns file cannot be reached');
     if (env.DREAMWEAVE_PRIVATE_PATTERNS) throw new Error('$DREAMWEAVE_PRIVATE_PATTERNS names a file that does not exist');
     return { regexes: [], lines: [], skipped: 'no personal patterns file' };
   }

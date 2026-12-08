@@ -10,7 +10,7 @@
  */
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { scanLayerA, scanLayerB, loadLayerB, scanDiffStream } from '../tools/privacy-scan-lib.mjs';
@@ -180,14 +180,24 @@ describe('the pre-push scan over a real repo', () => {
     expect(r.err).toContain('old.md:2: [private IP]');
     expect(r.err).not.toContain('old.md:1:');
   });
-  it('scans only the new commits when the branch is already on the remote', () => {
-    branchWith('feat', { 'a.md': `${unixHome(USER_A)}\n` });
-    const leaked = git(work, 'rev-parse', 'feat');
+  it('cites only the new commits when the branch is already on the remote (a clean update passes)', () => {
+    branchWith('feat', { 'a.md': 'clean\n' });
+    const pushed = git(work, 'rev-parse', 'feat');
     git(work, 'push', '-q', '--no-verify', 'origin', 'feat');
     write(work, 'b.md', 'clean\n');
     commit(work, 'more');
-    const r = prePush(work, [{ ref: 'refs/heads/feat', sha: git(work, 'rev-parse', 'feat'), remoteSha: leaked }]);
+    const r = prePush(work, [{ ref: 'refs/heads/feat', sha: git(work, 'rev-parse', 'feat'), remoteSha: pushed }]);
     expect([r.code, r.err]).toEqual([0, '']);
+  });
+  it('re-reads a leak an earlier overridden push already published, through the net diff (documented over-scan)', () => {
+    branchWith('feat', { 'a.md': `${unixHome(USER_A)}\n` });
+    const pushed = git(work, 'rev-parse', 'feat');
+    git(work, 'push', '-q', '--no-verify', 'origin', 'feat');
+    write(work, 'b.md', 'clean\n');
+    commit(work, 'more');
+    const r = prePush(work, [{ ref: 'refs/heads/feat', sha: git(work, 'rev-parse', 'feat'), remoteSha: pushed }]);
+    expect(r.code).toBe(1);
+    expect(r.err).toContain('a.md:1: [home path]');
   });
   it('scans every commit, not only the net diff: a value added and then removed is still pushed', () => {
     git(work, 'checkout', '-q', '-b', 'feat');
@@ -540,10 +550,29 @@ describe('Layer A rules, review round: spellings, waiver, allowlists', () => {
     }
   });
   it('an extension only passes as a TLD when nothing dotted precedes it', () => {
-    for (const bad of [mail('casey', 'mail.corp.test.md'), mail('casey', 'corp.test.sh'), mail('casey', 'corp.test.py')]) {
+    for (const bad of [mail('casey', 'mail.corp.test.md'), mail('casey', 'corp.test.sh'), mail('casey', 'corp.test.py'), mail('casey', 'mail.md'), mail('casey', 'corp.sh'), mail('casey', 'corp.py')]) {
       expect([bad, scanLayerA(`x ${bad}`).map((h) => h.kind)]).toEqual([bad, ['email']]);
     }
     expect(scanLayerA(`x ${mail('sprite', '2x.png')}`)).toEqual([]);
+  });
+  it('the waiver covers whole values only: a longer value or prose does not cover a shorter hit', () => {
+    const ip = lanIp(10, 1, 1, 1);
+    const longer = lanIp(10, 1, 1, 10);
+    expect(scanLayerA(`real ${ip} // privacy-scan: allow ${longer}`).map((h) => h.text)).toEqual([ip]);
+    const jo = ['', 'home', 'jo'].join('/');
+    expect(scanLayerA(`${jo} // privacy-scan: allow ${jo}hn`).map((h) => h.text)).toEqual([jo]);
+    const a = lanIp(10, 9, 9, 9);
+    const b = lanIp(10, 8, 8, 8);
+    expect(scanLayerA(`${a} ${b} // privacy-scan: allow ${a}, ${b}`)).toEqual([]);
+    expect(scanLayerA(`${a} ${b} // privacy-scan: allow ${a} then ${b}`).map((h) => h.text)).toEqual([]); // two whole tokens, both named
+    expect(scanLayerA(`${a} // privacy-scan: allow the address ${a}.`)).toEqual([]); // trailing punctuation is trimmed
+    expect(scanLayerA(`${mail('x', 'corp.test')} // privacy-scan: allow ${mail('x', 'corp.test')}`)).toEqual([]);
+  });
+  it('a drive-letter segment counts only when it starts the path, not inside a URL route', () => {
+    for (const ok of [`cd ${['', 'c', 'Users', USER_A, 'source'].join('/')}`, ['', 'mnt', 'd', 'Users', USER_A].join('/')]) {
+      expect([ok, scanLayerA(ok).map((h) => h.kind)]).toEqual([ok, ['home path']]);
+    }
+    for (const no of [`https://site.test/s/home/${USER_A}`, `GET /v1/s/Users/${USER_A}`]) expect([no, scanLayerA(no)]).toEqual([no, []]);
   });
   it('catches an email on a short line', () => {
     expect(scanLayerA(mail('a', 'b.cc')).map((h) => h.kind)).toEqual(['email']);
@@ -750,6 +779,102 @@ describe('who published it: identities, tag messages and ref names', () => {
     const r = pushBranch(`fix-${HOST_NAME}`, { DREAMWEAVE_PRIVATE_PATTERNS: patterns });
     expect(r.code).toBe(1);
     expect(r.err).toContain(`ref refs/heads/fix-${HOST_NAME}: [personal pattern] ${HOST_NAME}`);
+  });
+});
+
+describe('merge flow, UTF-16, unreachable patterns, hook without timeout, rename bootstrap', () => {
+  /** main gains a leak; feat was already pushed; main is then MERGED into feat (not rebased). */
+  function mergeSetup(ownFile: string) {
+    git(work, 'checkout', '-q', '-b', 'feat', 'main');
+    write(work, 'feat.md', 'clean feature\n');
+    commit(work, 'feat 1');
+    git(work, 'push', '-q', '--no-verify', 'origin', 'feat');
+    const oldTip = git(work, 'rev-parse', 'feat');
+    git(work, 'checkout', '-q', 'main');
+    write(work, 'main-leak.md', `${HOME_A}\n`);
+    commit(work, 'main moved, with old matches');
+    git(work, 'push', '-q', '--no-verify', 'origin', 'main');
+    git(work, 'fetch', '-q', 'origin');
+    git(work, 'checkout', '-q', 'feat');
+    git(work, 'merge', '-q', '--no-edit', 'origin/main');
+    if (ownFile) { write(work, 'feat2.md', ownFile); commit(work, 'feat 2'); }
+    return oldTip;
+  }
+  it('a branch updated by merging main is judged by its own content, not main\'s', () => {
+    const oldTip = mergeSetup('');
+    const r = prePush(work, [{ ref: 'refs/heads/feat', sha: git(work, 'rev-parse', 'feat'), remoteSha: oldTip }]);
+    expect([r.code, r.err]).toEqual([0, '']);
+  });
+  it('and still catches a leak the merged branch adds itself, naming only that file', () => {
+    const oldTip = mergeSetup(`${lanIp(10, 9, 8, 7)}\n`);
+    const r = prePush(work, [{ ref: 'refs/heads/feat', sha: git(work, 'rev-parse', 'feat'), remoteSha: oldTip }]);
+    expect(r.code).toBe(1);
+    expect(r.err).toContain('feat2.md:1: [private IP]');
+    expect(r.err).not.toContain('main-leak.md');
+  });
+
+  it('scans a UTF-16LE file (PowerShell 5.1 writes one by default)', () => {
+    git(work, 'checkout', '-q', '-b', 'feat', 'main');
+    writeFileSync(join(work, 'log.txt'), Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(`${HOME_A}/x\n${lanIp(10, 55, 5, 5)}\n`, 'utf16le')]));
+    commit(work, 'utf16');
+    const r = pushBranch('feat');
+    expect(r.code).toBe(1);
+    expect(r.err).toContain(`[home path] ${HOME_A}`);
+    expect(r.err).toContain(`[private IP] ${lanIp(10, 55, 5, 5)}`);
+  });
+
+  it('an unreadable parent directory of the default patterns file blocks instead of skipping Layer B', () => {
+    if (process.getuid?.() === 0) return; // root reads everything
+    const parent = join(dir, '.config', 'dreamweave');
+    mkdirSync(parent, { recursive: true });
+    writeFileSync(join(parent, 'private-patterns.txt'), `${HOST_NAME}\n`);
+    chmodSync(parent, 0o000);
+    try {
+      branchWith('feat', { 'a.md': 'fine\n' });
+      const r = pushBranch('feat');
+      expect([r.code, r.err.includes('cannot be reached'), r.err.includes('Layer B skipped')]).toEqual([2, true, false]);
+    } finally { chmodSync(parent, 0o755); }
+  });
+
+  it('warns when the hook has no timeout binary to bound the scan with, and still scans', () => {
+    const bin = join(dir, 'nobin');
+    mkdirSync(bin);
+    for (const d of ['/usr/bin', '/bin']) {
+      if (!existsSync(d)) continue;
+      for (const f of readdirSync(d)) {
+        if (f === 'timeout' || f === 'gtimeout' || existsSync(join(bin, f))) continue;
+        try { symlinkSync(join(d, f), join(bin, f)); } catch { /* a duplicate across /bin and /usr/bin */ }
+      }
+    }
+    const nodeBin = spawnSync('bash', ['-c', 'command -v node'], { encoding: 'utf8' }).stdout.trim();
+    if (!existsSync(join(bin, 'node'))) symlinkSync(nodeBin, join(bin, 'node'));
+    branchWith('feat', { 'a.md': 'fine\n' });
+    const r = spawnSync('/bin/bash', [PREPUSH], {
+      cwd: work, encoding: 'utf8', input: `refs/heads/feat ${git(work, 'rev-parse', 'feat')} refs/heads/feat ${ZERO}\n`,
+      env: { ...envFor(), PATH: bin },
+    });
+    expect(r.stderr).toContain('no working timeout or gtimeout');
+    expect(r.status).toBe(0);
+  });
+
+  it('a file renamed onto the scanner path does not earn the CI bootstrap', () => {
+    const real = readFileSync(join(ROOT, 'tools', 'privacy-scan.mjs'), 'utf8');
+    write(work, 'tools/old-scan.mjs', real);
+    commit(work, 'some other file with the same content');
+    git(work, 'push', '-q', 'origin', 'main');
+    git(work, 'fetch', '-q', 'origin');
+    git(work, 'checkout', '-q', '-b', 'pr', 'main');
+    git(work, 'mv', 'tools/old-scan.mjs', 'tools/privacy-scan.mjs');
+    write(work, 'tools/privacy-scan-lib.mjs', readFileSync(join(ROOT, 'tools', 'privacy-scan-lib.mjs'), 'utf8'));
+    const sha = commit(work, 'rename onto the scanner');
+    const yml = readFileSync(join(ROOT, '.github', 'workflows', 'privacy-scan.yml'), 'utf8').split('\n');
+    const at = yml.findIndex((l) => /^\s+run: \|$/.test(l));
+    const body: string[] = [];
+    for (let i = at + 1; i < yml.length && (yml[i] === '' || /^ {10}/.test(yml[i]!)); i++) body.push(yml[i]!.slice(10));
+    const r = spawnSync('bash', ['-c', body.join('\n')], { cwd: work, encoding: 'utf8', env: { ...envFor(), BASE_REF: 'main', HEAD_SHA: sha, RUNNER_TEMP: join(dir, 'runner-tmp') } });
+    expect(r.status).toBe(1);
+    expect(r.stdout).not.toContain('BOOTSTRAP');
+    expect(r.stderr + r.stdout).toContain('nothing can judge this PR');
   });
 });
 
