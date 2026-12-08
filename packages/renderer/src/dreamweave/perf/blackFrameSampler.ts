@@ -32,6 +32,9 @@ export interface SamplerGL {
   readonly CONDITION_SATISFIED: number;
   readonly TIMEOUT_EXPIRED: number;
   readonly SYNC_FLUSH_COMMANDS_BIT: number;
+  /** The real size of the default framebuffer (the browser may clamp it below the canvas attribute size). */
+  readonly drawingBufferWidth: number;
+  readonly drawingBufferHeight: number;
   createBuffer(): unknown;
   deleteBuffer(b: unknown): void;
   bindBuffer(target: number, b: unknown): void;
@@ -113,13 +116,17 @@ export class PboRowSampler {
       }
       const bytes = SAMPLE_ROWS * slot.w * 4;
       if (this.scratch.length < bytes) this.scratch = new Uint8Array(bytes);
-      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, slot.buf);
-      gl.getBufferSubData(gl.PIXEL_PACK_BUFFER, 0, this.scratch, 0, bytes);
-      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
-      gl.deleteSync(slot.sync);
-      slot.sync = null;
-      this.popFlight();
-      this.freeStack[this.freeCount++] = idx;
+      // The slot is released and the binding restored whatever the read does (a throw must not leave PIXEL_PACK_BUFFER bound).
+      try {
+        gl.bindBuffer(gl.PIXEL_PACK_BUFFER, slot.buf);
+        gl.getBufferSubData(gl.PIXEL_PACK_BUFFER, 0, this.scratch, 0, bytes);
+      } finally {
+        gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+        gl.deleteSync(slot.sync);
+        slot.sync = null;
+        this.popFlight();
+        this.freeStack[this.freeCount++] = idx;
+      }
       this.reduce(slot.frame, slot.w);
     }
   }
@@ -132,14 +139,20 @@ export class PboRowSampler {
     const idx = this.freeStack[--this.freeCount];
     const slot = this.slots[idx];
     const bytes = SAMPLE_ROWS * width * 4;
-    if (!slot.buf) slot.buf = gl.createBuffer();
-    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, slot.buf);
-    if (slot.capacity < bytes) { gl.bufferData(gl.PIXEL_PACK_BUFFER, bytes, gl.STREAM_READ); slot.capacity = bytes; }
-    for (let i = 0; i < SAMPLE_ROWS; i++) {
-      const y = Math.min(height - 1, Math.floor(((i + 0.5) * height) / SAMPLE_ROWS));
-      gl.readPixels(0, y, width, 1, gl.RGBA, gl.UNSIGNED_BYTE, i * width * 4);
+    try {
+      if (!slot.buf) slot.buf = gl.createBuffer();
+      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, slot.buf);
+      if (slot.capacity < bytes) { gl.bufferData(gl.PIXEL_PACK_BUFFER, bytes, gl.STREAM_READ); slot.capacity = bytes; }
+      for (let i = 0; i < SAMPLE_ROWS; i++) {
+        const y = Math.min(height - 1, Math.floor(((i + 0.5) * height) / SAMPLE_ROWS));
+        gl.readPixels(0, y, width, 1, gl.RGBA, gl.UNSIGNED_BYTE, i * width * 4);
+      }
+    } catch (e) {
+      this.freeStack[this.freeCount++] = idx;
+      throw e;
+    } finally {
+      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
     }
-    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
     slot.sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
     slot.frame = frame;
     slot.w = width;
@@ -172,7 +185,13 @@ export class PboRowSampler {
 
   private popFlight(): void { this.flightHead = (this.flightHead + 1) % SAMPLE_SLOTS; this.flightCount--; }
 
-  /** Give up every read in flight (context lost): each frame is reported skipped. */
+  /**
+   * The context was lost (or has just been restored): every GL object this sampler holds belongs to the dead context, so drop them without
+   * a GL call and report every read in flight as skipped. The next issue() creates fresh buffers. Idempotent.
+   */
+  contextLost(): void { this.abandon(); }
+
+  /** Give up every read in flight (context lost): each frame is reported skipped, and the dead context's buffers and the stale pixels are forgotten. */
   private abandon(): void {
     while (this.flightCount > 0) {
       const idx = this.flightRing[this.flightHead];
@@ -182,6 +201,8 @@ export class PboRowSampler {
       this.freeStack[this.freeCount++] = idx;
       this.onSkipped(slot.frame);
     }
+    for (const slot of this.slots) { slot.buf = null; slot.sync = null; slot.capacity = 0; }
+    this.scratch.fill(0);
   }
 
   /** Free the GL objects. */

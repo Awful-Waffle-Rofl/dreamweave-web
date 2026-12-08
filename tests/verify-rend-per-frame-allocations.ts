@@ -489,27 +489,32 @@ describe('BlackFrameWatcher: off installs nothing and allocates nothing, on is b
     expect(rig.canvas.count() + rig.win.count() + rig.doc.count()).toBe(0);
   });
 
-  it('OFF: the frame loop through the real SceneManager allocates nothing (heap growth under 4 bytes per frame over 200k frames)', () => {
+  // 20k warm-up + 40k measured frames: the first version ran 230k frames per test and took 35 s on a loaded CI shard (the default
+  // test timeout is 30 s). Bounds are per frame, re-measured at these counts (tsx, three runs): OFF 0.9-1.5 B/frame, ON 112 B/frame.
+  const WARM = 20000;
+  const MEASURED = 40000;
+
+  it('OFF: the frame loop through the real SceneManager allocates nothing (heap growth under 8 bytes per frame; measured 0.9-1.5)', () => {
     const rig = makeRig({ width: 1920, height: 1080, now: () => performance.now(), gl: new LeanGL() });
     const step = () => { rig.sm.render(); rig.runMicrotasks(); };
-    for (let i = 0; i < 30000; i++) step();
-    expect(heapGrowthBytes(step, 200000)).toBeLessThan(4 * 200000);
-  });
+    for (let i = 0; i < WARM; i++) step();
+    expect(heapGrowthBytes(step, MEASURED)).toBeLessThan(8 * MEASURED);
+  }, 60_000);
 
-  it('ON: record, the luminance read, the poll and the page wiring stay under 160 bytes of heap growth per drawn frame (measured about 95 B: the three performance.now() results, a boxed double each, plus the cost figure; not zero)', () => {
+  it('ON: the page wiring, the record and the luminance read stay under 200 bytes of heap growth per drawn frame (measured 112 B: the four performance.now() results, a boxed double each, plus the cost figure; not zero)', () => {
     const rig = makeRig({ width: 1920, height: 1080, now: () => performance.now(), gl: new LeanGL() });
     rig.control.enable();
     const step = () => { rig.sm.render(); rig.runMicrotasks(); };
-    for (let i = 0; i < 30000; i++) step(); // JIT, inline caches, the ring and the pack buffer are all warm
-    const growth = heapGrowthBytes(step, 200000);
+    for (let i = 0; i < WARM; i++) step(); // JIT, inline caches, the ring and the pack buffer are all warm
+    const growth = heapGrowthBytes(step, MEASURED);
     expect(rig.control.incidents()).toEqual([]);
-    expect(rig.control.stats()!.lumaResults).toBeGreaterThan(200000);
-    expect(growth).toBeLessThan(160 * 200000);
-  });
+    expect(rig.control.stats()!.lumaResults).toBeGreaterThan(MEASURED);
+    expect(growth).toBeLessThan(200 * MEASURED);
+  }, 60_000);
 
-  it('the allocation probe can see an allocation (positive control: one small array per frame reads as megabytes, above the OFF bound)', () => {
+  it('the allocation probe can see an allocation (positive control: one small array per frame reads above the OFF bound)', () => {
     const keep: number[][] = [];
-    const growth = heapGrowthBytes(() => { keep[0] = [1, 2, 3, 4]; }, 200000);
-    expect(growth).toBeGreaterThan(4 * 200000);
+    const growth = heapGrowthBytes(() => { keep[0] = [1, 2, 3, 4]; }, MEASURED);
+    expect(growth).toBeGreaterThan(8 * MEASURED);
   });
 });

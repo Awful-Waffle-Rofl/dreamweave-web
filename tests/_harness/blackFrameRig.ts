@@ -31,13 +31,20 @@ export class FakeGL implements SamplerGL {
   readonly rowsRead: Array<{ x: number; y: number; w: number; h: number; offset: number }> = [];
   bufferDataCalls = 0;
   deleted = { buffers: 0, syncs: 0 };
-  private bound: object | null = null;
-  private readonly data = new Map<object, Uint8Array>();
+  protected bound: object | null = null;
+  protected readonly data = new Map<object, Uint8Array>();
   private readonly signalled = new Set<object>();
   private readonly live = new Set<object>();
   /** Set by the host rig so readPixels knows the drawing-buffer size. */
   width = 0;
   height = 0;
+  /** The canvas whose size the drawing buffer follows (the rig sets it), and an optional clamp below it (a browser limit). */
+  canvasSize: { width: number; height: number } | null = null;
+  clampTo: { w: number; h: number } | null = null;
+  get drawingBufferWidth(): number { return this.clampTo ? this.clampTo.w : (this.canvasSize ? this.canvasSize.width : this.width); }
+  get drawingBufferHeight(): number { return this.clampTo ? this.clampTo.h : (this.canvasSize ? this.canvasSize.height : this.height); }
+  /** A context loss that destroys every object created before it (a restore starts with none). */
+  invalidateObjects(): void { this.data.clear(); this.live.clear(); this.signalled.clear(); this.bound = null; }
 
   createBuffer(): unknown { this.calls.push('createBuffer'); const b = {}; this.data.set(b, new Uint8Array(0)); return b; }
   deleteBuffer(b: unknown): void { this.calls.push('deleteBuffer'); this.deleted.buffers++; this.data.delete(b as object); }
@@ -61,7 +68,9 @@ export class FakeGL implements SamplerGL {
     if (this.autoSignal) this.signalled.add(s);
     return s;
   }
-  clientWaitSync(s: unknown): number { this.calls.push('clientWaitSync'); return this.signalled.has(s as object) ? this.ALREADY_SIGNALED : this.TIMEOUT_EXPIRED; }
+  /** [flags, timeout] of every clientWaitSync: the watcher must never wait (timeout 0). */
+  readonly waitArgs: Array<[number, number]> = [];
+  clientWaitSync(s: unknown, flags = 0, timeout = -1): number { this.calls.push('clientWaitSync'); this.waitArgs.push([flags, timeout]); return this.signalled.has(s as object) ? this.ALREADY_SIGNALED : this.TIMEOUT_EXPIRED; }
   deleteSync(s: unknown): void { this.calls.push('deleteSync'); this.deleted.syncs++; this.live.delete(s as object); this.signalled.delete(s as object); }
   getBufferSubData(_t: number, src: number, dst: Uint8Array, dstOffset: number, length: number): void {
     this.calls.push('getBufferSubData');
@@ -121,7 +130,7 @@ export interface Rig {
   canvas: RigCanvas & ReturnType<typeof fakeTarget>;
   win: ReturnType<typeof fakeTarget> & { innerWidth: number; innerHeight: number };
   doc: ReturnType<typeof fakeTarget> & { visibilityState: string; body: { children: unknown[] } | null };
-  renderer: Omit<BlackFrameRenderer, 'info'> & { renders: number; throwOnRender: boolean; info: { render: { calls: number; triangles: number; frame: number }; memory: { textures: number }; programs: unknown[] } };
+  renderer: Omit<BlackFrameRenderer, 'info'> & { renders: number; throwOnRender: boolean; pixelRatioCalls: number; render(s: THREE.Object3D, c: THREE.Camera): void; info: { render: { calls: number; triangles: number; frame: number }; memory: { textures: number }; programs: unknown[] } };
   page: BlackFramePage & { covering: boolean; worldHidden: boolean; revealPending: boolean; busy: boolean; state: number; epoch: number };
   control: BlackFrameControl;
   warns: string[];
@@ -141,12 +150,14 @@ export function makeRig(opts: { width?: number; height?: number; now?: () => num
   const canvas = Object.assign(fakeTarget(), { width: opts.width ?? 640, height: opts.height ?? 360, style: { visibility: 'visible' } }) as RigCanvas & ReturnType<typeof fakeTarget>;
   gl.width = canvas.width;
   gl.height = canvas.height;
+  gl.canvasSize = canvas;
   const scene = { color: [128, 128, 128, 255] as Pixel };
   gl.frame = () => scene.color;
   const renderer = {
     domElement: canvas,
-    renders: 0, throwOnRender: false,
+    renders: 0, throwOnRender: false, pixelRatioCalls: 0,
     getPixelRatio: () => 1,
+    setPixelRatio(_v: number) { renderer.pixelRatioCalls++; },
     getRenderTarget: () => null,
     getContext: () => gl,
     info: { render: { calls: 0, triangles: 0, frame: 0 }, memory: { textures: 0 }, programs: [] },

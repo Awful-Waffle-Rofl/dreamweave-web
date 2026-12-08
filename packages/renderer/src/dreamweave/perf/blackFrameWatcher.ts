@@ -84,13 +84,17 @@ export const FF = {
   canvasVisible: 1 << 13,
   /** The sampler had no free pixel-pack slot or the context was lost: no luminance will arrive for this frame. */
   sampleSkipped: 1 << 14,
+  /** Dynamic resolution's apply() ran since the last frame ended (DynamicResolution.changes moved), whether or not the canvas size changed. */
+  drApplied: 1 << 15,
+  /** renderer.setPixelRatio was called AFTER this frame's world draw, in the same task. It rewrites canvas.width/height even when the value is the same. */
+  pixelRatioAfterDraw: 1 << 16,
 } as const;
 export const FF_NAMES: ReadonlyArray<[number, string]> = [
   [FF.indoor, 'indoor'], [FF.resizedBeforeDraw, 'resizedBeforeDraw'], [FF.resizedAfterDraw, 'RESIZED_AFTER_DRAW'], [FF.targetAlloc, 'targetAlloc'],
   [FF.gfxChanged, 'gfxChanged'], [FF.contextLost, 'CONTEXT_LOST'], [FF.docHidden, 'docHidden'], [FF.portalCovering, 'portalCovering'],
   [FF.worldHiddenByPortal, 'worldHiddenByPortal'], [FF.tunnelRevealPending, 'tunnelRevealPending'], [FF.teleportBusy, 'teleportBusy'],
   [FF.nonWorldRender, 'NON_WORLD_RENDER'], [FF.targetLeftBound, 'TARGET_LEFT_BOUND'], [FF.canvasVisible, 'canvasVisible'],
-  [FF.sampleSkipped, 'sampleSkipped'],
+  [FF.sampleSkipped, 'sampleSkipped'], [FF.drApplied, 'drApplied'], [FF.pixelRatioAfterDraw, 'PIXEL_RATIO_AFTER_DRAW'],
 ];
 
 export function flagNames(flags: number): string[] {
@@ -119,10 +123,15 @@ export interface FrameFacts {
   gfxActive: number;
   /** What this frame's own watcher work cost, microseconds (set after the fact with setCost). */
   costUs: number;
+  /** DynamicResolution.changes (0 with no controller) and its draw-distance step. */
+  drChanges: number;
+  drDistance: number;
+  /** Calls to renderer.setPixelRatio so far (each one rewrites the canvas size, which clears the drawing buffer). */
+  pixelRatioCalls: number;
 }
 
 export function newFrameFacts(): FrameFacts {
-  return { t: 0, drew: false, skip: SKIP.none, flags: 0, calls: 0, triangles: 0, canvasW: 0, canvasH: 0, dpr: 1, texDelta: 0, portalState: -1, gfxActive: -1, costUs: 0 };
+  return { t: 0, drew: false, skip: SKIP.none, flags: 0, calls: 0, triangles: 0, canvasW: 0, canvasH: 0, dpr: 1, texDelta: 0, portalState: -1, gfxActive: -1, costUs: 0, drChanges: 0, drDistance: 0, pixelRatioCalls: 0 };
 }
 
 export const GFX_PRESET_NAMES: readonly string[] = ['classic', 'low', 'medium', 'high'];
@@ -146,6 +155,9 @@ export interface FrameRow {
   portalState: number;
   gfx: string;
   sampleCostUs: number;
+  drChanges: number;
+  drDistance: number;
+  pixelRatioCalls: number;
   flags: string[];
 }
 
@@ -229,9 +241,14 @@ export class BlackFrameWatcher {
   private readonly portalCol: Int16Array;
   private readonly gfxCol: Int8Array;
   private readonly costCol: Float32Array;
+  private readonly drCol: Int32Array;
+  private readonly distCol: Int8Array;
+  private readonly prCol: Int32Array;
   private readonly scratch: Float64Array;
 
   private frames = 0;
+  /** Frames at the start of the current session: the baseline never reaches back past it (a re-enable after a disable starts clean). */
+  private floor = 0;
   private lastT = NAN;
   private cooldownUntil = -1;
   private readonly eventLog: WatcherEvent[] = [];
@@ -268,11 +285,32 @@ export class BlackFrameWatcher {
     this.portalCol = new Int16Array(n);
     this.gfxCol = new Int8Array(n);
     this.costCol = new Float32Array(n);
+    this.drCol = new Int32Array(n);
+    this.distCol = new Int8Array(n);
+    this.prCol = new Int32Array(n);
     this.scratch = new Float64Array(Math.max(1, this.config.baselineFrames));
   }
 
   /** Frames recorded so far (the next frame's number minus one; frame numbers start at 1). */
   get frameCount(): number { return this.frames; }
+
+  /** A new enable(): keep every earlier incident and the ring, but start the baseline and the frame-to-frame time clean. */
+  beginSession(): void {
+    this.floor = this.frames;
+    this.lastT = NAN;
+    this.cooldownUntil = -1;
+  }
+
+  /** A disable(): freeze every incident still collecting after-frames with the frames it has (so the export is final). */
+  flushPending(): void {
+    while (this.pending.length) {
+      const { inc } = this.pending.shift()!;
+      inc.after = this.rows(inc.frame + 1, Math.min(this.frames, inc.frame + this.config.postFrames));
+      inc.complete = true;
+      this.done.push(inc);
+      while (this.done.length > this.config.maxIncidents) { this.done.shift(); this.dropped++; }
+    }
+  }
 
   /** A background beat (the hidden tab's no-draw step) happened: counted, never recorded as a frame. */
   noteBackgroundBeat(): void { this.backgroundBeats++; }
@@ -301,6 +339,9 @@ export class BlackFrameWatcher {
     this.portalCol[s] = f.portalState;
     this.gfxCol[s] = f.gfxActive;
     this.costCol[s] = f.costUs;
+    this.drCol[s] = f.drChanges;
+    this.distCol[s] = f.drDistance;
+    this.prCol[s] = f.pixelRatioCalls;
     if (f.skip >= 0 && f.skip < this.skipCounts.length) this.skipCounts[f.skip]++;
     this.finalizeDue(frame);
     const visible = (f.flags & FF.canvasVisible) !== 0;
@@ -329,7 +370,7 @@ export class BlackFrameWatcher {
     let prevMean = NAN;
     let prevFrame = -1;
     const reach = Math.min(this.N - 1, c.baselineFrames * 2);
-    for (let k = 1; k <= reach && n < c.baselineFrames && frame - k >= 1; k++) {
+    for (let k = 1; k <= reach && n < c.baselineFrames && frame - k > this.floor; k++) {
       const i = (frame - k) % this.N;
       if (this.frameNo[i] !== frame - k) break;
       const m = this.meanCol[i];
@@ -414,6 +455,7 @@ export class BlackFrameWatcher {
       calls: this.callsCol[s], triangles: this.trisCol[s], canvas: `${this.wCol[s]}x${this.hCol[s]}`,
       dpr: Math.round(this.dprCol[s] * 1000) / 1000, texDelta: this.texCol[s], portalState: this.portalCol[s],
       gfx: g >= 0 ? (GFX_PRESET_NAMES[g] ?? String(g)) : 'none', sampleCostUs: Math.round(this.costCol[s] * 10) / 10,
+      drChanges: this.drCol[s], drDistance: this.distCol[s], pixelRatioCalls: this.prCol[s],
       flags: flagNames(this.flagsCol[s]),
     };
   }

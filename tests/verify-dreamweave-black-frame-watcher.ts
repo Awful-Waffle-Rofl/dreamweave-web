@@ -634,6 +634,328 @@ describe('on: the page wiring on the real SceneManager', () => {
   });
 });
 
+describe('review fixes (PR #340): the sampler survives a context restore and a throwing read', () => {
+  function sampler(gl: FakeGL) {
+    const results: Array<[number, number]> = [];
+    const skipped: number[] = [];
+    const s: PboRowSampler = new PboRowSampler(gl, (n) => results.push([n, s.mean]), (n) => skipped.push(n));
+    return { s, results, skipped };
+  }
+
+  it('contextLost() forgets the dead context: reads in flight are reported skipped, and the next read gets fresh buffers and fresh pixels', () => {
+    const gl = new FakeGL();
+    gl.width = 320; gl.height = 200;
+    gl.frame = () => [200, 200, 200, 255];
+    const { s, results, skipped } = sampler(gl);
+    s.issue(1, 320, 200); s.poll();
+    gl.autoSignal = false;
+    s.issue(2, 320, 200);
+    expect(s.inFlight).toBe(1);
+    s.contextLost();
+    expect(skipped).toEqual([2]);
+    expect(s.inFlight).toBe(0);
+    gl.invalidateObjects(); // the restored context has none of the old objects
+    gl.autoSignal = true;
+    gl.frame = () => [0, 0, 0, 255];
+    const before = gl.bufferDataCalls;
+    s.issue(3, 320, 200); s.poll();
+    expect(gl.bufferDataCalls).toBe(before + 1); // a new buffer, not the dead one's recorded capacity
+    expect(results.map((r) => r[0])).toEqual([1, 3]);
+    expect(results[1][1]).toBe(0); // not the pre-loss picture left in the scratch
+  });
+
+  it('a read that throws leaves PIXEL_PACK_BUFFER unbound, frees its slot and its fence, and the error still reaches the caller', () => {
+    const gl = new FakeGL();
+    gl.width = 320; gl.height = 200;
+    const { s } = sampler(gl);
+    s.issue(1, 320, 200);
+    const real = gl.getBufferSubData.bind(gl);
+    gl.getBufferSubData = () => { throw new Error('boom'); };
+    expect(() => s.poll()).toThrow('boom');
+    expect(gl.boundBuffer).toBeNull();
+    expect(s.inFlight).toBe(0);
+    expect(gl.liveSyncs).toBe(0);
+    gl.getBufferSubData = real;
+    expect(s.issue(2, 320, 200)).toBe(true);
+    const rr = gl.readPixels.bind(gl);
+    gl.readPixels = () => { throw new Error('read boom'); };
+    expect(() => s.issue(3, 320, 200)).toThrow('read boom');
+    expect(gl.boundBuffer).toBeNull();
+    gl.readPixels = rr;
+    expect(s.issue(4, 320, 200)).toBe(true); // the failed issue returned its slot
+  });
+
+  it('a read sized from the drawing buffer, not the canvas attribute: a clamped buffer is read inside its bounds', () => {
+    const rig = makeRig({ width: 640, height: 360 });
+    rig.control.enable();
+    rig.gl.clampTo = { w: 400, h: 200 };
+    for (let i = 0; i < 4; i++) rig.frame();
+    expect(rig.gl.rowsRead.length).toBeGreaterThan(0);
+    for (const r of rig.gl.rowsRead) {
+      expect(r.x + r.w).toBeLessThanOrEqual(400);
+      expect(r.y).toBeLessThan(200);
+    }
+    expect(rig.control.recent(3)[0].mean).toBeCloseTo(luma709(128, 128, 128), 3);
+  });
+
+  it('a context lost and restored between two frames (no frame saw it lost): the next black frame is still seen, not the old picture', () => {
+    const rig = makeRig();
+    rig.control.enable();
+    rig.scene.color = [140, 150, 160, 255];
+    for (let i = 0; i < 60; i++) rig.frame();
+    rig.canvas.listeners.get('webglcontextlost')!.forEach((f) => f());
+    rig.gl.invalidateObjects();
+    rig.canvas.listeners.get('webglcontextrestored')!.forEach((f) => f());
+    for (let i = 0; i < 30; i++) rig.frame();
+    rig.scene.color = [0, 0, 0, 255];
+    rig.frame();
+    rig.scene.color = [140, 150, 160, 255];
+    for (let i = 0; i < 6; i++) rig.frame();
+    expect(rig.control.events().filter((e) => e.kind === 'watcher-error')).toEqual([]);
+    expect(rig.control.incidents().map((i) => i.kind)).toEqual(['black-frame']);
+  });
+
+  it('a loss seen by frames, then a restore: reads skipped while lost, fresh buffers after, the old picture never re-reported', () => {
+    const rig = makeRig();
+    rig.control.enable();
+    rig.scene.color = [140, 150, 160, 255];
+    for (let i = 0; i < 40; i++) rig.frame();
+    rig.canvas.listeners.get('webglcontextlost')!.forEach((f) => f());
+    rig.gl.lost = true;
+    rig.frame(); rig.frame();
+    rig.gl.invalidateObjects();
+    rig.gl.lost = false;
+    rig.canvas.listeners.get('webglcontextrestored')!.forEach((f) => f());
+    rig.scene.color = [0, 0, 0, 255]; // black from the first frame after the restore
+    for (let i = 0; i < 6; i++) rig.frame();
+    const rows = rig.control.recent(6);
+    expect(rows.filter((r) => r.mean !== null).every((r) => r.mean === 0)).toBe(true);
+    expect(rows.some((r) => r.mean === 0)).toBe(true);
+    expect(rig.control.events().filter((e) => e.kind === 'watcher-error')).toEqual([]);
+  });
+});
+
+describe('review fixes (PR #340): the read-back is collected at the START of the next frame', () => {
+  it('every frame: the finished reads are collected before the draw, nothing waits after it, and no wait ever has a timeout', () => {
+    const rig = makeRig();
+    rig.control.enable();
+    const realRender = rig.renderer.render;
+    rig.renderer.render = ((s: THREE.Object3D, c: THREE.Camera) => { rig.gl.calls.push('DRAW'); realRender(s, c); }) as typeof realRender;
+    for (let i = 0; i < 8; i++) rig.frame();
+    rig.gl.calls.length = 0;
+    rig.gl.waitArgs.length = 0;
+    rig.frame();
+    const calls = rig.gl.calls;
+    const draw = calls.indexOf('DRAW');
+    expect(draw).toBeGreaterThan(0);
+    expect(calls.slice(0, draw)).toEqual(expect.arrayContaining(['clientWaitSync', 'getBufferSubData', 'deleteSync']));
+    expect(calls.slice(draw)).not.toContain('clientWaitSync');
+    expect(calls.slice(draw)).not.toContain('getBufferSubData');
+    expect(calls.slice(draw)).toContain('readPixels'); // this frame's own read is queued after the draw
+    expect(rig.gl.waitArgs.length).toBeGreaterThan(0);
+    for (const [, timeout] of rig.gl.waitArgs) expect(timeout).toBe(0);
+  });
+
+  it('a result that lands frames late is still attributed to the frame it was read for', () => {
+    const rig = makeRig();
+    rig.control.enable();
+    rig.gl.autoSignal = false;
+    const shades: number[] = [];
+    for (let i = 0; i < 12; i++) {
+      const v = 40 + i * 15;
+      shades.push(v);
+      rig.scene.color = [v, v, v, 255];
+      rig.sm.render();
+      rig.runMicrotasks();
+      if (i % 3 === 2) rig.gl.signalAll(); // the GPU catches up every third frame
+    }
+    rig.gl.signalAll();
+    rig.sm.render(); rig.runMicrotasks(); // the next frame's start collects the rest
+    const rows = rig.control.recent(13).slice(0, 12);
+    rows.forEach((r, i) => { if (r.mean !== null) expect(r.mean).toBeCloseTo(luma709(shades[i], shades[i], shades[i]), 3); });
+    expect(rows.filter((r) => r.mean !== null).length).toBeGreaterThanOrEqual(9);
+  });
+});
+
+describe('review fixes (PR #340): dynamic-resolution facts, observation only', () => {
+  function withDr() {
+    const rig = makeRig();
+    const dr = { changes: 0, sheds: 0, restores: 0, ratio: 1, distanceSteps: 0, atRatioFloor: false };
+    (rig.sm as unknown as { dynamicResolution: unknown }).dynamicResolution = dr;
+    const original = rig.renderer.setPixelRatio;
+    rig.control.enable();
+    rig.scene.color = [140, 150, 160, 255];
+    for (let i = 0; i < 60; i++) rig.frame();
+    return { rig, dr, original };
+  }
+
+  it('a step applied after the draw with the SAME canvas size is flagged (drApplied, PIXEL_RATIO_AFTER_DRAW), counted, and carried into the incident', () => {
+    const { rig, dr } = withDr();
+    let wiped = false;
+    rig.gl.frame = () => (wiped ? [0, 0, 0, 255] : rig.scene.color);
+    rig.frame({ between: () => { dr.changes++; dr.distanceSteps = 1; rig.renderer.setPixelRatio(1); wiped = true; } });
+    wiped = false;
+    for (let i = 0; i < 6; i++) rig.frame();
+    const [inc] = rig.control.incidents();
+    expect(inc.kind).toBe('black-frame');
+    const row = inc.before[inc.before.length - 1];
+    expect(row.flags).toEqual(expect.arrayContaining(['drApplied', 'PIXEL_RATIO_AFTER_DRAW']));
+    expect(row.flags).not.toContain('RESIZED_AFTER_DRAW'); // the size did not change: the new flag is the only evidence
+    expect(row).toMatchObject({ drChanges: 1, drDistance: 1, pixelRatioCalls: 1 });
+    expect(inc.context).toMatchObject({ pixelRatioCalls: 1, dynamicResolution: { changes: 1, distanceSteps: 1, ratio: 1 } });
+    expect(rig.control.recent(3)[0].flags).not.toContain('drApplied'); // later frames are clean
+  });
+
+  it('a draw-distance-only step (changes moved, no setPixelRatio call) sets drApplied but not the pixel-ratio flag', () => {
+    const { rig, dr } = withDr();
+    rig.frame({ between: () => { dr.changes++; dr.distanceSteps = 2; } });
+    const row = rig.control.recent(1)[0];
+    expect(row.flags).toContain('drApplied');
+    expect(row.flags).not.toContain('PIXEL_RATIO_AFTER_DRAW');
+  });
+
+  it('a setPixelRatio made before the draw (a window resize) is counted but is not an after-draw call', () => {
+    const { rig } = withDr();
+    rig.renderer.setPixelRatio(1);
+    rig.frame();
+    const row = rig.control.recent(1)[0];
+    expect(row.pixelRatioCalls).toBe(1);
+    expect(row.flags).not.toContain('PIXEL_RATIO_AFTER_DRAW');
+  });
+
+  it('the observer calls straight through with the same argument, and disable() puts the original back', () => {
+    const { rig, original } = withDr();
+    const before = rig.renderer.pixelRatioCalls;
+    rig.renderer.setPixelRatio(0.75);
+    expect(rig.renderer.pixelRatioCalls).toBe(before + 1);
+    rig.control.disable();
+    expect(rig.renderer.setPixelRatio).toBe(original);
+  });
+});
+
+describe('review fixes (PR #340): a watcher error never reaches the game', () => {
+  function warmedRig() {
+    const rig = makeRig();
+    rig.control.enable();
+    for (let i = 0; i < 6; i++) rig.frame();
+    return rig;
+  }
+
+  it('a throwing read is logged as an event and warned once; the frame loop carries on and the pack binding is restored', () => {
+    const rig = warmedRig();
+    rig.gl.getBufferSubData = () => { throw new Error('driver said no'); };
+    expect(() => { rig.frame(); rig.frame(); }).not.toThrow();
+    expect(rig.gl.boundBuffer).toBeNull();
+    const errs = rig.control.events().filter((e) => e.kind === 'watcher-error');
+    expect(errs.length).toBeGreaterThan(0);
+    expect(JSON.stringify(errs[0].detail)).toContain('driver said no');
+    expect(rig.warns.filter((w) => w.includes('watcher error'))).toHaveLength(1);
+    expect(rig.control.on).toBe(true);
+  });
+
+  it('a throw in the end-of-frame path (the read being queued) is caught too: the game still renders, the binding is restored and later frames are recorded', () => {
+    const rig = warmedRig();
+    const framesBefore = rig.control.stats()!.frames;
+    rig.gl.readPixels = () => { throw new Error('readPixels exploded'); };
+    expect(() => { rig.frame(); rig.frame(); }).not.toThrow();
+    expect(rig.gl.boundBuffer).toBeNull();
+    expect(rig.control.events().some((e) => e.kind === 'watcher-error' && JSON.stringify(e.detail).includes('readPixels exploded'))).toBe(true);
+    expect(rig.control.stats()!.frames).toBe(framesBefore + 2);
+    expect(rig.control.on).toBe(true);
+  });
+
+  it('after MAX_CONSECUTIVE_ERRORS frames in a row with an error it switches itself off, says so once, and keeps its incidents', () => {
+    const rig = warmedRig();
+    rig.gl.getBufferSubData = () => { throw new Error('still broken'); };
+    for (let i = 0; i < 12; i++) rig.frame();
+    expect(rig.control.on).toBe(false);
+    expect(rig.warns.filter((w) => w.includes('switched off'))).toHaveLength(1);
+    expect(Object.prototype.hasOwnProperty.call(rig.sm, 'render')).toBe(false); // every hook is gone
+    expect(rig.canvas.count() + rig.win.count() + rig.doc.count()).toBe(0);
+    expect(() => rig.sm.render()).not.toThrow();
+  });
+
+  it('an error-free frame in between resets the streak', () => {
+    const rig = warmedRig();
+    const real = rig.gl.getBufferSubData.bind(rig.gl);
+    for (let round = 0; round < 4; round++) {
+      rig.gl.getBufferSubData = () => { throw new Error('flaky'); };
+      for (let i = 0; i < 3; i++) rig.frame();
+      rig.gl.getBufferSubData = real;
+      for (let i = 0; i < 3; i++) rig.frame();
+    }
+    expect(rig.control.on).toBe(true);
+  });
+});
+
+describe('review fixes (PR #340): a new session starts the baseline clean (watcher level)', () => {
+  it('beginSession(): a black frame right after it has no baseline, however bright the frames before it were; a real one later still fires', () => {
+    const { w, frame, many } = feeder();
+    many(60, 0.5);
+    w.beginSession();
+    frame(0, 0);
+    expect(w.incidents()).toEqual([]);
+    many(40, 0.5);
+    frame(0, 0);
+    many(2, 0.5);
+    expect(w.incidents().map((i) => i.kind)).toEqual(['black-frame']);
+  });
+
+  it('beginSession() also clears the cooldown, so a black frame in the new session is not swallowed by the old one', () => {
+    const { w, frame, many } = feeder();
+    many(60, 0.5);
+    frame(0, 0);
+    many(2, 0.5);
+    expect(w.incidents()).toHaveLength(1); // cooldown now runs 60 frames
+    w.beginSession();
+    many(40, 0.5);
+    frame(0, 0);
+    many(2, 0.5);
+    expect(w.incidents()).toHaveLength(2);
+  });
+});
+
+describe('review fixes (PR #340): enable() after disable() keeps the earlier incidents', () => {
+  function blackFrameOnce(rig: ReturnType<typeof makeRig>) {
+    rig.scene.color = [140, 150, 160, 255];
+    for (let i = 0; i < 40; i++) rig.frame();
+    rig.scene.color = [0, 0, 0, 255];
+    rig.frame();
+    rig.scene.color = [140, 150, 160, 255];
+    for (let i = 0; i < 4; i++) rig.frame();
+  }
+
+  it('the first incident survives a disable/enable, an incident still collecting after-frames is frozen by the disable, and ids continue', () => {
+    const rig = makeRig();
+    rig.control.enable();
+    blackFrameOnce(rig);
+    expect(rig.control.incidents()).toHaveLength(1);
+    expect(rig.control.incidents()[0].complete).toBe(false); // 60 after-frames not yet in
+    rig.control.disable();
+    expect(rig.control.incidents()).toHaveLength(1);
+    expect(rig.control.incidents()[0].complete).toBe(true);
+    expect(rig.control.on).toBe(false);
+    rig.control.enable();
+    expect(rig.control.incidents()).toHaveLength(1);
+    blackFrameOnce(rig);
+    const ids = rig.control.incidents().map((i) => i.id);
+    expect(ids).toEqual([1, 2]);
+    expect(JSON.parse(rig.control.exportJson()).incidents).toHaveLength(2);
+  });
+
+  it('the baseline never reaches back across a disable: black right after a re-enable is "startup black", not an incident', () => {
+    const rig = makeRig();
+    rig.control.enable();
+    rig.scene.color = [140, 150, 160, 255];
+    for (let i = 0; i < 60; i++) rig.frame();
+    rig.control.disable();
+    rig.control.enable();
+    rig.scene.color = [0, 0, 0, 255];
+    for (let i = 0; i < 6; i++) rig.frame();
+    expect(rig.control.incidents()).toEqual([]);
+  });
+});
+
 describe('GfxPipeline.allocEpoch (the watcher reads it; nothing in the pipeline does)', () => {
   function fakeRenderer(w: number, h: number) {
     return {

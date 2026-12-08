@@ -11,9 +11,14 @@
  * Per frame (when on): the render wrapper notes whether the world draw ran (three's `info.render.frame` moved) and which skip
  * path was taken, then schedules ONE microtask. That microtask runs when the rAF callback has returned, after everything
  * else in the frame (dynamic resolution's pixel-ratio step included) and before the browser composites, so the canvas holds the
- * frame exactly as it would be presented. It records the facts, polls the finished pack reads, and queues this frame's read
- * (blackFrameSampler.ts). It reads state and never writes to the renderer, the scene or the canvas; the only GL state it touches
- * is the pixel-pack buffer binding, restored to null.
+ * frame exactly as it would be presented. It records the facts and queues this frame's read (blackFrameSampler.ts). The finished
+ * reads are collected at the START of the NEXT frame (before that frame's draw), so the read-back never waits on commands the
+ * game has just queued. It reads state and never writes to the renderer, the scene or the canvas; the only GL state it touches
+ * is the pixel-pack buffer binding, restored to null. The one other hook is an observer on `renderer.setPixelRatio` (it counts
+ * the call and notes one made after the draw, then calls straight through: it never changes when or whether the ratio is applied).
+ *
+ * A throw inside the watcher never reaches the game: it is logged as an event, and after MAX_CONSECUTIVE_ERRORS frames in a row
+ * with an error the watcher switches itself off and says so once.
  *
  * A frame the world did not draw and the tab's background beat (the hidden tab's no-draw step) are told apart by what
  * `skipDraw` is called for: the beat is counted and not recorded as a frame.
@@ -26,6 +31,8 @@ import { OverlayWatcher, describeElement, type OverlayEnv } from './blackFrameOv
 export interface BlackFrameRenderer {
   readonly domElement: { width: number; height: number; style?: { visibility?: string }; addEventListener(t: string, fn: () => void): void; removeEventListener(t: string, fn: () => void): void };
   getPixelRatio(): number;
+  /** Observed (wrapped) while the watcher is on; always called straight through. */
+  setPixelRatio(value: number): void;
   getRenderTarget(): unknown;
   getContext(): SamplerGL;
   readonly info: { readonly render: { readonly calls: number; readonly triangles: number; readonly frame: number }; readonly memory: { readonly textures: number } };
@@ -37,6 +44,11 @@ export interface BlackFrameSceneHost {
   skipDraw(): void;
   readonly renderer: BlackFrameRenderer | null;
   readonly indoorView: unknown;
+  /** Read only (the counters and the current step); null until the first window is set. */
+  readonly dynamicResolution?: {
+    readonly changes: number; readonly sheds: number; readonly restores: number;
+    readonly ratio: number; readonly distanceSteps: number; readonly atRatioFloor: boolean;
+  } | null;
 }
 
 /** Page state the wiring cannot get from the scene host. Every method is a plain read. */
@@ -71,6 +83,9 @@ export interface BlackFrameEnv {
   clock?: WatcherOptions['clock'];
 }
 
+/** Frames in a row with a watcher error after which it switches itself off. */
+export const MAX_CONSECUTIVE_ERRORS = 5;
+
 export const GFX_PRESET_CODE: Readonly<Record<string, number>> = { classic: 0, low: 1, medium: 2, high: 3 };
 
 /** What acDebug and `__ac.blackFrame` expose. */
@@ -91,15 +106,17 @@ export interface BlackFrameControl {
 }
 
 interface Session {
-  watcher: BlackFrameWatcher;
-  sampler: PboRowSampler | null;
-  overlays: OverlayWatcher;
-  undo: Array<() => void>;
+  /** Page facts for an incident raised while this session is on. */
+  context(): unknown;
+  /** Remove every hook, free the GL objects, stop the observers. */
+  stop(): void;
 }
 
 export function createBlackFrameControl(host: BlackFrameSceneHost, page: BlackFramePage, env: BlackFrameEnv): BlackFrameControl {
   let session: Session | null = null;
-  let last: BlackFrameWatcher | null = null;
+  /** ONE watcher for the life of the page: enable() after disable() continues it, so earlier incidents are never lost. */
+  let watcher: BlackFrameWatcher | null = null;
+  let sessionContext: (() => unknown) | null = null;
 
   const control: BlackFrameControl = {
     get on() { return session !== null; },
@@ -107,75 +124,86 @@ export function createBlackFrameControl(host: BlackFrameSceneHost, page: BlackFr
       if (session) return false;
       const renderer = host.renderer;
       if (!renderer) return false;
-      session = start(host, renderer, page, env);
-      last = session.watcher;
+      if (!watcher) watcher = new BlackFrameWatcher({ now: env.now, clock: env.clock, warn: env.warn, context: () => sessionContext?.() ?? null });
+      watcher.beginSession();
+      session = start(host, renderer, page, env, watcher, () => control.disable());
+      sessionContext = session.context;
       return true;
     },
     disable() {
       const s = session;
       session = null;
+      sessionContext = null;
       if (!s) return;
-      for (const u of s.undo.reverse()) { try { u(); } catch { /* a listener already gone */ } }
-      s.sampler?.dispose();
-      s.overlays.stop();
+      s.stop();
+      watcher?.event('watcher-off');
+      watcher?.flushPending();
     },
-    incidents: () => last?.incidents() ?? [],
-    exportJson: () => (last ?? new BlackFrameWatcher()).exportJson(page.extraContext?.()),
-    stats: () => last?.stats() ?? null,
-    recent: (n) => last?.recent(n) ?? [],
-    events: () => last?.events() ?? [],
+    incidents: () => watcher?.incidents() ?? [],
+    exportJson: () => (watcher ?? new BlackFrameWatcher()).exportJson(page.extraContext?.()),
+    stats: () => watcher?.stats() ?? null,
+    recent: (n) => watcher?.recent(n) ?? [],
+    events: () => watcher?.events() ?? [],
     summaryLines: () => {
-      const s = last?.stats();
+      const s = watcher?.stats();
       const head = `Black-frame watcher ${session ? 'on' : 'off'}: ${s ? `${s.frames} frames, ${s.lumaResults} sampled, ${s.incidents} incident(s)` : 'never ran (open the page with ?blackframe=1)'}.`;
-      return [head, ...(last ? incidentLines(last.incidents()) : [])];
+      return [head, ...(watcher ? incidentLines(watcher.incidents()) : [])];
     },
-    clear: () => { last?.clear(); },
+    clear: () => { watcher?.clear(); },
   };
   return control;
 }
 
-function start(host: BlackFrameSceneHost, renderer: BlackFrameRenderer, page: BlackFramePage, env: BlackFrameEnv): Session {
+function start(host: BlackFrameSceneHost, renderer: BlackFrameRenderer, page: BlackFramePage, env: BlackFrameEnv, watcher: BlackFrameWatcher, selfDisable: () => void): Session {
   const undo: Array<() => void> = [];
   const canvas = renderer.domElement;
   const gl = renderer.getContext();
   const info = renderer.info;
   const facts: FrameFacts = newFrameFacts();
 
+  const warn = env.warn ?? ((line: string) => { console.warn(line); });
   const overlays = new OverlayWatcher(
     { doc: env.doc, MutationObserver: env.overlay.MutationObserver, getComputedStyle: env.overlay.getComputedStyle, viewport: () => ({ w: env.win.innerWidth, h: env.win.innerHeight }) },
     (kind, detail) => watcher.event(kind, detail),
   );
 
-  const watcher = new BlackFrameWatcher({
-    now: env.now, clock: env.clock, warn: env.warn,
-    context: () => {
-      const cx = env.win.innerWidth / 2, cy = env.win.innerHeight / 2;
-      let covering: string[] = [];
-      try { covering = (env.doc.elementsFromPoint?.(cx, cy) ?? []).slice(0, 5).map(describeElement); } catch { /* none */ }
-      const g = page.gfx()?.get();
-      return {
-        canvas: { width: canvas.width, height: canvas.height, pixelRatio: renderer.getPixelRatio(), contextLost: gl.isContextLost() },
-        gfx: g ? { chosen: g.chosen, active: g.active } : null,
-        visibility: env.doc.visibilityState,
-        atScreenCentre: covering,
-        overlays: overlays.shown(),
-        portal: { covering: page.portalSpaceCovering(), worldHidden: page.worldHiddenByPortalSpace(), revealPending: page.portalTunnelRevealPending(), state: page.portalState() },
-        page: page.extraContext?.() ?? null,
-      };
-    },
-  });
+  // Calls to renderer.setPixelRatio (observed below). Each one rewrites canvas.width/height, which clears the drawing buffer.
+  let prCalls = 0;
+  const context = (): unknown => {
+    const cx = env.win.innerWidth / 2, cy = env.win.innerHeight / 2;
+    let covering: string[] = [];
+    try { covering = (env.doc.elementsFromPoint?.(cx, cy) ?? []).slice(0, 5).map(describeElement); } catch { /* none */ }
+    const g = page.gfx()?.get();
+    const dr = host.dynamicResolution;
+    return {
+      canvas: { width: canvas.width, height: canvas.height, drawingBuffer: `${gl.drawingBufferWidth}x${gl.drawingBufferHeight}`, pixelRatio: renderer.getPixelRatio(), contextLost: gl.isContextLost() },
+      gfx: g ? { chosen: g.chosen, active: g.active } : null,
+      visibility: env.doc.visibilityState,
+      atScreenCentre: covering,
+      overlays: overlays.shown(),
+      portal: { covering: page.portalSpaceCovering(), worldHidden: page.worldHiddenByPortalSpace(), revealPending: page.portalTunnelRevealPending(), state: page.portalState() },
+      dynamicResolution: dr ? { changes: dr.changes, sheds: dr.sheds, restores: dr.restores, ratio: dr.ratio, distanceSteps: dr.distanceSteps, atRatioFloor: dr.atRatioFloor } : null,
+      pixelRatioCalls: prCalls,
+      page: page.extraContext?.() ?? null,
+    };
+  };
 
-  const sampler = new PboRowSampler(
-    gl,
-    (frame) => watcher.setLuma(frame, sampler.mean, sampler.peak, sampler.alpha),
-    (frame) => watcher.noteSampleSkipped(frame),
-  );
+  /** A fresh sampler (also after a context restore: the dead context's buffers are useless). */
+  const makeSampler = (): PboRowSampler => {
+    const s: PboRowSampler = new PboRowSampler(
+      gl,
+      (frame) => watcher.setLuma(frame, s.mean, s.peak, s.alpha),
+      (frame) => watcher.noteSampleSkipped(frame),
+    );
+    return s;
+  };
+  let sampler = makeSampler();
 
   // ---- per-frame accumulators (the render wrapper fills them, the microtask consumes them) ----
   let open = false;
   let endScheduled = false;
   /** Doubles live in a typed array, not in closure variables: a closure `let` holding a double is re-boxed (allocated) on every store. */
-  const clock = new Float64Array(2);
+  const clock = new Float64Array(3);
   let drew = false;
   let skip: number = SKIP.none;
   let threw = false;
@@ -185,6 +213,12 @@ function start(host: BlackFrameSceneHost, renderer: BlackFrameRenderer, page: Bl
   let lastRenderFrame = info.render.frame;
   let lastTextures = info.memory.textures;
   let lastEpoch = page.gfxAllocEpoch();
+  let lastDrChanges = host.dynamicResolution ? host.dynamicResolution.changes : 0;
+  let prAfterDraw = false;
+  let stopped = false;
+  let errStreak = 0;
+  let failedThisFrame = false;
+  let errorWarned = false;
   let lastPortalState = page.portalState();
   let lastPortalBits = -1;
   let gfxActive = -1;
@@ -197,8 +231,21 @@ function start(host: BlackFrameSceneHost, renderer: BlackFrameRenderer, page: Bl
   const portalBits = (): number =>
     (page.portalSpaceCovering() ? 1 : 0) | (page.worldHiddenByPortalSpace() ? 2 : 0) | (page.portalTunnelRevealPending() ? 4 : 0) | (page.teleportBusy() ? 8 : 0);
 
+  /** A watcher error: logged as an event, the pack binding restored, and after MAX_CONSECUTIVE_ERRORS frames in a row the watcher goes off. Never rethrown. */
+  const fail = (where: string, e: unknown): void => {
+    failedThisFrame = true;
+    errStreak++;
+    try { gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null); } catch { /* the context is gone */ }
+    try { watcher.event('watcher-error', { where, error: String(e), streak: errStreak }); } catch { /* nothing more to do */ }
+    if (!errorWarned) { errorWarned = true; try { warn(`[dw-blackframe] watcher error in ${where}: ${String(e)} (it keeps running; it switches itself off after ${MAX_CONSECUTIVE_ERRORS} frames in a row with an error)`); } catch { /* none */ } }
+    if (errStreak >= MAX_CONSECUTIVE_ERRORS) {
+      try { warn(`[dw-blackframe] switched off after ${errStreak} consecutive frames with a watcher error (last: ${String(e)}); the incidents so far stay readable`); } catch { /* none */ }
+      selfDisable();
+    }
+  };
+
   const beginFrame = (): void => {
-    if (open) return;
+    if (open || stopped) return;
     open = true;
     clock[0] = env.now();
     drew = false;
@@ -208,13 +255,29 @@ function start(host: BlackFrameSceneHost, renderer: BlackFrameRenderer, page: Bl
     hBegin = canvas.height;
     wAfterDraw = -1;
     hAfterDraw = -1;
+    prAfterDraw = false;
     if (!endScheduled) { endScheduled = true; env.microtask(endFrame); }
+    // Collect the finished reads BEFORE this frame's draw: the commands the game queues next are not in the queue yet, so a
+    // read that has to wait for the GPU waits for nothing of ours.
+    clock[2] = 0;
+    try { sampler.poll(); clock[2] = (env.now() - clock[0]) * 1000; } catch (e) { fail('poll', e); }
   };
 
   const endFrame = (): void => {
     endScheduled = false;
     if (!open) return;
     open = false;
+    if (stopped) return;
+    try {
+      endFrameBody();
+      if (!failedThisFrame) errStreak = 0;
+    } catch (e) {
+      fail('endFrame', e);
+    }
+    failedThisFrame = false;
+  };
+
+  const endFrameBody = (): void => {
     clock[1] = env.now();
     if (gfxUnsub === null) {
       const g = page.gfx();
@@ -233,6 +296,10 @@ function start(host: BlackFrameSceneHost, renderer: BlackFrameRenderer, page: Bl
     if (host.indoorView) flags |= FF.indoor;
     if (lastEndW >= 0 && (wBegin !== lastEndW || hBegin !== lastEndH)) flags |= FF.resizedBeforeDraw;
     if (drew && wAfterDraw >= 0 && (w !== wAfterDraw || h !== hAfterDraw)) flags |= FF.resizedAfterDraw;
+    const dr = host.dynamicResolution;
+    const drChanges = dr ? dr.changes : 0;
+    if (drChanges !== lastDrChanges) { flags |= FF.drApplied; lastDrChanges = drChanges; }
+    if (prAfterDraw) flags |= FF.pixelRatioAfterDraw;
     const epoch = page.gfxAllocEpoch();
     if (epoch !== lastEpoch) { flags |= FF.targetAlloc; lastEpoch = epoch; }
     if (gfxDirty) { flags |= FF.gfxChanged; gfxDirty = false; }
@@ -275,13 +342,16 @@ function start(host: BlackFrameSceneHost, renderer: BlackFrameRenderer, page: Bl
     facts.portalState = ps;
     facts.gfxActive = gfxActive;
     facts.costUs = 0;
+    facts.drChanges = drChanges;
+    facts.drDistance = dr ? dr.distanceSteps : 0;
+    facts.pixelRatioCalls = prCalls;
     lastTextures = tex;
     lastEndW = w;
     lastEndH = h;
     const frame = watcher.record(facts);
-    sampler.poll();
-    if (drew && !bound && !lost) sampler.issue(frame, w, h);
-    watcher.setCost(frame, (env.now() - clock[1]) * 1000);
+    // The read covers the real drawing buffer, which the browser may have clamped below the canvas attribute size.
+    if (drew && !bound && !lost) sampler.issue(frame, gl.drawingBufferWidth, gl.drawingBufferHeight);
+    watcher.setCost(frame, clock[2] + (env.now() - clock[1]) * 1000);
   };
 
   // ---- the two shadows ----
@@ -326,9 +396,30 @@ function start(host: BlackFrameSceneHost, renderer: BlackFrameRenderer, page: Bl
     if (h.skipDraw === wrappedSkip) { if (hadSkip) h.skipDraw = origSkip; else delete h.skipDraw; }
   });
 
+  // An observer on setPixelRatio: counts the call, notes one made after this frame's draw, and calls straight through with the same
+  // argument and `this`. (three defines it as an instance property; restore either way.)
+  const r = renderer as unknown as Record<string, unknown>;
+  const origSetPixelRatio = renderer.setPixelRatio;
+  const hadSetPixelRatio = Object.prototype.hasOwnProperty.call(r, 'setPixelRatio');
+  const observedSetPixelRatio = (value: number): void => {
+    prCalls++;
+    if (open && drew) prAfterDraw = true;
+    origSetPixelRatio.call(renderer, value);
+  };
+  r.setPixelRatio = observedSetPixelRatio;
+  undo.push(() => {
+    if (r.setPixelRatio === observedSetPixelRatio) { if (hadSetPixelRatio) r.setPixelRatio = origSetPixelRatio; else delete r.setPixelRatio; }
+  });
+
   // ---- events ----
-  const onLost = (): void => { ctxEvent = true; watcher.event('context-lost'); };
-  const onRestored = (): void => { ctxEvent = true; watcher.event('context-restored'); };
+  // Every GL object the sampler holds belongs to the context that just died: drop them (and the pending fences) on loss, and
+  // start a fresh sampler on restore, or the next reads would bind dead buffers and report the last picture from before the loss.
+  const onLost = (): void => { ctxEvent = true; watcher.event('context-lost'); try { sampler.contextLost(); } catch { /* nothing to drop */ } };
+  const onRestored = (): void => {
+    ctxEvent = true;
+    watcher.event('context-restored');
+    try { sampler.contextLost(); sampler = makeSampler(); } catch (e) { fail('context-restored', e); }
+  };
   canvas.addEventListener('webglcontextlost', onLost);
   canvas.addEventListener('webglcontextrestored', onRestored);
   undo.push(() => { canvas.removeEventListener('webglcontextlost', onLost); canvas.removeEventListener('webglcontextrestored', onRestored); });
@@ -341,5 +432,13 @@ function start(host: BlackFrameSceneHost, renderer: BlackFrameRenderer, page: Bl
   overlays.start();
   watcher.event('watcher-on', { canvas: `${canvas.width}x${canvas.height}`, pixelRatio: renderer.getPixelRatio() });
 
-  return { watcher, sampler, overlays, undo };
+  return {
+    context,
+    stop() {
+      stopped = true;
+      for (const u of undo.reverse()) { try { u(); } catch { /* a listener already gone */ } }
+      sampler.dispose();
+      overlays.stop();
+    },
+  };
 }
