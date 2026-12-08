@@ -123,7 +123,7 @@ function clamp(v: number, lo: number, hi: number): number {
   return Math.min(hi, Math.max(lo, v));
 }
 
-interface Hit { x: number; y: number; guid: number; name: string }
+interface Hit { x: number; y: number; guid: number; name: string; /** Half the sprite's width in retail px (3.5 for the 7 px sprites, more for a pin). */ half: number }
 
 /** Draw mode for a dot: `visible` = projects inside the square and clear of the frame band. Only edge dots escape the cull. */
 export function shouldDrawBlip(edge: boolean, visible: boolean): 'blip' | 'arrow' | 'cull' {
@@ -452,17 +452,19 @@ export class SquareRadar {
   /** The blip nearest (mx, my) in canvas CSS px within the pick reach, which grows with the dots; hover and click share it. */
   private pickAt(mx: number, my: number, namedOnly: boolean): Hit | null {
     const hits = this.hits;
-    const dotHalfCss = (this.sprites.size / 2) / (this.backingDpr > 0 ? this.backingDpr : 1);
-    const reach = Math.max(Math.sqrt(RADAR_BLIP_HOVER_DIST_SQ), dotHalfCss + 2);
+    const cssPerRetail = (this.sprites.size / 7) / (this.backingDpr > 0 ? this.backingDpr : 1);
+    const baseReach = Math.sqrt(RADAR_BLIP_HOVER_DIST_SQ);
     let best: Hit | null = null;
-    let bestD = reach * reach;
+    let bestD = Infinity;
     for (let i = 0; i < hits.length; i++) {
       const h = hits[i]!;
       if (namedOnly && !h.name) continue;
       const dx = mx - h.x;
       const dy = my - h.y;
       const d = dx * dx + dy * dy;
-      if (d < bestD) { bestD = d; best = h; }
+      // Each dot's own reach: its sprite's half-width (a pin's is larger) plus 2 px, never under the base reach.
+      const reach = Math.max(baseReach, h.half * cssPerRetail + 2);
+      if (d < reach * reach && d < bestD) { bestD = d; best = h; }
     }
     return best;
   }
@@ -720,8 +722,8 @@ export class SquareRadar {
         ctx.drawImage(sprites.selectedBox(dot.color, dy) as CanvasImageSource, dx, dyp);
       }
       let h = hits[nHits];
-      if (h === undefined) { h = { x: 0, y: 0, guid: 0, name: '' }; hits[nHits] = h; }
-      h.x = x; h.y = y; h.guid = dot.guid; h.name = dot.name ?? '';
+      if (h === undefined) { h = { x: 0, y: 0, guid: 0, name: '', half: 3.5 }; hits[nHits] = h; }
+      h.x = x; h.y = y; h.guid = dot.guid; h.name = dot.name ?? ''; h.half = isPin ? PIN_OUTLINE_RADIUS + 0.5 : 3.5;
       nHits++;
     }
     hits.length = nHits;
@@ -780,10 +782,10 @@ export class SquareRadar {
 
   private drawHover(ctx: CanvasRenderingContext2D, h: Hit, dpr: number, scale: number): void {
     ctx.save();
-    // The sprite's centre: it is drawn from round(x*dpr) - 3 retail px and is 7 retail px wide.
+    // The sprite's centre: it is drawn from round(x*dpr) minus its centre offset (3 retail px, a pin's is larger).
     const x = Math.round(h.x * dpr) + scale / 2;
     const y = Math.round(h.y * dpr) + scale / 2;
-    const r = 3.5 * scale + 2 * dpr;
+    const r = h.half * scale + 2 * dpr; // h.half: 3.5 retail px for the 7 px sprites, wider for a pin
     ctx.lineWidth = Math.max(1, 1.5 * dpr);
     ctx.strokeStyle = 'rgba(0,0,0,0.8)';
     ctx.beginPath();

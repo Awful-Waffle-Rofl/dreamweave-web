@@ -376,7 +376,7 @@ export function blipPixels(shape: RadarBlipShape, x: number, y: number): BlipPix
       return [[x, y], [x - 1, y + 1], [x, y + 1], [x + 1, y + 1]];
     case RadarBlipShape.Fellowship:       // DrawInvertedTriangle: apex + the row above
       return [[x, y], [x - 1, y - 1], [x, y - 1], [x + 1, y - 1]];
-    case RadarBlipShape.Pin:              // DreamWeave pin: a filled diamond, radius PIN_FILL_RADIUS (11 retail px across); the outline is pinOutlinePixels
+    case RadarBlipShape.Pin:              // DreamWeave pin: a filled diamond, radius PIN_FILL_RADIUS (9 retail px across); the outline is pinOutlinePixels
       return diamondPixels(x, y, 0, PIN_FILL_RADIUS);
     default:                              // Undef/Circle — never reaches the surface
       return [];
@@ -393,13 +393,13 @@ function diamondPixels(x: number, y: number, lo: number, hi: number): BlipPixel[
   return out;
 }
 
-/** Pin diamond: fill radius 5 (11 retail px across) plus a one-pixel dark outline ring at radius 6, 13 across in all; a creature or NPC cross is 3. */
-export const PIN_FILL_RADIUS = 5;
+/** Pin diamond: fill radius 4 (9 retail px across) plus a one-pixel dark outline ring at radius 5, 11 across in all; a creature or NPC cross is 3. */
+export const PIN_FILL_RADIUS = 4;
 export const PIN_OUTLINE_RADIUS = PIN_FILL_RADIUS + 1;
 /** Retail pixels per side of the pin sprite (outline included); the centre pixel is PIN_OUTLINE_RADIUS. */
 export const PIN_SPRITE_RETAIL_PX = PIN_OUTLINE_RADIUS * 2 + 1;
 
-/** The dark outline round a Pin blip (the ring just outside its diamond): 13 retail px across, against 3 for a creature or NPC cross. */
+/** The dark outline round a Pin blip (the ring just outside its diamond): 11 retail px across, against 3 for a creature or NPC cross. */
 export const PIN_BLIP_OUTLINE_CSS = '#000000';
 export function pinOutlinePixels(x: number, y: number): BlipPixel[] {
   return diamondPixels(x, y, PIN_OUTLINE_RADIUS, PIN_OUTLINE_RADIUS);

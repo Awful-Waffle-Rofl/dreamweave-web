@@ -79,10 +79,10 @@ describe('quest direction marker size and motion', () => {
 describe('radar pin ping', () => {
   afterEach(() => { vi.unstubAllGlobals(); resetPinPingMotionQuery(); });
 
-  it('the pin marker is far larger than an NPC dot: 11 px diamond fill, 13 px with outline, against 3', () => {
+  it('the pin marker is far larger than an NPC dot: 9 px diamond fill, 11 px with outline, against 3', () => {
     const w = (px: ReadonlyArray<readonly [number, number]>) => Math.max(...px.map((p) => p[0])) - Math.min(...px.map((p) => p[0])) + 1;
-    expect(w(blipPixels(RadarBlipShape.Pin, 6, 6))).toBe(11);
-    expect(PIN_SPRITE_RETAIL_PX).toBe(13);
+    expect(w(blipPixels(RadarBlipShape.Pin, 6, 6))).toBe(9);
+    expect(PIN_SPRITE_RETAIL_PX).toBe(11);
     expect(w(blipPixels(RadarBlipShape.Default, 6, 6))).toBe(3);
   });
 
