@@ -20,6 +20,9 @@ export interface PlannerPoint { x: number; y: number; z: number }
 /** Patrol's plan in a dungeon: dungeonTour.ts dungeonPatrolPlan's answer. */
 export type TourPlan = { route: Route; hold: null; noDrops: true } | { refused: string };
 
+/** The most rounds of `need` and `bytes` one graph build may take before the requests waiting on it fail (the worker's bound; the page bounds the `need`s it will answer by it too). */
+export const MAX_FETCH_ROUNDS = 12;
+
 /** Page to worker. */
 export type PlannerRequest =
   /** Once, when the worker starts: the region's LandHeightTable (cellPath.CellGraphOptions), or null when the page has none. */

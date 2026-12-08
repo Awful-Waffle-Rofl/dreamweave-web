@@ -27,10 +27,9 @@ import type { DatDatabase } from '@ac/dat-parser/DatDatabase.js';
 import { loadCellGraph, type CellGraph, type CellGraphOptions } from '../../../agent/cellPath.js';
 import { dungeonPatrolPlan } from '../dungeonTour.js';
 import { cellGraphLegDeps, dungeonLeg } from '../legPlan.js';
-import type { PlannerPoint, PlannerReply, PlannerRequest } from './protocol.js';
+import { MAX_FETCH_ROUNDS, type PlannerPoint, type PlannerReply, type PlannerRequest } from './protocol.js';
 
-/** The most rounds of `need` and `bytes` one graph build may take before the requests waiting on it fail. */
-export const MAX_FETCH_ROUNDS = 12;
+export { MAX_FETCH_ROUNDS };
 /** Landblocks whose graph the worker keeps (least recently used out first). */
 export const GRAPH_LRU = 3;
 
@@ -90,6 +89,9 @@ export class PlannerCore {
 
   /** The landblocks whose graph is kept now (oldest first); for tests. */
   keptLandblocks(): number[] { return [...this.graphs.keys()]; }
+
+  /** The request ids a `bytes` message would be credited to now (one per build in progress); for tests: empty when no build is. */
+  ownedRequests(): number[] { return [...this.byOwner.keys()]; }
 
   /** The landblocks being built now; for tests. */
   buildingLandblocks(): number[] { return [...this.builds.keys()]; }

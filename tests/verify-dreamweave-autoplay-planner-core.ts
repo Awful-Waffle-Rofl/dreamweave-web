@@ -329,6 +329,38 @@ describe('plannerCore with a scripted graph loader (runs without dats)', () => {
     expect(h.out.filter((m) => m.type === 'tour')).toEqual([{ type: 'tour', req: 3, plan: mainTour() }]);
   });
 
+  it('the owner map is empty whenever a build ends: completed, failed, every waiter cancelled; and holds only the new owner after an owner move', async () => {
+    // Completed.
+    const done = harness(fakeDats, { loadGraph: scriptedLoader(threeStages).load });
+    done.send(T(1));
+    await done.reply(1);
+    expect(done.core.ownedRequests()).toEqual([]);
+    // Failed (the round bound), with a waiter that joined.
+    const failed = harness(fakeDats, { loadGraph: scriptedLoader(threeStages).load, maxRounds: 1 });
+    failed.send(T(1)); failed.send(T(2));
+    expect((await Promise.all([failed.reply(1), failed.reply(2)])).map((r) => r.type)).toEqual(['failed', 'failed']);
+    expect(failed.core.ownedRequests()).toEqual([]);
+    // Every waiter cancelled while the build waits for the page: the owner is forgotten at the cancel itself, not only when the build's loop unwinds.
+    const cancelled = harness(fakeDats, { loadGraph: scriptedLoader(threeStages).load, answer: () => false });
+    cancelled.send(T(1));
+    await Promise.resolve();
+    expect(cancelled.core.ownedRequests()).toEqual([1]);
+    cancelled.send({ type: 'cancel', req: 1 });
+    expect(cancelled.core.ownedRequests()).toEqual([]);
+    await new Promise((r) => setTimeout(r, 5));
+    expect(cancelled.core.ownedRequests()).toEqual([]);
+    // The owner leaves, another waiter takes the build over: only the new owner is on the map, and it is gone when the build ends.
+    const moved = harness(fakeDats, { loadGraph: scriptedLoader(threeStages).load, answer: () => false });
+    moved.send(T(1)); moved.send(T(2));
+    await Promise.resolve();
+    expect(moved.core.ownedRequests()).toEqual([1]);
+    moved.send({ type: 'cancel', req: 1 });
+    expect(moved.core.ownedRequests()).toEqual([2]);
+    moved.send({ type: 'cancel', req: 2 });
+    await new Promise((r) => setTimeout(r, 5));
+    expect(moved.core.ownedRequests()).toEqual([]);
+  });
+
   it('different landblocks build independently; a failed shared build fails every waiter', async () => {
     const h = harness(fakeDats, { loadGraph: scriptedLoader(threeStages).load, maxRounds: 1 });
     h.send(T(1)); h.send(T(2)); h.send(T(3, 0x02d20000));

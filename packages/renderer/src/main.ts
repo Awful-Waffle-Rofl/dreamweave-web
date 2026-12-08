@@ -284,7 +284,7 @@ import { ReportIssueSender, collectDiagnostics } from './dreamweave/reportissue/
 import { buildHudIcons, closeReportIssueForm, setQuestsIconVisible, openReportIssueForm, openWebPagePanelExclusive } from './dreamweave/reportissue/ReportIssueForm.js';
 import { patrolPlanAt } from './dreamweave/autoplay/patrolRing.js';
 import { dungeonPatrolPlanAsync, portalSpots } from './dreamweave/autoplay/dungeonTour.js';
-import { createPlannerHolder, datsOf, planDungeonPatrol } from './dreamweave/autoplay/planner/plannerWiring.js';
+import { createPlannerHolder, datsOf, planDungeonFromSelf } from './dreamweave/autoplay/planner/plannerWiring.js';
 import { createEngageFilter, createEngageRange } from './dreamweave/autoplay/engage.js';
 import { QuestStatusStore } from './dreamweave/quests/questStatusStore.js';
 import { QuestTrackerStore } from './dreamweave/quests/questTrackerStore.js';
@@ -20060,14 +20060,10 @@ async function main() {
       };
       // Patrol in a dungeon (dreamweave/autoplay/dungeonTour.ts): the tour from the character's cell over this landblock's
       // cell graph, kept clear of the portals standing in it.
-      const dungeonPlan = (isStale?: () => boolean) => {
-        const s = agentHost.self();
-        if (!s) return null;
-        const start = { x: s.x, y: s.y, z: s.z }, portals = portalSpots(agentHost.objects(), s.cell);
-        // ap:tour (Phase 0 spans): the tour planned on THIS thread (the worker's fallback), one span per slice; the worker's own tour is not main-thread work.
-        const local = () => apSpans.sliced('ap:tour', (stale?: () => boolean, yieldFrame?: () => Promise<void>) => dungeonPatrolPlanAsync(agentCellGraph(s.cell), s.cell, start, portals, { isStale: stale, yieldFrame }))(isStale)!;
-        return planDungeonPatrol(plannerHolder.get(), { cell: s.cell, start, portals }, isStale, local);
-      };
+      const dungeonPlan = (isStale?: () => boolean) => planDungeonFromSelf({
+        client: plannerHolder.get(), spans: apSpans, isStale, self: () => agentHost.self(), portals: (cell) => portalSpots(agentHost.objects(), cell),
+        planLocal: (cell, start, portals, stale, yieldFrame) => dungeonPatrolPlanAsync(agentCellGraph(cell), cell, start, portals, { isStale: stale, yieldFrame }),
+      });
       // Auto-play's weapon pick and status lines (dreamweave/autoplay/gear.ts): appraised inventory, the live item quick bar, recipes.
       const gear = createAutoGear({
         game: loadoutGame, rows: () => agentApi.inventory(), recipes: () => agentApi.craftTable(), specialAmmo: () => agentApi.specialAmmoTable(),

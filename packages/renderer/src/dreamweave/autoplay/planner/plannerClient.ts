@@ -23,10 +23,15 @@ import { AUTO_COPY } from '../copy.js';
 import type { CellGraph, Vec3 } from '../../../agent/cellPath.js';
 import type { ApSpans } from '../apSpans.js';
 import type { RemoteLegsAnswer } from '../legPlan.js';
-import type { PlannerPoint, PlannerReply, PlannerRequest, TourPlan } from './protocol.js';
+import { MAX_FETCH_ROUNDS, type PlannerPoint, type PlannerReply, type PlannerRequest, type TourPlan } from './protocol.js';
 
 /** How long the worker may stay SILENT on one request (no `need`, no slice sent) before it is terminated and the main thread plans instead (ms). */
 export const PLANNER_TIMEOUT_MS = 30_000;
+/** The page's own bound on one request, whatever the worker does: silence restarts do not extend it (ms). */
+export const REQUEST_DEADLINE_MS = 120_000;
+/** Page-side `need` bound per request: the worker's round bound plus a margin for the re-ask after an owner hand-over. */
+export const NEED_MARGIN = 4;
+export const MAX_NEEDS_PER_REQUEST = MAX_FETCH_ROUNDS + NEED_MARGIN;
 
 /**
  * A macrotask hop that is not clamped like a timer: a hidden tab runs setTimeout(0) about once a second, which would stretch a
@@ -78,6 +83,8 @@ export interface PlannerClientDeps {
   landHeightTable(): Float32Array | null;
   /** Default PLANNER_TIMEOUT_MS. */
   timeoutMs?: number;
+  /** Default REQUEST_DEADLINE_MS. */
+  deadlineMs?: number;
   /** The ap:* span helper (main.ts: apSpans): `ap:handoff` around the handling of a received graph, `ap:need` around each answer slice. Off or absent: the functions run as they are. */
   spans?: Pick<ApSpans, 'wrap'>;
   /** The page's graph cache: with it, a tour for a landblock the page holds no graph of asks the worker to hand its graph over. */
@@ -108,6 +115,12 @@ const DROPPED: TourPlan = { refused: AUTO_COPY.patrolTourIncomplete };
 interface NeedState { w: PlannerWorkerLike | null; req: number; ids: Array<['cell' | 'portal', number]>; i: number }
 
 interface Pending {
+  /** The landblock the request is about: worker activity for it restarts the silence timer of every request on it. */
+  lb: number;
+  /** `need`s received for this request (bounded by MAX_NEEDS_PER_REQUEST). */
+  needs: number;
+  /** The absolute deadline (never restarted). */
+  deadline: ReturnType<typeof setTimeout> | null;
   /** The main-thread answer, used when the worker fails. */
   fallback(): void;
   /** The request is no longer wanted: settles it with its dropped answer. */
@@ -152,9 +165,9 @@ export class PlannerClient implements RemoteLegs {
         try { Promise.resolve(run()).then(resolve, reject); } catch (err) { reject(err); }
       };
       // A tour nobody wants any more is dropped, not rebuilt on the main thread (the fallback's graph build is the cost avoided).
-      this.pending.set(req, { fallback: () => settle(isStale?.() ? () => DROPPED : local), drop: () => settle(() => DROPPED), isStale, timer: this.timeout(req) });
-      this.listenFor(req, 'tour', (m) => settle(() => m.plan));
       const lb = (args.landblock & 0xffff0000) >>> 0;
+      this.pending.set(req, { lb, needs: 0, deadline: this.deadline(req), fallback: () => settle(isStale?.() ? () => DROPPED : local), drop: () => settle(() => DROPPED), isStale, timer: this.timeout(req) });
+      this.listenFor(req, 'tour', (m) => settle(() => m.plan));
       const handOff = this.wantsHandOff(lb);
       if (handOff) this.handOffs.set(req, lb);
       this.send({ type: 'tour', req, landblock: args.landblock, cell: args.cell, start: args.start, portals: args.portals, ...(handOff ? { handOff: true } : {}) });
@@ -172,7 +185,7 @@ export class PlannerClient implements RemoteLegs {
       const req = ++this.seq;
       let done = false;
       const settle = (answer: LegsAnswer): void => { if (done) return; done = true; this.clear(req); resolve(answer); };
-      this.pending.set(req, { fallback: () => settle(null), drop: () => settle({ notReady: true }), isStale, timer: this.timeout(req) });
+      this.pending.set(req, { lb: (args.landblock & 0xffff0000) >>> 0, needs: 0, deadline: this.deadline(req), fallback: () => settle(null), drop: () => settle({ notReady: true }), isStale, timer: this.timeout(req) });
       this.listenFor(req, 'legs', (m) => {
         if (m.polylines === null) settle({ notReady: true });
         else if (m.polylines.length !== args.points.length) this.fail(); // not one polyline per leg: not what was asked
@@ -192,7 +205,7 @@ export class PlannerClient implements RemoteLegs {
     this.disabled = false;
     this.listeners.clear();
     if (w) { w.onmessage = null; w.onerror = null; w.onmessageerror = null; try { w.terminate(); } catch { /* already gone */ } }
-    for (const [req, p] of [...this.pending]) { if (p.timer) clearTimeout(p.timer); this.pending.delete(req); p.drop(); }
+    for (const [req, p] of [...this.pending]) { this.stopTimers(p); this.pending.delete(req); p.drop(); }
   }
 
   // ------------------------------------------------------------------------------------------------ internals
@@ -237,14 +250,30 @@ export class PlannerClient implements RemoteLegs {
   }
 
   /**
-   * Restarts a pending request's timeout: it measures the worker's SILENCE (no `need` from it, no slice from us), not the total
-   * time a build takes, so a long sliced answer is not cut off while it keeps flowing.
+   * Worker activity for `req` (a `need` from it, a slice to it) restarts the silence timer of EVERY pending request on its landblock:
+   * a request that joined the build (single-flight) hears nothing itself while the build runs under another request's id. The
+   * timeout measures silence, not the total time a build takes, so a long sliced answer is not cut off while it keeps flowing;
+   * the absolute deadline (REQUEST_DEADLINE_MS) and the `need` count still bound a request that never finishes.
    */
   private touchTimeout(req: number): void {
-    const p = this.pending.get(req);
-    if (!p) return;
+    const lb = this.pending.get(req)?.lb;
+    if (lb === undefined) return;
+    for (const [r, p] of this.pending) {
+      if (p.lb !== lb) continue;
+      if (p.timer) clearTimeout(p.timer);
+      p.timer = this.timeout(r);
+    }
+  }
+
+  private deadline(req: number): ReturnType<typeof setTimeout> {
+    return setTimeout(() => { if (this.pending.has(req)) this.fail(); }, this.deps.deadlineMs ?? REQUEST_DEADLINE_MS);
+  }
+
+  private stopTimers(p: Pending): void {
     if (p.timer) clearTimeout(p.timer);
-    p.timer = this.timeout(req);
+    if (p.deadline) clearTimeout(p.deadline);
+    p.timer = null;
+    p.deadline = null;
   }
 
   private timeout(req: number): ReturnType<typeof setTimeout> {
@@ -254,7 +283,7 @@ export class PlannerClient implements RemoteLegs {
   /** Takes `req` out of the books (its timer, its listener); a later reply for it is ignored. */
   private clear(req: number): void {
     const p = this.pending.get(req);
-    if (p?.timer) clearTimeout(p.timer);
+    if (p) this.stopTimers(p);
     this.pending.delete(req);
     this.listeners.delete(req);
     this.handOffs.delete(req);
@@ -291,7 +320,13 @@ export class PlannerClient implements RemoteLegs {
     if (p.isStale?.()) { this.send({ type: 'cancel', req: m.req }); p.drop(); return; }
     if (m.type === 'graph') { this.graphSpan(m); return; }
     if (m.type === 'failed') { this.fail(); return; }
-    if (m.type === 'need') { this.touchTimeout(m.req); void this.answerNeed(m); return; }
+    if (m.type === 'need') {
+      // The page bounds a request itself: more `need`s than a build can have rounds (plus a re-ask margin) is a worker fault.
+      if (++p.needs > MAX_NEEDS_PER_REQUEST) { this.fail(); return; }
+      this.touchTimeout(m.req);
+      void this.answerNeed(m);
+      return;
+    }
     const l = this.listeners.get(m.req);
     if (!l || l.type !== m.type) { this.fail(); return; } // not what was asked
     if (m.type === 'tour' && !(m.plan && typeof m.plan === 'object' && ('route' in m.plan || 'refused' in m.plan))) { this.fail(); return; }
@@ -347,7 +382,7 @@ export class PlannerClient implements RemoteLegs {
     this.worker = null;
     if (w) { w.onmessage = null; w.onerror = null; w.onmessageerror = null; try { w.terminate(); } catch { /* already gone */ } }
     for (const [req, p] of [...this.pending]) {
-      if (p.timer) clearTimeout(p.timer);
+      this.stopTimers(p);
       this.pending.delete(req);
       this.listeners.delete(req);
       p.fallback();

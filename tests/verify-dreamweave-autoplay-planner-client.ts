@@ -25,9 +25,9 @@ import { guardAutoPlayWorker } from '../packages/renderer/src/dreamweave/automat
 import { AutoPlayController, type RoutePoint } from '../packages/renderer/src/dreamweave/autoplay/controller.ts';
 import { AUTO_COPY } from '../packages/renderer/src/dreamweave/autoplay/copy.ts';
 import { dungeonPatrolPlan } from '../packages/renderer/src/dreamweave/autoplay/dungeonTour.ts';
-import { PLANNER_TIMEOUT_MS, PlannerClient, yieldMacrotask, type GraphHandOff, type PlannerClientDeps, type PlannerDats, type PlannerWorkerLike } from '../packages/renderer/src/dreamweave/autoplay/planner/plannerClient.ts';
-import { createPlannerHolder, datsOf, planDungeonPatrol } from '../packages/renderer/src/dreamweave/autoplay/planner/plannerWiring.ts';
-import type { PlannerReply, PlannerRequest, TourPlan } from '../packages/renderer/src/dreamweave/autoplay/planner/protocol.ts';
+import { MAX_NEEDS_PER_REQUEST, PLANNER_TIMEOUT_MS, PlannerClient, yieldMacrotask, type GraphHandOff, type PlannerClientDeps, type PlannerDats, type PlannerWorkerLike } from '../packages/renderer/src/dreamweave/autoplay/planner/plannerClient.ts';
+import { createPlannerHolder, datsOf, planDungeonFromSelf, planDungeonPatrol } from '../packages/renderer/src/dreamweave/autoplay/planner/plannerWiring.ts';
+import { MAX_FETCH_ROUNDS, type PlannerReply, type PlannerRequest, type TourPlan } from '../packages/renderer/src/dreamweave/autoplay/planner/protocol.ts';
 import { updatePatrolRibbon } from '../packages/renderer/src/dreamweave/autoplay/patrolRibbonUpdate.ts';
 import { GRAPH_RETRY_MS, RibbonBuffers, RoutePathPlanner, straightLeg } from '../packages/renderer/src/dreamweave/autoplay/routePath.ts';
 import { resetEdition, setEdition } from '../packages/renderer/src/dreamweave/edition.ts';
@@ -83,6 +83,7 @@ function make(over: Partial<PlannerClientDeps> & { workers?: FakeWorker[]; throw
     dats: over.dats ?? noDats,
     landHeightTable: over.landHeightTable ?? (() => null),
     timeoutMs: over.timeoutMs,
+    deadlineMs: over.deadlineMs,
     sliceMs: over.sliceMs,
     graphs: over.graphs,
     spans: over.spans,
@@ -472,6 +473,29 @@ describe('the request timeout measures worker silence, and slices yield through 
     } finally { vi.unstubAllGlobals(); }
   });
 
+  it('every yield closes the port it opened, one channel per yield (no port is left active)', async () => {
+    const Real = globalThis.MessageChannel;
+    const made: MessageChannel[] = [];
+    const closed: MessagePort[] = [];
+    class SpyChannel extends Real {
+      constructor() {
+        super();
+        const port = this.port1;
+        const close = port.close.bind(port);
+        port.close = () => { closed.push(port); close(); };
+        made.push(this);
+      }
+    }
+    vi.stubGlobal('MessageChannel', SpyChannel);
+    try {
+      for (let i = 0; i < 20; i++) await yieldMacrotask();
+      expect(made).toHaveLength(20);
+      expect(new Set(made.map((c) => c.port1)).size).toBe(20);
+      expect(closed).toHaveLength(20);
+      expect(made.every((c) => closed.includes(c.port1))).toBe(true);
+    } finally { vi.unstubAllGlobals(); }
+  });
+
   it('the client uses it by default: a multi-slice answer completes with no yieldFrame injected, under frozen timers', async () => {
     vi.useFakeTimers();
     let clock = 0;
@@ -484,6 +508,160 @@ describe('the request timeout measures worker silence, and slices yield through 
     const slices = w.posted.filter((p) => p.type === 'bytes') as Array<Extract<PlannerRequest, { type: 'bytes' }>>;
     expect(slices.length).toBeGreaterThan(1);
     expect(slices.at(-1)!.last).toBe(true);
+  });
+});
+
+describe('the page bounds a request itself, whatever the worker does', () => {
+  const LEGS = { landblock: TOUR.landblock, lbX: 0, lbY: 0, points: [{ x: 0, y: 0, z: 0 }, { x: 10, y: 0, z: 0 }] };
+  const POLY = [new Float64Array([0, 0, 0, 10, 0, 0]), new Float64Array([10, 0, 0, 0, 0, 0])];
+
+  it('a worker that keeps sending `need` falls back after the page-side bound, with a bounded number of dat reads', async () => {
+    vi.useFakeTimers();
+    let reads = 0;
+    const dats: PlannerDats = { cell: () => { reads++; return new ArrayBuffer(4); }, portal: () => null };
+    const { client, workers } = make({ dats, timeoutMs: 5000, now: () => 0, yieldFrame: async () => {} });
+    const local = vi.fn(async () => LOCAL_PLAN);
+    const t = track(client.tour(TOUR, local));
+    const w = workers[0];
+    const req = w.last('tour').req;
+    let sent = 0;
+    for (let i = 0; i < 40; i++) {
+      await vi.advanceTimersByTimeAsync(2000); // under the 5 s silence timeout, so only the count can end it
+      if (!client.available()) break;
+      sent++;
+      w.reply({ type: 'need', req, cell: [100 + i], portal: [] });
+    }
+    await vi.advanceTimersByTimeAsync(0);
+    await t.settled();
+    expect(sent).toBe(MAX_NEEDS_PER_REQUEST + 1); // the one past the bound is the one that ended it
+    expect(reads).toBe(MAX_NEEDS_PER_REQUEST); // and was not answered
+    expect(local).toHaveBeenCalledTimes(1);
+    expect(t.results).toEqual([{ ok: true, v: LOCAL_PLAN }]);
+    expect(client.available()).toBe(false);
+    expect(w.terminated).toBe(1);
+    await vi.advanceTimersByTimeAsync(300_000);
+    expect(local).toHaveBeenCalledTimes(1); // once, and neither timer fires again
+  });
+
+  it('the bound leaves room for a whole legitimate build: one `need` per round of the worker\'s own round bound', async () => {
+    vi.useFakeTimers();
+    const { client, workers } = make({ timeoutMs: 5000, dats: { cell: () => new ArrayBuffer(4), portal: () => null }, now: () => 0, yieldFrame: async () => {} });
+    const local = vi.fn(async () => LOCAL_PLAN);
+    const t = track(client.tour(TOUR, local));
+    const w = workers[0];
+    for (let i = 0; i < MAX_FETCH_ROUNDS; i++) { w.reply({ type: 'need', req: w.last('tour').req, cell: [100 + i], portal: [] }); await vi.advanceTimersByTimeAsync(10); }
+    w.reply({ type: 'tour', req: w.last('tour').req, plan: PLAN });
+    await t.settled();
+    expect(t.results).toEqual([{ ok: true, v: PLAN }]);
+    expect(local).not.toHaveBeenCalled();
+    expect(MAX_NEEDS_PER_REQUEST).toBeGreaterThan(MAX_FETCH_ROUNDS);
+  });
+
+  it('a worker that trickles `need`s under the silence timeout past the absolute deadline falls back once, at the deadline', async () => {
+    vi.useFakeTimers();
+    const { client, workers } = make({ timeoutMs: 5000, deadlineMs: 20_000, dats: { cell: () => new ArrayBuffer(4), portal: () => null }, now: () => 0, yieldFrame: async () => {} });
+    const local = vi.fn(async () => LOCAL_PLAN);
+    const t = track(client.tour(TOUR, local));
+    const w = workers[0];
+    const req = w.last('tour').req;
+    for (let i = 0; i < 9; i++) { await vi.advanceTimersByTimeAsync(2000); w.reply({ type: 'need', req, cell: [], portal: [] }); } // 9 needs, the last at 18 s: well under the count bound, and each restarts the silence timer
+    await vi.advanceTimersByTimeAsync(1900); // 19.9 s: the last `need` was 1.9 s ago, the deadline is 0.1 s away
+    expect(local).not.toHaveBeenCalled();
+    expect(client.available()).toBe(true);
+    await vi.advanceTimersByTimeAsync(200); // 20.1 s
+    await t.settled();
+    expect(local).toHaveBeenCalledTimes(1);
+    expect(t.results).toEqual([{ ok: true, v: LOCAL_PLAN }]);
+    expect(client.available()).toBe(false);
+    expect(w.terminated).toBe(1);
+    await vi.advanceTimersByTimeAsync(300_000);
+    expect(local).toHaveBeenCalledTimes(1);
+  });
+
+  it('a legs request has the same absolute deadline', async () => {
+    vi.useFakeTimers();
+    const { client, workers } = make({ timeoutMs: 5000, deadlineMs: 20_000, dats: { cell: () => new ArrayBuffer(4), portal: () => null }, now: () => 0, yieldFrame: async () => {} });
+    const legs = track(client.legs(LEGS));
+    const w = workers[0];
+    const req = w.last('legs').req;
+    for (let i = 0; i < 9; i++) { await vi.advanceTimersByTimeAsync(2000); w.reply({ type: 'need', req, cell: [], portal: [] }); }
+    await vi.advanceTimersByTimeAsync(1900);
+    expect(legs.results).toEqual([]);
+    expect(client.available()).toBe(true);
+    await vi.advanceTimersByTimeAsync(200);
+    await legs.settled();
+    expect(legs.results).toEqual([{ ok: true, v: null }]);
+    expect(client.available()).toBe(false);
+    expect(w.terminated).toBe(1);
+  });
+
+  it('the deadline is cleared with the request: an answered request leaves no timer to fail the worker later', async () => {
+    vi.useFakeTimers();
+    const { client, workers } = make({ timeoutMs: 5000, deadlineMs: 20_000 });
+    const local = vi.fn(async () => LOCAL_PLAN);
+    const t = track(client.tour(TOUR, local));
+    workers[0].reply({ type: 'tour', req: workers[0].last('tour').req, plan: PLAN });
+    await t.settled();
+    expect(vi.getTimerCount()).toBe(0);
+    await vi.advanceTimersByTimeAsync(300_000);
+    expect(client.available()).toBe(true);
+    expect(workers[0].terminated).toBe(0);
+    expect(local).not.toHaveBeenCalled();
+  });
+
+  it('the worker\'s traffic for a build keeps a request that joined it alive; real silence still times every request out, once', async () => {
+    vi.useFakeTimers();
+    const { client, workers } = make({ timeoutMs: 5000, dats: { cell: () => new ArrayBuffer(4), portal: () => null }, now: () => 0, yieldFrame: async () => {} });
+    const local = vi.fn(async () => LOCAL_PLAN);
+    const tour = track(client.tour(TOUR, local)); // the build's owner: every `need` is posted under its id
+    const legs = track(client.legs(LEGS)); // joined the same landblock's build, hears nothing under its own id
+    const w = workers[0];
+    const owner = w.last('tour').req;
+    for (let i = 0; i < 10; i++) { await vi.advanceTimersByTimeAsync(2000); w.reply({ type: 'need', req: owner, cell: [], portal: [] }); } // 20 s: four times its own timeout
+    expect(local).not.toHaveBeenCalled();
+    expect(legs.results).toEqual([]);
+    expect(client.available()).toBe(true);
+    expect(w.terminated).toBe(0);
+    // Both are answered.
+    w.reply({ type: 'tour', req: owner, plan: PLAN });
+    w.reply({ type: 'legs', req: w.last('legs').req, polylines: POLY });
+    await tour.settled();
+    expect(tour.results).toEqual([{ ok: true, v: PLAN }]);
+    expect(legs.results).toEqual([{ ok: true, v: { legs: POLY } }]);
+
+    // Real silence: both time out together, each settles once, the worker goes once.
+    const b = make({ timeoutMs: 5000 });
+    const localB = vi.fn(async () => LOCAL_PLAN);
+    const tourB = track(b.client.tour(TOUR, localB));
+    const legsB = track(b.client.legs(LEGS));
+    await vi.advanceTimersByTimeAsync(2000);
+    b.workers[0].reply({ type: 'need', req: b.workers[0].last('tour').req, cell: [], portal: [] });
+    await vi.advanceTimersByTimeAsync(4900);
+    expect(localB).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(200);
+    await tourB.settled();
+    expect(localB).toHaveBeenCalledTimes(1);
+    expect(tourB.results).toEqual([{ ok: true, v: LOCAL_PLAN }]);
+    expect(legsB.results).toEqual([{ ok: true, v: null }]);
+    expect(b.workers[0].terminated).toBe(1);
+    await vi.advanceTimersByTimeAsync(300_000);
+    expect(localB).toHaveBeenCalledTimes(1);
+  });
+
+  it('traffic for one landblock does not keep a request on another landblock alive', async () => {
+    vi.useFakeTimers();
+    const { client, workers } = make({ timeoutMs: 5000, dats: { cell: () => new ArrayBuffer(4), portal: () => null }, now: () => 0, yieldFrame: async () => {} });
+    const local = vi.fn(async () => LOCAL_PLAN);
+    const busy = track(client.tour(TOUR, local));
+    const other = track(client.legs({ ...LEGS, landblock: 0x02d20000 })); // another landblock's build: silent
+    const w = workers[0];
+    const owner = w.last('tour').req;
+    for (let i = 0; i < 4; i++) { await vi.advanceTimersByTimeAsync(2000); w.reply({ type: 'need', req: owner, cell: [], portal: [] }); }
+    await other.settled();
+    expect(other.results).toEqual([{ ok: true, v: null }]); // its own silence ran out at 5 s
+    expect(client.available()).toBe(false);
+    expect(busy.results).toEqual([{ ok: true, v: LOCAL_PLAN }]); // the failed worker takes the busy build's request down with it: that is fail()'s doing, not a timeout of its own
+    expect(local).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -973,6 +1151,89 @@ describe('the guard and the holder', () => {
     workers[0].reply({ type: 'tour', req: sent.req, plan: PLAN });
     expect(await p).toEqual(PLAN);
     expect(local).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('the dungeon plan composition (planDungeonFromSelf): ap:tour only around the main-thread fallback, call-time capture, isStale to both', () => {
+  const stepClock = () => { let t = 0; return () => (t += 1); };
+  const SELF = { cell: 0x01d20105, x: 1, y: 2, z: 3 };
+
+  function setup(opts: { spans?: Parameters<typeof createApSpans>[0]; noSpans?: boolean; isStale?: () => boolean } = {}) {
+    const measures: string[] = [];
+    const spans = opts.noSpans ? undefined : createApSpans({ now: stepClock(), measure: (n) => { measures.push(n); }, yieldFrame: async () => {}, ...(opts.spans ?? { enabled: true }) });
+    const { client, workers } = make();
+    const self = { ...SELF };
+    const portalCalls: number[] = [];
+    const planLocal = vi.fn(async (_cell: number, _start: Vec3, _portals: Vec3[], _stale: (() => boolean) | undefined, yieldFrame: (() => Promise<void>) | undefined): Promise<TourPlan> => {
+      await yieldFrame?.(); await yieldFrame?.(); // three slices when a span helper is on
+      return LOCAL_PLAN;
+    });
+    const run = () => planDungeonFromSelf({
+      client, spans, isStale: opts.isStale,
+      self: () => ({ ...self }), // a fresh object each call, as agentHost.self() gives
+      portals: (cell) => { portalCalls.push(cell); return [{ x: portalCalls.length, y: 0, z: 0 }]; },
+      planLocal,
+    });
+    return { run, measures, workers, self, planLocal, portalCalls, client };
+  }
+
+  it('spans on, the worker answers: no ap:tour is recorded and the main-thread plan never runs', async () => {
+    const h = setup();
+    const p = h.run()!;
+    const sent = h.workers[0].last('tour') as Extract<PlannerRequest, { type: 'tour' }>;
+    expect(sent).toMatchObject({ landblock: 0x01d20000, cell: SELF.cell, start: { x: 1, y: 2, z: 3 }, portals: [{ x: 1, y: 0, z: 0 }] });
+    h.workers[0].reply({ type: 'tour', req: sent.req, plan: PLAN });
+    expect(await p).toEqual(PLAN);
+    expect(h.measures).toEqual([]);
+    expect(h.planLocal).not.toHaveBeenCalled();
+  });
+
+  it('spans on, the worker fails: ap:tour is recorded once per slice of the fallback, and nothing else', async () => {
+    const h = setup();
+    const p = h.run()!;
+    h.workers[0].onerror?.(new Error('boom'));
+    expect(await p).toEqual(LOCAL_PLAN);
+    expect(h.planLocal).toHaveBeenCalledTimes(1);
+    expect(h.measures).toEqual(['ap:tour', 'ap:tour', 'ap:tour']);
+  });
+
+  it('spans off, or no helper: nothing is recorded, and the fallback gets the same arguments with no slice yield', async () => {
+    const stale = () => false;
+    for (const variant of [{ spans: { enabled: false } }, { noSpans: true }]) {
+      const h = setup({ ...variant, isStale: stale });
+      const p = h.run()!;
+      h.workers[0].onerror?.(new Error('boom'));
+      expect(await p).toEqual(LOCAL_PLAN);
+      expect(h.measures).toEqual([]);
+      expect(h.planLocal).toHaveBeenCalledTimes(1);
+      expect(h.planLocal.mock.calls[0]).toEqual([SELF.cell, { x: 1, y: 2, z: 3 }, [{ x: 1, y: 0, z: 0 }], stale, undefined]);
+      expect(h.planLocal.mock.calls[0][3]).toBe(stale);
+    }
+  });
+
+  it('the start and the portals are captured when the plan is asked for: a fallback a timeout later plans from them, not from where the character is by then', async () => {
+    const h = setup({ spans: { enabled: false } });
+    const p = h.run()!;
+    h.self.x = 99; h.self.cell = 0x02d20105; // the character has moved on (and into another dungeon) by the time the worker fails
+    h.workers[0].onerror?.(new Error('boom'));
+    await p;
+    expect(h.planLocal.mock.calls[0].slice(0, 3)).toEqual([SELF.cell, { x: 1, y: 2, z: 3 }, [{ x: 1, y: 0, z: 0 }]]);
+    expect(h.portalCalls).toEqual([SELF.cell]); // read once, at the call
+  });
+
+  it('isStale reaches the worker path (a stale plan is cancelled, not used) and the fallback; with no character nothing is asked for', async () => {
+    let stale = false;
+    const h = setup({ isStale: () => stale });
+    const p = track(h.run()!);
+    stale = true;
+    h.workers[0].reply({ type: 'tour', req: h.workers[0].last('tour').req, plan: PLAN });
+    expect(h.workers[0].last('cancel')).toBeDefined(); // the worker path saw the stale flag
+    await p.settled();
+    expect(p.results).toEqual([{ ok: true, v: { refused: AUTO_COPY.patrolTourIncomplete } }]); // dropped, not the worker's plan
+    // No character: null, no request.
+    const none = planDungeonFromSelf({ client: h.client, self: () => null, portals: () => [], planLocal: async () => LOCAL_PLAN });
+    expect(none).toBeNull();
+    expect(h.workers[0].posted.filter((m) => m.type === 'tour')).toHaveLength(1);
   });
 });
 

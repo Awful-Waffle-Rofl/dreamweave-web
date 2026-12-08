@@ -7,6 +7,7 @@ import type { DatDatabase } from '@ac/dat-parser/DatDatabase.js';
 import type { Vec3 } from '../../../agent/cellPath.js';
 import { guardAutoPlayWorker } from '../../automationEntry.js';
 import { PlannerClient, defaultMakeWorker, type GraphHandOff, type PlannerClientDeps, type PlannerDats, type PlannerWorkerLike } from './plannerClient.js';
+import type { ApSpans } from '../apSpans.js';
 import type { TourPlan } from './protocol.js';
 
 /** What the holder reads of the page. */
@@ -58,4 +59,34 @@ export function createPlannerHolder(deps: PlannerHolderDeps): PlannerHolder {
  */
 export function planDungeonPatrol(client: PlannerClient | null, args: { cell: number; start: Vec3; portals: Vec3[] }, isStale: (() => boolean) | undefined, local: () => Promise<TourPlan>): Promise<TourPlan> {
   return client ? client.tour({ ...args, landblock: (args.cell & 0xffff0000) >>> 0 }, local, isStale) : local();
+}
+
+/** What main.ts hands the dungeon plan composition: its closures over the agent host and the main-thread planner. */
+export interface DungeonPlanDeps {
+  /** The planning client, or null (auto-play not allowed): the plan is then the main thread's. */
+  client: PlannerClient | null;
+  /** The ap:* span helper (main.ts: apSpans); off or absent, the main-thread plan runs as it is. */
+  spans?: Pick<ApSpans, 'sliced'>;
+  isStale?: () => boolean;
+  /** The character now (agentHost.self()), or null. */
+  self(): { cell: number; x: number; y: number; z: number } | null;
+  /** The portals standing in `cell`'s landblock (main.ts: portalSpots over the agent host's objects). */
+  portals(cell: number): Vec3[];
+  /** The tour on THIS thread over main's cell graph (dungeonPatrolPlanAsync), with the slice yield when spans are on. */
+  planLocal(cell: number, start: Vec3, portals: Vec3[], isStale: (() => boolean) | undefined, yieldFrame: (() => Promise<void>) | undefined): Promise<TourPlan>;
+}
+
+/**
+ * Patrol's dungeon plan from where the character stands now: null with no character. The start point and portals are captured
+ * HERE, at call time, and are what the worker plans from and what the main-thread fallback (which may run up to a request timeout
+ * later) plans from. `isStale` goes to both. `ap:tour` wraps only the main-thread fallback, one span per slice: the worker's tour
+ * is not main-thread work, and a span around its promise would time the wait.
+ */
+export function planDungeonFromSelf(d: DungeonPlanDeps): Promise<TourPlan> | null {
+  const s = d.self();
+  if (!s) return null;
+  const cell = s.cell, start = { x: s.x, y: s.y, z: s.z }, portals = d.portals(cell);
+  const run = (stale?: () => boolean, yieldFrame?: () => Promise<void>): Promise<TourPlan> => d.planLocal(cell, start, portals, stale, yieldFrame);
+  const local = (): Promise<TourPlan> => (d.spans ? d.spans.sliced('ap:tour', run)(d.isStale)! : run(d.isStale));
+  return planDungeonPatrol(d.client, { cell, start, portals }, d.isStale, local);
 }
