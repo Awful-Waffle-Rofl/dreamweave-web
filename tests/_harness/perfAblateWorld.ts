@@ -93,6 +93,33 @@ export interface WorldSpec {
    * Absent = no gfxDebug handle at all (a Classic page).
    */
   lights?: { weapons: number; setup: number };
+  /**
+   * The fight-only work (rows remote.transition.off, chat.append.off, combat.overlay.off, particles.update.off). Absent = a world with the DEFAULT activity below and every cost 0, so
+   * the older rows' numbers are unchanged; `idle: true` is the standing ml-fight-replay crowd (nothing moves, no line is appended, the overlay is off, no emitter is live).
+   * Costs are virtual-clock ms: `transitionMs` per remote transition (inside updateAnimations, the frame's anim phase), `overlayMs` per CombatOverlayWiring.frame (hud phase),
+   * `particleMs` per live emitter update (fx phase), and `chatAppendMs` per appended line, charged BETWEEN frames (a network-message task: outside every frame phase, so `work`
+   * cannot see it and only the frame interval does).
+   */
+  fight?: {
+    idle?: boolean;
+    /** Remote collision transitions per frame (default 6). */
+    transitionsPerFrame?: number;
+    /** Transitions run only every this many frames (default 1: every frame): a pack that stands in melee moves in bursts. */
+    transitionEvery?: number;
+    /** Chat lines appended per frame (default 0.5). */
+    chatLinesPerFrame?: number;
+    /** Live particle emitters (default 3). */
+    particleSystems?: number;
+    /** Emitter life in updates (SpellEffects.update reaps a system whose isDone is true: 0 = endless, the default). */
+    particleLifeFrames?: number;
+    /** A new emitter is added every this many frames (0 = never, the default): hit and spell effects of a fight. */
+    particleSpawnEvery?: number;
+    /** The overlay toggles are on (default true). */
+    overlayActive?: boolean;
+    transitionMs?: number; chatAppendMs?: number; overlayMs?: number; particleMs?: number;
+    /** The page has PerformanceObserver with long-animation-frame and longtask support (default false: the vm context has none). */
+    observers?: boolean;
+  };
 }
 
 export const FAKE_GPU = 'ANGLE (NVIDIA, NVIDIA GeForce RTX 4070 Direct3D11 vs_5_0 ps_5_0, D3D11)';
@@ -111,8 +138,13 @@ export interface FakeWorld {
   som: {
     getAllObjects(): Map<number, FakeObject>; updateAnimations(dt: number): void; applyVisibility(o: FakeObject): void; updateInteriorVisibility(): void;
     calls: number; animatedObjects: Map<number, { steps: number; update(dt: number): void }>; localPlayerGuid: number;
+    remoteTransitionWorld: object | null; transitionStats: { runs: number; blocked: number };
   };
-  gameUI: { container: { style: { visibility: string }; tagName: string }; updateHUD(): void; calls: number };
+  gameUI: { container: { style: { visibility: string }; tagName: string }; updateHUD(): void; calls: number; appendLineToTab(windowId: number, makeLine: unknown): void; lines: number };
+  /** The fight-only handles on `window.__ac` (see WorldSpec.fight). */
+  fight: { overlay: { frame(nowMs: number): void; calls: number; active: boolean }; spellEffects: { update(dt: number): void; calls: number; activeParticleSystems: Array<{ system: { update(dt: number): void; updates: number }; parent: unknown }> }; disposed(): number };
+  /** Deliver one long-animation-frame (and a longtask of the same length) to every observer a page task has registered (needs spec.fight.observers). */
+  longFrame(ms: number): void;
   sceneManager: { scene: THREE.Scene; renderer: any; frameHook: ((r: unknown, draw: () => void) => void) | null };
   renderer: any;
   tick(): void;
@@ -198,6 +230,20 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
     add(g);
   }
   let cullCastersOn = true; // acDebug.setCullCasters (main.ts)
+  // acDebug.setCreatureWalk (main.ts, dreamweave/perf/creatureWalk.ts): the DreamWeave page default is on; `walks` counts each server root's owned walk per render, reset by each report.
+  let creatureWalkOverride: boolean | null = null;
+  // acDebug.setOffscreenObjects (main.ts, dreamweave/perf/offscreenObjects.ts): the DreamWeave page default is on; the fake camera sees every
+  // other visible server root, so `skipped` counts the rest per render, reset by each report.
+  let offscreenOverride: boolean | null = null;
+  let offscreenSkipped = 0;
+  const offscreenLive = (): boolean => offscreenOverride ?? true;
+  // acDebug.setLodFast (main.ts, dreamweave/perf/lodFast.ts): the DreamWeave page default is on; `skipped` counts two parts per visible server
+  // root per frame while on (their object could not change level), reset by each report.
+  let lodFastOverride: boolean | null = null;
+  let lodFastSkipped = 0;
+  const lodFastLive = (): boolean => lodFastOverride ?? true;
+  let creatureWalks = 0;
+  const creatureWalkLive = (): boolean => creatureWalkOverride ?? true;
   // The doorway flood's candidates: meshes of a punch-held cell group (PortalPunch.ts setCellStencilClip tags the group). The flood is off by default (main.ts doorwayFloodDebug null,
   // `?doorwayflood=` off); with it on the second half is unseen by the walk and hidden for the draw (DoorwayRectCull.update), shown again after it (afterRender).
   const floodRoomMeshes: THREE.Mesh[] = [];
@@ -258,6 +304,13 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
     if (i < (spec.culled ?? 0)) { const o = objects.get(guid)!; o.hiddenByGame = true; o.mesh.visible = false; }
   }
 
+  const fight = spec.fight ?? {};
+  const fightIdle = fight.idle === true;
+  const transitionsPerFrame = fight.transitionsPerFrame ?? 6, transitionMs = fight.transitionMs ?? 0, transitionEvery = fight.transitionEvery ?? 1;
+  let animFrames = 0;
+  const chatPerFrame = fightIdle ? 0 : fight.chatLinesPerFrame ?? 0.5, chatAppendMs = fight.chatAppendMs ?? 0;
+  const overlayMs = fight.overlayMs ?? 0, particleMs = fight.particleMs ?? 0;
+
   class FakeServerObjectManager {
     localPlayerGuid = ME;
     objects = objects;                      // private in the real manager (:748)
@@ -265,6 +318,10 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
     defaultAnims = new Map<number, unknown>(); // :~790
     calls = 0;
     animClock = 0;
+    /** :3625 (an own field, null until main.ts:10621 sets the static world): remote moves run a collision transition only while it is set. */
+    remoteTransitionWorld: object | null = {};
+    /** :3627 */
+    readonly transitionStats = { runs: 0, blocked: 0 };
     getAllObjects(): typeof objects { return this.objects; }
     /** :2309 (private): the mesh is drawn unless the game hides or culls the object. */
     applyVisibility(o: FakeObject): void { if (o.mesh) o.mesh.visible = !o.hiddenByGame; }
@@ -275,6 +332,8 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
       this.calls++; this.animClock += dt; advance(FAKE_COSTS.animBase);
       for (const [, a] of this.animatedObjects) { a.update(dt); advance(FAKE_COSTS.animPerAnimated); }
       this.updateProjectiles(dt);
+      // transitionFor (:3635): each remote move runs one collision transition while the static world is set (inside the real updateAnimations, so objects.anim removes them too).
+      if (this.remoteTransitionWorld && !fightIdle && animFrames++ % transitionEvery === 0) { for (let i = 0; i < transitionsPerFrame; i++) { this.transitionStats.runs++; advance(transitionMs); } }
     }
   }
   const som = new FakeServerObjectManager();
@@ -283,9 +342,39 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
     // GameUI.container is document.body (GameUI.ts:3791 builds it from main.ts:6918's `new GameUI(document.body, ...)`): hiding it blanks the page.
     container = { style: { visibility: '' }, tagName: 'BODY' };
     calls = 0;
+    lines = 0;
     updateHUD(): void { this.calls++; advance(FAKE_COSTS.hud); }
+    /** GameUI.ts:17859 (private): the one place a chat line is appended to a window's log; a PROTOTYPE method. */
+    appendLineToTab(_windowId: number, _makeLine: unknown): void { this.lines++; advance(chatAppendMs); }
   }
   const gameUI = new FakeGameUI();
+
+  // CombatOverlayWiring (dreamweave/combat/CombatOverlayWiring.ts:115-123): `active` while a toggle is on, `frame(nowMs)` a PROTOTYPE method main.ts calls once per frame while active.
+  class FakeCombatOverlay {
+    calls = 0;
+    get active(): boolean { return !fightIdle && fight.overlayActive !== false; }
+    frame(_nowMs: number): void { this.calls++; advance(overlayMs); }
+  }
+  const combatOverlay = new FakeCombatOverlay();
+  // SpellEffects (effects/SpellEffects.ts:33): `activeParticleSystems` (private) and the PROTOTYPE method update(dt), which advances each ParticleSystem (a prototype update).
+  const particleLife = fight.particleLifeFrames ?? 0, particleSpawnEvery = fight.particleSpawnEvery ?? 0;
+  // isDone as ParticleSystem's: true once the emitter has run its life (it only advances inside update, so a stubbed update never ends one).
+  class FakeParticleSystem { updates = 0; get isDone(): boolean { return particleLife > 0 && this.updates >= particleLife; } update(_dt: number): void { this.updates++; advance(particleMs); } dispose(): void { disposed++; } }
+  class FakeSpellEffects {
+    calls = 0;
+    activeParticleSystems: Array<{ system: FakeParticleSystem; parent: unknown }> = Array.from({ length: fightIdle ? 0 : fight.particleSystems ?? 3 }, () => ({ system: new FakeParticleSystem(), parent: null }));
+    // SpellEffects.update (effects/SpellEffects.ts:125-139): advance every emitter, and REAP the ones that are done (removeFromParent, dispose, splice).
+    update(dt: number): void {
+      this.calls++;
+      for (let i = this.activeParticleSystems.length - 1; i >= 0; i--) {
+        const ps = this.activeParticleSystems[i];
+        ps.system.update(dt);
+        if (ps.system.isDone) { ps.system.dispose(); this.activeParticleSystems.splice(i, 1); }
+      }
+    }
+  }
+  let disposed = 0;
+  const spellEffects = new FakeSpellEffects();
 
   const canvas = spec.canvas ?? { width: 1568, height: 775 };
   class FakeRenderer {
@@ -355,6 +444,21 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
     // main.ts acDebug.setCullCasters: no argument reports only.
     acDebug: {
       setCullCasters: (on?: boolean) => { if (on !== undefined) cullCastersOn = !!on; return { on: cullCastersOn, objectPartsCulled: cullCastersOn ? held.length : 0 }; },
+      setOffscreenObjects: (on?: boolean | null) => {
+        if (on !== undefined) offscreenOverride = on === null ? null : !!on;
+        const skipped = offscreenSkipped; offscreenSkipped = 0;
+        return { on: offscreenLive(), override: offscreenOverride, skipped };
+      },
+      setLodFast: (on?: boolean | null) => {
+        if (on !== undefined) lodFastOverride = on === null ? null : !!on;
+        const skipped = lodFastSkipped; lodFastSkipped = 0;
+        return { on: lodFastLive(), override: lodFastOverride, skipped, evaluated: 0, registered: 0 };
+      },
+      setCreatureWalk: (on?: boolean | null) => {
+        if (on !== undefined) creatureWalkOverride = on === null ? null : !!on;
+        const walks = creatureWalks; creatureWalks = 0;
+        return { on: creatureWalkLive(), override: creatureWalkOverride, walks };
+      },
       // main.ts acDebug.setDoorwayFlood: no argument reports only; null follows the page switch (off); the stats are the cull's.
       setDoorwayFlood: (on?: boolean | null, _dry?: boolean) => {
         if (on !== undefined) floodOverride = on === null ? null : !!on;
@@ -391,7 +495,7 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
     __fakeQueryStats: queryStatsFake, // a test sets watchdog / suspendedDraws here
     __fakeDoorStats: doorFake, // a test sets the gates a closed door blocks here
     __ac: {
-      framePhases, sceneManager, serverObjectManager: som, gameUI, ...(gfxDebug ? { gfxDebug } : {}),
+      framePhases, sceneManager, serverObjectManager: som, gameUI, combatOverlay, spellEffects, ...(gfxDebug ? { gfxDebug } : {}),
       landblockObjects: { loadedBuildingMeshes: new Map([[0xa8b4, buildingFallbacks]]) },
       // Like the pools: a new mesh takes the current flag; `undefined` keeps the hook, and the hook is called only while culling is on.
       terrainRenderer: {
@@ -404,20 +508,37 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
     },
   };
   const rafs: Array<(t: number) => void> = [];
-  const ctx = { window: win, performance: { now: () => clock }, requestAnimationFrame: (f: (t: number) => void) => { rafs.push(f); return rafs.length; } };
+  // PerformanceObserver (only with spec.fight.observers): long-animation-frame and longtask entries are delivered by `longFrame`, drained through takeRecords as the page does.
+  const observers: Array<{ type: string; queue: Array<{ entryType: string; duration: number; blockingDuration: number }> }> = [];
+  class FakePerformanceObserver {
+    static supportedEntryTypes = ['long-animation-frame', 'longtask'];
+    private mine: (typeof observers)[number] | null = null;
+    constructor(_cb: unknown) { /* entries are drained with takeRecords */ }
+    observe(o: { type: string }): void { this.mine = { type: o.type, queue: [] }; observers.push(this.mine); }
+    takeRecords(): unknown[] { const q = this.mine?.queue ?? []; if (this.mine) this.mine.queue = []; return q; }
+    disconnect(): void { const i = this.mine ? observers.indexOf(this.mine) : -1; if (i >= 0) observers.splice(i, 1); this.mine = null; }
+  }
+  const ctx: Record<string, unknown> = { window: win, performance: { now: () => clock }, requestAnimationFrame: (f: (t: number) => void) => { rafs.push(f); return rafs.length; }, ...(fight.observers ? { PerformanceObserver: FakePerformanceObserver } : {}) };
 
   let frameNo = 0;
+  let chatAcc = 0;
   const tick = (): void => {
     const t0 = clock;
     frameNo++;
+    // Chat lines arrive in network-message tasks BETWEEN frames, never inside frameStep: their time is in no frame phase (the work metric cannot see it), only in the frame interval.
+    chatAcc += chatPerFrame; while (chatAcc >= 1) { chatAcc--; gameUI.appendLineToTab(8, null); }
     framePhases.begin();
     const jit = spec.jitterMs ?? 0.05;
     advance(0.5 + jit * rnd() + 0.03 * Math.sin(frameNo / 700)); // physics + drift
     framePhases.mark(PHASE.physics);
     som.updateAnimations(1 / 60);
     framePhases.mark(PHASE.anim);
+    if (particleSpawnEvery > 0 && frameNo % particleSpawnEvery === 0) spellEffects.activeParticleSystems.push({ system: new FakeParticleSystem(), parent: null });
+    spellEffects.update(1 / 60); // main.ts:23245 (the fx phase)
+    framePhases.mark(PHASE.fx);
     som.updateInteriorVisibility(); // main.ts:22541: every frame, before the draw, in the stream phase
     framePhases.mark(PHASE.stream);
+    if (combatOverlay.active) combatOverlay.frame(clock); // main.ts:23552, ahead of updateHUD, in the hud phase
     gameUI.updateHUD();
     framePhases.mark(PHASE.hud);
     // DoorwayRectCull.update (main.ts applyDoorwayRectCull, just before the draw): with the cull-casters rule on, the held casters are hidden for the draw and tagged.
@@ -427,6 +548,10 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
     if (doorOn()) doorRuns++;   // one cull update per frame
     if (doorEngaged()) for (const m of doorHidden) m.visible = false;
     sceneManager.render();
+    // The owned walk runs once per visible server root inside the render's scene walk (HiddenSubtreeMatrixSkip skips a hidden root).
+    if (creatureWalkLive()) for (const c of scene.children) if (c.name.startsWith('server_') && c.visible) creatureWalks++;
+    if (lodFastLive()) for (const c of scene.children) if (c.name.startsWith('server_') && c.visible) lodFastSkipped += 2;
+    if (offscreenLive()) { let k = 0; for (const c of scene.children) if (c.name.startsWith('server_') && c.visible && (k++ & 1) === 1) offscreenSkipped++; }
     for (const m of floodHidden) m.visible = true;
     for (const m of queryHidden) m.visible = true;
     for (const m of doorHidden) m.visible = true;
@@ -459,6 +584,8 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
 
   return {
     page, scene, clock: () => clock, som, gameUI, sceneManager, renderer, tick,
+    fight: { overlay: combatOverlay, spellEffects, disposed: () => disposed },
+    longFrame(ms: number): void { for (const o of observers) o.queue.push({ entryType: o.type, duration: ms, blockingDuration: Math.max(0, ms - 50) }); },
     /** Streaming creates a pool mesh (the mesh count is not fixed): it takes the current flag, and the rebuild hook sees it while culling is on. */
     growTerrainPool(): THREE.Mesh { const t = mesh(''); t.frustumCulled = terrainCullOn; terrainMeshes.push(t); add(t); if (terrainCullOn) terrainHook?.(t); return t; },
     /** Whether the page's terrain rebuild hook is installed (test only). */

@@ -172,7 +172,7 @@ import { BackdropClip, backdropClipDryOn, backdropClipHook, backdropClipOn, star
 import { DoorwayRectCull, cullCastersOn, cullCastersToggle, doorCloseDryOn, doorCloseOn, doorwayCullOn, doorwayFloodDryOn, doorwayFloodOn, doorwayPlanesDryOn, doorwayPlanesOn, doorwayQueryDryOn, doorwayQueryOn, doorwayQueryProxyOn, doorwayQuerySuspendOn, runDoorwayRectCull } from './dreamweave/world/doorwayRectCull.js';
 import { DoorwayQueries, applyQuerySuspension, wireQueryResets, type QueryGL } from './dreamweave/world/doorwayQuery.js';
 import type { DoorProbe } from './dreamweave/world/doorwayDoors.js';
-import { cullHiddenCasters, sunShadowsLive } from './dreamweave/gfx/shadows/live.js';
+import { cullHiddenCasters, nearCasterHook, nearCasterRecord, shadowPassGate, sunShadowsLive } from './dreamweave/gfx/shadows/live.js';
 import { furnitureClipOn, safeSyncFurnitureClip } from './dreamweave/world/furnitureClip.js';
 import { objectClipOn, objectClipRoots, safeSyncObjectClip } from './dreamweave/world/objectClip.js';
 import { wireActionRootMotion } from './dreamweave/world/actionRootMotion.js';
@@ -184,6 +184,14 @@ import { drainSliceOn, warmCensusOn, warmSliceOn } from './dreamweave/perf/perfS
 import { applyTerrainCull } from './dreamweave/perf/terrainCull.js';
 import { installActivityGate } from './dreamweave/perf/activityGate.js';
 import { installObjectBatch, objectBatchOn, type ObjectBatchRegistry } from './dreamweave/perf/objectBatch/index.js';
+import { creatureWalkOn, creatureWalkOverride, creatureWalkStats, setCreatureWalkOverride } from './dreamweave/perf/creatureWalk.js';
+import { lodFastOn, lodFastOverride, lodFastStats, setLodFastOverride } from './dreamweave/perf/lodFast.js';
+import {
+  offscreenObjectsOn, offscreenObjectsOverride, setOffscreenObjectsOverride,
+} from './dreamweave/perf/offscreenObjects.js';
+import { offscreenHoldsLight } from './dreamweave/perf/offscreenLightKeep.js';
+import { createOffscreenWiring } from './dreamweave/perf/offscreenWiring.js';
+import { refreshSubtree, setVisibleQuiet } from './scene/HiddenSubtreeMatrixSkip.js';
 import { perfViewChatHandled, readCaptureState } from './dreamweave/perf/scenarioCapture.js';
 import { applyStaffFlagsFromDesc, clearStaffFlags } from './dreamweave/staffFlags.js';
 import { installWarmCensus, type CensusRenderer } from './dreamweave/perf/WarmCensus.js';
@@ -3472,6 +3480,23 @@ async function main() {
   const gameLoop = new GameLoop(10);
   gameLoop.setPlayerState(playerState);
   let playerModel: THREE.Group | null = null;
+  // DreamWeave perf (perf-lab lead 2, dreamweave/perf/offscreenObjects.ts, `?offscreenobjects=0` off): a server object outside the
+  // frustum skips the matrix walk, the draw descent, the object batch's walk and its DegradeLod update for the frame.
+  // The shadow expectation, the near-cascade volume and the shadow pass's safety net (nearCasterHook) are wired in
+  // dreamweave/perf/offscreenWiring.ts; a failing or removed net turns the feature off for the page.
+  const offscreenObjects = createOffscreenWiring({
+    scene: sceneManager.scene,
+    objects: () => serverObjectManager?.getAllObjects(),
+    excluded: (root) => root === playerModel,
+    hooks: { setVisibleQuiet, refreshSubtree },
+    holdsLight: offscreenHoldsLight,
+    sunShadowsLive,
+    shadowPassGate,
+    nearCasterRecord,
+    nearCasterHook,
+  });
+  /** The world draw, made once (offscreenObjects.draw runs it between the hide and the show). */
+  const renderWorld = (): void => { sceneManager.render(); };
   /** Bumped when the player's parts are rebuilt in place (same playerModel instance): the combat overlay re-measures the body height. */
   let playerModelRebuilds = 0;
   /** CORE.17.q.b — the light set the player model was last switched to (true = in a cell). */
@@ -18299,6 +18324,38 @@ async function main() {
         // castersHidden: the shadow casters this update hid for the draw (what the toggle changes); shadowsLive: whether the effects in force carry shadows (the old rule only keeps a caster then).
         return { on: cullCastersDebugOn, ...doorwayRectCull.stats, castersHidden: cullHiddenCasters.length, shadowsLive: sunShadowsLive.on };
       },
+      /**
+       * DreamWeave perf - A/B: server objects' owned matrix walk (dreamweave/perf/creatureWalk.ts; `?creaturewalk=0` is the page switch). true / false
+       * force it, null hands it back to the page switch, no argument reports only. `walks` counts owned-walk calls since the last report (the
+       * perf-lab `creature.walk.off` control reads it per frame).
+       */
+      setCreatureWalk: (on?: boolean | null) => {
+        if (on !== undefined) setCreatureWalkOverride(on === null ? null : !!on);
+        const walks = creatureWalkStats.walks;
+        creatureWalkStats.walks = 0;
+        return { on: creatureWalkOn(), override: creatureWalkOverride(), walks };
+      },
+      /**
+       * DreamWeave perf - A/B: server objects outside the frustum skip the draw-only work (dreamweave/perf/offscreenObjects.ts;
+       * `?offscreenobjects=0` is the page switch). true / false force it, null hands it back to the page switch, no argument reports
+       * only. The counters run since the last report (the perf-lab `creature.offscreen.off` control reads `skipped` per frame).
+       */
+      setOffscreenObjects: (on?: boolean | null) => {
+        if (on !== undefined) setOffscreenObjectsOverride(on === null ? null : !!on);
+        return { on: offscreenObjectsOn() && !offscreenObjects.hasFailed, failed: offscreenObjects.hasFailed, override: offscreenObjectsOverride(), suppressedNow: offscreenObjects.suppressedCount, ...offscreenObjects.readStats() };
+      },
+      /**
+       * DreamWeave perf - A/B: DegradeLod.updateParts tests each object once and evaluates its parts only when one could change level
+       * (dreamweave/perf/lodFast.ts; `?lodfast=0` is the page switch). true / false force it, null hands it back to the page switch, no
+       * argument reports only. `skipped` / `evaluated` count parts since the last report (the perf-lab `lod.fast.off` control reads
+       * `skipped` per frame).
+       */
+      setLodFast: (on?: boolean | null) => {
+        if (on !== undefined) setLodFastOverride(on === null ? null : !!on);
+        const skipped = lodFastStats.skipped, evaluated = lodFastStats.evaluated;
+        lodFastStats.skipped = 0; lodFastStats.evaluated = 0;
+        return { on: lodFastOn(), override: lodFastOverride(), skipped, evaluated, registered: degradeLod.partCount };
+      },
       /** CORE.14.b.1 — deterministic camera yaw for perf/visual captures. */
       setPlayerYaw: (yaw: number) => {
         cameraController.playerYaw = yaw;
@@ -23602,6 +23659,8 @@ async function main() {
     degradeLod.tick(dt);
     // BUG.chargen-preview-after-sweep — only the world scene's parts take the
     // world camera's distance; the UI viewports' own scenes stay at level 0.
+    // DreamWeave perf (offscreenObjects): this frame's camera is final; suppressed objects keep their degrade levels below.
+    offscreenObjects.decide(sceneManager.camera);
     degradeLod.updateParts(datLightViewerPos, sceneManager.scene);
     sceneryPool.updateLod(datLightViewerPos);
     staticsPool.updateLod(datLightViewerPos);
@@ -23647,7 +23706,8 @@ async function main() {
       }
       const mem = firstDrawUploads ? sceneManager.renderer?.info.memory : undefined;
       const tex0 = mem ? mem.textures : 0, geo0 = mem ? mem.geometries : 0, r0 = mem ? performance.now() : 0;
-      sceneManager.render();
+      // DreamWeave perf (offscreenObjects): the suppressed roots are hidden for this draw only.
+      offscreenObjects.draw(sceneManager.camera, sceneManager.indoorView != null, renderWorld);
       if (isDreamWeave()) doorwayRectCull.afterRender();
       if (mem && firstDrawUploads) {
         firstDrawUploads.frame(now, gameUI.portalSpaceState, gameUI.portalSpaceCovering, { textures: tex0, geometries: geo0 },
@@ -23777,6 +23837,8 @@ async function main() {
     spellEffects, physicsScriptPlayer,
     ambientSoundManager, combatController, inventoryController, magicController,
     get animController() { return animController; },
+    /** Perf lab (combat.overlay.off ablation): the combat overlay's wiring, null until it is built. Debug globals only (diag builds). */
+    get combatOverlay() { return combatOverlay; },
     serverObjectManager, selectionLighting, movementSync, layoutRenderer, skybox,
     get playerModel() { return playerModel; },
     /** Own character GUID (ACE mode) — lets live probes self-appraise for

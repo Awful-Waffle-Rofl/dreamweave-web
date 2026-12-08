@@ -396,6 +396,12 @@ export function ledgerDirOf(env: NodeJS.ProcessEnv = process.env): string { retu
  * marker never leaks into a unit test), else RESTORE-OWED next to the ledgers. Every goto repairs the account while it exists (perf-scenario repairOwedAccount).
  */
 export function restoreOwedPath(env: NodeJS.ProcessEnv = process.env): string { return env.PERF_RESTORE_OWED_FILE || join(DEFAULT_CROWD_LEDGER_DIR, 'RESTORE-OWED'); }
+/**
+ * The marker a goto writes BEFORE it sends `@god` (a combat scenario's prep): PERF_GOD_OWED_FILE (vitest points it at a path that never exists), else GOD-OWED next to the ledgers. `@god` is
+ * a character state that outlives the run and that no scenario's prep undoes, so while the marker exists the account is owed an `@ungod`: perf-crowd-restore sends it whatever `--crowd` name was
+ * given (the combat and standing replays share one ledger) and removes the marker, and a goto of a scenario that does not itself send `@god` repairs it first (perf-scenario repairOwedAccount).
+ */
+export function godOwedPath(env: NodeJS.ProcessEnv = process.env): string { return env.PERF_GOD_OWED_FILE || join(ledgerDirOf(env), 'GOD-OWED'); }
 export function ledgerPath(name: string, dir: string = DEFAULT_CROWD_LEDGER_DIR): string { return join(dir, `${name}.json`); }
 
 /** The scenario's ledger; [] when there is none. A ledger that cannot be parsed throws: guessing "empty" would leave spawns that no cleanup will ever find. */

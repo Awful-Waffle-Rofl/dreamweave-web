@@ -653,12 +653,24 @@ const GUARD = /(?<!function )(?:assertLocalCrowdTarget|guardCrowdSession|refuseN
 describe('wiring (source scans: the live tools cannot drift from the rules)', () => {
   /** Files that import crowd-spawn but never log in: crowd-spawn itself, and perf-scenario's lib, which only asks crowdPlanProblems for the schema check. */
   const NEVER_LOGS_IN = ['lib/crowd-spawn.ts', 'lib/perf-scenario.ts', 'gen-crowd-scenarios.ts']; // the generator imports worldToCell only and writes files
+  /** Files that import crowd-spawn for its error classes only and log in through perf-ablate's openSession (which carries the guard), never by their own enterWorld. */
+  const LOGS_IN_VIA_ABLATE = ['perf-pixel-twin.ts'];
   it('exactly the known tools import crowd-spawn, so a NEW one has to be looked at here', () => {
     const importers = toolFiles().filter((f) => IMPORTS_CROWD.test(f.text)).map((f) => f.rel).sort();
-    expect(importers).toEqual(['gen-crowd-scenarios.ts', 'lib/perf-ab-session.ts', 'lib/perf-scenario.ts', 'perf-ablate.ts', 'perf-crowd-restore.ts', 'perf-drawcall-probe.ts', 'perf-scenario.ts', 'perf-world-reset.ts']);
+    expect(importers).toEqual(['gen-crowd-scenarios.ts', 'lib/perf-ab-session.ts', 'lib/perf-scenario.ts', 'perf-ablate.ts', 'perf-crowd-restore.ts', 'perf-drawcall-probe.ts', 'perf-pixel-twin.ts', 'perf-scenario.ts', 'perf-world-reset.ts']);
+  });
+  it('a tool that logs in through perf-ablate\'s session has no enterWorld of its own and opens the session only through perf-ablate\'s deps', () => {
+    for (const rel of LOGS_IN_VIA_ABLATE) {
+      const f = toolFiles().find((x) => x.rel === rel)!;
+      expect(f, rel).toBeDefined();
+      expect(f.text, rel).not.toMatch(/enterWorld\(/);
+      expect(f.text, rel).toMatch(/import \{[^}]*\bdefaultDeps\b[^}]*\} from '\.\/perf-ablate\.ts'/);
+      expect(f.text, rel).toMatch(/deps\.openSession\(/);
+      expect(f.text, rel).not.toMatch(/from '[^']*game-session\.ts'/); // enterWorld's module: the login is perf-ablate's, not its own
+    }
   });
   it('every tool that imports crowd-spawn and logs in calls the local-target guard, and every enterWorld( is preceded by a guard CALL in the same function', () => {
-    for (const f of toolFiles().filter((x) => IMPORTS_CROWD.test(x.text) && !NEVER_LOGS_IN.includes(x.rel))) {
+    for (const f of toolFiles().filter((x) => IMPORTS_CROWD.test(x.text) && !NEVER_LOGS_IN.includes(x.rel) && !LOGS_IN_VIA_ABLATE.includes(x.rel))) {
       expect(f.text, f.rel).toMatch(/assertLocalCrowdTarget\(/);
       const worlds = [...f.text.matchAll(/await enterWorld\(/g)].map((m) => m.index!);
       expect(worlds.length, `${f.rel} has no enterWorld( call`).toBeGreaterThan(0);
@@ -1205,5 +1217,44 @@ describe('the generated crowd scenarios (tools/gen-crowd-scenarios.ts): the nest
     expect(excStands().filter((s) => !s.certain)).toHaveLength(7); // rows -540, -530 (3 each) and the centre spot: the assumed-grid stands, named so they can be checked live
     expect(mlStands()).toHaveLength(40);
     expect(CROWD_WCID).toBe(1008454);
+  });
+});
+
+describe('ml-fight-replay (perf-lab/scenarios/ml-fight-replay.json): the 49-creature plan through spawnCrowdTask', () => {
+  const replay = (): PerfScenario => loadScenario('ml-fight-replay');
+  const capture = (): PerfScenario => loadScenario('ml-fight');
+  it('creates 49 objects with the capture\'s wcid counts, each on the spot the plan puts it, and reads no terrain (the stands carry their own heights)', async () => {
+    const s = replay();
+    const srv = new FakeServer({ noTerrain: true }, s.teleport);
+    const r = await spawnCrowdTask(srv.page, s, opts(srv));
+    expect(r).toMatchObject({ planned: 49, already: 0, spawned: 49 });
+    const made = dyn(srv);
+    expect(made).toHaveLength(49);
+    const counts: Record<string, number> = {};
+    for (const o of made) counts[String(o.wcid)] = (counts[String(o.wcid)] ?? 0) + 1;
+    expect(counts).toEqual(capture().population.expect!.byWcid);
+    // every planned spot is filled by an object of ITS wcid, and no object is claimed twice
+    const taken = new Set<number>();
+    for (const p of planSpawns(s)) {
+      const i = made.findIndex((o, k) => !taken.has(k) && o.wcid === p.wcid && Math.hypot(o.x - p.wx, o.z - p.wz) < 0.05);
+      expect(i, `wcid ${p.wcid} spot ${p.index} at ${p.wx.toFixed(2)},${p.wz.toFixed(2)}`).toBeGreaterThanOrEqual(0);
+      taken.add(i);
+    }
+    expect(taken.size).toBe(49);
+    expect(srv.trace.some((t) => t.includes('terrainCollision'))).toBe(false);
+    // the character stood at each stand's own teleloc, verbatim, in plan order, and went back to the scenario position
+    const tele = srv.commands.filter((c) => c.startsWith('@teleloc'));
+    expect(tele).toEqual([...s.population.spawn!.flatMap((e) => e.stands!.map((st) => st.teleloc)), s.teleport]);
+    expect(srv.commands.filter((c) => c.startsWith('@createliveops'))).toHaveLength(49);
+    // the ledger is the replay's own (crowdId), not the scenario-name or the crowd-ml one
+    expect(readLedger('ml-fight-replay', ledgerDir)).toHaveLength(49);
+    expect(existsSync(ledgerPath('crowd-ml', ledgerDir))).toBe(false);
+  });
+  it("a server that creates nothing is refused: the spawn step throws instead of reporting a crowd that is not there", async () => {
+    const s = replay();
+    // the fake server ignores every create: 0 of 49 confirm
+    const none = new FakeServer({ noTerrain: true, ignoreCreate: true }, s.teleport);
+    await expect(spawnCrowdTask(none.page, s, opts(none))).rejects.toThrow(CrowdSpawnError);
+    expect(dyn(none)).toHaveLength(0);
   });
 });

@@ -1,0 +1,264 @@
+/**
+ * Self-test for tools/perf-pixel-twin.ts and tools/lib/pixel-twin-lib.ts (no browser): the page tasks run in node:vm against a fake
+ * page whose game loop draws each creature as a rectangle, the background through Math.random and performance.now (so only a frozen
+ * clock and a replayed random stream give identical frames), and whose switches can be made to break the picture on purpose.
+ * Usage: npx tsx tools/perf-pixel-twin.selftest.ts   (exit 1 on a failed check)
+ *
+ * The injected difference the task asks for: the `offscreen-hides` fake hides one on-screen creature in the draw whenever the
+ * offscreen switch is on, and the twin must report it in allVsOff and offscreenVsOff only, with that creature's box, and exit 4.
+ */
+import vm from 'node:vm';
+import {
+  COMPARE_JS, FINISH_INSTALL_JS, INJ_MIN_PIXELS, INSTALL_TWIN_JS, UNINSTALL_TWIN_JS, armPngTask, diffPngTask, formatSampleRow, judgeRun, judgeSample, sampleTwinTask,
+  type PixelDiff, type SampleResult,
+} from './lib/pixel-twin-lib.ts';
+import { DEFAULT_WARM, parseArgs, startSweepTask, withTimeOfDay } from './perf-pixel-twin.ts';
+import type { PerfScenario } from './lib/perf-scenario.ts';
+
+setTimeout(() => { console.error('selftest watchdog: still running after 60 s'); process.exit(1); }, 60_000).unref();
+
+let fail = 0;
+const check = (name: string, ok: boolean, detail = ''): void => { if (!ok) { fail++; console.error(`FAIL ${name} ${detail}`); } else console.log(`ok   ${name} ${detail}`); };
+
+// ---- the byte comparison -------------------------------------------------------------------------------------------------------
+const twinCompare = new Function(`${COMPARE_JS}; return twinCompare;`)() as (a: Uint8Array, b: Uint8Array, w: number, h: number) => PixelDiff;
+{
+  const w = 4, h = 3;
+  const a = new Uint8Array(w * h * 4).fill(7), b = a.slice();
+  check('compare: identical buffers', JSON.stringify(twinCompare(a, b, w, h)) === JSON.stringify({ n: 0, maxD: 0, bbox: null }));
+  b[(0 * w + 1) * 4 + 2] = 7 + 9; // bottom row (readPixels row 0), x 1, blue +9
+  const d = twinCompare(a, b, w, h);
+  check('compare: one pixel, its delta, and its box in screen orientation (readPixels row 0 is the bottom row)', d.n === 1 && d.maxD === 9 && JSON.stringify(d.bbox) === JSON.stringify([1, 2, 1, 2]), JSON.stringify(d));
+  const c = a.slice(); c[(2 * w + 3) * 4 + 3] = 0;
+  const e = twinCompare(a, c, w, h);
+  check('compare: an alpha-only difference counts (byte for byte)', e.n === 1 && e.maxD === 7 && JSON.stringify(e.bbox) === JSON.stringify([3, 0, 3, 0]), JSON.stringify(e));
+}
+
+// ---- the fake page -------------------------------------------------------------------------------------------------------------
+type Bug = 'none' | 'offscreen-hides' | 'walk-shifts' | 'drift' | 'control-blind' | 'camera-ease' | 'visibility-reset';
+interface Creature { guid: number; name: string; itemType: number; mesh: { visible: boolean; parent: { visible: boolean; parent: null }; matrixWorld: { elements: number[] } }; rect: [number, number, number, number] }
+
+const W = 128, H = 64;
+function fakePage(bug: Bug, opts: { behind?: boolean } = {}) {
+  const root = { visible: true, parent: null };
+  const mk = (guid: number, wx: number, rect: [number, number, number, number]): Creature => ({
+    guid, name: `c${guid}`, itemType: 0x10, rect,
+    mesh: { visible: true, parent: root, matrixWorld: { elements: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, wx, -1, opts.behind ? 5 : -5, 1] } },
+  });
+  // Rects in readPixels rows (x0, y0 from the bottom, x1, y1 exclusive). c1 is the nearest on screen: the positive control hides it.
+  const creatures = [mk(1, 0.5, [20, 8, 36, 24]), mk(2, -1.5, [60, 40, 80, 56]), mk(3, 1.5, [100, 4, 120, 18])];
+  creatures[0].mesh.matrixWorld.elements[14] = opts.behind ? 4 : -4;
+  const fb = new Uint8Array(W * H * 4);
+  const sw: Record<'walk' | 'off' | 'lod', boolean | null> = { walk: null, off: null, lod: null };
+  const counters = { walks: 0, skipped: 0, evaluated: 0 };
+  const on = (k: 'walk' | 'off' | 'lod'): boolean => sw[k] ?? true;
+  const raf: Array<(t: number) => void> = [];
+  let drawn = 0;
+  let M: Math = Math;
+  let clock = 1000;
+  const g: Record<string, unknown> = {};
+  const perf = { now: () => (clock += 0.25) };
+  const vec = (...v: number[]) => ({ v, toArray(): number[] { return [...this.v]; }, fromArray(a: number[]): void { this.v = [...a]; } });
+  const sm = {
+    renderer: { getContext: () => gl },
+    camera: { position: vec(3, 0, 0), quaternion: vec(0, 0, 0, 1), scale: vec(1, 1, 1), updateMatrixWorld: () => undefined, matrixWorldInverse: { elements: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1] }, projectionMatrix: { elements: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, -1, -1, 0, 0, -0.1, 0] } },
+    hideForDraw: null as Creature | null,
+    render(): void {
+      if (g.__throwInRender) throw new Error('the draw threw');
+      drawn++;
+      const R = M.random();
+      const t = (g.performance as { now(): number }).now();
+      for (let i = 0; i < fb.length; i += 4) { fb[i] = 10; fb[i + 1] = 20; fb[i + 2] = 30; fb[i + 3] = 255; }
+      fb[Math.floor(R * W * H) * 4] = 200;           // a particle: identical only under a replayed random stream
+      fb[1] = Math.floor(t) & 255;                   // a time uniform: identical only under a stopped clock
+      if (bug === 'drift') fb[5] = drawn & 255;       // state that moves with every draw: the repeat control must catch it
+      fb[9] = Math.floor(sm.camera.position.v[0] * 1e9) & 255; // a camera-dependent pixel: identical only under a still (or pinned) camera
+      for (const c of creatures) {
+        if (!c.mesh.visible && bug !== 'control-blind') continue;
+        if (sm.hideForDraw === c) continue;
+        const shift = bug === 'walk-shifts' && on('walk') && c === creatures[1] ? 1 : 0;
+        const [x0, y0, x1, y1] = c.rect;
+        for (let y = y0; y < y1; y++) for (let x = x0 + shift; x < x1 + shift; x++) { const i = (y * W + x) * 4; fb[i] = 40 * c.guid; fb[i + 1] = 90; fb[i + 2] = 255 - 30 * c.guid; }
+      }
+      if (on('walk')) counters.walks += creatures.length;
+    },
+  };
+  const gl = {
+    drawingBufferWidth: W, drawingBufferHeight: H, RGBA: 0x1908, UNSIGNED_BYTE: 0x1401,
+    readPixels: (_x: number, _y: number, w: number, h: number, _f: number, _t: number, out: Uint8Array) => { out.set(fb.subarray(0, w * h * 4)); },
+  };
+  // The game loop: re-register first (as main.ts animate does), then the frame: the offscreen draw hides, the world render.
+  function animate(_t: number): void {
+    (g.window as { requestAnimationFrame(cb: (t: number) => void): number }).requestAnimationFrame(animate);
+    if (on('lod')) counters.skipped += 2; else counters.evaluated += 2;
+    if (bug === 'camera-ease') sm.camera.position.v[0] += 1e-9; // the viewer frame still easing at dt 0
+    if (bug === 'visibility-reset') for (const c of creatures) c.mesh.visible = true; // the frame step re-derives every root's visible (applyVisibility)
+    if (bug === 'offscreen-hides' && on('off')) sm.hideForDraw = creatures[0];
+    try { (g.__ac as { sceneManager: { render(): void } }).sceneManager.render(); } finally { sm.hideForDraw = null; }
+  }
+  const acDebug = {
+    setCreatureWalk: (v?: boolean | null) => { if (v !== undefined) sw.walk = v; const walks = counters.walks; counters.walks = 0; return { on: on('walk'), override: sw.walk, walks }; },
+    setOffscreenObjects: (v?: boolean | null) => { if (v !== undefined && g.__throwSetOff) throw new Error('setOffscreenObjects threw'); if (v !== undefined) sw.off = v; return { on: on('off'), failed: false, override: sw.off, suppressedNow: on('off') ? 1 : 0 }; },
+    setLodFast: (v?: boolean | null) => { if (v !== undefined) sw.lod = v; const r = { on: on('lod'), override: sw.lod, skipped: counters.skipped, evaluated: counters.evaluated }; counters.skipped = 0; counters.evaluated = 0; return r; },
+    setPlayerYaw: () => 0,
+  };
+  const objects = new Map(creatures.map((c) => [c.guid, c]));
+  const realRaf = (cb: (t: number) => void): number => { raf.push(cb); return raf.length; };
+  Object.assign(g, {
+    performance: perf, acDebug, requestAnimationFrame: realRaf,
+    __ac: { sceneManager: sm, serverObjectManager: { getAllObjects: () => objects }, playerModel: null },
+  });
+  g.window = g;
+  const ctx = vm.createContext(g);
+  M = vm.runInContext('Math', ctx) as Math;
+  const run = <T>(js: string): T => JSON.parse(JSON.stringify(vm.runInContext(js, ctx))) as T;
+  /** n real frames: every queued callback once per frame, at an advancing timestamp. */
+  const frames = (n: number): void => { for (let k = 0; k < n; k++) { const q = raf.splice(0); for (const cb of q) cb(16 * k); } };
+  // The loop has been running before the tool arrives.
+  raf.push(animate);
+  return { g, ctx, run, frames, raf, sw, sm, animate, realRaf, perf, creatures, M: () => M };
+}
+
+function installed(bug: Bug, opts: { behind?: boolean } = {}) {
+  const p = fakePage(bug, opts);
+  const renderBefore = p.sm.render;
+  const i = p.run<{ ok: boolean }>(INSTALL_TWIN_JS);
+  p.frames(3);
+  const f = p.run<{ found: boolean; seen: number }>(FINISH_INSTALL_JS);
+  return { ...p, i, f, renderBefore };
+}
+
+const task = sampleTwinTask({ warm: DEFAULT_WARM });
+const rect = (c: Creature): [number, number, number, number] => [c.rect[0], H - c.rect[3], c.rect[2] - 1, H - 1 - c.rect[1]];
+
+{
+  const p = installed('none');
+  check('install: the loop callback is the one the world render runs inside', p.i.ok && p.f.found && (p.g.__twin as { loop: unknown }).loop === p.animate, JSON.stringify(p.f));
+  check('install: requestAnimationFrame and sceneManager.render are unwrapped after the watch', p.g.requestAnimationFrame === p.realRaf && p.sm.render === p.renderBefore);
+  const queued = p.raf.length;
+  const realNow = p.perf.now, realRandom = p.M().random, renderBefore = p.sm.render;
+  const s = p.run<SampleResult>(task);
+  const j = judgeSample(s);
+  check('honest switches: every comparison is 0 and the sample is identical', s.ok && j.verdict === 'identical' && ['allVsOff', 'walkVsOff', 'offscreenVsOff', 'lodVsOff', 'repeat'].every((k) => s.cmp[k as 'repeat']!.n === 0), JSON.stringify({ cmp: s.cmp, why: s.why, j }));
+  const c1 = p.creatures[0];
+  const areaOf = (c: Creature): number => (c.rect[2] - c.rect[0]) * (c.rect[3] - c.rect[1]);
+  check('honest switches: the positive control hid the on-screen creatures (nearest first, all three here) and saw exactly their pixels',
+    s.injected?.guid === 1 && s.injected?.count === 3 && s.cmp.injVsOff!.n === p.creatures.reduce((a, c) => a + areaOf(c), 0) && s.cmp.injVsOff!.n >= INJ_MIN_PIXELS, JSON.stringify({ inj: s.injected, d: s.cmp.injVsOff, c1: c1.guid }));
+  check('honest switches: each capture frame rendered the world once', Object.values(s.arms).every((a) => a!.renders === 1));
+  check('honest switches: the arms took their switch states and the work counters read the capture frame only', s.arms.ALL!.walks === 3 && s.arms.OFF!.walks === 0 && s.arms.LOD!.lodSkipped === 2 && s.arms.LOD!.lodEvaluated === 0 && s.arms.OFF!.lodEvaluated === 2 && s.arms.OFFSCREEN!.suppressed === 1, JSON.stringify(s.arms));
+  check('the sample swallowed the loop\'s own re-registrations (still exactly one pending loop callback)', p.raf.length === queued, `${queued} -> ${p.raf.length}`);
+  check('the sample put back the clock, the random stream, the switches and the hidden creature', p.perf.now === realNow && p.M().random === realRandom && p.sw.walk === null && p.sw.off === null && p.sw.lod === null && p.creatures.every((c) => c.mesh.visible) && p.sm.render === renderBefore && p.g.requestAnimationFrame === p.realRaf);
+  check('judgeRun: identical samples with the control observed exit 0', judgeRun([s, s]).exitCode === 0, judgeRun([s, s]).summary);
+  check('formatSampleRow names the verdict', /IDENTICAL$/.test(formatSampleRow(0, 12, s)), formatSampleRow(0, 12, s));
+  p.run(UNINSTALL_TWIN_JS);
+  check('uninstall drops the handle', p.g.__twin === undefined);
+}
+
+{
+  // The injected difference: the offscreen switch hides creature 1 in the draw.
+  const p = installed('offscreen-hides');
+  const s = p.run<SampleResult>(task);
+  const j = judgeSample(s);
+  const c1 = p.creatures[0], area = (c1.rect[2] - c1.rect[0]) * (c1.rect[3] - c1.rect[1]);
+  check('injected (offscreen hides a creature): allVsOff and offscreenVsOff carry exactly its pixels and box', s.cmp.allVsOff!.n === area && s.cmp.offscreenVsOff!.n === area && JSON.stringify(s.cmp.allVsOff!.bbox) === JSON.stringify(rect(c1)), JSON.stringify(s.cmp));
+  check('injected: the walk and lod comparisons stay 0 (the difference is attributed to its switch)', s.cmp.walkVsOff!.n === 0 && s.cmp.lodVsOff!.n === 0);
+  check('injected: the sample differs and the run exits 4', j.verdict === 'differs' && judgeRun([s]).exitCode === 4, JSON.stringify(j));
+}
+
+{
+  const p = installed('walk-shifts');
+  const s = p.run<SampleResult>(task);
+  check('a switch that moves a creature by one pixel is caught in walkVsOff and allVsOff only', s.cmp.walkVsOff!.n > 0 && s.cmp.allVsOff!.n > 0 && s.cmp.offscreenVsOff!.n === 0 && s.cmp.lodVsOff!.n === 0 && judgeSample(s).verdict === 'differs', JSON.stringify(s.cmp));
+}
+
+{
+  const p = installed('drift');
+  const s = p.run<SampleResult>(task);
+  const j = judgeSample(s);
+  check('a frame that changes with every draw fails the repeat control: untrusted, exit 3', j.verdict === 'untrusted' && /repeat control/.test(j.reasons.join(' ')) && judgeRun([s]).exitCode === 3, JSON.stringify(j));
+}
+
+{
+  const p = installed('camera-ease');
+  const s = p.run<SampleResult>(task);
+  const j = judgeSample(s);
+  check('a camera that still eases at dt 0 is pinned to the task\'s first draw: identical, and the correction is reported',
+    j.verdict === 'identical' && (s.camPinDelta ?? 0) > 0 && (s.camPinDelta ?? 1) < 1e-6, JSON.stringify({ j, d: s.camPinDelta, rep: s.cmp.repeat }));
+}
+
+{
+  const p = installed('visibility-reset');
+  const s = p.run<SampleResult>(task);
+  const j = judgeSample(s);
+  check('a frame step that re-derives every root\'s visible each frame still lets the positive control hide its creatures (for the draw)',
+    j.verdict === 'identical' && (s.cmp.injVsOff?.n ?? 0) >= INJ_MIN_PIXELS && p.creatures.every((c) => c.mesh.visible), JSON.stringify({ j, inj: s.cmp.injVsOff }));
+}
+
+{
+  // A sample that throws mid-arm (inside the INJ arm's draw, its creatures hidden) with overrides the page already had: everything the
+  // task installed is put back, and the switches return to the page's own overrides, not to "none".
+  const p = installed('none');
+  p.sw.walk = false; p.sw.off = true; p.sw.lod = null;
+  const realNow = p.perf.now, realRandom = p.M().random;
+  const s = p.run<SampleResult>(sampleTwinTask({ warm: DEFAULT_WARM, armHook: "(name) => { if (name === 'INJ') window.__throwInRender = true; }" }));
+  p.g.__throwInRender = false;
+  check('a sample that throws mid-arm reports failure and puts back the clock, the random stream, render, rAF, the hidden creatures and the page\'s own overrides',
+    !s.ok && /the draw threw/.test(s.why ?? '') && p.perf.now === realNow && p.M().random === realRandom && p.sm.render === p.renderBefore
+      && p.g.requestAnimationFrame === p.realRaf && p.creatures.every((c) => c.mesh.visible) && p.sw.walk === false && p.sw.off === true && p.sw.lod === null,
+    JSON.stringify({ ok: s.ok, why: (s.why ?? '').slice(0, 80), sw: p.sw, vis: p.creatures.map((c) => c.mesh.visible) }));
+}
+
+{
+  // One restoring setter throws: the others are still put back (each setter has its own try).
+  const p = installed('none');
+  p.sw.walk = false; p.sw.off = null; p.sw.lod = false;
+  const s = p.run<SampleResult>(sampleTwinTask({ warm: DEFAULT_WARM, armHook: "(name) => { if (name === 'ALL2') window.__throwSetOff = true; }" }));
+  p.g.__throwSetOff = false;
+  check('a restoring setter that throws leaves the other switches restored to the page\'s overrides',
+    s.ok && p.sw.walk === false && p.sw.lod === false, JSON.stringify({ ok: s.ok, why: (s.why ?? '').slice(0, 80), sw: p.sw }));
+}
+
+{
+  const p = installed('control-blind');
+  const s = p.run<SampleResult>(task);
+  const j = judgeSample(s);
+  check('a capture that does not see the hidden creature fails the positive control: untrusted', j.verdict === 'untrusted' && /positive control was not observed/.test(j.reasons.join(' ')), JSON.stringify(j));
+}
+
+{
+  const p = installed('none', { behind: true });
+  const s = p.run<SampleResult>(task);
+  check('no creature on screen: the control is not available for the sample (injected null), the sample itself is identical', s.injected === null && judgeSample(s).verdict === 'identical');
+  check('judgeRun: a run in which the control was never observed exits 3', judgeRun([s]).exitCode === 3 && judgeRun([]).exitCode === 3);
+}
+
+{
+  const p = fakePage('none');
+  const s = p.run<SampleResult>(task);
+  check('a sample without the install refuses (no loop handle)', !s.ok && /installTwinTask first/.test(s.why ?? '') && judgeSample(s).verdict === 'untrusted');
+}
+
+// ---- the other page tasks parse -------------------------------------------------------------------------------------------------
+for (const [n, js] of [['install', INSTALL_TWIN_JS], ['finish', FINISH_INSTALL_JS], ['uninstall', UNINSTALL_TWIN_JS], ['arm png', armPngTask('ALL')], ['diff png', diffPngTask('ALL', 'OFF')], ['sweep', startSweepTask(0, Math.PI * 2, 60000)], ['sample', task]] as const) {
+  let ok = true; try { new vm.Script(js); } catch { ok = false; }
+  check(`page task parses: ${n}`, ok);
+}
+
+// ---- arguments -----------------------------------------------------------------------------------------------------------------
+{
+  const fixed = () => new Date('2026-12-08T10:00:00Z');
+  const d = parseArgs([], fixed);
+  check('defaults: ml-fight-replay, 40 frames over 60 s, a full turn, the scenario time pin, warm = SH_FAR_EVERY - 1', d.scenario === 'ml-fight-replay' && d.frames === 40 && d.spanMs === 60000 && d.sweepDeg === 360 && d.timeOfDay === null && d.warm === 3, JSON.stringify(d));
+  const n = parseArgs(['--scenario', 'x', '--time-of-day', '0.5', '--frames', '5', '--label', 'noon'], fixed);
+  check('--time-of-day and --scenario are taken', n.scenario === 'x' && n.timeOfDay === 0.5 && n.frames === 5 && n.label === 'noon');
+  const throws = (a: string[]): boolean => { try { parseArgs(a, fixed); return false; } catch { return true; } };
+  check('--warm below SH_FAR_EVERY - 1 is refused (an arm would capture the previous arm\'s far cascade)', throws(['--warm', '2']) && !throws(['--warm', '3']));
+  check('--time-of-day outside [0, 1) and unknown flags are refused', throws(['--time-of-day', '1']) && throws(['--time-of-day', 'noon']) && throws(['--bogus', '1']));
+  const s = { name: 's', pins: { degmul: 1, renderAdapt: 0, timeOfDay: 0.86, dayGroup: 14, skyEmitters: 'hidden' } } as unknown as PerfScenario;
+  const o = withTimeOfDay(s, 0.5);
+  check('withTimeOfDay overrides the pin on a copy (the loaded scenario is untouched)', o.pins.timeOfDay === 0.5 && s.pins.timeOfDay === 0.86 && withTimeOfDay(s, null) === s);
+}
+
+if (fail) { console.error(`${fail} check(s) failed`); process.exit(1); }
+console.log('perf-pixel-twin selftest: all checks passed');
+process.exit(0);
