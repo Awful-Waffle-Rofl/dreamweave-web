@@ -14,7 +14,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
   ALT_PROBE_ARGS, DEFAULT_GPU_BUSY_MAX_PCT, gpuBusyMaxPctFrom, gpuBusyReason, parseAltProbe, parseGpuUtil, parseNetstatListeners, perfHostFrom, perfHostProblem,
 } from '../tools/lib/perf-host.ts';
-import { GPU_CALL_TIMEOUT_MS, idleOverrideProblem, preflight, runLive, type HealthProbe, type PreflightOpts, type LockOpts, type Runner } from '../tools/lib/perf-preflight.ts';
+import { DEFAULT_OVERALL_TIMEOUT_MS, GPU_CALL_TIMEOUT_MS, GPU_CHECK_MARGIN_MS, GPU_MAX_READINGS, gpuCheckLimitMs, idleOverrideProblem, preflight, runLive, type HealthProbe, type PreflightOpts, type LockOpts, type Runner } from '../tools/lib/perf-preflight.ts';
 import { NoEdgeError, NoGpuError, parseCdpGpuInfo, parseNvidiaSmiIdentity, resolveGpus, type GpuSourceDef } from '../tools/lib/machine-gpu.ts';
 import { machineInfo } from '../tools/perf-ab.ts';
 import { machineFingerprint } from '../tools/lib/perf-floor.ts';
@@ -222,14 +222,81 @@ describe('preflight in alt mode', () => {
     expect(busy.ok).toBe(false);
     expect(busy.errors).toEqual([]);
     expect(busy.reasons.join('\n')).toMatch(/GPU 16% busy/);
-    const spike = await preflight(altOpts({ gpu: ['3\r\n', '85\r\n', '2\r\n'] }));
-    expect(spike.ok).toBe(false);
-    expect(spike.facts.gpuBusyPct).toBe(85);
+    // a flickering load skips at its first return after a quiet reading (the peak of the readings taken is the fact)
+    const flicker = await preflight(altOpts({ gpu: ['3\r\n', '85\r\n', '2\r\n', '90\r\n', '1\r\n', '80\r\n', '2\r\n', '88\r\n'] }));
+    expect(flicker.ok).toBe(false);
+    expect(flicker.facts.gpuBusyPct, 'the peak of the readings taken before it stopped at the flap').toBe(85);
+    expect(flicker.reasons.join('\n')).toMatch(/GPU 85% busy over 2 reading/);
     expect((await preflight(altOpts({ gpu: ['16\r\n'] }, { gpuBusyMaxPct: 20 }))).ok, 'a raised threshold').toBe(true);
     expect((await preflight(altOpts({ gpu: ['10\r\n'] }, { gpuBusyMaxPct: 5 }))).ok, 'a lowered threshold').toBe(false);
     const o = altOpts({ gpu: ['1\r\n'] }, { gpuSamples: 4 });
     await preflight(o);
     expect(o.calls.filter((c) => c === 'nvidia-smi.exe').length, 'the sample count').toBe(4);
+  });
+  it('GPU gate: the lab\'s OWN just-closed page (a tail that clears in a reading or two) is not a busy GPU, but a load that never clears is', async () => {
+    // measured on the alt PC 2026-12-07: world page 36-67%, then 44, 0, 0, 0 after page.close
+    const tail = altOpts({ gpu: ['54\r\n', '44\r\n', '0\r\n', '0\r\n', '1\r\n'] });
+    const r = await preflight(tail);
+    expect(r.ok, 'a tail then three quiet readings passes').toBe(true);
+    expect(r.facts.gpuBusyPct, 'the fact is the quiet window\'s peak').toBe(1);
+    expect(tail.calls.filter((c) => c === 'nvidia-smi.exe').length).toBe(5);
+    // busy readings are accepted only BEFORE the first quiet one: a load that comes back after a quiet reading is not our tail
+    const stutter = altOpts({ gpu: ['0\r\n', '0\r\n', '60\r\n', '0\r\n', '0\r\n', '0\r\n'] });
+    const st = await preflight(stutter);
+    expect(st.ok).toBe(false);
+    expect(st.errors).toEqual([]);
+    expect(st.reasons.join('\n')).toMatch(/GPU 60% busy over 3 reading.*came back after a quiet reading: 0, 0, 60%/);
+    expect(stutter.calls.filter((c) => c === 'nvidia-smi.exe').length, 'it stops reading at the flap').toBe(3);
+    expect((await preflight(altOpts({ gpu: ['0\r\n', '70\r\n'] }))).ok, 'one quiet then busy').toBe(false);
+    // never quiet: all GPU_MAX_READINGS readings are taken, then it skips
+    const busy = altOpts({ gpu: ['70\r\n'] });
+    const b = await preflight(busy);
+    expect(b.ok).toBe(false);
+    expect(busy.calls.filter((c) => c === 'nvidia-smi.exe').length).toBe(GPU_MAX_READINGS);
+    expect(b.reasons.join('\n')).toMatch(/GPU 70% busy over 8 reading/);
+    // a failing reading while waiting is still an error
+    expect((await preflight(altOpts({ gpu: ['50\r\n', 'throw' as const] }))).errors.length).toBeGreaterThan(0);
+  });
+  it('GPU gate: a reading exactly AT the threshold is quiet (3 calls), one above is not', async () => {
+    const at = altOpts({ gpu: ['15\r\n', '15\r\n', '15\r\n'] });
+    const r = await preflight(at);
+    expect(r.ok).toBe(true);
+    expect(r.facts.gpuBusyPct).toBe(15);
+    expect(at.calls.filter((c) => c === 'nvidia-smi.exe').length).toBe(3);
+    expect((await preflight(altOpts({ gpu: ['15\r\n', '16\r\n', '15\r\n', '15\r\n', '15\r\n'] }))).ok, '16 after a quiet 15 is a flap').toBe(false);
+  });
+  it('GPU gate: the check limit sits under the overall cap, and slow nvidia-smi calls end as a REFUSAL, never the cap\'s error', async () => {
+    expect(gpuCheckLimitMs({})).toBeLessThan(DEFAULT_OVERALL_TIMEOUT_MS);
+    expect(gpuCheckLimitMs({})).toBe(DEFAULT_OVERALL_TIMEOUT_MS - GPU_CHECK_MARGIN_MS);
+    expect(gpuCheckLimitMs({ gpuMaxSamples: 3, gpuCallTimeoutMs: 1000, gpuSampleGapMs: 0 }), 'a small check keeps its own sum').toBe(3 * 1500 + 1000);
+    const slow = (delayMs: number, base: Runner): Runner => async (cmd, args, to) => {
+      if (cmd === 'nvidia-smi.exe') await new Promise((r) => setTimeout(r, delayMs));
+      return base(cmd, args, to);
+    };
+    // overall cap 8 s -> the GPU check gets 3 s; calls of 400 ms against a 1 s call limit: it stops starting calls once one could not finish
+    const a = altOpts({ gpu: ['70\r\n'] }, { overallMs: 8000, gpuCallTimeoutMs: 1000 });
+    const t0 = Date.now();
+    const busy = await preflight({ ...a, run: slow(400, a.run!) });
+    expect(Date.now() - t0, 'ended before the cap').toBeLessThan(8000);
+    expect(busy.ok).toBe(false);
+    expect(busy.errors, 'a refusal, not the cap error').toEqual([]);
+    expect(busy.reasons.join('\n')).toMatch(/GPU 70% busy over [3-5] reading/);
+    expect(a.calls.filter((c) => c === 'nvidia-smi.exe').length).toBeLessThan(GPU_MAX_READINGS);
+    // only quiet readings but the time runs out before 5 of them: still a reason (never a pass without a quiet window)
+    const b = altOpts({ gpu: ['0\r\n'] }, { overallMs: 8000, gpuCallTimeoutMs: 1000, gpuSamples: 5 });
+    const quietOut = await preflight({ ...b, run: slow(400, b.run!) });
+    expect(quietOut.ok).toBe(false);
+    expect(quietOut.errors).toEqual([]);
+    expect(quietOut.reasons.join('\n')).toMatch(/no 5 consecutive readings at or under 15%.*ran out of time/);
+  });
+  it('GPU gate FAIL CLOSED: a non-finite reading count is an error, never a pass without a reading', async () => {
+    for (const extra of [{ gpuMaxSamples: NaN }, { gpuSamples: NaN }, { gpuMaxSamples: Infinity }] as const) {
+      const o = altOpts({}, extra);
+      const r = await preflight(o);
+      expect(r.ok, JSON.stringify(extra)).toBe(false);
+      expect(r.errors.join('\n'), JSON.stringify(extra)).toMatch(/GPU busy/);
+      expect(r.facts.gpuBusyPct, JSON.stringify(extra)).toBeNull();
+    }
   });
   it('GPU gate: PERF_GPU_BUSY_MAX_PCT is read from the environment when no option is given', async () => {
     const saved = process.env.PERF_GPU_BUSY_MAX_PCT;

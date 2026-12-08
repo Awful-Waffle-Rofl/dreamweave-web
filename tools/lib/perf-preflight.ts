@@ -111,6 +111,8 @@ export interface PreflightOpts {
   gpuSampleGapMs?: number;
   /** Alt mode: the time limit of ONE nvidia-smi.exe call, ms (default GPU_CALL_TIMEOUT_MS). A cold nvidia-smi through WSL interop in session 0 is slow, so it has its own limit, not the generic 20 s check limit shared by three serial calls. */
   gpuCallTimeoutMs?: number;
+  /** Alt mode: the most readings the GPU check takes while waiting for `gpuSamples` quiet ones in a row (default GPU_MAX_READINGS). The lab's own page keeps the GPU busy until it is closed, so the check after a session must see the tail clear. */
+  gpuMaxSamples?: number;
   /** Pause between GPU readings; default setTimeout (a test injects an instant one). */
   sleep?: (ms: number) => Promise<void>;
 }
@@ -119,8 +121,24 @@ export interface PreflightOpts {
 export const DEFAULT_CHECK_TIMEOUT_MS = 20_000;
 /** The whole preflight is cut off after this long, whatever the checks are doing. */
 export const DEFAULT_OVERALL_TIMEOUT_MS = 60_000;
-/** Alt mode: the limit of one nvidia-smi.exe call (a cold start), ms. Three calls plus their gaps fit the 60 s overall cap. */
+/** Alt mode: the limit of one nvidia-smi.exe call (a cold start), ms. The whole GPU check is held under the overall cap (see gpuCheckLimitMs). */
 export const GPU_CALL_TIMEOUT_MS = 15_000;
+/** Alt mode: the most GPU readings one check takes (the lab's own just-closed page still draws for a second or two; a game or video does not stop). */
+export const GPU_MAX_READINGS = 8;
+/** Alt mode: how far under the overall cap the GPU check's own limit and loop deadline sit, ms, so a slow nvidia-smi ends as a refusal, never as the cap's error. */
+export const GPU_CHECK_MARGIN_MS = 5_000;
+
+/**
+ * The time limit of the alt GPU check, ms: the sum of its worst-case calls and gaps, but never more than the overall cap less GPU_CHECK_MARGIN_MS. The loop also stops
+ * starting calls that could not finish inside it, so a slow nvidia-smi still ends with a refusal reason (exit 10), not as the cap's error.
+ */
+export function gpuCheckLimitMs(o: { gpuSamples?: number; gpuMaxSamples?: number; gpuSampleGapMs?: number; gpuCallTimeoutMs?: number; overallMs?: number }): number {
+  const n = Math.max(1, Math.floor(o.gpuSamples ?? 3));
+  const max = Math.max(n, Math.floor(o.gpuMaxSamples ?? GPU_MAX_READINGS));
+  const gap = o.gpuSampleGapMs ?? 1000;
+  const call = o.gpuCallTimeoutMs ?? GPU_CALL_TIMEOUT_MS;
+  return Math.min(max * (call + 500) + (max - 1) * gap + 1000, (o.overallMs ?? DEFAULT_OVERALL_TIMEOUT_MS) - GPU_CHECK_MARGIN_MS);
+}
 export const CHECK_NAMES = ['bridge health', 'Windows idle time', 'acclient.exe check', 'ss port check', 'Windows port check', 'session check', 'Windows CPU'] as const;
 /** The alt PC's checks (PERF_HOST=alt): no acclient and no console-session check, the probe for idle (and the CPU fact), netstat for listeners, and the GPU-busy gate. */
 export const ALT_CHECK_NAMES = ['bridge health', 'alt probe idle time', 'ss port check', 'netstat port check', 'GPU busy'] as const;
@@ -265,9 +283,10 @@ export async function preflight(opts: PreflightOpts = {}): Promise<PreflightResu
   const clock = opts.now ?? Date.now;
   const gpuN = Math.max(1, Math.floor(opts.gpuSamples ?? 3));
   const gpuGap = opts.gpuSampleGapMs ?? 1000;
+  const gpuMax = Math.max(gpuN, Math.floor(opts.gpuMaxSamples ?? GPU_MAX_READINGS));
   const gpuCallMs = opts.gpuCallTimeoutMs ?? GPU_CALL_TIMEOUT_MS;
   // the GPU check is serial (readings and the pauses between them), so its limit is the sum of its calls' limits, not the generic per-check one
-  const limitOf = (name: string): number => opts.checkTimeoutMs?.[name] ?? (name === 'GPU busy' ? gpuN * (gpuCallMs + 500) + (gpuN - 1) * gpuGap + 1000 : opts.timeoutMs ?? DEFAULT_CHECK_TIMEOUT_MS);
+  const limitOf = (name: string): number => opts.checkTimeoutMs?.[name] ?? (name === 'GPU busy' ? gpuCheckLimitMs(opts) : opts.timeoutMs ?? DEFAULT_CHECK_TIMEOUT_MS);
   const overallMs = opts.overallMs ?? DEFAULT_OVERALL_TIMEOUT_MS;
   const idleMin = opts.idleMinSecs ?? idleMinSecsFrom();
   if (opts.idleMinSecs === undefined && idleMin !== IDLE_MIN_SECS) log(`preflight: idle minimum ${idleMin} s from ${IDLE_MIN_ENV} (default ${IDLE_MIN_SECS} s)`);
@@ -356,18 +375,33 @@ export async function preflight(opts: PreflightOpts = {}): Promise<PreflightResu
     },
     async (to) => {
       // Games and video use the GPU with no input at all, so idle time alone cannot clear the box. A missing nvidia-smi is an error here, never a pass.
-      const n = gpuN;
-      const gap = gpuGap;
+      // The lab's OWN page draws until it is closed (the world page measured 36-67% of this GPU, 0% two seconds after the close), so the check that runs between two
+      // sessions would otherwise skip on the previous session's tail. That tail is a decay at the START: busy readings are accepted only BEFORE the first quiet one,
+      // then `gpuN` quiet readings in a row clear the gate (at most `gpuMax` readings, and none started that could not finish inside this check's limit). A busy reading
+      // AFTER a quiet one is a load that came back (a game, a video), not our tail: refuse. Every path without a quiet window ends with a refusal reason.
+      if (!Number.isFinite(gpuN) || !Number.isFinite(gpuMax)) throw new Error(`GPU busy: invalid reading counts (gpuSamples ${opts.gpuSamples}, gpuMaxSamples ${opts.gpuMaxSamples})`);
+      const maxPct = opts.gpuBusyMaxPct ?? gpuBusyMaxPctFrom();
       const sleep = opts.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
-      const samples: number[] = [];
-      for (let i = 0; i < n; i++) {
-        if (i > 0 && gap > 0) await sleep(gap);
+      const readings: number[] = [];
+      const started = clock();
+      let quiet = false, seenQuiet = false, flapped = false, outOfTime = false;
+      for (let i = 0; i < gpuMax && !quiet && !flapped; i++) {
+        if (i > 0 && clock() - started + gpuGap + gpuCallMs + 500 > to) { outOfTime = true; break; }
+        if (i > 0 && gpuGap > 0) await sleep(gpuGap);
         const r = await bounded(run('nvidia-smi.exe', ['--query-gpu=utilization.gpu', '--format=csv,noheader,nounits'], gpuCallMs), gpuCallMs + 500, 'nvidia-smi');
-        samples.push(...parseGpuUtil(exited0(r, 'nvidia-smi.exe')));
+        const peak = Math.max(...parseGpuUtil(exited0(r, 'nvidia-smi.exe')));
+        if (!Number.isFinite(peak)) throw new Error('GPU busy: nvidia-smi gave no usable reading');
+        readings.push(peak);
+        if (peak <= maxPct) seenQuiet = true; else if (seenQuiet) flapped = true;
+        quiet = !flapped && readings.length >= gpuN && readings.slice(-gpuN).every((x) => x <= maxPct);
       }
-      facts.gpuBusyPct = Math.max(...samples);
-      const why = gpuBusyReason(samples, opts.gpuBusyMaxPct ?? gpuBusyMaxPctFrom());
-      if (why) reasons.push(why);
+      if (readings.length === 0) throw new Error('GPU busy: no reading was taken');
+      facts.gpuBusyPct = Math.max(...(quiet ? readings.slice(-gpuN) : readings));
+      if (!quiet) {
+        const why = gpuBusyReason(readings, maxPct);
+        reasons.push(flapped ? `${why ?? 'GPU busy'} (the load came back after a quiet reading: ${readings.join(', ')}%, so it is not the lab's own page closing)`
+          : why ?? `GPU: no ${gpuN} consecutive readings at or under ${maxPct}% (${readings.join(', ')}%${outOfTime ? ', ran out of time' : ''})`);
+      }
     },
   ];
   const checks = host === 'alt' ? altChecks : mainChecks;
