@@ -9,6 +9,9 @@
  *  - no clipping at all without portal data or when the near plane leaves the eye's cell;
  *  - a hidden shadow caster stays on the shadow pass's list for that render, and is gone from it after.
  */
+import { readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import * as THREE from 'three';
 import {
@@ -647,5 +650,37 @@ describe('PVS cells the flood did not reach are interior geometry, not landscape
     const clip = new BackdropClip(); clip.clipDebug = true;
     frame(w, clip, { ...ctxPvs, portalGraph: graph() });
     expect(clip.stats.pvsKept, 'flooded 0x102 draws in the cell pass: nothing of it is left in the backdrop to keep').toBe(0);
+  });
+});
+
+describe('review round 2 (#327): F3 frame ordering and hook wiring, F4 no per-frame allocation when off', () => {
+  const MAIN_TS = readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), '..', 'packages/renderer/src/main.ts'), 'utf-8');
+
+  it('F3: the frame resets the clip BEFORE updateIndoorView and the doorway cull tag (a later reset would delete the doorway cull fresh tags at expire)', () => {
+    expect(MAIN_TS.split('backdropClip.reset();').length - 1, 'one reset call in main.ts').toBe(1);
+    expect(/backdropClip\.reset\(\);[\s\S]{0,400}?updateIndoorView\(\);[\s\S]{0,200}?applyDoorwayRectCull\(\);/.test(MAIN_TS)).toBe(true);
+  });
+
+  it('F4: the indoor context carries the clip hook only in the DreamWeave edition', () => {
+    expect(/portalGraph: indoorViewGraph \?\? undefined,\s*(\/\/[^\n]*\n\s*)*backdropClip: isDreamWeave\(\) \? backdropClip : undefined,/.test(MAIN_TS)).toBe(true);
+    expect(/^\s*backdropClip,$/m.test(MAIN_TS), 'no unconditional wiring').toBe(false);
+  });
+
+  it('F4: mode() returns the same shared object per switch value and never allocates', () => {
+    const clip = new BackdropClip();
+    clip.clipDebug = null; clip.clipDry = false;
+    const off = clip.mode();
+    expect(off.clip).toBe(0);
+    expect(clip.mode()).toBe(off);
+    clip.clipDebug = true;
+    const on = clip.mode();
+    expect(on.clip).toBe(1);
+    expect(clip.mode()).toBe(on);
+    expect(on).not.toBe(off);
+    clip.clipDry = true;
+    const dry = clip.mode();
+    expect(dry.clip).toBe(2);
+    expect(clip.mode()).toBe(dry);
+    expect(Object.isFrozen(off) && Object.isFrozen(on) && Object.isFrozen(dry), 'a shared object nobody can edit').toBe(true);
   });
 });

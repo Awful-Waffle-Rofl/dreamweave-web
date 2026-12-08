@@ -831,7 +831,6 @@ const terrainCull: Ablation = {
   },
 };
 
-/** The v1 catalog, in the plan's order. */
 /**
  * indoor.backdropclip: Round 1 H (dreamweave/world/backdropClip.ts), the indoor frame's landscape backdrop clipped to the openings the viewer sees.
  * The switch is OFF by default, so the row needs no base param: the base arm is the page as it opens, apply turns the switch ON through acDebug and revert puts the override
@@ -874,6 +873,7 @@ const indoorBackdropClip: Ablation = backdropRow(BACKDROP_CLIP_NAME, 'setBackdro
   'turns the indoor backdrop clip ON (acDebug.setBackdropClip(true, false); off by default): the landscape pass of an indoor frame stops drawing the meshes whose bounds lie wholly outside every opening the viewer sees (outside portals, see-through cell surfaces, undrawn polygons); the cell pass is untouched; it refuses when the switch is already on in the page or in dry mode, and the control needs an indoor view with a backdrop pass (a viewer in a building cell that sees outside)',
   { quantity: 'draw calls per frame, whole scene (both passes of an indoor frame)', observe: observeDrawsJs(`() => [${SCENE}]`), expect: { kind: 'dropBy', frac: BACKDROP_CLIP_CONTROL_DROP } });
 
+/** The v1 catalog, in the plan's order. */
 export const ABLATIONS: readonly Ablation[] = [
   objectsAnim,
   objectsAnimRemote,

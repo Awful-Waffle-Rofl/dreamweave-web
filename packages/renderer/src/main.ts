@@ -3245,7 +3245,8 @@ async function main() {
       forEachPointLight: indoorViewLights,
       viewerCell: indoorViewCellId & 0xffff,
       portalGraph: indoorViewGraph ?? undefined,
-      backdropClip,
+      // The backdrop clip is a DreamWeave perf stage (Round 1 H): the upstream edition gets no hook at all, so its indoor frame never calls `mode()`.
+      backdropClip: isDreamWeave() ? backdropClip : undefined,
     } : null;
   }
   /** Building + cell meshes per block (streamer-owned; the camera/collision raycast rebuild reads them). */
@@ -18199,17 +18200,17 @@ async function main() {
         }
         return { on: doorwayPlanesDebug ?? doorwayPlanesOn(), override: doorwayPlanesDebug, dry: doorwayPlanesDry || doorwayPlanesDryOn(), ...doorwayRectCull.stats };
       },
-      /**
-       * DreamWeave perf (Round 1 H, dreamweave/world/backdropClip.ts): the indoor frame's landscape backdrop draws whose bounds lie outside every opening the viewer sees (outside portals, see-through cell
-       * surfaces, undrawn polygons) are hidden for that one render. OFF by default (`?backdropclip=1` on a build that honours URL overrides); a value overrides the page switch, `null` follows it again, `dry`
-       * (second argument) tags what it would hide (userData.dwWouldCull) and hides nothing. No argument reports only.
-       */
       // A probe's trace of the backdrop clip (tools/probe-backdrop-clip-pose.ts): `on` starts/stops recording (clear drops the frames); answers the last frames recorded (IndoorView.backdropTrace).
       backdropClipTrace: (on?: boolean, clear?: boolean) => {
         if (on !== undefined) backdropTrace.on = !!on;
         if (clear) { backdropTrace.frames.length = 0; backdropTrace.cur = null; }
         return { on: backdropTrace.on, frames: backdropTrace.frames };
       },
+      /**
+       * DreamWeave perf (Round 1 H, dreamweave/world/backdropClip.ts): the indoor frame's landscape backdrop draws whose bounds lie outside every opening the viewer sees (outside portals, see-through cell
+       * surfaces, undrawn polygons) are hidden for that one render. OFF by default (`?backdropclip=1` on a build that honours URL overrides); a value overrides the page switch, `null` follows it again, `dry`
+       * (second argument) tags what it would hide (userData.dwWouldCull) and hides nothing. No argument reports only.
+       */
       setBackdropClip: (on?: boolean | null, dry?: boolean) => {
         if (on !== undefined) { backdropClip.clipDebug = on === null ? null : !!on; backdropClip.clipDry = !!dry; }
         return { on: backdropClip.clipDebug ?? backdropClipOn(), override: backdropClip.clipDebug, dry: backdropClip.clipDry || backdropClipDryOn(), ...backdropClip.stats };

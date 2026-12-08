@@ -140,7 +140,7 @@ export class BackdropClip implements BackdropClipHook {
   /** The switches in force: acDebug's override wins over the page switch, and a dry flag (either source) tags instead of acting. */
   mode(): BackdropClipMode {
     this.stats.seen++;
-    return { clip: resolve(this.clipDebug ?? backdropClipOn(), this.clipDry || backdropClipDryOn()) };
+    return MODES[resolve(this.clipDebug ?? backdropClipOn(), this.clipDry || backdropClipDryOn())];
   }
 
   begin(frame: BackdropClipFrame): { end(): void } {
@@ -280,6 +280,9 @@ export class BackdropClip implements BackdropClipHook {
     this.expire();
   }
 }
+
+/** One shared, never-mutated mode object per switch value, so `mode()` allocates nothing per frame (the default is off, and off must cost nothing). */
+const MODES: readonly Readonly<BackdropClipMode>[] = Object.freeze([Object.freeze({ clip: 0 as const }), Object.freeze({ clip: 1 as const }), Object.freeze({ clip: 2 as const })]);
 
 function resolve(on: boolean, dry: boolean): BackdropClipSwitch {
   return dry ? 2 : on ? 1 : 0;
