@@ -184,6 +184,7 @@ import { applyTerrainCull } from './dreamweave/perf/terrainCull.js';
 import { installActivityGate } from './dreamweave/perf/activityGate.js';
 import { installObjectBatch, objectBatchOn, type ObjectBatchRegistry } from './dreamweave/perf/objectBatch/index.js';
 import { creatureWalkOn, creatureWalkOverride, creatureWalkStats, setCreatureWalkOverride } from './dreamweave/perf/creatureWalk.js';
+import { lodFastOn, lodFastOverride, lodFastStats, setLodFastOverride } from './dreamweave/perf/lodFast.js';
 import {
   OffscreenObjects, offscreenObjectsOn, offscreenObjectsOverride, setOffscreenObjectsOverride, type NearCasterVolume,
 } from './dreamweave/perf/offscreenObjects.js';
@@ -18317,6 +18318,18 @@ async function main() {
       setOffscreenObjects: (on?: boolean | null) => {
         if (on !== undefined) setOffscreenObjectsOverride(on === null ? null : !!on);
         return { on: offscreenObjectsOn(), override: offscreenObjectsOverride(), suppressedNow: offscreenObjects.suppressedCount, ...offscreenObjects.readStats() };
+      },
+      /**
+       * DreamWeave perf - A/B: DegradeLod.updateParts tests each object once and evaluates its parts only when one could change level
+       * (dreamweave/perf/lodFast.ts; `?lodfast=0` is the page switch). true / false force it, null hands it back to the page switch, no
+       * argument reports only. `skipped` / `evaluated` count parts since the last report (the perf-lab `lod.fast.off` control reads
+       * `skipped` per frame).
+       */
+      setLodFast: (on?: boolean | null) => {
+        if (on !== undefined) setLodFastOverride(on === null ? null : !!on);
+        const skipped = lodFastStats.skipped, evaluated = lodFastStats.evaluated;
+        lodFastStats.skipped = 0; lodFastStats.evaluated = 0;
+        return { on: lodFastOn(), override: lodFastOverride(), skipped, evaluated, registered: degradeLod.partCount };
       },
       /** CORE.14.b.1 — deterministic camera yaw for perf/visual captures. */
       setPlayerYaw: (yaw: number) => {

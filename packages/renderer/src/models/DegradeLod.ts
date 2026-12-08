@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { isOffscreenSuppressed } from '../dreamweave/perf/offscreenObjects.js';
+import { lodFastOn, lodFastStats } from '../dreamweave/perf/lodFast.js';
 import type { DatDatabase } from '@ac/dat-parser/DatDatabase.js';
 import { DatReader } from '@ac/dat-parser/DatReader.js';
 import { GfxObj } from '@ac/dat-parser/file-types/GfxObj.js';
@@ -496,6 +497,63 @@ interface PartEntry {
 /** Which position the viewer distance / heading was measured from. */
 type DistanceSource = 'part' | 'object' | 'cell';
 
+/**
+ * Lead 4 (dreamweave/perf/lodFast.ts): in the per-part distance branch, an object's range is narrowed at each end by its parts'
+ * reach (the largest sort-centre distance from the origin seen at any evaluation, kept as a running maximum) times
+ * (1 + LOD_FAST_REACH_FRACTION) plus LOD_FAST_REACH_M: room for a limb to swing further out than any pose evaluated so far.
+ */
+export const LOD_FAST_REACH_FRACTION = 1.0;
+export const LOD_FAST_REACH_M = 2.0;
+
+/** One object's parts for the grouped path (DegradeLod.updateGrouped). */
+interface LodGroup {
+  key: THREE.Object3D | null;
+  entries: PartEntry[];
+  valid: boolean;
+  epoch: number;
+  bits: number;
+  /** The distance branch at the last evaluation; null = every part excluded. */
+  from: DistanceSource | null;
+  landCell: boolean;
+  /** The object's metric (cell distance, else origin distance) may move inside [lo, hi) with no part changing level. */
+  lo: number;
+  hi: number;
+  scale: number;
+  object: THREE.Object3D | null;
+  /** Running maximum of the parts' sort-centre distance from the origin (world units at `scale`), over every evaluation. */
+  reach: number;
+}
+
+/** The grouped path's accumulator over one object's parts. */
+interface GroupAcc { eligible: boolean; from: DistanceSource | null; landCell: boolean | null; lo: number; hi: number; reach: number }
+const _acc: GroupAcc = { eligible: true, from: null, landCell: null, lo: -Infinity, hi: Infinity, reach: 0 };
+const _range: [number, number] = [0, 0];
+
+/**
+ * The distances (selectDegradeLevel's `distance`, before the scale division) over which `level` is the level it picks:
+ * [lo, hi) into `out`. Level L is picked when d = max(0, |distance| - degradeDistance) is at or above every earlier
+ * level's threshold and below its own (the last level also takes everything past the end). Force level / disabled pick a
+ * level whatever the distance.
+ */
+export function levelRange(
+  degrades: readonly GfxObjLOD[], level: number, degradeDistance: number, bias: number, forceLevel: number, disabled: boolean,
+  out: [number, number],
+): [number, number] {
+  const n = degrades.length;
+  if (n === 0 || disabled || forceLevel !== -1) { out[0] = -Infinity; out[1] = Infinity; return out; }
+  const threshold = (i: number): number => {
+    const l = degrades[i];
+    return bias >= 0 ? l.idealDist - (l.idealDist - l.maxDist) * bias : (l.idealDist - l.minDist) * bias + l.idealDist;
+  };
+  let below = -Infinity; // d must be >= every earlier threshold
+  for (let i = 0; i < level && i < n; i++) below = Math.max(below, threshold(i));
+  const above = level >= n - 1 ? Infinity : threshold(level);
+  // d = max(0, dist - dd): d >= below holds for every dist when below <= 0; d < above never holds when above <= 0.
+  out[0] = below <= 0 ? -Infinity : below + degradeDistance;
+  out[1] = above === Infinity ? Infinity : above <= 0 ? -Infinity : above + degradeDistance;
+  return out;
+}
+
 const _cc = new THREE.Vector3();
 const _wp = new THREE.Vector3();
 const _wq = new THREE.Quaternion();
@@ -779,6 +837,7 @@ export class DegradeLod {
     };
     part.userData.acDegrade = { infoId: chain.infoId, levels: chain.levelIds.length, level: 0 };
     this.parts.add(entry);
+    this.partsVersion++;
     if (!entry.level0IsBase) {
       // The part draws gfxobj[0] = degrades[0].gfxobj_id from its first
       // frame: swap the base meshes for that GfxObj now (INVALID → nothing).
@@ -802,7 +861,7 @@ export class DegradeLod {
    * evaluated, parts left alone under a hidden root, and objects whose shared distances were worked out
    * (once per object, however many parts it has).
    */
-  readonly lastUpdate = { evaluated: 0, skippedHidden: 0, objects: 0 };
+  readonly lastUpdate = { evaluated: 0, skippedHidden: 0, objects: 0, fastSkipped: 0, groupsEvaluated: 0, paramChanges: 0 };
 
   /** updateParts' per-call object-level distances (object -> index into objectRecs). */
   private readonly objectIndex = new Map<THREE.Object3D, number>();
@@ -834,9 +893,10 @@ export class DegradeLod {
     memo.clear();
     this.objectIndex.clear();
     const stats = this.lastUpdate;
-    stats.evaluated = 0; stats.skippedHidden = 0; stats.objects = 0;
+    stats.evaluated = 0; stats.skippedHidden = 0; stats.objects = 0; stats.fastSkipped = 0; stats.groupsEvaluated = 0;
     if (this.retryUnresolved) {
       this.retryUnresolved = false;
+      this.partsVersion++;
       const retry = [...this.unresolved];
       this.unresolved.clear();
       for (const entry of retry) {
@@ -845,75 +905,235 @@ export class DegradeLod {
         if (h) h.visible = true;
       }
     }
+    if (lodFastOn()) {
+      this.updateGrouped(viewerPos, worldScene ?? null);
+      lodFastStats.skipped += stats.fastSkipped;
+      lodFastStats.evaluated += stats.evaluated;
+      return;
+    }
     for (const entry of this.parts) {
       const part = entry.part;
       // Prune parts whose object left the scene; honour the no-degrade mark
       // (the player's own model) anywhere up the chain (the part itself
       // excluded, as before — only its LAND_CELL_KEY is read).
-      const parent = part.parent;
-      let bits = 0;
-      if (parent) {
-        const known = memo.get(parent);
-        if (known !== undefined) {
-          bits = known;
-        } else {
-          let root: THREE.Object3D = parent;
-          while (true) {
-            if (!root.visible && root.userData[DegradeLod.DRAW_GATE_KEY]) bits |= ANC_GATED_HIDDEN;
-            // DreamWeave perf (dreamweave/perf/offscreenObjects.ts): outside the frustum this frame, so not drawn; woken (and so
-            // evaluated here) the frame it can be drawn again.
-            else if (isOffscreenSuppressed(root)) bits |= ANC_GATED_HIDDEN;
-            if (root.userData[DegradeLod.NO_DEGRADE_KEY]) bits |= ANC_EXCLUDED;
-            if (root.userData[DegradeLod.LAND_CELL_KEY]) bits |= ANC_LAND_CELL;
-            if (!root.parent) break;
-            root = root.parent;
-          }
-          if ((root as THREE.Scene).isScene) {
-            bits |= ANC_IN_SCENE;
-            // Another scene's viewport: its own camera, so level 0 here.
-            if (worldScene && root !== worldScene) bits |= ANC_EXCLUDED;
-          }
-          memo.set(parent, bits);
-        }
-      }
-      const excluded = (bits & ANC_EXCLUDED) !== 0;
-      const landCell = !!part.userData[DegradeLod.LAND_CELL_KEY] || (bits & ANC_LAND_CELL) !== 0;
+      const bits = part.parent ? this.ancestorBits(part.parent, worldScene ?? null) : 0;
       // Detached (scene.remove / disposed): retire the entry — an object that
       // is re-added gets rebuilt through SetupModelRenderer and re-registers.
       // (A parentless part is its own root, never a Scene.)
-      if ((bits & ANC_IN_SCENE) === 0) { this.parts.delete(entry); this.unresolved.delete(entry); continue; }
+      if ((bits & ANC_IN_SCENE) === 0) { this.parts.delete(entry); this.unresolved.delete(entry); this.partsVersion++; continue; }
       // An object the retail client does not draw is not updated (see DRAW_GATE_KEY): the part keeps its level.
-      if ((bits & ANC_GATED_HIDDEN) !== 0 && !excluded) { stats.skippedHidden++; continue; }
-      stats.evaluated++;
-      let level = 0;
-      let from: DistanceSource = 'part';
-      if (!excluded) {
-        const sy = partScaleZ(part.matrixWorld);
-        const scaleZ = sy > 1e-6 ? sy : 1;
-        // CPhysicsObj::UpdateViewerDistance @ 00510b30 hands every part of an object the same object-level
-        // distance, so it is worked out once per object, not once per part.
-        const rec = this.objectDistance(entry, viewerPos);
-        let dist: number;
-        // CORE.17.h.g.c.c.c - RenderDeviceD3D::UpdateObjCell: a land cell
-        // beyond MAX_CELL_2D_DEGRADE_DISTANCE hands its own 2-D distance to
-        // every object in it.
-        if (landCell && rec.cellDistance(viewerPos) > MAX_CELL_2D_DEGRADE_DISTANCE) {
-          from = 'cell';
-          dist = rec.cell / scaleZ;
-        } else if (rec.farObject) {
-          from = 'object';
-          dist = rec.objectDistance(viewerPos) / scaleZ;
-        } else {
-          _d.copy(entry.chain.sortCenter).applyMatrix4(part.matrixWorld);
-          dist = _d.distanceTo(viewerPos) / scaleZ;
-        }
-        level = this.levelFor(entry.chain, dist);
-      }
-      if (level !== entry.level) this.applyLevel(entry, level);
-      const mode = entry.chain.degrades[entry.level]?.degradeMode ?? DegradeMode.Normal;
-      if (!excluded && isBillboardMode(mode)) this.orientHolder(entry, viewerPos, from);
+      if ((bits & ANC_GATED_HIDDEN) !== 0 && (bits & ANC_EXCLUDED) === 0) { stats.skippedHidden++; continue; }
+      this.evaluateEntry(entry, bits, viewerPos, null);
     }
   }
+
+  /** The ANC_* bits of `parent`'s ancestor chain, memoized per parent for this call. */
+  private ancestorBits(parent: THREE.Object3D, worldScene: THREE.Object3D | null): number {
+    const known = this.ancestorMemo.get(parent);
+    if (known !== undefined) return known;
+    let bits = 0;
+    let root: THREE.Object3D = parent;
+    while (true) {
+      if (!root.visible && root.userData[DegradeLod.DRAW_GATE_KEY]) bits |= ANC_GATED_HIDDEN;
+      // DreamWeave perf (dreamweave/perf/offscreenObjects.ts): outside the frustum this frame, so not drawn; woken (and so
+      // evaluated here) the frame it can be drawn again.
+      else if (isOffscreenSuppressed(root)) bits |= ANC_GATED_HIDDEN;
+      if (root.userData[DegradeLod.NO_DEGRADE_KEY]) bits |= ANC_EXCLUDED;
+      if (root.userData[DegradeLod.LAND_CELL_KEY]) bits |= ANC_LAND_CELL;
+      if (!root.parent) break;
+      root = root.parent;
+    }
+    if ((root as THREE.Scene).isScene) {
+      bits |= ANC_IN_SCENE;
+      // Another scene's viewport: its own camera, so level 0 here.
+      if (worldScene && root !== worldScene) bits |= ANC_EXCLUDED;
+    }
+    this.ancestorMemo.set(parent, bits);
+    return bits;
+  }
+
+  /**
+   * One part's level for this frame (CPhysicsPart::UpdateViewerDistance), applied, and its billboard oriented. With `acc`
+   * (the grouped path) the range of its object's distance over which the level it took cannot change is added to it.
+   */
+  private evaluateEntry(entry: PartEntry, bits: number, viewerPos: THREE.Vector3, acc: GroupAcc | null): void {
+    const part = entry.part;
+    const excluded = (bits & ANC_EXCLUDED) !== 0;
+    const landCell = !!part.userData[DegradeLod.LAND_CELL_KEY] || (bits & ANC_LAND_CELL) !== 0;
+    this.lastUpdate.evaluated++;
+    let level = 0;
+    let from: DistanceSource = 'part';
+    let scaleZ = 1;
+    let reach = 0;
+    if (!excluded) {
+      const sy = partScaleZ(part.matrixWorld);
+      scaleZ = sy > 1e-6 ? sy : 1;
+      // CPhysicsObj::UpdateViewerDistance @ 00510b30 hands every part of an object the same object-level
+      // distance, so it is worked out once per object, not once per part.
+      const rec = this.objectDistance(entry, viewerPos);
+      let dist: number;
+      // CORE.17.h.g.c.c.c - RenderDeviceD3D::UpdateObjCell: a land cell
+      // beyond MAX_CELL_2D_DEGRADE_DISTANCE hands its own 2-D distance to
+      // every object in it.
+      if (landCell && rec.cellDistance(viewerPos) > MAX_CELL_2D_DEGRADE_DISTANCE) {
+        from = 'cell';
+        dist = rec.cell / scaleZ;
+      } else if (rec.farObject) {
+        from = 'object';
+        dist = rec.objectDistance(viewerPos) / scaleZ;
+      } else {
+        _d.copy(entry.chain.sortCenter).applyMatrix4(part.matrixWorld);
+        dist = _d.distanceTo(viewerPos) / scaleZ;
+        if (acc) reach = _d.distanceTo(rec.position);
+      }
+      level = this.levelFor(entry.chain, dist);
+    }
+    if (level !== entry.level) this.applyLevel(entry, level);
+    const mode = entry.chain.degrades[entry.level]?.degradeMode ?? DegradeMode.Normal;
+    const billboard = !excluded && isBillboardMode(mode);
+    if (billboard) this.orientHolder(entry, viewerPos, from);
+    if (acc) {
+      if (billboard || this.unresolved.has(entry)) { acc.eligible = false; return; }
+      if (excluded) return; // level 0 at any distance
+      if (acc.landCell === null) acc.landCell = landCell; else if (acc.landCell !== landCell) acc.eligible = false;
+      if (acc.from === null) acc.from = from; else if (acc.from !== from) acc.eligible = false;
+      levelRange(entry.chain.degrades, entry.level, this.effectiveDegradeDistance, this.bias, this.forceLevel, this.disabled, _range);
+      const lo = _range[0] * scaleZ, hi = _range[1] * scaleZ;
+      if (lo > acc.lo) acc.lo = lo;
+      if (hi < acc.hi) acc.hi = hi;
+      if (reach > acc.reach) acc.reach = reach;
+    }
+  }
+
+  /**
+   * DreamWeave perf (perf-lab lead 4, dreamweave/perf/lodFast.ts): the same levels, worked out per OBJECT. A part's level
+   * is a function of its distance (and of the degrade distance, bias, force level, disabled flag and Render::object
+   * distance, which are the same for every part). After an object's parts are evaluated, the range of the object's own
+   * distance metric over which none of them can change level is kept (each part's level band, scaled by its scale z; in
+   * the per-part branch narrowed by the farthest part sort centre from the origin, grown by LOD_FAST_REACH_FRACTION and
+   * LOD_FAST_REACH_M for animation). On later frames the object is tested once: the same ancestor bits, scale, distance
+   * branch (cell / object / part) and degrade parameters, and its metric inside the range, and its parts are skipped.
+   * Anything else (a billboard level, a part waiting for a DAT, mixed land-cell flags) evaluates every frame as before.
+   */
+  private updateGrouped(viewerPos: THREE.Vector3, worldScene: THREE.Object3D | null): void {
+    const stats = this.lastUpdate;
+    const epoch = this.paramsEpoch();
+    // A range stays true whichever path set the levels meanwhile (a level the per-part path changed is the level the
+    // object's metric now selects), so only a change to the registered set rebuilds the groups.
+    if (this.groupsVersion !== this.partsVersion) this.rebuildGroups();
+    for (let gi = 0; gi < this.groups.length; gi++) {
+      const g = this.groups[gi];
+      const entries = g.entries;
+      if (entries.length === 0) continue;
+      const bits = g.key ? this.ancestorBits(g.key, worldScene) : 0;
+      if ((bits & ANC_IN_SCENE) === 0) {
+        for (let i = 0; i < entries.length; i++) { this.parts.delete(entries[i]); this.unresolved.delete(entries[i]); }
+        entries.length = 0;
+        this.partsVersion++;
+        continue;
+      }
+      if ((bits & ANC_GATED_HIDDEN) !== 0 && (bits & ANC_EXCLUDED) === 0) { stats.skippedHidden += entries.length; g.valid = false; continue; }
+      if (g.valid && g.bits === bits && g.epoch === epoch && this.stillInRange(g, viewerPos)) { stats.fastSkipped += entries.length; continue; }
+      stats.groupsEvaluated++;
+      let moved = false;
+      for (let i = 0; i < entries.length; i++) {
+        const entry = entries[i];
+        if (entry.part.parent !== g.key || !this.parts.has(entry)) { moved = true; break; }
+      }
+      if (moved) {
+        // A part was reparented or dropped since the groups were built: these parts take the per-part path this once, and
+        // the groups are rebuilt next call.
+        this.partsVersion++;
+        g.valid = false;
+        for (let i = 0; i < entries.length; i++) {
+          const entry = entries[i];
+          if (!this.parts.has(entry)) continue;
+          const b = entry.part.parent ? this.ancestorBits(entry.part.parent, worldScene) : 0;
+          if ((b & ANC_IN_SCENE) === 0) { this.parts.delete(entry); this.unresolved.delete(entry); continue; }
+          if ((b & ANC_GATED_HIDDEN) !== 0 && (b & ANC_EXCLUDED) === 0) { stats.skippedHidden++; continue; }
+          this.evaluateEntry(entry, b, viewerPos, null);
+        }
+        continue;
+      }
+      const acc = _acc;
+      acc.eligible = true; acc.from = null; acc.landCell = null; acc.lo = -Infinity; acc.hi = Infinity; acc.reach = 0;
+      for (let i = 0; i < entries.length; i++) this.evaluateEntry(entries[i], bits, viewerPos, acc);
+      g.bits = bits;
+      g.epoch = epoch;
+      g.valid = acc.eligible;
+      if (!acc.eligible) continue;
+      g.object = entries[0].object ?? g.key;
+      for (let i = 1; i < entries.length; i++) if ((entries[i].object ?? g.key) !== g.object) { g.valid = false; break; }
+      if (!g.valid || !g.object) { g.valid = false; continue; }
+      g.scale = partScaleZ(g.object.matrixWorld);
+      g.landCell = acc.landCell === true;
+      g.from = acc.from;
+      // In the per-part branch each sort centre is within `slack` of the origin, so its distance is the origin's give or take
+      // slack. A hair of room at each edge (relative 1e-6) absorbs float noise in the scale and distance the parts compute.
+      if (acc.reach > g.reach) g.reach = acc.reach;
+      const slack = acc.from === 'part' ? g.reach * (1 + LOD_FAST_REACH_FRACTION) + LOD_FAST_REACH_M : 0;
+      g.lo = acc.lo + slack; g.hi = acc.hi - slack;
+      if (Number.isFinite(g.lo)) g.lo += 1e-6 * Math.max(1, Math.abs(g.lo));
+      if (Number.isFinite(g.hi)) g.hi -= 1e-6 * Math.max(1, Math.abs(g.hi));
+      if (!(g.lo < g.hi)) g.valid = false;
+    }
+  }
+
+  /** The grouped path's per-object test (see updateGrouped). */
+  private stillInRange(g: LodGroup, viewerPos: THREE.Vector3): boolean {
+    const obj = g.object;
+    if (!obj) return false;
+    if (g.from === null) return true; // every part excluded: level 0 whatever the distance
+    if (Math.abs(partScaleZ(obj.matrixWorld) - g.scale) > 1e-9 * g.scale) return false;
+    const e = obj.matrixWorld.elements;
+    _op.set(e[12], e[13], e[14]);
+    let from: DistanceSource;
+    let metric: number;
+    const cell = g.landCell ? landCellViewerDistance(_op, viewerPos, _cc) : -1;
+    if (g.landCell && cell > MAX_CELL_2D_DEGRADE_DISTANCE) { from = 'cell'; metric = cell; }
+    else {
+      from = usesObjectDistance(_op, viewerPos, this.objectDistance2dSq) ? 'object' : 'part';
+      metric = _op.distanceTo(viewerPos);
+    }
+    if (from !== g.from) return false;
+    return metric >= g.lo && metric < g.hi;
+  }
+
+  /** Bumped whenever a degrade parameter every level depends on changes (the grouped path's ranges are then rebuilt). */
+  private paramsEpoch(): number {
+    const k = this.paramsKey;
+    const dd = this.effectiveDegradeDistance, bias = this.bias, force = this.forceLevel, dis = this.disabled ? 1 : 0, od = this.objectDistance2dSq;
+    if (k[0] !== dd || k[1] !== bias || k[2] !== force || k[3] !== dis || k[4] !== od) {
+      k[0] = dd; k[1] = bias; k[2] = force; k[3] = dis; k[4] = od;
+      this.epoch++;
+      this.lastUpdate.paramChanges++;
+    }
+    return this.epoch;
+  }
+
+  /** The registered parts by parent (the ancestor memo's key), in registration order. */
+  private rebuildGroups(): void {
+    const byKey = new Map<THREE.Object3D | null, LodGroup>();
+    this.groups.length = 0;
+    for (const entry of this.parts) {
+      const key = entry.part.parent;
+      let g = byKey.get(key);
+      if (!g) {
+        g = { key, entries: [], valid: false, epoch: -1, bits: -1, from: null, landCell: false, lo: 0, hi: 0, scale: 0, object: null, reach: 0 };
+        byKey.set(key, g);
+        this.groups.push(g);
+      }
+      g.entries.push(entry);
+    }
+    this.groupsVersion = this.partsVersion;
+  }
+
+  private groups: LodGroup[] = [];
+  private groupsVersion = -1;
+  /** Bumped by every change to the registered set or to levels made outside updateParts. */
+  private partsVersion = 0;
+  private epoch = 0;
+  private readonly paramsKey: number[] = [NaN, NaN, NaN, NaN, NaN];
 
   /** The object-level distances for `entry`'s object this call: set up on its first part, shared by the rest. */
   private objectDistance(entry: PartEntry, viewerPos: THREE.Vector3): ObjectDistance {
@@ -1037,6 +1257,7 @@ export class DegradeLod {
       for (const m of entry.base) m.visible = true;
       this.unresolved.delete(entry);
       this.parts.delete(entry);
+      this.partsVersion++;
     }
   }
 
@@ -1045,6 +1266,7 @@ export class DegradeLod {
     this.stopArrival?.();
     this.stopArrival = null;
     this.parts.clear();
+    this.partsVersion++;
     this.unresolved.clear();
     this.chains.clear();
     this.neverDrawnMemo.clear();
@@ -1054,6 +1276,7 @@ export class DegradeLod {
   /** Force every registered part back to level 0 (e.g. when disabling). */
   resetParts(): void {
     for (const entry of this.parts) if (entry.level !== 0) this.applyLevel(entry, 0);
+    this.partsVersion++;
   }
 
   /** Debug census: registered parts by current level. */
