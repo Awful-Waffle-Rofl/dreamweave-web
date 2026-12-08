@@ -476,9 +476,9 @@ describe('controls', () => {
     expect(none.page.win.__perfAbl?.['doorway.planes']).toBeUndefined();
   });
   for (const [name, setter, flag] of [['indoor.backdropclip', 'setBackdropClip', 'pageBackdropClip']] as const) {
-    it(`${name}: the switch is off by default, so the row needs no base param; apply turns it on, a second apply keeps the first record, revert puts back the override and dry flag it found`, async () => {
+    it(`${name}: the switch is on by default, so the base arm opens with ?backdropclip=0; apply turns it on, a second apply keeps the first record, revert puts back the override and dry flag it found`, async () => {
       const a = ablationByName(name);
-      expect(a.baseParams ?? []).toEqual([]);
+      expect(a.baseParams).toEqual([['backdropclip', '0']]);
       expect(a.addsWork).toBeUndefined();
       const w = rowWorld(name);
       const dbg = w.page.win.acDebug;
@@ -504,11 +504,16 @@ describe('controls', () => {
       await w.page.evaluate(a.revert);
       expect(restoreCheck(before, await fp(w), info, null).mismatched).toEqual([]);
     });
-    it(`${name}: a page with the switch already on, or in dry mode, refuses at apply and leaves the override as found`, async () => {
+    it(`${name}: a page with the switch already on (it is on by default: no ?backdropclip=0), or in dry mode, refuses at apply and leaves the override as found`, async () => {
       const a = ablationByName(name);
-      const on = createFakeWorld({ ...FULL_WORLD, [flag]: true });
+      const on = createFakeWorld({ ...FULL_WORLD }); // a page opened without ?backdropclip=0
+      expect(on.page.win.acDebug[setter]().on).toBe(true);
       await expect(on.page.evaluate(a.apply)).rejects.toThrow(/already on in the base arm/);
       expect(on.page.win.__perfAbl?.[name]).toBeUndefined();
+      expect(rowWorld(name).page.win.acDebug[setter]().on, 'the row opens its page with the switch off').toBe(false);
+      const on2 = createFakeWorld({ ...FULL_WORLD, [flag]: true });
+      await expect(on2.page.evaluate(a.apply)).rejects.toThrow(/already on in the base arm/);
+      expect(on2.page.win.__perfAbl?.[name]).toBeUndefined();
       const dry = rowWorld(name, { ...FULL_WORLD, pageBackdropDry: true });
       dry.page.win.acDebug[setter](false);
       await expect(dry.page.evaluate(a.apply)).rejects.toThrow(/dry twin is on/);

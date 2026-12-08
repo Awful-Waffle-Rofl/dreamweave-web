@@ -1,5 +1,5 @@
 /**
- * DreamWeave perf, Round 1 H (design: /home/danie/repos/dw-web-r1-bh-design.md step 6): clip the indoor frame's landscape BACKDROP pass to the
+ * DreamWeave perf, Round 1 H (the Round 1 B+H design, step 6): clip the indoor frame's landscape BACKDROP pass to the
  * outside openings the viewer actually sees.
  *
  * An indoor frame (scene/IndoorView.ts renderIndoorView) draws the landscape over the whole screen, clears depth, then draws the viewer's cells over
@@ -8,8 +8,9 @@
  * polygons a cell does not draw (IndoorView.openingsFor). The tent measured 3.98 ms GPU for the backdrop against 1.07 ms for its cells, 376 backdrop draws
  * per pose, 49.8 of them "visible in its own pass, covered by the viewer's cells" (visibility-sweep-20261208T022656Z.json).
  *
- * One switch, off by default, with a dry twin that tags exactly what the live rule would hide and hides nothing:
- *   `?backdropclip=1`    (acDebug.setBackdropClip)    hide the backdrop draws whose bounds lie wholly outside every opening, as the doorway planes stage does
+ * One switch, ON by default in the DreamWeave edition (owner ruling 2026-12-08; `?backdropclip=0` and config.json `"backdropClip": false` turn it off, see `backdropClipOn`), with a dry
+ * twin that tags exactly what the live rule would hide and hides nothing:
+ *   `?backdropclip=`     (acDebug.setBackdropClip)    hide the backdrop draws whose bounds lie wholly outside every opening, as the doorway planes stage does
  *                        (portalViews.ts: the conservative-bounds rule; a draw is skipped only when it is outside at least one padded half-space of EVERY opening).
  *   `?backdropclipdry=1` tag userData.dwWouldCull on exactly those draws and hide nothing.
  * A second switch, `?backdropscissor=`, scissored the backdrop render to the union rectangle of the openings. It was built, measured at the tent on 2026-12-08
@@ -25,15 +26,22 @@
 import * as THREE from 'three';
 import { BACKDROP_CLIP_PAD, PASS_OUTSIDE, backdropTrace, type TaggedTraceItem, type BackdropClipFrame, type BackdropClipHook, type BackdropClipMode, type BackdropClipSwitch } from '../../scene/IndoorView.js';
 import { cullHiddenCasters, sunShadowsLive } from '../gfx/shadows/live.js';
+import { backdropClipConfigOff } from '../edition.js';
 import { pagePerfSwitch } from '../perf/perfSwitch.js';
 import { doorwayCullOn } from './doorwayRectCull.js';
 import { PortalViews } from './portalViews.js';
 
-/** The DreamWeave edition's default: off until the pixel A/B and the census prove it (owner ruling 2026-12-07). */
-export const BACKDROP_CLIP_DREAMWEAVE_DEFAULT = false;
+/** The DreamWeave edition's default: on (owner ruling 2026-12-08 after the pixel A/B; the upstream edition's is off). */
+export const BACKDROP_CLIP_DREAMWEAVE_DEFAULT = true;
 const backdropClipPage = pagePerfSwitch('backdropclip', BACKDROP_CLIP_DREAMWEAVE_DEFAULT);
-/** `?backdropclip=1` under the master `?doorwaycull=` switch (and config.json's `doorwayCull: false` kill switch). */
-export const backdropClipOn: () => boolean = () => doorwayCullOn() && backdropClipPage();
+/**
+ * Whether the backdrop clip is on. Resolution, in order (terrainCull's and the doorway planes' shape):
+ *   - the master `?doorwaycull=0` / config.json `"doorwayCull": false` stands the whole doorway cull down, this clip with it;
+ *   - config.json `"backdropClip": false` (DreamWeave edition only; handed over by setEdition) is this clip's own deployment kill switch: off for everyone, whatever the URL says;
+ *   - `?backdropclip=0` turns it off on every build; `?backdropclip=1` turns it on only where URL overrides are honoured (the upstream edition gets it that way);
+ *   - otherwise the DreamWeave edition's default, on; the upstream edition's, off.
+ */
+export const backdropClipOn: () => boolean = () => doorwayCullOn() && !backdropClipConfigOff() && backdropClipPage();
 export const backdropClipDryOn: () => boolean = pagePerfSwitch('backdropclipdry', false);
 
 /** userData tag the dry twins set (the census oracle reads it on the object or an ancestor; doorwayRectCull.ts DOORWAY_WOULD_CULL_KEY). */
@@ -126,6 +134,8 @@ export class BackdropClip implements BackdropClipHook {
   clipDry = false;
   stats: BackdropClipStats = zeroStats();
 
+  /** The one handle every `begin` returns: `end` is `release`, so no closure or object is made per frame. */
+  private readonly handle: { end(): void } = { end: () => this.release() };
   private readonly views = new PortalViews();
   private readonly ids: number[] = [];
   private readonly viewProj = new THREE.Matrix4();
@@ -149,7 +159,7 @@ export class BackdropClip implements BackdropClipHook {
     this.release();
     this.expire();
     // No openings means none are KNOWN, not that none exist: keep everything. (PortalViews skips every bound against an empty set, so this must be decided here.)
-    if (frame.openings.length === 0) return { end: () => this.release() };
+    if (frame.openings.length === 0) return this.handle;
     try {
       this.clipFrame(frame);
     } catch (e) {
@@ -157,7 +167,7 @@ export class BackdropClip implements BackdropClipHook {
       this.release();
       throw e;
     }
-    return { end: () => this.release() };
+    return this.handle;
   }
 
   private clipFrame(frame: BackdropClipFrame): void {

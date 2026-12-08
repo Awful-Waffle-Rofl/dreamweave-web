@@ -880,17 +880,22 @@ export function renderIndoorView(
     if (g === undefined) { g = clipGroup(ctx.cellClip?.get(idx), size, groups); groupCells.set(idx, g); }
     return g;
   };
-  const passOf = (obj: THREE.Object3D): number => {
-    const cell = indoorCellOf(obj, ctx);
+  const passOfCell = (cell: number | 'both'): number => {
     if (cell === 'both') return PASS_BOTH;
     return isViewerCell(cell, ctx) ? groupOf(cell) : PASS_OUTSIDE;
   };
+  const passOf = (obj: THREE.Object3D): number => passOfCell(indoorCellOf(obj, ctx));
   const lightsIn = lightsScratch;
   let outsideLights = 0;
   const walk = !ctx.forEachPointLight;
+  const cellOf = cellScratch;
+  cellOf.length = n;
   for (let i = 0; i < n; i++) {
     shown[i] = kids[i].visible;
-    pass[i] = shown[i] ? passOf(kids[i]) : PASS_OUTSIDE;
+    // The cell is kept for the backdrop clip's PVS test below: indoorCellOf is a BSP search for an anchored or by-position kid, so it runs once per kid per frame.
+    const cell = shown[i] ? indoorCellOf(kids[i], ctx) : 0;
+    cellOf[i] = typeof cell === 'number' ? cell : 0;
+    pass[i] = shown[i] ? passOfCell(cell) : PASS_OUTSIDE;
   }
   lightsIn.length = groups.length;
   lightsIn.fill(0);
@@ -940,7 +945,7 @@ export function renderIndoorView(
     if (backdrop) {
       for (let i = 0; i < n; i++) kids[i].visible = shown[i] && pass[i] < 0;
       showPads(insideLights);
-      // DreamWeave perf: clip the backdrop draws to the frame's openings; the switch defaults off. (A scissor of the backdrop render to the openings' union was
+      // DreamWeave perf: clip the backdrop draws to the frame's openings (on by default in the DreamWeave edition, `?backdropclip=0` off). (A scissor of the backdrop render to the openings' union was
       // built and measured at the tent on 2026-12-08: no GPU saving, and a 1 px change at a cell-polygon seam, so it was dropped.)
       const hook = ctx.backdropClip;
       const mode = hook ? hook.mode() : null;
@@ -948,11 +953,10 @@ export function renderIndoorView(
         const pvs = pvsScratch;
         pvs.length = n;
         // The un-flooded context: `viewCtx.cells` is the whole PVS (the flooded `ctx.cells` only holds the cells the flood reached).
-        for (let i = 0; i < n; i++) {
-          const c = pass[i] === PASS_OUTSIDE && shown[i] ? indoorCellOf(kids[i], viewCtx) : 0;
-          pvs[i] = typeof c === 'number' && c !== 0 && isViewerCell(c, viewCtx);
-        }
-        clipRun = hook.begin({ scene, camera, kids, shown, pass, pvs, openings: openingsScratch, mode });
+        for (let i = 0; i < n; i++) pvs[i] = shown[i] && pass[i] === PASS_OUTSIDE && cellOf[i] !== 0 && isViewerCell(cellOf[i], viewCtx);
+        const f = frameScratch;
+        f.scene = scene; f.camera = camera; f.kids = kids; f.shown = shown; f.pass = pass; f.pvs = pvs; f.openings = openingsScratch; f.mode = mode;
+        try { clipRun = hook.begin(f); } finally { f.scene = null as unknown as THREE.Scene; f.camera = null as unknown as THREE.Camera; f.kids = f.shown = f.pass = f.pvs = f.openings = EMPTY_ARRAY; }
       }
       renderer.render(scene, camera);
       if (clipRun) { clipRun.end(); clipRun = null; }
@@ -999,6 +1003,10 @@ export function renderIndoorView(
 /** Per-frame scratch of the backdrop clip. */
 const openingsScratch: ClipRect[] = [];
 const pvsScratch: boolean[] = [];
+const cellScratch: number[] = [];
+const EMPTY_ARRAY: readonly never[] = [];
+/** The one frame object every backdrop clip begin is handed (a hook reads it synchronously and keeps no reference): no per-frame literal. Cleared after each begin so it holds no scene. */
+const frameScratch: BackdropClipFrame = { scene: null as unknown as THREE.Scene, camera: null as unknown as THREE.Camera, kids: EMPTY_ARRAY, shown: EMPTY_ARRAY, pass: EMPTY_ARRAY, pvs: EMPTY_ARRAY, openings: EMPTY_ARRAY, mode: { clip: 0 } };
 /** NDC every opening grows by (the doorway cull's DOORWAY_CULL_MARGIN_NDC): raster snapping, float32 against float64, MSAA sample positions. */
 export const BACKDROP_CLIP_PAD = 0.02;
 

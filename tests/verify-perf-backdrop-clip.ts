@@ -651,6 +651,72 @@ describe('PVS cells the flood did not reach are interior geometry, not landscape
     frame(w, clip, { ...ctxPvs, portalGraph: graph() });
     expect(clip.stats.pvsKept, 'flooded 0x102 draws in the cell pass: nothing of it is left in the backdrop to keep').toBe(0);
   });
+
+  describe('no per-frame allocation on the clip-on path (owner round 12-08)', () => {
+    /** A hook that records the frame objects the pass hands it and a snapshot of each one's contents, and forwards to a real clip. */
+    function spyHook(clip: BackdropClip) {
+      const frames: BackdropClipFrame[] = [];
+      const snaps: { openings: number; pvs: boolean[]; kids: number }[] = [];
+      const hook = {
+        mode: () => clip.mode(),
+        begin: (f: BackdropClipFrame) => { frames.push(f); snaps.push({ openings: f.openings.length, pvs: Array.from(f.pvs as ArrayLike<boolean>), kids: f.kids.length }); return clip.begin(f); },
+      };
+      return { hook, frames, snaps };
+    }
+    const run = (w: World, hook: object, over: Partial<IndoorViewContext> = {}) => {
+      const { renderer } = createStubRenderer(200, 100);
+      renderIndoorView(renderer, w.scene, cam(), { ...ctxOf(new BackdropClip()), ...over, backdropClip: hook as IndoorViewContext['backdropClip'] });
+    };
+
+    it('the frame object handed to begin is ONE object across frames, carries each frame\'s own data, and holds no scene or camera after the call', () => {
+      const w = pvsWorld();
+      const clip = new BackdropClip(); clip.clipDebug = true;
+      const { hook, frames, snaps } = spyHook(clip);
+      run(w, hook, ctxPvs);
+      w.scene.remove(w.backdrop.S);                                  // frame 2 has one kid fewer, so its data differs from frame 1's
+      run(w, hook, ctxPvs);
+      expect(frames.length).toBe(2);
+      expect(frames[1]).toBe(frames[0]);
+      expect(snaps[1].kids).toBe(snaps[0].kids - 1);
+      expect(snaps[0].openings).toBeGreaterThan(0);
+      expect(snaps[0].pvs.some(Boolean), 'the PVS flags are the frame\'s own').toBe(true);
+      expect(frames[0].scene, 'the shared frame keeps no scene alive').toBeNull();
+      expect(frames[0].camera).toBeNull();
+      expect(frames[0].kids.length).toBe(0);
+    });
+
+    it('begin returns one shared handle: the same object every frame, for a bounded frame and for an empty-openings frame alike, and its end still restores', () => {
+      const clip = new BackdropClip(); clip.clipDebug = true;
+      const w = world();
+      const mk = (openings: ClipRect[]): BackdropClipFrame => ({ scene: w.scene, camera: cam(), kids: w.scene.children, shown: w.scene.children.map(() => true), pass: w.scene.children.map((c) => (c === w.cell ? 0 : PASS_OUTSIDE)), pvs: w.scene.children.map(() => false), openings, mode: clip.mode() });
+      w.scene.updateMatrixWorld();
+      const a = clip.begin(mk([{ x0: -0.1, y0: -0.1, x1: 0.1, y1: 0.1 }]));
+      expect(w.backdrop.B.visible, 'the bounded frame hid B').toBe(false);
+      a.end();
+      expect(w.backdrop.B.visible).toBe(true);
+      const b = clip.begin(mk([{ x0: -0.1, y0: -0.1, x1: 0.1, y1: 0.1 }]));
+      b.end();
+      const c = clip.begin(mk([]));
+      expect(b).toBe(a);
+      expect(c).toBe(a);
+    });
+
+    it('indoorCellOf (a BSP search for an anchored kid) runs once per kid per frame with the clip on, as without it', () => {
+      const w = world();
+      let calls = 0;
+      const anchored = box('anchored', 0, 0, -10);
+      anchored.userData.indoorAnchor = (out: THREE.Vector3) => { calls++; return out.set(0, 0, -10); };
+      w.scene.add(anchored);
+      const clip = new BackdropClip(); clip.clipDebug = true;
+      const over = { cellAt: () => 0x00010999 };
+      run(w, clip, over);
+      const withClip = calls;
+      calls = 0;
+      run(w, { mode: () => ({ clip: 0 }), begin: () => ({ end: () => undefined }) }, over);
+      expect(withClip).toBe(1);
+      expect(calls).toBe(1);
+    });
+  });
 });
 
 describe('review round 2 (#327): F3 frame ordering and hook wiring, F4 no per-frame allocation when off', () => {
@@ -684,3 +750,4 @@ describe('review round 2 (#327): F3 frame ordering and hook wiring, F4 no per-fr
     expect(Object.isFrozen(off) && Object.isFrozen(on) && Object.isFrozen(dry), 'a shared object nobody can edit').toBe(true);
   });
 });
+

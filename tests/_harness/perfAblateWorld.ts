@@ -72,7 +72,7 @@ export interface WorldSpec {
   floodDry?: boolean;
   /** The page switches of the planes stage (`?doorwayplanes=`, ON by default in DreamWeave like the page, so a row that does not hold it off through Ablation.baseParams shows the leak; `?doorwayplanesdry=1` tags and hides nothing) and whether the stage has anything to hide at this spot (default true). */
   pagePlanes?: boolean; planesDry?: boolean; planesCulls?: boolean;
-  /** The page opened with ?backdropclip=1 (default off; the row's apply refuses on such a page). */
+  /** The page's ?backdropclip= state: the DreamWeave default is on (the row opens it with ?backdropclip=0, `pageFlagsFor`); the row's apply refuses on a page that has it on. */
   pageBackdropClip?: boolean; /** ?backdropclipdry=1 on the page: the switch tags and acts on nothing whatever acDebug says. */ pageBackdropDry?: boolean;
   /**
    * The sun shadow caster pass is running: each frame the gfx hook calls renderer.shadowMap.render, which draws this many casters (default 12 when
@@ -232,9 +232,9 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
   // The cull's clipped furniture and object-part counts (DoorwayCullStats furnitureClipped/Culled, objectPartsClipped/Culled): the flood hides 2 furniture and 1 part, rule 2 one more furniture, rule 1 two furniture and one part.
   const FURNITURE_CLIPPED = 6, PARTS_CLIPPED = 4;
   // The planes stage (acDebug.setDoorwayPlanes, main.ts): ON by default in DreamWeave (a perf-ablate row opens the page with ?doorwayplanes=0, `pageFlagsFor`); live it hides 2 more furniture and 1 more part (stats only: `planesCulled` is a subset of the culled counters).
-  // The indoor backdrop clip (acDebug.setBackdropClip, main.ts): OFF by default (the page has no row base param); live, the clip hides every fourth terrain mesh (the landscape the backdrop pass draws); each indoor frame with a backdrop pass counts in `seen`.
+  // The indoor backdrop clip (acDebug.setBackdropClip, main.ts): ON by default in DreamWeave (a perf-ablate row opens the page with ?backdropclip=0, `pageFlagsFor`); live, the clip hides every fourth terrain mesh (the landscape the backdrop pass draws); each indoor frame with a backdrop pass counts in `seen`.
   let clipOverride: boolean | null = null; let clipDryNow = false; let backdropSeen = 0;
-  const clipLive = (): boolean => (clipOverride ?? spec.pageBackdropClip ?? false) && !clipDryNow;
+  const clipLive = (): boolean => (clipOverride ?? spec.pageBackdropClip ?? true) && !clipDryNow;
   let planesOverride: boolean | null = null; let planesDryNow = false;
   const pagePlanes = spec.pagePlanes ?? true;
   const planesLive = (): boolean => (planesOverride ?? pagePlanes) && !(planesDryNow || spec.planesDry === true) && spec.planesCulls !== false;
@@ -376,10 +376,10 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
         return { on: planesOverride ?? pagePlanes, override: planesOverride, dry: planesDryNow || spec.planesDry === true, planesCulled: live ? 3 : 0, planesBehindResolved: live ? 1 : 0, planesOpenings: live ? 2 : 0,
           clippedMeshes: floodRoomMeshes.length, culled: hiddenNow(), furnitureClipped: FURNITURE_CLIPPED, furnitureCulled: furnitureCulledNow(), objectPartsClipped: PARTS_CLIPPED, objectPartsCulled: partsCulledNow() };
       },
-      // main.ts acDebug.setBackdropClip: no argument reports only; null follows the page switch (off); `dry` tags and acts on nothing; the stats are the clip's.
+      // main.ts acDebug.setBackdropClip: no argument reports only; null follows the page switch (on by default, `?backdropclip=0` off); `dry` tags and acts on nothing; the stats are the clip's.
       setBackdropClip: (on?: boolean | null, dry?: boolean) => {
         if (on !== undefined) { clipOverride = on === null ? null : !!on; clipDryNow = !!dry; }
-        return { on: clipOverride ?? spec.pageBackdropClip ?? false, override: clipOverride, dry: clipDryNow || spec.pageBackdropDry === true, frames: backdropSeen, framesBounded: backdropSeen, openings: 1, evaluated: 8, culled: clipLive() ? 3 : 0, unbounded: 0, seen: backdropSeen };
+        return { on: clipOverride ?? spec.pageBackdropClip ?? true, override: clipOverride, dry: clipDryNow || spec.pageBackdropDry === true, frames: backdropSeen, framesBounded: backdropSeen, openings: 1, evaluated: 8, culled: clipLive() ? 3 : 0, unbounded: 0, seen: backdropSeen };
       },
       // main.ts acDebug.setDoorwayQuery: no argument reports only; the rule's manager counters ride in `queries`.
       setDoorwayQuery: (on?: boolean | null, dry?: boolean, _proxy?: boolean | null) => {
@@ -478,11 +478,11 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
 }
 
 /** The page flags of the page a perf-ablate session opens for these base params (`?doorwayflood=0` -> pageFlood false, ...): what Ablation.baseParams asks for, as a fake-world spec. */
-export function pageFlagsFor(params: ReadonlyArray<readonly [string, string]>): Pick<WorldSpec, 'pageFlood' | 'pageQuery' | 'pageDoorclose' | 'pagePlanes'> {
-  const out: { pageFlood?: boolean; pageQuery?: boolean; pageDoorclose?: boolean; pagePlanes?: boolean } = {};
+export function pageFlagsFor(params: ReadonlyArray<readonly [string, string]>): Pick<WorldSpec, 'pageFlood' | 'pageQuery' | 'pageDoorclose' | 'pagePlanes' | 'pageBackdropClip'> {
+  const out: { pageFlood?: boolean; pageQuery?: boolean; pageDoorclose?: boolean; pagePlanes?: boolean; pageBackdropClip?: boolean } = {};
   for (const [k, v] of params) {
     const on = !['0', 'false', 'off', 'no'].includes(v.toLowerCase());
-    if (k === 'doorwayflood') out.pageFlood = on; else if (k === 'doorwayquery') out.pageQuery = on; else if (k === 'doorclose') out.pageDoorclose = on; else if (k === 'doorwayplanes') out.pagePlanes = on;
+    if (k === 'doorwayflood') out.pageFlood = on; else if (k === 'doorwayquery') out.pageQuery = on; else if (k === 'doorclose') out.pageDoorclose = on; else if (k === 'doorwayplanes') out.pagePlanes = on; else if (k === 'backdropclip') out.pageBackdropClip = on;
   }
   return out;
 }

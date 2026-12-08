@@ -99,7 +99,7 @@ export const USAGE = [
   `  --yaws       compass headings per position, evenly spaced (default ${DEFAULT_YAWS})`,
   '  --radius     walkable-search radius around the scenario spot, metres (default 90 town, 45 dungeon); --step the grid step (default 6, dungeon 3)',
   '  --seed       the position-selection seed (default 1)',
-  '  --doorway    keep: the doorway rules as the page has them; dry: flood, rule 1, rule 2 and the planes stage only tag (userData.dwWouldCull), hide nothing (default keep)',
+  '  --doorway    keep: the doorway rules as the page has them; dry: flood, rule 1, rule 2, the planes stage and the indoor backdrop clip only tag (userData.dwWouldCull), hide nothing (default keep)',
   '  --no-naive   skip the old-census comparison stage (one render fewer per pose)',
   '  --no-pixel   skip the pixel controls (four renders and readbacks fewer per pose)',
   '  --keep-rows  keep every pose\'s per-draw rows in the JSON (default: only when the location has 60 poses or fewer)',
@@ -200,12 +200,13 @@ export function installTask(opts: { naive: boolean; pixel: boolean; doorway: 'ke
   if (!sm || !sm.renderer || !sm.scene) throw new Error('NO_RENDERER: window.__ac.sceneManager has no renderer (not a debug=1 page?)');
   if (window.__visSweep) { try { window.__visSweep.dispose(); } catch (e) { /* replaced */ } }
   const d = window.acDebug || {};
-  const dw = { suspend: null, flood: null, doorclose: null, query: null, planes: null };
+  const dw = { suspend: null, flood: null, doorclose: null, query: null, planes: null, backdrop: null };
   try { if (typeof d.setDoorwayQuerySuspend === 'function') dw.suspend = d.setDoorwayQuerySuspend(true); } catch (e) { dw.suspend = String(e); }
   ${opts.doorway === 'dry' ? `try { if (typeof d.setDoorwayFlood === 'function') dw.flood = d.setDoorwayFlood(true, true); } catch (e) { dw.flood = String(e); }
   try { if (typeof d.setDoorClose === 'function') dw.doorclose = d.setDoorClose(true, true); } catch (e) { dw.doorclose = String(e); }
   try { if (typeof d.setDoorwayQuery === 'function') dw.query = d.setDoorwayQuery(true, true); } catch (e) { dw.query = String(e); }
-  try { if (typeof d.setDoorwayPlanes === 'function') dw.planes = d.setDoorwayPlanes(true, true); } catch (e) { dw.planes = String(e); }` : ''}
+  try { if (typeof d.setDoorwayPlanes === 'function') dw.planes = d.setDoorwayPlanes(true, true); } catch (e) { dw.planes = String(e); }
+  try { if (typeof d.setBackdropClip === 'function') dw.backdrop = d.setBackdropClip(true, true); } catch (e) { dw.backdrop = String(e); }` : ''}
   const next = () => new Promise((res, rej) => {
     const t = setTimeout(() => rej(new Error('NO_FRAME: no animation frame in ${FRAME_TIMEOUT_MS} ms (window hidden or occluded?)')), ${FRAME_TIMEOUT_MS});
     requestAnimationFrame(() => { clearTimeout(t); res(undefined); });
@@ -221,7 +222,7 @@ export const DISPOSE_TASK = `(() => {
   const d = window.acDebug || {};
   try { if (window.__visSweep) window.__visSweep.dispose(); } catch (e) { /* gone */ }
   window.__visSweep = undefined;
-  for (const f of ['setDoorwayFlood', 'setDoorClose', 'setDoorwayQuery', 'setDoorwayPlanes', 'setDoorwayQuerySuspend']) { try { if (typeof d[f] === 'function') d[f](null); } catch (e) { /* not in this build */ } }
+  for (const f of ['setDoorwayFlood', 'setDoorClose', 'setDoorwayQuery', 'setDoorwayPlanes', 'setBackdropClip', 'setDoorwayQuerySuspend']) { try { if (typeof d[f] === 'function') d[f](null); } catch (e) { /* not in this build */ } }
   return true;
 })()`;
 

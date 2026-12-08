@@ -940,8 +940,8 @@ const terrainCull: Ablation = {
 
 /**
  * indoor.backdropclip: Round 1 H (dreamweave/world/backdropClip.ts), the indoor frame's landscape backdrop clipped to the openings the viewer sees.
- * The switch is OFF by default, so the row needs no base param: the base arm is the page as it opens, apply turns the switch ON through acDebug and revert puts the override
- * back. (A scissor row, indoor.backdropscissor, was dropped on 2026-12-08 with the scissor switch: no GPU saving at the tent, and a 1 px change.) Run it at an indoor pin that sees outside (tent-a1a4): at an outdoor spot the backdrop pass does not exist and the control refuses the row.
+ * The clip is ON by default in DreamWeave (owner ruling 2026-12-08), so the row opens the page with ?backdropclip=0 (baseParams: off in the base arm, and the config kill switch cannot turn it on), apply turns it ON through acDebug and
+ * revert puts the override back. (A scissor row, indoor.backdropscissor, was dropped on 2026-12-08 with the scissor switch: no GPU saving at the tent, and a 1 px change.) Run it at an indoor pin that sees outside (tent-a1a4): at an outdoor spot the backdrop pass does not exist and the control refuses the row.
  * The row's metric is the per-frame WORK time (CPU: the draw submission the cull sheds, and the cull's own traversal); the GPU time is the visibility sweep's gpu timer
  * (backdrop pass kind, tools/visibility-sweep.ts), the perf-ablate frame recorder has none.
  */
@@ -953,11 +953,12 @@ function backdropRow(name: string, setter: 'setBackdropClip', describe: string, 
   return {
     name,
     describe,
+    baseParams: [['backdropclip', '0']],
     apply: `(() => {
       const d = (${AC_DEBUG}); if (!d || typeof d.${setter} !== 'function') throw new Error(${N} + ': acDebug.${setter} is missing (renamed, or the page predates the candidate)');
       const S = (window.__perfAbl ||= {}); if (S[${N}]) { d.${setter}(true, false); return { already: true, touched: [] }; }
       const was = d.${setter}();
-      if (was.on && !was.dry) throw new Error(${N} + ': the switch is already on in the base arm (the page was opened with it), so the row would measure nothing');
+      if (was.on && !was.dry) throw new Error(${N} + ': the switch is already on in the base arm (it is on by default: the page needs ?backdropclip=0), so the row would measure nothing');
       const wasOverride = was.override === undefined ? null : was.override; const wasDry = !!was.dry;
       const r = d.${setter}(true, false);
       if (r.dry) { d.${setter}(wasOverride, wasDry); throw new Error(${N} + ': the dry twin is on in the page: it tags and acts on nothing, so the row would measure nothing'); }
@@ -977,7 +978,7 @@ function backdropRow(name: string, setter: 'setBackdropClip', describe: string, 
 }
 
 const indoorBackdropClip: Ablation = backdropRow(BACKDROP_CLIP_NAME, 'setBackdropClip',
-  'turns the indoor backdrop clip ON (acDebug.setBackdropClip(true, false); off by default): the landscape pass of an indoor frame stops drawing the meshes whose bounds lie wholly outside every opening the viewer sees (outside portals, see-through cell surfaces, undrawn polygons); the cell pass is untouched; it refuses when the switch is already on in the page or in dry mode, and the control needs an indoor view with a backdrop pass (a viewer in a building cell that sees outside)',
+  'turns the indoor backdrop clip ON (acDebug.setBackdropClip(true, false); the page is opened with ?backdropclip=0, the clip being on by default): the landscape pass of an indoor frame stops drawing the meshes whose bounds lie wholly outside every opening the viewer sees (outside portals, see-through cell surfaces, undrawn polygons); the cell pass is untouched; it refuses when the switch is already on in the page or in dry mode, and the control needs an indoor view with a backdrop pass (a viewer in a building cell that sees outside)',
   { quantity: 'draw calls per frame, whole scene (both passes of an indoor frame)', observe: observeDrawsJs(`() => [${SCENE}]`), expect: { kind: 'dropBy', frac: BACKDROP_CLIP_CONTROL_DROP } });
 
 /** The v1 catalog, in the plan's order. */
