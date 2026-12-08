@@ -18,14 +18,14 @@ export const HEADER_COPY = {
   navLabel: 'Links',
   website: 'Website',
   discord: 'Discord',
-  source: 'Source code',
+  /** The AGPL-3.0 §13 source offer: plain text, no direct link to the repository (owner ruling 2026-12-07). */
+  sourceOffer: 'Source available on request (AGPL-3.0)',
   /**
-   * Website and Source are the design's (Main.dc.html). The Discord invite is the server's own: the one the game's
+   * Website is the design's (Main.dc.html). The Discord invite is the server's own: the one the game's
    * welcome text sends (ACE WorldManager.cs) and the market's SiteLinks.Discord use. The design had it pointing at the website.
    */
   websiteHref: 'https://acdreamweave.com',
   discordHref: 'https://discord.gg/p2h3yca4BD',
-  sourceHref: 'https://github.com/Awful-Waffle-Rofl/dreamweave-web',
   // CharacterSelect.dc.html / Creator1.dc.html header
   filesChip: 'Game files',
   filesReadyChip: 'Game files ready',

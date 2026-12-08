@@ -449,7 +449,9 @@ export function createHeader(doc: Document, m: HeaderModel): HeaderHandle {
   el.append(h(doc, 'div', 'dwfd-brand', ICONS.logo(doc, m.variant === 'app' ? 30 : 34), h(doc, 'span', 'dwfd-wordmark', HEADER_COPY.wordmark)));
   if (m.variant === 'start') {
     const pill = statusPill(doc, m.status ?? 'checking');
-    el.append(navLinks(doc, [[HEADER_COPY.website, HEADER_COPY.websiteHref], [HEADER_COPY.discord, HEADER_COPY.discordHref, (d) => ICONS.discord(d)], [HEADER_COPY.source, HEADER_COPY.sourceHref]]), pill.el);
+    const nav = navLinks(doc, [[HEADER_COPY.website, HEADER_COPY.websiteHref], [HEADER_COPY.discord, HEADER_COPY.discordHref, (d) => ICONS.discord(d)]]);
+    nav.append(h(doc, 'span', 'dwfd-source-offer', HEADER_COPY.sourceOffer));
+    el.append(nav, pill.el);
     return { el, patch: (n) => pill.patch(n.status ?? 'checking') };
   }
   el.append(navLinks(doc, [[HEADER_COPY.website, HEADER_COPY.websiteHref], [HEADER_COPY.discord, HEADER_COPY.discordHref, (d) => ICONS.discord(d)]]));
