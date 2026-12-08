@@ -404,9 +404,11 @@ describe('controls', () => {
     delete w.page.win.acDebug.setDoorwayQuery;
     await expect(w.page.evaluate(ablationByName('doorway.query').apply)).rejects.toThrow(/acDebug\.setDoorwayQuery or setDoorwayFlood is missing/);
   });
-  it('doorway.planes: the control reads the cull\'s own counts (no renderBufferDirect wrapper), and drops once the stage is on; the base arm needs no baseParams (the stage is off by default)', async () => {
+  it('doorway.planes: the control reads the cull\'s own counts (no renderBufferDirect wrapper), and drops once the stage is on; its base arm opens with ?doorwayplanes=0 (the stage is on by default)', async () => {
     const a = ablationByName('doorway.planes');
-    expect(a.baseParams).toBeUndefined();
+    expect(a.baseParams).toEqual([['doorwayplanes', '0']]); // on by default: the base arm opens with it off
+    // every other doorway row holds it off too, so each keeps pricing its own rule alone
+    for (const n of ['doorway.flood', 'doorway.query', 'doorway.doorclose']) expect(ablationByName(n).baseParams, n).toContainEqual(['doorwayplanes', '0']);
     const w = rowWorld('doorway.planes');
     const wrapped = (): boolean => Object.prototype.hasOwnProperty.call(w.page.win.__ac.sceneManager.renderer, 'renderBufferDirect');
     const before = wrapped();
@@ -448,8 +450,8 @@ describe('controls', () => {
     await w.page.evaluate(a.revert);
     expect(restoreCheck(before, await fp(w), info, null).mismatched).toEqual([]);
   });
-  it('doorway.planes: a page with the stage already on refuses at apply (the base arm must lack it) and leaves the override as found', async () => {
-    const w = rowWorld('doorway.planes', { ...FULL_WORLD, pagePlanes: true });
+  it('doorway.planes: a page with the stage already on (it is on by default: no ?doorwayplanes=0) refuses at apply and leaves the override as found', async () => {
+    const w = createFakeWorld(FULL_WORLD); // a page opened without ?doorwayplanes=0
     await expect(w.page.evaluate(ablationByName('doorway.planes').apply)).rejects.toThrow(/already on in the base arm/);
     expect(w.page.win.__perfAbl?.['doorway.planes']).toBeUndefined();
     expect(w.page.win.acDebug.setDoorwayPlanes().override).toBe(null);
@@ -556,10 +558,12 @@ describe('controls', () => {
   // (Ablation.baseParams), and apply refuses a base arm that still has the rule on (the delta would be on vs on).
   it('doorway rows open the page with their own rule AND every other rule they are not measuring explicitly off (the flood stays on for the query and door rows)', () => {
     // Each row holds every rule it is not measuring OFF too (review F1): the flood row both occlusion rules (rule 1 turns on with the flood), the rule rows the other rule; the flood stays on for them.
-    expect(ablationBaseParams(['doorway.flood'])).toEqual([['doorwayflood', '0'], ['doorwayquery', '0'], ['doorclose', '0']]);
-    expect(ablationBaseParams(['doorway.query'])).toEqual([['doorwayquery', '0'], ['doorclose', '0']]);
-    expect(ablationBaseParams(['doorway.doorclose'])).toEqual([['doorclose', '0'], ['doorwayquery', '0']]);
-    expect(ablationBaseParams(['doorway.query', 'doorway.doorclose'])).toEqual([['doorwayquery', '0'], ['doorclose', '0']]);
+    expect(ablationBaseParams(['doorway.flood'])).toEqual([['doorwayflood', '0'], ['doorwayquery', '0'], ['doorclose', '0'], ['doorwayplanes', '0']]);
+    expect(ablationBaseParams(['doorway.query'])).toEqual([['doorwayquery', '0'], ['doorclose', '0'], ['doorwayplanes', '0']]);
+    expect(ablationBaseParams(['doorway.doorclose'])).toEqual([['doorclose', '0'], ['doorwayquery', '0'], ['doorwayplanes', '0']]);
+    // The planes stage is on by default (PR #312): every doorway row holds it off (the planes row itself opens with it off), so each prices only its own rule.
+    expect(ablationBaseParams(['doorway.planes'])).toEqual([['doorwayplanes', '0']]);
+    expect(ablationBaseParams(['doorway.query', 'doorway.doorclose'])).toEqual([['doorwayquery', '0'], ['doorclose', '0'], ['doorwayplanes', '0']]);
     expect(ablationBaseParams(['objects.anim', 'shadows.off'])).toEqual([]);
     for (const n of ['doorway.query', 'doorway.doorclose']) expect(ablationBaseParams([n]).map(([k]) => k), n).not.toContain('doorwayflood');
   });

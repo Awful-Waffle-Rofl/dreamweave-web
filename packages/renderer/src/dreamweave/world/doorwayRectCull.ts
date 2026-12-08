@@ -75,7 +75,7 @@
  * extra; one that hides a caster for a draw without listing it drops its shadow. The list is emptied in `afterRender`
  * only: `release` and `releaseAfterFailure` both end in it, as does the start of every `update`.
  *
- * Planes, the second stage (`?doorwayplanes=`, acDebug.setDoorwayPlanes, off by default; dreamweave/world/portalViews.ts; design: dw-web-r1-bh-design.md). Stage 1 above is a
+ * Planes, the second stage (`?doorwayplanes=`, acDebug.setDoorwayPlanes, on by default in DreamWeave since the owner's ruling after the PR #312 live proof; dreamweave/world/portalViews.ts; design: dw-web-r1-bh-design.md). Stage 1 above is a
  * rectangle-against-rectangle test with a keep-everything answer for a bound at or behind the eye. Stage 2 runs ONLY on the walls, furniture meshes and object parts stage 1 KEPT
  * (so it can only ever cull a subset of what stage 1 keeps, and the first-draw guard, the one-draw hides and the caster list are the stage-1 paths unchanged): it tests the
  * mesh's true bound (a wall's 8 world corners, a part's world sphere) against each opening as world half-spaces, padded by the same margin. The openings, any one of which
@@ -86,7 +86,7 @@
  */
 import * as THREE from 'three';
 import { PORTAL_PUNCH_STENCIL_BIT, portalPunchProxyMaterial, PORTAL_PUNCH_PROXY_RENDER_ORDER } from '../../world/PortalPunch.js';
-import { doorwayCullConfigOff } from '../edition.js';
+import { doorwayCullConfigOff, doorwayPlanesConfigOff } from '../edition.js';
 import { pagePerfSwitch } from '../perf/perfSwitch.js';
 import { furnitureClipped, objectClipCellOf, objectPartClipped } from './furnitureClip.js';
 import { objectClipRoots } from './objectClip.js';
@@ -149,11 +149,14 @@ export const DOORWAY_WOULD_CULL_CASTER_KEPT_KEY = 'dwWouldCullCasterKept';
 
 export type DoorwayFloodMode = 'off' | 'on' | 'dry';
 
-/** The planes stage's default: OFF until a live A/B proves it (the DreamWeave edition's default for `?doorwayplanes=`). */
-export const DOORWAY_PLANES_DREAMWEAVE_DEFAULT = false;
-/** `?doorwayplanes=1`: the second stage (dreamweave/world/portalViews.ts) culls what the rectangle stage kept. Under the master `?doorwaycull=` switch: `=0` there turns it off too. */
+/** The planes stage's default in the DreamWeave edition: on (owner ruling after the PR #312 live proof; the upstream edition's is off). `?doorwayplanes=0` and config.json `"doorwayPlanes": false` turn it off. */
+export const DOORWAY_PLANES_DREAMWEAVE_DEFAULT = true;
+/**
+ * `?doorwayplanes=`: the second stage (dreamweave/world/portalViews.ts) culls what the rectangle stage kept. Under the master `?doorwaycull=` switch: `=0` there turns it off too.
+ * config.json `"doorwayPlanes": false` (edition.ts, via `setEdition`) is its own deployment kill switch: off for everyone whatever the URL says, the rest of the cull untouched.
+ */
 const doorwayPlanesPage: () => boolean = pagePerfSwitch('doorwayplanes', DOORWAY_PLANES_DREAMWEAVE_DEFAULT);
-export const doorwayPlanesOn: () => boolean = () => doorwayCullOn() && doorwayPlanesPage();
+export const doorwayPlanesOn: () => boolean = () => doorwayCullOn() && !doorwayPlanesConfigOff() && doorwayPlanesPage();
 /** `?doorwayplanesdry=1`: with the planes stage on, tag (userData.dwWouldCull) exactly what it would hide and hide nothing. Off by default. */
 export const doorwayPlanesDryOn: () => boolean = pagePerfSwitch('doorwayplanesdry', false);
 

@@ -12,7 +12,7 @@ import { CAMERA_DEFAULT_PIVOT_Z, CAMERA_IN_HEAD_Y, DEFAULT_VIEWER_BACK, DEFAULT_
 import { cameraGateView } from '../../../packages/renderer/src/scene/IndoorView.js';
 import { applySurfaceCellVisibility, objectCellDrawn, type SurfaceCellClip, type SurfaceView } from '../../../packages/renderer/src/world/buildingCells.js';
 import { setCellStencilClip } from '../../../packages/renderer/src/world/PortalPunch.js';
-import { DOORWAY_FLOOD_DREAMWEAVE_DEFAULT, DoorwayRectCull, doorwayCullConditions, doorwayCullEnabled, doorwayFloodMode, type DoorwayFloodMode } from '../../../packages/renderer/src/dreamweave/world/doorwayRectCull.js';
+import { DOORWAY_FLOOD_DREAMWEAVE_DEFAULT, DOORWAY_PLANES_DREAMWEAVE_DEFAULT, DoorwayRectCull, doorwayCullConditions, doorwayCullEnabled, doorwayFloodMode, type DoorwayFloodMode } from '../../../packages/renderer/src/dreamweave/world/doorwayRectCull.js';
 import { syncFurnitureClip } from '../../../packages/renderer/src/dreamweave/world/furnitureClip.js';
 import { syncObjectClip, type ObjectClipObject } from '../../../packages/renderer/src/dreamweave/world/objectClip.js';
 import type { CensusWorld } from './world.js';
@@ -42,6 +42,11 @@ export interface FrameState {
    * rooms, 'dry' computes and tags without hiding, 'off' is the union of every punch. Default: the edition's default (off until the live checks pass).
    */
   doorwayFlood?: DoorwayFloodMode;
+  /**
+   * The doorway planes stage (dreamweave/world/portalViews.ts, main.ts applyDoorwayRectCull's planes input): 'on' re-tests the walls, furniture and parts stage 1 kept against the doorway as
+   * world half-spaces. Absent = the DreamWeave edition's default (on).
+   */
+  doorwayPlanes?: DoorwayFloodMode;
   /** The DreamWeave furniture clip (main.ts applyDoorwayRectCull's syncFurnitureClip); default on. */
   furnitureClip?: boolean;
   /** The DreamWeave server-object clip (main.ts applyDoorwayRectCull's safeSyncObjectClip); default on. */
@@ -193,6 +198,7 @@ export function frameStep(world: CensusWorld, st: FrameState, dt = 1 / 60): void
   if (!cull) { cull = new DoorwayRectCull(); doorwayCulls.set(world, cull); }
   // main.ts runDoorwayRectCull: the flood's mode, its cell data (EnvCellRenderer) and the surface-cell generation.
   cull.floodMode = st.doorwayFlood ?? doorwayFloodMode(DOORWAY_FLOOD_DREAMWEAVE_DEFAULT, null, false);
+  cull.planesMode = st.doorwayPlanes ?? doorwayFloodMode(DOORWAY_PLANES_DREAMWEAVE_DEFAULT, null, false);
   cull.floodData = (id) => world.envCellRenderer.getCellCollisionData(id);
   cull.floodGeneration = lbo.surfaceCellGeneration;
   // The census calls frame(), not main.ts's safeFrame(): a throw here must fail the census run, not be absorbed.

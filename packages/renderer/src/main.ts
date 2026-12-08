@@ -1576,7 +1576,7 @@ async function main() {
   suppressPageContextMenu(document);
 
   runtimeConfig = await loadRuntimeConfig();
-  // DreamWeave fork: the edition, its feature switches and config.json's `doorwayCull: false` kill switch, read once (dreamweave/edition.ts).
+  // DreamWeave fork: the edition, its feature switches and config.json's `doorwayCull: false` / `doorwayPlanes: false` kill switches, read once (dreamweave/edition.ts).
   setEdition(runtimeConfig);
   if (isDreamWeave()) document.title = 'DreamWeave';
   // Enhanced Graphics: track retail materials for a shader-extension change, before the first one exists.
@@ -3053,7 +3053,7 @@ async function main() {
   // acDebug.setDoorwayFlood: null follows `?doorwayflood=` (on by default in the DreamWeave edition), a boolean overrides it; `dry` computes and tags (userData.dwWouldCull), hides nothing.
   let doorwayFloodDebug: boolean | null = null;
   let doorwayFloodDry = false;
-  // acDebug.setDoorwayPlanes: the second stage (dreamweave/world/portalViews.ts), OFF by default; null follows `?doorwayplanes=`, a boolean overrides it, `dry` tags and hides nothing.
+  // acDebug.setDoorwayPlanes: the second stage (dreamweave/world/portalViews.ts), ON by default in DreamWeave (`?doorwayplanes=0` or config.json `doorwayPlanes: false` turn it off); null follows `?doorwayplanes=`, a boolean overrides it, `dry` tags and hides nothing.
   let doorwayPlanesDebug: boolean | null = null;
   let doorwayPlanesDry = false;
   // Doorway occlusion (dreamweave/world/doorwayDoors.ts, doorwayQuery.ts), both on by default in the DreamWeave edition; acDebug.setDoorClose / setDoorwayQuery override the page switches, `dry` tags and hides nothing.
@@ -18183,7 +18183,7 @@ async function main() {
       },
       /**
        * DreamWeave perf - A/B: the doorway planes stage (dreamweave/world/portalViews.ts): walls, furniture and object parts the rectangle cull KEPT are tested again from their true
-       * bound against the doorway as world half-spaces, behind-the-eye bounds included. OFF by default (`?doorwayplanes=1` on a dev server, under the master `?doorwaycull=`); a value
+       * bound against the doorway as world half-spaces, behind-the-eye bounds included. ON by default in DreamWeave (`?doorwayplanes=0` or config.json `doorwayPlanes: false` turn it off; under the master `?doorwaycull=`); a value
        * overrides the page switch, `null` follows it again, `dry` (second argument) tags what it would hide (userData.dwWouldCull) and hides nothing. No argument reports only.
        * Re-applied at once for a direct sceneManager.render().
        */

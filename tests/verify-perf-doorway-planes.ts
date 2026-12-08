@@ -714,11 +714,14 @@ describe('planes stage: switches', () => {
     return { ball, w: world([TRI_DOOR()], [{ furniture: [ball] }]) };
   };
 
-  it('the planes stage defaults to OFF, in the DreamWeave edition too', () => {
-    expect(DOORWAY_PLANES_DREAMWEAVE_DEFAULT).toBe(false);
-    for (const dreamWeave of [true, false]) expect(perfSwitchOn('doorwayplanes', { search: '', dreamWeave, urlOverrides: true, dreamWeaveDefault: DOORWAY_PLANES_DREAMWEAVE_DEFAULT })).toBe(false);
-    expect(perfSwitchOn('doorwayplanes', { search: '?doorwayplanes=1', dreamWeave: true, urlOverrides: true, dreamWeaveDefault: DOORWAY_PLANES_DREAMWEAVE_DEFAULT })).toBe(true);
-    expect(perfSwitchOn('doorwayplanes', { search: '?doorwayplanes=1', dreamWeave: true, urlOverrides: false, dreamWeaveDefault: DOORWAY_PLANES_DREAMWEAVE_DEFAULT })).toBe(false); // URL overrides only where tooling runs
+  it('the planes stage defaults to ON in the DreamWeave edition and OFF in the upstream edition; `=0` turns it off and `=1` is honoured only where URL overrides are (owner ruling after the PR #312 live proof)', () => {
+    expect(DOORWAY_PLANES_DREAMWEAVE_DEFAULT).toBe(true);
+    const on = (search: string, dreamWeave: boolean, urlOverrides: boolean): boolean => perfSwitchOn('doorwayplanes', { search, dreamWeave, urlOverrides, dreamWeaveDefault: DOORWAY_PLANES_DREAMWEAVE_DEFAULT });
+    expect(on('', true, false)).toBe(true);
+    expect(on('', false, true)).toBe(false);
+    for (const urlOverrides of [true, false]) expect(on('?doorwayplanes=0', true, urlOverrides)).toBe(false);
+    expect(on('?doorwayplanes=1', false, true)).toBe(true);
+    expect(on('?doorwayplanes=1', false, false)).toBe(false); // URL overrides only where tooling runs
   });
 
   it('runDoorwayRectCull: no switch is stage 1 only; the page switch or an override turns it on; an override off wins; dry hides nothing', () => {
@@ -746,19 +749,47 @@ describe('planes stage: switches', () => {
     expect(ball.visible).toBe(false);
   });
 
-  it('doorwayPlanesOn composes the master: planes need ?doorwaycull on AND ?doorwayplanes on (the real page switches, read from the URL)', async () => {
-    const read = async (search: string): Promise<{ planes: boolean; dry: boolean }> => {
+  describe('the real page switches and the config.json kill switch (a fresh module per case: pagePerfSwitch caches its first answer)', () => {
+    afterEach(() => { vi.unstubAllEnvs(); vi.unstubAllGlobals(); vi.resetModules(); });
+    const read = async (search: string, edition = 'dreamweave', config: Record<string, unknown> | null = null, urlOverrides = false): Promise<{ planes: boolean; dry: boolean }> => {
       vi.resetModules();
+      vi.stubEnv('VITE_ACJS_EDITION', edition); vi.stubEnv('DEV', false); vi.stubEnv('VITE_ACJS_URL_OVERRIDES', urlOverrides ? '1' : '');
       vi.stubGlobal('location', { search });
       const m = await import('../packages/renderer/src/dreamweave/world/doorwayRectCull.js');
-      const out = { planes: m.doorwayPlanesOn(), dry: m.doorwayPlanesDryOn() };
-      vi.unstubAllGlobals();
-      return out;
+      if (config) {
+        const ed = await import('../packages/renderer/src/dreamweave/edition.js');
+        const rc = await import('../packages/renderer/src/config/RuntimeConfig.js');
+        ed.setEdition(rc.resolveRuntimeConfig(config, '', false)); // the chain main.ts runs: config.json -> resolveRuntimeConfig -> setEdition
+      }
+      return { planes: m.doorwayPlanesOn(), dry: m.doorwayPlanesDryOn() };
     };
-    expect(await read('?doorwaycull=1&doorwayplanes=1')).toEqual({ planes: true, dry: false });
-    expect(await read('?doorwaycull=1')).toEqual({ planes: false, dry: false });
-    expect(await read('?doorwaycull=0&doorwayplanes=1')).toEqual({ planes: false, dry: false });
-    expect(await read('?doorwaycull=1&doorwayplanes=1&doorwayplanesdry=1')).toEqual({ planes: true, dry: true });
+    it('no switch: on in the DreamWeave edition, off upstream; `=0` is the kill switch on every build', async () => {
+      expect(await read('')).toEqual({ planes: true, dry: false });
+      expect(await read('', 'webac')).toEqual({ planes: false, dry: false });
+      for (const urlOverrides of [false, true]) expect(await read('?doorwayplanes=0', 'dreamweave', null, urlOverrides)).toEqual({ planes: false, dry: false });
+    });
+    it('the master composes: planes need ?doorwaycull on AND the planes switch on', async () => {
+      expect(await read('?doorwaycull=1')).toEqual({ planes: true, dry: false });
+      expect(await read('?doorwaycull=0')).toEqual({ planes: false, dry: false });
+      expect(await read('?doorwaycull=0&doorwayplanes=1', 'dreamweave', null, true)).toEqual({ planes: false, dry: false });
+      expect(await read('?doorwaycull=1&doorwayplanesdry=1', 'dreamweave', null, true)).toEqual({ planes: true, dry: true });
+    });
+    it('config.json "doorwayPlanes": false turns the stage off for everyone (not overridable by ?doorwayplanes=1) and leaves the rest of the cull on; a config without the key, or a non-false value, changes nothing', async () => {
+      expect(await read('', 'dreamweave', { edition: 'dreamweave', doorwayPlanes: false })).toEqual({ planes: false, dry: false });
+      expect(await read('?doorwayplanes=1', 'dreamweave', { edition: 'dreamweave', doorwayPlanes: false }, true)).toEqual({ planes: false, dry: false });
+      expect(await read('', 'dreamweave', { edition: 'dreamweave' })).toEqual({ planes: true, dry: false });
+      expect(await read('', 'dreamweave', { edition: 'dreamweave', doorwayPlanes: true })).toEqual({ planes: true, dry: false });
+      // the master cull is untouched by the stage's own kill switch
+      vi.resetModules(); vi.stubEnv('VITE_ACJS_EDITION', 'dreamweave'); vi.stubEnv('DEV', false); vi.stubEnv('VITE_ACJS_URL_OVERRIDES', ''); vi.stubGlobal('location', { search: '' });
+      const m = await import('../packages/renderer/src/dreamweave/world/doorwayRectCull.js');
+      const ed = await import('../packages/renderer/src/dreamweave/edition.js');
+      const rc = await import('../packages/renderer/src/config/RuntimeConfig.js');
+      ed.setEdition(rc.resolveRuntimeConfig({ edition: 'dreamweave', doorwayPlanes: false }, '', false));
+      expect(m.doorwayCullOn()).toBe(true);
+      expect(m.doorwayPlanesOn()).toBe(false);
+      ed.resetEdition();
+      expect(m.doorwayPlanesOn()).toBe(true); // resetEdition releases it
+    });
   });
 });
 
