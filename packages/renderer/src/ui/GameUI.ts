@@ -275,7 +275,7 @@ import {
   setLiveWindowOptions, windowsFromLiveModule, clampWindowPosition, isClientLocalWindowId,
 } from './FloatyWindowModel.js';
 import type { FloatyWindowState, PowerBarMode } from './FloatyWindowModel.js';
-import { pinsHiddenKeybindActions, questTrackerHiddenKeybindActions, worldMapHiddenKeybindActions } from '../input/KeybindClientActions.js';
+import { dungeon3dHiddenKeybindActions, pinsHiddenKeybindActions, questTrackerHiddenKeybindActions, worldMapHiddenKeybindActions } from '../input/KeybindClientActions.js';
 import { runtimeDDDStatusFill, runtimeDDDStatusText } from './RuntimeDDDStatusText.js';
 import { fellowshipOpennessButtonLabel } from './FellowshipOpenness.js';
 import { FPS_ELEMENT_ID, placeFramerateMeter } from './FramerateMeter.js';
@@ -12898,6 +12898,7 @@ export class GameUI {
     const dragTexUrl = this.getTexURL(0x060074c9);
     if (dragTexUrl) Object.assign(radar.moveButton.style, { backgroundImage: `url(${dragTexUrl})`, backgroundSize: '100% 100%' });
     this.updateRadarLockedStatus();
+    if (isDreamWeave()) this.onSquareRadarBuilt?.(radar.root); // DreamWeave's dungeon 3D button mounts on each rebuilt radar
   }
 
   /**
@@ -25689,6 +25690,9 @@ export class GameUI {
     this.mapEnhanced?.setPlayerPose(Math.max(0, Math.min(2040, cellX)), Math.max(0, Math.min(2040, cellY)), headingRad, outside);
   }
 
+  /** DreamWeave: called with the square radar's root each time it is (re)built, so the dungeon 3D button can mount on it. */
+  onSquareRadarBuilt?: (root: HTMLElement) => void;
+
   /** The pop-out World Map window registers its toggle here; the Map page's pop-out button calls toggleWorldMap. */
   registerWorldMap(toggle: (() => void) | null): void { this.worldMapToggle = toggle; }
 
@@ -29385,6 +29389,7 @@ export class GameUI {
         ...pinsHiddenKeybindActions(isDreamWeave()), // DreamWeave world pins: no command without the feature
         ...questTrackerHiddenKeybindActions(isDreamWeave()), // the quest tracker overlay and log: DreamWeave windows, same rule
         ...worldMapHiddenKeybindActions(isDreamWeave()), // the pop-out World Map is a DreamWeave window: same rule
+        ...dungeon3dHiddenKeybindActions(isDreamWeave() && this.clientRules.squareRadar), // the dungeon 3D view hangs off the square radar's button
         // BUG.ac1999-spell-tabs — the spell-tab commands on a one-tab bar and the quick slots past the toolbar's.
         ...clientRuleHiddenActions({ spellBarTabs: this.spellBarTabCount, shortcutSlots: this.itemShortcutSlotCount, spellResearch: this.spellResearchEnabled, combinedEffectsTitle: this.clientRules.combinedEffectsTitle, characterOptionsPage: this.clientRules.characterOptionsPage }),
       ])));

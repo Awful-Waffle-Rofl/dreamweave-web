@@ -164,7 +164,7 @@ export class DungeonRadarLayer {
    * `deferBake` the constructor bakes everything. `makeBitmap` makes the offscreen map bitmap (tests inject a fake).
    */
   constructor(
-    private readonly map: DungeonMap,
+    readonly map: DungeonMap,
     private readonly makePath: () => Path2DLike = () => new Path2D(),
     deferBake = false,
     private readonly makeBitmap: MakeBitmap = defaultMakeBitmap,

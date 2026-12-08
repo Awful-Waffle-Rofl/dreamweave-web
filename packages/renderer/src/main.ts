@@ -256,6 +256,7 @@ import { wireWindowSnap, type WindowSnapWiring } from './dreamweave/ui/snap/wire
 import { PinBeamOverlay } from './dreamweave/pins/PinBeamOverlay.js';
 import { pinViewerIndoors, pinWorldGate, type PinWorldGateInput } from './dreamweave/pins/pinViewer.js';
 import { feedPinRadar, type PinRadarFeed } from './dreamweave/pins/pinRadar.js';
+import { Dungeon3DController } from './dreamweave/dungeon3d/dungeon3dController.js';
 import { NavWaypointOverlay } from './dreamweave/nav/NavWaypointOverlay.js';
 import { navMapPins, navStartCell } from './dreamweave/nav/navMapPins.js';
 import { installPinPopover } from './dreamweave/pins/PinPopover.js';
@@ -646,6 +647,8 @@ const agentAppraisals = new Map<number, AgentAppraisal>();
 const radarWeapons = new RadarWeaponState();
 /** Drops the radar's dungeon layer and abandons its build (set where the radar's dungeon input is built); run at session end. */
 let radarDungeonReset: (() => void) | null = null;
+/** DreamWeave's Dungeon 3D View (dreamweave/dungeon3d), built once the HUD exists; null outside the edition. */
+let dungeon3d: Dungeon3DController | null = null;
 import { openStreamingDats, type StreamScope, type StreamingDats } from './dat/streaming/StreamingDats.js';
 import { FetchPriority, NetworkLink, fileKey, splitFileKey } from './dat/streaming/DatStore.js';
 import { PreviewBuildHold } from './ui/PreviewBuildHold.js';
@@ -7007,6 +7010,7 @@ async function main() {
     radarDungeonReset?.(); // and its dungeon layer and any build in flight
     gameUI.resetSquareRadarInputs(); // the HUD's ring and map input: the next session's HUD starts from the defaults
     worldMapSessionEnd(worldMapWindow); // the pop-out World Map: the HUD sweep would leave it open as a ghost
+    dungeon3d?.sessionEnd(); // the Dungeon 3D View: closes and frees its renderer
     if (playerModel) {
       // ~CPhysicsObj takes its scripts and emitters with it (the Hidden
       // script's login bubbles when a session ends before UnHide), and its
@@ -7432,6 +7436,17 @@ async function main() {
     pinCursor: () => isDreamWeave() && !!pinsSession?.store.enabled,
     pins: () => combineMapPins(mapPinSource?.pins ?? [], questMapPinNow, navMapPinsNow),
   });
+
+  // DreamWeave Dungeon 3D View: a floaty three.js window over the radar's dungeon map, opened by the radar's "3D" button or its keybind.
+  // The radar is rebuilt on every HUD render, so the button is re-mounted from GameUI's hook; the end-of-retail square radar is its only home.
+  if (isDreamWeave()) {
+    dungeon3d = new Dungeon3DController({
+      parent: gameUI['hudContainer'], storage: pageStorage('local'), scope: () => gameUI['floatyChatScope'], now: () => performance.now(),
+      makeRenderer: (canvas) => new THREE.WebGLRenderer({ canvas, antialias: contextAntialias() }),
+    });
+    gameUI.onSquareRadarBuilt = (root) => dungeon3d?.attachRadar(root);
+    if (gameUI.squareRadarViewRadius() !== null) dungeon3d.attachRadar(gameUI['radarContainer']!);
+  }
 
   // FAITHFUL.270 — restore the persisted logging-on state's HUD indicator.
   // (gameUI exists now; setIndicatorActive is a no-op until indicators are
@@ -21596,6 +21611,7 @@ async function main() {
     togglePinsPanel: () => { if (isDreamWeave() && pinsSession) pinsWindow.toggle(); },
     toggleQuestTracker: () => { if (isDreamWeave()) questsPinsPanel.toggle(); },
     toggleQuestLog: () => { if (isDreamWeave()) questLogPanel.toggle(); },
+    toggleDungeon3d: () => { if (isDreamWeave()) dungeon3d?.toggle(); },
     pinSelectedTarget: () => {
       if (!isDreamWeave() || !pinsSession) return;
       const feed = pinsSession.feed;
@@ -22297,8 +22313,9 @@ async function main() {
     makeLayer: (map) => new DungeonRadarLayer(map, undefined, true), // baked in slices by the builder
     schedule: createSliceScheduler(), // requestIdleCallback slices, a spaced setTimeout where it is missing (Safari)
   });
+  const radarDungeonTracker = new RadarDungeonTracker((lb) => radarDungeonBuilder.request(lb), () => { radarDungeonBuilder.release(); dungeon3d?.onDropped(); });
   const radarDungeonInput = new RadarDungeonInput(
-    new RadarDungeonTracker((lb) => radarDungeonBuilder.request(lb), () => radarDungeonBuilder.release()),
+    radarDungeonTracker,
     (cellId) => envCellRenderer.loadEnvCell(cellId)?.flags ?? null, // read when the cell changes (retried while unresident): loadEnvCell parses the cell
   );
   radarDungeonReset = () => radarDungeonInput.reset();
@@ -23476,6 +23493,11 @@ async function main() {
             radarWeapons.ringMeters(performance.now(), radarWieldedItems, radarAppraise), dungeon,
             radarDungeonInput.px, radarDungeonInput.py, radarDungeonInput.pz,
           );
+          // DreamWeave Dungeon 3D View: the radar's map (null for a frame while a cell's flags load: that never closes the window).
+          dungeon3d?.frame({
+            map: radarDungeonTracker.current?.map ?? null, px: radarDungeonInput.px, py: radarDungeonInput.py, pz: radarDungeonInput.pz,
+            headingRad: radarHeadingRadians(cameraController), pins: pinRadarFeed,
+          }, performance.now());
         }
         framePhases.mark(PHASE.radar);
         // gmRadarUI::DrawObjects boxes the blip that is ACCWeenieObject::

@@ -67,7 +67,7 @@ function mapOf(cells: DungeonMapCell[]): DungeonMap {
   return { landblock: 0x01f60000, cells: byId, layers: new Map([...layers].sort((a, b) => a[0] - b[0])), minX, maxX, minY, maxY, minZ, maxZ };
 }
 const floorPoly = (x0: number, y0: number, x1: number, y1: number): DungeonMapPoly =>
-  ({ kind: 'floor', pts: [x0, y0, x1, y0, x1, y1, x0, y1], z: 0, a: 0, b: 0 });
+  ({ kind: 'floor', pts: [x0, y0, x1, y0, x1, y1, x0, y1], zs: new Array<number>(4).fill(0), z: 0, a: 0, b: 0 });
 
 function gridMap(cols: number, rows: number, size: number, z = 0): DungeonMap {
   const cells: DungeonMapCell[] = [];
@@ -88,7 +88,7 @@ function applyTransform(args: unknown[], x: number, y: number): { x: number; y: 
 describe('DungeonRadarLayer', () => {
   it('wall segments keep their true angle', () => {
     // A 45-degree standing polygon: its two farthest points are (2,2) and (8,8).
-    const wall: DungeonMapPoly = { kind: 'wall', pts: [2, 2, 8, 8, 8.1, 8, 2.1, 2], z: 1, a: 0, b: 2 };
+    const wall: DungeonMapPoly = { kind: 'wall', pts: [2, 2, 8, 8, 8.1, 8, 2.1, 2], zs: new Array<number>(4).fill(1), z: 1, a: 0, b: 2 };
     const f = pathFactory();
     const layer = new DungeonRadarLayer(mapOf([cellOf(1, 0, [floorPoly(0, 0, 10, 10), wall])]), f.make);
     const ctx = new StubCtx();
@@ -132,8 +132,8 @@ describe('DungeonRadarLayer', () => {
     const rich: DungeonMapCell[] = [];
     for (let r = 0; r < 63; r++) for (let c = 0; c < 64; c++) {
       const x = c * 10; const y = r * 10;
-      rich.push(cellOf(r * 64 + c + 1, 0, [floorPoly(x, y, x + 10, y + 10), { kind: 'stairs', pts: [x, y, x + 5, y, x + 5, y + 5], z: 1, a: 0, b: 0 },
-        { kind: 'wall', pts: [x, y, x + 10, y], z: 1, a: 0, b: 2 }, { kind: 'inner', pts: [x, y + 5, x + 10, y + 5], z: 1, a: 0, b: 2 }]));
+      rich.push(cellOf(r * 64 + c + 1, 0, [floorPoly(x, y, x + 10, y + 10), { kind: 'stairs', pts: [x, y, x + 5, y, x + 5, y + 5], zs: new Array<number>(3).fill(1), z: 1, a: 0, b: 0 },
+        { kind: 'wall', pts: [x, y, x + 10, y], zs: new Array<number>(2).fill(1), z: 1, a: 0, b: 2 }, { kind: 'inner', pts: [x, y + 5, x + 10, y + 5], zs: new Array<number>(2).fill(1), z: 1, a: 0, b: 2 }]));
     }
     const richCtx = new StubCtx();
     const drawn = new DungeonRadarLayer(mapOf(rich), pathFactory().make).drawVector(ctxOf(richCtx), view({ px: 320, py: 315 }));
@@ -278,7 +278,7 @@ describe('DungeonRadarLayer', () => {
 
   it('scales the transform by dpr and sizes lines at one device pixel', () => {
     const layer = new DungeonRadarLayer(mapOf([cellOf(1, 0, [floorPoly(0, 0, 10, 10),
-      { kind: 'wall', pts: [0, 0, 10, 0], z: 1, a: 0, b: 2 }, { kind: 'inner', pts: [0, 5, 10, 5], z: 1, a: 0, b: 2 }])]), pathFactory().make);
+      { kind: 'wall', pts: [0, 0, 10, 0], zs: new Array<number>(2).fill(1), z: 1, a: 0, b: 2 }, { kind: 'inner', pts: [0, 5, 10, 5], zs: new Array<number>(2).fill(1), z: 1, a: 0, b: 2 }])]), pathFactory().make);
     const ctx = new StubCtx();
     const widths: number[] = [];
     const orig = ctx.stroke.bind(ctx);
@@ -305,8 +305,8 @@ describe('DungeonRadarLayer', () => {
     expect(DUNGEON_STAIRS_COLOR).toBe('#9bb06e');
     expect(DUNGEON_STAIRS_ALPHA).toBe(0.38);
     const cell = cellOf(1, 0, [floorPoly(0, 0, 10, 10),
-      { kind: 'stairs', pts: [0, 0, 5, 0, 5, 5], z: 1, a: 0, b: 0 },
-      { kind: 'wall', pts: [0, 0, 10, 0], z: 1, a: 0, b: 2 }, { kind: 'ramped', pts: [0, 5, 10, 5], z: 1, a: 0, b: 2 }]);
+      { kind: 'stairs', pts: [0, 0, 5, 0, 5, 5], zs: new Array<number>(3).fill(1), z: 1, a: 0, b: 0 },
+      { kind: 'wall', pts: [0, 0, 10, 0], zs: new Array<number>(2).fill(1), z: 1, a: 0, b: 2 }, { kind: 'ramped', pts: [0, 5, 10, 5], zs: new Array<number>(2).fill(1), z: 1, a: 0, b: 2 }]);
     // Same layer as the player: no tint. What reaches the canvas is the pinned colours (floor, stairs; walls for both wall paths).
     const ctx = new StubCtx();
     new DungeonRadarLayer(mapOf([cell]), pathFactory().make).drawVector(ctxOf(ctx), view({ px: 5, py: 5, pz: 0 }));
