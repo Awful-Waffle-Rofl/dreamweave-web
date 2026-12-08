@@ -2,7 +2,7 @@
  * DreamWeave quest list: the Quest List window's pure view model (tabs, groups, sort, search, level filter). No DOM.
  * The input is the whole quest log (`store.fullLog`); the paged view in questLogPanelModel.ts stays as the v1 fallback.
  */
-import type { LogEntry } from './questTracker.js';
+import type { LogEntry, QuestReward } from './questTracker.js';
 
 export type ListTab = 'permanent' | 'daily';
 export type GroupId = 'progress' | 'notStarted' | 'repeatable' | 'complete';
@@ -53,6 +53,30 @@ export interface ListRowView {
   dim: boolean;
   onCooldown: boolean;
   canTrack: boolean;
+  /** v3 only: the guide's reward lines (at most 4), shown under the row. Empty on v1/v2. */
+  rewardLines: string[];
+  /** v3 only: a short note from the reward flags ('Chance', 'Pick one', ...), or null. */
+  rewardHint: string | null;
+  /** v3 only: what to say instead of lines when the summary is Pending ('Reward being worked out') or Unknown ('Reward not listed'); null otherwise. */
+  rewardNote: string | null;
+}
+
+export const REWARD_PENDING_TEXT = 'Reward being worked out';
+export const REWARD_UNKNOWN_TEXT = 'Reward not listed';
+
+/**
+ * The hint under a row's reward lines, from the summary's flags. Random (a probability roll or random loot) reads 'Chance';
+ * a line that starts "One of" (the server's pick-list lines) reads 'Pick one'; Varies and Partial add what they warn about.
+ * The server sends no flag for a pick-list, so that one comes from the line text.
+ */
+export function rewardHintOf(r: QuestReward): string | null {
+  if (r.status !== 'derived') return null;
+  const parts: string[] = [];
+  if (r.random) parts.push('Chance');
+  else if (r.lines.some((l) => l.startsWith('One of'))) parts.push('Pick one');
+  if (r.varies) parts.push('Varies by player');
+  if (r.partial) parts.push('May give more');
+  return parts.length > 0 ? parts.join(' · ') : null;
 }
 
 export interface ListGroupView { id: GroupId; label: string; count: number; rows: ListRowView[] }
@@ -74,6 +98,7 @@ export function matchesSearch(title: string, search: string): boolean {
 }
 
 export function groupOf(e: LogEntry): GroupId {
+  if (e.group) return e.group; // v3: the server computed it with this same rule
   // A v1 server sends kind 'unknown': only a completed quest with a cooldown is known to repeat; the rest count as done.
   if (e.complete && e.kind === 'unknown') return e.cooldown || e.availableAtUnix > 0 ? 'repeatable' : 'complete';
   if (e.complete) return e.maxSolvesReached || e.kind === 'once' ? 'complete' : 'repeatable';
@@ -111,6 +136,9 @@ export function buildListView(entries: readonly LogEntry[], o: ListOptions): Lis
       questId: e.questId, title: e.title, tracked, exclusive: e.exclusive, subText,
       pillText: e.levelMin > 0 ? `Lv ${e.levelMin}+` : null, pillRed: isAbove, dim: isAbove, onCooldown,
       canTrack: !tracked && g !== 'complete' && !onCooldown && !isAbove,
+      rewardLines: e.reward && e.reward.status === 'derived' ? e.reward.lines.slice(0, 4) : [],
+      rewardHint: e.reward ? rewardHintOf(e.reward) : null,
+      rewardNote: e.reward?.status === 'pending' ? REWARD_PENDING_TEXT : e.reward?.status === 'unknown' ? REWARD_UNKNOWN_TEXT : null,
     };
   };
 

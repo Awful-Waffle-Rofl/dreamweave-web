@@ -75,6 +75,9 @@ export class QuestTrackerStore {
     this.changed();
   }
 
+  /** Records the version field of a header whose body the feed handles itself (the v3 catalog messages), without touching the held state. */
+  noteWireVersion(v: QuestWireVersion): void { this.wireVersionHeld = v; }
+
   /** Holds the assembled full log (the feed calls this when a requestList completes). */
   setFullLog(entries: LogEntry[]): void {
     this.fullLogHeld = entries;

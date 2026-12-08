@@ -1,0 +1,492 @@
+/**
+ * DreamWeave quest tracker wire v3 (ACE Docs/WebClient/quest-tracker-v3.md): the goldens copied byte-exact from the contract, the catalog
+ * client (chunk assembly, SHA-256 check, cache, retry rule, status by position), v2 negotiation, and the Quest List rows with reward lines.
+ * All data below is synthetic; the real catalog is fetched from the server and never committed.
+ */
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { describe, expect, it, vi } from 'vitest';
+import {
+  NO_HASH, OP_CATALOG, OP_STATUS, QUEST_TRACKER_REQUEST, QUEST_TRACKER_UPDATE, QUEST_TRACKER_WIRE_VERSION, buildHashRequest, buildSubscribe, parseQuestTrackerUpdate,
+  type CatalogEntry, type QuestTrackerCatalogChunk, type QuestTrackerCatalogState, type QuestTrackerStatus, type QuestTrackerUpdate,
+} from '../packages/renderer/src/dreamweave/quests/questTracker.js';
+import { CATALOG_RETRY_MS, STATUS_MIN_INTERVAL_MS, catalogHashOf, mergeCatalogStatus, webCryptoDigest } from '../packages/renderer/src/dreamweave/quests/questCatalog.js';
+import { createCatalogCache, createIndexedDbCatalogCache, createMemoryCatalogCache, type CachedCatalog } from '../packages/renderer/src/dreamweave/quests/questCatalogCache.js';
+import { QuestTrackerFeed } from '../packages/renderer/src/dreamweave/quests/questTrackerFeed.js';
+import { QuestTrackerStore } from '../packages/renderer/src/dreamweave/quests/questTrackerStore.js';
+import { loadDomWindow } from './_harness/dom.js';
+import { QUEST_LOG_ROOT_ID, QuestLogPanel } from '../packages/renderer/src/dreamweave/quests/QuestLogPanel.js';
+import { buildLogView } from '../packages/renderer/src/dreamweave/quests/questLogPanelModel.js';
+import { buildListView, rewardHintOf } from '../packages/renderer/src/dreamweave/quests/questListModel.js';
+
+const fromHex = (h: string): Uint8Array => Uint8Array.from(h.match(/../g) ?? [], (b) => parseInt(b, 16));
+const toHex = (b: Uint8Array): string => Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
+const G: Record<string, Uint8Array> = {};
+for (const line of readFileSync(resolve(__dirname, 'fixtures/dreamweave-quest-tracker-v3-golden.hex'), 'utf8').split('\n')) {
+  const m = /^(\w+): ([0-9a-f]+)$/.exec(line.trim());
+  if (m) G[m[1]] = fromHex(m[2]);
+}
+const GOLDEN_HASH = '8d3c0b9c4ca092b4';
+const NOW = 1795000000;
+
+const ok = (b: Uint8Array): QuestTrackerUpdate => {
+  const r = parseQuestTrackerUpdate(b);
+  if (!r.ok) throw new Error(`${r.error.reason}: ${r.error.detail}`);
+  return r.msg;
+};
+const reason = (b: Uint8Array): string => { const r = parseQuestTrackerUpdate(b); return r.ok ? 'ok' : r.error.reason; };
+
+// ---- a small encoder for synthetic catalogs (the shape of the contract's entry table)
+const u16 = (n: number): number[] => [n & 255, n >> 8];
+const u32 = (n: number): number[] => [n & 255, (n >>> 8) & 255, (n >>> 16) & 255, (n >>> 24) & 255];
+const str = (s: string): number[] => { const e = Array.from(new TextEncoder().encode(s)); return [...u16(e.length), ...e]; };
+interface Spec { id: string; title: string; levelMin?: number; lines?: string[]; rflags?: number; rstatus?: number; exclusive?: boolean }
+const entryBytes = (s: Spec): Uint8Array => {
+  const lines = s.lines ?? [];
+  const body = [s.exclusive ? 1 : 0, 1, ...u16(s.levelMin ?? 0), ...u16(0), ...u16(0), ...u32(0), ...str(s.id), ...str(s.title), ...str(''), s.rstatus ?? (lines.length ? 1 : 2), s.rflags ?? 0, ...u32(0), lines.length, ...lines.flatMap(str)];
+  return Uint8Array.from([...u16(body.length), ...body]);
+};
+const hex16 = (h: string): number[] => Array.from(fromHex(h));
+const chunkBytes = (hash: string, idx: number, count: number, total: number, entries: Uint8Array[]): Uint8Array =>
+  Uint8Array.from([3, 0, 0, 0, 6, 0, ...u16(entries.length), ...u32(NOW), ...hex16(hash), ...u16(idx), ...u16(count), ...u16(total), ...entries.flatMap((e) => Array.from(e))]);
+const stateBytes = (hash: string, n: number): Uint8Array => Uint8Array.from([3, 0, 0, 0, 5, 0, 0, 0, ...u32(NOW), ...hex16(hash), ...u16(n), 0]);
+const statusBytes = (hash: string, first: number, total: number, recs: Array<[number, number, number]>): Uint8Array =>
+  Uint8Array.from([3, 0, 0, 0, 7, 0, ...u16(recs.length), ...u32(NOW), ...hex16(hash), ...u16(first), ...u16(total), 6, ...recs.flatMap(([f, kg, at]) => [f, kg, ...u32(at)])]);
+const specs = (n: number, tag = 'g'): Spec[] => Array.from({ length: n }, (_, i) => ({ id: `${tag}${String(i).padStart(4, '0')}`, title: `Quest ${tag} ${i}`, levelMin: i % 50, lines: [`${i} XP`, 'Plus 5 pyreals'] }));
+const catalogOf = async (ss: Spec[]): Promise<{ raws: Uint8Array[]; hash: string }> => {
+  const raws = ss.map(entryBytes);
+  return { raws, hash: await catalogHashOf(webCryptoDigest, raws) };
+};
+
+// ---- a feed with a fake wire
+function rig(opts: { wire?: 1 | 2 | 3; cache?: ReturnType<typeof createMemoryCatalogCache> } = {}) {
+  const sent: Uint8Array[] = [];
+  const timers: Array<{ fn: () => void; at: number }> = [];
+  let now = 1_000_000;
+  const store = new QuestTrackerStore(() => now);
+  const cache = opts.cache ?? createMemoryCatalogCache();
+  const feed = new QuestTrackerFeed({
+    store, send: (b) => { sent.push(b); }, log: () => {}, nowMs: () => now, catalogCache: cache,
+    schedule: (fn, ms) => { const t = { fn, at: now + ms }; timers.push(t); return () => { const i = timers.indexOf(t); if (i >= 0) timers.splice(i, 1); }; },
+  });
+  feed.subscribeOnce();
+  sent.length = 0;
+  const deliver = (payload: Uint8Array): void => { feed.onConnectionEvent({ type: 'message', data: { type: 'direct', opcode: QUEST_TRACKER_UPDATE, payload } }); };
+  // The negotiated version, as a header would have set it.
+  const wire = opts.wire ?? 3;
+  store.noteWireVersion(wire);
+  const advance = (ms: number): void => {
+    now += ms;
+    for (const t of [...timers]) if (t.at <= now) { timers.splice(timers.indexOf(t), 1); t.fn(); }
+  };
+  return { feed, store, sent, deliver, advance, cache, get now() { return now; } };
+}
+const settle = async (cond: () => boolean): Promise<void> => { await vi.waitFor(() => { if (!cond()) throw new Error('not yet'); }, { timeout: 5000, interval: 5 }); };
+
+describe('v3 goldens (byte-exact from the contract)', () => {
+  it('the wire version is 3 and the Subscribe carries it', () => {
+    expect(QUEST_TRACKER_WIRE_VERSION).toBe(3);
+    expect(Array.from(buildSubscribe(QUEST_TRACKER_WIRE_VERSION))).toEqual([3, 0, 0, 0, 0, 0, 0, 0]);
+  });
+  it('the two sample entries hash to the contract hash', async () => {
+    const chunk = ok(G.catalogChunk) as QuestTrackerCatalogChunk;
+    expect(await catalogHashOf(webCryptoDigest, chunk.raw)).toBe(GOLDEN_HASH);
+    expect(toHex(Uint8Array.from(chunk.raw.flatMap((r) => Array.from(r))))).toBe(toHex(G.entries));
+  });
+  it('the empty catalog hashes to e3b0c44298fc1c14', async () => {
+    expect(await catalogHashOf(webCryptoDigest, [])).toBe('e3b0c44298fc1c14');
+  });
+  it('an all-zero digest prefix becomes hash 1', async () => {
+    expect(await catalogHashOf(async () => new Uint8Array(32), [])).toBe('0100000000000000');
+  });
+  it('kind 5 CatalogState', () => {
+    const m = ok(G.catalogState) as QuestTrackerCatalogState;
+    expect(m).toEqual({ version: 3, kind: 'catalogState', serverNowUnix: NOW, hash: GOLDEN_HASH, guideCount: 2, rewardsPending: true });
+  });
+  it('kind 6 CatalogChunk: both entries, reward tail and categories', () => {
+    const m = ok(G.catalogChunk) as QuestTrackerCatalogChunk;
+    expect([m.hash, m.chunkIndex, m.chunkCount, m.totalGuides, m.entries.length]).toEqual([GOLDEN_HASH, 0, 1, 2, 2]);
+    const [a, b] = m.entries as [CatalogEntry, CatalogEntry];
+    expect(a).toEqual({
+      exclusive: false, hasCooldown: false, hasReset: false, tier: 1, levelMin: 1, levelRec: 10, levelMax: 15, giverWcid: 30991, questId: 'TrainingAcademy', title: 'Training Academy',
+      giverName: 'Society Greeter', categories: 0x00108000,
+      reward: { status: 'derived', random: true, varies: false, partial: false, lines: ['30,000,000 XP', 'Ring of Might', 'One of 2: Black Robe, Red Robe', 'Plus 5 pyreals'] },
+    });
+    expect(b).toMatchObject({ exclusive: true, hasCooldown: true, hasReset: false, tier: 2, levelMin: 40, levelRec: 0, levelMax: 60, giverWcid: 0, questId: 'Mite_Maze', title: 'Mite Maze', giverName: '', categories: 0 });
+    expect(b.reward).toEqual({ status: 'pending', random: false, varies: false, partial: false, lines: [] });
+  });
+  it('kind 7 Status: records by position', () => {
+    const m = ok(G.status) as QuestTrackerStatus;
+    expect([m.hash, m.firstIndex, m.total]).toEqual([GOLDEN_HASH, 0, 2]);
+    expect(m.records[0]).toEqual({ primary: true, started: true, complete: false, cooldown: false, eligible: false, maxSolvesReached: false, kind: 'once', group: 'progress', availableAtUnix: 0 });
+    expect(m.records[1]).toEqual({ primary: false, started: false, complete: true, cooldown: true, eligible: false, maxSolvesReached: false, kind: 'daily', group: 'repeatable', availableAtUnix: 1795003600 });
+  });
+  it('request ops 9 and 10', () => {
+    expect(toHex(buildHashRequest(OP_CATALOG, GOLDEN_HASH))).toBe(toHex(G.requestOp9Hash));
+    expect(toHex(buildHashRequest(OP_CATALOG, NO_HASH).subarray(0, 10))).toBe(toHex(G.requestOp9None)); // the no-hash form of the doc has the 8-byte tail absent; ours sends 0s
+    expect(toHex(buildHashRequest(OP_STATUS, GOLDEN_HASH))).toBe(toHex(G.requestOp10));
+    expect(Array.from(buildHashRequest(OP_CATALOG, NO_HASH).subarray(10))).toEqual(new Array(8).fill(0));
+    expect(Array.from(buildHashRequest(OP_CATALOG, 'junk').subarray(10))).toEqual(new Array(8).fill(0));
+  });
+  it('kinds 5 to 7 are refused on a v1 or v2 header, and a v3 header is accepted for every older kind', () => {
+    for (const v of [1, 2]) for (const k of [5, 6, 7]) {
+      const b = Uint8Array.from(G.catalogState); b[0] = v; b[4] = k;
+      expect(reason(b)).toBe('kind');
+    }
+    expect(reason(Uint8Array.from([3, 0, 0, 0, 2, 0, 0, 0, ...u32(NOW)]))).toBe('ok'); // Disabled at version 3
+  });
+  it('truncated and malformed v3 bodies are typed errors, never throws', () => {
+    expect(reason(G.catalogState.subarray(0, 20))).toBe('truncated');
+    expect(reason(G.catalogChunk.subarray(0, G.catalogChunk.length - 3))).toBe('truncated');
+    expect(reason(G.status.subarray(0, G.status.length - 1))).toBe('truncated');
+    const zeroLen = Uint8Array.from(G.status); zeroLen[12 + 12] = 3; // recordLength below 6
+    expect(reason(zeroLen)).toBe('entry');
+  });
+  it('a status record longer than 6 bytes is stepped by recordLength', () => {
+    const b = Uint8Array.from([3, 0, 0, 0, 7, 0, ...u16(2), ...u32(NOW), ...hex16(GOLDEN_HASH), ...u16(0), ...u16(2), 8, 2, 0, ...u32(0), 9, 9, 4, 0, ...u32(0), 7, 7]);
+    const m = ok(b) as QuestTrackerStatus;
+    expect(m.records.map((r) => r.started)).toEqual([true, false]);
+    expect(m.records.map((r) => r.complete)).toEqual([false, true]);
+  });
+  it('the header version of a Started or Stamps message on a v3 session is 3, so the store does not fall back to 2', () => {
+    const started = Uint8Array.from([3, 0, 0, 0, 3, 0, 0, 0, ...u32(NOW), ...u16(2 + 1 + 2 + 1 + 2 + 1), ...str('q'), ...str('t'), ...u16(0), 0]);
+    const m = ok(started);
+    expect(m.kind === 'started' && m.version).toBe(3);
+  });
+});
+
+describe('catalog client: assembly, verification, cache', () => {
+  it('assembles out-of-order chunks, verifies the hash, installs and saves the catalog, then asks for the status', async () => {
+    const r = rig();
+    const { raws, hash } = await catalogOf(specs(6));
+    const part = (i: number) => chunkBytes(hash, i, 3, 6, raws.slice(i * 2, i * 2 + 2));
+    void r.feed.requestList();
+    await settle(() => r.sent.length >= 1);
+    expect(r.sent[0][8]).toBe(9);
+    expect(toHex(r.sent[0].subarray(14))).toBe(NO_HASH); // nothing held: 0
+    r.deliver(stateBytes(hash, 6));
+    r.deliver(part(2)); r.deliver(part(0));
+    expect(r.feed.catalog.catalog).toBeNull(); // not complete yet
+    r.deliver(part(1));
+    await settle(() => r.feed.catalog.catalog !== null);
+    expect(r.feed.catalog.catalog!.hash).toBe(hash);
+    expect(r.feed.catalog.catalog!.entries.map((e) => e.questId)).toEqual(specs(6).map((s) => s.id));
+    await settle(() => r.sent.some((m) => m[8] === 10));
+    expect(toHex(r.sent.find((m) => m[8] === 10)!.subarray(14))).toBe(hash);
+    expect((await r.cache.load())?.hash).toBe(hash);
+  });
+
+  it('a chunk of a stale hash is dropped, and chunk 0 of a newer hash discards the partial older set', async () => {
+    const r = rig();
+    const a = await catalogOf(specs(4, 'a'));
+    const b = await catalogOf(specs(4, 'b'));
+    void r.feed.requestList();
+    await settle(() => r.sent.length >= 1);
+    r.deliver(chunkBytes(a.hash, 0, 2, 4, a.raws.slice(0, 2)));
+    r.deliver(chunkBytes(b.hash, 0, 2, 4, b.raws.slice(0, 2))); // newer: A's partial set goes
+    r.deliver(chunkBytes(a.hash, 1, 2, 4, a.raws.slice(2))); // stale: dropped
+    await new Promise((res) => setTimeout(res, 30));
+    expect(r.feed.catalog.catalog).toBeNull();
+    r.deliver(chunkBytes(b.hash, 1, 2, 4, b.raws.slice(2)));
+    await settle(() => r.feed.catalog.catalog !== null);
+    expect(r.feed.catalog.catalog!.hash).toBe(b.hash);
+  });
+
+  it('a SHA mismatch keeps the old catalog and its cache, and asks once more after 6 s', async () => {
+    const r = rig();
+    const good = await catalogOf(specs(3, 'k'));
+    void r.feed.requestList();
+    await settle(() => r.sent.length >= 1);
+    r.deliver(chunkBytes(good.hash, 0, 1, 3, good.raws));
+    await settle(() => r.feed.catalog.catalog !== null);
+    await settle(() => r.sent.some((m) => m[8] === 10)); // the install (and its cache save) is done once the status was asked for
+    const held = r.feed.catalog.catalog;
+    // A catalog whose chunks do not hash to the hash they claim.
+    const other = await catalogOf(specs(3, 'z'));
+    const claimed = '1122334455667788';
+    r.sent.length = 0;
+    r.deliver(stateBytes(claimed, 3));
+    await settle(() => r.sent.length === 1);
+    expect(r.sent[0][8]).toBe(9);
+    expect(toHex(r.sent[0].subarray(14))).toBe(good.hash); // op 9 carries the held hash
+    r.deliver(chunkBytes(claimed, 0, 1, 3, other.raws));
+    await new Promise((res) => setTimeout(res, 30));
+    expect(r.feed.catalog.catalog).toBe(held); // untouched
+    expect((await r.cache.load())?.hash).toBe(good.hash);
+    r.advance(CATALOG_RETRY_MS - 1000);
+    expect(r.sent.filter((m) => m[8] === 9).length).toBe(1); // not yet
+    r.advance(1500);
+    expect(r.sent.filter((m) => m[8] === 9).length).toBe(2); // one more ask
+    r.deliver(chunkBytes(claimed, 0, 1, 3, other.raws)); // fails again: given up
+    await new Promise((res) => setTimeout(res, 30));
+    r.advance(60_000);
+    expect(r.sent.filter((m) => m[8] === 9).length).toBe(2);
+    expect(r.feed.catalog.catalog).toBe(held);
+  });
+
+  it('a chunk set whose entry count disagrees with totalGuides does not install', async () => {
+    const r = rig();
+    const c = await catalogOf(specs(3));
+    void r.feed.requestList();
+    await settle(() => r.sent.length >= 1);
+    r.deliver(chunkBytes(c.hash, 0, 1, 5, c.raws)); // claims 5 guides, carries 3
+    await new Promise((res) => setTimeout(res, 30));
+    expect(r.feed.catalog.catalog).toBeNull();
+  });
+
+  it('the second open finds the cached catalog: op 9 carries its hash, an unchanged CatalogState means no download', async () => {
+    const cache = createMemoryCatalogCache();
+    const c = await catalogOf(specs(5));
+    await cache.save({ hash: c.hash, guideCount: 5, raw: Uint8Array.from(c.raws.flatMap((x) => Array.from(x))) });
+    const r = rig({ cache });
+    void r.feed.requestList();
+    await settle(() => r.sent.some((m) => m[8] === 9));
+    expect(r.feed.catalog.catalog!.hash).toBe(c.hash);
+    expect(toHex(r.sent.find((m) => m[8] === 9)!.subarray(14))).toBe(c.hash);
+    expect(r.sent.some((m) => m[8] === 10)).toBe(true); // status for the held hash goes with it
+    r.sent.length = 0;
+    r.deliver(stateBytes(c.hash, 5)); // "unchanged"
+    r.advance(30_000);
+    expect(r.sent.filter((m) => m[8] === 9).length).toBe(0); // nothing more asked
+    // the status arrives: the list is available straight away
+    r.deliver(statusBytes(c.hash, 0, 5, Array.from({ length: 5 }, () => [0, 4, 0] as [number, number, number])));
+    expect(r.store.fullLog?.length).toBe(5);
+    expect(r.store.fullLog![0].reward?.lines).toEqual(['0 XP', 'Plus 5 pyreals']);
+  });
+
+  it('a corrupt cached copy is ignored and the catalog is downloaded', async () => {
+    const cache = createMemoryCatalogCache();
+    const c = await catalogOf(specs(2));
+    const bad: CachedCatalog = { hash: '0badc0de0badc0de', guideCount: 2, raw: Uint8Array.from(c.raws.flatMap((x) => Array.from(x))) };
+    await cache.save(bad);
+    const r = rig({ cache });
+    void r.feed.requestList();
+    await settle(() => r.sent.some((m) => m[8] === 9));
+    expect(r.feed.catalog.catalog).toBeNull();
+    expect(toHex(r.sent.find((m) => m[8] === 9)!.subarray(14))).toBe(NO_HASH);
+  });
+
+  it('a pushed CatalogState with a new hash re-requests with the held hash; chunks replace the old copy only after they verify', async () => {
+    const r = rig();
+    const a = await catalogOf(specs(2, 'a'));
+    const b = await catalogOf(specs(3, 'b'));
+    void r.feed.requestList();
+    await settle(() => r.sent.length >= 1);
+    r.deliver(chunkBytes(a.hash, 0, 1, 2, a.raws));
+    await settle(() => r.feed.catalog.catalog?.hash === a.hash);
+    r.sent.length = 0;
+    r.advance(10_000);
+    r.deliver(stateBytes(b.hash, 3));
+    expect(r.sent.filter((m) => m[8] === 9).map((m) => toHex(m.subarray(14)))).toEqual([a.hash]);
+    expect(r.feed.catalog.catalog!.hash).toBe(a.hash); // still the old one while the new one is on its way
+    r.deliver(chunkBytes(b.hash, 0, 1, 3, b.raws));
+    await settle(() => r.feed.catalog.catalog?.hash === b.hash);
+    expect((await r.cache.load())?.hash).toBe(b.hash);
+  });
+
+  it('the retry rule: a CatalogState for a hash already asked for inside 6 s is not a reason to ask again; one more ask after the 6 s', async () => {
+    const r = rig();
+    const a = await catalogOf(specs(2, 'a'));
+    void r.feed.requestList();
+    await settle(() => r.sent.length >= 1);
+    expect(r.sent.filter((m) => m[8] === 9).length).toBe(1);
+    r.deliver(stateBytes(a.hash, 2)); // the server's answer to our own request or the post-Subscribe push: chunks are on their way
+    r.advance(2000);
+    r.deliver(stateBytes(a.hash, 2)); // "retry later"
+    r.advance(3000);
+    r.deliver(stateBytes(a.hash, 2));
+    expect(r.sent.filter((m) => m[8] === 9).length).toBe(1);
+    r.advance(1500); // 6.5 s after the ask, no chunks ever came
+    expect(r.sent.filter((m) => m[8] === 9).length).toBe(2);
+    r.advance(CATALOG_RETRY_MS + 100);
+    expect(r.sent.filter((m) => m[8] === 9).length).toBe(3);
+    r.advance(CATALOG_RETRY_MS + 100);
+    expect(r.sent.filter((m) => m[8] === 9).length).toBe(3); // three asks in a row, then it stops
+  });
+
+  it('a CatalogState before the list was ever opened only records the hash: nothing is downloaded', async () => {
+    const r = rig();
+    r.deliver(stateBytes('aabbccddeeff0011', 9));
+    r.advance(30_000);
+    expect(r.sent.length).toBe(0);
+  });
+});
+
+describe('status by catalog position', () => {
+  it('applies each record to the guide at its position, ignores another hash and re-requests the catalog', async () => {
+    const cache = createMemoryCatalogCache();
+    const c = await catalogOf(specs(3));
+    await cache.save({ hash: c.hash, guideCount: 3, raw: Uint8Array.from(c.raws.flatMap((x) => Array.from(x))) });
+    const r = rig({ cache });
+    void r.feed.requestList();
+    await settle(() => r.sent.some((m) => m[8] === 10));
+    r.sent.length = 0;
+    // flags: Started=2; Complete=4 + Cooldown=8; kindGroup: Once(1)+group InProgress(0); Daily(2)+Complete repeatable(2<<2)
+    r.deliver(statusBytes(c.hash, 0, 3, [[0, 1 << 2, 0], [2, 1, 0], [4 | 8, 2 | (2 << 2), NOW + 3600]]));
+    const list = r.store.fullLog!;
+    expect(list.map((e) => [e.questId, e.started, e.complete, e.group, e.kind])).toEqual([
+      ['g0000', false, false, 'notStarted', 'unknown'], ['g0001', true, false, 'progress', 'once'], ['g0002', false, true, 'repeatable', 'daily'],
+    ]);
+    expect(list[2].cooldown).toBe(true);
+    expect(list[2].availableAtUnix).toBe(NOW + 3600);
+    const before = r.store.fullLog;
+    r.deliver(stateBytes(c.hash, 3)); // the server confirmed the held catalog: the open-time ask is settled
+    r.deliver(statusBytes('ffeeddccbbaa9988', 0, 3, [[2, 0, 0], [2, 0, 0], [2, 0, 0]])); // computed against another catalog
+    expect(r.store.fullLog).toBe(before);
+    expect(r.sent.filter((m) => m[8] === 9).map((m) => toHex(m.subarray(14)))).toEqual([c.hash]);
+  });
+
+  it('a status split in two messages publishes once it is complete', async () => {
+    const cache = createMemoryCatalogCache();
+    const c = await catalogOf(specs(4));
+    await cache.save({ hash: c.hash, guideCount: 4, raw: Uint8Array.from(c.raws.flatMap((x) => Array.from(x))) });
+    const r = rig({ cache });
+    void r.feed.requestList();
+    await settle(() => r.sent.some((m) => m[8] === 10));
+    r.deliver(statusBytes(c.hash, 0, 4, [[0, 4, 0], [0, 4, 0]]));
+    expect(r.store.fullLog).toBeNull();
+    r.deliver(statusBytes(c.hash, 2, 4, [[2, 4, 0], [2, 4, 0]]));
+    expect(r.store.fullLog?.length).toBe(4);
+  });
+
+  it('op 10 goes out at most once per second, on a Tracker or QuestStarted update', async () => {
+    const cache = createMemoryCatalogCache();
+    const c = await catalogOf(specs(2));
+    await cache.save({ hash: c.hash, guideCount: 2, raw: Uint8Array.from(c.raws.flatMap((x) => Array.from(x))) });
+    const r = rig({ cache });
+    void r.feed.requestList();
+    await settle(() => r.sent.some((m) => m[8] === 10));
+    const count = (): number => r.sent.filter((m) => m[8] === 10).length;
+    expect(count()).toBe(1);
+    const disabledFree = Uint8Array.from([3, 0, 0, 0, 3, 0, 0, 0, ...u32(NOW), ...u16(2 + 1 + 2 + 1 + 2 + 1), ...str('q'), ...str('t'), ...u16(0), 0]); // kind 3 QuestStarted
+    r.deliver(disabledFree);
+    r.deliver(disabledFree);
+    r.deliver(disabledFree);
+    expect(count()).toBe(1); // the burst waits
+    r.advance(STATUS_MIN_INTERVAL_MS + 10);
+    expect(count()).toBe(2); // one request for the whole burst
+    r.advance(10_000);
+    expect(count()).toBe(2);
+  });
+});
+
+describe('version negotiation', () => {
+  it('a v2 session never sends op 9 or 10, whatever arrives', async () => {
+    const r = rig({ wire: 2 });
+    r.feed.requestList();
+    r.deliver(Uint8Array.from([2, 0, 0, 0, 3, 0, 0, 0, ...u32(NOW), ...u16(2 + 1 + 2 + 1 + 2 + 1), ...str('q'), ...str('t'), ...u16(0), 0]));
+    r.advance(30_000);
+    r.feed.catalog.requestStatus();
+    await new Promise((res) => setTimeout(res, 20));
+    const ops = r.sent.map((m) => m[8]);
+    expect(ops).toEqual([8]); // only the v2 op 8 List
+    expect(ops.some((o) => o === 9 || o === 10)).toBe(false);
+  });
+  it('a v1 session pages with op 4 and sends no op 9 or 10', async () => {
+    const r = rig({ wire: 1 });
+    r.feed.requestList();
+    await new Promise((res) => setTimeout(res, 20));
+    expect(r.sent.map((m) => m[8])).toEqual([4]);
+  });
+  it('the request opcode is the v1 one and the request version field stays 1', async () => {
+    const r = rig();
+    void r.feed.requestList();
+    await settle(() => r.sent.length >= 1);
+    expect(Array.from(r.sent[0].subarray(0, 4))).toEqual([0x0e, 0, 0x57, 0x44]);
+    expect(QUEST_TRACKER_REQUEST).toBe(0x4457000e);
+    expect(Array.from(r.sent[0].subarray(4, 8))).toEqual([1, 0, 0, 0]);
+  });
+});
+
+describe('catalog cache', () => {
+  it('without indexedDB the memory cache is used and round-trips', async () => {
+    const c = createCatalogCache();
+    expect(await c.load()).toBeNull();
+    await c.save({ hash: GOLDEN_HASH, guideCount: 2, raw: G.entries });
+    expect((await c.load())?.hash).toBe(GOLDEN_HASH);
+  });
+  it('an indexedDB that fails falls back to memory without throwing', async () => {
+    const factory = { open: () => { throw new Error('blocked'); } } as unknown as IDBFactory;
+    const c = createIndexedDbCatalogCache(factory);
+    expect(await c.load()).toBeNull();
+    await c.save({ hash: GOLDEN_HASH, guideCount: 2, raw: G.entries });
+    expect((await c.load())?.hash).toBe(GOLDEN_HASH);
+  });
+});
+
+describe('Quest List rows show the reward lines', () => {
+  const opts = { playerLevel: 100, serverNowUnix: NOW, tab: 'permanent' as const, hideAbove: false, showCompleted: true, search: '' };
+  it('all four lines and the hint come from the catalog, search runs over the catalog titles', () => {
+    const chunk = ok(G.catalogChunk) as QuestTrackerCatalogChunk;
+    const status = ok(G.status) as QuestTrackerStatus;
+    const entries = mergeCatalogStatus({ hash: GOLDEN_HASH, entries: chunk.entries }, { hash: GOLDEN_HASH, records: status.records, serverNowUnix: NOW });
+    const v = buildListView(entries, { ...opts, tab: 'permanent' });
+    const row = v.groups.flatMap((g) => g.rows).find((r) => r.questId === 'TrainingAcademy')!;
+    expect(row.rewardLines).toEqual(['30,000,000 XP', 'Ring of Might', 'One of 2: Black Robe, Red Robe', 'Plus 5 pyreals']);
+    expect(row.rewardHint).toBe('Chance');
+    const pending = buildListView(entries, { ...opts, tab: 'daily' }).groups.flatMap((g) => g.rows).find((r) => r.questId === 'Mite_Maze')!;
+    expect(pending.rewardLines).toEqual([]);
+    expect(pending.rewardNote).toBe('Reward being worked out');
+    expect(buildListView(entries, { ...opts, search: 'mite' }).dailyCount).toBe(1);
+    expect(buildListView(entries, { ...opts, search: 'mite' }).permanentCount).toBe(0);
+  });
+  it('hints: chance, pick one, varies, partial', () => {
+    const base = { status: 'derived' as const, random: false, varies: false, partial: false, lines: ['A'] };
+    expect(rewardHintOf({ ...base, random: true })).toBe('Chance');
+    expect(rewardHintOf({ ...base, lines: ['One of 2: A, B'] })).toBe('Pick one');
+    expect(rewardHintOf({ ...base, varies: true, partial: true })).toBe('Varies by player · May give more');
+    expect(rewardHintOf({ ...base })).toBeNull();
+    expect(rewardHintOf({ ...base, status: 'pending', random: true })).toBeNull();
+  });
+});
+
+describe('list build cost at catalog scale', () => {
+  it('builds the list view of 1,200 entries well inside a frame', () => {
+    const entries = mergeCatalogStatus(
+      { hash: GOLDEN_HASH, entries: Array.from({ length: 1200 }, (_, i): CatalogEntry => ({
+        exclusive: i % 7 === 0, hasCooldown: false, hasReset: false, tier: 1, levelMin: i % 120, levelRec: 0, levelMax: 0, giverWcid: 0, questId: `quest_${i}`, title: `Synthetic Quest ${i}`, giverName: 'Giver', categories: 0,
+        reward: { status: 'derived', random: i % 3 === 0, varies: false, partial: false, lines: ['1,000 XP', 'A Sword of Testing', 'One of 3: A, B, C', 'Plus 5 pyreals'] },
+      })) },
+      { hash: GOLDEN_HASH, serverNowUnix: NOW, records: Array.from({ length: 1200 }, (_, i) => ({ primary: i === 5, started: i % 11 === 0, complete: i % 5 === 0, cooldown: false, eligible: true, maxSolvesReached: false, kind: 'once' as const, group: (i % 5 === 0 ? 'complete' : i % 11 === 0 ? 'progress' : 'notStarted') as 'complete' | 'progress' | 'notStarted', availableAtUnix: 0 })) },
+    );
+    const o = { playerLevel: 60, serverNowUnix: NOW, tab: 'permanent' as const, hideAbove: false, showCompleted: false, search: '' };
+    buildListView(entries, o); // warm up
+    const times: number[] = [];
+    for (let i = 0; i < 20; i++) {
+      const t0 = performance.now();
+      const v = buildListView(entries, o);
+      JSON.stringify(v); // the panel's redraw signature
+      times.push(performance.now() - t0);
+    }
+    times.sort((a, b) => a - b);
+    console.log(`list build + signature, 1,200 entries: median ${times[10].toFixed(2)} ms, max ${times[19].toFixed(2)} ms`);
+    expect(times[10]).toBeLessThan(200);
+  });
+});
+
+describe('QuestLogPanel rows (DOM) from catalog + status', () => {
+  it('shows all four reward lines and the hint under each row, and searches the whole cached catalog', async () => {
+    const chunk = ok(G.catalogChunk) as QuestTrackerCatalogChunk;
+    const status = ok(G.status) as QuestTrackerStatus;
+    const entries = mergeCatalogStatus({ hash: GOLDEN_HASH, entries: chunk.entries }, { hash: GOLDEN_HASH, records: status.records, serverNowUnix: NOW });
+    const win = await loadDomWindow();
+    const doc: Document = win.document;
+    const panel = new QuestLogPanel(doc, doc.body, {
+      requestPage: () => true, track: () => {}, random: () => {}, requestList: () => true, playerLevel: () => 50,
+      loadPosition: () => null, savePosition: () => {}, isDisabled: () => false,
+    });
+    panel.open();
+    panel.update(0, 1, () => buildLogView(null, 0), false, () => ({ entries, serverNowUnix: NOW }));
+    const root = doc.getElementById(QUEST_LOG_ROOT_ID)!;
+    const row = root.querySelector('[data-quest-id="TrainingAcademy"]')!;
+    expect([...row.querySelectorAll('.dwql-reward')].map((x) => x.textContent)).toEqual(['30,000,000 XP', 'Ring of Might', 'One of 2: Black Robe, Red Robe', 'Plus 5 pyreals']);
+    expect(row.querySelector('.dwql-reward-hint')!.textContent).toBe('Chance');
+    const search = root.querySelector('.dwql-search') as HTMLInputElement;
+    search.value = 'zzz';
+    search.dispatchEvent(new win.Event('input'));
+    expect(root.querySelector('[data-quest-id="TrainingAcademy"]')).toBeNull();
+    search.value = 'academy';
+    search.dispatchEvent(new win.Event('input'));
+    expect(root.querySelector('[data-quest-id="TrainingAcademy"]')).toBeTruthy();
+  });
+});

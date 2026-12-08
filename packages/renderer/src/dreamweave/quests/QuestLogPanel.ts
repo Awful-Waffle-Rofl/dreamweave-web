@@ -76,6 +76,9 @@ ${r} .dwql-pill.dwql-red{border-color:#8a3a30;background:rgba(138,58,48,.25);col
 ${r} .dwql-tracking{color:#e4cc83;font-size:12px;white-space:nowrap}
 ${r} .dwql-btn{background:#16140a;color:#e4cc83;border:1px solid #c9a04a;border-radius:6px;padding:3px 8px;font:inherit;font-size:12px;cursor:pointer}
 ${r} .dwql-btn:disabled{opacity:.4;cursor:default}
+${r} .dwql-rewards{margin-top:2px;color:#b9ae8a;font-size:11px}
+${r} .dwql-reward{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding-left:8px}
+${r} .dwql-reward-note,${r} .dwql-reward-hint{font-style:italic;padding-left:8px}
 ${r} .dwql-note{color:#b9ae8a;padding:6px 0}
 ${r} .dwql-tabs{display:flex;gap:4px;border-bottom:1px solid #2a2614}
 ${r} .dwql-tab{background:none;border:0;border-bottom:2px solid transparent;color:#b9ae8a;font:inherit;padding:3px 8px;cursor:pointer}
@@ -448,6 +451,13 @@ export class QuestLogPanel {
     if (r.exclusive) sub.appendChild(this.el('span', 'dwql-chip', 'Exclusive'));
     sub.appendChild(this.el('span', 'dwql-subtext', r.subText));
     info.appendChild(sub);
+    if (r.rewardLines.length > 0 || r.rewardNote) {
+      const rw = this.el('div', 'dwql-rewards');
+      for (const line of r.rewardLines) rw.appendChild(this.el('div', 'dwql-reward', line));
+      if (r.rewardNote) rw.appendChild(this.el('div', 'dwql-reward dwql-reward-note', r.rewardNote));
+      if (r.rewardHint) rw.appendChild(this.el('div', 'dwql-reward-hint', r.rewardHint));
+      info.appendChild(rw);
+    }
     row.appendChild(info);
     if (r.pillText) row.appendChild(this.el('span', r.pillRed ? 'dwql-pill dwql-red' : 'dwql-pill', r.pillText));
     if (r.tracked) row.appendChild(this.el('span', 'dwql-tracking', 'Tracking'));
