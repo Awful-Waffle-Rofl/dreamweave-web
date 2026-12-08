@@ -482,7 +482,7 @@ const objectsCullCastersOff: Ablation = {
 };
 
 /**
- * (Every doorway row's base arm also opens with ?doorwayplanes=0: the planes stage is on by default since PR #312 and would hide more on top of the rule this row prices.)
+ * (Every doorway row's base arm also opens with ?doorwayplanes=0: the planes stage is on by default since PR #312 and would hide more on top of the rule this row prices. The doorway row deltas are STANDALONE (the other rules and planes held off in the base arm), so they must not be summed or read as what a rule buys in production: the planes row is the only marginal-on-the-full-stack figure.)
  * doorway.flood: the perf-lab candidate doorway-flood (dreamweave/world/doorwayFlood.ts). The flood is ON by default (owner ruling 2026-12-06), so the row opens the page with ?doorwayflood=0&doorwayquery=0&doorclose=0 (baseParams: the base arm lacks the flood AND both occlusion rules, rule 1 turning on with the flood and rule 2 hiding rooms of its own, so the delta is the flood alone; apply refuses when either rule is on) and this entry turns it ON (a
  * removes-work entry like the hidden kinds: its delta is the cost of the interior draws the flood stops submitting, not a saving put back): walls, furniture and object
  * parts of a building seen from outdoors are tested against the rectangles of the retail portal walk through their own doorway instead of the union of every punch.
@@ -509,9 +509,9 @@ const doorwayFlood: Ablation = {
     const cur = d.setDoorwayFlood();
     if (cur.on) throw new Error(${JSON.stringify(DOORWAY_FLOOD_NAME)} + ': the doorway flood is already on in the base arm (it is on by default), so the row would measure nothing: open the page with ?doorwayflood=0 (perf-ablate adds it unless --param doorwayflood= says otherwise)');
     // Rule 1 needs the flood and rule 2 hides rooms of its own: either one live in the base arm would be switched on (rule 1) or priced (rule 2) by this row too.
-    for (const [fn, label] of [['setDoorClose', 'rule 1 (?doorclose=0)'], ['setDoorwayQuery', 'rule 2 (?doorwayquery=0)']]) {
+    for (const [fn, label] of [['setDoorClose', 'rule 1 (?doorclose=0)'], ['setDoorwayQuery', 'rule 2 (?doorwayquery=0)'], ['setDoorwayPlanes', 'the planes stage (?doorwayplanes=0)']]) {
       const rs = typeof d[fn] === 'function' ? d[fn]() : null;
-      if (rs && rs.on && !rs.dry) throw new Error(${JSON.stringify(DOORWAY_FLOOD_NAME)} + ': ' + label + ' is on in the base arm, so the row would price it together with the flood (rule 1 turns on with the flood; both rules are on by default): open the page with ?doorclose=0&doorwayquery=0 (perf-ablate adds them unless --param says otherwise)');
+      if (rs && rs.on && !rs.dry) throw new Error(${JSON.stringify(DOORWAY_FLOOD_NAME)} + ': ' + label + ' is on in the base arm, so the row would price it together with the flood (rule 1 turns on with the flood; both rules and the planes stage are on by default): open the page with ?doorclose=0&doorwayquery=0&doorwayplanes=0 (perf-ablate adds them unless --param says otherwise)');
     }
     const was = cur.override;
     const r = d.setDoorwayFlood(true);
@@ -545,7 +545,7 @@ const doorwayFlood: Ablation = {
 };
 
 /**
- * (Every doorway row's base arm also opens with ?doorwayplanes=0: the planes stage is on by default since PR #312 and would hide more on top of the rule this row prices.)
+ * (Every doorway row's base arm also opens with ?doorwayplanes=0: the planes stage is on by default since PR #312 and would hide more on top of the rule this row prices. The doorway row deltas are STANDALONE (the other rules and planes held off in the base arm), so they must not be summed or read as what a rule buys in production: the planes row is the only marginal-on-the-full-stack figure.)
  * doorway.query: the perf-lab candidate doorway-occlusion rule 2 (dreamweave/world/doorwayQuery.ts), measured ON TOP of the doorway flood: the flood must already be
  * on and live (it is on by default; the page is opened with `?doorwayquery=0&doorclose=0` through baseParams, so BOTH arms run the flood, rule 1 is off in both, and only the ablated arm runs rule 2; apply refuses when rule 1 is on), and this entry turns the rule on (`acDebug.setDoorwayQuery(true, false)`):
  * a doorway whose portal-punch mark draw reads zero samples opens nothing, so the rooms only it reaches stop being drawn. A removes-work entry. Apply remembers the
@@ -571,6 +571,8 @@ const doorwayQuery: Ablation = {
     if (!fl.on || fl.dry) throw new Error(${JSON.stringify(DOORWAY_QUERY_NAME)} + ': the doorway flood is ' + (fl.dry ? 'in dry mode' : 'off') + ': the row is measured on top of a live flood (on by default; the page must not be opened with ?doorwayflood=0), otherwise it would price the flood');
     const r1 = typeof d.setDoorClose === 'function' ? d.setDoorClose() : null;
     if (r1 && r1.on && !r1.dry) throw new Error(${JSON.stringify(DOORWAY_QUERY_NAME)} + ': rule 1 is on in the base arm (it is on by default), so the row would price it too: open the page with ?doorclose=0 (perf-ablate adds it unless --param doorclose= says otherwise)');
+    const ps = typeof d.setDoorwayPlanes === 'function' ? d.setDoorwayPlanes() : null;
+    if (ps && ps.on && !ps.dry) throw new Error(${JSON.stringify(DOORWAY_QUERY_NAME)} + ': the planes stage is on in the base arm (on by default), so the row would price it together with the rule: open the page with ?doorwayplanes=0 (perf-ablate adds it unless --param doorwayplanes= says otherwise)');
     const was = d.setDoorwayQuery();
     if (was.on && !was.dry) throw new Error(${JSON.stringify(DOORWAY_QUERY_NAME)} + ': rule 2 is already on in the base arm (it is on by default), so the row would measure nothing: open the page with ?doorwayquery=0 (perf-ablate adds it unless --param doorwayquery= says otherwise)');
     const wasOverride = was.override === undefined ? null : was.override; const wasDry = !!was.dry;
@@ -663,7 +665,7 @@ const doorwayPlanes: Ablation = {
 };
 
 /**
- * (Every doorway row's base arm also opens with ?doorwayplanes=0: the planes stage is on by default since PR #312 and would hide more on top of the rule this row prices.)
+ * (Every doorway row's base arm also opens with ?doorwayplanes=0: the planes stage is on by default since PR #312 and would hide more on top of the rule this row prices. The doorway row deltas are STANDALONE (the other rules and planes held off in the base arm), so they must not be summed or read as what a rule buys in production: the planes row is the only marginal-on-the-full-stack figure.)
  * doorway.doorclose: the perf-lab candidate doorway-occlusion rule 1 (dreamweave/world/doorwayDoors.ts), measured ON TOP of the doorway flood: the flood must already be on and live
  * (it is on by default; the page is opened with `?doorclose=0&doorwayquery=0` through baseParams, so BOTH arms run the flood, rule 2 is off in both, and only the ablated arm runs rule 1; apply refuses when rule 2 is on), and this entry turns the rule on (`acDebug.setDoorClose(true, false)`): a closed, opaque door
  * blocks its doorway, so the walls, furniture and object parts behind it lose their rectangle and stop being drawn (the door's own parts and the punch stay). A removes-work entry.
@@ -690,6 +692,8 @@ const doorwayDoorclose: Ablation = {
     if (!fl.on || fl.dry) throw new Error(${JSON.stringify(DOORWAY_DOORCLOSE_NAME)} + ': the doorway flood is ' + (fl.dry ? 'in dry mode' : 'off') + ': the row is measured on top of a live flood (on by default; the page must not be opened with ?doorwayflood=0), otherwise it would price the flood');
     const r2 = typeof d.setDoorwayQuery === 'function' ? d.setDoorwayQuery() : null;
     if (r2 && r2.on && !r2.dry) throw new Error(${JSON.stringify(DOORWAY_DOORCLOSE_NAME)} + ': rule 2 is on in the base arm (it is on by default), so the row would price it too: open the page with ?doorwayquery=0 (perf-ablate adds it unless --param doorwayquery= says otherwise)');
+    const ps = typeof d.setDoorwayPlanes === 'function' ? d.setDoorwayPlanes() : null;
+    if (ps && ps.on && !ps.dry) throw new Error(${JSON.stringify(DOORWAY_DOORCLOSE_NAME)} + ': the planes stage is on in the base arm (on by default), so the row would price it together with the rule: open the page with ?doorwayplanes=0 (perf-ablate adds it unless --param doorwayplanes= says otherwise)');
     const was = d.setDoorClose();
     if (was.on && !was.dry) throw new Error(${JSON.stringify(DOORWAY_DOORCLOSE_NAME)} + ': rule 1 is already on in the base arm (it is on by default), so the row would measure nothing: open the page with ?doorclose=0 (perf-ablate adds it unless --param doorclose= says otherwise)');
     const wasOverride = was.override === undefined ? null : was.override; const wasDry = !!was.dry;

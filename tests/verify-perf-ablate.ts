@@ -612,6 +612,22 @@ describe('controls', () => {
     await expect(d.page.evaluate(ablationByName('doorway.doorclose').apply)).rejects.toThrow(/rule 2 is on in the base arm.*\?doorwayquery=0/);
     expect(d.page.win.acDebug.setDoorClose().override).toBe(null);
   });
+  it('review 312b F3: the flood, query and doorclose rows refuse a base arm where the planes stage is still live (a --param doorwayplanes=1 beats the row\'s own =0), and nothing is left changed', async () => {
+    const cases = [
+      ['doorway.flood', { pageFlood: false, pageQuery: false, pageDoorclose: false }, (w: ReturnType<typeof createFakeWorld>) => w.page.win.acDebug.setDoorwayFlood().override],
+      ['doorway.query', { pageQuery: false, pageDoorclose: false }, (w: ReturnType<typeof createFakeWorld>) => w.page.win.acDebug.setDoorwayQuery().override],
+      ['doorway.doorclose', { pageQuery: false, pageDoorclose: false }, (w: ReturnType<typeof createFakeWorld>) => w.page.win.acDebug.setDoorClose().override],
+    ] as const;
+    for (const [name, spec, override] of cases) {
+      const live = createFakeWorld({ ...FULL_WORLD, ...spec, pagePlanes: true });
+      await expect(live.page.evaluate(ablationByName(name).apply), name).rejects.toThrow(/planes stage.*\?doorwayplanes=0/);
+      expect(override(live), name).toBe(null);
+      expect(live.page.win.__perfAbl?.[name], name).toBeUndefined();
+      // the same world with the stage off in the page (what the row's own base params open) is not refused for planes
+      const off = createFakeWorld({ ...FULL_WORLD, ...spec, pagePlanes: false });
+      await off.page.evaluate(ablationByName(name).apply);
+    }
+  });
   it('the fake page defaults to the shipped page (all three rules on), and rule 2 is live without the flood (the real queryRule does not read it)', async () => {
     const w = createFakeWorld(FULL_WORLD);
     const dbg = w.page.win.acDebug;
