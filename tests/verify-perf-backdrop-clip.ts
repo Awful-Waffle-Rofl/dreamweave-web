@@ -1,19 +1,18 @@
 /**
- * DreamWeave perf, Round 1 H (dreamweave/world/backdropClip.ts, scene/IndoorView.ts openingsFor / backdropScissor): the indoor frame's landscape backdrop
+ * DreamWeave perf, Round 1 H (dreamweave/world/backdropClip.ts, scene/IndoorView.ts openingsFor): the indoor frame's landscape backdrop
  * pass, clipped to the openings the viewer sees. What must hold:
  *  - a backdrop draw wholly outside every opening is hidden for the backdrop render only, and restored after it; a draw inside one, a draw the rule cannot
  *    bound (frustumCulled off, children), and the cell pass are untouched;
  *  - the openings are: the outside portals (and portals into cells the flood did not reach), see-through cell surfaces and untextured non-portal polygons
  *    (owner ruling 2026-12-07: no visible change), never a portal into a cell the flood looked through;
- *  - the dry twins tag exactly the set the live rule hides (the scissor's: the draws wholly outside the padded union rectangle) and change nothing else;
- *  - the scissored render clears the whole frame first, scissors only the backdrop render, and puts every state back;
+ *  - the dry twin tags exactly the set the live rule hides and changes nothing else;
  *  - no clipping at all without portal data or when the near plane leaves the eye's cell;
  *  - a hidden shadow caster stays on the shadow pass's list for that render, and is gone from it after.
  */
 import { afterEach, describe, expect, it } from 'vitest';
 import * as THREE from 'three';
 import {
-  BACKDROP_CLIP_PAD, backdropScissor, boxNdcRect, FULL_VIEW, materialSeesThrough, mergeOpenings, PASS_OUTSIDE, renderIndoorView, seeThroughBoxes,
+  BACKDROP_CLIP_PAD, boxNdcRect, FULL_VIEW, materialSeesThrough, mergeOpenings, PASS_OUTSIDE, renderIndoorView, seeThroughBoxes,
   type BackdropClipFrame, type CellPortalView, type ClipRect, type IndoorViewContext, type PortalGraph,
 } from '../packages/renderer/src/scene/IndoorView.js';
 import { BackdropClip, WOULD_CULL_KEY, cullableMesh, meshWorldSphere } from '../packages/renderer/src/dreamweave/world/backdropClip.js';
@@ -74,28 +73,22 @@ function ctxOf(clip: BackdropClip, over: Partial<IndoorViewContext> = {}): Indoo
   };
 }
 
-interface Seen { visible: string[]; tagged: string[]; casters: string[]; scissor: boolean }
+interface Seen { visible: string[]; tagged: string[]; casters: string[] }
 /** Runs one indoor frame and records, at the BACKDROP render (the first), which backdrop meshes were drawn / tagged, and the shadow pass's list. */
 function frame(w: World, clip: BackdropClip, over: Partial<IndoorViewContext> = {}) {
   const { renderer, stub } = createStubRenderer(200, 100);
   const seen: Seen[] = [];
   const real = renderer.render.bind(renderer);
-  const clearsAt: boolean[] = [];
-  const realClear = renderer.clear.bind(renderer);
-  renderer.clear = (...a: Parameters<typeof renderer.clear>) => { clearsAt.push(renderer.getScissorTest()); realClear(...a); };
-  const boxes: number[][] = [];
-  const realScissor = renderer.setScissor.bind(renderer);
-  renderer.setScissor = ((...a: [number, number, number, number]) => { boxes.push(a); realScissor(...a); }) as typeof renderer.setScissor;
   renderer.render = (sc: THREE.Object3D, c: THREE.Camera) => {
     const names = Object.keys(w.backdrop);
     seen.push({
       visible: names.filter((n) => w.backdrop[n].visible), tagged: names.filter((n) => w.backdrop[n].userData[WOULD_CULL_KEY] === true),
-      casters: (cullHiddenCasters as unknown as THREE.Mesh[]).map((m) => m.name), scissor: renderer.getScissorTest(),
+      casters: (cullHiddenCasters as unknown as THREE.Mesh[]).map((m) => m.name),
     });
     real(sc, c);
   };
   renderIndoorView(renderer, w.scene, cam(), ctxOf(clip, over));
-  return { seen, stub, renderer, clearsAt, boxes };
+  return { seen, stub, renderer };
 }
 
 const sorted = (a: string[]) => [...a].sort();
@@ -237,7 +230,7 @@ describe('the draw cull (?backdropclip=)', () => {
     const w = world();
     const clip = new BackdropClip(); clip.clipDebug = true;
     const kids = w.scene.children;
-    const f: BackdropClipFrame = { scene: w.scene, camera: cam(), kids, shown: kids.map(() => true), pass: kids.map((k) => (k === w.cell ? -1 : PASS_OUTSIDE)), openings: [{ x0: -0.1, y0: -0.1, x1: 0.1, y1: 0.1 }], union: { x0: -0.1, y0: -0.1, x1: 0.1, y1: 0.1 }, mode: { clip: 1, scissor: 0 } };
+    const f: BackdropClipFrame = { scene: w.scene, camera: cam(), kids, shown: kids.map(() => true), pass: kids.map((k) => (k === w.cell ? -1 : PASS_OUTSIDE)), openings: [{ x0: -0.1, y0: -0.1, x1: 0.1, y1: 0.1 }], mode: { clip: 1 } };
     w.scene.updateMatrixWorld();
     const run = clip.begin(f);
     expect(w.backdrop.B.visible).toBe(false);
@@ -283,62 +276,6 @@ describe('the draw cull (?backdropclip=)', () => {
     expect(w.backdrop.B.userData.dwWouldCullCasterKept, 'still there after the render, for the sweep').toBe(true);
     clip.expire();
     expect('dwWouldCullCasterKept' in w.backdrop.B.userData).toBe(false);
-  });
-});
-
-describe('the scissor (?backdropscissor=)', () => {
-  it('clears the whole frame first, scissors only the backdrop render to the openings\' union, and restores every state', () => {
-    const w = world();
-    const clip = new BackdropClip(); clip.scissorDebug = true;
-    const { seen, stub, renderer, clearsAt, boxes } = frame(w, clip);
-    expect(seen[0].scissor, 'the backdrop render is scissored').toBe(true);
-    expect(seen[1].scissor, 'the cell pass is not').toBe(false);
-    expect(boxes, 'the backdrop box, then the final restore of the full view').toHaveLength(2);
-    expect(boxes[1]).toEqual([0, 0, 200, 100]);
-    const [x, y, bw, bh] = boxes[0];
-    // The doorway is about x +-0.2165, y +-0.433 in NDC on a 200 x 100 view, padded by 0.02 and a pixel.
-    expect(bw).toBeLessThan(60);
-    expect(bh).toBeLessThan(60);
-    expect(x + bw / 2).toBeCloseTo(100, 0);
-    expect(y + bh / 2).toBeCloseTo(50, 0);
-    // The first colour clear is the whole-frame one (scissor test off at that moment); three's own per-render clear is off for the scissored render.
-    const colour = stub.log.clears.findIndex((m) => (m & GL_COLOR_BUFFER_BIT) !== 0);
-    expect(colour).toBe(0);
-    expect(clearsAt[0], 'the whole-frame clear ran with the scissor test off').toBe(false);
-    // Nothing leaks: the scissor test is off, autoClear and the background are back.
-    expect(renderer.getScissorTest()).toBe(false);
-    expect(renderer.autoClear).toBe(true);
-    expect(w.scene.background).not.toBeNull();
-    // The draw cull was not on: every backdrop mesh drew.
-    expect(sorted(seen[0].visible)).toEqual(['A', 'B', 'C', 'D', 'E', 'F']);
-  });
-
-  it('a texture background (or a caller that clears the frame itself) renders the backdrop unscissored', () => {
-    const w = world();
-    w.scene.background = new THREE.Texture();
-    const clip = new BackdropClip(); clip.scissorDebug = true;
-    expect(frame(w, clip).seen[0].scissor).toBe(false);
-  });
-
-  it('the dry twin tags the draws wholly outside the padded union rectangle and scissors nothing', () => {
-    const w = world();
-    const clip = new BackdropClip(); clip.scissorDebug = true; clip.scissorDry = true;
-    const { seen, boxes } = frame(w, clip);
-    expect(boxes).toHaveLength(0);
-    expect(seen[0].scissor).toBe(false);
-    expect(sorted(seen[0].visible)).toEqual(['A', 'B', 'C', 'D', 'E', 'F']);
-    expect(sorted(seen[0].tagged)).toEqual(['B', 'C', 'F']);
-  });
-
-  it('backdropScissor bounds the rectangle grown by the pad and a pixel, and is null for the whole view', () => {
-    const size = new THREE.Vector2(200, 100);
-    const r: ClipRect = { x0: -0.2, y0: -0.4, x1: 0.2, y1: 0.4 };
-    const px = backdropScissor(r, size)!;
-    expect(px.x).toBe(Math.floor(((-0.2 - BACKDROP_CLIP_PAD + 1) / 2) * 200) - 1);
-    expect(px.x + px.w).toBe(Math.ceil(((0.2 + BACKDROP_CLIP_PAD + 1) / 2) * 200) + 1);
-    expect(px.y).toBe(Math.floor(((-0.4 - BACKDROP_CLIP_PAD + 1) / 2) * 100) - 1);
-    expect(backdropScissor({ x0: -1, y0: -1, x1: 1, y1: 1 }, size)).toBeNull();
-    expect(backdropScissor({ x0: 0.5, y0: 0.5, x1: 0.4, y1: 0.4 }, size)).toBeNull();
   });
 });
 
@@ -465,7 +402,7 @@ describe('the cull never hides what a sampled pixel inside an opening shows (ran
       scene.updateMatrixWorld();
       const clip = new BackdropClip(); clip.clipDebug = true; clip.clipDry = true;
       const kids = scene.children;
-      const f: BackdropClipFrame = { scene, camera, kids, shown: kids.map(() => true), pass: kids.map(() => PASS_OUTSIDE), openings, union: { x0: -1, y0: -1, x1: 1, y1: 1 }, mode: { clip: 2, scissor: 0 } };
+      const f: BackdropClipFrame = { scene, camera, kids, shown: kids.map(() => true), pass: kids.map(() => PASS_OUTSIDE), openings, mode: { clip: 2 } };
       const run = clip.begin(f);
       const culled = meshes.filter((m) => m.userData[WOULD_CULL_KEY] === true);
       run.end();
@@ -489,7 +426,7 @@ describe('the cull never hides what a sampled pixel inside an opening shows (ran
 });
 
 describe('live and dry agree on one scene (randomised, several disjoint openings)', () => {
-  it('the meshes the live clip hides are exactly the ones the dry clip tags; the scissor-dry set is the union rectangle\'s own test (it can differ behind the eye)', () => {
+  it('the meshes the live clip hides are exactly the ones the dry clip tags', () => {
     let seed = 777;
     const rnd = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 0x100000000; };
     let tagged = 0, kept = 0;
@@ -499,7 +436,6 @@ describe('live and dry agree on one scene (randomised, several disjoint openings
       camera.rotation.set((rnd() - 0.5) * 0.4, rnd() * Math.PI * 2, 0);
       camera.updateMatrixWorld();
       const openings: ClipRect[] = [{ x0: -0.8, y0: -0.3, x1: -0.5, y1: 0.3 }, { x0: 0.4, y0: -0.2, x1: 0.8, y1: 0.4 }];
-      const union: ClipRect = { x0: -0.8, y0: -0.3, x1: 0.8, y1: 0.4 };
       const scene = new THREE.Scene();
       const meshes: THREE.Mesh[] = [];
       for (let k = 0; k < 60; k++) {
@@ -509,10 +445,10 @@ describe('live and dry agree on one scene (randomised, several disjoint openings
       }
       scene.updateMatrixWorld();
       const kids = scene.children;
-      const base = { scene, camera, kids, shown: kids.map(() => true), pass: kids.map(() => PASS_OUTSIDE), openings, union };
-      const live = new BackdropClip(); const runL = live.begin({ ...base, mode: { clip: 1, scissor: 0 } });
+      const base = { scene, camera, kids, shown: kids.map(() => true), pass: kids.map(() => PASS_OUTSIDE), openings };
+      const live = new BackdropClip(); const runL = live.begin({ ...base, mode: { clip: 1 } });
       const hidden = meshes.filter((m) => !m.visible).map((m) => m.id); runL.end();
-      const dry = new BackdropClip(); dry.begin({ ...base, mode: { clip: 2, scissor: 0 } });
+      const dry = new BackdropClip(); dry.begin({ ...base, mode: { clip: 2 } });
       const tagClip = meshes.filter((m) => m.userData[WOULD_CULL_KEY] === true).map((m) => m.id); dry.expire();
       expect(hidden.sort()).toEqual(tagClip.sort());
       tagged += tagClip.length; kept += meshes.length - tagClip.length;
@@ -525,7 +461,7 @@ describe('live and dry agree on one scene (randomised, several disjoint openings
 describe('review round (#327): F2 to F5 and the spanning union', () => {
   const kidsOf = (w: World): BackdropClipFrame => {
     const kids = w.scene.children;
-    return { scene: w.scene, camera: cam(), kids, shown: kids.map(() => true), pass: kids.map((k) => (k === w.cell ? -1 : PASS_OUTSIDE)), openings: [{ x0: -0.1, y0: -0.1, x1: 0.1, y1: 0.1 }], union: { x0: -0.1, y0: -0.1, x1: 0.1, y1: 0.1 }, mode: { clip: 1, scissor: 0 } };
+    return { scene: w.scene, camera: cam(), kids, shown: kids.map(() => true), pass: kids.map((k) => (k === w.cell ? -1 : PASS_OUTSIDE)), openings: [{ x0: -0.1, y0: -0.1, x1: 0.1, y1: 0.1 }], mode: { clip: 1 } };
   };
 
   it('F2: a throw inside begin() puts back the meshes it already hid, and the error still surfaces', () => {
@@ -556,7 +492,7 @@ describe('review round (#327): F2 to F5 and the spanning union', () => {
     expect(w.backdrop.B.visible).toBe(true);
     expect(cullHiddenCasters).toHaveLength(0);
     const dry = new BackdropClip();
-    const f = kidsOf(w); f.mode = { clip: 2, scissor: 0 };
+    const f = kidsOf(w); f.mode = { clip: 2 };
     dry.begin(f);
     expect(w.backdrop.B.userData[WOULD_CULL_KEY]).toBe(true);
     dry.reset();
@@ -568,7 +504,7 @@ describe('review round (#327): F2 to F5 and the spanning union', () => {
       const w = world();
       w.scene.updateMatrixWorld();
       const clip = new BackdropClip();
-      const f = kidsOf(w); f.openings = []; f.mode = { clip: clipMode, scissor: clipMode === 2 ? 2 : 0 };
+      const f = kidsOf(w); f.openings = []; f.mode = { clip: clipMode };
       clip.begin(f).end();
       expect(Object.values(w.backdrop).every((m) => m.visible), `mode ${clipMode}: nothing hidden`).toBe(true);
       expect(Object.values(w.backdrop).some((m) => WOULD_CULL_KEY in m.userData), `mode ${clipMode}: nothing tagged`).toBe(false);
@@ -599,7 +535,7 @@ describe('review round (#327): F2 to F5 and the spanning union', () => {
     sunShadowsLive.on = true;
     w.scene.updateMatrixWorld();
     const clip = new BackdropClip();
-    const f = kidsOf(w); f.mode = { clip: 2, scissor: 0 };
+    const f = kidsOf(w); f.mode = { clip: 2 };
     clip.begin(f);
     expect(w.backdrop.C.userData[WOULD_CULL_KEY], 'the clip tagged C itself').toBe(true);
     clip.expire();

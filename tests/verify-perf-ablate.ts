@@ -43,7 +43,7 @@ describe('catalog', () => {
   it('has the v1 entries, each with apply, revert and a control', () => {
     expect(ABLATION_NAMES).toEqual(expect.arrayContaining([
       'objects.anim', 'objects.anim.remote', 'objects.hidden', 'buildings.hidden', 'scenery.hidden', 'terrain.hidden', 'particles.hidden', 'sky.hidden', 'hud.hidden', 'shadows.off', 'render.null',
-      'objects.cullcasters-off', 'doorway.flood', 'doorway.query', 'doorway.doorclose', 'doorway.planes', 'terrain.cull', 'indoor.backdropclip', 'indoor.backdropscissor',
+      'objects.cullcasters-off', 'doorway.flood', 'doorway.query', 'doorway.doorclose', 'doorway.planes', 'terrain.cull', 'indoor.backdropclip',
     ]));
     expect(new Set(ABLATION_NAMES).size).toBe(ABLATION_NAMES.length);
     for (const a of ABLATIONS) {
@@ -466,8 +466,8 @@ describe('controls', () => {
     expect(none.page.win.acDebug.setDoorwayPlanes().override).toBe(null);
     expect(none.page.win.__perfAbl?.['doorway.planes']).toBeUndefined();
   });
-  for (const [name, setter, flag] of [['indoor.backdropclip', 'setBackdropClip', 'pageBackdropClip'], ['indoor.backdropscissor', 'setBackdropScissor', 'pageBackdropScissor']] as const) {
-    it(`${name}: both switches are off by default, so the row needs no base param; apply turns it on, a second apply keeps the first record, revert puts back the override and dry flag it found`, async () => {
+  for (const [name, setter, flag] of [['indoor.backdropclip', 'setBackdropClip', 'pageBackdropClip']] as const) {
+    it(`${name}: the switch is off by default, so the row needs no base param; apply turns it on, a second apply keeps the first record, revert puts back the override and dry flag it found`, async () => {
       const a = ablationByName(name);
       expect(a.baseParams ?? []).toEqual([]);
       expect(a.addsWork).toBeUndefined();
@@ -485,7 +485,7 @@ describe('controls', () => {
     it(`${name}: the fingerprint carries the switch as one scalar handle, so an apply the revert did not undo fails the restore check`, async () => {
       const a = ablationByName(name);
       const w = rowWorld(name);
-      const handle = name === 'indoor.backdropclip' ? 'acDebug.backdropClip' : 'acDebug.backdropScissor';
+      const handle = 'acDebug.backdropClip';
       const before = await fp(w);
       expect(before.handles[handle]).toBe('null/false');
       const info = await w.page.evaluate(a.apply);
@@ -512,14 +512,6 @@ describe('controls', () => {
       await expect(w.page.evaluate(ablationByName(name).apply)).rejects.toThrow(new RegExp(`acDebug\\.${setter} is missing`));
     });
   }
-  it('indoor.backdropscissor: the control throws at a spot that draws no backdrop pass instead of reading a stale value', async () => {
-    const a = ablationByName('indoor.backdropscissor');
-    const w = rowWorld('indoor.backdropscissor');
-    const dbg = w.page.win.acDebug;
-    const real = dbg.setBackdropScissor;
-    dbg.setBackdropScissor = (...args: unknown[]) => ({ ...(real as (...x: unknown[]) => Record<string, unknown>)(...args), seen: 7 }); // no frame ever advances `seen`
-    await expect(w.page.evaluate(a.control.observe)).rejects.toThrow(/no indoor frame with a backdrop pass/);
-  });
   it('doorway.planes removes work (no addsWork), and a page without acDebug.setDoorwayPlanes refuses at apply, naming the missing handle', async () => {
     expect(ablationByName('doorway.planes').addsWork).toBeUndefined();
     const w = rowWorld('doorway.planes');

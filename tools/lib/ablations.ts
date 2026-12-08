@@ -833,18 +833,16 @@ const terrainCull: Ablation = {
 
 /** The v1 catalog, in the plan's order. */
 /**
- * indoor.backdropclip / indoor.backdropscissor: Round 1 H (dreamweave/world/backdropClip.ts), the indoor frame's landscape backdrop clipped to the openings the viewer sees.
- * Both are OFF by default, so neither row needs a base param: the base arm is the page as it opens, apply turns the switch ON through acDebug and revert puts the override
- * back. Run them at an indoor pin that sees outside (tent-a1a4): at an outdoor spot the backdrop pass does not exist and the control refuses the row.
+ * indoor.backdropclip: Round 1 H (dreamweave/world/backdropClip.ts), the indoor frame's landscape backdrop clipped to the openings the viewer sees.
+ * The switch is OFF by default, so the row needs no base param: the base arm is the page as it opens, apply turns the switch ON through acDebug and revert puts the override
+ * back. (A scissor row, indoor.backdropscissor, was dropped on 2026-12-08 with the scissor switch: no GPU saving at the tent, and a 1 px change.) Run it at an indoor pin that sees outside (tent-a1a4): at an outdoor spot the backdrop pass does not exist and the control refuses the row.
  * The row's metric is the per-frame WORK time (CPU: the draw submission the cull sheds, and the cull's own traversal); the GPU time is the visibility sweep's gpu timer
  * (backdrop pass kind, tools/visibility-sweep.ts), the perf-ablate frame recorder has none.
  */
 const BACKDROP_CLIP_NAME = 'indoor.backdropclip';
-const BACKDROP_SCISSOR_NAME = 'indoor.backdropscissor';
 const BACKDROP_CLIP_CONTROL_DROP = 0.02;
-const BACKDROP_SCISSOR_CONTROL_DROP = 0.05;
 
-function backdropRow(name: string, setter: 'setBackdropClip' | 'setBackdropScissor', describe: string, control: AblationControl): Ablation {
+function backdropRow(name: string, setter: 'setBackdropClip', describe: string, control: AblationControl): Ablation {
   const N = JSON.stringify(name);
   return {
     name,
@@ -866,7 +864,7 @@ function backdropRow(name: string, setter: 'setBackdropClip' | 'setBackdropSciss
       const before = d && typeof d.${setter} === 'function' ? d.${setter}() : null;
       const r = d && typeof d.${setter} === 'function' ? d.${setter}(rec.override, rec.dry) : null;
       delete S[${N}];
-      return { restored: !!r && r.override === rec.override, replacedByGame: false, gameOwned: [], backdropStats: before ? { framesBounded: before.framesBounded | 0, culled: before.culled | 0, evaluated: before.evaluated | 0, openings: before.openings | 0, scissorFrames: before.scissorFrames | 0, scissorArea: before.scissorArea | 0 } : null };
+      return { restored: !!r && r.override === rec.override, replacedByGame: false, gameOwned: [], backdropStats: before ? { framesBounded: before.framesBounded | 0, culled: before.culled | 0, evaluated: before.evaluated | 0, openings: before.openings | 0 } : null };
     })()`,
     control,
   };
@@ -875,22 +873,6 @@ function backdropRow(name: string, setter: 'setBackdropClip' | 'setBackdropSciss
 const indoorBackdropClip: Ablation = backdropRow(BACKDROP_CLIP_NAME, 'setBackdropClip',
   'turns the indoor backdrop clip ON (acDebug.setBackdropClip(true, false); off by default): the landscape pass of an indoor frame stops drawing the meshes whose bounds lie wholly outside every opening the viewer sees (outside portals, see-through cell surfaces, undrawn polygons); the cell pass is untouched; it refuses when the switch is already on in the page or in dry mode, and the control needs an indoor view with a backdrop pass (a viewer in a building cell that sees outside)',
   { quantity: 'draw calls per frame, whole scene (both passes of an indoor frame)', observe: observeDrawsJs(`() => [${SCENE}]`), expect: { kind: 'dropBy', frac: BACKDROP_CLIP_CONTROL_DROP } });
-
-const indoorBackdropScissor: Ablation = backdropRow(BACKDROP_SCISSOR_NAME, 'setBackdropScissor',
-  'turns the indoor backdrop scissor ON (acDebug.setBackdropScissor(true, false); off by default): the landscape render of an indoor frame is scissored to the union rectangle of the same openings after the whole frame is cleared; draws are not removed, the fragments outside the box are; it refuses when the switch is already on in the page or in dry mode, and the control needs an indoor view with a backdrop pass',
-  { quantity: 'the backdrop scissor box as a share of the view, per indoor frame with a backdrop pass (1: the whole view)', observe: `(async () => {
-      const d = (${AC_DEBUG});
-      if (!d || typeof d.setBackdropScissor !== 'function') throw new Error('observe: acDebug.setBackdropScissor is missing');
-      let sum = 0, n = 0;
-      for (let i = 0; i < ${CONTROL_FRAMES}; i++) {
-        const seen = d.setBackdropScissor().seen;
-        await new Promise((res) => requestAnimationFrame(() => res()));
-        const s = d.setBackdropScissor();
-        if (s.seen > seen) { sum += s.scissorShare; n++; }
-      }
-      if (n === 0) throw new Error('observe: no indoor frame with a backdrop pass was drawn (the row needs a pin inside a building that sees outside)');
-      return sum / n;
-    })()`, expect: { kind: 'dropBy', frac: BACKDROP_SCISSOR_CONTROL_DROP } });
 
 export const ABLATIONS: readonly Ablation[] = [
   objectsAnim,
@@ -914,7 +896,6 @@ export const ABLATIONS: readonly Ablation[] = [
   terrainCull,
   doorwayPlanes,
   indoorBackdropClip,
-  indoorBackdropScissor,
 ];
 
 export const ABLATION_NAMES: readonly string[] = ABLATIONS.map((a) => a.name);
@@ -953,7 +934,6 @@ export function fingerprintTask(): string {
       'acDebug.doorClose': dbg && typeof dbg.setDoorClose === 'function' ? String(dbg.setDoorClose().override) + '/' + String(!!dbg.setDoorClose().dry) : 'none',
       'acDebug.doorwayQuery': dbg && typeof dbg.setDoorwayQuery === 'function' ? String(dbg.setDoorwayQuery().override) + '/' + String(!!dbg.setDoorwayQuery().dry) : 'none',
       'acDebug.backdropClip': dbg && typeof dbg.setBackdropClip === 'function' ? String(dbg.setBackdropClip().override) + '/' + String(!!dbg.setBackdropClip().dry) : 'none',
-      'acDebug.backdropScissor': dbg && typeof dbg.setBackdropScissor === 'function' ? String(dbg.setBackdropScissor().override) + '/' + String(!!dbg.setBackdropScissor().dry) : 'none',
       'acDebug.doorwayPlanes': dbg && typeof dbg.setDoorwayPlanes === 'function' ? String(dbg.setDoorwayPlanes().override) + '/' + String(!!dbg.setDoorwayPlanes().dry) : 'none',
       'renderer.shadowMap.render': sm.renderer.shadowMap ? (own(sm.renderer.shadowMap, 'render') ? idOf(sm.renderer.shadowMap.render) : 'proto') : 'none',
       'renderer.renderBufferDirect': own(sm.renderer, 'renderBufferDirect') ? idOf(sm.renderer.renderBufferDirect) : 'proto',

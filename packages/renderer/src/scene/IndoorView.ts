@@ -99,7 +99,7 @@ export interface IndoorViewContext {
 
 /** 0 off, 1 live, 2 dry (the rule tags what it would do and does nothing). */
 export type BackdropClipSwitch = 0 | 1 | 2;
-export interface BackdropClipMode { clip: BackdropClipSwitch; scissor: BackdropClipSwitch }
+export interface BackdropClipMode { clip: BackdropClipSwitch }
 
 /** What a hook is given for one backdrop pass: the frame's openings (NDC rectangles, unpadded) and the passes of the scene's top-level children. */
 export interface BackdropClipFrame {
@@ -112,8 +112,6 @@ export interface BackdropClipFrame {
   pass: ArrayLike<number>;
   /** The openings the backdrop can show through, merged: a draw wholly outside every one of them cannot reach a visible pixel. */
   openings: readonly ClipRect[];
-  /** The bounding rectangle of `openings` (the scissor's). */
-  union: Readonly<ClipRect>;
   mode: BackdropClipMode;
 }
 
@@ -122,8 +120,6 @@ export interface BackdropClipHook {
   mode(): BackdropClipMode;
   /** Called just before the backdrop render() with the openings; whatever it hides is restored by the returned `end`, which runs right after that render (and again, harmlessly, on failure). */
   begin(frame: BackdropClipFrame): { end(): void };
-  /** Called when the backdrop render is actually scissored (the box, CSS pixels): the live scissor can decline for a texture background or a caller that clears the frame itself. */
-  scissored?(box: Readonly<PixelRect>, size: { x: number; y: number }): void;
 }
 
 /** A rectangle of normalised device coordinates, -1..1 on both axes. */
@@ -867,7 +863,6 @@ export function renderIndoorView(
   let scissored = false;
   let stencilClearSet = false;
   let clipRun: { end(): void } | null = null;
-  let backdropScissored = false;
   try {
     scene.matrixWorldAutoUpdate = false;
     camera.matrixWorldAutoUpdate = false;
@@ -880,29 +875,14 @@ export function renderIndoorView(
     if (backdrop) {
       for (let i = 0; i < n; i++) kids[i].visible = shown[i] && pass[i] < 0;
       showPads(insideLights);
-      // DreamWeave perf: clip the backdrop to the frame's openings (draw cull and/or scissor); both switches default off.
+      // DreamWeave perf: clip the backdrop draws to the frame's openings; the switch defaults off. (A scissor of the backdrop render to the openings' union was
+      // built and measured at the tent on 2026-12-08: no GPU saving, and a 1 px change at a cell-polygon seam, so it was dropped.)
       const hook = ctx.backdropClip;
       const mode = hook ? hook.mode() : null;
-      if (hook && mode && (mode.clip !== 0 || mode.scissor !== 0) && openingsFor(ctx, camera, kids, pass, openingsScratch) && openingsScratch.length > 0) {
-        const u = unionScratch;
-        u.x0 = Infinity; u.y0 = Infinity; u.x1 = -Infinity; u.y1 = -Infinity;
-        for (const r of openingsScratch) { u.x0 = Math.min(u.x0, r.x0); u.y0 = Math.min(u.y0, r.y0); u.x1 = Math.max(u.x1, r.x1); u.y1 = Math.max(u.y1, r.y1); }
-        // A union that spans the view leaves the scissor nothing to cut. The draw cull still has work (two far-apart windows span the view and still leave the
-        // wall between them), so only the scissor and the dry scissor tag are skipped.
-        const spans = u.x0 <= -1 + BACKDROP_CLIP_PAD && u.y0 <= -1 + BACKDROP_CLIP_PAD && u.x1 >= 1 - BACKDROP_CLIP_PAD && u.y1 >= 1 - BACKDROP_CLIP_PAD;
-        if (mode.clip !== 0 || !spans) {
-          clipRun = hook.begin({ scene, camera, kids, shown, pass, openings: openingsScratch, union: u, mode });
-          if (mode.scissor === 1 && !spans) {
-            const px = renderer.getSize && renderer.setScissor && renderer.setScissorTest ? backdropScissor(u, renderer.getSize(sizeScratch)) : null;
-            if (px && prepareScissoredBackdrop(renderer, scene)) {
-              renderer.setScissor!(px.x, px.y, px.w, px.h); renderer.setScissorTest!(true); scissored = true; backdropScissored = true;
-              hook.scissored?.(px, sizeScratch);
-            }
-          }
-        }
+      if (hook && mode && mode.clip !== 0 && openingsFor(ctx, camera, kids, pass, openingsScratch) && openingsScratch.length > 0) {
+        clipRun = hook.begin({ scene, camera, kids, shown, pass, openings: openingsScratch, mode });
       }
       renderer.render(scene, camera);
-      if (backdropScissored) { renderer.setScissorTest!(false); backdropScissored = false; }
       if (clipRun) { clipRun.end(); clipRun = null; }
       renderer.autoClear = false;
       if (stencilClip) {
@@ -946,42 +926,8 @@ export function renderIndoorView(
 
 /** Per-frame scratch of the backdrop clip. */
 const openingsScratch: ClipRect[] = [];
-const unionScratch: ClipRect = { x0: 0, y0: 0, x1: 0, y1: 0 };
 /** NDC every opening grows by (the doorway cull's DOORWAY_CULL_MARGIN_NDC): raster snapping, float32 against float64, MSAA sample positions. */
 export const BACKDROP_CLIP_PAD = 0.02;
-const clearColorScratch = new THREE.Color();
-
-/** The scissor box (CSS pixels, origin bottom left) that bounds an NDC rectangle grown by BACKDROP_CLIP_PAD, a pixel more each side; null when it is the whole view. */
-export function backdropScissor(r: Readonly<ClipRect>, size: THREE.Vector2): PixelRect | null {
-  const w = size.x, h = size.y;
-  const x0 = Math.max(0, Math.floor(((r.x0 - BACKDROP_CLIP_PAD + 1) / 2) * w) - 1);
-  const y0 = Math.max(0, Math.floor(((r.y0 - BACKDROP_CLIP_PAD + 1) / 2) * h) - 1);
-  const x1 = Math.min(w, Math.ceil(((r.x1 + BACKDROP_CLIP_PAD + 1) / 2) * w) + 1);
-  const y1 = Math.min(h, Math.ceil(((r.y1 + BACKDROP_CLIP_PAD + 1) / 2) * h) + 1);
-  if (x1 <= x0 || y1 <= y0) return null;
-  if (x0 <= 0 && y0 <= 0 && x1 >= w && y1 >= h) return null;
-  return { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
-}
-
-/**
- * Scissoring the backdrop render restricts three's own clear to the rectangle too, so the frame is cleared whole first, here, with the colour three would
- * clear with (a Color background, else the renderer's clear colour), and the render then runs with autoClear off. False (nothing done) for a background
- * that is a texture, or a caller that clears the frame itself (autoClear off): the backdrop then renders unscissored.
- */
-export function prepareScissoredBackdrop(renderer: IndoorViewRenderer, scene: THREE.Scene): boolean {
-  const r = renderer as IndoorViewRenderer & { getClearColor?(t: THREE.Color): THREE.Color; getClearAlpha?(): number; setClearColor?(c: THREE.ColorRepresentation, a?: number): void };
-  if (!renderer.autoClear || !renderer.clear || !r.getClearColor || !r.setClearColor || !r.getClearAlpha) return false;
-  const bg = scene.background as THREE.Color | THREE.Texture | null;
-  if (bg !== null && !(bg as THREE.Color).isColor) return false;
-  renderer.setScissorTest?.(false);
-  const prevColor = r.getClearColor(clearColorScratch).clone();
-  const prevAlpha = r.getClearAlpha();
-  if (bg) r.setClearColor(bg as THREE.Color, 1);
-  renderer.clear(true, true, true);
-  r.setClearColor(prevColor, prevAlpha);
-  renderer.autoClear = false;
-  return true;
-}
 
 /** Pass values besides a cell pass group index: the landscape backdrop, and a light (both passes). */
 export const PASS_OUTSIDE = -1;

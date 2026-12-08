@@ -8,16 +8,13 @@
  * polygons a cell does not draw (IndoorView.openingsFor). The tent measured 3.98 ms GPU for the backdrop against 1.07 ms for its cells, 376 backdrop draws
  * per pose, 49.8 of them "visible in its own pass, covered by the viewer's cells" (visibility-sweep-20261208T022656Z.json).
  *
- * Two switches, each off by default, each with a dry twin that tags exactly what the live rule would hide and hides nothing:
+ * One switch, off by default, with a dry twin that tags exactly what the live rule would hide and hides nothing:
  *   `?backdropclip=1`    (acDebug.setBackdropClip)    hide the backdrop draws whose bounds lie wholly outside every opening, as the doorway planes stage does
  *                        (portalViews.ts: the conservative-bounds rule; a draw is skipped only when it is outside at least one padded half-space of EVERY opening).
- *   `?backdropscissor=1` (acDebug.setBackdropScissor) scissor the backdrop render to the union rectangle of the openings (IndoorView.backdropScissor); the frame
- *                        is cleared whole first because a scissored clear touches only the box.
- *   `?backdropclipdry=1`, `?backdropscissordry=1` tag userData.dwWouldCull. The clip's dry tags are exactly what the live clip hides. The scissor hides no draw, so its
- *                        dry twin is APPROXIMATE by construction: it tags the draws that lie wholly outside the padded union rectangle, which are the draws the live scissor
- *                        removes whole. A draw the scissor only clips in part is not tagged. The oracle still applies to what IS tagged (a tagged draw that reaches the
- *                        final image is a true false cull for the scissor), but an empty note says nothing about the partly clipped draws: those are the pixel A/B's job.
- *                        With both dry twins on, the one dwWouldCull key merges the two sets, so the census cannot tell them apart: run them one at a time.
+ *   `?backdropclipdry=1` tag userData.dwWouldCull on exactly those draws and hide nothing.
+ * A second switch, `?backdropscissor=`, scissored the backdrop render to the union rectangle of the openings. It was built, measured at the tent on 2026-12-08
+ * (paired GPU: no saving at any of 8 headings, though its box was 26% of the view; pixel A/B: 1 px of 48/255 at a cell-polygon seam, where the cleared colour
+ * replaced a sliver of landscape) and removed: it fails "no visible change" and buys nothing.
  *
  * Only meshes the cull can bound are touched: a Mesh or InstancedMesh with frustum culling on, a geometry, no children (so no light under it is hidden), not
  * skinned or batched. Everything else (sky, particles, punch controls, anything with frustumCulled false) is kept. A hide lasts ONE backdrop render: `end`
@@ -26,22 +23,18 @@
  * not what keeps the shadows unchanged here: the order is. It is kept for symmetry with the doorway cull. With no openings known, nothing is clipped.
  */
 import * as THREE from 'three';
-import { BACKDROP_CLIP_PAD, PASS_OUTSIDE, type BackdropClipFrame, type BackdropClipHook, type BackdropClipMode, type BackdropClipSwitch, type PixelRect } from '../../scene/IndoorView.js';
+import { BACKDROP_CLIP_PAD, PASS_OUTSIDE, type BackdropClipFrame, type BackdropClipHook, type BackdropClipMode, type BackdropClipSwitch } from '../../scene/IndoorView.js';
 import { cullHiddenCasters, sunShadowsLive } from '../gfx/shadows/live.js';
 import { pagePerfSwitch } from '../perf/perfSwitch.js';
 import { doorwayCullOn } from './doorwayRectCull.js';
 import { PortalViews } from './portalViews.js';
 
-/** The DreamWeave edition's default for both switches: off until the pixel A/B and the census prove them (owner ruling 2026-12-07). */
+/** The DreamWeave edition's default: off until the pixel A/B and the census prove it (owner ruling 2026-12-07). */
 export const BACKDROP_CLIP_DREAMWEAVE_DEFAULT = false;
-export const BACKDROP_SCISSOR_DREAMWEAVE_DEFAULT = false;
 const backdropClipPage = pagePerfSwitch('backdropclip', BACKDROP_CLIP_DREAMWEAVE_DEFAULT);
-const backdropScissorPage = pagePerfSwitch('backdropscissor', BACKDROP_SCISSOR_DREAMWEAVE_DEFAULT);
 /** `?backdropclip=1` under the master `?doorwaycull=` switch (and config.json's `doorwayCull: false` kill switch). */
 export const backdropClipOn: () => boolean = () => doorwayCullOn() && backdropClipPage();
-export const backdropScissorOn: () => boolean = () => doorwayCullOn() && backdropScissorPage();
 export const backdropClipDryOn: () => boolean = pagePerfSwitch('backdropclipdry', false);
-export const backdropScissorDryOn: () => boolean = pagePerfSwitch('backdropscissordry', false);
 
 /** userData tag the dry twins set (the census oracle reads it on the object or an ancestor; doorwayRectCull.ts DOORWAY_WOULD_CULL_KEY). */
 export const WOULD_CULL_KEY = 'dwWouldCull';
@@ -65,16 +58,12 @@ export interface BackdropClipStats {
   castersListed: number;
   /** Backdrop meshes kept because the rule cannot bound them (frustumCulled false, children, skinned, batched, no usable bound). */
   unbounded: number;
-  /** Backdrop renders the live scissor was applied to, and the latest box's area in CSS pixels (0: the latest bounded frame was not scissored). */
-  scissorFrames: number;
-  scissorArea: number;
-  /** Indoor frames with a backdrop pass, whatever the switches say (a perf-ablate control reads it to know a frame was drawn), and the latest frame's scissor box as a share of the view (1: not scissored). */
+  /** Indoor frames with a backdrop pass, whatever the switch says (a perf-ablate control reads it to know a frame was drawn). */
   seen: number;
-  scissorShare: number;
 }
 
 export function zeroStats(): BackdropClipStats {
-  return { frames: 0, framesBounded: 0, openings: 0, evaluated: 0, culled: 0, evaluatedTotal: 0, culledTotal: 0, culledByBox: 0, castersListed: 0, unbounded: 0, scissorFrames: 0, scissorArea: 0, seen: 0, scissorShare: 1 };
+  return { frames: 0, framesBounded: 0, openings: 0, evaluated: 0, culled: 0, evaluatedTotal: 0, culledTotal: 0, culledByBox: 0, castersListed: 0, unbounded: 0, seen: 0 };
 }
 
 /** A mesh's world bounding sphere into `out` (x, y, z, r); false when it has no usable bound. Mirrors three's Frustum.intersectsObject. */
@@ -130,11 +119,9 @@ export function cullableMesh(o: THREE.Object3D): o is THREE.Mesh {
 }
 
 export class BackdropClip implements BackdropClipHook {
-  /** null follows the page switch, a boolean overrides it (acDebug.setBackdropClip / setBackdropScissor). */
+  /** null follows the page switch, a boolean overrides it (acDebug.setBackdropClip). */
   clipDebug: boolean | null = null;
   clipDry = false;
-  scissorDebug: boolean | null = null;
-  scissorDry = false;
   stats: BackdropClipStats = zeroStats();
 
   private readonly views = new PortalViews();
@@ -151,8 +138,7 @@ export class BackdropClip implements BackdropClipHook {
   /** The switches in force: acDebug's override wins over the page switch, and a dry flag (either source) tags instead of acting. */
   mode(): BackdropClipMode {
     this.stats.seen++;
-    this.stats.scissorShare = 1;
-    return { clip: resolve(this.clipDebug ?? backdropClipOn(), this.clipDry || backdropClipDryOn()), scissor: resolve(this.scissorDebug ?? backdropScissorOn(), this.scissorDry || backdropScissorDryOn()) };
+    return { clip: resolve(this.clipDebug ?? backdropClipOn(), this.clipDry || backdropClipDryOn()) };
   }
 
   begin(frame: BackdropClipFrame): { end(): void } {
@@ -180,10 +166,8 @@ export class BackdropClip implements BackdropClipHook {
     views.clear();
     ids.length = 0;
     const mode = frame.mode;
-    if (mode.clip !== 0) for (const r of frame.openings) ids.push(views.addRect(e, r, BACKDROP_CLIP_PAD));
-    const unionId = mode.scissor === 2 ? views.addRect(e, frame.union, BACKDROP_CLIP_PAD) : -1;
+    for (const r of frame.openings) ids.push(views.addRect(e, r, BACKDROP_CLIP_PAD));
     st.framesBounded++;
-    st.scissorArea = 0;
     st.openings = frame.openings.length;
     let evaluated = 0, culled = 0, unbounded = 0;
     const stack = this.stack;
@@ -209,16 +193,12 @@ export class BackdropClip implements BackdropClipHook {
         if (!meshWorldSphere(m, sphere)) { unbounded++; continue; }
         evaluated++;
         let byBox = false;
-        let out = mode.clip !== 0 && views.sphereOutsideAll(ids, ids.length, sphere[0], sphere[1], sphere[2], sphere[3]);
-        if (!out && mode.clip !== 0 && meshWorldCorners(m, corners) && views.cornersOutsideAll(ids, ids.length, corners, 8)) { out = true; byBox = true; }
-        let scissorOut = false;
-        if (!out && unionId >= 0) {
-          scissorOut = views.sphereOutside(unionId, sphere[0], sphere[1], sphere[2], sphere[3]) || (meshWorldCorners(m, corners) && views.cornersOutside(unionId, corners, 8));
-        }
-        if (!out && !scissorOut) continue;
+        let out = views.sphereOutsideAll(ids, ids.length, sphere[0], sphere[1], sphere[2], sphere[3]);
+        if (!out && meshWorldCorners(m, corners) && views.cornersOutsideAll(ids, ids.length, corners, 8)) { out = true; byBox = true; }
+        if (!out) continue;
         culled++;
         if (byBox) st.culledByBox++;
-        if (out && mode.clip === 1) {
+        if (mode.clip === 1) {
           m.visible = false;
           this.hidden.push(m);
           if (m.castShadow) { cullHiddenCasters.push(m); this.castersBase ??= cullHiddenCasters.length - 1; st.castersListed++; }
@@ -226,7 +206,7 @@ export class BackdropClip implements BackdropClipHook {
           // Only a key this clip CREATES is this clip's to delete: the doorway cull writes the same keys (doorwayRectCull.ts), and a tag it set first or sets later is its own.
           if (m.userData[WOULD_CULL_KEY] !== true) { m.userData[WOULD_CULL_KEY] = true; this.tagged.push(m); }
           // A caster the live clip would hide for the world draw and still hand to the shadow pass: its shadow-pass samples are expected, its main-pass ones are not.
-          if (out && m.castShadow && sunShadowsLive.on && m.userData[WOULD_CULL_CASTER_KEPT_KEY] !== true) { m.userData[WOULD_CULL_CASTER_KEPT_KEY] = true; this.taggedKept.push(m); }
+          if (m.castShadow && sunShadowsLive.on && m.userData[WOULD_CULL_CASTER_KEPT_KEY] !== true) { m.userData[WOULD_CULL_CASTER_KEPT_KEY] = true; this.taggedKept.push(m); }
         }
       }
     }
@@ -235,12 +215,6 @@ export class BackdropClip implements BackdropClipHook {
     st.unbounded = unbounded;
     st.evaluatedTotal += evaluated;
     st.culledTotal += culled;
-  }
-
-  scissored(box: Readonly<PixelRect>, size: { x: number; y: number }): void {
-    this.stats.scissorFrames++;
-    this.stats.scissorArea = box.w * box.h;
-    this.stats.scissorShare = size.x * size.y > 0 ? (box.w * box.h) / (size.x * size.y) : 1;
   }
 
   /** Where this backdrop render's entries start in cullHiddenCasters (null: none were listed). */
