@@ -553,14 +553,14 @@ export class LauncherScreen {
     // footer, pinned to the bottom of the window outside the 800x600 frame, with no
     // direct link to the repository (owner rulings 2026-12-07). The screen container
     // is cleared by the next screen's prepareScreen, which takes the footer with it.
-    if (this.opts.sourceUrl && isDreamWeave()) {
+    if (isDreamWeave()) {
       const foot = document.createElement('div');
       foot.className = 'launcher-source launcher-page-footer';
       foot.textContent = LAUNCHER_SOURCE_OFFER;
       Object.assign(foot.style, {
         position: 'fixed', left: '0', right: '0', bottom: '0', zIndex: '10',
         padding: '3px 8px', textAlign: 'center', whiteSpace: 'nowrap', pointerEvents: 'none',
-        font: '12px system-ui, sans-serif', color: 'rgba(255,255,255,0.6)', background: 'rgba(0,0,0,0.6)',
+        font: '12px system-ui, sans-serif', color: 'rgba(255,255,255,0.7)', textShadow: '0 1px 2px #000',
       });
       mount.appendChild(foot);
     } else if (this.opts.sourceUrl) {

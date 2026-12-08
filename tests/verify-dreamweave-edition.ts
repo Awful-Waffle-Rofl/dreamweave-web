@@ -341,7 +341,9 @@ describe('the launcher lists DreamWeave only', () => {
       expect(offer.textContent).toBe('Source available on request (AGPL-3.0).');
       expect(offer.parentElement).toBe(dw.mount);
       expect(offer.closest('#launcher-inner')).toBeNull();
-      expect([offer.style.position, offer.style.bottom, offer.style.whiteSpace]).toEqual(['fixed', '0px', 'nowrap']);
+      expect([offer.style.position, offer.style.left, offer.style.right, offer.style.bottom, offer.style.whiteSpace, offer.style.pointerEvents]).toEqual(['fixed', '0px', '0px', '0px', 'nowrap', 'none']);
+      expect(Number(offer.style.zIndex)).toBeGreaterThan(0);
+      expect(offer.style.background).toBe(''); // no strip over the frame's bottom plates
       expect(dw.mount.querySelector('a.launcher-source')).toBeNull();
       expect(dw.mount.innerHTML).not.toContain('github.com');
       // Upstream edition: the Custom... plate is drawn.
