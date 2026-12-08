@@ -1265,6 +1265,23 @@ describe('perf-ablate CLI', () => {
     expect(logs.join('\n')).toMatch(/buildings\.hidden: refused as vacuous/);
     expect([formatSummary(r.result!)].flat().join('\n')).toMatch(/buildings\.hidden\s+REFUSED \(vacuous: data, not an error\)/);
   });
+  it('R4-1: a session in which EVERY row is vacuous measured nothing: exit 3, the log says so, and ablate.json still records the rows as vacuous data', async () => {
+    const w = createFakeWorld({ ...FULL_WORLD, buildings: 0 });
+    const o = opts({ ablate: ['buildings.hidden'], label: 'all-vacuous' });
+    const { d, logs } = deps(w);
+    const r = await runAblate(o, d);
+    expect(r.exitCode).toBe(3);
+    expect(logs.join('\n')).toMatch(/every row was vacuous/);
+    const file = JSON.parse(readFileSync(join(o.runsDir, 'all-vacuous', 'ablate.json'), 'utf8'));
+    expect(file.ablations['buildings.hidden'].vacuous).toBe(true);
+  });
+  it('R4-1: one measured row next to a vacuous one keeps the session at exit 0 (the vacuous row stays data)', async () => {
+    const w = createFakeWorld({ ...FULL_WORLD, buildings: 0 });
+    const o = opts({ ablate: ['buildings.hidden', 'hud.hidden'], label: 'one-measured' });
+    const { d, logs } = deps(w);
+    expect((await runAblate(o, d)).exitCode).toBe(0);
+    expect(logs.join('\n')).not.toMatch(/every row was vacuous/);
+  });
   it('a vacuous row does not hide a REAL refusal: with a row refused for another reason the run still exits 3', async () => {
     const w = createFakeWorld({ ...FULL_WORLD, buildings: 0, reshowScenery: true });
     const o = opts({ ablate: ['buildings.hidden', 'scenery.hidden'], label: 'mixed' });
