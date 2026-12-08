@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { isOwnedWalkRoot } from '../dreamweave/perf/creatureWalk.js';
 
 /**
  * PERF.hidden-subtree-matrix-skip (2026-10-31) — the per-frame matrix walk
@@ -42,9 +43,12 @@ type Node = THREE.Object3D & { [STALE]?: boolean; [VISIBLE]?: boolean; [HOOKED]?
 
 const baseUpdateMatrixWorld = THREE.Object3D.prototype.updateMatrixWorld;
 
-/** True when this node's class (or the node itself) replaces three's updateMatrixWorld. */
+/**
+ * True when this node's class (or the node itself) replaces three's updateMatrixWorld. A server object's owned walk
+ * (dreamweave/perf/creatureWalk.ts) computes three's matrices and has no behaviour of its own, so it is skipped when hidden like any node.
+ */
 function overridesUpdate(o: THREE.Object3D): boolean {
-  return o.updateMatrixWorld !== baseUpdateMatrixWorld;
+  return o.updateMatrixWorld !== baseUpdateMatrixWorld && !isOwnedWalkRoot(o);
 }
 
 /** Update `o`'s own local / world matrices exactly as Object3D.updateMatrixWorld does, without its children. Returns the force to hand them. */

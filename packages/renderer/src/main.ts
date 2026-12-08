@@ -183,6 +183,7 @@ import { drainSliceOn, warmCensusOn, warmSliceOn } from './dreamweave/perf/perfS
 import { applyTerrainCull } from './dreamweave/perf/terrainCull.js';
 import { installActivityGate } from './dreamweave/perf/activityGate.js';
 import { installObjectBatch, objectBatchOn, type ObjectBatchRegistry } from './dreamweave/perf/objectBatch/index.js';
+import { creatureWalkOn, creatureWalkOverride, creatureWalkStats, setCreatureWalkOverride } from './dreamweave/perf/creatureWalk.js';
 import { perfViewChatHandled, readCaptureState } from './dreamweave/perf/scenarioCapture.js';
 import { applyStaffFlagsFromDesc, clearStaffFlags } from './dreamweave/staffFlags.js';
 import { installWarmCensus, type CensusRenderer } from './dreamweave/perf/WarmCensus.js';
@@ -18265,6 +18266,17 @@ async function main() {
         if (t.reapply) applyDoorwayRectCull();
         // castersHidden: the shadow casters this update hid for the draw (what the toggle changes); shadowsLive: whether the effects in force carry shadows (the old rule only keeps a caster then).
         return { on: cullCastersDebugOn, ...doorwayRectCull.stats, castersHidden: cullHiddenCasters.length, shadowsLive: sunShadowsLive.on };
+      },
+      /**
+       * DreamWeave perf - A/B: server objects' owned matrix walk (dreamweave/perf/creatureWalk.ts; `?creaturewalk=0` is the page switch). true / false
+       * force it, null hands it back to the page switch, no argument reports only. `walks` counts owned-walk calls since the last report (the
+       * perf-lab `creature.walk.off` control reads it per frame).
+       */
+      setCreatureWalk: (on?: boolean | null) => {
+        if (on !== undefined) setCreatureWalkOverride(on === null ? null : !!on);
+        const walks = creatureWalkStats.walks;
+        creatureWalkStats.walks = 0;
+        return { on: creatureWalkOn(), override: creatureWalkOverride(), walks };
       },
       /** CORE.14.b.1 — deterministic camera yaw for perf/visual captures. */
       setPlayerYaw: (yaw: number) => {
