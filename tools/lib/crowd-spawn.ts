@@ -20,6 +20,8 @@
  *
  * LOCAL ONLY, NO OVERRIDE. assertLocalCrowdTarget refuses any non-loopback target, and AC_ALLOW_REMOTE is NOT honoured
  * (owner rule: spawning is local only). Every tool that spawns calls it before enterWorld (a source-scan test pins that).
+ * One owner-approved allowance (2026-12-07, alt PC only, PERF_HOST=alt): the bridge must still be loopback, and its upstream must be loopback or a
+ * private-LAN IPv4 named in PERF_CROWD_ALLOW_UPSTREAM (crowd-upstream.ts); on the main PC nothing changed.
  *
  * THE LEDGER. Each confirmed spawn's guid is written to /home/danie/perf-lab/crowd/<scenario>.json BEFORE the next spot, and cleanup deletes only
  * what the ledger lists and the client still holds (guid AND wcid must match: ACE recycles dynamic guids). The wcid-plus-radius sweep is the explicit
@@ -38,6 +40,7 @@ import {
 } from './perf-scenario.ts';
 import { fingerprint, readPopulationTask, settlePopulation, type Fingerprint, type PopObject } from './population.ts';
 import { serverTargetOf, targetOfHost } from './account-lock.ts';
+import { crowdUpstreamError, type CrowdUpstreamOpts } from './crowd-upstream.ts';
 
 /** How far ahead of the player ACE puts a created Creature: AdminCommands.cs CreateObjectForCommand, `Location.InFrontOf(5f, true)`. */
 export const SPAWN_FRONT_M = 5;
@@ -85,7 +88,15 @@ export function assertLocalCrowdTarget(url: string): void {
   if (target !== 'local') {
     throw new CrowdTargetError(`crowd spawning is local only: the target is ${JSON.stringify(target)} (${url.replace(/password=[^&]*/, 'password=...')}). @createliveops, @teleloc and @delete go to the server in the URL's bridge= (else page host); there is no override.`);
   }
+  let bridge: string | null = null;
+  try { bridge = new URL(url).searchParams.get('bridge'); } catch { /* serverTargetOf judged it */ }
+  const up = crowdUpstreamError(bridge, upstreamOpts);
+  if (up) throw new CrowdTargetError(`crowd spawning is local only: ${up}; nothing was sent (there is no override)`);
 }
+
+let upstreamOpts: CrowdUpstreamOpts = {};
+/** Test hook: the env, process probe and log the alt-mode upstream gate uses (null restores the real ones). */
+export function __setCrowdUpstreamOptsForTests(o: CrowdUpstreamOpts | null): void { upstreamOpts = o ?? {}; }
 
 /** The page expression that answers what the page's session connection points at: the bridge URL it holds, and the page's own URL (the fallback). */
 export function bridgeTargetJs(): string {
@@ -124,6 +135,11 @@ export async function assertLocalCrowdPage(page: PerfPage): Promise<void> {
   const read = (await page.evaluate(bridgeTargetJs())) as BridgeTargetRead | null;
   const err = crowdBridgeError(read);
   if (err) throw new CrowdTargetError(`crowd spawning is local only: ${err}; nothing was sent (there is no override)`);
+  // Alt PC only: the bridge the page holds is loopback; what it forwards to must be loopback or an allowlisted LAN address (a no-op on the main PC).
+  let bridge = read?.bridge ?? null;
+  if (!bridge && read?.href) { try { bridge = new URL(read.href).searchParams.get('bridge'); } catch { /* crowdBridgeError refused an unparseable href */ } }
+  const up = crowdUpstreamError(bridge, upstreamOpts);
+  if (up) throw new CrowdTargetError(`crowd spawning is local only: ${up}; nothing was sent (there is no override)`);
 }
 
 /** The lifespan a spawn carries: DEFAULT_LIFESPAN_S, or under PERF_CROWD_KEEP=1 PERF_CROWD_LIFESPAN_S (default KEEP_LIFESPAN_S). */
