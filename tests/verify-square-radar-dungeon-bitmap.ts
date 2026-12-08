@@ -39,7 +39,7 @@ function rig(map: DungeonMap, deferBake = false) {
 }
 
 const floorPoly = (x0: number, y0: number, x1: number, y1: number): DungeonMapPoly =>
-  ({ kind: 'floor', pts: [x0, y0, x1, y0, x1, y1, x0, y1], z: 0, a: 0, b: 0 });
+  ({ kind: 'floor', pts: [x0, y0, x1, y0, x1, y1, x0, y1], zs: new Array<number>(4).fill(0), z: 0, a: 0, b: 0 });
 function cellOf(id: number, z: number, polys: DungeonMapPoly[]): DungeonMapCell {
   let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
   for (const p of polys) for (let i = 0; i < p.pts.length; i += 2) {
@@ -200,7 +200,7 @@ describe('DungeonRadarLayer map bitmap', () => {
 
   describe('wall width in the bitmap render (Ruling U)', () => {
     const wallCell = () => cellOf(1, 0, [floorPoly(0, 0, 20, 20),
-      { kind: 'wall', pts: [0, 0, 20, 0], z: 1, a: 0, b: 2 }, { kind: 'inner', pts: [0, 10, 20, 10], z: 1, a: 0, b: 2 }]);
+      { kind: 'wall', pts: [0, 0, 20, 0], zs: new Array<number>(2).fill(1), z: 1, a: 0, b: 2 }, { kind: 'inner', pts: [0, 10, 20, 10], zs: new Array<number>(2).fill(1), z: 1, a: 0, b: 2 }]);
     const strokeWidths = (g: RecCtx) => g.ops.filter((o) => o[0] === 'stroke').map((o) => o[1] as number);
 
     it('is BITMAP_WALL_WIDTH_PX bitmap px (1.5), full and thin walls alike, where the metre widths are thinner', () => {

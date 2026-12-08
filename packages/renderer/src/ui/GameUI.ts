@@ -66,7 +66,7 @@ import { attachVTankFileDrop, guardPageFileDrops, pickVTankFiles } from './autom
 import { renderVvsText, vvsFieldStyle, VVS_COLORS, VVS_TAB_PX } from './automation/vvsText.js';
 import { renderUbMainWindow, UB_MAIN_SIZE, type UbMainSource } from './automation/UbMainWindow.js';
 import { renderVvsBar, VVS_BAR, type VvsBarEntry } from './automation/VvsBar.js';
-import { automationAllowed, brandText, isDreamWeave } from '../dreamweave/edition.js';
+import { automationAllowed, brandText, inventorySlotsViewOnly, isDreamWeave } from '../dreamweave/edition.js';
 import { clearPinMapIcons, mapPixelToPinCoords, pinMapMarkers, renderPinMapIcons, type PinsMapHost } from '../dreamweave/pins/pinMapChat.js';
 import { addTierButtons, gfxDefaultsStep, gfxResetStep, gfxSwitchSchedulerFor, runTierChange, updateTierButtons, type TierButtonsHost } from '../dreamweave/gfx/tierButtons.js';
 import { visibleTierRows } from '../dreamweave/gfx/qualityTiers.js';
@@ -234,7 +234,7 @@ import type { ChessCoord } from './MiniGameChess.js';
 import { MediaType as MiniGameMediaType } from '@ac/dat-parser/file-types/LayoutDesc.js';
 import { RADAR_COMPASS_TOKENS, RADAR_DIAL_RADIUS, RADAR_DIAL_CENTER, computeCompassTokenPositions } from './RadarCompassTokens.js';
 import {
-  RadarBlipShape, blipPixels, selectedPixels, playerMarkerPixels, blipBrightness,
+  RadarBlipShape, blipPixels, pinOutlinePixels, PIN_BLIP_OUTLINE_CSS, selectedPixels, playerMarkerPixels, blipBrightness,
   scaleBlipColor, blipScreenPosition, nearestBlipUnderMouse, bindRadarClickSelect, radarRangeFor, RADAR_PLAYER_MARKER_CSS,
 } from './RadarBlips.js';
 import type { CompassTokenKey } from './RadarCompassTokens.js';
@@ -275,7 +275,7 @@ import {
   setLiveWindowOptions, windowsFromLiveModule, clampWindowPosition, isClientLocalWindowId,
 } from './FloatyWindowModel.js';
 import type { FloatyWindowState, PowerBarMode } from './FloatyWindowModel.js';
-import { pinsHiddenKeybindActions, questTrackerHiddenKeybindActions, worldMapHiddenKeybindActions } from '../input/KeybindClientActions.js';
+import { dungeon3dHiddenKeybindActions, pinsHiddenKeybindActions, questTrackerHiddenKeybindActions, worldMapHiddenKeybindActions } from '../input/KeybindClientActions.js';
 import { runtimeDDDStatusFill, runtimeDDDStatusText } from './RuntimeDDDStatusText.js';
 import { fellowshipOpennessButtonLabel } from './FellowshipOpenness.js';
 import { FPS_ELEMENT_ID, placeFramerateMeter } from './FramerateMeter.js';
@@ -12898,6 +12898,7 @@ export class GameUI {
     const dragTexUrl = this.getTexURL(0x060074c9);
     if (dragTexUrl) Object.assign(radar.moveButton.style, { backgroundImage: `url(${dragTexUrl})`, backgroundSize: '100% 100%' });
     this.updateRadarLockedStatus();
+    if (isDreamWeave()) this.onSquareRadarBuilt?.(radar.root); // DreamWeave's dungeon 3D button mounts on each rebuilt radar
   }
 
   /**
@@ -14510,6 +14511,7 @@ export class GameUI {
       // DrawObjects: 1.0 within 5 units of the player's height, else 0.65
       // (DrawBlip multiplies r/g/b, alpha untouched).
       const color = scaleBlipColor(dot.color, blipBrightness(dot.dy ?? 0));
+      if (dot.shape === RadarBlipShape.Pin) paint(pinOutlinePixels(pos.x, pos.y), PIN_BLIP_OUTLINE_CSS);
       paint(blipPixels(dot.shape ?? RadarBlipShape.Default, pos.x, pos.y), color);
       // DrawBlip: `param_6 = object == ACCWeenieObject::selectedID` →
       // DrawSelected — a 7x7 open-cornered box in the blip's own color.
@@ -18693,7 +18695,7 @@ export class GameUI {
       // selected. The old 17x17 green orb 0x0600191a at 0.7 opacity when off
       // was an invention; retail's portrait view shows the dim state-1 gem.
       // No body-region slots in the era (1999): no gem to switch to them.
-      if (this.paperdollHasBodySlots()) this.buildPaperdollSlotsGem(paperdollEl);
+      if (this.paperdollHasBodySlots() && !inventorySlotsViewOnly()) this.buildPaperdollSlotsGem(paperdollEl);
     }
 
     // ── Right strip: element 0x100001ce at (239,23) 61x339 ──
@@ -19012,7 +19014,8 @@ export class GameUI {
     // BUG.ac1999-eor-ui-values - the era's slots (EraClientRules.equipSlotMask): the 1999
     // InventoryPanel has no body-region view, so it always shows the portrait.
     const eraSlots = this.clientRules.equipSlotMask;
-    const bodySlots = this.inventorySlotsView && this.paperdollHasBodySlots();
+    // DreamWeave inventorySlotsViewOnly(): the Slots view always (no portrait, no toggle) wherever the era has body slots.
+    const bodySlots = (this.inventorySlotsView || inventorySlotsViewOnly()) && this.paperdollHasBodySlots();
     return {
       bodySlots,
       body: bodySlots ? INVENTORY_BODY_SLOTS.filter(sd => (sd.mask & eraSlots) !== 0) : [],
@@ -25688,6 +25691,9 @@ export class GameUI {
     this.mapEnhanced?.setPlayerPose(Math.max(0, Math.min(2040, cellX)), Math.max(0, Math.min(2040, cellY)), headingRad, outside);
   }
 
+  /** DreamWeave: called with the square radar's root each time it is (re)built, so the dungeon 3D button can mount on it. */
+  onSquareRadarBuilt?: (root: HTMLElement) => void;
+
   /** The pop-out World Map window registers its toggle here; the Map page's pop-out button calls toggleWorldMap. */
   registerWorldMap(toggle: (() => void) | null): void { this.worldMapToggle = toggle; }
 
@@ -29384,6 +29390,7 @@ export class GameUI {
         ...pinsHiddenKeybindActions(isDreamWeave()), // DreamWeave world pins: no command without the feature
         ...questTrackerHiddenKeybindActions(isDreamWeave()), // the quest tracker overlay and log: DreamWeave windows, same rule
         ...worldMapHiddenKeybindActions(isDreamWeave()), // the pop-out World Map is a DreamWeave window: same rule
+        ...dungeon3dHiddenKeybindActions(isDreamWeave() && this.clientRules.squareRadar), // the dungeon 3D view hangs off the square radar's button
         // BUG.ac1999-spell-tabs — the spell-tab commands on a one-tab bar and the quick slots past the toolbar's.
         ...clientRuleHiddenActions({ spellBarTabs: this.spellBarTabCount, shortcutSlots: this.itemShortcutSlotCount, spellResearch: this.spellResearchEnabled, combinedEffectsTitle: this.clientRules.combinedEffectsTitle, characterOptionsPage: this.clientRules.characterOptionsPage }),
       ])));

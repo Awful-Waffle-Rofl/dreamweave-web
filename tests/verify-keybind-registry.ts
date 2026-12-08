@@ -113,11 +113,11 @@ describe('KeybindRegistry', () => {
     expect(r.actionsForClass(ActionClass.Movement).length).toBe(14);
     expect(r.actionsForClass(ActionClass.Camera).length).toBe(12);
     expect(r.actionsForClass(ActionClass.Combat).length).toBe(32);
-    // 103 ActionMap UI commands + 1999's Show/Hide Spell Research Page, plus DreamWeave's two world pins commands, its Show/Hide World Map, and the Quest Tracker overlay and Quest Log toggles (KeybindClientActions).
-    expect(r.actionsForClass(ActionClass.UI).length).toBe(109);
+    // 103 ActionMap UI commands + 1999's Show/Hide Spell Research Page, plus DreamWeave's two world pins commands, its Show/Hide World Map, and the Quest Tracker overlay and Quest Log toggles, and the Dungeon 3D view toggle (KeybindClientActions).
+    expect(r.actionsForClass(ActionClass.UI).length).toBe(110);
     expect(r.actionsForClass(ActionClass.CharacterSettings).length).toBe(48);
     expect(r.actionsForClass(ActionClass.Emotes).length).toBe(87);
-    expect(r.actions().length).toBe(302);
+    expect(r.actions().length).toBe(303);
   });
 
   it('movement translation maps (re)bound keys to the canonical movement code', () => {

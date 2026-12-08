@@ -5,7 +5,7 @@
  * color|shape|brightness key, so per-frame drawing is a single drawImage.
  */
 import {
-  blipBrightness, blipPixels, RADAR_BLIP_DIM_FACTOR, scaleBlipColor, selectedPixels, type RadarBlipShape,
+  blipBrightness, blipPixels, PIN_BLIP_OUTLINE_CSS, pinOutlinePixels, RADAR_BLIP_DIM_FACTOR, RadarBlipShape, scaleBlipColor, selectedPixels,
 } from '../RadarBlips.js';
 
 type Sprite = CanvasImageSource & { width: number; height: number };
@@ -15,9 +15,9 @@ type Canvas2 = HTMLCanvasElement | OffscreenCanvas;
 const SPRITE_RETAIL_PX = 7;
 const CENTER = 3;
 
-/** Inner-array slots: shape*2 + dim for shapes 0..6, then the selected box. */
-const SELECTED_SLOT = 14;
-const SLOTS = 16;
+/** Inner-array slots: shape*2 + dim for shapes 0..7 (7 is the pin diamond), then the selected box. */
+const SELECTED_SLOT = 16;
+const SLOTS = 18;
 
 export class RadarSprites {
   private scale = 1;
@@ -73,16 +73,21 @@ export class RadarSprites {
     const pixels = shape < 0
       ? selectedPixels(CENTER, CENTER)
       : blipPixels(shape as RadarBlipShape, CENTER, CENTER);
-    const sprite = this.paint(scaleBlipColor(color, dim ? RADAR_BLIP_DIM_FACTOR : 1), pixels);
+    const outline = shape === RadarBlipShape.Pin ? pinOutlinePixels(CENTER, CENTER) : null;
+    const sprite = this.paint(scaleBlipColor(color, dim ? RADAR_BLIP_DIM_FACTOR : 1), pixels, outline);
     row[slot] = sprite;
     return sprite;
   }
 
-  private paint(color: string, pixels: readonly (readonly [number, number])[]): Sprite {
+  private paint(color: string, pixels: readonly (readonly [number, number])[], outline: readonly (readonly [number, number])[] | null = null): Sprite {
     const size = this.size;
     const canvas = this.makeCanvas(size, size);
     const ctx = canvas.getContext('2d') as CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D | null;
     if (!ctx) throw new Error('RadarSprites: getContext(2d) returned null');
+    if (outline) {
+      ctx.fillStyle = PIN_BLIP_OUTLINE_CSS;
+      for (const [x, y] of outline) ctx.fillRect(x * this.scale, y * this.scale, this.scale, this.scale);
+    }
     ctx.fillStyle = color;
     for (const [x, y] of pixels) ctx.fillRect(x * this.scale, y * this.scale, this.scale, this.scale);
     return canvas as Sprite;

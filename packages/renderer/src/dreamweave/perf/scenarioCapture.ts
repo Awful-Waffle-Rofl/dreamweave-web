@@ -154,7 +154,7 @@ const PRIVATE_IP = /^(127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|169\.254\.
 
 /**
  * Where a capture came from, by page host. Stage serves from web-stage.acdreamweave.com (deploy/web/env/dreamweave-stage.json), prod from
- * web.acdreamweave.com (dreamweave.json). The schema allows only stage|prod|local, so any other public host (a preview or a tunnel) is
+ * play.acdreamweave.com (dreamweave.json). The schema allows only stage|prod|local, so any other public host (a preview or a tunnel) is
  * recorded as 'prod': treat 'prod' as "not stage, not this machine" rather than proof of the prod host.
  */
 export function capturedFromHost(host: string): 'stage' | 'prod' | 'local' {

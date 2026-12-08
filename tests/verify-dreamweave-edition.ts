@@ -38,7 +38,7 @@ const CATALOG_REFUSED = [
 const CATALOG_ACCEPTED = ['https://www.acdreamweave.com/api/web/chargen', 'https://a.example:8443/c', 'https://a.example', '/api/web/chargen', '/'];
 
 const ENVS = [
-  { file: 'deploy/web/env/dreamweave.json', relay: 'wss://web.acdreamweave.com/relay', catalog: 'https://www.acdreamweave.com/api/web/chargen' },
+  { file: 'deploy/web/env/dreamweave.json', relay: 'wss://play.acdreamweave.com/relay', catalog: 'https://www.acdreamweave.com/api/web/chargen' },
   { file: 'deploy/web/env/dreamweave-stage.json', relay: 'wss://web-stage.acdreamweave.com/relay', catalog: 'https://www-stage.acdreamweave.com/api/web/chargen' },
 ] as const;
 const FORK = 'https://github.com/Awful-Waffle-Rofl/dreamweave-web';
@@ -170,7 +170,7 @@ describe('the DreamWeave CSP', () => {
 
     it('step F4: a same-origin catalog path adds no origin; a non-https or protocol-relative catalog URL is refused', () => {
       const same = run({ ACJS_ENV: 'dreamweave', ACJS_CHARGEN_CATALOG_URL: '/api/web/chargen' });
-      expect(connectOf(same.csp)).toEqual(["'self'", 'wss://web.acdreamweave.com', 'https://g.api.mega.co.nz', 'https://*.userstorage.mega.co.nz', 'https://archive.org']);
+      expect(connectOf(same.csp)).toEqual(["'self'", 'wss://play.acdreamweave.com', 'https://g.api.mega.co.nz', 'https://*.userstorage.mega.co.nz', 'https://archive.org']);
       expect(frameOf(same.csp)).toBeNull(); // a same-origin catalog needs no frame-src
       expect(same.config.chargenCatalogUrl).toBe('/api/web/chargen');
       for (const bad of CATALOG_REFUSED) {
@@ -218,8 +218,8 @@ describe('the DreamWeave CSP', () => {
     });
 
     it('GOLDEN: the default and the front-door config.json strings, byte for byte', () => {
-      expect(run({ ACJS_ENV: 'dreamweave' }).raw).toBe('{"assetBase":"","bridgeUrl":"wss://web.acdreamweave.com/relay","datSet":null,"sourceUrl":"https://github.com/Awful-Waffle-Rofl/dreamweave-web","siteLinks":false,"eraAssetBases":{},"eraDatSets":{},"edition":"dreamweave","features":{"automation":false},"chargenCatalogUrl":"https://www.acdreamweave.com/api/web/chargen"}\n');
-      expect(run({ ACJS_ENV: 'dreamweave', ACJS_FRONT_DOOR: '1', ACJS_CHARGEN_SET_URL: '/assets/chargen/v1/' }).raw).toBe('{"assetBase":"","bridgeUrl":"wss://web.acdreamweave.com/relay","datSet":null,"sourceUrl":"https://github.com/Awful-Waffle-Rofl/dreamweave-web","siteLinks":false,"eraAssetBases":{},"eraDatSets":{},"edition":"dreamweave","features":{"automation":false},"chargenCatalogUrl":"https://www.acdreamweave.com/api/web/chargen","frontDoor":true,"chargenSetUrl":"/assets/chargen/v1/"}\n');
+      expect(run({ ACJS_ENV: 'dreamweave' }).raw).toBe('{"assetBase":"","bridgeUrl":"wss://play.acdreamweave.com/relay","datSet":null,"sourceUrl":"https://github.com/Awful-Waffle-Rofl/dreamweave-web","siteLinks":false,"eraAssetBases":{},"eraDatSets":{},"edition":"dreamweave","features":{"automation":false},"chargenCatalogUrl":"https://www.acdreamweave.com/api/web/chargen"}\n');
+      expect(run({ ACJS_ENV: 'dreamweave', ACJS_FRONT_DOOR: '1', ACJS_CHARGEN_SET_URL: '/assets/chargen/v1/' }).raw).toBe('{"assetBase":"","bridgeUrl":"wss://play.acdreamweave.com/relay","datSet":null,"sourceUrl":"https://github.com/Awful-Waffle-Rofl/dreamweave-web","siteLinks":false,"eraAssetBases":{},"eraDatSets":{},"edition":"dreamweave","features":{"automation":false},"chargenCatalogUrl":"https://www.acdreamweave.com/api/web/chargen","frontDoor":true,"chargenSetUrl":"/assets/chargen/v1/"}\n');
     });
 
     it('the chargen set path: absent by default; written from ACJS_CHARGEN_SET_URL, identical to the static release; a bad path is refused', () => {
@@ -267,11 +267,11 @@ describe('the launcher lists DreamWeave only', () => {
 
   it('one world, named DreamWeave, with no network request; connecting is the relay URL as is', async () => {
     setEdition({ edition: 'dreamweave', features: { automation: false } });
-    const dir = await loadDirectoryFor('wss://web.acdreamweave.com/relay', noFetch);
+    const dir = await loadDirectoryFor('wss://play.acdreamweave.com/relay', noFetch);
     expect(dir).toEqual(dreamweaveDirectory());
     expect(dir.worlds.map((w) => w.name)).toEqual([DREAMWEAVE_WORLD_NAME]);
     const [w] = dir.worlds;
-    expect(connectUrlFor('wss://web.acdreamweave.com/relay', w)).toBe('wss://web.acdreamweave.com/relay'); // no ?server=
+    expect(connectUrlFor('wss://play.acdreamweave.com/relay', w)).toBe('wss://play.acdreamweave.com/relay'); // no ?server=
     expect(w.emu).toBe('ACE'); // UTF-8 strings on the wire
     expect(w.era).toBeNull();
     expect(worldEnterBlock(w)).toBeNull();
@@ -321,8 +321,8 @@ describe('the launcher lists DreamWeave only', () => {
         };
         const store = new Map<string, string>([['acjs.launcher.worldKey', 'custom:wss://evil.example/bridge']]);
         const screen = new LauncherScreen(kit as never, {
-          bridgeUrl: 'wss://web.acdreamweave.com/relay', storage: { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => { store.set(k, v); } },
-          loadDirectory: () => loadDirectoryFor('wss://web.acdreamweave.com/relay', noFetch),
+          bridgeUrl: 'wss://play.acdreamweave.com/relay', storage: { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => { store.set(k, v); } },
+          loadDirectory: () => loadDirectoryFor('wss://play.acdreamweave.com/relay', noFetch),
         } as never);
         void screen.run();
         await screen.loaded;

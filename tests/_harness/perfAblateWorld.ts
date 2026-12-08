@@ -110,6 +110,12 @@ export interface FakeWorld {
   tick(): void;
   /** Mean drawn meshes per frame by scene-node name prefix, over the next `frames` frames (host-side, independent of the page tasks). */
   drawsByPrefix(prefix: string, frames: number): number;
+  /** Streaming creates a pool mesh (the mesh count is not fixed): it takes the current flag, and the rebuild hook sees it while culling is on. */
+  growTerrainPool(): THREE.Mesh;
+  /** Whether the page's terrain rebuild hook is installed. */
+  hasTerrainHook(): boolean;
+  /** Install (or with null remove) the terrain rebuild hook, as applyTerrainCull does at boot. */
+  installTerrainHook(h: ((m: THREE.Mesh) => void) | null): void;
 }
 
 const mesh = (name: string, instanced = false): THREE.Mesh => {
@@ -167,7 +173,9 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
   if (spec.buildings > 0) { const f = mesh('building_fallback'); f.userData.acLandCell = true; add(f); buildingFallbacks.push(f); }
   for (let i = 0; i < (spec.cellMeshes ?? 0); i++) { const c = mesh(`envcell_${hex8(0xa8b40100 + i)}`); add(c); buildingFallbacks.push(c); }
   const terrainMeshes: THREE.Mesh[] = [];
-  for (let i = 0; i < spec.terrain; i++) { const t = mesh(''); terrainMeshes.push(t); add(t); }
+  let terrainCullOn = false;
+  let terrainHook: ((m: THREE.Mesh) => void) | null = null;
+  for (let i = 0; i < spec.terrain; i++) { const t = mesh(''); t.frustumCulled = false; terrainMeshes.push(t); add(t); } // the fake is the page of the terrain.cull row, opened with ?terraincull=0 (culling is on by default in the game), so the pool meshes start with frustumCulled false
   const skyObject = mesh('');
   add(skyObject);
   const skyObjectsGroup = new THREE.Group(); skyObjectsGroup.name = 'sky_objects'; skyObjectsGroup.add(mesh('sun')); add(skyObjectsGroup);
@@ -296,7 +304,12 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
     render(s: THREE.Scene, cam: THREE.Camera): void {
       this.info.render.calls = 0; this.info.render.triangles = 0;
       s.updateMatrixWorld();
-      s.traverseVisible((o) => { if ((o as THREE.Mesh).isMesh) this.renderBufferDirect(cam, s, (o as THREE.Mesh).geometry, (o as THREE.Mesh).material, o, null); });
+      s.traverseVisible((o) => {
+        if (!(o as THREE.Mesh).isMesh) return;
+        // three's frustum test: a pool mesh with frustumCulled on and out of view (the fake: every other one) is not submitted.
+        if (o.frustumCulled && terrainMeshes.indexOf(o as THREE.Mesh) % 2 === 1) return;
+        this.renderBufferDirect(cam, s, (o as THREE.Mesh).geometry, (o as THREE.Mesh).material, o, null);
+      });
     }
   }
   const renderer = new FakeRenderer();
@@ -351,7 +364,11 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
     __ac: {
       framePhases, sceneManager, serverObjectManager: som, gameUI,
       landblockObjects: { loadedBuildingMeshes: new Map([[0xa8b4, buildingFallbacks]]) },
-      terrainRenderer: { poolMeshes: () => [...terrainMeshes] },
+      // Like the pools: a new mesh takes the current flag; `undefined` keeps the hook, and the hook is called only while culling is on.
+      terrainRenderer: {
+        poolMeshes: () => [...terrainMeshes],
+        setTerrainFrustumCull: (on: boolean, onRebuilt?: ((m: THREE.Mesh) => void) | null) => { terrainCullOn = on; if (onRebuilt !== undefined) terrainHook = onRebuilt; for (const m of terrainMeshes) m.frustumCulled = on; },
+      },
       skybox: { skyObject, skyObjectsGroup },
       degradeLod: { controller: { degMul: 1 } },
       contentSize: { sceneChildren: scene.children.length },
@@ -413,6 +430,11 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
 
   return {
     page, scene, clock: () => clock, som, gameUI, sceneManager, renderer, tick,
+    /** Streaming creates a pool mesh (the mesh count is not fixed): it takes the current flag, and the rebuild hook sees it while culling is on. */
+    growTerrainPool(): THREE.Mesh { const t = mesh(''); t.frustumCulled = terrainCullOn; terrainMeshes.push(t); add(t); if (terrainCullOn) terrainHook?.(t); return t; },
+    /** Whether the page's terrain rebuild hook is installed (test only). */
+    hasTerrainHook: (): boolean => terrainHook !== null,
+    installTerrainHook(h: ((m: THREE.Mesh) => void) | null): void { terrainHook = h; },
     drawsByPrefix(prefix: string, frames: number): number {
       let n = 0;
       const orig = renderer.renderBufferDirect;
