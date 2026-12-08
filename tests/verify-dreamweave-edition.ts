@@ -335,10 +335,13 @@ describe('the launcher lists DreamWeave only', () => {
       expect(dw.mount.querySelector('.launcher-custom')).toBeNull();
       expect(dw.screen.selectedWorld?.name).toBe('DreamWeave');
       expect(dw.texts.join('\n')).not.toMatch(/webAC/);
-      // The AGPL source offer is plain text here: no link to the repository.
+      // The AGPL source offer is plain text in a page footer outside the 800x600 frame: no link to the repository.
       const offer = dw.mount.querySelector('.launcher-source') as HTMLElement;
       expect(offer.tagName).toBe('DIV');
-      expect(offer.textContent).toBe('Source available on request (AGPL-3.0)');
+      expect(offer.textContent).toBe('Source available on request (AGPL-3.0).');
+      expect(offer.parentElement).toBe(dw.mount);
+      expect(offer.closest('#launcher-inner')).toBeNull();
+      expect([offer.style.position, offer.style.bottom, offer.style.whiteSpace]).toEqual(['fixed', '0px', 'nowrap']);
       expect(dw.mount.querySelector('a.launcher-source')).toBeNull();
       expect(dw.mount.innerHTML).not.toContain('github.com');
       // Upstream edition: the Custom... plate is drawn.
