@@ -1,13 +1,15 @@
 /**
  * DreamWeave fork, auto-play planning worker (dreamweave/autoplay/planner): plannerCore.ts driven in-process on a fake scope.
  *
+ * - HERMETIC (no dats, so they run everywhere): a scripted graph loader and a hand-built graph drive the miss loop, the round bound,
+ *   cancel, the LRU, the absent-file case, a multi-slice answer and the de-duplication of concurrent cold requests.
  * - On the real dats (skipped without them): the miss-and-retry loop converges (more than one round, every landblock) and the worker's
  *   tour and legs equal GOLDEN values - tests/fixtures/autoplay-planner-golden.json, computed by tools/autoplay-planner-golden.ts from the
  *   MAIN-THREAD functions (loadCellGraph, dungeonPatrolPlan, dungeonLeg) at origin/main 617a8420, before the worker existed - on the
  *   landblocks of PR #329's leg test plus 0x00d1, with and without portals standing on tour points.
  * - A file the page does not have: the graph ends incomplete, as on the main thread (the tour is the "try again" line, the legs `null`).
  * - The round bound: past it the request answers `failed`.
- * - The graph LRU, `drop`, `cancel`, a stale `bytes`.
+ * - The graph LRU, `cancel`, a stale `bytes`.
  */
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
@@ -22,6 +24,8 @@ import { GRAPH_LRU, MAX_FETCH_ROUNDS } from '../packages/renderer/src/dreamweave
 import type { PlannerPoint, PlannerReply } from '../packages/renderer/src/dreamweave/autoplay/planner/protocol.ts';
 import { DAT_PATHS, openDat } from './_harness/dat.ts';
 import { harness } from './_harness/plannerScope.ts';
+import { cellOf, fakeBytes, scriptedLoader, smallGraph } from './_harness/plannerFakeGraph.ts';
+import { cellGraphLegDeps, dungeonLeg } from '../packages/renderer/src/dreamweave/autoplay/legPlan.ts';
 
 interface GoldenCase {
   landblock: number; withTable: boolean; portals: Vec3[]; startCell: number; start: Vec3;
@@ -40,6 +44,237 @@ describe('the golden file', () => {
     expect(GOLDEN.cases.some((c) => c.portals.length > 0)).toBe(true);
     expect(GOLDEN.cases.some((c) => !c.withTable)).toBe(true);
     for (const c of GOLDEN.cases) { expect(c.points).toBeGreaterThan(1); expect(c.legs).toBe(c.points); expect(c.legSha).toHaveLength(c.legs); }
+  });
+});
+
+// ---------------------------------------------------------------------------------------------------- hermetic (no dats)
+
+describe('plannerCore with a scripted graph loader (runs without dats)', () => {
+  const LB = 0x01d20000;
+  const START = { x: 10, y: 5, z: 0 };
+  const T = (req: number, lb = LB) => ({ type: 'tour' as const, req, landblock: lb, cell: cellOf(lb, 0), start: START, portals: [] as Vec3[] });
+  /** Three dependency levels, like info + cells, then environments and setups, then gfxobjs. */
+  const threeStages = (lb: number) => [{ cell: [lb | 0xfffe, lb | 0x100] }, { portal: [0x0d000001, 0x0d000002], cell: [lb | 0x101] }, { portal: [0x01000009] }];
+  const fakeDats = { cell: (id: number) => fakeBytes(id), portal: (id: number) => fakeBytes(id) };
+  const mainTour = (lb = LB) => dungeonPatrolPlan(smallGraph(lb), cellOf(lb, 0), START, []);
+
+  it('the miss loop converges one dependency level per round, and the tour is the main-thread function\'s over the same graph', async () => {
+    const sl = scriptedLoader(threeStages);
+    const h = harness(fakeDats, { loadGraph: sl.load });
+    h.send({ type: 'init', landHeightTable: new Float32Array([1, 2, 3]) });
+    h.send(T(1));
+    const r = await h.reply(1);
+    expect(r).toEqual({ type: 'tour', req: 1, plan: mainTour() });
+    expect('route' in (r as { plan: object }).plan).toBe(true); // a real route, not a refusal
+    expect(h.rounds.get(1)).toBe(3);
+    expect(sl.calls.map((c) => c.stagesComplete)).toEqual([0, 1, 2, 3]); // each round got one level further
+    expect(sl.calls.every((c) => c.table)).toBe(true); // the init's LandHeightTable reached the loader
+    for (const [id, b] of sl.seen) expect([...new Uint8Array(b!)], `bytes of 0x${id.toString(16)}`).toEqual([...new Uint8Array(fakeBytes(id))]);
+    expect(h.core.keptLandblocks()).toEqual([LB]);
+    expect(h.core.buildingLandblocks()).toEqual([]);
+  });
+
+  it('without an init, no table reaches the loader', async () => {
+    const sl = scriptedLoader(threeStages);
+    const h = harness(fakeDats, { loadGraph: sl.load });
+    h.send(T(1));
+    await h.reply(1);
+    expect(sl.calls.every((c) => !c.table)).toBe(true);
+  });
+
+  it('the legs are the main-thread dungeonLeg over the same graph, and a kept graph takes no round', async () => {
+    const h = harness(fakeDats, { loadGraph: scriptedLoader(threeStages).load });
+    h.send(T(1));
+    await h.reply(1);
+    const points = [{ x: 10, y: 0, z: 5 }, { x: 70, y: 0, z: 5 }, { x: 110, y: 0, z: 5 }];
+    h.send({ type: 'legs', req: 2, landblock: LB, lbX: 0, lbY: 0, points });
+    const r = await h.reply(2);
+    const deps = cellGraphLegDeps(smallGraph(LB));
+    const want = points.map((a, i) => dungeonLeg(a, points[(i + 1) % points.length], { lbX: 0, lbY: 0, deps }));
+    expect(r.type).toBe('legs');
+    expect((r as { polylines: Float64Array[] }).polylines).toEqual(want);
+    expect(h.rounds.get(2) ?? 0).toBe(0);
+    // Control: the legs are routed through doorways (more than the two endpoints for the far pair), so the comparison is not of two straight lines.
+    expect(want.some((l) => l.length > 6)).toBe(true);
+  });
+
+  it('a multi-slice answer: the round ends only at `last`, and the result is the same', async () => {
+    const sl = scriptedLoader(threeStages);
+    const h = harness(fakeDats, { loadGraph: sl.load, slices: 3 });
+    h.send(T(1));
+    expect(await h.reply(1)).toEqual({ type: 'tour', req: 1, plan: mainTour() });
+    expect(sl.calls.map((c) => c.stagesComplete)).toEqual([0, 1, 2, 3]); // not rebuilt between slices
+  });
+
+  it('a slice that is not `last` does not end the round', async () => {
+    const sl = scriptedLoader(threeStages);
+    const h = harness(fakeDats, { loadGraph: sl.load, answer: () => false });
+    h.send(T(1));
+    await Promise.resolve();
+    h.send({ type: 'bytes', req: 1, cell: [[LB | 0xfffe, fakeBytes(1)]], portal: [], last: false });
+    await new Promise((r) => setTimeout(r, 10));
+    expect(sl.calls).toHaveLength(1);
+    h.send({ type: 'bytes', req: 1, cell: [[LB | 0x100, fakeBytes(2)]], portal: [], last: true });
+    await new Promise((r) => setTimeout(r, 10));
+    expect(sl.calls).toHaveLength(2);
+  });
+
+  it('a file the page does not have: the graph ends incomplete after the rounds, is not kept; the tour is the "try again" line and the legs null', async () => {
+    const sl = scriptedLoader(threeStages);
+    const absent = { cell: fakeDats.cell, portal: (id: number) => (id === 0x0d000002 ? null : fakeBytes(id)) };
+    const h = harness(absent, { loadGraph: sl.load });
+    h.send(T(1));
+    expect(await h.reply(1)).toEqual({ type: 'tour', req: 1, plan: { refused: AUTO_COPY.patrolTourIncomplete } });
+    expect(h.rounds.get(1)).toBe(2); // asked once, answered null, never asked again
+    expect(h.core.keptLandblocks()).toEqual([]);
+    h.send({ type: 'legs', req: 2, landblock: LB, lbX: 0, lbY: 0, points: [{ x: 0, y: 0, z: 0 }, { x: 1, y: 0, z: 1 }] });
+    expect(await h.reply(2)).toEqual({ type: 'legs', req: 2, polylines: null });
+    // Main's thread over the same missing file says the same.
+    expect(dungeonPatrolPlan(smallGraph(LB, false), cellOf(LB, 0), START, [])).toEqual({ refused: AUTO_COPY.patrolTourIncomplete });
+  });
+
+  it('an id the page leaves out of its answer counts as absent (a short answer cannot loop)', async () => {
+    const sl = scriptedLoader(threeStages);
+    const h = harness(fakeDats, { loadGraph: sl.load, answer: () => false });
+    h.send(T(1));
+    await Promise.resolve();
+    h.send({ type: 'bytes', req: 1, cell: [], portal: [], last: true }); // nothing in it at all
+    expect(await h.reply(1)).toEqual({ type: 'tour', req: 1, plan: { refused: AUTO_COPY.patrolTourIncomplete } });
+    expect(h.rounds.get(1)).toBe(1);
+  });
+
+  it('an id left out of a LATER round\'s answer (a portal-dat file) counts as absent too', async () => {
+    const sl = scriptedLoader(threeStages);
+    const h = harness(fakeDats, { loadGraph: sl.load, answer: () => false });
+    h.send(T(1));
+    await Promise.resolve();
+    h.send({ type: 'bytes', req: 1, cell: [[LB | 0xfffe, fakeBytes(1)], [LB | 0x100, fakeBytes(2)]], portal: [], last: true });
+    await new Promise((r) => setTimeout(r, 5));
+    expect(h.out.filter((m) => m.type === 'need')).toHaveLength(2);
+    h.send({ type: 'bytes', req: 1, cell: [], portal: [], last: true }); // portal and cell ids all left out
+    expect(await h.reply(1)).toEqual({ type: 'tour', req: 1, plan: { refused: AUTO_COPY.patrolTourIncomplete } });
+    expect(h.out.filter((m) => m.type === 'need')).toHaveLength(2); // not asked a third time
+  });
+
+  it('a cancel that lands between a round\'s answer and the next read stops the build before it reads again', async () => {
+    const sl = scriptedLoader(threeStages);
+    const h = harness(fakeDats, { loadGraph: sl.load, answer: () => false });
+    h.send(T(1));
+    await Promise.resolve();
+    h.send({ type: 'bytes', req: 1, cell: [[LB | 0xfffe, fakeBytes(1)], [LB | 0x100, fakeBytes(2)]], portal: [], last: true });
+    h.send({ type: 'cancel', req: 1 }); // the resolved round has not resumed yet
+    await new Promise((r) => setTimeout(r, 10));
+    expect(sl.calls).toHaveLength(1); // no second read of the graph
+    expect(h.out.map((m) => m.type)).toEqual(['need']);
+    expect(h.core.buildingLandblocks()).toEqual([]);
+  });
+
+  it('the round bound: a build that needs exactly maxRounds rounds succeeds; one more is `failed`, and nothing is kept', async () => {
+    const ok = harness(fakeDats, { loadGraph: scriptedLoader(threeStages).load, maxRounds: 3 });
+    ok.send(T(1));
+    expect((await ok.reply(1)).type).toBe('tour');
+    const bad = harness(fakeDats, { loadGraph: scriptedLoader(threeStages).load, maxRounds: 2 });
+    bad.send(T(1));
+    const r = await bad.reply(1);
+    expect(r.type).toBe('failed');
+    expect(bad.rounds.get(1)).toBe(2);
+    expect(bad.core.keptLandblocks()).toEqual([]);
+    expect(bad.core.buildingLandblocks()).toEqual([]);
+  });
+
+  it('a cancel while waiting for bytes: no reply, no more reading, the build is gone; a late slice is ignored; the next request works', async () => {
+    const sl = scriptedLoader(threeStages);
+    const h = harness(fakeDats, { loadGraph: sl.load, answer: () => false });
+    h.send(T(1));
+    await Promise.resolve();
+    expect(h.out.map((m) => m.type)).toEqual(['need']);
+    h.send({ type: 'cancel', req: 1 });
+    await new Promise((r) => setTimeout(r, 10));
+    expect(h.core.buildingLandblocks()).toEqual([]);
+    h.send({ type: 'bytes', req: 1, cell: [[LB | 0xfffe, fakeBytes(1)]], portal: [], last: true });
+    await new Promise((r) => setTimeout(r, 10));
+    expect(h.out.map((m) => m.type)).toEqual(['need']); // no tour, no failed, no second need
+    expect(sl.calls).toHaveLength(1);
+    // Cancels for nothing in flight change nothing; a fresh request builds from scratch.
+    h.send({ type: 'cancel', req: 99 });
+    const h2 = harness(fakeDats, { loadGraph: scriptedLoader(threeStages).load });
+    h2.send({ type: 'cancel', req: 99 });
+    h2.send(T(2));
+    expect((await h2.reply(2)).type).toBe('tour');
+  });
+
+  it('the LRU keeps GRAPH_LRU landblocks, oldest out; reading one moves it to the newest', async () => {
+    const lbs = [0x01d20000, 0x02d20000, 0x03d20000, 0x04d20000, 0x05d20000];
+    const sl = scriptedLoader((lb) => [{ cell: [lb | 0x100] }]);
+    const h = harness(fakeDats, { loadGraph: sl.load });
+    let req = 0;
+    const ask = async (lb: number) => { req++; h.send(T(req, lb)); await h.reply(req); return req; };
+    for (const lb of lbs.slice(0, GRAPH_LRU)) await ask(lb);
+    expect(h.core.keptLandblocks()).toEqual(lbs.slice(0, GRAPH_LRU));
+    await ask(lbs[0]); // touch the oldest: it is now the newest
+    expect(h.core.keptLandblocks()).toEqual([lbs[1], lbs[2], lbs[0]]);
+    expect(h.rounds.get(req) ?? 0).toBe(0);
+    await ask(lbs[3]); // a fourth: the oldest (lbs[1]) goes
+    expect(h.core.keptLandblocks()).toEqual([lbs[2], lbs[0], lbs[3]]);
+    const again = await ask(lbs[1]);
+    expect(h.rounds.get(again)).toBe(1); // evicted: read again
+  });
+
+  it('two concurrent cold requests for one landblock share ONE set of rounds, and both are answered', async () => {
+    const sl = scriptedLoader(threeStages);
+    const h = harness(fakeDats, { loadGraph: sl.load });
+    h.send(T(1));
+    h.send({ type: 'legs', req: 2, landblock: LB, lbX: 0, lbY: 0, points: [{ x: 10, y: 0, z: 5 }, { x: 70, y: 0, z: 5 }] });
+    const [a, b] = await Promise.all([h.reply(1), h.reply(2)]);
+    expect(a.type).toBe('tour');
+    expect(b.type).toBe('legs');
+    expect(h.out.filter((m) => m.type === 'need')).toHaveLength(3); // one need per level, not six
+    expect(sl.calls).toHaveLength(4);
+    expect([...h.rounds.values()].reduce((x, y) => x + y, 0)).toBe(3);
+  });
+
+  it('different landblocks build independently; a failed shared build fails every waiter', async () => {
+    const h = harness(fakeDats, { loadGraph: scriptedLoader(threeStages).load, maxRounds: 1 });
+    h.send(T(1)); h.send(T(2)); h.send(T(3, 0x02d20000));
+    const rs = await Promise.all([h.reply(1), h.reply(2), h.reply(3)]);
+    expect(rs.map((r) => r.type)).toEqual(['failed', 'failed', 'failed']);
+  });
+
+  it('the shared build\'s owner is cancelled: the build asks again under another waiter and that waiter is still answered', async () => {
+    const sl = scriptedLoader(threeStages);
+    const h = harness(fakeDats, { loadGraph: sl.load, answer: () => false });
+    h.send(T(1));
+    h.send(T(2));
+    await Promise.resolve();
+    expect(h.out).toEqual([{ type: 'need', req: 1, cell: [LB | 0xfffe, LB | 0x100], portal: [] }]);
+    h.send({ type: 'cancel', req: 1 }); // the owner
+    expect(h.out.at(-1)).toEqual({ type: 'need', req: 2, cell: [LB | 0xfffe, LB | 0x100], portal: [] }); // asked again, under request 2
+    // Request 2's page answers; the build goes on to the end for it. (Request 1 is silent: nothing for it comes out.)
+    const h2 = h; // the harness answers automatically only when `answer` allows: answer by hand now
+    const answerAll = (m: Extract<PlannerReply, { type: 'need' }>) => h2.send({ type: 'bytes', req: m.req, cell: m.cell.map((id): [number, ArrayBuffer] => [id, fakeBytes(id)]), portal: m.portal.map((id): [number, ArrayBuffer] => [id, fakeBytes(id)]), last: true });
+    let seen = 0;
+    for (let i = 0; i < 6; i++) {
+      await new Promise((r) => setTimeout(r, 5));
+      const needs = h2.out.filter((m): m is Extract<PlannerReply, { type: 'need' }> => m.type === 'need');
+      if (needs.length > seen) { seen = needs.length; answerAll(needs[needs.length - 1]); }
+    }
+    expect(h.out.filter((m) => m.type === 'tour').map((m) => (m as { req: number }).req)).toEqual([2]);
+    expect(h.out.some((m) => (m as { req?: number }).req === 1 && m.type !== 'need')).toBe(false);
+  });
+
+  it('every waiter cancelled: the build stops and is gone', async () => {
+    const sl = scriptedLoader(threeStages);
+    const h = harness(fakeDats, { loadGraph: sl.load, answer: () => false });
+    h.send(T(1));
+    h.send(T(2));
+    await Promise.resolve();
+    h.send({ type: 'cancel', req: 2 }); // a non-owner leaves: the build goes on for request 1
+    expect(h.core.buildingLandblocks()).toEqual([LB]);
+    h.send({ type: 'cancel', req: 1 });
+    await new Promise((r) => setTimeout(r, 10));
+    expect(h.core.buildingLandblocks()).toEqual([]);
+    expect(sl.calls).toHaveLength(1);
+    expect(h.out.map((m) => m.type)).toEqual(['need']);
   });
 });
 
@@ -79,7 +314,7 @@ describe.skipIf(!HAVE_DATS)('plannerCore over the real dats', () => {
     expect(legs.polylines.map((l) => sha(new Uint8Array(l.buffer, l.byteOffset, l.byteLength), 16))).toEqual(c.legSha);
   }, 120_000);
 
-  it('a request after a drop builds again; the LRU keeps GRAPH_LRU landblocks, oldest out', async () => {
+  it('the LRU keeps GRAPH_LRU landblocks, oldest out; the newest is kept (no round) and an evicted one is read again', async () => {
     const h = harness(dats());
     h.send({ type: 'init', landHeightTable: table });
     const lbs = GOLDEN.cases.filter((c) => c.portals.length === 0 && c.withTable).slice(0, GRAPH_LRU + 1);
@@ -90,17 +325,14 @@ describe.skipIf(!HAVE_DATS)('plannerCore over the real dats', () => {
       await h.reply(req);
     }
     expect(h.core.keptLandblocks()).toEqual(lbs.slice(1).map((c) => c.landblock));
-    // The newest is kept: asking again takes no round.
     const last = lbs[lbs.length - 1];
     req++;
     h.send({ type: 'tour', req, landblock: last.landblock, cell: last.startCell, start: last.start, portals: [] });
     await h.reply(req);
     expect(h.rounds.get(req) ?? 0).toBe(0);
-    // A drop evicts it: the next ask reads the page again.
-    h.send({ type: 'drop', landblock: last.landblock });
-    expect(h.core.keptLandblocks()).not.toContain(last.landblock);
+    const evicted = lbs[0];
     req++;
-    h.send({ type: 'tour', req, landblock: last.landblock, cell: last.startCell, start: last.start, portals: [] });
+    h.send({ type: 'tour', req, landblock: evicted.landblock, cell: evicted.startCell, start: evicted.start, portals: [] });
     await h.reply(req);
     expect(h.rounds.get(req)!).toBeGreaterThanOrEqual(3);
   }, 120_000);
@@ -139,10 +371,11 @@ describe.skipIf(!HAVE_DATS)('plannerCore over the real dats', () => {
     const h = harness(dats(), { answer: () => false }); // the page never answers
     h.send({ type: 'init', landHeightTable: table });
     h.send({ type: 'tour', req: 1, landblock: c.landblock, cell: c.startCell, start: c.start, portals: [] });
+    await Promise.resolve(); // the build reads on the next microtask
     expect(h.out.map((m) => m.type)).toEqual(['need']);
     h.send({ type: 'cancel', req: 1 });
     await new Promise((r) => setTimeout(r, 20));
-    h.send({ type: 'bytes', req: 1, cell: [], portal: [] }); // stale: nobody waits
+    h.send({ type: 'bytes', req: 1, cell: [], portal: [], last: true }); // stale: nobody waits
     await new Promise((r) => setTimeout(r, 20));
     expect(h.out.map((m) => m.type)).toEqual(['need']); // no tour, no failed
     // Another request still works afterwards.

@@ -2,7 +2,7 @@
  * Test harness for the auto-play planning worker (dreamweave/autoplay/planner): a fake worker scope that answers the core's
  * `need` messages from a dat source, the way the page does, and a MessageChannel-backed worker for the page-side client.
  */
-import type { PlannerCore, PlannerScope } from '../../packages/renderer/src/dreamweave/autoplay/planner/plannerCore.ts';
+import type { GraphLoader, PlannerCore, PlannerScope } from '../../packages/renderer/src/dreamweave/autoplay/planner/plannerCore.ts';
 import { PlannerCore as Core } from '../../packages/renderer/src/dreamweave/autoplay/planner/plannerCore.ts';
 import type { PlannerWorkerLike } from '../../packages/renderer/src/dreamweave/autoplay/planner/plannerClient.ts';
 import type { PlannerReply, PlannerRequest } from '../../packages/renderer/src/dreamweave/autoplay/planner/protocol.ts';
@@ -24,7 +24,14 @@ export interface Harness {
  * A core on a fake scope. Each `need` is answered (asynchronously, as a worker message would be) from `dats`, unless `answer`
  * returns false for it (the page never answers, or answers late).
  */
-export function harness(dats: DatReads, opts: { maxRounds?: number; answer?: (m: Extract<PlannerReply, { type: 'need' }>) => boolean } = {}): Harness {
+export function harness(dats: DatReads, opts: {
+  maxRounds?: number;
+  /** Replaces cellPath.loadCellGraph (a scripted loader, so the core runs with no dats at all). */
+  loadGraph?: GraphLoader;
+  /** Answers each `need` in this many `bytes` slices (default 1), the last marked `last`. */
+  slices?: number;
+  answer?: (m: Extract<PlannerReply, { type: 'need' }>) => boolean;
+} = {}): Harness {
   const out: PlannerReply[] = [];
   const rounds = new Map<number, number>();
   const waiters = new Map<number, Array<(m: PlannerReply) => void>>();
@@ -36,11 +43,18 @@ export function harness(dats: DatReads, opts: { maxRounds?: number; answer?: (m:
       if (msg.type === 'need') {
         rounds.set(msg.req, (rounds.get(msg.req) ?? 0) + 1);
         if (opts.answer && !opts.answer(msg)) return;
-        queueMicrotask(() => h.core.handle({
-          type: 'bytes', req: msg.req,
-          cell: msg.cell.map((id): [number, ArrayBuffer | null] => [id, dats.cell(id)]),
-          portal: msg.portal.map((id): [number, ArrayBuffer | null] => [id, dats.portal(id)]),
-        }));
+        const all: Array<['cell' | 'portal', number]> = [...msg.cell.map((id): ['cell', number] => ['cell', id]), ...msg.portal.map((id): ['portal', number] => ['portal', id])];
+        const n = Math.max(1, opts.slices ?? 1);
+        const per = Math.max(1, Math.ceil(all.length / n));
+        for (let k = 0; k < n; k++) {
+          const part = all.slice(k * per, (k + 1) * per);
+          queueMicrotask(() => h.core.handle({
+            type: 'bytes', req: msg.req,
+            cell: part.filter(([t]) => t === 'cell').map(([, id]): [number, ArrayBuffer | null] => [id, dats.cell(id)]),
+            portal: part.filter(([t]) => t === 'portal').map(([, id]): [number, ArrayBuffer | null] => [id, dats.portal(id)]),
+            last: k === n - 1,
+          }));
+        }
         return;
       }
       const w = waiters.get(msg.req)?.shift();
@@ -48,7 +62,7 @@ export function harness(dats: DatReads, opts: { maxRounds?: number; answer?: (m:
     },
   };
   const h: Harness = {
-    core: new Core(scope, opts.maxRounds),
+    core: new Core(scope, { maxRounds: opts.maxRounds, loadGraph: opts.loadGraph }),
     out, rounds,
     reply: (req) => new Promise<PlannerReply>((resolve) => {
       const q = seen.get(req);
@@ -68,7 +82,7 @@ export function harness(dats: DatReads, opts: { maxRounds?: number; answer?: (m:
 export function channelWorker(opts: { maxRounds?: number } = {}): PlannerWorkerLike & { core: PlannerCore; posted: PlannerRequest[]; terminated: number } {
   const { port1, port2 } = new MessageChannel();
   const scope: PlannerScope = { onmessage: null, postMessage: (m, t) => port2.postMessage(m, t ?? []) };
-  const core = new Core(scope, opts.maxRounds);
+  const core = new Core(scope, { maxRounds: opts.maxRounds });
   scope.onmessage = (e) => core.handle(e.data);
   port2.onmessage = (e) => scope.onmessage?.({ data: e.data as PlannerRequest });
   const w = {

@@ -14,12 +14,15 @@
 import * as THREE from 'three';
 import type { RoutePoint } from './controller.js';
 import type { RouteRenderCtx } from './routeRender.js';
-import { findRouteViaOutside, floorsAt, type CellGraph, type Vec3 } from '../../agent/cellPath.js';
+import {
+  LEG_MAX_SAMPLES, LEG_SAMPLE_M, cellGraphLegDeps, dungeonLeg, straightLeg,
+  type DungeonLegCtx, type LegDeps, type RemoteLegsAnswer,
+} from './legPlan.js';
 
-/** Outdoor legs are sampled this often (metres), so the line follows the terrain. */
-export const LEG_SAMPLE_M = 2;
-/** The most samples one straight leg carries. */
-export const LEG_MAX_SAMPLES = 256;
+// The leg planning lives in legPlan.ts (no three.js, so the planner worker can carry it); re-exported here as before.
+export { LEG_MAX_SAMPLES, LEG_SAMPLE_M, cellGraphLegDeps, dungeonLeg, straightLeg };
+export type { DungeonLegCtx, LegDeps, RemoteLegsAnswer };
+
 /** Path vertices in one ribbon; the ribbon has two vertices (left, right) per path vertex: 4096 in all. */
 export const RIBBON_MAX_PATH_VERTS = 2048;
 /** The ribbon's width and how far it floats over the ground (metres). */
@@ -41,78 +44,6 @@ export const dungeonKeyOf = (inDungeon: boolean, cellOrLandblockId: number): num
 
 /** Least time between two tries at a cell graph that was still streaming (ms): loading one reads the whole landblock. */
 export const GRAPH_RETRY_MS = 1000;
-
-/** What leg planning needs of a dungeon's cell graph, in the graph's landblock frame. */
-export interface LegDeps {
-  /** The cell standing at `p` (a tour point's own cell), or null. */
-  cellAt(p: Vec3): number | null;
-  /** The walk's route between two cells (doorways then `to`), or null when there is none. */
-  route(fromCell: number, from: Vec3, toCell: number, to: Vec3): ReadonlyArray<Vec3 & { feet?: number }> | null;
-}
-
-/** LegDeps over a real cell graph: the cell whose floor is under the point at its height, the walk's own search (findRouteViaOutside, maxDrop 0). */
-export function cellGraphLegDeps(g: CellGraph): LegDeps {
-  return {
-    cellAt(p) {
-      let best: number | null = null, bestDz = Infinity;
-      for (const f of floorsAt(g, p.x, p.y)) {
-        const dz = Math.abs(f.z - p.z);
-        if (dz < bestDz) { bestDz = dz; best = f.cell; }
-      }
-      return bestDz <= 1.5 ? best : null;
-    },
-    // The walk's own search (host.route, with noDrops): body-sized openings first, then any opening, counter spots.
-    route: (fc, from, tc, to) => findRouteViaOutside(g, fc, from, tc, to, { maxDrop: 0 }),
-  };
-}
-
-export interface DungeonLegCtx { lbX: number; lbY: number; deps: LegDeps }
-
-/** What the planner worker answers for a route's legs: one flat polyline per leg, `notReady` (its graph is incomplete: ask again later), or null (it is gone: plan here). */
-export type RemoteLegsAnswer = { legs: Float64Array[] } | { notReady: true } | null;
-
-/** A straight leg `a` to `b` sampled every LEG_SAMPLE_M (flat x, y, z; a NaN y is the ground's). */
-export function straightLeg(a: RoutePoint, b: RoutePoint): Float64Array {
-  const len = Math.hypot(b.x - a.x, b.z - a.z);
-  const segs = Math.max(1, Math.min(LEG_MAX_SAMPLES - 1, Math.ceil(len / LEG_SAMPLE_M)));
-  const out = new Float64Array((segs + 1) * 3);
-  const both = Number.isFinite(a.y) && Number.isFinite(b.y);
-  for (let i = 0; i <= segs; i++) {
-    const t = i / segs;
-    out[i * 3] = a.x + (b.x - a.x) * t;
-    out[i * 3 + 1] = both ? a.y + (b.y - a.y) * t : Number.NaN;
-    out[i * 3 + 2] = a.z + (b.z - a.z) * t;
-  }
-  return out;
-}
-
-/**
- * One dungeon leg: the walk's doorway chain from `a` to `b` (global frame in and out). Each doorway stands on its floor
- * (`feet`, else its z), so the ribbon lies on the floor, not at the middle of the opening. No cell or no route: the straight
- * leg (the walk will find its own way; the line is a hint).
- */
-export function dungeonLeg(a: RoutePoint, b: RoutePoint, c: DungeonLegCtx): Float64Array {
-  const from = { x: a.x - c.lbX, y: a.z - c.lbY, z: a.y };
-  const to = { x: b.x - c.lbX, y: b.z - c.lbY, z: b.y };
-  let chain: ReadonlyArray<Vec3 & { feet?: number }> | null = null;
-  if ([from.x, from.y, from.z, to.x, to.y, to.z].every(Number.isFinite)) {
-    const ca = c.deps.cellAt(from), cb = c.deps.cellAt(to);
-    if (ca !== null && cb !== null) chain = c.deps.route(ca, from, cb, to);
-  }
-  if (!chain || !chain.length) return straightLeg(a, b);
-  const out = new Float64Array((chain.length + 2) * 3);
-  let n = 0;
-  const add = (x: number, y: number, z: number): void => {
-    if (![x, y, z].every(Number.isFinite)) return;
-    if (n && Math.hypot(x - out[(n - 1) * 3], z - out[(n - 1) * 3 + 2]) < 0.05 && Math.abs(y - out[(n - 1) * 3 + 1]) < 0.3) return;
-    out[n * 3] = x; out[n * 3 + 1] = y; out[n * 3 + 2] = z; n++;
-  };
-  add(a.x, a.y, a.z);
-  for (const p of chain) add(p.x + c.lbX, (p.feet ?? p.z), p.y + c.lbY);
-  add(b.x, b.y, b.z);
-  if (n < 2) return straightLeg(a, b);
-  return out.slice(0, n * 3);
-}
 
 /** Plans and caches the legs of one route. */
 export class RoutePathPlanner {
@@ -172,7 +103,7 @@ export class RoutePathPlanner {
    * is cached). `notReady` (the worker's graph is incomplete: a file is still streaming) asks again after GRAPH_RETRY_MS, like
    * the local graph retry. A null answer (the worker failed) forgets the route, so the next `sync` plans it here, as before.
    */
-  syncRemote(points: ReadonlyArray<RoutePoint>, dungeonKey: number, ask: () => Promise<RemoteLegsAnswer>, now: number = performance.now()): void {
+  syncRemote(points: ReadonlyArray<RoutePoint>, dungeonKey: number, ask: (isStale: () => boolean) => Promise<RemoteLegsAnswer>, now: number = performance.now()): void {
     this.remoteNow = now;
     if (this.sameRoute(points, dungeonKey)) {
       const r = this.remote;
@@ -194,12 +125,14 @@ export class RoutePathPlanner {
     this.askRemote(r, ask);
   }
 
-  private askRemote(r: { inFlight: boolean; retryAt: number }, ask: () => Promise<RemoteLegsAnswer>): void {
+  private askRemote(r: { inFlight: boolean; retryAt: number }, ask: (isStale: () => boolean) => Promise<RemoteLegsAnswer>): void {
     const token = this.remoteToken;
     const n = this.legs.length;
     r.inFlight = true;
     let answer: Promise<RemoteLegsAnswer>;
-    try { answer = ask(); } catch { answer = Promise.resolve(null); }
+    // The request is superseded once another route is set or this one is planned here: the worker is told to drop it.
+    const superseded = (): boolean => token !== this.remoteToken || this.remote !== r;
+    try { answer = ask(superseded); } catch { answer = Promise.resolve(null); }
     answer.then((a) => {
       if (token !== this.remoteToken || this.remote !== r) return; // another route since, or planned here since
       r.inFlight = false;

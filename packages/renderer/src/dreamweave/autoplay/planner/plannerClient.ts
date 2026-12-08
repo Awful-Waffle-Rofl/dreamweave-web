@@ -4,8 +4,8 @@
  *
  * Fallback. A page with no Worker, a constructor that throws, `onerror`, `onmessageerror`, a worker that answers `failed`
  * or with something that is not what was asked, a worker that stays silent past `timeoutMs`, or a page that cannot read
- * the dat bytes the worker asks for: the worker is terminated and NOT tried again this session (`disabled` stays set,
- * also across a logout), and every request pending at that moment, and every later one, is answered by the main thread's
+ * the dat bytes the worker asks for: the worker is terminated and NOT tried again this login session (`disabled`
+ * stays set until `dispose()`, the logout, which gives the next login one new try), and every request pending at that moment, and every later one, is answered by the main thread's
  * own function exactly as before the worker existed (the tour: `local`, the caller's closure over main's cell graph;
  * the legs: `null`, which tells the ribbon to plan them itself, a few milliseconds a frame, as it always did). Each
  * request settles exactly once.
@@ -15,15 +15,21 @@
  *
  * Dat bytes. The worker misses what it does not hold and asks (`need`); the page answers with COPIES posted with no
  * transfer list. A buffer main's dat source returned is never transferred: a resident source may hand back its cached
- * ArrayBuffer, and a transfer would detach it.
+ * ArrayBuffer, and a transfer would detach it. One `need` is answered in slices of at most about ANSWER_SLICE_MS of reading (and
+ * SLICE_BYTES), a frame given back between them (the tour's own yield); the answer stops between slices when the request is
+ * stale, settled, or the worker is gone.
  */
 import { AUTO_COPY } from '../copy.js';
 import type { Vec3 } from '../../../agent/cellPath.js';
-import type { RemoteLegsAnswer } from '../routePath.js';
+import type { RemoteLegsAnswer } from '../legPlan.js';
 import type { PlannerPoint, PlannerReply, PlannerRequest, TourPlan } from './protocol.js';
 
 /** How long the worker may take over one request before it is terminated and the main thread plans instead (ms). */
 export const PLANNER_TIMEOUT_MS = 30_000;
+/** The longest the page spends reading dat files for one `bytes` slice (ms): about a quarter of a 60 Hz frame. */
+export const ANSWER_SLICE_MS = 4;
+/** The most bytes one `bytes` slice carries (the clone is made on the page's thread too). */
+export const SLICE_BYTES = 512 * 1024;
 
 /** The slice of a Worker the client uses; tests substitute a fake. */
 export interface PlannerWorkerLike {
@@ -48,6 +54,12 @@ export interface PlannerClientDeps {
   landHeightTable(): Float32Array | null;
   /** Default PLANNER_TIMEOUT_MS. */
   timeoutMs?: number;
+  /** Default ANSWER_SLICE_MS. */
+  sliceMs?: number;
+  /** The clock (default performance.now). */
+  now?: () => number;
+  /** Gives the frame back between answer slices (default: a macrotask, setTimeout 0, as dungeonTourAsync's). */
+  yieldFrame?: () => Promise<void>;
 }
 
 export const defaultMakeWorker = (): PlannerWorkerLike | null => (typeof Worker === 'undefined'
@@ -59,7 +71,7 @@ export interface LegsArgs { landblock: number; lbX: number; lbY: number; points:
 /** One flat x, y, z polyline per leg; `notReady` when the landblock's graph is not complete yet (ask again later); null when the main thread plans. */
 export type LegsAnswer = RemoteLegsAnswer;
 /** What a ribbon update asks the planner for (main.ts hands it the client). */
-export interface RemoteLegs { available(): boolean; legs(args: LegsArgs): Promise<LegsAnswer> }
+export interface RemoteLegs { available(): boolean; legs(args: LegsArgs, isStale?: () => boolean): Promise<LegsAnswer> }
 
 /** The refusal a request dropped on the way out carries (nobody reads it: the controller no longer wants the plan). */
 const DROPPED: TourPlan = { refused: AUTO_COPY.patrolTourIncomplete };
@@ -100,21 +112,25 @@ export class PlannerClient implements RemoteLegs {
         this.clear(req);
         try { Promise.resolve(run()).then(resolve, reject); } catch (err) { reject(err); }
       };
-      this.pending.set(req, { fallback: () => settle(local), drop: () => settle(() => DROPPED), isStale, timer: this.timeout(req) });
+      // A tour nobody wants any more is dropped, not rebuilt on the main thread (the fallback's graph build is the cost avoided).
+      this.pending.set(req, { fallback: () => settle(isStale?.() ? () => DROPPED : local), drop: () => settle(() => DROPPED), isStale, timer: this.timeout(req) });
       this.listenFor(req, 'tour', (m) => settle(() => m.plan));
       this.send({ type: 'tour', req, landblock: args.landblock, cell: args.cell, start: args.start, portals: args.portals });
     });
   }
 
-  /** Every leg of a route: the worker's polylines, `notReady`, or null (the worker is gone: the ribbon plans them itself). */
-  legs(args: LegsArgs): Promise<LegsAnswer> {
+  /**
+   * Every leg of a route: the worker's polylines, `notReady`, or null (the worker is gone: the ribbon plans them itself).
+   * `isStale` turns true once the route was replaced: the request is then cancelled at the worker's next message.
+   */
+  legs(args: LegsArgs, isStale?: () => boolean): Promise<LegsAnswer> {
     const w = this.ensureWorker();
     if (!w) return Promise.resolve(null);
     return new Promise<LegsAnswer>((resolve) => {
       const req = ++this.seq;
       let done = false;
       const settle = (answer: LegsAnswer): void => { if (done) return; done = true; this.clear(req); resolve(answer); };
-      this.pending.set(req, { fallback: () => settle(null), drop: () => settle({ notReady: true }), timer: this.timeout(req) });
+      this.pending.set(req, { fallback: () => settle(null), drop: () => settle({ notReady: true }), isStale, timer: this.timeout(req) });
       this.listenFor(req, 'legs', (m) => {
         if (m.polylines === null) settle({ notReady: true });
         else if (m.polylines.length !== args.points.length) this.fail(); // not one polyline per leg: not what was asked
@@ -124,18 +140,14 @@ export class PlannerClient implements RemoteLegs {
     });
   }
 
-  /** Forget a landblock's graph in the worker (no effect once the worker is gone). */
-  drop(landblock: number): void {
-    if (this.worker) this.send({ type: 'drop', landblock });
-  }
-
   /**
-   * The session ended (logout): the worker is terminated and any request still pending is dropped. The next request starts a
-   * new worker, unless one failed (`available()` stays false for the page's life).
+   * The session ended (logout): the worker is terminated, any request still pending is dropped, and a failure of this session is
+   * forgiven: the next login's first request starts a new worker (a failure within a session stays sticky).
    */
   dispose(): void {
     const w = this.worker;
     this.worker = null;
+    this.disabled = false;
     this.listeners.clear();
     if (w) { w.onmessage = null; w.onerror = null; w.onmessageerror = null; try { w.terminate(); } catch { /* already gone */ } }
     for (const [req, p] of [...this.pending]) { if (p.timer) clearTimeout(p.timer); this.pending.delete(req); p.drop(); }
@@ -187,19 +199,47 @@ export class PlannerClient implements RemoteLegs {
     if (!p) { return; } // a reply for a request nobody waits on (answered by the fallback, dropped, disposed): ignored
     if (p.isStale?.()) { this.send({ type: 'cancel', req: m.req }); p.drop(); return; }
     if (m.type === 'failed') { this.fail(); return; }
-    if (m.type === 'need') { this.answerNeed(m); return; }
+    if (m.type === 'need') { void this.answerNeed(m); return; }
     const l = this.listeners.get(m.req);
     if (!l || l.type !== m.type) { this.fail(); return; } // not what was asked
     if (m.type === 'tour' && !(m.plan && typeof m.plan === 'object' && ('route' in m.plan || 'refused' in m.plan))) { this.fail(); return; }
     l.on(m);
   }
 
-  /** The files the worker misses, as copies (no transfer list: a buffer main's source returned must stay attached to it). */
-  private answerNeed(m: Extract<PlannerReply, { type: 'need' }>): void {
+  /**
+   * The files the worker misses, as copies (no transfer list: a buffer main's source returned must stay attached to it), in slices:
+   * at most ANSWER_SLICE_MS of reading (and SLICE_BYTES) per `bytes` message, a frame given back between them. Between slices the
+   * answer stops when the request is stale (the worker is told to cancel it), settled, or the worker is gone.
+   */
+  private async answerNeed(m: Extract<PlannerReply, { type: 'need' }>): Promise<void> {
+    const w = this.worker;
+    const req = m.req;
+    const now = this.deps.now ?? (() => performance.now());
+    const sliceMs = this.deps.sliceMs ?? ANSWER_SLICE_MS;
+    const yieldFrame = this.deps.yieldFrame ?? (() => new Promise<void>((r) => setTimeout(r, 0)));
+    const ids: Array<['cell' | 'portal', number]> = [...m.cell.map((id): ['cell', number] => ['cell', id]), ...m.portal.map((id): ['portal', number] => ['portal', id])];
     try {
-      const cell = m.cell.map((id): [number, ArrayBuffer | null] => [id, this.deps.dats.cell(id)]);
-      const portal = m.portal.map((id): [number, ArrayBuffer | null] => [id, this.deps.dats.portal(id)]);
-      this.worker?.postMessage({ type: 'bytes', req: m.req, cell, portal });
+      if (!ids.length) { w?.postMessage({ type: 'bytes', req, cell: [], portal: [], last: true }); return; }
+      let i = 0;
+      for (;;) {
+        const t0 = now();
+        const cell: Array<[number, ArrayBuffer | null]> = [], portal: Array<[number, ArrayBuffer | null]> = [];
+        let bytes = 0;
+        // At least one id per slice, so the answer always advances.
+        do {
+          const [kind, id] = ids[i++];
+          const b = kind === 'cell' ? this.deps.dats.cell(id) : this.deps.dats.portal(id);
+          (kind === 'cell' ? cell : portal).push([id, b]);
+          bytes += b?.byteLength ?? 0;
+        } while (i < ids.length && bytes < SLICE_BYTES && now() - t0 < sliceMs);
+        const last = i >= ids.length;
+        w?.postMessage({ type: 'bytes', req, cell, portal, last });
+        if (last) return;
+        await yieldFrame();
+        const p = this.pending.get(req);
+        if (!p || this.worker !== w) return; // settled, failed or disposed meanwhile: nobody wants the rest
+        if (p.isStale?.()) { this.send({ type: 'cancel', req }); p.drop(); return; }
+      }
     } catch { this.fail(); }
   }
 

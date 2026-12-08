@@ -40,7 +40,7 @@ export function updatePatrolRibbon(planner: RoutePathPlanner, sink: RibbonSink, 
   const key = dungeonKeyOf(i.inDungeon, i.dungeonCellId);
   const remote = i.remote;
   if (remote && key >= 0 && remote.available()) {
-    planner.syncRemote(i.route, key, () => remote.legs({ landblock: key, lbX: i.ctx.lbX, lbY: i.ctx.lbY, points: i.route }), i.now);
+    planner.syncRemote(i.route, key, (isStale) => remote.legs({ landblock: key, lbX: i.ctx.lbX, lbY: i.ctx.lbY, points: i.route }, isStale), i.now);
     const v = buildRibbon(sink.ribbonBuffers, planner, i.next, i.ctx, i.feetX, i.feetY, i.feetZ);
     sink.showRibbon(v);
     return v;

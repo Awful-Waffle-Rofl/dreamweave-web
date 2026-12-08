@@ -4,25 +4,30 @@
  *
  * It computes data and returns it: no socket, no AgentApi, no way to act. Three jobs, each the main thread's own function over
  * the same inputs:
- *  - the cell graph (cellPath.loadCellGraph), kept per landblock in a small LRU;
+ *  - the cell graph (cellPath.loadCellGraph, injectable for tests), kept per landblock in a small LRU;
  *  - Patrol's dungeon tour (dungeonTour.dungeonPatrolPlan);
- *  - the route ribbon's legs (routePath.dungeonLeg over cellPath.findRouteViaOutside).
+ *  - the route ribbon's legs (legPlan.dungeonLeg over cellPath.findRouteViaOutside).
  *
- * Dat bytes by miss and retry. The worker holds no dat file. loadCellGraph runs over a source that answers from a Map; a file it
+ * Dat bytes by miss and retry. The worker holds no dat file. The graph loader runs over a source that answers from a Map; a file it
  * does not hold is a miss: the read answers null (the graph then comes out `complete: false`, which cellPath already treats as
  * "try again") and the id is recorded. The worker asks the page for the recorded ids (`need`), the page answers with copies
- * (`bytes`), and the graph is built again, until it is complete. A file the page does not have is answered null and is not asked
- * for twice, so a graph with a genuinely absent file ends incomplete, as it does on the main thread. Each round reaches one
- * dependency level deeper (info, cells, environments and setups, gfxobjs), so a graph takes a handful of rounds;
- * MAX_FETCH_ROUNDS bounds it, and past it the request FAILS (the page plans it on the main thread).
+ * (`bytes`, in one or more slices, the last marked `last`), and the graph is built again, until it is complete. A file the page does
+ * not have is answered null and is not asked for twice, so a graph with a genuinely absent file ends incomplete, as it does on the
+ * main thread. Each round reaches one dependency level deeper (info, cells, environments and setups, gfxobjs), so a graph takes a
+ * handful of rounds; MAX_FETCH_ROUNDS bounds it, and past it the requests waiting on the build FAIL (the page plans them on the
+ * main thread).
+ *
+ * One build per landblock at a time: requests for a landblock whose graph is being built join that build, so one set of rounds
+ * serves them all. The `need` of a build goes out under the id of one waiting request (its owner); if the owner is cancelled while
+ * others still wait, the build moves to another waiter and asks again for what is still missing. A build nobody waits for any more stops.
  */
 import type { DatDatabase } from '@ac/dat-parser/DatDatabase.js';
-import { loadCellGraph, type CellGraph } from '../../../agent/cellPath.js';
+import { loadCellGraph, type CellGraph, type CellGraphOptions } from '../../../agent/cellPath.js';
 import { dungeonPatrolPlan } from '../dungeonTour.js';
-import { cellGraphLegDeps, dungeonLeg } from '../routePath.js';
+import { cellGraphLegDeps, dungeonLeg } from '../legPlan.js';
 import type { PlannerPoint, PlannerReply, PlannerRequest } from './protocol.js';
 
-/** The most rounds of `need` and `bytes` one graph build may take before the request fails. */
+/** The most rounds of `need` and `bytes` one graph build may take before the requests waiting on it fail. */
 export const MAX_FETCH_ROUNDS = 12;
 /** Landblocks whose graph the worker keeps (least recently used out first). */
 export const GRAPH_LRU = 3;
@@ -33,37 +38,65 @@ export interface PlannerScope {
   onmessage: ((e: { data: PlannerRequest }) => void) | null;
 }
 
+/** The graph loader: cellPath.loadCellGraph's signature (tests inject one that reports scripted misses). */
+export type GraphLoader = (cellDat: DatDatabase, portalDat: DatDatabase, landblock: number, opts?: CellGraphOptions) => CellGraph;
+
+export interface PlannerCoreOptions {
+  /** Default MAX_FETCH_ROUNDS. */
+  maxRounds?: number;
+  /** Default cellPath.loadCellGraph. */
+  loadGraph?: GraphLoader;
+}
+
 /** The bytes the page answered with, by dat. */
 type Answered = Map<number, ArrayBuffer | null>;
 
 /** A request the page stopped waiting for. */
 class Cancelled extends Error {}
 
+/** One graph build in progress, shared by every request waiting on its landblock. */
+interface Build {
+  lb: number;
+  /** The requests waiting on this build, in arrival order; the first is the owner (its id carries the `need`). */
+  waiters: Set<number>;
+  owner: number;
+  cell: Answered;
+  portal: Answered;
+  /** The round waiting for bytes: the ids it asked for, and how to end it. */
+  round: { cell: Set<number>; portal: Set<number>; resolve(): void; reject(e: Error): void } | null;
+  promise: Promise<CellGraph>;
+}
+
 export class PlannerCore {
   private landHeightTable: Float32Array | undefined;
   private readonly graphs = new Map<number, CellGraph>();
-  /** `bytes` answers (or a cancel) the miss loops wait for, by request id. */
-  private readonly waiting = new Map<number, (m: Extract<PlannerRequest, { type: 'bytes' }> | Cancelled) => void>();
+  private readonly builds = new Map<number, Build>();
+  /** Owner request id to its build (a `bytes` message names the owner). */
+  private readonly byOwner = new Map<number, Build>();
   /** Requests being answered now, and those of them the page has since cancelled. */
   private readonly active = new Set<number>();
   private readonly cancelled = new Set<number>();
+  /** Ends a request's wait on a build when it is cancelled. */
+  private readonly onCancel = new Map<number, () => void>();
+  private readonly maxRounds: number;
+  private readonly loadGraph: GraphLoader;
 
-  constructor(private readonly scope: PlannerScope, private readonly maxRounds: number = MAX_FETCH_ROUNDS) {}
+  constructor(private readonly scope: PlannerScope, opts: PlannerCoreOptions = {}) {
+    this.maxRounds = opts.maxRounds ?? MAX_FETCH_ROUNDS;
+    this.loadGraph = opts.loadGraph ?? loadCellGraph;
+  }
 
   /** The landblocks whose graph is kept now (oldest first); for tests. */
   keptLandblocks(): number[] { return [...this.graphs.keys()]; }
 
+  /** The landblocks being built now; for tests. */
+  buildingLandblocks(): number[] { return [...this.builds.keys()]; }
+
   handle(msg: PlannerRequest): void {
     switch (msg.type) {
       case 'init': this.landHeightTable = msg.landHeightTable ?? undefined; return;
-      case 'drop': this.graphs.delete((msg.landblock & 0xffff0000) >>> 0); return;
-      case 'bytes': this.waiting.get(msg.req)?.(msg); return;
-      case 'cancel': {
-        if (!this.active.has(msg.req)) return;
-        this.cancelled.add(msg.req);
-        this.waiting.get(msg.req)?.(new Cancelled());
-        return;
-      }
+      case 'bytes': this.onBytes(msg); return;
+      case 'cancel': this.cancel(msg.req); return;
       case 'tour': void this.answer(msg.req, () => this.tour(msg)); return;
       case 'legs': void this.answer(msg.req, () => this.legs(msg)); return;
     }
@@ -81,7 +114,7 @@ export class PlannerCore {
     } finally {
       this.active.delete(req);
       this.cancelled.delete(req);
-      this.waiting.delete(req);
+      this.onCancel.delete(req);
     }
   }
 
@@ -101,42 +134,104 @@ export class PlannerCore {
     return { reply: { type: 'legs', req: m.req, polylines }, transfer: polylines.map((p) => p.buffer) };
   }
 
-  /**
-   * `landblock`'s cell graph: the kept one, or a build by miss and retry. An incomplete graph (a file the page does not have) is
-   * returned but not kept, as the main thread's cache does not keep one. A build that needs more than MAX_FETCH_ROUNDS rounds throws.
-   */
-  private async graphFor(req: number, landblock: number): Promise<CellGraph> {
-    const lb = (landblock & 0xffff0000) >>> 0;
-    const kept = this.graphs.get(lb);
-    if (kept) { this.graphs.delete(lb); this.graphs.set(lb, kept); return kept; }
-    const cell: Answered = new Map(), portal: Answered = new Map();
-    for (let round = 0; ; round++) {
-      if (this.cancelled.has(req)) throw new Cancelled();
-      const missCell = new Set<number>(), missPortal = new Set<number>();
-      const g = loadCellGraph(sourceOver(cell, missCell), sourceOver(portal, missPortal), lb, this.landHeightTable ? { landHeightTable: this.landHeightTable } : {});
-      if (g.complete !== false) {
-        this.graphs.set(lb, g);
-        while (this.graphs.size > GRAPH_LRU) this.graphs.delete(this.graphs.keys().next().value as number);
-        return g;
+  // ------------------------------------------------------------------------------------------------ cancel
+
+  private cancel(req: number): void {
+    if (!this.active.has(req)) return;
+    this.cancelled.add(req);
+    this.onCancel.get(req)?.();
+    for (const b of [...this.builds.values()]) {
+      if (!b.waiters.delete(req)) continue;
+      if (!b.waiters.size) {
+        // Nobody waits for this build any more: it stops (its loop sees no waiters, or its round ends now).
+        this.byOwner.delete(b.owner);
+        b.round?.reject(new Cancelled());
+      } else if (b.owner === req) {
+        this.byOwner.delete(req);
+        b.owner = b.waiters.values().next().value as number;
+        this.byOwner.set(b.owner, b);
+        if (b.round) this.postNeed(b); // the page stops answering a cancelled request: ask again under the new owner
       }
-      // Incomplete and nothing new to ask for: the page has no such file. The answer is the incomplete graph, as on the main thread.
-      if (!missCell.size && !missPortal.size) return g;
-      if (round >= this.maxRounds) throw new Error(`planner: graph 0x${lb.toString(16)} still incomplete after ${this.maxRounds} rounds`);
-      const answer = await this.fetch(req, [...missCell], [...missPortal]);
-      for (const [id, b] of answer.cell) cell.set(id >>> 0, b);
-      for (const [id, b] of answer.portal) portal.set(id >>> 0, b);
-      // An id the page left out of its answer counts as absent, so a short answer cannot make the loop ask forever.
-      for (const id of missCell) if (!cell.has(id)) cell.set(id, null);
-      for (const id of missPortal) if (!portal.has(id)) portal.set(id, null);
     }
   }
 
-  /** Asks the page for these files and waits for its `bytes` (or a cancel). */
-  private fetch(req: number, cell: number[], portal: number[]): Promise<Extract<PlannerRequest, { type: 'bytes' }>> {
-    return new Promise((resolve, reject) => {
-      this.waiting.set(req, (m) => { this.waiting.delete(req); if (m instanceof Cancelled) reject(m); else resolve(m); });
-      this.scope.postMessage({ type: 'need', req, cell, portal });
+  // ------------------------------------------------------------------------------------------------ the graph
+
+  /**
+   * `landblock`'s cell graph for request `req`: the kept one, or the build in progress for it (joined), or a new build by miss and
+   * retry. An incomplete graph (a file the page does not have) is returned but not kept, as the main thread's cache does not keep one.
+   */
+  private graphFor(req: number, landblock: number): Promise<CellGraph> {
+    const lb = (landblock & 0xffff0000) >>> 0;
+    const kept = this.graphs.get(lb);
+    if (kept) { this.graphs.delete(lb); this.graphs.set(lb, kept); return Promise.resolve(kept); }
+    let b = this.builds.get(lb);
+    if (!b) {
+      const nb: Build = { lb, waiters: new Set(), owner: req, cell: new Map(), portal: new Map(), round: null, promise: null as unknown as Promise<CellGraph> };
+      nb.promise = this.build(nb);
+      // A build that fails or stops with nobody listening must not be an unhandled rejection.
+      nb.promise.catch(() => {});
+      this.builds.set(lb, nb);
+      this.byOwner.set(req, nb);
+      b = nb;
+    }
+    b.waiters.add(req);
+    const build = b;
+    return new Promise<CellGraph>((resolve, reject) => {
+      this.onCancel.set(req, () => reject(new Cancelled()));
+      build.promise.then(resolve, reject);
     });
+  }
+
+  private async build(b: Build): Promise<CellGraph> {
+    try {
+      // Let the creator finish registering the build before the first read.
+      await Promise.resolve();
+      for (let round = 0; ; round++) {
+        if (!b.waiters.size) throw new Cancelled();
+        const missCell = new Set<number>(), missPortal = new Set<number>();
+        const g = this.loadGraph(sourceOver(b.cell, missCell), sourceOver(b.portal, missPortal), b.lb, this.landHeightTable ? { landHeightTable: this.landHeightTable } : {});
+        if (g.complete !== false) {
+          this.graphs.set(b.lb, g);
+          while (this.graphs.size > GRAPH_LRU) this.graphs.delete(this.graphs.keys().next().value as number);
+          return g;
+        }
+        // Incomplete and nothing new to ask for: the page has no such file. The answer is the incomplete graph, as on the main thread.
+        if (!missCell.size && !missPortal.size) return g;
+        if (round >= this.maxRounds) throw new Error(`planner: graph 0x${b.lb.toString(16)} still incomplete after ${this.maxRounds} rounds`);
+        await new Promise<void>((resolve, reject) => {
+          b.round = { cell: missCell, portal: missPortal, resolve, reject };
+          this.postNeed(b);
+        });
+        const r = b.round!;
+        b.round = null;
+        // An id the page left out of its answer counts as absent, so a short answer cannot make the loop ask forever.
+        for (const id of r.cell) if (!b.cell.has(id)) b.cell.set(id, null);
+        for (const id of r.portal) if (!b.portal.has(id)) b.portal.set(id, null);
+      }
+    } finally {
+      this.builds.delete(b.lb);
+      this.byOwner.delete(b.owner);
+    }
+  }
+
+  /** Asks the page (under the build's owner) for the round's ids not answered yet. */
+  private postNeed(b: Build): void {
+    const r = b.round;
+    if (!r) return;
+    this.scope.postMessage({
+      type: 'need', req: b.owner,
+      cell: [...r.cell].filter((id) => !b.cell.has(id)), portal: [...r.portal].filter((id) => !b.portal.has(id)),
+    });
+  }
+
+  /** A slice of the page's answer: kept as answered; the round ends at `last`. */
+  private onBytes(m: Extract<PlannerRequest, { type: 'bytes' }>): void {
+    const b = this.byOwner.get(m.req);
+    if (!b || !b.round) return; // stale: nobody waits for it (a cancelled owner's late slice, or a repeat)
+    for (const [id, bytes] of m.cell) b.cell.set(id >>> 0, bytes);
+    for (const [id, bytes] of m.portal) b.portal.set(id >>> 0, bytes);
+    if (m.last) b.round.resolve();
   }
 }
 

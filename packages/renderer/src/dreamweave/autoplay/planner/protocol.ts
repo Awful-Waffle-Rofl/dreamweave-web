@@ -4,7 +4,8 @@
  *
  * The page keeps the dat files; the worker asks for the ones it misses (`need`) and the page answers with COPIES
  * (`bytes`, posted with no transfer list: a resident dat source may hand back its cached ArrayBuffer, and a transfer
- * would detach the page's own copy). The worker's answers carry only what it computed.
+ * would detach the page's own copy). One `need` is answered by one or more `bytes` messages (the page reads and clones in
+ * short slices so no frame is held), the last marked `last`. The worker's answers carry only what it computed.
  */
 import type { Route } from '@ac/shared';
 import type { Vec3 } from '../../../agent/cellPath.js';
@@ -23,12 +24,10 @@ export type PlannerRequest =
   | { type: 'tour'; req: number; landblock: number; cell: number; start: Vec3; portals: Vec3[] }
   /** Every leg of a route (point i to point i + 1, the last back to the first); `lbX`, `lbY` are the ribbon frame's landblock origin. */
   | { type: 'legs'; req: number; landblock: number; lbX: number; lbY: number; points: PlannerPoint[] }
-  /** The answer to a `need`: each id with a copy of its bytes, or null for a file the page does not have. */
-  | { type: 'bytes'; req: number; cell: Array<[number, ArrayBuffer | null]>; portal: Array<[number, ArrayBuffer | null]> }
+  /** Part of the answer to a `need`: each id with a copy of its bytes, or null for a file the page does not have. `last`: nothing more follows for this `need`. */
+  | { type: 'bytes'; req: number; cell: Array<[number, ArrayBuffer | null]>; portal: Array<[number, ArrayBuffer | null]>; last: boolean }
   /** The page no longer waits for `req`: the worker drops it. */
-  | { type: 'cancel'; req: number }
-  /** Forget a landblock's graph. */
-  | { type: 'drop'; landblock: number };
+  | { type: 'cancel'; req: number };
 
 /** Worker to page. */
 export type PlannerReply =

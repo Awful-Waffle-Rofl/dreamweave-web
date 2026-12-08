@@ -77,6 +77,9 @@ function make(over: Partial<PlannerClientDeps> & { workers?: FakeWorker[]; throw
     dats: over.dats ?? noDats,
     landHeightTable: over.landHeightTable ?? (() => null),
     timeoutMs: over.timeoutMs,
+    sliceMs: over.sliceMs,
+    now: over.now,
+    yieldFrame: over.yieldFrame,
   });
   return { client, workers, made: () => made };
 }
@@ -250,12 +253,171 @@ describe('request ids and stale replies', () => {
     expect(workers).toHaveLength(2);
   });
 
-  it('drop is forwarded while a worker exists', () => {
+  it('disabled is login-session scoped: sticky within a session, forgiven by dispose (the logout)', async () => {
+    const { client, workers, made } = make();
+    const local = vi.fn(async () => LOCAL_PLAN);
+    void client.tour(TOUR, local);
+    workers[0].onerror?.({ message: 'boom' });
+    await Promise.resolve(); await Promise.resolve();
+    expect(client.available()).toBe(false);
+    expect(await client.tour(TOUR, local)).toEqual(LOCAL_PLAN); // sticky within the session
+    expect(made()).toBe(1);
+    client.dispose(); // logout
+    expect(client.available()).toBe(true);
+    void client.tour(TOUR, local);
+    expect(made()).toBe(2); // the next login gets one new try
+    expect(workers[1].last('tour')).toBeDefined();
+  });
+});
+
+describe('a tour that is stale when the worker fails is dropped, not rebuilt on the main thread', () => {
+  it('onerror with a stale tour pending: local is not called, and it settles once with the dropped answer', async () => {
     const { client, workers } = make();
-    client.drop(TOUR.landblock); // no worker yet: nothing to tell
+    let stale = false;
+    const local = vi.fn(async () => LOCAL_PLAN);
+    const t = track(client.tour(TOUR, local, () => stale));
+    stale = true;
+    workers[0].onerror?.({ message: 'boom' });
+    await t.settled();
+    expect(local).not.toHaveBeenCalled();
+    expect(t.results).toEqual([{ ok: true, v: { refused: AUTO_COPY.patrolTourIncomplete } }]);
+  });
+
+  it('control: the same failure with a tour that is still wanted runs local', async () => {
+    const { client, workers } = make();
+    const local = vi.fn(async () => LOCAL_PLAN);
+    const t = track(client.tour(TOUR, local, () => false));
+    workers[0].onerror?.({ message: 'boom' });
+    await t.settled();
+    await t.settled();
+    expect(local).toHaveBeenCalledTimes(1);
+    expect(t.results).toEqual([{ ok: true, v: LOCAL_PLAN }]);
+  });
+});
+
+describe('a `need` is answered in slices', () => {
+  /** A clock the dat reads advance: each read costs `cost` ms. */
+  function clocked(cost: number, bytesPer = 4) {
+    let t = 0;
+    const reads: number[] = [];
+    const dats: PlannerDats = { cell: (id) => { t += cost; reads.push(id); return new ArrayBuffer(bytesPer); }, portal: (id) => { t += cost; reads.push(id); return new ArrayBuffer(bytesPer); } };
+    return { dats, now: () => t, reads, advance: (ms: number) => { t += ms; } };
+  }
+  const ids = (n: number, base = 100) => Array.from({ length: n }, (_, i) => base + i);
+
+  it('a large round is split by the time budget, a frame given back between the slices, and the last is marked', async () => {
+    const c = clocked(1);
+    const yields: number[] = [];
+    let yielded = 0;
+    const { client, workers } = make({ dats: c.dats, now: c.now, sliceMs: 4, yieldFrame: async () => { yielded++; yields.push(c.reads.length); } });
     void client.tour(TOUR, async () => LOCAL_PLAN);
-    client.drop(TOUR.landblock);
-    expect(workers[0].posted.at(-1)).toEqual({ type: 'drop', landblock: TOUR.landblock });
+    const w = workers[0];
+    w.reply({ type: 'need', req: w.last('tour').req, cell: ids(10), portal: ids(3, 500) });
+    await new Promise((r) => setTimeout(r, 0));
+    await new Promise((r) => setTimeout(r, 0));
+    const slices = w.posted.filter((p): p is Extract<PlannerRequest, { type: 'bytes' }> => p.type === 'bytes');
+    expect(slices.length).toBeGreaterThan(1);
+    expect(slices.map((m) => m.last)).toEqual(slices.map((_, i) => i === slices.length - 1)); // only the last
+    expect(slices.slice(0, -1).every((m) => m.cell.length + m.portal.length <= 4)).toBe(true); // no slice reads past its 4 ms (a read is 1 ms)
+    expect(yielded).toBe(slices.length - 1); // a frame between each pair of slices
+    expect(yields[0]).toBeLessThanOrEqual(4); // the first yield came after at most 4 reads, not after all 13
+    // Everything asked for arrives exactly once, in order, as copies.
+    expect(slices.flatMap((m) => m.cell.map(([id]) => id))).toEqual(ids(10));
+    expect(slices.flatMap((m) => m.portal.map(([id]) => id))).toEqual(ids(3, 500));
+    expect(w.transfers.every((t) => t === undefined)).toBe(true);
+  });
+
+  it('a round that fits one slice is one message, marked last; an empty round is answered too', async () => {
+    const c = clocked(0);
+    const { client, workers } = make({ dats: c.dats, now: c.now });
+    void client.tour(TOUR, async () => LOCAL_PLAN);
+    const w = workers[0];
+    w.reply({ type: 'need', req: w.last('tour').req, cell: ids(3), portal: [] });
+    w.reply({ type: 'need', req: w.last('tour').req, cell: [], portal: [] });
+    const slices = w.posted.filter((p) => p.type === 'bytes') as Array<Extract<PlannerRequest, { type: 'bytes' }>>;
+    expect(slices.map((m) => [m.cell.length, m.last])).toEqual([[3, true], [0, true]]);
+  });
+
+  it('the byte budget also splits a slice (a few large files)', async () => {
+    const c = clocked(0, 300 * 1024);
+    const { client, workers } = make({ dats: c.dats, now: c.now, sliceMs: 1000, yieldFrame: async () => {} });
+    void client.tour(TOUR, async () => LOCAL_PLAN);
+    const w = workers[0];
+    w.reply({ type: 'need', req: w.last('tour').req, cell: ids(5), portal: [] });
+    await new Promise((r) => setTimeout(r, 0));
+    const slices = w.posted.filter((p) => p.type === 'bytes') as Array<Extract<PlannerRequest, { type: 'bytes' }>>;
+    expect(slices.map((m) => m.cell.length)).toEqual([2, 2, 1]); // 2 x 300 KB passes the 512 KB budget
+  });
+
+  it('a superseded request stops being answered: the remaining slices are not read, the worker is told to cancel, and the tour is dropped', async () => {
+    const c = clocked(1);
+    let stale = false;
+    const { client, workers } = make({ dats: c.dats, now: c.now, sliceMs: 4, yieldFrame: async () => { stale = true; } });
+    const local = vi.fn(async () => LOCAL_PLAN);
+    const t = track(client.tour(TOUR, local, () => stale));
+    const w = workers[0];
+    const req = w.last('tour').req;
+    w.reply({ type: 'need', req, cell: ids(40), portal: [] });
+    await new Promise((r) => setTimeout(r, 0));
+    await new Promise((r) => setTimeout(r, 0));
+    const slices = w.posted.filter((p) => p.type === 'bytes');
+    expect(slices).toHaveLength(1); // only the first slice went out
+    expect(c.reads.length).toBeLessThan(10); // and the other ~36 files were never read
+    expect(w.posted.at(-1)).toEqual({ type: 'cancel', req });
+    expect(local).not.toHaveBeenCalled();
+    expect(t.results).toEqual([{ ok: true, v: { refused: AUTO_COPY.patrolTourIncomplete } }]);
+  });
+
+  it('a request settled or a worker gone between slices also ends the answer', async () => {
+    const c = clocked(1);
+    const { client, workers } = make({ dats: c.dats, now: c.now, sliceMs: 4, yieldFrame: async () => { client.dispose(); } });
+    void client.tour(TOUR, async () => LOCAL_PLAN);
+    const w = workers[0];
+    w.reply({ type: 'need', req: w.last('tour').req, cell: ids(40), portal: [] });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(w.posted.filter((p) => p.type === 'bytes')).toHaveLength(1);
+    expect(c.reads.length).toBeLessThan(10);
+  });
+});
+
+describe('legs are cancellable like tours', () => {
+  const ARGS = { landblock: TOUR.landblock, lbX: 0, lbY: 0, points: [{ x: 0, y: 0, z: 0 }, { x: 5, y: 0, z: 5 }] };
+
+  it('a superseded legs request: its reply is dropped (notReady), the worker is told to cancel it', async () => {
+    const { client, workers } = make();
+    let stale = false;
+    const t = track(client.legs(ARGS, () => stale));
+    const req = workers[0].last('legs').req;
+    stale = true;
+    workers[0].reply({ type: 'legs', req, polylines: [new Float64Array(6), new Float64Array(6)] });
+    await t.settled();
+    expect(t.results).toEqual([{ ok: true, v: { notReady: true } }]);
+    expect(workers[0].posted.at(-1)).toEqual({ type: 'cancel', req });
+  });
+
+  it('a superseded legs request stops being answered between slices', async () => {
+    let t0 = 0;
+    const dats: PlannerDats = { cell: () => { t0++; return new ArrayBuffer(4); }, portal: () => { t0++; return new ArrayBuffer(4); } };
+    let stale = false;
+    const { client, workers } = make({ dats, now: () => t0, sliceMs: 4, yieldFrame: async () => { stale = true; } });
+    const t = track(client.legs(ARGS, () => stale));
+    const w = workers[0];
+    const req = w.last('legs').req;
+    w.reply({ type: 'need', req, cell: Array.from({ length: 30 }, (_, i) => i), portal: [] });
+    await new Promise((r) => setTimeout(r, 0));
+    await new Promise((r) => setTimeout(r, 0));
+    expect(w.posted.filter((p) => p.type === 'bytes')).toHaveLength(1);
+    expect(w.posted.at(-1)).toEqual({ type: 'cancel', req });
+    expect(t.results).toEqual([{ ok: true, v: { notReady: true } }]);
+  });
+
+  it('a legs request still wanted is answered as before', async () => {
+    const { client, workers } = make();
+    const t = track(client.legs(ARGS, () => false));
+    const polylines = [new Float64Array(6), new Float64Array(6)];
+    workers[0].reply({ type: 'legs', req: workers[0].last('legs').req, polylines });
+    await t.settled();
+    expect(t.results).toEqual([{ ok: true, v: { legs: polylines } }]);
   });
 });
 
@@ -493,7 +655,9 @@ describe('the route ribbon with the worker', () => {
     const s = sink();
     const v1 = updatePatrolRibbon(planner, s, input({ remote }));
     expect(legs).toHaveBeenCalledTimes(1);
-    expect(legs.mock.calls[0]).toEqual([{ landblock: 0x01d20000, lbX: 0, lbY: 0, points: route }]);
+    const call0 = legs.mock.calls[0] as unknown as unknown[];
+    expect(call0[0]).toEqual({ landblock: 0x01d20000, lbX: 0, lbY: 0, points: route });
+    expect(typeof call0[1]).toBe('function'); // the superseded check
     expect(planner.legs.every((l) => l && l.length > 0)).toBe(true); // placeholders: straight lines
     expect(planner.legs[0]).toEqual(straightLeg(route[0], route[1]));
     expect(v1).toBeGreaterThan(0); // something is drawn at once
@@ -520,6 +684,23 @@ describe('the route ribbon with the worker', () => {
     await Promise.resolve(); await Promise.resolve();
     expect(planner.legs).toHaveLength(2);
     expect(planner.legs[0]).toEqual(straightLeg(route2[0], route2[1])); // still the new route's placeholders
+  });
+
+  it('the legs request is superseded once a new route is set, and once the route is planned here', async () => {
+    const planner = new RoutePathPlanner();
+    const stales: Array<() => boolean> = [];
+    const remote = { available: () => true, legs: vi.fn((_a: unknown, isStale?: () => boolean) => { stales.push(isStale!); return new Promise<null>(() => {}); }) };
+    updatePatrolRibbon(planner, sink(), input({ remote }));
+    expect(stales[0]()).toBe(false);
+    updatePatrolRibbon(planner, sink(), input({ remote, route: [{ x: 10, y: 0, z: 10 }, { x: 60, y: 0, z: 10 }], now: 250 }));
+    expect(stales[0]()).toBe(true); // the old route's request
+    expect(stales[1]()).toBe(false); // the new one
+  });
+
+  it('legPlan is what routePath re-exports (one implementation, no three.js in the worker\'s import)', async () => {
+    const lp = await import('../packages/renderer/src/dreamweave/autoplay/legPlan.ts');
+    const rp = await import('../packages/renderer/src/dreamweave/autoplay/routePath.ts');
+    for (const k of ['straightLeg', 'dungeonLeg', 'cellGraphLegDeps', 'LEG_SAMPLE_M', 'LEG_MAX_SAMPLES'] as const) expect(rp[k], k).toBe(lp[k]);
   });
 
   it('notReady: asks again only after GRAPH_RETRY_MS', async () => {

@@ -4,8 +4,8 @@
  * `mapCoordsText` lives in agent/RoutineEngine.ts and `MAP_COORD_ORIGIN` in agent/AgentApi.ts. Importing either pulls the whole
  * agent stack (AgentApi, RoutineEngine, VtMacro, the network and three.js: about 1 MB) into any bundle that reaches it, which is
  * what the planning worker (planner/) must not carry: it computes data and has no AgentApi. dungeonTour.ts and patrolRing.ts
- * take it from here instead. The two copies are pinned equal by tests/verify-dreamweave-autoplay-planner-core.ts
- * ("mapCoordsText"), which compares them over a spread of inputs.
+ * take it from here instead. The two copies are pinned equal by tests/verify-dreamweave-autoplay-mapcoords.ts,
+ * which compares them with the originals over a spread of inputs.
  */
 
 /** Global metres to map coordinates: the origin of the map's zero (AgentApi.ts MAP_COORD_ORIGIN). */
