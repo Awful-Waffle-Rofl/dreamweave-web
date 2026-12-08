@@ -96,11 +96,11 @@ describe.skipIf(!existsSync(DAT_PATHS.portal) || !existsSync(DAT_PATHS.cell))('0
   let portal: DatDatabase;
   let cell: DatDatabase;
   beforeAll(() => { portal = openDat(DAT_PATHS.portal); cell = openDat(DAT_PATHS.cell); });
-  it('has 68,230 points, each with a z', () => {
+  it('has 73,923 points over 4,213 cells (4,057 drawn), each with a z', () => {
     const src: DungeonMapSource = {
       cellIds: (lb) => {
         const out: number[] = [];
-        for (let i = 0x100; i < 0x1000; i++) { const id = ((lb & 0xffff0000) | i) >>> 0; if (cell.hasFile(id)) out.push(id); }
+        for (let i = 0x100; i < 0xfffe; i++) { const id = ((lb & 0xffff0000) | i) >>> 0; if (cell.hasFile(id)) out.push(id); }
         return out;
       },
       cell: (id) => {
@@ -117,6 +117,8 @@ describe.skipIf(!existsSync(DAT_PATHS.portal) || !existsSync(DAT_PATHS.cell))('0
     let points = 0; let zPoints = 0;
     for (const c of map.cells.values()) for (const p of c.polys) { points += p.pts.length / 2; zPoints += p.zs.length; }
     expect(zPoints).toBe(points);
-    expect(points).toBe(68230) // measured (the architect's recalled 73,923 did not reproduce);
+    expect(points).toBe(73923);
+    expect(src.cellIds(0x00d10000).length).toBe(4213); // every EnvCell in the landblock
+    expect(map.cells.size).toBe(4057); // cells with at least one drawn polygon (the map drops the rest)
   });
 });
