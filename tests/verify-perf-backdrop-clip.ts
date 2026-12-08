@@ -141,6 +141,17 @@ describe('the draw cull (?backdropclip=)', () => {
     expect(Object.values(w.backdrop).some((m) => WOULD_CULL_KEY in m.userData), 'expire() clears them').toBe(false);
   });
 
+  it('a dry frame replaces the previous frame\'s tags (begin expires them), so a mesh that moved into an opening is no longer tagged', () => {
+    const w = world();
+    const clip = new BackdropClip(); clip.clipDebug = true; clip.clipDry = true;
+    frame(w, clip);
+    expect(w.backdrop.B.userData[WOULD_CULL_KEY]).toBe(true);
+    w.backdrop.B.position.set(0, 0, -9);
+    frame(w, clip);
+    expect(WOULD_CULL_KEY in w.backdrop.B.userData, 'B now sits in the doorway').toBe(false);
+    expect(w.backdrop.C.userData[WOULD_CULL_KEY]).toBe(true);
+  });
+
   it('a see-through cell surface is an opening: what shows through it still draws (owner ruling: no visible change)', () => {
     const w = world();
     const fabric = new THREE.Mesh(new THREE.BoxGeometry(2, 2, 0.1), new THREE.MeshBasicMaterial({ transparent: true, opacity: 0.5 }));
