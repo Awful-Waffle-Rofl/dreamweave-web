@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { isOffscreenSuppressed } from '../dreamweave/perf/offscreenObjects.js';
 import type { DatDatabase } from '@ac/dat-parser/DatDatabase.js';
 import { DatReader } from '@ac/dat-parser/DatReader.js';
 import { GfxObj } from '@ac/dat-parser/file-types/GfxObj.js';
@@ -859,6 +860,9 @@ export class DegradeLod {
           let root: THREE.Object3D = parent;
           while (true) {
             if (!root.visible && root.userData[DegradeLod.DRAW_GATE_KEY]) bits |= ANC_GATED_HIDDEN;
+            // DreamWeave perf (dreamweave/perf/offscreenObjects.ts): outside the frustum this frame, so not drawn; woken (and so
+            // evaluated here) the frame it can be drawn again.
+            else if (isOffscreenSuppressed(root)) bits |= ANC_GATED_HIDDEN;
             if (root.userData[DegradeLod.NO_DEGRADE_KEY]) bits |= ANC_EXCLUDED;
             if (root.userData[DegradeLod.LAND_CELL_KEY]) bits |= ANC_LAND_CELL;
             if (!root.parent) break;

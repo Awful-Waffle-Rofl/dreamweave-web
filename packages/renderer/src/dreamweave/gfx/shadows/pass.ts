@@ -32,7 +32,7 @@ import {
   type CascadeFit, type LightBasis, type SliceSphere,
 } from './cascade.js';
 import { blendAim, sunAimFor } from './sunAim.js';
-import { cullHiddenCasters } from './live.js';
+import { cullHiddenCasters, nearCasterHook, nearCasterRecord } from './live.js';
 import { enableProxyLayer, proxyLayerInUse } from '../../perf/objectBatch/proxyLayer.js';
 
 const SUN_KEY_HYSTERESIS_RAD = (SH_SUN_KEY_HYSTERESIS_DEG * Math.PI) / 180;
@@ -282,6 +282,7 @@ export class ShadowFrame {
     this.fitSpheres(camera);
     fitCascade(camera.matrixWorld, this.nearSphere, this.basis, this.near.size, SH_PULLBACK_M, this.near.fit);
     this.near.place(this.basis);
+    this.recordNear();
     const far = this.farAge + 1 >= this.farEvery || !this.far.rendered || this.far.shadow.map === null;
     if (far) {
       fitCascade(camera.matrixWorld, this.farSphere, this.basis, this.far.size, SH_PULLBACK_M, this.far.fit);
@@ -382,6 +383,24 @@ export class ShadowFrame {
     this.nearSphere = sliceSphere(camera.fov, camera.aspect, camera.near, split);
     this.farSphere = sliceSphere(camera.fov, camera.aspect, Math.max(camera.near, split - SH_BLEND_BAND_M), farEnd);
     this.farAge = Infinity;
+  }
+
+  /**
+   * Publish this frame's near cascade (live.ts nearCasterRecord) and run the listener before any caster draws. A throwing
+   * listener is logged once and dropped: it must not take the shadows down.
+   */
+  private recordNear(): void {
+    const r = nearCasterRecord, f = this.near.fit, z = this.basis.z;
+    r.cx = f.center.x; r.cy = f.center.y; r.cz = f.center.z;
+    r.sx = z.x; r.sy = z.y; r.sz = z.z;
+    r.radius = f.radius; r.centerDepth = this.nearSphere.centerDepth; r.pullback = SH_PULLBACK_M; r.texel = f.texel;
+    r.valid = true;
+    const fn = nearCasterHook.fn;
+    if (!fn) return;
+    try { fn(); } catch (err) {
+      nearCasterHook.fn = null;
+      console.error('[dw] near-caster listener failed; dropped', err);
+    }
   }
 
   private writeUniforms(camera: THREE.Camera): void {

@@ -15,3 +15,15 @@ export const sunShadowsLive = { on: false };
  * (which release and the failure path reach), so it is empty whenever no cull hide is in force. Meshes only need a writable `visible`.
  */
 export const cullHiddenCasters: { visible: boolean }[] = [];
+
+/**
+ * The near cascade as the shadow pass (pass.ts) last fitted it: the snapped slice centre (world), the unit direction toward
+ * the sun, the slice sphere's radius and view depth, the pullback toward the sun and the texel size. `valid` false until the
+ * first fit. Read by dreamweave/perf/offscreenObjects.ts, which keeps every creature that may cast into it drawn.
+ */
+export const nearCasterRecord = { valid: false, cx: 0, cy: 0, cz: 0, sx: 0, sy: 1, sz: 0, radius: 0, centerDepth: 0, pullback: 0, texel: 0 };
+/**
+ * Called by the shadow pass right after it fits the near cascade and before any caster draws (null: nothing listens). The
+ * offscreen-objects safety net wakes any suppressed creature inside the volume actually fitted.
+ */
+export const nearCasterHook: { fn: (() => void) | null } = { fn: null };

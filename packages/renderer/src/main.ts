@@ -171,7 +171,7 @@ import { createArrivalRing } from './dreamweave/world/ArrivalRing.js';
 import { DoorwayRectCull, cullCastersOn, cullCastersToggle, doorCloseDryOn, doorCloseOn, doorwayCullOn, doorwayFloodDryOn, doorwayFloodOn, doorwayPlanesDryOn, doorwayPlanesOn, doorwayQueryDryOn, doorwayQueryOn, doorwayQueryProxyOn, doorwayQuerySuspendOn, runDoorwayRectCull } from './dreamweave/world/doorwayRectCull.js';
 import { DoorwayQueries, applyQuerySuspension, wireQueryResets, type QueryGL } from './dreamweave/world/doorwayQuery.js';
 import type { DoorProbe } from './dreamweave/world/doorwayDoors.js';
-import { cullHiddenCasters, sunShadowsLive } from './dreamweave/gfx/shadows/live.js';
+import { cullHiddenCasters, nearCasterHook, nearCasterRecord, sunShadowsLive } from './dreamweave/gfx/shadows/live.js';
 import { furnitureClipOn, safeSyncFurnitureClip } from './dreamweave/world/furnitureClip.js';
 import { objectClipOn, objectClipRoots, safeSyncObjectClip } from './dreamweave/world/objectClip.js';
 import { wireActionRootMotion } from './dreamweave/world/actionRootMotion.js';
@@ -184,6 +184,10 @@ import { applyTerrainCull } from './dreamweave/perf/terrainCull.js';
 import { installActivityGate } from './dreamweave/perf/activityGate.js';
 import { installObjectBatch, objectBatchOn, type ObjectBatchRegistry } from './dreamweave/perf/objectBatch/index.js';
 import { creatureWalkOn, creatureWalkOverride, creatureWalkStats, setCreatureWalkOverride } from './dreamweave/perf/creatureWalk.js';
+import {
+  OffscreenObjects, offscreenObjectsOn, offscreenObjectsOverride, setOffscreenObjectsOverride, type NearCasterVolume,
+} from './dreamweave/perf/offscreenObjects.js';
+import { refreshSubtree, setVisibleQuiet } from './scene/HiddenSubtreeMatrixSkip.js';
 import { perfViewChatHandled, readCaptureState } from './dreamweave/perf/scenarioCapture.js';
 import { applyStaffFlagsFromDesc, clearStaffFlags } from './dreamweave/staffFlags.js';
 import { installWarmCensus, type CensusRenderer } from './dreamweave/perf/WarmCensus.js';
@@ -3461,6 +3465,26 @@ async function main() {
   const gameLoop = new GameLoop(10);
   gameLoop.setPlayerState(playerState);
   let playerModel: THREE.Group | null = null;
+  // DreamWeave perf (perf-lab lead 2, dreamweave/perf/offscreenObjects.ts, `?offscreenobjects=0` off): a server object outside the
+  // frustum skips the matrix walk, the draw descent, the object batch's walk and its DegradeLod update for the frame.
+  const offscreenVolume: NearCasterVolume = { center: new THREE.Vector3(), sun: new THREE.Vector3(0, 1, 0), radius: 0, pullback: 0, centerDepth: 0 };
+  const readNearCasterVolume = (): NearCasterVolume => {
+    const r = nearCasterRecord;
+    offscreenVolume.center.set(r.cx, r.cy, r.cz);
+    offscreenVolume.sun.set(r.sx, r.sy, r.sz);
+    offscreenVolume.radius = r.radius; offscreenVolume.pullback = r.pullback; offscreenVolume.centerDepth = r.centerDepth;
+    return offscreenVolume;
+  };
+  const offscreenObjects = new OffscreenObjects({
+    scene: sceneManager.scene,
+    objects: () => (serverObjectManager ? serverObjectManager.getAllObjects().values() : []),
+    excluded: (root) => root === playerModel,
+    hooks: { setVisibleQuiet, refreshSubtree },
+    sunShadows: () => sunShadowsLive.on,
+    casterVolume: () => (nearCasterRecord.valid ? readNearCasterVolume() : null),
+  });
+  // The shadow pass's safety net: a suppressed creature inside the near cascade it actually fitted is woken before the casters draw.
+  nearCasterHook.fn = () => { offscreenObjects.wakeInCasterVolume(readNearCasterVolume(), 2 * nearCasterRecord.texel); };
   /** Bumped when the player's parts are rebuilt in place (same playerModel instance): the combat overlay re-measures the body height. */
   let playerModelRebuilds = 0;
   /** CORE.17.q.b — the light set the player model was last switched to (true = in a cell). */
@@ -18278,6 +18302,15 @@ async function main() {
         creatureWalkStats.walks = 0;
         return { on: creatureWalkOn(), override: creatureWalkOverride(), walks };
       },
+      /**
+       * DreamWeave perf - A/B: server objects outside the frustum skip the draw-only work (dreamweave/perf/offscreenObjects.ts;
+       * `?offscreenobjects=0` is the page switch). true / false force it, null hands it back to the page switch, no argument reports
+       * only. The counters run since the last report (the perf-lab `creature.offscreen.off` control reads `skipped` per frame).
+       */
+      setOffscreenObjects: (on?: boolean | null) => {
+        if (on !== undefined) setOffscreenObjectsOverride(on === null ? null : !!on);
+        return { on: offscreenObjectsOn(), override: offscreenObjectsOverride(), suppressedNow: offscreenObjects.suppressedCount, ...offscreenObjects.readStats() };
+      },
       /** CORE.14.b.1 — deterministic camera yaw for perf/visual captures. */
       setPlayerYaw: (yaw: number) => {
         cameraController.playerYaw = yaw;
@@ -23577,6 +23610,8 @@ async function main() {
     degradeLod.tick(dt);
     // BUG.chargen-preview-after-sweep — only the world scene's parts take the
     // world camera's distance; the UI viewports' own scenes stay at level 0.
+    // DreamWeave perf (offscreenObjects): this frame's camera is final; suppressed objects keep their degrade levels below.
+    offscreenObjects.decide(sceneManager.camera);
     degradeLod.updateParts(datLightViewerPos, sceneManager.scene);
     sceneryPool.updateLod(datLightViewerPos);
     staticsPool.updateLod(datLightViewerPos);
@@ -23622,7 +23657,9 @@ async function main() {
       }
       const mem = firstDrawUploads ? sceneManager.renderer?.info.memory : undefined;
       const tex0 = mem ? mem.textures : 0, geo0 = mem ? mem.geometries : 0, r0 = mem ? performance.now() : 0;
-      sceneManager.render();
+      // DreamWeave perf (offscreenObjects): the suppressed roots are hidden for this draw only.
+      offscreenObjects.beforeDraw(sceneManager.camera, sceneManager.indoorView != null);
+      try { sceneManager.render(); } finally { offscreenObjects.afterDraw(); }
       if (isDreamWeave()) doorwayRectCull.afterRender();
       if (mem && firstDrawUploads) {
         firstDrawUploads.frame(now, gameUI.portalSpaceState, gameUI.portalSpaceCovering, { textures: tex0, geometries: geo0 },

@@ -38,6 +38,7 @@ import { pickPrefilterEnabled, rootMayBeHit } from '../dreamweave/perf/pickRootP
 import { elidePartsOn, oneProgOn } from '../dreamweave/perf/perfSwitch.js';
 import { physicsActive } from '../dreamweave/perf/activityGate.js';
 import { ownObjectWalk } from '../dreamweave/perf/creatureWalk.js';
+import { isOffscreenSuppressed } from '../dreamweave/perf/offscreenObjects.js';
 import { enableProxyLayer, proxyLayerInUse } from '../dreamweave/perf/objectBatch/proxyLayer.js';
 import { setPartHost, type PartHost } from '../models/ElidedParts.js';
 import type { DatDatabase } from '@ac/dat-parser/DatDatabase.js';
@@ -2877,7 +2878,8 @@ export class ServerObjectManager {
     if (proxyLayerInUse()) enableProxyLayer(raycaster);
 
     for (const obj of this.objects.values()) {
-      if (!obj.mesh || !obj.mesh.visible) continue;
+      // An object suppressed outside the frustum (dreamweave/perf/offscreenObjects.ts) cannot be under a screen ray, and its parts' world matrices are stale.
+      if (!obj.mesh || !obj.mesh.visible || isOffscreenSuppressed(obj.mesh)) continue;
       // DreamWeave PERF.hover-pick-prefilter: skip a root three's raycast cannot hit (exact; dreamweave/perf/pickRootPrefilter.ts).
       if (prefilter && !rootMayBeHit(obj.mesh, raycaster)) continue;
       const intersections = raycaster.intersectObject(obj.mesh, true);

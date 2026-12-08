@@ -85,6 +85,23 @@ function hookVisible(child: Node): void {
   });
 }
 
+/**
+ * Write `visible` without the accessor's catch-up: showing a stale subtree this way does NOT update it. For a hide that
+ * lasts only for one draw (dreamweave/perf/offscreenObjects.ts): the subtree stays marked stale, so the walk still forces
+ * it the first frame it is drawn, and refreshSubtree catches it up sooner when something must read it first.
+ */
+export function setVisibleQuiet(o: THREE.Object3D, v: boolean): void {
+  const n = o as Node;
+  if (n[HOOKED]) n[VISIBLE] = v;
+  else o.visible = v;
+}
+
+/** Bring `o`'s whole subtree up to date now and clear its stale mark (the accessor's catch-up, on demand). */
+export function refreshSubtree(o: THREE.Object3D): void {
+  (o as Node)[STALE] = false;
+  o.updateMatrixWorld(true);
+}
+
 /** Number of top-level subtrees the last walk skipped (diagnostics / tests). */
 export function skippedSubtreeCount(scene: THREE.Scene): number {
   return (scene.userData.acSkippedSubtrees as number | undefined) ?? 0;
