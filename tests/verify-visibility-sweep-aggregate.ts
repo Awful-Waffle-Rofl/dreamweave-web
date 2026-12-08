@@ -7,8 +7,7 @@ import {
   FLAG, REASON, TAGGED_ANY, aggregateSweep, comparePopulation, populationOf, drawsToMs, percentile, selectPositions, yawHeadings, MS_PER_90_DRAWS,
   type Candidate, type ObjectTable, type PoseRecord, type SweepMaterial, type SweepObject, type SweepRound, type SweepRow,
 } from '../tools/lib/visibility-sweep-lib.ts';
-import { applyPopulationBaseline } from '../tools/lib/visibility-sweep-report.ts';
-import { bucketChartSvg, formatLocationSummary, indoorTotals, rankIndoorPoses, renderSweepHtml, summarizePose, type LocationResult, type PoseSummary, type SweepFile } from '../tools/lib/visibility-sweep-report.ts';
+import { applyPopulationBaseline, bucketChartSvg, describeFalseCulls, formatLocationSummary, indoorTotals, rankIndoorPoses, renderSweepHtml, summarizePose, type LocationResult, type PoseSummary, type SweepFile } from '../tools/lib/visibility-sweep-report.ts';
 import type { PassRecord } from '../tools/lib/visibility-sweep-lib.ts';
 import { locationKind, parseArgs, planLocation, utcStamp } from '../tools/visibility-sweep.ts';
 
@@ -469,6 +468,38 @@ describe('aggregateSweep subsystem matrix', () => {
   });
 });
 
+
+describe('describeFalseCulls: a dry tag on a draw that reached the final image', () => {
+  const t = table(['tree', 'rock', 'wall']);
+  it('names the tagged draws that read visible, apart from the precision suspects, and counts the poses', () => {
+    const poses = [
+      pose(0, [R(0, REASON.visible, 1, FLAG.tagged), R(1, REASON.terrain, 0, FLAG.tagged), R(2, REASON.visible, 1)]),
+      pose(1, [R(1, REASON.visible, 1, FLAG.tagged | FLAG.precision)]),
+      pose(2, [R(2, REASON.covered, 0, FLAG.tagged)]),
+    ];
+    const n = describeFalseCulls('L', 'indoor ', poses, t)!;
+    expect(n).toContain('2 tagged draws reached a pixel of the final image, in 2 of 3 indoor poses');
+    expect(n).toContain('1 of them are LEQUAL precision suspects');
+    expect(n).toContain('not suspects: tree [server] pose 0 pass 0');
+    expect(n).not.toContain('rock [server] pose');
+  });
+  it('an unnamed mesh is still identified: its path, position, bound and material are in the note', () => {
+    const tt: ObjectTable = { objects: [{ ...obj('', 'S', 0, 1), p: ['bldg_a9b4', 'mesh3'], pos: [4243.2, 2655, 12.5] }], subsystems: ['env-cell'], materials: [mat('MeshLambertMaterial')] };
+    const n = describeFalseCulls('L', 'indoor ', [pose(58, [[0, 0, REASON.visible, FLAG.tagged, 1, 294.8]])], tt)!;
+    expect(n).toContain('(unnamed) [env-cell] pose 58 pass 0 (path bldg_a9b4/mesh3, kind S, at 4243.2 2655 12.5, radius 294.8, material MeshLambertMaterial)');
+  });
+  it('a caster-kept tag (tagged | casterKept, and the 32-only rows of older files) is named too (F1)', () => {
+    const poses = [pose(0, [R(0, REASON.visible, 1, FLAG.tagged | FLAG.casterKept), R(1, REASON.visible, 1, FLAG.casterKept), R(2, REASON.visible, 1)])];
+    const n = describeFalseCulls('L', '', poses, t)!;
+    expect(n).toContain('2 tagged draws reached a pixel of the final image');
+    expect(n).toContain('tree [server] pose 0 pass 0');
+    expect(n).toContain('rock [server] pose 0 pass 0');
+    expect(n).not.toContain('wall [server] pose');
+  });
+  it('is null when every tagged draw is waste, and when nothing is tagged (a visible draw nobody tagged is not a false cull)', () => {
+    expect(describeFalseCulls('L', '', [pose(0, [R(0, REASON.terrain, 0, FLAG.tagged), R(1, REASON.visible, 1)])], t)).toBeNull();
+  });
+});
 
 describe('the per-arm population check (F6)', () => {
   const pass = (kind: 'backdrop' | 'cell' | 'outdoor', draws: number, serverObjects: number): PassRecord => ({ index: 0, kind, group: 0, scissor: null, real: draws, draws, tris: 0, gpuMs: null, bySub: [['server-object', serverObjects, 0], ['terrain-base', draws - serverObjects, 0]], judged: true, reason: null, codes: null });

@@ -44,6 +44,7 @@
 import * as THREE from 'three';
 import { makeGatePortalPoly, type GatePlane, type SurfaceView } from '../world/buildingCells.js';
 import { PORTAL_PUNCH_STENCIL_BIT } from '../world/PortalPunch.js';
+import { AUTO_ALPHA_REF_KEY } from '../models/MaterialFactory.js';
 
 /** Which pass a top-level scene child draws in: the landscape backdrop, the viewer's cells, or both (lights). */
 export type IndoorPass = 'outside' | 'inside' | 'both';
@@ -89,6 +90,42 @@ export interface IndoorViewContext {
    * full-screen. Set by renderIndoorView from the flood.
    */
   cellClip?: ReadonlyMap<number, ClipRect>;
+  /**
+   * DreamWeave perf (dreamweave/world/backdropClip.ts, design: dw-web-r1-bh-design.md step 6 "H"): clips the landscape backdrop pass to the outside
+   * openings the viewer sees. Absent in the upstream edition and whenever neither switch is on.
+   */
+  backdropClip?: BackdropClipHook;
+}
+
+/** 0 off, 1 live, 2 dry (the rule tags what it would do and does nothing). */
+export type BackdropClipSwitch = 0 | 1 | 2;
+export interface BackdropClipMode { clip: BackdropClipSwitch }
+
+/** What a hook is given for one backdrop pass: the frame's openings (NDC rectangles, unpadded) and the passes of the scene's top-level children. */
+export interface BackdropClipFrame {
+  scene: THREE.Scene;
+  camera: THREE.Camera;
+  kids: ArrayLike<THREE.Object3D>;
+  /** Each kid's own `visible` before this frame's passes. */
+  shown: ArrayLike<boolean>;
+  /** Each kid's pass: PASS_OUTSIDE (the backdrop), PASS_BOTH, or the cell pass group index. */
+  pass: ArrayLike<number>;
+  /**
+   * Per kid: true for a cell of the viewer's PVS the flood did not reach, and for what stands in one (a server object whose cell it is). These draw in the backdrop pass
+   * (the landscape's depth test decides them) but they are INTERIOR geometry, directly behind the viewer's own walls and floor: a hairline gap between two cell polygons
+   * (a T-junction, a float32 rounding) shows the first of them behind it, and no opening says so. The clip leaves them alone.
+   */
+  pvs: ArrayLike<boolean>;
+  /** The openings the backdrop can show through, merged: a draw wholly outside every one of them cannot reach a visible pixel. */
+  openings: readonly ClipRect[];
+  mode: BackdropClipMode;
+}
+
+export interface BackdropClipHook {
+  /** The switches in force this frame. */
+  mode(): BackdropClipMode;
+  /** Called just before the backdrop render() with the openings; whatever it hides is restored by the returned `end`, which runs right after that render (and again, harmlessly, on failure). */
+  begin(frame: BackdropClipFrame): { end(): void };
 }
 
 /** A rectangle of normalised device coordinates, -1..1 on both axes. */
@@ -440,6 +477,233 @@ export function backdropVisible(camera: THREE.Camera, ctx: IndoorViewContext): b
   return outsideViewVisible(ctx.outsidePortals, camera) || !nearPlaneInsideCell(camera, ctx);
 }
 
+// ---------------------------------------------------------------------------------------------------------------------------------
+// The backdrop's openings (DreamWeave perf, backdropClip)
+
+/**
+ * The backdrop pass draws the landscape over the whole screen, then the cell pass draws the viewer's cells over it, so a backdrop pixel survives only where
+ * no cell surface covers it: through a portal that leads outside the flood (an outside portal, or one into a cell the flood did not reach), through a
+ * cell surface that blends or alpha-tests (tent fabric, windows), or through a polygon the cell does not draw (an untextured filler face). These are the
+ * frame's OPENINGS, as NDC rectangles; a backdrop draw wholly outside all of them draws nothing the final image keeps.
+ *
+ * `openingsFor` answers false when it cannot bound the openings (no portal data yet; the frame must draw the backdrop as it always did) and otherwise fills
+ * `out` (merged: overlapping rectangles join, so a handful remain) and returns true.
+ */
+const openRects: ClipRect[] = [];
+let openUsed = 0;
+const nextOpening = (): ClipRect => (openRects[openUsed] ??= { x0: 0, y0: 0, x1: 0, y1: 0 }, openRects[openUsed++]);
+const openTmp: ClipRect = { x0: 0, y0: 0, x1: 0, y1: 0 };
+const openViewProj = new THREE.Matrix4();
+const openEye = new THREE.Vector3();
+const boxCorners: THREE.Vector3[] = Array.from({ length: 8 }, () => new THREE.Vector3());
+/** Corner i of a box: x from bit 0, y from bit 1, z from bit 2 (0 = min). The six faces, each in cyclic order. */
+const BOX_FACES: readonly (readonly number[])[] = [[0, 2, 6, 4], [1, 3, 7, 5], [0, 1, 5, 4], [2, 3, 7, 6], [0, 1, 3, 2], [4, 5, 7, 6]];
+const boxFaces: THREE.Vector3[][] = BOX_FACES.map((f) => f.map((i) => boxCorners[i]));
+/** A box that blends or alpha-tests (its surfaces) is bounded per material group, once per mesh. */
+const seeThroughCache = new WeakMap<THREE.Mesh, Float32Array | null>();
+/** Capacity of the merged opening list: past it every opening joins one rectangle. */
+export const MAX_BACKDROP_OPENINGS = 6;
+
+/** Whether a cell surface material lets the backdrop show through (blends, or discards by alpha). */
+export function materialSeesThrough(m: THREE.Material | undefined): boolean {
+  if (!m) return false;
+  return m.transparent === true || m.alphaTest > 0 || m.userData?.[AUTO_ALPHA_REF_KEY] === true || m.opacity < 1;
+}
+
+/** The boxes (cell-local min then max, 6 numbers each) of a cell mesh's see-through material groups; null when it has none. */
+export function seeThroughBoxes(mesh: THREE.Mesh): Float32Array | null {
+  const hit = seeThroughCache.get(mesh);
+  if (hit !== undefined) return hit;
+  const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+  const geom = mesh.geometry;
+  const pos = geom.getAttribute('position');
+  const index = geom.index;
+  const boxes: number[] = [];
+  if (pos && index) {
+    const groups = geom.groups.length > 0 ? geom.groups : [{ start: 0, count: index.count, materialIndex: 0 }];
+    for (const g of groups) {
+      if (!materialSeesThrough(Array.isArray(mesh.material) ? mats[g.materialIndex ?? 0] : mesh.material)) continue;
+      let x0 = Infinity, y0 = Infinity, z0 = Infinity, x1 = -Infinity, y1 = -Infinity, z1 = -Infinity;
+      const end = Math.min(index.count, g.start + g.count);
+      for (let i = g.start; i < end; i++) {
+        const v = index.getX(i);
+        const x = pos.getX(v), y = pos.getY(v), z = pos.getZ(v);
+        if (x < x0) x0 = x; if (x > x1) x1 = x;
+        if (y < y0) y0 = y; if (y > y1) y1 = y;
+        if (z < z0) z0 = z; if (z > z1) z1 = z;
+      }
+      if (x0 <= x1) boxes.push(x0, y0, z0, x1, y1, z1);
+    }
+  }
+  const out = boxes.length > 0 ? new Float32Array(boxes) : null;
+  seeThroughCache.set(mesh, out);
+  return out;
+}
+
+/**
+ * The NDC rectangle a box (cell-local min then max at `o`, through `world`) covers, written to `out`; false when none of it is on screen. Each of its six faces is
+ * cut at the eye (portalClipRect) and the rectangles join, so a box the eye is inside or beside still gets a bound (a large one).
+ */
+export function boxNdcRect(b: ArrayLike<number>, o: number, world: THREE.Matrix4, viewProj: THREE.Matrix4, out: ClipRect): boolean {
+  for (let i = 0; i < 8; i++) boxCorners[i].set(b[o + ((i & 1) ? 3 : 0)], b[o + 1 + ((i & 2) ? 3 : 0)], b[o + 2 + ((i & 4) ? 3 : 0)]).applyMatrix4(world);
+  let any = false;
+  for (const face of boxFaces) {
+    if (!portalClipRect(face, viewProj, FULL_VIEW, openTmp)) continue;
+    if (!any) { out.x0 = openTmp.x0; out.y0 = openTmp.y0; out.x1 = openTmp.x1; out.y1 = openTmp.y1; any = true; continue; }
+    out.x0 = Math.min(out.x0, openTmp.x0); out.y0 = Math.min(out.y0, openTmp.y0);
+    out.x1 = Math.max(out.x1, openTmp.x1); out.y1 = Math.max(out.y1, openTmp.y1);
+  }
+  return any;
+}
+
+/**
+ * A probe's view of the backdrop clip (tools/probe-backdrop-clip-pose.ts, acDebug.backdropClipTrace): OFF, and free when off (one boolean read per frame and per
+ * opening). When on, `openingsFor` records every opening BEFORE the merge with its source, the flooded cells, why each portal of a flooded cell is or is not an
+ * opening, and the BackdropClip adds the meshes it tagged with the half-space each opening rejected them by.
+ */
+export interface OpeningTraceItem {
+  source: 'portal' | 'hole' | 'see-through';
+  /** The cell the opening belongs to (low 16 bits). */
+  cell: number;
+  /** A portal's far cell (0xFFFF = the landscape); null for a surface. */
+  other: number | null;
+  /** The viewer's signed distance to a portal's plane, and whether the flood could look through it from there. */
+  d: number | null;
+  open: boolean | null;
+  rect: ClipRect;
+}
+export interface PortalTraceItem { cell: number; other: number; d: number | null; open: boolean; floodedOther: boolean; drawnOther: boolean; result: 'skipped-flooded' | 'opening' | 'no-image' }
+export interface TaggedTraceItem {
+  path: string;
+  root: string;
+  objCellId: number | null;
+  by: 'sphere' | 'box';
+  sphere: number[];
+  aabb: number[];
+  /** NDC rectangle of the box corners in front of the eye (null: none), and how many corners are at or behind the eye. */
+  ndc: ClipRect | null;
+  behind: number;
+  /** Per opening (the merged list's order): the first padded half-space plane (0 left, 1 right, 2 bottom, 3 top) the sphere is outside, and the box is outside; -1 none. */
+  perOpening: { sphere: number; box: number }[];
+}
+export interface BackdropTraceFrame {
+  n: number;
+  bounded: boolean;
+  why: string;
+  viewerCell: number;
+  flooded: { cell: number; rect: ClipRect; drawn: boolean }[];
+  portals: PortalTraceItem[];
+  openings: OpeningTraceItem[];
+  merged: ClipRect[];
+  tagged: TaggedTraceItem[];
+}
+export const backdropTrace: { on: boolean; n: number; cur: BackdropTraceFrame | null; frames: BackdropTraceFrame[] } = { on: false, n: 0, cur: null, frames: [] };
+const TRACE_KEEP = 24;
+function traceStart(viewerCell: number | undefined): BackdropTraceFrame {
+  const f: BackdropTraceFrame = { n: backdropTrace.n++, bounded: false, why: '', viewerCell: viewerCell ?? -1, flooded: [], portals: [], openings: [], merged: [], tagged: [] };
+  backdropTrace.cur = f;
+  backdropTrace.frames.push(f);
+  if (backdropTrace.frames.length > TRACE_KEEP) backdropTrace.frames.shift();
+  return f;
+}
+const copyRect = (r: ClipRect): ClipRect => ({ x0: r.x0, y0: r.y0, x1: r.x1, y1: r.y1 });
+
+/** Scratch of openingsFor: the cell ids (low 16 bits) with a drawn group this frame. */
+const openDrawn = new Set<number>();
+
+/** Merge overlapping (or touching) rectangles in place until none overlap; past MAX_BACKDROP_OPENINGS the lot becomes one. Answers the new length. */
+export function mergeOpenings(r: ClipRect[], n: number): number {
+  // A crowd far past the cap is one rectangle whatever the pair merging would have made of it (the union is only larger, so never less safe), and the pair scan
+  // below restarts after each merge, which is cubic in n.
+  let merged = n <= MAX_BACKDROP_OPENINGS * 4;
+  while (merged && n > 1) {
+    merged = false;
+    for (let i = 0; i < n && !merged; i++) {
+      for (let j = i + 1; j < n; j++) {
+        const a = r[i], b = r[j];
+        if (a.x0 > b.x1 || b.x0 > a.x1 || a.y0 > b.y1 || b.y0 > a.y1) continue;
+        a.x0 = Math.min(a.x0, b.x0); a.y0 = Math.min(a.y0, b.y0); a.x1 = Math.max(a.x1, b.x1); a.y1 = Math.max(a.y1, b.y1);
+        r[j] = r[n - 1]; r[n - 1] = b;
+        n--; merged = true; break;
+      }
+    }
+  }
+  if (n > MAX_BACKDROP_OPENINGS) {
+    const a = r[0];
+    for (let i = 1; i < n; i++) { a.x0 = Math.min(a.x0, r[i].x0); a.y0 = Math.min(a.y0, r[i].y0); a.x1 = Math.max(a.x1, r[i].x1); a.y1 = Math.max(a.y1, r[i].y1); }
+    n = 1;
+  }
+  return n;
+}
+
+/**
+ * This frame's backdrop openings (see above). `kids` and `pass` are the scene's top-level children and their passes: the viewer's cells' groups (pass >= 0 with
+ * `userData.envCellId`) contribute their see-through surfaces and their untextured non-portal polygons (`userData.holeBoxes`, EnvCellRenderer).
+ * A portal of a flooded cell is NOT an opening when it leads into another flooded cell the viewer looks through from its open side (that cell draws there);
+ * every other portal is, clipped to the rectangle its cell is seen in. The frame is not bounded (false) without portal data, without a flood, with an
+ * unresolved cell, or when the near plane leaves the eye's cell (a wall cut by it shows the landscape where no opening is).
+ */
+export function openingsFor(ctx: IndoorViewContext, camera: THREE.Camera, kids: ArrayLike<THREE.Object3D>, pass: ArrayLike<number>, out: ClipRect[]): boolean {
+  const graph = ctx.portalGraph, clips = ctx.cellClip;
+  const tr = backdropTrace.on ? traceStart(ctx.viewerCell) : null;
+  if (!graph || !clips || ctx.viewerCell === undefined || !graph.has(ctx.viewerCell) || !ctx.outsidePortals) { if (tr) tr.why = 'no portal data / flood'; return false; }
+  if (!nearPlaneInsideCell(camera, ctx)) { if (tr) tr.why = 'near plane leaves the eye cell'; return false; }
+  openViewProj.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+  camera.getWorldPosition(openEye);
+  const ex = openEye.x, ey = openEye.z, ez = openEye.y;
+  openUsed = 0;
+  // The cells that actually have a group to draw this frame. The flood runs over the portal graph (dat data); a cell mesh can be missing for a frame or more (still
+  // building, its dat files not loaded), and a portal into such a cell shows the landscape in the unclipped frame, so it must stay an opening. A viewer cell with
+  // no group of its own leaves nothing to reason from: the frame is not bounded.
+  openDrawn.clear();
+  for (let i = 0; i < kids.length; i++) {
+    if (pass[i] < 0) continue;
+    const id = kids[i].userData?.envCellId as number | undefined;
+    if (id !== undefined) openDrawn.add(id & 0xffff);
+  }
+  if (!openDrawn.has(ctx.viewerCell)) { if (tr) tr.why = 'viewer cell has no drawn group'; return false; }
+  if (tr) for (const [cell, rect] of clips) tr.flooded.push({ cell, rect: copyRect(rect), drawn: openDrawn.has(cell) });
+  for (const [cell, rect] of clips) {
+    const portals = graph.get(cell);
+    if (!portals) { if (tr) tr.why = `no portals for flooded cell ${cell}`; return false; }
+    for (const p of portals) {
+      let d = 0;
+      let open = true;
+      if (p.plane) {
+        d = p.plane.nx * ex + p.plane.ny * ey + p.plane.nz * ez + p.plane.d;
+        open = p.requirePositive ? d >= -PORTAL_PLANE_EPSILON : d <= PORTAL_PLANE_EPSILON;
+      }
+      // The flood looked through this portal into a cell it reached: that cell's own pass draws there.
+      const skip = p.other !== 0xffff && open && clips.has(p.other) && openDrawn.has(p.other);
+      const pt: PortalTraceItem | null = tr ? { cell, other: p.other, d: p.plane ? d : null, open, floodedOther: clips.has(p.other), drawnOther: openDrawn.has(p.other), result: skip ? 'skipped-flooded' : 'opening' } : null;
+      if (pt) tr!.portals.push(pt);
+      if (skip) continue;
+      const o = nextOpening();
+      if (!p.plane || p.verts.length < 3 || Math.abs(d) <= PORTAL_PLANE_EPSILON) { o.x0 = rect.x0; o.y0 = rect.y0; o.x1 = rect.x1; o.y1 = rect.y1; if (tr) tr.openings.push({ source: 'portal', cell, other: p.other, d: p.plane ? d : null, open, rect: copyRect(o) }); continue; }
+      if (!portalClipRect(p.verts, openViewProj, rect, o)) { openUsed--; if (pt) pt.result = 'no-image'; } else if (tr) tr.openings.push({ source: 'portal', cell, other: p.other, d, open, rect: copyRect(o) });
+    }
+  }
+  for (let i = 0; i < kids.length; i++) {
+    if (pass[i] < 0) continue;
+    const kid = kids[i];
+    const holes = kid.userData?.holeBoxes as Float32Array | undefined;
+    if (kid.userData?.envCellId === undefined) continue;
+    const kidCell = (kid.userData.envCellId as number) & 0xffff;
+    if (holes) for (let k = 0; k + 5 < holes.length; k += 6) { const o = nextOpening(); if (!boxNdcRect(holes, k, kid.matrixWorld, openViewProj, o)) openUsed--; else if (tr) tr.openings.push({ source: 'hole', cell: kidCell, other: null, d: null, open: null, rect: copyRect(o) }); }
+    for (const child of kid.children) {
+      if (!(child as THREE.Mesh).isMesh || child.userData?.cellGeometry !== true) continue;
+      const boxes = seeThroughBoxes(child as THREE.Mesh);
+      if (!boxes) continue;
+      for (let k = 0; k + 5 < boxes.length; k += 6) { const o = nextOpening(); if (!boxNdcRect(boxes, k, child.matrixWorld, openViewProj, o)) openUsed--; else if (tr) tr.openings.push({ source: 'see-through', cell: kidCell, other: null, d: null, open: null, rect: copyRect(o) }); }
+    }
+  }
+  const n = mergeOpenings(openRects, openUsed);
+  out.length = 0;
+  for (let i = 0; i < n; i++) out.push(openRects[i]);
+  if (tr) { tr.bounded = true; tr.why = `${openUsed} openings merged to ${n}`; for (let i = 0; i < n; i++) tr.merged.push(copyRect(openRects[i])); }
+  return true;
+}
+
 /** Whether a full cell id is one of the viewer's cells. */
 export function isViewerCell(cellId: number, ctx: IndoorViewContext): boolean {
   return cellId !== 0 && (cellId >>> 16) === ctx.blockKey && ctx.cells.has(cellId & 0xffff);
@@ -616,17 +880,22 @@ export function renderIndoorView(
     if (g === undefined) { g = clipGroup(ctx.cellClip?.get(idx), size, groups); groupCells.set(idx, g); }
     return g;
   };
-  const passOf = (obj: THREE.Object3D): number => {
-    const cell = indoorCellOf(obj, ctx);
+  const passOfCell = (cell: number | 'both'): number => {
     if (cell === 'both') return PASS_BOTH;
     return isViewerCell(cell, ctx) ? groupOf(cell) : PASS_OUTSIDE;
   };
+  const passOf = (obj: THREE.Object3D): number => passOfCell(indoorCellOf(obj, ctx));
   const lightsIn = lightsScratch;
   let outsideLights = 0;
   const walk = !ctx.forEachPointLight;
+  const cellOf = cellScratch;
+  cellOf.length = n;
   for (let i = 0; i < n; i++) {
     shown[i] = kids[i].visible;
-    pass[i] = shown[i] ? passOf(kids[i]) : PASS_OUTSIDE;
+    // The cell is kept for the backdrop clip's PVS test below: indoorCellOf is a BSP search for an anchored or by-position kid, so it runs once per kid per frame.
+    const cell = shown[i] ? indoorCellOf(kids[i], ctx) : 0;
+    cellOf[i] = typeof cell === 'number' ? cell : 0;
+    pass[i] = shown[i] ? passOfCell(cell) : PASS_OUTSIDE;
   }
   lightsIn.length = groups.length;
   lightsIn.fill(0);
@@ -663,6 +932,7 @@ export function renderIndoorView(
   const scissorWas = renderer.getScissorTest?.() ?? false;
   let scissored = false;
   let stencilClearSet = false;
+  let clipRun: { end(): void } | null = null;
   try {
     scene.matrixWorldAutoUpdate = false;
     camera.matrixWorldAutoUpdate = false;
@@ -675,7 +945,21 @@ export function renderIndoorView(
     if (backdrop) {
       for (let i = 0; i < n; i++) kids[i].visible = shown[i] && pass[i] < 0;
       showPads(insideLights);
+      // DreamWeave perf: clip the backdrop draws to the frame's openings (on by default in the DreamWeave edition, `?backdropclip=0` off). (A scissor of the backdrop render to the openings' union was
+      // built and measured at the tent on 2026-12-08: no GPU saving, and a 1 px change at a cell-polygon seam, so it was dropped.)
+      const hook = ctx.backdropClip;
+      const mode = hook ? hook.mode() : null;
+      if (hook && mode && mode.clip !== 0 && openingsFor(ctx, camera, kids, pass, openingsScratch) && openingsScratch.length > 0) {
+        const pvs = pvsScratch;
+        pvs.length = n;
+        // The un-flooded context: `viewCtx.cells` is the whole PVS (the flooded `ctx.cells` only holds the cells the flood reached).
+        for (let i = 0; i < n; i++) pvs[i] = shown[i] && pass[i] === PASS_OUTSIDE && cellOf[i] !== 0 && isViewerCell(cellOf[i], viewCtx);
+        const f = frameScratch;
+        f.scene = scene; f.camera = camera; f.kids = kids; f.shown = shown; f.pass = pass; f.pvs = pvs; f.openings = openingsScratch; f.mode = mode;
+        try { clipRun = hook.begin(f); } finally { f.scene = null as unknown as THREE.Scene; f.camera = null as unknown as THREE.Camera; f.kids = f.shown = f.pass = f.pvs = f.openings = EMPTY_ARRAY; }
+      }
       renderer.render(scene, camera);
+      if (clipRun) { clipRun.end(); clipRun = null; }
       renderer.autoClear = false;
       if (stencilClip) {
         renderer.state!.buffers.stencil.setClear(PORTAL_PUNCH_STENCIL_BIT);
@@ -703,6 +987,7 @@ export function renderIndoorView(
       scene.background = null;
     }
   } finally {
+    if (clipRun) clipRun.end();
     scene.matrixWorldAutoUpdate = matrixAuto;
     camera.matrixWorldAutoUpdate = cameraAuto;
     if (info) info.autoReset = infoAutoReset;
@@ -715,11 +1000,22 @@ export function renderIndoorView(
   }
 }
 
-const PASS_OUTSIDE = -1;
-const PASS_BOTH = -2;
+/** Per-frame scratch of the backdrop clip. */
+const openingsScratch: ClipRect[] = [];
+const pvsScratch: boolean[] = [];
+const cellScratch: number[] = [];
+const EMPTY_ARRAY: readonly never[] = [];
+/** The one frame object every backdrop clip begin is handed (a hook reads it synchronously and keeps no reference): no per-frame literal. Cleared after each begin so it holds no scene. */
+const frameScratch: BackdropClipFrame = { scene: null as unknown as THREE.Scene, camera: null as unknown as THREE.Camera, kids: EMPTY_ARRAY, shown: EMPTY_ARRAY, pass: EMPTY_ARRAY, pvs: EMPTY_ARRAY, openings: EMPTY_ARRAY, mode: { clip: 0 } };
+/** NDC every opening grows by (the doorway cull's DOORWAY_CULL_MARGIN_NDC): raster snapping, float32 against float64, MSAA sample positions. */
+export const BACKDROP_CLIP_PAD = 0.02;
+
+/** Pass values besides a cell pass group index: the landscape backdrop, and a light (both passes). */
+export const PASS_OUTSIDE = -1;
+export const PASS_BOTH = -2;
 
 /** A cell pass group's scissor in CSS pixels (origin bottom left); null = the full view. */
-interface PixelRect { x: number; y: number; w: number; h: number }
+export interface PixelRect { x: number; y: number; w: number; h: number }
 
 /**
  * The group a clip rectangle draws in: 0 (no scissor) for a full view or no

@@ -19,6 +19,7 @@ SHOW_FRAMERATE=""
 DOORWAY_CULL_OFF=""
 TERRAIN_CULL_OFF=""
 DOORWAY_PLANES_OFF=""
+BACKDROP_CLIP_OFF=""
 EDITION_FILE="${ACJS_EDITION_FILE:-/etc/acjs/edition}"
 env_str() { sed -n "s/^ *\"$2\": *\"\([^\"]*\)\".*/\1/p" "$1" | head -n 1; }
 EDITION=""
@@ -50,6 +51,8 @@ if [ -n "${ACJS_ENV:-}" ]; then
   grep -q '^ *"terrainCull": *false' "$ENV_FILE" && TERRAIN_CULL_OFF=1 || true
   # The doorway cull's second stage (packages/renderer/src/dreamweave/world/portalViews.ts) is on by default; its kill switch is written only from an env file saying `"doorwayPlanes": false` (no ACJS_* variable).
   grep -q '^ *"doorwayPlanes": *false' "$ENV_FILE" && DOORWAY_PLANES_OFF=1 || true
+  # The indoor backdrop clip (packages/renderer/src/dreamweave/world/backdropClip.ts) is on by default; its kill switch is written only from an env file saying `"backdropClip": false` (no ACJS_* variable).
+  grep -q '^ *"backdropClip": *false' "$ENV_FILE" && BACKDROP_CLIP_OFF=1 || true
 fi
 EDITION="${EDITION:-webac}"
 if [ "$EDITION" = "dreamweave" ]; then
@@ -146,12 +149,14 @@ TERRAIN_CULL_JSON=""
 [ "${TERRAIN_CULL_OFF:-}" != "1" ] || TERRAIN_CULL_JSON=',"terrainCull":false'
 DOORWAY_PLANES_JSON=""
 [ "${DOORWAY_PLANES_OFF:-}" != "1" ] || DOORWAY_PLANES_JSON=',"doorwayPlanes":false'
+BACKDROP_CLIP_JSON=""
+[ "${BACKDROP_CLIP_OFF:-}" != "1" ] || BACKDROP_CLIP_JSON=',"backdropClip":false'
 [ "${ACJS_FRONT_DOOR:-}" != "1" ] || FRONT_DOOR_JSON=',"frontDoor":true'
 if [ "$EDITION" = "dreamweave" ]; then
   # DreamWeave fork: one world, no automation (features.automation false), no webAC site pages, and no game-data
   # host of any kind: the asset base, DAT sets and era maps are written empty whatever the environment says.
-  printf '{"assetBase":"","bridgeUrl":"%s","datSet":null,"sourceUrl":%s,"siteLinks":false,"eraAssetBases":{},"eraDatSets":{},"edition":"dreamweave","features":{"automation":false},"chargenCatalogUrl":%s%s%s%s%s%s%s%s}\n' \
-    "$(json_escape "$BRIDGE_URL")" "$SOURCE_JSON" "$CHARGEN_JSON" "$FRONT_DOOR_JSON" "$CHARGEN_SET_JSON" "$WORLD_MAP_JSON" "$SHOW_FRAMERATE_JSON" "$DOORWAY_CULL_JSON" "$TERRAIN_CULL_JSON" "$DOORWAY_PLANES_JSON" > /srv/config.json
+  printf '{"assetBase":"","bridgeUrl":"%s","datSet":null,"sourceUrl":%s,"siteLinks":false,"eraAssetBases":{},"eraDatSets":{},"edition":"dreamweave","features":{"automation":false},"chargenCatalogUrl":%s%s%s%s%s%s%s%s%s}\n' \
+    "$(json_escape "$BRIDGE_URL")" "$SOURCE_JSON" "$CHARGEN_JSON" "$FRONT_DOOR_JSON" "$CHARGEN_SET_JSON" "$WORLD_MAP_JSON" "$SHOW_FRAMERATE_JSON" "$DOORWAY_CULL_JSON" "$TERRAIN_CULL_JSON" "$DOORWAY_PLANES_JSON" "$BACKDROP_CLIP_JSON" > /srv/config.json
 else
   printf '{"assetBase":"%s","bridgeUrl":"%s","datSet":%s,"sourceUrl":%s,"siteLinks":true,"eraAssetBases":%s,"eraDatSets":%s}\n' \
     "$(json_escape "$ASSET_BASE")" "$(json_escape "$BRIDGE_URL")" "$DAT_SET_JSON" "$SOURCE_JSON" "$ERA_ASSET_BASES_JSON" "$ERA_DAT_SETS_JSON" > /srv/config.json

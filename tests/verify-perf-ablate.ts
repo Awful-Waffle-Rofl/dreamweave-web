@@ -43,7 +43,7 @@ describe('catalog', () => {
   it('has the v1 entries, each with apply, revert and a control', () => {
     expect(ABLATION_NAMES).toEqual(expect.arrayContaining([
       'objects.anim', 'objects.anim.remote', 'objects.hidden', 'buildings.hidden', 'scenery.hidden', 'terrain.hidden', 'particles.hidden', 'sky.hidden', 'hud.hidden', 'shadows.off', 'render.null',
-      'objects.cullcasters-off', 'doorway.flood', 'doorway.query', 'doorway.doorclose', 'doorway.planes', 'terrain.cull',
+      'objects.cullcasters-off', 'doorway.flood', 'doorway.query', 'doorway.doorclose', 'doorway.planes', 'terrain.cull', 'indoor.backdropclip',
       'lights.weapons.off', 'lights.setup.off', 'lights.all.off', 'shadows+lights.off',
     ]));
     expect(new Set(ABLATION_NAMES).size).toBe(ABLATION_NAMES.length);
@@ -475,6 +475,57 @@ describe('controls', () => {
     expect(none.page.win.acDebug.setDoorwayPlanes().override).toBe(null);
     expect(none.page.win.__perfAbl?.['doorway.planes']).toBeUndefined();
   });
+  for (const [name, setter, flag] of [['indoor.backdropclip', 'setBackdropClip', 'pageBackdropClip']] as const) {
+    it(`${name}: the switch is on by default, so the base arm opens with ?backdropclip=0; apply turns it on, a second apply keeps the first record, revert puts back the override and dry flag it found`, async () => {
+      const a = ablationByName(name);
+      expect(a.baseParams).toEqual([['backdropclip', '0']]);
+      expect(a.addsWork).toBeUndefined();
+      const w = rowWorld(name);
+      const dbg = w.page.win.acDebug;
+      dbg[setter](false);
+      const info = (await w.page.evaluate(a.apply)) as { was: boolean | null; on: boolean };
+      expect([info.was, info.on]).toEqual([false, true]);
+      await w.page.evaluate(a.apply);
+      const rev = (await w.page.evaluate(a.revert)) as { restored: boolean };
+      expect(rev.restored).toBe(true);
+      expect(dbg[setter]().override).toBe(false);
+      expect(((await w.page.evaluate(a.revert)) as { restored: boolean }).restored).toBe(false);
+    });
+    it(`${name}: the fingerprint carries the switch as one scalar handle, so an apply the revert did not undo fails the restore check`, async () => {
+      const a = ablationByName(name);
+      const w = rowWorld(name);
+      const handle = 'acDebug.backdropClip';
+      const before = await fp(w);
+      expect(before.handles[handle]).toBe('null/false');
+      const info = await w.page.evaluate(a.apply);
+      const during = await fp(w);
+      expect(during.handles[handle]).toBe('true/false');
+      expect(restoreCheck(before, during, info, null).mismatched).toEqual([`handle ${handle}: null/false -> true/false`]);
+      await w.page.evaluate(a.revert);
+      expect(restoreCheck(before, await fp(w), info, null).mismatched).toEqual([]);
+    });
+    it(`${name}: a page with the switch already on (it is on by default: no ?backdropclip=0), or in dry mode, refuses at apply and leaves the override as found`, async () => {
+      const a = ablationByName(name);
+      const on = createFakeWorld({ ...FULL_WORLD }); // a page opened without ?backdropclip=0
+      expect(on.page.win.acDebug[setter]().on).toBe(true);
+      await expect(on.page.evaluate(a.apply)).rejects.toThrow(/already on in the base arm/);
+      expect(on.page.win.__perfAbl?.[name]).toBeUndefined();
+      expect(rowWorld(name).page.win.acDebug[setter]().on, 'the row opens its page with the switch off').toBe(false);
+      const on2 = createFakeWorld({ ...FULL_WORLD, [flag]: true });
+      await expect(on2.page.evaluate(a.apply)).rejects.toThrow(/already on in the base arm/);
+      expect(on2.page.win.__perfAbl?.[name]).toBeUndefined();
+      const dry = rowWorld(name, { ...FULL_WORLD, pageBackdropDry: true });
+      dry.page.win.acDebug[setter](false);
+      await expect(dry.page.evaluate(a.apply)).rejects.toThrow(/dry twin is on/);
+      expect(dry.page.win.acDebug[setter]().override).toBe(false);
+      expect(dry.page.win.__perfAbl?.[name]).toBeUndefined();
+    });
+    it(`${name}: a page without acDebug.${setter} refuses at apply, naming the missing handle`, async () => {
+      const w = rowWorld(name);
+      delete w.page.win.acDebug[setter];
+      await expect(w.page.evaluate(ablationByName(name).apply)).rejects.toThrow(new RegExp(`acDebug\\.${setter} is missing`));
+    });
+  }
   it('doorway.planes removes work (no addsWork), and a page without acDebug.setDoorwayPlanes refuses at apply, naming the missing handle', async () => {
     expect(ablationByName('doorway.planes').addsWork).toBeUndefined();
     const w = rowWorld('doorway.planes');

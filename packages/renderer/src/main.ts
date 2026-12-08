@@ -60,7 +60,7 @@ import { CameraController } from './scene/CameraController.js';
 import { CAMERA_DEFAULT_PIVOT_Z, CAMERA_IN_HEAD_Y, TRACK_TARGET_OFFSET_Z, blipResetsViewer, cameraPlayerTranslucency } from './scene/RetailCamera.js';
 import { surfaceViewerCell, surfaceViewerDistance, type SurfaceViewerWorld } from './scene/ViewerBoom.js';
 import { boomDistanceWithObjects, createViewerObjectSweep } from './scene/ViewerObjectSweep.js';
-import { cameraGateView, cellPortalGraph, outsidePortalPolygons, type IndoorViewContext, type PortalGraph, type PortalPolygon } from './scene/IndoorView.js';
+import { backdropTrace, cameraGateView, cellPortalGraph, outsidePortalPolygons, type IndoorViewContext, type PortalGraph, type PortalPolygon } from './scene/IndoorView.js';
 import { RetailCameraRig } from './scene/RetailCameraRig.js';
 import { RendererWarmup, PARALLEL_COMPILE_EXT, programSignature } from './scene/RendererWarmup.js';
 import { ancestryKind } from './scene/WarmupTimeline.js';
@@ -168,6 +168,7 @@ import { loadTierMeta } from './dreamweave/gfx/tierMeta.js';
 import { agentChatConsoleLine, automationChatHandled, connectScreenOrigin, guardBridgeListener, guardPairingChat, createAutoPlayDebugRun, createAutoPlayZoneGetter, guardStartAgent, guardStartAutoPlay, pluginSurfacesAllowed } from './dreamweave/automationEntry.js';
 import { dreamweaveWorld, loadDirectoryFor } from './dreamweave/world.js';
 import { createArrivalRing } from './dreamweave/world/ArrivalRing.js';
+import { BackdropClip, backdropClipDryOn, backdropClipHook, backdropClipOn, startWorldFrame, type WorldFrameSteps } from './dreamweave/world/backdropClip.js';
 import { DoorwayRectCull, cullCastersOn, cullCastersToggle, doorCloseDryOn, doorCloseOn, doorwayCullOn, doorwayFloodDryOn, doorwayFloodOn, doorwayPlanesDryOn, doorwayPlanesOn, doorwayQueryDryOn, doorwayQueryOn, doorwayQueryProxyOn, doorwayQuerySuspendOn, runDoorwayRectCull } from './dreamweave/world/doorwayRectCull.js';
 import { DoorwayQueries, applyQuerySuspension, wireQueryResets, type QueryGL } from './dreamweave/world/doorwayQuery.js';
 import type { DoorProbe } from './dreamweave/world/doorwayDoors.js';
@@ -1578,7 +1579,7 @@ async function main() {
   suppressPageContextMenu(document);
 
   runtimeConfig = await loadRuntimeConfig();
-  // DreamWeave fork: the edition, its feature switches and config.json's `doorwayCull: false` / `doorwayPlanes: false` kill switches, read once (dreamweave/edition.ts).
+  // DreamWeave fork: the edition, its feature switches and config.json's `doorwayCull: false` / `doorwayPlanes: false` / `backdropClip: false` kill switches, read once (dreamweave/edition.ts).
   setEdition(runtimeConfig);
   if (isDreamWeave()) document.title = 'DreamWeave';
   // Enhanced Graphics: track retail materials for a shader-extension change, before the first one exists.
@@ -3061,6 +3062,10 @@ async function main() {
   // acDebug.setDoorwayPlanes: the second stage (dreamweave/world/portalViews.ts), ON by default in DreamWeave (`?doorwayplanes=0` or config.json `doorwayPlanes: false` turn it off); null follows `?doorwayplanes=`, a boolean overrides it, `dry` tags and hides nothing.
   let doorwayPlanesDebug: boolean | null = null;
   let doorwayPlanesDry = false;
+  // acDebug.setBackdropClip (dreamweave/world/backdropClip.ts, Round 1 H): the indoor frame's landscape backdrop clipped to the openings the viewer sees; ON by default in DreamWeave (`?backdropclip=0` or config.json `backdropClip: false` turn it off), `dry` tags and acts on nothing.
+  const backdropClip = new BackdropClip();
+  // What a drawn world frame runs after the clip's reset (startWorldFrame): the closures are made once here, not per frame.
+  const worldFrameSteps: WorldFrameSteps = { updateIndoorView: () => updateIndoorView(), doorwayCull: () => { if (isDreamWeave()) applyDoorwayRectCull(); } };
   // Doorway occlusion (dreamweave/world/doorwayDoors.ts, doorwayQuery.ts), both on by default in the DreamWeave edition; acDebug.setDoorClose / setDoorwayQuery override the page switches, `dry` tags and hides nothing.
   let doorCloseDebug: boolean | null = null;
   let doorCloseDry = false;
@@ -3247,6 +3252,8 @@ async function main() {
       forEachPointLight: indoorViewLights,
       viewerCell: indoorViewCellId & 0xffff,
       portalGraph: indoorViewGraph ?? undefined,
+      // The backdrop clip is a DreamWeave perf stage (Round 1 H): the upstream edition gets no hook at all, so its indoor frame never calls `mode()`.
+      backdropClip: backdropClipHook(backdropClip),
     } : null;
   }
   /** Building + cell meshes per block (streamer-owned; the camera/collision raycast rebuild reads them). */
@@ -18206,6 +18213,21 @@ async function main() {
         }
         return { on: doorwayPlanesDebug ?? doorwayPlanesOn(), override: doorwayPlanesDebug, dry: doorwayPlanesDry || doorwayPlanesDryOn(), ...doorwayRectCull.stats };
       },
+      // A probe's trace of the backdrop clip (tools/probe-backdrop-clip-pose.ts): `on` starts/stops recording (clear drops the frames); answers the last frames recorded (IndoorView.backdropTrace).
+      backdropClipTrace: (on?: boolean, clear?: boolean) => {
+        if (on !== undefined) backdropTrace.on = !!on;
+        if (clear) { backdropTrace.frames.length = 0; backdropTrace.cur = null; }
+        return { on: backdropTrace.on, frames: backdropTrace.frames };
+      },
+      /**
+       * DreamWeave perf (Round 1 H, dreamweave/world/backdropClip.ts): the indoor frame's landscape backdrop draws whose bounds lie outside every opening the viewer sees (outside portals, see-through cell
+       * surfaces, undrawn polygons) are hidden for that one render. ON by default in DreamWeave (`?backdropclip=0` or config.json `backdropClip: false` turn it off; the upstream edition needs `?backdropclip=1` on a build that honours URL overrides); a value overrides the page switch, `null` follows it again, `dry`
+       * (second argument) tags what it would hide (userData.dwWouldCull) and hides nothing. No argument reports only.
+       */
+      setBackdropClip: (on?: boolean | null, dry?: boolean) => {
+        if (on !== undefined) { backdropClip.clipDebug = on === null ? null : !!on; backdropClip.clipDry = !!dry; }
+        return { on: backdropClip.clipDebug ?? backdropClipOn(), override: backdropClip.clipDebug, dry: backdropClip.clipDry || backdropClipDryOn(), ...backdropClip.stats };
+      },
       /**
        * DreamWeave perf (step 0 of the portal-planes design): why each clipped wall, furniture mesh and object part the doorway cull left in the draw list was kept, by kind and reason
        * (firstDraw, behindEye, noBound, casterKept, skinned, unionOverlap, noCell, floodFallback, roomOverlap, gateScope). `detail` true lists every kept mesh of the latest update
@@ -23614,10 +23636,10 @@ async function main() {
     // The opaque tunnel covers the canvas then, and a frame drawn under it
     // only competed with the portal-space gate's prefetch (the full sky's
     // layers held the warm login gate ~1.5 s on SwiftShader, 2026-10-05).
-    if ((!draw && !sceneManager.capturePending) || gameUI.worldHiddenByPortalSpace) sceneManager.skipDraw();
+    // Round 1 H: put the backdrop clip's state back (hides, shadow list, dry tags) before anything else this frame tags a mesh (the doorway cull's tags share the keys).
+    if ((!draw && !sceneManager.capturePending) || gameUI.worldHiddenByPortalSpace) { backdropClip.reset(); sceneManager.skipDraw(); }
     else {
-      updateIndoorView();
-      if (isDreamWeave()) applyDoorwayRectCull();
+      startWorldFrame(backdropClip, worldFrameSteps); // the clip's reset, then updateIndoorView(), then the doorway cull (dreamweave/world/backdropClip.ts)
       // webac#23 — the landscape detail UVs are taken relative to the camera's landblock.
       if (detailTexturing.landscapeAvailable) {
         const cp = sceneManager.camera.position;

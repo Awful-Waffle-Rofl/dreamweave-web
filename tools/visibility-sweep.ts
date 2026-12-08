@@ -42,7 +42,7 @@ import {
   REASON_SRC, SUBSYSTEM_SRC, SWEEP_PAGE_SRC, aggregateSweep, judgeCapture, judgeControls, judgePixel, pixelTolerated, selectPositions, splitPasses, yawHeadings,
   type Candidate, type PixelControls, type ObjectTable, type PoseRecord, type SweepCapture,
 } from './lib/visibility-sweep-lib.ts';
-import { METHOD_NOTES, TRUSTED_SHARE, applyPopulationBaseline, formatSweepSummary, renderSweepHtml, summarizePose, type GroupResult, type LocationKind, type LocationResult, type PoseSummary, type SweepFile } from './lib/visibility-sweep-report.ts';
+import { METHOD_NOTES, TRUSTED_SHARE, applyPopulationBaseline, describeFalseCulls, formatSweepSummary, renderSweepHtml, summarizePose, type GroupResult, type LocationKind, type LocationResult, type PoseSummary, type SweepFile } from './lib/visibility-sweep-report.ts';
 
 export const DEFAULT_OUT_DIR = join(homedir(), 'perf-lab', 'probes');
 export const DEFAULT_LOCATIONS = ['town-noon', 'a9b4-census', 'dungeon-1'];
@@ -99,7 +99,7 @@ export const USAGE = [
   `  --yaws       compass headings per position, evenly spaced (default ${DEFAULT_YAWS})`,
   '  --radius     walkable-search radius around the scenario spot, metres (default 90 town, 45 dungeon); --step the grid step (default 6, dungeon 3)',
   '  --seed       the position-selection seed (default 1)',
-  '  --doorway    keep: the doorway rules as the page has them; dry: flood, rule 1, rule 2 and the planes stage only tag (userData.dwWouldCull), hide nothing (default keep)',
+  '  --doorway    keep: the doorway rules as the page has them; dry: flood, rule 1, rule 2, the planes stage and the indoor backdrop clip only tag (userData.dwWouldCull), hide nothing (default keep)',
   '  --no-naive   skip the old-census comparison stage (one render fewer per pose)',
   '  --no-pixel   skip the pixel controls (four renders and readbacks fewer per pose)',
   '  --keep-rows  keep every pose\'s per-draw rows in the JSON (default: only when the location has 60 poses or fewer)',
@@ -200,12 +200,13 @@ export function installTask(opts: { naive: boolean; pixel: boolean; doorway: 'ke
   if (!sm || !sm.renderer || !sm.scene) throw new Error('NO_RENDERER: window.__ac.sceneManager has no renderer (not a debug=1 page?)');
   if (window.__visSweep) { try { window.__visSweep.dispose(); } catch (e) { /* replaced */ } }
   const d = window.acDebug || {};
-  const dw = { suspend: null, flood: null, doorclose: null, query: null, planes: null };
+  const dw = { suspend: null, flood: null, doorclose: null, query: null, planes: null, backdrop: null };
   try { if (typeof d.setDoorwayQuerySuspend === 'function') dw.suspend = d.setDoorwayQuerySuspend(true); } catch (e) { dw.suspend = String(e); }
   ${opts.doorway === 'dry' ? `try { if (typeof d.setDoorwayFlood === 'function') dw.flood = d.setDoorwayFlood(true, true); } catch (e) { dw.flood = String(e); }
   try { if (typeof d.setDoorClose === 'function') dw.doorclose = d.setDoorClose(true, true); } catch (e) { dw.doorclose = String(e); }
   try { if (typeof d.setDoorwayQuery === 'function') dw.query = d.setDoorwayQuery(true, true); } catch (e) { dw.query = String(e); }
-  try { if (typeof d.setDoorwayPlanes === 'function') dw.planes = d.setDoorwayPlanes(true, true); } catch (e) { dw.planes = String(e); }` : ''}
+  try { if (typeof d.setDoorwayPlanes === 'function') dw.planes = d.setDoorwayPlanes(true, true); } catch (e) { dw.planes = String(e); }
+  try { if (typeof d.setBackdropClip === 'function') dw.backdrop = d.setBackdropClip(true, true); } catch (e) { dw.backdrop = String(e); }` : ''}
   const next = () => new Promise((res, rej) => {
     const t = setTimeout(() => rej(new Error('NO_FRAME: no animation frame in ${FRAME_TIMEOUT_MS} ms (window hidden or occluded?)')), ${FRAME_TIMEOUT_MS});
     requestAnimationFrame(() => { clearTimeout(t); res(undefined); });
@@ -221,7 +222,7 @@ export const DISPOSE_TASK = `(() => {
   const d = window.acDebug || {};
   try { if (window.__visSweep) window.__visSweep.dispose(); } catch (e) { /* gone */ }
   window.__visSweep = undefined;
-  for (const f of ['setDoorwayFlood', 'setDoorClose', 'setDoorwayQuery', 'setDoorwayPlanes', 'setDoorwayQuerySuspend']) { try { if (typeof d[f] === 'function') d[f](null); } catch (e) { /* not in this build */ } }
+  for (const f of ['setDoorwayFlood', 'setDoorClose', 'setDoorwayQuery', 'setDoorwayPlanes', 'setBackdropClip', 'setDoorwayQuerySuspend']) { try { if (typeof d[f] === 'function') d[f](null); } catch (e) { /* not in this build */ } }
   return true;
 })()`;
 
@@ -432,6 +433,8 @@ export async function runLocation(page: PerfPage, scenario: PerfScenario, opts: 
       const kept = resc.filter((n) => (n.rescuedDraws ?? 0) > 0);
       gnotes.push(`${scenario.name}: zero-set rescue on ${resc.length} of ${mine.length} ${label}poses (${kept.length} kept: ${kept.reduce((a, n) => a + (n.rescuedDraws ?? 0), 0)} draws reclassified visible, ${kept.reduce((a, n) => a + (n.rescued ?? 0), 0)} objects; ${resc.length - kept.length} failed the re-check and the pose with it); bisect renders per rescued pose: most ${Math.max(...resc.map((n) => n.bisectRenders ?? 0))}; budget spent in ${resc.filter((n) => n.budgetSpent).length} poses (${resc.reduce((a, n) => a + (n.unexplained ?? 0), 0)} objects rescued unexplained)`);
     }
+    const falseCulls = describeFalseCulls(scenario.name, label, mine, table);
+    if (falseCulls) gnotes.push(falseCulls);
     const first = [...new Set(bad.flatMap((p) => p.problems))].slice(0, 4);
     if (bad.length) {
       const msg = `${scenario.name}: ${bad.length} of ${mine.length} ${label}poses failed a control (${first.join('; ')})`;
@@ -463,7 +466,7 @@ export async function runLocation(page: PerfPage, scenario: PerfScenario, opts: 
   return { result, untrusted };
 }
 
-async function teleportTo(page: PerfPage, c: Candidate, deps: SweepDeps, log: (s: string) => void): Promise<boolean> {
+export async function teleportTo(page: PerfPage, c: Candidate, deps: SweepDeps, log: (s: string) => void): Promise<boolean> {
   const cmd = telelocFor(c.cell, c.lx, c.ly, c.y, 0);
   for (let attempt = 0; attempt < 2; attempt++) {
     await page.evaluate(`window.acDebug.sendChat(${JSON.stringify(cmd)})`);
@@ -480,7 +483,7 @@ async function teleportTo(page: PerfPage, c: Candidate, deps: SweepDeps, log: (s
 }
 
 /** Wait for the streamed content to stop changing after a teleport (the landblock census unchanged over two reads) and the camera to hold still. */
-async function settleScene(page: PerfPage): Promise<void> {
+export async function settleScene(page: PerfPage): Promise<void> {
   await page.waitForTimeout(POSITION_SETTLE_MS);
   let last = '';
   for (let i = 0; i < 20; i++) {
@@ -492,7 +495,7 @@ async function settleScene(page: PerfPage): Promise<void> {
   }
 }
 
-async function settleCamera(page: PerfPage): Promise<void> {
+export async function settleCamera(page: PerfPage): Promise<void> {
   let last = '';
   for (let i = 0; i < 20; i++) {
     await page.waitForTimeout(150);

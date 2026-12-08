@@ -507,17 +507,22 @@ export const SWEEP_PAGE_SRC = String.raw`async function sweepInstall(renderer, w
     const kids = sn.kids;
     const prev = new Uint8Array(kids.length);
     for (let i = 0; i < kids.length; i++) { prev[i] = kids[i].visible ? 1 : 0; kids[i].visible = sn.vis[i] === 1; }
+    const hid = sn.hid || [];
+    const hidPrev = new Uint8Array(hid.length);
+    for (let i = 0; i < hid.length; i++) { hidPrev[i] = hid[i].visible ? 1 : 0; hid[i].visible = false; }
     const ctlPrev = controls.map((c) => c.visible);
     for (const c of controls) c.visible = withControls;
     if (S.rt) { S.rt.scissorTest = !!sn.scissor; if (sn.scissor) S.rt.scissor.set(sn.scissor[0], sn.scissor[1], sn.scissor[2], sn.scissor[3]); }
     if (origSetClear) origSetClear.call(stencilBuf, sn.stencil);
     S.curPass = sn;
-    return { prev: prev, ctlPrev: ctlPrev };
+    return { prev: prev, ctlPrev: ctlPrev, hidPrev: hidPrev };
   };
   const restorePass = (sn, st) => {
     S.curPass = null;
     const kids = sn.kids;
     for (let i = 0; i < kids.length; i++) kids[i].visible = st.prev[i] === 1;
+    const hid = sn.hid || [];
+    for (let i = 0; i < hid.length; i++) hid[i].visible = st.hidPrev[i] === 1;
     controls.forEach((c, i) => { c.visible = st.ctlPrev[i]; });
     if (S.rt) S.rt.scissorTest = false;
     if (origSetClear) origSetClear.call(stencilBuf, S.stencilCur);
@@ -1072,6 +1077,11 @@ export const SWEEP_PAGE_SRC = String.raw`async function sweepInstall(renderer, w
     const kids = scene.children.slice();
     const vis = new Uint8Array(kids.length);
     for (let i = 0; i < kids.length; i++) vis[i] = kids[i].visible ? 1 : 0;
+    // objects BELOW the top level that are hidden right now (never below a hidden one): a rule that hides a nested draw for this render only (the backdrop clip, Round 1 H) restores it
+    // before the frame ends, and the replay runs after that, so the replay has to hide it again or it draws what the game did not
+    const hid = [];
+    const walkHidden = (o) => { for (let c = 0; c < o.children.length; c++) { const ch = o.children[c]; if (ch.visible === false) hid.push(ch); else walkHidden(ch); } };
+    for (let i = 0; i < kids.length; i++) if (vis[i] === 1) walkHidden(kids[i]);
     let scissor = null;
     try {
       if (renderer.getScissorTest()) {
@@ -1086,7 +1096,7 @@ export const SWEEP_PAGE_SRC = String.raw`async function sweepInstall(renderer, w
     const prev = fr.passes.length ? fr.passes[fr.passes.length - 1] : null;
     // the clears in front of the pass: all of them for the frame's first pass, depth and stencil between the backdrop and the cells, none between cell groups
     const clear = !prev ? 7 : (kind === 'cell' && prev.kind === 'backdrop') ? 6 : 0;
-    fr.passes.push({ index: fr.passes.length, kind: kind, group: fr.passes.filter((x) => x.kind === 'cell').length, kids: kids, vis: vis, scissor: scissor, stencil: S.stencilCur, clear: clear, real: S.realMain - S.realCtl, stat: S.pass, timer: timer });
+    fr.passes.push({ index: fr.passes.length, kind: kind, group: fr.passes.filter((x) => x.kind === 'cell').length, kids: kids, vis: vis, hid: hid, scissor: scissor, stencil: S.stencilCur, clear: clear, real: S.realMain - S.realCtl, stat: S.pass, timer: timer });
     fr.t = t; fr.scene = scene; fr.camera = camera;
   };
 

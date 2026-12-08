@@ -538,7 +538,7 @@ describe('--doorway dry puts every doorway rule dry, the planes stage included (
     const calls: string[] = [];
     const rec = (n: string) => (...a: unknown[]) => { calls.push(`${n}(${a.map(String).join(',')})`); return { ok: true }; };
     const acDebug: Record<string, unknown> = {};
-    for (const n of ['setDoorwayFlood', 'setDoorClose', 'setDoorwayQuery', 'setDoorwayPlanes', 'setDoorwayQuerySuspend']) acDebug[n] = rec(n);
+    for (const n of ['setDoorwayFlood', 'setDoorClose', 'setDoorwayQuery', 'setDoorwayPlanes', 'setBackdropClip', 'setDoorwayQuerySuspend']) acDebug[n] = rec(n);
     const win = { acDebug, __ac: { sceneManager: { renderer: {}, scene: {} } }, __visSweep: undefined as unknown };
     const fn = new Function('window', 'requestAnimationFrame', `return ${installTask({ naive: false, pixel: false, doorway })}`);
     try { await fn(win, (cb: () => void) => cb()); } catch { /* the sweep page itself is not built here */ }
@@ -550,17 +550,19 @@ describe('--doorway dry puts every doorway rule dry, the planes stage included (
     expect(dry).toContain('setDoorwayFlood(true,true)');
     expect(dry).toContain('setDoorClose(true,true)');
     expect(dry).toContain('setDoorwayQuery(true,true)');
+    expect(dry, 'the backdrop clip is on by default, so a false-cull sweep must make it dry too').toContain('setBackdropClip(true,true)');
     const keep = await run('keep');
-    expect(keep.filter((c) => c.startsWith('setDoorwayPlanes'))).toEqual([]);
+    expect(keep.filter((c) => c.startsWith('setDoorwayPlanes') || c.startsWith('setBackdropClip'))).toEqual([]);
   });
   it('dispose puts the planes override back to the page switch (null), like the other rules', () => {
     const calls: string[] = [];
     const acDebug: Record<string, unknown> = {};
-    for (const n of ['setDoorwayFlood', 'setDoorClose', 'setDoorwayQuery', 'setDoorwayPlanes', 'setDoorwayQuerySuspend']) acDebug[n] = (...a: unknown[]) => { calls.push(`${n}(${a.map(String).join(',')})`); };
+    for (const n of ['setDoorwayFlood', 'setDoorClose', 'setDoorwayQuery', 'setDoorwayPlanes', 'setBackdropClip', 'setDoorwayQuerySuspend']) acDebug[n] = (...a: unknown[]) => { calls.push(`${n}(${a.map(String).join(',')})`); };
     new Function('window', `return ${DISPOSE_TASK}`)({ acDebug });
     expect(calls).toContain('setDoorwayPlanes(null)');
+    expect(calls).toContain('setBackdropClip(null)');
   });
   it('the help text names the planes stage', () => {
-    expect(readFileSync(join(__dirname, '../tools/visibility-sweep.ts'), 'utf8')).toMatch(/dry: flood, rule 1, rule 2 and the planes stage only tag/);
+    expect(readFileSync(join(__dirname, '../tools/visibility-sweep.ts'), 'utf8')).toMatch(/dry: flood, rule 1, rule 2, the planes stage and the indoor backdrop clip only tag/);
   });
 });
