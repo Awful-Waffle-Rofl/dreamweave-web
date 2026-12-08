@@ -9,9 +9,15 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, wr
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { IDLE_MIN_ENV, IDLE_MIN_SECS, LockWaitTimeout, defaultRun, idleMinSecsFrom, idleOverrideProblem, preflight, runLive, withLiveLock, type HealthProbe, type PreflightOpts, type LockOpts, type Runner } from '../tools/lib/perf-preflight.ts';
 import { resetLiveOpts } from '../tools/perf-world-reset.ts';
+
+// A developer shell that holds a valid sim manager grant must not change this suite: runLive would skip the locks it asserts on.
+const GRANT_VARS = ['SIM_GRANT', 'SIM_GRANT_FILE'] as const;
+const savedGrant: Record<string, string | undefined> = {};
+beforeAll(() => { for (const k of GRANT_VARS) { savedGrant[k] = process.env[k]; delete process.env[k]; } });
+afterAll(() => { for (const k of GRANT_VARS) { if (savedGrant[k] === undefined) delete process.env[k]; else process.env[k] = savedGrant[k]; } });
 
 const tmps: string[] = [];
 const tmp = (): string => { const d = mkdtempSync(join(tmpdir(), 'pf-limits-')); tmps.push(d); return d; };

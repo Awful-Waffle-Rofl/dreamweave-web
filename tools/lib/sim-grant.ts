@@ -13,7 +13,8 @@
  *
  * Every function takes its environment and its IO as injectable deps, so a test never touches the real locks.
  */
-import { readFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { existsSync, readFileSync } from 'node:fs';
 
 export interface SimGrant {
   v: 1;
@@ -35,6 +36,8 @@ export interface SimGrantDeps {
   /** Epoch milliseconds. */
   now?: () => number;
   pidAlive?: (pid: number) => boolean;
+  /** True when somebody holds the flock on this file right now. Default: `flock -n <file> true` exits 1 (never creates the file). */
+  flockHeld?: (file: string) => boolean;
 }
 
 export type SimGrantResult = { grant: SimGrant } | { grant: null; problem: string | null };
@@ -43,6 +46,10 @@ const CLASSES = ['batch', 'exclusive', 'soak'];
 
 function defaultPidAlive(pid: number): boolean {
   try { process.kill(pid, 0); return true; } catch (e) { return (e as NodeJS.ErrnoException).code === 'EPERM'; }
+}
+function defaultFlockHeld(file: string): boolean {
+  if (!existsSync(file)) return false;
+  return spawnSync('flock', ['-n', file, 'true'], { stdio: 'ignore' }).status === 1;
 }
 const defaultRead = (p: string): string => readFileSync(p, 'utf8');
 
@@ -85,11 +92,23 @@ export function grantCoversLiveLock(grant: SimGrant, flockFile: string, deps: Si
   let pid: unknown;
   try { pid = (JSON.parse(readFile(sidecar)) as { pid?: unknown } | null)?.pid; } catch { return `no readable lock sidecar ${sidecar}`; }
   if (pid !== grant.manager_pid) return `lock sidecar ${sidecar} names pid ${String(pid)}, not the manager pid ${grant.manager_pid}`;
+  if (!(deps.flockHeld ?? defaultFlockHeld)(flockFile)) return `lock ${flockFile} is not held`;
   return null;
 }
 
-/** True when the (already valid) grant lists `account` and the account lock file on disk (`lockHolder`, the parsed file, or null when absent) carries grant === grant.job. */
-export function grantCoversAccount(grant: SimGrant, account: string, lockHolder: { grant?: unknown } | null): boolean {
+/** null when the (already valid) grant covers the vitest machine lock directory `vitestLockDir`, else why not: grant.vitest_lock is that directory and its owner.json names the manager pid. */
+export function grantCoversVitestLock(grant: SimGrant, vitestLockDir: string, deps: SimGrantDeps = {}): string | null {
+  const readFile = deps.readFile ?? defaultRead;
+  if (grant.vitest_lock !== vitestLockDir) return `grant vitest_lock ${grant.vitest_lock ?? 'null'} is not ${vitestLockDir}`;
+  const owner = `${vitestLockDir}/owner.json`;
+  let pid: unknown;
+  try { pid = (JSON.parse(readFile(owner)) as { pid?: unknown } | null)?.pid; } catch { return `no readable vitest lock owner ${owner}`; }
+  if (pid !== grant.manager_pid) return `vitest lock owner ${owner} names pid ${String(pid)}, not the manager pid ${grant.manager_pid}`;
+  return null;
+}
+
+/** True when the (already valid) grant lists `account` and the account lock file on disk (`lockHolder`, the parsed file, or null when absent) carries grant === grant.job and pid === grant.manager_pid. */
+export function grantCoversAccount(grant: SimGrant, account: string, lockHolder: { grant?: unknown; pid?: unknown } | null): boolean {
   if (!lockHolder || typeof lockHolder !== 'object') return false;
-  return grant.accounts.includes(account.toLowerCase()) && lockHolder.grant === grant.job;
+  return grant.accounts.includes(account.toLowerCase()) && lockHolder.grant === grant.job && lockHolder.pid === grant.manager_pid;
 }

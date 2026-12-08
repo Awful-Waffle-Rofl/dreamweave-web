@@ -25,6 +25,10 @@ setTimeout(() => { console.error('selftest watchdog: still running after 60 s');
 const MUTANT = process.env.PERF_PREFLIGHT_MUTANT ?? '';
 if (MUTANT && MUTANT !== 'no-idle') { console.error(`unknown PERF_PREFLIGHT_MUTANT ${MUTANT}`); process.exit(2); }
 
+// A shell holding a valid sim manager grant must not change this self-test (runLive would skip the locks it checks).
+delete process.env.SIM_GRANT;
+delete process.env.SIM_GRANT_FILE;
+
 let fail = 0;
 const check = (name: string, ok: boolean, detail = '') => { if (!ok) { fail++; console.error(`FAIL ${name} ${detail}`); } else console.log(`ok   ${name} ${detail}`); };
 

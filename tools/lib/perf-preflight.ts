@@ -24,7 +24,7 @@
  */
 import { spawn } from 'node:child_process';
 import { mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { grantCoversLiveLock, readSimGrant, type SimGrantDeps } from './sim-grant.ts';
+import { grantCoversLiveLock, grantCoversVitestLock, readSimGrant, type SimGrantDeps } from './sim-grant.ts';
 
 export interface RunResult { code: number; stdout: string }
 /** Run a command; reject on spawn failure or timeout. */
@@ -516,9 +516,14 @@ function runLiveLocked(fn: (pf: PreflightResult) => Promise<number>, opts: Prefl
   const log = opts.log ?? defaultLog;
   const g = readSimGrant(opts.grantEnv, opts.grantDeps);
   if (g.grant) {
-    const why = grantCoversLiveLock(g.grant, opts.flockFile ?? LIVE_STACK_LOCK, opts.grantDeps);
+    // Both locks must be demonstrably the manager's: the live-stack flock (held, sidecar names the manager) and the vitest lock (owner.json names it).
+    const why = grantCoversLiveLock(g.grant, opts.flockFile ?? LIVE_STACK_LOCK, opts.grantDeps)
+      ?? grantCoversVitestLock(g.grant, opts.vitestLockDir ?? VITEST_LOCK_DIR, opts.grantDeps);
     if (why === null) {
       log(`live-lock: held by sim manager job ${g.grant.job}; not taking it`);
+      // Deliberate: withLiveLock sets AC_ACCOUNT_WAIT=600 for its children, and this path does not. Under a covering grant the manager owns the
+      // job's accounts (claimAccount returns a no-op claim for the ones it lists), so a tool must not sit 600 s on an account the grant does not
+      // list; AC_ACCOUNT_WAIT stays as the caller set it.
       return body();
     }
     log(`sim-grant: ignored (${why})`);

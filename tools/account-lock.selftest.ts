@@ -19,6 +19,10 @@ import { gameUrl } from './lib/game-session.ts';
 import { ACCOUNT as RETAIL_AB_ACCOUNT } from './retail-ab-scenes.ts';
 import { STREAMING_AB_ACCOUNT } from './gpu-queue-lib.mjs';
 
+// A shell holding a valid sim manager grant must not change this self-test (claimAccount would return a no-op claim for a listed account).
+delete process.env.SIM_GRANT;
+delete process.env.SIM_GRANT_FILE;
+
 let fail = 0;
 const eq = (name: string, got: unknown, want: unknown) => {
   const ok = JSON.stringify(got) === JSON.stringify(want);
