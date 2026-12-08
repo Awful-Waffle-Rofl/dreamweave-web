@@ -464,7 +464,7 @@ export async function runLocation(page: PerfPage, scenario: PerfScenario, opts: 
   return { result, untrusted };
 }
 
-async function teleportTo(page: PerfPage, c: Candidate, deps: SweepDeps, log: (s: string) => void): Promise<boolean> {
+export async function teleportTo(page: PerfPage, c: Candidate, deps: SweepDeps, log: (s: string) => void): Promise<boolean> {
   const cmd = telelocFor(c.cell, c.lx, c.ly, c.y, 0);
   for (let attempt = 0; attempt < 2; attempt++) {
     await page.evaluate(`window.acDebug.sendChat(${JSON.stringify(cmd)})`);
@@ -481,7 +481,7 @@ async function teleportTo(page: PerfPage, c: Candidate, deps: SweepDeps, log: (s
 }
 
 /** Wait for the streamed content to stop changing after a teleport (the landblock census unchanged over two reads) and the camera to hold still. */
-async function settleScene(page: PerfPage): Promise<void> {
+export async function settleScene(page: PerfPage): Promise<void> {
   await page.waitForTimeout(POSITION_SETTLE_MS);
   let last = '';
   for (let i = 0; i < 20; i++) {
@@ -493,7 +493,7 @@ async function settleScene(page: PerfPage): Promise<void> {
   }
 }
 
-async function settleCamera(page: PerfPage): Promise<void> {
+export async function settleCamera(page: PerfPage): Promise<void> {
   let last = '';
   for (let i = 0; i < 20; i++) {
     await page.waitForTimeout(150);

@@ -23,7 +23,7 @@
  * not what keeps the shadows unchanged here: the order is. It is kept for symmetry with the doorway cull. With no openings known, nothing is clipped.
  */
 import * as THREE from 'three';
-import { BACKDROP_CLIP_PAD, PASS_OUTSIDE, type BackdropClipFrame, type BackdropClipHook, type BackdropClipMode, type BackdropClipSwitch } from '../../scene/IndoorView.js';
+import { BACKDROP_CLIP_PAD, PASS_OUTSIDE, backdropTrace, type TaggedTraceItem, type BackdropClipFrame, type BackdropClipHook, type BackdropClipMode, type BackdropClipSwitch } from '../../scene/IndoorView.js';
 import { cullHiddenCasters, sunShadowsLive } from '../gfx/shadows/live.js';
 import { pagePerfSwitch } from '../perf/perfSwitch.js';
 import { doorwayCullOn } from './doorwayRectCull.js';
@@ -198,6 +198,7 @@ export class BackdropClip implements BackdropClipHook {
         if (!out) continue;
         culled++;
         if (byBox) st.culledByBox++;
+        if (backdropTrace.on && backdropTrace.cur) backdropTrace.cur.tagged.push(this.traceOf(m, frame.kids[i], byBox, ids, frame.openings.length));
         if (mode.clip === 1) {
           m.visible = false;
           this.hidden.push(m);
@@ -215,6 +216,32 @@ export class BackdropClip implements BackdropClipHook {
     st.unbounded = unbounded;
     st.evaluatedTotal += evaluated;
     st.culledTotal += culled;
+  }
+
+  /** A probe's record of one mesh the rule skipped (acDebug.backdropClipTrace): its bounds, where its box lands on screen and which half-space of each opening rejected it. */
+  private traceOf(m: THREE.Mesh, root: THREE.Object3D, byBox: boolean, ids: number[], nOpenings: number): TaggedTraceItem {
+    const sphere = Array.from(this.sphere);
+    const have = meshWorldCorners(m, this.corners);
+    const c = this.corners;
+    const aabb = have ? [Math.min(...[0, 1, 2, 3, 4, 5, 6, 7].map((i) => c[i * 3])), Math.min(...[0, 1, 2, 3, 4, 5, 6, 7].map((i) => c[i * 3 + 1])), Math.min(...[0, 1, 2, 3, 4, 5, 6, 7].map((i) => c[i * 3 + 2])),
+      Math.max(...[0, 1, 2, 3, 4, 5, 6, 7].map((i) => c[i * 3])), Math.max(...[0, 1, 2, 3, 4, 5, 6, 7].map((i) => c[i * 3 + 1])), Math.max(...[0, 1, 2, 3, 4, 5, 6, 7].map((i) => c[i * 3 + 2]))] : [];
+    let ndc: TaggedTraceItem['ndc'] = null;
+    let behind = 0;
+    if (have) {
+      const e = this.viewProj.elements;
+      for (let i = 0; i < 8; i++) {
+        const x = c[i * 3], y = c[i * 3 + 1], z = c[i * 3 + 2];
+        const w = e[3] * x + e[7] * y + e[11] * z + e[15];
+        if (!(w > 1e-4)) { behind++; continue; }
+        const nx = (e[0] * x + e[4] * y + e[8] * z + e[12]) / w, ny = (e[1] * x + e[5] * y + e[9] * z + e[13]) / w;
+        ndc = ndc ? { x0: Math.min(ndc.x0, nx), y0: Math.min(ndc.y0, ny), x1: Math.max(ndc.x1, nx), y1: Math.max(ndc.y1, ny) } : { x0: nx, y0: ny, x1: nx, y1: ny };
+      }
+    }
+    const names: string[] = [];
+    for (let o: THREE.Object3D | null = m; o && o !== root.parent; o = o.parent) names.unshift(o.name || o.type);
+    const perOpening: TaggedTraceItem['perOpening'] = [];
+    for (let k = 0; k < nOpenings; k++) perOpening.push({ sphere: this.views.spherePlane(ids[k], sphere[0], sphere[1], sphere[2], sphere[3]), box: have ? this.views.cornersPlane(ids[k], c, 8) : -1 });
+    return { path: names.join('/'), root: root.name, objCellId: (root.userData?.objCellId as number | undefined) ?? null, by: byBox ? 'box' : 'sphere', sphere, aabb, ndc, behind, perOpening };
   }
 
   /** Where this backdrop render's entries start in cullHiddenCasters (null: none were listed). */

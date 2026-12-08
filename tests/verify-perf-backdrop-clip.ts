@@ -12,7 +12,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import * as THREE from 'three';
 import {
-  BACKDROP_CLIP_PAD, boxNdcRect, FULL_VIEW, materialSeesThrough, mergeOpenings, PASS_OUTSIDE, renderIndoorView, seeThroughBoxes,
+  BACKDROP_CLIP_PAD, backdropTrace, boxNdcRect, FULL_VIEW, materialSeesThrough, mergeOpenings, PASS_OUTSIDE, renderIndoorView, seeThroughBoxes,
   type BackdropClipFrame, type CellPortalView, type ClipRect, type IndoorViewContext, type PortalGraph,
 } from '../packages/renderer/src/scene/IndoorView.js';
 import { BackdropClip, WOULD_CULL_KEY, cullableMesh, meshWorldSphere } from '../packages/renderer/src/dreamweave/world/backdropClip.js';
@@ -559,5 +559,42 @@ describe('review round (#327): F2 to F5 and the spanning union', () => {
     const copy = r.map((x) => ({ ...x }));
     expect(mergeOpenings(r, r.length)).toBe(1);
     for (const c of copy) expect(r[0].x0 <= c.x0 && r[0].x1 >= c.x1 && r[0].y0 <= c.y0 && r[0].y1 >= c.y1).toBe(true);
+  });
+});
+
+describe('the probe trace (acDebug.backdropClipTrace)', () => {
+  afterEach(() => { backdropTrace.on = false; backdropTrace.frames.length = 0; backdropTrace.cur = null; });
+
+  it('off (the default) records nothing', () => {
+    const clip = new BackdropClip(); clip.clipDebug = true; clip.clipDry = true;
+    frame(world(), clip);
+    expect(backdropTrace.frames).toHaveLength(0);
+  });
+
+  it('on: records the openings, the flood, the portal decisions and, per tagged mesh, the half-space that rejected it', () => {
+    backdropTrace.on = true;
+    const graph = (): PortalGraph => new Map([[0x101, [squarePortal(0xffff, -4), squarePortal(0x102, -4, 2.5)]], [0x102, []]]);
+    const w = world();
+    const c102 = new THREE.Group(); c102.name = 'envcell_00010102'; c102.userData.envCellId = 0x00010102;
+    c102.add(Object.assign(new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.MeshBasicMaterial()), { frustumCulled: false }));
+    w.scene.add(c102);
+    const clip = new BackdropClip(); clip.clipDebug = true; clip.clipDry = true;
+    frame(w, clip, { cells: new Set([0x101, 0x102]), portalGraph: graph() });
+    expect(backdropTrace.frames).toHaveLength(1);
+    const f = backdropTrace.frames[0];
+    expect(f).toMatchObject({ bounded: true, viewerCell: 0x101 });
+    expect(f.flooded.map((c) => c.cell).sort()).toEqual([0x101, 0x102]);
+    expect(f.portals.map((p) => `${p.other.toString(16)}:${p.result}`).sort()).toEqual(['102:skipped-flooded', 'ffff:opening']);
+    expect(f.openings).toHaveLength(1);
+    expect(f.openings[0]).toMatchObject({ source: 'portal', cell: 0x101, other: 0xffff });
+    expect(f.merged).toHaveLength(1);
+    // The tagged set is what the dry rule tagged (B right of the opening, C behind the eye, F above it) and each names the half-space that rejected it.
+    const byPath = new Map(f.tagged.map((t) => [t.path, t]));
+    expect([...byPath.keys()].sort()).toEqual(['B', 'C', 'F']);
+    expect(byPath.get('B')!.perOpening[0].sphere, 'B is past the right edge').toBe(1);
+    expect(byPath.get('F')!.perOpening[0].sphere, 'F is above the top edge').toBe(3);
+    expect(byPath.get('C')!.perOpening[0].sphere, 'C is behind the eye: some half-space rejects it').toBeGreaterThanOrEqual(0);
+    expect(byPath.get('C')!.behind, 'all 8 corners of C are behind the eye').toBe(8);
+    for (const t of f.tagged) expect(t.by).toBe('sphere');
   });
 });

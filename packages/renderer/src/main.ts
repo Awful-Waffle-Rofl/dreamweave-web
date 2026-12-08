@@ -60,7 +60,7 @@ import { CameraController } from './scene/CameraController.js';
 import { CAMERA_DEFAULT_PIVOT_Z, CAMERA_IN_HEAD_Y, TRACK_TARGET_OFFSET_Z, blipResetsViewer, cameraPlayerTranslucency } from './scene/RetailCamera.js';
 import { surfaceViewerCell, surfaceViewerDistance, type SurfaceViewerWorld } from './scene/ViewerBoom.js';
 import { boomDistanceWithObjects, createViewerObjectSweep } from './scene/ViewerObjectSweep.js';
-import { cameraGateView, cellPortalGraph, outsidePortalPolygons, type IndoorViewContext, type PortalGraph, type PortalPolygon } from './scene/IndoorView.js';
+import { backdropTrace, cameraGateView, cellPortalGraph, outsidePortalPolygons, type IndoorViewContext, type PortalGraph, type PortalPolygon } from './scene/IndoorView.js';
 import { RetailCameraRig } from './scene/RetailCameraRig.js';
 import { RendererWarmup, PARALLEL_COMPILE_EXT, programSignature } from './scene/RendererWarmup.js';
 import { ancestryKind } from './scene/WarmupTimeline.js';
@@ -18204,6 +18204,12 @@ async function main() {
        * surfaces, undrawn polygons) are hidden for that one render. OFF by default (`?backdropclip=1` on a build that honours URL overrides); a value overrides the page switch, `null` follows it again, `dry`
        * (second argument) tags what it would hide (userData.dwWouldCull) and hides nothing. No argument reports only.
        */
+      // A probe's trace of the backdrop clip (tools/probe-backdrop-clip-pose.ts): `on` starts/stops recording (clear drops the frames); answers the last frames recorded (IndoorView.backdropTrace).
+      backdropClipTrace: (on?: boolean, clear?: boolean) => {
+        if (on !== undefined) backdropTrace.on = !!on;
+        if (clear) { backdropTrace.frames.length = 0; backdropTrace.cur = null; }
+        return { on: backdropTrace.on, frames: backdropTrace.frames };
+      },
       setBackdropClip: (on?: boolean | null, dry?: boolean) => {
         if (on !== undefined) { backdropClip.clipDebug = on === null ? null : !!on; backdropClip.clipDry = !!dry; }
         return { on: backdropClip.clipDebug ?? backdropClipOn(), override: backdropClip.clipDebug, dry: backdropClip.clipDry || backdropClipDryOn(), ...backdropClip.stats };

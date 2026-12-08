@@ -550,6 +550,58 @@ export function boxNdcRect(b: ArrayLike<number>, o: number, world: THREE.Matrix4
   return any;
 }
 
+/**
+ * A probe's view of the backdrop clip (tools/probe-backdrop-clip-pose.ts, acDebug.backdropClipTrace): OFF, and free when off (one boolean read per frame and per
+ * opening). When on, `openingsFor` records every opening BEFORE the merge with its source, the flooded cells, why each portal of a flooded cell is or is not an
+ * opening, and the BackdropClip adds the meshes it tagged with the half-space each opening rejected them by.
+ */
+export interface OpeningTraceItem {
+  source: 'portal' | 'hole' | 'see-through';
+  /** The cell the opening belongs to (low 16 bits). */
+  cell: number;
+  /** A portal's far cell (0xFFFF = the landscape); null for a surface. */
+  other: number | null;
+  /** The viewer's signed distance to a portal's plane, and whether the flood could look through it from there. */
+  d: number | null;
+  open: boolean | null;
+  rect: ClipRect;
+}
+export interface PortalTraceItem { cell: number; other: number; d: number | null; open: boolean; floodedOther: boolean; drawnOther: boolean; result: 'skipped-flooded' | 'opening' | 'no-image' }
+export interface TaggedTraceItem {
+  path: string;
+  root: string;
+  objCellId: number | null;
+  by: 'sphere' | 'box';
+  sphere: number[];
+  aabb: number[];
+  /** NDC rectangle of the box corners in front of the eye (null: none), and how many corners are at or behind the eye. */
+  ndc: ClipRect | null;
+  behind: number;
+  /** Per opening (the merged list's order): the first padded half-space plane (0 left, 1 right, 2 bottom, 3 top) the sphere is outside, and the box is outside; -1 none. */
+  perOpening: { sphere: number; box: number }[];
+}
+export interface BackdropTraceFrame {
+  n: number;
+  bounded: boolean;
+  why: string;
+  viewerCell: number;
+  flooded: { cell: number; rect: ClipRect; drawn: boolean }[];
+  portals: PortalTraceItem[];
+  openings: OpeningTraceItem[];
+  merged: ClipRect[];
+  tagged: TaggedTraceItem[];
+}
+export const backdropTrace: { on: boolean; n: number; cur: BackdropTraceFrame | null; frames: BackdropTraceFrame[] } = { on: false, n: 0, cur: null, frames: [] };
+const TRACE_KEEP = 24;
+function traceStart(viewerCell: number | undefined): BackdropTraceFrame {
+  const f: BackdropTraceFrame = { n: backdropTrace.n++, bounded: false, why: '', viewerCell: viewerCell ?? -1, flooded: [], portals: [], openings: [], merged: [], tagged: [] };
+  backdropTrace.cur = f;
+  backdropTrace.frames.push(f);
+  if (backdropTrace.frames.length > TRACE_KEEP) backdropTrace.frames.shift();
+  return f;
+}
+const copyRect = (r: ClipRect): ClipRect => ({ x0: r.x0, y0: r.y0, x1: r.x1, y1: r.y1 });
+
 /** Scratch of openingsFor: the cell ids (low 16 bits) with a drawn group this frame. */
 const openDrawn = new Set<number>();
 
@@ -587,8 +639,9 @@ export function mergeOpenings(r: ClipRect[], n: number): number {
  */
 export function openingsFor(ctx: IndoorViewContext, camera: THREE.Camera, kids: ArrayLike<THREE.Object3D>, pass: ArrayLike<number>, out: ClipRect[]): boolean {
   const graph = ctx.portalGraph, clips = ctx.cellClip;
-  if (!graph || !clips || ctx.viewerCell === undefined || !graph.has(ctx.viewerCell) || !ctx.outsidePortals) return false;
-  if (!nearPlaneInsideCell(camera, ctx)) return false;
+  const tr = backdropTrace.on ? traceStart(ctx.viewerCell) : null;
+  if (!graph || !clips || ctx.viewerCell === undefined || !graph.has(ctx.viewerCell) || !ctx.outsidePortals) { if (tr) tr.why = 'no portal data / flood'; return false; }
+  if (!nearPlaneInsideCell(camera, ctx)) { if (tr) tr.why = 'near plane leaves the eye cell'; return false; }
   openViewProj.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
   camera.getWorldPosition(openEye);
   const ex = openEye.x, ey = openEye.z, ez = openEye.y;
@@ -602,10 +655,11 @@ export function openingsFor(ctx: IndoorViewContext, camera: THREE.Camera, kids: 
     const id = kids[i].userData?.envCellId as number | undefined;
     if (id !== undefined) openDrawn.add(id & 0xffff);
   }
-  if (!openDrawn.has(ctx.viewerCell)) return false;
+  if (!openDrawn.has(ctx.viewerCell)) { if (tr) tr.why = 'viewer cell has no drawn group'; return false; }
+  if (tr) for (const [cell, rect] of clips) tr.flooded.push({ cell, rect: copyRect(rect), drawn: openDrawn.has(cell) });
   for (const [cell, rect] of clips) {
     const portals = graph.get(cell);
-    if (!portals) return false;
+    if (!portals) { if (tr) tr.why = `no portals for flooded cell ${cell}`; return false; }
     for (const p of portals) {
       let d = 0;
       let open = true;
@@ -614,10 +668,13 @@ export function openingsFor(ctx: IndoorViewContext, camera: THREE.Camera, kids: 
         open = p.requirePositive ? d >= -PORTAL_PLANE_EPSILON : d <= PORTAL_PLANE_EPSILON;
       }
       // The flood looked through this portal into a cell it reached: that cell's own pass draws there.
-      if (p.other !== 0xffff && open && clips.has(p.other) && openDrawn.has(p.other)) continue;
+      const skip = p.other !== 0xffff && open && clips.has(p.other) && openDrawn.has(p.other);
+      const pt: PortalTraceItem | null = tr ? { cell, other: p.other, d: p.plane ? d : null, open, floodedOther: clips.has(p.other), drawnOther: openDrawn.has(p.other), result: skip ? 'skipped-flooded' : 'opening' } : null;
+      if (pt) tr!.portals.push(pt);
+      if (skip) continue;
       const o = nextOpening();
-      if (!p.plane || p.verts.length < 3 || Math.abs(d) <= PORTAL_PLANE_EPSILON) { o.x0 = rect.x0; o.y0 = rect.y0; o.x1 = rect.x1; o.y1 = rect.y1; continue; }
-      if (!portalClipRect(p.verts, openViewProj, rect, o)) openUsed--;
+      if (!p.plane || p.verts.length < 3 || Math.abs(d) <= PORTAL_PLANE_EPSILON) { o.x0 = rect.x0; o.y0 = rect.y0; o.x1 = rect.x1; o.y1 = rect.y1; if (tr) tr.openings.push({ source: 'portal', cell, other: p.other, d: p.plane ? d : null, open, rect: copyRect(o) }); continue; }
+      if (!portalClipRect(p.verts, openViewProj, rect, o)) { openUsed--; if (pt) pt.result = 'no-image'; } else if (tr) tr.openings.push({ source: 'portal', cell, other: p.other, d, open, rect: copyRect(o) });
     }
   }
   for (let i = 0; i < kids.length; i++) {
@@ -625,17 +682,19 @@ export function openingsFor(ctx: IndoorViewContext, camera: THREE.Camera, kids: 
     const kid = kids[i];
     const holes = kid.userData?.holeBoxes as Float32Array | undefined;
     if (kid.userData?.envCellId === undefined) continue;
-    if (holes) for (let k = 0; k + 5 < holes.length; k += 6) { const o = nextOpening(); if (!boxNdcRect(holes, k, kid.matrixWorld, openViewProj, o)) openUsed--; }
+    const kidCell = (kid.userData.envCellId as number) & 0xffff;
+    if (holes) for (let k = 0; k + 5 < holes.length; k += 6) { const o = nextOpening(); if (!boxNdcRect(holes, k, kid.matrixWorld, openViewProj, o)) openUsed--; else if (tr) tr.openings.push({ source: 'hole', cell: kidCell, other: null, d: null, open: null, rect: copyRect(o) }); }
     for (const child of kid.children) {
       if (!(child as THREE.Mesh).isMesh || child.userData?.cellGeometry !== true) continue;
       const boxes = seeThroughBoxes(child as THREE.Mesh);
       if (!boxes) continue;
-      for (let k = 0; k + 5 < boxes.length; k += 6) { const o = nextOpening(); if (!boxNdcRect(boxes, k, child.matrixWorld, openViewProj, o)) openUsed--; }
+      for (let k = 0; k + 5 < boxes.length; k += 6) { const o = nextOpening(); if (!boxNdcRect(boxes, k, child.matrixWorld, openViewProj, o)) openUsed--; else if (tr) tr.openings.push({ source: 'see-through', cell: kidCell, other: null, d: null, open: null, rect: copyRect(o) }); }
     }
   }
   const n = mergeOpenings(openRects, openUsed);
   out.length = 0;
   for (let i = 0; i < n; i++) out.push(openRects[i]);
+  if (tr) { tr.bounded = true; tr.why = `${openUsed} openings merged to ${n}`; for (let i = 0; i < n; i++) tr.merged.push(copyRect(openRects[i])); }
   return true;
 }
 
