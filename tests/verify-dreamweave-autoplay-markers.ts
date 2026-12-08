@@ -103,6 +103,9 @@ describe('PatrolMarkerOverlay ring occlusion', () => {
       expect(mat.depthWrite).toBe(false);
       expect(mat.polygonOffset).toBe(true);
       expect(mat.polygonOffsetFactor).toBeLessThan(0);
+      expect(mat.polygonOffsetUnits).toBeLessThan(0);
+      expect(mat.transparent).toBe(true);
+      expect(m.renderOrder).toBe(11);
     }
   });
 });
