@@ -17,6 +17,7 @@ import {
 } from '../tools/lib/perf-scenario.ts';
 import { crowdScenarioFiles } from '../tools/gen-crowd-scenarios.ts';
 import { parseRestoreArgs, restoreGameUrl, restoreSession } from '../tools/perf-crowd-restore.ts';
+import { perfLoginUrl } from '../tools/lib/perf-login-url.ts';
 import { cmdCheck, cmdImport, cmdList } from '../tools/perf-scenario.ts';
 import { CrowdTargetError, assertLocalCrowdTarget, restoreOwedPath } from '../tools/lib/crowd-spawn.ts';
 import { farLimitBoom } from '../packages/renderer/src/dreamweave/perf/cameraFarLimit.ts';
@@ -817,7 +818,25 @@ describe('review round 2: R1 (RESTORE-OWED repaired by goto), N4 (no restore aft
   it('smoke fix: the restore tool logs in with restoreGameUrl (debug=1), not the bare gameUrl', () => {
     const src = readFileSync(join(__dirname, '..', 'tools', 'perf-crowd-restore.ts'), 'utf8');
     expect(src).toMatch(/const url = await restoreGameUrl\(\);/);
+    expect(src).toMatch(/perfLoginUrl\('perf-crowd-restore', env\)/);
     expect(src).not.toMatch(/gameUrl\(\{ role: 'perf', cb: 'perf-crowd-restore' \}\)/);
+  });
+  it('perfLoginUrl (shared by the restore, the world reset and the probe): debug=1 and diag=1, the perf account, the local server, and the tool\'s own cb', async () => {
+    const env = { AC_BASE: 'http://127.0.0.1:3233/', AC_BRIDGE: 'ws://127.0.0.1:9090', AC_ACCOUNT: 'perfacjs' } as NodeJS.ProcessEnv;
+    for (const cb of ['perf-world-reset', 'perf-crowd-restore', 'perf-drawcall-probe']) {
+      const url = new URL(await perfLoginUrl(cb, env));
+      expect(url.origin, cb).toBe('http://127.0.0.1:3233');
+      expect(url.searchParams.get('debug'), cb).toBe('1');
+      expect(url.searchParams.get('diag'), cb).toBe('1');
+      expect(url.searchParams.get('account'), cb).toBe('perfacjs');
+      expect(url.searchParams.get('cb'), cb).toBe(cb);
+      expect(() => assertLocalCrowdTarget(url.toString()), cb).not.toThrow();
+    }
+  });
+  it('perf-world-reset logs in with perfLoginUrl at BOTH its sites (reset and crowdReset), never the bare gameUrl', () => {
+    const src = readFileSync(join(__dirname, '..', 'tools', 'perf-world-reset.ts'), 'utf8');
+    expect(src.match(/const url = await perfLoginUrl\('perf-world-reset'\)/g)?.length).toBe(2);
+    expect(src).not.toMatch(/gameUrl\(\{ role: 'perf', cb: 'perf-world-reset' \}\)/);
   });
   it('N4: a CrowdTargetError thrown mid-loop propagates and the restore commands are NOT sent to that page', async () => {
     const noRestore = { crowds: ['x'], sweep: false, restore: true, home: 'town-noon' };

@@ -17,6 +17,7 @@ import { RealmError, restoreRealmTask } from './lib/perf-realm.ts';
 import { idleOverrideProblem, runLive } from './lib/perf-preflight.ts';
 import { CrowdTargetError, assertLocalCrowdPage, assertLocalCrowdTarget, cleanupCrowdTask, hasCrowd, sweepCrowdTask } from './lib/crowd-spawn.ts';
 import { resetLiveOpts } from './perf-world-reset.ts';
+import { perfLoginUrl } from './lib/perf-login-url.ts';
 
 const argv = process.argv.slice(2);
 
@@ -86,16 +87,8 @@ export async function restoreSession(page: PerfPage, o: RestoreOptions, scenario
   return code;
 }
 
-/**
- * The restore login's URL: the perf account's login URL like perf-ablate's session (`ablateGameUrl`): `diag=1` and `debug=1`. `debug=1` is what a production-shaped build (the night step's
- * static server) needs to install `window.__ac` / `window.acDebug`; without it the login waits 120 s for a first-run screen or `window.__ac` that never comes ("AC_DW_FILES_DIR is set but
- * neither the first-run screen nor window.__ac appeared") and the restore fails with exit 2 on every try. The Vite dev server always has the globals, so it changes nothing there.
- */
-export async function restoreGameUrl(env: NodeJS.ProcessEnv = process.env): Promise<string> {
-  const { gameUrl, withToolDiagnostics } = await import('./lib/game-session.ts');
-  const base = gameUrl({ role: 'perf', cb: 'perf-crowd-restore', params: [], env });
-  return gameUrl({ role: 'perf', cb: 'perf-crowd-restore', params: withToolDiagnostics(base, [['debug', '1']]), env });
-}
+/** The restore login's URL: `perfLoginUrl` (diag=1, debug=1: see tools/lib/perf-login-url.ts for why the restore needs debug=1 on a production-shaped build). */
+export async function restoreGameUrl(env: NodeJS.ProcessEnv = process.env): Promise<string> { return perfLoginUrl('perf-crowd-restore', env); }
 
 async function run(o: RestoreOptions): Promise<number> {
   const scenarios = o.crowds.map((n) => { const s = loadScenario(n); if (!hasCrowd(s)) throw new Error(`scenario ${n} has no population.spawn`); return s; });
