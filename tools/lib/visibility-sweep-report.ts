@@ -308,11 +308,15 @@ function indoorHtml(l: LocationResult): string {
   const t = indoorTotals(l.poses);
   const h: string[] = [];
   h.push(`<h3>Indoor poses: views from inside buildings</h3>`);
-  h.push(`<p>${g.trusted ? 'TRUSTED' : '<span class="bad">NOT TRUSTED' + (g.aborted ? ' (aborted: ' + esc(g.aborted) + ')' : '') + '</span>'}: ${g.posesTrusted} of ${g.posesCaptured} indoor poses trusted (${pct(g.trustedShare * 100)}), ${g.positionsUsed} positions x ${g.want.yaws} yaws; env cells with a standing point: ${g.candidates.found} of ${g.candidates.tested}. GPU time measured on ${t.gpuPoses} of ${t.poses} poses${t.gpuPoses === 0 ? ' (<b>unavailable</b>: EXT_disjoint_timer_query_webgl2 missing, disjoint or unanswered on this machine)' : ''}.</p>`);
-  h.push(`<p class="big">Submitted draws per indoor pose <b>${f1(g.aggregate.drawsMean)}</b>; zero in the final image <b>${f1(g.aggregate.wastedMean)}</b> on average (p50 ${f1(g.aggregate.wastedP50)}, p90 ${f1(g.aggregate.wastedP90)}), counted over the judged passes only.</p>`);
-  h.push(sideBySideHtml(g.aggregate, g.aggregateAll));
-  h.push(bucketChartSvg(g.aggregate));
-  h.push(table(['bucket', 'mean draws/pose', 'p50', 'p90', 'max', 'poses with any'], g.aggregate.buckets.map((b) => [b.label, f1(b.mean), f1(b.p50), f1(b.p90), f1(b.max), b.poses]), [1, 2, 3, 4, 5]));
+  // A pinned location's own row IS its indoor group (the same object), so the trust line, totals, chart and bucket table above would be printed twice: only what the headline lacks (passes, ranking) follows.
+  if (l.kind === 'pinned') h.push(`<p>GPU time measured on ${t.gpuPoses} of ${t.poses} poses${t.gpuPoses === 0 ? ' (<b>unavailable</b>: EXT_disjoint_timer_query_webgl2 missing, disjoint or unanswered on this machine)' : ''}.</p>`);
+  else {
+    h.push(`<p>${g.trusted ? 'TRUSTED' : '<span class="bad">NOT TRUSTED' + (g.aborted ? ' (aborted: ' + esc(g.aborted) + ')' : '') + '</span>'}: ${g.posesTrusted} of ${g.posesCaptured} indoor poses trusted (${pct(g.trustedShare * 100)}), ${g.positionsUsed} positions x ${g.want.yaws} yaws; env cells with a standing point: ${g.candidates.found} of ${g.candidates.tested}. GPU time measured on ${t.gpuPoses} of ${t.poses} poses${t.gpuPoses === 0 ? ' (<b>unavailable</b>: EXT_disjoint_timer_query_webgl2 missing, disjoint or unanswered on this machine)' : ''}.</p>`);
+    h.push(`<p class="big">Submitted draws per indoor pose <b>${f1(g.aggregate.drawsMean)}</b>; zero in the final image <b>${f1(g.aggregate.wastedMean)}</b> on average (p50 ${f1(g.aggregate.wastedP50)}, p90 ${f1(g.aggregate.wastedP90)}), counted over the judged passes only.</p>`);
+    h.push(sideBySideHtml(g.aggregate, g.aggregateAll));
+    h.push(bucketChartSvg(g.aggregate));
+    h.push(table(['bucket', 'mean draws/pose', 'p50', 'p90', 'max', 'poses with any'], g.aggregate.buckets.map((b) => [b.label, f1(b.mean), f1(b.p50), f1(b.p90), f1(b.max), b.poses]), [1, 2, 3, 4, 5]));
+  }
   h.push('<h4>Passes by kind (all indoor poses)</h4>');
   h.push(table(['pass kind', 'passes', 'draws per pose', 'triangles per pose', 'GPU ms (mean of measured)', 'judged'], t.byKind.map((k) => [k.kind, k.passes, f1(k.draws / Math.max(1, t.poses)), f1(k.tris / Math.max(1, t.poses)), msText(k.ms), `${k.judged} of ${k.passes}`]), [1, 2, 3, 4, 5]));
   h.push(`<h4>Unjudged passes</h4><p>${t.unjudged.passes} passes could not be replayed faithfully: ${t.unjudged.draws} draws and ${t.unjudged.tris} triangles the game drew in them, counted here and in the ranking, left out of every waste number${t.unjudged.reasons.length ? '. By reason: ' + esc(t.unjudged.reasons.map(([r, n]) => `${n}x ${r}`).join('; ')) : ''}.</p>`);

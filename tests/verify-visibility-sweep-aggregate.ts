@@ -339,6 +339,25 @@ describe('indoor frames in the aggregate and the report', () => {
     expect(c).toContain('GPU time measured on 0 of 2 poses (EXT_disjoint_timer_query_webgl2 unavailable or unanswered)');
     expect(c).toMatch(/\| 1 \| pos 0 yaw 0 \| 0xa1a40165 \| unavailable \|/);
   });
+  it('a pinned location, whose own row is its indoor group, prints the trust line, totals and bucket table once; a town keeps its indoor ones', () => {
+    const f = file([summary(0, 12), summary(1, 31.5)]);
+    const loc = f.locations[0];
+    loc.posesCaptured = 2; loc.posesTrusted = 2; loc.trustedShare = 1; loc.aggregate = loc.indoor!.aggregate; loc.aggregateAll = loc.indoor!.aggregateAll;
+    const count = (h: string, needle: string): number => h.split(needle).length - 1;
+    const h = renderSweepHtml(f);
+    expect(count(h, 'Submitted draws per pose <b>'), 'the headline').toBe(1);
+    expect(count(h, 'Submitted draws per indoor pose'), 'no second copy under the indoor heading').toBe(0);
+    expect(count(h, 'Reason buckets'), 'the headline bucket table').toBe(1);
+    expect(count(h, 'poses with any</th>'), 'one bucket table, the headline one').toBe(1);
+    expect(h).toContain('Indoor poses: views from inside buildings');
+    expect(h).toContain('Passes by kind');
+    expect(h).toContain('ranked by GPU frame time');
+    expect(h).toContain('GPU time measured on 2 of 2 poses');
+    loc.kind = 'town';
+    const t = renderSweepHtml(f);
+    expect(count(t, 'Submitted draws per indoor pose'), 'a town keeps its indoor group numbers').toBe(1);
+    expect(count(t, 'poses with any</th>')).toBe(2);
+  });
   it('a location with no indoor group prints no indoor section', () => {
     const f = file([]);
     f.locations[0].indoor = null;
