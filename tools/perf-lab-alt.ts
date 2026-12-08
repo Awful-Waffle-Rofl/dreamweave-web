@@ -7,7 +7,7 @@
  *   3. preflight  tools/perf-preflight.ts in PERF_HOST=alt mode (exit 10 = skip, 2 = error)
  *   4. edge       tools/perf-edge.ts: headless Edge in session 0 with its CDP port
  *   5. prep       tools/perf-alt-prep.ts: build, dat import, character, exit from the Loom
- *   6. perf-ab    --aa (floor build) or --base/--cand
+ *   6. perf-ab    --aa (an A/A floor build; A/B is not supported on the alt PC yet: the synced tree has no git history)
  *
  * Cleanup runs however the run ends (also on SIGTERM/SIGINT): `perf-edge stop` and a TERM then KILL of the bridge's whole process group.
  * Exit code: that of the first step that failed, else perf-ab's. perf-ab exit 3 means the FLOOR IS NOT COMPLETE YET, which is not a failure (the
@@ -18,7 +18,7 @@ import { existsSync, mkdirSync, openSync, readFileSync, writeFileSync } from 'no
 import { join } from 'node:path';
 import {
   ALT_USAGE, EDGE_START_TIMEOUT_S, EDGE_STOP_TIMEOUT_S, EXIT_USAGE, OUT_DIR, PREFLIGHT_TIMEOUT_S, PREP_TIMEOUT_S,
-  altEnv, describeExit, finalLines, parseAltArgs, perfAbArgv, type AltOptions, type StepRecord,
+  altEnv, describeExit, finalLines, parseAltArgs, passwordProblem, perfAbArgv, type AltOptions, type StepRecord,
 } from './lib/perf-alt.ts';
 
 export const SYNTHETIC_MARKER = 'perf-lab-alt-synthetic';
@@ -61,7 +61,7 @@ export function stepArgvs(o: AltOptions, sha: string, outDir: string): { preflig
 /** The plan a dry run prints: what each step would run, with its ceiling. The sha is a placeholder (computing it would write a git repo). */
 export function planLines(o: AltOptions): string[] {
   const a = stepArgvs(o, '<tree-sha>', `<cwd>/${OUT_DIR}`);
-  const L = [`[perf-lab-alt] plan (${o.cand ? 'A/B' : 'A/A floor build'}, scenario ${o.scenario}, label ${o.label}):`];
+  const L = [`[perf-lab-alt] plan (A/A floor build, scenario ${o.scenario}, label ${o.label}):`];
   L.push(`  sha        a revision for the synced tree`);
   L.push(`  bridge     ${a.bridge.join(' ')}   (own process group; killed at the end)`);
   L.push(`  preflight  ${a.preflight.join(' ')}   (ceiling ${PREFLIGHT_TIMEOUT_S} s)`);
@@ -83,14 +83,13 @@ export async function runAlt(o: AltOptions, deps: AltDeps, base: NodeJS.ProcessE
   let bridgePid: number | null = null;
   let edgeUp = false;
   let code = 0;
-  const ab = !!o.cand;
   const step = async (name: string, argv: string[], timeoutS: number, extra: NodeJS.ProcessEnv = {}): Promise<number> => {
     deps.log(`[perf-lab-alt] STEP ${name}`);
     const t0 = deps.now();
     const c = await deps.runStep({ name, argv, timeoutS, env: { ...env, ...extra } });
     const seconds = Math.round((deps.now() - t0) / 1000);
     records.push({ step: name, code: c, seconds });
-    deps.log(`[perf-lab-alt] ${name} exit ${c} after ${seconds} s${c === 0 ? '' : `: ${describeExit(name, c, ab).text}`}`);
+    deps.log(`[perf-lab-alt] ${name} exit ${c} after ${seconds} s${c === 0 ? '' : `: ${describeExit(name, c).text}`}`);
     return c;
   };
   try {
@@ -130,7 +129,7 @@ export async function runAlt(o: AltOptions, deps: AltDeps, base: NodeJS.ProcessE
       deps.log(`[perf-lab-alt] edge-stop exit ${c} after ${Math.round((deps.now() - t0) / 1000)} s`);
     }
     if (bridgePid !== null) { await deps.killGroup(bridgePid); deps.log(`[perf-lab-alt] bridge group ${bridgePid} stopped`); }
-    for (const l of finalLines(records, code, ab)) deps.log(l);
+    for (const l of finalLines(records, code)) deps.log(l);
   }
 }
 
@@ -218,16 +217,18 @@ export function realDeps(cwd: string = process.cwd()): AltDeps & { cancel(): voi
   };
 }
 
-export async function main(argv: string[], deps?: AltDeps & { cancel?: () => void }): Promise<number> {
+export async function main(argv: string[], deps?: AltDeps & { cancel?: () => void }, env: NodeJS.ProcessEnv = process.env): Promise<number> {
   let o: AltOptions;
-  try { o = parseAltArgs(argv); } catch (e) { console.error(`[perf-lab-alt] ${(e as Error).message}\n${ALT_USAGE}`); return EXIT_USAGE; }
+  try { o = parseAltArgs(argv, env); } catch (e) { console.error(`[perf-lab-alt] ${(e as Error).message}\n${ALT_USAGE}`); return EXIT_USAGE; }
   if (o.help) { console.log(ALT_USAGE); return 0; }
   if (o.dryRun) { for (const l of planLines(o)) console.log(l); return 0; }
+  const noPassword = passwordProblem(env);
+  if (noPassword) { console.error(`[perf-lab-alt] ${noPassword}`); return EXIT_USAGE; }
   const d = deps ?? realDeps();
   const onSignal = (sig: string): void => { d.log(`[perf-lab-alt] ${sig}: stopping the running step, then cleaning up`); d.cancel?.(); };
   const handlers: [NodeJS.Signals, () => void][] = [['SIGTERM', () => onSignal('SIGTERM')], ['SIGINT', () => onSignal('SIGINT')], ['SIGHUP', () => onSignal('SIGHUP')]];
   for (const [s, h] of handlers) process.on(s, h);
-  try { return await runAlt(o, d); } finally { for (const [s, h] of handlers) process.off(s, h); }
+  try { return await runAlt(o, d, env); } finally { for (const [s, h] of handlers) process.off(s, h); }
 }
 
 if (process.argv[1] && /perf-lab-alt\.ts$/.test(process.argv[1])) {

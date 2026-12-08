@@ -3,7 +3,7 @@
  * (tools/perf-lab-alt.ts), the environment the alt side gives its children, and the words used to report an exit code. Everything here is pure (no
  * process, no files) so tests/verify-perf-lab-alt-command.ts can pin it. Procedure: docs/perf-lab.md section 7.
  *
- * Exit-code convention (perf-lab, from tools/perf-ab.ts): 0 a result was written; 3 nothing comparable / floor not complete yet / interrupted
+ * Exit-code convention (perf-lab, from tools/perf-ab.ts): 0 a result was written; 3 floor not complete yet / interrupted
  * (NOT a failure of the run: see describeExit); 10 preflight skip (the machine was busy or the owner was active); 2 error; 64 bad arguments;
  * 75 another tool holds the account.
  */
@@ -13,8 +13,9 @@ export const EXIT_USAGE = 64;
 /** The directory (relative to the synced work dir) the alt command writes into and the wrapper pulls back. */
 export const OUT_DIR = 'perf-out';
 export const DEFAULT_SCENARIO = 'dungeon-1';
-export const DEFAULT_ACCOUNT = 'perfalt';
-export const DEFAULT_CHARACTER = 'Perfalt Bench';
+/** Neutral stand-ins: the real perf account and character are passed with --account and --character, never written into the repo. */
+export const DEFAULT_ACCOUNT = 'perfbench';
+export const DEFAULT_CHARACTER = 'Perf Bench Alt';
 export const DEFAULT_TOWN = 'Shoushi';
 export const DEFAULT_POOL = 20;
 export const DEFAULT_BUDGET_MIN = 70;
@@ -26,10 +27,14 @@ export const DEFAULT_DATS_DIR = "/mnt/c/Turbine/Asheron's Call";
 export const DEFAULT_WAIT = '5m';
 /** The env var the wrapper reads for the main PC's LAN address, so the address never has to live in the repo or be typed on every run. */
 export const SERVER_HOST_ENV = 'PERF_ALT_SERVER_HOST';
+/** The login password comes from this variable and nowhere else: there is no default (the account name is NOT used), and its absence is an error. */
+export const PASSWORD_ENV = 'AC_PASSWORD';
+/** The refusal for --base/--cand. */
+export const AB_UNSUPPORTED = 'A/B on the alt PC is not supported yet: the synced tree has no git history, so there is no second rev to compare against. Build the alt floor with this command (A/A) and compare candidates elsewhere';
 /** perf-ab gets its budget plus this long as a hard ceiling (`timeout`): a run that ignores its own budget is killed, not waited for. */
 export const AB_CEILING_SLACK_MIN = 10;
 /** The altpc lease budget is the perf-ab budget plus this: build, Edge start, dat import, character and the cleanup all happen inside it. */
-export const LEASE_SLACK_MIN = 20;
+export const LEASE_SLACK_MIN = 30;
 /** Hard ceilings, in seconds, for the steps before perf-ab. */
 export const PREFLIGHT_TIMEOUT_S = 120;
 export const EDGE_START_TIMEOUT_S = 400;
@@ -41,9 +46,6 @@ export const MIN_POOL = 20;
 export interface AltOptions {
   scenario: string;
   label: string;
-  /** `--cand` given: an A/B of `base` against `cand` (both must be revs that exist in the work dir's repo). Absent: an A/A floor build. */
-  base: string | null;
-  cand: string | null;
   pool: number;
   budgetMin: number;
   /** Hard ceiling for perf-ab, minutes. */
@@ -85,23 +87,23 @@ const ACCOUNT_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$/;
 
 export const ALT_USAGE = `usage: perf-lab-alt --server-host <ACE host> [options]      (or set ${SERVER_HOST_ENV})
   --scenario <a[,b]>      scenario(s) to run (default ${DEFAULT_SCENARIO}; scenarios in the other perf session's areas are NOT refused, see docs/perf-lab.md section 7)
-  --label <l>             run label, a directory name under the runs dir (default alt-aa-<scenario> | alt-ab-<scenario>)
-  --base <rev> --cand <rev>   an A/B of two revs that exist in the work dir's repo (default: an A/A floor build of the synced tree)
+  --label <l>             run label, a directory name under the runs dir (default alt-aa-<scenario>)
   --pool <n>              A/A pool size, integer >= ${MIN_POOL} (default ${DEFAULT_POOL})
   --budget-min <n>        perf-ab budget in minutes (default ${DEFAULT_BUDGET_MIN})
   --timeout-min <n>       hard ceiling for perf-ab in minutes (default budget + ${AB_CEILING_SLACK_MIN})
   --floors-dir <name>     floors directory name under ${OUT_DIR}/ (default floors)
   --idle-min <secs>       ${IDLE_MIN_ENV} for this run (0 = owner present; default: the preflight default)
-  --account <a>           login account (default ${DEFAULT_ACCOUNT}; the password defaults to the account name, AC_PASSWORD overrides)
+  --account <a>           login account (default ${DEFAULT_ACCOUNT}); the password is read from ${PASSWORD_ENV}, which must be set (no default)
   --character <name>      character (default ${DEFAULT_CHARACTER}); --town <town> its starting town (default ${DEFAULT_TOWN})
   --server-port <n> --bridge-port <n> --edge-port <n> --edge-profile <name>   (defaults ${DEFAULT_SERVER_PORT} ${DEFAULT_BRIDGE_PORT} ${DEFAULT_EDGE_PORT} ${DEFAULT_EDGE_PROFILE})
   --dats-dir <WSL path>   the alt PC's client dats (default ${DEFAULT_DATS_DIR}); /mnt/<drive>/... is also handed to the browser as <DRIVE>:\\...
   --prep-only             stop after the build, dat import and character step
   --dry-run               print the plan and exit 0 without starting anything
-exit: perf-ab's exit code passes through. 3 = floor NOT complete yet (or nothing comparable), NOT a failure; 10 = preflight skip; 2 = error; 64 = bad arguments; 75 = account held.`;
+exit: perf-ab's exit code passes through. 3 = floor NOT complete yet, NOT a failure; 10 = preflight skip; 2 = error; 64 = bad arguments; 75 = account held.`;
 
 export const WRAPPER_USAGE = `usage: npm run perf:alt -- --server-host <ACE host> [alt options] [--owner-present] [--wait 5m] [--dry-run]
   Runs the alt-PC lab on the other PC through \`altpc run\` (needs \`altpc\` on PATH) and pulls ${OUT_DIR}/ back.
+  ${PASSWORD_ENV}   the perf account's password, in the environment (required for a real run; it is passed to the alt PC with altpc --env)
   --owner-present   the owner is at the alt PC: run with ${IDLE_MIN_ENV}=0 (the alt PC's own idle gate stays as configured)
   --wait <dur>      how long altpc waits for the perf lease (default ${DEFAULT_WAIT}; for example 90s, 5m, 1h)
   every other flag goes to the alt-side command: run \`npx tsx tools/perf-lab-alt.ts --help\` for the list.`;
@@ -130,7 +132,7 @@ function port(f: string, v: string): number {
 
 export function defaultAltOptions(): AltOptions {
   return {
-    scenario: DEFAULT_SCENARIO, label: '', base: null, cand: null, pool: DEFAULT_POOL, budgetMin: DEFAULT_BUDGET_MIN, timeoutMin: 0, floorsDir: 'floors', idleMin: null,
+    scenario: DEFAULT_SCENARIO, label: '', pool: DEFAULT_POOL, budgetMin: DEFAULT_BUDGET_MIN, timeoutMin: 0, floorsDir: 'floors', idleMin: null,
     account: DEFAULT_ACCOUNT, character: DEFAULT_CHARACTER, town: DEFAULT_TOWN, serverHost: '', serverPort: DEFAULT_SERVER_PORT, bridgePort: DEFAULT_BRIDGE_PORT,
     edgePort: DEFAULT_EDGE_PORT, edgeProfile: DEFAULT_EDGE_PROFILE, datsDir: DEFAULT_DATS_DIR, prepOnly: false, dryRun: false, help: false,
   };
@@ -141,8 +143,7 @@ function altFlag(o: AltOptions, f: string, a: Args): boolean {
   switch (f) {
     case '--scenario': o.scenario = a.value(f); return true;
     case '--label': o.label = a.value(f); return true;
-    case '--base': o.base = a.value(f); return true;
-    case '--cand': o.cand = a.value(f); return true;
+    case '--base': case '--cand': throw new Error(AB_UNSUPPORTED);
     case '--pool': o.pool = posInt(f, a.value(f)); return true;
     case '--budget-min': o.budgetMin = posInt(f, a.value(f)); return true;
     case '--timeout-min': o.timeoutMin = posInt(f, a.value(f)); return true;
@@ -170,10 +171,8 @@ function finishAlt(o: AltOptions, env: NodeJS.ProcessEnv): AltOptions {
   if (!HOST_RE.test(o.serverHost)) throw new Error(`--server-host ${JSON.stringify(o.serverHost)} is not a host name or address`);
   const scenarios = o.scenario.split(',');
   if (scenarios.some((s) => !NAME_RE.test(s))) throw new Error(`--scenario ${JSON.stringify(o.scenario)}: one or more comma-separated scenario names ([A-Za-z0-9._-])`);
-  if (!!o.base !== !!o.cand) throw new Error('--base and --cand go together (an A/B names both revs); leave both off for an A/A floor build of the synced tree');
-  const ab = !!o.cand;
-  if (!ab && o.pool < MIN_POOL) throw new Error(`--pool must be an integer >= ${MIN_POOL} (perf-ab refuses a smaller floor pool), got ${o.pool}`);
-  if (!o.label) o.label = `alt-${ab ? 'ab' : 'aa'}-${scenarios.join('_')}`;
+  if (o.pool < MIN_POOL) throw new Error(`--pool must be an integer >= ${MIN_POOL} (perf-ab refuses a smaller floor pool), got ${o.pool}`);
+  if (!o.label) o.label = `alt-aa-${scenarios.join('_')}`;
   if (!NAME_RE.test(o.label)) throw new Error(`--label ${JSON.stringify(o.label)} must be a directory name ([A-Za-z0-9._-], starting with a letter or digit)`);
   if (!NAME_RE.test(o.floorsDir) || o.floorsDir === '..' || o.floorsDir.includes('..')) throw new Error(`--floors-dir ${JSON.stringify(o.floorsDir)} must be a plain directory name under ${OUT_DIR}/, no slashes or ..`);
   if (!ACCOUNT_RE.test(o.account)) throw new Error(`--account ${JSON.stringify(o.account)} is not a plain account name`);
@@ -181,8 +180,6 @@ function finishAlt(o: AltOptions, env: NodeJS.ProcessEnv): AltOptions {
   if (!/^[A-Za-z][A-Za-z '-]*$/.test(o.town)) throw new Error(`--town ${JSON.stringify(o.town)} is not a town name`);
   if (!NAME_RE.test(o.edgeProfile)) throw new Error(`--edge-profile ${JSON.stringify(o.edgeProfile)} is not a profile name`);
   if (!/^\/[^\0\r\n]+$/.test(o.datsDir)) throw new Error(`--dats-dir ${JSON.stringify(o.datsDir)} must be an absolute WSL path`);
-  if (o.base && !/^[A-Za-z0-9._/~^@{}-]+$/.test(o.base)) throw new Error(`--base ${JSON.stringify(o.base)} is not a git rev`);
-  if (o.cand && !/^[A-Za-z0-9._/~^@{}-]+$/.test(o.cand)) throw new Error(`--cand ${JSON.stringify(o.cand)} is not a git rev`);
   if (o.timeoutMin === 0) o.timeoutMin = o.budgetMin + AB_CEILING_SLACK_MIN;
   if (o.timeoutMin <= o.budgetMin) throw new Error(`--timeout-min (${o.timeoutMin}) must exceed --budget-min (${o.budgetMin}): the ceiling is for a run that overruns its budget`);
   return o;
@@ -227,7 +224,7 @@ export function parseWrapperArgs(argv: string[], env: NodeJS.ProcessEnv = proces
 /** The argv (after `tools/perf-lab-alt.ts`) that reproduces `o`: every value explicit, so the alt side never depends on its own defaults drifting. */
 export function altArgv(o: AltOptions): string[] {
   const v = ['--server-host', o.serverHost, '--scenario', o.scenario, '--label', o.label];
-  if (o.cand) v.push('--base', o.base!, '--cand', o.cand); else v.push('--pool', String(o.pool));
+  v.push('--pool', String(o.pool));
   v.push('--budget-min', String(o.budgetMin), '--timeout-min', String(o.timeoutMin), '--floors-dir', o.floorsDir);
   if (o.idleMin !== null) v.push('--idle-min', String(o.idleMin));
   v.push('--account', o.account, '--character', o.character, '--town', o.town, '--server-port', String(o.serverPort), '--bridge-port', String(o.bridgePort));
@@ -236,12 +233,21 @@ export function altArgv(o: AltOptions): string[] {
   return v;
 }
 
-/** The `altpc` invocation for the wrapper: the lease budget covers perf-ab's budget plus the build, Edge start, dat import, character and cleanup. */
-export function altpcArgv(w: WrapperOptions): string[] {
+/** What a dry run prints in place of the password. */
+export const PASSWORD_REDACTED = '<redacted>';
+
+/** Null when the environment names a password, else the reason a real run cannot start. The account name is deliberately NOT a fallback. */
+export function passwordProblem(env: NodeJS.ProcessEnv = process.env): string | null {
+  if (env[PASSWORD_ENV]) return null;
+  return `${PASSWORD_ENV} is not set: the perf account's password must come from the environment (there is no default, and the account name is not used). Set it for this command, for example ${PASSWORD_ENV}=... npm run perf:alt -- ...`;
+}
+
+/** The `altpc` invocation for the wrapper: the password rides as `--env` (altpc does not forward the environment on its own); the lease budget covers perf-ab's budget plus the build, Edge start, dat import, character and cleanup. */
+export function altpcArgv(w: WrapperOptions, password: string): string[] {
   const o = w.alt;
   return [
     'run', '--kind', 'perf', '--budget', `${o.timeoutMin + LEASE_SLACK_MIN}m`, '--wait', w.wait, '--label', o.label,
-    '--own-procs', 'msedge', '--pull', OUT_DIR, '--', 'npx', 'tsx', 'tools/perf-lab-alt.ts', ...altArgv(o),
+    '--own-procs', 'msedge', '--env', `${PASSWORD_ENV}=${password}`, '--pull', OUT_DIR, '--', 'npx', 'tsx', 'tools/perf-lab-alt.ts', ...altArgv(o),
   ];
 }
 
@@ -269,10 +275,9 @@ export function altEnv(o: AltOptions, base: NodeJS.ProcessEnv = process.env): No
   return e;
 }
 
-/** The perf-ab argv for the run. `sha` is the synced tree's revision (the A/A base, or the default for --base). */
+/** The perf-ab argv for the run (an A/A floor build). `sha` is the synced tree's revision. */
 export function perfAbArgv(o: AltOptions, sha: string, outDir: string): string[] {
   const common = ['--scenarios', o.scenario, '--runs-dir', `${outDir}/runs`, '--label', o.label, '--budget-min', String(o.budgetMin)];
-  if (o.cand) return ['--base', o.base!, '--cand', o.cand, ...common, '--floors-dir', `${outDir}/${o.floorsDir}`];
   return ['--aa', '--base', sha, '--pool', String(o.pool), ...common, '--floors-dir', `${outDir}/${o.floorsDir}`];
 }
 
@@ -282,15 +287,13 @@ export interface ExitReport {
   text: string;
 }
 
-/** What an exit code means for a step. `ab` is true for an A/B run (exit 3 then means nothing was comparable), false for an A/A floor build. */
-export function describeExit(step: string, code: number, ab = false): ExitReport {
+/** What an exit code means for a step. */
+export function describeExit(step: string, code: number): ExitReport {
   if (code === 0) return { kind: 'ok', text: `${step} finished: a result was written` };
   if (step === 'perf-ab' && code === 3) {
     return {
       kind: 'not-complete',
-      text: ab
-        ? 'perf-ab exit 3: NOT a failure. Nothing was comparable (a scenario is not-comparable, a pin or teleport was refused, or the run was interrupted); read report.md under the runs dir for which'
-        : 'perf-ab exit 3: NOT a failure. The floor is not complete yet (the pool was not reached: the budget ran out or the run was interrupted). The partial pool is saved: run again with the same --label and --floors-dir to extend it',
+      text: 'perf-ab exit 3: NOT a failure. The floor is not complete yet (the pool was not reached: the budget ran out or the run was interrupted). The partial pool is saved: run again with the same --label and --floors-dir to extend it',
     };
   }
   if (code === 10) return { kind: 'skipped', text: `${step} exit 10: the preflight skipped the run (the machine was busy, or the owner was active within the idle window). Nothing was measured; retry later or pass --owner-present` };
@@ -306,10 +309,10 @@ export function describeExit(step: string, code: number, ab = false): ExitReport
 export interface StepRecord { step: string; code: number; seconds: number }
 
 /** The last lines the alt command prints: one per step, then one RESULT line that a reader (or a script) can find without scrolling. */
-export function finalLines(records: StepRecord[], finalCode: number, ab: boolean): string[] {
+export function finalLines(records: StepRecord[], finalCode: number): string[] {
   const L = records.map((r) => `[perf-lab-alt] step ${r.step}: exit ${r.code} after ${r.seconds} s`);
   const last = records[records.length - 1];
-  const rep = describeExit(last ? last.step : 'perf-lab-alt', finalCode, ab);
+  const rep = describeExit(last ? last.step : 'perf-lab-alt', finalCode);
   const word = rep.kind === 'ok' ? 'OK' : rep.kind === 'not-complete' ? 'NOT COMPLETE (not a failure)' : rep.kind === 'skipped' ? 'SKIPPED' : 'FAILED';
   L.push(`[perf-lab-alt] RESULT: ${word} (exit ${finalCode}): ${rep.text}`);
   return L;

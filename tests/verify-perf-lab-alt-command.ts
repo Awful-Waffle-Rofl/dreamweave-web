@@ -10,7 +10,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
-  ALT_USAGE, AB_CEILING_SLACK_MIN, DEFAULT_DATS_DIR, EXIT_USAGE, LEASE_SLACK_MIN, OUT_DIR, SERVER_HOST_ENV, WRAPPER_USAGE,
+  ALT_USAGE, AB_CEILING_SLACK_MIN, DEFAULT_ACCOUNT, DEFAULT_CHARACTER, DEFAULT_DATS_DIR, EXIT_USAGE, LEASE_SLACK_MIN, OUT_DIR, SERVER_HOST_ENV, WRAPPER_USAGE,
   altArgv, altEnv, altpcArgv, defaultAltOptions, describeExit, finalLines, parseAltArgs, parseWrapperArgs, perfAbArgv, windowsPathOf, type AltOptions,
 } from '../tools/lib/perf-alt.ts';
 import { SYNTHETIC_MARKER, killProcessGroup, main as altMain, planLines, runAlt, stepArgvs, syntheticSha, type AltDeps, type StepSpec } from '../tools/perf-lab-alt.ts';
@@ -21,6 +21,8 @@ import { IDLE_MIN_ENV } from '../tools/lib/perf-preflight.ts';
 
 const ROOT = resolve(__dirname, '..');
 const HOST = 'ace.example.test';
+const PW = 'not-a-real-password';
+const ENV: NodeJS.ProcessEnv = { AC_PASSWORD: PW };
 const A = (more: string[] = []): string[] => ['--server-host', HOST, ...more];
 const tmps: string[] = [];
 const tmp = (): string => { const d = mkdtempSync(join(tmpdir(), 'perf-alt-')); tmps.push(d); return d; };
@@ -30,8 +32,8 @@ describe('parseAltArgs', () => {
   it('uses the documented defaults (the values the manual run used) and needs only the ACE host', () => {
     const o = parseAltArgs(A(), {});
     expect(o).toEqual({
-      scenario: 'dungeon-1', label: 'alt-aa-dungeon-1', base: null, cand: null, pool: 20, budgetMin: 70, timeoutMin: 80, floorsDir: 'floors', idleMin: null,
-      account: 'perfalt', character: 'Perfalt Bench', town: 'Shoushi', serverHost: HOST, serverPort: 9000, bridgePort: 9090, edgePort: 9345, edgeProfile: 'dw-perf',
+      scenario: 'dungeon-1', label: 'alt-aa-dungeon-1', pool: 20, budgetMin: 70, timeoutMin: 80, floorsDir: 'floors', idleMin: null,
+      account: 'perfbench', character: 'Perf Bench Alt', town: 'Shoushi', serverHost: HOST, serverPort: 9000, bridgePort: 9090, edgePort: 9345, edgeProfile: 'dw-perf',
       datsDir: "/mnt/c/Turbine/Asheron's Call", prepOnly: false, dryRun: false, help: false,
     });
   });
@@ -54,7 +56,6 @@ describe('parseAltArgs', () => {
   });
   it('derives the label from the mode and scenarios', () => {
     expect(parseAltArgs(A(['--scenario', 'a,b']), {}).label).toBe('alt-aa-a_b');
-    expect(parseAltArgs(A(['--base', 'v1', '--cand', 'v2']), {}).label).toBe('alt-ab-dungeon-1');
   });
   it('refuses what cannot work, with the reason', () => {
     const bad: [string[], RegExp][] = [
@@ -66,8 +67,9 @@ describe('parseAltArgs', () => {
       [['--floors-dir', '..'], /--floors-dir/],
       [['--scenario', 'a b'], /--scenario/],
       [['--scenario', ''], /needs a value|--scenario/],
-      [['--base', 'v1'], /--base and --cand go together/],
-      [['--cand', 'v2'], /--base and --cand go together/],
+      [['--base', 'v1'], /A\/B on the alt PC is not supported yet: the synced tree has no git history/],
+      [['--cand', 'v2'], /A\/B on the alt PC is not supported yet: the synced tree has no git history/],
+      [['--base', 'v1', '--cand', 'v2'], /not supported yet/],
       [['--timeout-min', '70'], /must exceed --budget-min/],
       [['--budget-min', '0'], /--budget-min must be an integer >= 1/],
       [['--idle-min', '-1'], /--idle-min/],
@@ -84,19 +86,23 @@ describe('parseAltArgs', () => {
     for (const [extra, re] of bad) expect(() => parseAltArgs(A(extra), {}), extra.join(' ')).toThrow(re);
     expect(() => parseAltArgs(['--server-host', 'a b'], {})).toThrow(/--server-host/);
   });
-  it('a pool below 20 is fine in an A/B (the flag is not passed there)', () => {
-    expect(() => parseAltArgs(A(['--base', 'a', '--cand', 'b', '--pool', '5']), {})).not.toThrow();
+  it('--base and --cand are refused whatever else is given, with the reason and what to do instead', () => {
+    for (const extra of [['--base', 'x'], ['--cand', 'y'], ['--cand', 'y', '--base', 'x']]) expect(() => parseAltArgs(A(extra), {})).toThrow(/A\/B on the alt PC is not supported yet: the synced tree has no git history/);
+    expect(() => parseWrapperArgs(A(['--base', 'x', '--cand', 'y']), {})).toThrow(/not supported yet/);
+  });
+  it('the defaults are neutral stand-ins, not a real account', () => {
+    expect([DEFAULT_ACCOUNT, DEFAULT_CHARACTER]).toEqual(['perfbench', 'Perf Bench Alt']);
   });
   it('--help needs nothing else', () => { expect(parseAltArgs(['--help'], {}).help).toBe(true); });
   it('altArgv is a faithful round trip (every value explicit)', () => {
-    for (const extra of [[], ['--scenario', 'a,b', '--idle-min', '0', '--prep-only'], ['--base', 'v1', '--cand', 'v2', '--budget-min', '30', '--floors-dir', 'f2'], ['--character', "O'Brien Smith", '--dats-dir', '/mnt/d/AC']]) {
+    for (const extra of [[], ['--scenario', 'a,b', '--idle-min', '0', '--prep-only'], ['--budget-min', '30', '--floors-dir', 'f2'], ['--character', "O'Brien Smith", '--dats-dir', '/mnt/d/AC']]) {
       const o = parseAltArgs(A(extra), {});
       expect(parseAltArgs(altArgv(o), {}), extra.join(' ')).toEqual(o);
     }
   });
   it('altArgv keeps awkward values as ONE argv element (the apostrophe and the space in the dats path and character name)', () => {
-    const argv = altArgv(parseAltArgs(A(['--character', "Perfalt O'Bench"]), {}));
-    expect(argv[argv.indexOf('--character') + 1]).toBe("Perfalt O'Bench");
+    const argv = altArgv(parseAltArgs(A(['--character', "Perf O'Bench"]), {}));
+    expect(argv[argv.indexOf('--character') + 1]).toBe("Perf O'Bench");
     expect(argv[argv.indexOf('--dats-dir') + 1]).toBe(DEFAULT_DATS_DIR);
   });
 });
@@ -104,19 +110,20 @@ describe('parseAltArgs', () => {
 describe('parseWrapperArgs / altpcArgv', () => {
   it('maps the default run to exactly the altpc command the manual run used (golden, taken from the hand-typed command)', () => {
     const w = parseWrapperArgs(A(), {});
-    const args = altpcArgv(w);
-    expect(args.slice(0, 15)).toEqual(['run', '--kind', 'perf', '--budget', '100m', '--wait', '5m', '--label', 'alt-aa-dungeon-1', '--own-procs', 'msedge', '--pull', 'perf-out', '--', 'npx']);
-    expect(args.slice(15, 18)).toEqual(['tsx', 'tools/perf-lab-alt.ts', '--server-host']);
-    expect(args.includes('--env')).toBe(false);
+    const args = altpcArgv(w, PW);
+    expect(args.slice(0, 17)).toEqual(['run', '--kind', 'perf', '--budget', '110m', '--wait', '5m', '--label', 'alt-aa-dungeon-1', '--own-procs', 'msedge', '--env', `AC_PASSWORD=${PW}`, '--pull', 'perf-out', '--', 'npx']);
+    expect(args.slice(17, 20)).toEqual(['tsx', 'tools/perf-lab-alt.ts', '--server-host']);
+    expect(args.filter((x) => x === '--env').length).toBe(1);
   });
+  it('the lease slack is 30 minutes', () => { expect(LEASE_SLACK_MIN).toBe(30); });
   it('the lease budget is the perf-ab ceiling plus the setup slack, so a longer budget lengthens both', () => {
     const w = parseWrapperArgs(A(['--budget-min', '80']), {});
     expect(w.alt.timeoutMin).toBe(80 + AB_CEILING_SLACK_MIN);
-    expect(altpcArgv(w)[altpcArgv(w).indexOf('--budget') + 1]).toBe(`${80 + AB_CEILING_SLACK_MIN + LEASE_SLACK_MIN}m`);
+    expect(altpcArgv(w, PW)[altpcArgv(w, PW).indexOf('--budget') + 1]).toBe(`${80 + AB_CEILING_SLACK_MIN + LEASE_SLACK_MIN}m`);
   });
   it('--owner-present becomes an idle minimum of 0 for the alt command, and changes nothing else', () => {
-    const base = altpcArgv(parseWrapperArgs(A(), {}));
-    const own = altpcArgv(parseWrapperArgs(A(['--owner-present']), {}));
+    const base = altpcArgv(parseWrapperArgs(A(), {}), PW);
+    const own = altpcArgv(parseWrapperArgs(A(['--owner-present']), {}), PW);
     expect(own[own.indexOf('--idle-min') + 1]).toBe('0');
     expect(base.includes('--idle-min')).toBe(false);
     expect(own.filter((x) => x !== '--idle-min' && x !== '0').length).toBe(base.length);
@@ -128,7 +135,7 @@ describe('parseWrapperArgs / altpcArgv', () => {
   it('--wait is a duration; it reaches altpc', () => {
     expect(() => parseWrapperArgs(A(['--wait', '5']), {})).toThrow(/--wait/);
     expect(() => parseWrapperArgs(A(['--wait', '0m']), {})).toThrow(/--wait/);
-    const a = altpcArgv(parseWrapperArgs(A(['--wait', '90s']), {}));
+    const a = altpcArgv(parseWrapperArgs(A(['--wait', '90s']), {}), PW);
     expect(a[a.indexOf('--wait') + 1]).toBe('90s');
   });
   it('validates the alt flags up front, so a typo costs nothing (no sync, no lease)', () => {
@@ -137,7 +144,7 @@ describe('parseWrapperArgs / altpcArgv', () => {
   });
   it('the command handed to altpc re-parses to the same alt options', () => {
     const w = parseWrapperArgs(A(['--scenario', 'dungeon-1', '--owner-present', '--budget-min', '45']), {});
-    const args = altpcArgv(w);
+    const args = altpcArgv(w, PW);
     const alt = parseAltArgs(args.slice(args.indexOf('tools/perf-lab-alt.ts') + 1), {});
     expect(alt).toEqual(w.alt);
   });
@@ -147,7 +154,7 @@ describe('environment and perf-ab argv', () => {
   it('altEnv sets the alt-host switches, the bridge and Edge endpoints and the dats in both spellings', () => {
     const e = altEnv(parseAltArgs(A(), {}), { PATH: '/usr/bin' });
     expect(e).toMatchObject({
-      PERF_HOST: 'alt', NODE_OPTIONS: '--max-old-space-size=4096', AC_ACCOUNT: 'perfalt', AC_BRIDGE: 'ws://127.0.0.1:9090', AC_ATTACH: 'http://127.0.0.1:9345', AC_ACCOUNT_WAIT: '600',
+      PERF_HOST: 'alt', NODE_OPTIONS: '--max-old-space-size=4096', AC_ACCOUNT: 'perfbench', AC_BRIDGE: 'ws://127.0.0.1:9090', AC_ATTACH: 'http://127.0.0.1:9345', AC_ACCOUNT_WAIT: '600',
       AC_DW_FILES_DIR: "/mnt/c/Turbine/Asheron's Call", AC_DW_FILES_DIR_BROWSER: "C:\\Turbine\\Asheron's Call", PATH: '/usr/bin',
     });
     expect(e[IDLE_MIN_ENV]).toBeUndefined();
@@ -160,33 +167,26 @@ describe('environment and perf-ab argv', () => {
   it('windowsPathOf spells /mnt/<drive>/... for the browser, and says null for a path not on a mounted drive', () => {
     expect(windowsPathOf("/mnt/c/Turbine/Asheron's Call")).toBe("C:\\Turbine\\Asheron's Call");
     expect(windowsPathOf('/mnt/d')).toBe('D:\\');
-    expect(windowsPathOf('/home/x/dats')).toBeNull();
-    expect(altEnv(parseAltArgs(A(['--dats-dir', '/home/x/dats']), {}), {}).AC_DW_FILES_DIR_BROWSER).toBeUndefined();
+    expect(windowsPathOf('/srv/x/dats')).toBeNull();
+    expect(altEnv(parseAltArgs(A(['--dats-dir', '/srv/x/dats']), {}), {}).AC_DW_FILES_DIR_BROWSER).toBeUndefined();
   });
   it('perfAbArgv for the A/A floor build equals the argv the manual run passed (golden)', () => {
     const o = parseAltArgs(A(['--budget-min', '80', '--label', 'alt-aa-dungeon-1']), {});
     expect(perfAbArgv(o, 'abc1234', '/w/perf-out')).toEqual(['--aa', '--base', 'abc1234', '--pool', '20', '--scenarios', 'dungeon-1', '--runs-dir', '/w/perf-out/runs', '--label', 'alt-aa-dungeon-1', '--budget-min', '80', '--floors-dir', '/w/perf-out/floors']);
   });
-  it('perf-ab\'s own parser accepts what we hand it, in both modes, and reads the values back', () => {
+  it('perf-ab\'s own parser accepts what we hand it and reads the values back', () => {
     const aa = perfAbParseArgs(perfAbArgv(parseAltArgs(A(['--budget-min', '33', '--pool', '22']), {}), 'abc1234', '/w/perf-out'));
     expect(aa).toMatchObject({ aa: true, base: 'abc1234', cand: null, scenarios: ['dungeon-1'], pool: 22, budgetMin: 33, label: 'alt-aa-dungeon-1', runsDir: '/w/perf-out/runs', floorsDir: '/w/perf-out/floors' });
-    const ab = perfAbParseArgs(perfAbArgv(parseAltArgs(A(['--base', 'v1', '--cand', 'v2']), {}), 'abc1234', '/w/perf-out'));
-    expect(ab).toMatchObject({ aa: false, base: 'v1', cand: 'v2', scenarios: ['dungeon-1'], label: 'alt-ab-dungeon-1' });
   });
 });
 
 describe('exit words', () => {
   it('perf-ab exit 3 in an A/A is "floor not complete yet" and says it is NOT a failure and what to do', () => {
-    const r = describeExit('perf-ab', 3, false);
+    const r = describeExit('perf-ab', 3);
     expect(r.kind).toBe('not-complete');
     expect(r.text).toMatch(/NOT a failure/);
     expect(r.text).toMatch(/floor is not complete yet/);
     expect(r.text).toMatch(/run again/);
-  });
-  it('perf-ab exit 3 in an A/B means nothing comparable, also not a failure', () => {
-    const r = describeExit('perf-ab', 3, true);
-    expect(r.kind).toBe('not-complete');
-    expect(r.text).toMatch(/Nothing was comparable/);
   });
   it('exit 3 from any other step is a plain failure', () => { expect(describeExit('prep', 3).kind).toBe('failed'); });
   it('names the other codes', () => {
@@ -201,13 +201,13 @@ describe('exit words', () => {
   });
   it('finalLines ends with one RESULT line carrying the exit code and the right word', () => {
     const rec = [{ step: 'preflight', code: 0, seconds: 3 }, { step: 'perf-ab', code: 3, seconds: 193 }];
-    const L = finalLines(rec, 3, false);
+    const L = finalLines(rec, 3);
     expect(L[0]).toBe('[perf-lab-alt] step preflight: exit 0 after 3 s');
     expect(L[1]).toBe('[perf-lab-alt] step perf-ab: exit 3 after 193 s');
     expect(L[L.length - 1]).toMatch(/^\[perf-lab-alt\] RESULT: NOT COMPLETE \(not a failure\) \(exit 3\): /);
-    expect(finalLines([{ step: 'perf-ab', code: 0, seconds: 1 }], 0, false).pop()).toMatch(/RESULT: OK \(exit 0\)/);
-    expect(finalLines([{ step: 'preflight', code: 10, seconds: 1 }], 10, false).pop()).toMatch(/RESULT: SKIPPED \(exit 10\)/);
-    expect(finalLines([{ step: 'prep', code: 2, seconds: 1 }], 2, false).pop()).toMatch(/RESULT: FAILED \(exit 2\)/);
+    expect(finalLines([{ step: 'perf-ab', code: 0, seconds: 1 }], 0).pop()).toMatch(/RESULT: OK \(exit 0\)/);
+    expect(finalLines([{ step: 'preflight', code: 10, seconds: 1 }], 10).pop()).toMatch(/RESULT: SKIPPED \(exit 10\)/);
+    expect(finalLines([{ step: 'prep', code: 2, seconds: 1 }], 2).pop()).toMatch(/RESULT: FAILED \(exit 2\)/);
   });
 });
 
@@ -245,14 +245,14 @@ describe('runAlt', () => {
     expect(by.preflight).toMatchObject({ argv: ['npx', 'tsx', 'tools/perf-preflight.ts'], timeoutS: 120 });
     expect(by.edge!.argv).toEqual(['npx', 'tsx', 'tools/perf-edge.ts', '--machine', 'alt', '--port', '9345', '--profile', 'dw-perf']);
     expect(by.edge!.timeoutS).toBe(400);
-    expect(by.prep!.argv).toEqual(['npx', 'tsx', 'tools/perf-alt-prep.ts', '--sha', sha, '--character', 'Perfalt Bench', '--town', 'Shoushi']);
+    expect(by.prep!.argv).toEqual(['npx', 'tsx', 'tools/perf-alt-prep.ts', '--sha', sha, '--character', 'Perf Bench Alt', '--town', 'Shoushi']);
     expect(by['perf-ab']!.argv.slice(0, 3)).toEqual(['npx', 'tsx', 'tools/perf-ab.ts']);
     expect(by['perf-ab']!.argv).toContain('--aa');
     expect(by['perf-ab']!.argv[by['perf-ab']!.argv.indexOf('--floors-dir') + 1]).toBe('/w/perf-out/floors');
     expect(by['perf-ab']!.timeoutS).toBe(90 * 60);
     expect(by['edge-stop']!.argv).toEqual(['npx', 'tsx', 'tools/perf-edge.ts', 'stop', '--port', '9345', '--profile', 'dw-perf']);
     expect(by['edge-stop']!.timeoutS).toBe(90);
-    for (const s of f.specs) expect(s.env).toMatchObject({ PERF_HOST: 'alt', AC_ACCOUNT: 'perfalt' });
+    for (const s of f.specs) expect(s.env).toMatchObject({ PERF_HOST: 'alt', AC_ACCOUNT: 'perfbench' });
   });
   it('perf-ab exit 3 passes through as 3, is reported as not a failure, and the cleanup still runs', async () => {
     const f = fake({ 'perf-ab': 3 });
@@ -299,14 +299,6 @@ describe('runAlt', () => {
     await expect(runAlt(opts(), f.deps, {}, '/w')).rejects.toThrow(/prep blew up/);
     expect(f.events.slice(-1)).toEqual(['bridge-kill 4242']);
   });
-  it('an A/B run passes --base/--cand and reports exit 3 as nothing comparable', async () => {
-    const f = fake({ 'perf-ab': 3 });
-    expect(await runAlt(opts(['--base', 'v1', '--cand', 'v2']), f.deps, {}, '/w')).toBe(3);
-    const ab = f.specs.find((s) => s.name === 'perf-ab')!;
-    expect(ab.argv).toContain('--cand');
-    expect(ab.argv).not.toContain('--aa');
-    expect(f.logs.join('\n')).toMatch(/Nothing was comparable/);
-  });
 });
 
 describe('perf-lab-alt main', () => {
@@ -314,6 +306,14 @@ describe('perf-lab-alt main', () => {
     const f = fake();
     expect(await altMain(['--pool', '3'], f.deps)).toBe(EXIT_USAGE);
     expect(f.events).toEqual([]);
+  });
+  it('a real run without AC_PASSWORD exits 64 before any step; with it the steps run', async () => {
+    const f = fake();
+    expect(await altMain(A(), f.deps, {})).toBe(64);
+    expect(f.events).toEqual([]);
+    expect(await altMain(A(['--dry-run']), f.deps, {})).toBe(0);
+    expect(await altMain(A(), f.deps, { AC_PASSWORD: 'x' })).toBe(0);
+    expect(f.events).toContain('step perf-ab');
   });
   it('--dry-run prints the plan and exits 0 without a single step', async () => {
     const f = fake();
@@ -397,32 +397,51 @@ describe('perf-alt wrapper', () => {
   }
   it('refuses to run when altpc is not on PATH, with exit 75 and nothing run', async () => {
     const w = wfake(false);
-    expect(await wrapperMain(A(), w.deps, {})).toBe(75);
+    expect(await wrapperMain(A(), w.deps, ENV)).toBe(75);
     expect(w.ran).toEqual([]);
     expect(ALTPC_MISSING).toMatch(/not on PATH/);
   });
   it('runs altpc with the mapped argv and passes its exit code through', async () => {
     const w = wfake(true, 0);
-    expect(await wrapperMain(A(['--owner-present']), w.deps, {})).toBe(0);
+    expect(await wrapperMain(A(['--owner-present']), w.deps, ENV)).toBe(0);
     expect(w.ran.length).toBe(1);
-    expect(w.ran[0]!.slice(0, 13)).toEqual(['run', '--kind', 'perf', '--budget', '100m', '--wait', '5m', '--label', 'alt-aa-dungeon-1', '--own-procs', 'msedge', '--pull', 'perf-out']);
+    expect(w.ran[0]!.slice(0, 15)).toEqual(['run', '--kind', 'perf', '--budget', '110m', '--wait', '5m', '--label', 'alt-aa-dungeon-1', '--own-procs', 'msedge', '--env', `AC_PASSWORD=${PW}`, '--pull', 'perf-out']);
     expect(w.ran[0]).toContain('--idle-min');
   });
   it('says exit 3 is not a failure and passes it through', async () => {
     const w = wfake(true, 3);
-    expect(await wrapperMain(A(), w.deps, {})).toBe(3);
+    expect(await wrapperMain(A(), w.deps, ENV)).toBe(3);
     expect(w.logs.join('\n')).toMatch(/exit 3 is NOT a failure/);
   });
   it('explains exit 10 and 75 and still passes the code through', async () => {
-    const a = wfake(true, 10); expect(await wrapperMain(A(), a.deps, {})).toBe(10); expect(a.logs.join('\n')).toMatch(/preflight skipped/);
-    const b = wfake(true, 75); expect(await wrapperMain(A(), b.deps, {})).toBe(75); expect(b.logs.join('\n')).toMatch(/could not run it/);
+    const a = wfake(true, 10); expect(await wrapperMain(A(), a.deps, ENV)).toBe(10); expect(a.logs.join('\n')).toMatch(/preflight skipped/);
+    const b = wfake(true, 75); expect(await wrapperMain(A(), b.deps, ENV)).toBe(75); expect(b.logs.join('\n')).toMatch(/could not run it/);
   });
   it('--dry-run prints the shell-quoted altpc command (apostrophes survive) and does not need altpc', async () => {
     const w = wfake(false);
     expect(await wrapperMain(A(['--dry-run']), w.deps, {})).toBe(0);
     expect(w.ran).toEqual([]);
-    expect(w.logs[0]).toMatch(/^altpc run --kind perf --budget 100m /);
+    expect(w.logs[0]).toMatch(/^altpc run --kind perf --budget 110m /);
     expect(w.logs[0]).toContain("'/mnt/c/Turbine/Asheron'\\''s Call'");
+  });
+  it('a dry run never prints the password, even when the environment has one, and does not need one', async () => {
+    const w = wfake(false);
+    expect(await wrapperMain(A(['--dry-run']), w.deps, { AC_PASSWORD: 'sekrit-value' })).toBe(0);
+    expect(await wrapperMain(A(['--dry-run']), w.deps, {})).toBe(0);
+    for (const l of w.logs) { expect(l).not.toContain('sekrit-value'); expect(l).toContain('AC_PASSWORD=<redacted>'); }
+  });
+  it('with no AC_PASSWORD a real run is a clear error (exit 64) and altpc is never run; the account name is not a fallback', async () => {
+    const w = wfake(true);
+    expect(await wrapperMain(A(), w.deps, {})).toBe(64);
+    expect(await wrapperMain(A(['--account', 'someacct']), w.deps, { AC_PASSWORD: '' })).toBe(64);
+    expect(w.ran).toEqual([]);
+  });
+  it('the password reaches altpc as one --env pair and nowhere else in the argv', async () => {
+    const w = wfake(true);
+    await wrapperMain(A(), w.deps, { AC_PASSWORD: 'p w' });
+    const a = w.ran[0]!;
+    expect(a[a.indexOf('--env') + 1]).toBe('AC_PASSWORD=p w');
+    expect(a.filter((x) => x.includes('p w')).length).toBe(1);
   });
   it('bad arguments exit 64 before altpc is even looked for', async () => {
     const w = wfake(false);
@@ -435,7 +454,7 @@ describe('perf-alt wrapper', () => {
 
 describe('perf-alt-prep pure parts', () => {
   it('parsePrepArgs reads the three flags and refuses the rest', () => {
-    expect(parsePrepArgs(['--sha', 'abcdef1234', '--character', 'Perfalt Bench', '--town', 'Shoushi'])).toEqual({ sha: 'abcdef1234', character: 'Perfalt Bench', town: 'Shoushi' });
+    expect(parsePrepArgs(['--sha', 'abcdef1234', '--character', 'Perf Bench Alt', '--town', 'Shoushi'])).toEqual({ sha: 'abcdef1234', character: 'Perf Bench Alt', town: 'Shoushi' });
     expect(() => parsePrepArgs(['--sha', 'zz', '--character', 'a', '--town', 'b'])).toThrow(/--sha/);
     expect(() => parsePrepArgs(['--sha', 'abcdef1234', '--town', 'b'])).toThrow(/--character/);
     expect(() => parsePrepArgs(['--sha', 'abcdef1234', '--character', 'a', '--town'])).toThrow(/needs a value/);
@@ -449,13 +468,16 @@ describe('perf-alt-prep pure parts', () => {
 });
 
 describe('repo hygiene of the new command', () => {
-  const files = ['tools/lib/perf-alt.ts', 'tools/perf-lab-alt.ts', 'tools/perf-alt.ts', 'tools/perf-alt-prep.ts'];
+  const files = ['tools/lib/perf-alt.ts', 'tools/perf-lab-alt.ts', 'tools/perf-alt.ts', 'tools/perf-alt-prep.ts', 'tests/verify-perf-lab-alt-command.ts'];
+  // The repo is public: no owner user name, host name, LAN address or real perf account in these files. Built from pieces so this file does not contain what it forbids.
+  const PRIVATE = new RegExp([['dan', 'ie'], ['Living', 'Rm'], ['2024', '1222-'], ['192', '168', '1', '2\\b'], ['perf', 'alt']].map((p, i) => (i === 3 ? p.join('\\.') : p.join(''))).join('|'), 'i');
   it('carries no private-LAN address, password literal or machine user name', () => {
     for (const f of files) {
       const s = readFileSync(join(ROOT, f), 'utf8');
       expect(s, f).not.toMatch(/\b(?:10|192\.168|172\.(?:1[6-9]|2\d|3[01]))\.\d+\.\d+(?:\.\d+)?\b/);
-      expect(s, f).not.toMatch(/AC_PASSWORD\s*[:=]\s*['"`]/);
-      expect(s, f).not.toMatch(/\/home\/(?:danie|altpc)\b/);
+      if (!f.startsWith('tests/')) expect(s, f).not.toMatch(/AC_PASSWORD\s*[:=]\s*['"`]/);
+      expect(s, f).not.toMatch(/\/home\/[A-Za-z][A-Za-z0-9_-]*\//);
+      expect(s, f).not.toMatch(PRIVATE);
     }
   });
   it('has no en or em dash', () => { for (const f of files) expect(readFileSync(join(ROOT, f), 'utf8'), f).not.toMatch(/[\u2013\u2014]/); });
