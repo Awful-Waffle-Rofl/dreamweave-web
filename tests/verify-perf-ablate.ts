@@ -1453,6 +1453,32 @@ describe('perf-ablate CLI', () => {
     expect(parseArgs(['--scenario', 's', '--ablate', 'hud.hidden', '--settle-population'], NOW).settlePopulation).toBe(true);
     expect(parseArgs(['--scenario', 's', '--ablate', 'hud.hidden'], NOW).settlePopulation).toBe(false);
   });
+  it('--gpu-flush-at-begin and --gpu-flush-after-shadow parse as flags and are off (keys absent) by default', () => {
+    const base = parseArgs(['--scenario', 's', '--ablate', 'hud.hidden'], NOW);
+    expect('gpuFlushAtBegin' in base).toBe(false);
+    expect('gpuFlushAfterShadow' in base).toBe(false);
+    expect(parseArgs(['--scenario', 's', '--ablate', 'hud.hidden', '--gpu-flush-at-begin'], NOW)).toMatchObject({ gpuFlushAtBegin: true });
+    const both = parseArgs(['--scenario', 's', '--ablate', 'hud.hidden', '--gpu-flush-after-shadow', '--gpu-flush-at-begin'], NOW);
+    expect(both).toMatchObject({ gpuFlushAtBegin: true, gpuFlushAfterShadow: true });
+  });
+  it('the flush flags reach the page recorder (context.flushAtBegin / flushAfterShadow), are written to ablate.json options and printed in the summary; off by default', async () => {
+    const w = createFakeWorld(FULL_WORLD);
+    const o = opts({ ablate: ['hud.hidden'], label: 'flush', gpuFlushAtBegin: true });
+    const run = await runAblate(o, deps(w).d);
+    expect(run.exitCode).toBe(0);
+    const file = JSON.parse(readFileSync(join(o.runsDir, 'flush', 'ablate.json'), 'utf8'));
+    expect(file.options).toMatchObject({ gpuFlushAtBegin: true });
+    expect('gpuFlushAfterShadow' in file.options).toBe(false);
+    expect(file.ablations['hud.hidden'].context.recorderContext).toMatchObject({ flushAtBegin: true, flushAfterShadow: false });
+    expect(formatSummary(file).join('\n')).toMatch(/GPU TIMER FLUSH at the query begin .*NOT comparable/);
+    const w2 = createFakeWorld(FULL_WORLD);
+    const o2 = opts({ ablate: ['hud.hidden'], label: 'noflush' });
+    await runAblate(o2, deps(w2).d);
+    const f2 = JSON.parse(readFileSync(join(o2.runsDir, 'noflush', 'ablate.json'), 'utf8'));
+    expect('gpuFlushAtBegin' in f2.options).toBe(false);
+    expect(f2.ablations['hud.hidden'].context.recorderContext).toMatchObject({ flushAtBegin: false, flushAfterShadow: false });
+    expect(formatSummary(f2).join('\n')).not.toMatch(/GPU TIMER FLUSH/);
+  });
   it('an unknown scenario exits 64 without opening a session', async () => {
     const w = createFakeWorld(FULL_WORLD);
     const { d, opened } = deps(w, { loadScenario: () => { throw new Error('no such scenario'); } });

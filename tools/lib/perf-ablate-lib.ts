@@ -26,7 +26,7 @@ import {
   DEFAULT_MIN_AA_PAIRS, MIN_BOOTSTRAP_ITERS, MIN_SESSIONS_PER_ARM, compareArms, diffOfMedians, median, mulberry32, noiseFloor, sessionMedians,
 } from './perf-stats.ts';
 import {
-  type FrameRecording, type RecordedFrame, costOf, gpuSplitSummary, gpuSummary, installFrameRecorderTask, meanCost, readFrameRecorderTask, resetFrameRecorderTask, uninstallFrameRecorderTask,
+  type FrameRecorderOptions, type FrameRecording, type RecordedFrame, costOf, gpuSplitSummary, gpuSummary, installFrameRecorderTask, meanCost, readFrameRecorderTask, resetFrameRecorderTask, uninstallFrameRecorderTask,
 } from './perf-frame-recorder.ts';
 import { type Ablation, type ControlJudgement, type PageMeter, type RestoreCheck, type SceneFingerprint, diffFingerprints, fingerprintTask, judgeControl, restoreCheck } from './ablations.ts';
 import type { PerfPage } from './perf-scenario.ts';
@@ -94,6 +94,8 @@ export interface RunOptions {
   meters?: readonly PageMeter[];
   /** A node-side read taken at the end of every slice (after the recorder is read, before the controls): its answer rides in `SliceRecord.probe`. */
   sliceProbe?: (page: PerfPage) => Promise<unknown>;
+  /** Recorder options (perf-frame-recorder.ts): the GPU-timer flush discriminators, off by default. */
+  recorder?: FrameRecorderOptions;
 }
 
 /** The meters a run installs: the ones the caller named and every ablation's own, one per name. */
@@ -155,7 +157,7 @@ export async function runSchedule(
 ): Promise<SliceRecord[]> {
   const byName = new Map(ablations.map((a) => [a.name, a]));
   const out: SliceRecord[] = [];
-  await page.evaluate(installFrameRecorderTask());
+  await page.evaluate(installFrameRecorderTask(opts.recorder));
   try {
     for (const step of schedule) {
       const abl = step.ablation ? byName.get(step.ablation) : undefined;

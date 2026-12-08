@@ -5,7 +5,7 @@
  */
 import { runInNewContext } from 'node:vm';
 import { FRAME_PHASES } from '../packages/renderer/src/telemetry/MainThreadCost.ts';
-import { COST_KEYS, CONTEXT_KEYS, costOf, gpuSplitSummary, gpuSummary, meanCost, installFrameRecorderTask, readFrameRecorderTask, resetFrameRecorderTask, uninstallFrameRecorderTask, type FrameRecording } from './lib/perf-frame-recorder.ts';
+import { COST_KEYS, CONTEXT_KEYS, costOf, gpuSplitSummary, gpuSummary, meanCost, installFrameRecorderTask, readFrameRecorderTask, resetFrameRecorderTask, uninstallFrameRecorderTask, type FrameRecorderOptions, type FrameRecording } from './lib/perf-frame-recorder.ts';
 
 let fail = 0;
 const eq = (name: string, got: unknown, want: unknown): void => {
@@ -15,17 +15,19 @@ const eq = (name: string, got: unknown, want: unknown): void => {
 
 /** A fake WebGL2 context with EXT_disjoint_timer_query_webgl2: each query's result is `gpuNs[queryIndex]` (a number of ns) once `ready`; `disjoint` flips GPU_DISJOINT_EXT. */
 function fakeGl(o: { gpuNs: number[]; ready?: (id: number) => boolean; disjoint?: () => boolean; beginThrows?: boolean; endThrows?: boolean; ts?: () => number; stampThrows?: boolean }) {
+  const calls: string[] = [];
   let made = 0;
   const deleted: number[] = [];
   const live = new Set<number>();
   const gl = {
-    QUERY_RESULT_AVAILABLE: 1, QUERY_RESULT: 2, deleted,
+    QUERY_RESULT_AVAILABLE: 1, QUERY_RESULT: 2, deleted, calls,
+    flush: () => { calls.push('flush'); },
     createQuery: () => { const q = { id: made++, ts: undefined as number | undefined }; live.add(q.id); return q; },
     live,
     getQuery: (target: number, what: number) => (o.ts && target === 4 && what === 5 ? 64 : 0),
     queryCounterEXT: (q: { ts?: number }) => { if (o.stampThrows) throw new Error('queryCounterEXT failed'); q.ts = o.ts?.(); },
-    beginQuery: () => { if (o.beginThrows) throw new Error('beginQuery failed'); },
-    endQuery: () => { if (o.endThrows) throw new Error('endQuery failed'); },
+    beginQuery: () => { if (o.beginThrows) throw new Error('beginQuery failed'); calls.push('begin'); },
+    endQuery: () => { if (o.endThrows) throw new Error('endQuery failed'); calls.push('end'); },
     deleteQuery: (q: { id: number }) => { deleted.push(q.id); live.delete(q.id); },
     getParameter: (p: number) => (p === 77 ? (o.disjoint?.() ?? false) : null),
     getQueryParameter: (q: { id: number; ts?: number }, what: number) => (what === 1 ? (o.ready?.(q.id) ?? true) : (q.ts !== undefined ? q.ts : o.gpuNs[q.id])),
@@ -76,7 +78,7 @@ eq('context holds the counts', rec.frames[1].context, { drawCalls: 123, drawCall
 eq('no GPU timer extension: gpuMs is ABSENT from every frame (never 0), gpuTimer false', [rec.frames.some((f) => 'gpuMs' in f.cost), rec.context.gpuTimer, meanCost(rec.frames, 'gpuMs'), gpuSummary(rec.frames)], [false, false, null, { ms: null, measured: 0, frames: 4 }]);
 eq('no context key leaks into cost', rec.frames.every((f) => CONTEXT_KEYS.every((k) => !(k in f.cost))), true);
 eq('no cost key leaks into context', rec.frames.every((f) => Object.keys(f.context).every((k) => (CONTEXT_KEYS as readonly string[]).includes(k))), true);
-eq('session context (gpuTimer, gpuSplitTimer, server objects, contentSize)', rec.context, { gpuTimer: false, gpuSplitTimer: false, gpuSplitWhy: 'no-extension', serverObjects: 3, contentSize: { objects: 9 } });
+eq('session context (gpuTimer, gpuSplitTimer, server objects, contentSize)', rec.context, { gpuTimer: false, gpuSplitTimer: false, gpuSplitWhy: 'no-extension', flushAtBegin: false, flushAfterShadow: false, serverObjects: 3, contentSize: { objects: 9 } });
 eq('costOf accepts a recorded frame (every cost key but the unmeasured gpuMs)', Object.keys(costOf(rec.frames[0])).length, COST_KEYS.length - 1);
 let threw = '';
 try { costOf({ cost: { drawCalls: 123 }, context: {} }); } catch (e) { threw = (e as Error).message; }
@@ -217,7 +219,7 @@ eq('GPU timer present and landed: frames carry gpuMs in ms (ns / 1e6), never 0; 
 // gpuSplit: timestamp stamps along the frame (T0, S0, S1, F, E) become pre / shadow / gap / main; absent, never 0, when unmeasured.
 {
   type Step = { pre: number; shadow: number; gap: number; main: number };
-  const mk = (o: { gl: (clock: () => number) => ReturnType<typeof fakeGl>; shadow?: boolean; mainDraws?: number; internalEmptyCall?: boolean; step?: Step }) => {
+  const mk = (o: { rec?: FrameRecorderOptions; gl: (clock: () => number) => ReturnType<typeof fakeGl>; shadow?: boolean; mainDraws?: number; internalEmptyCall?: boolean; step?: Step }) => {
     let clock = 0;
     const step = o.step ?? { pre: 1, shadow: 3, gap: 5, main: 6 };
     const gl = o.gl(() => clock * 1e6);
@@ -236,7 +238,7 @@ eq('GPU timer present and landed: frames carry gpuMs in ms (ns / 1e6), never 0; 
     const win: Record<string, unknown> = { __ac: { framePhases: fp, sceneManager: smgr, degradeLod: { controller: { degMul: 1 } } } };
     const ctx = { window: win, performance: { now: () => clock }, requestAnimationFrame: () => 1, Object, Math, Float64Array };
     const run = (js: string): unknown => runInNewContext(js, ctx);
-    run(installFrameRecorderTask()); run('window.__ac.framePhases.begin()');
+    run(installFrameRecorderTask(o.rec)); run('window.__ac.framePhases.begin()');
     const frame = (): void => { smgr.render(); run('window.__ac.framePhases.begin()'); };
     return { gl, run, frame, renderer, smgr, tick: (ms: number) => { clock += ms; } };
   };
@@ -288,6 +290,24 @@ eq('GPU timer present and landed: frames carry gpuMs in ms (ns / 1e6), never 0; 
   const wBad = mk({ gl: (ts) => fakeGl({ gpuNs: nsArr, ts, stampThrows: true }) });
   for (let i = 0; i < 3; i++) { wBad.frame(); wBad.tick(10); }
   eq('a stamp that throws: no split on that frame, the frame still renders and keeps its gpuMs, nothing leaks', [read(wBad).frames.some((f) => 'gpuSplit' in f), read(wBad).frames.slice(1).every((f) => typeof f.cost.gpuMs === 'number'), [...wBad.gl.live].length <= 6], [false, true, true]);
+  // Flush options: off by default; flushAtBegin flushes right after the query begins; flushAfterShadow after every REAL shadow call (also without timestamp support).
+  {
+  const run3 = (rec: FrameRecorderOptions | undefined, withTs: boolean) => {
+    const w = mk({ rec, gl: (ts) => fakeGl({ gpuNs: Array.from({ length: 400 }, () => 7e6), ...(withTs ? { ts } : {}) }) });
+    for (let i = 0; i < 2; i++) { w.frame(); w.tick(10); }
+    return { calls: w.gl.calls, ctx: (w.run(readFrameRecorderTask()) as FrameRecording).context };
+  };
+  const off = run3(undefined, true);
+  eq('flush options default off: no flush at all, and the context says so', [off.calls.includes('flush'), off.ctx.flushAtBegin, off.ctx.flushAfterShadow], [false, false, false]);
+  const atBegin = run3({ flushAtBegin: true }, true);
+  eq('flushAtBegin: one flush per frame, straight after the begin (begin, flush, ... end)', [atBegin.calls.filter((c) => c === 'flush').length, atBegin.calls.slice(0, 3), atBegin.ctx.flushAtBegin, atBegin.ctx.flushAfterShadow], [2, ['begin', 'flush', 'end'], true, false]);
+  const afterSh = run3({ flushAfterShadow: true }, true);
+  eq('flushAfterShadow: one flush per real shadow call (the carrier\'s empty-light call is not one), inside the query', [afterSh.calls.filter((c) => c === 'flush').length, afterSh.calls.slice(0, 3), afterSh.ctx.flushAfterShadow], [2, ['begin', 'flush', 'end'], true]);
+  const noTs = run3({ flushAfterShadow: true }, false);
+  eq('flushAfterShadow works without timestamp support (the wrapper does not need the stamps), and no split is recorded', [noTs.calls.filter((c) => c === 'flush').length, noTs.ctx.gpuSplitTimer], [2, false]);
+  const both = run3({ flushAtBegin: true, flushAfterShadow: true }, true);
+  eq('both options: 2 flushes per frame', both.calls.filter((c) => c === 'flush').length, 4);
+}
 }
 if (fail) { console.error(`${fail} check(s) failed`); process.exit(1); }
 console.log('all checks passed');

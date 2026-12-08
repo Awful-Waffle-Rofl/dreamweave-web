@@ -40,6 +40,11 @@
  * does the world render's scene walk (projectObject, sort) between the shadow pass and the first main draw; other hooks' `before` passes that draw between them (the water mirror) also land in it.
  * Only installed when the extension has queryCounterEXT and TIMESTAMP_EXT reports counter bits; `context.gpuSplitTimer` says whether it did and `context.gpuSplitWhy` names the first missing piece (no-extension, no-queryCounterEXT, no-TIMESTAMP_EXT, counter-bits-N, probe-threw, or ok). Costs 5 to 8 stamps and one wrapper on renderBufferDirect.
  *
+ * Flush options (a discriminator for the GPU timer, off by default): `installFrameRecorderTask({ flushAtBegin: true })` calls gl.flush() right after the whole-frame query begins, and
+ * `{ flushAfterShadow: true }` calls it after every real shadowMap.render call (so after the last one of the frame). Both are recorded in `context.flushAtBegin` / `flushAfterShadow`.
+ * The TIME_ELAPSED query counts GPU time between its begin and end as the GPU executes them, so when the command buffer reaches the GPU early the query also counts the GPU idling
+ * while the CPU feeds it; a flush at the begin pins the start to the frame's start in every arm, whatever the draw count.
+ *
  * Usage: await page.evaluate(installFrameRecorderTask()); ... await page.evaluate(readFrameRecorderTask()) ...; await page.evaluate(uninstallFrameRecorderTask()).
  */
 import { FRAME_PHASES } from '../../packages/renderer/src/telemetry/MainThreadCost.ts';
@@ -74,7 +79,14 @@ export interface FrameRecording {
 }
 
 /** Page task: install the recorder (idempotent: a second install is a no-op). Returns true when it installed now. */
-export function installFrameRecorderTask(): string {
+export interface FrameRecorderOptions {
+  /** gl.flush() right after the whole-frame TIME_ELAPSED query begins (see the header). */
+  flushAtBegin?: boolean;
+  /** gl.flush() after every real shadowMap.render call. */
+  flushAfterShadow?: boolean;
+}
+
+export function installFrameRecorderTask(opts: FrameRecorderOptions = {}): string {
   return `(() => {
     if (window.__perfRec) return false;
     const ac = window.__ac; const fp = ac && ac.framePhases; const sm = ac && ac.sceneManager;
@@ -85,7 +97,7 @@ export function installFrameRecorderTask(): string {
     const PHASES = ${JSON.stringify([...FRAME_PHASES])};
     const own = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
     const rec = { frames: [], saved: [], depth: 0, matrix: 0, submit: 0, rafMs: 0, rafLast: -1, lastBegin: -1, calls: 0, callsTotal: 0, tris: 0, stop: false,
-      gl: null, ext: null, pending: [], slot: { issued: 0, done: 0, ms: 0, bad: false, ts: null, tsBad: false, split: null }, tsOk: false, tsWhy: '', tsPending: [], cur: null, sd: 0 };
+      gl: null, ext: null, pending: [], slot: { issued: 0, done: 0, ms: 0, bad: false, ts: null, tsBad: false, split: null }, tsOk: false, tsWhy: '', tsPending: [], cur: null, sd: 0, flushBegin: ${opts.flushAtBegin === true}, flushShadow: ${opts.flushAfterShadow === true} };
     try { rec.gl = renderer.getContext ? renderer.getContext() : null; rec.ext = rec.gl ? rec.gl.getExtension('EXT_disjoint_timer_query_webgl2') : null; } catch (e) { rec.gl = null; rec.ext = null; }
     // Timestamp stamps need queryCounterEXT and a TIMESTAMP counter of at least one bit; without them the split is simply never recorded.
     // tsWhy says which of the four conditions failed (context.gpuSplitWhy), so a live run that finds no split can name the missing piece.
@@ -156,6 +168,7 @@ export function installFrameRecorderTask(): string {
         if (rec.stop || gdepth > 0) return orig.apply(this, arguments);
         gdepth++; let q = null; let cur = null;
         try { q = rec.gl.createQuery(); rec.gl.beginQuery(rec.ext.TIME_ELAPSED_EXT, q); } catch (e) { try { if (q) rec.gl.deleteQuery(q); } catch (e2) {} q = null; }
+        if (q && rec.flushBegin) { try { rec.gl.flush(); } catch (e) {} }
         if (rec.tsOk) { cur = rec.cur = { bad: false }; stamp(cur, 'T0'); }
         try { return orig.apply(this, arguments); }
         finally {
@@ -168,16 +181,22 @@ export function installFrameRecorderTask(): string {
           gdepth--;
         }
       });
-      if (rec.tsOk) {
+      if (rec.tsOk || rec.flushShadow) {
         // The shadow window: the real passes only. three itself calls shadowMap.render inside every renderer.render(): with the carrier's empty light list, or while disabled, it returns at once.
         const smap = renderer.shadowMap;
         if (smap && typeof smap.render === 'function') wrap(smap, 'render', (orig) => function (lights) {
           const cur = rec.cur;
-          if (!cur || rec.stop || !lights || lights.length === 0 || smap.enabled === false) return orig.apply(this, arguments);
-          if (!cur.S0) stamp(cur, 'S0');
-          rec.sd++;
-          try { return orig.apply(this, arguments); } finally { rec.sd--; stamp(cur, 'S1'); }
+          if (rec.stop || !lights || lights.length === 0 || smap.enabled === false) return orig.apply(this, arguments);
+          const stamped = !!cur && rec.tsOk;
+          if (stamped) { if (!cur.S0) stamp(cur, 'S0'); rec.sd++; }
+          try { return orig.apply(this, arguments); }
+          finally {
+            if (stamped) { rec.sd--; stamp(cur, 'S1'); }
+            if (rec.flushShadow) { try { rec.gl.flush(); } catch (e) {} }
+          }
         });
+      }
+      if (rec.tsOk) {
         // The first draw after the shadow window (before any shadow pass: a candidate, used only when the frame has no shadow pass).
         if (typeof renderer.renderBufferDirect === 'function') wrap(renderer, 'renderBufferDirect', (orig) => function () {
           const cur = rec.cur;
@@ -218,7 +237,7 @@ export function readFrameRecorderTask(): string {
   return `(() => {
     const rec = window.__perfRec; if (!rec) return null; const ac = window.__ac; const ctx = {};
     rec.drain();
-    ctx.gpuTimer = !!rec.ext; ctx.gpuSplitTimer = !!rec.tsOk; ctx.gpuSplitWhy = rec.tsWhy || 'unknown';
+    ctx.gpuTimer = !!rec.ext; ctx.gpuSplitTimer = !!rec.tsOk; ctx.gpuSplitWhy = rec.tsWhy || 'unknown'; ctx.flushAtBegin = rec.flushBegin; ctx.flushAfterShadow = rec.flushShadow;
     try { const m = ac.serverObjectManager && ac.serverObjectManager.getAllObjects(); if (m) ctx.serverObjects = m.size; } catch (e) {}
     try { const c = ac.contentSize; if (c) ctx.contentSize = { ...c }; } catch (e) {}
     // gpuMs only on a frame whose every query landed undisturbed; the internal slot never leaves the page.

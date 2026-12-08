@@ -3,6 +3,7 @@
  *
  *   npx tsx tools/perf-ablate.ts --scenario <name> --ablate a,b [--slices 8] [--slice-ms 4000] [--settle-ms 400]
  *                                [--label L] [--runs-dir D] [--seed N] [--settle-population] [--attended] [--json]
+ *                                [--gpu-flush-at-begin] [--gpu-flush-after-shadow]   (GPU-timer discriminators, off by default: see perf-frame-recorder.ts)
  *   npx tsx tools/perf-ablate.ts --list         the catalog (no browser)
  *
  * One login, `gotoScenarioTask` (the scenario's pins), then ONE standing-still session of interleaved slices: base, ablation, base, ablation ...
@@ -65,6 +66,10 @@ export interface AblateOptions {
   settlePopulation: boolean;
   /** The owner is at the machine: the preflight's idle minimum is 0 (everything else still runs) and the run is marked `attended`. */
   attended: boolean;
+  /** --gpu-flush-at-begin: gl.flush() right after the whole-frame GPU timer query begins, in every arm (a discriminator for the timer, see perf-frame-recorder.ts). Absent = off. */
+  gpuFlushAtBegin?: boolean;
+  /** --gpu-flush-after-shadow: gl.flush() after every real shadowMap.render call. Absent = off. */
+  gpuFlushAfterShadow?: boolean;
 }
 
 export const EXIT_USAGE = 64;
@@ -154,7 +159,7 @@ export function parseArgs(argv: string[], now: () => Date = () => new Date()): A
     const a = argv[i];
     if (!a.startsWith('--')) throw new Error(`unexpected argument '${a}'`);
     const key = a.slice(2);
-    if (['json', 'list', 'settle-population', 'attended'].includes(key)) { flags.set(key, true); continue; }
+    if (['json', 'list', 'settle-population', 'attended', 'gpu-flush-at-begin', 'gpu-flush-after-shadow'].includes(key)) { flags.set(key, true); continue; }
     if (!['scenario', 'ablate', 'slices', 'slice-ms', 'settle-ms', 'seed', 'label', 'runs-dir', 'param', 'gpu', 'attach', 'preflight-ports'].includes(key)) throw new Error(`unknown flag '${a}'`);
     const v = argv[i + 1];
     if (key === 'gpu') { continue; }
@@ -195,6 +200,8 @@ export function parseArgs(argv: string[], now: () => Date = () => new Date()): A
     json: flags.get('json') === true,
     settlePopulation: flags.get('settle-population') === true,
     attended: flags.get('attended') === true,
+    ...(flags.get('gpu-flush-at-begin') === true ? { gpuFlushAtBegin: true } : {}),
+    ...(flags.get('gpu-flush-after-shadow') === true ? { gpuFlushAfterShadow: true } : {}),
   };
 }
 
@@ -204,7 +211,7 @@ export interface AblateResult {
   label: string;
   scenario: string;
   at: string;
-  options: { ablate: string[]; slices: number; sliceMs: number; settleMs: number; seed: number; settlePopulation: boolean };
+  options: { ablate: string[]; slices: number; sliceMs: number; settleMs: number; seed: number; settlePopulation: boolean; gpuFlushAtBegin?: boolean; gpuFlushAfterShadow?: boolean };
   /** True when the owner was at the machine (--attended): the preflight's idle minimum was 0, so the numbers may carry the owner's own load. */
   attended: boolean;
   /** The WebGL renderer, canvas size and DPR read AFTER the teleport, the pins and the tier settle: the state the slices ran in (a software renderer is refused before any slice). */
@@ -335,7 +342,7 @@ async function sessionBody(opts: AblateOptions, deps: PerfAblateDeps, scenario: 
   deps.log(`[perf-ablate] ${schedule.length} slices of ${opts.sliceMs} ms (about ${Math.round((schedule.length * (opts.sliceMs + opts.settleMs)) / 1000)} s), ablations ${opts.ablate.join(', ')}`);
   let records;
   try {
-    records = await runSchedule(session.page, schedule, ablations, { sliceMs: opts.sliceMs, settleMs: opts.settleMs, tolerantFingerprint: true, ...combatOpts }, deps.log);
+    records = await runSchedule(session.page, schedule, ablations, { sliceMs: opts.sliceMs, settleMs: opts.settleMs, tolerantFingerprint: true, ...combatOpts, ...(opts.gpuFlushAtBegin || opts.gpuFlushAfterShadow ? { recorder: { flushAtBegin: opts.gpuFlushAtBegin === true, flushAfterShadow: opts.gpuFlushAfterShadow === true } } : {}) }, deps.log);
   } catch (e) {
     if (e instanceof ScheduleError) {
       mkdirSync(dir, { recursive: true });
@@ -358,7 +365,7 @@ async function sessionBody(opts: AblateOptions, deps: PerfAblateDeps, scenario: 
   for (const a of ablations) rows[a.name] = { ...analysis.ablations[a.name], describe: a.describe };
   const result: AblateResult = {
     schema: ABLATE_SCHEMA, kind: 'ablate', label: opts.label, scenario: scenario.name, at: deps.now().toISOString(),
-    options: { ablate: opts.ablate, slices: opts.slices, sliceMs: opts.sliceMs, settleMs: opts.settleMs, seed: opts.seed, settlePopulation: opts.settlePopulation },
+    options: { ablate: opts.ablate, slices: opts.slices, sliceMs: opts.sliceMs, settleMs: opts.settleMs, seed: opts.seed, settlePopulation: opts.settlePopulation, ...(opts.gpuFlushAtBegin ? { gpuFlushAtBegin: true } : {}), ...(opts.gpuFlushAfterShadow ? { gpuFlushAfterShadow: true } : {}) },
     attended: opts.attended, renderer, rendererAtLogin, notes: NOTES, primaryMetric: PRIMARY_METRIC, preflight: pre, population, pins: report, pinsHeldAtEnd: endPins.held, endPinFailures: endPins.checks.filter((c) => !c.ok),
     noiseFloors: analysis.noiseFloors, baseSlices: analysis.baseSlices, baseWorkMs: analysis.baseWorkMs, crowd, ...(combat ? { combat } : {}), ablations: rows,
   };
@@ -445,6 +452,7 @@ export function formatSummary(r: AblateResult): string[] {
     `  renderer ${formatRenderer(r.renderer)}`,
     `  base work ${r.baseWorkMs.toFixed(3)} ms/frame (median of the ${r.baseSlices} base slices' medians)`,
   ];
+  if (r.options.gpuFlushAtBegin || r.options.gpuFlushAfterShadow) lines.push(`  GPU TIMER FLUSH ${[r.options.gpuFlushAtBegin ? 'at the query begin' : '', r.options.gpuFlushAfterShadow ? 'after every real shadow pass' : ''].filter(Boolean).join(' and ')} (gl.flush in every arm): the GPU numbers are NOT comparable with a run without the flag`);
   if (r.combat) lines.push(`  COMBAT scenario (not comparable with a standing crowd): ${r.combat.ok ? `a fight happened in every slice (engaged at least ${r.combat.engagedMin} within ${r.combat.rangeM} m, fewest base-slice chat lines ${r.combat.baseLinesMin})` : 'GATE FAILED (untrusted): ' + r.combat.reasons.join('; ')}`);
   else if (r.crowd) lines.push(`  crowd ${r.crowd.stationary ? 'stationary' : 'NOT STATIONARY (untrusted): ' + r.crowd.reasons.join('; ')} (${r.crowd.endCount}/${r.crowd.startCount} members, largest move ${r.crowd.maxMoveM.toFixed(2)} m)`);
   for (const [name, row] of Object.entries(r.ablations)) {
