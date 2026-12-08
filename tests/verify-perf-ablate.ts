@@ -2488,7 +2488,10 @@ describe('fight rows (remote.transition.off, chat.append.off, combat.overlay.off
   };
 
   it('the four rows are in the catalog, after the older ones (so a named slice of the catalog is unchanged), and remove work', () => {
-    expect(ABLATION_NAMES.slice(-4)).toEqual(FIGHT_ROWS);
+    // Rows added later (creature.walk.off, creature.offscreen.off) follow them: the four stay together, in order, after every older row.
+    const at = ABLATION_NAMES.indexOf(FIGHT_ROWS[0]);
+    expect(ABLATION_NAMES.slice(at, at + 4)).toEqual(FIGHT_ROWS);
+    expect(at).toBeGreaterThan(0);
     for (const n of FIGHT_ROWS) { expect(ablationAddsWork(n), n).toBe(false); expect(ablationByName(n).baseParams, n).toBeUndefined(); }
   });
 
