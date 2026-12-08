@@ -1685,7 +1685,7 @@ export function percentile(values: number[], p: number): number {
 }
 export const mean = (v: number[]): number => (v.length === 0 ? NaN : v.reduce((a, b) => a + b, 0) / v.length);
 
-/** The measured draw-to-time rate: -0.60 ms for 92 fewer draws (767 -> 675) in the night-doorquery town-40fps ablation [obs /home/danie/perf-lab/runs/night-doorquery-town-40fps-65e8e2fd/ablate.json]. A labelled estimate, not a model. */
+/** The measured draw-to-time rate: -0.60 ms for 92 fewer draws (767 -> 675) in the night-doorquery town-40fps ablation [obs ~/perf-lab/runs/night-doorquery-town-40fps-65e8e2fd/ablate.json]. A labelled estimate, not a model. */
 export const MS_PER_90_DRAWS = 0.5;
 export const MS_PER_DRAW = MS_PER_90_DRAWS / 90;
 export function drawsToMs(draws: number): number { return draws * MS_PER_DRAW; }

@@ -1,9 +1,9 @@
 [
  "/usr/bin/node",
  "--require",
- "/home/danie/repos/dw-web-wt-altpc-lab/node_modules/tsx/dist/preflight.cjs",
+ "/home/jdoe/repos/dw-web-wt-altpc-lab/node_modules/tsx/dist/preflight.cjs",
  "--import",
- "file:///home/danie/repos/dw-web-wt-altpc-lab/node_modules/tsx/dist/loader.mjs",
+ "file:///home/jdoe/repos/dw-web-wt-altpc-lab/node_modules/tsx/dist/loader.mjs",
  "services/ws-tcp-bridge/src/bridge.ts",
  "9399",
  "192.168.1.50",

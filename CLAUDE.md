@@ -103,7 +103,7 @@ Read `NOTICE.md` for what this fork is and is not.
   Keep the `-n`: a plain `ln -s ~/ace-dats dat` run a second time, with `dat` already linked, follows the link
   and creates a self-loop `~/ace-dats/ace-dats` inside the shared dat folder. Vite's file watcher then dies on
   ELOOP the moment any worktree serving a `dat` link to that folder starts, so the dev page never opens
-  [obs 2026-12-05: `~/ace-dats/ace-dats -> /home/danie/ace-dats` dated Dec 4, and the Vite log's ELOOP stat on
+  [obs 2026-12-05: `~/ace-dats/ace-dats -> ~/ace-dats` dated Dec 4, and the Vite log's ELOOP stat on
   `dat/ace-dats/ace-dats/...`]. Remove the `dat` link before serving Vite from a worktree.
   `ACJS_DAT_DIR` must name the folder that holds `client_portal.dat` itself (in WSL, `~/ace-dats`), not a folder
   containing `dat/`: `dataPath` strips the `dat/` segment (`tests/_harness/dat.ts:53`), so a wrong value skips

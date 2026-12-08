@@ -313,7 +313,7 @@ vertex.** This is CPU work at block build, with zero per-frame cost, on every ti
   `timeout -k 30 300 npx tsx tools/gfx-ab-lib.selftest.ts` and see it fail.
 - [ ] **Step 2: Implement the table and variant,** then rerun the selftest and see it pass.
 - [ ] **Step 3: Run gfx-ab on the GPU.** Follow the route in
-  `~/.claude/projects/-home-danie-repos-ACE/memory/reference_headless_screenshot_via_windows_edge.md`
+  `~/.claude/projects/-home-jdoe-repos-ACE/memory/reference_headless_screenshot_via_windows_edge.md`
   and `reference_dw_web_perf_tools_on_windows.md`. Run `npx tsx tools/gfx-ab.ts --expect far`.
   Expected: every row PASS, Classic identical. Record the `minPctOver` measurements.
 - [ ] **Step 4: Run measure-perf `--gpu`** at draw distance 8 and 15, before (origin/main) and after,
@@ -322,7 +322,7 @@ vertex.** This is CPU work at block build, with zero per-frame cost, on every ti
   road and blend overlays across 10 consecutive frames. If present, lower the High target in
   `HAZE_FOG_TARGET_M` and note why.
 - [ ] **Step 6: Export captures for the owner.** Before and after per tier, with sunset included, to
-  `/mnt/c/Users/danie/Documents/dw-far-haze-review/review.md`.
+  `/mnt/c/Users/jdoe/Documents/dw-far-haze-review/review.md`.
 - [ ] **Step 7: Commit, push, and open a draft PR.** The body carries the perf numbers, the CI-time
   impact and the review path. The owner's look review comes before it leaves draft.
 
@@ -398,7 +398,7 @@ vertex.** This is CPU work at block build, with zero per-frame cost, on every ti
 - [ ] **Step 2: Run gfx-ab `--expect far` and measure-perf** as in Task 7, Steps 3 and 4. Expected:
   PASS, and a GPU delta within noise. The work is CPU-only, so also report the block build time
   delta from the perf JSON.
-- [ ] **Step 3: Export before and after captures** to `/mnt/c/Users/danie/Documents/dw-far-shading-review/review.md`.
+- [ ] **Step 3: Export before and after captures** to `/mnt/c/Users/jdoe/Documents/dw-far-shading-review/review.md`.
   Then open a draft PR, with the body as in Task 7.
 
 ## PR 3: horizon (F)
@@ -493,5 +493,5 @@ vertex.** This is CPU work at block build, with zero per-frame cost, on every ti
 - [ ] **Step 3: Check the seam.** Inspect the ring's inner edge in a `far-hill` capture at draw
   distance 8 and Medium. The spike's `v1-hill-farbake+horizon-dd8.png` showed a pale sliver there;
   say whether it is a seam or water, and fix a seam (deeper sink, or a skirt).
-- [ ] **Step 4: Export captures** to `/mnt/c/Users/danie/Documents/dw-far-horizon-review/review.md`
+- [ ] **Step 4: Export captures** to `/mnt/c/Users/jdoe/Documents/dw-far-horizon-review/review.md`
   and open a draft PR.

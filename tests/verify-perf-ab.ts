@@ -1318,7 +1318,7 @@ describe('N5: the screening wiring (build, serve, spawn) and its budget', () => 
   });
 
   it('F7: a row the screening run writes is stamped when that run ENDS, minutes after runAb took its clock: it must still count (2026-12-04 and 12-05 nights: "left no usable row")', async () => {
-    // The real shape of /home/danie/perf-lab/runs/screen-town-noon-objects.hidden-20261205T214509Z/ablate.json (schema, label, options, ablations.<name> with work/phases/...),
+    // The real shape of ~/perf-lab/runs/screen-town-noon-objects.hidden-20261205T214509Z/ablate.json (schema, label, options, ablations.<name> with work/phases/...),
     // written by a child that ran 4 minutes after runAb read its clock.
     let wall = NOW.getTime();
     const runs = mkRuns();
