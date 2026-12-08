@@ -37,7 +37,7 @@ import {
   cellStandPoint, findRoute, findRouteViaOutside, frameToParent, loadCellGraph,
   type CellDoor, type CellGraph, type FloorPoly, type RoutePoint, type Vec3,
 } from '../packages/renderer/src/agent/cellPath.ts';
-import { TOUR_MAX_POINTS, TOUR_PORTAL_CLEAR_M, TOUR_SPACING_M, TOUR_STOREY_DZ_M, dungeonTour } from '../packages/renderer/src/dreamweave/autoplay/dungeonTour.ts';
+import { AGGRO_COVER_M, TOUR_MAX_POINTS, TOUR_PORTAL_CLEAR_M, TOUR_STOREY_DZ_M, dungeonTour } from '../packages/renderer/src/dreamweave/autoplay/dungeonTour.ts';
 import { PATROL_RADIUS_M, RING_POINTS, RING_RADIUS_M, patrolRing } from '../packages/renderer/src/dreamweave/autoplay/patrolRing.ts';
 import { mapCoordsText } from '../packages/renderer/src/agent/RoutineEngine.ts';
 import { createHash } from 'node:crypto';
@@ -247,7 +247,7 @@ function analyseDungeon(spec: DungeonSpec, cell: DatDatabase, portal: DatDatabas
   const worst = [...legs].filter((l) => !l.failed && l.straight > 3).sort((a, b) => b.len / b.straight - a.len / a.straight)[0];
   const failed = legs.filter((l) => l.failed).length;
   const anchors = points;
-  const uncovered = [...reached].filter((c) => stand.has(c) && !anchors.some((p) => dist3(p, stand.get(c)!) <= TOUR_SPACING_M + 1e-6 && Math.abs(p.z - stand.get(c)!.z) <= TOUR_STOREY_DZ_M)).length;
+  const uncovered = [...reached].filter((c) => stand.has(c) && !anchors.some((p) => dist3(p, stand.get(c)!) <= AGGRO_COVER_M + 1e-6 && Math.abs(p.z - stand.get(c)!.z) <= TOUR_STOREY_DZ_M)).length;
   const inPortalClear = [...reached].filter((c) => stand.has(c) && portals.some((a) => dist3(a, stand.get(c)!) < TOUR_PORTAL_CLEAR_M)).length;
   const dropDoors = new Set<string>(), stairDoors = new Set<string>(), skyDoors = new Set<string>();
   for (const l of g.doors.values()) for (const dd of l) {
@@ -268,7 +268,7 @@ function analyseDungeon(spec: DungeonSpec, cell: DatDatabase, portal: DatDatabas
     'legs findRoute failed on': refused ? 'n/a' : `${failed} of ${legs.length}`,
     'leg length with no floor within 1.5 m (m)': refused ? 'n/a' : f1(off),
     'approach leg, arrival to nearest point (m)': approach ? `${f0(approach.len)}${approach.failed ? ' (FAILED)' : ''}` : 'n/a',
-    'reached cells > 8 m from every point': refused ? 'n/a' : `${uncovered} (portal clearance removes ${inPortalClear})`,
+    [`reached cells > ${AGGRO_COVER_M} m from every point`]: refused ? 'n/a' : `${uncovered} (portal clearance removes ${inPortalClear})`,
     'floor openings: stair-or-ramp / pit': `${stairDoors.size} / ${dropDoors.size} (plus ${skyDoors.size} open ceilings onto floorless air)`,
     'static portals in landblock': portals.length,
   };
@@ -418,15 +418,15 @@ function notesFor(r: DungeonResult): string[] {
   const reachedFloor = [...r.reached].filter((c) => !r.g.airCells?.has(c)).length;
   if (r.refused) { n.push(`<b>Patrol refuses here</b> (${r.refused}): only ${reachedFloor} of ${nonAir} floor cells are reachable from the arrival point without a drop, so the player gets the "tour too small" line and nothing starts.`); return n; }
   if (reachedFloor < 0.5 * nonAir) n.push(`<b>Only ${pct(reachedFloor, nonAir)} of the floor cells are in the tour</b> (${reachedFloor} of ${nonAir}): the rest sit below pits or are cut off by no-drop. The hatched red cells are never visited; a player standing at the arrival point is patrolling a fraction of the dungeon.`);
-  if (r.points.length >= TOUR_MAX_POINTS) n.push(`<b>The ${TOUR_MAX_POINTS}-point cap is hit</b>: the depth-first order stops there, so ${[...r.reached].filter((c) => !r.g.airCells?.has(c)).length - r.points.length > 0 ? 'later cells in the order get no point at all' : 'part of the reached area gets no point'}. The tour is a lap of the first ~${f0(r.legs.reduce((s, l) => s + l.len, 0))} m of the depth-first order, not of the dungeon.`);
+  if (r.points.length >= TOUR_MAX_POINTS) n.push(`<b>The ${TOUR_MAX_POINTS}-point cap is hit</b>: the greedy cover stops there (most-covering points first), so part of the reached area may be more than ${AGGRO_COVER_M} m from every point. The lap is ~${f0(r.legs.reduce((s, l) => s + l.len, 0))} m.`);
   const ok = r.legs.filter((l) => !l.failed && l.straight > 3);
   const long = ok.filter((l) => l.len / l.straight >= 3);
   if (long.length) {
     const w = [...long].sort((a, b) => b.len - a.len)[0];
-    n.push(`<b>${long.length} of ${r.legs.length} legs walk 3x or more their straight distance</b>; the longest of them is point ${w.from + 1} to ${w.to + 1}: ${f0(w.len)} m of walking for ${f0(w.straight)} m apart${w.to === r.legs[r.legs.length - 1]?.to && w.from === r.legs[r.legs.length - 1]?.from ? ' (the lap-closing leg back to the start of the cycle)' : ''}. Consecutive depth-first points are not neighbours once the order backtracks out of a branch.`);
+    n.push(`<b>${long.length} of ${r.legs.length} legs walk 3x or more their straight distance</b>; the longest of them is point ${w.from + 1} to ${w.to + 1}: ${f0(w.len)} m of walking for ${f0(w.straight)} m apart${w.to === r.legs[r.legs.length - 1]?.to && w.from === r.legs[r.legs.length - 1]?.from ? ' (the lap-closing leg back to the start of the cycle)' : ''}. Consecutive points in the walk order are not neighbours once the order has to leave a branch.`);
   }
   const rw = Number(String(r.metrics['re-walked corridor (m, %)']).split(', ')[1]?.replace('%', ''));
-  if (rw >= 25) n.push(`<b>${rw}% of the lap re-walks corridor an earlier leg of the same lap already used</b>: the depth-first order visits a branch and comes back through the same door.`);
+  if (rw >= 25) n.push(`<b>${rw}% of the lap re-walks corridor an earlier leg of the same lap already used</b>: the walk order visits a branch and comes back through the same door.`);
   const off = Number(r.metrics['leg length with no floor within 1.5 m (m)']);
   if (off >= 5) n.push(`<b>${off} m of leg has no walkable floor within 1.5 m of its height</b>: the door-to-door line cuts across something that is not floor (a corner of a non-convex room, a void, or a ramp the chord ignores). Walls are not in the graph, so this is a proxy.`);
   const failed = r.legs.filter((l) => l.failed).length;

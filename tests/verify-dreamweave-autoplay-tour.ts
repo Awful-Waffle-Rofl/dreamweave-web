@@ -1,14 +1,18 @@
 /**
  * DreamWeave fork, auto-play MVP task 6: Patrol in a dungeon (dreamweave/autoplay/dungeonTour.ts).
  *
- * - dungeonTour on a hand-built cell graph: the cells walkable from the start with no fall (a cell reached only by a 3 m
- *   drop, one only through a too-low opening and an air cell are left out), depth-first from the start, one stand point per cell, points within
- *   TOUR_SPACING_M of a kept one dropped, points within TOUR_PORTAL_CLEAR_M of a portal dropped; an incomplete graph and a
- *   one-cell graph are refused.
+ * - dungeonTour on a hand-built cell graph, as a COVERAGE tour (owner ruling 2026-12-07, monsters within 15 m aggro): the
+ *   cells walkable from the start with no fall (a cell reached only by a 3 m drop, one only through a too-low opening and
+ *   an air cell are left out); a kept point covers every tour cell whose stand point is within AGGRO_COVER_M of it on its
+ *   own storey, so a room 10 m from a kept point is not visited and one 20 m away is; every tour cell ends within
+ *   AGGRO_COVER_M of a kept point; points within TOUR_PORTAL_CLEAR_M of a portal dropped (their cells still covered); the
+ *   start cell's area covered; the points walked as a short circular route; an incomplete graph and a one-cell graph are
+ *   refused, a dungeon one point covers whole still gets a 2-point walk.
  * - tourRoute: circular, global map coordinates, heights in z (metres / 240).
  * - The controller: an incomplete graph's refusal is one [Auto] line and nothing starts; a tour's heights reach the
  *   ground markers as finite y (metres), so dungeon markers sit on each point's own floor.
- * - On the cell DAT (skipped without dats): a real dungeon's tour has at least 10 points, all inside its landblock.
+ * - On the cell DAT (skipped without dats): a real dungeon's tour has at least 10 points, all inside its landblock, and
+ *   covers every cell the no-drop walk reaches.
  */
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { existsSync } from 'node:fs';
@@ -18,7 +22,7 @@ import type { LoadoutInput } from '../packages/renderer/src/agent/macro/defaultL
 import { AutoPlayController, type RoutePoint } from '../packages/renderer/src/dreamweave/autoplay/controller.ts';
 import { AUTO_COPY } from '../packages/renderer/src/dreamweave/autoplay/copy.ts';
 import {
-  TOUR_MAX_POINTS, TOUR_PORTAL_CLEAR_M, TOUR_SPACING_M, TOUR_STOREY_DZ_M, dungeonPatrolPlan, dungeonTour, portalSpots, tourRoute,
+  AGGRO_COVER_M, TOUR_MAX_POINTS, TOUR_PORTAL_CLEAR_M, TOUR_STOREY_DZ_M, dungeonPatrolPlan, dungeonTour, portalSpots, tourRoute,
 } from '../packages/renderer/src/dreamweave/autoplay/dungeonTour.ts';
 import { PATROL_ROUTE_NAME, outdoorPatrolPlan, patrolPlanAt } from '../packages/renderer/src/dreamweave/autoplay/patrolRing.ts';
 import { FakeHost, run } from './_harness/agentFake.ts';
@@ -43,8 +47,7 @@ const wall = (a: number, b: number, at: Vec3): [CellDoor, CellDoor] => [
  * The fixture (landblock frame, z 0 unless said):
  *  - a chain C1..C6 along x: 10 m cells for C1..C5 (centres x 5..45), then C6 a 2 m sliver whose centre is 5 m on from
  *    C5's (x 50);
- *  - C7 a branch north of C2 (its door listed after C2's door to C3), so depth-first order (C3..C6 before C7) differs
- *    from breadth-first (C7 before C4);
+ *  - C7 a branch north of C2;
  *  - DROP (C8) under C3, reached only through a floor opening 3 m above its floor (no stair);
  *  - AIR (C9), a floorless cell beside C4 through a wall doorway;
  *  - an outside doorway in C1.
@@ -85,15 +88,82 @@ const START = { x: 5, y: 5, z: 0 };
 const pointOf = (g: CellGraph, n: number) => cellStandPoint(g, cellId(n))!;
 const near = (p: Vec3, q: Vec3) => Math.hypot(p.x - q.x, p.y - q.y, p.z - q.z) < 0.01;
 
+/** The tour cells of `g` from `startCell` (what dungeonTour covers): the no-drop reach, air cells out, with their stand points. */
+function tourCells(g: CellGraph, startCell: number): Array<{ cell: number; p: Vec3 }> {
+  const reached = new Set<number>();
+  findRoute(g, startCell, START, 0, START, [], { maxDrop: 0, bodyOnly: true, reached });
+  reached.add(startCell);
+  return [...reached].filter((c) => !g.airCells?.has(c)).map((c) => ({ cell: c, p: cellStandPoint(g, c)! })).filter((t) => t.p);
+}
+/** Whether kept point `k` covers `p`: within AGGRO_COVER_M in 3D and on its storey (the rule, restated for the tests). */
+const coversP = (k: Vec3, p: Vec3): boolean => Math.hypot(k.x - p.x, k.y - p.y, k.z - p.z) <= AGGRO_COVER_M && Math.abs(k.z - p.z) <= TOUR_STOREY_DZ_M;
+
+/**
+ * A straight corridor of `n` square cells of side `side`, start in the first; centres at side / 2 + i * side along y 5. Returns
+ * the graph and the cells' stand points.
+ */
+function corridor(n: number, side: number): { g: CellGraph; pts: Vec3[] } {
+  const doors = new Map<number, CellDoor[]>();
+  const floors = new Map<number, FloorPoly[]>();
+  const centers = new Map<number, Vec3>();
+  for (let i = 0; i < n; i++) {
+    const c = cellId(i);
+    floors.set(c, [square(i * side, 0, side, 0)]);
+    centers.set(c, { x: i * side + side / 2, y: 5, z: 1 });
+    doors.set(c, doors.get(c) ?? []);
+    if (i > 0) { const [a, b] = wall(cellId(i - 1), c, { x: i * side, y: 5, z: 0 }); doors.get(cellId(i - 1))!.push(a); doors.get(c)!.push(b); }
+  }
+  const g: CellGraph = { landblock: LB, doors, floors, centers, complete: true };
+  return { g, pts: [...Array(n).keys()].map((i) => cellStandPoint(g, cellId(i))!) };
+}
+
 describe('dungeonTour on a hand-built cell graph', () => {
   it('constants', () => {
-    expect(TOUR_SPACING_M).toBe(8);
+    expect(AGGRO_COVER_M).toBe(15);
     expect(TOUR_MAX_POINTS).toBe(200);
     expect(TOUR_PORTAL_CLEAR_M).toBe(4);
     expect(TOUR_STOREY_DZ_M).toBe(3);
   });
 
-  it('a room right over a kept one (6 m up, same x, y: 6 m in 3D) is kept; 2 m up (same storey), merged', () => {
+  it('a room 10 m from a kept point is not visited; a room 20 m away is', () => {
+    // Five 10 m cells A..E, centres x 5, 15, 25, 35, 45. The first point is the one covering A with the most cells: B (A, B, C
+    // within 10 m). D is 20 m from B, so it is visited; it covers C and E. A, C and E are each 10 m from a kept point.
+    const { g, pts } = corridor(5, 10);
+    const t = dungeonTour(g, cellId(0), START, []) as Vec3[];
+    expect(t).toHaveLength(2);
+    expect(t.some((p) => near(p, pts[1]))).toBe(true); // B
+    expect(t.some((p) => near(p, pts[3]))).toBe(true); // D, 20 m from B
+    for (const i of [0, 2, 4]) expect(t.some((p) => near(p, pts[i])), `cell ${i}`).toBe(false); // 10 m from B or D
+  });
+
+  it('the cover distance is inclusive: cells 15 m apart share points (A..E: B and D), 16 m apart do not (all five)', () => {
+    const near15 = corridor(5, 15);
+    const t = dungeonTour(near15.g, cellId(0), START, []) as Vec3[];
+    expect(t).toHaveLength(2);
+    expect(t.some((p) => near(p, near15.pts[1]))).toBe(true);
+    expect(t.some((p) => near(p, near15.pts[3]))).toBe(true);
+    const far16 = corridor(5, 16);
+    expect(dungeonTour(far16.g, cellId(0), START, []) as Vec3[]).toHaveLength(5);
+  });
+
+  it('every tour cell ends within AGGRO_COVER_M of a kept point on its storey (fixture, a stair storey over it, and a corridor)', () => {
+    const g = fixture();
+    const UP = cellId(11);
+    const stair = (a: number, b: number): CellDoor => ({ a, b, at: { x: 8, y: 8, z: 6 }, normal: { x: 0, y: 0, z: 1 }, below: cellId(1), climb: true, landing: 0 });
+    g.doors.get(cellId(1))!.push(stair(cellId(1), UP));
+    g.doors.set(UP, [stair(UP, cellId(1))]);
+    g.floors!.set(UP, [square(0, 0, 10, 6)]);
+    g.centers!.set(UP, { x: 5, y: 5, z: 7 });
+    for (const [graph, first] of [[fixture(), 1], [g, 1], [corridor(30, 10).g, 0]] as const) {
+      const t = dungeonTour(graph, cellId(first), START, []) as Vec3[];
+      const cells = tourCells(graph, cellId(first));
+      expect(cells.length).toBeGreaterThan(5);
+      for (const c of cells) expect(t.some((k) => coversP(k, c.p)), `cell 0x${c.cell.toString(16)} at ${JSON.stringify(c.p)}`).toBe(true);
+      expect(t.length).toBeLessThan(cells.length); // and it is not one point per cell
+    }
+  });
+
+  it('storeys stay separate: a room 6 m up (same x, y) is kept; one 2 m up (same storey) is covered, not visited', () => {
     const g = fixture();
     const UP = cellId(11);
     // Up a stair from C1 to the room over it: a floor opening in C1's ceiling that a stair climbs.
@@ -104,45 +174,68 @@ describe('dungeonTour on a hand-built cell graph', () => {
     g.centers!.set(UP, { x: 5, y: 5, z: 7 });
     const t = dungeonTour(g, cellId(1), START, []) as Vec3[];
     expect(pointOf(g, 11)).toEqual({ x: 5, y: 5, z: 6 });
-    expect(t.some((p) => near(p, pointOf(g, 11)))).toBe(true);
-    expect(t.some((p) => near(p, pointOf(g, 1)))).toBe(true);
-    // A mezzanine 2 m up is the same storey: within TOUR_SPACING_M, merged.
+    expect(t.some((p) => near(p, pointOf(g, 11)))).toBe(true); // 6 m up: 6 m in 3D, a storey of its own
+    // A mezzanine 2 m up is the same storey: some kept point on the ground floor covers it.
     g.floors!.set(UP, [square(0, 0, 10, 2)]);
     g.centers!.set(UP, { x: 5, y: 5, z: 3 });
     const u = dungeonTour(g, cellId(1), START, []) as Vec3[];
     expect(u.some((p) => near(p, pointOf(g, 11)))).toBe(false);
+    expect(u.some((k) => coversP(k, pointOf(g, 11)))).toBe(true);
   });
 
-  it('the walkable cells depth-first from the start; the drop-only cell, the air cell and the 5 m sliver are absent', () => {
+  it('the walkable cells only: the drop-only cell and the air cell are absent; the sliver is covered, not visited', () => {
     const g = fixture();
     const t = dungeonTour(g, cellId(1), START, []);
     if (!Array.isArray(t)) throw new Error(`refused: ${t.refused}`);
-    // Depth-first: C1, C2, then down the chain C3, C4, C5 (C6 is 5 m from C5: dropped), then the branch C7.
-    // Breadth-first would put C7 straight after C3.
-    expect(t).toEqual([1, 2, 3, 4, 5, 7].map((n) => pointOf(g, n)));
     expect(t.some((p) => near(p, pointOf(g, 8)))).toBe(false); // the drop-only cell
-    expect(t.some((p) => p.x > 49)).toBe(false); // the sliver C6, 5 m from C5
     expect(t.some((p) => Math.abs(p.x - 35) < 0.01 && Math.abs(p.y - 15) < 0.01)).toBe(false); // the air cell
     expect(t.every((p) => p.z === 0)).toBe(true);
+    // Far fewer points than the six reachable cells (C1..C7 less the sliver's neighbour...): C2..C4 alone cover the chain.
+    expect(t.length).toBeLessThanOrEqual(3);
+    for (const n of [1, 2, 3, 4, 5, 6, 7]) expect(t.some((k) => coversP(k, pointOf(g, n))), `cell C${n}`).toBe(true);
+    // Deterministic: the same graph gives the same tour.
+    expect(dungeonTour(fixture(), cellId(1), START, [])).toEqual(t);
   });
 
-  it('two cells 5 m apart yield one point; with the near one gone, the other is kept (positive control)', () => {
-    const g = fixture();
-    const t = dungeonTour(g, cellId(1), START, []) as Vec3[];
-    expect(t.filter((p) => p.x >= 44 && p.x <= 51)).toHaveLength(1);
-    // Without C5's floor, C6 (the sliver) is the only one there and is kept.
-    g.floors!.delete(cellId(5));
-    const u = dungeonTour(g, cellId(1), START, []) as Vec3[];
-    expect(u.some((p) => near(p, pointOf(g, 6)))).toBe(true);
+  it('the walk is a short circle: along a corridor of far-apart cells it goes down the line in order from the start', () => {
+    const { g, pts } = corridor(8, 20); // 20 m apart: each cell is its own point
+    const t = dungeonTour(g, cellId(0), START, []) as Vec3[];
+    expect(t).toEqual(pts);
+    // Starting in the middle, the circle still goes round the line once: the nearest point first, no point twice, and a
+    // lap no longer than twice the line (down and back).
+    const mid = dungeonTour(g, cellId(4), pts[4], []) as Vec3[];
+    expect(mid).toHaveLength(8);
+    expect(new Set(mid.map((p) => p.x)).size).toBe(8);
+    expect(near(mid[0], pts[4])).toBe(true);
+    let lap = 0;
+    for (let i = 0; i < mid.length; i++) lap += Math.hypot(mid[i].x - mid[(i + 1) % mid.length].x, mid[i].y - mid[(i + 1) % mid.length].y);
+    expect(lap).toBeLessThanOrEqual(2 * (pts[7].x - pts[0].x) + 1e-6);
   });
 
-  it('a stand point 2 m from a portal is absent; 5 m from it, kept', () => {
-    const g = fixture();
-    const c4 = pointOf(g, 4);
-    const t = dungeonTour(g, cellId(1), START, [{ x: c4.x + 2, y: c4.y, z: c4.z }]) as Vec3[];
-    expect(t.some((p) => near(p, c4))).toBe(false);
-    const u = dungeonTour(g, cellId(1), START, [{ x: c4.x, y: c4.y + 5, z: c4.z }]) as Vec3[];
-    expect(u.some((p) => near(p, c4))).toBe(true);
+  it('a dungeon one point covers whole still gets a walk of 2 points (to the farthest cell and back)', () => {
+    const { g, pts } = corridor(2, 10); // centres 10 m apart: B covers A and B
+    const t = dungeonTour(g, cellId(0), START, []) as Vec3[];
+    expect(t).toHaveLength(2);
+    expect(t.some((p) => near(p, pts[0]))).toBe(true);
+    expect(t.some((p) => near(p, pts[1]))).toBe(true);
+  });
+
+  it('a stand point 2 m from a portal is absent but still covered; 5 m from it, kept (positive control)', () => {
+    const { g, pts } = corridor(4, 10); // the tour is B (x 15) and D (x 35)
+    const b = pts[1];
+    const t = dungeonTour(g, cellId(0), START, [{ x: b.x + 2, y: b.y, z: b.z }]) as Vec3[];
+    expect(t.some((p) => near(p, b))).toBe(false);
+    expect(t.every((p) => Math.hypot(p.x - b.x - 2, p.y - b.y) >= TOUR_PORTAL_CLEAR_M)).toBe(true);
+    for (const c of pts) expect(t.some((k) => coversP(k, c)), `cell at x ${c.x}`).toBe(true);
+    const u = dungeonTour(g, cellId(0), START, [{ x: b.x, y: b.y + 5, z: b.z }]) as Vec3[];
+    expect(u.some((p) => near(p, b))).toBe(true);
+  });
+
+  it('the start cell\'s area is covered, even with a portal on its own stand point', () => {
+    const { g, pts } = corridor(4, 10);
+    const t = dungeonTour(g, cellId(0), START, [{ ...pts[0] }]) as Vec3[];
+    expect(t.some((k) => coversP(k, pts[0]))).toBe(true);
+    expect(t.some((p) => near(p, pts[0]))).toBe(false);
   });
 
   it('the drop cell is in the tour once a stair joins it (positive control for maxDrop 0)', () => {
@@ -180,18 +273,9 @@ describe('dungeonTour on a hand-built cell graph', () => {
   });
 
   it('capped at TOUR_MAX_POINTS', () => {
-    // A 300-cell corridor, 10 m apart.
-    const doors = new Map<number, CellDoor[]>();
-    const floors = new Map<number, FloorPoly[]>();
-    const centers = new Map<number, Vec3>();
-    for (let i = 0; i < 300; i++) {
-      const c = cellId(i);
-      floors.set(c, [square(i * 10, 0, 10, 0)]);
-      centers.set(c, { x: i * 10 + 5, y: 5, z: 1 });
-      doors.set(c, doors.get(c) ?? []);
-      if (i > 0) { const [a, b] = wall(cellId(i - 1), c, { x: i * 10, y: 5, z: 0 }); doors.get(cellId(i - 1))!.push(a); doors.get(c)!.push(b); }
-    }
-    const t = dungeonTour({ landblock: LB, doors, floors, centers, complete: true }, cellId(0), START, []) as Vec3[];
+    // A 300-cell corridor, 16 m apart (just past the cover distance): each cell is its own point.
+    const { g } = corridor(300, 16);
+    const t = dungeonTour(g, cellId(0), START, []) as Vec3[];
     expect(t).toHaveLength(TOUR_MAX_POINTS);
   });
 });
@@ -495,15 +579,19 @@ const HIVE = 0x039d0000;
 describe.skipIf(!existsSync(DAT_PATHS.cell) || !existsSync(DAT_PATHS.portal))('dungeonTour on the cell DAT', () => {
   let hive: CellGraph;
   beforeAll(() => { hive = loadCellGraph(openDat(DAT_PATHS.cell), openDat(DAT_PATHS.portal), HIVE); });
-  it('the hive\'s tour has at least 10 points, all inside its landblock (each on one of its floors)', () => {
+  it('the hive\'s tour has at least 10 points, fewer than its cells, covers every cell the no-drop walk reaches, all inside its landblock (each on one of its floors)', () => {
     expect(hive.complete).not.toBe(false);
     const startCell = (HIVE | 0x0100) >>> 0;
     const start = cellStandPoint(hive, startCell)!;
     expect(start).not.toBeNull();
     const t = dungeonTour(hive, startCell, start, []);
     if (!Array.isArray(t)) throw new Error(`refused: ${t.refused}`);
+    const cells = tourCells(hive, startCell);
+    console.log(`hive tour: ${t.length} points for ${cells.length} cells`);
     expect(t.length).toBeGreaterThanOrEqual(10);
     expect(t.length).toBeLessThanOrEqual(TOUR_MAX_POINTS);
+    expect(t.length).toBeLessThan(cells.length);
+    for (const c of cells) expect(t.some((k) => coversP(k, c.p)), `cell 0x${c.cell.toString(16)}`).toBe(true);
     // Inside the landblock: each point stands on a floor of one of its cells (a dungeon's frame runs past the 192 m
     // square, so the square is no test: verify-agent-dungeon-coords.ts), and its route point maps back onto it.
     const lbX = 0x03 * 192, lbY = 0x9d * 192;
