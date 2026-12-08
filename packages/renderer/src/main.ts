@@ -10254,6 +10254,7 @@ async function main() {
         now: () => performance.now(),
         rangeM: engageRangeM,
         rangeFor: engageRange.rangeForM,
+        floorM: engageRange.floorM,
       }),
       say: (line) => gameUI.addSystemMessage(line, chatColorFor(ChatMessageType.System), ChatMessageType.System),
       engageRangeM,

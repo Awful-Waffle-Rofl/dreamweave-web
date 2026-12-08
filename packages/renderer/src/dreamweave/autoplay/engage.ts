@@ -51,8 +51,13 @@ export interface EngageFilterDeps {
   now(): number;
   /** The engage range of the style and weapon in use now (metres). */
   rangeM(): number;
-  /** The engage range for one monster (a caster's spell is picked per monster); unset: rangeM(). */
+  /**
+   * The engage range for one monster (a caster's spell is picked per monster); unset: rangeM(). Asked only for a monster between
+   * floorM() and rangeM(): inside the floor it is engaged whatever the pick, beyond rangeM() whatever the pick (the pick costs a planner run).
+   */
   rangeFor?(guid: number): number;
+  /** The shortest range any pick can have (a caster's shortest family); unset: every monster within rangeM() asks rangeFor. */
+  floorM?(): number;
 }
 
 /** The engage filter: true when `o` is a target. `why(guid)`: what it last refused that monster for (null: it was not refused, or never asked). */
@@ -62,7 +67,8 @@ export function createEngageFilter(deps: EngageFilterDeps): EngageFilter {
   const cache = new Map<number, { at: number; open: boolean; why: string | null }>();
   const reasons = new Map<number, string | null>();
   const filter = (o: { guid: number; dist: number }): boolean => {
-    const range = deps.rangeFor ? deps.rangeFor(o.guid) : deps.rangeM();
+    let range = deps.rangeM();
+    if (deps.rangeFor && o.dist <= range) { const floor = deps.floorM?.(); range = floor !== undefined && o.dist <= floor ? floor : deps.rangeFor(o.guid); }
     if (!(o.dist <= range)) { reasons.set(o.guid, `out of range (${o.dist.toFixed(0)} m, reach ${range.toFixed(0)} m)`); return false; }
     const t = deps.now();
     let hit = cache.get(o.guid);
@@ -208,7 +214,7 @@ export const SPELL_PICK_CACHE_MS = 1000;
  * list is built only when a caster is wielded, and at most every SPELL_LIST_CACHE_MS. No runtime: melee's range.
  */
 export function createEngageRange(agent: () => EngageAgent | null, now: () => number): {
-  rangeM: () => number; rangeForM: (guid: number) => number; loadoutMaxM: (ids: Iterable<number>) => number;
+  rangeM: () => number; rangeForM: (guid: number) => number; floorM: () => number; loadoutMaxM: (ids: Iterable<number>) => number;
 } {
   const asked = new Map<number, number>();
   let spellList: { at: number; list: EngageSpell[] } | null = null;
@@ -230,6 +236,7 @@ export function createEngageRange(agent: () => EngageAgent | null, now: () => nu
   const picks = new Map<number, { at: number; range: number | null }>();
   return {
     rangeM: () => snap().bound,
+    floorM: () => snap().floor,
     rangeForM: (guid) => {
       const s = snap();
       if (!s.caster || !s.a?.attackSpellRange) return s.bound;

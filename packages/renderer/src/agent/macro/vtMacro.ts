@@ -34,7 +34,7 @@ import { beyondSetting } from '../beyondVtank.ts';
 import type { AgentItem, AgentObject, AgentResult, AgentSelf } from '../types.ts';
 import { buffTimeText } from '../format.ts';
 import { buildBuffFamilies, planBuffs, WEAPON_AURAS, type BuffFamilies, type WeaponAura } from './buffPlan.ts';
-import { blowPoints, buildCombatFamilies, indexMonsterTable, petUnusable, planCombat, planPet, type CombatFamilies, type CombatInput, type CombatMonster, type MonsterFacts } from './combatPlan.ts';
+import { blowPoints, buildCombatFamilies, casterAttackSpell, indexMonsterTable, petUnusable, planCombat, planPet, type CombatFamilies, type CombatInput, type CombatMonster, type MonsterFacts } from './combatPlan.ts';
 import { FellowManager } from './fellowManager.ts';
 import { buildRechargeFamilies, planRecharge, type RechargeFamilies } from './rechargePlan.ts';
 import { planPeaSplit, type SplitTier } from './peaPlan.ts';
@@ -109,6 +109,8 @@ export const fullSchoolName = (s: string): string => FULL_SCHOOL[s.trim().toLowe
  * next monster (owner 2026-12-07: running by enemies). Cutting is cheap; every object was described already.
  */
 export const MONSTER_LOOK_MAX = 120;
+/** A cast refused as out of range sets that monster aside this long (ms) (the cast closure in decide). */
+export const OUT_OF_RANGE_BLOCK_MS = 5000;
 
 export class VtMacro {
   private table: unknown = null;
@@ -1155,6 +1157,28 @@ export class VtMacro {
   }
 
   /**
+   * DreamWeave fork (auto-play): the reach, in metres, of the spell decide would cast at `m` (the engage range of a caster is
+   * 0.9 x this). The same inputs decide plans with (the carried items with their appraisals: a wand's own element picks the
+   * element; the profile's settings last seen; the spells, skills, families and the monster table), run on the profile's <DEFAULT>
+   * row as AgentApi.casterSpellFor does. Null: nothing is castable at it, or the spell states no range.
+   */
+  plannedSpellRange(m: CombatMonster): number | null {
+    const table = this.api.spellTableData();
+    const fam = this.families();
+    if (!fam) return null;
+    const me = this.api.self();
+    const wielded = this.api.inventory().filter((i) => i.where === 'equipped');
+    const pick = casterAttackSpell({
+      spells: this.spells(), skills: this.skills(), items: this.items(), itemNames: [], wielded: { weapon: wieldedWeapon(wielded)?.item.name },
+      settings: this.lastSettings, families: fam.combat,
+      ...(this.monsterFacts ? { monsterFacts: this.monsterFacts } : {}),
+      ...(table ? { spellInfo: (id: number) => table.spells.get(id) } : {}),
+      ...(me ? { vitals: { health: me.health.cur, maxHealth: me.health.max } } : {}),
+    }, m);
+    return pick?.spell.range !== undefined && pick.spell.range > 0 ? pick.spell.range : null;
+  }
+
+  /**
    * Whether the macro's pool takes monster `o` now (engagePool): what decide would plan against, before its range and line
    * of fire. The routine engine breaks a route walk off only for a monster this says yes to.
    */
@@ -1422,6 +1446,9 @@ export class VtMacro {
           const res = await this.cast(c.spell.id, c.target);
           // A wall or the ground in the way: leave this one for 15 s rather than casting into the wall again.
           if (!res.ok && /no line of fire/i.test(res.message)) this.blocked.set(c.target, this.now() + 15_000);
+          // DreamWeave fork (auto-play): a cast refused as out of range (the engage range and the plan disagreed by a spell's reach): this one is
+          // left for 5 s so the pool drops it and the route goes on, rather than refused again every step with the character standing still.
+          else if (!res.ok && /not cast: out of range/i.test(res.message)) this.blocked.set(c.target, this.now() + OUT_OF_RANGE_BLOCK_MS);
           this.noteCastAt(c.target, name ?? `#${c.target.toString(16)}`, tm?.health, res, c.spell.name, ts);
           // A debuff counts only once the server says it went on ("You cast Imperil Other I on Drudge
           // Skulker"): a resist, a fizzle or no answer leaves it due, so it is cast again (VTank

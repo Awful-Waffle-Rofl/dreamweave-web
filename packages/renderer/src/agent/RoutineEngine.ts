@@ -18,7 +18,7 @@ import {
 import { AgentApi, MAP_COORD_ORIGIN, parseMapCoords, type LootDecision } from './AgentApi.ts';
 import { legRolls, routeTurnDeg } from '../dreamweave/autoplay/steer.ts';
 import { MONSTER_LOOK_MAX, VtMacro, vtAttackHeight } from './macro/vtMacro.ts';
-import { matchMonsterRow } from './macro/combatPlan.ts';
+import { matchMonsterRow, type CombatMonster } from './macro/combatPlan.ts';
 import { autoAttackPower, powerItemsToExamine, swingElement, wieldedPair, type PowerItem } from './macro/attackPower.ts';
 import { InventoryTidy } from './macro/inventoryPlan.ts';
 import { findUst, planSalvageCombine, salvageRefusal } from './macro/salvagePlan.ts';
@@ -1717,7 +1717,8 @@ export class RoutineEngine {
     const t = this.now();
     if (t - this.yieldCheckAt < YIELD_CHECK_MS) return;
     this.yieldCheckAt = t;
-    if (this.paused || this.isHeld() || this.navYielded) return;
+    // A server switch's hold walks the route itself (serverSwitchStep's walking phase: it never stops walking), so it is not broken off.
+    if (this.paused || this.isHeld() || this.switchHold || this.navYielded) return;
     const st = this.settings;
     if (!p.macro || !p.vtank || !p.modules.combat || !truthySetting(st.EnableCombat) || truthySetting(st.NavPriorityBoost)) return;
     this.applyMonsterRange();
@@ -1738,6 +1739,14 @@ export class RoutineEngine {
   }
 
   /** VirindiTank's planners, wired to this run (hold-position, a server switch's targets, your hand), its kills counted. */
+  /**
+   * DreamWeave fork (auto-play): the reach of the spell the macro would cast at `m` (VtMacro.plannedSpellRange, the macro's own
+   * inputs); undefined while no macro has been built yet (no run has begun), when AgentApi.attackSpellRange plans on its own.
+   */
+  plannedSpellRange(m: CombatMonster): number | null | undefined {
+    return this.vt ? this.vt.plannedSpellRange(m) : undefined;
+  }
+
   private vtReady(): VtMacro {
     const vt = (this.vt ??= new VtMacro(this.api, this.now));
     vt.allowTarget = (o) => this.holdOk(o) && this.switchOk(o) && (!this.targetFilter || this.targetFilter(o));

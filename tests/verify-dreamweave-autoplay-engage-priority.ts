@@ -15,6 +15,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AgentApi } from '../packages/renderer/src/agent/AgentApi.ts';
+import { VtMacro } from '../packages/renderer/src/agent/macro/vtMacro.ts';
 import type { LoadoutInput } from '../packages/renderer/src/agent/macro/defaultLoadout.ts';
 import { getMaxMissileRange } from '../packages/shared/src/combat/MissileRange.ts';
 import {
@@ -200,6 +201,48 @@ describe('combat before navigation (Patrol on the real engine)', () => {
     await fightStep(3000);
     expect(breaks(), hist()).toBe(1);
     expect(attacked(same.guid), hist()).toBe(true);
+  });
+
+  it('a new run forgets what the last one ignored: the monster that was declined is yielded for again at once', async () => {
+    const c = wandOnly();
+    await walking(c);
+    const m = monster(0x80003011, host.me.x + 3, host.me.y + 5);
+    const pace = async (ms: number) => { for (let t = 0; t < ms; t += 100) { m.x = host.me.x + 3; m.y = host.me.y + 5; await step(100); } };
+    await pace(1500);
+    expect(breaks(), hist()).toBe(1);
+    await c.setPatrol(false);
+    await c.setPatrol(true);
+    await pace(1500);
+    // Ignored for 5 s by the first run; the second run starts clean.
+    expect(breaks(), hist()).toBe(2);
+  });
+
+  it('nearby(..., monster) is look()\'s monsters: a player, an NPC, a corpse, a pet and a dying monster are told apart the same way', () => {
+    host.add({ guid: 0x80009001, name: 'Some Player', itemType: 0x10, objectDescFlags: 0x8, x: host.me.x + 2, y: host.me.y + 2 });
+    host.add({ guid: 0x80009002, name: 'Town Crier', itemType: 0x10, objectDescFlags: 0, x: host.me.x + 3, y: host.me.y + 2 });
+    host.add({ guid: 0x80009003, name: 'Corpse of Drudge', itemType: 0x10, objectDescFlags: 0x2000, x: host.me.x + 4, y: host.me.y + 2 });
+    host.add({ guid: 0x80009004, name: 'Drudge Skulker', itemType: 0x10, objectDescFlags: 0x10, x: host.me.x + 5, y: host.me.y + 2 });
+    host.add({ guid: 0x80009005, name: 'Drudge Slinker', itemType: 0x10, objectDescFlags: 0x10, x: host.me.x + 6, y: host.me.y + 2 });
+    host.add({ guid: 0x80009006, name: 'Healing Kit', itemType: 0x4, x: host.me.x + 1, y: host.me.y + 3 });
+    host.dying.add(0x80009005);
+    const viaLook = api.look({ radius: 20, max: 120 }).nearby.filter((o) => o.kind === 'monster').map((o) => o.guid);
+    const viaNearby = api.nearby(20, undefined, undefined, 'monster').map((o) => o.guid);
+    expect(viaLook.sort()).toEqual([0x80009004, 0x80009005]);
+    expect(viaNearby.sort()).toEqual(viaLook);
+  });
+
+  it('the yield\'s monster list carries the threat marks decide\'s pool reads: OnlyEngaged admits a monster that has hit you, and not one that has not', () => {
+    const vt = new VtMacro(api, () => host.now());
+    const hitter = host.add({ guid: 0x8000a001, name: 'Drudge Skulker', itemType: 0x10, objectDescFlags: 0x10, x: host.me.x + 3, y: host.me.y + 3 });
+    const idle = host.add({ guid: 0x8000a002, name: 'Drudge Slinker', itemType: 0x10, objectDescFlags: 0x10, x: host.me.x - 3, y: host.me.y + 3 });
+    api.pushChat('The Drudge Skulker hits your chest for 3 points of bludgeoning damage!', 0x15);
+    const me = api.self()!;
+    const pool = vt.wouldEngage({ OnlyEngaged: true }, me, 8);
+    const list = api.nearby(20, undefined, undefined, 'monster');
+    const byGuid = new Map(list.map((o) => [o.guid, o]));
+    expect(byGuid.get(hitter.guid)?.attackingYou, 'the mark the pool reads').toBeTruthy();
+    expect(pool(byGuid.get(hitter.guid)!)).toBe(true);
+    expect(pool(byGuid.get(idle.guid)!)).toBe(false);
   });
 
   it('the yield is off while the player holds the run (a hand command), and while paused', async () => {
@@ -431,6 +474,7 @@ describe('the spell range is the best castable spell of each family', () => {
     const agent = { inventory: () => [WAND_ITEM], itemData: () => null, spells: () => castable, backgroundAppraise: () => true, attackSpellRange: (g: number) => picks.get(g) ?? null };
     const r = createEngageRange(() => agent, () => t);
     expect(r.rangeM()).toBeCloseTo(0.9 * 80, 9);
+    expect(r.floorM()).toBeCloseTo(0.9 * 40, 9); // the shortest family: the monsters inside it ask no pick
     expect(r.rangeForM(1)).toBeCloseTo(0.9 * 60, 9); // this monster's pick
     expect(r.rangeForM(2)).toBeCloseTo(0.9 * 40, 9); // no pick yet: the shortest family
     expect(r.rangeForM(3)).toBeCloseTo(0.9 * 40, 9);
@@ -497,11 +541,21 @@ describe('why a monster in range is left alone', () => {
     expect(f.why(99)).toBeNull();
   });
 
-  it('the filter measures a monster against its OWN range when the deps give one (a caster\'s spell is picked per monster)', () => {
-    const f = createEngageFilter({ lineOfFire: () => ({ dist: 20, blockedAt: null }), petOwner: () => 0, now: () => 0, rangeM: () => 8, rangeFor: (g) => (g === 1 ? 30 : 8) });
+  it('the filter measures a monster against its OWN range when the deps give one, and asks for it only between the floor and the bound', () => {
+    const asked: number[] = [];
+    const f = createEngageFilter({
+      lineOfFire: () => ({ dist: 20, blockedAt: null }), petOwner: () => 0, now: () => 0, rangeM: () => 30, floorM: () => 8,
+      rangeFor: (g) => { asked.push(g); return g === 1 ? 25 : 12; },
+    });
     expect(f({ guid: 1, dist: 20 })).toBe(true);
     expect(f({ guid: 2, dist: 20 })).toBe(false);
-    expect(f.why(2)).toBe('out of range (20 m, reach 8 m)');
+    expect(f.why(2)).toBe('out of range (20 m, reach 12 m)');
+    expect(asked).toEqual([1, 2]);
+    // Inside the floor: engaged whatever the pick, no planner run. Beyond the bound: refused whatever the pick, no planner run.
+    expect(f({ guid: 3, dist: 5 })).toBe(true);
+    expect(f({ guid: 4, dist: 40 })).toBe(false);
+    expect(f.why(4)).toBe('out of range (40 m, reach 30 m)');
+    expect(asked).toEqual([1, 2]);
   });
 
   it('the status section gains one line naming the monster and the reason, and loses it when it is gone', async () => {
@@ -549,5 +603,90 @@ describe('AgentApi.attackSpellRange: the macro\'s own pick for one monster (what
     host.spells = () => [{ id: 27, name: 'Flame Bolt I', school: 'War', level: 1, category: 120, power: 1, range: 55 }] as never;
     (host as unknown as { spellTableData: () => unknown }).spellTableData = () => null;
     expect(api.attackSpellRange(0x80008001)).toBeNull();
+  });
+});
+
+describe('an elemental wand: the engage range is the range of the spell the macro casts (the wand\'s own element), never a longer family\'s', () => {
+  let host: FakeHost;
+  let api: AgentApi;
+  let anchor: { x: number; y: number };
+  const WAND = 0x50000398;
+  const FIRE_REACH = 25, COLD_REACH = 62;
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    host = new FakeHost();
+    api = new AgentApi(host);
+    (host as unknown as { spellTableData: () => unknown }).spellTableData = () => ({
+      spells: new Map([
+        [27, { name: 'Flame Bolt I', desc: '', category: 120, school: 1, bitfield: 0, power: 1, baseMana: 10 }],
+        [28, { name: 'Frost Bolt I', desc: '', category: 130, school: 1, bitfield: 0, power: 1, baseMana: 10 }],
+      ]),
+    });
+    (host as unknown as { skillList: () => unknown[] }).skillList = () => [skill(34, 'War Magic')];
+    host.spells = () => [
+      { id: 27, name: 'Flame Bolt I', school: 'War', level: 1, category: 120, power: 1, range: FIRE_REACH, projectile: true },
+      { id: 28, name: 'Frost Bolt I', school: 'War', level: 1, category: 130, power: 1, range: COLD_REACH, projectile: true },
+    ] as never;
+    host.lineOfFire = () => ({ dist: 0, blockedAt: null });
+    // A fire wand: DamageType 0x10. The planner casts fire (the wand's own element) though a frost bolt reaches farther.
+    host.inv = [{ guid: WAND, name: 'Fire Wand', where: 'equipped', type: 'Caster', slot: 'Held', itemType: 0x8000 }] as never;
+    host.appraisalDatas.set(WAND, { int: { 45: 0x10 }, float: {}, string: {}, bool: {}, did: {}, spells: [] });
+    host.appraised.push(WAND);
+    host.me.x = 80; host.me.y = 20;
+    anchor = { x: ((HOLTBURG >>> 24) & 0xff) * 192 + 80, y: ((HOLTBURG >>> 16) & 0xff) * 192 + 20 };
+  });
+  afterEach(() => { api.routine.stop(); vi.useRealTimers(); });
+
+  const step = async (ms: number) => { for (let t = 0; t < ms; t += 100) { run(api, host, 100); await vi.advanceTimersByTimeAsync(100); } };
+  const hist = () => api.routine.history().join('\n');
+  const wandInput = (): LoadoutInput => ({ items: [{ guid: WAND, name: 'Fire Wand', itemType: 0x8000, ints: { 45: 0x10 } }], skills: api.skillList() });
+  const casts = () => host.sent.filter((x) => /^cast /.test(x));
+  const refused = () => hist().split('\n').filter((l) => /not cast: out of range/.test(l)).length;
+
+  /** The engage range as main.ts wires it (createEngageRange over the agent). */
+  function wired(over: Partial<AutoPlayDeps> = {}): AutoPlayController {
+    const range = createEngageRange(() => api, () => host.now());
+    const engage = createEngageFilter({
+      lineOfFire: (g) => host.lineOfFire!(g), petOwner: () => 0, now: () => host.now(), rangeM: range.rangeM, rangeFor: range.rangeForM, floorM: range.floorM,
+    });
+    return new AutoPlayController({
+      startRuntime: () => {}, routine: () => api.routine, loadout: async () => wandInput(), threadState: () => 'outside', engage, say: () => {},
+      maxEngageM: () => MELEE_ENGAGE_M, engageRangeM: range.rangeM, patrolPlan: async () => outdoorPatrolPlan(anchor), ...over,
+    });
+  }
+
+  it('the pick for a monster is the wand\'s element: 25 m (fire), not the frost bolt\'s 62 m the element-blind pick gave', async () => {
+    const c = wired();
+    await c.setFight(true);
+    await step(500); // the run is built
+    host.add({ guid: 0x8000b001, name: 'Drudge Skulker', itemType: 0x10, objectDescFlags: 0x10, x: 80, y: 60 });
+    expect(api.attackSpellRange(0x8000b001)).toBe(FIRE_REACH);
+  });
+
+  it('a monster at 35 m (past the fire bolt\'s 25, inside the frost bolt\'s 62) is not engaged: no refused cast, and Patrol walks on', async () => {
+    const c = wired();
+    await c.setPatrol(true);
+    await step(1500);
+    const y0 = host.me.y;
+    host.add({ guid: 0x8000b002, name: 'Drudge Skulker', itemType: 0x10, objectDescFlags: 0x10, x: host.me.x, y: host.me.y + 35 });
+    await step(6000);
+    expect(refused(), hist()).toBe(0);
+    expect(Math.hypot(host.me.x - 80, host.me.y - y0), 'the character kept walking').toBeGreaterThan(3);
+  });
+
+  it('safety net: when the plan and the engage range disagree anyway, a cast refused as out of range sets the monster aside and the walk goes on', async () => {
+    // An engage filter that admits at 55 m whatever the spell: the cast is then refused (fire reaches 25).
+    const engage = createEngageFilter({ lineOfFire: () => ({ dist: 0, blockedAt: null }), petOwner: () => 0, now: () => host.now(), rangeM: () => 55 });
+    const c = wired({ engage, engageRangeM: () => 55 });
+    await c.setPatrol(true);
+    await step(1500);
+    host.add({ guid: 0x8000b003, name: 'Drudge Skulker', itemType: 0x10, objectDescFlags: 0x10, x: host.me.x, y: host.me.y + 35 });
+    const y0 = host.me.y;
+    await step(6000);
+    expect(refused(), hist()).toBeGreaterThanOrEqual(1);
+    // Refused once (or twice), then set aside 5 s at a time: not once a second for the whole 6 s.
+    expect(refused(), hist()).toBeLessThanOrEqual(3);
+    expect(Math.hypot(host.me.x - 80, host.me.y - y0), 'the walk went on').toBeGreaterThan(3);
   });
 });
