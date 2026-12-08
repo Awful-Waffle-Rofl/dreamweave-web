@@ -40,7 +40,7 @@
  * Moon A's glint path (22-46 deg below the horizon) stays below this frame. The coast night look already shows water on
  * about 34% of the screen by the same ray-march, so it is unchanged.
  *
- * The real sky reflection (Medium and High, plan /mnt/c/Users/jdoe/Documents/dw-web-water-real-sky-plan.md): the cube
+ * The real sky reflection (Medium and High, plan /mnt/c/Users/<windows-user>/Documents/dw-web-water-real-sky-plan.md): the cube
  * holds the sky the frame draws, so it is visible only under the `medium` and `high` PRESETS (`fx:waterdetail` turns on no
  * Veil, clouds or sky detail). Its rows compare each preset with the capture switched off (`+waterSkyCapture=0`, the
  * gradient), prove the cube reaches the frame (`+waterSkyProbe=1`: magenta faces), and that Low never samples it. Cost:
