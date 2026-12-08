@@ -24,6 +24,12 @@ const MIN_W = 300;
 const MIN_H = 220;
 /** How long the whole-log request may stay unanswered before the paged page (if one arrived) is shown instead. */
 export const QUEST_LIST_WAIT_MS = 2500;
+/** The Quest List draws its first this many rows and appends another page each time the scroll comes near the end (a catalog is 1,000+ guides). */
+export const LIST_PAGE_ROWS = 60;
+/** How far from the end of the list (px) the next page is appended. */
+export const LIST_APPEND_MARGIN_PX = 300;
+/** A search keystroke is applied after this quiet time; Enter or an emptied box applies at once. */
+export const SEARCH_DEBOUNCE_MS = 120;
 
 /** What the list needs from the store: the whole log, the server clock, and the tracker's quest ('' none, undefined trust flags). */
 export interface ListSource { entries: readonly LogEntry[]; serverNowUnix: number; trackedId?: string }
@@ -115,6 +121,11 @@ export class QuestLogPanel {
   private prefs: ListPrefs = { ...DEFAULT_LIST_PREFS };
   private showCompleted = false;
   private search = '';
+  private searchTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Rows drawn so far (the first page, grown by scrolling); reset by a new search, tab or filter. */
+  private renderLimit = LIST_PAGE_ROWS;
+  /** Row elements by quest id with the signature they were built from: a redraw reuses an element whose row did not change. */
+  private rowCache = new Map<string, { sig: string; el: HTMLElement }>();
   private listView: ListView | null = null;
   private grip: HTMLElement | null = null;
   private opacity: WindowOpacity | null = null;
@@ -159,6 +170,8 @@ export class QuestLogPanel {
     this.prefs = this.deps.loadPrefs?.() ?? { ...DEFAULT_LIST_PREFS };
     this.showCompleted = false;
     this.search = '';
+    this.renderLimit = LIST_PAGE_ROWS;
+    this.rowCache.clear();
     this.host.appendChild(root);
     this.root = root;
     // Background alpha only (text, buttons and borders stay opaque); hover and focus pick the active value.
@@ -181,6 +194,7 @@ export class QuestLogPanel {
 
   close(): void {
     if (this.root) this.deps.onClose?.();
+    if (this.searchTimer !== null) { clearTimeout(this.searchTimer); this.searchTimer = null; }
     this.root?.remove();
     this.root = null;
     this.opacity = null;
@@ -255,6 +269,7 @@ export class QuestLogPanel {
     this.render(build());
   }
 
+  private renderedRows = 0;
   private waitedOut = false;
   private stalled = false;
 
@@ -376,6 +391,7 @@ export class QuestLogPanel {
         if (this.prefs.tab === t) return;
         this.prefs = { ...this.prefs, tab: t };
         this.deps.savePrefs?.({ ...this.prefs });
+        this.renderLimit = LIST_PAGE_ROWS;
         this.redrawList();
       });
       return b;
@@ -387,12 +403,26 @@ export class QuestLogPanel {
     search.type = 'text';
     search.className = 'dwql-search';
     search.placeholder = 'Search quests';
-    search.addEventListener('input', () => { this.search = search.value; this.redrawList(); });
+    const applySearch = (): void => {
+      if (this.searchTimer !== null) { clearTimeout(this.searchTimer); this.searchTimer = null; }
+      if (this.search === search.value) return;
+      this.search = search.value;
+      this.renderLimit = LIST_PAGE_ROWS;
+      this.redrawList();
+    };
+    // Typing waits for a pause (a rebuild per keystroke is wasted work); emptying the box or pressing Enter applies at once.
+    search.addEventListener('input', () => {
+      if (this.searchTimer !== null) clearTimeout(this.searchTimer);
+      if (search.value === '') { applySearch(); return; }
+      this.searchTimer = setTimeout(applySearch, SEARCH_DEBOUNCE_MS);
+    });
+    search.addEventListener('keydown', (ev) => { if ((ev as KeyboardEvent).key === 'Enter') applySearch(); });
     const hide = this.doc.createElement('input');
     hide.type = 'checkbox';
     hide.addEventListener('change', () => {
       this.prefs = { ...this.prefs, hideAbove: hide.checked };
       this.deps.savePrefs?.({ ...this.prefs });
+      this.renderLimit = LIST_PAGE_ROWS;
       this.redrawList();
     });
     const check = this.el('label', 'dwql-check');
@@ -400,6 +430,14 @@ export class QuestLogPanel {
     const controls = this.el('div', 'dwql-controls');
     controls.append(search, check);
     const body = this.el('div', 'dwql-body');
+    // Near the end of the drawn rows: draw the next page (the rows already drawn are reused, so this only adds).
+    body.addEventListener('scroll', () => {
+      const v = this.listView;
+      if (!v || this.renderedRows >= v.groups.reduce((n, g) => n + g.rows.length, 0)) return;
+      if (body.scrollTop + body.clientHeight < body.scrollHeight - LIST_APPEND_MARGIN_PX) return;
+      this.renderLimit += LIST_PAGE_ROWS;
+      this.redrawList();
+    });
     root.replaceChildren(this.titleBar(), head, tabRow, controls, body, this.gripEl());
     return { level, tabs, search, hide, body };
   }
@@ -415,7 +453,7 @@ export class QuestLogPanel {
       hideAbove: this.prefs.hideAbove, showCompleted: this.showCompleted, search: this.search,
     });
     this.listView = view;
-    const sig = JSON.stringify([view, this.prefs.tab, this.prefs.hideAbove]);
+    const sig = JSON.stringify([view, this.prefs.tab, this.prefs.hideAbove, this.renderLimit]);
     if (sig === this.lastSig && this.shell) return;
     this.lastSig = sig;
     const sh = this.shell ?? (this.shell = this.buildShell(root));
@@ -426,10 +464,23 @@ export class QuestLogPanel {
     sh.hide.checked = this.prefs.hideAbove;
     const scroll = sh.body.scrollTop;
     const nodes: HTMLElement[] = [];
+    const used = new Map<string, { sig: string; el: HTMLElement }>();
+    let budget = this.renderLimit;
     for (const g of view.groups) {
+      if (budget <= 0) break;
       nodes.push(this.el('div', 'dwql-group', `${g.label}  ${g.count}`));
-      for (const r of g.rows) nodes.push(this.buildListRow(r));
+      for (const r of g.rows) {
+        if (budget <= 0) break;
+        budget--;
+        const rsig = JSON.stringify(r);
+        const hit = this.rowCache.get(r.questId);
+        const entry = hit && hit.sig === rsig ? hit : { sig: rsig, el: this.buildListRow(r) };
+        used.set(r.questId, entry);
+        nodes.push(entry.el);
+      }
     }
+    this.rowCache = used;
+    this.renderedRows = this.renderLimit - Math.max(0, budget);
     if (view.groups.length === 0 && view.completedCount === 0) nodes.push(this.el('div', 'dwql-note', LIST_EMPTY_TEXT));
     if (view.completedCount > 0) {
       const b = this.btn(this.showCompleted ? 'Hide completed' : `Show completed (${view.completedCount})`, () => {
@@ -439,7 +490,10 @@ export class QuestLogPanel {
       b.className = 'dwql-btn dwql-completed-toggle';
       nodes.push(b);
     }
+    // Moving nodes drops focus; a reused row keeps its button, so put focus back on it (keyboard navigation survives a refresh).
+    const active = this.doc.activeElement as HTMLElement | null;
     sh.body.replaceChildren(...nodes);
+    if (active && active !== this.doc.body && sh.body.contains(active) && this.doc.activeElement !== active) active.focus();
     sh.body.scrollTop = scroll;
   }
 

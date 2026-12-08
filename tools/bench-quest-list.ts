@@ -3,6 +3,10 @@
  * 1,200 synthetic entries of 4 reward lines each. No game server, no client, no dat files: esbuild bundles tools/bench-quest-list/entry.ts
  * into a scratch directory and one blank page runs it. Reports the median of 10 for the first render, one search keystroke and one status refresh.
  *
+
+ * NEEDS a Chromium that runs on the host: playwright rejects some distros (for example ubuntu26.04), and the headless shell then lacks libnspr4/libnss3/libasound until
+ * the system packages are installed. Run it where `npx playwright install chromium` gives a browser that starts, or point CHROMIUM_PATH at one.
+ *
  * Usage (from the repo root): npx tsx tools/bench-quest-list.ts            (needs a playwright chromium; see `npx playwright install chromium`)
  *   CHROMIUM_PATH=<binary> overrides the browser. --cpu N throttles the CPU N times (CDP), to stand in for a slower machine.
  */

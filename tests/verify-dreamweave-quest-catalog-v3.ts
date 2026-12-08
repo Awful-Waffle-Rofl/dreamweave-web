@@ -15,7 +15,7 @@ import { createCatalogCache, createIndexedDbCatalogCache, createMemoryCatalogCac
 import { QuestTrackerFeed } from '../packages/renderer/src/dreamweave/quests/questTrackerFeed.js';
 import { QuestTrackerStore } from '../packages/renderer/src/dreamweave/quests/questTrackerStore.js';
 import { loadDomWindow } from './_harness/dom.js';
-import { QUEST_LOG_ROOT_ID, QuestLogPanel } from '../packages/renderer/src/dreamweave/quests/QuestLogPanel.js';
+import { LIST_PAGE_ROWS, QUEST_LOG_ROOT_ID, QuestLogPanel, SEARCH_DEBOUNCE_MS } from '../packages/renderer/src/dreamweave/quests/QuestLogPanel.js';
 import { buildLogView } from '../packages/renderer/src/dreamweave/quests/questLogPanelModel.js';
 import { buildListView, rewardHintOf } from '../packages/renderer/src/dreamweave/quests/questListModel.js';
 
@@ -486,9 +486,11 @@ describe('QuestLogPanel rows (DOM) from catalog + status', () => {
     const search = root.querySelector('.dwql-search') as HTMLInputElement;
     search.value = 'zzz';
     search.dispatchEvent(new win.Event('input'));
+    search.dispatchEvent(new win.KeyboardEvent('keydown', { key: 'Enter' }));
     expect(root.querySelector('[data-quest-id="TrainingAcademy"]')).toBeNull();
     search.value = 'academy';
     search.dispatchEvent(new win.Event('input'));
+    search.dispatchEvent(new win.KeyboardEvent('keydown', { key: 'Enter' }));
     expect(root.querySelector('[data-quest-id="TrainingAcademy"]')).toBeTruthy();
   });
 });
@@ -838,10 +840,114 @@ describe('F11: DOM build of 1,200 rows (happy-dom number)', () => {
       search.value = i % 2 ? 'quest' : 'Quest 1';
       const t1 = performance.now();
       search.dispatchEvent(new win.Event('input'));
+      search.dispatchEvent(new win.KeyboardEvent('keydown', { key: 'Enter' })); // the debounce is bypassed so the rebuild itself is timed
       times.push(performance.now() - t1);
     }
     expect(doc.querySelectorAll('.dwql-row').length).toBeGreaterThan(0);
-    console.log(`DOM build, 1,200 rows with 4 reward lines each, happy-dom: first render ${first.toFixed(1)} ms; search redraws ${times.map((x) => x.toFixed(1)).join(', ')} ms`);
+    // A status refresh: the same catalog, a few records changed, as a new array.
+    search.value = '';
+    search.dispatchEvent(new win.Event('input'));
+    const refreshed = entries.map((e, i) => (i % 97 === 0 ? { ...e, started: !e.started, group: e.started ? 'notStarted' as const : 'progress' as const } : e));
+    const t2 = performance.now();
+    panel.update(2, 2, () => buildLogView(null, 0), false, () => ({ entries: refreshed, serverNowUnix: NOW }));
+    const statusMs = performance.now() - t2;
+    console.log(`DOM build, 1,200 rows with 4 reward lines each, happy-dom: first render ${first.toFixed(1)} ms; search redraws ${times.map((x) => x.toFixed(1)).join(', ')} ms; status redraw ${statusMs.toFixed(1)} ms`);
     expect(first).toBeLessThan(30_000);
+  });
+});
+
+describe('Quest List: debounced search and incremental rows (happy-dom)', () => {
+  const mkEntries = (n: number, started: (i: number) => boolean = () => false): ReturnType<typeof mergeCatalogStatus> => mergeCatalogStatus(
+    { hash: GOLDEN_HASH, entries: Array.from({ length: n }, (_, i): CatalogEntry => ({
+      exclusive: false, hasCooldown: false, hasReset: false, tier: 1, levelMin: i % 40, levelRec: 0, levelMax: 0, giverWcid: 0, questId: `quest_${i}`, title: `Synthetic Quest ${i}`, giverName: '', categories: 0,
+      reward: { status: 'derived', random: false, varies: false, partial: false, lines: ['1,000 XP', 'A Sword', 'One of 2: A, B', 'Plus 5 pyreals'] },
+    })) },
+    { hash: GOLDEN_HASH, serverNowUnix: NOW, records: Array.from({ length: n }, (_, i) => ({ primary: false, started: started(i), complete: false, cooldown: false, eligible: true, maxSolvesReached: false, kind: 'once' as const, group: (started(i) ? 'progress' : 'notStarted') as 'progress' | 'notStarted', availableAtUnix: 0 })) },
+  );
+  async function mountList(entriesRef: { v: ReturnType<typeof mkEntries>; tracked?: string }) {
+    const win = await loadDomWindow();
+    const doc: Document = win.document;
+    const panel = new QuestLogPanel(doc, doc.body, {
+      requestPage: () => true, track: () => {}, random: () => {}, requestList: () => true, playerLevel: () => 100,
+      loadPosition: () => null, savePosition: () => {}, isDisabled: () => false,
+    });
+    panel.open();
+    let rev = 1;
+    const update = (): void => panel.update(rev * 1000, rev++, () => buildLogView(null, 0), false, () => ({ entries: entriesRef.v, serverNowUnix: NOW, trackedId: entriesRef.tracked }));
+    update();
+    const body = doc.querySelector('.dwql-body') as HTMLElement;
+    const search = doc.querySelector('.dwql-search') as HTMLInputElement;
+    const rows = (): HTMLElement[] => [...doc.querySelectorAll<HTMLElement>('.dwql-row')];
+    const type = (v: string): void => { search.value = v; search.dispatchEvent(new win.Event('input')); };
+    return { win, doc, panel, update, body, search, rows, type };
+  }
+
+  it('draws one page of rows, not the whole catalog, and a keystroke redraw stays inside that page', async () => {
+    vi.useFakeTimers();
+    try {
+      const ref = { v: mkEntries(1200) };
+      const m = await mountList(ref);
+      expect(m.rows().length).toBe(LIST_PAGE_ROWS);
+      m.type('quest 1');
+      vi.advanceTimersByTime(SEARCH_DEBOUNCE_MS + 5);
+      expect(m.rows().length).toBeLessThanOrEqual(LIST_PAGE_ROWS);
+      expect(m.rows().length).toBeGreaterThan(0);
+      expect(m.rows().every((r) => /^Synthetic Quest 1/.test(r.querySelector('.dwql-name')!.textContent!))).toBe(true);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('scrolling near the end reveals the next page, and the rows already drawn are kept', async () => {
+    const ref = { v: mkEntries(1200) };
+    const m = await mountList(ref);
+    const first = m.rows()[0];
+    m.body.dispatchEvent(new m.win.Event('scroll'));
+    expect(m.rows().length).toBe(LIST_PAGE_ROWS * 2);
+    expect(m.rows()[0]).toBe(first);
+    for (let i = 0; i < 30; i++) m.body.dispatchEvent(new m.win.Event('scroll'));
+    expect(m.rows().length).toBe(1200); // every row can be reached, and no more than exist
+  });
+
+  it('5 fast keystrokes cause one rebuild; Enter and an emptied box apply at once', async () => {
+    vi.useFakeTimers();
+    try {
+      const ref = { v: mkEntries(300) };
+      const m = await mountList(ref);
+      const rebuild = vi.spyOn(m.body, 'replaceChildren');
+      for (const v of ['q', 'qu', 'que', 'ques', 'quest 2']) { m.type(v); vi.advanceTimersByTime(30); }
+      expect(rebuild).toHaveBeenCalledTimes(0);
+      vi.advanceTimersByTime(SEARCH_DEBOUNCE_MS + 5);
+      expect(rebuild).toHaveBeenCalledTimes(1);
+      m.type('quest 3');
+      m.search.dispatchEvent(new m.win.KeyboardEvent('keydown', { key: 'Enter' }));
+      expect(rebuild).toHaveBeenCalledTimes(2); // Enter: at once
+      vi.advanceTimersByTime(500);
+      expect(rebuild).toHaveBeenCalledTimes(2); // and the pending timer is gone
+      m.type('');
+      expect(rebuild).toHaveBeenCalledTimes(3); // cleared: at once
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('group headers, the tracked highlight and focus survive a status redraw, and unchanged rows are not rebuilt', async () => {
+    const ref = { v: mkEntries(200, (i) => i % 10 === 0), tracked: 'quest_20' };
+    const m = await mountList(ref);
+    const headers = (): string[] => [...m.doc.querySelectorAll('.dwql-group')].map((g) => g.textContent!);
+    expect(headers()).toEqual(['In progress  20', 'Not started  180']);
+    expect(m.doc.querySelector('.dwql-tracked')!.textContent).toBe('Synthetic Quest 20');
+    const before = new Map(m.rows().map((r) => [r.dataset.questId!, r]));
+    const focused = m.rows().find((r) => r.dataset.questId === 'quest_10')!.querySelector('button') as HTMLElement;
+    focused.focus();
+    // quest_30 stops and quest_1 starts: two records change.
+    ref.v = mkEntries(200, (i) => (i % 10 === 0 && i !== 30) || i === 1);
+    m.update();
+    expect(headers()).toEqual(['In progress  20', 'Not started  180']);
+    expect(m.doc.querySelector('.dwql-tracked')!.textContent).toBe('Synthetic Quest 20');
+    const after = new Map(m.rows().map((r) => [r.dataset.questId!, r]));
+    expect(after.get('quest_10')).toBe(before.get('quest_10')); // unchanged: the same element
+    expect(after.get('quest_20')).toBe(before.get('quest_20'));
+    expect(m.doc.activeElement).toBe(focused);
+    const inProgress = m.rows().slice(0, 20).map((r) => r.dataset.questId); // the first group is In progress (20 rows)
+    expect(inProgress).toContain('quest_1'); // quest_1 moved into it
+    expect(inProgress).not.toContain('quest_30'); // quest_30 left it
+    expect(after.get('quest_1')).toBe(before.get('quest_1')); // its row text did not change, so the element is reused
   });
 });
