@@ -630,8 +630,8 @@ describe('the gray Nav-to marker is not fed a quest route', () => {
 });
 
 describe('the Directions icon', () => {
-  it('is a signpost: a post and two boards, no circle; and the label flips with the state', () => {
-    expect(DIRECTIONS_ICON_SHAPES.map(([tag]) => tag)).toEqual(['path', 'path', 'path']);
+  it('is a fork: a stem, two branches and two arrowheads, no circle; and the label flips with the state', () => {
+    expect(DIRECTIONS_ICON_SHAPES.map(([tag]) => tag)).toEqual(['path', 'path', 'path', 'path', 'path']);
     expect(directionsLabel(false, 'Greeter')).toBe('Directions to Greeter');
     expect(directionsLabel(true, 'Greeter')).toBe('Stop directions to Greeter');
   });

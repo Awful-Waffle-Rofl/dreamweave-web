@@ -54,7 +54,7 @@ export function quantiseNavDistance(m: number): number {
 export type NavMarkerMode = 'beam' | 'column' | 'none';
 
 export class NavWaypointOverlay {
-  private readonly beamGeo = pinBeamGeometry();
+  private readonly beamGeo = pinBeamGeometry(PIN_BEAM_HEIGHT, false);
   private readonly ringGeo = pinRingGeometry();
   private readonly beam: THREE.Mesh;
   private readonly ring: THREE.Mesh;

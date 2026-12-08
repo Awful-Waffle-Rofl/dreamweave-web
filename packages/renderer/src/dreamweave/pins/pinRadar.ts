@@ -57,7 +57,7 @@ export function appendPinRadarDots(
     const dz = viewer.z - (landblockY(e.cellId) * 192 + e.y);
     let d = pool[n];
     if (d === undefined) {
-      d = { dx: 0, dz: 0, dy: 0, color: '', guid: 0, shape: RadarBlipShape.Default, name: '' };
+      d = { dx: 0, dz: 0, dy: 0, color: '', guid: 0, shape: RadarBlipShape.Pin, name: '' };
       pool[n] = d;
       labelMetres[n] = -1;
     }
@@ -67,7 +67,7 @@ export function appendPinRadarDots(
     d.dx = dx; d.dz = dz; d.dy = 0;
     d.color = PIN_COLORS[(e.slot - 1) % PIN_COLORS.length] ?? PIN_COLORS[0]!;
     d.guid = 0;
-    d.shape = RadarBlipShape.Default;
+    d.shape = RadarBlipShape.Pin;
     d.name = e.label;
     d.edge = true;
     out.push(d);
@@ -89,13 +89,13 @@ export function appendQuestPinRadarDot(
   if (!pin || !questPinDecision(pin, viewerIndoors, viewerCellId).radar) return false;
   const dx = landblockX(pin.cellId) * 192 + pin.x - viewer.x;
   const dz = viewer.z - (landblockY(pin.cellId) * 192 + pin.y);
-  const d = questDot ??= { dx: 0, dz: 0, dy: 0, color: QUEST_PIN_COLOR, guid: 0, shape: RadarBlipShape.Default, name: '' };
+  const d = questDot ??= { dx: 0, dz: 0, dy: 0, color: QUEST_PIN_COLOR, guid: 0, shape: RadarBlipShape.Pin, name: '' };
   const metres = Math.round(Math.hypot(dx, pin.z - viewer.y, dz));
   if (questLabelMetres !== metres) { questLabelMetres = metres; d.label = formatPinDistance(metres); }
   d.dx = dx; d.dz = dz; d.dy = 0;
   d.color = QUEST_PIN_COLOR;
   d.guid = 0;
-  d.shape = RadarBlipShape.Default;
+  d.shape = RadarBlipShape.Pin;
   d.name = pin.label;
   d.edge = true;
   out.push(d);
