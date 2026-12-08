@@ -16,8 +16,9 @@ import * as THREE from 'three';
 import { AgentApi, compassToYaw, yawToCompass } from '../packages/renderer/src/agent/AgentApi.ts';
 import { mapCoordsText } from '../packages/renderer/src/agent/RoutineEngine.ts';
 import { CameraController } from '../packages/renderer/src/scene/CameraController.js';
-import { turnRateDegPerS, turnRateRadPerS } from '../packages/renderer/src/dreamweave/autoplay/steer.ts';
+import { FACE_SNAP_DEG, turnRateDegPerS, turnRateRadPerS } from '../packages/renderer/src/dreamweave/autoplay/steer.ts';
 import { RESUME_SLACK_M, distToSegment, forwardResumeIndex } from '../packages/renderer/src/dreamweave/autoplay/routeResume.ts';
+import { agentYawHost } from '../packages/renderer/src/dreamweave/autoplay/agentYawHost.ts';
 import { FakeHost, HOLTBURG } from './_harness/agentFake.ts';
 
 const OX = ((HOLTBURG >>> 24) & 0xff) * 192;
@@ -67,6 +68,46 @@ describe('CameraController: an agent steer target is turned toward on every fram
   });
 });
 
+describe('agentYawHost: the heading entry points over the camera, as main.ts wires them', () => {
+  let c: CameraController;
+  let now = 100;
+  beforeEach(() => { c = new CameraController(new THREE.PerspectiveCamera()); c.frameRate.push(1 / 60); now = 100; c.clock = () => now; });
+  const frame = (): void => { now += 1 / 60; c.update(1 / 60); };
+
+  it('setYaw after a steer target holds the heading it gave: the older target does not pull it back', () => {
+    const h = agentYawHost(c);
+    c.playerYaw = 0;
+    h.steerYaw(2, 1.5);
+    h.setYaw(0.5);
+    frame(); frame();
+    expect(c.playerYaw).toBe(0.5);
+    expect(c.yawSteerTarget).toBeNull();
+  });
+
+  it('steerYaw hands the target to the camera (and puts it behind the body); null drops it', () => {
+    const h = agentYawHost(c);
+    c.cameraYawOffset = 0.7;
+    h.steerYaw(1, 1.5);
+    expect(c.yawSteerTarget).toBe(1);
+    expect(c.cameraYawOffset).toBe(0);
+    h.steerYaw(null);
+    expect(c.yawSteerTarget).toBeNull();
+    c.playerYaw = 0;
+    frame();
+    expect(c.playerYaw).toBe(0);
+  });
+
+  it('the server taking the body (a MoveTo, sticky, a teleport) drops the target: the camera does not turn it against the server', () => {
+    const h = agentYawHost(c);
+    c.playerYaw = 0;
+    h.steerYaw(2, 1.5);
+    c.loseControlToServer();
+    frame();
+    expect(c.playerYaw).toBe(0);
+    expect(c.yawSteerTarget).toBeNull();
+  });
+});
+
 describe('the real walk, the body turned a frame at a time (agent ticked every sixth frame)', () => {
   let host: FakeHost;
   let api: AgentApi;
@@ -92,8 +133,9 @@ describe('the real walk, the body turned a frame at a time (agent ticked every s
 
   /** main.ts's wiring: setYaw drops a steer target and assigns; steerYaw hands one to the camera, which turns on update(). */
   const wire = (steerYaw: boolean): void => {
-    host.setYaw = (y: number) => { cam.clearYawSteer(); cam.playerYaw = y; host.me.yaw = y; };
-    if (steerYaw) (host as unknown as { steerYaw: AgentApi['host']['steerYaw'] }).steerYaw = (y, r) => cam.steerYawToward(y, r);
+    const h = agentYawHost(cam);
+    host.setYaw = (y: number) => { h.setYaw(y); host.me.yaw = y; };
+    if (steerYaw) (host as unknown as { steerYaw: typeof h.steerYaw }).steerYaw = h.steerYaw;
   };
 
   interface Frame { heading: number; w: boolean }
@@ -154,6 +196,77 @@ describe('the real walk, the body turned a frame at a time (agent ticked every s
     expect(wrong).toBe(0);
   });
 
+  it('a finished walk leaves no steer target behind', async () => {
+    wire(true);
+    const { ok } = await frames([patrolLeg[0]], 0, false);
+    expect(ok).toBe(true);
+    expect(cam.yawSteerTarget).toBeNull();
+  });
+
+  it('a walk that ends mid-turn (its timeout, or cancelled) drops the steer target', async () => {
+    wire(true);
+    api.steerTurns = true;
+    host.me.x = 96; host.me.y = 96;
+    cam.playerYaw = host.me.yaw = compassToYaw(0);
+    // A 90 degree stand-turn takes about a second: the walk's own timeout ends it half way.
+    let res: { ok: boolean } | null = null;
+    void api.walkTo(mapCoordsText(patrolLeg[0]), { within: 2, timeoutMs: 500 }).then((r) => { res = r; });
+    for (let f = 1; f <= 60 * 3 && !res; f++) {
+      host.t += 1000 * FRAME_S; cam.update(FRAME_S); host.me.yaw = cam.playerYaw;
+      if (f % 6 === 0) { vi.advanceTimersByTime(100); api.tick(); await Promise.resolve(); await Promise.resolve(); }
+    }
+    expect(res).not.toBeNull();
+    expect(Math.abs(turned(yawToCompass(host.me.yaw), 90))).toBeGreaterThan(20); // still turning when it ended
+    expect(cam.yawSteerTarget).toBeNull();
+    // Stopped by a hit mid-turn (the walk answers, not cancelled).
+    cam.playerYaw = host.me.yaw = compassToYaw(0);
+    res = null;
+    void api.walkTo(mapCoordsText(patrolLeg[0]), { within: 2 }).then((r) => { res = r; });
+    for (let f = 1; f <= 60 * 3 && !res; f++) {
+      host.t += 1000 * FRAME_S; cam.update(FRAME_S); host.me.yaw = cam.playerYaw;
+      if (f === 12) api.pushChat('The Drudge Servant slashes your lower leg for 30 points of slashing damage!', 0x15);
+      if (f % 6 === 0) { vi.advanceTimersByTime(100); api.tick(); await Promise.resolve(); await Promise.resolve(); }
+    }
+    expect(res).toMatchObject({ ok: false });
+    expect(cam.yawSteerTarget).toBeNull();
+    // Cancelled mid-turn.
+    cam.playerYaw = host.me.yaw = compassToYaw(0);
+    res = null;
+    void api.walkTo(mapCoordsText(patrolLeg[0]), { within: 2 }).then((r) => { res = r; });
+    for (let f = 1; f <= 30; f++) {
+      host.t += 1000 * FRAME_S; cam.update(FRAME_S); host.me.yaw = cam.playerYaw;
+      if (f % 6 === 0) { vi.advanceTimersByTime(100); api.tick(); await Promise.resolve(); await Promise.resolve(); }
+    }
+    expect(cam.yawSteerTarget).not.toBeNull();
+    api.stopMoving();
+    expect(cam.yawSteerTarget).toBeNull();
+  });
+
+  it('facing a cast target: turned a frame at a time to the end, no final snap over FACE_SNAP_DEG', async () => {
+    wire(true);
+    api.steerTurns = true;
+    host.me.x = 96; host.me.y = 96;
+    cam.playerYaw = host.me.yaw = compassToYaw(0);
+    // A monster 70 degrees to the right, 10 m off.
+    host.add({ guid: 0x80004001, name: 'Drudge Skulker', itemType: 0x10, objectDescFlags: 0x10, x: 96 + 10 * Math.sin(70 * Math.PI / 180), y: 96 + 10 * Math.cos(70 * Math.PI / 180) });
+    let res: { ok: boolean } | null = null;
+    void api.faceAtRate(0x80004001).then((r) => { res = r; });
+    const heads = [0];
+    for (let f = 1; f <= 60 * 5 && !res; f++) {
+      host.t += 1000 * FRAME_S;
+      cam.update(FRAME_S);
+      host.me.yaw = cam.playerYaw;
+      if (f % 6 === 0) { vi.advanceTimersByTime(100); await Promise.resolve(); await Promise.resolve(); }
+      heads.push(yawToCompass(host.me.yaw));
+    }
+    expect(res).toMatchObject({ ok: true });
+    const steps = heads.slice(1).map((h, i) => Math.abs(turned(heads[i], h)));
+    // The standing rate a frame, plus the residue under FACE_SNAP_DEG that is assigned (never the old 10 degrees).
+    expect(Math.max(...steps)).toBeLessThanOrEqual(turnRateDegPerS(false) * FRAME_S + FACE_SNAP_DEG + 1e-6);
+    expect(Math.abs(turned(heads[heads.length - 1], 70))).toBeLessThan(FACE_SNAP_DEG + 0.5);
+    expect(steps.filter((d) => d > 0.1).length).toBeGreaterThan(30);
+  });
+
   it('the rate it asks for is the client\'s own: 1.5 rad/s standing, x1.5 running', () => {
     expect(turnRateRadPerS(false)).toBeCloseTo(1.5, 12);
     expect(turnRateRadPerS(true)).toBeCloseTo(2.25, 12);
@@ -203,6 +316,30 @@ describe('routeResume.ts: the way on after a fight is never against the route', 
     // The same distance from the leg it was on and a later one (a tie, or nearer by less than the slack): it keeps the route's order.
     expect(forwardResumeIndex(sq, 1, { x: 20, y: 20 })).toBe(1);
     expect(forwardResumeIndex(sq, 1, { x: 20, y: 20 - RESUME_SLACK_M / 2 })).toBe(1);
+  });
+
+  it('a walk cut short before a point leaves that point as next: still on the leg to it, it goes on to it (a 2-point route does not flip back)', () => {
+    const two = [{ x: 0, y: 0 }, { x: 40, y: 0 }];
+    // Heading for B (index 1), stopped at (30, 0): on to B, not back to A.
+    expect(forwardResumeIndex(two, 1, { x: 30, y: 0 })).toBe(1);
+    expect(forwardResumeIndex(two, 1, { x: 30, y: 2 })).toBe(1);
+    // The square, heading for point 1: 2.1 m from it, on its leg (the case the engine used to advance past).
+    expect(forwardResumeIndex(sq, 1, { x: 38, y: 38.5 })).toBe(1);
+    // Mid-leg, on it.
+    expect(forwardResumeIndex(sq, 1, { x: 20, y: 38 })).toBe(1);
+  });
+
+  it('heights: a leg on another storey (both ends over a storey off the character) is not the one it is on', () => {
+    // Two squares' legs stacked in x,y: the lower floor at 0 m, the upper at 6 m (points 0-1 low, 2-3 high, along the same line).
+    const pts = [{ x: 0, y: 0 }, { x: 40, y: 0 }, { x: 40, y: 1 }, { x: 0, y: 1 }];
+    const zs = [0, 0, 6, 6];
+    // On the low floor at (20, 0.9): the high leg 2-3 is 0.1 m away in plan, the low leg 0-1 is 0.9 m. Plan only: it would take the high one.
+    expect(forwardResumeIndex(pts, 1, { x: 20, y: 0.9 })).toBe(3);
+    expect(forwardResumeIndex(pts, 1, { x: 20, y: 0.9, z: 0 }, zs)).toBe(1);
+    // On the high floor it goes the other way.
+    expect(forwardResumeIndex(pts, 1, { x: 20, y: 0.1, z: 6 }, zs)).toBe(3);
+    // When every leg is another floor's (the height is off all of them) the plan decides.
+    expect(forwardResumeIndex(pts, 1, { x: 20, y: 0.9, z: 50 }, zs)).toBe(3);
   });
 
   it('degenerate routes', () => {

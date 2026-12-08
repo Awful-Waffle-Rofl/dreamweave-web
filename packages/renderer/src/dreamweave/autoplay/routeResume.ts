@@ -10,6 +10,8 @@
  * from the leg the run was on, and a leg further round only wins when it is clearly nearer (RESUME_SLACK_M).
  */
 
+import { ROLL_STOREY_M } from './steer.ts';
+
 /** A leg further round the loop than the one the run was on wins only when it is this many metres nearer (so a tie keeps the route's order). */
 export const RESUME_SLACK_M = 0.5;
 
@@ -21,22 +23,33 @@ export function distToSegment(p: { x: number; y: number }, a: { x: number; y: nu
   return Math.hypot(p.x - (a.x + t * abx), p.y - (a.y + t * aby));
 }
 
+/** The storey height (m): a leg with both ends further than this off the character's height is on another floor. */
+const STOREY_M = ROLL_STOREY_M;
+
 /**
  * The index of the point a circular route goes on to from `me`, never against the route's order. `next`: the point the run was
- * heading for when it was interrupted (RoutineEngine nav.i; the leg walked is next-1 to next). Legs are tried from that one
- * round the loop, the leg before it last (a walk the fight cut short is moved on by the engine, and the point it gave up on is
- * still ahead: the character short of it is on that leg); a leg is taken over an earlier one only when nearer by more than
- * RESUME_SLACK_M. Returns the far end of the chosen leg; `next` itself when the route has fewer than two points.
+ * heading for when it was interrupted (RoutineEngine nav.i; the leg walked is next-1 to next, and a walk stopped by a hit or a
+ * monster leaves it unreached, see RoutineEngine.visitPoint). Legs are tried from that one round the loop; a leg is taken over an
+ * earlier one only when nearer by more than RESUME_SLACK_M. With heights (`zs`: metres per point, `me.z`) a leg whose two ends are
+ * both more than a storey off the character's height is another floor's (stacked rooms, a spiral) and is not considered, unless
+ * that leaves none. Returns the far end of the chosen leg; `next` itself when the route has fewer than two points.
  */
-export function forwardResumeIndex(points: ReadonlyArray<{ x: number; y: number }>, next: number, me: { x: number; y: number }): number {
+export function forwardResumeIndex(
+  points: ReadonlyArray<{ x: number; y: number }>, next: number, me: { x: number; y: number; z?: number },
+  zs?: ReadonlyArray<number | null | undefined>,
+): number {
   const n = points.length;
   if (n < 2) return n === 1 ? 0 : next;
   const at = ((next % n) + n) % n;
+  const sameStorey = (i: number): boolean => { const z = zs?.[i]; return typeof z !== 'number' || typeof me.z !== 'number' || Math.abs(z - me.z) <= STOREY_M; };
+  const usable = (from: number, end: number): boolean => sameStorey(from) || sameStorey(end);
+  const anyUsable = !!zs && typeof me.z === 'number' && points.some((_, k) => usable(k, (k + 1) % n));
   let bestEnd = at;
   let bestD = Infinity;
   for (let o = 0; o < n; o++) {
     const from = (((at - 1 + o) % n) + n) % n;
     const end = (from + 1) % n;
+    if (anyUsable && !usable(from, end)) continue;
     const d = distToSegment(me, points[from], points[end]);
     if (d < bestD - (o === 0 ? 0 : RESUME_SLACK_M)) { bestD = d; bestEnd = end; }
   }

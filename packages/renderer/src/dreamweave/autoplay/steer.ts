@@ -40,6 +40,8 @@ export const STEER_TURN_FIRST_DEG = 60;
 export const STEER_INDOOR_STAND_DEG = 30;
 /** Facing a cast's target (faceAtRate): done within this many degrees of it, then the heading is set exactly. */
 export const FACE_WITHIN_DEG = 10;
+/** Facing a cast's target on a host that turns on its own frames (AgentHost.steerYaw): the turn is finished by it, and only a residue under this many degrees is assigned. */
+export const FACE_SNAP_DEG = 2;
 /** Facing a cast's target gives up after this long (ms) and turns the rest at once, as the cast's own turn would. */
 export const FACE_TIMEOUT_MS = 3000;
 /** A turn of more than this many degrees is made standing even from a run (a run does not double back on itself in an arc). */

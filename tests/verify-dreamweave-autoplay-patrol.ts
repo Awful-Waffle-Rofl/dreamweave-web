@@ -315,6 +315,39 @@ describe('Patrol on the real engine', () => {
     expect(next, api.routine.history().join('\n')).toBe(first);
   });
 
+  it('a walk stopped by a hit mid-leg does not advance the route: the point is walked again (not skipped, not turned back from)', async () => {
+    const ring = patrolRing(anchor);
+    const c = controller();
+    await c.setPatrol(true);
+    const first = navPoint()!;
+    // On its way to `first`; a hit that is no monster the macro fights (none in sight) stops the walk.
+    await step(1500);
+    expect(navPoint()).toBe(first);
+    api.pushChat('The Drudge Servant slashes your lower leg for 30 points of slashing damage!', 0x15);
+    let stopped = false;
+    for (let t = 0; t < 3000 && !stopped; t += 100) { await step(100); stopped = api.routine.history().some((h) => /under attack/.test(h)); }
+    expect(stopped, api.routine.history().join('\n')).toBe(true);
+    expect(navPoint(), api.routine.history().join('\n')).toBe(first);
+    // And it goes on to reach that point, then the next one.
+    let reached = false;
+    for (let t = 0; t < 30_000 && !reached; t += 500) { await step(500); reached = dist(me(), ring[first]) < 4 || navPoint() === (first + 1) % RING_POINTS; }
+    expect(reached, api.routine.history().join('\n')).toBe(true);
+  });
+
+  it('a point hit on every walk is given up on after CUT_SHORT_MAX tries: the route moves on rather than standing at it', async () => {
+    const c = controller();
+    await c.setPatrol(true);
+    const first = navPoint()!;
+    // A hit every tick for 3 s: the character cannot have run the 28 m to the point (a run is 4 m/s on the fake), so a route that has
+    // moved off it did so by giving up on it.
+    for (let t = 0; t < 3000 && navPoint() === first; t += 100) {
+      api.pushChat('The Drudge Servant slashes your lower leg for 30 points of slashing damage!', 0x15);
+      await step(100);
+    }
+    expect(navPoint(), api.routine.history().join('\n')).not.toBe(first);
+    expect(dist(me(), patrolRing(anchor)[first])).toBeGreaterThan(8);
+  });
+
   it('Patrol turned on mid-fight: a new attack order on the same monster within 2 s', async () => {
     const g = 0x80002005;
     monster(g, 2, 0);

@@ -258,6 +258,8 @@ export interface RoutineStats {
 const emptyStats = (): RoutineStats => ({ startedAt: null, xpGained: 0, kills: 0, deaths: 0, kept: 0, left: 0, sold: 0, rebuffs: 0, stateTime: {} });
 
 const STEP_MS = 500;
+/** A route point whose walk is stopped by a hit or a monster is walked again, up to this many times in a row, before the route moves on (visitPoint). */
+const CUT_SHORT_MAX = 3;
 /**
  * Navigation on and the character no more than NAV_IDLE_M from where it stood this long: it says why, once per reason a
  * run (a chat line, and the nav_idle report). BUG.vtank-nav-stands-still (2026-11-07): a player's character "just stands
@@ -438,7 +440,7 @@ export class RoutineEngine {
   /**
    * DreamWeave fork (auto-play Patrol): after the macro has fought, a circular route goes on from the leg nearest the character,
    * to that leg's far end (setForwardWaypoint: never back to a point it has run by), not the point it was heading for before the
-   * fight. Not reset by start().
+   * fight. (The name is from when it picked the nearest point.) Not reset by start().
    */
   resumeNearestAfterFight = false;
   /**
@@ -922,12 +924,16 @@ export class RoutineEngine {
   setForwardWaypoint(): AgentResult {
     if (!this.nav) return { ok: false, message: 'no route loaded' };
     if (this.nav.route.mode !== 'circular') return { ok: false, message: 'the current waypoint is set on circular routes only' };
-    const me = this.api.self();
+    // The live body (the walk's own reading), not the last position sent, which is up to a second old.
+    const me = this.api.bodyPos();
     if (!me) return { ok: false, message: 'your position is not known yet' };
-    const pts = this.nav.route.points.map((pt) => parseMapCoords(pt));
+    const route = this.nav.route;
+    const pts = route.points.map((pt) => parseMapCoords(pt));
     if (pts.length < 2 || pts.some((g) => !g)) return this.setNearestWaypoint();
     const was = this.nav.i;
-    const best = forwardResumeIndex(pts as Array<{ x: number; y: number }>, was, me.pos);
+    // A dungeon tour's points carry heights (map units, metres / 240): a leg on another floor is not the one the character is on.
+    const zs = route.z?.length === route.points.length ? route.z.map((h) => (typeof h === 'number' ? h * 240 : null)) : undefined;
+    const best = forwardResumeIndex(pts as Array<{ x: number; y: number }>, was, me, zs);
     this.nav.i = best;
     this.nav.done = false;
     this.note(`route "${this.nav.route.name}": next point ${best + 1}, on from the nearest leg (was ${was + 1})`);
@@ -2021,10 +2027,24 @@ export class RoutineEngine {
       this.note(`route "${route.name}" point ${i + 1}: ${said}`);
       const to = this.api.self()?.pos ?? null;
       this.noteNavWalk(route, i, r.ok || !from || !to || Math.hypot(to.x - from.x, to.y - from.y) > NAV_IDLE_M, said);
+      // DreamWeave fork: a walk stopped by a hit or a monster (attacked / aggro) did not get there for a reason that is no fault of the
+      // point: it is walked again after the fight, so the route does not skip it (setForwardWaypoint then resumes on the leg
+      // that ends at it). A point still cut short CUT_SHORT_MAX times in a row is given up on as any unreachable point is, so a
+      // hit the macro never fights (a filtered monster) cannot hold the route at it for ever. Unreachable or timed out: moves on, as before.
+      if (!r.ok && (r.attacked === true || r.aggro === true) && this.cutShortCount(route, i) <= CUT_SHORT_MAX) return { advance: false, ok: false, message: said };
+      this.cutShort = null;
       // As before: a walk that didn't get there moves on without the point's steps.
       if (!r.ok || !stopsAt(route, i).length) return { advance: true, ok: r.ok, message: said };
     }
     return this.runStops(route, i, within);
+  }
+
+  /** The point a stop for a hit or a monster last cut short, and how many times in a row (visitPoint). */
+  private cutShort: { route: Route; i: number; n: number } | null = null;
+  private cutShortCount(route: Route, i: number): number {
+    const c = this.cutShort;
+    this.cutShort = c && c.route === route && c.i === i ? { route, i, n: c.n + 1 } : { route, i, n: 1 };
+    return this.cutShort.n;
   }
 
   /** A route point's stops (recall, pause, say, use a portal/NPC/vendor, jump), in order. */
