@@ -1,8 +1,8 @@
 /**
  * DreamWeave's Field of View default is 110 degrees (owner call 2026-12-08), wider than retail's 90.
  *
- * - A fresh DreamWeave profile (no saved value) starts at 110, and so does the main camera on load
- *   (main.ts hands optionsSettings.fieldOfView to SceneManager.setGameFov).
+ * - A fresh DreamWeave profile (no saved value) starts its optionsSettings.fieldOfView at 110. (main.ts
+ *   hands that value to SceneManager.setGameFov on load; that hand-off is not exercised here.)
  * - A saved value always wins, including a saved 90: existing players keep what they have (owner call:
  *   new players only).
  * - The Config page's Defaults button restores 110 in DreamWeave.
