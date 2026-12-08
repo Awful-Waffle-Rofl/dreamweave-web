@@ -6,7 +6,7 @@
 import type { DatDatabase } from '@ac/dat-parser/DatDatabase.js';
 import type { Vec3 } from '../../../agent/cellPath.js';
 import { guardAutoPlayWorker } from '../../automationEntry.js';
-import { PlannerClient, defaultMakeWorker, type GraphHandOff, type PlannerDats, type PlannerWorkerLike } from './plannerClient.js';
+import { PlannerClient, defaultMakeWorker, type GraphHandOff, type PlannerClientDeps, type PlannerDats, type PlannerWorkerLike } from './plannerClient.js';
 import type { TourPlan } from './protocol.js';
 
 /** What the holder reads of the page. */
@@ -15,6 +15,8 @@ export interface PlannerHolderDeps {
   dats: PlannerDats;
   /** The region's LandHeightTable (main.ts: `landHeightTable`), or undefined. */
   landHeightTable(): ArrayLike<number> | undefined;
+  /** The ap:* span helper (main.ts: apSpans), for the client's ap:handoff and ap:need spans. */
+  spans?: PlannerClientDeps['spans'];
   /** The page's cell graph cache (main.ts: agentCellGraphs): the worker's graph is handed over to it when it holds none. */
   graphs?: GraphHandOff;
   /** Tests replace the worker (default: the real one). */
@@ -45,6 +47,7 @@ export function createPlannerHolder(deps: PlannerHolderDeps): PlannerHolder {
     },
     timeoutMs: deps.timeoutMs,
     graphs: deps.graphs,
+    spans: deps.spans,
   })));
   return { get: make, dispose: () => { client?.dispose(); } };
 }

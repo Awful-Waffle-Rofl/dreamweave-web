@@ -21,6 +21,7 @@
  */
 import { AUTO_COPY } from '../copy.js';
 import type { CellGraph, Vec3 } from '../../../agent/cellPath.js';
+import type { ApSpans } from '../apSpans.js';
 import type { RemoteLegsAnswer } from '../legPlan.js';
 import type { PlannerPoint, PlannerReply, PlannerRequest, TourPlan } from './protocol.js';
 
@@ -77,6 +78,8 @@ export interface PlannerClientDeps {
   landHeightTable(): Float32Array | null;
   /** Default PLANNER_TIMEOUT_MS. */
   timeoutMs?: number;
+  /** The ap:* span helper (main.ts: apSpans): `ap:handoff` around the handling of a received graph, `ap:need` around each answer slice. Off or absent: the functions run as they are. */
+  spans?: Pick<ApSpans, 'wrap'>;
   /** The page's graph cache: with it, a tour for a landblock the page holds no graph of asks the worker to hand its graph over. */
   graphs?: GraphHandOff;
   /** Default ANSWER_SLICE_MS. */
@@ -101,6 +104,9 @@ export interface RemoteLegs { available(): boolean; legs(args: LegsArgs, isStale
 /** The refusal a request dropped on the way out carries (nobody reads it: the controller no longer wants the plan). */
 const DROPPED: TourPlan = { refused: AUTO_COPY.patrolTourIncomplete };
 
+/** One `need` being answered: the ids still to read, and where the next slice starts. */
+interface NeedState { w: PlannerWorkerLike | null; req: number; ids: Array<['cell' | 'portal', number]>; i: number }
+
 interface Pending {
   /** The main-thread answer, used when the worker fails. */
   fallback(): void;
@@ -116,7 +122,15 @@ export class PlannerClient implements RemoteLegs {
   private seq = 0;
   private readonly pending = new Map<number, Pending>();
 
-  constructor(private readonly deps: PlannerClientDeps) {}
+  /** The handling of a received `graph` message, and one slice of a `need` answer, each inside its ap:* span (the functions themselves when spans are off). */
+  private readonly graphSpan: (m: Extract<PlannerReply, { type: 'graph' }>) => void;
+  private readonly sliceSpan: (st: NeedState) => boolean;
+
+  constructor(private readonly deps: PlannerClientDeps) {
+    const wrap = deps.spans ? deps.spans.wrap : <A extends unknown[], R>(_name: string, fn: (...a: A) => R): ((...a: A) => R) => fn;
+    this.graphSpan = wrap('ap:handoff', (m) => this.receiveGraph(m));
+    this.sliceSpan = wrap('ap:need', (st) => this.readSlice(st));
+  }
 
   /** False once the worker has failed this session: callers plan on the main thread. */
   available(): boolean { return !this.disabled; }
@@ -210,7 +224,7 @@ export class PlannerClient implements RemoteLegs {
    * The worker's graph for a tour that asked for it. Shape only (our own worker): complete, and for the landblock asked for;
    * anything else is a worker failure. Seeds the page's cache only if the page still holds none (a graph the page built wins).
    */
-  private onGraph(m: Extract<PlannerReply, { type: 'graph' }>): void {
+  private receiveGraph(m: Extract<PlannerReply, { type: 'graph' }>): void {
     const asked = this.handOffs.get(m.req);
     const g = m.graph as CellGraph | undefined;
     if (asked === undefined || (m.landblock >>> 0) !== asked || !g || typeof g !== 'object' || (g.landblock >>> 0) !== asked || !(g.doors instanceof Map) || g.complete === false) { this.fail(); return; }
@@ -275,7 +289,7 @@ export class PlannerClient implements RemoteLegs {
     const p = this.pending.get(m.req);
     if (!p) { return; } // a reply for a request nobody waits on (answered by the fallback, dropped, disposed): ignored
     if (p.isStale?.()) { this.send({ type: 'cancel', req: m.req }); p.drop(); return; }
-    if (m.type === 'graph') { this.onGraph(m); return; }
+    if (m.type === 'graph') { this.graphSpan(m); return; }
     if (m.type === 'failed') { this.fail(); return; }
     if (m.type === 'need') { this.touchTimeout(m.req); void this.answerNeed(m); return; }
     const l = this.listeners.get(m.req);
@@ -292,34 +306,38 @@ export class PlannerClient implements RemoteLegs {
   private async answerNeed(m: Extract<PlannerReply, { type: 'need' }>): Promise<void> {
     const w = this.worker;
     const req = m.req;
-    const now = this.deps.now ?? (() => performance.now());
-    const sliceMs = this.deps.sliceMs ?? ANSWER_SLICE_MS;
     const yieldFrame = this.deps.yieldFrame ?? yieldMacrotask;
-    const ids: Array<['cell' | 'portal', number]> = [...m.cell.map((id): ['cell', number] => ['cell', id]), ...m.portal.map((id): ['portal', number] => ['portal', id])];
+    const st: NeedState = { w, req, i: 0, ids: [...m.cell.map((id): ['cell', number] => ['cell', id]), ...m.portal.map((id): ['portal', number] => ['portal', id])] };
     try {
-      if (!ids.length) { w?.postMessage({ type: 'bytes', req, cell: [], portal: [], last: true }); return; }
-      let i = 0;
+      if (!st.ids.length) { w?.postMessage({ type: 'bytes', req, cell: [], portal: [], last: true }); return; }
       for (;;) {
-        const t0 = now();
-        const cell: Array<[number, ArrayBuffer | null]> = [], portal: Array<[number, ArrayBuffer | null]> = [];
-        let bytes = 0;
-        // At least one id per slice, so the answer always advances.
-        do {
-          const [kind, id] = ids[i++];
-          const b = kind === 'cell' ? this.deps.dats.cell(id) : this.deps.dats.portal(id);
-          (kind === 'cell' ? cell : portal).push([id, b]);
-          bytes += b?.byteLength ?? 0;
-        } while (i < ids.length && bytes < SLICE_BYTES && now() - t0 < sliceMs);
-        const last = i >= ids.length;
-        w?.postMessage({ type: 'bytes', req, cell, portal, last });
-        this.touchTimeout(req); // a slice went out: the worker has something to work on
-        if (last) return;
+        if (this.sliceSpan(st)) return;
         await yieldFrame();
         const p = this.pending.get(req);
         if (!p || this.worker !== w) return; // settled, failed or disposed meanwhile: nobody wants the rest
         if (p.isStale?.()) { this.send({ type: 'cancel', req }); p.drop(); return; }
       }
     } catch { this.fail(); }
+  }
+
+  /** Reads and posts one slice of a `need` answer (its ap:need span); true when it was the last. */
+  private readSlice(st: NeedState): boolean {
+    const now = this.deps.now ?? (() => performance.now());
+    const sliceMs = this.deps.sliceMs ?? ANSWER_SLICE_MS;
+    const t0 = now();
+    const cell: Array<[number, ArrayBuffer | null]> = [], portal: Array<[number, ArrayBuffer | null]> = [];
+    let bytes = 0;
+    // At least one id per slice, so the answer always advances.
+    do {
+      const [kind, id] = st.ids[st.i++];
+      const b = kind === 'cell' ? this.deps.dats.cell(id) : this.deps.dats.portal(id);
+      (kind === 'cell' ? cell : portal).push([id, b]);
+      bytes += b?.byteLength ?? 0;
+    } while (st.i < st.ids.length && bytes < SLICE_BYTES && now() - t0 < sliceMs);
+    const last = st.i >= st.ids.length;
+    st.w?.postMessage({ type: 'bytes', req: st.req, cell, portal, last });
+    this.touchTimeout(st.req); // a slice went out: the worker has something to work on
+    return last;
   }
 
   /** The worker failed: end it for the session and answer every pending request from the main thread. */

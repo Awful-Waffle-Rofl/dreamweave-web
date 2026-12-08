@@ -32,9 +32,13 @@
  * result that has not landed by the time the recording is read. `context.gpuTimer` says whether the extension exists at all. A reader must treat a missing key
  * as "not measured" (meanCost answers null for it, not 0).
  *
+ * Auto-play Phase 0 (EXTRA_COST_KEYS below): a frame also carries `routine.<part>` (the routine tick's split, from framePhases.routineMs) and `ap:<span>` (the span sums
+ * from `__ac.apSpans`, which exists only on a `?diag=1` page), each only when the page has its source. The ap sums are read AND reset at every frame cut.
+ *
  * Usage: await page.evaluate(installFrameRecorderTask()); ... await page.evaluate(readFrameRecorderTask()) ...; await page.evaluate(uninstallFrameRecorderTask()).
  */
-import { FRAME_PHASES } from '../../packages/renderer/src/telemetry/MainThreadCost.ts';
+import { FRAME_PHASES, ROUTINE_PHASES } from '../../packages/renderer/src/telemetry/MainThreadCost.ts';
+import { AP_SPAN_NAMES } from '../../packages/renderer/src/dreamweave/autoplay/apSpans.ts';
 
 export const RENDER_SPLIT_KEYS = ['render.matrix', 'render.submit'] as const;
 export const INTERVAL_KEYS = ['rafIntervalMs', 'frameIntervalMs'] as const;
@@ -42,6 +46,15 @@ export const INTERVAL_KEYS = ['rafIntervalMs', 'frameIntervalMs'] as const;
 export const GPU_KEY = 'gpuMs';
 /** Every key a frame's `cost` may hold, all in ms (`gpuMs` only when measured). */
 export const COST_KEYS: readonly string[] = [...FRAME_PHASES, ...RENDER_SPLIT_KEYS, ...INTERVAL_KEYS, GPU_KEY];
+/**
+ * Auto-play Phase 0 cost keys (ms), additional to COST_KEYS and present on a frame only when the page offers them: `routine.<part>` is the routine
+ * engine's tick split by ROUTINE_PHASES (`__ac.framePhases.routineMs`; the parts sum to the frame's `routine` phase, so they are NOT added to the
+ * phases), and `ap:<span>` is the sum of that span's calls since the previous frame began (`__ac.apSpans`, `?diag=1` pages only; spans nest, so they
+ * are not added to each other either). COST_KEYS is unchanged: no existing consumer sees a new key unless the page sends one.
+ */
+export const ROUTINE_COST_KEYS: readonly string[] = ROUTINE_PHASES.map((p) => `routine.${p}`);
+export const AP_COST_KEYS: readonly string[] = [...AP_SPAN_NAMES];
+export const EXTRA_COST_KEYS: readonly string[] = [...ROUTINE_COST_KEYS, ...AP_COST_KEYS];
 /** Every key a frame's `context` may hold: counts and state, never cost. */
 export const CONTEXT_KEYS = ['drawCalls', 'drawCallsTotal', 'triangles', 'degMul'] as const;
 
@@ -69,6 +82,8 @@ export function installFrameRecorderTask(): string {
     if (!sm || !sm.scene || !sm.renderer) throw new Error('perf-frame-recorder: window.__ac.sceneManager has no scene / renderer yet');
     const scene = sm.scene; const renderer = sm.renderer;
     const PHASES = ${JSON.stringify([...FRAME_PHASES])};
+    const ROUTINE_KEYS = ${JSON.stringify([...ROUTINE_COST_KEYS])};
+    const AP_KEYS = ${JSON.stringify([...AP_COST_KEYS])};
     const own = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
     const rec = { frames: [], saved: [], depth: 0, matrix: 0, submit: 0, rafMs: 0, rafLast: -1, lastBegin: -1, calls: 0, callsTotal: 0, tris: 0, stop: false,
       gl: null, ext: null, pending: [], slot: { issued: 0, done: 0, ms: 0, bad: false } };
@@ -124,6 +139,9 @@ export function installFrameRecorderTask(): string {
       const f = { cost: {}, context: {} };
       for (let i = 0; i < PHASES.length; i++) f.cost[PHASES[i]] = fp.frameMs[i];
       f.cost['render.matrix'] = rec.matrix; f.cost['render.submit'] = Math.max(0, rec.submit - rec.matrix);
+      // Auto-play Phase 0: the routine parts (still this frame's: begin() resets them after this cut) and the ap:* sums since the last cut, when the page has them.
+      const rm = fp.routineMs; if (rm) for (let i = 0; i < ROUTINE_KEYS.length; i++) f.cost[ROUTINE_KEYS[i]] = rm[i] || 0;
+      const aps = ac.apSpans; if (aps && typeof aps.takeFrame === 'function') { const sums = aps.takeFrame(); for (let i = 0; i < AP_KEYS.length; i++) f.cost[AP_KEYS[i]] = sums[i] || 0; }
       f.cost.rafIntervalMs = rec.rafMs;
       const now = performance.now(); f.cost.frameIntervalMs = rec.lastBegin >= 0 ? now - rec.lastBegin : 0; rec.lastBegin = now;
       f.context.drawCalls = rec.calls; f.context.drawCallsTotal = rec.callsTotal; f.context.triangles = rec.tris;
@@ -133,7 +151,7 @@ export function installFrameRecorderTask(): string {
     };
     wrap(fp, 'begin', (orig) => function () {
       rec.drain();
-      if (rec.started) rec.frames.push(cut()); else { rec.started = true; rec.lastBegin = performance.now(); }
+      if (rec.started) rec.frames.push(cut()); else { rec.started = true; rec.lastBegin = performance.now(); if (ac.apSpans && typeof ac.apSpans.takeFrame === 'function') ac.apSpans.takeFrame(); }
       rec.matrix = 0; rec.submit = 0;
       return orig.apply(this, arguments);
     });
@@ -185,7 +203,7 @@ export function uninstallFrameRecorderTask(): string {
 /** The ms-only part of a frame, for stats and ledgers: throws when a cost key is unknown or not a finite ms number. */
 export function costOf(f: RecordedFrame): Record<string, number> {
   for (const [k, v] of Object.entries(f.cost)) {
-    if (!COST_KEYS.includes(k)) throw new Error(`cost key '${k}' is not a ms key (counts belong under context)`);
+    if (!COST_KEYS.includes(k) && !EXTRA_COST_KEYS.includes(k)) throw new Error(`cost key '${k}' is not a ms key (counts belong under context)`);
     if (typeof v !== 'number' || !Number.isFinite(v)) throw new Error(`cost key '${k}' is not a finite ms number`);
   }
   return f.cost;

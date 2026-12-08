@@ -165,7 +165,7 @@ import { untouchedValues, visibleTierRows, type DetectProbe } from './dreamweave
 import { notify as tipsNotify, notifyLevel as tipsNotifyLevel, setTipsKeyRegistrySource, setTipsTargetModeProbe, showTipsNotice, visibleModal } from './dreamweave/tips/index.js';
 import { createSlowPromptDriver, handOverSlowPrompt, prepareSlowPrompt, type RunSlowPromptDeps, type SlowPromptDriver } from './dreamweave/gfx/slowPrompt.js';
 import { loadTierMeta } from './dreamweave/gfx/tierMeta.js';
-import { agentChatConsoleLine, automationChatHandled, connectScreenOrigin, guardBridgeListener, guardPairingChat, guardStartAgent, guardStartAutoPlay, pluginSurfacesAllowed } from './dreamweave/automationEntry.js';
+import { agentChatConsoleLine, automationChatHandled, connectScreenOrigin, guardBridgeListener, guardPairingChat, createAutoPlayDebugRun, guardStartAgent, guardStartAutoPlay, pluginSurfacesAllowed } from './dreamweave/automationEntry.js';
 import { dreamweaveWorld, loadDirectoryFor } from './dreamweave/world.js';
 import { createArrivalRing } from './dreamweave/world/ArrivalRing.js';
 import { DoorwayRectCull, cullCastersOn, cullCastersToggle, doorCloseDryOn, doorCloseOn, doorwayCullOn, doorwayFloodDryOn, doorwayFloodOn, doorwayPlanesDryOn, doorwayPlanesOn, doorwayQueryDryOn, doorwayQueryOn, doorwayQueryProxyOn, doorwayQuerySuspendOn, runDoorwayRectCull } from './dreamweave/world/doorwayRectCull.js';
@@ -274,6 +274,7 @@ import { agentYawHost } from './dreamweave/autoplay/agentYawHost.js';
 import { routePointsToRender } from './dreamweave/autoplay/routeRender.js';
 import { PatrolMarkerOverlay, createPatrolScratch } from './dreamweave/autoplay/PatrolMarkerOverlay.js';
 import { RoutePathPlanner } from './dreamweave/autoplay/routePath.js';
+import { createApSpans } from './dreamweave/autoplay/apSpans.js';
 import { updatePatrolRibbon } from './dreamweave/autoplay/patrolRibbonUpdate.js';
 import { createAutoPlayHud, type AutoPlayHud } from './dreamweave/autoplay/AutoPlayHud.js';
 import { createAutoGear } from './dreamweave/autoplay/gear.js';
@@ -1588,6 +1589,9 @@ async function main() {
   // turns it on), the reporters below are never built: error capture stays, and everything that steers behaviour.
   const diagOn = diagnosticsOn();
   netHandlerCost.enabled = streamHandlerCost.enabled = diagOn;
+  // Auto-play Phase 0: timed spans (ap:*) for the main-thread auto-play work; with diagnostics off every wrapper is the function itself (dreamweave/autoplay/apSpans.ts).
+  const apOn = diagOn && autoPlayAllowed(); // no spans and no hook in the upstream edition
+  const apSpans = createApSpans({ enabled: apOn });
   // OBS.login-refusal-identity — this browser profile's random id (telemetry/LoginTags.ts), read once for every reporter.
   // DreamWeave fork: only with diagnostics on (dreamweave/diagnostics.ts); off, nothing is written to the player's storage.
   const pageBrowserId = diagOn ? browserId(realLocalStorage()) : undefined;
@@ -4435,7 +4439,7 @@ async function main() {
   const agentCellGraphs = new Map<number, CellGraph>();
   const plannerHolder = createPlannerHolder({
     dats: datsOf(cellDb, worldPortalDb), landHeightTable: () => landHeightTable,
-    graphs: { have: (lb) => agentCellGraphs.has(lb), seed: (lb, g) => { agentCellGraphs.set(lb, g); } },
+    graphs: { have: (lb) => agentCellGraphs.has(lb), seed: (lb, g) => { agentCellGraphs.set(lb, g); } }, spans: apSpans,
   });
   /** The upper-left Automations icon (Fight toggle, circling light); shown in the world, hidden in portal space. */
   let autoPlayHud: AutoPlayHud | null = null;
@@ -10259,7 +10263,7 @@ async function main() {
       threadState: () => threadZoneFeed.state,
       // The straight bolt line (not the missile arc): walls, dungeon cells, outdoor statics and terrain.
       engage: createEngageFilter({
-        lineOfFire: (guid) => serverObjectManager?.lineOfFire(guid) ?? null,
+        lineOfFire: apSpans.wrap('ap:lof', (guid: number) => serverObjectManager?.lineOfFire(guid) ?? null),
         petOwner: (guid) => serverObjectManager?.getObject(guid)?.petOwner ?? 0,
         now: () => performance.now(),
         rangeM: engageRangeM,
@@ -19344,10 +19348,11 @@ async function main() {
       // A landblock's cell graph for the agent's routes and map coordinates. One read while a streamed file was still in
       // flight may lack doors or floors: kept only when complete. The region's LandHeightTable: the terrain under each
       // outside doorway (which doors the landscape walks up to).
+      const buildCellGraph = apSpans.wrap('ap:graph', (lb: number): CellGraph => loadCellGraph(cellDb, worldPortalDb, lb, { landHeightTable }));
       const agentCellGraph = (cell: number): CellGraph => {
         const lb = (cell & 0xffff0000) >>> 0;
         let g = agentCellGraphs.get(lb);
-        if (!g) { g = loadCellGraph(cellDb, worldPortalDb, lb, { landHeightTable }); if (g.complete !== false) agentCellGraphs.set(lb, g); }
+        if (!g) { g = buildCellGraph(lb); if (g.complete !== false) agentCellGraphs.set(lb, g); }
         return g;
       };
       patrolCellGraph = agentCellGraph;
@@ -19535,11 +19540,11 @@ async function main() {
           const ids = (f: { attr1: number; attr2: number }): number[] => [f.attr1, f.attr2].filter((a) => a > 0);
           return { health: ids(t.maxHealth), stamina: ids(t.maxStamina), mana: ids(t.maxMana) };
         },
-        lineOfFire: (guid) => serverObjectManager?.lineOfFire(guid) ?? null,
-        lineOfFireOpenSpot: (guid) => serverObjectManager?.openLineSpot(guid) ?? null,
-        lineOfFireFrom: (guid, from) => serverObjectManager?.lineOfFireFrom(guid, from) ?? null,
+        lineOfFire: apSpans.wrap('ap:lof', (guid: number) => serverObjectManager?.lineOfFire(guid) ?? null),
+        lineOfFireOpenSpot: apSpans.wrap('ap:lof', (guid: number) => serverObjectManager?.openLineSpot(guid) ?? null),
+        lineOfFireFrom: apSpans.wrap('ap:lof', (guid: number, from: number) => serverObjectManager?.lineOfFireFrom(guid, from) ?? null),
         // An arrow's or bolt's real path: the server's ballistic arc from its spawn point (ServerObjectManager.missileArcOfFire).
-        missileLineOfFire: (guid, shot) => serverObjectManager?.missileArcOfFire(guid, shot) ?? null,
+        missileLineOfFire: apSpans.wrap('ap:lof', (guid: number, shot: Parameters<NonNullable<AgentHost['missileLineOfFire']>>[1]) => serverObjectManager?.missileArcOfFire(guid, shot) ?? null),
         // Room for a summoned pet to appear (the automation's Summon Pets; VirindiTank's 3 m check).
         roomAhead: (heading, metres) => serverObjectManager?.roomAhead(heading, metres) ?? null,
         cellSees: (from, to) => {
@@ -19896,7 +19901,7 @@ async function main() {
           ({ accept: cb.onAcceptTrade, decline: cb.onDeclineTrade, reset: cb.onResetTrade, close: cb.onCloseTrade })[action]?.();
           return true;
         },
-        route: (fromCell, from, toCell, to, opts) => findRouteViaOutside(agentCellGraph(fromCell), fromCell, from, toCell, to, opts),
+        route: apSpans.wrap<Parameters<AgentHost['route']>, ReturnType<AgentHost['route']>>('ap:route', (fromCell, from, toCell, to, opts) => findRouteViaOutside(agentCellGraph(fromCell), fromCell, from, toCell, to, opts)),
         // What floorless cell (a rift, a shaft) stands between two rooms no doorway route joins: the walk's answer names it.
         routeBarrier: (fromCell, toCell, opts) => routeBarrier(agentCellGraph(fromCell), fromCell, toCell, opts),
         // No doorway route and no gap between: the rooms you can walk, the openings overhead out of them, and the way in
@@ -19916,7 +19921,7 @@ async function main() {
           const o = serverObjectManager?.getObject(guid);
           return o ? fixtureReach(o) : 0;
         },
-        navProbe: (from, to) => {
+        navProbe: apSpans.wrap<Parameters<NonNullable<AgentHost['navProbe']>>, ReturnType<NonNullable<AgentHost['navProbe']>>>('ap:probe', (from, to) => {
           const { inDungeon, toWorld, toGlobal, services } = agentNav();
           const a = toWorld(from.x, from.y), b = toWorld(to.x, to.y);
           const dist = Math.hypot(b.x - a.x, b.z - a.z);
@@ -19942,7 +19947,7 @@ async function main() {
           }
           const g = toGlobal(x, z);
           return { x: g.x, y: g.y, z: floorY };
-        },
+        }),
         // AGENT.walk-drops-jumps — the jump physics the walk plans with (agent/jumpPlan.ts): the floor
         // under a point, one airborne transition of the body at its feet height (the airborne branch of
         // stepPlayerMovement, as a jump moves it), and a standing long jump's launch for this player.
@@ -20059,7 +20064,9 @@ async function main() {
         const s = agentHost.self();
         if (!s) return null;
         const start = { x: s.x, y: s.y, z: s.z }, portals = portalSpots(agentHost.objects(), s.cell);
-        return planDungeonPatrol(plannerHolder.get(), { cell: s.cell, start, portals }, isStale, () => dungeonPatrolPlanAsync(agentCellGraph(s.cell), s.cell, start, portals, { isStale }));
+        // ap:tour (Phase 0 spans): the tour planned on THIS thread (the worker's fallback), one span per slice; the worker's own tour is not main-thread work.
+        const local = () => apSpans.sliced('ap:tour', (stale?: () => boolean, yieldFrame?: () => Promise<void>) => dungeonPatrolPlanAsync(agentCellGraph(s.cell), s.cell, start, portals, { isStale: stale, yieldFrame }))(isStale)!;
+        return planDungeonPatrol(plannerHolder.get(), { cell: s.cell, start, portals }, isStale, local);
       };
       // Auto-play's weapon pick and status lines (dreamweave/autoplay/gear.ts): appraised inventory, the live item quick bar, recipes.
       const gear = createAutoGear({
@@ -22275,6 +22282,7 @@ async function main() {
   const patrolScratch: RoutePoint[] = createPatrolScratch();
   // The route's legs, planned once per route (a dungeon's along the walk's own doorways), and drawn as a ground ribbon.
   const patrolPath = new RoutePathPlanner();
+  apSpans.wrapMethod(patrolPath, 'step', 'ap:ribbon-step');
   function updatePatrolMarkers(now: number): void {
     if (now - patrolMarkersAt < 250) return;
     patrolMarkersAt = now;
@@ -23705,6 +23713,7 @@ async function main() {
     retainPrograms: () => { sceneManager.programRetention.retainNew(); },
   });
 
+  const autoPlayDebugRun = createAutoPlayDebugRun({ diag: apOn, controller: () => autoPlay, threadState: () => threadZoneFeed.state });
   // Expose for debugging
   exposeDebugGlobal('__ac', {
     get rendererWarmup() { return rendererWarmup; },
@@ -23737,6 +23746,9 @@ async function main() {
     compileTrace,
     /** frameStep's phase times for the frame just run (tools/measure-perf.ts reads them every frame). */
     framePhases,
+    // Auto-play Phase 0 (?diag=1 only; no property otherwise): the ap:* span sums, and the hook that sets the auto-play run without the HUD.
+    ...(apSpans.enabled ? { apSpans } : {}),
+    ...(autoPlayDebugRun ? { autoPlayRun: autoPlayDebugRun } : {}),
     sweepUnusedResources,
     sceneManager, cameraController, cameraRig, terrainRenderer, terrainManager,
     textureManager, uiTextureManager, materialFactory, modelRenderer, setupModelRenderer,

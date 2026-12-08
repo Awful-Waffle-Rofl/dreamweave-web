@@ -35,6 +35,7 @@ import { FakeHost } from './_harness/agentFake.ts';
 import { DAT_PATHS, openDat } from './_harness/dat.ts';
 import { channelWorker } from './_harness/plannerScope.ts';
 import { cellOf, fakeBytes, scriptedLoader, smallGraph } from './_harness/plannerFakeGraph.ts';
+import { createApSpans } from '../packages/renderer/src/dreamweave/autoplay/apSpans.ts';
 
 const DW = { edition: 'dreamweave', features: { automation: false } } as const;
 beforeEach(() => setEdition(DW));
@@ -84,6 +85,7 @@ function make(over: Partial<PlannerClientDeps> & { workers?: FakeWorker[]; throw
     timeoutMs: over.timeoutMs,
     sliceMs: over.sliceMs,
     graphs: over.graphs,
+    spans: over.spans,
     now: over.now,
     yieldFrame: over.yieldFrame,
   });
@@ -482,6 +484,79 @@ describe('the request timeout measures worker silence, and slices yield through 
     const slices = w.posted.filter((p) => p.type === 'bytes') as Array<Extract<PlannerRequest, { type: 'bytes' }>>;
     expect(slices.length).toBeGreaterThan(1);
     expect(slices.at(-1)!.last).toBe(true);
+  });
+});
+
+describe('the planner worker spans (Phase 0 helper): ap:handoff around a received graph, ap:need around each answer slice', () => {
+  const ids = (n: number) => Array.from({ length: n }, (_, i) => 100 + i);
+  const stepClock = () => { let t = 0; return () => (t += 1); };
+
+  it('each slice of a need answer is one ap:need measure; a received graph is one ap:handoff; nothing else is recorded', () => {
+    const measures: string[] = [];
+    const spans = createApSpans({ enabled: true, now: stepClock(), measure: (n) => { measures.push(n); } });
+    let clock = 0;
+    const dats: PlannerDats = { cell: () => { clock += 1; return new ArrayBuffer(4); }, portal: () => new ArrayBuffer(4) };
+    const held = new Map<number, unknown>();
+    const { client, workers } = make({ dats, now: () => clock, sliceMs: 2, yieldFrame: async () => {}, spans, graphs: { have: (lb) => held.has(lb), seed: (lb, g) => { held.set(lb, g); } } });
+    void client.tour(TOUR, async () => LOCAL_PLAN);
+    const w = workers[0];
+    w.reply({ type: 'need', req: w.last('tour').req, cell: ids(6), portal: [] });
+    return new Promise<void>((resolve) => setTimeout(() => {
+      const slices = w.posted.filter((p) => p.type === 'bytes').length;
+      expect(slices).toBeGreaterThan(1);
+      expect(measures.filter((n) => n === 'ap:need')).toHaveLength(slices);
+      expect(measures.filter((n) => n === 'ap:handoff')).toHaveLength(0);
+      w.reply({ type: 'graph', req: w.last('tour').req, landblock: TOUR.landblock, graph: smallGraph(TOUR.landblock) });
+      expect(measures.filter((n) => n === 'ap:handoff')).toHaveLength(1);
+      expect(held.size).toBe(1); // and the work inside the span happened (the seed)
+      expect(measures.filter((n) => n !== 'ap:need' && n !== 'ap:handoff')).toEqual([]);
+      resolve();
+    }, 5));
+  });
+
+  it('a graph that fails the shape check is still inside the span (it is main\'s handling of the message); a stale one is not handled at all', () => {
+    const measures: string[] = [];
+    const spans = createApSpans({ enabled: true, now: stepClock(), measure: (n) => { measures.push(n); } });
+    const { client, workers } = make({ spans, graphs: { have: () => false, seed: () => {} } });
+    let stale = false;
+    void client.tour(TOUR, async () => LOCAL_PLAN, () => stale);
+    stale = true;
+    workers[0].reply({ type: 'graph', req: workers[0].last('tour').req, landblock: TOUR.landblock, graph: smallGraph(TOUR.landblock) });
+    expect(measures).toEqual([]); // dropped by the stale check before the handler
+    const b = make({ spans, graphs: { have: () => false, seed: () => {} } });
+    void b.client.tour(TOUR, async () => LOCAL_PLAN);
+    b.workers[0].reply({ type: 'graph', req: b.workers[0].last('tour').req, landblock: 0x02d20000, graph: smallGraph(0x02d20000) });
+    expect(measures).toEqual(['ap:handoff']);
+    expect(b.client.available()).toBe(false);
+  });
+
+  it('spans off (enabled false, or no helper at all): nothing is recorded and the answers are the same', async () => {
+    const measures: string[] = [];
+    const off = createApSpans({ enabled: false, now: () => { measures.push('clock'); return 0; }, measure: (n) => { measures.push(n); } });
+    for (const spans of [off, undefined]) {
+      const held = new Map<number, unknown>();
+      const { client, workers } = make({ spans, graphs: { have: (lb) => held.has(lb), seed: (lb, g) => { held.set(lb, g); } }, dats: { cell: () => new ArrayBuffer(4), portal: () => new ArrayBuffer(4) } });
+      const t = track(client.tour(TOUR, async () => LOCAL_PLAN));
+      const w = workers[0];
+      w.reply({ type: 'need', req: w.last('tour').req, cell: [1, 2], portal: [3] });
+      w.reply({ type: 'graph', req: w.last('tour').req, landblock: TOUR.landblock, graph: smallGraph(TOUR.landblock) });
+      w.reply({ type: 'tour', req: w.last('tour').req, plan: PLAN });
+      await t.settled();
+      expect(held.size).toBe(1);
+      expect(t.results).toEqual([{ ok: true, v: PLAN }]);
+      expect((w.posted.filter((p) => p.type === 'bytes') as Array<{ last: boolean }>).at(-1)!.last).toBe(true);
+    }
+    expect(measures).toEqual([]);
+  });
+
+  it('the holder passes the span helper to its client', () => {
+    const measures: string[] = [];
+    const spans = createApSpans({ enabled: true, now: stepClock(), measure: (n) => { measures.push(n); } });
+    const workers: FakeWorker[] = [];
+    const holder = createPlannerHolder({ dats: { cell: () => new ArrayBuffer(4), portal: () => null }, landHeightTable: () => undefined, spans, makeWorker: () => { const w = new FakeWorker(); workers.push(w); return w; } });
+    void holder.get()!.tour(TOUR, async () => LOCAL_PLAN);
+    workers[0].reply({ type: 'need', req: workers[0].last('tour').req, cell: [1], portal: [] });
+    expect(measures).toEqual(['ap:need']);
   });
 });
 
