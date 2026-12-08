@@ -66,6 +66,20 @@ describe('apSpans', () => {
     expect(sums[AP_SPAN_NAMES.indexOf('ap:probe')]).toBe(1);
   });
 
+  it('reset: clears every span name from the timeline and zeroes the sums, the stored count and the dropped count, so the cap starts again', () => {
+    const measures: string[] = []; const cleared: string[] = [];
+    const spans = createApSpans({ enabled: true, now: stepClock(1), measure: (n) => { measures.push(n); }, clear: (n) => { cleared.push(n); }, measureCap: 1 });
+    const w = spans.wrap('ap:lof', () => 1);
+    w(); w();
+    expect(spans.dropped()['ap:lof']).toBe(1);
+    spans.reset();
+    expect(cleared).toEqual([...AP_SPAN_NAMES]);
+    expect(spans.dropped()['ap:lof']).toBe(0);
+    expect(spans.takeFrame().every((v) => v === 0)).toBe(true);
+    w();
+    expect(measures.filter((n) => n === 'ap:lof').length).toBe(2); // one before the reset, one after: the cap counted again
+  });
+
   it('on: wrapMethod replaces the method with a timed copy bound to the object', () => {
     const measures: string[] = [];
     const spans = createApSpans({ enabled: true, now: stepClock(1), measure: (n) => { measures.push(n); } });

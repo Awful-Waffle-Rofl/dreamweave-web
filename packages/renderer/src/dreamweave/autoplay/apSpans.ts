@@ -28,6 +28,8 @@ export interface ApSpansOptions {
   measure?: (name: ApSpanName, start: number, end: number) => void;
   /** Most `performance.measure` entries kept per span name; later calls still add to the frame sums but make no entry (default AP_MEASURE_CAP). */
   measureCap?: number;
+  /** Removes the stored measures of one span name from the page's timeline (default performance.clearMeasures). */
+  clear?: (name: ApSpanName) => void;
   /** Gives the frame back between a sliced span's slices (default: a macrotask, setTimeout 0, as dungeonTour's own default). */
   yieldFrame?: () => Promise<void>;
 }
@@ -47,6 +49,8 @@ export interface ApSpans {
   sliced<R>(name: ApSpanName, fn: (isStale?: () => boolean, yieldFrame?: () => Promise<void>) => Promise<R> | null): (isStale?: () => boolean) => Promise<R> | null;
   /** Measures not stored because a span name hit the cap, by name (0 for a name under it). Their time is still in the frame sums. */
   dropped(): Record<string, number>;
+  /** Starts a fresh run: the stored measures are cleared from the timeline, and the sums, stored and dropped counts are zeroed (the probe calls it at turn-on). */
+  reset(): void;
   /** The sums since the last call, in AP_SPAN_NAMES order (ms), and the sums reset. All zeros when off. */
   takeFrame(): number[];
 }
@@ -55,6 +59,7 @@ export function createApSpans(opts: ApSpansOptions): ApSpans {
   const enabled = opts.enabled;
   const now = opts.now ?? (() => performance.now());
   const measure = opts.measure ?? ((name, start, end) => { try { performance.measure(name, { start, end }); } catch { /* a missing or full timeline never breaks the game */ } });
+  const clear = opts.clear ?? ((name) => { try { performance.clearMeasures(name); } catch { /* none to clear */ } });
   const yieldDefault = opts.yieldFrame ?? (() => new Promise<void>((r) => setTimeout(r, 0)));
   const cap = opts.measureCap ?? AP_MEASURE_CAP;
   const sums = new Float64Array(AP_SPAN_NAMES.length);
@@ -97,6 +102,7 @@ export function createApSpans(opts: ApSpansOptions): ApSpans {
         return p.finally(close) as ReturnType<typeof fn>;
       };
     },
+    reset() { for (const n of AP_SPAN_NAMES) clear(n); sums.fill(0); stored.fill(0); lost.fill(0); },
     dropped() { return Object.fromEntries(AP_SPAN_NAMES.map((n, i) => [n, lost[i]])); },
     takeFrame() {
       const out = Array.from(sums);

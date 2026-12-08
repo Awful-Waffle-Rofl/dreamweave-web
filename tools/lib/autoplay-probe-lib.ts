@@ -73,6 +73,11 @@ export function ribbonStepShare(rows: readonly ApFrameRow[], thresholdMs: number
   return { frames: rows.length, over, share: rows.length ? over / rows.length : null };
 }
 
+/** The hitch report's top-level object: `base` as is without `--autoplay`, with the two auto-play keys added only when a mode was requested. */
+export function withAutoplayKeys<B extends object, R>(base: B, mode: 'patrol' | 'fight' | null, reports: R): B | (B & { autoplayMode: 'patrol' | 'fight'; autoplay: R }) {
+  return mode ? { ...base, autoplayMode: mode, autoplay: reports } : base;
+}
+
 /** Parses `--autoplay`: the mode, null when the flag is absent, or an error line for the usage exit. */
 export function parseAutoplayMode(value: string | undefined, present: boolean, runSecs: number): { mode: 'patrol' | 'fight' | null; error?: string } {
   if (!present) return { mode: null };

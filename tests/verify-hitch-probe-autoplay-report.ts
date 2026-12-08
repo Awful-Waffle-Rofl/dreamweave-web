@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { AP_SPAN_NAMES } from '../packages/renderer/src/dreamweave/autoplay/apSpans.js';
 import { ROUTINE_PHASES } from '../packages/renderer/src/telemetry/MainThreadCost.js';
 import { seriesOfFrames } from '../tools/lib/perf-ab-lib.js';
-import { distStats, parseAutoplayMode, percentile, ribbonGraphShare, ribbonStepShare, routinePartStats, runFlags, spanStats, turnOnSet } from '../tools/lib/autoplay-probe-lib.js';
+import { distStats, parseAutoplayMode, withAutoplayKeys, percentile, ribbonGraphShare, ribbonStepShare, routinePartStats, runFlags, spanStats, turnOnSet } from '../tools/lib/autoplay-probe-lib.js';
 
 const ap = (o: Partial<Record<(typeof AP_SPAN_NAMES)[number], number>>): number[] => AP_SPAN_NAMES.map((n) => o[n] ?? 0);
 const routine = (o: Partial<Record<(typeof ROUTINE_PHASES)[number], number>>): number[] => ROUTINE_PHASES.map((n) => o[n] ?? 0);
@@ -90,6 +90,13 @@ describe('hitch-probe autoplay report', () => {
     const frame = { cost: { anim: 2, render: 5, 'routine.plan': 1, 'ap:graph': 3 }, context: {} };
     const s = seriesOfFrames([frame, frame]);
     expect(Object.keys(s.phases).sort()).toEqual(['anim', 'render']);
+  });
+
+  it('withAutoplayKeys: a run without --autoplay keeps exactly the base key list; with a mode it adds autoplayMode and autoplay only', () => {
+    const base = { startedAt: 'x', run: 60, summaries: [], report: [] };
+    expect(Object.keys(withAutoplayKeys(base, null, []))).toEqual(Object.keys(base));
+    expect(Object.keys(withAutoplayKeys(base, 'fight', [{ a: 1 }]))).toEqual([...Object.keys(base), 'autoplayMode', 'autoplay']);
+    expect(withAutoplayKeys(base, 'patrol', [])).toMatchObject({ autoplayMode: 'patrol', autoplay: [] });
   });
 
   it('parseAutoplayMode: absent is no mode; a value other than patrol or fight, or no --run, is a usage error', () => {
