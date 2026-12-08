@@ -446,7 +446,8 @@ export async function runLocation(page: PerfPage, scenario: PerfScenario, opts: 
   const outRes = kind === 'pinned' ? null : groupResult(false, wantOut, cands, notes, aborts.outdoor);
   const inRes = plan.indoorPoses > 0 ? groupResult(true, wantIn, indoorCands, indoorNotes, aborts.indoor) : null;
   const empty = aggregateSweep([], table);
-  const main = outRes ?? { want: wantOut, candidates: { tested: 0, found: 0, road: 0 }, positionsUsed: 0, trusted: true, posesCaptured: 0, posesTrusted: 0, trustedShare: 0, aborted: null, aggregate: empty, aggregateAll: empty, notes };
+  // A pinned location has no outdoor group: its poses are the indoor group, so the location's own row (poses captured and trusted, aggregate, buckets, candidates) is that group. Left empty, the row read 0/0 poses and n/a buckets while the 16 poses sat in `indoor` only, which read as "the tent captured nothing".
+  const main = outRes ?? (kind === 'pinned' ? inRes : null) ?? { want: wantOut, candidates: { tested: 0, found: 0, road: 0 }, positionsUsed: 0, trusted: true, posesCaptured: 0, posesTrusted: 0, trustedShare: 0, aborted: null, aggregate: empty, aggregateAll: empty, notes };
   const result: LocationResult = {
     name: scenario.name, kind, scenario: scenario.name, want: { poses: plan.poses, positions: plan.positions, yaws: plan.yaws },
     candidates: main.candidates, positionsUsed: main.positionsUsed, teleportFailures,
