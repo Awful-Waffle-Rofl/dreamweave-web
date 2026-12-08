@@ -17,11 +17,32 @@
 # and a few git rev-parses: well under a second. Docs / tools-only pushes
 # ([skip-tests] commits) are never checked, nor are pushes to other branches.
 # ACJS_ALLOW_UNSTAMPED_PUSH=1 pushes anyway, with a warning.
+#
+# Privacy scan (2026-12-08; the repository is PUBLIC): tools/privacy-scan.mjs runs first, on every pushed ref,
+# over the lines the push ADDS (per commit and as a net diff): personal home paths, private IPs and emails
+# (Layer A), plus the owner's own patterns from ~/.config/dreamweave/private-patterns.txt (Layer B, never in
+# the repo). It also refuses a ref that shares no history with origin/main (built before a history rewrite).
+# DREAMWEAVE_ALLOW_PRIVATE_PUSH=1 pushes anyway, with a warning. CLAUDE.md, "Privacy scan".
 set -euo pipefail
 HOOK_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=../lib/deploy-gate.sh
 . "$HOOK_DIR/../lib/deploy-gate.sh"
 cd "$(git rev-parse --show-toplevel)"
+
+# git feeds the pushed refs on stdin; the privacy scan and the loop below both need them.
+PUSH_REFS="$(cat)"
+if [[ -n "$PUSH_REFS" ]]; then
+  if ! command -v node >/dev/null 2>&1; then
+    if [[ "${DREAMWEAVE_ALLOW_PRIVATE_PUSH:-}" == 1 ]]; then
+      echo "WARNING: DREAMWEAVE_ALLOW_PRIVATE_PUSH=1: node is missing, so the privacy scan did not run." >&2
+    else
+      echo "BLOCKED: node is missing, so the privacy scan cannot run. Override, loudly: DREAMWEAVE_ALLOW_PRIVATE_PUSH=1 git push ..." >&2
+      exit 1
+    fi
+  else
+    node "$HOOK_DIR/../privacy-scan.mjs" --pre-push --repo "$PWD" <<<"$PUSH_REFS" || exit $?
+  fi
+fi
 
 ZERO=0000000000000000000000000000000000000000
 NEEDS=0
@@ -59,7 +80,7 @@ while read -r _lref lsha rref rsha; do
     && ! gate_stamped_tree "$PWD" "$lsha" </dev/null; then
     UNSTAMPED+=("$lsha")
   fi
-done
+done < <([[ -n "$PUSH_REFS" ]] && printf '%s\n' "$PUSH_REFS" || true)
 
 if [[ ${#UNSTAMPED[@]} -gt 0 ]]; then
   tip="${UNSTAMPED[0]:0:12}"

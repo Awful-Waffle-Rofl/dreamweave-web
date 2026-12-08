@@ -180,6 +180,30 @@ Read `NOTICE.md` for what this fork is and is not.
   stop and hides the bug [obs dreamweave-web#257 review: two findings were invisible to the first `patrolSim`
   for this reason; `tests/_harness/patrolSim.ts:61` now drives the real rule].
 
+## Privacy scan
+
+This repository is PUBLIC, so every push is scanned for the owner's private details. `tools/githooks/pre-push`
+runs `tools/privacy-scan.mjs` first, on every pushed ref, over the lines the push ADDS (each new commit, and the
+net diff); content already on main is never rescanned. Rules live in `tools/privacy-scan-lib.mjs`.
+
+- **Layer A (committed, generic):** personal home paths (`/home/<user>/`, `/Users/<user>/`, `C:\Users\<user>\` in
+  single, double and forward-slash form), RFC 1918 IPv4 literals and email addresses. Placeholder users (`user`,
+  `you`, `jdoe`, `example`, `runner`, one-letter names, system folders), the documented example addresses listed in
+  the lib (`192.168.1.50`, `10.0.0.x`, ...), `@example.com` and noreply addresses pass. A documented value that
+  must look real takes `privacy-scan: allow` on the same line. The CI check `privacy-scan` (a workflow of its own,
+  so docs-only PRs are scanned too) runs Layer A on every PR diff.
+- **Layer B (personal, never in the repo):** extended regexes, one per line (`#` comments, case-insensitive,
+  JavaScript regex syntax), read from `$DREAMWEAVE_PRIVATE_PATTERNS`, default
+  `~/.config/dreamweave/private-patterns.txt` (keep it mode 600). A hit prints file:line and the matched text, never
+  which pattern matched. A missing file skips Layer B with a one-line notice. Never copy a value from that file
+  into the repo, a test, a doc or a spec.
+- **Rewritten history:** the hook first refreshes `origin/main` (`DREAMWEAVE_PRIVACY_NO_FETCH=1` skips), and
+  refuses a ref that shares no history with it: that branch was built before a history rewrite, and pushing it
+  would bring the old commits back. Rebase it onto the new main. The push that rewrites main itself needs the override.
+- **Refused push:** fix the lines, or override once with `DREAMWEAVE_ALLOW_PRIVATE_PUSH=1 git push ...` (a loud
+  warning lists every hit; say so in the report). A scan that itself fails (exit 2) also blocks.
+- Tests: `tests/verify-privacy-scan.ts`; its fixtures are invented and assembled at runtime, so keep new ones that way.
+
 ## Enhanced graphics (dreamweave/gfx)
 
 - three.js sorts a mesh under a `THREE.Group` by the Group's own renderOrder first, and only then by the mesh's.

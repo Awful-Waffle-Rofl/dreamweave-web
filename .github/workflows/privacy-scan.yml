@@ -1,0 +1,43 @@
+name: privacy-scan
+
+# Layer A of the privacy scan (tools/privacy-scan.mjs; CLAUDE.md, "Privacy scan") on the lines a PR adds, so a
+# contributor without the pre-push hook is caught too. A workflow of its own, with NO paths filter: ci.yml skips
+# docs-only PRs (`!**.md`, `!docs/**`), and notes and docs are where a home path or address is most likely to be
+# pasted. It installs nothing and checks out two files: a few seconds of runner time. Layer B (the owner's personal
+# patterns) cannot run here by design.
+on:
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: privacy-scan-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  privacy-scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      # Full history without blobs, and only the two scan files in the working tree: the diff fetches just the
+      # blobs it reads (the tracked tree is ~2.7 GB).
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          filter: blob:none
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /tools/privacy-scan.mjs
+            /tools/privacy-scan-lib.mjs
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Scan the lines this PR adds (Layer A)
+        env:
+          BASE_REF: ${{ github.base_ref }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: node tools/privacy-scan.mjs --layer-a-only --base "origin/${BASE_REF}" --head "${HEAD_SHA}"
