@@ -9010,7 +9010,7 @@ async function main() {
   // The agent API's tick (every 100 ms), run from the frame step once the agent starts.
   let agentFrameTick: ((mark: (phase: number) => void, routineParts?: (ms: ArrayLike<number>) => void) => void) | null = null;
   /** DreamWeave auto-play: the agent runtime's API and loadout source, once startAutoPlayRuntime (or startAgent) has built it. */
-  let autoPlayRuntime: { agent: AgentApi; loadoutGame: LoadoutGame; dungeonPlan: () => ReturnType<typeof dungeonPatrolPlanAsync> | null; gear: ReturnType<typeof createAutoGear> } | null = null;
+  let autoPlayRuntime: { agent: AgentApi; loadoutGame: LoadoutGame; dungeonPlan: (isStale?: () => boolean) => ReturnType<typeof dungeonPatrolPlanAsync> | null; gear: ReturnType<typeof createAutoGear> } | null = null;
   let connectUrl = urlLogin.server ? bridgeUrlWithServer(bridgeUrl, urlLogin.server) : bridgeUrl;
   /** The launcher world's name for the World box (null: the server's own ServerName). */
   let launcherWorldName: string | null = null;
@@ -10255,9 +10255,9 @@ async function main() {
       maxEngageM: (_input, loadout) => (autoPlayRuntime ? loadoutEngageMaxM({ ...agentRangeInput(autoPlayRuntime.agent), ids: loadout.items.flatMap((i) => (i.id === undefined ? [] : [i.id])) }) : 10),
       // Ring vs dungeon by the sealed-interior flag at turn-on; the anchor is where the character stands (agent global metres).
       // In a dungeon: the tour of the cells walkable from there (dungeonTour.ts), clear of its portals.
-      patrolPlan: async () => {
+      patrolPlan: async (isStale) => {
         startAutoPlayRuntime();
-        return patrolPlanAt({ inDungeon: playerInDungeon, pos: autoPlayRuntime?.agent.self()?.pos ?? null, dungeon: () => autoPlayRuntime?.dungeonPlan() ?? null });
+        return patrolPlanAt({ inDungeon: playerInDungeon, pos: autoPlayRuntime?.agent.self()?.pos ?? null, dungeon: () => autoPlayRuntime?.dungeonPlan(isStale) ?? null });
       },
       // Every portal: the zone said before it is stale until the server's update for the arrival.
       teleported: () => threadZoneFeed.invalidate(),
@@ -20039,10 +20039,10 @@ async function main() {
       };
       // Patrol in a dungeon (dreamweave/autoplay/dungeonTour.ts): the tour from the character's cell over this landblock's
       // cell graph, kept clear of the portals standing in it.
-      const dungeonPlan = () => {
+      const dungeonPlan = (isStale?: () => boolean) => {
         const s = agentHost.self();
         if (!s) return null;
-        return dungeonPatrolPlanAsync(agentCellGraph(s.cell), s.cell, { x: s.x, y: s.y, z: s.z }, portalSpots(agentHost.objects(), s.cell));
+        return dungeonPatrolPlanAsync(agentCellGraph(s.cell), s.cell, { x: s.x, y: s.y, z: s.z }, portalSpots(agentHost.objects(), s.cell), { isStale });
       };
       // Auto-play's weapon pick and status lines (dreamweave/autoplay/gear.ts): appraised inventory, the live item quick bar, recipes.
       const gear = createAutoGear({

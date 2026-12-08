@@ -60,8 +60,10 @@ export interface AutoPlayDeps {
   /**
    * Patrol's route and hold anchor from where the character stands now (main.ts: the ring outdoors, patrolRing.ts
    * outdoorPatrolPlan; the dungeon tour, dungeonTour.ts, with no hold), or why there is none (said as given). Unset: no Patrol.
+   * `isStale` turns true once the controller no longer wants the answer (turned off, a portal, a logout): a plan built in
+   * slices drops its build there.
    */
-  patrolPlan?(): Promise<PatrolPlan | { refused: string }>;
+  patrolPlan?(isStale?: () => boolean): Promise<PatrolPlan | { refused: string }>;
   /** A millisecond clock for the waypoint poll (Patrol's markers) and the portal line's wait; unset: performance.now. */
   now?(): number;
   /**
@@ -200,7 +202,7 @@ export class AutoPlayController {
     let plan: PatrolPlan | { refused: string };
     try {
       this.deps.startRuntime();
-      plan = await planFor.call(this.deps);
+      plan = await planFor.call(this.deps, () => gen !== this.gen);
     } catch {
       if (gen === this.gen) this.stop('fault');
       return;
@@ -272,7 +274,7 @@ export class AutoPlayController {
     this.setState(true, true);
     let plan: PatrolPlan | { refused: string };
     try {
-      plan = await planFor.call(this.deps);
+      plan = await planFor.call(this.deps, () => gen !== this.gen);
     } catch {
       if (gen === this.gen) this.stop('fault');
       return;
@@ -516,9 +518,13 @@ export class AutoPlayController {
     if (line) this.deps.say(line);
   }
 
-  /** The session ended (main.ts teardownWorldState): a held portal line is dropped (a logout says nothing). */
+  /**
+   * The session ended (main.ts teardownWorldState): a held portal line is dropped (a logout says nothing), and anything on or
+   * still being planned (a dungeon tour built in slices, a loadout gather) is stopped quietly, so nothing starts on the dead session.
+   */
   sessionEnded(): void {
     this.portalLineSince = null;
+    this.stop('logout');
   }
 
   /** A held portal line is said now (a new turn-on, so its own refusal line does not come before it). */

@@ -628,6 +628,8 @@ function searchRoute(g: CellGraph, fromCell: number, from: Vec3, toCell: number,
   const pos = new Map<string, RoutePoint>();
   const door = new Map<string, CellDoor>();
   const cellsOf = new Map<string, number[]>();
+  // The no-fall body-sized case of `usable` plus `passable` is also exported as walksNoFall (Patrol's dungeon tour orders its points over
+  // those doors): change one, change both.
   const usable = (d: CellDoor): boolean => d.b !== 0xFFFF && !(bodySized && tooLow(d)) && !avoid.some((a) => samePoint(a, d.at)) && !shutIn(d, opts.closed);
   for (const [cell, list] of g.doors) for (const d of list) {
     if (!usable(d)) continue;

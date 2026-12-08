@@ -51,8 +51,11 @@ const NO_CELL = 0;
 
 const dist3 = (a: Vec3, b: Vec3): number => Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
 
-/** A cell with its stand point (landblock frame). */
-interface TourCell { cell: number; p: Vec3 }
+/** A tour point with the cell it stands in (landblock frame). */
+export interface TourCell { cell: number; p: Vec3 }
+
+/** A tour of at least this many reached floor cells is padded to a 2-point walk when one point covers it whole (see dungeonTour). */
+export const TOUR_PAD_MIN_CELLS = 20;
 
 /** Whether a point at `a` covers one at `b`: within AGGRO_COVER_M in 3D, on the same storey. */
 const covers = (a: Vec3, b: Vec3): boolean => dist3(a, b) <= AGGRO_COVER_M && Math.abs(a.z - b.z) <= TOUR_STOREY_DZ_M;
@@ -101,9 +104,9 @@ function walkFrom(src: number, cells: TourCell[], adj: Array<Array<[number, numb
  * The no-fall walking graph over `cells` (indices into it): an edge per door a body walks through (cellPath.walksNoFall: the
  * route search's own rule, no fall, no window or counter, no outside doorway) and per bridge across an air cell
  * (cellPath.bridgeAcross); air cells are never nodes. The weight is the walk from one stand point through the door to the
- * next.
+ * next. Exported for the tests.
  */
-function walkGraph(g: CellGraph, cells: TourCell[]): Array<Array<[number, number]>> {
+export function walkGraph(g: CellGraph, cells: TourCell[]): Array<Array<[number, number]>> {
   const index = new Map<number, number>(cells.map((t, i) => [t.cell, i]));
   const adj: Array<Array<[number, number]>> = cells.map(() => []);
   const xy = (a: Vec3, b: Vec3): number => Math.hypot(a.x - b.x, a.y - b.y);
@@ -133,16 +136,29 @@ function walkGraph(g: CellGraph, cells: TourCell[]): Array<Array<[number, number
  * built while a cell file was still streaming (try again), `too-small` when fewer than 2 points can be kept. Only cells a
  * body can also walk BACK from to the start with no fall (no one-way pockets) are in the tour. The legs are not checked
  * here (building must stay cheap on the main thread): the walker's own route search plans each leg just before it is
- * walked, and RoutineEngine.visitPoint moves on from a point it cannot reach. A dungeon one point covers whole gets 2 points (the walk to the farthest cell and back) when the reached area is at least
- * half the dungeon's floor cells; a small cut-off pocket of a big dungeon is `too-small`.
+ * walked, and RoutineEngine.visitPoint moves on from a point it cannot reach. A dungeon one point covers whole gets 2 points
+ * (the walk to the farthest cell and back) when the reached area is a real one, TOUR_PAD_MIN_CELLS (20) floor cells or more
+ * or at least half the landblock's floor cells; a tiny cut-off pocket (fewer than both) is `too-small`.
  */
 export function dungeonTour(g: CellGraph, startCell: number, start: Vec3, avoid: Vec3[]): TourResult {
+  const r = dungeonTourCells(g, startCell, start, avoid);
+  return Array.isArray(r) ? r.map((t) => t.p) : r;
+}
+
+/** dungeonTour with the cell each point stands in (the cells the walker's route search is asked about). */
+export function dungeonTourCells(g: CellGraph, startCell: number, start: Vec3, avoid: Vec3[]): TourCell[] | { refused: 'incomplete' | 'too-small' } {
   const it = tourSteps(g, startCell, start, avoid, { sliceMs: Infinity, now: () => 0 });
-  for (;;) { const r = it.next(); if (r.done) return r.value; }
+  for (;;) {
+    const r = it.next();
+    if (r.done) return r.value as TourCell[] | { refused: 'incomplete' | 'too-small' }; // never cancelled: no isStale
+  }
 }
 
 /** What dungeonTour answers: the points in walk order, or why there are none. */
 export type TourResult = Vec3[] | { refused: 'incomplete' | 'too-small' };
+
+/** What a build answers inside: the stops, a refusal, or `cancelled` (the async build was told its answer is not wanted). */
+type StepsResult = TourCell[] | { refused: 'incomplete' | 'too-small' | 'cancelled' };
 
 /** How the tour build is cut into slices (dungeonTourAsync). */
 export interface TourSliceOptions {
@@ -152,6 +168,8 @@ export interface TourSliceOptions {
   now?: () => number;
   /** Gives the frame back between slices (default: a macrotask, setTimeout 0). */
   yieldFrame?: () => Promise<void>;
+  /** Asked after each yield: true drops the build there (its answer is `cancelled`; the caller no longer wants it). */
+  isStale?: () => boolean;
 }
 
 /** The longest the tour build holds the main thread before giving the frame back (ms): half a 60 Hz frame. */
@@ -162,18 +180,20 @@ export const TOUR_SLICE_MS = 8;
  * dungeon never blocks one frame for long. The one stretch that cannot be cut is the route search that finds the reached
  * cells (cellPath.findRoute, the walker's own, 5 to 17 ms at most over every dungeon in the cell dat). The answer is the same as dungeonTour's.
  */
-export async function dungeonTourAsync(g: CellGraph, startCell: number, start: Vec3, avoid: Vec3[], opts: TourSliceOptions = {}): Promise<TourResult> {
+export async function dungeonTourAsync(g: CellGraph, startCell: number, start: Vec3, avoid: Vec3[], opts: TourSliceOptions = {}):
+  Promise<Vec3[] | { refused: 'incomplete' | 'too-small' | 'cancelled' }> {
   const it = tourSteps(g, startCell, start, avoid, { sliceMs: opts.sliceMs ?? TOUR_SLICE_MS, now: opts.now ?? (() => performance.now()) });
   const yieldFrame = opts.yieldFrame ?? (() => new Promise<void>((r) => setTimeout(r, 0)));
   for (;;) {
     const r = it.next();
-    if (r.done) return r.value;
+    if (r.done) return Array.isArray(r.value) ? r.value.map((t) => t.p) : r.value;
     await yieldFrame();
+    if (opts.isStale?.()) return { refused: 'cancelled' };
   }
 }
 
 /** The build as a generator: it yields whenever `sliceMs` of work has gone by since the last yield (or the start). */
-function* tourSteps(g: CellGraph, startCell: number, start: Vec3, avoid: Vec3[], clock: { sliceMs: number; now: () => number }): Generator<void, TourResult, void> {
+function* tourSteps(g: CellGraph, startCell: number, start: Vec3, avoid: Vec3[], clock: { sliceMs: number; now: () => number }): Generator<void, StepsResult, void> {
   if (g.complete === false) return { refused: 'incomplete' };
   startCell >>>= 0;
   let sliceAt = clock.now();
@@ -192,7 +212,6 @@ function* tourSteps(g: CellGraph, startCell: number, start: Vec3, avoid: Vec3[],
     if (due()) { yield; sliceAt = clock.now(); }
   }
   const floorCells = [...(g.floors?.keys() ?? [])].filter((c) => !g.airCells?.has(c)).length;
-  const padOk = all.length * 2 >= floorCells;
 
   /** The tour's cells in walk order, or a refusal. */
   function* build(): Generator<void, TourCell[] | 'too-small', void> {
@@ -212,6 +231,8 @@ function* tourSteps(g: CellGraph, startCell: number, start: Vec3, avoid: Vec3[],
       s = cells.findIndex((t) => t.cell === startCell); // the indices moved
     }
     const n = cells.length;
+    // One point covering the whole reached area: padded to a walk of 2 for a real area (20 cells or more, or half the dungeon), refused for a tiny pocket.
+    const padOk = n >= TOUR_PAD_MIN_CELLS || n * 2 >= floorCells;
     const adj = walkGraph(g, cells);
     if (due()) { yield; sliceAt = clock.now(); }
     const eligible = cells.map((t) => !avoid.some((a) => dist3(t.p, a) < TOUR_PORTAL_CLEAR_M));
@@ -319,7 +340,7 @@ function* tourSteps(g: CellGraph, startCell: number, start: Vec3, avoid: Vec3[],
   }
 
   const built = yield* build();
-  return built === 'too-small' ? { refused: 'too-small' } : built.map((t) => t.p);
+  return built === 'too-small' ? { refused: 'too-small' } : built;
 }
 
 /** The tour as a circular route: map coordinates (landblock frame + `landblock`'s origin) and each point's height in `z` (metres / 240). */
@@ -365,6 +386,6 @@ export function dungeonPatrolPlan(g: CellGraph, cell: number, start: Vec3, porta
 export async function dungeonPatrolPlanAsync(g: CellGraph, cell: number, start: Vec3, portals: Vec3[], opts: TourSliceOptions = {}):
   Promise<{ route: Route; hold: null; noDrops: true } | { refused: string }> {
   const t = await dungeonTourAsync(g, cell, start, portals, opts);
-  if (!Array.isArray(t)) return { refused: t.refused === 'incomplete' ? AUTO_COPY.patrolTourIncomplete : AUTO_COPY.patrolTourTooSmall };
+  if (!Array.isArray(t)) return { refused: t.refused === 'too-small' ? AUTO_COPY.patrolTourTooSmall : AUTO_COPY.patrolTourIncomplete }; // cancelled: nobody reads it
   return { route: tourRoute(t, cell), hold: null, noDrops: true };
 }

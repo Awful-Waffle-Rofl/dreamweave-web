@@ -17,12 +17,12 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { existsSync } from 'node:fs';
 import { AgentApi, parseMapCoords } from '../packages/renderer/src/agent/AgentApi.ts';
-import { cellStandPoint, findRoute, findRouteViaOutside, floorsAt, loadCellGraph, type RouteOptions, type CellDoor, type CellGraph, type FloorPoly, type Vec3 } from '../packages/renderer/src/agent/cellPath.ts';
+import { bridgeAcross, cellStandPoint, findRoute, findRouteViaOutside, floorsAt, loadCellGraph, type RouteOptions, type CellDoor, type CellGraph, type FloorPoly, type Vec3 } from '../packages/renderer/src/agent/cellPath.ts';
 import type { LoadoutInput } from '../packages/renderer/src/agent/macro/defaultLoadout.ts';
 import { AutoPlayController, type RoutePoint } from '../packages/renderer/src/dreamweave/autoplay/controller.ts';
 import { AUTO_COPY } from '../packages/renderer/src/dreamweave/autoplay/copy.ts';
 import {
-  AGGRO_COVER_M, TOUR_MAX_POINTS, TOUR_PORTAL_CLEAR_M, TOUR_STOREY_DZ_M, dungeonPatrolPlan, dungeonPatrolPlanAsync, dungeonTour, dungeonTourAsync, portalSpots, tourRoute,
+  AGGRO_COVER_M, TOUR_MAX_POINTS, TOUR_PORTAL_CLEAR_M, TOUR_STOREY_DZ_M, dungeonPatrolPlan, dungeonPatrolPlanAsync, dungeonTour, dungeonTourAsync, dungeonTourCells, portalSpots, tourRoute, walkGraph, type TourCell,
 } from '../packages/renderer/src/dreamweave/autoplay/dungeonTour.ts';
 import { PATROL_ROUTE_NAME, outdoorPatrolPlan, patrolPlanAt } from '../packages/renderer/src/dreamweave/autoplay/patrolRing.ts';
 import { FakeHost, run } from './_harness/agentFake.ts';
@@ -351,18 +351,66 @@ describe('dungeonTour on a hand-built cell graph', () => {
     expect(legsRoutable(g, t)).toEqual([]);
   });
 
-  it('the one-point walk is padded to 2 points only when most of the dungeon is reached; a small pocket of a big dungeon is refused', () => {
-    expect(dungeonTour(corridor(2, 10).g, cellId(0), START, [])).toHaveLength(2);
-    // 23 cells, 10 m apart; the door between the 3rd and 4th is gone, so 3 cells are reached (one point covers them) of 23.
-    const { g } = corridor(23, 10);
-    g.doors.set(cellId(2), g.doors.get(cellId(2))!.filter((d) => d.b !== cellId(3)));
-    g.doors.set(cellId(3), g.doors.get(cellId(3))!.filter((d) => d.b !== cellId(2)));
-    expect(dungeonTour(g, cellId(0), START, [])).toEqual({ refused: 'too-small' });
-    // Half the dungeon reached (12 of 23 cells): a walk again.
+  it('a real area is padded to a walk of 2, a tiny pocket refused: padded at 20 reached cells or half the landblock, refused below both', () => {
+    expect(dungeonTour(corridor(2, 10).g, cellId(0), START, [])).toHaveLength(2); // all of a 2-cell dungeon
+    // `k` cells in a snake 3 m apart (one point covers all), joined in a chain, plus `rest` cells far away that no door reaches.
+    const wing = (k: number, rest: number): CellGraph => {
+      const at: Array<[number, number]> = [];
+      for (let i = 0; i < k; i++) { const r = Math.floor(i / 5), c = i % 5; at.push([3 * (r % 2 === 0 ? c : 4 - c), 3 * r]); }
+      for (let i = 0; i < rest; i++) at.push([1000 + 30 * i, 0]);
+      return layout(at, [...Array(k - 1).keys()].map((i) => [i, i + 1] as [number, number]));
+    };
+    const st = (g: CellGraph) => cellStandPoint(g, cellId(0))!;
+    // 20 of 60 cells: not half the landblock, but a real wing of 20: padded (a walk of 2).
+    const w20 = wing(20, 40);
+    expect(dungeonTour(w20, cellId(0), st(w20), [])).toHaveLength(2);
+    // 19 of 60: under both limits: refused.
+    const w19 = wing(19, 41);
+    expect(dungeonTour(w19, cellId(0), st(w19), [])).toEqual({ refused: 'too-small' });
+    // 12 of 23 cells (half the landblock, under 20 cells): a walk; 3 of 23: refused.
     const h = corridor(23, 10).g;
     h.doors.set(cellId(11), h.doors.get(cellId(11))!.filter((d) => d.b !== cellId(12)));
     h.doors.set(cellId(12), h.doors.get(cellId(12))!.filter((d) => d.b !== cellId(11)));
     expect(Array.isArray(dungeonTour(h, cellId(0), START, []))).toBe(true);
+    const { g } = corridor(23, 10);
+    g.doors.set(cellId(2), g.doors.get(cellId(2))!.filter((d) => d.b !== cellId(3)));
+    g.doors.set(cellId(3), g.doors.get(cellId(3))!.filter((d) => d.b !== cellId(2)));
+    expect(dungeonTour(g, cellId(0), START, [])).toEqual({ refused: 'too-small' });
+  });
+
+  it('with portals on and around the start cell, the first point is the nearest eligible cell, not the best covering point of the dungeon', () => {
+    // S (10, 50) has a portal on it; N (30, 50) is the nearest eligible cell, 20 m from S; hub H (40, 50) with three leaves
+    // 12 m round it. H covers N, itself and the leaves; N covers only N and H. Without the fallback the cover starts with H
+    // and finishes padded with a far leaf; with it N is the entry and H follows, no leaf.
+    const at: Array<[number, number]> = [[10, 50], [30, 50], [40, 50], [40, 38], [40, 62], [52, 50]];
+    const g = layout(at, [[0, 1], [1, 2], [2, 3], [2, 4], [2, 5]]);
+    const p = (i: number) => cellStandPoint(g, cellId(i))!;
+    const t = dungeonTour(g, cellId(0), p(0), [{ ...p(0) }]) as Vec3[];
+    expect(t).toHaveLength(2);
+    expect(near(t[0], p(1))).toBe(true); // N first
+    expect(near(t[1], p(2))).toBe(true); // then H
+  });
+
+  it('a bridge across an air cell is a walking edge: the deck joins the two cells either side, and the tour reaches the far side over it', () => {
+    // P (10, 10) - AIR (30, 10, no floor) - Q (50, 10); the air cell's floor opening onto a deck (cell D, floor z 0 under it)
+    // makes bridgeAcross true for the two doorways, so P and Q are 40 m apart on foot.
+    const g = layout([[10, 10], [50, 10], [30, 10], [30, 10]], [[0, 2], [2, 1]]);
+    const AIR = cellId(2), D = cellId(3);
+    g.floors!.delete(AIR);
+    g.airCells = new Set([AIR]);
+    g.floors!.set(D, [square(19, -1, 22, 0)]);
+    const e = (a: number, b: number): CellDoor => ({ a, b, at: { x: 30, y: 10, z: 0 }, normal: { x: 0, y: 0, z: -1 }, below: D, climb: false, landing: 0 });
+    g.doors.get(AIR)!.push(e(AIR, D));
+    g.doors.get(D)!.push(e(D, AIR));
+    const [dn, dm] = [g.doors.get(AIR)!.find((d) => d.b === cellId(0))!, g.doors.get(AIR)!.find((d) => d.b === cellId(1))!];
+    expect(bridgeAcross(g, AIR, dn, dm)).toBe(true);
+    const cells = [cellId(0), cellId(1)].map((cell) => ({ cell, p: cellStandPoint(g, cell)! }));
+    const adj = walkGraph(g, cells);
+    expect(adj[0].find(([j]) => j === 1)?.[1]).toBeCloseTo(40, 6);
+    expect(adj[1].find(([j]) => j === 0)?.[1]).toBeCloseTo(40, 6);
+    // Without the deck there is no bridge and no edge.
+    g.floors!.set(D, [square(19, 30, 22, 0)]);
+    expect(walkGraph(g, cells)[0].find(([j]) => j === 1)).toBeUndefined();
   });
 
   it('the drop cell is in the tour once a stair joins it (positive control for maxDrop 0)', () => {
@@ -433,6 +481,30 @@ describe('dungeonTourAsync: the same tour, built in slices', () => {
     expect(fine.yields).toBeGreaterThan(3);
     expect((await count(g, cellId(0), START, [], 0)).yields).toBeGreaterThan(fine.yields);
     expect((await count(g, cellId(0), START, [], 1e9)).yields).toBe(0);
+  });
+
+  it('the default yield gives the frame back for real: with fake timers the build stays pending until the timers run', async () => {
+    vi.useFakeTimers();
+    try {
+      const { g } = corridor(40, 12);
+      let done = false;
+      const p = dungeonTourAsync(g, cellId(0), START, [], { sliceMs: 0, now: ticking() }).then((r) => { done = true; return r; });
+      await Promise.resolve(); await Promise.resolve();
+      expect(done).toBe(false);
+      await vi.advanceTimersByTimeAsync(5);
+      expect(done).toBe(false); // each slice waits for its own timer: one macrotask per yield
+      await vi.runAllTimersAsync();
+      expect(await p).toEqual(dungeonTour(g, cellId(0), START, []));
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('a stale build stops at its next yield (cancelled) and does no more work', async () => {
+    const { g } = corridor(120, 12);
+    let yields = 0, stale = false;
+    const r = await dungeonTourAsync(g, cellId(0), START, [], { sliceMs: 0, now: ticking(), yieldFrame: async () => { yields++; if (yields === 2) stale = true; }, isStale: () => stale });
+    expect(r).toEqual({ refused: 'cancelled' });
+    expect(yields).toBe(2);
+    expect((await count(g, cellId(0), START, [], 0)).yields).toBeGreaterThan(10); // the same build left alone yields far more
   });
 
   it('refusals come through the same way; dungeonPatrolPlanAsync is dungeonPatrolPlan\'s answer', async () => {
@@ -508,7 +580,7 @@ describe('portalSpots (main.ts: the tour\'s avoid points)', () => {
 describe('the controller with a dungeon plan', () => {
   const SWORD = 0x50000301;
   const HEAVY = 44;
-  const setup = (plan: () => ReturnType<typeof dungeonPatrolPlan>) => {
+  const setup = (plan: (isStale?: () => boolean) => ReturnType<typeof dungeonPatrolPlan> | Promise<ReturnType<typeof dungeonPatrolPlan>>) => {
     const host = new FakeHost();
     const api = new AgentApi(host);
     (host as unknown as { skillList: () => unknown[] }).skillList = () => [{ id: HEAVY, name: 'Heavy Weapons', training: 'trained', base: 200, buffed: 200 }];
@@ -520,7 +592,7 @@ describe('the controller with a dungeon plan', () => {
     const calls: Array<{ points: ReadonlyArray<RoutePoint>; next: number }> = [];
     const c = new AutoPlayController({
       startRuntime: () => {}, routine: () => api.routine, loadout: async () => input(), threadState: () => 'outside',
-      engage: () => true, say: (l) => { said.push(l); }, patrolPlan: async () => plan(), now: () => 0,
+      engage: () => true, say: (l) => { said.push(l); }, patrolPlan: async (isStale) => plan(isStale), now: () => 0,
     });
     c.onRouteProgress = (points, next) => { calls.push({ points, next }); };
     return { api, c, said, calls };
@@ -535,6 +607,38 @@ describe('the controller with a dungeon plan', () => {
     expect(c.state).toEqual({ fight: false, patrol: false });
     expect(api.routine.loadedProfile).toBeNull();
     expect(calls).toEqual([]);
+  });
+
+  it('the session ends while the plan is pending: nothing starts when it arrives', async () => {
+    let release!: (p: ReturnType<typeof dungeonPatrolPlan>) => void;
+    const pending = new Promise<ReturnType<typeof dungeonPatrolPlan>>((r) => { release = r; });
+    const { api, c, said, calls } = setup(() => pending);
+    const on = c.setPatrol(true);
+    expect(c.state).toEqual({ fight: true, patrol: true }); // Patrol is Patrol with Fight
+    c.sessionEnded();
+    expect(c.state).toEqual({ fight: false, patrol: false });
+    release(dungeonPatrolPlan(fixture(), cellId(1), START, []));
+    await on;
+    expect(c.state).toEqual({ fight: false, patrol: false });
+    expect(api.routine.loadedProfile).toBeNull();
+    expect(calls).toEqual([]);
+    expect(said).toEqual([]); // a logout says nothing
+  });
+
+  it('the session ends while a sliced tour is being built: the build is dropped at its next yield and nothing starts', async () => {
+    const { g } = corridor(120, 12);
+    let yields = 0, ctl: AutoPlayController | null = null;
+    let tick = 0;
+    const built = setup((isStale) => dungeonPatrolPlanAsync(g, cellId(0), START, [], {
+      sliceMs: 0, now: () => ++tick, isStale,
+      yieldFrame: async () => { yields++; if (yields === 2) ctl!.sessionEnded(); },
+    }));
+    ctl = built.c;
+    await built.c.setPatrol(true);
+    expect(yields).toBe(2); // dropped right after the logout, not run to the end
+    expect(built.c.state).toEqual({ fight: false, patrol: false });
+    expect(built.api.routine.loadedProfile).toBeNull();
+    expect(built.said).toEqual([]);
   });
 
   it('a tour\'s heights reach the markers as finite y in metres (each point\'s own floor)', async () => {
@@ -832,13 +936,18 @@ describe.skipIf(!existsSync(DAT_PATHS.cell) || !existsSync(DAT_PATHS.portal))('d
     expect(yields).toBeGreaterThanOrEqual(3);
     expect(a).toEqual(dungeonTour(g, first, st, []));
   }, 60_000);
-  it.each(LBS)('landblock %d: all legs of the tour are routable', (lb16) => {
+  it.each(LBS)('landblock %d: it has a tour and every leg of it is routable between the exact cells of its points', (lb16) => {
     const g = loadCellGraph(cellDb, portalDb, (lb16 << 16) >>> 0);
     const first = [...g.floors!.keys()].sort((a, b) => a - b).find((c) => !g.airCells?.has(c));
-    if (first === undefined) return;
-    const t = dungeonTour(g, first, cellStandPoint(g, first)!, []);
-    if (!Array.isArray(t)) return; // a refusal has no legs
-    expect(t.length).toBeGreaterThanOrEqual(2);
-    expect(legsRoutable(g, t), `landblock 0x${lb16.toString(16)}: failing legs`).toEqual([]);
+    expect(first, `landblock 0x${lb16.toString(16)} has a floor cell`).toBeDefined();
+    const t = dungeonTourCells(g, first!, cellStandPoint(g, first!)!, []);
+    expect(Array.isArray(t), `landblock 0x${lb16.toString(16)} gives a tour, not ${JSON.stringify(t)}`).toBe(true);
+    const stops = t as TourCell[];
+    expect(stops.length).toBeGreaterThanOrEqual(2);
+    const bad = stops.flatMap((a, i) => {
+      const b = stops[(i + 1) % stops.length];
+      return findRouteViaOutside(g, a.cell, a.p, b.cell, b.p, { maxDrop: 0, bodyOnly: true }) ? [] : [i];
+    });
+    expect(bad, `landblock 0x${lb16.toString(16)}: failing legs`).toEqual([]);
   }, 60_000);
 });
