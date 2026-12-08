@@ -2021,6 +2021,16 @@ describe('floor support (F9)', () => {
     }
     expect(distinctSplits(baseSlicesIn(8, 1), 8)).toBe(6435); // the tightest case: 16 base slices, C(16,8)/2
   });
+  it('the exact command line of the live ml-fight-replay run parses: its 8 rows exist in the catalog, combine in one session and keep floor support at the default 8 slices', () => {
+    const rows = ['lights.weapons.off', 'lights.setup.off', 'lights.all.off', 'shadows.off', 'shadows+lights.off', 'objects.anim', 'objects.hidden', 'particles.hidden'];
+    for (const n of rows) expect(ABLATION_NAMES, n).toContain(n);
+    const o = parseArgs(['--scenario', 'ml-fight-replay', '--ablate', rows.join(','), '--slices', '8', '--label', 'ml-fight-replay-0a1b2c3d']);
+    expect(o).toMatchObject({ scenario: 'ml-fight-replay', ablate: rows, slices: 8, label: 'ml-fight-replay-0a1b2c3d', settlePopulation: false });
+    // the crowd's own gate is the spawn step's ledger check: the live line must NOT ask for --settle-population (natural generator creatures can overshoot the capture's counts)
+    expect(parseArgs(['--scenario', 'ml-fight-replay', '--ablate', rows.join(',')]).slices).toBe(8);
+    expect(() => parseArgs(['--scenario', 'ml-fight-replay', '--ablate', [...rows.slice(0, 7), 'particles.shown'].join(',')])).toThrow(/unknown ablation/);
+    expect(() => parseArgs(['--scenario', 'ml-fight-replay', '--ablate', [...rows, 'objects.anim'].join(',')])).toThrow(/twice/);
+  });
   it('refuses a plan whose floor would rest on fewer than 20 distinct splits, before and after the run', async () => {
     expect(() => assertFloorSupport(3, 1)).toThrow(/only 10 distinct base\/base splits/);
     expect(() => assertFloorSupport(4, 1)).not.toThrow(); // 35

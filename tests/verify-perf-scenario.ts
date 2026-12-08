@@ -6,6 +6,7 @@ import { describe, it, expect } from 'vitest';
 import { existsSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createHash } from 'node:crypto';
 import { runInNewContext } from 'node:vm';
 import { goCoordsToCell, goCoordsToGlobal, goCoordsFromGlobal } from '../packages/shared/src/goarrow/coordinates.ts';
 import { TIER_ROWS } from '../packages/renderer/src/dreamweave/gfx/qualityTiers.ts';
@@ -16,14 +17,15 @@ import {
   serializeScenario, telelocFor, validateScenario, yawForCompass, type PerfScenario, type PinState,
 } from '../tools/lib/perf-scenario.ts';
 import { crowdScenarioFiles } from '../tools/gen-crowd-scenarios.ts';
+import { CREATURES, FAR_BAND_M, FRONT_M, NEAR_BAND_M, NEAR_COUNT, REPLAY_NAME, mlFightReplayFile, placeAll } from '../tools/gen-ml-fight-replay.ts';
 import { parseRestoreArgs, restoreGameUrl, restoreSession } from '../tools/perf-crowd-restore.ts';
 import { perfLoginUrl } from '../tools/lib/perf-login-url.ts';
 import { cmdCheck, cmdImport, cmdList } from '../tools/perf-scenario.ts';
-import { CrowdTargetError, assertLocalCrowdTarget, restoreOwedPath } from '../tools/lib/crowd-spawn.ts';
+import { CrowdTargetError, assertLocalCrowdTarget, planSpawns, restoreOwedPath, worldToCell } from '../tools/lib/crowd-spawn.ts';
 import { farLimitBoom } from '../packages/renderer/src/dreamweave/perf/cameraFarLimit.ts';
 import { RealmError, parseRealmLine, restoreRealmTask } from '../tools/lib/perf-realm.ts';
 
-const SEEDS = ['a9b4-census', 'crowd-npcs', 'dungeon-1', 'holtburg-away', 'holtburg-town-view', 'ml-fight', 'tent-a1a4', 'town-40fps', 'town-noon'];
+const SEEDS = ['a9b4-census', 'crowd-npcs', 'dungeon-1', 'holtburg-away', 'holtburg-town-view', 'ml-fight', 'ml-fight-replay', 'tent-a1a4', 'town-40fps', 'town-noon'];
 /** The nine scenarios tools/gen-crowd-scenarios.ts writes (the crowd perf matrix); every per-scenario check below runs over them too. */
 const CROWD_MATRIX = ['crowd-ml-n0-day', 'crowd-ml-n0-night', 'crowd-ml-n20-day', 'crowd-ml-n20-night', 'crowd-ml-n40-day', 'crowd-ml-n40-night', 'crowd-exc-n0', 'crowd-exc-n20', 'crowd-exc-n40'];
 const ALL = [...SEEDS, ...CROWD_MATRIX].sort();
@@ -51,8 +53,10 @@ describe('seeds', () => {
     expect(loadSet('nightly')).not.toContain('tent-a1a4');
     expect(loadSet('crowd-matrix')).toEqual(CROWD_MATRIX);
     // ml-fight (the owner's stage capture of a 49-creature fight at Marae Lassel) is in `captures` only: the pack was a passing fight on stage that no local server holds, so it is run by name where that pack stands
-    expect(loadSet('captures')).toEqual(['ml-fight']);
+    // ml-fight-replay is its twin: the same pack stood on the LOCAL server by a spawn plan (tools/gen-ml-fight-replay.ts), so it spawns objects and is run by name too
+    expect(loadSet('captures')).toEqual(['ml-fight', 'ml-fight-replay']);
     expect(loadSet('nightly')).not.toContain('ml-fight');
+    expect(loadSet('nightly')).not.toContain('ml-fight-replay');
     expect([...loadSet('nightly'), ...loadSet('crowd'), ...loadSet('pinned'), ...loadSet('captures'), ...loadSet('crowd-matrix')].sort()).toEqual(ALL);
     for (const n of loadSet('nightly')) expect(loadScenario(n).population.spawn, n).toBeUndefined();
     expect(() => loadSet('nope')).toThrow(/no set/);
@@ -239,7 +243,8 @@ describe('import and canonical form', () => {
   });
   it('check passes on the shipped library and fails on a broken file; list prints scenarios and sets', () => {
     expect(cmdCheck('all')).toEqual([]);
-    expect(cmdList().filter((l) => l.startsWith('set '))).toHaveLength(6);
+    // seven sets: smoke, town, crowd, pinned, captures, nightly, crowd-matrix (main has 6 without crowd-matrix, #316 has 6 without captures)
+    expect(cmdList().filter((l) => l.startsWith('set '))).toHaveLength(7);
     const dir = mkdtempSync(join(tmpdir(), 'perf-scn-'));
     const s = clone(seed()) as any; s.pins.degmul = 9;
     writeFileSync(join(dir, 'holtburg-town-view.json'), JSON.stringify(s));
@@ -933,5 +938,192 @@ describe('crowd matrix scenarios (tools/gen-crowd-scenarios.ts)', () => {
   });
   it('none of them is in the nightly set (they spawn objects: local server, Developer account, cleanup)', () => {
     for (const n of CROWD_MATRIX) expect(loadSet('nightly')).not.toContain(n);
+  });
+});
+
+describe('ml-fight-replay (tools/gen-ml-fight-replay.ts: the 49-creature fight of the ml-fight capture, stood on the local server)', () => {
+  const load = (n: string): PerfScenario => loadScenario(n);
+  const cap = (): PerfScenario => load('ml-fight');
+  const replay = (): PerfScenario => load('ml-fight-replay');
+  const SPAWNCHECK = join(SCENARIO_DIR, '..', 'ml-fight-replay-spawncheck.json');
+  /** The capture's sha256 (LF bytes). Recapturing ml-fight is a deliberate act: update this, regenerate the replay (tools/gen-ml-fight-replay.ts) and redo the spawncheck evidence. */
+  const CAPTURE_SHA256 = 'f64940b77f0a921c64c11e13a4d96165a334fc5f1e77a3ff46b19396aa29480b';
+  /** The wcid counts of the owner's capture, written out here independently of the file. */
+  const CAPTURE_COUNTS = { '1002840': 6, '1002842': 7, '1002843': 4, '1002845': 1, '1002846': 13, '1003650': 8, '1003652': 10 };
+  /** The spawned count of each wcid in a scenario, from the spawn plan itself (one spot per planned creature). */
+  const spawnedCounts = (s: PerfScenario): Record<string, number> => {
+    const out: Record<string, number> = {};
+    for (const p of planSpawns(s)) out[String(p.wcid)] = (out[String(p.wcid)] ?? 0) + 1;
+    return out;
+  };
+  /** Throws when the spawned counts are not the capture's expectation, naming each wcid that is off. */
+  const assertSpawnsMatchCapture = (s: PerfScenario, c: PerfScenario): void => {
+    const want = c.population.expect!.byWcid, got = spawnedCounts(s);
+    const off = [...new Set([...Object.keys(want), ...Object.keys(got)])].sort().filter((w) => (want[w] ?? 0) !== (got[w] ?? 0)).map((w) => `${w}: capture ${want[w] ?? 0}, spawned ${got[w] ?? 0}`);
+    if (off.length) throw new Error(`spawned counts differ from the capture: ${off.join('; ')}`);
+  };
+  /** The plan's creatures with the body radius the layout rules use. */
+  const bodies = (s: PerfScenario) => {
+    const o = parseTeleport(s.teleport);
+    return planSpawns(s).map((p) => {
+      const st = parseTeleport(p.stand!.teleloc);
+      return { wcid: p.wcid, r: CREATURES[p.wcid].bodyRadiusM, spot: { x: p.wx, y: p.wz }, stand: { x: (st.cell >>> 24) * 192 + st.x, y: ((st.cell >>> 16) & 0xff) * 192 + st.y }, dist: Math.hypot(p.eastM, p.northM), player: { x: (o.cell >>> 24) * 192 + o.x, y: ((o.cell >>> 16) & 0xff) * 192 + o.y } };
+    });
+  };
+  const EPS = 0.02; // positions are rounded to 0.01 m, and the generator checks the rounded values; a spot derived again from the file differs by well under this
+
+  it('the committed plan is byte-identical to what the generator makes (regenerate with tools/gen-ml-fight-replay.ts)', () => {
+    expect(REPLAY_NAME).toBe('ml-fight-replay');
+    expect(readFileSync(join(SCENARIO_DIR, 'ml-fight-replay.json'), 'utf8')).toBe(mlFightReplayFile());
+  });
+  it('the capture itself is pinned by sha256, so ml-fight cannot be edited silently (the replay copies from it)', () => {
+    expect(createHash('sha256').update(readFileSync(join(SCENARIO_DIR, 'ml-fight.json'))).digest('hex')).toBe(CAPTURE_SHA256);
+    expect(cap().population.expect!.byWcid).toEqual(CAPTURE_COUNTS);
+  });
+  it('everything the capture knows is COPIED: teleport, heading, pitch, cameraDistance, preset, tier, pins, measure and population.expect equal the capture\'s', () => {
+    const c = cap(), r = replay();
+    for (const k of ['teleport', 'heading', 'pitch', 'cameraDistance', 'preset', 'tier', 'pins', 'measure'] as const) expect(r[k], k).toEqual(c[k]);
+    expect(r.population.expect).toEqual(c.population.expect);
+    expect(r.population.mode).toBe(c.population.mode);
+    // what the replay ADDS is the crowd matrix's own realm, prep and an own ledger
+    expect([r.realm, r.prep, r.population.crowdId]).toEqual([1, ['@attackable off'], 'ml-fight-replay']);
+    expect([c.realm, c.prep, c.population.crowdId, c.population.spawn]).toEqual([undefined, undefined, undefined, undefined]);
+    expect(r.source.capturedFrom).toBe('local');
+  });
+  it('it spawns exactly the capture\'s creatures: 49 in total and per wcid the capture\'s count; the assertion fails when one count is off', () => {
+    const c = cap(), r = replay();
+    expect(planSpawns(r)).toHaveLength(49);
+    expect(spawnedCounts(r)).toEqual(CAPTURE_COUNTS);
+    expect(() => assertSpawnsMatchCapture(r, c)).not.toThrow();
+    // negative controls: one creature too few, one too many, one of the wrong kind
+    const fewer = clone(r); fewer.population.spawn!.find((e) => e.wcid === 1002846)!.stands!.pop();
+    expect(() => assertSpawnsMatchCapture(fewer, c)).toThrow(/1002846: capture 13, spawned 12/);
+    const more = clone(r); const e = more.population.spawn!.find((x) => x.wcid === 1002845)!; e.stands!.push(e.stands![0]);
+    expect(() => assertSpawnsMatchCapture(more, c)).toThrow(/1002845: capture 1, spawned 2/);
+    const swapped = clone(r); swapped.population.spawn!.find((x) => x.wcid === 1003650)!.wcid = 1003652;
+    expect(() => assertSpawnsMatchCapture(swapped, c)).toThrow(/1003650: capture 8, spawned 0.*1003652: capture 10, spawned 18/);
+    const capOff = clone(c); capOff.population.expect!.byWcid['1002840'] = 7;
+    expect(() => assertSpawnsMatchCapture(r, capOff)).toThrow(/1002840: capture 7, spawned 6/);
+  });
+  it('every creature of the plan has a stand (no ring or offsets), the entries are one per wcid in ascending order, and the plan validates', () => {
+    const r = replay();
+    expect(validateScenario(r)).toEqual([]);
+    expect(r.population.spawn!.map((e) => e.wcid)).toEqual(Object.keys(CAPTURE_COUNTS).map(Number));
+    for (const e of r.population.spawn!) { expect(e.stands, String(e.wcid)).toHaveLength((CAPTURE_COUNTS as Record<string, number>)[String(e.wcid)]); expect(e.ring).toBeUndefined(); expect(e.offsets).toBeUndefined(); }
+  });
+  it('layout bands: 34 spots 3.5-15 m from the player and 15 at 20-55 m, none in between or beyond', () => {
+    expect(NEAR_COUNT).toBe(34);
+    expect(NEAR_BAND_M).toEqual([3.5, 15]);
+    expect(FAR_BAND_M).toEqual([20, 55]);
+    const b = bodies(replay());
+    const near = b.filter((x) => x.dist >= 3.5 - EPS && x.dist <= 15 + EPS), far = b.filter((x) => x.dist >= 20 - EPS && x.dist <= 55 + EPS);
+    expect(near).toHaveLength(34);
+    expect(far).toHaveLength(15);
+    expect(near.length + far.length).toBe(b.length);
+    // the capture's 60 m expectation radius holds for every spot, the stand points included
+    for (const x of b) expect(Math.hypot(x.stand.x - x.player.x, x.stand.y - x.player.y), `wcid ${x.wcid}`).toBeLessThanOrEqual(60);
+  });
+  /** Every clearance rule the generator keeps, re-checked on a plan; empty when it holds. */
+  const clearanceProblems = (s: PerfScenario): string[] => {
+    const b = bodies(s), out: string[] = [];
+    b.forEach((x, i) => { if (Math.hypot(x.spot.x - x.player.x, x.spot.y - x.player.y) < x.r + 1.5 - EPS) out.push(`spot ${i} inside the player's body`); });
+    for (let i = 0; i < b.length; i++) for (let j = i + 1; j < b.length; j++) {
+      const a = b[i], c = b[j];
+      if (Math.hypot(a.spot.x - c.spot.x, a.spot.y - c.spot.y) < a.r + c.r + 1 - EPS) out.push(`spots ${i},${j} touch`);
+      // a character standing on one's stand point must not land inside the other's body, either way round
+      if (Math.hypot(a.stand.x - c.spot.x, a.stand.y - c.spot.y) < c.r + 1 - EPS) out.push(`stand ${i} inside spot ${j}`);
+      if (Math.hypot(c.stand.x - a.spot.x, c.stand.y - a.spot.y) < a.r + 1 - EPS) out.push(`stand ${j} inside spot ${i}`);
+    }
+    return out;
+  };
+  it('body clearance: no spot inside the player\'s body, no two bodies touching, and no stand point inside a body already standing (the generator\'s rules, re-checked on the committed file); the check fails on a collapsed plan', () => {
+    expect(clearanceProblems(replay())).toEqual([]);
+    // negative control: a creature given another's stand lands on the same spot
+    const crushed = clone(replay());
+    const [a, b] = [crushed.population.spawn![4].stands!, crushed.population.spawn![5].stands!];
+    b[0] = { ...a[0] };
+    expect(clearanceProblems(crushed).join('\n')).toMatch(/spots \d+,\d+ touch/);
+    // and a spot on the player
+    const onPlayer = clone(replay());
+    onPlayer.population.spawn![0].stands![0] = { teleloc: telelocFor(0x15b3002e, 131.68, 135.6, 20.28, 0), heading: 0 };
+    expect(clearanceProblems(onPlayer).join('\n')).toMatch(/inside the player's body/);
+  });
+  it('each stand is FRONT_M behind its spot along the stand heading, in the landblock of the capture (0x15B3)', () => {
+    expect(FRONT_M).toBe(5);
+    for (const p of planSpawns(replay())) {
+      const t = parseTeleport(p.stand!.teleloc);
+      expect(t.cell >>> 16).toBe(0x15b3);
+      expect(worldToCell(p.wx, p.wz).cell >>> 16).toBe(0x15b3);
+      expect(Math.hypot(p.wx - ((t.cell >>> 24) * 192 + t.x), p.wz - (((t.cell >>> 16) & 0xff) * 192 + t.y))).toBeCloseTo(5, 6);
+    }
+  });
+
+  describe('the spawncheck evidence (perf-lab/ml-fight-replay-spawncheck.json) matches the plan one to one', () => {
+    interface Rec { order: number; wcid?: number; setup: string; scale: number; state: number; cell: string; x: number; y: number; z: number; verdict: string; finalCell: string }
+    const evidence = () => JSON.parse(readFileSync(SPAWNCHECK, 'utf8')) as { scenario: string; landblock: string; spots: Rec[]; stands: Rec[] };
+    const hex = (v: number): string => `0x${v.toString(16).toUpperCase().padStart(8, '0')}`;
+    /** Problems between a spawncheck record set and the plan the generator makes; empty when the evidence covers exactly this plan. */
+    const evidenceProblems = (ev: ReturnType<typeof evidence>, s: PerfScenario): string[] => {
+      const out: string[] = [];
+      const plan = placeAll(s.population.expect!.byWcid, { x: parseTeleport(s.teleport).x, y: parseTeleport(s.teleport).y });
+      if (ev.scenario !== s.name) out.push(`scenario ${ev.scenario}`);
+      if (ev.spots.length !== plan.length || ev.stands.length !== plan.length) out.push(`counts: ${ev.spots.length} spots, ${ev.stands.length} stands, plan ${plan.length}`);
+      const usedSpot = new Set<number>(), usedStand = new Set<number>();
+      plan.forEach((p, i) => {
+        const e = ev.spots[i], st = ev.stands[i];
+        const c = CREATURES[p.wcid];
+        if (!e || !st) { out.push(`order ${i}: no record`); return; }
+        if (e.order !== i || st.order !== i) out.push(`order ${i}: records are ${e.order}/${st.order}`);
+        if (e.wcid !== p.wcid) out.push(`order ${i}: wcid ${e.wcid}, plan ${p.wcid}`);
+        if (e.setup !== hex(c.setup) || e.scale !== c.scale || e.state !== c.state) out.push(`order ${i}: body ${e.setup}/${e.scale}/${e.state} is not the creature's ${hex(c.setup)}/${c.scale}/${c.state}`);
+        if (e.cell !== hex(p.spot.cell) || Math.abs(e.x - p.spot.x) > 1e-9 || Math.abs(e.y - p.spot.y) > 1e-9 || Math.abs(e.z - p.spot.z) > 1e-9) out.push(`order ${i}: spot ${e.cell} ${e.x},${e.y},${e.z} is not the plan's ${hex(p.spot.cell)} ${p.spot.x},${p.spot.y},${p.spot.z}`);
+        if (st.cell !== hex(p.stand.cell) || Math.abs(st.x - p.stand.x) > 1e-9 || Math.abs(st.y - p.stand.y) > 1e-9 || Math.abs(st.z - p.stand.z) > 1e-9) out.push(`order ${i}: stand ${st.cell} ${st.x},${st.y},${st.z} is not the plan's ${hex(p.stand.cell)} ${p.stand.x},${p.stand.y},${p.stand.z}`);
+        if (e.verdict !== 'SPAWNS' || st.verdict !== 'SPAWNS') out.push(`order ${i}: verdict ${e.verdict}/${st.verdict}`);
+        if (e.finalCell !== e.cell || st.finalCell !== st.cell) out.push(`order ${i}: the physics moved it to another cell`);
+        usedSpot.add(i); usedStand.add(i);
+      });
+      // and the committed FILE: every spot and stand of its spawn list has exactly one record (matched on wcid and position, not on order)
+      const used = new Set<number>();
+      for (const p of planSpawns(s)) {
+        const t = parseTeleport(p.stand!.teleloc);
+        const k = ev.stands.findIndex((r, i) => !used.has(i) && Math.abs(r.x - t.x) < 0.011 && Math.abs(r.y - t.y) < 0.011 && r.cell === hex(t.cell));
+        if (k < 0) out.push(`file: stand ${p.stand!.teleloc} has no record`); else used.add(k);
+      }
+      const usedS = new Set<number>();
+      for (const p of planSpawns(s)) {
+        const k = ev.spots.findIndex((r, i) => !usedS.has(i) && r.wcid === p.wcid && Math.abs(worldOf(r).wx - p.wx) < 0.011 && Math.abs(worldOf(r).wz - p.wz) < 0.011);
+        if (k < 0) out.push(`file: spot of wcid ${p.wcid} at ${p.wx.toFixed(2)},${p.wz.toFixed(2)} has no record`); else usedS.add(k);
+      }
+      if (usedSpot.size !== plan.length || used.size !== plan.length || usedS.size !== plan.length) out.push('not one to one');
+      return out;
+    };
+    const worldOf = (r: Rec): { wx: number; wz: number } => { const c = parseInt(r.cell, 16) >>> 0; return { wx: (c >>> 24) * 192 + r.x, wz: ((c >>> 16) & 0xff) * 192 + r.y }; };
+
+    it('49 spots and 49 stands, every one SPAWNS in its own cell, with the creature\'s own Setup, scale and state, at the positions of the plan', () => {
+      const ev = evidence();
+      expect(ev.scenario).toBe('ml-fight-replay');
+      expect(ev.landblock).toBe('0x15B3');
+      expect(ev.spots).toHaveLength(49);
+      expect(ev.stands).toHaveLength(49);
+      expect(evidenceProblems(ev, replay())).toEqual([]);
+    });
+    it('a changed layout cannot keep stale evidence: a moved spot, a moved stand, a dropped record, a wrong body and a failing verdict are each reported', () => {
+      const base = evidence(), r = replay();
+      expect(evidenceProblems(base, r)).toEqual([]);
+      const movedSpot = clone(base); movedSpot.spots[3].x += 0.5;
+      expect(evidenceProblems(movedSpot, r).join('\n')).toMatch(/order 3: spot .* is not the plan's/);
+      const movedStand = clone(base); movedStand.stands[10].y -= 0.25;
+      expect(evidenceProblems(movedStand, r).join('\n')).toMatch(/order 10: stand .* is not the plan's/);
+      const dropped = clone(base); dropped.spots.pop();
+      expect(evidenceProblems(dropped, r).join('\n')).toMatch(/counts: 48 spots/);
+      const body = clone(base); body.spots[0].scale = 6;
+      expect(evidenceProblems(body, r).join('\n')).toMatch(/order 0: body .* is not the creature's/);
+      const verdict = clone(base); verdict.stands[7].verdict = 'BLOCKED';
+      expect(evidenceProblems(verdict, r).join('\n')).toMatch(/order 7: verdict SPAWNS\/BLOCKED/);
+      // a plan whose spawn list was edited (one stand moved in the file) no longer matches the unchanged evidence
+      const edited = clone(r); const st = edited.population.spawn![0].stands![0]; const t = parseTeleport(st.teleloc);
+      st.teleloc = telelocFor(t.cell, t.x + 1, t.y, t.z, st.heading);
+      expect(evidenceProblems(base, edited).join('\n')).toMatch(/file: stand .* has no record/);
+    });
   });
 });

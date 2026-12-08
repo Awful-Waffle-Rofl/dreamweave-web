@@ -1207,3 +1207,42 @@ describe('the generated crowd scenarios (tools/gen-crowd-scenarios.ts): the nest
     expect(CROWD_WCID).toBe(1008454);
   });
 });
+
+describe('ml-fight-replay (perf-lab/scenarios/ml-fight-replay.json): the 49-creature plan through spawnCrowdTask', () => {
+  const replay = (): PerfScenario => loadScenario('ml-fight-replay');
+  const capture = (): PerfScenario => loadScenario('ml-fight');
+  it('creates 49 objects with the capture\'s wcid counts, each on the spot the plan puts it, and reads no terrain (the stands carry their own heights)', async () => {
+    const s = replay();
+    const srv = new FakeServer({ noTerrain: true }, s.teleport);
+    const r = await spawnCrowdTask(srv.page, s, opts(srv));
+    expect(r).toMatchObject({ planned: 49, already: 0, spawned: 49 });
+    const made = dyn(srv);
+    expect(made).toHaveLength(49);
+    const counts: Record<string, number> = {};
+    for (const o of made) counts[String(o.wcid)] = (counts[String(o.wcid)] ?? 0) + 1;
+    expect(counts).toEqual(capture().population.expect!.byWcid);
+    // every planned spot is filled by an object of ITS wcid, and no object is claimed twice
+    const taken = new Set<number>();
+    for (const p of planSpawns(s)) {
+      const i = made.findIndex((o, k) => !taken.has(k) && o.wcid === p.wcid && Math.hypot(o.x - p.wx, o.z - p.wz) < 0.05);
+      expect(i, `wcid ${p.wcid} spot ${p.index} at ${p.wx.toFixed(2)},${p.wz.toFixed(2)}`).toBeGreaterThanOrEqual(0);
+      taken.add(i);
+    }
+    expect(taken.size).toBe(49);
+    expect(srv.trace.some((t) => t.includes('terrainCollision'))).toBe(false);
+    // the character stood at each stand's own teleloc, verbatim, in plan order, and went back to the scenario position
+    const tele = srv.commands.filter((c) => c.startsWith('@teleloc'));
+    expect(tele).toEqual([...s.population.spawn!.flatMap((e) => e.stands!.map((st) => st.teleloc)), s.teleport]);
+    expect(srv.commands.filter((c) => c.startsWith('@createliveops'))).toHaveLength(49);
+    // the ledger is the replay's own (crowdId), not the scenario-name or the crowd-ml one
+    expect(readLedger('ml-fight-replay', ledgerDir)).toHaveLength(49);
+    expect(existsSync(ledgerPath('crowd-ml', ledgerDir))).toBe(false);
+  });
+  it("a server that creates nothing is refused: the spawn step throws instead of reporting a crowd that is not there", async () => {
+    const s = replay();
+    // the fake server ignores every create: 0 of 49 confirm
+    const none = new FakeServer({ noTerrain: true, ignoreCreate: true }, s.teleport);
+    await expect(spawnCrowdTask(none.page, s, opts(none))).rejects.toThrow(CrowdSpawnError);
+    expect(dyn(none)).toHaveLength(0);
+  });
+});
