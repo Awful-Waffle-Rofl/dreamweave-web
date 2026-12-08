@@ -10113,6 +10113,7 @@ async function main() {
     savePrefs: (p) => { try { pageStorage('local').setItem(`dw-quest-list-prefs:${pinsPanelScope}`, JSON.stringify(p)); } catch { /* storage disabled: the choice lasts the session */ } },
     isDisabled: () => questTrackerStore.disabled,
     windowOpacity: questWindowOptions.windowOpacity,
+    onClose: () => questTrackerFeed.closeList(),
   });
   // The Quests & Pins window (window id 21): the tracked quest, its steps and Directions (the pins live in the Pins window, id 23). Its geometry (position and size
   // together) and choices are saved per character; the Quests HUD icon is shown only while the window is closed.
