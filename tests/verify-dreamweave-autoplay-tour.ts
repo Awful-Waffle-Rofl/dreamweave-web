@@ -591,7 +591,7 @@ describe('the controller with a dungeon plan', () => {
     const input = (): LoadoutInput => ({ items: [{ guid: SWORD, name: 'Yaoji', itemType: 0x1, ints: { 48: HEAVY } }], skills: api.skillList() });
     const calls: Array<{ points: ReadonlyArray<RoutePoint>; next: number }> = [];
     const c = new AutoPlayController({
-      startRuntime: () => {}, routine: () => api.routine, loadout: async () => input(), threadState: () => 'outside',
+      engageRangeM: () => 8, startRuntime: () => {}, routine: () => api.routine, loadout: async () => input(), threadState: () => 'outside',
       engage: () => true, say: (l) => { said.push(l); }, patrolPlan: async (isStale) => plan(isStale), now: () => 0,
     });
     c.onRouteProgress = (points, next) => { calls.push({ points, next }); };
@@ -854,7 +854,7 @@ describe('Patrol route legs never drop or leap (WalkOptions.noDrops, RoutineEngi
     const plan = dungeonPatrolPlan(graph(), U, { x: 2, y: 5, z: 10 }, []);
     if ('refused' in plan) throw new Error(plan.refused);
     const c = new AutoPlayController({
-      startRuntime: () => {}, routine: () => api.routine, loadout: async () => input(), threadState: () => 'outside',
+      engageRangeM: () => 8, startRuntime: () => {}, routine: () => api.routine, loadout: async () => input(), threadState: () => 'outside',
       engage: () => true, say: () => {}, patrolPlan: async () => plan, now: () => 0,
     });
     expect(api.routine.routeNoDrops).toBe(false);
@@ -872,7 +872,7 @@ describe('Patrol route legs never drop or leap (WalkOptions.noDrops, RoutineEngi
     expect(api.routine.routeNoDrops).toBe(false);
     // The outdoor ring: legs keep their jumps and drops (owner ruling: dungeon tour legs only).
     const ring = new AutoPlayController({
-      startRuntime: () => {}, routine: () => api.routine, loadout: async () => input(), threadState: () => 'outside',
+      engageRangeM: () => 8, startRuntime: () => {}, routine: () => api.routine, loadout: async () => input(), threadState: () => 'outside',
       engage: () => true, say: () => {}, patrolPlan: async () => outdoorPatrolPlan({ x: 1000, y: 1000 }), now: () => 0,
     });
     await ring.setPatrol(true);

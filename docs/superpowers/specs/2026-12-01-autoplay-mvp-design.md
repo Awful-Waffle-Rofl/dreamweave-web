@@ -89,9 +89,10 @@ whatever it is carrying, and a second toggle that hunts an area or a dungeon for
   defaults (heal 75%, stamina 50%, mana 50%).
 - Targets: monsters only (`classify`, `agent/AgentApi.ts:837-845`). Another player's pet is excluded
   explicitly.
-- **Engage rule (owner rulings 2026-12-01): range by fight style, with line of sight.** Range is 10 m
-  when fighting melee, otherwise 90% of the max range of the weapon in use (for a caster, the range of
-  the war/void spell being cast). A monster is a target only if it is within that range AND a clear line runs from the character to it (dungeon walls, terrain and static
+- **Engage rule (owner rulings 2026-12-01, range by weapon 2026-12-07): range by fight style, with line of sight.** Range is 8 m
+  when fighting melee (was 10 m), otherwise 90% of the max range of the weapon in use (for a caster, the range of
+  the war/void spell it can cast; for a launcher not appraised yet, the range of the server's default velocity until it is). It is read from what is wielded at every
+  step, not fixed at turn-on, and combat has priority over the route: a monster coming into range mid-leg breaks the walk off. A monster is a target only if it is within that range AND a clear line runs from the character to it (dungeon walls, terrain and static
   objects block it). A monster without line of sight is ignored, never walked toward, so the character
   never gets stuck running into or attacking a wall. Line of sight reuses the client's collision sweeps
   (`world/DungeonCollision.ts:1641` `sweepSphere`, `world/ObjectCollision.ts:240`,

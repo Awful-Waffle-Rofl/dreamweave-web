@@ -333,7 +333,7 @@ describe('AutoPlayController: the weapon it fights with', () => {
   const controller = (over: Partial<AutoPlayDeps> = {}) => {
     const g = gear();
     return new AutoPlayController({
-      startRuntime: () => {}, routine: () => api.routine, loadout: async () => input(), threadState: () => 'outside', engage: () => true,
+      engageRangeM: () => 8, startRuntime: () => {}, routine: () => api.routine, loadout: async () => input(), threadState: () => 'outside', engage: () => true,
       say: (l) => { said.push(l); }, now: () => t, gear: () => g.gather(), gearNow: () => g.now(), status: (lines) => { statuses.push(lines); },
       ...over,
     });
@@ -356,7 +356,7 @@ describe('AutoPlayController: the weapon it fights with', () => {
 
   it('control: without the weapon pick (no gear), the <AUTO> ladder hops to the pack spear', async () => {
     twoMelee();
-    monster(0x80002001, 29);
+    monster(0x80002001, 27);
     await controller({ gear: undefined, gearNow: undefined }).setFight(true);
     await step(3000);
     expect(wielded(SPEAR), host.sent.join(',')).toBe(true);
@@ -364,7 +364,7 @@ describe('AutoPlayController: the weapon it fights with', () => {
 
   it('no hopping: two trained melee weapons carried, it fights with the wielded one only', async () => {
     twoMelee();
-    monster(0x80002002, 29);
+    monster(0x80002002, 27);
     const c = controller();
     await c.setFight(true);
     const p = api.routine.loadedProfile!;

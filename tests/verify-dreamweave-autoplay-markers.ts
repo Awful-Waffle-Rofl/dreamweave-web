@@ -185,7 +185,7 @@ describe('AutoPlayController.onRouteProgress', () => {
     const input = (): LoadoutInput => ({ items: [{ guid: SWORD, name: 'Yaoji', itemType: 0x1, ints: { 48: HEAVY } }], skills: api.skillList() });
     const calls: Array<{ points: ReadonlyArray<RoutePoint>; next: number }> = [];
     const c = new AutoPlayController({
-      startRuntime: () => {}, routine: () => api.routine, loadout: async () => input(), threadState: () => 'outside',
+      engageRangeM: () => 8, startRuntime: () => {}, routine: () => api.routine, loadout: async () => input(), threadState: () => 'outside',
       engage: () => true, say: (l) => { said.push(l); }, patrolPlan: async () => outdoorPatrolPlan(anchor), now: () => clock,
     });
     c.onRouteProgress = (points, next) => { calls.push({ points, next }); };
@@ -256,7 +256,7 @@ describe('AutoPlayController.setRun (Nav only)', () => {
     const said: string[] = [];
     const status: string[][] = [];
     const c = new AutoPlayController({
-      startRuntime: () => {}, routine: () => api.routine, loadout: async () => ({ items: [], skills: [] }), threadState: () => 'outside',
+      engageRangeM: () => 8, startRuntime: () => {}, routine: () => api.routine, loadout: async () => ({ items: [], skills: [] }), threadState: () => 'outside',
       engage: () => true, say: (l) => { said.push(l); }, patrolPlan: async () => outdoorPatrolPlan(anchor), now: () => 0,
       status: (l) => { status.push(l); },
     });
@@ -308,7 +308,7 @@ describe('AutoPlayController Nav-only runs', () => {
     const calls: Array<{ points: ReadonlyArray<RoutePoint>; next: number }> = [];
     const input = (): LoadoutInput => ({ items: [{ guid: SWORD, name: 'Yaoji', itemType: 0x1, ints: { 48: HEAVY } }], skills: api.skillList() });
     const c = new AutoPlayController({
-      startRuntime: () => {}, routine: () => api.routine, loadout: async () => input(), threadState: () => zone.v,
+      engageRangeM: () => 8, startRuntime: () => {}, routine: () => api.routine, loadout: async () => input(), threadState: () => zone.v,
       engage: () => true, say: (l) => { said.push(l); }, patrolPlan: async () => outdoorPatrolPlan({ x: 96, y: 96 }), now: () => 0,
     });
     c.onRouteProgress = (points, next) => { calls.push({ points, next }); };

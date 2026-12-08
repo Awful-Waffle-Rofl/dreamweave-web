@@ -283,7 +283,7 @@ import { ReportIssueSender, collectDiagnostics } from './dreamweave/reportissue/
 import { buildHudIcons, closeReportIssueForm, setQuestsIconVisible, openReportIssueForm, openWebPagePanelExclusive } from './dreamweave/reportissue/ReportIssueForm.js';
 import { patrolPlanAt } from './dreamweave/autoplay/patrolRing.js';
 import { dungeonPatrolPlanAsync, portalSpots } from './dreamweave/autoplay/dungeonTour.js';
-import { ENGAGE_CACHE_MS, agentRangeInput, cachedFor, createEngageFilter, currentEngageRangeM, loadoutEngageMaxM } from './dreamweave/autoplay/engage.js';
+import { createEngageFilter, createEngageRange } from './dreamweave/autoplay/engage.js';
 import { QuestStatusStore } from './dreamweave/quests/questStatusStore.js';
 import { QuestTrackerStore } from './dreamweave/quests/questTrackerStore.js';
 import { QUESTS_PINS_ROOT_ID, QuestsPinsPanel, type QuestsPinsGeometry, type QuestsPinsInput } from './dreamweave/quests/QuestsPinsPanel.js';
@@ -10239,7 +10239,10 @@ async function main() {
   // Only the session end here; the response goes through the 'message' case below.
   aceConnection.on((e) => { if (e.type === 'disconnected') commandList.onEvent(e as { type: string }); });
   if (autoPlayAllowed()) {
-    const engageRangeM = cachedFor(ENGAGE_CACHE_MS, () => performance.now(), () => (autoPlayRuntime ? currentEngageRangeM(agentRangeInput(autoPlayRuntime.agent)) : 10));
+    // The engage range of what is wielded now (melee 8 m, a launcher's 0.9 x its range, a caster's 0.9 x its spell's); a launcher
+    // not appraised yet is asked for, quietly, and meanwhile has the server's default range, never melee's (engage.ts createEngageRange).
+    const engageRange = createEngageRange(() => autoPlayRuntime?.agent ?? null, () => performance.now());
+    const engageRangeM = engageRange.rangeM;
     autoPlay = new AutoPlayController({
       startRuntime: () => startAutoPlayRuntime(),
       routine: () => autoPlayRuntime?.agent.routine ?? null,
@@ -10251,9 +10254,12 @@ async function main() {
         petOwner: (guid) => serverObjectManager?.getObject(guid)?.petOwner ?? 0,
         now: () => performance.now(),
         rangeM: engageRangeM,
+        rangeFor: engageRange.rangeForM,
+        floorM: engageRange.floorM,
       }),
       say: (line) => gameUI.addSystemMessage(line, chatColorFor(ChatMessageType.System), ChatMessageType.System),
-      maxEngageM: (_input, loadout) => (autoPlayRuntime ? loadoutEngageMaxM({ ...agentRangeInput(autoPlayRuntime.agent), ids: loadout.items.flatMap((i) => (i.id === undefined ? [] : [i.id])) }) : 10),
+      engageRangeM,
+      maxEngageM: (_input, loadout) => engageRange.loadoutMaxM(loadout.items.flatMap((it) => (it.id === undefined ? [] : [it.id]))),
       // Ring vs dungeon by the sealed-interior flag at turn-on; the anchor is where the character stands (agent global metres).
       // In a dungeon: the tour of the cells walkable from there (dungeonTour.ts), clear of its portals.
       patrolPlan: async (isStale) => {

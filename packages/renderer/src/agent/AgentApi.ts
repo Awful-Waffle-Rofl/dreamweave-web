@@ -43,7 +43,7 @@ import type { RoutineSyncResult } from './RoutineSync.ts';
 import { vtankExprHost, vtankExpressions } from './VtankExprHost.ts';
 import { CAST_NOT_LANDED, SPELL_NOT_KNOWN } from './macro/castReply.ts';
 import { fellowVitaeText, vitaeBuffName, vitaeHeadline, VITAE_SPELL, type FellowshipXpState, type VitaeState } from './vitaeFacts.ts';
-import { buildCombatFamilies, casterAttackSpell, indexMonsterTable, type CombatFamilies, type MonsterFacts } from './macro/combatPlan.ts';
+import { buildCombatFamilies, casterAttackSpell, indexMonsterTable, type CombatFamilies, type CombatMonster, type MonsterFacts } from './macro/combatPlan.ts';
 import { fullSchoolName } from './macro/vtMacro.ts';
 import { HIT_ENVIRONMENT } from './macro/targetTracker.ts';
 import { magicSkillChance } from './magicChance.ts';
@@ -5003,7 +5003,7 @@ export class AgentApi {
 
   /** Nearby world objects, nearest first (carried/contained ones excluded). */
   /** `hidden` collects the creatures left out only for standing in a dungeon room yours can't see (observe's `unseen`). */
-  nearby(radius = 60, filter?: string, hidden?: AgentObject[]): AgentObject[] {
+  nearby(radius = 60, filter?: string, hidden?: AgentObject[], onlyKind?: AgentObjectKind): AgentObject[] {
     const me = this.me();
     if (!me) return [];
     const carried = this.host.carriedGuids();
@@ -5011,6 +5011,8 @@ export class AgentApi {
     const out: AgentObject[] = [];
     for (const o of this.host.objects()) {
       if (o.guid === me.s.guid || carried.has(o.guid) || o.wielderId || o.containerId) continue;
+      // DreamWeave fork: only objects of one kind (the routine's yield check wants monsters): the cheap classification before the full description.
+      if (onlyKind && classify(o, this.host.isAttackable(o.guid)) !== onlyKind) continue;
       // Released by the client (out of the server's update range): where it was, not where it is (BUG.ghost-objects).
       if (this.released(o)) continue;
       const d = this.describe(o, me);
@@ -5031,7 +5033,34 @@ export class AgentApi {
       out.push(d);
     }
     hidden?.sort((a, b) => a.dist - b.dist);
-    return out.sort((a, b) => a.dist - b.dist);
+    out.sort((a, b) => a.dist - b.dist);
+    // DreamWeave fork: a one-kind list (the yield check's monsters) carries observe's threat marks too, for the macro's pool.
+    if (onlyKind) this.annotateThreats(out, me);
+    return out;
+  }
+
+  /**
+   * Marks which of `objs` are on you: attackingYou (a blow landed), castingAtYou, comingAtYou (and comingAtYouStuck). Observe's marks
+   * (the macro's pool reads them: OnlyEngaged, the chase-blocked and stuck-chaser rules) and the marks nearby() gives a one-kind list
+   * (DreamWeave fork: the routine's yield check), from one place so the two cannot differ.
+   */
+  private annotateThreats(objs: AgentObject[], me: ReturnType<AgentApi['me']>): void {
+    const attackers = this.attackersOfMe();
+    const coming = me ? new Map(this.comingAt(me.s.guid).map((c) => [c.guid, this.comingAtYouText(c)] as const)) : new Map<number, { text: string; stuck: boolean }>();
+    for (const o of objs) {
+      const n = attackers.get(o.guid);
+      // A caster at range: its spells at you are no CombatEnemy swing, so they don't count in ATTACKING YOU, and one
+      // standing to cast has no MoveTo at you either. Marionettes casting Feeblemind at Bulwark from 14.6 m had no mark at
+      // all (Aerbax Haven, 2026-10-18 21:29:30Z).
+      const cast = !n && !o.dying ? this.castAtYouMark(o.guid) : null;
+      if (cast) o.castingAtYou = cast;
+      if (n) o.attackingYou = n;
+      else if (coming.has(o.guid) && !o.dying) {
+        const c = coming.get(o.guid)!;
+        o.comingAtYou = c.text;
+        if (c.stuck) o.comingAtYouStuck = true;
+      }
+    }
   }
 
   self(): AgentSelf | null {
@@ -5307,22 +5336,7 @@ export class AgentApi {
       const way = this.floorRoute(tobj);
       if (way) target.otherFloorWay = way;
     }
-    const attackers = this.attackersOfMe();
-    const coming = me ? new Map(this.comingAt(me.s.guid).map((c) => [c.guid, this.comingAtYouText(c)] as const)) : new Map<number, { text: string; stuck: boolean }>();
-    for (const o of target ? [target, ...all] : all) {
-      const n = attackers.get(o.guid);
-      // A caster at range: its spells at you are no CombatEnemy swing, so they don't count in ATTACKING YOU, and one
-      // standing to cast has no MoveTo at you either. Marionettes casting Feeblemind at Bulwark from 14.6 m had no mark at
-      // all (Aerbax Haven, 2026-10-18 21:29:30Z).
-      const cast = !n && !o.dying ? this.castAtYouMark(o.guid) : null;
-      if (cast) o.castingAtYou = cast;
-      if (n) o.attackingYou = n;
-      else if (coming.has(o.guid) && !o.dying) {
-        const c = coming.get(o.guid)!;
-        o.comingAtYou = c.text;
-        if (c.stuck) o.comingAtYouStuck = true;
-      }
-    }
+    this.annotateThreats(target ? [target, ...all] : all, me);
     if (opts.levels) this.lookAtLevels(target ? [target, ...all] : all);
     if (target && target.kind === 'monster' && !target.dying) {
       // With a bow or thrown weapon ready, the arrow's own arc (a bolt flies straight; an arrow does not).
@@ -14747,6 +14761,29 @@ export class AgentApi {
    * The spell a caster attacks `guid` with: the macro's own choice (casterAttackSpell → planCombat, its <DEFAULT> row) over
    * the spells you know, your magic skills and the era's spell table, or why there is none.
    */
+  /**
+   * DreamWeave fork (auto-play): the reach, in metres, of the attack spell a caster would cast at `guid` now: the range of
+   * casterSpellFor's pick (the macro's own choice for its <DEFAULT> row), or null when there is none or it states no range.
+   */
+  attackSpellRange(guid: number): number | null {
+    // The macro's own pick (its inputs: the wand's appraised element, the profile's settings), once a run has built it.
+    const planned = this.routine.plannedSpellRange(this.combatMonsterFor(guid));
+    if (planned !== undefined) return planned;
+    const pick = this.casterSpellFor(guid);
+    if ('ok' in pick) return null;
+    return pick.spell.range !== undefined && pick.spell.range > 0 ? pick.spell.range : null;
+  }
+
+  /** `guid` as the combat planner sees a monster: where it stands (metres, bearing from you), its health when it is the target. */
+  private combatMonsterFor(guid: number): CombatMonster {
+    const o = this.host.object(guid), me = this.me();
+    const at = o && o.cell ? toGlobal(o.cell, o.x, o.y) : null;
+    const dist = at && me ? Math.hypot(at.x - me.g.x, at.y - me.g.y) : 0;
+    const relBearing = at && me ? Math.round(relDeg(bearing(me.g, at) - me.heading)) : 0;
+    const health = this.host.targetGuid() === guid ? this.host.targetHealth() : undefined;
+    return { guid, name: this.nameOf(guid), dist, relBearing, ...(health !== undefined ? { health } : {}) };
+  }
+
   private casterSpellFor(guid: number): { spell: PlanSpell; why: string; projectile: boolean } | AgentResult {
     const table = this.host.spellTableData?.();
     if (!table) return { ok: false, message: 'the spell table is not loaded yet: no attack spell can be chosen (try again in a moment)' };
@@ -14759,19 +14796,14 @@ export class AgentApi {
       id: s.id, name: s.name, school: fullSchoolName(s.school), category: s.category, power: s.power, self: !!s.self, buff: !!s.buff, duration: s.duration ?? 0,
       ...(s.range !== undefined ? { range: s.range } : {}),
     }]));
-    const o = this.host.object(guid), me = this.me();
-    const at = o && o.cell ? toGlobal(o.cell, o.x, o.y) : null;
-    const dist = at && me ? Math.hypot(at.x - me.g.x, at.y - me.g.y) : 0;
-    const relBearing = at && me ? Math.round(relDeg(bearing(me.g, at) - me.heading)) : 0;
     const caster = this.wieldedCaster();
     const v = this.host.self();
-    const health = this.host.targetGuid() === guid ? this.host.targetHealth() : undefined;
     const pick = casterAttackSpell({
       spells, skills: this.skillList(), items: caster ? [{ guid: caster.guid, name: caster.name, equipped: true, ...(caster.itemType ? { itemType: caster.itemType } : {}) }] : [], itemNames: [],
       wielded: { ...(caster ? { weapon: caster.name } : {}) }, settings: {}, families: this.combatFamilies.fam,
       ...(this.monsterFacts ? { monsterFacts: this.monsterFacts } : {}),
       ...(v ? { vitals: { health: v.health.current, maxHealth: v.health.max } } : {}),
-    }, { guid, name: this.nameOf(guid), dist, relBearing, ...(health !== undefined ? { health } : {}) });
+    }, this.combatMonsterFor(guid));
     if (pick) return pick;
     const known = spells.filter((s) => /^(war|void) magic$/i.test(s.school) && !s.self && !s.buff).map((s) => s.name);
     return {
