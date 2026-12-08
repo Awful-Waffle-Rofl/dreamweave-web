@@ -22,7 +22,6 @@ import { freemem, totalmem } from 'node:os';
 import { join } from 'node:path';
 
 const LOCK_DIR = process.platform === 'win32' ? join(process.env.TEMP ?? '.', 'acjs-vitest.lock') : '/tmp/acjs-vitest.lock';
-const OWNER = join(LOCK_DIR, 'owner.json');
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /** Bytes the OS could hand a new process right now. */
@@ -55,15 +54,26 @@ export interface LockOwner {
   scope?: string;
   /** Declared (ACJS_TEST_BUDGET_SEC) or detected (wrapping `timeout`) wall-clock budget; null when unknown. */
   budgetSec?: number | null;
-  /** started + budgetSec, ISO; null when the budget is unknown. */
+  /** When the budget runs out, ISO; null when unknown. */
   expectedEndAt?: string | null;
+  /** What expectedEndAt counts from: 'lock' = lock acquisition (env budget), 'timeout' = the wrapping timeout's own start. */
+  budgetAnchor?: 'lock' | 'timeout' | null;
+  /** Written by perf-preflight's withLiveLock instead of the fields above. */
+  holder?: string;
+}
+
+/** A budget is believable only in (0, 7 days]; anything else (0 = `timeout 0` = no limit, 1e13, NaN) is unknown. */
+export const MAX_BUDGET_SEC = 7 * 86400;
+export function sanitizeBudget(n: number): number | null {
+  return Number.isFinite(n) && n > 0 && n <= MAX_BUDGET_SEC ? n : null;
 }
 
 // Long flags that consume the next argv token as their value (so it is not a file filter).
 const VALUE_FLAGS = new Set([
   '--reporter', '--outputFile', '--config', '--root', '--project', '--shard', '--pool', '--maxWorkers',
   '--minWorkers', '--testNamePattern', '--testTimeout', '--hookTimeout', '--dir', '--environment',
-  '--mode', '--logHeapUsage', '--coverage.reporter', '--retry', '--sequence.seed', '--bail',
+  '--mode', '--logHeapUsage', '--coverage.reporter', '--coverage.provider', '--retry', '--sequence.seed',
+  '--exclude', '--include', '--workspace', '--changed', '--typecheck.tsconfig',
 ]);
 const VALUE_SHORT = new Set(['-t', '-c', '-r']);
 const VITEST_COMMANDS = new Set(['run', 'watch', 'dev', 'related', 'bench', 'list']);
@@ -80,25 +90,15 @@ export function deriveScope(argv: readonly string[]): string {
     if (a.startsWith('-')) {
       if (a === '-t' || a === '--testNamePattern' || a.startsWith('--testNamePattern=')) namePattern = true;
       if ((VALUE_FLAGS.has(a) || VALUE_SHORT.has(a)) && !a.includes('=')) k++;
+      // --bail takes an OPTIONAL number: swallow the next token only when it is one.
+      else if (a === '--bail' && /^\d+$/.test(rest[k + 1] ?? '')) k++;
       continue;
     }
-    if (files.length === 0 && VITEST_COMMANDS.has(a) && k === 0) continue;
+    if (k === 0 && VITEST_COMMANDS.has(a)) continue;
     files.push(a);
   }
   if (files.length > 0) return `scoped: ${files.length} file${files.length === 1 ? '' : 's'}`;
   return namePattern ? 'scoped: -t filter' : 'full';
-}
-
-/** Seconds from a `timeout [opts] DURATION cmd...` cmdline (argv tokens), or null if it is not a timeout wrapper. */
-export function parseTimeoutArgv(argv: readonly string[]): number | null {
-  if (argv.length === 0 || !/(^|\/)timeout$/.test(argv[0])) return null;
-  for (let k = 1; k < argv.length; k++) {
-    const a = argv[k];
-    if (a === '-k' || a === '-s' || a === '--kill-after' || a === '--signal') { k++; continue; }
-    if (a.startsWith('-')) continue;
-    return durationSec(a);
-  }
-  return null;
 }
 
 /** GNU duration: number with optional s/m/h/d suffix. */
@@ -109,36 +109,98 @@ export function durationSec(text: string): number | null {
   return Math.round(Number(m[1]) * mult);
 }
 
-/** Best effort: walk up to 6 ancestors via /proc looking for a `timeout` wrapper. Linux only; null elsewhere. */
-function detectTimeoutBudgetSec(): number | null {
-  if (process.platform !== 'linux') return null;
-  try {
-    let pid = process.ppid;
-    for (let depth = 0; depth < 6 && pid > 1; depth++) {
-      const argv = readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0').filter(Boolean);
-      const sec = parseTimeoutArgv(argv);
-      if (sec !== null) return sec;
-      const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
-      pid = Number(stat.slice(stat.lastIndexOf(')') + 2).split(' ')[1]);
-    }
-  } catch { /* best effort */ }
+/** Seconds from a `timeout [opts] DURATION cmd...` argv, or null when it is not a timeout wrapper or has no limit (`timeout 0`). */
+export function parseTimeoutArgv(argv: readonly string[]): number | null {
+  if (argv.length === 0 || !/(^|\/)timeout$/.test(argv[0])) return null;
+  for (let k = 1; k < argv.length; k++) {
+    const a = argv[k];
+    if (a === '-k' || a === '-s' || a === '--kill-after' || a === '--signal') { k++; continue; }
+    if (a.startsWith('-')) continue;
+    const sec = durationSec(a);
+    return sec === null ? null : sanitizeBudget(sec);
+  }
   return null;
 }
 
-/** Pure: the owner.json record for a run that just took the lock. */
+/** Reads a /proc file by absolute path; throws when unreadable. */
+export type ProcReader = (path: string) => string;
+const realProc: ProcReader = (path) => readFileSync(path, 'utf8');
+const CLK_TCK = 100; // sysconf(_SC_CLK_TCK) on every Linux we run on
+
+/** A `timeout` ancestor: its budget and, when readable, the epoch ms it started (its clock is the one that kills the run). */
+export interface DetectedBudget { budgetSec: number; startedAtMs: number | null }
+
+/** Epoch ms a process started, from /proc/<pid>/stat field 22 (ticks since boot) plus /proc/stat btime; null if unreadable. */
+function procStartMs(read: ProcReader, stat: string, pid: number): number | null {
+  try {
+    const fields = stat.slice(stat.lastIndexOf(')') + 2).split(' '); // fields[0] is field 3 (state)
+    const ticks = Number(fields[22 - 3]);
+    const btime = Number(/^btime\s+(\d+)/m.exec(read('/proc/stat'))?.[1]);
+    const ms = btime * 1000 + (ticks / CLK_TCK) * 1000;
+    return Number.isFinite(ms) && ticks >= 0 ? ms : null;
+  } catch { void pid; return null; }
+}
+
+/**
+ * Walk up to 6 ancestors via /proc and return the `timeout` wrapper that ends SOONEST (an outer shorter one wins).
+ * Best effort: Linux only, null on any read problem. `readProc`/`ppid`/`platform` are injectable for tests.
+ */
+export function detectTimeoutBudget(
+  readProc: ProcReader = realProc, ppid: number = process.ppid, platform: string = process.platform, nowMs: number = Date.now(),
+): DetectedBudget | null {
+  if (platform !== 'linux') return null;
+  let best: DetectedBudget | null = null;
+  const endOf = (d: DetectedBudget) => (d.startedAtMs ?? nowMs) + d.budgetSec * 1000;
+  try {
+    let pid = ppid;
+    for (let depth = 0; depth < 6 && pid > 1; depth++) {
+      const argv = readProc(`/proc/${pid}/cmdline`).split('\0').filter(Boolean);
+      const stat = readProc(`/proc/${pid}/stat`);
+      const sec = parseTimeoutArgv(argv);
+      if (sec !== null) {
+        const cand: DetectedBudget = { budgetSec: sec, startedAtMs: procStartMs(readProc, stat, pid) };
+        if (best === null || endOf(cand) < endOf(best)) best = cand;
+      }
+      pid = Number(stat.slice(stat.lastIndexOf(')') + 2).split(' ')[1]);
+    }
+  } catch { /* best effort: keep what was found */ }
+  return best;
+}
+
+/** Pure: the owner.json record for a run that just took the lock. Never throws on absurd budgets. */
 export function buildOwnerRecord(
-  o: { pid: number; cwd: string; now: Date; argv: readonly string[]; envBudgetSec?: string; detectedBudgetSec?: number | null },
+  o: { pid: number; cwd: string; now: Date; argv: readonly string[]; envBudgetSec?: string; detected?: DetectedBudget | null },
 ): LockOwner {
-  const env = o.envBudgetSec !== undefined && o.envBudgetSec !== '' ? Number(o.envBudgetSec) : NaN;
-  const budgetSec = Number.isFinite(env) && env > 0 ? env : (o.detectedBudgetSec ?? null);
-  return {
-    pid: o.pid,
-    cwd: o.cwd,
-    started: o.now.toISOString(),
-    scope: deriveScope(o.argv),
-    budgetSec,
-    expectedEndAt: budgetSec === null ? null : new Date(o.now.getTime() + budgetSec * 1000).toISOString(),
-  };
+  const base = { pid: o.pid, cwd: o.cwd, started: o.now.toISOString(), scope: deriveScope(o.argv) };
+  const env = o.envBudgetSec !== undefined && o.envBudgetSec !== '' ? sanitizeBudget(Number(o.envBudgetSec)) : null;
+  if (env !== null) {
+    return { ...base, budgetSec: env, expectedEndAt: new Date(o.now.getTime() + env * 1000).toISOString(), budgetAnchor: 'lock' };
+  }
+  const det = o.detected ? sanitizeBudget(o.detected.budgetSec) : null;
+  if (o.detected && det !== null) {
+    const startMs = o.detected.startedAtMs !== null && Number.isFinite(o.detected.startedAtMs) ? o.detected.startedAtMs : null;
+    return {
+      ...base, budgetSec: det,
+      expectedEndAt: new Date((startMs ?? o.now.getTime()) + det * 1000).toISOString(),
+      budgetAnchor: startMs === null ? 'lock' : 'timeout',
+    };
+  }
+  return { ...base, budgetSec: null, expectedEndAt: null, budgetAnchor: null };
+}
+
+/** The record for THIS process; any failure degrades to the three legacy fields so the lock dir is never left ownerless. */
+export function ownerRecordForThisProcess(
+  env: NodeJS.ProcessEnv = process.env, argv: readonly string[] = process.argv,
+  readProc: ProcReader = realProc, ppid: number = process.ppid, platform: string = process.platform,
+): LockOwner {
+  try {
+    return buildOwnerRecord({
+      pid: process.pid, cwd: process.cwd(), now: new Date(), argv,
+      envBudgetSec: env.ACJS_TEST_BUDGET_SEC, detected: detectTimeoutBudget(readProc, ppid, platform),
+    });
+  } catch {
+    return { pid: process.pid, cwd: process.cwd(), started: new Date().toISOString() };
+  }
 }
 
 function fmtDur(ms: number): string {
@@ -154,43 +216,44 @@ export function formatWaitLine(lockDir: string, o: Partial<LockOwner> | null, no
   const startedMs = o?.started ? Date.parse(o.started) : NaN;
   const held = Number.isNaN(startedMs) ? 'held for ?' : `held for ${fmtDur(now.getTime() - startedMs)}`;
   const endMs = o?.expectedEndAt ? Date.parse(o.expectedEndAt) : NaN;
+  const note = o?.budgetAnchor === 'lock' ? ', budget from lock' : o?.budgetAnchor === 'timeout' ? ', budget from timeout start' : '';
   const budget = Number.isNaN(endMs)
     ? 'budget unknown'
     : endMs <= now.getTime() ? 'budget already elapsed (holder may be stuck)'
-      : `budget ends in ~${Math.max(1, Math.round((endMs - now.getTime()) / 60000))}m (at ${hhmm(new Date(endMs))})`;
-  return `[suite-guard] another vitest run holds ${lockDir} (pid ${o?.pid ?? '?'}, ${o?.cwd ?? '?'}, ${o?.scope ?? 'scope ?'}, ${held}, ${budget}); you have waited ${fmtDur(waitedMs)}`;
+      : `budget ends in ~${Math.max(1, Math.round((endMs - now.getTime()) / 60000))}m (at ${hhmm(new Date(endMs))}${note})`;
+  return `[suite-guard] another vitest run holds ${lockDir} (pid ${o?.pid ?? '?'}, ${o?.cwd ?? '?'}, ${o?.scope ?? o?.holder ?? 'scope ?'}, ${held}, ${budget}); you have waited ${fmtDur(waitedMs)}`;
 }
 
-function readOwner(): LockOwner | null {
-  try { return JSON.parse(readFileSync(OWNER, 'utf8')); } catch { return null; }
+function readOwner(lockDir: string = LOCK_DIR): LockOwner | null {
+  try { return JSON.parse(readFileSync(join(lockDir, 'owner.json'), 'utf8')); } catch { return null; }
 }
 
 /** An ownerless lock dir this old is an orphan (owner.json is written right after mkdir). */
 export const ORPHAN_LOCK_MS = 30_000;
 
-function lockAgeMs(): number {
-  try { return Date.now() - statSync(LOCK_DIR).mtimeMs; } catch { return 0; }
+function lockAgeMs(lockDir: string): number {
+  try { return Date.now() - statSync(lockDir).mtimeMs; } catch { return 0; }
 }
 
-function tryAcquire(): boolean {
+/** The record is built BEFORE mkdir so nothing can throw between mkdir and the write (that left an ownerless dir). */
+export function tryAcquire(lockDir: string = LOCK_DIR, makeRecord: () => LockOwner = ownerRecordForThisProcess): boolean {
+  let rec: LockOwner;
+  try { rec = makeRecord(); } catch { rec = { pid: process.pid, cwd: process.cwd(), started: new Date().toISOString() }; }
   try {
-    mkdirSync(LOCK_DIR);
+    mkdirSync(lockDir);
   } catch {
-    const owner = readOwner();
+    const owner = readOwner(lockDir);
     // Owner gone (crashed run), or the dir was created but owner.json never
     // written (the run died in between): an ownerless lock older than
     // ORPHAN_LOCK_MS is reclaimed. Without that, every later suite waited
     // forever behind an empty lock dir (2026-10-10).
-    if ((owner && !pidAlive(owner.pid)) || (!owner && lockAgeMs() > ORPHAN_LOCK_MS)) {
-      rmSync(LOCK_DIR, { recursive: true, force: true });
-      return tryAcquire();
+    if ((owner && !pidAlive(owner.pid)) || (!owner && lockAgeMs(lockDir) > ORPHAN_LOCK_MS)) {
+      rmSync(lockDir, { recursive: true, force: true });
+      return tryAcquire(lockDir, makeRecord);
     }
     return false;
   }
-  writeFileSync(OWNER, JSON.stringify(buildOwnerRecord({
-    pid: process.pid, cwd: process.cwd(), now: new Date(), argv: process.argv,
-    envBudgetSec: process.env.ACJS_TEST_BUDGET_SEC, detectedBudgetSec: detectTimeoutBudgetSec(),
-  })));
+  writeFileSync(join(lockDir, 'owner.json'), JSON.stringify(rec));
   return true;
 }
 
