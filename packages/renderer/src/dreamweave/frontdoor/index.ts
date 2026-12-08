@@ -69,10 +69,26 @@ export function mountFrontDoor(o: MountOptions): FrontDoor {
   // Perf marks for tools/perf-login-hitch.ts --door (debug pages only). A global of its own: window.__ac is replaced after login.
   exposeDebugGlobal('__dwFrontDoor', { get marks() { return frontDoorHandoff.marks; } });
   let own: GameFilesClient | null = null;
+  // Chrome saves a login when the form the player filled goes away around a same-document navigation. The URL change
+  // is ours alone: nothing reads location.hash, and main.ts's replaceState calls pass the whole href through.
+  const win = (): Window | null => (o.doc ?? document).defaultView;
+  let marked = false;
+  const noteSignedIn = (): void => {
+    const w = win();
+    if (!w || marked) return;
+    w.history.pushState(w.history.state, '', w.location.pathname + w.location.search + '#play');
+    marked = true;
+  };
+  const noteSignedOut = (): void => {
+    const w = win();
+    if (!w || !marked) return;
+    marked = false;
+    w.history.replaceState(w.history.state, '', w.location.pathname + w.location.search);
+  };
   const client = o.client ?? ((): FilesClientLike => (own ??= new GameFilesClient()));
   return createFrontDoor({
     doc: o.doc,
-    account: { server, bridgeUrl: o.bridgeUrl, list: listCharactersHeadless, save: saveSignedInAccount, forget: forgetSignedInAccount, getStored: getAccount, offerCredential: (u, p) => offerBrowserCredential((o.doc ?? document).defaultView, u, p), ...o.overrides?.account },
+    account: { server, bridgeUrl: o.bridgeUrl, list: listCharactersHeadless, save: saveSignedInAccount, forget: forgetSignedInAccount, getStored: getAccount, offerCredential: (u, p) => offerBrowserCredential(win(), u, p), noteSignedIn, noteSignedOut, ...o.overrides?.account },
     files: { client, pick: () => pickGameFiles(), ...o.overrides?.files },
     creator: o.overrides?.creator ?? (o.catalogUrl ? {
       loadCatalog: () => fetchCatalog(o.catalogUrl!),

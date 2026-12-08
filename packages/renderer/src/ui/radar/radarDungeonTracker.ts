@@ -30,6 +30,11 @@ export class RadarDungeonTracker {
     private readonly release: () => void = () => {},
   ) {}
 
+  /** The layer the tracker holds right now (null while none: outdoors, or still building). */
+  get current(): DungeonRadarLayer | null {
+    return this.layer;
+  }
+
   /** The layer for the player's dungeon landblock, or null outside one. Allocation-free once built. */
   update(cellId: number, cellFlags: number | null): DungeonRadarLayer | null {
     if (!isDungeonCell(cellId, cellFlags)) {

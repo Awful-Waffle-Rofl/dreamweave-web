@@ -22,6 +22,11 @@
  *   AC_ACCOUNT_WAIT=600 npx tsx tools/draw-census-live.ts --label <L> [--preset classic] [--ldd 8] [--frames 30]
  *       [--settle-ms 1500] [--no-fixture] [--gpu | --attach <cdp>] [--param k=v ...]
  *
+ * Terrain culling: the page runs with the terrain pools' frustum culling ON by default since #315 (this tool passes no
+ * `terraincull` param), so a recording made after #315 is cull-on, while `--calibrate` defaults culling OFF (it matches
+ * the one earlier recording, which predates the cull). Recalibrate a post-#315 recording with `--terrain-cull`. The
+ * recording does not yet carry the page's cull state; the census result does (CensusResult.terrainCull).
+ *
  * Output: verification/perf/draw-census/live-<L>.json (the --calibrate input) and the object fixture.
  * Exit codes: 0 ok; 2 bad arguments; 3 the page never reached the park spot or a pin did not hold; 4 an object
  * failed the JSON round trip (the fixture is not written); plus game-session's (75 account held, 78 not staff).

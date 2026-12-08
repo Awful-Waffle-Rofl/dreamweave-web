@@ -40,6 +40,14 @@ export function questTrackerHiddenKeybindActions(dreamWeave: boolean): number[] 
   return dreamWeave ? [] : [QUEST_TRACKER_ACTION, QUEST_LOG_ACTION];
 }
 
+/** DreamWeave Dungeon 3D View (dreamweave/dungeon3d): Toggle dungeon 3D view. Client-only, unbound by default (no EraKeymaps entry). */
+export const DUNGEON_3D_ACTION = 0x1000f007;
+
+/** The dungeon 3D command the Keyboard Config must not list unless DreamWeave AND the square radar (its button's home) are present. */
+export function dungeon3dHiddenKeybindActions(enabled: boolean): number[] {
+  return enabled ? [] : [DUNGEON_3D_ACTION];
+}
+
 /** The UI input map (ClientUISystem::OnBeginCharacterSession's 0x10000009). */
 const UI_INPUT_MAP = 0x10000009;
 
@@ -68,6 +76,10 @@ export const CLIENT_KEYBIND_ACTIONS: readonly KeybindAction[] = Object.freeze([
     id: QUEST_LOG_ACTION, cls: ActionClass.UI, name: 'Show/Hide quest list',
     desc: 'Opens or closes the quest list (DreamWeave).',
   },
+  {
+    id: DUNGEON_3D_ACTION, cls: ActionClass.UI, name: 'Toggle dungeon 3D view',
+    desc: 'Opens or closes the 3D view of the dungeon you are in (DreamWeave).',
+  },
 ]);
 
 /** actionId → its input map, as ACTION_INPUT_MAP for the ActionMap's commands. */
@@ -78,6 +90,7 @@ export const CLIENT_ACTION_INPUT_MAP: Readonly<Record<number, number>> = Object.
   [WORLD_MAP_ACTION]: UI_INPUT_MAP,
   [QUEST_TRACKER_ACTION]: UI_INPUT_MAP,
   [QUEST_LOG_ACTION]: UI_INPUT_MAP,
+  [DUNGEON_3D_ACTION]: UI_INPUT_MAP,
 });
 
 /** The Keyboard Config rows for these commands, as KEYBIND_ACTION_ROWS. */

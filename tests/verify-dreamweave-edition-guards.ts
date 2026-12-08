@@ -177,8 +177,8 @@ describe('5. entrypoint.sh refuses a mistyped or conflicting edition', () => {
   });
 
   it('agreeing sources build the DreamWeave edition: exact connect-src, forced-empty config', () => {
-    for (const r of [attempt({ ACJS_EDITION: 'dreamweave', ACJS_BRIDGE_URL: 'wss://web.acdreamweave.com/relay' }),
-      attempt({ ACJS_ENV: 'dreamweave', ACJS_EDITION: 'dreamweave' }, 'dreamweave'), attempt({ ACJS_ENV: 'dreamweave' }, 'dreamweave'), attempt({ ACJS_BRIDGE_URL: 'wss://web.acdreamweave.com/relay' }, 'dreamweave')]) {
+    for (const r of [attempt({ ACJS_EDITION: 'dreamweave', ACJS_BRIDGE_URL: 'wss://play.acdreamweave.com/relay' }),
+      attempt({ ACJS_ENV: 'dreamweave', ACJS_EDITION: 'dreamweave' }, 'dreamweave'), attempt({ ACJS_ENV: 'dreamweave' }, 'dreamweave'), attempt({ ACJS_BRIDGE_URL: 'wss://play.acdreamweave.com/relay' }, 'dreamweave')]) {
       expect(r.status).toBe(0);
       expect(r.config).toMatchObject({ edition: 'dreamweave', features: { automation: false }, assetBase: '', datSet: null, eraAssetBases: {}, eraDatSets: {} });
       expect(connect(r.csp)).not.toMatch(/wss: |playwebac/);
@@ -258,7 +258,7 @@ describe('6. the DreamWeave image ships no webAC site', () => {
       const cfg = JSON.parse(readFileSync(join(good.out, 'config.json'), 'utf8'));
       expect(cfg).toMatchObject({ edition: 'dreamweave', features: { automation: false }, assetBase: '', datSet: null });
       const headers = readFileSync(join(good.out, '_headers'), 'utf8');
-      expect(/connect-src ([^;]+);/.exec(headers)![1]).toBe("'self' wss://web.acdreamweave.com https://g.api.mega.co.nz https://*.userstorage.mega.co.nz https://archive.org https://www.acdreamweave.com");
+      expect(/connect-src ([^;]+);/.exec(headers)![1]).toBe("'self' wss://play.acdreamweave.com https://g.api.mega.co.nz https://*.userstorage.mega.co.nz https://archive.org https://www.acdreamweave.com");
       expect(headers).not.toContain('llms');
       expect(run('dreamweave', 'deploy/web/env/production.json').status).toBe(2); // the reverse mismatch
     } finally { rmSync(tmp, { recursive: true, force: true }); }
@@ -407,7 +407,7 @@ describe('9. no telemetry is sent in the DreamWeave edition', () => {
   it('the shared outbox transport (every reporter\'s default) sends nothing, and the outbox drops rather than holds', async () => {
     const t = stubTransport();
     setEdition(DW);
-    expect(await defaultTelemetrySend('https://web.acdreamweave.com/client-errors', '{}')).toBeUndefined();
+    expect(await defaultTelemetrySend('https://play.acdreamweave.com/client-errors', '{}')).toBeUndefined();
     expect(t.fetchSpy).not.toHaveBeenCalled();
     expect(t.beaconSpy).not.toHaveBeenCalled();
     resetEdition();
@@ -417,7 +417,7 @@ describe('9. no telemetry is sent in the DreamWeave edition', () => {
 
   it('a real ErrorReporter with the default transport sends nothing under DreamWeave, and sends upstream', () => {
     const t = stubTransport();
-    const r = new ErrorReporter({ endpoint: 'https://web.acdreamweave.com/client-errors', build: 'b', screen: () => 'launcher', browserId: null, userAgent: 'test' });
+    const r = new ErrorReporter({ endpoint: 'https://play.acdreamweave.com/client-errors', build: 'b', screen: () => 'launcher', browserId: null, userAgent: 'test' });
     setEdition(DW);
     r.report('error', 'boom');
     expect(t.fetchSpy).not.toHaveBeenCalled();
@@ -448,7 +448,7 @@ describe('9. no telemetry is sent in the DreamWeave edition', () => {
     vi.stubGlobal('document', { addEventListener: () => {}, visibilityState: 'visible' });
     vi.stubGlobal('navigator', { sendBeacon: t.beaconSpy, onLine: false, userAgent: 'test' });
     setEdition(DW);
-    reportFromPage({ kind: 'world_list_failed', build: 'b', attempts: 1, elapsedMs: 1, failedStep: null, error: 'x', bridgeUrl: 'wss://web.acdreamweave.com/relay' });
+    reportFromPage({ kind: 'world_list_failed', build: 'b', attempts: 1, elapsedMs: 1, failedStep: null, error: 'x', bridgeUrl: 'wss://play.acdreamweave.com/relay' });
     await tick(); // a refused send is recorded as held only after the transport's rejection lands
     vi.stubGlobal('navigator', { sendBeacon: t.beaconSpy, onLine: true, userAgent: 'test' });
     for (const f of listeners.online ?? []) (f as () => void)(); // the browser coming back online retries whatever is held
@@ -466,7 +466,7 @@ describe('9. no telemetry is sent in the DreamWeave edition', () => {
     const tick = () => new Promise((r) => setTimeout(r, 0));
     vi.stubGlobal('navigator', { sendBeacon: t.beaconSpy, onLine: false });
     const box = new TelemetryOutbox(defaultTelemetrySend, () => Date.now(), true);
-    box.post('https://web.acdreamweave.com/client-world', JSON.stringify({ outcome: 'first_minute' }));
+    box.post('https://play.acdreamweave.com/client-world', JSON.stringify({ outcome: 'first_minute' }));
     await tick();
     expect(box.pending).toBe(1); // upstream edition, offline: held
     setEdition(DW);
@@ -482,7 +482,7 @@ describe('9. no telemetry is sent in the DreamWeave edition', () => {
     const calls: string[] = [];
     const box = new TelemetryOutbox((u) => { calls.push(u); }, () => Date.now(), true);
     setEdition(DW);
-    box.post('https://web.acdreamweave.com/client-world', '{}');
+    box.post('https://play.acdreamweave.com/client-world', '{}');
     box.retry(true);
     expect(calls).toEqual([]);
     resetEdition();
@@ -495,7 +495,7 @@ describe('9. no telemetry is sent in the DreamWeave edition', () => {
     vi.stubGlobal('navigator', { sendBeacon: t.beaconSpy, onLine: false });
     const box = new TelemetryOutbox(defaultTelemetrySend, () => Date.now(), true);
     setEdition(DW);
-    box.post('https://web.acdreamweave.com/client-world', JSON.stringify({ outcome: 'first_minute' }));
+    box.post('https://play.acdreamweave.com/client-world', JSON.stringify({ outcome: 'first_minute' }));
     await new Promise((r) => setTimeout(r, 0)); // a held event is only recorded once the transport's rejection lands
     expect(box.pending).toBe(0);
     vi.stubGlobal('navigator', { sendBeacon: t.beaconSpy, onLine: true });

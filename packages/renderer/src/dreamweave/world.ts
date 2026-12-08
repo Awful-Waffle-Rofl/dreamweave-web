@@ -2,7 +2,7 @@
  * DreamWeave fork: the one world the DreamWeave edition lists.
  *
  * Upstream asks the bridge what it is (`GET <origin>/healthz`, `/servers`) and lists what comes back.
- * The DreamWeave relay (wss://web.acdreamweave.com/relay, wss://web-stage.acdreamweave.com/relay) runs
+ * The DreamWeave relay (wss://play.acdreamweave.com/relay, wss://web-stage.acdreamweave.com/relay) runs
  * pinned to the DreamWeave server and sits under a PATH, while upstream's probes drop the path
  * (worldDirectory.bridgeHttpOrigin), so they would hit the site, not the relay. The edition therefore
  * lists its single world without asking anyone: connecting is the bridge URL as is

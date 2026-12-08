@@ -262,6 +262,8 @@ describe('the live defaults check judges a page opened with no switches', () => 
   it('a URL that carries a doorway switch is not the defaults, and a town page where nothing happens fails', () => {
     expect(judgeDefaultsSnapshot(snap({ search: '?doorclose=1' }), true).join(' ')).toMatch(/carries a doorway switch/);
     expect(judgeDefaultsSnapshot(snap({ search: '?x=1&doorwayquery=0' }), true).join(' ')).toMatch(/carries a doorway switch/);
+    expect(judgeDefaultsSnapshot(snap({ search: '?doorwayplanes=1' }), true).join(' ')).toMatch(/carries a doorway switch/);
+    expect(judgeDefaultsSnapshot(snap({ search: '?x=1&doorwayplanesdry=1' }), true).join(' ')).toMatch(/carries a doorway switch/);
     expect(judgeDefaultsSnapshot(snap({ stats: { floodCulled: 0, culled: 0, deadGatesActual: 0, doorBlockedGates: 0, queryHiddenGates: 0 } }), true).join(' ')).toMatch(/flood hid nothing/);
     expect(judgeDefaultsSnapshot(snap({ queries: { watchdog: true, issued: 0, results: 0, suspendedDraws: 0, skippedForeign: 0 } }), true).join(' ')).toMatch(/watchdog latched.*issued no query.*read no query answer/);
     expect(judgeDefaultsSnapshot(snap({ queries: null }), true).join(' ')).toMatch(/no query manager/);

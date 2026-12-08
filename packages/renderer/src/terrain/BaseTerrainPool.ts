@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { TERRAIN_RENDER_ORDER } from '../world/PortalPunch.js';
 import { freezeStaticTransform, refreeze } from '../utils/freezeStatic.js';
+import { refreshPoolBounds } from './poolBounds.js';
 
 /**
  * PERF.terrain-base-pool (2026-10-31) — cross-landblock base terrain pool.
@@ -58,6 +59,10 @@ export class BaseTerrainPool {
   private scene: THREE.Scene;
   private entries = new Map<THREE.Material, PoolEntry>();
   private visible = true;
+  /** Frustum culling for the pool meshes (dreamweave/perf/terrainCull.ts). Off: three never tests them (the old behaviour). */
+  private frustumCull = false;
+  /** Called with each mesh whose geometry was just built or swapped, while culling is on (the renderer warm-up uploads it before the camera turns to it). Kept across flag changes. */
+  private onRebuilt: ((mesh: THREE.Mesh) => void) | null = null;
 
   constructor(scene: THREE.Scene) {
     this.scene = scene;
@@ -137,6 +142,9 @@ export class BaseTerrainPool {
       const slices = [...entry.blocks.values()];
       const origin = BaseTerrainPool.originOf(slices);
       const geom = BaseTerrainPool.buildGeometry(slices, origin);
+      // Bounds are in the mesh's local frame (vertices are relative to `origin`), so they stay right when the mesh moves: three
+      // applies matrixWorld, which refreeze re-derives below. Set here for a culling-on mesh (poolBounds.ts; three would compute the sphere lazily anyway).
+      refreshPoolBounds(geom, this.frustumCull);
       if (entry.mesh) {
         entry.mesh.geometry.dispose();
         entry.mesh.geometry = geom;
@@ -149,15 +157,29 @@ export class BaseTerrainPool {
         mesh.name = BASE_TERRAIN_POOL_NAME;
         // First opaque draw after the sky; portal punches follow (PortalPunch.ts).
         mesh.renderOrder = TERRAIN_RENDER_ORDER;
-        // Spans the loaded region: the frustum test would never reject it.
-        mesh.frustumCulled = false;
+        // The pool's own default is off; main.ts turns it on through dreamweave/perf/terrainCull.ts (on by default in DreamWeave).
+        mesh.frustumCulled = this.frustumCull;
         mesh.visible = this.visible;
         this.scene.add(mesh);
         freezeStaticTransform(mesh);
         entry.mesh = mesh;
       }
       entry.dirty = false;
+      if (this.frustumCull) this.onRebuilt?.(entry.mesh);
     }
+  }
+
+  /**
+   * Turn three's frustum test on or off for every pool mesh, now and for meshes made later. Three computes a geometry's sphere
+   * lazily, so switching it on never exposes a stale one. `onRebuilt` is called with each mesh whose geometry is built or swapped
+   * while culling is on: a culled mesh is not drawn, so three would not upload its new geometry until the camera turned to it
+   * (RendererWarmup.noteAdded uploads it at arrival instead). `undefined` keeps the current hook, so a caller that only toggles the
+   * flag (the perf-ablate row, the pixel probe) leaves the product's hook in place; `null` removes it.
+   */
+  setFrustumCull(on: boolean, onRebuilt?: ((mesh: THREE.Mesh) => void) | null): void {
+    this.frustumCull = on;
+    if (onRebuilt !== undefined) this.onRebuilt = onRebuilt;
+    for (const entry of this.entries.values()) if (entry.mesh) entry.mesh.frustumCulled = on;
   }
 
   /** Hide / show every pool mesh (sealed interiors hide the landscape). */

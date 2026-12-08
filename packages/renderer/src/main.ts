@@ -147,7 +147,8 @@ import { rangedSpeechInRange } from './chat/RangedSpeechGate.js';
 import { PingLatencyTracker } from './network/PingLatencyTracker.js';
 import { GameActions } from './network/GameActions.js';
 import { pageDebugToolsEnabled, harnessDegMulPin } from './utils/debugTools.js';
-import { autoPlayAllowed, automationAllowed, edition, isDreamWeave, setEdition } from './dreamweave/edition.js';
+import { autoPlayAllowed, automationAllowed, edition, equipAutoReplace, isDreamWeave, setEdition } from './dreamweave/edition.js';
+import { autoSortWieldOptions, runWearStep, wearReplaceRefusal } from './dreamweave/inventory/equipReplace.js';
 import { diagnosticsOn } from './dreamweave/diagnostics.js';
 import { DW_DIAG_BUILD } from './dreamweave/diagBuild.js';
 import { WorldSession } from './dreamweave/worldSession.js';
@@ -167,7 +168,7 @@ import { loadTierMeta } from './dreamweave/gfx/tierMeta.js';
 import { agentChatConsoleLine, automationChatHandled, connectScreenOrigin, guardBridgeListener, guardPairingChat, guardStartAgent, guardStartAutoPlay, pluginSurfacesAllowed } from './dreamweave/automationEntry.js';
 import { dreamweaveWorld, loadDirectoryFor } from './dreamweave/world.js';
 import { createArrivalRing } from './dreamweave/world/ArrivalRing.js';
-import { DoorwayRectCull, cullCastersOn, cullCastersToggle, doorCloseDryOn, doorCloseOn, doorwayCullOn, doorwayFloodDryOn, doorwayFloodOn, doorwayQueryDryOn, doorwayQueryOn, doorwayQueryProxyOn, doorwayQuerySuspendOn, runDoorwayRectCull } from './dreamweave/world/doorwayRectCull.js';
+import { DoorwayRectCull, cullCastersOn, cullCastersToggle, doorCloseDryOn, doorCloseOn, doorwayCullOn, doorwayFloodDryOn, doorwayFloodOn, doorwayPlanesDryOn, doorwayPlanesOn, doorwayQueryDryOn, doorwayQueryOn, doorwayQueryProxyOn, doorwayQuerySuspendOn, runDoorwayRectCull } from './dreamweave/world/doorwayRectCull.js';
 import { DoorwayQueries, applyQuerySuspension, wireQueryResets, type QueryGL } from './dreamweave/world/doorwayQuery.js';
 import type { DoorProbe } from './dreamweave/world/doorwayDoors.js';
 import { cullHiddenCasters, sunShadowsLive } from './dreamweave/gfx/shadows/live.js';
@@ -179,6 +180,7 @@ import { wireSpellLightTint } from './dreamweave/gfx/lights/spellLightTint.js';
 import { createHudFirstBuild } from './dreamweave/ui/HudFirstBuild.js';
 import { createDrainSlicer, drainDebugReadings } from './dreamweave/perf/DrainSlice.js';
 import { drainSliceOn, warmCensusOn, warmSliceOn } from './dreamweave/perf/perfSwitch.js';
+import { applyTerrainCull } from './dreamweave/perf/terrainCull.js';
 import { installActivityGate } from './dreamweave/perf/activityGate.js';
 import { installObjectBatch, objectBatchOn, type ObjectBatchRegistry } from './dreamweave/perf/objectBatch/index.js';
 import { perfViewChatHandled, readCaptureState } from './dreamweave/perf/scenarioCapture.js';
@@ -254,6 +256,7 @@ import { wireWindowSnap, type WindowSnapWiring } from './dreamweave/ui/snap/wire
 import { PinBeamOverlay } from './dreamweave/pins/PinBeamOverlay.js';
 import { pinViewerIndoors, pinWorldGate, type PinWorldGateInput } from './dreamweave/pins/pinViewer.js';
 import { feedPinRadar, type PinRadarFeed } from './dreamweave/pins/pinRadar.js';
+import { Dungeon3DController } from './dreamweave/dungeon3d/dungeon3dController.js';
 import { NavWaypointOverlay } from './dreamweave/nav/NavWaypointOverlay.js';
 import { navMapPins, navStartCell } from './dreamweave/nav/navMapPins.js';
 import { installPinPopover } from './dreamweave/pins/PinPopover.js';
@@ -481,7 +484,7 @@ import {
 } from './inventory/ItemHolderPlacement.js';
 import { attemptPlaceIn3D, canBeginWorldDrag, WorldDropHandoff, PLACE_IN_3D_STRINGS, type PlaceIn3DAction, type PlaceIn3DItem, type PlaceIn3DTarget } from './inventory/AttemptPlaceIn3D.js';
 import { combatButtonDropWields, itemListDragOverState, type ShortcutSlotDragObject } from './ui/UIItemDragAccept.js';
-import { acceptPaperdollDrop, autoSortDecision, autoWieldPrecheck, eraAutoWieldLine, type AutoWieldPrecheckOptions, PAPERDOLL_WEARABLE_MASK, paperdollBandDragAcceptState, paperdollSlotDragAcceptState, type PaperdollDropObject, type PaperdollDropTarget, type PaperdollWearContext } from './inventory/PaperdollDragObject.js';
+import { acceptPaperdollDrop, autoSortDecision, autoWieldPrecheck, eraAutoWieldLine, type AutoWieldPrecheckOptions, PAPERDOLL_STRINGS, PAPERDOLL_WEARABLE_MASK, paperdollBandDragAcceptState, paperdollSlotDragAcceptState, type PaperdollDropObject, type PaperdollDropTarget, type PaperdollWearContext } from './inventory/PaperdollDragObject.js';
 import { applyServerWieldObject } from './inventory/ServerWieldObject.js';
 import { SelectionHistory, giveSelectedObject, dropSelectedObject } from './inventory/GiveDropCommands.js';
 import { appearanceLookKey } from './ui/PaperdollRedrawGate.js';
@@ -644,6 +647,8 @@ const agentAppraisals = new Map<number, AgentAppraisal>();
 const radarWeapons = new RadarWeaponState();
 /** Drops the radar's dungeon layer and abandons its build (set where the radar's dungeon input is built); run at session end. */
 let radarDungeonReset: (() => void) | null = null;
+/** DreamWeave's Dungeon 3D View (dreamweave/dungeon3d), built once the HUD exists; null outside the edition. */
+let dungeon3d: Dungeon3DController | null = null;
 import { openStreamingDats, type StreamScope, type StreamingDats } from './dat/streaming/StreamingDats.js';
 import { FetchPriority, NetworkLink, fileKey, splitFileKey } from './dat/streaming/DatStore.js';
 import { PreviewBuildHold } from './ui/PreviewBuildHold.js';
@@ -1571,7 +1576,7 @@ async function main() {
   suppressPageContextMenu(document);
 
   runtimeConfig = await loadRuntimeConfig();
-  // DreamWeave fork: the edition, its feature switches and config.json's `doorwayCull: false` kill switch, read once (dreamweave/edition.ts).
+  // DreamWeave fork: the edition, its feature switches and config.json's `doorwayCull: false` / `doorwayPlanes: false` kill switches, read once (dreamweave/edition.ts).
   setEdition(runtimeConfig);
   if (isDreamWeave()) document.title = 'DreamWeave';
   // Enhanced Graphics: track retail materials for a shader-extension change, before the first one exists.
@@ -2739,6 +2744,9 @@ async function main() {
   // PERF.4 — GPU prewarm under the portal-space cover (scene/RendererWarmup);
   // assigned just below, once the streamer it watches exists.
   let rendererWarmup: RendererWarmup | null = null;
+  // DreamWeave perf (visibility sweep item A): frustum culling for the pooled terrain meshes; on by default in DreamWeave (`?terraincull=0` or config.json `terrainCull: false` turn it off), and with it on
+  // rebuilt pool meshes reach the warm-up (dreamweave/perf/terrainCull.ts). After the `let` above: the warm-up is built later, and the hook reads it per call.
+  applyTerrainCull(terrainRenderer, () => rendererWarmup);
   /** The faded copy of each server-object surface the warm compiled (one per base material). */
   const fadedVariants = new WeakMap<THREE.Material, THREE.Material>();
   // VISUAL.dat-static-default-scripts — DAT statics (landblock objects, cell
@@ -3045,6 +3053,9 @@ async function main() {
   // acDebug.setDoorwayFlood: null follows `?doorwayflood=` (on by default in the DreamWeave edition), a boolean overrides it; `dry` computes and tags (userData.dwWouldCull), hides nothing.
   let doorwayFloodDebug: boolean | null = null;
   let doorwayFloodDry = false;
+  // acDebug.setDoorwayPlanes: the second stage (dreamweave/world/portalViews.ts), ON by default in DreamWeave (`?doorwayplanes=0` or config.json `doorwayPlanes: false` turn it off); null follows `?doorwayplanes=`, a boolean overrides it, `dry` tags and hides nothing.
+  let doorwayPlanesDebug: boolean | null = null;
+  let doorwayPlanesDry = false;
   // Doorway occlusion (dreamweave/world/doorwayDoors.ts, doorwayQuery.ts), both on by default in the DreamWeave edition; acDebug.setDoorClose / setDoorwayQuery override the page switches, `dry` tags and hides nothing.
   let doorCloseDebug: boolean | null = null;
   let doorCloseDry = false;
@@ -3073,6 +3084,7 @@ async function main() {
       landscapeVisible: landblockObjects.landscapeVisible, indoorView: sceneManager.indoorView, renderer: sceneManager.renderer,
       cullCastersPage: cullCastersOn(), cullCastersDebug: cullCastersDebugOn,
       flood: { pageSwitch: doorwayFloodOn(), debugOverride: doorwayFloodDebug, dry: doorwayFloodDry || doorwayFloodDryOn(), cellData: (id) => envCellRenderer.getCellCollisionData(id), generation: landblockObjects.surfaceCellGeneration },
+      planes: { pageSwitch: doorwayPlanesOn(), debugOverride: doorwayPlanesDebug, dry: doorwayPlanesDry || doorwayPlanesDryOn() },
       occlusion: {
         close: { pageSwitch: doorCloseOn(), debugOverride: doorCloseDebug, dry: doorCloseDry || doorCloseDryOn() },
         query: { pageSwitch: doorwayQueryOn(), debugOverride: doorwayQueryDebug, dry: doorwayQueryDry || doorwayQueryDryOn() },
@@ -5363,6 +5375,8 @@ async function main() {
     containerId: number;
     /** The object off the ground being wielded (the 1999 combat button's drop): not in the inventory to look up again. */
     groundItem?: InventoryItem;
+    /** DreamWeave equipAutoReplace(): 'wear' = a multi-blocker armor wear (continueWearReplace), absent = a weapon / jewelry wield. */
+    mode?: 'wear';
   } | null = null;
 
   /**
@@ -7000,6 +7014,7 @@ async function main() {
     radarDungeonReset?.(); // and its dungeon layer and any build in flight
     gameUI.resetSquareRadarInputs(); // the HUD's ring and map input: the next session's HUD starts from the defaults
     worldMapSessionEnd(worldMapWindow); // the pop-out World Map: the HUD sweep would leave it open as a ghost
+    dungeon3d?.sessionEnd(); // the Dungeon 3D View: closes and frees its renderer
     if (playerModel) {
       // ~CPhysicsObj takes its scripts and emitters with it (the Hidden
       // script's login bubbles when a session ends before UnHide), and its
@@ -7426,6 +7441,17 @@ async function main() {
     pins: () => combineMapPins(mapPinSource?.pins ?? [], questMapPinNow, navMapPinsNow),
   });
 
+  // DreamWeave Dungeon 3D View: a floaty three.js window over the radar's dungeon map, opened by the radar's "3D" button or its keybind.
+  // The radar is rebuilt on every HUD render, so the button is re-mounted from GameUI's hook; the end-of-retail square radar is its only home.
+  if (isDreamWeave()) {
+    dungeon3d = new Dungeon3DController({
+      parent: gameUI['hudContainer'], storage: pageStorage('local'), scope: () => gameUI['floatyChatScope'], now: () => performance.now(),
+      makeRenderer: (canvas) => new THREE.WebGLRenderer({ canvas, antialias: contextAntialias() }),
+    });
+    gameUI.onSquareRadarBuilt = (root) => dungeon3d?.attachRadar(root);
+    if (gameUI.squareRadarViewRadius() !== null) dungeon3d.attachRadar(gameUI['radarContainer']!);
+  }
+
   // FAITHFUL.270 — restore the persisted logging-on state's HUD indicator.
   // (gameUI exists now; setIndicatorActive is a no-op until indicators are
   // built, but the listener won't fire until then anyway.)
@@ -7811,6 +7837,8 @@ async function main() {
       readyRefusal: refusal === null ? null : inventoryRequestRefusalText(refusal),
       // INV-4 / INV-5 — the era's slot drop (1999: a blocked slot swaps; no dual-wield shield slot).
       slotDropSwaps: eraRules.paperdollSlotDropSwaps,
+      // DreamWeave equipAutoReplace(): a covered wear takes the covering pieces off first (dreamweave/inventory/equipReplace.ts).
+      autoReplace: equipAutoReplace(),
       dualWieldShieldSlot: eraRules.dualWieldShieldSlot,
       shieldBlockRule: eraRules.shieldBlockRule,
     };
@@ -7834,6 +7862,8 @@ async function main() {
     // INV-4 — the 1999 slot drop swaps: the double-click's AutoWield on that side only
     // (PanelUI_AutoWield(obj, side, 0, 1, 0, 0): param_6 = 0, no falling to the other hand).
     if (outcome.swap) return attemptAutoWield(item, outcome.swap.side, new Set(), false);
+    // DreamWeave equipAutoReplace(): the covering pieces come off one at a time, then the wear goes out.
+    if (outcome.wearReplace) return continueWearReplace(item, new Set(), false);
     if (outcome.merge) {
       // GAP.world-drag-drop.a.a.a — AttemptMerge into the wielded stack.
       if (outcome.merge.amount >= 1 && sendGameAction) {
@@ -7845,7 +7875,11 @@ async function main() {
       return false;
     }
     if (outcome.wieldLocation === null) return false;
-    const loc = outcome.wieldLocation as EquipMask;
+    return sendPaperdollWield(item, outcome.wieldLocation as EquipMask, worn);
+  }
+
+  /** The send half of dropHeldOnPaperdoll: wield `item` at `loc` (a split stack goes by StackableSplitToWield). */
+  function sendPaperdollWield(item: InventoryItem, loc: EquipMask, worn: boolean): boolean {
     // CORE.10.d — ACCWeenieObject::UIAttemptWield @ 0058d590: a partial
     // split of the selected stack wields via StackableSplitToWield (the
     // server creates the new stack and equips it — no optimistic local
@@ -7878,6 +7912,59 @@ async function main() {
   }
 
   /**
+   * DreamWeave equipAutoReplace(): one step of an armor / clothing wear that has to take covering pieces off first.
+   * The step logic is runWearStep (dreamweave/inventory/equipReplace.ts); this supplies its effects. Each dequip
+   * records a `pendingAutoWield` in 'wear' mode, and the server's confirmation of the move comes back here
+   * (onInventoryPut) until nothing covers the item, when the wear goes out exactly as a plain band drop sends it.
+   */
+  function continueWearReplace(item: InventoryItem, seen: Set<number>, retry: boolean, ground = false): boolean {
+    /** "You must remove your <blocker> to wear that": what the non-replace path says for a covered wear. */
+    const blockedLine = (blockerId: number): string => {
+      const b = playerState.equipment.getAll().find((e) => e.id === blockerId);
+      return PAPERDOLL_STRINGS.mustRemoveToWear.replace('%s', b ? getAppropriateName(b.name, b.pluralName, b.stackSize) : 'armor');
+    };
+    return runWearStep({
+      decide: (skipGate) => {
+        const ctx = paperdollWearContext();
+        return acceptPaperdollDrop(
+          { ...item, inTrade: gameUI.tradeStateGuids().has(item.id), dragAmount: dragSplitFor(item).amount },
+          { kind: 'band' }, skipGate ? { ...ctx, readyRefusal: null } : ctx);
+      },
+      dequip: (blockerId) => {
+        const blocker = playerState.equipment.getAll().find((e) => e.id === blockerId);
+        if (!blocker || !sendGameAction || !aceCharGuid) return null;
+        const r = attemptToPlaceInContainer(blockerId, aceCharGuid, 0, true, 0, placementWorld());
+        const sent = runPlacement(blockerId, r, `auto-dequip for wear of 0x${item.id.toString(16)}`);
+        return {
+          sent, containerId: r.kind === 'put' ? r.containerId : null,
+          name: getAppropriateName(blocker.name, blocker.pluralName, blocker.stackSize),
+        };
+      },
+      blockedLine,
+      // Before anything comes off: the refusals the server would give after the player was already stripped.
+      refusal: (firstBlockerId) => wearReplaceRefusal({
+        itemName: getAppropriateName(item.name, item.pluralName, item.stackSize),
+        blockedLine: blockedLine(firstBlockerId),
+        inTrade: gameUI.tradeStateGuids().has(item.id),
+        ground,
+        inCombat: gameUI.hudState.combatMode !== CombatMode.NonCombat,
+        appraisal: itemPopover?.cache.get(item.id)?.data ?? null,
+        viewer: playerSkillTable ? viewerSnapshotFrom(playerState, playerSkillTable) : null,
+      }),
+      // An object off the ground is picked up and worn by the server: nothing is equipped locally before it says so.
+      sendWear: (location) => ground
+        ? !!sendGameAction?.(GameActionType.GetAndWieldItem, buildGetAndWieldItemPayload(item.id, location))
+        : sendPaperdollWield(item, location, false),
+      say: (line) => refusalWithDetail(inventoryLockDetail, () => gameUI.displayErrorText(line)),
+      pend: (p) => {
+        pendingAutoWield = p
+          ? { itemId: item.id, side: UISlotSide.Right, blockingId: p.blockingId, seenBlockers: seen, containerId: p.containerId, mode: 'wear', ...(ground ? { groundItem: item } : {}) }
+          : null;
+      },
+    }, seen, retry);
+  }
+
+  /**
    * INV-2 — CPlayerSystem::UsingItem case 4 (a double-click on owned armor, clothing or jewellery not yet
    * worn) is AutoSort(obj, 1, 0) @ 005609a0: AutoWear (the ClothingPriority check, the whole valid mask),
    * else AutoWield, else PlaceInBackpack. The agent's no-slot `equip` runs it too: it went straight to
@@ -7890,7 +7977,8 @@ async function main() {
     if (sort.notice) refusalWithDetail(inventoryLockDetail, () => gameUI.displayErrorText(sort.notice!));
     if (sort.kind === 'wear') return dropHeldOnPaperdoll(item, { kind: 'band' }, false);
     // AutoSort's AutoWield(obj, right, 1, 0, 0, 1): the legality refusals silent, the occupant kept.
-    if (sort.kind === 'wield') return attemptAutoWield(item, UISlotSide.Right, new Set(), true, true, { silent: true, keepOccupant: true });
+    // DreamWeave equipAutoReplace(): keepOccupant off, so a full pair of rings / wrists replaces the Right-mask slot (screen-left).
+    if (sort.kind === 'wield') return attemptAutoWield(item, UISlotSide.Right, new Set(), true, true, autoSortWieldOptions());
     if (sort.kind === 'backpack') return placeInBackpack(item.id);
     return false;
   }
@@ -7906,6 +7994,8 @@ async function main() {
       stackable: (obj?.maxStackSize ?? entry.maxStackSize ?? 0) > 1, containerId: 0,
       validLocations: entry.validLocations, itemType: entry.itemType, combatUse: entry.combatUse,
       ammoType: entry.ammoType ?? obj?.ammoType,
+      // DreamWeave equipAutoReplace(): a covered wear from the ground needs the coverage to find what to take off.
+      clothingPriority: entry.clothingPriority,
     };
   }
 
@@ -8070,6 +8160,11 @@ async function main() {
       if (outcome.swap) {
         const ground = groundWieldItem(guid);
         return ground ? attemptAutoWield(ground, outcome.swap.side, new Set(), false, false) : false;
+      }
+      // DreamWeave equipAutoReplace(): the covering pieces to the pack, then the server picks the object up and wears it.
+      if (outcome.wearReplace) {
+        const ground = groundWieldItem(guid);
+        return ground ? continueWearReplace(ground, new Set(), false, true) : false;
       }
       if (outcome.merge) {
         // GAP.world-drag-drop.a.a.a — a ground stack merged straight into
@@ -11465,7 +11560,8 @@ async function main() {
         const pending = pendingAutoWield!;
         pendingAutoWield = null;
         const blocked = playerState.inventory.getItem(pending.itemId) ?? pending.groundItem;
-        if (blocked) attemptAutoWield(blocked, pending.side, pending.seenBlockers, true, blocked !== pending.groundItem);
+        if (blocked && pending.mode === 'wear') continueWearReplace(blocked, pending.seenBlockers, true, blocked === pending.groundItem);
+        else if (blocked) attemptAutoWield(blocked, pending.side, pending.seenBlockers, true, blocked !== pending.groundItem);
       }
       // GAP.18 — server-confirmed container move: retag the item's
       // containerId when it lands in the main pack or any of our side
@@ -18085,6 +18181,30 @@ async function main() {
         }
         return { on: doorwayFloodDebug ?? doorwayFloodOn(), override: doorwayFloodDebug, dry: doorwayFloodDry || doorwayFloodDryOn(), ...doorwayRectCull.stats };
       },
+      /**
+       * DreamWeave perf - A/B: the doorway planes stage (dreamweave/world/portalViews.ts): walls, furniture and object parts the rectangle cull KEPT are tested again from their true
+       * bound against the doorway as world half-spaces, behind-the-eye bounds included. ON by default in DreamWeave (`?doorwayplanes=0` or config.json `doorwayPlanes: false` turn it off; under the master `?doorwaycull=`); a value
+       * overrides the page switch, `null` follows it again, `dry` (second argument) tags what it would hide (userData.dwWouldCull) and hides nothing. No argument reports only.
+       * Re-applied at once for a direct sceneManager.render().
+       */
+      setDoorwayPlanes: (on?: boolean | null, dry?: boolean) => {
+        if (on !== undefined) {
+          doorwayPlanesDebug = on === null ? null : !!on;
+          doorwayPlanesDry = !!dry;
+          applyDoorwayRectCull();
+        }
+        return { on: doorwayPlanesDebug ?? doorwayPlanesOn(), override: doorwayPlanesDebug, dry: doorwayPlanesDry || doorwayPlanesDryOn(), ...doorwayRectCull.stats };
+      },
+      /**
+       * DreamWeave perf (step 0 of the portal-planes design): why each clipped wall, furniture mesh and object part the doorway cull left in the draw list was kept, by kind and reason
+       * (firstDraw, behindEye, noBound, casterKept, skinned, unionOverlap, noCell, floodFallback, roomOverlap, gateScope). `detail` true lists every kept mesh of the latest update
+       * (name, reason, cell) and keeps listing until called with false; the list fills on the next update, which this call re-applies at once.
+       * `active` false means the cull is standing down (indoor view, `?doorwaycull=0`, an unreadable punch): the zero counts then say nothing about what would be kept.
+       */
+      doorwayKeepReasons: (detail?: boolean) => {
+        if (detail !== undefined && doorwayRectCull.keepLogOn !== !!detail) { doorwayRectCull.keepLogOn = !!detail; applyDoorwayRectCull(); }
+        return { active: doorwayRectCull.active, counts: doorwayRectCull.keepReasonCounts(), log: doorwayRectCull.keepLogOn ? doorwayRectCull.keepLog.slice() : null, stats: { ...doorwayRectCull.stats } };
+      },
       /** DreamWeave perf (doorway occlusion diagnostics): every visible doorway punch with its on-screen rectangle, distance and the occlusion rules' state. */
       doorwayGateDiag: () => doorwayRectCull.gateDiag(surfaceCellRegistry, sceneManager.camera),
       /**
@@ -21519,6 +21639,7 @@ async function main() {
     togglePinsPanel: () => { if (isDreamWeave() && pinsSession) pinsWindow.toggle(); },
     toggleQuestTracker: () => { if (isDreamWeave()) questsPinsPanel.toggle(); },
     toggleQuestLog: () => { if (isDreamWeave()) questLogPanel.toggle(); },
+    toggleDungeon3d: () => { if (isDreamWeave()) dungeon3d?.toggle(); },
     pinSelectedTarget: () => {
       if (!isDreamWeave() || !pinsSession) return;
       const feed = pinsSession.feed;
@@ -22220,8 +22341,9 @@ async function main() {
     makeLayer: (map) => new DungeonRadarLayer(map, undefined, true), // baked in slices by the builder
     schedule: createSliceScheduler(), // requestIdleCallback slices, a spaced setTimeout where it is missing (Safari)
   });
+  const radarDungeonTracker = new RadarDungeonTracker((lb) => radarDungeonBuilder.request(lb), () => { radarDungeonBuilder.release(); dungeon3d?.onDropped(); });
   const radarDungeonInput = new RadarDungeonInput(
-    new RadarDungeonTracker((lb) => radarDungeonBuilder.request(lb), () => radarDungeonBuilder.release()),
+    radarDungeonTracker,
     (cellId) => envCellRenderer.loadEnvCell(cellId)?.flags ?? null, // read when the cell changes (retried while unresident): loadEnvCell parses the cell
   );
   radarDungeonReset = () => radarDungeonInput.reset();
@@ -23399,6 +23521,11 @@ async function main() {
             radarWeapons.ringMeters(performance.now(), radarWieldedItems, radarAppraise), dungeon,
             radarDungeonInput.px, radarDungeonInput.py, radarDungeonInput.pz,
           );
+          // DreamWeave Dungeon 3D View: the radar's map (null for a frame while a cell's flags load: that never closes the window).
+          dungeon3d?.frame({
+            map: radarDungeonTracker.current?.map ?? null, px: radarDungeonInput.px, py: radarDungeonInput.py, pz: radarDungeonInput.pz,
+            headingRad: radarHeadingRadians(cameraController), pins: pinRadarFeed,
+          }, performance.now());
         }
         framePhases.mark(PHASE.radar);
         // gmRadarUI::DrawObjects boxes the blip that is ACCWeenieObject::

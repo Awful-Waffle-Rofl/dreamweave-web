@@ -23,7 +23,7 @@
  */
 import { MotionCommand } from '../animation/MotionCommands.js';
 import { ACT, MINIGAME_PANEL_ACTION } from './KeybindDefaults.js';
-import { PINS_PANEL_ACTION, PIN_TARGET_ACTION, QUEST_LOG_ACTION, QUEST_TRACKER_ACTION, SPELL_RESEARCH_PAGE_ACTION, WORLD_MAP_ACTION } from './KeybindClientActions.js';
+import { DUNGEON_3D_ACTION, PINS_PANEL_ACTION, PIN_TARGET_ACTION, QUEST_LOG_ACTION, QUEST_TRACKER_ACTION, SPELL_RESEARCH_PAGE_ACTION, WORLD_MAP_ACTION } from './KeybindClientActions.js';
 import { corpseCommand, runCorpseCommand, type CorpseCommandDeps } from './CorpseCommands.js';
 import { SelectionType, type SelectCycle } from '../controllers/SelectNext.js';
 import { attackHeightForAction, type AttackHeightName } from '../controllers/AttackRequest.js';
@@ -129,6 +129,8 @@ export interface ActionHost extends CorpseCommandDeps {
   /** DreamWeave quest tracker: Toggle quest tracker overlay / Show-Hide quest log (dreamweave/quests). Absent outside DreamWeave. */
   toggleQuestTracker?(): void;
   toggleQuestLog?(): void;
+  /** DreamWeave Dungeon 3D View: Toggle dungeon 3D view (dreamweave/dungeon3d). Absent outside DreamWeave. */
+  toggleDungeon3d?(): void;
 }
 
 /**
@@ -252,6 +254,7 @@ export function dispatchGameAction(id: number, h: ActionHost, input: ActionInput
     case PIN_TARGET_ACTION: h.pinSelectedTarget?.(); return true;
     case QUEST_TRACKER_ACTION: h.toggleQuestTracker?.(); return true;
     case QUEST_LOG_ACTION: h.toggleQuestLog?.(); return true;
+    case DUNGEON_3D_ACTION: h.toggleDungeon3d?.(); return true;
     case ACT.ShowHideCharDetailPanel: ui.toggleCharPanel(); return true;
     case ACT.ShowHideAttributesPage: ui.toggleCharPage('attributes'); return true;
     case ACT.ShowHideSkillsPage: ui.toggleCharPage('skills'); return true;

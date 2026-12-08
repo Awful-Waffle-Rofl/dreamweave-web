@@ -341,6 +341,8 @@ export enum RadarBlipShape {
   FellowshipLeader = 4,
   Fellowship = 5,
   ThreatAllegiance = 6,
+  /** DreamWeave pins (not a retail shape): a filled diamond with a dark outline, see PIN_BLIP_*. */
+  Pin = 7,
 }
 
 /** One painted pixel (surface x, y — y grows downward like the UI surface). */
@@ -374,9 +376,27 @@ export function blipPixels(shape: RadarBlipShape, x: number, y: number): BlipPix
       return [[x, y], [x - 1, y + 1], [x, y + 1], [x + 1, y + 1]];
     case RadarBlipShape.Fellowship:       // DrawInvertedTriangle: apex + the row above
       return [[x, y], [x - 1, y - 1], [x, y - 1], [x + 1, y - 1]];
+    case RadarBlipShape.Pin:              // DreamWeave pin: a filled diamond, radius 2 (13 px); the outline is pinOutlinePixels
+      return diamondPixels(x, y, 0, 2);
     default:                              // Undef/Circle — never reaches the surface
       return [];
   }
+}
+
+/** Pixels with `lo <= |dx|+|dy| <= hi` around (x, y): a diamond (lo 0) or its ring. */
+function diamondPixels(x: number, y: number, lo: number, hi: number): BlipPixel[] {
+  const out: BlipPixel[] = [];
+  for (let j = -hi; j <= hi; j++) for (let i = -hi; i <= hi; i++) {
+    const d = Math.abs(i) + Math.abs(j);
+    if (d >= lo && d <= hi) out.push([x + i, y + j]);
+  }
+  return out;
+}
+
+/** The dark outline round a Pin blip (the ring just outside its diamond): 7 retail px across, against 3 for a creature or NPC cross. */
+export const PIN_BLIP_OUTLINE_CSS = '#000000';
+export function pinOutlinePixels(x: number, y: number): BlipPixel[] {
+  return diamondPixels(x, y, 3, 3);
 }
 
 /**
