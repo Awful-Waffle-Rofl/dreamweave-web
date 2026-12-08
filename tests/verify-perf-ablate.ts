@@ -2889,7 +2889,8 @@ describe('shadow cost-split rows (shadows.near.off ... shadows.receive.off)', ()
       const w = createFakeWorld(W);
       const a = ablationByName('shadows.colorwrite.off');
       const base = await observe(w, a.name);
-      expect(base.v).toBeCloseTo(NEAR_TOTAL, 0);
+      expect(base.v).toBeGreaterThanOrEqual(NEAR_TOTAL);               // the near draws every frame, plus the far cascade's on its frames
+      expect(base.v).toBeLessThanOrEqual(NEAR_TOTAL + FAR_TOTAL);
       expect(base.log.every((d) => d.colorWrite === true)).toBe(true);
       await applyRow(w, a.name);
       const abl = await observe(w, a.name);
@@ -3001,8 +3002,8 @@ describe('gpuLine: the GPU evidence the summary prints beside each row', () => {
     expect(gpuLine({})).toBeNull();
   });
   it('the formatted summary of a real row carries the line, and the analysis stores the mean beside the median', async () => {
-    const { records, ablations } = await record(FULL_WORLD, ['hud.hidden'], 3);
-    const a = analyze(records, ablations, { cycles: 3, seed: 5 });
+    const { records, ablations } = await record(FULL_WORLD, ['hud.hidden']);
+    const a = analyze(records, ablations, { cycles: CYCLES, seed: 5 });
     expect(a.ablations['hud.hidden'].context.gpuMean).toEqual({ base: null, ablated: null }); // the fake page has no timer: unavailable, never 0
   });
 });
