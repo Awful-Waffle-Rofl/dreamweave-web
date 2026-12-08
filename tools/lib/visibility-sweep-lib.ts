@@ -1772,21 +1772,31 @@ export interface SweepAggregate {
 
 /**
  * The scene a run saw, in numbers no backdrop switch changes. `serverObjectDrawsMean`: server-object draws per pose in every pass that is NOT a backdrop pass (a
- * backdrop clip hides only backdrop draws). `noBackdropDrawsMean`: all draws per pose over the poses that had no backdrop pass at all, where the clip has nothing to do.
+ * backdrop clip hides only backdrop draws). `objectTrisMean`: triangles per pose that server objects and batched server objects (subsystem `objbatch-proxy`, which
+ * the default objbatch path records instead of `server-object`) drew in those same passes: a batched crowd is a few proxy draws whose triangle count is the only
+ * thing that shows its size. `noBackdropDrawsMean`: all draws per pose over the poses that had no backdrop pass at all, where the clip has nothing to do.
  * Two arms whose numbers differ were not looking at the same crowd, and their draw and GPU numbers must not be compared (a scissor arm once read 224 more server-object
  * draws than its off arm, from a crowd that came and went between runs).
+ *
+ * LIMIT, pinned by a test: a crowd that appears or disappears and is visible ONLY through a backdrop pass (a tent looking out of its doorway at the town) changes none
+ * of these numbers, because the backdrop pass is excluded so a backdrop clip does not read as a different crowd. A clip and a backdrop-only crowd change cannot be told
+ * apart by this stat; a match means "the same population outside the backdrop pass", not "the same crowd everywhere".
  */
-export interface PopulationStat { poses: number; serverObjectDrawsMean: number; noBackdropPoses: number; noBackdropDrawsMean: number }
+export interface PopulationStat { poses: number; serverObjectDrawsMean: number; /** Absent in a file written before this field existed. */ objectTrisMean?: number; noBackdropPoses: number; noBackdropDrawsMean: number }
 
 /** Every pose's passes: the frame's own list when the pose has one, else the judged rounds' pass records. */
 const passesOf = (p: PoseRecord): PassInfo[] => (p.passes && p.passes.length ? p.passes : p.rounds.map((r) => r.pass).filter((x): x is PassInfo => !!x));
 
+/** The subsystems whose triangles are the crowd: plain server objects and the batched ones the default objbatch path records under a proxy name. */
+const OBJECT_SUBSYSTEMS = ['server-object', 'objbatch-proxy'];
+
 export function populationOf(poses: PoseRecord[]): PopulationStat {
   const withPasses = poses.filter((p) => passesOf(p).length > 0);
   const serverObj = withPasses.map((p) => passesOf(p).filter((q) => q.kind !== 'backdrop').reduce((a, q) => a + (q.bySub.find((e) => e[0] === 'server-object')?.[1] ?? 0), 0));
+  const objTris = withPasses.map((p) => passesOf(p).filter((q) => q.kind !== 'backdrop').reduce((a, q) => a + q.bySub.reduce((x, e) => x + (OBJECT_SUBSYSTEMS.includes(e[0]) ? e[2] : 0), 0), 0));
   const noBackdrop = withPasses.filter((p) => !passesOf(p).some((q) => q.kind === 'backdrop'));
   return {
-    poses: withPasses.length, serverObjectDrawsMean: mean(serverObj),
+    poses: withPasses.length, serverObjectDrawsMean: mean(serverObj), objectTrisMean: mean(objTris),
     noBackdropPoses: noBackdrop.length, noBackdropDrawsMean: mean(noBackdrop.map((p) => passesOf(p).reduce((a, q) => a + q.draws, 0))),
   };
 }
@@ -1807,6 +1817,8 @@ export function comparePopulation(base: PopulationStat | undefined, cand: Popula
     if (Math.abs(a - b) > Math.max(3, tol * Math.abs(a))) out.push(`${label}: ${a.toFixed(1)} in the baseline, ${b.toFixed(1)} here`);
   };
   chk('server-object draws per pose outside the backdrop pass', base.serverObjectDrawsMean, cand.serverObjectDrawsMean);
+  if (base.objectTrisMean === undefined) out.push('the baseline has no object triangle count (written before the check counted batched crowds): batched crowd size cannot be compared');
+  else chk('object (server-object and batched) triangles per pose outside the backdrop pass', base.objectTrisMean, cand.objectTrisMean as number);
   chk('draws per pose on poses with no backdrop pass', base.noBackdropDrawsMean, cand.noBackdropDrawsMean);
   return out;
 }
@@ -2053,6 +2065,6 @@ export function aggregateSweep(poses: PoseRecord[], table: ObjectTable, opts: { 
     pixel: { posesRun: pix.run, positiveOk: pix.positiveOk, negativeOk: pix.negativeOk, deterministicOk: pix.deterministicOk, falseZeros: pix.falseZeros },
     fidelity: { posesMismatched: mismatched, realVsSeqMeanDelta: mean(realVsSeq) },
     timing: { msPerPoseMean: mean(used.map((p) => p.ms)), extraRenderMsMean: mean(used.flatMap((p) => p.rounds.map((r) => r.ms))) },
-    population: populationOf(poses),
+    population: populationOf(used), // the poses the rest of the aggregate is over (trusted ones unless opts.all): a pose whose controls failed does not speak for the crowd
   };
 }
