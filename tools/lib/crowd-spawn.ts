@@ -33,7 +33,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from '
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import {
-  ARRIVE_TOLERANCE_M, atTeleportTarget, parseTeleport, readPinsJs, telelocFor,
+  ARRIVE_TOLERANCE_M, MAX_SPAWN_RADIUS_M, atTeleportTarget, parseTeleport, readPinsJs, telelocFor,
   type PerfPage, type PerfScenario, type PinState, type SpawnEntry,
 } from './perf-scenario.ts';
 import { fingerprint, readPopulationTask, settlePopulation, type Fingerprint, type PopObject } from './population.ts';
@@ -162,6 +162,8 @@ export interface SpawnSpot {
   /** World metres. */
   wx: number;
   wz: number;
+  /** Set for a spot that comes from an explicit stand (population.spawn[].stands): the teleloc to stand on, verbatim, and the compass heading faced there. */
+  stand?: { teleloc: string; heading: number };
 }
 
 /** A deterministic value in [0, 1) from three integers (an integer hash; no random stream, so plans never depend on draw order). */
@@ -209,6 +211,16 @@ export function planSpawns(s: Pick<PerfScenario, 'teleport' | 'heading' | 'popul
   const o = scenarioOrigin(s);
   const spots: SpawnSpot[] = [];
   spawn.forEach((e, entry) => {
+    if (e.stands) {
+      // An explicit stand: the spot is the stand point plus SPAWN_FRONT_M along the stand's own heading (where ACE puts the created object).
+      e.stands.forEach((st, index) => {
+        const t = parseTeleport(st.teleloc);
+        const wx = (t.cell >>> 24) * 192 + t.x + SPAWN_FRONT_M * Math.sin(st.heading * RAD);
+        const wz = ((t.cell >>> 16) & 0xff) * 192 + t.y + SPAWN_FRONT_M * Math.cos(st.heading * RAD);
+        spots.push({ wcid: e.wcid, entry, index, eastM: wx - o.wx, northM: wz - o.wz, wx, wz, stand: { teleloc: st.teleloc, heading: st.heading } });
+      });
+      return;
+    }
     const offs = e.offsets ?? ringOffsets(e, entry, s.heading, spots);
     offs.forEach((d, index) => {
       spots.push({ wcid: e.wcid, entry, index, eastM: d.eastM, northM: d.northM, wx: o.wx + d.eastM, wz: o.wz + d.northM });
@@ -251,7 +263,17 @@ export function crowdPlanProblems(s: Pick<PerfScenario, 'teleport' | 'heading' |
   let spots: SpawnSpot[];
   try { spots = planSpawns(s); } catch (e) { return [(e as Error).message]; }
   const out: string[] = [];
+  const homeLb = parseTeleport(s.teleport).cell >>> 16;
   for (const p of spots) {
+    if (p.stand) {
+      // An explicit stand carries its own cell and height, so the terrain and landblock-pair checks do not apply; what must hold is that it is in the scenario's landblock
+      // (the arrival and every teleport back are judged there) and that the object lands within the spawn limits of the scenario position.
+      if (parseTeleport(p.stand.teleloc).cell >>> 16 !== homeLb) out.push(`population.spawn[${p.entry}] stand ${p.index} (wcid ${p.wcid}): ${p.stand.teleloc} is not in the scenario's landblock 0x${homeLb.toString(16).toUpperCase().padStart(4, '0')}`);
+      const d = Math.hypot(p.eastM, p.northM);
+      if (d > MAX_SPAWN_RADIUS_M) out.push(`population.spawn[${p.entry}] stand ${p.index} (wcid ${p.wcid}): its spot is ${d.toFixed(1)} m from the scenario position (at most ${MAX_SPAWN_RADIUS_M} m)`);
+      if (d < 3) out.push(`population.spawn[${p.entry}] stand ${p.index} (wcid ${p.wcid}): its spot is within 3 m of the player`);
+      continue;
+    }
     const st = standPoint(p, s.heading);
     if (landblockOf(st.wx) !== landblockOf(p.wx) || landblockOf(st.wz) !== landblockOf(p.wz)) {
       out.push(`population.spawn[${p.entry}] object ${p.index} (wcid ${p.wcid}): the spot (world ${p.wx.toFixed(1)}, ${p.wz.toFixed(1)}) and its stand point (${st.wx.toFixed(1)}, ${st.wz.toFixed(1)}) are in different landblocks (move the scenario or shrink the ring)`);
@@ -336,6 +358,20 @@ export function planShortfall(s: Pick<PerfScenario, 'teleport' | 'heading' | 'po
 // The ledger: the guids this tool itself confirmed spawning, per scenario
 
 export interface LedgerEntry { guid: number; wcid: number }
+
+/** The name of a scenario's crowd ledger: its `population.crowdId` (one ledger for every variant at a location), else its own name. */
+export function ledgerNameOf(s: Pick<PerfScenario, 'name' | 'population'>): string { return s.population.crowdId ?? s.name; }
+
+/**
+ * The objects that count as THE CROWD for a scenario. Without a `crowdId` that is everything the planner already counts (every dynamic object of a spawn wcid near
+ * the spot). With one it is only what the shared ledger lists and the client still holds with the same wcid: a natural creature of the same wcid standing in the area
+ * (the excavation corridor has generator clusters of the very creature the crowd is made of) must neither fill a spot nor be counted as an extra.
+ */
+export function crowdScope(s: Pick<PerfScenario, 'population'>, objects: readonly PopObject[], ledger: readonly LedgerEntry[]): PopObject[] {
+  if (s.population.crowdId === undefined) return [...objects];
+  const mine = new Set(ledgerPresent(objects, ledger).map((e) => e.guid));
+  return objects.filter((o) => mine.has(o.guid >>> 0));
+}
 
 /** The ledger directory: PERF_CROWD_LEDGER_DIR (the tests), else ~/perf-lab/crowd. */
 export function ledgerDirOf(env: NodeJS.ProcessEnv = process.env): string { return env.PERF_CROWD_LEDGER_DIR || DEFAULT_CROWD_LEDGER_DIR; }
@@ -457,19 +493,24 @@ export async function spawnCrowdTask(page: PerfPage, s: PerfScenario, opts: Crow
   // Three equal reads: two equal EMPTY reads are what a client that has not streamed the area in yet gives.
   await settleCrowd(page, s, o, `${s.name}: before planning`, 3);
   const pop = await readPopulationTask(page);
-  const sf = planShortfall(s, pop.objects);
+  let ledger = readLedger(ledgerNameOf(s), o.ledgerDir);
+  const sf = planShortfall(s, crowdScope(s, pop.objects, ledger));
   const already = planned.length - sf.missing.length;
   o.log(`${s.name}: ${planned.length} planned, ${sf.missing.length} to spawn (${Object.entries(sf.have).map(([w, n]) => `wcid ${w}: ${n}/${sf.need[Number(w)]}`).join(', ')}); lifespan ${o.lifespanS} s`);
   for (const [w, n] of Object.entries(sf.extra)) if (n > 0) o.log(`${s.name}: wcid ${w} has ${n} more than planned within the crowd radius (left alone; the end check will fail until they are removed: perf-world-reset --crowd ${s.name} --sweep)`);
-  let ledger = readLedger(s.name, o.ledgerDir);
   let done = 0;
   for (const spot of sf.missing) {
     const label = `${s.name}: spot ${spot.entry}.${spot.index} (wcid ${spot.wcid})`;
-    const stand = standPoint(spot, s.heading);
-    const z = (await page.evaluate(terrainZJs(stand.wx, stand.wz))) as number | null;
-    if (z === null) throw new CrowdSpawnError(`${label}: no terrain height at the stand point (world ${stand.wx.toFixed(1)}, ${stand.wz.toFixed(1)}): the landblock is not loaded`);
-    const c = worldToCell(stand.wx, stand.wz);
-    await teleportAndWait(page, telelocFor(c.cell, c.x, c.y, z, s.heading), label, o, STAND_TOLERANCE_M);
+    let standCmd: string;
+    if (spot.stand) standCmd = spot.stand.teleloc; // explicit: its own cell, height and heading, no terrain read
+    else {
+      const stand = standPoint(spot, s.heading);
+      const z = (await page.evaluate(terrainZJs(stand.wx, stand.wz))) as number | null;
+      if (z === null) throw new CrowdSpawnError(`${label}: no terrain height at the stand point (world ${stand.wx.toFixed(1)}, ${stand.wz.toFixed(1)}): the landblock is not loaded`);
+      const c = worldToCell(stand.wx, stand.wz);
+      standCmd = telelocFor(c.cell, c.x, c.y, z, s.heading);
+    }
+    await teleportAndWait(page, standCmd, label, o, STAND_TOLERANCE_M);
     await settleCrowd(page, s, o, label, 2);
     const seen = new Set((await readPopulationTask(page)).objects.filter((p) => p.wcid === spot.wcid).map((p) => p.guid >>> 0));
     await page.evaluate(sendJs(spawnCommand(spot.wcid, o.lifespanS)));
@@ -480,7 +521,7 @@ export async function spawnCrowdTask(page: PerfPage, s: PerfScenario, opts: Crow
       if (fresh) {
         // Written NOW, before the next spot: a throw two spots later must not lose the guid (the cleanup deletes what the ledger lists).
         ledger = [...ledger.filter((e) => e.guid !== (fresh.guid >>> 0)), { guid: fresh.guid >>> 0, wcid: fresh.wcid }];
-        writeLedger(s.name, o.ledgerDir, ledger);
+        writeLedger(ledgerNameOf(s), o.ledgerDir, ledger);
         break;
       }
       if (o.now() >= deadline) throw new CrowdSpawnError(`${label}: no new object of wcid ${spot.wcid} appeared within ${NEW_OBJECT_MATCH_M} m of (${spot.wx.toFixed(1)}, ${spot.wz.toFixed(1)}) after ${spawnCommand(spot.wcid, o.lifespanS)} (is the account Developer or Admin, and is the wcid a creature the server may create?)`);
@@ -501,7 +542,7 @@ export async function spawnCrowdTask(page: PerfPage, s: PerfScenario, opts: Crow
   // The whole plan, verified TWO-SIDED: the client must hold every planned object (they stream back in after the teleport home) and no more of them.
   const verifyDeadline = o.now() + o.createTimeoutMs;
   for (;;) {
-    const after = planShortfall(s, (await readPopulationTask(page)).objects);
+    const after = planShortfall(s, crowdScope(s, (await readPopulationTask(page)).objects, ledger));
     const off = Object.keys(after.need).map(Number).filter((w) => after.have[w] !== after.need[w]);
     if (off.length === 0) break;
     if (o.now() >= verifyDeadline) throw new CrowdSpawnError(`${s.name}: the crowd is not what the plan says after spawning: ${off.map((w) => `wcid ${w} ${after.have[w]}/${after.need[w]} (${after.have[w] > after.need[w] ? 'too many' : 'too few'})`).join(', ')}`);
@@ -576,7 +617,7 @@ export async function cleanupCrowdTask(page: PerfPage, s: PerfScenario, opts: Cr
   await assertLocalCrowdPage(page);
   await returnToScenario(page, s, o);
   await settleCrowd(page, s, o, `${s.name}: cleanup`, 3);
-  let ledger = readLedger(s.name, o.ledgerDir);
+  let ledger = readLedger(ledgerNameOf(s), o.ledgerDir);
   let removed = 0, passes = 0;
   const maxPasses = opts.passes ?? 4;
   for (; passes < maxPasses; passes++) {
@@ -584,10 +625,10 @@ export async function cleanupCrowdTask(page: PerfPage, s: PerfScenario, opts: Cr
     const targets = ledgerPresent(objects, ledger);
     if (targets.length === 0) break;
     removed += await deleteGuidsTask(page, targets.map((e) => e.guid), o.log);
-    ledger = pruneLedger(s.name, o.ledgerDir, (await readPopulationTask(page)).objects, ledger);
+    ledger = pruneLedger(ledgerNameOf(s), o.ledgerDir, (await readPopulationTask(page)).objects, ledger);
   }
   const objects = (await readPopulationTask(page)).objects;
-  ledger = pruneLedger(s.name, o.ledgerDir, objects, ledger);
+  ledger = pruneLedger(ledgerNameOf(s), o.ledgerDir, objects, ledger);
   const remaining = ledger.length;
   const ours = new Set(ledger.map((e) => e.guid));
   const unledgered = selectCrowdGuids(objects, s).filter((g) => !ours.has(g)).length;
@@ -615,7 +656,7 @@ export async function sweepCrowdTask(page: PerfPage, s: PerfScenario, opts: Crow
   }
   const objects = (await readPopulationTask(page)).objects;
   const remaining = selectCrowdGuids(objects, s).length;
-  pruneLedger(s.name, o.ledgerDir, objects, readLedger(s.name, o.ledgerDir));
+  pruneLedger(ledgerNameOf(s), o.ledgerDir, objects, readLedger(ledgerNameOf(s), o.ledgerDir));
   o.log(`${s.name}: swept ${removed} object(s) in ${passes} pass(es); ${remaining} still listed`);
   return { removed, remaining, passes, ms: o.now() - t0, unledgered: 0 };
 }
@@ -625,4 +666,85 @@ export async function cleanupCrowdIfAny(page: PerfPage, s: PerfScenario, log: (s
   if (!s.population.spawn?.length) return null;
   if (env.PERF_CROWD_KEEP === '1') { log(`${s.name}: PERF_CROWD_KEEP=1, the spawned crowd is left standing (it expires after its lifespan, ${crowdLifespanS(env)} s)`); return null; }
   try { return await cleanupCrowdTask(page, s, { log, env }); } catch (e) { log(`${s.name}: the cleanup failed (${(e as Error).message}); the spawns expire after ${crowdLifespanS(env)} s or run perf-world-reset --crowd ${s.name}`); return null; }
+}
+
+
+// ---------------------------------------------------------------------------------------------------------------------
+// The stationarity gate: did the crowd stay where it was put?
+
+/**
+ * How far (m, horizontal) a crowd member may drift between the start and the end of a session and still count as standing still. A creature that walked,
+ * was pushed or was killed makes the frames of a later slice a measurement of a different scene than the earlier ones, so the run is untrusted. A little slack
+ * for the physics settling a body onto the ground (that is vertical, not read here) and a position that jitters by a few centimetres.
+ */
+export const STATIONARY_TOL_M = 0.5;
+
+/** The crowd's members as the client held them at one moment: the ledger's guids still present with the same wcid, positions in world metres. */
+export interface CrowdSnapshot {
+  members: PopObject[];
+  /** population.ts's position hash over the members, relative to the scenario position (1 m rounding). Recorded for the log; the verdict below is the exact displacement. */
+  posHash: string;
+}
+
+export interface StationarityVerdict {
+  stationary: boolean;
+  /** Members at the start / at the end. */
+  startCount: number;
+  endCount: number;
+  startHash: string;
+  endHash: string;
+  hashesEqual: boolean;
+  /** Members that moved further than the tolerance, with how far. */
+  moved: { guid: number; wcid: number; distM: number }[];
+  /** Guids at the start that are gone at the end, and guids at the end that were not there at the start. */
+  missing: number[];
+  added: number[];
+  maxMoveM: number;
+  reasons: string[];
+}
+
+/** The crowd of `s` in `objects`: ledger members only (guid and wcid), with the hash of their positions about the scenario position. Pure. */
+export function crowdSnapshotOf(s: Pick<PerfScenario, 'teleport' | 'heading' | 'population'>, objects: readonly PopObject[], ledger: readonly LedgerEntry[]): CrowdSnapshot {
+  const mine = new Set(ledgerPresent(objects, ledger).map((e) => e.guid));
+  const members = objects.filter((o) => mine.has(o.guid >>> 0)).map((o) => ({ guid: o.guid >>> 0, wcid: o.wcid, x: o.x, z: o.z }));
+  const o = scenarioOrigin(s);
+  return { members, posHash: fingerprint(members, { x: o.wx, z: o.wz }, Number.POSITIVE_INFINITY).posHash };
+}
+
+/**
+ * Whether the crowd at the end of a session is the crowd at its start: the same guids (none missing, none added) each within `tolM` of where it began. Pure.
+ * The verdict is the exact displacement, not the hash equality: a member standing on a half-metre edge flips its rounded cell between two reads (population.ts
+ * documents it) and would read as movement.
+ */
+export function judgeStationarity(start: CrowdSnapshot, end: CrowdSnapshot, tolM: number = STATIONARY_TOL_M): StationarityVerdict {
+  const at = new Map(start.members.map((m) => [m.guid >>> 0, m]));
+  const now = new Map(end.members.map((m) => [m.guid >>> 0, m]));
+  const missing = [...at.keys()].filter((g) => !now.has(g)).sort((a, b) => a - b);
+  const added = [...now.keys()].filter((g) => !at.has(g)).sort((a, b) => a - b);
+  const moved: StationarityVerdict['moved'] = [];
+  let maxMoveM = 0;
+  for (const [g, a] of at) {
+    const b = now.get(g);
+    if (!b) continue;
+    const d = Math.hypot(b.x - a.x, b.z - a.z);
+    maxMoveM = Math.max(maxMoveM, d);
+    if (d > tolM) moved.push({ guid: g, wcid: a.wcid, distM: d });
+  }
+  moved.sort((x, y) => y.distM - x.distM);
+  const reasons: string[] = [];
+  if (start.members.length === 0) reasons.push('the crowd was empty at the start (nothing to judge)');
+  if (moved.length) reasons.push(`${moved.length} member(s) moved more than ${tolM} m (largest ${moved[0].distM.toFixed(2)} m, guid 0x${moved[0].guid.toString(16)})`);
+  if (missing.length) reasons.push(`${missing.length} member(s) gone since the start`);
+  if (added.length) reasons.push(`${added.length} member(s) appeared since the start`);
+  return {
+    stationary: reasons.length === 0, startCount: start.members.length, endCount: end.members.length, startHash: start.posHash, endHash: end.posHash,
+    hashesEqual: start.posHash === end.posHash, moved, missing, added, maxMoveM, reasons,
+  };
+}
+
+/** Read the crowd now: the scenario's ledger members the client holds (page task). Null for a scenario with no spawn. */
+export async function snapshotCrowdTask(page: PerfPage, s: PerfScenario, opts: { ledgerDir?: string; env?: NodeJS.ProcessEnv } = {}): Promise<CrowdSnapshot | null> {
+  if (!hasCrowd(s)) return null;
+  const dir = opts.ledgerDir ?? ledgerDirOf(opts.env ?? process.env);
+  return crowdSnapshotOf(s, (await readPopulationTask(page)).objects, readLedger(ledgerNameOf(s), dir));
 }

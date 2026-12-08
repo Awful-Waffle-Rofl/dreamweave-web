@@ -39,7 +39,7 @@ import { DEFAULT_PORTS, EXIT_PREFLIGHT_ERROR, EXIT_PREFLIGHT_SKIP, idleOverrideP
 import { MIN_SESSIONS_PER_ARM } from './lib/perf-stats.ts';
 import { formatRenderer, readRenderer, rendererChanges, type RendererRecord } from './lib/perf-renderer.ts';
 import { settleAndGate, type Fingerprint, type SettleGateResult } from './lib/population.ts';
-import { CrowdSpawnError, CrowdTargetError, assertLocalCrowdTarget, cleanupCrowdIfAny, hasCrowd } from './lib/crowd-spawn.ts';
+import { CrowdSpawnError, CrowdTargetError, assertLocalCrowdTarget, cleanupCrowdIfAny, hasCrowd, judgeStationarity, snapshotCrowdTask, type CrowdSnapshot, type StationarityVerdict } from './lib/crowd-spawn.ts';
 import { gotoScenarioTask, loadScenario, readPinsTask, type GotoResult, type PerfPage, type PerfScenario, type PinCheck, type PinReport } from './lib/perf-scenario.ts';
 
 export const DEFAULT_RUNS_DIR = join(homedir(), 'perf-lab', 'runs');
@@ -90,6 +90,8 @@ export interface PerfAblateDeps {
   readPins: (page: PerfPage, s: PerfScenario) => Promise<PinReport>;
   /** End-of-run removal of what the scenario's `population.spawn` created (default: crowd-spawn's cleanupCrowdIfAny; absent = none). Runs before the page closes, also after a failed run. */
   cleanup?: (page: PerfPage, s: PerfScenario) => Promise<unknown>;
+  /** The crowd's members as the client holds them now (default: crowd-spawn's snapshotCrowdTask; null = the scenario has no crowd). Read after the settle and again after the last slice: the stationarity gate. Absent = no gate. */
+  crowdSnapshot?: (page: PerfPage, s: PerfScenario) => Promise<CrowdSnapshot | null>;
   now: () => Date;
   log: (s: string) => void;
 }
@@ -222,6 +224,8 @@ export interface AblateResult {
   baseSlices: number;
   /** Base work ms per frame: the median over the base slices of each slice's median work (perf-stats). The scale the deltas sit against. */
   baseWorkMs: number;
+  /** The crowd stationarity gate (a scenario with a crowd): the verdict over the start and end snapshots. `stationary: false` makes the run untrusted (exit 3). Null for a scenario with no crowd. */
+  crowd: StationarityVerdict | null;
   ablations: Record<string, AblationRow & { describe: string }>;
 }
 
@@ -295,7 +299,7 @@ async function sessionBody(opts: AblateOptions, deps: PerfAblateDeps, scenario: 
     throw e;
   }
   const { arrived, report } = went;
-  if (!arrived || !report) { deps.log(`[perf-ablate] ${scenario.name}: the teleport never reached its target cell and position`); return { result: null, exitCode: EXIT_REFUSED }; }
+  if (!arrived || !report) { deps.log(`[perf-ablate] ${scenario.name}: ${went.realmError ? `the realm could not be entered: ${went.realmError}` : 'the teleport never reached its target cell and position'}`); return { result: null, exitCode: EXIT_REFUSED }; }
   for (const c of report.checks.filter((x) => !x.ok)) deps.log(`[perf-ablate] pin FAIL ${c.pin}: want ${JSON.stringify(c.want)} got ${JSON.stringify(c.got)}`);
   if (!report.held) { deps.log(`[perf-ablate] ${scenario.name}: a pin did not hold`); return { result: null, exitCode: EXIT_REFUSED }; }
   // Read again now that the teleport, the pins and the tier settle are done: the canvas size and pixel ratio can change with them (the tier rows, a resize).
@@ -311,6 +315,8 @@ async function sessionBody(opts: AblateOptions, deps: PerfAblateDeps, scenario: 
     if (!g.ok) { deps.log(`[perf-ablate] ${scenario.name}: --settle-population gate failed:\n  ${g.reasons.join('\n  ')}`); return { result: null, exitCode: EXIT_REFUSED }; }
     deps.log(`[perf-ablate] population settled after ${g.reads} reads (${g.fingerprint?.total ?? 0} objects within ${g.fingerprint?.radiusM ?? '?'} m)`);
   }
+  const crowdStart = deps.crowdSnapshot ? await deps.crowdSnapshot(session.page, scenario) : null;
+  if (crowdStart) deps.log(`[perf-ablate] crowd stationarity gate armed: ${crowdStart.members.length} member(s), position hash ${crowdStart.posHash}`);
   const schedule = buildSchedule(opts.ablate, opts.slices);
   deps.log(`[perf-ablate] ${schedule.length} slices of ${opts.sliceMs} ms (about ${Math.round((schedule.length * (opts.sliceMs + opts.settleMs)) / 1000)} s), ablations ${opts.ablate.join(', ')}`);
   let records;
@@ -329,6 +335,9 @@ async function sessionBody(opts: AblateOptions, deps: PerfAblateDeps, scenario: 
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, 'records.json'), JSON.stringify(records) + '\n');
   const endPins = await deps.readPins(session.page, scenario);
+  // The crowd must be where the run began: a creature that walked or died makes the later slices a different scene than the earlier ones.
+  const crowdEnd = crowdStart && deps.crowdSnapshot ? await deps.crowdSnapshot(session.page, scenario) : null;
+  const crowd = crowdStart ? judgeStationarity(crowdStart, crowdEnd ?? { members: [], posHash: 'none' }) : null;
   const analysis = analyze(records, ablations, { cycles: opts.slices, seed: opts.seed });
   const rows: AblateResult['ablations'] = {};
   for (const a of ablations) rows[a.name] = { ...analysis.ablations[a.name], describe: a.describe };
@@ -336,7 +345,7 @@ async function sessionBody(opts: AblateOptions, deps: PerfAblateDeps, scenario: 
     schema: ABLATE_SCHEMA, kind: 'ablate', label: opts.label, scenario: scenario.name, at: deps.now().toISOString(),
     options: { ablate: opts.ablate, slices: opts.slices, sliceMs: opts.sliceMs, settleMs: opts.settleMs, seed: opts.seed, settlePopulation: opts.settlePopulation },
     attended: opts.attended, renderer, rendererAtLogin, notes: NOTES, primaryMetric: PRIMARY_METRIC, preflight: pre, population, pins: report, pinsHeldAtEnd: endPins.held, endPinFailures: endPins.checks.filter((c) => !c.ok),
-    noiseFloors: analysis.noiseFloors, baseSlices: analysis.baseSlices, baseWorkMs: analysis.baseWorkMs, ablations: rows,
+    noiseFloors: analysis.noiseFloors, baseSlices: analysis.baseSlices, baseWorkMs: analysis.baseWorkMs, crowd, ablations: rows,
   };
   writeFileSync(join(dir, 'ablate.json'), JSON.stringify(result, null, 2) + '\n');
   deps.log(`[perf-ablate] wrote ${join(dir, 'ablate.json')} (raw slices in records.json)`);
@@ -344,7 +353,9 @@ async function sessionBody(opts: AblateOptions, deps: PerfAblateDeps, scenario: 
   const drift = !endPins.held;
   for (const c of endPins.checks.filter((x) => !x.ok)) deps.log(`[perf-ablate] end pin FAIL ${c.pin}: want ${JSON.stringify(c.want)} got ${JSON.stringify(c.got)}`);
   if (drift) deps.log('[perf-ablate] a pin no longer held at the end of the run: the numbers are not trustworthy');
-  return { result, exitCode: refused || drift ? EXIT_REFUSED : 0 };
+  const crowdMoved = crowd !== null && !crowd.stationary;
+  if (crowd) deps.log(`[perf-ablate] crowd stationarity: ${crowd.stationary ? `stationary (${crowd.endCount} member(s), largest move ${crowd.maxMoveM.toFixed(2)} m, hash ${crowd.hashesEqual ? 'equal' : `${crowd.startHash} -> ${crowd.endHash}`})` : `NOT stationary, the run is untrusted: ${crowd.reasons.join('; ')}`}`);
+  return { result, exitCode: refused || drift || crowdMoved ? EXIT_REFUSED : 0 };
 
 }
 
@@ -356,6 +367,7 @@ export function formatSummary(r: AblateResult): string[] {
     `  renderer ${formatRenderer(r.renderer)}`,
     `  base work ${r.baseWorkMs.toFixed(3)} ms/frame (median of the ${r.baseSlices} base slices' medians)`,
   ];
+  if (r.crowd) lines.push(`  crowd ${r.crowd.stationary ? 'stationary' : 'NOT STATIONARY (untrusted): ' + r.crowd.reasons.join('; ')} (${r.crowd.endCount}/${r.crowd.startCount} members, largest move ${r.crowd.maxMoveM.toFixed(2)} m)`);
   for (const [name, row] of Object.entries(r.ablations)) {
     if (row.refused || !row.work) { lines.push(`  ${name.padEnd(18)} REFUSED: ${row.reason}`); continue; }
     const w = row.work;
@@ -412,6 +424,7 @@ export function defaultDeps(log: (s: string) => void, ctx: DefaultDepsContext = 
     settle: (p, s) => settleAndGate(p, s.population.expect, { radiusM: s.population.expect?.radiusM ?? SETTLE_DEFAULT_RADIUS_M, timeoutMs: SETTLE_TIMEOUT_MS }),
     readPins: (p, s) => readPinsTask(p, s), now: () => new Date(), log,
     cleanup: (p, s) => cleanupCrowdIfAny(p, s, (m) => log(`[perf-ablate] ${m}`)),
+    crowdSnapshot: (p, s) => snapshotCrowdTask(p, s),
   };
 }
 

@@ -21,7 +21,7 @@ import { compareArms, diffOfMedians, median, noiseFloor, sessionMedians } from '
 import { DEFAULT_SLICES, EXIT_REFUSED, EXIT_USAGE, defaultDeps, formatSummary, liveRunner, ownPorts, parseArgs, preflightPorts, runAblate, type AblateOptions, type LiveRunner, type PerfAblateDeps } from '../tools/perf-ablate.ts';
 import { EXIT_PREFLIGHT_ERROR, EXIT_PREFLIGHT_SKIP, withLiveLock, type PreflightResult } from '../tools/lib/perf-preflight.ts';
 import type { SettleGateResult } from '../tools/lib/population.ts';
-import { CrowdSpawnError, CrowdTargetError } from '../tools/lib/crowd-spawn.ts';
+import { CrowdSpawnError, CrowdTargetError, type CrowdSnapshot } from '../tools/lib/crowd-spawn.ts';
 import type { PerfScenario, PinReport, PinState } from '../tools/lib/perf-scenario.ts';
 import * as THREE from 'three';
 import { FAKE_COSTS, FAKE_GPU, FULL_WORLD, createFakeWorld, pageFlagsFor, type FakeObject, type WorldSpec } from './_harness/perfAblateWorld.ts';
@@ -44,6 +44,7 @@ describe('catalog', () => {
     expect(ABLATION_NAMES).toEqual(expect.arrayContaining([
       'objects.anim', 'objects.anim.remote', 'objects.hidden', 'buildings.hidden', 'scenery.hidden', 'terrain.hidden', 'particles.hidden', 'sky.hidden', 'hud.hidden', 'shadows.off', 'render.null',
       'objects.cullcasters-off', 'doorway.flood', 'doorway.query', 'doorway.doorclose',
+      'lights.weapons.off', 'lights.setup.off', 'lights.all.off', 'shadows+lights.off',
     ]));
     expect(new Set(ABLATION_NAMES).size).toBe(ABLATION_NAMES.length);
     for (const a of ABLATIONS) {
@@ -163,7 +164,7 @@ describe('controls', () => {
   for (const a of ABLATIONS) {
     it(`${a.name}: observed quantity is above 0 in base and passes its control once applied`, async () => {
       // Both shadow-pass ablations observe the caster pass, which only runs with `shadows` (FULL_WORLD is a world with no pass: night, interior).
-      const w = forAblation(a, a.name === 'shadows.off' || a.name === 'objects.cullcasters-off' ? { ...FULL_WORLD, shadows: true } : FULL_WORLD);
+      const w = forAblation(a, a.name === 'shadows.off' || a.name === 'objects.cullcasters-off' || a.name === 'shadows+lights.off' ? { ...FULL_WORLD, shadows: true } : FULL_WORLD);
       const base = (await w.page.evaluate(a.control.observe)) as number;
       expect(base, `${a.name} base quantity`).toBeGreaterThan(0);
       await w.page.evaluate(a.apply);
@@ -996,6 +997,60 @@ describe('perf-ablate CLI', () => {
     const base = lockOrder(w, [], { cleanup: async () => { throw new Error('delete refused'); } });
     expect((await runAblate(opts(), { ...base, log: (m) => logs.push(m) })).exitCode).toBe(0);
     expect(logs.join('\n')).toMatch(/crowd cleanup failed: delete refused/);
+  });
+  // The crowd stationarity gate: the crowd is read after the settle and after the last slice; a crowd that moved makes the run untrusted (exit 3), the numbers are kept.
+  const member = (guid: number, x: number, z: number) => ({ guid, wcid: 1008454, x, z });
+  const crowdSnap = (members: ReturnType<typeof member>[]): CrowdSnapshot => ({ members, posHash: 'h' + members.length });
+  function crowdDeps(world: ReturnType<typeof createFakeWorld>, reads: CrowdSnapshot[]): { d: PerfAblateDeps; logs: string[]; calls: number[] } {
+    const calls: number[] = [];
+    const { d, logs } = deps(world, { crowdSnapshot: async () => { calls.push(1); return reads[Math.min(calls.length - 1, reads.length - 1)]; } });
+    return { d, logs, calls };
+  }
+  it('a crowd that stood still: exit 0, the verdict is in the result and the log says so; the crowd is read exactly twice (start after the settle, end after the last slice)', async () => {
+    const w = createFakeWorld(FULL_WORLD);
+    const a = crowdSnap([member(1, 10, 10), member(2, 20, 10)]);
+    const { d, logs, calls } = crowdDeps(w, [a, crowdSnap([member(1, 10.1, 10), member(2, 20, 10.2)])]);
+    const r = await runAblate(opts(), d);
+    expect(r.exitCode).toBe(0);
+    expect(calls).toHaveLength(2);
+    expect(r.result!.crowd).toMatchObject({ stationary: true, startCount: 2, endCount: 2 });
+    expect(logs.join('\n')).toMatch(/crowd stationarity gate armed: 2 member\(s\)/);
+    expect(logs.join('\n')).toMatch(/crowd stationarity: stationary \(2 member\(s\)/);
+  });
+  it('a crowd member that walked 3 m during the run makes the run UNTRUSTED: exit 3 (EXIT_REFUSED), the result still carries the rows and names the member', async () => {
+    const w = createFakeWorld(FULL_WORLD);
+    const { d, logs } = crowdDeps(w, [crowdSnap([member(1, 10, 10), member(2, 20, 10)]), crowdSnap([member(1, 10, 10), member(2, 23, 10)])]);
+    const r = await runAblate(opts(), d);
+    expect(r.exitCode).toBe(EXIT_REFUSED);
+    expect(r.result).not.toBeNull();
+    expect(Object.keys(r.result!.ablations).length).toBeGreaterThan(0);
+    expect(r.result!.crowd).toMatchObject({ stationary: false });
+    expect(r.result!.crowd!.moved[0]).toMatchObject({ guid: 2 });
+    expect(logs.join('\n')).toMatch(/NOT stationary, the run is untrusted: 1 member\(s\) moved more than 0\.5 m/);
+  });
+  it('a crowd member that died (gone at the end) makes the run untrusted as well', async () => {
+    const w = createFakeWorld(FULL_WORLD);
+    const { d } = crowdDeps(w, [crowdSnap([member(1, 10, 10), member(2, 20, 10)]), crowdSnap([member(1, 10, 10)])]);
+    const r = await runAblate(opts(), d);
+    expect(r.exitCode).toBe(EXIT_REFUSED);
+    expect(r.result!.crowd).toMatchObject({ stationary: false, missing: [2] });
+  });
+  it('a scenario with no crowd (the snapshot answers null) has no gate: crowd is null and the exit is 0; a run with no snapshot dep at all behaves the same', async () => {
+    const w = createFakeWorld(FULL_WORLD);
+    const none = crowdDeps(w, [null as unknown as CrowdSnapshot]);
+    const r = await runAblate(opts(), none.d);
+    expect(r.exitCode).toBe(0);
+    expect(r.result!.crowd).toBeNull();
+    const r2 = await runAblate(opts(), deps(w).d);
+    expect(r2.exitCode).toBe(0);
+    expect(r2.result!.crowd).toBeNull();
+  });
+  it('the summary prints the crowd verdict line', async () => {
+    const w = createFakeWorld(FULL_WORLD);
+    const ok = await runAblate(opts(), crowdDeps(w, [crowdSnap([member(1, 10, 10)])]).d);
+    expect(formatSummary(ok.result!).join('\n')).toMatch(/crowd stationary \(1\/1 members, largest move 0\.00 m\)/);
+    const moved = await runAblate(opts(), crowdDeps(w, [crowdSnap([member(1, 10, 10)]), crowdSnap([member(1, 15, 10)])]).d);
+    expect(formatSummary(moved.result!).join('\n')).toMatch(/crowd NOT STATIONARY \(untrusted\): 1 member\(s\) moved/);
   });
   it('F2: when openSession throws part-way, the page it opened is closed before the lock is released', async () => {
     const w = createFakeWorld(FULL_WORLD);
@@ -1955,5 +2010,126 @@ describe('objects.hidden holds against the game\'s per-frame visibility pass (fi
     await expect(runSchedule(w.page, buildSchedule(['objects.hidden'], 3), [ablationByName('objects.hidden')], RUN)).rejects.toThrow(/applyVisibility is missing/);
     expect(Object.keys(w.page.win.__perfAbl ?? {})).toEqual([]);
     expect(servers(w).filter((o) => !o.hiddenByGame).every((o) => o.mesh.visible)).toBe(true); // the roots the apply hid before it threw are shown again
+  });
+});
+
+describe('lights ablations (lights.weapons.off, lights.setup.off, lights.all.off, shadows+lights.off)', () => {
+  const LIGHTS = { weapons: 2, setup: 5 };
+  const SH = 12;
+  const WORLD: WorldSpec = { ...FULL_WORLD, lights: LIGHTS, shadows: { draws: SH } };
+  const IN_PASS = SH + FULL_WORLD.heldCasters!;
+  const states = (w: ReturnType<typeof createFakeWorld>): unknown => { const l = (w.page.win.__ac.gfxDebug.info() as { lights: { weaponsEnabled: boolean; setupEnabled: boolean } }).lights; return { weaponsEnabled: l.weaponsEnabled, setupEnabled: l.setupEnabled }; };
+  const observe = async (w: ReturnType<typeof createFakeWorld>, name: string): Promise<number> => (await w.page.evaluate(ablationByName(name).control.observe)) as number;
+  const CASES: Array<[string, number, number]> = [
+    ['lights.weapons.off', LIGHTS.weapons, 0],
+    ['lights.setup.off', LIGHTS.setup, 0],
+    ['lights.all.off', LIGHTS.weapons + LIGHTS.setup, 0],
+    ['shadows+lights.off', IN_PASS + LIGHTS.weapons + LIGHTS.setup, 0],
+  ];
+  for (const [name, base, ablated] of CASES) {
+    it(`${name}: the control reads exactly ${base} in base and ${ablated} applied, and revert puts the switches and the reading back`, async () => {
+      const w = createFakeWorld(WORLD);
+      const a = ablationByName(name);
+      const s0 = states(w);
+      expect(await observe(w, name)).toBe(base);
+      await w.page.evaluate(a.apply);
+      expect(await observe(w, name)).toBe(ablated);
+      expect(judgeControl(a.control.expect, [base], [ablated]).ok).toBe(true);
+      await w.page.evaluate(a.revert);
+      expect(states(w)).toEqual(s0);
+      expect(await observe(w, name)).toBe(base);
+      expect(w.renderer.shadowMap.render).toBe(w.renderer.shadowMap.render); // reachable, not wrapped away
+    });
+  }
+  it('the weapons switch leaves the Setup lights alone and the other way round (each ablation moves only its own quantity)', async () => {
+    const w = createFakeWorld(WORLD);
+    await w.page.evaluate(ablationByName('lights.weapons.off').apply);
+    expect([await observe(w, 'lights.weapons.off'), await observe(w, 'lights.setup.off')]).toEqual([0, LIGHTS.setup]);
+    await w.page.evaluate(ablationByName('lights.weapons.off').revert);
+    await w.page.evaluate(ablationByName('lights.setup.off').apply);
+    expect([await observe(w, 'lights.weapons.off'), await observe(w, 'lights.setup.off')]).toEqual([LIGHTS.weapons, 0]);
+    await w.page.evaluate(ablationByName('lights.setup.off').revert);
+  });
+  it('a switch that was already off goes back off (revert restores what apply found, not "on")', async () => {
+    const w = createFakeWorld(WORLD);
+    w.page.win.__ac.gfxDebug.set('setupLights', false);
+    await w.page.evaluate(ablationByName('lights.all.off').apply);
+    await w.page.evaluate(ablationByName('lights.all.off').revert);
+    expect(states(w)).toEqual({ weaponsEnabled: true, setupEnabled: false });
+  });
+  it('the apply and revert pair changes the scene fingerprint (the two switches are in it) and restores it', async () => {
+    const w = createFakeWorld(WORLD);
+    const a = ablationByName('lights.all.off');
+    const before = await fp(w);
+    await w.page.evaluate(a.apply);
+    expect(diffFingerprints(before, await fp(w)).sort()).toEqual(['handle gfxDebug.setupLights: true -> false', 'handle gfxDebug.weaponLights: true -> false']);
+    await w.page.evaluate(a.revert);
+    expect(diffFingerprints(before, await fp(w))).toEqual([]);
+  });
+  it('the rows through analyze: not refused, control base and ablated carry the readings', async () => {
+    const { records, ablations } = await record(WORLD, ['lights.weapons.off', 'lights.setup.off', 'lights.all.off', 'hud.hidden']);
+    const a = analyze(records, ablations, { cycles: CYCLES, seed: 5 });
+    for (const [n, base] of [['lights.weapons.off', 2], ['lights.setup.off', 5], ['lights.all.off', 7]] as const) {
+      const row = a.ablations[n];
+      expect(row.refused, `${n}: ${row.reason}`).toBe(false);
+      expect(Math.min(...row.control.base)).toBe(base);
+      expect(Math.max(...row.control.ablated)).toBe(0);
+    }
+  });
+  it('vacuous: a scene with no lights of the kind refuses the row (base 0 proves nothing about a switch)', async () => {
+    const { records, ablations } = await record({ ...WORLD, lights: { weapons: 0, setup: 5 } }, ['lights.weapons.off', 'lights.setup.off', 'hud.hidden']);
+    const a = analyze(records, ablations, { cycles: CYCLES, seed: 5 });
+    expect(a.ablations['lights.weapons.off'].refused).toBe(true);
+    expect(a.ablations['lights.weapons.off'].reason).toMatch(/vacuous/);
+    expect(a.ablations['lights.setup.off'].refused).toBe(false);
+  });
+  it('a switch that does nothing (set answers true but the light stays) fails the control as not taking effect', async () => {
+    const w = createFakeWorld(WORLD);
+    const real = w.page.win.__ac.gfxDebug.set as (n: string, on: boolean) => boolean;
+    w.page.win.__ac.gfxDebug.set = (n: string, on: boolean) => (n === 'setupLights' ? true : real(n, on)); // ignores setupLights
+    const a = ablationByName('lights.all.off');
+    await w.page.evaluate(a.apply);
+    const abl = await observe(w, 'lights.all.off');
+    expect(abl).toBe(LIGHTS.setup);
+    const j = judgeControl(a.control.expect, [7], [abl]);
+    expect(j.ok).toBe(false);
+    expect(j.reason).toMatch(/did not take effect/);
+    // and the revert notices the switch is not where it was left (it never moved, so the state check still holds); the row is refused by the control
+    const records = await runSchedule(createFakeWorld(WORLD).page, buildSchedule(['lights.all.off'], CYCLES), [{ ...a, apply: '({ touched: [] })', revert: '({ restored: true, gameOwned: [] })' }], RUN);
+    const an = analyze(records, [{ ...a, apply: '({ touched: [] })', revert: '({ restored: true, gameOwned: [] })' }], { cycles: CYCLES, seed: 5 });
+    expect(an.ablations['lights.all.off'].refused).toBe(true);
+    expect(an.ablations['lights.all.off'].reason).toMatch(/did not take effect/);
+  });
+  it('shadows+lights.off: with only the shadow half working the composite stays above 0 and the row is refused', async () => {
+    const w = createFakeWorld(WORLD);
+    const real = w.page.win.__ac.gfxDebug.set as (n: string, on: boolean) => boolean;
+    w.page.win.__ac.gfxDebug.set = (n: string, on: boolean) => (n === 'weaponLights' || n === 'setupLights' ? true : real(n, on));
+    const a = ablationByName('shadows+lights.off');
+    await w.page.evaluate(a.apply);
+    const abl = await observe(w, 'shadows+lights.off');
+    expect(abl).toBe(LIGHTS.weapons + LIGHTS.setup); // the shadow draws are gone, the lights are not
+    expect(judgeControl(a.control.expect, [IN_PASS + 7], [abl]).ok).toBe(false);
+  });
+  it('shadows+lights.off: a night world (no caster pass) still prices the lights half, base is lights only, and shadows.off alone would be vacuous there', async () => {
+    const night: WorldSpec = { ...FULL_WORLD, lights: LIGHTS };
+    const w = createFakeWorld(night);
+    expect(await observe(w, 'shadows+lights.off')).toBe(LIGHTS.weapons + LIGHTS.setup);
+    expect(await observe(w, 'shadows.off')).toBe(0);
+  });
+  it('a Classic page (no gfxDebug handle) throws from apply, leaves nothing recorded, and the control rejects instead of reading 0', async () => {
+    const w = createFakeWorld({ ...FULL_WORLD, lights: undefined });
+    for (const n of ['lights.weapons.off', 'lights.setup.off', 'lights.all.off']) {
+      await expect(w.page.evaluate(ablationByName(n).apply)).rejects.toThrow(/gfxDebug is missing/);
+      await expect(observe(w, n)).rejects.toThrow(/gfxDebug is missing/);
+    }
+    expect(Object.keys(w.page.win.__perfAbl ?? {})).toEqual([]);
+  });
+  it('a gfxDebug that does not know a switch (an older build) fails apply, undoes what it had flipped, and records nothing', async () => {
+    const w = createFakeWorld(WORLD);
+    const real = w.page.win.__ac.gfxDebug.set as (n: string, on: boolean) => boolean;
+    w.page.win.__ac.gfxDebug.set = (n: string, on: boolean) => (n === 'setupLights' ? false : real(n, on));
+    await expect(w.page.evaluate(ablationByName('lights.all.off').apply)).rejects.toThrow(/not a known switch/);
+    expect(states(w)).toEqual({ weaponsEnabled: true, setupEnabled: true });
+    expect(Object.keys(w.page.win.__perfAbl ?? {})).toEqual([]);
   });
 });

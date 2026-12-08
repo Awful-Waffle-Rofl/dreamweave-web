@@ -17,6 +17,15 @@
  * builds it off without ?diag=1, and every phase would then record 0 ms.
  * `render.submit` is ALL renderer.render time in the frame (the main pass plus any mirror / post / composite renders), less the
  * matrix time inside them; `drawCalls` / `triangles` are renderer.info of the LAST render call of the frame (world + post), never a cost.
+ * `drawCallsTotal` is the SUM of `renderer.info.render.calls` over the frame's outermost render calls (the main pass, the mirror, the post and composite
+ * passes), so a frame that draws the scene twice reads twice; a count, so context. A render call nested inside another one keeps only what the outer call's
+ * counter still holds after the inner one reset it (three resets `info` at the start of each render call).
+ *
+ * `gpuMs` (cost, ms) is the frame's GPU time by the gfx-ab method (tools/gfx-ab.ts INSTALL_RECORDER_JS): one EXT_disjoint_timer_query_webgl2 TIME_ELAPSED query
+ * around the whole `sceneManager.render()` (the scene pass plus every pipeline pass), read back a few frames later and attached to its frame. It is ABSENT
+ * from a frame whose time is unavailable, never 0: no extension, no `sceneManager.render`, a disjoint result (the GPU was reset or throttled mid-query), or a
+ * result that has not landed by the time the recording is read. `context.gpuTimer` says whether the extension exists at all. A reader must treat a missing key
+ * as "not measured" (meanCost answers null for it, not 0).
  *
  * Usage: await page.evaluate(installFrameRecorderTask()); ... await page.evaluate(readFrameRecorderTask()) ...; await page.evaluate(uninstallFrameRecorderTask()).
  */
@@ -24,10 +33,12 @@ import { FRAME_PHASES } from '../../packages/renderer/src/telemetry/MainThreadCo
 
 export const RENDER_SPLIT_KEYS = ['render.matrix', 'render.submit'] as const;
 export const INTERVAL_KEYS = ['rafIntervalMs', 'frameIntervalMs'] as const;
-/** Every key a frame's `cost` may hold, all in ms. */
-export const COST_KEYS: readonly string[] = [...FRAME_PHASES, ...RENDER_SPLIT_KEYS, ...INTERVAL_KEYS];
+/** The GPU time key: present only on a frame whose timer result landed (see the header); never 0 for "unavailable". */
+export const GPU_KEY = 'gpuMs';
+/** Every key a frame's `cost` may hold, all in ms (`gpuMs` only when measured). */
+export const COST_KEYS: readonly string[] = [...FRAME_PHASES, ...RENDER_SPLIT_KEYS, ...INTERVAL_KEYS, GPU_KEY];
 /** Every key a frame's `context` may hold: counts and state, never cost. */
-export const CONTEXT_KEYS = ['drawCalls', 'triangles', 'degMul'] as const;
+export const CONTEXT_KEYS = ['drawCalls', 'drawCallsTotal', 'triangles', 'degMul'] as const;
 
 export interface RecordedFrame {
   /** ms only. */
@@ -54,7 +65,20 @@ export function installFrameRecorderTask(): string {
     const scene = sm.scene; const renderer = sm.renderer;
     const PHASES = ${JSON.stringify([...FRAME_PHASES])};
     const own = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
-    const rec = { frames: [], saved: [], depth: 0, matrix: 0, submit: 0, rafMs: 0, rafLast: -1, lastBegin: -1, calls: 0, tris: 0, stop: false };
+    const rec = { frames: [], saved: [], depth: 0, matrix: 0, submit: 0, rafMs: 0, rafLast: -1, lastBegin: -1, calls: 0, callsTotal: 0, tris: 0, stop: false,
+      gl: null, ext: null, pending: [], slot: { issued: 0, done: 0, ms: 0, bad: false } };
+    try { rec.gl = renderer.getContext ? renderer.getContext() : null; rec.ext = rec.gl ? rec.gl.getExtension('EXT_disjoint_timer_query_webgl2') : null; } catch (e) { rec.gl = null; rec.ext = null; }
+    // The GPU timer drain (gfx-ab's): a finished query adds its time to its frame's slot unless the GPU was disjoint (then the frame's time is unavailable).
+    const drain = () => {
+      const gl = rec.gl; const ext = rec.ext; if (!gl || !ext || rec.pending.length === 0) return;
+      let disjoint = false; try { disjoint = !!gl.getParameter(ext.GPU_DISJOINT_EXT); } catch (e) { disjoint = true; }
+      rec.pending = rec.pending.filter((p) => {
+        if (!gl.getQueryParameter(p.q, gl.QUERY_RESULT_AVAILABLE)) return true;
+        if (disjoint) p.slot.bad = true; else { p.slot.ms += gl.getQueryParameter(p.q, gl.QUERY_RESULT) / 1e6; p.slot.done++; }
+        gl.deleteQuery(p.q); return false;
+      });
+    };
+    rec.drain = drain;
     const unwind = () => { for (let i = rec.saved.length - 1; i >= 0; i--) { const s = rec.saved[i]; if (s.own) s.obj[s.key] = s.fn; else delete s.obj[s.key]; } rec.saved.length = 0; };
     try {
     const wrap = (obj, key, make) => { const e = { obj, key, own: own(obj, key), fn: obj[key] }; obj[key] = make(obj[key]); rec.saved.push(e); };
@@ -67,20 +91,36 @@ export function installFrameRecorderTask(): string {
       try { return orig.apply(this, arguments); }
       finally {
         const d = performance.now() - t; rec.depth--; rec.submit += d;
-        const info = renderer.info && renderer.info.render; if (info) { rec.calls = info.calls; rec.tris = info.triangles; }
+        const info = renderer.info && renderer.info.render; if (info) { rec.calls = info.calls; rec.tris = info.triangles; if (rec.depth === 0) rec.callsTotal += info.calls; }
       }
     });
+    if (rec.ext && typeof sm.render === 'function') {
+      // One TIME_ELAPSED query at a time: a nested sm.render() passes straight through. Whole sm.render(), as gfx-ab times it.
+      let gdepth = 0;
+      wrap(sm, 'render', (orig) => function () {
+        if (rec.stop || gdepth > 0) return orig.apply(this, arguments);
+        gdepth++; let q = null;
+        try { q = rec.gl.createQuery(); rec.gl.beginQuery(rec.ext.TIME_ELAPSED_EXT, q); } catch (e) { q = null; }
+        try { return orig.apply(this, arguments); }
+        finally {
+          if (q) { try { rec.gl.endQuery(rec.ext.TIME_ELAPSED_EXT); rec.slot.issued++; rec.pending.push({ q, slot: rec.slot }); } catch (e) { rec.slot.bad = true; } }
+          gdepth--;
+        }
+      });
+    }
     const cut = () => {
       const f = { cost: {}, context: {} };
       for (let i = 0; i < PHASES.length; i++) f.cost[PHASES[i]] = fp.frameMs[i];
       f.cost['render.matrix'] = rec.matrix; f.cost['render.submit'] = Math.max(0, rec.submit - rec.matrix);
       f.cost.rafIntervalMs = rec.rafMs;
       const now = performance.now(); f.cost.frameIntervalMs = rec.lastBegin >= 0 ? now - rec.lastBegin : 0; rec.lastBegin = now;
-      f.context.drawCalls = rec.calls; f.context.triangles = rec.tris;
+      f.context.drawCalls = rec.calls; f.context.drawCallsTotal = rec.callsTotal; f.context.triangles = rec.tris;
+      f.gpu = rec.slot; rec.slot = { issued: 0, done: 0, ms: 0, bad: false }; rec.callsTotal = 0;
       const dm = ac.degradeLod && ac.degradeLod.controller && ac.degradeLod.controller.degMul; if (typeof dm === 'number') f.context.degMul = dm;
       return f;
     };
     wrap(fp, 'begin', (orig) => function () {
+      rec.drain();
       if (rec.started) rec.frames.push(cut()); else { rec.started = true; rec.lastBegin = performance.now(); }
       rec.matrix = 0; rec.submit = 0;
       return orig.apply(this, arguments);
@@ -99,9 +139,17 @@ export function installFrameRecorderTask(): string {
 export function readFrameRecorderTask(): string {
   return `(() => {
     const rec = window.__perfRec; if (!rec) return null; const ac = window.__ac; const ctx = {};
+    rec.drain();
+    ctx.gpuTimer = !!rec.ext;
     try { const m = ac.serverObjectManager && ac.serverObjectManager.getAllObjects(); if (m) ctx.serverObjects = m.size; } catch (e) {}
     try { const c = ac.contentSize; if (c) ctx.contentSize = { ...c }; } catch (e) {}
-    return { schema: 1, frames: rec.frames.slice(), context: ctx };
+    // gpuMs only on a frame whose every query landed undisturbed; the internal slot never leaves the page.
+    const frames = rec.frames.slice().map((f) => {
+      const g = f.gpu; const cost = { ...f.cost };
+      if (g && g.issued > 0 && g.done === g.issued && !g.bad) cost.gpuMs = g.ms;
+      return { cost, context: { ...f.context } };
+    });
+    return { schema: 1, frames, context: ctx };
   })()`;
 }
 
@@ -115,6 +163,9 @@ export function uninstallFrameRecorderTask(): string {
   return `(() => {
     const rec = window.__perfRec; if (!rec) return false;
     for (let i = rec.saved.length - 1; i >= 0; i--) { const s = rec.saved[i]; if (s.own) s.obj[s.key] = s.fn; else delete s.obj[s.key]; }
+    // Queries still in flight: release them (their frames are not read again).
+    try { for (const p of rec.pending) rec.gl.deleteQuery(p.q); } catch (e) {}
+    rec.pending = [];
     rec.stop = true; delete window.__perfRec; return true;
   })()`;
 }
@@ -128,7 +179,19 @@ export function costOf(f: RecordedFrame): Record<string, number> {
   return f.cost;
 }
 
-/** Mean ms per frame for one cost key. */
-export function meanCost(frames: RecordedFrame[], key: string): number {
+/** Mean ms per frame for one cost key. `gpuMs` is the one key a frame may lack: the mean is over the frames that HAVE it, and is null (never 0) when none does. */
+export function meanCost(frames: RecordedFrame[], key: string): number | null {
+  if (key === GPU_KEY) {
+    const have = frames.filter((f) => typeof f.cost[GPU_KEY] === 'number');
+    return have.length ? have.reduce((a, f) => a + (f.cost[GPU_KEY] as number), 0) / have.length : null;
+  }
   return frames.length ? frames.reduce((a, f) => a + (f.cost[key] ?? 0), 0) / frames.length : 0;
+}
+
+/** The GPU time of a set of frames: the median over the frames that carry `gpuMs`, how many do, and how many there are. `ms` is null when none carries it (unavailable, never 0). */
+export function gpuSummary(frames: readonly RecordedFrame[]): { ms: number | null; measured: number; frames: number } {
+  const v = frames.map((f) => f.cost[GPU_KEY]).filter((x): x is number => typeof x === 'number' && Number.isFinite(x)).sort((a, b) => a - b);
+  if (v.length === 0) return { ms: null, measured: 0, frames: frames.length };
+  const mid = v.length >> 1;
+  return { ms: v.length % 2 ? v[mid] : (v[mid - 1] + v[mid]) / 2, measured: v.length, frames: frames.length };
 }

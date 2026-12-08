@@ -108,7 +108,7 @@ async function measureScenario(page: Page, s: PerfScenario, req: SessionRequest,
     throw e;
   }
   const { arrived, report } = went;
-  if (!arrived || !report) throw new RunStop(3, `${s.name}: the teleport never reached its target cell and position`);
+  if (!arrived || !report) throw new RunStop(3, `${s.name}: ${went.realmError ? `the realm could not be entered: ${went.realmError}` : 'the teleport never reached its target cell and position'}`);
   if (!report.held) throw new RunStop(3, `${s.name}: a pin did not hold (${report.checks.filter((c) => !c.ok).map((c) => c.pin).join(', ')})`);
   const radius = s.population.expect?.radiusM ?? DEFAULT_POP_RADIUS_M;
   const settled = await settlePopulation({

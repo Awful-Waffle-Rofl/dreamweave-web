@@ -15,19 +15,25 @@ import {
   SCENARIO_DIR, SETS_FILE, applyPinsJs, applyPinsTask, gotoScenarioTask, judgePins, parseTeleport, readPinsJs, readPinsTask, listScenarioNames, loadScenario, loadSet, parseScenario, readSets, quatForCompass,
   serializeScenario, telelocFor, validateScenario, yawForCompass, type PerfScenario, type PinState,
 } from '../tools/lib/perf-scenario.ts';
+import { crowdScenarioFiles } from '../tools/gen-crowd-scenarios.ts';
+import { parseRestoreArgs } from '../tools/perf-crowd-restore.ts';
 import { cmdCheck, cmdImport, cmdList } from '../tools/perf-scenario.ts';
 import { CrowdTargetError } from '../tools/lib/crowd-spawn.ts';
 import { farLimitBoom } from '../packages/renderer/src/dreamweave/perf/cameraFarLimit.ts';
+import { RealmError, parseRealmLine, restoreRealmTask } from '../tools/lib/perf-realm.ts';
 
 const SEEDS = ['a9b4-census', 'crowd-npcs', 'dungeon-1', 'holtburg-away', 'holtburg-town-view', 'tent-a1a4', 'town-40fps', 'town-noon'];
+/** The nine scenarios tools/gen-crowd-scenarios.ts writes (the crowd perf matrix); every per-scenario check below runs over them too. */
+const CROWD_MATRIX = ['crowd-ml-n0-day', 'crowd-ml-n0-night', 'crowd-ml-n20-day', 'crowd-ml-n20-night', 'crowd-ml-n40-day', 'crowd-ml-n40-night', 'crowd-exc-n0', 'crowd-exc-n20', 'crowd-exc-n40'];
+const ALL = [...SEEDS, ...CROWD_MATRIX].sort();
 const seed = (): PerfScenario => JSON.parse(readFileSync(join(SCENARIO_DIR, 'holtburg-town-view.json'), 'utf8')) as PerfScenario;
 const clone = <T,>(v: T): T => JSON.parse(JSON.stringify(v)) as T;
 const bad = (mut: (s: Record<string, any>) => void): string[] => { const s = clone(seed()) as unknown as Record<string, any>; mut(s); return validateScenario(s); };
 
 describe('seeds', () => {
   it('ship exactly the seed scenarios (the four built here, the spawned-crowd scenario crowd-npcs, the owner stage capture town-40fps, and the tent tent-a1a4 for the visibility sweep) and each validates and is in canonical form', () => {
-    expect(listScenarioNames()).toEqual(SEEDS);
-    for (const n of SEEDS) {
+    expect(listScenarioNames()).toEqual(ALL);
+    for (const n of ALL) {
       const s = loadScenario(n);
       expect(serializeScenario(s)).toBe(readFileSync(join(SCENARIO_DIR, `${n}.json`), 'utf8'));
     }
@@ -42,7 +48,8 @@ describe('seeds', () => {
     // tent-a1a4 (the owner's tent, a pinned location of the visibility sweep) is in no nightly set: it is the sweep's own and is run by name
     expect(loadSet('pinned')).toEqual(['tent-a1a4']);
     expect(loadSet('nightly')).not.toContain('tent-a1a4');
-    expect([...loadSet('nightly'), ...loadSet('crowd'), ...loadSet('pinned')].sort()).toEqual(SEEDS);
+    expect(loadSet('crowd-matrix')).toEqual(CROWD_MATRIX);
+    expect([...loadSet('nightly'), ...loadSet('crowd'), ...loadSet('pinned'), ...loadSet('crowd-matrix')].sort()).toEqual(ALL);
     for (const n of loadSet('nightly')) expect(loadScenario(n).population.spawn, n).toBeUndefined();
     expect(() => loadSet('nope')).toThrow(/no set/);
   });
@@ -76,7 +83,7 @@ describe('seeds', () => {
     expect(goCoordsFromGlobal(HOLTBURG_POI.x, HOLTBURG_POI.y).ns).toBeLessThan(43.1);
   });
   it('every seed\'s quaternion is unit length and faces its heading', () => {
-    for (const n of SEEDS) {
+    for (const n of ALL) {
       const s = loadScenario(n);
       const q = parseTeleport(s.teleport).q;
       expect(Math.hypot(q.w, q.x, q.y, q.z)).toBeCloseTo(1, 3);
@@ -99,7 +106,7 @@ describe('seeds', () => {
     expect([(lb >> 8) * 192 + Number(m[3]), (lb & 0xff) * 192 + Number(m[4])]).toEqual([32532, 34567]);
   });
   it('the tier rows of each seed are the high tier\'s', () => {
-    for (const n of SEEDS) {
+    for (const n of ALL) {
       const s = loadScenario(n);
       expect(s.tier).toEqual({ landscapeDrawDistance: TIER_ROWS.high.landscapeDrawDistance, degradeDistance: TIER_ROWS.high.degradeDistance, adaptiveDegrade: TIER_ROWS.high.adaptiveDegrade, adaptiveDegradeBias: TIER_ROWS.high.adaptiveDegradeBias });
     }
@@ -174,7 +181,7 @@ describe('validateScenario rejects malformed files', () => {
     expect(c.reason).toBe('far-limit');
   });
   it('every shipped scenario holds a boom the zoom can reach at its own pitch', () => {
-    for (const n of SEEDS) {
+    for (const n of ALL) {
       const sc = loadScenario(n);
       expect(sc.cameraDistance, n).toBeLessThanOrEqual(farLimitBoom((sc.pitch * Math.PI) / 180) + 1e-6);
     }
@@ -228,7 +235,7 @@ describe('import and canonical form', () => {
   });
   it('check passes on the shipped library and fails on a broken file; list prints scenarios and sets', () => {
     expect(cmdCheck('all')).toEqual([]);
-    expect(cmdList().filter((l) => l.startsWith('set '))).toHaveLength(5);
+    expect(cmdList().filter((l) => l.startsWith('set '))).toHaveLength(6);
     const dir = mkdtempSync(join(tmpdir(), 'perf-scn-'));
     const s = clone(seed()) as any; s.pins.degmul = 9;
     writeFileSync(join(dir, 'holtburg-town-view.json'), JSON.stringify(s));
@@ -489,5 +496,223 @@ describe('gotoScenarioTask', () => {
     const r = await gotoScenarioTask(page, s, { settleTimeoutMs: 20 });
     expect(r.arrived).toBe(true);
     expect(failed(r.report!)).toEqual(['highResMounted', 'tierSettled']);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Realm and prep (build item 1 of the crowd matrix)
+
+/** A fake server realm on top of fakeWindow: `@telerealm N` takes effect after `lagWaits` waits, `@realm` answers the `[REALM]` system line through gameUI.addSystemMessage. */
+function realmWorld(opts: { start?: number; lagWaits?: number; ignoreTelerealm?: boolean; silentRealm?: boolean; teleportDropsRealm?: boolean; cell?: number; x?: number; y?: number } = {}) {
+  const w = fakeWindow({ ...(opts.cell === undefined ? {} : { cell: opts.cell }), ...(opts.x === undefined ? {} : { x: opts.x }), ...(opts.y === undefined ? {} : { y: opts.y }) });
+  const saw: string[] = [];
+  const state = { realm: opts.start ?? 0, pending: null as { to: number; left: number } | null };
+  const ui = { addSystemMessage(t: string) { saw.push(t); } };
+  const origSys = ui.addSystemMessage;
+  (w.win.__ac as any).gameUI = ui;
+  const calls = w.calls;
+  w.win.acDebug.sendChat = (t: string) => {
+    calls.push(`sendChat ${t}`);
+    if (t === '@realm' && !opts.silentRealm) ui.addSystemMessage(`[REALM] id=${state.realm} inst=0 eph=0 name=Realm${state.realm}`);
+    else if (t.startsWith('@telerealm ') && !opts.ignoreTelerealm) state.pending = { to: Number(t.split(' ')[1]), left: opts.lagWaits ?? 2 };
+    else if (t.startsWith('@teleloc ') && opts.teleportDropsRealm) state.realm = 0;
+  };
+  const page = {
+    evaluate: async (js: string) => runInNewContext(js, ctx(w)),
+    waitForTimeout: async (_ms: number) => { const p = state.pending; if (p && --p.left <= 0) { state.realm = p.to; state.pending = null; } },
+  };
+  return { w, page, state, saw, calls, ui, origSys };
+}
+const sends = (calls: string[]): string[] => calls.filter((c) => c.startsWith('sendChat ')).map((c) => c.slice('sendChat '.length));
+const realmScenario = (extra: Partial<PerfScenario> = {}): PerfScenario => ({ ...clone(seed()), ...extra });
+
+describe('realm and prep (schema)', () => {
+  it('realm is an integer 0..65535 and prep a list of 1..8 single-line admin commands the tools do not own; both are optional', () => {
+    expect(bad((s) => { s.realm = 1; s.prep = ['@attackable off']; })).toEqual([]);
+    expect(bad((s) => { s.realm = 0; })).toEqual([]);
+    expect(bad((s) => { s.realm = -1; }).join()).toMatch(/realm: must be in 0\.\.65535/);
+    expect(bad((s) => { s.realm = 1.5; }).join()).toMatch(/realm: must be an integer/);
+    expect(bad((s) => { s.realm = 65536; }).join()).toMatch(/realm: must be in/);
+    expect(bad((s) => { s.prep = []; }).join()).toMatch(/prep: must be a list of 1 to 8/);
+    expect(bad((s) => { s.prep = 'x'; }).join()).toMatch(/prep: must be a list/);
+    expect(bad((s) => { s.prep = Array.from({ length: 9 }, () => '@attackable off'); }).join()).toMatch(/prep: must be a list/);
+    expect(bad((s) => { s.prep = ['attackable off']; }).join()).toMatch(/prep\[0\]: must be one admin command/);
+    expect(bad((s) => { s.prep = ['@attackable off\n@teleloc 1']; }).join()).toMatch(/prep\[0\]: must be one admin command/);
+    expect(bad((s) => { s.prep = [5]; }).join()).toMatch(/prep\[0\]/);
+    for (const c of ['@teleloc 0x1', '@telerealm 1', '@createliveops 1 1 1', '@delete', '@TELELOC x']) expect(bad((s) => { s.prep = [c]; }).join(), c).toMatch(/owned by the tools/);
+  });
+  it('realm and prep survive the canonical form, in a fixed place, and a scenario without them serializes exactly as before', () => {
+    const s = clone(seed()) as PerfScenario;
+    const plain = serializeScenario(s);
+    expect(plain).not.toMatch(/realm|prep/);
+    s.realm = 1; s.prep = ['@attackable off'];
+    const text = serializeScenario(s);
+    expect(text.indexOf('"teleport"')).toBeLessThan(text.indexOf('"realm"'));
+    expect(text.indexOf('"realm"')).toBeLessThan(text.indexOf('"prep"'));
+    expect(text.indexOf('"prep"')).toBeLessThan(text.indexOf('"heading"'));
+    expect(serializeScenario(parseScenario(text))).toBe(text);
+  });
+});
+
+describe('gotoScenarioTask: realm and prep', () => {
+  it('prep commands go first, in order, then @telerealm, then the scenario teleport; the realm is read back from the server after the switch and again after the arrival', async () => {
+    const r = realmWorld({ start: 0 });
+    const s = realmScenario({ realm: 1, prep: ['@attackable off', '@clearsomething 1'] });
+    const g = await gotoScenarioTask(r.page, s);
+    expect(g.arrived).toBe(true);
+    const out = sends(r.calls);
+    expect(out.slice(0, 2)).toEqual(['@attackable off', '@clearsomething 1']);
+    expect(out.indexOf('@telerealm 1')).toBeGreaterThan(1);
+    expect(out.indexOf(s.teleport)).toBeGreaterThan(out.indexOf('@telerealm 1'));
+    expect(out.filter((c) => c === '@telerealm 1')).toHaveLength(1);
+    // the reply was read before the teleport (the confirm) and after the arrival (the pin)
+    expect(out.slice(out.indexOf(s.teleport)).includes('@realm')).toBe(true);
+    const realmChecks = g.report!.checks.filter((c) => c.pin === 'realm');
+    expect(realmChecks).toEqual([{ pin: 'realm', want: 1, got: 1, ok: true }]);
+    expect(failed(g.report!)).toEqual([]);
+    // the chat tap is gone and the real method is back exactly as it was
+    expect((r.w.win as any).__perfChatTap).toBeUndefined();
+    expect((r.w.win.__ac as any).gameUI.addSystemMessage).toBe(r.origSys);
+  });
+  it('a character already in the scenario realm is not sent @telerealm', async () => {
+    const r = realmWorld({ start: 1 });
+    const g = await gotoScenarioTask(r.page, realmScenario({ realm: 1 }));
+    expect(g.arrived).toBe(true);
+    expect(sends(r.calls).some((c) => c.startsWith('@telerealm'))).toBe(false);
+  });
+  it('realm 0 is explicit too: a character left in realm 1 is sent back and confirmed', async () => {
+    const r = realmWorld({ start: 1 });
+    const g = await gotoScenarioTask(r.page, realmScenario({ realm: 0 }));
+    expect(g.arrived).toBe(true);
+    expect(sends(r.calls)).toContain('@telerealm 0');
+    expect(g.report!.checks.find((c) => c.pin === 'realm')).toEqual({ pin: 'realm', want: 0, got: 0, ok: true });
+  });
+  it('a scenario with no realm and no prep sends neither, reads no @realm and leaves no tap (the pre-realm behaviour)', async () => {
+    const r = realmWorld({ start: 1 });
+    const g = await gotoScenarioTask(r.page, realmScenario());
+    expect(g.arrived).toBe(true);
+    expect(sends(r.calls)).toEqual([realmScenario().teleport]);
+    expect(g.report!.checks.some((c) => c.pin === 'realm')).toBe(false);
+    expect((r.w.win as any).__perfChatTap).toBeUndefined();
+  });
+  it('a realm switch the server never makes stops goto BEFORE the teleport, with the server\'s last answer in realmError', async () => {
+    const r = realmWorld({ start: 0, ignoreTelerealm: true });
+    let t = 0;
+    const g = await gotoScenarioTask(r.page, realmScenario({ realm: 1 }), { realm: { switchTimeoutMs: 20_000, now: () => (t += 5000) } });
+    expect(g.arrived).toBe(false);
+    expect(g.report).toBeNull();
+    expect(g.realmError).toMatch(/realm 1 never confirmed after @telerealm 1/);
+    expect(g.realmError).toMatch(/\[REALM\] id=0/);
+    expect(sends(r.calls).some((c) => c.startsWith('@teleloc'))).toBe(false); // nothing was teleported inside the wrong realm
+  });
+  it('a server that never answers @realm is refused as unverified, not read as realm 0', async () => {
+    const r = realmWorld({ start: 0, silentRealm: true });
+    let t = 0;
+    const g = await gotoScenarioTask(r.page, realmScenario({ realm: 0 }), { realm: { switchTimeoutMs: 20_000, now: () => (t += 5000) } });
+    expect(g.arrived).toBe(false);
+    expect(g.realmError).toMatch(/no \[REALM\] reply/);
+    expect(sends(r.calls).some((c) => c.startsWith('@teleloc'))).toBe(false);
+  });
+  it('a teleport that drops the realm again is caught by the read after the arrival: the realm pin fails and held is false', async () => {
+    const r = realmWorld({ start: 0, teleportDropsRealm: true });
+    const g = await gotoScenarioTask(r.page, realmScenario({ realm: 1 }));
+    expect(g.arrived).toBe(true);
+    expect(failed(g.report!)).toEqual(['realm']);
+    expect(g.report!.held).toBe(false);
+    expect(g.report!.checks.find((c) => c.pin === 'realm')).toEqual({ pin: 'realm', want: 1, got: 0, ok: false });
+  });
+  it('the chat tap passes every line through to the real addSystemMessage and is idempotent', async () => {
+    const r = realmWorld({ start: 1 });
+    await gotoScenarioTask(r.page, realmScenario({ realm: 1 }));
+    expect(r.saw.filter((l) => l.startsWith('[REALM]')).length).toBeGreaterThanOrEqual(2); // the real sink saw both replies, so the tap swallows nothing
+  });
+  it('parseRealmLine reads ACE\'s RealmLine.Format and nothing else', () => {
+    expect(parseRealmLine('[REALM] id=1 inst=0 eph=0 name=Weave')).toEqual({ id: 1, inst: 0, eph: false, name: 'Weave', line: '[REALM] id=1 inst=0 eph=0 name=Weave' });
+    expect(parseRealmLine('[REALM] id=12 inst=3 eph=1 name=unregistered')?.eph).toBe(true);
+    expect(parseRealmLine('Teleporting to realm 1...')).toBeNull();
+    expect(parseRealmLine('[REALM] id=x')).toBeNull();
+  });
+});
+
+describe('restoreRealmTask and perf-crowd-restore (the EXIT trap of the crowd matrix)', () => {
+  it('sends @attackable on, then @telerealm 0, verifies realm 0 from the @realm reply, then (best effort) the home teleport; the chat tap is removed', async () => {
+    const r = realmWorld({ start: 1, lagWaits: 2 });
+    const reading = await restoreRealmTask(r.page, { homeTeleport: '@teleloc 0xA9B30010 [34.67 169.39 93.77] 0.8823 0 0 -0.4708' });
+    expect(reading.id).toBe(0);
+    expect(r.state.realm).toBe(0);
+    const out = sends(r.calls);
+    expect(out.filter((c) => c !== '@realm')).toEqual(['@attackable on', '@telerealm 0', '@teleloc 0xA9B30010 [34.67 169.39 93.77] 0.8823 0 0 -0.4708']);
+    expect(out.indexOf('@attackable on')).toBeLessThan(out.indexOf('@telerealm 0'));
+    expect(r.ui.addSystemMessage).toBe(r.origSys); // the sink is the game's own again
+  });
+  it('a server that never answers realm 0 throws RealmError naming the last answer (the trap reports it, exit 3) and still removes the tap', async () => {
+    const r = realmWorld({ start: 1, ignoreTelerealm: true });
+    let t = 0;
+    await expect(restoreRealmTask(r.page, { switchTimeoutMs: 6000, now: () => (t += 3000) })).rejects.toBeInstanceOf(RealmError);
+    expect(r.ui.addSystemMessage).toBe(r.origSys);
+    expect(sends(r.calls)).toContain('@attackable on'); // attackable is restored even when the realm is not
+  });
+  it('already in realm 0: @attackable on is still sent and no @telerealm is', async () => {
+    const r = realmWorld({ start: 0 });
+    await restoreRealmTask(r.page);
+    expect(sends(r.calls).filter((c) => c !== '@realm')).toEqual(['@attackable on']);
+  });
+  it('parseRestoreArgs: needs something to do, takes several --crowd names, refuses unknown flags and a repeated crowd', () => {
+    expect(parseRestoreArgs(['--crowd', 'crowd-ml-n40-day', '--crowd', 'crowd-exc-n40', '--restore'])).toEqual({ crowds: ['crowd-ml-n40-day', 'crowd-exc-n40'], sweep: false, restore: true, home: 'town-noon' });
+    expect(parseRestoreArgs(['--restore', '--home', 'town-40fps']).home).toBe('town-40fps');
+    expect(() => parseRestoreArgs([])).toThrow(/nothing to do/);
+    expect(() => parseRestoreArgs(['--bogus'])).toThrow(/unknown argument/);
+    expect(() => parseRestoreArgs(['--crowd'])).toThrow(/needs a scenario name/);
+    expect(() => parseRestoreArgs(['--crowd', 'a', '--crowd', 'a'])).toThrow(/twice/);
+  });
+});
+
+describe('crowd matrix scenarios (tools/gen-crowd-scenarios.ts)', () => {
+  const load = (n: string): PerfScenario => loadScenario(n);
+  const ML = CROWD_MATRIX.filter((n) => n.startsWith('crowd-ml-')), EXC = CROWD_MATRIX.filter((n) => n.startsWith('crowd-exc-'));
+  /** What the matrix compares across variants of one location; each must be IDENTICAL. */
+  const shared = (s: PerfScenario) => ({ teleport: s.teleport, heading: s.heading, pitch: s.pitch, cameraDistance: s.cameraDistance, preset: s.preset, tier: s.tier, measure: s.measure, realm: s.realm, prep: s.prep, crowdId: s.population.crowdId });
+  it('the committed files are exactly what the generator makes (one script, so the variants cannot drift; regenerate with tools/gen-crowd-scenarios.ts)', () => {
+    const made = crowdScenarioFiles();
+    expect([...made.keys()].sort()).toEqual([...CROWD_MATRIX].sort());
+    for (const [n, text] of made) expect(readFileSync(join(SCENARIO_DIR, `${n}.json`), 'utf8'), n).toBe(text);
+  });
+  it('the 6 ML scenarios share teleport, heading, pitch, cameraDistance, preset, tier, measure, realm 1, prep and crowdId; the 3 excavation ones likewise', () => {
+    for (const group of [ML, EXC]) {
+      const first = shared(load(group[0]));
+      for (const n of group) expect(shared(load(n)), n).toEqual(first);
+    }
+    expect(shared(load(ML[0])).realm).toBe(1);
+    expect(shared(load(ML[0])).prep).toEqual(['@attackable off']);
+    expect(shared(load(ML[0])).crowdId).toBe('crowd-ml');
+    expect(shared(load(EXC[0])).crowdId).toBe('crowd-exc');
+    expect(shared(load(ML[0])).crowdId).not.toBe(shared(load(EXC[0])).crowdId);
+  });
+  it('the ML pins are town-noon\'s for day and town-40fps\'s for night: the day and night variants differ in nothing but name, notes, pins.timeOfDay and pins.dayGroup', () => {
+    for (const n of [0, 20, 40]) {
+      const d = load(`crowd-ml-n${n}-day`), g = load(`crowd-ml-n${n}-night`);
+      expect(d.pins).toEqual(load('town-noon').pins);
+      expect(g.pins).toEqual(load('town-40fps').pins);
+      const strip = (s: PerfScenario): Record<string, any> => { const c = clone(s) as unknown as Record<string, any>; delete c.name; delete c.notes; delete c.pins.timeOfDay; delete c.pins.dayGroup; return c; };
+      expect(strip(d)).toEqual(strip(g));
+      expect(d.pins.timeOfDay).not.toBe(g.pins.timeOfDay);
+    }
+    for (const n of EXC) expect(load(n).pins).toEqual(load('town-noon').pins);
+  });
+  it('the spawn lists are nested (N=40 starts with the N=20 list entry for entry) and the expectation is natural + N', () => {
+    for (const [a, b] of [['crowd-ml-n20-day', 'crowd-ml-n40-day'], ['crowd-ml-n20-night', 'crowd-ml-n40-night'], ['crowd-exc-n20', 'crowd-exc-n40']]) {
+      const s20 = load(a).population.spawn![0], s40 = load(b).population.spawn![0];
+      expect(s20.wcid).toBe(1008454); expect(s40.wcid).toBe(s20.wcid);
+      expect(s20.stands).toHaveLength(20); expect(s40.stands).toHaveLength(40);
+      expect(s40.stands!.slice(0, 20)).toEqual(s20.stands);
+    }
+    for (const n of [0, 20, 40]) {
+      for (const v of ['day', 'night']) expect(load(`crowd-ml-n${n}-${v}`).population.expect).toEqual({ radiusM: 60, byWcid: { '1008454': n }, tolerancePct: 10 });
+      expect(load(`crowd-exc-n${n}`).population.expect).toEqual({ radiusM: 40, byWcid: { '1008454': 4 + n, '1008455': 2 }, tolerancePct: 10 });
+    }
+    for (const n of ['crowd-ml-n0-day', 'crowd-ml-n0-night', 'crowd-exc-n0']) expect(load(n).population.spawn, n).toBeUndefined();
+  });
+  it('none of them is in the nightly set (they spawn objects: local server, Developer account, cleanup)', () => {
+    for (const n of CROWD_MATRIX) expect(loadSet('nightly')).not.toContain(n);
   });
 });

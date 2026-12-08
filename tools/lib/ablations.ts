@@ -697,6 +697,104 @@ const shadowsOff: Ablation = {
 };
 
 /**
+ * The light-source ablations (lights.weapons.off, lights.setup.off, lights.all.off, shadows+lights.off). They flip the game's own debug switches through
+ * `__ac.gfxDebug.set` (the same handle gfx-ab drives): `weaponLights` (weapon and missile lights) and `setupLights` (the retail Setup lights: torches, braziers
+ * and every physics object's own lights, DatLightBudget). Both switches are module state, not scene state, so there is nothing for the scene fingerprint to
+ * compare: the revert asks the report (`gfxDebug.info().lights`) whether each switch is back where apply found it, and answers `restored: false` when not.
+ * The controls read the same report: `weapons` (lights the weapon tracker holds) and `setup` (Setup lights the last budget pass enabled), once per animation
+ * frame for CONTROL_FRAMES frames. A page with no Enhanced graphics (no gfxDebug, or a switch that answers false) throws instead of measuring nothing.
+ */
+const lightsInfoJs = (expr: string, what: string): string => `(async () => {
+    ${FRAMES_JS}
+    const g = window.__ac.gfxDebug; if (!g || typeof g.info !== 'function') throw new Error('observe: __ac.gfxDebug is missing (Enhanced graphics is not installed on this page)');
+    let sum = 0, n = 0;
+    for (let i = 0; i < ${CONTROL_FRAMES}; i++) {
+      await frames(1);
+      const l = g.info().lights;
+      if (!l || typeof l.weapons !== 'number' || typeof l.setup !== 'number') throw new Error('observe: gfxDebug.info().lights is missing or malformed (' + ${JSON.stringify(what)} + ')');
+      sum += (${expr}); n++;
+    }
+    return sum / n;
+  })()`;
+
+/** Flip the named gfxDebug switches off, remembering where each was (the report's `<which>Enabled`). Throws (nothing recorded) when the handle or a switch is missing. */
+function lightSwitchApply(name: string, switches: ReadonlyArray<readonly [string, string]>): string {
+  return `(() => {
+    const g = window.__ac.gfxDebug; if (!g || typeof g.set !== 'function' || typeof g.info !== 'function') throw new Error(${JSON.stringify(name)} + ': __ac.gfxDebug is missing (Enhanced graphics is not installed on this page)');
+    const S = (window.__perfAbl ||= {}); if (S[${JSON.stringify(name)}]) return { already: true, touched: [] };
+    const l0 = g.info().lights; if (!l0) throw new Error(${JSON.stringify(name)} + ': gfxDebug.info().lights is missing');
+    const sw = ${JSON.stringify(switches)}; const prev = {};
+    for (const [sw1, flag] of sw) { if (typeof l0[flag] !== 'boolean') throw new Error(${JSON.stringify(name)} + ': info().lights.' + flag + ' is missing'); prev[sw1] = l0[flag]; }
+    S[${JSON.stringify(name)}] = { prev, swallowed: 0 };
+    for (const [sw1] of sw) if (g.set(sw1, false) !== true) { for (const k of Object.keys(prev)) g.set(k, prev[k]); delete S[${JSON.stringify(name)}]; throw new Error(${JSON.stringify(name)} + ': gfxDebug.set(' + sw1 + ') is not a known switch'); }
+    return { switched: sw.map((x) => x[0]), touched: [] };
+  })()`;
+}
+
+function lightSwitchRevert(name: string, switches: ReadonlyArray<readonly [string, string]>): string {
+  return `(() => {
+    const S = window.__perfAbl; const rec = S && S[${JSON.stringify(name)}]; if (!rec) return { restored: false, replacedByGame: false, gameOwned: [] };
+    const g = window.__ac.gfxDebug; let ok = true;
+    if (g) {
+      for (const k of Object.keys(rec.prev)) g.set(k, rec.prev[k]);
+      const l = g.info().lights; for (const [sw1, flag] of ${JSON.stringify(switches)}) if (!l || l[flag] !== rec.prev[sw1]) ok = false;
+    } else ok = false;
+    delete S[${JSON.stringify(name)}]; return { restored: ok, replacedByGame: !ok, swallowed: 0, mergedKeys: 0, gameOwned: [] };
+  })()`;
+}
+
+const WEAPON_SW = [['weaponLights', 'weaponsEnabled']] as const;
+const SETUP_SW = [['setupLights', 'setupEnabled']] as const;
+const BOTH_SW = [...WEAPON_SW, ...SETUP_SW] as const;
+
+const lightsWeaponsOff: Ablation = {
+  name: 'lights.weapons.off',
+  describe: 'turns the weapon and missile lights off (gfxDebug weaponLights: the Enhanced light set keeps the outdoor static lamps, the weapon tracker is emptied); the retail Setup lights (torches, braziers, object lights) and the sun shadows are not touched',
+  apply: lightSwitchApply('lights.weapons.off', WEAPON_SW),
+  revert: lightSwitchRevert('lights.weapons.off', WEAPON_SW),
+  control: { quantity: 'weapon lights held (gfxDebug.info().lights.weapons)', observe: lightsInfoJs('l.weapons', 'weapons'), expect: { kind: 'zero' } },
+};
+
+const lightsSetupOff: Ablation = {
+  name: 'lights.setup.off',
+  describe: 'turns the retail Setup (DAT) lights off (gfxDebug setupLights: DatLightBudget enables none of the cells\' static torches and braziers nor any object\'s own Setup lights; the fixed light total keeps its fillers so no program recompiles); the weapon lights, the Enhanced outdoor lamps and the sun shadows are not touched',
+  apply: lightSwitchApply('lights.setup.off', SETUP_SW),
+  revert: lightSwitchRevert('lights.setup.off', SETUP_SW),
+  control: { quantity: 'Setup lights enabled (gfxDebug.info().lights.setup)', observe: lightsInfoJs('l.setup', 'setup'), expect: { kind: 'zero' } },
+};
+
+const lightsAllOff: Ablation = {
+  name: 'lights.all.off',
+  describe: 'turns both light sources off at once: the weapon and missile lights and the retail Setup lights (the two switches above); the outdoor static lamps and the sun shadows are not touched',
+  apply: lightSwitchApply('lights.all.off', BOTH_SW),
+  revert: lightSwitchRevert('lights.all.off', BOTH_SW),
+  control: { quantity: 'weapon lights held plus Setup lights enabled', observe: lightsInfoJs('l.weapons + l.setup', 'weapons + setup'), expect: { kind: 'zero' } },
+};
+
+/** Shadow caster draws per frame plus the two light sources, read once per frame: a composite that is 0 only when the sun pass AND both light sources are off. */
+const OBSERVE_SHADOWS_AND_LIGHTS_JS = `(async () => {
+    ${FRAMES_JS}
+    const shadows = await (${OBSERVE_SHADOW_DRAWS_JS.trim()});
+    const lights = await (${lightsInfoJs('l.weapons + l.setup', 'weapons + setup').trim()});
+    return shadows + lights;
+  })()`;
+
+const shadowsLightsOff: Ablation = {
+  name: 'shadows+lights.off',
+  describe: 'shadows.off and lights.all.off together (the sun caster pass skipped, the weapon and Setup lights off): the cost of everything that lights and shades the scene beyond the retail baseline; applied and reverted as one ablation, and the control is the sum of the two quantities, so it reads 0 only when both halves took effect',
+  apply: `(() => {
+    const a = (${stubApply('shadows.off', SHADOW_MAP, 'render', `function () { window.__perfAbl['shadows.off'].swallowed++; }`)});
+    let b; try { b = (${lightSwitchApply('lights.all.off', BOTH_SW)}); } catch (e) { (${stubRevert('shadows.off', SHADOW_MAP, 'render')}); throw e; }
+    return { shadows: a, lights: b, touched: [] };
+  })()`,
+  revert: `(() => {
+    const b = (${lightSwitchRevert('lights.all.off', BOTH_SW)}); const a = (${stubRevert('shadows.off', SHADOW_MAP, 'render')});
+    return { restored: a.restored && b.restored, replacedByGame: a.replacedByGame || b.replacedByGame, swallowed: a.swallowed || 0, mergedKeys: 0, gameOwned: [] };
+  })()`,
+  control: { quantity: 'shadow caster draws per frame plus weapon and Setup lights', observe: OBSERVE_SHADOWS_AND_LIGHTS_JS, expect: { kind: 'zero' } },
+};
+
+/**
  * interiors.hidden: the interior cell groups (envcell_*, with their batched furniture and stabs) are hidden for the duration of every renderer.render call.
  * Writing `visible = false` once is NOT enough: the frame loop rewrites each cell mesh's `visible` every frame (main.ts updateSurfaceCellVisibility ->
  * applySurfaceCellVisibility, buildingCells.ts:368 and :373), the same trap objects.hidden documents. So the stub wraps `renderer.render`: it hides the groups
@@ -733,6 +831,10 @@ export const ABLATIONS: readonly Ablation[] = [
   hiddenKind('sky.hidden', 'hides the retail sky box and its sky objects (top-level: matrix walk and submit shed) and the Veil sphere and stars (submit only); the scene background colour and fog still apply', SKY_ROOTS_JS),
   hudHidden,
   shadowsOff,
+  lightsWeaponsOff,
+  lightsSetupOff,
+  lightsAllOff,
+  shadowsLightsOff,
   renderNull,
   objectsCullCastersOff,
   interiorsHidden,
@@ -766,6 +868,7 @@ export function fingerprintTask(): string {
     const nodes = {}; sm.scene.traverse((o) => { nodes[o.uuid] = o.visible ? 1 : 0; });
     const c = ac.gameUI && ac.gameUI.container;
     const dbg = window.acDebug;
+    const lightsRep = ac.gfxDebug && typeof ac.gfxDebug.info === 'function' ? ac.gfxDebug.info().lights : null;
     const handles = {
       'serverObjectManager.updateAnimations': own(ac.serverObjectManager, 'updateAnimations') ? idOf(ac.serverObjectManager.updateAnimations) : 'proto',
       'serverObjectManager.applyVisibility': own(ac.serverObjectManager, 'applyVisibility') ? idOf(ac.serverObjectManager.applyVisibility) : 'proto',
@@ -779,6 +882,9 @@ export function fingerprintTask(): string {
       'renderer.shadowMap.render': sm.renderer.shadowMap ? (own(sm.renderer.shadowMap, 'render') ? idOf(sm.renderer.shadowMap.render) : 'proto') : 'none',
       'renderer.renderBufferDirect': own(sm.renderer, 'renderBufferDirect') ? idOf(sm.renderer.renderBufferDirect) : 'proto',
       'hudContainer.visibility': c && c.style ? String(c.style.visibility) : 'none',
+      // The two light switches (gfxDebug weaponLights / setupLights) are module state, not scene state: the report is the only place they can be read.
+      'gfxDebug.weaponLights': lightsRep ? String(lightsRep.weaponsEnabled) : 'none',
+      'gfxDebug.setupLights': lightsRep ? String(lightsRep.setupEnabled) : 'none',
     };
     return { nodes, handles };
   })()`;

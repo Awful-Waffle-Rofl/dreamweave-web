@@ -99,7 +99,9 @@ const rig = makeRig();
 {
   const f = sessionFrames(rig, mulberry32(1), NOISE[0], 0);
   const costKeys = Object.keys(f[0].cost).sort();
-  check('recorder output: every frame has the recorder cost keys and no others', JSON.stringify(costKeys) === JSON.stringify([...COST_KEYS].sort()), `${costKeys.length} cost keys`);
+  // The rig has no GPU timer extension, so gpuMs is ABSENT (unavailable, never 0); every other cost key is present.
+  const expectKeys = COST_KEYS.filter((k) => k !== 'gpuMs');
+  check('recorder output: every frame has the recorder cost keys and no others (gpuMs absent: the rig has no GPU timer)', JSON.stringify(costKeys) === JSON.stringify([...expectKeys].sort()) && f.every((fr) => !('gpuMs' in fr.cost)), `${costKeys.length} cost keys`);
   check('recorder output: context holds only counts and state', Object.keys(f[0].context).every((k) => (CONTEXT_KEYS as readonly string[]).includes(k)), JSON.stringify(f[0].context));
   const s = seriesOfFrames(f);
   check('seriesOfFrames: work is the phases summed, one value per frame, in the plausible range', s.workFrames.length === FRAMES && s.workFrames.every((v) => v > 5 && v < 40), `median ${median(s.workFrames).toFixed(2)} ms over ${s.workFrames.length} frames`);
