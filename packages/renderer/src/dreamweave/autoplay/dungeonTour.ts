@@ -27,7 +27,7 @@
  */
 import type { Route } from '@ac/shared';
 import { bridgeAcross, findRoute, cellStandPoint, walksNoFall, type CellGraph, type Vec3 } from '../../agent/cellPath.js';
-import { mapCoordsText } from '../../agent/RoutineEngine.js';
+import { mapCoordsText } from './mapCoords.js';
 import { AUTO_COPY } from './copy.js';
 import { PATROL_ROUTE_NAME } from './patrolRing.js';
 
