@@ -326,6 +326,7 @@ export class QuestCatalogClient {
     }
     if (this.latestHash !== null && this.latestHash !== hash) return; // a newer catalog started arriving while this one was verified
     this.held = { hash, entries };
+    this.gaveUp.clear(); // a verified install ends the failed episode: status and publishing work again
     this.sets.delete(hash);
     // A CatalogState for a newer hash may have been asked for while this one was verified: its record stays.
     if (this.serverHash === null || this.serverHash === hash) this.pending = null;

@@ -195,6 +195,7 @@ export class QuestLogPanel {
   close(): void {
     if (this.root) this.deps.onClose?.();
     if (this.searchTimer !== null) { clearTimeout(this.searchTimer); this.searchTimer = null; }
+    this.rowCache.clear(); // detached row trees would otherwise stay referenced until the next open
     this.root?.remove();
     this.root = null;
     this.opacity = null;
@@ -432,15 +433,24 @@ export class QuestLogPanel {
     const body = this.el('div', 'dwql-body');
     // Near the end of the drawn rows: draw the next page (the rows already drawn are reused, so this only adds).
     body.addEventListener('scroll', () => {
-      const v = this.listView;
-      if (!v || this.renderedRows >= v.groups.reduce((n, g) => n + g.rows.length, 0)) return;
+      if (this.renderedRows >= this.totalRows()) return;
       if (body.scrollTop + body.clientHeight < body.scrollHeight - LIST_APPEND_MARGIN_PX) return;
       this.renderLimit += LIST_PAGE_ROWS;
       this.redrawList();
     });
+    // End jumps to the last match: draw every remaining page first, then scroll to the bottom.
+    body.addEventListener('keydown', (ev) => {
+      if ((ev as KeyboardEvent).key !== 'End' || (ev.target as HTMLElement).tagName === 'INPUT') return;
+      ev.preventDefault();
+      this.renderLimit = Math.max(this.renderLimit, this.totalRows());
+      this.redrawList();
+      body.scrollTop = body.scrollHeight;
+    });
     root.replaceChildren(this.titleBar(), head, tabRow, controls, body, this.gripEl());
     return { level, tabs, search, hide, body };
   }
+
+  private totalRows(): number { return this.listView ? this.listView.groups.reduce((n, g) => n + g.rows.length, 0) : 0; }
 
   private redrawList(): void {
     if (this.root && this.lastSrc) { this.lastSig = ''; this.renderList(this.root, this.lastSrc); }
@@ -467,11 +477,12 @@ export class QuestLogPanel {
     const used = new Map<string, { sig: string; el: HTMLElement }>();
     let budget = this.renderLimit;
     for (const g of view.groups) {
-      if (budget <= 0) break;
-      nodes.push(this.el('div', 'dwql-group', `${g.label}  ${g.count}`));
+      let headed = false;
       for (const r of g.rows) {
-        if (budget <= 0) break;
-        budget--;
+        // Past the page, only the tracked quest's row is still drawn (with its group header), so the player always sees it.
+        if (budget <= 0 && !r.tracked) continue;
+        if (!headed) { nodes.push(this.el('div', 'dwql-group', `${g.label}  ${g.count}`)); headed = true; }
+        if (budget > 0) budget--;
         const rsig = JSON.stringify(r);
         const hit = this.rowCache.get(r.questId);
         const entry = hit && hit.sig === rsig ? hit : { sig: rsig, el: this.buildListRow(r) };
@@ -480,7 +491,7 @@ export class QuestLogPanel {
       }
     }
     this.rowCache = used;
-    this.renderedRows = this.renderLimit - Math.max(0, budget);
+    this.renderedRows = this.renderLimit - budget; // rows drawn by budget; a tracked row drawn past the page is extra
     if (view.groups.length === 0 && view.completedCount === 0) nodes.push(this.el('div', 'dwql-note', LIST_EMPTY_TEXT));
     if (view.completedCount > 0) {
       const b = this.btn(this.showCompleted ? 'Hide completed' : `Show completed (${view.completedCount})`, () => {
@@ -492,9 +503,24 @@ export class QuestLogPanel {
     }
     // Moving nodes drops focus; a reused row keeps its button, so put focus back on it (keyboard navigation survives a refresh).
     const active = this.doc.activeElement as HTMLElement | null;
+    const inBody = !!active && active !== this.doc.body && sh.body.contains(active);
+    const activeRowId = inBody ? (active!.closest('.dwql-row') as HTMLElement | null)?.dataset.questId : undefined;
+    const activeToggle = inBody && active!.classList.contains('dwql-completed-toggle');
     sh.body.replaceChildren(...nodes);
-    if (active && active !== this.doc.body && sh.body.contains(active) && this.doc.activeElement !== active) active.focus();
+    if (inBody && this.doc.activeElement !== active) {
+      // A reused element is focused again as it is; a rebuilt row or toggle gets focus on its matching control.
+      if (sh.body.contains(active!)) active!.focus();
+      else if (activeRowId !== undefined) {
+        const row = [...sh.body.querySelectorAll<HTMLElement>('.dwql-row')].find((r) => r.dataset.questId === activeRowId);
+        row?.querySelector<HTMLElement>('button')?.focus();
+      } else if (activeToggle) sh.body.querySelector<HTMLElement>('.dwql-completed-toggle')?.focus();
+    }
     sh.body.scrollTop = scroll;
+    // A page that does not overflow the box by the margin can never fire a scroll event: draw the next page until it does or all rows are drawn.
+    if (sh.body.clientHeight > 0 && this.renderedRows < this.totalRows() && sh.body.scrollHeight - sh.body.clientHeight < LIST_APPEND_MARGIN_PX) {
+      this.renderLimit += LIST_PAGE_ROWS;
+      this.redrawList();
+    }
   }
 
   private buildListRow(r: ListRowView): HTMLElement {

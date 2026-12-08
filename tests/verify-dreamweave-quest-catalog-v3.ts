@@ -896,15 +896,89 @@ describe('Quest List: debounced search and incremental rows (happy-dom)', () => 
     } finally { vi.useRealTimers(); }
   });
 
-  it('scrolling near the end reveals the next page, and the rows already drawn are kept', async () => {
+  /** happy-dom has no layout: give an element scroll geometry the test controls. */
+  const geometry = (el: HTMLElement, g: { scrollHeight: number; clientHeight: number; scrollTop: number }): void => {
+    Object.defineProperty(el, 'scrollHeight', { get: () => g.scrollHeight, configurable: true });
+    Object.defineProperty(el, 'clientHeight', { get: () => g.clientHeight, configurable: true });
+    Object.defineProperty(el, 'scrollTop', { get: () => g.scrollTop, set: (v: number) => { g.scrollTop = v; }, configurable: true });
+  };
+
+  it('scrolling near the end reveals the next page; a scroll far from the end does not; drawn rows are kept', async () => {
     const ref = { v: mkEntries(1200) };
     const m = await mountList(ref);
+    const g = { scrollHeight: 6000, clientHeight: 400, scrollTop: 0 };
+    geometry(m.body, g);
     const first = m.rows()[0];
+    m.body.dispatchEvent(new m.win.Event('scroll')); // at the top: 5,200 px from the end
+    expect(m.rows().length).toBe(LIST_PAGE_ROWS);
+    g.scrollTop = 5000; // 600 px from the end: still outside the margin
+    m.body.dispatchEvent(new m.win.Event('scroll'));
+    expect(m.rows().length).toBe(LIST_PAGE_ROWS);
+    g.scrollTop = 5400; // within 300 px of the end
     m.body.dispatchEvent(new m.win.Event('scroll'));
     expect(m.rows().length).toBe(LIST_PAGE_ROWS * 2);
     expect(m.rows()[0]).toBe(first);
-    for (let i = 0; i < 30; i++) m.body.dispatchEvent(new m.win.Event('scroll'));
-    expect(m.rows().length).toBe(1200); // every row can be reached, and no more than exist
+  });
+
+  it('a page that does not overflow the box is followed by the next page until it does', async () => {
+    const ref = { v: mkEntries(200) };
+    const m = await mountList(ref);
+    // Rows are short and the window tall: 500 px of content in a 400 px box never scrolls, so no scroll event could ask for more.
+    geometry(m.body, { scrollHeight: 500, clientHeight: 400, scrollTop: 0 });
+    m.update();
+    m.type('quest'); m.search.dispatchEvent(new m.win.KeyboardEvent('keydown', { key: 'Enter' }));
+    expect(m.rows().length).toBe(200); // the stubbed geometry never grows, so every page was appended
+  });
+
+  it('End draws every remaining page and jumps to the last match', async () => {
+    const ref = { v: mkEntries(500) };
+    const m = await mountList(ref);
+    const g = { scrollHeight: 90_000, clientHeight: 400, scrollTop: 0 };
+    geometry(m.body, g);
+    expect(m.rows().length).toBe(LIST_PAGE_ROWS);
+    m.rows()[0].querySelector('button')!.focus();
+    m.body.dispatchEvent(new m.win.KeyboardEvent('keydown', { key: 'End', bubbles: true }));
+    expect(m.rows().length).toBe(500);
+    expect(m.rows().at(-1)!.dataset.questId).toBe('quest_79'); // the last match in list order (level, then title)
+    expect(g.scrollTop).toBe(90_000);
+  });
+
+  it('the tracked quest stays drawn even when it falls past the first page, with its group header', async () => {
+    const ref = { v: mkEntries(500, (i) => i === 400), tracked: 'quest_400' };
+    const m = await mountList(ref);
+    expect(m.rows().length).toBe(LIST_PAGE_ROWS); // the tracked row sorts first in its group, so the page is full of it plus 59
+    const ids = m.rows().map((r) => r.dataset.questId);
+    expect(ids).toContain('quest_400');
+    const ref2 = { v: mkEntries(500), tracked: 'quest_450' }; // tracked sorts first in the only group: it is on the first page
+    const m2 = await mountList(ref2);
+    expect(m2.rows()[0].dataset.questId).toBe('quest_450');
+    // A tracked row that would sort beyond the page: another group's rows fill the page first.
+    const ref3 = { v: mkEntries(500, (i) => i < 100), tracked: 'quest_450' };
+    const m3 = await mountList(ref3);
+    const ids3 = m3.rows().map((r) => r.dataset.questId);
+    expect(ids3.length).toBe(LIST_PAGE_ROWS + 1);
+    expect(ids3.at(-1)).toBe('quest_450');
+    const headers = [...m3.doc.querySelectorAll('.dwql-group')].map((x) => x.textContent);
+    expect(headers).toEqual(['In progress  100', 'Not started  400']); // the tracked row's group has its header
+    expect(m3.doc.querySelector('.dwql-tracked')!.textContent).toBe('Synthetic Quest 450');
+  });
+
+  it('typing then closing and reopening within the debounce leaves no stale filter', async () => {
+    vi.useFakeTimers();
+    try {
+      const ref = { v: mkEntries(300) };
+      const m = await mountList(ref);
+      m.type('quest 2'); // timer pending
+      m.panel.close();
+      m.panel.open();
+      m.update();
+      const body = m.doc.querySelector('.dwql-body') as HTMLElement;
+      const rebuild = vi.spyOn(body, 'replaceChildren');
+      vi.advanceTimersByTime(SEARCH_DEBOUNCE_MS + 5);
+      expect(rebuild).not.toHaveBeenCalled(); // the old timer never fired
+      expect((m.doc.querySelector('.dwql-search') as HTMLInputElement).value).toBe('');
+      expect(m.rows().length).toBe(LIST_PAGE_ROWS); // unfiltered
+    } finally { vi.useRealTimers(); }
   });
 
   it('5 fast keystrokes cause one rebuild; Enter and an emptied box apply at once', async () => {
@@ -949,5 +1023,97 @@ describe('Quest List: debounced search and incremental rows (happy-dom)', () => 
     expect(inProgress).toContain('quest_1'); // quest_1 moved into it
     expect(inProgress).not.toContain('quest_30'); // quest_30 left it
     expect(after.get('quest_1')).toBe(before.get('quest_1')); // its row text did not change, so the element is reused
+  });
+});
+
+describe('Quest List: row cache and focus', () => {
+  const entry = (i: number, over: Partial<CatalogEntry['reward']> = {}): CatalogEntry => ({
+    exclusive: false, hasCooldown: false, hasReset: false, tier: 1, levelMin: 0, levelRec: 0, levelMax: 0, giverWcid: 0, questId: `q${i}`, title: `Quest ${i}`, giverName: '', categories: 0,
+    reward: { status: 'derived', random: false, varies: false, partial: false, lines: ['100 XP', 'A Ring'], ...over },
+  });
+  const status = (n: number) => Array.from({ length: n }, () => ({ primary: false, started: false, complete: false, cooldown: false, eligible: true, maxSolvesReached: false, kind: 'once' as const, group: 'notStarted' as const, availableAtUnix: 0 }));
+  const build = (cats: CatalogEntry[]) => mergeCatalogStatus({ hash: GOLDEN_HASH, entries: cats }, { hash: GOLDEN_HASH, serverNowUnix: NOW, records: status(cats.length) });
+  async function listOf(initial: CatalogEntry[]) {
+    const win = await loadDomWindow();
+    const doc: Document = win.document;
+    const panel = new QuestLogPanel(doc, doc.body, {
+      requestPage: () => true, track: () => {}, random: () => {}, requestList: () => true, playerLevel: () => 100,
+      loadPosition: () => null, savePosition: () => {}, isDisabled: () => false,
+    });
+    panel.open();
+    let rev = 1;
+    const state = { entries: build(initial), tracked: undefined as string | undefined };
+    const update = (): void => panel.update(rev * 1000, rev++, () => buildLogView(null, 0), false, () => ({ entries: state.entries, serverNowUnix: NOW, trackedId: state.tracked }));
+    update();
+    const row = (id: string): HTMLElement => [...doc.querySelectorAll<HTMLElement>('.dwql-row')].find((r) => r.dataset.questId === id)!;
+    return { doc, panel, state, update, row };
+  }
+
+  it('a row whose content changed is rebuilt with the new text; a sibling stays the same element', async () => {
+    const m = await listOf([entry(1), entry(2)]);
+    const sibling = m.row('q2');
+    const expectChanged = (id: string, text: string, before: HTMLElement): HTMLElement => {
+      const now = m.row(id);
+      expect(now).not.toBe(before);
+      expect(now.textContent).toContain(text);
+      expect(m.row('q2')).toBe(sibling);
+      return now;
+    };
+    let r1 = m.row('q1');
+    m.state.entries = build([entry(1, { lines: ['100 XP', 'A Brand New Ring'] }), entry(2)]);
+    m.update();
+    r1 = expectChanged('q1', 'A Brand New Ring', r1);
+    m.state.entries = build([entry(1, { lines: ['100 XP', 'A Brand New Ring'], random: true }), entry(2)]);
+    m.update();
+    r1 = expectChanged('q1', 'Chance', r1);
+    m.state.tracked = 'q1';
+    m.update();
+    r1 = expectChanged('q1', 'Tracking', r1);
+    expect(r1.querySelector('.dwql-tracked')).toBeTruthy();
+    m.state.entries = build([{ ...entry(1, { lines: ['100 XP', 'A Brand New Ring'], random: true }), levelMin: 150 }, entry(2)]);
+    m.update();
+    expectChanged('q1', 'Lv 150+', r1);
+  });
+
+  it('focus moves to the matching control when the focused row is rebuilt', async () => {
+    const m = await listOf([entry(1), entry(2)]);
+    const btn = m.row('q1').querySelector('button') as HTMLElement;
+    btn.focus();
+    expect(m.doc.activeElement).toBe(btn);
+    m.state.entries = build([entry(1, { lines: ['changed'] }), entry(2)]);
+    m.update();
+    const rebuilt = m.row('q1').querySelector('button') as HTMLElement;
+    expect(rebuilt).not.toBe(btn);
+    expect(m.doc.activeElement).toBe(rebuilt);
+  });
+
+  it('close drops the row cache (no detached rows stay referenced)', async () => {
+    const m = await listOf([entry(1), entry(2)]);
+    const cache = (m.panel as unknown as { rowCache: Map<string, unknown> }).rowCache;
+    expect(cache.size).toBe(2);
+    m.panel.close();
+    expect(cache.size).toBe(0);
+  });
+});
+
+describe('F-A: a late install after a give-up recovers on its own', () => {
+  it('chunks arriving after the cap still install, ask for the status, and publish the list', async () => {
+    const r = rig();
+    const c = await catalogOf(specs(3));
+    void r.feed.requestList();
+    await settle(() => count(r, 9) === 1);
+    r.deliver(stateBytes(c.hash, 3));
+    for (let i = 0; i < 3; i++) r.advance(CATALOG_RETRY_MS + 100);
+    expect(r.store.listStalled).toBe(true);
+    r.deliver(chunkBytes(c.hash, 0, 1, 3, c.raws)); // the server's chunks finally arrive
+    await settle(() => r.feed.catalog.catalog !== null);
+    await settle(() => count(r, 10) >= 1);
+    r.deliver(statusBytes(c.hash, 0, 3, [[0, 4, 0], [0, 4, 0], [0, 4, 0]]));
+    expect(r.store.fullLog?.length).toBe(3);
+    expect(r.store.listStalled).toBe(false);
+    r.advance(1500);
+    r.deliver(trackerBytes(3));
+    r.advance(1500);
+    expect(count(r, 10)).toBeGreaterThanOrEqual(2); // later Tracker updates ask again
   });
 });

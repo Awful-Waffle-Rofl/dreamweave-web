@@ -42,13 +42,13 @@ const settle = async (): Promise<void> => { await frame(); await frame(); };
     firstPaint.push(performance.now() - t0);
     await settle();
     const input = document.querySelector('.dwql-search') as HTMLInputElement;
-    // One keystroke: script time from the input event to the DOM being rebuilt (the debounce, if any, is awaited and reported separately by the harness).
+    // Applying one search: the input event, then Enter, which applies at once so the rebuild itself is inside the timed region (a bare input event only arms the 120 ms debounce).
     input.value = 'Quest 1';
     t0 = performance.now();
     input.dispatchEvent(new Event('input'));
-    const sync = performance.now() - t0;
-    search.push(sync);
-    await new Promise((r) => setTimeout(r, 200)); // past any debounce
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
+    search.push(performance.now() - t0);
+    await new Promise((r) => setTimeout(r, 200)); // past any leftover debounce
     await settle();
     // A status refresh: the same catalog with a few changed records, delivered as a new array (revision moves).
     input.value = '';
@@ -63,7 +63,7 @@ const settle = async (): Promise<void> => { await frame(); await frame(); };
   }
   return {
     rows: document.querySelectorAll('.dwql-row').length,
-    firstRenderMs: median(first), firstRenderPaintedMs: median(firstPaint), searchKeystrokeMs: median(search), statusRefreshMs: median(status),
+    firstRenderMs: median(first), firstRenderPaintedMs: median(firstPaint), searchApplyMs: median(search), statusRefreshMs: median(status),
     all: { first, firstPaint, search, status },
   };
 };
