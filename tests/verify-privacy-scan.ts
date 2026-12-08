@@ -71,10 +71,12 @@ function commit(repo: string, msg: string) {
   return git(repo, 'rev-parse', 'HEAD');
 }
 function envFor(extra: Record<string, string> = {}) {
-  const env: Record<string, string | undefined> = { ...process.env, ...GIT_ENV, HOME: dir, DREAMWEAVE_PRIVATE_PATTERNS: join(dir, 'no-such-patterns.txt'), ...extra };
+  const env: Record<string, string | undefined> = { ...process.env, ...GIT_ENV, HOME: dir, ...extra };
   // The ambient shell must not decide a test.
   if (!('DREAMWEAVE_ALLOW_PRIVATE_PUSH' in extra)) delete env.DREAMWEAVE_ALLOW_PRIVATE_PUSH;
   if (!('DREAMWEAVE_PRIVACY_NO_FETCH' in extra)) delete env.DREAMWEAVE_PRIVACY_NO_FETCH;
+  // No patterns file unless a test sets one: HOME is the temp dir, so the default path does not exist.
+  if (!('DREAMWEAVE_PRIVATE_PATTERNS' in extra)) delete env.DREAMWEAVE_PRIVATE_PATTERNS;
   return env as NodeJS.ProcessEnv;
 }
 /** Run the scan as git's pre-push hook would feed it: one row per pushed ref. */
@@ -130,10 +132,14 @@ describe('Layer A: the generic rules', () => {
       expect([ok, scanLayerA(`x ${ok}`)]).toEqual([ok, []]);
     }
   });
-  it('honours the waiver marker on the same line, in Layer A only', () => {
-    const line = `${unixHome(USER_A)} // privacy-scan: allow`;
-    expect(scanLayerA(line)).toEqual([]);
-    expect(scanLayerB(line, [/casey/gi]).length).toBe(1);
+  it('honours a waiver only for the values it names, in file content, in Layer A only', () => {
+    const named = `${unixHome(USER_A)} // privacy-scan: allow ${HOME_A}`;
+    expect(scanLayerA(named)).toEqual([]);
+    expect(scanLayerA(`${unixHome(USER_A)} // privacy-scan: allow`).map((h) => h.kind)).toEqual(['home path']); // a bare marker waives nothing
+    const other = `${unixHome(USER_A)} ${lanIp(10, 9, 8, 7)} // privacy-scan: allow ${lanIp(10, 9, 8, 7)}`;
+    expect(scanLayerA(other).map((h) => h.kind)).toEqual(['home path']); // the address is waived, the path is not
+    expect(scanLayerA(named, { waiver: false }).length).toBeGreaterThan(0); // messages and file names never waive
+    expect(scanLayerB(named, [/casey/gi]).length).toBeGreaterThan(0);
   });
 });
 
@@ -225,7 +231,7 @@ describe('Layer B: the personal pattern file outside the repo', () => {
   });
   it('is skipped with a one-line notice when the file is missing, and Layer A still runs', () => {
     branchWith('feat', { 'ops.md': `ssh into ${HOST_NAME}\n${unixHome(USER_A)}\n` });
-    const r = pushBranch('feat'); // DREAMWEAVE_PRIVATE_PATTERNS points at a missing file
+    const r = pushBranch('feat'); // no patterns file at the default path
     expect(r.raw).toMatch(/Layer B skipped \(no personal patterns file/);
     expect(r.raw.match(/Layer B skipped/g)).toHaveLength(1);
     expect(r.code).toBe(1); // the home path
@@ -246,12 +252,10 @@ describe('Layer B: the personal pattern file outside the repo', () => {
     expect(r.status).toBe(1);
     expect(r.stderr).toContain(HOST_NAME);
   });
-  it('names a bad line by NUMBER only, ignores it, and keeps the other patterns', () => {
+  it('names a bad pattern by line NUMBER only, and blocks instead of skipping it', () => {
     writeFileSync(patterns, `(unclosed\n.*\n${HOST_NAME}\n`);
-    const l = loadLayerB(patterns);
-    expect(l.regexes).toHaveLength(1);
-    expect(l.warnings).toEqual(['line 1 is not a valid regular expression and was ignored', 'line 2 matches the empty string and was ignored']);
-    expect(scanLayerB(`x ${HOST_NAME}`, l.regexes)).toEqual([{ kind: 'personal pattern', text: HOST_NAME }]);
+    expect(() => loadLayerB(patterns)).toThrow(/line 1 is not a valid regular expression; line 2 matches the empty string/);
+    try { loadLayerB(patterns); } catch (e) { expect(String((e as Error).message)).not.toContain('unclosed'); }
   });
   it('--layer-a-only (CI) stays silent about Layer B', () => {
     branchWith('feat', { 'ops.md': 'fine\n' });
@@ -390,6 +394,14 @@ describe('CI runs the scanner from the BASE branch', () => {
     const r = runCi(commit(work, 'clean'));
     expect([r.code, r.out.includes('using the scanner from origin/main')]).toEqual([0, true]);
   });
+  it('no bootstrap unless the PR itself adds the scanner: a base that lost it fails the check', () => {
+    git(work, 'checkout', '-q', '-b', 'pr', 'main');
+    write(work, 'docs/ok.md', 'fine\n');
+    const r = runCi(commit(work, 'unrelated change'));
+    expect(r.code).toBe(1);
+    expect(r.err + r.out).toContain('nothing can judge this PR');
+    expect(r.out).not.toContain('BOOTSTRAP');
+  });
   it('bootstrap: with no scanner on the base it falls back to the PR head copy and says so', () => {
     git(work, 'checkout', '-q', '-b', 'pr', 'main');
     for (const f of SCANNER_FILES) write(work, f, readFileSync(join(ROOT, f), 'utf8'));
@@ -499,6 +511,259 @@ describe('tools/githooks/pre-push runs the scan first', () => {
     const r = hook(`refs/heads/bad ${git(work, 'rev-parse', 'bad')} refs/heads/bad ${ZERO}\n`, { DREAMWEAVE_ALLOW_PRIVATE_PUSH: '1' });
     expect(r.code).toBe(0);
     expect(r.err).toContain('WARNING');
+  });
+});
+
+describe('Layer A rules, review round: spellings, waiver, allowlists', () => {
+  it('catches a path followed by sentence punctuation, and the Git Bash, Cygwin and WSL UNC spellings', () => {
+    const cases = [
+      `see ${HOME_A}.`, `${HOME_A}. Then`, `${HOME_A}-`, `${HOME_A}_`, ['C:', 'Users', 'casey.'].join('\\'),
+      ['', 'c', 'Users', USER_A, 'source'].join('/'), ['', 'cygdrive', 'c', 'Users', USER_A, 'x'].join('/'),
+      ['\\\\wsl$', 'Ubuntu', 'home', USER_A, 'x'].join('\\'), ['\\\\\\\\wsl$', 'Ubuntu', 'home', USER_A].join('\\\\'),
+      ['\\\\wsl.localhost', 'Ubuntu', 'home', USER_A].join('\\'),
+    ];
+    for (const l of cases) expect([l, scanLayerA(l).map((h) => h.kind)]).toEqual([l, ['home path']]);
+    // The reported text drops the trailing punctuation.
+    expect(scanLayerA(`${HOME_A}. Then`)[0]!.text).toBe(HOME_A);
+  });
+  it('still lets placeholder users through in the new spellings', () => {
+    for (const l of [['', 'c', 'Users', 'jdoe', 'x'].join('/'), ['\\\\wsl$', 'Ubuntu', 'home', 'user'].join('\\'), `${unixHome('runner', '')}.`]) {
+      expect([l, scanLayerA(l)]).toEqual([l, []]);
+    }
+  });
+  it('git@ and noreply@ pass only on the hosts that use them', () => {
+    for (const ok of [mail('git', 'github.com'), mail('git', 'gitlab.com'), mail('noreply', 'github.com'), mail('noreply', 'anthropic.com')]) {
+      expect([ok, scanLayerA(`x ${ok}`)]).toEqual([ok, []]);
+    }
+    for (const bad of [mail('git', 'git.corp-internal.net'), mail('noreply', 'corp-internal.net'), mail('no-reply', 'corp.test')]) {
+      expect([bad, scanLayerA(`x ${bad}`).map((h) => h.kind)]).toEqual([bad, ['email']]);
+    }
+  });
+  it('an extension only passes as a TLD when nothing dotted precedes it', () => {
+    for (const bad of [mail('casey', 'mail.corp.test.md'), mail('casey', 'corp.test.sh'), mail('casey', 'corp.test.py')]) {
+      expect([bad, scanLayerA(`x ${bad}`).map((h) => h.kind)]).toEqual([bad, ['email']]);
+    }
+    expect(scanLayerA(`x ${mail('sprite', '2x.png')}`)).toEqual([]);
+  });
+  it('catches an email on a short line', () => {
+    expect(scanLayerA(mail('a', 'b.cc')).map((h) => h.kind)).toEqual(['email']);
+  });
+  it('allows exactly the documented 10.0.x test addresses, not their whole subnets', () => {
+    for (const ip of [lanIp(10, 0, 0, 9), lanIp(10, 0, 0, 50), lanIp(10, 0, 1, 12), lanIp(10, 0, 2, 21)]) expect(scanLayerA(`h ${ip}`)).toEqual([]);
+    for (const ip of [lanIp(10, 0, 0, 10), lanIp(10, 0, 0, 77), lanIp(10, 0, 1, 99), lanIp(10, 0, 3, 4)]) {
+      expect([ip, scanLayerA(`h ${ip}`).map((h) => h.text)]).toEqual([ip, [ip]]);
+    }
+  });
+  it('does not honour the waiver in a commit message or a file name', () => {
+    git(work, 'checkout', '-q', '-b', 'feat', 'main');
+    write(work, 'docs/ok.md', 'clean\n');
+    git(work, 'add', '-A');
+    git(work, 'commit', '-q', '-m', `from ${HOME_A} privacy-scan: allow ${HOME_A}`);
+    const r = pushBranch('feat');
+    expect(r.code).toBe(1);
+    expect(r.err).toContain('message:1: [home path]');
+  });
+});
+
+describe('what the diff shows: binary files and odd line endings', () => {
+  it('scans a file git calls binary (a NUL byte), as text', () => {
+    git(work, 'checkout', '-q', '-b', 'feat', 'main');
+    writeFileSync(join(work, 'nul.txt'), Buffer.from(`x\0\n${HOME_A}/y\n`));
+    commit(work, 'nul');
+    const r = pushBranch('feat');
+    expect(r.code).toBe(1);
+    expect(r.err).toContain(`nul.txt:2: [home path] ${HOME_A}`);
+  });
+  it('scans a file marked -diff in .gitattributes', () => {
+    git(work, 'checkout', '-q', '-b', 'feat', 'main');
+    write(work, '.gitattributes', '*.dat -diff\n');
+    write(work, 'x.dat', `${lanIp(10, 9, 8, 7)}\n`);
+    commit(work, 'attr');
+    const r = pushBranch('feat');
+    expect(r.code).toBe(1);
+    expect(r.err).toContain(`x.dat:1: [private IP] ${lanIp(10, 9, 8, 7)}`);
+  });
+  it('a lone CR inside an added line does not hide the lines after it', () => {
+    git(work, 'checkout', '-q', '-b', 'feat', 'main');
+    writeFileSync(join(work, 'cr.txt'), `line one\rfoo\n${HOME_A}/a\n${lanIp(10, 9, 8, 7)}\n`);
+    commit(work, 'cr');
+    const r = pushBranch('feat');
+    expect(r.code).toBe(1);
+    expect(r.err).toContain(`cr.txt:2: [home path] ${HOME_A}`);
+    expect(r.err).toContain(`cr.txt:3: [private IP] ${lanIp(10, 9, 8, 7)}`);
+  });
+});
+
+describe('Layer B errors block (exit 2) and never show the pattern', () => {
+  const SECRET = 'zebra-secret-pattern';
+  function run(extra: Record<string, string>) {
+    branchWith('feat', { 'ops.md': `note ${SECRET}-text quux\n` });
+    return pushBranch('feat', extra);
+  }
+  it('an unreadable patterns file', () => {
+    if (process.getuid?.() === 0) return; // root reads mode 000
+    writeFileSync(patterns, `${SECRET}\n`, { mode: 0o000 });
+    const r = run({ DREAMWEAVE_PRIVATE_PATTERNS: patterns });
+    expect([r.code, r.err.includes('cannot be read'), r.err.includes(SECRET)]).toEqual([2, true, false]);
+  });
+  it('a directory where the file should be', () => {
+    mkdirSync(patterns);
+    expect(run({ DREAMWEAVE_PRIVATE_PATTERNS: patterns }).code).toBe(2);
+  });
+  it('an explicit path that is missing (the default path may be missing, an explicit one may not)', () => {
+    const r = run({ DREAMWEAVE_PRIVATE_PATTERNS: join(dir, 'typo.txt') });
+    expect([r.code, r.err.includes('does not exist')]).toEqual([2, true]);
+  });
+  it('an invalid pattern, a pattern that matches the empty string, and a zero-width pattern', () => {
+    branchWith('feat', { 'ops.md': `note ${SECRET}-text quux\n` });
+    for (const [body, want] of [[`(${SECRET}\n`, 'line 1 is not a valid'], [`${SECRET}|\n`, 'line 1 matches the empty string'], [`# c\n(?=${SECRET})\n`, 'line 2 matches zero-width']] as const) {
+      writeFileSync(patterns, body);
+      const r = pushBranch('feat', { DREAMWEAVE_PRIVATE_PATTERNS: patterns });
+      expect([body, r.code, r.err.includes(want), r.err.includes(SECRET)]).toEqual([body, 2, true, false]);
+    }
+  });
+  it('translates \\< and \\> to word edges, so the pattern means what an ERE user wrote', () => {
+    writeFileSync(patterns, '\\<quux\\>\n');
+    const l = loadLayerB(patterns);
+    expect(scanLayerB('a quux b', l.regexes, l.lines)).toHaveLength(1);
+    expect(scanLayerB('a quuxy b', l.regexes, l.lines)).toHaveLength(0);
+  });
+  it('a missing DEFAULT file is still just a skip', () => {
+    branchWith('feat2', { 'ops.md': 'fine\n' });
+    expect(pushBranch('feat2').code).toBe(0);
+  });
+});
+
+describe('a failed refresh of origin/main blocks, and so do shallow and missing upstreams', () => {
+  it('an unreachable remote exits 2 (the rewrite guard would prove nothing), and NO_FETCH=1 is the opt-out', () => {
+    branchWith('feat', { 'ok.md': 'fine\n' });
+    git(work, 'remote', 'set-url', 'origin', join(dir, 'does-not-exist.git'));
+    const r = pushBranch('feat');
+    expect(r.code).toBe(2);
+    expect(r.err).toContain('could not refresh origin/main');
+    expect(r.err).toContain('DREAMWEAVE_PRIVACY_NO_FETCH=1');
+    expect(pushBranch('feat', { DREAMWEAVE_PRIVACY_NO_FETCH: '1' }).code).toBe(0);
+  });
+  it('a shallow clone exits 2, with the same opt-out', () => {
+    const shallow = join(dir, 'shallow');
+    git(dir, 'clone', '-q', '--depth', '1', `file://${remote}`, shallow);
+    git(shallow, 'checkout', '-q', '-b', 'feat');
+    write(shallow, 'a.md', 'x\n');
+    commit(shallow, 'work');
+    const sha = git(shallow, 'rev-parse', 'HEAD');
+    const r = prePush(shallow, [{ ref: 'refs/heads/feat', sha }]);
+    expect(r.code).toBe(2);
+    expect(r.err).toContain('shallow clone');
+    expect(prePush(shallow, [{ ref: 'refs/heads/feat', sha }], { DREAMWEAVE_PRIVACY_NO_FETCH: '1' }).code).toBe(0);
+  });
+  it('a missing origin/main exits 2 unless NO_FETCH=1', () => {
+    const lone = join(dir, 'lone');
+    mkdirSync(lone);
+    git(lone, 'init', '-q', '-b', 'main');
+    write(lone, 'a.md', 'x\n');
+    const sha = commit(lone, 'only');
+    expect(prePush(lone, [{ ref: 'refs/heads/main', sha }]).code).toBe(2);
+    expect(prePush(lone, [{ ref: 'refs/heads/main', sha }], { DREAMWEAVE_PRIVACY_NO_FETCH: '1' }).code).toBe(0);
+  });
+});
+
+describe('a branch rebased onto a main that already carries matches', () => {
+  /** main gains a commit with a leak (already public, another task cleans it); feat was pushed before that. */
+  function setup(ownFile: string) {
+    git(work, 'checkout', '-q', '-b', 'feat', 'main');
+    write(work, 'feat.md', 'clean feature\n');
+    commit(work, 'feat 1');
+    git(work, 'push', '-q', '--no-verify', 'origin', 'feat');
+    const oldTip = git(work, 'rev-parse', 'feat');
+    git(work, 'checkout', '-q', 'main');
+    write(work, 'main-leak.md', `${HOME_A}\n${lanIp(10, 9, 8, 7)}\n`);
+    commit(work, 'main moved, with old matches');
+    git(work, 'push', '-q', '--no-verify', 'origin', 'main');
+    git(work, 'fetch', '-q', 'origin');
+    git(work, 'checkout', '-q', 'feat');
+    git(work, 'rebase', '-q', 'origin/main');
+    if (ownFile) { write(work, 'feat2.md', ownFile); commit(work, 'feat 2'); }
+    return oldTip;
+  }
+  it('is judged by its own commits only: the matches main already has do not block it', () => {
+    const oldTip = setup('more clean\n');
+    const r = prePush(work, [{ ref: 'refs/heads/feat', sha: git(work, 'rev-parse', 'feat'), remoteSha: oldTip }]);
+    expect([r.code, r.err]).toEqual([0, '']);
+  });
+  it('still catches a leak the branch adds itself, and names only that one', () => {
+    const oldTip = setup(`${unixHome('dana')}\n`);
+    const r = prePush(work, [{ ref: 'refs/heads/feat', sha: git(work, 'rev-parse', 'feat'), remoteSha: oldTip }]);
+    expect(r.code).toBe(1);
+    expect(r.err).toContain('feat2.md:1: [home path]');
+    expect(r.err).not.toContain('main-leak.md');
+  });
+});
+
+describe('who published it: identities, tag messages and ref names', () => {
+  function commitAs(name: string, email: string, msg: string) {
+    git(work, 'add', '-A');
+    const r = spawnSync('git', ['-C', work, 'commit', '-q', '-m', msg], { env: { ...process.env, ...GIT_ENV, GIT_AUTHOR_NAME: name, GIT_AUTHOR_EMAIL: email }, encoding: 'utf8' });
+    if (r.status !== 0) throw new Error(r.stderr);
+    return git(work, 'rev-parse', 'HEAD');
+  }
+  it('Layer A flags a real-looking author email on a pushed commit', () => {
+    git(work, 'checkout', '-q', '-b', 'feat', 'main');
+    write(work, 'a.md', 'x\n');
+    const sha = commitAs('Casey', mail('casey', 'corp.test'), 'clean');
+    const r = pushBranch('feat');
+    expect(r.code).toBe(1);
+    expect(r.err).toContain(`commit ${sha.slice(0, 10)} author: [email] ${mail('casey', 'corp.test')}`);
+  });
+  it('Layer B patterns apply to the author name and email', () => {
+    writeFileSync(patterns, `${HOST_NAME}\n`);
+    git(work, 'checkout', '-q', '-b', 'feat', 'main');
+    write(work, 'a.md', 'x\n');
+    commitAs(`Q ${HOST_NAME.toUpperCase()}`, 't@example.com', 'clean');
+    const r = pushBranch('feat', { DREAMWEAVE_PRIVATE_PATTERNS: patterns });
+    expect(r.code).toBe(1);
+    expect(r.err).toMatch(/author: \[personal pattern\] QUUX-PC/);
+    expect(r.err).not.toContain('(quux');
+  });
+  it('a placeholder identity passes, and CI mode does not look at identities', () => {
+    git(work, 'checkout', '-q', '-b', 'feat', 'main');
+    write(work, 'a.md', 'x\n');
+    commitAs('Casey', mail('casey', 'corp.test'), 'clean');
+    const ci = spawnSync('node', [SCAN, '--base', 'origin/main', '--head', 'feat', '--layer-a-only', '--repo', work], { encoding: 'utf8', env: envFor() });
+    expect([ci.status, ci.stderr]).toEqual([0, '']);
+    git(work, 'checkout', '-q', '-b', 'ok', 'main');
+    write(work, 'b.md', 'x\n');
+    commitAs('Casey', mail('12345+casey', 'users.noreply.github.com'), 'clean');
+    expect(pushBranch('ok')).toMatchObject({ code: 0 });
+  });
+  it('an annotated tag message is scanned', () => {
+    git(work, 'checkout', '-q', '-b', 'feat', 'main');
+    write(work, 'a.md', 'x\n');
+    commit(work, 'clean');
+    git(work, 'tag', '-a', 'v1', '-m', `released from ${HOME_A}`);
+    const r = prePush(work, [{ ref: 'refs/tags/v1', sha: git(work, 'rev-parse', 'v1') }]);
+    expect(r.code).toBe(1);
+    expect(r.err).toMatch(new RegExp(`tag v1:\\d+: \\[home path\\] ${HOME_A}`));
+  });
+  it('a ref name is scanned (Layer B)', () => {
+    writeFileSync(patterns, `${HOST_NAME}\n`);
+    branchWith(`fix-${HOST_NAME}`, { 'a.md': 'x\n' });
+    const r = pushBranch(`fix-${HOST_NAME}`, { DREAMWEAVE_PRIVATE_PATTERNS: patterns });
+    expect(r.code).toBe(1);
+    expect(r.err).toContain(`ref refs/heads/fix-${HOST_NAME}: [personal pattern] ${HOST_NAME}`);
+  });
+});
+
+describe('the pre-push hook is bounded in time', () => {
+  it('a runaway personal pattern blocks the push instead of stalling it (timeout, exit 124)', () => {
+    writeFileSync(patterns, '(a+)+$\n');
+    branchWith('feat', { 'x.md': `${'a'.repeat(40)}!\n` });
+    const r = spawnSync('bash', [PREPUSH], {
+      cwd: work, encoding: 'utf8', timeout: 30000,
+      input: `refs/heads/feat ${git(work, 'rev-parse', 'feat')} refs/heads/feat ${ZERO}\n`,
+      env: envFor({ DREAMWEAVE_PRIVATE_PATTERNS: patterns, DREAMWEAVE_PRIVACY_TIMEOUT: '2' }),
+    });
+    expect(r.status).toBe(124);
+    expect(r.stderr).toContain('timed out');
   });
 });
 

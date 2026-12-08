@@ -47,12 +47,18 @@ jobs:
           scan_dir="${RUNNER_TEMP:-/tmp}/privacy-scan"
           rm -rf "$scan_dir"
           mkdir -p "$scan_dir"
+          # Captured, not piped into grep -q: under pipefail an early grep exit makes git die of SIGPIPE.
+          scanner_change="$(git diff --name-status "origin/${BASE_REF}...${HEAD_SHA}" -- tools/privacy-scan.mjs || true)"
           if git show "origin/${BASE_REF}:tools/privacy-scan.mjs" > "$scan_dir/privacy-scan.mjs" 2>/dev/null \
             && git show "origin/${BASE_REF}:tools/privacy-scan-lib.mjs" > "$scan_dir/privacy-scan-lib.mjs" 2>/dev/null; then
             echo "privacy-scan: using the scanner from origin/${BASE_REF}"
-          else
-            echo "::notice::privacy-scan BOOTSTRAP: origin/${BASE_REF} has no scanner yet, so this run uses the PR head's copy"
-            echo "privacy-scan: BOOTSTRAP: origin/${BASE_REF} has no scanner yet; using the PR head's copy (first run only)"
+          elif [[ "$scanner_change" == A* ]]; then
+            # Only the PR that introduces the scanner may judge itself; nothing else gets this fallback.
+            echo "::notice::privacy-scan BOOTSTRAP: origin/${BASE_REF} has no scanner yet and this PR adds it, so this run uses the PR head's copy"
+            echo "privacy-scan: BOOTSTRAP: origin/${BASE_REF} has no scanner yet and this PR adds it; using the PR head's copy"
             cp tools/privacy-scan.mjs tools/privacy-scan-lib.mjs "$scan_dir/"
+          else
+            echo "::error::privacy-scan: origin/${BASE_REF} has no scanner (tools/privacy-scan.mjs and tools/privacy-scan-lib.mjs) and this PR does not add it, so nothing can judge this PR. Restore the scanner on ${BASE_REF}."
+            exit 1
           fi
           node "$scan_dir/privacy-scan.mjs" --layer-a-only --repo "$PWD" --base "origin/${BASE_REF}" --head "${HEAD_SHA}"

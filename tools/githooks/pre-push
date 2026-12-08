@@ -19,7 +19,8 @@
 # ACJS_ALLOW_UNSTAMPED_PUSH=1 pushes anyway, with a warning.
 #
 # Privacy scan (2026-12-08; the repository is PUBLIC): tools/privacy-scan.mjs runs first, on every pushed ref,
-# over the lines the push ADDS (per commit and as a net diff): personal home paths, private IPs and emails
+# over what the push ADDS (lines per commit and as a net diff, commit messages, new file names, commit identities):
+# personal home paths, private IPs and emails
 # (Layer A), plus the owner's own patterns from ~/.config/dreamweave/private-patterns.txt (Layer B, never in
 # the repo). It also refuses a ref that shares no history with origin/main (built before a history rewrite).
 # DREAMWEAVE_ALLOW_PRIVATE_PUSH=1 pushes anyway, with a warning. CLAUDE.md, "Privacy scan".
@@ -40,7 +41,16 @@ if [[ -n "$PUSH_REFS" ]]; then
       exit 1
     fi
   else
-    node "$HOOK_DIR/../privacy-scan.mjs" --pre-push --repo "$PWD" <<<"$PUSH_REFS" || exit $?
+    # A hang (a runaway personal pattern, a stuck fetch) must block the push, not stall it: timeout exits 124.
+    TO=()
+    if command -v timeout >/dev/null 2>&1; then TO=(timeout "${DREAMWEAVE_PRIVACY_TIMEOUT:-60}")
+    elif command -v gtimeout >/dev/null 2>&1; then TO=(gtimeout "${DREAMWEAVE_PRIVACY_TIMEOUT:-60}"); fi
+    scan_rc=0
+    ${TO[@]+"${TO[@]}"} node "$HOOK_DIR/../privacy-scan.mjs" --pre-push --repo "$PWD" <<<"$PUSH_REFS" || scan_rc=$?
+    if [[ $scan_rc -eq 124 ]]; then
+      echo "BLOCKED: the privacy scan timed out after ${DREAMWEAVE_PRIVACY_TIMEOUT:-60}s, so the push is NOT cleared." >&2
+    fi
+    [[ $scan_rc -eq 0 ]] || exit $scan_rc
   fi
 fi
 

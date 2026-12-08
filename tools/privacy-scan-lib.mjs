@@ -11,8 +11,9 @@
  * This module is pure (no git, no process exit) except `scanDiffStream`, which parses a unified diff stream;
  * tools/privacy-scan.mjs is the CLI that feeds it from git and is what the pre-push hook and CI run.
  *
- * A Layer A line can be waived with the marker below on the same line (a documented example that has to look
- * like a real value). Layer B ignores the marker.
+ * A Layer A hit in file CONTENT can be waived with `privacy-scan: allow <the exact value>` on the same line (a
+ * documented example that has to look like a real value). The waiver covers only the values it names; it is not
+ * honoured in commit messages or file names, and Layer B ignores it.
  */
 import { readFileSync, existsSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -31,24 +32,32 @@ export const PLACEHOLDER_USERS = new Set([
 ]);
 
 /**
- * RFC 1918 addresses that are documentation or test vectors. Each entry says where it is already used on
- * origin/main (checked 2026-12-08); a new entry needs the same kind of justification.
- *   - 10.0.0.x, 10.0.1.x, 10.0.2.x: tests/verify-bridge-egress.ts (egress slot and AWS IMDS fixtures).
+ * RFC 1918 addresses that are documentation or test vectors, exactly (checked against origin/main 2026-12-08;
+ * a blanket prefix would also admit a real home router subnet). Where each is already used:
+ *   - 10.0.0.0-10.0.0.9, 10.0.0.50, 10.0.1.10-12, 10.0.2.20-21: tests/verify-bridge-egress.ts (egress slot and
+ *     AWS IMDS fixtures).
  *   - 192.168.1.50: tests/verify-perf-lab-altpc.ts and its fixture (the "LAN host" example).
  *   - 10.1.2.3, 172.16.0.1, 172.31.255.255, 192.168.1.1: tests/verify-bridge-hosting.ts (private-range classifier
  *     vectors, 192.168.1.1 being the conventional gateway example).
  *   - 172.18.0.2: tests/verify-bridge-spp.ts (a Docker bridge peer); 192.168.65.1: docs/ac1999-support.md (the
  *     Docker Desktop NAT address, the same on every machine).
- *   - network or broadcast style addresses (.0.0, 255.255.255) used as range edges in the classifier tests.
+ *   - range edges (.0.0, 255.255.x) used by the classifier tests.
  */
 const ALLOWED_IP_EXACT = new Set([
+  '10.0.0.0', '10.0.0.1', '10.0.0.2', '10.0.0.3', '10.0.0.4', '10.0.0.5', '10.0.0.6', '10.0.0.7', '10.0.0.8', '10.0.0.9',
+  '10.0.0.50', '10.0.1.10', '10.0.1.11', '10.0.1.12', '10.0.2.20', '10.0.2.21',
   '192.168.1.50', '192.168.1.1', '10.1.2.3', '172.16.0.1', '172.31.255.255', '172.31.255.254', '172.18.0.2',
-  '192.168.65.1', '10.255.255.255', '10.255.255.254', '172.16.0.0', '192.168.0.0', '10.0.0.0',
+  '192.168.65.1', '10.255.255.255', '10.255.255.254', '172.16.0.0', '192.168.0.0',
 ]);
-const ALLOWED_IP_PREFIXES = ['10.0.0.', '10.0.1.', '10.0.2.'];
 
-const EMAIL_ALLOWED_DOMAINS = [/(^|\.)example\.(com|org|net)$/i, /(^|\.)noreply\.github\.com$/i, /^users\.noreply\.github\.com$/i];
-const EMAIL_ALLOWED_LOCALS = new Set(['noreply', 'no-reply', 'git']);
+/** Domains whose addresses are never personal, whatever the local part. */
+const EMAIL_ALLOWED_DOMAINS = [/(^|\.)example\.(com|org|net)$/i, /^noreply\.github\.com$/i, /^users\.noreply\.github\.com$/i];
+/** A local part that is only generic on the hosts that really use it (git@ on a private git host is not). */
+const EMAIL_ALLOWED_LOCAL_AT = new Map([
+  ['git', new Set(['github.com', 'gitlab.com', 'bitbucket.org'])],
+  ['noreply', new Set(['github.com', 'anthropic.com'])],
+  ['no-reply', new Set(['github.com', 'anthropic.com'])],
+]);
 /** A "TLD" that is really a file extension: icon@2x.png is not an address. */
 const FILE_EXTENSIONS = new Set([
   'png', 'jpg', 'jpeg', 'gif', 'webp', 'avif', 'svg', 'ico', 'js', 'mjs', 'cjs', 'ts', 'tsx', 'mts', 'cts', 'jsx',
@@ -56,12 +65,16 @@ const FILE_EXTENSIONS = new Set([
   'yml', 'yaml', 'sh', 'py', 'tsv', 'csv',
 ]);
 
-const NAME = '[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?';
+// A user name is taken greedily and its trailing . _ - (sentence punctuation) trimmed afterwards, so
+// a path that ends the sentence, or is followed by a dash, still hits.
+const NAME = '[A-Za-z0-9][A-Za-z0-9._-]*';
 // /home/<u> and /Users/<u>: not glued to a preceding word (so https://x.com/home/feed is not a path), except
-// behind a WSL drive mount (/mnt/c/Users/<u>).
-const UNIX_HOME = new RegExp(`(?:(?<![A-Za-z0-9_.-])|(?<=/mnt/[a-z]))/(home|Users)/(${NAME})(?![A-Za-z0-9._-])`, 'g');
-// C:\Users\<u> and C:\\Users\\<u> (JSON). C:/Users/<u> is caught by UNIX_HOME.
-const WIN_HOME = new RegExp(`[A-Za-z]:\\\\{1,4}Users\\\\{1,4}(${NAME})(?![A-Za-z0-9._-])`, 'gi');
+// behind a one-letter drive segment (/mnt/c, /c, /cygdrive/c: Git Bash, WSL and Cygwin spellings of C:).
+const UNIX_HOME = new RegExp(`(?:(?<![A-Za-z0-9_.-])|(?<=(?:^|/)[a-z]))/(home|Users)/(${NAME})`, 'g');
+// C:\Users\<u> and C:\\Users\\<u> (JSON).
+const WIN_HOME = new RegExp(`[A-Za-z]:\\\\{1,4}Users\\\\{1,4}(${NAME})`, 'gi');
+// \\wsl$\<distro>\home\<u> and \\wsl.localhost\...
+const WSL_HOME = new RegExp(`\\\\{1,4}wsl(?:\\$|\\.localhost)\\\\{1,4}[^\\\\\\s"']+\\\\{1,4}(?:home|Users)\\\\{1,4}(${NAME})`, 'gi');
 const IPV4 = /(?<![\d.])(?:10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3})(?![\d]|\.\d)/g;
 const EMAIL = /[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}/g;
 
@@ -75,28 +88,36 @@ function validOctets(ip) {
   return ip.split('.').every((o) => o.length <= 3 && Number(o) <= 255 && !(o.length > 1 && o.startsWith('0')));
 }
 
+/** Drop sentence punctuation glued to the end of a captured name, and the same part of the matched text. */
+function trimName(matched, name) {
+  const trimmed = name.replace(/[._-]+$/, '');
+  return { name: trimmed, text: trimmed.length === name.length ? matched : matched.slice(0, matched.length - (name.length - trimmed.length)) };
+}
+
 /**
  * Layer A hits on one line: [{ kind, text }].
+ * `waiver: false` ignores the allow marker (commit messages, file names).
  * @param {string} line
+ * @param {{ waiver?: boolean }} [opts]
  */
-export function scanLayerA(line) {
-  if (line.length < 7 || line.includes(ALLOW_MARKER)) return [];
+export function scanLayerA(line, opts = {}) {
+  if (line.length < 6) return [];
   const hits = [];
+  const home = (matched, rawName) => {
+    const { name, text } = trimName(matched, rawName);
+    if (name && !isPlaceholderUser(name)) hits.push({ kind: 'home path', text });
+  };
   if (line.includes('/home/') || line.includes('/Users/')) {
-    for (const m of line.matchAll(UNIX_HOME)) {
-      if (!isPlaceholderUser(m[2])) hits.push({ kind: 'home path', text: m[0] });
-    }
+    for (const m of line.matchAll(UNIX_HOME)) home(m[0], m[2]);
   }
-  if (line.toLowerCase().includes('users') && line.includes(':')) {
-    for (const m of line.matchAll(WIN_HOME)) {
-      if (!isPlaceholderUser(m[1])) hits.push({ kind: 'home path', text: m[0] });
-    }
-  }
+  const lower = line.toLowerCase();
+  if (lower.includes('users') && line.includes(':')) for (const m of line.matchAll(WIN_HOME)) home(m[0], m[1]);
+  if (lower.includes('wsl') && (lower.includes('home') || lower.includes('users'))) for (const m of line.matchAll(WSL_HOME)) home(m[0], m[1]);
   if (/(?:10|172|192)\.\d/.test(line)) {
     for (const m of line.matchAll(IPV4)) {
       const ip = m[0];
       if (!validOctets(ip)) continue;
-      if (ALLOWED_IP_EXACT.has(ip) || ALLOWED_IP_PREFIXES.some((p) => ip.startsWith(p))) continue;
+      if (ALLOWED_IP_EXACT.has(ip)) continue;
       hits.push({ kind: 'private IP', text: ip });
     }
   }
@@ -106,14 +127,21 @@ export function scanLayerA(line) {
       const at = email.lastIndexOf('@');
       const local = email.slice(0, at).toLowerCase();
       const domain = email.slice(at + 1).toLowerCase();
-      const tld = domain.slice(domain.lastIndexOf('.') + 1);
-      if (FILE_EXTENSIONS.has(tld)) continue;
-      if (EMAIL_ALLOWED_LOCALS.has(local) || local.startsWith('noreply') || local.endsWith('+noreply')) continue;
+      const dot = domain.lastIndexOf('.');
+      // icon@2x.png: an extension, not a TLD, when nothing dotted precedes it (an address on a dotted domain is one).
+      if (FILE_EXTENSIONS.has(domain.slice(dot + 1)) && !domain.slice(0, dot).includes('.')) continue;
       if (EMAIL_ALLOWED_DOMAINS.some((re) => re.test(domain))) continue;
+      const genericAt = EMAIL_ALLOWED_LOCAL_AT.get(local) ?? (local.startsWith('noreply') ? EMAIL_ALLOWED_LOCAL_AT.get('noreply') : undefined);
+      if (genericAt && genericAt.has(domain)) continue;
       hits.push({ kind: 'email', text: email });
     }
   }
-  return hits;
+  if (hits.length === 0 || opts.waiver === false) return hits;
+  // The waiver names the values it covers: "privacy-scan: allow 192.0.2.7 /home/jdoe".
+  const at = line.indexOf(ALLOW_MARKER);
+  if (at < 0) return hits;
+  const waived = line.slice(at + ALLOW_MARKER.length);
+  return hits.filter((h) => !waived.includes(h.text));
 }
 
 /** Where the personal pattern file lives (env override first). */
@@ -122,50 +150,66 @@ export function patternsPath(env = process.env) {
 }
 
 /**
- * Load Layer B. Returns { regexes, skipped, warnings }. `skipped` is a reason string when the file is
- * missing or unreadable. A warning names a line NUMBER only, never a pattern.
+ * Load Layer B. Returns { regexes, lines, skipped }. A missing DEFAULT file is a skip (`skipped` is the reason).
+ * Everything else that could leave a pattern unenforced throws, so the scan fails (exit 2) instead of passing:
+ * a missing file at an explicit $DREAMWEAVE_PRIVATE_PATTERNS, an unreadable file or a directory, a line that is
+ * not a valid regular expression, a pattern that matches the empty string. An error names the line NUMBER only,
+ * never the pattern.
  * @param {string} path
+ * @param {Record<string, string | undefined>} [env]
  */
-export function loadLayerB(path) {
-  if (!existsSync(path)) return { regexes: [], skipped: 'no personal patterns file', warnings: [] };
+export function loadLayerB(path, env = process.env) {
+  if (!existsSync(path)) {
+    if (env.DREAMWEAVE_PRIVATE_PATTERNS) throw new Error('$DREAMWEAVE_PRIVATE_PATTERNS names a file that does not exist');
+    return { regexes: [], lines: [], skipped: 'no personal patterns file' };
+  }
   let text;
-  try { text = readFileSync(path, 'utf8'); } catch { return { regexes: [], skipped: 'personal patterns file unreadable', warnings: [] }; }
+  try { text = readFileSync(path, 'utf8'); } catch { throw new Error('the personal patterns file exists but cannot be read'); }
   const regexes = [];
-  const warnings = [];
+  const lines = [];
+  const bad = [];
   text.split(/\r?\n/).forEach((raw, i) => {
     const line = raw.trim();
     if (!line || line.startsWith('#')) return;
     try {
-      const re = new RegExp(posixClasses(line), 'gi');
-      if (re.test('')) { warnings.push(`line ${i + 1} matches the empty string and was ignored`); return; }
+      const re = new RegExp(translateEre(line), 'gi');
+      if (re.test('')) { bad.push(`line ${i + 1} matches the empty string`); return; }
       re.lastIndex = 0;
       regexes.push(re);
+      lines.push(i + 1);
     } catch {
-      warnings.push(`line ${i + 1} is not a valid regular expression and was ignored`);
+      bad.push(`line ${i + 1} is not a valid regular expression`);
     }
   });
-  return { regexes, skipped: null, warnings };
+  if (bad.length) throw new Error(`the personal patterns file has unusable patterns, so they would not be enforced: ${bad.join('; ')}`);
+  return { regexes, lines, skipped: null };
 }
 
-/** Translate the POSIX bracket classes ERE users write ([[:digit:]]) into their JavaScript spelling. */
-function posixClasses(p) {
+/** Translate GNU/POSIX ERE spellings into JavaScript: [[:digit:]] classes and \< \> word edges. */
+function translateEre(p) {
   return p
     .replace(/\[:alpha:\]/g, 'A-Za-z').replace(/\[:digit:\]/g, '0-9').replace(/\[:alnum:\]/g, 'A-Za-z0-9')
     .replace(/\[:upper:\]/g, 'A-Z').replace(/\[:lower:\]/g, 'a-z').replace(/\[:space:\]/g, '\\s')
-    .replace(/\[:punct:\]/g, '!-\\/:-@\\[-`{-~');
+    .replace(/\[:punct:\]/g, '!-\\/:-@\\[-`{-~')
+    .replace(/\\[<>]/g, '\\b');
 }
 
 /**
- * Layer B hits on one line: [{ kind, text }]. The kind never says which pattern matched.
+ * Layer B hits on one line: [{ kind, text }]. The kind never says which pattern matched. A pattern that matches
+ * zero-width text (a bare lookahead) cannot say what it found, so it throws, naming its line NUMBER only.
  * @param {string} line
  * @param {RegExp[]} regexes
+ * @param {number[]} [patternLines] source line number of each regex, for the error
  */
-export function scanLayerB(line, regexes) {
+export function scanLayerB(line, regexes, patternLines = []) {
   const hits = [];
-  for (const re of regexes) {
+  regexes.forEach((re, i) => {
     re.lastIndex = 0;
-    for (const m of line.matchAll(re)) if (m[0]) hits.push({ kind: 'personal pattern', text: m[0] });
-  }
+    for (const m of line.matchAll(re)) {
+      if (!m[0]) throw new Error(`personal pattern at line ${patternLines[i] ?? i + 1} matches zero-width text and cannot be enforced`);
+      hits.push({ kind: 'personal pattern', text: m[0] });
+    }
+  });
   return hits;
 }
 

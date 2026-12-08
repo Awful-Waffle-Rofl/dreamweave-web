@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Privacy scan CLI (see tools/privacy-scan-lib.mjs for the rules). Scans the lines a push or a PR ADDS.
+ * Privacy scan CLI (see tools/privacy-scan-lib.mjs for the rules). Scans what a push or a PR ADDS.
  *
  *   node tools/privacy-scan.mjs --pre-push [--upstream origin/main]    reads git's pre-push stdin
  *   node tools/privacy-scan.mjs --base origin/main --head <sha>        a PR: merge-base(base, head)..head
@@ -8,24 +8,29 @@
  *   --layer-a-only   skip Layer B without a notice (CI: the personal file cannot exist there)
  *   --repo <dir>     repository to scan (default: the current directory)
  *
- * Besides file content it scans the message of every new commit and the path of every file the push adds or
- * renames to (Layer A and B alike).
+ * What is scanned: the added lines (binary files included, as text), the message of every new commit, and the
+ * path of every file added or renamed to. --pre-push also scans the author and committer identity of every new
+ * commit, annotated tag messages and the pushed ref names; a PR run does not (an outside contributor's own
+ * address is theirs to publish).
  *
- * --pre-push also (1) refreshes origin/main first (DREAMWEAVE_PRIVACY_NO_FETCH=1 skips), (2) refuses a ref that
- * shares no history with origin/main (a branch built on pre-rewrite history), and (3) scans every commit the push
- * adds as well as the net diff, so a value added in one commit and removed in the next is still caught.
+ * --pre-push also (1) refreshes origin/main first, (2) refuses a ref that shares no history with it (a branch
+ * built on pre-rewrite history), and (3) scans every new commit as well as the net diff, so a value added in one
+ * commit and removed in the next is still caught. A commit that is already on origin/main is never scanned, so a
+ * branch rebased onto a main that carries old matches is judged by its own commits only.
  *
- * Exit 0 clean (or overridden with DREAMWEAVE_ALLOW_PRIVATE_PUSH=1, loudly), 1 hits, 2 the scan itself failed.
- * A failed scan is never read as clean.
+ * Exit 0 clean (or overridden with DREAMWEAVE_ALLOW_PRIVATE_PUSH=1, loudly), 1 hits, 2 the scan itself failed:
+ * a git error, an unusable Layer B file or pattern, a failed refresh of origin/main, a shallow clone or a missing
+ * origin/main. A failed scan is never read as clean. DREAMWEAVE_PRIVACY_NO_FETCH=1 accepts a stale or missing
+ * origin/main (no refresh, no rewrite check).
  */
 import { spawn, spawnSync } from 'node:child_process';
-import { createInterface } from 'node:readline';
 import { homedir } from 'node:os';
 import { loadLayerB, patternsPath, scanDiffStream, scanLayerA, scanLayerB } from './privacy-scan-lib.mjs';
 
 const ZERO = '0'.repeat(40);
 const EMPTY_TREE = '4b825dc642cb6eb9a060e54bf8d69288fbee4904';
 const MAX_PRINTED = 60;
+const NO_FETCH = () => process.env.DREAMWEAVE_PRIVACY_NO_FETCH === '1';
 
 function git(repo, args) {
   const r = spawnSync('git', ['-C', repo, ...args], { encoding: 'utf8' });
@@ -47,7 +52,10 @@ function resolveBase(repo, lsha, rsha, upstream) {
   };
 }
 
-/** Stream a git command's stdout as lines; rejects on a non-zero exit. */
+/**
+ * Stream a git command's stdout as lines, split on \n ONLY: readline also splits on a lone \r, which cut an added
+ * line short and made the parser drop the rest of its hunk. Rejects on a non-zero exit.
+ */
 function gitLines(repo, args) {
   const child = spawn('git', ['-C', repo, '-c', 'core.quotepath=off', ...args], { stdio: ['ignore', 'pipe', 'pipe'] });
   let err = '';
@@ -56,29 +64,20 @@ function gitLines(repo, args) {
     child.on('error', reject);
     child.on('close', (code) => (code === 0 ? resolve() : reject(new Error(`git ${args[0]} failed (${code}): ${err.trim()}`))));
   });
-  return { lines: createInterface({ input: child.stdout, crlfDelay: Infinity }), done };
-}
-
-/** Best-effort fetch of the upstream branch, so a rewritten main is judged by what the remote has now. */
-function refreshUpstream(repo, upstream) {
-  if (process.env.DREAMWEAVE_PRIVACY_NO_FETCH === '1') return;
-  const [remote, ...rest] = upstream.split('/');
-  if (!rest.length) return;
-  const r = spawnSync('git', ['-C', repo, 'fetch', '--quiet', '--no-tags', remote, rest.join('/')], { encoding: 'utf8', timeout: 20000 });
-  if (r.status !== 0) console.error(`privacy-scan: could not refresh ${upstream} (offline?); judging against the local copy`);
-}
-
-/**
- * A pushed ref with no common ancestor with the upstream branch is built on history the upstream no longer has
- * (a rewrite), and pushing it would bring the old commits back. Returns the refusal text, or null.
- */
-function rewriteRefusal(repo, ref, head, upstream) {
-  if (!git(repo, ['rev-parse', '--verify', '-q', `${upstream}^{commit}`]).ok) return null; // nothing to compare against
-  if (git(repo, ['rev-parse', '--is-shallow-repository']).out === 'true') return null; // a shallow clone has no usable merge-base
-  if (git(repo, ['merge-base', head, upstream]).ok) return null;
-  return `${ref} (${head.slice(0, 12)}) shares no history with ${upstream}: it is based on the pre-rewrite history of main.\n`
-    + `  Rebase it onto the new main (git fetch origin, then git rebase --onto ${upstream} <the old main commit your work starts after> <branch>),\n`
-    + '  or cherry-pick its commits onto a fresh branch from the new main. Pushing it as is would bring the old commits back.';
+  async function* split() {
+    const dec = new TextDecoder('utf-8');
+    let rest = '';
+    for await (const chunk of child.stdout) {
+      rest += dec.decode(chunk, { stream: true });
+      let nl;
+      let from = 0;
+      while ((nl = rest.indexOf('\n', from)) >= 0) { yield rest.slice(from, nl); from = nl + 1; }
+      rest = rest.slice(from);
+    }
+    rest += dec.decode();
+    if (rest) yield rest;
+  }
+  return { lines: split(), done };
 }
 
 /** stdout of a git command; throws when it fails (a failed scan is never a pass). */
@@ -89,20 +88,67 @@ function gitOut(repo, args) {
 }
 
 /**
- * What a push publishes besides file content: the message of every new commit, and the path of every file the
- * push adds or renames to (a path already on the base is not re-reported when the file is merely edited).
+ * Refresh the upstream branch, so a rewritten main is judged by what the remote has now. A failed refresh throws:
+ * the rewrite guard against a stale copy proves nothing. DREAMWEAVE_PRIVACY_NO_FETCH=1 is the explicit opt-out.
  */
-function scanMetadata(repo, base, head, collect) {
-  const range = base === EMPTY_TREE ? ['-n', '1', head] : [head, '--not', base];
-  for (const rec of gitOut(repo, ['log', '-z', '--format=%H%n%B', ...range]).split('\0')) {
-    const nl = rec.indexOf('\n');
-    const sha = (nl < 0 ? rec : rec.slice(0, nl)).trim();
+function refreshUpstream(repo, upstream) {
+  if (NO_FETCH()) return;
+  const [remote, ...rest] = upstream.split('/');
+  if (!rest.length) return;
+  const r = spawnSync('git', ['-C', repo, 'fetch', '--quiet', '--no-tags', remote, rest.join('/')], { encoding: 'utf8', timeout: 20000 });
+  if (r.status !== 0) {
+    throw new Error(`could not refresh ${upstream} (offline, or the fetch timed out), so a rewritten main cannot be ruled out. Set DREAMWEAVE_PRIVACY_NO_FETCH=1 to accept the local copy`);
+  }
+}
+
+/**
+ * A pushed ref with no common ancestor with the upstream branch is built on history the upstream no longer has
+ * (a rewrite), and pushing it would bring the old commits back. Returns the refusal text, or null. Throws when the
+ * check cannot be made (shallow clone, no upstream), unless the NO_FETCH opt-out is set.
+ */
+function rewriteRefusal(repo, ref, head, upstream) {
+  if (!git(repo, ['rev-parse', '--verify', '-q', `${upstream}^{commit}`]).ok) {
+    if (NO_FETCH()) return null;
+    throw new Error(`${upstream} does not exist here, so the rewrite check cannot run. Set DREAMWEAVE_PRIVACY_NO_FETCH=1 to skip it`);
+  }
+  if (git(repo, ['rev-parse', '--is-shallow-repository']).out === 'true') {
+    if (NO_FETCH()) return null;
+    throw new Error('this is a shallow clone, so the rewrite check cannot run. Set DREAMWEAVE_PRIVACY_NO_FETCH=1 to skip it');
+  }
+  if (git(repo, ['merge-base', head, upstream]).ok) return null;
+  return `${ref} (${head.slice(0, 12)}) shares no history with ${upstream}: it is based on the pre-rewrite history of main.\n`
+    + `  Rebase it onto the new main (git fetch origin, then git rebase --onto ${upstream} <the old main commit your work starts after> <branch>),\n`
+    + '  or cherry-pick its commits onto a fresh branch from the new main. Pushing it as is would bring the old commits back.';
+}
+
+/** The range a scan covers: head, minus what the remote branch and the upstream already have. */
+function rangeArgs(base, head, upstream) {
+  if (base === EMPTY_TREE) return ['-n', '1', head];
+  return [head, '--not', base, ...(upstream ? [upstream] : [])];
+}
+
+/**
+ * What a push publishes besides file content: the message of every new commit, the path of every file it adds or
+ * renames to (a path already on the base is not re-reported when the file is merely edited) and, for a push, the
+ * identity on every new commit.
+ * @param {(file: string, line: number|null, text: string, commit: string|null, waiver: boolean, layerAOnly?: boolean) => void} collect
+ */
+function scanMetadata(repo, base, diffBase, head, upstream, identity, collect) {
+  const range = rangeArgs(base, head, upstream);
+  for (const rec of gitOut(repo, ['log', '-z', '--format=%H%n%an <%ae>%n%cn <%ce>%n%B', ...range]).split('\0')) {
+    const lines = rec.split('\n');
+    const sha = (lines[0] || '').trim();
     if (!sha) continue;
-    (nl < 0 ? [] : rec.slice(nl + 1).split('\n')).forEach((text, i) => collect(`commit ${sha.slice(0, 10)} message`, i + 1, text, null));
+    const label = `commit ${sha.slice(0, 10)}`;
+    if (identity) {
+      collect(`${label} author`, null, lines[1] || '', null, false);
+      if (lines[2] !== lines[1]) collect(`${label} committer`, null, lines[2] || '', null, false);
+    }
+    lines.slice(3).forEach((text, i) => collect(`${label} message`, i + 1, text, null, false));
   }
   const names = [
     ...gitOut(repo, ['log', '--no-merges', '-M', '--name-status', '--diff-filter=AR', '--format=COMMIT:%H', ...range]).split('\n'),
-    ...(base === EMPTY_TREE ? [] : gitOut(repo, ['diff', '--name-status', '--diff-filter=AR', '-M', '--ignore-submodules', base, head]).split('\n')),
+    ...(base === EMPTY_TREE ? [] : gitOut(repo, ['diff', '--name-status', '--diff-filter=AR', '-M', '--ignore-submodules', diffBase, head]).split('\n')),
   ];
   const seen = new Set();
   for (const row of names) {
@@ -111,26 +157,43 @@ function scanMetadata(repo, base, head, collect) {
     const path = cols[cols.length - 1];
     if (seen.has(path)) continue;
     seen.add(path);
-    collect(`${path} (file name)`, null, path, null);
+    collect(`${path} (file name)`, null, path, null, false);
   }
 }
 
-async function scanRange(repo, base, head, layerB) {
+/** An annotated tag's own message and tagger line, and the ref name, as text. */
+function scanRefMetadata(repo, ref, sha, collect) {
+  collect(`ref ${ref}`, null, ref, null, false);
+  if (ref.startsWith('refs/tags/') && git(repo, ['cat-file', '-t', sha]).out === 'tag') {
+    gitOut(repo, ['cat-file', '-p', sha]).split('\n').forEach((text, i) => collect(`tag ${ref.slice(10)}`, i + 1, text, null, false));
+  }
+}
+
+async function scanRange(repo, base, head, layerB, { upstream, identity, ref }) {
   const hits = [];
-  const collect = (file, line, text, commit) => {
-    for (const h of scanLayerA(text)) hits.push({ file, line, layer: 'A', commit, ...h });
-    if (layerB.regexes.length) for (const h of scanLayerB(text, layerB.regexes)) hits.push({ file, line, layer: 'B', commit, ...h });
+  const collect = (file, line, text, commit, waiver = true) => {
+    for (const h of scanLayerA(text, { waiver })) hits.push({ file, line, layer: 'A', commit, ...h });
+    if (layerB.regexes.length) for (const h of scanLayerB(text, layerB.regexes, layerB.lines)) hits.push({ file, line, layer: 'B', commit, ...h });
   };
   // Every commit the push adds, one by one (a value added in one commit and removed in the next never reaches
-  // the net diff below). Merge commits show no diff here; their resolution is covered by the net diff.
-  const logArgs = ['log', '-p', '-U0', '--no-merges', '--no-color', '--no-ext-diff', '--no-textconv', '--format=COMMIT:%H'];
-  const gl = base === EMPTY_TREE ? gitLines(repo, [...logArgs, '-n', '1', head]) : gitLines(repo, [...logArgs, head, '--not', base]);
+  // the net diff below). Merge commits show no diff here; their resolution is covered by the net diff. --text
+  // makes git show a file it calls binary (one NUL byte is enough) as the text it also is.
+  const common = ['-U0', '--text', '--no-color', '--no-ext-diff', '--no-textconv'];
+  const gl = gitLines(repo, ['log', '-p', ...common, '--no-merges', '--format=COMMIT:%H', ...rangeArgs(base, head, upstream)]);
   await scanDiffStream(gl.lines, collect);
   await gl.done;
-  const g = gitLines(repo, ['diff', '-U0', '--no-color', '--no-ext-diff', '--no-textconv', '--ignore-submodules', base, head]);
+  // The net diff starts where the branch leaves the upstream when that is closer than the remote copy of the
+  // branch (a rebase moves the fork point forward), so content that main already has is not re-read.
+  let diffBase = base;
+  if (upstream && base !== EMPTY_TREE) {
+    const mb = git(repo, ['merge-base', head, upstream]);
+    if (mb.ok && mb.out && mb.out !== base && git(repo, ['merge-base', '--is-ancestor', base, mb.out]).ok) diffBase = mb.out;
+  }
+  const g = gitLines(repo, ['diff', ...common, '--ignore-submodules', diffBase, head]);
   await scanDiffStream(g.lines, (file, line, text) => collect(file, line, text, null));
   await g.done;
-  scanMetadata(repo, base, head, collect);
+  scanMetadata(repo, base, diffBase, head, upstream, identity, collect);
+  if (ref) scanRefMetadata(repo, ref, head, collect);
   // The net diff repeats most of what the per-commit pass found: keep one report per file and text.
   const seen = new Set();
   return hits.filter((h) => {
@@ -175,12 +238,12 @@ async function readStdin() {
 
 async function history(o, layerB) {
   const n = Number(o.history);
-  const g = gitLines(o.repo, ['log', '-p', '-U0', '--first-parent', '--no-color', '--no-ext-diff', '--no-textconv', '-n', String(n), '--format=COMMIT:%H', o.rev]);
+  const g = gitLines(o.repo, ['log', '-p', '-U0', '--text', '--first-parent', '--no-color', '--no-ext-diff', '--no-textconv', '-n', String(n), '--format=COMMIT:%H', o.rev]);
   const hits = [];
   const commits = new Set();
   await scanDiffStream(g.lines, (file, line, text, commit) => {
     const all = scanLayerA(text).map((h) => ({ file, line, layer: 'A', commit, ...h }));
-    if (layerB.regexes.length) all.push(...scanLayerB(text, layerB.regexes).map((h) => ({ file, line, layer: 'B', commit, ...h })));
+    if (layerB.regexes.length) all.push(...scanLayerB(text, layerB.regexes, layerB.lines).map((h) => ({ file, line, layer: 'B', commit, ...h })));
     for (const h of all) { hits.push(h); commits.add(commit); }
   });
   await g.done;
@@ -193,17 +256,17 @@ async function history(o, layerB) {
 async function main() {
   const o = parseArgs(process.argv.slice(2));
   const bPath = patternsPath();
-  const layerB = o.layerAOnly ? { regexes: [], skipped: null, warnings: [] } : loadLayerB(bPath);
+  const layerB = o.layerAOnly ? { regexes: [], lines: [], skipped: null } : loadLayerB(bPath);
   if (layerB.skipped) console.error(`privacy-scan: Layer B skipped (${layerB.skipped}; expected at ${tilde(bPath)}). Layer A still ran.`);
-  for (const w of layerB.warnings) console.error(`privacy-scan: personal patterns ${w}`);
 
   if (o.history) { await history(o, layerB); return 0; }
 
-  /** @type {{base: string, head: string, label: string}[]} */
+  /** @type {{base: string, head: string, label: string, upstream?: string, identity?: boolean, ref?: string}[]} */
   const ranges = [];
   const refusals = [];
   if (o.prePush) {
     refreshUpstream(o.repo, o.upstream);
+    const upstream = git(o.repo, ['rev-parse', '--verify', '-q', `${o.upstream}^{commit}`]).ok ? o.upstream : undefined;
     for (const row of (await readStdin()).split('\n')) {
       const [lref, lsha, , rsha] = row.trim().split(/\s+/);
       if (!lsha || lsha === ZERO) continue; // a delete pushes no content
@@ -211,7 +274,7 @@ async function main() {
       if (note) console.error(`privacy-scan: ${note}`);
       const refusal = rewriteRefusal(o.repo, lref, lsha, o.upstream);
       if (refusal) refusals.push(refusal);
-      ranges.push({ base, head: lsha, label: lref });
+      ranges.push({ base, head: lsha, label: lref, upstream, identity: true, ref: lref });
     }
   } else if (o.base && o.head) {
     const mb = git(o.repo, ['merge-base', o.base, o.head]);
@@ -222,7 +285,7 @@ async function main() {
   }
 
   const hits = [];
-  for (const r of ranges) hits.push(...(await scanRange(o.repo, r.base, r.head, layerB)));
+  for (const r of ranges) hits.push(...(await scanRange(o.repo, r.base, r.head, layerB, r)));
   if (hits.length === 0 && refusals.length === 0) return 0;
 
   if (process.env.DREAMWEAVE_ALLOW_PRIVATE_PUSH === '1') {
@@ -239,10 +302,10 @@ async function main() {
     console.error('Override, loudly: DREAMWEAVE_ALLOW_PRIVATE_PUSH=1 git push ...');
     return 1;
   }
-  console.error(`BLOCKED: ${hits.length} private-looking value(s) in the lines this push adds (the repository is PUBLIC):`);
+  console.error(`BLOCKED: ${hits.length} private-looking value(s) in what this push adds (the repository is PUBLIC):`);
   report(hits);
   console.error('Remove or replace them (jdoe, /home/jdoe and 192.168.1.50 are the usual placeholders), then push again.');
-  console.error('A documented example that must look real: put "privacy-scan: allow" on the same line (Layer A only).');
+  console.error('A documented example in file content that must look real: add "privacy-scan: allow <the exact value>" on the same line (Layer A only).');
   console.error('Override, loudly: DREAMWEAVE_ALLOW_PRIVATE_PUSH=1 git push ...');
   return 1;
 }
