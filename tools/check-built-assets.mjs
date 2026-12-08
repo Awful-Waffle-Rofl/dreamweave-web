@@ -1,10 +1,11 @@
 #!/usr/bin/env node
 // Build-time guard: every *.woff2 under packages/*/src must have an emitted copy
-// `<stem>-<hash>.woff2` in the vite output assets dir. Vite only bundles an asset
-// referenced as new URL(<string or template literal>, import.meta.url); a variable
+// `<stem>-<hash>.woff2` in the vite output assets dir, and every named DreamWeave worker
+// (DREAMWEAVE_WORKERS below) must have an emitted chunk `<stem>-<hash>.js`. Vite only bundles an asset
+// or worker referenced as new URL(<string or template literal>, import.meta.url); a variable
 // first argument works in dev and vitest but 404s in production.
 // Usage: node tools/check-built-assets.mjs [outDir] [--root <dir>]   (outDir default dist/web, reads <outDir>/assets; root default = this repo)
-import { existsSync, readdirSync } from 'node:fs';
+import { existsSync, readdirSync, statSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -39,6 +40,27 @@ export function findMissingFonts(root, assetsDir) {
   });
 }
 
+/**
+ * The DreamWeave workers the page starts with `new Worker(new URL('<file>.ts', import.meta.url), { type: 'module', name })`:
+ * each needs an emitted chunk `<stem>-<hash>.js` (stem = the file's name without `.ts`). Add a worker here when it is added to the
+ * source; a source path that no longer exists is reported too, so a deleted worker cannot leave a stale entry that passes.
+ */
+export const DREAMWEAVE_WORKERS = [
+  { name: 'dw-autoplay-planner', source: 'packages/renderer/src/dreamweave/autoplay/planner/planner.worker.ts' },
+];
+
+/** The listed workers (default DREAMWEAVE_WORKERS) with no emitted, non-empty `<stem>-<hash>.js` chunk in assetsDir, or whose source file is gone. */
+export function findMissingWorkers(root, assetsDir, workers = DREAMWEAVE_WORKERS) {
+  const emitted = existsSync(assetsDir) ? readdirSync(assetsDir) : [];
+  return workers.flatMap((w) => {
+    if (!existsSync(join(root, w.source))) return [{ ...w, why: 'its source file is gone: remove it from DREAMWEAVE_WORKERS' }];
+    const stem = basename(w.source).replace(/\.ts$/, '');
+    const re = new RegExp('^' + escapeRegExp(stem) + '-[A-Za-z0-9_-]{8}\\.js$');
+    const chunk = emitted.find((f) => re.test(f) && statSync(join(assetsDir, f)).size > 0);
+    return chunk ? [] : [{ ...w, why: `no emitted chunk ${stem}-<hash>.js in ${assetsDir}` }];
+  });
+}
+
 function main() {
   const args = process.argv.slice(2);
   const ri = args.indexOf('--root');
@@ -66,7 +88,14 @@ function main() {
     console.error('Reference each font as new URL(<string or template literal>, import.meta.url); a variable argument is not bundled.');
     process.exit(1);
   }
-  console.log(`check-built-assets: OK, ${findSourceFonts(root).length} source font(s) all emitted in ${assetsDir}`);
+  const missingWorkers = findMissingWorkers(root, assetsDir);
+  if (missingWorkers.length > 0) {
+    console.error(`check-built-assets: ${missingWorkers.length} DreamWeave worker(s) not emitted by vite build into ${assetsDir}:`);
+    for (const w of missingWorkers) console.error(`  ${w.name} (${w.source}): ${w.why}`);
+    console.error("Start each worker with new Worker(new URL('<string literal>', import.meta.url), { type: 'module', name }); a variable URL is not bundled.");
+    process.exit(1);
+  }
+  console.log(`check-built-assets: OK, ${findSourceFonts(root).length} source font(s) and ${DREAMWEAVE_WORKERS.length} worker chunk(s) all emitted in ${assetsDir}`);
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) main();
