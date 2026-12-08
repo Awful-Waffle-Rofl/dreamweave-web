@@ -158,8 +158,7 @@ export class OverlayMergePool {
     mesh.name = entry.name;
     mesh.renderOrder = overlayRenderOrder(entry.rank);
     // World-space vertices, so the geometry's own bounds are the world bounds (the mesh sits at the origin, frozen below).
-    // Off by default: with the whole loaded region in one sphere the test rarely rejects a merged bucket; the visibility
-    // sweep measured otherwise for the small buckets, so dreamweave/perf/terrainCull.ts can turn it on.
+    // The pool's own default is off; main.ts turns it on through dreamweave/perf/terrainCull.ts (on by default in DreamWeave).
     mesh.frustumCulled = this.frustumCull;
     mesh.visible = this.visible;
     this.scene.add(mesh);

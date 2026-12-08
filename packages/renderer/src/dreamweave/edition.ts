@@ -56,7 +56,7 @@ export function resolveEdition(file: unknown, build: Edition | null = buildEditi
 
 let current: EditionState | null = null;
 let doorwayCullOff = false;
-let terrainCullCfg = false;
+let terrainCullOff = false;
 const state = (): EditionState => current ?? resolveEdition(null);
 
 /**
@@ -67,11 +67,11 @@ const state = (): EditionState => current ?? resolveEdition(null);
 export function setEdition(cfg: { edition: Edition; features: EditionFeatures; doorwayCull?: boolean; terrainCull?: boolean }): void {
   current = { edition: cfg.edition, features: { automation: cfg.edition !== 'dreamweave' && cfg.features.automation } };
   doorwayCullOff = cfg.doorwayCull === false;
-  terrainCullCfg = cfg.edition === 'dreamweave' && cfg.terrainCull === true;
+  terrainCullOff = cfg.edition === 'dreamweave' && cfg.terrainCull === false;
 }
 
 /** Test hook: back to what the build define alone says (and the doorway cull's config kill switch released). */
-export function resetEdition(): void { current = null; doorwayCullOff = false; terrainCullCfg = false; }
+export function resetEdition(): void { current = null; doorwayCullOff = false; terrainCullOff = false; }
 
 /**
  * config.json `"doorwayCull": false` was handed to `setEdition`: the whole doorway cull (union cull, doorway walk, rule 1, rule 2) stands down for this deployment, with no
@@ -80,10 +80,10 @@ export function resetEdition(): void { current = null; doorwayCullOff = false; t
 export function doorwayCullConfigOff(): boolean { return doorwayCullOff; }
 
 /**
- * config.json `"terrainCull": true` was handed to `setEdition` in the DreamWeave edition: the terrain pools' frustum culling starts on (dreamweave/perf/terrainCull.ts `terrainCullOn`).
- * False before `setEdition` runs and for a config without the key.
+ * config.json `"terrainCull": false` was handed to `setEdition` in the DreamWeave edition: the terrain pools' frustum culling stands down for this deployment, with no rebuild and no URL
+ * (dreamweave/perf/terrainCull.ts `terrainCullOn`). False before `setEdition` runs and for a config without the key (culling is on by default in DreamWeave).
  */
-export function terrainCullConfigOn(): boolean { return terrainCullCfg; }
+export function terrainCullConfigOff(): boolean { return terrainCullOff; }
 
 export function edition(): Edition { return state().edition; }
 export function isDreamWeave(): boolean { return state().edition === 'dreamweave'; }

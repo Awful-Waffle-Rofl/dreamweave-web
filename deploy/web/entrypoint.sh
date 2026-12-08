@@ -17,7 +17,7 @@ ENV_DIR="${ACJS_ENV_DIR:-/etc/acjs/env}"
 # Set only by the env file below: an ambient SHOW_FRAMERATE in the container must never reach a config.json.
 SHOW_FRAMERATE=""
 DOORWAY_CULL_OFF=""
-TERRAIN_CULL_ON=""
+TERRAIN_CULL_OFF=""
 EDITION_FILE="${ACJS_EDITION_FILE:-/etc/acjs/edition}"
 env_str() { sed -n "s/^ *\"$2\": *\"\([^\"]*\)\".*/\1/p" "$1" | head -n 1; }
 EDITION=""
@@ -45,8 +45,8 @@ if [ -n "${ACJS_ENV:-}" ]; then
   grep -q '^ *"showFramerate": *true' "$ENV_FILE" && SHOW_FRAMERATE=1 || true
   # The doorway cull's deployment kill switch: only an env file saying `"doorwayCull": false` writes it (no ACJS_* variable, so an ambient setting can never reach a config.json).
   grep -q '^ *"doorwayCull": *false' "$ENV_FILE" && DOORWAY_CULL_OFF=1 || true
-  # Terrain frustum culling (packages/renderer/src/dreamweave/perf/terrainCull.ts) is opt-in: only an env file saying `"terrainCull": true` writes it (no ACJS_* variable).
-  grep -q '^ *"terrainCull": *true' "$ENV_FILE" && TERRAIN_CULL_ON=1 || true
+  # Terrain frustum culling (packages/renderer/src/dreamweave/perf/terrainCull.ts) is on by default; its kill switch is written only from an env file saying `"terrainCull": false` (no ACJS_* variable).
+  grep -q '^ *"terrainCull": *false' "$ENV_FILE" && TERRAIN_CULL_OFF=1 || true
 fi
 EDITION="${EDITION:-webac}"
 if [ "$EDITION" = "dreamweave" ]; then
@@ -140,7 +140,7 @@ SHOW_FRAMERATE_JSON=""
 DOORWAY_CULL_JSON=""
 [ "${DOORWAY_CULL_OFF:-}" != "1" ] || DOORWAY_CULL_JSON=',"doorwayCull":false'
 TERRAIN_CULL_JSON=""
-[ "${TERRAIN_CULL_ON:-}" != "1" ] || TERRAIN_CULL_JSON=',"terrainCull":true'
+[ "${TERRAIN_CULL_OFF:-}" != "1" ] || TERRAIN_CULL_JSON=',"terrainCull":false'
 [ "${ACJS_FRONT_DOOR:-}" != "1" ] || FRONT_DOOR_JSON=',"frontDoor":true'
 if [ "$EDITION" = "dreamweave" ]; then
   # DreamWeave fork: one world, no automation (features.automation false), no webAC site pages, and no game-data

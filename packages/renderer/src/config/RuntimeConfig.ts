@@ -93,10 +93,10 @@ export interface RuntimeConfig {
    */
   doorwayCull?: false;
   /**
-   * DreamWeave fork: terrain frustum culling (dreamweave/perf/terrainCull.ts, handed over by setEdition). config.json `"terrainCull": true` turns it on for the pooled
-   * base and overlay terrain meshes; `?terraincull=0` turns it off again, `?terraincull=1` on where URL overrides are honoured. Absent = off. Present only when true.
+   * DreamWeave fork: the terrain frustum culling's deployment kill switch (dreamweave/perf/terrainCull.ts, handed over by setEdition). Culling is on by default; config.json
+   * `"terrainCull": false` turns it off for every player (the same as `?terraincull=0`, and not overridable by `?terraincull=1`). Present only when false.
    */
-  terrainCull?: true;
+  terrainCull?: false;
   /**
    * DreamWeave fork: where the front door's character preview fetches the hosted character-creation set
    * (docs/chargen-set.md): a same-origin path ending `/chargen/v1/`. config.json only. Absent = `/chargen/v1/` on the
@@ -213,7 +213,7 @@ export function resolveRuntimeConfig(file: unknown, search: string, allowOverrid
     if (dreamweave && (file as Record<string, unknown>).frontDoor === true) cfg.frontDoor = true;
     if (dreamweave && (file as Record<string, unknown>).showFramerate === true) cfg.showFramerate = true;
     if (dreamweave && (file as Record<string, unknown>).doorwayCull === false) cfg.doorwayCull = false;
-    if (dreamweave && (file as Record<string, unknown>).terrainCull === true) cfg.terrainCull = true;
+    if (dreamweave && (file as Record<string, unknown>).terrainCull === false) cfg.terrainCull = false;
     const setUrl = (file as Record<string, unknown>).chargenSetUrl;
     if (dreamweave && typeof setUrl === 'string' && CHARGEN_SET_PATH.test(setUrl)) cfg.chargenSetUrl = setUrl;
     const mapUrl = (file as Record<string, unknown>).worldMapUrl;

@@ -1,12 +1,12 @@
 /**
- * Visibility sweep Round 1 item A - frustum culling for the pooled terrain meshes, behind a flag (default off).
+ * Visibility sweep Round 1 item A - frustum culling for the pooled terrain meshes, behind a flag, ON by default in the DreamWeave edition.
  *
  * What is pinned here:
  *  - every write path of a pool mesh's geometry (create, swap after an add, swap after a remove, the base pool's origin move) leaves
  *    bounds on the geometry that cover every vertex, READ OFF THE GEOMETRY without asking three to compute them lazily (three would
  *    hide a missing refresh, so a frustum test alone cannot prove it);
  *  - with culling on, the frustum test three runs keeps a mesh whose view only just came into range through a swap, and drops one that is out;
- *  - the flag: default off, config.json `"terrainCull": true` on, `?terraincull=0` off again, `?terraincull=1` only where URL overrides are honoured.
+ *  - the flag: default ON in the DreamWeave edition (off upstream), config.json `"terrainCull": false` and `?terraincull=0` turn it off, `?terraincull=1` only where URL overrides are honoured.
  */
 import { execFileSync } from 'node:child_process';
 import { runInNewContext } from 'node:vm';
@@ -22,11 +22,11 @@ import { BaseTerrainPool } from '../packages/renderer/src/terrain/BaseTerrainPoo
 import { TerrainRenderer } from '../packages/renderer/src/terrain/TerrainRenderer.js';
 import { TerrainManager } from '../packages/renderer/src/terrain/TerrainManager.js';
 import { resolveRuntimeConfig } from '../packages/renderer/src/config/RuntimeConfig.js';
-import { resetEdition, setEdition, terrainCullConfigOn } from '../packages/renderer/src/dreamweave/edition.js';
+import { resetEdition, setEdition, terrainCullConfigOff } from '../packages/renderer/src/dreamweave/edition.js';
 import { UPLOAD_HALF_EXTENT } from '../packages/renderer/src/scene/RendererWarmup.js';
 import { ablationByName } from '../tools/lib/ablations.js';
 import { shotTask } from '../tools/probe-terrain-cull-shots.js';
-import { TERRAIN_CULL_DEFAULT, applyTerrainCull, terrainCullOn } from '../packages/renderer/src/dreamweave/perf/terrainCull.js';
+import { TERRAIN_CULL_DREAMWEAVE_DEFAULT, applyTerrainCull, terrainCullOn } from '../packages/renderer/src/dreamweave/perf/terrainCull.js';
 
 const ROOT = resolve(__dirname, '..');
 const readJson = (rel: string) => JSON.parse(readFileSync(resolve(ROOT, rel), 'utf8'));
@@ -262,7 +262,7 @@ describe('rebuilt pool meshes reach the renderer warm-up while culling is on', (
     expect(r.seen).toEqual([mesh, mesh, mesh]);
     pool.flush(); // nothing dirty
     expect(r.seen).toHaveLength(3);
-    pool.setFrustumCull(false, (m) => r.noteAdded(m)); // off: the hook is dropped
+    pool.setFrustumCull(false, (m) => r.noteAdded(m)); // off: the hook is not called
     pool.addBlock(3, new Map([['k', quadBucket(900, 0)]])); pool.flush();
     expect(r.seen).toHaveLength(3);
   });
@@ -330,18 +330,8 @@ describe('applyTerrainCull', () => {
     return tr;
   };
 
-  it('default: culling stays off on every pool mesh and nothing is reported to the warm-up', () => {
+  it('default (DreamWeave, no URL, no config): culling goes on for both pools and rebuilt meshes reach the warm-up, read per call (the warm-up may not exist yet)', () => {
     setEdition({ ...DW });
-    const tr = renderer();
-    const noted: THREE.Object3D[] = [];
-    expect(applyTerrainCull(tr, () => ({ noteAdded: (o) => { noted.push(o); } }), '', false)).toBe(false);
-    expect(tr.poolMeshes().map(m => m.frustumCulled)).toEqual([false, false]);
-    tr.overlayMergePool.addBlock(2, new Map([['k', quadBucket(400, 0)]])); tr.overlayMergePool.flush();
-    expect(noted).toEqual([]);
-  });
-
-  it('config true: culling goes on for both pools and rebuilt meshes reach the warm-up, read per call (the warm-up may not exist yet)', () => {
-    setEdition({ ...DW, terrainCull: true });
     const tr = renderer();
     const noted: THREE.Object3D[] = [];
     let warm: { noteAdded(o: THREE.Object3D): void } | null = null;
@@ -355,16 +345,30 @@ describe('applyTerrainCull', () => {
     expect(noted).toEqual([tr.overlayMergePool.meshes[0], tr.baseTerrainPool.meshes[1]]);
   });
 
-  it('?terraincull=0 beats config true; ?terraincull=1 needs URL overrides', () => {
-    setEdition({ ...DW, terrainCull: true });
+  it('config terrainCull: false (the kill switch): culling stays off on every pool mesh and nothing is reported to the warm-up', () => {
+    setEdition({ ...DW, terrainCull: false });
+    const tr = renderer();
+    const noted: THREE.Object3D[] = [];
+    expect(applyTerrainCull(tr, () => ({ noteAdded: (o) => { noted.push(o); } }), '', false)).toBe(false);
+    expect(tr.poolMeshes().map(m => m.frustumCulled)).toEqual([false, false]);
+    tr.overlayMergePool.addBlock(2, new Map([['k', quadBucket(400, 0)]])); tr.overlayMergePool.flush();
+    expect(noted).toEqual([]);
+  });
+
+  it('?terraincull=0 turns the default off; the kill switch beats ?terraincull=1; the upstream edition stays off unless the URL asks where overrides are honoured', () => {
+    setEdition({ ...DW });
     const a = renderer();
     expect(applyTerrainCull(a, () => null, '?terraincull=0', true)).toBe(false);
     expect(a.poolMeshes().map(m => m.frustumCulled)).toEqual([false, false]);
-    resetEdition(); setEdition({ ...DW });
+    resetEdition(); setEdition({ ...DW, terrainCull: false });
     const b = renderer();
-    expect(applyTerrainCull(b, () => null, '?terraincull=1', false)).toBe(false);
-    expect(applyTerrainCull(b, () => null, '?terraincull=1', true)).toBe(true);
-    expect(b.poolMeshes().map(m => m.frustumCulled)).toEqual([true, true]);
+    expect(applyTerrainCull(b, () => null, '?terraincull=1', true)).toBe(false);
+    resetEdition(); setEdition({ edition: 'webac', features: { automation: true } });
+    const c = renderer();
+    expect(applyTerrainCull(c, () => null, '', true)).toBe(false);
+    expect(applyTerrainCull(c, () => null, '?terraincull=1', false)).toBe(false);
+    expect(applyTerrainCull(c, () => null, '?terraincull=1', true)).toBe(true);
+    expect(c.poolMeshes().map(m => m.frustumCulled)).toEqual([true, true]);
   });
 });
 
@@ -374,7 +378,7 @@ describe('callers that only toggle the flag leave the warm-up hook in place', ()
   const DW = { edition: 'dreamweave' as const, features: { automation: false } };
   afterEach(() => resetEdition());
   const live = () => {
-    setEdition({ ...DW, terrainCull: true });
+    setEdition({ ...DW });
     const tr = new TerrainRenderer(new THREE.Scene(), new TerrainManager({ loadRadius: 1, landHeightTable: new Float32Array(256) }));
     tr.baseTerrainPool.addBlock(1, blockMesh(5, 5, new THREE.MeshLambertMaterial())); tr.baseTerrainPool.flush();
     tr.overlayMergePool.addBlock(1, new Map([['k', quadBucket(0, 0)]])); tr.overlayMergePool.flush();
@@ -395,8 +399,8 @@ describe('callers that only toggle the flag leave the warm-up hook in place', ()
     expect(rebuild()).toEqual([tr.overlayMergePool.meshes[0]]);
   });
 
-  it('the flag off at boot: the hook is installed anyway, so a later toggle on (the ablation row, the probe) runs with it', () => {
-    setEdition({ ...DW });
+  it('the flag off at boot (kill switch): the hook is installed anyway, so a later toggle on (the ablation row, the probe) runs with it', () => {
+    setEdition({ ...DW, terrainCull: false });
     const tr = new TerrainRenderer(new THREE.Scene(), new TerrainManager({ loadRadius: 1, landHeightTable: new Float32Array(256) }));
     const noted: THREE.Object3D[] = [];
     expect(applyTerrainCull(tr, () => ({ noteAdded: (o) => { noted.push(o); } }), '', false)).toBe(false);
@@ -445,78 +449,84 @@ describe('terrainCull flag', () => {
   const DW = { edition: 'dreamweave' as const, features: { automation: false } };
   afterEach(() => resetEdition());
 
-  it('is off by default in this PR, with no URL and no config', () => {
-    expect(TERRAIN_CULL_DEFAULT).toBe(false);
+  it('is ON by default in the DreamWeave edition, with no URL and no config; off in the upstream edition', () => {
+    expect(TERRAIN_CULL_DREAMWEAVE_DEFAULT).toBe(true);
     setEdition({ ...DW });
-    expect(terrainCullOn('', false)).toBe(false);
+    expect(terrainCullOn('', false)).toBe(true);
+    expect(terrainCullOn('', true)).toBe(true);
+    expect(terrainCullOn('?x=1', true)).toBe(true);
+    resetEdition(); setEdition({ edition: 'webac', features: { automation: true } });
     expect(terrainCullOn('', true)).toBe(false);
-    expect(terrainCullOn('?x=1', true)).toBe(false);
   });
 
-  it('config.json terrainCull: true turns it on; only exactly true, only in the DreamWeave edition', () => {
-    expect(resolveRuntimeConfig({ edition: 'dreamweave', terrainCull: true }, '', false).terrainCull).toBe(true);
-    for (const bad of [false, 1, 'true', null, 'on', undefined]) {
+  it('config.json terrainCull: false is the kill switch; only exactly false, only in the DreamWeave edition (true is the default, so it is not carried)', () => {
+    expect(resolveRuntimeConfig({ edition: 'dreamweave', terrainCull: false }, '', false).terrainCull).toBe(false);
+    for (const bad of [true, 0, 'false', null, 'off', undefined]) {
       expect(resolveRuntimeConfig({ edition: 'dreamweave', terrainCull: bad }, '', false), JSON.stringify(bad)).not.toHaveProperty('terrainCull');
     }
-    expect(resolveRuntimeConfig({ edition: 'webac', terrainCull: true }, '', false)).not.toHaveProperty('terrainCull');
-    expect(resolveRuntimeConfig({ terrainCull: true }, '', false)).not.toHaveProperty('terrainCull');
+    expect(resolveRuntimeConfig({ edition: 'webac', terrainCull: false }, '', false)).not.toHaveProperty('terrainCull');
+    expect(resolveRuntimeConfig({ terrainCull: false }, '', false)).not.toHaveProperty('terrainCull');
 
     // the chain main.ts runs: config.json -> resolveRuntimeConfig -> setEdition -> terrainCullOn
-    setEdition(resolveRuntimeConfig({ edition: 'dreamweave', terrainCull: true }, '', false));
-    expect(terrainCullConfigOn()).toBe(true);
+    setEdition(resolveRuntimeConfig({ edition: 'dreamweave', terrainCull: false }, '', false));
+    expect(terrainCullConfigOff()).toBe(true);
+    expect(terrainCullOn('', false)).toBe(false);
+    expect(terrainCullOn('?terraincull=1', true)).toBe(false); // a deployment kill switch beats the URL, as the doorway cull's does
+  });
+
+  it('the kill switch is not read before setEdition, and resetEdition clears it', () => {
+    expect(terrainCullConfigOff()).toBe(false);
+    setEdition({ ...DW, terrainCull: false });
+    expect(terrainCullConfigOff()).toBe(true);
+    resetEdition();
+    expect(terrainCullConfigOff()).toBe(false);
+    setEdition({ ...DW });
     expect(terrainCullOn('', false)).toBe(true);
   });
 
-  it('config true is not read before setEdition, and resetEdition clears it', () => {
-    expect(terrainCullConfigOn()).toBe(false);
-    setEdition({ ...DW, terrainCull: true });
-    expect(terrainCullConfigOn()).toBe(true);
-    resetEdition();
-    expect(terrainCullConfigOn()).toBe(false);
-    expect(terrainCullOn('', false)).toBe(false);
-  });
-
   it('the upstream edition never takes the config key, even if a caller hands it over', () => {
-    setEdition({ edition: 'webac', features: { automation: true }, terrainCull: true });
-    expect(terrainCullConfigOn()).toBe(false);
-    expect(terrainCullOn('', false)).toBe(false);
+    setEdition({ edition: 'webac', features: { automation: true }, terrainCull: false });
+    expect(terrainCullConfigOff()).toBe(false);
+    expect(terrainCullOn('?terraincull=1', true)).toBe(true); // not killed: the key was ignored
   });
 
-  it('?terraincull=0 (and false/off/no) turns it off over config true, on every build', () => {
-    setEdition({ ...DW, terrainCull: true });
+  it('?terraincull=0 (and false/off/no) turns it off on every build', () => {
+    setEdition({ ...DW });
     for (const v of ['0', 'false', 'off', 'no', 'OFF']) {
       expect(terrainCullOn(`?terraincull=${v}`, false), v).toBe(false);
       expect(terrainCullOn(`?terraincull=${v}`, true), v).toBe(false);
     }
   });
 
-  it('?terraincull=1 turns it on only where URL overrides are honoured', () => {
+  it('?terraincull=1 turns it on where URL overrides are honoured; the DreamWeave default is on anyway, the upstream edition needs the override', () => {
     setEdition({ ...DW });
+    for (const v of ['1', 'true', 'on', 'yes']) {
+      expect(terrainCullOn(`?terraincull=${v}`, true), v).toBe(true);
+      expect(terrainCullOn(`?terraincull=${v}`, false), v).toBe(true); // the default
+    }
+    resetEdition(); setEdition({ edition: 'webac', features: { automation: true } });
     for (const v of ['1', 'true', 'on', 'yes']) {
       expect(terrainCullOn(`?terraincull=${v}`, true), v).toBe(true);
       expect(terrainCullOn(`?terraincull=${v}`, false), v).toBe(false); // a public page ignores it
     }
-    // ... and a public page with config true stays on regardless of the URL's 1
-    setEdition({ ...DW, terrainCull: true });
-    expect(terrainCullOn('?terraincull=1', false)).toBe(true);
   });
 
   it('the old camelCase ?terrainCull= is not a switch (URL names are lowercase, like ?doorwaycull)', () => {
     setEdition({ ...DW });
+    expect(terrainCullOn('?terrainCull=0', true)).toBe(true); // ignored: the default stays
+    resetEdition(); setEdition({ edition: 'webac', features: { automation: true } });
     expect(terrainCullOn('?terrainCull=1', true)).toBe(false);
-    setEdition({ ...DW, terrainCull: true });
-    expect(terrainCullOn('?terrainCull=0', true)).toBe(true);
   });
 
-  it('the release builder writes it only for a DreamWeave env file that says true', () => {
+  it('the release builder writes it only for a DreamWeave env file that says false', () => {
     const base = readJson('deploy/web/env/dreamweave.json');
-    expect(buildConfig({ ...base, terrainCull: true }).terrainCull).toBe(true);
-    for (const v of [false, 'true', 1, null]) expect(buildConfig({ ...base, terrainCull: v }), JSON.stringify(v)).not.toHaveProperty('terrainCull');
+    expect(buildConfig({ ...base, terrainCull: false }).terrainCull).toBe(false);
+    for (const v of [true, 'false', 0, null]) expect(buildConfig({ ...base, terrainCull: v }), JSON.stringify(v)).not.toHaveProperty('terrainCull');
     expect(buildConfig(base)).not.toHaveProperty('terrainCull');
-    expect(buildConfig({ ...readJson('deploy/web/env/production.json'), terrainCull: true })).not.toHaveProperty('terrainCull');
+    expect(buildConfig({ ...readJson('deploy/web/env/production.json'), terrainCull: false })).not.toHaveProperty('terrainCull');
   });
 
-  it('no committed env file carries it: the flag stays off in every deployment until an env file says true', () => {
+  it('no committed env file carries it: culling stays on in every deployment until an env file says false', () => {
     for (const f of ['dreamweave', 'dreamweave-stage', 'production']) expect(readJson(`deploy/web/env/${f}.json`), f).not.toHaveProperty('terrainCull');
   });
 
@@ -540,15 +550,16 @@ describe('terrainCull flag', () => {
       return d;
     };
 
-    it('an env file saying "terrainCull": true writes it, identical to the static release; the committed env files and an ambient variable never do', () => {
-      const on = run({ ACJS_ENV: 'dw-on' }, envDirWith('dw-on', { terrainCull: true }));
-      expect(on.config.terrainCull).toBe(true);
-      expect(on.config).toEqual(buildConfig({ ...readJson('deploy/web/env/dreamweave.json'), terrainCull: true }));
-      expect(on.raw).toMatch(/,"terrainCull":true\}\n$/);
+    it('an env file saying "terrainCull": false writes the kill switch, identical to the static release; the committed env files and an ambient variable never do', () => {
+      const off = run({ ACJS_ENV: 'dw-off' }, envDirWith('dw-off', { terrainCull: false }));
+      expect(off.config.terrainCull).toBe(false);
+      expect(off.config).toEqual(buildConfig({ ...readJson('deploy/web/env/dreamweave.json'), terrainCull: false }));
+      expect(off.raw).toMatch(/,"terrainCull":false\}\n$/);
       for (const name of ['dreamweave', 'dreamweave-stage']) expect(run({ ACJS_ENV: name }).config, name).not.toHaveProperty('terrainCull');
-      expect(run({ ACJS_ENV: 'dreamweave', TERRAIN_CULL: '1', ACJS_TERRAIN_CULL: '1' }).config).not.toHaveProperty('terrainCull');
-      expect(run({ ACJS_BRIDGE_URL: 'wss://bridge.example.org', ACJS_EDITION: 'dreamweave', TERRAIN_CULL_ON: '1' }).config).not.toHaveProperty('terrainCull');
-      expect(run({ ACJS_ENV: 'dw-false' }, envDirWith('dw-false', { terrainCull: false })).config).not.toHaveProperty('terrainCull');
+      expect(run({ ACJS_ENV: 'dreamweave', TERRAIN_CULL: '0', ACJS_TERRAIN_CULL: '0' }).config).not.toHaveProperty('terrainCull');
+      expect(run({ ACJS_BRIDGE_URL: 'wss://bridge.example.org', ACJS_EDITION: 'dreamweave', TERRAIN_CULL_OFF: '1' }).config).not.toHaveProperty('terrainCull');
+      // true is the default, not a kill switch
+      expect(run({ ACJS_ENV: 'dw-true' }, envDirWith('dw-true', { terrainCull: true })).config).not.toHaveProperty('terrainCull');
     });
   });
 });

@@ -157,7 +157,7 @@ export class BaseTerrainPool {
         mesh.name = BASE_TERRAIN_POOL_NAME;
         // First opaque draw after the sky; portal punches follow (PortalPunch.ts).
         mesh.renderOrder = TERRAIN_RENDER_ORDER;
-        // Off by default (the region-spanning sphere rarely rejects); dreamweave/perf/terrainCull.ts can turn it on.
+        // The pool's own default is off; main.ts turns it on through dreamweave/perf/terrainCull.ts (on by default in DreamWeave).
         mesh.frustumCulled = this.frustumCull;
         mesh.visible = this.visible;
         this.scene.add(mesh);
