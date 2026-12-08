@@ -33,6 +33,8 @@ Tool: ACE.Content.Tools `cells --landblock=0x15B3 --spawncheck=x,y,z --cell=0xCE
 
 Result: all 49 spots and all 49 stands answer `SPAWNS` in the authored cell. One spot (order 0, a Trampler at scale 7 on a slope) slid 1.33 m along y, one stand slid 0.89 m; neither changed cell, and the spawn step matches a new object within 6 m of its spot. The ground heights come from `tools/lib/ml-fight-terrain.ts` (the 81 vertex heights of 0x15B3 from client_cell.dat plus a port of the tool's triangle interpolation; cross-checked against `surfacecatalog --landblock=0x15B3 --at=...`: 20.283 at the capture's position against the capture's own 20.28).
 
+The spawn step judges a stand's arrival per axis: the player must be within `STAND_TOLERANCE_M` (0.75 m) of the stand's x and of its y (`teleportAndWait`, `tools/lib/crowd-spawn.ts`). The human-Setup probe showed one stand (stand 26, the second stand of wcid 1002840) sliding 0.77 m in y, over that limit. The live run on 2026-12-07 nevertheless spawned 49 of 49 (`crowd stationarity gate armed: 49 member(s)`), so the real player body arrived at it; the evidence file is left as probed.
+
 Not covered by the probe: overlap between bodies (the layout enforces its own clearance, and a test re-checks it), and scenery. Landblock 0x15B3 has 0 buildings and 0 env cells, moss terrain, max slope 14 degrees (`surfacecatalog --landblock=0x15B3`).
 
 The probe loop (WSL; `$T` is the ACE.Content.Tools output directory of that build):
@@ -67,7 +69,7 @@ All eight exist in the catalog and combine in one session (no two ask for differ
 ## Live run (do not run unattended; needs the local server, the Developer perf account, the attached Edge)
 
 ```
-cd /home/danie/repos/dw-web-wt-ml-fight-spawn
+cd <repo root>
 npx tsx tools/perf-ablate.ts --scenario ml-fight-replay --ablate lights.weapons.off,lights.setup.off,lights.all.off,shadows.off,shadows+lights.off,objects.anim,objects.hidden,particles.hidden --slices 8 --label ml-fight-replay-<sha8>
 npx tsx tools/perf-crowd-restore.ts --crowd ml-fight-replay --restore       # afterwards: realm 0 and @attackable on
 ```

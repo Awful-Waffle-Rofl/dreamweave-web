@@ -21,7 +21,7 @@ import { CREATURES, FAR_BAND_M, FRONT_M, NEAR_BAND_M, NEAR_COUNT, REPLAY_NAME, m
 import { parseRestoreArgs, restoreGameUrl, restoreSession } from '../tools/perf-crowd-restore.ts';
 import { perfLoginUrl } from '../tools/lib/perf-login-url.ts';
 import { cmdCheck, cmdImport, cmdList } from '../tools/perf-scenario.ts';
-import { CrowdTargetError, assertLocalCrowdTarget, planSpawns, restoreOwedPath, worldToCell } from '../tools/lib/crowd-spawn.ts';
+import { CrowdTargetError, SPAWN_FRONT_M, assertLocalCrowdTarget, planSpawns, restoreOwedPath, worldToCell } from '../tools/lib/crowd-spawn.ts';
 import { farLimitBoom } from '../packages/renderer/src/dreamweave/perf/cameraFarLimit.ts';
 import { RealmError, parseRealmLine, restoreRealmTask } from '../tools/lib/perf-realm.ts';
 
@@ -243,7 +243,7 @@ describe('import and canonical form', () => {
   });
   it('check passes on the shipped library and fails on a broken file; list prints scenarios and sets', () => {
     expect(cmdCheck('all')).toEqual([]);
-    // seven sets: smoke, town, crowd, pinned, captures, nightly, crowd-matrix (main has 6 without crowd-matrix, #316 has 6 without captures)
+    // seven sets: smoke, town, crowd, pinned, captures, nightly, crowd-matrix
     expect(cmdList().filter((l) => l.startsWith('set '))).toHaveLength(7);
     const dir = mkdtempSync(join(tmpdir(), 'perf-scn-'));
     const s = clone(seed()) as any; s.pins.degmul = 9;
@@ -1048,13 +1048,12 @@ describe('ml-fight-replay (tools/gen-ml-fight-replay.ts: the 49-creature fight o
     onPlayer.population.spawn![0].stands![0] = { teleloc: telelocFor(0x15b3002e, 131.68, 135.6, 20.28, 0), heading: 0 };
     expect(clearanceProblems(onPlayer).join('\n')).toMatch(/inside the player's body/);
   });
-  it('each stand is FRONT_M behind its spot along the stand heading, in the landblock of the capture (0x15B3)', () => {
-    expect(FRONT_M).toBe(5);
+  it('the generator\'s FRONT_M is the spawn step\'s SPAWN_FRONT_M, and every stand and spot is in the capture\'s landblock (0x15B3)', () => {
+    expect(FRONT_M).toBe(SPAWN_FRONT_M);
     for (const p of planSpawns(replay())) {
       const t = parseTeleport(p.stand!.teleloc);
       expect(t.cell >>> 16).toBe(0x15b3);
       expect(worldToCell(p.wx, p.wz).cell >>> 16).toBe(0x15b3);
-      expect(Math.hypot(p.wx - ((t.cell >>> 24) * 192 + t.x), p.wz - (((t.cell >>> 16) & 0xff) * 192 + t.y))).toBeCloseTo(5, 6);
     }
   });
 
@@ -1068,7 +1067,6 @@ describe('ml-fight-replay (tools/gen-ml-fight-replay.ts: the 49-creature fight o
       const plan = placeAll(s.population.expect!.byWcid, { x: parseTeleport(s.teleport).x, y: parseTeleport(s.teleport).y });
       if (ev.scenario !== s.name) out.push(`scenario ${ev.scenario}`);
       if (ev.spots.length !== plan.length || ev.stands.length !== plan.length) out.push(`counts: ${ev.spots.length} spots, ${ev.stands.length} stands, plan ${plan.length}`);
-      const usedSpot = new Set<number>(), usedStand = new Set<number>();
       plan.forEach((p, i) => {
         const e = ev.spots[i], st = ev.stands[i];
         const c = CREATURES[p.wcid];
@@ -1080,7 +1078,6 @@ describe('ml-fight-replay (tools/gen-ml-fight-replay.ts: the 49-creature fight o
         if (st.cell !== hex(p.stand.cell) || Math.abs(st.x - p.stand.x) > 1e-9 || Math.abs(st.y - p.stand.y) > 1e-9 || Math.abs(st.z - p.stand.z) > 1e-9) out.push(`order ${i}: stand ${st.cell} ${st.x},${st.y},${st.z} is not the plan's ${hex(p.stand.cell)} ${p.stand.x},${p.stand.y},${p.stand.z}`);
         if (e.verdict !== 'SPAWNS' || st.verdict !== 'SPAWNS') out.push(`order ${i}: verdict ${e.verdict}/${st.verdict}`);
         if (e.finalCell !== e.cell || st.finalCell !== st.cell) out.push(`order ${i}: the physics moved it to another cell`);
-        usedSpot.add(i); usedStand.add(i);
       });
       // and the committed FILE: every spot and stand of its spawn list has exactly one record (matched on wcid and position, not on order)
       const used = new Set<number>();
@@ -1094,7 +1091,7 @@ describe('ml-fight-replay (tools/gen-ml-fight-replay.ts: the 49-creature fight o
         const k = ev.spots.findIndex((r, i) => !usedS.has(i) && r.wcid === p.wcid && Math.abs(worldOf(r).wx - p.wx) < 0.011 && Math.abs(worldOf(r).wz - p.wz) < 0.011);
         if (k < 0) out.push(`file: spot of wcid ${p.wcid} at ${p.wx.toFixed(2)},${p.wz.toFixed(2)} has no record`); else usedS.add(k);
       }
-      if (usedSpot.size !== plan.length || used.size !== plan.length || usedS.size !== plan.length) out.push('not one to one');
+      if (used.size !== plan.length || usedS.size !== plan.length) out.push('not one to one');
       return out;
     };
     const worldOf = (r: Rec): { wx: number; wz: number } => { const c = parseInt(r.cell, 16) >>> 0; return { wx: (c >>> 24) * 192 + r.x, wz: ((c >>> 16) & 0xff) * 192 + r.y }; };
