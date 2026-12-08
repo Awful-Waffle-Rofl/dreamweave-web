@@ -168,6 +168,7 @@ import { loadTierMeta } from './dreamweave/gfx/tierMeta.js';
 import { agentChatConsoleLine, automationChatHandled, connectScreenOrigin, guardBridgeListener, guardPairingChat, guardStartAgent, guardStartAutoPlay, pluginSurfacesAllowed } from './dreamweave/automationEntry.js';
 import { dreamweaveWorld, loadDirectoryFor } from './dreamweave/world.js';
 import { createArrivalRing } from './dreamweave/world/ArrivalRing.js';
+import { BackdropClip, backdropClipDryOn, backdropClipOn, backdropScissorDryOn, backdropScissorOn } from './dreamweave/world/backdropClip.js';
 import { DoorwayRectCull, cullCastersOn, cullCastersToggle, doorCloseDryOn, doorCloseOn, doorwayCullOn, doorwayFloodDryOn, doorwayFloodOn, doorwayPlanesDryOn, doorwayPlanesOn, doorwayQueryDryOn, doorwayQueryOn, doorwayQueryProxyOn, doorwayQuerySuspendOn, runDoorwayRectCull } from './dreamweave/world/doorwayRectCull.js';
 import { DoorwayQueries, applyQuerySuspension, wireQueryResets, type QueryGL } from './dreamweave/world/doorwayQuery.js';
 import type { DoorProbe } from './dreamweave/world/doorwayDoors.js';
@@ -3056,6 +3057,8 @@ async function main() {
   // acDebug.setDoorwayPlanes: the second stage (dreamweave/world/portalViews.ts), ON by default in DreamWeave (`?doorwayplanes=0` or config.json `doorwayPlanes: false` turn it off); null follows `?doorwayplanes=`, a boolean overrides it, `dry` tags and hides nothing.
   let doorwayPlanesDebug: boolean | null = null;
   let doorwayPlanesDry = false;
+  // acDebug.setBackdropClip / setBackdropScissor (dreamweave/world/backdropClip.ts, Round 1 H): the indoor frame's landscape backdrop clipped to the openings the viewer sees; OFF by default, `dry` tags and acts on nothing.
+  const backdropClip = new BackdropClip();
   // Doorway occlusion (dreamweave/world/doorwayDoors.ts, doorwayQuery.ts), both on by default in the DreamWeave edition; acDebug.setDoorClose / setDoorwayQuery override the page switches, `dry` tags and hides nothing.
   let doorCloseDebug: boolean | null = null;
   let doorCloseDry = false;
@@ -3242,6 +3245,7 @@ async function main() {
       forEachPointLight: indoorViewLights,
       viewerCell: indoorViewCellId & 0xffff,
       portalGraph: indoorViewGraph ?? undefined,
+      backdropClip,
     } : null;
   }
   /** Building + cell meshes per block (streamer-owned; the camera/collision raycast rebuild reads them). */
@@ -18194,6 +18198,23 @@ async function main() {
           applyDoorwayRectCull();
         }
         return { on: doorwayPlanesDebug ?? doorwayPlanesOn(), override: doorwayPlanesDebug, dry: doorwayPlanesDry || doorwayPlanesDryOn(), ...doorwayRectCull.stats };
+      },
+      /**
+       * DreamWeave perf (Round 1 H, dreamweave/world/backdropClip.ts): the indoor frame's landscape backdrop draws whose bounds lie outside every opening the viewer sees (outside portals, see-through cell
+       * surfaces, undrawn polygons) are hidden for that one render. OFF by default (`?backdropclip=1` on a build that honours URL overrides); a value overrides the page switch, `null` follows it again, `dry`
+       * (second argument) tags what it would hide (userData.dwWouldCull) and hides nothing. No argument reports only.
+       */
+      setBackdropClip: (on?: boolean | null, dry?: boolean) => {
+        if (on !== undefined) { backdropClip.clipDebug = on === null ? null : !!on; backdropClip.clipDry = !!dry; }
+        return { on: backdropClip.clipDebug ?? backdropClipOn(), override: backdropClip.clipDebug, dry: backdropClip.clipDry || backdropClipDryOn(), ...backdropClip.stats };
+      },
+      /**
+       * DreamWeave perf (Round 1 H): the backdrop render scissored to the union rectangle of the same openings (the frame is cleared whole first). OFF by default (`?backdropscissor=1`); `dry` tags the draws
+       * wholly outside the padded union rectangle and scissors nothing. Same shape as setBackdropClip.
+       */
+      setBackdropScissor: (on?: boolean | null, dry?: boolean) => {
+        if (on !== undefined) { backdropClip.scissorDebug = on === null ? null : !!on; backdropClip.scissorDry = !!dry; }
+        return { on: backdropClip.scissorDebug ?? backdropScissorOn(), override: backdropClip.scissorDebug, dry: backdropClip.scissorDry || backdropScissorDryOn(), ...backdropClip.stats };
       },
       /**
        * DreamWeave perf (step 0 of the portal-planes design): why each clipped wall, furniture mesh and object part the doorway cull left in the draw list was kept, by kind and reason

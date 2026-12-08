@@ -59,6 +59,33 @@ const _viewerLocal = new THREE.Vector3();
  * and polygons, and positions the cell using its Frame data.
  * Also renders static objects (torches, furniture, etc.) inside each cell.
  */
+/** More hole boxes than this in one cell merge into their union (the backdrop clip's openings stay few). */
+export const HOLE_BOX_CAP = 16;
+
+/** One polygon's box (cell-local three coordinates: AC (x, y, z) -> (x, z, y)) appended to `out` as min then max. */
+function addHoleBox(out: number[], vertexIndices: readonly number[], vertexMap: ReadonlyMap<number, { origin: { x: number; y: number; z: number } }>): void {
+  let x0 = Infinity, y0 = Infinity, z0 = Infinity, x1 = -Infinity, y1 = -Infinity, z1 = -Infinity;
+  for (const vi of vertexIndices) {
+    const v = vertexMap.get(vi & 0xFFFF);
+    if (!v) continue;
+    const x = v.origin.x, y = v.origin.z, z = v.origin.y;
+    if (x < x0) x0 = x; if (x > x1) x1 = x;
+    if (y < y0) y0 = y; if (y > y1) y1 = y;
+    if (z < z0) z0 = z; if (z > z1) z1 = z;
+  }
+  if (x0 <= x1) out.push(x0, y0, z0, x1, y1, z1);
+}
+
+/** The recorded hole boxes as a Float32Array, merged into one union box past HOLE_BOX_CAP. */
+export function finishHoleBoxes(boxes: number[]): Float32Array {
+  if (boxes.length / 6 <= HOLE_BOX_CAP) return new Float32Array(boxes);
+  const u = [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity];
+  for (let i = 0; i < boxes.length; i += 6) {
+    for (let k = 0; k < 3; k++) { u[k] = Math.min(u[k], boxes[i + k]); u[k + 3] = Math.max(u[k + 3], boxes[i + k + 3]); }
+  }
+  return new Float32Array(u);
+}
+
 export class EnvCellRenderer {
   private portalDb: DatDatabase;
   private cellDb: DatDatabase;
@@ -276,7 +303,7 @@ export class EnvCellRenderer {
    * Expands vertices by UV count (matching ACViewer's BuildUVLookup) so
    * polygons can reference specific UV sets via posUVIndices.
    */
-  buildCellGeometry(cellStruct: CellStruct, surfaces: number[]): THREE.Group {
+  buildCellGeometry(cellStruct: CellStruct, surfaces: number[], portalPolygonIds?: ReadonlySet<number>): THREE.Group {
     const group = new THREE.Group();
 
     const vertexMap = cellStruct.vertexArray.vertices;
@@ -338,13 +365,20 @@ export class EnvCellRenderer {
       return t;
     };
 
-    for (const [, poly] of cellStruct.polygons) {
+    // DreamWeave perf (indoor backdrop clip, dreamweave/world/backdropClip.ts): the untextured polygons that are NOT portals (the filler faces
+    // above) draw nothing, so the landscape pass shows through them; their boxes (cell-local three coordinates, 6 numbers each) are kept for the
+    // backdrop clip's openings. Recorded only when the caller names the cell's portal polygons (createCellMesh); past HOLE_BOX_CAP they merge into one.
+    const holeBoxes: number[] = [];
+    for (const [polyId, poly] of cellStruct.polygons) {
       const verts = poly.vertexIndices;
       if (verts.length < 3) continue;
 
       // Resolve surface ID from the cell's surface list
       const surfaceId = surfaces[poly.posSurface] ?? 0;
-      if (!isTextured(surfaceId)) continue;
+      if (!isTextured(surfaceId)) {
+        if (portalPolygonIds && !portalPolygonIds.has(polyId)) addHoleBox(holeBoxes, verts, vertexMap);
+        continue;
+      }
 
       // Cell polygons cull like object ones (DrawEnvCell → DrawMesh →
       // RenderMeshSubset @ 0059ca10: CULLMODE_CW; only SidesType 1 draws
@@ -444,6 +478,7 @@ export class EnvCellRenderer {
       mesh.userData.cellGeometry = true; // tag for collision filtering
       group.add(mesh);
     }
+    if (holeBoxes.length > 0) group.userData.holeBoxes = finishHoleBoxes(holeBoxes);
 
     return group;
   }
@@ -459,7 +494,7 @@ export class EnvCellRenderer {
     const cellStruct = this.getCellStruct(envCell);
     if (!cellStruct) return null;
 
-    const group = this.buildCellGeometry(cellStruct, envCell.surfaces);
+    const group = this.buildCellGeometry(cellStruct, envCell.surfaces, new Set(envCell.cellPortals.map((p) => p.polygonId)));
     group.name = `envcell_${cellId.toString(16).padStart(8, '0')}`;
     // BUG.bunker-camera-in-head — interior geometry for the camera sweep (DungeonCollision.setMeshes).
     group.userData.envCellId = cellId >>> 0;

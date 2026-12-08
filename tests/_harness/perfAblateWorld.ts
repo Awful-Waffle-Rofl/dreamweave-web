@@ -72,6 +72,8 @@ export interface WorldSpec {
   floodDry?: boolean;
   /** The page switches of the planes stage (`?doorwayplanes=`, ON by default in DreamWeave like the page, so a row that does not hold it off through Ablation.baseParams shows the leak; `?doorwayplanesdry=1` tags and hides nothing) and whether the stage has anything to hide at this spot (default true). */
   pagePlanes?: boolean; planesDry?: boolean; planesCulls?: boolean;
+  /** The page opened with ?backdropclip=1 / ?backdropscissor=1 (both default off; a row's apply refuses on such a page). */
+  pageBackdropClip?: boolean; pageBackdropScissor?: boolean; /** ?backdropclipdry=1 / ?backdropscissordry=1 on the page: the switches tag and act on nothing whatever acDebug says. */ pageBackdropDry?: boolean;
   /**
    * The sun shadow caster pass is running: each frame the gfx hook calls renderer.shadowMap.render, which draws this many casters (default 12 when
    * `true`) and then the doorway-held casters (`heldCasters`). Absent = the pass is gated off (night, interior, a preset without shadows): nothing calls
@@ -224,6 +226,10 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
   // The cull's clipped furniture and object-part counts (DoorwayCullStats furnitureClipped/Culled, objectPartsClipped/Culled): the flood hides 2 furniture and 1 part, rule 2 one more furniture, rule 1 two furniture and one part.
   const FURNITURE_CLIPPED = 6, PARTS_CLIPPED = 4;
   // The planes stage (acDebug.setDoorwayPlanes, main.ts): ON by default in DreamWeave (a perf-ablate row opens the page with ?doorwayplanes=0, `pageFlagsFor`); live it hides 2 more furniture and 1 more part (stats only: `planesCulled` is a subset of the culled counters).
+  // The indoor backdrop clip (acDebug.setBackdropClip / setBackdropScissor, main.ts): OFF by default (the page has no row base param); live, the clip hides every fourth terrain mesh (the landscape the backdrop pass draws) and the scissor reports a box a third of the view; each indoor frame with a backdrop pass counts in `seen`.
+  let clipOverride: boolean | null = null; let clipDryNow = false; let scissorOverride: boolean | null = null; let scissorDryNow = false; let backdropSeen = 0; let scissorShareNow = 1;
+  const clipLive = (): boolean => (clipOverride ?? spec.pageBackdropClip ?? false) && !clipDryNow;
+  const scissorLive = (): boolean => (scissorOverride ?? spec.pageBackdropScissor ?? false) && !scissorDryNow;
   let planesOverride: boolean | null = null; let planesDryNow = false;
   const pagePlanes = spec.pagePlanes ?? true;
   const planesLive = (): boolean => (planesOverride ?? pagePlanes) && !(planesDryNow || spec.planesDry === true) && spec.planesCulls !== false;
@@ -304,11 +310,13 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
     };
     render(s: THREE.Scene, cam: THREE.Camera): void {
       this.info.render.calls = 0; this.info.render.triangles = 0;
+      backdropSeen++; scissorShareNow = scissorLive() ? 0.33 : 1;
       s.updateMatrixWorld();
       s.traverseVisible((o) => {
         if (!(o as THREE.Mesh).isMesh) return;
         // three's frustum test: a pool mesh with frustumCulled on and out of view (the fake: every other one) is not submitted.
         if (o.frustumCulled && terrainMeshes.indexOf(o as THREE.Mesh) % 2 === 1) return;
+        if (clipLive() && terrainMeshes.indexOf(o as THREE.Mesh) % 4 === 0 && terrainMeshes.indexOf(o as THREE.Mesh) >= 0) return;
         this.renderBufferDirect(cam, s, (o as THREE.Mesh).geometry, (o as THREE.Mesh).material, o, null);
       });
     }
@@ -352,6 +360,15 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
         const live = planesLive();
         return { on: planesOverride ?? pagePlanes, override: planesOverride, dry: planesDryNow || spec.planesDry === true, planesCulled: live ? 3 : 0, planesBehindResolved: live ? 1 : 0, planesOpenings: live ? 2 : 0,
           clippedMeshes: floodRoomMeshes.length, culled: hiddenNow(), furnitureClipped: FURNITURE_CLIPPED, furnitureCulled: furnitureCulledNow(), objectPartsClipped: PARTS_CLIPPED, objectPartsCulled: partsCulledNow() };
+      },
+      // main.ts acDebug.setBackdropClip / setBackdropScissor: no argument reports only; null follows the page switch (off); `dry` tags and acts on nothing; the stats are the clip's.
+      setBackdropClip: (on?: boolean | null, dry?: boolean) => {
+        if (on !== undefined) { clipOverride = on === null ? null : !!on; clipDryNow = !!dry; }
+        return { on: clipOverride ?? spec.pageBackdropClip ?? false, override: clipOverride, dry: clipDryNow || spec.pageBackdropDry === true, frames: backdropSeen, framesBounded: backdropSeen, openings: 1, evaluated: 8, culled: clipLive() ? 3 : 0, unbounded: 0, scissorFrames: 0, scissorArea: 0, seen: backdropSeen, scissorShare: scissorShareNow };
+      },
+      setBackdropScissor: (on?: boolean | null, dry?: boolean) => {
+        if (on !== undefined) { scissorOverride = on === null ? null : !!on; scissorDryNow = !!dry; }
+        return { on: scissorOverride ?? spec.pageBackdropScissor ?? false, override: scissorOverride, dry: scissorDryNow || spec.pageBackdropDry === true, frames: backdropSeen, framesBounded: backdropSeen, openings: 1, evaluated: 8, culled: 0, unbounded: 0, scissorFrames: scissorLive() ? backdropSeen : 0, scissorArea: scissorLive() ? 33 : 0, seen: backdropSeen, scissorShare: scissorShareNow };
       },
       // main.ts acDebug.setDoorwayQuery: no argument reports only; the rule's manager counters ride in `queries`.
       setDoorwayQuery: (on?: boolean | null, dry?: boolean, _proxy?: boolean | null) => {
