@@ -13,6 +13,7 @@
  * size at every zoom (they scale with devicePixelRatio only).
  */
 import {
+  PIN_OUTLINE_RADIUS, PIN_PING, pinPingAlpha, pinPingEnabled, pinPingPhase, pinPingScale,
   RadarBlipShape, RADAR_BLIP_HOVER_DIST_SQ, RADAR_PLAYER_MARKER_CSS, type RadarDot,
 } from '../RadarBlips.js';
 import { clampWindowPosition, type FloatyWindowState } from '../FloatyWindowModel.js';
@@ -679,6 +680,12 @@ export class SquareRadar {
     const inner = RADAR_FRAME_WIDTH + off / dpr;
     const proj = this.proj;
     const sprites = this.sprites;
+    // Pin sonar ping: one phase per frame, read from the clock (no timer, no allocation); none under reduced motion.
+    const ping = pinPingEnabled();
+    const pingPhase = ping ? pinPingPhase(performance.now()) : 0;
+    const pingR = PIN_PING.startRadiusRetailPx * scale * pinPingScale(pingPhase);
+    const pingAlpha = pinPingAlpha(pingPhase);
+    const pinOff = PIN_OUTLINE_RADIUS * scale;
     for (let i = 0; i < dots.length; i++) {
       const dot = dots[i]!;
       const inSquare = projectBlipRotatedInto(proj, dot.dx, dot.dz, cosH, sinH, ppm, half);
@@ -686,7 +693,9 @@ export class SquareRadar {
       const y = proj.y;
       // Dots whose sprite would reach the frame band are not drawn, hovered or clickable (the frame sits above the
       // canvas, so a sprite there would show cut off). The sprite spans 3 retail px left/up and 4 right/down.
-      const clear = inSquare && !(x < inner || x > size - inner - scale / dpr || y < inner || y > size - inner - scale / dpr);
+      const isPin = dot.shape === RadarBlipShape.Pin;
+      const dotInner = isPin ? RADAR_FRAME_WIDTH + pinOff / dpr : inner; // the pin sprite reaches further than the 7x7 ones
+      const clear = inSquare && !(x < dotInner || x > size - dotInner - scale / dpr || y < dotInner || y > size - dotInner - scale / dpr);
       const mode = shouldDrawBlip(dot.edge === true, clear);
       if (mode === 'cull') continue;
       if (mode === 'arrow') {
@@ -694,9 +703,19 @@ export class SquareRadar {
         continue;
       }
       const dy = dot.dy ?? 0;
-      const dx = Math.round(x * dpr) - off;
-      const dyp = Math.round(y * dpr) - off;
+      const o = isPin ? pinOff : off;
+      const dx = Math.round(x * dpr) - o;
+      const dyp = Math.round(y * dpr) - o;
       ctx.drawImage(sprites.blip(dot.color, dot.shape ?? RadarBlipShape.Default, dy) as CanvasImageSource, dx, dyp);
+      if (isPin && ping) {
+        ctx.globalAlpha = pingAlpha;
+        ctx.strokeStyle = dot.color;
+        ctx.lineWidth = PIN_PING.lineWidthCssPx * dpr;
+        ctx.beginPath();
+        ctx.arc(dx + o + scale / 2, dyp + o + scale / 2, pingR, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.globalAlpha = 1;
+      }
       if (sel !== 0 && dot.guid === sel) {
         ctx.drawImage(sprites.selectedBox(dot.color, dy) as CanvasImageSource, dx, dyp);
       }

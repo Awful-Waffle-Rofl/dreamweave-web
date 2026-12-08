@@ -81,7 +81,8 @@ describe('radar pin marker', () => {
     expect(pin.w).toBeGreaterThanOrEqual(2 * npc.w);
     expect(pin.h).toBeGreaterThanOrEqual(2 * npc.h);
     const fill = new Set(blipPixels(RadarBlipShape.Pin, 3, 3).map((p) => p.join(',')));
-    expect(fill.size).toBe(13);
+    expect(fill.size).toBe(61); // radius-5 diamond: 2*5*(5+1)+1
+    expect(pin).toEqual({ w: 13, h: 13 });
     for (const p of pinOutlinePixels(3, 3)) expect(fill.has(p.join(','))).toBe(false);
   });
 
@@ -98,10 +99,10 @@ describe('radar pin marker', () => {
     const rects: { fill: string; x: number; y: number }[] = [];
     let cur = '';
     const ctx = { set fillStyle(v: string) { cur = v; }, fillRect: (x: number, y: number) => rects.push({ fill: cur, x, y }) };
-    const s = new RadarSprites(() => ({ width: 7, height: 7, getContext: () => ctx }) as unknown as HTMLCanvasElement);
+    const s = new RadarSprites(() => ({ width: 13, height: 13, getContext: () => ctx }) as unknown as HTMLCanvasElement);
     s.blip('#ffff00', RadarBlipShape.Pin, 0);
-    expect(rects.filter((r) => r.fill === '#000000').length).toBe(12);
-    expect(rects.filter((r) => r.fill !== '#000000').length).toBe(13);
+    expect(rects.filter((r) => r.fill === '#000000').length).toBe(24); // ring at |dx|+|dy| = 6
+    expect(rects.filter((r) => r.fill !== '#000000').length).toBe(61);
     expect(rects[0]!.fill).toBe('#000000');
   });
 });

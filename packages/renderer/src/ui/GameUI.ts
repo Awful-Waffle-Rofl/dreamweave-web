@@ -234,7 +234,7 @@ import type { ChessCoord } from './MiniGameChess.js';
 import { MediaType as MiniGameMediaType } from '@ac/dat-parser/file-types/LayoutDesc.js';
 import { RADAR_COMPASS_TOKENS, RADAR_DIAL_RADIUS, RADAR_DIAL_CENTER, computeCompassTokenPositions } from './RadarCompassTokens.js';
 import {
-  RadarBlipShape, blipPixels, pinOutlinePixels, PIN_BLIP_OUTLINE_CSS, selectedPixels, playerMarkerPixels, blipBrightness,
+  RadarBlipShape, blipPixels, pinOutlinePixels, PIN_PING, pinPingAlpha, pinPingEnabled, pinPingPhase, pinPingScale, PIN_BLIP_OUTLINE_CSS, selectedPixels, playerMarkerPixels, blipBrightness,
   scaleBlipColor, blipScreenPosition, nearestBlipUnderMouse, bindRadarClickSelect, radarRangeFor, RADAR_PLAYER_MARKER_CSS,
 } from './RadarBlips.js';
 import type { CompassTokenKey } from './RadarCompassTokens.js';
@@ -14517,6 +14517,11 @@ export class GameUI {
       for (const [px, py] of pixels) ctx.fillRect(px, py, 1, 1);
     };
 
+    // Pin sonar ping: one phase per frame from the clock; none under reduced motion.
+    const ping = pinPingEnabled();
+    const pingPhase = ping ? pinPingPhase(performance.now()) : 0;
+    const pingR = PIN_PING.startRadiusRetailPx * pinPingScale(pingPhase);
+    const pingAlpha = pinPingAlpha(pingPhase);
     for (const dot of this.hud.radarDots) {
       const pos = blipScreenPosition(dot.dx, dot.dz, this.hud.headingDegrees, radarRange, radius, cx, cy);
       if (!pos) continue;
@@ -14525,6 +14530,15 @@ export class GameUI {
       const color = scaleBlipColor(dot.color, blipBrightness(dot.dy ?? 0));
       if (dot.shape === RadarBlipShape.Pin) paint(pinOutlinePixels(pos.x, pos.y), PIN_BLIP_OUTLINE_CSS);
       paint(blipPixels(dot.shape ?? RadarBlipShape.Default, pos.x, pos.y), color);
+      if (ping && dot.shape === RadarBlipShape.Pin) {
+        ctx.globalAlpha = pingAlpha;
+        ctx.strokeStyle = dot.color;
+        ctx.lineWidth = PIN_PING.lineWidthCssPx;
+        ctx.beginPath();
+        ctx.arc(pos.x + 0.5, pos.y + 0.5, pingR, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.globalAlpha = 1;
+      }
       // DrawBlip: `param_6 = object == ACCWeenieObject::selectedID` →
       // DrawSelected — a 7x7 open-cornered box in the blip's own color.
       if (dot.guid === selectedGuid && selectedGuid !== 0) {
