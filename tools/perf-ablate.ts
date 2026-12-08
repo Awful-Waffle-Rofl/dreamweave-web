@@ -421,6 +421,23 @@ export function gpuSplitLine(context: Record<string, unknown>): string | null {
   return `gpu split mean ms: ${parts.join(', ')}; medians ${med.join(' / ')}; stamps landed ${g.base.n}/${g.base.frames} base, ${g.ablated.n}/${g.ablated.frames} ablated frames`;
 }
 
+/**
+ * What the shadow pass handed the GPU per pass (the caster rows' tally; perf-ablate-lib shadowTallySummary): for each cascade and class the draws, the instances they carry,
+ * the triangles they submit (instances x triangles of the draw range), how many draws are alpha-tested, and how often the depth material and the geometry changed from one
+ * draw to the next. These are what the pass attempted, counted before a row drops anything. Counts are context, never cost. Null when the row carries no tally.
+ */
+export function shadowTallyLines(context: Record<string, unknown>): string[] {
+  const t = context.shadowTally as { passes: Record<string, number>; perPass: Record<string, Record<string, Record<string, number>>>; errors: number } | null | undefined;
+  if (!t) return [];
+  const out: string[] = [];
+  for (const cascade of Object.keys(t.perPass)) {
+    const parts = Object.entries(t.perPass[cascade]).map(([cls, v]) => `${cls} ${v.draws.toFixed(0)} draws ${v.instances.toFixed(0)} inst ${(v.triangles / 1000).toFixed(1)}k tris ${v.clip.toFixed(0)} clip ${v.matSwitches.toFixed(0)} matsw/${v.materials.toFixed(0)} mats/${v.maps.toFixed(0)} maps ${v.geoSwitches.toFixed(0)} geosw`);
+    out.push(`shadow ${cascade} per pass (${t.passes[cascade] ?? 0} passes): ${parts.join('; ')}`);
+  }
+  if (t.errors) out.push(`shadow tally: ${t.errors} draws could not be tallied`);
+  return out;
+}
+
 export function formatSummary(r: AblateResult): string[] {
   const f = r.noiseFloors[PRIMARY_METRIC];
   const lines = [
@@ -443,6 +460,7 @@ export function formatSummary(r: AblateResult): string[] {
     if (gl) lines.push(`  ${''.padEnd(18)} ${gl}`);
     const sl = gpuSplitLine(row.context);
     if (sl) lines.push(`  ${''.padEnd(18)} ${sl}`);
+    for (const tl of shadowTallyLines(row.context)) lines.push(`  ${''.padEnd(18)} ${tl}`);
   }
   return lines;
 }

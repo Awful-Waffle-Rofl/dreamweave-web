@@ -38,7 +38,7 @@
  * (or the first one at all when the frame has no shadow call); E at `sceneManager.render` exit. pre = S0 - T0, shadow = S1 - S0, gap = F - S1 (T0 when no shadow call), main = E - F, so pre + shadow +
  * gap + main = E - T0. Each stamp is taken when the GPU REACHES that command, so a span includes time the GPU waited for the CPU to submit the next command: `gap` is the idle stretch while the CPU
  * does the world render's scene walk (projectObject, sort) between the shadow pass and the first main draw; other hooks' `before` passes that draw between them (the water mirror) also land in it.
- * Only installed when the extension has queryCounterEXT and TIMESTAMP_EXT reports counter bits; `context.gpuSplitTimer` says whether it did. Costs 5 to 8 stamps and one wrapper on renderBufferDirect.
+ * Only installed when the extension has queryCounterEXT and TIMESTAMP_EXT reports counter bits; `context.gpuSplitTimer` says whether it did and `context.gpuSplitWhy` names the first missing piece (no-extension, no-queryCounterEXT, no-TIMESTAMP_EXT, counter-bits-N, probe-threw, or ok). Costs 5 to 8 stamps and one wrapper on renderBufferDirect.
  *
  * Usage: await page.evaluate(installFrameRecorderTask()); ... await page.evaluate(readFrameRecorderTask()) ...; await page.evaluate(uninstallFrameRecorderTask()).
  */
@@ -85,10 +85,17 @@ export function installFrameRecorderTask(): string {
     const PHASES = ${JSON.stringify([...FRAME_PHASES])};
     const own = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
     const rec = { frames: [], saved: [], depth: 0, matrix: 0, submit: 0, rafMs: 0, rafLast: -1, lastBegin: -1, calls: 0, callsTotal: 0, tris: 0, stop: false,
-      gl: null, ext: null, pending: [], slot: { issued: 0, done: 0, ms: 0, bad: false, ts: null, tsBad: false, split: null }, tsOk: false, tsPending: [], cur: null, sd: 0 };
+      gl: null, ext: null, pending: [], slot: { issued: 0, done: 0, ms: 0, bad: false, ts: null, tsBad: false, split: null }, tsOk: false, tsWhy: '', tsPending: [], cur: null, sd: 0 };
     try { rec.gl = renderer.getContext ? renderer.getContext() : null; rec.ext = rec.gl ? rec.gl.getExtension('EXT_disjoint_timer_query_webgl2') : null; } catch (e) { rec.gl = null; rec.ext = null; }
     // Timestamp stamps need queryCounterEXT and a TIMESTAMP counter of at least one bit; without them the split is simply never recorded.
-    try { rec.tsOk = !!(rec.ext && typeof rec.ext.queryCounterEXT === 'function' && rec.ext.TIMESTAMP_EXT !== undefined && rec.gl.getQuery(rec.ext.TIMESTAMP_EXT, rec.ext.QUERY_COUNTER_BITS_EXT) > 0); } catch (e) { rec.tsOk = false; }
+    // tsWhy says which of the four conditions failed (context.gpuSplitWhy), so a live run that finds no split can name the missing piece.
+    try {
+      if (!rec.ext) rec.tsWhy = 'no-extension';
+      else if (typeof rec.ext.queryCounterEXT !== 'function') rec.tsWhy = 'no-queryCounterEXT';
+      else if (rec.ext.TIMESTAMP_EXT === undefined) rec.tsWhy = 'no-TIMESTAMP_EXT';
+      else { const bits = rec.gl.getQuery(rec.ext.TIMESTAMP_EXT, rec.ext.QUERY_COUNTER_BITS_EXT); rec.tsWhy = bits > 0 ? 'ok' : 'counter-bits-' + bits; }
+      rec.tsOk = rec.tsWhy === 'ok';
+    } catch (e) { rec.tsOk = false; rec.tsWhy = 'probe-threw'; }
     const TS_KEYS = ['T0', 'S0', 'S1', 'Fc', 'F', 'E'];
     const stamp = (cur, key) => {
       if (!cur || cur.bad) return; let q = null;
@@ -211,7 +218,7 @@ export function readFrameRecorderTask(): string {
   return `(() => {
     const rec = window.__perfRec; if (!rec) return null; const ac = window.__ac; const ctx = {};
     rec.drain();
-    ctx.gpuTimer = !!rec.ext; ctx.gpuSplitTimer = !!rec.tsOk;
+    ctx.gpuTimer = !!rec.ext; ctx.gpuSplitTimer = !!rec.tsOk; ctx.gpuSplitWhy = rec.tsWhy || 'unknown';
     try { const m = ac.serverObjectManager && ac.serverObjectManager.getAllObjects(); if (m) ctx.serverObjects = m.size; } catch (e) {}
     try { const c = ac.contentSize; if (c) ctx.contentSize = { ...c }; } catch (e) {}
     // gpuMs only on a frame whose every query landed undisturbed; the internal slot never leaves the page.

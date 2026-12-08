@@ -316,7 +316,7 @@ function stubRevert(name: string, holderJs: string, prop: string, extra = ''): s
       else replaced = true;
     }
     ${extra}
-    delete S[${JSON.stringify(name)}]; return { restored: !replaced, replacedByGame: replaced, swallowed: rec.swallowed, mergedKeys: rec.merged || 0, gameOwned: [] };
+    delete S[${JSON.stringify(name)}]; return { restored: !replaced, replacedByGame: replaced, swallowed: rec.swallowed, mergedKeys: rec.merged || 0, gameOwned: [], ...(rec.tally ? { tally: rec.tally } : {}) };
   })()`;
 }
 
@@ -1250,6 +1250,27 @@ const SHADOW_RECEIVER_FIND_JS = `(scene, r) => {
   }`;
 
 /**
+ * The per-draw tally every caster row's stub keeps (rec.tally, answered by revert as `tally`): for each cascade and caster class the draws the pass ATTEMPTED (the stub runs
+ * before a row drops anything, so a dropping row still counts what the pass would have submitted), the instances they carry (InstancedMesh.count; 1 for a plain mesh), the
+ * triangles those submit (index or position count over the draw range and group, / 3, times instances: what three adds to renderer.info.render.triangles), the draws whose
+ * depth material is alpha-tested (`clip`), and the number of times the depth material (`matSw`) and the geometry (`geoSw`) changed from one draw to the next, and the distinct depth materials (`matN`) and distinct map textures (`mapN`) the pass used (matSw against matN is how much sorting by material could save). Counts are
+ * context, never cost: they say what the pass hands the GPU, not what it costs.
+ */
+const SHADOW_TALLY_JS = `(T, cascade, cls, cam, geo, mat, obj, grp, lastMat, lastGeo, seen) => {
+    const e = T.by[cascade + '|' + cls] || (T.by[cascade + '|' + cls] = { d: 0, i: 0, t: 0, clip: 0, matSw: 0, geoSw: 0, matN: 0, mapN: 0 });
+    const inst = obj && obj.isInstancedMesh ? obj.count : 1;
+    const total = geo.index ? geo.index.count : (geo.attributes && geo.attributes.position ? geo.attributes.position.count : 0);
+    const dr = geo.drawRange; let s = dr ? dr.start : 0, en = dr ? Math.min(total, dr.start + dr.count) : total;
+    if (grp) { s = Math.max(s, grp.start); en = Math.min(en, grp.start + grp.count); }
+    e.d++; e.i += inst; e.t += Math.max(0, en - s) / 3 * inst;
+    if (mat && mat.alphaTest > 0) e.clip++;
+    if (mat !== lastMat) e.matSw++;
+    if (geo !== lastGeo) e.geoSw++;
+    if (mat && !seen[cascade + '|' + cls + '|m' + mat.id]) { seen[cascade + '|' + cls + '|m' + mat.id] = 1; e.matN++; }
+    if (mat && mat.map && !seen[cascade + '|' + cls + '|t' + mat.map.id]) { seen[cascade + '|' + cls + '|t' + mat.map.id] = 1; e.mapN++; }
+  }`;
+
+/**
  * The stub a caster row puts on shadowMap.render: wraps renderer.renderBufferDirect for the duration of ONE pass call, runs the real pass, and takes the wrap off again in a
  * finally (put back as it found it: own or inherited). `bodyJs` runs before each draw with `cam, sc, geo, mat, obj, grp`, `cascade` (near, far, or ''), `classify`, `r` and `rec`
  * in scope, and `nth` (this draw's index within the pass call, 0 for the first); it may `return;` to drop the draw (count it in rec.swallowed). `rec` is the apply record the closure holds, so a stub that outlives its revert still has its original.
@@ -1258,9 +1279,11 @@ function shadowFilterStub(bodyJs: string): string {
   return `function () {
     const r = window.__ac.sceneManager.renderer; const cascade = (${SHADOW_CASCADE_JS})(arguments[0]); const classify = (${SHADOW_CLASSIFIER_JS})();
     const ownR = Object.prototype.hasOwnProperty.call(r, 'renderBufferDirect'); const origR = r.renderBufferDirect;
-    let calls = 0;
+    let calls = 0; let lastMat = null, lastGeo = null; const T = rec.tally; const seen = Object.create(null);
+    if (T) T.passes[cascade] = (T.passes[cascade] || 0) + 1;
     r.renderBufferDirect = function (cam, sc, geo, mat, obj, grp) {
       const nth = calls++;
+      if (T) { try { (${SHADOW_TALLY_JS})(T, cascade, classify(obj), cam, geo, mat, obj, grp, lastMat, lastGeo, seen); } catch (e) { T.errors = (T.errors || 0) + 1; } lastMat = mat; lastGeo = geo; }
       ${bodyJs}
       return origR.apply(this, arguments);
     };
@@ -1309,7 +1332,7 @@ function shadowCasterRow(o: { name: string; describe: string; bodyJs: string; qu
   return {
     name: o.name,
     describe: o.describe,
-    apply: stubApply(o.name, SHADOW_MAP, 'render', shadowFilterStub(o.bodyJs), `${SHADOW_CENSUS_JS}\n    rec.mats = new Map(); ${o.extraApply ?? ''}`),
+    apply: stubApply(o.name, SHADOW_MAP, 'render', shadowFilterStub(o.bodyJs), `${SHADOW_CENSUS_JS}\n    rec.mats = new Map(); rec.tally = { passes: {}, by: {}, errors: 0 }; ${o.extraApply ?? ''}`),
     revert: stubRevert(o.name, SHADOW_MAP, 'render', o.extraRevert ?? ''),
     control: { quantity: o.quantity, observe: shadowPassObserve(o.countJs, o.returnJs ?? 'n / ran(start)', { frameMul: o.frameMul, viewport: o.viewport }), expect: o.expect ?? { kind: 'zero' } },
   };
@@ -1438,6 +1461,28 @@ const shadowKeepOne = shadowCasterRow({
   expect: { kind: 'dropBy', frac: 0.9 },
 });
 
+/**
+ * The scenery split by cascade and the state-class split, to find out which draws carry the cost (the live run found it neither in fill nor in colour writes, and not in the
+ * objects). `scenery.near.off` / `scenery.far.off` split the pooled scenery draws by cascade; `clip.off` drops every draw whose depth material is alpha-tested (foliage and
+ * fences: a texture bind, a per-draw alphaTest write and a program variant each) and `opaque.off` every other draw, whatever its class. If the clip draws carry the cost
+ * with fewer draws than the opaque ones, per-draw alpha-test state is the lever, not the instance count.
+ */
+const shadowSceneryCascadeRow = (cascade: 'near' | 'far'): Ablation => shadowCasterRow({
+  name: `shadows.casters.scenery.${cascade}.off`,
+  describe: `drops the pooled scenery (sceneryinst_*) draws of the ${cascade} cascade only; ${SHADOW_ROW_NOTE}${cascade === 'far' ? '; the far cascade draws on 1 frame in 4, so the control observes 3x CONTROL_FRAMES frames and GPU time per frame is best read as the mean' : ''}`,
+  bodyJs: `if (cascade === '${cascade}' && classify(obj) === 'scenery') { rec.swallowed++; return; }`,
+  quantity: `${cascade}-cascade scenery shadow caster draws per frame that reached the GL`,
+  countJs: `if (cascade === '${cascade}' && classify(obj) === 'scenery') n++;`,
+  frameMul: cascade === 'far' ? 3 : undefined,
+});
+const shadowClipRow = (clip: boolean): Ablation => shadowCasterRow({
+  name: clip ? 'shadows.casters.clip.off' : 'shadows.casters.opaque.off',
+  describe: `drops the shadow-pass draws whose depth material ${clip ? 'IS' : 'is NOT'} alpha-tested (alphaTest above 0 on the material three draws with: the clip-map casters, foliage and fences${clip ? '' : '; every other caster, characters and solid objects included'}), in both cascades, whatever the class; ${SHADOW_ROW_NOTE}`,
+  bodyJs: `if (${clip ? '' : '!'}(mat && mat.alphaTest > 0)) { rec.swallowed++; return; }`,
+  quantity: `${clip ? 'alpha-tested' : 'opaque'} shadow caster draws per frame that reached the GL`,
+  countJs: `if (${clip ? '' : '!'}(mat && mat.alphaTest > 0)) n++;`,
+});
+
 const SHADOW_ROWS: readonly Ablation[] = [
   shadowCascadeRow('near'),
   shadowCascadeRow('far'),
@@ -1451,6 +1496,10 @@ const SHADOW_ROWS: readonly Ablation[] = [
   shadowColorWriteOff,
   shadowReceiveOff,
   shadowKeepOne,
+  shadowSceneryCascadeRow('near'),
+  shadowSceneryCascadeRow('far'),
+  shadowClipRow(true),
+  shadowClipRow(false),
 ];
 
 /** The rows above by name, in catalog order (the live run's `--ablate` list is `shadows.off` plus these). */

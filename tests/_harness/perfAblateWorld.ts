@@ -298,10 +298,17 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
 
   // The shadow-cost-split caster set (WorldSpec.shadowCasters): the parts of every object group (the local player's included: characters cast in the near cascade only) and the pooled meshes.
   const depthMaterial = new THREE.MeshDepthMaterial();
+  /** The depth material of the alpha-tested (clip-map) casters: every even-numbered pooled scenery mesh draws with it, as foliage does. */
+  const clipDepthMaterial = new THREE.MeshDepthMaterial({ alphaTest: 0.5 });
+  const clipMeshes = new Set<THREE.Object3D>();
   const casterMeshes: Array<{ m: THREE.Mesh; far: boolean }> = [];
   if (spec.shadowCasters) {
     for (const o of objects.values()) o.mesh.traverse((c) => { if ((c as THREE.Mesh).isMesh) { c.castShadow = true; casterMeshes.push({ m: c as THREE.Mesh, far: false }); } });
-    for (const c of scene.children) if (/^(sceneryinst|staticinst|bldginst)_/.test(c.name) && (c as THREE.Mesh).isMesh) { c.castShadow = true; casterMeshes.push({ m: c as THREE.Mesh, far: true }); }
+    let sceneryNo = 0;
+    for (const c of scene.children) if (/^(sceneryinst|staticinst|bldginst)_/.test(c.name) && (c as THREE.Mesh).isMesh) {
+      c.castShadow = true; casterMeshes.push({ m: c as THREE.Mesh, far: true });
+      if (c.name.startsWith('sceneryinst_') && sceneryNo++ % 2 === 0) clipMeshes.add(c);
+    }
     for (const m of held) { m.castShadow = true; casterMeshes.push({ m, far: true }); }
   }
   const dwShOnUniform = { value: 0 };
@@ -385,13 +392,13 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
       this.info.render.calls++; this.info.render.triangles += 12; advance(FAKE_COSTS.draw);
       // Host-side record of what REALLY reached the GL inside the cascade pass (spec.shadowCasters), independent of the page tasks that observe it.
       if (spec.shadowCasters && this.cascade === null && dwShOnUniform.value > 0.5) this.worldDrawsArmed++;
-      if (this.cascade !== null) this.shadowDraws.push({ object: _object as THREE.Object3D, cascade: this.cascade, colorWrite: (_material as THREE.Material | null)?.colorWrite, viewport: this.state.last ? { z: this.state.last.z, w: this.state.last.w } : null, receiverArmed: dwShOnUniform.value });
+      if (this.cascade !== null) this.shadowDraws.push({ object: _object as THREE.Object3D, cascade: this.cascade, colorWrite: (_material as THREE.Material | null)?.colorWrite, alphaTest: (_material as THREE.Material | null)?.alphaTest, viewport: this.state.last ? { z: this.state.last.z, w: this.state.last.w } : null, receiverArmed: dwShOnUniform.value });
     };
     /** Set while a cascade's `shadowMap.render` runs (spec.shadowCasters): 'near' or 'far'. */
     cascade: string | null = null;
     /** The depth material the fake cascade pass draws with (three's shared MeshDepthMaterial). */
     depthMaterial = depthMaterial;
-    shadowDraws: Array<{ object: THREE.Object3D; cascade: string; colorWrite: boolean | undefined; viewport: { z: number; w: number } | null; receiverArmed: number }> = [];
+    shadowDraws: Array<{ object: THREE.Object3D; cascade: string; colorWrite: boolean | undefined; alphaTest: number | undefined; viewport: { z: number; w: number } | null; receiverArmed: number }> = [];
     /** World-pass draws made while the receiver uniform read armed (host-side, what the GPU would have been told). */
     worldDrawsArmed = 0;
     /** three's state.viewport (an OWN property of the state object): the shadow map sets one viewport per cascade, a row may set another. */
@@ -417,7 +424,7 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
             for (const c of casterMeshes) {
               if (far && !c.far) continue;                                  // characters never cast in the far cascade (shadows/casters.ts nearOnlyCasters)
               if (!visibleChain(c.m) && !held.includes(c.m)) continue;      // three skips an invisible object; the doorway-held parts are revealed for the pass
-              this.renderBufferDirect(cam, null, c.m.geometry, depthMaterial, c.m, null);
+              this.renderBufferDirect(cam, null, c.m.geometry, clipMeshes.has(c.m) ? clipDepthMaterial : depthMaterial, c.m, null);
             }
           } finally { this.cascade = null; }
           return;

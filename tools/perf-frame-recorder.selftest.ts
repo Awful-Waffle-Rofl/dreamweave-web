@@ -76,7 +76,7 @@ eq('context holds the counts', rec.frames[1].context, { drawCalls: 123, drawCall
 eq('no GPU timer extension: gpuMs is ABSENT from every frame (never 0), gpuTimer false', [rec.frames.some((f) => 'gpuMs' in f.cost), rec.context.gpuTimer, meanCost(rec.frames, 'gpuMs'), gpuSummary(rec.frames)], [false, false, null, { ms: null, measured: 0, frames: 4 }]);
 eq('no context key leaks into cost', rec.frames.every((f) => CONTEXT_KEYS.every((k) => !(k in f.cost))), true);
 eq('no cost key leaks into context', rec.frames.every((f) => Object.keys(f.context).every((k) => (CONTEXT_KEYS as readonly string[]).includes(k))), true);
-eq('session context (gpuTimer, gpuSplitTimer, server objects, contentSize)', rec.context, { gpuTimer: false, gpuSplitTimer: false, serverObjects: 3, contentSize: { objects: 9 } });
+eq('session context (gpuTimer, gpuSplitTimer, server objects, contentSize)', rec.context, { gpuTimer: false, gpuSplitTimer: false, gpuSplitWhy: 'no-extension', serverObjects: 3, contentSize: { objects: 9 } });
 eq('costOf accepts a recorded frame (every cost key but the unmeasured gpuMs)', Object.keys(costOf(rec.frames[0])).length, COST_KEYS.length - 1);
 let threw = '';
 try { costOf({ cost: { drawCalls: 123 }, context: {} }); } catch (e) { threw = (e as Error).message; }
@@ -247,7 +247,7 @@ eq('GPU timer present and landed: frames carry gpuMs in ms (ns / 1e6), never 0; 
   for (let i = 0; i < 3; i++) { w1.frame(); w1.tick(10); }
   const r1 = read(w1);
   eq('split: pre 1 / shadow 3 / gap 5 / main 6 ms from the stamps; three internal empty shadowMap.render calls and the shadow pass own draws are not the first main draw', r1.frames.slice(1).map((f) => f.gpuSplit), [{ pre: 1, shadow: 3, gap: 5, main: 6 }, { pre: 1, shadow: 3, gap: 5, main: 6 }]);
-  eq('split: the whole-frame TIME_ELAPSED gpuMs is still there beside it, and gpuSplitTimer is true', [r1.frames.slice(1).every((f) => typeof f.cost.gpuMs === 'number'), r1.context.gpuSplitTimer], [true, true]);
+  eq('split: the whole-frame TIME_ELAPSED gpuMs is still there beside it, and gpuSplitTimer is true (why: ok)', [r1.frames.slice(1).every((f) => typeof f.cost.gpuMs === 'number'), r1.context.gpuSplitTimer, r1.context.gpuSplitWhy], [true, true, 'ok']);
   eq('split: the four parts add up to E - T0 (15 ms)', r1.frames.slice(1).map((f) => { const g = f.gpuSplit!; return g.pre + g.shadow + g.gap + g.main; }), [15, 15]);
   eq('split summary: mean and median per part, frames that carry one', (({ n, frames, mean, median }) => ({ n, frames, mean, median }))(gpuSplitSummary(r1.frames)!), { n: 3, frames: 3, mean: { pre: 1, shadow: 3, gap: 5, main: 6 }, median: { pre: 1, shadow: 3, gap: 5, main: 6 } });
   eq('split summary: null (never 0) when no frame carries a split', gpuSplitSummary([{ cost: {}, context: {} }]), null);
@@ -266,7 +266,11 @@ eq('GPU timer present and landed: frames carry gpuMs in ms (ns / 1e6), never 0; 
   const wNoTs = mk({ gl: () => fakeGl({ gpuNs: nsArr }) });
   for (let i = 0; i < 3; i++) { wNoTs.frame(); wNoTs.tick(10); }
   const rNoTs = read(wNoTs);
-  eq('no queryCounterEXT: no frame has a gpuSplit (absent, never 0), gpuSplitTimer false, the whole-frame gpuMs is unaffected, and the renderer is not wrapped', [rNoTs.frames.some((f) => 'gpuSplit' in f), rNoTs.context.gpuSplitTimer, rNoTs.frames.slice(1).every((f) => typeof f.cost.gpuMs === 'number'), (wNoTs.renderer.renderBufferDirect as { orig?: boolean }).orig === true], [false, false, true, true]);
+  eq('no queryCounterEXT: no frame has a gpuSplit (absent, never 0), gpuSplitTimer false, the whole-frame gpuMs is unaffected, and the renderer is not wrapped', [rNoTs.frames.some((f) => 'gpuSplit' in f), rNoTs.context.gpuSplitTimer, rNoTs.context.gpuSplitWhy, rNoTs.frames.slice(1).every((f) => typeof f.cost.gpuMs === 'number'), (wNoTs.renderer.renderBufferDirect as { orig?: boolean }).orig === true], [false, false, 'no-queryCounterEXT', true, true]);
+
+  const wBits = mk({ gl: (ts) => { const g = fakeGl({ gpuNs: nsArr, ts }); g.getQuery = () => 0; return g; } });
+  for (let i = 0; i < 2; i++) { wBits.frame(); wBits.tick(10); }
+  eq('a timestamp counter of 0 bits: no split, and the context names it', [read(wBits).frames.some((f) => 'gpuSplit' in f), read(wBits).context.gpuSplitTimer, read(wBits).context.gpuSplitWhy], [false, false, 'counter-bits-0']);
 
   let disj = false;
   const wDis = mk({ gl: (ts) => fakeGl({ gpuNs: nsArr, ts, disjoint: () => disj }) });

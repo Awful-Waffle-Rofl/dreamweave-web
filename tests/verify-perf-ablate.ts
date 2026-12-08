@@ -15,10 +15,10 @@ import {
   type Ablation, type SceneFingerprint,
 } from '../tools/lib/ablations.ts';
 import {
-  FLOOR_PAIRS, METRIC_KEYS, ScheduleError, analyze, assertFloorSupport, baseSlicesIn, buildSchedule, distinctSplits, floorOf, metricSeries, runSchedule, type SliceRecord,
+  FLOOR_PAIRS, METRIC_KEYS, ScheduleError, shadowTallySummary, analyze, assertFloorSupport, baseSlicesIn, buildSchedule, distinctSplits, floorOf, metricSeries, runSchedule, type SliceRecord,
 } from '../tools/lib/perf-ablate-lib.ts';
 import { compareArms, diffOfMedians, median, noiseFloor, sessionMedians } from '../tools/lib/perf-stats.ts';
-import { DEFAULT_SLICES, EXIT_REFUSED, EXIT_USAGE, defaultDeps, formatSummary, gpuLine, gpuSplitLine, liveRunner, ownPorts, parseArgs, preflightPorts, runAblate, type AblateOptions, type LiveRunner, type PerfAblateDeps } from '../tools/perf-ablate.ts';
+import { DEFAULT_SLICES, EXIT_REFUSED, EXIT_USAGE, defaultDeps, formatSummary, gpuLine, gpuSplitLine, shadowTallyLines, liveRunner, ownPorts, parseArgs, preflightPorts, runAblate, type AblateOptions, type LiveRunner, type PerfAblateDeps } from '../tools/perf-ablate.ts';
 import { EXIT_PREFLIGHT_ERROR, EXIT_PREFLIGHT_SKIP, withLiveLock, type PreflightResult } from '../tools/lib/perf-preflight.ts';
 import type { SettleGateResult } from '../tools/lib/population.ts';
 import { CrowdSpawnError, CrowdTargetError, type CrowdSnapshot } from '../tools/lib/crowd-spawn.ts';
@@ -2734,7 +2734,7 @@ describe('shadow cost-split rows (shadows.near.off ... shadows.receive.off)', ()
   /** A world whose pass has the real shape: a near cascade every frame, a far one every 4th, casters by class, and an armed receiver for the world draw (perfAblateWorld WorldSpec.shadowCasters). */
   const W: WorldSpec = { ...FULL_WORLD, shadowCasters: true };
   const CLASSES = ['objects', 'player', 'scenery', 'statics', 'buildings', 'other'] as const;
-  type Draw = { object: THREE.Object3D; cascade: string; colorWrite: boolean | undefined; viewport: { z: number; w: number } | null; receiverArmed: number };
+  type Draw = { object: THREE.Object3D; cascade: string; colorWrite: boolean | undefined; alphaTest: number | undefined; viewport: { z: number; w: number } | null; receiverArmed: number };
   /** The class of a caster by the fake's own naming, derived on the host and independent of the page expression under test. */
   const hostClass = (o: THREE.Object3D): string => {
     for (let n: THREE.Object3D | null = o; n; n = n.parent) {
@@ -2759,10 +2759,11 @@ describe('shadow cost-split rows (shadows.near.off ... shadows.receive.off)', ()
   const countBy = (log: Draw[], key: (d: Draw) => string): Record<string, number> => { const o: Record<string, number> = {}; for (const d of log) o[key(d)] = (o[key(d)] ?? 0) + 1; return o; };
   const applyRow = async (w: ReturnType<typeof createFakeWorld>, name: string): Promise<{ census?: { casters: Record<string, number>; terrainCasting: number }; found?: boolean }> => (await w.page.evaluate(ablationByName(name).apply)) as never;
 
-  it('the twelve rows sit together at the end of the catalog (so the merge with other rows is a pure append), remove work and need no page switch', () => {
+  it('the sixteen rows sit together at the end of the catalog (so the merge with other rows is a pure append), remove work and need no page switch', () => {
     expect(SHADOW_ROW_NAMES).toEqual([
       'shadows.near.off', 'shadows.far.off', 'shadows.casters.objects.off', 'shadows.casters.player.off', 'shadows.casters.scenery.off', 'shadows.casters.statics.off',
       'shadows.casters.buildings.off', 'shadows.casters.other.off', 'shadows.fill.off', 'shadows.colorwrite.off', 'shadows.receive.off', 'shadows.keepone',
+      'shadows.casters.scenery.near.off', 'shadows.casters.scenery.far.off', 'shadows.casters.clip.off', 'shadows.casters.opaque.off',
     ]);
     expect(ABLATION_NAMES.slice(-SHADOW_ROW_NAMES.length)).toEqual([...SHADOW_ROW_NAMES]);
     for (const n of SHADOW_ROW_NAMES) { expect(ablationAddsWork(n), n).toBe(false); expect(ablationByName(n).baseParams, n).toBeUndefined(); }
@@ -2824,6 +2825,91 @@ describe('shadow cost-split rows (shadows.near.off ... shadows.receive.off)', ()
       const abl = await observe(w, a.name);
       expect([base.v, abl.v]).toEqual([0, 0]);
       expect(judgeControl(a.control.expect, [base.v], [abl.v])).toMatchObject({ ok: false, vacuous: true });
+    });
+  });
+
+  describe('state-class and cascade-split rows', () => {
+    const sceneryOf = (log: Draw[]): Draw[] => log.filter((d) => hostClass(d.object) === 'scenery');
+    it('scenery.near.off drops the scenery of the near cascade only; scenery.far.off the far cascade only; the control counts what reached the GL', async () => {
+      for (const cascade of ['near', 'far'] as const) {
+        const name = `shadows.casters.scenery.${cascade}.off`;
+        const other = cascade === 'near' ? 'far' : 'near';
+        const w = createFakeWorld(W);
+        const base = await observe(w, name);
+        expect(base.v, `${name} base`).toBeGreaterThan(0);
+        await applyRow(w, name);
+        const abl = await observe(w, name);
+        expect(abl.v).toBe(0);
+        expect(judgeControl(ablationByName(name).control.expect, [base.v], [abl.v]).ok).toBe(true);
+        expect(sceneryOf(abl.log).filter((d) => d.cascade === cascade)).toEqual([]);
+        expect(sceneryOf(abl.log).filter((d) => d.cascade === other).length, `scenery of the ${other} cascade is kept`).toBeGreaterThan(0);
+        expect(await w.page.evaluate(ablationByName(name).revert)).toMatchObject({ restored: true, replacedByGame: false });
+      }
+    });
+    it('clip.off drops exactly the alpha-tested draws and opaque.off exactly the others; together they are every draw', async () => {
+      for (const [name, isClip] of [['shadows.casters.clip.off', true], ['shadows.casters.opaque.off', false]] as const) {
+        const w = createFakeWorld(W);
+        const base = await observe(w, name);
+        const mine = base.log.filter((d) => ((d.alphaTest ?? 0) > 0) === isClip).length;
+        expect(mine, `${name} has draws to drop`).toBeGreaterThan(0);
+        expect(base.v).toBeCloseTo(mine / base.frames, 5);
+        await applyRow(w, name);
+        const abl = await observe(w, name);
+        expect(abl.v).toBe(0);
+        expect(abl.log.filter((d) => ((d.alphaTest ?? 0) > 0) === isClip)).toEqual([]);
+        expect(abl.log.length, 'the other kind is kept').toBeGreaterThan(0);
+        expect(judgeControl(ablationByName(name).control.expect, [base.v], [abl.v]).ok).toBe(true);
+        await w.page.evaluate(ablationByName(name).revert);
+      }
+    });
+  });
+
+  describe('the shadow tally every caster row keeps (what the pass handed the GPU)', () => {
+    const sceneryOf = (log: Draw[]): Draw[] => log.filter((d) => hostClass(d.object) === 'scenery');
+    it('counts draws, instances, triangles, alpha-tested draws and state changes per cascade and class, before the row drops anything, and revert answers it', async () => {
+      const w = createFakeWorld(W);
+      await applyRow(w, 'shadows.casters.scenery.off');
+      draws(w).length = 0;
+      for (let i = 0; i < 8; i++) w.tick();
+      const log = [...draws(w)];                                  // what REALLY reached the GL: scenery was dropped, so it is the other classes only
+      const rev = await w.page.evaluate(ablationByName('shadows.casters.scenery.off').revert) as { tally: { passes: Record<string, number>; by: Record<string, { d: number; i: number; t: number; clip: number; matSw: number; geoSw: number; matN: number; mapN: number }>; errors: number } };
+      expect(rev.tally.passes).toEqual({ near: 8, far: 2 });
+      expect(rev.tally.errors).toBe(0);
+      // scenery draws were dropped by the row but still tallied: 'scenery' is in the tally though absent from the GL log
+      expect(sceneryOf(log)).toEqual([]);
+      const nearScenery = rev.tally.by['near|scenery'];
+      expect(nearScenery.d).toBe(NEAR_PER_FRAME.scenery * 8);
+      expect(rev.tally.by['far|scenery'].d).toBe(NEAR_PER_FRAME.scenery * 2);
+      // a pooled mesh is a 4-instance box (12 triangles per instance): instances = 4 per draw, triangles = 12 x 4 per draw
+      expect(nearScenery.i).toBe(nearScenery.d * 4);
+      expect(nearScenery.t).toBe(nearScenery.d * 4 * 12);
+      // the clip share: every even scenery mesh draws with the alpha-tested depth material
+      expect(nearScenery.clip).toBe(Math.ceil(NEAR_PER_FRAME.scenery / 2) * 8);
+      // a plain mesh (a character part) is 1 instance of 12 triangles
+      const objects = rev.tally.by['near|objects'];
+      expect(objects.i).toBe(objects.d);
+      expect(objects.t).toBe(objects.d * 12);
+      expect(objects.clip).toBe(0);
+      expect(nearScenery.matSw + objects.matSw).toBeGreaterThan(0);
+      // distinct depth materials per cascade and class: the clip scenery meshes share one fake clip material, the rest the shared depth material
+      expect(nearScenery.matN / 8).toBe(2);                         // summed over the 8 passes
+      expect(objects.matN / 8).toBe(1);
+    });
+    it('the analysis pools the slices into per-pass means, the line prints them, and a row without a tally prints nothing', async () => {
+      const t = { passes: { near: 4 }, by: { 'near|scenery': { d: 40, i: 400, t: 40_000, clip: 20, matSw: 30, geoSw: 36, matN: 24, mapN: 12 } }, errors: 0 };
+      const s = shadowTallySummary([t, t, undefined]);
+      expect(s).toEqual({ passes: { near: 8 }, perPass: { near: { scenery: { draws: 10, instances: 100, triangles: 10_000, clip: 5, matSwitches: 7.5, geoSwitches: 9, materials: 6, maps: 3 } } }, errors: 0 });
+      expect(shadowTallyLines({ shadowTally: s })).toEqual(['shadow near per pass (8 passes): scenery 10 draws 100 inst 10.0k tris 5 clip 8 matsw/6 mats/3 maps 9 geosw']);
+      expect(shadowTallySummary([undefined])).toBeNull();
+      expect(shadowTallyLines({ shadowTally: null })).toEqual([]);
+      expect(shadowTallyLines({})).toEqual([]);
+    });
+    it('a full session stores the tally in the row context', async () => {
+      const { records, ablations } = await record(W, ['shadows.casters.scenery.off', 'hud.hidden'], 3);
+      const a = analyze(records, ablations, { cycles: 3, seed: 5 });
+      const ctx = a.ablations['shadows.casters.scenery.off'].context.shadowTally as { perPass: Record<string, Record<string, { draws: number }>> };
+      expect(ctx.perPass.near.scenery.draws).toBe(NEAR_PER_FRAME.scenery);
+      expect(a.ablations['hud.hidden'].context.shadowTally).toBeNull();
     });
   });
 
