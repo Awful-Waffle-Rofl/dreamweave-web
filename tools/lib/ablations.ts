@@ -1109,7 +1109,6 @@ const particlesUpdateOff: Ablation = {
   },
 };
 
-/** The v1 catalog, in the plan's order. */
 /**
  * creature.walk.off: the A/B for perf-lab candidate creature-walk (packages/renderer/src/dreamweave/perf/creatureWalk.ts, `?creaturewalk=`). Like
  * objects.cullcasters-off it ADDS work: with the switch on (the DreamWeave default) every server object's root runs the owned matrix walk; the
@@ -1196,6 +1195,7 @@ const creatureOffscreenOff: Ablation = {
   },
 };
 
+/** The v1 catalog, in the plan's order. */
 export const ABLATIONS: readonly Ablation[] = [
   objectsAnim,
   objectsAnimRemote,

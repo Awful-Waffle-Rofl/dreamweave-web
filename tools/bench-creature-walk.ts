@@ -9,7 +9,7 @@
  * camera where the capture's camera was. The ObjDesc is what the local ace_world rows give these weenies: a base palette,
  * no sub-palettes, texture or part changes and no wielded items (weenie_properties_d_i_d 6; no anim_part or create_list rows).
  *
- *   npx tsx tools/bench-creature-walk.ts [--census] [--offscreen] [--frames 2000] [--tier high] [--json out.json]
+ *   npx tsx tools/bench-creature-walk.ts [--census] [--offscreen] [--turn [--hold 200] [--cycles 6]] [--frames 2000] [--tier high] [--json out.json]
  *
  * `--census` prints the per-creature node census and exits. Otherwise the timing runs: each frame advances the idle
  * animation (updateAnimations, not timed), then times the matrix walk of a scene holding only the 49 creature roots, and a
@@ -22,6 +22,13 @@
  * capture's rig camera sweeps the pack all around, and each frame pair runs the same view with the skip off and on (A B / B A). Each
  * arm times DegradeLod.updateParts, the matrix walk and the stub render; the on arm also times decide / beforeDraw / afterDraw. The
  * fraction of creatures suppressed per frame is reported with the paired saving.
+ *
+ * `--turn` measures the worst frame of a turn-and-hold (the camera faces the pack, snaps 180 degrees away and holds `--hold` frames,
+ * default 200, past the object batch's 120-frame release age, then snaps back), with the off-screen skip off and on in alternate
+ * cycles (`--cycles`, default 6). Each frame times decide, DegradeLod.updateParts and the draw (the matrix walk, the object batch's
+ * beginFrame, the stub render) with the owned walk and the hidden-subtree skip installed; reported per arm: worst frame, p99 and
+ * mean, the turn-away and turn-back frames, and the fewest parts the object batch held registered during the hold (a drop means a
+ * release, and the turn back then re-registers).
  *
  * Needs the client dats: ACJS_DAT_DIR (the folder that holds client_portal.dat and client_cell_1.dat), else `<repo>/dat`.
  */
@@ -284,6 +291,7 @@ if (CENSUS) {
 
 // ---- timing ----
 if (argv.includes('--offscreen')) await benchOffscreen();
+if (argv.includes('--turn')) await benchTurn();
 const mini = new THREE.Scene();
 for (const r of roots) mini.add(r);
 mini.updateMatrixWorld(true);
@@ -383,6 +391,85 @@ async function benchOffscreen(): Promise<never> {
     pairedDelta: { totalUs: r2(med(d)), lodUs: r2(med(dl)), drawUs: r2(med(dd)), perSkippedUs: r2(med(d) / Math.max(1e-9, mean(sk))) },
     stats: oo.readStats(),
   };
+  console.log = log;
+  console.log(JSON.stringify(res, null, 1));
+  if (JSON_OUT) writeFileSync(JSON_OUT, JSON.stringify(res, null, 1));
+  process.exit(0);
+}
+
+/** `--turn`: the worst frame of a turn-and-hold, the off-screen skip off and on (see the header). */
+async function benchTurn(): Promise<never> {
+  const HOLD = Number(arg('hold', '200'));
+  const CYCLES = Number(arg('cycles', '6'));
+  const off = await import('../packages/renderer/src/dreamweave/perf/offscreenObjects.js');
+  const skip = await import('../packages/renderer/src/scene/HiddenSubtreeMatrixSkip.js');
+  const { ObjectBatchRegistry } = await import('../packages/renderer/src/dreamweave/perf/objectBatch/index.js');
+  creatureWalk?.setCreatureWalkOverride(true);
+  const scene = new THREE.Scene();
+  skip.installHiddenSubtreeMatrixSkip(scene);
+  for (const r of roots) scene.add(r);
+  scene.updateMatrixWorld(true);
+  const lod = world.degradeLod;
+  const oo = new off.OffscreenObjects({ scene, objects: () => objs, hooks: { setVisibleQuiet: skip.setVisibleQuiet, refreshSubtree: skip.refreshSubtree } });
+  const reg = new ObjectBatchRegistry({ scene, roots: () => objs, isActive: () => true });
+  const renderer = world.renderer;
+  const face = (away: boolean): void => {
+    placeCamera(world, { kind: 'rig', x: px, z: pz, yaw: ((PLAYER.heading + (away ? 180 : 0)) * Math.PI) / 180 }, PLAYER.z);
+    cam.updateMatrixWorld(true);
+    cam.getWorldPosition(viewer);
+  };
+  const render = (): void => {
+    scene.updateMatrixWorld();
+    reg.beginFrame();
+    const auto = scene.matrixWorldAutoUpdate;
+    scene.matrixWorldAutoUpdate = false;
+    renderer.render(scene, cam);
+    scene.matrixWorldAutoUpdate = auto;
+  };
+  const one = (): number => {
+    clock.advance(FRAME_MS); som.updateAnimations(FRAME_MS / 1000); lod.tick(FRAME_MS / 1000);
+    const t0 = hr();
+    oo.decide(cam);
+    lod.updateParts(viewer, scene);
+    oo.draw(cam, false, render);
+    return hr() - t0;
+  };
+  interface Arm { all: number[]; away: number[]; back: number[]; minBatchedAway: number; batchedFacing: number }
+  const arms: Record<'off' | 'on', Arm> = {
+    off: { all: [], away: [], back: [], minBatchedAway: Infinity, batchedFacing: 0 },
+    on: { all: [], away: [], back: [], minBatchedAway: Infinity, batchedFacing: 0 },
+  };
+  // Warm: both arms, facing and away.
+  for (const on of [false, true]) { off.setOffscreenObjectsOverride(on); for (let i = 0; i < 60; i++) { face(i % 20 >= 10); one(); } }
+  for (let c = 0; c < CYCLES; c++) {
+    const key = c % 2 === 0 ? 'off' : 'on';
+    const a = arms[key];
+    off.setOffscreenObjectsOverride(key === 'on');
+    face(false);
+    for (let i = 0; i < 60; i++) one();
+    a.batchedFacing = reg.stats().batched;
+    face(true);
+    for (let i = 0; i < HOLD; i++) {
+      const t = one();
+      a.all.push(t);
+      if (i === 0) a.away.push(t);
+      a.minBatchedAway = Math.min(a.minBatchedAway, reg.stats().batched);
+    }
+    face(false);
+    for (let i = 0; i < 60; i++) {
+      const t = one();
+      a.all.push(t);
+      if (i === 0) a.back.push(t);
+    }
+  }
+  const pct = (xs: number[], q: number): number => { const s2 = [...xs].sort((p, q2) => p - q2); return s2[Math.min(s2.length - 1, Math.floor(q * s2.length))]; };
+  const mean = (xs: number[]): number => xs.reduce((p, q) => p + q, 0) / Math.max(1, xs.length);
+  const sum = (a: Arm) => ({
+    worstUs: r2(Math.max(...a.all)), p99Us: r2(pct(a.all, 0.99)), meanUs: r2(mean(a.all)),
+    turnAwayUs: a.away.map(r2), turnBackUs: a.back.map(r2), batchedFacing: a.batchedFacing, minBatchedDuringHold: a.minBatchedAway,
+  });
+  const res = { mode: 'turn', tier: TIER, hold: HOLD, cycles: CYCLES, creatures: roots.length, off: sum(arms.off), on: sum(arms.on), stats: oo.readStats() };
+  reg.dispose();
   console.log = log;
   console.log(JSON.stringify(res, null, 1));
   if (JSON_OUT) writeFileSync(JSON_OUT, JSON.stringify(res, null, 1));
