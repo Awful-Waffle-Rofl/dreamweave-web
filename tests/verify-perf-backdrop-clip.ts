@@ -230,7 +230,7 @@ describe('the draw cull (?backdropclip=)', () => {
     const w = world();
     const clip = new BackdropClip(); clip.clipDebug = true;
     const kids = w.scene.children;
-    const f: BackdropClipFrame = { scene: w.scene, camera: cam(), kids, shown: kids.map(() => true), pass: kids.map((k) => (k === w.cell ? -1 : PASS_OUTSIDE)), openings: [{ x0: -0.1, y0: -0.1, x1: 0.1, y1: 0.1 }], mode: { clip: 1 } };
+    const f: BackdropClipFrame = { scene: w.scene, camera: cam(), kids, shown: kids.map(() => true), pass: kids.map((k) => (k === w.cell ? -1 : PASS_OUTSIDE)), pvs: kids.map(() => false), openings: [{ x0: -0.1, y0: -0.1, x1: 0.1, y1: 0.1 }], mode: { clip: 1 } };
     w.scene.updateMatrixWorld();
     const run = clip.begin(f);
     expect(w.backdrop.B.visible).toBe(false);
@@ -402,7 +402,7 @@ describe('the cull never hides what a sampled pixel inside an opening shows (ran
       scene.updateMatrixWorld();
       const clip = new BackdropClip(); clip.clipDebug = true; clip.clipDry = true;
       const kids = scene.children;
-      const f: BackdropClipFrame = { scene, camera, kids, shown: kids.map(() => true), pass: kids.map(() => PASS_OUTSIDE), openings, mode: { clip: 2 } };
+      const f: BackdropClipFrame = { scene, camera, kids, shown: kids.map(() => true), pass: kids.map(() => PASS_OUTSIDE), pvs: kids.map(() => false), openings, mode: { clip: 2 } };
       const run = clip.begin(f);
       const culled = meshes.filter((m) => m.userData[WOULD_CULL_KEY] === true);
       run.end();
@@ -445,7 +445,7 @@ describe('live and dry agree on one scene (randomised, several disjoint openings
       }
       scene.updateMatrixWorld();
       const kids = scene.children;
-      const base = { scene, camera, kids, shown: kids.map(() => true), pass: kids.map(() => PASS_OUTSIDE), openings };
+      const base = { scene, camera, kids, shown: kids.map(() => true), pass: kids.map(() => PASS_OUTSIDE), pvs: kids.map(() => false), openings };
       const live = new BackdropClip(); const runL = live.begin({ ...base, mode: { clip: 1 } });
       const hidden = meshes.filter((m) => !m.visible).map((m) => m.id); runL.end();
       const dry = new BackdropClip(); dry.begin({ ...base, mode: { clip: 2 } });
@@ -461,7 +461,7 @@ describe('live and dry agree on one scene (randomised, several disjoint openings
 describe('review round (#327): F2 to F5 and the spanning union', () => {
   const kidsOf = (w: World): BackdropClipFrame => {
     const kids = w.scene.children;
-    return { scene: w.scene, camera: cam(), kids, shown: kids.map(() => true), pass: kids.map((k) => (k === w.cell ? -1 : PASS_OUTSIDE)), openings: [{ x0: -0.1, y0: -0.1, x1: 0.1, y1: 0.1 }], mode: { clip: 1 } };
+    return { scene: w.scene, camera: cam(), kids, shown: kids.map(() => true), pass: kids.map((k) => (k === w.cell ? -1 : PASS_OUTSIDE)), pvs: kids.map(() => false), openings: [{ x0: -0.1, y0: -0.1, x1: 0.1, y1: 0.1 }], mode: { clip: 1 } };
   };
 
   it('F2: a throw inside begin() puts back the meshes it already hid, and the error still surfaces', () => {
@@ -596,5 +596,56 @@ describe('the probe trace (acDebug.backdropClipTrace)', () => {
     expect(byPath.get('C')!.perOpening[0].sphere, 'C is behind the eye: some half-space rejects it').toBeGreaterThanOrEqual(0);
     expect(byPath.get('C')!.behind, 'all 8 corners of C are behind the eye').toBe(8);
     for (const t of f.tagged) expect(t.by).toBe('sphere');
+  });
+});
+
+describe('PVS cells the flood did not reach are interior geometry, not landscape (pose 58, 2026-12-08)', () => {
+  /**
+   * The town-noon pose 58 leak: the viewer stands in 0xa9b40158, whose floor is two polygons that meet along a T-junction; 0xa9b4015b is a thin wall piece directly under that
+   * seam. It is a cell of the viewer's PVS the flood does not reach, so it draws in the backdrop pass, far outside every opening, and one sample of it showed through the seam
+   * in the final image (the sweep's oracle: tagged, visible, not a precision suspect). The rule: what the PVS lists but the flood did not reach, and what stands in it, is kept.
+   */
+  function pvsWorld() {
+    const w = world();
+    const group = (id: number, mesh: THREE.Mesh): THREE.Group => {
+      const g = new THREE.Group(); g.name = `envcell_${id.toString(16).padStart(8, '0')}`; g.userData.envCellId = id;
+      g.add(mesh); w.scene.add(g); return g;
+    };
+    w.backdrop.P = box('P', 6, 0, -10);          // a PVS cell (0x102) the flood does not reach, off to the side
+    group(0x00010102, w.backdrop.P);
+    w.backdrop.Q = box('Q', 6, 0.5, -10);        // another landblock's cell 0x102: not this building
+    group(0x00020102, w.backdrop.Q);
+    w.backdrop.R = box('R', 6, -0.5, -10);       // a cell of this landblock outside the PVS
+    group(0x00010103, w.backdrop.R);
+    const s = box('S', -6, 0, -10);              // a server object standing in the PVS cell
+    s.userData.objCellId = 0x00010102; w.scene.add(s); w.backdrop.S = s;
+    const t = box('T', -6, 0.5, -10);            // a server object standing in a cell outside the PVS
+    t.userData.objCellId = 0x00010103; w.scene.add(t); w.backdrop.T = t;
+    return w;
+  }
+  const ctxPvs = { cells: new Set([0x101, 0x102]) };
+
+  it('live: the unreached PVS cell and the object in it draw; the same-looking draws that are not in the PVS are hidden', () => {
+    const w = pvsWorld();
+    const clip = new BackdropClip(); clip.clipDebug = true;
+    const { seen } = frame(w, clip, ctxPvs);
+    expect(sorted(seen[0].visible)).toEqual(['A', 'D', 'E', 'P', 'S']);
+    expect(clip.stats.pvsKept, 'the PVS cell group and the server object').toBe(2);
+    expect(Object.values(w.backdrop).every((m) => m.visible), 'restored after the render').toBe(true);
+  });
+
+  it('dry: tags exactly what the live rule hides, and not the PVS cell or the object in it', () => {
+    const w = pvsWorld();
+    const clip = new BackdropClip(); clip.clipDebug = true; clip.clipDry = true;
+    const { seen } = frame(w, clip, ctxPvs);
+    expect(sorted(seen[0].tagged)).toEqual(['B', 'C', 'F', 'Q', 'R', 'T']);
+  });
+
+  it('the flooded cell itself is still a cell-pass draw (not the backdrop), and a flooded neighbour is not "kept": it is drawn by its own pass', () => {
+    const graph = (): PortalGraph => new Map([[0x101, [squarePortal(0xffff, -4), squarePortal(0x102, -4, 2.5)]], [0x102, []]]);
+    const w = pvsWorld();
+    const clip = new BackdropClip(); clip.clipDebug = true;
+    frame(w, clip, { ...ctxPvs, portalGraph: graph() });
+    expect(clip.stats.pvsKept, 'flooded 0x102 draws in the cell pass: nothing of it is left in the backdrop to keep').toBe(0);
   });
 });

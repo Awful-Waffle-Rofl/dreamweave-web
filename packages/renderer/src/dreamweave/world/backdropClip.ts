@@ -58,12 +58,14 @@ export interface BackdropClipStats {
   castersListed: number;
   /** Backdrop meshes kept because the rule cannot bound them (frustumCulled false, children, skinned, batched, no usable bound). */
   unbounded: number;
+  /** Top-level backdrop draws left alone because they are PVS cells the flood did not reach, or stand in one (latest bounded frame). */
+  pvsKept: number;
   /** Indoor frames with a backdrop pass, whatever the switch says (a perf-ablate control reads it to know a frame was drawn). */
   seen: number;
 }
 
 export function zeroStats(): BackdropClipStats {
-  return { frames: 0, framesBounded: 0, openings: 0, evaluated: 0, culled: 0, evaluatedTotal: 0, culledTotal: 0, culledByBox: 0, castersListed: 0, unbounded: 0, seen: 0 };
+  return { frames: 0, framesBounded: 0, openings: 0, evaluated: 0, culled: 0, evaluatedTotal: 0, culledTotal: 0, culledByBox: 0, castersListed: 0, unbounded: 0, pvsKept: 0, seen: 0 };
 }
 
 /** A mesh's world bounding sphere into `out` (x, y, z, r); false when it has no usable bound. Mirrors three's Frustum.intersectsObject. */
@@ -169,12 +171,14 @@ export class BackdropClip implements BackdropClipHook {
     for (const r of frame.openings) ids.push(views.addRect(e, r, BACKDROP_CLIP_PAD));
     st.framesBounded++;
     st.openings = frame.openings.length;
-    let evaluated = 0, culled = 0, unbounded = 0;
+    let evaluated = 0, culled = 0, unbounded = 0, pvsKept = 0;
     const stack = this.stack;
     const layers = frame.camera.layers;
     const sphere = this.sphere, corners = this.corners;
     for (let i = 0; i < frame.kids.length; i++) {
       if (frame.pass[i] !== PASS_OUTSIDE || !frame.shown[i]) continue;
+      // A PVS cell the flood did not reach (and what stands in it) is interior geometry behind the viewer's walls: a hairline gap in the cell pass shows it, so it is not the landscape this clip may skip.
+      if (frame.pvs[i]) { pvsKept++; continue; }
       stack.length = 0;
       stack.push(frame.kids[i]);
       while (stack.length > 0) {
@@ -214,6 +218,7 @@ export class BackdropClip implements BackdropClipHook {
     st.evaluated = evaluated;
     st.culled = culled;
     st.unbounded = unbounded;
+    st.pvsKept = pvsKept;
     st.evaluatedTotal += evaluated;
     st.culledTotal += culled;
   }

@@ -110,6 +110,12 @@ export interface BackdropClipFrame {
   shown: ArrayLike<boolean>;
   /** Each kid's pass: PASS_OUTSIDE (the backdrop), PASS_BOTH, or the cell pass group index. */
   pass: ArrayLike<number>;
+  /**
+   * Per kid: true for a cell of the viewer's PVS the flood did not reach, and for what stands in one (a server object whose cell it is). These draw in the backdrop pass
+   * (the landscape's depth test decides them) but they are INTERIOR geometry, directly behind the viewer's own walls and floor: a hairline gap between two cell polygons
+   * (a T-junction, a float32 rounding) shows the first of them behind it, and no opening says so. The clip leaves them alone.
+   */
+  pvs: ArrayLike<boolean>;
   /** The openings the backdrop can show through, merged: a draw wholly outside every one of them cannot reach a visible pixel. */
   openings: readonly ClipRect[];
   mode: BackdropClipMode;
@@ -939,7 +945,14 @@ export function renderIndoorView(
       const hook = ctx.backdropClip;
       const mode = hook ? hook.mode() : null;
       if (hook && mode && mode.clip !== 0 && openingsFor(ctx, camera, kids, pass, openingsScratch) && openingsScratch.length > 0) {
-        clipRun = hook.begin({ scene, camera, kids, shown, pass, openings: openingsScratch, mode });
+        const pvs = pvsScratch;
+        pvs.length = n;
+        // The un-flooded context: `viewCtx.cells` is the whole PVS (the flooded `ctx.cells` only holds the cells the flood reached).
+        for (let i = 0; i < n; i++) {
+          const c = pass[i] === PASS_OUTSIDE && shown[i] ? indoorCellOf(kids[i], viewCtx) : 0;
+          pvs[i] = typeof c === 'number' && c !== 0 && isViewerCell(c, viewCtx);
+        }
+        clipRun = hook.begin({ scene, camera, kids, shown, pass, pvs, openings: openingsScratch, mode });
       }
       renderer.render(scene, camera);
       if (clipRun) { clipRun.end(); clipRun = null; }
@@ -985,6 +998,7 @@ export function renderIndoorView(
 
 /** Per-frame scratch of the backdrop clip. */
 const openingsScratch: ClipRect[] = [];
+const pvsScratch: boolean[] = [];
 /** NDC every opening grows by (the doorway cull's DOORWAY_CULL_MARGIN_NDC): raster snapping, float32 against float64, MSAA sample positions. */
 export const BACKDROP_CLIP_PAD = 0.02;
 
