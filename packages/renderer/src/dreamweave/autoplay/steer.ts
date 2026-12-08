@@ -31,6 +31,9 @@ const DEG = 180 / Math.PI;
 /** The keyboard turn's rate (degrees per second), standing or running. */
 export const turnRateDegPerS = (running: boolean): number => TURN_RATE_RAD_S * (running ? RUN_TURN_FACTOR : 1) * DEG;
 
+/** The keyboard turn's rate (radians per second), standing or running: what the camera turns the body at toward a steer target. */
+export const turnRateRadPerS = (running: boolean): number => TURN_RATE_RAD_S * (running ? RUN_TURN_FACTOR : 1);
+
 /** A turn of more than this many degrees from standing is made standing: W stays up until the heading is within it. */
 export const STEER_TURN_FIRST_DEG = 60;
 /** Indoors (cell & 0xffff >= 0x100) a heading change of more than this many degrees is made standing, from a run too: no arcing round a doorway. */
@@ -75,7 +78,9 @@ export function stepHeading(curDeg: number, wantDeg: number, dtS: number, runnin
  * Whether a steering step is a stand-turn (W let go, the turn made standing, then the run). `before`: the degrees off the
  * wanted heading before the step; `remaining`: after it. Indoors: any change over STEER_INDOOR_STAND_DEG, from a run too.
  * On the landscape: over STEER_STAND_DEG from a run, over STEER_TURN_FIRST_DEG from standing (a run already going turns
- * as it runs, as a player holding W and A does).
+ * as it runs, as a player holding W and A does). There is a band already between the two: a turn made standing ends at 60 (landscape) and a run
+ * only begins one over 120, so the keys do not go up and down near either; indoors, 30 degrees is both, and a run turning at
+ * 13 degrees a tick is within it again a tick later.
  */
 export function needsStandTurn(indoors: boolean, before: number, remaining: number, wasRunning: boolean): boolean {
   if (indoors) return before > STEER_INDOOR_STAND_DEG;

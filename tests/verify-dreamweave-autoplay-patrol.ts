@@ -286,6 +286,35 @@ describe('Patrol on the real engine', () => {
   // Each swing ends as the server's AttackDone would end it, so a new order is never held behind a pending one.
   const fight = async (ms: number) => { for (let t = 0; t < ms; t += 100) { if (host.pending) { host.pending = false; api.pushAttackDone(); } await step(100); } };
 
+  it('after a fight just past a point, the route goes on to the next point, not back to the one it ran by (no reversal)', async () => {
+    const ring = patrolRing(anchor);
+    const c = controller();
+    await c.setPatrol(true);
+    const first = navPoint()!;
+    // The character is a quarter of the way along the leg from the point before `first` to `first`, 4 m inside the ring: the
+    // nearest ring point is the one it has just run by (about 10 m), `first` is about 19 m on.
+    const prev = (first + RING_POINTS - 1) % RING_POINTS;
+    const along = { x: ring[prev].x + (ring[first].x - ring[prev].x) * 0.25, y: ring[prev].y + (ring[first].y - ring[prev].y) * 0.25 };
+    const len = Math.hypot(anchor.x - along.x, anchor.y - along.y);
+    const at = { x: along.x + ((anchor.x - along.x) / len) * 4, y: along.y + ((anchor.y - along.y) / len) * 4 };
+    expect(dist(at, ring[prev])).toBeLessThan(dist(at, ring[first]));
+    host.me.x = at.x - OX; host.me.y = at.y - OY;
+    host.keys.clear();
+    const g = 0x80002006;
+    monster(g, at.x - OX - 96 + 3, at.y - OY - 96);
+    await fight(2000);
+    expect(attacked(g), api.routine.history().join('\n')).toBe(true);
+    host.dying.add(g);
+    host.objs.delete(g);
+    host.pending = false;
+    let next: number | undefined;
+    for (let t = 0; t < 15_000 && next === undefined; t += 100) {
+      await step(100);
+      if (/^route /.test(api.routine.status().acting ?? '')) next = navPoint();
+    }
+    expect(next, api.routine.history().join('\n')).toBe(first);
+  });
+
   it('Patrol turned on mid-fight: a new attack order on the same monster within 2 s', async () => {
     const g = 0x80002005;
     monster(g, 2, 0);

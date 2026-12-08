@@ -19775,7 +19775,9 @@ async function main() {
         chatPose: (word) => chatPoseTable?.stateFor(word.toLowerCase()) ?? null,
         clientCommand: (word) => !!retailCommands.lookup(word),
         key: (code, down) => { if (down) cameraController.simulateKeyDown(code, 'agent'); else cameraController.simulateKeyUp(code, 'agent'); },
-        setYaw: (yaw) => { cameraController.playerYaw = yaw; cameraController.cameraYawOffset = 0; },
+        setYaw: (yaw) => { cameraController.clearYawSteer(); cameraController.playerYaw = yaw; cameraController.cameraYawOffset = 0; },
+        // Auto-play steering: the body turns toward it on the render frames (CameraController.steerYawToward), not in agent-tick jumps.
+        steerYaw: (yaw, rateRadS) => { cameraController.steerYawToward(yaw, rateRadS); cameraController.cameraYawOffset = 0; },
         // The server moves you along the straight line between two AutonomousPositions: the walk reports each bend near a
         // portal (portalAvoid.chordNeedsReport), the same message the client's own position event sends.
         reportPosition: () => { if (gameStarted) movementSync?.sendAutonomousPositionNow(syncPositionNow()); },

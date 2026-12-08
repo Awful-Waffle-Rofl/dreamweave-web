@@ -37,7 +37,7 @@ import { type SocialRequest, isSocialRefusal, isSocialRefusalCode } from './soci
 import type { PlanSpell, RoutineProfile } from '@ac/shared';
 import { parseMapCoordsText, isPartialMapCoordsText, missileShot, getProjectileSpeed, DEFAULT_MAX_VELOCITY, MATERIAL_NAMES, EquipMask, WeenieError, weenieErrorText, type MissileShot } from '@ac/shared';
 import { RoutineEngine, type ItemPalette } from './RoutineEngine.ts';
-import { FACE_TIMEOUT_MS, FACE_WITHIN_DEG, ROLL_HOLD_MS, needsStandTurn, rollingRadius, steerDt, stepHeading } from '../dreamweave/autoplay/steer.ts';
+import { FACE_TIMEOUT_MS, FACE_WITHIN_DEG, ROLL_HOLD_MS, needsStandTurn, rollingRadius, steerDt, stepHeading, turnRateDegPerS, turnRateRadPerS } from '../dreamweave/autoplay/steer.ts';
 import type { AgentTickMarks } from '../telemetry/MainThreadCost.ts';
 import type { RoutineSyncResult } from './RoutineSync.ts';
 import { vtankExprHost, vtankExpressions } from './VtankExprHost.ts';
@@ -449,6 +449,14 @@ export interface AgentHost {
   clientCommand?(word: string): boolean;
   key(code: string, down: boolean): void;
   setYaw(yaw: number): void;
+  /**
+   * DreamWeave fork (auto-play steering): turn the body toward `yaw` (the setYaw's radians) at `rateRadS`, on the host's own
+   * frames, not in one step: the agent is ticked about 10 times a second and the page draws about 60, so assigning each tick's
+   * heading (setYaw) shows as 10 Hz jumps of up to 13 degrees. Called every tick with the wanted heading; the host drops the
+   * target when it is reached, when a setYaw or a turn key takes over, or when it is not renewed within a few ticks. Absent:
+   * the walk steps the heading itself and assigns it (setYaw), as before.
+   */
+  steerYaw?(yaw: number, rateRadS: number): void;
   /**
    * A skill's spell line when it is named otherwise (spellFamilies.skillSpellLines over the whole spell table: "Melee
    * Defense" → Invulnerability), whether or not you know any of it; null when the line is named as the skill, or none.
@@ -13740,7 +13748,14 @@ export class AgentApi {
     const dt = steerDt(this.steerAt, now);
     this.steerAt = now;
     const before = Math.abs(relDeg(wantDeg - curDeg));
-    const s = stepHeading(curDeg, wantDeg, dt, this.agentKeys.has('KeyW'));
+    const running = this.agentKeys.has('KeyW');
+    // The host turns the body on its own frames (AgentHost.steerYaw); what is left after this tick's share of the turn is what
+    // the stand-turn rules judge, as the stepped heading's remainder was.
+    if (this.host.steerYaw) {
+      this.host.steerYaw(compassToYaw(wantDeg), turnRateRadPerS(running));
+      return { before, remaining: Math.max(0, before - turnRateDegPerS(running) * dt) };
+    }
+    const s = stepHeading(curDeg, wantDeg, dt, running);
     this.host.setYaw(compassToYaw(s.deg));
     return { before, remaining: s.remaining };
   }
@@ -13761,8 +13776,12 @@ export class AgentApi {
       const now = this.host.now();
       const s = stepHeading(me.heading, want, steerDt(last, now), false);
       last = now;
-      if (s.remaining <= FACE_WITHIN_DEG) { this.host.setYaw(compassToYaw(want)); return { ok: true, message: `facing ${Math.round(normDeg(want))}°` }; }
-      this.host.setYaw(compassToYaw(s.deg));
+      // Hosts that turn on their own frames (AgentHost.steerYaw) are asked for the whole way at the standing rate: done within
+      // FACE_WITHIN_DEG of it as live, not as stepped here.
+      const left = this.host.steerYaw ? Math.abs(relDeg(want - me.heading)) : s.remaining;
+      if (left <= FACE_WITHIN_DEG) { this.host.setYaw(compassToYaw(want)); return { ok: true, message: `facing ${Math.round(normDeg(want))}°` }; }
+      if (this.host.steerYaw) this.host.steerYaw(compassToYaw(want), turnRateRadPerS(false));
+      else this.host.setYaw(compassToYaw(s.deg));
       if (now >= end || !live()) return live() ? this.turn(toward) : { ok: false, message: 'turn interrupted' };
       await sleep(100);
     }

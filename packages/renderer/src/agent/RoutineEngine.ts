@@ -17,6 +17,7 @@ import {
 } from '@ac/shared';
 import { AgentApi, MAP_COORD_ORIGIN, parseMapCoords, type LootDecision } from './AgentApi.ts';
 import { legRolls, routeTurnDeg } from '../dreamweave/autoplay/steer.ts';
+import { forwardResumeIndex } from '../dreamweave/autoplay/routeResume.ts';
 import { VtMacro, vtAttackHeight } from './macro/vtMacro.ts';
 import { matchMonsterRow } from './macro/combatPlan.ts';
 import { autoAttackPower, powerItemsToExamine, swingElement, wieldedPair, type PowerItem } from './macro/attackPower.ts';
@@ -435,8 +436,9 @@ export class RoutineEngine {
   /** DreamWeave fork (auto-play Patrol): set or release hold-position's anchor from outside a rule. */
   setHold(hold: { x: number; y: number; meters: number } | null): void { this.hold = hold ? { ...hold } : null; }
   /**
-   * DreamWeave fork (auto-play Patrol): after the macro has fought, a circular route's next leg starts from its point
-   * nearest the character (setNearestWaypoint), not the point it was heading for before the fight. Not reset by start().
+   * DreamWeave fork (auto-play Patrol): after the macro has fought, a circular route goes on from the leg nearest the character,
+   * to that leg's far end (setForwardWaypoint: never back to a point it has run by), not the point it was heading for before the
+   * fight. Not reset by start().
    */
   resumeNearestAfterFight = false;
   /**
@@ -909,6 +911,26 @@ export class RoutineEngine {
     this.nav.i = best;
     this.nav.done = false;
     this.note(`route "${this.nav.route.name}": next point ${best + 1}, the nearest (${Math.round(bestD)} m)`);
+    return { ok: true, message: `next point ${best + 1}` };
+  }
+
+  /**
+   * DreamWeave fork (auto-play Patrol, after a fight): the loaded circular route goes on from the leg nearest the character, to
+   * that leg's far end, never to a point behind it (routeResume.ts). setNearestWaypoint, VTank's arrow, picks the point nearest
+   * and turned the patrol round for one it had run by. Falls back to it when a point has no coordinates.
+   */
+  setForwardWaypoint(): AgentResult {
+    if (!this.nav) return { ok: false, message: 'no route loaded' };
+    if (this.nav.route.mode !== 'circular') return { ok: false, message: 'the current waypoint is set on circular routes only' };
+    const me = this.api.self();
+    if (!me) return { ok: false, message: 'your position is not known yet' };
+    const pts = this.nav.route.points.map((pt) => parseMapCoords(pt));
+    if (pts.length < 2 || pts.some((g) => !g)) return this.setNearestWaypoint();
+    const was = this.nav.i;
+    const best = forwardResumeIndex(pts as Array<{ x: number; y: number }>, was, me.pos);
+    this.nav.i = best;
+    this.nav.done = false;
+    this.note(`route "${this.nav.route.name}": next point ${best + 1}, on from the nearest leg (was ${was + 1})`);
     return { ok: true, message: `next point ${best + 1}` };
   }
 
@@ -2374,7 +2396,7 @@ export class RoutineEngine {
     try {
       if (this.foughtSinceLeg) {
         this.foughtSinceLeg = false;
-        if (this.resumeNearestAfterFight && n.route.mode === 'circular') this.setNearestWaypoint();
+        if (this.resumeNearestAfterFight && n.route.mode === 'circular') this.setForwardWaypoint();
       }
       // Follow/Nav Min (NavCloseStopRange): how near a waypoint counts as reaching it.
       const within = Math.max(0.5, Number(this.settings.NavCloseStopRange) || 2);
