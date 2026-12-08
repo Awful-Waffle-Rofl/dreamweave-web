@@ -23620,6 +23620,8 @@ async function main() {
     // The opaque tunnel covers the canvas then, and a frame drawn under it
     // only competed with the portal-space gate's prefetch (the full sky's
     // layers held the warm login gate ~1.5 s on SwiftShader, 2026-10-05).
+    // Round 1 H: put the backdrop clip's state back (hides, shadow list, dry tags) before anything else this frame tags a mesh (the doorway cull's tags share the keys).
+    backdropClip.reset();
     if ((!draw && !sceneManager.capturePending) || gameUI.worldHiddenByPortalSpace) sceneManager.skipDraw();
     else {
       updateIndoorView();
@@ -23631,7 +23633,6 @@ async function main() {
       }
       const mem = firstDrawUploads ? sceneManager.renderer?.info.memory : undefined;
       const tex0 = mem ? mem.textures : 0, geo0 = mem ? mem.geometries : 0, r0 = mem ? performance.now() : 0;
-      backdropClip.expire();
       sceneManager.render();
       if (isDreamWeave()) doorwayRectCull.afterRender();
       if (mem && firstDrawUploads) {

@@ -521,3 +521,107 @@ describe('live and dry agree on one scene (randomised, several disjoint openings
     expect(kept).toBeGreaterThan(30);
   });
 });
+
+describe('review round (#327): F2 to F5 and the spanning union', () => {
+  const kidsOf = (w: World): BackdropClipFrame => {
+    const kids = w.scene.children;
+    return { scene: w.scene, camera: cam(), kids, shown: kids.map(() => true), pass: kids.map((k) => (k === w.cell ? -1 : PASS_OUTSIDE)), openings: [{ x0: -0.1, y0: -0.1, x1: 0.1, y1: 0.1 }], union: { x0: -0.1, y0: -0.1, x1: 0.1, y1: 0.1 }, mode: { clip: 1, scissor: 0 } };
+  };
+
+  it('F2: a throw inside begin() puts back the meshes it already hid, and the error still surfaces', () => {
+    const w = world();
+    // the LAST scene child is visited after B, C and F are hidden; its bound cannot be computed
+    const bad = box('bad', 6, 0, -10);
+    const g = new THREE.BoxGeometry(1, 1, 1);
+    g.boundingSphere = null;
+    g.computeBoundingSphere = () => { throw new Error('no bound'); };
+    bad.geometry = g;
+    w.scene.add(bad);
+    w.scene.updateMatrixWorld();
+    const clip = new BackdropClip();
+    expect(() => clip.begin(kidsOf(w))).toThrow('no bound');
+    expect(Object.values(w.backdrop).every((m) => m.visible), 'nothing stays hidden').toBe(true);
+    expect(cullHiddenCasters).toHaveLength(0);
+  });
+
+  it('F2: reset() restores hides, drops this clip\'s tags and empties the shadow list', () => {
+    const w = world();
+    w.backdrop.B.castShadow = true;
+    const clip = new BackdropClip();
+    w.scene.updateMatrixWorld();
+    clip.begin(kidsOf(w));
+    expect(w.backdrop.B.visible).toBe(false);
+    expect(cullHiddenCasters).toHaveLength(1);
+    clip.reset();
+    expect(w.backdrop.B.visible).toBe(true);
+    expect(cullHiddenCasters).toHaveLength(0);
+    const dry = new BackdropClip();
+    const f = kidsOf(w); f.mode = { clip: 2, scissor: 0 };
+    dry.begin(f);
+    expect(w.backdrop.B.userData[WOULD_CULL_KEY]).toBe(true);
+    dry.reset();
+    expect(WOULD_CULL_KEY in w.backdrop.B.userData).toBe(false);
+  });
+
+  it('F3: begin() with no openings keeps everything, live and dry (an empty set must never read as "outside every opening")', () => {
+    for (const clipMode of [1, 2] as const) {
+      const w = world();
+      w.scene.updateMatrixWorld();
+      const clip = new BackdropClip();
+      const f = kidsOf(w); f.openings = []; f.mode = { clip: clipMode, scissor: clipMode === 2 ? 2 : 0 };
+      clip.begin(f).end();
+      expect(Object.values(w.backdrop).every((m) => m.visible), `mode ${clipMode}: nothing hidden`).toBe(true);
+      expect(Object.values(w.backdrop).some((m) => WOULD_CULL_KEY in m.userData), `mode ${clipMode}: nothing tagged`).toBe(false);
+      expect(clip.stats.culled).toBe(0);
+    }
+  });
+
+  it('F4: a portal into a flooded cell that has no drawn group is still an opening; without the viewer\'s own group the frame is not bounded', () => {
+    const graph = (): PortalGraph => new Map([[0x101, [squarePortal(0xffff, -4), squarePortal(0x102, -4, 2.5)]], [0x102, []]]);
+    // cell 0x102 is flooded (in `cells`, so the flood reaches it) but its mesh is not in the scene yet
+    const w = world();
+    const clip = new BackdropClip(); clip.clipDebug = true;
+    const missing = frame(w, clip, { cells: new Set([0x101, 0x102]), portalGraph: graph() });
+    expect(sorted(missing.seen[0].visible), 'B shows through the undrawn cell\'s doorway in the unclipped frame, so it must draw').toEqual(['A', 'B', 'D', 'E']);
+    expect(clip.stats.openings).toBe(2);
+    // the viewer's own group missing: nothing to reason from
+    const w2 = world();
+    w2.scene.remove(w2.cell);
+    const clip2 = new BackdropClip(); clip2.clipDebug = true;
+    expect(sorted(frame(w2, clip2).seen[0].visible)).toEqual(['A', 'B', 'C', 'D', 'E', 'F']);
+    expect(clip2.stats.framesBounded).toBe(0);
+  });
+
+  it('F5: a dry tag the doorway cull set is not deleted by this clip, one the clip created is', () => {
+    const w = world();
+    w.backdrop.B.userData[WOULD_CULL_KEY] = true; // the doorway cull's tag, set first
+    w.backdrop.B.castShadow = true; w.backdrop.B.userData.dwWouldCullCasterKept = true;
+    sunShadowsLive.on = true;
+    w.scene.updateMatrixWorld();
+    const clip = new BackdropClip();
+    const f = kidsOf(w); f.mode = { clip: 2, scissor: 0 };
+    clip.begin(f);
+    expect(w.backdrop.C.userData[WOULD_CULL_KEY], 'the clip tagged C itself').toBe(true);
+    clip.expire();
+    expect(w.backdrop.B.userData[WOULD_CULL_KEY], 'the doorway cull\'s tag survives').toBe(true);
+    expect(w.backdrop.B.userData.dwWouldCullCasterKept).toBe(true);
+    expect(WOULD_CULL_KEY in w.backdrop.C.userData, 'its own tag is gone').toBe(false);
+  });
+
+  it('F7: two openings at the screen edges whose union spans the view still cull what lies between them', () => {
+    const wide = (x0: number, x1: number): CellPortalView => { const p = squarePortal(0xffff, -4); p.verts = [new THREE.Vector3(x0, -3, -4), new THREE.Vector3(x1, -3, -4), new THREE.Vector3(x1, 3, -4), new THREE.Vector3(x0, 3, -4)]; return p; };
+    const w = world();
+    const clip = new BackdropClip(); clip.clipDebug = true;
+    const g = new Map([[0x101, [wide(-6.5, -3.5), wide(3.5, 6.5)]]]) as PortalGraph;
+    const { seen } = frame(w, clip, { portalGraph: g });
+    expect(clip.stats.framesBounded, 'begin ran although the union spans the view').toBe(1);
+    expect(seen[0].visible, 'A sits between the two openings').not.toContain('A');
+  });
+
+  it('F7: mergeOpenings turns a crowd far past the cap into one rectangle that covers every member', () => {
+    const r: ClipRect[] = Array.from({ length: 40 }, (_, i) => ({ x0: -1 + i * 0.05, y0: -0.5, x1: -1 + i * 0.05 + 0.01, y1: 0.5 }));
+    const copy = r.map((x) => ({ ...x }));
+    expect(mergeOpenings(r, r.length)).toBe(1);
+    for (const c of copy) expect(r[0].x0 <= c.x0 && r[0].x1 >= c.x1 && r[0].y0 <= c.y0 && r[0].y1 >= c.y1).toBe(true);
+  });
+});

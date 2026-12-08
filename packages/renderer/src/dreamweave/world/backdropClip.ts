@@ -13,13 +13,17 @@
  *                        (portalViews.ts: the conservative-bounds rule; a draw is skipped only when it is outside at least one padded half-space of EVERY opening).
  *   `?backdropscissor=1` (acDebug.setBackdropScissor) scissor the backdrop render to the union rectangle of the openings (IndoorView.backdropScissor); the frame
  *                        is cleared whole first because a scissored clear touches only the box.
- *   `?backdropclipdry=1`, `?backdropscissordry=1` tag userData.dwWouldCull. The scissor hides no draw; its dry tag marks the draws that lie wholly outside the
- *                        padded union rectangle (a subset of what the scissor removes from the image), which is what the census oracle can check.
+ *   `?backdropclipdry=1`, `?backdropscissordry=1` tag userData.dwWouldCull. The clip's dry tags are exactly what the live clip hides. The scissor hides no draw, so its
+ *                        dry twin is APPROXIMATE by construction: it tags the draws that lie wholly outside the padded union rectangle, which are the draws the live scissor
+ *                        removes whole. A draw the scissor only clips in part is not tagged. The oracle still applies to what IS tagged (a tagged draw that reaches the
+ *                        final image is a true false cull for the scissor), but an empty note says nothing about the partly clipped draws: those are the pixel A/B's job.
+ *                        With both dry twins on, the one dwWouldCull key merges the two sets, so the census cannot tell them apart: run them one at a time.
  *
  * Only meshes the cull can bound are touched: a Mesh or InstancedMesh with frustum culling on, a geometry, no children (so no light under it is hidden), not
  * skinned or batched. Everything else (sky, particles, punch controls, anything with frustumCulled false) is kept. A hide lasts ONE backdrop render: `end`
- * restores it right after that render, so nothing outlives its window. A shadow caster the pass would still need goes in `cullHiddenCasters` for that render
- * (gfx/shadows/live.ts), as the doorway cull's casters do, so the sun shadows are unchanged.
+ * restores it right after that render, so nothing outlives its window (and `begin` restores its own hides if it throws). A hidden caster is also listed in
+ * `cullHiddenCasters` for that render, as the doorway cull's casters are; the sun cascades are drawn BEFORE the indoor view (SceneManager frame hook), so the list is
+ * not what keeps the shadows unchanged here: the order is. It is kept for symmetry with the doorway cull. With no openings known, nothing is clipped.
  */
 import * as THREE from 'three';
 import { BACKDROP_CLIP_PAD, PASS_OUTSIDE, type BackdropClipFrame, type BackdropClipHook, type BackdropClipMode, type BackdropClipSwitch, type PixelRect } from '../../scene/IndoorView.js';
@@ -140,7 +144,9 @@ export class BackdropClip implements BackdropClipHook {
   private readonly corners = new Float64Array(24);
   private readonly stack: THREE.Object3D[] = [];
   private readonly hidden: THREE.Mesh[] = [];
+  /** The meshes whose dry tag (and kept-caster tag) THIS clip created, and so deletes at `expire`. */
   private readonly tagged: THREE.Object3D[] = [];
+  private readonly taggedKept: THREE.Object3D[] = [];
 
   /** The switches in force: acDebug's override wins over the page switch, and a dry flag (either source) tags instead of acting. */
   mode(): BackdropClipMode {
@@ -154,6 +160,20 @@ export class BackdropClip implements BackdropClipHook {
     st.frames++;
     this.release();
     this.expire();
+    // No openings means none are KNOWN, not that none exist: keep everything. (PortalViews skips every bound against an empty set, so this must be decided here.)
+    if (frame.openings.length === 0) return { end: () => this.release() };
+    try {
+      this.clipFrame(frame);
+    } catch (e) {
+      // A throw mid-traversal must not leave the meshes already hidden hidden: the caller has no handle yet to end them with.
+      this.release();
+      throw e;
+    }
+    return { end: () => this.release() };
+  }
+
+  private clipFrame(frame: BackdropClipFrame): void {
+    const st = this.stats;
     const { views, ids } = this;
     this.viewProj.multiplyMatrices(frame.camera.projectionMatrix, frame.camera.matrixWorldInverse);
     const e = this.viewProj.elements;
@@ -203,10 +223,10 @@ export class BackdropClip implements BackdropClipHook {
           this.hidden.push(m);
           if (m.castShadow) { cullHiddenCasters.push(m); this.castersBase ??= cullHiddenCasters.length - 1; st.castersListed++; }
         } else {
-          m.userData[WOULD_CULL_KEY] = true;
+          // Only a key this clip CREATES is this clip's to delete: the doorway cull writes the same keys (doorwayRectCull.ts), and a tag it set first or sets later is its own.
+          if (m.userData[WOULD_CULL_KEY] !== true) { m.userData[WOULD_CULL_KEY] = true; this.tagged.push(m); }
           // A caster the live clip would hide for the world draw and still hand to the shadow pass: its shadow-pass samples are expected, its main-pass ones are not.
-          if (out && m.castShadow && sunShadowsLive.on) m.userData[WOULD_CULL_CASTER_KEPT_KEY] = true;
-          this.tagged.push(m);
+          if (out && m.castShadow && sunShadowsLive.on && m.userData[WOULD_CULL_CASTER_KEPT_KEY] !== true) { m.userData[WOULD_CULL_CASTER_KEPT_KEY] = true; this.taggedKept.push(m); }
         }
       }
     }
@@ -215,7 +235,6 @@ export class BackdropClip implements BackdropClipHook {
     st.unbounded = unbounded;
     st.evaluatedTotal += evaluated;
     st.culledTotal += culled;
-    return { end: () => this.release() };
   }
 
   scissored(box: Readonly<PixelRect>, size: { x: number; y: number }): void {
@@ -239,13 +258,20 @@ export class BackdropClip implements BackdropClipHook {
 
   /**
    * Drop the dry tags. They outlive the backdrop render on purpose (as the doorway cull's do): the visibility sweep reads them while it replays the frame, after the
-   * game's own draws, so a tag cleared with the render would never be seen. main.ts calls this once per frame before the world draw, so a tag is never older
-   * than the frame that set it (no stale tag outdoors, none after a switch is turned off); begin() calls it too.
+   * game's own draws, so a tag cleared with the render would never be seen. main.ts calls `reset` once per frame BEFORE the doorway cull tags, so a tag is never
+   * older than the frame that set it (no stale tag outdoors, none after a switch is turned off) and never deletes a tag the doorway cull set this frame; begin() calls it too.
    */
   expire(): void {
-    if (this.tagged.length === 0) return;
-    for (const o of this.tagged) { delete o.userData[WOULD_CULL_KEY]; delete o.userData[WOULD_CULL_CASTER_KEPT_KEY]; }
+    for (const o of this.tagged) delete o.userData[WOULD_CULL_KEY];
+    for (const o of this.taggedKept) delete o.userData[WOULD_CULL_CASTER_KEPT_KEY];
     this.tagged.length = 0;
+    this.taggedKept.length = 0;
+  }
+
+  /** Put everything back: every hide restored, the casters off the shadow list, every tag this clip made dropped. main.ts calls it at the top of each frame, before the doorway cull tags. */
+  reset(): void {
+    this.release();
+    this.expire();
   }
 }
 

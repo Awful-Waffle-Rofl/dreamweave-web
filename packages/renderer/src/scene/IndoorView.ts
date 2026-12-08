@@ -554,9 +554,14 @@ export function boxNdcRect(b: ArrayLike<number>, o: number, world: THREE.Matrix4
   return any;
 }
 
+/** Scratch of openingsFor: the cell ids (low 16 bits) with a drawn group this frame. */
+const openDrawn = new Set<number>();
+
 /** Merge overlapping (or touching) rectangles in place until none overlap; past MAX_BACKDROP_OPENINGS the lot becomes one. Answers the new length. */
 export function mergeOpenings(r: ClipRect[], n: number): number {
-  let merged = true;
+  // A crowd far past the cap is one rectangle whatever the pair merging would have made of it (the union is only larger, so never less safe), and the pair scan
+  // below restarts after each merge, which is cubic in n.
+  let merged = n <= MAX_BACKDROP_OPENINGS * 4;
   while (merged && n > 1) {
     merged = false;
     for (let i = 0; i < n && !merged; i++) {
@@ -592,6 +597,16 @@ export function openingsFor(ctx: IndoorViewContext, camera: THREE.Camera, kids: 
   camera.getWorldPosition(openEye);
   const ex = openEye.x, ey = openEye.z, ez = openEye.y;
   openUsed = 0;
+  // The cells that actually have a group to draw this frame. The flood runs over the portal graph (dat data); a cell mesh can be missing for a frame or more (still
+  // building, its dat files not loaded), and a portal into such a cell shows the landscape in the unclipped frame, so it must stay an opening. A viewer cell with
+  // no group of its own leaves nothing to reason from: the frame is not bounded.
+  openDrawn.clear();
+  for (let i = 0; i < kids.length; i++) {
+    if (pass[i] < 0) continue;
+    const id = kids[i].userData?.envCellId as number | undefined;
+    if (id !== undefined) openDrawn.add(id & 0xffff);
+  }
+  if (!openDrawn.has(ctx.viewerCell)) return false;
   for (const [cell, rect] of clips) {
     const portals = graph.get(cell);
     if (!portals) return false;
@@ -603,7 +618,7 @@ export function openingsFor(ctx: IndoorViewContext, camera: THREE.Camera, kids: 
         open = p.requirePositive ? d >= -PORTAL_PLANE_EPSILON : d <= PORTAL_PLANE_EPSILON;
       }
       // The flood looked through this portal into a cell it reached: that cell's own pass draws there.
-      if (p.other !== 0xffff && open && clips.has(p.other)) continue;
+      if (p.other !== 0xffff && open && clips.has(p.other) && openDrawn.has(p.other)) continue;
       const o = nextOpening();
       if (!p.plane || p.verts.length < 3 || Math.abs(d) <= PORTAL_PLANE_EPSILON) { o.x0 = rect.x0; o.y0 = rect.y0; o.x1 = rect.x1; o.y1 = rect.y1; continue; }
       if (!portalClipRect(p.verts, openViewProj, rect, o)) openUsed--;
@@ -872,9 +887,12 @@ export function renderIndoorView(
         const u = unionScratch;
         u.x0 = Infinity; u.y0 = Infinity; u.x1 = -Infinity; u.y1 = -Infinity;
         for (const r of openingsScratch) { u.x0 = Math.min(u.x0, r.x0); u.y0 = Math.min(u.y0, r.y0); u.x1 = Math.max(u.x1, r.x1); u.y1 = Math.max(u.y1, r.y1); }
-        if (!(u.x0 <= -1 + BACKDROP_CLIP_PAD && u.y0 <= -1 + BACKDROP_CLIP_PAD && u.x1 >= 1 - BACKDROP_CLIP_PAD && u.y1 >= 1 - BACKDROP_CLIP_PAD)) {
+        // A union that spans the view leaves the scissor nothing to cut. The draw cull still has work (two far-apart windows span the view and still leave the
+        // wall between them), so only the scissor and the dry scissor tag are skipped.
+        const spans = u.x0 <= -1 + BACKDROP_CLIP_PAD && u.y0 <= -1 + BACKDROP_CLIP_PAD && u.x1 >= 1 - BACKDROP_CLIP_PAD && u.y1 >= 1 - BACKDROP_CLIP_PAD;
+        if (mode.clip !== 0 || !spans) {
           clipRun = hook.begin({ scene, camera, kids, shown, pass, openings: openingsScratch, union: u, mode });
-          if (mode.scissor === 1) {
+          if (mode.scissor === 1 && !spans) {
             const px = renderer.getSize && renderer.setScissor && renderer.setScissorTest ? backdropScissor(u, renderer.getSize(sizeScratch)) : null;
             if (px && prepareScissoredBackdrop(renderer, scene)) {
               renderer.setScissor!(px.x, px.y, px.w, px.h); renderer.setScissorTest!(true); scissored = true; backdropScissored = true;
