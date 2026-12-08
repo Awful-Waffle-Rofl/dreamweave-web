@@ -148,11 +148,11 @@ describe.skipIf(!existsSync(DAT_PATHS.portal))('creature walk on the real dat', 
       }
       expect(worst).toBeLessThanOrEqual(1e-6);
       // The pose did move: a twin comparison of two frozen graphs would pass on anything.
-      const part = rb.children.find((p) => /^part_/.test(p.name))!;
-      const before = part.matrixWorld.clone();
+      const parts = rb.children.filter((p) => /^part_/.test(p.name));
+      const before = parts.map((p) => p.matrixWorld.clone());
       B.som.updateAnimations(0.4);
       B.scene.updateMatrixWorld();
-      expect(part.matrixWorld.equals(before)).toBe(false);
+      expect(parts.some((p, i) => !p.matrixWorld.equals(before[i])), 'some part moved').toBe(true);
     });
   }
 
@@ -194,15 +194,16 @@ describe.skipIf(!existsSync(DAT_PATHS.portal))('creature walk on the real dat', 
     expect(part.matrixWorld.elements[12]).not.toBeCloseTo(stale.elements[12], 3);
   });
 
-  it('MatrixInvariant checks an owned root like a plain one: a wrong part matrix is reported', () => {
+  it('MatrixInvariant checks an owned ROOT like a plain one (not trusted as an override): a wrong root matrix with a consistent subtree is reported', () => {
     setCreatureWalkOverride(true);
     const W = world(portal);
     const root = create(W.som, CREATURES[0], 0x80000300);
     W.scene.updateMatrixWorld();
     const inv = new MatrixInvariant(1e-5, () => {});
     expect(inv.check(W.scene)).toBe(0);
-    const mesh = nodes(root).find((o) => (o as THREE.Mesh).isMesh)!;
-    mesh.matrixWorld.elements[13] += 0.5;
+    // Only the root is wrong: its children are re-derived from the wrong root, so a trusted root would hide the error.
+    root.matrixWorld.elements[13] += 0.5;
+    for (const c of root.children) THREE.Object3D.prototype.updateMatrixWorld.call(c, true);
     expect(inv.check(W.scene)).toBeGreaterThan(0);
   });
 
