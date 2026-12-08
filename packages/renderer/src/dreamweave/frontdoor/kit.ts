@@ -59,6 +59,7 @@ html #${FRONT_DOOR_ROOT_ID} button.dwfd-tip-btn:not(:disabled),html #${FRONT_DOO
 .dwfd-wordmark{font-family:var(--dw-font-display);font-weight:700;font-size:22px;letter-spacing:.06em;color:var(--dw-gold-light)}
 .dwfd-header[data-variant="app"] .dwfd-wordmark{font-size:20px}
 .dwfd-nav{display:flex;flex-wrap:wrap;align-items:center;gap:20px;font-size:14px}
+.dwfd-source-offer{color:var(--dw-text-3);white-space:nowrap}
 .dwfd-header[data-variant="app"] .dwfd-nav{margin-left:12px}
 .dwfd-header[data-variant="app"] .dwfd-status{margin-right:auto}
 .dwfd-header[data-variant="start"] .dwfd-nav{margin-left:auto}
