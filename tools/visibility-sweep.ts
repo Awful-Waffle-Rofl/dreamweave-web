@@ -27,7 +27,7 @@
  * 5 the smoke gate aborted a location (5 consecutive untrusted poses: a systematic failure; the file is written with what was captured);
  * 1 an unexpected failure; 75 another tool holds the account.
  */
-import { mkdirSync, renameSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { EXIT_PREFLIGHT_ERROR, EXIT_PREFLIGHT_SKIP, idleOverrideProblem } from './lib/perf-preflight.ts';
@@ -42,7 +42,7 @@ import {
   REASON_SRC, SUBSYSTEM_SRC, SWEEP_PAGE_SRC, aggregateSweep, judgeCapture, judgeControls, judgePixel, pixelTolerated, selectPositions, splitPasses, yawHeadings,
   type Candidate, type PixelControls, type ObjectTable, type PoseRecord, type SweepCapture,
 } from './lib/visibility-sweep-lib.ts';
-import { METHOD_NOTES, TRUSTED_SHARE, formatSweepSummary, renderSweepHtml, summarizePose, type GroupResult, type LocationKind, type LocationResult, type PoseSummary, type SweepFile } from './lib/visibility-sweep-report.ts';
+import { METHOD_NOTES, TRUSTED_SHARE, applyPopulationBaseline, formatSweepSummary, renderSweepHtml, summarizePose, type GroupResult, type LocationKind, type LocationResult, type PoseSummary, type SweepFile } from './lib/visibility-sweep-report.ts';
 
 export const DEFAULT_OUT_DIR = join(homedir(), 'perf-lab', 'probes');
 export const DEFAULT_LOCATIONS = ['town-noon', 'a9b4-census', 'dungeon-1'];
@@ -88,10 +88,12 @@ export interface SweepOptions {
   json: boolean;
   attended: boolean;
   params: string[];
+  /** A sweep file whose scene population this run must match (F6): a mismatch is footnoted on every location group and logged. */
+  baseline?: string | null;
 }
 
 export const USAGE = [
-  'usage: visibility-sweep [--location <scenario>]... [--poses N] [--yaws 8] [--radius M] [--step M] [--seed N] [--doorway keep|dry] [--no-naive] [--no-pixel] [--keep-rows|--no-rows] [--param k=v]... [--label L] [--attach [endpoint]] [--attended] [--out-dir D] [--json] | --help',
+  'usage: visibility-sweep [--location <scenario>]... [--poses N] [--yaws 8] [--radius M] [--step M] [--seed N] [--doorway keep|dry] [--baseline FILE] [--no-naive] [--no-pixel] [--keep-rows|--no-rows] [--param k=v]... [--label L] [--attach [endpoint]] [--attended] [--out-dir D] [--json] | --help',
   `  --location   a perf-lab/scenarios name (repeatable; default ${DEFAULT_LOCATIONS.join(', ')}); a spot whose teleport cell is an interior cell is a dungeon; tent-a1a4 is a pinned location (its exact teleport, 16 yaws, all indoors)`,
   `  --poses      poses per location (default ${DEFAULT_TOWN_POSES} for a town, ${DEFAULT_DUNGEON_POSES} for a dungeon): positions = ceil(poses / yaws); ${INDOOR_SHARE * 100}% of a town's are taken inside env cells at ${INDOOR_YAWS} yaws per cell`,
   `  --yaws       compass headings per position, evenly spaced (default ${DEFAULT_YAWS})`,
@@ -102,6 +104,7 @@ export const USAGE = [
   '  --no-pixel   skip the pixel controls (four renders and readbacks fewer per pose)',
   '  --keep-rows  keep every pose\'s per-draw rows in the JSON (default: only when the location has 60 poses or fewer)',
   '  --param      URL parameter passed to the game page (repeatable)',
+  '  --baseline   an earlier sweep JSON of the SAME locations: each group\'s scene population (server-object draws and object triangles outside the backdrop pass, batched crowds included; draws on poses with no backdrop pass) is compared with it and a difference over 5% is footnoted as POPULATION MISMATCH, because arms that saw a different crowd cannot be compared. A crowd visible only through a backdrop pass is NOT checked. A missing or unreadable file stops the run (exit 3) before any live work',
   '  --attended   the owner is at the machine: the preflight idle minimum is 0',
   '  --out-dir    where visibility-sweep-<utc>.json and .html go (default ~/perf-lab/probes)',
 ];
@@ -114,7 +117,7 @@ export function parseArgs(argv: string[]): SweepOptions {
     if (!a.startsWith('--')) throw new Error(`unexpected argument '${a}'`);
     const key = a.slice(2);
     if (['json', 'attended', 'help', 'no-naive', 'no-pixel', 'keep-rows', 'no-rows'].includes(key)) { flags.set(key, true); continue; }
-    if (!['location', 'poses', 'yaws', 'radius', 'step', 'seed', 'doorway', 'label', 'out-dir', 'param', 'attach', 'gpu', 'preflight-ports'].includes(key)) throw new Error(`unknown flag '${a}'`);
+    if (!['location', 'poses', 'yaws', 'radius', 'step', 'seed', 'doorway', 'label', 'out-dir', 'param', 'attach', 'gpu', 'preflight-ports', 'baseline'].includes(key)) throw new Error(`unknown flag '${a}'`);
     const v = argv[i + 1];
     if (key === 'gpu') continue;
     if (key === 'attach') { if (v !== undefined && !v.startsWith('--')) i++; continue; }
@@ -153,6 +156,7 @@ export function parseArgs(argv: string[]): SweepOptions {
     label: typeof label === 'string' ? label : null,
     outDir: typeof flags.get('out-dir') === 'string' ? resolve(flags.get('out-dir') as string) : DEFAULT_OUT_DIR,
     json: flags.get('json') === true, attended: flags.get('attended') === true, params: multi.param,
+    baseline: typeof flags.get('baseline') === 'string' ? resolve(flags.get('baseline') as string) : null,
   };
 }
 
@@ -447,7 +451,8 @@ export async function runLocation(page: PerfPage, scenario: PerfScenario, opts: 
   const outRes = kind === 'pinned' ? null : groupResult(false, wantOut, cands, notes, aborts.outdoor);
   const inRes = plan.indoorPoses > 0 ? groupResult(true, wantIn, indoorCands, indoorNotes, aborts.indoor) : null;
   const empty = aggregateSweep([], table);
-  const main = outRes ?? { want: wantOut, candidates: { tested: 0, found: 0, road: 0 }, positionsUsed: 0, trusted: true, posesCaptured: 0, posesTrusted: 0, trustedShare: 0, aborted: null, aggregate: empty, aggregateAll: empty, notes };
+  // A pinned location has no outdoor group: its poses are the indoor group, so the location's own row (poses captured and trusted, aggregate, buckets, candidates) is that group. Left empty, the row read 0/0 poses and n/a buckets while the 16 poses sat in `indoor` only, which read as "the tent captured nothing".
+  const main = outRes ?? (kind === 'pinned' ? inRes : null) ?? { want: wantOut, candidates: { tested: 0, found: 0, road: 0 }, positionsUsed: 0, trusted: true, posesCaptured: 0, posesTrusted: 0, trustedShare: 0, aborted: null, aggregate: empty, aggregateAll: empty, notes };
   const result: LocationResult = {
     name: scenario.name, kind, scenario: scenario.name, want: { poses: plan.poses, positions: plan.positions, yaws: plan.yaws },
     candidates: main.candidates, positionsUsed: main.positionsUsed, teleportFailures,
@@ -522,7 +527,19 @@ export function writeAtomic(path: string, text: string, io: { write: (p: string,
   io.rename(tmp, path);
 }
 
+/** Reads and parses a `--baseline` sweep file; throws a short message when it cannot be read or is not a sweep file (read at the START of a run, so a mistyped path costs nothing). */
+function readBaseline(path: string): SweepFile {
+  const f = JSON.parse(readFileSync(path, 'utf8')) as SweepFile;
+  if (!f || !Array.isArray(f.locations)) throw new Error('not a sweep file (no locations list)');
+  return f;
+}
+
 export async function runSweep(opts: SweepOptions, deps: SweepDeps): Promise<SweepOutcome> {
+  let baseline: SweepFile | null = null;
+  if (opts.baseline) {
+    try { baseline = readBaseline(opts.baseline); }
+    catch (e) { deps.log(`[visibility-sweep] --baseline ${opts.baseline} could not be read: ${(e as Error).message.slice(0, 120)} (nothing was run)`); return { file: null, path: null, htmlPath: null, exitCode: EXIT_REFUSED }; }
+  }
   const scenarios: PerfScenario[] = [];
   for (const n of opts.locations) {
     try { scenarios.push(deps.loadScenario(n)); } catch (e) { deps.log(`[visibility-sweep] ${(e as Error).message}`); return { file: null, path: null, htmlPath: null, exitCode: EXIT_USAGE }; }
@@ -560,6 +577,14 @@ export async function runSweep(opts: SweepOptions, deps: SweepDeps): Promise<Swe
         deps.log(`[visibility-sweep] ${e.message}`);
         if (results.length === 0) return EXIT_REFUSED;
         untrusted.push(`stopped early: ${e.message}`);
+      }
+      if (baseline) {
+        try {
+          const added = applyPopulationBaseline(results, baseline);
+          for (const m of added) deps.log(`[visibility-sweep] ${m}`);
+          // the stat leaves the backdrop pass out (a backdrop clip must not read as a different crowd), so a crowd seen only through a backdrop is not covered: say only what was checked
+          if (added.length === 0) deps.log(`[visibility-sweep] population outside the backdrop pass matches ${opts.baseline}`);
+        } catch (e) { const m = `--baseline ${opts.baseline} could not be compared: ${(e as Error).message.slice(0, 120)}`; deps.log(`[visibility-sweep] ${m}`); untrusted.push(m); }
       }
       const file = build(false, []);
       write(file);

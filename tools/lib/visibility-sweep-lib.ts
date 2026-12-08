@@ -88,6 +88,11 @@ export const REASON_SRC = String.raw`function reasonOf(i) {
 
 /** Draw-row flag bits (SweepRow[3]). */
 export const FLAG = { stencilW: 1, transparent: 2, alphaTest: 4, elig: 8, tagged: 16, casterKept: 32, inconsistent: 64, control: 128, precision: 256, zeroSetRescued: 512 } as const;
+/**
+ * Any would-cull tag. The page sets `tagged` (16) for every tagged draw and adds `casterKept` (32) for a kept shadow caster, so a current row carries 48 for a caster-kept
+ * tag. Sweep files written before 2026-12-08 carry 32 ALONE for those rows (the page computed 16 + 16), so readers test this mask, never `tagged` by itself.
+ */
+export const TAGGED_ANY = FLAG.tagged | FLAG.casterKept;
 
 /**
  * `async function sweepInstall(renderer, worldScene, nextFrame, subsystemSrc, reasonSrc, options, deps)` -> the session API:
@@ -713,7 +718,7 @@ export const SWEEP_PAGE_SRC = String.raw`async function sweepInstall(renderer, w
         if (round.why5.length < 8) { const wm = d.material, wo = d.object; round.why5.push({ sub: d.sub, name: String((wo && (wo.name || (wo.parent && wo.parent.name))) || '').slice(0, 60), stencilFunc: wm.stencilFunc, stencilWrite: wm.stencilWrite === true, stencilWriteMask: wm.stencilWriteMask, stencilRef: wm.stencilRef, depthTest: wm.depthTest !== false, depthWrite: wm.depthWrite !== false, n: d.n, f: d.f, c: d.c }); }
       }
       round.codes[d.code]++;
-      const fl = (d.sw ? 1 : 0) | (d.material.transparent ? 2 : 0) | (d.material.alphaTest > 0 ? 4 : 0) | (d.elig ? 8 : 0) | (d.tag ? 16 + (d.tag === 2 ? 16 : 0) : 0) | (inconsistent ? 64 : 0) | (d.precision ? 256 : 0);
+      const fl = (d.sw ? 1 : 0) | (d.material.transparent ? 2 : 0) | (d.material.alphaTest > 0 ? 4 : 0) | (d.elig ? 8 : 0) | (d.tag ? 16 | (d.tag === 2 ? 32 : 0) : 0) | (inconsistent ? 64 : 0) | (d.precision ? 256 : 0);
       round.rows.push([d.o, d.m, d.code, fl, d.n, c.rad < 0 ? -1 : Math.round(c.rad * 10) / 10, why]);
       let sn = objSeen.get(d.object);
       if (!sn) { sn = { vis: 0, zero: 0, infra: 0 }; objSeen.set(d.object, sn); }
@@ -1761,6 +1766,61 @@ export interface SweepAggregate {
   pixel: { posesRun: number; positiveOk: number; negativeOk: number; deterministicOk: number; falseZeros: number };
   fidelity: { posesMismatched: number; realVsSeqMeanDelta: number };
   timing: { msPerPoseMean: number; extraRenderMsMean: number };
+  /** What the frame drew, apart from anything a backdrop switch can change: lets two arms be checked for the same scene population (F6). */
+  population: PopulationStat;
+}
+
+/**
+ * The scene a run saw, in numbers no backdrop switch changes. `serverObjectDrawsMean`: server-object draws per pose in every pass that is NOT a backdrop pass (a
+ * backdrop clip hides only backdrop draws). `objectTrisMean`: triangles per pose that server objects and batched server objects (subsystem `objbatch-proxy`, which
+ * the default objbatch path records instead of `server-object`) drew in those same passes: a batched crowd is a few proxy draws whose triangle count is the only
+ * thing that shows its size. `noBackdropDrawsMean`: all draws per pose over the poses that had no backdrop pass at all, where the clip has nothing to do.
+ * Two arms whose numbers differ were not looking at the same crowd, and their draw and GPU numbers must not be compared (a scissor arm once read 224 more server-object
+ * draws than its off arm, from a crowd that came and went between runs).
+ *
+ * LIMIT, pinned by a test: a crowd that appears or disappears and is visible ONLY through a backdrop pass (a tent looking out of its doorway at the town) changes none
+ * of these numbers, because the backdrop pass is excluded so a backdrop clip does not read as a different crowd. A clip and a backdrop-only crowd change cannot be told
+ * apart by this stat; a match means "the same population outside the backdrop pass", not "the same crowd everywhere".
+ */
+export interface PopulationStat { poses: number; serverObjectDrawsMean: number; /** Absent in a file written before this field existed. */ objectTrisMean?: number; noBackdropPoses: number; noBackdropDrawsMean: number }
+
+/** Every pose's passes: the frame's own list when the pose has one, else the judged rounds' pass records. */
+const passesOf = (p: PoseRecord): PassInfo[] => (p.passes && p.passes.length ? p.passes : p.rounds.map((r) => r.pass).filter((x): x is PassInfo => !!x));
+
+/** The subsystems whose triangles are the crowd: plain server objects and the batched ones the default objbatch path records under a proxy name. */
+const OBJECT_SUBSYSTEMS = ['server-object', 'objbatch-proxy'];
+
+export function populationOf(poses: PoseRecord[]): PopulationStat {
+  const withPasses = poses.filter((p) => passesOf(p).length > 0);
+  const serverObj = withPasses.map((p) => passesOf(p).filter((q) => q.kind !== 'backdrop').reduce((a, q) => a + (q.bySub.find((e) => e[0] === 'server-object')?.[1] ?? 0), 0));
+  const objTris = withPasses.map((p) => passesOf(p).filter((q) => q.kind !== 'backdrop').reduce((a, q) => a + q.bySub.reduce((x, e) => x + (OBJECT_SUBSYSTEMS.includes(e[0]) ? e[2] : 0), 0), 0));
+  const noBackdrop = withPasses.filter((p) => !passesOf(p).some((q) => q.kind === 'backdrop'));
+  return {
+    poses: withPasses.length, serverObjectDrawsMean: mean(serverObj), objectTrisMean: mean(objTris),
+    noBackdropPoses: noBackdrop.length, noBackdropDrawsMean: mean(noBackdrop.map((p) => passesOf(p).reduce((a, q) => a + q.draws, 0))),
+  };
+}
+
+/**
+ * Notes naming every population number that differs between a baseline and a candidate by more than `tol` (a fraction of the baseline, with a floor of 3 draws so a
+ * quiet scene does not trip it). An empty list means the arms looked at the same scene. A baseline written before this stat existed cannot be checked, and says so.
+ */
+export function comparePopulation(base: PopulationStat | undefined, cand: PopulationStat | undefined, tol = 0.05): string[] {
+  if (!base) return ['the baseline has no population data (written before the check existed): the arms cannot be checked for the same crowd'];
+  if (!cand) return ['this run has no population data'];
+  const out: string[] = [];
+  // a mean over no poses is NaN, which JSON stores as null
+  const none = (x: number | null | undefined): boolean => x === null || x === undefined || Number.isNaN(x);
+  const chk = (label: string, a: number, b: number): void => {
+    if (none(a) && none(b)) return;
+    if (none(a) || none(b)) { out.push(`${label}: ${none(a) ? 'none' : a.toFixed(1)} in the baseline, ${none(b) ? 'none' : b.toFixed(1)} here`); return; }
+    if (Math.abs(a - b) > Math.max(3, tol * Math.abs(a))) out.push(`${label}: ${a.toFixed(1)} in the baseline, ${b.toFixed(1)} here`);
+  };
+  chk('server-object draws per pose outside the backdrop pass', base.serverObjectDrawsMean, cand.serverObjectDrawsMean);
+  if (base.objectTrisMean === undefined) out.push('the baseline has no object triangle count (written before the check counted batched crowds): batched crowd size cannot be compared');
+  else chk('object (server-object and batched) triangles per pose outside the backdrop pass', base.objectTrisMean, cand.objectTrisMean as number);
+  chk('draws per pose on poses with no backdrop pass', base.noBackdropDrawsMean, cand.noBackdropDrawsMean);
+  return out;
 }
 
 export interface RescueStat {
@@ -1835,7 +1895,7 @@ export function aggregateSweep(poses: PoseRecord[], table: ObjectTable, opts: { 
   });
   const perPoseTagged = used.map((p) => {
     const t = new Array(REASON_NAMES.length).fill(0) as number[];
-    for (const r of p.rounds) for (const row of r.rows) if (row[3] & FLAG.tagged) t[row[2]]++;
+    for (const r of p.rounds) for (const row of r.rows) if (row[3] & TAGGED_ANY) t[row[2]]++;
     return t;
   });
   const waste = (c: number[]): number => WASTE_CODES.reduce((s, k) => s + c[k], 0);
@@ -1883,7 +1943,7 @@ export function aggregateSweep(poses: PoseRecord[], table: ObjectTable, opts: { 
         if (!s) { s = { key: k, subsystem: table.subsystems[o.s] ?? '?', kind: o.k, submitted: 0, visible: 0, freq: 0, zeroByCode: new Array(REASON_NAMES.length).fill(0) as number[], taggedZero: 0, instances: o.i, poseSeen: new Set<number>() }; stats.set(k, s); }
         if (row[2] === REASON.infra || row[2] === REASON.noDraw) continue;
         // a zero draw that a doorway rule already culls is the rule's, not a new finding: out of the rankings
-        if ((row[3] & FLAG.tagged) && WASTE_CODES.includes(row[2])) { s.taggedZero++; continue; }
+        if ((row[3] & TAGGED_ANY) && WASTE_CODES.includes(row[2])) { s.taggedZero++; continue; }
         if (!seenHere.has(k)) { seenHere.add(k); s.submitted++; }
         s.zeroByCode[row[2]]++;
         if (row[2] === 0) s.poseSeen.add(pi);
@@ -1903,7 +1963,7 @@ export function aggregateSweep(poses: PoseRecord[], table: ObjectTable, opts: { 
     const acc = new Map<string, { why: number; perPose: Map<number, number> }>();
     used.forEach((p, pi) => {
       for (const r of p.rounds) for (const row of r.rows) {
-        if (row[2] !== bucket || (row[3] & FLAG.tagged)) continue;
+        if (row[2] !== bucket || (row[3] & TAGGED_ANY)) continue;
         const why = row[6] ?? 0;
         tot.set(why, (tot.get(why) ?? 0) + 1);
         const o = table.objects[row[0]]; const m = table.materials[row[1]];
@@ -1922,7 +1982,7 @@ export function aggregateSweep(poses: PoseRecord[], table: ObjectTable, opts: { 
   const matrix = new Map<string, number[]>();
   for (const p of used) for (const r of p.rounds) for (const row of r.rows) {
     if (row[2] === REASON.infra || row[2] === REASON.noDraw) continue;
-    if ((row[3] & FLAG.tagged) && WASTE_CODES.includes(row[2])) continue;
+    if ((row[3] & TAGGED_ANY) && WASTE_CODES.includes(row[2])) continue;
     const o = table.objects[row[0]]; if (!o) continue;
     const sub = table.subsystems[o.s] ?? '?';
     let v = matrix.get(sub); if (!v) { v = new Array(REASON_NAMES.length).fill(0) as number[]; matrix.set(sub, v); }
@@ -2005,5 +2065,6 @@ export function aggregateSweep(poses: PoseRecord[], table: ObjectTable, opts: { 
     pixel: { posesRun: pix.run, positiveOk: pix.positiveOk, negativeOk: pix.negativeOk, deterministicOk: pix.deterministicOk, falseZeros: pix.falseZeros },
     fidelity: { posesMismatched: mismatched, realVsSeqMeanDelta: mean(realVsSeq) },
     timing: { msPerPoseMean: mean(used.map((p) => p.ms)), extraRenderMsMean: mean(used.flatMap((p) => p.rounds.map((r) => r.ms))) },
+    population: populationOf(used), // the poses the rest of the aggregate is over (trusted ones unless opts.all): a pose whose controls failed does not speak for the crowd
   };
 }

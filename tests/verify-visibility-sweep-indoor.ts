@@ -114,6 +114,21 @@ describe('indoor replay: the passes of the client\'s own frame', () => {
   });
 });
 
+describe('would-cull tags reach the rows', () => {
+  it('a plain tag sets the tagged bit (16) alone; a kept-caster tag sets tagged AND casterKept (48), never casterKept alone (F1)', async () => {
+    const t = tent();
+    const tree = t.rig.scene.getObjectByName('server_tree')!; tree.userData.dwWouldCull = true;
+    const near = t.rig.scene.getObjectByName('server_near')!; near.userData.dwWouldCull = true; near.userData.dwWouldCullCasterKept = true;
+    const api = await setup(t);
+    const cap = await api.capture();
+    const flagOf = (name: string): number => cap.rounds[0].rows.find((r) => cap.newObjects[r[0]].n === name)![3];
+    expect(flagOf('server_tree') & 48, 'a plain tag').toBe(16);
+    expect(flagOf('server_near') & 48, 'a kept-caster tag carries both bits').toBe(48);
+    expect(flagOf('terrainpool') & 48, 'untagged').toBe(0);
+    api.dispose();
+  });
+});
+
 describe('indoor replay: what the viewer\'s cells cover', () => {
   it('a backdrop draw that is visible in its own pass but lies under the tent wall is waste (covered), and the doorway terrain is not', async () => {
     const t = tent();
