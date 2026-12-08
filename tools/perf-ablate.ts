@@ -3,6 +3,7 @@
  *
  *   npx tsx tools/perf-ablate.ts --scenario <name> --ablate a,b [--slices 8] [--slice-ms 4000] [--settle-ms 400]
  *                                [--label L] [--runs-dir D] [--seed N] [--settle-population] [--attended] [--json]
+ *                                [--gpu-flush-at-begin] [--gpu-flush-after-shadow]   (GPU-timer discriminators, off by default: see perf-frame-recorder.ts)
  *   npx tsx tools/perf-ablate.ts --list         the catalog (no browser)
  *
  * One login, `gotoScenarioTask` (the scenario's pins), then ONE standing-still session of interleaved slices: base, ablation, base, ablation ...
@@ -65,6 +66,10 @@ export interface AblateOptions {
   settlePopulation: boolean;
   /** The owner is at the machine: the preflight's idle minimum is 0 (everything else still runs) and the run is marked `attended`. */
   attended: boolean;
+  /** --gpu-flush-at-begin: gl.flush() right after the whole-frame GPU timer query begins, in every arm (a discriminator for the timer, see perf-frame-recorder.ts). Absent = off. */
+  gpuFlushAtBegin?: boolean;
+  /** --gpu-flush-after-shadow: gl.flush() after every real shadowMap.render call. Absent = off. */
+  gpuFlushAfterShadow?: boolean;
 }
 
 export const EXIT_USAGE = 64;
@@ -154,7 +159,7 @@ export function parseArgs(argv: string[], now: () => Date = () => new Date()): A
     const a = argv[i];
     if (!a.startsWith('--')) throw new Error(`unexpected argument '${a}'`);
     const key = a.slice(2);
-    if (['json', 'list', 'settle-population', 'attended'].includes(key)) { flags.set(key, true); continue; }
+    if (['json', 'list', 'settle-population', 'attended', 'gpu-flush-at-begin', 'gpu-flush-after-shadow'].includes(key)) { flags.set(key, true); continue; }
     if (!['scenario', 'ablate', 'slices', 'slice-ms', 'settle-ms', 'seed', 'label', 'runs-dir', 'param', 'gpu', 'attach', 'preflight-ports'].includes(key)) throw new Error(`unknown flag '${a}'`);
     const v = argv[i + 1];
     if (key === 'gpu') { continue; }
@@ -195,6 +200,8 @@ export function parseArgs(argv: string[], now: () => Date = () => new Date()): A
     json: flags.get('json') === true,
     settlePopulation: flags.get('settle-population') === true,
     attended: flags.get('attended') === true,
+    ...(flags.get('gpu-flush-at-begin') === true ? { gpuFlushAtBegin: true } : {}),
+    ...(flags.get('gpu-flush-after-shadow') === true ? { gpuFlushAfterShadow: true } : {}),
   };
 }
 
@@ -204,7 +211,7 @@ export interface AblateResult {
   label: string;
   scenario: string;
   at: string;
-  options: { ablate: string[]; slices: number; sliceMs: number; settleMs: number; seed: number; settlePopulation: boolean };
+  options: { ablate: string[]; slices: number; sliceMs: number; settleMs: number; seed: number; settlePopulation: boolean; gpuFlushAtBegin?: boolean; gpuFlushAfterShadow?: boolean };
   /** True when the owner was at the machine (--attended): the preflight's idle minimum was 0, so the numbers may carry the owner's own load. */
   attended: boolean;
   /** The WebGL renderer, canvas size and DPR read AFTER the teleport, the pins and the tier settle: the state the slices ran in (a software renderer is refused before any slice). */
@@ -335,7 +342,7 @@ async function sessionBody(opts: AblateOptions, deps: PerfAblateDeps, scenario: 
   deps.log(`[perf-ablate] ${schedule.length} slices of ${opts.sliceMs} ms (about ${Math.round((schedule.length * (opts.sliceMs + opts.settleMs)) / 1000)} s), ablations ${opts.ablate.join(', ')}`);
   let records;
   try {
-    records = await runSchedule(session.page, schedule, ablations, { sliceMs: opts.sliceMs, settleMs: opts.settleMs, tolerantFingerprint: true, ...combatOpts }, deps.log);
+    records = await runSchedule(session.page, schedule, ablations, { sliceMs: opts.sliceMs, settleMs: opts.settleMs, tolerantFingerprint: true, ...combatOpts, ...(opts.gpuFlushAtBegin || opts.gpuFlushAfterShadow ? { recorder: { flushAtBegin: opts.gpuFlushAtBegin === true, flushAfterShadow: opts.gpuFlushAfterShadow === true } } : {}) }, deps.log);
   } catch (e) {
     if (e instanceof ScheduleError) {
       mkdirSync(dir, { recursive: true });
@@ -359,7 +366,7 @@ async function sessionBody(opts: AblateOptions, deps: PerfAblateDeps, scenario: 
   for (const a of ablations) rows[a.name] = { ...analysis.ablations[a.name], describe: a.describe };
   const result: AblateResult = {
     schema: ABLATE_SCHEMA, kind: 'ablate', label: opts.label, scenario: scenario.name, at: deps.now().toISOString(),
-    options: { ablate: opts.ablate, slices: opts.slices, sliceMs: opts.sliceMs, settleMs: opts.settleMs, seed: opts.seed, settlePopulation: opts.settlePopulation },
+    options: { ablate: opts.ablate, slices: opts.slices, sliceMs: opts.sliceMs, settleMs: opts.settleMs, seed: opts.seed, settlePopulation: opts.settlePopulation, ...(opts.gpuFlushAtBegin ? { gpuFlushAtBegin: true } : {}), ...(opts.gpuFlushAfterShadow ? { gpuFlushAfterShadow: true } : {}) },
     attended: opts.attended, renderer, rendererAtLogin, notes: NOTES, primaryMetric: PRIMARY_METRIC, preflight: pre, population, pins: report, pinsHeldAtEnd: endPins.held, endPinFailures: endPins.checks.filter((c) => !c.ok),
     noiseFloors: analysis.noiseFloors, baseSlices: analysis.baseSlices, baseWorkMs: analysis.baseWorkMs, crowd, ...(combat ? { combat } : {}), ablations: rows,
   };
@@ -386,6 +393,71 @@ async function sessionBody(opts: AblateOptions, deps: PerfAblateDeps, scenario: 
 
 }
 
+/**
+ * One line of GPU evidence for a row, from its recorder context: the GPU ms per frame of the base arm against the ablated one (median, and the mean beside it, because a pass that
+ * runs on some frames only is invisible to a median), the draw calls of every render call of the frame (shadow carrier, world, post), and how many frames the timer answered for.
+ * The timer is one EXT_disjoint_timer_query TIME_ELAPSED around the whole `sceneManager.render()` (perf-frame-recorder.ts), so it includes any time the GPU waited for commands. Null when no frame carried a
+ * GPU time (no extension, or the results never landed): nothing is printed rather than a 0.
+ */
+export function gpuLine(context: Record<string, unknown>): string | null {
+  const g = context.gpu as { base?: { ms: number | null; measured: number; frames: number }; ablated?: { ms: number | null; measured: number; frames: number } } | undefined;
+  if (!g || !g.base || !g.ablated || g.base.ms === null || g.ablated.ms === null) return null;
+  const mean = context.gpuMean as { base: number | null; ablated: number | null } | undefined;
+  const dc = context.drawCallsTotal as { base: number | null; ablated: number | null } | undefined;
+  const f = (x: number | null | undefined): string => (x === null || x === undefined ? '?' : x.toFixed(2));
+  const d = (a: number | null | undefined, b: number | null | undefined): string => (typeof a === 'number' && typeof b === 'number' ? (b - a).toFixed(2) : '?');
+  const parts = [`gpu median ${f(g.base.ms)} -> ${f(g.ablated.ms)} ms (${d(g.base.ms, g.ablated.ms)})`];
+  if (mean) parts.push(`mean ${f(mean.base)} -> ${f(mean.ablated)} ms (${d(mean.base, mean.ablated)})`);
+  if (dc) parts.push(`draws/frame ${f(dc.base)} -> ${f(dc.ablated)}`);
+  parts.push(`timer answered ${g.base.measured}/${g.base.frames} base, ${g.ablated.measured}/${g.ablated.frames} ablated frames`);
+  return parts.join(', ');
+}
+
+/**
+ * The GPU timeline split of a row (perf-frame-recorder.ts gpuSplit), base against ablated, as means per frame (the far cascade runs on 1 frame in 4, so a median hides it) with the medians
+ * after. pre = sceneManager.render entry to the first shadow call; shadow = first to last real shadow call (GPU time, plus any wait for the CPU to feed it); gap = shadow end (or entry when
+ * there is no shadow call) to the first later draw, which is where the CPU's scene walk lands as GPU idle time; main = that draw to the end. They add up to the whole span. Null when neither arm has a split.
+ */
+export function gpuSplitLine(context: Record<string, unknown>): string | null {
+  type S = { n: number; frames: number; mean: Record<string, number>; median: Record<string, number> };
+  const g = context.gpuSplit as { base?: S | null; ablated?: S | null } | undefined;
+  if (!g || !g.base || !g.ablated) return null;
+  const f = (x: number | undefined): string => (typeof x === 'number' ? x.toFixed(2) : '?');
+  const parts = ['pre', 'shadow', 'gap', 'main'].map((k) => `${k} ${f(g.base!.mean[k])} -> ${f(g.ablated!.mean[k])}`);
+  const med = ['pre', 'shadow', 'gap', 'main'].map((k) => `${f(g.base!.median[k])} -> ${f(g.ablated!.median[k])}`);
+  return `gpu split mean ms: ${parts.join(', ')}; medians ${med.join(' / ')}; stamps landed ${g.base.n}/${g.base.frames} base, ${g.ablated.n}/${g.ablated.frames} ablated frames`;
+}
+
+/**
+ * What the shadow pass handed the GPU per pass (the caster rows' tally; perf-ablate-lib shadowTallySummary): for each cascade and class the draws, the instances they carry,
+ * the triangles they submit (instances x triangles of the draw range), how many draws are alpha-tested, and how often the depth material and the geometry changed from one
+ * draw to the next. These are what the pass attempted, counted before a row drops anything. Counts are context, never cost. Null when the row carries no tally.
+ */
+export function shadowTallyLines(context: Record<string, unknown>): string[] {
+  const t = context.shadowTally as { passes: Record<string, number>; perPass: Record<string, Record<string, Record<string, number>>>; errors: number } | null | undefined;
+  if (!t) return [];
+  const out: string[] = [];
+  for (const cascade of Object.keys(t.perPass)) {
+    const parts = Object.entries(t.perPass[cascade]).map(([cls, v]) => `${cls} ${v.draws.toFixed(0)} draws ${v.instances.toFixed(0)} inst ${(v.triangles / 1000).toFixed(1)}k tris ${v.clip.toFixed(0)} clip ${v.matSwitches.toFixed(0)} matsw/${v.materials.toFixed(0)} mats/${v.maps.toFixed(0)} maps ${v.geoSwitches.toFixed(0)} geosw`);
+    out.push(`shadow ${cascade} per pass (${t.passes[cascade] ?? 0} passes): ${parts.join('; ')}`);
+  }
+  if (t.errors) out.push(`shadow tally: ${t.errors} draws could not be tallied`);
+  return out;
+}
+
+/**
+ * The one terminal line that says the GPU timeline split is unavailable, and why. The recorder keeps the reason in `context.gpuSplitWhy` (no-extension, no-queryCounterEXT,
+ * no-TIMESTAMP_EXT, counter-bits-N, probe-threw); without this line the summary just lacks the split line, which reads as "nothing to report". The recorder context is the same
+ * for every row of a session, so the first row that carries it speaks for all. Null when the split is available or no row recorded a context.
+ */
+export function gpuSplitUnavailableLine(r: Pick<AblateResult, 'ablations'>): string | null {
+  for (const row of Object.values(r.ablations)) {
+    const rc = (row.context as { recorderContext?: { gpuSplitTimer?: unknown; gpuSplitWhy?: unknown } } | undefined)?.recorderContext;
+    if (rc && rc.gpuSplitTimer === false) return `  gpu split unavailable (timestamp queries): ${typeof rc.gpuSplitWhy === 'string' ? rc.gpuSplitWhy : 'reason not recorded'}`;
+  }
+  return null;
+}
+
 /** One line per ablation (and the work-time floor), for the terminal. */
 export function formatSummary(r: AblateResult): string[] {
   const f = r.noiseFloors[PRIMARY_METRIC];
@@ -394,6 +466,9 @@ export function formatSummary(r: AblateResult): string[] {
     `  renderer ${formatRenderer(r.renderer)}`,
     `  base work ${r.baseWorkMs.toFixed(3)} ms/frame (median of the ${r.baseSlices} base slices' medians)`,
   ];
+  if (r.options.gpuFlushAtBegin || r.options.gpuFlushAfterShadow) lines.push(`  GPU TIMER FLUSH ${[r.options.gpuFlushAtBegin ? 'at the query begin' : '', r.options.gpuFlushAfterShadow ? 'after every real shadow pass' : ''].filter(Boolean).join(' and ')} (gl.flush in every arm): the GPU numbers are NOT comparable with a run without the flag`);
+  const splitOff = gpuSplitUnavailableLine(r);
+  if (splitOff) lines.push(splitOff);
   if (r.combat) lines.push(`  COMBAT scenario (not comparable with a standing crowd): ${r.combat.ok ? `a fight happened in every slice (engaged at least ${r.combat.engagedMin} within ${r.combat.rangeM} m, fewest base-slice chat lines ${r.combat.baseLinesMin})` : 'GATE FAILED (untrusted): ' + r.combat.reasons.join('; ')}`);
   else if (r.crowd) lines.push(`  crowd ${r.crowd.stationary ? 'stationary' : 'NOT STATIONARY (untrusted): ' + r.crowd.reasons.join('; ')} (${r.crowd.endCount}/${r.crowd.startCount} members, largest move ${r.crowd.maxMoveM.toFixed(2)} m)`);
   for (const [name, row] of Object.entries(r.ablations)) {
@@ -405,6 +480,11 @@ export function formatSummary(r: AblateResult): string[] {
       lines.push(`  ${name.padEnd(18)} OUTSIDE THE FRAME LOOP (work cannot see it): lines/s base ${f(k.linesPerSec?.base)} ablated ${f(k.linesPerSec?.ablated)}, ms inside the call per s base ${f(k.appendMsPerSec?.base)}, long frames (LoAF ms) base ${f(k.loafMs?.base)} ablated ${f(k.loafMs?.ablated)}, frame interval p50/p95 base ${f(iv.base.p50)}/${f(iv.base.p95)} ablated ${f(iv.ablated.p50)}/${f(iv.ablated.p95)} ms`);
     }
     lines.push(`  ${name.padEnd(18)} delta ${w.deltaMs.toFixed(3)} ms  ci95 [${w.ci95[0].toFixed(3)}, ${w.ci95[1].toFixed(3)}]  floor ${w.floorMs.toFixed(3)}  ${w.verdict}${w.lowPower ? ' (low power)' : ''}  control ${row.control.reason}`);
+    const gl = gpuLine(row.context);
+    if (gl) lines.push(`  ${''.padEnd(18)} ${gl}`);
+    const sl = gpuSplitLine(row.context);
+    if (sl) lines.push(`  ${''.padEnd(18)} ${sl}`);
+    for (const tl of shadowTallyLines(row.context)) lines.push(`  ${''.padEnd(18)} ${tl}`);
   }
   return lines;
 }
