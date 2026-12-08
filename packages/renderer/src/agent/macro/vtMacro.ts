@@ -31,7 +31,7 @@
 import { PropertyInt, resolveVtankIds, SPELL_FLAG_SELF_TARGETED, vtItemIs, vtOption, vtStoredValue, type PlanItem, type PlanSkill, type PlanSpell, type RoutineProfile, type Stance, type VtankProfileData } from '@ac/shared';
 import { AgentApi } from '../AgentApi.ts';
 import { beyondSetting } from '../beyondVtank.ts';
-import type { AgentItem, AgentResult } from '../types.ts';
+import type { AgentItem, AgentObject, AgentResult, AgentSelf } from '../types.ts';
 import { buffTimeText } from '../format.ts';
 import { buildBuffFamilies, planBuffs, WEAPON_AURAS, type BuffFamilies, type WeaponAura } from './buffPlan.ts';
 import { blowPoints, buildCombatFamilies, indexMonsterTable, petUnusable, planCombat, planPet, type CombatFamilies, type CombatInput, type CombatMonster, type MonsterFacts } from './combatPlan.ts';
@@ -1120,6 +1120,48 @@ export class VtMacro {
     return this.buffStep(p, settings, { buffing: true, idle: false }, fam, spells, this.skills(), me.level, stance, false);
   }
 
+  /**
+   * The macro's target pool test, shared by decide (which plans against what passes) and wouldEngage (which the routine
+   * engine asks before it breaks a route walk off, so the two cannot disagree): not blacklisted or blocked, not a ghost, allowed by
+   * allowTarget (hold position, a server switch, auto-play's engage filter), reachable for a melee fighter, engaged when
+   * OnlyEngaged is on, not chase-blocked, not barred indoors. `onFellow` and `guardRange` are ProtectFellows' (decide plans with them).
+   */
+  private engagePool(settings: Record<string, string | number | boolean>, me: AgentSelf, range: number): { admits: (o: AgentObject) => boolean; onFellow: Set<number>; guardRange: number } {
+    const stance: Stance = me.combatMode === 'unknown' ? 'peace' : me.combatMode;
+    // Beyond VTank (beyondVtank.ts): a melee fighter leaves alone what it can't walk to, and ProtectFellows fights what is on a fellow first.
+    const skipUnreachable = beyondSetting(settings, 'SkipUnreachableMonsters') && this.fightsMelee(stance);
+    const onFellow = beyondSetting(settings, 'ProtectFellows') ? this.monstersOnFellows() : new Set<number>();
+    const guardRange = Math.max(range, beyondSetting(settings, 'ProtectFellowsDistance'));
+    // A stuck chaser indoors that the doorway route reaches (AgentApi.walkReaches) is the walk's to judge (chaseBarred
+    // below: the long way round, another storey, a fellow left behind): one a walk reaches is one your sword reaches, as
+    // the routine's own far attack walks there (AgentApi.attack's run-up, as ac_attack far=true does by hand). "Bulwark
+    // fights" left every mummy stuck behind a wall alone, and Bulwark fetched each by hand with far=true (Sand Shallow,
+    // 2026-10-19). With no route, or none known (one room; out on the landscape), a stuck chase is still skipped.
+    const unreachable = (o: AgentObject): boolean => skipUnreachable && ((!!o.comingAtYouStuck && !(me.indoors && this.api.walkReaches(o.guid) === true)) || (me.indoors && Math.abs(o.dz) >= AgentApi.OTHER_FLOOR_M));
+    // Indoors, a monster a melee routine would chase the long way round, a storey off by the way there, or away from its
+    // fellow (AgentApi.meleeChaseBar) is no target either; the one you picked by hand is yours to go after.
+    const picked = this.picked?.() ?? null;
+    const chaseBarred = (o: AgentObject): boolean => {
+      if (!skipUnreachable || !me.indoors || o.guid === picked || o.dist > Math.max(range, guardRange)) return false;
+      const why = this.api.meleeChaseBar(o.guid);
+      if (why) this.noteChaseBar(o.guid, o.name, why, false);
+      return !!why;
+    };
+    // OnlyEngaged: the pulls are the player's; the macro fights what is on you or a fellow, coming at either, or picked by hand.
+    const engaged = beyondSetting(settings, 'OnlyEngaged') ? this.engaged() : null;
+    const admits = (o: AgentObject): boolean => !this.blocked.has(o.guid) && !this.targets.excluded(o.guid) && (this.allowTarget?.(o) ?? true) && !unreachable(o)
+      && (!engaged || engaged.has(o.guid) || !!o.attackingYou || !!o.comingAtYou) && !((this.chaseBlocked.get(o.guid) ?? 0) > this.now() && !o.attackingYou) && !chaseBarred(o);
+    return { admits, onFellow, guardRange };
+  }
+
+  /**
+   * Whether the macro's pool takes monster `o` now (engagePool): what decide would plan against, before its range and line
+   * of fire. The routine engine breaks a route walk off only for a monster this says yes to.
+   */
+  wouldEngage(settings: Record<string, string | number | boolean>, me: AgentSelf, range: number): (o: AgentObject) => boolean {
+    return this.engagePool(settings, me, range).admits;
+  }
+
   decide(p: RoutineProfile & { vtank: VtankProfileData }, settings: Record<string, string | number | boolean>, ctx: { combat: boolean; buffing: boolean; idle: boolean }): VtStep | null {
     p = this.resolved(p);
     const fam = this.families();
@@ -1159,29 +1201,10 @@ export class VtMacro {
     // UseProjectileAwareness: each monster within Monster Range gets the client's line-of-fire test (a bolt or an
     // arrow at it would hit a wall, the ground or an object first); the planner then fights another (combatPlan).
     const aware = opt(settings, 'UseProjectileAwareness') === true;
-    // Beyond VTank (beyondVtank.ts): a melee fighter leaves alone what it can't walk to, and ProtectFellows fights what is on a fellow first.
-    const skipUnreachable = beyondSetting(settings, 'SkipUnreachableMonsters') && this.fightsMelee(stance);
-    const onFellow = beyondSetting(settings, 'ProtectFellows') ? this.monstersOnFellows() : new Set<number>();
-    const guardRange = Math.max(range, beyondSetting(settings, 'ProtectFellowsDistance'));
-    // A stuck chaser indoors that the doorway route reaches (AgentApi.walkReaches) is the walk's to judge (chaseBarred
-    // below: the long way round, another storey, a fellow left behind): one a walk reaches is one your sword reaches, as
-    // the routine's own far attack walks there (AgentApi.attack's run-up, as ac_attack far=true does by hand). "Bulwark
-    // fights" left every mummy stuck behind a wall alone, and Bulwark fetched each by hand with far=true (Sand Shallow,
-    // 2026-10-19). With no route, or none known (one room; out on the landscape), a stuck chase is still skipped.
-    const unreachable = (o: (typeof seen)[number]): boolean => skipUnreachable && ((!!o.comingAtYouStuck && !(me.indoors && this.api.walkReaches(o.guid) === true)) || (me.indoors && Math.abs(o.dz) >= AgentApi.OTHER_FLOOR_M));
-    // Indoors, a monster a melee routine would chase the long way round, a storey off by the way there, or away from its
-    // fellow (AgentApi.meleeChaseBar) is no target either; the one you picked by hand is yours to go after.
+    const { admits, onFellow, guardRange } = this.engagePool(settings, me, range);
     const picked = this.picked?.() ?? null;
-    const chaseBarred = (o: (typeof seen)[number]): boolean => {
-      if (!skipUnreachable || !me.indoors || o.guid === picked || o.dist > Math.max(range, guardRange)) return false;
-      const why = this.api.meleeChaseBar(o.guid);
-      if (why) this.noteChaseBar(o.guid, o.name, why, false);
-      return !!why;
-    };
-    // OnlyEngaged: the pulls are the player's; the macro fights what is on you or a fellow, coming at either, or picked by hand.
-    const engaged = beyondSetting(settings, 'OnlyEngaged') ? this.engaged() : null;
-    const near: CombatMonster[] = seen.filter((o) => !this.blocked.has(o.guid) && !this.targets.excluded(o.guid) && (this.allowTarget?.(o) ?? true) && !unreachable(o)
-      && (!engaged || engaged.has(o.guid) || !!o.attackingYou || !!o.comingAtYou) && !((this.chaseBlocked.get(o.guid) ?? 0) > this.now() && !o.attackingYou) && !chaseBarred(o)).map((o) => {
+    const skipUnreachable = beyondSetting(settings, 'SkipUnreachableMonsters') && this.fightsMelee(stance);
+    const near: CombatMonster[] = seen.filter(admits).map((o) => {
       const blow = this.blows.get(o.guid);
       const lof = aware && (o.dist <= range || onFellow.has(o.guid)) ? this.lineOfFire(o.guid) : null;
       return {

@@ -10253,6 +10253,7 @@ async function main() {
         petOwner: (guid) => serverObjectManager?.getObject(guid)?.petOwner ?? 0,
         now: () => performance.now(),
         rangeM: engageRangeM,
+        rangeFor: engageRange.rangeForM,
       }),
       say: (line) => gameUI.addSystemMessage(line, chatColorFor(ChatMessageType.System), ChatMessageType.System),
       engageRangeM,

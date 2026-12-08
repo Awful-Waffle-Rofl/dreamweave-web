@@ -333,7 +333,7 @@ describe('AutoPlayController: the weapon it fights with', () => {
   const controller = (over: Partial<AutoPlayDeps> = {}) => {
     const g = gear();
     return new AutoPlayController({
-      startRuntime: () => {}, routine: () => api.routine, loadout: async () => input(), threadState: () => 'outside', engage: () => true,
+      engageRangeM: () => 8, startRuntime: () => {}, routine: () => api.routine, loadout: async () => input(), threadState: () => 'outside', engage: () => true,
       say: (l) => { said.push(l); }, now: () => t, gear: () => g.gather(), gearNow: () => g.now(), status: (lines) => { statuses.push(lines); },
       ...over,
     });

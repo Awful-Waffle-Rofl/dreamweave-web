@@ -6,9 +6,11 @@
  *  - missile: 0.9 x the wielded launcher's max range (ACE GetMaxMissileRange of its appraised MaximumVelocity); while the
  *    launcher is not appraised yet, 0.9 x the range of the server's default velocity (MISSILE_DEFAULT_RANGE_M), never the
  *    melee range, and the appraisal is asked for (agentRangeInput's `askAppraisal`);
- *  - magic: 0.9 x the range of the war / void attack spell the character can cast (the spell examine's Range,
- *    AgentSpell.range; attackSpellRangeM), the longest of the families' best castable spells because the client cannot
- *    know which element the planner picks per monster; no ranged spell known: melee's 8 m.
+ *  - magic: 0.9 x the range of the spell the planner would cast at THAT monster (AgentApi.attackSpellRange: the macro's own
+ *    pick, combatPlan casterAttackSpell, the spell examine's Range); with no pick (spell table or monster table not loaded),
+ *    0.9 x the SHORTEST of the war / void families' best castable spells (never declare a monster reachable that the
+ *    plan may only reach by a refused cast); no ranged spell known: melee's 8 m. The macro's Monster Range (the look
+ *    radius and the pool's bound) is the longest of those families (attackSpellRangeM).
  * Line of fire is the client's bolt path (ServerObjectManager.lineOfFire: walls, dungeon cells, outdoor statics and
  * terrain; creatures left out). An unknown line (null) is NOT engageable, and neither is anything with a pet owner.
  * The filter is the routine engine's targetFilter, so a refused monster is neither fought nor walked toward. It remembers
@@ -49,6 +51,8 @@ export interface EngageFilterDeps {
   now(): number;
   /** The engage range of the style and weapon in use now (metres). */
   rangeM(): number;
+  /** The engage range for one monster (a caster's spell is picked per monster); unset: rangeM(). */
+  rangeFor?(guid: number): number;
 }
 
 /** The engage filter: true when `o` is a target. `why(guid)`: what it last refused that monster for (null: it was not refused, or never asked). */
@@ -58,7 +62,7 @@ export function createEngageFilter(deps: EngageFilterDeps): EngageFilter {
   const cache = new Map<number, { at: number; open: boolean; why: string | null }>();
   const reasons = new Map<number, string | null>();
   const filter = (o: { guid: number; dist: number }): boolean => {
-    const range = deps.rangeM();
+    const range = deps.rangeFor ? deps.rangeFor(o.guid) : deps.rangeM();
     if (!(o.dist <= range)) { reasons.set(o.guid, `out of range (${o.dist.toFixed(0)} m, reach ${range.toFixed(0)} m)`); return false; }
     const t = deps.now();
     let hit = cache.get(o.guid);
@@ -91,11 +95,11 @@ const isCaster = (i: EngageItem): boolean => ((i.itemType ?? 0) & IT_CASTER) !==
 /**
  * The war / void attack spells' reach: the planner (combatPlan bestSpell) casts, per family (the spell table's category:
  * one element's bolt, arc, streak ...), the highest-difficulty spell the character's skill allows, so the reach is the
- * longest of those spells' ranges, not of every spell known (a level VII the skill cannot cast does not count). The macro
+ * longest (`mode` 'shortest': the shortest) of those spells' ranges, not of every spell known (a level VII the skill cannot cast does not count). The macro
  * picks the family per monster (combatPlan planCombat); the client does not expose that pick, so this is the reach of the
  * longest-reaching family it could pick. A spell whose power or school skill the host cannot say counts as castable. Null: none known with a range.
  */
-export function attackSpellRangeM(spells: Iterable<EngageSpell>): number | null {
+export function attackSpellRangeM(spells: Iterable<EngageSpell>, mode: 'longest' | 'shortest' = 'longest'): number | null {
   const bestByFamily = new Map<string, EngageSpell>();
   for (const s of spells) {
     if (!s.projectile || s.self || !/^(war|void)/i.test(s.school)) continue;
@@ -107,7 +111,7 @@ export function attackSpellRangeM(spells: Iterable<EngageSpell>): number | null 
     if (!had || (s.power ?? 0) > (had.power ?? 0)) bestByFamily.set(key, s);
   }
   let best: number | null = null;
-  for (const s of bestByFamily.values()) if (best === null || s.range! > best) best = s.range!;
+  for (const s of bestByFamily.values()) if (best === null || (mode === 'longest' ? s.range! > best : s.range! < best)) best = s.range!;
   return best;
 }
 
@@ -115,16 +119,24 @@ export interface EngageRangeInput {
   items: Iterable<EngageItem>;
   /** A launcher's max range (metres) from its appraisal; null when not known. */
   launcherMaxRangeM(guid: number): number | null;
-  spells: Iterable<EngageSpell>;
+  /** The known spells; a function is called only when a caster's range is wanted (the list costs a pass over the spellbook). */
+  spells: Iterable<EngageSpell> | (() => Iterable<EngageSpell>);
 }
+const spellsOf = (i: EngageRangeInput): Iterable<EngageSpell> => (typeof i.spells === 'function' ? i.spells() : i.spells);
 
-/** The engage range of what is wielded now: a launcher shoots, a caster casts, anything else (or nothing) is melee. */
-export function currentEngageRangeM(input: EngageRangeInput): number {
+/** The engage range of what is wielded now: a launcher shoots, a caster casts (`caster`: the longest or shortest family), anything else (or nothing) is melee. */
+export function currentEngageRangeM(input: EngageRangeInput, caster: 'longest' | 'shortest' = 'longest'): number {
   const wielded = [...input.items].filter((i) => i.where === 'equipped');
   const launcher = wielded.find(isLauncher);
   if (launcher) return engageRange('missile', input.launcherMaxRangeM(launcher.guid));
-  if (wielded.some(isCaster)) return engageRange('magic', attackSpellRangeM(input.spells));
+  if (wielded.some(isCaster)) return engageRange('magic', attackSpellRangeM(spellsOf(input), caster));
   return engageRange('melee', null);
+}
+
+/** A caster is wielded and no launcher: the fight style is magic (a spell is picked per monster). */
+export function wieldsCaster(items: Iterable<EngageItem>): boolean {
+  const wielded = [...items].filter((i) => i.where === 'equipped');
+  return !wielded.some(isLauncher) && wielded.some(isCaster);
 }
 
 /** The largest engage range the loadout's listed items (`ids`) can produce, each by its own style; at least melee's. */
@@ -135,7 +147,7 @@ export function loadoutEngageMaxM(input: EngageRangeInput & { ids: Iterable<numb
     const it = byGuid.get(id >>> 0);
     if (!it) continue;
     const r = isLauncher(it) ? engageRange('missile', input.launcherMaxRangeM(it.guid))
-      : isCaster(it) ? engageRange('magic', attackSpellRangeM(input.spells)) : MELEE_ENGAGE_M;
+      : isCaster(it) ? engageRange('magic', attackSpellRangeM(spellsOf(input))) : MELEE_ENGAGE_M;
     if (r > best) best = r;
   }
   return best;
@@ -167,7 +179,7 @@ export function agentRangeInput(a: {
       }
       return null;
     },
-    spells: a.spells('', 1000),
+    spells: () => a.spells('', 1000),
   };
 }
 
@@ -178,23 +190,61 @@ export interface EngageAgent {
   spells(filter?: string, max?: number): EngageSpell[];
   /** AgentApi.backgroundAppraise: a quiet look at an item, where the host allows one. */
   backgroundAppraise(guid: number): boolean;
+  /** AgentApi.attackSpellRange: the reach of the spell a caster would cast at this monster; null: none picked. */
+  attackSpellRange?(guid: number): number | null;
 }
+
+/** The spell list (a pass over the whole spellbook with each spell's cast chance) is reused this long (ms): it changes with a level-up, a new spell or a buff. */
+export const SPELL_LIST_CACHE_MS = 3000;
+/** A caster's per-monster spell pick is reused this long (ms). */
+export const SPELL_PICK_CACHE_MS = 1000;
 
 /**
  * The engage range the auto-play controller and filter use (main.ts): of what is wielded now, cached ENGAGE_CACHE_MS
- * (`rangeM`), and the largest the listed loadout items can produce (`loadoutMaxM`, the profile's starting Monster Range).
- * Both read the runtime live and ask for the appraisal of an unappraised launcher (backgroundAppraise, so the host's own
- * allowance applies), at most once per APPRAISAL_RETRY_MS per launcher. No runtime: melee's range.
+ * (`rangeM`: the macro's Monster Range, a caster's longest family), for one monster (`rangeForM`: a caster's own pick for it,
+ * else the shortest family's reach, else rangeM), and the largest the listed loadout items can produce (`loadoutMaxM`, the
+ * profile's starting Monster Range). All read the runtime live and ask for the appraisal of an unappraised launcher
+ * (backgroundAppraise, so the host's own allowance applies), at most once per APPRAISAL_RETRY_MS per launcher. The spell
+ * list is built only when a caster is wielded, and at most every SPELL_LIST_CACHE_MS. No runtime: melee's range.
  */
-export function createEngageRange(agent: () => EngageAgent | null, now: () => number): { rangeM: () => number; loadoutMaxM: (ids: Iterable<number>) => number } {
+export function createEngageRange(agent: () => EngageAgent | null, now: () => number): {
+  rangeM: () => number; rangeForM: (guid: number) => number; loadoutMaxM: (ids: Iterable<number>) => number;
+} {
   const asked = new Map<number, number>();
-  const input = (): EngageRangeInput | null => {
-    const a = agent();
-    return a ? agentRangeInput(a, (guid) => { a.backgroundAppraise(guid); }, now, asked) : null;
+  let spellList: { at: number; list: EngageSpell[] } | null = null;
+  const cachedSpells = (a: EngageAgent): EngageSpell[] => {
+    const t = now();
+    if (!spellList || t - spellList.at >= SPELL_LIST_CACHE_MS || t < spellList.at) spellList = { at: t, list: a.spells('', 1000) };
+    return spellList.list;
   };
+  const input = (): { i: EngageRangeInput; a: EngageAgent } | null => {
+    const a = agent();
+    return a ? { a, i: agentRangeInput({ inventory: () => a.inventory(), itemData: (g) => a.itemData(g), spells: () => cachedSpells(a) }, (guid) => { a.backgroundAppraise(guid); }, now, asked) } : null;
+  };
+  const snap = cachedFor(ENGAGE_CACHE_MS, now, () => {
+    const x = input();
+    if (!x) return { bound: MELEE_ENGAGE_M, floor: MELEE_ENGAGE_M, caster: false, a: null as EngageAgent | null };
+    const caster = wieldsCaster(x.i.items);
+    return { bound: currentEngageRangeM(x.i), floor: caster ? currentEngageRangeM(x.i, 'shortest') : currentEngageRangeM(x.i), caster, a: x.a };
+  });
+  const picks = new Map<number, { at: number; range: number | null }>();
   return {
-    rangeM: cachedFor(ENGAGE_CACHE_MS, now, () => { const i = input(); return i ? currentEngageRangeM(i) : MELEE_ENGAGE_M; }),
-    loadoutMaxM: (ids) => { const i = input(); return i ? loadoutEngageMaxM({ ...i, ids }) : MELEE_ENGAGE_M; },
+    rangeM: () => snap().bound,
+    rangeForM: (guid) => {
+      const s = snap();
+      if (!s.caster || !s.a?.attackSpellRange) return s.bound;
+      const t = now();
+      let hit = picks.get(guid);
+      if (!hit || t - hit.at >= SPELL_PICK_CACHE_MS || t < hit.at) {
+        if (picks.size > 256) picks.clear();
+        let r: number | null = null;
+        try { r = s.a.attackSpellRange(guid); } catch { r = null; }
+        hit = { at: t, range: r };
+        picks.set(guid, hit);
+      }
+      return hit.range !== null ? RANGED_ENGAGE_FRACTION * hit.range : s.floor;
+    },
+    loadoutMaxM: (ids) => { const x = input(); return x ? loadoutEngageMaxM({ ...x.i, ids }) : MELEE_ENGAGE_M; },
   };
 }
 

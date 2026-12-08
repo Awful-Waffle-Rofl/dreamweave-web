@@ -59,7 +59,7 @@ describe('combat before navigation (Patrol on the real engine)', () => {
   const input = (): LoadoutInput => ({ items: [{ guid: SWORD, name: 'Yaoji', itemType: 0x1, ints: { 48: HEAVY } }], skills: api.skillList() });
   const engage = () => createEngageFilter({ lineOfFire: (g) => host.lineOfFire!(g), petOwner: () => 0, now: () => host.now(), rangeM: () => 8 });
   const controller = (over: Partial<AutoPlayDeps> = {}) => new AutoPlayController({
-    startRuntime: () => {}, routine: () => api.routine, loadout: async () => input(), threadState: () => 'outside', engage: engage(),
+    engageRangeM: () => 8, startRuntime: () => {}, routine: () => api.routine, loadout: async () => input(), threadState: () => 'outside', engage: engage(),
     say: () => {}, patrolPlan: async () => outdoorPatrolPlan(anchor), ...over,
   });
   const attacked = (g: number) => host.sent.some((x) => x.startsWith(`attack ${g.toString(16)} `));
@@ -81,9 +81,17 @@ describe('combat before navigation (Patrol on the real engine)', () => {
     // 6 m ahead of the walker, in range of the melee rule (8 m) and well inside the 40 m hold.
     const m = monster(g, host.me.x + 3, host.me.y + 5);
     const at = host.t;
-    let firstAttack = -1;
-    for (let t = 0; t < 1500 && firstAttack < 0; t += 100) { await step(100); if (attacked(g)) firstAttack = host.t - at; }
+    let firstAttack = -1, firstBreak = -1;
+    for (let t = 0; t < 1500 && firstAttack < 0; t += 100) {
+      await step(100);
+      if (firstBreak < 0 && /route walk broken off/.test(hist())) firstBreak = host.t - at;
+      if (attacked(g)) firstAttack = host.t - at;
+    }
     expect(firstAttack, hist()).toBeGreaterThanOrEqual(0);
+    // The walk is stopped within the check interval (250 ms) plus the loop's 100 ms; a check every second or more would not be.
+    expect(firstBreak, hist()).toBeGreaterThanOrEqual(0);
+    expect(firstBreak, hist()).toBeLessThanOrEqual(400);
+    expect(firstAttack, hist()).toBeLessThanOrEqual(1200);
     expect(m.guid).toBe(g);
   });
 
@@ -113,21 +121,117 @@ describe('combat before navigation (Patrol on the real engine)', () => {
     expect(/break|yield|broke/i.test(hist()), hist()).toBe(false);
   });
 
-  it('a monster in range that nothing can be done about (a wand, no attack spell) breaks the walk once, then not again for the backoff', async () => {
+  /** A wand with no attack spell wielded: a monster in range is one the macro will never act on (the planner has nothing to cast). */
+  function wandOnly(): AutoPlayController {
     const WAND = 0x50000399;
     host.inv = [{ guid: WAND, name: 'Training Wand', where: 'equipped', type: 'Caster', slot: 'Held', itemType: 0x8000 }] as never;
     host.appraisalDatas.set(WAND, { int: { 45: 0x10 }, float: {}, string: {}, bool: {}, did: {}, spells: [] });
     host.appraised.push(WAND);
     (host as unknown as { skillList: () => unknown[] }).skillList = () => [skill(34, 'War Magic')];
     host.spells = () => [{ id: 6, name: 'Heal Self I', school: 'Life', level: 1, self: true }];
-    const input = (): LoadoutInput => ({ items: [{ guid: WAND, name: 'Training Wand', itemType: 0x8000, ints: { 45: 0x10 } }], skills: api.skillList() });
-    const c = controller({ loadout: async () => input() });
+    const wandInput = (): LoadoutInput => ({ items: [{ guid: WAND, name: 'Training Wand', itemType: 0x8000, ints: { 45: 0x10 } }], skills: api.skillList() });
+    return controller({ loadout: async () => wandInput() });
+  }
+  const breaks = (name?: string) => hist().split('\n').filter((l) => /route walk broken off/.test(l) && (!name || l.includes(name))).length;
+
+  it('a monster in range that nothing can be done about (a wand, no attack spell) does not break the walk over and over in 60 s', async () => {
+    const c = wandOnly();
     await walking(c);
-    monster(0x80003005, host.me.x + 3, host.me.y + 5);
-    await step(9000);
-    const breaks = hist().split('\n').filter((l) => /route walk broken off/.test(l)).length;
-    expect(breaks, hist()).toBeGreaterThanOrEqual(1);
-    expect(breaks, hist()).toBeLessThanOrEqual(2);
+    // A monster that keeps pace with the walker (it stays in range the whole minute), and that the macro will not act on.
+    const m = monster(0x80003005, host.me.x + 3, host.me.y + 5);
+    for (let t = 0; t < 60_000; t += 100) { m.x = host.me.x + 3; m.y = host.me.y + 5; await step(100); }
+    // Not once and never again: the ignore ends (5 s, then 20 s), so a monster that BECAME something the macro can act on would not be walked past for good.
+    expect(breaks(), hist()).toBeGreaterThanOrEqual(3);
+    // The ignore grows 5 s, 20 s, 60 s: breaks at 0, ~5 and ~25 s (the global 5 s backoff it replaced still allowed 11 in 60 s).
+    expect(breaks(), hist()).toBe(3);
+  });
+
+  it('a monster the macro declined is ignored, but ANOTHER monster still breaks the walk at once', async () => {
+    const c = wandOnly();
+    await walking(c);
+    monster(0x80003007, host.me.x + 3, host.me.y + 5);
+    await step(1500);
+    expect(breaks(), hist()).toBe(1);
+    // B arrives while A (declined, ignored for 5 s) is still in range: broken off for within a second, not after A's ignore.
+    host.add({ guid: 0x80003008, name: 'Drudge Lurker', itemType: 0x10, objectDescFlags: 0x10, x: host.me.x - 3, y: host.me.y - 5 });
+    await step(1000);
+    expect(breaks('Drudge Lurker'), hist()).toBe(1);
+  });
+
+  it('A is fought and gone, then B comes into range mid-leg: B is attacked promptly (no backoff left from A)', async () => {
+    const c = controller();
+    await walking(c);
+    const a = 0x80003009, b = 0x8000300a;
+    monster(a, host.me.x + 3, host.me.y + 5);
+    await fightStep(1500);
+    expect(attacked(a), hist()).toBe(true);
+    host.objs.delete(a);
+    await step(500);
+    await walking(c).catch(() => {});
+    const at = host.t;
+    monster(b, host.me.x + 3, host.me.y + 5);
+    let first = -1;
+    for (let t = 0; t < 2500 && first < 0; t += 100) { await fightStep(100); if (attacked(b)) first = host.t - at; }
+    expect(first, hist()).toBeGreaterThanOrEqual(0);
+    expect(first, hist()).toBeLessThanOrEqual(1500);
+  });
+
+  it('a monster the pool refuses (an OnlyEngaged-style exclusion by the hold radius) is not even looked at: no break, no ignore entry needed', async () => {
+    const c = controller();
+    await walking(c);
+    const far = 0x8000300b;
+    monster(far, 96 + 60, 96);
+    host.me.x = 96 + 55;
+    await step(3000);
+    expect(breaks(), hist()).toBe(0);
+  });
+
+  it('the yield asks the macro\'s own pool: a monster a storey up indoors (a melee fighter skips it) never breaks the walk off; one on the same floor does', async () => {
+    const c = controller();
+    // Indoors: the cell's low word is 0x100 or more (AgentApi.me); the walk goes on over the same coordinates.
+    host.me.cell = ((HOLTBURG & 0xffff0000) | 0x0100) >>> 0;
+    await walking(c);
+    const up = host.add({ guid: 0x8000300e, name: 'Drudge Skulker', itemType: 0x10, objectDescFlags: 0x10, cell: host.me.cell, x: host.me.x + 3, y: host.me.y + 5, z: host.me.z + 6 });
+    await step(3000);
+    expect(attacked(up.guid), hist()).toBe(false);
+    expect(breaks(), hist()).toBe(0);
+    host.objs.delete(up.guid);
+    const same = host.add({ guid: 0x8000300f, name: 'Drudge Skulker', itemType: 0x10, objectDescFlags: 0x10, cell: host.me.cell, x: host.me.x + 3, y: host.me.y + 5, z: host.me.z });
+    await fightStep(3000);
+    expect(breaks(), hist()).toBe(1);
+    expect(attacked(same.guid), hist()).toBe(true);
+  });
+
+  it('the yield is off while the player holds the run (a hand command), and while paused', async () => {
+    const c = controller();
+    await walking(c);
+    api.routine.handOver('walk', new Promise(() => {})); // never answers: the hand stays on
+    monster(0x8000300c, host.me.x + 3, host.me.y + 5);
+    await step(2000);
+    expect(breaks(), hist()).toBe(0);
+    expect(attacked(0x8000300c)).toBe(false);
+  });
+
+  /** The walk does not end when told to stop (a slow cancel): what the guards in the yield check do while it is still going. */
+  const stubbornWalk = () => { (api as unknown as { stopMoving: () => unknown }).stopMoving = () => ({ ok: true, message: 'ignored' }); };
+
+  it('paused while the walk is still going: a monster coming into range does not note a yield', async () => {
+    const c = controller();
+    await walking(c);
+    stubbornWalk();
+    api.routine.pause();
+    monster(0x80003010, host.me.x + 3, host.me.y + 5);
+    await step(1500);
+    expect(breaks(), hist()).toBe(0);
+  });
+
+  it('one break per yield: a walk that has not ended yet (a slow cancel) is not broken off and noted again every check (navYielded)', async () => {
+    const c = controller();
+    await walking(c);
+    stubbornWalk();
+    monster(0x8000300d, host.me.x + 3, host.me.y + 5);
+    await step(2000);
+    expect(breaks(), hist()).toBe(1);
   });
 
   it('a monster behind more than 30 nearer objects (corpses) is still found and attacked', async () => {
@@ -184,6 +288,58 @@ describe('engage range by the weapon in use, live', () => {
     expect(api.routine.loadedProfile?.settings?.AttackDistance).toBe(MELEE_ENGAGE_M);
     await step(4000);
     expect(attacked(0x80005001), api.routine.history().join('\n')).toBe(true);
+  });
+
+  const bowControllers = (over: Partial<AutoPlayDeps> = {}) => {
+    const input = (): LoadoutInput => ({ items: host.inv.map((i) => ({ guid: i.guid, name: i.name, ...(i.itemType !== undefined ? { itemType: i.itemType } : {}), ...(host.appraisalDatas.get(i.guid) ? { ints: host.appraisalDatas.get(i.guid)!.int } : {}) })), skills: api.skillList() });
+    const engage = createEngageFilter({ lineOfFire: (g) => host.lineOfFire!(g), petOwner: () => 0, now: () => host.now(), rangeM: liveRange });
+    return new AutoPlayController({
+      startRuntime: () => {}, routine: () => api.routine, loadout: async () => input(), threadState: () => 'outside', engage, say: () => {},
+      maxEngageM: () => MELEE_ENGAGE_M, engageRangeM: liveRange, ...over,
+    });
+  };
+
+  it('swapping the weapon during a Fight run: the sword leaves a 40 m monster alone, the bow shoots it, the sword leaves the next one alone again', async () => {
+    const sword = { guid: 0x50000301, name: 'Yaoji', where: 'equipped', slot: 'MeleeWeapon', itemType: 0x1 };
+    host.appraisalDatas.set(0x50000301, { int: { 48: 44 }, float: {}, string: {}, bool: {}, did: {}, spells: [] });
+    host.appraised.push(0x50000301);
+    (host as unknown as { skillList: () => unknown[] }).skillList = () => [skill(MISSILE, 'Missile Weapons'), skill(HEAVY, 'Heavy Weapons')];
+    const bowInv = [...host.inv];
+    host.inv = [sword] as never;
+    const c = bowControllers();
+    await c.setFight(true);
+    expect(api.routine.loadedProfile?.settings?.AttackDistance).toBe(MELEE_ENGAGE_M);
+    const a = 0x80005101, b = 0x80005102;
+    host.add({ guid: a, name: 'Drudge Skulker', itemType: 0x10, objectDescFlags: 0x10, x: 80, y: 60 }); // 40 m
+    await step(3000);
+    expect(attacked(a), api.routine.history().join('\n')).toBe(false);
+    host.inv = bowInv; // the bow and its arrows, appraised: 54 m
+    await step(4000);
+    expect(attacked(a), api.routine.history().join('\n')).toBe(true);
+    host.objs.delete(a);
+    host.inv = [sword] as never; // and back
+    await step(1500);
+    host.add({ guid: b, name: 'Drudge Skulker', itemType: 0x10, objectDescFlags: 0x10, x: 80, y: 60 });
+    await step(3000);
+    expect(attacked(b), api.routine.history().join('\n')).toBe(false);
+  });
+
+  it('Patrol, the bow put on mid-leg: a monster 25 m off (inside 0.9 x the bow\'s range, far past melee) breaks the walk off and is shot', async () => {
+    const anchor = { x: ((HOLTBURG >>> 24) & 0xff) * 192 + 80, y: ((HOLTBURG >>> 16) & 0xff) * 192 + 20 };
+    host.appraisalDatas.set(0x50000301, { int: { 48: 44 }, float: {}, string: {}, bool: {}, did: {}, spells: [] });
+    host.appraised.push(0x50000301);
+    (host as unknown as { skillList: () => unknown[] }).skillList = () => [skill(MISSILE, 'Missile Weapons'), skill(HEAVY, 'Heavy Weapons')];
+    const bowInv = [...host.inv];
+    host.inv = [{ guid: 0x50000301, name: 'Yaoji', where: 'equipped', slot: 'MeleeWeapon', itemType: 0x1 }] as never;
+    const c = bowControllers({ patrolPlan: async () => outdoorPatrolPlan(anchor) });
+    await c.setPatrol(true);
+    await step(1500);
+    expect(api.routine.status().acting, api.routine.history().join('\n')).toMatch(/^route /);
+    host.inv = bowInv; // the bow is put on during the leg: the walk's own check reads the range of what is wielded now
+    host.add({ guid: 0x80005103, name: 'Drudge Skulker', itemType: 0x10, objectDescFlags: 0x10, x: host.me.x, y: host.me.y + 25 });
+    await step(3000);
+    expect(api.routine.history().join('\n')).toMatch(/route walk broken off: Drudge Skulker 25 m away is within Monster Range \(54 m\)/);
+    expect(attacked(0x80005103), api.routine.history().join('\n')).toBe(true);
   });
 
   it('a launcher with no appraisal: the server default velocity\'s range (never melee\'s), and its appraisal asked for, again only after the retry time', () => {
@@ -258,6 +414,44 @@ describe('the spell range is the best castable spell of each family', () => {
     // The host cannot say power or skill: counted as castable.
     expect(attackSpellRangeM([{ name: 'x', school: 'Void', projectile: true, range: 33 }])).toBe(33);
   });
+
+  it('the shortest family: what a monster is engaged at when the planner\'s pick for it is unknown (never a gap of refused casts)', () => {
+    const spells = [sp(1, 50, 40, 200), sp(2, 150, 50, 200), sp(3, 100, 80, 200)];
+    expect(attackSpellRangeM(spells)).toBe(80);
+    expect(attackSpellRangeM(spells, 'shortest')).toBe(40);
+  });
+
+  const WAND_ITEM = { guid: 0x50000310, itemType: 0x8000, where: 'equipped', slot: 'Held' };
+  const SWORD_ITEM = { guid: 0x50000311, itemType: 0x1, where: 'equipped', slot: 'MeleeWeapon' };
+  const castable = [sp(1, 50, 40, 200), sp(3, 100, 80, 200)];
+
+  it('createEngageRange for a caster: the macro\'s Monster Range is the longest family, a monster\'s own range is 0.9 x its spell\'s, else the shortest family', () => {
+    let t = 0;
+    const picks = new Map<number, number | null>([[1, 60], [2, null]]);
+    const agent = { inventory: () => [WAND_ITEM], itemData: () => null, spells: () => castable, backgroundAppraise: () => true, attackSpellRange: (g: number) => picks.get(g) ?? null };
+    const r = createEngageRange(() => agent, () => t);
+    expect(r.rangeM()).toBeCloseTo(0.9 * 80, 9);
+    expect(r.rangeForM(1)).toBeCloseTo(0.9 * 60, 9); // this monster's pick
+    expect(r.rangeForM(2)).toBeCloseTo(0.9 * 40, 9); // no pick yet: the shortest family
+    expect(r.rangeForM(3)).toBeCloseTo(0.9 * 40, 9);
+  });
+
+  it('createEngageRange: a non-caster never builds the spell list, and a caster builds it at most once per few seconds', () => {
+    let t = 0, lists = 0;
+    let inv: Array<typeof WAND_ITEM | typeof SWORD_ITEM> = [SWORD_ITEM];
+    const agent = { inventory: () => inv, itemData: () => null, spells: () => { lists++; return castable; }, backgroundAppraise: () => true };
+    const r = createEngageRange(() => agent, () => t);
+    for (t = 0; t < 3000; t += 100) { r.rangeM(); r.rangeForM(1); }
+    expect(lists).toBe(0);
+    expect(r.rangeForM(1)).toBe(8);
+    inv = [WAND_ITEM];
+    for (t = 3000; t < 6000; t += 100) r.rangeM();
+    expect(lists, 'spell list built per call, not cached').toBeLessThanOrEqual(2);
+    expect(lists).toBeGreaterThanOrEqual(1);
+    t = 20_000;
+    r.rangeM();
+    expect(lists).toBeGreaterThanOrEqual(2);
+  });
 });
 
 describe('why a monster in range is left alone', () => {
@@ -282,7 +476,7 @@ describe('why a monster in range is left alone', () => {
     const engage = createEngageFilter({ lineOfFire: (g) => host.lineOfFire!(g), petOwner: () => petOwner, now: () => host.now(), rangeM: () => 8 });
     const input = (): LoadoutInput => ({ items: [{ guid: SWORD, name: 'Yaoji', itemType: 0x1, ints: { 48: HEAVY } }], skills: api.skillList() });
     return new AutoPlayController({
-      startRuntime: () => {}, routine: () => api.routine, loadout: async () => input(), threadState: () => 'outside', engage, say: () => {},
+      engageRangeM: () => 8, startRuntime: () => {}, routine: () => api.routine, loadout: async () => input(), threadState: () => 'outside', engage, say: () => {},
       status: (l) => { lines.push(l); },
     });
   };
@@ -301,6 +495,13 @@ describe('why a monster in range is left alone', () => {
     expect(f({ guid: 4, dist: 6 })).toBe(true);
     expect(f.why(4)).toBeNull();
     expect(f.why(99)).toBeNull();
+  });
+
+  it('the filter measures a monster against its OWN range when the deps give one (a caster\'s spell is picked per monster)', () => {
+    const f = createEngageFilter({ lineOfFire: () => ({ dist: 20, blockedAt: null }), petOwner: () => 0, now: () => 0, rangeM: () => 8, rangeFor: (g) => (g === 1 ? 30 : 8) });
+    expect(f({ guid: 1, dist: 20 })).toBe(true);
+    expect(f({ guid: 2, dist: 20 })).toBe(false);
+    expect(f.why(2)).toBe('out of range (20 m, reach 8 m)');
   });
 
   it('the status section gains one line naming the monster and the reason, and loses it when it is gone', async () => {
@@ -323,5 +524,30 @@ describe('why a monster in range is left alone', () => {
     await c.setFight(true);
     for (let i = 0; i < 40; i++) { await step(100); c.tick({ teleporting: false }); }
     expect(api.routine.skipped()?.name, api.routine.history().join('\n')).toBe('Drudge Skulker');
+  });
+});
+
+describe('AgentApi.attackSpellRange: the macro\'s own pick for one monster (what a caster is engaged at)', () => {
+  let host: FakeHost;
+  let api: AgentApi;
+  beforeEach(() => {
+    host = new FakeHost();
+    api = new AgentApi(host);
+    (host as unknown as { spellTableData: () => unknown }).spellTableData = () => ({
+      spells: new Map([[27, { name: 'Flame Bolt I', desc: '', category: 120, school: 1, bitfield: 0, power: 1, baseMana: 10 }]]),
+    });
+    (host as unknown as { skillList: () => unknown[] }).skillList = () => [skill(34, 'War Magic')];
+    host.inv = [{ guid: 0x50000399, name: 'Training Wand', where: 'equipped', type: 'Caster', slot: 'Held', itemType: 0x8000 }] as never;
+    host.add({ guid: 0x80008001, name: 'Drudge Skulker', itemType: 0x10, objectDescFlags: 0x10, x: host.me.x, y: host.me.y + 12 });
+  });
+
+  it('is the range of the spell casterAttackSpell picks, null with no attack spell known or no spell table', () => {
+    host.spells = () => [{ id: 27, name: 'Flame Bolt I', school: 'War', level: 1, category: 120, power: 1, range: 55 }] as never;
+    expect(api.attackSpellRange(0x80008001)).toBe(55);
+    host.spells = () => [{ id: 6, name: 'Heal Self I', school: 'Life', level: 1, self: true }] as never;
+    expect(api.attackSpellRange(0x80008001)).toBeNull();
+    host.spells = () => [{ id: 27, name: 'Flame Bolt I', school: 'War', level: 1, category: 120, power: 1, range: 55 }] as never;
+    (host as unknown as { spellTableData: () => unknown }).spellTableData = () => null;
+    expect(api.attackSpellRange(0x80008001)).toBeNull();
   });
 });

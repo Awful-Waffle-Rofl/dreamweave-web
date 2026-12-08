@@ -221,7 +221,7 @@ describe('Auto Fight on the real engine', () => {
     skills: api.skillList(),
   });
   const controller = (over: Partial<AutoPlayDeps> = {}) => new AutoPlayController({
-    startRuntime: () => {}, routine: () => api.routine, loadout: async () => input(), threadState: () => zone, engage: engage(), say: (l) => { said.push(l); },
+    startRuntime: () => {}, routine: () => api.routine, loadout: async () => input(), threadState: () => zone, engage: engage(), engageRangeM: () => rangeM(), say: (l) => { said.push(l); },
     ...over,
   });
   const melee = () => {
@@ -431,7 +431,7 @@ describe('AutoPlayController', () => {
 
   const swordInput = (): LoadoutInput => ({ items: [{ guid: SWORD, name: 'Yaoji', itemType: 0x1, ints: { 48: HEAVY } }], skills: api.skillList() });
   const controller = (over: Partial<AutoPlayDeps> = {}) => new AutoPlayController({
-    startRuntime: () => { runtimeStarts++; }, routine: () => api.routine, loadout: async () => swordInput(), threadState: () => zone,
+    engageRangeM: () => 8, startRuntime: () => { runtimeStarts++; }, routine: () => api.routine, loadout: async () => swordInput(), threadState: () => zone,
     engage: () => true, say: (l) => { said.push(l); }, ...over,
   });
   const deferred = () => {

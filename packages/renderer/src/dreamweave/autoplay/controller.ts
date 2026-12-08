@@ -56,9 +56,9 @@ export interface AutoPlayDeps {
   /**
    * The engage range of what is wielded now (engage.ts currentEngageRangeM, main.ts), in metres. The engine takes it as
    * its Monster Range at every step (RoutineEngine.monsterRange), so a bow's range, a weapon swap or a launcher
-   * appraised after the run began all count, not only what the profile started with. Unset: the profile's AttackDistance.
+   * appraised after the run began all count, not only what the profile started with.
    */
-  engageRangeM?(): number;
+  engageRangeM(): number;
   /** One System chat line, already prefixed (copy.ts). */
   say(line: string): void;
   /** The largest engage range the loadout can produce (engage.ts loadoutEngageMaxM); unset: melee's. */
@@ -372,7 +372,7 @@ export class AutoPlayController {
     const engage = this.deps.engage;
     routine.targetFilter = engage;
     routine.targetWhy = engage.why ? (g) => engage.why!(g) : null;
-    routine.monsterRange = withRange && this.deps.engageRangeM ? () => this.deps.engageRangeM!() : null;
+    routine.monsterRange = withRange ? () => this.deps.engageRangeM() : null;
   }
 
   private clearTargeting(routine: RoutineEngine): void {

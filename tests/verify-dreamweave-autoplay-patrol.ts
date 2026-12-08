@@ -110,7 +110,7 @@ describe('Patrol on the real engine', () => {
   const input = (): LoadoutInput => ({ items: [{ guid: SWORD, name: 'Yaoji', itemType: 0x1, ints: { 48: HEAVY } }], skills: api.skillList() });
   const engage = () => createEngageFilter({ lineOfFire: (g) => host.lineOfFire!(g), petOwner: () => 0, now: () => host.now(), rangeM: () => 10 });
   const controller = (over: Partial<AutoPlayDeps> = {}) => new AutoPlayController({
-    startRuntime: () => {}, routine: () => api.routine, loadout: async () => input(), threadState: () => zone, engage: engage(),
+    engageRangeM: () => 8, startRuntime: () => {}, routine: () => api.routine, loadout: async () => input(), threadState: () => zone, engage: engage(),
     say: (l) => { said.push(l); }, patrolPlan: async () => outdoorPatrolPlan(anchor), ...over,
   });
   /** A monster at an offset (metres east, north) from the anchor. */

@@ -257,10 +257,10 @@ export interface RoutineStats {
 const emptyStats = (): RoutineStats => ({ startedAt: null, xpGained: 0, kills: 0, deaths: 0, kept: 0, left: 0, sold: 0, rebuffs: 0, stateTime: {} });
 
 const STEP_MS = 500;
-/** A route walk is checked for a monster coming into range this often (ms): about one agent tick. */
+/** A route walk is checked for a monster coming into range this often (ms): half an agent tick (STEP_MS), so the walk is broken off within about one. */
 const YIELD_CHECK_MS = 250;
 /** After a yield the macro had nothing to do about, none for this long (ms): the walk goes on instead of stopping and starting. */
-const YIELD_BACKOFF_MS = 5000;
+const YIELD_BACKOFF_MS = [5000, 20_000, 60_000];
 /**
  * Navigation on and the character no more than NAV_IDLE_M from where it stood this long: it says why, once per reason a
  * run (a chat line, and the nav_idle report). BUG.vtank-nav-stands-still (2026-11-07): a player's character "just stands
@@ -455,11 +455,14 @@ export class RoutineEngine {
   private navWalking = false;
   /** yieldNavToCombat broke the walk off: visitPoint does not count the leg as walked. */
   private navYielded = false;
-  /** The macro has not yet decided what to do about the monster a yield broke the walk off for. */
-  private yieldPending = false;
+  /** The monsters a yield broke the walk off for, until the macro's next step has decided about them (macroStep). */
+  private yieldGuids: Set<number> | null = null;
   private yieldCheckAt = -Infinity;
-  /** No yield before this time (the last one found the macro had nothing to do about the monster). */
-  private yieldBackoffUntil = 0;
+  /**
+   * Monsters the macro was asked to fight after a yield and did nothing about (nothing to attack them with, a refused cast ...):
+   * not yielded for again until `until`, and for longer each time it happens again for the same monster. Others still yield at once.
+   */
+  private yieldIgnore = new Map<number, { until: number; n: number }>();
   /** DreamWeave fork (auto-play Patrol): set or release hold-position's anchor from outside a rule. */
   setHold(hold: { x: number; y: number; meters: number } | null): void { this.hold = hold ? { ...hold } : null; }
   /**
@@ -570,6 +573,8 @@ export class RoutineEngine {
     this.handNoted = false;
     this.handPick = null;
     this.settings = { ...MACRO_DEFAULTS };
+    this.yieldIgnore.clear();
+    this.yieldGuids = null;
     this.coverSaid.clear();
     for (const [k, v] of Object.entries(profile.settings ?? {})) this.settings[vtCanonicalName(k)] = v;
     // DreamWeave fork (auto-play profile): every walk of this run steers at the client's turn rate (steer.ts).
@@ -1531,6 +1536,9 @@ export class RoutineEngine {
    */
   private macroStep(p: RoutineProfile): void {
     const st = this.settings;
+    // A route walk was broken off for these monsters: this step is the macro's answer about them, whichever branch it takes below.
+    const yieldedFor = this.yieldGuids;
+    this.yieldGuids = null;
     this.applyMonsterRange();
     const range = Math.max(0, Number(st.AttackDistance) || 0);
     const approach = Math.max(0, Number(st.ApproachDistance) || 0);
@@ -1566,11 +1574,8 @@ export class RoutineEngine {
         const vt = this.vt;
         const step = this.part(ROUTINE_PHASE.plan, () => vt.decide(p as RoutineProfile & { vtank: NonNullable<RoutineProfile['vtank']> }, st, { combat, buffing: truthySetting(st.EnableBuffing) && p.modules.buffs && !(lootDue && !inRange), idle: !inRange && !lootDue }));
         this.watchCombatIdle(combat && inRange && !step, monsters.find((o) => o.dist <= range)?.name ?? null);
-        // A route walk broken off for a monster the macro then has nothing to do about (no weapon, ...): the walk is not broken off again at once.
-        if (this.yieldPending) {
-          this.yieldPending = false;
-          if (!step) this.yieldBackoffUntil = this.now() + YIELD_BACKOFF_MS;
-        }
+        // A route walk broken off for monsters the macro then has nothing to do about (no weapon, ...): not broken off for those again at once.
+        if (yieldedFor && !step) this.ignoreYielded(yieldedFor, monsters);
         if (step) {
           if (inRange) this.foughtSinceLeg = true;
           this.acting = step.label;
@@ -1686,29 +1691,48 @@ export class RoutineEngine {
     return { name: k.name, dist: k.dist, why: k.why };
   }
 
+  /** The monsters of `yieldedFor` still in the target list were left alone by the macro: each is not yielded for until a time that grows with each repeat. */
+  private ignoreYielded(yieldedFor: Set<number>, monsters: AgentObject[]): void {
+    const t = this.now();
+    for (const m of monsters) {
+      if (!yieldedFor.has(m.guid)) continue;
+      const n = (this.yieldIgnore.get(m.guid)?.n ?? 0) + 1;
+      this.yieldIgnore.set(m.guid, { until: t + YIELD_BACKOFF_MS[Math.min(n, YIELD_BACKOFF_MS.length) - 1], n });
+    }
+    if (this.yieldIgnore.size > 64) for (const [g, v] of this.yieldIgnore) if (v.until <= t) this.yieldIgnore.delete(g);
+  }
+
   /**
    * DreamWeave fork (auto-play): combat before navigation. A route leg is a long walk (up to 90 s) the macro does not
    * look up from, so a monster that came into range during it was walked past and fought only after the leg (owner
    * 2026-12-07: "I consistently run by enemies without attacking"). While the leg is walked this looks for a target within
    * Monster Range every YIELD_CHECK_MS; found, the walk is stopped, visitPoint does not count the leg, and the macro's next
-   * step (a STEP_MS tick) fights. Not with Boost Nav. Priority (the route first, as VirindiTank's), nor while the player's
-   * hand or a server switch holds the run. If the macro then finds nothing to do about the monster, no yield for YIELD_BACKOFF_MS.
+   * step (a STEP_MS tick) fights. A target is what the macro's own pool takes (VtMacro.wouldEngage: blocked, ghost, unreachable,
+   * OnlyEngaged, chase-barred, the engage filter), so the two cannot disagree; a monster the macro was asked to fight and did
+   * nothing about is ignored for a while (ignoreYielded), others still break the walk at once. Not with Boost Nav. Priority
+   * (the route first, as VirindiTank's), nor while the player's hand or a server switch holds the run. The look is the monsters
+   * only (AgentApi.nearby with a kind), not a full observation: it runs four times a second for the whole walk.
    */
   private yieldNavToCombat(p: RoutineProfile): void {
     const t = this.now();
     if (t - this.yieldCheckAt < YIELD_CHECK_MS) return;
     this.yieldCheckAt = t;
-    if (this.paused || this.isHeld() || this.switchHold || t < this.yieldBackoffUntil || this.navYielded) return;
+    if (this.paused || this.isHeld() || this.navYielded) return;
     const st = this.settings;
-    if (!p.macro || !p.modules.combat || !truthySetting(st.EnableCombat) || truthySetting(st.NavPriorityBoost)) return;
+    if (!p.macro || !p.vtank || !p.modules.combat || !truthySetting(st.EnableCombat) || truthySetting(st.NavPriorityBoost)) return;
     this.applyMonsterRange();
     const range = Math.max(0, Number(st.AttackDistance) || 0);
     if (!(range > 0)) return;
-    const obs = this.api.look({ radius: Math.max(range, 20), max: MONSTER_LOOK_MAX });
-    const m = this.targetMonsters(obs.nearby, obs.me, range).find((o) => o.dist <= range);
+    const me = this.api.self();
+    if (!me || me.dead) return;
+    const nearby = this.api.nearby(Math.max(range, 20), undefined, undefined, 'monster');
+    const pool = this.vtReady().wouldEngage(st, me, range);
+    const ready = this.targetMonsters(nearby, me, range).filter((o) => o.dist <= range && pool(o));
+    const found = ready.filter((o) => (this.yieldIgnore.get(o.guid)?.until ?? 0) <= t);
+    const m = found[0];
     if (!m) return;
     this.navYielded = true;
-    this.yieldPending = true;
+    this.yieldGuids = new Set(ready.map((o) => o.guid));
     this.note(`route walk broken off: ${m.name} ${m.dist.toFixed(0)} m away is within Monster Range (${range.toFixed(0)} m)`);
     this.api.stopMoving();
   }
@@ -1775,7 +1799,7 @@ export class RoutineEngine {
     const range = Math.max(0, Number(st.AttackDistance) || 0);
     const approach = Math.max(0, Number(st.ApproachDistance) || 0);
     const reach = this.corpseReach();
-    const obs = this.api.look({ radius: Math.max(range, approach, reach, 60), max: 40 });
+    const obs = this.api.look({ radius: Math.max(range, approach, reach, 60), max: MONSTER_LOOK_MAX });
     const live = obs.nearby.filter((o) => o.kind === 'monster' && !o.dying);
     const vt = p.vtank && p.macro ? this.vtReady() : null;
     // Safety first: a rule healing a vital under its mark still runs (VirindiTank's planners do their own recharge below).
@@ -2754,7 +2778,7 @@ export class RoutineEngine {
         return this.api.useCarried(a.item, to);
       }
       case 'attack-nearest': {
-        const obs = this.api.look({ radius: a.meters ?? 60, max: 30 });
+        const obs = this.api.look({ radius: a.meters ?? 60, max: MONSTER_LOOK_MAX });
         // A VirindiTank Monsters row with priority -1 means leave that one alone, whoever asks.
         const ignored = (o: { guid: number; name: string; dist: number; relBearing: number }) => !!p.vtank && matchMonsterRow(p.vtank.monsters, o, { settings: this.settings }).priority < 0;
         // SkipUnreachableMonsters, as the macro: hand to hand, not one only the long way round, a storey off or away from your

@@ -4994,7 +4994,7 @@ export class AgentApi {
 
   /** Nearby world objects, nearest first (carried/contained ones excluded). */
   /** `hidden` collects the creatures left out only for standing in a dungeon room yours can't see (observe's `unseen`). */
-  nearby(radius = 60, filter?: string, hidden?: AgentObject[]): AgentObject[] {
+  nearby(radius = 60, filter?: string, hidden?: AgentObject[], onlyKind?: AgentObjectKind): AgentObject[] {
     const me = this.me();
     if (!me) return [];
     const carried = this.host.carriedGuids();
@@ -5002,6 +5002,8 @@ export class AgentApi {
     const out: AgentObject[] = [];
     for (const o of this.host.objects()) {
       if (o.guid === me.s.guid || carried.has(o.guid) || o.wielderId || o.containerId) continue;
+      // DreamWeave fork: only objects of one kind (the routine's yield check wants monsters): the cheap classification before the full description.
+      if (onlyKind && classify(o, this.host.isAttackable(o.guid)) !== onlyKind) continue;
       // Released by the client (out of the server's update range): where it was, not where it is (BUG.ghost-objects).
       if (this.released(o)) continue;
       const d = this.describe(o, me);
@@ -14721,6 +14723,16 @@ export class AgentApi {
    * The spell a caster attacks `guid` with: the macro's own choice (casterAttackSpell → planCombat, its <DEFAULT> row) over
    * the spells you know, your magic skills and the era's spell table, or why there is none.
    */
+  /**
+   * DreamWeave fork (auto-play): the reach, in metres, of the attack spell a caster would cast at `guid` now: the range of
+   * casterSpellFor's pick (the macro's own choice for its <DEFAULT> row), or null when there is none or it states no range.
+   */
+  attackSpellRange(guid: number): number | null {
+    const pick = this.casterSpellFor(guid);
+    if ('ok' in pick) return null;
+    return pick.spell.range !== undefined && pick.spell.range > 0 ? pick.spell.range : null;
+  }
+
   private casterSpellFor(guid: number): { spell: PlanSpell; why: string; projectile: boolean } | AgentResult {
     const table = this.host.spellTableData?.();
     if (!table) return { ok: false, message: 'the spell table is not loaded yet: no attack spell can be chosen (try again in a moment)' };
