@@ -12,6 +12,9 @@
  * must not be added to each other except where a report says so.
  */
 
+/** Default cap on stored measures per span name: bounds the page's user-timing buffer on a long `?diag=1` session. */
+export const AP_MEASURE_CAP = 50000;
+
 /** The spans, in the order `takeFrame()` returns their sums. */
 export const AP_SPAN_NAMES = ['ap:graph', 'ap:tour', 'ap:route', 'ap:ribbon-step', 'ap:lof', 'ap:probe'] as const;
 export type ApSpanName = typeof AP_SPAN_NAMES[number];
@@ -23,6 +26,8 @@ export interface ApSpansOptions {
   now?: () => number;
   /** Records one measure (default performance.measure with the start and end as marks of the page clock). */
   measure?: (name: ApSpanName, start: number, end: number) => void;
+  /** Most `performance.measure` entries kept per span name; later calls still add to the frame sums but make no entry (default AP_MEASURE_CAP). */
+  measureCap?: number;
   /** Gives the frame back between a sliced span's slices (default: a macrotask, setTimeout 0, as dungeonTour's own default). */
   yieldFrame?: () => Promise<void>;
 }
@@ -40,6 +45,8 @@ export interface ApSpans {
    * (or the answer). `fn` itself when off.
    */
   sliced<R>(name: ApSpanName, fn: (isStale?: () => boolean, yieldFrame?: () => Promise<void>) => Promise<R> | null): (isStale?: () => boolean) => Promise<R> | null;
+  /** Measures not stored because a span name hit the cap, by name (0 for a name under it). Their time is still in the frame sums. */
+  dropped(): Record<string, number>;
   /** The sums since the last call, in AP_SPAN_NAMES order (ms), and the sums reset. All zeros when off. */
   takeFrame(): number[];
 }
@@ -49,11 +56,14 @@ export function createApSpans(opts: ApSpansOptions): ApSpans {
   const now = opts.now ?? (() => performance.now());
   const measure = opts.measure ?? ((name, start, end) => { try { performance.measure(name, { start, end }); } catch { /* a missing or full timeline never breaks the game */ } });
   const yieldDefault = opts.yieldFrame ?? (() => new Promise<void>((r) => setTimeout(r, 0)));
+  const cap = opts.measureCap ?? AP_MEASURE_CAP;
   const sums = new Float64Array(AP_SPAN_NAMES.length);
+  const stored = new Float64Array(AP_SPAN_NAMES.length);
+  const lost = new Float64Array(AP_SPAN_NAMES.length);
   const slot = (name: ApSpanName): number => AP_SPAN_NAMES.indexOf(name);
   const record = (name: ApSpanName, i: number, start: number, end: number): void => {
     sums[i] += end - start;
-    measure(name, start, end);
+    if (stored[i] < cap) { stored[i]++; measure(name, start, end); } else lost[i]++;
   };
 
   function wrap<A extends unknown[], R>(name: ApSpanName, fn: (...args: A) => R): (...args: A) => R {
@@ -87,6 +97,7 @@ export function createApSpans(opts: ApSpansOptions): ApSpans {
         return p.finally(close) as ReturnType<typeof fn>;
       };
     },
+    dropped() { return Object.fromEntries(AP_SPAN_NAMES.map((n, i) => [n, lost[i]])); },
     takeFrame() {
       const out = Array.from(sums);
       sums.fill(0);

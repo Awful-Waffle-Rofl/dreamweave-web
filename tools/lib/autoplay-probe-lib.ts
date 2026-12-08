@@ -24,12 +24,16 @@ export function percentile(values: readonly number[], p: number): number | null 
 }
 
 export function distStats(values: readonly number[]): DistStats {
-  return { count: values.length, p50: percentile(values, 0.5), p95: percentile(values, 0.95), p99: percentile(values, 0.99), max: values.length ? Math.max(...values) : null };
+  return { count: values.length, p50: percentile(values, 0.5), p95: percentile(values, 0.95), p99: percentile(values, 0.99), max: values.length ? values.reduce((m, v) => (v > m ? v : m), -Infinity) : null };
 }
 
-/** The entries (long tasks, Long Animation Frames: anything with a page-clock `start`) that start in [turnOnAt, turnOnAt + windowMs], in start order. */
-export function turnOnSet<T extends { start: number }>(items: readonly T[], turnOnAt: number, windowMs: number = TURN_ON_WINDOW_MS): T[] {
-  return items.filter((e) => e.start >= turnOnAt && e.start <= turnOnAt + windowMs).sort((a, b) => a.start - b.start);
+/**
+ * The entries (long tasks, Long Animation Frames: a page-clock `start` and a `dur`) that overlap [turnOnAt, turnOnAt + windowMs]: they end at or after the
+ * turn-on and start within the window, in start order. The overlap matters: the turn-on call's own task (graph build, first tour slice) STARTS before the
+ * timestamp the page read inside the call, and it is the entry this set exists to show. `beginsBefore` marks those.
+ */
+export function turnOnSet<T extends { start: number; dur: number }>(items: readonly T[], turnOnAt: number, windowMs: number = TURN_ON_WINDOW_MS): Array<T & { beginsBefore: boolean }> {
+  return items.filter((e) => e.start + e.dur >= turnOnAt && e.start <= turnOnAt + windowMs).sort((a, b) => a.start - b.start).map((e) => ({ ...e, beginsBefore: e.start < turnOnAt }));
 }
 
 /** One `performance.measure` entry read back from the page. */
@@ -52,10 +56,20 @@ export function routinePartStats(rows: readonly ApFrameRow[]): Record<string, Di
   return out;
 }
 
-/** The share of frames in which ap:ribbon-step + ap:graph exceeds `thresholdMs` (strictly). `share` is null with no frames. */
+/**
+ * The share of frames in which ap:ribbon-step + ap:graph exceeds `thresholdMs` (strictly). `share` is null with no frames. An UPPER BOUND on the ribbon's
+ * cost: ap:graph also holds the graph builds the tour's first slice and the walk's route calls trigger, and it is not nested inside ap:ribbon-step.
+ */
 export function ribbonGraphShare(rows: readonly ApFrameRow[], thresholdMs: number = RIBBON_GRAPH_THRESHOLD_MS): { frames: number; over: number; share: number | null } {
   const ri = AP_SPAN_NAMES.indexOf('ap:ribbon-step'), gi = AP_SPAN_NAMES.indexOf('ap:graph');
   const over = rows.filter((r) => (r.ap[ri] ?? 0) + (r.ap[gi] ?? 0) > thresholdMs).length;
+  return { frames: rows.length, over, share: rows.length ? over / rows.length : null };
+}
+
+/** The share of frames in which ap:ribbon-step ALONE exceeds `thresholdMs` (strictly). */
+export function ribbonStepShare(rows: readonly ApFrameRow[], thresholdMs: number = RIBBON_GRAPH_THRESHOLD_MS): { frames: number; over: number; share: number | null } {
+  const ri = AP_SPAN_NAMES.indexOf('ap:ribbon-step');
+  const over = rows.filter((r) => (r.ap[ri] ?? 0) > thresholdMs).length;
   return { frames: rows.length, over, share: rows.length ? over / rows.length : null };
 }
 

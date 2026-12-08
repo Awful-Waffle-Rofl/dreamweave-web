@@ -40,7 +40,10 @@
  *                        - per `ap:*` span (ap:graph, ap:tour, ap:route, ap:ribbon-step, ap:lof, ap:probe; `performance.measure` entries from
  *                          dreamweave/autoplay/apSpans.ts, each call one entry; tour slices are one entry each): count, p50, p95, p99 and max ms;
  *                        - per-frame p95 / p99 (and p50, max) of each routine part (scan, meta, plan, loot, nav, upkeep, other);
- *                        - the share of frames in which ap:ribbon-step + ap:graph exceeds 4 ms.
+ *                        - the share of frames in which ap:ribbon-step + ap:graph exceeds 4 ms (an UPPER BOUND on the ribbon's cost: ap:graph also
+ *                          holds graph builds triggered by the tour and the walk), and the share where ap:ribbon-step alone does.
+ *                      The page stores at most 50000 measures per span (apSpans.ts); the report says so when a span hit the cap (span percentiles
+ *                      are then from the first samples, the frame sums and shares stay complete). Exit 3: auto-play was refused (Thread, not allowed, no hook).
  *                      Spans nest (ap:graph runs inside ap:route and the tour's first slice), so do not add them to each other. Percentiles are the
  *                      probe's own (sorted, index floor(p * n)); the math is tools/lib/autoplay-probe-lib.ts. Start where the mode has something
  *                      to do: patrol in a dungeon with `--start` (the turn-on tour is the point), fight in the autoplay-fight scenario's spot.
@@ -104,7 +107,7 @@ import { resolve } from 'node:path';
 import type { Page } from 'playwright';
 import { REPO, adminCommand, enterWorld, gameUrl, sessionArgs, watchSessionEvents } from './lib/game-session.ts';
 import { profileArea } from './lib/profile-area.ts';
-import { parseAutoplayMode, ribbonGraphShare, routinePartStats, runFlags, spanStats, turnOnSet, TURN_ON_WINDOW_MS, RIBBON_GRAPH_THRESHOLD_MS, type ApFrameRow, type ApMeasure } from './lib/autoplay-probe-lib.ts';
+import { parseAutoplayMode, ribbonGraphShare, ribbonStepShare, routinePartStats, runFlags, spanStats, turnOnSet, TURN_ON_WINDOW_MS, RIBBON_GRAPH_THRESHOLD_MS, type ApFrameRow, type ApMeasure } from './lib/autoplay-probe-lib.ts';
 import { CONTENT_SIZE_JS, FIRST_DRAW_UPLOADS_JS, HITCH_PROBE_PAGE_SCRIPTS, INVALID_RUN_EXIT, classifySession, firstFatalSince, measureWindowOf, teleportWaitState, WARM_TIMELINE_JS, firstDrawInWindow, contentSizeInWindow, firstStateStart, overlapsContentRead, tagArg, timelineDropped, timelineInWindow, warmTimelineSummary, type ContentSize, type ContentSizeSample, type WarmTimelineDump } from './lib/perf-measure-lib.ts';
 import { PORTAL_TUNNEL_FRAMES_JS, RENDERER_WARMUP_JS, STALL_PROBE_JS, compileTraceInWindow, numericStats, phaseWindow, stateDurations, throttleUsageError, warmupDelta, coverSplit, coveredCadence, localTargetError, longFrameStates, normalizeTunnelFrames, chooseProfileClock, mapProfileSamples, phaseAt, profileTimeToPage, stateRecordOf, tagLongFrame, tunnelCadence, type PhaseChange, type RafRecord, type StateRecord, type WarmupSample } from './lib/perf-measure-lib.ts';
 
@@ -182,7 +185,7 @@ await page.evaluate(`(() => { window.__loaf = []; window.__lt = []; window.__pha
     if (last >= 0) window.__frames.push({ phase: window.__phase, t, d: t - last });
     last = t;
     const fp = window.__ac && window.__ac.framePhases;
-    if (fp && fp.frames !== lastFp) { if (lastFp >= 0) window.__fp.push({ phase: window.__phase, ms: Array.from(fp.frameMs), routine: Array.from(fp.routineMs || []), ap: window.__ac.apSpans ? window.__ac.apSpans.takeFrame() : [] }); lastFp = fp.frames; }
+    if (fp && fp.frames !== lastFp) { if (lastFp >= 0) window.__fp.push({ phase: window.__phase, ms: Array.from(fp.frameMs)${AUTOPLAY ? ', routine: Array.from(fp.routineMs || []), ap: window.__ac.apSpans ? window.__ac.apSpans.takeFrame() : []' : ''} }); lastFp = fp.frames; }
     requestAnimationFrame(tick);
   });
   setInterval(() => { const c = window.acDebug && window.acDebug.collisionState && window.acDebug.collisionState(); if (c) window.__pos.push({ phase: window.__phase, t: performance.now(), x: c.x, z: c.z }); }, 500);
@@ -281,10 +284,13 @@ for (const stop of STOPS) {
           process.exit(3);
         }
         autoplayRuns.push({ stop, mode: AUTOPLAY, attack: flags.attack, nav: flags.nav, turnOnAt: on.t, turnOnCallMs: on.ms, phase: `${stop}:autoplay` });
-        await page.waitForTimeout(RUN_SECS * 1000);
-        await page.evaluate('window.__ac.autoPlayRun(false, false)');
+        try { await page.waitForTimeout(RUN_SECS * 1000); }
+        finally {
+          // Turn-off and the throttle restore each tolerate a page that navigated or closed: nothing here may lose the report.
+          try { await page.evaluate('window.__ac.autoPlayRun(false, false)'); } catch (e) { console.warn(`[hitch-probe] could not turn auto-play off: ${(e as Error).message.split('\n')[0]}`); }
+          if (THROTTLE > 1) await cdp.send('Emulation.setCPUThrottlingRate', { rate: 1 }).catch(() => {});
+        }
       });
-      if (THROTTLE > 1) await cdp.send('Emulation.setCPUThrottlingRate', { rate: 1 });
       continue;
     }
     await timed(`${stop}:steady`, async () => {
@@ -346,6 +352,8 @@ const frames0 = await page.evaluate('window.__frames') as Array<{ phase: string;
 const fps = await page.evaluate('window.__fp') as Array<{ phase: string; ms: number[]; routine?: number[]; ap?: number[] }>;
 // `--autoplay`: every ap:* performance.measure the page recorded (page clock), read before the browser closes.
 const apMeasures = AUTOPLAY ? await page.evaluate(`performance.getEntriesByType('measure').filter((e) => e.name.startsWith('ap:')).map((e) => ({ name: e.name, start: e.startTime, dur: e.duration }))`) as ApMeasure[] : [];
+/** Measures the page did not store because a span hit its cap (apSpans.ts AP_MEASURE_CAP); the sums still counted them. */
+const apDropped = AUTOPLAY ? await page.evaluate('window.__ac.apSpans ? window.__ac.apSpans.dropped() : {}') as Record<string, number> : {};
 const pos = await page.evaluate('window.__pos') as Array<{ phase: string; t: number; x: number; z: number }>;
 const stateFr = await page.evaluate('window.__fr') as RafRecord[];
 const contentSamples = await page.evaluate('window.__cs || null') as ContentSizeSample[] | null;
@@ -447,8 +455,8 @@ if (RUN_SECS > 0) {
 const autoplayReports = autoplayRuns.map((run) => {
   const w = phaseTimes.get(run.phase) ?? { t0: run.turnOnAt, t1: run.turnOnAt };
   const rows: ApFrameRow[] = fps.filter((f) => f.phase === run.phase).map((f) => ({ routine: f.routine ?? [], ap: f.ap ?? [] }));
-  const tasks = turnOnSet(lt0, run.turnOnAt).map((e) => ({ start: Math.round(e.start), afterTurnOnMs: Math.round(e.start - run.turnOnAt), dur: Math.round(e.dur) }));
-  const loafs = turnOnSet(loaf0, run.turnOnAt).map((e) => ({ start: Math.round(e.start), afterTurnOnMs: Math.round(e.start - run.turnOnAt), dur: Math.round(e.dur), blockingMs: Math.round(e.block) }));
+  const tasks = turnOnSet(lt0, run.turnOnAt).map((e) => ({ start: Math.round(e.start), afterTurnOnMs: Math.round(e.start - run.turnOnAt), beginsBefore: e.beginsBefore, dur: Math.round(e.dur) }));
+  const loafs = turnOnSet(loaf0, run.turnOnAt).map((e) => ({ start: Math.round(e.start), afterTurnOnMs: Math.round(e.start - run.turnOnAt), beginsBefore: e.beginsBefore, dur: Math.round(e.dur), blockingMs: Math.round(e.block) }));
   return {
     stop: run.stop, mode: run.mode, attack: run.attack, nav: run.nav, throttle: THROTTLE, turnOnAt: Math.round(run.turnOnAt), turnOnCallMs: Math.round(run.turnOnCallMs),
     window: { start: Math.round(w.t0), end: Math.round(w.t1) },
@@ -456,6 +464,9 @@ const autoplayReports = autoplayRuns.map((run) => {
     spans: spanStats(apMeasures, w.t0, w.t1),
     routineParts: routinePartStats(rows),
     ribbonGraph: { thresholdMs: RIBBON_GRAPH_THRESHOLD_MS, ...ribbonGraphShare(rows) },
+    ribbonStepAlone: { thresholdMs: RIBBON_GRAPH_THRESHOLD_MS, ...ribbonStepShare(rows) },
+    droppedMeasures: apDropped,
+    spanStatsNote: Object.values(apDropped).some((n) => n > 0) ? 'span percentiles are over the FIRST samples of each span that hit the cap (droppedMeasures); the frame sums and the share lines are complete' : null,
     frameRows: rows.length,
     framesWithoutApSums: rows.filter((r) => r.ap.length === 0).length,
   };
@@ -464,13 +475,16 @@ const f1 = (v: number | null): string => (v === null ? '-' : v.toFixed(2));
 for (const a of autoplayReports) {
   console.log(`\n##### auto-play ${a.mode} at ${a.stop} @${a.throttle}x: turned on at ${a.turnOnAt} ms (the call took ${a.turnOnCallMs} ms), ${a.frameRows} frame rows${a.framesWithoutApSums ? `, ${a.framesWithoutApSums} without ap sums (page not ?diag=1?)` : ''}`);
   console.log(`  turn-on set (starts within ${a.turnOn.windowMs} ms of turn-on): ${a.turnOn.longTasks.length} long tasks, ${a.turnOn.longAnimationFrames.length} long animation frames`);
-  for (const t of a.turnOn.longTasks) console.log(`    long task  +${String(t.afterTurnOnMs).padStart(5)} ms  ${t.dur} ms`);
-  for (const t of a.turnOn.longAnimationFrames) console.log(`    LoAF       +${String(t.afterTurnOnMs).padStart(5)} ms  ${t.dur} ms (blocking ${t.blockingMs})`);
+  for (const t of a.turnOn.longTasks) console.log(`    long task  +${String(t.afterTurnOnMs).padStart(5)} ms  ${t.dur} ms${t.beginsBefore ? '  (begins before turn-on: the call\'s own task)' : ''}`);
+  for (const t of a.turnOn.longAnimationFrames) console.log(`    LoAF       +${String(t.afterTurnOnMs).padStart(5)} ms  ${t.dur} ms (blocking ${t.blockingMs})${t.beginsBefore ? '  (begins before turn-on: the call\'s own task)' : ''}`);
   console.log('  ap spans (ms per call):  count   p50   p95   p99   max');
   for (const [n, d] of Object.entries(a.spans)) console.log(`    ${n.padEnd(15)} ${String(d.count).padStart(8)} ${f1(d.p50).padStart(5)} ${f1(d.p95).padStart(5)} ${f1(d.p99).padStart(5)} ${f1(d.max).padStart(5)}`);
   console.log('  routine parts (ms per frame):   p50   p95   p99   max');
   for (const [n, d] of Object.entries(a.routineParts)) console.log(`    ${n.padEnd(15)} ${f1(d.p50).padStart(5)} ${f1(d.p95).padStart(5)} ${f1(d.p99).padStart(5)} ${f1(d.max).padStart(5)}`);
-  console.log(`  frames with ap:ribbon-step + ap:graph > ${a.ribbonGraph.thresholdMs} ms: ${a.ribbonGraph.over} of ${a.ribbonGraph.frames} (${a.ribbonGraph.share === null ? '-' : (a.ribbonGraph.share * 100).toFixed(2) + '%'})`);
+  if (a.spanStatsNote) console.log(`  NOTE ${a.spanStatsNote}: ${JSON.stringify(Object.fromEntries(Object.entries(a.droppedMeasures).filter(([, n]) => n > 0)))}`);
+  const shareText = (s: { over: number; frames: number; share: number | null }): string => `${s.over} of ${s.frames} (${s.share === null ? '-' : (s.share * 100).toFixed(2) + '%'})`;
+  console.log(`  frames with ap:ribbon-step + ap:graph > ${a.ribbonGraph.thresholdMs} ms (UPPER BOUND on the ribbon: ap:graph also holds builds from the tour and the walk): ${shareText(a.ribbonGraph)}`);
+  console.log(`  frames with ap:ribbon-step alone > ${a.ribbonStepAlone.thresholdMs} ms: ${shareText(a.ribbonStepAlone)}`);
 }
 
 const long = loaf.filter((e) => e.dur >= MIN_MS);

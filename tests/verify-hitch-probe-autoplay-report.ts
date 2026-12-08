@@ -2,7 +2,8 @@
 import { describe, expect, it } from 'vitest';
 import { AP_SPAN_NAMES } from '../packages/renderer/src/dreamweave/autoplay/apSpans.js';
 import { ROUTINE_PHASES } from '../packages/renderer/src/telemetry/MainThreadCost.js';
-import { distStats, parseAutoplayMode, percentile, ribbonGraphShare, routinePartStats, runFlags, spanStats, turnOnSet } from '../tools/lib/autoplay-probe-lib.js';
+import { seriesOfFrames } from '../tools/lib/perf-ab-lib.js';
+import { distStats, parseAutoplayMode, percentile, ribbonGraphShare, ribbonStepShare, routinePartStats, runFlags, spanStats, turnOnSet } from '../tools/lib/autoplay-probe-lib.js';
 
 const ap = (o: Partial<Record<(typeof AP_SPAN_NAMES)[number], number>>): number[] => AP_SPAN_NAMES.map((n) => o[n] ?? 0);
 const routine = (o: Partial<Record<(typeof ROUTINE_PHASES)[number], number>>): number[] => ROUTINE_PHASES.map((n) => o[n] ?? 0);
@@ -20,10 +21,21 @@ describe('hitch-probe autoplay report', () => {
     expect(distStats([])).toEqual({ count: 0, p50: null, p95: null, p99: null, max: null });
   });
 
-  it('turnOnSet keeps what starts in [turn-on, turn-on + 2000], in start order, and drops what began before or after', () => {
+  it('turnOnSet keeps what overlaps [turn-on, turn-on + 2000] (ends at or after the turn-on, starts within the window), in start order, and marks what began before', () => {
     const items = [{ start: 900, dur: 80 }, { start: 3000, dur: 60 }, { start: 1000, dur: 120 }, { start: 2999.9, dur: 70 }, { start: 3000.1, dur: 90 }, { start: 5000, dur: 400 }];
     expect(turnOnSet(items, 1000).map((e) => e.start)).toEqual([1000, 2999.9, 3000]);
     expect(turnOnSet(items, 1000, 500).map((e) => e.start)).toEqual([1000]);
+    // The call's own task starts before the timestamp the page read inside the call: kept and marked. One that ended before the turn-on, or ends exactly at it, is the boundary.
+    expect(turnOnSet([{ start: 999.6, dur: 400 }], 1000)).toEqual([{ start: 999.6, dur: 400, beginsBefore: true }]);
+    expect(turnOnSet([{ start: 900, dur: 80 }], 1000)).toEqual([]);
+    expect(turnOnSet([{ start: 900, dur: 100 }], 1000).length).toBe(1);
+    expect(turnOnSet([{ start: 899.9, dur: 100 }], 1000).length).toBe(0);
+    expect(turnOnSet([{ start: 1000, dur: 5 }], 1000)[0].beginsBefore).toBe(false);
+  });
+
+  it('distStats does not spread into Math.max: 200000 values do not overflow the stack', () => {
+    const v = Array.from({ length: 200000 }, (_, i) => (i * 7919) % 200000);
+    expect(distStats(v)).toEqual({ count: 200000, p50: 100000, p95: 190000, p99: 198000, max: 199999 });
   });
 
   it('spanStats: per-span count and percentiles over the measures that start inside the window; a span that never ran has count 0', () => {
@@ -61,6 +73,23 @@ describe('hitch-probe autoplay report', () => {
     expect(ribbonGraphShare(rows, 8)).toEqual({ frames: 4, over: 0, share: 0 });
     expect(ribbonGraphShare([])).toEqual({ frames: 0, over: 0, share: null });
     expect(ribbonGraphShare([{ routine: [], ap: [] }])).toEqual({ frames: 1, over: 0, share: 0 });
+  });
+
+  it('ribbonStepShare: frames where ap:ribbon-step alone is strictly over the threshold', () => {
+    const rows = [
+      { routine: [], ap: ap({ 'ap:ribbon-step': 4 }) },
+      { routine: [], ap: ap({ 'ap:ribbon-step': 4.1 }) },
+      { routine: [], ap: ap({ 'ap:graph': 30 }) },
+    ];
+    expect(ribbonStepShare(rows)).toEqual({ frames: 3, over: 1, share: 1 / 3 });
+    expect(ribbonGraphShare(rows).over).toBe(2);
+    expect(ribbonStepShare([])).toEqual({ frames: 0, over: 0, share: null });
+  });
+
+  it('perf-ab keeps its phase rows: the Phase 0 extra cost keys on a page frame add none', () => {
+    const frame = { cost: { anim: 2, render: 5, 'routine.plan': 1, 'ap:graph': 3 }, context: {} };
+    const s = seriesOfFrames([frame, frame]);
+    expect(Object.keys(s.phases).sort()).toEqual(['anim', 'render']);
   });
 
   it('parseAutoplayMode: absent is no mode; a value other than patrol or fight, or no --run, is a usage error', () => {

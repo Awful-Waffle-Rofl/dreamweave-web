@@ -1589,7 +1589,8 @@ async function main() {
   const diagOn = diagnosticsOn();
   netHandlerCost.enabled = streamHandlerCost.enabled = diagOn;
   // Auto-play Phase 0: timed spans (ap:*) for the main-thread auto-play work; with diagnostics off every wrapper is the function itself (dreamweave/autoplay/apSpans.ts).
-  const apSpans = createApSpans({ enabled: diagOn });
+  const apOn = diagOn && autoPlayAllowed(); // no spans and no hook in the upstream edition
+  const apSpans = createApSpans({ enabled: apOn });
   // OBS.login-refusal-identity — this browser profile's random id (telemetry/LoginTags.ts), read once for every reporter.
   // DreamWeave fork: only with diagnostics on (dreamweave/diagnostics.ts); off, nothing is written to the player's storage.
   const pageBrowserId = diagOn ? browserId(realLocalStorage()) : undefined;
@@ -19535,7 +19536,7 @@ async function main() {
         lineOfFireOpenSpot: apSpans.wrap('ap:lof', (guid: number) => serverObjectManager?.openLineSpot(guid) ?? null),
         lineOfFireFrom: apSpans.wrap('ap:lof', (guid: number, from: number) => serverObjectManager?.lineOfFireFrom(guid, from) ?? null),
         // An arrow's or bolt's real path: the server's ballistic arc from its spawn point (ServerObjectManager.missileArcOfFire).
-        missileLineOfFire: (guid, shot) => serverObjectManager?.missileArcOfFire(guid, shot) ?? null,
+        missileLineOfFire: apSpans.wrap('ap:lof', (guid: number, shot: Parameters<NonNullable<AgentHost['missileLineOfFire']>>[1]) => serverObjectManager?.missileArcOfFire(guid, shot) ?? null),
         // Room for a summoned pet to appear (the automation's Summon Pets; VirindiTank's 3 m check).
         roomAhead: (heading, metres) => serverObjectManager?.roomAhead(heading, metres) ?? null,
         cellSees: (from, to) => {
@@ -23702,7 +23703,7 @@ async function main() {
     retainPrograms: () => { sceneManager.programRetention.retainNew(); },
   });
 
-  const autoPlayDebugRun = createAutoPlayDebugRun({ diag: diagOn, controller: () => autoPlay, threadState: () => threadZoneFeed.state });
+  const autoPlayDebugRun = createAutoPlayDebugRun({ diag: apOn, controller: () => autoPlay, threadState: () => threadZoneFeed.state });
   // Expose for debugging
   exposeDebugGlobal('__ac', {
     get rendererWarmup() { return rendererWarmup; },

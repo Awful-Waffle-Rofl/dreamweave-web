@@ -51,6 +51,21 @@ describe('apSpans', () => {
     expect(spans.takeFrame()[AP_SPAN_NAMES.indexOf('ap:probe')]).toBe(2);
   });
 
+  it('on: past the cap no more measures are stored, the dropped ones are counted, and the frame sums keep adding', () => {
+    const measures: string[] = [];
+    const spans = createApSpans({ enabled: true, now: stepClock(1), measure: (n) => { measures.push(n); }, measureCap: 2 });
+    const wrapped = spans.wrap('ap:lof', () => 1);
+    const other = spans.wrap('ap:probe', () => 2);
+    for (let i = 0; i < 5; i++) wrapped();
+    other();
+    expect(measures).toEqual(['ap:lof', 'ap:lof', 'ap:probe']);
+    const d = spans.dropped();
+    expect([d['ap:lof'], d['ap:probe'], d['ap:graph']]).toEqual([3, 0, 0]);
+    const sums = spans.takeFrame();
+    expect(sums[AP_SPAN_NAMES.indexOf('ap:lof')]).toBe(5);
+    expect(sums[AP_SPAN_NAMES.indexOf('ap:probe')]).toBe(1);
+  });
+
   it('on: wrapMethod replaces the method with a timed copy bound to the object', () => {
     const measures: string[] = [];
     const spans = createApSpans({ enabled: true, now: stepClock(1), measure: (n) => { measures.push(n); } });

@@ -37,7 +37,7 @@
  */
 import { comparable, DEFAULT_MIN_ABS, type Fingerprint } from './population.ts';
 import { profileDiff } from './perf-profile-lib.ts';
-import { GPU_KEY, type RecordedFrame } from './perf-frame-recorder.ts';
+import { EXTRA_COST_KEYS, GPU_KEY, type RecordedFrame } from './perf-frame-recorder.ts';
 import { metricSeries } from './perf-ablate-lib.ts';
 import type { PerfScenario } from './perf-scenario.ts';
 import {
@@ -159,7 +159,7 @@ export type SessionRunner = (req: SessionRequest) => Promise<SessionRun>;
 
 /** The per-frame series of a recording: work (primary), and every cost key. The only place frames become numbers for stats. */
 export function seriesOfFrames(frames: readonly RecordedFrame[]): { workFrames: number[]; phases: Record<string, number[]> } {
-  const keys = Object.keys(frames[0]?.cost ?? {}).filter((k) => k !== 'rafIntervalMs' && k !== 'frameIntervalMs' && k !== GPU_KEY);
+  const keys = Object.keys(frames[0]?.cost ?? {}).filter((k) => k !== 'rafIntervalMs' && k !== 'frameIntervalMs' && k !== GPU_KEY && !EXTRA_COST_KEYS.includes(k));
   const phases: Record<string, number[]> = {};
   for (const k of keys) phases[k] = metricSeries(frames, k);
   // gpuMs is the one OPTIONAL cost key: a frame whose timer result has not landed (the last frames of a window) or was disjoint carries none, and whichever frames
