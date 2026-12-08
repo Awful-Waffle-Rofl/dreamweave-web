@@ -270,6 +270,7 @@ import { loadFloatyWindowStates, saveFloatyWindowState, PINS_WINDOW_ID, QUEST_LO
 import { ThreadZoneFeed } from './dreamweave/autoplay/threadZone.js';
 import { wireCommandList } from './dreamweave/chat/commandListWiring.js';
 import { AutoPlayController, type RoutePoint } from './dreamweave/autoplay/controller.js';
+import { agentYawHost } from './dreamweave/autoplay/agentYawHost.js';
 import { routePointsToRender } from './dreamweave/autoplay/routeRender.js';
 import { PatrolMarkerOverlay, createPatrolScratch } from './dreamweave/autoplay/PatrolMarkerOverlay.js';
 import { RoutePathPlanner } from './dreamweave/autoplay/routePath.js';
@@ -6470,7 +6471,7 @@ async function main() {
 
       // Apply server-provided facing direction
       if (arrivalYaw !== undefined) {
-        cameraController.playerYaw = arrivalYaw;
+        cameraController.serverTurnedBody(arrivalYaw);
       }
 
       // Detect surface buildings vs true underground dungeons via the DAT's
@@ -6500,7 +6501,7 @@ async function main() {
       }
       // CORE.18.a — face the server's login heading outdoors too.
       if (arrivalYaw !== undefined) {
-        cameraController.playerYaw = arrivalYaw;
+        cameraController.serverTurnedBody(arrivalYaw);
       }
     }
     // An outdoor or SeenOutside arrival loads the landscape, so the sun
@@ -6722,7 +6723,7 @@ async function main() {
       // Position camera at dungeon height
       cameraController.setPosition(worldX, dungeonFloorY + EYE_HEIGHT, worldZ);
       lastFloorAwareGroundY = dungeonFloorY; // Seed floor tracking for stair detection
-      cameraController.playerYaw = teleportYaw;
+      cameraController.serverTurnedBody(teleportYaw);
 
       // Load terrain around new position (needed for surface buildings)
       terrainRenderer.update(worldX, worldZ);
@@ -6777,7 +6778,7 @@ async function main() {
       // or the floor of the surface cell the server placed us in.
       const groundY = surfaceArrivalGroundY ?? outdoorGroundY(outdoorGroundSources, worldX, worldZ, z);
       cameraController.setPosition(worldX, (groundY ?? z) + EYE_HEIGHT, worldZ);
-      cameraController.playerYaw = teleportYaw;
+      cameraController.serverTurnedBody(teleportYaw);
     }
     if (!skybox.isSealedInterior) skybox.noteLandscapeLoaded();
 
@@ -10639,7 +10640,7 @@ async function main() {
       const host: MoveToHost = {
         position: () => ({ x: playerWorldX, y: playerWorldZ, z: playerFeetY }),
         heading: () => headingForYaw(cameraController.playerYaw),
-        setHeading: (h) => { cameraController.playerYaw = yawForHeading(h); },
+        setHeading: (h) => { cameraController.serverTurnedBody(yawForHeading(h)); },
         radius: () => collision()?.playerRadius ?? DungeonCollision.PLAYER_RADIUS,
         height: () => collision()?.playerHeight ?? DungeonCollision.PLAYER_HEIGHT,
         doMotion: (cmd, speed, holdKey) => {
@@ -19775,7 +19776,8 @@ async function main() {
         chatPose: (word) => chatPoseTable?.stateFor(word.toLowerCase()) ?? null,
         clientCommand: (word) => !!retailCommands.lookup(word),
         key: (code, down) => { if (down) cameraController.simulateKeyDown(code, 'agent'); else cameraController.simulateKeyUp(code, 'agent'); },
-        setYaw: (yaw) => { cameraController.playerYaw = yaw; cameraController.cameraYawOffset = 0; },
+        // The heading entry points (dreamweave/autoplay/agentYawHost.ts): setYaw assigns, steerYaw turns toward it on the render frames.
+        ...agentYawHost(cameraController),
         // The server moves you along the straight line between two AutonomousPositions: the walk reports each bend near a
         // portal (portalAvoid.chordNeedsReport), the same message the client's own position event sends.
         reportPosition: () => { if (gameStarted) movementSync?.sendAutonomousPositionNow(syncPositionNow()); },
@@ -22548,7 +22550,7 @@ async function main() {
             steps: physSteps,
             services: movementServices,
           });
-          cameraController.playerYaw = body.yaw;
+          cameraController.serverTurnedBody(body.yaw);
           if (body.moved) {
             playerWorldX = body.moved.x;
             playerWorldZ = body.moved.z;
@@ -22565,7 +22567,7 @@ async function main() {
       const stick = localSticky?.step(physDt) ?? null;
       if (stick) {
         const move = applyStickStep(stick, cameraController.playerYaw, physDt);
-        cameraController.playerYaw = move.yaw;
+        cameraController.serverTurnedBody(move.yaw);
         if (move.speed > 0) {
           const slid = stepMoveToMotion(
             {

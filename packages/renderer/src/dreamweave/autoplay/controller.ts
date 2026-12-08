@@ -9,7 +9,7 @@
  *
  * Patrol (design "Patrol"): turning it on turns Fight on and runs the same profile with the plan's route (patrolRing.ts
  * outdoors) and its hold anchor, so fights stay within the patrol radius; after a fight the route walks on from its
- * nearest point (RoutineEngine.resumeNearestAfterFight). Turning Patrol off keeps Fight on: the run restarts without the
+ * nearest leg's far end, never back (RoutineEngine.resumeNearestAfterFight, now a forward resume: setForwardWaypoint). Turning Patrol off keeps Fight on: the run restarts without the
  * route. Turning Fight off turns Patrol off. A change while a run is going restarts it (the engine's module switches and
  * settings are fixed at start), quietly.
  *
