@@ -39,7 +39,9 @@ import { DEFAULT_PORTS, EXIT_PREFLIGHT_ERROR, EXIT_PREFLIGHT_SKIP, idleOverrideP
 import { MIN_SESSIONS_PER_ARM } from './lib/perf-stats.ts';
 import { formatRenderer, readRenderer, rendererChanges, type RendererRecord } from './lib/perf-renderer.ts';
 import { settleAndGate, type Fingerprint, type SettleGateResult } from './lib/population.ts';
-import { CrowdSpawnError, CrowdTargetError, assertLocalCrowdTarget, cleanupCrowdIfAny, judgeStationarity, snapshotCrowdTask, type CrowdSnapshot, type StationarityVerdict } from './lib/crowd-spawn.ts';
+import { CrowdSpawnError, CrowdTargetError, assertLocalCrowdTarget, cleanupCrowdIfAny, judgeStationarity, scenarioOrigin, snapshotCrowdTask, type CrowdSnapshot, type StationarityVerdict } from './lib/crowd-spawn.ts';
+import { COMBAT_ENGAGE_M, judgeCombat, probeCombat, type CombatVerdict } from './lib/combat-gate.ts';
+import { CHAT_METER } from './lib/ablations.ts';
 import { gotoScenarioTask, needsLocalOnly, loadScenario, readPinsTask, type GotoResult, type PerfPage, type PerfScenario, type PinCheck, type PinReport } from './lib/perf-scenario.ts';
 
 export const DEFAULT_RUNS_DIR = join(homedir(), 'perf-lab', 'runs');
@@ -226,6 +228,8 @@ export interface AblateResult {
   baseWorkMs: number;
   /** The crowd stationarity gate (a scenario with a crowd): the verdict over the start and end snapshots. `stationary: false` makes the run untrusted (exit 3). Null for a scenario with no crowd. */
   crowd: StationarityVerdict | null;
+  /** Only for a COMBAT scenario (population.combat): the fight gate that replaces the stationarity refusal. Absent for every standing scenario, so their ablate.json is unchanged. */
+  combat?: CombatVerdict;
   ablations: Record<string, AblationRow & { describe: string }>;
 }
 
@@ -240,6 +244,8 @@ const NOTES = [
   'known limitation: a pooled root that was visible at apply and that the game hides mid-slice is shown again by revert (indistinguishable from the ablation\'s own hide); objects.hidden is protected because its revert has the game re-derive visibility.',
   'objects.hidden replaces ServerObjectManager.applyVisibility while applied: the frame loop re-derives every object\'s mesh.visible each frame (updateInteriorVisibility), which showed the hidden meshes again in the first live run. For a remote object the replacement hides the mesh and skips the real call (the real call would set visible true and the hidden-subtree matrix skip would then walk the stale subtree in the stream phase), so the row sheds draw submission, the matrix walk and applyVisibility\'s per-object cost, plus every per-frame consumer that gates on mesh.visible (nametags, quest markers, picking, weapon lights). The other hidden kinds rely on the game not rewriting `visible`; their control refuses the row when it does.',
   'renderer is the WebGL renderer string (UNMASKED_RENDERER_WEBGL), canvas size and DPR the run measured on; a software rasteriser is refused. baseWorkMs is the base work ms per frame, the scale the deltas sit against. attended: true means the owner was at the machine (idle minimum 0).',
+  'a row with a `meter` (chat.append.off) pays a cost OUTSIDE the frame loop, which the per-frame work metric cannot see: its row carries the meter\'s readings for the base arm beside the ablated arm (lines per second, ms inside the real call, long-animation-frame and long-task totals) and the rAF and frame-interval p50/p95 of both arms; read those, not `work`, for such a row.',
+  'a COMBAT scenario (population.combat) is a moving crowd by design: the stationarity refusal is replaced by a combat gate (creatures engaged and chat lines appended in every slice), `combat` in ablate.json records it, and `crowd` keeps the standing-crowd reading as information only. A combat number is never comparable with a standing one.',
   'sceneDiff is every scene node that differed between before-apply and after-revert (informational: a live scene changes by itself); restore is the check that refuses.',
 ];
 
@@ -316,12 +322,20 @@ async function sessionBody(opts: AblateOptions, deps: PerfAblateDeps, scenario: 
     deps.log(`[perf-ablate] population settled after ${g.reads} reads (${g.fingerprint?.total ?? 0} objects within ${g.fingerprint?.radiusM ?? '?'} m)`);
   }
   const crowdStart = deps.crowdSnapshot ? await deps.crowdSnapshot(session.page, scenario) : null;
-  if (crowdStart) deps.log(`[perf-ablate] crowd stationarity gate armed: ${crowdStart.members.length} member(s), position hash ${crowdStart.posHash}`);
+  const combatRun = scenario.population?.combat === true;
+  if (crowdStart) deps.log(combatRun
+    ? `[perf-ablate] COMBAT scenario: the stationarity refusal is off, the combat gate is armed (${crowdStart.members.length} member(s), engaged = within ${COMBAT_ENGAGE_M} m of the character, read at the end of every slice)`
+    : `[perf-ablate] crowd stationarity gate armed: ${crowdStart.members.length} member(s), position hash ${crowdStart.posHash}`);
+  // A combat scenario reads, at the end of every slice, how many crowd members stand in melee range, and runs the chat-append meter over every slice (even one that does not ablate chat): the gate needs both.
+  const combatOpts = combatRun ? {
+    meters: [CHAT_METER],
+    sliceProbe: async (pg: PerfPage): Promise<unknown> => probeCombat(deps.crowdSnapshot ? await deps.crowdSnapshot(pg, scenario) : null, { wx: scenarioOrigin(scenario).wx, wz: scenarioOrigin(scenario).wz }),
+  } : {};
   const schedule = buildSchedule(opts.ablate, opts.slices);
   deps.log(`[perf-ablate] ${schedule.length} slices of ${opts.sliceMs} ms (about ${Math.round((schedule.length * (opts.sliceMs + opts.settleMs)) / 1000)} s), ablations ${opts.ablate.join(', ')}`);
   let records;
   try {
-    records = await runSchedule(session.page, schedule, ablations, { sliceMs: opts.sliceMs, settleMs: opts.settleMs, tolerantFingerprint: true }, deps.log);
+    records = await runSchedule(session.page, schedule, ablations, { sliceMs: opts.sliceMs, settleMs: opts.settleMs, tolerantFingerprint: true, ...combatOpts }, deps.log);
   } catch (e) {
     if (e instanceof ScheduleError) {
       mkdirSync(dir, { recursive: true });
@@ -338,6 +352,7 @@ async function sessionBody(opts: AblateOptions, deps: PerfAblateDeps, scenario: 
   // The crowd must be where the run began: a creature that walked or died makes the later slices a different scene than the earlier ones.
   const crowdEnd = crowdStart && deps.crowdSnapshot ? await deps.crowdSnapshot(session.page, scenario) : null;
   const crowd = crowdStart ? judgeStationarity(crowdStart, crowdEnd ?? { members: [], posHash: 'none' }) : null;
+  const combat = combatRun ? judgeCombat(records, crowd) : null;
   const analysis = analyze(records, ablations, { cycles: opts.slices, seed: opts.seed });
   const rows: AblateResult['ablations'] = {};
   for (const a of ablations) rows[a.name] = { ...analysis.ablations[a.name], describe: a.describe };
@@ -345,7 +360,7 @@ async function sessionBody(opts: AblateOptions, deps: PerfAblateDeps, scenario: 
     schema: ABLATE_SCHEMA, kind: 'ablate', label: opts.label, scenario: scenario.name, at: deps.now().toISOString(),
     options: { ablate: opts.ablate, slices: opts.slices, sliceMs: opts.sliceMs, settleMs: opts.settleMs, seed: opts.seed, settlePopulation: opts.settlePopulation },
     attended: opts.attended, renderer, rendererAtLogin, notes: NOTES, primaryMetric: PRIMARY_METRIC, preflight: pre, population, pins: report, pinsHeldAtEnd: endPins.held, endPinFailures: endPins.checks.filter((c) => !c.ok),
-    noiseFloors: analysis.noiseFloors, baseSlices: analysis.baseSlices, baseWorkMs: analysis.baseWorkMs, crowd, ablations: rows,
+    noiseFloors: analysis.noiseFloors, baseSlices: analysis.baseSlices, baseWorkMs: analysis.baseWorkMs, crowd, ...(combat ? { combat } : {}), ablations: rows,
   };
   writeFileSync(join(dir, 'ablate.json'), JSON.stringify(result, null, 2) + '\n');
   deps.log(`[perf-ablate] wrote ${join(dir, 'ablate.json')} (raw slices in records.json)`);
@@ -360,9 +375,13 @@ async function sessionBody(opts: AblateOptions, deps: PerfAblateDeps, scenario: 
   const drift = !endPins.held;
   for (const c of endPins.checks.filter((x) => !x.ok)) deps.log(`[perf-ablate] end pin FAIL ${c.pin}: want ${JSON.stringify(c.want)} got ${JSON.stringify(c.got)}`);
   if (drift) deps.log('[perf-ablate] a pin no longer held at the end of the run: the numbers are not trustworthy');
-  const crowdMoved = crowd !== null && !crowd.stationary;
-  if (crowd) deps.log(`[perf-ablate] crowd stationarity: ${crowd.stationary ? `stationary (${crowd.endCount} member(s), largest move ${crowd.maxMoveM.toFixed(2)} m, hash ${crowd.hashesEqual ? 'equal' : `${crowd.startHash} -> ${crowd.endHash}`})` : `NOT stationary, the run is untrusted: ${crowd.reasons.join('; ')}`}`);
-  return { result, exitCode: refused || allVacuous || drift || crowdMoved ? EXIT_REFUSED : 0 };
+  // A combat scenario is judged by the fight gate instead of the stationarity refusal: the pack moving is the point.
+  const crowdMoved = crowd !== null && !crowd.stationary && !combatRun;
+  if (combat) deps.log(combat.ok
+    ? `[perf-ablate] combat gate: a fight happened in every slice (creatures engaged at least ${combat.engagedMin}, fewest base-slice chat lines ${combat.baseLinesMin}; the pack moved up to ${combat.movedM === null ? '?' : combat.movedM.toFixed(1)} m, recorded not enforced)`
+    : `[perf-ablate] combat gate FAILED, the run is untrusted: ${combat.reasons.join('; ')}`);
+  else if (crowd) deps.log(`[perf-ablate] crowd stationarity: ${crowd.stationary ? `stationary (${crowd.endCount} member(s), largest move ${crowd.maxMoveM.toFixed(2)} m, hash ${crowd.hashesEqual ? 'equal' : `${crowd.startHash} -> ${crowd.endHash}`})` : `NOT stationary, the run is untrusted: ${crowd.reasons.join('; ')}`}`);
+  return { result, exitCode: refused || allVacuous || drift || crowdMoved || (combat !== null && !combat.ok) ? EXIT_REFUSED : 0 };
 
 }
 
@@ -374,10 +393,16 @@ export function formatSummary(r: AblateResult): string[] {
     `  renderer ${formatRenderer(r.renderer)}`,
     `  base work ${r.baseWorkMs.toFixed(3)} ms/frame (median of the ${r.baseSlices} base slices' medians)`,
   ];
-  if (r.crowd) lines.push(`  crowd ${r.crowd.stationary ? 'stationary' : 'NOT STATIONARY (untrusted): ' + r.crowd.reasons.join('; ')} (${r.crowd.endCount}/${r.crowd.startCount} members, largest move ${r.crowd.maxMoveM.toFixed(2)} m)`);
+  if (r.combat) lines.push(`  COMBAT scenario (not comparable with a standing crowd): ${r.combat.ok ? `a fight happened in every slice (engaged at least ${r.combat.engagedMin} within ${r.combat.rangeM} m, fewest base-slice chat lines ${r.combat.baseLinesMin})` : 'GATE FAILED (untrusted): ' + r.combat.reasons.join('; ')}`);
+  else if (r.crowd) lines.push(`  crowd ${r.crowd.stationary ? 'stationary' : 'NOT STATIONARY (untrusted): ' + r.crowd.reasons.join('; ')} (${r.crowd.endCount}/${r.crowd.startCount} members, largest move ${r.crowd.maxMoveM.toFixed(2)} m)`);
   for (const [name, row] of Object.entries(r.ablations)) {
     if (row.refused || !row.work) { lines.push(`  ${name.padEnd(18)} REFUSED${row.vacuous ? ' (vacuous: data, not an error)' : ''}: ${row.reason}`); continue; }
     const w = row.work;
+    if (row.meter) {
+      const k = row.meter.keys; const f = (x: number | null | undefined): string => (x === null || x === undefined ? '?' : x.toFixed(1));
+      const iv = row.meter.intervals.frameIntervalMs;
+      lines.push(`  ${name.padEnd(18)} OUTSIDE THE FRAME LOOP (work cannot see it): lines/s base ${f(k.linesPerSec?.base)} ablated ${f(k.linesPerSec?.ablated)}, ms inside the call per s base ${f(k.appendMsPerSec?.base)}, long frames (LoAF ms) base ${f(k.loafMs?.base)} ablated ${f(k.loafMs?.ablated)}, frame interval p50/p95 base ${f(iv.base.p50)}/${f(iv.base.p95)} ablated ${f(iv.ablated.p50)}/${f(iv.ablated.p95)} ms`);
+    }
     lines.push(`  ${name.padEnd(18)} delta ${w.deltaMs.toFixed(3)} ms  ci95 [${w.ci95[0].toFixed(3)}, ${w.ci95[1].toFixed(3)}]  floor ${w.floorMs.toFixed(3)}  ${w.verdict}${w.lowPower ? ' (low power)' : ''}  control ${row.control.reason}`);
   }
   return lines;

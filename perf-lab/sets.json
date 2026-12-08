@@ -19,7 +19,8 @@
     ],
     "captures": [
       "ml-fight",
-      "ml-fight-replay"
+      "ml-fight-replay",
+      "ml-fight-replay-combat"
     ],
     "nightly": [
       "holtburg-town-view",

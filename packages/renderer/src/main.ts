@@ -23734,6 +23734,8 @@ async function main() {
     spellEffects, physicsScriptPlayer,
     ambientSoundManager, combatController, inventoryController, magicController,
     get animController() { return animController; },
+    /** Perf lab (combat.overlay.off ablation): the combat overlay's wiring, null until it is built. Debug globals only (diag builds). */
+    get combatOverlay() { return combatOverlay; },
     serverObjectManager, selectionLighting, movementSync, layoutRenderer, skybox,
     get playerModel() { return playerModel; },
     /** Own character GUID (ACE mode) — lets live probes self-appraise for

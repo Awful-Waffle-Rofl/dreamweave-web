@@ -6,7 +6,8 @@
  * One login (as the perf account, under runLive: the live-stack lock, then the preflight). For each `--crowd <scenario>`: enter the scenario (its realm, its
  * prep, its teleport; NO spawn), then remove the crowd its ledger lists (`--sweep`: every crowd-wcid dynamic object near the spot, as perf-world-reset does).
  * With `--restore`: send `@attackable on` and `@telerealm 0` and verify realm 0 from the `@realm` reply; `--home <scenario>` names the retail scenario whose
- * teleport is sent afterwards (default town-noon), because the crowd's coordinates may not exist in realm 0.
+ * teleport is sent afterwards (default town-noon), because the crowd's coordinates may not exist in realm 0. A COMBAT scenario among the `--crowd`s (population.combat) also
+ * sends `@ungod` first (tools/lib/combat-gate.ts COMBAT_RESTORE): its prep left the character in god mode.
  *
  * Exit codes (the perf-lab convention): 0 everything asked for was done; 3 a crowd object is still listed, a scenario was not reached, or realm 0 did not read
  * back (the spawns expire after their lifespan; run it again); 2 usage or an error; 10 the preflight skipped (retry later); 75 another tool holds the account.
@@ -18,6 +19,7 @@ import { idleOverrideProblem, runLive } from './lib/perf-preflight.ts';
 import { CrowdTargetError, assertLocalCrowdPage, assertLocalCrowdTarget, cleanupCrowdTask, hasCrowd, sweepCrowdTask } from './lib/crowd-spawn.ts';
 import { resetLiveOpts } from './perf-world-reset.ts';
 import { perfLoginUrl } from './lib/perf-login-url.ts';
+import { COMBAT_RESTORE } from './lib/combat-gate.ts';
 
 const argv = process.argv.slice(2);
 
@@ -80,7 +82,9 @@ export async function restoreSession(page: PerfPage, o: RestoreOptions, scenario
     }
   } finally {
     if (o.restore && !notLocal) {
-      try { const r = await restoreRealmTask(page, { log: d.log, homeTeleport: home?.teleport, ...d.realm }); d.log(`restored: @attackable on, realm ${r.id} (${r.line})`); }
+      // A combat scenario in the list (population.combat) also leaves the character in god mode: `@ungod` goes first, before the usual `@attackable on` and realm 0.
+      const before = scenarios.some((s) => s.population.combat === true) ? COMBAT_RESTORE : undefined;
+      try { const r = await restoreRealmTask(page, { log: d.log, homeTeleport: home?.teleport, ...(before ? { before } : {}), ...d.realm }); d.log(`restored: @attackable on, realm ${r.id} (${r.line})`); }
       catch (e) { if (e instanceof RealmError) { d.err(`[perf-crowd-restore] realm 0 did not read back: ${e.message}`); } else { d.err(`[perf-crowd-restore] the restore failed: ${(e as Error).message}`); } code = 3; }
     }
   }

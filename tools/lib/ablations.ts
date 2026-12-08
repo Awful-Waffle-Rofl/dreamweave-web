@@ -69,6 +69,23 @@ export interface Ablation {
    * perf-ablate adds these to the session URL before the caller's own `--param`s, and a key the caller sets itself wins (apply then refuses if the rule is on).
    */
   baseParams?: ReadonlyArray<readonly [string, string]>;
+  /**
+   * A page meter the runner runs over the WHOLE of every slice (base and ablation alike), for a cost the per-frame `work` metric cannot see because it is paid outside
+   * the frame loop (network-message tasks). See PageMeter. The row then reports the meter's reading for the base arm beside the ablated arm, and the rAF / frame interval
+   * percentiles the recorder already captures.
+   */
+  meter?: PageMeter;
+}
+
+/**
+ * A page-side meter that spans a whole slice. `install` is a page task run after the ablation is applied and before the frame recorder is reset; `read` is a page task
+ * run after the recorder is read that answers a JSON object (numbers only are summarised) and ALSO takes the meter off again (it leaves the page as it found it).
+ * A meter wraps PROTOTYPES, never instances, so an ablation's own-property stub still shadows it and the meter then reads the real calls: 0.
+ */
+export interface PageMeter {
+  name: string;
+  install: string;
+  read: string;
 }
 
 /** The page switches the named ablations ask for (Ablation.baseParams), merged in order; two ablations asking for different values of one key throw (their base arms cannot share a page). */
@@ -938,6 +955,160 @@ const terrainCull: Ablation = {
   },
 };
 
+// ---------------------------------------------------------------------------------------------------------------------
+// Fight rows (PR: perf-lab/fight-combat-rows). Four costs the standing ml-fight-replay crowd cannot show, because they exist only while creatures
+// move, attack, chat and cast.
+
+/**
+ * remote.transition.off: remote creatures skip their collision transitions. ServerObjectManager.transitionFor (ServerObjectManager.ts:3635) answers null when
+ * `remoteTransitionWorld` is null (:3636-3638, documented at :3620-3624: "Null = none: remote motion is not collided"), so every remote object moves without
+ * CPhysicsObj::transition; `placementProbe` (:3590) answers null too (the blip placement tests are skipped). The stub is the PROPERTY, not a method: it is set to
+ * null and revert puts the world object back (an own field, set once at main.ts:10621).
+ * The control is the manager's own counter `transitionStats.runs` (:3627, incremented once per real transition at :3653), per frame. A crowd that stands still runs
+ * no transition at all, so the base reads 0 and the row is refused as vacuous: it prices a MOVING crowd.
+ */
+const REMOTE_TRANSITION_NAME = 'remote.transition.off';
+const remoteTransitionOff: Ablation = {
+  name: REMOTE_TRANSITION_NAME,
+  describe: 'sets ServerObjectManager.remoteTransitionWorld to null, so remote creatures\' moves skip their collision transition (transitionFor answers null: they move uncollided) and the blip placement probe is skipped; the objects still move, animate and draw; it reads 0 and is refused as vacuous when no remote object ran a transition in the base slices (a standing crowd)',
+  apply: stubApply(REMOTE_TRANSITION_NAME, SOM, 'remoteTransitionWorld', 'null',
+    `info.hadWorld = rec.fn !== null && rec.fn !== undefined; try { info.runsSoFar = holder.transitionStats.runs; } catch (e) { info.runsSoFar = null; }`,
+    `if (!('transitionStats' in holder) || typeof holder.transitionStats.runs !== 'number') throw new Error(${JSON.stringify(REMOTE_TRANSITION_NAME)} + ': serverObjectManager.transitionStats.runs is missing (renamed?), so the control could not see the effect');`),
+  revert: stubRevert(REMOTE_TRANSITION_NAME, SOM, 'remoteTransitionWorld'),
+  control: {
+    quantity: 'remote collision transitions run per frame (serverObjectManager.transitionStats.runs)',
+    observe: `(async () => {
+      ${FRAMES_JS}
+      const som = ${SOM}; if (!som || !som.transitionStats || typeof som.transitionStats.runs !== 'number') throw new Error('observe: serverObjectManager.transitionStats.runs is missing');
+      const r0 = som.transitionStats.runs; const start = f0();
+      await frames(${CONTROL_FRAMES});
+      return (som.transitionStats.runs - r0) / ran(start);
+    })()`,
+    expect: { kind: 'zero' },
+  },
+};
+
+/** How long the chat controls watch for lines: a fight appends lines in bursts, so a 3-frame window would read 0 between bursts and refuse a live row as vacuous. */
+export const CHAT_CONTROL_MS = 2000;
+
+/**
+ * chat.append.off: stubs GameUI.appendLineToTab (ui/GameUI.ts:17859), THE one place a chat line is appended to a window's log. Its callers are addChatMessage (:15326,
+ * :15356), showSystemLine (:15486, :15494) and the floaty-window routes (:17846), all reached from network-message handlers (main.ts 'message' / 'gameEvent' cases),
+ * NOT from frameStep, so the per-frame `work` metric cannot see this cost: the row's `meter` (chat-append) reports lines per second, the time spent inside the real
+ * call and the long-animation-frame / long-task totals for every slice, and the rows carry the frame-interval percentiles of both arms.
+ * Removed by the stub: building the line's DOM (makeLine), appendChild, trimChatLog, the scroll pin and the new-text bookkeeping. NOT removed: the line's text
+ * formatting, chatRowLinks, the sniffer callback, the chat filters and the combat overlay's own line parse (they run before or beside appendLineToTab).
+ * The control counts real calls per second over CHAT_CONTROL_MS (the prototype is wrapped, an own-property stub shadows it): base must be above 0 (a quiet place
+ * refuses the row as vacuous), ablated must be 0.
+ */
+const CHAT_APPEND_NAME = 'chat.append.off';
+const CHAT_METER_NAME = 'chat-append';
+export const CHAT_METER: PageMeter = {
+  name: CHAT_METER_NAME,
+  install: `(() => {
+    const ui = ${GAME_UI}; if (!ui) throw new Error('chat-append meter: gameUI is missing');
+    const proto = Object.getPrototypeOf(ui); if (typeof proto.appendLineToTab !== 'function') throw new Error('chat-append meter: appendLineToTab is not a prototype method (renamed?)');
+    const M = (window.__perfMeters ||= {}); if (M[${JSON.stringify(CHAT_METER_NAME)}]) throw new Error('chat-append meter: already installed');
+    const own = Object.prototype.hasOwnProperty.call(proto, 'appendLineToTab'); const orig = proto.appendLineToTab;
+    const rec = { proto, own, orig, lines: 0, ms: 0, t0: performance.now(), obs: [], loaf: { n: 0, ms: 0, block: 0, max: 0 }, lt: { n: 0, ms: 0, max: 0 }, loafSupported: false, ltSupported: false };
+    proto.appendLineToTab = function () { const t = performance.now(); try { return orig.apply(this, arguments); } finally { rec.lines++; rec.ms += performance.now() - t; } };
+    rec.wrapper = proto.appendLineToTab;
+    try {
+      const sup = typeof PerformanceObserver !== 'undefined' && Array.isArray(PerformanceObserver.supportedEntryTypes) ? PerformanceObserver.supportedEntryTypes : [];
+      const watch = (type, f) => { const o = new PerformanceObserver((l) => { for (const e of l.getEntries()) f(e); }); o.observe({ type }); rec.obs.push(o); };
+      if (sup.includes('long-animation-frame')) { rec.loafSupported = true; watch('long-animation-frame', (e) => { rec.loaf.n++; rec.loaf.ms += e.duration; rec.loaf.block += e.blockingDuration || 0; rec.loaf.max = Math.max(rec.loaf.max, e.duration); }); }
+      if (sup.includes('longtask')) { rec.ltSupported = true; watch('longtask', (e) => { rec.lt.n++; rec.lt.ms += e.duration; rec.lt.max = Math.max(rec.lt.max, e.duration); }); }
+    } catch (e) { rec.obsError = String(e && e.message || e); }
+    M[${JSON.stringify(CHAT_METER_NAME)}] = rec;
+    return true;
+  })()`,
+  read: `(() => {
+    const M = window.__perfMeters; const rec = M && M[${JSON.stringify(CHAT_METER_NAME)}]; if (!rec) return null;
+    for (const o of rec.obs) { try { for (const e of o.takeRecords()) { if (rec.loafSupported && e.entryType === 'long-animation-frame') { rec.loaf.n++; rec.loaf.ms += e.duration; rec.loaf.block += e.blockingDuration || 0; rec.loaf.max = Math.max(rec.loaf.max, e.duration); } else if (rec.ltSupported && e.entryType === 'longtask') { rec.lt.n++; rec.lt.ms += e.duration; rec.lt.max = Math.max(rec.lt.max, e.duration); } } } catch (e) {} try { o.disconnect(); } catch (e) {} }
+    if (rec.proto.appendLineToTab === rec.wrapper) { if (rec.own) rec.proto.appendLineToTab = rec.orig; else delete rec.proto.appendLineToTab; }
+    const windowMs = performance.now() - rec.t0; delete M[${JSON.stringify(CHAT_METER_NAME)}];
+    return { lines: rec.lines, windowMs, linesPerSec: windowMs > 0 ? rec.lines * 1000 / windowMs : 0, appendMs: rec.ms, appendMsPerSec: windowMs > 0 ? rec.ms * 1000 / windowMs : 0,
+      loafSupported: rec.loafSupported ? 1 : 0, loafCount: rec.loaf.n, loafMs: rec.loaf.ms, loafBlockingMs: rec.loaf.block, loafMaxMs: rec.loaf.max,
+      longTaskSupported: rec.ltSupported ? 1 : 0, longTaskCount: rec.lt.n, longTaskMs: rec.lt.ms, longTaskMaxMs: rec.lt.max };
+  })()`,
+};
+
+const chatAppendOff: Ablation = {
+  name: CHAT_APPEND_NAME,
+  describe: 'stubs GameUI.appendLineToTab, the one place a chat line is appended to a window\'s log (DOM build, appendChild, trim, scroll pin); the lines are still formatted, filtered and sniffed. This cost is paid in network-message tasks OUTSIDE the frame loop, so the work metric cannot see it: the row carries a whole-slice meter (lines per second, ms inside the real call, long-animation-frame and long-task totals) and the frame-interval percentiles of both arms; it reads 0 and is refused as vacuous when no line was appended in the base slices (a quiet place)',
+  apply: stubApply(CHAT_APPEND_NAME, GAME_UI, 'appendLineToTab', `function () { window.__perfAbl[${JSON.stringify(CHAT_APPEND_NAME)}].swallowed++; }`),
+  revert: stubRevert(CHAT_APPEND_NAME, GAME_UI, 'appendLineToTab'),
+  meter: CHAT_METER,
+  control: {
+    quantity: `real GameUI.appendLineToTab calls per second over ${CHAT_CONTROL_MS} ms`,
+    observe: `(async () => {
+      ${FRAMES_JS}
+      const target = (${GAME_UI}); if (!target) throw new Error('observe: the target object is missing');
+      const proto = Object.getPrototypeOf(target);
+      if (typeof proto.appendLineToTab !== 'function') throw new Error('observe: appendLineToTab is not a prototype method');
+      const own = Object.prototype.hasOwnProperty.call(proto, 'appendLineToTab'); const orig = proto.appendLineToTab; let n = 0;
+      proto.appendLineToTab = function () { n++; return orig.apply(this, arguments); };
+      const t0 = performance.now();
+      try { await frames(${CONTROL_FRAMES}); while (performance.now() - t0 < ${CHAT_CONTROL_MS}) await frames(1); } finally { if (own) proto.appendLineToTab = orig; else delete proto.appendLineToTab; }
+      return n * 1000 / (performance.now() - t0);
+    })()`,
+    expect: { kind: 'zero' },
+  },
+};
+
+/**
+ * combat.overlay.off: stubs CombatOverlayWiring.frame on the live wiring (dreamweave/combat/CombatOverlayWiring.ts:117). main.ts calls it once per frame at :23552,
+ * AFTER the camera commit and OUTSIDE GameUI.updateHUD (which hud.hidden stubs), inside the hud phase mark (:23552-23559): the debuff-row and floating-number layout and
+ * projection. It needs the wiring on `__ac.combatOverlay` (a debug getter added with this row, main.ts exposeDebugGlobal block; null until the wiring exists). Not removed:
+ * the wiring's event feed (onAttacker / onDefender / onServerLine, which run in message tasks) and the DOM already built.
+ * The control counts real `frame` calls per frame on the wiring's prototype; the call happens only while a toggle (debuff icons, combat text) is on, so a page with both off
+ * reads 0 in base and the row is refused as vacuous.
+ */
+const COMBAT_OVERLAY = `window.__ac.combatOverlay`;
+const combatOverlayOff: Ablation = {
+  name: 'combat.overlay.off',
+  describe: 'stubs CombatOverlayWiring.frame (the combat overlay\'s per-frame layout and projection of floating numbers and debuff rows, called from main.ts after the camera commit, outside GameUI.updateHUD); the wiring\'s event feed and the DOM already built are not touched; it needs the debug handle __ac.combatOverlay, and reads 0 and is refused as vacuous when both overlay toggles are off or the wiring is absent',
+  apply: stubApply('combat.overlay.off', COMBAT_OVERLAY, 'frame', `function () { window.__perfAbl['combat.overlay.off'].swallowed++; }`),
+  revert: stubRevert('combat.overlay.off', COMBAT_OVERLAY, 'frame'),
+  control: { quantity: 'real CombatOverlayWiring.frame calls per frame', observe: observeCallsJs(COMBAT_OVERLAY, 'frame'), expect: { kind: 'zero' } },
+};
+
+/**
+ * particles.update.off: the COMPLEMENT of particles.hidden. particles.hidden hides the particle objects, which sheds draw submission only: every ParticleSystem keeps
+ * running update() (killExpired, spawnParticle, updateBuffers -> writeInstances, ParticleSystem.ts:656-674, :1109), driven by SpellEffects.update(dt) once per frame
+ * (main.ts:23245, inside `if (!cellsBlocking)`). This row stubs SpellEffects.update, so no emitter advances or rewrites its instance buffer; the objects stay in the scene and
+ * draw their last buffers, so the submit cost stays in the frame. physicsScriptPlayer.update (which STARTS the emitters) and staticAnimations are not touched.
+ * The control counts real ParticleSystem.update calls per frame on the prototype of the live systems (SpellEffects.activeParticleSystems, private in TypeScript, plain in the page):
+ * with no live emitter the base reads 0 and the row is refused as vacuous.
+ */
+const PARTICLES_UPDATE_NAME = 'particles.update.off';
+const SPELL_EFFECTS = `window.__ac.spellEffects`;
+const particlesUpdateOff: Ablation = {
+  name: PARTICLES_UPDATE_NAME,
+  describe: 'stubs SpellEffects.update, the once-per-frame advance of every live particle emitter (kill expired, spawn, rewrite the instance buffers); the particle objects stay in the scene and still draw (the complement of particles.hidden, which sheds only the draw); physics-script starts are not touched; it reads 0 and is refused as vacuous when no emitter is live in the base slices',
+  apply: stubApply(PARTICLES_UPDATE_NAME, SPELL_EFFECTS, 'update', `function () { window.__perfAbl[${JSON.stringify(PARTICLES_UPDATE_NAME)}].swallowed++; }`,
+    `try { info.systems = holder.activeParticleSystems.length; } catch (e) { info.systems = null; }`,
+    `if (typeof Object.getPrototypeOf(holder).update !== 'function') throw new Error(${JSON.stringify(PARTICLES_UPDATE_NAME)} + ': SpellEffects.update is not a prototype method (renamed?)');`),
+  revert: stubRevert(PARTICLES_UPDATE_NAME, SPELL_EFFECTS, 'update'),
+  control: {
+    quantity: 'real ParticleSystem.update calls per frame (the live emitters\' own advance)',
+    observe: `(async () => {
+      ${FRAMES_JS}
+      const se = (${SPELL_EFFECTS}); if (!se || !Array.isArray(se.activeParticleSystems)) throw new Error('observe: spellEffects.activeParticleSystems is missing');
+      const first = se.activeParticleSystems.find((p) => p && p.system);
+      if (!first) { await frames(${CONTROL_FRAMES}); return 0; }
+      const proto = Object.getPrototypeOf(first.system);
+      if (typeof proto.update !== 'function') throw new Error('observe: ParticleSystem.update is not a prototype method');
+      const own = Object.prototype.hasOwnProperty.call(proto, 'update'); const orig = proto.update; let n = 0;
+      proto.update = function () { n++; return orig.apply(this, arguments); };
+      const start = f0();
+      try { await frames(${CONTROL_FRAMES}); } finally { if (own) proto.update = orig; else delete proto.update; }
+      return n / ran(start);
+    })()`,
+    expect: { kind: 'zero' },
+  },
+};
+
 /** The v1 catalog, in the plan's order. */
 export const ABLATIONS: readonly Ablation[] = [
   objectsAnim,
@@ -964,6 +1135,10 @@ export const ABLATIONS: readonly Ablation[] = [
   doorwayDoorclose,
   terrainCull,
   doorwayPlanes,
+  remoteTransitionOff,
+  chatAppendOff,
+  combatOverlayOff,
+  particlesUpdateOff,
 ];
 
 export const ABLATION_NAMES: readonly string[] = ABLATIONS.map((a) => a.name);
@@ -1006,6 +1181,10 @@ export function fingerprintTask(): string {
       'renderer.shadowMap.render': sm.renderer.shadowMap ? (own(sm.renderer.shadowMap, 'render') ? idOf(sm.renderer.shadowMap.render) : 'proto') : 'none',
       'renderer.renderBufferDirect': own(sm.renderer, 'renderBufferDirect') ? idOf(sm.renderer.renderBufferDirect) : 'proto',
       'terrainPool.frustumCulled': ac.terrainRenderer && typeof ac.terrainRenderer.poolMeshes === 'function' ? (ac.terrainRenderer.poolMeshes().some((m) => m.frustumCulled) ? 'on' : 'off') : 'none', // a scalar: pool meshes come and go while streaming, so a per-mesh string would refuse every row's restore check
+      'serverObjectManager.remoteTransitionWorld': ac.serverObjectManager && 'remoteTransitionWorld' in ac.serverObjectManager ? (ac.serverObjectManager.remoteTransitionWorld === null ? 'null' : 'set') : 'none',
+      'gameUI.appendLineToTab': own(ac.gameUI, 'appendLineToTab') ? idOf(ac.gameUI.appendLineToTab) : 'proto',
+      'combatOverlay.frame': ac.combatOverlay ? (own(ac.combatOverlay, 'frame') ? idOf(ac.combatOverlay.frame) : 'proto') : 'none',
+      'spellEffects.update': ac.spellEffects ? (own(ac.spellEffects, 'update') ? idOf(ac.spellEffects.update) : 'proto') : 'none',
       'hudContainer.visibility': c && c.style ? String(c.style.visibility) : 'none',
       // The two light switches (gfxDebug weaponLights / setupLights) are module state, not scene state: the report is the only place they can be read.
       'gfxDebug.weaponLights': lightsRep ? String(lightsRep.weaponsEnabled) : 'none',

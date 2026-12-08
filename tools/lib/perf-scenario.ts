@@ -84,6 +84,12 @@ export interface ScenarioPopulation {
   /** Objects the session spawns after the teleport arrives and before the pins (mode must be 'live'); `expect.byWcid` then counts them too. */
   spawn?: SpawnEntry[];
   expect?: { radiusM: number; byWcid: Record<string, number>; tolerancePct: number };
+  /**
+   * The spawned crowd FIGHTS the character for the whole measurement (perf-ablate's `ml-fight-replay-combat`): the stationarity gate does not apply (a fighting pack moves by design),
+   * and perf-ablate holds the run to a combat gate instead (tools/lib/combat-gate.ts: creatures engaged and chat lines appended in every slice). Needs `spawn`. The
+   * scenario's prep must make the character attackable and survivable, and the restore tool undoes it (COMBAT_PREP / COMBAT_RESTORE in the same file).
+   */
+  combat?: true;
 }
 
 /** Most objects one scenario may spawn: every one is a teleport, a command and a delete. */
@@ -300,13 +306,17 @@ export function validateScenario(raw: unknown): string[] {
     if (!((isNum(g) && Number.isInteger(g) && g >= 0) || (typeof g === 'string' && g.length > 0))) e.add('pins.dayGroup', 'must be a DAT index (integer >= 0) or a non-empty group name');
     if (pins.skyEmitters !== 'hidden' && pins.skyEmitters !== 'shown') e.add('pins.skyEmitters', 'must be "hidden" or "shown"');
   }
-  const pop = section(e, raw, 'population', ['mode', 'crowdId', 'spawn', 'expect']);
+  const pop = section(e, raw, 'population', ['mode', 'crowdId', 'spawn', 'expect', 'combat']);
   if (pop) {
     if (pop.mode !== 'live' && pop.mode !== 'hidden') e.add('population.mode', 'must be "live" or "hidden"');
     if (pop.crowdId !== undefined) {
       if (typeof pop.crowdId !== 'string' || !NAME_RE.test(pop.crowdId)) e.add('population.crowdId', 'must be lowercase letters, digits and hyphens, starting with a letter or digit');
     }
     if (pop.spawn !== undefined) validateSpawn(e, pop.spawn, pop.mode);
+    if (pop.combat !== undefined) {
+      if (pop.combat !== true) e.add('population.combat', 'must be true when present (omit it for a standing crowd)');
+      else if (pop.spawn === undefined) e.add('population.combat', 'needs population.spawn (a fight needs a crowd to fight)');
+    }
     if (pop.expect !== undefined) {
       if (!isObj(pop.expect)) e.add('population.expect', 'must be an object');
       else {
@@ -371,6 +381,7 @@ export function serializeScenario(s: PerfScenario): string {
       mode: s.population.mode,
       ...(s.population.crowdId === undefined ? {} : { crowdId: s.population.crowdId }),
       ...(s.population.spawn === undefined ? {} : { spawn: s.population.spawn.map(serializeSpawnEntry) }),
+      ...(s.population.combat === true ? { combat: true } : {}),
       ...(s.population.expect === undefined ? {} : { expect: { radiusM: s.population.expect.radiusM, byWcid: Object.fromEntries(Object.entries(s.population.expect.byWcid).sort(([a], [b]) => Number(a) - Number(b))), tolerancePct: s.population.expect.tolerancePct } }),
     },
     measure: { settleMs: s.measure.settleMs, secs: s.measure.secs, throttle: s.measure.throttle, motion: s.measure.motion },
@@ -746,6 +757,8 @@ async function gotoScenarioInner(
   if (s.population.spawn?.length && opts.spawn !== false) {
     const step = opts.spawn ?? (await import('./crowd-spawn.ts')).spawnCrowdTask;
     await step(page, s);
+    // A COMBAT scenario's pack was created standing (its prep says `@attackable off`); the fight starts now, after the spawn step has walked the character from stand to stand and before the pins.
+    if (s.population.combat === true) await runPrepTask(page, (await import('./combat-gate.ts')).COMBAT_START);
   }
   const applied = (await page.evaluate(applyPinsJs(s))) as PinState;
   const tierDeadline = Date.now() + (opts.settleTimeoutMs ?? GOTO_TIER_SETTLE_TIMEOUT_MS);

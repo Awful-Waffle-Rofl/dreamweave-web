@@ -13,11 +13,12 @@ import { TIER_ROWS } from '../packages/renderer/src/dreamweave/gfx/qualityTiers.
 import { presetEffects } from '../packages/renderer/src/dreamweave/gfx/GfxSettings.ts';
 import { acHeadingFromQuaternion } from '../packages/renderer/src/scene/AcHeading.ts';
 import {
-  SCENARIO_DIR, SETS_FILE, applyPinsJs, applyPinsTask, gotoScenarioTask, judgePins, parseTeleport, readPinsJs, readPinsTask, listScenarioNames, loadScenario, loadSet, parseScenario, readSets, quatForCompass,
+  SCENARIO_DIR, SETS_FILE, applyPinsJs, applyPinsTask, gotoScenarioTask, judgePins, parseTeleport, readPinsJs, readPinsTask, listScenarioNames, loadScenario, loadSet, needsLocalOnly, parseScenario, readSets, quatForCompass,
   serializeScenario, telelocFor, validateScenario, yawForCompass, type PerfScenario, type PinState,
 } from '../tools/lib/perf-scenario.ts';
 import { crowdScenarioFiles } from '../tools/gen-crowd-scenarios.ts';
-import { CREATURES, FAR_BAND_M, FRONT_M, NEAR_BAND_M, NEAR_COUNT, REPLAY_NAME, mlFightReplayFile, placeAll } from '../tools/gen-ml-fight-replay.ts';
+import { COMBAT_NAME, COMBAT_SETTLE_MS, CREATURES, FAR_BAND_M, FRONT_M, NEAR_BAND_M, NEAR_COUNT, REPLAY_NAME, mlFightReplayCombatFile, mlFightReplayFile, placeAll } from '../tools/gen-ml-fight-replay.ts';
+import { COMBAT_PREP, COMBAT_RESTORE, COMBAT_START } from '../tools/lib/combat-gate.ts';
 import { parseRestoreArgs, restoreGameUrl, restoreSession } from '../tools/perf-crowd-restore.ts';
 import { perfLoginUrl } from '../tools/lib/perf-login-url.ts';
 import { cmdCheck, cmdImport, cmdList } from '../tools/perf-scenario.ts';
@@ -25,7 +26,7 @@ import { CrowdTargetError, assertLocalCrowdTarget, planSpawns, restoreOwedPath, 
 import { farLimitBoom } from '../packages/renderer/src/dreamweave/perf/cameraFarLimit.ts';
 import { RealmError, parseRealmLine, restoreRealmTask } from '../tools/lib/perf-realm.ts';
 
-const SEEDS = ['a9b4-census', 'crowd-npcs', 'dungeon-1', 'holtburg-away', 'holtburg-town-view', 'ml-fight', 'ml-fight-replay', 'tent-a1a4', 'town-40fps', 'town-noon'];
+const SEEDS = ['a9b4-census', 'crowd-npcs', 'dungeon-1', 'holtburg-away', 'holtburg-town-view', 'ml-fight', 'ml-fight-replay', 'ml-fight-replay-combat', 'tent-a1a4', 'town-40fps', 'town-noon'];
 /** The nine scenarios tools/gen-crowd-scenarios.ts writes (the crowd perf matrix); every per-scenario check below runs over them too. */
 const CROWD_MATRIX = ['crowd-ml-n0-day', 'crowd-ml-n0-night', 'crowd-ml-n20-day', 'crowd-ml-n20-night', 'crowd-ml-n40-day', 'crowd-ml-n40-night', 'crowd-exc-n0', 'crowd-exc-n20', 'crowd-exc-n40'];
 const ALL = [...SEEDS, ...CROWD_MATRIX].sort();
@@ -54,9 +55,11 @@ describe('seeds', () => {
     expect(loadSet('crowd-matrix')).toEqual(CROWD_MATRIX);
     // ml-fight (the owner's stage capture of a 49-creature fight at Marae Lassel) is in `captures` only: the pack was a passing fight on stage that no local server holds, so it is run by name where that pack stands
     // ml-fight-replay is its twin: the same pack stood on the LOCAL server by a spawn plan (tools/gen-ml-fight-replay.ts), so it spawns objects and is run by name too
-    expect(loadSet('captures')).toEqual(['ml-fight', 'ml-fight-replay']);
+    // ml-fight-replay-combat is the same pack FIGHTING the character (population.combat), so it also needs the local server, a Developer account and the restore (@ungod)
+    expect(loadSet('captures')).toEqual(['ml-fight', 'ml-fight-replay', 'ml-fight-replay-combat']);
     expect(loadSet('nightly')).not.toContain('ml-fight');
     expect(loadSet('nightly')).not.toContain('ml-fight-replay');
+    expect(loadSet('nightly')).not.toContain('ml-fight-replay-combat');
     expect([...loadSet('nightly'), ...loadSet('crowd'), ...loadSet('pinned'), ...loadSet('captures'), ...loadSet('crowd-matrix')].sort()).toEqual(ALL);
     for (const n of loadSet('nightly')) expect(loadScenario(n).population.spawn, n).toBeUndefined();
     expect(() => loadSet('nope')).toThrow(/no set/);
@@ -1125,5 +1128,84 @@ describe('ml-fight-replay (tools/gen-ml-fight-replay.ts: the 49-creature fight o
       st.teleloc = telelocFor(t.cell, t.x + 1, t.y, t.z, st.heading);
       expect(evidenceProblems(base, edited).join('\n')).toMatch(/file: stand .* has no record/);
     });
+  });
+});
+
+describe('ml-fight-replay-combat (the same pack, fighting: population.combat, tools/lib/combat-gate.ts)', () => {
+  const combat = (): PerfScenario => loadScenario('ml-fight-replay-combat');
+  const replay = (): PerfScenario => loadScenario('ml-fight-replay');
+  it('the committed file is byte-identical to what the generator makes, and the generator\'s --check covers BOTH files', () => {
+    expect(COMBAT_NAME).toBe('ml-fight-replay-combat');
+    expect(readFileSync(join(SCENARIO_DIR, 'ml-fight-replay-combat.json'), 'utf8')).toBe(mlFightReplayCombatFile());
+    const src = readFileSync(join(SCENARIO_DIR, '..', '..', 'tools', 'gen-ml-fight-replay.ts'), 'utf8');
+    expect(src).toMatch(/\{ name: REPLAY_NAME, text: mlFightReplayFile\(\) \}/);
+    expect(src).toMatch(/\{ name: COMBAT_NAME, text: mlFightReplayCombatFile\(\) \}/);
+  });
+  it('it differs from the replay in EXACTLY name, prep, population.combat, measure.settleMs and notes: same places, wcids, pins, camera, realm and crowd ledger', () => {
+    const r = replay(), c = combat();
+    const strip = (s: PerfScenario) => { const o = clone(s) as any; delete o.name; delete o.prep; delete o.notes; delete o.population.combat; delete o.measure.settleMs; return o; };
+    expect(strip(c)).toEqual(strip(r));
+    expect(c.population.crowdId).toBe('ml-fight-replay'); // one ledger: the two cannot both be standing at once, and a restore of either removes the pack
+    expect(planSpawns(c)).toEqual(planSpawns(r));
+    expect(planSpawns(c)).toHaveLength(49);
+    expect(c.population.combat).toBe(true);
+    expect(r.population.combat).toBeUndefined();
+  });
+  it('prep is the pinned command list (attackable off for the spawn, god for survival); the fight starts with @attackable on; the restore is @ungod; all validate as prep commands', () => {
+    expect(COMBAT_PREP).toEqual(['@attackable off', '@god']);
+    expect(COMBAT_START).toEqual(['@attackable on']);
+    expect(COMBAT_RESTORE).toEqual(['@ungod']);
+    expect(combat().prep).toEqual(['@attackable off', '@god']);
+    expect(validateScenario(JSON.parse(serializeScenario(combat())))).toEqual([]);
+  });
+  it('settleMs is the documented upper bound for the far band (55 m at a 2 m/s run is 27.5 s) and never below the replay\'s', () => {
+    expect(COMBAT_SETTLE_MS).toBe(30_000);
+    expect(combat().measure.settleMs).toBe(30_000);
+    expect(combat().measure.settleMs).toBeGreaterThanOrEqual(replay().measure.settleMs);
+    expect(FAR_BAND_M[1] / 2 * 1000).toBeLessThan(COMBAT_SETTLE_MS);
+  });
+  it('population.combat validates: true only, and only with a spawn plan; it round-trips; a scenario without it serializes byte-identically', () => {
+    const c = clone(combat()) as any;
+    expect(validateScenario(c)).toEqual([]);
+    c.population.combat = false; expect(validateScenario(c).join()).toMatch(/population\.combat: must be true/);
+    c.population.combat = 'yes'; expect(validateScenario(c).join()).toMatch(/population\.combat: must be true/);
+    const noSpawn = clone(seed()) as any; noSpawn.population.combat = true;
+    expect(validateScenario(noSpawn).join()).toMatch(/population\.combat: needs population\.spawn/);
+    expect(serializeScenario(parseScenario(serializeScenario(combat())))).toBe(serializeScenario(combat()));
+    expect(serializeScenario(replay())).not.toMatch(/combat/);
+    expect(serializeScenario(seed())).not.toMatch(/combat/);
+  });
+  it('goto sends @attackable on AFTER the spawn step and BEFORE the pins; a standing scenario never sends it', async () => {
+    const events: string[] = [];
+    const w = fakeWindow({ cell: 0xA9B30012, x: 48, y: 30 });
+    const page = { evaluate: async (js: string) => { events.push(js.includes('@attackable on') ? 'attackable-on' : /setPreset|gfxabTierOptions/.test(js) ? 'pins' : 'other'); return runInNewContext(js, ctx(w)); }, waitForTimeout: async () => {} };
+    const s = clone(loadScenario('crowd-npcs')) as PerfScenario;
+    s.population.combat = true;
+    await gotoScenarioTask(page, s, { spawn: async () => { events.push('spawn'); } });
+    expect(events.filter((e) => e === 'attackable-on')).toHaveLength(1);
+    expect(events.indexOf('attackable-on')).toBeGreaterThan(events.indexOf('spawn'));
+    expect(events.indexOf('attackable-on')).toBeLessThan(events.indexOf('pins'));
+    const plain: string[] = [];
+    const page2 = { evaluate: async (js: string) => { plain.push(js); return runInNewContext(js, ctx(w)); }, waitForTimeout: async () => {} };
+    await gotoScenarioTask(page2, loadScenario('crowd-npcs'), { spawn: async () => undefined });
+    expect(plain.some((j) => j.includes('@attackable on'))).toBe(false);
+  });
+  it('perf-crowd-restore --restore sends @ungod BEFORE @attackable on and @telerealm 0 when a combat scenario is in the list, and exactly the old commands when none is', async () => {
+    const r = realmWorld({ start: 1, lagWaits: 1 });
+    const noRestoreDeps = { goto: async () => ({ arrived: true }), cleanup: async () => ({ remaining: 0 }), sweep: async () => ({ remaining: 0 }), log: () => undefined, err: () => undefined };
+    const o = { crowds: ['ml-fight-replay-combat'], sweep: false, restore: true, home: 'town-noon' };
+    expect(await restoreSession(r.page, o, [combat()], null, noRestoreDeps)).toBe(0);
+    expect(sends(r.calls).filter((c) => c !== '@realm')).toEqual(['@ungod', '@attackable on', '@telerealm 0']);
+    const r2 = realmWorld({ start: 1, lagWaits: 1 });
+    expect(await restoreSession(r2.page, { ...o, crowds: ['ml-fight-replay'] }, [replay()], null, noRestoreDeps)).toBe(0);
+    expect(sends(r2.calls).filter((c) => c !== '@realm')).toEqual(['@attackable on', '@telerealm 0']);
+  });
+  it('restoreRealmTask: a `before` list goes first, in order; an unset list changes nothing', async () => {
+    const r = realmWorld({ start: 0 });
+    await restoreRealmTask(r.page, { before: ['@ungod'] });
+    expect(sends(r.calls).filter((c) => c !== '@realm')).toEqual(['@ungod', '@attackable on']);
+  });
+  it('the combat scenario needs the local server like every spawning scenario (needsLocalOnly)', () => {
+    expect(needsLocalOnly(combat())).toBe(true);
   });
 });

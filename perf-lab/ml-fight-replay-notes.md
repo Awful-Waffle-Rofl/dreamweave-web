@@ -48,7 +48,7 @@ Not by anything in the code, as far as it can be read; this is NOT verified live
 
 - The gate: `tools/perf-ablate.ts` reads the ledger's crowd after the settle and again after the last slice (`judgeStationarity`, `tools/lib/crowd-spawn.ts`, tolerance `STATIONARY_TOL_M` 0.5 m horizontal), and a crowd that moved, lost or gained a member makes the exit code 3 (`crowdMoved`). `ablate.json` is written BEFORE that exit code is decided, so a moved crowd costs the verdict, not the data.
 - The hostile pack ignores the account. The prep is `@attackable off`; ACE's own help text for it is "monsters will ignore you" (AdvocateCommands.cs `HandleAttackable`). In `Monster_Awareness.cs` a monster's spawn scan skips a player that is not Attackable (`CheckTargets_Inner`, the `player.Attackable` test) and `GetAttackTargets` drops non-attackable creatures. All seven weenies have no FoeType (PropertyInt 73) and no Faction1Bits (281), no emotes and no Tolerance, so nothing sends them at each other either [drv from the DB rows; I did not trace the visible-target set a monster scans].
-- So the pack should stand where it was made, and the existing gate and the existing prep are used unchanged. No opt-out field was added. If a live run shows the pack moving anyway, the right response is to find what woke it, not to loosen the gate; a per-scenario opt-out would then be the change, and it would make the slices a measurement of a changing scene.
+- So the pack should stand where it was made, and the existing gate and the existing prep are used unchanged. No opt-out field was added. If a live run shows the pack moving anyway, the right response is to find what woke it, not to loosen the gate; a per-scenario opt-out would then be the change, and it would make the slices a measurement of a changing scene. That opt-out now exists for the combat variant only (`population.combat`, section "ml-fight-replay-combat" below); this scenario still uses the unchanged gate.
 
 Measurement caveat this implies: a pack that ignores the player is a STANDING pack. The capture was a fight. The replay has no attack animations, spell or missile effects, hit particles, damage text or corpses, so it prices the creatures' bodies, lights and idle animation, not combat effects. The capture's 20s FPS may include costs the replay does not reproduce.
 
@@ -75,3 +75,40 @@ npx tsx tools/perf-crowd-restore.ts --crowd ml-fight-replay --restore       # af
 with the matrix runner's environment (`AC_ATTACH`, `AC_BASE`, `AC_BRIDGE=ws://127.0.0.1:9090`, `AC_ACCOUNT=perfacjs`). The first live run should also look for the log lines `[realm] confirmed`, `[prep] @attackable off` and `crowd stationarity: stationary (49 member(s)`.
 
 If the server has not seen these wcids or this landblock in realm 1 since the last content change, `@clearcache` and a `reload-landblock` first (the weenie cache negatively caches).
+
+## ml-fight-replay-combat (the pack fights the character)
+
+Why: the owner's 20-24 fps was a fight with about 49 hostile creatures; the replay above stands the same pack still, so it cannot show what a fight adds (remote transitions, chat lines, the combat overlay, hit and spell particles). `ml-fight-replay-combat` is generated from the replay by `buildMlFightReplayCombat` in `tools/gen-ml-fight-replay.ts`, so the positions, wcids, pins, camera, realm and crowd ledger (`crowdId ml-fight-replay`, one ledger for both) are shared by construction. A test pins that the two files differ in exactly name, prep, `population.combat`, `measure.settleMs` and notes.
+
+### Commands (ACE handlers read in the local worktree, no live run)
+
+| Command | Sent | ACE handler |
+| --- | --- | --- |
+| `@attackable off` | prep, before the teleport (the pack is created standing, as for the replay) | `Source/ACE.Server/Command/Handlers/AdvocateCommands.cs:16-40` (`HandleAttackable`: `UpdateProperty(PropertyBool.Attackable, false)`); the monster-side gate is `Monster_Awareness.cs:567` (`player.Attackable`) |
+| `@god` | prep | `Source/ACE.Server/Command/Handlers/AdminCommands.cs:3117` (`HandleGod`: saves the old stats in `GodState`, then sets attributes and skills far above max) |
+| `@attackable on` | by goto after the spawn step, before the pins: the fight starts here | same handler, `on` branch |
+| `@ungod` | restore, before `@attackable on` and `@telerealm 0` | `AdminCommands.cs:3281` (`HandleUngod`: restores `GodState`; answers "Can't get any more ungodly" when there is none) |
+
+Why `@god` and not `@neversaydie` (decision flagged for the owner): `@neversaydie` (`SentinelCommands.cs:107`) sets `Invincible`, and an Invincible player returns before damage is applied (`Player_Combat.cs:817`, `DamageEvent.cs:440-441`), so there would be no damage lines, no combat text and no hit effects, and the chat and overlay rows would be vacuous. `@god` keeps the combat flow (attack animations, evade lines and evade combat text) and makes the character survive by stats; its own help text warns the state can be hard to recover, so the restore is `@ungod`, wired into `perf-crowd-restore --restore` for any combat scenario in the `--crowd` list. The lighter alternative, with no combat lines at all, is prep `@neversaydie on` and restore `@neversaydie off`. [drv from the handler reads: the exact message mix a `@god` character receives (mostly evades, few or no damage lines) was not observed live.]
+
+### Settle
+
+`measure.settleMs` is 30000 (the replay's is 15000). The fight starts AFTER the spawn step; the near band (3.5-15 m) engages within seconds and the far band is 20-55 m away. At an assumed 2 m/s that is at most 27.5 s, so 30 s is an upper bound for the far band, not a measured arrival. [?] The creatures' real run speed and whether the Drumtaken wcids aggro an `@attackable on` account at 55 m were not read from the server: the first live run reads `combat.engaged` per slice in `ablate.json` and the settle is tuned from it.
+
+### The gate (`population.combat`)
+
+Additive and opt-in. The stationarity refusal (`crowdMoved` in `tools/perf-ablate.ts`) is bypassed ONLY when the scenario declares `population.combat: true`; `crowd` still records the standing-crowd reading as information; nothing else is relaxed (pins drift, a failing control, an all-vacuous run and the restore check still refuse). The opt-out is replaced by the combat gate in `tools/lib/combat-gate.ts`: at the end of every slice the crowd is read and counted within 4 m (`COMBAT_ENGAGE_M`, [?] tuned by the first live run) of the character, and the chat-append meter runs on every slice. A slice with no creature in range, a base slice with no chat line, or a missing reading refuses the run (exit 3, numbers kept). The verdict is `combat` in `ablate.json` and a COMBAT line in the summary.
+
+### Rows for a fight
+
+`remote.transition.off`, `chat.append.off`, `combat.overlay.off`, `particles.update.off` (catalog notes in `tools/lib/ablations.ts`). The chat cost happens in network-message tasks outside the frame loop, so the `work` metric (the frame phases) cannot see it: `chat.append.off` carries a meter (lines per second, ms spent inside the real append, long-animation-frame and long-task totals when the browser supports them) and reports the rAF and frame-interval p50/p95 of both arms, which are the numbers to read for that row.
+
+### Live run (do not run unattended)
+
+```
+cd <the worktree>
+npx tsx tools/perf-ablate.ts --scenario ml-fight-replay-combat --ablate lights.weapons.off,lights.setup.off,lights.all.off,shadows.off,shadows+lights.off,objects.anim,objects.hidden,particles.hidden,remote.transition.off,chat.append.off,combat.overlay.off,particles.update.off --slices 8 --label ml-fight-replay-combat-<sha8>
+npx tsx tools/perf-crowd-restore.ts --crowd ml-fight-replay-combat --restore       # afterwards: @ungod, @attackable on, realm 0
+```
+
+Expect in the log: `COMBAT scenario: the stationarity refusal is off, the combat gate is armed` and `combat gate: a fight happened in every slice`. Never compare a combat run's numbers with the standing replay's.
