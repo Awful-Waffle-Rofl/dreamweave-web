@@ -483,6 +483,11 @@ describe('describeFalseCulls: a dry tag on a draw that reached the final image',
     expect(n).toContain('not suspects: tree [server] pose 0 pass 0');
     expect(n).not.toContain('rock [server] pose');
   });
+  it('an unnamed mesh is still identified: its path, position, bound and material are in the note', () => {
+    const tt: ObjectTable = { objects: [{ ...obj('', 'S', 0, 1), p: ['bldg_a9b4', 'mesh3'], pos: [4243.2, 2655, 12.5] }], subsystems: ['env-cell'], materials: [mat('MeshLambertMaterial')] };
+    const n = describeFalseCulls('L', 'indoor ', [pose(58, [[0, 0, REASON.visible, FLAG.tagged, 1, 294.8]])], tt)!;
+    expect(n).toContain('(unnamed) [env-cell] pose 58 pass 0 (path bldg_a9b4/mesh3, kind S, at 4243.2 2655 12.5, radius 294.8, material MeshLambertMaterial)');
+  });
   it('a caster-kept tag (tagged | casterKept, and the 32-only rows of older files) is named too (F1)', () => {
     const poses = [pose(0, [R(0, REASON.visible, 1, FLAG.tagged | FLAG.casterKept), R(1, REASON.visible, 1, FLAG.casterKept), R(2, REASON.visible, 1)])];
     const n = describeFalseCulls('L', '', poses, t)!;

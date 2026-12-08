@@ -434,15 +434,19 @@ export function renderSweepHtml(file: SweepFile): string {
  * visible only through its precision rescue, so it is named as such and never hidden). `label` is the group's prefix ('indoor ' or '').
  */
 export function describeFalseCulls(location: string, label: string, mine: readonly PoseRecord[], table: ObjectTable): string | null {
-  const tv: Array<{ pose: number; pass: number; name: string; sub: string; precision: boolean }> = [];
+  const tv: Array<{ pose: number; pass: number; name: string; sub: string; precision: boolean; detail: string }> = [];
   for (const p of mine) for (const q of p.rounds) for (const row of q.rows) {
     if (!(row[3] & TAGGED_ANY) || row[2] !== REASON.visible) continue;
     const o = table.objects[row[0]];
-    tv.push({ pose: p.index, pass: q.pass?.index ?? 0, name: o ? o.n : '?', sub: o ? (table.subsystems[o.s] ?? '?') : '?', precision: (row[3] & FLAG.precision) !== 0 });
+    // A mesh with no name of its own is still findable: its parent path, where it sits (world x y z) and how big its bound is, and its material.
+    const m = table.materials[row[1]];
+    const at = o ? o.pos.map((v) => Math.round(v * 10) / 10).join(' ') : '?';
+    const detail = o ? `path ${o.p.join('/') || '-'}, kind ${o.k}, at ${at}, radius ${row[5]}, material ${m ? m.type : '?'}` : 'no object entry';
+    tv.push({ pose: p.index, pass: q.pass?.index ?? 0, name: o ? (o.n || '(unnamed)') : '?', sub: o ? (table.subsystems[o.s] ?? '?') : '?', precision: (row[3] & FLAG.precision) !== 0, detail });
   }
   if (tv.length === 0) return null;
   const hard = tv.filter((t) => !t.precision);
-  return `${location}: DRY TAGS ON VISIBLE DRAWS (false culls): ${tv.length} tagged draws reached a pixel of the final image, in ${new Set(tv.map((t) => t.pose)).size} of ${mine.length} ${label}poses; ${tv.length - hard.length} of them are LEQUAL precision suspects; ${hard.length ? `not suspects: ${hard.slice(0, 8).map((t) => `${t.name} [${t.sub}] pose ${t.pose} pass ${t.pass}`).join(', ')}` : 'none else'}`;
+  return `${location}: DRY TAGS ON VISIBLE DRAWS (false culls): ${tv.length} tagged draws reached a pixel of the final image, in ${new Set(tv.map((t) => t.pose)).size} of ${mine.length} ${label}poses; ${tv.length - hard.length} of them are LEQUAL precision suspects; ${hard.length ? `not suspects: ${hard.slice(0, 8).map((t) => `${t.name} [${t.sub}] pose ${t.pose} pass ${t.pass} (${t.detail})`).join(', ')}` : 'none else'}`;
 }
 
 export function summarizePose(p: PoseRecord, camera: PoseSummary['camera'], keepRows: boolean): PoseSummary {
