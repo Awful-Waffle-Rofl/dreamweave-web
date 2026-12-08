@@ -3,7 +3,7 @@
  * asset, no script). Pure functions over SweepFile; tests/verify-visibility-sweep-lib.ts pins the shape.
  */
 import {
-  MS_PER_90_DRAWS, REASON, REASON_LABEL, REASON_NAMES, WASTE_CODES, WHY_NAMES,
+  MS_PER_90_DRAWS, REASON, comparePopulation, REASON_LABEL, REASON_NAMES, WASTE_CODES, WHY_NAMES,
   type GpuInfo, type PassRecord, type PoseRecord, type ReasonName, type SweepAggregate, type SweepRound, type UnjudgedPass, type Why5Sample,
 } from './visibility-sweep-lib.ts';
 
@@ -178,6 +178,25 @@ function sideBySideHtml(trusted: SweepAggregate, all: SweepAggregate | undefined
 }
 
 /** Console lines for one location. */
+/**
+ * Footnotes every location group whose scene population differs from the baseline sweep file's (F6): two arms of an A/B must have looked at the same crowd, or their draw
+ * and GPU numbers say nothing about the switch. Notes land in the location's (or group's) own notes, so the summary and the HTML both carry them. Returns the notes added.
+ */
+export function applyPopulationBaseline(results: LocationResult[], baseline: SweepFile): string[] {
+  const added: string[] = [];
+  for (const l of results) {
+    const b = baseline.locations.find((x) => x.name === l.name);
+    if (!b) { const m = `${l.name}: not in the baseline file, the population was not compared`; l.notes.push(m); added.push(m); continue; }
+    const groups: Array<[string, SweepAggregate | undefined, SweepAggregate | undefined, string[]]> = [['', b.aggregate, l.aggregate, l.notes]];
+    if (l.indoor && b.indoor) groups.push(['indoor ', b.indoor.aggregate, l.indoor.aggregate, l.indoor.notes]);
+    for (const [label, ba, ca, notes] of groups) {
+      if (label === '' && l.kind === 'pinned') continue; // a pinned row IS its indoor group
+      for (const d of comparePopulation(ba?.population, ca?.population)) { const m = `${l.name}: POPULATION MISMATCH vs the baseline (${label}poses), arms are not comparable: ${d}`; notes.push(m); added.push(m); }
+    }
+  }
+  return added;
+}
+
 export function formatLocationSummary(l: LocationResult): string[] {
   const a = l.aggregate;
   const out: string[] = [];

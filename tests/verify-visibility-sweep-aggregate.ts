@@ -4,9 +4,10 @@
  */
 import { describe, expect, it } from 'vitest';
 import {
-  FLAG, REASON, aggregateSweep, drawsToMs, percentile, selectPositions, yawHeadings, MS_PER_90_DRAWS,
+  FLAG, REASON, TAGGED_ANY, aggregateSweep, comparePopulation, populationOf, drawsToMs, percentile, selectPositions, yawHeadings, MS_PER_90_DRAWS,
   type Candidate, type ObjectTable, type PoseRecord, type SweepMaterial, type SweepObject, type SweepRound, type SweepRow,
 } from '../tools/lib/visibility-sweep-lib.ts';
+import { applyPopulationBaseline } from '../tools/lib/visibility-sweep-report.ts';
 import { bucketChartSvg, formatLocationSummary, indoorTotals, rankIndoorPoses, renderSweepHtml, summarizePose, type LocationResult, type PoseSummary, type SweepFile } from '../tools/lib/visibility-sweep-report.ts';
 import type { PassRecord } from '../tools/lib/visibility-sweep-lib.ts';
 import { locationKind, parseArgs, planLocation, utcStamp } from '../tools/visibility-sweep.ts';
@@ -126,6 +127,17 @@ describe('aggregateSweep', () => {
     expect(g.topSetups.objects).toEqual([]);
     expect(g.neverVisible).toEqual([]);
     expect(g.objects.find((o) => o.key.includes('|B|'))!.taggedZero).toBe(2);
+  });
+  it('a caster-kept tag counts as tagged, in the rankings and the buckets; a 32-only row from an older sweep file does too (F1)', () => {
+    const t2 = table(['A', 'B', 'C']);
+    // current rows carry tagged AND casterKept (48); files written before the fix carry casterKept alone (32)
+    const g = aggregateSweep([pose(0, [R(0, 0, 1), R(1, REASON.objects, 0, FLAG.tagged | FLAG.casterKept), R(2, REASON.objects, 0, FLAG.casterKept)]), pose(1, [R(0, 0, 1), R(1, REASON.objects, 0, FLAG.tagged | FLAG.casterKept), R(2, REASON.objects, 0, FLAG.casterKept)])], t2);
+    expect(TAGGED_ANY).toBe(48);
+    expect(g.wastedMean).toBe(2);
+    expect(g.wastedUntaggedMean).toBe(0);
+    const obs = g.buckets.find((b) => b.name === 'objects')!;
+    expect([obs.mean, obs.taggedMean, obs.untaggedMean]).toEqual([2, 2, 0]);
+    expect(g.topObjects.objects).toEqual([]);
   });
   it('precision suspects are averaged over trusted poses', () => {
     const g = aggregateSweep([pose(0, [R(0, 0, 1)], { rounds: [round([R(0, 0, 1)], { suspects: 3 })] }), pose(1, [R(0, 0, 1)])], table(['A']));
@@ -457,3 +469,62 @@ describe('aggregateSweep subsystem matrix', () => {
   });
 });
 
+
+describe('the per-arm population check (F6)', () => {
+  const pass = (kind: 'backdrop' | 'cell' | 'outdoor', draws: number, serverObjects: number): PassRecord => ({ index: 0, kind, group: 0, scissor: null, real: draws, draws, tris: 0, gpuMs: null, bySub: [['server-object', serverObjects, 0], ['terrain-base', draws - serverObjects, 0]], judged: true, reason: null, codes: null });
+  const withPasses = (i: number, passes: PassRecord[]) => pose(i, [R(0, 0, 1)], { indoor: true, passes });
+  // pose 0 has a backdrop (its 40 server-object draws are the backdrop's, which a clip may remove: not counted), poses 1 and 2 have none
+  const arm = (cellObjects: number, noBackdropObjects: number) => [
+    withPasses(0, [pass('backdrop', 100, 40), pass('cell', 20, cellObjects)]),
+    withPasses(1, [pass('cell', 20 + noBackdropObjects, noBackdropObjects)]),
+    withPasses(2, [pass('cell', 40 + noBackdropObjects, noBackdropObjects)]),
+  ];
+  it('counts server-object draws outside the backdrop pass and the draws of poses that have no backdrop', () => {
+    const p = populationOf(arm(6, 10));
+    expect(p.poses).toBe(3);
+    expect(p.serverObjectDrawsMean).toBeCloseTo((6 + 10 + 10) / 3);
+    expect(p.noBackdropPoses).toBe(2);
+    expect(p.noBackdropDrawsMean).toBe(40); // (30 + 50) / 2
+  });
+  it('a backdrop clip that removes only backdrop draws leaves the population unchanged', () => {
+    const off = populationOf(arm(6, 10));
+    const clipped = populationOf([withPasses(0, [pass('backdrop', 40, 10), pass('cell', 20, 6)]), ...arm(6, 10).slice(1)]);
+    expect(comparePopulation(off, clipped)).toEqual([]);
+  });
+  it('a crowd that came and went is named, and so is a baseline without the data', () => {
+    const notes = comparePopulation(populationOf(arm(6, 10)), populationOf(arm(6, 60)));
+    expect(notes.length).toBe(2);
+    expect(notes[0]).toMatch(/server-object draws per pose outside the backdrop pass: 8\.7 in the baseline, 42\.0 here/);
+    expect(notes[1]).toMatch(/draws per pose on poses with no backdrop pass: 40\.0 in the baseline, 90\.0 here/);
+    expect(comparePopulation(undefined, populationOf(arm(6, 10)))[0]).toMatch(/no population data/);
+    expect(comparePopulation(populationOf([]), populationOf([])), 'two empty arms agree').toEqual([]);
+  });
+  it('a difference inside 5 percent (or 3 draws) passes', () => {
+    expect(comparePopulation(populationOf(arm(6, 10)), populationOf(arm(7, 11)))).toEqual([]);
+  });
+  it('applyPopulationBaseline footnotes the location and its indoor group, once each, and says when a location is missing', () => {
+    const t2 = table(['A']);
+    const mk = (cellObjects: number, noBackdropObjects: number, name = 'town-noon'): LocationResult => {
+      const a = aggregateSweep(arm(cellObjects, noBackdropObjects), t2);
+      return { name, kind: 'town', scenario: name, want: { poses: 3, positions: 1, yaws: 3 }, candidates: { tested: 1, found: 1, road: 0 }, positionsUsed: 1, teleportFailures: 0,
+        trusted: true, posesCaptured: 3, posesTrusted: 3, trustedShare: 1, aborted: null, aggregate: a, indoor: { want: { poses: 3, positions: 1, yaws: 3 }, candidates: { tested: 1, found: 1, road: 0 }, positionsUsed: 1, trusted: true, posesCaptured: 3, posesTrusted: 3, trustedShare: 1, aborted: null, aggregate: a, poses: [], notes: [] } as never, poses: [], notes: [], secondsPerPose: 1, wallSeconds: 1 };
+    };
+    const file = (l: LocationResult): SweepFile => ({ schema: 1, kind: 'visibility-sweep', at: '', label: null, buildId: '', renderer: null, options: {}, method: [], locations: [l], trusted: true, untrustedReasons: [], partial: false });
+    const same = mk(6, 10);
+    expect(applyPopulationBaseline([same], file(mk(6, 10)))).toEqual([]);
+    expect(same.notes).toEqual([]);
+    const drift = mk(6, 60);
+    const added = applyPopulationBaseline([drift], file(mk(6, 10)));
+    expect(added.length).toBe(4);
+    expect(drift.notes.length).toBe(2);
+    expect(drift.notes[0]).toContain('POPULATION MISMATCH');
+    expect(drift.indoor!.notes.length).toBe(2);
+    const other = mk(6, 10, 'other');
+    expect(applyPopulationBaseline([other], file(mk(6, 10)))[0]).toMatch(/not in the baseline file/);
+  });
+  it('parseArgs reads --baseline', () => {
+    expect(parseArgs([]).baseline).toBeNull();
+    expect(parseArgs(['--baseline', 'x/y.json']).baseline).toMatch(/x\/y\.json$/);
+    expect(() => parseArgs(['--baseline'])).toThrow();
+  });
+});
