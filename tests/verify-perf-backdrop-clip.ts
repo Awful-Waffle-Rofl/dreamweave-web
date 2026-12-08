@@ -9,16 +9,14 @@
  *  - no clipping at all without portal data or when the near plane leaves the eye's cell;
  *  - a hidden shadow caster stays on the shadow pass's list for that render, and is gone from it after.
  */
-import { readFileSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import * as THREE from 'three';
 import {
   BACKDROP_CLIP_PAD, backdropTrace, boxNdcRect, FULL_VIEW, materialSeesThrough, mergeOpenings, PASS_OUTSIDE, renderIndoorView, seeThroughBoxes,
   type BackdropClipFrame, type CellPortalView, type ClipRect, type IndoorViewContext, type PortalGraph,
 } from '../packages/renderer/src/scene/IndoorView.js';
-import { BackdropClip, WOULD_CULL_KEY, cullableMesh, meshWorldSphere } from '../packages/renderer/src/dreamweave/world/backdropClip.js';
+import { BackdropClip, WOULD_CULL_KEY, backdropClipHook, cullableMesh, meshWorldSphere, startWorldFrame } from '../packages/renderer/src/dreamweave/world/backdropClip.js';
+import { resetEdition, setEdition } from '../packages/renderer/src/dreamweave/edition.js';
 import { cullHiddenCasters, sunShadowsLive } from '../packages/renderer/src/dreamweave/gfx/shadows/live.js';
 import { EnvCellRenderer, finishHoleBoxes, HOLE_BOX_CAP } from '../packages/renderer/src/world/EnvCellRenderer.js';
 import { createStubRenderer, GL_COLOR_BUFFER_BIT } from './_harness/stubGl.js';
@@ -720,16 +718,38 @@ describe('PVS cells the flood did not reach are interior geometry, not landscape
 });
 
 describe('review round 2 (#327): F3 frame ordering and hook wiring, F4 no per-frame allocation when off', () => {
-  const MAIN_TS = readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), '..', 'packages/renderer/src/main.ts'), 'utf-8');
+  it('F3: startWorldFrame runs the clip reset, then the indoor view refresh, then the doorway cull', () => {
+    const calls: string[] = [];
+    const clip = new BackdropClip();
+    const real = clip.reset.bind(clip);
+    clip.reset = () => { calls.push('reset'); real(); };
+    startWorldFrame(clip, { updateIndoorView: () => calls.push('updateIndoorView'), doorwayCull: () => calls.push('doorwayCull') });
+    expect(calls).toEqual(['reset', 'updateIndoorView', 'doorwayCull']);
+  });
 
-  it('F3: the frame resets the clip BEFORE updateIndoorView and the doorway cull tag (a later reset would delete the doorway cull fresh tags at expire)', () => {
-    expect(MAIN_TS.split('backdropClip.reset();').length - 1, 'one reset call in main.ts').toBe(1);
-    expect(/backdropClip\.reset\(\);[\s\S]{0,400}?updateIndoorView\(\);[\s\S]{0,200}?applyDoorwayRectCull\(\);/.test(MAIN_TS)).toBe(true);
+  it('F3: a mesh the clip tagged last frame and the doorway cull tags this frame keeps its tag: the reset deletes the clip\'s old key BEFORE the doorway cull writes the new one', () => {
+    const w = world();
+    const clip = new BackdropClip(); clip.clipDebug = true; clip.clipDry = true;
+    w.scene.updateMatrixWorld();
+    const kids = w.scene.children;
+    const mk = (openings: ClipRect[]): BackdropClipFrame => ({ scene: w.scene, camera: cam(), kids, shown: kids.map(() => true), pass: kids.map((k) => (k === w.cell ? 0 : PASS_OUTSIDE)), pvs: kids.map(() => false), openings, mode: clip.mode() });
+    // frame N: a small opening, so the dry clip tags B (outside it) and owns that key
+    clip.begin(mk([{ x0: -0.1, y0: -0.1, x1: 0.1, y1: 0.1 }])).end();
+    expect(w.backdrop.B.userData[WOULD_CULL_KEY]).toBe(true);
+    // frame N+1: the whole view is an opening, so the clip tags nothing; the doorway cull tags B itself, in its own step of the frame
+    startWorldFrame(clip, { updateIndoorView: () => undefined, doorwayCull: () => { w.backdrop.B.userData[WOULD_CULL_KEY] = true; } });
+    clip.begin(mk([{ x0: -1, y0: -1, x1: 1, y1: 1 }])).end();
+    expect(w.backdrop.B.userData[WOULD_CULL_KEY], 'the doorway cull\'s tag survives the clip\'s reset and begin').toBe(true);
   });
 
   it('F4: the indoor context carries the clip hook only in the DreamWeave edition', () => {
-    expect(/portalGraph: indoorViewGraph \?\? undefined,\s*(\/\/[^\n]*\n\s*)*backdropClip: isDreamWeave\(\) \? backdropClip : undefined,/.test(MAIN_TS)).toBe(true);
-    expect(/^\s*backdropClip,$/m.test(MAIN_TS), 'no unconditional wiring').toBe(false);
+    const clip = new BackdropClip();
+    try {
+      setEdition({ edition: 'dreamweave', features: { automation: false } });
+      expect(backdropClipHook(clip)).toBe(clip);
+      setEdition({ edition: 'webac', features: { automation: true } });
+      expect(backdropClipHook(clip)).toBeUndefined();
+    } finally { resetEdition(); }
   });
 
   it('F4: mode() returns the same shared object per switch value and never allocates', () => {

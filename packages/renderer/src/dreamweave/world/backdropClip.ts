@@ -26,7 +26,7 @@
 import * as THREE from 'three';
 import { BACKDROP_CLIP_PAD, PASS_OUTSIDE, backdropTrace, type TaggedTraceItem, type BackdropClipFrame, type BackdropClipHook, type BackdropClipMode, type BackdropClipSwitch } from '../../scene/IndoorView.js';
 import { cullHiddenCasters, sunShadowsLive } from '../gfx/shadows/live.js';
-import { backdropClipConfigOff } from '../edition.js';
+import { backdropClipConfigOff, isDreamWeave } from '../edition.js';
 import { pagePerfSwitch } from '../perf/perfSwitch.js';
 import { doorwayCullOn } from './doorwayRectCull.js';
 import { PortalViews } from './portalViews.js';
@@ -296,4 +296,29 @@ const MODES: readonly Readonly<BackdropClipMode>[] = Object.freeze([Object.freez
 
 function resolve(on: boolean, dry: boolean): BackdropClipSwitch {
   return dry ? 2 : on ? 1 : 0;
+}
+
+/**
+ * The indoor context's clip hook: the DreamWeave edition's only (the clip is a DreamWeave perf stage, so the upstream edition's indoor frame never calls `mode()`).
+ * main.ts hands `backdropClipHook(backdropClip)` to the indoor view context.
+ */
+export function backdropClipHook(clip: BackdropClip): BackdropClipHook | undefined {
+  return isDreamWeave() ? clip : undefined;
+}
+
+/** What a world frame runs after the clip's reset: the indoor view's refresh, and the doorway cull (DreamWeave edition; a no-op upstream). */
+export interface WorldFrameSteps {
+  updateIndoorView(): void;
+  doorwayCull(): void;
+}
+
+/**
+ * The start of a drawn world frame, in the order that matters: the clip puts its state back (hides, shadow list, dry tags) BEFORE the indoor view refreshes and before the doorway
+ * cull tags anything. Both write the same `dwWouldCull` keys, and the clip deletes only the keys it created, so a reset that ran after the doorway cull would delete the fresh
+ * doorway tags at `expire` (review of #327, F3). main.ts calls this once per drawn frame; a test drives it with recording steps.
+ */
+export function startWorldFrame(clip: BackdropClip, steps: WorldFrameSteps): void {
+  clip.reset();
+  steps.updateIndoorView();
+  steps.doorwayCull();
 }
