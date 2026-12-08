@@ -349,7 +349,6 @@ export class PinBeamOverlay {
     const radius = Math.max(PIN_BEAM_RADIUS, camDist * PIN_BEAM_RADIUS_PER_METRE);
     (s.beam.material as THREE.Material).userData[PIN_FAR_DEPTH_KEY].value = p.far ? 1 : 0;
     s.beam.position.set(p.x, p.y, p.z);
-    s.beam.geometry = this.beamGeo;
     s.beam.scale.set(radius, 1, radius);
     this.show(s.beam, true);
     if (s.quest) this.scaleQuest(s, questBeamIntensity(camDist));

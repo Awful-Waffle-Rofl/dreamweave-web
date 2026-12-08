@@ -66,6 +66,23 @@ describe('PinBeamOverlay', () => {
     expect(overlay.beamOf(1)!.material).toBe(mat);
   });
 
+  it('pool_hiddenWhenViewerIndoors_afterClear_andWhenSlotDropped', () => {
+    const { overlay, camera } = setup();
+    const a = pin();
+    overlay.update([a], near(a, 30), false, camera);
+    expect(overlay.poolOf(1)!.visible).toBe(true);
+    overlay.update([a], near(a, 30), true, camera);
+    expect(overlay.poolOf(1)!.visible).toBe(false);
+    overlay.update([a], near(a, 30), false, camera);
+    expect(overlay.poolOf(1)!.visible).toBe(true);
+    overlay.update([], near(a, 30), false, camera);
+    expect(overlay.poolOf(1)!.visible).toBe(false);
+    overlay.update([a], near(a, 30), false, camera);
+    expect(overlay.poolOf(1)!.visible).toBe(true);
+    overlay.clear();
+    expect(overlay.poolOf(1)!.visible).toBe(false);
+  });
+
   it('update_noPins_drawsNothing', () => {
     const { scene, overlay, camera } = setup();
     overlay.update([], { x: 0, y: 0, z: 0 }, false, camera);
