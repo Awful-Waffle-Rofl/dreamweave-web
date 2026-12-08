@@ -16,8 +16,8 @@ import {
   type LootRule, type PropTest, type Route, type RoutineAction, type RoutineCondition, type RoutineProfile, type RoutineRule, type VtVcsCategory,
 } from '@ac/shared';
 import { AgentApi, MAP_COORD_ORIGIN, parseMapCoords, type LootDecision } from './AgentApi.ts';
-import { legRolls, routeTurnDeg } from '../dreamweave/autoplay/steer.ts';
 import { forwardResumeIndex } from '../dreamweave/autoplay/routeResume.ts';
+import { legRolls, routeTurnDeg } from '../dreamweave/autoplay/steer.ts';
 import { VtMacro, vtAttackHeight } from './macro/vtMacro.ts';
 import { matchMonsterRow } from './macro/combatPlan.ts';
 import { autoAttackPower, powerItemsToExamine, swingElement, wieldedPair, type PowerItem } from './macro/attackPower.ts';
@@ -258,8 +258,6 @@ export interface RoutineStats {
 const emptyStats = (): RoutineStats => ({ startedAt: null, xpGained: 0, kills: 0, deaths: 0, kept: 0, left: 0, sold: 0, rebuffs: 0, stateTime: {} });
 
 const STEP_MS = 500;
-/** A route point whose walk is stopped by a hit or a monster is walked again, up to this many times in a row, before the route moves on (visitPoint). */
-const CUT_SHORT_MAX = 3;
 /**
  * Navigation on and the character no more than NAV_IDLE_M from where it stood this long: it says why, once per reason a
  * run (a chat line, and the nav_idle report). BUG.vtank-nav-stands-still (2026-11-07): a player's character "just stands
@@ -2031,7 +2029,7 @@ export class RoutineEngine {
       // point: it is walked again after the fight, so the route does not skip it (setForwardWaypoint then resumes on the leg
       // that ends at it). A point still cut short CUT_SHORT_MAX times in a row is given up on as any unreachable point is, so a
       // hit the macro never fights (a filtered monster) cannot hold the route at it for ever. Unreachable or timed out: moves on, as before.
-      if (!r.ok && (r.attacked === true || r.aggro === true) && this.cutShortCount(route, i) <= CUT_SHORT_MAX) return { advance: false, ok: false, message: said };
+      if (!r.ok && (r.attacked === true || r.aggro === true) && this.cutShortCount(route, i) <= RoutineEngine.CUT_SHORT_MAX) return { advance: false, ok: false, message: said };
       this.cutShort = null;
       // As before: a walk that didn't get there moves on without the point's steps.
       if (!r.ok || !stopsAt(route, i).length) return { advance: true, ok: r.ok, message: said };
@@ -2041,6 +2039,8 @@ export class RoutineEngine {
 
   /** The point a stop for a hit or a monster last cut short, and how many times in a row (visitPoint). */
   private cutShort: { route: Route; i: number; n: number } | null = null;
+  /** A route point whose walk is stopped by a hit or a monster is walked again, up to this many times in a row, before the route moves on. */
+  private static readonly CUT_SHORT_MAX = 3;
   private cutShortCount(route: Route, i: number): number {
     const c = this.cutShort;
     this.cutShort = c && c.route === route && c.i === i ? { route, i, n: c.n + 1 } : { route, i, n: 1 };
