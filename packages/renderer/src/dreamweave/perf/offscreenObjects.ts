@@ -23,13 +23,23 @@
  * update, which also clears the hidden-subtree skip's stale mark) before DegradeLod or anything else reads it.
  *
  * Exemptions (the object is drawn as before): anything holding a light (three gathers lights in projectObject, so a
- * hidden carrier would put its light out), any node below the root with its own updateMatrixWorld (particle systems,
- * object lights: they re-sync themselves in it), a root whose subtree changed size since it was measured (a wielded
- * item: it is measured again first), every non-creature while sun shadows are live (they may cast in the far cascade),
- * and a creature inside a conservative copy of the near shadow cascade's caster volume (creature parts cast only there,
- * shadows/casters.ts). The shadow pass checks again with the volume it actually fitted (`wakeInCasterVolume`) and wakes
- * any creature the conservative copy missed. Nothing is hidden at all while the indoor view is up (it draws the scene
- * several times with top-level children toggled) or when the camera moved between `decide` and the draw.
+ * hidden carrier would put its light out), and any root whose light lives OUTSIDE its subtree (`holdsLight`: the
+ * scene-level ObjectLightCarrier of a LightingOn object, a glowing wielded weapon; offscreenLightKeep.ts); any node below
+ * the root with its own updateMatrixWorld (particle systems, object lights: they re-sync themselves in it); a root whose
+ * subtree changed size since it was measured (a wielded item: it is measured again); every non-creature while the sun
+ * shadow pass is expected to draw (they may cast in the far cascade); and a creature inside a conservative copy of the
+ * near shadow cascade's caster volume (creature parts cast only there, shadows/casters.ts). The shadow pass calls
+ * `shadowPass` with the volume it actually fitted, before any caster draws: it wakes any creature the conservative copy
+ * missed and, when decide expected no pass (the gate turned on this frame), every non-creature, so no cascade is ever
+ * drawn with a caster missing. Nothing is hidden at all while the indoor view is up (it draws the scene several times
+ * with top-level children toggled; decide then does no suppression work at all) or when the camera moved between
+ * `decide` and the draw.
+ *
+ * Per-frame cost: no allocation (the object source is walked with forEach and a callback made once); measuring is
+ * capped at MEASURE_BUDGET roots per frame (a spawn burst or a camera turn spreads over frames, the unmeasured roots are
+ * simply drawn), and the light / self-updating-node scan of an off-screen root is cached and redone only when the
+ * root's two top levels change shape (parts, held items, emitters and root-held lights attach there) or on its
+ * staggered RESCAN_FRAMES turn.
  */
 import * as THREE from 'three';
 import { pagePerfSwitch } from './perfSwitch.js';
@@ -49,21 +59,35 @@ export const MARGIN_FRACTION = 0.25;
 export const MARGIN_M = 1.0;
 /** A drawn object's reach is measured again every this many frames (the radius only grows). */
 export const REMEASURE_FRAMES = 30;
+/** At most this many roots are measured per decide (each is a forced subtree walk). */
+export const MEASURE_BUDGET = 12;
+/** An off-screen root's cached light / self-updating-node scan is redone at least this often (staggered per root). */
+export const RESCAN_FRAMES = 30;
 /** Extra room (m) around the conservative near-caster volume: snapping, plus the basis turning between frames. */
 export const CASTER_SLACK_M = 1.0;
 /** Per metre of the volume's length: the sun basis may turn this much (rad, about 2 deg) between the record and the draw. */
 export const CASTER_ANGLE_SLACK = 0.035;
 
 const SUPPRESSED: unique symbol = Symbol('dwOffscreenSuppressed');
-type Root = THREE.Object3D & { [SUPPRESSED]?: boolean };
+const HIDDEN: unique symbol = Symbol('dwOffscreenHidden');
+type Root = THREE.Object3D & { [SUPPRESSED]?: boolean; [HIDDEN]?: boolean };
 
 /** True while `o` is a server-object root this frame's decide suppressed. */
 export function isOffscreenSuppressed(o: THREE.Object3D): boolean { return (o as Root)[SUPPRESSED] === true; }
+
+/**
+ * True while `o` is hidden by `beforeDraw` (for this draw only, because it is off screen): readers of `visible` that must treat
+ * the object as still in the world (its lights: effects/ObjectLights.ts, dreamweave/gfx/lights/weaponLights.ts) test this. A
+ * hide by anything else reads false here.
+ */
+export function isOffscreenHidden(o: THREE.Object3D): boolean { return (o as Root)[HIDDEN] === true; }
 
 /** ItemType Creature (shadows/casters.ts uses the same constant). */
 const TYPE_CREATURE = 0x10;
 
 export interface OffscreenCandidate { readonly mesh: THREE.Object3D | null; readonly itemType: number }
+/** The server objects: walked once per decide with forEach (a Map or an array; no iterator is made). */
+export interface OffscreenObjectSource { forEach(visit: (c: OffscreenCandidate) => void): void }
 
 /** Why an object that was tested was kept (drawn as before). */
 export type KeepReason = 'inView' | 'light' | 'override' | 'grew' | 'unmeasured' | 'shadow' | 'indoor' | 'camera';
@@ -94,14 +118,19 @@ const plainHooks: OffscreenHooks = {
 
 export interface OffscreenOptions {
   scene: THREE.Scene;
-  objects: () => Iterable<OffscreenCandidate>;
+  objects: () => OffscreenObjectSource | null | undefined;
   /** Roots never suppressed (the local player's model). */
   excluded?: (root: THREE.Object3D) => boolean;
   hooks?: OffscreenHooks;
-  /** Whether the sun shadow pass can draw this frame (shadows/live.ts sunShadowsLive.on). */
+  /**
+   * Whether the sun shadow pass is expected to draw this frame (main.ts: the effect is on and last frame's gate was open). A
+   * wrong "no" is corrected by `shadowPass` before any caster draws; a wrong "yes" only keeps objects drawn.
+   */
   sunShadows?: () => boolean;
   /** The near cascade's volume as the shadow pass last fitted it (null: never fitted). */
   casterVolume?: () => NearCasterVolume | null;
+  /** A root whose light lives outside its subtree (offscreenLightKeep.ts): never suppressed. */
+  holdsLight?: (root: THREE.Object3D) => boolean;
 }
 
 interface RootState {
@@ -112,6 +141,12 @@ interface RootState {
   nodes: number;
   /** The decide frame that last met this root. */
   met: number;
+  /** ItemType Creature, as last met. */
+  creature: boolean;
+  /** The cached scan (node count, or SCAN_LIGHT / SCAN_OVERRIDE), the shape signature it was taken at, and its stagger. */
+  scan: number;
+  scanSig: number;
+  phase: number;
 }
 
 /** Counters since the last read (acDebug.setOffscreenObjects). */
@@ -121,13 +156,16 @@ export interface OffscreenStats {
   skipped: number;
   woken: number;
   shadowWakes: number;
+  /** Roots measured (forced subtree walks) and full subtree scans run. */
+  measured: number;
+  scans: number;
   kept: Record<KeepReason, number>;
 }
 
 function newStats(): OffscreenStats {
   const kept = {} as Record<KeepReason, number>;
   for (const r of KEEP_REASONS) kept[r] = 0;
-  return { frames: 0, tested: 0, skipped: 0, woken: 0, shadowWakes: 0, kept };
+  return { frames: 0, tested: 0, skipped: 0, woken: 0, shadowWakes: 0, measured: 0, scans: 0, kept };
 }
 
 const _sphere = new THREE.Sphere();
@@ -151,9 +189,20 @@ export class OffscreenObjects {
   private decidedValid = false;
   private frame = 0;
   private stats = newStats();
+  /** The indoor view was up at the last draw: decide suppresses nothing until a draw without it. */
+  private indoor = false;
+  /** decide's shadow expectation this frame (shadowPass wakes the non-creatures when it was wrong). */
+  private decidedShadows = false;
+  private nextPhase = 0;
+  private budget = 0;
+  /** decide's per-frame inputs, read by the visit callback. */
+  private visitShadows = false;
+  private visitVolume: NearCasterVolume | null = null;
   /** This frame's counts (tests, diagnostics). */
   lastTested = 0;
   lastSkipped = 0;
+  lastMeasured = 0;
+  lastScans = 0;
 
   constructor(private readonly opts: OffscreenOptions) {
     this.hooks = opts.hooks ?? plainHooks;
@@ -174,12 +223,17 @@ export class OffscreenObjects {
     this.frame++;
     this.lastTested = 0;
     this.lastSkipped = 0;
+    this.lastMeasured = 0;
+    this.lastScans = 0;
     this.decidedValid = false;
+    this.decidedShadows = false;
     if (this.hidden.length > 0) this.afterDraw(); // a draw that never reached afterDraw (it threw)
-    if (!offscreenObjectsOn()) { this.wakeAll(); return; }
+    if (!offscreenObjectsOn()) { this.wakeAll(); this.clearPrevious(); return; }
+    // The indoor view draws the scene several times with top-level children toggled: no suppression work at all.
+    if (this.indoor) { this.wakeAll('indoor'); this.clearPrevious(); return; }
     const scene = this.opts.scene;
     // Root positions are read as world positions: only valid under an identity scene.
-    if (!isIdentity(scene.matrixWorld) || scene.matrixAutoUpdate && !isIdentityTRS(scene)) { this.wakeAll(); return; }
+    if (!isIdentity(scene.matrixWorld) || scene.matrixAutoUpdate && !isIdentityTRS(scene)) { this.wakeAll(); this.clearPrevious(); return; }
     this.stats.frames++;
     camera.updateMatrixWorld();
     _proj.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
@@ -194,53 +248,23 @@ export class OffscreenObjects {
       _fwd.set(-e[8], -e[9], -e[10]).normalize();
       _w.set(e[12], e[13], e[14]).addScaledVector(_fwd, volume.centerDepth);
     }
+    this.decidedShadows = shadows;
+    this.visitShadows = shadows;
+    this.visitVolume = volume;
+    this.budget = MEASURE_BUDGET;
 
     const prev = this.suppressed;
     this.suppressed = this.previous;
     this.suppressed.length = 0;
     this.previous = prev;
-    const st = this.stats;
-    for (const c of this.opts.objects()) {
-      const root = c.mesh as Root | null;
-      if (!root) continue;
-      if (root.parent !== scene || !root.visible || this.opts.excluded?.(root)) {
-        // Not a candidate: never left suppressed (a hidden root is refreshed by the hidden-subtree skip when shown).
-        if (root[SUPPRESSED]) root[SUPPRESSED] = false;
-        continue;
-      }
-      this.lastTested++;
-      st.tested++;
-      let rs = this.state.get(root);
-      if (!rs) { rs = { radius: -1, measuredAt: -1, nodes: 0, met: 0 }; this.state.set(root, rs); }
-      rs.met = this.frame;
-      if (!root[SUPPRESSED] && (rs.measuredAt < 0 || this.frame - rs.measuredAt >= REMEASURE_FRAMES)) this.measure(root, rs);
-      if (rs.measuredAt < 0) { this.keep(root, 'unmeasured'); continue; }
-      const scale = maxScale(root);
-      _sphere.center.copy(root.position);
-      _sphere.radius = rs.radius * scale * (1 + MARGIN_FRACTION) + MARGIN_M;
-      if (this.frustum.intersectsSphere(_sphere)) { this.keep(root, 'inView'); continue; }
-      const scan = scanSubtree(root);
-      if (scan === SCAN_LIGHT) { this.keep(root, 'light'); continue; }
-      if (scan === SCAN_OVERRIDE) { this.keep(root, 'override'); continue; }
-      if (scan !== rs.nodes) {
-        // The subtree changed (a wielded item, a rebuilt part): bring it up to date and measure it again.
-        this.keep(root, 'grew');
-        this.measure(root, rs);
-        continue;
-      }
-      if (shadows) {
-        if ((c.itemType & TYPE_CREATURE) === 0) { this.keep(root, 'shadow'); continue; }
-        if (!volume || inCasterVolume(_sphere, _w, volume, CASTER_SLACK_M + (volume.radius + volume.pullback) * CASTER_ANGLE_SLACK)) {
-          this.keep(root, 'shadow');
-          continue;
-        }
-      }
-      root[SUPPRESSED] = true;
-      this.suppressed.push(root);
-      this.lastSkipped++;
-      st.skipped++;
-    }
-    // Suppressed last frame and not met this frame (removed from the object list): clear the mark.
+    this.opts.objects()?.forEach(this.visit);
+    this.visitVolume = null;
+    this.clearPrevious();
+  }
+
+  /** Suppressed by the previous decide and not met by this one (removed from the object list): clear the mark. */
+  private clearPrevious(): void {
+    const prev = this.previous;
     for (let i = 0; i < prev.length; i++) {
       const r = prev[i];
       if (r[SUPPRESSED] && this.state.get(r)?.met !== this.frame) r[SUPPRESSED] = false;
@@ -248,11 +272,69 @@ export class OffscreenObjects {
     prev.length = 0;
   }
 
+  /** decide's per-object test (made once: forEach takes it without a closure per frame). */
+  private readonly visit = (c: OffscreenCandidate): void => {
+    const root = c.mesh as Root | null;
+    if (!root) return;
+    const scene = this.opts.scene;
+    if (root.parent !== scene || !root.visible || this.opts.excluded?.(root)) {
+      // Not a candidate: never left suppressed (a hidden root is refreshed by the hidden-subtree skip when shown).
+      if (root[SUPPRESSED]) root[SUPPRESSED] = false;
+      return;
+    }
+    this.lastTested++;
+    const st = this.stats;
+    st.tested++;
+    let rs = this.state.get(root);
+    if (!rs) {
+      rs = { radius: -1, measuredAt: -1, nodes: 0, met: 0, creature: false, scan: 0, scanSig: -1, phase: this.nextPhase++ % RESCAN_FRAMES };
+      this.state.set(root, rs);
+    }
+    rs.met = this.frame;
+    rs.creature = (c.itemType & TYPE_CREATURE) !== 0;
+    if (!root[SUPPRESSED] && (rs.measuredAt < 0 || this.frame - rs.measuredAt >= REMEASURE_FRAMES) && this.budget > 0) this.measure(root, rs);
+    if (rs.measuredAt < 0) { this.keep(root, 'unmeasured'); return; }
+    const scale = maxScale(root);
+    _sphere.center.copy(root.position);
+    _sphere.radius = rs.radius * scale * (1 + MARGIN_FRACTION) + MARGIN_M;
+    if (this.frustum.intersectsSphere(_sphere)) { this.keep(root, 'inView'); return; }
+    if (this.opts.holdsLight?.(root) === true) { this.keep(root, 'light'); return; }
+    const sig = shapeSignature(root);
+    if (sig !== rs.scanSig || (this.frame + rs.phase) % RESCAN_FRAMES === 0) {
+      rs.scan = scanSubtree(root);
+      rs.scanSig = sig;
+      this.lastScans++;
+      st.scans++;
+    }
+    const scan = rs.scan;
+    if (scan === SCAN_LIGHT) { this.keep(root, 'light'); return; }
+    if (scan === SCAN_OVERRIDE) { this.keep(root, 'override'); return; }
+    if (scan !== rs.nodes) {
+      // The subtree changed (a wielded item, a rebuilt part): drawn, and measured again as soon as the budget allows.
+      this.keep(root, 'grew');
+      if (this.budget > 0) this.measure(root, rs);
+      return;
+    }
+    if (this.visitShadows) {
+      if (!rs.creature) { this.keep(root, 'shadow'); return; }
+      const volume = this.visitVolume;
+      if (!volume || inCasterVolume(_sphere, _w, volume, CASTER_SLACK_M + (volume.radius + volume.pullback) * CASTER_ANGLE_SLACK)) {
+        this.keep(root, 'shadow');
+        return;
+      }
+    }
+    root[SUPPRESSED] = true;
+    this.suppressed.push(root);
+    this.lastSkipped++;
+    st.skipped++;
+  };
+
   /**
    * Just before the world draw: hide the suppressed roots for the draw only. Nothing is hidden (every suppressed root
    * is woken instead) while the indoor view is up or when the camera is not the one decide tested.
    */
   beforeDraw(camera: THREE.Camera, indoorView: boolean): void {
+    this.indoor = indoorView;
     if (this.suppressed.length === 0) return;
     if (indoorView) { this.wakeAll('indoor'); return; }
     if (!this.decidedValid || !sameCamera(camera, this.decidedWith)) { this.wakeAll('camera'); return; }
@@ -260,14 +342,43 @@ export class OffscreenObjects {
       const r = this.suppressed[i];
       if (!r.visible) continue;
       this.hooks.setVisibleQuiet(r, false);
+      r[HIDDEN] = true;
       this.hidden.push(r);
     }
   }
 
   /** Right after the world draw (also when it threw): show what beforeDraw hid. */
   afterDraw(): void {
-    for (let i = 0; i < this.hidden.length; i++) this.hooks.setVisibleQuiet(this.hidden[i], true);
+    for (let i = 0; i < this.hidden.length; i++) { const r = this.hidden[i]; r[HIDDEN] = false; this.hooks.setVisibleQuiet(r, true); }
     this.hidden.length = 0;
+  }
+
+  /** The world draw with the suppressed roots hidden for it only (main.ts): `afterDraw` runs whatever `render` throws. */
+  draw(camera: THREE.Camera, indoorView: boolean, render: () => void): void {
+    this.beforeDraw(camera, indoorView);
+    try { render(); } finally { this.afterDraw(); }
+  }
+
+  /**
+   * The shadow pass, right after it fitted the near cascade and before any caster draws (shadows/pass.ts recordNear, through
+   * live.ts nearCasterHook). Wakes every suppressed creature inside the volume it fitted, and, when decide did not expect the
+   * pass this frame (the gate opened since), every suppressed non-creature too (they may cast in either cascade). Returns
+   * how many woke.
+   */
+  shadowPass(volume: NearCasterVolume, slack: number): number {
+    let n = 0;
+    if (!this.decidedShadows) {
+      for (let i = this.suppressed.length - 1; i >= 0; i--) {
+        const r = this.suppressed[i];
+        if (this.state.get(r)?.creature === true) continue;
+        this.suppressed.splice(i, 1);
+        this.wake(r);
+        this.stats.shadowWakes++;
+        n++;
+      }
+      this.decidedShadows = true;
+    }
+    return n + this.wakeInCasterVolume(volume, slack);
   }
 
   /**
@@ -308,7 +419,7 @@ export class OffscreenObjects {
   private wake(root: Root): void {
     root[SUPPRESSED] = false;
     const h = this.hidden.indexOf(root);
-    if (h >= 0) { this.hidden.splice(h, 1); this.hooks.setVisibleQuiet(root, true); }
+    if (h >= 0) { this.hidden.splice(h, 1); root[HIDDEN] = false; this.hooks.setVisibleQuiet(root, true); }
     this.hooks.refreshSubtree(root);
     this.stats.woken++;
   }
@@ -320,26 +431,43 @@ export class OffscreenObjects {
    */
   private measure(root: Root, rs: RootState): void {
     if (root[SUPPRESSED]) return; // keep() wakes a suppressed root before it is measured
+    this.budget--;
+    this.lastMeasured++;
+    this.stats.measured++;
     this.hooks.refreshSubtree(root);
     _rootT.setFromMatrixPosition(root.matrixWorld);
     let reach = 0;
     let nodes = 0;
-    root.traverse((o) => {
+    let flag = 0;
+    const stack = measureStack;
+    stack.length = 0;
+    stack.push(root);
+    while (stack.length > 0) {
+      const o = stack.pop()!;
       nodes++;
+      if (o !== root && flag === 0) {
+        if ((o as THREE.Light).isLight) flag = SCAN_LIGHT;
+        else if (o.updateMatrixWorld !== baseUpdateMatrixWorld) flag = SCAN_OVERRIDE;
+      }
+      const c = o.children;
+      for (let i = 0; i < c.length; i++) stack.push(c[i]);
       const g = (o as THREE.Mesh).geometry as THREE.BufferGeometry | undefined;
-      if (!g || !(o as THREE.Mesh).isMesh && !(o as THREE.Points).isPoints && !(o as THREE.Line).isLine) return;
+      if (!g || !(o as THREE.Mesh).isMesh && !(o as THREE.Points).isPoints && !(o as THREE.Line).isLine) continue;
       if (!g.boundingSphere) g.computeBoundingSphere();
       const bs = g.boundingSphere;
-      if (!bs) return;
+      if (!bs) continue;
       _v.copy(bs.center).applyMatrix4(o.matrixWorld);
       const r = _v.distanceTo(_rootT) + bs.radius * o.matrixWorld.getMaxScaleOnAxis();
       if (r > reach) reach = r;
-    });
+    }
     const scale = maxScale(root);
     const local = scale > 1e-9 ? reach / scale : reach;
     rs.radius = Math.max(rs.radius, local);
     rs.measuredAt = this.frame;
     rs.nodes = nodes;
+    // The walk was a full scan too: the cached scan is this one.
+    rs.scan = flag !== 0 ? flag : nodes;
+    rs.scanSig = shapeSignature(root);
   }
 }
 
@@ -365,6 +493,19 @@ function scanSubtree(root: THREE.Object3D): number {
   return n;
 }
 const scanStack: THREE.Object3D[] = [];
+const measureStack: THREE.Object3D[] = [];
+
+/**
+ * The shape of a root's two top levels: its child count and each child's child count, position-weighted. Parts, held items
+ * (under a part), emitters (on the root or a named part) and root-held lights all attach there, so a change to any of them
+ * changes it; anything deeper is caught by the staggered rescan.
+ */
+function shapeSignature(root: THREE.Object3D): number {
+  const kids = root.children;
+  let sig = kids.length;
+  for (let i = 0; i < kids.length; i++) sig = (sig * 31 + kids[i].children.length + i) | 0;
+  return sig;
+}
 
 function maxScale(o: THREE.Object3D): number {
   const s = o.scale;

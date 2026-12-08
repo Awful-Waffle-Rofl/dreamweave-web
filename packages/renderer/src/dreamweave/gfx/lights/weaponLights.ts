@@ -23,6 +23,7 @@
 import * as THREE from 'three';
 import type { GfxWorldEnv } from '../env.js';
 import type { WorldLight } from './staticLights.js';
+import { isOffscreenHidden } from '../../perf/offscreenObjects.js';
 
 /** UiEffects element bits (ACE UiEffects.cs). */
 export const UI_EFFECTS_FIRE = 0x20;
@@ -37,6 +38,14 @@ export const WEAPON_RANGE = 8;
 export const WEAPON_LIGHT_OFFSET = Object.freeze({ x: 0, y: 0.6, z: 0 });
 /** How often the wielded items are looked for (frames). */
 export const WEAPON_SCAN_FRAMES = 15;
+
+/**
+ * The holders whose wielded item glows, as the last scan found them (the page has one tracker, GfxLights.weapons). Read by
+ * dreamweave/perf/offscreenLightKeep.ts: such a root is never suppressed off screen, since its light reaches on-screen ground.
+ */
+let glowHolders: WeakSet<THREE.Object3D> = new WeakSet();
+let glowHoldersAny = false;
+export function isWeaponGlowHolder(root: THREE.Object3D): boolean { return glowHoldersAny && glowHolders.has(root); }
 
 /**
  * An element's light colour (rgb 0..1), or null for none. One element per item: Fire, then Lightning,
@@ -114,6 +123,7 @@ export class WeaponLightTracker {
     }
     if (held.length === 0) {
       if (this.tracked.length) this.tracked = [];
+      if (glowHoldersAny) { glowHolders = new WeakSet(); glowHoldersAny = false; }
       holders.length = 0;
       return;
     }
@@ -132,6 +142,11 @@ export class WeaponLightTracker {
       }
     }
     this.tracked = found;
+    if (found.length > 0 || glowHoldersAny) {
+      glowHolders = new WeakSet();
+      for (const t of found) glowHolders.add(t.holder);
+      glowHoldersAny = found.length > 0;
+    }
     holders.length = 0; held.length = 0; heldBy.length = 0;
   }
 
@@ -147,7 +162,8 @@ export class WeaponLightTracker {
     }
     for (const t of this.tracked) {
       const part = t.mesh.parent;
-      if (!part || part.parent !== t.holder || !t.holder.parent || !t.holder.visible || !t.mesh.visible) continue;
+      // A holder hidden for this draw only because it is off screen (dreamweave/perf/offscreenObjects.ts) still lights what is on screen.
+      if (!part || part.parent !== t.holder || !t.holder.parent || !(t.holder.visible || isOffscreenHidden(t.holder)) || !t.mesh.visible) continue;
       t.mesh.updateWorldMatrix(true, false);
       tmpV.set(WEAPON_LIGHT_OFFSET.x, WEAPON_LIGHT_OFFSET.y, WEAPON_LIGHT_OFFSET.z).applyMatrix4(t.mesh.matrixWorld);
       t.light.x = tmpV.x; t.light.y = tmpV.y; t.light.z = tmpV.z;
@@ -166,7 +182,7 @@ export class WeaponLightTracker {
     seen.clear();
     for (const o of env.liveProjectiles() as Iterable<ServerObjectLike>) {
       const mesh = o.mesh;
-      if (!mesh || !mesh.parent || !mesh.visible) continue;
+      if (!mesh || !mesh.parent || !(mesh.visible || isOffscreenHidden(mesh))) continue;
       const c = elementLightColor(o.uiEffects ?? o.wireUiEffects);
       if (!c) continue;
       let light = this.missileLights.get(o.guid);

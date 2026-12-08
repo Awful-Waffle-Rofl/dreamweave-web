@@ -10,8 +10,14 @@
  *   - the draw list (three's projectObject: visible chain, layers, per-mesh frustum test) is the same set in both, and every drawn
  *     mesh's world matrix agrees at 1e-6, on the frames a creature enters the view included;
  *   - DegradeLod left the suppressed parts alone.
+ * B's roots carry the owned matrix walk (dreamweave/perf/creatureWalk.ts), as in the page. Mid-run, on both worlds alike, an identity
+ * leaf mesh is scaled (a hit-flash pulse), a child is hung under a leaf mesh and a part-level node is added, on suppressed roots and
+ * on a drawn one.
  * Then, on plain graphs (no dats): the shadow exemptions (near-cascade creature, every non-creature), the light-carrier exemption, the
- * shadow pass's safety net, the indoor view and a moved camera hiding nothing, and the live switch.
+ * shadow pass's safety net, the indoor view and a moved camera hiding nothing, and the live switch; and the review fixes: the
+ * scene-level object-light carrier and a glowing wielded weapon (kept, and lit even when forced off screen), indoor frames doing no
+ * work, the measure budget, the shadow pass correcting a wrong expectation on every cascade schedule, a despawn while suppressed,
+ * a throwing draw, and a mirrored projection.
  */
 import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { existsSync } from 'node:fs';
@@ -31,8 +37,14 @@ import { setElidePartsOverride } from '../packages/renderer/src/dreamweave/perf/
 import { sliceSphere } from '../packages/renderer/src/dreamweave/gfx/shadows/cascade.js';
 import { SH_NEAR_SPLIT_M, SH_PULLBACK_M } from '../packages/renderer/src/dreamweave/gfx/shadows/constants.js';
 import {
-  OffscreenObjects, isOffscreenSuppressed, offscreenObjectsOn, setOffscreenObjectsOverride, type NearCasterVolume,
+  MEASURE_BUDGET, OffscreenObjects, REMEASURE_FRAMES, isOffscreenSuppressed, offscreenObjectsOn, setOffscreenObjectsOverride,
+  type NearCasterVolume, type OffscreenHooks,
 } from '../packages/renderer/src/dreamweave/perf/offscreenObjects.js';
+import { offscreenHoldsLight } from '../packages/renderer/src/dreamweave/perf/offscreenLightKeep.js';
+import { isOwnedWalkRoot, setCreatureWalkOverride } from '../packages/renderer/src/dreamweave/perf/creatureWalk.js';
+import { ObjectLightCarrier, initObjectLights, objectLightCarrierOf } from '../packages/renderer/src/effects/ObjectLights.js';
+import { WeaponLightTracker, isWeaponGlowHolder, UI_EFFECTS_FIRE } from '../packages/renderer/src/dreamweave/gfx/lights/weaponLights.js';
+import { NULL_ENV, type GfxWorldEnv } from '../packages/renderer/src/dreamweave/gfx/env.js';
 import { DAT_PATHS, openDat } from './_harness/dat.js';
 
 const HOOKS = { setVisibleQuiet, refreshSubtree };
@@ -132,7 +144,7 @@ function placeCamera(cam: THREE.PerspectiveCamera, yaw: number): void {
 describe.skipIf(!existsSync(DAT_PATHS.portal))('offscreen objects on the real dat', () => {
   let portal: DatDatabase;
   beforeAll(() => { portal = openDat(DAT_PATHS.portal); setElidePartsOverride(true); });
-  afterEach(() => { setOffscreenObjectsOverride(null); });
+  afterEach(() => { setOffscreenObjectsOverride(null); setCreatureWalkOverride(null); });
 
   it('twin worlds under an orbiting camera: same draw list and matrices every frame (entries included), no stale pose before the draw', () => {
     setOffscreenObjectsOverride(true);
@@ -141,18 +153,49 @@ describe.skipIf(!existsSync(DAT_PATHS.portal))('offscreen objects on the real da
     const rootsA: THREE.Object3D[] = [], rootsB: THREE.Object3D[] = [];
     const spot: THREE.Vector3[] = [];
     RADII.forEach((r, i) => {
-      const c = CREATURES[i % CREATURES.length];
-      rootsA.push(create(A.som, c, 0x80001000 + i));
-      rootsB.push(create(B.som, c, 0x80001000 + i));
+      rootsA.push(create(A.som, CREATURES[i % CREATURES.length], 0x80001000 + i));
       const a = (i * 2.399963) % (Math.PI * 2); // golden angle: spread all around
       spot.push(new THREE.Vector3(Math.sin(a) * r, 0, Math.cos(a) * r));
     });
-    const off = new OffscreenObjects({ scene: B.scene, objects: () => B.som.getAllObjects().values(), hooks: HOOKS });
+    // B is the page's combination: the owned walk installed at scene.add (ServerObjectManager), the switch on.
+    setCreatureWalkOverride(true);
+    RADII.forEach((_, i) => { rootsB.push(create(B.som, CREATURES[i % CREATURES.length], 0x80001000 + i)); });
+    expect(rootsB.every(isOwnedWalkRoot)).toBe(true);
+    expect(rootsA.some(isOwnedWalkRoot)).toBe(false);
+    const off = new OffscreenObjects({ scene: B.scene, objects: () => B.som.getAllObjects(), hooks: HOOKS });
+    /** The same graph edit on both worlds (index-keyed draw lists stay comparable). */
+    const both = (i: number, edit: (root: THREE.Object3D, w: 'A' | 'B') => void): void => { edit(rootsA[i], 'A'); edit(rootsB[i], 'B'); };
+    const leafMesh = (root: THREE.Object3D): THREE.Mesh => nodes(root).find((o) => (o as THREE.Mesh).isMesh && o.children.length === 0) as THREE.Mesh;
+    const edited = { suppressed: 0, drawn: 0 };
     const camA = new THREE.PerspectiveCamera(65, 16 / 9, 0.1, 500), camB = camA.clone();
     const dt = 1 / 30;
     let worstDraw = 0, worstPre = 0, skipped = 0, entries = 0, lodSkipped = 0, framesWithSkip = 0, walkSkipped = 0;
     let suppressedBefore = new Set<number>();
     for (let f = 0; f < 320; f++) {
+      if (f === 100 || f === 180) {
+        // Graph edits after frames have run, on two roots suppressed last frame and one drawn: an identity leaf made non-identity
+        // (a hit-flash scale), a child under a leaf mesh, a part-level node with a mesh.
+        const sup = [...suppressedBefore].slice(0, 2);
+        const drawn = rootsB.findIndex((r) => !isOffscreenSuppressed(r));
+        expect(sup.length).toBe(2);
+        for (const i of [...sup, drawn]) {
+          both(i, (root) => { leafMesh(root).scale.setScalar(1.3); });
+          both(i, (root) => {
+            const leaf = leafMesh(root);
+            const extra = new THREE.Mesh(new THREE.BoxGeometry(0.3, 0.3, 0.3), new THREE.MeshBasicMaterial());
+            extra.position.set(0.2, 0.4, 0);
+            leaf.add(extra);
+          });
+          both(i, (root) => {
+            const node = new THREE.Group();
+            node.name = 'part_extra';
+            node.position.set(0, 1.2, 0.3);
+            node.add(new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.5, 0.5), new THREE.MeshBasicMaterial()));
+            root.add(node);
+          });
+          if (isOffscreenSuppressed(rootsB[i])) edited.suppressed++; else edited.drawn++;
+        }
+      }
       A.som.updateAnimations(dt);
       B.som.updateAnimations(dt);
       for (let i = 0; i < spot.length; i++) {
@@ -195,6 +238,8 @@ describe.skipIf(!existsSync(DAT_PATHS.portal))('offscreen objects on the real da
     expect(lodSkipped).toBeGreaterThan(0);
     expect(walkSkipped).toBeGreaterThanOrEqual(skipped);
     expect(entries).toBeGreaterThan(10);
+    expect(edited.suppressed).toBeGreaterThanOrEqual(4);
+    expect(edited.drawn).toBeGreaterThanOrEqual(2);
     const stats = off.readStats();
     expect(stats.skipped).toBe(skipped);
     expect(stats.kept.inView).toBeGreaterThan(0);
@@ -346,6 +391,9 @@ describe('offscreen objects (plain graphs)', () => {
     off.beforeDraw(cam, true);
     expect(r.visible).toBe(true);
     expect(isOffscreenSuppressed(r)).toBe(false);
+    off.decide(cam); // the indoor view was up at the last draw: no suppression
+    expect(isOffscreenSuppressed(r)).toBe(false);
+    off.beforeDraw(cam, false); // a draw without it
     off.decide(cam);
     expect(isOffscreenSuppressed(r)).toBe(true);
     cam.position.x += 0.01;
@@ -370,5 +418,276 @@ describe('offscreen objects (plain graphs)', () => {
     off.decide(cam);
     expect(isOffscreenSuppressed(r)).toBe(false);
     expect(off.lastSkipped).toBe(0);
+  });
+});
+
+/** A Setup light 1 m above the origin (LightInfo as the dat reader gives it). */
+function lightInfo(): never {
+  return { viewerSpaceLocation: { origin: { x: 0, y: 0, z: 1 }, orientation: { w: 1, x: 0, y: 0, z: 0 } }, color: 0xffffaa44, intensity: 1, falloff: 6, coneAngle: 0 } as never;
+}
+
+/** three's light gather: every light whose whole ancestor chain is visible (projectObject stops at an invisible node). */
+function gatheredLights(scene: THREE.Scene): THREE.Light[] {
+  const out: THREE.Light[] = [];
+  const visit = (o: THREE.Object3D): void => {
+    if (!o.visible) return;
+    if ((o as THREE.Light).isLight) out.push(o as THREE.Light);
+    for (const c of o.children) visit(c);
+  };
+  visit(scene);
+  return out;
+}
+
+/** Hooks that count refreshSubtree (forced walks). */
+function countingHooks(): OffscreenHooks & { refreshes: number } {
+  const h = { refreshes: 0, setVisibleQuiet, refreshSubtree: (o: THREE.Object3D) => { h.refreshes++; refreshSubtree(o); } };
+  return h;
+}
+
+describe('offscreen objects: review fixes (plain graphs)', () => {
+  afterEach(() => { setOffscreenObjectsOverride(null); });
+
+  function setup(): { scene: THREE.Scene; cam: THREE.PerspectiveCamera; list: { mesh: THREE.Object3D; itemType: number; guid: number }[]; add: (x: number, z: number, itemType?: number) => THREE.Group } {
+    setOffscreenObjectsOverride(true);
+    const scene = new THREE.Scene();
+    installHiddenSubtreeMatrixSkip(scene);
+    const cam = frontCamera();
+    const list: { mesh: THREE.Object3D; itemType: number; guid: number }[] = [];
+    const add = (x: number, z: number, itemType = 0x10): THREE.Group => { const r = standIn(scene, x, z); list.push({ mesh: r, itemType, guid: 0x5000 + list.length }); return r; };
+    return { scene, cam, list, add };
+  }
+
+  it('a LightingOn object (its lights on a SCENE-level carrier) is kept; forced off screen, its carrier stays lit and three gathers the same lights', () => {
+    const { scene, cam, list, add } = setup();
+    const r = add(0, 6); // behind the camera, its light 6 m from the on-screen ground in front
+    const sink = { track: () => {}, untrack: () => {}, lightParent: scene };
+    const made = initObjectLights(r, [lightInfo()], false, sink as never);
+    expect(made.length).toBe(1);
+    const carrier = objectLightCarrierOf(r)!;
+    expect(carrier).toBeInstanceOf(ObjectLightCarrier);
+    expect(carrier.parent).toBe(scene); // the production topology: outside the root's subtree
+    made[0].visible = true; // the pool enabled it
+    scene.updateMatrixWorld();
+    const before = gatheredLights(scene).length;
+    expect(before).toBe(1);
+    // The keep (production wiring): never suppressed.
+    const kept = new OffscreenObjects({ scene, objects: () => list, hooks: HOOKS, holdsLight: offscreenHoldsLight });
+    kept.decide(cam);
+    expect(isOffscreenSuppressed(r)).toBe(false);
+    expect(kept.readStats().kept.light).toBe(1);
+    // The second guard: suppressed anyway (no keep), the carrier treats the off-screen hide as drawn.
+    const forced = new OffscreenObjects({ scene, objects: () => list, hooks: HOOKS });
+    forced.decide(cam);
+    expect(isOffscreenSuppressed(r)).toBe(true);
+    forced.draw(cam, false, () => {
+      expect(r.visible).toBe(false);
+      scene.updateMatrixWorld(); // the draw's walk: the carrier syncs in it
+      expect(carrier.visible).toBe(true);
+      expect(gatheredLights(scene).length).toBe(before);
+    });
+    // A real hide (not drawn, not merely off screen) still puts the carrier out.
+    r.visible = false;
+    scene.updateMatrixWorld();
+    expect(carrier.visible).toBe(false);
+  });
+
+  it('a holder of a glowing wielded weapon is kept; forced off screen, the weapon still offers its light (and a glowing missile too)', () => {
+    const { scene, cam, list, add } = setup();
+    const holder = add(0, 6);
+    const sword = new THREE.Mesh(new THREE.BoxGeometry(0.1, 1, 0.1), new THREE.MeshBasicMaterial());
+    sword.name = 'wielded_sword';
+    sword.userData.wieldedGuid = 0x7777;
+    holder.children[0].add(sword);
+    const missile = add(3, 8, 0x0);
+    const objects = [
+      { guid: list[0].guid, mesh: holder },
+      { guid: 0x7777, mesh: sword, uiEffects: UI_EFFECTS_FIRE },
+      { guid: 0x8888, mesh: missile, uiEffects: UI_EFFECTS_FIRE },
+    ];
+    const env = { ...NULL_ENV, serverObjects: () => objects, liveProjectiles: () => [objects[2]] } as unknown as GfxWorldEnv;
+    const tracker = new WeaponLightTracker();
+    const lit = (): number => { const out: unknown[] = []; tracker.collect(env, frameNo++, { push: (l) => out.push(l) }); return out.length; };
+    let frameNo = 0;
+    scene.updateMatrixWorld();
+    expect(lit()).toBe(2); // the scan found the sword; the missile is in flight
+    expect(isWeaponGlowHolder(holder)).toBe(true);
+    expect(offscreenHoldsLight(holder)).toBe(true);
+    expect(offscreenHoldsLight(missile)).toBe(false);
+    const kept = new OffscreenObjects({ scene, objects: () => list, hooks: HOOKS, holdsLight: offscreenHoldsLight });
+    kept.decide(cam);
+    expect(isOffscreenSuppressed(holder)).toBe(false);
+    expect(isOffscreenSuppressed(missile)).toBe(true);
+    kept.wakeAll(); // the marks live on the roots: hand them to the second instance clean
+    const forced = new OffscreenObjects({ scene, objects: () => list, hooks: HOOKS });
+    forced.decide(cam);
+    expect(isOffscreenSuppressed(holder)).toBe(true);
+    forced.draw(cam, false, () => {
+      expect(holder.visible).toBe(false);
+      expect(missile.visible).toBe(false);
+      expect(lit()).toBe(2); // the lights phase runs inside the draw
+    });
+    // A real hide still drops them.
+    holder.visible = false; missile.visible = false;
+    expect(lit()).toBe(0);
+  });
+
+  it('indoor frames do no suppression work: nothing suppressed, no forced walk after the first, and it resumes outdoors', () => {
+    const { scene, cam, list, add } = setup();
+    for (let i = 0; i < 6; i++) add(i - 3, 20);
+    scene.updateMatrixWorld();
+    const hooks = countingHooks();
+    const off = new OffscreenObjects({ scene, objects: () => list, hooks });
+    off.decide(cam);
+    expect(off.lastSkipped).toBe(6);
+    off.draw(cam, true, () => {}); // the indoor view came up this frame: the safety net wakes all six
+    expect(list.every((c) => !isOffscreenSuppressed(c.mesh))).toBe(true);
+    const after = hooks.refreshes;
+    for (let f = 0; f < 10; f++) {
+      off.decide(cam);
+      expect(off.lastTested).toBe(0);
+      expect(off.suppressedCount).toBe(0);
+      off.draw(cam, true, () => {});
+    }
+    expect(hooks.refreshes).toBe(after);
+    off.draw(cam, false, () => {}); // back outdoors
+    off.decide(cam);
+    expect(off.lastSkipped).toBe(6);
+  });
+
+  it('measuring is capped per frame: 100 roots made together are measured MEASURE_BUDGET at a time, then spread over REMEASURE_FRAMES', () => {
+    const { scene, cam, list, add } = setup();
+    for (let i = 0; i < 100; i++) add((i % 10) - 5, -8 - Math.floor(i / 10)); // all in front
+    scene.updateMatrixWorld();
+    const off = new OffscreenObjects({ scene, objects: () => list, hooks: HOOKS });
+    let max = 0, total = 0, unmeasuredKept = 0;
+    for (let f = 0; f < 3 * REMEASURE_FRAMES; f++) {
+      off.decide(cam);
+      max = Math.max(max, off.lastMeasured);
+      total += off.lastMeasured;
+      unmeasuredKept += off.readStats().kept.unmeasured;
+    }
+    expect(max).toBeLessThanOrEqual(MEASURE_BUDGET);
+    // Every root measured about once per REMEASURE_FRAMES (none starved, none measured every frame).
+    expect(total).toBeGreaterThanOrEqual(250);
+    expect(total).toBeLessThanOrEqual(320);
+    expect(unmeasuredKept).toBeGreaterThan(0); // the burst waited, drawn
+    // Not yet measured means drawn: a root behind the camera is kept until its turn.
+    const late = add(0, 20);
+    scene.updateMatrixWorld();
+    const solo = new OffscreenObjects({ scene, objects: () => [list[list.length - 1]], hooks: HOOKS });
+    void late;
+    solo.decide(cam);
+    expect(isOffscreenSuppressed(list[list.length - 1].mesh)).toBe(true); // budget free: measured and suppressed at once
+  });
+
+  it('the shadow pass corrects a wrong "no pass" expectation before any cascade draws, on every far-cascade schedule', () => {
+    const { scene, cam, list, add } = setup();
+    const creatureAside = add(-60, 30);
+    const creatureInVolume = add(0, 40);
+    const item = add(-60, 32, 0x80);
+    const itemFar = add(80, 60, 0x80);
+    scene.updateMatrixWorld();
+    const sun = new THREE.Vector3(0, 0.25, 1);
+    const vol = nearVolume(cam, sun);
+    for (const farEvery of [1, 2, 4]) {
+      for (const openAt of [0, 1, 3, 5]) {
+        // The gate opens at frame openAt; decide's expectation is last frame's gate (main.ts).
+        let lastGate = false;
+        const off = new OffscreenObjects({ scene, objects: () => list, hooks: HOOKS, sunShadows: () => lastGate, casterVolume: () => vol });
+        for (let f = 0; f < 12; f++) {
+          off.decide(cam);
+          const gate = f >= openAt;
+          off.draw(cam, false, () => {
+            if (!gate) return;
+            off.shadowPass(vol, 0.5); // recordNear: before either cascade draws
+            const casters = (cascade: 'near' | 'far'): void => {
+              for (const r of [item, itemFar]) expect(isOffscreenSuppressed(r) || !r.visible, `${cascade} f${f} farEvery ${farEvery} open ${openAt}`).toBe(false);
+              expect(isOffscreenSuppressed(creatureInVolume) || !creatureInVolume.visible).toBe(false);
+            };
+            casters('near');
+            if (f % farEvery === 0) casters('far');
+          });
+          lastGate = gate;
+        }
+        // Once the expectation is right, the non-creatures are simply kept, and the far-aside creature is still skipped.
+        expect(isOffscreenSuppressed(creatureAside)).toBe(true);
+      }
+    }
+  });
+
+  it('a root despawned while suppressed: the mark is cleared, nothing stays hidden or listed', () => {
+    const { scene, cam, list, add } = setup();
+    const r = add(0, 20);
+    add(1, 20);
+    scene.updateMatrixWorld();
+    const off = new OffscreenObjects({ scene, objects: () => list, hooks: HOOKS });
+    off.decide(cam);
+    expect(off.suppressedCount).toBe(2);
+    off.beforeDraw(cam, false);
+    expect(r.visible).toBe(false);
+    off.afterDraw();
+    scene.remove(r);
+    list.splice(0, 1);
+    off.decide(cam);
+    expect(isOffscreenSuppressed(r)).toBe(false);
+    expect(r.visible).toBe(true);
+    expect(off.suppressedCount).toBe(1);
+    off.decide(cam);
+    expect(isOffscreenSuppressed(r)).toBe(false);
+  });
+
+  it('a draw that throws leaves every root visible (draw), and a draw that never reached afterDraw is undone by the next decide', () => {
+    const { scene, cam, list, add } = setup();
+    const r = add(0, 20);
+    scene.updateMatrixWorld();
+    const off = new OffscreenObjects({ scene, objects: () => list, hooks: HOOKS });
+    off.decide(cam);
+    expect(() => off.draw(cam, false, () => { expect(r.visible).toBe(false); throw new Error('render'); })).toThrow('render');
+    expect(r.visible).toBe(true);
+    off.decide(cam);
+    off.beforeDraw(cam, false);
+    expect(r.visible).toBe(false);
+    off.decide(cam); // no afterDraw came
+    expect(r.visible).toBe(true);
+  });
+
+  it('a mirrored projection (scene/WorldMirror negates clip x): same draw list as stock under an orbit', () => {
+    setOffscreenObjectsOverride(true);
+    const mk = (): { scene: THREE.Scene; roots: THREE.Group[] } => {
+      const scene = new THREE.Scene();
+      installHiddenSubtreeMatrixSkip(scene);
+      const roots: THREE.Group[] = [];
+      for (let i = 0; i < 24; i++) {
+        const a = (i * 2.399963) % (Math.PI * 2), d = 3 + (i % 8) * 4;
+        roots.push(standIn(scene, Math.sin(a) * d, Math.cos(a) * d));
+      }
+      return { scene, roots };
+    };
+    const A = mk(), B = mk();
+    const list = B.roots.map((mesh) => ({ mesh, itemType: 0x10 }));
+    const off = new OffscreenObjects({ scene: B.scene, objects: () => list, hooks: HOOKS });
+    const cam = new THREE.PerspectiveCamera(65, 16 / 9, 0.1, 500);
+    const mirror = new THREE.Matrix4().makeScale(-1, 1, 1);
+    let skipped = 0;
+    for (let f = 0; f < 144; f++) {
+      const yaw = f * (2.5 * Math.PI / 180);
+      cam.position.set(Math.sin(yaw) * 6, 1.5, Math.cos(yaw) * 6);
+      cam.lookAt(Math.sin(yaw + 0.7) * 20, 1, Math.cos(yaw + 0.7) * 20);
+      cam.updateProjectionMatrix();
+      cam.projectionMatrix.premultiply(mirror);
+      cam.updateMatrixWorld();
+      for (const r of B.roots) r.children[0].rotation.y = f * 0.05;
+      for (const r of A.roots) r.children[0].rotation.y = f * 0.05;
+      off.decide(cam);
+      skipped += off.lastSkipped;
+      off.draw(cam, false, () => {
+        A.scene.updateMatrixWorld();
+        B.scene.updateMatrixWorld();
+        const da = drawList(A.roots, cam), db = drawList(B.roots, cam);
+        expect([...db.keys()].sort(), `frame ${f}`).toEqual([...da.keys()].sort());
+        for (const [k, m] of da) expect(diff([db.get(k)!], [m])).toBeLessThanOrEqual(1e-9);
+      });
+    }
+    expect(skipped).toBeGreaterThan(144);
   });
 });

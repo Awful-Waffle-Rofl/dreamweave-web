@@ -8,7 +8,11 @@
  *  - TextureManager's LRU lives in the cache Maps' insertion order;
  *  - DegradeLod.updateParts memoizes the ancestor walk per parent per call;
  *  - DungeonCollision floor queries skip cells whose polygons can't lie
- *    under the probe (identical results to the full scan).
+ *    under the probe (identical results to the full scan);
+ *  - OffscreenObjects.decide (dreamweave/perf/offscreenObjects.ts) walks
+ *    the object source with forEach and one callback, measures without a
+ *    closure, and rescans an off-screen root's subtree only when its top
+ *    two levels change shape or on its staggered turn.
  */
 import { describe, it, expect, vi } from 'vitest';
 import * as THREE from 'three';
@@ -23,6 +27,8 @@ import type { ParticleEmitterInfo } from '@ac/dat-parser/file-types/ParticleEmit
 import { TextureManager } from '@ac/renderer/models/TextureManager.js';
 import { DegradeLod, type DegradeChain } from '../packages/renderer/src/models/DegradeLod.js';
 import { DungeonCollision } from '@ac/renderer/world/DungeonCollision.js';
+import { OffscreenObjects, RESCAN_FRAMES, setOffscreenObjectsOverride } from '../packages/renderer/src/dreamweave/perf/offscreenObjects.js';
+import { installHiddenSubtreeMatrixSkip, refreshSubtree, setVisibleQuiet } from '../packages/renderer/src/scene/HiddenSubtreeMatrixSkip.js';
 import type { GfxObjLOD } from '@ac/dat-parser';
 
 /* ─────────────── radar ─────────────── */
@@ -449,5 +455,65 @@ describe('DungeonCollision floor queries — per-cell XY bounds reject', () => {
     // Local ramp spans ±2 m; at scale 2 it spans ±4 m. Probe 3 m out.
     expect(dc.getFloorHeight(13, 10, 5.5)).not.toBeNull();
     expect(dc.getFloorHeight(14.5, 10, 5.5)).toBeNull();
+  });
+});
+
+describe('OffscreenObjects.decide - no per-frame allocation, cached subtree scans', () => {
+  function rig(n: number): { scene: THREE.Scene; cam: THREE.PerspectiveCamera; roots: THREE.Group[]; source: Map<number, { mesh: THREE.Object3D; itemType: number }> } {
+    const scene = new THREE.Scene();
+    installHiddenSubtreeMatrixSkip(scene);
+    const cam = new THREE.PerspectiveCamera(65, 16 / 9, 0.1, 500);
+    cam.position.set(0, 1.5, 0);
+    cam.lookAt(0, 1.5, -1);
+    cam.updateMatrixWorld();
+    const roots: THREE.Group[] = [];
+    // A Map, as the page passes ServerObjectManager's: iterating it any way but forEach throws.
+    const source = new Map<number, { mesh: THREE.Object3D; itemType: number }>();
+    for (let i = 0; i < n; i++) {
+      const root = new THREE.Group();
+      root.position.set((i % 8) - 4, 0, i % 2 === 0 ? -10 : 10); // half in front, half behind
+      for (let k = 0; k < 3; k++) {
+        const part = new THREE.Group();
+        part.position.y = k * 0.6;
+        part.add(new THREE.Mesh(new THREE.BoxGeometry(0.4, 0.6, 0.4), new THREE.MeshBasicMaterial()));
+        root.add(part);
+      }
+      scene.add(root);
+      roots.push(root);
+      source.set(i, { mesh: root, itemType: 0x10 });
+    }
+    for (const k of ['values', 'keys', 'entries'] as const) (source as unknown as Record<string, unknown>)[k] = () => { throw new Error(`Map.${k}`); };
+    (source as unknown as Record<symbol, unknown>)[Symbol.iterator] = () => { throw new Error('Map iterator'); };
+    scene.updateMatrixWorld();
+    return { scene, cam, roots, source };
+  }
+
+  it('200 decide / draw cycles: forEach only, no traverse closure, scans of off-screen roots only on a shape change or their turn', () => {
+    setOffscreenObjectsOverride(true);
+    const traverse = vi.spyOn(THREE.Object3D.prototype, 'traverse').mockImplementation(() => { throw new Error('traverse (a closure per call)'); });
+    try {
+      const { scene, cam, roots, source } = rig(40);
+      const off = new OffscreenObjects({ scene, objects: () => source, hooks: { setVisibleQuiet, refreshSubtree } });
+      const render = (): void => { scene.updateMatrixWorld(); };
+      // Settle: every root measured (budget-limited), every off-screen root scanned once.
+      for (let f = 0; f < 10; f++) { off.decide(cam); off.draw(cam, false, render); }
+      expect(off.suppressedCount).toBe(20);
+      off.readStats();
+      let scans = 0;
+      for (let f = 0; f < 200; f++) { off.decide(cam); off.draw(cam, false, render); scans += off.lastScans; }
+      // Each of the 20 off-screen roots rescans once per RESCAN_FRAMES (staggered), never every frame.
+      expect(scans).toBeLessThanOrEqual(20 * Math.ceil(200 / RESCAN_FRAMES));
+      expect(scans).toBeGreaterThan(0);
+      // A shape change (an item hung on a part) is seen the next frame: rescanned, drawn and measured again.
+      const r = roots[1];
+      r.children[0].add(new THREE.Mesh(new THREE.BoxGeometry(0.2, 2, 0.2), new THREE.MeshBasicMaterial()));
+      off.decide(cam);
+      expect(off.lastScans).toBeGreaterThanOrEqual(1);
+      expect(off.readStats().kept.grew).toBe(1);
+      expect(traverse).not.toHaveBeenCalled();
+    } finally {
+      traverse.mockRestore();
+      setOffscreenObjectsOverride(null);
+    }
   });
 });

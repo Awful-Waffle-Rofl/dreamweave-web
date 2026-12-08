@@ -32,7 +32,7 @@ import {
   type CascadeFit, type LightBasis, type SliceSphere,
 } from './cascade.js';
 import { blendAim, sunAimFor } from './sunAim.js';
-import { cullHiddenCasters, nearCasterHook, nearCasterRecord } from './live.js';
+import { cullHiddenCasters, nearCasterHook, nearCasterRecord, shadowPassGate } from './live.js';
 import { enableProxyLayer, proxyLayerInUse } from '../../perf/objectBatch/proxyLayer.js';
 
 const SUN_KEY_HYSTERESIS_RAD = (SH_SUN_KEY_HYSTERESIS_DEG * Math.PI) / 180;
@@ -248,6 +248,7 @@ export class ShadowFrame {
     const persp = (ctx.camera as THREE.PerspectiveCamera).isPerspectiveCamera === true;
     this.strength = strength;
     this.gateOn = persp && shadowsActive(ctx.effects.shadows, ctx.env.sealedInterior(), strength);
+    shadowPassGate.on = this.gateOn;
     return this.gateOn;
   }
 

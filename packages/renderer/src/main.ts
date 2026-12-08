@@ -171,7 +171,7 @@ import { createArrivalRing } from './dreamweave/world/ArrivalRing.js';
 import { DoorwayRectCull, cullCastersOn, cullCastersToggle, doorCloseDryOn, doorCloseOn, doorwayCullOn, doorwayFloodDryOn, doorwayFloodOn, doorwayPlanesDryOn, doorwayPlanesOn, doorwayQueryDryOn, doorwayQueryOn, doorwayQueryProxyOn, doorwayQuerySuspendOn, runDoorwayRectCull } from './dreamweave/world/doorwayRectCull.js';
 import { DoorwayQueries, applyQuerySuspension, wireQueryResets, type QueryGL } from './dreamweave/world/doorwayQuery.js';
 import type { DoorProbe } from './dreamweave/world/doorwayDoors.js';
-import { cullHiddenCasters, nearCasterHook, nearCasterRecord, sunShadowsLive } from './dreamweave/gfx/shadows/live.js';
+import { cullHiddenCasters, nearCasterHook, nearCasterRecord, shadowPassGate, sunShadowsLive } from './dreamweave/gfx/shadows/live.js';
 import { furnitureClipOn, safeSyncFurnitureClip } from './dreamweave/world/furnitureClip.js';
 import { objectClipOn, objectClipRoots, safeSyncObjectClip } from './dreamweave/world/objectClip.js';
 import { wireActionRootMotion } from './dreamweave/world/actionRootMotion.js';
@@ -187,6 +187,7 @@ import { creatureWalkOn, creatureWalkOverride, creatureWalkStats, setCreatureWal
 import {
   OffscreenObjects, offscreenObjectsOn, offscreenObjectsOverride, setOffscreenObjectsOverride, type NearCasterVolume,
 } from './dreamweave/perf/offscreenObjects.js';
+import { offscreenHoldsLight } from './dreamweave/perf/offscreenLightKeep.js';
 import { refreshSubtree, setVisibleQuiet } from './scene/HiddenSubtreeMatrixSkip.js';
 import { perfViewChatHandled, readCaptureState } from './dreamweave/perf/scenarioCapture.js';
 import { applyStaffFlagsFromDesc, clearStaffFlags } from './dreamweave/staffFlags.js';
@@ -3477,14 +3478,20 @@ async function main() {
   };
   const offscreenObjects = new OffscreenObjects({
     scene: sceneManager.scene,
-    objects: () => (serverObjectManager ? serverObjectManager.getAllObjects().values() : []),
+    objects: () => serverObjectManager?.getAllObjects(),
     excluded: (root) => root === playerModel,
     hooks: { setVisibleQuiet, refreshSubtree },
-    sunShadows: () => sunShadowsLive.on,
+    // Expected to draw this frame: the effect is on and the pass's gate was open last frame (night, a sealed interior or the
+    // dusk fade close it). A wrong guess is corrected by the hook below before any caster draws.
+    sunShadows: () => sunShadowsLive.on && shadowPassGate.on,
     casterVolume: () => (nearCasterRecord.valid ? readNearCasterVolume() : null),
+    holdsLight: offscreenHoldsLight,
   });
-  // The shadow pass's safety net: a suppressed creature inside the near cascade it actually fitted is woken before the casters draw.
-  nearCasterHook.fn = () => { offscreenObjects.wakeInCasterVolume(readNearCasterVolume(), 2 * nearCasterRecord.texel); };
+  // The shadow pass's safety net, before any caster draws: a suppressed creature inside the near cascade it actually fitted is woken,
+  // and every suppressed non-creature when decide did not expect the pass this frame.
+  nearCasterHook.fn = () => { offscreenObjects.shadowPass(readNearCasterVolume(), 2 * nearCasterRecord.texel); };
+  /** The world draw, made once (offscreenObjects.draw runs it between the hide and the show). */
+  const renderWorld = (): void => { sceneManager.render(); };
   /** Bumped when the player's parts are rebuilt in place (same playerModel instance): the combat overlay re-measures the body height. */
   let playerModelRebuilds = 0;
   /** CORE.17.q.b — the light set the player model was last switched to (true = in a cell). */
@@ -23658,8 +23665,7 @@ async function main() {
       const mem = firstDrawUploads ? sceneManager.renderer?.info.memory : undefined;
       const tex0 = mem ? mem.textures : 0, geo0 = mem ? mem.geometries : 0, r0 = mem ? performance.now() : 0;
       // DreamWeave perf (offscreenObjects): the suppressed roots are hidden for this draw only.
-      offscreenObjects.beforeDraw(sceneManager.camera, sceneManager.indoorView != null);
-      try { sceneManager.render(); } finally { offscreenObjects.afterDraw(); }
+      offscreenObjects.draw(sceneManager.camera, sceneManager.indoorView != null, renderWorld);
       if (isDreamWeave()) doorwayRectCull.afterRender();
       if (mem && firstDrawUploads) {
         firstDrawUploads.frame(now, gameUI.portalSpaceState, gameUI.portalSpaceCovering, { textures: tex0, geometries: geo0 },

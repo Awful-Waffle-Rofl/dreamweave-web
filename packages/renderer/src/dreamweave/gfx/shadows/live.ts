@@ -8,6 +8,13 @@
 export const sunShadowsLive = { on: false };
 
 /**
+ * The shadow pass's gate as it last decided (pass.ts ShadowFrame.gate: the effect on, outdoors, a perspective camera, strength
+ * above 0). Read by main.ts as the offscreen-objects expectation for the next frame; a wrong guess is corrected through
+ * nearCasterHook before any caster draws.
+ */
+export const shadowPassGate = { on: false };
+
+/**
  * The shadow casters the doorway cull (dreamweave/world/doorwayRectCull.ts) hid for THIS frame's world draw only, because
  * every pixel they could write is outside the doorway punch. The caster pass draws a map from a different view and still
  * needs them: `drawMaps` (pass.ts) sets them visible around the cascades and hides them again in a `finally`, so the
