@@ -330,7 +330,37 @@ describe('the pinned tent location', () => {
     expect(run.result.poses.every((p) => p.indoor && p.cellId === 0xa1a40165)).toBe(true);
     expect(run.result.poses[0].yawDeg).toBe(68.94);
     expect(run.result.indoor).toMatchObject({ trusted: true, posesCaptured: 16, posesTrusted: 16 });
-    expect(run.result).toMatchObject({ trusted: true, posesCaptured: 0 });
+    // the location's own row is the pinned poses, not an empty outdoor group (it used to read 0/0 poses, "0 positions" and n/a buckets while the poses sat in `indoor` only)
+    expect(run.result).toMatchObject({ trusted: true, posesCaptured: 16, posesTrusted: 16, trustedShare: 1, positionsUsed: 1, candidates: { tested: 1, found: 1 } });
+    expect(run.result.aggregate.posesOk).toBe(16);
+    expect(run.result.aggregate.drawsMean).toBeGreaterThan(0);
+    expect(run.result.aggregate).toBe(run.result.indoor!.aggregate);
+    const text = formatLocationSummary(run.result).join('\n');
+    expect(text).toContain('16/16 poses trusted');
+    expect(text).not.toContain('mean n/a');
+    expect(text).not.toContain('0 positions');
+    // printed once: the indoor section under the row keeps only what the row lacks (passes, ranking), not a second trust line, side-by-side block or draws summary
+    const count = (needle: string): number => text.split(needle).length - 1;
+    expect(count('trusted poses only:'), 'the side-by-side block').toBe(1);
+    expect(count('submitted draws per pose:'), 'the draws summary').toBe(1);
+    expect(count('| bucket |'), 'the bucket table').toBe(1);
+    expect(text).toContain('-- indoor poses');
+    expect(text).toContain('| rank | pose |');
+    expect(text).toContain('backdrop passes:');
+  });
+  it('a pinned location with 15 of 16 poses trusted is not trusted, and its row says so (93.75%, below the 95% bar), exactly as its indoor group does', async () => {
+    const lg = { captures: [] as number[], disposed: 0 };
+    const page = fakePage((n) => n === 3, lg, (_n, bad) => indoorCapture(bad ? 0 : null));
+    const run = await runLocation(page, tent, parseArgs(['--no-pixel']), deps([]));
+    expect(run.result.posesCaptured).toBe(16);
+    expect(run.result).toMatchObject({ trusted: false, posesCaptured: 16, posesTrusted: 15, trustedShare: 15 / 16 });
+    expect(run.result.indoor).toMatchObject({ trusted: false, posesCaptured: 16, posesTrusted: 15, trustedShare: 15 / 16 });
+    expect(run.result.posesCaptured, 'the row aliases the indoor group: the two are not additive').toBe(run.result.indoor!.posesCaptured);
+    expect(run.result.aggregate.posesOk, 'trusted poses only').toBe(15);
+    expect(run.untrusted).toHaveLength(1);
+    expect(run.untrusted[0]).toContain('1 of 16 indoor poses failed a control');
+    expect(run.untrusted[0]).toContain('93.8% of poses trusted, need 95%');
+    expect(formatLocationSummary(run.result).join('\n')).toContain('NOT TRUSTED; 15/16 poses trusted');
   });
 });
 
@@ -421,7 +451,7 @@ describe('an indoor-group abort exits 5 (T2)', () => {
       } as unknown as SweepDeps;
       const out = await runSweep({ ...opts(['--out-dir', dir]), locations: ['tent-a1a4'] }, d);
       expect(out.file!.locations[0].indoor!.aborted).toContain('5 consecutive untrusted poses');
-      expect(out.file!.locations[0].aborted, 'the location-level field is the outdoor group\'s: null').toBeNull();
+      expect(out.file!.locations[0].aborted, 'a pinned location has no outdoor group: its own row is the indoor group\'s, abort included').toBe(out.file!.locations[0].indoor!.aborted);
       expect(out.exitCode).toBe(EXIT_ABORTED);
       expect(out.path).not.toBeNull();
     } finally { rmSync(dir, { recursive: true, force: true }); }
