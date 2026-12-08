@@ -32,7 +32,7 @@ import {
   type CascadeFit, type LightBasis, type SliceSphere,
 } from './cascade.js';
 import { blendAim, sunAimFor } from './sunAim.js';
-import { cullHiddenCasters, nearCasterHook, nearCasterRecord, shadowPassGate } from './live.js';
+import { callNearCasterHook, cullHiddenCasters, publishNearCaster, shadowPassGate } from './live.js';
 import { enableProxyLayer, proxyLayerInUse } from '../../perf/objectBatch/proxyLayer.js';
 
 const SUN_KEY_HYSTERESIS_RAD = (SH_SUN_KEY_HYSTERESIS_DEG * Math.PI) / 180;
@@ -391,17 +391,8 @@ export class ShadowFrame {
    * listener is logged once and dropped: it must not take the shadows down.
    */
   private recordNear(): void {
-    const r = nearCasterRecord, f = this.near.fit, z = this.basis.z;
-    r.cx = f.center.x; r.cy = f.center.y; r.cz = f.center.z;
-    r.sx = z.x; r.sy = z.y; r.sz = z.z;
-    r.radius = f.radius; r.centerDepth = this.nearSphere.centerDepth; r.pullback = SH_PULLBACK_M; r.texel = f.texel;
-    r.valid = true;
-    const fn = nearCasterHook.fn;
-    if (!fn) return;
-    try { fn(); } catch (err) {
-      nearCasterHook.fn = null;
-      console.error('[dw] near-caster listener failed; dropped', err);
-    }
+    publishNearCaster(this.near.fit, this.basis.z, this.nearSphere.centerDepth, SH_PULLBACK_M);
+    callNearCasterHook();
   }
 
   private writeUniforms(camera: THREE.Camera): void {

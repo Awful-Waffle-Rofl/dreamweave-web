@@ -17,9 +17,12 @@
  * shadow pass's safety net, the indoor view and a moved camera hiding nothing, and the live switch; and the review fixes: the
  * scene-level object-light carrier and a glowing wielded weapon (kept, and lit even when forced off screen), indoor frames doing no
  * work, the measure budget, the shadow pass correcting a wrong expectation on every cascade schedule, a despawn while suppressed,
- * a throwing draw, and a mirrored projection.
+ * a throwing draw, and a mirrored projection. Round 2: a suppressed root's reach measured again while it stays suppressed (a pose
+ * that grows off screen is drawn again once it reaches the view), a held torch (its carrier owned by the held item, the second
+ * guard alone keeps it lit), the glow holders forgotten on reset, and the page wiring (offscreenWiring.ts): the published near
+ * cascade's field mapping, the shadow expectation, and a failing or removed safety net turning the feature off.
  */
-import { afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { existsSync } from 'node:fs';
 import * as THREE from 'three';
 import type { DatDatabase } from '../packages/dat-parser/src/DatDatabase.js';
@@ -37,10 +40,14 @@ import { setElidePartsOverride } from '../packages/renderer/src/dreamweave/perf/
 import { sliceSphere } from '../packages/renderer/src/dreamweave/gfx/shadows/cascade.js';
 import { SH_NEAR_SPLIT_M, SH_PULLBACK_M } from '../packages/renderer/src/dreamweave/gfx/shadows/constants.js';
 import {
-  MEASURE_BUDGET, OffscreenObjects, REMEASURE_FRAMES, isOffscreenSuppressed, offscreenObjectsOn, setOffscreenObjectsOverride,
+  MEASURE_BUDGET, OffscreenObjects, REMEASURE_FRAMES, SUPPRESSED_MEASURE_BUDGET, isOffscreenSuppressed, offscreenObjectsOn, setOffscreenObjectsOverride,
   type NearCasterVolume, type OffscreenHooks,
 } from '../packages/renderer/src/dreamweave/perf/offscreenObjects.js';
 import { offscreenHoldsLight } from '../packages/renderer/src/dreamweave/perf/offscreenLightKeep.js';
+import { createOffscreenWiring, readNearCasterVolume } from '../packages/renderer/src/dreamweave/perf/offscreenWiring.js';
+import {
+  callNearCasterHook, nearCasterHook, nearCasterRecord, publishNearCaster, shadowPassGate, sunShadowsLive,
+} from '../packages/renderer/src/dreamweave/gfx/shadows/live.js';
 import { isOwnedWalkRoot, setCreatureWalkOverride } from '../packages/renderer/src/dreamweave/perf/creatureWalk.js';
 import { ObjectLightCarrier, initObjectLights, objectLightCarrierOf } from '../packages/renderer/src/effects/ObjectLights.js';
 import { WeaponLightTracker, isWeaponGlowHolder, UI_EFFECTS_FIRE } from '../packages/renderer/src/dreamweave/gfx/lights/weaponLights.js';
@@ -689,5 +696,199 @@ describe('offscreen objects: review fixes (plain graphs)', () => {
       });
     }
     expect(skipped).toBeGreaterThan(144);
+  });
+});
+
+describe('offscreen objects: review round 2 (plain graphs)', () => {
+  afterEach(() => {
+    setOffscreenObjectsOverride(null);
+    nearCasterHook.fn = null;
+    nearCasterRecord.valid = false;
+    sunShadowsLive.on = false;
+    shadowPassGate.on = false;
+  });
+
+  function setup(): { scene: THREE.Scene; cam: THREE.PerspectiveCamera; list: { mesh: THREE.Object3D; itemType: number }[]; add: (x: number, z: number, itemType?: number) => THREE.Group } {
+    setOffscreenObjectsOverride(true);
+    const scene = new THREE.Scene();
+    installHiddenSubtreeMatrixSkip(scene);
+    const cam = frontCamera();
+    const list: { mesh: THREE.Object3D; itemType: number }[] = [];
+    const add = (x: number, z: number, itemType = 0x10): THREE.Group => { const r = standIn(scene, x, z); list.push({ mesh: r, itemType }); return r; };
+    return { scene, cam, list, add };
+  }
+
+  it('a suppressed root is measured again without waking it: a reach that grows off screen is drawn once it meets the view', () => {
+    const { scene, cam, list, add } = setup();
+    const r = add(0, 6); // behind the camera
+    scene.updateMatrixWorld();
+    const off = new OffscreenObjects({ scene, objects: () => list, hooks: HOOKS });
+    const step = (): void => { off.decide(cam); off.draw(cam, false, () => { scene.updateMatrixWorld(); }); };
+    step();
+    expect(isOffscreenSuppressed(r)).toBe(true);
+    // A pose that reaches into the view while the object stays off screen: the upper part swings 9 m forward (world z -3).
+    const limb = r.children[1];
+    limb.position.set(0, 1.5, -9);
+    let wokeAt = -1;
+    for (let f = 1; f <= 2 * REMEASURE_FRAMES; f++) {
+      off.decide(cam);
+      if (!isOffscreenSuppressed(r)) { wokeAt = f; break; }
+      off.draw(cam, false, () => { scene.updateMatrixWorld(); });
+    }
+    expect(wokeAt).toBeGreaterThan(0);
+    expect(wokeAt).toBeLessThanOrEqual(REMEASURE_FRAMES);
+    off.draw(cam, false, () => {
+      expect(r.visible).toBe(true);
+      scene.updateMatrixWorld();
+      const mesh = limb.children[0];
+      const want = new THREE.Matrix4().compose(new THREE.Vector3(0, 1.5, -3), new THREE.Quaternion(), new THREE.Vector3(1, 1, 1));
+      expect(diff([mesh.matrixWorld], [want])).toBeLessThanOrEqual(1e-9);
+    });
+  });
+
+  it('suppressed roots are measured from their own small share of the budget, and stay suppressed while measured', () => {
+    const { scene, cam, list, add } = setup();
+    for (let i = 0; i < 40; i++) add((i % 8) - 4, 8 + Math.floor(i / 8)); // all behind the camera
+    scene.updateMatrixWorld();
+    const off = new OffscreenObjects({ scene, objects: () => list, hooks: HOOKS });
+    for (let f = 0; f < 8; f++) off.decide(cam); // the burst: every root measured and suppressed
+    expect(off.suppressedCount).toBe(40);
+    let total = 0;
+    for (let f = 0; f < 3 * REMEASURE_FRAMES; f++) {
+      off.decide(cam);
+      off.draw(cam, false, () => { scene.updateMatrixWorld(); });
+      expect(off.lastMeasured, `frame ${f}`).toBeLessThanOrEqual(SUPPRESSED_MEASURE_BUDGET);
+      expect(off.suppressedCount).toBe(40);
+      total += off.lastMeasured;
+    }
+    // Each root's turn comes every REMEASURE_FRAMES, two at a time: over three periods every one of the 40 is measured at least twice.
+    expect(total).toBeGreaterThanOrEqual(2 * 40);
+  });
+
+  it('a held torch: its carrier is owned by the held item, so the holder can be suppressed; the carrier stays lit through the off-screen hide', () => {
+    const { scene, cam, list, add } = setup();
+    const holder = add(0, 6);
+    const torch = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.6, 0.1), new THREE.MeshBasicMaterial());
+    torch.name = 'wielded_torch';
+    torch.userData.wieldedGuid = 0x9999;
+    holder.children[0].add(torch);
+    const sink = { track: () => {}, untrack: () => {}, lightParent: scene };
+    const made = initObjectLights(torch, [lightInfo()], false, sink as never);
+    expect(made.length).toBe(1);
+    const carrier = objectLightCarrierOf(torch)!;
+    expect(carrier.parent).toBe(scene);
+    expect(objectLightCarrierOf(holder)).toBeUndefined();
+    made[0].visible = true;
+    scene.updateMatrixWorld();
+    const before = gatheredLights(scene).length;
+    expect(before).toBe(1);
+    // The production keep does not see it (the carrier is the torch's, not the holder's): the holder is suppressed.
+    const off = new OffscreenObjects({ scene, objects: () => list, hooks: HOOKS, holdsLight: offscreenHoldsLight });
+    off.decide(cam);
+    expect(isOffscreenSuppressed(holder)).toBe(true);
+    off.draw(cam, false, () => {
+      expect(holder.visible).toBe(false);
+      scene.updateMatrixWorld(); // the carrier syncs in the draw's walk
+      expect(carrier.visible).toBe(true);
+      expect(gatheredLights(scene).length).toBe(before);
+    });
+    holder.visible = false; // a real hide puts it out
+    scene.updateMatrixWorld();
+    expect(carrier.visible).toBe(false);
+  });
+
+  it('the glow holders are forgotten on reset and when a scan finds none', () => {
+    const { scene, add } = setup();
+    const holder = add(0, 6);
+    const sword = new THREE.Mesh(new THREE.BoxGeometry(0.1, 1, 0.1), new THREE.MeshBasicMaterial());
+    sword.name = 'wielded_sword';
+    sword.userData.wieldedGuid = 0x7777;
+    holder.children[0].add(sword);
+    const objects = [{ guid: 0x5000, mesh: holder }, { guid: 0x7777, mesh: sword, uiEffects: UI_EFFECTS_FIRE }];
+    const env = { ...NULL_ENV, serverObjects: () => objects, liveProjectiles: () => [] } as unknown as GfxWorldEnv;
+    const tracker = new WeaponLightTracker();
+    scene.updateMatrixWorld();
+    tracker.collect(env, 0, { push: () => 0 });
+    expect(isWeaponGlowHolder(holder)).toBe(true);
+    tracker.reset();
+    expect(isWeaponGlowHolder(holder)).toBe(false);
+    tracker.collect(env, 1, { push: () => 0 });
+    expect(isWeaponGlowHolder(holder)).toBe(true);
+    holder.children[0].remove(sword);
+    tracker.collect(env, 1 + 15, { push: () => 0 });
+    expect(isWeaponGlowHolder(holder)).toBe(false);
+  });
+
+  it('page wiring: the published near cascade reaches shadowPass field for field, with two texels of slack', () => {
+    const { scene, list } = setup();
+    const off = createOffscreenWiring({ scene, objects: () => list, hooks: HOOKS, sunShadowsLive, shadowPassGate, nearCasterRecord, nearCasterHook });
+    const fit = { center: new THREE.Vector3(1.5, 2.5, -3.5), radius: 17.25, texel: 0.0625 };
+    const sunZ = new THREE.Vector3(0.36, 0.48, 0.8);
+    publishNearCaster(fit, sunZ, 11.5, 42.75);
+    expect(nearCasterRecord.valid).toBe(true);
+    const seen: { center: number[]; sun: number[]; radius: number; pullback: number; centerDepth: number; slack: number }[] = [];
+    const spy = vi.spyOn(off, 'shadowPass').mockImplementation((v, slack) => {
+      seen.push({ center: v.center.toArray(), sun: v.sun.toArray(), radius: v.radius, pullback: v.pullback, centerDepth: v.centerDepth, slack });
+      return 0;
+    });
+    callNearCasterHook();
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(seen[0]).toEqual({ center: [1.5, 2.5, -3.5], sun: [0.36, 0.48, 0.8], radius: 17.25, pullback: 42.75, centerDepth: 11.5, slack: 0.125 });
+    // readNearCasterVolume alone, into a caller's object.
+    const out: NearCasterVolume = { center: new THREE.Vector3(), sun: new THREE.Vector3(), radius: 0, pullback: 0, centerDepth: 0 };
+    expect(readNearCasterVolume(nearCasterRecord, out)).toBe(out);
+    expect([out.center.toArray(), out.sun.toArray(), out.radius, out.pullback, out.centerDepth]).toEqual([[1.5, 2.5, -3.5], [0.36, 0.48, 0.8], 17.25, 42.75, 11.5]);
+  });
+
+  it('page wiring: a non-creature is kept for the shadow pass only while the effect is on AND the gate was open', () => {
+    const { scene, cam, list, add } = setup();
+    const stone = add(0, 6, 0x0); // a non-creature behind the camera
+    scene.updateMatrixWorld();
+    const off = createOffscreenWiring({ scene, objects: () => list, hooks: HOOKS, sunShadowsLive, shadowPassGate, nearCasterRecord, nearCasterHook });
+    const at = (effect: boolean, gate: boolean): boolean => {
+      sunShadowsLive.on = effect; shadowPassGate.on = gate;
+      off.decide(cam);
+      return isOffscreenSuppressed(stone);
+    };
+    expect(at(true, true)).toBe(false);
+    expect(at(true, false)).toBe(true);
+    expect(at(false, true)).toBe(true);
+    expect(at(true, true)).toBe(false);
+  });
+
+  it('page wiring: a throwing safety net turns the feature off (everything woken, nothing suppressed again) and the hook stays installed', () => {
+    const { scene, cam, list, add } = setup();
+    const r = add(0, 6);
+    scene.updateMatrixWorld();
+    const off = createOffscreenWiring({ scene, objects: () => list, hooks: HOOKS, sunShadowsLive, shadowPassGate, nearCasterRecord, nearCasterHook });
+    off.decide(cam);
+    expect(isOffscreenSuppressed(r)).toBe(true);
+    publishNearCaster({ center: new THREE.Vector3(), radius: 10, texel: 0.05 }, new THREE.Vector3(0, 1, 0), 5, 30);
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.spyOn(off, 'shadowPass').mockImplementation(() => { throw new Error('boom'); });
+    const hook = nearCasterHook.fn;
+    callNearCasterHook();
+    expect(nearCasterHook.fn).toBe(hook); // the wiring caught it: the pass did not drop the hook
+    expect(off.hasFailed).toBe(true);
+    expect(isOffscreenSuppressed(r)).toBe(false);
+    for (let f = 0; f < 5; f++) { off.decide(cam); expect(isOffscreenSuppressed(r)).toBe(false); }
+    expect(err).toHaveBeenCalledTimes(1);
+    err.mockRestore();
+  });
+
+  it('page wiring: a safety net removed from the hook turns the feature off at the next decide', () => {
+    const { scene, cam, list, add } = setup();
+    const r = add(0, 6);
+    scene.updateMatrixWorld();
+    const off = createOffscreenWiring({ scene, objects: () => list, hooks: HOOKS, sunShadowsLive, shadowPassGate, nearCasterRecord, nearCasterHook });
+    off.decide(cam);
+    expect(isOffscreenSuppressed(r)).toBe(true);
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {});
+    nearCasterHook.fn = null; // what pass.ts callNearCasterHook does to a listener that threw
+    off.decide(cam);
+    expect(off.hasFailed).toBe(true);
+    expect(isOffscreenSuppressed(r)).toBe(false);
+    expect(err).toHaveBeenCalledTimes(1);
+    err.mockRestore();
   });
 });

@@ -980,4 +980,30 @@ describe('object batch: a root suppressed off screen (dreamweave/perf/offscreenO
       setOffscreenObjectsOverride(null);
     }
   });
+  it('a part detached from a root that stays suppressed is released as usual; the parts still under it stay registered', () => {
+    setOffscreenObjectsOverride(true);
+    try {
+      const r = rig();
+      installHiddenSubtreeMatrixSkip(r.scene);
+      const a = new THREE.Mesh(box(), sharedLambert(dataTexture(image(16, 16, 1), 16, 16)));
+      const b = new THREE.Mesh(box(), sharedLambert(dataTexture(image(16, 16, 2), 16, 16)));
+      const behind = addObject(r, [a, b], new THREE.Vector3(0, 0, 10));
+      const list = r.roots.map((x) => ({ mesh: x.mesh, itemType: 0x10 }));
+      const off = new OffscreenObjects({ scene: r.scene, objects: () => list, hooks: { setVisibleQuiet, refreshSubtree } });
+      const step = (cam: THREE.PerspectiveCamera): void => { off.decide(cam); off.draw(cam, false, () => { r.registry.beginFrame(); }); };
+      step(camera(1));
+      expect(r.registry.isBatched(a)).toBe(true);
+      expect(r.registry.isBatched(b)).toBe(true);
+      step(camera(-1));
+      expect(isOffscreenSuppressed(behind)).toBe(true);
+      // A part node removed from the root while it is off screen (an elided part, a replaced held item).
+      b.parent!.remove(b);
+      for (let f = 0; f < RELEASE_AFTER_UNSEEN_FRAMES + 30; f++) step(camera(-1));
+      expect(isOffscreenSuppressed(behind)).toBe(true);
+      expect(r.registry.isBatched(b)).toBe(false);
+      expect(r.registry.isBatched(a)).toBe(true);
+    } finally {
+      setOffscreenObjectsOverride(null);
+    }
+  });
 });

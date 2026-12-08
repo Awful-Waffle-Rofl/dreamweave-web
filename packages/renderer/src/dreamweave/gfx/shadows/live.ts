@@ -34,3 +34,33 @@ export const nearCasterRecord = { valid: false, cx: 0, cy: 0, cz: 0, sx: 0, sy: 
  * offscreen-objects safety net wakes any suppressed creature inside the volume actually fitted.
  */
 export const nearCasterHook: { fn: (() => void) | null } = { fn: null };
+
+/**
+ * Publish the near cascade the shadow pass just fitted into nearCasterRecord (pass.ts recordNear): `center` is the fit's
+ * snapped slice centre, `sunZ` the light basis z (unit, toward the sun), `centerDepth` the slice sphere's view depth.
+ */
+export function publishNearCaster(
+  fit: { readonly center: { readonly x: number; readonly y: number; readonly z: number }; readonly radius: number; readonly texel: number },
+  sunZ: { readonly x: number; readonly y: number; readonly z: number },
+  centerDepth: number,
+  pullback: number,
+): void {
+  const r = nearCasterRecord;
+  r.cx = fit.center.x; r.cy = fit.center.y; r.cz = fit.center.z;
+  r.sx = sunZ.x; r.sy = sunZ.y; r.sz = sunZ.z;
+  r.radius = fit.radius; r.centerDepth = centerDepth; r.pullback = pullback; r.texel = fit.texel;
+  r.valid = true;
+}
+
+/**
+ * Run nearCasterHook (pass.ts recordNear, before any caster draws). A throwing listener is logged once and dropped: it must
+ * not take the shadows down (the offscreen-objects wiring catches its own failures and turns itself off first).
+ */
+export function callNearCasterHook(): void {
+  const fn = nearCasterHook.fn;
+  if (!fn) return;
+  try { fn(); } catch (err) {
+    nearCasterHook.fn = null;
+    console.error('[dw] near-caster listener failed; dropped', err);
+  }
+}

@@ -338,6 +338,12 @@ export class BatchClass {
   }
 }
 
+/** True when `root` is an ancestor of `o` (or `o` itself). */
+function isUnder(o: THREE.Object3D, root: THREE.Object3D): boolean {
+  for (let p: THREE.Object3D | null = o; p !== null; p = p.parent) if (p === root) return true;
+  return false;
+}
+
 export class ObjectBatchRegistry {
   private readonly opts: ObjectBatchOptions;
   private readonly entries = new WeakMap<THREE.Mesh, Entry>();
@@ -598,8 +604,9 @@ export class ObjectBatchRegistry {
       if (e.seen === frame) continue;
       if (e.cls !== null) e.cls.setShown(e, false);
       // DreamWeave perf (dreamweave/perf/offscreenObjects.ts): a root hidden only because it is off screen comes back when the
-      // camera turns; releasing its parts would re-register every one of them in that frame. They stay registered (hidden).
-      if (frame - e.seen > RELEASE_AFTER_UNSEEN_FRAMES && !(e.root !== null && isOffscreenSuppressed(e.root))) {
+      // camera turns; releasing its parts would re-register every one of them in that frame. They stay registered (hidden),
+      // as long as the mesh is still under that root (a part detached from it meanwhile is released as usual).
+      if (frame - e.seen > RELEASE_AFTER_UNSEEN_FRAMES && !(e.root !== null && isOffscreenSuppressed(e.root) && isUnder(e.mesh, e.root))) {
         if (e.cls !== null) this.unregister(e, true);
         else e.mesh.layers.mask = e.origMask;
         this.live.delete(e);

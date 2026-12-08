@@ -24,9 +24,10 @@ import { isOwnedWalkRoot } from '../dreamweave/perf/creatureWalk.js';
  * walk forces them on the next frame anyway.
  *
  * Kept exactly as three does it:
- *   - nodes whose class overrides updateMatrixWorld (ParticleSystem's
- *     object, ObjectLights) run their override every frame, hidden or not:
- *     those overrides re-sync their own visibility and instances;
+ *   - top-level nodes whose class overrides updateMatrixWorld run their
+ *     override every frame, hidden or not: today that is the scene-level
+ *     ObjectLightCarrier (effects/ObjectLights.ts), which re-syncs its own
+ *     visibility there (no particle class overrides it);
  *   - hidden nodes BELOW a visible top-level object (degrade-level holders
  *     inside a drawn NPC) are walked as before, so picking, which ray-casts
  *     a visible object's whole subtree, never meets a stale matrix;

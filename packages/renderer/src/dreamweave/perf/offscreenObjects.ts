@@ -22,11 +22,17 @@
  * Catch-up: the frame an object stops being suppressed (`wake`), its subtree is brought up to date at once (a forced
  * update, which also clears the hidden-subtree skip's stale mark) before DegradeLod or anything else reads it.
  *
+ * Reach while suppressed: a suppressed root is measured again too (its turn every REMEASURE_FRAMES, at most
+ * SUPPRESSED_MEASURE_BUDGET such roots per decide, out of the same MEASURE_BUDGET), without waking it. A pose or held item
+ * that reaches further while the object is off screen (a lunge, a death pose, a longer weapon of the same shape) grows its
+ * sphere within REMEASURE_FRAMES, and the object is drawn again once that sphere meets the view.
+ *
  * Exemptions (the object is drawn as before): anything holding a light (three gathers lights in projectObject, so a
  * hidden carrier would put its light out), and any root whose light lives OUTSIDE its subtree (`holdsLight`: the
  * scene-level ObjectLightCarrier of a LightingOn object, a glowing wielded weapon; offscreenLightKeep.ts); any node below
- * the root with its own updateMatrixWorld (particle systems, object lights: they re-sync themselves in it); a root whose
- * subtree changed size since it was measured (a wielded item: it is measured again); every non-creature while the sun
+ * the root with its own updateMatrixWorld (a guard only: no such node sits under a server root today, since the
+ * ObjectLightCarrier is a scene child and server-object emitters are world-space scene children, SpellEffects.ts); a root
+ * whose subtree changed size since it was measured (a wielded item: it is measured again); every non-creature while the sun
  * shadow pass is expected to draw (they may cast in the far cascade); and a creature inside a conservative copy of the
  * near shadow cascade's caster volume (creature parts cast only there, shadows/casters.ts). The shadow pass calls
  * `shadowPass` with the volume it actually fitted, before any caster draws: it wakes any creature the conservative copy
@@ -61,6 +67,8 @@ export const MARGIN_M = 1.0;
 export const REMEASURE_FRAMES = 30;
 /** At most this many roots are measured per decide (each is a forced subtree walk). */
 export const MEASURE_BUDGET = 12;
+/** Of MEASURE_BUDGET, at most this many may be suppressed roots (measured without waking them). */
+export const SUPPRESSED_MEASURE_BUDGET = 2;
 /** An off-screen root's cached light / self-updating-node scan is redone at least this often (staggered per root). */
 export const RESCAN_FRAMES = 30;
 /** Extra room (m) around the conservative near-caster volume: snapping, plus the basis turning between frames. */
@@ -131,6 +139,8 @@ export interface OffscreenOptions {
   casterVolume?: () => NearCasterVolume | null;
   /** A root whose light lives outside its subtree (offscreenLightKeep.ts): never suppressed. */
   holdsLight?: (root: THREE.Object3D) => boolean;
+  /** Whether the shadow pass's safety net (`shadowPass`, through live.ts nearCasterHook) is still installed; false turns the feature off (`fail`). */
+  shadowNetLive?: () => boolean;
 }
 
 interface RootState {
@@ -195,6 +205,9 @@ export class OffscreenObjects {
   private decidedShadows = false;
   private nextPhase = 0;
   private budget = 0;
+  private suppressedBudget = 0;
+  /** Set by `fail`: the feature is off for the page's life (its shadow safety net is gone). */
+  private failed = false;
   /** decide's per-frame inputs, read by the visit callback. */
   private visitShadows = false;
   private visitVolume: NearCasterVolume | null = null;
@@ -228,7 +241,8 @@ export class OffscreenObjects {
     this.decidedValid = false;
     this.decidedShadows = false;
     if (this.hidden.length > 0) this.afterDraw(); // a draw that never reached afterDraw (it threw)
-    if (!offscreenObjectsOn()) { this.wakeAll(); this.clearPrevious(); return; }
+    if (!this.failed && this.opts.shadowNetLive && !this.opts.shadowNetLive()) this.fail(new Error('the near-caster hook is gone'));
+    if (this.failed || !offscreenObjectsOn()) { this.wakeAll(); this.clearPrevious(); return; }
     // The indoor view draws the scene several times with top-level children toggled: no suppression work at all.
     if (this.indoor) { this.wakeAll('indoor'); this.clearPrevious(); return; }
     const scene = this.opts.scene;
@@ -252,6 +266,7 @@ export class OffscreenObjects {
     this.visitShadows = shadows;
     this.visitVolume = volume;
     this.budget = MEASURE_BUDGET;
+    this.suppressedBudget = SUPPRESSED_MEASURE_BUDGET;
 
     const prev = this.suppressed;
     this.suppressed = this.previous;
@@ -292,7 +307,12 @@ export class OffscreenObjects {
     }
     rs.met = this.frame;
     rs.creature = (c.itemType & TYPE_CREATURE) !== 0;
-    if (!root[SUPPRESSED] && (rs.measuredAt < 0 || this.frame - rs.measuredAt >= REMEASURE_FRAMES) && this.budget > 0) this.measure(root, rs);
+    if ((rs.measuredAt < 0 || this.frame - rs.measuredAt >= REMEASURE_FRAMES) && this.budget > 0) {
+      // A suppressed root is measured too (its reach may have grown off screen), from a smaller share, and stays suppressed;
+      // one whose shape changed is left to the 'grew' keep below (drawn, then measured).
+      if (!root[SUPPRESSED]) this.measure(root, rs);
+      else if (this.suppressedBudget > 0 && shapeSignature(root) === rs.scanSig) { this.suppressedBudget--; this.measure(root, rs); }
+    }
     if (rs.measuredAt < 0) { this.keep(root, 'unmeasured'); return; }
     const scale = maxScale(root);
     _sphere.center.copy(root.position);
@@ -401,6 +421,20 @@ export class OffscreenObjects {
     return n;
   }
 
+  /**
+   * Turn the feature off for the page's life: its shadow safety net failed (main.ts wiring, offscreenWiring.ts), so nothing a
+   * shadow pass could need may stay suppressed. Wakes everything now; logs once.
+   */
+  fail(err: unknown): void {
+    if (this.failed) return;
+    this.failed = true;
+    this.wakeAll();
+    console.error('[dw] offscreen objects: shadow safety net failed; off for this page', err);
+  }
+
+  /** True once `fail` ran. */
+  get hasFailed(): boolean { return this.failed; }
+
   /** Wake every suppressed root (switch off, indoor view, camera changed). */
   wakeAll(reason?: KeepReason): void {
     for (let i = 0; i < this.suppressed.length; i++) {
@@ -427,10 +461,11 @@ export class OffscreenObjects {
   /**
    * The reach from the root's origin to the far side of every mesh's bounding sphere, from world matrices refreshed
    * first (a new object has never been walked; one drawn last frame holds last frame's pose). Kept as a running maximum,
-   * in root units. Runs for a drawn object once every REMEASURE_FRAMES frames.
+   * in root units. Runs for each object once every REMEASURE_FRAMES frames, suppressed or not (budgets permitting). A suppressed
+   * root stays suppressed: the forced update leaves its matrices current, and the next draw's hidden-subtree skip marks it stale
+   * again.
    */
   private measure(root: Root, rs: RootState): void {
-    if (root[SUPPRESSED]) return; // keep() wakes a suppressed root before it is measured
     this.budget--;
     this.lastMeasured++;
     this.stats.measured++;
@@ -447,7 +482,7 @@ export class OffscreenObjects {
       nodes++;
       if (o !== root && flag === 0) {
         if ((o as THREE.Light).isLight) flag = SCAN_LIGHT;
-        else if (o.updateMatrixWorld !== baseUpdateMatrixWorld) flag = SCAN_OVERRIDE;
+        else if (o.updateMatrixWorld !== baseUpdateMatrixWorld) flag = SCAN_OVERRIDE; // a guard: no such node under a server root today
       }
       const c = o.children;
       for (let i = 0; i < c.length; i++) stack.push(c[i]);

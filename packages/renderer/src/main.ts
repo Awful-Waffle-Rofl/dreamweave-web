@@ -186,9 +186,10 @@ import { installObjectBatch, objectBatchOn, type ObjectBatchRegistry } from './d
 import { creatureWalkOn, creatureWalkOverride, creatureWalkStats, setCreatureWalkOverride } from './dreamweave/perf/creatureWalk.js';
 import { lodFastOn, lodFastOverride, lodFastStats, setLodFastOverride } from './dreamweave/perf/lodFast.js';
 import {
-  OffscreenObjects, offscreenObjectsOn, offscreenObjectsOverride, setOffscreenObjectsOverride, type NearCasterVolume,
+  offscreenObjectsOn, offscreenObjectsOverride, setOffscreenObjectsOverride,
 } from './dreamweave/perf/offscreenObjects.js';
 import { offscreenHoldsLight } from './dreamweave/perf/offscreenLightKeep.js';
+import { createOffscreenWiring } from './dreamweave/perf/offscreenWiring.js';
 import { refreshSubtree, setVisibleQuiet } from './scene/HiddenSubtreeMatrixSkip.js';
 import { perfViewChatHandled, readCaptureState } from './dreamweave/perf/scenarioCapture.js';
 import { applyStaffFlagsFromDesc, clearStaffFlags } from './dreamweave/staffFlags.js';
@@ -3469,28 +3470,19 @@ async function main() {
   let playerModel: THREE.Group | null = null;
   // DreamWeave perf (perf-lab lead 2, dreamweave/perf/offscreenObjects.ts, `?offscreenobjects=0` off): a server object outside the
   // frustum skips the matrix walk, the draw descent, the object batch's walk and its DegradeLod update for the frame.
-  const offscreenVolume: NearCasterVolume = { center: new THREE.Vector3(), sun: new THREE.Vector3(0, 1, 0), radius: 0, pullback: 0, centerDepth: 0 };
-  const readNearCasterVolume = (): NearCasterVolume => {
-    const r = nearCasterRecord;
-    offscreenVolume.center.set(r.cx, r.cy, r.cz);
-    offscreenVolume.sun.set(r.sx, r.sy, r.sz);
-    offscreenVolume.radius = r.radius; offscreenVolume.pullback = r.pullback; offscreenVolume.centerDepth = r.centerDepth;
-    return offscreenVolume;
-  };
-  const offscreenObjects = new OffscreenObjects({
+  // The shadow expectation, the near-cascade volume and the shadow pass's safety net (nearCasterHook) are wired in
+  // dreamweave/perf/offscreenWiring.ts; a failing or removed net turns the feature off for the page.
+  const offscreenObjects = createOffscreenWiring({
     scene: sceneManager.scene,
     objects: () => serverObjectManager?.getAllObjects(),
     excluded: (root) => root === playerModel,
     hooks: { setVisibleQuiet, refreshSubtree },
-    // Expected to draw this frame: the effect is on and the pass's gate was open last frame (night, a sealed interior or the
-    // dusk fade close it). A wrong guess is corrected by the hook below before any caster draws.
-    sunShadows: () => sunShadowsLive.on && shadowPassGate.on,
-    casterVolume: () => (nearCasterRecord.valid ? readNearCasterVolume() : null),
     holdsLight: offscreenHoldsLight,
+    sunShadowsLive,
+    shadowPassGate,
+    nearCasterRecord,
+    nearCasterHook,
   });
-  // The shadow pass's safety net, before any caster draws: a suppressed creature inside the near cascade it actually fitted is woken,
-  // and every suppressed non-creature when decide did not expect the pass this frame.
-  nearCasterHook.fn = () => { offscreenObjects.shadowPass(readNearCasterVolume(), 2 * nearCasterRecord.texel); };
   /** The world draw, made once (offscreenObjects.draw runs it between the hide and the show). */
   const renderWorld = (): void => { sceneManager.render(); };
   /** Bumped when the player's parts are rebuilt in place (same playerModel instance): the combat overlay re-measures the body height. */
@@ -18317,7 +18309,7 @@ async function main() {
        */
       setOffscreenObjects: (on?: boolean | null) => {
         if (on !== undefined) setOffscreenObjectsOverride(on === null ? null : !!on);
-        return { on: offscreenObjectsOn(), override: offscreenObjectsOverride(), suppressedNow: offscreenObjects.suppressedCount, ...offscreenObjects.readStats() };
+        return { on: offscreenObjectsOn() && !offscreenObjects.hasFailed, failed: offscreenObjects.hasFailed, override: offscreenObjectsOverride(), suppressedNow: offscreenObjects.suppressedCount, ...offscreenObjects.readStats() };
       },
       /**
        * DreamWeave perf - A/B: DegradeLod.updateParts tests each object once and evaluates its parts only when one could change level

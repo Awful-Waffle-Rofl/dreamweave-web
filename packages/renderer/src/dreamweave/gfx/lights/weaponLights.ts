@@ -43,9 +43,11 @@ export const WEAPON_SCAN_FRAMES = 15;
  * The holders whose wielded item glows, as the last scan found them (the page has one tracker, GfxLights.weapons). Read by
  * dreamweave/perf/offscreenLightKeep.ts: such a root is never suppressed off screen, since its light reaches on-screen ground.
  */
-let glowHolders: WeakSet<THREE.Object3D> = new WeakSet();
-let glowHoldersAny = false;
-export function isWeaponGlowHolder(root: THREE.Object3D): boolean { return glowHoldersAny && glowHolders.has(root); }
+const GLOW_SCAN: unique symbol = Symbol('dwWeaponGlowScan');
+type GlowStamped = THREE.Object3D & { [GLOW_SCAN]?: number };
+/** A holder stamped with the current id is a glow holder; bumping the id forgets them all (no allocation). */
+let glowScanId = 1;
+export function isWeaponGlowHolder(root: THREE.Object3D): boolean { return (root as GlowStamped)[GLOW_SCAN] === glowScanId; }
 
 /**
  * An element's light colour (rgb 0..1), or null for none. One element per item: Fire, then Lightning,
@@ -104,6 +106,7 @@ export class WeaponLightTracker {
     this.tracked = [];
     this.missileLights.clear();
     this.lastScan = -Infinity;
+    glowScanId++;
   }
 
   /**
@@ -123,7 +126,7 @@ export class WeaponLightTracker {
     }
     if (held.length === 0) {
       if (this.tracked.length) this.tracked = [];
-      if (glowHoldersAny) { glowHolders = new WeakSet(); glowHoldersAny = false; }
+      glowScanId++;
       holders.length = 0;
       return;
     }
@@ -142,11 +145,8 @@ export class WeaponLightTracker {
       }
     }
     this.tracked = found;
-    if (found.length > 0 || glowHoldersAny) {
-      glowHolders = new WeakSet();
-      for (const t of found) glowHolders.add(t.holder);
-      glowHoldersAny = found.length > 0;
-    }
+    glowScanId++;
+    for (const t of found) (t.holder as GlowStamped)[GLOW_SCAN] = glowScanId;
     holders.length = 0; held.length = 0; heldBy.length = 0;
   }
 
