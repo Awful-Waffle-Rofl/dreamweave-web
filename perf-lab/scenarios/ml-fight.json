@@ -1,0 +1,49 @@
+{
+  "schema": 1,
+  "name": "ml-fight",
+  "teleport": "@teleloc 0x15B3002E [131.68 140.6 20.28] 0.8642 0 0 0.5031",
+  "heading": 299.59,
+  "pitch": 0,
+  "cameraDistance": 9.36,
+  "preset": "high",
+  "tier": {
+    "landscapeDrawDistance": 15,
+    "degradeDistance": 100,
+    "adaptiveDegrade": true,
+    "adaptiveDegradeBias": 1
+  },
+  "pins": {
+    "degmul": 1,
+    "renderAdapt": 0,
+    "timeOfDay": 0.8647,
+    "dayGroup": 14,
+    "skyEmitters": "hidden"
+  },
+  "population": {
+    "mode": "live",
+    "expect": {
+      "radiusM": 60,
+      "byWcid": {
+        "1002840": 6,
+        "1002842": 7,
+        "1002843": 4,
+        "1002845": 1,
+        "1002846": 13,
+        "1003650": 8,
+        "1003652": 10
+      },
+      "tolerancePct": 10
+    }
+  },
+  "measure": {
+    "settleMs": 15000,
+    "secs": 20,
+    "throttle": 1,
+    "motion": "still"
+  },
+  "source": {
+    "capturedFrom": "stage",
+    "buildId": "93b4ab3d5087",
+    "at": "2026-12-08T02:32:52.992Z"
+  }
+}

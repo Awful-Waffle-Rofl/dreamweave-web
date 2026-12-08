@@ -19,7 +19,7 @@ import { cmdCheck, cmdImport, cmdList } from '../tools/perf-scenario.ts';
 import { CrowdTargetError } from '../tools/lib/crowd-spawn.ts';
 import { farLimitBoom } from '../packages/renderer/src/dreamweave/perf/cameraFarLimit.ts';
 
-const SEEDS = ['a9b4-census', 'crowd-npcs', 'dungeon-1', 'holtburg-away', 'holtburg-town-view', 'tent-a1a4', 'town-40fps', 'town-noon'];
+const SEEDS = ['a9b4-census', 'crowd-npcs', 'dungeon-1', 'holtburg-away', 'holtburg-town-view', 'ml-fight', 'tent-a1a4', 'town-40fps', 'town-noon'];
 const seed = (): PerfScenario => JSON.parse(readFileSync(join(SCENARIO_DIR, 'holtburg-town-view.json'), 'utf8')) as PerfScenario;
 const clone = <T,>(v: T): T => JSON.parse(JSON.stringify(v)) as T;
 const bad = (mut: (s: Record<string, any>) => void): string[] => { const s = clone(seed()) as unknown as Record<string, any>; mut(s); return validateScenario(s); };
@@ -42,7 +42,10 @@ describe('seeds', () => {
     // tent-a1a4 (the owner's tent, a pinned location of the visibility sweep) is in no nightly set: it is the sweep's own and is run by name
     expect(loadSet('pinned')).toEqual(['tent-a1a4']);
     expect(loadSet('nightly')).not.toContain('tent-a1a4');
-    expect([...loadSet('nightly'), ...loadSet('crowd'), ...loadSet('pinned')].sort()).toEqual(SEEDS);
+    // ml-fight (the owner's stage capture of a 49-creature fight at Marae Lassel) is in `captures` only: the pack was a passing fight on stage that no local server holds, so it is run by name where that pack stands
+    expect(loadSet('captures')).toEqual(['ml-fight']);
+    expect(loadSet('nightly')).not.toContain('ml-fight');
+    expect([...loadSet('nightly'), ...loadSet('crowd'), ...loadSet('pinned'), ...loadSet('captures')].sort()).toEqual(SEEDS);
     for (const n of loadSet('nightly')) expect(loadScenario(n).population.spawn, n).toBeUndefined();
     expect(() => loadSet('nope')).toThrow(/no set/);
   });
@@ -228,7 +231,7 @@ describe('import and canonical form', () => {
   });
   it('check passes on the shipped library and fails on a broken file; list prints scenarios and sets', () => {
     expect(cmdCheck('all')).toEqual([]);
-    expect(cmdList().filter((l) => l.startsWith('set '))).toHaveLength(5);
+    expect(cmdList().filter((l) => l.startsWith('set '))).toHaveLength(6);
     const dir = mkdtempSync(join(tmpdir(), 'perf-scn-'));
     const s = clone(seed()) as any; s.pins.degmul = 9;
     writeFileSync(join(dir, 'holtburg-town-view.json'), JSON.stringify(s));
