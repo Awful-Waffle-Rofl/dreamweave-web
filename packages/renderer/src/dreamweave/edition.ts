@@ -58,6 +58,7 @@ let current: EditionState | null = null;
 let doorwayCullOff = false;
 let terrainCullOff = false;
 let doorwayPlanesOff = false;
+let backdropClipOff = false;
 const state = (): EditionState => current ?? resolveEdition(null);
 
 /**
@@ -65,15 +66,16 @@ const state = (): EditionState => current ?? resolveEdition(null);
  * `doorwayCull: false` (RuntimeConfig.ts: the key exists only when it is false, and only in the DreamWeave edition) is the deployment kill switch of the doorway
  * cull; it rides this call so main.ts needs no second line (a test cannot read main.ts, and a second call is one more thing to forget).
  */
-export function setEdition(cfg: { edition: Edition; features: EditionFeatures; doorwayCull?: boolean; terrainCull?: boolean; doorwayPlanes?: boolean }): void {
+export function setEdition(cfg: { edition: Edition; features: EditionFeatures; doorwayCull?: boolean; terrainCull?: boolean; doorwayPlanes?: boolean; backdropClip?: boolean }): void {
   current = { edition: cfg.edition, features: { automation: cfg.edition !== 'dreamweave' && cfg.features.automation } };
   doorwayCullOff = cfg.doorwayCull === false;
   terrainCullOff = cfg.edition === 'dreamweave' && cfg.terrainCull === false;
   doorwayPlanesOff = cfg.edition === 'dreamweave' && cfg.doorwayPlanes === false;
+  backdropClipOff = cfg.edition === 'dreamweave' && cfg.backdropClip === false;
 }
 
 /** Test hook: back to what the build define alone says (and the doorway cull's config kill switch released). */
-export function resetEdition(): void { current = null; doorwayCullOff = false; terrainCullOff = false; doorwayPlanesOff = false; }
+export function resetEdition(): void { current = null; doorwayCullOff = false; terrainCullOff = false; doorwayPlanesOff = false; backdropClipOff = false; }
 
 /**
  * config.json `"doorwayCull": false` was handed to `setEdition`: the whole doorway cull (union cull, doorway walk, rule 1, rule 2) stands down for this deployment, with no
@@ -93,6 +95,12 @@ export function terrainCullConfigOff(): boolean { return terrainCullOff; }
  * `setEdition` runs and for a config without the key (the stage is on by default in DreamWeave).
  */
 export function doorwayPlanesConfigOff(): boolean { return doorwayPlanesOff; }
+
+/**
+ * config.json `"backdropClip": false` was handed to `setEdition` in the DreamWeave edition: the indoor backdrop clip (dreamweave/world/backdropClip.ts) stands down for this deployment,
+ * with no rebuild and no URL. False before `setEdition` runs and for a config without the key (the clip is on by default in DreamWeave).
+ */
+export function backdropClipConfigOff(): boolean { return backdropClipOff; }
 
 export function edition(): Edition { return state().edition; }
 export function isDreamWeave(): boolean { return state().edition === 'dreamweave'; }
