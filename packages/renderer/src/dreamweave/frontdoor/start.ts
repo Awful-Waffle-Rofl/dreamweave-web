@@ -21,7 +21,7 @@ export function createStartView(d: StartDeps): ViewHandle {
     h(doc, 'p', 'dwfd-lead', C.intro),
   );
   const grid = h(doc, 'div', 'dwfd-grid');
-  root.append(grid, h(doc, 'p', 'dwfd-fine', C.footer));
+  root.append(grid, h(doc, 'p', 'dwfd-fine', C.footer, ' ', h(doc, 'span', 'dwfd-source-offer', C.sourceOffer)));
 
   // -- account card --
   const tips = [tip(doc, C.accountTip, C.accountTipLabel), tip(doc, C.rememberTip, C.rememberTipLabel, { small: true }), tip(doc, C.filesTip, C.filesTipLabel)];

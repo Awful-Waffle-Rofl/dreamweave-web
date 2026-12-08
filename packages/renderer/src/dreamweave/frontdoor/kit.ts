@@ -59,7 +59,6 @@ html #${FRONT_DOOR_ROOT_ID} button.dwfd-tip-btn:not(:disabled),html #${FRONT_DOO
 .dwfd-wordmark{font-family:var(--dw-font-display);font-weight:700;font-size:22px;letter-spacing:.06em;color:var(--dw-gold-light)}
 .dwfd-header[data-variant="app"] .dwfd-wordmark{font-size:20px}
 .dwfd-nav{display:flex;flex-wrap:wrap;align-items:center;gap:20px;font-size:14px}
-.dwfd-source-offer{color:var(--dw-text-3);white-space:nowrap}
 .dwfd-header[data-variant="app"] .dwfd-nav{margin-left:12px}
 .dwfd-header[data-variant="app"] .dwfd-status{margin-right:auto}
 .dwfd-header[data-variant="start"] .dwfd-nav{margin-left:auto}
@@ -450,9 +449,7 @@ export function createHeader(doc: Document, m: HeaderModel): HeaderHandle {
   el.append(h(doc, 'div', 'dwfd-brand', ICONS.logo(doc, m.variant === 'app' ? 30 : 34), h(doc, 'span', 'dwfd-wordmark', HEADER_COPY.wordmark)));
   if (m.variant === 'start') {
     const pill = statusPill(doc, m.status ?? 'checking');
-    const nav = navLinks(doc, [[HEADER_COPY.website, HEADER_COPY.websiteHref], [HEADER_COPY.discord, HEADER_COPY.discordHref, (d) => ICONS.discord(d)]]);
-    nav.append(h(doc, 'span', 'dwfd-source-offer', HEADER_COPY.sourceOffer));
-    el.append(nav, pill.el);
+    el.append(navLinks(doc, [[HEADER_COPY.website, HEADER_COPY.websiteHref], [HEADER_COPY.discord, HEADER_COPY.discordHref, (d) => ICONS.discord(d)]]), pill.el);
     return { el, patch: (n) => pill.patch(n.status ?? 'checking') };
   }
   el.append(navLinks(doc, [[HEADER_COPY.website, HEADER_COPY.websiteHref], [HEADER_COPY.discord, HEADER_COPY.discordHref, (d) => ICONS.discord(d)]]));
