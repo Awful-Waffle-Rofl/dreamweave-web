@@ -17,7 +17,7 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { existsSync } from 'node:fs';
 import { AgentApi, parseMapCoords } from '../packages/renderer/src/agent/AgentApi.ts';
-import { cellStandPoint, findRoute, floorsAt, loadCellGraph, type RouteOptions, type CellDoor, type CellGraph, type FloorPoly, type Vec3 } from '../packages/renderer/src/agent/cellPath.ts';
+import { cellStandPoint, findRoute, findRouteViaOutside, floorsAt, loadCellGraph, type RouteOptions, type CellDoor, type CellGraph, type FloorPoly, type Vec3 } from '../packages/renderer/src/agent/cellPath.ts';
 import type { LoadoutInput } from '../packages/renderer/src/agent/macro/defaultLoadout.ts';
 import { AutoPlayController, type RoutePoint } from '../packages/renderer/src/dreamweave/autoplay/controller.ts';
 import { AUTO_COPY } from '../packages/renderer/src/dreamweave/autoplay/copy.ts';
@@ -116,6 +116,43 @@ function corridor(n: number, side: number): { g: CellGraph; pts: Vec3[] } {
   const g: CellGraph = { landblock: LB, doors, floors, centers, complete: true };
   return { g, pts: [...Array(n).keys()].map((i) => cellStandPoint(g, cellId(i))!) };
 }
+
+/**
+ * Square cells (side 4, centred at `at`, z 0) joined by doorways at the midpoints of `edges` (3 m tall, or 1 m = a window a
+ * body cannot use). Cell i is cellId(i); each cell's stand point is its centre.
+ */
+function layout(at: Array<[number, number]>, edges: Array<[number, number, number?]>): CellGraph {
+  const doors = new Map<number, CellDoor[]>();
+  const floors = new Map<number, FloorPoly[]>();
+  const centers = new Map<number, Vec3>();
+  at.forEach(([x, y], i) => { floors.set(cellId(i), [square(x - 2, y - 2, 4, 0)]); centers.set(cellId(i), { x, y, z: 1 }); doors.set(cellId(i), []); });
+  for (const [i, j, h] of edges) {
+    const [x0, y0] = at[i], [x1, y1] = at[j];
+    const m = { x: (x0 + x1) / 2, y: (y0 + y1) / 2, z: 1.5 };
+    const nx = x1 - x0, ny = y1 - y0, l = Math.hypot(nx, ny);
+    doors.get(cellId(i))!.push({ a: cellId(i), b: cellId(j), at: m, normal: { x: nx / l, y: ny / l, z: 0 }, height: h ?? 3, bottom: 0 });
+    doors.get(cellId(j))!.push({ a: cellId(j), b: cellId(i), at: m, normal: { x: -nx / l, y: -ny / l, z: 0 }, height: h ?? 3, bottom: 0 });
+  }
+  return { landblock: LB, doors, floors, centers, complete: true };
+}
+
+/** The cells whose stand point is `p` (landblock frame): usually one; two overlapping cells can share a stand point. */
+const cellsAt = (g: CellGraph, p: Vec3): number[] => {
+  const out = [...g.floors!.keys()].filter((c) => { const q = cellStandPoint(g, c); return q && near(p, q); });
+  if (!out.length) throw new Error(`no cell at ${JSON.stringify(p)}`);
+  return out;
+};
+const cellAt = (g: CellGraph, p: Vec3): number => cellsAt(g, p)[0];
+/** The legs of the circle `t` (the last back to the first) the walker's own route search (findRouteViaOutside, no drop, body-sized openings) cannot make: their indices. */
+const legsRoutable = (g: CellGraph, t: Vec3[]): number[] => {
+  const bad: number[] = [];
+  t.forEach((a, i) => {
+    const b = t[(i + 1) % t.length];
+    const ok = cellsAt(g, a).some((ca) => cellsAt(g, b).some((cb) => findRouteViaOutside(g, ca, a, cb, b, { maxDrop: 0, bodyOnly: true }) !== null));
+    if (!ok) bad.push(i);
+  });
+  return bad;
+};
 
 describe('dungeonTour on a hand-built cell graph', () => {
   it('constants', () => {
@@ -236,6 +273,96 @@ describe('dungeonTour on a hand-built cell graph', () => {
     const t = dungeonTour(g, cellId(0), START, [{ ...pts[0] }]) as Vec3[];
     expect(t.some((k) => coversP(k, pts[0]))).toBe(true);
     expect(t.some((p) => near(p, pts[0]))).toBe(false);
+  });
+
+  it('the start cell\'s first point is the nearest eligible cell when portals leave none within reach (two portals)', () => {
+    // Four 10 m cells, stand points x 5, 15, 25, 35. Portals sit on A's stand point and 1 m from B's: no eligible point covers A.
+    const { g, pts } = corridor(4, 10);
+    const t = dungeonTour(g, cellId(0), START, [{ ...pts[0] }, { x: pts[1].x + 1, y: pts[1].y, z: pts[1].z }]) as Vec3[];
+    expect(t.some((p) => near(p, pts[0]) || near(p, pts[1]))).toBe(false);
+    // The walk's entry is the eligible cell nearest the start: C, 20 m on; D is the second point.
+    expect(near(t[0], pts[2])).toBe(true);
+    expect(t.some((p) => near(p, pts[3]))).toBe(true);
+    // The rest is covered (B by C, 10 m); only the start cell itself is out of reach, as the doc says.
+    expect(t.some((k) => coversP(k, pts[1]))).toBe(true);
+    expect(t.some((k) => coversP(k, pts[0]))).toBe(false);
+  });
+
+  it('the first point covers the start cell with the most gain among those that do, not the best point of the dungeon', () => {
+    // S (10, 50) - X (20, 50) - hub H (34, 50) with three leaves 12 m round it. H covers X, itself and 3 leaves (5 cells) but
+    // not S (24 m); X covers S, itself and H (3). The first point is X (it covers S), so the tour is X and H; a plain greedy
+    // cover would start with H and finish with S itself.
+    const at: Array<[number, number]> = [[10, 50], [20, 50], [34, 50], [34, 38], [34, 62], [46, 50]];
+    const g = layout(at, [[0, 1], [1, 2], [2, 3], [2, 4], [2, 5]]);
+    const t = dungeonTour(g, cellId(0), cellStandPoint(g, cellId(0))!, []) as Vec3[];
+    expect(t).toHaveLength(2);
+    expect(t.some((p) => near(p, cellStandPoint(g, cellId(1))!))).toBe(true); // X
+    expect(t.some((p) => near(p, cellStandPoint(g, cellId(2))!))).toBe(true); // H
+    expect(t.some((p) => near(p, cellStandPoint(g, cellId(0))!))).toBe(false); // S
+  });
+
+  it('the circle is as short as the walk allows: walk distance (not straight line), windows not counted, 2-opt applied', () => {
+    // Seven cells 17 m or more apart (each its own point) on a tree of doorways, plus two WINDOWS (1 m tall: a body cannot
+    // use them, and the route search leaves them out) that join cells close in straight line but far on foot. The shortest
+    // circle round a tree walks every doorway twice: 2 x the doorways' total length (916.3 m). A tour ordered by straight
+    // line, by a walk graph with the windows in, or by nearest neighbour alone is longer on foot.
+    const at: Array<[number, number]> = [[95, 115], [118, 101], [77, 54], [103, 21], [23, 77], [7, 69], [15, 103]];
+    const tree: Array<[number, number]> = [[0, 1], [0, 2], [1, 3], [1, 4], [3, 5], [0, 6]];
+    const g = layout(at, [...tree, [2, 4, 1], [5, 0, 1]]);
+    const t = dungeonTour(g, cellId(0), cellStandPoint(g, cellId(0))!, []) as Vec3[];
+    expect(t).toHaveLength(7);
+    // Tree walk distances between the cells (Floyd-Warshall over the doorways).
+    const d = at.map(() => at.map(() => Infinity));
+    at.forEach((_, i) => { d[i][i] = 0; });
+    for (const [i, j] of tree) d[i][j] = d[j][i] = Math.hypot(at[i][0] - at[j][0], at[i][1] - at[j][1]);
+    for (let k = 0; k < 7; k++) for (let i = 0; i < 7; i++) for (let j = 0; j < 7; j++) d[i][j] = Math.min(d[i][j], d[i][k] + d[k][j]);
+    const idx = (p: Vec3) => at.findIndex(([x, y]) => Math.abs(x - p.x) < 1e-6 && Math.abs(y - p.y) < 1e-6);
+    let lap = 0;
+    t.forEach((p, i) => { lap += d[idx(p)][idx(t[(i + 1) % t.length])]; });
+    const best = 2 * tree.reduce((sum, [i, j]) => sum + d[i][j], 0);
+    expect(best).toBeCloseTo(916.3, 1);
+    expect(lap).toBeCloseTo(best, 6);
+    expect(near(t[0], cellStandPoint(g, cellId(0))!)).toBe(true); // starts at the point nearest the start
+  });
+
+  it('a one-way pocket is left out: a cell reached only through a floor opening it cannot climb back through has no point, and every leg is routable', () => {
+    // Cells 0 - 1 - 2 - 3, 20 m apart. The way 1 -> 2 is a floor opening onto a floor at its own height (a no-fall step
+    // down); 2 -> 1 would be up through it (no stair), so 2 and 3 are reached but cannot return.
+    const g = layout([[10, 10], [30, 10], [50, 10], [70, 10]], [[0, 1], [1, 2], [2, 3]]);
+    const hole = (a: number, b: number): CellDoor => ({ a: cellId(a), b: cellId(b), at: { x: 40, y: 10, z: 0 }, normal: { x: 0, y: 0, z: -1 }, below: cellId(2), climb: false, landing: 0 });
+    g.doors.set(cellId(1), g.doors.get(cellId(1))!.filter((d) => d.b !== cellId(2)).concat(hole(1, 2)));
+    g.doors.set(cellId(2), g.doors.get(cellId(2))!.filter((d) => d.b !== cellId(1)).concat(hole(2, 1)));
+    const reached = new Set<number>();
+    findRoute(g, cellId(0), START, 0, START, [], { maxDrop: 0, bodyOnly: true, reached });
+    expect(reached.has(cellId(2)) && reached.has(cellId(3))).toBe(true); // forward reach includes the pocket
+    const t = dungeonTour(g, cellId(0), cellStandPoint(g, cellId(0))!, []) as Vec3[];
+    expect(t.map((p) => cellAt(g, p)).sort()).toEqual([cellId(0), cellId(1)]);
+    expect(legsRoutable(g, t)).toEqual([]);
+  });
+
+  it('a one-way pocket of LOWER cell ids than the start (the filter shifts the start\'s index): same tour, no crash', () => {
+    // Cells 0 - 1 - 2 (start) - 3, 20 m apart; the way 2 -> 1 is the one-way step down, so 0 and 1 are a pocket.
+    const g = layout([[10, 10], [30, 10], [50, 10], [70, 10]], [[0, 1], [1, 2], [2, 3]]);
+    const hole = (a: number, b: number): CellDoor => ({ a: cellId(a), b: cellId(b), at: { x: 40, y: 10, z: 0 }, normal: { x: 0, y: 0, z: -1 }, below: cellId(1), climb: false, landing: 0 });
+    g.doors.set(cellId(2), g.doors.get(cellId(2))!.filter((d) => d.b !== cellId(1)).concat(hole(2, 1)));
+    g.doors.set(cellId(1), g.doors.get(cellId(1))!.filter((d) => d.b !== cellId(2)).concat(hole(1, 2)));
+    const t = dungeonTour(g, cellId(2), cellStandPoint(g, cellId(2))!, []) as Vec3[];
+    expect(t.map((p) => cellAt(g, p)).sort()).toEqual([cellId(2), cellId(3)]);
+    expect(legsRoutable(g, t)).toEqual([]);
+  });
+
+  it('the one-point walk is padded to 2 points only when most of the dungeon is reached; a small pocket of a big dungeon is refused', () => {
+    expect(dungeonTour(corridor(2, 10).g, cellId(0), START, [])).toHaveLength(2);
+    // 23 cells, 10 m apart; the door between the 3rd and 4th is gone, so 3 cells are reached (one point covers them) of 23.
+    const { g } = corridor(23, 10);
+    g.doors.set(cellId(2), g.doors.get(cellId(2))!.filter((d) => d.b !== cellId(3)));
+    g.doors.set(cellId(3), g.doors.get(cellId(3))!.filter((d) => d.b !== cellId(2)));
+    expect(dungeonTour(g, cellId(0), START, [])).toEqual({ refused: 'too-small' });
+    // Half the dungeon reached (12 of 23 cells): a walk again.
+    const h = corridor(23, 10).g;
+    h.doors.set(cellId(11), h.doors.get(cellId(11))!.filter((d) => d.b !== cellId(12)));
+    h.doors.set(cellId(12), h.doors.get(cellId(12))!.filter((d) => d.b !== cellId(11)));
+    expect(Array.isArray(dungeonTour(h, cellId(0), START, []))).toBe(true);
   });
 
   it('the drop cell is in the tour once a stair joins it (positive control for maxDrop 0)', () => {
@@ -587,7 +714,6 @@ describe.skipIf(!existsSync(DAT_PATHS.cell) || !existsSync(DAT_PATHS.portal))('d
     const t = dungeonTour(hive, startCell, start, []);
     if (!Array.isArray(t)) throw new Error(`refused: ${t.refused}`);
     const cells = tourCells(hive, startCell);
-    console.log(`hive tour: ${t.length} points for ${cells.length} cells`);
     expect(t.length).toBeGreaterThanOrEqual(10);
     expect(t.length).toBeLessThanOrEqual(TOUR_MAX_POINTS);
     expect(t.length).toBeLessThan(cells.length);
@@ -603,4 +729,22 @@ describe.skipIf(!existsSync(DAT_PATHS.cell) || !existsSync(DAT_PATHS.portal))('d
       expect(Math.hypot(g.x - lbX - p.x, g.y - lbY - p.y)).toBeLessThan(0.05);
     });
   });
+});
+
+// Every consecutive leg of a real tour is one the walker can make (findRouteViaOutside, no drop, body-sized openings), the
+// last back to the first included. Started in each landblock's first floor cell: 0x00a4 and 0x00ce hold one-way pockets
+// (cells a body reaches and cannot walk back from), which stranded the walk before the tour kept only cells that can return.
+describe.skipIf(!existsSync(DAT_PATHS.cell) || !existsSync(DAT_PATHS.portal))('dungeonTour legs on the cell DAT', () => {
+  const LBS = [0x00a4, 0x00ce, 0x200f, 0x01a0, 0x0291, 0x01d8, 0x01e0, 0x0280, 0x039d];
+  let cellDb: ReturnType<typeof openDat>, portalDb: ReturnType<typeof openDat>;
+  beforeAll(() => { cellDb = openDat(DAT_PATHS.cell); portalDb = openDat(DAT_PATHS.portal); });
+  it.each(LBS)('landblock %d: all legs of the tour are routable', (lb16) => {
+    const g = loadCellGraph(cellDb, portalDb, (lb16 << 16) >>> 0);
+    const first = [...g.floors!.keys()].sort((a, b) => a - b).find((c) => !g.airCells?.has(c));
+    if (first === undefined) return;
+    const t = dungeonTour(g, first, cellStandPoint(g, first)!, []);
+    if (!Array.isArray(t)) return; // a refusal has no legs
+    expect(t.length).toBeGreaterThanOrEqual(2);
+    expect(legsRoutable(g, t), `landblock 0x${lb16.toString(16)}: failing legs`).toEqual([]);
+  }, 60_000);
 });

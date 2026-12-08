@@ -610,6 +610,15 @@ function passable(d: CellDoor, c: number, maxDrop: number): boolean {
   return d.landing !== null && d.landing !== undefined && d.at.z - d.landing <= maxDrop;
 }
 
+/**
+ * Whether a body walks through door `d` out of cell `c` to another cell on foot with no fall: the route search's own rule
+ * at `maxDrop: 0` with `bodyOnly` (an outside doorway, a window or counter too low for a body, and a fall are out). Patrol's
+ * dungeon tour orders its points by walk distance over exactly these doors (dreamweave/autoplay/dungeonTour.ts).
+ */
+export function walksNoFall(d: CellDoor, c: number): boolean {
+  return d.b !== 0xFFFF && !tooLow(d) && passable(d, c, 0);
+}
+
 function searchRoute(g: CellGraph, fromCell: number, from: Vec3, toCell: number, to: Vec3, avoid: Vec3[], bodySized: boolean, opts: RouteOptions = {}): RoutePoint[] | null {
   const maxDrop = opts.maxDrop ?? Infinity;
   fromCell >>>= 0; toCell >>>= 0;
