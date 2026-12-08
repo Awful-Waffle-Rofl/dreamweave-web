@@ -9,6 +9,7 @@
  * and the context menu inside this window are stopped here before they bubble.
  */
 import { clampWindowPosition } from '../../ui/FloatyWindowModel.js';
+import { wheelNotches } from '../../ui/wheelScroll.js';
 import { FRAME_BORDER, FRAME_FILL } from '../../ui/radar/SquareRadar.ts';
 import type { DungeonPin } from '../pins/pinRadar';
 import { Dungeon3DView, type Dungeon3DViewDeps } from './Dungeon3DView';
@@ -30,7 +31,9 @@ const BAR_H = 36;
 export interface Dungeon3DWindowDeps extends Dungeon3DViewDeps { parent: HTMLElement; scope: () => string; storage?: Storage; now: () => number }
 export interface Dungeon3DFrameInput {
   mesh: DungeonMeshSet | null; px: number; py: number; pz: number; headingRad: number;
-  pins: readonly DungeonPin[]; pinCount: number; questOutside: boolean; floor: { index: number; count: number };
+  pins: readonly DungeonPin[]; pinCount: number; questOutside: boolean;
+  /** The quest pin's label while it is IN this dungeon ('' when it is not) and its floor index (1 = top). */
+  questLabel: string; questFloor: number; floor: { index: number; count: number };
 }
 interface Saved { left: number; top: number; width: number; height: number; dist: number; pitch: number; floorMode: 'ghost' | 'mine' }
 
@@ -64,6 +67,8 @@ export class Dungeon3DWindow {
   private mineBtn!: HTMLButtonElement;
   private observer: ResizeObserver | null = null;
   private dragCleanup: (() => void) | null = null;
+  private ctxTimer: ReturnType<typeof setTimeout> | null = null;
+  private ctxOff: (() => void) | null = null;
   private geo = { left: 0, top: 0, width: DEFAULT_W, height: DEFAULT_H };
   private readonly o: OrbitState = { tx: 0, ty: 0, tz: 0, yaw: 0, pitch: 0, dist: 0, follow: true };
   private mode: 'ghost' | 'mine' = 'ghost';
@@ -72,7 +77,7 @@ export class Dungeon3DWindow {
   // Last input, compared field by field so identical frames cost nothing and allocate nothing.
   private mesh: DungeonMeshSet | null = null;
   private px = NaN; private py = NaN; private pz = NaN; private heading = NaN;
-  private floorIdx = -1; private floorCnt = -1; private questOut = false;
+  private floorIdx = -1; private floorCnt = -1; private questOut = false; private questLbl = ''; private questFl = 0;
   private pinN = -1; private pinSig = new Float64Array(0); private pinNames: string[] = []; private pinColors: string[] = [];
   private lastFollow = true;
   private modeDirty = true;
@@ -98,7 +103,7 @@ export class Dungeon3DWindow {
     toScene(player.x, player.y, player.z, this.sv);
     resetOrbit(this.o, this.sv, headingRad, fin(s.dist) && fin(s.pitch) ? { dist: s.dist, pitch: s.pitch } : undefined);
     this.mesh = null; this.px = this.py = this.pz = this.heading = NaN; this.floorIdx = this.floorCnt = this.pinN = -1;
-    this.questOut = false; this.lastFollow = true; this.modeDirty = true; this.lastRender = -Infinity; this.dirty = true;
+    this.questOut = false; this.questLbl = ''; this.questFl = 0; this.lastFollow = true; this.modeDirty = true; this.lastRender = -Infinity; this.dirty = true;
     this.build();
     try {
       this.view = new Dungeon3DView(this.canvas, this.d);
@@ -116,6 +121,7 @@ export class Dungeon3DWindow {
     const root = this.root;
     if (!root) return;
     this.dragCleanup?.();
+    this.disarmContextGuard();
     // A failed open() tears down without saving: it must not overwrite the player's saved layout with defaults.
     if (save) this.save();
     this.observer?.disconnect();
@@ -137,10 +143,14 @@ export class Dungeon3DWindow {
       this.dirty = true;
     }
     if (this.pinsChanged(i.pins, i.pinCount)) { view.setPins(i.pins, i.pinCount); this.dirty = true; }
-    if (i.floor.index !== this.floorIdx || i.floor.count !== this.floorCnt || i.questOutside !== this.questOut) {
+    if (i.floor.index !== this.floorIdx || i.floor.count !== this.floorCnt || i.questOutside !== this.questOut
+      || i.questLabel !== this.questLbl || i.questFloor !== this.questFl) {
       this.floorIdx = i.floor.index; this.floorCnt = i.floor.count; this.questOut = i.questOutside;
+      this.questLbl = i.questLabel; this.questFl = i.questFloor;
       this.subEl.textContent = i.floor.count > 0 ? `Floor ${i.floor.index} of ${i.floor.count}` : '';
-      this.noteEl.style.display = i.questOutside ? 'block' : 'none';
+      const note = i.questOutside ? 'Quest pin is outside this dungeon' : i.questLabel ? `Quest: ${i.questLabel}, floor ${i.questFloor}` : '';
+      this.noteEl.textContent = note;
+      this.noteEl.style.display = note ? 'block' : 'none';
       this.modeDirty = true; this.dirty = true;
     }
     if (this.modeDirty) { this.modeDirty = false; this.applyMode(); this.dirty = true; }
@@ -224,7 +234,7 @@ export class Dungeon3DWindow {
     const sub = this.el('div', `height:${SUB_H}px;flex:none;display:flex;align-items:center;justify-content:space-between;padding:0 10px;font-size:12px;color:#cdbb8a;`);
     this.subEl = this.el('span');
     this.subEl.dataset.d3Sub = '';
-    this.noteEl = this.el('span', 'display:none;color:#f3dc9a;', 'Quest pin is outside this dungeon');
+    this.noteEl = this.el('span', 'display:none;color:#f3dc9a;');
     this.noteEl.dataset.d3Note = '';
     sub.append(this.subEl, this.noteEl);
     root.appendChild(sub);
@@ -237,7 +247,7 @@ export class Dungeon3DWindow {
     root.appendChild(this.area);
 
     const bar = this.el('div', `height:${BAR_H}px;flex:none;display:flex;align-items:center;gap:8px;padding:0 10px;background:#1a140a;border-top:1px solid #8a6a2e;`);
-    this.followBtn = this.button('Follow me', 'd3Follow', () => this.follow());
+    this.followBtn = this.button('Follow me', 'd3Follow', () => this.toggleFollow());
     this.followBtn.setAttribute('aria-pressed', 'true');
     this.mineBtn = this.button('My floor only', 'd3Mine', () => { this.mode = this.mode === 'mine' ? 'ghost' : 'mine'; this.applyMode(); this.dirty = true; this.save(); });
     const reset = this.button('Reset view', 'd3Reset', () => {
@@ -255,6 +265,11 @@ export class Dungeon3DWindow {
     }
   }
 
+  private toggleFollow(): void {
+    if (this.o.follow) { this.o.follow = false; this.dirty = true; } else this.follow();
+  }
+
+  /** Follow on and recentre on the player. */
   private follow(): void {
     this.o.follow = true;
     if (Number.isFinite(this.px)) followTo(this.o, toScene(this.px, this.py, this.pz, this.sv));
@@ -280,7 +295,7 @@ export class Dungeon3DWindow {
   private onWheel(e: WheelEvent): void {
     e.preventDefault();
     e.stopPropagation();
-    const n = Math.sign(e.deltaY);
+    const n = wheelNotches(e); // fractional on a touchpad; positive = wheel down = zoom out
     if (!n || !Number.isFinite(n) || !this.view) return;
     let hit: V3 | null = null;
     if (!this.o.follow) {
@@ -290,8 +305,7 @@ export class Dungeon3DWindow {
       }
     }
     zoomAt(this.o, n, hit);
-    this.dirty = true;
-    this.save();
+    this.dirty = true; // no save here: close and drag end persist it
   }
 
   private onCanvasDown(e: PointerEvent): void {
@@ -305,11 +319,11 @@ export class Dungeon3DWindow {
       if (!pan) orbitBy(this.o, dx, dy);
       else panBy(this.o, dx, dy, this.area.clientHeight || this.geo.height);
       this.dirty = true;
-    });
+    }, e.button === 2 || pan ? () => this.armContextGuard() : undefined);
   }
 
   /** Track a pointer drag on the document until release; the end saves. */
-  private track(onMove: (m: PointerEvent) => void): void {
+  private track(onMove: (m: PointerEvent) => void, onEnd?: () => void): void {
     this.dragCleanup?.();
     const doc = document;
     const move = (ev: Event): void => onMove(ev as PointerEvent);
@@ -319,11 +333,31 @@ export class Dungeon3DWindow {
       doc.removeEventListener('pointercancel', end, true);
       this.dragCleanup = null;
       this.save();
+      onEnd?.();
     };
     doc.addEventListener('pointermove', move, true);
     doc.addEventListener('pointerup', end, true);
     doc.addEventListener('pointercancel', end, true);
     this.dragCleanup = end;
+  }
+
+  /**
+   * A right (or shift) drag released outside this window makes the browser fire contextmenu on whatever is under the pointer,
+   * which could toggle another panel. Swallow that one event at the document's capture phase, and disarm on the next tick.
+   */
+  private armContextGuard(): void {
+    this.disarmContextGuard();
+    const doc = document;
+    const h = (ev: Event): void => { ev.preventDefault(); ev.stopImmediatePropagation(); this.disarmContextGuard(); };
+    doc.addEventListener('contextmenu', h, true);
+    this.ctxTimer = setTimeout(() => this.disarmContextGuard(), 0);
+    this.ctxOff = () => doc.removeEventListener('contextmenu', h, true);
+  }
+
+  private disarmContextGuard(): void {
+    if (this.ctxTimer !== null) { clearTimeout(this.ctxTimer); this.ctxTimer = null; }
+    this.ctxOff?.();
+    this.ctxOff = null;
   }
 
   private beginMove(e: PointerEvent): void {

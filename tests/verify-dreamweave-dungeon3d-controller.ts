@@ -209,6 +209,38 @@ describe('Dungeon 3D controller mesh builder', () => {
   });
 });
 
+describe('Dungeon 3D controller feeds the window', () => {
+  const DUNGEON = 0xa9b4ffff;
+  const inPin = { slot: 1, flags: 0, cellId: 0xa9b40105, x: 10, y: 20, z: 6, realmId: 0, label: 'Gate', place: '' };
+  const pinFeed = (over: Partial<PinRadarFeed> = {}): PinRadarFeed => ({
+    isDreamWeave: true, store: { enabled: true, entries: () => [inPin as never] }, viewer: { x: 0, y: 0, z: 0 },
+    playerInDungeon: true, dungeonLandblockId: DUNGEON, currentSurfaceCellId: 0xa9b40021, ...over,
+  });
+  const opened = (feed: PinRadarFeed) => {
+    const r = rig(); r.c.attachRadar(r.radar());
+    r.c.frame(IN(MAP, { pins: feed }), 0); r.c.toggle();
+    r.builders[0]!.result = MESH; r.runQueue();
+    r.c.frame(IN(MAP, { pins: feed, px: 10, py: 17, pz: 0 }), 40);
+    const labels = [...r.parent.querySelectorAll('[data-d3-label]')].map((e) => e.textContent);
+    const sub = r.parent.querySelector('[data-d3-sub]')!.textContent;
+    const note = r.parent.querySelector('[data-d3-note]') as HTMLElement;
+    return { r, labels, sub, note };
+  };
+
+  it('an indoor pin in the map landblock reaches the window as a label with its distance, and the floor reads Floor N of M', () => {
+    const { labels, sub } = opened(pinFeed());
+    expect(labels).toContain('Gate - 7 m (above)'); // player (10,17,0) to pin (10,20,6): 3 m north, 6 m up = 6.7 m
+    expect(sub).toBe('Floor 2 of 2');
+  });
+
+  it('the quest pin inside the dungeon reaches the window as the sub-header note with its floor', () => {
+    const q = { mode: 'indoor', gated: false, routeWaypoint: false, otherRealm: false, cellId: 0xa9b40105, x: 5, y: 6, z: 6, realmId: 0, label: 'Seek the vault', place: '' } as never;
+    const { note } = opened(pinFeed({ questPin: q }));
+    expect(note.style.display).not.toBe('none');
+    expect(note.textContent).toBe('Quest: Seek the vault, floor 1');
+  });
+});
+
 describe('Dungeon 3D keybind action', () => {
   it('is a listed UI client action on the UI input map, dispatched to toggleDungeon3d', () => {
     expect(DUNGEON_3D_ACTION).toBe(0x1000f007);

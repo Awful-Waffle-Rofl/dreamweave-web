@@ -10,10 +10,12 @@
 import { collectDungeonPins, type DungeonPin, type PinRadarFeed } from '../pins/pinRadar';
 import { createSliceScheduler } from '../../ui/radar/radarDungeonTracker.js';
 import type { DungeonMap } from '../../ui/maps/dungeonMapModel';
-import { Dungeon3DWindow, type Dungeon3DWindowDeps } from './Dungeon3DWindow';
+import { Dungeon3DWindow, type Dungeon3DFrameInput, type Dungeon3DWindowDeps } from './Dungeon3DWindow';
 import { floorOf } from './dungeonFrame';
 import { createDungeonMeshBuilder, type DungeonMeshSet } from './dungeonMesh';
 import { mountDungeon3dButton, type Dungeon3dButton } from './radarButton';
+
+const EMPTY: readonly number[] = [];
 
 export interface Dungeon3DControllerInput { map: DungeonMap | null; px: number; py: number; pz: number; headingRad: number; pins: PinRadarFeed }
 type MeshBuilder = { step(timeRemaining: () => number): DungeonMeshSet | 'pending'; cancel(): void };
@@ -37,6 +39,11 @@ export class Dungeon3DController {
   // The last input, for an open from the button or the key (their handlers get no frame).
   private px = 0; private py = 0; private pz = 0; private heading = 0;
   private readonly pinOut: DungeonPin[] = [];
+  private readonly frameIn: Dungeon3DFrameInput = {
+    mesh: null, px: 0, py: 0, pz: 0, headingRad: 0, pins: [], pinCount: 0, questOutside: false, questLabel: '', questFloor: 0, floor: { index: 0, count: 0 },
+  };
+  private readonly floorOut = { index: 0, count: 0 };
+  private readonly questFloorOut = { index: 0, count: 0 };
 
   constructor(deps: Dungeon3DControllerDeps) {
     this.win = new Dungeon3DWindow(deps);
@@ -78,11 +85,18 @@ export class Dungeon3DController {
     this.sync();
     if (!this.win.isOpen) return;
     const r = collectDungeonPins(this.pinOut, i.pins);
-    const layers = this.mesh ? this.mesh.layers : [];
-    this.win.frame({
-      mesh: this.mesh, px: i.px, py: i.py, pz: i.pz, headingRad: i.headingRad,
-      pins: this.pinOut, pinCount: r.count, questOutside: r.questOutside, floor: floorOf(layers, i.pz),
-    });
+    const layers = this.mesh ? this.mesh.layers : EMPTY;
+    // The quest pin, when it is in this dungeon, is the one 'quest' record collectDungeonPins wrote.
+    let questLabel = ''; let questFloor = 0;
+    for (let k = 0; k < r.count; k++) {
+      const p = this.pinOut[k]!;
+      if (p.kind === 'quest') { questLabel = p.name; questFloor = floorOf(layers, p.z, this.questFloorOut).index; break; }
+    }
+    const f = this.frameIn;
+    f.mesh = this.mesh; f.px = i.px; f.py = i.py; f.pz = i.pz; f.headingRad = i.headingRad;
+    f.pins = this.pinOut; f.pinCount = r.count; f.questOutside = r.questOutside; f.questLabel = questLabel; f.questFloor = questFloor;
+    f.floor = floorOf(layers, i.pz, this.floorOut);
+    this.win.frame(f);
   }
 
   /** The tracker released the landblock (outdoors, other landblock, session reset). */

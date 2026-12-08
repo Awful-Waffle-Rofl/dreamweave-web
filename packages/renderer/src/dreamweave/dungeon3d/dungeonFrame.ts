@@ -16,9 +16,12 @@ export function toScene(x: number, y: number, z: number, out: V3): V3 {
 
 /**
  * Which floor `z` is on. `layers` is lowest-first (sorted DungeonMap.layers keys);
- * index 1 is the TOP floor, so "Floor 1 of M" matches what players expect.
+ * index 1 is the TOP floor, so "Floor 1 of M" matches what players expect. `out` (optional) is filled and
+ * returned so a per-frame caller allocates nothing.
  */
-export function floorOf(layers: readonly number[], z: number): { index: number; count: number } {
+export function floorOf(
+  layers: readonly number[], z: number, out: { index: number; count: number } = { index: 0, count: 0 },
+): { index: number; count: number } {
   const count = layers.length;
   const layer = layerOf(z);
   let pos = layers.indexOf(layer);
@@ -31,7 +34,9 @@ export function floorOf(layers: readonly number[], z: number): { index: number; 
       if (d < best) { best = d; pos = i; }
     }
   }
-  return { index: count - pos, count };
+  out.index = count - pos;
+  out.count = count;
+  return out;
 }
 
 export function floorRelation(pinZ: number, playerZ: number): 'same' | 'above' | 'below' {

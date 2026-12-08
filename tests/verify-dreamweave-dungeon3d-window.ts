@@ -32,7 +32,7 @@ function meshSet(): DungeonMeshSet {
   return { layers, byLayer: new Map(layers.map((l) => [l, { floor: tri(l), stairs: new Float32Array(0), walls: tri(l + 2) }])) };
 }
 const IN = (over: Partial<Parameters<Dungeon3DWindow['frame']>[0]> = {}): Parameters<Dungeon3DWindow['frame']>[0] => ({
-  mesh: MESH, px: 1, py: 1, pz: 0, headingRad: 0, pins: [], pinCount: 0, questOutside: false, floor: { index: 2, count: 3 }, ...over,
+  mesh: MESH, px: 1, py: 1, pz: 0, headingRad: 0, pins: [], pinCount: 0, questOutside: false, questLabel: '', questFloor: 0, floor: { index: 2, count: 3 }, ...over,
 });
 const MESH = meshSet();
 
@@ -62,6 +62,8 @@ const canvasOf = (parent: HTMLElement): HTMLCanvasElement | null => parent.query
 const q = (parent: HTMLElement, sel: string): HTMLElement => parent.querySelector(sel) as HTMLElement;
 const mouse = (type: string, init: Record<string, unknown> = {}) => new domWindow.MouseEvent(type, { bubbles: true, cancelable: true, ...init });
 const wheel = (init: Record<string, unknown> = {}) => { const e = new domWindow.Event('wheel', { bubbles: true, cancelable: true }); Object.assign(e, { deltaY: 100, deltaMode: 0, clientX: 10, clientY: 10, ...init }); return e; };
+
+const ptr = (type: string, init: Record<string, unknown>) => { const e = new domWindow.Event(type, { bubbles: true, cancelable: true }); Object.assign(e, { pointerId: 1, ...init }); return e; };
 
 beforeEach(() => { domWindow.document.body.innerHTML = ''; });
 
@@ -274,8 +276,130 @@ describe('Dungeon 3D window input isolation', () => {
   });
 });
 
+describe('Dungeon 3D window wheel, follow and reset', () => {
+  it('a touchpad flick (20 events of deltaY 4) zooms by under 2x and writes no storage per wheel event', () => {
+    const r = rig();
+    r.win.open(0, { x: 1, y: 1, z: 0 });
+    const setItem = vi.spyOn(r.storage, 'setItem');
+    const d0 = r.win.orbit.dist;
+    for (let i = 0; i < 20; i++) canvasOf(r.parent)!.dispatchEvent(wheel({ deltaY: 4, deltaMode: 0 }));
+    expect(r.win.orbit.dist).toBeGreaterThan(d0);
+    expect(r.win.orbit.dist).toBeLessThan(d0 * 2);
+    expect(setItem).not.toHaveBeenCalled();
+    r.win.close();
+    expect(setItem).toHaveBeenCalledTimes(1); // the close saves the zoom
+  });
+
+  it('the Follow me button toggles follow off and back on (recentring) and aria-pressed tracks it', () => {
+    const r = rig();
+    r.win.open(0, { x: 1, y: 1, z: 0 });
+    r.win.frame(IN());
+    const btn = q(r.parent, '[data-d3-follow]');
+    expect(btn.getAttribute('aria-pressed')).toBe('true');
+    btn.dispatchEvent(mouse('click'));
+    expect(r.win.orbit.follow).toBe(false);
+    r.clock.t += 50;
+    r.win.frame(IN());
+    expect(btn.getAttribute('aria-pressed')).toBe('false');
+    r.win.frame(IN({ px: 9 }));
+    expect(r.win.orbit.tx).not.toBe(9); // not following: the target stays
+    btn.dispatchEvent(mouse('click'));
+    expect(r.win.orbit.follow).toBe(true);
+    expect(r.win.orbit.tx).toBe(9); // recentred on the player
+    r.clock.t += 50;
+    r.win.frame(IN({ px: 9 }));
+    expect(btn.getAttribute('aria-pressed')).toBe('true');
+  });
+
+  it('a double-click on the canvas recentres on the player and turns follow on', () => {
+    const r = rig();
+    r.win.open(0, { x: 1, y: 1, z: 0 });
+    r.win.frame(IN({ px: 9 }));
+    canvasOf(r.parent)!.dispatchEvent(ptr('pointerdown', { clientX: 1, clientY: 1, button: 2 }));
+    domWindow.document.dispatchEvent(ptr('pointermove', { clientX: 40, clientY: 30 }));
+    domWindow.document.dispatchEvent(ptr('pointerup', {}));
+    expect(r.win.orbit.follow).toBe(false);
+    canvasOf(r.parent)!.dispatchEvent(mouse('dblclick'));
+    expect(r.win.orbit.follow).toBe(true);
+    expect(r.win.orbit.tx).toBe(9);
+    // a second double-click keeps follow on (it never toggles)
+    canvasOf(r.parent)!.dispatchEvent(mouse('dblclick'));
+    expect(r.win.orbit.follow).toBe(true);
+  });
+
+  it('Reset view restores pitch 45 deg, distance 48 and follow on', () => {
+    const r = rig();
+    r.win.open(0, { x: 1, y: 1, z: 0 });
+    r.win.frame(IN());
+    canvasOf(r.parent)!.dispatchEvent(wheel({ deltaY: 300 }));
+    canvasOf(r.parent)!.dispatchEvent(ptr('pointerdown', { clientX: 1, clientY: 1, button: 2 }));
+    domWindow.document.dispatchEvent(ptr('pointermove', { clientX: 40, clientY: 30 }));
+    domWindow.document.dispatchEvent(ptr('pointerup', {}));
+    expect(r.win.orbit.follow).toBe(false);
+    expect(r.win.orbit.dist).not.toBeCloseTo(48, 3);
+    q(r.parent, '[data-d3-reset]').dispatchEvent(mouse('click'));
+    expect(r.win.orbit.pitch).toBeCloseTo(Math.PI / 4, 6);
+    expect(r.win.orbit.dist).toBeCloseTo(48, 6);
+    expect(r.win.orbit.follow).toBe(true);
+  });
+});
+
+describe('Dungeon 3D window quest note', () => {
+  it('shows "Quest: <label>, floor N" while the quest pin is inside, the outside text when outside, nothing otherwise', () => {
+    const r = rig();
+    r.win.open(0, { x: 1, y: 1, z: 0 });
+    const note = q(r.parent, '[data-d3-note]');
+    const shown = (): string => (note.style.display === 'none' ? '' : note.textContent ?? '');
+    r.win.frame(IN({ questLabel: 'Find the key', questFloor: 3 }));
+    expect(shown()).toBe('Quest: Find the key, floor 3');
+    r.win.frame(IN({ questLabel: 'Find the key', questFloor: 2 }));
+    expect(shown()).toBe('Quest: Find the key, floor 2');
+    r.win.frame(IN({ questOutside: true }));
+    expect(shown()).toBe('Quest pin is outside this dungeon');
+    r.win.frame(IN());
+    expect(shown()).toBe('');
+  });
+});
+
+describe('Dungeon 3D window contextmenu guard', () => {
+  it('swallows exactly one document contextmenu after a right-drag ends, and none after a left drag', async () => {
+    await new Promise((res) => setTimeout(res, 20)); // let guards armed by earlier tests' right-drags disarm
+    const seen: string[] = [];
+    const spy = (): void => { seen.push('cm'); };
+    const r = rig();
+    r.win.open(0, { x: 1, y: 1, z: 0 });
+    domWindow.document.body.addEventListener('contextmenu', spy, true); // capture: an earlier CameraController on body may stop bubbling
+    const target = domWindow.document.createElement('div');
+    domWindow.document.body.appendChild(target);
+    const dragEnd = (down: Record<string, unknown>): void => {
+      canvasOf(r.parent)!.dispatchEvent(ptr('pointerdown', { clientX: 1, clientY: 1, ...down }));
+      domWindow.document.dispatchEvent(ptr('pointermove', { clientX: 40, clientY: 30 }));
+      domWindow.document.dispatchEvent(ptr('pointerup', {}));
+    };
+    // Judge by whether body's capture listener SEES the event (an earlier CameraController may preventDefault itself).
+    const cm = (): { reached: boolean; prevented: boolean } => {
+      seen.length = 0;
+      const e = mouse('contextmenu', { button: 2 });
+      target.dispatchEvent(e);
+      return { reached: seen.length === 1, prevented: e.defaultPrevented };
+    };
+    dragEnd({ button: 0 });
+    expect(cm().reached).toBe(true); // positive control: nothing armed after a left drag
+    dragEnd({ button: 2 });
+    const swallowed = cm();
+    expect(swallowed.reached).toBe(false);
+    expect(swallowed.prevented).toBe(true);
+    expect(cm().reached).toBe(true); // one-shot
+    dragEnd({ button: 0, shiftKey: true });
+    expect(cm().reached).toBe(false);
+    dragEnd({ button: 2 });
+    await new Promise((res) => setTimeout(res, 20));
+    expect(cm().reached).toBe(true); // disarmed on the next tick
+    r.win.close();
+  });
+});
+
 describe('Dungeon 3D window drags', () => {
-  const ptr = (type: string, init: Record<string, unknown>) => { const e = new domWindow.Event(type, { bubbles: true, cancelable: true }); Object.assign(e, { pointerId: 1, ...init }); return e; };
   const drag = (r: Rig, down: Record<string, unknown>): void => {
     canvasOf(r.parent)!.dispatchEvent(ptr('pointerdown', { clientX: 100, clientY: 100, button: 0, ...down }));
     domWindow.document.dispatchEvent(ptr('pointermove', { clientX: 140, clientY: 120 }));

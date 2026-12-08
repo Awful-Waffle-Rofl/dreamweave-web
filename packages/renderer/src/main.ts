@@ -7442,7 +7442,7 @@ async function main() {
   if (isDreamWeave()) {
     dungeon3d = new Dungeon3DController({
       parent: gameUI['hudContainer'], storage: pageStorage('local'), scope: () => gameUI['floatyChatScope'], now: () => performance.now(),
-      makeRenderer: (canvas) => new THREE.WebGLRenderer({ canvas, antialias: true }),
+      makeRenderer: (canvas) => new THREE.WebGLRenderer({ canvas, antialias: contextAntialias() }),
     });
     gameUI.onSquareRadarBuilt = (root) => dungeon3d?.attachRadar(root);
     if (gameUI.squareRadarViewRadius() !== null) dungeon3d.attachRadar(gameUI['radarContainer']!);
