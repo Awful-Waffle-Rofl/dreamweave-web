@@ -296,7 +296,7 @@ describe('DoorwayQueries', () => {
   });
 });
 
-// ---- the review of rule 2 (docs: /home/danie/repos/dw-web-dooroccl-review.md, F1-F9): every way the evidence can be missing, stale or about another view leaves the doorway OPEN ----
+// ---- the review of rule 2 (docs: ~/repos/dw-web-dooroccl-review.md, F1-F9): every way the evidence can be missing, stale or about another view leaves the doorway OPEN ----
 
 describe('DoorwayQueries: unknown means open (review F1-F9)', () => {
   const at = (q: DoorwayQueries, x: number, yawDeg = 0): void => {

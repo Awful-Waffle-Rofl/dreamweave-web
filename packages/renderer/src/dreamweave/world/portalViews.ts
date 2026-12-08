@@ -1,5 +1,5 @@
 /**
- * DreamWeave perf (doorway cull stage 2, design: /home/danie/repos/dw-web-r1-bh-design.md "Conservative-bounds rule"):
+ * DreamWeave perf (doorway cull stage 2, design: ~/repos/dw-web-r1-bh-design.md "Conservative-bounds rule"):
  * a screen opening as WORLD half-spaces, and bound-versus-opening tests that never need a bound to be in front of the eye.
  *
  * Why not the rectangle test. doorwayRectCull.ts tests the NDC rectangle of a bound's 8 corners against a rectangle of the
@@ -143,6 +143,32 @@ export class PortalViews {
       if (all) return true;
     }
     return false;
+  }
+
+  /** The first half-space (its index within the opening) the sphere is fully outside, or -1 (a probe's answer to "which side rejected it"). */
+  spherePlane(id: number, cx: number, cy: number, cz: number, r: number): number {
+    const h = this.h;
+    const end = this.start[id] + this.len[id];
+    for (let k = this.start[id]; k < end; k++) {
+      const o = k * 4;
+      if (h[o] * cx + h[o + 1] * cy + h[o + 2] * cz + h[o + 3] < -r) return k - this.start[id];
+    }
+    return -1;
+  }
+
+  /** The first half-space (its index within the opening) every one of the `n` points is outside, or -1. */
+  cornersPlane(id: number, pts: ArrayLike<number>, n: number): number {
+    const h = this.h;
+    const end = this.start[id] + this.len[id];
+    for (let k = this.start[id]; k < end; k++) {
+      const o = k * 4;
+      let all = true;
+      for (let i = 0; i < n; i++) {
+        if (h[o] * pts[i * 3] + h[o + 1] * pts[i * 3 + 1] + h[o + 2] * pts[i * 3 + 2] + h[o + 3] >= 0) { all = false; break; }
+      }
+      if (all) return k - this.start[id];
+    }
+    return -1;
   }
 
   /** Whether the sphere is skipped: outside every opening of `ids` (the first `n`). An empty set skips. */

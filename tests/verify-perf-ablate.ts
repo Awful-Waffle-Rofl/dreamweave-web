@@ -11,7 +11,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import {
-  ABLATIONS, ABLATION_NAMES, CELL_CLIP_TAG_KEY, CONTROL_FRAMES, CULL_TAG_KEY, ablationBaseParams, ablationByName, diffFingerprints, fingerprintTask, judgeControl, restoreCheck,
+  ABLATIONS, ABLATION_NAMES, CELL_CLIP_TAG_KEY, CONTROL_FRAMES, CULL_TAG_KEY, ablationAddsWork, ablationBaseParams, ablationByName, diffFingerprints, fingerprintTask, judgeControl, restoreCheck,
   type Ablation, type SceneFingerprint,
 } from '../tools/lib/ablations.ts';
 import {
@@ -22,6 +22,7 @@ import { DEFAULT_SLICES, EXIT_REFUSED, EXIT_USAGE, defaultDeps, formatSummary, l
 import { EXIT_PREFLIGHT_ERROR, EXIT_PREFLIGHT_SKIP, withLiveLock, type PreflightResult } from '../tools/lib/perf-preflight.ts';
 import type { SettleGateResult } from '../tools/lib/population.ts';
 import { CrowdSpawnError, CrowdTargetError, type CrowdSnapshot } from '../tools/lib/crowd-spawn.ts';
+import { COMBAT_MIN_ENGAGED, judgeCombat, probeCombat } from '../tools/lib/combat-gate.ts';
 import type { PerfScenario, PinReport, PinState } from '../tools/lib/perf-scenario.ts';
 import * as THREE from 'three';
 import { FAKE_COSTS, FAKE_GPU, FULL_WORLD, createFakeWorld, pageFlagsFor, type FakeObject, type WorldSpec } from './_harness/perfAblateWorld.ts';
@@ -43,8 +44,9 @@ describe('catalog', () => {
   it('has the v1 entries, each with apply, revert and a control', () => {
     expect(ABLATION_NAMES).toEqual(expect.arrayContaining([
       'objects.anim', 'objects.anim.remote', 'objects.hidden', 'buildings.hidden', 'scenery.hidden', 'terrain.hidden', 'particles.hidden', 'sky.hidden', 'hud.hidden', 'shadows.off', 'render.null',
-      'objects.cullcasters-off', 'doorway.flood', 'doorway.query', 'doorway.doorclose', 'doorway.planes', 'terrain.cull',
-      'lights.weapons.off', 'lights.setup.off', 'lights.all.off', 'shadows+lights.off',
+      'objects.cullcasters-off', 'doorway.flood', 'doorway.query', 'doorway.doorclose', 'doorway.planes', 'terrain.cull', 'indoor.backdropclip',
+      'lights.weapons.off', 'lights.setup.off', 'lights.all.off', 'shadows+lights.off', 'creature.walk.off', 'creature.offscreen.off',
+      'lod.fast.off',
     ]));
     expect(new Set(ABLATION_NAMES).size).toBe(ABLATION_NAMES.length);
     for (const a of ABLATIONS) {
@@ -302,6 +304,60 @@ describe('controls', () => {
     delete w.page.win.acDebug;
     await expect(w.page.evaluate(ablationByName('objects.cullcasters-off').apply)).rejects.toThrow(/acDebug\.setCullCasters is missing/);
   });
+  it('creature.walk.off: adds work, flips the walk off and back to the override it found, and the control reads 0 off', async () => {
+    const a = ablationByName('creature.walk.off');
+    expect(a.addsWork).toBe(true);
+    const w = createFakeWorld(FULL_WORLD);
+    const base = (await w.page.evaluate(a.control.observe)) as number;
+    expect(base).toBeGreaterThan(0);
+    const applied = (await w.page.evaluate(a.apply)) as { was: boolean | null; on: boolean };
+    expect(applied).toMatchObject({ was: null, on: false });
+    expect(await w.page.evaluate(a.control.observe)).toBe(0);
+    const reverted = (await w.page.evaluate(a.revert)) as { restored: boolean };
+    expect(reverted.restored).toBe(true);
+    expect(await w.page.evaluate(a.control.observe)).toBeGreaterThan(0);
+  });
+  it('creature.walk.off: a page without acDebug.setCreatureWalk refuses at apply, naming the missing handle', async () => {
+    const w = createFakeWorld(FULL_WORLD);
+    delete w.page.win.acDebug.setCreatureWalk;
+    await expect(w.page.evaluate(ablationByName('creature.walk.off').apply)).rejects.toThrow(/acDebug\.setCreatureWalk is missing/);
+  });
+  it('creature.offscreen.off: adds work, flips the skip off and back to the override it found, and the control reads 0 off', async () => {
+    const a = ablationByName('creature.offscreen.off');
+    expect(a.addsWork).toBe(true);
+    const w = createFakeWorld(FULL_WORLD);
+    const base = (await w.page.evaluate(a.control.observe)) as number;
+    expect(base).toBeGreaterThan(0);
+    const applied = (await w.page.evaluate(a.apply)) as { was: boolean | null; on: boolean };
+    expect(applied).toMatchObject({ was: null, on: false });
+    expect(await w.page.evaluate(a.control.observe)).toBe(0);
+    const reverted = (await w.page.evaluate(a.revert)) as { restored: boolean };
+    expect(reverted.restored).toBe(true);
+    expect(await w.page.evaluate(a.control.observe)).toBeGreaterThan(0);
+  });
+  it('creature.offscreen.off: a page without acDebug.setOffscreenObjects refuses at apply, naming the missing handle', async () => {
+    const w = createFakeWorld(FULL_WORLD);
+    delete w.page.win.acDebug.setOffscreenObjects;
+    await expect(w.page.evaluate(ablationByName('creature.offscreen.off').apply)).rejects.toThrow(/acDebug\.setOffscreenObjects is missing/);
+  });
+  it('lod.fast.off: adds work, flips the grouped path off and back to the override it found, and the control reads 0 off', async () => {
+    const a = ablationByName('lod.fast.off');
+    expect(a.addsWork).toBe(true);
+    const w = createFakeWorld(FULL_WORLD);
+    const base = (await w.page.evaluate(a.control.observe)) as number;
+    expect(base).toBeGreaterThan(0);
+    const applied = (await w.page.evaluate(a.apply)) as { was: boolean | null; on: boolean };
+    expect(applied).toMatchObject({ was: null, on: false });
+    expect(await w.page.evaluate(a.control.observe)).toBe(0);
+    const reverted = (await w.page.evaluate(a.revert)) as { restored: boolean };
+    expect(reverted.restored).toBe(true);
+    expect(await w.page.evaluate(a.control.observe)).toBeGreaterThan(0);
+  });
+  it('lod.fast.off: a page without acDebug.setLodFast refuses at apply, naming the missing handle', async () => {
+    const w = createFakeWorld(FULL_WORLD);
+    delete w.page.win.acDebug.setLodFast;
+    await expect(w.page.evaluate(ablationByName('lod.fast.off').apply)).rejects.toThrow(/acDebug\.setLodFast is missing/);
+  });
   it('objects.cullcasters-off tags with the key the cull really writes (DOORWAY_CULLED_KEY)', () => {
     expect(CULL_TAG_KEY).toBe(DOORWAY_CULLED_KEY);
   });
@@ -415,7 +471,7 @@ describe('controls', () => {
   });
   it('doorway.planes: the control reads the cull\'s own counts (no renderBufferDirect wrapper), and drops once the stage is on; its base arm opens with ?doorwayplanes=0 (the stage is on by default)', async () => {
     const a = ablationByName('doorway.planes');
-    expect(a.baseParams).toEqual([['doorwayplanes', '0']]); // on by default: the base arm opens with it off
+    expect(a.baseParams).toEqual([['doorwayplanes', '0'], ['backdropclip', '0']]); // on by default: the base arm opens with it off
     // every other doorway row holds it off too, so each keeps pricing its own rule alone
     for (const n of ['doorway.flood', 'doorway.query', 'doorway.doorclose']) expect(ablationByName(n).baseParams, n).toContainEqual(['doorwayplanes', '0']);
     const w = rowWorld('doorway.planes');
@@ -475,6 +531,57 @@ describe('controls', () => {
     expect(none.page.win.acDebug.setDoorwayPlanes().override).toBe(null);
     expect(none.page.win.__perfAbl?.['doorway.planes']).toBeUndefined();
   });
+  for (const [name, setter, flag] of [['indoor.backdropclip', 'setBackdropClip', 'pageBackdropClip']] as const) {
+    it(`${name}: the switch is on by default, so the base arm opens with ?backdropclip=0; apply turns it on, a second apply keeps the first record, revert puts back the override and dry flag it found`, async () => {
+      const a = ablationByName(name);
+      expect(a.baseParams).toEqual([['backdropclip', '0']]);
+      expect(a.addsWork).toBeUndefined();
+      const w = rowWorld(name);
+      const dbg = w.page.win.acDebug;
+      dbg[setter](false);
+      const info = (await w.page.evaluate(a.apply)) as { was: boolean | null; on: boolean };
+      expect([info.was, info.on]).toEqual([false, true]);
+      await w.page.evaluate(a.apply);
+      const rev = (await w.page.evaluate(a.revert)) as { restored: boolean };
+      expect(rev.restored).toBe(true);
+      expect(dbg[setter]().override).toBe(false);
+      expect(((await w.page.evaluate(a.revert)) as { restored: boolean }).restored).toBe(false);
+    });
+    it(`${name}: the fingerprint carries the switch as one scalar handle, so an apply the revert did not undo fails the restore check`, async () => {
+      const a = ablationByName(name);
+      const w = rowWorld(name);
+      const handle = 'acDebug.backdropClip';
+      const before = await fp(w);
+      expect(before.handles[handle]).toBe('null/false');
+      const info = await w.page.evaluate(a.apply);
+      const during = await fp(w);
+      expect(during.handles[handle]).toBe('true/false');
+      expect(restoreCheck(before, during, info, null).mismatched).toEqual([`handle ${handle}: null/false -> true/false`]);
+      await w.page.evaluate(a.revert);
+      expect(restoreCheck(before, await fp(w), info, null).mismatched).toEqual([]);
+    });
+    it(`${name}: a page with the switch already on (it is on by default: no ?backdropclip=0), or in dry mode, refuses at apply and leaves the override as found`, async () => {
+      const a = ablationByName(name);
+      const on = createFakeWorld({ ...FULL_WORLD }); // a page opened without ?backdropclip=0
+      expect(on.page.win.acDebug[setter]().on).toBe(true);
+      await expect(on.page.evaluate(a.apply)).rejects.toThrow(/already on in the base arm/);
+      expect(on.page.win.__perfAbl?.[name]).toBeUndefined();
+      expect(rowWorld(name).page.win.acDebug[setter]().on, 'the row opens its page with the switch off').toBe(false);
+      const on2 = createFakeWorld({ ...FULL_WORLD, [flag]: true });
+      await expect(on2.page.evaluate(a.apply)).rejects.toThrow(/already on in the base arm/);
+      expect(on2.page.win.__perfAbl?.[name]).toBeUndefined();
+      const dry = rowWorld(name, { ...FULL_WORLD, pageBackdropDry: true });
+      dry.page.win.acDebug[setter](false);
+      await expect(dry.page.evaluate(a.apply)).rejects.toThrow(/dry twin is on/);
+      expect(dry.page.win.acDebug[setter]().override).toBe(false);
+      expect(dry.page.win.__perfAbl?.[name]).toBeUndefined();
+    });
+    it(`${name}: a page without acDebug.${setter} refuses at apply, naming the missing handle`, async () => {
+      const w = rowWorld(name);
+      delete w.page.win.acDebug[setter];
+      await expect(w.page.evaluate(ablationByName(name).apply)).rejects.toThrow(new RegExp(`acDebug\\.${setter} is missing`));
+    });
+  }
   it('doorway.planes removes work (no addsWork), and a page without acDebug.setDoorwayPlanes refuses at apply, naming the missing handle', async () => {
     expect(ablationByName('doorway.planes').addsWork).toBeUndefined();
     const w = rowWorld('doorway.planes');
@@ -567,14 +674,25 @@ describe('controls', () => {
   // (Ablation.baseParams), and apply refuses a base arm that still has the rule on (the delta would be on vs on).
   it('doorway rows open the page with their own rule AND every other rule they are not measuring explicitly off (the flood stays on for the query and door rows)', () => {
     // Each row holds every rule it is not measuring OFF too (review F1): the flood row both occlusion rules (rule 1 turns on with the flood), the rule rows the other rule; the flood stays on for them.
-    expect(ablationBaseParams(['doorway.flood'])).toEqual([['doorwayflood', '0'], ['doorwayquery', '0'], ['doorclose', '0'], ['doorwayplanes', '0']]);
-    expect(ablationBaseParams(['doorway.query'])).toEqual([['doorwayquery', '0'], ['doorclose', '0'], ['doorwayplanes', '0']]);
-    expect(ablationBaseParams(['doorway.doorclose'])).toEqual([['doorclose', '0'], ['doorwayquery', '0'], ['doorwayplanes', '0']]);
+    expect(ablationBaseParams(['doorway.flood'])).toEqual([['doorwayflood', '0'], ['doorwayquery', '0'], ['doorclose', '0'], ['doorwayplanes', '0'], ['backdropclip', '0']]);
+    expect(ablationBaseParams(['doorway.query'])).toEqual([['doorwayquery', '0'], ['doorclose', '0'], ['doorwayplanes', '0'], ['backdropclip', '0']]);
+    expect(ablationBaseParams(['doorway.doorclose'])).toEqual([['doorclose', '0'], ['doorwayquery', '0'], ['doorwayplanes', '0'], ['backdropclip', '0']]);
     // The planes stage is on by default (PR #312): every doorway row holds it off (the planes row itself opens with it off), so each prices only its own rule.
-    expect(ablationBaseParams(['doorway.planes'])).toEqual([['doorwayplanes', '0']]);
-    expect(ablationBaseParams(['doorway.query', 'doorway.doorclose'])).toEqual([['doorwayquery', '0'], ['doorclose', '0'], ['doorwayplanes', '0']]);
+    expect(ablationBaseParams(['doorway.planes'])).toEqual([['doorwayplanes', '0'], ['backdropclip', '0']]);
+    expect(ablationBaseParams(['doorway.query', 'doorway.doorclose'])).toEqual([['doorwayquery', '0'], ['doorclose', '0'], ['doorwayplanes', '0'], ['backdropclip', '0']]);
     expect(ablationBaseParams(['objects.anim', 'shadows.off'])).toEqual([]);
     for (const n of ['doorway.query', 'doorway.doorclose']) expect(ablationBaseParams([n]).map(([k]) => k), n).not.toContain('doorwayflood');
+  });
+  // The indoor backdrop clip is on by default (PR #343) and thins an indoor frame's backdrop in both arms of any row: a row that is not measuring it holds it off, so its base arm
+  // does not change with the other rows selected, and the clip's per-frame traversal is not priced into the rule (review of #343, F1).
+  it('every doorway row and terrain.cull opens the page with ?backdropclip=0, like the clip row itself; no other row asks for it', () => {
+    const pinned = ABLATIONS.filter((a) => (a.baseParams ?? []).some(([k, v]) => k === 'backdropclip' && v === '0')).map((a) => a.name).sort();
+    const owners = ABLATIONS.filter((a) => a.name.startsWith('doorway.') || a.name === 'terrain.cull' || a.name === 'indoor.backdropclip').map((a) => a.name).sort();
+    expect(owners).toEqual(['doorway.doorclose', 'doorway.flood', 'doorway.planes', 'doorway.query', 'indoor.backdropclip', 'terrain.cull']);
+    expect(pinned).toEqual(owners);
+    // one shared session: the pin is the same value everywhere, so selecting the clip row with any of them does not conflict, and selecting any of them alone holds the clip off
+    expect(ablationBaseParams(owners)).toContainEqual(['backdropclip', '0']);
+    for (const n of owners) expect(ablationBaseParams([n]), n).toContainEqual(['backdropclip', '0']);
   });
   it('two rows that need different values of one page switch cannot share a base arm (a synthetic pair; the real rows use distinct keys)', () => {
     const cat = [{ name: 'x.a', baseParams: [['k', '0']] as const }, { name: 'x.b', baseParams: [['k', '1']] as const }, { name: 'x.c', baseParams: [['k', '0']] as const }];
@@ -689,6 +807,10 @@ describe('controls', () => {
     expect(judgeControl(zero, [], [0]).ok).toBe(false);
     expect(judgeControl(zero, [5], []).ok).toBe(false);
     expect(judgeControl(zero, [Number.NaN], [0]).ok).toBe(false);
+    // a missing ablated reading is a refusal when the base had something to remove, and vacuous data when it had not
+    expect(judgeControl(zero, [3], [Number.NaN])).toMatchObject({ ok: false });
+    expect((judgeControl(zero, [3], [Number.NaN]) as { vacuous?: boolean }).vacuous).toBeUndefined();
+    expect(judgeControl(zero, [0], [Number.NaN])).toMatchObject({ ok: false, vacuous: true });
     expect(judgeControl(zero, [5], [Number.POSITIVE_INFINITY]).ok).toBe(false);
     expect(judgeControl({ kind: 'dropBy', frac: 0.95 }, [100], [4]).ok).toBe(true);
     expect(judgeControl({ kind: 'dropBy', frac: 0.95 }, [100], [6]).ok).toBe(false);
@@ -1178,6 +1300,145 @@ describe('perf-ablate CLI', () => {
     expect(formatSummary(ok.result!).join('\n')).toMatch(/crowd stationary \(1\/1 members, largest move 0\.00 m\)/);
     const moved = await runAblate(opts(), crowdDeps(w, [crowdSnap([member(1, 10, 10)]), crowdSnap([member(1, 15, 10)])]).d);
     expect(formatSummary(moved.result!).join('\n')).toMatch(/crowd NOT STATIONARY \(untrusted\): 1 member\(s\) moved/);
+  });
+  // The COMBAT variant (population.combat): the pack fights, so the stationarity refusal is replaced by the combat gate; nothing else about the run changes.
+  describe('combat scenarios (population.combat): the stationarity opt-out and the combat gate', () => {
+    const TELE = '@teleloc 0xA9B30010 [34.67 169.39 93.77] 0.8823 0 0 -0.4708';
+    const OX = 169 * 192 + 34.67, OZ = 179 * 192 + 169.39;
+    const combatScenario = { name: 'combat-view', teleport: TELE, population: { mode: 'live', combat: true } } as unknown as PerfScenario;
+    const near = (guid: number, d = 2) => member(guid, OX + d, OZ);
+    const far = (guid: number) => member(guid, OX + 30, OZ);
+    /** n members `d` m from the character (a surrounded character at 2 m, a pack still closing in at 8 m). */
+    const pack = (n: number, d: number, first = 1) => Array.from({ length: n }, (_, i) => member(first + i, OX + d, OZ + i * 0.1));
+    const withCombat = (world: ReturnType<typeof createFakeWorld>, reads: CrowdSnapshot[], over: Partial<PerfAblateDeps> = {}) => {
+      const calls: number[] = [];
+      const { d, logs } = deps(world, { loadScenario: () => combatScenario, crowdSnapshot: async () => { calls.push(1); return reads[Math.min(calls.length - 1, reads.length - 1)]; }, ...over });
+      return { d, logs, calls };
+    };
+    const FIGHTING = { ...FULL_WORLD, fight: { chatLinesPerFrame: 0.5 } } as WorldSpec;
+
+    it('a fight in every slice: a pack that MOVED 20 m (the standing gate would refuse it) passes with exit 0, and the verdict, the opt-out and the standing reading are all in ablate.json and the summary', async () => {
+      const w = createFakeWorld(FIGHTING);
+      const start = crowdSnap(pack(6, 8)), end = crowdSnap(pack(6, 2));
+      // the same reads WITHOUT population.combat refuse the run: the opt-out is what changes the exit, nothing else
+      const standing = await runAblate(opts(), deps(createFakeWorld(FIGHTING), { crowdSnapshot: async () => start }).d);
+      expect(standing.exitCode).toBe(0); // (identical reads: stationary)
+      const reads = [start, ...Array.from({ length: 40 }, () => end)];
+      const { d, logs } = withCombat(w, reads);
+      const r = await runAblate(opts(), d);
+      expect(r.exitCode).toBe(0);
+      const res = r.result!;
+      expect(res.crowd).toMatchObject({ stationary: false }); // the standing reading is still recorded
+      expect(res.combat).toMatchObject({ mode: 'combat', ok: true, rangeM: 4, reasons: [], startCount: 6, endCount: 6, membersMin: 6 });
+      expect(res.combat!.engagedMin).toBeGreaterThanOrEqual(5);
+      expect(res.combat!.baseLinesMin!).toBeGreaterThan(0);
+      expect(res.combat!.movedM!).toBeGreaterThan(5.9);
+      expect(logs.join('\n')).toMatch(/COMBAT scenario: the stationarity refusal is off, the combat gate is armed/);
+      expect(logs.join('\n')).toMatch(/combat gate: a fight happened in every slice/);
+      expect(logs.join('\n')).not.toMatch(/NOT stationary, the run is untrusted/);
+      const sum = formatSummary(res).join('\n');
+      expect(sum).toMatch(/COMBAT scenario \(not comparable with a standing crowd\): a fight happened in every slice/);
+      expect(sum).not.toMatch(/crowd NOT STATIONARY/);
+      expect(res.notes.join('\n')).toMatch(/COMBAT scenario \(population\.combat\) is a moving crowd by design/);
+    });
+    it('the SAME moving reads with population.combat absent still refuse (exit 3): the default of every existing scenario is unchanged', async () => {
+      const w = createFakeWorld(FIGHTING);
+      const reads = [crowdSnap(pack(6, 8)), crowdSnap(pack(6, 2))];
+      let n = 0;
+      const { d } = deps(w, { crowdSnapshot: async () => reads[Math.min(n++, 1)] });
+      const r = await runAblate(opts(), d);
+      expect(r.exitCode).toBe(EXIT_REFUSED);
+      expect(r.result!.combat).toBeUndefined();
+      expect(Object.keys(r.result!)).not.toContain('combat');
+    });
+    it('VACUOUS FIGHT: a pack that never came into range (nearest 30 m in every slice) refuses the run, exit 3, and says the pack is not fighting', async () => {
+      const w = createFakeWorld(FIGHTING);
+      const { d, logs } = withCombat(w, [crowdSnap([far(1), far(2)])]);
+      const r = await runAblate(opts(), d);
+      expect(r.exitCode).toBe(EXIT_REFUSED);
+      expect(r.result!.combat).toMatchObject({ ok: false, engagedMin: 0 });
+      expect(r.result!.combat!.reasons.join('\n')).toMatch(/fewer than 5 creatures within 4 m of the character .*the pack is not fighting/);
+      expect(logs.join('\n')).toMatch(/combat gate FAILED, the run is untrusted/);
+      expect(formatSummary(r.result!).join('\n')).toMatch(/GATE FAILED \(untrusted\)/);
+    });
+    it('VACUOUS CHAT: creatures in range but no combat line appended in any base slice refuses the run', async () => {
+      const w = createFakeWorld({ ...FULL_WORLD, fight: { idle: true } } as WorldSpec);
+      const { d } = withCombat(w, [crowdSnap(pack(6, 2))]);
+      const r = await runAblate(opts(), d);
+      expect(r.exitCode).toBe(EXIT_REFUSED);
+      expect(r.result!.combat!.reasons.join('\n')).toMatch(/base slice\(s\) appended no chat line/);
+      expect(r.result!.combat!.baseLinesMin).toBe(0);
+    });
+    it('a slice with no probe answer (the crowd read returned null) is a failure of the run, never a pass', async () => {
+      const w = createFakeWorld(FIGHTING);
+      const { d } = withCombat(w, [null as unknown as CrowdSnapshot]);
+      const r = await runAblate(opts(), d);
+      expect(r.exitCode).toBe(EXIT_REFUSED);
+      expect(r.result!.combat!.ok).toBe(false);
+    });
+    it('only the stationarity refusal is relaxed: a failing control, a pins drift or an all-vacuous run still refuse a combat scenario', async () => {
+      const w = createFakeWorld(FIGHTING);
+      const drift = { held: false, checks: [{ pin: 'preset', want: 'high', got: 'low', ok: false }], state: {} as PinState } as PinReport;
+      const { d } = withCombat(w, [crowdSnap(pack(6, 2))], { readPins: async () => drift });
+      expect((await runAblate(opts(), d)).exitCode).toBe(EXIT_REFUSED);
+    });
+    it('the combat run meters chat on every slice (so the gate has its numbers) and leaves the chat prototype as it found it', async () => {
+      const w = createFakeWorld(FIGHTING);
+      const proto = Object.getPrototypeOf(w.gameUI) as Record<string, unknown>; const fn = proto.appendLineToTab;
+      const { d } = withCombat(w, [crowdSnap(pack(6, 2))]);
+      const r = await runAblate(opts(), d);
+      expect(r.result!.combat!.lines.every((n) => typeof n === 'number')).toBe(true);
+      expect(proto.appendLineToTab).toBe(fn);
+    });
+    it('SHORT CREW: 49 planned but 40 gone by the end of the run (the survivors fight, chat flows) refuses the run, naming the gone members; the fight numbers are kept', async () => {
+      const w = createFakeWorld(FIGHTING);
+      const { d, logs } = withCombat(w, [crowdSnap(pack(10, 2)), ...Array.from({ length: 60 }, () => crowdSnap(pack(6, 2)))]);
+      const r = await runAblate(opts(), d);
+      expect(r.exitCode).toBe(EXIT_REFUSED);
+      expect(r.result!.combat).toMatchObject({ ok: false, startCount: 10, endCount: 6, membersMin: 6 });
+      expect(r.result!.combat!.reasons.join('\n')).toMatch(/4 crowd member\(s\) gone by the end of the run \(10 at the start, 6 at the end\)/);
+      expect(r.result!.combat!.reasons.join('\n')).toMatch(/slice\(s\) read fewer than the 10 members the run started with \(fewest 6\)/);
+      expect(logs.join('\n')).toMatch(/combat gate FAILED/);
+      expect(Object.keys(r.result!.ablations).length).toBeGreaterThan(0);
+    });
+    it('a member lost mid-run that is back (or never counted) at the end is still caught by the slice that read it short', () => {
+      const rec = (members: number, kind: 'base' | 'abl' = 'base') => ({ step: { kind, ablation: kind === 'abl' ? 'x' : null }, probe: { members, engaged: 8, nearestM: 1 }, meters: { 'chat-append': { lines: 9 } } }) as unknown as SliceRecord;
+      const v = judgeCombat([rec(10), rec(7), rec(10)], { maxMoveM: 3, startCount: 10, endCount: 10, missing: [] });
+      expect(v.ok).toBe(false);
+      expect(v.reasons.join('\n')).toMatch(/1 slice\(s\) read fewer than the 10 members/);
+      expect(judgeCombat([rec(10), rec(10)], { maxMoveM: 3, startCount: 10, endCount: 10, missing: [] }).ok).toBe(true);
+    });
+    it('an EMPTY crowd at the start refuses (nothing to fight), and so does a start count that is not the scenario\'s expected crowd size', async () => {
+      const w = createFakeWorld(FIGHTING);
+      const empty = withCombat(w, [crowdSnap([])]);
+      const r = await runAblate(opts(), empty.d);
+      expect(r.exitCode).toBe(EXIT_REFUSED);
+      expect(r.result!.combat!.reasons.join('\n')).toMatch(/the crowd was empty at the start/);
+      const sized = { ...combatScenario, population: { ...(combatScenario as any).population, expect: { radiusM: 60, byWcid: { '1': 4, '2': 3 }, tolerancePct: 0 } } } as unknown as PerfScenario; // expects 7, has 6
+      const w2 = createFakeWorld(FIGHTING);
+      const r2 = await runAblate(opts(), withCombat(w2, [crowdSnap(pack(6, 2))], { loadScenario: () => sized }).d);
+      expect(r2.exitCode).toBe(EXIT_REFUSED);
+      expect(r2.result!.combat!.reasons.join('\n')).toMatch(/the crowd had 6 member\(s\) at the start, the scenario expects 7/);
+      const w3 = createFakeWorld(FIGHTING);
+      const ok = await runAblate(opts(), withCombat(w3, [crowdSnap(pack(7, 2))], { loadScenario: () => sized }).d);
+      expect(ok.exitCode).toBe(0);
+    });
+    it('ENGAGEMENT cannot hold before a fight: the standing layout reaches at most 2 creatures within 4 m, the gate wants 5 in every slice; 4 engaged refuses, 5 passes', async () => {
+      expect(COMBAT_MIN_ENGAGED).toBe(5);
+      const w = createFakeWorld(FIGHTING);
+      const four = await runAblate(opts(), withCombat(w, [crowdSnap([...pack(4, 2), ...pack(4, 9, 10)])]).d);
+      expect(four.exitCode).toBe(EXIT_REFUSED);
+      expect(four.result!.combat!.engagedMin).toBe(4);
+      const five = await runAblate(opts(), withCombat(createFakeWorld(FIGHTING), [crowdSnap([...pack(5, 2), ...pack(4, 9, 10)])]).d);
+      expect(five.exitCode).toBe(0);
+    });
+    it('probeCombat and judgeCombat are pure: range is inclusive, the nearest member is reported, an empty or missing crowd has 0 engaged', () => {
+      const at = { wx: OX, wz: OZ };
+      expect(probeCombat(crowdSnap([member(1, OX + 4, OZ), member(2, OX + 4.01, OZ), member(3, OX, OZ + 9)]), at)).toEqual({ members: 3, engaged: 1, nearestM: 4 });
+      expect(probeCombat(null, at)).toEqual({ members: 0, engaged: 0, nearestM: null });
+      expect(probeCombat(crowdSnap([]), at, 10).engaged).toBe(0);
+      expect(judgeCombat([], null)).toMatchObject({ ok: false, engagedMin: 0, baseLinesMin: null, startCount: null });
+    });
   });
   it('F2: when openSession throws part-way, the page it opened is closed before the lock is released', async () => {
     const w = createFakeWorld(FULL_WORLD);
@@ -2021,6 +2282,16 @@ describe('floor support (F9)', () => {
     }
     expect(distinctSplits(baseSlicesIn(8, 1), 8)).toBe(6435); // the tightest case: 16 base slices, C(16,8)/2
   });
+  it('the exact command line of the live ml-fight-replay run parses: its 8 rows exist in the catalog, combine in one session and keep floor support at the default 8 slices', () => {
+    const rows = ['lights.weapons.off', 'lights.setup.off', 'lights.all.off', 'shadows.off', 'shadows+lights.off', 'objects.anim', 'objects.hidden', 'particles.hidden'];
+    for (const n of rows) expect(ABLATION_NAMES, n).toContain(n);
+    const o = parseArgs(['--scenario', 'ml-fight-replay', '--ablate', rows.join(','), '--slices', '8', '--label', 'ml-fight-replay-0a1b2c3d']);
+    expect(o).toMatchObject({ scenario: 'ml-fight-replay', ablate: rows, slices: 8, label: 'ml-fight-replay-0a1b2c3d', settlePopulation: false });
+    // the crowd's own gate is the spawn step's ledger check: the live line must NOT ask for --settle-population (natural generator creatures can overshoot the capture's counts)
+    expect(parseArgs(['--scenario', 'ml-fight-replay', '--ablate', rows.join(',')]).slices).toBe(8);
+    expect(() => parseArgs(['--scenario', 'ml-fight-replay', '--ablate', [...rows.slice(0, 7), 'particles.shown'].join(',')])).toThrow(/unknown ablation/);
+    expect(() => parseArgs(['--scenario', 'ml-fight-replay', '--ablate', [...rows, 'objects.anim'].join(',')])).toThrow(/twice/);
+  });
   it('refuses a plan whose floor would rest on fewer than 20 distinct splits, before and after the run', async () => {
     expect(() => assertFloorSupport(3, 1)).toThrow(/only 10 distinct base\/base splits/);
     expect(() => assertFloorSupport(4, 1)).not.toThrow(); // 35
@@ -2330,5 +2601,317 @@ describe('lights ablations (lights.weapons.off, lights.setup.off, lights.all.off
     await expect(w.page.evaluate(ablationByName('lights.all.off').apply)).rejects.toThrow(/not a known switch/);
     expect(states(w)).toEqual({ weaponsEnabled: true, setupEnabled: true });
     expect(Object.keys(w.page.win.__perfAbl ?? {})).toEqual([]);
+  });
+});
+
+describe('fight rows (remote.transition.off, chat.append.off, combat.overlay.off, particles.update.off)', () => {
+  const FIGHT_ROWS = ['remote.transition.off', 'chat.append.off', 'combat.overlay.off', 'particles.update.off'];
+  const obs = async (w: ReturnType<typeof createFakeWorld>, n: string): Promise<number> => (await w.page.evaluate(ablationByName(n).control.observe)) as number;
+  const settleWith = async (w: ReturnType<typeof createFakeWorld>, n: string): Promise<{ base: number; abl: number }> => {
+    const a = ablationByName(n);
+    const base = await obs(w, n);
+    await w.page.evaluate(a.apply);
+    const abl = await obs(w, n);
+    await w.page.evaluate(a.revert);
+    return { base, abl };
+  };
+
+  it('the four rows are in the catalog, after the older ones (so a named slice of the catalog is unchanged), and remove work', () => {
+    // Rows added later (creature.walk.off, creature.offscreen.off) follow them: the four stay together, in order, after every older row.
+    const at = ABLATION_NAMES.indexOf(FIGHT_ROWS[0]);
+    expect(ABLATION_NAMES.slice(at, at + 4)).toEqual(FIGHT_ROWS);
+    expect(at).toBeGreaterThan(0);
+    for (const n of FIGHT_ROWS) { expect(ablationAddsWork(n), n).toBe(false); expect(ablationByName(n).baseParams, n).toBeUndefined(); }
+  });
+
+  describe('remote.transition.off', () => {
+    it('the control counts the manager\'s own transitionStats.runs per frame (host-side count agrees), reaches 0 once applied, and revert puts the same world object back', async () => {
+      const w = createFakeWorld(FULL_WORLD);
+      const a = ablationByName('remote.transition.off');
+      const world = w.som.remoteTransitionWorld;
+      expect(world).not.toBeNull();
+      const r0 = w.som.transitionStats.runs; const f0 = w.page.win.__ac.framePhases.frames as number;
+      const base = await obs(w, 'remote.transition.off');
+      expect(base).toBe(6);
+      expect(base).toBe((w.som.transitionStats.runs - r0) / ((w.page.win.__ac.framePhases.frames as number) - f0)); // the independent count over the same frames
+      await w.page.evaluate(a.apply);
+      expect(w.som.remoteTransitionWorld).toBeNull();
+      expect(await obs(w, 'remote.transition.off')).toBe(0);
+      await w.page.evaluate(a.revert);
+      expect(w.som.remoteTransitionWorld).toBe(world);
+      expect(Object.prototype.hasOwnProperty.call(w.som, 'remoteTransitionWorld')).toBe(true);
+    });
+    it('a standing crowd runs no transition: the base reads 0 and the row is refused as VACUOUS, not passed', async () => {
+      const w = createFakeWorld({ ...FULL_WORLD, fight: { idle: true } });
+      const { base, abl } = await settleWith(w, 'remote.transition.off');
+      expect([base, abl]).toEqual([0, 0]);
+      const j = judgeControl(ablationByName('remote.transition.off').control.expect, [base], [abl]);
+      expect(j).toMatchObject({ ok: false, vacuous: true });
+    });
+    it('a stub that does not take effect (the game keeps the world) fails the control, and a world the game replaces mid-slice makes revert refuse', async () => {
+      const w = createFakeWorld(FULL_WORLD);
+      const a = ablationByName('remote.transition.off');
+      const base = await obs(w, 'remote.transition.off');
+      await w.page.evaluate(a.apply);
+      w.som.remoteTransitionWorld = {}; // the game installs a world again (main.ts:10621 on a re-entry)
+      const abl = await obs(w, 'remote.transition.off');
+      expect(judgeControl(a.control.expect, [base], [abl]).ok).toBe(false);
+      const info = await w.page.evaluate(a.revert) as { replacedByGame: boolean };
+      expect(info.replacedByGame).toBe(true);
+    });
+    it('a page without transitionStats refuses at apply, naming the counter, and records nothing', async () => {
+      const w = createFakeWorld(FULL_WORLD);
+      delete (w.som as unknown as Record<string, unknown>).transitionStats;
+      await expect(w.page.evaluate(ablationByName('remote.transition.off').apply)).rejects.toThrow(/transitionStats\.runs is missing/);
+      expect(Object.keys(w.page.win.__perfAbl ?? {})).toEqual([]);
+    });
+    it('prices the transitions: the row\'s work delta is the modelled cost per frame, and it lands in the anim phase', async () => {
+      const spec: WorldSpec = { ...FULL_WORLD, fight: { transitionMs: 0.25 } }; // 6 per frame
+      const { records, ablations } = await record(spec, ['remote.transition.off', 'hud.hidden']);
+      const a = analyze(records, ablations, { cycles: CYCLES, seed: 11 });
+      const row = a.ablations['remote.transition.off'];
+      expect(row.refused).toBe(false);
+      expect(row.work!.deltaMs).toBeCloseTo(-1.5, 1);
+      expect(row.phases!.anim.deltaMs).toBeCloseTo(-1.5, 1);
+      expect(row.phases!.hud.verdict).toBe('neutral');
+    });
+  });
+
+  describe('chat.append.off', () => {
+    it('the control counts real appendLineToTab calls per second (host-side count agrees), reads 0 once the stub is on, and leaves the prototype as it found it', async () => {
+      const w = createFakeWorld(FULL_WORLD);
+      const a = ablationByName('chat.append.off');
+      const proto = Object.getPrototypeOf(w.gameUI) as Record<string, unknown>;
+      const fn = proto.appendLineToTab;
+      const l0 = w.gameUI.lines; const c0 = w.clock();
+      const base = await obs(w, 'chat.append.off');
+      expect(base).toBeGreaterThan(0);
+      expect(base).toBeCloseTo(((w.gameUI.lines - l0) * 1000) / (w.clock() - c0), 0); // lines per second over the same virtual time
+      expect(proto.appendLineToTab).toBe(fn);
+      await w.page.evaluate(a.apply);
+      expect(Object.prototype.hasOwnProperty.call(w.gameUI, 'appendLineToTab')).toBe(true);
+      const lines = w.gameUI.lines;
+      expect(await obs(w, 'chat.append.off')).toBe(0);
+      expect(w.gameUI.lines).toBe(lines); // the real method never ran
+      await w.page.evaluate(a.revert);
+      expect(Object.prototype.hasOwnProperty.call(w.gameUI, 'appendLineToTab')).toBe(false);
+      expect(proto.appendLineToTab).toBe(fn);
+    });
+    it('the control watches long enough for a bursty fight: a place that appends one line every 40 frames reads above 0 (a 3-frame window would read 0 and refuse the row)', async () => {
+      const w = createFakeWorld({ ...FULL_WORLD, fight: { chatLinesPerFrame: 1 / 40 } });
+      expect(await obs(w, 'chat.append.off')).toBeGreaterThan(0);
+    });
+    it('a quiet place appends nothing: base 0, refused as VACUOUS', async () => {
+      const w = createFakeWorld({ ...FULL_WORLD, fight: { idle: true } });
+      const { base, abl } = await settleWith(w, 'chat.append.off');
+      expect([base, abl]).toEqual([0, 0]);
+      expect(judgeControl(ablationByName('chat.append.off').control.expect, [base], [abl])).toMatchObject({ ok: false, vacuous: true });
+    });
+    it('CHAT COST IS INVISIBLE TO THE WORK METRIC: lines appended between frames move no frame phase, so work reads about 0, while the row\'s meter and frame-interval percentiles carry the cost', async () => {
+      const spec: WorldSpec = { ...FULL_WORLD, fight: { chatLinesPerFrame: 1, chatAppendMs: 30, observers: true } };
+      const { records, ablations } = await record(spec, ['chat.append.off', 'hud.hidden']);
+      const a = analyze(records, ablations, { cycles: CYCLES, seed: 13 });
+      const row = a.ablations['chat.append.off'];
+      expect(row.refused).toBe(false);
+      // the primary metric cannot see it: the delta is inside the floor and nowhere near the 30 ms a line costs
+      expect(Math.abs(row.work!.deltaMs)).toBeLessThan(0.5);
+      expect(row.work!.verdict).toBe('neutral');
+      // the meter can: base lines per second and ms inside the real call, ablated 0
+      const m = row.meter!;
+      expect(m.name).toBe('chat-append');
+      expect(m.keys.linesPerSec.base!).toBeGreaterThan(10);
+      expect(m.keys.linesPerSec.ablated).toBe(0);
+      expect(m.keys.appendMs.base!).toBeGreaterThan(0);
+      expect(m.keys.appendMs.ablated).toBe(0);
+      expect(m.keys.appendMsPerSec.base!).toBeGreaterThan(100);
+      expect(m.slices).toEqual({ base: CYCLES, ablated: CYCLES });
+      // and so do the frame intervals the recorder already captures: the base tail is the 30 ms line, the ablated frames are vsync
+      expect(m.intervals.frameIntervalMs.base.p95!).toBeGreaterThan(25);
+      expect(m.intervals.frameIntervalMs.ablated.p95!).toBeLessThan(20);
+      expect(m.intervals.frameIntervalMs.base.frames).toBeGreaterThan(100);
+      // a row without a meter has none
+      expect(a.ablations['hud.hidden'].meter).toBeUndefined();
+    });
+    it('the meter reports long-animation-frame and long-task totals when the page supports them, says so when it does not, and takes itself off the prototype either way', async () => {
+      const w = createFakeWorld({ ...FULL_WORLD, fight: { observers: true } });
+      const m = ablationByName('chat.append.off').meter!;
+      const proto = Object.getPrototypeOf(w.gameUI) as Record<string, unknown>;
+      const fn = proto.appendLineToTab;
+      await w.page.evaluate(m.install);
+      expect(proto.appendLineToTab).not.toBe(fn);
+      w.longFrame(120);
+      w.longFrame(80);
+      const r = await w.page.evaluate(m.read) as Record<string, number>;
+      expect(proto.appendLineToTab).toBe(fn);
+      expect(r).toMatchObject({ loafSupported: 1, loafCount: 2, loafMs: 200, loafMaxMs: 120, longTaskSupported: 1, longTaskCount: 2, longTaskMs: 200 });
+      expect(await w.page.evaluate(m.read)).toBeNull(); // already read: nothing left installed
+      const bare = createFakeWorld(FULL_WORLD); // no PerformanceObserver in this page
+      const bareFn = Object.getPrototypeOf(bare.gameUI).appendLineToTab;
+      await bare.page.evaluate(m.install);
+      const r2 = await bare.page.evaluate(m.read) as Record<string, number>;
+      expect(r2).toMatchObject({ loafSupported: 0, longTaskSupported: 0, loafCount: 0 });
+      expect(Object.getPrototypeOf(bare.gameUI).appendLineToTab).toBe(bareFn);
+    });
+    it('an install over an installed meter refuses (a second wrapper would leave the prototype wrapped when the first is read)', async () => {
+      const w = createFakeWorld(FULL_WORLD);
+      const m = ablationByName('chat.append.off').meter!;
+      await w.page.evaluate(m.install);
+      await expect(w.page.evaluate(m.install)).rejects.toThrow(/already installed/);
+      await w.page.evaluate(m.read);
+    });
+  });
+
+  describe('combat.overlay.off', () => {
+    it('the control counts real CombatOverlayWiring.frame calls per frame (host-side count agrees), reaches 0 once applied, and revert removes the own property', async () => {
+      const w = createFakeWorld(FULL_WORLD);
+      const a = ablationByName('combat.overlay.off');
+      const c0 = w.fight.overlay.calls; const f0 = w.page.win.__ac.framePhases.frames as number;
+      const base = await obs(w, 'combat.overlay.off');
+      expect(base).toBe(1);
+      expect(base).toBe((w.fight.overlay.calls - c0) / ((w.page.win.__ac.framePhases.frames as number) - f0));
+      await w.page.evaluate(a.apply);
+      expect(await obs(w, 'combat.overlay.off')).toBe(0);
+      await w.page.evaluate(a.revert);
+      expect(Object.prototype.hasOwnProperty.call(w.fight.overlay, 'frame')).toBe(false);
+    });
+    it('both overlay toggles off (the wiring is inactive and main.ts never calls frame): base 0, refused as VACUOUS', async () => {
+      const w = createFakeWorld({ ...FULL_WORLD, fight: { overlayActive: false } });
+      const { base, abl } = await settleWith(w, 'combat.overlay.off');
+      expect([base, abl]).toEqual([0, 0]);
+      expect(judgeControl(ablationByName('combat.overlay.off').control.expect, [base], [abl])).toMatchObject({ ok: false, vacuous: true });
+    });
+    it('a page without __ac.combatOverlay (the wiring is not built, or an older build) refuses at apply, naming the handle', async () => {
+      const w = createFakeWorld(FULL_WORLD);
+      w.page.win.__ac.combatOverlay = null;
+      await expect(w.page.evaluate(ablationByName('combat.overlay.off').apply)).rejects.toThrow(/combat\.overlay\.off: the handle is missing/);
+      expect(Object.keys(w.page.win.__perfAbl ?? {})).toEqual([]);
+    });
+    it('prices the overlay frame in the hud phase, not in a phase it does not run in', async () => {
+      const { records, ablations } = await record({ ...FULL_WORLD, fight: { overlayMs: 0.6 } }, ['combat.overlay.off', 'objects.anim']);
+      const a = analyze(records, ablations, { cycles: CYCLES, seed: 17 });
+      const row = a.ablations['combat.overlay.off'];
+      expect(row.refused).toBe(false);
+      expect(row.work!.deltaMs).toBeCloseTo(-0.6, 1);
+      expect(row.phases!.hud.deltaMs).toBeCloseTo(-0.6, 1);
+      expect(row.phases!.anim.verdict).toBe('neutral');
+    });
+    it('hud.hidden does NOT remove the overlay frame (it is called outside updateHUD): under hud.hidden the control still reads 1', async () => {
+      const w = createFakeWorld(FULL_WORLD);
+      await w.page.evaluate(ablationByName('hud.hidden').apply);
+      expect(await obs(w, 'combat.overlay.off')).toBe(1);
+    });
+  });
+
+  describe('particles.update.off', () => {
+    it('the control counts real ParticleSystem.update calls per frame (one per live emitter), reaches 0 once applied, and revert removes the own property', async () => {
+      const w = createFakeWorld(FULL_WORLD);
+      const a = ablationByName('particles.update.off');
+      const base = await obs(w, 'particles.update.off');
+      expect(base).toBe(3);
+      const first = w.fight.spellEffects.activeParticleSystems[0].system;
+      await w.page.evaluate(a.apply);
+      const before = first.updates;
+      expect(await obs(w, 'particles.update.off')).toBe(0);
+      expect(first.updates).toBe(before); // no emitter advanced while the stub was on
+      await w.page.evaluate(a.revert);
+      expect(Object.prototype.hasOwnProperty.call(w.fight.spellEffects, 'update')).toBe(false);
+      expect(Object.prototype.hasOwnProperty.call(Object.getPrototypeOf(first), 'update')).toBe(true);
+    });
+    it('is the complement of particles.hidden: hiding the particle objects leaves every emitter updating, and the update stub leaves every particle object visible', async () => {
+      const w = createFakeWorld(FULL_WORLD);
+      const particleNodes: THREE.Object3D[] = []; w.scene.traverse((o) => { if (/^particles?_/.test(o.name)) particleNodes.push(o); });
+      expect(particleNodes.length).toBeGreaterThan(0);
+      await w.page.evaluate(ablationByName('particles.hidden').apply);
+      expect(particleNodes.every((o) => !o.visible)).toBe(true);
+      expect(await obs(w, 'particles.update.off')).toBe(3); // still updating while hidden
+      await w.page.evaluate(ablationByName('particles.hidden').revert);
+      await w.page.evaluate(ablationByName('particles.update.off').apply);
+      expect(particleNodes.every((o) => o.visible)).toBe(true);
+    });
+    it('no live emitter: base 0, refused as VACUOUS; the control does not throw on an empty list', async () => {
+      const w = createFakeWorld({ ...FULL_WORLD, fight: { particleSystems: 0 } });
+      const { base, abl } = await settleWith(w, 'particles.update.off');
+      expect([base, abl]).toEqual([0, null]); // no emitter in the ablated slice: no reading
+      expect(judgeControl(ablationByName('particles.update.off').control.expect, [base], [abl as number])).toMatchObject({ ok: false, vacuous: true }); // nothing to remove wins: data, not a fault
+    });
+    it('prices the emitter updates in the fx phase (3 emitters at the modelled cost)', async () => {
+      const { records, ablations } = await record({ ...FULL_WORLD, fight: { particleMs: 0.4 } }, ['particles.update.off', 'hud.hidden']);
+      const a = analyze(records, ablations, { cycles: CYCLES, seed: 19 });
+      const row = a.ablations['particles.update.off'];
+      expect(row.refused).toBe(false);
+      expect(row.work!.deltaMs).toBeCloseTo(-1.2, 1);
+      expect(row.phases!.fx.deltaMs).toBeCloseTo(-1.2, 1);
+    });
+  });
+
+  describe('review fixes: windowed controls, the particle reaping, the chat meter note', () => {
+    const advance = (w: ReturnType<typeof createFakeWorld>) => obs(w, 'chat.append.off'); // a 2 s window of frames
+    it('the transition control watches a time window, not 3 frames: a pack that moves in a burst every 40 frames reads above 0 in base and 0 once applied', async () => {
+      const w = createFakeWorld({ ...FULL_WORLD, fight: { transitionEvery: 40 } });
+      const { base, abl } = await settleWith(w, 'remote.transition.off');
+      expect(base).toBeGreaterThan(0);
+      expect(abl).toBe(0);
+      expect(judgeControl(ablationByName('remote.transition.off').control.expect, [base], [abl]).ok).toBe(true);
+      expect(ablationByName('remote.transition.off').control.quantity).toMatch(/over 1000 ms/);
+    });
+    it('the particle control watches a window too: no emitter live when it starts, one spawned 30 frames later and gone 10 frames after that, still reads above 0 in base and 0 once applied', async () => {
+      const w = createFakeWorld({ ...FULL_WORLD, fight: { particleSystems: 0, particleSpawnEvery: 30, particleLifeFrames: 10 } });
+      expect(w.fight.spellEffects.activeParticleSystems).toHaveLength(0);
+      const { base, abl } = await settleWith(w, 'particles.update.off');
+      expect(base).toBeGreaterThan(0);
+      expect(abl).toBe(0);
+      expect(judgeControl(ablationByName('particles.update.off').control.expect, [base], [abl]).ok).toBe(true);
+    });
+    it('an ABLATED slice with no live emitter is a REFUSAL, not a 0 that reads as took-effect: the control answers null (no reading), judgeControl refuses it (not as vacuous), and a base slice with none still reads 0 (vacuous)', async () => {
+      const w = createFakeWorld({ ...FULL_WORLD, fight: { particleSystems: 0 } });
+      const a = ablationByName('particles.update.off');
+      expect(await obs(w, 'particles.update.off')).toBe(0);
+      await w.page.evaluate(a.apply);
+      const abl = await obs(w, 'particles.update.off');
+      expect(abl).toBeNull();
+      await w.page.evaluate(a.revert);
+      const j = judgeControl(a.control.expect, [3], [abl]);
+      expect(j).toMatchObject({ ok: false });
+      expect((j as { vacuous?: boolean }).vacuous).toBeUndefined();
+      expect(j.reason).toMatch(/non-finite observation null/);
+    });
+    it('NOT SEPARABLE (pinned): while particles.update.off is on, no emitter is reaped (isDone only turns true inside an emitter\'s own update), so the backlog grows; after revert the backlog resumes and ends; the describe says so', async () => {
+      const spec = { ...FULL_WORLD, fight: { particleSystems: 0, particleSpawnEvery: 3, particleLifeFrames: 5 } } as WorldSpec;
+      const w = createFakeWorld(spec);
+      const live = () => w.fight.spellEffects.activeParticleSystems.length;
+      let baseMax = 0;
+      for (let i = 0; i < 3; i++) { await advance(w); baseMax = Math.max(baseMax, live()); }
+      expect(baseMax).toBeLessThanOrEqual(3); // spawn every 3 frames, life 5 updates: reaped as they end
+      const a = ablationByName('particles.update.off');
+      await w.page.evaluate(a.apply);
+      const disposedBefore = w.fight.disposed();
+      await advance(w);
+      const piled = live();
+      expect(piled).toBeGreaterThan(20); // nothing ended: every spawned emitter is still in the scene
+      expect(w.fight.disposed()).toBe(disposedBefore);
+      await w.page.evaluate(a.revert);
+      await advance(w); // the frozen backlog resumes and ends over the next frames (its lifetimes did not run while frozen)
+      expect(live()).toBeLessThan(piled / 4);
+      expect(w.fight.disposed()).toBeGreaterThan(disposedBefore);
+      expect(a.describe).toMatch(/NOT SEPARABLE from the reaping of finished emitters/);
+      expect(a.describe).toMatch(/refused \(no reading\) when none is live in an ablated slice/);
+    });
+    it('the chat row\'s describe states the meter asymmetry (the wrapper cost sits in the base arm only)', () => {
+      expect(ablationByName('chat.append.off').describe).toMatch(/paid by the base arm only and sits inside its appendMs/);
+    });
+  });
+
+  it('every row is refused as vacuous (not as a fault) on the standing crowd, and the run still analyses: the replay shows none of these costs, which is the reason for the rows', async () => {
+    const { records, ablations } = await record({ ...FULL_WORLD, fight: { idle: true } }, [...FIGHT_ROWS, 'hud.hidden']);
+    const a = analyze(records, ablations, { cycles: CYCLES, seed: 23 });
+    for (const n of FIGHT_ROWS) expect(a.ablations[n], n).toMatchObject({ refused: true, vacuous: true });
+    expect(a.ablations['hud.hidden'].refused).toBe(false);
+  });
+
+  it('the live command line of ml-fight-replay with the four new rows parses, combines in one session and keeps floor support at the default 8 slices', () => {
+    const rows = ['objects.anim', 'objects.hidden', 'particles.hidden', 'hud.hidden', 'shadows.off', 'lights.all.off', ...FIGHT_ROWS];
+    const o = parseArgs(['--scenario', 'ml-fight-replay', '--ablate', rows.join(',')]);
+    expect(o).toMatchObject({ scenario: 'ml-fight-replay', ablate: rows, slices: 8 });
+    expect(() => assertFloorSupport(o.slices, rows.length)).not.toThrow();
   });
 });

@@ -69,6 +69,23 @@ export interface Ablation {
    * perf-ablate adds these to the session URL before the caller's own `--param`s, and a key the caller sets itself wins (apply then refuses if the rule is on).
    */
   baseParams?: ReadonlyArray<readonly [string, string]>;
+  /**
+   * A page meter the runner runs over the WHOLE of every slice (base and ablation alike), for a cost the per-frame `work` metric cannot see because it is paid outside
+   * the frame loop (network-message tasks). See PageMeter. The row then reports the meter's reading for the base arm beside the ablated arm, and the rAF / frame interval
+   * percentiles the recorder already captures.
+   */
+  meter?: PageMeter;
+}
+
+/**
+ * A page-side meter that spans a whole slice. `install` is a page task run after the ablation is applied and before the frame recorder is reset; `read` is a page task
+ * run after the recorder is read that answers a JSON object (numbers only are summarised) and ALSO takes the meter off again (it leaves the page as it found it).
+ * A meter wraps PROTOTYPES, never instances, so an ablation's own-property stub still shadows it and the meter then reads the real calls: 0.
+ */
+export interface PageMeter {
+  name: string;
+  install: string;
+  read: string;
 }
 
 /** The page switches the named ablations ask for (Ablation.baseParams), merged in order; two ablations asking for different values of one key throw (their base arms cannot share a page). */
@@ -98,9 +115,12 @@ export interface ControlJudgement { ok: boolean; reason: string; vacuous?: boole
  */
 export function judgeControl(expect: ControlExpect, base: readonly number[], ablated: readonly number[]): ControlJudgement {
   if (base.length === 0 || ablated.length === 0) return { ok: false, reason: `no observation (base ${base.length}, ablated ${ablated.length})` };
-  for (const v of [...base, ...ablated]) if (typeof v !== 'number' || !Number.isFinite(v)) return { ok: false, reason: `non-finite observation ${String(v)}` };
+  // A base slice with nothing to remove is DATA (vacuous) even when the ablated arm had no reading either (no live emitter at all); a bad base reading, or an ablated reading
+  // that is missing while the base had something to remove, is a refusal.
+  for (const v of base) if (typeof v !== 'number' || !Number.isFinite(v)) return { ok: false, reason: `non-finite observation ${String(v)}` };
   const minBase = Math.min(...base);
   if (!(minBase > 0)) return { ok: false, vacuous: true, reason: `vacuous: the base quantity was ${minBase} in at least one base slice, so the ablation had nothing to remove` };
+  for (const v of ablated) if (typeof v !== 'number' || !Number.isFinite(v)) return { ok: false, reason: `non-finite observation ${String(v)}` };
   const maxAbl = Math.max(...ablated);
   if (expect.kind === 'zero') {
     return maxAbl === 0
@@ -483,7 +503,7 @@ const objectsCullCastersOff: Ablation = {
 };
 
 /**
- * (Every doorway row's base arm also opens with ?doorwayplanes=0: the planes stage is on by default since PR #312 and would hide more on top of the rule this row prices. The doorway row deltas are STANDALONE (the other rules and planes held off in the base arm), so they must not be summed or read as what a rule buys in production: the planes row is the only marginal-on-the-full-stack figure.)
+ * (Every doorway row's base arm also opens with ?doorwayplanes=0 and ?backdropclip=0, as terrain.cull's does with ?backdropclip=0: the planes stage (PR #312) and the indoor backdrop clip (PR #343) are on by default and would hide more on top of the rule this row prices, and a row's base arm would change with the other rows selected. The doorway row deltas are STANDALONE (the other rules and planes held off in the base arm), so they must not be summed or read as what a rule buys in production: the planes row is the nearest to marginal-on-the-full-stack, but it too holds ?backdropclip=0 (the clip row prices the clip).)
  * doorway.flood: the perf-lab candidate doorway-flood (dreamweave/world/doorwayFlood.ts). The flood is ON by default (owner ruling 2026-12-06), so the row opens the page with ?doorwayflood=0&doorwayquery=0&doorclose=0 (baseParams: the base arm lacks the flood AND both occlusion rules, rule 1 turning on with the flood and rule 2 hiding rooms of its own, so the delta is the flood alone; apply refuses when either rule is on) and this entry turns it ON (a
  * removes-work entry like the hidden kinds: its delta is the cost of the interior draws the flood stops submitting, not a saving put back): walls, furniture and object
  * parts of a building seen from outdoors are tested against the rectangles of the retail portal walk through their own doorway instead of the union of every punch.
@@ -503,7 +523,7 @@ const FLOOD_CONTROL_DROP = 0.02;
 const doorwayFlood: Ablation = {
   name: DOORWAY_FLOOD_NAME,
   describe: 'turns the doorway flood ON (acDebug.setDoorwayFlood(true); the page is opened with ?doorwayflood=0, the flood being on by default): walls, furniture and object parts of a building seen from outdoors are tested against the rectangles of the retail portal walk through their own doorway instead of the union of every punch, so rooms the walk does not reach stop being drawn; the page is opened with both occlusion rules off too (?doorclose=0&doorwayquery=0), so only the flood changes; it refuses when the flood is already on in the page, either rule is on, the flood culls nothing at this spot or is in dry mode, and the control needs a doorway-clipped interior in view',
-  baseParams: [['doorwayflood', '0'], ['doorwayquery', '0'], ['doorclose', '0'], ['doorwayplanes', '0']],
+  baseParams: [['doorwayflood', '0'], ['doorwayquery', '0'], ['doorclose', '0'], ['doorwayplanes', '0'], ['backdropclip', '0']],
   apply: `(() => {
     const d = (${AC_DEBUG}); if (!d || typeof d.setDoorwayFlood !== 'function') throw new Error(${JSON.stringify(DOORWAY_FLOOD_NAME)} + ': acDebug.setDoorwayFlood is missing (renamed, or the page predates the candidate)');
     const S = (window.__perfAbl ||= {}); if (S[${JSON.stringify(DOORWAY_FLOOD_NAME)}]) { const r0 = d.setDoorwayFlood(true); return { already: true, floodCulled: r0.floodCulled | 0, touched: [] }; }
@@ -546,7 +566,7 @@ const doorwayFlood: Ablation = {
 };
 
 /**
- * (Every doorway row's base arm also opens with ?doorwayplanes=0: the planes stage is on by default since PR #312 and would hide more on top of the rule this row prices. The doorway row deltas are STANDALONE (the other rules and planes held off in the base arm), so they must not be summed or read as what a rule buys in production: the planes row is the only marginal-on-the-full-stack figure.)
+ * (Every doorway row's base arm also opens with ?doorwayplanes=0 and ?backdropclip=0, as terrain.cull's does with ?backdropclip=0: the planes stage (PR #312) and the indoor backdrop clip (PR #343) are on by default and would hide more on top of the rule this row prices, and a row's base arm would change with the other rows selected. The doorway row deltas are STANDALONE (the other rules and planes held off in the base arm), so they must not be summed or read as what a rule buys in production: the planes row is the nearest to marginal-on-the-full-stack, but it too holds ?backdropclip=0 (the clip row prices the clip).)
  * doorway.query: the perf-lab candidate doorway-occlusion rule 2 (dreamweave/world/doorwayQuery.ts), measured ON TOP of the doorway flood: the flood must already be
  * on and live (it is on by default; the page is opened with `?doorwayquery=0&doorclose=0` through baseParams, so BOTH arms run the flood, rule 1 is off in both, and only the ablated arm runs rule 2; apply refuses when rule 1 is on), and this entry turns the rule on (`acDebug.setDoorwayQuery(true, false)`):
  * a doorway whose portal-punch mark draw reads zero samples opens nothing, so the rooms only it reaches stop being drawn. A removes-work entry. Apply remembers the
@@ -564,7 +584,7 @@ const QUERY_CONTROL_DROP = 0.02;
 const doorwayQuery: Ablation = {
   name: DOORWAY_QUERY_NAME,
   describe: 'turns doorway occlusion rule 2 ON (acDebug.setDoorwayQuery(true, false); the page is opened with ?doorwayquery=0, the rule being on by default) on top of the doorway flood, which must be on in the page (its default; never --param doorwayflood=0): a doorway whose portal-punch mark draw reads zero samples opens nothing, so the walls, furniture and object parts only it reaches stop being drawn; rule 1 is held off in both arms (?doorclose=0); it refuses when the rule is already on in the page, rule 1 is on, the flood is off or dry or the watchdog already latched the queries off, and the control needs interior meshes held to a punch in view',
-  baseParams: [['doorwayquery', '0'], ['doorclose', '0'], ['doorwayplanes', '0']],
+  baseParams: [['doorwayquery', '0'], ['doorclose', '0'], ['doorwayplanes', '0'], ['backdropclip', '0']],
   apply: `(() => {
     const d = (${AC_DEBUG}); if (!d || typeof d.setDoorwayQuery !== 'function' || typeof d.setDoorwayFlood !== 'function') throw new Error(${JSON.stringify(DOORWAY_QUERY_NAME)} + ': acDebug.setDoorwayQuery or setDoorwayFlood is missing (renamed, or the page predates the candidate)');
     const S = (window.__perfAbl ||= {}); if (S[${JSON.stringify(DOORWAY_QUERY_NAME)}]) { const r0 = d.setDoorwayQuery(true, false); return { already: true, queryHiddenGates: r0.queryHiddenGates | 0, touched: [] }; }
@@ -608,7 +628,7 @@ const doorwayQuery: Ablation = {
 };
 
 /**
- * doorway.planes: the second stage of the doorway cull (dreamweave/world/portalViews.ts, PR #312), measured ON TOP of whatever the page runs (the flood and both occlusion rules are on by default).
+ * doorway.planes: the second stage of the doorway cull (dreamweave/world/portalViews.ts, PR #312), measured ON TOP of whatever the page runs, the indoor backdrop clip held off (the flood and both occlusion rules are on by default).
  * The stage is ON by default in DreamWeave (owner ruling after the PR #312 live proof), so the row opens the page with ?doorwayplanes=0 (baseParams: off in the base arm, and the config kill
  * switch cannot turn it on), as terrain.cull does. This entry turns the stage on (`acDebug.setDoorwayPlanes(true, false)`): walls, furniture and
  * object parts the rectangle cull KEPT are tested again from their true bound against the doorway as world half-spaces, behind-the-eye bounds included. A removes-work entry. Apply remembers
@@ -626,8 +646,8 @@ const PLANES_CONTROL_DROP = 0.02;
 
 const doorwayPlanes: Ablation = {
   name: DOORWAY_PLANES_NAME,
-  baseParams: [['doorwayplanes', '0']],
-  describe: 'turns the doorway planes stage ON (acDebug.setDoorwayPlanes(true, false); the page is opened with ?doorwayplanes=0, the stage being on by default) on top of the cull the page runs (flood and rules as they default): the walls, furniture and object parts the rectangle cull kept are tested again from their true bound against the doorway as world half-spaces, behind-the-eye bounds included, and the ones outside every opening stop being drawn; it refuses when the stage is already on in the page (it is on by default), the page is in dry mode (?doorwayplanesdry=1) or the stage culls nothing at this spot, and the control needs interior meshes held to a punch in view',
+  baseParams: [['doorwayplanes', '0'], ['backdropclip', '0']],
+  describe: 'turns the doorway planes stage ON (acDebug.setDoorwayPlanes(true, false); the page is opened with ?doorwayplanes=0, the stage being on by default) on top of the cull the page runs (flood and rules as they default, the indoor backdrop clip held off): the walls, furniture and object parts the rectangle cull kept are tested again from their true bound against the doorway as world half-spaces, behind-the-eye bounds included, and the ones outside every opening stop being drawn; it refuses when the stage is already on in the page (it is on by default), the page is in dry mode (?doorwayplanesdry=1) or the stage culls nothing at this spot, and the control needs interior meshes held to a punch in view',
   apply: `(() => {
     const d = (${AC_DEBUG}); if (!d || typeof d.setDoorwayPlanes !== 'function') throw new Error(${JSON.stringify(DOORWAY_PLANES_NAME)} + ': acDebug.setDoorwayPlanes is missing (renamed, or the page predates the candidate)');
     const S = (window.__perfAbl ||= {}); if (S[${JSON.stringify(DOORWAY_PLANES_NAME)}]) { const r0 = d.setDoorwayPlanes(true, false); return { already: true, planesCulled: r0.planesCulled | 0, touched: [] }; }
@@ -666,7 +686,7 @@ const doorwayPlanes: Ablation = {
 };
 
 /**
- * (Every doorway row's base arm also opens with ?doorwayplanes=0: the planes stage is on by default since PR #312 and would hide more on top of the rule this row prices. The doorway row deltas are STANDALONE (the other rules and planes held off in the base arm), so they must not be summed or read as what a rule buys in production: the planes row is the only marginal-on-the-full-stack figure.)
+ * (Every doorway row's base arm also opens with ?doorwayplanes=0 and ?backdropclip=0, as terrain.cull's does with ?backdropclip=0: the planes stage (PR #312) and the indoor backdrop clip (PR #343) are on by default and would hide more on top of the rule this row prices, and a row's base arm would change with the other rows selected. The doorway row deltas are STANDALONE (the other rules and planes held off in the base arm), so they must not be summed or read as what a rule buys in production: the planes row is the nearest to marginal-on-the-full-stack, but it too holds ?backdropclip=0 (the clip row prices the clip).)
  * doorway.doorclose: the perf-lab candidate doorway-occlusion rule 1 (dreamweave/world/doorwayDoors.ts), measured ON TOP of the doorway flood: the flood must already be on and live
  * (it is on by default; the page is opened with `?doorclose=0&doorwayquery=0` through baseParams, so BOTH arms run the flood, rule 2 is off in both, and only the ablated arm runs rule 1; apply refuses when rule 2 is on), and this entry turns the rule on (`acDebug.setDoorClose(true, false)`): a closed, opaque door
  * blocks its doorway, so the walls, furniture and object parts behind it lose their rectangle and stop being drawn (the door's own parts and the punch stay). A removes-work entry.
@@ -685,7 +705,7 @@ const DOORCLOSE_CONTROL_DROP = 0.02;
 const doorwayDoorclose: Ablation = {
   name: DOORWAY_DOORCLOSE_NAME,
   describe: 'turns doorway occlusion rule 1 ON (acDebug.setDoorClose(true, false); the page is opened with ?doorclose=0, the rule being on by default) on top of the doorway flood, which must be on in the page (its default; never --param doorwayflood=0): a closed, opaque door blocks its doorway, so the walls, furniture and object parts behind it stop being drawn; rule 2 is held off in both arms (?doorwayquery=0); it refuses when the rule is already on in the page, rule 2 is on, the flood is off or dry or the cull counts no gate a closed door blocks here, and the control needs interior meshes held to a punch in view',
-  baseParams: [['doorclose', '0'], ['doorwayquery', '0'], ['doorwayplanes', '0']],
+  baseParams: [['doorclose', '0'], ['doorwayquery', '0'], ['doorwayplanes', '0'], ['backdropclip', '0']],
   apply: `(() => {
     const d = (${AC_DEBUG}); if (!d || typeof d.setDoorClose !== 'function' || typeof d.setDoorwayFlood !== 'function') throw new Error(${JSON.stringify(DOORWAY_DOORCLOSE_NAME)} + ': acDebug.setDoorClose or setDoorwayFlood is missing (renamed, or the page predates the candidate)');
     const S = (window.__perfAbl ||= {}); if (S[${JSON.stringify(DOORWAY_DOORCLOSE_NAME)}]) { const r0 = d.setDoorClose(true, false); return { already: true, doorBlockedGates: r0.doorBlockedGates | 0, touched: [] }; }
@@ -903,7 +923,7 @@ const TERRAIN_CULL_CONTROL_DROP = 0.02;
 const terrainCull: Ablation = {
   name: TERRAIN_CULL_NAME,
   describe: 'turns terrain frustum culling ON for the pooled base and overlay meshes (terrainRenderer.setTerrainFrustumCull(true); the page is opened with ?terraincull=0, the flag being on by default): pool meshes whose bounding sphere is outside the view frustum stop being submitted; nothing else changes (the horizon ring and every other kind are untouched)',
-  baseParams: [['terraincull', '0']],
+  baseParams: [['terraincull', '0'], ['backdropclip', '0']],
   apply: `(() => {
     const t = window.__ac && window.__ac.terrainRenderer; if (!t || typeof t.setTerrainFrustumCull !== 'function' || typeof t.poolMeshes !== 'function') throw new Error(${JSON.stringify(TERRAIN_CULL_NAME)} + ': terrainRenderer.setTerrainFrustumCull or poolMeshes is missing (renamed, or the page predates the candidate)');
     const S = (window.__perfAbl ||= {}); if (S[${JSON.stringify(TERRAIN_CULL_NAME)}]) { t.setTerrainFrustumCull(true); return { already: true, touched: [] }; }
@@ -938,6 +958,355 @@ const terrainCull: Ablation = {
   },
 };
 
+/**
+ * indoor.backdropclip: Round 1 H (dreamweave/world/backdropClip.ts), the indoor frame's landscape backdrop clipped to the openings the viewer sees.
+ * The clip is ON by default in DreamWeave (owner ruling 2026-12-08), so the row opens the page with ?backdropclip=0 (baseParams: off in the base arm, and the config kill switch cannot turn it on), apply turns it ON through acDebug and
+ * revert puts the override back. (A scissor row, indoor.backdropscissor, was dropped on 2026-12-08 with the scissor switch: no GPU saving at the tent, and a 1 px change.) Run it at an indoor pin that sees outside (tent-a1a4): at an outdoor spot the backdrop pass does not exist and the control refuses the row.
+ * The row's metric is the per-frame WORK time (CPU: the draw submission the cull sheds, and the cull's own traversal); the GPU time is the visibility sweep's gpu timer
+ * (backdrop pass kind, tools/visibility-sweep.ts), the perf-ablate frame recorder has none.
+ */
+const BACKDROP_CLIP_NAME = 'indoor.backdropclip';
+const BACKDROP_CLIP_CONTROL_DROP = 0.02;
+
+function backdropRow(name: string, setter: 'setBackdropClip', describe: string, control: AblationControl): Ablation {
+  const N = JSON.stringify(name);
+  return {
+    name,
+    describe,
+    baseParams: [['backdropclip', '0']],
+    apply: `(() => {
+      const d = (${AC_DEBUG}); if (!d || typeof d.${setter} !== 'function') throw new Error(${N} + ': acDebug.${setter} is missing (renamed, or the page predates the candidate)');
+      const S = (window.__perfAbl ||= {}); if (S[${N}]) { d.${setter}(true, false); return { already: true, touched: [] }; }
+      const was = d.${setter}();
+      if (was.on && !was.dry) throw new Error(${N} + ': the switch is already on in the base arm (it is on by default: the page needs ?backdropclip=0), so the row would measure nothing');
+      const wasOverride = was.override === undefined ? null : was.override; const wasDry = !!was.dry;
+      const r = d.${setter}(true, false);
+      if (r.dry) { d.${setter}(wasOverride, wasDry); throw new Error(${N} + ': the dry twin is on in the page: it tags and acts on nothing, so the row would measure nothing'); }
+      S[${N}] = { override: wasOverride, dry: wasDry };
+      return { was: wasOverride, wasDry, on: r.on, touched: [] };
+    })()`,
+    revert: `(() => {
+      const S = window.__perfAbl; const rec = S && S[${N}]; if (!rec) return { restored: false, replacedByGame: false, gameOwned: [] };
+      const d = (${AC_DEBUG});
+      const before = d && typeof d.${setter} === 'function' ? d.${setter}() : null;
+      const r = d && typeof d.${setter} === 'function' ? d.${setter}(rec.override, rec.dry) : null;
+      delete S[${N}];
+      return { restored: !!r && r.override === rec.override, replacedByGame: false, gameOwned: [], backdropStats: before ? { framesBounded: before.framesBounded | 0, culled: before.culled | 0, evaluated: before.evaluated | 0, openings: before.openings | 0 } : null };
+    })()`,
+    control,
+  };
+}
+
+const indoorBackdropClip: Ablation = backdropRow(BACKDROP_CLIP_NAME, 'setBackdropClip',
+  'turns the indoor backdrop clip ON (acDebug.setBackdropClip(true, false); the page is opened with ?backdropclip=0, the clip being on by default): the landscape pass of an indoor frame stops drawing the meshes whose bounds lie wholly outside every opening the viewer sees (outside portals, see-through cell surfaces, undrawn polygons); the cell pass is untouched; it refuses when the switch is already on in the page or in dry mode, and the control needs an indoor view with a backdrop pass (a viewer in a building cell that sees outside)',
+  { quantity: 'draw calls per frame, whole scene (both passes of an indoor frame)', observe: observeDrawsJs(`() => [${SCENE}]`), expect: { kind: 'dropBy', frac: BACKDROP_CLIP_CONTROL_DROP } });
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Fight rows (PR: perf-lab/fight-combat-rows). Four costs the standing ml-fight-replay crowd cannot show, because they exist only while creatures
+// move, attack, chat and cast.
+
+/**
+ * How long the transition and particle controls watch (the chat control has its own, longer window below). A fight is bursty: remote transitions run only when a creature's position changes,
+ * hit and spell emitters are short-lived, so a 3-frame window can read 0 between bursts and refuse a live row as vacuous. One second is about 60 frames; the control runs at the end of every slice.
+ */
+export const TIMED_CONTROL_MS = 1000;
+
+/**
+ * remote.transition.off: remote creatures skip their collision transitions. ServerObjectManager.transitionFor (ServerObjectManager.ts:3635) answers null when
+ * `remoteTransitionWorld` is null (:3636-3638, documented at :3620-3624: "Null = none: remote motion is not collided"), so every remote object moves without
+ * CPhysicsObj::transition; `placementProbe` (:3590) answers null too (the blip placement tests are skipped). The stub is the PROPERTY, not a method: it is set to
+ * null and revert puts the world object back (an own field, set once at main.ts:10621).
+ * The control is the manager's own counter `transitionStats.runs` (:3627, incremented once per real transition at :3653), per frame over TIMED_CONTROL_MS. A crowd that stands still runs
+ * no transition at all, so the base reads 0 and the row is refused as vacuous: it prices a MOVING crowd.
+ */
+const REMOTE_TRANSITION_NAME = 'remote.transition.off';
+const remoteTransitionOff: Ablation = {
+  name: REMOTE_TRANSITION_NAME,
+  describe: 'sets ServerObjectManager.remoteTransitionWorld to null, so remote creatures\' moves skip their collision transition (transitionFor answers null: they move uncollided) and the blip placement probe is skipped; the objects still move, animate and draw; it reads 0 and is refused as vacuous when no remote object ran a transition in the base slices (a standing crowd)',
+  apply: stubApply(REMOTE_TRANSITION_NAME, SOM, 'remoteTransitionWorld', 'null',
+    `info.hadWorld = rec.fn !== null && rec.fn !== undefined; try { info.runsSoFar = holder.transitionStats.runs; } catch (e) { info.runsSoFar = null; }`,
+    `if (!('transitionStats' in holder) || typeof holder.transitionStats.runs !== 'number') throw new Error(${JSON.stringify(REMOTE_TRANSITION_NAME)} + ': serverObjectManager.transitionStats.runs is missing (renamed?), so the control could not see the effect');`),
+  revert: stubRevert(REMOTE_TRANSITION_NAME, SOM, 'remoteTransitionWorld'),
+  control: {
+    quantity: `remote collision transitions run per frame over ${TIMED_CONTROL_MS} ms (serverObjectManager.transitionStats.runs)`,
+    observe: `(async () => {
+      ${FRAMES_JS}
+      const som = ${SOM}; if (!som || !som.transitionStats || typeof som.transitionStats.runs !== 'number') throw new Error('observe: serverObjectManager.transitionStats.runs is missing');
+      const r0 = som.transitionStats.runs; const start = f0(); const t0 = performance.now();
+      await frames(${CONTROL_FRAMES}); while (performance.now() - t0 < ${TIMED_CONTROL_MS}) await frames(1);
+      return (som.transitionStats.runs - r0) / ran(start);
+    })()`,
+    expect: { kind: 'zero' },
+  },
+};
+
+/** How long the chat controls watch for lines: a fight appends lines in bursts, so a 3-frame window would read 0 between bursts and refuse a live row as vacuous. */
+export const CHAT_CONTROL_MS = 2000;
+
+/**
+ * chat.append.off: stubs GameUI.appendLineToTab (ui/GameUI.ts:17859), THE one place a chat line is appended to a window's log. Its callers are addChatMessage (:15326,
+ * :15356), showSystemLine (:15486, :15494) and the floaty-window routes (:17846), all reached from network-message handlers (main.ts 'message' / 'gameEvent' cases),
+ * NOT from frameStep, so the per-frame `work` metric cannot see this cost: the row's `meter` (chat-append) reports lines per second, the time spent inside the real
+ * call and the long-animation-frame / long-task totals for every slice, and the rows carry the frame-interval percentiles of both arms.
+ * Removed by the stub: building the line's DOM (makeLine), appendChild, trimChatLog, the scroll pin and the new-text bookkeeping. NOT removed: the line's text
+ * formatting, chatRowLinks, the sniffer callback, the chat filters and the combat overlay's own line parse (they run before or beside appendLineToTab).
+ * The control counts real calls per second over CHAT_CONTROL_MS (the prototype is wrapped, an own-property stub shadows it): base must be above 0 (a quiet place
+ * refuses the row as vacuous), ablated must be 0.
+ */
+const CHAT_APPEND_NAME = 'chat.append.off';
+const CHAT_METER_NAME = 'chat-append';
+export const CHAT_METER: PageMeter = {
+  name: CHAT_METER_NAME,
+  install: `(() => {
+    const ui = ${GAME_UI}; if (!ui) throw new Error('chat-append meter: gameUI is missing');
+    const proto = Object.getPrototypeOf(ui); if (typeof proto.appendLineToTab !== 'function') throw new Error('chat-append meter: appendLineToTab is not a prototype method (renamed?)');
+    const M = (window.__perfMeters ||= {}); if (M[${JSON.stringify(CHAT_METER_NAME)}]) throw new Error('chat-append meter: already installed');
+    const own = Object.prototype.hasOwnProperty.call(proto, 'appendLineToTab'); const orig = proto.appendLineToTab;
+    const rec = { proto, own, orig, lines: 0, ms: 0, t0: performance.now(), obs: [], loaf: { n: 0, ms: 0, block: 0, max: 0 }, lt: { n: 0, ms: 0, max: 0 }, loafSupported: false, ltSupported: false };
+    proto.appendLineToTab = function () { const t = performance.now(); try { return orig.apply(this, arguments); } finally { rec.lines++; rec.ms += performance.now() - t; } };
+    rec.wrapper = proto.appendLineToTab;
+    try {
+      const sup = typeof PerformanceObserver !== 'undefined' && Array.isArray(PerformanceObserver.supportedEntryTypes) ? PerformanceObserver.supportedEntryTypes : [];
+      const watch = (type, f) => { const o = new PerformanceObserver((l) => { for (const e of l.getEntries()) f(e); }); o.observe({ type }); rec.obs.push(o); };
+      if (sup.includes('long-animation-frame')) { rec.loafSupported = true; watch('long-animation-frame', (e) => { rec.loaf.n++; rec.loaf.ms += e.duration; rec.loaf.block += e.blockingDuration || 0; rec.loaf.max = Math.max(rec.loaf.max, e.duration); }); }
+      if (sup.includes('longtask')) { rec.ltSupported = true; watch('longtask', (e) => { rec.lt.n++; rec.lt.ms += e.duration; rec.lt.max = Math.max(rec.lt.max, e.duration); }); }
+    } catch (e) { rec.obsError = String(e && e.message || e); }
+    M[${JSON.stringify(CHAT_METER_NAME)}] = rec;
+    return true;
+  })()`,
+  read: `(() => {
+    const M = window.__perfMeters; const rec = M && M[${JSON.stringify(CHAT_METER_NAME)}]; if (!rec) return null;
+    for (const o of rec.obs) { try { for (const e of o.takeRecords()) { if (rec.loafSupported && e.entryType === 'long-animation-frame') { rec.loaf.n++; rec.loaf.ms += e.duration; rec.loaf.block += e.blockingDuration || 0; rec.loaf.max = Math.max(rec.loaf.max, e.duration); } else if (rec.ltSupported && e.entryType === 'longtask') { rec.lt.n++; rec.lt.ms += e.duration; rec.lt.max = Math.max(rec.lt.max, e.duration); } } } catch (e) {} try { o.disconnect(); } catch (e) {} }
+    if (rec.proto.appendLineToTab === rec.wrapper) { if (rec.own) rec.proto.appendLineToTab = rec.orig; else delete rec.proto.appendLineToTab; }
+    const windowMs = performance.now() - rec.t0; delete M[${JSON.stringify(CHAT_METER_NAME)}];
+    return { lines: rec.lines, windowMs, linesPerSec: windowMs > 0 ? rec.lines * 1000 / windowMs : 0, appendMs: rec.ms, appendMsPerSec: windowMs > 0 ? rec.ms * 1000 / windowMs : 0,
+      loafSupported: rec.loafSupported ? 1 : 0, loafCount: rec.loaf.n, loafMs: rec.loaf.ms, loafBlockingMs: rec.loaf.block, loafMaxMs: rec.loaf.max,
+      longTaskSupported: rec.ltSupported ? 1 : 0, longTaskCount: rec.lt.n, longTaskMs: rec.lt.ms, longTaskMaxMs: rec.lt.max };
+  })()`,
+};
+
+const chatAppendOff: Ablation = {
+  name: CHAT_APPEND_NAME,
+  describe: 'stubs GameUI.appendLineToTab, the one place a chat line is appended to a window\'s log (DOM build, appendChild, trim, scroll pin); the lines are still formatted, filtered and sniffed. This cost is paid in network-message tasks OUTSIDE the frame loop, so the work metric cannot see it: the row carries a whole-slice meter (lines per second, ms inside the real call, long-animation-frame and long-task totals) and the frame-interval percentiles of both arms; it reads 0 and is refused as vacuous when no line was appended in the base slices (a quiet place). Meter asymmetry: the meter wraps the prototype, and the row\'s own stub is an own property that shadows it, so the wrapper (two clock reads and a try/finally per line, plus the two observers) is paid by the base arm only and sits inside its appendMs; and in a run that lists this row the meter is installed on every slice, so absolute base levels are not comparable with a run that omits it (the paired deltas are)',
+  apply: stubApply(CHAT_APPEND_NAME, GAME_UI, 'appendLineToTab', `function () { window.__perfAbl[${JSON.stringify(CHAT_APPEND_NAME)}].swallowed++; }`),
+  revert: stubRevert(CHAT_APPEND_NAME, GAME_UI, 'appendLineToTab'),
+  meter: CHAT_METER,
+  control: {
+    quantity: `real GameUI.appendLineToTab calls per second over ${CHAT_CONTROL_MS} ms`,
+    observe: `(async () => {
+      ${FRAMES_JS}
+      const target = (${GAME_UI}); if (!target) throw new Error('observe: the target object is missing');
+      const proto = Object.getPrototypeOf(target);
+      if (typeof proto.appendLineToTab !== 'function') throw new Error('observe: appendLineToTab is not a prototype method');
+      const own = Object.prototype.hasOwnProperty.call(proto, 'appendLineToTab'); const orig = proto.appendLineToTab; let n = 0;
+      proto.appendLineToTab = function () { n++; return orig.apply(this, arguments); };
+      const t0 = performance.now();
+      try { await frames(${CONTROL_FRAMES}); while (performance.now() - t0 < ${CHAT_CONTROL_MS}) await frames(1); } finally { if (own) proto.appendLineToTab = orig; else delete proto.appendLineToTab; }
+      return n * 1000 / (performance.now() - t0);
+    })()`,
+    expect: { kind: 'zero' },
+  },
+};
+
+/**
+ * combat.overlay.off: stubs CombatOverlayWiring.frame on the live wiring (dreamweave/combat/CombatOverlayWiring.ts:117). main.ts calls it once per frame at :23552,
+ * AFTER the camera commit and OUTSIDE GameUI.updateHUD (which hud.hidden stubs), inside the hud phase mark (:23552-23559): the debuff-row and floating-number layout and
+ * projection. It needs the wiring on `__ac.combatOverlay` (a debug getter added with this row, main.ts exposeDebugGlobal block; null until the wiring exists). Not removed:
+ * the wiring's event feed (onAttacker / onDefender / onServerLine, which run in message tasks) and the DOM already built.
+ * The control counts real `frame` calls per frame on the wiring's prototype; the call happens only while a toggle (debuff icons, combat text) is on, so a page with both off
+ * reads 0 in base and the row is refused as vacuous.
+ */
+const COMBAT_OVERLAY = `window.__ac.combatOverlay`;
+const combatOverlayOff: Ablation = {
+  name: 'combat.overlay.off',
+  describe: 'stubs CombatOverlayWiring.frame (the combat overlay\'s per-frame layout and projection of floating numbers and debuff rows, called from main.ts after the camera commit, outside GameUI.updateHUD); the wiring\'s event feed and the DOM already built are not touched; it needs the debug handle __ac.combatOverlay, and reads 0 and is refused as vacuous when both overlay toggles are off or the wiring is absent',
+  apply: stubApply('combat.overlay.off', COMBAT_OVERLAY, 'frame', `function () { window.__perfAbl['combat.overlay.off'].swallowed++; }`),
+  revert: stubRevert('combat.overlay.off', COMBAT_OVERLAY, 'frame'),
+  control: { quantity: 'real CombatOverlayWiring.frame calls per frame', observe: observeCallsJs(COMBAT_OVERLAY, 'frame'), expect: { kind: 'zero' } },
+};
+
+/**
+ * particles.update.off: the COMPLEMENT of particles.hidden. particles.hidden hides the particle objects, which sheds draw submission only: every ParticleSystem keeps
+ * running update() (killExpired, spawnParticle, updateBuffers -> writeInstances, ParticleSystem.ts:656-674, :1109), driven by SpellEffects.update(dt) once per frame
+ * (main.ts:23245, inside `if (!cellsBlocking)`). This row stubs SpellEffects.update, so no emitter advances or rewrites its instance buffer; the objects stay in the scene and
+ * draw their last buffers, so the submit cost stays in the frame. physicsScriptPlayer.update (which STARTS the emitters) and staticAnimations are not touched.
+ * NOT SEPARABLE: SpellEffects.update (effects/SpellEffects.ts:125-139) is also what REAPS finished emitters (removeFromParent, dispose, splice once `system.isDone`), and isDone only
+ * turns true inside an emitter's own update, so while the stub is on no emitter ends: the ones a fight keeps starting (hits, evades, spells) pile up in activeParticleSystems and
+ * keep drawing their last buffer. The ablated arm therefore pays the draw of emitters that would have been reaped, so the row saves less than the update cost (it can even read positive); on revert the frozen backlog resumes and ends over the following frames (their lifetimes did not run while frozen), which the next slice's settle mostly absorbs. Read it as "update
+ * cost minus the cost of emitters that never end", and read particles.hidden beside it.
+ * The control counts real ParticleSystem.update calls per frame over TIMED_CONTROL_MS on the prototype of the live systems (SpellEffects.activeParticleSystems, private in TypeScript,
+ * plain in the page; the wrapper goes on as soon as an emitter is live). With no live emitter the base reads 0 and the row is refused as vacuous; in the ABLATED arm no live emitter
+ * answers null (no reading), which REFUSES the row (the stub had nothing to act on, so a 0 there would only look like it took effect). Null, not NaN: a page answer that goes through JSON turns NaN into null anyway.
+ */
+const PARTICLES_UPDATE_NAME = 'particles.update.off';
+const SPELL_EFFECTS = `window.__ac.spellEffects`;
+const particlesUpdateOff: Ablation = {
+  name: PARTICLES_UPDATE_NAME,
+  describe: 'stubs SpellEffects.update, the once-per-frame advance of every live particle emitter (kill expired, spawn, rewrite the instance buffers); the particle objects stay in the scene and still draw (the complement of particles.hidden, which sheds only the draw); physics-script starts are not touched; NOT SEPARABLE from the reaping of finished emitters (the same method does both, and an emitter only becomes done inside its own update), so while applied no emitter ends: emitters a fight starts pile up and keep drawing their last buffer, the ablated arm pays for them, and the saving reads smaller than the update cost (read it beside particles.hidden); it reads 0 and is refused as vacuous when no emitter is live in the base slices, and is refused (no reading) when none is live in an ablated slice',
+  apply: stubApply(PARTICLES_UPDATE_NAME, SPELL_EFFECTS, 'update', `function () { window.__perfAbl[${JSON.stringify(PARTICLES_UPDATE_NAME)}].swallowed++; }`,
+    `try { info.systems = holder.activeParticleSystems.length; } catch (e) { info.systems = null; }`,
+    `if (typeof Object.getPrototypeOf(holder).update !== 'function') throw new Error(${JSON.stringify(PARTICLES_UPDATE_NAME)} + ': SpellEffects.update is not a prototype method (renamed?)');`),
+  revert: stubRevert(PARTICLES_UPDATE_NAME, SPELL_EFFECTS, 'update'),
+  control: {
+    quantity: `real ParticleSystem.update calls per frame over ${TIMED_CONTROL_MS} ms (the live emitters' own advance)`,
+    observe: `(async () => {
+      ${FRAMES_JS}
+      const se = (${SPELL_EFFECTS}); if (!se || !Array.isArray(se.activeParticleSystems)) throw new Error('observe: spellEffects.activeParticleSystems is missing');
+      const ablated = Object.prototype.hasOwnProperty.call(se, 'update'); // the stub is an own property of the instance; the game's method is on the prototype
+      let proto = null, own = false, orig = null, n = 0, start = 0;
+      const t0 = performance.now();
+      try {
+        await frames(${CONTROL_FRAMES});
+        for (;;) {
+          if (!proto) {
+            const first = se.activeParticleSystems.find((p) => p && p.system);
+            if (first) {
+              proto = Object.getPrototypeOf(first.system);
+              if (typeof proto.update !== 'function') throw new Error('observe: ParticleSystem.update is not a prototype method');
+              own = Object.prototype.hasOwnProperty.call(proto, 'update'); orig = proto.update;
+              proto.update = function () { n++; return orig.apply(this, arguments); };
+              start = f0();
+            }
+          }
+          if (performance.now() - t0 >= ${TIMED_CONTROL_MS} && (!proto || f0() - start >= ${CONTROL_FRAMES})) break;
+          await frames(1);
+        }
+      } finally { if (proto) { if (own) proto.update = orig; else delete proto.update; } }
+      if (!proto) return ablated ? null : 0;
+      return n / ran(start);
+    })()`,
+    expect: { kind: 'zero' },
+  },
+};
+
+/**
+ * creature.walk.off: the A/B for perf-lab candidate creature-walk (packages/renderer/src/dreamweave/perf/creatureWalk.ts, `?creaturewalk=`). Like
+ * objects.cullcasters-off it ADDS work: with the switch on (the DreamWeave default) every server object's root runs the owned matrix walk; the
+ * row puts three's own recursive walk back through `acDebug.setCreatureWalk(false)`, so its delta (render.matrix) is the candidate's saving.
+ * Both walks produce the same matrices, so the flip is safe live: no scene graph is rebuilt and nothing drawn changes. Apply remembers the
+ * override it found (a no-argument call reports it) and revert puts that override back (null hands the walk back to the page switch).
+ * The control counts owned-walk calls per frame (the report's `walks`, reset by each read): above 0 on, 0 off. A page with no server object in
+ * view, or opened with ?creaturewalk=0, reads 0 in base and the row is refused as vacuous.
+ */
+const CREATURE_WALK_NAME = 'creature.walk.off';
+
+const creatureWalkOff: Ablation = {
+  name: CREATURE_WALK_NAME,
+  addsWork: true,
+  describe: 'puts three\'s own recursive matrix walk back for every server object (acDebug.setCreatureWalk(false)) in place of the owned walk (dreamweave/perf/creatureWalk.ts), which computes the same matrices in one plain function and copies the parent\'s world matrix into identity leaves; nothing drawn changes, so the row\'s delta (render.matrix) is what the creature-walk candidate saves; projectObject and draw submission are not touched',
+  apply: `(() => {
+    const d = (${AC_DEBUG}); if (!d || typeof d.setCreatureWalk !== 'function') throw new Error(${JSON.stringify(CREATURE_WALK_NAME)} + ': acDebug.setCreatureWalk is missing (renamed, or the page predates the candidate)');
+    const S = (window.__perfAbl ||= {}); if (S[${JSON.stringify(CREATURE_WALK_NAME)}]) return { already: true, touched: [] };
+    const cur = d.setCreatureWalk();
+    S[${JSON.stringify(CREATURE_WALK_NAME)}] = { was: cur.override };
+    const r = d.setCreatureWalk(false);
+    return { was: cur.override, wasOn: cur.on, on: r.on, touched: [] };
+  })()`,
+  revert: `(() => {
+    const S = window.__perfAbl; const rec = S && S[${JSON.stringify(CREATURE_WALK_NAME)}]; if (!rec) return { restored: false, replacedByGame: false, gameOwned: [] };
+    const d = (${AC_DEBUG}); const r = d && typeof d.setCreatureWalk === 'function' ? d.setCreatureWalk(rec.was) : null;
+    delete S[${JSON.stringify(CREATURE_WALK_NAME)}];
+    return { restored: !!r && r.override === rec.was, replacedByGame: false, gameOwned: [] };
+  })()`,
+  control: {
+    quantity: 'owned matrix walks per frame (server-object roots walked by the creature walk; acDebug.setCreatureWalk().walks)',
+    observe: `(async () => {
+      ${FRAMES_JS}
+      const d = (${AC_DEBUG}); if (!d || typeof d.setCreatureWalk !== 'function') throw new Error('observe: acDebug.setCreatureWalk is missing');
+      d.setCreatureWalk();
+      const start = f0();
+      await frames(${CONTROL_FRAMES});
+      return d.setCreatureWalk().walks / ran(start);
+    })()`,
+    expect: { kind: 'zero' },
+  },
+};
+
+/**
+ * creature.offscreen.off: the A/B for perf-lab lead 2 (packages/renderer/src/dreamweave/perf/offscreenObjects.ts, `?offscreenobjects=`). It
+ * ADDS work: with the switch on (the DreamWeave default) a server object whose bounding sphere is outside the frustum is hidden for the world
+ * draw only, so its matrix walk, three's projectObject descent, the object batch's pre-draw walk and its DegradeLod update are skipped; the
+ * row turns that off through `acDebug.setOffscreenObjects(false)`, so its delta is the candidate's saving. Nothing drawn changes either way
+ * (the object is outside the view), so the flip is safe live. Apply remembers the override it found and revert puts it back (null hands the
+ * switch back to the page). The control counts suppressed objects per frame (the report's `skipped`, reset by each read): above 0 on, 0 off.
+ * A page with every server object in view, or opened with ?offscreenobjects=0, reads 0 in base and the row is refused as vacuous.
+ */
+const CREATURE_OFFSCREEN_NAME = 'creature.offscreen.off';
+
+const creatureOffscreenOff: Ablation = {
+  name: CREATURE_OFFSCREEN_NAME,
+  addsWork: true,
+  describe: 'draws every server object outside the frustum again (acDebug.setOffscreenObjects(false)) in place of hiding it for the world draw (dreamweave/perf/offscreenObjects.ts), so its matrix walk, the draw descent, the object batch walk and its DegradeLod update come back; the row\'s delta is what the offscreen-objects candidate saves; animation, hooks and everything outside the draw run either way',
+  apply: `(() => {
+    const d = (${AC_DEBUG}); if (!d || typeof d.setOffscreenObjects !== 'function') throw new Error(${JSON.stringify(CREATURE_OFFSCREEN_NAME)} + ': acDebug.setOffscreenObjects is missing (renamed, or the page predates the candidate)');
+    const S = (window.__perfAbl ||= {}); if (S[${JSON.stringify(CREATURE_OFFSCREEN_NAME)}]) return { already: true, touched: [] };
+    const cur = d.setOffscreenObjects();
+    S[${JSON.stringify(CREATURE_OFFSCREEN_NAME)}] = { was: cur.override };
+    const r = d.setOffscreenObjects(false);
+    return { was: cur.override, wasOn: cur.on, on: r.on, touched: [] };
+  })()`,
+  revert: `(() => {
+    const S = window.__perfAbl; const rec = S && S[${JSON.stringify(CREATURE_OFFSCREEN_NAME)}]; if (!rec) return { restored: false, replacedByGame: false, gameOwned: [] };
+    const d = (${AC_DEBUG}); const r = d && typeof d.setOffscreenObjects === 'function' ? d.setOffscreenObjects(rec.was) : null;
+    delete S[${JSON.stringify(CREATURE_OFFSCREEN_NAME)}];
+    return { restored: !!r && r.override === rec.was, replacedByGame: false, gameOwned: [] };
+  })()`,
+  control: {
+    quantity: 'server objects suppressed outside the frustum per frame (acDebug.setOffscreenObjects().skipped)',
+    observe: `(async () => {
+      ${FRAMES_JS}
+      const d = (${AC_DEBUG}); if (!d || typeof d.setOffscreenObjects !== 'function') throw new Error('observe: acDebug.setOffscreenObjects is missing');
+      d.setOffscreenObjects();
+      const start = f0();
+      await frames(${CONTROL_FRAMES});
+      return d.setOffscreenObjects().skipped / ran(start);
+    })()`,
+    expect: { kind: 'zero' },
+  },
+};
+
+/**
+ * lod.fast.off: the A/B for perf-lab lead 4 (packages/renderer/src/dreamweave/perf/lodFast.ts, `?lodfast=`). It ADDS work: with the switch on
+ * (the DreamWeave default) DegradeLod.updateParts tests each server object once per frame against the range of its distance over which none
+ * of its parts can change degrade level, and evaluates the parts only when it left that range (or a degrade parameter changed); the row puts
+ * the per-part loop back through `acDebug.setLodFast(false)`, so its delta (the lod phase) is the candidate's saving. Both paths give every
+ * part the same level, so the flip is safe live. Apply remembers the override it found and revert puts it back. The control counts parts
+ * the grouped path skipped per frame (the report's `skipped`, reset by each read): above 0 on, 0 off.
+ */
+const LOD_FAST_NAME = 'lod.fast.off';
+
+const lodFastOff: Ablation = {
+  name: LOD_FAST_NAME,
+  addsWork: true,
+  describe: 'puts DegradeLod.updateParts\' per-part loop back (acDebug.setLodFast(false)) in place of the per-object range test (dreamweave/perf/lodFast.ts), which evaluates an object\'s parts only when one of them could change degrade level; every part takes the same level either way, so the row\'s delta (the lod phase) is what the lod-fast candidate saves',
+  apply: `(() => {
+    const d = (${AC_DEBUG}); if (!d || typeof d.setLodFast !== 'function') throw new Error(${JSON.stringify(LOD_FAST_NAME)} + ': acDebug.setLodFast is missing (renamed, or the page predates the candidate)');
+    const S = (window.__perfAbl ||= {}); if (S[${JSON.stringify(LOD_FAST_NAME)}]) return { already: true, touched: [] };
+    const cur = d.setLodFast();
+    S[${JSON.stringify(LOD_FAST_NAME)}] = { was: cur.override };
+    const r = d.setLodFast(false);
+    return { was: cur.override, wasOn: cur.on, on: r.on, touched: [] };
+  })()`,
+  revert: `(() => {
+    const S = window.__perfAbl; const rec = S && S[${JSON.stringify(LOD_FAST_NAME)}]; if (!rec) return { restored: false, replacedByGame: false, gameOwned: [] };
+    const d = (${AC_DEBUG}); const r = d && typeof d.setLodFast === 'function' ? d.setLodFast(rec.was) : null;
+    delete S[${JSON.stringify(LOD_FAST_NAME)}];
+    return { restored: !!r && r.override === rec.was, replacedByGame: false, gameOwned: [] };
+  })()`,
+  control: {
+    quantity: 'degrade parts the grouped path left alone per frame (acDebug.setLodFast().skipped)',
+    observe: `(async () => {
+      ${FRAMES_JS}
+      const d = (${AC_DEBUG}); if (!d || typeof d.setLodFast !== 'function') throw new Error('observe: acDebug.setLodFast is missing');
+      d.setLodFast();
+      const start = f0();
+      await frames(${CONTROL_FRAMES});
+      return d.setLodFast().skipped / ran(start);
+    })()`,
+    expect: { kind: 'zero' },
+  },
+};
+
 /** The v1 catalog, in the plan's order. */
 export const ABLATIONS: readonly Ablation[] = [
   objectsAnim,
@@ -964,6 +1333,14 @@ export const ABLATIONS: readonly Ablation[] = [
   doorwayDoorclose,
   terrainCull,
   doorwayPlanes,
+  indoorBackdropClip,
+  remoteTransitionOff,
+  chatAppendOff,
+  combatOverlayOff,
+  particlesUpdateOff,
+  creatureWalkOff,
+  creatureOffscreenOff,
+  lodFastOff,
 ];
 
 export const ABLATION_NAMES: readonly string[] = ABLATIONS.map((a) => a.name);
@@ -1002,10 +1379,20 @@ export function fingerprintTask(): string {
       'acDebug.doorwayFlood': dbg && typeof dbg.setDoorwayFlood === 'function' ? String(dbg.setDoorwayFlood().override) : 'none',
       'acDebug.doorClose': dbg && typeof dbg.setDoorClose === 'function' ? String(dbg.setDoorClose().override) + '/' + String(!!dbg.setDoorClose().dry) : 'none',
       'acDebug.doorwayQuery': dbg && typeof dbg.setDoorwayQuery === 'function' ? String(dbg.setDoorwayQuery().override) + '/' + String(!!dbg.setDoorwayQuery().dry) : 'none',
+      'acDebug.backdropClip': dbg && typeof dbg.setBackdropClip === 'function' ? String(dbg.setBackdropClip().override) + '/' + String(!!dbg.setBackdropClip().dry) : 'none',
       'acDebug.doorwayPlanes': dbg && typeof dbg.setDoorwayPlanes === 'function' ? String(dbg.setDoorwayPlanes().override) + '/' + String(!!dbg.setDoorwayPlanes().dry) : 'none',
+      // The perf-lab candidate switches (creature.walk.off, creature.offscreen.off, lod.fast.off). A no-argument call reports the override; it also
+      // resets that report's per-frame counter, which each row's control resets itself before it counts.
+      'acDebug.creatureWalk': dbg && typeof dbg.setCreatureWalk === 'function' ? String(dbg.setCreatureWalk().override) : 'none',
+      'acDebug.offscreenObjects': dbg && typeof dbg.setOffscreenObjects === 'function' ? String(dbg.setOffscreenObjects().override) : 'none',
+      'acDebug.lodFast': dbg && typeof dbg.setLodFast === 'function' ? String(dbg.setLodFast().override) : 'none',
       'renderer.shadowMap.render': sm.renderer.shadowMap ? (own(sm.renderer.shadowMap, 'render') ? idOf(sm.renderer.shadowMap.render) : 'proto') : 'none',
       'renderer.renderBufferDirect': own(sm.renderer, 'renderBufferDirect') ? idOf(sm.renderer.renderBufferDirect) : 'proto',
       'terrainPool.frustumCulled': ac.terrainRenderer && typeof ac.terrainRenderer.poolMeshes === 'function' ? (ac.terrainRenderer.poolMeshes().some((m) => m.frustumCulled) ? 'on' : 'off') : 'none', // a scalar: pool meshes come and go while streaming, so a per-mesh string would refuse every row's restore check
+      'serverObjectManager.remoteTransitionWorld': ac.serverObjectManager && 'remoteTransitionWorld' in ac.serverObjectManager ? (ac.serverObjectManager.remoteTransitionWorld === null ? 'null' : 'set') : 'none',
+      'gameUI.appendLineToTab': own(ac.gameUI, 'appendLineToTab') ? idOf(ac.gameUI.appendLineToTab) : 'proto',
+      'combatOverlay.frame': ac.combatOverlay ? (own(ac.combatOverlay, 'frame') ? idOf(ac.combatOverlay.frame) : 'proto') : 'none',
+      'spellEffects.update': ac.spellEffects ? (own(ac.spellEffects, 'update') ? idOf(ac.spellEffects.update) : 'proto') : 'none',
       'hudContainer.visibility': c && c.style ? String(c.style.visibility) : 'none',
       // The two light switches (gfxDebug weaponLights / setupLights) are module state, not scene state: the report is the only place they can be read.
       'gfxDebug.weaponLights': lightsRep ? String(lightsRep.weaponsEnabled) : 'none',

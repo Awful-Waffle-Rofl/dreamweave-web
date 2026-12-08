@@ -230,7 +230,7 @@ export interface DefaultsSnapshot {
  */
 export function judgeDefaultsSnapshot(s: DefaultsSnapshot, outdoors: boolean): string[] {
   const p: string[] = [];
-  if (/[?&](doorwayflood|doorclose|doorwayquery|doorwayflooddry|doorclosedry|doorwayquerydry|doorwayqueryproxy|doorwayquerysuspend|doorwayplanes|doorwayplanesdry)=/i.test(s.search)) p.push(`the page URL carries a doorway switch (${s.search}): this is not the defaults`);
+  if (/[?&](doorwayflood|doorclose|doorwayquery|doorwayflooddry|doorclosedry|doorwayquerydry|doorwayqueryproxy|doorwayquerysuspend|doorwayplanes|doorwayplanesdry|backdropclip|backdropclipdry)=/i.test(s.search)) p.push(`the page URL carries a doorway switch (${s.search}): this is not the defaults`);
   for (const [name, r] of [['flood', s.flood], ['rule 1 (doorclose)', s.close], ['rule 2 (doorwayquery)', s.query]] as const) {
     if (!r.on) p.push(`${name} reports off`);
     if (r.override !== null) p.push(`${name} has an override (${String(r.override)}): it does not follow the page default`);

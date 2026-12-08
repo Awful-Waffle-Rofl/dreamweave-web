@@ -37,6 +37,6 @@
   },
   "modelName": "",
   "modelVersion": "",
-  "commandLine": "msedge.exe --headless=new --ignore-gpu-blocklist --use-angle=d3d11 --mute-audio --remote-debugging-port=9382 --user-data-dir=\"C:\\Users\\danie\\AppData\\Local\\Temp\\dw-altpc-fx\" --window-size=1280,800 --blink-settings=primaryPointerType=4,availablePointerTypes=4,primaryHoverType=2,availableHoverTypes=2 --noerrdialogs --no-first-run --flag-switches-begin --flag-switches-end"
+  "commandLine": "msedge.exe --headless=new --ignore-gpu-blocklist --use-angle=d3d11 --mute-audio --remote-debugging-port=9382 --user-data-dir=\"C:\\Users\\jdoe\\AppData\\Local\\Temp\\dw-altpc-fx\" --window-size=1280,800 --blink-settings=primaryPointerType=4,availablePointerTypes=4,primaryHoverType=2,availableHoverTypes=2 --noerrdialogs --no-first-run --flag-switches-begin --flag-switches-end"
  }
 }

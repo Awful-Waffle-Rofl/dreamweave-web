@@ -5,7 +5,7 @@
  *                              [--window-size 1280,800] [--wait-s N] [--dry-run] [--json]
  *   npx tsx tools/perf-edge.ts stop [--port 9345] [--profile dw-perf]
  *
- * Until now the launch command lived only in per-night shell scripts (/home/danie/perf-lab/queue-*); this is the same command, in the repo, tested. The flags are the
+ * Until now the launch command lived only in per-night shell scripts (~/perf-lab/queue-*); this is the same command, in the repo, tested. The flags are the
  * lab's: headless=new, the real GPU through ANGLE/D3D11 (--ignore-gpu-blocklist --use-angle=d3d11), muted (--mute-audio: owner rule, an automated browser never
  * plays sound), a debugging port, a throwaway profile, a 1280x800 window and the touch-less pointer settings the client's UI tiers expect.
  *

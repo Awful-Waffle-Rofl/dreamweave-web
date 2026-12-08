@@ -8,6 +8,13 @@
 export const sunShadowsLive = { on: false };
 
 /**
+ * The shadow pass's gate as it last decided (pass.ts ShadowFrame.gate: the effect on, outdoors, a perspective camera, strength
+ * above 0). Read by main.ts as the offscreen-objects expectation for the next frame; a wrong guess is corrected through
+ * nearCasterHook before any caster draws.
+ */
+export const shadowPassGate = { on: false };
+
+/**
  * The shadow casters the doorway cull (dreamweave/world/doorwayRectCull.ts) hid for THIS frame's world draw only, because
  * every pixel they could write is outside the doorway punch. The caster pass draws a map from a different view and still
  * needs them: `drawMaps` (pass.ts) sets them visible around the cascades and hides them again in a `finally`, so the
@@ -15,3 +22,45 @@ export const sunShadowsLive = { on: false };
  * (which release and the failure path reach), so it is empty whenever no cull hide is in force. Meshes only need a writable `visible`.
  */
 export const cullHiddenCasters: { visible: boolean }[] = [];
+
+/**
+ * The near cascade as the shadow pass (pass.ts) last fitted it: the snapped slice centre (world), the unit direction toward
+ * the sun, the slice sphere's radius and view depth, the pullback toward the sun and the texel size. `valid` false until the
+ * first fit. Read by dreamweave/perf/offscreenObjects.ts, which keeps every creature that may cast into it drawn.
+ */
+export const nearCasterRecord = { valid: false, cx: 0, cy: 0, cz: 0, sx: 0, sy: 1, sz: 0, radius: 0, centerDepth: 0, pullback: 0, texel: 0 };
+/**
+ * Called by the shadow pass right after it fits the near cascade and before any caster draws (null: nothing listens). The
+ * offscreen-objects safety net wakes any suppressed creature inside the volume actually fitted.
+ */
+export const nearCasterHook: { fn: (() => void) | null } = { fn: null };
+
+/**
+ * Publish the near cascade the shadow pass just fitted into nearCasterRecord (pass.ts recordNear): `center` is the fit's
+ * snapped slice centre, `sunZ` the light basis z (unit, toward the sun), `centerDepth` the slice sphere's view depth.
+ */
+export function publishNearCaster(
+  fit: { readonly center: { readonly x: number; readonly y: number; readonly z: number }; readonly radius: number; readonly texel: number },
+  sunZ: { readonly x: number; readonly y: number; readonly z: number },
+  centerDepth: number,
+  pullback: number,
+): void {
+  const r = nearCasterRecord;
+  r.cx = fit.center.x; r.cy = fit.center.y; r.cz = fit.center.z;
+  r.sx = sunZ.x; r.sy = sunZ.y; r.sz = sunZ.z;
+  r.radius = fit.radius; r.centerDepth = centerDepth; r.pullback = pullback; r.texel = fit.texel;
+  r.valid = true;
+}
+
+/**
+ * Run nearCasterHook (pass.ts recordNear, before any caster draws). A throwing listener is logged once and dropped: it must
+ * not take the shadows down (the offscreen-objects wiring catches its own failures and turns itself off first).
+ */
+export function callNearCasterHook(): void {
+  const fn = nearCasterHook.fn;
+  if (!fn) return;
+  try { fn(); } catch (err) {
+    nearCasterHook.fn = null;
+    console.error('[dw] near-caster listener failed; dropped', err);
+  }
+}

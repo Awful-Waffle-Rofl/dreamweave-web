@@ -1,5 +1,5 @@
 /**
- * Build cache for perf-ab: each sha is built ONCE into <cache>/<full sha>/ (default /home/danie/perf-lab/builds) and served statically afterwards
+ * Build cache for perf-ab: each sha is built ONCE into <cache>/<full sha>/ (default ~/perf-lab/builds) and served statically afterwards
  * (plan option A). A build is a temporary detached worktree at the sha, `npm ci` there (node_modules is never symlinked between worktrees), then
  * `vite build` with VITE_ACJS_EDITION=dreamweave VITE_ACJS_URL_OVERRIDES=1 (a production-shaped bundle that keeps diagnostics, sourcemaps on), the
  * dist copied into the cache and the worktree removed. A half-written build is never visible: it is assembled in <sha>.partial and renamed, and a

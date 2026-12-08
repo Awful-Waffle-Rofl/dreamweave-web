@@ -1,7 +1,7 @@
 /**
  * Stored A/A noise floors for perf-ab (owner decision 2026-12-04: reuse the floor, never rebuild it inside a candidate run).
  *
- * A floor file lives at <floors dir>/<key>.json (default /home/danie/perf-lab/floors). The key is machine fingerprint + scenario + settings
+ * A floor file lives at <floors dir>/<key>.json (default ~/perf-lab/floors). The key is machine fingerprint + scenario + settings
  * hash + sessionsPerArm. It holds the per-session `work` MEDIANS of base-vs-base sessions (the pool) and the floor derived from them. The
  * floor is the perf-stats noiseFloor over random disjoint splits of the pool into two arms of `sessionsPerArm` (perf-ablate-lib's floorOf:
  * one implementation of the split-and-floor rule), so a pool of 8 or more sessions gives the 20+ distinct A/A pairs perf-stats demands without
