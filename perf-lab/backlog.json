@@ -142,6 +142,38 @@
       "scenarios": ["town-noon"],
       "screen": "shadows.off",
       "status": "shelved"
+    },
+    {
+      "id": "creature-clip-band-batch",
+      "statement": "Batching creature clip-list parts (renderOrder -0.5) into one BatchedMesh per material class would remove about 84 draws at the ml-fight rig view (upper bound about 0.9 ms). Shelved before build (lead 5, 2026-12-08): parity cannot be proved offline. These surfaces blend ONE/INVSRCALPHA with depth write on, and their mipmapped paletted textures give edge texels fractional alpha above the 0.392 test, so overlapping fringes depend on draw order; three sorts them per mesh by bounding-sphere depth, interleaved with other -0.5 objects, and one batch draw fixes a single order. Needs a live dusk + noon pixel diff first. The order-independent variant (opaque, alphaTest only, no blend) changes the fringe look and is an owner visual decision.",
+      "evidence": [
+        "Census (Node probe of the ml-fight 49-creature world, perf/creature-walk 06f2ec43, scratch script not committed): all creatures in view 248 creature draws = 213 clip-list (renderOrder -0.5, transparent, depthWrite on, alphaTest 0.392, blend ONE/INVSRCALPHA; setups 0x2000A43 168, 0x2000037 23, 0x2000A95 22) + 28 opaque no-map Lambert (0x2000A43) + 1 true transparent (0x20008F9) + 6 object-batch draws; the ml-fight rig camera sees 102 = 84 clip + 12 no-map + 6 batch. About 87 of the 335 live draws are non-creature objects the probe cannot see (read objectBatch stats().refused by reason live to place them).",
+        "Per-draw cost used for the estimates: about 11 us (3.8 ms of draw submission over 335 draws, the ml-fight live measurement on perf/creature-walk)."
+      ],
+      "fidelity": "tradeoff",
+      "scenarios": ["ml-fight"],
+      "status": "shelved"
+    },
+    {
+      "id": "creature-nomap-white-texel-batch",
+      "statement": "Admitting no-map opaque creature parts to the object batch with a 1x1 white texture layer is exact (an sRGB 255 texel decodes to 1.0, so map x colour = colour, and the colour is already in the batch class key; opaque, so no sort-order question). Shelved before build (lead 5, 2026-12-08): it saves 12 draws at the ml-fight rig view and 28 with every creature in view, about 0.13-0.3 ms, under the 0.5 ms screen.",
+      "evidence": [
+        "Census (Node probe of the ml-fight 49-creature world, perf/creature-walk 06f2ec43, scratch script not committed): all creatures in view 248 creature draws = 213 clip-list (renderOrder -0.5, transparent, depthWrite on, alphaTest 0.392, blend ONE/INVSRCALPHA; setups 0x2000A43 168, 0x2000037 23, 0x2000A95 22) + 28 opaque no-map Lambert (0x2000A43) + 1 true transparent (0x20008F9) + 6 object-batch draws; the ml-fight rig camera sees 102 = 84 clip + 12 no-map + 6 batch. About 87 of the 335 live draws are non-creature objects the probe cannot see (read objectBatch stats().refused by reason live to place them).",
+        "Per-draw cost used for the estimates: about 11 us (3.8 ms of draw submission over 335 draws, the ml-fight live measurement on perf/creature-walk)."
+      ],
+      "fidelity": "transparent",
+      "scenarios": ["ml-fight"],
+      "status": "shelved"
+    },
+    {
+      "id": "creature-part-merge",
+      "statement": "Merging a creature's parts into one mesh per material was rejected (lead 5, 2026-12-08): for the clip-list and transparent parts it is not identical, because three sorts transparent objects per mesh by bounding-sphere depth and other objects interleave between a creature's parts; for the opaque no-map parts the white-texel batch (creature-nomap-white-texel-batch) already covers the same draws.",
+      "evidence": [
+        "Census (Node probe of the ml-fight 49-creature world, perf/creature-walk 06f2ec43, scratch script not committed): all creatures in view 248 creature draws = 213 clip-list (renderOrder -0.5, transparent, depthWrite on, alphaTest 0.392, blend ONE/INVSRCALPHA; setups 0x2000A43 168, 0x2000037 23, 0x2000A95 22) + 28 opaque no-map Lambert (0x2000A43) + 1 true transparent (0x20008F9) + 6 object-batch draws; the ml-fight rig camera sees 102 = 84 clip + 12 no-map + 6 batch. About 87 of the 335 live draws are non-creature objects the probe cannot see (read objectBatch stats().refused by reason live to place them)."
+      ],
+      "fidelity": "tradeoff",
+      "scenarios": ["ml-fight"],
+      "status": "shelved"
     }
   ]
 }
