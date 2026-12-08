@@ -100,7 +100,13 @@ export class Dungeon3DWindow {
     this.mesh = null; this.px = this.py = this.pz = this.heading = NaN; this.floorIdx = this.floorCnt = this.pinN = -1;
     this.questOut = false; this.lastFollow = true; this.modeDirty = true; this.lastRender = -Infinity; this.dirty = true;
     this.build();
-    this.view = new Dungeon3DView(this.canvas, this.d);
+    try {
+      this.view = new Dungeon3DView(this.canvas, this.d);
+    } catch (err) {
+      // No renderer (WebGL off, context cap): leave nothing behind, and let the host see why.
+      this.close();
+      throw err;
+    }
     this.area.appendChild(this.view.labels);
     this.applyMode();
     this.fit();
@@ -196,7 +202,7 @@ export class Dungeon3DWindow {
 
   private build(): void {
     const g = this.geo;
-    const root = this.el('div', `position:absolute;z-index:13;pointer-events:auto;box-sizing:border-box;left:${g.left}px;top:${g.top}px;width:${g.width}px;height:${g.height}px;background:${FRAME_FILL};border:2px solid ${FRAME_BORDER};color:#f1e2b8;font:13px Tahoma,Verdana,sans-serif;user-select:none;display:flex;flex-direction:column;resize:both;overflow:hidden;min-width:${MIN_W}px;min-height:${MIN_H}px;`);
+    const root = this.el('div', `position:absolute;z-index:13;pointer-events:auto;box-sizing:border-box;left:${g.left}px;top:${g.top}px;width:${g.width}px;height:${g.height}px;background:${FRAME_FILL};border:2px solid ${FRAME_BORDER};color:#f1e2b8;font:13px Tahoma,Verdana,sans-serif;user-select:none;display:flex;flex-direction:column;resize:both;overflow:hidden;max-width:100%;max-height:100%;min-width:${MIN_W}px;min-height:${MIN_H}px;`);
     root.dataset.d3Root = '';
     // Input isolation (see the file header).
     root.addEventListener('mousedown', (e) => e.stopPropagation());
@@ -290,12 +296,12 @@ export class Dungeon3DWindow {
   private onCanvasDown(e: PointerEvent): void {
     e.preventDefault();
     e.stopPropagation();
-    const button = e.button;
+    const pan = e.button !== 0 || e.shiftKey;
     let lx = e.clientX; let ly = e.clientY;
     this.track((m) => {
       const dx = m.clientX - lx; const dy = m.clientY - ly;
       lx = m.clientX; ly = m.clientY;
-      if (button === 0) orbitBy(this.o, dx, dy);
+      if (!pan) orbitBy(this.o, dx, dy);
       else panBy(this.o, dx, dy, this.area.clientHeight || this.geo.height);
       this.dirty = true;
     });

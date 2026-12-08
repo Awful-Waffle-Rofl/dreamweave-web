@@ -8,6 +8,7 @@ import * as THREE from 'three';
 import { loadDomWindow, installDomGlobals, restoreDomGlobals } from './_harness/dom.js';
 import { createStubRenderer } from './_harness/stubGl.js';
 import { CameraController } from '../packages/renderer/src/scene/CameraController.js';
+import { Dungeon3DView } from '../packages/renderer/src/dreamweave/dungeon3d/Dungeon3DView.ts';
 import { Dungeon3DWindow, dungeon3dStorageKey, type Dungeon3DWindowDeps } from '../packages/renderer/src/dreamweave/dungeon3d/Dungeon3DWindow.ts';
 import type { DungeonMeshSet } from '../packages/renderer/src/dreamweave/dungeon3d/dungeonMesh.ts';
 import type { DungeonPin } from '../packages/renderer/src/dreamweave/pins/pinRadar.ts';
@@ -270,5 +271,80 @@ describe('Dungeon 3D window input isolation', () => {
     expect(r.win.orbit.dist).toBeCloseTo(d0 * 1.12, 6);
     canvasOf(r.parent)!.dispatchEvent(wheel({ deltaY: -100 }));
     expect(r.win.orbit.dist).toBeCloseTo(d0, 6);
+  });
+});
+
+describe('Dungeon 3D window drags', () => {
+  const ptr = (type: string, init: Record<string, unknown>) => { const e = new domWindow.Event(type, { bubbles: true, cancelable: true }); Object.assign(e, { pointerId: 1, ...init }); return e; };
+  const drag = (r: Rig, down: Record<string, unknown>): void => {
+    canvasOf(r.parent)!.dispatchEvent(ptr('pointerdown', { clientX: 100, clientY: 100, button: 0, ...down }));
+    domWindow.document.dispatchEvent(ptr('pointermove', { clientX: 140, clientY: 120 }));
+    domWindow.document.dispatchEvent(ptr('pointerup', {}));
+  };
+
+  it('a plain left drag orbits (yaw and pitch change, target and follow stay)', () => {
+    const r = rig();
+    r.win.open(0, { x: 1, y: 1, z: 0 });
+    const before = { ...r.win.orbit };
+    drag(r, {});
+    expect(r.win.orbit.yaw).not.toBe(before.yaw);
+    expect(r.win.orbit.pitch).not.toBe(before.pitch);
+    expect(r.win.orbit.follow).toBe(true);
+    expect(r.win.orbit.tx).toBe(before.tx);
+  });
+
+  it('shift+left drag and right drag pan: the target moves, follow clears, yaw stays', () => {
+    for (const down of [{ button: 0, shiftKey: true }, { button: 2 }]) {
+      const r = rig();
+      r.win.open(0, { x: 1, y: 1, z: 0 });
+      const before = { ...r.win.orbit };
+      drag(r, down);
+      expect(r.win.orbit.follow).toBe(false);
+      expect(r.win.orbit.tx !== before.tx || r.win.orbit.tz !== before.tz).toBe(true);
+      expect(r.win.orbit.yaw).toBe(before.yaw);
+    }
+  });
+});
+
+describe('Dungeon 3D view draw order', () => {
+  it('every overlay material is transparent and sorts after every floor material', () => {
+    const { renderer } = createStubRenderer(64, 64);
+    const view = new Dungeon3DView(domWindow.document.createElement('canvas'), { makeRenderer: () => renderer });
+    view.setMeshes(MESH);
+    view.setFloorMode('ghost', 0);
+    view.setPins([{ x: 1, y: 1, z: 0, color: '#ff0000', name: 'P', kind: 'pin' }], 1);
+    const floors: THREE.Mesh[] = []; const overlays: THREE.Mesh[] = [];
+    view.scene.traverse((o) => {
+      if (!(o instanceof THREE.Mesh)) return;
+      (o.material instanceof THREE.MeshLambertMaterial ? floors : overlays).push(o);
+    });
+    expect(floors.length).toBeGreaterThan(0);
+    expect(overlays.length).toBeGreaterThanOrEqual(5); // arrow, ring, beam, gem, base
+    const top = Math.max(...floors.map((m) => m.renderOrder));
+    for (const m of overlays) {
+      expect((m.material as THREE.Material).transparent).toBe(true);
+      expect(m.renderOrder).toBeGreaterThan(top);
+    }
+    view.dispose();
+  });
+});
+
+describe('Dungeon 3D window failures and bounds', () => {
+  it('a throwing makeRenderer leaves nothing behind and rethrows', () => {
+    const r = rig();
+    const boom = new Dungeon3DWindow({
+      parent: r.parent, scope: () => 'x', now: () => 0, makeRenderer: () => { throw new Error('no webgl'); },
+    });
+    expect(() => boom.open(0, { x: 1, y: 1, z: 0 })).toThrow('no webgl');
+    expect(boom.isOpen).toBe(false);
+    expect(r.parent.children.length).toBe(0);
+  });
+
+  it('the root is capped at the parent size', () => {
+    const r = rig();
+    r.win.open(0, { x: 1, y: 1, z: 0 });
+    const root = q(r.parent, '[data-d3-root]');
+    expect(root.style.maxWidth).toBe('100%');
+    expect(root.style.maxHeight).toBe('100%');
   });
 });

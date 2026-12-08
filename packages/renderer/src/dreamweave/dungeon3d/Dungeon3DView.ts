@@ -27,7 +27,8 @@ export class Dungeon3DView {
   readonly labels: HTMLDivElement;
   private readonly renderer: THREE.WebGLRenderer;
   private readonly canvas: HTMLCanvasElement;
-  private readonly scene = new THREE.Scene();
+  /** Public for tests (draw-order assertions); the window never touches it. */
+  readonly scene = new THREE.Scene();
   private readonly camera = new THREE.PerspectiveCamera(45, 1, 0.5, 600);
   private readonly rig = new THREE.Group();
   private readonly player = new THREE.Group();
@@ -77,7 +78,7 @@ export class Dungeon3DView {
   }
 
   private basic(color: number | string, opacity: number): THREE.MeshBasicMaterial {
-    const m = new THREE.MeshBasicMaterial({ color, transparent: opacity < 1, opacity, depthTest: false, side: THREE.DoubleSide });
+    const m = new THREE.MeshBasicMaterial({ color, transparent: true, opacity, depthTest: false, side: THREE.DoubleSide });
     this.extra.push(m);
     return m;
   }
@@ -192,6 +193,7 @@ export class Dungeon3DView {
 
   resize(w: number, h: number, dpr: number): void {
     this.w = Math.max(1, w); this.h = Math.max(1, h);
+    this.compassYaw = NaN; // the compass sits against the right edge: re-place it at the new width
     this.renderer.setPixelRatio(dpr);
     this.renderer.setSize(this.w, this.h, false);
     this.camera.aspect = this.w / this.h;
