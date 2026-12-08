@@ -3666,7 +3666,7 @@ export class GameUI {
     // the live settings on a first session (no cache yet), so every slider
     // drag rewrote OPTIONS_DEFAULTS and the footer "Defaults" button then
     // restored the mutated values instead of the DAT/retail ones.
-    const merged: Record<string, boolean | number | string> = { ...DEFAULTS, ...GameUI.FRESH_PROFILE_OVERRIDES };
+    const merged: Record<string, boolean | number | string> = { ...DEFAULTS, ...GameUI.FRESH_PROFILE_OVERRIDES, ...GameUI.dreamWeaveConfigDefaults() };
     let legacy: Record<string, unknown> | null = null;
     try {
       const raw = localStorage.getItem('ac_options_settings_v1');
@@ -3733,6 +3733,18 @@ export class GameUI {
     // key; InitOptions' SetDefaultValue(0) is only what Defaults restores.
     adaptiveDegrade: RETAIL_DEGRADE_PREFS.adaptiveDegrade,
   };
+  /**
+   * DreamWeave's Field of View default, in degrees: wider than retail's 90 (owner call 2026-12-08, read off
+   * the owner's own slider: thumb at 75 of the 113 px travel). A fresh DreamWeave profile starts here and the
+   * Config page's Defaults button restores it; a saved value always wins, so existing players keep theirs.
+   * The retail edition keeps 90 (OPTIONS_DEFAULTS).
+   */
+  static readonly DREAMWEAVE_FIELD_OF_VIEW = 110;
+
+  /** The Config-page defaults the DreamWeave edition sets over OPTIONS_DEFAULTS; empty in the retail edition. */
+  static dreamWeaveConfigDefaults(): Record<string, number> {
+    return isDreamWeave() ? { fieldOfView: GameUI.DREAMWEAVE_FIELD_OF_VIEW } : {};
+  }
   // Combat bar
   private combatBar: HTMLDivElement | null = null;
   // FAITHFUL.449 — initial values now read from the FAITHFUL.432
@@ -32670,7 +32682,7 @@ export class GameUI {
       };
     }
     const defaults: Record<string, boolean | number | string> = {
-      ...GameUI.OPTIONS_DEFAULTS, ...rules.optionDefaults, ...rules.configDefaultsValues,
+      ...GameUI.OPTIONS_DEFAULTS, ...rules.optionDefaults, ...rules.configDefaultsValues, ...GameUI.dreamWeaveConfigDefaults(),
       [DECAL_PLUGINS_OPTION_KEY]: rules.decalPlugins,
       ...(isDreamWeave() ? { [MAP_OPTION_KEY]: true, [QUICK_MOVE_OPTION_KEY]: true, [QUEST_DIRECTION_OPTION_KEY]: true, [ITEM_POPOVER_ENABLED_OPTION_KEY]: true, [ITEM_POPOVER_DWELL_OPTION_KEY]: ITEM_POPOVER_DEFAULT_DWELL_MS, ...(this.questsPinsControl ? { [QP_OPTION_KEY]: true } : {}) } : {}), // Enhanced map, quick move, quest direction marker, item popover and the Quests & Pins window defaults
     };
