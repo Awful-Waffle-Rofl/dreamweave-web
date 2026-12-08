@@ -16,12 +16,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { existsSync } from 'node:fs';
 import { AgentApi } from '../packages/renderer/src/agent/AgentApi.ts';
 import type { LoadoutInput } from '../packages/renderer/src/agent/macro/defaultLoadout.ts';
-import { cellStandPoint, loadCellGraph, type Vec3 } from '../packages/renderer/src/agent/cellPath.ts';
+import { isDeepStrictEqual } from 'node:util';
+import { DatReader } from '../packages/dat-parser/src/DatReader.ts';
+import { RegionDesc } from '../packages/dat-parser/src/file-types/RegionDesc.ts';
+import { cellStandPoint, findRouteViaOutside, floorsAt, loadCellGraph, routeBarrier, type CellDoor, type CellGraph, type Vec3 } from '../packages/renderer/src/agent/cellPath.ts';
 import { guardAutoPlayWorker } from '../packages/renderer/src/dreamweave/automationEntry.ts';
 import { AutoPlayController, type RoutePoint } from '../packages/renderer/src/dreamweave/autoplay/controller.ts';
 import { AUTO_COPY } from '../packages/renderer/src/dreamweave/autoplay/copy.ts';
 import { dungeonPatrolPlan } from '../packages/renderer/src/dreamweave/autoplay/dungeonTour.ts';
-import { PLANNER_TIMEOUT_MS, PlannerClient, type PlannerClientDeps, type PlannerDats, type PlannerWorkerLike } from '../packages/renderer/src/dreamweave/autoplay/planner/plannerClient.ts';
+import { PLANNER_TIMEOUT_MS, PlannerClient, type GraphHandOff, type PlannerClientDeps, type PlannerDats, type PlannerWorkerLike } from '../packages/renderer/src/dreamweave/autoplay/planner/plannerClient.ts';
 import { createPlannerHolder, datsOf, planDungeonPatrol } from '../packages/renderer/src/dreamweave/autoplay/planner/plannerWiring.ts';
 import type { PlannerReply, PlannerRequest, TourPlan } from '../packages/renderer/src/dreamweave/autoplay/planner/protocol.ts';
 import { updatePatrolRibbon } from '../packages/renderer/src/dreamweave/autoplay/patrolRibbonUpdate.ts';
@@ -30,6 +33,7 @@ import { resetEdition, setEdition } from '../packages/renderer/src/dreamweave/ed
 import { FakeHost } from './_harness/agentFake.ts';
 import { DAT_PATHS, openDat } from './_harness/dat.ts';
 import { channelWorker } from './_harness/plannerScope.ts';
+import { smallGraph } from './_harness/plannerFakeGraph.ts';
 
 const DW = { edition: 'dreamweave', features: { automation: false } } as const;
 beforeEach(() => setEdition(DW));
@@ -78,6 +82,7 @@ function make(over: Partial<PlannerClientDeps> & { workers?: FakeWorker[]; throw
     landHeightTable: over.landHeightTable ?? (() => null),
     timeoutMs: over.timeoutMs,
     sliceMs: over.sliceMs,
+    graphs: over.graphs,
     now: over.now,
     yieldFrame: over.yieldFrame,
   });
@@ -421,6 +426,211 @@ describe('legs are cancellable like tours', () => {
   });
 });
 
+describe('the graph hand-off (the worker\'s complete graph seeds the page\'s cache)', () => {
+  const LB = TOUR.landblock;
+  const TABLE = new Float32Array([1, 2, 3]);
+  /** A page cache the test can see into, with a log of its calls in order. */
+  function cache(over: { have?: (lb: number) => boolean } = {}) {
+    const held = new Map<number, unknown>();
+    const log: string[] = [];
+    const graphs: GraphHandOff = {
+      have: (lb) => (over.have ? over.have(lb) : held.has(lb)),
+      seed: (lb, g) => { log.push(`seed 0x${lb.toString(16)}`); held.set(lb, g); },
+    };
+    return { graphs, held, log };
+  }
+  const tourMsg = (w: FakeWorker) => w.last('tour') as Extract<PlannerRequest, { type: 'tour' }>;
+  const graphReply = (w: FakeWorker, over: Record<string, unknown> = {}) => w.reply({ type: 'graph', req: tourMsg(w).req, landblock: LB, graph: smallGraph(LB), ...over } as never);
+
+  it('a tour for a landblock the page holds no graph of is marked handOff; one it holds, or has asked for, is not', () => {
+    const c = cache();
+    const { client, workers } = make({ graphs: c.graphs });
+    void client.tour(TOUR, async () => LOCAL_PLAN);
+    expect(tourMsg(workers[0]).handOff).toBe(true);
+    void client.tour(TOUR, async () => LOCAL_PLAN); // the first has not been answered: a second megabyte message is not asked for
+    expect(tourMsg(workers[0]).handOff).toBeUndefined();
+    void client.tour({ ...TOUR, landblock: 0x02d20000, cell: 0x02d20100 }, async () => LOCAL_PLAN); // another landblock: asked
+    expect(tourMsg(workers[0]).handOff).toBe(true);
+    c.held.set(0x03d20000, {});
+    void client.tour({ ...TOUR, landblock: 0x03d20000, cell: 0x03d20100 }, async () => LOCAL_PLAN); // the page holds it: not asked
+    expect(tourMsg(workers[0]).handOff).toBeUndefined();
+  });
+
+  it('with no cache wired in, nothing is asked; the legs request never asks', () => {
+    const { client, workers } = make();
+    void client.tour(TOUR, async () => LOCAL_PLAN);
+    expect(tourMsg(workers[0]).handOff).toBeUndefined();
+    const c = cache();
+    const m2 = make({ graphs: c.graphs });
+    void m2.client.legs({ landblock: LB, lbX: 0, lbY: 0, points: [{ x: 0, y: 0, z: 0 }, { x: 5, y: 0, z: 5 }] });
+    expect(JSON.stringify(m2.workers[0].last('legs'))).not.toContain('handOff');
+  });
+
+  it('a worker started without a LandHeightTable while the page has one now (or the reverse) is not asked: its graph would differ from main\'s', () => {
+    let table: Float32Array | null = null;
+    const c = cache();
+    const { client, workers } = make({ graphs: c.graphs, landHeightTable: () => table });
+    void client.tour(TOUR, async () => LOCAL_PLAN);
+    expect(tourMsg(workers[0]).handOff).toBe(true); // both without
+    table = TABLE; // the page's table arrived since the worker started
+    void client.tour({ ...TOUR, landblock: 0x02d20000, cell: 0x02d20100 }, async () => LOCAL_PLAN);
+    expect(tourMsg(workers[0]).handOff).toBeUndefined();
+    const withTable = make({ graphs: cache().graphs, landHeightTable: () => TABLE });
+    void withTable.client.tour(TOUR, async () => LOCAL_PLAN);
+    expect(tourMsg(withTable.workers[0]).handOff).toBe(true); // both with
+  });
+
+  it('the graph seeds the cache, then the tour reply settles: the cache is seeded BEFORE the tour resolves', async () => {
+    const c = cache();
+    const { client, workers } = make({ graphs: c.graphs });
+    const t = track(client.tour(TOUR, async () => LOCAL_PLAN).then((v) => { c.log.push('tour settled'); return v; }));
+    const g = smallGraph(LB);
+    graphReply(workers[0], { graph: g });
+    expect(c.log).toEqual(['seed 0x1d20000']);
+    expect(c.held.get(LB)).toBe(g);
+    workers[0].reply({ type: 'tour', req: tourMsg(workers[0]).req, plan: PLAN });
+    await t.settled(); await t.settled();
+    expect(c.log).toEqual(['seed 0x1d20000', 'tour settled']);
+    expect(t.results).toEqual([{ ok: true, v: PLAN }]);
+    expect(client.available()).toBe(true);
+  });
+
+  it('a graph the page built itself since the ask wins: nothing is seeded, and the tour goes on', async () => {
+    const c = cache();
+    const { client, workers } = make({ graphs: c.graphs });
+    const t = track(client.tour(TOUR, async () => LOCAL_PLAN));
+    const own = { mine: true };
+    c.held.set(LB, own); // main built it meanwhile (the first walk leg)
+    graphReply(workers[0]);
+    expect(c.log).toEqual([]);
+    expect(c.held.get(LB)).toBe(own);
+    workers[0].reply({ type: 'tour', req: tourMsg(workers[0]).req, plan: PLAN });
+    await t.settled();
+    expect(t.results).toEqual([{ ok: true, v: PLAN }]);
+    expect(client.available()).toBe(true);
+  });
+
+  it.each([
+    ['a landblock other than the one asked for', { landblock: 0x02d20000 }],
+    ['a graph that names another landblock', { graph: smallGraph(0x02d20000) }],
+    ['an incomplete graph', { graph: smallGraph(LB, false) }],
+    ['a graph with no doors', { graph: { landblock: LB } }],
+    ['no graph at all', { graph: undefined }],
+  ])('%s: dropped, counts as a worker failure (the tour is the main thread\'s), nothing seeded', async (_n, over) => {
+    const c = cache();
+    const { client, workers } = make({ graphs: c.graphs });
+    const local = vi.fn(async () => LOCAL_PLAN);
+    const t = track(client.tour(TOUR, local));
+    graphReply(workers[0], over);
+    await t.settled(); await t.settled();
+    expect(c.log).toEqual([]);
+    expect(t.results).toEqual([{ ok: true, v: LOCAL_PLAN }]);
+    expect(client.available()).toBe(false);
+    expect(workers[0].terminated).toBe(1);
+  });
+
+  it('a graph for a tour that did not ask for one is a worker failure', async () => {
+    const c = cache();
+    c.held.set(LB, {}); // so the tour does not ask
+    const { client, workers } = make({ graphs: c.graphs });
+    const t = track(client.tour(TOUR, async () => LOCAL_PLAN));
+    graphReply(workers[0]);
+    await t.settled(); await t.settled();
+    expect(client.available()).toBe(false);
+    expect(t.results).toEqual([{ ok: true, v: LOCAL_PLAN }]);
+  });
+
+  it('a second graph for one request is a failure too (one hand-off per ask)', async () => {
+    const c = cache({ have: () => false });
+    const { client, workers } = make({ graphs: c.graphs });
+    void client.tour(TOUR, async () => LOCAL_PLAN);
+    graphReply(workers[0]);
+    graphReply(workers[0]);
+    expect(c.log).toHaveLength(1);
+    expect(client.available()).toBe(false);
+  });
+
+  it('after dispose a late graph is dropped; so is one from the old worker after a new session began (tied to its own worker)', async () => {
+    const c = cache();
+    const { client, workers } = make({ graphs: c.graphs });
+    void client.tour(TOUR, async () => LOCAL_PLAN);
+    const oldHandler = workers[0].onmessage!;
+    const oldOnError = workers[0].onerror!;
+    const oldOnMessageError = workers[0].onmessageerror!;
+    const oldReq = tourMsg(workers[0]).req;
+    client.dispose();
+    workers[0].reply({ type: 'graph', req: oldReq, landblock: LB, graph: smallGraph(LB) }); // handlers were removed
+    oldHandler({ data: { type: 'graph', req: oldReq, landblock: LB, graph: smallGraph(LB) } }); // one already queued
+    expect(c.log).toEqual([]);
+    // A new session: its worker, its request. The old worker's handler, even with the NEW request's id, changes nothing.
+    const t = track(client.tour(TOUR, async () => LOCAL_PLAN));
+    expect(workers).toHaveLength(2);
+    const newReq = tourMsg(workers[1]).req;
+    oldHandler({ data: { type: 'graph', req: newReq, landblock: LB, graph: smallGraph(LB) } });
+    oldHandler({ data: { type: 'failed', req: newReq, message: 'late' } });
+    oldOnError({ message: 'the old worker died late' });
+    oldOnMessageError({});
+    await t.settled();
+    expect(c.log).toEqual([]);
+    expect(client.available()).toBe(true);
+    expect(t.results).toEqual([]); // the new request still waits for ITS worker
+    graphReply(workers[1]);
+    expect(c.log).toEqual(['seed 0x1d20000']); // the new session's own worker does seed
+  });
+
+  it('a hand-off for a tour that is stale (the player left) is dropped and not seeded', async () => {
+    const c = cache();
+    const { client, workers } = make({ graphs: c.graphs });
+    let stale = false;
+    const local = vi.fn(async () => LOCAL_PLAN);
+    const t = track(client.tour(TOUR, local, () => stale));
+    stale = true;
+    graphReply(workers[0]);
+    await t.settled();
+    expect(c.log).toEqual([]);
+    expect(local).not.toHaveBeenCalled();
+    expect(workers[0].posted.at(-1)).toEqual({ type: 'cancel', req: tourMsg(workers[0]).req });
+  });
+
+  it('fallback paths never seed: a worker that fails, times out or cannot be made hands over nothing', async () => {
+    vi.useFakeTimers();
+    for (const how of ['onerror', 'timeout', 'none', 'throws'] as const) {
+      const c = cache();
+      const { client, workers } = make({ graphs: c.graphs, none: how === 'none', throwOnMake: how === 'throws' });
+      const t = track(client.tour(TOUR, async () => LOCAL_PLAN));
+      if (how === 'onerror') workers[0].onerror?.({ message: 'x' });
+      if (how === 'timeout') vi.advanceTimersByTime(PLANNER_TIMEOUT_MS + 1);
+      await vi.advanceTimersByTimeAsync(0);
+      await t.settled();
+      expect(t.results, how).toEqual([{ ok: true, v: LOCAL_PLAN }]);
+      expect(c.log, how).toEqual([]);
+      // and a graph that straggles in from the dead worker is ignored
+      if (workers[0]) workers[0].reply({ type: 'graph', req: 1, landblock: LB, graph: smallGraph(LB) });
+      expect(c.log, how).toEqual([]);
+    }
+  });
+
+  it('a seed that throws does not fail the tour', async () => {
+    const { client, workers } = make({ graphs: { have: () => false, seed: () => { throw new Error('cache gone'); } } });
+    const t = track(client.tour(TOUR, async () => LOCAL_PLAN));
+    graphReply(workers[0]);
+    workers[0].reply({ type: 'tour', req: tourMsg(workers[0]).req, plan: PLAN });
+    await t.settled();
+    expect(t.results).toEqual([{ ok: true, v: PLAN }]);
+    expect(client.available()).toBe(true);
+  });
+
+  it('the holder passes the cache through to its client', () => {
+    const c = cache();
+    const workers: FakeWorker[] = [];
+    const holder = createPlannerHolder({ dats: noDats, landHeightTable: () => undefined, graphs: c.graphs, makeWorker: () => { const w = new FakeWorker(); workers.push(w); return w; } });
+    void holder.get()!.tour(TOUR, async () => LOCAL_PLAN);
+    expect(tourMsg(workers[0]).handOff).toBe(true);
+    graphReply(workers[0]);
+    expect(c.log).toEqual(['seed 0x1d20000']);
+  });
+});
+
 describe('no buffer the page\'s dat source returned is ever transferred', () => {
   it('the bytes answer is posted with no transfer list, and the source\'s shared buffer is still attached afterwards', () => {
     const shared = new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8]).buffer;
@@ -479,6 +689,48 @@ describe.skipIf(!HAVE_DATS)('the client against a real core over a real MessageC
     client.dispose();
     expect(w.terminated).toBe(1);
   }, 60_000);
+});
+
+describe.skipIf(!HAVE_DATS)('a graph that crossed a real MessageChannel is the graph the main thread would build', () => {
+  // 0x0280: a dungeon; 0xa9b4 and 0x49b6: town landblocks, the two with a non-empty exitFloors (keyed by CellDoor objects).
+  it.each([['0280', false], ['a9b4', true], ['49b6', true]])('landblock 0x%s: deep-equal, same routes, floorsAt and routeBarrier, exitFloors keys still the door objects', async (lb16, hasExits) => {
+    const cellDb = openDat(DAT_PATHS.cell), portalDb = openDat(DAT_PATHS.portal);
+    const table = Float32Array.from(new RegionDesc(new DatReader(portalDb.getFileData(0x13000000)!)).landDefs.landHeightTable);
+    const lb = (parseInt(lb16 as string, 16) << 16) >>> 0;
+    const local = loadCellGraph(cellDb, portalDb, lb, { landHeightTable: table });
+    expect(local.complete).not.toBe(false);
+    const seeded: CellGraph[] = [];
+    const w = channelWorker();
+    const { client } = make({ makeWorker: () => w, landHeightTable: () => table, dats: { cell: (id) => cellDb.getFileData(id), portal: (id) => portalDb.getFileData(id) }, graphs: { have: () => false, seed: (_lb, g) => { seeded.push(g); } } });
+    const first = [...local.floors!.keys()].sort((a, b) => a - b).find((c) => !local.airCells?.has(c))!;
+    await client.tour({ landblock: lb, cell: first, start: cellStandPoint(local, first)!, portals: [] }, async () => { throw new Error('fell back'); });
+    expect(seeded).toHaveLength(1);
+    const clone = seeded[0];
+    expect(clone).not.toBe(local);
+    expect(isDeepStrictEqual(clone, local)).toBe(true);
+    // exitFloors: keys are the same objects as in the door lists (one structured clone keeps shared references), in the clone as in the local graph
+    const doorObjs = new Set<CellDoor>();
+    for (const ds of clone.doors.values()) for (const d of ds) doorObjs.add(d);
+    const keys = [...(clone.exitFloors?.keys() ?? [])];
+    expect(keys.length > 0).toBe(hasExits); // control: the towns do have entries, the dungeon does not
+    expect(keys.every((k) => doorObjs.has(k))).toBe(true);
+    // Sampled pairs: the cloned graph answers every call as the local one
+    let seed = 12345;
+    const rnd = (): number => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff;
+    const pts = [...local.floors!.keys()].filter((c) => !local.airCells?.has(c)).sort((a, b) => a - b).map((c) => ({ c, p: cellStandPoint(local, c)! })).filter((x) => x.p);
+    let routed = 0, tries = 0;
+    while (routed < 20 && tries++ < 800) {
+      const a = pts[Math.floor(rnd() * pts.length)], b = pts[Math.floor(rnd() * pts.length)];
+      const to = tries % 4 === 0 ? { c: (lb | 1) >>> 0, p: { x: b.p.x + 5, y: b.p.y + 5, z: b.p.z } } : b; // every 4th: the landscape
+      const r1 = findRouteViaOutside(local, a.c, a.p, to.c, to.p, {});
+      expect(findRouteViaOutside(clone, a.c, a.p, to.c, to.p, {})).toEqual(r1);
+      expect(floorsAt(clone, a.p.x, a.p.y)).toEqual(floorsAt(local, a.p.x, a.p.y));
+      expect(routeBarrier(clone, a.c, to.c)).toEqual(routeBarrier(local, a.c, to.c));
+      if (r1) routed++;
+    }
+    expect(routed).toBe(20);
+    client.dispose();
+  }, 120_000);
 });
 
 describe('the guard and the holder', () => {

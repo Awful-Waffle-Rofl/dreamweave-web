@@ -17,6 +17,8 @@
  * handful of rounds; MAX_FETCH_ROUNDS bounds it, and past it the requests waiting on the build FAIL (the page plans them on the
  * main thread).
  *
+ * A `tour` marked `handOff` also posts the complete graph itself (protocol.ts), once per such request, ahead of the tour reply.
+ *
  * One build per landblock at a time: requests for a landblock whose graph is being built join that build, so one set of rounds
  * serves them all. The `need` of a build goes out under the id of one waiting request (its owner); if the owner is cancelled while
  * others still wait, the build moves to another waiter and asks again for what is still missing. A build nobody waits for any more stops.
@@ -120,6 +122,10 @@ export class PlannerCore {
 
   private async tour(m: Extract<PlannerRequest, { type: 'tour' }>): Promise<{ reply: PlannerReply }> {
     const g = await this.graphFor(m.req, m.landblock);
+    // The hand-off goes out BEFORE the tour reply (one port: the page sees them in this order), and never for an incomplete graph.
+    // (A request cancelled while its graph was being built never gets here: the wait for the graph ends with Cancelled.) The page asks
+    // only for a landblock it holds no graph of, and not twice at once.
+    if (m.handOff && g.complete !== false) this.scope.postMessage({ type: 'graph', req: m.req, landblock: g.landblock, graph: g });
     return { reply: { type: 'tour', req: m.req, plan: dungeonPatrolPlan(g, m.cell, m.start, m.portals) } };
   }
 

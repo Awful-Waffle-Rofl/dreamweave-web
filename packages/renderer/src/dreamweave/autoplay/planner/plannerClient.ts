@@ -20,7 +20,7 @@
  * stale, settled, or the worker is gone.
  */
 import { AUTO_COPY } from '../copy.js';
-import type { Vec3 } from '../../../agent/cellPath.js';
+import type { CellGraph, Vec3 } from '../../../agent/cellPath.js';
 import type { RemoteLegsAnswer } from '../legPlan.js';
 import type { PlannerPoint, PlannerReply, PlannerRequest, TourPlan } from './protocol.js';
 
@@ -46,6 +46,15 @@ export interface PlannerDats {
   portal(id: number): ArrayBuffer | null;
 }
 
+/**
+ * The page's cell graph cache, as the hand-off sees it (main.ts: agentCellGraphs). `have`: the page already holds this
+ * landblock's graph. `seed`: keep a graph the worker built; called only when `have` is false and the graph is complete.
+ */
+export interface GraphHandOff {
+  have(landblock: number): boolean;
+  seed(landblock: number, graph: CellGraph): void;
+}
+
 export interface PlannerClientDeps {
   /** A started worker, or null when the page has none. May throw. */
   makeWorker(): PlannerWorkerLike | null;
@@ -54,6 +63,8 @@ export interface PlannerClientDeps {
   landHeightTable(): Float32Array | null;
   /** Default PLANNER_TIMEOUT_MS. */
   timeoutMs?: number;
+  /** The page's graph cache: with it, a tour for a landblock the page holds no graph of asks the worker to hand its graph over. */
+  graphs?: GraphHandOff;
   /** Default ANSWER_SLICE_MS. */
   sliceMs?: number;
   /** The clock (default performance.now). */
@@ -115,7 +126,10 @@ export class PlannerClient implements RemoteLegs {
       // A tour nobody wants any more is dropped, not rebuilt on the main thread (the fallback's graph build is the cost avoided).
       this.pending.set(req, { fallback: () => settle(isStale?.() ? () => DROPPED : local), drop: () => settle(() => DROPPED), isStale, timer: this.timeout(req) });
       this.listenFor(req, 'tour', (m) => settle(() => m.plan));
-      this.send({ type: 'tour', req, landblock: args.landblock, cell: args.cell, start: args.start, portals: args.portals });
+      const lb = (args.landblock & 0xffff0000) >>> 0;
+      const handOff = this.wantsHandOff(lb);
+      if (handOff) this.handOffs.set(req, lb);
+      this.send({ type: 'tour', req, landblock: args.landblock, cell: args.cell, start: args.start, portals: args.portals, ...(handOff ? { handOff: true } : {}) });
     });
   }
 
@@ -158,6 +172,38 @@ export class PlannerClient implements RemoteLegs {
   /** Per request: what to do with the worker's answer of one type; anything else for a pending request is a bad reply. */
   private readonly listeners = new Map<number, { type: PlannerReply['type']; on(m: PlannerReply): void }>();
 
+  /** The landblock each tour that asked for a hand-off waits for (cleared with the request). */
+  private readonly handOffs = new Map<number, number>();
+  /** Whether the worker was started with a LandHeightTable (its graphs ground the outside doorways only with one). */
+  private workerHadTable = false;
+
+  /**
+   * Ask for the worker's graph only when the page holds none for the landblock, none is already on its way, and the worker's graph
+   * is the one the page would build itself (both with a LandHeightTable, or both without).
+   */
+  private wantsHandOff(lb: number): boolean {
+    const g = this.deps.graphs;
+    if (!g) return false;
+    try {
+      if (g.have(lb)) return false;
+      if (this.workerHadTable !== (this.deps.landHeightTable() !== null)) return false;
+    } catch { return false; }
+    for (const asked of this.handOffs.values()) if (asked === lb) return false;
+    return true;
+  }
+
+  /**
+   * The worker's graph for a tour that asked for it. Shape only (our own worker): complete, and for the landblock asked for;
+   * anything else is a worker failure. Seeds the page's cache only if the page still holds none (a graph the page built wins).
+   */
+  private onGraph(m: Extract<PlannerReply, { type: 'graph' }>): void {
+    const asked = this.handOffs.get(m.req);
+    const g = m.graph as CellGraph | undefined;
+    if (asked === undefined || (m.landblock >>> 0) !== asked || !g || typeof g !== 'object' || (g.landblock >>> 0) !== asked || !(g.doors instanceof Map) || g.complete === false) { this.fail(); return; }
+    this.handOffs.delete(m.req);
+    try { if (!this.deps.graphs!.have(asked)) this.deps.graphs!.seed(asked, g); } catch { /* the page's cache is its own business: the tour goes on */ }
+  }
+
   private listenFor<T extends 'tour' | 'legs'>(req: number, type: T, on: (m: Extract<PlannerReply, { type: T }>) => void): void {
     this.listeners.set(req, { type, on: on as (m: PlannerReply) => void });
   }
@@ -172,6 +218,7 @@ export class PlannerClient implements RemoteLegs {
     if (p?.timer) clearTimeout(p.timer);
     this.pending.delete(req);
     this.listeners.delete(req);
+    this.handOffs.delete(req);
   }
 
   private send(msg: PlannerRequest): void {
@@ -186,10 +233,15 @@ export class PlannerClient implements RemoteLegs {
     try { w = this.deps.makeWorker(); } catch { w = null; }
     if (!w) { this.disabled = true; return null; }
     this.worker = w;
-    w.onmessage = (e) => this.onReply(e.data);
-    w.onerror = () => this.fail();
-    w.onmessageerror = () => this.fail();
-    try { w.postMessage({ type: 'init', landHeightTable: this.deps.landHeightTable() }); } catch { this.fail(); return null; }
+    // Tied to THIS worker: a message or error from one that was disposed (an earlier session) must not touch the current one.
+    w.onmessage = (e) => { if (this.worker === w) this.onReply(e.data); };
+    w.onerror = () => { if (this.worker === w) this.fail(); };
+    w.onmessageerror = () => { if (this.worker === w) this.fail(); };
+    try {
+      const table = this.deps.landHeightTable();
+      this.workerHadTable = table !== null;
+      w.postMessage({ type: 'init', landHeightTable: table });
+    } catch { this.fail(); return null; }
     return w;
   }
 
@@ -198,6 +250,7 @@ export class PlannerClient implements RemoteLegs {
     const p = this.pending.get(m.req);
     if (!p) { return; } // a reply for a request nobody waits on (answered by the fallback, dropped, disposed): ignored
     if (p.isStale?.()) { this.send({ type: 'cancel', req: m.req }); p.drop(); return; }
+    if (m.type === 'graph') { this.onGraph(m); return; }
     if (m.type === 'failed') { this.fail(); return; }
     if (m.type === 'need') { void this.answerNeed(m); return; }
     const l = this.listeners.get(m.req);

@@ -4431,7 +4431,12 @@ async function main() {
   // The dungeon cell graph the route ribbon's legs follow (set where the agent's graphs are built; null before).
   let patrolCellGraph: ((landblock: number) => CellGraph) | null = null;
   // The auto-play planning worker (dreamweave/autoplay/planner): Patrol's dungeon tour and the ribbon's legs; null unless auto-play is allowed.
-  const plannerHolder = createPlannerHolder({ dats: datsOf(cellDb, worldPortalDb), landHeightTable: () => landHeightTable });
+  // The agent's cell graph cache (agentCellGraph, below); the planning worker hands a graph it built over when this has none.
+  const agentCellGraphs = new Map<number, CellGraph>();
+  const plannerHolder = createPlannerHolder({
+    dats: datsOf(cellDb, worldPortalDb), landHeightTable: () => landHeightTable,
+    graphs: { have: (lb) => agentCellGraphs.has(lb), seed: (lb, g) => { agentCellGraphs.set(lb, g); } },
+  });
   /** The upper-left Automations icon (Fight toggle, circling light); shown in the world, hidden in portal space. */
   let autoPlayHud: AutoPlayHud | null = null;
   let reportIssueSender: ReportIssueSender | null = null; // for teardownWorldState (the const below is declared later)
@@ -19336,7 +19341,6 @@ async function main() {
       agentStarted = true;
       const examined = new Map<number, string>();
       const EXAMINED_CAP = 500;
-      const agentCellGraphs = new Map<number, CellGraph>();
       // A landblock's cell graph for the agent's routes and map coordinates. One read while a streamed file was still in
       // flight may lack doors or floors: kept only when complete. The region's LandHeightTable: the terrain under each
       // outside doorway (which doors the landscape walks up to).

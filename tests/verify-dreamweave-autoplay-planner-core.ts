@@ -233,6 +233,51 @@ describe('plannerCore with a scripted graph loader (runs without dats)', () => {
     expect([...h.rounds.values()].reduce((x, y) => x + y, 0)).toBe(3);
   });
 
+  it('a tour marked handOff posts the COMPLETE graph BEFORE the tour reply; unmarked, nothing; legs never', async () => {
+    const h = harness(fakeDats, { loadGraph: scriptedLoader(threeStages).load });
+    h.send({ ...T(1), handOff: true });
+    h.send(T(2)); // same landblock, unmarked
+    await Promise.all([h.reply(1), h.reply(2)]);
+    const order = h.out.filter((m) => m.type === 'graph' || m.type === 'tour').map((m) => `${m.type}${(m as { req: number }).req}`);
+    expect(order).toEqual(['graph1', 'tour1', 'tour2']);
+    const graph = h.out.find((m) => m.type === 'graph') as { landblock: number; graph: { complete?: boolean; landblock: number } };
+    expect(graph.landblock).toBe(LB);
+    expect(graph.graph.landblock).toBe(LB);
+    expect(graph.graph.complete).not.toBe(false);
+    // the graph is the one the main thread would build
+    expect(graph.graph).toEqual(smallGraph(LB));
+    h.send({ type: 'legs', req: 3, landblock: LB, lbX: 0, lbY: 0, points: [{ x: 10, y: 0, z: 5 }, { x: 70, y: 0, z: 5 }] });
+    await h.reply(3);
+    expect(h.out.filter((m) => m.type === 'graph')).toHaveLength(1);
+  });
+
+  it('an incomplete graph is never handed over (a file the page does not have)', async () => {
+    const absent = { cell: fakeDats.cell, portal: (id: number) => (id === 0x0d000002 ? null : fakeBytes(id)) };
+    const h = harness(absent, { loadGraph: scriptedLoader(threeStages).load });
+    h.send({ ...T(1), handOff: true });
+    expect(await h.reply(1)).toEqual({ type: 'tour', req: 1, plan: { refused: AUTO_COPY.patrolTourIncomplete } });
+    expect(h.out.some((m) => m.type === 'graph')).toBe(false);
+  });
+
+  it('a cancelled request gets no graph and no tour', async () => {
+    const h = harness(fakeDats, { loadGraph: scriptedLoader(threeStages).load, answer: () => false });
+    h.send({ ...T(1), handOff: true });
+    await Promise.resolve();
+    h.send({ type: 'cancel', req: 1 });
+    await new Promise((r) => setTimeout(r, 10));
+    expect(h.out.map((m) => m.type)).toEqual(['need']);
+  });
+
+  it('a kept graph is handed over again when the page asks again (no rebuild)', async () => {
+    const h = harness(fakeDats, { loadGraph: scriptedLoader(threeStages).load });
+    h.send({ ...T(1), handOff: true });
+    await h.reply(1);
+    h.send({ ...T(2), handOff: true });
+    await h.reply(2);
+    expect(h.out.filter((m) => m.type === 'graph').map((m) => (m as { req: number }).req)).toEqual([1, 2]);
+    expect(h.rounds.get(2) ?? 0).toBe(0);
+  });
+
   it('different landblocks build independently; a failed shared build fails every waiter', async () => {
     const h = harness(fakeDats, { loadGraph: scriptedLoader(threeStages).load, maxRounds: 1 });
     h.send(T(1)); h.send(T(2)); h.send(T(3, 0x02d20000));
