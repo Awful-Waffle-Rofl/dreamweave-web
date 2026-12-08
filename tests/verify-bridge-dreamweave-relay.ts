@@ -18,7 +18,7 @@ import { SPP_HEADER_SIZE, SPP_MAGIC, sppAddressBytes } from '../services/ws-tcp-
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const TEMPLATE = path.join(here, '..', 'services', 'ws-tcp-bridge', 'dreamweave.env.template');
-const ORIGIN = 'https://web.acdreamweave.com';
+const ORIGIN = 'https://play.acdreamweave.com';
 const PLAYER_IP = '203.0.113.7';
 const TOKEN = 'test-metrics-token-0123456789abcdef-xyz';
 

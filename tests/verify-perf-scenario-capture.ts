@@ -93,7 +93,7 @@ describe('buildScenario', () => {
     expect(s.pins.degmul).toBe(-0.5);
     expect(s.pins.renderAdapt).toBe(1);
     expect(s.source.capturedFrom).toBe('local');
-    expect((buildScenario({ ...state({ host: 'web.acdreamweave.com' }), name: 'v', at: AT }) as any).source.capturedFrom).toBe('prod');
+    expect((buildScenario({ ...state({ host: 'play.acdreamweave.com' }), name: 'v', at: AT }) as any).source.capturedFrom).toBe('prod');
   });
 
   it('keeps the quaternion within the validator tolerance of the heading at every yaw, including the wrap and rounding edges', () => {
@@ -259,7 +259,7 @@ describe('camera modes and the shed note (no refusal: save, warn, record)', () =
 describe('capturedFromHost', () => {
   it('stage, prod hosts (deploy/web/env), localhost and private LAN addresses', () => {
     expect(capturedFromHost('web-stage.acdreamweave.com')).toBe('stage');
-    expect(capturedFromHost('web.acdreamweave.com')).toBe('prod');
+    expect(capturedFromHost('play.acdreamweave.com')).toBe('prod');
     for (const h of ['localhost', '127.0.0.1', '192.168.1.20', '10.0.0.5', '172.16.4.1', '172.31.255.1', '']) expect(capturedFromHost(h), h).toBe('local');
     expect(capturedFromHost('172.32.0.1')).toBe('prod');
   });
