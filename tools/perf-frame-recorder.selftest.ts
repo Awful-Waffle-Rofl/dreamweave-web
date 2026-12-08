@@ -4,8 +4,9 @@
  * Usage: npx tsx tools/perf-frame-recorder.selftest.ts   (exit 1 on a failed check)
  */
 import { runInNewContext } from 'node:vm';
-import { FRAME_PHASES } from '../packages/renderer/src/telemetry/MainThreadCost.ts';
-import { COST_KEYS, CONTEXT_KEYS, costOf, gpuSummary, meanCost, installFrameRecorderTask, readFrameRecorderTask, resetFrameRecorderTask, uninstallFrameRecorderTask, type FrameRecording } from './lib/perf-frame-recorder.ts';
+import { FRAME_PHASES, ROUTINE_PHASES } from '../packages/renderer/src/telemetry/MainThreadCost.ts';
+import { AP_SPAN_NAMES } from '../packages/renderer/src/dreamweave/autoplay/apSpans.ts';
+import { AP_COST_KEYS, COST_KEYS, CONTEXT_KEYS, EXTRA_COST_KEYS, ROUTINE_COST_KEYS, costOf, gpuSummary, meanCost, installFrameRecorderTask, readFrameRecorderTask, resetFrameRecorderTask, uninstallFrameRecorderTask, type FrameRecording } from './lib/perf-frame-recorder.ts';
 
 let fail = 0;
 const eq = (name: string, got: unknown, want: unknown): void => {
@@ -30,7 +31,7 @@ function fakeGl(o: { gpuNs: number[]; ready?: (id: number) => boolean; disjoint?
   return gl;
 }
 
-function fakePage(opts: { enabled?: boolean; noRenderer?: boolean; gl?: ReturnType<typeof fakeGl> | null; renders?: number } = {}) {
+function fakePage(opts: { enabled?: boolean; noRenderer?: boolean; gl?: ReturnType<typeof fakeGl> | null; renders?: number; phase0?: boolean } = {}) {
   let clock = 0;
   const scene = { updateMatrixWorld() { clock += 2; } };           // own method on the instance
   class Renderer {
@@ -39,17 +40,20 @@ function fakePage(opts: { enabled?: boolean; noRenderer?: boolean; gl?: ReturnTy
     getContext() { return opts.gl ?? { getExtension: () => null }; }
   }
   const renderer = new Renderer();                                    // render lives on the prototype: install must not leave an own property
-  class Timer { enabled = true; frames = 0; frameMs = new Float64Array(FRAME_PHASES.length); begin() { this.frames++; this.frameMs.fill(0); } }
+  // phase0: the page of an auto-play build: the timer carries routineMs (reset at begin) and `__ac.apSpans` hands out per-frame sums (read and reset).
+  class Timer { enabled = true; frames = 0; frameMs = new Float64Array(FRAME_PHASES.length); routineMs = opts.phase0 ? new Float64Array(ROUTINE_PHASES.length) : undefined; begin() { this.frames++; this.frameMs.fill(0); this.routineMs?.fill(0); } }
   const fp = new Timer(); fp.enabled = opts.enabled ?? true;
   const rafs: Array<(t: number) => void> = [];
   const win: Record<string, unknown> = {
     __ac: { framePhases: fp, sceneManager: { scene, renderer: opts.noRenderer ? null : renderer, render() { for (let i = 0; i < (opts.renders ?? 1); i++) renderer.render(scene); } }, degradeLod: { controller: { degMul: 0.75 } },
       serverObjectManager: { getAllObjects: () => new Map([[1, 1], [2, 2], [3, 3]]) }, contentSize: { objects: 9 } },
   };
+  const apSums = AP_SPAN_NAMES.map(() => 0);
+  if (opts.phase0) (win.__ac as Record<string, unknown>).apSpans = { takeFrame() { const out = [...apSums]; apSums.fill(0); return out; } };
   const ctx = { window: win, performance: { now: () => clock }, requestAnimationFrame: (f: (t: number) => void) => { rafs.push(f); return rafs.length; }, Object, Math, Float64Array };
   const run = (js: string): unknown => runInNewContext(js, ctx);
   const frame = (): void => { fp.begin(); fp.frameMs[FRAME_PHASES.indexOf('anim')] = 5; (win.__ac as { sceneManager: { render(): void } }).sceneManager.render(); fp.frameMs[FRAME_PHASES.indexOf('render')] = 6; clock += 10; const f = rafs.shift(); if (f) f(clock); };
-  return { scene, renderer, fp, win, run, frame, tick: (): void => { clock += 1; } };
+  return { scene, renderer, fp, win, run, frame, apSums, tick: (): void => { clock += 1; } };
 }
 
 const p = fakePage();
@@ -208,6 +212,27 @@ eq('GPU timer present and landed: frames carry gpuMs in ms (ns / 1e6), never 0; 
   eq('install wrapped sceneManager.render', sm.render !== origRender, true);
   u.run(uninstallFrameRecorderTask());
   eq('uninstall restored sceneManager.render', sm.render === origRender, true);
+}
+// Auto-play Phase 0: the routine parts and the ap:* sums are extra cost keys, present only when the page has their sources, and the existing keys are untouched.
+{
+  const x = fakePage({ phase0: true });
+  const sums = x.apSums;
+  x.run(installFrameRecorderTask()); x.run(`window.__ac.framePhases.begin()`);
+  for (let i = 0; i < 3; i++) {
+    const rm = x.fp.routineMs!; rm[ROUTINE_PHASES.indexOf('plan')] = 1.5 + i; rm[ROUTINE_PHASES.indexOf('scan')] = 0.25;
+    sums[AP_SPAN_NAMES.indexOf('ap:graph')] = 10 + i; sums[AP_SPAN_NAMES.indexOf('ap:route')] = 2;
+    x.frame();
+  }
+  const xr = x.run(readFrameRecorderTask()) as FrameRecording;
+  eq('phase0: every frame carries every routine and ap cost key', xr.frames.every((f) => EXTRA_COST_KEYS.every((k) => typeof f.cost[k] === 'number')), true);
+  eq('phase0: the routine parts are the frame the cut closes (frame 1: plan 2.5, scan 0.25)', [xr.frames[1].cost['routine.plan'], xr.frames[1].cost['routine.scan']], [2.5, 0.25]);
+  eq('phase0: the ap sums are read and reset at each cut (graph 11 on frame 1, route 2, nothing left over)', [xr.frames[1].cost['ap:graph'], xr.frames[1].cost['ap:route'], xr.frames[1].cost['ap:probe']], [11, 2, 0]);
+  eq('phase0: costOf accepts the extra keys', Object.keys(costOf(xr.frames[0])).length, COST_KEYS.length - 1 + EXTRA_COST_KEYS.length);
+  eq('phase0: the declared extra keys are the routine parts then the spans', [ROUTINE_COST_KEYS.length, AP_COST_KEYS.length, EXTRA_COST_KEYS.length], [ROUTINE_PHASES.length, AP_SPAN_NAMES.length, ROUTINE_PHASES.length + AP_SPAN_NAMES.length]);
+  // A page without the Phase 0 sources records exactly the keys it always did.
+  const plain = fakePage(); plain.run(installFrameRecorderTask()); plain.run(`window.__ac.framePhases.begin()`); plain.frame(); plain.frame();
+  const pr = plain.run(readFrameRecorderTask()) as FrameRecording;
+  eq('phase0: a page with no routineMs and no apSpans carries no extra key', pr.frames.every((f) => EXTRA_COST_KEYS.every((k) => !(k in f.cost))), true);
 }
 if (fail) { console.error(`${fail} check(s) failed`); process.exit(1); }
 console.log('all checks passed');

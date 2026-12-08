@@ -23,7 +23,7 @@ import { CrowdTargetError, assertLocalCrowdTarget, restoreOwedPath } from '../to
 import { farLimitBoom } from '../packages/renderer/src/dreamweave/perf/cameraFarLimit.ts';
 import { RealmError, parseRealmLine, restoreRealmTask } from '../tools/lib/perf-realm.ts';
 
-const SEEDS = ['a9b4-census', 'crowd-npcs', 'dungeon-1', 'holtburg-away', 'holtburg-town-view', 'ml-fight', 'tent-a1a4', 'town-40fps', 'town-noon'];
+const SEEDS = ['a9b4-census', 'autoplay-fight', 'crowd-npcs', 'dungeon-1', 'holtburg-away', 'holtburg-town-view', 'ml-fight', 'tent-a1a4', 'town-40fps', 'town-noon'];
 /** The nine scenarios tools/gen-crowd-scenarios.ts writes (the crowd perf matrix); every per-scenario check below runs over them too. */
 const CROWD_MATRIX = ['crowd-ml-n0-day', 'crowd-ml-n0-night', 'crowd-ml-n20-day', 'crowd-ml-n20-night', 'crowd-ml-n40-day', 'crowd-ml-n40-night', 'crowd-exc-n0', 'crowd-exc-n20', 'crowd-exc-n40'];
 const ALL = [...SEEDS, ...CROWD_MATRIX].sort();
@@ -32,7 +32,7 @@ const clone = <T,>(v: T): T => JSON.parse(JSON.stringify(v)) as T;
 const bad = (mut: (s: Record<string, any>) => void): string[] => { const s = clone(seed()) as unknown as Record<string, any>; mut(s); return validateScenario(s); };
 
 describe('seeds', () => {
-  it('ship exactly the seed scenarios (the four built here, the spawned-crowd scenario crowd-npcs, the owner stage capture town-40fps, and the tent tent-a1a4 for the visibility sweep) and each validates and is in canonical form', () => {
+  it('ship exactly the seed scenarios (the four built here, the spawned-crowd scenario crowd-npcs, the auto-play fight pack autoplay-fight, the owner stage capture town-40fps, and the tent tent-a1a4 for the visibility sweep) and each validates and is in canonical form', () => {
     expect(listScenarioNames()).toEqual(ALL);
     for (const n of ALL) {
       const s = loadScenario(n);
@@ -52,8 +52,11 @@ describe('seeds', () => {
     expect(loadSet('crowd-matrix')).toEqual(CROWD_MATRIX);
     // ml-fight (the owner's stage capture of a 49-creature fight at Marae Lassel) is in `captures` only: the pack was a passing fight on stage that no local server holds, so it is run by name where that pack stands
     expect(loadSet('captures')).toEqual(['ml-fight']);
+    // autoplay-fight spawns a hostile pack for the auto-play hitch probe: its own set, never in nightly
+    expect(loadSet('autoplay')).toEqual(['autoplay-fight']);
+    expect(loadSet('nightly')).not.toContain('autoplay-fight');
     expect(loadSet('nightly')).not.toContain('ml-fight');
-    expect([...loadSet('nightly'), ...loadSet('crowd'), ...loadSet('pinned'), ...loadSet('captures'), ...loadSet('crowd-matrix')].sort()).toEqual(ALL);
+    expect([...loadSet('nightly'), ...loadSet('crowd'), ...loadSet('pinned'), ...loadSet('captures'), ...loadSet('autoplay'), ...loadSet('crowd-matrix')].sort()).toEqual(ALL);
     for (const n of loadSet('nightly')) expect(loadScenario(n).population.spawn, n).toBeUndefined();
     expect(() => loadSet('nope')).toThrow(/no set/);
   });
@@ -239,7 +242,7 @@ describe('import and canonical form', () => {
   });
   it('check passes on the shipped library and fails on a broken file; list prints scenarios and sets', () => {
     expect(cmdCheck('all')).toEqual([]);
-    expect(cmdList().filter((l) => l.startsWith('set '))).toHaveLength(7);
+    expect(cmdList().filter((l) => l.startsWith('set '))).toHaveLength(8);
     const dir = mkdtempSync(join(tmpdir(), 'perf-scn-'));
     const s = clone(seed()) as any; s.pins.degmul = 9;
     writeFileSync(join(dir, 'holtburg-town-view.json'), JSON.stringify(s));

@@ -20,6 +20,9 @@
     "captures": [
       "ml-fight"
     ],
+    "autoplay": [
+      "autoplay-fight"
+    ],
     "nightly": [
       "holtburg-town-view",
       "holtburg-away",
