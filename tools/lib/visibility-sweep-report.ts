@@ -83,7 +83,12 @@ export interface LocationResult {
   candidates: { tested: number; found: number; road: number };
   positionsUsed: number;
   teleportFailures: number;
-  /** Trust is decided here, per location: poses were captured, the location was not aborted, and at least TRUSTED_SHARE of the poses held every control. */
+  /**
+   * The location's own row: a town's or dungeon's is its OUTDOOR group, and `indoor` is a separate group beside it. A PINNED location has no outdoor group, so its row
+   * IS its indoor group: every field from `trusted` to `aggregateAll` below (and `candidates`, `positionsUsed`, `want`) reads the same as `indoor`'s, `aggregate` is the
+   * same object, and the two are NOT additive (16 poses, not 32). A reader that wants the outdoor numbers must skip `kind === 'pinned'` (or check that the location has
+   * outdoor poses): recovery-map summarize.js did. SweepFile.schema stays 1, because the shape is unchanged; only a pinned row's meaning changed.
+   */
   trusted: boolean;
   posesCaptured: number;
   posesTrusted: number;
@@ -291,11 +296,15 @@ function indoorConsole(l: LocationResult): string[] {
   if (!g) return [];
   const t = indoorTotals(l.poses);
   const out: string[] = [];
-  out.push(`-- indoor poses (inside env cells): ${g.trusted ? 'TRUSTED' : 'NOT TRUSTED'}${g.aborted ? ' (ABORTED: ' + g.aborted + ')' : ''}; ${g.posesTrusted}/${g.posesCaptured} trusted; ${g.positionsUsed} positions; env cells found ${g.candidates.found} of ${g.candidates.tested}; GPU time measured on ${t.gpuPoses} of ${t.poses} poses${t.gpuPoses === 0 ? ' (EXT_disjoint_timer_query_webgl2 unavailable or unanswered)' : ''}`);
+  const pinned = l.kind === 'pinned';
+  if (pinned) out.push(`-- indoor poses (inside env cells; the poses of the row above, whose trust and numbers are not repeated): GPU time measured on ${t.gpuPoses} of ${t.poses} poses${t.gpuPoses === 0 ? ' (EXT_disjoint_timer_query_webgl2 unavailable or unanswered)' : ''}`);
+  else out.push(`-- indoor poses (inside env cells): ${g.trusted ? 'TRUSTED' : 'NOT TRUSTED'}${g.aborted ? ' (ABORTED: ' + g.aborted + ')' : ''}; ${g.posesTrusted}/${g.posesCaptured} trusted; ${g.positionsUsed} positions; env cells found ${g.candidates.found} of ${g.candidates.tested}; GPU time measured on ${t.gpuPoses} of ${t.poses} poses${t.gpuPoses === 0 ? ' (EXT_disjoint_timer_query_webgl2 unavailable or unanswered)' : ''}`);
   for (const k of t.byKind) out.push(`   ${k.kind} passes: ${k.passes}, draws ${f1(k.draws / Math.max(1, t.poses))} and triangles ${f1(k.tris / Math.max(1, t.poses))} per pose, GPU ${msText(k.ms)} ms mean, judged ${k.judged} of ${k.passes}`);
   out.push(`   unjudged passes: ${t.unjudged.passes} (${t.unjudged.draws} draws, ${t.unjudged.tris} triangles of the game's own)${t.unjudged.reasons.length ? '; ' + t.unjudged.reasons.map(([r, n]) => `${n}x ${r}`).join('; ') : ''}`);
-  out.push(...sideBySideLines(g.aggregate, g.aggregateAll, '   '));
-  out.push(`   submitted draws per pose: mean ${f1(g.aggregate.drawsMean)}; wasted (zero in the final image): mean ${f1(g.aggregate.wastedMean)}, p90 ${f1(g.aggregate.wastedP90)}`);
+  if (!pinned) {
+    out.push(...sideBySideLines(g.aggregate, g.aggregateAll, '   '));
+    out.push(`   submitted draws per pose: mean ${f1(g.aggregate.drawsMean)}; wasted (zero in the final image): mean ${f1(g.aggregate.wastedMean)}, p90 ${f1(g.aggregate.wastedP90)}`);
+  }
   out.push('   | rank | pose | cell | GPU ms | draws | tris | wasted | unjudged draws | draws/tris by category |');
   rankIndoorPoses(l.poses, 10).forEach((r, i) => out.push(`   | ${i + 1} | pos ${r.pose.posIndex} yaw ${r.pose.yawDeg}${r.pose.trusted ? '' : ' UNTRUSTED'} | 0x${r.pose.cellId.toString(16)} | ${msText(r.ms, r.pose.gpu?.status)} | ${r.draws} | ${r.tris} | ${r.wasted} | ${r.unjudgedDraws} | ${catText(r.categories)} |`));
   for (const n of g.notes) out.push(`   note: ${n}`);

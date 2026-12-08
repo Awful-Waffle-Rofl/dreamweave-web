@@ -339,6 +339,28 @@ describe('the pinned tent location', () => {
     expect(text).toContain('16/16 poses trusted');
     expect(text).not.toContain('mean n/a');
     expect(text).not.toContain('0 positions');
+    // printed once: the indoor section under the row keeps only what the row lacks (passes, ranking), not a second trust line, side-by-side block or draws summary
+    const count = (needle: string): number => text.split(needle).length - 1;
+    expect(count('trusted poses only:'), 'the side-by-side block').toBe(1);
+    expect(count('submitted draws per pose:'), 'the draws summary').toBe(1);
+    expect(count('| bucket |'), 'the bucket table').toBe(1);
+    expect(text).toContain('-- indoor poses');
+    expect(text).toContain('| rank | pose |');
+    expect(text).toContain('backdrop passes:');
+  });
+  it('a pinned location with 15 of 16 poses trusted is not trusted, and its row says so (93.75%, below the 95% bar), exactly as its indoor group does', async () => {
+    const lg = { captures: [] as number[], disposed: 0 };
+    const page = fakePage((n) => n === 3, lg, (_n, bad) => indoorCapture(bad ? 0 : null));
+    const run = await runLocation(page, tent, parseArgs(['--no-pixel']), deps([]));
+    expect(run.result.posesCaptured).toBe(16);
+    expect(run.result).toMatchObject({ trusted: false, posesCaptured: 16, posesTrusted: 15, trustedShare: 15 / 16 });
+    expect(run.result.indoor).toMatchObject({ trusted: false, posesCaptured: 16, posesTrusted: 15, trustedShare: 15 / 16 });
+    expect(run.result.posesCaptured, 'the row aliases the indoor group: the two are not additive').toBe(run.result.indoor!.posesCaptured);
+    expect(run.result.aggregate.posesOk, 'trusted poses only').toBe(15);
+    expect(run.untrusted).toHaveLength(1);
+    expect(run.untrusted[0]).toContain('1 of 16 indoor poses failed a control');
+    expect(run.untrusted[0]).toContain('93.8% of poses trusted, need 95%');
+    expect(formatLocationSummary(run.result).join('\n')).toContain('NOT TRUSTED; 15/16 poses trusted');
   });
 });
 
