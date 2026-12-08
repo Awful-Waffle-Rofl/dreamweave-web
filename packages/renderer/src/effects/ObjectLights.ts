@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { PhysicsState } from '@ac/shared';
 import type { LightInfo } from '@ac/dat-parser/file-types/SetupModel.js';
 import { CELL_LIGHTING_KEY, eraLightColor, lightColourRule, retailDynamicLightDecay, retailLightRange, retailStaticLightDecay } from '../models/RetailLighting.js';
+import { isOffscreenHidden } from '../dreamweave/perf/offscreenObjects.js';
 
 /**
  * ObjectLights — a physics object's own Setup lights (BUG.server-object-setup-lights).
@@ -103,7 +104,9 @@ export class ObjectLightCarrier extends THREE.Object3D {
     let attached = false;
     for (let p: THREE.Object3D | null = this.owner; p; p = p.parent) {
       if (p === this.parent) { attached = true; break; }
-      if (!p.visible && p.userData?.[NO_DRAW_KEY] !== true) live = false;
+      // DreamWeave perf (dreamweave/perf/offscreenObjects.ts): a root hidden for this draw only because it is off screen is
+      // still in the world, and its light still reaches what is on screen.
+      if (!p.visible && p.userData?.[NO_DRAW_KEY] !== true && !isOffscreenHidden(p)) live = false;
       if (inCell === undefined) {
         const v = p.userData?.[CELL_LIGHTING_KEY];
         if (v === true || v === false) inCell = v;

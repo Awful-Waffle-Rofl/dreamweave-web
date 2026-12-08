@@ -11,7 +11,7 @@
  * Units: `heading` is compass degrees (0 = north, 90 = east, clockwise: the radar's sense), `pitch` is degrees with + up,
  * `cameraDistance` is the boom length in metres (the player's wheel-notch zoom, so it lands on the first notch at or past it).
  */
-import { existsSync, readdirSync, readFileSync, unlinkSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { GFX_PRESET_ORDER, type GfxPreset } from '../../packages/renderer/src/dreamweave/gfx/contract.ts';
@@ -21,7 +21,7 @@ import { cameraZoomToJs } from './camera-pins.ts';
 import { farLimitBoom } from '../../packages/renderer/src/dreamweave/perf/cameraFarLimit.ts';
 import { presetEffects } from '../../packages/renderer/src/dreamweave/gfx/GfxSettings.ts';
 // crowd-spawn imports this file back; every use is inside a function, so the cycle never reads a binding before it exists.
-import { CrowdTargetError, assertLocalCrowdPage, crowdPlanProblems, restoreOwedPath } from './crowd-spawn.ts';
+import { CrowdTargetError, assertLocalCrowdPage, crowdPlanProblems, godOwedPath, restoreOwedPath } from './crowd-spawn.ts';
 import { HIDE_SKY_EMITTERS_JS, TIER_OPTIONS_JS, textureTierSettledJs } from './gfx-ab-lib.ts';
 import { RealmError, enterRealmTask, readRealmTask, restoreRealmTask, runPrepTask, uninstallChatTapJs } from './perf-realm.ts';
 
@@ -84,6 +84,12 @@ export interface ScenarioPopulation {
   /** Objects the session spawns after the teleport arrives and before the pins (mode must be 'live'); `expect.byWcid` then counts them too. */
   spawn?: SpawnEntry[];
   expect?: { radiusM: number; byWcid: Record<string, number>; tolerancePct: number };
+  /**
+   * The spawned crowd FIGHTS the character for the whole measurement (perf-ablate's `ml-fight-replay-combat`): the stationarity gate does not apply (a fighting pack moves by design),
+   * and perf-ablate holds the run to a combat gate instead (tools/lib/combat-gate.ts: creatures engaged and chat lines appended in every slice). Needs `spawn`. The
+   * scenario's prep must make the character attackable and survivable, and the restore tool undoes it (COMBAT_PREP / COMBAT_RESTORE in the same file).
+   */
+  combat?: true;
 }
 
 /** Most objects one scenario may spawn: every one is a teleport, a command and a delete. */
@@ -300,13 +306,17 @@ export function validateScenario(raw: unknown): string[] {
     if (!((isNum(g) && Number.isInteger(g) && g >= 0) || (typeof g === 'string' && g.length > 0))) e.add('pins.dayGroup', 'must be a DAT index (integer >= 0) or a non-empty group name');
     if (pins.skyEmitters !== 'hidden' && pins.skyEmitters !== 'shown') e.add('pins.skyEmitters', 'must be "hidden" or "shown"');
   }
-  const pop = section(e, raw, 'population', ['mode', 'crowdId', 'spawn', 'expect']);
+  const pop = section(e, raw, 'population', ['mode', 'crowdId', 'spawn', 'expect', 'combat']);
   if (pop) {
     if (pop.mode !== 'live' && pop.mode !== 'hidden') e.add('population.mode', 'must be "live" or "hidden"');
     if (pop.crowdId !== undefined) {
       if (typeof pop.crowdId !== 'string' || !NAME_RE.test(pop.crowdId)) e.add('population.crowdId', 'must be lowercase letters, digits and hyphens, starting with a letter or digit');
     }
     if (pop.spawn !== undefined) validateSpawn(e, pop.spawn, pop.mode);
+    if (pop.combat !== undefined) {
+      if (pop.combat !== true) e.add('population.combat', 'must be true when present (omit it for a standing crowd)');
+      else if (pop.spawn === undefined) e.add('population.combat', 'needs population.spawn (a fight needs a crowd to fight)');
+    }
     if (pop.expect !== undefined) {
       if (!isObj(pop.expect)) e.add('population.expect', 'must be an object');
       else {
@@ -371,6 +381,7 @@ export function serializeScenario(s: PerfScenario): string {
       mode: s.population.mode,
       ...(s.population.crowdId === undefined ? {} : { crowdId: s.population.crowdId }),
       ...(s.population.spawn === undefined ? {} : { spawn: s.population.spawn.map(serializeSpawnEntry) }),
+      ...(s.population.combat === true ? { combat: true } : {}),
       ...(s.population.expect === undefined ? {} : { expect: { radiusM: s.population.expect.radiusM, byWcid: Object.fromEntries(Object.entries(s.population.expect.byWcid).sort(([a], [b]) => Number(a) - Number(b))), tolerancePct: s.population.expect.tolerancePct } }),
     },
     measure: { settleMs: s.measure.settleMs, secs: s.measure.secs, throttle: s.measure.throttle, motion: s.measure.motion },
@@ -681,28 +692,48 @@ export async function gotoScenarioTask(
   }
 }
 
+/** Whether a scenario's prep sends `@god` (the combat scenario): the character is then owed an `@ungod`, recorded in the GOD-OWED marker (crowd-spawn godOwedPath). */
+export function wantsGod(s: Pick<PerfScenario, 'prep'>): boolean { return (s.prep ?? []).some((c) => c.trim().toLowerCase() === '@god'); }
+
+/** Write the GOD-OWED marker BEFORE `@god` is sent (a run that dies between the two leaves a harmless extra `@ungod`, never a god nobody knows about). A marker that cannot be written refuses the scenario: no `@god` without a record. */
+function markGodOwed(s: Pick<PerfScenario, 'name'>): void {
+  const marker = godOwedPath();
+  mkdirSync(dirname(marker), { recursive: true });
+  writeFileSync(marker, `GOD OWED since ${new Date().toISOString()}\nscenario=${s.name}\nundo: perf-crowd-restore --restore (sends @ungod)\n`);
+}
+
 /**
  * The RESTORE-OWED repair. When the marker file exists (the night step writes it when its end-of-run restore was refused), the account may be in realm 1 and
  * unattackable, and a measurement taken there is a different world: so, whatever the scenario, send `@attackable on` and `@telerealm 0` (verified from the
  * `@realm` reply, restoreRealmTask) BEFORE the scenario's own prep, realm and teleport, then delete the marker. A page that is not connected to the LOCAL server is left
  * alone (no admin command goes to it) and the marker stays. A realm that does not read back keeps the marker and answers the error text, which goto returns as `realmError`
  * (nothing past the repair ran). Null when there was nothing owed or the repair is done.
+ * The GOD-OWED marker (a combat scenario's `@god`) is repaired the same way, with `@ungod` first, UNLESS the scenario being entered sends `@god` itself (the server answers "You are already a god",
+ * and a perf-ab session that enters the combat scenario once per session must not cycle the character through `@ungod` and `@god` each time); a RESTORE-OWED marker repairs both.
  */
-async function repairOwedAccount(page: PerfPage, opts: { realm?: { switchTimeoutMs?: number; now?: () => number }; log?: (m: string) => void }): Promise<string | null> {
+async function repairOwedAccount(page: PerfPage, opts: { realm?: { switchTimeoutMs?: number; now?: () => number }; log?: (m: string) => void }, s: Pick<PerfScenario, 'prep'> = {}): Promise<string | null> {
   const marker = restoreOwedPath();
-  if (!existsSync(marker)) return null;
+  const godMarker = godOwedPath();
+  const restoreOwed = existsSync(marker);
+  const godOwed = existsSync(godMarker) && (restoreOwed || !wantsGod(s));
+  if (!restoreOwed && !godOwed) return null;
   const log = opts.log ?? ((m: string) => console.log(`[perf-scenario] ${m}`));
+  const what = [restoreOwed ? `RESTORE-OWED marker ${marker}` : '', godOwed ? `GOD-OWED marker ${godMarker}` : ''].filter(Boolean).join(' and ');
   try { await assertLocalCrowdPage(page); } catch (e) {
-    if (e instanceof CrowdTargetError) { log(`RESTORE-OWED marker ${marker} found but this page is not on the local server: nothing was sent, the marker stays`); return null; }
+    if (e instanceof CrowdTargetError) { log(`${what} found but this page is not on the local server: nothing was sent, the marker stays`); return null; }
     throw e;
   }
-  log(`RESTORE-OWED marker ${marker} found: sending @attackable on and @telerealm 0 before the scenario`);
-  try { await restoreRealmTask(page, { log, ...opts.realm }); } catch (e) {
-    if (e instanceof RealmError) return `RESTORE-OWED repair: ${e.message} (the marker ${marker} stays)`;
+  const before = godOwed ? (await import('./combat-gate.ts')).COMBAT_RESTORE : undefined;
+  log(`${what} found: sending ${before ? `${before.join(', ')}, ` : ''}@attackable on and @telerealm 0 before the scenario`);
+  try { await restoreRealmTask(page, { log, ...(before ? { before } : {}), ...opts.realm }); } catch (e) {
+    if (e instanceof RealmError) return `RESTORE-OWED repair: ${e.message} (the marker ${godOwed && !restoreOwed ? godMarker : marker} stays)`;
     throw e;
   }
-  try { unlinkSync(marker); } catch (e) { if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e; }
-  log(`RESTORE-OWED repaired, marker removed`);
+  for (const m of [restoreOwed ? marker : null, godOwed ? godMarker : null]) {
+    if (m === null) continue;
+    try { unlinkSync(m); } catch (e) { if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e; }
+  }
+  log(`${restoreOwed ? 'RESTORE-OWED' : 'GOD-OWED'} repaired, marker removed`);
   return null;
 }
 
@@ -722,9 +753,11 @@ async function gotoScenarioInner(
   // scenario's own @teleloc included (also with spawn:false, which goes on to delete). Judged on what the page really connects to, so an attached browser is fine. Throws CrowdTargetError.
   if (needsLocalOnly(s)) await assertLocalCrowdPage(page);
   // The night step leaves a RESTORE-OWED marker when it could not put the account back (realm 0, attackable): every lab step repairs that before it measures anything.
-  const owed = await repairOwedAccount(page, opts);
+  const owed = await repairOwedAccount(page, opts, s);
   if (owed) return { arrived: false, report: null, realmError: owed };
   // Prep commands first (`@attackable off`), then the realm switch; @teleloc keeps the instance it finds, so the realm must already be right when it is sent.
+  // `@god` outlives the run (nothing in a scenario's prep undoes it): record the debt BEFORE sending it.
+  if (wantsGod(s)) markGodOwed(s);
   if (s.prep?.length) await runPrepTask(page, s.prep);
   if (s.realm !== undefined) {
     try { await enterRealmTask(page, s.realm, opts.realm); } catch (e) {
@@ -746,6 +779,8 @@ async function gotoScenarioInner(
   if (s.population.spawn?.length && opts.spawn !== false) {
     const step = opts.spawn ?? (await import('./crowd-spawn.ts')).spawnCrowdTask;
     await step(page, s);
+    // A COMBAT scenario's pack was created standing (its prep says `@attackable off`); the fight starts now, after the spawn step has walked the character from stand to stand and before the pins.
+    if (s.population.combat === true) await runPrepTask(page, (await import('./combat-gate.ts')).COMBAT_START);
   }
   const applied = (await page.evaluate(applyPinsJs(s))) as PinState;
   const tierDeadline = Date.now() + (opts.settleTimeoutMs ?? GOTO_TIER_SETTLE_TIMEOUT_MS);

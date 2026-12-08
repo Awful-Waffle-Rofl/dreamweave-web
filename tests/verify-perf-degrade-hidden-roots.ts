@@ -98,7 +98,7 @@ describe('DegradeLod.updateParts - hidden roots are skipped, visible output iden
     s.lod.updateParts(VIEWER_A, s.scene);
     expect(levelsOf(s)).toEqual(GOLDEN_A);
     expect(levelFor).toHaveBeenCalledTimes(OBJECTS * PARTS_PER_OBJECT);
-    expect(s.lod.lastUpdate).toEqual({ evaluated: OBJECTS * PARTS_PER_OBJECT, skippedHidden: 0, objects: OBJECTS });
+    expect(s.lod.lastUpdate).toEqual({ evaluated: OBJECTS * PARTS_PER_OBJECT, skippedHidden: 0, objects: OBJECTS, fastSkipped: 0, groupsEvaluated: 0, paramChanges: 0 }); // the per-part path (lodfast off here): the grouped path's counters stay 0
     s.lod.updateParts(VIEWER_B, s.scene);
     expect(levelsOf(s)).toEqual(GOLDEN_B);
     // the goldens exercise every level and differ, so the comparison means something
@@ -120,7 +120,7 @@ describe('DegradeLod.updateParts - hidden roots are skipped, visible output iden
     const visibleParts = (OBJECTS - hiddenRoots) * PARTS_PER_OBJECT;
     expect(hiddenRoots).toBeGreaterThan(10);
     expect(levelFor).toHaveBeenCalledTimes(visibleParts);
-    expect(s.lod.lastUpdate).toEqual({ evaluated: visibleParts, skippedHidden: hiddenRoots * PARTS_PER_OBJECT, objects: OBJECTS - hiddenRoots });
+    expect(s.lod.lastUpdate).toEqual({ evaluated: visibleParts, skippedHidden: hiddenRoots * PARTS_PER_OBJECT, objects: OBJECTS - hiddenRoots, fastSkipped: 0, groupsEvaluated: 0, paramChanges: 0 }); // the per-part path (lodfast off here): the grouped path's counters stay 0
     const got = levelsOf(s);
     const rootOf = flat(s.parts.map((ps, i) => ps.map(() => i)));
     got.forEach((level, k) => {

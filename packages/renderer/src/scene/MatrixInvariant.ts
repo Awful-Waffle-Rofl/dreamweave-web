@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { isOwnedWalkRoot } from '../dreamweave/perf/creatureWalk.js';
 
 /**
  * PERF.integrated-gpu-cpu-bound (2026-11-15) — debug-only live check that the
@@ -62,7 +63,8 @@ export class MatrixInvariant {
       if (!o.visible) return;
       let expected = this.stack[depth];
       if (!expected) { expected = new THREE.Matrix4(); this.stack[depth] = expected; }
-      const trusted = o.matrixWorldAutoUpdate === false || (o.updateMatrixWorld !== baseUpdateMatrixWorld && !(o as THREE.Scene).isScene);
+      // A server object's owned walk (dreamweave/perf/creatureWalk.ts) is checked like a plain node: it must produce three's matrices.
+      const trusted = o.matrixWorldAutoUpdate === false || (o.updateMatrixWorld !== baseUpdateMatrixWorld && !(o as THREE.Scene).isScene && !isOwnedWalkRoot(o));
       if (trusted || parentWorld === null && (o as THREE.Scene).isScene) {
         expected.copy(o.matrixWorld);
       } else {

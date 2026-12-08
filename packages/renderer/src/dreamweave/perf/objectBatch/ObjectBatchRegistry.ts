@@ -24,6 +24,7 @@
  */
 import * as THREE from 'three';
 import { objectClipCellOf } from '../../world/furnitureClip.js';
+import { isOffscreenSuppressed } from '../offscreenObjects.js';
 import {
   geometryVerdict, materialVerdict, meshReason, textureVerdict, type IneligibleReason, type MeshContext,
 } from './eligibility.js';
@@ -96,6 +97,8 @@ interface Entry {
   /** The visibility last written to the instance. */
   shown: boolean;
   seen: number;
+  /** The server-object root the part was last met under (the release timer spares a root suppressed off screen). */
+  root: THREE.Object3D | null;
   /** Position in `cls.entries`. */
   slot: number;
 }
@@ -335,6 +338,12 @@ export class BatchClass {
   }
 }
 
+/** True when `root` is an ancestor of `o` (or `o` itself). */
+function isUnder(o: THREE.Object3D, root: THREE.Object3D): boolean {
+  for (let p: THREE.Object3D | null = o; p !== null; p = p.parent) if (p === root) return true;
+  return false;
+}
+
 export class ObjectBatchRegistry {
   private readonly opts: ObjectBatchOptions;
   private readonly entries = new WeakMap<THREE.Mesh, Entry>();
@@ -426,7 +435,7 @@ export class ObjectBatchRegistry {
         const parentShown = vis.pop()!;
         const orderOk = ord.pop()!;
         const shown = parentShown && o.visible;
-        if ((o as THREE.Mesh).isMesh && !/^particle/.test(o.name)) this.visit(o as THREE.Mesh, shown, clipped, orderOk);
+        if ((o as THREE.Mesh).isMesh && !/^particle/.test(o.name)) this.visit(o as THREE.Mesh, shown, clipped, orderOk, root);
         // A hidden subtree shows nothing: its registered parts are not met this frame and the sweep hides them.
         if (!shown) continue;
         const kids = o.children;
@@ -437,7 +446,7 @@ export class ObjectBatchRegistry {
     }
   }
 
-  private visit(mesh: THREE.Mesh, shown: boolean, clipped: boolean, groupOrderOk: boolean): void {
+  private visit(mesh: THREE.Mesh, shown: boolean, clipped: boolean, groupOrderOk: boolean, root: THREE.Object3D): void {
     let e = this.entries.get(mesh);
     if (e === undefined) {
       // A part joins only once it is shown: the objects of the whole world are not registered up front.
@@ -445,12 +454,13 @@ export class ObjectBatchRegistry {
       e = {
         mesh, origMask: mesh.layers.mask, cls: null, instanceId: -1, geom: null, layer: null, group: null, material: null, geometry: null,
         map: null, mapVersion: -1, mapData: null, renderOrder: NaN, clipped: false, groupOrderOk: true, reason: 'inactive',
-        shown: false, seen: 0, slot: -1,
+        shown: false, seen: 0, root: null, slot: -1,
       };
       this.entries.set(mesh, e);
       this.live.add(e);
     }
     e.seen = this.frame;
+    e.root = root;
     if (e.material !== mesh.material || e.geometry !== mesh.geometry || e.renderOrder !== mesh.renderOrder || e.clipped !== clipped
       || e.groupOrderOk !== groupOrderOk || (e.map !== null && this.textureChanged(e))) {
       if (!shown && e.cls === null) { return; }
@@ -593,7 +603,10 @@ export class ObjectBatchRegistry {
     for (const e of this.live) {
       if (e.seen === frame) continue;
       if (e.cls !== null) e.cls.setShown(e, false);
-      if (frame - e.seen > RELEASE_AFTER_UNSEEN_FRAMES) {
+      // DreamWeave perf (dreamweave/perf/offscreenObjects.ts): a root hidden only because it is off screen comes back when the
+      // camera turns; releasing its parts would re-register every one of them in that frame. They stay registered (hidden),
+      // as long as the mesh is still under that root (a part detached from it meanwhile is released as usual).
+      if (frame - e.seen > RELEASE_AFTER_UNSEEN_FRAMES && !(e.root !== null && isOffscreenSuppressed(e.root) && isUnder(e.mesh, e.root))) {
         if (e.cls !== null) this.unregister(e, true);
         else e.mesh.layers.mask = e.origMask;
         this.live.delete(e);

@@ -37,6 +37,8 @@ import { DW_DIAG_BUILD } from '../dreamweave/diagBuild.js';
 import { pickPrefilterEnabled, rootMayBeHit } from '../dreamweave/perf/pickRootPrefilter.js';
 import { elidePartsOn, oneProgOn } from '../dreamweave/perf/perfSwitch.js';
 import { physicsActive } from '../dreamweave/perf/activityGate.js';
+import { ownObjectWalk } from '../dreamweave/perf/creatureWalk.js';
+import { isOffscreenSuppressed } from '../dreamweave/perf/offscreenObjects.js';
 import { enableProxyLayer, proxyLayerInUse } from '../dreamweave/perf/objectBatch/proxyLayer.js';
 import { setPartHost, type PartHost } from '../models/ElidedParts.js';
 import type { DatDatabase } from '@ac/dat-parser/DatDatabase.js';
@@ -1646,6 +1648,8 @@ export class ServerObjectManager {
         // updateInteriorVisibility next runs.
         this.applyVisibility(obj);
 
+        // DreamWeave perf (`?creaturewalk=`): the subtree's per-frame matrix walk runs as one plain function (same matrices).
+        ownObjectWalk(obj.mesh);
         this.scene.add(obj.mesh);
 
         // Initialize idle animation if the model has a motion table (skip for missiles)
@@ -2185,6 +2189,7 @@ export class ServerObjectManager {
           // rebuild (retail DoObjDescChanges re-applies it to the new parts).
           obj.mesh.userData[TRANSLUCENCY_ORIGINAL_KEY] = oldTranslucencyOriginal;
           if (oldTranslucency !== 0) setObjectTranslucency(obj.mesh, oldTranslucency);
+          ownObjectWalk(obj.mesh);
           this.scene.add(obj.mesh);
           // BUG.remote-player-anim-lost-on-objdesc — keep animating: the
           // AnimatedEntity moves to the new group (the local player's is
@@ -2873,7 +2878,8 @@ export class ServerObjectManager {
     if (proxyLayerInUse()) enableProxyLayer(raycaster);
 
     for (const obj of this.objects.values()) {
-      if (!obj.mesh || !obj.mesh.visible) continue;
+      // An object suppressed outside the frustum (dreamweave/perf/offscreenObjects.ts) cannot be under a screen ray, and its parts' world matrices are stale.
+      if (!obj.mesh || !obj.mesh.visible || isOffscreenSuppressed(obj.mesh)) continue;
       // DreamWeave PERF.hover-pick-prefilter: skip a root three's raycast cannot hit (exact; dreamweave/perf/pickRootPrefilter.ts).
       if (prefilter && !rootMayBeHit(obj.mesh, raycaster)) continue;
       const intersections = raycaster.intersectObject(obj.mesh, true);

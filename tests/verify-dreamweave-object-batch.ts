@@ -27,7 +27,9 @@ import { applySamplerBias } from '../packages/renderer/src/models/TextureSampler
 import { setObjectClipCell } from '../packages/renderer/src/dreamweave/world/furnitureClip.js';
 import { perfSwitchOn } from '../packages/renderer/src/dreamweave/perf/perfSwitch.js';
 import { OBJECT_BATCH_DREAMWEAVE_DEFAULT, installObjectBatch, objectBatchOn } from '../packages/renderer/src/dreamweave/perf/objectBatch/index.js';
-import { EMPTY_CLASS_FRAMES, ObjectBatchRegistry, trimmedGeometry } from '../packages/renderer/src/dreamweave/perf/objectBatch/ObjectBatchRegistry.js';
+import { EMPTY_CLASS_FRAMES, ObjectBatchRegistry, RELEASE_AFTER_UNSEEN_FRAMES, trimmedGeometry } from '../packages/renderer/src/dreamweave/perf/objectBatch/ObjectBatchRegistry.js';
+import { OffscreenObjects, isOffscreenSuppressed, setOffscreenObjectsOverride } from '../packages/renderer/src/dreamweave/perf/offscreenObjects.js';
+import { installHiddenSubtreeMatrixSkip, refreshSubtree, setVisibleQuiet } from '../packages/renderer/src/scene/HiddenSubtreeMatrixSkip.js';
 import { OBJECT_BATCH_PROXY_LAYER, enableProxyLayer, proxyLayerInUse, restoreProxyLayers } from '../packages/renderer/src/dreamweave/perf/objectBatch/proxyLayer.js';
 import { patchBatchFragment, patchBatchVertex } from '../packages/renderer/src/dreamweave/perf/objectBatch/batchShader.js';
 import { MAX_GROUP_BYTES, MAX_LAYERS, MAX_REGISTRY_ARRAY_BYTES, TextureArrayGroup, maxLayersFor } from '../packages/renderer/src/dreamweave/perf/objectBatch/textureArrayGroup.js';
@@ -927,5 +929,81 @@ describe('object batch: registry-wide array budget and a safe dispose', () => {
     expect(proxyLayerInUse()).toBe(false);
     expect(mesh.layers.mask).toBe(1);
     expect(registry.batchClasses.size).toBe(0);
+  });
+});
+
+describe('object batch: a root suppressed off screen (dreamweave/perf/offscreenObjects.ts)', () => {
+  /** Camera at 1.5 m looking along `dir` (z sign). */
+  const camera = (dir: number): THREE.PerspectiveCamera => {
+    const cam = new THREE.PerspectiveCamera(65, 16 / 9, 0.1, 500);
+    cam.position.set(0, 1.5, 0);
+    cam.lookAt(0, 1.5, dir);
+    cam.updateMatrixWorld();
+    return cam;
+  };
+
+  it('keeps its parts registered however long it is off screen: turning back re-registers nothing; a real hide still releases', () => {
+    setOffscreenObjectsOverride(true);
+    try {
+      const r = rig();
+      installHiddenSubtreeMatrixSkip(r.scene);
+      const a = new THREE.Mesh(box(), sharedLambert(dataTexture(image(16, 16, 1), 16, 16)));
+      const b = new THREE.Mesh(box(), sharedLambert(dataTexture(image(16, 16, 2), 16, 16)));
+      const behind = addObject(r, [a], new THREE.Vector3(0, 0, 10));
+      const hiddenForGood = addObject(r, [b], new THREE.Vector3(0, 0, -10));
+      const list = r.roots.map((x) => ({ mesh: x.mesh, itemType: 0x10 }));
+      const off = new OffscreenObjects({ scene: r.scene, objects: () => list, hooks: { setVisibleQuiet, refreshSubtree } });
+      const step = (cam: THREE.PerspectiveCamera): void => { off.decide(cam); off.draw(cam, false, () => { r.registry.beginFrame(); }); };
+      // Both drawn first (camera toward +z sees `behind`; -z sees the other): both registered.
+      step(camera(1)); step(camera(-1));
+      expect(r.registry.isBatched(a)).toBe(true);
+      expect(r.registry.isBatched(b)).toBe(true);
+      const instA = r.registry.instanceOf(a)!;
+      const idA = instA.id, batchA = instA.batch;
+      // Face -z for well past the release age: `behind` is suppressed every frame; `hiddenForGood` is hidden by the game.
+      hiddenForGood.visible = false;
+      for (let f = 0; f < RELEASE_AFTER_UNSEEN_FRAMES + 30; f++) {
+        step(camera(-1));
+        expect(isOffscreenSuppressed(behind)).toBe(true);
+        expect(r.registry.isBatched(a), `frame ${f}`).toBe(true);
+        expect(batchA.getVisibleAt(idA)).toBe(false); // hidden while off screen, never drawn at a stale pose
+      }
+      expect(r.registry.isBatched(b)).toBe(false); // the ordinary release still runs
+      // Turn back: the same instance shows again, no new registration.
+      step(camera(1));
+      expect(isOffscreenSuppressed(behind)).toBe(false);
+      const back = r.registry.instanceOf(a)!;
+      expect(back.id).toBe(idA);
+      expect(back.batch).toBe(batchA);
+      expect(batchA.getVisibleAt(idA)).toBe(true);
+    } finally {
+      setOffscreenObjectsOverride(null);
+    }
+  });
+  it('a part detached from a root that stays suppressed is released as usual; the parts still under it stay registered', () => {
+    setOffscreenObjectsOverride(true);
+    try {
+      const r = rig();
+      installHiddenSubtreeMatrixSkip(r.scene);
+      const a = new THREE.Mesh(box(), sharedLambert(dataTexture(image(16, 16, 1), 16, 16)));
+      const b = new THREE.Mesh(box(), sharedLambert(dataTexture(image(16, 16, 2), 16, 16)));
+      const behind = addObject(r, [a, b], new THREE.Vector3(0, 0, 10));
+      const list = r.roots.map((x) => ({ mesh: x.mesh, itemType: 0x10 }));
+      const off = new OffscreenObjects({ scene: r.scene, objects: () => list, hooks: { setVisibleQuiet, refreshSubtree } });
+      const step = (cam: THREE.PerspectiveCamera): void => { off.decide(cam); off.draw(cam, false, () => { r.registry.beginFrame(); }); };
+      step(camera(1));
+      expect(r.registry.isBatched(a)).toBe(true);
+      expect(r.registry.isBatched(b)).toBe(true);
+      step(camera(-1));
+      expect(isOffscreenSuppressed(behind)).toBe(true);
+      // A part node removed from the root while it is off screen (an elided part, a replaced held item).
+      b.parent!.remove(b);
+      for (let f = 0; f < RELEASE_AFTER_UNSEEN_FRAMES + 30; f++) step(camera(-1));
+      expect(isOffscreenSuppressed(behind)).toBe(true);
+      expect(r.registry.isBatched(b)).toBe(false);
+      expect(r.registry.isBatched(a)).toBe(true);
+    } finally {
+      setOffscreenObjectsOverride(null);
+    }
   });
 });

@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { isOwnedWalkRoot } from '../dreamweave/perf/creatureWalk.js';
 
 /**
  * PERF.hidden-subtree-matrix-skip (2026-10-31) — the per-frame matrix walk
@@ -23,9 +24,10 @@ import * as THREE from 'three';
  * walk forces them on the next frame anyway.
  *
  * Kept exactly as three does it:
- *   - nodes whose class overrides updateMatrixWorld (ParticleSystem's
- *     object, ObjectLights) run their override every frame, hidden or not:
- *     those overrides re-sync their own visibility and instances;
+ *   - top-level nodes whose class overrides updateMatrixWorld run their
+ *     override every frame, hidden or not: today that is the scene-level
+ *     ObjectLightCarrier (effects/ObjectLights.ts), which re-syncs its own
+ *     visibility there (no particle class overrides it);
  *   - hidden nodes BELOW a visible top-level object (degrade-level holders
  *     inside a drawn NPC) are walked as before, so picking, which ray-casts
  *     a visible object's whole subtree, never meets a stale matrix;
@@ -42,9 +44,12 @@ type Node = THREE.Object3D & { [STALE]?: boolean; [VISIBLE]?: boolean; [HOOKED]?
 
 const baseUpdateMatrixWorld = THREE.Object3D.prototype.updateMatrixWorld;
 
-/** True when this node's class (or the node itself) replaces three's updateMatrixWorld. */
+/**
+ * True when this node's class (or the node itself) replaces three's updateMatrixWorld. A server object's owned walk
+ * (dreamweave/perf/creatureWalk.ts) computes three's matrices and has no behaviour of its own, so it is skipped when hidden like any node.
+ */
 function overridesUpdate(o: THREE.Object3D): boolean {
-  return o.updateMatrixWorld !== baseUpdateMatrixWorld;
+  return o.updateMatrixWorld !== baseUpdateMatrixWorld && !isOwnedWalkRoot(o);
 }
 
 /** Update `o`'s own local / world matrices exactly as Object3D.updateMatrixWorld does, without its children. Returns the force to hand them. */
@@ -79,6 +84,23 @@ function hookVisible(child: Node): void {
       }
     },
   });
+}
+
+/**
+ * Write `visible` without the accessor's catch-up: showing a stale subtree this way does NOT update it. For a hide that
+ * lasts only for one draw (dreamweave/perf/offscreenObjects.ts): the subtree stays marked stale, so the walk still forces
+ * it the first frame it is drawn, and refreshSubtree catches it up sooner when something must read it first.
+ */
+export function setVisibleQuiet(o: THREE.Object3D, v: boolean): void {
+  const n = o as Node;
+  if (n[HOOKED]) n[VISIBLE] = v;
+  else o.visible = v;
+}
+
+/** Bring `o`'s whole subtree up to date now and clear its stale mark (the accessor's catch-up, on demand). */
+export function refreshSubtree(o: THREE.Object3D): void {
+  (o as Node)[STALE] = false;
+  o.updateMatrixWorld(true);
 }
 
 /** Number of top-level subtrees the last walk skipped (diagnostics / tests). */

@@ -18,7 +18,9 @@
       "tent-a1a4"
     ],
     "captures": [
-      "ml-fight"
+      "ml-fight",
+      "ml-fight-replay",
+      "ml-fight-replay-combat"
     ],
     "autoplay": [
       "autoplay-fight"
