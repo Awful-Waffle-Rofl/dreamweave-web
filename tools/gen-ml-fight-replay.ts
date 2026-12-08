@@ -36,6 +36,7 @@
  */
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { CROWD_PREP, CROWD_REALM } from './gen-crowd-scenarios.ts';
 import { COMBAT_PREP } from './lib/combat-gate.ts';
 import { groundZ, ML_LANDBLOCK, outdoorCell } from './lib/ml-fight-terrain.ts';
@@ -278,4 +279,4 @@ function main(): number {
   return 0;
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) process.exit(main());
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) process.exit(main());
