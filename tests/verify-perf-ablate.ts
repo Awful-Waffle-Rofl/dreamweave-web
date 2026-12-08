@@ -415,7 +415,7 @@ describe('controls', () => {
   });
   it('doorway.planes: the control reads the cull\'s own counts (no renderBufferDirect wrapper), and drops once the stage is on; its base arm opens with ?doorwayplanes=0 (the stage is on by default)', async () => {
     const a = ablationByName('doorway.planes');
-    expect(a.baseParams).toEqual([['doorwayplanes', '0']]); // on by default: the base arm opens with it off
+    expect(a.baseParams).toEqual([['doorwayplanes', '0'], ['backdropclip', '0']]); // on by default: the base arm opens with it off
     // every other doorway row holds it off too, so each keeps pricing its own rule alone
     for (const n of ['doorway.flood', 'doorway.query', 'doorway.doorclose']) expect(ablationByName(n).baseParams, n).toContainEqual(['doorwayplanes', '0']);
     const w = rowWorld('doorway.planes');
@@ -618,14 +618,25 @@ describe('controls', () => {
   // (Ablation.baseParams), and apply refuses a base arm that still has the rule on (the delta would be on vs on).
   it('doorway rows open the page with their own rule AND every other rule they are not measuring explicitly off (the flood stays on for the query and door rows)', () => {
     // Each row holds every rule it is not measuring OFF too (review F1): the flood row both occlusion rules (rule 1 turns on with the flood), the rule rows the other rule; the flood stays on for them.
-    expect(ablationBaseParams(['doorway.flood'])).toEqual([['doorwayflood', '0'], ['doorwayquery', '0'], ['doorclose', '0'], ['doorwayplanes', '0']]);
-    expect(ablationBaseParams(['doorway.query'])).toEqual([['doorwayquery', '0'], ['doorclose', '0'], ['doorwayplanes', '0']]);
-    expect(ablationBaseParams(['doorway.doorclose'])).toEqual([['doorclose', '0'], ['doorwayquery', '0'], ['doorwayplanes', '0']]);
+    expect(ablationBaseParams(['doorway.flood'])).toEqual([['doorwayflood', '0'], ['doorwayquery', '0'], ['doorclose', '0'], ['doorwayplanes', '0'], ['backdropclip', '0']]);
+    expect(ablationBaseParams(['doorway.query'])).toEqual([['doorwayquery', '0'], ['doorclose', '0'], ['doorwayplanes', '0'], ['backdropclip', '0']]);
+    expect(ablationBaseParams(['doorway.doorclose'])).toEqual([['doorclose', '0'], ['doorwayquery', '0'], ['doorwayplanes', '0'], ['backdropclip', '0']]);
     // The planes stage is on by default (PR #312): every doorway row holds it off (the planes row itself opens with it off), so each prices only its own rule.
-    expect(ablationBaseParams(['doorway.planes'])).toEqual([['doorwayplanes', '0']]);
-    expect(ablationBaseParams(['doorway.query', 'doorway.doorclose'])).toEqual([['doorwayquery', '0'], ['doorclose', '0'], ['doorwayplanes', '0']]);
+    expect(ablationBaseParams(['doorway.planes'])).toEqual([['doorwayplanes', '0'], ['backdropclip', '0']]);
+    expect(ablationBaseParams(['doorway.query', 'doorway.doorclose'])).toEqual([['doorwayquery', '0'], ['doorclose', '0'], ['doorwayplanes', '0'], ['backdropclip', '0']]);
     expect(ablationBaseParams(['objects.anim', 'shadows.off'])).toEqual([]);
     for (const n of ['doorway.query', 'doorway.doorclose']) expect(ablationBaseParams([n]).map(([k]) => k), n).not.toContain('doorwayflood');
+  });
+  // The indoor backdrop clip is on by default (PR #343) and thins an indoor frame's backdrop in both arms of any row: a row that is not measuring it holds it off, so its base arm
+  // does not change with the other rows selected, and the clip's per-frame traversal is not priced into the rule (review of #343, F1).
+  it('every doorway row and terrain.cull opens the page with ?backdropclip=0, like the clip row itself; no other row asks for it', () => {
+    const pinned = ABLATIONS.filter((a) => (a.baseParams ?? []).some(([k, v]) => k === 'backdropclip' && v === '0')).map((a) => a.name).sort();
+    const owners = ABLATIONS.filter((a) => a.name.startsWith('doorway.') || a.name === 'terrain.cull' || a.name === 'indoor.backdropclip').map((a) => a.name).sort();
+    expect(owners).toEqual(['doorway.doorclose', 'doorway.flood', 'doorway.planes', 'doorway.query', 'indoor.backdropclip', 'terrain.cull']);
+    expect(pinned).toEqual(owners);
+    // one shared session: the pin is the same value everywhere, so selecting the clip row with any of them does not conflict, and selecting any of them alone holds the clip off
+    expect(ablationBaseParams(owners)).toContainEqual(['backdropclip', '0']);
+    for (const n of owners) expect(ablationBaseParams([n]), n).toContainEqual(['backdropclip', '0']);
   });
   it('two rows that need different values of one page switch cannot share a base arm (a synthetic pair; the real rows use distinct keys)', () => {
     const cat = [{ name: 'x.a', baseParams: [['k', '0']] as const }, { name: 'x.b', baseParams: [['k', '1']] as const }, { name: 'x.c', baseParams: [['k', '0']] as const }];

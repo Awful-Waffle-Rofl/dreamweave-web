@@ -101,7 +101,13 @@ export interface IndoorViewContext {
 export type BackdropClipSwitch = 0 | 1 | 2;
 export interface BackdropClipMode { clip: BackdropClipSwitch }
 
-/** What a hook is given for one backdrop pass: the frame's openings (NDC rectangles, unpadded) and the passes of the scene's top-level children. */
+/**
+ * What a hook is given for one backdrop pass: the frame's openings (NDC rectangles, unpadded) and the passes of the scene's top-level children.
+ *
+ * REUSE CONTRACT: renderIndoorView hands every hook the SAME object each frame (`frameScratch`, so the clip-on path makes no frame literal), and blanks it when `begin` returns
+ * or throws: scene and camera become null and the arrays empty. A hook reads it during the call and must not keep the object, or its arrays, past it. The arrays are the
+ * pass's own scratch too: copy anything that has to outlive the call. Not re-entrant (renderIndoorView has one caller, the scene manager's frame).
+ */
 export interface BackdropClipFrame {
   scene: THREE.Scene;
   camera: THREE.Camera;
