@@ -6,7 +6,7 @@ export const FOLDER_COPY = {
   chooseFolderButton: 'Choose folder',
   copyFilesButton: 'Copy files',
   reconnectTitle: 'Reconnect your game folder',
-  reconnectText: 'DreamWeave reads the game files from "{name}". Your browser needs your permission to read that folder again.',
+  reconnectText: 'DreamWeave reads the game files from "{name}". Your browser needs your permission to read that folder again. If it offers "Allow on every visit", choose that so it stops asking each visit.',
   allowButton: 'Allow access',
   otherFolderButton: 'Choose a different folder',
   folderProblemText: 'The game files in "{name}" could not be used: {reason}. Choose the folder again, or get the game files another way.',
