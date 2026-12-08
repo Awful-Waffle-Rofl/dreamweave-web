@@ -546,17 +546,26 @@ export class LauncherScreen {
 
     // AGPL-3.0 §13 source offer: a plain link in the gap between the
     // Custom… and CREDITS plates, below the ENTER circle.
+    // DreamWeave fork: the DreamWeave edition shows the offer as plain text, with no
+    // direct link to the repository (owner ruling 2026-12-07).
     if (this.opts.sourceUrl) {
-      const src = document.createElement('a');
+      const dw = isDreamWeave();
+      let src: HTMLElement;
+      if (dw) {
+        src = document.createElement('div');
+      } else {
+        const a = document.createElement('a');
+        a.href = this.opts.sourceUrl;
+        a.target = '_blank';
+        a.rel = 'noopener noreferrer';
+        src = a;
+      }
       src.className = 'launcher-source';
-      src.href = this.opts.sourceUrl;
-      src.target = '_blank';
-      src.rel = 'noopener noreferrer';
       Object.assign(src.style, {
         position: 'absolute', left: '236px', top: '566px', width: '230px',
         textAlign: 'center', textDecoration: 'none', zIndex: '2',
       });
-      src.appendChild(this.kit.text('Source code (AGPL-3.0)', LAUNCHER_TEXT.body, { color: this.dim }));
+      src.appendChild(this.kit.text(dw ? 'Source available on request (AGPL-3.0)' : 'Source code (AGPL-3.0)', LAUNCHER_TEXT.body, { color: this.dim }));
       inner.appendChild(src);
     }
 
