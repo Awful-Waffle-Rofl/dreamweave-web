@@ -73,10 +73,10 @@ Read `NOTICE.md` for what this fork is and is not.
 - Every vitest run passes a machine-wide lock and a free-memory gate (`tests/_harness/suite-guard.ts`), so
   even a single-file run can wait behind another session's full run. `ACJS_TEST_LOCK=0` skips both; use it
   only for targeted single files, never for full runs on a shared machine.
-  The lock is not a queue: a waiting run polls once a second with no deadline (`suite-guard.ts:87-94`), so a
+  The lock is not a queue: a waiting run polls once a second with no deadline (the wait loop in `suite-guard.ts`), so a
   `timeout` around `npm test` counts the wait too. Two agents on dreamweave-web#205 and #213 (2026-12-04) each
   lost full runs to exit 124 right after getting the lock, after waiting about 45 minutes. Budget a full run as
-  wait plus run, or check `/tmp/acjs-vitest.lock/owner.json` first. When the full baseline cannot get the lock,
+  wait plus run, or check `/tmp/acjs-vitest.lock/owner.json` first (it carries `scope`, `budgetSec` and `expectedEndAt`; the wait line prints them, and `ACJS_TEST_BUDGET_SEC=<secs>` lets a run declare its budget, else a wrapping `timeout <secs>` is detected on Linux). When the full baseline cannot get the lock,
   rerun only the branch's failing files at the base commit: an identical failing set there is the comparison.
 - `mountGameUI()` replaces the global `Event` with happy-dom's, so dispatch `new H.win.Event(...)`, not a bare
   `new Event`. A test that focuses `#chat-input` (for example through `startTell`) must blur it in `afterEach`:

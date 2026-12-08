@@ -46,7 +46,122 @@ function pidAlive(pid: number): boolean {
   try { process.kill(pid, 0); return true; } catch (e) { return (e as NodeJS.ErrnoException).code === 'EPERM'; }
 }
 
-function readOwner(): { pid: number; cwd: string; started: string } | null {
+/** owner.json. The first three fields are read by perf-preflight.ts and live-gate.sh: only ever ADD fields. */
+export interface LockOwner {
+  pid: number;
+  cwd: string;
+  started: string;
+  /** "full", or "scoped: N files" / "scoped: -t filter". Absent in records from older runs. */
+  scope?: string;
+  /** Declared (ACJS_TEST_BUDGET_SEC) or detected (wrapping `timeout`) wall-clock budget; null when unknown. */
+  budgetSec?: number | null;
+  /** started + budgetSec, ISO; null when the budget is unknown. */
+  expectedEndAt?: string | null;
+}
+
+// Long flags that consume the next argv token as their value (so it is not a file filter).
+const VALUE_FLAGS = new Set([
+  '--reporter', '--outputFile', '--config', '--root', '--project', '--shard', '--pool', '--maxWorkers',
+  '--minWorkers', '--testNamePattern', '--testTimeout', '--hookTimeout', '--dir', '--environment',
+  '--mode', '--logHeapUsage', '--coverage.reporter', '--retry', '--sequence.seed', '--bail',
+]);
+const VALUE_SHORT = new Set(['-t', '-c', '-r']);
+const VITEST_COMMANDS = new Set(['run', 'watch', 'dev', 'related', 'bench', 'list']);
+
+/** "full" when no file filters are on the vitest argv, else "scoped: N files" (or "scoped: -t filter"). */
+export function deriveScope(argv: readonly string[]): string {
+  const i = argv.findIndex((a) => /(^|[\\/])vitest(\.m?js)?$/.test(a));
+  const rest = i >= 0 ? argv.slice(i + 1) : argv.slice(2);
+  const files: string[] = [];
+  let namePattern = false;
+  for (let k = 0; k < rest.length; k++) {
+    const a = rest[k];
+    if (a === '--') { files.push(...rest.slice(k + 1)); break; }
+    if (a.startsWith('-')) {
+      if (a === '-t' || a === '--testNamePattern' || a.startsWith('--testNamePattern=')) namePattern = true;
+      if ((VALUE_FLAGS.has(a) || VALUE_SHORT.has(a)) && !a.includes('=')) k++;
+      continue;
+    }
+    if (files.length === 0 && VITEST_COMMANDS.has(a) && k === 0) continue;
+    files.push(a);
+  }
+  if (files.length > 0) return `scoped: ${files.length} file${files.length === 1 ? '' : 's'}`;
+  return namePattern ? 'scoped: -t filter' : 'full';
+}
+
+/** Seconds from a `timeout [opts] DURATION cmd...` cmdline (argv tokens), or null if it is not a timeout wrapper. */
+export function parseTimeoutArgv(argv: readonly string[]): number | null {
+  if (argv.length === 0 || !/(^|\/)timeout$/.test(argv[0])) return null;
+  for (let k = 1; k < argv.length; k++) {
+    const a = argv[k];
+    if (a === '-k' || a === '-s' || a === '--kill-after' || a === '--signal') { k++; continue; }
+    if (a.startsWith('-')) continue;
+    return durationSec(a);
+  }
+  return null;
+}
+
+/** GNU duration: number with optional s/m/h/d suffix. */
+export function durationSec(text: string): number | null {
+  const m = /^(\d+(?:\.\d+)?)([smhd]?)$/.exec(text);
+  if (!m) return null;
+  const mult = { '': 1, s: 1, m: 60, h: 3600, d: 86400 }[m[2] as '' | 's' | 'm' | 'h' | 'd'];
+  return Math.round(Number(m[1]) * mult);
+}
+
+/** Best effort: walk up to 6 ancestors via /proc looking for a `timeout` wrapper. Linux only; null elsewhere. */
+function detectTimeoutBudgetSec(): number | null {
+  if (process.platform !== 'linux') return null;
+  try {
+    let pid = process.ppid;
+    for (let depth = 0; depth < 6 && pid > 1; depth++) {
+      const argv = readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0').filter(Boolean);
+      const sec = parseTimeoutArgv(argv);
+      if (sec !== null) return sec;
+      const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
+      pid = Number(stat.slice(stat.lastIndexOf(')') + 2).split(' ')[1]);
+    }
+  } catch { /* best effort */ }
+  return null;
+}
+
+/** Pure: the owner.json record for a run that just took the lock. */
+export function buildOwnerRecord(
+  o: { pid: number; cwd: string; now: Date; argv: readonly string[]; envBudgetSec?: string; detectedBudgetSec?: number | null },
+): LockOwner {
+  const env = o.envBudgetSec !== undefined && o.envBudgetSec !== '' ? Number(o.envBudgetSec) : NaN;
+  const budgetSec = Number.isFinite(env) && env > 0 ? env : (o.detectedBudgetSec ?? null);
+  return {
+    pid: o.pid,
+    cwd: o.cwd,
+    started: o.now.toISOString(),
+    scope: deriveScope(o.argv),
+    budgetSec,
+    expectedEndAt: budgetSec === null ? null : new Date(o.now.getTime() + budgetSec * 1000).toISOString(),
+  };
+}
+
+function fmtDur(ms: number): string {
+  const s = Math.max(0, Math.round(ms / 1000));
+  return s >= 3600 ? `${Math.floor(s / 3600)}h${String(Math.floor((s % 3600) / 60)).padStart(2, '0')}m`
+    : s >= 60 ? `${Math.floor(s / 60)}m${String(s % 60).padStart(2, '0')}s` : `${s}s`;
+}
+
+const hhmm = (d: Date) => `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+
+/** Pure: the line a waiting run prints. */
+export function formatWaitLine(lockDir: string, o: Partial<LockOwner> | null, now: Date, waitedMs: number): string {
+  const startedMs = o?.started ? Date.parse(o.started) : NaN;
+  const held = Number.isNaN(startedMs) ? 'held for ?' : `held for ${fmtDur(now.getTime() - startedMs)}`;
+  const endMs = o?.expectedEndAt ? Date.parse(o.expectedEndAt) : NaN;
+  const budget = Number.isNaN(endMs)
+    ? 'budget unknown'
+    : endMs <= now.getTime() ? 'budget already elapsed (holder may be stuck)'
+      : `budget ends in ~${Math.max(1, Math.round((endMs - now.getTime()) / 60000))}m (at ${hhmm(new Date(endMs))})`;
+  return `[suite-guard] another vitest run holds ${lockDir} (pid ${o?.pid ?? '?'}, ${o?.cwd ?? '?'}, ${o?.scope ?? 'scope ?'}, ${held}, ${budget}); you have waited ${fmtDur(waitedMs)}`;
+}
+
+function readOwner(): LockOwner | null {
   try { return JSON.parse(readFileSync(OWNER, 'utf8')); } catch { return null; }
 }
 
@@ -72,7 +187,10 @@ function tryAcquire(): boolean {
     }
     return false;
   }
-  writeFileSync(OWNER, JSON.stringify({ pid: process.pid, cwd: process.cwd(), started: new Date().toISOString() }));
+  writeFileSync(OWNER, JSON.stringify(buildOwnerRecord({
+    pid: process.pid, cwd: process.cwd(), now: new Date(), argv: process.argv,
+    envBudgetSec: process.env.ACJS_TEST_BUDGET_SEC, detectedBudgetSec: detectTimeoutBudgetSec(),
+  })));
   return true;
 }
 
@@ -86,10 +204,7 @@ export default async function setup(): Promise<() => void> {
 
   let waited = 0;
   while (!tryAcquire()) {
-    if (waited % 15000 === 0) {
-      const o = readOwner();
-      console.log(`[suite-guard] another vitest run holds ${LOCK_DIR} (pid ${o?.pid ?? '?'}, ${o?.cwd ?? '?'}, since ${o?.started ?? '?'}); waiting…`);
-    }
+    if (waited % 15000 === 0) console.log(formatWaitLine(LOCK_DIR, readOwner(), new Date(), waited));
     await sleep(1000);
     waited += 1000;
   }
