@@ -16,7 +16,8 @@
 import { loadScenario, gotoScenarioTask, type PerfPage, type PerfScenario } from './lib/perf-scenario.ts';
 import { RealmError, restoreRealmTask } from './lib/perf-realm.ts';
 import { idleOverrideProblem, runLive } from './lib/perf-preflight.ts';
-import { CrowdTargetError, assertLocalCrowdPage, assertLocalCrowdTarget, cleanupCrowdTask, hasCrowd, sweepCrowdTask } from './lib/crowd-spawn.ts';
+import { CrowdTargetError, assertLocalCrowdPage, assertLocalCrowdTarget, cleanupCrowdTask, godOwedPath, hasCrowd, sweepCrowdTask } from './lib/crowd-spawn.ts';
+import { existsSync, unlinkSync } from 'node:fs';
 import { resetLiveOpts } from './perf-world-reset.ts';
 import { perfLoginUrl } from './lib/perf-login-url.ts';
 import { COMBAT_RESTORE } from './lib/combat-gate.ts';
@@ -82,9 +83,15 @@ export async function restoreSession(page: PerfPage, o: RestoreOptions, scenario
     }
   } finally {
     if (o.restore && !notLocal) {
-      // A combat scenario in the list (population.combat) also leaves the character in god mode: `@ungod` goes first, before the usual `@attackable on` and realm 0.
-      const before = scenarios.some((s) => s.population.combat === true) ? COMBAT_RESTORE : undefined;
-      try { const r = await restoreRealmTask(page, { log: d.log, homeTeleport: home?.teleport, ...(before ? { before } : {}), ...d.realm }); d.log(`restored: @attackable on, realm ${r.id} (${r.line})`); }
+      // `@ungod` goes first, before the usual `@attackable on` and realm 0, whenever the character may be a god: the GOD-OWED marker (a goto of a combat scenario writes it before it sends `@god`,
+      // whatever `--crowd` name this restore was given: the combat and standing replays share one ledger) or a combat scenario in the list. Read AFTER the removals, whose goto may have sent `@god`.
+      const godMarker = godOwedPath();
+      const godOwed = existsSync(godMarker) || scenarios.some((s) => s.population.combat === true);
+      try {
+        const r = await restoreRealmTask(page, { log: d.log, homeTeleport: home?.teleport, ...(godOwed ? { before: COMBAT_RESTORE } : {}), ...d.realm });
+        if (godOwed) { try { unlinkSync(godMarker); } catch (e) { if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e; } }
+        d.log(`restored: ${godOwed ? '@ungod, ' : ''}@attackable on, realm ${r.id} (${r.line})`);
+      }
       catch (e) { if (e instanceof RealmError) { d.err(`[perf-crowd-restore] realm 0 did not read back: ${e.message}`); } else { d.err(`[perf-crowd-restore] the restore failed: ${(e as Error).message}`); } code = 3; }
     }
   }

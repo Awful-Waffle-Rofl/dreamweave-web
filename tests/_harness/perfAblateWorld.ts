@@ -102,10 +102,16 @@ export interface WorldSpec {
     idle?: boolean;
     /** Remote collision transitions per frame (default 6). */
     transitionsPerFrame?: number;
+    /** Transitions run only every this many frames (default 1: every frame): a pack that stands in melee moves in bursts. */
+    transitionEvery?: number;
     /** Chat lines appended per frame (default 0.5). */
     chatLinesPerFrame?: number;
     /** Live particle emitters (default 3). */
     particleSystems?: number;
+    /** Emitter life in updates (SpellEffects.update reaps a system whose isDone is true: 0 = endless, the default). */
+    particleLifeFrames?: number;
+    /** A new emitter is added every this many frames (0 = never, the default): hit and spell effects of a fight. */
+    particleSpawnEvery?: number;
     /** The overlay toggles are on (default true). */
     overlayActive?: boolean;
     transitionMs?: number; chatAppendMs?: number; overlayMs?: number; particleMs?: number;
@@ -134,7 +140,7 @@ export interface FakeWorld {
   };
   gameUI: { container: { style: { visibility: string }; tagName: string }; updateHUD(): void; calls: number; appendLineToTab(windowId: number, makeLine: unknown): void; lines: number };
   /** The fight-only handles on `window.__ac` (see WorldSpec.fight). */
-  fight: { overlay: { frame(nowMs: number): void; calls: number; active: boolean }; spellEffects: { update(dt: number): void; calls: number; activeParticleSystems: Array<{ system: { update(dt: number): void; updates: number }; parent: unknown }> } };
+  fight: { overlay: { frame(nowMs: number): void; calls: number; active: boolean }; spellEffects: { update(dt: number): void; calls: number; activeParticleSystems: Array<{ system: { update(dt: number): void; updates: number }; parent: unknown }> }; disposed(): number };
   /** Deliver one long-animation-frame (and a longtask of the same length) to every observer a page task has registered (needs spec.fight.observers). */
   longFrame(ms: number): void;
   sceneManager: { scene: THREE.Scene; renderer: any; frameHook: ((r: unknown, draw: () => void) => void) | null };
@@ -281,7 +287,8 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
 
   const fight = spec.fight ?? {};
   const fightIdle = fight.idle === true;
-  const transitionsPerFrame = fight.transitionsPerFrame ?? 6, transitionMs = fight.transitionMs ?? 0;
+  const transitionsPerFrame = fight.transitionsPerFrame ?? 6, transitionMs = fight.transitionMs ?? 0, transitionEvery = fight.transitionEvery ?? 1;
+  let animFrames = 0;
   const chatPerFrame = fightIdle ? 0 : fight.chatLinesPerFrame ?? 0.5, chatAppendMs = fight.chatAppendMs ?? 0;
   const overlayMs = fight.overlayMs ?? 0, particleMs = fight.particleMs ?? 0;
 
@@ -307,7 +314,7 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
       for (const [, a] of this.animatedObjects) { a.update(dt); advance(FAKE_COSTS.animPerAnimated); }
       this.updateProjectiles(dt);
       // transitionFor (:3635): each remote move runs one collision transition while the static world is set (inside the real updateAnimations, so objects.anim removes them too).
-      if (this.remoteTransitionWorld && !fightIdle) { for (let i = 0; i < transitionsPerFrame; i++) { this.transitionStats.runs++; advance(transitionMs); } }
+      if (this.remoteTransitionWorld && !fightIdle && animFrames++ % transitionEvery === 0) { for (let i = 0; i < transitionsPerFrame; i++) { this.transitionStats.runs++; advance(transitionMs); } }
     }
   }
   const som = new FakeServerObjectManager();
@@ -331,12 +338,23 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
   }
   const combatOverlay = new FakeCombatOverlay();
   // SpellEffects (effects/SpellEffects.ts:33): `activeParticleSystems` (private) and the PROTOTYPE method update(dt), which advances each ParticleSystem (a prototype update).
-  class FakeParticleSystem { updates = 0; update(_dt: number): void { this.updates++; advance(particleMs); } }
+  const particleLife = fight.particleLifeFrames ?? 0, particleSpawnEvery = fight.particleSpawnEvery ?? 0;
+  // isDone as ParticleSystem's: true once the emitter has run its life (it only advances inside update, so a stubbed update never ends one).
+  class FakeParticleSystem { updates = 0; get isDone(): boolean { return particleLife > 0 && this.updates >= particleLife; } update(_dt: number): void { this.updates++; advance(particleMs); } dispose(): void { disposed++; } }
   class FakeSpellEffects {
     calls = 0;
     activeParticleSystems: Array<{ system: FakeParticleSystem; parent: unknown }> = Array.from({ length: fightIdle ? 0 : fight.particleSystems ?? 3 }, () => ({ system: new FakeParticleSystem(), parent: null }));
-    update(dt: number): void { this.calls++; for (const ps of this.activeParticleSystems) ps.system.update(dt); }
+    // SpellEffects.update (effects/SpellEffects.ts:125-139): advance every emitter, and REAP the ones that are done (removeFromParent, dispose, splice).
+    update(dt: number): void {
+      this.calls++;
+      for (let i = this.activeParticleSystems.length - 1; i >= 0; i--) {
+        const ps = this.activeParticleSystems[i];
+        ps.system.update(dt);
+        if (ps.system.isDone) { ps.system.dispose(); this.activeParticleSystems.splice(i, 1); }
+      }
+    }
   }
+  let disposed = 0;
   const spellEffects = new FakeSpellEffects();
 
   const canvas = spec.canvas ?? { width: 1568, height: 775 };
@@ -474,6 +492,7 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
     framePhases.mark(PHASE.physics);
     som.updateAnimations(1 / 60);
     framePhases.mark(PHASE.anim);
+    if (particleSpawnEvery > 0 && frameNo % particleSpawnEvery === 0) spellEffects.activeParticleSystems.push({ system: new FakeParticleSystem(), parent: null });
     spellEffects.update(1 / 60); // main.ts:23245 (the fx phase)
     framePhases.mark(PHASE.fx);
     som.updateInteriorVisibility(); // main.ts:22541: every frame, before the draw, in the stream phase
@@ -520,7 +539,7 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
 
   return {
     page, scene, clock: () => clock, som, gameUI, sceneManager, renderer, tick,
-    fight: { overlay: combatOverlay, spellEffects },
+    fight: { overlay: combatOverlay, spellEffects, disposed: () => disposed },
     longFrame(ms: number): void { for (const o of observers) o.queue.push({ entryType: o.type, duration: ms, blockingDuration: Math.max(0, ms - 50) }); },
     /** Streaming creates a pool mesh (the mesh count is not fixed): it takes the current flag, and the rebuild hook sees it while culling is on. */
     growTerrainPool(): THREE.Mesh { const t = mesh(''); t.frustumCulled = terrainCullOn; terrainMeshes.push(t); add(t); if (terrainCullOn) terrainHook?.(t); return t; },

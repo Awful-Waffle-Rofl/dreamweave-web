@@ -245,7 +245,7 @@ const NOTES = [
   'objects.hidden replaces ServerObjectManager.applyVisibility while applied: the frame loop re-derives every object\'s mesh.visible each frame (updateInteriorVisibility), which showed the hidden meshes again in the first live run. For a remote object the replacement hides the mesh and skips the real call (the real call would set visible true and the hidden-subtree matrix skip would then walk the stale subtree in the stream phase), so the row sheds draw submission, the matrix walk and applyVisibility\'s per-object cost, plus every per-frame consumer that gates on mesh.visible (nametags, quest markers, picking, weapon lights). The other hidden kinds rely on the game not rewriting `visible`; their control refuses the row when it does.',
   'renderer is the WebGL renderer string (UNMASKED_RENDERER_WEBGL), canvas size and DPR the run measured on; a software rasteriser is refused. baseWorkMs is the base work ms per frame, the scale the deltas sit against. attended: true means the owner was at the machine (idle minimum 0).',
   'a row with a `meter` (chat.append.off) pays a cost OUTSIDE the frame loop, which the per-frame work metric cannot see: its row carries the meter\'s readings for the base arm beside the ablated arm (lines per second, ms inside the real call, long-animation-frame and long-task totals) and the rAF and frame-interval p50/p95 of both arms; read those, not `work`, for such a row.',
-  'a COMBAT scenario (population.combat) is a moving crowd by design: the stationarity refusal is replaced by a combat gate (creatures engaged and chat lines appended in every slice), `combat` in ablate.json records it, and `crowd` keeps the standing-crowd reading as information only. A combat number is never comparable with a standing one.',
+  'a COMBAT scenario (population.combat) is a moving crowd by design: the stationarity refusal is replaced by a combat gate (at least 5 creatures in melee range and chat lines appended in every slice, and the crowd at its planned size throughout), `combat` in ablate.json records it, and `crowd` keeps the standing-crowd reading as information only. A combat number is never comparable with a standing one.',
   'sceneDiff is every scene node that differed between before-apply and after-revert (informational: a live scene changes by itself); restore is the check that refuses.',
 ];
 
@@ -352,7 +352,8 @@ async function sessionBody(opts: AblateOptions, deps: PerfAblateDeps, scenario: 
   // The crowd must be where the run began: a creature that walked or died makes the later slices a different scene than the earlier ones.
   const crowdEnd = crowdStart && deps.crowdSnapshot ? await deps.crowdSnapshot(session.page, scenario) : null;
   const crowd = crowdStart ? judgeStationarity(crowdStart, crowdEnd ?? { members: [], posHash: 'none' }) : null;
-  const combat = combatRun ? judgeCombat(records, crowd) : null;
+  const expectedCrowd = scenario.population?.expect ? Object.values(scenario.population.expect.byWcid).reduce((a, b) => a + b, 0) : undefined;
+  const combat = combatRun ? judgeCombat(records, crowd, COMBAT_ENGAGE_M, expectedCrowd) : null;
   const analysis = analyze(records, ablations, { cycles: opts.slices, seed: opts.seed });
   const rows: AblateResult['ablations'] = {};
   for (const a of ablations) rows[a.name] = { ...analysis.ablations[a.name], describe: a.describe };

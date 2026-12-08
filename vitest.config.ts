@@ -25,7 +25,7 @@ export default defineConfig({
   },
   test: {
     // A real RESTORE-OWED marker (perf-lab night step) makes every perf goto repair the account and delete the marker: tests must never see it.
-    env: { PERF_RESTORE_OWED_FILE: '/nonexistent-dir/dw-restore-owed-vitest' },
+    env: { PERF_RESTORE_OWED_FILE: '/nonexistent-dir/dw-restore-owed-vitest', PERF_GOD_OWED_FILE: '/nonexistent-dir/dw-god-owed-vitest' },
     testTimeout: 30000,
     // beforeAll hooks that import + construct the real GameUI under happy-dom
     // can exceed the 10 s default when the whole suite runs in parallel.

@@ -22,7 +22,7 @@ import { DEFAULT_SLICES, EXIT_REFUSED, EXIT_USAGE, defaultDeps, formatSummary, l
 import { EXIT_PREFLIGHT_ERROR, EXIT_PREFLIGHT_SKIP, withLiveLock, type PreflightResult } from '../tools/lib/perf-preflight.ts';
 import type { SettleGateResult } from '../tools/lib/population.ts';
 import { CrowdSpawnError, CrowdTargetError, type CrowdSnapshot } from '../tools/lib/crowd-spawn.ts';
-import { judgeCombat, probeCombat } from '../tools/lib/combat-gate.ts';
+import { COMBAT_MIN_ENGAGED, judgeCombat, probeCombat } from '../tools/lib/combat-gate.ts';
 import type { PerfScenario, PinReport, PinState } from '../tools/lib/perf-scenario.ts';
 import * as THREE from 'three';
 import { FAKE_COSTS, FAKE_GPU, FULL_WORLD, createFakeWorld, pageFlagsFor, type FakeObject, type WorldSpec } from './_harness/perfAblateWorld.ts';
@@ -690,6 +690,10 @@ describe('controls', () => {
     expect(judgeControl(zero, [], [0]).ok).toBe(false);
     expect(judgeControl(zero, [5], []).ok).toBe(false);
     expect(judgeControl(zero, [Number.NaN], [0]).ok).toBe(false);
+    // a missing ablated reading is a refusal when the base had something to remove, and vacuous data when it had not
+    expect(judgeControl(zero, [3], [Number.NaN])).toMatchObject({ ok: false });
+    expect((judgeControl(zero, [3], [Number.NaN]) as { vacuous?: boolean }).vacuous).toBeUndefined();
+    expect(judgeControl(zero, [0], [Number.NaN])).toMatchObject({ ok: false, vacuous: true });
     expect(judgeControl(zero, [5], [Number.POSITIVE_INFINITY]).ok).toBe(false);
     expect(judgeControl({ kind: 'dropBy', frac: 0.95 }, [100], [4]).ok).toBe(true);
     expect(judgeControl({ kind: 'dropBy', frac: 0.95 }, [100], [6]).ok).toBe(false);
@@ -1187,6 +1191,8 @@ describe('perf-ablate CLI', () => {
     const combatScenario = { name: 'combat-view', teleport: TELE, population: { mode: 'live', combat: true } } as unknown as PerfScenario;
     const near = (guid: number, d = 2) => member(guid, OX + d, OZ);
     const far = (guid: number) => member(guid, OX + 30, OZ);
+    /** n members `d` m from the character (a surrounded character at 2 m, a pack still closing in at 8 m). */
+    const pack = (n: number, d: number, first = 1) => Array.from({ length: n }, (_, i) => member(first + i, OX + d, OZ + i * 0.1));
     const withCombat = (world: ReturnType<typeof createFakeWorld>, reads: CrowdSnapshot[], over: Partial<PerfAblateDeps> = {}) => {
       const calls: number[] = [];
       const { d, logs } = deps(world, { loadScenario: () => combatScenario, crowdSnapshot: async () => { calls.push(1); return reads[Math.min(calls.length - 1, reads.length - 1)]; }, ...over });
@@ -1196,7 +1202,7 @@ describe('perf-ablate CLI', () => {
 
     it('a fight in every slice: a pack that MOVED 20 m (the standing gate would refuse it) passes with exit 0, and the verdict, the opt-out and the standing reading are all in ablate.json and the summary', async () => {
       const w = createFakeWorld(FIGHTING);
-      const start = crowdSnap([near(1, 8), far(2)]), end = crowdSnap([near(1, 1.5), near(2, 3)]);
+      const start = crowdSnap(pack(6, 8)), end = crowdSnap(pack(6, 2));
       // the same reads WITHOUT population.combat refuse the run: the opt-out is what changes the exit, nothing else
       const standing = await runAblate(opts(), deps(createFakeWorld(FIGHTING), { crowdSnapshot: async () => start }).d);
       expect(standing.exitCode).toBe(0); // (identical reads: stationary)
@@ -1206,10 +1212,10 @@ describe('perf-ablate CLI', () => {
       expect(r.exitCode).toBe(0);
       const res = r.result!;
       expect(res.crowd).toMatchObject({ stationary: false }); // the standing reading is still recorded
-      expect(res.combat).toMatchObject({ mode: 'combat', ok: true, rangeM: 4, reasons: [] });
-      expect(res.combat!.engagedMin).toBeGreaterThan(0);
+      expect(res.combat).toMatchObject({ mode: 'combat', ok: true, rangeM: 4, reasons: [], startCount: 6, endCount: 6, membersMin: 6 });
+      expect(res.combat!.engagedMin).toBeGreaterThanOrEqual(5);
       expect(res.combat!.baseLinesMin!).toBeGreaterThan(0);
-      expect(res.combat!.movedM!).toBeGreaterThan(0.5);
+      expect(res.combat!.movedM!).toBeGreaterThan(5.9);
       expect(logs.join('\n')).toMatch(/COMBAT scenario: the stationarity refusal is off, the combat gate is armed/);
       expect(logs.join('\n')).toMatch(/combat gate: a fight happened in every slice/);
       expect(logs.join('\n')).not.toMatch(/NOT stationary, the run is untrusted/);
@@ -1220,7 +1226,7 @@ describe('perf-ablate CLI', () => {
     });
     it('the SAME moving reads with population.combat absent still refuse (exit 3): the default of every existing scenario is unchanged', async () => {
       const w = createFakeWorld(FIGHTING);
-      const reads = [crowdSnap([near(1, 8)]), crowdSnap([near(1, 1.5)])];
+      const reads = [crowdSnap(pack(6, 8)), crowdSnap(pack(6, 2))];
       let n = 0;
       const { d } = deps(w, { crowdSnapshot: async () => reads[Math.min(n++, 1)] });
       const r = await runAblate(opts(), d);
@@ -1234,13 +1240,13 @@ describe('perf-ablate CLI', () => {
       const r = await runAblate(opts(), d);
       expect(r.exitCode).toBe(EXIT_REFUSED);
       expect(r.result!.combat).toMatchObject({ ok: false, engagedMin: 0 });
-      expect(r.result!.combat!.reasons.join('\n')).toMatch(/no creature within 4 m of the character: the pack is not fighting/);
+      expect(r.result!.combat!.reasons.join('\n')).toMatch(/fewer than 5 creatures within 4 m of the character .*the pack is not fighting/);
       expect(logs.join('\n')).toMatch(/combat gate FAILED, the run is untrusted/);
       expect(formatSummary(r.result!).join('\n')).toMatch(/GATE FAILED \(untrusted\)/);
     });
     it('VACUOUS CHAT: creatures in range but no combat line appended in any base slice refuses the run', async () => {
       const w = createFakeWorld({ ...FULL_WORLD, fight: { idle: true } } as WorldSpec);
-      const { d } = withCombat(w, [crowdSnap([near(1)])]);
+      const { d } = withCombat(w, [crowdSnap(pack(6, 2))]);
       const r = await runAblate(opts(), d);
       expect(r.exitCode).toBe(EXIT_REFUSED);
       expect(r.result!.combat!.reasons.join('\n')).toMatch(/base slice\(s\) appended no chat line/);
@@ -1256,23 +1262,65 @@ describe('perf-ablate CLI', () => {
     it('only the stationarity refusal is relaxed: a failing control, a pins drift or an all-vacuous run still refuse a combat scenario', async () => {
       const w = createFakeWorld(FIGHTING);
       const drift = { held: false, checks: [{ pin: 'preset', want: 'high', got: 'low', ok: false }], state: {} as PinState } as PinReport;
-      const { d } = withCombat(w, [crowdSnap([near(1)])], { readPins: async () => drift });
+      const { d } = withCombat(w, [crowdSnap(pack(6, 2))], { readPins: async () => drift });
       expect((await runAblate(opts(), d)).exitCode).toBe(EXIT_REFUSED);
     });
     it('the combat run meters chat on every slice (so the gate has its numbers) and leaves the chat prototype as it found it', async () => {
       const w = createFakeWorld(FIGHTING);
       const proto = Object.getPrototypeOf(w.gameUI) as Record<string, unknown>; const fn = proto.appendLineToTab;
-      const { d } = withCombat(w, [crowdSnap([near(1)])]);
+      const { d } = withCombat(w, [crowdSnap(pack(6, 2))]);
       const r = await runAblate(opts(), d);
       expect(r.result!.combat!.lines.every((n) => typeof n === 'number')).toBe(true);
       expect(proto.appendLineToTab).toBe(fn);
+    });
+    it('SHORT CREW: 49 planned but 40 gone by the end of the run (the survivors fight, chat flows) refuses the run, naming the gone members; the fight numbers are kept', async () => {
+      const w = createFakeWorld(FIGHTING);
+      const { d, logs } = withCombat(w, [crowdSnap(pack(10, 2)), ...Array.from({ length: 60 }, () => crowdSnap(pack(6, 2)))]);
+      const r = await runAblate(opts(), d);
+      expect(r.exitCode).toBe(EXIT_REFUSED);
+      expect(r.result!.combat).toMatchObject({ ok: false, startCount: 10, endCount: 6, membersMin: 6 });
+      expect(r.result!.combat!.reasons.join('\n')).toMatch(/4 crowd member\(s\) gone by the end of the run \(10 at the start, 6 at the end\)/);
+      expect(r.result!.combat!.reasons.join('\n')).toMatch(/slice\(s\) read fewer than the 10 members the run started with \(fewest 6\)/);
+      expect(logs.join('\n')).toMatch(/combat gate FAILED/);
+      expect(Object.keys(r.result!.ablations).length).toBeGreaterThan(0);
+    });
+    it('a member lost mid-run that is back (or never counted) at the end is still caught by the slice that read it short', () => {
+      const rec = (members: number, kind: 'base' | 'abl' = 'base') => ({ step: { kind, ablation: kind === 'abl' ? 'x' : null }, probe: { members, engaged: 8, nearestM: 1 }, meters: { 'chat-append': { lines: 9 } } }) as unknown as SliceRecord;
+      const v = judgeCombat([rec(10), rec(7), rec(10)], { maxMoveM: 3, startCount: 10, endCount: 10, missing: [] });
+      expect(v.ok).toBe(false);
+      expect(v.reasons.join('\n')).toMatch(/1 slice\(s\) read fewer than the 10 members/);
+      expect(judgeCombat([rec(10), rec(10)], { maxMoveM: 3, startCount: 10, endCount: 10, missing: [] }).ok).toBe(true);
+    });
+    it('an EMPTY crowd at the start refuses (nothing to fight), and so does a start count that is not the scenario\'s expected crowd size', async () => {
+      const w = createFakeWorld(FIGHTING);
+      const empty = withCombat(w, [crowdSnap([])]);
+      const r = await runAblate(opts(), empty.d);
+      expect(r.exitCode).toBe(EXIT_REFUSED);
+      expect(r.result!.combat!.reasons.join('\n')).toMatch(/the crowd was empty at the start/);
+      const sized = { ...combatScenario, population: { ...(combatScenario as any).population, expect: { radiusM: 60, byWcid: { '1': 4, '2': 3 }, tolerancePct: 0 } } } as unknown as PerfScenario; // expects 7, has 6
+      const w2 = createFakeWorld(FIGHTING);
+      const r2 = await runAblate(opts(), withCombat(w2, [crowdSnap(pack(6, 2))], { loadScenario: () => sized }).d);
+      expect(r2.exitCode).toBe(EXIT_REFUSED);
+      expect(r2.result!.combat!.reasons.join('\n')).toMatch(/the crowd had 6 member\(s\) at the start, the scenario expects 7/);
+      const w3 = createFakeWorld(FIGHTING);
+      const ok = await runAblate(opts(), withCombat(w3, [crowdSnap(pack(7, 2))], { loadScenario: () => sized }).d);
+      expect(ok.exitCode).toBe(0);
+    });
+    it('ENGAGEMENT cannot hold before a fight: the standing layout reaches at most 2 creatures within 4 m, the gate wants 5 in every slice; 4 engaged refuses, 5 passes', async () => {
+      expect(COMBAT_MIN_ENGAGED).toBe(5);
+      const w = createFakeWorld(FIGHTING);
+      const four = await runAblate(opts(), withCombat(w, [crowdSnap([...pack(4, 2), ...pack(4, 9, 10)])]).d);
+      expect(four.exitCode).toBe(EXIT_REFUSED);
+      expect(four.result!.combat!.engagedMin).toBe(4);
+      const five = await runAblate(opts(), withCombat(createFakeWorld(FIGHTING), [crowdSnap([...pack(5, 2), ...pack(4, 9, 10)])]).d);
+      expect(five.exitCode).toBe(0);
     });
     it('probeCombat and judgeCombat are pure: range is inclusive, the nearest member is reported, an empty or missing crowd has 0 engaged', () => {
       const at = { wx: OX, wz: OZ };
       expect(probeCombat(crowdSnap([member(1, OX + 4, OZ), member(2, OX + 4.01, OZ), member(3, OX, OZ + 9)]), at)).toEqual({ members: 3, engaged: 1, nearestM: 4 });
       expect(probeCombat(null, at)).toEqual({ members: 0, engaged: 0, nearestM: null });
       expect(probeCombat(crowdSnap([]), at, 10).engaged).toBe(0);
-      expect(judgeCombat([], null)).toMatchObject({ ok: false, engagedMin: 0, baseLinesMin: null });
+      expect(judgeCombat([], null)).toMatchObject({ ok: false, engagedMin: 0, baseLinesMin: null, startCount: null });
     });
   });
   it('F2: when openSession throws part-way, the page it opened is closed before the lock is released', async () => {
@@ -2663,8 +2711,8 @@ describe('fight rows (remote.transition.off, chat.append.off, combat.overlay.off
     it('no live emitter: base 0, refused as VACUOUS; the control does not throw on an empty list', async () => {
       const w = createFakeWorld({ ...FULL_WORLD, fight: { particleSystems: 0 } });
       const { base, abl } = await settleWith(w, 'particles.update.off');
-      expect([base, abl]).toEqual([0, 0]);
-      expect(judgeControl(ablationByName('particles.update.off').control.expect, [base], [abl])).toMatchObject({ ok: false, vacuous: true });
+      expect([base, abl]).toEqual([0, null]); // no emitter in the ablated slice: no reading
+      expect(judgeControl(ablationByName('particles.update.off').control.expect, [base], [abl as number])).toMatchObject({ ok: false, vacuous: true }); // nothing to remove wins: data, not a fault
     });
     it('prices the emitter updates in the fx phase (3 emitters at the modelled cost)', async () => {
       const { records, ablations } = await record({ ...FULL_WORLD, fight: { particleMs: 0.4 } }, ['particles.update.off', 'hud.hidden']);
@@ -2673,6 +2721,63 @@ describe('fight rows (remote.transition.off, chat.append.off, combat.overlay.off
       expect(row.refused).toBe(false);
       expect(row.work!.deltaMs).toBeCloseTo(-1.2, 1);
       expect(row.phases!.fx.deltaMs).toBeCloseTo(-1.2, 1);
+    });
+  });
+
+  describe('review fixes: windowed controls, the particle reaping, the chat meter note', () => {
+    const advance = (w: ReturnType<typeof createFakeWorld>) => obs(w, 'chat.append.off'); // a 2 s window of frames
+    it('the transition control watches a time window, not 3 frames: a pack that moves in a burst every 40 frames reads above 0 in base and 0 once applied', async () => {
+      const w = createFakeWorld({ ...FULL_WORLD, fight: { transitionEvery: 40 } });
+      const { base, abl } = await settleWith(w, 'remote.transition.off');
+      expect(base).toBeGreaterThan(0);
+      expect(abl).toBe(0);
+      expect(judgeControl(ablationByName('remote.transition.off').control.expect, [base], [abl]).ok).toBe(true);
+      expect(ablationByName('remote.transition.off').control.quantity).toMatch(/over 1000 ms/);
+    });
+    it('the particle control watches a window too: no emitter live when it starts, one spawned 30 frames later and gone 10 frames after that, still reads above 0 in base and 0 once applied', async () => {
+      const w = createFakeWorld({ ...FULL_WORLD, fight: { particleSystems: 0, particleSpawnEvery: 30, particleLifeFrames: 10 } });
+      expect(w.fight.spellEffects.activeParticleSystems).toHaveLength(0);
+      const { base, abl } = await settleWith(w, 'particles.update.off');
+      expect(base).toBeGreaterThan(0);
+      expect(abl).toBe(0);
+      expect(judgeControl(ablationByName('particles.update.off').control.expect, [base], [abl]).ok).toBe(true);
+    });
+    it('an ABLATED slice with no live emitter is a REFUSAL, not a 0 that reads as took-effect: the control answers null (no reading), judgeControl refuses it (not as vacuous), and a base slice with none still reads 0 (vacuous)', async () => {
+      const w = createFakeWorld({ ...FULL_WORLD, fight: { particleSystems: 0 } });
+      const a = ablationByName('particles.update.off');
+      expect(await obs(w, 'particles.update.off')).toBe(0);
+      await w.page.evaluate(a.apply);
+      const abl = await obs(w, 'particles.update.off');
+      expect(abl).toBeNull();
+      await w.page.evaluate(a.revert);
+      const j = judgeControl(a.control.expect, [3], [abl]);
+      expect(j).toMatchObject({ ok: false });
+      expect((j as { vacuous?: boolean }).vacuous).toBeUndefined();
+      expect(j.reason).toMatch(/non-finite observation null/);
+    });
+    it('NOT SEPARABLE (pinned): while particles.update.off is on, no emitter is reaped (isDone only turns true inside an emitter\'s own update), so the backlog grows; after revert the backlog resumes and ends; the describe says so', async () => {
+      const spec = { ...FULL_WORLD, fight: { particleSystems: 0, particleSpawnEvery: 3, particleLifeFrames: 5 } } as WorldSpec;
+      const w = createFakeWorld(spec);
+      const live = () => w.fight.spellEffects.activeParticleSystems.length;
+      let baseMax = 0;
+      for (let i = 0; i < 3; i++) { await advance(w); baseMax = Math.max(baseMax, live()); }
+      expect(baseMax).toBeLessThanOrEqual(3); // spawn every 3 frames, life 5 updates: reaped as they end
+      const a = ablationByName('particles.update.off');
+      await w.page.evaluate(a.apply);
+      const disposedBefore = w.fight.disposed();
+      await advance(w);
+      const piled = live();
+      expect(piled).toBeGreaterThan(20); // nothing ended: every spawned emitter is still in the scene
+      expect(w.fight.disposed()).toBe(disposedBefore);
+      await w.page.evaluate(a.revert);
+      await advance(w); // the frozen backlog resumes and ends over the next frames (its lifetimes did not run while frozen)
+      expect(live()).toBeLessThan(piled / 4);
+      expect(w.fight.disposed()).toBeGreaterThan(disposedBefore);
+      expect(a.describe).toMatch(/NOT SEPARABLE from the reaping of finished emitters/);
+      expect(a.describe).toMatch(/refused \(no reading\) when none is live in an ablated slice/);
+    });
+    it('the chat row\'s describe states the meter asymmetry (the wrapper cost sits in the base arm only)', () => {
+      expect(ablationByName('chat.append.off').describe).toMatch(/paid by the base arm only and sits inside its appendMs/);
     });
   });
 

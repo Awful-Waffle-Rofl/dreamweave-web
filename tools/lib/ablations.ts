@@ -115,9 +115,12 @@ export interface ControlJudgement { ok: boolean; reason: string; vacuous?: boole
  */
 export function judgeControl(expect: ControlExpect, base: readonly number[], ablated: readonly number[]): ControlJudgement {
   if (base.length === 0 || ablated.length === 0) return { ok: false, reason: `no observation (base ${base.length}, ablated ${ablated.length})` };
-  for (const v of [...base, ...ablated]) if (typeof v !== 'number' || !Number.isFinite(v)) return { ok: false, reason: `non-finite observation ${String(v)}` };
+  // A base slice with nothing to remove is DATA (vacuous) even when the ablated arm had no reading either (no live emitter at all); a bad base reading, or an ablated reading
+  // that is missing while the base had something to remove, is a refusal.
+  for (const v of base) if (typeof v !== 'number' || !Number.isFinite(v)) return { ok: false, reason: `non-finite observation ${String(v)}` };
   const minBase = Math.min(...base);
   if (!(minBase > 0)) return { ok: false, vacuous: true, reason: `vacuous: the base quantity was ${minBase} in at least one base slice, so the ablation had nothing to remove` };
+  for (const v of ablated) if (typeof v !== 'number' || !Number.isFinite(v)) return { ok: false, reason: `non-finite observation ${String(v)}` };
   const maxAbl = Math.max(...ablated);
   if (expect.kind === 'zero') {
     return maxAbl === 0
@@ -960,11 +963,17 @@ const terrainCull: Ablation = {
 // move, attack, chat and cast.
 
 /**
+ * How long the transition and particle controls watch (the chat control has its own, longer window below). A fight is bursty: remote transitions run only when a creature's position changes,
+ * hit and spell emitters are short-lived, so a 3-frame window can read 0 between bursts and refuse a live row as vacuous. One second is about 60 frames; the control runs at the end of every slice.
+ */
+export const TIMED_CONTROL_MS = 1000;
+
+/**
  * remote.transition.off: remote creatures skip their collision transitions. ServerObjectManager.transitionFor (ServerObjectManager.ts:3635) answers null when
  * `remoteTransitionWorld` is null (:3636-3638, documented at :3620-3624: "Null = none: remote motion is not collided"), so every remote object moves without
  * CPhysicsObj::transition; `placementProbe` (:3590) answers null too (the blip placement tests are skipped). The stub is the PROPERTY, not a method: it is set to
  * null and revert puts the world object back (an own field, set once at main.ts:10621).
- * The control is the manager's own counter `transitionStats.runs` (:3627, incremented once per real transition at :3653), per frame. A crowd that stands still runs
+ * The control is the manager's own counter `transitionStats.runs` (:3627, incremented once per real transition at :3653), per frame over TIMED_CONTROL_MS. A crowd that stands still runs
  * no transition at all, so the base reads 0 and the row is refused as vacuous: it prices a MOVING crowd.
  */
 const REMOTE_TRANSITION_NAME = 'remote.transition.off';
@@ -976,12 +985,12 @@ const remoteTransitionOff: Ablation = {
     `if (!('transitionStats' in holder) || typeof holder.transitionStats.runs !== 'number') throw new Error(${JSON.stringify(REMOTE_TRANSITION_NAME)} + ': serverObjectManager.transitionStats.runs is missing (renamed?), so the control could not see the effect');`),
   revert: stubRevert(REMOTE_TRANSITION_NAME, SOM, 'remoteTransitionWorld'),
   control: {
-    quantity: 'remote collision transitions run per frame (serverObjectManager.transitionStats.runs)',
+    quantity: `remote collision transitions run per frame over ${TIMED_CONTROL_MS} ms (serverObjectManager.transitionStats.runs)`,
     observe: `(async () => {
       ${FRAMES_JS}
       const som = ${SOM}; if (!som || !som.transitionStats || typeof som.transitionStats.runs !== 'number') throw new Error('observe: serverObjectManager.transitionStats.runs is missing');
-      const r0 = som.transitionStats.runs; const start = f0();
-      await frames(${CONTROL_FRAMES});
+      const r0 = som.transitionStats.runs; const start = f0(); const t0 = performance.now();
+      await frames(${CONTROL_FRAMES}); while (performance.now() - t0 < ${TIMED_CONTROL_MS}) await frames(1);
       return (som.transitionStats.runs - r0) / ran(start);
     })()`,
     expect: { kind: 'zero' },
@@ -1035,7 +1044,7 @@ export const CHAT_METER: PageMeter = {
 
 const chatAppendOff: Ablation = {
   name: CHAT_APPEND_NAME,
-  describe: 'stubs GameUI.appendLineToTab, the one place a chat line is appended to a window\'s log (DOM build, appendChild, trim, scroll pin); the lines are still formatted, filtered and sniffed. This cost is paid in network-message tasks OUTSIDE the frame loop, so the work metric cannot see it: the row carries a whole-slice meter (lines per second, ms inside the real call, long-animation-frame and long-task totals) and the frame-interval percentiles of both arms; it reads 0 and is refused as vacuous when no line was appended in the base slices (a quiet place)',
+  describe: 'stubs GameUI.appendLineToTab, the one place a chat line is appended to a window\'s log (DOM build, appendChild, trim, scroll pin); the lines are still formatted, filtered and sniffed. This cost is paid in network-message tasks OUTSIDE the frame loop, so the work metric cannot see it: the row carries a whole-slice meter (lines per second, ms inside the real call, long-animation-frame and long-task totals) and the frame-interval percentiles of both arms; it reads 0 and is refused as vacuous when no line was appended in the base slices (a quiet place). Meter asymmetry: the meter wraps the prototype, and the row\'s own stub is an own property that shadows it, so the wrapper (two clock reads and a try/finally per line, plus the two observers) is paid by the base arm only and sits inside its appendMs; and in a run that lists this row the meter is installed on every slice, so absolute base levels are not comparable with a run that omits it (the paired deltas are)',
   apply: stubApply(CHAT_APPEND_NAME, GAME_UI, 'appendLineToTab', `function () { window.__perfAbl[${JSON.stringify(CHAT_APPEND_NAME)}].swallowed++; }`),
   revert: stubRevert(CHAT_APPEND_NAME, GAME_UI, 'appendLineToTab'),
   meter: CHAT_METER,
@@ -1078,31 +1087,49 @@ const combatOverlayOff: Ablation = {
  * running update() (killExpired, spawnParticle, updateBuffers -> writeInstances, ParticleSystem.ts:656-674, :1109), driven by SpellEffects.update(dt) once per frame
  * (main.ts:23245, inside `if (!cellsBlocking)`). This row stubs SpellEffects.update, so no emitter advances or rewrites its instance buffer; the objects stay in the scene and
  * draw their last buffers, so the submit cost stays in the frame. physicsScriptPlayer.update (which STARTS the emitters) and staticAnimations are not touched.
- * The control counts real ParticleSystem.update calls per frame on the prototype of the live systems (SpellEffects.activeParticleSystems, private in TypeScript, plain in the page):
- * with no live emitter the base reads 0 and the row is refused as vacuous.
+ * NOT SEPARABLE: SpellEffects.update (effects/SpellEffects.ts:125-139) is also what REAPS finished emitters (removeFromParent, dispose, splice once `system.isDone`), and isDone only
+ * turns true inside an emitter's own update, so while the stub is on no emitter ends: the ones a fight keeps starting (hits, evades, spells) pile up in activeParticleSystems and
+ * keep drawing their last buffer. The ablated arm therefore pays the draw of emitters that would have been reaped, so the row saves less than the update cost (it can even read positive); on revert the frozen backlog resumes and ends over the following frames (their lifetimes did not run while frozen), which the next slice's settle mostly absorbs. Read it as "update
+ * cost minus the cost of emitters that never end", and read particles.hidden beside it.
+ * The control counts real ParticleSystem.update calls per frame over TIMED_CONTROL_MS on the prototype of the live systems (SpellEffects.activeParticleSystems, private in TypeScript,
+ * plain in the page; the wrapper goes on as soon as an emitter is live). With no live emitter the base reads 0 and the row is refused as vacuous; in the ABLATED arm no live emitter
+ * answers null (no reading), which REFUSES the row (the stub had nothing to act on, so a 0 there would only look like it took effect). Null, not NaN: a page answer that goes through JSON turns NaN into null anyway.
  */
 const PARTICLES_UPDATE_NAME = 'particles.update.off';
 const SPELL_EFFECTS = `window.__ac.spellEffects`;
 const particlesUpdateOff: Ablation = {
   name: PARTICLES_UPDATE_NAME,
-  describe: 'stubs SpellEffects.update, the once-per-frame advance of every live particle emitter (kill expired, spawn, rewrite the instance buffers); the particle objects stay in the scene and still draw (the complement of particles.hidden, which sheds only the draw); physics-script starts are not touched; it reads 0 and is refused as vacuous when no emitter is live in the base slices',
+  describe: 'stubs SpellEffects.update, the once-per-frame advance of every live particle emitter (kill expired, spawn, rewrite the instance buffers); the particle objects stay in the scene and still draw (the complement of particles.hidden, which sheds only the draw); physics-script starts are not touched; NOT SEPARABLE from the reaping of finished emitters (the same method does both, and an emitter only becomes done inside its own update), so while applied no emitter ends: emitters a fight starts pile up and keep drawing their last buffer, the ablated arm pays for them, and the saving reads smaller than the update cost (read it beside particles.hidden); it reads 0 and is refused as vacuous when no emitter is live in the base slices, and is refused (no reading) when none is live in an ablated slice',
   apply: stubApply(PARTICLES_UPDATE_NAME, SPELL_EFFECTS, 'update', `function () { window.__perfAbl[${JSON.stringify(PARTICLES_UPDATE_NAME)}].swallowed++; }`,
     `try { info.systems = holder.activeParticleSystems.length; } catch (e) { info.systems = null; }`,
     `if (typeof Object.getPrototypeOf(holder).update !== 'function') throw new Error(${JSON.stringify(PARTICLES_UPDATE_NAME)} + ': SpellEffects.update is not a prototype method (renamed?)');`),
   revert: stubRevert(PARTICLES_UPDATE_NAME, SPELL_EFFECTS, 'update'),
   control: {
-    quantity: 'real ParticleSystem.update calls per frame (the live emitters\' own advance)',
+    quantity: `real ParticleSystem.update calls per frame over ${TIMED_CONTROL_MS} ms (the live emitters' own advance)`,
     observe: `(async () => {
       ${FRAMES_JS}
       const se = (${SPELL_EFFECTS}); if (!se || !Array.isArray(se.activeParticleSystems)) throw new Error('observe: spellEffects.activeParticleSystems is missing');
-      const first = se.activeParticleSystems.find((p) => p && p.system);
-      if (!first) { await frames(${CONTROL_FRAMES}); return 0; }
-      const proto = Object.getPrototypeOf(first.system);
-      if (typeof proto.update !== 'function') throw new Error('observe: ParticleSystem.update is not a prototype method');
-      const own = Object.prototype.hasOwnProperty.call(proto, 'update'); const orig = proto.update; let n = 0;
-      proto.update = function () { n++; return orig.apply(this, arguments); };
-      const start = f0();
-      try { await frames(${CONTROL_FRAMES}); } finally { if (own) proto.update = orig; else delete proto.update; }
+      const ablated = Object.prototype.hasOwnProperty.call(se, 'update'); // the stub is an own property of the instance; the game's method is on the prototype
+      let proto = null, own = false, orig = null, n = 0, start = 0;
+      const t0 = performance.now();
+      try {
+        await frames(${CONTROL_FRAMES});
+        for (;;) {
+          if (!proto) {
+            const first = se.activeParticleSystems.find((p) => p && p.system);
+            if (first) {
+              proto = Object.getPrototypeOf(first.system);
+              if (typeof proto.update !== 'function') throw new Error('observe: ParticleSystem.update is not a prototype method');
+              own = Object.prototype.hasOwnProperty.call(proto, 'update'); orig = proto.update;
+              proto.update = function () { n++; return orig.apply(this, arguments); };
+              start = f0();
+            }
+          }
+          if (performance.now() - t0 >= ${TIMED_CONTROL_MS} && (!proto || f0() - start >= ${CONTROL_FRAMES})) break;
+          await frames(1);
+        }
+      } finally { if (proto) { if (own) proto.update = orig; else delete proto.update; } }
+      if (!proto) return ablated ? null : 0;
       return n / ran(start);
     })()`,
     expect: { kind: 'zero' },

@@ -18,11 +18,11 @@ import {
 } from '../tools/lib/perf-scenario.ts';
 import { crowdScenarioFiles } from '../tools/gen-crowd-scenarios.ts';
 import { COMBAT_NAME, COMBAT_SETTLE_MS, CREATURES, FAR_BAND_M, FRONT_M, NEAR_BAND_M, NEAR_COUNT, REPLAY_NAME, mlFightReplayCombatFile, mlFightReplayFile, placeAll } from '../tools/gen-ml-fight-replay.ts';
-import { COMBAT_PREP, COMBAT_RESTORE, COMBAT_START } from '../tools/lib/combat-gate.ts';
+import { COMBAT_ENGAGE_M, COMBAT_MIN_ENGAGED, COMBAT_PREP, COMBAT_RESTORE, COMBAT_START } from '../tools/lib/combat-gate.ts';
 import { parseRestoreArgs, restoreGameUrl, restoreSession } from '../tools/perf-crowd-restore.ts';
 import { perfLoginUrl } from '../tools/lib/perf-login-url.ts';
 import { cmdCheck, cmdImport, cmdList } from '../tools/perf-scenario.ts';
-import { CrowdTargetError, SPAWN_FRONT_M, assertLocalCrowdTarget, planSpawns, restoreOwedPath, worldToCell } from '../tools/lib/crowd-spawn.ts';
+import { CrowdTargetError, SPAWN_FRONT_M, assertLocalCrowdTarget, godOwedPath, planSpawns, restoreOwedPath, scenarioOrigin, worldToCell } from '../tools/lib/crowd-spawn.ts';
 import { farLimitBoom } from '../packages/renderer/src/dreamweave/perf/cameraFarLimit.ts';
 import { RealmError, parseRealmLine, restoreRealmTask } from '../tools/lib/perf-realm.ts';
 
@@ -1205,4 +1205,112 @@ describe('ml-fight-replay-combat (the same pack, fighting: population.combat, to
   it('the combat scenario needs the local server like every spawning scenario (needsLocalOnly)', () => {
     expect(needsLocalOnly(combat())).toBe(true);
   });
+  it('the engagement threshold sits above anything the STANDING layout can show: 2 planned spots within the engage range of the character, the gate wants COMBAT_MIN_ENGAGED', () => {
+    const c = combat(); const o = scenarioOrigin(c);
+    const within = planSpawns(c).filter((p) => Math.hypot(p.wx - o.wx, p.wz - o.wz) <= COMBAT_ENGAGE_M).length;
+    expect(within).toBe(2);
+    expect(COMBAT_MIN_ENGAGED).toBeGreaterThan(within);
+  });
+
+  // GOD-OWED: `@god` outlives the run, so the debt is recorded before it is sent and repaid by whichever restore comes next.
+  describe('GOD-OWED marker', () => {
+    async function withGodMarker<T>(fn: (marker: string) => Promise<T>, write = true): Promise<T> {
+      const dir = mkdtempSync(join(tmpdir(), 'god-owed-'));
+      const marker = join(dir, 'GOD-OWED');
+      if (write) writeFileSync(marker, 'GOD OWED since test\n');
+      const prev = process.env.PERF_GOD_OWED_FILE;
+      process.env.PERF_GOD_OWED_FILE = marker;
+      try { return await fn(marker); } finally { if (prev === undefined) delete process.env.PERF_GOD_OWED_FILE; else process.env.PERF_GOD_OWED_FILE = prev; }
+    }
+    const noRestoreDeps = { goto: async () => ({ arrived: true }), cleanup: async () => ({ remaining: 0 }), sweep: async () => ({ remaining: 0 }), log: () => undefined, err: () => undefined };
+    const restoreOpts = (crowd: string) => ({ crowds: [crowd], sweep: false, restore: true, home: 'town-noon' });
+    const out = (calls: string[]) => sends(calls).filter((c) => c !== '@realm');
+
+    it('under vitest the marker variable points at a path that never exists, so a real GOD-OWED marker cannot reach a test (vitest.config.ts test.env)', () => {
+      expect(process.env.PERF_GOD_OWED_FILE).toBe('/nonexistent-dir/dw-god-owed-vitest');
+      expect(existsSync(godOwedPath())).toBe(false);
+    });
+    it('goto of a scenario whose prep sends @god writes the marker BEFORE @god goes out; a scenario without it writes none', async () => {
+      await withGodMarker(async (marker) => {
+        const r = realmWorld({ start: 0 });
+        const seenAtGod: boolean[] = [];
+        const send = r.w.win.acDebug.sendChat;
+        r.w.win.acDebug.sendChat = (t: string) => { if (t === '@god') seenAtGod.push(existsSync(marker)); send(t); };
+        const g = await gotoScenarioTask(r.page, realmScenario({ prep: ['@attackable off', '@god'] }), { log: () => undefined });
+        expect(g.arrived).toBe(true);
+        expect(sends(r.calls)).toContain('@god');
+        expect(seenAtGod).toEqual([true]);
+        expect(readFileSync(marker, 'utf8')).toMatch(/GOD OWED since .*\nscenario=/);
+      }, false);
+      await withGodMarker(async (marker) => {
+        const r = realmWorld({ start: 0 });
+        await gotoScenarioTask(r.page, realmScenario({ prep: ['@attackable off'] }), { log: () => undefined });
+        expect(existsSync(marker)).toBe(false);
+      }, false);
+    });
+    it('a marker that cannot be written refuses the scenario BEFORE @god is sent', async () => {
+      const r = realmWorld({ start: 0 });
+      await expect(gotoScenarioTask(r.page, realmScenario({ prep: ['@god'] }), { log: () => undefined })).rejects.toThrow();
+      expect(sends(r.calls)).not.toContain('@god');
+    });
+    it('restoreSession with the marker present sends @ungod first WHATEVER --crowd name was given (the standing replay shares the ledger), then removes the marker', async () => {
+      await withGodMarker(async (marker) => {
+        const r = realmWorld({ start: 1, lagWaits: 1 });
+        expect(await restoreSession(r.page, restoreOpts('ml-fight-replay'), [replay()], null, noRestoreDeps)).toBe(0);
+        expect(out(r.calls)).toEqual(['@ungod', '@attackable on', '@telerealm 0']);
+        expect(existsSync(marker)).toBe(false);
+      });
+    });
+    it('restoreSession keeps the marker when the restore itself fails (realm never confirmed), so the debt is not forgotten', async () => {
+      await withGodMarker(async (marker) => {
+        const r = realmWorld({ start: 1, ignoreTelerealm: true });
+        let t = 0;
+        expect(await restoreSession(r.page, restoreOpts('ml-fight-replay'), [replay()], null, { ...noRestoreDeps, realm: { switchTimeoutMs: 6000, now: () => (t += 3000) } })).toBe(3);
+        expect(out(r.calls)).toContain('@ungod');
+        expect(existsSync(marker)).toBe(true);
+      });
+    });
+    it('a NON-combat run with no marker never sends @ungod (the old commands exactly), and creates no marker', async () => {
+      await withGodMarker(async (marker) => {
+        const r = realmWorld({ start: 1, lagWaits: 1 });
+        expect(await restoreSession(r.page, restoreOpts('ml-fight-replay'), [replay()], null, noRestoreDeps)).toBe(0);
+        expect(out(r.calls)).toEqual(['@attackable on', '@telerealm 0']);
+        expect(existsSync(marker)).toBe(false);
+      }, false);
+    });
+    it('a goto of a scenario that does NOT send @god repairs the debt first (@ungod, @attackable on, @telerealm 0), then runs its own commands and removes the marker', async () => {
+      await withGodMarker(async (marker) => {
+        const r = realmWorld({ start: 1, lagWaits: 1 });
+        const s = realmScenario();
+        const g = await gotoScenarioTask(r.page, s, { log: () => undefined });
+        expect(g.arrived).toBe(true);
+        expect(out(r.calls)).toEqual(['@ungod', '@attackable on', '@telerealm 0', s.teleport]);
+        expect(existsSync(marker)).toBe(false);
+      });
+    });
+    it('a goto of a scenario that sends @god itself does NOT cycle the character through @ungod (a perf-ab session enters the combat scenario once per session); the marker stays', async () => {
+      await withGodMarker(async (marker) => {
+        const r = realmWorld({ start: 0 });
+        const g = await gotoScenarioTask(r.page, realmScenario({ prep: ['@attackable off', '@god'] }), { log: () => undefined });
+        expect(g.arrived).toBe(true);
+        expect(sends(r.calls)).not.toContain('@ungod');
+        expect(existsSync(marker)).toBe(true);
+      });
+    });
+    it('both markers owed (RESTORE-OWED and GOD-OWED): one repair sends @ungod, @attackable on, @telerealm 0 and removes RESTORE-OWED; the scenario\'s own @god writes GOD-OWED again', async () => {
+      await withGodMarker(async (godMarker) => {
+        const dir = mkdtempSync(join(tmpdir(), 'owed-'));
+        const owed = join(dir, 'RESTORE-OWED'); writeFileSync(owed, 'RESTORE OWED since test\n');
+        const prev = process.env.PERF_RESTORE_OWED_FILE; process.env.PERF_RESTORE_OWED_FILE = owed;
+        try {
+          const r = realmWorld({ start: 1, lagWaits: 1 });
+          await gotoScenarioTask(r.page, realmScenario({ prep: ['@god'] }), { log: () => undefined });
+          expect(out(r.calls).slice(0, 3)).toEqual(['@ungod', '@attackable on', '@telerealm 0']);
+          expect(existsSync(owed)).toBe(false);
+          expect(existsSync(godMarker)).toBe(true);
+        } finally { if (prev === undefined) delete process.env.PERF_RESTORE_OWED_FILE; else process.env.PERF_RESTORE_OWED_FILE = prev; }
+      });
+    });
+  });
 });
+
