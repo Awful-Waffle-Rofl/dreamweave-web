@@ -26,7 +26,7 @@ import {
   DEFAULT_MIN_AA_PAIRS, MIN_BOOTSTRAP_ITERS, MIN_SESSIONS_PER_ARM, compareArms, diffOfMedians, median, mulberry32, noiseFloor, sessionMedians,
 } from './perf-stats.ts';
 import {
-  type FrameRecording, type RecordedFrame, costOf, gpuSummary, installFrameRecorderTask, meanCost, readFrameRecorderTask, resetFrameRecorderTask, uninstallFrameRecorderTask,
+  type FrameRecording, type RecordedFrame, costOf, gpuSplitSummary, gpuSummary, installFrameRecorderTask, meanCost, readFrameRecorderTask, resetFrameRecorderTask, uninstallFrameRecorderTask,
 } from './perf-frame-recorder.ts';
 import { type Ablation, type ControlJudgement, type PageMeter, type RestoreCheck, type SceneFingerprint, diffFingerprints, fingerprintTask, judgeControl, restoreCheck } from './ablations.ts';
 import type { PerfPage } from './perf-scenario.ts';
@@ -395,6 +395,8 @@ export function analyze(records: readonly SliceRecord[], ablations: readonly Abl
       gpu: { base: gpuSummary(baseFrames), ablated: gpuSummary(ablFrames) },
       // The MEAN GPU ms per frame beside the median above: a pass that runs on some frames only (the far shadow cascade, every 4th) is invisible to a median.
       gpuMean: { base: meanCost(baseFrames, 'gpuMs'), ablated: meanCost(ablFrames, 'gpuMs') },
+      // Where the GPU timeline of a frame went (pre, shadow, gap, main; ms, mean and median over the frames whose stamps landed): null = unavailable, never 0. See perf-frame-recorder.ts.
+      gpuSplit: { base: gpuSplitSummary(baseFrames), ablated: gpuSplitSummary(ablFrames) },
     };
     const row: AblationRow = {
       refused: false,

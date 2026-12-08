@@ -18,7 +18,7 @@ import {
   FLOOR_PAIRS, METRIC_KEYS, ScheduleError, analyze, assertFloorSupport, baseSlicesIn, buildSchedule, distinctSplits, floorOf, metricSeries, runSchedule, type SliceRecord,
 } from '../tools/lib/perf-ablate-lib.ts';
 import { compareArms, diffOfMedians, median, noiseFloor, sessionMedians } from '../tools/lib/perf-stats.ts';
-import { DEFAULT_SLICES, EXIT_REFUSED, EXIT_USAGE, defaultDeps, formatSummary, gpuLine, liveRunner, ownPorts, parseArgs, preflightPorts, runAblate, type AblateOptions, type LiveRunner, type PerfAblateDeps } from '../tools/perf-ablate.ts';
+import { DEFAULT_SLICES, EXIT_REFUSED, EXIT_USAGE, defaultDeps, formatSummary, gpuLine, gpuSplitLine, liveRunner, ownPorts, parseArgs, preflightPorts, runAblate, type AblateOptions, type LiveRunner, type PerfAblateDeps } from '../tools/perf-ablate.ts';
 import { EXIT_PREFLIGHT_ERROR, EXIT_PREFLIGHT_SKIP, withLiveLock, type PreflightResult } from '../tools/lib/perf-preflight.ts';
 import type { SettleGateResult } from '../tools/lib/population.ts';
 import { CrowdSpawnError, CrowdTargetError, type CrowdSnapshot } from '../tools/lib/crowd-spawn.ts';
@@ -2759,10 +2759,10 @@ describe('shadow cost-split rows (shadows.near.off ... shadows.receive.off)', ()
   const countBy = (log: Draw[], key: (d: Draw) => string): Record<string, number> => { const o: Record<string, number> = {}; for (const d of log) o[key(d)] = (o[key(d)] ?? 0) + 1; return o; };
   const applyRow = async (w: ReturnType<typeof createFakeWorld>, name: string): Promise<{ census?: { casters: Record<string, number>; terrainCasting: number }; found?: boolean }> => (await w.page.evaluate(ablationByName(name).apply)) as never;
 
-  it('the eleven rows sit together at the end of the catalog (so the merge with other rows is a pure append), remove work and need no page switch', () => {
+  it('the twelve rows sit together at the end of the catalog (so the merge with other rows is a pure append), remove work and need no page switch', () => {
     expect(SHADOW_ROW_NAMES).toEqual([
       'shadows.near.off', 'shadows.far.off', 'shadows.casters.objects.off', 'shadows.casters.player.off', 'shadows.casters.scenery.off', 'shadows.casters.statics.off',
-      'shadows.casters.buildings.off', 'shadows.casters.other.off', 'shadows.fill.off', 'shadows.colorwrite.off', 'shadows.receive.off',
+      'shadows.casters.buildings.off', 'shadows.casters.other.off', 'shadows.fill.off', 'shadows.colorwrite.off', 'shadows.receive.off', 'shadows.keepone',
     ]);
     expect(ABLATION_NAMES.slice(-SHADOW_ROW_NAMES.length)).toEqual([...SHADOW_ROW_NAMES]);
     for (const n of SHADOW_ROW_NAMES) { expect(ablationAddsWork(n), n).toBe(false); expect(ablationByName(n).baseParams, n).toBeUndefined(); }
@@ -2824,6 +2824,34 @@ describe('shadow cost-split rows (shadows.near.off ... shadows.receive.off)', ()
       const abl = await observe(w, a.name);
       expect([base.v, abl.v]).toEqual([0, 0]);
       expect(judgeControl(a.control.expect, [base.v], [abl.v])).toMatchObject({ ok: false, vacuous: true });
+    });
+  });
+
+  describe('shadows.keepone', () => {
+    it('keeps exactly the first caster draw of each cascade pass: 1 near draw per frame plus 1 far draw on every 4th frame; the control agrees with the host log, and revert restores the full pass', async () => {
+      const w = createFakeWorld(W);
+      const a = ablationByName('shadows.keepone');
+      const base = await observe(w, a.name);
+      expect(base.v, 'base reads the whole pass').toBeGreaterThanOrEqual(NEAR_TOTAL);
+      const info = await applyRow(w, a.name);
+      expect(info.census?.terrainCasting).toBe(0);
+      const abl = await observe(w, a.name);
+      expect(abl.log.length).toBeGreaterThan(0);
+      expect(countBy(abl.log, (d) => d.cascade).near, 'one near draw per frame').toBe(abl.frames);
+      expect(countBy(abl.log, (d) => d.cascade).far ?? 0, 'at most one far draw per far frame').toBeLessThanOrEqual(Math.ceil(abl.frames / 4));
+      expect(abl.v).toBeCloseTo(abl.log.length / abl.frames, 5);
+      expect(judgeControl(a.control.expect, [base.v], [abl.v]).ok).toBe(true);
+      expect(await w.page.evaluate(a.revert)).toMatchObject({ restored: true, replacedByGame: false });
+      const after = await observe(w, a.name);
+      expect(after.v).toBeCloseTo(base.v, 0);
+    });
+    it('the draw kept is the first one the pass makes, not a chosen class (the pass order is three\'s)', async () => {
+      const w = createFakeWorld(W);
+      const base = await observe(w, 'shadows.keepone');
+      const firstNear = base.log.find((d) => d.cascade === 'near')!.object;
+      await applyRow(w, 'shadows.keepone');
+      const abl = await observe(w, 'shadows.keepone');
+      expect(abl.log.filter((d) => d.cascade === 'near').every((d) => d.object === firstNear)).toBe(true);
     });
   });
 
@@ -3005,5 +3033,23 @@ describe('gpuLine: the GPU evidence the summary prints beside each row', () => {
     const { records, ablations } = await record(FULL_WORLD, ['hud.hidden']);
     const a = analyze(records, ablations, { cycles: CYCLES, seed: 5 });
     expect(a.ablations['hud.hidden'].context.gpuMean).toEqual({ base: null, ablated: null }); // the fake page has no timer: unavailable, never 0
+  });
+});
+
+describe('gpuSplitLine: where the GPU timeline of a frame went, printed beside the whole-frame GPU line', () => {
+  const sum = (n: number, frames: number, m: [number, number, number, number]) => ({ n, frames, mean: { pre: m[0], shadow: m[1], gap: m[2], main: m[3] }, median: { pre: m[0], shadow: m[1], gap: m[2], main: m[3] } });
+  it('prints each part base -> ablated (mean), the medians, and how many frames carried stamps', () => {
+    const ctx = { gpuSplit: { base: sum(2300, 2300, [0.2, 1.5, 6.1, 6.0]), ablated: sum(2290, 2300, [0.2, 0, 0.3, 6.0]) } };
+    expect(gpuSplitLine(ctx)).toBe('gpu split mean ms: pre 0.20 -> 0.20, shadow 1.50 -> 0.00, gap 6.10 -> 0.30, main 6.00 -> 6.00; medians 0.20 -> 0.20 / 1.50 -> 0.00 / 6.10 -> 0.30 / 6.00 -> 6.00; stamps landed 2300/2300 base, 2290/2300 ablated frames');
+  });
+  it('prints nothing, never a 0, when either arm has no split (no queryCounterEXT, a disjoint GPU, or results that never landed)', () => {
+    expect(gpuSplitLine({})).toBeNull();
+    expect(gpuSplitLine({ gpuSplit: { base: null, ablated: sum(1, 1, [0, 0, 0, 0]) } })).toBeNull();
+    expect(gpuSplitLine({ gpuSplit: { base: sum(1, 1, [0, 0, 0, 0]), ablated: null } })).toBeNull();
+  });
+  it('the analysis stores the split per arm, null (unavailable) on the fake page, which has no timer', async () => {
+    const { records, ablations } = await record(FULL_WORLD, ['hud.hidden']);
+    const a = analyze(records, ablations, { cycles: CYCLES, seed: 5 });
+    expect(a.ablations['hud.hidden'].context.gpuSplit).toEqual({ base: null, ablated: null });
   });
 });

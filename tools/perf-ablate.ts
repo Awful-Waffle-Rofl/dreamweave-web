@@ -406,6 +406,21 @@ export function gpuLine(context: Record<string, unknown>): string | null {
   return parts.join(', ');
 }
 
+/**
+ * The GPU timeline split of a row (perf-frame-recorder.ts gpuSplit), base against ablated, as means per frame (the far cascade runs on 1 frame in 4, so a median hides it) with the medians
+ * after. pre = sceneManager.render entry to the first shadow call; shadow = first to last real shadow call (GPU time, plus any wait for the CPU to feed it); gap = shadow end (or entry when
+ * there is no shadow call) to the first later draw, which is where the CPU's scene walk lands as GPU idle time; main = that draw to the end. They add up to the whole span. Null when neither arm has a split.
+ */
+export function gpuSplitLine(context: Record<string, unknown>): string | null {
+  type S = { n: number; frames: number; mean: Record<string, number>; median: Record<string, number> };
+  const g = context.gpuSplit as { base?: S | null; ablated?: S | null } | undefined;
+  if (!g || !g.base || !g.ablated) return null;
+  const f = (x: number | undefined): string => (typeof x === 'number' ? x.toFixed(2) : '?');
+  const parts = ['pre', 'shadow', 'gap', 'main'].map((k) => `${k} ${f(g.base!.mean[k])} -> ${f(g.ablated!.mean[k])}`);
+  const med = ['pre', 'shadow', 'gap', 'main'].map((k) => `${f(g.base!.median[k])} -> ${f(g.ablated!.median[k])}`);
+  return `gpu split mean ms: ${parts.join(', ')}; medians ${med.join(' / ')}; stamps landed ${g.base.n}/${g.base.frames} base, ${g.ablated.n}/${g.ablated.frames} ablated frames`;
+}
+
 export function formatSummary(r: AblateResult): string[] {
   const f = r.noiseFloors[PRIMARY_METRIC];
   const lines = [
@@ -426,6 +441,8 @@ export function formatSummary(r: AblateResult): string[] {
     lines.push(`  ${name.padEnd(18)} delta ${w.deltaMs.toFixed(3)} ms  ci95 [${w.ci95[0].toFixed(3)}, ${w.ci95[1].toFixed(3)}]  floor ${w.floorMs.toFixed(3)}  ${w.verdict}${w.lowPower ? ' (low power)' : ''}  control ${row.control.reason}`);
     const gl = gpuLine(row.context);
     if (gl) lines.push(`  ${''.padEnd(18)} ${gl}`);
+    const sl = gpuSplitLine(row.context);
+    if (sl) lines.push(`  ${''.padEnd(18)} ${sl}`);
   }
   return lines;
 }

@@ -1252,13 +1252,15 @@ const SHADOW_RECEIVER_FIND_JS = `(scene, r) => {
 /**
  * The stub a caster row puts on shadowMap.render: wraps renderer.renderBufferDirect for the duration of ONE pass call, runs the real pass, and takes the wrap off again in a
  * finally (put back as it found it: own or inherited). `bodyJs` runs before each draw with `cam, sc, geo, mat, obj, grp`, `cascade` (near, far, or ''), `classify`, `r` and `rec`
- * in scope; it may `return;` to drop the draw (count it in rec.swallowed). `rec` is the apply record the closure holds, so a stub that outlives its revert still has its original.
+ * in scope, and `nth` (this draw's index within the pass call, 0 for the first); it may `return;` to drop the draw (count it in rec.swallowed). `rec` is the apply record the closure holds, so a stub that outlives its revert still has its original.
  */
 function shadowFilterStub(bodyJs: string): string {
   return `function () {
     const r = window.__ac.sceneManager.renderer; const cascade = (${SHADOW_CASCADE_JS})(arguments[0]); const classify = (${SHADOW_CLASSIFIER_JS})();
     const ownR = Object.prototype.hasOwnProperty.call(r, 'renderBufferDirect'); const origR = r.renderBufferDirect;
+    let calls = 0;
     r.renderBufferDirect = function (cam, sc, geo, mat, obj, grp) {
+      const nth = calls++;
       ${bodyJs}
       return origR.apply(this, arguments);
     };
@@ -1421,6 +1423,21 @@ const shadowReceiveOff: Ablation = {
   },
 };
 
+/**
+ * shadows.keepone: every caster draw of each cascade's pass is dropped except the FIRST one (nth 0), so each cascade still does its clears, its target switch and one draw. It
+ * separates a cost that scales with the draw count from one the pass pays once whenever any draw lands in the map (or that the GPU timer pays once because work arrived early): next
+ * to shadows.near.off (no draw at all) and shadows.off (no pass), per-draw cost predicts keepone about equal to near.off, and a fixed or timer-attribution cost predicts keepone about
+ * equal to base. Read the gpu split line beside it: it says where the time sits (shadow span, or the idle gap).
+ */
+const shadowKeepOne = shadowCasterRow({
+  name: 'shadows.keepone',
+  describe: `keeps only the first caster draw of each shadow cascade pass (the cascade's clears and render-target switch still run) and drops every other: tells a per-draw cost from a fixed cost of having any draw in the map, or of the GPU timer starting early; ${SHADOW_ROW_NOTE}`,
+  bodyJs: `if (nth > 0) { rec.swallowed++; return; }`,
+  quantity: 'shadow caster draws per frame that reached the GL',
+  countJs: 'n++;',
+  expect: { kind: 'dropBy', frac: 0.9 },
+});
+
 const SHADOW_ROWS: readonly Ablation[] = [
   shadowCascadeRow('near'),
   shadowCascadeRow('far'),
@@ -1433,6 +1450,7 @@ const SHADOW_ROWS: readonly Ablation[] = [
   shadowFillOff,
   shadowColorWriteOff,
   shadowReceiveOff,
+  shadowKeepOne,
 ];
 
 /** The rows above by name, in catalog order (the live run's `--ablate` list is `shadows.off` plus these). */

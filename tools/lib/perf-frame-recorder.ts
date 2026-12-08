@@ -32,6 +32,14 @@
  * result that has not landed by the time the recording is read. `context.gpuTimer` says whether the extension exists at all. A reader must treat a missing key
  * as "not measured" (meanCost answers null for it, not 0).
  *
+ * `gpuSplit` (a frame field beside cost and context; ms; absent when unmeasured, never 0): where the GPU time of one frame went, from EXT_disjoint_timer_query TIMESTAMP queries (queryCounterEXT) stamped
+ * on the GPU timeline alongside the whole-frame TIME_ELAPSED query, which is unchanged. Stamps: T0 at `sceneManager.render` entry; S0 at the first and S1 at the last real `shadowMap.render` call (one with
+ * a non-empty light list while shadowMap.enabled; three's own empty or disabled calls inside renderer.render are ignored); F at the first `renderer.renderBufferDirect` outside the shadow window after S1
+ * (or the first one at all when the frame has no shadow call); E at `sceneManager.render` exit. pre = S0 - T0, shadow = S1 - S0, gap = F - S1 (T0 when no shadow call), main = E - F, so pre + shadow +
+ * gap + main = E - T0. Each stamp is taken when the GPU REACHES that command, so a span includes time the GPU waited for the CPU to submit the next command: `gap` is the idle stretch while the CPU
+ * does the world render's scene walk (projectObject, sort) between the shadow pass and the first main draw; other hooks' `before` passes that draw between them (the water mirror) also land in it.
+ * Only installed when the extension has queryCounterEXT and TIMESTAMP_EXT reports counter bits; `context.gpuSplitTimer` says whether it did. Costs 5 to 8 stamps and one wrapper on renderBufferDirect.
+ *
  * Usage: await page.evaluate(installFrameRecorderTask()); ... await page.evaluate(readFrameRecorderTask()) ...; await page.evaluate(uninstallFrameRecorderTask()).
  */
 import { FRAME_PHASES } from '../../packages/renderer/src/telemetry/MainThreadCost.ts';
@@ -45,9 +53,15 @@ export const COST_KEYS: readonly string[] = [...FRAME_PHASES, ...RENDER_SPLIT_KE
 /** Every key a frame's `context` may hold: counts and state, never cost. */
 export const CONTEXT_KEYS = ['drawCalls', 'drawCallsTotal', 'triangles', 'degMul'] as const;
 
+/** One frame's GPU timeline split (ms, from timestamp queries; see the header): pre + shadow + gap + main = the span from sceneManager.render entry to exit. */
+export interface GpuSplit { pre: number; shadow: number; gap: number; main: number }
+export const GPU_SPLIT_KEYS = ['pre', 'shadow', 'gap', 'main'] as const;
+
 export interface RecordedFrame {
   /** ms only. */
   cost: Record<string, number>;
+  /** The GPU timeline split of the frame; absent when the stamps are unavailable (no queryCounterEXT, a disjoint GPU, results not landed). Never 0 for "unavailable". */
+  gpuSplit?: GpuSplit;
   /** counts / state only: never evidence of cost. */
   context: Partial<Record<(typeof CONTEXT_KEYS)[number], number>>;
 }
@@ -71,19 +85,41 @@ export function installFrameRecorderTask(): string {
     const PHASES = ${JSON.stringify([...FRAME_PHASES])};
     const own = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
     const rec = { frames: [], saved: [], depth: 0, matrix: 0, submit: 0, rafMs: 0, rafLast: -1, lastBegin: -1, calls: 0, callsTotal: 0, tris: 0, stop: false,
-      gl: null, ext: null, pending: [], slot: { issued: 0, done: 0, ms: 0, bad: false } };
+      gl: null, ext: null, pending: [], slot: { issued: 0, done: 0, ms: 0, bad: false, ts: null, tsBad: false, split: null }, tsOk: false, tsPending: [], cur: null, sd: 0 };
     try { rec.gl = renderer.getContext ? renderer.getContext() : null; rec.ext = rec.gl ? rec.gl.getExtension('EXT_disjoint_timer_query_webgl2') : null; } catch (e) { rec.gl = null; rec.ext = null; }
+    // Timestamp stamps need queryCounterEXT and a TIMESTAMP counter of at least one bit; without them the split is simply never recorded.
+    try { rec.tsOk = !!(rec.ext && typeof rec.ext.queryCounterEXT === 'function' && rec.ext.TIMESTAMP_EXT !== undefined && rec.gl.getQuery(rec.ext.TIMESTAMP_EXT, rec.ext.QUERY_COUNTER_BITS_EXT) > 0); } catch (e) { rec.tsOk = false; }
+    const TS_KEYS = ['T0', 'S0', 'S1', 'Fc', 'F', 'E'];
+    const stamp = (cur, key) => {
+      if (!cur || cur.bad) return; let q = null;
+      try { q = rec.gl.createQuery(); rec.ext.queryCounterEXT(q, rec.ext.TIMESTAMP_EXT); } catch (e) { try { if (q) rec.gl.deleteQuery(q); } catch (e2) {} cur.bad = true; return; }
+      if (cur[key]) { try { rec.gl.deleteQuery(cur[key]); } catch (e) {} }
+      cur[key] = q;
+    };
+    const dropStamps = (cur) => { if (!cur) return; for (const k of TS_KEYS) if (cur[k]) { try { rec.gl.deleteQuery(cur[k]); } catch (e) {} cur[k] = null; } };
     // The GPU timer drain (gfx-ab's): a finished query adds its time to its frame's slot unless the GPU was disjoint (then the frame's time is unavailable).
     const drain = () => {
-      const gl = rec.gl; const ext = rec.ext; if (!gl || !ext || rec.pending.length === 0) return;
+      const gl = rec.gl; const ext = rec.ext; if (!gl || !ext || (rec.pending.length === 0 && rec.tsPending.length === 0)) return;
       let disjoint = false; try { disjoint = !!gl.getParameter(ext.GPU_DISJOINT_EXT); } catch (e) { disjoint = true; }
       // Reading the disjoint flag CLEARS it, so a query that is still in flight now would otherwise land later with a result the disjoint event overlapped (undefined, often 0):
       // every pending query is marked bad here, landed or not, and is deleted when it lands.
-      if (disjoint) for (const p of rec.pending) p.slot.bad = true;
+      if (disjoint) { for (const p of rec.pending) p.slot.bad = true; for (const s of rec.tsPending) s.tsBad = true; }
       rec.pending = rec.pending.filter((p) => {
         if (!gl.getQueryParameter(p.q, gl.QUERY_RESULT_AVAILABLE)) return true;
         if (disjoint) p.slot.bad = true; else { p.slot.ms += gl.getQueryParameter(p.q, gl.QUERY_RESULT) / 1e6; p.slot.done++; }
         gl.deleteQuery(p.q); return false;
+      });
+      // The split stamps of a frame: read only when every one has landed; a bad or disjoint frame is released without a split.
+      rec.tsPending = rec.tsPending.filter((slot) => {
+        const cur = slot.ts; if (!cur) return false;
+        for (const k of TS_KEYS) if (cur[k] && !gl.getQueryParameter(cur[k], gl.QUERY_RESULT_AVAILABLE)) return true;
+        if (!slot.tsBad && !cur.bad && cur.T0 && cur.E) {
+          const t = {}; for (const k of TS_KEYS) if (cur[k]) t[k] = gl.getQueryParameter(cur[k], gl.QUERY_RESULT) / 1e6;
+          const hasS = t.S0 !== undefined && t.S1 !== undefined; const base = hasS ? t.S1 : t.T0; const fx = hasS ? t.F : (t.F !== undefined ? t.F : t.Fc);
+          const ms = (x) => Math.max(0, x);
+          slot.split = { pre: hasS ? ms(t.S0 - t.T0) : 0, shadow: hasS ? ms(t.S1 - t.S0) : 0, gap: ms((fx !== undefined ? fx : t.E) - base), main: fx !== undefined ? ms(t.E - fx) : 0 };
+        }
+        dropStamps(cur); return false;
       });
     };
     rec.drain = drain;
@@ -111,14 +147,37 @@ export function installFrameRecorderTask(): string {
       let gdepth = 0;
       wrap(sm, 'render', (orig) => function () {
         if (rec.stop || gdepth > 0) return orig.apply(this, arguments);
-        gdepth++; let q = null;
+        gdepth++; let q = null; let cur = null;
         try { q = rec.gl.createQuery(); rec.gl.beginQuery(rec.ext.TIME_ELAPSED_EXT, q); } catch (e) { try { if (q) rec.gl.deleteQuery(q); } catch (e2) {} q = null; }
+        if (rec.tsOk) { cur = rec.cur = { bad: false }; stamp(cur, 'T0'); }
         try { return orig.apply(this, arguments); }
         finally {
+          if (cur) {
+            stamp(cur, 'E'); rec.cur = null; rec.sd = 0;
+            // A second sceneManager.render in one frame cannot be split (one slot per frame): both are released, the frame has no split.
+            if (rec.slot.ts) { rec.slot.tsBad = true; dropStamps(cur); } else { rec.slot.ts = cur; rec.tsPending.push(rec.slot); }
+          }
           if (q) { try { rec.gl.endQuery(rec.ext.TIME_ELAPSED_EXT); rec.slot.issued++; rec.pending.push({ q, slot: rec.slot }); } catch (e) { rec.slot.bad = true; try { rec.gl.deleteQuery(q); } catch (e2) {} } }
           gdepth--;
         }
       });
+      if (rec.tsOk) {
+        // The shadow window: the real passes only. three itself calls shadowMap.render inside every renderer.render(): with the carrier's empty light list, or while disabled, it returns at once.
+        const smap = renderer.shadowMap;
+        if (smap && typeof smap.render === 'function') wrap(smap, 'render', (orig) => function (lights) {
+          const cur = rec.cur;
+          if (!cur || rec.stop || !lights || lights.length === 0 || smap.enabled === false) return orig.apply(this, arguments);
+          if (!cur.S0) stamp(cur, 'S0');
+          rec.sd++;
+          try { return orig.apply(this, arguments); } finally { rec.sd--; stamp(cur, 'S1'); }
+        });
+        // The first draw after the shadow window (before any shadow pass: a candidate, used only when the frame has no shadow pass).
+        if (typeof renderer.renderBufferDirect === 'function') wrap(renderer, 'renderBufferDirect', (orig) => function () {
+          const cur = rec.cur;
+          if (cur && rec.sd === 0 && !cur.F) { if (!cur.S1) { if (!cur.Fc) stamp(cur, 'Fc'); } else stamp(cur, 'F'); }
+          return orig.apply(this, arguments);
+        });
+      }
     }
     const cut = () => {
       const f = { cost: {}, context: {} };
@@ -127,7 +186,7 @@ export function installFrameRecorderTask(): string {
       f.cost.rafIntervalMs = rec.rafMs;
       const now = performance.now(); f.cost.frameIntervalMs = rec.lastBegin >= 0 ? now - rec.lastBegin : 0; rec.lastBegin = now;
       f.context.drawCalls = rec.calls; f.context.drawCallsTotal = rec.callsTotal; f.context.triangles = rec.tris;
-      f.gpu = rec.slot; rec.slot = { issued: 0, done: 0, ms: 0, bad: false }; rec.callsTotal = 0;
+      f.gpu = rec.slot; rec.slot = { issued: 0, done: 0, ms: 0, bad: false, ts: null, tsBad: false, split: null }; rec.callsTotal = 0;
       const dm = ac.degradeLod && ac.degradeLod.controller && ac.degradeLod.controller.degMul; if (typeof dm === 'number') f.context.degMul = dm;
       return f;
     };
@@ -152,14 +211,16 @@ export function readFrameRecorderTask(): string {
   return `(() => {
     const rec = window.__perfRec; if (!rec) return null; const ac = window.__ac; const ctx = {};
     rec.drain();
-    ctx.gpuTimer = !!rec.ext;
+    ctx.gpuTimer = !!rec.ext; ctx.gpuSplitTimer = !!rec.tsOk;
     try { const m = ac.serverObjectManager && ac.serverObjectManager.getAllObjects(); if (m) ctx.serverObjects = m.size; } catch (e) {}
     try { const c = ac.contentSize; if (c) ctx.contentSize = { ...c }; } catch (e) {}
     // gpuMs only on a frame whose every query landed undisturbed; the internal slot never leaves the page.
     const frames = rec.frames.slice().map((f) => {
       const g = f.gpu; const cost = { ...f.cost };
       if (g && g.issued > 0 && g.done === g.issued && !g.bad) cost.gpuMs = g.ms;
-      return { cost, context: { ...f.context } };
+      const fr = { cost, context: { ...f.context } };
+      if (g && g.split && !g.tsBad) fr.gpuSplit = { pre: g.split.pre, shadow: g.split.shadow, gap: g.split.gap, main: g.split.main };
+      return fr;
     });
     return { schema: 1, frames, context: ctx };
   })()`;
@@ -178,6 +239,8 @@ export function uninstallFrameRecorderTask(): string {
     // Queries still in flight: release them (their frames are not read again).
     try { for (const p of rec.pending) rec.gl.deleteQuery(p.q); } catch (e) {}
     rec.pending = [];
+    try { for (const s of rec.tsPending) { const c = s.ts; if (c) for (const k of ['T0', 'S0', 'S1', 'Fc', 'F', 'E']) if (c[k]) rec.gl.deleteQuery(c[k]); } if (rec.cur) for (const k of ['T0', 'S0', 'S1', 'Fc', 'F', 'E']) if (rec.cur[k]) rec.gl.deleteQuery(rec.cur[k]); } catch (e) {}
+    rec.tsPending = []; rec.cur = null;
     rec.stop = true; delete window.__perfRec; return true;
   })()`;
 }
@@ -206,4 +269,18 @@ export function gpuSummary(frames: readonly RecordedFrame[]): { ms: number | nul
   if (v.length === 0) return { ms: null, measured: 0, frames: frames.length };
   const mid = v.length >> 1;
   return { ms: v.length % 2 ? v[mid] : (v[mid - 1] + v[mid]) / 2, measured: v.length, frames: frames.length };
+}
+
+/** The mean and the median of each GPU split part over the frames that carry one, and how many do; null when none does (unavailable, never 0). */
+export function gpuSplitSummary(frames: readonly RecordedFrame[]): { n: number; frames: number; mean: GpuSplit; median: GpuSplit } | null {
+  const have = frames.map((f) => f.gpuSplit).filter((x): x is GpuSplit => !!x);
+  if (have.length === 0) return null;
+  const med = (v: number[]): number => { const a = [...v].sort((x, y) => x - y); const m = a.length >> 1; return a.length % 2 ? a[m] : (a[m - 1] + a[m]) / 2; };
+  const part = (f: (s: GpuSplit) => number): { mean: number; median: number } => { const v = have.map(f); return { mean: v.reduce((a, b) => a + b, 0) / v.length, median: med(v) }; };
+  const parts = { pre: part((s) => s.pre), shadow: part((s) => s.shadow), gap: part((s) => s.gap), main: part((s) => s.main) };
+  return {
+    n: have.length, frames: frames.length,
+    mean: { pre: parts.pre.mean, shadow: parts.shadow.mean, gap: parts.gap.mean, main: parts.main.mean },
+    median: { pre: parts.pre.median, shadow: parts.shadow.median, gap: parts.gap.median, main: parts.main.median },
+  };
 }
