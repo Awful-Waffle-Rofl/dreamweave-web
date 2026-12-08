@@ -183,15 +183,18 @@ Read `NOTICE.md` for what this fork is and is not.
 ## Privacy scan
 
 This repository is PUBLIC, so every push is scanned for the owner's private details. `tools/githooks/pre-push`
-runs `tools/privacy-scan.mjs` first, on every pushed ref, over the lines the push ADDS (each new commit, and the
-net diff); content already on main is never rescanned. Rules live in `tools/privacy-scan-lib.mjs`.
+runs `tools/privacy-scan.mjs` first, on every pushed ref, over what the push ADDS: the lines (each new commit, and
+the net diff), the message of every new commit, and the path of every file added or renamed to. Content already on
+main is never rescanned. Rules live in `tools/privacy-scan-lib.mjs`.
 
 - **Layer A (committed, generic):** personal home paths (`/home/<user>/`, `/Users/<user>/`, `C:\Users\<user>\` in
   single, double and forward-slash form), RFC 1918 IPv4 literals and email addresses. Placeholder users (`user`,
   `you`, `jdoe`, `example`, `runner`, one-letter names, system folders), the documented example addresses listed in
   the lib (`192.168.1.50`, `10.0.0.x`, ...), `@example.com` and noreply addresses pass. A documented value that
   must look real takes `privacy-scan: allow` on the same line. The CI check `privacy-scan` (a workflow of its own,
-  so docs-only PRs are scanned too) runs Layer A on every PR diff.
+  so docs-only PRs are scanned too) runs Layer A on every PR, with the scanner taken from the BASE branch so a PR
+  cannot weaken its own check (only the first run, before the base has a scanner, uses the PR's copy and says so).
+  Editing `privacy-scan.yml` itself is still a reviewed change.
 - **Layer B (personal, never in the repo):** extended regexes, one per line (`#` comments, case-insensitive,
   JavaScript regex syntax), read from `$DREAMWEAVE_PRIVATE_PATTERNS`, default
   `~/.config/dreamweave/private-patterns.txt` (keep it mode 600). A hit prints file:line and the matched text, never

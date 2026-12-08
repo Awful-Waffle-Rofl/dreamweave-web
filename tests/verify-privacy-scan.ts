@@ -274,6 +274,133 @@ describe('CI mode: the PR diff', () => {
   });
 });
 
+describe('commit messages and file names are scanned too', () => {
+  /** A branch whose only change is clean content, committed with the given message and file path. */
+  function branchMsg(name: string, message: string, path = 'docs/clean.md') {
+    git(work, 'checkout', '-q', '-b', name, 'main');
+    write(work, path, 'clean\n');
+    git(work, 'add', '-A');
+    git(work, 'commit', '-q', '-m', message);
+  }
+  it('refuses a private value in a commit message, naming the commit and the line', () => {
+    branchMsg('feat', `Tidy notes\n\nwritten from ${unixHome(USER_A)}\n\nCo-Authored-By: Claude <${mail('noreply', 'anthropic.com')}>`);
+    const r = pushBranch('feat');
+    expect(r.code).toBe(1);
+    expect(r.err).toMatch(new RegExp(`commit [0-9a-f]{10} message:3: \\[home path\\] ${HOME_A}`));
+    expect(r.err).not.toContain('noreply'); // the trailer is fine
+  });
+  it('a clean message with a noreply trailer passes', () => {
+    branchMsg('feat', `Tidy notes\n\nCo-Authored-By: Claude <${mail('noreply', 'anthropic.com')}>`);
+    expect(pushBranch('feat')).toMatchObject({ code: 0, err: '' });
+  });
+  it('checks every commit message, not just the tip', () => {
+    branchMsg('feat', `first ${lanIp(10, 9, 8, 7)}`);
+    write(work, 'more.md', 'x\n');
+    commit(work, 'second, clean');
+    const r = pushBranch('feat');
+    expect(r.code).toBe(1);
+    expect(r.err).toContain(`message:1: [private IP] ${lanIp(10, 9, 8, 7)}`);
+  });
+  it('Layer B patterns apply to messages and to NEW file names, printing the text only', () => {
+    writeFileSync(patterns, `${HOST_NAME}\n`);
+    branchMsg('msg', `ssh ${HOST_NAME}`);
+    const m = pushBranch('msg', { DREAMWEAVE_PRIVATE_PATTERNS: patterns });
+    expect(m.code).toBe(1);
+    expect(m.err).toMatch(/message:1: \[personal pattern\] quux-pc/);
+    branchMsg('name', 'clean message', `docs/${HOST_NAME}-notes.md`);
+    const f = pushBranch('name', { DREAMWEAVE_PRIVATE_PATTERNS: patterns });
+    expect(f.code).toBe(1);
+    expect(f.err).toContain(`docs/${HOST_NAME}-notes.md (file name): [personal pattern] ${HOST_NAME}`);
+  });
+  it('Layer A applies to a new file name too', () => {
+    branchMsg('feat', 'clean', `docs/${mail('casey', 'corp.test')}/x.md`);
+    const r = pushBranch('feat');
+    expect(r.code).toBe(1);
+    expect(r.err).toContain('(file name): [email]');
+  });
+  it('flags a rename TO a private name, but not a file that already had one and is only edited', () => {
+    writeFileSync(patterns, `${HOST_NAME}\n`);
+    write(work, `docs/${HOST_NAME}-old.md`, 'old content that is long enough to be a rename\nsecond line\nthird line\n');
+    write(work, 'docs/plain.md', 'plain content that is long enough to be a rename\nsecond line\nthird line\n');
+    commit(work, 'pre-existing private name');
+    git(work, 'push', '-q', 'origin', 'main');
+    git(work, 'fetch', '-q', 'origin');
+    git(work, 'checkout', '-q', '-b', 'edit');
+    write(work, `docs/${HOST_NAME}-old.md`, 'old content that is long enough to be a rename\nsecond line\nthird line\nfourth\n');
+    commit(work, 'edit only');
+    expect(pushBranch('edit', { DREAMWEAVE_PRIVATE_PATTERNS: patterns })).toMatchObject({ code: 0, err: '' });
+    git(work, 'checkout', '-q', '-b', 'rename', 'main');
+    git(work, 'mv', 'docs/plain.md', `docs/${HOST_NAME}-new.md`);
+    commit(work, 'rename');
+    const r = pushBranch('rename', { DREAMWEAVE_PRIVATE_PATTERNS: patterns });
+    expect(r.code).toBe(1);
+    expect(r.err).toContain(`docs/${HOST_NAME}-new.md (file name)`);
+  });
+  it('CI mode (Layer A only) reads messages and file names as well', () => {
+    branchMsg('feat', `from ${unixHome(USER_A)}`);
+    const r = spawnSync('node', [SCAN, '--base', 'origin/main', '--head', 'feat', '--layer-a-only', '--repo', work], { encoding: 'utf8', env: envFor() });
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain('message:1: [home path]');
+  });
+});
+
+describe('CI runs the scanner from the BASE branch', () => {
+  /** The `run:` script of the workflow's scan step, as GitHub Actions would execute it. */
+  function ciScript() {
+    const yml = readFileSync(join(ROOT, '.github', 'workflows', 'privacy-scan.yml'), 'utf8').split('\n');
+    const at = yml.findIndex((l) => /^\s+run: \|$/.test(l));
+    expect(at).toBeGreaterThan(-1);
+    const body: string[] = [];
+    for (let i = at + 1; i < yml.length && (yml[i] === '' || /^ {10}/.test(yml[i]!)); i++) body.push(yml[i]!.slice(10));
+    return body.join('\n');
+  }
+  function runCi(headSha: string) {
+    const r = spawnSync('bash', ['-c', ciScript()], {
+      cwd: work, encoding: 'utf8',
+      env: { ...envFor(), BASE_REF: 'main', HEAD_SHA: headSha, RUNNER_TEMP: join(dir, 'runner-tmp') },
+    });
+    return { code: r.status, out: r.stdout, err: r.stderr };
+  }
+  const SCANNER_FILES = ['tools/privacy-scan.mjs', 'tools/privacy-scan-lib.mjs'];
+  function installScannerOnMain() {
+    for (const f of SCANNER_FILES) write(work, f, readFileSync(join(ROOT, f), 'utf8'));
+    commit(work, 'scanner lands');
+    git(work, 'push', '-q', 'origin', 'main');
+    git(work, 'fetch', '-q', 'origin');
+  }
+  /** A PR that adds a leak and also neuters the scanner it ships. */
+  function weakeningPr() {
+    git(work, 'checkout', '-q', '-b', 'pr', 'main');
+    write(work, 'tools/privacy-scan.mjs', 'process.exit(0);\n');
+    write(work, 'docs/leak.md', `${unixHome(USER_A)}\n`);
+    return commit(work, 'weaken the scan and leak');
+  }
+
+  it('the base copy judges the PR: a PR that rewrites the scanner to pass everything is still refused', () => {
+    installScannerOnMain();
+    const r = runCi(weakeningPr());
+    expect(r.code).toBe(1);
+    expect(r.out).toContain('using the scanner from origin/main');
+    expect(r.err).toContain('docs/leak.md:1: [home path]');
+  });
+  it('a clean PR passes', () => {
+    installScannerOnMain();
+    git(work, 'checkout', '-q', '-b', 'pr', 'main');
+    write(work, 'docs/ok.md', 'fine\n');
+    const r = runCi(commit(work, 'clean'));
+    expect([r.code, r.out.includes('using the scanner from origin/main')]).toEqual([0, true]);
+  });
+  it('bootstrap: with no scanner on the base it falls back to the PR head copy and says so', () => {
+    git(work, 'checkout', '-q', '-b', 'pr', 'main');
+    for (const f of SCANNER_FILES) write(work, f, readFileSync(join(ROOT, f), 'utf8'));
+    write(work, 'docs/leak.md', `${unixHome(USER_A)}\n`);
+    const r = runCi(commit(work, 'scanner arrives with a leak'));
+    expect(r.out).toContain('BOOTSTRAP');
+    expect(r.code).toBe(1);
+    expect(r.err).toContain('docs/leak.md:1: [home path]');
+  });
+});
+
 describe('a history rewrite: branches built on the old main', () => {
   /** Rewrite the remote's main so it shares nothing (or only the first commit) with the old one. */
   function rewriteRemote(keepFirst: boolean) {

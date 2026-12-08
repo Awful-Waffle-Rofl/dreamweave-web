@@ -8,6 +8,9 @@
  *   --layer-a-only   skip Layer B without a notice (CI: the personal file cannot exist there)
  *   --repo <dir>     repository to scan (default: the current directory)
  *
+ * Besides file content it scans the message of every new commit and the path of every file the push adds or
+ * renames to (Layer A and B alike).
+ *
  * --pre-push also (1) refreshes origin/main first (DREAMWEAVE_PRIVACY_NO_FETCH=1 skips), (2) refuses a ref that
  * shares no history with origin/main (a branch built on pre-rewrite history), and (3) scans every commit the push
  * adds as well as the net diff, so a value added in one commit and removed in the next is still caught.
@@ -78,6 +81,40 @@ function rewriteRefusal(repo, ref, head, upstream) {
     + '  or cherry-pick its commits onto a fresh branch from the new main. Pushing it as is would bring the old commits back.';
 }
 
+/** stdout of a git command; throws when it fails (a failed scan is never a pass). */
+function gitOut(repo, args) {
+  const r = spawnSync('git', ['-C', repo, '-c', 'core.quotepath=off', ...args], { encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 });
+  if (r.status !== 0) throw new Error(`git ${args[0]} failed (${r.status}): ${(r.stderr || '').trim()}`);
+  return r.stdout;
+}
+
+/**
+ * What a push publishes besides file content: the message of every new commit, and the path of every file the
+ * push adds or renames to (a path already on the base is not re-reported when the file is merely edited).
+ */
+function scanMetadata(repo, base, head, collect) {
+  const range = base === EMPTY_TREE ? ['-n', '1', head] : [head, '--not', base];
+  for (const rec of gitOut(repo, ['log', '-z', '--format=%H%n%B', ...range]).split('\0')) {
+    const nl = rec.indexOf('\n');
+    const sha = (nl < 0 ? rec : rec.slice(0, nl)).trim();
+    if (!sha) continue;
+    (nl < 0 ? [] : rec.slice(nl + 1).split('\n')).forEach((text, i) => collect(`commit ${sha.slice(0, 10)} message`, i + 1, text, null));
+  }
+  const names = [
+    ...gitOut(repo, ['log', '--no-merges', '-M', '--name-status', '--diff-filter=AR', '--format=COMMIT:%H', ...range]).split('\n'),
+    ...(base === EMPTY_TREE ? [] : gitOut(repo, ['diff', '--name-status', '--diff-filter=AR', '-M', '--ignore-submodules', base, head]).split('\n')),
+  ];
+  const seen = new Set();
+  for (const row of names) {
+    const cols = row.split('\t');
+    if (cols.length < 2 || !/^[AR]/.test(cols[0])) continue; // COMMIT: markers and blanks
+    const path = cols[cols.length - 1];
+    if (seen.has(path)) continue;
+    seen.add(path);
+    collect(`${path} (file name)`, null, path, null);
+  }
+}
+
 async function scanRange(repo, base, head, layerB) {
   const hits = [];
   const collect = (file, line, text, commit) => {
@@ -93,6 +130,7 @@ async function scanRange(repo, base, head, layerB) {
   const g = gitLines(repo, ['diff', '-U0', '--no-color', '--no-ext-diff', '--no-textconv', '--ignore-submodules', base, head]);
   await scanDiffStream(g.lines, (file, line, text) => collect(file, line, text, null));
   await g.done;
+  scanMetadata(repo, base, head, collect);
   // The net diff repeats most of what the per-commit pass found: keep one report per file and text.
   const seen = new Set();
   return hits.filter((h) => {
@@ -112,7 +150,7 @@ function tilde(p) {
 function report(hits) {
   for (const h of hits.slice(0, MAX_PRINTED)) {
     // Layer B never says which pattern matched: it only reports the text.
-    console.error(`  ${h.file}:${h.line}: [${h.kind}] ${h.text}${h.commit ? `  (commit ${h.commit.slice(0, 10)})` : ''}`);
+    console.error(`  ${h.file}${h.line == null ? '' : `:${h.line}`}: [${h.kind}] ${h.text}${h.commit ? `  (commit ${h.commit.slice(0, 10)})` : ''}`);
   }
   if (hits.length > MAX_PRINTED) console.error(`  ... and ${hits.length - MAX_PRINTED} more`);
 }

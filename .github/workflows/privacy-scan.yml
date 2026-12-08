@@ -1,7 +1,7 @@
 name: privacy-scan
 
-# Layer A of the privacy scan (tools/privacy-scan.mjs; CLAUDE.md, "Privacy scan") on the lines a PR adds, so a
-# contributor without the pre-push hook is caught too. A workflow of its own, with NO paths filter: ci.yml skips
+# Layer A of the privacy scan (tools/privacy-scan.mjs; CLAUDE.md, "Privacy scan") on the lines, commit messages and
+# new file names a PR adds, so a contributor without the pre-push hook is caught too. A workflow of its own, with NO paths filter: ci.yml skips
 # docs-only PRs (`!**.md`, `!docs/**`), and notes and docs are where a home path or address is most likely to be
 # pasted. It installs nothing and checks out two files: a few seconds of runner time. Layer B (the owner's personal
 # patterns) cannot run here by design.
@@ -36,8 +36,23 @@ jobs:
         with:
           node-version: 20
 
-      - name: Scan the lines this PR adds (Layer A)
+      # The scanner runs from the BASE branch, never from the PR, so a PR cannot weaken its own check. Only the
+      # first run after this lands has no scanner on the base: it falls back to the head's copy, loudly.
+      - name: Scan what this PR adds (Layer A, lines and commit messages and new file names)
         env:
           BASE_REF: ${{ github.base_ref }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: node tools/privacy-scan.mjs --layer-a-only --base "origin/${BASE_REF}" --head "${HEAD_SHA}"
+        run: |
+          set -euo pipefail
+          scan_dir="${RUNNER_TEMP:-/tmp}/privacy-scan"
+          rm -rf "$scan_dir"
+          mkdir -p "$scan_dir"
+          if git show "origin/${BASE_REF}:tools/privacy-scan.mjs" > "$scan_dir/privacy-scan.mjs" 2>/dev/null \
+            && git show "origin/${BASE_REF}:tools/privacy-scan-lib.mjs" > "$scan_dir/privacy-scan-lib.mjs" 2>/dev/null; then
+            echo "privacy-scan: using the scanner from origin/${BASE_REF}"
+          else
+            echo "::notice::privacy-scan BOOTSTRAP: origin/${BASE_REF} has no scanner yet, so this run uses the PR head's copy"
+            echo "privacy-scan: BOOTSTRAP: origin/${BASE_REF} has no scanner yet; using the PR head's copy (first run only)"
+            cp tools/privacy-scan.mjs tools/privacy-scan-lib.mjs "$scan_dir/"
+          fi
+          node "$scan_dir/privacy-scan.mjs" --layer-a-only --repo "$PWD" --base "origin/${BASE_REF}" --head "${HEAD_SHA}"
