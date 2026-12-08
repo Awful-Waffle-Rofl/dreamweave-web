@@ -32,8 +32,8 @@ export function createStartView(d: StartDeps): ViewHandle {
   const form = h(doc, 'form', 'dwfd-stack');
   form.style.gap = '16px';
   form.noValidate = true;
-  const name = textField(doc, { id: 'dwfd-acct', label: C.accountNameLabel, autocomplete: 'username', name: 'username', placeholder: C.accountNamePlaceholder, onInput: (v) => d.account.setName(v) });
-  const pw = textField(doc, { id: 'dwfd-pw', label: C.passwordLabel, type: 'password', autocomplete: 'current-password', name: 'password', placeholder: C.passwordPlaceholder, showLabel: C.show, hideLabel: C.hide, showAria: C.showPasswordLabel, onInput: (v) => d.account.setPassword(v) });
+  const name = textField(doc, { id: 'dwfd-acct', label: C.accountNameLabel, autocomplete: 'username', name: 'username', placeholder: C.accountNamePlaceholder });
+  const pw = textField(doc, { id: 'dwfd-pw', label: C.passwordLabel, type: 'password', autocomplete: 'current-password', name: 'password', placeholder: C.passwordPlaceholder, showLabel: C.show, hideLabel: C.hide, showAria: C.showPasswordLabel });
   const remember = checkbox(doc, C.remember, { checked: true, onChange: (c) => d.account.setRemember(c) });
   // The (i) sits beside the label, not inside it: a click on the tooltip button must not toggle the box.
   const rememberRow = h(doc, 'div', 'dwfd-check-row', remember.label, tips[1].root);
@@ -44,7 +44,16 @@ export function createStartView(d: StartDeps): ViewHandle {
   result.style.gap = '16px';
   const note = h(doc, 'p', 'dwfd-note', C.continueNote);
   form.append(name.wrap, pw.wrap, rememberRow, cont, result, note);
-  form.addEventListener('submit', (e) => { e.preventDefault(); void d.account.continue(); });
+  // A browser (Chrome's saved-password fill, autofill) can set a field with no input event, or set both fields and then
+  // fire an event on one only. So any input/change/submit pulls BOTH fields' DOM values into the state, and the state
+  // only ever reaches the DOM through `lastPushed` below: a DOM value the state has not seen is never overwritten.
+  const pullFields = (): void => {
+    const cur = d.account.current();
+    if (name.input.value !== cur.name) d.account.setName(name.input.value);
+    if (pw.input.value !== cur.password) d.account.setPassword(pw.input.value);
+  };
+  for (const i of [name.input, pw.input]) for (const t of ['input', 'change'] as const) i.addEventListener(t, pullFields);
+  form.addEventListener('submit', (e) => { e.preventDefault(); pullFields(); void d.account.continue(); });
   acct.body.append(hint, form);
 
   // -- files card --
@@ -54,11 +63,14 @@ export function createStartView(d: StartDeps): ViewHandle {
   files.body.append(filesPanel.el);
 
   // -- patching --
+  // The last state value this view wrote into each input. A store update (a download progress tick) must not copy the
+  // state over a value the browser filled that the state has not caught up with yet; only a state value that CHANGED
+  // since the last push (prefill, sign out) is written.
+  const lastPushed = { name: '', password: '' };
   const syncAccount = (s: FrontDoorState): void => {
     const a = s.account;
-    // Typing updates the state first, so a difference here is an outside change (prefill, sign out): show it.
-    if (name.input.value !== a.name) name.input.value = a.name;
-    if (pw.input.value !== a.password) pw.input.value = a.password;
+    if (a.name !== lastPushed.name) { lastPushed.name = a.name; if (name.input.value !== a.name) name.input.value = a.name; }
+    if (a.password !== lastPushed.password) { lastPushed.password = a.password; if (pw.input.value !== a.password) pw.input.value = a.password; }
     if (remember.input.checked !== a.remember) remember.input.checked = a.remember;
     cont.disabled = a.busy || a.name.trim() === '' || a.password === '';
     setButtonBusy(cont, a.busy);
