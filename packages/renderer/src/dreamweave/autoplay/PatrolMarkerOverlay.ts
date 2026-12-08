@@ -22,16 +22,22 @@ export function createPatrolScratch(): Array<{ x: number; y: number; z: number }
 export const PATROL_NEXT_OPACITY = 0.95;
 export const PATROL_LATER_OPACITY = 0.35;
 const RING_INNER_M = 0.9, RING_OUTER_M = 1.3, NEXT_SCALE = 1.35, LIFT_M = 0.12;
+/**
+ * Depth-tested (owner 2026-12-07: walls, ceilings, floors above and hills must hide the route; only what is naturally in
+ * view shows), never depth-written. The negative polygon offset pulls the flat ribbon and rings toward the camera so they
+ * win against the floor they lie on (they are also lifted a few cm) without z-fighting.
+ */
+const GROUND_OFFSET = { polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 } as const;
 const COLOR_NEXT = 0x7fe9ff, COLOR_LATER = 0x3aa6c8;
 
 export class PatrolMarkerOverlay {
   readonly group = new THREE.Group();
   private readonly geometry = new THREE.RingGeometry(RING_INNER_M, RING_OUTER_M, 28);
   private readonly nextMat = new THREE.MeshBasicMaterial({
-    color: COLOR_NEXT, transparent: true, opacity: PATROL_NEXT_OPACITY, depthWrite: false, side: THREE.DoubleSide, fog: false,
+    color: COLOR_NEXT, transparent: true, opacity: PATROL_NEXT_OPACITY, depthWrite: false, ...GROUND_OFFSET, side: THREE.DoubleSide, fog: false,
   });
   private readonly laterMat = new THREE.MeshBasicMaterial({
-    color: COLOR_LATER, transparent: true, opacity: PATROL_LATER_OPACITY, depthWrite: false, side: THREE.DoubleSide, fog: false,
+    color: COLOR_LATER, transparent: true, opacity: PATROL_LATER_OPACITY, depthWrite: false, ...GROUND_OFFSET, side: THREE.DoubleSide, fog: false,
   });
   private readonly pool: THREE.Mesh[] = [];
   /** The route ribbon: fixed-size position, colour and index buffers, its draw range following the path drawn. */
@@ -40,7 +46,7 @@ export class PatrolMarkerOverlay {
   private readonly ribbonPositions = new THREE.BufferAttribute(this.ribbonBuffers.position, 3);
   private readonly ribbonColors = new THREE.BufferAttribute(this.ribbonBuffers.color, 3);
   private readonly ribbonMat = new THREE.MeshBasicMaterial({
-    vertexColors: true, transparent: true, opacity: PATROL_RIBBON_OPACITY, depthTest: false, depthWrite: false, side: THREE.DoubleSide, fog: false,
+    vertexColors: true, transparent: true, opacity: PATROL_RIBBON_OPACITY, depthTest: true, depthWrite: false, ...GROUND_OFFSET, side: THREE.DoubleSide, fog: false,
   });
   readonly ribbon: THREE.Mesh;
 
