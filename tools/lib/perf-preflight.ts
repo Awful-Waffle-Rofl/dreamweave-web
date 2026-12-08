@@ -24,6 +24,7 @@
  */
 import { spawn } from 'node:child_process';
 import { mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { grantCoversLiveLock, readSimGrant, type SimGrantDeps } from './sim-grant.ts';
 
 export interface RunResult { code: number; stdout: string }
 /** Run a command; reject on spawn failure or timeout. */
@@ -346,6 +347,9 @@ export interface LockOpts {
   /** Millisecond clock and sleep for the vitest-lock wait loop (a test injects a fake pair). Default Date.now and setTimeout. */
   now?: () => number;
   sleep?: (ms: number) => Promise<void>;
+  /** Environment and IO runLive reads a sim manager grant through (tools/lib/sim-grant.ts). Default: process.env and the real file system. */
+  grantEnv?: NodeJS.ProcessEnv;
+  grantDeps?: SimGrantDeps;
 }
 export const LOCK_PROGRESS_MS = 60_000;
 
@@ -501,10 +505,23 @@ export async function runLive(fn: (pf: PreflightResult) => Promise<number>, opts
   }
 }
 function runLiveLocked(fn: (pf: PreflightResult) => Promise<number>, opts: PreflightOpts & LockOpts): Promise<number> {
-  return withLiveLock(async () => {
+  const body = async (): Promise<number> => {
     const pf = await preflight(opts);
     if (pf.reasons.length) { console.error(`preflight: SKIP\n  ${pf.reasons.join('\n  ')}`); return EXIT_PREFLIGHT_SKIP; }
     if (pf.errors.length) { console.error(`preflight could not run:\n  ${pf.errors.join('\n  ')}`); return EXIT_PREFLIGHT_ERROR; }
     return fn(pf);
-  }, opts);
+  };
+  // A sim manager grant that demonstrably covers the live-stack lock: the manager holds it, so this tool neither takes it nor waits. Anything else
+  // (no grant, a stale or invalid one, one that does not cover) takes the normal locked path; this never runs unlocked on a guess.
+  const log = opts.log ?? defaultLog;
+  const g = readSimGrant(opts.grantEnv, opts.grantDeps);
+  if (g.grant) {
+    const why = grantCoversLiveLock(g.grant, opts.flockFile ?? LIVE_STACK_LOCK, opts.grantDeps);
+    if (why === null) {
+      log(`live-lock: held by sim manager job ${g.grant.job}; not taking it`);
+      return body();
+    }
+    log(`sim-grant: ignored (${why})`);
+  } else if (g.problem !== null) log(`sim-grant: ignored (${g.problem})`);
+  return withLiveLock(body, opts);
 }
