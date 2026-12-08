@@ -323,6 +323,7 @@ describe('the launcher lists DreamWeave only', () => {
         const screen = new LauncherScreen(kit as never, {
           bridgeUrl: 'wss://play.acdreamweave.com/relay', storage: { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => { store.set(k, v); } },
           loadDirectory: () => loadDirectoryFor('wss://play.acdreamweave.com/relay', noFetch),
+          sourceUrl: 'https://github.com/Awful-Waffle-Rofl/dreamweave-web',
         } as never);
         void screen.run();
         await screen.loaded;
@@ -334,10 +335,17 @@ describe('the launcher lists DreamWeave only', () => {
       expect(dw.mount.querySelector('.launcher-custom')).toBeNull();
       expect(dw.screen.selectedWorld?.name).toBe('DreamWeave');
       expect(dw.texts.join('\n')).not.toMatch(/webAC/);
+      // The AGPL source offer is plain text here: no link to the repository.
+      const offer = dw.mount.querySelector('.launcher-source') as HTMLElement;
+      expect(offer.tagName).toBe('DIV');
+      expect(offer.textContent).toBe('Source available on request (AGPL-3.0)');
+      expect(dw.mount.querySelector('a.launcher-source')).toBeNull();
+      expect(dw.mount.innerHTML).not.toContain('github.com');
       // Upstream edition: the Custom... plate is drawn.
       resetEdition();
       const up = await open();
       expect(up.mount.querySelector('.launcher-custom')).not.toBeNull();
+      expect((up.mount.querySelector('a.launcher-source') as HTMLAnchorElement).href).toBe('https://github.com/Awful-Waffle-Rofl/dreamweave-web');
     } finally {
       restoreDomGlobals(globals, saved);
     }
