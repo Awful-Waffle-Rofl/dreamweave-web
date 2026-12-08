@@ -9,13 +9,19 @@
  * camera where the capture's camera was. The ObjDesc is what the local ace_world rows give these weenies: a base palette,
  * no sub-palettes, texture or part changes and no wielded items (weenie_properties_d_i_d 6; no anim_part or create_list rows).
  *
- *   npx tsx tools/bench-creature-walk.ts [--census] [--frames 2000] [--tier high] [--json out.json]
+ *   npx tsx tools/bench-creature-walk.ts [--census] [--offscreen] [--frames 2000] [--tier high] [--json out.json]
  *
  * `--census` prints the per-creature node census and exits. Otherwise the timing runs: each frame advances the idle
  * animation (updateAnimations, not timed), then times the matrix walk of a scene holding only the 49 creature roots, and a
  * render of that scene on the census stub context (projectObject + draw submission into a stub GL). With the creature-walk
  * switch available (dreamweave/perf/creatureWalk.ts) the two arms (stock walk, owned walk) alternate A B / B A and the paired
  * differences are reported; microseconds from Node are not browser milliseconds.
+ *
+ * `--offscreen` times perf-lab lead 2 instead (dreamweave/perf/offscreenObjects.ts), with the owned walk on in both arms and the
+ * hidden-subtree skip installed on the creature scene, as in the page: the player's heading turns 3 degrees per frame pair, so the
+ * capture's rig camera sweeps the pack all around, and each frame pair runs the same view with the skip off and on (A B / B A). Each
+ * arm times DegradeLod.updateParts, the matrix walk and the stub render; the on arm also times decide / beforeDraw / afterDraw. The
+ * fraction of creatures suppressed per frame is reported with the paired saving.
  *
  * Needs the client dats: ACJS_DAT_DIR (the folder that holds client_portal.dat and client_cell_1.dat), else `<repo>/dat`.
  */
@@ -277,6 +283,7 @@ if (CENSUS) {
 }
 
 // ---- timing ----
+if (argv.includes('--offscreen')) await benchOffscreen();
 const mini = new THREE.Scene();
 for (const r of roots) mini.add(r);
 mini.updateMatrixWorld(true);
@@ -315,3 +322,69 @@ console.log = log;
 console.log(JSON.stringify(res, null, 1));
 if (JSON_OUT) writeFileSync(JSON_OUT, JSON.stringify(res, null, 1));
 process.exit(0);
+
+/** `--offscreen`: lead 2's paired saving over a full sweep of the rig camera around the pack (see the header). */
+async function benchOffscreen(): Promise<never> {
+  const off = await import('../packages/renderer/src/dreamweave/perf/offscreenObjects.js');
+  const skip = await import('../packages/renderer/src/scene/HiddenSubtreeMatrixSkip.js');
+  creatureWalk?.setCreatureWalkOverride(true);
+  const scene = new THREE.Scene();
+  skip.installHiddenSubtreeMatrixSkip(scene);
+  for (const r of roots) scene.add(r);
+  scene.updateMatrixWorld(true);
+  const lod = world.degradeLod;
+  const oo = new off.OffscreenObjects({ scene, objects: () => objs, hooks: { setVisibleQuiet: skip.setVisibleQuiet, refreshSubtree: skip.refreshSubtree } });
+  const renderer = world.renderer;
+  const view = (i: number): void => {
+    placeCamera(world, { kind: 'rig', x: px, z: pz, yaw: ((PLAYER.heading + 3 * i) * Math.PI) / 180 }, PLAYER.z);
+    cam.updateMatrixWorld(true);
+    cam.getWorldPosition(viewer);
+  };
+  const draw = (): number => {
+    const auto = scene.matrixWorldAutoUpdate;
+    scene.updateMatrixWorld();
+    scene.matrixWorldAutoUpdate = false;
+    renderer.render(scene, cam);
+    scene.matrixWorldAutoUpdate = auto;
+    return 0;
+  };
+  const armOff = (): { lod: number; draw: number; decide: number } => {
+    off.setOffscreenObjectsOverride(false);
+    oo.decide(cam); // wakes anything the on arm left suppressed (not timed: the switch-off path)
+    clock.advance(FRAME_MS); som.updateAnimations(FRAME_MS / 1000); lod.tick(FRAME_MS / 1000);
+    const t0 = hr(); lod.updateParts(viewer, scene); const t1 = hr(); draw(); const t2 = hr();
+    return { lod: t1 - t0, draw: t2 - t1, decide: 0 };
+  };
+  const armOn = (): { lod: number; draw: number; decide: number; skipped: number } => {
+    off.setOffscreenObjectsOverride(true);
+    clock.advance(FRAME_MS); som.updateAnimations(FRAME_MS / 1000); lod.tick(FRAME_MS / 1000);
+    const t0 = hr(); oo.decide(cam); const t1 = hr(); lod.updateParts(viewer, scene); const t2 = hr();
+    oo.beforeDraw(cam, false);
+    try { draw(); } finally { oo.afterDraw(); }
+    const t3 = hr();
+    return { lod: t2 - t1, draw: t3 - t2, decide: t1 - t0, skipped: oo.lastSkipped };
+  };
+  for (let i = 0; i < 240; i++) { view(i); armOff(); armOn(); }
+  const d: number[] = [], dl: number[] = [], dd: number[] = [], dec: number[] = [], sk: number[] = [], aT: number[] = [], bT: number[] = [];
+  for (let i = 0; i < FRAMES; i++) {
+    view(i);
+    let a, b;
+    if (i % 2 === 0) { a = armOff(); b = armOn(); } else { b = armOn(); a = armOff(); }
+    const ta = a.lod + a.draw, tb = b.lod + b.draw + b.decide;
+    aT.push(ta); bT.push(tb); d.push(tb - ta); dl.push(b.lod - a.lod); dd.push(b.draw - a.draw); dec.push(b.decide); sk.push(b.skipped);
+  }
+  const n = roots.length;
+  const mean = (xs: number[]): number => xs.reduce((p, q) => p + q, 0) / xs.length;
+  const res = {
+    mode: 'offscreen', tier: TIER, frames: FRAMES, creatures: n,
+    skippedPerFrame: { mean: r2(mean(sk)), median: med(sk), fraction: r2(mean(sk) / n) },
+    off: { totalUs: r2(med(aT)) },
+    on: { totalUs: r2(med(bT)), decideUs: r2(med(dec)) },
+    pairedDelta: { totalUs: r2(med(d)), lodUs: r2(med(dl)), drawUs: r2(med(dd)), perSkippedUs: r2(med(d) / Math.max(1e-9, mean(sk))) },
+    stats: oo.readStats(),
+  };
+  console.log = log;
+  console.log(JSON.stringify(res, null, 1));
+  if (JSON_OUT) writeFileSync(JSON_OUT, JSON.stringify(res, null, 1));
+  process.exit(0);
+}

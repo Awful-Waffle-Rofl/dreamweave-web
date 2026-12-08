@@ -224,6 +224,11 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
   let cullCastersOn = true; // acDebug.setCullCasters (main.ts)
   // acDebug.setCreatureWalk (main.ts, dreamweave/perf/creatureWalk.ts): the DreamWeave page default is on; `walks` counts each server root's owned walk per render, reset by each report.
   let creatureWalkOverride: boolean | null = null;
+  // acDebug.setOffscreenObjects (main.ts, dreamweave/perf/offscreenObjects.ts): the DreamWeave page default is on; the fake camera sees every
+  // other visible server root, so `skipped` counts the rest per render, reset by each report.
+  let offscreenOverride: boolean | null = null;
+  let offscreenSkipped = 0;
+  const offscreenLive = (): boolean => offscreenOverride ?? true;
   let creatureWalks = 0;
   const creatureWalkLive = (): boolean => creatureWalkOverride ?? true;
   // The doorway flood's candidates: meshes of a punch-held cell group (PortalPunch.ts setCellStencilClip tags the group). The flood is off by default (main.ts doorwayFloodDebug null,
@@ -409,6 +414,11 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
     // main.ts acDebug.setCullCasters: no argument reports only.
     acDebug: {
       setCullCasters: (on?: boolean) => { if (on !== undefined) cullCastersOn = !!on; return { on: cullCastersOn, objectPartsCulled: cullCastersOn ? held.length : 0 }; },
+      setOffscreenObjects: (on?: boolean | null) => {
+        if (on !== undefined) offscreenOverride = on === null ? null : !!on;
+        const skipped = offscreenSkipped; offscreenSkipped = 0;
+        return { on: offscreenLive(), override: offscreenOverride, skipped };
+      },
       setCreatureWalk: (on?: boolean | null) => {
         if (on !== undefined) creatureWalkOverride = on === null ? null : !!on;
         const walks = creatureWalks; creatureWalks = 0;
@@ -499,6 +509,7 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
     sceneManager.render();
     // The owned walk runs once per visible server root inside the render's scene walk (HiddenSubtreeMatrixSkip skips a hidden root).
     if (creatureWalkLive()) for (const c of scene.children) if (c.name.startsWith('server_') && c.visible) creatureWalks++;
+    if (offscreenLive()) { let k = 0; for (const c of scene.children) if (c.name.startsWith('server_') && c.visible && (k++ & 1) === 1) offscreenSkipped++; }
     for (const m of floodHidden) m.visible = true;
     for (const m of queryHidden) m.visible = true;
     for (const m of doorHidden) m.visible = true;

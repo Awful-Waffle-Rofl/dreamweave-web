@@ -1153,6 +1153,49 @@ const creatureWalkOff: Ablation = {
   },
 };
 
+/**
+ * creature.offscreen.off: the A/B for perf-lab lead 2 (packages/renderer/src/dreamweave/perf/offscreenObjects.ts, `?offscreenobjects=`). It
+ * ADDS work: with the switch on (the DreamWeave default) a server object whose bounding sphere is outside the frustum is hidden for the world
+ * draw only, so its matrix walk, three's projectObject descent, the object batch's pre-draw walk and its DegradeLod update are skipped; the
+ * row turns that off through `acDebug.setOffscreenObjects(false)`, so its delta is the candidate's saving. Nothing drawn changes either way
+ * (the object is outside the view), so the flip is safe live. Apply remembers the override it found and revert puts it back (null hands the
+ * switch back to the page). The control counts suppressed objects per frame (the report's `skipped`, reset by each read): above 0 on, 0 off.
+ * A page with every server object in view, or opened with ?offscreenobjects=0, reads 0 in base and the row is refused as vacuous.
+ */
+const CREATURE_OFFSCREEN_NAME = 'creature.offscreen.off';
+
+const creatureOffscreenOff: Ablation = {
+  name: CREATURE_OFFSCREEN_NAME,
+  addsWork: true,
+  describe: 'draws every server object outside the frustum again (acDebug.setOffscreenObjects(false)) in place of hiding it for the world draw (dreamweave/perf/offscreenObjects.ts), so its matrix walk, the draw descent, the object batch walk and its DegradeLod update come back; the row\'s delta is what the offscreen-objects candidate saves; animation, hooks and everything outside the draw run either way',
+  apply: `(() => {
+    const d = (${AC_DEBUG}); if (!d || typeof d.setOffscreenObjects !== 'function') throw new Error(${JSON.stringify(CREATURE_OFFSCREEN_NAME)} + ': acDebug.setOffscreenObjects is missing (renamed, or the page predates the candidate)');
+    const S = (window.__perfAbl ||= {}); if (S[${JSON.stringify(CREATURE_OFFSCREEN_NAME)}]) return { already: true, touched: [] };
+    const cur = d.setOffscreenObjects();
+    S[${JSON.stringify(CREATURE_OFFSCREEN_NAME)}] = { was: cur.override };
+    const r = d.setOffscreenObjects(false);
+    return { was: cur.override, wasOn: cur.on, on: r.on, touched: [] };
+  })()`,
+  revert: `(() => {
+    const S = window.__perfAbl; const rec = S && S[${JSON.stringify(CREATURE_OFFSCREEN_NAME)}]; if (!rec) return { restored: false, replacedByGame: false, gameOwned: [] };
+    const d = (${AC_DEBUG}); const r = d && typeof d.setOffscreenObjects === 'function' ? d.setOffscreenObjects(rec.was) : null;
+    delete S[${JSON.stringify(CREATURE_OFFSCREEN_NAME)}];
+    return { restored: !!r && r.override === rec.was, replacedByGame: false, gameOwned: [] };
+  })()`,
+  control: {
+    quantity: 'server objects suppressed outside the frustum per frame (acDebug.setOffscreenObjects().skipped)',
+    observe: `(async () => {
+      ${FRAMES_JS}
+      const d = (${AC_DEBUG}); if (!d || typeof d.setOffscreenObjects !== 'function') throw new Error('observe: acDebug.setOffscreenObjects is missing');
+      d.setOffscreenObjects();
+      const start = f0();
+      await frames(${CONTROL_FRAMES});
+      return d.setOffscreenObjects().skipped / ran(start);
+    })()`,
+    expect: { kind: 'zero' },
+  },
+};
+
 export const ABLATIONS: readonly Ablation[] = [
   objectsAnim,
   objectsAnimRemote,
@@ -1183,6 +1226,7 @@ export const ABLATIONS: readonly Ablation[] = [
   combatOverlayOff,
   particlesUpdateOff,
   creatureWalkOff,
+  creatureOffscreenOff,
 ];
 
 export const ABLATION_NAMES: readonly string[] = ABLATIONS.map((a) => a.name);
