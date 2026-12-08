@@ -17,7 +17,7 @@ import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { existsSync, mkdirSync, openSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
-  ALT_USAGE, EDGE_START_TIMEOUT_S, EDGE_STOP_TIMEOUT_S, EXIT_USAGE, OUT_DIR, PREFLIGHT_TIMEOUT_S, PREP_TIMEOUT_S,
+  ALT_USAGE, EDGE_START_TIMEOUT_S, EDGE_STOP_SIGNAL_KILL_AFTER_S, EDGE_STOP_SIGNAL_TIMEOUT_S, EDGE_STOP_TIMEOUT_S, EXIT_USAGE, STEP_KILL_AFTER_S, OUT_DIR, PREFLIGHT_TIMEOUT_S, PREP_TIMEOUT_S,
   altEnv, describeExit, finalLines, parseAltArgs, passwordProblem, perfAbArgv, type AltOptions, type StepRecord,
 } from './lib/perf-alt.ts';
 
@@ -27,9 +27,13 @@ const SYNTHETIC_DATE = '2026-01-01T00:00:00Z';
 export interface StepSpec {
   name: string;
   argv: string[];
-  /** Hard ceiling in seconds: `timeout -k 30 <s>`. */
+  /** Hard ceiling in seconds: `timeout -k <killAfterS> <s>`. */
   timeoutS: number;
   env: NodeJS.ProcessEnv;
+  /** Seconds between the TERM at the ceiling and the KILL (default STEP_KILL_AFTER_S). */
+  killAfterS?: number;
+  /** A cleanup step: runs even after a cancel (a signal). */
+  force?: boolean;
 }
 
 export interface AltDeps {
@@ -44,6 +48,8 @@ export interface AltDeps {
   killGroup(pid: number): Promise<void>;
   mkdirs(dirs: string[]): void;
   now(): number;
+  /** True once a signal asked the run to stop. Cleanup then uses the short signal-path ceilings. */
+  cancelled?(): boolean;
 }
 
 /** The argv of every step, in one place so a dry run and a real run cannot differ. */
@@ -120,11 +126,22 @@ export async function runAlt(o: AltOptions, deps: AltDeps, base: NodeJS.ProcessE
 
     code = await step('perf-ab', a.perfAb, o.timeoutMin * 60);
     return code;
+  } catch (e) {
+    // A throw (git missing, a spawn failure ...) is a failed run: record it, clean up, and end on a RESULT line with exit 2, never on OK.
+    code = 2;
+    const msg = (e as Error)?.message ?? String(e);
+    records.push({ step: 'error', code: 2, seconds: 0 });
+    deps.log(`[perf-lab-alt] error: ${msg}`);
+    return code;
   } finally {
     deps.log(`[perf-lab-alt] cleanup (exit so far ${code})`);
     if (edgeUp) {
       const t0 = deps.now();
-      const spec: StepSpec = { name: 'edge-stop', argv: stepArgvs(o, '', outDir).edgeStop, timeoutS: EDGE_STOP_TIMEOUT_S, env };
+      const onSignal = deps.cancelled?.() === true;
+      const spec: StepSpec = {
+        name: 'edge-stop', argv: stepArgvs(o, '', outDir).edgeStop, env, force: true,
+        timeoutS: onSignal ? EDGE_STOP_SIGNAL_TIMEOUT_S : EDGE_STOP_TIMEOUT_S, killAfterS: onSignal ? EDGE_STOP_SIGNAL_KILL_AFTER_S : STEP_KILL_AFTER_S,
+      };
       const c = await deps.runStep(spec).catch(() => 1);
       deps.log(`[perf-lab-alt] edge-stop exit ${c} after ${Math.round((deps.now() - t0) / 1000)} s`);
     }
@@ -140,8 +157,14 @@ export async function runAlt(o: AltOptions, deps: AltDeps, base: NodeJS.ProcessE
  */
 export function syntheticSha(cwd: string, run: (args: string[], env?: NodeJS.ProcessEnv) => string = gitRun(cwd)): string {
   const gitDir = join(cwd, '.git');
-  if (existsSync(gitDir) && !existsSync(join(gitDir, SYNTHETIC_MARKER))) return run(['rev-parse', 'HEAD']).trim();
-  if (!existsSync(gitDir)) {
+  if (!(existsSync(gitDir) && existsSync(join(gitDir, SYNTHETIC_MARKER)))) {
+    // Not our own synthetic repo. Inside ANY real work tree (this directory's own checkout, or one it sits in: running from tools/, say) the answer is that
+    // repository's HEAD and nothing is initialised or moved. Only a directory git says is in no repository gets one.
+    let top: string | null = null;
+    try { top = run(['rev-parse', '--show-toplevel']).trim() || null; } catch (e) {
+      if (!/not a git repository/i.test((e as Error).message)) throw e;
+    }
+    if (top) return run(['rev-parse', 'HEAD']).trim();
     run(['init', '-q']);
     writeFileSync(join(gitDir, SYNTHETIC_MARKER), 'created by tools/perf-lab-alt.ts for the synced tree; safe to delete with the work dir\n');
   }
@@ -159,7 +182,10 @@ export function syntheticSha(cwd: string, run: (args: string[], env?: NodeJS.Pro
 
 function gitRun(cwd: string): (args: string[], env?: NodeJS.ProcessEnv) => string {
   return (args, env) => {
-    const r = spawnSync('git', args, { cwd, env: { ...process.env, ...(env ?? {}) }, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+    // GIT_DIR, GIT_WORK_TREE, GIT_INDEX_FILE and friends from the caller's environment would point git somewhere other than `cwd`: drop every GIT_* variable.
+    const clean: NodeJS.ProcessEnv = {};
+    for (const [k, v] of Object.entries(process.env)) if (!k.startsWith('GIT_')) clean[k] = v;
+    const r = spawnSync('git', args, { cwd, env: { ...clean, ...(env ?? {}) }, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
     if (r.status !== 0) throw new Error(`git ${args[0]} failed (exit ${r.status}): ${(r.stderr ?? '').trim().slice(0, 300)}`);
     return r.stdout;
   };
@@ -167,6 +193,8 @@ function gitRun(cwd: string): (args: string[], env?: NodeJS.ProcessEnv) => strin
 
 /** TERM then KILL a process group (negative pid); a group already gone is fine. */
 export async function killProcessGroup(pid: number, graceMs = 1000, kill: (pid: number, sig: NodeJS.Signals) => void = process.kill.bind(process)): Promise<void> {
+  // kill(-0) is kill(0) (this process's own group) and kill(-1) is every process the user may signal: never for those, or a pid that is not one.
+  if (!Number.isInteger(pid) || pid <= 1 || pid === process.pid) return;
   for (const sig of ['SIGTERM', 'SIGKILL'] as const) {
     try { kill(-pid, sig); } catch { /* ESRCH: gone already */ }
     if (sig === 'SIGTERM') await new Promise((r) => setTimeout(r, graceMs));
@@ -178,39 +206,76 @@ function listening(port: number): boolean {
   return (r.stdout ?? '').split('\n').some((l) => new RegExp(`[:*]${port}\\s`).test(l));
 }
 
-export function realDeps(cwd: string = process.cwd()): AltDeps & { cancel(): void } {
+export interface RealDepsOptions {
+  /** Seconds startBridge waits for the listener (default 60). */
+  bridgeWaitS?: number;
+  /** Where lines go (default stdout with a time stamp). */
+  log?: (line: string) => void;
+}
+
+/** A line splitter for a stream of chunks: a line cut by a chunk boundary is held until its end arrives. `flush` returns the held tail. */
+export function lineSplitter(): { push(chunk: string): string[]; flush(): string[] } {
+  let held = '';
+  return {
+    push(chunk) { const parts = (held + chunk).split('\n'); held = parts.pop() ?? ''; return parts.map((l) => l.replace(/\r$/, '')).filter((l) => l.trim()); },
+    flush() { const t = held.replace(/\r$/, ''); held = ''; return t.trim() ? [t] : []; },
+  };
+}
+
+export function realDeps(cwd: string = process.cwd(), opts: RealDepsOptions = {}): AltDeps & { cancel(): void } {
   let current: ChildProcess | null = null;
   let cancelled = false;
-  const log = (l: string): void => { console.log(`[${new Date().toTimeString().slice(0, 8)}] ${l}`); };
+  const log = opts.log ?? ((l: string): void => { console.log(`[${new Date().toTimeString().slice(0, 8)}] ${l}`); });
+  const waitS = opts.bridgeWaitS ?? 60;
   return {
     log,
     now: () => Date.now(),
     mkdirs: (dirs) => { for (const d of dirs) mkdirSync(d, { recursive: true }); },
     treeSha: () => syntheticSha(cwd),
+    cancelled: () => cancelled,
     cancel: () => { cancelled = true; if (current?.pid) { try { process.kill(-current.pid, 'SIGTERM'); } catch { /* gone */ } } },
     runStep: (spec) => new Promise<number>((res) => {
-      if (cancelled) { res(143); return; }
-      const child = spawn('timeout', ['-k', '30', `${spec.timeoutS}s`, '--', ...spec.argv], { cwd, env: spec.env, stdio: ['ignore', 'pipe', 'pipe'], detached: true });
+      // A cancelled run starts nothing new, except its own cleanup (the Edge stop), which must still happen.
+      if (cancelled && !spec.force) { res(143); return; }
+      const child = spawn('timeout', ['-k', String(spec.killAfterS ?? STEP_KILL_AFTER_S), `${spec.timeoutS}s`, '--', ...spec.argv], { cwd, env: spec.env, stdio: ['ignore', 'pipe', 'pipe'], detached: true });
       current = child;
-      const emit = (b: Buffer): void => { for (const l of b.toString().split('\n')) if (l.trim()) log(`  ${spec.name}: ${l.replace(/\r$/, '')}`); };
-      child.stdout!.on('data', emit); child.stderr!.on('data', emit);
+      const out = lineSplitter(), err = lineSplitter();
+      const emit = (ls: string[]): void => { for (const l of ls) log(`  ${spec.name}: ${l}`); };
+      child.stdout!.on('data', (b: Buffer) => emit(out.push(b.toString())));
+      child.stderr!.on('data', (b: Buffer) => emit(err.push(b.toString())));
       child.once('error', (e) => { log(`  ${spec.name}: could not start: ${e.message}`); res(2); });
-      child.once('close', (code, sig) => { if (current === child) current = null; res(code ?? (sig === 'SIGTERM' ? 143 : sig === 'SIGINT' ? 130 : 137)); });
+      child.once('close', (code, sig) => {
+        emit(out.flush()); emit(err.flush());
+        if (current === child) current = null;
+        // `timeout` reports its own status when it was the one signalled; a step stopped by a cancel is 143 whatever that status was.
+        if (cancelled && !spec.force) { res(143); return; }
+        res(code ?? (sig === 'SIGTERM' ? 143 : sig === 'SIGINT' ? 130 : 137));
+      });
     }),
     startBridge: async (o, env) => {
-      const out = join(cwd, OUT_DIR, 'bridge.log');
+      // A listener that is already there is not ours: the new bridge would die on EADDRINUSE while the run used the stale one (and cleanup would kill nothing).
+      if (listening(o.bridgePort)) { log(`[perf-lab-alt] port ${o.bridgePort} already has a listener: refusing to start a bridge on top of it (a bridge left over from an earlier run? stop it first)`); return null; }
+      const outFile = join(cwd, OUT_DIR, 'bridge.log');
       mkdirSync(join(cwd, OUT_DIR), { recursive: true });
-      const fd = openSync(out, 'a');
+      const fd = openSync(outFile, 'a');
       const a = stepArgvs(o, '', '').bridge;
       const child = spawn(a[0]!, a.slice(1), { cwd, env, stdio: ['ignore', fd, fd], detached: true });
+      let spawnError: string | null = null;
+      child.once('error', (e) => { spawnError = e.message; });
       child.unref();
-      if (child.pid === undefined) return null;
-      for (let i = 0; i < 60; i++) {
-        if (listening(o.bridgePort)) return child.pid;
-        if (child.exitCode !== null) return null;
+      const alive = (): boolean => spawnError === null && child.exitCode === null && child.signalCode === null;
+      for (let i = 0; i < waitS; i++) {
+        if (!alive()) break;
+        if (child.pid !== undefined && listening(o.bridgePort)) {
+          // Listening, but is it OUR child? Give a dying one (EADDRINUSE from a racing listener) a moment to show it.
+          await new Promise((r) => setTimeout(r, 300));
+          if (alive() && listening(o.bridgePort)) return child.pid;
+          break;
+        }
         await new Promise((r) => setTimeout(r, 1000));
       }
-      await killProcessGroup(child.pid);
+      if (spawnError) log(`[perf-lab-alt] the bridge could not start: ${spawnError}`);
+      if (child.pid !== undefined) await killProcessGroup(child.pid);
       return null;
     },
     killGroup: (pid) => killProcessGroup(pid),

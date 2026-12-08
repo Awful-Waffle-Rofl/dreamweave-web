@@ -5,7 +5,8 @@
  * argv we hand it). The alt PC itself is never contacted.
  */
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:net';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -13,7 +14,7 @@ import {
   ALT_USAGE, AB_CEILING_SLACK_MIN, DEFAULT_ACCOUNT, DEFAULT_CHARACTER, DEFAULT_DATS_DIR, EXIT_USAGE, LEASE_SLACK_MIN, OUT_DIR, SERVER_HOST_ENV, WRAPPER_USAGE,
   altArgv, altEnv, altpcArgv, defaultAltOptions, describeExit, finalLines, parseAltArgs, parseWrapperArgs, perfAbArgv, windowsPathOf, type AltOptions,
 } from '../tools/lib/perf-alt.ts';
-import { SYNTHETIC_MARKER, killProcessGroup, main as altMain, planLines, runAlt, stepArgvs, syntheticSha, type AltDeps, type StepSpec } from '../tools/perf-lab-alt.ts';
+import { SYNTHETIC_MARKER, killProcessGroup, lineSplitter, main as altMain, planLines, realDeps, runAlt, stepArgvs, syntheticSha, type AltDeps, type StepSpec } from '../tools/perf-lab-alt.ts';
 import { ALTPC_MISSING, main as wrapperMain, type WrapperDeps } from '../tools/perf-alt.ts';
 import { LOOM_EXIT_NAMES, inLoom, parsePrepArgs } from '../tools/perf-alt-prep.ts';
 import { parseArgs as perfAbParseArgs } from '../tools/perf-ab.ts';
@@ -292,12 +293,41 @@ describe('runAlt', () => {
     expect(f.events).not.toContain('step perf-ab');
     expect(f.events.slice(-2)).toEqual(['step edge-stop', 'bridge-kill 4242']);
   });
-  it('cleanup runs when a step throws, and a failing edge-stop does not change the code or skip the bridge kill', async () => {
+  it('a step that throws is a FAILED run: cleanup runs, the last line is RESULT: FAILED (exit 2), and runAlt returns 2 instead of rethrowing', async () => {
     const f = fake();
     const orig = f.deps.runStep;
-    f.deps.runStep = async (s) => { if (s.name === 'edge-stop') throw new Error('boom'); if (s.name === 'prep') throw new Error('prep blew up'); return orig(s); };
-    await expect(runAlt(opts(), f.deps, {}, '/w')).rejects.toThrow(/prep blew up/);
+    f.deps.runStep = async (s) => { if (s.name === 'prep') throw new Error('prep blew up'); return orig(s); };
+    expect(await runAlt(opts(), f.deps, {}, '/w')).toBe(2);
+    expect(f.events.slice(-2)).toEqual(['step edge-stop', 'bridge-kill 4242']);
+    expect(f.logs.join('\n')).toMatch(/error: prep blew up/);
+    expect(f.logs[f.logs.length - 1]).toMatch(/^\[perf-lab-alt\] RESULT: FAILED \(exit 2\)/);
+    expect(f.logs.join('\n')).not.toMatch(/RESULT: OK/);
+  });
+  it('a throw before anything started (the sha step) also ends on RESULT: FAILED (exit 2), never OK', async () => {
+    const f = fake();
+    f.deps.treeSha = () => { throw new Error('git failed'); };
+    expect(await runAlt(opts(), f.deps, {}, '/w')).toBe(2);
+    expect(f.events).toEqual(['mkdirs 2']);
+    expect(f.logs[f.logs.length - 1]).toMatch(/RESULT: FAILED \(exit 2\)/);
+  });
+  it('a failing edge-stop does not change the code or skip the bridge kill', async () => {
+    const f = fake();
+    const orig = f.deps.runStep;
+    f.deps.runStep = async (s) => { if (s.name === 'edge-stop') throw new Error('boom'); return orig(s); };
+    expect(await runAlt(opts(), f.deps, {}, '/w')).toBe(0);
     expect(f.events.slice(-1)).toEqual(['bridge-kill 4242']);
+  });
+  it('the Edge stop is a forced cleanup step; on the signal path its ceiling is short enough for altpc\'s 30 s kill window, and normally it is 90 s', async () => {
+    const normal = fake();
+    await runAlt(opts(), normal.deps, {}, '/w');
+    const n = normal.specs.find((x) => x.name === 'edge-stop')!;
+    expect(n).toMatchObject({ force: true, timeoutS: 90, killAfterS: 30 });
+    const sig = fake();
+    sig.deps.cancelled = () => true;
+    await runAlt(opts(), sig.deps, {}, '/w');
+    const c = sig.specs.find((x) => x.name === 'edge-stop')!;
+    expect(c.force).toBe(true);
+    expect(c.timeoutS + (c.killAfterS ?? 30)).toBeLessThanOrEqual(25);
   });
 });
 
@@ -467,6 +497,114 @@ describe('perf-alt-prep pure parts', () => {
   });
 });
 
+describe('syntheticSha never initialises inside a real checkout', () => {
+  const git = (cwd: string, ...a: string[]): string => spawnSync('git', a, { cwd, encoding: 'utf8' }).stdout.trim();
+  it('a subdirectory of a real repository returns that repository\'s HEAD and plants no nested .git', () => {
+    const d = tmp();
+    spawnSync('git', ['init', '-q'], { cwd: d });
+    mkdirSync(join(d, 'sub'));
+    writeFileSync(join(d, 'sub', 'a.txt'), 'x\n');
+    spawnSync('git', ['add', '-A'], { cwd: d });
+    spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-m', 'real'], { cwd: d });
+    const head = git(d, 'rev-parse', 'HEAD');
+    expect(syntheticSha(join(d, 'sub'))).toBe(head);
+    expect(existsSync(join(d, 'sub', '.git'))).toBe(false);
+    expect(git(d, 'rev-parse', 'HEAD')).toBe(head);
+  });
+  it('GIT_* variables in the caller\'s environment do not redirect it: a plain directory still gets its own synthetic repo', () => {
+    const d = tmp(), other = tmp();
+    writeFileSync(join(d, 'a.txt'), 'x\n');
+    const saved = { GIT_DIR: process.env.GIT_DIR, GIT_WORK_TREE: process.env.GIT_WORK_TREE };
+    process.env.GIT_DIR = other; process.env.GIT_WORK_TREE = other;
+    try { syntheticSha(d); } finally { for (const [k, v] of Object.entries(saved)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; } }
+    expect(existsSync(join(d, '.git', SYNTHETIC_MARKER))).toBe(true);
+    expect(existsSync(join(other, 'HEAD'))).toBe(false);
+  });
+});
+
+describe('killProcessGroup guards', () => {
+  it('sends nothing for a pid that is not a real group leader id: 0, 1, negative, NaN, a fraction, or this process', async () => {
+    const sent: [number, string][] = [];
+    for (const pid of [0, 1, -5, NaN, 1.5, process.pid]) await killProcessGroup(pid, 1, (p, sig) => { sent.push([p, sig]); });
+    expect(sent).toEqual([]);
+  });
+});
+
+describe('lineSplitter', () => {
+  it('joins a line cut by a chunk boundary, drops blank lines and CRs, and flushes an unterminated tail', () => {
+    const l = lineSplitter();
+    expect(l.push('first li')).toEqual([]);
+    expect(l.push('ne\r\nsecond\n\nthi')).toEqual(['first line', 'second']);
+    expect(l.flush()).toEqual(['thi']);
+    expect(l.flush()).toEqual([]);
+  });
+});
+
+describe('altEnv PATH', () => {
+  it('puts $HOME/.local/bin first (the hand-run script did), once, and leaves PATH alone without HOME', () => {
+    const o = parseAltArgs(A(), {});
+    expect(altEnv(o, { HOME: '/hometest', PATH: '/usr/bin:/bin' }).PATH).toBe('/hometest/.local/bin:/usr/bin:/bin');
+    expect(altEnv(o, { HOME: '/hometest', PATH: '/x:/hometest/.local/bin:/usr/bin' }).PATH).toBe('/x:/hometest/.local/bin:/usr/bin');
+    expect(altEnv(o, { PATH: '/usr/bin' }).PATH).toBe('/usr/bin');
+  });
+});
+
+describe('realDeps (real processes, a temp cwd)', () => {
+  const quiet = (): { log: (l: string) => void; lines: string[] } => { const lines: string[] = []; return { lines, log: (l) => { lines.push(l); } }; };
+  const spec = (name: string, argv: string[], extra: Partial<StepSpec> = {}): StepSpec => ({ name, argv, timeoutS: 20, env: { PATH: process.env.PATH }, ...extra });
+  it('after a cancel an ordinary step is not started (143), but a forced cleanup step still runs (the Edge stop after SIGTERM)', async () => {
+    const d = tmp(), q = quiet();
+    const deps = realDeps(d, { log: q.log });
+    deps.cancel();
+    expect(deps.cancelled?.()).toBe(true);
+    expect(await deps.runStep(spec('ordinary', ['touch', join(d, 'ordinary')]))).toBe(143);
+    expect(existsSync(join(d, 'ordinary'))).toBe(false);
+    expect(await deps.runStep(spec('edge-stop', ['touch', join(d, 'forced')], { force: true }))).toBe(0);
+    expect(existsSync(join(d, 'forced'))).toBe(true);
+  });
+  it('cancel stops the running step by signalling its process group', async () => {
+    const d = tmp(), q = quiet();
+    const deps = realDeps(d, { log: q.log });
+    const running = deps.runStep(spec('sleeper', ['sleep', '30']));
+    await new Promise((r) => setTimeout(r, 300));
+    deps.cancel();
+    expect(await running).toBe(143);
+  });
+  it('step output is logged line by line, a line split across chunks stays one line, and an unterminated last line is not lost', async () => {
+    const d = tmp(), q = quiet();
+    const deps = realDeps(d, { log: q.log });
+    const code = await deps.runStep(spec('talk', ['sh', '-c', 'printf "alpha be"; sleep 0.3; printf "ta\\ngamma"']));
+    expect(code).toBe(0);
+    expect(q.lines).toEqual(['  talk: alpha beta', '  talk: gamma']);
+  });
+  const hasSs = spawnSync('ss', ['-ltn']).status === 0;
+  const bridgeOpts = (port: number): AltOptions => ({ ...parseAltArgs(A(), {}), bridgePort: port });
+  it.skipIf(!hasSs)('refuses to start a bridge when something already listens on the port, and spawns nothing', async () => {
+    const d = tmp(), q = quiet();
+    const srv = createServer();
+    await new Promise<void>((r) => srv.listen(0, '127.0.0.1', r));
+    const port = (srv.address() as { port: number }).port;
+    try {
+      expect(await realDeps(d, { log: q.log, bridgeWaitS: 2 }).startBridge(bridgeOpts(port), { PATH: process.env.PATH })).toBeNull();
+    } finally { await new Promise((r) => srv.close(r)); }
+    expect(q.lines.join('\n')).toMatch(/already has a listener/);
+    expect(existsSync(join(d, 'perf-out', 'bridge.log'))).toBe(false);
+  });
+  it.skipIf(!hasSs)('a bridge that fails to spawn (no npx) returns null without crashing on an unhandled error event', async () => {
+    const d = tmp(), q = quiet();
+    expect(await realDeps(d, { log: q.log, bridgeWaitS: 3 }).startBridge(bridgeOpts(59871), { PATH: join(d, 'nowhere') })).toBeNull();
+    expect(q.lines.join('\n')).toMatch(/could not start/);
+  });
+  it.skipIf(!hasSs)('a bridge that exits at once is not reported as up', async () => {
+    const d = tmp(), q = quiet();
+    const bin = join(d, 'bin'); mkdirSync(bin);
+    writeFileSync(join(bin, 'npx'), '#!/bin/sh\nexit 1\n'); chmodSync(join(bin, 'npx'), 0o755);
+    const t0 = Date.now();
+    expect(await realDeps(d, { log: q.log, bridgeWaitS: 20 }).startBridge(bridgeOpts(59872), { PATH: bin })).toBeNull();
+    expect(Date.now() - t0).toBeLessThan(5000);
+  });
+});
+
 describe('repo hygiene of the new command', () => {
   const files = ['tools/lib/perf-alt.ts', 'tools/perf-lab-alt.ts', 'tools/perf-alt.ts', 'tools/perf-alt-prep.ts', 'tests/verify-perf-lab-alt-command.ts'];
   // The repo is public: no owner user name, host name, LAN address or real perf account in these files. Built from pieces so this file does not contain what it forbids.
@@ -481,6 +619,10 @@ describe('repo hygiene of the new command', () => {
     }
   });
   it('has no en or em dash', () => { for (const f of files) expect(readFileSync(join(ROOT, f), 'utf8'), f).not.toMatch(/[\u2013\u2014]/); });
+  it('perf-out/ is git-ignored, so pulled results are not synced back to the alt PC, pruned there, or committed', () => {
+    expect(readFileSync(join(ROOT, '.gitignore'), 'utf8')).toMatch(/^\/perf-out\/$/m);
+    expect(spawnSync('git', ['check-ignore', '-q', 'perf-out/floors/x.json'], { cwd: ROOT }).status).toBe(0);
+  });
   it('package.json exposes npm run perf:alt', () => { expect(JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8')).scripts['perf:alt']).toBe('tsx tools/perf-alt.ts'); });
   it('docs/perf-lab.md section 7 names every flag of both usages, and says exit 3 is not a failure', () => {
     const doc = readFileSync(join(ROOT, 'docs/perf-lab.md'), 'utf8');

@@ -39,6 +39,13 @@ export const LEASE_SLACK_MIN = 30;
 export const PREFLIGHT_TIMEOUT_S = 120;
 export const EDGE_START_TIMEOUT_S = 400;
 export const EDGE_STOP_TIMEOUT_S = 90;
+/**
+ * The Edge stop on the signal path (altpc's budget `timeout` sent TERM, and it SIGKILLs this process 30 s later): TERM + this ceiling + a 3 s kill-after
+ * + the bridge group's 1 s grace must fit inside that window, or the bridge outlives the run.
+ */
+export const EDGE_STOP_SIGNAL_TIMEOUT_S = 20;
+export const EDGE_STOP_SIGNAL_KILL_AFTER_S = 3;
+export const STEP_KILL_AFTER_S = 30;
 export const PREP_TIMEOUT_S = 1200;
 /** perf-ab itself refuses a pool below this (tools/perf-ab.ts MIN_AA_POOL); checked here so a bad value stops before anything starts on the alt PC. */
 export const MIN_POOL = 20;
@@ -264,6 +271,12 @@ export function windowsPathOf(wsl: string): string | null {
  */
 export function altEnv(o: AltOptions, base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
   const e: NodeJS.ProcessEnv = { ...base, PERF_HOST: 'alt', NODE_OPTIONS: '--max-old-space-size=4096' };
+  // The hand-run script put ~/.local/bin first: tools the lab runs may live only there on the alt PC.
+  if (base.HOME) {
+    const bin = `${base.HOME}/.local/bin`;
+    const parts = (base.PATH ?? '').split(':').filter(Boolean);
+    if (!parts.includes(bin)) e.PATH = [bin, ...parts].join(':');
+  }
   if (o.idleMin !== null) e[IDLE_MIN_ENV] = String(o.idleMin);
   e.AC_ACCOUNT = o.account;
   e.AC_BRIDGE = `ws://127.0.0.1:${o.bridgePort}`;

@@ -37,3 +37,6 @@ tools/monitor/github-seen.tsv
 # DreamWeave relay secrets (copy of services/ws-tcp-bridge/dreamweave.env.template)
 dreamweave.env
 **/dreamweave.env
+
+# tools/perf-lab-alt.ts (the alt-PC one-command run) writes its results and floors here; altpc --pull brings them back, and ignored files are neither synced nor pruned on the alt PC
+/perf-out/
