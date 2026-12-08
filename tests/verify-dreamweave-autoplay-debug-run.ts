@@ -1,7 +1,7 @@
 /** Auto-play Phase 0: the `?diag=1` debug hook that sets the auto-play run (automationEntry.ts createAutoPlayDebugRun). */
 import { afterEach, describe, expect, it } from 'vitest';
 import { resetEdition, setEdition } from '../packages/renderer/src/dreamweave/edition.js';
-import { createAutoPlayDebugRun } from '../packages/renderer/src/dreamweave/automationEntry.js';
+import { createAutoPlayDebugRun, createAutoPlayZoneGetter } from '../packages/renderer/src/dreamweave/automationEntry.js';
 
 afterEach(() => { resetEdition(); });
 const DW = { edition: 'dreamweave' as const, features: { automation: false } };
@@ -11,6 +11,17 @@ function driver() {
   const calls: Array<[boolean, boolean]> = [];
   return { calls, controller: { setRun: async (a: boolean, n: boolean) => { calls.push([a, n]); } } };
 }
+
+describe('auto-play zone getter', () => {
+  it('does not exist without diagnostics and auto-play (diag false), and returns the feed state otherwise', () => {
+    expect(createAutoPlayZoneGetter({ diag: false, threadState: () => 'outside' })).toBeNull();
+    let state: 'unknown' | 'outside' | 'inside' = 'unknown';
+    const get = createAutoPlayZoneGetter({ diag: true, threadState: () => state })!;
+    expect(get()).toBe('unknown');
+    state = 'inside'; expect(get()).toBe('inside');
+    state = 'outside'; expect(get()).toBe('outside');
+  });
+});
 
 describe('auto-play debug run hook', () => {
   it('does not exist without diagnostics', () => {

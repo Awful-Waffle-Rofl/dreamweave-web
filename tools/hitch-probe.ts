@@ -28,7 +28,7 @@
  * SwiftShader makes GPU-bound frames slow everywhere: use --gpu for frame numbers.
  * Usage: npx tsx tools/hitch-probe.ts [--stops Arwic,Cragstone] [--min-ms 100] [--gpu] [--attach http://127.0.0.1:9345] [--profiler-settle-ms 2000]
  *          [--run 60 --steady 20 --yaw 90 --throttle 4] [--draw-distance 3] [--pin-adapt]
- *          [--run SECS --autoplay patrol|fight] [--start '@teleloc 0x86020115 [190 -240 -11.5] 1 0 0 0']
+ *          [--run SECS --autoplay patrol|fight [--zone-wait 10]] [--start '@teleloc 0x86020115 [190 -240 -11.5] 1 0 0 0']
  *          [--eval 'js run once after arrival (A/B toggles)'] [--tag name]
  *   --autoplay MODE    (auto-play Phase 0; needs --run SECS; the worker scope doc, section 4) in place of the steady and run phases, turn auto-play
  *                      on through the `?diag=1` hook `__ac.autoPlayRun(attack, nav)` (it goes through the auto-play guards: refused inside a Thread or
@@ -44,7 +44,10 @@
  *                        - the share of frames in which ap:ribbon-step + ap:graph exceeds 4 ms (an UPPER BOUND on the ribbon's cost: ap:graph also
  *                          holds graph builds triggered by the tour and the walk), and the share where ap:ribbon-step alone does.
  *                      The page stores at most 50000 measures per span (apSpans.ts); the report says so when a span hit the cap (span percentiles
- *                      are then from the first samples, the frame sums and shares stay complete). Exit 3: auto-play was refused (Thread, not allowed, no hook).
+ *                      are then from the first samples, the frame sums and shares stay complete). Preflight: before any teleport (and again after it), the
+ *                      probe polls `__ac.autoPlayZone()` for up to --zone-wait seconds (default 10) until the Thread zone is `outside`. Exit 5: the server never
+ *                      answered the zone request (usually a server build without ACE #2454); nothing was measured. Exit 3 also covers a character inside a
+ *                      Thread and a page without the hook. Exit 3: auto-play was refused (Thread, not allowed, no hook).
  *                      Spans nest (ap:graph runs inside ap:route and the tour's first slice), so do not add them to each other. Percentiles are the
  *                      probe's own (sorted, index floor(p * n)); the math is tools/lib/autoplay-probe-lib.ts. Start where the mode has something
  *                      to do: patrol in a dungeon with `--start` (the turn-on tour is the point), fight in the autoplay-fight scenario's spot.
@@ -108,7 +111,7 @@ import { resolve } from 'node:path';
 import type { Page } from 'playwright';
 import { REPO, adminCommand, enterWorld, gameUrl, sessionArgs, watchSessionEvents } from './lib/game-session.ts';
 import { profileArea } from './lib/profile-area.ts';
-import { parseAutoplayMode, withAutoplayKeys, ribbonGraphShare, ribbonStepShare, routinePartStats, runFlags, spanStats, turnOnSet, TURN_ON_WINDOW_MS, RIBBON_GRAPH_THRESHOLD_MS, type ApFrameRow, type ApMeasure } from './lib/autoplay-probe-lib.ts';
+import { parseAutoplayMode, parseZoneWait, zoneWaitDecision, type ZoneObservation, withAutoplayKeys, ribbonGraphShare, ribbonStepShare, routinePartStats, runFlags, spanStats, turnOnSet, TURN_ON_WINDOW_MS, RIBBON_GRAPH_THRESHOLD_MS, type ApFrameRow, type ApMeasure } from './lib/autoplay-probe-lib.ts';
 import { CONTENT_SIZE_JS, FIRST_DRAW_UPLOADS_JS, HITCH_PROBE_PAGE_SCRIPTS, INVALID_RUN_EXIT, classifySession, firstFatalSince, measureWindowOf, teleportWaitState, WARM_TIMELINE_JS, firstDrawInWindow, contentSizeInWindow, firstStateStart, overlapsContentRead, tagArg, timelineDropped, timelineInWindow, warmTimelineSummary, type ContentSize, type ContentSizeSample, type WarmTimelineDump } from './lib/perf-measure-lib.ts';
 import { PORTAL_TUNNEL_FRAMES_JS, RENDERER_WARMUP_JS, STALL_PROBE_JS, compileTraceInWindow, numericStats, phaseWindow, stateDurations, throttleUsageError, warmupDelta, coverSplit, coveredCadence, localTargetError, longFrameStates, normalizeTunnelFrames, chooseProfileClock, mapProfileSamples, phaseAt, profileTimeToPage, stateRecordOf, tagLongFrame, tunnelCadence, type PhaseChange, type RafRecord, type StateRecord, type WarmupSample } from './lib/perf-measure-lib.ts';
 
@@ -126,6 +129,9 @@ const PIN_ADAPT = args.includes('--pin-adapt');
 const autoplayArg = parseAutoplayMode(arg('autoplay'), args.includes('--autoplay'), RUN_SECS);
 if (autoplayArg.error) { console.error(`[hitch-probe] ${autoplayArg.error}`); process.exit(2); }
 const AUTOPLAY = autoplayArg.mode;
+const zoneWaitArg = parseZoneWait(arg('zone-wait'));
+if (zoneWaitArg.error) { console.error(`[hitch-probe] ${zoneWaitArg.error}`); process.exit(2); }
+const ZONE_WAIT_MS = zoneWaitArg.ms;
 const EVAL = arg('eval');
 const tagged = tagArg(args);
 if (tagged.error) { console.error(`[hitch-probe] ${tagged.error}`); process.exit(2); }
@@ -150,6 +156,26 @@ if (targetErr) console.warn(`[hitch-probe] WARNING: non-local target (${targetEr
 const { browser, page } = await enterWorld({ ...sessionArgs(), role: 'perf', needsStaff: true });
 const cdp = await page.context().newCDPSession(page);
 const session = watchSessionEvents(page);
+/**
+ * `--autoplay` preflight: poll the page's Thread zone (`__ac.autoPlayZone()`) until it is outside, for up to --zone-wait; fail fast otherwise
+ * (zoneWaitDecision). Run once in world before anything else, and again after the --start teleport (which can reset the zone to unknown).
+ */
+async function requireZone(when: string): Promise<void> {
+  const seen: ZoneObservation[] = [];
+  const t0 = Date.now();
+  for (;;) {
+    seen.push(await page.evaluate(`(window.__ac && window.__ac.autoPlayZone) ? window.__ac.autoPlayZone() : 'no-hook'`).catch(() => 'no-hook') as ZoneObservation);
+    const d = zoneWaitDecision(seen, Date.now() - t0, ZONE_WAIT_MS);
+    if (d.action === 'proceed') return;
+    if (d.action === 'fail') {
+      console.error(`[hitch-probe] auto-play ${AUTOPLAY} cannot start (${when}): ${d.message}`);
+      if (THROTTLE > 1) await cdp.send('Emulation.setCPUThrottlingRate', { rate: 1 }).catch(() => {});
+      await browser.close().catch(() => {});
+      process.exit(d.exit);
+    }
+    await page.waitForTimeout(250);
+  }
+}
 /** Teleport commands whose LoginComplete wait ran out (the run is then invalid). */
 const loginCompleteTimeouts: string[] = [];
 /** Set when a fatal session event (teardown, session end, boot) arrived: the remaining stops are not run. */
@@ -169,6 +195,8 @@ async function settleTeleport(p: Page, cmd: string, settleMs = 4000): Promise<vo
   if (st !== 'done') loginCompleteTimeouts.push(cmd);
   await p.waitForTimeout(settleMs);
 }
+
+if (AUTOPLAY) await requireZone('after login');
 
 // The per-rAF portal state (window.__fr, shared with tools/perf-login-hitch.ts) and the content-size samples (window.__cs), one evaluate each.
 for (const js of HITCH_PROBE_PAGE_SCRIPTS) await page.evaluate(js);
@@ -269,6 +297,7 @@ for (const stop of STOPS) {
     }
     await phase(`${stop}:settled`);
     await sampleArriveAfter();
+    if (AUTOPLAY) await requireZone('after the teleport'); // a teleport can reset the zone to unknown until the server answers again
     await page.mouse.click(780, 250);
     if (THROTTLE > 1) await cdp.send('Emulation.setCPUThrottlingRate', { rate: THROTTLE });
     if (PIN_ADAPT) await page.evaluate(`(() => { const d = window.__ac.sceneManager.dynamicResolution; if (d && !d.__pinned) { d.__pinned = true; d.frame = () => {}; } })()`);

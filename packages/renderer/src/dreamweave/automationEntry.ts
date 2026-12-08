@@ -90,6 +90,16 @@ export function createAutoPlayDebugRun(deps: {
 }
 
 /**
+ * The `?diag=1` debug getter `__ac.autoPlayZone()`: the auto-play Thread zone feed's current state (`unknown` until the server answers the
+ * zone request), so a perf tool can tell a server that never answers from a character inside a Thread before it starts a run. Null when
+ * diagnostics (and auto-play) are off: main.ts then adds no property. Reads the state and nothing else.
+ */
+export function createAutoPlayZoneGetter(deps: { diag: boolean; threadState: () => 'unknown' | 'outside' | 'inside' }): (() => 'unknown' | 'outside' | 'inside') | null {
+  if (!deps.diag) return null;
+  return () => deps.threadState();
+}
+
+/**
  * main.ts's `[AC:Chat]` console line for each chat line while an agent runs (tools/ac-agent/daemon.ts and
  * tools/ac1999-playthrough.ts read it). Upstream: whenever an agent runs, whether or not the page API is exposed (the
  * relay's and automation access's agents start without it). DreamWeave: auto-play's routine counts as an agent running,

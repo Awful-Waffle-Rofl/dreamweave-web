@@ -78,6 +78,44 @@ export function withAutoplayKeys<B extends object, R>(base: B, mode: 'patrol' | 
   return mode ? { ...base, autoplayMode: mode, autoplay: reports } : base;
 }
 
+/** Exit codes of the zone preflight: the refused-hook code the probe already used, and a new one for a server that never answers. */
+export const ZONE_REFUSED_EXIT = 3;
+export const ZONE_UNANSWERED_EXIT = 5;
+/** `--zone-wait` default, seconds. */
+export const ZONE_WAIT_DEFAULT_S = 10;
+
+/** What the page's `__ac.autoPlayZone()` gave: a zone state, or `no-hook` when the getter does not exist (no ?diag=1, or auto-play not allowed). */
+export type ZoneObservation = 'unknown' | 'outside' | 'inside' | 'no-hook';
+
+export type ZoneDecision =
+  | { action: 'proceed' }
+  | { action: 'wait' }
+  | { action: 'fail'; exit: number; message: string };
+
+/**
+ * The zone preflight's decision from the states seen so far (oldest first) and the ms waited since the first poll. Only the latest state counts:
+ * outside proceeds; inside and no-hook fail at once (exit 3, as a refused hook); unknown waits until `limitMs` has elapsed (elapsed >= limit fails, so
+ * exactly the limit fails) and then fails with exit 5. Nothing observed yet waits (or fails at the limit as unknown).
+ */
+export function zoneWaitDecision(observed: readonly ZoneObservation[], elapsedMs: number, limitMs: number): ZoneDecision {
+  const last = observed.length ? observed[observed.length - 1] : 'unknown';
+  if (last === 'outside') return { action: 'proceed' };
+  if (last === 'inside') return { action: 'fail', exit: ZONE_REFUSED_EXIT, message: 'the character is inside a Thread: auto-play does not run there. Nothing was measured.' };
+  if (last === 'no-hook') return { action: 'fail', exit: ZONE_REFUSED_EXIT, message: 'the page has no __ac.autoPlayZone hook: it is not a ?diag=1 page of the DreamWeave edition, or auto-play is not allowed in it. Nothing was measured.' };
+  if (elapsedMs >= limitMs) {
+    return { action: 'fail', exit: ZONE_UNANSWERED_EXIT, message: `the server never answered the auto-play zone request within ${Math.round(limitMs / 1000)} s. This usually means a server build without ACE #2454 (the AutoPlayZone message). Nothing was measured.` };
+  }
+  return { action: 'wait' };
+}
+
+/** Parses `--zone-wait` (seconds, default 10): the limit in ms, or an error line for the usage exit. */
+export function parseZoneWait(value: string | undefined): { ms: number; error?: string } {
+  if (value === undefined) return { ms: ZONE_WAIT_DEFAULT_S * 1000 };
+  const n = Number(value);
+  if (value === '' || !Number.isFinite(n) || n < 0) return { ms: ZONE_WAIT_DEFAULT_S * 1000, error: `--zone-wait takes seconds >= 0 (got ${value}). Usage: --zone-wait 10` };
+  return { ms: n * 1000 };
+}
+
 /** Parses `--autoplay`: the mode, null when the flag is absent, or an error line for the usage exit. */
 export function parseAutoplayMode(value: string | undefined, present: boolean, runSecs: number): { mode: 'patrol' | 'fight' | null; error?: string } {
   if (!present) return { mode: null };

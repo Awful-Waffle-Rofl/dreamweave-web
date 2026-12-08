@@ -45,6 +45,7 @@ LOCAL SERVER ONLY, NO OVERRIDE. The tools reach the local ACE through the page's
 
 - `tent-a1a4`: the owner's tent (landblock 0xA1A4, env cell 0x0165) at the exact position and orientation of the `@teleloc` line in their screenshot (21.43 FPS, almost nothing in view but one doorway). It is in `sets.json` as `pinned` only, never in `nightly`: it is the visibility sweep's pinned indoor location (`tools/visibility-sweep.ts --location tent-a1a4`, which takes 16 yaws round the heading).
 
+- `autoplay-fight`: 16 hostile Drudge Skulkers (wcid 7) in two arcs at the `crowd-npcs` spot, the pack for `tools/hitch-probe.ts --autoplay fight` (spawn it first with `perf-scenario goto autoplay-fight` under `PERF_CROWD_KEEP=1`). Its spot is shared with `crowd-npcs` and sits beside landblock 0xA9B4: do not use it while another session uses that scene. It is in `sets.json` as `autoplay` only, never in `nightly`.
 - `ml-fight`: the owner's stage capture (2026-12-07, `/perfview save`) of a fight at Marae Lassel in realm 1, landblock 0x15B3, at dusk, where the client ran in the 20s of FPS: 49 hostile creatures of 7 wcids within 60 m (the scenario's population expectation). It is in `sets.json` as `captures` only, never in `nightly`: the pack was a passing fight on stage, which no local server holds and no spawn plan rebuilds yet, so the scenario is run by name against a server where that pack stands.
 
 ```
