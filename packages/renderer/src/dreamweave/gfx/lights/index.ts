@@ -19,6 +19,7 @@ import type { GfxFeatureInstaller } from '../runtime.js';
 import { createLightsStep, daylightGain, DW_L_MAX, LightPicker, writeLightUniforms } from './lightSet.js';
 import { staticLightIndex, type StaticLightIndex, type WorldLight } from './staticLights.js';
 import { WeaponLightTracker } from './weaponLights.js';
+import { setSetupLightsEnabled, setupLightsActive, setupLightsEnabled } from '../../../effects/DatLightBudget.js';
 
 /**
  * Debug switch (gfx-ab `fx:lights-static`, through `__ac.gfxDebug.weaponLights`): with weapon lights off,
@@ -34,6 +35,8 @@ export class LightsFrame {
   readonly weapons = new WeaponLightTracker();
   private lastFrame = -1;
   private count = 0;
+  /** The count the last prepare() produced, kept after endFrame() zeroes `count` (a probe reads between frames). */
+  private lastCount = 0;
   private readonly picker = new LightPicker(DW_L_MAX);
   private readonly picked: WorldLight[] = [];
   /** The weapons' sink: straight into the picker (no candidate array). */
@@ -44,13 +47,16 @@ export class LightsFrame {
   /** This frame's light count (0 before any prepare). */
   get live(): number { return this.count; }
 
+  /** The light count of the last frame that ran prepare(): unlike `live` it survives endFrame(), so a reader outside the draw sees what the last frame drew with. */
+  get lastLive(): number { return this.lastCount; }
+
   /** Build and upload this frame's set once; later calls in the same frame return the same count. */
   prepare(ctx: GfxFrameContext): number {
     if (ctx.frame === this.lastFrame) return this.count;
     this.lastFrame = ctx.frame;
     if (!ctx.effects.lights) {
       if (this.weapons.count) this.weapons.reset();
-      return this.count = writeLightUniforms([], null, 0);
+      return this.lastCount = this.count = writeLightUniforms([], null, 0);
     }
     const env = ctx.env;
     // The uniforms are view space: the camera must be this frame's, not the last draw's.
@@ -64,7 +70,7 @@ export class LightsFrame {
     }
     if (weaponLightsOn) this.weapons.collect(env, ctx.frame, this.toPicker);
     else if (this.weapons.count) this.weapons.reset();
-    return this.count = writeLightUniforms(picker.picked(this.picked), ctx.camera.matrixWorldInverse, daylightGain(env.sun()));
+    return this.lastCount = this.count = writeLightUniforms(picker.picked(this.picked), ctx.camera.matrixWorldInverse, daylightGain(env.sun()));
   }
 
   /**
@@ -88,6 +94,12 @@ export const installLights: GfxFeatureInstaller = (rt) => {
   staticLightIndex.setResolver((id) => rt.env().loadSetupModel(id));
   const frame = new LightsFrame(staticLightIndex);
   rt.shader.add(createLightsStep((ctx) => frame.prepare(ctx)));
+  // The perf lab's lights ablations: the retail Setup (DAT) lights have their own switch, and one report says what each light source holds now.
+  rt.debugSwitch('setupLights', (on) => setSetupLightsEnabled(on));
+  rt.debugInfo('lights', () => ({
+    live: frame.lastLive, weapons: frame.weapons.count, setup: setupLightsActive(),
+    weaponsEnabled: weaponLightsEnabled(), setupEnabled: setupLightsEnabled(),
+  }));
   rt.pipeline.addFrameHook({ id: 'lights', before: (ctx) => { frame.prepare(ctx); }, after: () => frame.endFrame() });
   rt.onEffects((e: Readonly<GfxEffects>, _env: GfxWorldEnv) => {
     if (!e.lights) frame.reset();

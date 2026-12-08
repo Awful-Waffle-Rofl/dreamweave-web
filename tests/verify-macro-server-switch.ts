@@ -213,6 +213,27 @@ describe('a running macro yields for a bridge deploy\'s handover, in a lull it h
     api.routine.stop();
   });
 
+  it('a VirindiTank profile walking the route for a deploy\'s yield: a monster coming into range mid-leg does not break the walk off (the hold never stops walking)', async () => {
+    const pg = page();
+    const { host, api, drain } = pg;
+    Object.assign(host, { spellTableData: () => ({ spells: new Map() }), skillList: () => [] });
+    api.routine.start(macro({
+      vtank: emptyVtankData(), ruleFiring: 'once',
+      settings: { EnableCombat: true, EnableNav: true, EnableLooting: false, EnableBuffing: false, AttackDistance: 20 },
+      routes: [{ name: 'Loop', mode: 'circular', points: [M(80, 32), M(80, 48), M(80, 64), M(80, 80)] }], navRoute: 'Loop',
+    } as Partial<RoutineProfile>));
+    for (let i = 0; i < 100 && (api.routine.status().nav?.point ?? 0) < 1; i++) await pg.step(100);
+    drain.onDraining(true);
+    for (let i = 0; i < 100 && api.routine.status().serverSwitch?.phase !== 'walking'; i++) await pg.step(100);
+    expect(api.routine.status().serverSwitch?.phase, api.routine.history().join('\n')).toBe('walking');
+    const y0 = host.me.y;
+    host.add(monster(SKULKER, 'Drudge Skulker', host.me.x + 2, host.me.y + 6));
+    await pg.step(1500);
+    expect(api.routine.history().join('\n')).not.toMatch(/route walk broken off/);
+    expect(host.me.y - y0, 'the character kept walking').toBeGreaterThan(2);
+    api.routine.stop();
+  });
+
   it('attacked during the yield: it fights back, and the handover waits until that fight has been over long enough', async () => {
     const pg = page();
     const { host, api, drain } = pg;

@@ -38,6 +38,8 @@ export const AUTO_STATUS = {
   navOnly: 'Walking the patrol route (not fighting); healing still works',
   /** The master button clicked with neither Attack nor Nav enabled. */
   pickModule: 'Enable Attack or Nav to start auto-play.',
+  /** A monster within reach that the run is leaving alone, and why (one line; never chat). */
+  skipping: (name: string, meters: number, why: string): string => `Not attacking ${name}, ${Math.round(meters)} m away: ${why}`,
   tapers: (n: number): string => `Tapers: ${n}`,
 } as const;
 

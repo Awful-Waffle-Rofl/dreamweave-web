@@ -157,7 +157,11 @@ export const DOORWAY_PLANES_DREAMWEAVE_DEFAULT = true;
  */
 const doorwayPlanesPage: () => boolean = pagePerfSwitch('doorwayplanes', DOORWAY_PLANES_DREAMWEAVE_DEFAULT);
 export const doorwayPlanesOn: () => boolean = () => doorwayCullOn() && !doorwayPlanesConfigOff() && doorwayPlanesPage();
-/** `?doorwayplanesdry=1`: with the planes stage on, tag (userData.dwWouldCull) exactly what it would hide and hide nothing. Off by default. */
+/** `?doorwayplanesdry=1`: with the planes stage on, tag (userData.dwWouldCull) exactly what it would hide and hide nothing. Off by default.
+ * Preconditions (review 312b F2): in the DreamWeave edition the stage is on by default, so the dry switch alone works there; in the upstream edition it is off by default, so `doorwayplanes=1` is needed as well.
+ * A `=1` of either switch is honoured only where URL overrides are on (dev server or `VITE_ACJS_URL_OVERRIDES=1`); a production build ignores it.
+ * `?doorwayplanes=0`, `?doorwaycull=0` and config.json `"doorwayPlanes": false` make the dry switch inert (the stage is off, nothing is tagged).
+ * Oracle recipe: visibility-census --fail-on-false-cull --param doorwayflood=1 --param doorwayflooddry=1 --param doorwayplanesdry=1. */
 export const doorwayPlanesDryOn: () => boolean = pagePerfSwitch('doorwayplanesdry', false);
 
 /**

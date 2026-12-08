@@ -121,6 +121,18 @@ export const RETAIL_MAX_LIGHT_CAPS: Readonly<LightCaps> = Object.freeze({ maxSta
  */
 export type LightPoolRule = 'eor' | 'ac1999';
 
+/**
+ * Debug switch (gfx debug `setupLights`, through `__ac.gfxDebug.set`; the perf lab's lights.setup.off ablation): with it off, update() enables no DAT light at
+ * all, neither the static torches and braziers of the cells nor any physics object's own Setup lights, so the world is lit by the sun, the ambient, the
+ * Enhanced lights and the viewer light only. The fixed point-light total is kept (fillers take the freed slots), so no lit program recompiles when it flips.
+ * On by default; the gfx uninstall puts it back on. `setupLightsActive()` is how many DAT lights the last update() left enabled (fillers excluded).
+ */
+let setupLightsOn = true;
+let setupActiveLast = 0;
+export function setSetupLightsEnabled(on: boolean): void { setupLightsOn = on; }
+export function setupLightsEnabled(): boolean { return setupLightsOn; }
+export function setupLightsActive(): number { return setupActiveLast; }
+
 /** Whether the era's pool ranks a light by its owner's origin: every client does (0054d1b0 / 0x43f7b0). */
 export function lightPoolRanksFromOwner(rule: LightPoolRule): boolean {
   return rule === 'eor' || rule === 'ac1999';
@@ -395,13 +407,14 @@ export class DatLightBudget {
     dynamics.sort(byDist2);
     // Dynamic lights take their slots first (minimize_object_lighting's order).
     let budget = this.deviceMaxLights;
-    const dynN = Math.min(dynamics.length, Math.max(0, caps.maxDynamicLights), budget);
+    const dynN = setupLightsOn ? Math.min(dynamics.length, Math.max(0, caps.maxDynamicLights), budget) : 0;
     budget -= dynN;
-    const staN = Math.min(statics.length, Math.max(0, caps.maxStaticLights), budget);
+    const staN = setupLightsOn ? Math.min(statics.length, Math.max(0, caps.maxStaticLights), budget) : 0;
     for (let i = 0; i < dynamics.length; i++) dynamics[i].light.visible = i < dynN;
     for (let i = 0; i < statics.length; i++) statics[i].light.visible = i < staN;
     this._dynamicActive = dynN;
     this._staticActive = staN;
+    setupActiveLast = dynN + staN;
     if (this.fixedLightCount) {
       // VISUAL.town-scenery-gaps — sized to the highest caps deg_mul can
       // reach, not the current ones: Automatic Degrades steps the caps on

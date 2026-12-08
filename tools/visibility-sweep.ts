@@ -99,12 +99,12 @@ export const USAGE = [
   `  --yaws       compass headings per position, evenly spaced (default ${DEFAULT_YAWS})`,
   '  --radius     walkable-search radius around the scenario spot, metres (default 90 town, 45 dungeon); --step the grid step (default 6, dungeon 3)',
   '  --seed       the position-selection seed (default 1)',
-  '  --doorway    keep: the doorway rules as the page has them; dry: flood, rule 1 and rule 2 only tag (userData.dwWouldCull), hide nothing (default keep)',
+  '  --doorway    keep: the doorway rules as the page has them; dry: flood, rule 1, rule 2 and the planes stage only tag (userData.dwWouldCull), hide nothing (default keep)',
   '  --no-naive   skip the old-census comparison stage (one render fewer per pose)',
   '  --no-pixel   skip the pixel controls (four renders and readbacks fewer per pose)',
   '  --keep-rows  keep every pose\'s per-draw rows in the JSON (default: only when the location has 60 poses or fewer)',
   '  --param      URL parameter passed to the game page (repeatable)',
-  '  --baseline   an earlier sweep JSON of the SAME locations: each group\'s scene population (server-object draws outside the backdrop pass; draws on poses with no backdrop pass) is compared with it and a difference over 5% is footnoted as POPULATION MISMATCH, because arms that saw a different crowd cannot be compared',
+  '  --baseline   an earlier sweep JSON of the SAME locations: each group\'s scene population (server-object draws and object triangles outside the backdrop pass, batched crowds included; draws on poses with no backdrop pass) is compared with it and a difference over 5% is footnoted as POPULATION MISMATCH, because arms that saw a different crowd cannot be compared. A crowd visible only through a backdrop pass is NOT checked. A missing or unreadable file stops the run (exit 3) before any live work',
   '  --attended   the owner is at the machine: the preflight idle minimum is 0',
   '  --out-dir    where visibility-sweep-<utc>.json and .html go (default ~/perf-lab/probes)',
 ];
@@ -200,11 +200,12 @@ export function installTask(opts: { naive: boolean; pixel: boolean; doorway: 'ke
   if (!sm || !sm.renderer || !sm.scene) throw new Error('NO_RENDERER: window.__ac.sceneManager has no renderer (not a debug=1 page?)');
   if (window.__visSweep) { try { window.__visSweep.dispose(); } catch (e) { /* replaced */ } }
   const d = window.acDebug || {};
-  const dw = { suspend: null, flood: null, doorclose: null, query: null };
+  const dw = { suspend: null, flood: null, doorclose: null, query: null, planes: null };
   try { if (typeof d.setDoorwayQuerySuspend === 'function') dw.suspend = d.setDoorwayQuerySuspend(true); } catch (e) { dw.suspend = String(e); }
   ${opts.doorway === 'dry' ? `try { if (typeof d.setDoorwayFlood === 'function') dw.flood = d.setDoorwayFlood(true, true); } catch (e) { dw.flood = String(e); }
   try { if (typeof d.setDoorClose === 'function') dw.doorclose = d.setDoorClose(true, true); } catch (e) { dw.doorclose = String(e); }
-  try { if (typeof d.setDoorwayQuery === 'function') dw.query = d.setDoorwayQuery(true, true); } catch (e) { dw.query = String(e); }` : ''}
+  try { if (typeof d.setDoorwayQuery === 'function') dw.query = d.setDoorwayQuery(true, true); } catch (e) { dw.query = String(e); }
+  try { if (typeof d.setDoorwayPlanes === 'function') dw.planes = d.setDoorwayPlanes(true, true); } catch (e) { dw.planes = String(e); }` : ''}
   const next = () => new Promise((res, rej) => {
     const t = setTimeout(() => rej(new Error('NO_FRAME: no animation frame in ${FRAME_TIMEOUT_MS} ms (window hidden or occluded?)')), ${FRAME_TIMEOUT_MS});
     requestAnimationFrame(() => { clearTimeout(t); res(undefined); });
@@ -220,7 +221,7 @@ export const DISPOSE_TASK = `(() => {
   const d = window.acDebug || {};
   try { if (window.__visSweep) window.__visSweep.dispose(); } catch (e) { /* gone */ }
   window.__visSweep = undefined;
-  for (const f of ['setDoorwayFlood', 'setDoorClose', 'setDoorwayQuery', 'setDoorwayQuerySuspend']) { try { if (typeof d[f] === 'function') d[f](null); } catch (e) { /* not in this build */ } }
+  for (const f of ['setDoorwayFlood', 'setDoorClose', 'setDoorwayQuery', 'setDoorwayPlanes', 'setDoorwayQuerySuspend']) { try { if (typeof d[f] === 'function') d[f](null); } catch (e) { /* not in this build */ } }
   return true;
 })()`;
 
@@ -528,7 +529,19 @@ export function writeAtomic(path: string, text: string, io: { write: (p: string,
   io.rename(tmp, path);
 }
 
+/** Reads and parses a `--baseline` sweep file; throws a short message when it cannot be read or is not a sweep file (read at the START of a run, so a mistyped path costs nothing). */
+function readBaseline(path: string): SweepFile {
+  const f = JSON.parse(readFileSync(path, 'utf8')) as SweepFile;
+  if (!f || !Array.isArray(f.locations)) throw new Error('not a sweep file (no locations list)');
+  return f;
+}
+
 export async function runSweep(opts: SweepOptions, deps: SweepDeps): Promise<SweepOutcome> {
+  let baseline: SweepFile | null = null;
+  if (opts.baseline) {
+    try { baseline = readBaseline(opts.baseline); }
+    catch (e) { deps.log(`[visibility-sweep] --baseline ${opts.baseline} could not be read: ${(e as Error).message.slice(0, 120)} (nothing was run)`); return { file: null, path: null, htmlPath: null, exitCode: EXIT_REFUSED }; }
+  }
   const scenarios: PerfScenario[] = [];
   for (const n of opts.locations) {
     try { scenarios.push(deps.loadScenario(n)); } catch (e) { deps.log(`[visibility-sweep] ${(e as Error).message}`); return { file: null, path: null, htmlPath: null, exitCode: EXIT_USAGE }; }
@@ -567,12 +580,13 @@ export async function runSweep(opts: SweepOptions, deps: SweepDeps): Promise<Swe
         if (results.length === 0) return EXIT_REFUSED;
         untrusted.push(`stopped early: ${e.message}`);
       }
-      if (opts.baseline) {
+      if (baseline) {
         try {
-          const added = applyPopulationBaseline(results, JSON.parse(readFileSync(opts.baseline, 'utf8')) as SweepFile);
+          const added = applyPopulationBaseline(results, baseline);
           for (const m of added) deps.log(`[visibility-sweep] ${m}`);
-          if (added.length === 0) deps.log(`[visibility-sweep] population matches ${opts.baseline}`);
-        } catch (e) { const m = `--baseline ${opts.baseline} could not be read: ${(e as Error).message.slice(0, 120)}`; deps.log(`[visibility-sweep] ${m}`); untrusted.push(m); }
+          // the stat leaves the backdrop pass out (a backdrop clip must not read as a different crowd), so a crowd seen only through a backdrop is not covered: say only what was checked
+          if (added.length === 0) deps.log(`[visibility-sweep] population outside the backdrop pass matches ${opts.baseline}`);
+        } catch (e) { const m = `--baseline ${opts.baseline} could not be compared: ${(e as Error).message.slice(0, 120)}`; deps.log(`[visibility-sweep] ${m}`); untrusted.push(m); }
       }
       const file = build(false, []);
       write(file);

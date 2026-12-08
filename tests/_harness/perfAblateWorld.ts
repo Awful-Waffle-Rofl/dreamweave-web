@@ -87,13 +87,19 @@ export interface WorldSpec {
   dpr?: number;
   /** The context has no WEBGL_debug_renderer_info extension (a masked renderer). */
   maskedGpu?: boolean;
+  /**
+   * Enhanced graphics' light report (`__ac.gfxDebug.info().lights`, packages/renderer/src/dreamweave/gfx/lights/index.ts): the weapon lights the tracker holds and the
+   * retail Setup lights the last budget pass enabled. Each reads 0 once its switch (`gfxDebug.set('weaponLights' | 'setupLights', false)`) is off, as the real ones do.
+   * Absent = no gfxDebug handle at all (a Classic page).
+   */
+  lights?: { weapons: number; setup: number };
 }
 
 export const FAKE_GPU = 'ANGLE (NVIDIA, NVIDIA GeForce RTX 4070 Direct3D11 vs_5_0 ps_5_0, D3D11)';
 
 export const FAKE_COSTS = { animPerAnimated: 0.4, animBase: 0.1, hud: 0.8, matrixPerNode: 0.0004, draw: 0.03, gfxHook: 0.2 } as const;
 
-export const FULL_WORLD: WorldSpec = { scenery: 5, statics: 3, buildings: 4, terrain: 6, objects: 8, animated: 8, particles: 3, veil: true, heldCasters: 3, cellMeshes: 3, floodRooms: 8 };
+export const FULL_WORLD: WorldSpec = { scenery: 5, statics: 3, buildings: 4, terrain: 6, objects: 8, animated: 8, particles: 3, veil: true, heldCasters: 3, cellMeshes: 3, floodRooms: 8, lights: { weapons: 2, setup: 5 } };
 
 /** A ServerObject as the manager holds it: `mesh` (ServerObject.mesh) and the cull state applyVisibility reads (here one flag standing for _culledByCell / lostCell / outOfWorld / PhysicsState hide). */
 export interface FakeObject { guid: number; name: string; mesh: THREE.Object3D; hiddenByGame: boolean }
@@ -333,6 +339,16 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
   }
   const sceneManager = new FakeSceneManager();
 
+  const lightSw = { weaponLights: true, setupLights: true };
+  const gfxDebug = spec.lights ? {
+    set: (name: string, on: boolean | number): boolean => { if (name !== 'weaponLights' && name !== 'setupLights') return false; lightSw[name] = !!on; return true; },
+    info: () => ({
+      lights: {
+        live: 3 + (lightSw.weaponLights ? spec.lights!.weapons : 0), weapons: lightSw.weaponLights ? spec.lights!.weapons : 0, setup: lightSw.setupLights ? spec.lights!.setup : 0,
+        weaponsEnabled: lightSw.weaponLights, setupEnabled: lightSw.setupLights,
+      },
+    }),
+  } : undefined;
   const framePhases = new FramePhaseTimer(() => clock, true);
   const win: Record<string, any> = {
     devicePixelRatio: spec.dpr ?? 1,
@@ -375,7 +391,7 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
     __fakeQueryStats: queryStatsFake, // a test sets watchdog / suspendedDraws here
     __fakeDoorStats: doorFake, // a test sets the gates a closed door blocks here
     __ac: {
-      framePhases, sceneManager, serverObjectManager: som, gameUI,
+      framePhases, sceneManager, serverObjectManager: som, gameUI, ...(gfxDebug ? { gfxDebug } : {}),
       landblockObjects: { loadedBuildingMeshes: new Map([[0xa8b4, buildingFallbacks]]) },
       // Like the pools: a new mesh takes the current flag; `undefined` keeps the hook, and the hook is called only while culling is on.
       terrainRenderer: {

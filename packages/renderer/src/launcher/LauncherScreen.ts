@@ -120,6 +120,9 @@ export const LAUNCHER_TEXT = {
   edit: descRef(0x2100003c, 0x2c, 0x3d, 0x1000047e, 0x2c),
 } as const;
 
+/** DreamWeave fork: the AGPL-3.0 §13 source offer, shown as plain text in the launcher's page footer. */
+export const LAUNCHER_SOURCE_OFFER = 'Source available on request (AGPL-3.0).';
+
 /** Geometry (800x600 pre-world space). */
 export const LAUNCHER_GEOMETRY = {
   login: { x: 21, y: 22, w: 193, h: 128 },
@@ -546,7 +549,21 @@ export class LauncherScreen {
 
     // AGPL-3.0 §13 source offer: a plain link in the gap between the
     // Custom… and CREDITS plates, below the ENTER circle.
-    if (this.opts.sourceUrl) {
+    // DreamWeave fork: the DreamWeave edition shows the offer as plain text in a page
+    // footer, pinned to the bottom of the window outside the 800x600 frame, with no
+    // direct link to the repository (owner rulings 2026-12-07). The screen container
+    // is cleared by the next screen's prepareScreen, which takes the footer with it.
+    if (isDreamWeave()) {
+      const foot = document.createElement('div');
+      foot.className = 'launcher-source launcher-page-footer';
+      foot.textContent = LAUNCHER_SOURCE_OFFER;
+      Object.assign(foot.style, {
+        position: 'fixed', left: '0', right: '0', bottom: '0', zIndex: '10',
+        padding: '3px 8px', textAlign: 'center', whiteSpace: 'nowrap', pointerEvents: 'none',
+        font: '12px system-ui, sans-serif', color: 'rgba(255,255,255,0.7)', textShadow: '0 1px 2px #000',
+      });
+      mount.appendChild(foot);
+    } else if (this.opts.sourceUrl) {
       const src = document.createElement('a');
       src.className = 'launcher-source';
       src.href = this.opts.sourceUrl;

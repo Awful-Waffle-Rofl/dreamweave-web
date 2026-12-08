@@ -223,7 +223,7 @@ describe('Auto Fight combat on the real engine', () => {
     skills: api.skillList(),
   });
   const controller = (maxEngageM?: number) => new AutoPlayController({
-    startRuntime: () => {}, routine: () => api.routine, loadout: async () => input(), threadState: () => 'outside' as const, engage: engage(), say: () => {},
+    engageRangeM: rangeM, startRuntime: () => {}, routine: () => api.routine, loadout: async () => input(), threadState: () => 'outside' as const, engage: engage(), say: () => {},
     ...(maxEngageM ? { maxEngageM: () => maxEngageM } : {}),
   });
   /** The server answers each swing (done), so the macro swings again; time moves 100 ms at a time. */

@@ -530,6 +530,41 @@ describe('the per-arm population check (F6)', () => {
     expect(comparePopulation(undefined, populationOf(arm(6, 10)))[0]).toMatch(/no population data/);
     expect(comparePopulation(populationOf([]), populationOf([])), 'two empty arms agree').toEqual([]);
   });
+  // a batched crowd (objbatch, the default) is recorded under 'objbatch-proxy': a few draws whose triangle count is the crowd's size
+  const batchPass = (kind: 'backdrop' | 'cell' | 'outdoor', draws: number, proxyTris: number): PassRecord => ({ index: 0, kind, group: 0, scissor: null, real: draws, draws, tris: proxyTris, gpuMs: null, bySub: [['objbatch-proxy', draws, proxyTris]], judged: true, reason: null, codes: null });
+  it('a batched crowd that grows 20x at the SAME draw count is named (objbatch-proxy triangles outside the backdrop pass)', () => {
+    const small = populationOf([withPasses(0, [batchPass('outdoor', 4, 2000)]), withPasses(1, [batchPass('outdoor', 4, 2000)])]);
+    const big = populationOf([withPasses(0, [batchPass('outdoor', 4, 40000)]), withPasses(1, [batchPass('outdoor', 4, 40000)])]);
+    expect(small.objectTrisMean).toBe(2000);
+    expect(big.objectTrisMean).toBe(40000);
+    expect(comparePopulation(small, big)).toEqual(['object (server-object and batched) triangles per pose outside the backdrop pass: 2000.0 in the baseline, 40000.0 here']);
+    expect(comparePopulation(small, populationOf([withPasses(0, [batchPass('outdoor', 4, 2050)]), withPasses(1, [batchPass('outdoor', 4, 2050)])])), 'inside 5 percent').toEqual([]);
+  });
+  it('a backdrop pass does not count toward the object triangles', () => {
+    const a = populationOf([withPasses(0, [batchPass('backdrop', 4, 90000), batchPass('cell', 4, 500)])]);
+    expect(a.objectTrisMean).toBe(500);
+  });
+  it('LIMIT, pinned: a crowd that changes only inside the backdrop pass is NOT seen (a clip and a backdrop-only crowd are indistinguishable here)', () => {
+    const before = populationOf([withPasses(0, [pass('backdrop', 20, 10), pass('cell', 20, 6)])]);
+    const after = populationOf([withPasses(0, [pass('backdrop', 244, 234), pass('cell', 20, 6)])]); // 224 more backdrop server-object draws
+    expect(comparePopulation(before, after), 'backdrop-only crowd change: the stat cannot tell, by design').toEqual([]);
+  });
+  it('a baseline written before the triangle count existed says so instead of passing the batched crowd unchecked', () => {
+    const { objectTrisMean: _gone, ...old } = populationOf(arm(6, 10));
+    void _gone;
+    const notes = comparePopulation(old, populationOf(arm(6, 10)));
+    expect(notes).toHaveLength(1);
+    expect(notes[0]).toMatch(/no object triangle count/);
+  });
+  it('the aggregate\'s population is over the trusted poses only (a failed pose does not speak for the crowd)', () => {
+    const t3 = table(['A']);
+    const good = [withPasses(0, [pass('cell', 20, 6)]), withPasses(1, [pass('cell', 20, 6)])];
+    const failed = { ...withPasses(2, [pass('cell', 200, 190)]), ok: false };
+    const a = aggregateSweep([...good, failed], t3);
+    expect(a.population.poses).toBe(2);
+    expect(a.population.serverObjectDrawsMean).toBe(6);
+    expect(aggregateSweep([...good, failed], t3, { all: true }).population.poses, 'opts.all keeps them').toBe(3);
+  });
   it('a difference inside 5 percent (or 3 draws) passes', () => {
     expect(comparePopulation(populationOf(arm(6, 10)), populationOf(arm(7, 11)))).toEqual([]);
   });

@@ -54,6 +54,51 @@ export function guardStartAutoPlay(start: (exposeApi: false) => void): () => voi
   };
 }
 
+/** What the debug run hook drives: the auto-play controller's HUD entry (controller.ts `setRun`). */
+export interface AutoPlayRunDriver { setRun(attack: boolean, nav: boolean): Promise<void> }
+
+/** Why the debug run hook did not start (or stop) a run. */
+export type AutoPlayDebugRunResult =
+  | { ok: true }
+  | { ok: false; reason: 'not-allowed' | 'no-controller' | 'thread' | 'zone-unknown' };
+
+/**
+ * The `?diag=1` debug hook on `__ac` that sets the auto-play run (attack and nav, as the HUD's master button does), so a perf
+ * tool can drive auto-play without the HUD. Null when diagnostics are off: main.ts then adds no property at all. It goes through
+ * the auto-play guards: it refuses unless `autoPlayAllowed()`, and refuses to START a run unless the Thread zone is known
+ * and `outside` (stopping is always allowed). The controller it calls starts the runtime through `guardStartAutoPlay` and
+ * checks the zone again itself.
+ */
+export function createAutoPlayDebugRun(deps: {
+  diag: boolean;
+  controller: () => AutoPlayRunDriver | null;
+  threadState: () => 'unknown' | 'outside' | 'inside';
+}): ((attack: boolean, nav: boolean) => Promise<AutoPlayDebugRunResult>) | null {
+  if (!deps.diag) return null;
+  return async (attack, nav) => {
+    if (!autoPlayAllowed()) return { ok: false, reason: 'not-allowed' };
+    const controller = deps.controller();
+    if (!controller) return { ok: false, reason: 'no-controller' };
+    if (attack || nav) {
+      const zone = deps.threadState();
+      if (zone === 'inside') return { ok: false, reason: 'thread' };
+      if (zone !== 'outside') return { ok: false, reason: 'zone-unknown' };
+    }
+    await controller.setRun(attack, nav);
+    return { ok: true };
+  };
+}
+
+/**
+ * The `?diag=1` debug getter `__ac.autoPlayZone()`: the auto-play Thread zone feed's current state (`unknown` until the server answers the
+ * zone request), so a perf tool can tell a server that never answers from a character inside a Thread before it starts a run. Null when
+ * diagnostics (and auto-play) are off: main.ts then adds no property. Reads the state and nothing else.
+ */
+export function createAutoPlayZoneGetter(deps: { diag: boolean; threadState: () => 'unknown' | 'outside' | 'inside' }): (() => 'unknown' | 'outside' | 'inside') | null {
+  if (!deps.diag) return null;
+  return () => deps.threadState();
+}
+
 /**
  * main.ts's `[AC:Chat]` console line for each chat line while an agent runs (tools/ac-agent/daemon.ts and
  * tools/ac1999-playthrough.ts read it). Upstream: whenever an agent runs, whether or not the page API is exposed (the

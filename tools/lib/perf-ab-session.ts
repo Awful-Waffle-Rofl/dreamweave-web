@@ -22,7 +22,7 @@ import {
 } from './perf-frame-recorder.ts';
 import { Symbolicator, captureProfile, selfMsPerFrame } from './perf-profile-lib.ts';
 import { capturePixels, encodeCapture } from './perf-pixels.ts';
-import { gotoScenarioTask, type GotoResult, type PerfPage, type PerfScenario } from './perf-scenario.ts';
+import { gotoScenarioTask, needsLocalOnly, type GotoResult, type PerfPage, type PerfScenario } from './perf-scenario.ts';
 import { CrowdSpawnError, CrowdTargetError, assertLocalCrowdTarget, cleanupCrowdIfAny, hasCrowd, spawnCrowdTask, type CrowdCleanupResult, type CrowdSpawnResult } from './crowd-spawn.ts';
 import { runLive, type LockOpts, type PreflightOpts } from './perf-preflight.ts';
 import {
@@ -89,7 +89,7 @@ export async function confirmedWindowDrift(
  * gotoScenarioTask). Called before enterWorld. Throws RunStop(3).
  */
 export function guardCrowdSession(scenarios: readonly PerfScenario[], url: string): void {
-  if (!scenarios.some(hasCrowd)) return;
+  if (!scenarios.some(needsLocalOnly)) return;
   try { assertLocalCrowdTarget(url); } catch (e) {
     if (e instanceof CrowdTargetError) throw new RunStop(3, `refused: ${e.message}`);
     throw e;
@@ -108,7 +108,7 @@ async function measureScenario(page: Page, s: PerfScenario, req: SessionRequest,
     throw e;
   }
   const { arrived, report } = went;
-  if (!arrived || !report) throw new RunStop(3, `${s.name}: the teleport never reached its target cell and position`);
+  if (!arrived || !report) throw new RunStop(3, `${s.name}: ${went.realmError ? `the realm could not be entered: ${went.realmError}` : 'the teleport never reached its target cell and position'}`);
   if (!report.held) throw new RunStop(3, `${s.name}: a pin did not hold (${report.checks.filter((c) => !c.ok).map((c) => c.pin).join(', ')})`);
   const radius = s.population.expect?.radiusM ?? DEFAULT_POP_RADIUS_M;
   const settled = await settlePopulation({
