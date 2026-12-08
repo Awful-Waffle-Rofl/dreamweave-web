@@ -18,17 +18,15 @@
  *
  * The kept points are put in a short circular walk: nearest neighbour from the point nearest the start, then 2-opt, on
  * walk distance over the cells' own doors (cellPath.walksNoFall, the route search's rule: no fall, no window or counter,
- * and bridges across air cells), not straight line, which cuts through walls. The finished circle is then checked leg by
- * leg, the last back to the first, with the walker's own route search (findRouteViaOutside, maxDrop 0, bodyOnly); a cell
- * at fault is left out and the tour rebuilt, so a tour never has a leg the walker cannot make. Every route leg is walked
- * with no drop and no leap (the controller sets RoutineEngine.routeNoDrops: AgentApi WalkOptions.noDrops).
+ * and bridges across air cells), not straight line, which cuts through walls. Every route leg is walked with no drop and
+ * no leap (the controller sets RoutineEngine.routeNoDrops: AgentApi WalkOptions.noDrops).
  *
  * Positions are the cell graph's landblock frame (x east, y north, z up, metres); tourRoute turns them into agent global
  * metres (landblock frame + the landblock's origin, lb byte x 192) as map coordinates, with each point's height in the
  * route's `z` (map units: metres / 240, VirindiTank's), so the walk and the ground markers know which storey it is on.
  */
 import type { Route } from '@ac/shared';
-import { bridgeAcross, findRoute, findRouteViaOutside, cellStandPoint, walksNoFall, type CellGraph, type Vec3 } from '../../agent/cellPath.js';
+import { bridgeAcross, findRoute, cellStandPoint, walksNoFall, type CellGraph, type Vec3 } from '../../agent/cellPath.js';
 import { mapCoordsText } from '../../agent/RoutineEngine.js';
 import { AUTO_COPY } from './copy.js';
 import { PATROL_ROUTE_NAME } from './patrolRing.js';
@@ -66,9 +64,10 @@ const noWayM = (a: Vec3, b: Vec3): number => 2 * dist3(a, b) + 50;
  * Walk distances (metres) from tour cell index `src` to every tour cell over the cells' no-fall doors: each step goes from
  * a cell's stand point through the door to the next cell's stand point. Infinity for a cell no such way reaches.
  */
-function walkFrom(src: number, cells: TourCell[], adj: Array<Array<[number, number]>>): number[] {
+function walkFrom(src: number, cells: TourCell[], adj: Array<Array<[number, number]>>, targets?: ReadonlySet<number>): number[] {
   const dist = new Array<number>(cells.length).fill(Infinity);
   dist[src] = 0;
+  let left = targets ? targets.size : -1;
   const heap: Array<[number, number]> = [[0, src]];
   const push = (e: [number, number]): void => {
     heap.push(e);
@@ -92,6 +91,7 @@ function walkFrom(src: number, cells: TourCell[], adj: Array<Array<[number, numb
   while (heap.length) {
     const [d, u] = pop();
     if (d > dist[u]) continue;
+    if (targets?.has(u) && --left === 0) break; // every target settled: their distances are final
     for (const [v, w] of adj[u]) if (d + w < dist[v]) { dist[v] = d + w; push([dist[v], v]); }
   }
   return dist;
@@ -128,21 +128,56 @@ function walkGraph(g: CellGraph, cells: TourCell[]): Array<Array<[number, number
   return adj;
 }
 
-/** How many times a tour with a leg the walker cannot route is rebuilt without the cell at fault before the points of the failing legs are simply dropped. */
-const REPAIR_ROUNDS = 8;
-
 /**
  * The tour's points from `start` in `startCell` (landblock frame), or why there is none: `incomplete` when the graph was
  * built while a cell file was still streaming (try again), `too-small` when fewer than 2 points can be kept. Only cells a
- * body can also walk BACK from to the start (no one-way pockets) are in the tour, and every leg of the finished circle,
- * the last back to the first included, is checked with the walker's own route search (findRouteViaOutside, maxDrop 0,
- * bodyOnly): a cell that fails is left out and the tour rebuilt, so a tour never has a leg the walker cannot make. A
- * dungeon one point covers whole gets 2 points (the walk to the farthest cell and back) when the reached area is at least
+ * body can also walk BACK from to the start with no fall (no one-way pockets) are in the tour. The legs are not checked
+ * here (building must stay cheap on the main thread): the walker's own route search plans each leg just before it is
+ * walked, and RoutineEngine.visitPoint moves on from a point it cannot reach. A dungeon one point covers whole gets 2 points (the walk to the farthest cell and back) when the reached area is at least
  * half the dungeon's floor cells; a small cut-off pocket of a big dungeon is `too-small`.
  */
-export function dungeonTour(g: CellGraph, startCell: number, start: Vec3, avoid: Vec3[]): Vec3[] | { refused: 'incomplete' | 'too-small' } {
+export function dungeonTour(g: CellGraph, startCell: number, start: Vec3, avoid: Vec3[]): TourResult {
+  const it = tourSteps(g, startCell, start, avoid, { sliceMs: Infinity, now: () => 0 });
+  for (;;) { const r = it.next(); if (r.done) return r.value; }
+}
+
+/** What dungeonTour answers: the points in walk order, or why there are none. */
+export type TourResult = Vec3[] | { refused: 'incomplete' | 'too-small' };
+
+/** How the tour build is cut into slices (dungeonTourAsync). */
+export interface TourSliceOptions {
+  /** Longest stretch of work between yields, in ms (default TOUR_SLICE_MS). */
+  sliceMs?: number;
+  /** The clock (default performance.now). */
+  now?: () => number;
+  /** Gives the frame back between slices (default: a macrotask, setTimeout 0). */
+  yieldFrame?: () => Promise<void>;
+}
+
+/** The longest the tour build holds the main thread before giving the frame back (ms): half a 60 Hz frame. */
+export const TOUR_SLICE_MS = 8;
+
+/**
+ * dungeonTour cut into slices of at most `sliceMs` of work, a frame given back between them, so building the tour of a big
+ * dungeon never blocks one frame for long. The one stretch that cannot be cut is the route search that finds the reached
+ * cells (cellPath.findRoute, the walker's own, 5 to 17 ms at most over every dungeon in the cell dat). The answer is the same as dungeonTour's.
+ */
+export async function dungeonTourAsync(g: CellGraph, startCell: number, start: Vec3, avoid: Vec3[], opts: TourSliceOptions = {}): Promise<TourResult> {
+  const it = tourSteps(g, startCell, start, avoid, { sliceMs: opts.sliceMs ?? TOUR_SLICE_MS, now: opts.now ?? (() => performance.now()) });
+  const yieldFrame = opts.yieldFrame ?? (() => new Promise<void>((r) => setTimeout(r, 0)));
+  for (;;) {
+    const r = it.next();
+    if (r.done) return r.value;
+    await yieldFrame();
+  }
+}
+
+/** The build as a generator: it yields whenever `sliceMs` of work has gone by since the last yield (or the start). */
+function* tourSteps(g: CellGraph, startCell: number, start: Vec3, avoid: Vec3[], clock: { sliceMs: number; now: () => number }): Generator<void, TourResult, void> {
   if (g.complete === false) return { refused: 'incomplete' };
   startCell >>>= 0;
+  let sliceAt = clock.now();
+  const due = (): boolean => clock.now() - sliceAt >= clock.sliceMs;
   const reached = new Set<number>();
   findRoute(g, startCell, start, NO_CELL, start, [], { maxDrop: 0, bodyOnly: true, reached });
   reached.add(startCell);
@@ -154,19 +189,17 @@ export function dungeonTour(g: CellGraph, startCell: number, start: Vec3, avoid:
     const p = cellStandPoint(g, c);
     if (!p || ![p.x, p.y, p.z].every(Number.isFinite)) continue;
     all.push({ cell: c, p });
+    if (due()) { yield; sliceAt = clock.now(); }
   }
   const floorCells = [...(g.floors?.keys() ?? [])].filter((c) => !g.airCells?.has(c)).length;
   const padOk = all.length * 2 >= floorCells;
-  const route = (fc: number, from: Vec3, tc: number, to: Vec3): boolean => findRouteViaOutside(g, fc, from, tc, to, { maxDrop: 0, bodyOnly: true }) !== null;
 
-  const excluded = new Set<number>(); // cells with no way back or no route: out of the tour entirely
-  const banned = new Set<number>(); // cells that may not be a point (their covering is left to the others)
-
-  /** One build of the tour from the cells not excluded: the points in walk order (cells), or a refusal. */
-  const build = (): TourCell[] | 'too-small' => {
-    let cells = all.filter((t) => !excluded.has(t.cell));
+  /** The tour's cells in walk order, or a refusal. */
+  function* build(): Generator<void, TourCell[] | 'too-small', void> {
+    let cells = all;
     // Drop the cells with no no-fall way back to the start cell: a point in a one-way pocket strands the walk.
     const first = walkGraph(g, cells);
+    if (due()) { yield; sliceAt = clock.now(); }
     const back = new Set<number>();
     let s = cells.findIndex((t) => t.cell === startCell);
     if (s >= 0) {
@@ -180,13 +213,23 @@ export function dungeonTour(g: CellGraph, startCell: number, start: Vec3, avoid:
     }
     const n = cells.length;
     const adj = walkGraph(g, cells);
-    const eligible = cells.map((t) => !banned.has(t.cell) && !avoid.some((a) => dist3(t.p, a) < TOUR_PORTAL_CLEAR_M));
+    if (due()) { yield; sliceAt = clock.now(); }
+    const eligible = cells.map((t) => !avoid.some((a) => dist3(t.p, a) < TOUR_PORTAL_CLEAR_M));
 
     // coverOf[i]: the cells a point at cell i covers (the relation is symmetric); gain[i]: those still uncovered.
-    const coverOf: number[][] = cells.map(() => []);
+    // A grid of AGGRO_COVER_M squares finds the neighbours without comparing every pair (the lists come out in cell order).
+    const grid = new Map<string, number[]>();
+    const slot = (v: number): number => Math.floor(v / AGGRO_COVER_M);
+    cells.forEach((t, i) => { const k = `${slot(t.p.x)},${slot(t.p.y)}`; const l = grid.get(k); if (l) l.push(i); else grid.set(k, [i]); });
+    const coverOf: number[][] = [];
     for (let i = 0; i < n; i++) {
-      coverOf[i].push(i);
-      for (let j = i + 1; j < n; j++) if (covers(cells[i].p, cells[j].p)) { coverOf[i].push(j); coverOf[j].push(i); }
+      const t = cells[i];
+      const out: number[] = [];
+      for (let gx = slot(t.p.x) - 1; gx <= slot(t.p.x) + 1; gx++) for (let gy = slot(t.p.y) - 1; gy <= slot(t.p.y) + 1; gy++) {
+        for (const j of grid.get(`${gx},${gy}`) ?? []) if (j === i || covers(t.p, cells[j].p)) out.push(j);
+      }
+      coverOf.push(out.sort((a, b) => a - b));
+      if (due()) { yield; sliceAt = clock.now(); }
     }
     const covered = new Array<boolean>(n).fill(false);
     const gain = coverOf.map((l) => l.length);
@@ -214,10 +257,16 @@ export function dungeonTour(g: CellGraph, startCell: number, start: Vec3, avoid:
       for (let i = 0; i < n; i++) if (eligible[i] && gain[i] > 0 && better(i, best)) best = i;
       if (best < 0) break;
       keep(best);
+      if (due()) { yield; sliceAt = clock.now(); }
     }
 
     // Walk distances between kept points (symmetrised), over the walking graph.
-    const from = new Map<number, number[]>(kept.map((i) => [i, walkFrom(i, cells, adj)]));
+    const keptSet = new Set(kept);
+    const from = new Map<number, number[]>();
+    for (const i of kept) {
+      from.set(i, walkFrom(i, cells, adj, keptSet));
+      if (due()) { yield; sliceAt = clock.now(); }
+    }
     const dm = (a: number, b: number): number => {
       const x = Math.min(from.get(a)![b], from.get(b)![a]);
       return Number.isFinite(x) ? x : noWayM(cells[a].p, cells[b].p);
@@ -226,15 +275,19 @@ export function dungeonTour(g: CellGraph, startCell: number, start: Vec3, avoid:
     // A dungeon one point covers whole: add the cell farthest from it, so there is a walk (when most of the dungeon is reached).
     if (kept.length === 1 && padOk) {
       let far = -1;
-      const d0 = from.get(kept[0])!;
+      const d0 = walkFrom(kept[0], cells, adj);
       const reach = (i: number): number => (Number.isFinite(d0[i]) ? d0[i] : noWayM(cells[kept[0]].p, cells[i].p));
       for (let i = 0; i < n; i++) if (i !== kept[0] && eligible[i] && (far < 0 || reach(i) > reach(far))) far = i;
-      if (far >= 0) { from.set(far, walkFrom(far, cells, adj)); kept.push(far); }
+      if (far >= 0) {
+        kept.push(far);
+        const both = new Set(kept);
+        for (const i of kept) from.set(i, walkFrom(i, cells, adj, both));
+      }
     }
     if (kept.length < 2) return 'too-small';
 
     // Nearest neighbour from the kept point nearest the start (walking from the start cell), then 2-opt.
-    const fromStart = s >= 0 ? walkFrom(s, cells, adj) : null;
+    const fromStart = s >= 0 ? walkFrom(s, cells, adj, new Set(kept)) : null;
     const startD = (i: number): number => { const w = fromStart?.[i]; return w !== undefined && Number.isFinite(w) ? w : noWayM(cells[i].p, start); };
     let firstK = 0;
     kept.forEach((i, k) => { if (startD(i) < startD(kept[firstK])) firstK = k; });
@@ -246,11 +299,13 @@ export function dungeonTour(g: CellGraph, startCell: number, start: Vec3, avoid:
       for (const i of left) if (best < 0 || dm(last, i) < dm(last, best) || (dm(last, i) === dm(last, best) && i < best)) best = i;
       tour.push(best);
       left.delete(best);
+      if (due()) { yield; sliceAt = clock.now(); }
     }
     const m = tour.length;
     for (let pass = 0, improved = true; improved && pass < 50; pass++) {
       improved = false;
       for (let i = 1; i < m - 1; i++) {
+        if (due()) { yield; sliceAt = clock.now(); }
         for (let j = i + 1; j < m; j++) {
           const a = tour[i - 1], b = tour[i], c = tour[j], d = tour[(j + 1) % m];
           if (dm(a, c) + dm(b, d) < dm(a, b) + dm(c, d) - 1e-9) {
@@ -261,33 +316,10 @@ export function dungeonTour(g: CellGraph, startCell: number, start: Vec3, avoid:
       }
     }
     return tour.map((i) => cells[i]);
-  };
-
-  let built = build();
-  for (let round = 0; built !== 'too-small'; round++) {
-    const list: TourCell[] = built;
-    // Every consecutive leg, the last back to the first, with the walker's own route search.
-    const failing: number[] = [];
-    list.forEach((a, i) => { const b = list[(i + 1) % list.length]; if (!route(a.cell, a.p, b.cell, b.p)) failing.push(i); });
-    if (!failing.length) return list.map((t) => t.p);
-    if (round >= REPAIR_ROUNDS) {
-      // Last resort: drop the point each failing leg ends at, and check again.
-      const gone = new Set(failing.map((i) => (i + 1) % list.length));
-      const rest = list.filter((_, i) => !gone.has(i));
-      if (rest.length < 2) return { refused: 'too-small' };
-      built = rest;
-      continue;
-    }
-    // Find the cell at fault: one that cannot get back to the start is out of the tour; else the leg's far end may not be a point.
-    for (const i of failing) {
-      const a = list[i], b = list[(i + 1) % list.length];
-      if (a.cell !== startCell && !route(a.cell, a.p, startCell, start)) excluded.add(a.cell);
-      else if (b.cell !== startCell && !route(startCell, start, b.cell, b.p)) excluded.add(b.cell);
-      else banned.add(b.cell);
-    }
-    built = build();
   }
-  return { refused: 'too-small' };
+
+  const built = yield* build();
+  return built === 'too-small' ? { refused: 'too-small' } : built.map((t) => t.p);
 }
 
 /** The tour as a circular route: map coordinates (landblock frame + `landblock`'s origin) and each point's height in `z` (metres / 240). */
@@ -325,6 +357,14 @@ export function portalSpots(objects: Iterable<PortalCandidate>, landblock: numbe
 export function dungeonPatrolPlan(g: CellGraph, cell: number, start: Vec3, portals: Vec3[]):
   { route: Route; hold: null; noDrops: true } | { refused: string } {
   const t = dungeonTour(g, cell, start, portals);
+  if (!Array.isArray(t)) return { refused: t.refused === 'incomplete' ? AUTO_COPY.patrolTourIncomplete : AUTO_COPY.patrolTourTooSmall };
+  return { route: tourRoute(t, cell), hold: null, noDrops: true };
+}
+
+/** dungeonPatrolPlan with the tour built in slices (dungeonTourAsync): the plan main.ts hands Patrol in a dungeon, so turning it on never blocks a frame for long. */
+export async function dungeonPatrolPlanAsync(g: CellGraph, cell: number, start: Vec3, portals: Vec3[], opts: TourSliceOptions = {}):
+  Promise<{ route: Route; hold: null; noDrops: true } | { refused: string }> {
+  const t = await dungeonTourAsync(g, cell, start, portals, opts);
   if (!Array.isArray(t)) return { refused: t.refused === 'incomplete' ? AUTO_COPY.patrolTourIncomplete : AUTO_COPY.patrolTourTooSmall };
   return { route: tourRoute(t, cell), hold: null, noDrops: true };
 }

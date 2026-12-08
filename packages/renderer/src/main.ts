@@ -281,7 +281,7 @@ import { WEB_PAGE_FAILURE, closeWebPagePanel } from './dreamweave/webpages/WebPa
 import { ReportIssueSender, collectDiagnostics } from './dreamweave/reportissue/reportIssue.js';
 import { buildHudIcons, closeReportIssueForm, setQuestsIconVisible, openReportIssueForm, openWebPagePanelExclusive } from './dreamweave/reportissue/ReportIssueForm.js';
 import { patrolPlanAt } from './dreamweave/autoplay/patrolRing.js';
-import { dungeonPatrolPlan, portalSpots } from './dreamweave/autoplay/dungeonTour.js';
+import { dungeonPatrolPlanAsync, portalSpots } from './dreamweave/autoplay/dungeonTour.js';
 import { ENGAGE_CACHE_MS, agentRangeInput, cachedFor, createEngageFilter, currentEngageRangeM, loadoutEngageMaxM } from './dreamweave/autoplay/engage.js';
 import { QuestStatusStore } from './dreamweave/quests/questStatusStore.js';
 import { QuestTrackerStore } from './dreamweave/quests/questTrackerStore.js';
@@ -9010,7 +9010,7 @@ async function main() {
   // The agent API's tick (every 100 ms), run from the frame step once the agent starts.
   let agentFrameTick: ((mark: (phase: number) => void, routineParts?: (ms: ArrayLike<number>) => void) => void) | null = null;
   /** DreamWeave auto-play: the agent runtime's API and loadout source, once startAutoPlayRuntime (or startAgent) has built it. */
-  let autoPlayRuntime: { agent: AgentApi; loadoutGame: LoadoutGame; dungeonPlan: () => ReturnType<typeof dungeonPatrolPlan> | null; gear: ReturnType<typeof createAutoGear> } | null = null;
+  let autoPlayRuntime: { agent: AgentApi; loadoutGame: LoadoutGame; dungeonPlan: () => ReturnType<typeof dungeonPatrolPlanAsync> | null; gear: ReturnType<typeof createAutoGear> } | null = null;
   let connectUrl = urlLogin.server ? bridgeUrlWithServer(bridgeUrl, urlLogin.server) : bridgeUrl;
   /** The launcher world's name for the World box (null: the server's own ServerName). */
   let launcherWorldName: string | null = null;
@@ -20042,7 +20042,7 @@ async function main() {
       const dungeonPlan = () => {
         const s = agentHost.self();
         if (!s) return null;
-        return dungeonPatrolPlan(agentCellGraph(s.cell), s.cell, { x: s.x, y: s.y, z: s.z }, portalSpots(agentHost.objects(), s.cell));
+        return dungeonPatrolPlanAsync(agentCellGraph(s.cell), s.cell, { x: s.x, y: s.y, z: s.z }, portalSpots(agentHost.objects(), s.cell));
       };
       // Auto-play's weapon pick and status lines (dreamweave/autoplay/gear.ts): appraised inventory, the live item quick bar, recipes.
       const gear = createAutoGear({

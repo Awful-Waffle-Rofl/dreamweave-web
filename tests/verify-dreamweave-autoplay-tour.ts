@@ -22,7 +22,7 @@ import type { LoadoutInput } from '../packages/renderer/src/agent/macro/defaultL
 import { AutoPlayController, type RoutePoint } from '../packages/renderer/src/dreamweave/autoplay/controller.ts';
 import { AUTO_COPY } from '../packages/renderer/src/dreamweave/autoplay/copy.ts';
 import {
-  AGGRO_COVER_M, TOUR_MAX_POINTS, TOUR_PORTAL_CLEAR_M, TOUR_STOREY_DZ_M, dungeonPatrolPlan, dungeonTour, portalSpots, tourRoute,
+  AGGRO_COVER_M, TOUR_MAX_POINTS, TOUR_PORTAL_CLEAR_M, TOUR_STOREY_DZ_M, dungeonPatrolPlan, dungeonPatrolPlanAsync, dungeonTour, dungeonTourAsync, portalSpots, tourRoute,
 } from '../packages/renderer/src/dreamweave/autoplay/dungeonTour.ts';
 import { PATROL_ROUTE_NAME, outdoorPatrolPlan, patrolPlanAt } from '../packages/renderer/src/dreamweave/autoplay/patrolRing.ts';
 import { FakeHost, run } from './_harness/agentFake.ts';
@@ -407,6 +407,50 @@ describe('dungeonTour on a hand-built cell graph', () => {
   });
 });
 
+describe('dungeonTourAsync: the same tour, built in slices', () => {
+  /** A clock that moves 1 ms every time it is read, so a slice of 8 ms is 8 reads: deterministic, no real time. */
+  const ticking = () => { let t = 0; return () => ++t; };
+  const count = async (g: CellGraph, cell: number, start: Vec3, avoid: Vec3[], sliceMs: number) => {
+    let yields = 0;
+    const r = await dungeonTourAsync(g, cell, start, avoid, { sliceMs, now: ticking(), yieldFrame: async () => { yields++; } });
+    return { r, yields };
+  };
+
+  it('gives exactly the tour dungeonTour gives (fixture, corridor, a portal case), however finely it is sliced', async () => {
+    const fix = fixture();
+    const { g: cor, pts } = corridor(60, 12);
+    const cases: Array<[CellGraph, number, Vec3, Vec3[]]> = [[fix, cellId(1), START, []], [cor, cellId(0), START, []], [cor, cellId(0), START, [{ ...pts[3] }, { ...pts[10] }]]];
+    for (const [g, c, st, av] of cases) {
+      const want = dungeonTour(g, c, st, av);
+      for (const sliceMs of [0, 3, 8, 1e9]) expect((await count(g, c, st, av, sliceMs)).r).toEqual(want);
+    }
+    expect(await dungeonTourAsync(fix, cellId(1), START, [])).toEqual(dungeonTour(fix, cellId(1), START, [])); // the default clock and yield
+  });
+
+  it('yields between slices of a big dungeon, and not at all when the slice is longer than the build', async () => {
+    const { g } = corridor(120, 12);
+    const fine = await count(g, cellId(0), START, [], 8);
+    expect(fine.yields).toBeGreaterThan(3);
+    expect((await count(g, cellId(0), START, [], 0)).yields).toBeGreaterThan(fine.yields);
+    expect((await count(g, cellId(0), START, [], 1e9)).yields).toBe(0);
+  });
+
+  it('refusals come through the same way; dungeonPatrolPlanAsync is dungeonPatrolPlan\'s answer', async () => {
+    const g = fixture();
+    g.complete = false;
+    expect(await dungeonTourAsync(g, cellId(1), START, [])).toEqual({ refused: 'incomplete' });
+    expect(await dungeonPatrolPlanAsync(g, cellId(1), START, [])).toEqual({ refused: AUTO_COPY.patrolTourIncomplete });
+    g.complete = true;
+    expect(await dungeonPatrolPlanAsync(g, cellId(1), START, [])).toEqual(dungeonPatrolPlan(g, cellId(1), START, []));
+  });
+
+  it('patrolPlanAt takes a plan that arrives later: a promise of the plan, and of null (the no-position line)', async () => {
+    const plan = dungeonPatrolPlan(fixture(), cellId(1), START, []);
+    expect(await patrolPlanAt({ inDungeon: true, pos: { x: 1, y: 2 }, dungeon: async () => plan })).toBe(plan);
+    expect(await patrolPlanAt({ inDungeon: true, pos: { x: 1, y: 2 }, dungeon: async () => null })).toEqual({ refused: AUTO_COPY.patrolNoPosition });
+  });
+});
+
 describe('tourRoute', () => {
   it('circular, named DreamWeave Patrol, global map coordinates, z = point.z / 240', () => {
     const pts: Vec3[] = [{ x: 10, y: 20, z: -12 }, { x: 30, y: 40, z: 6 }];
@@ -652,6 +696,47 @@ describe('Patrol route legs never drop or leap (WalkOptions.noDrops, RoutineEngi
     expect(host.launches).toEqual([]);
   });
 
+  it('a leg the walker cannot make is skipped at walk time: the tour from dungeonTour, the way to its second point cut afterwards, the walk moves on and comes round again', async () => {
+    // The tour is built on the whole graph (no eager leg check): its points are U's (up) and L's (down, 3 m). The corridor
+    // to L is then cut, so L's point can be reached only by the drop a tour never takes. The engine plans each leg just
+    // before it walks it: the leg to L fails promptly and the walk goes on to the next point (U's, round the circle).
+    const t = dungeonTour(graph(), U, { x: 2, y: 5, z: 10 }, []);
+    if (!Array.isArray(t)) throw new Error(`refused: ${t.refused}`);
+    expect(t).toHaveLength(2);
+    expect(t[0].z).toBeCloseTo(10, 1);
+    expect(t[1].z).toBeCloseTo(7, 1);
+    // The leg is valid on the graph the tour was built from, and not once the corridor is cut.
+    const dropless = (g: CellGraph) => findRoute(g, U, t[0], C2, t[1], [], { maxDrop: 0, bodyOnly: true });
+    expect(dropless(graph())).not.toBeNull();
+    expect(dropless(cutGraph())).toBeNull();
+    useGraph(cutGraph());
+    const SWORD = 0x50000301;
+    (host as unknown as { skillList: () => unknown[] }).skillList = () => [{ id: 44, name: 'Heavy Weapons', training: 'trained', base: 200, buffed: 200 }];
+    const input = (): LoadoutInput => ({ items: [{ guid: SWORD, name: 'Yaoji', itemType: 0x1, ints: { 48: 44 } }], skills: api.skillList() });
+    const { buildAutoProfile } = await import('../packages/renderer/src/dreamweave/autoplay/profile.ts');
+    const { generateLoadout } = await import('../packages/renderer/src/agent/macro/defaultLoadout.ts');
+    const route = tourRoute(t, U);
+    const walks: Array<{ pt: string; ok: boolean; at: number }> = [];
+    const walk = api.walkTo.bind(api);
+    vi.spyOn(api, 'walkTo').mockImplementation(async (tg, o = {}) => {
+      const r = await walk(tg, o);
+      if (typeof tg === 'string') walks.push({ pt: tg, ok: r.ok, at: host.t });
+      return r;
+    });
+    api.routine.routeNoDrops = true;
+    const t0 = host.t;
+    expect(api.routine.start(buildAutoProfile(generateLoadout(input()), route), 'player').ok).toBe(true);
+    const comesRound = (): boolean => { const bad = walks.findIndex((w) => w.pt === route.points[1]); return bad >= 0 && walks.slice(bad + 1).some((w) => w.pt === route.points[0]); };
+    for (let i = 0; i < 900 && !comesRound(); i++) { run(api, host, 100); await vi.advanceTimersByTimeAsync(0); }
+    const bad = walks.find((w) => w.pt === route.points[1]);
+    expect(bad, api.routine.history().join('\n')).toBeDefined();
+    expect(bad!.ok).toBe(false);
+    expect(bad!.at - t0).toBeLessThan(60_000);
+    expect(comesRound(), api.routine.history().join('\n')).toBe(true);
+    expect(host.launches).toEqual([]);
+    expect(host.me.z).toBeCloseTo(10, 1);
+  });
+
   it('the engine walks route legs with noDrops only while routeNoDrops is set; the controller sets it for the dungeon tour only', async () => {
     const legs: Array<{ noDrops?: boolean }> = [];
     const walk = api.walkTo.bind(api);
@@ -738,6 +823,15 @@ describe.skipIf(!existsSync(DAT_PATHS.cell) || !existsSync(DAT_PATHS.portal))('d
   const LBS = [0x00a4, 0x00ce, 0x200f, 0x01a0, 0x0291, 0x01d8, 0x01e0, 0x0280, 0x039d];
   let cellDb: ReturnType<typeof openDat>, portalDb: ReturnType<typeof openDat>;
   beforeAll(() => { cellDb = openDat(DAT_PATHS.cell); portalDb = openDat(DAT_PATHS.portal); });
+  it('a big dungeon (0x00d1, 4213 cells) is built in several slices and gives the same tour', async () => {
+    const g = loadCellGraph(cellDb, portalDb, (0x00d1 << 16) >>> 0);
+    const first = [...g.floors!.keys()].sort((a, b) => a - b).find((c) => !g.airCells?.has(c))!;
+    const st = cellStandPoint(g, first)!;
+    let yields = 0;
+    const a = await dungeonTourAsync(g, first, st, [], { yieldFrame: async () => { yields++; } });
+    expect(yields).toBeGreaterThanOrEqual(3);
+    expect(a).toEqual(dungeonTour(g, first, st, []));
+  }, 60_000);
   it.each(LBS)('landblock %d: all legs of the tour are routable', (lb16) => {
     const g = loadCellGraph(cellDb, portalDb, (lb16 << 16) >>> 0);
     const first = [...g.floors!.keys()].sort((a, b) => a - b).find((c) => !g.airCells?.has(c));
