@@ -104,7 +104,7 @@ export class Dungeon3DWindow {
       this.view = new Dungeon3DView(this.canvas, this.d);
     } catch (err) {
       // No renderer (WebGL off, context cap): leave nothing behind, and let the host see why.
-      this.close();
+      this.close(false);
       throw err;
     }
     this.area.appendChild(this.view.labels);
@@ -112,11 +112,12 @@ export class Dungeon3DWindow {
     this.fit();
   }
 
-  close(): void {
+  close(save = true): void {
     const root = this.root;
     if (!root) return;
     this.dragCleanup?.();
-    this.save();
+    // A failed open() tears down without saving: it must not overwrite the player's saved layout with defaults.
+    if (save) this.save();
     this.observer?.disconnect();
     this.observer = null;
     this.view?.dispose();

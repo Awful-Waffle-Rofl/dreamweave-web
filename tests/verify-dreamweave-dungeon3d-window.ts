@@ -340,6 +340,20 @@ describe('Dungeon 3D window failures and bounds', () => {
     expect(r.parent.children.length).toBe(0);
   });
 
+  it('a failed open never writes storage: the saved record is untouched', () => {
+    const r = rig();
+    const rec = JSON.stringify({ left: 12, top: 34, width: 600, height: 500, dist: 70, pitch: 0.9, floorMode: 'mine' });
+    const storage = new MemStorage();
+    storage.setItem(dungeon3dStorageKey('x'), rec);
+    const setItem = vi.spyOn(storage, 'setItem');
+    const boom = new Dungeon3DWindow({
+      parent: r.parent, scope: () => 'x', now: () => 0, storage: storage as unknown as Storage, makeRenderer: () => { throw new Error('no webgl'); },
+    });
+    expect(() => boom.open(0, { x: 1, y: 1, z: 0 })).toThrow('no webgl');
+    expect(setItem).not.toHaveBeenCalled();
+    expect(storage.getItem(dungeon3dStorageKey('x'))).toBe(rec);
+  });
+
   it('the root is capped at the parent size', () => {
     const r = rig();
     r.win.open(0, { x: 1, y: 1, z: 0 });
