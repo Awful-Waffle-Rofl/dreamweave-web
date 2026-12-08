@@ -15,7 +15,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AgentApi } from '../packages/renderer/src/agent/AgentApi.ts';
-import { VtMacro } from '../packages/renderer/src/agent/macro/vtMacro.ts';
+import { VtMacro, isOutOfRangeRefusal } from '../packages/renderer/src/agent/macro/vtMacro.ts';
 import type { LoadoutInput } from '../packages/renderer/src/agent/macro/defaultLoadout.ts';
 import { getMaxMissileRange } from '../packages/shared/src/combat/MissileRange.ts';
 import {
@@ -480,6 +480,23 @@ describe('the spell range is the best castable spell of each family', () => {
     expect(r.rangeForM(3)).toBeCloseTo(0.9 * 40, 9);
   });
 
+  it('createEngageRange: a crowd\'s picks are spread, at most a few planner runs in any 250 ms, the others on the shortest family until their turn', () => {
+    let t = 0, calls = 0;
+    const agent = { inventory: () => [WAND_ITEM], itemData: () => null, spells: () => castable, backgroundAppraise: () => true, attackSpellRange: () => { calls++; return 60; } };
+    const r = createEngageRange(() => agent, () => t);
+    const guids = Array.from({ length: 30 }, (_, i) => i + 1);
+    const reach = () => guids.map((g) => r.rangeForM(g));
+    let first = reach();
+    expect(calls).toBe(3);
+    expect(first.filter((x) => Math.abs(x - 0.9 * 60) < 1e-9)).toHaveLength(3);
+    expect(first.filter((x) => Math.abs(x - 0.9 * 40) < 1e-9)).toHaveLength(27); // the shortest family until their turn
+    reach();
+    expect(calls).toBe(3); // the same instant: nothing more
+    for (let k = 1; k <= 20; k++) { const before = calls; t = k * 250; reach(); expect(calls - before, `planner runs in bucket ${k}`).toBeLessThanOrEqual(4); }
+    expect(calls).toBeGreaterThanOrEqual(30); // all have had a pick by now (renewals do not starve the new ones)
+    expect(reach().every((x) => Math.abs(x - 0.9 * 60) < 1e-9)).toBe(true);
+  });
+
   it('createEngageRange: a non-caster never builds the spell list, and a caster builds it at most once per few seconds', () => {
     let t = 0, lists = 0;
     let inv: Array<typeof WAND_ITEM | typeof SWORD_ITEM> = [SWORD_ITEM];
@@ -688,5 +705,34 @@ describe('an elemental wand: the engage range is the range of the spell the macr
     // Refused once (or twice), then set aside 5 s at a time: not once a second for the whole 6 s.
     expect(refused(), hist()).toBeLessThanOrEqual(3);
     expect(Math.hypot(host.me.x - 80, host.me.y - y0), 'the walk went on').toBeGreaterThan(3);
+  });
+
+  it('the out-of-range refusal is recognised in all four shapes the cast gives (and not an unrelated refusal)', () => {
+    const shapes: Array<[string, boolean]> = [
+      ['Flame Bolt I not cast: out of range: it reaches 25 m and Drudge Skulker is 35.0 m away', true],
+      ['Flame Bolt I not cast: out of range by the time it could go out: it reaches 25 m', true],
+      ['Flame Bolt I not cast (waited 3.2 s for the cast or use already under way, your routine "Hunt"\'s or yours, to finish: sent sooner, the server answers "You\'re too busy!"): out of range by the time it could go out: it reaches 25 m', true],
+      ['Flame Bolt I not cast at Drudge Skulker\n  the server refused it: Out of Range! (MissileOutOfRange)\n  (it reaches 25 m)', true],
+      ['Flame Bolt I not cast: no line of fire', false],
+      ['Flame Bolt I not cast at Drudge Skulker\n  the server refused it: You are too busy!', false],
+    ];
+    for (const [msg, yes] of shapes) expect(isOutOfRangeRefusal(msg), msg).toBe(yes);
+  });
+
+  it('the macro\'s inputs for a crowd are built once a second, not once per monster', async () => {
+    const c = wired();
+    await c.setFight(true);
+    await step(500);
+    for (let i = 0; i < 10; i++) host.add({ guid: 0x8000d000 + i, name: 'Drudge Skulker', itemType: 0x10, objectDescFlags: 0x10, x: 80 + i, y: 60 });
+    let built = 0;
+    const real = host.spells;
+    host.spells = () => { built++; return real(); };
+    const before = built;
+    for (let i = 0; i < 10; i++) expect(api.attackSpellRange(0x8000d000 + i)).toBe(FIRE_REACH);
+    expect(built - before, 'spell list builds for ten monsters at one moment').toBeLessThanOrEqual(1);
+    host.t += 1200; // time passes with nothing else asking
+    const mid = built;
+    api.attackSpellRange(0x8000d000);
+    expect(built - mid, 'a second later the list is rebuilt').toBeGreaterThanOrEqual(1);
   });
 });

@@ -1738,7 +1738,6 @@ export class RoutineEngine {
     this.api.stopMoving();
   }
 
-  /** VirindiTank's planners, wired to this run (hold-position, a server switch's targets, your hand), its kills counted. */
   /**
    * DreamWeave fork (auto-play): the reach of the spell the macro would cast at `m` (VtMacro.plannedSpellRange, the macro's own
    * inputs); undefined while no macro has been built yet (no run has begun), when AgentApi.attackSpellRange plans on its own.
@@ -1747,6 +1746,7 @@ export class RoutineEngine {
     return this.vt ? this.vt.plannedSpellRange(m) : undefined;
   }
 
+  /** VirindiTank's planners, wired to this run (hold-position, a server switch's targets, your hand), its kills counted. */
   private vtReady(): VtMacro {
     const vt = (this.vt ??= new VtMacro(this.api, this.now));
     vt.allowTarget = (o) => this.holdOk(o) && this.switchOk(o) && (!this.targetFilter || this.targetFilter(o));

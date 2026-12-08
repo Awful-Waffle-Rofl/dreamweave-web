@@ -111,6 +111,13 @@ export const fullSchoolName = (s: string): string => FULL_SCHOOL[s.trim().toLowe
 export const MONSTER_LOOK_MAX = 120;
 /** A cast refused as out of range sets that monster aside this long (ms) (the cast closure in decide). */
 export const OUT_OF_RANGE_BLOCK_MS = 5000;
+/** plannedSpellRange reuses the spell list and the items this long (ms). */
+export const PLANNED_INPUTS_MS = 1000;
+/**
+ * A cast the client refused for reach: "X not cast: out of range: ...", "X not cast (waited 3.2 s ...): out of range by the time it could
+ * go out", or the server's own "X not cast at M ... the server refused it: Out of Range! (MissileOutOfRange)" (AgentApi cast).
+ */
+export const isOutOfRangeRefusal = (message: string): boolean => /not cast[^\n]*: out of range|server refused it:[^\n]*out of range/i.test(message);
 
 export class VtMacro {
   private table: unknown = null;
@@ -1162,14 +1169,22 @@ export class VtMacro {
    * element; the profile's settings last seen; the spells, skills, families and the monster table), run on the profile's <DEFAULT>
    * row as AgentApi.casterSpellFor does. Null: nothing is castable at it, or the spell states no range.
    */
+  private plannedInputs: { at: number; spells: PlanSpell[]; items: PlanItem[]; weapon: string | undefined } | null = null;
+
   plannedSpellRange(m: CombatMonster): number | null {
     const table = this.api.spellTableData();
     const fam = this.families();
     if (!fam) return null;
     const me = this.api.self();
-    const wielded = this.api.inventory().filter((i) => i.where === 'equipped');
+    // The spell list and the items are the same for every monster asked about in the same moment: built once a second, not once per monster.
+    const t = this.now();
+    if (!this.plannedInputs || t - this.plannedInputs.at >= PLANNED_INPUTS_MS || t < this.plannedInputs.at) {
+      const wielded = this.api.inventory().filter((i) => i.where === 'equipped');
+      this.plannedInputs = { at: t, spells: this.spells(), items: this.items(), weapon: wieldedWeapon(wielded)?.item.name };
+    }
+    const memo = this.plannedInputs;
     const pick = casterAttackSpell({
-      spells: this.spells(), skills: this.skills(), items: this.items(), itemNames: [], wielded: { weapon: wieldedWeapon(wielded)?.item.name },
+      spells: memo.spells, skills: this.skills(), items: memo.items, itemNames: [], wielded: { weapon: memo.weapon },
       settings: this.lastSettings, families: fam.combat,
       ...(this.monsterFacts ? { monsterFacts: this.monsterFacts } : {}),
       ...(table ? { spellInfo: (id: number) => table.spells.get(id) } : {}),
@@ -1448,7 +1463,7 @@ export class VtMacro {
           if (!res.ok && /no line of fire/i.test(res.message)) this.blocked.set(c.target, this.now() + 15_000);
           // DreamWeave fork (auto-play): a cast refused as out of range (the engage range and the plan disagreed by a spell's reach): this one is
           // left for 5 s so the pool drops it and the route goes on, rather than refused again every step with the character standing still.
-          else if (!res.ok && /not cast: out of range/i.test(res.message)) this.blocked.set(c.target, this.now() + OUT_OF_RANGE_BLOCK_MS);
+          else if (!res.ok && isOutOfRangeRefusal(res.message)) this.blocked.set(c.target, this.now() + OUT_OF_RANGE_BLOCK_MS);
           this.noteCastAt(c.target, name ?? `#${c.target.toString(16)}`, tm?.health, res, c.spell.name, ts);
           // A debuff counts only once the server says it went on ("You cast Imperil Other I on Drudge
           // Skulker"): a resist, a fizzle or no answer leaves it due, so it is cast again (VTank

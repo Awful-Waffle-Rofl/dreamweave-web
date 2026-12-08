@@ -204,6 +204,11 @@ export interface EngageAgent {
 export const SPELL_LIST_CACHE_MS = 3000;
 /** A caster's per-monster spell pick is reused this long (ms). */
 export const SPELL_PICK_CACHE_MS = 1000;
+/** At most this many monsters with no pick yet get one (a planner run each) within one PICK_BUCKET_MS; the rest wait for the next bucket, on the shortest family's range. */
+export const MAX_PICKS_PER_BUCKET = 3;
+/** ...and at most this many expired picks are renewed within one bucket. */
+export const MAX_RENEWALS_PER_BUCKET = 1;
+export const PICK_BUCKET_MS = 250;
 
 /**
  * The engage range the auto-play controller and filter use (main.ts): of what is wielded now, cached ENGAGE_CACHE_MS
@@ -234,6 +239,7 @@ export function createEngageRange(agent: () => EngageAgent | null, now: () => nu
     return { bound: currentEngageRangeM(x.i), floor: caster ? currentEngageRangeM(x.i, 'shortest') : currentEngageRangeM(x.i), caster, a: x.a };
   });
   const picks = new Map<number, { at: number; range: number | null }>();
+  let pickBucket = -1, newInBucket = 0, renewedInBucket = 0;
   return {
     rangeM: () => snap().bound,
     floorM: () => snap().floor,
@@ -243,6 +249,13 @@ export function createEngageRange(agent: () => EngageAgent | null, now: () => nu
       const t = now();
       let hit = picks.get(guid);
       if (!hit || t - hit.at >= SPELL_PICK_CACHE_MS || t < hit.at) {
+        // A crowd's picks would all expire in one tick: a few per bucket, the others keep their old pick (or the floor) until their turn.
+        // A monster with no pick yet comes first (MAX_PICKS_PER_BUCKET); an expired pick is renewed MAX_RENEWALS_PER_BUCKET at a time,
+        // so renewals never starve the new ones however the monsters are ordered.
+        const b = Math.floor(t / PICK_BUCKET_MS);
+        if (b !== pickBucket) { pickBucket = b; newInBucket = 0; renewedInBucket = 0; }
+        if (hit ? renewedInBucket >= MAX_RENEWALS_PER_BUCKET : newInBucket >= MAX_PICKS_PER_BUCKET) return hit && hit.range !== null ? RANGED_ENGAGE_FRACTION * hit.range : s.floor;
+        if (hit) renewedInBucket++; else newInBucket++;
         if (picks.size > 256) picks.clear();
         let r: number | null = null;
         try { r = s.a.attackSpellRange(guid); } catch { r = null; }
