@@ -72,6 +72,9 @@ export function installFrameRecorderTask(): string {
     const drain = () => {
       const gl = rec.gl; const ext = rec.ext; if (!gl || !ext || rec.pending.length === 0) return;
       let disjoint = false; try { disjoint = !!gl.getParameter(ext.GPU_DISJOINT_EXT); } catch (e) { disjoint = true; }
+      // Reading the disjoint flag CLEARS it, so a query that is still in flight now would otherwise land later with a result the disjoint event overlapped (undefined, often 0):
+      // every pending query is marked bad here, landed or not, and is deleted when it lands.
+      if (disjoint) for (const p of rec.pending) p.slot.bad = true;
       rec.pending = rec.pending.filter((p) => {
         if (!gl.getQueryParameter(p.q, gl.QUERY_RESULT_AVAILABLE)) return true;
         if (disjoint) p.slot.bad = true; else { p.slot.ms += gl.getQueryParameter(p.q, gl.QUERY_RESULT) / 1e6; p.slot.done++; }
@@ -100,10 +103,10 @@ export function installFrameRecorderTask(): string {
       wrap(sm, 'render', (orig) => function () {
         if (rec.stop || gdepth > 0) return orig.apply(this, arguments);
         gdepth++; let q = null;
-        try { q = rec.gl.createQuery(); rec.gl.beginQuery(rec.ext.TIME_ELAPSED_EXT, q); } catch (e) { q = null; }
+        try { q = rec.gl.createQuery(); rec.gl.beginQuery(rec.ext.TIME_ELAPSED_EXT, q); } catch (e) { try { if (q) rec.gl.deleteQuery(q); } catch (e2) {} q = null; }
         try { return orig.apply(this, arguments); }
         finally {
-          if (q) { try { rec.gl.endQuery(rec.ext.TIME_ELAPSED_EXT); rec.slot.issued++; rec.pending.push({ q, slot: rec.slot }); } catch (e) { rec.slot.bad = true; } }
+          if (q) { try { rec.gl.endQuery(rec.ext.TIME_ELAPSED_EXT); rec.slot.issued++; rec.pending.push({ q, slot: rec.slot }); } catch (e) { rec.slot.bad = true; try { rec.gl.deleteQuery(q); } catch (e2) {} } }
           gdepth--;
         }
       });

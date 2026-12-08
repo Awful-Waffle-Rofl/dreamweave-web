@@ -661,7 +661,26 @@ export interface GotoResult {
  * setters answered. Returns arrived:false (no report) when the teleport never landed. A scenario with `population.spawn` runs the spawn step
  * (tools/lib/crowd-spawn.ts) right after the arrival; a spawn that fails throws CrowdSpawnError.
  */
+/**
+ * Whether a scenario's commands are crowd-matrix commands that must reach the LOCAL server only: it spawns, it sets a realm, it sends prep commands (`@attackable off` persists on
+ * the character), or it names a crowd ledger (the N=0 variants carry no spawn). One predicate for every guard site (goto, perf-ablate's login, perf-ab's session guard).
+ */
+export function needsLocalOnly(s: Pick<PerfScenario, 'population' | 'prep' | 'realm'>): boolean {
+  return !!s.population.spawn?.length || !!s.prep?.length || s.realm !== undefined || s.population.crowdId !== undefined;
+}
+
 export async function gotoScenarioTask(
+  page: PerfPage, s: PerfScenario,
+  opts: Parameters<typeof gotoScenarioInner>[2] = {},
+): Promise<GotoResult> {
+  try { return await gotoScenarioInner(page, s, opts); }
+  finally {
+    // The realm check taps the chat sink; the tap comes off on EVERY way out (a realm that never confirmed, a teleport that never arrived, a throw), not only the happy one.
+    if (s.realm !== undefined) { try { await page.evaluate(uninstallChatTapJs()); } catch { /* the page may be gone */ } }
+  }
+}
+
+async function gotoScenarioInner(
   page: PerfPage, s: PerfScenario,
   opts: {
     arriveTimeoutMs?: number; settleTimeoutMs?: number; settle?: boolean;
@@ -673,7 +692,7 @@ export async function gotoScenarioTask(
 ): Promise<GotoResult> {
   // A scenario that spawns (and so sends @createliveops / @teleloc / @delete): the page must be connected to the LOCAL server before the first command, the
   // scenario's own @teleloc included (also with spawn:false, which goes on to delete). Judged on what the page really connects to, so an attached browser is fine. Throws CrowdTargetError.
-  if (s.population.spawn?.length) await assertLocalCrowdPage(page);
+  if (needsLocalOnly(s)) await assertLocalCrowdPage(page);
   // Prep commands first (`@attackable off`), then the realm switch; @teleloc keeps the instance it finds, so the realm must already be right when it is sent.
   if (s.prep?.length) await runPrepTask(page, s.prep);
   if (s.realm !== undefined) {

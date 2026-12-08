@@ -12,10 +12,10 @@
  * back (the spawns expire after their lifespan; run it again); 2 usage or an error; 10 the preflight skipped (retry later); 75 another tool holds the account.
  * Local server only (crowd-spawn's loopback check; no override).
  */
-import { loadScenario, gotoScenarioTask } from './lib/perf-scenario.ts';
+import { loadScenario, gotoScenarioTask, type PerfPage, type PerfScenario } from './lib/perf-scenario.ts';
 import { RealmError, restoreRealmTask } from './lib/perf-realm.ts';
 import { idleOverrideProblem, runLive } from './lib/perf-preflight.ts';
-import { CrowdTargetError, assertLocalCrowdTarget, cleanupCrowdTask, hasCrowd, sweepCrowdTask } from './lib/crowd-spawn.ts';
+import { CrowdTargetError, assertLocalCrowdPage, assertLocalCrowdTarget, cleanupCrowdTask, hasCrowd, sweepCrowdTask } from './lib/crowd-spawn.ts';
 import { resetLiveOpts } from './perf-world-reset.ts';
 
 const argv = process.argv.slice(2);
@@ -42,30 +42,64 @@ export function parseRestoreArgs(args: string[]): RestoreOptions {
   return { crowds, sweep, restore, home };
 }
 
+/** What `restoreSession` needs from the outside: the scenario entry and the two removals (tests give fakes). */
+export interface RestoreDeps {
+  goto: (s: PerfScenario) => Promise<{ arrived: boolean; realmError?: string }>;
+  cleanup: (s: PerfScenario) => Promise<{ remaining: number }>;
+  sweep: (s: PerfScenario) => Promise<{ remaining: number }>;
+  log: (m: string) => void;
+  err: (m: string) => void;
+  /** The realm confirmation wait (tests give a fake clock). */
+  realm?: { switchTimeoutMs?: number; now?: () => number };
+}
+
+/**
+ * The work of one restore login, on a page that is already in the world. Order: the loopback check on the page (before any command, with or without a crowd: the
+ * restore alone sends admin commands too), then each crowd removal, each in its own try/catch (a crowd that cannot be removed is logged and makes the exit non-zero, and
+ * the next one still runs), then, with `--restore`, ALWAYS `@attackable on` and `@telerealm 0`: the restore is the last thing done whatever the removals did. Returns the exit code
+ * (0 all done, 3 something was not).
+ */
+export async function restoreSession(page: PerfPage, o: RestoreOptions, scenarios: readonly PerfScenario[], home: PerfScenario | null, d: RestoreDeps): Promise<number> {
+  await assertLocalCrowdPage(page); // throws CrowdTargetError with nothing sent
+  let code = 0;
+  try {
+    for (const s of scenarios) {
+      try {
+        const { arrived, realmError } = await d.goto(s);
+        if (!arrived) { d.err(`[perf-crowd-restore] ${s.name}: ${realmError ? `the realm could not be entered: ${realmError}` : 'the teleport never reached its target'}`); code = 3; continue; }
+        const r = await (o.sweep ? d.sweep : d.cleanup)(s);
+        d.log(`${s.name}: ${JSON.stringify(r)}`);
+        if (r.remaining > 0) { d.err(`[perf-crowd-restore] ${s.name}: ${r.remaining} spawned object(s) are still listed (they expire after their lifespan)`); code = 3; }
+      } catch (e) {
+        if (e instanceof CrowdTargetError) throw e;
+        d.err(`[perf-crowd-restore] ${s.name}: the crowd removal failed: ${(e as Error).message}`); code = 3;
+      }
+    }
+  } finally {
+    if (o.restore) {
+      try { const r = await restoreRealmTask(page, { log: d.log, homeTeleport: home?.teleport, ...d.realm }); d.log(`restored: @attackable on, realm ${r.id} (${r.line})`); }
+      catch (e) { if (e instanceof RealmError) { d.err(`[perf-crowd-restore] realm 0 did not read back: ${e.message}`); } else { d.err(`[perf-crowd-restore] the restore failed: ${(e as Error).message}`); } code = 3; }
+    }
+  }
+  return code;
+}
+
 async function run(o: RestoreOptions): Promise<number> {
   const scenarios = o.crowds.map((n) => { const s = loadScenario(n); if (!hasCrowd(s)) throw new Error(`scenario ${n} has no population.spawn`); return s; });
   const home = o.restore ? loadScenario(o.home) : null;
   const { closeOwnPageWithBrowser, enterWorld, gameUrl, sessionArgs } = await import('./lib/game-session.ts');
   const url = gameUrl({ role: 'perf', cb: 'perf-crowd-restore' });
-  if (scenarios.length) assertLocalCrowdTarget(url);
+  assertLocalCrowdTarget(url); // always: the removals and the restore all send admin commands (local server only, no override)
   const { browser, page } = await enterWorld({ url, role: 'perf', cb: 'perf-crowd-restore', needsStaff: true, ...sessionArgs() });
   closeOwnPageWithBrowser(browser, page);
   const log = (m: string): void => console.log(`[perf-crowd-restore] ${m}`);
-  let code = 0;
   try {
     const pp = { evaluate: (js: string) => page.evaluate(js), waitForTimeout: (ms: number) => page.waitForTimeout(ms) };
-    for (const s of scenarios) {
-      const { arrived, realmError } = await gotoScenarioTask(pp, s, { settle: false, spawn: false });
-      if (!arrived) { console.error(`[perf-crowd-restore] ${s.name}: ${realmError ? `the realm could not be entered: ${realmError}` : 'the teleport never reached its target'}`); code = 3; continue; }
-      const r = await (o.sweep ? sweepCrowdTask : cleanupCrowdTask)(pp, s, { log });
-      log(`${s.name}: ${JSON.stringify(r)}`);
-      if (r.remaining > 0) { console.error(`[perf-crowd-restore] ${s.name}: ${r.remaining} spawned object(s) are still listed (they expire after their lifespan)`); code = 3; }
-    }
-    if (o.restore) {
-      try { const r = await restoreRealmTask(pp, { log, homeTeleport: home?.teleport }); log(`restored: @attackable on, realm ${r.id} (${r.line})`); }
-      catch (e) { if (e instanceof RealmError) { console.error(`[perf-crowd-restore] realm 0 did not read back: ${e.message}`); code = 3; } else throw e; }
-    }
-    return code;
+    return await restoreSession(pp, o, scenarios, home, {
+      goto: (s) => gotoScenarioTask(pp, s, { settle: false, spawn: false }),
+      cleanup: (s) => cleanupCrowdTask(pp, s, { log }), sweep: (s) => sweepCrowdTask(pp, s, { log }),
+      log, err: (m) => console.error(m),
+    });
   } finally {
     await browser.close().catch(() => undefined);
   }

@@ -688,7 +688,7 @@ describe('wiring (source scans: the live tools cannot drift from the rules)', ()
       expect(check, `${fn}: the page check must come before its first page call`).toBeLessThan(firstSend);
     }
     const goto = toolFiles().find((f) => f.rel === 'lib/perf-scenario.ts')!.text;
-    const at = goto.indexOf('export async function gotoScenarioTask(');
+    const at = goto.indexOf('async function gotoScenarioInner('); // gotoScenarioTask is the thin wrapper that removes the chat tap; the body, guard included, is the inner function
     const body = goto.slice(at, goto.indexOf('\n}\n', at));
     expect(body.indexOf('await assertLocalCrowdPage(page)')).toBeGreaterThan(-1);
     expect(body.indexOf('await assertLocalCrowdPage(page)')).toBeLessThan(body.indexOf('sendChat'));

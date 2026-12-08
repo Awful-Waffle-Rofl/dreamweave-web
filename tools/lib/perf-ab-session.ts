@@ -22,7 +22,7 @@ import {
 } from './perf-frame-recorder.ts';
 import { Symbolicator, captureProfile, selfMsPerFrame } from './perf-profile-lib.ts';
 import { capturePixels, encodeCapture } from './perf-pixels.ts';
-import { gotoScenarioTask, type GotoResult, type PerfPage, type PerfScenario } from './perf-scenario.ts';
+import { gotoScenarioTask, needsLocalOnly, type GotoResult, type PerfPage, type PerfScenario } from './perf-scenario.ts';
 import { CrowdSpawnError, CrowdTargetError, assertLocalCrowdTarget, cleanupCrowdIfAny, hasCrowd, spawnCrowdTask, type CrowdCleanupResult, type CrowdSpawnResult } from './crowd-spawn.ts';
 import { runLive, type LockOpts, type PreflightOpts } from './perf-preflight.ts';
 import {
@@ -89,7 +89,7 @@ export async function confirmedWindowDrift(
  * gotoScenarioTask). Called before enterWorld. Throws RunStop(3).
  */
 export function guardCrowdSession(scenarios: readonly PerfScenario[], url: string): void {
-  if (!scenarios.some(hasCrowd)) return;
+  if (!scenarios.some(needsLocalOnly)) return;
   try { assertLocalCrowdTarget(url); } catch (e) {
     if (e instanceof CrowdTargetError) throw new RunStop(3, `refused: ${e.message}`);
     throw e;

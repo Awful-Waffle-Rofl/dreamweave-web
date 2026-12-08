@@ -1798,8 +1798,19 @@ describe('Classic (frameHook null) world (F11)', () => {
     await w.page.evaluate(a.revert);
     expect(diffFingerprints(before, await fp(w))).toEqual([]);
   });
+  it('shadows+lights.off: with no shadow pass (Classic) the composite base is 0, so the control calls it vacuous (F8), and apply/revert still restores the fingerprint', async () => {
+    const a = ablationByName('shadows+lights.off');
+    const w = createFakeWorld({ ...FULL_WORLD, classic: true });
+    const before = await fp(w);
+    const base = (await w.page.evaluate(a.control.observe)) as number;
+    expect(base).toBe(0);
+    expect(judgeControl(a.control.expect, [base], [0]).reason).toMatch(/vacuous/);
+    await w.page.evaluate(a.apply);
+    await w.page.evaluate(a.revert);
+    expect(diffFingerprints(before, await fp(w))).toEqual([]);
+  });
   // The ablations whose control needs the shadow pass have their own Classic cases above.
-  for (const a of ABLATIONS.filter((x) => x.name !== 'shadows.off' && x.name !== 'objects.cullcasters-off')) {
+  for (const a of ABLATIONS.filter((x) => x.name !== 'shadows.off' && x.name !== 'objects.cullcasters-off' && x.name !== 'shadows+lights.off')) {
     it(`${a.name}: apply/revert restores the fingerprint and the control passes without a gfx hook`, async () => {
       const w = forAblation(a, { ...FULL_WORLD, classic: true });
       const before = await fp(w);
@@ -2110,11 +2121,22 @@ describe('lights ablations (lights.weapons.off, lights.setup.off, lights.all.off
     expect(abl).toBe(LIGHTS.weapons + LIGHTS.setup); // the shadow draws are gone, the lights are not
     expect(judgeControl(a.control.expect, [IN_PASS + 7], [abl]).ok).toBe(false);
   });
-  it('shadows+lights.off: a night world (no caster pass) still prices the lights half, base is lights only, and shadows.off alone would be vacuous there', async () => {
+  it('F8: shadows+lights.off is refused as vacuous when either half is vacuous in the base scene (night or sealed place: no caster pass; or no lights), not run as a duplicate of the other half', async () => {
+    // a night world: no sun caster pass, the lights are real. The composite would only price lights (it equals lights.all.off), so its base reads 0 and the row is refused
     const night: WorldSpec = { ...FULL_WORLD, lights: LIGHTS };
     const w = createFakeWorld(night);
-    expect(await observe(w, 'shadows+lights.off')).toBe(LIGHTS.weapons + LIGHTS.setup);
-    expect(await observe(w, 'shadows.off')).toBe(0);
+    expect(await observe(w, 'shadows.off')).toBe(0);               // the shadows half is vacuous here, as it is at night in the real client
+    expect(await observe(w, 'shadows+lights.off')).toBe(0);        // so the composite's base is 0 too
+    const { records, ablations } = await record(night, ['shadows+lights.off', 'lights.all.off', 'hud.hidden']);
+    const a = analyze(records, ablations, { cycles: CYCLES, seed: 5 });
+    expect(a.ablations['shadows+lights.off'].refused).toBe(true);
+    expect(a.ablations['shadows+lights.off'].reason).toMatch(/vacuous/);
+    expect(a.ablations['lights.all.off'].refused).toBe(false);     // the lights-only row is the honest one at night
+    // the other half: shadows present, no lights at all
+    const dark = createFakeWorld({ ...WORLD, lights: { weapons: 0, setup: 0 } });
+    expect(await observe(dark, 'shadows+lights.off')).toBe(0);
+    // both halves real: the base reads their sum
+    expect(await observe(createFakeWorld(WORLD), 'shadows+lights.off')).toBeGreaterThan(IN_PASS);
   });
   it('a Classic page (no gfxDebug handle) throws from apply, leaves nothing recorded, and the control rejects instead of reading 0', async () => {
     const w = createFakeWorld({ ...FULL_WORLD, lights: undefined });

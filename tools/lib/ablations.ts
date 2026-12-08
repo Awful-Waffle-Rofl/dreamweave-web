@@ -771,11 +771,15 @@ const lightsAllOff: Ablation = {
   control: { quantity: 'weapon lights held plus Setup lights enabled', observe: lightsInfoJs('l.weapons + l.setup', 'weapons + setup'), expect: { kind: 'zero' } },
 };
 
-/** Shadow caster draws per frame plus the two light sources, read once per frame: a composite that is 0 only when the sun pass AND both light sources are off. */
+/** Shadow caster draws per frame plus the two light sources, read once per frame: a composite that is 0 only when the sun pass AND both light sources are off. Base reads 0 (vacuous: refused) when either half is 0 on its own. */
 const OBSERVE_SHADOWS_AND_LIGHTS_JS = `(async () => {
     ${FRAMES_JS}
     const shadows = await (${OBSERVE_SHADOW_DRAWS_JS.trim()});
     const lights = await (${lightsInfoJs('l.weapons + l.setup', 'weapons + setup').trim()});
+    // A composite is only a composite when BOTH halves exist in the base scene. With the composite not applied (the base reading), a half that reads 0 (no sun caster pass at night or
+    // in a sealed place, or no lights) makes the row duplicate the other half's ablation, so the base reads 0 and the control refuses the row as vacuous.
+    const S = window.__perfAbl || {};
+    if (!S['shadows.off'] && (shadows <= 0 || lights <= 0)) return 0;
     return shadows + lights;
   })()`;
 

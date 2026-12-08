@@ -106,6 +106,14 @@ const rig = makeRig();
   const s = seriesOfFrames(f);
   check('seriesOfFrames: work is the phases summed, one value per frame, in the plausible range', s.workFrames.length === FRAMES && s.workFrames.every((v) => v > 5 && v < 40), `median ${median(s.workFrames).toFixed(2)} ms over ${s.workFrames.length} frames`);
   check('seriesOfFrames: the render split is in the phases and the vsync intervals are not', 'render.matrix' in s.phases && 'render.submit' in s.phases && !('rafIntervalMs' in s.phases) && !('frameIntervalMs' in s.phases));
+  // F1: gpuMs is optional per frame. A real timer lands on most frames but not the last few of a window (still in flight at read time): frame 0 has it, the end does not.
+  const withGpu = (idx: ReadonlySet<number>): typeof f => f.map((fr, i) => (idx.has(i) ? { ...fr, cost: { ...fr.cost, gpuMs: 3 + i } } : fr));
+  const lead = new Set(Array.from({ length: FRAMES - 3 }, (_, i) => i));        // present on all but the last 3 frames
+  const sl = seriesOfFrames(withGpu(lead));
+  check('F1: gpuMs on the leading frames only: seriesOfFrames does not throw, the gpuMs series is over the frames that carry it', sl.phases.gpuMs?.length === FRAMES - 3 && sl.phases.gpuMs[0] === 3 && sl.workFrames.length === FRAMES, `${sl.phases.gpuMs?.length} gpu values`);
+  const mid = seriesOfFrames(withGpu(new Set([5, 6, 7])));
+  check('F1: gpuMs on middle frames only (not frame 0): the series is those frames, in order', mid.phases.gpuMs?.length === 3 && mid.phases.gpuMs.join() === '8,9,10', JSON.stringify(mid.phases.gpuMs));
+  check('F1: no frame carries gpuMs: the key is absent from the phases (unavailable, never a zero series)', !('gpuMs' in s.phases));
 }
 
 // -- the procedure under test --------------------------------------------------------------------------------------------

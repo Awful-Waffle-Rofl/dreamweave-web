@@ -14,13 +14,17 @@ const eq = (name: string, got: unknown, want: unknown): void => {
 };
 
 /** A fake WebGL2 context with EXT_disjoint_timer_query_webgl2: each query's result is `gpuNs[queryIndex]` (a number of ns) once `ready`; `disjoint` flips GPU_DISJOINT_EXT. */
-function fakeGl(o: { gpuNs: number[]; ready?: () => boolean; disjoint?: () => boolean }) {
+function fakeGl(o: { gpuNs: number[]; ready?: (id: number) => boolean; disjoint?: () => boolean; beginThrows?: boolean; endThrows?: boolean }) {
   let made = 0;
+  const deleted: number[] = [];
   const gl = {
-    QUERY_RESULT_AVAILABLE: 1, QUERY_RESULT: 2,
-    createQuery: () => ({ id: made++ }), beginQuery: () => {}, endQuery: () => {}, deleteQuery: () => {},
+    QUERY_RESULT_AVAILABLE: 1, QUERY_RESULT: 2, deleted,
+    createQuery: () => ({ id: made++ }),
+    beginQuery: () => { if (o.beginThrows) throw new Error('beginQuery failed'); },
+    endQuery: () => { if (o.endThrows) throw new Error('endQuery failed'); },
+    deleteQuery: (q: { id: number }) => { deleted.push(q.id); },
     getParameter: (p: number) => (p === 77 ? (o.disjoint?.() ?? false) : null),
-    getQueryParameter: (q: { id: number }, what: number) => (what === 1 ? (o.ready?.() ?? true) : o.gpuNs[q.id]),
+    getQueryParameter: (q: { id: number }, what: number) => (what === 1 ? (o.ready?.(q.id) ?? true) : o.gpuNs[q.id]),
     getExtension: (n: string) => (n === 'EXT_disjoint_timer_query_webgl2' ? { TIME_ELAPSED_EXT: 3, GPU_DISJOINT_EXT: 77 } : null),
   };
   return gl;
@@ -127,6 +131,24 @@ eq('GPU timer present and landed: frames carry gpuMs in ms (ns / 1e6), never 0; 
   for (let i = 0; i < 3; i++) dis.frame();
   const dr = dis.run(readFrameRecorderTask()) as FrameRecording;
   eq('a disjoint GPU: gpuMs absent, never 0', dr.frames.some((f) => 'gpuMs' in f.cost), false);
+  // F7: the disjoint flag reads true ONCE (reading clears it) while a query is still in flight: that query lands later with an overlapped result and must not be reported
+  let disjOnce = false; const unready = new Set<number>();
+  const mid = fakePage({ gl: fakeGl({ gpuNs: [2e6, 4e6, 6e6, 8e6, 10e6], ready: (id) => !unready.has(id), disjoint: () => { const v = disjOnce; disjOnce = false; return v; } }) });
+  mid.run(installFrameRecorderTask()); mid.run(`window.__ac.framePhases.begin()`);
+  mid.frame(); mid.frame();            // queries 0 and 1 issued
+  unready.add(1); disjOnce = true;     // the GPU goes disjoint while query 1 is still in flight
+  mid.frame(); mid.frame();            // query 2 and 3 issued after the event
+  unready.clear();                     // query 1 now lands with a result the event overlapped
+  const mr = mid.run(readFrameRecorderTask()) as FrameRecording;
+  eq('F7: a query in flight when the disjoint flag was read is never reported; queries issued after it are', mr.frames.map((f) => f.cost.gpuMs ?? null), [null, 2, null, 6, 8].slice(0, mr.frames.length));
+  // F10: a query whose begin or end throws is deleted, never leaked, and its frame has no gpuMs
+  for (const which of ['beginThrows', 'endThrows'] as const) {
+    const gl = fakeGl({ gpuNs: [1e6, 1e6, 1e6, 1e6], [which]: true });
+    const lk = fakePage({ gl }); lk.run(installFrameRecorderTask()); lk.run(`window.__ac.framePhases.begin()`);
+    for (let i = 0; i < 3; i++) lk.frame();
+    const kr = lk.run(readFrameRecorderTask()) as FrameRecording;
+    eq(`F10: ${which}: every created query was deleted (3 renders), no frame has gpuMs`, [gl.deleted.length, kr.frames.some((f) => 'gpuMs' in f.cost)], [3, false]);
+  }
   // uninstall restores sceneManager.render
   const u = fakePage({ gl: fakeGl({ gpuNs: [1e6] }) });
   const sm = (u.win.__ac as { sceneManager: { render(): void } }).sceneManager; const origRender = sm.render;

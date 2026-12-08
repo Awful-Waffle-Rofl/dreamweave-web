@@ -16,7 +16,7 @@ import {
   serializeScenario, telelocFor, validateScenario, yawForCompass, type PerfScenario, type PinState,
 } from '../tools/lib/perf-scenario.ts';
 import { crowdScenarioFiles } from '../tools/gen-crowd-scenarios.ts';
-import { parseRestoreArgs } from '../tools/perf-crowd-restore.ts';
+import { parseRestoreArgs, restoreSession } from '../tools/perf-crowd-restore.ts';
 import { cmdCheck, cmdImport, cmdList } from '../tools/perf-scenario.ts';
 import { CrowdTargetError } from '../tools/lib/crowd-spawn.ts';
 import { farLimitBoom } from '../packages/renderer/src/dreamweave/perf/cameraFarLimit.ts';
@@ -503,8 +503,8 @@ describe('gotoScenarioTask', () => {
 // Realm and prep (build item 1 of the crowd matrix)
 
 /** A fake server realm on top of fakeWindow: `@telerealm N` takes effect after `lagWaits` waits, `@realm` answers the `[REALM]` system line through gameUI.addSystemMessage. */
-function realmWorld(opts: { start?: number; lagWaits?: number; ignoreTelerealm?: boolean; silentRealm?: boolean; teleportDropsRealm?: boolean; cell?: number; x?: number; y?: number } = {}) {
-  const w = fakeWindow({ ...(opts.cell === undefined ? {} : { cell: opts.cell }), ...(opts.x === undefined ? {} : { x: opts.x }), ...(opts.y === undefined ? {} : { y: opts.y }) });
+function realmWorld(opts: { start?: number; lagWaits?: number; ignoreTelerealm?: boolean; silentRealm?: boolean; teleportDropsRealm?: boolean; cell?: number; x?: number; y?: number; bridge?: string } = {}) {
+  const w = fakeWindow({ ...(opts.bridge === undefined ? {} : { bridge: opts.bridge }), ...(opts.cell === undefined ? {} : { cell: opts.cell }), ...(opts.x === undefined ? {} : { x: opts.x }), ...(opts.y === undefined ? {} : { y: opts.y }) });
   const saw: string[] = [];
   const state = { realm: opts.start ?? 0, pending: null as { to: number; left: number } | null };
   const ui = { addSystemMessage(t: string) { saw.push(t); } };
@@ -664,6 +664,70 @@ describe('restoreRealmTask and perf-crowd-restore (the EXIT trap of the crowd ma
     expect(() => parseRestoreArgs(['--bogus'])).toThrow(/unknown argument/);
     expect(() => parseRestoreArgs(['--crowd'])).toThrow(/needs a scenario name/);
     expect(() => parseRestoreArgs(['--crowd', 'a', '--crowd', 'a'])).toThrow(/twice/);
+  });
+});
+
+describe('review fixes F2, F6, F10 (restore always runs, loopback guard for realm/prep/crowdId, the chat tap comes off)', () => {
+  const REMOTE = 'wss://stage.example.com/ws';
+  const noRestore = { crowds: [] as string[], sweep: false, restore: true, home: 'town-noon' };
+  const dep = (over: Partial<Parameters<typeof restoreSession>[4]> = {}) => ({
+    goto: async () => ({ arrived: true }), cleanup: async () => ({ remaining: 0 }), sweep: async () => ({ remaining: 0 }), log: () => undefined, err: () => undefined, ...over,
+  });
+  it('F2: a crowd removal that throws does not stop the restore: @attackable on and @telerealm 0 are still sent, the next crowd still runs, the exit is non-zero', async () => {
+    const r = realmWorld({ start: 1, lagWaits: 1 });
+    const a = realmScenario({ name: 'crowd-a' }), b = realmScenario({ name: 'crowd-b' });
+    const seen: string[] = [];
+    const code = await restoreSession(r.page, { ...noRestore, crowds: ['crowd-a', 'crowd-b'] }, [a, b], null, dep({
+      cleanup: async (s) => { seen.push(s.name); if (s.name === 'crowd-a') throw new Error('population read failed'); return { remaining: 0 }; },
+    }));
+    expect(code).toBe(3);
+    expect(seen).toEqual(['crowd-a', 'crowd-b']);
+    expect(sends(r.calls).filter((c) => c !== '@realm')).toEqual(['@attackable on', '@telerealm 0']);
+    expect(r.state.realm).toBe(0);
+  });
+  it('F2: a crowd that is not reached or still lists members is a non-zero exit, and the restore runs after it', async () => {
+    const r = realmWorld({ start: 1, lagWaits: 1 });
+    const code = await restoreSession(r.page, { ...noRestore, crowds: ['x'] }, [realmScenario({ name: 'x' })], null, dep({ cleanup: async () => ({ remaining: 2 }) }));
+    expect(code).toBe(3);
+    expect(sends(r.calls)).toContain('@attackable on');
+    const r2 = realmWorld({ start: 1, lagWaits: 1 });
+    expect(await restoreSession(r2.page, { ...noRestore, crowds: ['x'] }, [realmScenario({ name: 'x' })], null, dep({ goto: async () => ({ arrived: false }) }))).toBe(3);
+    expect(sends(r2.calls)).toContain('@telerealm 0');
+  });
+  it('F2: with nothing to remove the restore alone exits 0; a restore that cannot read realm 0 back exits 3', async () => {
+    const r = realmWorld({ start: 1, lagWaits: 1 });
+    expect(await restoreSession(r.page, noRestore, [], null, dep())).toBe(0);
+    const bad = realmWorld({ start: 1, ignoreTelerealm: true });
+    let t = 0; const errs: string[] = [];
+    expect(await restoreSession(bad.page, noRestore, [], null, dep({ err: (m) => errs.push(m), realm: { switchTimeoutMs: 20_000, now: () => (t += 5000) } }))).toBe(3);
+    expect(errs.join()).toMatch(/realm 0 did not read back/);
+    expect(sends(bad.calls)).toContain('@attackable on');
+  });
+  it('F6: realm, prep or a crowdId alone (no spawn) make goto refuse a remote page before one command', async () => {
+    for (const extra of [{ realm: 1 }, { prep: ['@attackable off'] }, { population: { ...seed().population, crowdId: 'crowd-x' } }] as Array<Partial<PerfScenario>>) {
+      const r = realmWorld({ start: 0, bridge: REMOTE });
+      await expect(gotoScenarioTask(r.page, realmScenario(extra))).rejects.toThrow(CrowdTargetError);
+      expect(r.calls.filter((c) => c.startsWith('sendChat ')), JSON.stringify(Object.keys(extra))).toEqual([]);
+    }
+    const plain = realmWorld({ start: 0, bridge: REMOTE });
+    await expect(gotoScenarioTask(plain.page, realmScenario())).resolves.toBeDefined(); // nothing of the crowd family: not judged
+  });
+  it('F6: the restore alone (no crowd) refuses a remote page and sends nothing', async () => {
+    const r = realmWorld({ start: 1, bridge: REMOTE });
+    await expect(restoreSession(r.page, noRestore, [], null, dep())).rejects.toThrow(CrowdTargetError);
+    expect(sends(r.calls)).toEqual([]);
+  });
+  it('F10: the chat tap is off the sink when the realm never confirms and when the teleport never arrives', async () => {
+    const a = realmWorld({ start: 0, ignoreTelerealm: true });
+    let t = 0;
+    const g1 = await gotoScenarioTask(a.page, realmScenario({ realm: 1 }), { realm: { switchTimeoutMs: 20_000, now: () => (t += 5000) } });
+    expect(g1.arrived).toBe(false);
+    expect(a.ui.addSystemMessage).toBe(a.origSys);
+    const b = realmWorld({ start: 1, cell: 0x12340001, x: 5, y: 5 });
+    const slow = { evaluate: b.page.evaluate, waitForTimeout: async () => { await new Promise((x) => setTimeout(x, 5)); await b.page.waitForTimeout(0); } };
+    const g2 = await gotoScenarioTask(slow, realmScenario({ realm: 1 }), { arriveTimeoutMs: 30 });
+    expect(g2.arrived).toBe(false);
+    expect(b.ui.addSystemMessage).toBe(b.origSys);
   });
 });
 
