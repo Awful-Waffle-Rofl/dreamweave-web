@@ -366,9 +366,9 @@ for (const lodFast of [false, true]) describe(`DegradeLod.updateParts - per-call
 
 /* ─────────────── DungeonCollision floor queries ─────────────── */
 
-describe('DegradeLod grouped path (lod fast on) - the reach resample and the group rebuild call no iterator and no clone', () => {
+describe('DegradeLod grouped path (lod fast on) - no Map / Set iterator and no Vector3.clone inside updateParts (traps on those calls only, not a general allocation pin)', () => {
   afterEach(() => { setLodFastOverride(null); });
-  it('400 frames with a part attached or removed every 10 frames and limbs growing (resamples firing): no Map / Set iterator, no Vector3 clone inside updateParts', () => {
+  it('400 frames with a part attached or removed every 10 frames and limbs growing (resamples firing): updateParts calls no Map / Set iterator, entries, keys or values and no Vector3.clone', () => {
     setLodFastOverride(true);
     const lodSys = new DegradeLod(null);
     lodSys.setChain(GFX, CHAIN);
@@ -393,7 +393,8 @@ describe('DegradeLod grouped path (lod fast on) - the reach resample and the gro
       restores.push(() => { o[key] = orig; });
     };
     trap(Map.prototype, Symbol.iterator, 'Map iterator'); trap(Map.prototype, 'entries', 'Map.entries'); trap(Map.prototype, 'keys', 'Map.keys'); trap(Map.prototype, 'values', 'Map.values');
-    trap(Set.prototype, Symbol.iterator, 'Set iterator'); trap(Set.prototype, 'values', 'Set.values'); trap(Set.prototype, 'entries', 'Set.entries');
+    // Set.prototype.keys is the same function object as Set.prototype.values, so trapping values alone leaves keys() open: trap both.
+    trap(Set.prototype, Symbol.iterator, 'Set iterator'); trap(Set.prototype, 'values', 'Set.values'); trap(Set.prototype, 'keys', 'Set.keys'); trap(Set.prototype, 'entries', 'Set.entries');
     trap(THREE.Vector3.prototype, 'clone', 'Vector3.clone');
     const viewer = new THREE.Vector3(0, 1.6, 0);
     let rebuilds = 0;

@@ -153,8 +153,9 @@ export function sampleTwinTask(o: SampleOptions): string {
   let renders = 0, grab = null;
   const out = { ok: true, w, h, arms: {}, cmp: {}, injected: null, camPinDelta: 0 };
   let hidden = [];
-  // The overrides the page had (null: none): put back as they were, not cleared. (Reading them restarts the walk and lodfast counters,
-  // as every arm's reading does.)
+  // The overrides the page had (null: none): put back as they were, not cleared. Reading them is not free: a no-argument call zeroes
+  // the page's per-report counters (walk's walks, offscreen's stats, lodfast's skipped / evaluated), as every arm's reading does.
+  // It sits before anything is installed (clocks, random, rAF, the render wrapper), so a throw here leaves nothing to undo.
   const prevOv = [dbg.setCreatureWalk().override, dbg.setOffscreenObjects().override, dbg.setLodFast().override];
   Object.defineProperty(perf, 'now', { value: () => t0, configurable: true, writable: true });
   Date.now = () => d0; Math.random = seeded;

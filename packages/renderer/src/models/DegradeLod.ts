@@ -1182,6 +1182,10 @@ export class DegradeLod {
       for (let i = 1; i < next.length; i++) if ((next[i].object ?? key) !== obj) { solo = false; break; }
       g.solo = solo;
     }
+    // Invariant after every rebuild: each group in byKey is in this.groups exactly once and holds its parts in `entries`; every
+    // group's `next` is empty; a group whose parent lost its last part is gone from byKey. The deletion pass runs after addToGroup,
+    // so a part re-added under the same parent in the same rebuild reuses that group (its id and reach survive; its range survives
+    // only if its entries are unchanged). `solo` is recomputed for every group on every rebuild, so a group can go solo -> mixed -> solo.
     this.groupsVersion = this.partsVersion;
   }
 
