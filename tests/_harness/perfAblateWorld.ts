@@ -173,7 +173,7 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
   const terrainMeshes: THREE.Mesh[] = [];
   let terrainCullOn = false;
   let terrainHook: ((m: THREE.Mesh) => void) | null = null;
-  for (let i = 0; i < spec.terrain; i++) { const t = mesh(''); t.frustumCulled = false; terrainMeshes.push(t); add(t); } // the pools build their meshes with frustumCulled false (terrain frustum culling is off by default)
+  for (let i = 0; i < spec.terrain; i++) { const t = mesh(''); t.frustumCulled = false; terrainMeshes.push(t); add(t); } // the fake is the page of the terrain.cull row, opened with ?terraincull=0 (culling is on by default in the game), so the pool meshes start with frustumCulled false
   const skyObject = mesh('');
   add(skyObject);
   const skyObjectsGroup = new THREE.Group(); skyObjectsGroup.name = 'sky_objects'; skyObjectsGroup.add(mesh('sun')); add(skyObjectsGroup);

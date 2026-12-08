@@ -6,20 +6,20 @@
  * With this switch on, the pools leave three's frustum test on and keep every mesh's bounding sphere and box recomputed from the
  * geometry they just built (terrain/poolBounds.ts).
  *
- * Off by default in this PR (the flag exists to be measured). Resolution, in order:
+ * On by default in the DreamWeave edition, off in the upstream edition. Resolution, in order (the doorway cull's shape):
+ *   - config.json `"terrainCull": false` (DreamWeave edition only; RuntimeConfig.ts, handed over by setEdition) is the deployment kill switch: off for everyone, whatever the URL says;
  *   - `?terraincull=0` (also false / off / no) turns it off on every build;
  *   - `?terraincull=1` (also true / on / yes) turns it on only where URL overrides are honoured (a dev server or a
- *     VITE_ACJS_URL_OVERRIDES=1 build), the same rule as every perf switch (perfSwitch.ts);
- *   - otherwise config.json `"terrainCull": true` (DreamWeave edition only; RuntimeConfig.ts, handed over by setEdition);
- *   - otherwise off.
+ *     VITE_ACJS_URL_OVERRIDES=1 build), the same rule as every perf switch (perfSwitch.ts); it is how the upstream edition gets it;
+ *   - otherwise the DreamWeave edition's default, on; the upstream edition's, off.
  */
 import type * as THREE from 'three';
-import { isDreamWeave, terrainCullConfigOn } from '../edition.js';
+import { isDreamWeave, terrainCullConfigOff } from '../edition.js';
 import { urlOverridesEnabled } from '../../config/urlOverrides.js';
 import { perfSwitchOn } from './perfSwitch.js';
 
-/** The switch's default when neither the URL nor config.json says anything. */
-export const TERRAIN_CULL_DEFAULT = false;
+/** The DreamWeave edition's default when neither the URL nor config.json says anything: on (the upstream edition's is off). */
+export const TERRAIN_CULL_DREAMWEAVE_DEFAULT = true;
 
 /**
  * What the URL switch is called: all lowercase like its siblings (`?doorwaycull`, `?drainslice`, `?warmslice`). The config.json key stays `terrainCull`.
@@ -37,7 +37,7 @@ export function terrainCullOn(
   search: string = typeof location !== 'undefined' ? location.search : '',
   urlOverrides: boolean = urlOverridesEnabled(),
 ): boolean {
-  return perfSwitchOn(TERRAIN_CULL_URL_PARAM, { search, dreamWeave: isDreamWeave(), urlOverrides, dreamWeaveDefault: terrainCullConfigOn() || TERRAIN_CULL_DEFAULT });
+  return !terrainCullConfigOff() && perfSwitchOn(TERRAIN_CULL_URL_PARAM, { search, dreamWeave: isDreamWeave(), urlOverrides, dreamWeaveDefault: TERRAIN_CULL_DREAMWEAVE_DEFAULT });
 }
 
 /** The renderer seam applyTerrainCull drives (TerrainRenderer). */

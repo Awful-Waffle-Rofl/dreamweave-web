@@ -28,6 +28,7 @@ import { DegradeLod } from '../../../packages/renderer/src/models/DegradeLod.js'
 import { detailTexturing } from '../../../packages/renderer/src/models/DetailTexturing.js';
 import { AppearanceManager } from '../../../packages/renderer/src/models/AppearanceManager.js';
 import { TerrainManager } from '../../../packages/renderer/src/terrain/TerrainManager.js';
+import { TERRAIN_CULL_DREAMWEAVE_DEFAULT } from '../../../packages/renderer/src/dreamweave/perf/terrainCull.js';
 import { TerrainRenderer, terrainMaterialHooks } from '../../../packages/renderer/src/terrain/TerrainRenderer.js';
 import { SceneryInstancer } from '../../../packages/renderer/src/terrain/SceneryInstancer.js';
 import { SceneryInstancePool } from '../../../packages/renderer/src/terrain/SceneryInstancePool.js';
@@ -83,6 +84,8 @@ export interface CensusWorldOptions {
    * the physics models). Never set for a census. Kept as a cross-check aid: nothing in the census reads it.
    */
   nullPhysics?: boolean;
+  /** The pooled terrain meshes cull against the frustum (dreamweave/perf/terrainCull.ts). Default: the DreamWeave edition's default, on. */
+  terrainCull?: boolean;
 }
 
 export interface Dats { portalDb: DatDatabase; cellDb: DatDatabase; regionDesc: RegionDesc }
@@ -178,6 +181,8 @@ export function assembleCensusWorld(dats: Dats, options: CensusWorldOptions): Ce
   const terrainManager = new TerrainManager({ loadRadius: ldd, landHeightTable: regionDesc.landDefs.landHeightTable });
   terrainManager.init(cellDb, { read: (reader: DatReader) => CellLandblock.read(reader) });
   const terrainRenderer = new TerrainRenderer(sceneManager.scene, terrainManager);
+  // main.ts applyTerrainCull: the DreamWeave edition culls the pooled terrain meshes against the frustum by default (dreamweave/perf/terrainCull.ts).
+  terrainRenderer.setTerrainFrustumCull(options.terrainCull ?? TERRAIN_CULL_DREAMWEAVE_DEFAULT);
   // main.ts:2471 - DreamWeave Enhanced water records each terrain material's role as it is built.
   terrainMaterialHooks.created = recordTerrainMaterial;
 

@@ -720,8 +720,8 @@ const interiorsHidden: Ablation = {
 };
 
 /**
- * terrain.cull: the perf-lab candidate terrain frustum culling (dreamweave/perf/terrainCull.ts, PR #310). The flag is OFF by default, so the row opens the page with
- * ?terraincull=0 (baseParams: always off, whatever the build's config says) and this entry turns it ON for the pooled base and overlay meshes
+ * terrain.cull: the perf-lab candidate terrain frustum culling (dreamweave/perf/terrainCull.ts, PR #310). The flag is ON by default in DreamWeave (owner ruling), so the row opens the page with
+ * ?terraincull=0 (baseParams: off in the base arm, and the config kill switch cannot turn it on) and this entry turns it ON for the pooled base and overlay meshes
  * (`window.__ac.terrainRenderer.setTerrainFrustumCull(true)`, which flips frustumCulled on every pool mesh already built; later meshes pick the flag up from the pool).
  * A removes-work entry (like doorway.flood): its delta is the cost of the terrain draws three stops submitting, not a saving put back. Apply REFUSES when a pool mesh is
  * already frustum-culled in the base arm (the row would measure nothing); revert turns the culling off again, which is what apply found.
@@ -734,13 +734,13 @@ const TERRAIN_CULL_CONTROL_DROP = 0.02;
 
 const terrainCull: Ablation = {
   name: TERRAIN_CULL_NAME,
-  describe: 'turns terrain frustum culling ON for the pooled base and overlay meshes (terrainRenderer.setTerrainFrustumCull(true); the page is opened with ?terraincull=0, the flag being off by default): pool meshes whose bounding sphere is outside the view frustum stop being submitted; nothing else changes (the horizon ring and every other kind are untouched)',
+  describe: 'turns terrain frustum culling ON for the pooled base and overlay meshes (terrainRenderer.setTerrainFrustumCull(true); the page is opened with ?terraincull=0, the flag being on by default): pool meshes whose bounding sphere is outside the view frustum stop being submitted; nothing else changes (the horizon ring and every other kind are untouched)',
   baseParams: [['terraincull', '0']],
   apply: `(() => {
     const t = window.__ac && window.__ac.terrainRenderer; if (!t || typeof t.setTerrainFrustumCull !== 'function' || typeof t.poolMeshes !== 'function') throw new Error(${JSON.stringify(TERRAIN_CULL_NAME)} + ': terrainRenderer.setTerrainFrustumCull or poolMeshes is missing (renamed, or the page predates the candidate)');
     const S = (window.__perfAbl ||= {}); if (S[${JSON.stringify(TERRAIN_CULL_NAME)}]) { t.setTerrainFrustumCull(true); return { already: true, touched: [] }; }
     const meshes = t.poolMeshes(); if (!meshes.length) throw new Error(${JSON.stringify(TERRAIN_CULL_NAME)} + ': no terrain pool mesh is in the scene, so the row would measure nothing');
-    if (meshes.some((m) => m.frustumCulled)) throw new Error(${JSON.stringify(TERRAIN_CULL_NAME)} + ': terrain frustum culling is already on in the base arm, so the row would measure nothing: open the page with ?terraincull=0 (perf-ablate adds it unless --param terraincull= says otherwise)');
+    if (meshes.some((m) => m.frustumCulled)) throw new Error(${JSON.stringify(TERRAIN_CULL_NAME)} + ': terrain frustum culling is already on in the base arm (it is on by default), so the row would measure nothing: open the page with ?terraincull=0 (perf-ablate adds it unless --param terraincull= says otherwise)');
     S[${JSON.stringify(TERRAIN_CULL_NAME)}] = { was: false };
     t.setTerrainFrustumCull(true);
     return { was: false, on: true, poolMeshes: meshes.length, culledFlag: t.poolMeshes().filter((m) => m.frustumCulled).length, touched: [] };

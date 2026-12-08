@@ -2741,7 +2741,7 @@ async function main() {
   // PERF.4 — GPU prewarm under the portal-space cover (scene/RendererWarmup);
   // assigned just below, once the streamer it watches exists.
   let rendererWarmup: RendererWarmup | null = null;
-  // DreamWeave perf (visibility sweep item A): frustum culling for the pooled terrain meshes; off unless `?terraincull=1` or config.json `terrainCull: true`, and with it on
+  // DreamWeave perf (visibility sweep item A): frustum culling for the pooled terrain meshes; on by default in DreamWeave (`?terraincull=0` or config.json `terrainCull: false` turn it off), and with it on
   // rebuilt pool meshes reach the warm-up (dreamweave/perf/terrainCull.ts). After the `let` above: the warm-up is built later, and the hook reads it per call.
   applyTerrainCull(terrainRenderer, () => rendererWarmup);
   /** The faded copy of each server-object surface the warm compiled (one per base material). */
