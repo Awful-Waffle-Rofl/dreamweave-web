@@ -31,6 +31,9 @@ import { OffscreenObjects, RESCAN_FRAMES, setOffscreenObjectsOverride } from '..
 import { setLodFastOverride } from '../packages/renderer/src/dreamweave/perf/lodFast.js';
 import { installHiddenSubtreeMatrixSkip, refreshSubtree, setVisibleQuiet } from '../packages/renderer/src/scene/HiddenSubtreeMatrixSkip.js';
 import type { GfxObjLOD } from '@ac/dat-parser';
+import v8 from 'node:v8';
+import { LeanGL, makeRig } from './_harness/blackFrameRig.js';
+import { SceneManager } from '../packages/renderer/src/scene/SceneManager.js';
 
 /* ─────────────── radar ─────────────── */
 
@@ -512,6 +515,70 @@ describe('DungeonCollision floor queries — per-cell XY bounds reject', () => {
     // Local ramp spans ±2 m; at scale 2 it spans ±4 m. Probe 3 m out.
     expect(dc.getFloorHeight(13, 10, 5.5)).not.toBeNull();
     expect(dc.getFloorHeight(14.5, 10, 5.5)).toBeNull();
+  });
+});
+
+
+/* ─────────────── black-frame watcher (dreamweave/perf/blackFrame*.ts) ─────────────── */
+
+/**
+ * Bytes the JS heap GREW by across `frames` calls of `step`, summed over 2000-frame windows (a window where a scavenge ran reads
+ * as a drop and is skipped, so this is a lower bound on what was allocated; with an allocation-free step it is about 0).
+ */
+function heapGrowthBytes(step: () => void, frames: number): number {
+  let growth = 0;
+  let last = v8.getHeapStatistics().used_heap_size;
+  for (let i = 1; i <= frames; i++) {
+    step();
+    if (i % 2000 === 0) {
+      const now = v8.getHeapStatistics().used_heap_size;
+      if (now > last) growth += now - last;
+      last = now;
+    }
+  }
+  return growth;
+}
+
+describe('BlackFrameWatcher: off installs nothing and allocates nothing, on is bounded per frame', () => {
+  it('OFF: a control that was never enabled adds no hook to the frame loop (no shadowed render, skipDraw, listener, GL call or microtask)', () => {
+    const rig = makeRig();
+    for (let i = 0; i < 50; i++) { rig.sm.render(); rig.runMicrotasks(); }
+    expect(rig.control.on).toBe(false);
+    expect(Object.prototype.hasOwnProperty.call(rig.sm, 'render')).toBe(false);
+    expect(Object.prototype.hasOwnProperty.call(rig.sm, 'skipDraw')).toBe(false);
+    expect(rig.sm.render).toBe(SceneManager.prototype.render);
+    expect(rig.microtasksQueued).toBe(0);
+    expect(rig.gl.calls).toEqual([]);
+    expect(rig.canvas.count() + rig.win.count() + rig.doc.count()).toBe(0);
+  });
+
+  // 20k warm-up + 40k measured frames: the first version ran 230k frames per test and took 35 s on a loaded CI shard (the default
+  // test timeout is 30 s). Bounds are per frame, re-measured at these counts (tsx, three runs): OFF 0.9-1.5 B/frame, ON 112 B/frame.
+  const WARM = 20000;
+  const MEASURED = 40000;
+
+  it('OFF: the frame loop through the real SceneManager allocates nothing (heap growth under 8 bytes per frame; measured 0.9-1.5)', () => {
+    const rig = makeRig({ width: 1920, height: 1080, now: () => performance.now(), gl: new LeanGL() });
+    const step = () => { rig.sm.render(); rig.runMicrotasks(); };
+    for (let i = 0; i < WARM; i++) step();
+    expect(heapGrowthBytes(step, MEASURED)).toBeLessThan(8 * MEASURED);
+  }, 60_000);
+
+  it('ON: the page wiring, the record and the luminance read stay under 200 bytes of heap growth per drawn frame (measured 112 B: the four performance.now() results, a boxed double each, plus the cost figure; not zero)', () => {
+    const rig = makeRig({ width: 1920, height: 1080, now: () => performance.now(), gl: new LeanGL() });
+    rig.control.enable();
+    const step = () => { rig.sm.render(); rig.runMicrotasks(); };
+    for (let i = 0; i < WARM; i++) step(); // JIT, inline caches, the ring and the pack buffer are all warm
+    const growth = heapGrowthBytes(step, MEASURED);
+    expect(rig.control.incidents()).toEqual([]);
+    expect(rig.control.stats()!.lumaResults).toBeGreaterThan(MEASURED);
+    expect(growth).toBeLessThan(200 * MEASURED);
+  }, 60_000);
+
+  it('the allocation probe can see an allocation (positive control: one small array per frame reads above the OFF bound)', () => {
+    const keep: number[][] = [];
+    const growth = heapGrowthBytes(() => { keep[0] = [1, 2, 3, 4]; }, MEASURED);
+    expect(growth).toBeGreaterThan(8 * MEASURED);
   });
 });
 

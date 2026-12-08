@@ -155,6 +155,7 @@ import { WorldSession } from './dreamweave/worldSession.js';
 import { frameSignals } from './dreamweave/frameSignals.js';
 import { buildReporters } from './dreamweave/buildReporters.js';
 import { installEnhancedGraphics, GFX_DEBUG_TOOLS } from './dreamweave/gfx/install.js';
+import type { GfxController } from './dreamweave/gfx/contract.js';
 import { createGfxWorldEnv, createReflectablesSource } from './dreamweave/gfx/env.js';
 import { createLandHeights } from './dreamweave/gfx/horizon/landHeights.js';
 import { recordTerrainMaterial } from './dreamweave/gfx/water/registry.js';
@@ -180,7 +181,8 @@ import { wireRemoteCorrection } from './dreamweave/world/remoteCorrection.js';
 import { wireSpellLightTint } from './dreamweave/gfx/lights/spellLightTint.js';
 import { createHudFirstBuild } from './dreamweave/ui/HudFirstBuild.js';
 import { createDrainSlicer, drainDebugReadings } from './dreamweave/perf/DrainSlice.js';
-import { drainSliceOn, warmCensusOn, warmSliceOn } from './dreamweave/perf/perfSwitch.js';
+import { blackFrameOn, drainSliceOn, warmCensusOn, warmSliceOn } from './dreamweave/perf/perfSwitch.js';
+import { createBlackFrameControl, type BlackFrameControl, type BlackFrameSceneHost } from './dreamweave/perf/blackFrameInstall.js';
 import { applyTerrainCull } from './dreamweave/perf/terrainCull.js';
 import { installActivityGate } from './dreamweave/perf/activityGate.js';
 import { installObjectBatch, objectBatchOn, type ObjectBatchRegistry } from './dreamweave/perf/objectBatch/index.js';
@@ -4469,6 +4471,11 @@ async function main() {
   let autoPlayHud: AutoPlayHud | null = null;
   let reportIssueSender: ReportIssueSender | null = null; // for teardownWorldState (the const below is declared later)
   let gfxForReport: { get(): { active: string; chosen: string } } | null = null; // the Enhanced Graphics controller, for the Report Issue form's gfx tier
+  // The same controller and its pipeline, for the black-frame watcher's page probes (dreamweave/perf/blackFrameInstall.ts); read only.
+  let gfxForBlackFrame: GfxController | null = null;
+  let gfxPipelineForBlackFrame: { readonly allocEpoch: number } | null = null;
+  /** The black-frame watcher's control (built in a diagnostics build only; installs nothing until enabled). Read by acDebug, /perfview and `__ac.blackFrame`. */
+  let blackFrameControl: BlackFrameControl | null = null;
   // HandleKeyboardCommand's SendMovementEvent, at the input event itself
   // (CameraController.onMovementEvent): once in the world.
   cameraController.onMovementEvent = () => {
@@ -16798,6 +16805,10 @@ async function main() {
           location: window.location, buildId: (import.meta.env.VITE_ACJS_BUILD_ID as string | undefined) ?? DEV_BUILD_ID,
         }),
         now: () => new Date(),
+        blackFrames: () => {
+          const c = blackFrameControl;
+          return c ? { lines: c.summaryLines(), json: c.exportJson() } : null;
+        },
         download: (fileName, text) => {
           const url = URL.createObjectURL(new Blob([text], { type: 'application/json' }));
           const a = document.createElement('a');
@@ -16840,6 +16851,20 @@ async function main() {
         if (on === false) sceneManager.matrixInvariant = null;
         return stats;
       },
+      /** DreamWeave debug - the black-frame watcher (dreamweave/perf/blackFrameInstall.ts): `acDebug.blackFrame(true|false)` turns it on / off (no argument: read), returns its counters; `?blackframe=1` starts it with the page. */
+      blackFrame: (on?: boolean) => {
+        const c = blackFrameControl;
+        if (!c) return null;
+        if (on === true) c.enable();
+        else if (on === false) c.disable();
+        return { on: c.on, ...(c.stats() ?? {}) };
+      },
+      /** The black-frame watcher's incidents (each with the ring before it and the frames after), newest last. */
+      blackFrames: () => blackFrameControl?.incidents() ?? [],
+      /** The black-frame watcher's incidents, counters and events as ONE JSON string to copy (also `/perfview blackframes`, which downloads it). */
+      blackFramesExport: () => blackFrameControl?.exportJson() ?? null,
+      /** Forget the recorded black-frame incidents and events. */
+      blackFramesClear: () => { blackFrameControl?.clear(); },
       /** Clear the OPFS DAT cache so the next load re-downloads fresh DATs. */
       clearDatCache: async () => {
         await datCacheStore.clear();
@@ -23745,6 +23770,38 @@ async function main() {
     questDirectionPlace(questDirMarker, sceneManager.camera, gameUI.hudViewWidth, gameUI.hudViewHeight);
   }
 
+  // DreamWeave debug (dreamweave/perf/blackFrameInstall.ts): the black-frame watcher for the owner's irregular single black frame. The control is built only
+  // in a diagnostics build and installs NOTHING until `?blackframe=1` (blackFrameOn) or acDebug.blackFrame(true); off, no hook runs. It reads, never draws.
+  if (DW_DIAG_BUILD) {
+    const gpuName = (): string | null => {
+      try {
+        const gl = sceneManager.renderer?.getContext();
+        const ext = gl?.getExtension('WEBGL_debug_renderer_info');
+        return gl && ext ? String(gl.getParameter(ext.UNMASKED_RENDERER_WEBGL)) : null;
+      } catch { return null; }
+    };
+    blackFrameControl = createBlackFrameControl(sceneManager as unknown as BlackFrameSceneHost, {
+      worldHiddenByPortalSpace: () => gameUI.worldHiddenByPortalSpace,
+      portalSpaceCovering: () => gameUI.portalSpaceCovering,
+      portalTunnelRevealPending: () => gameUI.portalTunnelRevealPending,
+      teleportBusy: () => teleportBusy.value,
+      portalState: () => gameUI.portalSpaceState as number,
+      gfx: () => gfxForBlackFrame,
+      gfxAllocEpoch: () => gfxPipelineForBlackFrame?.allocEpoch ?? 0,
+      extraContext: () => ({
+        build: (import.meta.env.VITE_ACJS_BUILD_ID as string | undefined) ?? DEV_BUILD_ID, gpu: gpuName(), userAgent: navigator.userAgent,
+        dynamicResolution: sceneManager.dynamicResolution ? { ratio: sceneManager.dynamicResolution.ratio, scale: sceneManager.dynamicResolution.scale } : null,
+      }),
+    }, {
+      now: () => performance.now(),
+      microtask: (fn) => queueMicrotask(fn),
+      win: window,
+      doc: document as unknown as Parameters<typeof createBlackFrameControl>[2]['doc'],
+      overlay: { MutationObserver: typeof MutationObserver === 'function' ? (MutationObserver as unknown as NonNullable<Parameters<typeof createBlackFrameControl>[2]['overlay']['MutationObserver']>) : undefined, getComputedStyle: (el) => getComputedStyle(el as Element) },
+    });
+    if (blackFrameOn()) blackFrameControl.enable();
+  }
+
   // DreamWeave perf W0 (dreamweave/perf/WarmCensus.ts): debug-only, off unless ?warmcensus=1. Before the first frame so no compile is missed.
   if (DW_DIAG_BUILD && warmCensusOn()) installWarmCensus({ renderer: sceneManager.renderer as unknown as CensusRenderer, scene: sceneManager.scene, covered: () => gameUI.portalSpaceCovering, worldStarted: () => frontDoorHandoff.marks.enterAt !== null || gameStarted, skyRoot: () => skybox.skyObjectsGroup ?? null, markerRoot: () => questMarkers.warmupObject(), gfxInstalled: () => debugBag()[GFX_DEBUG_TOOLS] !== undefined, bag: debugBag });
 
@@ -23798,6 +23855,8 @@ async function main() {
     get drain() { return drainDebugReadings(drainSlicer); },
     /** DreamWeave perf (HUD prewarm at character select) - state and counts. */
     get hudPrewarm() { return hudPrewarm.readings; },
+    /** DreamWeave debug (black-frame watcher, dreamweave/perf/blackFrameInstall.ts): the control (on, enable, disable, incidents, exportJson, stats, recent, events, clear); null outside a diagnostics build. */
+    get blackFrame() { return blackFrameControl; },
     /** PERF.p1-warm-timeline - first uploads by the world's own draw (debug pages only). */
     firstDrawUploads,
     /** PERF.p1-warm-timeline - how much world there is, read on demand (one scene walk per read, never per frame). */
@@ -23907,6 +23966,7 @@ async function main() {
     const gfxSoftware = () => dwSoftwareGpu;
     const gfx = createGfxSettings({ isSoftware: gfxSoftware });
     gfxForReport = gfx;
+    gfxForBlackFrame = gfx;
     // A preset change re-keys the render path (targets, MSAA, effects): every doorway answer is about the old one (doorwayQuery.ts, F8).
     wireQueryResets((fn) => gfx.subscribe(fn), () => doorwayQueries);
     (gameUI as { setGfxController?: (c: typeof gfx, s: () => boolean) => void }).setGfxController?.(gfx, gfxSoftware);
@@ -23930,7 +23990,7 @@ async function main() {
       terrainHost: () => terrainRenderer,
       landHeights: () => horizonLand,
     });
-    installEnhancedGraphics({ sceneManager, controller: gfx, debugBag: debugBag(), env });
+    gfxPipelineForBlackFrame = installEnhancedGraphics({ sceneManager, controller: gfx, debugBag: debugBag(), env }).pipeline;
     // The once-only slow prompt (armed until shown, off on Classic and on a software GPU) and the detection chat line.
     const tierStorage = (): Storage | null => { try { return localStorage; } catch { return null; } };
     const forcedPrompt = new URLSearchParams(window.location.search).get('gfxSlowPrompt') === '1';

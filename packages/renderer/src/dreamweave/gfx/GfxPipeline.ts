@@ -251,6 +251,13 @@ export class GfxPipeline {
   /** The last frame's post draws (not in renderer.info). */
   readonly postStats: GfxPostStats = { calls: 0, triangles: 0 };
 
+  private epoch = 0;
+  /**
+   * Counts every (re)allocation, swap or free of the pipeline's GPU targets (scene target, spare reuse, pass targets, dispose).
+   * Read-only debug signal (the black-frame watcher compares it frame to frame); nothing in the pipeline reads it.
+   */
+  get allocEpoch(): number { return this.epoch; }
+
   constructor(opts: GfxPipelineOptions) {
     this.getScene = opts.scene;
     this.getCamera = opts.camera;
@@ -451,6 +458,7 @@ export class GfxPipeline {
     const spare = this.spare;
     this.spare = null;
     if (cur) this.spare = { rt: cur, until: now + REALLOC_DEBOUNCE_MS };
+    this.epoch++;
     if (spare && fits(spare.rt)) {
       this.sceneRT = spare.rt;
       for (const p of this.passes) p.resize?.(w, h);
@@ -475,6 +483,7 @@ export class GfxPipeline {
     const pp = this.passRT;
     if (pp && pp[0].width === w && pp[0].height === h) return pp;
     pp?.[0].dispose(); pp?.[1].dispose();
+    this.epoch++;
     const make = () => new THREE.WebGLRenderTarget(w, h, { type: THREE.HalfFloatType, depthBuffer: false });
     this.passRT = [make(), make()];
     return this.passRT;
@@ -508,6 +517,7 @@ export class GfxPipeline {
   }
 
   private freeTargets(): void {
+    this.epoch++;
     this.sceneRT?.dispose();
     this.sceneRT = null;
     this.spare?.rt.dispose();
