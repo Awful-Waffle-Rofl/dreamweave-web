@@ -97,13 +97,23 @@ describe('agentYawHost: the heading entry points over the camera, as main.ts wir
     expect(c.playerYaw).toBe(0);
   });
 
-  it('the server taking the body (a MoveTo, sticky, a teleport) drops the target: the camera does not turn it against the server', () => {
+  it('a server motion that is not a turn (a swing, a server Ready: loseControlToServer) leaves the target live, and the camera turns it', () => {
+    const h = agentYawHost(c);
+    c.playerYaw = 0;
+    c.loseControlToServer();
+    h.steerYaw(2, 1.5);
+    frame();
+    expect(c.playerYaw).toBeCloseTo(1.5 / 60, 9);
+    expect(c.yawSteerTarget).toBe(2);
+  });
+
+  it('the server turning the body (a MoveTo or sticky step: serverTurnedBody) takes it and drops the target', () => {
     const h = agentYawHost(c);
     c.playerYaw = 0;
     h.steerYaw(2, 1.5);
-    c.loseControlToServer();
+    c.serverTurnedBody(0.4);
     frame();
-    expect(c.playerYaw).toBe(0);
+    expect(c.playerYaw).toBe(0.4);
     expect(c.yawSteerTarget).toBeNull();
   });
 });
@@ -196,6 +206,16 @@ describe('the real walk, the body turned a frame at a time (agent ticked every s
     expect(wrong).toBe(0);
   });
 
+  it('with the server flag set by a swing / Ready (it stays up until a movement key goes down): a stand-turn walk still turns and completes', async () => {
+    wire(true);
+    cam.loseControlToServer();
+    const { frames: fr, ok } = await frames(patrolLeg, 0, true);
+    expect(ok).toBe(true);
+    expect(Math.abs(turned(fr[fr.length - 1].heading, 0))).toBeGreaterThan(10); // it went round the square, not stood at its start
+    expect(fr.some((f) => f.w)).toBe(true);
+    expect(maxFrameTurn(fr)).toBeLessThanOrEqual(turnRateDegPerS(true) * FRAME_S + 1e-6);
+  });
+
   it('a finished walk leaves no steer target behind', async () => {
     wire(true);
     const { ok } = await frames([patrolLeg[0]], 0, false);
@@ -242,8 +262,9 @@ describe('the real walk, the body turned a frame at a time (agent ticked every s
     expect(cam.yawSteerTarget).toBeNull();
   });
 
-  it('facing a cast target: turned a frame at a time to the end, no final snap over FACE_SNAP_DEG', async () => {
+  it.each([false, true])('facing a cast target (server flag %s): turned a frame at a time to the end, no final snap over FACE_SNAP_DEG', async (flag) => {
     wire(true);
+    if (flag) cam.loseControlToServer();
     api.steerTurns = true;
     host.me.x = 96; host.me.y = 96;
     cam.playerYaw = host.me.yaw = compassToYaw(0);
@@ -265,6 +286,40 @@ describe('the real walk, the body turned a frame at a time (agent ticked every s
     expect(Math.max(...steps)).toBeLessThanOrEqual(turnRateDegPerS(false) * FRAME_S + FACE_SNAP_DEG + 1e-6);
     expect(Math.abs(turned(heads[heads.length - 1], 70))).toBeLessThan(FACE_SNAP_DEG + 0.5);
     expect(steps.filter((d) => d > 0.1).length).toBeGreaterThan(30);
+  });
+
+  it('a rolling arrival then stopMoving(): no target is left to pull the body', async () => {
+    wire(true);
+    const { ok } = await frames([patrolLeg[0]], 0, true);
+    expect(ok).toBe(true);
+    // The rolling arrival holds the run (rollHold), so the walk's own end leaves a target alone; stopMoving must not.
+    cam.steerYawToward(compassToYaw(200), 1.5);
+    expect(cam.yawSteerTarget).not.toBeNull();
+    api.stopMoving();
+    expect(cam.yawSteerTarget).toBeNull();
+  });
+
+  it('a cast facing that is replaced (live() false) leaves no target', async () => {
+    wire(true);
+    api.steerTurns = true;
+    host.me.x = 96; host.me.y = 96;
+    cam.playerYaw = host.me.yaw = compassToYaw(0);
+    host.add({ guid: 0x80004002, name: 'Drudge Skulker', itemType: 0x10, objectDescFlags: 0x10, x: 96 + 10 * Math.sin(70 * Math.PI / 180), y: 96 + 10 * Math.cos(70 * Math.PI / 180) });
+    let live = true;
+    let res: { ok: boolean; message: string } | null = null;
+    void api.faceAtRate(0x80004002, () => live).then((r) => { res = r; });
+    for (let f = 1; f <= 30; f++) {
+      host.t += 1000 * FRAME_S; cam.update(FRAME_S); host.me.yaw = cam.playerYaw;
+      if (f % 6 === 0) { vi.advanceTimersByTime(100); await Promise.resolve(); await Promise.resolve(); }
+    }
+    expect(cam.yawSteerTarget).not.toBeNull();
+    live = false;
+    for (let f = 31; f <= 60 && !res; f++) {
+      host.t += 1000 * FRAME_S; cam.update(FRAME_S); host.me.yaw = cam.playerYaw;
+      if (f % 6 === 0) { vi.advanceTimersByTime(100); await Promise.resolve(); await Promise.resolve(); }
+    }
+    expect(res).toMatchObject({ ok: false, message: 'turn interrupted' });
+    expect(cam.yawSteerTarget).toBeNull();
   });
 
   it('the rate it asks for is the client\'s own: 1.5 rad/s standing, x1.5 running', () => {

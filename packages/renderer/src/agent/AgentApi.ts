@@ -7520,6 +7520,7 @@ export class AgentApi {
     const own = !!this.task || AgentApi.STOP_RELEASES.some((k) => this.agentKeys.has(k)) || attacking || this.chain !== null;
     this.cancelTask('stopped');
     this.rollHold = null;
+    this.host.steerYaw?.(null);
     for (const k of AgentApi.STOP_RELEASES) this.key(k, false);
     // The server's approach to a melee target (its MoveTo after the attack request) runs on with no key held: letting go
     // of keys stopped nothing, and Bulwark ran on 16–19 m after stop_moving (Mountain Keep, 2026-10-16 16:57Z). Retail's
@@ -13788,7 +13789,7 @@ export class AgentApi {
         if (s.remaining <= FACE_WITHIN_DEG) { this.host.setYaw(compassToYaw(want)); return { ok: true, message: `facing ${Math.round(normDeg(want))}°` }; }
         this.host.setYaw(compassToYaw(s.deg));
       }
-      if (now >= end || !live()) return live() ? this.turn(toward) : { ok: false, message: 'turn interrupted' };
+      if (now >= end || !live()) { if (!live()) this.host.steerYaw?.(null); return live() ? this.turn(toward) : { ok: false, message: 'turn interrupted' }; }
       await sleep(100);
     }
   }
@@ -16114,16 +16115,16 @@ export class AgentApi {
    * (BUG.agent-sentinel-first-approach). The portal sentinel reads this, and so does a walk: arrival and steering judged
    * from the sent frame noticed a point up to a second of running late (11 m at a buffed run), past it, and turned back.
    */
-  /** The live body's global position (AgentHost.bodyPosition when the host has one, else self()'s frame); null before one is known. */
-  bodyPos(): { x: number; y: number; z: number } | null {
-    const me = this.liveMe();
-    return me ? { x: me.g.x, y: me.g.y, z: me.s.z } : null;
-  }
   private liveMe(): ReturnType<AgentApi['me']> {
     const me = this.me();
     const b = me ? this.host.bodyPosition?.() : null;
     if (!me || !b || !b.cell) return me;
     return { ...me, s: { ...me.s, cell: b.cell >>> 0, x: b.x, y: b.y, z: b.z }, g: toGlobal(b.cell, b.x, b.y) };
+  }
+  /** The live body's global position (AgentHost.bodyPosition when the host has one, else self()'s frame); null before one is known. */
+  bodyPos(): { x: number; y: number; z: number } | null {
+    const me = this.liveMe();
+    return me ? { x: me.g.x, y: me.g.y, z: me.s.z } : null;
   }
   /** Portals this near are checked by the sentinel; farther, no stride of any pace reaches one. */
   static readonly SENTINEL_SCAN_M = 30;

@@ -22550,7 +22550,7 @@ async function main() {
             steps: physSteps,
             services: movementServices,
           });
-          cameraController.playerYaw = body.yaw;
+          cameraController.serverTurnedBody(body.yaw);
           if (body.moved) {
             playerWorldX = body.moved.x;
             playerWorldZ = body.moved.z;
@@ -22567,7 +22567,7 @@ async function main() {
       const stick = localSticky?.step(physDt) ?? null;
       if (stick) {
         const move = applyStickStep(stick, cameraController.playerYaw, physDt);
-        cameraController.playerYaw = move.yaw;
+        cameraController.serverTurnedBody(move.yaw);
         if (move.speed > 0) {
           const slid = stepMoveToMotion(
             {

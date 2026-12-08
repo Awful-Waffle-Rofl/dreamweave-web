@@ -485,7 +485,7 @@ export class CameraController {
    * DreamWeave fork (auto-play steering, AgentHost.steerYaw): the heading the agent wants and the rate (rad/s) to turn at. The
    * agent renews it on its own ~10 Hz ticks; update() turns playerYaw toward it every frame, so the body's facing changes
    * smoothly at the turn rate instead of in 10 Hz jumps. Dropped when reached, on setYaw / a turn key / the mouse turn, when the
-   * server takes the body (a MoveTo, sticky or teleport), or when not renewed within STEER_TARGET_TTL_S.
+   * server turns the body (serverTurnedBody: a MoveTo or sticky step), or when not renewed within STEER_TARGET_TTL_S.
    */
   private steerTarget: { yaw: number; rate: number; until: number } | null = null;
 
@@ -1528,6 +1528,15 @@ export class CameraController {
     this.steerTarget = { yaw, rate: Math.max(0, rateRadS), until: this.clock() + STEER_TARGET_TTL_S };
   }
 
+  /**
+   * The server's MoveTo or the sticky manager turned the body to `yaw` (main.ts, each frame they write the heading): their heading
+   * stands and any agent steer target is dropped, so the two never pull against each other. The agent renews its target on its next tick.
+   */
+  serverTurnedBody(yaw: number): void {
+    this.steerTarget = null;
+    this.playerYaw = yaw;
+  }
+
   /** Drops the steer target: the agent assigned the heading (setYaw), or means to stop turning. */
   clearYawSteer(): void { this.steerTarget = null; }
 
@@ -1607,11 +1616,12 @@ export class CameraController {
     }
 
     // DreamWeave fork (auto-play steering): the agent's heading target, turned toward at the turn rate over this frame. A held
-    // turn key or the mouse turn is the player taking the wheel, and a server move (MoveTo, sticky, a teleport) the server: the
-    // target is dropped.
+    // turn key or the mouse turn is the player taking the wheel: the target is dropped. (Not on `_controlledByServer`: a swing or a
+    // server Ready sets it and it stays up until a movement key goes down, with the agent's stand-turns and cast facings turning with
+    // no key. The server turning the body is serverTurnedBody.)
     if (this.steerTarget) {
       const st = this.steerTarget;
-      if (keyTurnLeft || keyTurnRight || this.mouseTurn || this._controlledByServer || this.clock() > st.until) this.steerTarget = null;
+      if (keyTurnLeft || keyTurnRight || this.mouseTurn || this.clock() > st.until) this.steerTarget = null;
       else {
         const diff = ((((st.yaw - this.playerYaw) % TWO_PI) + TWO_PI + Math.PI) % TWO_PI) - Math.PI;
         const most = st.rate * dt;

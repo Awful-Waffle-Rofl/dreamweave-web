@@ -555,6 +555,7 @@ export class RoutineEngine {
     this.navFails = 0;
     this.navFailSaid = false;
     this.foughtSinceLeg = false;
+    this.cutShort = null;
     this.navWhy = null;
     this.navStill = null;
     this.navIdleSaid.clear();
@@ -2416,6 +2417,8 @@ export class RoutineEngine {
     try {
       if (this.foughtSinceLeg) {
         this.foughtSinceLeg = false;
+        // A fought hit is progress, not a hit nobody answers: only unfought cut-shorts count toward giving a point up.
+        this.cutShort = null;
         if (this.resumeNearestAfterFight && n.route.mode === 'circular') this.setForwardWaypoint();
       }
       // Follow/Nav Min (NavCloseStopRange): how near a waypoint counts as reaching it.

@@ -348,6 +348,29 @@ describe('Patrol on the real engine', () => {
     expect(dist(me(), patrolRing(anchor)[first])).toBeGreaterThan(8);
   });
 
+  it('a leg with four separate fought engagements does not give its point up (only unfought cut-shorts count)', async () => {
+    const c = controller();
+    await c.setPatrol(true);
+    const first = navPoint()!;
+    for (let k = 0; k < 4; k++) {
+      await step(600);
+      const before = api.routine.history().filter((h) => /under attack/.test(h)).length;
+      api.pushChat('The Drudge Servant slashes your lower leg for 30 points of slashing damage!', 0x15);
+      for (let t = 0; t < 3000 && api.routine.history().filter((h) => /under attack/.test(h)).length === before; t += 100) await step(100);
+      expect(api.routine.history().filter((h) => /under attack/.test(h)).length, api.routine.history().join('\n')).toBe(before + 1);
+      // The attacker is there: fought and killed.
+      const g = 0x80002100 + k;
+      host.add({ guid: g, name: 'Drudge Skulker', itemType: 0x10, objectDescFlags: 0x10, x: host.me.x + 3, y: host.me.y });
+      await fight(2000);
+      expect(attacked(g), api.routine.history().join('\n')).toBe(true);
+      host.dying.add(g); host.objs.delete(g); host.pending = false;
+      // Back to the middle of the ring (every leg about equally near), so the forward resume's geometry is the same each round.
+      host.me.x = 96; host.me.y = 96; host.keys.clear();
+      for (let t = 0; t < 8000 && !/^route /.test(api.routine.status().acting ?? ''); t += 100) await step(100);
+      expect(navPoint(), `after engagement ${k + 1}\n${api.routine.history().join('\n')}`).toBe(first);
+    }
+  });
+
   it('Patrol turned on mid-fight: a new attack order on the same monster within 2 s', async () => {
     const g = 0x80002005;
     monster(g, 2, 0);
