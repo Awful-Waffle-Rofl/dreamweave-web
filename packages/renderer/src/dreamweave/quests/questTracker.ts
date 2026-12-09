@@ -475,7 +475,7 @@ export function readCatalogEntry(dv: DataView, bytes: Uint8Array, pos: number, w
     const kind = c.u8();
     if (kind === 1) seasonInfo = {};
     else if (kind === 2) seasonInfo = { window: { startUnix: c.u32() >>> 0, endUnix: c.u32() >>> 0 } };
-    else if (kind !== 0) throw new Fail('entry', `${what}: unknown seasonKind ${kind}`);
+    // Any other kind is undefined by the contract: read no bytes for it (the entry is skipped by its length) and show no season.
   }
   return {
     entry: {

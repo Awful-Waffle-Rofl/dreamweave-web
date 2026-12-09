@@ -5,15 +5,21 @@
  */
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
-  QUEST_TRACKER_WIRE_VERSION, buildSubscribe, parseQuestTrackerUpdate, readCatalogEntry, type LogEntry, type QuestTrackerCatalogChunk, type QuestTrackerCatalogState,
+  QUEST_TRACKER_UPDATE, QUEST_TRACKER_WIRE_VERSION, buildSubscribe, parseQuestTrackerUpdate, readCatalogEntry, type LogEntry, type QuestTrackerCatalogChunk, type QuestTrackerCatalogState,
   type QuestTrackerStatus, type QuestTrackerTracker, type QuestTrackerUpdate,
 } from '../packages/renderer/src/dreamweave/quests/questTracker.js';
 import { catalogHashOf, mergeCatalogStatus, webCryptoDigest } from '../packages/renderer/src/dreamweave/quests/questCatalog.js';
 import {
   buildListView, parseListPrefs, pickFilteredRandom, seasonDateLabel, seasonPhase, seasonRowText, type ListOptions,
 } from '../packages/renderer/src/dreamweave/quests/questListModel.js';
+import { createIndexedDbCatalogCache, createMemoryCatalogCache, type CatalogCache } from '../packages/renderer/src/dreamweave/quests/questCatalogCache.js';
+import { QuestTrackerFeed } from '../packages/renderer/src/dreamweave/quests/questTrackerFeed.js';
+import { QuestTrackerStore } from '../packages/renderer/src/dreamweave/quests/questTrackerStore.js';
+import { QUEST_LOG_ROOT_ID, QuestLogPanel, type ListSource } from '../packages/renderer/src/dreamweave/quests/QuestLogPanel.js';
+import { buildLogView } from '../packages/renderer/src/dreamweave/quests/questLogPanelModel.js';
+import { loadDomWindow } from './_harness/dom.js';
 import { TRACKER_SEASON_CLOSED_TEXT, buildTrackerView } from '../packages/renderer/src/dreamweave/quests/questTrackerPanelModel.js';
 
 const fromHex = (h: string): Uint8Array => Uint8Array.from(h.match(/../g) ?? [], (b) => parseInt(b, 16));
@@ -87,14 +93,17 @@ describe('v5 goldens (byte-exact from the contract)', () => {
     expect(v4.entry.season).toBeUndefined();
     expect(v4.next).toBe(a.next); // the entry is skipped by its length either way
   });
-  it('seasonKind 0 is one byte and reads as all-year; an undefined kind byte is refused', () => {
+  it('seasonKind 0 is one byte and reads as all-year; an unknown kind byte is no season and the entry is skipped by its length', () => {
     const chunk = Uint8Array.from(G.catalogChunk);
     const first = 12 + 14 + 2 + 0x97 - 1; // the first entry's last byte: its seasonKind
     expect(chunk[first]).toBe(1);
     chunk[first] = 0;
     expect((ok(chunk) as QuestTrackerCatalogChunk).entries[0].season).toBeUndefined();
     chunk[first] = 3;
-    expect(parseQuestTrackerUpdate(chunk).ok).toBe(false);
+    const m = ok(chunk) as QuestTrackerCatalogChunk; // does not throw: the chunk still parses
+    expect(m.entries.map((x) => x.questId)).toEqual(['TrainingAcademy', 'Mite_Maze']);
+    expect(m.entries[0].season).toBeUndefined();
+    expect(m.entries[1].season).toEqual({ window: { startUnix: HOLIDAY_START, endUnix: HOLIDAY_END } }); // the next entry is intact
   });
   it('v4 headers on the same bytes never read the tail or bit7 (a v4 server does not set them)', () => {
     const status = Uint8Array.from(G.status);
@@ -216,5 +225,145 @@ describe('season rows in the list model', () => {
     expect(parseListPrefs(JSON.stringify({ hideOutOfSeason: true })).hideOutOfSeason).toBe(true);
     expect(parseListPrefs(JSON.stringify({ hideOutOfSeason: 'yes' })).hideOutOfSeason).toBeUndefined();
     expect(parseListPrefs(null).hideOutOfSeason).toBeUndefined();
+  });
+});
+
+// ---- the feed and the catalog cache on a v5 session (the v4 rig of verify-dreamweave-quest-catalog-v4.ts, wire 5)
+function rig(opts: { wire: 4 | 5; cache?: CatalogCache }) {
+  const sent: Uint8Array[] = [];
+  const store = new QuestTrackerStore(() => 1_000_000);
+  const cache = opts.cache ?? createMemoryCatalogCache();
+  const feed = new QuestTrackerFeed({
+    store, send: (b) => { sent.push(b); }, log: () => {}, nowMs: () => 1_000_000, catalogCache: cache,
+    schedule: () => () => {},
+  });
+  feed.subscribeOnce();
+  sent.length = 0;
+  store.noteWireVersion(opts.wire);
+  const deliver = (payload: Uint8Array): void => { feed.onConnectionEvent({ type: 'message', data: { type: 'direct', opcode: QUEST_TRACKER_UPDATE, payload } }); };
+  return { feed, store, sent, deliver, cache };
+}
+const settle = async (cond: () => boolean): Promise<void> => { await vi.waitFor(() => { if (!cond()) throw new Error('not yet'); }, { timeout: 5000, interval: 5 }); };
+const seasons = (r: ReturnType<typeof rig>) => r.feed.catalog.catalog!.entries.map((x) => x.season);
+const HOLIDAY = { window: { startUnix: HOLIDAY_START, endUnix: HOLIDAY_END } };
+
+/** A hand-rolled IndexedDB (one object store keyed by `hash`), the shape verify-dreamweave-quest-catalog-v3.ts uses for the F11 cases. */
+function fakeIdb() {
+  const rows = new Map<string, Record<string, unknown>>();
+  const req = <T>(result: T): IDBRequest<T> => { const r = { result } as unknown as IDBRequest<T>; setTimeout(() => r.onsuccess?.({} as Event), 0); return r; };
+  const factory = {
+    open: () => {
+      const db = {
+        createObjectStore: () => {},
+        transaction: () => {
+          const t = {} as Record<string, unknown> & { oncomplete?: () => void };
+          const store = {
+            getAll: () => req([...rows.values()]), getAllKeys: () => req([...rows.keys()]),
+            put: (v: Record<string, unknown>) => { rows.set(v.hash as string, v); }, delete: (k: string) => { rows.delete(k); },
+          };
+          t.objectStore = () => store;
+          setTimeout(() => t.oncomplete?.(), 5);
+          return t;
+        },
+      };
+      const r = { result: db } as unknown as IDBOpenDBRequest;
+      setTimeout(() => { r.onupgradeneeded?.({} as IDBVersionChangeEvent); r.onsuccess?.({} as Event); }, 0);
+      return r;
+    },
+  } as unknown as IDBFactory;
+  return { factory, rows };
+}
+
+describe('the v5 feed and the catalog cache', () => {
+  it('a v5 session loads the list through op 9 and op 10, and the held entries carry the season', async () => {
+    const r = rig({ wire: 5 });
+    void r.feed.requestList();
+    await settle(() => r.sent.length >= 1);
+    expect(r.sent.map((m) => m[8])).toEqual([9]);
+    r.deliver(G.catalogChunk);
+    await settle(() => r.feed.catalog.catalog?.hash === GOLDEN_HASH);
+    expect(seasons(r)).toEqual([{}, HOLIDAY]);
+    await settle(() => r.sent.some((m) => m[8] === 10));
+    expect(r.sent.some((m) => m[8] === 4 || m[8] === 8)).toBe(false);
+  });
+  it('a verified v5 download is cached with its wire version', async () => {
+    const r = rig({ wire: 5 });
+    void r.feed.requestList();
+    await settle(() => r.sent.length >= 1);
+    r.deliver(G.catalogChunk);
+    await settle(() => r.feed.catalog.catalog?.hash === GOLDEN_HASH);
+    await vi.waitFor(async () => { if ((await r.cache.load()) === null) throw new Error('not yet'); }, { timeout: 5000, interval: 5 });
+    expect(await r.cache.load()).toMatchObject({ hash: GOLDEN_HASH, wire: 5 });
+  });
+  it('a cached v5 catalog reads back with its season tails (a record saved with wire 5)', async () => {
+    const cache = createMemoryCatalogCache();
+    await cache.save({ hash: GOLDEN_HASH, guideCount: 2, raw: G.entries, wire: 5 });
+    const r = rig({ wire: 5, cache });
+    void r.feed.requestList();
+    await settle(() => r.feed.catalog.catalog !== null);
+    expect(seasons(r)).toEqual([{}, HOLIDAY]);
+    expect(r.feed.catalog.catalog!.entries.map((x) => x.requiresGuides)).toEqual([[], ['TrainingAcademy']]);
+    expect(toHex(r.sent[0].subarray(14))).toBe(GOLDEN_HASH); // op 9 presents the held hash
+  });
+  it('wire 5 survives a save and a load through the IndexedDB cache, and the loaded run keeps its season', async () => {
+    const { factory } = fakeIdb();
+    await createIndexedDbCatalogCache(factory).save({ hash: GOLDEN_HASH, guideCount: 2, raw: G.entries, wire: 5 });
+    const loaded = await createIndexedDbCatalogCache(factory).load();
+    expect(loaded).toMatchObject({ hash: GOLDEN_HASH, wire: 5 });
+    const r = rig({ wire: 5, cache: createIndexedDbCatalogCache(factory) });
+    void r.feed.requestList();
+    await settle(() => r.feed.catalog.catalog !== null);
+    expect(seasons(r)).toEqual([{}, HOLIDAY]);
+  });
+});
+
+// ---- the panel (DOM): the Track button and the Hide out of season checkbox
+describe('out-of-season rows in the panel (DOM)', () => {
+  async function make(over: { loadPrefs?: () => ReturnType<typeof parseListPrefs> } = {}) {
+    const win = await loadDomWindow();
+    const doc: Document = win.document;
+    const prefs: unknown[] = [];
+    const panel = new QuestLogPanel(doc, doc.body, {
+      requestPage: () => true, track: () => {}, random: () => {}, requestList: () => true, playerLevel: () => 50,
+      loadPosition: () => null, savePosition: () => {}, isDisabled: () => false, savePrefs: (p) => prefs.push(p), ...over,
+    });
+    const root = () => doc.getElementById(QUEST_LOG_ROOT_ID)!;
+    const src = (entries: LogEntry[]): (() => ListSource | null) => () => ({ entries, serverNowUnix: HOLIDAY_START - 86400 });
+    const none = () => buildLogView(null, 0);
+    return { win, panel, prefs, root, src, none };
+  }
+  const row = (root: HTMLElement, id: string) => root.querySelector(`[data-quest-id="${id}"]`) as HTMLElement | null;
+  const list = (): LogEntry[] => [e({ questId: 'oos', title: 'Holly', season: WIN, outOfSeason: true }), e({ questId: 'open', title: 'Open quest' })];
+  const box = (root: HTMLElement): HTMLInputElement =>
+    [...root.querySelectorAll('label.dwql-check')].find((l) => l.textContent === 'Hide out of season')!.querySelector('input') as HTMLInputElement;
+
+  it('an out-of-season row is dimmed, shows its phrase and has no Track button; the open row has one', async () => {
+    const { panel, root, src, none } = await make();
+    panel.open();
+    panel.update(0, 1, none, false, src(list()));
+    const oos = row(root(), 'oos')!;
+    expect(oos.className).toContain('dwql-dim');
+    expect(oos.querySelector('.dwql-subtext')!.textContent).toBe('Out of season - returns Dec 4');
+    expect(oos.querySelector('button')).toBeNull();
+    expect(row(root(), 'open')!.querySelector('button')).toBeTruthy();
+  });
+  it('Hide out of season is off by default, removes the row when ticked and is saved', async () => {
+    const { win, panel, prefs, root, src, none } = await make();
+    panel.open();
+    panel.update(0, 1, none, false, src(list()));
+    expect(box(root()).checked).toBe(false);
+    expect(row(root(), 'oos')).toBeTruthy();
+    box(root()).checked = true;
+    box(root()).dispatchEvent(new (win as Window & typeof globalThis).Event('change'));
+    expect(row(root(), 'oos')).toBeNull();
+    expect(row(root(), 'open')).toBeTruthy();
+    expect(prefs.at(-1)).toEqual({ tab: 'permanent', hideAbove: false, hideLocked: false, hideOutOfSeason: true, rewardMask: 0 });
+  });
+  it('a saved Hide out of season is restored on open', async () => {
+    const { panel, root, src, none } = await make({ loadPrefs: () => parseListPrefs('{"hideOutOfSeason":true}') });
+    panel.open();
+    panel.update(0, 1, none, false, src(list()));
+    expect(row(root(), 'oos')).toBeNull();
+    expect(box(root()).checked).toBe(true);
   });
 });
