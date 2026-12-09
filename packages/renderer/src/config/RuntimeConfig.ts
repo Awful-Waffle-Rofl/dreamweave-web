@@ -83,8 +83,8 @@ export interface RuntimeConfig {
   frontDoor?: boolean;
   /**
    * DreamWeave fork: start the retail `@framerate` FPS meter shown on world entry (dreamweave/framerateDefault.ts).
-   * config.json `"showFramerate": true` only (or `?showFramerate=1` where URL overrides are on); the stage env sets it,
-   * the prod env does not. Present only when true, so upstream's config objects stay key for key.
+   * config.json `"showFramerate": true` only (or `?showFramerate=1` where URL overrides are on); no committed env
+   * file sets it, so the meter starts hidden. Present only when true, so upstream's config objects stay key for key.
    */
   showFramerate?: boolean;
   /**

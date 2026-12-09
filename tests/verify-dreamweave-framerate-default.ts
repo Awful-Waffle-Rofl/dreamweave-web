@@ -1,8 +1,9 @@
 /**
- * DreamWeave fork: the FPS meter starts shown only where config.json says `"showFramerate": true` (the stage env).
+ * DreamWeave fork: the FPS meter starts shown only where config.json says `"showFramerate": true`. No committed env file
+ * sets it (stage stopped 2026-12-08), so every deployment starts hidden; `@framerate` turns it on.
  *
  * - RuntimeConfig parses the key in the DreamWeave edition only, present only when exactly `true`.
- * - The committed env files: stage carries it, prod (and production.json) do not; the release builder passes it through.
+ * - The committed env files: none carries it; the release builder passes it through when one does.
  * - framerateStartsShown (dreamweave/framerateDefault.ts) is the one decision main.ts asks.
  */
 import { describe, expect, it } from 'vitest';
@@ -17,18 +18,17 @@ const ROOT = resolve(__dirname, '..');
 const readJson = (rel: string) => JSON.parse(readFileSync(resolve(ROOT, rel), 'utf8'));
 
 describe('RuntimeConfig showFramerate', () => {
-  it('the stage env file resolves to true; the prod env file and production.json leave the key absent', () => {
-    expect(resolveRuntimeConfig(buildConfig(readJson('deploy/web/env/dreamweave-stage.json')), '', false).showFramerate).toBe(true);
+  it('no committed env file starts the meter shown: stage, prod and production.json all leave the key absent', () => {
+    expect(resolveRuntimeConfig(buildConfig(readJson('deploy/web/env/dreamweave-stage.json')), '', false)).not.toHaveProperty('showFramerate');
     expect(resolveRuntimeConfig(buildConfig(readJson('deploy/web/env/dreamweave.json')), '', false)).not.toHaveProperty('showFramerate');
     expect(resolveRuntimeConfig(buildConfig(readJson('deploy/web/env/production.json')), '', false)).not.toHaveProperty('showFramerate');
   });
 
-  it('the stage env differs from the prod env in the one new key only (besides its own hosts)', () => {
+  it('the stage env carries the same keys as the prod env (besides its own hosts), no showFramerate', () => {
     const stage = readJson('deploy/web/env/dreamweave-stage.json'), prod = readJson('deploy/web/env/dreamweave.json');
     expect(prod).not.toHaveProperty('showFramerate');
-    const { showFramerate, ...rest } = stage;
-    expect(showFramerate).toBe(true);
-    expect(Object.keys(rest).sort()).toEqual(Object.keys(prod).sort());
+    expect(stage).not.toHaveProperty('showFramerate');
+    expect(Object.keys(stage).sort()).toEqual(Object.keys(prod).sort());
   });
 
   it('the upstream edition never gets the key, whatever config.json or the URL says', () => {
@@ -64,8 +64,8 @@ describe('framerateStartsShown', () => {
     expect(framerateStartsShown({ edition: 'webac', showFramerate: true })).toBe(false);
   });
 
-  it('follows the resolved stage and prod configs', () => {
-    expect(framerateStartsShown(resolveRuntimeConfig(buildConfig(readJson('deploy/web/env/dreamweave-stage.json')), '', false))).toBe(true);
+  it('is false for the resolved stage and prod configs (the meter starts hidden on both)', () => {
+    expect(framerateStartsShown(resolveRuntimeConfig(buildConfig(readJson('deploy/web/env/dreamweave-stage.json')), '', false))).toBe(false);
     expect(framerateStartsShown(resolveRuntimeConfig(buildConfig(readJson('deploy/web/env/dreamweave.json')), '', false))).toBe(false);
   });
 });

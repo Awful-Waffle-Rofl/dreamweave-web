@@ -1,8 +1,8 @@
 /**
  * DreamWeave fork: whether the retail `@framerate` FPS meter starts shown.
  *
- * One deployment's config.json sets `"showFramerate": true` (deploy/web/env/dreamweave-stage.json); the prod env does
- * not, so only that deployment's players see the meter without typing `@framerate`. Typing it still toggles the meter.
+ * Off by default everywhere: no committed env file sets `"showFramerate": true` (stage did until 2026-12-08). A
+ * deployment whose config.json sets it starts the meter shown. Typing `@framerate` toggles the meter either way.
  *
  * main.ts asks once, where it creates the chat-command state, which lives for the page. It is never asked again on a
  * teleport, a relog or a logout and re-entry, so a player who turned the meter off keeps it off for that page.

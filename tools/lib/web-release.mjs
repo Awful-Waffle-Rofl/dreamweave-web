@@ -79,7 +79,7 @@ export function buildConfig(env) {
       ...(env.frontDoor === true ? { frontDoor: true } : {}),
       ...(chargenSetUrl(env.chargenSetUrl) ? { chargenSetUrl: chargenSetUrl(env.chargenSetUrl) } : {}),
       ...(worldMapUrl(env.worldMapUrl) ? { worldMapUrl: worldMapUrl(env.worldMapUrl) } : {}),
-      // The FPS meter starts shown only where the env file says `"showFramerate": true` (the stage env).
+      // The FPS meter starts shown only where the env file says `"showFramerate": true` (none of the committed ones does).
       ...(env.showFramerate === true ? { showFramerate: true } : {}),
       // The doorway cull's deployment kill switch: the key exists only when the env file says `"doorwayCull": false` (RuntimeConfig.ts doorwayCull).
       ...(env.doorwayCull === false ? { doorwayCull: false } : {}),
