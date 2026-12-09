@@ -145,7 +145,7 @@ export interface TeleportFinding {
   /** `afterTurnOnMs` is within the turn-on window (inclusive). */
   inTurnOnWindow: boolean;
   /** The jump (position-jump only): metres moved, the limit it passed, and the samples' gap. */
-  jump?: { metres: number; limitM: number; dtMs: number };
+  jump?: { metres: number; limitM: number; dtMs: number; lastGood: { t: number; x: number; z: number }; firstBad: { t: number; x: number; z: number } };
 }
 
 /**
@@ -168,7 +168,7 @@ export function detectTeleport(input: { turnOnAt: number; phaseEnd: number; logi
     const a = ps[i - 1], b = ps[i];
     if (b.t <= turnOnAt || a.t > phaseEnd) continue; // the jump may sit in the last gap, so a pair counts while its LAST GOOD sample is still inside the phase
     const metres = Math.hypot(b.x - a.x, b.z - a.z), dtMs = b.t - a.t, limitM = teleportJumpLimitM(dtMs);
-    if (metres > limitM) { found.push(mk('position-jump', a.t, { metres: Math.round(metres), limitM, dtMs: Math.round(dtMs) })); break; }
+    if (metres > limitM) { found.push(mk('position-jump', a.t, { metres: r1(metres), limitM: r1(limitM), dtMs: Math.round(dtMs), lastGood: { t: Math.round(a.t), x: r1(a.x), z: r1(a.z) }, firstBad: { t: Math.round(b.t), x: r1(b.x), z: r1(b.z) } })); break; }
   }
   // The position jump's time is a page-clock reading; a LoginComplete time is approximate and comes after the teleport: the jump wins when both exist.
   return found.find((f) => f.kind === 'position-jump') ?? found.sort((x, y) => x.at - y.at)[0] ?? null;
@@ -180,7 +180,7 @@ export function detectTeleport(input: { turnOnAt: number; phaseEnd: number; logi
  */
 export function teleportVerdict(t: TeleportFinding | null, windowMs: number): { reason: string; exit: number } | null {
   if (!t) return null;
-  const how = t.kind === 'login-complete' ? 'a second LoginComplete' : `a position jump of ${t.jump?.metres} m in ${t.jump?.dtMs} ms (limit ${t.jump?.limitM} m)`;
+  const how = t.kind === 'login-complete' ? 'a second LoginComplete' : `a position jump (the character was teleported; in a dungeon this is usually a portal) of ${t.jump?.metres} m in ${t.jump?.dtMs} ms (limit ${t.jump?.limitM} m)`;
   return {
     reason: `teleport during auto-play: ${how}, +${Math.round(t.afterTurnOnMs)} ms after turn-on; auto-play statistics cover only the ${Math.round(windowMs)} ms before it`,
     exit: t.inTurnOnWindow ? TELEPORT_IN_WINDOW_EXIT : 0,
@@ -282,9 +282,20 @@ export function teleportRunVerdict(reports: ReadonlyArray<{ stop: string; telepo
 /** The stderr line for an invalid run: a session fault keeps the rerun advice; a teleport says what happened and what still stands. */
 export function invalidMessage(inv: { reason: string; kind?: string }, file: string): string {
   if (inv.kind === 'teleport') {
-    return `TELEPORT: the Patrol route left the dungeon through a portal during the auto-play phase (${inv.reason}). The auto-play statistics cover only the window before it (statsWindow); the whole-phase sections (summaries, report, longTasks) include the part after it, and perf-compare refuses this file (${file}).`;
+    return `TELEPORT: ${inv.reason}. The whole-phase sections (summaries, report, longTasks) include the part after it, and perf-compare refuses this file (${file}).`;
   }
   return `INVALID RUN: ${inv.reason} (${file}; not a measurement, rerun it on an account nothing else uses)`;
+}
+
+/** The LoginComplete times that fall inside ONE stop's auto-play window: at or after its turn-on and up to its phase end (null times are unknown and not counted). A later stop's arrival is outside it. */
+export function loginCompletesIn(times: ReadonlyArray<number | null>, turnOnAt: number, phaseEnd: number): number[] {
+  return times.filter((t): t is number => t !== null && t >= turnOnAt && t <= phaseEnd);
+}
+
+/** The warning for `--start` with more than one stop (the one value is applied to every stop), or null. */
+export function startWarning(stops: readonly string[], start: string | undefined): string | null {
+  if (start === undefined || stops.length < 2) return null;
+  return `--start is one value applied to EVERY stop (${stops.join(', ')}): every stop starts at the same location (${start}), so the stop labels do not say where the character was. Each report records the start used (startUsed).`;
 }
 
 /** The position-sample facts of a phase: how many rows there are and the largest gap between neighbours (null with fewer than two). */
@@ -311,6 +322,8 @@ export interface AutoplayReportInput {
   measures: readonly ApMeasure[];
   dropped: Readonly<Record<string, number>>;
   loginCompleteTimes: ReadonlyArray<number | null>;
+  /** The teleport command this stop was started with (`--start` or `@telepoi <stop>`). */
+  startUsed?: string;
   /** Position samples of the whole run; the report keeps the autoplay phase's. */
   positions: ReadonlyArray<{ phase: string; t: number; x: number; z: number }>;
 }
@@ -326,7 +339,9 @@ export function buildAutoplayReport(inp: AutoplayReportInput) {
   const { run, window: w } = inp;
   const positions = inp.positions.filter((q) => q.phase === run.phase);
   const check = positionCheck(positions);
-  const teleport = detectTeleport({ turnOnAt: run.turnOnAt, phaseEnd: w.t1, loginCompleteTimes: inp.loginCompleteTimes, positions });
+  // Both the LoginComplete signal and its count are scoped to THIS stop's window, so a later stop's arrival never counts against an earlier one.
+  const lcInWindow = loginCompletesIn(inp.loginCompleteTimes, run.turnOnAt, w.t1);
+  const teleport = detectTeleport({ turnOnAt: run.turnOnAt, phaseEnd: w.t1, loginCompleteTimes: lcInWindow, positions });
   const end = teleport ? Math.min(w.t1, teleport.at) : w.t1;
   const statsWindowMs = Math.max(0, end - run.turnOnAt);
   const phaseWindowMs = Math.max(0, end - w.t0);
@@ -352,9 +367,10 @@ export function buildAutoplayReport(inp: AutoplayReportInput) {
   return {
     stop: run.stop, mode: run.mode, attack: run.attack, nav: run.nav, throttle: inp.throttle, turnOnAt: Math.round(run.turnOnAt), turnOnCallMs: Math.round(run.turnOnCallMs),
     window: { start: Math.round(w.t0), end: Math.round(w.t1) },
+    startUsed: inp.startUsed ?? null,
     teleportStatus: (teleport ? 'detected' : check.samples === 0 ? 'unknown' : 'none') as 'detected' | 'unknown' | 'none',
     teleport: teleport ? { ...teleport, at: Math.round(teleport.at), afterTurnOnMs: Math.round(teleport.afterTurnOnMs), reason: verdict?.reason ?? null, exit: verdict?.exit ?? 0 } : null,
-    teleportCheck: { positionSamples: check.samples, maxSampleGapMs: check.maxGapMs, loginCompleteEvents: inp.loginCompleteTimes.length },
+    teleportCheck: { positionSamples: check.samples, maxSampleGapMs: check.maxGapMs, loginCompleteEvents: lcInWindow.length },
     statsWindow: { start: Math.round(w.t0), end: Math.round(end), afterTurnOnMs: Math.round(statsWindowMs), lengthMs: Math.round(phaseWindowMs), cutAtTeleport: teleport !== null },
     turnOn: { windowMs: TURN_ON_WINDOW_MS, shownWindowMs: Math.round(turnOnWindowMs), longTasks: tasks, longAnimationFrames: loafs },
     longTasksOver50: { minMs: LONG_TASK_MIN_MS, tasks: bigTasks },

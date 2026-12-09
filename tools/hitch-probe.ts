@@ -112,6 +112,9 @@
  *    A lost session also ends the run at once: the LoginComplete wait stops, the remaining stops are skipped, and the JSON is
  *    written from what was recorded. The window ends when the CPU profile stops (the page reads after it do not count).
  *    Another client logging into the same account does exactly this. tools/perf-compare.ts refuses a file marked invalid.
+ * --start is ONE value applied to every stop: with more than one stop the probe warns that every stop starts at the same location, and each autoplay report
+ * records the command actually used (`startUsed`, `--start` or `@telepoi <stop>`). A detected teleport also carries `jump.lastGood` and `jump.firstBad`, the raw
+ * position samples on either side of the jump (the saved `path` keeps every fourth sample only).
  * Exit 6: a teleport inside the 2 s turn-on window of ANY stop of an --autoplay run (the report is still written, marked invalid). A teleport marks
  * `invalid` with `kind: 'teleport'` and `stops` (a session fault has no `kind`): the auto-play statistics stand over `statsWindow`, but the whole-phase sections
  * (summaries, report, longTasks) include the part after the teleport, so perf-compare refuses the file. A LoginComplete time is the tool's clock (approximate,
@@ -127,7 +130,7 @@ import type { Page } from 'playwright';
 import { REPO, adminCommand, enterWorld, gameUrl, sessionArgs, watchSessionEvents } from './lib/game-session.ts';
 import { profileArea } from './lib/profile-area.ts';
 import { formatRenderer, readRenderer, type RendererRecord } from './lib/perf-renderer.ts';
-import { parseAutoplayMode, parseZoneWait, zoneWaitDecision, type ZoneObservation, assembleHitchReport, buildAutoplayReport, invalidMessage, teleportRunVerdict, runFlags, RIBBON_GRAPH_THRESHOLD_MS, type ApMeasure } from './lib/autoplay-probe-lib.ts';
+import { parseAutoplayMode, parseZoneWait, zoneWaitDecision, type ZoneObservation, assembleHitchReport, buildAutoplayReport, startWarning, invalidMessage, teleportRunVerdict, runFlags, RIBBON_GRAPH_THRESHOLD_MS, type ApMeasure } from './lib/autoplay-probe-lib.ts';
 import { CONTENT_SIZE_JS, FIRST_DRAW_UPLOADS_JS, HITCH_PROBE_PAGE_SCRIPTS, INVALID_RUN_EXIT, classifySession, firstFatalSince, measureWindowOf, teleportWaitState, WARM_TIMELINE_JS, firstDrawInWindow, contentSizeInWindow, firstStateStart, overlapsContentRead, tagArg, timelineDropped, timelineInWindow, warmTimelineSummary, type ContentSize, type ContentSizeSample, type WarmTimelineDump } from './lib/perf-measure-lib.ts';
 import { PORTAL_TUNNEL_FRAMES_JS, RENDERER_WARMUP_JS, STALL_PROBE_JS, compileTraceInWindow, numericStats, phaseWindow, stateDurations, throttleUsageError, warmupDelta, coverSplit, coveredCadence, localTargetError, longFrameStates, normalizeTunnelFrames, chooseProfileClock, mapProfileSamples, phaseAt, profileTimeToPage, stateRecordOf, tagLongFrame, tunnelCadence, type PhaseChange, type RafRecord, type StateRecord, type WarmupSample } from './lib/perf-measure-lib.ts';
 
@@ -158,6 +161,7 @@ const PROFILER_SETTLE_MS = Number(arg('profiler-settle-ms') ?? 2000);
 if (!Number.isFinite(PROFILER_SETTLE_MS) || PROFILER_SETTLE_MS < 0) { console.error(`[hitch-probe] --profiler-settle-ms must be a number >= 0 (got ${arg('profiler-settle-ms')}). Usage: --profiler-settle-ms 2000 (0 disables the wait).`); process.exit(2); }
 /** A teleport command to use instead of `@telepoi <stop>` (e.g. a dungeon cell: '@teleloc 0x8602023A [60 -20 0.005] 1 0 0 0'). */
 const START = arg('start');
+{ const w = startWarning(STOPS, START); if (w) console.warn(`[hitch-probe] WARNING: ${w}`); }
 /** Throttle from the teleport on, so the arrival's object builds run at the slow CPU too (measured as the `arrive` phase). */
 const THROTTLE_ARRIVE = args.includes('--throttle-arrive');
 const throttleErr = throttleUsageError(THROTTLE, RUN_SECS, THROTTLE_ARRIVE);
@@ -510,7 +514,7 @@ if (RUN_SECS > 0) {
 const autoplayReports = autoplayRuns.map((run) => buildAutoplayReport({
   run, throttle: THROTTLE, window: phaseTimes.get(run.phase) ? { t0: phaseTimes.get(run.phase)!.t0, t1: phaseTimes.get(run.phase)!.t1 } : { t0: run.turnOnAt, t1: run.turnOnAt },
   longTasks: lt0, loafs: loaf0, frames: frames0, fps, measures: apByStop.get(run.stop)?.measures ?? [], dropped: apByStop.get(run.stop)?.dropped ?? {},
-  loginCompleteTimes: sessionEvents.filter((e) => e.kind === 'login-complete').map((e) => e.t), positions: pos,
+  loginCompleteTimes: sessionEvents.filter((e) => e.kind === 'login-complete').map((e) => e.t), positions: pos, startUsed: START ?? '@telepoi ' + run.stop,
 }));
 // A teleport marks the run invalid with kind 'teleport' (the report is still written). A session fault (classifySession) keeps its own reason and exit 4; otherwise
 // every teleporting stop is named, and the exit is 6 if ANY stop's teleport is inside its turn-on window, else 0.
