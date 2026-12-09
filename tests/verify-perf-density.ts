@@ -10,7 +10,7 @@ import {
   densityScenarioFile, densitySql, mlFightReplayFile, scaledByWcid,
 } from '../tools/gen-ml-fight-replay.ts';
 import { SCENARIO_DIR, loadScenario, loadSet, needsLocalOnly, parseTeleport, quatForCompass, validateScenario, type PerfScenario } from '../tools/lib/perf-scenario.ts';
-import { NEW_OBJECT_MATCH_M, crowdSnapshotOf, fixedCrowdMembers, fixedCrowdSnapshotOf, hasCrowd, hasFixedCrowd, judgeStationarity, planSpawns, scenarioOrigin } from '../tools/lib/crowd-spawn.ts';
+import { FIXED_MATCH_M, NEW_OBJECT_MATCH_M, crowdSnapshotOf, fixedCrowdMembers, fixedCrowdSnapshotOf, hasCrowd, hasFixedCrowd, judgeStationarity, planSpawns, scenarioOrigin } from '../tools/lib/crowd-spawn.ts';
 import { groundZ } from '../tools/lib/ml-fight-terrain.ts';
 import type { PopObject } from '../tools/lib/population.ts';
 
@@ -129,6 +129,13 @@ describe('the ml-density scenario files', () => {
   it('the x1 and x2 replay files are untouched (the density work is additive)', () => {
     expect(readFileSync(join(SCENARIO_DIR, 'ml-fight-replay.json'), 'utf8')).toBe(mlFightReplayFile());
   });
+  it('every density note warns against --settle-population (the realm copy adds natural creatures expect does not count) and names the restore command', () => {
+    for (const n of DENSITY_ALL) {
+      const notes = loadScenario(densityName(n)).notes!;
+      expect(notes, String(n)).toContain('--settle-population');
+      expect(notes, String(n)).toContain(`perf-crowd-restore --crowd ml-density-${n} --restore`);
+    }
+  });
   it('are the `density` set, and in no other set', () => {
     expect(loadSet('density')).toEqual(DENSITY_ALL.map(densityName));
     for (const set of ['nightly', 'captures', 'crowd', 'pinned', 'autoplay']) for (const n of DENSITY_ALL) expect(loadSet(set)).not.toContain(densityName(n));
@@ -177,20 +184,36 @@ describe('the stationarity gate on a density crowd (fixedCrowdMembers)', () => {
     // and a natural creature of a planned wcid far from every spot is ignored
     expect(fixedCrowdMembers(d, [...placed(), { guid: 0x80002000, wcid: spots[0].wcid, x: o.wx + 500, z: o.wz }])).toHaveLength(30);
   });
-  it('matches by wcid AND position: an object of another wcid on a spot is not a member, and one beyond NEW_OBJECT_MATCH_M is not matched', () => {
+  it('matches by wcid AND position: an object of another wcid on a spot is not a member, and one beyond FIXED_MATCH_M is not matched', () => {
     const objs = placed();
     objs[0] = { ...objs[0], wcid: 999 };
-    objs[1] = { ...objs[1], x: objs[1].x + NEW_OBJECT_MATCH_M + 1 };
+    objs[1] = { ...objs[1], x: objs[1].x + FIXED_MATCH_M + 0.5 };
     const snap = fixedCrowdSnapshotOf(d, objs);
     expect(snap.members).toHaveLength(28);
     expect(judgeStationarity(snap, snap).reasons.join(' ')).toMatch(/only 28 of the 30 planned/);
   });
+  it('a missing density creature is NOT filled by a natural same-wcid creature 4 m away: the planned count is short and the gate fails (reviewer F2)', () => {
+    const objs = placed().slice(1); // creature 0 never loaded
+    const natural: PopObject = { guid: 0x80003000, wcid: spots[0].wcid, x: spots[0].wx + 4, z: spots[0].wz };
+    const snap = fixedCrowdSnapshotOf(d, [...objs, natural]);
+    expect(FIXED_MATCH_M).toBe(1);
+    expect(snap.members).toHaveLength(29);
+    expect(snap.planned).toBe(30);
+    const v = judgeStationarity(snap, snap);
+    expect(v.stationary).toBe(false);
+    expect(v.reasons.join(' ')).toMatch(/only 29 of the 30 planned/);
+    // with the old 6 m radius the natural creature would have filled the empty spot (the mutation this test exists to catch)
+    expect(Math.hypot(natural.x - spots[0].wx, natural.z - spots[0].wz)).toBeLessThanOrEqual(NEW_OBJECT_MATCH_M);
+  });
   it('flags a creature that moved more than the tolerance, and one that vanished', () => {
     const start = fixedCrowdSnapshotOf(d, placed());
-    const moved = placed(); moved[3] = { ...moved[3], x: moved[3].x + 2 };
+    const moved = placed(); moved[3] = { ...moved[3], x: moved[3].x + 0.8 }; // beyond the 0.5 m tolerance, inside the 1 m match radius
     const v = judgeStationarity(start, fixedCrowdSnapshotOf(d, moved));
     expect(v.stationary).toBe(false);
     expect(v.moved).toHaveLength(1);
+    // a creature that walked off its spot by more than the match radius no longer matches it: the planned count is short, which also fails
+    const walked = placed(); walked[3] = { ...walked[3], x: walked[3].x + 2 };
+    expect(judgeStationarity(start, fixedCrowdSnapshotOf(d, walked)).stationary).toBe(false);
     const gone = placed().slice(1);
     expect(judgeStationarity(start, fixedCrowdSnapshotOf(d, gone)).stationary).toBe(false);
   });
@@ -274,7 +297,8 @@ describe('--density-sql (densitySql)', () => {
     const tail = text.slice(text.indexOf('COMMIT;'));
     expect(tail).toContain('/reload-realms');
     expect(tail).toContain('@telerealm <100 + N / 10>');
-    expect(tail).toContain('@teleloc');
+    expect(tail).toContain("@teleloc");
+    expect(tail).toContain("perf-crowd-restore --crowd <scenario> --restore");
   });
   it('is pinned: the first INSERT row of realm 101 and the last of 110 (golden text)', () => {
     expect(insertRows(text)[0]).toMatchSnapshot();

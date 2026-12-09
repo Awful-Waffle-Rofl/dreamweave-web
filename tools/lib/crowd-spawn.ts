@@ -52,6 +52,8 @@ export const DYNAMIC_GUID_MIN = 0x80000000;
 export const SPOT_MATCH_M = 6;
 /** The object a spawn command made must show up within this of its spot. */
 export const NEW_OBJECT_MATCH_M = 6;
+/** How close an object must stand to a planned density spot (population.fixed) to be that creature: a world-content creature stands on its row's position (ACE only snaps z), so 1 m. Not NEW_OBJECT_MATCH_M: a natural same-wcid creature 4 m off an EMPTY spot must not fill it. */
+export const FIXED_MATCH_M = 1;
 /** The stand point's arrival tolerance, m: tighter than the scenario's, so a stale reading from the previous stand point 2 m away is never taken for arrival. */
 export const STAND_TOLERANCE_M = 0.75;
 /** Slack the cleanup radius adds beyond the furthest planned spot (an NPC drifts, a spawn is bumped by physics). */
@@ -787,7 +789,7 @@ export function fixedCrowdMembers(s: Pick<PerfScenario, 'teleport' | 'heading' |
   spots.forEach((sp, i) => objects.forEach((o, j) => {
     if (o.wcid !== sp.wcid) return;
     const d = Math.hypot(o.x - sp.wx, o.z - sp.wz);
-    if (d <= NEW_OBJECT_MATCH_M) pairs.push({ spot: i, obj: j, d });
+    if (d <= FIXED_MATCH_M) pairs.push({ spot: i, obj: j, d });
   }));
   pairs.sort((a, b) => a.d - b.d || a.spot - b.spot || a.obj - b.obj);
   const spotDone = new Set<number>(), objDone = new Set<number>();

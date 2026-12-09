@@ -86,7 +86,7 @@ export interface ScenarioPopulation {
   /**
    * Creatures that are ALREADY world content at planned spots (a density realm, tools/gen-ml-fight-replay.ts --density-sql): nothing is spawned, deleted or ledgered. Each entry is the
    * `offsets` form of a spawn entry (metres east/north of the scenario position). Its only consumer is the stationarity gate (crowd-spawn fixedCrowdMembers): the members are the
-   * objects the client holds whose wcid matches and that stand nearest a planned spot of that wcid, within NEW_OBJECT_MATCH_M. Mutually exclusive with `spawn`.
+   * objects the client holds whose wcid matches and that stand nearest a planned spot of that wcid, within FIXED_MATCH_M (1 m). Mutually exclusive with `spawn`.
    */
   fixed?: SpawnEntry[];
   expect?: { radiusM: number; byWcid: Record<string, number>; tolerancePct: number };

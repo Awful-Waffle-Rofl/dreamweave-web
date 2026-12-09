@@ -19,7 +19,7 @@ import {
 import { crowdScenarioFiles } from '../tools/gen-crowd-scenarios.ts';
 import { COMBAT_NAME, COMBAT_SETTLE_MS, CREATURES, FAR_BAND_M, FRONT_M, LAYOUT_X2, NEAR_BAND_M, NEAR_COUNT, REPLAY_NAME, X2_COMBAT_NAME, X2_CROWD_ID, X2_NAME, mlFightReplayCombatFile, mlFightReplayFile, placeAll } from '../tools/gen-ml-fight-replay.ts';
 import { COMBAT_ENGAGE_M, COMBAT_MIN_ENGAGED, COMBAT_PREP, COMBAT_RESTORE, COMBAT_START } from '../tools/lib/combat-gate.ts';
-import { parseRestoreArgs, restoreGameUrl, restoreSession } from '../tools/perf-crowd-restore.ts';
+import { parseRestoreArgs, restorable, restoreGameUrl, restoreSession } from '../tools/perf-crowd-restore.ts';
 import { perfLoginUrl } from '../tools/lib/perf-login-url.ts';
 import { cmdCheck, cmdImport, cmdList } from '../tools/perf-scenario.ts';
 import { CrowdTargetError, SPAWN_FRONT_M, assertLocalCrowdTarget, godOwedPath, planSpawns, restoreOwedPath, scenarioOrigin, worldToCell } from '../tools/lib/crowd-spawn.ts';
@@ -1206,6 +1206,16 @@ describe('ml-fight-replay-combat (the same pack, fighting: population.combat, to
     const r2 = realmWorld({ start: 1, lagWaits: 1 });
     expect(await restoreSession(r2.page, { ...o, crowds: ['ml-fight-replay'] }, [replay()], null, noRestoreDeps)).toBe(0);
     expect(sends(r2.calls).filter((c) => c !== '@realm')).toEqual(['@attackable on', '@telerealm 0']);
+  });
+  it('perf-crowd-restore accepts the density scenarios (population.fixed and the control): nothing is entered or deleted, the restore alone runs (@attackable on, @telerealm 0)', async () => {
+    for (const n of ['ml-density-0', 'ml-density-50', 'ml-density-100']) expect(restorable(loadScenario(n)), n).toBe(true);
+    expect(restorable(loadScenario('holtburg-town-view'))).toBe(false);
+    const r = realmWorld({ start: 105, lagWaits: 1 });
+    const calls: string[] = [];
+    const deps = { goto: async () => { calls.push('goto'); return { arrived: true }; }, cleanup: async () => { calls.push('cleanup'); return { remaining: 0 }; }, sweep: async () => { calls.push('sweep'); return { remaining: 0 }; }, log: () => undefined, err: () => undefined };
+    expect(await restoreSession(r.page, { crowds: ['ml-density-50', 'ml-density-0'], sweep: true, restore: true, home: 'town-noon' }, [loadScenario('ml-density-50'), loadScenario('ml-density-0')], null, deps)).toBe(0);
+    expect(calls).toEqual([]);
+    expect(sends(r.calls).filter((c) => c !== '@realm')).toEqual(['@attackable on', '@telerealm 0']);
   });
   it('restoreRealmTask: a `before` list goes first, in order; an unset list changes nothing', async () => {
     const r = realmWorld({ start: 0 });
