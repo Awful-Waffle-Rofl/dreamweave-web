@@ -108,7 +108,7 @@ const HOOK = `(() => {
 
 async function main(): Promise<void> {
   // --create-char <name>: a fresh account lands on character-create; make one.
-  const s = await enterWorld({ cb: 'probe-effects', createCharacter: arg('create-char') });
+  const s = await enterWorld({ clean: !!arg('create-char'), cb: 'probe-effects', createCharacter: arg('create-char') });
   const page = s.page;
   // --console <regex>: echo matching page console lines (e.g. 'PlayEffect|HearSpeech').
   if (arg('console')) {

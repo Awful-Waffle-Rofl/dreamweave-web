@@ -500,15 +500,17 @@ describe('a cast at a target behind you: faced at the turn rate first', () => {
     for (let t = 0; t < 6000; t += 100) { await vi.advanceTimersByTimeAsync(100); heads.push({ t: host.now(), h: yawToCompass(host.me.yaw) }); api.tick(); }
   }
 
-  it('steerTurns: turns the 180 degrees at the standing rate (about 2 s), casts after facing, never before', async () => {
+  it('steerTurns: turns the 180 degrees at the hold-run turn rate (about 1.3 s), casts after facing, never before', async () => {
     await castAt(true);
     expect(casts.length).toBeGreaterThan(0);
-    // 180 degrees at 86 degrees/s, less the FACE_WITHIN_DEG already counted as facing: about 1.9 s, never the first tick.
-    expect(casts[0].at).toBeGreaterThan(1500);
+    // 180 degrees at 129 degrees/s (a player's A / D with the default Run hold key, standing), less the FACE_WITHIN_DEG already counted
+    // as facing: about 1.3 s, never the first tick.
+    expect(casts[0].at).toBeGreaterThan(1100);
+    expect(casts[0].at).toBeLessThan(1800);
     expect(Math.abs(turned(casts[0].heading, 0))).toBeLessThanOrEqual(FACE_WITHIN_DEG);
     let maxStep = 0;
     for (let i = 1; i < heads.length; i++) maxStep = Math.max(maxStep, Math.abs(turned(heads[i - 1].h, heads[i].h)));
-    expect(maxStep).toBeLessThanOrEqual(turnRateDegPerS(false) * 0.1 + FACE_WITHIN_DEG + 1e-6);
+    expect(maxStep).toBeLessThanOrEqual(turnRateDegPerS(true) * 0.1 + FACE_WITHIN_DEG + 1e-6);
     expect(maxStep).toBeGreaterThan(0);
   });
 

@@ -33,7 +33,7 @@
  *
  *   BASE=http://localhost:5477/ ACCT=testacjs3 npx tsx tools/probe-portal-walk-in.ts [scenario ...]
  *
- * Uses its own deleted-at-exit browser profile (createRunProfile) and deletes
+ * Uses the persistent profile of AC_BROWSER_PROFILE_DIR when set, else its own deleted-at-exit browser profile (createRunProfile), and deletes
  * its spawns at the end (deleteSpawnsNear). Never run it on testacjs.
  */
 import { chromium, type Page } from 'playwright';

@@ -131,7 +131,7 @@ async function main(): Promise<void> {
 
   // chargen — a taken name on B's account.
   if (want('chargen')) {
-  const cs = await enterCharSelect({ cb: 'sweep1006-chargen', url: gameUrl({ cb: 'sweep1006-chargen', autoenter: false, env: { ...process.env, AC_ACCOUNT: 'fxprobe2', AC_PASSWORD: 'fxprobe2' } }) } as never);
+  const cs = await enterCharSelect({ clean: true, cb: 'sweep1006-chargen', url: gameUrl({ cb: 'sweep1006-chargen', autoenter: false, env: { ...process.env, AC_ACCOUNT: 'fxprobe2', AC_PASSWORD: 'fxprobe2' } }) } as never);
   try {
     const chatBefore = (await chatLines(cs.page)).length;
     await cs.page.evaluate(`(() => { const ui = window.__ac.gameUI; ui.showCharacterCreate(); ${PROBE_CHARGEN_REOPEN_JS} })()`);

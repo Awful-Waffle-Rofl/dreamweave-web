@@ -45,7 +45,7 @@ let salt = '';
 async function main(): Promise<void> {
   let bridge = startBridge();
   await new Promise((r) => setTimeout(r, 4000));
-  const { browser, page } = await openSession({ ...sessionArgs() });
+  const { browser, page } = await openSession({ clean: true, ...sessionArgs() });
   const lines: string[] = [];
   page.on('console', (m) => { const t = m.text(); if (/\[AC\] ACE|login_retry|retry|refus|connection failure|ServerDied|Disconnected/i.test(t)) { lines.push(t); console.log(`  [page] ${t.slice(0, 200)}`); } });
   try {

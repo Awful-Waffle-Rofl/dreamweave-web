@@ -29,7 +29,7 @@
  * Usage: npx tsx tools/hitch-probe.ts [--stops Arwic,Cragstone] [--min-ms 100] [--gpu] [--attach http://127.0.0.1:9345] [--profiler-settle-ms 2000]
  *          [--run 60 --steady 20 --yaw 90 --throttle 4] [--draw-distance 3] [--pin-adapt]
  *          [--run SECS --autoplay patrol|patrol-nocombat|fight [--zone-wait 10]] [--start '@teleloc 0x86020115 [190 -240 -11.5] 1 0 0 0']
- *          [--eval 'js run once after arrival (A/B toggles)'] [--tag name]
+ *          [--eval 'js run once after arrival (A/B toggles)'] [--tag name] [--require god] [--require 'wielded:<item name>'] [--require 'level>=N']
  *   --autoplay MODE    (MODE = patrol | patrol-nocombat | fight; auto-play Phase 0; needs --run SECS; the worker scope doc, section 4) in place of the steady and run phases, turn auto-play
  *                      on through the `?diag=1` hook `__ac.autoPlayRun(attack, nav)` (it goes through the auto-play guards: refused inside a Thread or
  *                      when auto-play is not allowed, which ends the run with exit 3), record for SECS seconds under --throttle, turn it off. The
@@ -88,6 +88,13 @@
  *                      Spans nest (ap:graph runs inside ap:route and the tour's first slice), so do not add them to each other. Percentiles are the
  *                      probe's own (sorted, index floor(p * n)); the math is tools/lib/autoplay-probe-lib.ts. Start where the mode has something
  *                      to do: patrol in a dungeon with `--start` (the turn-on tour is the point), fight in the autoplay-fight scenario's spot.
+ *   --require REQ      (repeatable) the character state this run depends on, checked ONCE right after login and before any teleport or measurement
+ *                      (tools/lib/required-state.ts; one page read, no round trips). REQ = `god` (level 999 and max health >= 90000), `wielded:<item name>`
+ *                      (that item in a main-hand slot) or `level>=N`. A failed `god` is repaired once (`@god`, wait up to 10 s for the page to show it, re-check);
+ *                      `wielded` and `level` are check-only. `@ungod` is never sent, and a `god` repair is NOT recorded as owed: `--require god` leaves the character in god mode on purpose. A null / zero read or a not-yet-wielded item is polled for up to 5 s before judging, and `@god` is never sent on a null read. The result is the JSON `requiredState` { before, after, applied } (absent
+ *                      without --require). Still not satisfied: nothing is measured, exit 8. The test account is shared, so another tool can change god mode
+ *                      between runs: any run that depends on character state must pass --require. `--autoplay patrol` / `fight` (combat on) without
+ *                      --require prints a warning. An unparseable REQ is a usage error (exit 2).
  *   --draw-distance N  set Landscape Draw Distance (the reporter's adaptive steps had it at 3).
  *   --pin-adapt        stop dynamic resolution from changing ratio / distance during the
  *                      measured phases (A/B runs need the same load on both sides).
@@ -143,6 +150,7 @@
  * --start is ONE value applied to every stop: with more than one stop the probe warns that every stop starts at the same location, and each autoplay report
  * records the command actually used (`startUsed`, `--start` or `@telepoi <stop>`). A detected teleport also carries `jump.lastGood` and `jump.firstBad`, the raw
  * position samples on either side of the jump (the saved `path` keeps every fourth sample only).
+ * Exit 8: a `--require` state was not satisfied after login (nothing was measured; the before / after checks are printed as JSON on stderr).
  * Exit 6: a death or teleport inside the 2 s turn-on window of ANY stop of an --autoplay run (the report is still written, marked invalid); exit 7: a patrol
  * stop that never ran (see above), when no stop is in the 6 case. A teleport marks
  * `invalid` with `kind: 'teleport'` ('death', 'not-running' or 'mixed' when the invalid stops differ, see above) and `stops` (a session fault has no `kind`): the auto-play statistics stand over `statsWindow`, but the whole-phase sections
@@ -158,6 +166,7 @@ import { resolve } from 'node:path';
 import type { Page } from 'playwright';
 import { REPO, adminCommand, enterWorld, gameUrl, sessionArgs, watchSessionEvents } from './lib/game-session.ts';
 import { profileArea } from './lib/profile-area.ts';
+import { REQUIREMENT_USAGE, REQUIRED_STATE_EXIT, ensureRequiredState, formatStateResult, parseRequirements, requiredStateReport, type EnsureResult } from './lib/required-state.ts';
 import { formatRenderer, readRenderer, type RendererRecord } from './lib/perf-renderer.ts';
 import { parseAutoplayMode, parseZoneWait, watchDeaths, watchCombat, autoplayLabel, zoneWaitDecision, type ZoneObservation, assembleHitchReport, buildAutoplayReport, startWarning, invalidMessage, teleportRunVerdict, runFlags, RIBBON_GRAPH_THRESHOLD_MS, type ApMeasure } from './lib/autoplay-probe-lib.ts';
 import { CONTENT_SIZE_JS, FIRST_DRAW_UPLOADS_JS, HITCH_PROBE_PAGE_SCRIPTS, INVALID_RUN_EXIT, classifySession, firstFatalSince, measureWindowOf, teleportWaitState, WARM_TIMELINE_JS, firstDrawInWindow, contentSizeInWindow, firstStateStart, overlapsContentRead, tagArg, timelineDropped, timelineInWindow, warmTimelineSummary, type ContentSize, type ContentSizeSample, type WarmTimelineDump } from './lib/perf-measure-lib.ts';
@@ -197,6 +206,18 @@ const START = arg('start');
 const THROTTLE_ARRIVE = args.includes('--throttle-arrive');
 const throttleErr = throttleUsageError(THROTTLE, RUN_SECS, THROTTLE_ARRIVE);
 if (throttleErr) { console.error(`[hitch-probe] ${throttleErr}`); process.exit(2); }
+// `--require` (repeatable): the character state this run depends on (tools/lib/required-state.ts), checked after login and before anything else.
+const requireValues: string[] = [];
+for (let i = 0; i < args.length; i++) {
+  if (args[i] !== '--require') continue;
+  const v = args[i + 1];
+  if (v === undefined || v.startsWith('--')) { console.error(`[hitch-probe] --require needs a value. Usage: ${REQUIREMENT_USAGE}`); process.exit(2); }
+  requireValues.push(v);
+}
+const requireParsed = parseRequirements(requireValues);
+if (requireParsed.errors.length) { for (const e of requireParsed.errors) console.error(`[hitch-probe] ${e}`); process.exit(2); }
+const REQUIREMENTS = requireParsed.ok;
+if (AUTOPLAY && AUTOPLAY_COMBAT && !REQUIREMENTS.length) console.warn(`[hitch-probe] WARNING: --autoplay ${AUTOPLAY} runs with combat on and no --require was given: a character that is not in god mode (or has no weapon) dies or idles and the run measures that. Pass --require god --require 'wielded:<weapon>'.`);
 const PANEL_KEYS = ['F12', 'F8', 'F9', 'F5', 'F6', 'F3', 'F4', 'F10', 'F11'];
 
 // This tool documents remote (production) runs, so a non-local target is a warning, not a refusal.
@@ -204,7 +225,7 @@ const targetErr = localTargetError(gameUrl({ role: 'perf' }));
 if (targetErr) console.warn(`[hitch-probe] WARNING: non-local target (${targetErr}). This tool sends admin commands (@telepoi, @create, soak chat) to that server.`);
 // The perf tools' own account (PERF_ACCOUNT; AC_ACCOUNT overrides), claimed before the login (tools/lib/account-lock.ts).
 // --attach / AC_ATTACH (sessionArgs): drive an already-running browser, e.g. Windows Edge on the real GPU from WSL.
-const { browser, page } = await enterWorld({ ...sessionArgs(), role: 'perf', needsStaff: true });
+const { browser, page, profileMode } = await enterWorld({ ...sessionArgs(), role: 'perf', needsStaff: true });
 const cdp = await page.context().newCDPSession(page);
 const session = watchSessionEvents(page);
 // `--autoplay`: the wall-clock times of the page's `[AC] Player died (ACE mode)` console lines (a death is otherwise only seen as the respawn's position jump); mapped to page times after the run.
@@ -215,6 +236,18 @@ const combatWatch = AUTOPLAY ? watchCombat(page) : null;
 let rendererRecord: RendererRecord | null = null;
 try { rendererRecord = await readRenderer(page); console.log(`[hitch-probe] in world; renderer ${formatRenderer(rendererRecord)}`); }
 catch (e) { console.warn(`[hitch-probe] could not read the renderer string: ${(e as Error).message.split('\n')[0]}`); }
+// `--require`: check (and for god, repair once) right after login, before any teleport, probe or measurement.
+let requiredState: EnsureResult | null = null;
+if (REQUIREMENTS.length) {
+  requiredState = await ensureRequiredState(page, REQUIREMENTS);
+  console.log(formatStateResult('before', requiredState.before));
+  if (requiredState.applied.length) console.log(formatStateResult(`after ${requiredState.applied.join(' ')}`, requiredState.after));
+  if (!requiredState.after.ok) {
+    console.error(`[hitch-probe] required state not satisfied after login; nothing was measured (exit ${REQUIRED_STATE_EXIT}). ${JSON.stringify({ requiredState: requiredStateReport(requiredState) })}`);
+    await browser.close().catch(() => {});
+    process.exit(REQUIRED_STATE_EXIT);
+  }
+}
 /**
  * `--autoplay` preflight: poll the page's Thread zone (`__ac.autoPlayZone()`) until it is outside, for up to --zone-wait; fail fast otherwise
  * (zoneWaitDecision). Run once in world before anything else, and again after the --start teleport (which can reset the zone to unknown).
@@ -661,7 +694,7 @@ for (const [k, v] of Object.entries(arriveCadence)) console.log(`  ${k.padEnd(22
 console.log('\nlong frames per phase (>= ' + MIN_MS + ' ms):'); for (const [k, v] of perPhase) console.log(`  ${k.padEnd(22)} ${v.n}  max ${Math.round(v.max)} ms`);
 mkdirSync(resolve(REPO, 'verification/perf'), { recursive: true });
 const file = resolve(REPO, `verification/perf/hitch-${new Date().toISOString().replace(/[:.]/g, '-')}${TAG ? '-' + TAG : ''}.json`);
-writeFileSync(file, JSON.stringify(assembleHitchReport({ startedAt: STARTED_AT, renderer: rendererRecord, invalid, measureWindow: { start: new Date(measureStartWall).toISOString(), end: new Date(measureEndWall).toISOString() }, sessionEvents, loginCompleteTimeouts, phaseAttribution: 'start', frameAttribution: { rafGaps: 'start', frameStepPhases: 'end', positions: 'sample' }, profileMapping: clock.mapping, profileClockOffsetMs: +clock.offsetMs.toFixed(3), endTimeInBracket: clock.endTimeInBracket, profileSamplesClamped, profilerStartMs: +profilerStartMs.toFixed(1), settleMs: PROFILER_SETTLE_MS, startBracket: { t0Page, t1Page }, stopBracket, profileStartAnchorDeltaMs: +profileStartAnchorDeltaMs.toFixed(1), phaseChanges, stops: STOPS, minMs: MIN_MS, run: RUN_SECS, steady: STEADY_SECS, yaw: YAW_DEG, throttle: THROTTLE, drawDistance: DRAW_DISTANCE, pinAdapt: PIN_ADAPT, eval: EVAL ?? null, url: pageUrl, summaries, arrive, arriveCadence, arriveCoveredCadence, coverSplit: { all: coverSplit(report), perPhase: Object.fromEntries([...new Set(report.map((r) => r.phaseAtStart))].map((p) => [p, coverSplit(report.filter((r) => r.phaseAtStart === p))])) }, path: pos.filter((q, i) => i % 4 === 0).map((q) => ({ phase: q.phase, t: Math.round(q.t), x: Math.round(q.x), z: Math.round(q.z) })), longTasks: lt.map((e) => ({ phase: e.phase, phaseAtStart: e.phaseAtStart, start: Math.round(e.start), dur: Math.round(e.dur) })), report, progs }, AUTOPLAY ? autoplayLabel(AUTOPLAY, AUTOPLAY_COMBAT) : null, autoplayReports), null, 1) + '\n');
+writeFileSync(file, JSON.stringify(assembleHitchReport({ startedAt: STARTED_AT, renderer: rendererRecord, profile: { mode: profileMode }, invalid, measureWindow: { start: new Date(measureStartWall).toISOString(), end: new Date(measureEndWall).toISOString() }, sessionEvents, loginCompleteTimeouts, phaseAttribution: 'start', frameAttribution: { rafGaps: 'start', frameStepPhases: 'end', positions: 'sample' }, profileMapping: clock.mapping, profileClockOffsetMs: +clock.offsetMs.toFixed(3), endTimeInBracket: clock.endTimeInBracket, profileSamplesClamped, profilerStartMs: +profilerStartMs.toFixed(1), settleMs: PROFILER_SETTLE_MS, startBracket: { t0Page, t1Page }, stopBracket, profileStartAnchorDeltaMs: +profileStartAnchorDeltaMs.toFixed(1), phaseChanges, stops: STOPS, minMs: MIN_MS, run: RUN_SECS, steady: STEADY_SECS, yaw: YAW_DEG, throttle: THROTTLE, drawDistance: DRAW_DISTANCE, pinAdapt: PIN_ADAPT, eval: EVAL ?? null, url: pageUrl, summaries, arrive, arriveCadence, arriveCoveredCadence, coverSplit: { all: coverSplit(report), perPhase: Object.fromEntries([...new Set(report.map((r) => r.phaseAtStart))].map((p) => [p, coverSplit(report.filter((r) => r.phaseAtStart === p))])) }, path: pos.filter((q, i) => i % 4 === 0).map((q) => ({ phase: q.phase, t: Math.round(q.t), x: Math.round(q.x), z: Math.round(q.z) })), longTasks: lt.map((e) => ({ phase: e.phase, phaseAtStart: e.phaseAtStart, start: Math.round(e.start), dur: Math.round(e.dur) })), report, progs }, AUTOPLAY ? autoplayLabel(AUTOPLAY, AUTOPLAY_COMBAT) : null, autoplayReports, requiredState ? requiredStateReport(requiredState) : undefined), null, 1) + '\n');
 console.log('wrote', file);
 if (invalid) {
   console.error(`[hitch-probe] ${invalidMessage(invalid, file)}`);

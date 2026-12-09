@@ -12,7 +12,7 @@ import { openSession, gameUrl, sessionArgs, waitForCharSelect } from './lib/game
 const OUT = process.env.OUT ?? '/tmp/beforeunload-chargen';
 
 async function main(): Promise<void> {
-  const { browser, page } = await openSession({ ...sessionArgs(), viewport: { width: 1280, height: 800 } });
+  const { browser, page } = await openSession({ clean: true, ...sessionArgs(), viewport: { width: 1280, height: 800 } });
   try {
     const extra = process.env.AC_EXTRA ? `&${process.env.AC_EXTRA}` : '';
     await page.goto(`${gameUrl({ autoenter: false, cb: 'beforeunload' })}${extra}`, { waitUntil: 'domcontentloaded' });

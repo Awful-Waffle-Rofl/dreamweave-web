@@ -381,7 +381,7 @@ describe('engage range by the weapon in use, live', () => {
     host.inv = bowInv; // the bow is put on during the leg: the walk's own check reads the range of what is wielded now
     host.add({ guid: 0x80005103, name: 'Drudge Skulker', itemType: 0x10, objectDescFlags: 0x10, x: host.me.x, y: host.me.y + 25 });
     await step(3000);
-    expect(api.routine.history().join('\n')).toMatch(/route walk broken off: Drudge Skulker 25 m away is within Monster Range \(54 m\)/);
+    expect(api.routine.history().join('\n')).toMatch(/route walk broken off: Drudge Skulker 24 m away is within Monster Range \(54 m\)/); // placed 25 m off: the faster turn (hold-run rate) puts the run's first metre in before the break-off
     expect(attacked(0x80005103), api.routine.history().join('\n')).toBe(true);
   });
 

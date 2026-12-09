@@ -2,7 +2,7 @@
  * ERA.dm-support live probe (docs/dark-majesty-support.md): drive the real
  * launcher (no URL login) into a world of another era, follow the era reload
  * and check the client lands in that world with that era's DATs. Headless
- * SwiftShader, one fresh browser profile per run.
+ * SwiftShader, one fresh browser profile per run (`clean: true`: a persistent profile would remember the world entered).
  *
  *   npx tsx tools/probe-era-switch.ts --base http://localhost:3010/ --bridge ws://localhost:9190 \
  *     --account eraprobe1 --password pw --out /tmp/era [--custom ws://localhost:9090] [--revisit]
@@ -57,7 +57,7 @@ const log = (s: string) => { console.log(`[era ${new Date().toISOString().slice(
 // memory and refuses the classic files (~1.2 GB) on top of the end-of-retail
 // cache (QuotaExceededError at ~2.2 GB, 2026-10-06).
 // Deleted at exit, on a signal or a crash (tools/lib/temp-profile.ts): it holds the streamed/whole DATs (1-2 GB).
-const profile = createRunProfile('acjs-era-probe-', { tool: 'probe-era-switch' });
+const profile = createRunProfile('acjs-era-probe-', { tool: 'probe-era-switch', clean: true });
 const browser = await chromium.launchPersistentContext(profile.dir, { args: SWIFTSHADER_ARGS, viewport: { width: 1280, height: 720 } });
 profile.setCloser(() => browser.close());
 const page = browser.pages()[0] ?? await browser.newPage();
