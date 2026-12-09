@@ -393,7 +393,7 @@ import { clearWieldOnContainIn, containInLeavesPlayer, removeItemLeavingPlayer }
 import { dropDeletedOwnedItem, releaseOwnedItem } from './player/deletedOwnedItem.js';
 import { orderSidePacks } from './player/sidePackOrder.js';
 import { BODY_LIVE_MS, livePlace } from './agent/livePlace.js';
-import { serverMoveBodyStep, serverMoveTurning, type MoveToDrive } from './player/ServerMoveBody.js';
+import { serverMoveBodyStep, wireServerTurnGate, type MoveToDrive } from './player/ServerMoveBody.js';
 import { stepPlayerMovement, stepMoveToMotion, type MovementServices, type MovementCreatureObstacles } from './player/OutdoorMovement.js';
 import { addCreatureObstacles } from './world/CreatureCollision.js';
 import { jumpLaunchVelocity } from './player/JumpLaunch.js';
@@ -4019,10 +4019,9 @@ async function main() {
   // loop turns into movement and the controller's input.
   const playerMoveToMotion = readyMotion();
   let playerMoveTo: MoveToManager | null = null;
-  const serverTurnRunning = (): boolean => serverMoveTurning(playerMoveTo?.isMovingTo() ?? false, playerMoveToMotion);
   // An agent steer target never turns the body while a server MoveTo / TurnTo does (CameraController.serverMoveActive): only while its
   // turn command runs (playerMoveToMotion.turn, the one serverMoveBodyStep turns the body by), not in a stationary phase of the move.
-  cameraController.serverMoveActive = serverTurnRunning;
+  wireServerTurnGate(cameraController, () => playerMoveTo, playerMoveToMotion);
   /** Our character's StickyManager (player/LocalSticky.ts): a server swing's / a charge's stick to its target. */
   let localSticky: LocalPlayerSticky | null = null;
   /**

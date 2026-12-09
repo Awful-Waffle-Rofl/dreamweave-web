@@ -16,7 +16,6 @@
  *    So the server's turn is 1.5 rad/s x speed x 1.5 (Run hold key). The body is not turned in one step unless a StickyManager
  *    (StickyManager::adjust_offset @ 00555430) sets the heading to face its target, which retail does as a whole-difference snap.
  */
-import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as THREE from 'three';
 import { PLAYER_TURN_RATE_RAD_S, RUN_TURN_FACTOR } from '@ac/shared';
@@ -25,7 +24,7 @@ import { mapCoordsText } from '../packages/renderer/src/agent/RoutineEngine.ts';
 import { CameraController } from '../packages/renderer/src/scene/CameraController.js';
 import { HOLD_RUN_TURN_FACTOR, TURN_RATE_RAD_S, turnRateDegPerS, turnRateRadPerS } from '../packages/renderer/src/dreamweave/autoplay/steer.ts';
 import { MoveToManager, MoveFlag, PLAYER_TURN_OMEGA, defaultMovementParams, type MoveToHost } from '../packages/renderer/src/controllers/MoveToManager.js';
-import { serverMoveBodyStep, serverMoveTurning } from '../packages/renderer/src/player/ServerMoveBody.js';
+import { serverMoveBodyStep, serverMoveTurning, wireServerTurnGate } from '../packages/renderer/src/player/ServerMoveBody.js';
 import { adjustMotion, applyInterpretedMotion, removeInterpretedMotion, readyMotion, HoldKey } from '../packages/renderer/src/world/RemoteMotion.js';
 import { headingForYaw } from '../packages/renderer/src/world/Heading.js';
 import { DungeonCollision } from '../packages/renderer/src/world/DungeonCollision.js';
@@ -244,9 +243,19 @@ describe('a server turn-for-action turns at 1.5 rad/s x the wire speed x the Run
     expect(serverMoveTurning(false, { turn: 0x6500000d })).toBe(false);
   });
 
-  it('main.ts wires the camera gate through serverMoveTurning over our character\'s MoveToManager and its motion (source pin)', () => {
-    const src = readFileSync(new URL('../packages/renderer/src/main.ts', import.meta.url), 'utf8');
-    expect(src).toContain('const serverTurnRunning = (): boolean => serverMoveTurning(playerMoveTo?.isMovingTo() ?? false, playerMoveToMotion);');
-    expect(src).toContain('cameraController.serverMoveActive = serverTurnRunning;');
+  it('wireServerTurnGate (main.ts\'s wiring): the camera\'s gate reads our character\'s manager and motion live', () => {
+    const cam = new CameraController(new THREE.PerspectiveCamera());
+    const motion = readyMotion();
+    let moveTo: { isMovingTo(): boolean } | null = null; // the manager does not exist yet when main.ts wires the camera
+    wireServerTurnGate(cam, () => moveTo, motion);
+    expect(cam.serverMoveActive).not.toBeNull();
+    expect(cam.serverMoveActive!()).toBe(false);
+    let moving = true;
+    moveTo = { isMovingTo: () => moving };
+    expect(cam.serverMoveActive!()).toBe(false); // active but no turn command
+    motion.turn = 0x6500000d;
+    expect(cam.serverMoveActive!()).toBe(true);
+    moving = false;
+    expect(cam.serverMoveActive!()).toBe(false);
   });
 });
