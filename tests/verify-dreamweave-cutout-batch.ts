@@ -34,7 +34,7 @@ import {
 } from '../packages/renderer/src/dreamweave/perf/cutoutBatch.js';
 import { installObjectBatch } from '../packages/renderer/src/dreamweave/perf/objectBatch/index.js';
 import {
-  CLIP_BATCH_RENDER_ORDER, CLIP_LATCH_FRAMES, ObjectBatchRegistry, type MaterialBatchGate,
+  CLIP_BATCH_RENDER_ORDER, CLIP_LATCH_FRAMES, CLIP_LATCH_MAX_DOUBLINGS, ObjectBatchRegistry, clipLatchFrames, type MaterialBatchGate,
 } from '../packages/renderer/src/dreamweave/perf/objectBatch/ObjectBatchRegistry.js';
 import { OBJECT_BATCH_PROXY_LAYER } from '../packages/renderer/src/dreamweave/perf/objectBatch/proxyLayer.js';
 import { clipBandOrderFree, materialClassVerdict, meshReason } from '../packages/renderer/src/dreamweave/perf/objectBatch/eligibility.js';
@@ -501,6 +501,35 @@ describe('cut-out batch: the batch material and the draw', () => {
       r.registry.beginFrame();
       expect(r.registry.isBatched(c)).toBe(true);
       expect(r.registry.stats().clipLatched).toBe(false);
+    } finally { console.warn = warn; }
+  });
+
+  it('a repeated latch backs off (120, 240, ... frames) while the gate stays open; the gate closing resets the back-off', () => {
+    expect([1, 2, 3, 7, 8, 50].map(clipLatchFrames)).toEqual([120, 240, 480, 7680, 7680, 7680]);
+    expect(clipLatchFrames(1 + CLIP_LATCH_MAX_DOUBLINGS)).toBe(CLIP_LATCH_FRAMES * 2 ** CLIP_LATCH_MAX_DOUBLINGS);
+    const r = rig();
+    const c = part(clipMaterial());
+    addObject(r, [c]);
+    r.registry.beginFrame();
+    const batch = r.registry.instanceOf(c)!.batch;
+    const inexactMat = new THREE.MeshLambertMaterial(); inexactMat.alphaToCoverage = false;
+    const drew = () => batch.onAfterRender({} as THREE.WebGLRenderer, r.scene, new THREE.Camera(), batch.geometry, inexactMat, null as never);
+    /** Frames until the clip classes are batched again after a latch. */
+    const heldFor = (): number => { let n = 0; do { r.registry.beginFrame(); n++; } while (!r.registry.isBatched(c) && n < 100_000); return n; };
+    const warn = console.warn; console.warn = () => {};
+    try {
+      drew(); expect(heldFor()).toBe(CLIP_LATCH_FRAMES);
+      drew(); expect(heldFor()).toBe(2 * CLIP_LATCH_FRAMES); // the cause persists: twice as long
+      drew(); expect(heldFor()).toBe(4 * CLIP_LATCH_FRAMES);
+      // A 10k-frame persistent cause, one inexact draw each time the classes come back: a handful, not one per 120 frames.
+      let frames = 0, draws = 0;
+      while (frames < 10_000) { drew(); draws++; frames += heldFor(); }
+      expect(draws).toBeLessThanOrEqual(6);
+      // The gate closes and opens: the back-off starts over.
+      r.gate.exact = false; r.registry.beginFrame();
+      r.gate.exact = true; r.registry.beginFrame();
+      expect(r.registry.isBatched(c)).toBe(true);
+      drew(); expect(heldFor()).toBe(CLIP_LATCH_FRAMES);
     } finally { console.warn = warn; }
   });
 

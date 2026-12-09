@@ -50,7 +50,7 @@ function fakePage(bug: Bug, opts: { behind?: boolean } = {}) {
   creatures[0].mesh.matrixWorld.elements[14] = opts.behind ? 4 : -4;
   const fb = new Uint8Array(W * H * 4);
   const sw: Record<'walk' | 'off' | 'lod' | 'cut', boolean | null> = { walk: null, off: null, lod: null, cut: null };
-  const counters = { walks: 0, skipped: 0, evaluated: 0, clip: 0 };
+  const counters = { walks: 0, skipped: 0, evaluated: 0, clip: 0, plain: 0 };
   const on = (k: 'walk' | 'off' | 'lod' | 'cut'): boolean => sw[k] ?? true;
   const raf: Array<(t: number) => void> = [];
   let drawn = 0;
@@ -93,7 +93,7 @@ function fakePage(bug: Bug, opts: { behind?: boolean } = {}) {
   function animate(_t: number): void {
     (g.window as { requestAnimationFrame(cb: (t: number) => void): number }).requestAnimationFrame(animate);
     if (on('lod')) counters.skipped += 2; else counters.evaluated += 2;
-    if (on('cut')) counters.clip += 4;
+    if (on('cut')) { counters.clip += 4; counters.plain += 2; }
     if (bug === 'camera-ease') sm.camera.position.v[0] += 1e-9; // the viewer frame still easing at dt 0
     if (bug === 'visibility-reset') for (const c of creatures) c.mesh.visible = true; // the frame step re-derives every root's visible (applyVisibility)
     if (bug === 'offscreen-hides' && on('off')) sm.hideForDraw = creatures[0];
@@ -103,7 +103,7 @@ function fakePage(bug: Bug, opts: { behind?: boolean } = {}) {
     setCreatureWalk: (v?: boolean | null) => { if (v !== undefined) sw.walk = v; const walks = counters.walks; counters.walks = 0; return { on: on('walk'), override: sw.walk, walks }; },
     setOffscreenObjects: (v?: boolean | null) => { if (v !== undefined && g.__throwSetOff) throw new Error('setOffscreenObjects threw'); if (v !== undefined) sw.off = v; return { on: on('off'), failed: false, override: sw.off, suppressedNow: on('off') ? 1 : 0 }; },
     setLodFast: (v?: boolean | null) => { if (v !== undefined) sw.lod = v; const r = { on: on('lod'), override: sw.lod, skipped: counters.skipped, evaluated: counters.evaluated }; counters.skipped = 0; counters.evaluated = 0; return r; },
-    setCutoutBatch: (v?: boolean | null) => { if (v !== undefined) sw.cut = v; const r = { on: on('cut'), override: sw.cut, wired: true, clipInstances: counters.clip, plainInstances: 0, instances: counters.clip }; counters.clip = 0; return r; },
+    setCutoutBatch: (v?: boolean | null) => { if (v !== undefined) sw.cut = v; const r = { on: on('cut'), override: sw.cut, wired: true, clipInstances: counters.clip, plainInstances: counters.plain, instances: counters.clip + counters.plain }; counters.clip = 0; counters.plain = 0; return r; },
     setPlayerYaw: () => 0,
   };
   const objects = new Map(creatures.map((c) => [c.guid, c]));
@@ -150,7 +150,7 @@ const rect = (c: Creature): [number, number, number, number] => [c.rect[0], H - 
     s.injected?.guid === 1 && s.injected?.count === 3 && s.cmp.injVsOff!.n === p.creatures.reduce((a, c) => a + areaOf(c), 0) && s.cmp.injVsOff!.n >= INJ_MIN_PIXELS, JSON.stringify({ inj: s.injected, d: s.cmp.injVsOff, c1: c1.guid }));
   check('honest switches: each capture frame rendered the world once', Object.values(s.arms).every((a) => a!.renders === 1));
   check('honest switches: the arms took their switch states and the work counters read the capture frame only', s.arms.ALL!.walks === 3 && s.arms.OFF!.walks === 0 && s.arms.LOD!.lodSkipped === 2 && s.arms.LOD!.lodEvaluated === 0 && s.arms.OFF!.lodEvaluated === 2 && s.arms.OFFSCREEN!.suppressed === 1
-    && s.arms.CUT!.cutInstances === 4 && s.arms.OFF!.cutInstances === 0 && s.arms.CUT!.cutOn && !s.arms.LOD!.cutOn, JSON.stringify(s.arms));
+    && s.arms.CUT!.cutClipInstances === 4 && s.arms.CUT!.cutPlainInstances === 2 && s.arms.OFF!.cutClipInstances === 0 && s.arms.OFF!.cutPlainInstances === 0 && s.arms.CUT!.cutOn && !s.arms.LOD!.cutOn, JSON.stringify(s.arms));
   check('the sample swallowed the loop\'s own re-registrations (still exactly one pending loop callback)', p.raf.length === queued, `${queued} -> ${p.raf.length}`);
   check('the sample put back the clock, the random stream, the switches and the hidden creature', p.perf.now === realNow && p.M().random === realRandom && p.sw.walk === null && p.sw.off === null && p.sw.lod === null && p.creatures.every((c) => c.mesh.visible) && p.sm.render === renderBefore && p.g.requestAnimationFrame === p.realRaf);
   check('judgeRun: identical samples with the control observed exit 0', judgeRun([s, s]).exitCode === 0, judgeRun([s, s]).summary);
@@ -199,11 +199,24 @@ const rect = (c: Creature): [number, number, number, number] => [c.rect[0], H - 
   // Wired, but the batch drew nothing in the CUT arm's capture frame (Classic, a suspended frame): CUT == OFF proves nothing.
   const p = installed('none');
   const real = (p.g.acDebug as { setCutoutBatch: (v?: boolean | null) => Record<string, unknown> }).setCutoutBatch;
-  (p.g.acDebug as { setCutoutBatch: (v?: boolean | null) => Record<string, unknown> }).setCutoutBatch = (v?: boolean | null) => ({ ...real(v), clipInstances: 0, instances: 0 });
+  (p.g.acDebug as { setCutoutBatch: (v?: boolean | null) => Record<string, unknown> }).setCutoutBatch = (v?: boolean | null) => ({ ...real(v), clipInstances: 0, plainInstances: 0, instances: 0 });
   const s = p.run<SampleResult>(task);
   const j = judgeSample(s);
   check('a CUT arm in which no cut-out batch drew is untrusted, naming it, and the run exits 3',
-    s.arms.CUT?.cutWired === true && s.arms.CUT?.cutInstances === 0 && j.verdict === 'untrusted' && /drew no cut-out batch/.test(j.reasons.join(' ')) && judgeRun([s]).exitCode === 3, JSON.stringify(j));
+    s.arms.CUT?.cutWired === true && s.arms.CUT?.cutClipInstances === 0 && j.verdict === 'untrusted' && /drew no clip batch and no plain batch/.test(j.reasons.join(' ')) && judgeRun([s]).exitCode === 3, JSON.stringify(j));
+}
+
+{
+  // Only the plain batch drew (the clip classes suspended or latched every frame): the clip batch, the order-dependent one, is unproven.
+  const p = installed('none');
+  const real = (p.g.acDebug as { setCutoutBatch: (v?: boolean | null) => Record<string, unknown> }).setCutoutBatch;
+  (p.g.acDebug as { setCutoutBatch: (v?: boolean | null) => Record<string, unknown> }).setCutoutBatch = (v?: boolean | null) => {
+    const r = real(v); return { ...r, clipInstances: 0, instances: r.plainInstances };
+  };
+  const s = p.run<SampleResult>(task);
+  const j = judgeSample(s);
+  check('a CUT arm in which only plain parts batched is untrusted, naming the clip batch, and the run exits 3',
+    s.arms.CUT?.cutClipInstances === 0 && (s.arms.CUT?.cutPlainInstances ?? 0) > 0 && j.verdict === 'untrusted' && /drew no clip batch \(only \d+ plain/.test(j.reasons.join(' ')) && judgeRun([s]).exitCode === 3, JSON.stringify(j));
 }
 
 {

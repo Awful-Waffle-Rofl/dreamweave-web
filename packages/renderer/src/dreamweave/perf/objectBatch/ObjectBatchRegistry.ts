@@ -73,8 +73,15 @@ export interface MaterialBatchGate {
   foreignTracked?: () => number;
 }
 
-/** Frames an inexact-draw latch holds the clip classes off before they try again (also re-armed by the gate closing). */
+/**
+ * Frames the first inexact-draw latch holds the clip classes off before they try again. Each further latch while the gate stays open
+ * doubles it (up to CLIP_LATCH_FRAMES * 2^CLIP_LATCH_MAX_DOUBLINGS, about two minutes at 60 fps), so a persistent cause lets out one
+ * inexact frame per back-off period, not one per CLIP_LATCH_FRAMES. The gate closing resets the back-off.
+ */
 export const CLIP_LATCH_FRAMES = 120;
+export const CLIP_LATCH_MAX_DOUBLINGS = 6;
+/** How long the `n`th latch (1-based) since the gate last closed holds the clip classes off. */
+export function clipLatchFrames(n: number): number { return CLIP_LATCH_FRAMES * 2 ** Math.min(Math.max(n - 1, 0), CLIP_LATCH_MAX_DOUBLINGS); }
 
 type ClassKind = 'array' | MaterialClassKind;
 export interface BatchRoot {
@@ -120,7 +127,7 @@ export interface ObjectBatchStats {
   /** Frames the clip classes were suspended for an order-dependent clip-band draw: met in the walk / outside the server objects. */
   clipConflictFrames: number;
   clipForeignConflictFrames: number;
-  /** Clip batch draws that went out without alpha-to-coverage and ONE / ZERO (each latches the clip classes off for CLIP_LATCH_FRAMES). */
+  /** Clip batch draws that went out without alpha-to-coverage and ONE / ZERO (each latches the clip classes off, see clipLatchFrames). */
   clipInexactDraws: number;
   /** The clip classes are latched off by an inexact draw right now. */
   clipLatched: boolean;
@@ -451,9 +458,11 @@ export class ObjectBatchRegistry {
   private plainAdmit = false;
   /** Order-dependent clip-band server-object parts the walk met shown this frame. */
   private walkConflicts = 0;
-  /** A clip draw went out inexact: clip classes stay off for CLIP_LATCH_FRAMES, or until the gate is seen closed and open again. */
+  /** A clip draw went out inexact: clip classes stay off for clipLatchFrames(count), or until the gate is seen closed and open again. */
   private clipLatched = false;
   private clipLatchedFrame = 0;
+  /** Latches since the gate was last seen closed (the back-off step). */
+  private clipLatchCount = 0;
   private clipConflictFrames = 0;
   private clipForeignConflictFrames = 0;
   private clipInexactDraws = 0;
@@ -524,9 +533,10 @@ export class ObjectBatchRegistry {
     if (!g) { this.clipAdmit = this.plainAdmit = false; return; }
     const on = g.switchOn();
     const exact = on && g.clipExact();
-    // The inexact-draw latch re-arms once the gate has been seen closed (a tier change, the switch, a debug flip), or after
-    // CLIP_LATCH_FRAMES (a transient cause: the next inexact draw latches again, at most one draw per CLIP_LATCH_FRAMES).
-    if (!exact || (this.clipLatched && this.frame - this.clipLatchedFrame >= CLIP_LATCH_FRAMES)) this.clipLatched = false;
+    // The inexact-draw latch re-arms once the gate has been seen closed (a tier change, the switch, a debug flip), which also resets the
+    // back-off, or after clipLatchFrames(count) (a transient cause; a persistent one latches again, each time for twice as long).
+    if (!exact) { this.clipLatched = false; this.clipLatchCount = 0; }
+    else if (this.clipLatched && this.frame - this.clipLatchedFrame >= clipLatchFrames(this.clipLatchCount)) this.clipLatched = false;
     // Plain classes take the same gate as clip (not the latch: that is about the clip draws' blend): Classic keeps today's draw path.
     this.plainAdmit = exact;
     this.clipAdmit = exact && !this.clipLatched;
@@ -587,7 +597,8 @@ export class ObjectBatchRegistry {
     if (!this.clipLatched) {
       this.clipLatched = true;
       this.clipLatchedFrame = this.frame;
-      if (this.clipInexactDraws === 1) console.warn(`[dw] cut-out batch drew without alpha-to-coverage / ONE-ZERO; clip classes off for ${CLIP_LATCH_FRAMES} frames or until the gate re-arms (further latches not logged)`);
+      this.clipLatchCount++;
+      if (this.clipInexactDraws === 1) console.warn(`[dw] cut-out batch drew without alpha-to-coverage / ONE-ZERO; clip classes off for ${CLIP_LATCH_FRAMES} frames (doubling on each repeat) or until the gate re-arms (further latches not logged; see clipInexactDraws)`);
     }
   }
 

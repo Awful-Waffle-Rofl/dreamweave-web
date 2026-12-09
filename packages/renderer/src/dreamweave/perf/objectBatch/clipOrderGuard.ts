@@ -13,9 +13,11 @@
  * Meshes prepared before the guard was installed (the terrain, scenery and static pools are built before the object batch) are taken
  * in by one `backfill` walk of the world scene at install.
  *
- * Not seen: a mesh built outside prepareSurfaceMesh; a mesh prepared before the install and out of the scene at that moment (a cached
- * template added later); and a mesh whose material became order-dependent after it was prepared (a fade on a non-server object).
- * All three are noted in the PR as residual risks.
+ * Not seen: a mesh built outside prepareSurfaceMesh, including a clone made after the install of a template prepared before it
+ * (Object3D.clone copies renderOrder and materials but never passes the hook; no such clone path for non-server meshes was found,
+ * the model, cell and instancer factories prepare each mesh); a mesh prepared before the install and out of the scene at that moment
+ * (a cached template added later); and a mesh whose material became order-dependent after it was prepared (a fade on a non-server
+ * object). All are noted in the PR as residual risks.
  */
 import * as THREE from 'three';
 import { CLIP_LIST_RENDER_ORDER, clipBandMeshHooks } from '../../../models/MaterialFactory.js';

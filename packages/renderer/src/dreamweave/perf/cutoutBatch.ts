@@ -14,8 +14,8 @@
  *     multisampled). Classic (the default tier) never holds it: there the clip list blends ONE / INVSRCALPHA in sorted order;
  *   - the clip classes are suspended for any frame in which an order-dependent clip-band draw is in the frame: a server-object part
  *     the registry walk meets (a faded copy, a Translucent clip-map surface), or one outside the server objects (clipOrderGuard.ts);
- *   - a clip batch draw that went out without alpha-to-coverage and ONE / ZERO latches the clip classes off for CLIP_LATCH_FRAMES
- *     (registry checkClipDraw).
+ *   - a clip batch draw that went out without alpha-to-coverage and ONE / ZERO latches the clip classes off, for CLIP_LATCH_FRAMES
+ *     doubling on each repeat while the gate stays open (registry checkClipDraw, clipLatchFrames).
  * The opaque map-less ("plain") classes draw in the opaque list, where order changes a pixel only on an exact depth tie (the clone's
  * material id and the batch's own instance sort can change which coplanar part wins). They take the same gate, so Classic keeps
  * today's draw path for every part.

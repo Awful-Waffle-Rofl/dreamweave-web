@@ -18387,8 +18387,9 @@ async function main() {
       /**
        * DreamWeave perf - A/B: the cut-out batch (dreamweave/perf/cutoutBatch.ts; `?cutoutbatch=0` is the page switch, and with it off at
        * install nothing is wired, `wired: false`). true / false force it, null hands it back to the page switch, no argument reports only;
-       * the flip takes effect on the next drawn frame. `clipInstances` / `frames` count since the last report (the perf-lab
-       * `cutout.batch.off` control reads clipInstances per frame).
+       * the flip takes effect on the next drawn frame. `instances` (clip + plain), `clipInstances`, `plainInstances`, `clipDrawingFrames`
+       * and `frames` count since the last report (the perf-lab `cutout.batch.off` control reads instances per frame; the pixel twin
+       * reads clip and plain apart).
        */
       setCutoutBatch: (on?: boolean | null) => {
         if (on !== undefined) setCutoutBatchOverride(on === null ? null : !!on);

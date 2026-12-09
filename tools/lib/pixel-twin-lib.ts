@@ -105,8 +105,11 @@ export interface ArmRecord {
   walkOn: boolean; offscreenOn: boolean; lodOn: boolean; cutOn: boolean; offscreenFailed: boolean;
   /** The cut-out batch is wired on the page (false: opened with ?cutoutbatch=0, its arm cannot differ). */
   cutWired: boolean;
-  /** Work the switches did in the capture frame: owned walks, roots suppressed, lod parts skipped / evaluated by the fast path, parts a cut-out batch drew (clip + plain). */
-  walks: number; suppressed: number; lodSkipped: number; lodEvaluated: number; cutInstances: number;
+  /**
+   * Work the switches did in the capture frame: owned walks, roots suppressed, lod parts skipped / evaluated by the fast path, and the
+   * parts a cut-out batch drew, clip-list and plain apart (the plain classes draw in frames the clip classes are suspended).
+   */
+  walks: number; suppressed: number; lodSkipped: number; lodEvaluated: number; cutClipInstances: number; cutPlainInstances: number;
 }
 
 export interface SampleResult {
@@ -281,7 +284,7 @@ export function sampleTwinTask(o: SampleOptions): string {
         if (fp2) { const d = drift(fpAll, fp2, T.bufs.ALL, buf); if (out.drift) out.drift.repeat = d; else out.drift = { repeat: d }; }
         out.arms[name] = { renders: n, walkOn: !!cw.on, offscreenOn: !!off.on, lodOn: !!lf2.on, cutOn: !!cut.on, offscreenFailed: !!off.failed,
           cutWired: !!cut.wired, walks: cw.walks | 0, suppressed: off.suppressedNow | 0, lodSkipped: lf2.skipped | 0, lodEvaluated: lf2.evaluated | 0,
-          cutInstances: (cut.instances ?? cut.clipInstances) | 0 };
+          cutClipInstances: cut.clipInstances | 0, cutPlainInstances: cut.plainInstances | 0 };
       } finally { hidden = []; }
     }
     const PAIRS = ${JSON.stringify(COMPARISONS)};
@@ -365,7 +368,12 @@ export function judgeSample(s: SampleResult): FrameJudgement {
   }
   // A CUT arm in which no cut-out batch drew (Classic, a suspended frame, a latched batch, no batched part in view) cannot differ:
   // its identical verdict would prove nothing about the batch.
-  if (s.arms.CUT && s.arms.CUT.cutWired && s.arms.CUT.cutInstances === 0) reasons.push('the CUT arm drew no cut-out batch (Classic tier, a suspended or latched frame, or no batched part in view): it cannot differ');
+  // The clip batch is the order-dependent one: a CUT arm where only plain parts batched proves nothing about it either.
+  if (s.arms.CUT && s.arms.CUT.cutWired && s.arms.CUT.cutClipInstances === 0) {
+    reasons.push(s.arms.CUT.cutPlainInstances > 0
+      ? `the CUT arm drew no clip batch (only ${s.arms.CUT.cutPlainInstances} plain parts: a suspended or latched clip frame, or no clip-list part in view): its clip exactness is unproven`
+      : 'the CUT arm drew no clip batch and no plain batch (Classic tier, a suspended or latched frame, or no batched part in view): it cannot differ');
+  }
   for (const [k] of COMPARISONS) if (!s.cmp[k]) reasons.push(`comparison ${k} is missing`);
   if (s.cmp.repeat && s.cmp.repeat.n > 0) reasons.push(`the repeat control differs (${s.cmp.repeat.n} px, ALL vs ALL2): the frame was not still`);
   if (s.injected && s.cmp.injVsOff && s.cmp.injVsOff.n < INJ_MIN_PIXELS) reasons.push(`the positive control was not observed: hiding ${s.injected.name || s.injected.guid} changed ${s.cmp.injVsOff.n} px (< ${INJ_MIN_PIXELS})`);
@@ -407,6 +415,6 @@ export function formatSampleRow(i: number, yawDeg: number, s: SampleResult): str
   const j = judgeSample(s);
   const c = (k: ComparisonName): string => { const d = s.cmp[k]; return d ? (d.n ? `${d.n}px/d${d.maxD}/${d.bbox!.join(',')}` : '0') : '-'; };
   const a = s.arms.ALL;
-  const work = (a ? `walks ${a.walks} supp ${a.suppressed} lod ${a.lodSkipped}/${a.lodEvaluated} cut ${a.cutInstances}` : '') + (s.camPinDelta ? ` pin ${s.camPinDelta.toExponential(1)}` : '');
+  const work = (a ? `walks ${a.walks} supp ${a.suppressed} lod ${a.lodSkipped}/${a.lodEvaluated} cut ${a.cutClipInstances}+${a.cutPlainInstances}` : '') + (s.camPinDelta ? ` pin ${s.camPinDelta.toExponential(1)}` : '');
   return `${String(i).padStart(3)} yaw ${yawDeg.toFixed(1).padStart(6)}  all ${c('allVsOff')}  walk ${c('walkVsOff')}  offscr ${c('offscreenVsOff')}  lod ${c('lodVsOff')}  cut ${c('cutVsOff')}  | inj ${s.injected ? c('injVsOff') : 'n/a'}  rep ${c('repeat')}  | ${work}  ${j.verdict.toUpperCase()}${j.reasons.length && j.verdict === 'untrusted' ? ' (' + j.reasons.join('; ') + ')' : ''}`;
 }

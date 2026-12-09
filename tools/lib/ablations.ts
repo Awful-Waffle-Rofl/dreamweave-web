@@ -1313,9 +1313,9 @@ const lodFastOff: Ablation = {
  * BatchedMesh per shared material, while the Enhanced cut-out edges (alpha-to-coverage, ONE / ZERO) make that draw order-independent; the row
  * puts every such part back on its own draw through `acDebug.setCutoutBatch(false)`, so its delta is the candidate's saving. Each part draws
  * the same pixels either way (exact depth ties excepted), so the flip is safe live; it takes effect on the next drawn frame. Apply remembers
- * the override it found and revert puts it back (null hands the switch back to the page). The control counts clip parts a batch drew per
- * frame (`clipInstances / frames`, reset by each read): above 0 on, 0 off. A Classic page (no cut-out edges), a page with no clip-list
- * creature in view, or one opened with ?cutoutbatch=0 (nothing wired) reads 0 in base and the row is refused as vacuous.
+ * the override it found and revert puts it back (null hands the switch back to the page). The control counts clip and plain parts a batch
+ * drew per frame (`instances / frames`, reset by each read): above 0 on, 0 off. A Classic page (no cut-out edges: neither kind batches), a
+ * page with no batched part in view, or one opened with ?cutoutbatch=0 (nothing wired) reads 0 in base and the row is refused as vacuous.
  */
 const CUTOUT_BATCH_NAME = 'cutout.batch.off';
 
