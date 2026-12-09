@@ -1307,6 +1307,50 @@ const lodFastOff: Ablation = {
   },
 };
 
+/**
+ * cutout.batch.off: the A/B for perf-lab candidate cutout-batch (packages/renderer/src/dreamweave/perf/cutoutBatch.ts, `?cutoutbatch=`). It ADDS
+ * work: with the switch on (the DreamWeave default) server-object parts in retail's clip list (and opaque map-less parts) draw through one
+ * BatchedMesh per shared material, while the Enhanced cut-out edges (alpha-to-coverage, ONE / ZERO) make that draw order-independent; the row
+ * puts every such part back on its own draw through `acDebug.setCutoutBatch(false)`, so its delta is the candidate's saving. Each part draws
+ * the same pixels either way (exact depth ties excepted), so the flip is safe live; it takes effect on the next drawn frame. Apply remembers
+ * the override it found and revert puts it back (null hands the switch back to the page). The control counts clip parts a batch drew per
+ * frame (`clipInstances / frames`, reset by each read): above 0 on, 0 off. A Classic page (no cut-out edges), a page with no clip-list
+ * creature in view, or one opened with ?cutoutbatch=0 (nothing wired) reads 0 in base and the row is refused as vacuous.
+ */
+const CUTOUT_BATCH_NAME = 'cutout.batch.off';
+
+const cutoutBatchOff: Ablation = {
+  name: CUTOUT_BATCH_NAME,
+  addsWork: true,
+  describe: 'draws every server-object clip-list part (and opaque map-less part) on its own again (acDebug.setCutoutBatch(false)) in place of one BatchedMesh per shared material (dreamweave/perf/cutoutBatch.ts), which the Enhanced cut-out edges make order-independent; the pixels are the same, so the row\'s delta is what the cut-out batch saves in per-draw submission',
+  apply: `(() => {
+    const d = (${AC_DEBUG}); if (!d || typeof d.setCutoutBatch !== 'function') throw new Error(${JSON.stringify(CUTOUT_BATCH_NAME)} + ': acDebug.setCutoutBatch is missing (renamed, or the page predates the candidate)');
+    const S = (window.__perfAbl ||= {}); if (S[${JSON.stringify(CUTOUT_BATCH_NAME)}]) return { already: true, touched: [] };
+    const cur = d.setCutoutBatch();
+    S[${JSON.stringify(CUTOUT_BATCH_NAME)}] = { was: cur.override };
+    const r = d.setCutoutBatch(false);
+    return { was: cur.override, wasOn: cur.on, on: r.on, wired: r.wired, touched: [] };
+  })()`,
+  revert: `(() => {
+    const S = window.__perfAbl; const rec = S && S[${JSON.stringify(CUTOUT_BATCH_NAME)}]; if (!rec) return { restored: false, replacedByGame: false, gameOwned: [] };
+    const d = (${AC_DEBUG}); const r = d && typeof d.setCutoutBatch === 'function' ? d.setCutoutBatch(rec.was) : null;
+    delete S[${JSON.stringify(CUTOUT_BATCH_NAME)}];
+    return { restored: !!r && r.override === rec.was, replacedByGame: false, gameOwned: [] };
+  })()`,
+  control: {
+    quantity: 'clip-list parts a cut-out batch drew per frame (acDebug.setCutoutBatch().clipInstances / frames)',
+    observe: `(async () => {
+      ${FRAMES_JS}
+      const d = (${AC_DEBUG}); if (!d || typeof d.setCutoutBatch !== 'function') throw new Error('observe: acDebug.setCutoutBatch is missing');
+      d.setCutoutBatch();
+      const start = f0();
+      await frames(${CONTROL_FRAMES});
+      return d.setCutoutBatch().clipInstances / ran(start);
+    })()`,
+    expect: { kind: 'zero' },
+  },
+};
+
 // ---------------------------------------------------------------------------------------------------------------------
 // Shadow-pass cost split (branch perf-lab/shadow-rows). One contiguous block: shadows.off prices the whole caster pass, these rows split it.
 //
@@ -1650,6 +1694,7 @@ export const ABLATIONS: readonly Ablation[] = [
   creatureWalkOff,
   creatureOffscreenOff,
   lodFastOff,
+  cutoutBatchOff,
   ...SHADOW_ROWS,
 ];
 
@@ -1691,11 +1736,12 @@ export function fingerprintTask(): string {
       'acDebug.doorwayQuery': dbg && typeof dbg.setDoorwayQuery === 'function' ? String(dbg.setDoorwayQuery().override) + '/' + String(!!dbg.setDoorwayQuery().dry) : 'none',
       'acDebug.backdropClip': dbg && typeof dbg.setBackdropClip === 'function' ? String(dbg.setBackdropClip().override) + '/' + String(!!dbg.setBackdropClip().dry) : 'none',
       'acDebug.doorwayPlanes': dbg && typeof dbg.setDoorwayPlanes === 'function' ? String(dbg.setDoorwayPlanes().override) + '/' + String(!!dbg.setDoorwayPlanes().dry) : 'none',
-      // The perf-lab candidate switches (creature.walk.off, creature.offscreen.off, lod.fast.off). A no-argument call reports the override; it also
+      // The perf-lab candidate switches (creature.walk.off, creature.offscreen.off, lod.fast.off, cutout.batch.off). A no-argument call reports the override; it also
       // resets that report's per-frame counter, which each row's control resets itself before it counts.
       'acDebug.creatureWalk': dbg && typeof dbg.setCreatureWalk === 'function' ? String(dbg.setCreatureWalk().override) : 'none',
       'acDebug.offscreenObjects': dbg && typeof dbg.setOffscreenObjects === 'function' ? String(dbg.setOffscreenObjects().override) : 'none',
       'acDebug.lodFast': dbg && typeof dbg.setLodFast === 'function' ? String(dbg.setLodFast().override) : 'none',
+      'acDebug.cutoutBatch': dbg && typeof dbg.setCutoutBatch === 'function' ? String(dbg.setCutoutBatch().override) : 'none',
       'renderer.shadowMap.render': sm.renderer.shadowMap ? (own(sm.renderer.shadowMap, 'render') ? idOf(sm.renderer.shadowMap.render) : 'proto') : 'none',
       'renderer.renderBufferDirect': own(sm.renderer, 'renderBufferDirect') ? idOf(sm.renderer.renderBufferDirect) : 'proto',
       'terrainPool.frustumCulled': ac.terrainRenderer && typeof ac.terrainRenderer.poolMeshes === 'function' ? (ac.terrainRenderer.poolMeshes().some((m) => m.frustumCulled) ? 'on' : 'off') : 'none', // a scalar: pool meshes come and go while streaming, so a per-mesh string would refuse every row's restore check

@@ -2,8 +2,8 @@
  * perf-pixel-twin's page side and verdicts (tools/perf-pixel-twin.ts is the CLI). Kept apart from the live plumbing so
  * tools/perf-pixel-twin.selftest.ts can run the page tasks against a fake page in node:vm.
  *
- * THE PROOF. The three DreamWeave perf switches (acDebug.setCreatureWalk, setOffscreenObjects, setLodFast) claim to change
- * cost and nothing else, so the frame they produce must be byte-identical with each of them on or off. This checks that IN THE
+ * THE PROOF. The four DreamWeave perf switches (acDebug.setCreatureWalk, setOffscreenObjects, setLodFast, setCutoutBatch) claim
+ * to change cost and nothing else, so the frame they produce must be byte-identical with each of them on or off. This checks that IN THE
  * SAME FRAME: one synchronous page task runs the game loop's own frame several times per arm, with every arm seeing the same
  * world (no animation, clock, network or camera advance can happen inside one task), and reads the canvas back after each arm.
  *
@@ -19,12 +19,12 @@
  *     (the suppression hide / show) and sceneManager.render (the owned matrix walk, the shadow pass, the post effects);
  *   - swallows the loop's own requestAnimationFrame re-registration during those calls (the real loop's pending one stays: still
  *     exactly one loop);
- *   - per ARM: sets the three switches, runs `warm` frames, then one capture frame whose sceneManager.render is followed at once by
+ *   - per ARM: sets the four switches, runs `warm` frames, then one capture frame whose sceneManager.render is followed at once by
  *     readPixels of the full drawing buffer. The warm frames give every switch a fresh evaluation in the arm's own state (the
  *     lod state machine's skip cache, the suppression decision and its measure budget) and make every cadenced pass run at least
  *     once inside the arm: the far shadow cascade renders every SH_FAR_EVERY renders, so warm + 1 >= SH_FAR_EVERY guarantees the
  *     captured far map was drawn in this arm (with warm + 1 == SH_FAR_EVERY it is drawn at the same position in every arm).
- * Arms, in order: ALL (all three on), OFF (all off), WALK, OFFSCREEN, LOD (each alone), INJ (all off, the nearest on-screen
+ * Arms, in order: ALL (all four on), OFF (all off), WALK, OFFSCREEN, LOD, CUT (each alone), INJ (all off, the nearest on-screen
  * creature hidden: the positive control, it MUST differ from OFF), ALL2 (all on again: the repeat control, it MUST equal ALL, or
  * the frame was not still and no comparison of this sample means anything).
  * Temporal post state: the DreamWeave post stack (gfx/post: AO, bloom) keeps no history between frames (no TAA, no exposure
@@ -36,8 +36,8 @@ export const INJ_COUNT = 3;
 /** Pixels the positive control must change to count as observed: well above the 1-LSB sky flicker seen live (about 160 px). */
 export const INJ_MIN_PIXELS = 400;
 
-/** The switch arms (walk, offscreen, lod), the positive control and the repeat. */
-export const ARMS = ['ALL', 'OFF', 'WALK', 'OFFSCREEN', 'LOD', 'INJ', 'ALL2'] as const;
+/** The switch arms (walk, offscreen, lod, the cut-out batch), the positive control and the repeat. */
+export const ARMS = ['ALL', 'OFF', 'WALK', 'OFFSCREEN', 'LOD', 'CUT', 'INJ', 'ALL2'] as const;
 export type Arm = typeof ARMS[number];
 /** The comparisons each sample makes: [name, first arm, second arm]. */
 export const COMPARISONS = [
@@ -45,12 +45,13 @@ export const COMPARISONS = [
   ['walkVsOff', 'WALK', 'OFF'],
   ['offscreenVsOff', 'OFFSCREEN', 'OFF'],
   ['lodVsOff', 'LOD', 'OFF'],
+  ['cutVsOff', 'CUT', 'OFF'],
   ['injVsOff', 'INJ', 'OFF'],
   ['repeat', 'ALL', 'ALL2'],
 ] as const;
 export type ComparisonName = typeof COMPARISONS[number][0];
 /** The comparisons that are the claim (a nonzero one is a difference the switches made). */
-export const SWITCH_COMPARISONS: ComparisonName[] = ['allVsOff', 'walkVsOff', 'offscreenVsOff', 'lodVsOff'];
+export const SWITCH_COMPARISONS: ComparisonName[] = ['allVsOff', 'walkVsOff', 'offscreenVsOff', 'lodVsOff', 'cutVsOff'];
 
 /** One comparison: differing pixels (any of the four bytes), the largest per-channel delta, the box of the differences (top-left origin, inclusive). */
 export interface PixelDiff { n: number; maxD: number; bbox: [number, number, number, number] | null }
@@ -75,7 +76,7 @@ export const COMPARE_JS = `function twinCompare(a, b, w, h) {
 export const INSTALL_TWIN_JS = `(() => {
   const ac = window.__ac, dbg = window.acDebug;
   if (!ac || !ac.sceneManager || !ac.sceneManager.renderer) return { ok: false, why: 'window.__ac.sceneManager is missing (debug=1 build?)' };
-  for (const f of ['setCreatureWalk', 'setOffscreenObjects', 'setLodFast']) if (!dbg || typeof dbg[f] !== 'function') return { ok: false, why: 'acDebug.' + f + ' is missing (this build predates the switch)' };
+  for (const f of ['setCreatureWalk', 'setOffscreenObjects', 'setLodFast', 'setCutoutBatch']) if (!dbg || typeof dbg[f] !== 'function') return { ok: false, why: 'acDebug.' + f + ' is missing (this build predates the switch)' };
   if (window.__twin) return { ok: true, again: true };
   const sm = ac.sceneManager;
   const T = { realRaf: window.requestAnimationFrame, loop: null, seen: 0, bufs: {}, w: 0, h: 0 };
@@ -101,9 +102,11 @@ export interface ArmRecord {
   /** sceneManager.render calls in the capture frame (1 expected: the world draw). */
   renders: number;
   /** The switches as the page reported them after the capture frame. */
-  walkOn: boolean; offscreenOn: boolean; lodOn: boolean; offscreenFailed: boolean;
-  /** Work the switches did in the capture frame: owned walks, roots suppressed, lod parts skipped / evaluated by the fast path. */
-  walks: number; suppressed: number; lodSkipped: number; lodEvaluated: number;
+  walkOn: boolean; offscreenOn: boolean; lodOn: boolean; cutOn: boolean; offscreenFailed: boolean;
+  /** The cut-out batch is wired on the page (false: opened with ?cutoutbatch=0, its arm cannot differ). */
+  cutWired: boolean;
+  /** Work the switches did in the capture frame: owned walks, roots suppressed, lod parts skipped / evaluated by the fast path, clip parts a cut-out batch drew. */
+  walks: number; suppressed: number; lodSkipped: number; lodEvaluated: number; cutInstances: number;
 }
 
 export interface SampleResult {
@@ -156,7 +159,7 @@ export function sampleTwinTask(o: SampleOptions): string {
   // The overrides the page had (null: none): put back as they were, not cleared. Reading them is not free: a no-argument call zeroes
   // the page's per-report counters (walk's walks, offscreen's stats, lodfast's skipped / evaluated), as every arm's reading does.
   // It sits before anything is installed (clocks, random, rAF, the render wrapper), so a throw here leaves nothing to undo.
-  const prevOv = [dbg.setCreatureWalk().override, dbg.setOffscreenObjects().override, dbg.setLodFast().override];
+  const prevOv = [dbg.setCreatureWalk().override, dbg.setOffscreenObjects().override, dbg.setLodFast().override, dbg.setCutoutBatch().override];
   Object.defineProperty(perf, 'now', { value: () => t0, configurable: true, writable: true });
   Date.now = () => d0; Math.random = seeded;
   try {
@@ -248,11 +251,11 @@ export function sampleTwinTask(o: SampleOptions): string {
     };
     let fpWarm = null, fpAll = null, bufWarm = null;
     const ARMS = [
-      ['ALL', true, true, true], ['OFF', false, false, false], ['WALK', true, false, false], ['OFFSCREEN', false, true, false],
-      ['LOD', false, false, true], ['INJ', false, false, false], ['ALL2', true, true, true],
+      ['ALL', true, true, true, true], ['OFF', false, false, false, false], ['WALK', true, false, false, false], ['OFFSCREEN', false, true, false, false],
+      ['LOD', false, false, true, false], ['CUT', false, false, false, true], ['INJ', false, false, false, false], ['ALL2', true, true, true, true],
     ];
-    for (const [name, wk, os, lf] of ARMS) {
-      dbg.setCreatureWalk(wk); dbg.setOffscreenObjects(os); dbg.setLodFast(lf);
+    for (const [name, wk, os, lf, cb] of ARMS) {
+      dbg.setCreatureWalk(wk); dbg.setOffscreenObjects(os); dbg.setLodFast(lf); dbg.setCutoutBatch(cb);
       if (armHook) armHook(name);
       if (name === 'INJ') {
         const cs = pickCreature();
@@ -268,16 +271,17 @@ export function sampleTwinTask(o: SampleOptions): string {
           frame(last ? bufWarm : null);
           if (last) fpWarm = fingerprint();
         }
-        dbg.setCreatureWalk(); dbg.setLodFast(); // the counters restart: what follows is the capture frame's own work
+        dbg.setCreatureWalk(); dbg.setLodFast(); dbg.setCutoutBatch(); // the counters restart: what follows is the capture frame's own work
         const buf = new Uint8Array(w * h * 4);
         const n = frame(buf);
-        const cw = dbg.setCreatureWalk(), lf2 = dbg.setLodFast(), off = dbg.setOffscreenObjects();
+        const cw = dbg.setCreatureWalk(), lf2 = dbg.setLodFast(), off = dbg.setOffscreenObjects(), cut = dbg.setCutoutBatch();
         T.bufs[name] = buf;
         if (name === 'ALL') { fpAll = fingerprint(); if (fpWarm && fpAll) out.drift = { consecutive: drift(fpWarm, fpAll, bufWarm, buf) }; }
         const fp2 = name === 'ALL2' && fpAll ? fingerprint() : null;
         if (fp2) { const d = drift(fpAll, fp2, T.bufs.ALL, buf); if (out.drift) out.drift.repeat = d; else out.drift = { repeat: d }; }
-        out.arms[name] = { renders: n, walkOn: !!cw.on, offscreenOn: !!off.on, lodOn: !!lf2.on, offscreenFailed: !!off.failed,
-          walks: cw.walks | 0, suppressed: off.suppressedNow | 0, lodSkipped: lf2.skipped | 0, lodEvaluated: lf2.evaluated | 0 };
+        out.arms[name] = { renders: n, walkOn: !!cw.on, offscreenOn: !!off.on, lodOn: !!lf2.on, cutOn: !!cut.on, offscreenFailed: !!off.failed,
+          cutWired: !!cut.wired, walks: cw.walks | 0, suppressed: off.suppressedNow | 0, lodSkipped: lf2.skipped | 0, lodEvaluated: lf2.evaluated | 0,
+          cutInstances: cut.clipInstances | 0 };
       } finally { hidden = []; }
     }
     const PAIRS = ${JSON.stringify(COMPARISONS)};
@@ -291,6 +295,7 @@ export function sampleTwinTask(o: SampleOptions): string {
     try { dbg.setCreatureWalk(prevOv[0] ?? null); } catch (e) { /* reported by the next sample's install check */ }
     try { dbg.setOffscreenObjects(prevOv[1] ?? null); } catch (e) { /* as above */ }
     try { dbg.setLodFast(prevOv[2] ?? null); } catch (e) { /* as above */ }
+    try { dbg.setCutoutBatch(prevOv[3] ?? null); } catch (e) { /* as above */ }
     if (hadOwnRender) sm.render = prevRender; else delete sm.render;
     window.requestAnimationFrame = realRaf;
     if (ownNow) Object.defineProperty(perf, 'now', { value: ownNow, configurable: true, writable: true }); else delete perf.now;
@@ -345,16 +350,18 @@ export interface FrameJudgement { verdict: FrameVerdict; reasons: string[] }
 export function judgeSample(s: SampleResult): FrameJudgement {
   const reasons: string[] = [];
   if (!s.ok) return { verdict: 'untrusted', reasons: [`the sample task failed: ${s.why ?? '?'}`] };
-  const want: Record<Arm, [boolean, boolean, boolean]> = {
-    ALL: [true, true, true], OFF: [false, false, false], WALK: [true, false, false], OFFSCREEN: [false, true, false], LOD: [false, false, true], INJ: [false, false, false], ALL2: [true, true, true],
+  const want: Record<Arm, [boolean, boolean, boolean, boolean]> = {
+    ALL: [true, true, true, true], OFF: [false, false, false, false], WALK: [true, false, false, false], OFFSCREEN: [false, true, false, false],
+    LOD: [false, false, true, false], CUT: [false, false, false, true], INJ: [false, false, false, false], ALL2: [true, true, true, true],
   };
   for (const arm of ARMS) {
     const r = s.arms[arm];
     if (!r) { reasons.push(`arm ${arm} has no record`); continue; }
     if (r.renders !== 1) reasons.push(`arm ${arm}: the capture frame rendered the world ${r.renders} times (1 expected)`);
-    const [wk, os, lf] = want[arm];
-    if (r.walkOn !== wk || r.offscreenOn !== os || r.lodOn !== lf) reasons.push(`arm ${arm}: the switches read walk ${r.walkOn} offscreen ${r.offscreenOn} lod ${r.lodOn}, the arm asked for ${wk} ${os} ${lf}`);
+    const [wk, os, lf, cb] = want[arm];
+    if (r.walkOn !== wk || r.offscreenOn !== os || r.lodOn !== lf || r.cutOn !== cb) reasons.push(`arm ${arm}: the switches read walk ${r.walkOn} offscreen ${r.offscreenOn} lod ${r.lodOn} cut ${r.cutOn}, the arm asked for ${wk} ${os} ${lf} ${cb}`);
     if (r.offscreenFailed) reasons.push(`arm ${arm}: the offscreen feature reports failed (its safety net turned it off)`);
+    if (!r.cutWired) reasons.push(`arm ${arm}: the cut-out batch is not wired on this page (?cutoutbatch=0): the CUT arm cannot differ`);
   }
   for (const [k] of COMPARISONS) if (!s.cmp[k]) reasons.push(`comparison ${k} is missing`);
   if (s.cmp.repeat && s.cmp.repeat.n > 0) reasons.push(`the repeat control differs (${s.cmp.repeat.n} px, ALL vs ALL2): the frame was not still`);
@@ -397,6 +404,6 @@ export function formatSampleRow(i: number, yawDeg: number, s: SampleResult): str
   const j = judgeSample(s);
   const c = (k: ComparisonName): string => { const d = s.cmp[k]; return d ? (d.n ? `${d.n}px/d${d.maxD}/${d.bbox!.join(',')}` : '0') : '-'; };
   const a = s.arms.ALL;
-  const work = (a ? `walks ${a.walks} supp ${a.suppressed} lod ${a.lodSkipped}/${a.lodEvaluated}` : '') + (s.camPinDelta ? ` pin ${s.camPinDelta.toExponential(1)}` : '');
-  return `${String(i).padStart(3)} yaw ${yawDeg.toFixed(1).padStart(6)}  all ${c('allVsOff')}  walk ${c('walkVsOff')}  offscr ${c('offscreenVsOff')}  lod ${c('lodVsOff')}  | inj ${s.injected ? c('injVsOff') : 'n/a'}  rep ${c('repeat')}  | ${work}  ${j.verdict.toUpperCase()}${j.reasons.length && j.verdict === 'untrusted' ? ' (' + j.reasons.join('; ') + ')' : ''}`;
+  const work = (a ? `walks ${a.walks} supp ${a.suppressed} lod ${a.lodSkipped}/${a.lodEvaluated} cut ${a.cutInstances}` : '') + (s.camPinDelta ? ` pin ${s.camPinDelta.toExponential(1)}` : '');
+  return `${String(i).padStart(3)} yaw ${yawDeg.toFixed(1).padStart(6)}  all ${c('allVsOff')}  walk ${c('walkVsOff')}  offscr ${c('offscreenVsOff')}  lod ${c('lodVsOff')}  cut ${c('cutVsOff')}  | inj ${s.injected ? c('injVsOff') : 'n/a'}  rep ${c('repeat')}  | ${work}  ${j.verdict.toUpperCase()}${j.reasons.length && j.verdict === 'untrusted' ? ' (' + j.reasons.join('; ') + ')' : ''}`;
 }

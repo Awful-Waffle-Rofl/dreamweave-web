@@ -14,9 +14,11 @@ function geom(): THREE.BufferGeometry {
   return g;
 }
 
-/** A shared object-kind clip-list cut-out material, as the factory hands one out. */
+/** A shared object-kind clip-list cut-out material, as the factory hands one out (surfaceMaterialState: ONE / INVSRCALPHA, a map). */
 function cutoutMaterial(): THREE.MeshLambertMaterial {
-  const m = applyRetailLighting(new THREE.MeshLambertMaterial({ transparent: true, alphaTest: 0.392, depthWrite: true }), 'object');
+  const map = new THREE.DataTexture(new Uint8Array(16), 2, 2, THREE.RGBAFormat);
+  const m = applyRetailLighting(new THREE.MeshLambertMaterial({ map, transparent: true, alphaTest: 0.392, depthWrite: true }), 'object');
+  m.blending = THREE.CustomBlending; m.blendSrc = THREE.OneFactor; m.blendDst = THREE.OneMinusSrcAlphaFactor; m.blendEquation = THREE.AddEquation;
   m.userData[CLIP_LIST_KEY] = true;
   return markSharedMaterial(m);
 }
@@ -47,7 +49,7 @@ describe('cutout census classifier', () => {
     const shared = cutoutMaterial();
     const wrongOrder = meshOf(shared);
     wrongOrder.renderOrder = 0;
-    expect(classifyMesh(wrongOrder).reason).toBe('render-order');
+    expect(classifyMesh(wrongOrder).reason).toBe('clip-render-order');
 
     const cullNone = cutoutMaterial();
     (cullNone as THREE.Material & { defines?: Record<string, unknown> }).defines = { [CULL_NONE_DEFINE]: '' };
@@ -58,6 +60,11 @@ describe('cutout census classifier', () => {
     const c = classifyMesh(flat);
     expect(c.category).toBe('cutout-refused');
     expect(c.reason).toBe('geometry-attributes');
+
+    // A Translucent clip-map surface (SRCALPHA / INVSRCALPHA, no alpha test) is order-dependent: never a candidate.
+    const translucent = cutoutMaterial();
+    translucent.blending = THREE.NormalBlending;
+    expect(classifyMesh(meshOf(translucent)).reason).toBe('clip-blend');
   });
 
   it('files a shared opaque Lambert without a map as opaque-no-map, and a transparent non-clip part apart', () => {

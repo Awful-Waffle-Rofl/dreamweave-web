@@ -46,7 +46,7 @@ describe('catalog', () => {
       'objects.anim', 'objects.anim.remote', 'objects.hidden', 'buildings.hidden', 'scenery.hidden', 'terrain.hidden', 'particles.hidden', 'sky.hidden', 'hud.hidden', 'shadows.off', 'render.null',
       'objects.cullcasters-off', 'doorway.flood', 'doorway.query', 'doorway.doorclose', 'doorway.planes', 'terrain.cull', 'indoor.backdropclip',
       'lights.weapons.off', 'lights.setup.off', 'lights.all.off', 'shadows+lights.off', 'creature.walk.off', 'creature.offscreen.off',
-      'lod.fast.off',
+      'lod.fast.off', 'cutout.batch.off',
     ]));
     expect(new Set(ABLATION_NAMES).size).toBe(ABLATION_NAMES.length);
     for (const a of ABLATIONS) {
@@ -2642,6 +2642,24 @@ describe('lights ablations (lights.weapons.off, lights.setup.off, lights.all.off
 });
 
 describe('fight rows (remote.transition.off, chat.append.off, combat.overlay.off, particles.update.off)', () => {
+  it('cutout.batch.off: adds work, flips the cut-out batch off and back to the override it found, and the control reads 0 off', async () => {
+    const a = ablationByName('cutout.batch.off');
+    expect(a.addsWork).toBe(true);
+    const w = createFakeWorld(FULL_WORLD);
+    const base = (await w.page.evaluate(a.control.observe)) as number;
+    expect(base).toBeGreaterThan(0);
+    const applied = (await w.page.evaluate(a.apply)) as { was: boolean | null; on: boolean; wired: boolean };
+    expect(applied).toMatchObject({ was: null, on: false, wired: true });
+    expect(await w.page.evaluate(a.control.observe)).toBe(0);
+    const reverted = (await w.page.evaluate(a.revert)) as { restored: boolean };
+    expect(reverted.restored).toBe(true);
+    expect(await w.page.evaluate(a.control.observe)).toBeGreaterThan(0);
+  });
+  it('cutout.batch.off: a page without acDebug.setCutoutBatch refuses at apply, naming the missing handle', async () => {
+    const w = createFakeWorld(FULL_WORLD);
+    delete w.page.win.acDebug.setCutoutBatch;
+    await expect(w.page.evaluate(ablationByName('cutout.batch.off').apply)).rejects.toThrow(/acDebug\.setCutoutBatch is missing/);
+  });
   const FIGHT_ROWS = ['remote.transition.off', 'chat.append.off', 'combat.overlay.off', 'particles.update.off'];
   const obs = async (w: ReturnType<typeof createFakeWorld>, n: string): Promise<number> => (await w.page.evaluate(ablationByName(n).control.observe)) as number;
   const settleWith = async (w: ReturnType<typeof createFakeWorld>, n: string): Promise<{ base: number; abl: number }> => {

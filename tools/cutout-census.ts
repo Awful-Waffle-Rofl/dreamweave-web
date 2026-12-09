@@ -5,7 +5,9 @@
  *
  *   npx tsx tools/cutout-census.ts [ml-fight-replay | ml-fight-replay-x2] [--json out.json]
  *
- * Candidate predicate and classes: tools/lib/cutout-census-lib.ts. Every creature is counted whatever its distance (no frustum cull), so
+ * Candidate predicate and classes: tools/lib/cutout-census-lib.ts (the runtime admission itself). `runtime` then runs the real
+ * ObjectBatchRegistry (dreamweave/perf/objectBatch, the cut-out batch wired, its gate held open as on an Enhanced tier) over the same
+ * objects for one frame and reports what it batched: `drawsAfter` is one draw per material-keyed class. Every creature is counted whatever its distance (no frustum cull), so
  * the figure is the "all creatures in view" upper bound; natural spawns at the site are not in the scenario and are not counted.
  * Positions: a stand's spot is the stand plus 5 m along its heading (SpawnStand doc); the counts do not depend on them (creatures are far
  * inside the degrade distance), only the camera-near LOD does.
@@ -34,6 +36,7 @@ const { assembleCensusWorld, openCensusDats } = await import('./lib/draw-census/
 const { placeCamera } = await import('./lib/draw-census/frame.js');
 const { ServerObjectManager } = await import('../packages/renderer/src/world/ServerObjectManager.js');
 const { setElidePartsOverride } = await import('../packages/renderer/src/dreamweave/perf/perfSwitch.js');
+const { ObjectBatchRegistry } = await import('../packages/renderer/src/dreamweave/perf/objectBatch/ObjectBatchRegistry.js');
 
 const sc = loadScenario(SCENARIO);
 const tier = (TIER_ROWS as Record<string, Record<string, unknown>>)[sc.preset ?? 'high'];
@@ -126,10 +129,25 @@ const cand = summarize(totals.candidateClasses);
 const nomap = summarize(totals.noMapClasses);
 // Every material shared across creatures by identity: the same predicate keyed by material alone (geometry ignored), for the sensitivity of the key.
 const matOnly = new Set([...totals.candidateClasses.keys()].map((k) => k.split('|')[0]));
+// The real registry over the same objects, one frame, the cut-out gate open (Enhanced tiers) and no order-dependent clip-band draw.
+const registry = new ObjectBatchRegistry({
+  scene: world.sceneManager.scene, roots: () => objs, isActive: () => true,
+  materialBatch: { switchOn: () => true, clipExact: () => true },
+});
+registry.beginFrame();
+const rs = registry.stats();
+const runtime = {
+  clipClasses: rs.clipClasses, clipBatched: rs.clipBatched, clipBatchedVisible: rs.clipBatchedVisible, clipDrawing: rs.clipDrawing,
+  plainClasses: rs.plainClasses, plainBatchedVisible: rs.plainBatchedVisible,
+  arrayBatched: rs.batched - rs.clipBatched - rs.plainBatchedVisible, refused: rs.refused,
+  drawsBefore: rs.clipBatchedVisible + rs.plainBatchedVisible, drawsAfter: rs.clipClasses + rs.plainClasses,
+};
+registry.dispose();
 const out = {
   scenario: SCENARIO, creatures: objs.length, visibleMeshes: totals.meshes, hiddenMeshes, byCategory: totals.byCategory, refusals: totals.refusals,
   cutout: { ...cand, distinctMaterials: matOnly.size, drawsAfter: cand.classes },
   opaqueNoMapWouldJoin: nomap,
+  runtime,
   perSetup: [...perSetup].map(([s, v]) => ({ setup: `0x${s.toString(16).toUpperCase().padStart(8, '0')}`, ...v })),
 };
 console.log = log;

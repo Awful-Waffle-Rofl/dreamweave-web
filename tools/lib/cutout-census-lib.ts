@@ -5,12 +5,17 @@
  * object-kind Lambert material in retail's clip list (renderOrder exactly CLIP_LIST_RENDER_ORDER, alphaTest > 0, depth write on, not
  * AC_CULL_NONE, no script material), over indexed position/normal/uv geometry. The class key is the material's identity (the cache
  * hands out one material per surface + palette, so identity carries the texture) plus the geometry signature.
+ *
+ * The predicate IS the runtime's: the clip and opaque-no-map categories come from the cut-out batch's own admission
+ * (dreamweave/perf/objectBatch/eligibility.ts materialClassVerdict + meshReason + geometryVerdict, the calls
+ * ObjectBatchRegistry.classifyByMaterial makes), and the class key is the runtime class key, so this census and the registry agree
+ * by construction. Only the per-frame gate (Enhanced cut-out edges in force) and the order guards are not modeled here.
  */
 import * as THREE from 'three';
-import { CLIP_LIST_RENDER_ORDER } from '../../packages/renderer/src/models/MaterialFactory.js';
-import { CLIP_LIST_KEY, CULL_NONE_DEFINE, SCRIPT_MATERIAL_KEY, retailLightingKindOf } from '../../packages/renderer/src/models/RetailLighting.js';
-import { isSharedMaterial } from '../../packages/renderer/src/models/MaterialOwnership.js';
-import { geometryVerdict, materialVerdict, meshReason, textureVerdict } from '../../packages/renderer/src/dreamweave/perf/objectBatch/eligibility.js';
+import { CLIP_LIST_KEY } from '../../packages/renderer/src/models/RetailLighting.js';
+import {
+  geometryVerdict, materialClassVerdict, materialVerdict, meshReason, textureVerdict,
+} from '../../packages/renderer/src/dreamweave/perf/objectBatch/eligibility.js';
 
 export type Category = 'cutout-candidate' | 'cutout-refused' | 'opaque-no-map' | 'other-transparent' | 'object-batch-eligible' | 'other';
 
@@ -34,18 +39,9 @@ export function classifyMesh(mesh: THREE.Mesh, groupOrderOk = true): MeshClass {
   const m = mat as THREE.MeshLambertMaterial & { defines?: Record<string, unknown> };
   const clipList = m.userData?.[CLIP_LIST_KEY] === true;
   if (clipList) {
-    const refuse = (reason: string): MeshClass => ({ category: 'cutout-refused', reason, classKey: '' });
-    if (!m.isMeshLambertMaterial) return refuse('material-type');
-    if (!isSharedMaterial(m)) return refuse('unshared-material');
-    if (mesh.renderOrder !== CLIP_LIST_RENDER_ORDER) return refuse('render-order');
-    if (!(m.alphaTest > 0)) return refuse('alpha-test');
-    if (!m.depthWrite) return refuse('depth-write-off');
-    if (m.defines?.[CULL_NONE_DEFINE] !== undefined) return refuse('cull-none');
-    if (m.userData?.[SCRIPT_MATERIAL_KEY]) return refuse('script-material');
-    if (retailLightingKindOf(m) !== 'object') return refuse('lighting-kind');
-    const gs = geometrySig(mesh.geometry);
-    if (gs === null) return refuse(geometryVerdict(mesh.geometry).reason ?? 'geometry');
-    return { category: 'cutout-candidate', reason: null, classKey: `mat#${m.uuid}|${gs}` };
+    const r = materialClassReason(mesh, groupOrderOk);
+    if (r.reason !== null) return { category: 'cutout-refused', reason: r.reason, classKey: '' };
+    return { category: 'cutout-candidate', reason: null, classKey: r.key };
   }
   if (m.transparent) return { category: 'other-transparent', reason: null, classKey: '' };
   // Whole-mesh object-batch verdict, as the registry would give it (a mesh not in a doorway clip root, every Group above at order 0).
@@ -57,12 +53,20 @@ export function classifyMesh(mesh: THREE.Mesh, groupOrderOk = true): MeshClass {
     if (tv.reason === null && gv.reason === null && mr === null) return { category: 'object-batch-eligible', reason: null, classKey: '' };
     return { category: 'other', reason: tv.reason ?? gv.reason ?? mr, classKey: '' };
   }
-  if (mv.reason === 'no-map' && isSharedMaterial(m) && m.isMeshLambertMaterial && !m.transparent && m.alphaTest === 0) {
-    const gs = geometrySig(mesh.geometry);
-    if (gs !== null && mesh.renderOrder === 0) return { category: 'opaque-no-map', reason: null, classKey: `mat#${m.uuid}|${gs}` };
-    return { category: 'other', reason: gs === null ? 'geometry' : 'render-order', classKey: '' };
+  if (mv.reason === 'no-map') {
+    const r = materialClassReason(mesh, groupOrderOk);
+    if (r.reason === null) return { category: 'opaque-no-map', reason: null, classKey: r.key };
+    return { category: 'other', reason: r.reason, classKey: '' };
   }
   return { category: 'other', reason: mv.reason, classKey: '' };
+}
+
+/** The runtime's material-keyed admission for one part (ObjectBatchRegistry.classifyByMaterial without the frame gate): reason or class key. */
+export function materialClassReason(mesh: THREE.Mesh, groupOrderOk = true): { reason: string | null; key: string } {
+  const cv = materialClassVerdict(mesh.material);
+  const reason = cv.reason ?? meshReason(mesh, { clipped: false, groupOrderOk }, cv.renderOrder) ?? geometryVerdict(mesh.geometry).reason;
+  if (reason !== null) return { reason, key: '' };
+  return { reason: null, key: `${cv.sig}#${geometryVerdict(mesh.geometry).sig}` };
 }
 
 export interface CensusTotals {
