@@ -119,9 +119,26 @@ export const PLANNED_INPUTS_MS = 1000;
  */
 export const isOutOfRangeRefusal = (message: string): boolean => /not cast[^\n]*: out of range|server refused it:[^\n]*out of range/i.test(message);
 
+/**
+ * The three family tables of one spell table (buff, recharge, combat), each built the first time something reads it. Built
+ * together at the first decide they were one synchronous block on the main thread, about 17 of its ~20 ms (cold, Node) in
+ * the buff table, and auto-play, which runs with EnableBuffing off, never reads that one (buffStep returns before it).
+ * The inputs are what the eager build used: the table (its rows are never changed after it is parsed) and the skill
+ * names as they stood when the table was first seen, copied then, so a lazy build is the build that would have run.
+ */
+class Families {
+  private b: BuffFamilies | null = null;
+  private r: RechargeFamilies | null = null;
+  private c: CombatFamilies | null = null;
+  constructor(private readonly t: NonNullable<ReturnType<AgentApi['spellTableData']>>, private readonly skills: Array<[number, string]>) {}
+  get buff(): BuffFamilies { return (this.b ??= buildBuffFamilies(this.t, this.skills)); }
+  get recharge(): RechargeFamilies { return (this.r ??= buildRechargeFamilies(this.t)); }
+  get combat(): CombatFamilies { return (this.c ??= buildCombatFamilies(this.t)); }
+}
+
 export class VtMacro {
   private table: unknown = null;
-  private fam: { buff: BuffFamilies; recharge: RechargeFamilies; combat: CombatFamilies } | null = null;
+  private fam: Families | null = null;
   /** Debuffs this macro cast (the Monsters tab's recast timing). */
   readonly castLog: Array<{ guid: number; category: number; at: number; duration: number }> = [];
   /** Consumables already sent for examination (their kit / food properties). */
@@ -674,7 +691,7 @@ export class VtMacro {
     if (t !== this.table || !this.fam) {
       this.table = t;
       const skills = this.api.skillList().map((s) => [s.id, s.name] as [number, string]);
-      this.fam = { buff: buildBuffFamilies(t, skills), recharge: buildRechargeFamilies(t), combat: buildCombatFamilies(t) };
+      this.fam = new Families(t, skills);
     }
     return this.fam;
   }
