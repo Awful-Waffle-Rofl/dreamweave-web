@@ -734,7 +734,6 @@ export class VtMacro {
   private items(names?: string[], examine: string[] = []): PlanItem[] {
     const want = names ? new Set(names.map((n) => n.toLowerCase())) : null;
     const look = new Set(examine.map((n) => n.toLowerCase()));
-    const ids = this.spellIdsByName();
     // A carried item whose wield the client just refused for a full pack (or a taken slot) is left out until the packs or
     // gear change (AgentApi.equipHeld): the plan goes on with what is in hand rather than asking for it again every step
     // (BUG.autowield-full-pack-spam: the refusal pair ~105 times a minute for 7+ minutes).
@@ -744,7 +743,9 @@ export class VtMacro {
       // So are wielded melee weapons: their DamageType / AttackType / WeaponType set the power bar (attackPower.ts).
       const wantsData = want || look.has(i.name.toLowerCase()) || /MissileAmmo/.test(i.fits ?? i.slot ?? '') || ((i.itemType ?? 0) & 0x100) !== 0 || (i.where === 'equipped' && ((i.itemType ?? 0) & 0x1) !== 0);
       if (!d && wantsData && !this.asked.has(i.guid)) { this.asked.add(i.guid); void this.api.appraise(i.guid, { quiet: true }); }
-      // The examination's spells by id (a weapon's cast-on-strike, a grenade's; itemDebuffs.ts).
+      // The examination's spells by id (a weapon's cast-on-strike, a grenade's; itemDebuffs.ts). The id index is one pass over the
+      // whole spell table (about 13-16 ms at 4x CPU throttle in the first decide), so it is asked for only by an item that lists spells.
+      const ids = d?.spells?.length ? this.spellIdsByName() : null;
       const spells = d?.spells?.length && ids ? d.spells.flatMap((n) => { const id = ids.get(n.toLowerCase()); return id === undefined ? [] : [id]; }) : [];
       // Uses left (Structure 92) as the server last updated them (PublicUpdatePropertyInt after each summon, refill or kit
       // use), over the examination's: an essence examined at 50 charges read 50 forever, so its refill never came and a
