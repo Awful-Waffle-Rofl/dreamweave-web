@@ -10485,12 +10485,13 @@ async function main() {
     // DreamWeave perf (objbatch, DreamWeave default on, `?objbatch=0` off): eligible server-object parts draw through BatchedMeshes (dreamweave/perf/objectBatch).
     if (objectBatchOn()) {
       const som = serverObjectManager;
+      const localCharacterRoots: THREE.Object3D[] = []; // one array reused every frame
       (objectBatchRegistry as ObjectBatchRegistry | null)?.dispose();
       // A character's order-dependent clip-band parts (a translucent cloak, a fade) draw after the clip batch instead of suspending it:
       // remote players (server objects with the Player bit) and our own model, which is not a server object.
       objectBatchRegistry = installObjectBatch(sceneManager, () => som.getAllObjects().values(), {
         isCharacterRoot: (r) => (((r as { objectDescFlags?: number }).objectDescFlags ?? 0) & ObjectDescriptionFlag.Player) !== 0,
-        localRoots: () => (playerModel ? [playerModel] : []),
+        localRoots: () => { localCharacterRoots.length = 0; if (playerModel) localCharacterRoots.push(playerModel); return localCharacterRoots; },
       });
       (globalThis as { __acObjectBatch?: ObjectBatchRegistry }).__acObjectBatch = objectBatchRegistry;
     }

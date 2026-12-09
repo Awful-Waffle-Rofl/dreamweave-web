@@ -67,6 +67,23 @@ export const CLIP_BATCH_RENDER_ORDER = CLIP_LIST_RENDER_ORDER - 1e-5;
  */
 export const CLIP_AFTER_BATCH_RENDER_ORDER = CLIP_LIST_RENDER_ORDER + 0.25;
 
+/**
+ * Object3D.clone copies renderOrder, so a copy of a live character (the paperdoll, the examine figure) made while a part sits at
+ * CLIP_AFTER_BATCH_RENDER_ORDER would keep that order for life, outside any registry that could restore it. Puts every such part of the
+ * copy back on CLIP_LIST_RENDER_ORDER, the order a character part has when the batch is not drawing (the only other order the registry
+ * ever gives one, and the one it registers it at).
+ */
+export function restoreClonedCharacterOrder(root: THREE.Object3D): void {
+  root.traverse((o) => { if (o.renderOrder === CLIP_AFTER_BATCH_RENDER_ORDER) o.renderOrder = CLIP_LIST_RENDER_ORDER; });
+}
+
+/** `root.clone(true)` of a live character with every part on its normal order (see restoreClonedCharacterOrder): the paperdoll's copy. */
+export function cloneLiveCharacter<T extends THREE.Object3D>(root: T): T {
+  const copy = root.clone(true);
+  restoreClonedCharacterOrder(copy);
+  return copy;
+}
+
 /** The material-keyed classes' switches (perf/cutoutBatch.ts installs them). Absent: no material-keyed class is ever made. */
 export interface MaterialBatchGate {
   /** The cut-out batch switch (page switch / live override). False: no clip or plain class admits a part, and all are suspended. */
@@ -685,6 +702,9 @@ export class ObjectBatchRegistry {
     }
   }
 
+  /** The local walk's per-object step (one closure for the registry's life, not one per root per frame). */
+  private readonly noteIfMesh = (o: THREE.Object3D): void => { if ((o as THREE.Mesh).isMesh) this.noteCharacterPart(o as THREE.Mesh); };
+
   /** The roots that are not server objects (our own model): its shown parts are noted like a character root's. */
   private walkLocalCharacters(): void {
     const local = this.opts.characters?.localRoots;
@@ -695,7 +715,7 @@ export class ObjectBatchRegistry {
         let shown = root.visible;
         for (let p = root.parent; p && shown; p = p.parent) shown = p.visible;
         if (!shown) continue;
-        root.traverseVisible((o) => { if ((o as THREE.Mesh).isMesh) this.noteCharacterPart(o as THREE.Mesh); });
+        root.traverseVisible(this.noteIfMesh);
       }
     } finally { this.walkCharRoot = false; }
   }
@@ -703,10 +723,10 @@ export class ObjectBatchRegistry {
   /** A shown part under a character root: kept (with its own order) while it is an order-dependent clip-band mesh, let go once its material is order-free. */
   private noteCharacterPart(mesh: THREE.Mesh): void {
     const v = this.charParts.get(mesh);
-    const dependent = !clipBandOrderFreeSlot(mesh.material);
+    // Only a mesh at exactly CLIP_LIST_RENDER_ORDER can join (a batch-ordered sub-mesh sits above it), so the material is read after that.
     if (v === undefined) {
-      if (dependent && mesh.renderOrder === CLIP_LIST_RENDER_ORDER) this.charParts.set(mesh, { orig: mesh.renderOrder, seen: this.frame });
-    } else if (dependent) v.seen = this.frame;
+      if (mesh.renderOrder === CLIP_LIST_RENDER_ORDER && !clipBandOrderFreeSlot(mesh.material)) this.charParts.set(mesh, { orig: mesh.renderOrder, seen: this.frame });
+    } else if (!clipBandOrderFreeSlot(mesh.material)) v.seen = this.frame;
     // else: the material became order-free (a fade ended): it is an ordinary clip part again, so it gets its own order back (swept below).
   }
 

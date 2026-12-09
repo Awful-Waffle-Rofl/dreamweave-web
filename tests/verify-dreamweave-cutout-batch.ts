@@ -34,9 +34,10 @@ import {
 } from '../packages/renderer/src/dreamweave/perf/cutoutBatch.js';
 import { installObjectBatch } from '../packages/renderer/src/dreamweave/perf/objectBatch/index.js';
 import {
-  CLIP_AFTER_BATCH_RENDER_ORDER, CLIP_BATCH_RENDER_ORDER, CLIP_LATCH_FRAMES, CLIP_LATCH_MAX_DOUBLINGS, ObjectBatchRegistry, clipLatchFrames, type CharacterRule, type MaterialBatchGate,
+  CLIP_AFTER_BATCH_RENDER_ORDER, CLIP_BATCH_RENDER_ORDER, CLIP_LATCH_FRAMES, CLIP_LATCH_MAX_DOUBLINGS, ObjectBatchRegistry, cloneLiveCharacter, clipLatchFrames, type CharacterRule, type MaterialBatchGate,
 } from '../packages/renderer/src/dreamweave/perf/objectBatch/ObjectBatchRegistry.js';
 import { OBJECT_BATCH_PROXY_LAYER } from '../packages/renderer/src/dreamweave/perf/objectBatch/proxyLayer.js';
+import { cloneForExamine } from '../packages/renderer/src/ui/examineFigureBase.js';
 import { clipBandOrderFree, materialClassVerdict, meshReason } from '../packages/renderer/src/dreamweave/perf/objectBatch/eligibility.js';
 import { ClipOrderGuard, installClipOrderGuard } from '../packages/renderer/src/dreamweave/perf/objectBatch/clipOrderGuard.js';
 import { CUTOUT_A2C_HOOK } from '../packages/renderer/src/dreamweave/gfx/foliage/index.js';
@@ -732,7 +733,7 @@ describe('cut-out batch: the switch', () => {
 
 describe('cut-out batch: the foreign guard is local', () => {
   /** A world with a perspective camera at (0, 0, 10) looking down -z, a real guard wired as installObjectBatch wires it, and one clip batch member at `memberAt`. */
-  function localRig(memberAt: THREE.Vector3 | null = new THREE.Vector3(-4, 0, 0), characters?: CharacterRule) {
+  function localRig(memberAt: THREE.Vector3 | null = new THREE.Vector3(-4, 0, 0), characters?: CharacterRule, isActive: () => boolean = () => true) {
     const r = rig();
     const cam = new THREE.PerspectiveCamera(60, 1, 0.1, 1000);
     cam.position.set(0, 0, 10);
@@ -747,7 +748,7 @@ describe('cut-out batch: the foreign guard is local', () => {
       foreignClipConflict: (members, exclude) => guard.conflict(r.scene, cam, members, exclude), foreignDiagnostics: () => guard.diagnostics(),
       foreignTracked: () => guard.tracked,
     };
-    const registry = track(new ObjectBatchRegistry({ scene: r.scene, roots: () => r.roots, isActive: () => true, materialBatch, characters }));
+    const registry = track(new ObjectBatchRegistry({ scene: r.scene, roots: () => r.roots, isActive, materialBatch, characters }));
     const member = part(clipMaterial());
     if (memberAt) addObject({ ...r, registry }, [member], memberAt);
     /** A Translucent clip-map static (order-dependent), added to the scene at `at`. */
@@ -984,6 +985,86 @@ describe('cut-out batch: the foreign guard is local', () => {
     L.registry.beginFrame();
     expect(P.part.renderOrder).toBe(CLIP_LIST_RENDER_ORDER);
     expect(L.registry.stats().clipCharacterParts).toBe(0);
+  });
+
+  it('suspension (the viewer indoors) gives a character part its own order back, and the batch resuming moves it after the band again', () => {
+    let model: THREE.Group | null = null;
+    let active = true;
+    const L = localRig(new THREE.Vector3(-4, 0, 0), { localRoots: () => (model ? [model] : []) }, () => active);
+    const P = localPlayer(L, new THREE.Vector3(-4, 0, 3));
+    model = P.model;
+    L.registry.beginFrame();
+    expect(P.part.renderOrder).toBe(CLIP_AFTER_BATCH_RENDER_ORDER);
+    active = false; // an indoor view: every part draws itself, the batches are hidden
+    L.registry.beginFrame();
+    expect(P.part.renderOrder).toBe(CLIP_LIST_RENDER_ORDER);
+    expect(L.registry.stats().clipCharacterParts).toBe(0);
+    active = true;
+    L.registry.beginFrame();
+    expect(P.part.renderOrder).toBe(CLIP_AFTER_BATCH_RENDER_ORDER);
+  });
+
+  it('a hidden local model is not managed: hidden itself or under a hidden parent, its part is on its own order and uncounted', () => {
+    let model: THREE.Group | null = null;
+    const L = localRig(new THREE.Vector3(-4, 0, 0), { localRoots: () => (model ? [model] : []) });
+    const P = localPlayer(L, new THREE.Vector3(-4, 0, 3));
+    model = P.model;
+    const holder = new THREE.Group();
+    L.r.scene.add(holder);
+    holder.add(P.model);
+    L.registry.beginFrame();
+    expect(P.part.renderOrder).toBe(CLIP_AFTER_BATCH_RENDER_ORDER);
+    expect(L.registry.stats().clipCharacterParts).toBe(1);
+    holder.visible = false; // an ancestor hides it (traverseVisible alone does not look above the root)
+    L.registry.beginFrame();
+    expect(P.part.renderOrder).toBe(CLIP_LIST_RENDER_ORDER);
+    expect(L.registry.stats().clipCharacterParts).toBe(0);
+    holder.visible = true;
+    L.registry.beginFrame();
+    expect(P.part.renderOrder).toBe(CLIP_AFTER_BATCH_RENDER_ORDER);
+    P.model.visible = false; // the viewer fade hides the model itself
+    L.registry.beginFrame();
+    expect(P.part.renderOrder).toBe(CLIP_LIST_RENDER_ORDER);
+    expect(L.registry.stats().clipCharacterParts).toBe(0);
+  });
+
+  it('only a part at exactly the clip list order is a character part: a batch-ordered sub-mesh (a fixed intra-band order) is left where it is', () => {
+    let model: THREE.Group | null = null;
+    const L = localRig(new THREE.Vector3(-4, 0, 0), { localRoots: () => (model ? [model] : []) });
+    const P = localPlayer(L, new THREE.Vector3(-4, 0, 3));
+    model = P.model;
+    const sub = part(clipMaterial(TRANSLUCENT_CLIPMAP), box());
+    sub.renderOrder = CLIP_LIST_RENDER_ORDER + 1e-4;
+    P.model.add(sub);
+    P.model.updateMatrixWorld(true);
+    L.registry.beginFrame();
+    expect(P.part.renderOrder).toBe(CLIP_AFTER_BATCH_RENDER_ORDER);
+    expect(sub.renderOrder).toBe(CLIP_LIST_RENDER_ORDER + 1e-4);
+    expect(L.registry.stats().clipCharacterParts).toBe(1); // the exact-order part only
+    L.registry.beginFrame();
+    expect(sub.renderOrder).toBe(CLIP_LIST_RENDER_ORDER + 1e-4);
+  });
+
+  it('a copy of a live character (the examine figure, the paperdoll) never keeps the batch\'s after-band order', () => {
+    let model: THREE.Group | null = null;
+    const L = localRig(new THREE.Vector3(-4, 0, 0), { localRoots: () => (model ? [model] : []) });
+    const P = localPlayer(L, new THREE.Vector3(-4, 0, 3));
+    model = P.model;
+    L.registry.beginFrame();
+    expect(P.part.renderOrder).toBe(CLIP_AFTER_BATCH_RENDER_ORDER);
+    const stubRenderer = { restoreDormantParts: () => undefined } as unknown as Parameters<typeof cloneForExamine>[1];
+    const copy = cloneForExamine(P.model, stubRenderer);
+    const copied: THREE.Mesh[] = [];
+    copy.traverse((o) => { if ((o as THREE.Mesh).isMesh) copied.push(o as THREE.Mesh); });
+    expect(copied).toHaveLength(1);
+    expect(copied[0].renderOrder).toBe(CLIP_LIST_RENDER_ORDER);
+    expect(P.part.renderOrder).toBe(CLIP_AFTER_BATCH_RENDER_ORDER); // the live part is untouched
+    // The paperdoll's copy (GameUI calls cloneLiveCharacter) is normalised the same way, and the live model is untouched.
+    const doll = cloneLiveCharacter(P.model);
+    const dollParts: THREE.Mesh[] = [];
+    doll.traverse((o) => { if ((o as THREE.Mesh).isMesh) dollParts.push(o as THREE.Mesh); });
+    expect(dollParts.map((m) => m.renderOrder)).toEqual([CLIP_LIST_RENDER_ORDER]);
+    expect(P.part.renderOrder).toBe(CLIP_AFTER_BATCH_RENDER_ORDER);
   });
 
   // ---- review fixes: matrices, camera, depth ordering, default slack, depth resolution, work budgets ----

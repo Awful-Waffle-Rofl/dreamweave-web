@@ -7,7 +7,7 @@ import { ObjectBatchRegistry, type BatchRoot, type CharacterRule, type MaterialB
 import { cutoutBatchExact, cutoutBatchOn } from '../cutoutBatch.js';
 import { ClipOrderGuard, installClipOrderGuard } from './clipOrderGuard.js';
 
-export { ObjectBatchRegistry, CLIP_AFTER_BATCH_RENDER_ORDER, type BatchRoot, type CharacterRule, type ObjectBatchStats, type MaterialBatchGate } from './ObjectBatchRegistry.js';
+export { ObjectBatchRegistry, CLIP_AFTER_BATCH_RENDER_ORDER, restoreClonedCharacterOrder, type BatchRoot, type CharacterRule, type ObjectBatchStats, type MaterialBatchGate } from './ObjectBatchRegistry.js';
 export { OBJECT_BATCH_PROXY_LAYER, enableProxyLayer, restoreProxyLayers, isProxy } from './proxyLayer.js';
 
 /** Default ON in the DreamWeave edition after the live A/B (2026-12-05, RTX 4080 SUPER, 6 sessions per arm): town-40fps -0.70 ms
