@@ -140,9 +140,9 @@ export interface BridgeConfig {
   };
   /** NODE_ENV === 'production'. */
   production: boolean;
-  /** BRIDGE_CAPTURE file, or null. Always null in production (refused). */
   /** TELEMETRY.web-first-minute-file: base path of the NDJSON sink (BRIDGE_TELEMETRY_FILE); null = off. */
   telemetryFile: string | null;
+  /** BRIDGE_CAPTURE file, or null. Always null in production (refused). */
   capturePath: string | null;
   /** True when BRIDGE_CAPTURE was set but refused because NODE_ENV=production. */
   captureRefused: boolean;
@@ -403,14 +403,11 @@ export function resolveBridgeConfig(
   const sppOn = sppPinned || (env.BRIDGE_SPP_SERVERS ?? '').split(',').some(x => x.trim() !== '');
   const clientIpHeader = env.BRIDGE_CLIENT_IP_HEADER?.trim().toLowerCase() || undefined;
   // An unfilled placeholder from dreamweave.env.template is never a value.
-  for (const k of ['BRIDGE_TARGET', 'BRIDGE_METRICS_TOKEN', 'BRIDGE_ALLOWED_ORIGINS'] as const) {
+  for (const k of ['BRIDGE_TARGET', 'BRIDGE_METRICS_TOKEN', 'BRIDGE_ALLOWED_ORIGINS', 'BRIDGE_TELEMETRY_FILE'] as const) {
     if ((env[k] ?? '').includes('<')) throw new Error(`${k} still holds a template placeholder ("<...>"): fill it in`);
   }
   const telemetryFile = env.BRIDGE_TELEMETRY_FILE?.trim() || null;
-  if (telemetryFile !== null) {
-    if (telemetryFile.includes('<')) throw new Error('BRIDGE_TELEMETRY_FILE still holds a template placeholder ("<...>"): fill it in');
-    if (!isAbsolute(telemetryFile)) throw new Error('BRIDGE_TELEMETRY_FILE must be an absolute path');
-  }
+  if (telemetryFile !== null && !isAbsolute(telemetryFile)) throw new Error('BRIDGE_TELEMETRY_FILE must be an absolute path');
   if (sppOn) {
     // Guard A: SPP stamps each player's address into every datagram, and that address comes from the trusted
     // proxy's client-IP header. Without both settings every header would carry the reverse proxy's own address

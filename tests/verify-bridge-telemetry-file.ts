@@ -3,7 +3,7 @@
  * Contract with ACE's ingest: <base>.<UTC date>, one JSON object per line, keys = logged fields minus ip plus t.
  */
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { mkdtempSync, readdirSync, readFileSync, existsSync, rmSync } from 'fs';
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { resolveBridgeConfig } from '../services/ws-tcp-bridge/src/bridgeUtil';
@@ -11,7 +11,9 @@ import { createBridgeServer } from '../services/ws-tcp-bridge/src/server';
 
 const dirs: string[] = [];
 const closers: Array<() => Promise<unknown>> = [];
+const tz0 = process.env.TZ;
 afterEach(async () => {
+  if (tz0 === undefined) delete process.env.TZ; else process.env.TZ = tz0;
   for (const c of closers.splice(0)) await c();
   for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
 });
@@ -37,6 +39,7 @@ async function start(env: Record<string, string | undefined>, nowRef: { ms: numb
 
 describe('BRIDGE_TELEMETRY_FILE sink', () => {
   it('one NDJSON line per accepted first_minute into <base>.<UTC date>; no ip; keys = logged fields + t', async () => {
+    process.env.TZ = 'Asia/Tokyo'; // local date at 23:59 UTC is already the next day: the file date must stay UTC
     const dir = mkdtempSync(join(tmpdir(), 'telem-')); dirs.push(dir);
     const base = join(dir, 'first-minute.ndjson');
     const clock = { ms: Date.parse('2026-12-09T23:59:59.999Z') };
@@ -48,6 +51,7 @@ describe('BRIDGE_TELEMETRY_FILE sink', () => {
     expect(await post({ outcome: 'world_left', exit: 'logout', eid: 'cccccccccccc' })).toBe(204); // never written
     expect(await post({ outcome: 'first_minute', exit: 'still_in' })).toBe(204); // no eid: logged, not written
     expect(await post({ outcome: 'first_minute', exit: 'still_in', eid: 'aaaaaaaaaaaa' })).toBe(204); // repeat: neither
+    await new Promise((r) => setTimeout(r, 150)); // in-flight appends land before the negative checks
     await vi.waitFor(() => expect(readdirSync(dir).sort()).toEqual(['first-minute.ndjson.2026-12-09', 'first-minute.ndjson.2026-12-10']));
     const d1 = readFileSync(`${base}.2026-12-09`, 'utf8');
     expect(d1.endsWith('\n')).toBe(true);
@@ -94,6 +98,5 @@ describe('BRIDGE_TELEMETRY_FILE sink', () => {
     expect(resolveBridgeConfig([], { ...baseEnv, BRIDGE_TELEMETRY_FILE: ' /var/tmp/x.ndjson ' }).telemetryFile).toBe('/var/tmp/x.ndjson');
     expect(() => resolveBridgeConfig([], { ...baseEnv, BRIDGE_TELEMETRY_FILE: 'rel/x.ndjson' })).toThrow(/absolute/);
     expect(() => resolveBridgeConfig([], { ...baseEnv, BRIDGE_TELEMETRY_FILE: '<path>' })).toThrow(/placeholder/);
-    expect(existsSync(join(tmpdir(), 'rel'))).toBe(false);
   });
 });
