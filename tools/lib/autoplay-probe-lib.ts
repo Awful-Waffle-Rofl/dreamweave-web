@@ -39,11 +39,134 @@ export function turnOnSet<T extends { start: number; dur: number }>(items: reado
 /** One `performance.measure` entry read back from the page. */
 export interface ApMeasure { name: string; start: number; dur: number }
 
+/** A span's stats plus `totalMs`, the sum of the entries' durations (0.01 ms resolution). Spans nest, so totals of different spans must not be added up (ap:graph sits inside ap:route). */
+export type SpanStats = DistStats & { totalMs: number };
+
 /** Per-span stats of the `ap:*` measures that START inside [from, to] (the autoplay phase's window), for every span name (count 0 when a span never ran). */
-export function spanStats(measures: readonly ApMeasure[], from: number, to: number): Record<string, DistStats> {
-  const out: Record<string, DistStats> = {};
-  for (const name of AP_SPAN_NAMES) out[name] = distStats(measures.filter((m) => m.name === name && m.start >= from && m.start <= to).map((m) => m.dur));
+export function spanStats(measures: readonly ApMeasure[], from: number, to: number): Record<string, SpanStats> {
+  const out: Record<string, SpanStats> = {};
+  for (const name of AP_SPAN_NAMES) {
+    const durs = measures.filter((m) => m.name === name && m.start >= from && m.start <= to).map((m) => m.dur);
+    out[name] = { ...distStats(durs), totalMs: Math.round(durs.reduce((a, b) => a + b, 0) * 100) / 100 };
+  }
   return out;
+}
+
+/** One `ap:*` span entry that overlaps a long task or frame, with times relative to the turn-on. */
+export interface SpanOverlap { name: string; afterTurnOnMs: number; dur: number; overlapMs: number }
+
+/** Times and durations are written to 0.1 ms. */
+const r1 = (v: number): number => Math.round(v * 10) / 10;
+
+/**
+ * The `ap:*` measures that overlap [start, start + dur] by MORE than 0 ms (an entry that only touches the edge, ending exactly at `start` or starting
+ * exactly at the end, does not overlap), largest overlap first (ties: earlier start first). `afterTurnOnMs` is the entry's start minus `turnOnAt`.
+ * This is what matches a span (one ap:graph build) to the long task that contains it.
+ */
+export function spansOverlapping(measures: readonly ApMeasure[], start: number, dur: number, turnOnAt: number): SpanOverlap[] {
+  const end = start + dur;
+  const out: Array<SpanOverlap & { s: number }> = [];
+  for (const m of measures) {
+    const overlap = Math.min(m.start + m.dur, end) - Math.max(m.start, start);
+    if (overlap > 0) out.push({ name: m.name, afterTurnOnMs: r1(m.start - turnOnAt), dur: r1(m.dur), overlapMs: r1(overlap), s: m.start });
+  }
+  out.sort((a, b) => b.overlapMs - a.overlapMs || a.s - b.s);
+  return out.map(({ s: _s, ...rest }) => rest);
+}
+
+/** Long tasks of at least this long, ms: the whole-run span-overlap list takes every one of them (the browser's own long-task floor is the same 50 ms). */
+export const LONG_TASK_MIN_MS = 50;
+
+/** The entries (page-clock `start`, `dur`) that are `minMs` or longer and START inside [from, to], in start order. */
+export function longEntriesIn<T extends { start: number; dur: number }>(items: readonly T[], from: number, to: number, minMs: number = LONG_TASK_MIN_MS): T[] {
+  return items.filter((e) => e.dur >= minMs && e.start >= from && e.start <= to).sort((a, b) => a.start - b.start);
+}
+
+/**
+ * The animation-frame gaps (ms) of the rAF records `{ t, d }` (t = the frame's timestamp, d = the gap since the previous frame, so the gap STARTED at
+ * t - d) whose gap starts at or after `from` and ends at or before `to`. These are the intervals between animation frames: what the player sees as
+ * frame time, not the cost of the page's own work in the frame.
+ */
+export function selectFrameGaps(frames: ReadonlyArray<{ t: number; d: number }>, from: number, to: number): number[] {
+  return frames.filter((f) => f.t - f.d >= from && f.t <= to).map((f) => f.d);
+}
+
+/** Frame-gap thresholds, ms (strictly over). */
+export const FRAME_OVER_A_MS = 50;
+export const FRAME_OVER_B_MS = 100;
+
+/**
+ * Frame statistics from rAF gaps: `rafGapMs` = DistStats (p50 / p95 / p99 by the probe's percentile), and the counts of gaps STRICTLY over 50 ms and
+ * over 100 ms (a gap of exactly 50 or 100 ms is not over). The field is named for its source: a rAF gap is a true frame interval, but it is
+ * quantised to the display's refresh and says nothing about which part of the frame cost it.
+ */
+export function frameStats(gaps: readonly number[]): { rafGapMs: DistStats; over50ms: number; over100ms: number } {
+  return { rafGapMs: distStats(gaps), over50ms: gaps.filter((g) => g > FRAME_OVER_A_MS).length, over100ms: gaps.filter((g) => g > FRAME_OVER_B_MS).length };
+}
+
+// --- a teleport during the run (a portal on the route, a server-side move): the statistics stop at it ---
+
+/** The fastest the character legitimately moves, world units (metres) per second. The saved patrol runs top out at 6.5 m/s; this is more than double. */
+export const MAX_RUN_SPEED_MPS = 15;
+/** Slack added to the distance a run can cover between two position samples, metres. */
+export const TELEPORT_JUMP_BASE_M = 50;
+/** Exit code: a teleport inside the turn-on window (the run measured nothing usable). A teleport after the window exits 0 with `invalid` set in the JSON. */
+export const TELEPORT_IN_WINDOW_EXIT = 6;
+
+/** The farthest the character may move between two samples `dtMs` apart without it counting as a jump: slack plus top speed times the gap. A move of exactly this is not a jump. */
+export function teleportJumpLimitM(dtMs: number): number {
+  return TELEPORT_JUMP_BASE_M + (MAX_RUN_SPEED_MPS * Math.max(0, dtMs)) / 1000;
+}
+
+export interface TeleportFinding {
+  kind: 'login-complete' | 'position-jump';
+  /** The page time the statistics stop at: the LoginComplete event's time, or the LAST position sample before the jump. */
+  at: number;
+  /** ms after the turn-on (0 when `at` is before it). */
+  afterTurnOnMs: number;
+  /** `afterTurnOnMs` is within the turn-on window (inclusive). */
+  inTurnOnWindow: boolean;
+  /** The jump (position-jump only): metres moved, the limit it passed, and the samples' gap. */
+  jump?: { metres: number; limitM: number; dtMs: number };
+}
+
+/**
+ * The first teleport of an auto-play phase, or null. Two signals, the earlier wins: a LoginComplete event after the turn-on (a second one means the
+ * client went through another teleport tunnel), and a position jump between consecutive samples beyond teleportJumpLimitM (the character moved
+ * farther than a run can). `loginCompleteTimes` are page times (null ones are ignored); `positions` are the samples of the auto-play phase.
+ * A pair counts when its later sample is after the turn-on and its earlier (last good) sample is within the phase: the jump can fall in the gap that
+ * straddles the phase end, and the statistics then stop at the last good sample.
+ */
+export function detectTeleport(input: { turnOnAt: number; phaseEnd: number; loginCompleteTimes: ReadonlyArray<number | null>; positions: ReadonlyArray<{ t: number; x: number; z: number }> }): TeleportFinding | null {
+  const { turnOnAt, phaseEnd } = input;
+  const found: TeleportFinding[] = [];
+  const mk = (kind: TeleportFinding['kind'], at: number, jump?: TeleportFinding['jump']): TeleportFinding => {
+    const afterTurnOnMs = Math.max(0, at - turnOnAt);
+    return { kind, at, afterTurnOnMs, inTurnOnWindow: afterTurnOnMs <= TURN_ON_WINDOW_MS, ...(jump ? { jump } : {}) };
+  };
+  for (const t of input.loginCompleteTimes) if (t !== null && t > turnOnAt && t <= phaseEnd) found.push(mk('login-complete', t));
+  const ps = [...input.positions].sort((a, b) => a.t - b.t);
+  for (let i = 1; i < ps.length; i++) {
+    const a = ps[i - 1], b = ps[i];
+    if (b.t <= turnOnAt || a.t > phaseEnd) continue; // the jump may sit in the last gap, so a pair counts while its LAST GOOD sample is still inside the phase
+    const metres = Math.hypot(b.x - a.x, b.z - a.z), dtMs = b.t - a.t, limitM = teleportJumpLimitM(dtMs);
+    if (metres > limitM) { found.push(mk('position-jump', a.t, { metres: Math.round(metres), limitM, dtMs: Math.round(dtMs) })); break; }
+  }
+  found.sort((x, y) => x.at - y.at);
+  return found[0] ?? null;
+}
+
+/**
+ * What a teleport does to the run: the `invalid` reason to write (the report is still written) and the exit code, 6 inside the turn-on window and 0
+ * after it. Null for no teleport. `windowMs` is the length of the window the statistics were cut to.
+ */
+export function teleportVerdict(t: TeleportFinding | null, windowMs: number): { reason: string; exit: number } | null {
+  if (!t) return null;
+  const how = t.kind === 'login-complete' ? 'a second LoginComplete' : `a position jump of ${t.jump?.metres} m in ${t.jump?.dtMs} ms (limit ${t.jump?.limitM} m)`;
+  return {
+    reason: `teleport during auto-play: ${how}, +${Math.round(t.afterTurnOnMs)} ms after turn-on; auto-play statistics cover only the ${Math.round(windowMs)} ms before it`,
+    exit: t.inTurnOnWindow ? TELEPORT_IN_WINDOW_EXIT : 0,
+  };
 }
 
 /** What a frame row of the probe carries for this report: the routine tick's ms by ROUTINE_PHASES part, and the ap span sums by AP_SPAN_NAMES. */
