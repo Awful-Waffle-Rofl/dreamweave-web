@@ -62,13 +62,17 @@ export type ReporterMode = 'full' | 'light' | 'none';
  * send switch is on, else none. Pure, for tests and for callers that already hold all three.
  */
 export function reporterModeFor(dreamweave: boolean, worldTelemetry: boolean, search: string | null | undefined): ReporterMode {
-  if (!dreamweave || diagParamOn(search)) return 'full';
+  return modeOf(dreamweave, worldTelemetry, diagParamOn(search));
+}
+
+function modeOf(dreamweave: boolean, worldTelemetry: boolean, diag: boolean): ReporterMode {
+  if (!dreamweave || diag) return 'full';
   return worldTelemetry ? 'light' : 'none';
 }
 
 /** The reporter mode as things stand now (edition, config switch, and the page's `?diag=1` as it was at load). */
 export function reporterMode(): ReporterMode {
-  return !isDreamWeave() || pageParam ? 'full' : worldTelemetryAllowed() ? 'light' : 'none';
+  return modeOf(isDreamWeave(), worldTelemetryAllowed(), pageParam);
 }
 
 /** True when the light reporter is the one to build. */

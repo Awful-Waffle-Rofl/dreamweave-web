@@ -5,7 +5,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { resolveRuntimeConfig } from '../packages/renderer/src/config/RuntimeConfig.js';
 import { resetEdition, setEdition, telemetryAllowed, worldTelemetryAllowed } from '../packages/renderer/src/dreamweave/edition.js';
-import { reporterModeFor } from '../packages/renderer/src/dreamweave/diagnostics.js';
+import { reporterMode, reporterModeFor, resetDiagnosticsParam } from '../packages/renderer/src/dreamweave/diagnostics.js';
 
 afterEach(() => { resetEdition(); vi.unstubAllEnvs(); });
 
@@ -24,10 +24,26 @@ describe('world telemetry switch', () => {
     expect(resolveRuntimeConfig({ edition: 'dreamweave' }, '?telemetry=1', true)).not.toHaveProperty('telemetry');
     resetEdition(); vi.stubEnv('VITE_ACJS_EDITION', 'dreamweave'); expect(worldTelemetryAllowed()).toBe(false);
   });
+  it('resetEdition clears the telemetry flag', () => {
+    setEdition(resolveRuntimeConfig({ edition: 'dreamweave', telemetry: true }, '', false));
+    expect(worldTelemetryAllowed()).toBe(true);
+    resetEdition(); vi.stubEnv('VITE_ACJS_EDITION', 'dreamweave'); expect(worldTelemetryAllowed()).toBe(false);
+  });
   it('reporterModeFor', () => {
     expect(reporterModeFor(false, false, '')).toBe('full'); expect(reporterModeFor(false, true, '?diag=0')).toBe('full');
     expect(reporterModeFor(true, false, '')).toBe('none'); expect(reporterModeFor(true, true, '')).toBe('light');
     expect(reporterModeFor(true, true, '?diag=0')).toBe('light');
     expect(reporterModeFor(true, true, '?diag=1')).toBe('full'); expect(reporterModeFor(true, false, '?diag=1')).toBe('full');
+  });
+  it('reporterMode() follows the edition, the config switch and the page diag param', () => {
+    try {
+      resetDiagnosticsParam('');
+      setEdition(resolveRuntimeConfig({ edition: 'dreamweave', telemetry: true }, '', false)); expect(reporterMode()).toBe('light');
+      setEdition(resolveRuntimeConfig({ edition: 'dreamweave' }, '', false)); expect(reporterMode()).toBe('none');
+      setEdition(resolveRuntimeConfig({ edition: 'dreamweave', telemetry: true }, '', false));
+      resetDiagnosticsParam('?diag=1'); expect(reporterMode()).toBe('full');
+      resetDiagnosticsParam('');
+      setEdition({ edition: 'webac', features: { automation: true } }); expect(reporterMode()).toBe('full');
+    } finally { resetDiagnosticsParam(''); }
   });
 });
