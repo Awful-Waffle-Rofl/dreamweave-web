@@ -18,13 +18,19 @@
  * reporter's first minute (the reporter stops watching frames at 60 s). The session then waits until 65 s, reads the stamps and the captured POSTs, and
  * re-parks the character so the next login lands in the same scene.
  *
- * THE VERDICT (judgeOverhead): PASS iff ON - OFF (mean over pairs) is inside the OFF/OFF noise band AND under 0.2 ms (median) and 0.5 ms (p95).
- * Every session has a positive control (ON must have sent exactly one light first_minute, OFF none). INCONCLUSIVE when a control failed, a session is
- * invalid, or the noise floor is 0 (everything vsync-locked). Writes <runs-dir>/<label>/overhead.json.
+ * THE VERDICT (judgeOverhead), in this order. Every session has a positive control (ON must have sent exactly one light first_minute, OFF none).
+ *   1. INCONCLUSIVE when a control failed, a session is invalid or too short, or a pair / control is missing: the data cannot be read.
+ *   2. FAIL when ON - OFF (mean over pairs) exceeds 0.2 ms (median) or 0.5 ms (p95). The limits need no noise floor, so a breach is never hidden by step 3.
+ *   3. INCONCLUSIVE when the gate is blind: both control bands are 0 (everything vsync-locked), or the OFF cadence sits on a refresh multiple with a median
+ *      band under 0.05 ms (vsync-bound: sub-ms cost is invisible).
+ *   4. Otherwise PASS iff ON - OFF is inside the OFF/OFF noise band (median and p95), else FAIL.
+ * Writes <runs-dir>/<label>/overhead.json.
  *
  * SENSITIVITY RUN (`--sensitivity <ms>`): the same procedure, but the ON arm's init script busy-waits that many ms inside every rAF callback, so the ON arm
- * carries a KNOWN cost. The gate must FAIL it: that shows it could see a cost that size. Run it once per gate, e.g. `--sensitivity 0.5 --label telem-sens-0.5`;
- * a pass or inconclusive result there means the gate is blind at that size and its pass verdict means nothing. The file says `run: "sensitivity"`.
+ * carries a KNOWN cost. The gate must FAIL it: that shows it could see a cost that size. Run it once per gate, e.g. `--sensitivity 0.5 --label telem-sens-0.5`.
+ * EXIT CONTRACT: a sensitivity run exits 0 ONLY when its verdict is `fail` ("SENSITIVITY OK (gate saw +<ms> ms)"). A pass is rewritten to inconclusive with
+ * the reason "sensitivity run did not fail: the gate is blind at +<ms> ms" and exits 4 ("SENSITIVITY BLIND"), as does an inconclusive; an early stop keeps its
+ * own code (10 / 2). So `sens-run && ship` can never read a blind gate as success. The file says `run: "sensitivity"` and `gateRun: false`; it is never a gate result.
  *
  * A run with fewer than 5 pairs or 3 controls is never a gate run: a would-be pass is turned into inconclusive (it can still fail).
  * The tool refuses to overwrite an existing <runs-dir>/<label>/overhead.json (exit 64).
@@ -163,8 +169,14 @@ export async function main(argv: string[] = process.argv.slice(2), depsIn: Parti
   let verdict = judgement.verdict;
   if (aborted) { verdict = 'inconclusive'; reasons.unshift(`the run stopped early: ${aborted}`); }
   const gateRun = o.pairs >= MIN_PAIRS && o.controls >= MIN_CONTROLS && o.sensitivityMs === null;
+  // A sensitivity run succeeds only by FAILING: the gate saw the injected cost. A pass means it is blind at that size and must not exit 0.
+  if (o.sensitivityMs !== null) {
+    if (verdict === 'pass') {
+      verdict = 'inconclusive';
+      reasons.push(`sensitivity run did not fail: the gate is blind at +${o.sensitivityMs} ms`);
+    }
   // A pass from a run too small to be a gate run is held back (a fail stays a fail: a breach is a breach at any size).
-  if (verdict === 'pass' && (o.pairs < MIN_PAIRS || o.controls < MIN_CONTROLS)) {
+  } else if (verdict === 'pass' && (o.pairs < MIN_PAIRS || o.controls < MIN_CONTROLS)) {
     verdict = 'inconclusive';
     reasons.push(`fewer than ${MIN_PAIRS} pairs / ${MIN_CONTROLS} controls: not a gate run`);
   }
@@ -173,11 +185,18 @@ export async function main(argv: string[] = process.argv.slice(2), depsIn: Parti
     pairs: o.pairs, controls: o.controls, limits: OVERHEAD_LIMITS, window: WINDOW, firstMinuteMs: FIRST_MINUTE_MS, aborted, sessions,
   };
   mkdirSync(join(resolve(o.runsDir), o.label), { recursive: true });
-  writeFileSync(outFile, `${JSON.stringify(report, nullNaN, 2)}\n`, { flag: 'wx' });
+  try { writeFileSync(outFile, `${JSON.stringify(report, nullNaN, 2)}\n`, { flag: 'wx' }); } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
+    // another run took the label while this one ran: never overwrite it
+    console.error(`telemetry-overhead: ${outFile} appeared while the run was going; not overwritten. This run's result was: ${summaryLine(report)}`);
+    return EXIT_USAGE;
+  }
   deps.log(summaryLine(report));
   for (const r of reasons) deps.log(`  - ${r}`);
   deps.log(`[telemetry-overhead] wrote ${outFile}`);
   if (exitOverride !== null) return exitOverride;
+  // A sensitivity run is a success only when the gate failed it; everything else (blind, inconclusive) is exit 4, never 0 or 3.
+  if (o.sensitivityMs !== null) return verdict === 'fail' ? EXIT_PASS : EXIT_INCONCLUSIVE;
   return verdict === 'pass' ? EXIT_PASS : verdict === 'fail' ? EXIT_FAIL : EXIT_INCONCLUSIVE;
 }
 
@@ -185,7 +204,7 @@ export async function main(argv: string[] = process.argv.slice(2), depsIn: Parti
 function nullNaN(_k: string, v: unknown): unknown { return typeof v === 'number' && !Number.isFinite(v) ? null : v; }
 
 export function summaryLine(r: Pick<OverheadReport, 'verdict' | 'dMedian' | 'dP95' | 'bandMedian' | 'bandP95'> & { sensitivityMs?: number | null }): string {
-  const tag = r.sensitivityMs ? `SENSITIVITY RUN (+${r.sensitivityMs} ms in each ON rAF callback; a fail is the expected result) ` : '';
+  const tag = r.sensitivityMs ? (r.verdict === 'fail' ? `SENSITIVITY OK (gate saw +${r.sensitivityMs} ms) ` : `SENSITIVITY BLIND (the gate did not fail +${r.sensitivityMs} ms) `) : '';
   return `telemetry-overhead: ${tag}${r.verdict.toUpperCase()}  median ON-OFF ${fmt(r.dMedian)} ms (band ${fmt(r.bandMedian)}, limit ${OVERHEAD_LIMITS.medianMs})  p95 ON-OFF ${fmt(r.dP95)} ms (band ${fmt(r.bandP95)}, limit ${OVERHEAD_LIMITS.p95Ms})`;
 }
 

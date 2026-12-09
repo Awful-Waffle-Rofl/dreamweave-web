@@ -14,7 +14,7 @@ import {
 import { FIRST_MINUTE_MS } from '../packages/renderer/src/telemetry/WorldReporter.ts';
 import { burnFor, main, parsePostBody, runtimeConfigFor, sessionUrl, summaryLine, type OverheadDeps, type OverheadReport, type SessionOutcome, type SessionTask } from '../tools/telemetry-overhead.ts';
 import { loadScenario } from '../tools/lib/perf-scenario.ts';
-import { mkdtempSync, readFileSync, rmSync, existsSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, existsSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -646,12 +646,68 @@ describe('telemetry-overhead main', () => {
     const inner = f.runSession;
     const runSession: OverheadDeps['runSession'] = async (t, o, sc) => { seen.push(o.sensitivityMs); return inner(t, o, sc); };
     const code = await main(['--runs-dir', dir, '--label', 'sens', '--sensitivity', '0.5', '--pairs', '1', '--controls', '1'], depsOf(f, { runSession }));
-    expect(code).toBe(3); // the injected cost is found: the gate can see 0.5 ms
+    expect(code).toBe(0); // the injected cost is found (verdict fail): the gate can see 0.5 ms, and only then does a sensitivity run exit 0
     const r = read(dir, 'sens');
+    expect(r.verdict).toBe('fail');
     expect(r.run).toBe('sensitivity');
     expect(r.sensitivityMs).toBe(0.5);
     expect(r.gateRun).toBe(false);
     expect(new Set(seen)).toEqual(new Set([0.5]));
+  });
+  it('sensitivity exit contract at 5/3: exit 0 ONLY when the gate saw the injected cost (verdict fail)', async () => {
+    const dir = tmp();
+    // the injected cost is above the limit: the gate sees it -> exit 0
+    expect(await main(['--runs-dir', dir, '--label', 'sens-seen', '--sensitivity', '0.5'], depsOf(fake({ extra: 0.6, ctlGap: 0.1 })))).toBe(0);
+    const seen = read(dir, 'sens-seen');
+    expect(seen.verdict).toBe('fail');
+    expect(seen.run).toBe('sensitivity');
+    expect(seen.gateRun).toBe(false);
+  });
+  it('a sensitivity run that would PASS is rewritten to inconclusive and exits 4: `sens && ship` must not read it as success', async () => {
+    const dir = tmp();
+    const lines: string[] = [];
+    const code = await main(['--runs-dir', dir, '--label', 'sens-blind', '--sensitivity', '0.5'], depsOf(fake({ extra: 0, ctlGap: 0.1 }), { log: (l) => lines.push(l) }));
+    expect(code).toBe(4);
+    expect(code).not.toBe(0);
+    const r = read(dir, 'sens-blind');
+    expect(r.verdict).toBe('inconclusive');
+    expect(r.gateRun).toBe(false);
+    expect(r.reasons.join(' ')).toMatch(/sensitivity run did not fail: the gate is blind at \+0\.5 ms/);
+    expect(lines.join('\n')).toMatch(/SENSITIVITY BLIND/);
+    expect(lines.join('\n')).not.toMatch(/SENSITIVITY OK/);
+  });
+  it('a sensitivity run says SENSITIVITY OK only when it failed', async () => {
+    const lines: string[] = [];
+    await main(['--runs-dir', tmp(), '--label', 'sens-ok-line', '--sensitivity', '0.5'], depsOf(fake({ extra: 0.6, ctlGap: 0.1 }), { log: (l) => lines.push(l) }));
+    expect(lines.join('\n')).toMatch(/SENSITIVITY OK \(gate saw \+0\.5 ms\)/);
+    expect(lines.join('\n')).not.toMatch(/SENSITIVITY BLIND/);
+  });
+  it('a sensitivity run that is inconclusive stays exit 4 (a silent ON arm)', async () => {
+    const dir = tmp();
+    expect(await main(['--runs-dir', dir, '--label', 'sens-inc', '--sensitivity', '0.5'], depsOf(fake({ extra: 0.6, silentOn: true })))).toBe(4);
+    expect(read(dir, 'sens-inc').verdict).toBe('inconclusive');
+  });
+  it('a sensitivity run that stops early is not a success either', async () => {
+    const dir = tmp();
+    let n = 0;
+    expect(await main(['--runs-dir', dir, '--label', 'sens-skip', '--sensitivity', '0.5'], depsOf(fake({ extra: 0.6 }), { runLive: async (fn) => (++n === 5 ? 10 : fn({} as never)) }))).toBe(10);
+  });
+  it('a sensitivity pass below 5/3 is also blind (exit 4), with the sensitivity reason', async () => {
+    const dir = tmp();
+    expect(await main(['--runs-dir', dir, '--label', 'sens-small', '--sensitivity', '0.5', '--pairs', '1', '--controls', '1'], depsOf(fake({ extra: 0, ctlGap: 0.1 })))).toBe(4);
+    expect(read(dir, 'sens-small').reasons.join(' ')).toMatch(/gate is blind at \+0\.5 ms/);
+  });
+  it('an overhead.json that appears during the run (a race on the label) is never overwritten: exit 64', async () => {
+    const dir = tmp();
+    const f = fake({ extra: 0.02, ctlGap: 0.1 });
+    const inner = f.runSession;
+    const runSession: OverheadDeps['runSession'] = async (t, o, sc) => {
+      if (t.kind === 'park') { mkdirSync(join(dir, 'race'), { recursive: true }); writeFileSync(join(dir, 'race', 'overhead.json'), 'someone else'); }
+      return inner(t, o, sc);
+    };
+    const lines: string[] = [];
+    expect(await main(['--runs-dir', dir, '--label', 'race'], depsOf(f, { runSession, log: (l) => lines.push(l) }))).toBe(64);
+    expect(readFileSync(join(dir, 'race', 'overhead.json'), 'utf8')).toBe('someone else');
   });
   it('a normal run says run=gate and carries the OFF cadence', async () => {
     const dir = tmp();
@@ -688,5 +744,12 @@ describe('telemetry-overhead main', () => {
     expect(line).toMatch(/PASS/);
     expect(line).toMatch(/0\.050/);
     expect(line).toMatch(/limit 0\.5/);
+    expect(line).not.toMatch(/SENSITIVITY/);
+  });
+  it('the summary line of a sensitivity run says OK only for a fail', () => {
+    const r = { dMedian: 0.6, dP95: 0.6, bandMedian: 0.1, bandP95: 0.1, sensitivityMs: 0.5 };
+    expect(summaryLine({ ...r, verdict: 'fail' })).toMatch(/SENSITIVITY OK \(gate saw \+0\.5 ms\)/);
+    expect(summaryLine({ ...r, verdict: 'inconclusive' })).toMatch(/SENSITIVITY BLIND/);
+    expect(summaryLine({ ...r, verdict: 'pass' })).toMatch(/SENSITIVITY BLIND/);
   });
 });
