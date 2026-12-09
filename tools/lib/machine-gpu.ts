@@ -31,6 +31,10 @@ export class NoGpuError extends Error {
 export class NoEdgeError extends Error {
   constructor(message: string) { super(message); this.name = 'NoEdgeError'; }
 }
+/** `--browser` names one browser and the attached one is the other: a key built from either would be wrong, so the run is refused. */
+export class BrowserMismatchError extends Error {
+  constructor(message: string) { super(message); this.name = 'BrowserMismatchError'; }
+}
 
 const SOFTWARE_RE = /swiftshader|llvmpipe|softpipe|software/i;
 

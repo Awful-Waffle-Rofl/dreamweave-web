@@ -15,8 +15,8 @@ import {
   ALT_PROBE_ARGS, DEFAULT_GPU_BUSY_MAX_PCT, gpuBusyMaxPctFrom, gpuBusyReason, parseAltProbe, parseGpuUtil, parseNetstatListeners, perfHostFrom, perfHostProblem,
 } from '../tools/lib/perf-host.ts';
 import { DEFAULT_OVERALL_TIMEOUT_MS, GPU_CALL_TIMEOUT_MS, GPU_CHECK_MARGIN_MS, GPU_MAX_READINGS, gpuCheckLimitMs, idleOverrideProblem, preflight, runLive, type HealthProbe, type PreflightOpts, type LockOpts, type Runner } from '../tools/lib/perf-preflight.ts';
-import { NoEdgeError, NoGpuError, parseCdpGpuInfo, parseNvidiaSmiIdentity, resolveGpus, type GpuSourceDef } from '../tools/lib/machine-gpu.ts';
-import { machineInfo } from '../tools/perf-ab.ts';
+import { BrowserMismatchError, NoEdgeError, NoGpuError, parseCdpGpuInfo, parseNvidiaSmiIdentity, resolveGpus, type GpuSourceDef } from '../tools/lib/machine-gpu.ts';
+import { machineInfo, parseArgs as perfAbParseArgs } from '../tools/perf-ab.ts';
 import { machineFingerprint } from '../tools/lib/perf-floor.ts';
 import {
   CROWD_ALLOW_UPSTREAM_ENV, bridgeScriptArgs, crowdUpstreamError, discoverBridgeUpstream, isPrivateLanIPv4, judgeUpstream, listenersOf, parseUpstreamAllowlist, realUpstreamProbe, singleLoopbackListener, splitCmdline, upstreamFromBridgeArgs, type UpstreamProbe,
@@ -25,7 +25,7 @@ import { CrowdTargetError, __setCrowdUpstreamOptsForTests, assertLocalCrowdPage,
 import type { PerfPage } from '../tools/lib/perf-scenario.ts';
 import { resolveBridgeConfig } from '../services/ws-tcp-bridge/src/bridgeUtil';
 import {
-  EXIT_NO_CDP, EXIT_PORT_BUSY, EXIT_START_FAILED, EXIT_UP, EXIT_USAGE, browserPidFrom, commandLineMismatch, edgeArgs, taskkillArgs, main as edgeMain, parseEdgeArgs, profileWinPath, realEdgeDeps, startEdge, stopEdge, type EdgeDeps, type EdgeOptions, type EdgeRecord,
+  EXIT_NO_CDP, EXIT_PORT_BUSY, EXIT_START_FAILED, EXIT_UP, EXIT_USAGE, CHROME_EXE_WSL, browserPidFrom, commandLineMismatch, edgeArgs, taskkillArgs, main as edgeMain, parseEdgeArgs, profileWinPath, realEdgeDeps, startEdge, stopEdge, type EdgeDeps, type EdgeOptions, type EdgeRecord,
 } from '../tools/perf-edge.ts';
 
 const FIX = resolve(import.meta.dirname, 'fixtures/perf-lab-altpc');
@@ -747,11 +747,54 @@ describe('the crowd gate in alt mode', () => {
   });
 });
 
+describe('Chrome as a lab browser: the floor key', () => {
+  /** Computed by running origin/main's machineFingerprint (tools/lib/perf-floor.ts at 626b67f2, before this change) on host 'bench-pc', CIM_MAIN's GPUs and drivers. */
+  const GOLDEN_EDGE_ATTACHED = '6a5bae43c1';
+  const GOLDEN_EDGE_INSTALLED = '201b100373';
+  const cimInstalled = async (v: string) => ({ gpus: CIM_MAIN.gpus, drivers: CIM_MAIN.drivers, edge: v });
+  it('EDGE: the default and --browser edge give exactly origin/main\'s keys, attached and from the installed version', async () => {
+    const attached = await machineInfo(['--attach', 'http://127.0.0.1:9345'], { host: 'bench-pc', cim: () => cimInstalled('158.0.4370.61'), browserVersion: async () => 'Edg/158.0.4370.61' });
+    expect(attached.fingerprint).toBe(GOLDEN_EDGE_ATTACHED);
+    expect(attached.edge).toBe('Edg/158.0.4370.61');
+    for (const argv of [[], ['--browser', 'edge']]) {
+      const m = await machineInfo(argv, { host: 'bench-pc', cim: () => cimInstalled('158.0.4370.61') });
+      expect(m.fingerprint, argv.join(' ')).toBe(GOLDEN_EDGE_INSTALLED);
+      expect(m.edge).toBe('158.0.4370.61');
+    }
+  });
+  it('CHROME: a Chrome key never equals an Edge key for the same host, GPU, drivers and version number, attached or installed', async () => {
+    const ver = '158.0.4370.61';
+    const cAtt = await machineInfo(['--browser', 'chrome', '--attach', 'http://127.0.0.1:9345'], { host: 'bench-pc', cim: () => cimInstalled(ver), browserVersion: async () => `Chrome/${ver}` });
+    const cIns = await machineInfo(['--browser', 'chrome'], { host: 'bench-pc', cim: () => cimInstalled(ver) });
+    expect(cAtt.edge).toBe(`Chrome/${ver}`);
+    expect(cIns.edge).toBe(`Chrome/${ver}`);
+    expect(cAtt.fingerprint).toBe(cIns.fingerprint);
+    expect(new Set([cAtt.fingerprint, GOLDEN_EDGE_ATTACHED, GOLDEN_EDGE_INSTALLED]).size).toBe(3);
+    // new headless reports HeadlessChrome: the same key as a headed Chrome
+    const head = await machineInfo(['--browser', 'chrome', '--attach', 'http://127.0.0.1:9345'], { host: 'bench-pc', cim: () => cimInstalled(ver), browserVersion: async () => `HeadlessChrome/${ver}` });
+    expect(head.fingerprint).toBe(cAtt.fingerprint);
+  });
+  it('the installed-version fallback asks for chrome.exe, not msedge.exe', async () => {
+    const { MACHINE_PS, MACHINE_PS_CHROME } = await import('../tools/perf-ab.ts');
+    expect(MACHINE_PS_CHROME).toMatch(/Google\\Chrome\\Application\\chrome\.exe/);
+    expect(MACHINE_PS_CHROME).not.toMatch(/msedge/);
+    expect(MACHINE_PS).toMatch(/msedge\.exe/);
+  });
+  it('a --browser flag that disagrees with the attached browser is refused, not silently picked; bad values are usage errors', async () => {
+    const att = ['--attach', 'http://127.0.0.1:9345'];
+    await expect(machineInfo(['--browser', 'chrome', ...att], { host: 'h', cim: () => cimInstalled('1'), browserVersion: async () => 'Edg/158.0.4370.61' })).rejects.toBeInstanceOf(BrowserMismatchError);
+    await expect(machineInfo(att, { host: 'h', cim: () => cimInstalled('1'), browserVersion: async () => 'Chrome/158.0.1' })).rejects.toBeInstanceOf(BrowserMismatchError);
+    await expect(machineInfo(['--browser', 'firefox'], { host: 'h', cim: () => cimInstalled('1') })).rejects.toThrow(/--browser must be edge or chrome/);
+    expect(() => perfAbParseArgs(['--base', 'a', '--cand', 'b', '--browser', 'chrome'])).not.toThrow();
+    expect(() => perfAbParseArgs(['--base', 'a', '--cand', 'b', '--browser', 'firefox'])).toThrow(/--browser must be edge or chrome/);
+  });
+});
+
 // -- the Edge launcher -----------------------------------------------------------------------------------------------
 
 const PROC_INFO = fxJson('cdp-process-info.json');
 function edgeOpts(over: Partial<EdgeOptions> = {}): EdgeOptions {
-  return { machine: 'main', port: 9345, profile: 'dw-perf', profileRoot: 'C:\\Users\\x\\AppData\\Local\\Temp', edgeExe: '/mnt/c/Program Files (x86)/Microsoft/Edge/Application/msedge.exe', window: '1280,800', waitS: 6, dryRun: false, json: false, ...over };
+  return { machine: 'main', port: 9345, profile: 'dw-perf', profileRoot: 'C:\\Users\\x\\AppData\\Local\\Temp', browser: 'edge', edgeExe: '/mnt/c/Program Files (x86)/Microsoft/Edge/Application/msedge.exe', window: '1280,800', waitS: 6, dryRun: false, json: false, ...over };
 }
 interface FakeEdge { records: Map<number, EdgeRecord>; commandLine: string; deps: EdgeDeps; launched: Array<{ exe: string; args: string[] }>; killedWin: number[]; logs: string[]; sleeps: number[]; closes: number }
 /** `upAtPoll`: the CDP poll (1-based, counted after the launch) from which the port answers (default 1; Infinity = never). `busy`: something answers before any launch. */
@@ -893,6 +936,52 @@ describe('the Edge launcher', () => {
     stuck.deps.answers = async () => true;
     expect((await stopEdge(9345, 'dw-perf', stuck.deps)).code).toBe(EXIT_NO_CDP);
   });
+  it('--browser chrome picks the Chrome exe, stays overridable, and the Edge defaults are unchanged', () => {
+    expect(parseEdgeArgs(['--machine', 'main'])).toMatchObject({ browser: 'edge', edgeExe: '/mnt/c/Program Files (x86)/Microsoft/Edge/Application/msedge.exe' });
+    expect(parseEdgeArgs(['--machine', 'main', '--browser', 'edge']).edgeExe).toMatch(/msedge\.exe$/);
+    expect(parseEdgeArgs(['--machine', 'main', '--browser', 'chrome'])).toMatchObject({ browser: 'chrome', edgeExe: CHROME_EXE_WSL });
+    expect(CHROME_EXE_WSL).toBe('/mnt/c/Program Files/Google/Chrome/Application/chrome.exe');
+    expect(parseEdgeArgs(['--machine', 'main', '--browser', 'chrome', '--edge-exe', '/x/c.exe']).edgeExe).toBe('/x/c.exe');
+    expect(parseEdgeArgs(['--machine', 'main', '--browser', 'chrome', '--browser-exe', '/x/d.exe']).edgeExe).toBe('/x/d.exe');
+    expect(() => parseEdgeArgs(['--machine', 'main', '--browser', 'firefox'])).toThrow(/--browser must be edge or chrome/);
+    expect(() => parseEdgeArgs(['--machine', 'main', '--edge-exe', '/a', '--browser-exe', '/b'])).toThrow(/same option/);
+  });
+  it('CHROME start: launches chrome.exe with the same flags, records browser chrome; an Edge start records nothing new', async () => {
+    const c = fakeEdge();
+    const r = await startEdge(edgeOpts({ browser: 'chrome', edgeExe: CHROME_EXE_WSL }), c.deps);
+    expect(r.code).toBe(EXIT_UP);
+    expect(c.launched[0]!.exe).toBe(CHROME_EXE_WSL);
+    expect(c.launched[0]!.args).toEqual(edgeArgs({ port: 9345, window: '1280,800' }, 'C:\\Users\\x\\AppData\\Local\\Temp\\dw-perf'));
+    expect(c.records.get(9345)!.browser).toBe('chrome');
+    const e = fakeEdge();
+    await startEdge(edgeOpts(), e.deps);
+    expect('browser' in e.records.get(9345)!).toBe(false);
+  });
+  it('stop PROOF follows the record: a Chrome record accepts a Chrome command line and refuses an Edge one, and the reverse', async () => {
+    const CHROME_CL = OWNED_CL.replace('"C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe"', '"C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe"');
+    expect(CHROME_CL).toContain('chrome.exe');
+    expect(commandLineMismatch(CHROME_CL, 9345, OWNED_PROFILE, 'chrome')).toBeNull();
+    expect(commandLineMismatch(OWNED_CL, 9345, OWNED_PROFILE, 'chrome')).toMatch(/starts Edge, the launch record is for Chrome/);
+    expect(commandLineMismatch(CHROME_CL, 9345, OWNED_PROFILE)).toMatch(/starts Chrome, the launch record is for Edge/);
+    expect(commandLineMismatch(OWNED_CL, 9345, OWNED_PROFILE)).toBeNull();
+    expect(commandLineMismatch('"x\\other.exe" --remote-debugging-port=9345 --user-data-dir=' + OWNED_PROFILE, 9345, OWNED_PROFILE, 'chrome')).toMatch(/neither Chrome nor Edge/);
+    const run = async (rec: Partial<EdgeRecord>, cl: string) => {
+      const f = ownedEdge(rec, cl);
+      f.deps.answers = async () => true;
+      const r = await stopEdge(9345, 'dw-perf', f.deps);
+      return { r, f };
+    };
+    const ok = await run({ browser: 'chrome' }, CHROME_CL);
+    expect(ok.f.closes).toBe(1);
+    const bad = await run({ browser: 'chrome' }, OWNED_CL);
+    expect(bad.r.code).toBe(EXIT_PORT_BUSY);
+    expect(bad.r.message).toMatch(/the Chrome on port 9345 is not provably the one perf-edge started.*nothing was closed or killed/);
+    expect(bad.f.closes).toBe(0);
+    expect(bad.f.killedWin).toEqual([]);
+    const rev = await run({}, CHROME_CL);
+    expect(rev.r.code).toBe(EXIT_PORT_BUSY);
+    expect(rev.f.closes).toBe(0);
+  });
   it('F2 stop REFUSES an Edge it cannot prove it started: nothing is closed or killed', async () => {
     const cases: Array<[string, FakeEdge, string?]> = [
       ['no launch record', fakeEdge()],
@@ -923,6 +1012,54 @@ describe('the Edge launcher', () => {
     blind.deps.commandLine = async () => { throw new Error('no commandLine'); };
     expect((await stopEdge(9345, 'dw-perf', blind.deps)).code).toBe(EXIT_PORT_BUSY);
     expect(blind.closes + blind.killedWin.length).toBe(0);
+  });
+  it('CHROME record: every write (the pid:null one too) carries browser chrome, the REAL files round-trip it, an unknown browser reads as edge, and Edge writes never carry the field', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'perf-edge-chrome-rec-'));
+    try {
+      const real = realEdgeDeps(dir);
+      real.writeRecord({ ...OWNED_REC, browser: 'chrome' });
+      expect(real.readRecord(9345)).toEqual({ ...OWNED_REC, browser: 'chrome' });
+      writeFileSync(join(dir, '9348.json'), JSON.stringify({ ...OWNED_REC, port: 9348, browser: 'firefox' }));
+      expect(real.readRecord(9348), 'an unknown browser reads back with no browser key (edge, the strict side)').toEqual({ ...OWNED_REC, port: 9348 });
+      const writes: EdgeRecord[] = [];
+      const c = fakeEdge();
+      c.deps.writeRecord = (rec) => { writes.push(rec); c.records.set(rec.port, rec); };
+      expect((await startEdge(edgeOpts({ browser: 'chrome', edgeExe: CHROME_EXE_WSL }), c.deps)).code).toBe(EXIT_UP);
+      expect(writes.map((w) => w.pid === null)).toEqual([true, false]);
+      for (const w of writes) expect(w.browser, `pid ${w.pid}`).toBe('chrome');
+      const ew: EdgeRecord[] = [];
+      const e = fakeEdge();
+      e.deps.writeRecord = (rec) => { ew.push(rec); };
+      await startEdge(edgeOpts(), e.deps);
+      expect(ew.length).toBe(2);
+      for (const w of ew) expect('browser' in w).toBe(false);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+  it('--json names the browser for chrome and carries no browser key for Edge', async () => {
+    const lines: string[] = [];
+    expect(await edgeMain(['--machine', 'main', '--profile-root', 'C:\\T', '--browser', 'chrome', '--json'], fakeEdge().deps, (l) => lines.push(l))).toBe(EXIT_UP);
+    expect(JSON.parse(lines[0]!).browser).toBe('chrome');
+    const el: string[] = [];
+    expect(await edgeMain(['--machine', 'main', '--profile-root', 'C:\\T', '--json'], fakeEdge().deps, (l) => el.push(l))).toBe(EXIT_UP);
+    expect('browser' in JSON.parse(el[0]!)).toBe(false);
+  });
+  it('a slow-start CHROME (exit 3, pid null record) is stopped by a later stop through the REAL record files', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'perf-edge-chrome-slow-'));
+    try {
+      const real = realEdgeDeps(dir);
+      const f = fakeEdge({ upAtPoll: Infinity });
+      f.deps.writeRecord = real.writeRecord; f.deps.readRecord = real.readRecord; f.deps.removeRecord = real.removeRecord;
+      const r = await startEdge(edgeOpts({ browser: 'chrome', edgeExe: CHROME_EXE_WSL, waitS: 2 }), f.deps);
+      expect(r.code).toBe(EXIT_NO_CDP);
+      expect(real.readRecord(9345)).toMatchObject({ pid: null, browser: 'chrome' });
+      let alive = true;
+      f.deps.answers = async () => alive;
+      f.deps.closeBrowser = async () => { f.closes++; alive = false; };
+      f.commandLine = OWNED_CL.replace('"C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe"', '"C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe"');
+      const st = await stopEdge(9345, 'dw-perf', f.deps);
+      expect(st.code).toBe(EXIT_UP);
+      expect(f.closes).toBe(1);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
   });
   it('the REAL launch-record files round-trip a null pid (a slow start) and a numeric one, and a slow-start Edge can then be stopped', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'perf-edge-rec-'));

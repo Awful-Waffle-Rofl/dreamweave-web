@@ -6,6 +6,9 @@
  *                            [--sessions 3] [--max-sessions 6] [--budget-min 35] [--no-pixels] [--allow-wide] [--label L]
  *   npx tsx tools/perf-ab.ts --aa --base <rev> [--scenarios ...] [--pool 20] [--budget-min 70]     build or extend the stored A/A floors
  *
+ * --browser edge|chrome (default edge) says which lab browser the run is on, for the floor key only: a Chrome key is `Chrome/<version>` and can never equal an Edge key. With --attach the
+ * attached browser's own /json/version answer must agree with the flag (a mismatch is exit 2, never a silent pick); without it the installed chrome.exe's version is read.
+ *
  * --sessions is the START per arm (min 3); --max-sessions the cap (default 6). Scenarios default to the `smoke` set (2); more than 2 is refused unless
  * --allow-wide. The A/A floor is NEVER built inside a candidate run: a missing or stale one (older than 14 days) is `not-comparable`; --aa builds it.
  * Builds are cached per sha (tools/lib/build-cache.ts) and served by one static server (tools/lib/static-server.ts).
@@ -33,7 +36,7 @@ import {
   type AbConfig, type AbDeps, type AaStore, type ScreenDeps, type SessionRunner,
 } from './lib/perf-ab-lib.ts';
 import { defaultRun, idleOverrideProblem } from './lib/perf-preflight.ts';
-import { NoEdgeError, NoGpuError, cdpSystemInfo, parseCdpGpuInfo, parseNvidiaSmiIdentity, resolveGpus, type GpuSource, type GpuSourceDef } from './lib/machine-gpu.ts';
+import { BrowserMismatchError, NoEdgeError, NoGpuError, cdpSystemInfo, parseCdpGpuInfo, parseNvidiaSmiIdentity, resolveGpus, type GpuSource, type GpuSourceDef } from './lib/machine-gpu.ts';
 import { MIN_SESSIONS_PER_ARM } from './lib/perf-stats.ts';
 import { listScenarioNames, loadScenario, loadSet, readSets, type PerfScenario } from './lib/perf-scenario.ts';
 
@@ -86,6 +89,7 @@ export function parseArgs(argv: string[], src: ScenarioSource = defaultScenarioS
     const key = a.slice(2);
     if (BOOL_FLAGS.includes(key)) { flags.set(key, true); continue; }
     if (key === 'gpu') continue;
+    if (key === 'browser') { browserFlag(['--browser', argv[i + 1] ?? '']); i++; continue; }
     if (key === 'attach') { if (argv[i + 1] !== undefined && !argv[i + 1].startsWith('--')) i++; continue; }
     if (key === 'param') { i++; continue; }
     if (!VALUE_FLAGS.includes(key)) throw new Error(`unknown flag '${a}'`);
@@ -161,6 +165,42 @@ export const MACHINE_PS = [
   "if ($e) { 'EDGE=' + (Get-Item $e).VersionInfo.ProductVersion }",
 ].join('; ');
 
+/** The same query for Google Chrome: the installed chrome.exe's product version on the `EDGE=` line (the line's name is the parser's, not a claim about the browser; machineInfo prefixes it `Chrome/`). */
+export const MACHINE_PS_CHROME = [
+  "Get-CimInstance Win32_VideoController | ForEach-Object { $_.Name + '|' + $_.DriverVersion }",
+  "$e = @([Environment]::GetFolderPath('ProgramFiles'), [Environment]::GetFolderPath('ProgramFilesX86')) | ForEach-Object { Join-Path $_ 'Google\\Chrome\\Application\\chrome.exe' } | Where-Object { Test-Path $_ } | Select-Object -First 1",
+  "if ($e) { 'EDGE=' + (Get-Item $e).VersionInfo.ProductVersion }",
+].join('; ');
+
+export type LabBrowser = 'edge' | 'chrome';
+/** The lab browser a run is for: `--browser edge|chrome` (default edge). Throws on anything else. */
+export function browserFlag(argv: string[]): LabBrowser {
+  const i = argv.indexOf('--browser');
+  if (i < 0) return 'edge';
+  const v = argv[i + 1];
+  if (v !== 'edge' && v !== 'chrome') throw new Error(`--browser must be edge or chrome, got ${JSON.stringify(v ?? null)}`);
+  return v;
+}
+const CHROME_VERSION_RE = /^(?:Headless)?Chrome\/(.+)$/;
+/**
+ * The key's browser string for a run. Edge: exactly what it always was (the attached browser's own string, or the installed msedge.exe's bare version), so Edge floors stay valid.
+ * Chrome: always `Chrome/<version>` (a bare version number could equal an Edge one; `Chrome/` can never equal Edge's `Edg/...` or bare number). An attached Chrome answers
+ * `Chrome/<v>` (or `HeadlessChrome/<v>`, normalised); an installed-file fallback is prefixed. A flag that disagrees with the attached browser is a BrowserMismatchError, never a silent pick.
+ */
+export function browserKeyString(browser: LabBrowser, version: string, attached: boolean): string {
+  const isChrome = CHROME_VERSION_RE.test(version);
+  if (browser === 'edge') {
+    if (attached && isChrome) throw new BrowserMismatchError(`--browser edge (the default), but the attached browser says ${JSON.stringify(version)}: pass --browser chrome, or attach the Edge`);
+    return version;
+  }
+  const m = CHROME_VERSION_RE.exec(version);
+  if (attached) {
+    if (!m) throw new BrowserMismatchError(`--browser chrome, but the attached browser says ${JSON.stringify(version)}, not Chrome: attach a Chrome (perf-edge --browser chrome), or drop the flag for Edge`);
+    return `Chrome/${m[1]}`;
+  }
+  return m ? `Chrome/${m[1]}` : `Chrome/${version}`;
+}
+
 export interface MachineQuery { gpus: string[]; drivers: string[]; edge: string | null }
 
 /** Parse MACHINE_PS output. Pure. Virtual and remote adapters (and their drivers) are dropped, so a remote-desktop session does not change the key. */
@@ -191,22 +231,24 @@ export function attachEndpoint(argv: string[], env: NodeJS.ProcessEnv = process.
  * The GPU comes from CIM first (the main PC's key stays what it was), then the attached browser's CDP SystemInfo.getInfo, then nvidia-smi.exe; with none of them
  * it throws NoGpuError instead of writing `unknown-gpu` into a floor key (lib/machine-gpu.ts). `sources` replaces the live ones (a test passes fakes).
  */
-export async function machineInfo(argv: string[], deps: { cim?: () => Promise<MachineQuery>; cdp?: (endpoint: string) => Promise<unknown>; smi?: () => Promise<string>; browserVersion?: (endpoint: string) => Promise<string | null>; host?: string; log?: (line: string) => void } = {}): Promise<{ host: string; gpus: string[]; drivers: string[]; edge: string; fingerprint: string; gpuSource: GpuSource }> {
+export async function machineInfo(argv: string[], deps: { browser?: LabBrowser; cim?: () => Promise<MachineQuery>; cdp?: (endpoint: string) => Promise<unknown>; smi?: () => Promise<string>; browserVersion?: (endpoint: string) => Promise<string | null>; host?: string; log?: (line: string) => void } = {}): Promise<{ host: string; gpus: string[]; drivers: string[]; edge: string; fingerprint: string; gpuSource: GpuSource }> {
+  const browser = deps.browser ?? browserFlag(argv);
   const cim = deps.cim ?? (async (): Promise<MachineQuery> => {
-    const r = await defaultRun('powershell.exe', ['-NoProfile', '-Command', MACHINE_PS], 20_000);
+    const r = await defaultRun('powershell.exe', ['-NoProfile', '-Command', browser === 'chrome' ? MACHINE_PS_CHROME : MACHINE_PS], 20_000);
     return r.code === 0 ? parseMachineQuery(r.stdout) : { gpus: [], drivers: [], edge: null };
   });
   let q: MachineQuery = { gpus: [], drivers: [], edge: null };
   let cimNote: string | null = null;
   try { q = await cim(); } catch (e) { cimNote = (e as Error).message; /* the next sources are tried below */ }
   const endpoint = attachEndpoint(argv);
+  let attachedUsed = false;
   if (endpoint) {
     try {
       const v = deps.browserVersion
         ? await deps.browserVersion(endpoint)
         : ((await (await fetch(new URL('/json/version', endpoint), { signal: AbortSignal.timeout(3000) })).json()) as { Browser?: string }).Browser ?? null;
-      if (v) q.edge = v;
-    } catch { /* keep the installed version */ }
+      if (v) { q.edge = browserKeyString(browser, v, true); attachedUsed = true; }
+    } catch (e) { if (e instanceof BrowserMismatchError) throw e; /* keep the installed version */ }
   }
   const cdp = deps.cdp ?? ((ep: string) => cdpSystemInfo(ep));
   const smi = deps.smi ?? (async (): Promise<string> => {
@@ -221,8 +263,8 @@ export async function machineInfo(argv: string[], deps: { cim?: () => Promise<Ma
   ];
   const gpu = await resolveGpus(sources, deps.log);
   const host = deps.host ?? hostname();
-  if (!q.edge) throw new NoEdgeError(`no browser version could be read for the floor key (the installed msedge.exe through powershell${endpoint ? ` and the attached browser at ${endpoint}` : ', and no attached browser (--attach / AC_ATTACH)'} gave none). A key with an unknown browser would not change on a browser update, so no floor is written`);
-  const edge = q.edge;
+  if (!q.edge) throw new NoEdgeError(`no browser version could be read for the floor key (the installed ${browser === 'chrome' ? 'chrome.exe' : 'msedge.exe'} through powershell${endpoint ? ` and the attached browser at ${endpoint}` : ', and no attached browser (--attach / AC_ATTACH)'} gave none). A key with an unknown browser would not change on a browser update, so no floor is written`);
+  const edge = browser === 'chrome' && !attachedUsed ? browserKeyString('chrome', q.edge, false) : q.edge;
   return { host, gpus: gpu.gpus, drivers: gpu.drivers, edge, fingerprint: machineFingerprint({ host, gpus: gpu.gpus, drivers: gpu.drivers, edge }), gpuSource: gpu.source };
 }
 
@@ -347,10 +389,11 @@ export async function main(argv: string[]): Promise<number> {
   const dir = join(o.runsDir, o.label);
   let m: Awaited<ReturnType<typeof machineInfo>>;
   try { m = await machineInfo(argv, { log }); } catch (e) {
-    if (e instanceof NoGpuError || e instanceof NoEdgeError) { log(`[perf-ab] ${e.message}`); return 2; }
+    if (e instanceof NoGpuError || e instanceof NoEdgeError || e instanceof BrowserMismatchError) { log(`[perf-ab] ${e.message}`); return 2; }
     throw e;
   }
-  log(`[perf-ab] machine ${m.fingerprint} (${m.host}; ${m.gpus.join(', ')}; driver ${m.drivers.join(', ') || '?'}; Edge ${m.edge}; GPU from ${m.gpuSource})`);
+  log(`[perf-ab] machine ${m.fingerprint} (${m.host}; ${m.gpus.join(', ')}; driver ${m.drivers.join(', ') || '?'}; ${browserFlag(argv) === 'chrome' ? 'Chrome' : 'Edge'} ${m.edge}; GPU from ${m.gpuSource})`);
+  if (browserFlag(argv) === 'chrome' && !attachEndpoint(argv)) log("[perf-ab] WARNING: --browser chrome without --attach: the key is labelled Chrome but the sessions run in Playwright's Chromium, not in the installed Chrome");
   let baseSha: string, candSha: string;
   try {
     baseSha = await resolveSha(o.base, { repoRoot, exec: realExec });
