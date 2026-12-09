@@ -42,7 +42,7 @@ export interface QuestLogPanelDeps {
   random(): void;
   /** A system chat line (the empty-pick message of a filtered Random). Absent: the message is dropped. */
   say?(text: string): void;
-  /** Uniform pick for the filtered Random, [0, 1). Absent: Math.random. */
+  /** Uniform pick for the filtered Random, [0, 1). Absent: the model's default generator. */
   rng?(): number;
   loadPosition(): { x: number; y: number } | null;
   savePosition(p: { x: number; y: number }): void;
@@ -185,7 +185,7 @@ export class QuestLogPanel {
       const c = clampWindowPosition(pos.x, pos.y, width, 200, vw, vh);
       root.style.left = `${c.x}px`; root.style.top = `${c.y}px`; root.style.marginLeft = '0';
     }
-    this.prefs = this.deps.loadPrefs?.() ?? { ...DEFAULT_LIST_PREFS };
+    this.prefs = { ...DEFAULT_LIST_PREFS, ...this.deps.loadPrefs?.() };
     this.showCompleted = false;
     this.search = '';
     this.renderLimit = LIST_PAGE_ROWS;
@@ -480,7 +480,7 @@ export class QuestLogPanel {
       this.redrawList();
       body.scrollTop = body.scrollHeight;
     });
-    root.replaceChildren(this.titleBar(), head, tabRow, controls, body, pop, this.gripEl());
+    root.replaceChildren(this.titleBar(), head, tabRow, controls, pop, body, this.gripEl());
     return { level, tabs, search, hide, hideLocked, body, rewardsBtn, pop, chips, titles };
   }
 
@@ -591,7 +591,7 @@ export class QuestLogPanel {
    */
   private randomClick(): void {
     const src = this.lastSrc;
-    if (this.prefs.rewardMask === 0 || !src) { this.deps.random(); return; }
+    if (!this.prefs.rewardMask || !src) { this.deps.random(); return; }
     const id = pickFilteredRandom(src.entries, {
       playerLevel: this.deps.playerLevel?.() ?? 0, trackedId: src.trackedId, serverNowUnix: src.serverNowUnix, tab: this.prefs.tab,
       hideAbove: this.prefs.hideAbove, hideLocked: this.prefs.hideLocked, rewardMask: this.prefs.rewardMask, showCompleted: this.showCompleted, search: this.search,

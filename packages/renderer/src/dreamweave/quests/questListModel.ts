@@ -256,19 +256,18 @@ export function buildListView(entries: readonly LogEntry[], o: ListOptions): Lis
 }
 
 /**
- * Random under a reward filter: one quest id picked uniformly among entries that pass every active filter (search, level, locked, reward)
- * and could be tracked now: not tracked already, not locked, not complete, not on cooldown, within level. `rng` returns [0, 1). Null when none qualify.
- * Both tabs count (the server's Random does not look at the tab either).
+ * Random under a reward filter: one quest id picked uniformly among the rows the Track button would accept (the row's own `canTrack`, so a repeatable
+ * whose cooldown has elapsed counts and a locked, above-level, on-cooldown or Complete-group row does not), not already tracked, and passing the
+ * search and the reward mask. The rows come from buildListView on both tabs, so the eligibility is never re-implemented here.
+ * `rng` returns [0, 1). Null when none qualify. Known and accepted: the server refuses Track for a guide with `untrackOnLeave` while the player is
+ * outside its area (TrainingAcademy only); such a pick is refused server-side like a click on that row's Track button.
  */
 export function pickFilteredRandom(entries: readonly LogEntry[], o: ListOptions, rng: () => number = Math.random): string | null {
-  const lvl = o.playerLevel;
-  const pool = entries.filter((e) => {
-    const tracked = o.trackedId === undefined ? e.primary : e.questId === o.trackedId;
-    const left = e.availableAtUnix - o.serverNowUnix;
-    const onCooldown = e.cooldown && (e.availableAtUnix <= 0 || left > 0);
-    return !tracked && !e.complete && !isLockedRow(e) && !onCooldown && !(lvl > 0 && e.levelMin > lvl)
-      && matchesSearch(e.title, o.search) && passesRewardMask(e.categories, o.rewardMask ?? 0);
-  });
+  const pool: string[] = [];
+  for (const tab of ['permanent', 'daily'] as const) {
+    const v = buildListView(entries, { ...o, tab, hideAbove: false, hideLocked: false, showCompleted: true });
+    for (const g of v.groups) for (const r of g.rows) if (r.canTrack && !r.tracked) pool.push(r.questId);
+  }
   if (pool.length === 0) return null;
-  return pool[Math.min(pool.length - 1, Math.floor(rng() * pool.length))].questId;
+  return pool[Math.min(pool.length - 1, Math.floor(rng() * pool.length))];
 }

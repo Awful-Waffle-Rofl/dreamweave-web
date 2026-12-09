@@ -34,6 +34,15 @@ describe('reward filter: bits and groups', () => {
   it('bit positions match the server enum', () => {
     expect([RewardBit.HeavyWeapon, RewardBit.Shield, RewardBit.Cloak, RewardBit.Sigil, RewardBit.Xp, RewardBit.Key, RewardBit.OtherItem]).toEqual([0, 6, 14, 19, 20, 24, 28]);
   });
+  it('every chip label maps to its server bit, in enum order', () => {
+    const table = REWARD_GROUPS.flatMap((g) => g.chips.map((c) => [c.label, c.bit] as const)).sort((a, b) => a[1] - b[1]);
+    expect(table).toEqual([
+      ['Heavy', 0], ['Light', 1], ['Finesse', 2], ['Two-handed', 3], ['Missile', 4], ['Caster', 5], ['Shield', 6],
+      ['Head', 7], ['Chest', 8], ['Arms', 9], ['Hands', 10], ['Legs', 11], ['Feet', 12], ['Clothing', 13], ['Cloak', 14],
+      ['Ring', 15], ['Bracelet', 16], ['Necklace', 17], ['Trinket', 18], ['Sigil', 19],
+      ['XP', 20], ['Luminance', 21], ['Skill', 22], ['Currency', 23], ['Key', 24], ['Random loot', 25], ['Title', 26], ['Consumable', 27], ['Other item', 28],
+    ]);
+  });
   it('the five groups cover 29 distinct bits', () => {
     const bits = REWARD_GROUPS.flatMap((g) => g.chips.map((c) => c.bit));
     expect(new Set(bits).size).toBe(29);
@@ -105,6 +114,14 @@ describe('reward filter: pickFilteredRandom', () => {
       e({ questId: 'high', categories: mask, levelMin: 99 }),
     ];
     for (const r of [0, 0.3, 0.7, 0.999]) expect(pickFilteredRandom(rows, opts({ rewardMask: mask, trackedId: 'mine' }), () => r)).toBe('ok');
+  });
+  it('a repeatable whose cooldown has elapsed is eligible; one still on cooldown is not (the Track button rule)', () => {
+    const ready = e({ questId: 'ready', categories: mask, kind: 'repeatable', complete: true, cooldown: true, availableAtUnix: NOW - 10 });
+    const waiting = e({ questId: 'waiting', categories: mask, kind: 'repeatable', complete: true, cooldown: true, availableAtUnix: NOW + 99 });
+    expect(pickFilteredRandom([waiting, ready], opts({ rewardMask: mask }), () => 0)).toBe('ready');
+    expect(pickFilteredRandom([waiting], opts({ rewardMask: mask }), () => 0)).toBeNull();
+    const daily = e({ questId: 'daily', categories: mask, kind: 'daily', complete: true, cooldown: true, availableAtUnix: NOW - 1 });
+    expect(pickFilteredRandom([daily], opts({ rewardMask: mask }), () => 0)).toBe('daily'); // the Daily tab counts too
   });
   it('respects the search box, and level 0 (unknown) never excludes by level', () => {
     expect(pickFilteredRandom(pool, opts({ rewardMask: mask, search: 'b' }), () => 0)).toBe('b');
@@ -212,20 +229,38 @@ describe('reward filter: panel (DOM)', () => {
     expect(t.doc.activeElement).toBe(t.rewardsBtn());
     expect(t.panel.isOpen).toBe(true);
   });
-  it('closing the window removes the popover listeners', async () => {
+  it('closing the window removes every popover listener it added, and the next open works', async () => {
     const t = await make();
+    const adds: string[] = [];
+    const removes: string[] = [];
+    const add = t.doc.addEventListener.bind(t.doc);
+    const rem = t.doc.removeEventListener.bind(t.doc);
+    t.doc.addEventListener = ((type: string, ...rest: unknown[]) => { if (type === 'mousedown' || type === 'keydown') adds.push(type); return (add as Function)(type, ...rest); }) as never;
+    t.doc.removeEventListener = ((type: string, ...rest: unknown[]) => { if (type === 'mousedown' || type === 'keydown') removes.push(type); return (rem as Function)(type, ...rest); }) as never;
     t.open(all);
     click(t.rewardsBtn());
+    expect(adds.sort()).toEqual(['keydown', 'mousedown']);
     t.panel.close();
+    expect(removes.sort()).toEqual(adds.sort());
     t.panel.open();
     t.panel.update(0, 2, () => buildLogView(null, 0), false, () => ({ entries: all, serverNowUnix: NOW }));
-    expect(t.pop().hidden).toBe(true);
-    t.key(t.doc.body, 'Escape'); // nothing throws and nothing reopens
-    expect(t.pop().hidden).toBe(true);
+    click(t.rewardsBtn());
+    expect(t.pop().hidden).toBe(false); // a stale "open" flag would make this click a close
+    t.key(t.doc.body, 'Escape');
+    expect(t.pop().hidden).toBe(true); // Escape closes it, and the window stays
+    expect(t.panel.isOpen).toBe(true);
   });
   it('Random with no chips is the server random, unchanged', async () => {
     const t = await make();
     t.open(all);
+    click([...t.root().querySelectorAll('button')].find((b) => b.textContent === 'Random'));
+    expect(t.log.randoms).toBe(1);
+    expect(t.log.tracked).toEqual([]);
+  });
+  it('old-shape saved prefs (no rewardMask) open cleanly and Random is the server random', async () => {
+    const t = await make({ loadPrefs: () => ({ tab: 'permanent', hideAbove: false, hideLocked: false } as never) });
+    t.open(all);
+    expect(t.rewardsBtn().textContent).toBe('Rewards');
     click([...t.root().querySelectorAll('button')].find((b) => b.textContent === 'Random'));
     expect(t.log.randoms).toBe(1);
     expect(t.log.tracked).toEqual([]);
