@@ -20,7 +20,9 @@
     "captures": [
       "ml-fight",
       "ml-fight-replay",
-      "ml-fight-replay-combat"
+      "ml-fight-replay-combat",
+      "ml-fight-replay-x2",
+      "ml-fight-replay-x2-combat"
     ],
     "autoplay": [
       "autoplay-fight"

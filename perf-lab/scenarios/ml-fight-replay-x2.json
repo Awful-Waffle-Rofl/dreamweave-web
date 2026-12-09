@@ -1,0 +1,484 @@
+{
+  "schema": 1,
+  "name": "ml-fight-replay-x2",
+  "teleport": "@teleloc 0x15B3002E [131.68 140.6 20.28] 0.8642 0 0 0.5031",
+  "realm": 1,
+  "prep": [
+    "@attackable off"
+  ],
+  "heading": 299.59,
+  "pitch": 0,
+  "cameraDistance": 9.36,
+  "preset": "high",
+  "tier": {
+    "landscapeDrawDistance": 15,
+    "degradeDistance": 100,
+    "adaptiveDegrade": true,
+    "adaptiveDegradeBias": 1
+  },
+  "pins": {
+    "degmul": 1,
+    "renderAdapt": 0,
+    "timeOfDay": 0.8647,
+    "dayGroup": 14,
+    "skyEmitters": "hidden"
+  },
+  "population": {
+    "mode": "live",
+    "crowdId": "ml-fight-replay-x2",
+    "spawn": [
+      {
+        "wcid": 1002840,
+        "stands": [
+          {
+            "teleloc": "@teleloc 0x15B30027 [117.25 152.16 19.78] 0.4329 0 0 -0.9015",
+            "heading": 128.7
+          },
+          {
+            "teleloc": "@teleloc 0x15B30037 [145.96 152.17 20.01] -0.4305 0 0 -0.9026",
+            "heading": 231
+          },
+          {
+            "teleloc": "@teleloc 0x15B3002E [139.95 131.3 21.06] -0.9345 0 0 -0.3559",
+            "heading": 318.3
+          },
+          {
+            "teleloc": "@teleloc 0x15B30036 [145.58 141.98 20.17] -0.6711 0 0 -0.7414",
+            "heading": 264.3
+          },
+          {
+            "teleloc": "@teleloc 0x15B30027 [113.99 153.47 19.5] 0.454 0 0 -0.891",
+            "heading": 126
+          },
+          {
+            "teleloc": "@teleloc 0x15B3002E [143.07 125.16 21.58] -0.95 0 0 -0.3123",
+            "heading": 323.6
+          },
+          {
+            "teleloc": "@teleloc 0x15B30036 [150.74 139.89 20.35] -0.7199 0 0 -0.694",
+            "heading": 272.1
+          },
+          {
+            "teleloc": "@teleloc 0x15B3002E [126.96 122.24 19.35] 0.9921 0 0 -0.1253",
+            "heading": 14.4
+          },
+          {
+            "teleloc": "@teleloc 0x15B30025 [108.62 115.12 18.55] 0.9333 0 0 -0.3592",
+            "heading": 42.1
+          },
+          {
+            "teleloc": "@teleloc 0x15B3003D [170.27 103.46 23.19] -0.9202 0 0 -0.3915",
+            "heading": 313.9
+          },
+          {
+            "teleloc": "@teleloc 0x15B30038 [160.33 168.6 19.95] -0.3883 0 0 -0.9215",
+            "heading": 225.7
+          },
+          {
+            "teleloc": "@teleloc 0x15B30020 [92.97 182.71 18.53] 0.3633 0 0 -0.9317",
+            "heading": 137.4
+          }
+        ]
+      },
+      {
+        "wcid": 1002842,
+        "stands": [
+          {
+            "teleloc": "@teleloc 0x15B3002E [131.68 123.33 20.23] 1 0 0 0",
+            "heading": 0
+          },
+          {
+            "teleloc": "@teleloc 0x15B3002E [142.29 140.27 20.32] -0.7181 0 0 -0.6959",
+            "heading": 271.8
+          },
+          {
+            "teleloc": "@teleloc 0x15B3002F [132.83 159.32 20.01] -0.0305 0 0 -0.9995",
+            "heading": 183.5
+          },
+          {
+            "teleloc": "@teleloc 0x15B30026 [118.36 141.83 19.96] 0.6737 0 0 -0.739",
+            "heading": 95.3
+          },
+          {
+            "teleloc": "@teleloc 0x15B3002E [129.17 130.57 20.41] 0.9925 0 0 -0.1219",
+            "heading": 14
+          },
+          {
+            "teleloc": "@teleloc 0x15B30036 [149.62 135.52 20.71] -0.7976 0 0 -0.6032",
+            "heading": 285.8
+          },
+          {
+            "teleloc": "@teleloc 0x15B3002F [135.66 153.18 20.01] -0.153 0 0 -0.9882",
+            "heading": 197.6
+          },
+          {
+            "teleloc": "@teleloc 0x15B30027 [112.81 147.21 19.41] 0.5786 0 0 -0.8156",
+            "heading": 109.3
+          },
+          {
+            "teleloc": "@teleloc 0x15B3002E [122.95 124.25 18.85] 0.9701 0 0 -0.2428",
+            "heading": 28.1
+          },
+          {
+            "teleloc": "@teleloc 0x15B3002F [142.11 157.54 20.01] -0.2723 0 0 -0.9622",
+            "heading": 211.6
+          },
+          {
+            "teleloc": "@teleloc 0x15B3002C [131.68 94.22 20.98] 1 0 0 0",
+            "heading": 0
+          },
+          {
+            "teleloc": "@teleloc 0x15B30030 [134.17 181.12 20.01] 0.9995 0 0 -0.0305",
+            "heading": 3.5
+          },
+          {
+            "teleloc": "@teleloc 0x15B30026 [96.01 143.89 18.02] 0.6737 0 0 -0.739",
+            "heading": 95.3
+          },
+          {
+            "teleloc": "@teleloc 0x15B3002C [125.02 86.55 20.42] 0.9981 0 0 -0.061",
+            "heading": 7
+          }
+        ]
+      },
+      {
+        "wcid": 1002843,
+        "stands": [
+          {
+            "teleloc": "@teleloc 0x15B30027 [119.04 148.92 19.93] 0.4741 0 0 -0.8805",
+            "heading": 123.4
+          },
+          {
+            "teleloc": "@teleloc 0x15B30036 [145.19 130.46 21.13] -0.8945 0 0 -0.447",
+            "heading": 306.9
+          },
+          {
+            "teleloc": "@teleloc 0x15B3002F [142.4 151.07 20.01] -0.3883 0 0 -0.9215",
+            "heading": 225.7
+          },
+          {
+            "teleloc": "@teleloc 0x15B30027 [117.44 156.09 19.79] 0.3633 0 0 -0.9317",
+            "heading": 137.4
+          },
+          {
+            "teleloc": "@teleloc 0x15B30026 [119 129.64 18.89] 0.9092 0 0 -0.4163",
+            "heading": 49.2
+          },
+          {
+            "teleloc": "@teleloc 0x15B3002E [137.6 133.31 20.9] -0.9423 0 0 -0.3346",
+            "heading": 320.9
+          },
+          {
+            "teleloc": "@teleloc 0x15B3003E [172.48 134.3 20.81] -0.7593 0 0 -0.6508",
+            "heading": 278.8
+          },
+          {
+            "teleloc": "@teleloc 0x15B3001F [86.71 150.4 19.31] 0.6273 0 0 -0.7788",
+            "heading": 102.3
+          }
+        ]
+      },
+      {
+        "wcid": 1002845,
+        "stands": [
+          {
+            "teleloc": "@teleloc 0x15B30026 [114.7 132.39 19.48] 0.8471 0 0 -0.5314",
+            "heading": 64.2
+          },
+          {
+            "teleloc": "@teleloc 0x15B30020 [93.88 172.76 19.43] 0.4195 0 0 -0.9078",
+            "heading": 130.4
+          }
+        ]
+      },
+      {
+        "wcid": 1002846,
+        "stands": [
+          {
+            "teleloc": "@teleloc 0x15B3002F [124.35 150.86 20.01] 0.3057 0 0 -0.9521",
+            "heading": 144.4
+          },
+          {
+            "teleloc": "@teleloc 0x15B30037 [149.77 151.17 20.01] -0.4977 0 0 -0.8673",
+            "heading": 239.7
+          },
+          {
+            "teleloc": "@teleloc 0x15B3002E [123.62 136.53 19.99] 0.8517 0 0 -0.524",
+            "heading": 63.2
+          },
+          {
+            "teleloc": "@teleloc 0x15B3002E [139.37 124.12 21.58] -0.9763 0 0 -0.2164",
+            "heading": 335
+          },
+          {
+            "teleloc": "@teleloc 0x15B3002F [124.5 158.81 20.01] 0.1865 0 0 -0.9825",
+            "heading": 158.5
+          },
+          {
+            "teleloc": "@teleloc 0x15B30037 [147.52 145.22 20.01] -0.6004 0 0 -0.7997",
+            "heading": 253.8
+          },
+          {
+            "teleloc": "@teleloc 0x15B3002F [129.52 148.95 20.01] 0.1262 0 0 -0.992",
+            "heading": 165.5
+          },
+          {
+            "teleloc": "@teleloc 0x15B30026 [114.05 136.62 19.89] 0.781 0 0 -0.6246",
+            "heading": 77.3
+          },
+          {
+            "teleloc": "@teleloc 0x15B30036 [153.6 141.44 20.22] -0.6934 0 0 -0.7206",
+            "heading": 267.8
+          },
+          {
+            "teleloc": "@teleloc 0x15B3002D [127.85 119.09 19.31] 0.9961 0 0 -0.088",
+            "heading": 10.1
+          },
+          {
+            "teleloc": "@teleloc 0x15B30036 [146.4 124.84 21.6] -0.9304 0 0 -0.3665",
+            "heading": 317
+          },
+          {
+            "teleloc": "@teleloc 0x15B30026 [113.22 129.62 19.37] 0.8691 0 0 -0.4947",
+            "heading": 59.3
+          },
+          {
+            "teleloc": "@teleloc 0x15B3002D [134.47 119.47 20.42] -0.9979 0 0 -0.0654",
+            "heading": 352.5
+          },
+          {
+            "teleloc": "@teleloc 0x15B30026 [110.54 142.36 19.35] 0.6769 0 0 -0.7361",
+            "heading": 94.8
+          },
+          {
+            "teleloc": "@teleloc 0x15B3002F [137.88 160.79 20.01] -0.1487 0 0 -0.9889",
+            "heading": 197.1
+          },
+          {
+            "teleloc": "@teleloc 0x15B30036 [150.01 130.3 21.15] -0.863 0 0 -0.5053",
+            "heading": 299.3
+          },
+          {
+            "teleloc": "@teleloc 0x15B30026 [117.77 124.96 18.6] 0.9348 0 0 -0.3551",
+            "heading": 41.6
+          },
+          {
+            "teleloc": "@teleloc 0x15B3002F [128.65 162.22 20.01] 0.0698 0 0 -0.9976",
+            "heading": 172
+          },
+          {
+            "teleloc": "@teleloc 0x15B3002D [124.75 112.91 18.99] 0.9925 0 0 -0.1219",
+            "heading": 14
+          },
+          {
+            "teleloc": "@teleloc 0x15B3003E [180.06 126.91 21.43] -0.7976 0 0 -0.6032",
+            "heading": 285.8
+          },
+          {
+            "teleloc": "@teleloc 0x15B30030 [142.34 174.3 20.01] -0.153 0 0 -0.9882",
+            "heading": 197.6
+          },
+          {
+            "teleloc": "@teleloc 0x15B3001F [80.57 158.51 19.51] 0.5786 0 0 -0.8156",
+            "heading": 109.3
+          },
+          {
+            "teleloc": "@teleloc 0x15B30025 [116.98 102.45 19.22] 0.9831 0 0 -0.1831",
+            "heading": 21.1
+          },
+          {
+            "teleloc": "@teleloc 0x15B3003D [184.91 118.19 22.01] -0.8329 0 0 -0.5534",
+            "heading": 292.8
+          },
+          {
+            "teleloc": "@teleloc 0x15B30038 [150.68 182.13 19.45] -0.213 0 0 -0.977",
+            "heading": 204.6
+          },
+          {
+            "teleloc": "@teleloc 0x15B30025 [108.16 96.53 18.97] 0.9701 0 0 -0.2428",
+            "heading": 28.1
+          }
+        ]
+      },
+      {
+        "wcid": 1003650,
+        "stands": [
+          {
+            "teleloc": "@teleloc 0x15B30027 [112.6 151.13 19.39] 0.5083 0 0 -0.8612",
+            "heading": 118.9
+          },
+          {
+            "teleloc": "@teleloc 0x15B3002E [120.08 121.98 18.18] 0.9615 0 0 -0.2748",
+            "heading": 31.9
+          },
+          {
+            "teleloc": "@teleloc 0x15B3002F [121.74 144.06 20.01] 0.5793 0 0 -0.8151",
+            "heading": 109.2
+          },
+          {
+            "teleloc": "@teleloc 0x15B3002F [137.03 149.33 20.01] -0.2714 0 0 -0.9625",
+            "heading": 211.5
+          },
+          {
+            "teleloc": "@teleloc 0x15B3002F [121.44 156.6 20.01] 0.2807 0 0 -0.9598",
+            "heading": 147.4
+          },
+          {
+            "teleloc": "@teleloc 0x15B3002F [130.13 152.89 20.01] 0.0628 0 0 -0.998",
+            "heading": 172.8
+          },
+          {
+            "teleloc": "@teleloc 0x15B3002E [121.13 134.92 19.44] 0.8585 0 0 -0.5128",
+            "heading": 61.7
+          },
+          {
+            "teleloc": "@teleloc 0x15B30026 [117.58 135.82 19.52] 0.8126 0 0 -0.5828",
+            "heading": 71.3
+          },
+          {
+            "teleloc": "@teleloc 0x15B3002F [134.24 162.29 20.01] -0.0584 0 0 -0.9983",
+            "heading": 186.7
+          },
+          {
+            "teleloc": "@teleloc 0x15B30036 [152.24 133.51 20.88] -0.8141 0 0 -0.5807",
+            "heading": 289
+          },
+          {
+            "teleloc": "@teleloc 0x15B30026 [112.9 140.2 19.73] 0.7145 0 0 -0.6997",
+            "heading": 88.8
+          },
+          {
+            "teleloc": "@teleloc 0x15B30025 [97.67 111.21 19.13] 0.9092 0 0 -0.4163",
+            "heading": 49.2
+          },
+          {
+            "teleloc": "@teleloc 0x15B30035 [148.45 119.95 22.01] -0.9423 0 0 -0.3346",
+            "heading": 320.9
+          },
+          {
+            "teleloc": "@teleloc 0x15B30040 [170.89 170.49 20.01] -0.4439 0 0 -0.8961",
+            "heading": 232.7
+          },
+          {
+            "teleloc": "@teleloc 0x15B30028 [111.98 168.15 20.01] 0.3057 0 0 -0.9521",
+            "heading": 144.4
+          },
+          {
+            "teleloc": "@teleloc 0x15B3001D [87.43 110.96 18.54] 0.8821 0 0 -0.471",
+            "heading": 56.2
+          }
+        ]
+      },
+      {
+        "wcid": 1003652,
+        "stands": [
+          {
+            "teleloc": "@teleloc 0x15B3002F [123.51 154.29 20.01] 0.2656 0 0 -0.9641",
+            "heading": 149.2
+          },
+          {
+            "teleloc": "@teleloc 0x15B3002E [139.42 120.62 21.29] -0.9829 0 0 -0.184",
+            "heading": 338.8
+          },
+          {
+            "teleloc": "@teleloc 0x15B3002E [134.96 127.61 21.13] -0.9923 0 0 -0.1236",
+            "heading": 345.8
+          },
+          {
+            "teleloc": "@teleloc 0x15B30026 [110.6 137.3 19.78] 0.7598 0 0 -0.6501",
+            "heading": 81.1
+          },
+          {
+            "teleloc": "@teleloc 0x15B3002F [142.21 146.78 20.01] -0.497 0 0 -0.8678",
+            "heading": 239.6
+          },
+          {
+            "teleloc": "@teleloc 0x15B30037 [150.96 145.06 20.01] -0.6225 0 0 -0.7826",
+            "heading": 257
+          },
+          {
+            "teleloc": "@teleloc 0x15B30037 [147.56 155.82 20.01] -0.3923 0 0 -0.9198",
+            "heading": 226.2
+          },
+          {
+            "teleloc": "@teleloc 0x15B3002E [143.12 121.92 21.85] -0.9625 0 0 -0.2714",
+            "heading": 328.5
+          },
+          {
+            "teleloc": "@teleloc 0x15B30026 [111.08 133.42 19.87] 0.8151 0 0 -0.5793",
+            "heading": 70.8
+          },
+          {
+            "teleloc": "@teleloc 0x15B30036 [153.41 137.27 20.57] -0.7587 0 0 -0.6514",
+            "heading": 278.7
+          },
+          {
+            "teleloc": "@teleloc 0x15B3002E [123.83 120.16 18.66] 0.9833 0 0 -0.1822",
+            "heading": 21
+          },
+          {
+            "teleloc": "@teleloc 0x15B3002E [143.68 134.01 20.84] -0.8607 0 0 -0.509",
+            "heading": 298.8
+          },
+          {
+            "teleloc": "@teleloc 0x15B3002E [122.8 130.41 19.34] 0.9364 0 0 -0.351",
+            "heading": 41.1
+          },
+          {
+            "teleloc": "@teleloc 0x15B3002F [126.96 156.46 20.01] 0.1444 0 0 -0.9895",
+            "heading": 163.4
+          },
+          {
+            "teleloc": "@teleloc 0x15B30036 [161.91 123.25 21.73] -0.8656 0 0 -0.5008",
+            "heading": 299.9
+          },
+          {
+            "teleloc": "@teleloc 0x15B30038 [159.91 186.47 18.68] -0.2723 0 0 -0.9622",
+            "heading": 211.6
+          },
+          {
+            "teleloc": "@teleloc 0x15B30027 [97.88 162.86 19.58] 0.4741 0 0 -0.8805",
+            "heading": 123.4
+          },
+          {
+            "teleloc": "@teleloc 0x15B30024 [98.61 93.58 18.22] 0.9535 0 0 -0.3015",
+            "heading": 35.1
+          },
+          {
+            "teleloc": "@teleloc 0x15B30035 [167.93 113.41 22.55] -0.8945 0 0 -0.447",
+            "heading": 306.9
+          },
+          {
+            "teleloc": "@teleloc 0x15B30037 [148.7 161.9 20.01] -0.3305 0 0 -0.9438",
+            "heading": 218.6
+          }
+        ]
+      }
+    ],
+    "expect": {
+      "radiusM": 60,
+      "byWcid": {
+        "1002840": 12,
+        "1002842": 14,
+        "1002843": 8,
+        "1002845": 2,
+        "1002846": 26,
+        "1003650": 16,
+        "1003652": 20
+      },
+      "tolerancePct": 10
+    }
+  },
+  "measure": {
+    "settleMs": 15000,
+    "secs": 20,
+    "throttle": 1,
+    "motion": "still"
+  },
+  "source": {
+    "capturedFrom": "local",
+    "buildId": "gen-ml-fight-replay",
+    "at": "2026-12-08T00:00:00.000Z"
+  },
+  "notes": "SYNTHETIC DOUBLING of the ml-fight capture, NOT a capture: the same 7 wcids at 2x the capture's counts (98 creatures), standing on the LOCAL server (realm 1, landblock 0x15B3) around the capture's spot, to price a world-event-scale crowd (about 100 creatures in frame). 68 within 3.5-17 m of the player and 30 at 20-55 m: the near band's outer radius is 17 m instead of 15 m because the x1 band cannot hold 68 bodies (16 m fails, 17 m places all 98); the far band is unchanged. Generated by tools/gen-ml-fight-replay.ts (do not edit by hand) by the same fixed formula as ml-fight-replay; every other field (teleport, heading, camera, pins, measure) is copied from perf-lab/scenarios/ml-fight.json. population.expect is the capture's counts x2 with the capture's radius and tolerance. These spots are NOT spawnchecked (the spawncheck evidence covers ml-fight-replay only): the first live run is the check. The pack stands still (prep @attackable off). Natural generator creatures of the same wcids can add extras within 60 m that the crowdId ledger does not count, so do not run it with --settle-population. The crowd has its own ledger (crowdId ml-fight-replay-x2), shared with ml-fight-replay-x2-combat; it is in sets.json as captures only."
+}

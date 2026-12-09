@@ -17,7 +17,7 @@ import {
   serializeScenario, telelocFor, validateScenario, yawForCompass, type PerfScenario, type PinState,
 } from '../tools/lib/perf-scenario.ts';
 import { crowdScenarioFiles } from '../tools/gen-crowd-scenarios.ts';
-import { COMBAT_NAME, COMBAT_SETTLE_MS, CREATURES, FAR_BAND_M, FRONT_M, NEAR_BAND_M, NEAR_COUNT, REPLAY_NAME, mlFightReplayCombatFile, mlFightReplayFile, placeAll } from '../tools/gen-ml-fight-replay.ts';
+import { COMBAT_NAME, COMBAT_SETTLE_MS, CREATURES, FAR_BAND_M, FRONT_M, LAYOUT_X2, NEAR_BAND_M, NEAR_COUNT, REPLAY_NAME, X2_COMBAT_NAME, X2_CROWD_ID, X2_NAME, mlFightReplayCombatFile, mlFightReplayFile, placeAll } from '../tools/gen-ml-fight-replay.ts';
 import { COMBAT_ENGAGE_M, COMBAT_MIN_ENGAGED, COMBAT_PREP, COMBAT_RESTORE, COMBAT_START } from '../tools/lib/combat-gate.ts';
 import { parseRestoreArgs, restoreGameUrl, restoreSession } from '../tools/perf-crowd-restore.ts';
 import { perfLoginUrl } from '../tools/lib/perf-login-url.ts';
@@ -26,7 +26,7 @@ import { CrowdTargetError, SPAWN_FRONT_M, assertLocalCrowdTarget, godOwedPath, p
 import { farLimitBoom } from '../packages/renderer/src/dreamweave/perf/cameraFarLimit.ts';
 import { RealmError, parseRealmLine, restoreRealmTask } from '../tools/lib/perf-realm.ts';
 
-const SEEDS = ['a9b4-census', 'autoplay-fight', 'crowd-npcs', 'dungeon-1', 'holtburg-away', 'holtburg-town-view', 'ml-fight', 'ml-fight-replay', 'ml-fight-replay-combat', 'tent-a1a4', 'town-40fps', 'town-noon'];
+const SEEDS = ['a9b4-census', 'autoplay-fight', 'crowd-npcs', 'dungeon-1', 'holtburg-away', 'holtburg-town-view', 'ml-fight', 'ml-fight-replay', 'ml-fight-replay-combat', 'ml-fight-replay-x2', 'ml-fight-replay-x2-combat', 'tent-a1a4', 'town-40fps', 'town-noon'];
 /** The nine scenarios tools/gen-crowd-scenarios.ts writes (the crowd perf matrix); every per-scenario check below runs over them too. */
 const CROWD_MATRIX = ['crowd-ml-n0-day', 'crowd-ml-n0-night', 'crowd-ml-n20-day', 'crowd-ml-n20-night', 'crowd-ml-n40-day', 'crowd-ml-n40-night', 'crowd-exc-n0', 'crowd-exc-n20', 'crowd-exc-n40'];
 const ALL = [...SEEDS, ...CROWD_MATRIX].sort();
@@ -56,13 +56,16 @@ describe('seeds', () => {
     // ml-fight (the owner's stage capture of a 49-creature fight at Marae Lassel) is in `captures` only: the pack was a passing fight on stage that no local server holds, so it is run by name where that pack stands
     // ml-fight-replay is its twin: the same pack stood on the LOCAL server by a spawn plan (tools/gen-ml-fight-replay.ts), so it spawns objects and is run by name too
     // ml-fight-replay-combat is the same pack FIGHTING the character (population.combat), so it also needs the local server, a Developer account and the restore (@ungod)
-    expect(loadSet('captures')).toEqual(['ml-fight', 'ml-fight-replay', 'ml-fight-replay-combat']);
+    // ml-fight-replay-x2 and -x2-combat are the synthetic doubling (98 creatures) of the two replays, also by name only
+    expect(loadSet('captures')).toEqual(['ml-fight', 'ml-fight-replay', 'ml-fight-replay-combat', 'ml-fight-replay-x2', 'ml-fight-replay-x2-combat']);
     // autoplay-fight spawns a hostile pack for the auto-play hitch probe: its own set, never in nightly
     expect(loadSet('autoplay')).toEqual(['autoplay-fight']);
     expect(loadSet('nightly')).not.toContain('autoplay-fight');
     expect(loadSet('nightly')).not.toContain('ml-fight');
     expect(loadSet('nightly')).not.toContain('ml-fight-replay');
     expect(loadSet('nightly')).not.toContain('ml-fight-replay-combat');
+    expect(loadSet('nightly')).not.toContain('ml-fight-replay-x2');
+    expect(loadSet('nightly')).not.toContain('ml-fight-replay-x2-combat');
     expect([...loadSet('nightly'), ...loadSet('crowd'), ...loadSet('pinned'), ...loadSet('captures'), ...loadSet('autoplay'), ...loadSet('crowd-matrix')].sort()).toEqual(ALL);
     for (const n of loadSet('nightly')) expect(loadScenario(n).population.spawn, n).toBeUndefined();
     expect(() => loadSet('nope')).toThrow(/no set/);
@@ -1314,5 +1317,99 @@ describe('ml-fight-replay-combat (the same pack, fighting: population.combat, to
         } finally { if (prev === undefined) delete process.env.PERF_RESTORE_OWED_FILE; else process.env.PERF_RESTORE_OWED_FILE = prev; }
       });
     });
+  });
+});
+
+describe('ml-fight-replay-x2 and -x2-combat (the synthetic doubling: 98 creatures, tools/gen-ml-fight-replay.ts LAYOUT_X2)', () => {
+  const cap = (): PerfScenario => loadScenario('ml-fight');
+  const x1 = (): PerfScenario => loadScenario('ml-fight-replay');
+  const x2 = (): PerfScenario => loadScenario('ml-fight-replay-x2');
+  const x2c = (): PerfScenario => loadScenario('ml-fight-replay-x2-combat');
+  const DOUBLED = { '1002840': 12, '1002842': 14, '1002843': 8, '1002845': 2, '1002846': 26, '1003650': 16, '1003652': 20 };
+  const EPS = 0.02;
+  const bodies = (s: PerfScenario) => {
+    const o = parseTeleport(s.teleport);
+    return planSpawns(s).map((p) => {
+      const st = parseTeleport(p.stand!.teleloc);
+      return { wcid: p.wcid, r: CREATURES[p.wcid].bodyRadiusM, spot: { x: p.wx, y: p.wz }, stand: { x: (st.cell >>> 24) * 192 + st.x, y: ((st.cell >>> 16) & 0xff) * 192 + st.y }, dist: Math.hypot(p.eastM, p.northM), player: { x: (o.cell >>> 24) * 192 + o.x, y: ((o.cell >>> 16) & 0xff) * 192 + o.y } };
+    });
+  };
+  it('the committed files are byte-identical to what the generator makes, the generator\'s --check covers all four files, and the x1 files still match', () => {
+    expect([X2_NAME, X2_COMBAT_NAME, X2_CROWD_ID]).toEqual(['ml-fight-replay-x2', 'ml-fight-replay-x2-combat', 'ml-fight-replay-x2']);
+    expect(readFileSync(join(SCENARIO_DIR, 'ml-fight-replay-x2.json'), 'utf8')).toBe(mlFightReplayFile(SCENARIO_DIR, LAYOUT_X2));
+    expect(readFileSync(join(SCENARIO_DIR, 'ml-fight-replay-x2-combat.json'), 'utf8')).toBe(mlFightReplayCombatFile(SCENARIO_DIR, LAYOUT_X2));
+    expect(readFileSync(join(SCENARIO_DIR, 'ml-fight-replay.json'), 'utf8')).toBe(mlFightReplayFile());
+    expect(readFileSync(join(SCENARIO_DIR, 'ml-fight-replay-combat.json'), 'utf8')).toBe(mlFightReplayCombatFile());
+    const src = readFileSync(join(SCENARIO_DIR, '..', '..', 'tools', 'gen-ml-fight-replay.ts'), 'utf8');
+    expect(src).toMatch(/\{ name: X2_NAME, text: mlFightReplayFile\(SCENARIO_DIR, LAYOUT_X2\) \}/);
+    expect(src).toMatch(/\{ name: X2_COMBAT_NAME, text: mlFightReplayCombatFile\(SCENARIO_DIR, LAYOUT_X2\) \}/);
+  });
+  it('98 stands, per wcid exactly 2x the capture\'s count, and population.expect is the doubled counts with the capture\'s radius and tolerance', () => {
+    const s = x2(), c = cap();
+    expect(validateScenario(s)).toEqual([]);
+    expect(planSpawns(s)).toHaveLength(98);
+    const got: Record<string, number> = {};
+    for (const p of planSpawns(s)) got[String(p.wcid)] = (got[String(p.wcid)] ?? 0) + 1;
+    expect(got).toEqual(DOUBLED);
+    for (const [w, n] of Object.entries(c.population.expect!.byWcid)) expect(got[w], w).toBe(2 * n);
+    expect(s.population.expect).toEqual({ radiusM: c.population.expect!.radiusM, byWcid: DOUBLED, tolerancePct: c.population.expect!.tolerancePct });
+    for (const e of s.population.spawn!) { expect(e.stands, String(e.wcid)).toHaveLength((DOUBLED as Record<string, number>)[String(e.wcid)]); expect(e.ring).toBeUndefined(); expect(e.offsets).toBeUndefined(); }
+  });
+  it('everything but the crowd is the x1 replay\'s: teleport, heading, camera, preset, tier, pins, measure, realm, prep; the notes say synthetic and not spawnchecked', () => {
+    const a = x1(), b = x2();
+    for (const k of ['teleport', 'heading', 'pitch', 'cameraDistance', 'preset', 'tier', 'pins', 'measure', 'realm', 'prep'] as const) expect(b[k], k).toEqual(a[k]);
+    expect(b.population.crowdId).toBe('ml-fight-replay-x2');
+    expect(b.population.crowdId).not.toBe(a.population.crowdId);
+    expect(b.notes).toMatch(/SYNTHETIC DOUBLING/);
+    expect(b.notes).toMatch(/not a capture/i);
+    expect(b.notes).toMatch(/NOT spawnchecked/);
+  });
+  it('layout bands: 68 near (3.5-17 m) and 30 far (20-55 m), every stand within the capture\'s 60 m, every stand and spot in landblock 0x15B3', () => {
+    expect(LAYOUT_X2.nearCount).toBe(2 * NEAR_COUNT);
+    expect(LAYOUT_X2.nearBand).toEqual([3.5, 17]);
+    expect(LAYOUT_X2.farBand).toEqual(FAR_BAND_M);
+    const b = bodies(x2());
+    const near = b.filter((x) => x.dist >= 3.5 - EPS && x.dist <= 17 + EPS), far = b.filter((x) => x.dist >= 20 - EPS && x.dist <= 55 + EPS);
+    expect(near).toHaveLength(68);
+    expect(far).toHaveLength(30);
+    expect(near.length + far.length).toBe(b.length);
+    for (const x of b) expect(Math.hypot(x.stand.x - x.player.x, x.stand.y - x.player.y), `wcid ${x.wcid}`).toBeLessThanOrEqual(60);
+    for (const p of planSpawns(x2())) {
+      expect(parseTeleport(p.stand!.teleloc).cell >>> 16).toBe(0x15b3);
+      expect(worldToCell(p.wx, p.wz).cell >>> 16).toBe(0x15b3);
+    }
+  });
+  it('body clearance: the generator\'s own spacing rules hold on all 98 (no spot in the player, no two bodies touching, no stand inside a standing body)', () => {
+    const b = bodies(x2()), out: string[] = [];
+    b.forEach((x, i) => { if (Math.hypot(x.spot.x - x.player.x, x.spot.y - x.player.y) < x.r + 1.5 - EPS) out.push(`spot ${i} inside the player`); });
+    for (let i = 0; i < b.length; i++) for (let j = i + 1; j < b.length; j++) {
+      const a = b[i], c = b[j];
+      if (Math.hypot(a.spot.x - c.spot.x, a.spot.y - c.spot.y) < a.r + c.r + 1 - EPS) out.push(`spots ${i},${j} touch`);
+      if (Math.hypot(a.stand.x - c.spot.x, a.stand.y - c.spot.y) < c.r + 1 - EPS) out.push(`stand ${i} inside spot ${j}`);
+      if (Math.hypot(c.stand.x - a.spot.x, c.stand.y - a.spot.y) < a.r + 1 - EPS) out.push(`stand ${j} inside spot ${i}`);
+    }
+    expect(out).toEqual([]);
+  });
+  it('placement is deterministic: two builds give the same bytes, and the x1 placement is unchanged by the layout parameter', () => {
+    const t = parseTeleport(cap().teleport);
+    const by = Object.fromEntries(Object.entries(cap().population.expect!.byWcid).map(([w, n]) => [w, 2 * n]));
+    expect(placeAll(by, { x: t.x, y: t.y }, LAYOUT_X2)).toEqual(placeAll(by, { x: t.x, y: t.y }, LAYOUT_X2));
+    expect(mlFightReplayFile(SCENARIO_DIR, LAYOUT_X2)).toBe(mlFightReplayFile(SCENARIO_DIR, LAYOUT_X2));
+    expect(placeAll(cap().population.expect!.byWcid, { x: t.x, y: t.y })).toEqual(placeAll(cap().population.expect!.byWcid, { x: t.x, y: t.y }, { mult: 1, nearCount: NEAR_COUNT, nearBand: NEAR_BAND_M, farBand: FAR_BAND_M }));
+  });
+  it('the combat variant shares the standing x2 plan and crowdId and differs in exactly name, prep, population.combat, measure.settleMs and notes', () => {
+    const r = x2(), c = x2c();
+    const strip = (s: PerfScenario) => { const o = clone(s) as any; delete o.name; delete o.prep; delete o.notes; delete o.population.combat; delete o.measure.settleMs; return o; };
+    expect(strip(c)).toEqual(strip(r));
+    expect(c.name).toBe('ml-fight-replay-x2-combat');
+    expect(c.population.crowdId).toBe('ml-fight-replay-x2');
+    expect(planSpawns(c)).toEqual(planSpawns(r));
+    expect(planSpawns(c)).toHaveLength(98);
+    expect(c.population.combat).toBe(true);
+    expect(r.population.combat).toBeUndefined();
+    expect(c.prep).toEqual(['@attackable off', '@god']);
+    expect(c.measure.settleMs).toBe(COMBAT_SETTLE_MS);
+    expect(c.notes).toMatch(/SYNTHETIC DOUBLING/);
+    expect(validateScenario(JSON.parse(serializeScenario(c)))).toEqual([]);
   });
 });
