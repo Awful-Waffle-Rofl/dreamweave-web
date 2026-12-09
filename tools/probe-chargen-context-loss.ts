@@ -14,7 +14,7 @@ const MODE = process.env.MODE ?? 'loss';
 const OUT = process.env.OUT ?? `/tmp/chargen-ctx-${MODE}`;
 
 async function world(): Promise<void> {
-  const { browser, page } = await enterWorld({ ...sessionArgs() });
+  const { browser, page } = await enterWorld({ clean: true, ...sessionArgs() });
   try {
     await page.waitForTimeout(8000);
     await page.screenshot({ path: `${OUT}-before.png` });
@@ -34,7 +34,7 @@ async function world(): Promise<void> {
 
 async function main(): Promise<void> {
   if (MODE === 'world') return world();
-  const { browser, page } = await openSession({ ...sessionArgs(), viewport: { width: 1280, height: 800 } });
+  const { browser, page } = await openSession({ clean: true, ...sessionArgs(), viewport: { width: 1280, height: 800 } });
   try {
     await page.goto(gameUrl({ autoenter: false, cb: `ctx-${MODE}` }), { waitUntil: 'domcontentloaded' });
     await waitForCharSelect(page, { timeoutMs: 240_000, pollMs: 1000, reloadEveryMs: 0 });

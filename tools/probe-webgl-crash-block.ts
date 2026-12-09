@@ -11,7 +11,7 @@ async function main(): Promise<void> {
   const URL = process.argv[2] ?? 'http://localhost:5173/';
   const OUT = process.argv[3] ?? '/tmp/webgl-crash-block';
   const t0 = Date.now(); const ts = () => ((Date.now() - t0) / 1000).toFixed(1) + 's';
-  const prof = createRunProfile('acjs-gpucrash-', { tool: 'gpucrash-probe' });
+  const prof = createRunProfile('acjs-gpucrash-', { tool: 'gpucrash-probe', clean: true });
   const ctx = await chromium.launchPersistentContext(prof.dir, { headless: true, viewport: { width: 1000, height: 750 } });
   prof.setCloser(() => ctx.close());
   const watch = (p: any, name: string) => p.on('console', (m: any) => { const t = m.text(); if (/capability|WebGL|context/i.test(t)) console.log(ts(), name, t.slice(0, 200)); });

@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { AP_SPAN_NAMES } from '../packages/renderer/src/dreamweave/autoplay/apSpans.js';
 import { ROUTINE_PHASES } from '../packages/renderer/src/telemetry/MainThreadCost.js';
 import { seriesOfFrames } from '../tools/lib/perf-ab-lib.js';
-import { loginCompletesIn, startWarning, assembleHitchReport, buildAutoplayReport, invalidMessage, positionCheck, spansMayBeMissing, teleportRunVerdict, type AutoplayReportInput, type HitchReportBase, detectTeleport, distStats, frameStats, longEntriesIn, selectFrameGaps, spansOverlapping, teleportJumpLimitM, teleportVerdict, TELEPORT_IN_WINDOW_EXIT, TELEPORT_JUMP_BASE_M, MAX_RUN_SPEED_MPS, parseAutoplayMode, parseZoneWait, zoneWaitDecision, ZONE_REFUSED_EXIT, ZONE_UNANSWERED_EXIT, withAutoplayKeys, percentile, ribbonGraphShare, ribbonStepShare, routinePartStats, runFlags, spanStats, turnOnSet } from '../tools/lib/autoplay-probe-lib.js';
+import { loginCompletesIn, startWarning, assembleHitchReport, buildAutoplayReport, invalidMessage, positionCheck, spansMayBeMissing, teleportRunVerdict, type AutoplayReportInput, type HitchReportBase, detectTeleport, distStats, frameStats, longEntriesIn, selectFrameGaps, spansOverlapping, teleportJumpLimitM, teleportVerdict, TELEPORT_IN_WINDOW_EXIT, TELEPORT_JUMP_BASE_M, MAX_RUN_SPEED_MPS, parseAutoplayMode, parseZoneWait, zoneWaitDecision, ZONE_REFUSED_EXIT, ZONE_UNANSWERED_EXIT, withAutoplayKeys, percentile, ribbonGraphShare, ribbonStepShare, routinePartStats, runFlags, spanStats, turnOnSet, isDeathLine, detectDeath, teleportCause, DEATH_CLOCK_SLACK_MS, DEATH_TELEPORT_MAX_GAP_MS, watchDeaths, deathCutAt, invalidityOf, notRunning, maxTravelM, NOT_RUNNING_MAX_TRAVEL_M, NOT_RUNNING_MIN_WINDOW_MS, NOT_RUNNING_EXIT, autoplayLabel, walkingSpanCalls, WALKING_SPAN_NAMES, combatLineKind, watchCombat, combatSummary, combatWarning, COMBAT_NOT_MEASURED } from '../tools/lib/autoplay-probe-lib.js';
 
 const ap = (o: Partial<Record<(typeof AP_SPAN_NAMES)[number], number>>): number[] => AP_SPAN_NAMES.map((n) => o[n] ?? 0);
 const routine = (o: Partial<Record<(typeof ROUTINE_PHASES)[number], number>>): number[] => ROUTINE_PHASES.map((n) => o[n] ?? 0);
@@ -52,6 +52,17 @@ describe('hitch-probe autoplay report', () => {
     expect(s['ap:tour'].totalMs).toBe(0);
     expect(spanStats([], 0, 1)['ap:graph']).toEqual({ count: 0, p50: null, p95: null, p99: null, max: null, totalMs: 0 });
     expect(Object.keys(s)).toEqual([...AP_SPAN_NAMES]);
+  });
+
+  it('spanStats reports the planner worker spans ap:handoff and ap:need too (the printed report loops over every name)', () => {
+    const m = [
+      { name: 'ap:need', start: 10, dur: 2 }, { name: 'ap:need', start: 20, dur: 4 }, { name: 'ap:need', start: 30, dur: 3 },
+      { name: 'ap:handoff', start: 40, dur: 0.5 },
+    ];
+    const s = spanStats(m, 0, 1000);
+    expect(s['ap:need']).toEqual({ count: 3, p50: 3, p95: 4, p99: 4, max: 4, totalMs: 9 });
+    expect(s['ap:handoff']).toEqual({ count: 1, p50: 0.5, p95: 0.5, p99: 0.5, max: 0.5, totalMs: 0.5 });
+    expect(Object.keys(s).slice(-2)).toEqual(['ap:handoff', 'ap:need']);
   });
 
   it('routinePartStats: per-frame percentiles of each routine part, in ROUTINE_PHASES order', () => {
@@ -244,7 +255,7 @@ describe('hitch-probe autoplay report', () => {
   });
 
   it('teleportRunVerdict: every teleporting stop is named; exit 6 when ANY stop is inside its turn-on window, in either order; none is null', () => {
-    const t = (stop: string, inWin: boolean | null) => ({ stop, teleport: inWin === null ? null : { inTurnOnWindow: inWin, reason: `r-${stop}` } });
+    const t = (stop: string, inWin: boolean | null) => ({ stop, invalidity: inWin === null ? null : { cause: 'teleport' as const, inTurnOnWindow: inWin, reason: `r-${stop}` } });
     expect(teleportRunVerdict([t('A', null), t('B', null)])).toBeNull();
     expect(teleportRunVerdict([t('A', false), t('B', true)])).toMatchObject({ exit: 6, kind: 'teleport', stops: ['A', 'B'] });
     expect(teleportRunVerdict([t('A', true), t('B', false)])?.exit).toBe(6);
@@ -268,13 +279,13 @@ describe('hitch-probe autoplay report', () => {
     // turn-on at 1000; the phase is [900, 31000]; the character walks (3 m / sample) every 500 ms and jumps 5000 m after the sample at 6000 (a cut at 6000, +5000 ms)
     const positions = Array.from({ length: 60 }, (_, i) => ({ phase, t: 1000 + i * 500, x: 100 + i * 3 + (1000 + i * 500 > 6000 ? 5000 : 0), z: 0 }));
     return {
-      run: { stop: 'S', mode: 'patrol', attack: false, nav: true, turnOnAt: 1000, turnOnCallMs: 40, phase }, throttle: 4, window: { t0: 900, t1: 31000 },
+      run: { stop: 'S', mode: 'patrol', combat: false, attack: false, nav: true, turnOnAt: 1000, turnOnCallMs: 40, phase }, throttle: 4, window: { t0: 900, t1: 31000 },
       longTasks: [{ start: 990, dur: 300 }, { start: 3000, dur: 60 }, { start: 5990, dur: 80 }, { start: 8000, dur: 90 }, { start: 20000, dur: 70 }],
       loafs: [{ start: 990, dur: 310, block: 250 }, { start: 8000, dur: 95, block: 40 }],
       frames: [{ phase, t: 1100, d: 16 }, { phase, t: 1200, d: 60 }, { phase, t: 5000, d: 120 }, { phase, t: 9000, d: 200 }, { phase: 'other', t: 2000, d: 500 }],
       fps: [{ phase, t: 1100, routine: [], ap: [3, 0, 0, 2, 0, 0] }, { phase, t: 5900, routine: [], ap: [0, 0, 0, 9, 0, 0] }, { phase, t: 6100, routine: [], ap: [0, 0, 0, 9, 0, 0] }, { phase: 'other', t: 100, routine: [], ap: [] }],
       measures: [{ name: 'ap:graph', start: 1000, dur: 200 }, { name: 'ap:tour', start: 1000, dur: 10 }, { name: 'ap:tour', start: 3000, dur: 20 }, { name: 'ap:graph', start: 8010, dur: 50 }, { name: 'ap:lof', start: 20010, dur: 5 }],
-      dropped: {}, loginCompleteTimes: [200], positions, ...over,
+      dropped: {}, loginCompleteTimes: [200], deathTimes: [], combatEvents: [], positions, ...over,
     };
   };
 
@@ -282,7 +293,7 @@ describe('hitch-probe autoplay report', () => {
     const r = buildAutoplayReport(reportInput());
     expect(r.teleportStatus).toBe('detected');
     expect(r.teleport).toMatchObject({ kind: 'position-jump', at: 6000, afterTurnOnMs: 5000, inTurnOnWindow: false, exit: 0 });
-    expect(r.statsWindow).toEqual({ start: 900, end: 6000, afterTurnOnMs: 5000, lengthMs: 5100, cutAtTeleport: true });
+    expect(r.statsWindow).toEqual({ start: 900, end: 6000, afterTurnOnMs: 5000, lengthMs: 5100, cutAtTeleport: true, cutAtDeath: false });
     expect(r.turnOn.shownWindowMs).toBe(2000);
     expect(r.turnOn.longTasks.map((t) => t.start)).toEqual([990, 3000]); // 3000 is exactly the 2 s window edge (inside); 8000 and 20000 are past the cut
     expect(r.longTasksOver50.tasks.map((t) => t.start)).toEqual([990, 3000, 5990]); // the 5990 task starts before the cut
@@ -322,6 +333,24 @@ describe('hitch-probe autoplay report', () => {
     expect(a.spans['ap:graph'].count).toBe(2);
     expect(b.spans['ap:graph'].count).toBe(0);
     expect(b.turnOn.longTasks[0].spans).toEqual([]);
+  });
+
+  it('buildAutoplayReport: forced layout is summed per long animation frame and as a per-second rate over the window', () => {
+    const r = buildAutoplayReport(reportInput({
+      positions: [], loginCompleteTimes: [],
+      loafs: [{ start: 990, dur: 310, block: 250, forcedMs: 12.34 }, { start: 8000, dur: 95, block: 40, forcedMs: 3 }, { start: 8100, dur: 60, block: 10 }, { start: 99999, dur: 60, block: 10, forcedMs: 500 }],
+    }));
+    expect(r.turnOn.longAnimationFrames.map((l) => l.forcedMs)).toEqual([12.3]); // the turn-on set is the first 2 s only
+    // the frames starting inside the 900..31000 window: 12.34 + 3 (+ 0 for the one that reports none); the one at 99999 is outside
+    expect(r.perSecond.forcedLayoutMsPerSec).toBe(Math.round((15.34 / 30100) * 1e6) / 1000);
+    const none = buildAutoplayReport(reportInput({ positions: [], loginCompleteTimes: [] }));
+    // a browser without forcedStyleAndLayoutDuration: no frame carries the figure, so the rate is absent, never a false 0
+    expect(none.perSecond.forcedLayoutMsPerSec).toBeNull();
+    expect(none.turnOn.longAnimationFrames.every((l) => l.forcedMs === null)).toBe(true);
+    // a supporting browser with no long frame in the window reports a true 0
+    expect(buildAutoplayReport(reportInput({ positions: [], loginCompleteTimes: [], loafs: [] })).perSecond.forcedLayoutMsPerSec).toBe(0);
+    // a frame that reports 0 forced ms is a measured zero
+    expect(buildAutoplayReport(reportInput({ positions: [], loginCompleteTimes: [], loafs: [{ start: 990, dur: 310, block: 250, forcedMs: 0 }] })).perSecond.forcedLayoutMsPerSec).toBe(0);
   });
 
   it('buildAutoplayReport: rates over the window, and the may-be-missing marker per task', () => {
@@ -410,17 +439,295 @@ describe('hitch-probe autoplay report', () => {
     expect(parseZoneWait('').error).toMatch(/--zone-wait/);
   });
 
-  it('parseAutoplayMode: absent is no mode; a value other than patrol or fight, or no --run, is a usage error', () => {
-    expect(parseAutoplayMode(undefined, false, 0)).toEqual({ mode: null });
-    expect(parseAutoplayMode('patrol', true, 60)).toEqual({ mode: 'patrol' });
-    expect(parseAutoplayMode('fight', true, 30)).toEqual({ mode: 'fight' });
-    expect(parseAutoplayMode('both', true, 60).error).toMatch(/patrol or fight/);
-    expect(parseAutoplayMode(undefined, true, 60).error).toMatch(/patrol or fight/);
+  it('parseAutoplayMode: absent is no mode; patrol is the route WITH combat, patrol-nocombat the route without it, fight always attacks; anything else, or no --run, is a usage error', () => {
+    expect(parseAutoplayMode(undefined, false, 0)).toEqual({ mode: null, combat: false });
+    expect(parseAutoplayMode('patrol', true, 60)).toEqual({ mode: 'patrol', combat: true });
+    expect(parseAutoplayMode('patrol-nocombat', true, 60)).toEqual({ mode: 'patrol', combat: false });
+    expect(parseAutoplayMode('fight', true, 30)).toEqual({ mode: 'fight', combat: true });
+    expect(parseAutoplayMode('both', true, 60).error).toMatch(/patrol, patrol-nocombat or fight/);
+    expect(parseAutoplayMode('nocombat', true, 60).error).toMatch(/got nocombat/);
+    expect(parseAutoplayMode(undefined, true, 60).error).toMatch(/patrol, patrol-nocombat or fight/);
     expect(parseAutoplayMode('patrol', true, 0).error).toMatch(/--run/);
+    expect(parseAutoplayMode('patrol-nocombat', true, 0).error).toMatch(/--run/);
   });
 
-  it('runFlags: fight is the HUD Attack-only run, patrol the Nav-only run', () => {
-    expect(runFlags('fight')).toEqual({ attack: true, nav: false });
-    expect(runFlags('patrol')).toEqual({ attack: false, nav: true });
+  it('runFlags: fight is the HUD Attack-only run; patrol is Attack + Nav (combat on); patrol without combat is the Nav-only run', () => {
+    expect(runFlags('fight', true)).toEqual({ attack: true, nav: false });
+    expect(runFlags('patrol', true)).toEqual({ attack: true, nav: true });
+    expect(runFlags('patrol', false)).toEqual({ attack: false, nav: true });
+  });
+
+  // The line main.ts logs (checkPlayerDeath), copied from the saved 0x0280 run; the dash it carries is built here, never written as a literal.
+  const REAL_DEATH_LINE = `[AC] Player died (ACE mode) ${String.fromCharCode(0x2014)} server will handle respawn`;
+
+  it('isDeathLine: the REAL page line (with its em dash), nothing else', () => {
+    expect(REAL_DEATH_LINE).toMatch(/^\[AC\] Player died \(ACE mode\) \S server will handle respawn$/);
+    expect(isDeathLine(REAL_DEATH_LINE)).toBe(true);
+    expect(isDeathLine('[Death] NumDeaths now 26')).toBe(false);
+    expect(isDeathLine('[AC] Player revived')).toBe(false);
+  });
+
+  it('watchDeaths: records the wall time of each death line only, and maps them to page times (null before the time origin or without one)', () => {
+    let handler: ((m: { text(): string }) => void) | null = null;
+    let clock = 1000;
+    const w = watchDeaths({ on: (ev, fn) => { expect(ev).toBe('console'); handler = fn; } }, () => clock);
+    const say = (text: string, at: number) => { clock = at; handler!({ text: () => text }); };
+    say('[AC] Sent LoginComplete', 1500);
+    say(REAL_DEATH_LINE, 5000);
+    say('[AC] Player revived', 6000);
+    say(REAL_DEATH_LINE, 9000);
+    expect(w.walls).toEqual([5000, 9000]);
+    expect(w.pageTimes(4000)).toEqual([1000, 5000]);
+    expect(w.pageTimes(6000)).toEqual([null, 3000]); // 5000 is before the page's time origin
+    expect(w.pageTimes(null)).toEqual([null, null]);
+  });
+
+  it('detectDeath: the first death inside [turn-on, phase end]; null times, earlier and later deaths are ignored; the 2 s edge is inclusive', () => {
+    expect(detectDeath({ turnOnAt: 1000, phaseEnd: 9000, deathTimes: [] })).toBeNull();
+    expect(detectDeath({ turnOnAt: 1000, phaseEnd: 9000, deathTimes: [null, 999, 9001] })).toBeNull();
+    expect(detectDeath({ turnOnAt: 1000, phaseEnd: 9000, deathTimes: [8000, null, 4000] })).toEqual({ at: 4000, afterTurnOnMs: 3000, inTurnOnWindow: false, clock: 'tool-wall-approximate' });
+    expect(detectDeath({ turnOnAt: 1000, phaseEnd: 9000, deathTimes: [3000] })).toMatchObject({ afterTurnOnMs: 2000, inTurnOnWindow: true });
+    expect(detectDeath({ turnOnAt: 1000, phaseEnd: 9000, deathTimes: [3001] })).toMatchObject({ inTurnOnWindow: false });
+    expect(detectDeath({ turnOnAt: 1000, phaseEnd: 9000, deathTimes: [1000, 9000] })).toMatchObject({ at: 1000 });
+  });
+
+  it('deathCutAt: the death time minus the clock allowance, never before the turn-on', () => {
+    const d = (t: number) => detectDeath({ turnOnAt: 1000, phaseEnd: 99999, deathTimes: [t] })!;
+    expect(deathCutAt(d(4000), 1000)).toBe(4000 - DEATH_CLOCK_SLACK_MS);
+    expect(deathCutAt(d(1200), 1000)).toBe(1000);
+  });
+
+  const jumpAt = (lastGood: number, firstBad: number) => detectTeleport({ turnOnAt: 1000, phaseEnd: 40000, loginCompleteTimes: [], positions: [{ t: lastGood, x: 0, z: 0 }, { t: firstBad, x: 5000, z: 0 }] });
+  const deathAt = (t: number) => detectDeath({ turnOnAt: 1000, phaseEnd: 40000, deathTimes: [t] });
+
+  it('teleportCause: a death explains a teleport seen from DEATH_CLOCK_SLACK_MS before it up to DEATH_TELEPORT_MAX_GAP_MS after it; a death after it, a much later teleport, or no death is a plain teleport; no teleport is null', () => {
+    const tp = jumpAt(12000, 14000); // last good 12000, seen at 14000
+    expect(teleportCause(tp, deathAt(12100))).toBe('death'); // after the last good sample but before the jump was seen: the gap case
+    expect(teleportCause(tp, deathAt(14000))).toBe('death');
+    expect(teleportCause(tp, deathAt(14000 + DEATH_CLOCK_SLACK_MS))).toBe('death');
+    expect(teleportCause(tp, deathAt(14000 + DEATH_CLOCK_SLACK_MS + 1))).toBe('teleport'); // a death after the teleport
+    const late = jumpAt(20000, 22000); // seen at 22000
+    expect(teleportCause(late, deathAt(22000 - DEATH_TELEPORT_MAX_GAP_MS))).toBe('death'); // exactly the limit
+    expect(teleportCause(late, deathAt(22000 - DEATH_TELEPORT_MAX_GAP_MS - 1))).toBe('teleport'); // a death too long before
+    expect(DEATH_TELEPORT_MAX_GAP_MS).toBeGreaterThan(2100); // the saved run's respawn came 2.1 s after the death
+    expect(teleportCause(tp, null)).toBe('teleport');
+    expect(teleportCause(null, deathAt(12100))).toBeNull();
+    expect(teleportCause(null, null)).toBeNull();
+    const lc = detectTeleport({ turnOnAt: 1000, phaseEnd: 40000, loginCompleteTimes: [14000], positions: [] }); // a LoginComplete-only finding is judged at its own time
+    expect(teleportCause(lc, deathAt(11100))).toBe('death');
+    expect(teleportCause(lc, deathAt(30000))).toBe('teleport');
+  });
+
+  it('invalidityOf: a death wins and names its time; an explained teleport joins the reason, an unexplained one is named separately; the window flag is the death\'s or its teleport\'s; teleport alone and not-running follow; clean is null', () => {
+    const explained = invalidityOf({ teleport: jumpAt(12000, 14000), death: deathAt(11500), windowMs: 11000, notRunning: false });
+    expect(explained).toMatchObject({ cause: 'death', inTurnOnWindow: false });
+    expect(explained?.reason).toMatch(/^death during auto-play: the character died \+10500 ms after turn-on .*was then respawned elsewhere \(a position jump/);
+    expect(explained?.reason).toMatch(/\+11000 ms after turn-on; auto-play statistics cover only the 11000 ms before it$/);
+    const separate = invalidityOf({ teleport: jumpAt(30000, 31000), death: deathAt(5000), windowMs: 4500, notRunning: false });
+    expect(separate?.cause).toBe('death');
+    expect(separate?.reason).toMatch(/a separate teleport was also seen .* not explained by the death/);
+    const noTp = invalidityOf({ teleport: null, death: deathAt(12137), windowMs: 10600, notRunning: false });
+    expect(noTp).toMatchObject({ cause: 'death', inTurnOnWindow: false });
+    expect(noTp?.reason).not.toMatch(/teleport/);
+    expect(invalidityOf({ teleport: null, death: deathAt(2500), windowMs: 500, notRunning: false })?.inTurnOnWindow).toBe(true); // +1500 ms
+    expect(invalidityOf({ teleport: jumpAt(1500, 2500), death: deathAt(13000), windowMs: 500, notRunning: false })).toMatchObject({ cause: 'death', inTurnOnWindow: true }); // the teleport is inside the window
+    expect(invalidityOf({ teleport: jumpAt(12000, 14000), death: null, windowMs: 11000, notRunning: false })).toMatchObject({ cause: 'teleport', inTurnOnWindow: false });
+    expect(invalidityOf({ teleport: jumpAt(12000, 14000), death: null, windowMs: 11000, notRunning: false })?.reason).toMatch(/^teleport during auto-play/);
+    const idle = invalidityOf({ teleport: null, death: null, windowMs: 29000, notRunning: true, mode: 'patrol', combat: true });
+    expect(idle).toMatchObject({ cause: 'not-running', inTurnOnWindow: false });
+    expect(idle?.reason).toMatch(/with combat did not run.*no weapon equipped/);
+    expect(invalidityOf({ teleport: null, death: null, windowMs: 29000, notRunning: false })).toBeNull();
+  });
+
+  it('notRunning: only a patrol window of at least 5 s with at least two samples, no walking span and under 3 m of travel; fight, a short window, one sample, a walking span or 3 m of travel is not', () => {
+    const base = { mode: 'patrol' as const, walkingSpanCalls: 0, travelM: 0.5, samples: 20, windowMs: 29000 };
+    expect(notRunning(base)).toBe(true);
+    expect(notRunning({ ...base, mode: 'fight' })).toBe(false);
+    expect(notRunning({ ...base, walkingSpanCalls: 1 })).toBe(false);
+    expect(notRunning({ ...base, travelM: NOT_RUNNING_MAX_TRAVEL_M })).toBe(false);
+    expect(notRunning({ ...base, travelM: NOT_RUNNING_MAX_TRAVEL_M - 0.01 })).toBe(true);
+    expect(notRunning({ ...base, samples: 1 })).toBe(false);
+    expect(notRunning({ ...base, travelM: null })).toBe(false);
+    expect(notRunning({ ...base, windowMs: NOT_RUNNING_MIN_WINDOW_MS - 1 })).toBe(false);
+    expect(notRunning({ ...base, windowMs: NOT_RUNNING_MIN_WINDOW_MS })).toBe(true);
+    expect(maxTravelM([])).toBeNull();
+    expect(maxTravelM([{ t: 2, x: 3, z: 4 }, { t: 1, x: 0, z: 0 }, { t: 3, x: 0, z: 1 }])).toBe(5); // the farthest from the EARLIEST sample
+  });
+
+  it('walkingSpanCalls: only ap:route, ap:ribbon-step and ap:probe that start from one second after the turn-on up to the window end; planning spans and the first second do not count', () => {
+    const m = (name: string, start: number) => ({ name, start, dur: 1 });
+    const ms = [m('ap:graph', 1500), m('ap:tour', 1500), m('ap:lof', 5000), m('ap:route', 1999), m('ap:ribbon-step', 2000), m('ap:probe', 3000), m('ap:route', 3001), m('other', 2500)];
+    expect(walkingSpanCalls(ms, 1000, 3000)).toBe(2); // ribbon-step at the grace edge (2000) and probe at the window end (3000)
+    expect(walkingSpanCalls(ms, 1000, 99999)).toBe(3);
+    expect(walkingSpanCalls(ms.filter((x) => x.name === 'ap:graph' || x.name === 'ap:tour'), 1000, 99999)).toBe(0);
+    expect(WALKING_SPAN_NAMES).toEqual(['ap:route', 'ap:ribbon-step', 'ap:probe']);
+  });
+
+  it('buildAutoplayReport: the run records mode, combat, attack and nav as used', () => {
+    const on = buildAutoplayReport(reportInput({ run: { stop: 'S', mode: 'patrol', combat: true, attack: true, nav: true, turnOnAt: 1000, turnOnCallMs: 40, phase: 'S:autoplay' }, positions: [], loginCompleteTimes: [] }));
+    expect(on).toMatchObject({ mode: 'patrol', combat: true, attack: true, nav: true });
+    const off = buildAutoplayReport(reportInput({ positions: [], loginCompleteTimes: [] }));
+    expect(off).toMatchObject({ mode: 'patrol-nocombat', combat: false, attack: false, nav: true }); // one run, one label (top level: autoplayLabel)
+  });
+
+  const walking = (jumpAfter: number | null = null) => Array.from({ length: 60 }, (_, i) => ({ phase: 'S:autoplay', t: 1000 + i * 500, x: i * 3 + (jumpAfter !== null && 1000 + i * 500 > jumpAfter ? 5000 : 0), z: 0 }));
+
+  it('buildAutoplayReport: ANY death is invalid kind death and cuts the statistics at the death minus the clock allowance, with or without a teleport; a teleport earlier than that cuts earlier', () => {
+    // 12 s style case: the death at +3000 and no teleport at all (the respawn would come after the phase)
+    const alone = buildAutoplayReport(reportInput({ deathTimes: [4000], positions: walking(), loginCompleteTimes: [] }));
+    expect(alone.teleport).toBeNull();
+    expect(alone.invalidity).toMatchObject({ cause: 'death', inTurnOnWindow: false });
+    expect(alone.death).toEqual({ at: 4000, afterTurnOnMs: 3000, inTurnOnWindow: false, clock: 'tool-wall-approximate' });
+    expect(alone.statsWindow).toMatchObject({ end: 4000 - DEATH_CLOCK_SLACK_MS, afterTurnOnMs: 2500, cutAtDeath: true, cutAtTeleport: false });
+    expect(alone.frameStats.rafGapMs.count).toBe(2); // the gaps at 1100 and 1200; the 5000 gap is after the cut
+    expect(alone.frameRows).toBe(1); // the row at 1100; 5900 is after the cut
+    // death, then the respawn jump 2 s later (first bad sample after 6000): the death cut is the earlier one
+    const respawn = buildAutoplayReport(reportInput({ deathTimes: [4000] }));
+    expect(respawn.invalidity).toMatchObject({ cause: 'death' });
+    expect(respawn.invalidity?.reason).toMatch(/respawned elsewhere/);
+    expect(respawn.statsWindow).toMatchObject({ end: 3500, cutAtDeath: true, cutAtTeleport: false });
+    // a teleport before the death's cut: the earlier of the two
+    const tpFirst = buildAutoplayReport(reportInput({ deathTimes: [9000], positions: walking(3000) }));
+    expect(tpFirst.invalidity?.cause).toBe('death');
+    expect(tpFirst.statsWindow).toMatchObject({ end: 3000, cutAtTeleport: true, cutAtDeath: false });
+    // a death inside the 2 s window is exit 6 territory
+    expect(buildAutoplayReport(reportInput({ deathTimes: [2500], positions: walking(), loginCompleteTimes: [] })).invalidity).toMatchObject({ cause: 'death', inTurnOnWindow: true });
+    // a death at the very start cuts to a zero window, not a negative one
+    expect(buildAutoplayReport(reportInput({ deathTimes: [1200], positions: walking(), loginCompleteTimes: [] })).statsWindow).toMatchObject({ end: 1000, afterTurnOnMs: 0 });
+    // a teleport with no death stays a teleport; a death before the turn-on is not counted
+    const plain = buildAutoplayReport(reportInput());
+    expect(plain).toMatchObject({ death: null, invalidity: { cause: 'teleport' } });
+    expect(buildAutoplayReport(reportInput({ deathTimes: [900] })).death).toBeNull();
+    // a clean run
+    expect(buildAutoplayReport(reportInput({ positions: walking(), loginCompleteTimes: [] })).invalidity).toBeNull();
+  });
+
+  it('buildAutoplayReport: the saved P1 run (combat patrol, no weapon): planning spans in the first second, no movement for 31 s -> invalid not-running', () => {
+    // Real numbers from the live check (ap-first-tick-fix, run P1): turned on at 58489 ms, phase [58381, 89631], every position sample (60, -90) from +398 to +30342 ms,
+    // ap:graph 1 call (245.4 ms) and ap:tour 16 slices (410 ms in all) in the first second, no ap:route / ap:ribbon-step / ap:lof / ap:probe.
+    const phase = 'S:autoplay', turnOnAt = 58489;
+    const positions = Array.from({ length: 61 }, (_, i) => ({ phase, t: turnOnAt + 398 + Math.round((i * (30342 - 398)) / 60), x: 60, z: -90 }));
+    const measures = [{ name: 'ap:graph', start: turnOnAt + 5, dur: 245.4 }, ...Array.from({ length: 16 }, (_, i) => ({ name: 'ap:tour', start: turnOnAt + 260 + i * 40, dur: 410 / 16 }))];
+    const p1 = buildAutoplayReport(reportInput({ run: { stop: 'S', mode: 'patrol', combat: true, attack: true, nav: true, turnOnAt, turnOnCallMs: 1115, phase }, window: { t0: 58381, t1: 89631 }, positions, measures, loginCompleteTimes: [], fps: [], frames: [], longTasks: [], loafs: [] }));
+    expect(p1.spans['ap:graph'].count + p1.spans['ap:tour'].count).toBe(17); // the planning spans ARE in the window: they must not count as running
+    expect(p1.teleportStatus).toBe('none');
+    expect(p1.statsWindow.afterTurnOnMs).toBe(31142);
+    expect(p1.invalidity).toMatchObject({ cause: 'not-running', inTurnOnWindow: false });
+    expect(p1.invalidity?.reason).toMatch(/with combat did not run.*no weapon equipped/);
+    expect(teleportRunVerdict([{ stop: 'S', invalidity: p1.invalidity }])).toMatchObject({ kind: 'not-running', exit: NOT_RUNNING_EXIT });
+    expect(p1.mode).toBe('patrol');
+    expect(p1.combatStats.attacks).toBe(0);
+    expect(p1.combatWarning).toBeNull(); // already invalid as not-running: no second warning
+  });
+
+  it('buildAutoplayReport: a patrol run that moved, or has a walking span after the first second, is not not-running; fight is never judged', () => {
+    const still = Array.from({ length: 60 }, (_, i) => ({ phase: 'S:autoplay', t: 1000 + i * 500, x: 100, z: 0 }));
+    const plan = [{ name: 'ap:graph', start: 1010, dur: 200 }, { name: 'ap:tour', start: 1300, dur: 10 }];
+    expect(buildAutoplayReport(reportInput({ positions: still, loginCompleteTimes: [], measures: plan })).invalidity).toMatchObject({ cause: 'not-running' });
+    expect(buildAutoplayReport(reportInput({ positions: walking(), loginCompleteTimes: [], measures: plan })).invalidity).toBeNull(); // it moved
+    expect(buildAutoplayReport(reportInput({ positions: still, loginCompleteTimes: [], measures: [...plan, { name: 'ap:ribbon-step', start: 5000, dur: 2 }] })).invalidity).toBeNull(); // walking span
+    expect(buildAutoplayReport(reportInput({ positions: still, loginCompleteTimes: [], measures: [...plan, { name: 'ap:route', start: 1900, dur: 2 }] })).invalidity).toMatchObject({ cause: 'not-running' }); // inside the first second
+    const fight = buildAutoplayReport(reportInput({ run: { stop: 'S', mode: 'fight', combat: true, attack: true, nav: false, turnOnAt: 1000, turnOnCallMs: 40, phase: 'S:autoplay' }, positions: still, loginCompleteTimes: [], measures: plan }));
+    expect(fight.invalidity).toBeNull();
+    expect(fight.mode).toBe('fight');
+  });
+
+  it('autoplayLabel: the combat-free patrol is patrol-nocombat at the top level; patrol with combat and fight keep their names; the label is what withAutoplayKeys writes', () => {
+    expect(autoplayLabel('patrol', true)).toBe('patrol');
+    expect(autoplayLabel('patrol', false)).toBe('patrol-nocombat');
+    expect(autoplayLabel('fight', true)).toBe('fight');
+    expect(withAutoplayKeys({ a: 1 }, autoplayLabel('patrol', false), [])).toMatchObject({ autoplayMode: 'patrol-nocombat' });
+  });
+
+  it('teleportRunVerdict: the kind is the stops\' shared cause, mixed when they differ; exit 6 for any stop in its window, else 7 when a stop never ran, else 0', () => {
+    const inv = (cause: 'death' | 'teleport' | 'not-running', inTurnOnWindow = false) => ({ cause, reason: `r-${cause}`, inTurnOnWindow });
+    const st = (stop: string, i: ReturnType<typeof inv> | null) => ({ stop, invalidity: i });
+    expect(teleportRunVerdict([st('A', null), st('B', null)])).toBeNull();
+    expect(teleportRunVerdict([st('A', inv('death'))])).toMatchObject({ kind: 'death', exit: 0, stops: ['A'] });
+    expect(teleportRunVerdict([st('A', inv('death', true))])).toMatchObject({ kind: 'death', exit: 6 });
+    expect(teleportRunVerdict([st('A', inv('teleport')), st('B', inv('teleport', true))])).toMatchObject({ kind: 'teleport', exit: 6, stops: ['A', 'B'] });
+    expect(teleportRunVerdict([st('A', inv('death')), st('B', inv('teleport'))])).toMatchObject({ kind: 'mixed', exit: 0 });
+    expect(teleportRunVerdict([st('A', inv('death')), st('B', null)])).toMatchObject({ kind: 'death', stops: ['A'] });
+    expect(teleportRunVerdict([st('A', inv('not-running'))])).toMatchObject({ kind: 'not-running', exit: NOT_RUNNING_EXIT });
+    expect(teleportRunVerdict([st('A', inv('not-running')), st('B', inv('death', true))])).toMatchObject({ kind: 'mixed', exit: 6 });
+    expect(teleportRunVerdict([st('A', inv('death')), st('B', inv('teleport'))])?.reason).toBe('A: r-death | B: r-teleport');
+  });
+
+  it('invalidMessage: death, mixed and teleport say what still stands and give no rerun advice; not-running says nothing running was measured', () => {
+    const m = invalidMessage({ reason: 'S: death during auto-play: x', kind: 'death' }, 'f.json');
+    expect(m).toMatch(/^DEATH: S: death during auto-play/);
+    expect(m).toMatch(/perf-compare refuses this file/);
+    expect(m).not.toMatch(/rerun it on an account/);
+    expect(invalidMessage({ reason: 'x', kind: 'mixed' }, 'f.json')).toMatch(/^DEATH\/TELEPORT: x/);
+    const n = invalidMessage({ reason: 'S: did not run', kind: 'not-running' }, 'f.json');
+    expect(n).toMatch(/^NOT RUNNING: S: did not run/);
+    expect(n).not.toMatch(/rerun it on an account/);
+  });
+
+  // The lines main.ts logs (onCombatCommenceAttack, the melee and missile senders), copied from main.ts; the em dash of the death line is not involved here.
+  const COMMENCE = '[CommenceAttack]';
+  const SENT_MELEE = '[AC] Sent TargetedMeleeAttack: target=0x80001391 height=2 power=0.50';
+  const SENT_MISSILE = '[AC] Sent TargetedMissileAttack: target=0x80001391 height=2 accuracy=0.75';
+
+  it('combatLineKind: [CommenceAttack] is an attack, the Sent Targeted melee/missile lines are requests; AttackDone, suppressed attacks, casts and chat are neither', () => {
+    expect(combatLineKind(COMMENCE)).toBe('attack');
+    expect(combatLineKind(SENT_MELEE)).toBe('attack-request');
+    expect(combatLineKind(SENT_MISSILE)).toBe('attack-request');
+    expect(combatLineKind('[AttackDone] errorType=0x0')).toBeNull();
+    expect(combatLineKind('[AC] Melee attack suppressed: target 0x80001391 missing/not-creature/dead')).toBeNull();
+    expect(combatLineKind('[AC] Cast suppressed: spell 12 requires a target and none is selected')).toBeNull();
+    expect(combatLineKind('[AC:Chat] You hit the Drudge Skulker for 6 points of slashing damage!')).toBeNull();
+    expect(combatLineKind('x [CommenceAttack]')).toBeNull();
+  });
+
+  it('watchCombat: records only attack and request lines with their wall times and maps them to page times (null before the origin or without one)', () => {
+    let handler: ((m: { text(): string }) => void) | null = null;
+    let clock = 0;
+    const w = watchCombat({ on: (ev, fn) => { expect(ev).toBe('console'); handler = fn; } }, () => clock);
+    const say = (text: string, at: number) => { clock = at; handler!({ text: () => text }); };
+    say('[AC] Sent LoginComplete', 1000);
+    say(SENT_MELEE, 5000);
+    say(COMMENCE, 5200);
+    say('[AttackDone] errorType=0x0', 5900);
+    say(COMMENCE, 7000);
+    expect(w.events).toEqual([{ kind: 'attack-request', wall: 5000 }, { kind: 'attack', wall: 5200 }, { kind: 'attack', wall: 7000 }]);
+    expect(w.pageEvents(4000)).toEqual([{ kind: 'attack-request', t: 1000 }, { kind: 'attack', t: 1200 }, { kind: 'attack', t: 3000 }]);
+    expect(w.pageEvents(5100).map((e) => e.t)).toEqual([null, 100, 1900]);
+    expect(w.pageEvents(null).map((e) => e.t)).toEqual([null, null, null]);
+  });
+
+  it('combatSummary: counts attacks and requests inside [turn-on, end] only, with first and last attack after turn-on; none gives zeros and nulls; the unmeasured counts are named, never numbered', () => {
+    const ev = [{ kind: 'attack-request' as const, t: 2000 }, { kind: 'attack' as const, t: 2300 }, { kind: 'attack' as const, t: 4300 }, { kind: 'attack' as const, t: 9000 }, { kind: 'attack' as const, t: 500 }, { kind: 'attack' as const, t: null }];
+    expect(combatSummary(ev, 1000, 5000)).toEqual({ attacks: 2, attackRequests: 1, firstAttackAfterTurnOnMs: 1300, lastAttackAfterTurnOnMs: 3300, notMeasured: COMBAT_NOT_MEASURED });
+    expect(combatSummary(ev, 1000, 9000).attacks).toBe(3); // the end edge is inside
+    expect(combatSummary([], 1000, 5000)).toMatchObject({ attacks: 0, attackRequests: 0, firstAttackAfterTurnOnMs: null, lastAttackAfterTurnOnMs: null });
+    expect(COMBAT_NOT_MEASURED).toEqual(['hits', 'damageDealt', 'kills', 'damageTaken', 'casts']);
+    expect(Object.keys(combatSummary(ev, 1000, 5000))).not.toContain('kills');
+  });
+
+  it('combatWarning: only combat on, zero attacks, a window of at least 5 s, and a run that did run', () => {
+    const base = { attack: true, attacks: 0, windowMs: 29000, neverRan: false };
+    expect(combatWarning(base)).toMatch(/no fighting was observed/);
+    expect(combatWarning({ ...base, attacks: 1 })).toBeNull();
+    expect(combatWarning({ ...base, attack: false })).toBeNull(); // patrol-nocombat
+    expect(combatWarning({ ...base, windowMs: NOT_RUNNING_MIN_WINDOW_MS - 1 })).toBeNull();
+    expect(combatWarning({ ...base, windowMs: NOT_RUNNING_MIN_WINDOW_MS })).not.toBeNull();
+    expect(combatWarning({ ...base, neverRan: true })).toBeNull(); // already invalid
+  });
+
+  it('buildAutoplayReport: combatStats are cut with the statistics window (a death cut drops later attacks), the combat boolean stays, and a combat-on stop with no attacks warns without being invalid', () => {
+    const fighting = [{ kind: 'attack' as const, t: 2000 }, { kind: 'attack' as const, t: 3000 }, { kind: 'attack' as const, t: 9000 }];
+    const run = { stop: 'S', mode: 'patrol' as const, combat: true, attack: true, nav: true, turnOnAt: 1000, turnOnCallMs: 40, phase: 'S:autoplay' };
+    const clean = buildAutoplayReport(reportInput({ run, positions: walking(), loginCompleteTimes: [], combatEvents: fighting }));
+    expect(clean.combat).toBe(true);
+    expect(clean.combatStats).toMatchObject({ attacks: 3, firstAttackAfterTurnOnMs: 1000, lastAttackAfterTurnOnMs: 8000 });
+    expect(clean.combatWarning).toBeNull();
+    const dead = buildAutoplayReport(reportInput({ run, positions: walking(), loginCompleteTimes: [], combatEvents: fighting, deathTimes: [4000] })); // cut at 3500
+    expect(dead.combatStats).toMatchObject({ attacks: 2, lastAttackAfterTurnOnMs: 2000 });
+    const quiet = buildAutoplayReport(reportInput({ run, positions: walking(), loginCompleteTimes: [], combatEvents: [] }));
+    expect(quiet.combatStats.attacks).toBe(0);
+    expect(quiet.combatWarning).toMatch(/no fighting was observed/);
+    expect(quiet.invalidity).toBeNull();
+    expect(buildAutoplayReport(reportInput({ positions: walking(), loginCompleteTimes: [], combatEvents: [] })).combatWarning).toBeNull(); // the fixture is combat off
   });
 });

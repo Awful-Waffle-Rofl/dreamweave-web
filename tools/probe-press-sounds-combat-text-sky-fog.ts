@@ -88,7 +88,7 @@ interface Hit { id: string; layout: string | null; state: string | null; x: numb
 
 async function main(): Promise<void> {
   mkdirSync(OUT, { recursive: true });
-  const s = await openSession(sessionArgs(argv));
+  const s = await openSession({ ...sessionArgs(argv), clean: true });
   const page = s.page;
   const chat: string[] = [];
   page.on('console', (m) => { const x = m.text(); if (/damage|evade|evades/i.test(x)) chat.push(x.slice(0, 160)); });

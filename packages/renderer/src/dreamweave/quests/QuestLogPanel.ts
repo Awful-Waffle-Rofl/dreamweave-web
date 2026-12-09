@@ -117,7 +117,7 @@ ${r} .dwql-grip{position:absolute;right:1px;bottom:1px;width:14px;height:14px;cu
 }
 
 type Mode = 'list' | 'loading' | 'paged';
-interface Shell { level: HTMLElement; tabs: Record<ListTab, HTMLButtonElement>; search: HTMLInputElement; hide: HTMLInputElement; hideLocked: HTMLInputElement; body: HTMLElement; rewardsBtn: HTMLButtonElement; pop: HTMLElement; chips: Map<number, HTMLButtonElement>; titles: HTMLButtonElement[] }
+interface Shell { level: HTMLElement; tabs: Record<ListTab, HTMLButtonElement>; search: HTMLInputElement; hide: HTMLInputElement; hideLocked: HTMLInputElement; hideOutOfSeason: HTMLInputElement; body: HTMLElement; rewardsBtn: HTMLButtonElement; pop: HTMLElement; chips: Map<number, HTMLButtonElement>; titles: HTMLButtonElement[] }
 
 export class QuestLogPanel {
   private root: HTMLElement | null = null;
@@ -457,12 +457,22 @@ export class QuestLogPanel {
     });
     const checkLocked = this.el('label', 'dwql-check');
     checkLocked.append(hideLocked, this.doc.createTextNode('Hide locked'));
+    const hideOutOfSeason = this.doc.createElement('input');
+    hideOutOfSeason.type = 'checkbox';
+    hideOutOfSeason.addEventListener('change', () => {
+      this.prefs = { ...this.prefs, hideOutOfSeason: hideOutOfSeason.checked };
+      this.deps.savePrefs?.({ ...this.prefs });
+      this.renderLimit = LIST_PAGE_ROWS;
+      this.redrawList();
+    });
+    const checkOutOfSeason = this.el('label', 'dwql-check');
+    checkOutOfSeason.append(hideOutOfSeason, this.doc.createTextNode('Hide out of season'));
     const rewardsBtn = this.btn('Rewards', () => this.toggleRewards());
     rewardsBtn.classList.add('dwql-rewards-btn');
     rewardsBtn.setAttribute('aria-haspopup', 'true');
     rewardsBtn.setAttribute('aria-expanded', 'false');
     const controls = this.el('div', 'dwql-controls');
-    controls.append(search, check, checkLocked, rewardsBtn);
+    controls.append(search, check, checkLocked, checkOutOfSeason, rewardsBtn);
     const { pop, chips, titles } = this.buildRewardsPopover();
     const body = this.el('div', 'dwql-body');
     // Near the end of the drawn rows: draw the next page (the rows already drawn are reused, so this only adds).
@@ -481,7 +491,7 @@ export class QuestLogPanel {
       body.scrollTop = body.scrollHeight;
     });
     root.replaceChildren(this.titleBar(), head, tabRow, controls, pop, body, this.gripEl());
-    return { level, tabs, search, hide, hideLocked, body, rewardsBtn, pop, chips, titles };
+    return { level, tabs, search, hide, hideLocked, hideOutOfSeason, body, rewardsBtn, pop, chips, titles };
   }
 
   // ---- the reward-type filter
@@ -594,7 +604,7 @@ export class QuestLogPanel {
     if (!this.prefs.rewardMask || !src) { this.deps.random(); return; }
     const id = pickFilteredRandom(src.entries, {
       playerLevel: this.deps.playerLevel?.() ?? 0, trackedId: src.trackedId, serverNowUnix: src.serverNowUnix, tab: this.prefs.tab,
-      hideAbove: this.prefs.hideAbove, hideLocked: this.prefs.hideLocked, rewardMask: this.prefs.rewardMask, showCompleted: this.showCompleted, search: this.search,
+      hideAbove: this.prefs.hideAbove, hideLocked: this.prefs.hideLocked, hideOutOfSeason: this.prefs.hideOutOfSeason, rewardMask: this.prefs.rewardMask, showCompleted: this.showCompleted, search: this.search,
     }, this.deps.rng);
     if (id === null) this.deps.say?.(NO_REWARD_MATCH_TEXT); else this.trackRow(id);
   }
@@ -609,10 +619,10 @@ export class QuestLogPanel {
     const lv = this.deps.playerLevel?.() ?? 0;
     const view = buildListView(src.entries, {
       playerLevel: lv, trackedId: src.trackedId, serverNowUnix: src.serverNowUnix, tab: this.prefs.tab,
-      hideAbove: this.prefs.hideAbove, hideLocked: this.prefs.hideLocked, rewardMask: this.prefs.rewardMask, showCompleted: this.showCompleted, search: this.search,
+      hideAbove: this.prefs.hideAbove, hideLocked: this.prefs.hideLocked, hideOutOfSeason: this.prefs.hideOutOfSeason, rewardMask: this.prefs.rewardMask, showCompleted: this.showCompleted, search: this.search,
     });
     this.listView = view;
-    const sig = JSON.stringify([view, this.prefs.tab, this.prefs.hideAbove, this.prefs.hideLocked, this.prefs.rewardMask, this.renderLimit]);
+    const sig = JSON.stringify([view, this.prefs.tab, this.prefs.hideAbove, this.prefs.hideLocked, this.prefs.hideOutOfSeason, this.prefs.rewardMask, this.renderLimit]);
     if (sig === this.lastSig && this.shell) return;
     this.lastSig = sig;
     const sh = this.shell ?? (this.shell = this.buildShell(root));
@@ -622,6 +632,7 @@ export class QuestLogPanel {
     for (const t of ['permanent', 'daily'] as const) sh.tabs[t].classList.toggle('dwql-on', this.prefs.tab === t);
     sh.hide.checked = this.prefs.hideAbove;
     sh.hideLocked.checked = this.prefs.hideLocked;
+    sh.hideOutOfSeason.checked = this.prefs.hideOutOfSeason === true;
     this.syncRewards();
     const scroll = sh.body.scrollTop;
     const nodes: HTMLElement[] = [];

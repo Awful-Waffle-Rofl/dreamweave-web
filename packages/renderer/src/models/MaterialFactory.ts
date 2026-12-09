@@ -319,8 +319,10 @@ const ALPHA_REF_HOOK = Symbol.for('acjs.surfaceAlphaRefHook');
  */
 export function prepareSurfaceMesh(mesh: THREE.Mesh, renderOrderBase = 0): void {
   const list = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
-  if (list.some(m => m?.userData?.[CLIP_LIST_KEY])) mesh.renderOrder = CLIP_LIST_RENDER_ORDER + renderOrderBase;
-  else if (renderOrderBase !== 0) mesh.renderOrder = renderOrderBase;
+  if (list.some(m => m?.userData?.[CLIP_LIST_KEY])) {
+    mesh.renderOrder = CLIP_LIST_RENDER_ORDER + renderOrderBase;
+    clipBandMeshHooks.noted?.(mesh);
+  } else if (renderOrderBase !== 0) mesh.renderOrder = renderOrderBase;
   if (surfaceMaterialHooks.sync) for (const m of list) if (m) surfaceMaterialHooks.sync(m, null);
   if (surfaceMeshHooks.prepared) {
     try { surfaceMeshHooks.prepared(mesh); } catch (err) {
@@ -336,6 +338,12 @@ export function prepareSurfaceMesh(mesh: THREE.Mesh, renderOrderBase = 0): void 
  * frustum culling would compute it anyway). A throw is logged once and swallowed.
  */
 export const surfaceMeshHooks: { prepared: ((mesh: THREE.Mesh) => void) | null } = { prepared: null };
+
+/**
+ * DreamWeave hook point (perf cut-out batch, dreamweave/perf/objectBatch/clipOrderGuard.ts): called from prepareSurfaceMesh for
+ * every mesh it puts in the clip band (a clip-list material). Null upstream. O(1) per mesh.
+ */
+export const clipBandMeshHooks: { noted: ((mesh: THREE.Mesh) => void) | null } = { noted: null };
 
 /**
  * DreamWeave hook point (Enhanced Graphics, antialiased cut-out edges): called for every material draw from the

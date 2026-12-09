@@ -121,7 +121,7 @@ describe('object batch: registering parts', () => {
     const inst = r.registry.instanceOf(mesh)!;
     expect(inst.batch.getVisibleAt(inst.id)).toBe(true);
     const cls = [...r.registry.batchClasses.values()][0];
-    expect(Array.from(cls.group.layerBytes(inst.layer))).toEqual(Array.from(img));
+    expect(Array.from(cls.group!.layerBytes(inst.layer))).toEqual(Array.from(img));
     expect(r.registry.stats().batchedVisible).toBe(1);
   });
 
@@ -302,7 +302,7 @@ describe('object batch: eject back to normal drawing', () => {
     frame(r);
     const inst = r.registry.instanceOf(mesh)!;
     const cls = [...r.registry.batchClasses.values()][0];
-    expect(Array.from(cls.group.layerBytes(inst.layer))).toEqual(Array.from(next));
+    expect(Array.from(cls.group!.layerBytes(inst.layer))).toEqual(Array.from(next));
   });
 });
 
@@ -373,7 +373,7 @@ describe('object batch: degrade levels and geometry swaps', () => {
     const cls = [...r.registry.batchClasses.values()][0];
     for (let i = 0; i < 300; i++) {
       const inst = r.registry.instanceOf(meshes[i]);
-      if (inst) expect(Array.from(cls.group.layerBytes(inst.layer))).toEqual(Array.from(imgs[i]));
+      if (inst) expect(Array.from(cls.group!.layerBytes(inst.layer))).toEqual(Array.from(imgs[i]));
     }
     expect(r.registry.stats().batchedVisible).toBe(MAX_LAYERS);
   });
@@ -733,7 +733,7 @@ describe('object batch: byte budget and layer uploads (F3)', () => {
     const registry = track(installObjectBatch(w.sm, () => [{ mesh: root as THREE.Object3D }]));
     w.sm.render();
     // The stub reports no active uniforms, so the draw binds no texture: upload the array the way a bound draw would.
-    const arrayOf = (): THREE.DataArrayTexture => [...registry.batchClasses.values()][0].group.uniform.value;
+    const arrayOf = (): THREE.DataArrayTexture => [...registry.batchClasses.values()][0].group!.uniform.value;
     w.renderer.initTexture(arrayOf());
     expect(calls.length).toBeGreaterThan(0);
     calls.length = 0;

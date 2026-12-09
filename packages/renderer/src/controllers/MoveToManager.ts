@@ -39,6 +39,7 @@
  * movement (unpack_movement cancels first), when its target leaves, or when
  * it charges too far.
  */
+import { PLAYER_TURN_RATE_RAD_S } from '@ac/shared';
 import { MotionCommand } from '../animation/MotionCommands.js';
 import { HoldKey } from '../world/RemoteMotion.js';
 import { headingFromTo } from '../world/Heading.js';
@@ -56,7 +57,7 @@ export const FOLLOW_TURNING_THRESHHOLD = 20;
  * rate keyboard turning uses, CameraController BASE_TURN_RATE). A TurnRight
  * at speed s turns the heading up (clockwise) at s × this.
  */
-export const PLAYER_TURN_OMEGA = 1.5;
+export const PLAYER_TURN_OMEGA = PLAYER_TURN_RATE_RAD_S;
 
 /** MovementParameters bits (`MovementParameters::bitfield`). */
 export const MoveFlag = {

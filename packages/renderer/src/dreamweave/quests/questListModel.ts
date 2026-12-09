@@ -2,7 +2,7 @@
  * DreamWeave quest list: the Quest List window's pure view model (tabs, groups, sort, search, level filter). No DOM.
  * The input is the whole quest log (`store.fullLog`); the paged view in questLogPanelModel.ts stays as the v1 fallback.
  */
-import type { LogEntry, QuestReward } from './questTracker.js';
+import type { LogEntry, QuestReward, QuestSeason } from './questTracker.js';
 
 export type ListTab = 'permanent' | 'daily';
 export type GroupId = 'progress' | 'notStarted' | 'repeatable' | 'complete';
@@ -53,7 +53,8 @@ export function rewardMaskCount(mask: number): number {
 export const passesRewardMask = (categories: number | undefined, selected: number): boolean => selected === 0 || (((categories ?? 0) & selected) >>> 0) !== 0;
 export const NO_REWARD_MATCH_TEXT = 'No open quests match the reward filter.';
 
-export interface ListPrefs { tab: ListTab; hideAbove: boolean; hideLocked: boolean; rewardMask: number }
+/** `hideOutOfSeason` is optional (v5): absent reads as false, and a saved choice without it parses to an object without it. */
+export interface ListPrefs { tab: ListTab; hideAbove: boolean; hideLocked: boolean; hideOutOfSeason?: boolean; rewardMask: number }
 export const DEFAULT_LIST_PREFS: ListPrefs = { tab: 'permanent', hideAbove: false, hideLocked: false, rewardMask: 0 };
 
 function parseRewardMask(v: unknown): number {
@@ -65,7 +66,7 @@ export function parseListPrefs(raw: string | null): ListPrefs {
   try {
     const o = raw ? JSON.parse(raw) as Record<string, unknown> : null;
     if (!o || typeof o !== 'object') return { ...DEFAULT_LIST_PREFS };
-    return { tab: o.tab === 'daily' ? 'daily' : 'permanent', hideAbove: o.hideAbove === true, hideLocked: o.hideLocked === true, rewardMask: parseRewardMask(o.rewardMask) };
+    return { tab: o.tab === 'daily' ? 'daily' : 'permanent', hideAbove: o.hideAbove === true, hideLocked: o.hideLocked === true, ...(o.hideOutOfSeason === true ? { hideOutOfSeason: true } : {}), rewardMask: parseRewardMask(o.rewardMask) };
   } catch { return { ...DEFAULT_LIST_PREFS }; }
 }
 
@@ -80,6 +81,8 @@ export interface ListOptions {
   hideAbove: boolean;
   /** Leave out rows the server marked Locked (a Complete row is never locked). Absent: false. */
   hideLocked?: boolean;
+  /** v5: leave out rows the server marked OutOfSeason (a Complete row never is). The tracked row stays. Absent: false. */
+  hideOutOfSeason?: boolean;
   /** Reward-type filter (bits of RewardBit): a row passes when its categories share a bit; 0 or absent: no filter. The tracked row always stays. */
   rewardMask?: number;
   showCompleted: boolean;
@@ -100,6 +103,8 @@ export interface ListRowView {
   canTrack: boolean;
   /** v4: Locked for this character (and not Complete); the row is dimmed, shows its reason and has no Track button. */
   locked: boolean;
+  /** v5: OutOfSeason for this character (and not Complete); the row is dimmed, shows its season text and has no Track button. */
+  outOfSeason: boolean;
   /** v3 only: the guide's reward lines (at most 4), shown under the row. Empty on v1/v2. */
   rewardLines: string[];
   /** v3 only: a short note from the reward flags ('Chance', 'Pick one', ...), or null. */
@@ -144,6 +149,36 @@ export function lockedReason(e: LogEntry, byId: ReadonlyMap<string, LogEntry>): 
   const first = firstOpen(e, new Set([e.questId.toLowerCase()]), 0);
   const base = `Requires: ${direct.title}`;
   return first && first.questId.toLowerCase() !== direct.questId.toLowerCase() ? `${base} - start with ${first.title}` : base;
+}
+
+/** A seasonal row the server marked OutOfSeason (status bit7) and that is not Complete; a finished quest is never shown as out of season. */
+export const isOutOfSeasonRow = (e: LogEntry): boolean => e.outOfSeason === true && !e.complete;
+
+/** Fixed UTC-5 offset (retail stamps its windows at Eastern calendar-day boundaries); not a time-zone id, so every host agrees. */
+const SEASON_UTC_OFFSET_SEC = -5 * 3600;
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'] as const;
+/** quest-tracker-v5.md "Date label": `MMM d` of a UTC unix time at UTC-5, English month abbreviation, day unpadded. */
+export function seasonDateLabel(unix: number): string {
+  const d = new Date((unix + SEASON_UTC_OFFSET_SEC) * 1000);
+  return `${MONTHS[d.getUTCMonth()]} ${d.getUTCDate()}`;
+}
+export type SeasonPhase = 'upcoming' | 'open' | 'ended' | 'none';
+/** The same check the generator uses: before the start is upcoming, after the end is ended (the end second itself is still open). */
+export function seasonPhase(nowUnix: number, window: QuestSeason['window']): SeasonPhase {
+  if (!window) return 'none';
+  return nowUnix < window.startUnix ? 'upcoming' : nowUnix > window.endUnix ? 'ended' : 'open';
+}
+/**
+ * The row text of a seasonal, not-Complete entry (quest-tracker-v5.md "Phrases", the only phrase table). `outOfSeason` is the server's bit,
+ * never recomputed here; only the date text comes from the window and `nowUnix` (the header clock).
+ */
+export function seasonRowText(season: QuestSeason, outOfSeason: boolean, nowUnix: number): string {
+  const phase = seasonPhase(nowUnix, season.window);
+  if (outOfSeason) {
+    if (phase === 'upcoming') return `Out of season - returns ${seasonDateLabel(season.window!.startUnix)}`;
+    return phase === 'open' ? 'Out of season - event not running' : 'Out of season - not scheduled';
+  }
+  return phase === 'open' ? `Seasonal until ${seasonDateLabel(season.window!.endUnix)}` : 'Seasonal';
 }
 
 export const REWARD_PENDING_TEXT = 'Reward being worked out';
@@ -207,6 +242,7 @@ export function buildListView(entries: readonly LogEntry[], o: ListOptions): Lis
   // The reward filter keeps the tracked row for the same reason.
   const rmask = o.rewardMask ?? 0;
   const visible = entries.filter((e) => matchesSearch(e.title, o.search) && !(o.hideAbove && above(e)) && !(o.hideLocked === true && isLockedRow(e) && !trackedOf(e))
+    && !(o.hideOutOfSeason === true && isOutOfSeasonRow(e) && !trackedOf(e))
     && (passesRewardMask(e.categories, rmask) || trackedOf(e)));
   // The walk reads the whole catalog, not the filtered rows (a hidden or searched-out prerequisite still names the reason).
   const byId = new Map<string, LogEntry>();
@@ -220,16 +256,19 @@ export function buildListView(entries: readonly LogEntry[], o: ListOptions): Lis
     const onCooldown = e.cooldown && (e.availableAtUnix <= 0 || left > 0);
     const isAbove = above(e);
     const locked = isLockedRow(e);
+    const outOfSeason = isOutOfSeasonRow(e);
     let subText: string;
     if (onCooldown) subText = e.availableAtUnix <= 0 ? 'On cooldown' : `Available again in ${remainingText(left)}`;
     else if (e.complete) subText = 'Completed';
     else if (locked) subText = lockedReason(e, byId);
+    else if (outOfSeason) subText = seasonRowText(e.season ?? {}, true, o.serverNowUnix);
     else if (isAbove) subText = `Requires level ${e.levelMin}`;
+    else if (e.season && !e.started) subText = seasonRowText(e.season, false, o.serverNowUnix);
     else subText = 'Ready to start';
     return {
       questId: e.questId, title: e.title, tracked, exclusive: e.exclusive, subText,
-      pillText: e.levelMin > 0 ? `Lv ${e.levelMin}+` : null, pillRed: isAbove, dim: isAbove || locked, onCooldown, locked,
-      canTrack: !tracked && g !== 'complete' && !onCooldown && !isAbove && !locked,
+      pillText: e.levelMin > 0 ? `Lv ${e.levelMin}+` : null, pillRed: isAbove, dim: isAbove || locked || outOfSeason, onCooldown, locked, outOfSeason,
+      canTrack: !tracked && g !== 'complete' && !onCooldown && !isAbove && !locked && !outOfSeason,
       rewardLines: e.reward && e.reward.status === 'derived' ? e.reward.lines.slice(0, 4) : [],
       rewardHint: e.reward ? rewardHintOf(e.reward) : null,
       rewardNote: e.reward?.status === 'pending' ? REWARD_PENDING_TEXT : e.reward?.status === 'unknown' ? REWARD_UNKNOWN_TEXT : null,
@@ -239,7 +278,7 @@ export function buildListView(entries: readonly LogEntry[], o: ListOptions): Lis
   const buckets = new Map<GroupId, LogEntry[]>(GROUP_ORDER.map((g) => [g, []]));
   for (const e of mine) buckets.get(groupOf(e))!.push(e);
   const cmp = (a: LogEntry, b: LogEntry): number =>
-    Number(trackedOf(b)) - Number(trackedOf(a)) || Number(isLockedRow(a)) - Number(isLockedRow(b)) || Number(b.eligible) - Number(a.eligible) || a.levelMin - b.levelMin
+    Number(trackedOf(b)) - Number(trackedOf(a)) || Number(isLockedRow(a) || isOutOfSeasonRow(a)) - Number(isLockedRow(b) || isOutOfSeasonRow(b)) || Number(b.eligible) - Number(a.eligible) || a.levelMin - b.levelMin
     || (a.title < b.title ? -1 : a.title > b.title ? 1 : 0);
   const groups: ListGroupView[] = [];
   for (const g of GROUP_ORDER) {
@@ -257,7 +296,7 @@ export function buildListView(entries: readonly LogEntry[], o: ListOptions): Lis
 
 /**
  * Random under a reward filter: one quest id picked uniformly among the rows the Track button would accept (the row's own `canTrack`, so a repeatable
- * whose cooldown has elapsed counts and a locked, above-level, on-cooldown or Complete-group row does not), not already tracked, and passing the
+ * whose cooldown has elapsed counts and an out-of-season, locked, above-level, on-cooldown or Complete-group row does not), not already tracked, and passing the
  * search and the reward mask. The rows come from buildListView on both tabs, so the eligibility is never re-implemented here.
  * `rng` returns [0, 1). Null when none qualify. Known and accepted: the server refuses Track for a guide with `untrackOnLeave` while the player is
  * outside its area (TrainingAcademy only); such a pick is refused server-side like a click on that row's Track button.
@@ -265,7 +304,7 @@ export function buildListView(entries: readonly LogEntry[], o: ListOptions): Lis
 export function pickFilteredRandom(entries: readonly LogEntry[], o: ListOptions, rng: () => number = Math.random): string | null {
   const pool: string[] = [];
   for (const tab of ['permanent', 'daily'] as const) {
-    const v = buildListView(entries, { ...o, tab, hideAbove: false, hideLocked: false, showCompleted: true });
+    const v = buildListView(entries, { ...o, tab, hideAbove: false, hideLocked: false, hideOutOfSeason: false, showCompleted: true });
     for (const g of v.groups) for (const r of g.rows) if (r.canTrack && !r.tracked) pool.push(r.questId);
   }
   if (pool.length === 0) return null;

@@ -95,7 +95,7 @@ describe('quest tracker v2: goldens', () => {
   it('op 8 request bytes', () => {
     const b = buildRequest(8);
     expect(Array.from(b)).toEqual(Array.from(V2.requestList));
-    expect(Array.from(buildSubscribe(QUEST_TRACKER_WIRE_VERSION))).toEqual([4, 0, 0, 0, 0, 0, 0, 0]);
+    expect(Array.from(buildSubscribe(QUEST_TRACKER_WIRE_VERSION))).toEqual([5, 0, 0, 0, 0, 0, 0, 0]);
   });
   it('v1 goldens still parse as version 1 with defaults', () => {
     const t = ok(V1.trackerAcademy) as QuestTrackerTracker;

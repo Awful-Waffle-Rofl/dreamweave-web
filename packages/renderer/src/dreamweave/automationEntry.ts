@@ -90,6 +90,15 @@ export function createAutoPlayDebugRun(deps: {
 }
 
 /**
+ * The auto-play planning worker (dreamweave/autoplay/planner): made only while `autoPlayAllowed()` (the predicate
+ * `guardStartAutoPlay` follows), otherwise null, so no worker exists unless auto-play may run. The worker only computes data
+ * (it has no socket and no AgentApi); the Thread-zone check stays in the controller on the main thread, after the plan arrives.
+ */
+export function guardAutoPlayWorker<T>(make: () => T): () => T | null {
+  return () => (autoPlayAllowed() ? make() : null);
+}
+
+/**
  * The `?diag=1` debug getter `__ac.autoPlayZone()`: the auto-play Thread zone feed's current state (`unknown` until the server answers the
  * zone request), so a perf tool can tell a server that never answers from a character inside a Thread before it starts a run. Null when
  * diagnostics (and auto-play) are off: main.ts then adds no property. Reads the state and nothing else.
