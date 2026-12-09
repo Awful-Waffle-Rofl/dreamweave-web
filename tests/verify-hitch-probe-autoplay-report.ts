@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { AP_SPAN_NAMES } from '../packages/renderer/src/dreamweave/autoplay/apSpans.js';
 import { ROUTINE_PHASES } from '../packages/renderer/src/telemetry/MainThreadCost.js';
 import { seriesOfFrames } from '../tools/lib/perf-ab-lib.js';
-import { loginCompletesIn, startWarning, assembleHitchReport, buildAutoplayReport, invalidMessage, positionCheck, spansMayBeMissing, teleportRunVerdict, type AutoplayReportInput, type HitchReportBase, detectTeleport, distStats, frameStats, longEntriesIn, selectFrameGaps, spansOverlapping, teleportJumpLimitM, teleportVerdict, TELEPORT_IN_WINDOW_EXIT, TELEPORT_JUMP_BASE_M, MAX_RUN_SPEED_MPS, parseAutoplayMode, parseZoneWait, zoneWaitDecision, ZONE_REFUSED_EXIT, ZONE_UNANSWERED_EXIT, withAutoplayKeys, percentile, ribbonGraphShare, ribbonStepShare, routinePartStats, runFlags, spanStats, turnOnSet, isDeathLine, detectDeath, teleportCause, DEATH_CLOCK_SLACK_MS, DEATH_TELEPORT_MAX_GAP_MS, watchDeaths, deathCutAt, invalidityOf, notRunning, maxTravelM, NOT_RUNNING_MAX_TRAVEL_M, NOT_RUNNING_MIN_WINDOW_MS, NOT_RUNNING_EXIT, autoplayLabel, walkingSpanCalls, WALKING_SPAN_NAMES } from '../tools/lib/autoplay-probe-lib.js';
+import { loginCompletesIn, startWarning, assembleHitchReport, buildAutoplayReport, invalidMessage, positionCheck, spansMayBeMissing, teleportRunVerdict, type AutoplayReportInput, type HitchReportBase, detectTeleport, distStats, frameStats, longEntriesIn, selectFrameGaps, spansOverlapping, teleportJumpLimitM, teleportVerdict, TELEPORT_IN_WINDOW_EXIT, TELEPORT_JUMP_BASE_M, MAX_RUN_SPEED_MPS, parseAutoplayMode, parseZoneWait, zoneWaitDecision, ZONE_REFUSED_EXIT, ZONE_UNANSWERED_EXIT, withAutoplayKeys, percentile, ribbonGraphShare, ribbonStepShare, routinePartStats, runFlags, spanStats, turnOnSet, isDeathLine, detectDeath, teleportCause, DEATH_CLOCK_SLACK_MS, DEATH_TELEPORT_MAX_GAP_MS, watchDeaths, deathCutAt, invalidityOf, notRunning, maxTravelM, NOT_RUNNING_MAX_TRAVEL_M, NOT_RUNNING_MIN_WINDOW_MS, NOT_RUNNING_EXIT, autoplayLabel, walkingSpanCalls, WALKING_SPAN_NAMES, combatLineKind, watchCombat, combatSummary, combatWarning, COMBAT_NOT_MEASURED } from '../tools/lib/autoplay-probe-lib.js';
 
 const ap = (o: Partial<Record<(typeof AP_SPAN_NAMES)[number], number>>): number[] => AP_SPAN_NAMES.map((n) => o[n] ?? 0);
 const routine = (o: Partial<Record<(typeof ROUTINE_PHASES)[number], number>>): number[] => ROUTINE_PHASES.map((n) => o[n] ?? 0);
@@ -274,7 +274,7 @@ describe('hitch-probe autoplay report', () => {
       frames: [{ phase, t: 1100, d: 16 }, { phase, t: 1200, d: 60 }, { phase, t: 5000, d: 120 }, { phase, t: 9000, d: 200 }, { phase: 'other', t: 2000, d: 500 }],
       fps: [{ phase, t: 1100, routine: [], ap: [3, 0, 0, 2, 0, 0] }, { phase, t: 5900, routine: [], ap: [0, 0, 0, 9, 0, 0] }, { phase, t: 6100, routine: [], ap: [0, 0, 0, 9, 0, 0] }, { phase: 'other', t: 100, routine: [], ap: [] }],
       measures: [{ name: 'ap:graph', start: 1000, dur: 200 }, { name: 'ap:tour', start: 1000, dur: 10 }, { name: 'ap:tour', start: 3000, dur: 20 }, { name: 'ap:graph', start: 8010, dur: 50 }, { name: 'ap:lof', start: 20010, dur: 5 }],
-      dropped: {}, loginCompleteTimes: [200], deathTimes: [], positions, ...over,
+      dropped: {}, loginCompleteTimes: [200], deathTimes: [], combatEvents: [], positions, ...over,
     };
   };
 
@@ -587,6 +587,8 @@ describe('hitch-probe autoplay report', () => {
     expect(p1.invalidity?.reason).toMatch(/with combat did not run.*no weapon equipped/);
     expect(teleportRunVerdict([{ stop: 'S', invalidity: p1.invalidity }])).toMatchObject({ kind: 'not-running', exit: NOT_RUNNING_EXIT });
     expect(p1.mode).toBe('patrol');
+    expect(p1.combatStats.attacks).toBe(0);
+    expect(p1.combatWarning).toBeNull(); // already invalid as not-running: no second warning
   });
 
   it('buildAutoplayReport: a patrol run that moved, or has a walking span after the first second, is not not-running; fight is never judged', () => {
@@ -631,5 +633,72 @@ describe('hitch-probe autoplay report', () => {
     const n = invalidMessage({ reason: 'S: did not run', kind: 'not-running' }, 'f.json');
     expect(n).toMatch(/^NOT RUNNING: S: did not run/);
     expect(n).not.toMatch(/rerun it on an account/);
+  });
+
+  // The lines main.ts logs (onCombatCommenceAttack, the melee and missile senders), copied from main.ts; the em dash of the death line is not involved here.
+  const COMMENCE = '[CommenceAttack]';
+  const SENT_MELEE = '[AC] Sent TargetedMeleeAttack: target=0x80001391 height=2 power=0.50';
+  const SENT_MISSILE = '[AC] Sent TargetedMissileAttack: target=0x80001391 height=2 accuracy=0.75';
+
+  it('combatLineKind: [CommenceAttack] is an attack, the Sent Targeted melee/missile lines are requests; AttackDone, suppressed attacks, casts and chat are neither', () => {
+    expect(combatLineKind(COMMENCE)).toBe('attack');
+    expect(combatLineKind(SENT_MELEE)).toBe('attack-request');
+    expect(combatLineKind(SENT_MISSILE)).toBe('attack-request');
+    expect(combatLineKind('[AttackDone] errorType=0x0')).toBeNull();
+    expect(combatLineKind('[AC] Melee attack suppressed: target 0x80001391 missing/not-creature/dead')).toBeNull();
+    expect(combatLineKind('[AC] Cast suppressed: spell 12 requires a target and none is selected')).toBeNull();
+    expect(combatLineKind('[AC:Chat] You hit the Drudge Skulker for 6 points of slashing damage!')).toBeNull();
+    expect(combatLineKind('x [CommenceAttack]')).toBeNull();
+  });
+
+  it('watchCombat: records only attack and request lines with their wall times and maps them to page times (null before the origin or without one)', () => {
+    let handler: ((m: { text(): string }) => void) | null = null;
+    let clock = 0;
+    const w = watchCombat({ on: (ev, fn) => { expect(ev).toBe('console'); handler = fn; } }, () => clock);
+    const say = (text: string, at: number) => { clock = at; handler!({ text: () => text }); };
+    say('[AC] Sent LoginComplete', 1000);
+    say(SENT_MELEE, 5000);
+    say(COMMENCE, 5200);
+    say('[AttackDone] errorType=0x0', 5900);
+    say(COMMENCE, 7000);
+    expect(w.events).toEqual([{ kind: 'attack-request', wall: 5000 }, { kind: 'attack', wall: 5200 }, { kind: 'attack', wall: 7000 }]);
+    expect(w.pageEvents(4000)).toEqual([{ kind: 'attack-request', t: 1000 }, { kind: 'attack', t: 1200 }, { kind: 'attack', t: 3000 }]);
+    expect(w.pageEvents(5100).map((e) => e.t)).toEqual([null, 100, 1900]);
+    expect(w.pageEvents(null).map((e) => e.t)).toEqual([null, null, null]);
+  });
+
+  it('combatSummary: counts attacks and requests inside [turn-on, end] only, with first and last attack after turn-on; none gives zeros and nulls; the unmeasured counts are named, never numbered', () => {
+    const ev = [{ kind: 'attack-request' as const, t: 2000 }, { kind: 'attack' as const, t: 2300 }, { kind: 'attack' as const, t: 4300 }, { kind: 'attack' as const, t: 9000 }, { kind: 'attack' as const, t: 500 }, { kind: 'attack' as const, t: null }];
+    expect(combatSummary(ev, 1000, 5000)).toEqual({ attacks: 2, attackRequests: 1, firstAttackAfterTurnOnMs: 1300, lastAttackAfterTurnOnMs: 3300, notMeasured: COMBAT_NOT_MEASURED });
+    expect(combatSummary(ev, 1000, 9000).attacks).toBe(3); // the end edge is inside
+    expect(combatSummary([], 1000, 5000)).toMatchObject({ attacks: 0, attackRequests: 0, firstAttackAfterTurnOnMs: null, lastAttackAfterTurnOnMs: null });
+    expect(COMBAT_NOT_MEASURED).toEqual(['hits', 'damageDealt', 'kills', 'damageTaken', 'casts']);
+    expect(Object.keys(combatSummary(ev, 1000, 5000))).not.toContain('kills');
+  });
+
+  it('combatWarning: only combat on, zero attacks, a window of at least 5 s, and a run that did run', () => {
+    const base = { attack: true, attacks: 0, windowMs: 29000, neverRan: false };
+    expect(combatWarning(base)).toMatch(/no fighting was observed/);
+    expect(combatWarning({ ...base, attacks: 1 })).toBeNull();
+    expect(combatWarning({ ...base, attack: false })).toBeNull(); // patrol-nocombat
+    expect(combatWarning({ ...base, windowMs: NOT_RUNNING_MIN_WINDOW_MS - 1 })).toBeNull();
+    expect(combatWarning({ ...base, windowMs: NOT_RUNNING_MIN_WINDOW_MS })).not.toBeNull();
+    expect(combatWarning({ ...base, neverRan: true })).toBeNull(); // already invalid
+  });
+
+  it('buildAutoplayReport: combatStats are cut with the statistics window (a death cut drops later attacks), the combat boolean stays, and a combat-on stop with no attacks warns without being invalid', () => {
+    const fighting = [{ kind: 'attack' as const, t: 2000 }, { kind: 'attack' as const, t: 3000 }, { kind: 'attack' as const, t: 9000 }];
+    const run = { stop: 'S', mode: 'patrol' as const, combat: true, attack: true, nav: true, turnOnAt: 1000, turnOnCallMs: 40, phase: 'S:autoplay' };
+    const clean = buildAutoplayReport(reportInput({ run, positions: walking(), loginCompleteTimes: [], combatEvents: fighting }));
+    expect(clean.combat).toBe(true);
+    expect(clean.combatStats).toMatchObject({ attacks: 3, firstAttackAfterTurnOnMs: 1000, lastAttackAfterTurnOnMs: 8000 });
+    expect(clean.combatWarning).toBeNull();
+    const dead = buildAutoplayReport(reportInput({ run, positions: walking(), loginCompleteTimes: [], combatEvents: fighting, deathTimes: [4000] })); // cut at 3500
+    expect(dead.combatStats).toMatchObject({ attacks: 2, lastAttackAfterTurnOnMs: 2000 });
+    const quiet = buildAutoplayReport(reportInput({ run, positions: walking(), loginCompleteTimes: [], combatEvents: [] }));
+    expect(quiet.combatStats.attacks).toBe(0);
+    expect(quiet.combatWarning).toMatch(/no fighting was observed/);
+    expect(quiet.invalidity).toBeNull();
+    expect(buildAutoplayReport(reportInput({ positions: walking(), loginCompleteTimes: [], combatEvents: [] })).combatWarning).toBeNull(); // the fixture is combat off
   });
 });

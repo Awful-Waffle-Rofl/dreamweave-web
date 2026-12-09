@@ -64,6 +64,13 @@
  *                          and the server respawns it elsewhere about 2 s later. A teleport seen no more than 15 s after the death is named as its respawn in
  *                          the same reason; a later one is reported as a separate teleport. Exit 6 when the death or its teleport is inside the 2 s turn-on
  *                          window, else 0. `invalidity` ({ cause, reason, inTurnOnWindow }) is the stop's verdict.
+ *                        - combat counts: `combatStats` (`combat` stays the on/off boolean) { attacks, attackRequests, firstAttackAfterTurnOnMs, lastAttackAfterTurnOnMs, notMeasured } counts, inside the statistics window
+ *                          (so a death or teleport cut applies), the console lines `[CommenceAttack]` (the server started a swing or shot: `attacks`) and `[AC] Sent
+ *                          TargetedMelee/MissileAttack` (the client's requests: `attackRequests`, fewer, one request starts a repeat chain). Times are the tool's clock, so
+ *                          approximate. NOT measured (listed in `notMeasured`, no number given): hits, damage dealt, kills, damage taken and spell casts. They exist only as
+ *                          chat lines, which an auto-play run does not echo to the console (main.ts agentChatConsoleLine is false without the page API), and the chat
+ *                          window's DOM is filtered by the player's tab settings and has no times; a page-side hook (a timestamped combat-line buffer or counters under
+ *                          ?diag=1) would be needed. With combat on and no swing over a window of at least 5 s the stop prints a WARNING (`combatWarning`; not invalid).
  *                        - a run that never ran: a patrol stop (either mode) whose character moved under 3 m over a window of at least 5 s with no
  *                          walking span (`ap:route`, `ap:ribbon-step`, `ap:probe`) starting after the first second (`ap:graph` and `ap:tour` are planning and run before the
  *                          weapon check, so they do not count as running) is marked `invalid` with `kind: 'not-running'` and exit 7. The debug hook answers ok even when the routine
@@ -152,7 +159,7 @@ import type { Page } from 'playwright';
 import { REPO, adminCommand, enterWorld, gameUrl, sessionArgs, watchSessionEvents } from './lib/game-session.ts';
 import { profileArea } from './lib/profile-area.ts';
 import { formatRenderer, readRenderer, type RendererRecord } from './lib/perf-renderer.ts';
-import { parseAutoplayMode, parseZoneWait, watchDeaths, autoplayLabel, zoneWaitDecision, type ZoneObservation, assembleHitchReport, buildAutoplayReport, startWarning, invalidMessage, teleportRunVerdict, runFlags, RIBBON_GRAPH_THRESHOLD_MS, type ApMeasure } from './lib/autoplay-probe-lib.ts';
+import { parseAutoplayMode, parseZoneWait, watchDeaths, watchCombat, autoplayLabel, zoneWaitDecision, type ZoneObservation, assembleHitchReport, buildAutoplayReport, startWarning, invalidMessage, teleportRunVerdict, runFlags, RIBBON_GRAPH_THRESHOLD_MS, type ApMeasure } from './lib/autoplay-probe-lib.ts';
 import { CONTENT_SIZE_JS, FIRST_DRAW_UPLOADS_JS, HITCH_PROBE_PAGE_SCRIPTS, INVALID_RUN_EXIT, classifySession, firstFatalSince, measureWindowOf, teleportWaitState, WARM_TIMELINE_JS, firstDrawInWindow, contentSizeInWindow, firstStateStart, overlapsContentRead, tagArg, timelineDropped, timelineInWindow, warmTimelineSummary, type ContentSize, type ContentSizeSample, type WarmTimelineDump } from './lib/perf-measure-lib.ts';
 import { PORTAL_TUNNEL_FRAMES_JS, RENDERER_WARMUP_JS, STALL_PROBE_JS, compileTraceInWindow, numericStats, phaseWindow, stateDurations, throttleUsageError, warmupDelta, coverSplit, coveredCadence, localTargetError, longFrameStates, normalizeTunnelFrames, chooseProfileClock, mapProfileSamples, phaseAt, profileTimeToPage, stateRecordOf, tagLongFrame, tunnelCadence, type PhaseChange, type RafRecord, type StateRecord, type WarmupSample } from './lib/perf-measure-lib.ts';
 
@@ -202,6 +209,8 @@ const cdp = await page.context().newCDPSession(page);
 const session = watchSessionEvents(page);
 // `--autoplay`: the wall-clock times of the page's `[AC] Player died (ACE mode)` console lines (a death is otherwise only seen as the respawn's position jump); mapped to page times after the run.
 const deaths = AUTOPLAY ? watchDeaths(page) : null;
+// `--autoplay`: the console's attack lines ([CommenceAttack], [AC] Sent Targeted*Attack), counted per stop in the statistics window (combatLineKind in the lib says what that does and does not measure).
+const combatWatch = AUTOPLAY ? watchCombat(page) : null;
 // The WebGL renderer this run measured on (every run, not only --autoplay): a frame number is meaningless without the GPU it came from.
 let rendererRecord: RendererRecord | null = null;
 try { rendererRecord = await readRenderer(page); console.log(`[hitch-probe] in world; renderer ${formatRenderer(rendererRecord)}`); }
@@ -448,8 +457,9 @@ const tunnelFrames = normalizeTunnelFrames(await page.evaluate(PORTAL_TUNNEL_FRA
 const pageUrl = page.url().replace(/password=[^&]*/, 'password=…');
 const sessionEvents = await session.finish(page);
 // Read before the browser closes (the report is built after it).
-const deathOrigin = AUTOPLAY ? await page.evaluate('performance.timeOrigin').catch(() => null) as number | null : null;
-const deathPageTimes = deaths ? deaths.pageTimes(deathOrigin) : [];
+const timeOrigin = AUTOPLAY ? await page.evaluate('performance.timeOrigin').catch(() => null) as number | null : null;
+const deathPageTimes = deaths ? deaths.pageTimes(timeOrigin) : [];
+const combatPageEvents = combatWatch ? combatWatch.pageEvents(timeOrigin) : [];
 const measureWindow = measureWindowOf({ startWall: measureStartWall, profilerStopWall });
 const measureEndWall = measureWindow.endWallMs;
 const sessionInvalid = classifySession(sessionEvents, measureWindow, loginCompleteTimeouts);
@@ -543,7 +553,7 @@ if (RUN_SECS > 0) {
 const autoplayReports = autoplayRuns.map((run) => buildAutoplayReport({
   run, throttle: THROTTLE, window: phaseTimes.get(run.phase) ? { t0: phaseTimes.get(run.phase)!.t0, t1: phaseTimes.get(run.phase)!.t1 } : { t0: run.turnOnAt, t1: run.turnOnAt },
   longTasks: lt0, loafs: loaf0, frames: frames0, fps, measures: apByStop.get(run.stop)?.measures ?? [], dropped: apByStop.get(run.stop)?.dropped ?? {},
-  loginCompleteTimes: sessionEvents.filter((e) => e.kind === 'login-complete').map((e) => e.t), deathTimes: deathPageTimes, positions: pos, startUsed: START ?? '@telepoi ' + run.stop,
+  loginCompleteTimes: sessionEvents.filter((e) => e.kind === 'login-complete').map((e) => e.t), deathTimes: deathPageTimes, combatEvents: combatPageEvents, positions: pos, startUsed: START ?? '@telepoi ' + run.stop,
 }));
 // A teleport marks the run invalid with kind 'teleport' (the report is still written). A session fault (classifySession) keeps its own reason and exit 4; otherwise
 // every teleporting stop is named, and the exit is 6 if ANY stop's teleport is inside its turn-on window, else 0.
@@ -569,6 +579,8 @@ for (const a of autoplayReports) {
   console.log(`  teleport check: ${a.teleportStatus}; ${a.teleportCheck.positionSamples} position samples (largest gap ${a.teleportCheck.maxSampleGapMs ?? '-'} ms), ${a.teleportCheck.loginCompleteEvents} LoginComplete events${a.teleport && a.teleport.clock === 'tool-wall-approximate' ? '; the time is from the tool clock (approximate, includes event delivery latency)' : ''}`);
   const fs = a.frameStats;
   console.log(`  frames (rAF gaps over ${a.statsWindow.afterTurnOnMs} ms): ${fs.rafGapMs.count}, p50 ${f1(fs.rafGapMs.p50)} p95 ${f1(fs.rafGapMs.p95)} p99 ${f1(fs.rafGapMs.p99)} max ${f1(fs.rafGapMs.max)} ms; over 50 ms: ${fs.over50ms}, over 100 ms: ${fs.over100ms}`);
+  { const c = a.combatStats; console.log(`  combat (console lines, statistics window): ${c.attacks} swings/shots started (${c.attackRequests} attack requests), first +${c.firstAttackAfterTurnOnMs ?? '-'} ms, last +${c.lastAttackAfterTurnOnMs ?? '-'} ms after turn-on; not measured: ${c.notMeasured.join(', ')}`); }
+  if (a.combatWarning) console.warn(`  WARNING: ${a.combatWarning}`);
   if (a.invalidity) console.warn(`  INVALID (${a.invalidity.cause}): ${a.invalidity.reason}`);
   if (a.teleport) console.log(`  TELEPORT (${a.teleport.kind}) at +${a.teleport.afterTurnOnMs} ms after turn-on${a.teleport.inTurnOnWindow ? ' (INSIDE the turn-on window)' : ''}: every auto-play statistic above covers only the first ${a.statsWindow.afterTurnOnMs} ms`);
   console.log('  routine parts (ms per frame):   p50   p95   p99   max');

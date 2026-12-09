@@ -193,6 +193,57 @@ export function watchDeaths(page: { on(event: 'console', listener: (m: { text():
   return { walls, pageTimes: (origin) => walls.map((w) => pageTimeOf(w, origin)) };
 }
 
+// --- combat the page's console shows: swings and shots started ---
+
+/** What a console line says about the character's own attacks, or null. */
+export type CombatLineKind = 'attack' | 'attack-request';
+
+/**
+ * The console lines main.ts logs for the character's own melee and missile attacks, which reach the probe in every edition (plain console.log, no gate):
+ *  - `[CommenceAttack]` (main.ts onCombatCommenceAttack): the SERVER says a swing or shot has started. One per swing, so auto-repeat counts each. = 'attack'.
+ *  - `[AC] Sent TargetedMeleeAttack: target=0x.. height=N power=P` / `[AC] Sent TargetedMissileAttack: target=0x.. height=N accuracy=A` (main.ts sendAttack): the client's
+ *    REQUEST. One request starts a repeat chain, so requests are fewer than attacks. = 'attack-request'.
+ * Not seen by the probe: spell casts (no console line when a cast starts), hits and damage dealt, kills, damage taken: those exist only as chat lines, which a
+ * DreamWeave auto-play run does not echo to the console (main.ts agentChatConsoleLine is false without the page API), and the chat window's DOM is filtered by
+ * the player's tab settings and carries no times, so the probe does not count them.
+ */
+export function combatLineKind(text: string): CombatLineKind | null {
+  if (/^\[CommenceAttack\]\s*$/.test(text)) return 'attack';
+  if (/^\[AC\] Sent Targeted(?:Melee|Missile)Attack: target=0x[0-9a-f]+ /.test(text)) return 'attack-request';
+  return null;
+}
+
+/** The combat watcher: like watchDeaths, the wall time of each counted console line, mapped to page times after the run. */
+export function watchCombat(page: { on(event: 'console', listener: (m: { text(): string }) => void): unknown }, now: () => number = Date.now): { events: Array<{ kind: CombatLineKind; wall: number }>; pageEvents(timeOrigin: number | null): Array<{ kind: CombatLineKind; t: number | null }> } {
+  const events: Array<{ kind: CombatLineKind; wall: number }> = [];
+  page.on('console', (m) => { const kind = combatLineKind(m.text()); if (kind) events.push({ kind, wall: now() }); });
+  return { events, pageEvents: (origin) => events.map((e) => ({ kind: e.kind, t: pageTimeOf(e.wall, origin) })) };
+}
+
+/** What the probe could count of one stop's fighting inside [turnOnAt, end]; `notMeasured` names what it cannot (see combatLineKind). */
+export interface CombatSummary { attacks: number; attackRequests: number; firstAttackAfterTurnOnMs: number | null; lastAttackAfterTurnOnMs: number | null; notMeasured: readonly string[] }
+export const COMBAT_NOT_MEASURED: readonly string[] = ['hits', 'damageDealt', 'kills', 'damageTaken', 'casts'];
+
+/** Counts the events (null times ignored) that fall inside [turnOnAt, end]: the statistics window, so a death or teleport cut applies. The times are the tool's clock, so approximate. */
+export function combatSummary(events: ReadonlyArray<{ kind: CombatLineKind; t: number | null }>, turnOnAt: number, end: number): CombatSummary {
+  const inside = events.filter((e): e is { kind: CombatLineKind; t: number } => e.t !== null && e.t >= turnOnAt && e.t <= end);
+  const attacks = inside.filter((e) => e.kind === 'attack').map((e) => e.t).sort((a, b) => a - b);
+  return {
+    attacks: attacks.length, attackRequests: inside.filter((e) => e.kind === 'attack-request').length,
+    firstAttackAfterTurnOnMs: attacks.length ? Math.round(attacks[0] - turnOnAt) : null, lastAttackAfterTurnOnMs: attacks.length ? Math.round(attacks[attacks.length - 1] - turnOnAt) : null,
+    notMeasured: COMBAT_NOT_MEASURED,
+  };
+}
+
+/**
+ * The warning for a combat-on stop in which no swing or shot was seen over a full window (at least NOT_RUNNING_MIN_WINDOW_MS, not a run that never ran: that is
+ * already invalid). Not an invalidity: an empty corridor is a legitimate run. Null otherwise.
+ */
+export function combatWarning(i: { attack: boolean; attacks: number; windowMs: number; neverRan: boolean }): string | null {
+  if (!i.attack || i.attacks > 0 || i.neverRan || i.windowMs < NOT_RUNNING_MIN_WINDOW_MS) return null;
+  return `combat is on but no swing or shot was seen over ${Math.round(i.windowMs)} ms (no [CommenceAttack] console line): no fighting was observed (an empty route is a legitimate run, but then this run measured no combat)`;
+}
+
 /** A death line's time is the tool's clock (delivery latency, wall-to-page mapping): a death this much AFTER the teleport was first seen still counts as before it, and the statistics stop this much BEFORE the death time. */
 export const DEATH_CLOCK_SLACK_MS = 500;
 /** A death explains a teleport only when the teleport is seen within this long after it (the saved 0x0280 run: the respawn came about 2.1 s after the death). */
@@ -451,6 +502,8 @@ export interface AutoplayReportInput {
   loginCompleteTimes: ReadonlyArray<number | null>;
   /** Page times of the console's Player died lines (isDeathLine); null ones are ignored. */
   deathTimes: ReadonlyArray<number | null>;
+  /** The console's attack lines (watchCombat page times); null times are ignored. */
+  combatEvents: ReadonlyArray<{ kind: CombatLineKind; t: number | null }>;
   /** The teleport command this stop was started with (`--start` or `@telepoi <stop>`). */
   startUsed?: string;
   /** Position samples of the whole run; the report keeps the autoplay phase's. */
@@ -489,7 +542,9 @@ export function buildAutoplayReport(inp: AutoplayReportInput) {
   const frames = frameStats(selectFrameGaps(inp.frames.filter((f) => f.phase === run.phase), w.t0, end));
   const verdict = teleportVerdict(teleport, statsWindowMs);
   const walked = positions.filter((q) => q.t >= run.turnOnAt && q.t <= end);
+  const combat = combatSummary(inp.combatEvents, run.turnOnAt, end);
   const invalidity = invalidityOf({ teleport, death, windowMs: statsWindowMs, mode: run.mode, combat: run.combat, notRunning: notRunning({ mode: run.mode, walkingSpanCalls: walkingSpanCalls(inp.measures, run.turnOnAt, end), travelM: maxTravelM(walked), samples: walked.length, windowMs: statsWindowMs }) });
+  const combatWarn = combatWarning({ attack: run.attack, attacks: combat.attacks, windowMs: statsWindowMs, neverRan: invalidity?.cause === 'not-running' });
   const rate = (ms: number) => ({
     windowMs: Math.round(ms),
     spanCallsPerSec: Object.fromEntries(Object.entries(spans).map(([n, d]) => [n, perSec(d.count, ms)])),
@@ -507,6 +562,8 @@ export function buildAutoplayReport(inp: AutoplayReportInput) {
     teleport: teleport ? { ...teleport, at: Math.round(teleport.at), afterTurnOnMs: Math.round(teleport.afterTurnOnMs), reason: verdict?.reason ?? null, exit: verdict?.exit ?? 0 } : null,
     death: death ? { ...death, at: Math.round(death.at), afterTurnOnMs: Math.round(death.afterTurnOnMs) } : null,
     invalidity,
+    combatStats: combat,
+    combatWarning: combatWarn,
     teleportCheck: { positionSamples: check.samples, maxSampleGapMs: check.maxGapMs, loginCompleteEvents: lcInWindow.length },
     statsWindow: { start: Math.round(w.t0), end: Math.round(end), afterTurnOnMs: Math.round(statsWindowMs), lengthMs: Math.round(phaseWindowMs), cutAtTeleport: teleport !== null && teleportCut <= deathCut, cutAtDeath: death !== null && deathCut < teleportCut },
     turnOn: { windowMs: TURN_ON_WINDOW_MS, shownWindowMs: Math.round(turnOnWindowMs), longTasks: tasks, longAnimationFrames: loafs },
