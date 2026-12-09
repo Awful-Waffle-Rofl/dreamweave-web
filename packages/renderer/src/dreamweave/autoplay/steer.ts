@@ -7,8 +7,8 @@
  *
  *  - Steering at the client's own turn rate. The stock walk assigns the heading it wants (AgentHost.setYaw) on every
  *    tick, so the character snaps to face each new waypoint, or the monster it runs at, in one frame. The keyboard turn
- *    (scene/CameraController.update: A / D) turns at BASE_TURN_RATE, 1.5 rad/s, times RUN_TURN_FACTOR (1.5) while
- *    running; stepHeading moves the heading toward the wanted one by no more than that rate over the time since the last
+ *    (scene/CameraController.update: A / D) turns at TURN_RATE_RAD_S, 1.5 rad/s, times HOLD_RUN_TURN_FACTOR (1.5) while the hold
+ *    key is Run (the default, standing or moving: the rate is 2.25 rad/s unless Shift is down); stepHeading moves the heading toward the wanted one by no more than that rate over the time since the last
  *    step. A turn of more than STEER_TURN_FIRST_DEG from standing (or STEER_STAND_DEG from a run) is made standing, W let
  *    go, as a player turns before setting off; a smaller one from a run is made as it runs, as holding W and A does.
  *
@@ -22,17 +22,30 @@
  * Both depend on the walk knowing where the body IS: AgentApi.walkTo reads the live body (AgentHost.bodyPosition), not
  * self(), which on the real host is the last position sent, about once a second (MovementSync.shouldSendPositionEvent).
  */
-import { RUN_TURN_FACTOR } from '@ac/shared';
+import { PLAYER_TURN_RATE_RAD_S, RUN_TURN_FACTOR } from '@ac/shared';
 
-/** CameraController BASE_TURN_RATE: the MotionTable TurnRight cycle's omega (rad/s). */
-export const TURN_RATE_RAD_S = 1.5;
+/**
+ * The player's turn rate at turn speed 1 (rad/s): PLAYER_TURN_RATE_RAD_S in @ac/shared, the one constant CameraController's
+ * keyboard turn and MoveToManager's server turn use too (the TurnRight cycle's omega, CSequence::apply_physics @ 00524ab0).
+ */
+export const TURN_RATE_RAD_S = PLAYER_TURN_RATE_RAD_S;
+/**
+ * The factor a Run hold key puts on a turn: CMotionInterp::apply_run_to_command @ 00527be0 multiplies TurnRight's speed by 1.5 when
+ * the hold key is Run (HoldKey_Run = 2). CMotionInterp::adjust_motion @ 00528010 reaches it for a command sent with HoldKey_Invalid
+ * through the raw state's current hold key, which is Run by default (RunAsDefaultMovement) whether or not W is held. So a player's
+ * A / D turns at 2.25 rad/s (129 deg/s) standing as well as running, and at 1.5 only with the walk hold key (Shift) down.
+ */
+export const HOLD_RUN_TURN_FACTOR = RUN_TURN_FACTOR;
 const DEG = 180 / Math.PI;
 
-/** The keyboard turn's rate (degrees per second), standing or running. */
-export const turnRateDegPerS = (running: boolean): number => TURN_RATE_RAD_S * (running ? RUN_TURN_FACTOR : 1) * DEG;
+/**
+ * The keyboard turn's rate (degrees per second) for the hold key: `holdRun` is the hold key being Run (the default; see
+ * HOLD_RUN_TURN_FACTOR), NOT whether W is down.
+ */
+export const turnRateDegPerS = (holdRun: boolean): number => TURN_RATE_RAD_S * (holdRun ? HOLD_RUN_TURN_FACTOR : 1) * DEG;
 
-/** The keyboard turn's rate (radians per second), standing or running: what the camera turns the body at toward a steer target. */
-export const turnRateRadPerS = (running: boolean): number => TURN_RATE_RAD_S * (running ? RUN_TURN_FACTOR : 1);
+/** The keyboard turn's rate (radians per second) for the hold key (turnRateDegPerS): what the camera turns the body at toward a steer target. */
+export const turnRateRadPerS = (holdRun: boolean): number => TURN_RATE_RAD_S * (holdRun ? HOLD_RUN_TURN_FACTOR : 1);
 
 /** A turn of more than this many degrees from standing is made standing: W stays up until the heading is within it. */
 export const STEER_TURN_FIRST_DEG = 60;

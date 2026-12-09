@@ -13764,7 +13764,7 @@ export class AgentApi {
   /**
    * One step of the walk's steering toward compass bearing `wantDeg` from heading `curDeg`. Without steerTurns the heading is
    * assigned at once, as ever. With it the heading turns at the client's turn rate over the time since the last step
-   * (steer.ts stepHeading), at the run's rate while W is held. Returns the degrees off the wanted heading before the step and
+   * (steer.ts stepHeading), at the hold key's rate (turnHoldRun: Run unless the agent walks, standing or moving). Returns the degrees off the wanted heading before the step and
    * still to turn after it. `curDeg` is the live heading (the host's self().yaw is the camera's playerYaw, not the ~1 Hz
    * last-sent frame the position comes from).
    */
@@ -13773,7 +13773,8 @@ export class AgentApi {
     const dt = steerDt(this.steerAt, now);
     this.steerAt = now;
     const before = Math.abs(relDeg(wantDeg - curDeg));
-    const running = this.agentKeys.has('KeyW');
+    // The turn's rate is the hold key's, not W's: a player's A / D turns at the run rate standing too (steer.ts HOLD_RUN_TURN_FACTOR).
+    const running = this.turnHoldRun();
     // The host turns the body on its own frames (AgentHost.steerYaw); what is left after this tick's share of the turn is what
     // the stand-turn rules judge, as the stepped heading's remainder was.
     if (this.host.steerYaw) {
@@ -13786,7 +13787,7 @@ export class AgentApi {
   }
 
   /**
-   * Face object `toward` (an id) for a cast: with steerTurns, at the client's standing turn rate (steer.ts stepHeading) until
+   * Face object `toward` (an id) for a cast: with steerTurns, at the client's turn rate for the hold key (steer.ts stepHeading, turnHoldRun) until
    * within FACE_WITHIN_DEG of it, then exactly; giving up after FACE_TIMEOUT_MS to turn the rest at once. Without steerTurns,
    * or for anything but an object id, turn() as ever. `live`: false ends it (the order was replaced).
    */
@@ -13799,14 +13800,14 @@ export class AgentApi {
       if (!me || !o || !o.cell) return this.turn(toward);
       const want = bearing(me.g, toGlobal(o.cell, o.x, o.y));
       const now = this.host.now();
-      const s = stepHeading(me.heading, want, steerDt(last, now), false);
+      const s = stepHeading(me.heading, want, steerDt(last, now), this.turnHoldRun());
       last = now;
-      // Hosts that turn on their own frames (AgentHost.steerYaw) are asked for the whole way at the standing rate and finish the
+      // Hosts that turn on their own frames (AgentHost.steerYaw) are asked for the whole way at the hold key's rate (turnHoldRun) and finish the
       // turn themselves: only a residue under FACE_SNAP_DEG is assigned, so the last 10 degrees are no one-frame jump. Hosts
       // without it step the heading here and snap the last FACE_WITHIN_DEG, as before.
       if (this.host.steerYaw) {
         if (Math.abs(relDeg(want - me.heading)) <= FACE_SNAP_DEG) { this.host.setYaw(compassToYaw(want)); return { ok: true, message: `facing ${Math.round(normDeg(want))}°` }; }
-        this.host.steerYaw(compassToYaw(want), turnRateRadPerS(false));
+        this.host.steerYaw(compassToYaw(want), turnRateRadPerS(this.turnHoldRun()));
       } else {
         if (s.remaining <= FACE_WITHIN_DEG) { this.host.setYaw(compassToYaw(want)); return { ok: true, message: `facing ${Math.round(normDeg(want))}°` }; }
         this.host.setYaw(compassToYaw(s.deg));
@@ -16122,6 +16123,15 @@ export class AgentApi {
    */
   private paceShift(walk: boolean): boolean {
     return walk === this.runIsDefault();
+  }
+  /**
+   * Whether the hold key a keyboard turn would carry is Run (CameraController.isRunning: `runIsDefault ? !shiftHeld : shiftHeld`, over the
+   * agent's own Shift): the steer rate follows it (steer.ts turnRateRadPerS), standing or moving, as retail's A / D does
+   * (CMotionInterp::apply_run_to_command @ 00527be0).
+   */
+  private turnHoldRun(): boolean {
+    const shift = this.agentKeys.has('ShiftLeft') || this.agentKeys.has('ShiftRight');
+    return this.runIsDefault() ? !shift : shift;
   }
   /** Set the agent's pace (walk or run) through the hold-run key (paceShift). */
   private setPace(walk: boolean): void {
