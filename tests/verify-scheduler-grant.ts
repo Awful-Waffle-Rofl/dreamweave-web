@@ -31,7 +31,7 @@ afterEach(async () => {
   for (const c of children.splice(0)) {
     if (c.exitCode !== null || c.signalCode !== null) continue;
     try { c.stdin?.end(); } catch { /* closed */ }
-    await new Promise<void>((r) => { const t = setTimeout(() => { try { c.kill('SIGKILL'); } catch { /* gone */ } r(); }, 3000); c.once('exit', () => { clearTimeout(t); r(); }); });
+    await new Promise<void>((r) => { const t = setTimeout(() => { try { if (c.pid) process.kill(-c.pid, 'SIGKILL'); } catch { /* gone */ } r(); }, 3000); c.once('exit', () => { clearTimeout(t); r(); }); });
   }
   vi.restoreAllMocks();
 });
@@ -64,7 +64,8 @@ const writeVitestOwner = (vdir: string, pid: unknown): void => { mkdirSync(vdir,
 
 /** Hold `flock <mode> <file>` in a real child until stdin closes. Resolves once the child printed LOCKED. */
 async function holdFlock(file: string, shared: boolean): Promise<ChildProcess> {
-  const c = spawn('flock', [...(shared ? ['-s'] : []), file, 'sh', '-c', 'echo LOCKED; cat'], { stdio: ['pipe', 'pipe', 'ignore'] });
+  // detached: the wrapper, its sh and cat share one process group, so the cleanup below can kill the process that actually holds the fd, not just the wrapper
+  const c = spawn('flock', [...(shared ? ['-s'] : []), file, 'sh', '-c', 'echo LOCKED; cat'], { stdio: ['pipe', 'pipe', 'ignore'], detached: true });
   children.push(c);
   await new Promise<void>((res, rej) => { c.stdout!.on('data', (b: Buffer) => { if (b.toString().includes('LOCKED')) res(); }); c.once('error', rej); c.once('exit', () => rej(new Error('flock child exited before LOCKED'))); });
   return c;
@@ -117,6 +118,8 @@ describe('readSchedulerGrant', () => {
     ['malformed (unknown class)', (d) => grantEnv(d, { class: 'weird' }), /malformed/],
     ['malformed (accounts not strings)', (d) => grantEnv(d, { accounts: [1] }), /malformed/],
     ['malformed (pid not an integer)', (d) => grantEnv(d, { manager_pid: 1.5 }), /malformed/],
+    ['malformed (pid 1, which is always alive)', (d) => grantEnv(d, { manager_pid: 1 }), /malformed/],
+    ['malformed (pid 0)', (d) => grantEnv(d, { manager_pid: 0 }), /malformed/],
     ['malformed (live_lock a number)', (d) => grantEnv(d, { live_lock: 7 }), /malformed/],
   ];
   it.each(invalid)('invalid grant: %s', (_name, mk, why) => {
@@ -149,24 +152,81 @@ describe('grantHoldsLiveLocks', () => {
   it('refuses when the flock is not held', () => {
     const d = tmp();
     const flock = join(d, 'live.lock');
-    expect(grantHoldsLiveLocks(validGrant({ live_lock: flock }), flock, join(d, 'v'), { ...deps, flockHeld: () => false })).toBe(`lock ${flock} is not held`);
+    expect(grantHoldsLiveLocks(validGrant({ live_lock: flock }), flock, join(d, 'v'), { ...deps, flockHeld: () => false })).toBe(`lock ${flock} is not held shared`);
+    expect(grantHoldsLiveLocks(validGrant({ class: 'exclusive', live_lock: flock }), flock, join(d, 'v'), { ...deps, flockHeld: () => false })).toBe(`lock ${flock} is not held exclusively`);
   });
 
-  it('the default probe: a flock held (shared or exclusive) by another process is held; a free or absent one is not; the probe never creates the file', async () => {
+  it('asks the probe for the mode the class holds the lock in: shared for batch and soak, exclusive for exclusive', () => {
     const d = tmp();
     const flock = join(d, 'live.lock');
-    const g = validGrant({ live_lock: flock });
-    const notHeld = `lock ${flock} is not held`;
-    expect(grantHoldsLiveLocks(g, flock, join(d, 'v'), deps)).toBe(notHeld); // no lock file at all
+    const vdir = join(d, 'v.lock');
+    writeVitestOwner(vdir, MANAGER);
+    const asked: string[] = [];
+    const probe: GrantDeps = { ...deps, flockHeld: (_f, mode) => { asked.push(mode); return true; } };
+    for (const cls of ['batch', 'soak', 'exclusive']) expect(grantHoldsLiveLocks(validGrant({ class: cls, live_lock: flock, vitest_lock: vdir }), flock, vdir, probe)).toBeNull();
+    expect(asked).toEqual(['shared', 'shared', 'exclusive']);
+  });
+
+  it('the default probe, per mode, against real flocks: free 0,0 / shared 1,0 / exclusive 1,1; the probe never creates the file', async () => {
+    const d = tmp();
+    const flock = join(d, 'live.lock');
+    const vdir = join(d, 'v.lock');
+    writeVitestOwner(vdir, MANAGER);
+    const batch = validGrant({ class: 'batch', live_lock: flock });
+    const soak = validGrant({ class: 'soak', live_lock: flock });
+    const excl = validGrant({ class: 'exclusive', live_lock: flock, vitest_lock: vdir });
+    const covered = (g: SchedulerGrant): boolean => grantHoldsLiveLocks(g, flock, vdir, deps) === null;
+    const all = (): boolean[] => [covered(batch), covered(soak), covered(excl)];
+    expect(all()).toEqual([false, false, false]); // no lock file at all
     expect(existsSync(flock)).toBe(false);
     writeFileSync(flock, '');
-    expect(grantHoldsLiveLocks(g, flock, join(d, 'v'), deps)).toBe(notHeld); // file exists, nobody holds it
-    for (const shared of [true, false]) {
-      const holder = await holdFlock(flock, shared);
-      expect(grantHoldsLiveLocks(g, flock, join(d, 'v'), deps)).toBeNull();
-      await release(holder);
-      expect(grantHoldsLiveLocks(g, flock, join(d, 'v'), deps)).toBe(notHeld); // released again
-    }
+    expect(all()).toEqual([false, false, false]); // file exists, nobody holds it
+    let holder = await holdFlock(flock, true);
+    expect(all()).toEqual([true, true, false]); // held shared: a batch or soak grant is covered, an exclusive grant is not
+    await release(holder);
+    expect(all()).toEqual([false, false, false]); // released again
+    holder = await holdFlock(flock, false);
+    expect(all()).toEqual([false, false, true]); // held exclusively: only an exclusive grant is covered
+    expect(grantHoldsLiveLocks(batch, flock, vdir, deps)).toBe(`lock ${flock} is not held shared`);
+    expect(grantHoldsLiveLocks(excl, flock, vdir, deps)).toBeNull();
+    await release(holder);
+    expect(all()).toEqual([false, false, false]);
+  });
+
+  describe('the default probe: only the exact exit codes count (spawnSync faked)', () => {
+    const probeFor = (statuses: Array<number | null>, cls: string): { why: string | null; calls: unknown[][] } => {
+      const d = tmp();
+      const flock = join(d, 'live.lock');
+      const vdir = join(d, 'v.lock');
+      writeVitestOwner(vdir, MANAGER);
+      writeFileSync(flock, '');
+      const m = vi.mocked(spawnSync);
+      m.mockClear();
+      for (const status of statuses) m.mockReturnValueOnce({ status } as never);
+      const why = grantHoldsLiveLocks(validGrant({ class: cls, live_lock: flock, vitest_lock: vdir }), flock, vdir, deps);
+      return { why, calls: m.mock.calls.map((c) => [c[0], c[1], (c[2] as { timeout?: number }).timeout]) };
+    };
+    it('runs the exclusive probe, then the shared probe, each with the 10 s timeout', () => {
+      const r = probeFor([1, 0], 'batch');
+      expect(r.why).toBeNull();
+      expect(r.calls).toEqual([['flock', ['-n', expect.stringMatching(/live\.lock$/), 'true'], 10_000], ['flock', ['-n', '-s', expect.stringMatching(/live\.lock$/), 'true'], 10_000]]);
+    });
+    it.each([
+      ['batch', [0], 'the lock was free (exclusive probe 0)'],
+      ['batch', [null], 'the first probe could not run (flock missing or a spawn error)'],
+      ['batch', [2], 'the first probe failed another way'],
+      ['batch', [1, 1], 'held exclusively'],
+      ['batch', [1, null], 'the shared probe timed out or could not run'],
+      ['batch', [1, 2], 'the shared probe failed another way'],
+      ['exclusive', [1, 0], 'held only shared'],
+      ['exclusive', [1, null], 'the shared probe timed out or could not run'],
+      ['exclusive', [1, 2], 'the shared probe failed another way'],
+      ['exclusive', [0], 'the lock was free'],
+      ['exclusive', [null], 'the first probe could not run'],
+    ] as Array<[string, Array<number | null>, string]>)('%s grant, probe results %j (%s): not covered', (cls, statuses) => {
+      expect(probeFor(statuses, cls).why).toMatch(/is not held (shared|exclusively)$/);
+    });
+    it('exclusive grant: 1,1 is covered', () => { expect(probeFor([1, 1], 'exclusive').why).toBeNull(); });
   });
 
   it('exclusive: also needs vitest_lock to be the directory and its owner.json to name the scheduler pid', () => {
@@ -287,7 +347,7 @@ describe('runLive without a usable grant takes the locked path', () => {
     writeFileSync(r.flock, ''); // the lock file exists, nobody holds it
     r.lo.grantEnv = grantEnv(d, { class: cls, live_lock: r.flock, vitest_lock: r.vdir });
     expectLockedPath(r, await runObserved(r));
-    expect(ignoredLines(r)).toEqual([`scheduler-grant: ignored (lock ${r.flock} is not held)`]);
+    expect(ignoredLines(r)).toEqual([`scheduler-grant: ignored (lock ${r.flock} is not held ${cls === 'exclusive' ? 'exclusively' : 'shared'})`]);
   }, 15_000);
 
   it('valid batch grant, lock file absent: not covered, and the probe did not create it before the real flock did', async () => {
@@ -296,7 +356,7 @@ describe('runLive without a usable grant takes the locked path', () => {
     r.lo.grantEnv = grantEnv(d, { class: 'batch', live_lock: r.flock });
     expect(existsSync(r.flock)).toBe(false);
     expectLockedPath(r, await runObserved(r));
-    expect(ignoredLines(r)).toEqual([`scheduler-grant: ignored (lock ${r.flock} is not held)`]);
+    expect(ignoredLines(r)).toEqual([`scheduler-grant: ignored (lock ${r.flock} is not held shared)`]);
   }, 15_000);
 
   it('live_lock names another file than the one in use, even while the real one is held: falls back (and waits for the real lock, then exit 10)', async () => {
@@ -314,6 +374,42 @@ describe('runLive without a usable grant takes the locked path', () => {
     expect(ignoredLines(r)).toHaveLength(1);
     expect(ignoredLines(r)[0]).toMatch(/live_lock .*elsewhere\.lock is not /);
     expect(r.lines.join('\n')).toMatch(/live-lock: waiting for /);
+    expect(r.lines.join('\n')).not.toMatch(/external scheduler/);
+  }, 20_000);
+});
+
+describe('runLive: a hold in the wrong mode is not the scheduler\'s hold', () => {
+  it.each(['batch', 'soak'])('%s grant over an EXCLUSIVE hold (an old-style tool): falls back to the locked path, waits, exit 10, never runs fn', async (cls) => {
+    const d = tmp();
+    const r = rig(d, {});
+    r.lo.waitSecs = 2;
+    r.lo.grantEnv = grantEnv(d, { class: cls, live_lock: r.flock });
+    const holder = await holdFlock(r.flock, false);
+    let ran = false;
+    let code: number;
+    try { code = await runLive(async () => { ran = true; return 0; }, r.lo); } finally { await release(holder); }
+    expect(code).toBe(10);
+    expect(ran).toBe(false);
+    expect(r.runCalls).toBe(0);
+    expect(ignoredLines(r)).toEqual([`scheduler-grant: ignored (lock ${r.flock} is not held shared)`]);
+    expect(r.lines.join('\n')).toMatch(/live-lock: waiting for /);
+    expect(r.lines.join('\n')).not.toMatch(/external scheduler/);
+  }, 20_000);
+
+  it('exclusive grant (owner.json names the scheduler) over a SHARED hold: falls back to the locked path, never runs fn', async () => {
+    const d = tmp();
+    const r = rig(d, {});
+    r.lo.waitSecs = 2;
+    writeVitestOwner(r.vdir, MANAGER);
+    r.lo.grantEnv = grantEnv(d, { class: 'exclusive', live_lock: r.flock, vitest_lock: r.vdir });
+    const holder = await holdFlock(r.flock, true);
+    let ran = false;
+    let code: number;
+    try { code = await runLive(async () => { ran = true; return 0; }, r.lo); } finally { await release(holder); }
+    expect(code).toBe(10);
+    expect(ran).toBe(false);
+    expect(r.runCalls).toBe(0);
+    expect(ignoredLines(r)).toEqual([`scheduler-grant: ignored (lock ${r.flock} is not held exclusively)`]);
     expect(r.lines.join('\n')).not.toMatch(/external scheduler/);
   }, 20_000);
 });

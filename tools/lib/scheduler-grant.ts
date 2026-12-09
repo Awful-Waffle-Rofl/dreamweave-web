@@ -7,11 +7,11 @@
  *
  * The environment is only a hint. A shell that still has the variables exported after its job ended must get today's behaviour, so a grant counts
  * only while ALL of these hold: both variables are set; the file parses with v === 1 and well-typed fields; SIM_GRANT === job + '.' + token and the
- * token is 32 hex characters; expires_at is in the future; manager_pid is alive.
+ * token is 32 hex characters; expires_at is in the future; manager_pid is an integer above 1 and alive.
  *
  * Covering the live locks further needs proof that they are really held right now (grantHoldsLiveLocks): grant.live_lock is the lock file the tool
- * would take and a flock on it is held by someone (every class: a batch or soak job holds it SHARED, an exclusive job holds it exclusively, and
- * `flock -n` fails in both cases); for class exclusive, grant.vitest_lock is the vitest lock directory the tool would take and its owner.json names
+ * would take and a flock on it is held in the mode the class holds it (batch and soak hold it SHARED: held, and nobody holds it exclusively;
+ * an exclusive job holds it exclusively); for class exclusive, grant.vitest_lock is the vitest lock directory the tool would take and its owner.json names
  * manager_pid. Covering an account needs the account in grant.accounts and the lock file on disk to carry grant === job and pid === manager_pid.
  *
  * With neither variable set nothing here does any IO: no file read, no spawn, no log. Anything unproven means the caller takes today's locked path;
@@ -22,6 +22,8 @@
 import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 
+/** How the scheduler holds the live lock for a class: batch and soak hold it shared, exclusive holds it exclusively. */
+export type HoldMode = 'shared' | 'exclusive';
 export type GrantClass = 'batch' | 'exclusive' | 'soak';
 
 /** The fields of a grant file this code reads; any other field is ignored. */
@@ -43,8 +45,11 @@ export interface GrantDeps {
   /** Epoch milliseconds. */
   now?: () => number;
   pidAlive?: (pid: number) => boolean;
-  /** True when somebody holds the flock on this file right now. Default: the file exists and `flock -n <file> true` exits 1 (never creates the file). */
-  flockHeld?: (file: string) => boolean;
+  /**
+   * True when the flock on this file is held right now in the mode the grant's class holds it: 'shared' (batch and soak: held, and nobody holds it
+   * exclusively) or 'exclusive' (held exclusively). Default: the file exists and the two probes below give the held-in-that-mode answers (never creates the file).
+   */
+  flockHeld?: (file: string, mode: HoldMode) => boolean;
 }
 
 export type GrantResult = { grant: SchedulerGrant } | { grant: null; problem: string | null };
@@ -55,10 +60,16 @@ const TOKEN_RE = /^[0-9a-f]{32}$/i;
 function defaultPidAlive(pid: number): boolean {
   try { process.kill(pid, 0); return true; } catch (e) { return (e as NodeJS.ErrnoException).code === 'EPERM'; }
 }
-/** flock -n exits 1 when the lock is held; any other outcome (free, flock missing, a spawn error, a timeout) is "not proven held". */
-function defaultFlockHeld(file: string): boolean {
+/**
+ * Two non-blocking probes, `flock -n <file> true` (exclusive) and `flock -n -s <file> true` (shared): exit 0 means the probe got the lock (and let it go at
+ * once), exit 1 means it could not. Free: 0,0. Held shared: 1,0. Held exclusive: 1,1 [obs flock 2.41.3]. 'shared' needs 1,0 and 'exclusive' needs 1,1;
+ * every other outcome (free, flock missing, a spawn error, a timeout, another exit code) is "not proven held in that mode".
+ */
+function defaultFlockHeld(file: string, mode: HoldMode): boolean {
   if (!existsSync(file)) return false;
-  return spawnSync('flock', ['-n', file, 'true'], { stdio: 'ignore', timeout: 10_000 }).status === 1;
+  const probe = (args: string[]): number | null => spawnSync('flock', args, { stdio: 'ignore', timeout: 10_000 }).status;
+  if (probe(['-n', file, 'true']) !== 1) return false;
+  return probe(['-n', '-s', file, 'true']) === (mode === 'shared' ? 0 : 1);
 }
 const defaultRead = (p: string): string => readFileSync(p, 'utf8');
 
@@ -83,7 +94,7 @@ export function readSchedulerGrant(env: NodeJS.ProcessEnv = process.env, deps: G
   const strOrNull = (x: unknown): boolean => x === null || typeof x === 'string';
   if (typeof g.job !== 'string' || g.job === '' || typeof g.token !== 'string' || !CLASSES.includes(g.class as string)
     || !Array.isArray(g.accounts) || !g.accounts.every((a) => typeof a === 'string')
-    || typeof g.manager_pid !== 'number' || !Number.isInteger(g.manager_pid) || g.manager_pid <= 0
+    || typeof g.manager_pid !== 'number' || !Number.isInteger(g.manager_pid) || g.manager_pid <= 1
     || !strOrNull(g.live_lock) || !strOrNull(g.vitest_lock)
     || typeof g.expires_at !== 'string') return { grant: null, problem: 'grant file is malformed' };
   const grant = g as unknown as SchedulerGrant;
@@ -98,12 +109,13 @@ export function readSchedulerGrant(env: NodeJS.ProcessEnv = process.env, deps: G
 
 /**
  * null when the (already valid) grant demonstrably covers the live locks this tool would take, else why not.
- * Every class: grant.live_lock is `flockFile` and a flock on it is held. Class exclusive also: grant.vitest_lock is `vitestDir` and `<vitestDir>/owner.json`
+ * Every class: grant.live_lock is `flockFile` and a flock on it is held in the class's mode (shared for batch and soak, exclusive for exclusive). Class exclusive also: grant.vitest_lock is `vitestDir` and `<vitestDir>/owner.json`
  * names manager_pid.
  */
 export function grantHoldsLiveLocks(grant: SchedulerGrant, flockFile: string, vitestDir: string, deps: GrantDeps = {}): string | null {
   if (grant.live_lock !== flockFile) return `grant live_lock ${grant.live_lock ?? 'null'} is not ${flockFile}`;
-  if (!(deps.flockHeld ?? defaultFlockHeld)(flockFile)) return `lock ${flockFile} is not held`;
+  const mode: HoldMode = grant.class === 'exclusive' ? 'exclusive' : 'shared';
+  if (!(deps.flockHeld ?? defaultFlockHeld)(flockFile, mode)) return `lock ${flockFile} is not held ${mode === 'shared' ? 'shared' : 'exclusively'}`;
   if (grant.class !== 'exclusive') return null;
   if (grant.vitest_lock !== vitestDir) return `grant vitest_lock ${grant.vitest_lock ?? 'null'} is not ${vitestDir}`;
   const owner = `${vitestDir}/owner.json`;
