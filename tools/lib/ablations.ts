@@ -1316,6 +1316,8 @@ const lodFastOff: Ablation = {
  * the override it found and revert puts it back (null hands the switch back to the page). The control counts clip and plain parts a batch
  * drew per frame (`instances / frames`, reset by each read): above 0 on, 0 off. A Classic page (no cut-out edges: neither kind batches), a
  * page with no batched part in view, or one opened with ?cutoutbatch=0 (nothing wired) reads 0 in base and the row is refused as vacuous.
+ * Apply also returns the base period's split (`base`: clip vs plain instances, the clip-drawing frame fraction and the guard / latch
+ * counters), recorded in the run's context.apply.
  */
 const CUTOUT_BATCH_NAME = 'cutout.batch.off';
 
@@ -1329,7 +1331,13 @@ const cutoutBatchOff: Ablation = {
     const cur = d.setCutoutBatch();
     S[${JSON.stringify(CUTOUT_BATCH_NAME)}] = { was: cur.override };
     const r = d.setCutoutBatch(false);
-    return { was: cur.override, wasOn: cur.on, on: r.on, wired: r.wired, touched: [] };
+    // The base period's split (counters since the last read: the base control slices): which kind drew, how often the clip classes drew,
+    // and why they did not (gate, latch, the walk or foreign order guard), so a live run records it in context.apply.
+    const st = cur.stats || null;
+    const base = { frames: cur.frames, clipInstances: cur.clipInstances, plainInstances: cur.plainInstances, clipDrawingFraction: cur.clipDrawingFraction, exact: cur.exact,
+      stats: st && { clipClasses: st.clipClasses, clipBatchedVisible: st.clipBatchedVisible, plainClasses: st.plainClasses, plainBatchedVisible: st.plainBatchedVisible,
+        clipConflictFrames: st.clipConflictFrames, clipForeignConflictFrames: st.clipForeignConflictFrames, clipInexactDraws: st.clipInexactDraws, clipLatched: st.clipLatched, tracked: st.tracked } };
+    return { was: cur.override, wasOn: cur.on, on: r.on, wired: r.wired, base, touched: [] };
   })()`,
   revert: `(() => {
     const S = window.__perfAbl; const rec = S && S[${JSON.stringify(CUTOUT_BATCH_NAME)}]; if (!rec) return { restored: false, replacedByGame: false, gameOwned: [] };

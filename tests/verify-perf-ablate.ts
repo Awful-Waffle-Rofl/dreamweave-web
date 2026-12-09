@@ -2648,8 +2648,12 @@ describe('fight rows (remote.transition.off, chat.append.off, combat.overlay.off
     const w = createFakeWorld(FULL_WORLD);
     const base = (await w.page.evaluate(a.control.observe)) as number;
     expect(base).toBeGreaterThan(0);
-    const applied = (await w.page.evaluate(a.apply)) as { was: boolean | null; on: boolean; wired: boolean };
+    await w.page.waitForTimeout(167); // ten base frames since the control's read
+    const applied = (await w.page.evaluate(a.apply)) as { was: boolean | null; on: boolean; wired: boolean; base: Record<string, unknown> };
     expect(applied).toMatchObject({ was: null, on: false, wired: true });
+    // The base period's split is recorded (counters since the control's last read): clip vs plain, the clip-drawing fraction.
+    expect(applied.base).toMatchObject({ frames: 10, plainInstances: 0, clipDrawingFraction: 1, exact: true, stats: null });
+    expect(applied.base.clipInstances as number).toBeGreaterThan(0);
     expect(await w.page.evaluate(a.control.observe)).toBe(0);
     const reverted = (await w.page.evaluate(a.revert)) as { restored: boolean };
     expect(reverted.restored).toBe(true);

@@ -52,15 +52,20 @@ export class ClipOrderGuard {
 
   /** Whether a tracked order-dependent clip-band mesh would be drawn by `camera` in `scene` now. Prunes collected meshes. */
   conflict(scene: THREE.Object3D, camera: THREE.Camera | null | undefined): boolean {
-    if (this.refs.length === 0) return false;
+    return this.conflicting(scene, camera, null) > 0;
+  }
+
+  /** As `conflict`, but counts every such mesh (stopping at the first when `out` is null) and collects them into `out` (diagnostics). */
+  conflicting(scene: THREE.Object3D, camera: THREE.Camera | null | undefined, out: THREE.Mesh[] | null): number {
+    if (this.refs.length === 0) return 0;
     let frustum: THREE.Frustum | null = null;
     let w = 0;
-    let hit = false;
+    let hits = 0;
     for (let i = 0; i < this.refs.length; i++) {
       const m = this.refs[i].deref();
       if (!m) continue;
       this.refs[w++] = this.refs[i];
-      if (hit || m.renderOrder !== CLIP_LIST_RENDER_ORDER || clipBandOrderFreeSlot(m.material)) continue;
+      if ((hits > 0 && !out) || m.renderOrder !== CLIP_LIST_RENDER_ORDER || clipBandOrderFreeSlot(m.material)) continue;
       if (!shownUnder(m, scene)) continue;
       if (camera) {
         if (!m.layers.test(camera.layers)) continue;
@@ -70,10 +75,11 @@ export class ClipOrderGuard {
           if (!frustum.intersectsObject(m)) continue;
         }
       }
-      hit = true;
+      hits++;
+      out?.push(m);
     }
     this.refs.length = w;
-    return hit;
+    return hits;
   }
 
   private frustumOf(camera: THREE.Camera): THREE.Frustum {

@@ -3,7 +3,7 @@
  * creatures a perf-lab scenario spawns. Node only, no GPU, no server: the creatures are built through the client's own path
  * (ServerObjectManager.createObject, as tools/bench-creature-walk.ts does) from the scenario's population stands.
  *
- *   npx tsx tools/cutout-census.ts [ml-fight-replay | ml-fight-replay-x2] [--json out.json]
+ *   npx tsx tools/cutout-census.ts [ml-fight-replay | ml-fight-replay-x2] [--ldd N] [--json out.json]
  *
  * Candidate predicate and classes: tools/lib/cutout-census-lib.ts (the runtime admission itself). `runtime` then runs the real
  * ObjectBatchRegistry (dreamweave/perf/objectBatch, the cut-out batch wired, its gate held open as on an Enhanced tier) over the same
@@ -25,8 +25,10 @@ import { classifyMesh, newTotals, summarize, tally } from './lib/cutout-census-l
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const argv = process.argv.slice(2);
-const SCENARIO = argv.find((a) => !a.startsWith('--') && argv[argv.indexOf(a) - 1] !== '--json') ?? 'ml-fight-replay';
+const SCENARIO = argv.find((a, i) => !a.startsWith('--') && argv[i - 1] !== '--json' && argv[i - 1] !== '--ldd') ?? 'ml-fight-replay';
 const JSON_OUT = argv.includes('--json') ? argv[argv.indexOf('--json') + 1] : '';
+/** `--ldd N`: the landblock draw distance of the census world (default 1); the order guard sees the statics and scenery it loads. */
+const LDD = argv.includes('--ldd') ? Number(argv[argv.indexOf('--ldd') + 1]) : 1;
 const log = console.log.bind(console);
 console.log = () => {};
 console.warn = () => {};
@@ -37,6 +39,10 @@ const { placeCamera } = await import('./lib/draw-census/frame.js');
 const { ServerObjectManager } = await import('../packages/renderer/src/world/ServerObjectManager.js');
 const { setElidePartsOverride } = await import('../packages/renderer/src/dreamweave/perf/perfSwitch.js');
 const { ObjectBatchRegistry } = await import('../packages/renderer/src/dreamweave/perf/objectBatch/ObjectBatchRegistry.js');
+const { ClipOrderGuard } = await import('../packages/renderer/src/dreamweave/perf/objectBatch/clipOrderGuard.js');
+const { clipBandOrderFreeSlot } = await import('../packages/renderer/src/dreamweave/perf/objectBatch/eligibility.js');
+const { CLIP_LIST_RENDER_ORDER } = await import('../packages/renderer/src/models/MaterialFactory.js');
+const { takeCutoutBatchStats } = await import('../packages/renderer/src/dreamweave/perf/cutoutBatch.js');
 
 const sc = loadScenario(SCENARIO);
 const tier = (TIER_ROWS as Record<string, Record<string, unknown>>)[sc.preset ?? 'high'];
@@ -58,7 +64,7 @@ clock.install();
 const dats = openCensusDats(process.env.ACJS_DAT_DIR || join(REPO, 'dat'));
 setElidePartsOverride(true);
 const world = assembleCensusWorld(dats, {
-  blockX: 0x15, blockY: 0xb3, ldd: 1, degMul: 1, timeOfDay: 0.8647, dayGroup: 14,
+  blockX: 0x15, blockY: 0xb3, ldd: LDD, degMul: 1, timeOfDay: 0.8647, dayGroup: 14,
   degrade: { degradeDistance: tier.degradeDistance as number, adaptiveDegradeBias: tier.adaptiveDegradeBias as number, adaptiveDegrade: tier.adaptiveDegrade as boolean },
   buildingDetailTextures: tier.buildingDetailTextures as boolean,
 });
@@ -129,13 +135,56 @@ const cand = summarize(totals.candidateClasses);
 const nomap = summarize(totals.noMapClasses);
 // Every material shared across creatures by identity: the same predicate keyed by material alone (geometry ignored), for the sensitivity of the key.
 const matOnly = new Set([...totals.candidateClasses.keys()].map((k) => k.split('|')[0]));
-// The real registry over the same objects, one frame, the cut-out gate open (Enhanced tiers) and no order-dependent clip-band draw.
+// The real registry over the same objects, the cut-out gate open (Enhanced tiers), with both order guards as installObjectBatch wires
+// them: the walk (server-object parts) and ClipOrderGuard, backfilled from the census world scene (statics, scenery, cells built above).
+const guard = new ClipOrderGuard();
+guard.backfill(world.sceneManager.scene);
 const registry = new ObjectBatchRegistry({
   scene: world.sceneManager.scene, roots: () => objs, isActive: () => true,
-  materialBatch: { switchOn: () => true, clipExact: () => true },
+  materialBatch: { switchOn: () => true, clipExact: () => true, foreignClipConflict: () => guard.conflict(world.sceneManager.scene, cam), foreignTracked: () => guard.tracked },
 });
-registry.beginFrame();
+takeCutoutBatchStats();
+const FRAMES = 30;
+for (let i = 0; i < FRAMES; i++) {
+  clock.advance(1000 / 60);
+  som.updateAnimations(1 / 60);
+  world.sceneManager.scene.updateMatrixWorld();
+  registry.beginFrame();
+}
+const perFrame = takeCutoutBatchStats();
 const rs = registry.stats();
+/** A mesh's identity for the report: its ancestor names and the surface / gfxobj ids its material and nodes carry. */
+const describe = (m: THREE.Mesh): Record<string, unknown> => {
+  const chain: string[] = [];
+  for (let p: THREE.Object3D | null = m; p && p !== world.sceneManager.scene; p = p.parent) chain.push(p.name || p.type);
+  const mat = (Array.isArray(m.material) ? m.material : [m.material]).map((x) => ({
+    transparent: x.transparent, depthWrite: x.depthWrite, alphaTest: x.alphaTest, blending: x.blending, ud: Object.keys(x.userData ?? {}),
+  }));
+  const wp = new THREE_.Vector3(); m.getWorldPosition(wp);
+  return { chain: chain.join(' < '), instanced: (m as THREE.InstancedMesh).isInstancedMesh === true, count: (m as THREE.InstancedMesh).count ?? 1,
+    distance: +wp.distanceTo(viewer).toFixed(1), materials: mat };
+};
+const foreign: THREE.Mesh[] = [];
+guard.conflicting(world.sceneManager.scene, cam, foreign);
+const walkHits: Array<Record<string, unknown>> = [];
+for (const o of objs) {
+  (o.mesh as THREE.Object3D).traverseVisible((n) => {
+    const m = n as THREE.Mesh;
+    if (m.isMesh && m.renderOrder === CLIP_LIST_RENDER_ORDER && !clipBandOrderFreeSlot(m.material)) walkHits.push({ setup: `0x${(o.setupId >>> 0).toString(16)}`, ...describe(m) });
+  });
+}
+const otherTransparent: Array<Record<string, unknown>> = [];
+for (const o of objs) {
+  (o.mesh as THREE.Object3D).traverseVisible((n) => {
+    const m = n as THREE.Mesh;
+    if (m.isMesh && classifyMesh(m, true).category === 'other-transparent') otherTransparent.push({ setup: `0x${(o.setupId >>> 0).toString(16)}`, renderOrder: m.renderOrder, ...describe(m) });
+  });
+}
+const guards = {
+  frames: FRAMES, perFrame: { clipInstances: perFrame.clipInstances / FRAMES, plainInstances: perFrame.plainInstances / FRAMES },
+  clipDrawingFraction: perFrame.clipDrawingFrames / FRAMES, walkConflictFrames: rs.clipConflictFrames, foreignConflictFrames: rs.clipForeignConflictFrames,
+  foreignTracked: guard.tracked, foreignInView: foreign.length, foreignMeshes: foreign.slice(0, 20).map(describe), walkMeshes: walkHits.slice(0, 20), otherTransparent: otherTransparent.slice(0, 20),
+};
 const runtime = {
   clipClasses: rs.clipClasses, clipBatched: rs.clipBatched, clipBatchedVisible: rs.clipBatchedVisible, clipDrawing: rs.clipDrawing,
   plainClasses: rs.plainClasses, plainBatchedVisible: rs.plainBatchedVisible,
@@ -148,6 +197,7 @@ const out = {
   cutout: { ...cand, distinctMaterials: matOnly.size, drawsAfter: cand.classes },
   opaqueNoMapWouldJoin: nomap,
   runtime,
+  guards,
   perSetup: [...perSetup].map(([s, v]) => ({ setup: `0x${s.toString(16).toUpperCase().padStart(8, '0')}`, ...v })),
 };
 console.log = log;

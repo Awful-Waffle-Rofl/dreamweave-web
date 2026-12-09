@@ -535,7 +535,8 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
       setCutoutBatch: (on?: boolean | null) => {
         if (on !== undefined) cutoutBatchOverride = on === null ? null : !!on;
         const clipInstances = cutoutClipInstances, frames = cutoutFrames; cutoutClipInstances = 0; cutoutFrames = 0;
-        return { on: cutoutBatchLive(), override: cutoutBatchOverride, wired: true, exact: true, instances: clipInstances, clipInstances, plainInstances: 0, frames, stats: null };
+        return { on: cutoutBatchLive(), override: cutoutBatchOverride, wired: true, exact: true, instances: clipInstances, clipInstances, plainInstances: 0, frames,
+          clipDrawingFraction: frames > 0 ? (clipInstances > 0 ? 1 : 0) : null, stats: null };
       },
       setLodFast: (on?: boolean | null) => {
         if (on !== undefined) lodFastOverride = on === null ? null : !!on;

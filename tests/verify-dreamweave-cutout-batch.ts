@@ -335,6 +335,11 @@ describe('cut-out batch: the gate suspends and resumes in the same frame', () =>
     expect(guard.conflict(scene, cam)).toBe(false);
     t.layers.set(0);
     expect(guard.conflict(scene, cam)).toBe(true);
+    const t2 = part(clipMaterial(TRANSLUCENT_CLIPMAP)); scene.add(t2); t2.updateMatrixWorld(true);
+    const out: THREE.Mesh[] = [];
+    expect(guard.conflicting(scene, cam, out)).toBe(2); // the diagnostic form counts and collects every one (tools/cutout-census.ts)
+    expect(out).toEqual([t, t2]);
+    expect(guard.conflicting(scene, cam, null)).toBe(1); // the per-frame form stops at the first
     uninstall();
     expect(clipBandMeshHooks.noted).toBeNull();
   });
