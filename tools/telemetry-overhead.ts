@@ -22,17 +22,24 @@
  * Every session has a positive control (ON must have sent exactly one light first_minute, OFF none). INCONCLUSIVE when a control failed, a session is
  * invalid, or the noise floor is 0 (everything vsync-locked). Writes <runs-dir>/<label>/overhead.json.
  *
+ * SENSITIVITY RUN (`--sensitivity <ms>`): the same procedure, but the ON arm's init script busy-waits that many ms inside every rAF callback, so the ON arm
+ * carries a KNOWN cost. The gate must FAIL it: that shows it could see a cost that size. Run it once per gate, e.g. `--sensitivity 0.5 --label telem-sens-0.5`;
+ * a pass or inconclusive result there means the gate is blind at that size and its pass verdict means nothing. The file says `run: "sensitivity"`.
+ *
+ * A run with fewer than 5 pairs or 3 controls is never a gate run: a would-be pass is turned into inconclusive (it can still fail).
+ * The tool refuses to overwrite an existing <runs-dir>/<label>/overhead.json (exit 64).
+ *
  * Exit codes (the perf lab's convention): 0 pass, 3 fail, 4 inconclusive, 10 preflight skip (also when a later session is skipped: the file is written
  * with what ran and the verdict inconclusive), 2 error, 64 usage.
  */
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { FIRST_MINUTE_MS } from '../packages/renderer/src/telemetry/WorldReporter.ts';
 import { runLive, type PreflightOpts, type PreflightResult } from './lib/perf-preflight.ts';
 import { loadScenario, type PerfScenario } from './lib/perf-scenario.ts';
 import { preflightPorts } from './perf-ablate.ts';
 import {
-  EXIT_FAIL, EXIT_INCONCLUSIVE, EXIT_PASS, EXIT_USAGE, OVERHEAD_LIMITS, READ_AT_MS, USAGE, WINDOW,
+  EXIT_FAIL, EXIT_INCONCLUSIVE, EXIT_PASS, EXIT_USAGE, MIN_CONTROLS, MIN_PAIRS, OVERHEAD_LIMITS, READ_AT_MS, RING_CAPACITY, USAGE, WINDOW,
   frameStats, judgeOverhead, parseOverheadArgs, positiveControl, recorderInitScript, schedule,
   type Arm, type FrameStats, type OverheadJudgement, type OverheadOptions, type OverheadSession,
 } from './lib/telemetry-overhead-lib.ts';
@@ -72,6 +79,11 @@ const EXIT_ERROR = 2;
 export interface OverheadReport extends OverheadJudgement {
   schema: 1;
   tool: 'telemetry-overhead';
+  /** 'sensitivity' = the ON arm carried a known cost (`sensitivityMs`); such a file is not a gate result. */
+  run: 'gate' | 'sensitivity';
+  sensitivityMs: number | null;
+  /** At least MIN_PAIRS pairs and MIN_CONTROLS controls, and not a sensitivity run: the only kind of run a pass verdict counts for. */
+  gateRun: boolean;
   label: string;
   startedAt: string;
   scenario: string;
@@ -102,6 +114,9 @@ export async function main(argv: string[] = process.argv.slice(2), depsIn: Parti
   let scenario: PerfScenario;
   try { scenario = deps.loadScenario(o.scenario); } catch (e) { console.error(`telemetry-overhead: scenario '${o.scenario}': ${(e as Error).message}`); return EXIT_USAGE; }
 
+  const outFile = join(resolve(o.runsDir), o.label, 'overhead.json');
+  if (existsSync(outFile)) { console.error(`telemetry-overhead: ${outFile} already exists; pick another --label (a gate result is never overwritten)`); return EXIT_USAGE; }
+
   const startedAt = deps.now().toISOString();
   const tasks: SessionTask[] = [{ kind: 'park', index: 0, arm: 'off' }, ...schedule(o.pairs, o.controls)];
   const sessions: OverheadReport['sessions'] = [];
@@ -122,6 +137,13 @@ export async function main(argv: string[] = process.argv.slice(2), depsIn: Parti
       break;
     }
     const out = box.out;
+    if (code === EXIT_PASS && !out) {
+      // a lock that says 0 without ever running the session is a defect in the runner, not a pass
+      if (!sessions.length && task.kind === 'park') { console.error('telemetry-overhead: the live lock returned 0 but the park session never ran'); return EXIT_ERROR; }
+      aborted = `${tag}: the live lock returned 0 but the session produced no result`;
+      exitOverride = EXIT_ERROR;
+      break;
+    }
     if (code !== EXIT_PASS || !out) {
       if (!sessions.length && task.kind === 'park') return code; // nothing ran: a plain preflight skip or error, nothing to write
       aborted = `${tag}: the live lock or preflight stopped the run (exit ${code})`;
@@ -140,16 +162,21 @@ export async function main(argv: string[] = process.argv.slice(2), depsIn: Parti
   const reasons = [...judgement.reasons];
   let verdict = judgement.verdict;
   if (aborted) { verdict = 'inconclusive'; reasons.unshift(`the run stopped early: ${aborted}`); }
+  const gateRun = o.pairs >= MIN_PAIRS && o.controls >= MIN_CONTROLS && o.sensitivityMs === null;
+  // A pass from a run too small to be a gate run is held back (a fail stays a fail: a breach is a breach at any size).
+  if (verdict === 'pass' && (o.pairs < MIN_PAIRS || o.controls < MIN_CONTROLS)) {
+    verdict = 'inconclusive';
+    reasons.push(`fewer than ${MIN_PAIRS} pairs / ${MIN_CONTROLS} controls: not a gate run`);
+  }
   const report: OverheadReport = {
-    ...judgement, verdict, reasons, schema: 1, tool: 'telemetry-overhead', label: o.label, startedAt, scenario: scenario.name,
+    ...judgement, verdict, reasons, schema: 1, tool: 'telemetry-overhead', run: o.sensitivityMs === null ? 'gate' : 'sensitivity', sensitivityMs: o.sensitivityMs, gateRun, label: o.label, startedAt, scenario: scenario.name,
     pairs: o.pairs, controls: o.controls, limits: OVERHEAD_LIMITS, window: WINDOW, firstMinuteMs: FIRST_MINUTE_MS, aborted, sessions,
   };
-  const dir = join(resolve(o.runsDir), o.label);
-  mkdirSync(dir, { recursive: true });
-  writeFileSync(join(dir, 'overhead.json'), `${JSON.stringify(report, nullNaN, 2)}\n`);
+  mkdirSync(join(resolve(o.runsDir), o.label), { recursive: true });
+  writeFileSync(outFile, `${JSON.stringify(report, nullNaN, 2)}\n`, { flag: 'wx' });
   deps.log(summaryLine(report));
   for (const r of reasons) deps.log(`  - ${r}`);
-  deps.log(`[telemetry-overhead] wrote ${join(dir, 'overhead.json')}`);
+  deps.log(`[telemetry-overhead] wrote ${outFile}`);
   if (exitOverride !== null) return exitOverride;
   return verdict === 'pass' ? EXIT_PASS : verdict === 'fail' ? EXIT_FAIL : EXIT_INCONCLUSIVE;
 }
@@ -157,8 +184,9 @@ export async function main(argv: string[] = process.argv.slice(2), depsIn: Parti
 /** JSON.stringify turns NaN into null on its own; this keeps that explicit and drops nothing else. */
 function nullNaN(_k: string, v: unknown): unknown { return typeof v === 'number' && !Number.isFinite(v) ? null : v; }
 
-export function summaryLine(r: Pick<OverheadReport, 'verdict' | 'dMedian' | 'dP95' | 'bandMedian' | 'bandP95'>): string {
-  return `telemetry-overhead: ${r.verdict.toUpperCase()}  median ON-OFF ${fmt(r.dMedian)} ms (band ${fmt(r.bandMedian)}, limit ${OVERHEAD_LIMITS.medianMs})  p95 ON-OFF ${fmt(r.dP95)} ms (band ${fmt(r.bandP95)}, limit ${OVERHEAD_LIMITS.p95Ms})`;
+export function summaryLine(r: Pick<OverheadReport, 'verdict' | 'dMedian' | 'dP95' | 'bandMedian' | 'bandP95'> & { sensitivityMs?: number | null }): string {
+  const tag = r.sensitivityMs ? `SENSITIVITY RUN (+${r.sensitivityMs} ms in each ON rAF callback; a fail is the expected result) ` : '';
+  return `telemetry-overhead: ${tag}${r.verdict.toUpperCase()}  median ON-OFF ${fmt(r.dMedian)} ms (band ${fmt(r.bandMedian)}, limit ${OVERHEAD_LIMITS.medianMs})  p95 ON-OFF ${fmt(r.dP95)} ms (band ${fmt(r.bandP95)}, limit ${OVERHEAD_LIMITS.p95Ms})`;
 }
 
 function liveOpts(argv: string[]): PreflightOpts {
@@ -169,6 +197,9 @@ function liveOpts(argv: string[]): PreflightOpts {
 
 /** Page-clock ms to wait for the tier settle after the pins are applied, from the world entry: it must be done before the window opens. */
 const SETTLE_BY_MS = WINDOW.settleMs - 2000;
+
+/** The busy-wait (ms) the recorder runs in each rAF callback of this arm: only the ON arm of a sensitivity run burns. */
+export function burnFor(arm: Arm, sensitivityMs: number | null): number { return arm === 'on' && sensitivityMs !== null ? sensitivityMs : 0; }
 
 /** The runtime config body the page is served for `arm`. `features.automation: false` keeps the auto-play machinery out of both arms. */
 export function runtimeConfigFor(arm: Arm, bridgeUrl: string): string {
@@ -201,7 +232,7 @@ async function liveSession(task: SessionTask, o: OverheadOptions, sc: PerfScenar
   const attached = !!gs.sessionArgs().attach;
 
   const claim = await gs.claimAccountOrExit({ url });
-  const { browser, page } = await gs.openSession({ ...gs.sessionArgs(), timing: true, viewport: { width: 1568, height: 775 }, initScript: recorderInitScript() });
+  const { browser, page } = await gs.openSession({ ...gs.sessionArgs(), timing: true, viewport: { width: 1568, height: 775 }, initScript: recorderInitScript(RING_CAPACITY, burnFor(task.arm, o.sensitivityMs)) });
   if (claim) browser.once('disconnected', () => claim.release());
   const unhook = gs.closeOwnPageWithBrowser(browser, page);
   const posts: unknown[] = [];
@@ -229,9 +260,10 @@ async function liveSession(task: SessionTask, o: OverheadOptions, sc: PerfScenar
     if (measure) {
       // The world entry on the PAGE clock: the console line main.ts logs in the same synchronous block as the reporter's own entry.
       const pageNow = async (): Promise<number> => (await page.evaluate('performance.now()')) as number;
-      const rec0 = await page.evaluate('({ enterAt: window.__telemOverhead && window.__telemOverhead.enterAt })') as { enterAt: number | null };
-      if (rec0.enterAt === null) throw new Error('no "has entered the world" console line was seen (is this a build that logs it?)');
-      const enterAt = rec0.enterAt;
+      // waitForWorld can return a moment before the console line is hooked up, so wait for it rather than read once.
+      await page.waitForFunction('window.__telemOverhead && window.__telemOverhead.enterAt !== null', undefined, { timeout: 15_000 })
+        .catch(() => { throw new Error('no "has entered the world" console line was seen within 15 s of the world being up (is this a build that logs it?)'); });
+      const enterAt = (await page.evaluate('window.__telemOverhead.enterAt')) as number;
       // The pins that do not teleport (the character is already at the spot): tier, day group, sky, clock, camera. Same text in both arms.
       const applied = await applyPinsTask(perfPage, sc);
       const settleDeadline = enterAt + SETTLE_BY_MS;

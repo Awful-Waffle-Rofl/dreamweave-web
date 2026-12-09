@@ -12,6 +12,10 @@
  * - the NOISE BAND comes from OFF/OFF control pairs run through the same schedule: the ON-minus-OFF difference must sit inside what two identical
  *   arms differ by, as well as under the absolute limits.
  * - a noise floor of 0 (both control bands 0: everything locked to vsync) is INCONCLUSIVE, never a pass: it cannot show the gate could see a difference.
+ *   The same goes for an OFF cadence sitting on a refresh multiple with a tight band (vsync-bound: sub-ms cost is invisible).
+ * - the absolute limits need no noise floor: a breach is a FAIL even where the bands are 0 (a breach must never hide behind inconclusive).
+ * - fewer than MIN_PAIRS pairs or MIN_CONTROLS controls is never a gate run (main turns a pass into inconclusive).
+ * - `--sensitivity <ms>` runs the same procedure with a known cost added to the ON arm: the gate must FAIL it, which shows it can see that much.
  * - the measured window ends at WINDOW.endMs, inside the reporter's first minute (WorldReporter stops watching frames at FIRST_MINUTE_MS).
  */
 import { homedir } from 'node:os';
@@ -43,6 +47,17 @@ export const ZERO_BAND_MS = 1e-6;
 const CMP_EPS = 1e-9;
 /** How long after the world entry the tool waits before it reads the stamps and the captured POSTs (the first_minute is sent at 60 s). */
 export const READ_AT_MS = 65_000;
+
+/** A gate run has at least this many pairs and control pairs; a smaller run can fail but never pass. */
+export const MIN_PAIRS = 5;
+export const MIN_CONTROLS = 3;
+/** Common display refresh periods (ms): 120, 60, 30 and 20 Hz. An OFF cadence within VSYNC_NEAR_MS of one is vsync-bound. */
+export const REFRESH_PERIODS_MS = [8.33, 16.67, 33.33, 50] as const;
+export const VSYNC_NEAR_MS = 1;
+/** A control median band under this (ms) cannot resolve a sub-ms cost on a vsync-bound cadence. */
+export const VSYNC_BAND_MS = 0.05;
+/** The largest cost `--sensitivity` accepts (ms): it exists to be seen, not to wreck the machine. */
+export const MAX_SENSITIVITY_MS = 20;
 
 export type Arm = 'on' | 'off';
 export interface ScheduleEntry { kind: 'pair' | 'control'; index: number; arm: Arm }
@@ -126,6 +141,8 @@ export interface OverheadJudgement {
   dMedian: number; dP95: number;
   /** Largest |a - b| over the control pairs, ms. */
   bandMedian: number; bandP95: number;
+  /** The OFF arm's cadence: mean over every OFF session (pairs and controls) of the median and the p95, ms. Says what the gate was measuring on. */
+  offMedianMs: number; offP95Ms: number;
   perPair: PairRow[]; perControl: ControlRow[];
   reasons: string[];
 }
@@ -136,12 +153,14 @@ const mean = (xs: number[]): number => (xs.length ? xs.reduce((s, x) => s + x, 0
 const maxOf = (xs: number[]): number => (xs.length ? Math.max(...xs) : NaN);
 
 /**
- * The verdict. dX is the mean over pairs of (ON - OFF); bandX the largest |a - b| over the OFF/OFF control pairs.
- * PASS iff dMedian <= bandMedian and dP95 <= bandP95 and dMedian <= 0.2 and dP95 <= 0.5 (ms).
- * INCONCLUSIVE (checked first; a gate that cannot see is not a pass or a fail) when any positive control failed, any session is invalid or has
- * fewer than MIN_INTERVALS intervals or non-finite stats, a pair or control is incomplete, there is no pair or no control, or BOTH bands are 0
- * (every frame locked to vsync: the noise floor of 0 case). One band alone at 0 is not inconclusive: that statistic then has to show no increase.
- * Otherwise FAIL, with each broken condition in `reasons`.
+ * The verdict. dX is the mean over pairs of (ON - OFF); bandX the largest |a - b| over the OFF/OFF control pairs. Checked in this order:
+ * 1. INCONCLUSIVE when any positive control failed, any session is invalid or has fewer than MIN_INTERVALS intervals or non-finite stats, a pair or
+ *    control is incomplete, or there is no pair or no control: the data cannot be read.
+ * 2. FAIL when dMedian > 0.2 or dP95 > 0.5 ms (the absolute limits need no noise floor, so a breach is never hidden by step 3).
+ * 3. INCONCLUSIVE when the gate is blind: BOTH bands are 0 (everything locked to vsync), or the OFF median is within VSYNC_NEAR_MS of a refresh multiple
+ *    while the median band is under VSYNC_BAND_MS. One band alone at 0 is not blind: that statistic then has to show no increase.
+ * 4. Otherwise PASS iff dMedian <= bandMedian and dP95 <= bandP95, else FAIL.
+ * Whether the run was big enough to be a gate run (MIN_PAIRS / MIN_CONTROLS) is the caller's business: this function judges the sessions it is given.
  */
 export function judgeOverhead(sessions: readonly OverheadSession[]): OverheadJudgement {
   const problems: string[] = [];
@@ -181,31 +200,47 @@ export function judgeOverhead(sessions: readonly OverheadSession[]): OverheadJud
 
   const dMedian = mean(perPair.map((p) => p.dMedian)), dP95 = mean(perPair.map((p) => p.dP95));
   const bandMedian = maxOf(perControl.map((c) => c.dMedian)), bandP95 = maxOf(perControl.map((c) => c.dP95));
-  const base = { dMedian, dP95, bandMedian, bandP95, perPair, perControl };
-
-  const reasons = [...problems];
-  if (perControl.length && bandMedian < ZERO_BAND_MS && bandP95 < ZERO_BAND_MS) {
-    reasons.push(`noise floor is 0 (both control bands are 0): the arms are locked to vsync and the gate cannot see a difference`);
-  }
+  const offs = sessions.filter((x) => x.arm === 'off' && Number.isFinite(x.stats.medianMs) && Number.isFinite(x.stats.p95Ms));
+  const offMedianMs = mean(offs.map((x) => x.stats.medianMs)), offP95Ms = mean(offs.map((x) => x.stats.p95Ms));
   // A band within float noise of 0 is exactly 0 for the verdict too.
   const bm = bandMedian < ZERO_BAND_MS ? 0 : bandMedian, bp = bandP95 < ZERO_BAND_MS ? 0 : bandP95;
-  if (reasons.length) return { verdict: 'inconclusive', ...base, bandMedian: bm, bandP95: bp, reasons };
+  const base = { dMedian, dP95, bandMedian: bm, bandP95: bp, offMedianMs, offP95Ms, perPair, perControl };
 
+  // 1. A failed control, an invalid or incomplete session: the data cannot be read at all.
+  if (problems.length) return { verdict: 'inconclusive', ...base, reasons: problems };
+
+  // 2. The absolute limits need no noise floor: a breach is a fail whatever the bands are.
+  const breach: string[] = [];
+  if (!(dMedian <= OVERHEAD_LIMITS.medianMs + CMP_EPS)) breach.push(`median: ON - OFF = ${f(dMedian)} ms is above the limit ${OVERHEAD_LIMITS.medianMs} ms`);
+  if (!(dP95 <= OVERHEAD_LIMITS.p95Ms + CMP_EPS)) breach.push(`p95: ON - OFF = ${f(dP95)} ms is above the limit ${OVERHEAD_LIMITS.p95Ms} ms`);
+  if (breach.length) return { verdict: 'fail', ...base, reasons: breach };
+
+  // 3. Under the limits, the gate must be able to see: no noise floor of 0, and not a cadence locked to the display refresh.
+  const blind: string[] = [];
+  if (bm === 0 && bp === 0) blind.push('noise floor is 0 (both control bands are 0): the arms are locked to vsync and the gate cannot see a difference');
+  const nearest = REFRESH_PERIODS_MS.reduce((a, b) => (Math.abs(b - offMedianMs) < Math.abs(a - offMedianMs) ? b : a));
+  if (Math.abs(offMedianMs - nearest) <= VSYNC_NEAR_MS && bm < VSYNC_BAND_MS) {
+    blind.push(`frame cadence vsync-bound: cannot see sub-ms cost (OFF median ${f(offMedianMs)} ms is within ${VSYNC_NEAR_MS} ms of the ${nearest} ms refresh and the control median band is ${f(bm)} ms, under ${VSYNC_BAND_MS} ms)`);
+  }
+  if (blind.length) return { verdict: 'inconclusive', ...base, reasons: blind };
+
+  // 4. The band decides.
+  const reasons: string[] = [];
   if (!(dMedian <= bm + CMP_EPS)) reasons.push(`median: ON - OFF = ${f(dMedian)} ms is above the noise band ${f(bm)} ms`);
   if (!(dP95 <= bp + CMP_EPS)) reasons.push(`p95: ON - OFF = ${f(dP95)} ms is above the noise band ${f(bp)} ms`);
-  if (!(dMedian <= OVERHEAD_LIMITS.medianMs + CMP_EPS)) reasons.push(`median: ON - OFF = ${f(dMedian)} ms is above the limit ${OVERHEAD_LIMITS.medianMs} ms`);
-  if (!(dP95 <= OVERHEAD_LIMITS.p95Ms + CMP_EPS)) reasons.push(`p95: ON - OFF = ${f(dP95)} ms is above the limit ${OVERHEAD_LIMITS.p95Ms} ms`);
-  return { verdict: reasons.length ? 'fail' : 'pass', ...base, bandMedian: bm, bandP95: bp, reasons };
+  return { verdict: reasons.length ? 'fail' : 'pass', ...base, reasons };
 }
 
 export interface OverheadOptions {
   pairs: number; controls: number; label: string; scenario: string; runsDir: string;
+  /** A sensitivity run: the ON arm busy-waits this many ms inside every rAF callback (null = a normal run). */
+  sensitivityMs: number | null;
 }
 export type ParsedArgs = { ok: true; opts: OverheadOptions } | { ok: false; error: string };
 
-export const USAGE = 'usage: telemetry-overhead [--pairs 5] [--controls 3] [--scenario town-40fps] [--label <name>] [--runs-dir <dir>] [--gpu] [--attach [endpoint]] [--preflight-ports <a,b|none>]  (env: AC_BRIDGE, AC_BASE, AC_ACCOUNT, TELEMETRY_OVERHEAD_RUNS_DIR)';
+export const USAGE = 'usage: telemetry-overhead [--pairs 5] [--controls 3] [--scenario town-40fps] [--label <name>] [--runs-dir <dir>] [--sensitivity <ms>] [--gpu] [--attach [endpoint]] [--preflight-ports <a,b|none>]  (env: AC_BRIDGE, AC_BASE, AC_ACCOUNT, TELEMETRY_OVERHEAD_RUNS_DIR)';
 
-const VALUE_FLAGS = new Set(['pairs', 'controls', 'scenario', 'label', 'runs-dir', 'preflight-ports']);
+const VALUE_FLAGS = new Set(['pairs', 'controls', 'scenario', 'label', 'runs-dir', 'preflight-ports', 'sensitivity']);
 /** Flags game-session's sessionArgs and perf-ablate's preflightPorts read from process.argv themselves. */
 const PASSTHROUGH = new Set(['gpu', 'attach']);
 
@@ -233,12 +268,18 @@ export function parseOverheadArgs(argv: string[], env: NodeJS.ProcessEnv = proce
   const pairs = count('pairs', 5, 1), controls = count('controls', 3, 1);
   if (typeof pairs === 'string') return { ok: false, error: pairs };
   if (typeof controls === 'string') return { ok: false, error: controls };
-  const name = vals.get('label') ?? `telemetry-overhead-${now().toISOString().replace(/[-:]/g, '').replace(/\..*$/, '').replace('T', '-')}`;
+  let sensitivityMs: number | null = null;
+  const sens = vals.get('sensitivity');
+  if (sens !== undefined) {
+    if (!/^\d+(\.\d+)?$/.test(sens) || !(Number(sens) > 0) || Number(sens) > MAX_SENSITIVITY_MS) return { ok: false, error: `--sensitivity must be a number of ms above 0 and at most ${MAX_SENSITIVITY_MS} (got '${sens}')` };
+    sensitivityMs = Number(sens);
+  }
+  const name = vals.get('label') ?? `telemetry-${sensitivityMs === null ? 'overhead' : 'sensitivity'}-${now().toISOString().replace(/[-:]/g, '').replace(/\..*$/, '').replace('T', '-')}`;
   if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(name)) return { ok: false, error: `--label must be letters, digits, '.', '_' and '-' only (got '${name}')` };
   const scenario = vals.get('scenario') ?? 'town-40fps';
   if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(scenario)) return { ok: false, error: `--scenario must be a scenario name (got '${scenario}')` };
   const runsDir = vals.get('runs-dir') ?? env.TELEMETRY_OVERHEAD_RUNS_DIR ?? join(homedir(), 'perf-lab', 'runs');
-  return { ok: true, opts: { pairs, controls, label: name, scenario, runsDir } };
+  return { ok: true, opts: { pairs, controls, label: name, scenario, runsDir, sensitivityMs } };
 }
 
 /** The page ring's capacity: 65 s at 240 Hz is 15600 stamps; a session that wraps the ring is invalid. */
@@ -249,14 +290,21 @@ export const RING_CAPACITY = 32_768;
  * stamps in `window.__telemOverhead` and notes the page-clock time of the "[AC] <name> has entered the world." console line, which main.ts logs in
  * the same synchronous block as the reporter's own enteredWorld (the reporter's entry time is not exposed to the page). `enterAt` stays at the FIRST
  * such line. Never throws into the page.
+ * `burnMs` > 0 (the sensitivity run's ON arm) busy-waits that long in every frame callback after the stamp; the text is otherwise identical, so the
+ * OFF arm runs the same loop with a burn of 0.
  */
-export function recorderInitScript(capacity = RING_CAPACITY): string {
+export function recorderInitScript(capacity = RING_CAPACITY, burnMs = 0): string {
   return `(() => {
   const cap = ${capacity};
+  const burn = ${Number.isFinite(burnMs) && burnMs > 0 ? burnMs : 0};
   const ring = new Float64Array(cap);
   const st = { ring, n: 0, cap, enterAt: null, enterLines: 0 };
   window.__telemOverhead = st;
-  const frame = (t) => { ring[st.n % cap] = performance.now(); st.n++; window.requestAnimationFrame(frame); };
+  const frame = (t) => {
+    ring[st.n % cap] = performance.now(); st.n++;
+    if (burn > 0) { const t0 = performance.now(); while (performance.now() - t0 < burn) { /* a known cost, for the sensitivity run */ } }
+    window.requestAnimationFrame(frame);
+  };
   window.requestAnimationFrame(frame);
   const log = console.log;
   console.log = function (...args) {

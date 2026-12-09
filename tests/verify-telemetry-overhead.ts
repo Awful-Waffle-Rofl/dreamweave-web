@@ -8,11 +8,11 @@
 import { afterAll, describe, expect, it } from 'vitest';
 import {
   EXIT_FAIL, EXIT_INCONCLUSIVE, EXIT_PASS, EXIT_USAGE, GAP_MS, MIN_INTERVALS, OVERHEAD_LIMITS, WINDOW,
-  RING_CAPACITY, frameStats, judgeOverhead, parseOverheadArgs, positiveControl, recorderInitScript, schedule,
+  MIN_CONTROLS, MIN_PAIRS, RING_CAPACITY, frameStats, judgeOverhead, parseOverheadArgs, positiveControl, recorderInitScript, schedule,
   type OverheadSession,
 } from '../tools/lib/telemetry-overhead-lib.ts';
 import { FIRST_MINUTE_MS } from '../packages/renderer/src/telemetry/WorldReporter.ts';
-import { main, parsePostBody, runtimeConfigFor, sessionUrl, summaryLine, type OverheadDeps, type OverheadReport, type SessionOutcome, type SessionTask } from '../tools/telemetry-overhead.ts';
+import { burnFor, main, parsePostBody, runtimeConfigFor, sessionUrl, summaryLine, type OverheadDeps, type OverheadReport, type SessionOutcome, type SessionTask } from '../tools/telemetry-overhead.ts';
 import { loadScenario } from '../tools/lib/perf-scenario.ts';
 import { mkdtempSync, readFileSync, rmSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -36,13 +36,13 @@ function sess(kind: 'pair' | 'control', index: number, arm: 'on' | 'off', median
  * Builds the sessions from per-pair differences and per-control differences: an ON session is the OFF one plus the difference.
  * Base values are well away from vsync so the numbers are not special.
  */
-function build(pairD: Array<[number, number]>, ctlD: Array<[number, number]>): OverheadSession[] {
+function build(pairD: Array<[number, number]>, ctlD: Array<[number, number]>, base = 20): OverheadSession[] {
   const out: OverheadSession[] = [];
   pairD.forEach(([dm, dp], i) => {
-    out.push(sess('pair', i, 'off', 20, 30), sess('pair', i, 'on', 20 + dm, 30 + dp));
+    out.push(sess('pair', i, 'off', base, base + 10), sess('pair', i, 'on', base + dm, base + 10 + dp));
   });
   ctlD.forEach(([dm, dp], i) => {
-    out.push(sess('control', i, 'off', 20, 30), sess('control', i, 'off', 20 + dm, 30 + dp));
+    out.push(sess('control', i, 'off', base, base + 10), sess('control', i, 'off', base + dm, base + 10 + dp));
   });
   return out;
 }
@@ -266,13 +266,62 @@ describe('judgeOverhead', () => {
   it('one zero band alone is not inconclusive; its limit is then "no difference"', () => {
     // median locked, p95 jittery: dMedian must be <= 0
     const s: OverheadSession[] = [];
-    for (let i = 0; i < 5; i++) s.push(sess('pair', i, 'off', 16.7, 20), sess('pair', i, 'on', 16.7, 20.1));
-    const jit = [20, 20.3, 20.1];
-    for (let i = 0; i < 3; i++) s.push(sess('control', i, 'off', 16.7, 20), sess('control', i, 'off', 16.7, jit[i]));
+    for (let i = 0; i < 5; i++) s.push(sess('pair', i, 'off', 25, 30), sess('pair', i, 'on', 25, 30.1));
+    const jit = [30, 30.3, 30.1];
+    for (let i = 0; i < 3; i++) s.push(sess('control', i, 'off', 25, 30), sess('control', i, 'off', 25, jit[i]));
     const j = judgeOverhead(s);
     expect(j.bandMedian).toBe(0);
     expect(j.bandP95).toBeCloseTo(0.3, 9);
     expect(j.verdict).toBe('pass');
+  });
+  it('a limit breach is a FAIL even when both bands are 0: the limits need no noise floor', () => {
+    const zero = (dm: number, dp: number): OverheadSession[] => {
+      const s: OverheadSession[] = [];
+      for (let i = 0; i < 5; i++) s.push(sess('pair', i, 'off', 16.7, 20), sess('pair', i, 'on', 16.7 + dm, 20 + dp));
+      for (let i = 0; i < 3; i++) s.push(sess('control', i, 'off', 16.7, 20), sess('control', i, 'off', 16.7, 20));
+      return s;
+    };
+    const big = judgeOverhead(zero(5, 5));
+    expect(big.bandMedian).toBe(0);
+    expect(big.bandP95).toBe(0);
+    expect(big.verdict).toBe('fail');
+    expect(big.reasons.join(' ')).toMatch(/above the limit/);
+    expect(judgeOverhead(zero(0, 0.6)).verdict).toBe('fail');
+    // under the limits with no band to judge against: still inconclusive
+    const small = judgeOverhead(zero(0.05, 0.05));
+    expect(small.verdict).toBe('inconclusive');
+    expect(small.reasons.join(' ')).toMatch(/noise floor/);
+  });
+  it('a failed control or an invalid session still wins over a limit breach', () => {
+    const s = build(Array(5).fill([5, 5]), [[0.1, 0.1], [0.1, 0.1], [0.1, 0.1]]);
+    s.find((x) => x.kind === 'pair' && x.arm === 'on')!.positive = 'ON: no first_minute POST was captured';
+    expect(judgeOverhead(s).verdict).toBe('inconclusive');
+    const t = build(Array(5).fill([5, 5]), [[0.1, 0.1], [0.1, 0.1], [0.1, 0.1]]);
+    t[2].invalid = 'moved';
+    expect(judgeOverhead(t).verdict).toBe('inconclusive');
+  });
+  it('records the OFF median and p95 in the verdict (mean over every OFF session)', () => {
+    const j = judgeOverhead(build(Array(5).fill([0.05, 0.05]), [[0.1, 0.1], [0.06, 0.06], [0.12, 0.12]]));
+    expect(j.offMedianMs).toBeCloseTo((20 * 5 + 20 * 3 + (20.1 + 20.06 + 20.12)) / 11, 9);
+    expect(j.offP95Ms).toBeCloseTo((30 * 5 + 30 * 3 + (30.1 + 30.06 + 30.12)) / 11, 9);
+  });
+  it('is inconclusive when the OFF cadence sits on a refresh multiple and the median band is tight: the gate cannot see sub-ms cost', () => {
+    for (const hz of [8.33, 16.67, 33.33, 50]) {
+      for (const off of [hz - 0.9, hz, hz + 0.9]) {
+        const j = judgeOverhead(build(Array(5).fill([0.01, 0.01]), [[0.01, 0.2], [0.02, 0.3], [0.03, 0.1]], off));
+        expect(j.verdict, `${off}`).toBe('inconclusive');
+        expect(j.reasons.join(' ')).toMatch(/vsync-bound: cannot see sub-ms cost/);
+      }
+    }
+  });
+  it('the vsync rule needs BOTH conditions: a wide band, or a cadence away from a refresh multiple, does not trigger it', () => {
+    // on a multiple but the band is 0.06 ms: the gate can see that much
+    expect(judgeOverhead(build(Array(5).fill([0.01, 0.01]), [[0.06, 0.2], [0.02, 0.3], [0.03, 0.1]], 16.7)).verdict).toBe('pass');
+    // 1.2 ms from the nearest multiple, tight band
+    expect(judgeOverhead(build(Array(5).fill([0.01, 0.01]), [[0.01, 0.2], [0.02, 0.3], [0.03, 0.1]], 17.9)).verdict).toBe('pass');
+  });
+  it('a limit breach is a fail even on a vsync-bound cadence', () => {
+    expect(judgeOverhead(build(Array(5).fill([0.5, 0.5]), [[0.01, 0.2], [0.02, 0.3], [0.03, 0.1]], 16.7)).verdict).toBe('fail');
   });
   it('is inconclusive with no control pair, or a pair missing a side', () => {
     expect(judgeOverhead(build(Array(5).fill([0, 0]), [])).verdict).toBe('inconclusive');
@@ -301,6 +350,21 @@ describe('parseOverheadArgs', () => {
     expect(r.ok && r.opts).toMatchObject({ pairs: 2, controls: 1, label: 'x', scenario: 'other', runsDir: '/tmp/runs-x' });
     const r2 = parseOverheadArgs(['--runs-dir', '/tmp/runs-y'], { TELEMETRY_OVERHEAD_RUNS_DIR: '/tmp/runs-x' });
     expect(r2.ok && r2.opts.runsDir).toBe('/tmp/runs-y');
+  });
+  it('--sensitivity takes a positive number of ms and relabels the run', () => {
+    expect(ok([]).sensitivityMs).toBeNull();
+    const o = ok(['--sensitivity', '0.5']);
+    expect(o.sensitivityMs).toBe(0.5);
+    expect(o.label).toMatch(/^telemetry-sensitivity-/);
+    expect(ok(['--sensitivity', '2', '--label', 'x']).label).toBe('x');
+    for (const bad of ['0', '-1', 'abc', '', '0.5.5', '100', '1e3']) {
+      const r = parseOverheadArgs(['--sensitivity', bad], {});
+      expect(r.ok, bad).toBe(false);
+    }
+    expect(parseOverheadArgs(['--sensitivity'], {}).ok).toBe(false);
+  });
+  it('the minimum gate size is 5 pairs and 3 controls', () => {
+    expect([MIN_PAIRS, MIN_CONTROLS]).toEqual([5, 3]);
   });
   it('refuses bad usage with a one-line reason', () => {
     for (const argv of [['--pairs', '0'], ['--pairs', 'x'], ['--pairs'], ['--controls', '-1'], ['--controls', '0'], ['--nope'], ['stray'], ['--label', '../x'], ['--label', ''], ['--pairs', '1.5']]) {
@@ -359,6 +423,26 @@ describe('recorder init script', () => {
     r.con.log();
     expect(r.st.enterAt).toBeNull();
     expect(r.st.enterLines).toBe(0);
+  });
+  it('with a burn it busy-waits that many ms inside each frame callback AFTER taking the stamp; without one it never reads the clock again', () => {
+    for (const burn of [0, 2]) {
+      const rafs: Array<(t: number) => void> = [];
+      let reads = 0, now = 100;
+      const win: Record<string, unknown> = { requestAnimationFrame: (f: (t: number) => void) => rafs.push(f) };
+      new Function('window', 'performance', 'console', recorderInitScript(8, burn))(win, { now: () => { reads++; return (now += 0.25); } }, { log: () => {} });
+      const st = win.__telemOverhead as { ring: Float64Array; n: number };
+      rafs.shift()!(0);
+      expect(st.ring[0]).toBe(100.25); // the stamp is the first clock read of the frame
+      if (burn === 0) expect(reads).toBe(1);
+      else expect(reads).toBeGreaterThanOrEqual(1 + 2 / 0.25); // the burn loop spun for at least 2 ms of fake time
+      expect(now - 100.25).toBeGreaterThanOrEqual(burn);
+    }
+  });
+  it('burnFor: only the ON arm of a sensitivity run burns', () => {
+    expect(burnFor('on', 0.5)).toBe(0.5);
+    expect(burnFor('off', 0.5)).toBe(0);
+    expect(burnFor('on', null)).toBe(0);
+    expect(burnFor('off', null)).toBe(0);
   });
   it('the default ring holds a whole session at 240 Hz', () => {
     expect(RING_CAPACITY).toBeGreaterThan(65 * 240);
@@ -531,6 +615,73 @@ describe('telemetry-overhead main', () => {
     const runSession: OverheadDeps['runSession'] = async (t, o, s) => { const out = await inner(t, o, s); return ++n === 3 ? { ...out, invalid: 'the character was not at the scenario spot after login' } : out; };
     expect(await main(['--runs-dir', dir, '--label', 'moved'], depsOf(f, { runSession }))).toBe(4);
     expect(read(dir, 'moved').reasons.join(' ')).toMatch(/scenario spot/);
+  });
+  it('a run below 5 pairs / 3 controls is never a gate run: a pass becomes inconclusive (exit 4)', async () => {
+    const dir = tmp();
+    const code = await main(['--runs-dir', dir, '--label', 'small', '--pairs', '1', '--controls', '1'], depsOf(fake({ extra: 0.02, ctlGap: 0.1 })));
+    expect(code).toBe(4);
+    const r = read(dir, 'small');
+    expect(r.verdict).toBe('inconclusive');
+    expect(r.reasons.join(' ')).toMatch(/fewer than 5 pairs \/ 3 controls: not a gate run/);
+    expect(r.gateRun).toBe(false);
+    // 5 pairs but 2 controls is below the minimum too
+    expect(await main(['--runs-dir', dir, '--label', 'small2', '--controls', '2'], depsOf(fake({ extra: 0.02, ctlGap: 0.1 })))).toBe(4);
+    // the full-size run still passes
+    expect(await main(['--runs-dir', dir, '--label', 'full'], depsOf(fake({ extra: 0.02, ctlGap: 0.1 })))).toBe(0);
+    expect(read(dir, 'full').gateRun).toBe(true);
+  });
+  it('a small run that FAILS stays a fail (only a pass is held back)', async () => {
+    const dir = tmp();
+    expect(await main(['--runs-dir', dir, '--label', 'smallfail', '--pairs', '1', '--controls', '1'], depsOf(fake({ extra: 0.4, ctlGap: 0.5 })))).toBe(3);
+  });
+  it('a limit breach with both bands 0 is a fail (exit 3), not inconclusive', async () => {
+    const dir = tmp();
+    expect(await main(['--runs-dir', dir, '--label', 'zerobreach'], depsOf(fake({ extra: 5, ctlGap: 0 })))).toBe(3);
+    expect(read(dir, 'zerobreach').verdict).toBe('fail');
+  });
+  it('a sensitivity run is labelled, hands the burn to the sessions, and is not a gate run', async () => {
+    const dir = tmp();
+    const seen: Array<number | null> = [];
+    const f = fake({ extra: 0.6, ctlGap: 0.1 });
+    const inner = f.runSession;
+    const runSession: OverheadDeps['runSession'] = async (t, o, sc) => { seen.push(o.sensitivityMs); return inner(t, o, sc); };
+    const code = await main(['--runs-dir', dir, '--label', 'sens', '--sensitivity', '0.5', '--pairs', '1', '--controls', '1'], depsOf(f, { runSession }));
+    expect(code).toBe(3); // the injected cost is found: the gate can see 0.5 ms
+    const r = read(dir, 'sens');
+    expect(r.run).toBe('sensitivity');
+    expect(r.sensitivityMs).toBe(0.5);
+    expect(r.gateRun).toBe(false);
+    expect(new Set(seen)).toEqual(new Set([0.5]));
+  });
+  it('a normal run says run=gate and carries the OFF cadence', async () => {
+    const dir = tmp();
+    await main(['--runs-dir', dir, '--label', 'plain'], depsOf(fake({ extra: 0.02, ctlGap: 0.1 })));
+    const r = read(dir, 'plain');
+    expect(r.run).toBe('gate');
+    expect(r.sensitivityMs).toBeNull();
+    expect(r.offMedianMs).toBeGreaterThan(19);
+    expect(r.offP95Ms).toBeGreaterThan(29);
+  });
+  it('a lock that returns 0 without running the session is an error (exit 2), first or later', async () => {
+    const dir = tmp();
+    expect(await main(['--runs-dir', dir, '--label', 'nores1'], { runLive: async () => 0, log: () => {} })).toBe(2);
+    const f = fake({ extra: 0.02 });
+    let n = 0;
+    const code = await main(['--runs-dir', dir, '--label', 'nores2'], depsOf(f, { runLive: async (fn) => (++n === 4 ? 0 : fn({} as never)) }));
+    expect(code).toBe(2);
+    expect(read(dir, 'nores2').aborted).toMatch(/no result/);
+  });
+  it('refuses to overwrite an existing overhead.json (exit 64) before any lock or session', async () => {
+    const dir = tmp();
+    expect(await main(['--runs-dir', dir, '--label', 'once'], depsOf(fake({ extra: 0.02, ctlGap: 0.1 })))).toBe(0);
+    const before = readFileSync(join(dir, 'once', 'overhead.json'), 'utf8');
+    const f = fake();
+    let locks = 0;
+    const code = await main(['--runs-dir', dir, '--label', 'once'], depsOf(f, { runLive: async (fn) => { locks++; return fn({} as never); } }));
+    expect(code).toBe(64);
+    expect(locks).toBe(0);
+    expect(f.calls).toHaveLength(0);
+    expect(readFileSync(join(dir, 'once', 'overhead.json'), 'utf8')).toBe(before);
   });
   it('the summary line names the verdict, both differences, bands and limits', () => {
     const line = summaryLine({ verdict: 'pass', dMedian: 0.05, dP95: 0.1, bandMedian: 0.12, bandP95: 0.2 });
