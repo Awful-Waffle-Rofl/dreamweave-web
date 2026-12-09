@@ -243,18 +243,27 @@ export function teleportVerdict(t: TeleportFinding | null, windowMs: number): { 
 export const NOT_RUNNING_EXIT = 7;
 /** A patrol run shorter than this is not judged for not-running (too little to tell), ms. */
 export const NOT_RUNNING_MIN_WINDOW_MS = 5000;
-/** A patrol run whose character moved less than this over the window, with no `ap:*` span, did not run, metres. */
+/** A patrol run whose character moved less than this over the window, with no walking span after the grace period, did not run, metres. */
 export const NOT_RUNNING_MAX_TRAVEL_M = 3;
+/** The spans of a patrol that is WALKING. `ap:graph` and `ap:tour` are planning: they run at turn-on, before the run's weapon check can stop it, so they do not count as running. */
+export const WALKING_SPAN_NAMES: readonly string[] = ['ap:route', 'ap:ribbon-step', 'ap:probe'];
+/** Walking spans are only looked for this long after the turn-on, ms. */
+export const NOT_RUNNING_GRACE_MS = 1000;
+
+/** The walking-span calls that START in [turnOnAt + NOT_RUNNING_GRACE_MS, to]. */
+export function walkingSpanCalls(measures: readonly ApMeasure[], turnOnAt: number, to: number): number {
+  return measures.filter((m) => WALKING_SPAN_NAMES.includes(m.name) && m.start >= turnOnAt + NOT_RUNNING_GRACE_MS && m.start <= to).length;
+}
 
 /**
  * Whether a patrol stop never ran although the debug hook answered ok (with combat on `patrol` needs a weapon: controller.ts stops the run with
- * `no-weapon` or a fault and the hook still returns { ok: true }): no `ap:*` span in the stats window and the character moved under
- * NOT_RUNNING_MAX_TRAVEL_M over at least two position samples. Fight is never judged (it may idle with nothing to fight); a window under
- * NOT_RUNNING_MIN_WINDOW_MS or fewer than two samples is not judged either.
+ * `no-weapon` or a fault after the plan is built, so the planning spans ran, and the hook still returns { ok: true }). Judged by movement: the character
+ * moved under NOT_RUNNING_MAX_TRAVEL_M over at least two position samples AND no walking span (WALKING_SPAN_NAMES) started after the first second.
+ * Fight is never judged (it may idle with nothing to fight); a window under NOT_RUNNING_MIN_WINDOW_MS or fewer than two samples is not judged either.
  */
-export function notRunning(i: { mode: 'patrol' | 'fight'; spanCalls: number; travelM: number | null; samples: number; windowMs: number }): boolean {
+export function notRunning(i: { mode: 'patrol' | 'fight'; walkingSpanCalls: number; travelM: number | null; samples: number; windowMs: number }): boolean {
   if (i.mode !== 'patrol' || i.samples < 2 || i.travelM === null || i.windowMs < NOT_RUNNING_MIN_WINDOW_MS) return false;
-  return i.spanCalls === 0 && i.travelM < NOT_RUNNING_MAX_TRAVEL_M;
+  return i.walkingSpanCalls === 0 && i.travelM < NOT_RUNNING_MAX_TRAVEL_M;
 }
 
 /** The largest distance of any position sample from the first one, metres (null for no samples). */
@@ -284,7 +293,7 @@ export function invalidityOf(i: { teleport: TeleportFinding | null; death: Death
   }
   if (t) return { reason: teleportVerdict(t, i.windowMs)!.reason, cause: 'teleport', inTurnOnWindow: t.inTurnOnWindow };
   if (i.notRunning) {
-    return { cause: 'not-running', inTurnOnWindow: false, reason: `auto-play ${i.mode ?? 'patrol'}${i.combat ? ' with combat' : ''} did not run: no ap:* span and the character did not move (the debug hook answered ok anyway); likely cause: no weapon equipped (with combat on, Patrol stops with no-weapon or a fault; compare with --autoplay patrol-nocombat)` };
+    return { cause: 'not-running', inTurnOnWindow: false, reason: `auto-play ${i.mode ?? 'patrol'}${i.combat ? ' with combat' : ''} did not run: the character did not move and no walking span (ap:route, ap:ribbon-step, ap:probe) ran after the first second (the debug hook answered ok anyway); likely cause: no weapon equipped (with combat on, Patrol stops with no-weapon or a fault; compare with --autoplay patrol-nocombat)` };
   }
   return null;
 }
@@ -479,9 +488,8 @@ export function buildAutoplayReport(inp: AutoplayReportInput) {
   const spans = spanStats(inp.measures, w.t0, end);
   const frames = frameStats(selectFrameGaps(inp.frames.filter((f) => f.phase === run.phase), w.t0, end));
   const verdict = teleportVerdict(teleport, statsWindowMs);
-  const spanCalls = Object.values(spans).reduce((n, d) => n + d.count, 0);
   const walked = positions.filter((q) => q.t >= run.turnOnAt && q.t <= end);
-  const invalidity = invalidityOf({ teleport, death, windowMs: statsWindowMs, mode: run.mode, combat: run.combat, notRunning: notRunning({ mode: run.mode, spanCalls, travelM: maxTravelM(walked), samples: walked.length, windowMs: statsWindowMs }) });
+  const invalidity = invalidityOf({ teleport, death, windowMs: statsWindowMs, mode: run.mode, combat: run.combat, notRunning: notRunning({ mode: run.mode, walkingSpanCalls: walkingSpanCalls(inp.measures, run.turnOnAt, end), travelM: maxTravelM(walked), samples: walked.length, windowMs: statsWindowMs }) });
   const rate = (ms: number) => ({
     windowMs: Math.round(ms),
     spanCallsPerSec: Object.fromEntries(Object.entries(spans).map(([n, d]) => [n, perSec(d.count, ms)])),
@@ -492,7 +500,7 @@ export function buildAutoplayReport(inp: AutoplayReportInput) {
     over100msPerSec: perSec(frames.over100ms, ms),
   });
   return {
-    stop: run.stop, mode: run.mode, combat: run.combat, attack: run.attack, nav: run.nav, throttle: inp.throttle, turnOnAt: Math.round(run.turnOnAt), turnOnCallMs: Math.round(run.turnOnCallMs),
+    stop: run.stop, mode: autoplayLabel(run.mode, run.combat), combat: run.combat, attack: run.attack, nav: run.nav, throttle: inp.throttle, turnOnAt: Math.round(run.turnOnAt), turnOnCallMs: Math.round(run.turnOnCallMs),
     window: { start: Math.round(w.t0), end: Math.round(w.t1) },
     startUsed: inp.startUsed ?? null,
     teleportStatus: (teleport ? 'detected' : check.samples === 0 ? 'unknown' : 'none') as 'detected' | 'unknown' | 'none',

@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { AP_SPAN_NAMES } from '../packages/renderer/src/dreamweave/autoplay/apSpans.js';
 import { ROUTINE_PHASES } from '../packages/renderer/src/telemetry/MainThreadCost.js';
 import { seriesOfFrames } from '../tools/lib/perf-ab-lib.js';
-import { loginCompletesIn, startWarning, assembleHitchReport, buildAutoplayReport, invalidMessage, positionCheck, spansMayBeMissing, teleportRunVerdict, type AutoplayReportInput, type HitchReportBase, detectTeleport, distStats, frameStats, longEntriesIn, selectFrameGaps, spansOverlapping, teleportJumpLimitM, teleportVerdict, TELEPORT_IN_WINDOW_EXIT, TELEPORT_JUMP_BASE_M, MAX_RUN_SPEED_MPS, parseAutoplayMode, parseZoneWait, zoneWaitDecision, ZONE_REFUSED_EXIT, ZONE_UNANSWERED_EXIT, withAutoplayKeys, percentile, ribbonGraphShare, ribbonStepShare, routinePartStats, runFlags, spanStats, turnOnSet, isDeathLine, detectDeath, teleportCause, DEATH_CLOCK_SLACK_MS, DEATH_TELEPORT_MAX_GAP_MS, watchDeaths, deathCutAt, invalidityOf, notRunning, maxTravelM, NOT_RUNNING_MAX_TRAVEL_M, NOT_RUNNING_MIN_WINDOW_MS, NOT_RUNNING_EXIT, autoplayLabel } from '../tools/lib/autoplay-probe-lib.js';
+import { loginCompletesIn, startWarning, assembleHitchReport, buildAutoplayReport, invalidMessage, positionCheck, spansMayBeMissing, teleportRunVerdict, type AutoplayReportInput, type HitchReportBase, detectTeleport, distStats, frameStats, longEntriesIn, selectFrameGaps, spansOverlapping, teleportJumpLimitM, teleportVerdict, TELEPORT_IN_WINDOW_EXIT, TELEPORT_JUMP_BASE_M, MAX_RUN_SPEED_MPS, parseAutoplayMode, parseZoneWait, zoneWaitDecision, ZONE_REFUSED_EXIT, ZONE_UNANSWERED_EXIT, withAutoplayKeys, percentile, ribbonGraphShare, ribbonStepShare, routinePartStats, runFlags, spanStats, turnOnSet, isDeathLine, detectDeath, teleportCause, DEATH_CLOCK_SLACK_MS, DEATH_TELEPORT_MAX_GAP_MS, watchDeaths, deathCutAt, invalidityOf, notRunning, maxTravelM, NOT_RUNNING_MAX_TRAVEL_M, NOT_RUNNING_MIN_WINDOW_MS, NOT_RUNNING_EXIT, autoplayLabel, walkingSpanCalls, WALKING_SPAN_NAMES } from '../tools/lib/autoplay-probe-lib.js';
 
 const ap = (o: Partial<Record<(typeof AP_SPAN_NAMES)[number], number>>): number[] => AP_SPAN_NAMES.map((n) => o[n] ?? 0);
 const routine = (o: Partial<Record<(typeof ROUTINE_PHASES)[number], number>>): number[] => ROUTINE_PHASES.map((n) => o[n] ?? 0);
@@ -510,11 +510,11 @@ describe('hitch-probe autoplay report', () => {
     expect(invalidityOf({ teleport: null, death: null, windowMs: 29000, notRunning: false })).toBeNull();
   });
 
-  it('notRunning: only a patrol window of at least 5 s with at least two samples, no ap span and under 3 m of travel; fight, a short window, one sample, any span or 3 m of travel is not', () => {
-    const base = { mode: 'patrol' as const, spanCalls: 0, travelM: 0.5, samples: 20, windowMs: 29000 };
+  it('notRunning: only a patrol window of at least 5 s with at least two samples, no walking span and under 3 m of travel; fight, a short window, one sample, a walking span or 3 m of travel is not', () => {
+    const base = { mode: 'patrol' as const, walkingSpanCalls: 0, travelM: 0.5, samples: 20, windowMs: 29000 };
     expect(notRunning(base)).toBe(true);
     expect(notRunning({ ...base, mode: 'fight' })).toBe(false);
-    expect(notRunning({ ...base, spanCalls: 1 })).toBe(false);
+    expect(notRunning({ ...base, walkingSpanCalls: 1 })).toBe(false);
     expect(notRunning({ ...base, travelM: NOT_RUNNING_MAX_TRAVEL_M })).toBe(false);
     expect(notRunning({ ...base, travelM: NOT_RUNNING_MAX_TRAVEL_M - 0.01 })).toBe(true);
     expect(notRunning({ ...base, samples: 1 })).toBe(false);
@@ -525,11 +525,20 @@ describe('hitch-probe autoplay report', () => {
     expect(maxTravelM([{ t: 2, x: 3, z: 4 }, { t: 1, x: 0, z: 0 }, { t: 3, x: 0, z: 1 }])).toBe(5); // the farthest from the EARLIEST sample
   });
 
+  it('walkingSpanCalls: only ap:route, ap:ribbon-step and ap:probe that start from one second after the turn-on up to the window end; planning spans and the first second do not count', () => {
+    const m = (name: string, start: number) => ({ name, start, dur: 1 });
+    const ms = [m('ap:graph', 1500), m('ap:tour', 1500), m('ap:lof', 5000), m('ap:route', 1999), m('ap:ribbon-step', 2000), m('ap:probe', 3000), m('ap:route', 3001), m('other', 2500)];
+    expect(walkingSpanCalls(ms, 1000, 3000)).toBe(2); // ribbon-step at the grace edge (2000) and probe at the window end (3000)
+    expect(walkingSpanCalls(ms, 1000, 99999)).toBe(3);
+    expect(walkingSpanCalls(ms.filter((x) => x.name === 'ap:graph' || x.name === 'ap:tour'), 1000, 99999)).toBe(0);
+    expect(WALKING_SPAN_NAMES).toEqual(['ap:route', 'ap:ribbon-step', 'ap:probe']);
+  });
+
   it('buildAutoplayReport: the run records mode, combat, attack and nav as used', () => {
     const on = buildAutoplayReport(reportInput({ run: { stop: 'S', mode: 'patrol', combat: true, attack: true, nav: true, turnOnAt: 1000, turnOnCallMs: 40, phase: 'S:autoplay' }, positions: [], loginCompleteTimes: [] }));
     expect(on).toMatchObject({ mode: 'patrol', combat: true, attack: true, nav: true });
     const off = buildAutoplayReport(reportInput({ positions: [], loginCompleteTimes: [] }));
-    expect(off).toMatchObject({ mode: 'patrol', combat: false, attack: false, nav: true });
+    expect(off).toMatchObject({ mode: 'patrol-nocombat', combat: false, attack: false, nav: true }); // one run, one label (top level: autoplayLabel)
   });
 
   const walking = (jumpAfter: number | null = null) => Array.from({ length: 60 }, (_, i) => ({ phase: 'S:autoplay', t: 1000 + i * 500, x: i * 3 + (jumpAfter !== null && 1000 + i * 500 > jumpAfter ? 5000 : 0), z: 0 }));
@@ -564,15 +573,32 @@ describe('hitch-probe autoplay report', () => {
     expect(buildAutoplayReport(reportInput({ positions: walking(), loginCompleteTimes: [] })).invalidity).toBeNull();
   });
 
-  it('buildAutoplayReport: a patrol run with no ap span and a character that did not move is invalid not-running; any span or any movement is not; fight is never judged', () => {
+  it('buildAutoplayReport: the saved P1 run (combat patrol, no weapon): planning spans in the first second, no movement for 31 s -> invalid not-running', () => {
+    // Real numbers from the live check (ap-first-tick-fix, run P1): turned on at 58489 ms, phase [58381, 89631], every position sample (60, -90) from +398 to +30342 ms,
+    // ap:graph 1 call (245.4 ms) and ap:tour 16 slices (410 ms in all) in the first second, no ap:route / ap:ribbon-step / ap:lof / ap:probe.
+    const phase = 'S:autoplay', turnOnAt = 58489;
+    const positions = Array.from({ length: 61 }, (_, i) => ({ phase, t: turnOnAt + 398 + Math.round((i * (30342 - 398)) / 60), x: 60, z: -90 }));
+    const measures = [{ name: 'ap:graph', start: turnOnAt + 5, dur: 245.4 }, ...Array.from({ length: 16 }, (_, i) => ({ name: 'ap:tour', start: turnOnAt + 260 + i * 40, dur: 410 / 16 }))];
+    const p1 = buildAutoplayReport(reportInput({ run: { stop: 'S', mode: 'patrol', combat: true, attack: true, nav: true, turnOnAt, turnOnCallMs: 1115, phase }, window: { t0: 58381, t1: 89631 }, positions, measures, loginCompleteTimes: [], fps: [], frames: [], longTasks: [], loafs: [] }));
+    expect(p1.spans['ap:graph'].count + p1.spans['ap:tour'].count).toBe(17); // the planning spans ARE in the window: they must not count as running
+    expect(p1.teleportStatus).toBe('none');
+    expect(p1.statsWindow.afterTurnOnMs).toBe(31142);
+    expect(p1.invalidity).toMatchObject({ cause: 'not-running', inTurnOnWindow: false });
+    expect(p1.invalidity?.reason).toMatch(/with combat did not run.*no weapon equipped/);
+    expect(teleportRunVerdict([{ stop: 'S', invalidity: p1.invalidity }])).toMatchObject({ kind: 'not-running', exit: NOT_RUNNING_EXIT });
+    expect(p1.mode).toBe('patrol');
+  });
+
+  it('buildAutoplayReport: a patrol run that moved, or has a walking span after the first second, is not not-running; fight is never judged', () => {
     const still = Array.from({ length: 60 }, (_, i) => ({ phase: 'S:autoplay', t: 1000 + i * 500, x: 100, z: 0 }));
-    const idle = buildAutoplayReport(reportInput({ positions: still, loginCompleteTimes: [], measures: [] }));
-    expect(idle.invalidity).toMatchObject({ cause: 'not-running', inTurnOnWindow: false });
-    expect(idle.teleportStatus).toBe('none');
-    expect(buildAutoplayReport(reportInput({ positions: still, loginCompleteTimes: [] })).invalidity).toBeNull(); // the fixture has ap spans
-    expect(buildAutoplayReport(reportInput({ positions: walking(), loginCompleteTimes: [], measures: [] })).invalidity).toBeNull(); // it moved
-    const fight = buildAutoplayReport(reportInput({ run: { stop: 'S', mode: 'fight', combat: true, attack: true, nav: false, turnOnAt: 1000, turnOnCallMs: 40, phase: 'S:autoplay' }, positions: still, loginCompleteTimes: [], measures: [] }));
+    const plan = [{ name: 'ap:graph', start: 1010, dur: 200 }, { name: 'ap:tour', start: 1300, dur: 10 }];
+    expect(buildAutoplayReport(reportInput({ positions: still, loginCompleteTimes: [], measures: plan })).invalidity).toMatchObject({ cause: 'not-running' });
+    expect(buildAutoplayReport(reportInput({ positions: walking(), loginCompleteTimes: [], measures: plan })).invalidity).toBeNull(); // it moved
+    expect(buildAutoplayReport(reportInput({ positions: still, loginCompleteTimes: [], measures: [...plan, { name: 'ap:ribbon-step', start: 5000, dur: 2 }] })).invalidity).toBeNull(); // walking span
+    expect(buildAutoplayReport(reportInput({ positions: still, loginCompleteTimes: [], measures: [...plan, { name: 'ap:route', start: 1900, dur: 2 }] })).invalidity).toMatchObject({ cause: 'not-running' }); // inside the first second
+    const fight = buildAutoplayReport(reportInput({ run: { stop: 'S', mode: 'fight', combat: true, attack: true, nav: false, turnOnAt: 1000, turnOnCallMs: 40, phase: 'S:autoplay' }, positions: still, loginCompleteTimes: [], measures: plan }));
     expect(fight.invalidity).toBeNull();
+    expect(fight.mode).toBe('fight');
   });
 
   it('autoplayLabel: the combat-free patrol is patrol-nocombat at the top level; patrol with combat and fight keep their names; the label is what withAutoplayKeys writes', () => {

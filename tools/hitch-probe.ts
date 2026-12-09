@@ -35,7 +35,7 @@
  *                      when auto-play is not allowed, which ends the run with exit 3), record for SECS seconds under --throttle, turn it off. The
  *                      phase is named `<stop>:autoplay`. `patrol` is the HUD's Attack + Nav run (`autoPlayRun(true, true)`: the route walked WITH
  *                      combat, the way a player gets Patrol; since 2026-12-08, before that `patrol` was Nav only). `patrol-nocombat` is the HUD's Nav-only
- *                      run (`autoPlayRun(false, true)`: the route walked, nothing fought; reported as mode `patrol`, combat false), kept for measuring pure
+ *                      run (`autoPlayRun(false, true)`: the route walked, nothing fought; each stop's `mode` and the top-level `autoplayMode` read `patrol-nocombat`; `combat` is false), kept for measuring pure
  *                      walking. WITH COMBAT ON THE FRAME STATISTICS INCLUDE FIGHTING (swings, spells, target and loot work, damage numbers), so they are NOT
  *                      comparable with earlier combat-off patrol runs: compare a `patrol` run only with another `patrol` run, and a combat-off run only with
  *                      `patrol-nocombat`. `turnOnCallMs` (how long the hook call took) also includes the loadout and weapon gather that combat-on Patrol does
@@ -64,8 +64,9 @@
  *                          and the server respawns it elsewhere about 2 s later. A teleport seen no more than 15 s after the death is named as its respawn in
  *                          the same reason; a later one is reported as a separate teleport. Exit 6 when the death or its teleport is inside the 2 s turn-on
  *                          window, else 0. `invalidity` ({ cause, reason, inTurnOnWindow }) is the stop's verdict.
- *                        - a run that never ran: a patrol stop (either mode) with no `ap:*` span in its window and a character that moved under 3 m over a
- *                          window of at least 5 s is marked `invalid` with `kind: 'not-running'` and exit 7. The debug hook answers ok even when the routine
+ *                        - a run that never ran: a patrol stop (either mode) whose character moved under 3 m over a window of at least 5 s with no
+ *                          walking span (`ap:route`, `ap:ribbon-step`, `ap:probe`) starting after the first second (`ap:graph` and `ap:tour` are planning and run before the
+ *                          weapon check, so they do not count as running) is marked `invalid` with `kind: 'not-running'` and exit 7. The debug hook answers ok even when the routine
  *                          stops at once; with combat on the likely cause is no weapon equipped (the controller stops with no-weapon or a fault). Fight is not
  *                          judged (it may idle with nothing to fight). The run's `kind` is 'mixed' when its invalid stops differ in cause.
  *                        - a teleport (a second LoginComplete after turn-on, or a position jump beyond TELEPORT_JUMP_BASE_M + MAX_RUN_SPEED_MPS * the sample gap,
