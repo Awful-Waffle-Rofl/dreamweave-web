@@ -12,6 +12,8 @@ const make = (round: number): LogEntry[] => Array.from({ length: N }, (_, i): Lo
   primary: false, started: (i + round) % 11 === 0, complete: i % 5 === 0, cooldown: false, exclusive: i % 7 === 0, eligible: true, tier: 1,
   levelMin: i % 120, levelMax: 0, availableAtUnix: 0, questId: `quest_${i}`, title: `Synthetic Quest ${i}`, kind: 'once', maxSolvesReached: false,
   reward: { status: 'derived', random: i % 3 === 0, varies: false, partial: false, lines: ['1,000 XP', 'A Sword of Testing', 'One of 3: A, B, C', 'Plus 5 pyreals'] },
+  // Every 10th open row is Locked behind the quest before it (v4), so the bench also measures the reason walk and the dimmed rows.
+  ...(i % 10 === 3 && i % 5 !== 0 ? { locked: true, requiresGuides: [`quest_${i - 1}`] } : {}),
   giverName: 'Giver', group: i % 5 === 0 ? 'complete' : (i + round) % 11 === 0 ? 'progress' : 'notStarted',
 }));
 
@@ -29,7 +31,7 @@ const settle = async (): Promise<void> => { await frame(); await frame(); };
     let entries = make(0);
     const panel = new QuestLogPanel(document, document.body, {
       requestPage: () => true, track: () => {}, random: () => {}, requestList: () => true, playerLevel: () => 60,
-      loadPosition: () => null, savePosition: () => {}, isDisabled: () => false, loadPrefs: () => ({ tab: 'permanent', hideAbove: false }),
+      loadPosition: () => null, savePosition: () => {}, isDisabled: () => false, loadPrefs: () => ({ tab: 'permanent', hideAbove: false, hideLocked: false }),
     });
     panel.open();
     let rev = 1;

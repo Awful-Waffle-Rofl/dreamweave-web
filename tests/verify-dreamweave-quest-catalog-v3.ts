@@ -85,9 +85,10 @@ function rig(opts: { wire?: 1 | 2 | 3 | null; cache?: CatalogCache } = {}) {
 const settle = async (cond: () => boolean): Promise<void> => { await vi.waitFor(() => { if (!cond()) throw new Error('not yet'); }, { timeout: 5000, interval: 5 }); };
 
 describe('v3 goldens (byte-exact from the contract)', () => {
-  it('the wire version is 3 and the Subscribe carries it', () => {
-    expect(QUEST_TRACKER_WIRE_VERSION).toBe(3);
-    expect(Array.from(buildSubscribe(QUEST_TRACKER_WIRE_VERSION))).toEqual([3, 0, 0, 0, 0, 0, 0, 0]);
+  it('the wire version is 4 (v3 stays parsed) and the Subscribe carries it', () => {
+    expect(QUEST_TRACKER_WIRE_VERSION).toBe(4);
+    expect(Array.from(buildSubscribe(QUEST_TRACKER_WIRE_VERSION))).toEqual([4, 0, 0, 0, 0, 0, 0, 0]);
+    expect(Array.from(buildSubscribe(3))).toEqual([3, 0, 0, 0, 0, 0, 0, 0]);
   });
   it('the two sample entries hash to the contract hash', async () => {
     const chunk = ok(G.catalogChunk) as QuestTrackerCatalogChunk;
