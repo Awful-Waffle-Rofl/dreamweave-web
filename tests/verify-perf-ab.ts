@@ -341,8 +341,8 @@ describe('screening', () => {
     const ordinary = pickLatestAblate([mk('objects.anim', -1.0, -1.4, -0.6)], 's', 'objects.anim', 7 * day, NOW)!;
     expect(ordinary.costMs).toBe(1.0);
     expect(ordinary.costCi95).toEqual([0.6, 1.4]);
-    // Exactly one catalog entry is flagged, and it is this one.
-    expect(ABLATIONS.filter((a) => a.addsWork).map((a) => a.name)).toEqual(['objects.cullcasters-off']);
+    // The flagged catalog entries: this one and the perf-lab candidate rows (creature walk, off-screen skip, lod fast), which also put work back.
+    expect(ABLATIONS.filter((a) => a.addsWork).map((a) => a.name)).toEqual(['objects.cullcasters-off', 'creature.walk.off', 'creature.offscreen.off', 'lod.fast.off']);
   });
 
   it('--screen objects.cullcasters-off passes a scenario whose ablate delta is positive (the saving) and screens one out whose delta is about zero', async () => {
@@ -1318,7 +1318,7 @@ describe('N5: the screening wiring (build, serve, spawn) and its budget', () => 
   });
 
   it('F7: a row the screening run writes is stamped when that run ENDS, minutes after runAb took its clock: it must still count (2026-12-04 and 12-05 nights: "left no usable row")', async () => {
-    // The real shape of /home/danie/perf-lab/runs/screen-town-noon-objects.hidden-20261205T214509Z/ablate.json (schema, label, options, ablations.<name> with work/phases/...),
+    // The real shape of ~/perf-lab/runs/screen-town-noon-objects.hidden-20261205T214509Z/ablate.json (schema, label, options, ablations.<name> with work/phases/...),
     // written by a child that ran 4 minutes after runAb read its clock.
     let wall = NOW.getTime();
     const runs = mkRuns();

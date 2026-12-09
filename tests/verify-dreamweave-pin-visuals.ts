@@ -1,10 +1,10 @@
 /**
- * DreamWeave pin visuals: the beam's base alpha ramp, the beam geometry's vertex colours, and the radar pin marker's size and shape
+ * DreamWeave pin visuals: the beam's lift and fade-in ramp, the pool geometry, the beam geometry's vertex colours, and the radar pin marker's size and shape
  * against an NPC/creature blip.
  */
 import { describe, expect, it } from 'vitest';
 import {
-  PIN_BEAM_BASE_ALPHA, PIN_BEAM_HEIGHT, PIN_BEAM_RAMP_M, pinBeamBaseAlpha, pinBeamGeometry,
+  PIN_BEAM_FADE_M, PIN_BEAM_HEIGHT, PIN_BEAM_LIFT_M, pinBeamBaseAlpha, pinBeamGeometry, pinPoolGeometry,
 } from '../packages/renderer/src/dreamweave/pins/PinBeamOverlay.js';
 import { appendPinRadarDots, appendQuestPinRadarDot } from '../packages/renderer/src/dreamweave/pins/pinRadar.js';
 import { RadarBlipShape, blipPixels, pinOutlinePixels, type RadarDot } from '../packages/renderer/src/ui/RadarBlips.js';
@@ -16,46 +16,60 @@ const extent = (px: readonly (readonly [number, number])[]) => {
 };
 
 describe('pin beam base alpha', () => {
-  it('is the floor at 0 m, linear to full at 2 m, constant above', () => {
-    expect(PIN_BEAM_RAMP_M).toBe(2);
-    expect(PIN_BEAM_BASE_ALPHA).toBe(0.15);
-    expect(pinBeamBaseAlpha(0)).toBeCloseTo(0.15, 6);
-    expect(pinBeamBaseAlpha(1)).toBeCloseTo(0.575, 6);
-    expect(pinBeamBaseAlpha(2)).toBe(1);
-    expect(pinBeamBaseAlpha(5)).toBe(1);
-    expect(pinBeamBaseAlpha(-3)).toBeCloseTo(0.15, 6);
+  it('is 0 at 2 m, linear to full at 3.2 m, constant above, 0 below', () => {
+    expect(PIN_BEAM_LIFT_M).toBe(2);
+    expect(PIN_BEAM_FADE_M).toBe(1.2);
+    expect(pinBeamBaseAlpha(0)).toBe(0);
+    expect(pinBeamBaseAlpha(2)).toBe(0);
+    expect(pinBeamBaseAlpha(2.6)).toBeCloseTo(0.5, 6);
+    expect(pinBeamBaseAlpha(3.2)).toBe(1);
+    expect(pinBeamBaseAlpha(50)).toBe(1);
+    expect(pinBeamBaseAlpha(-3)).toBe(0);
   });
 
-  it('is baked into the geometry: a ring at 2 m, vertex colours floor-scaled at the base', () => {
+  it('the lifted beam has no vertex below 2 m, and its colours are 0 at 2 m and full (times the top fade) at 3.2 m', () => {
     const g = pinBeamGeometry();
     const pos = g.getAttribute('position'), col = g.getAttribute('color');
+    let minY = Infinity;
+    for (let i = 0; i < pos.count; i++) minY = Math.min(minY, pos.getY(i));
+    expect(minY).toBe(2);
     const at = (y: number) => { for (let i = 0; i < pos.count; i++) if (Math.abs(pos.getY(i) - y) < 1e-6) return col.getX(i); return NaN; };
-    // The outer tube comes first (bottom colour 0.55): ground vertex = 0.55 * 0.15, 2 m vertex = 0.55 * (1 - 2/400), top 0.
-    expect(at(0)).toBeCloseTo(0.55 * 0.15, 6);
-    expect(at(2)).toBeCloseTo(0.55 * (1 - 2 / PIN_BEAM_HEIGHT), 6);
+    // The outer tube comes first (bottom colour 0.55): 2 m vertex = 0, 3.2 m vertex = 0.55 * (1 - 3.2/400), top 0.
+    expect(at(2)).toBe(0);
+    expect(at(3.2)).toBeCloseTo(0.55 * (1 - 3.2 / PIN_BEAM_HEIGHT), 6);
     expect(at(PIN_BEAM_HEIGHT)).toBe(0);
   });
 
-  it('the indoor column reaches its old full brightness at 2 m (fade only over the last metre)', () => {
-    const g = pinBeamGeometry(3, true, PIN_BEAM_RAMP_M);
-    const pos = g.getAttribute('position'), col = g.getAttribute('color');
-    const at = (y: number) => { for (let i = 0; i < pos.count; i++) if (Math.abs(pos.getY(i) - y) < 1e-6) return col.getX(i); return NaN; };
-    const oldBase = 0.55;
-    expect(at(2)).toBeGreaterThanOrEqual(0.5 * oldBase);
-    expect(at(2)).toBeCloseTo(oldBase, 6);
-    expect(at(0)).toBeCloseTo(oldBase * PIN_BEAM_BASE_ALPHA, 6);
-    expect(at(3)).toBe(0);
-  });
-
-  it('the short indoor column keeps a 2 m ramp, and ramp=false keeps the old flat base', () => {
-    const g = pinBeamGeometry(3);
-    const pos = g.getAttribute('position');
-    const ys = new Set<number>(); for (let i = 0; i < pos.count; i++) ys.add(pos.getY(i));
-    expect([...ys].sort((a, b) => a - b)).toEqual([0, 2, 3]);
+  it('ramp=false (the Nav waypoint beam) is exactly the old geometry: from y 0 at the flat 0.55 base, two rings', () => {
+    // Expected values come from origin/main's addTube: ys [0, height], colour bottom * (1 - y / height), no ramp factor.
     const flat = pinBeamGeometry(PIN_BEAM_HEIGHT, false);
     const fp = flat.getAttribute('position'), fc = flat.getAttribute('color');
+    const ys = new Set<number>(); let minY = Infinity;
+    for (let i = 0; i < fp.count; i++) { ys.add(fp.getY(i)); minY = Math.min(minY, fp.getY(i)); }
+    expect(minY).toBe(0);
+    expect([...ys].sort((a, b) => a - b)).toEqual([0, PIN_BEAM_HEIGHT]);
     expect(fc.getX(0)).toBeCloseTo(0.55, 6);
     expect(fp.getY(0)).toBe(0);
+    expect(fc.getX(1)).toBe(0);
+  });
+});
+
+describe('pin ground pool geometry', () => {
+  it('vertex colours are 1 at the centre, 0.45 at 0.55 of the radius and 0 at the edge', () => {
+    const g = pinPoolGeometry();
+    const pos = g.getAttribute('position'), col = g.getAttribute('color');
+    const byRadius = new Map<number, Set<number>>();
+    for (let i = 0; i < pos.count; i++) {
+      expect(pos.getY(i)).toBe(0);
+      const r = Math.round(Math.hypot(pos.getX(i), pos.getZ(i)) * 1e4) / 1e4;
+      const set = byRadius.get(r) ?? new Set<number>();
+      set.add(Math.round(col.getX(i) * 1e4) / 1e4);
+      byRadius.set(r, set);
+    }
+    expect([...byRadius.keys()].sort((a, b) => a - b)).toEqual([0, 0.55, 1]);
+    expect([...byRadius.get(0)!]).toEqual([1]);
+    expect([...byRadius.get(0.55)!]).toEqual([0.45]);
+    expect([...byRadius.get(1)!]).toEqual([0]);
   });
 });
 

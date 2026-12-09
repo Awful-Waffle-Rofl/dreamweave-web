@@ -6,7 +6,7 @@ import * as THREE from 'three';
 import { PinFlag, type PinEntry } from '../packages/renderer/src/dreamweave/pins/pinWire.js';
 import { PIN_COLORS, pinWorld } from '../packages/renderer/src/dreamweave/pins/pinPlacement.js';
 import {
-  PIN_BEAM_HEIGHT, PIN_LABEL_RANGE, PIN_BEAM_NAME, PinBeamOverlay, PIN_FAR_DEPTH_UNIFORM, PIN_FAR_DEPTH_KEY,
+  PIN_BEAM_HEIGHT, PIN_LABEL_RANGE, PIN_BEAM_NAME, PIN_POOL_NAME, PinBeamOverlay, PIN_FAR_DEPTH_UNIFORM, PIN_FAR_DEPTH_KEY,
   PIN_FAR_DEPTH_Z_SCALE, patchFarBeamDepth,
 } from '../packages/renderer/src/dreamweave/pins/PinBeamOverlay.js';
 import { PinStore } from '../packages/renderer/src/dreamweave/pins/pinStore.js';
@@ -64,6 +64,23 @@ describe('PinBeamOverlay', () => {
     expect(scene.children).toHaveLength(kids.length);
     for (const k of kids) expect(scene.children).toContain(k);
     expect(overlay.beamOf(1)!.material).toBe(mat);
+  });
+
+  it('pool_hiddenWhenViewerIndoors_afterClear_andWhenSlotDropped', () => {
+    const { overlay, camera } = setup();
+    const a = pin();
+    overlay.update([a], near(a, 30), false, camera);
+    expect(overlay.poolOf(1)!.visible).toBe(true);
+    overlay.update([a], near(a, 30), true, camera);
+    expect(overlay.poolOf(1)!.visible).toBe(false);
+    overlay.update([a], near(a, 30), false, camera);
+    expect(overlay.poolOf(1)!.visible).toBe(true);
+    overlay.update([], near(a, 30), false, camera);
+    expect(overlay.poolOf(1)!.visible).toBe(false);
+    overlay.update([a], near(a, 30), false, camera);
+    expect(overlay.poolOf(1)!.visible).toBe(true);
+    overlay.clear();
+    expect(overlay.poolOf(1)!.visible).toBe(false);
   });
 
   it('update_noPins_drawsNothing', () => {
@@ -134,11 +151,12 @@ describe('PinBeamOverlay', () => {
     expect(PIN_LABEL_RANGE).toBe(60);
     overlay.update([a], near(a, 59), false, camera);
     expect(sprites(scene).filter((s) => s.visible)).toHaveLength(1);
-    expect(overlay.ringOf(1)!.visible).toBe(true);
+    expect(overlay.poolOf(1)!.visible).toBe(true);
+    expect(overlay.poolOf(1)!.name).toBe(PIN_POOL_NAME);
     expect(drawn).toEqual(['Camp 60 m']);
     overlay.update([a], near(a, 61), false, camera);
     expect(sprites(scene).filter((s) => s.visible)).toHaveLength(0);
-    expect(overlay.ringOf(1)!.visible).toBe(false);
+    expect(overlay.poolOf(1)!.visible).toBe(false);
     expect(overlay.beamOf(1)!.visible).toBe(true);
   });
 
@@ -164,7 +182,7 @@ describe('PinBeamOverlay', () => {
     const beam = overlay.beamOf(1)!;
     expect(beam.visible).toBe(true);
     expect(Math.hypot(beam.position.x - v.x, beam.position.z - v.z)).toBeCloseTo(1500, 3);
-    expect(overlay.ringOf(1)!.visible).toBe(false);
+    expect(overlay.poolOf(1)!.visible).toBe(false);
     const ratio = beam.scale.x / 1500;
     // Farther plane (less haze): wider in metres, the same width on screen.
     camera.far = 1000; // haze: the limit drops to 800 m

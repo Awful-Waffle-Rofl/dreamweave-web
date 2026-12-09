@@ -3,6 +3,7 @@
  *
  *   npx tsx tools/perf-ablate.ts --scenario <name> --ablate a,b [--slices 8] [--slice-ms 4000] [--settle-ms 400]
  *                                [--label L] [--runs-dir D] [--seed N] [--settle-population] [--attended] [--json]
+ *                                [--gpu-flush-at-begin] [--gpu-flush-after-shadow]   (GPU-timer discriminators, off by default: see perf-frame-recorder.ts)
  *   npx tsx tools/perf-ablate.ts --list         the catalog (no browser)
  *
  * One login, `gotoScenarioTask` (the scenario's pins), then ONE standing-still session of interleaved slices: base, ablation, base, ablation ...
@@ -12,7 +13,7 @@
  * and the within-session base/base noise floor, all from tools/lib/perf-stats.ts. A row whose control did not observe the effect, or whose revert did
  * not restore the scene, is REFUSED: it carries the evidence and no deltas.
  *
- * Writes <runs-dir>/<label>/ablate.json (default runs dir /home/danie/perf-lab/runs).
+ * Writes <runs-dir>/<label>/ablate.json (default runs dir ~/perf-lab/runs).
  *
  * Exit codes (the perf-lab convention, tools/lib/perf-preflight.ts): 0 every requested row has a verdict; 10 the preflight skipped (a reason, e.g. the owner is
  * active); 2 the preflight could not decide (a check errored); 64 (EX_USAGE) bad arguments or an unknown scenario; 3 the page renders on a software rasteriser
@@ -39,7 +40,9 @@ import { DEFAULT_PORTS, EXIT_PREFLIGHT_ERROR, EXIT_PREFLIGHT_SKIP, idleOverrideP
 import { MIN_SESSIONS_PER_ARM } from './lib/perf-stats.ts';
 import { formatRenderer, readRenderer, rendererChanges, type RendererRecord } from './lib/perf-renderer.ts';
 import { settleAndGate, type Fingerprint, type SettleGateResult } from './lib/population.ts';
-import { CrowdSpawnError, CrowdTargetError, assertLocalCrowdTarget, cleanupCrowdIfAny, judgeStationarity, snapshotCrowdTask, type CrowdSnapshot, type StationarityVerdict } from './lib/crowd-spawn.ts';
+import { CrowdSpawnError, CrowdTargetError, assertLocalCrowdTarget, cleanupCrowdIfAny, judgeStationarity, scenarioOrigin, snapshotCrowdTask, type CrowdSnapshot, type StationarityVerdict } from './lib/crowd-spawn.ts';
+import { COMBAT_ENGAGE_M, judgeCombat, probeCombat, type CombatVerdict } from './lib/combat-gate.ts';
+import { CHAT_METER } from './lib/ablations.ts';
 import { gotoScenarioTask, needsLocalOnly, loadScenario, readPinsTask, type GotoResult, type PerfPage, type PerfScenario, type PinCheck, type PinReport } from './lib/perf-scenario.ts';
 
 export const DEFAULT_RUNS_DIR = join(homedir(), 'perf-lab', 'runs');
@@ -63,6 +66,10 @@ export interface AblateOptions {
   settlePopulation: boolean;
   /** The owner is at the machine: the preflight's idle minimum is 0 (everything else still runs) and the run is marked `attended`. */
   attended: boolean;
+  /** --gpu-flush-at-begin: gl.flush() right after the whole-frame GPU timer query begins, in every arm (a discriminator for the timer, see perf-frame-recorder.ts). Absent = off. */
+  gpuFlushAtBegin?: boolean;
+  /** --gpu-flush-after-shadow: gl.flush() after every real shadowMap.render call. Absent = off. */
+  gpuFlushAfterShadow?: boolean;
 }
 
 export const EXIT_USAGE = 64;
@@ -152,7 +159,7 @@ export function parseArgs(argv: string[], now: () => Date = () => new Date()): A
     const a = argv[i];
     if (!a.startsWith('--')) throw new Error(`unexpected argument '${a}'`);
     const key = a.slice(2);
-    if (['json', 'list', 'settle-population', 'attended'].includes(key)) { flags.set(key, true); continue; }
+    if (['json', 'list', 'settle-population', 'attended', 'gpu-flush-at-begin', 'gpu-flush-after-shadow'].includes(key)) { flags.set(key, true); continue; }
     if (!['scenario', 'ablate', 'slices', 'slice-ms', 'settle-ms', 'seed', 'label', 'runs-dir', 'param', 'gpu', 'attach', 'preflight-ports'].includes(key)) throw new Error(`unknown flag '${a}'`);
     const v = argv[i + 1];
     if (key === 'gpu') { continue; }
@@ -193,6 +200,8 @@ export function parseArgs(argv: string[], now: () => Date = () => new Date()): A
     json: flags.get('json') === true,
     settlePopulation: flags.get('settle-population') === true,
     attended: flags.get('attended') === true,
+    ...(flags.get('gpu-flush-at-begin') === true ? { gpuFlushAtBegin: true } : {}),
+    ...(flags.get('gpu-flush-after-shadow') === true ? { gpuFlushAfterShadow: true } : {}),
   };
 }
 
@@ -202,7 +211,7 @@ export interface AblateResult {
   label: string;
   scenario: string;
   at: string;
-  options: { ablate: string[]; slices: number; sliceMs: number; settleMs: number; seed: number; settlePopulation: boolean };
+  options: { ablate: string[]; slices: number; sliceMs: number; settleMs: number; seed: number; settlePopulation: boolean; gpuFlushAtBegin?: boolean; gpuFlushAfterShadow?: boolean };
   /** True when the owner was at the machine (--attended): the preflight's idle minimum was 0, so the numbers may carry the owner's own load. */
   attended: boolean;
   /** The WebGL renderer, canvas size and DPR read AFTER the teleport, the pins and the tier settle: the state the slices ran in (a software renderer is refused before any slice). */
@@ -226,6 +235,8 @@ export interface AblateResult {
   baseWorkMs: number;
   /** The crowd stationarity gate (a scenario with a crowd): the verdict over the start and end snapshots. `stationary: false` makes the run untrusted (exit 3). Null for a scenario with no crowd. */
   crowd: StationarityVerdict | null;
+  /** Only for a COMBAT scenario (population.combat): the fight gate that replaces the stationarity refusal. Absent for every standing scenario, so their ablate.json is unchanged. */
+  combat?: CombatVerdict;
   ablations: Record<string, AblationRow & { describe: string }>;
 }
 
@@ -240,6 +251,8 @@ const NOTES = [
   'known limitation: a pooled root that was visible at apply and that the game hides mid-slice is shown again by revert (indistinguishable from the ablation\'s own hide); objects.hidden is protected because its revert has the game re-derive visibility.',
   'objects.hidden replaces ServerObjectManager.applyVisibility while applied: the frame loop re-derives every object\'s mesh.visible each frame (updateInteriorVisibility), which showed the hidden meshes again in the first live run. For a remote object the replacement hides the mesh and skips the real call (the real call would set visible true and the hidden-subtree matrix skip would then walk the stale subtree in the stream phase), so the row sheds draw submission, the matrix walk and applyVisibility\'s per-object cost, plus every per-frame consumer that gates on mesh.visible (nametags, quest markers, picking, weapon lights). The other hidden kinds rely on the game not rewriting `visible`; their control refuses the row when it does.',
   'renderer is the WebGL renderer string (UNMASKED_RENDERER_WEBGL), canvas size and DPR the run measured on; a software rasteriser is refused. baseWorkMs is the base work ms per frame, the scale the deltas sit against. attended: true means the owner was at the machine (idle minimum 0).',
+  'a row with a `meter` (chat.append.off) pays a cost OUTSIDE the frame loop, which the per-frame work metric cannot see: its row carries the meter\'s readings for the base arm beside the ablated arm (lines per second, ms inside the real call, long-animation-frame and long-task totals) and the rAF and frame-interval p50/p95 of both arms; read those, not `work`, for such a row.',
+  'a COMBAT scenario (population.combat) is a moving crowd by design: the stationarity refusal is replaced by a combat gate (at least 5 creatures in melee range and chat lines appended in every slice, and the crowd at its planned size throughout), `combat` in ablate.json records it, and `crowd` keeps the standing-crowd reading as information only. A combat number is never comparable with a standing one.',
   'sceneDiff is every scene node that differed between before-apply and after-revert (informational: a live scene changes by itself); restore is the check that refuses.',
 ];
 
@@ -316,12 +329,20 @@ async function sessionBody(opts: AblateOptions, deps: PerfAblateDeps, scenario: 
     deps.log(`[perf-ablate] population settled after ${g.reads} reads (${g.fingerprint?.total ?? 0} objects within ${g.fingerprint?.radiusM ?? '?'} m)`);
   }
   const crowdStart = deps.crowdSnapshot ? await deps.crowdSnapshot(session.page, scenario) : null;
-  if (crowdStart) deps.log(`[perf-ablate] crowd stationarity gate armed: ${crowdStart.members.length} member(s), position hash ${crowdStart.posHash}`);
+  const combatRun = scenario.population?.combat === true;
+  if (crowdStart) deps.log(combatRun
+    ? `[perf-ablate] COMBAT scenario: the stationarity refusal is off, the combat gate is armed (${crowdStart.members.length} member(s), engaged = within ${COMBAT_ENGAGE_M} m of the character, read at the end of every slice)`
+    : `[perf-ablate] crowd stationarity gate armed: ${crowdStart.members.length} member(s), position hash ${crowdStart.posHash}`);
+  // A combat scenario reads, at the end of every slice, how many crowd members stand in melee range, and runs the chat-append meter over every slice (even one that does not ablate chat): the gate needs both.
+  const combatOpts = combatRun ? {
+    meters: [CHAT_METER],
+    sliceProbe: async (pg: PerfPage): Promise<unknown> => probeCombat(deps.crowdSnapshot ? await deps.crowdSnapshot(pg, scenario) : null, { wx: scenarioOrigin(scenario).wx, wz: scenarioOrigin(scenario).wz }),
+  } : {};
   const schedule = buildSchedule(opts.ablate, opts.slices);
   deps.log(`[perf-ablate] ${schedule.length} slices of ${opts.sliceMs} ms (about ${Math.round((schedule.length * (opts.sliceMs + opts.settleMs)) / 1000)} s), ablations ${opts.ablate.join(', ')}`);
   let records;
   try {
-    records = await runSchedule(session.page, schedule, ablations, { sliceMs: opts.sliceMs, settleMs: opts.settleMs, tolerantFingerprint: true }, deps.log);
+    records = await runSchedule(session.page, schedule, ablations, { sliceMs: opts.sliceMs, settleMs: opts.settleMs, tolerantFingerprint: true, ...combatOpts, ...(opts.gpuFlushAtBegin || opts.gpuFlushAfterShadow ? { recorder: { flushAtBegin: opts.gpuFlushAtBegin === true, flushAfterShadow: opts.gpuFlushAfterShadow === true } } : {}) }, deps.log);
   } catch (e) {
     if (e instanceof ScheduleError) {
       mkdirSync(dir, { recursive: true });
@@ -338,14 +359,16 @@ async function sessionBody(opts: AblateOptions, deps: PerfAblateDeps, scenario: 
   // The crowd must be where the run began: a creature that walked or died makes the later slices a different scene than the earlier ones.
   const crowdEnd = crowdStart && deps.crowdSnapshot ? await deps.crowdSnapshot(session.page, scenario) : null;
   const crowd = crowdStart ? judgeStationarity(crowdStart, crowdEnd ?? { members: [], posHash: 'none' }) : null;
+  const expectedCrowd = scenario.population?.expect ? Object.values(scenario.population.expect.byWcid).reduce((a, b) => a + b, 0) : undefined;
+  const combat = combatRun ? judgeCombat(records, crowd, COMBAT_ENGAGE_M, expectedCrowd) : null;
   const analysis = analyze(records, ablations, { cycles: opts.slices, seed: opts.seed });
   const rows: AblateResult['ablations'] = {};
   for (const a of ablations) rows[a.name] = { ...analysis.ablations[a.name], describe: a.describe };
   const result: AblateResult = {
     schema: ABLATE_SCHEMA, kind: 'ablate', label: opts.label, scenario: scenario.name, at: deps.now().toISOString(),
-    options: { ablate: opts.ablate, slices: opts.slices, sliceMs: opts.sliceMs, settleMs: opts.settleMs, seed: opts.seed, settlePopulation: opts.settlePopulation },
+    options: { ablate: opts.ablate, slices: opts.slices, sliceMs: opts.sliceMs, settleMs: opts.settleMs, seed: opts.seed, settlePopulation: opts.settlePopulation, ...(opts.gpuFlushAtBegin ? { gpuFlushAtBegin: true } : {}), ...(opts.gpuFlushAfterShadow ? { gpuFlushAfterShadow: true } : {}) },
     attended: opts.attended, renderer, rendererAtLogin, notes: NOTES, primaryMetric: PRIMARY_METRIC, preflight: pre, population, pins: report, pinsHeldAtEnd: endPins.held, endPinFailures: endPins.checks.filter((c) => !c.ok),
-    noiseFloors: analysis.noiseFloors, baseSlices: analysis.baseSlices, baseWorkMs: analysis.baseWorkMs, crowd, ablations: rows,
+    noiseFloors: analysis.noiseFloors, baseSlices: analysis.baseSlices, baseWorkMs: analysis.baseWorkMs, crowd, ...(combat ? { combat } : {}), ablations: rows,
   };
   writeFileSync(join(dir, 'ablate.json'), JSON.stringify(result, null, 2) + '\n');
   deps.log(`[perf-ablate] wrote ${join(dir, 'ablate.json')} (raw slices in records.json)`);
@@ -360,10 +383,79 @@ async function sessionBody(opts: AblateOptions, deps: PerfAblateDeps, scenario: 
   const drift = !endPins.held;
   for (const c of endPins.checks.filter((x) => !x.ok)) deps.log(`[perf-ablate] end pin FAIL ${c.pin}: want ${JSON.stringify(c.want)} got ${JSON.stringify(c.got)}`);
   if (drift) deps.log('[perf-ablate] a pin no longer held at the end of the run: the numbers are not trustworthy');
-  const crowdMoved = crowd !== null && !crowd.stationary;
-  if (crowd) deps.log(`[perf-ablate] crowd stationarity: ${crowd.stationary ? `stationary (${crowd.endCount} member(s), largest move ${crowd.maxMoveM.toFixed(2)} m, hash ${crowd.hashesEqual ? 'equal' : `${crowd.startHash} -> ${crowd.endHash}`})` : `NOT stationary, the run is untrusted: ${crowd.reasons.join('; ')}`}`);
-  return { result, exitCode: refused || allVacuous || drift || crowdMoved ? EXIT_REFUSED : 0 };
+  // A combat scenario is judged by the fight gate instead of the stationarity refusal: the pack moving is the point.
+  const crowdMoved = crowd !== null && !crowd.stationary && !combatRun;
+  if (combat) deps.log(combat.ok
+    ? `[perf-ablate] combat gate: a fight happened in every slice (creatures engaged at least ${combat.engagedMin}, fewest base-slice chat lines ${combat.baseLinesMin}; the pack moved up to ${combat.movedM === null ? '?' : combat.movedM.toFixed(1)} m, recorded not enforced)`
+    : `[perf-ablate] combat gate FAILED, the run is untrusted: ${combat.reasons.join('; ')}`);
+  else if (crowd) deps.log(`[perf-ablate] crowd stationarity: ${crowd.stationary ? `stationary (${crowd.endCount} member(s), largest move ${crowd.maxMoveM.toFixed(2)} m, hash ${crowd.hashesEqual ? 'equal' : `${crowd.startHash} -> ${crowd.endHash}`})` : `NOT stationary, the run is untrusted: ${crowd.reasons.join('; ')}`}`);
+  return { result, exitCode: refused || allVacuous || drift || crowdMoved || (combat !== null && !combat.ok) ? EXIT_REFUSED : 0 };
 
+}
+
+/**
+ * One line of GPU evidence for a row, from its recorder context: the GPU ms per frame of the base arm against the ablated one (median, and the mean beside it, because a pass that
+ * runs on some frames only is invisible to a median), the draw calls of every render call of the frame (shadow carrier, world, post), and how many frames the timer answered for.
+ * The timer is one EXT_disjoint_timer_query TIME_ELAPSED around the whole `sceneManager.render()` (perf-frame-recorder.ts), so it includes any time the GPU waited for commands. Null when no frame carried a
+ * GPU time (no extension, or the results never landed): nothing is printed rather than a 0.
+ */
+export function gpuLine(context: Record<string, unknown>): string | null {
+  const g = context.gpu as { base?: { ms: number | null; measured: number; frames: number }; ablated?: { ms: number | null; measured: number; frames: number } } | undefined;
+  if (!g || !g.base || !g.ablated || g.base.ms === null || g.ablated.ms === null) return null;
+  const mean = context.gpuMean as { base: number | null; ablated: number | null } | undefined;
+  const dc = context.drawCallsTotal as { base: number | null; ablated: number | null } | undefined;
+  const f = (x: number | null | undefined): string => (x === null || x === undefined ? '?' : x.toFixed(2));
+  const d = (a: number | null | undefined, b: number | null | undefined): string => (typeof a === 'number' && typeof b === 'number' ? (b - a).toFixed(2) : '?');
+  const parts = [`gpu median ${f(g.base.ms)} -> ${f(g.ablated.ms)} ms (${d(g.base.ms, g.ablated.ms)})`];
+  if (mean) parts.push(`mean ${f(mean.base)} -> ${f(mean.ablated)} ms (${d(mean.base, mean.ablated)})`);
+  if (dc) parts.push(`draws/frame ${f(dc.base)} -> ${f(dc.ablated)}`);
+  parts.push(`timer answered ${g.base.measured}/${g.base.frames} base, ${g.ablated.measured}/${g.ablated.frames} ablated frames`);
+  return parts.join(', ');
+}
+
+/**
+ * The GPU timeline split of a row (perf-frame-recorder.ts gpuSplit), base against ablated, as means per frame (the far cascade runs on 1 frame in 4, so a median hides it) with the medians
+ * after. pre = sceneManager.render entry to the first shadow call; shadow = first to last real shadow call (GPU time, plus any wait for the CPU to feed it); gap = shadow end (or entry when
+ * there is no shadow call) to the first later draw, which is where the CPU's scene walk lands as GPU idle time; main = that draw to the end. They add up to the whole span. Null when neither arm has a split.
+ */
+export function gpuSplitLine(context: Record<string, unknown>): string | null {
+  type S = { n: number; frames: number; mean: Record<string, number>; median: Record<string, number> };
+  const g = context.gpuSplit as { base?: S | null; ablated?: S | null } | undefined;
+  if (!g || !g.base || !g.ablated) return null;
+  const f = (x: number | undefined): string => (typeof x === 'number' ? x.toFixed(2) : '?');
+  const parts = ['pre', 'shadow', 'gap', 'main'].map((k) => `${k} ${f(g.base!.mean[k])} -> ${f(g.ablated!.mean[k])}`);
+  const med = ['pre', 'shadow', 'gap', 'main'].map((k) => `${f(g.base!.median[k])} -> ${f(g.ablated!.median[k])}`);
+  return `gpu split mean ms: ${parts.join(', ')}; medians ${med.join(' / ')}; stamps landed ${g.base.n}/${g.base.frames} base, ${g.ablated.n}/${g.ablated.frames} ablated frames`;
+}
+
+/**
+ * What the shadow pass handed the GPU per pass (the caster rows' tally; perf-ablate-lib shadowTallySummary): for each cascade and class the draws, the instances they carry,
+ * the triangles they submit (instances x triangles of the draw range), how many draws are alpha-tested, and how often the depth material and the geometry changed from one
+ * draw to the next. These are what the pass attempted, counted before a row drops anything. Counts are context, never cost. Null when the row carries no tally.
+ */
+export function shadowTallyLines(context: Record<string, unknown>): string[] {
+  const t = context.shadowTally as { passes: Record<string, number>; perPass: Record<string, Record<string, Record<string, number>>>; errors: number } | null | undefined;
+  if (!t) return [];
+  const out: string[] = [];
+  for (const cascade of Object.keys(t.perPass)) {
+    const parts = Object.entries(t.perPass[cascade]).map(([cls, v]) => `${cls} ${v.draws.toFixed(0)} draws ${v.instances.toFixed(0)} inst ${(v.triangles / 1000).toFixed(1)}k tris ${v.clip.toFixed(0)} clip ${v.matSwitches.toFixed(0)} matsw/${v.materials.toFixed(0)} mats/${v.maps.toFixed(0)} maps ${v.geoSwitches.toFixed(0)} geosw`);
+    out.push(`shadow ${cascade} per pass (${t.passes[cascade] ?? 0} passes): ${parts.join('; ')}`);
+  }
+  if (t.errors) out.push(`shadow tally: ${t.errors} draws could not be tallied`);
+  return out;
+}
+
+/**
+ * The one terminal line that says the GPU timeline split is unavailable, and why. The recorder keeps the reason in `context.gpuSplitWhy` (no-extension, no-queryCounterEXT,
+ * no-TIMESTAMP_EXT, counter-bits-N, probe-threw); without this line the summary just lacks the split line, which reads as "nothing to report". The recorder context is the same
+ * for every row of a session, so the first row that carries it speaks for all. Null when the split is available or no row recorded a context.
+ */
+export function gpuSplitUnavailableLine(r: Pick<AblateResult, 'ablations'>): string | null {
+  for (const row of Object.values(r.ablations)) {
+    const rc = (row.context as { recorderContext?: { gpuSplitTimer?: unknown; gpuSplitWhy?: unknown } } | undefined)?.recorderContext;
+    if (rc && rc.gpuSplitTimer === false) return `  gpu split unavailable (timestamp queries): ${typeof rc.gpuSplitWhy === 'string' ? rc.gpuSplitWhy : 'reason not recorded'}`;
+  }
+  return null;
 }
 
 /** One line per ablation (and the work-time floor), for the terminal. */
@@ -374,11 +466,25 @@ export function formatSummary(r: AblateResult): string[] {
     `  renderer ${formatRenderer(r.renderer)}`,
     `  base work ${r.baseWorkMs.toFixed(3)} ms/frame (median of the ${r.baseSlices} base slices' medians)`,
   ];
-  if (r.crowd) lines.push(`  crowd ${r.crowd.stationary ? 'stationary' : 'NOT STATIONARY (untrusted): ' + r.crowd.reasons.join('; ')} (${r.crowd.endCount}/${r.crowd.startCount} members, largest move ${r.crowd.maxMoveM.toFixed(2)} m)`);
+  if (r.options.gpuFlushAtBegin || r.options.gpuFlushAfterShadow) lines.push(`  GPU TIMER FLUSH ${[r.options.gpuFlushAtBegin ? 'at the query begin' : '', r.options.gpuFlushAfterShadow ? 'after every real shadow pass' : ''].filter(Boolean).join(' and ')} (gl.flush in every arm): the GPU numbers are NOT comparable with a run without the flag`);
+  const splitOff = gpuSplitUnavailableLine(r);
+  if (splitOff) lines.push(splitOff);
+  if (r.combat) lines.push(`  COMBAT scenario (not comparable with a standing crowd): ${r.combat.ok ? `a fight happened in every slice (engaged at least ${r.combat.engagedMin} within ${r.combat.rangeM} m, fewest base-slice chat lines ${r.combat.baseLinesMin})` : 'GATE FAILED (untrusted): ' + r.combat.reasons.join('; ')}`);
+  else if (r.crowd) lines.push(`  crowd ${r.crowd.stationary ? 'stationary' : 'NOT STATIONARY (untrusted): ' + r.crowd.reasons.join('; ')} (${r.crowd.endCount}/${r.crowd.startCount} members, largest move ${r.crowd.maxMoveM.toFixed(2)} m)`);
   for (const [name, row] of Object.entries(r.ablations)) {
     if (row.refused || !row.work) { lines.push(`  ${name.padEnd(18)} REFUSED${row.vacuous ? ' (vacuous: data, not an error)' : ''}: ${row.reason}`); continue; }
     const w = row.work;
+    if (row.meter) {
+      const k = row.meter.keys; const f = (x: number | null | undefined): string => (x === null || x === undefined ? '?' : x.toFixed(1));
+      const iv = row.meter.intervals.frameIntervalMs;
+      lines.push(`  ${name.padEnd(18)} OUTSIDE THE FRAME LOOP (work cannot see it): lines/s base ${f(k.linesPerSec?.base)} ablated ${f(k.linesPerSec?.ablated)}, ms inside the call per s base ${f(k.appendMsPerSec?.base)}, long frames (LoAF ms) base ${f(k.loafMs?.base)} ablated ${f(k.loafMs?.ablated)}, frame interval p50/p95 base ${f(iv.base.p50)}/${f(iv.base.p95)} ablated ${f(iv.ablated.p50)}/${f(iv.ablated.p95)} ms`);
+    }
     lines.push(`  ${name.padEnd(18)} delta ${w.deltaMs.toFixed(3)} ms  ci95 [${w.ci95[0].toFixed(3)}, ${w.ci95[1].toFixed(3)}]  floor ${w.floorMs.toFixed(3)}  ${w.verdict}${w.lowPower ? ' (low power)' : ''}  control ${row.control.reason}`);
+    const gl = gpuLine(row.context);
+    if (gl) lines.push(`  ${''.padEnd(18)} ${gl}`);
+    const sl = gpuSplitLine(row.context);
+    if (sl) lines.push(`  ${''.padEnd(18)} ${sl}`);
+    for (const tl of shadowTallyLines(row.context)) lines.push(`  ${''.padEnd(18)} ${tl}`);
   }
   return lines;
 }

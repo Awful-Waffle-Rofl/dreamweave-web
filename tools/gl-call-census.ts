@@ -6,7 +6,7 @@
  *
  * Attaches to a running game the way perf-ablate does (game-session's enterWorld, AC_ATTACH or --attach), reaches the scenario spot through
  * perf-scenario's gotoScenarioTask (the one pin implementation), injects the page instrument (tools/lib/gl-call-census.ts), records --frames frames,
- * restores every wrapped method, and writes <out-dir>/gl-census-<utc>.json (default /home/danie/perf-lab/probes) plus a printed table.
+ * restores every wrapped method, and writes <out-dir>/gl-census-<utc>.json (default ~/perf-lab/probes) plus a printed table.
  * Counts are context, never cost (docs/perf-lab.md section 1): they explain a CPU profile's submit time, they do not measure it. Run two
  * sessions that differ in one `--param` (for example `objbatch=0` and the default) to compare what the flag changes.
  *

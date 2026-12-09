@@ -2,7 +2,7 @@
  * DreamWeave quest tracker feed: the session glue between the wire (questTracker.ts) and the store
  * (questTrackerStore.ts). Pure apart from the injected `send` and `log`; main.ts hands it every connection event.
  *
- *  - subscribeOnce(): sends QuestTrackerSubscribe (opcode + buildSubscribe(2), the highest version this client parses) once per session; reset() re-arms it
+ *  - subscribeOnce(): sends QuestTrackerSubscribe (opcode + buildSubscribe(3), the highest version this client parses) once per session; reset() re-arms it
  *    (a disconnect or a teardown), so a reconnect or a relog subscribes again.
  *  - onConnectionEvent(): feed it messages IN SESSION ORDER; a generic 'message' event with the 0x4457000D opcode is
  *    parsed and applied. A parse error keeps the state and is logged once per session. A disconnect resets.
@@ -12,11 +12,13 @@
  *  - wireQuestTrackerSession(): the main.ts call sites (login complete, teardown, events) behind the edition gate.
  */
 import {
-  OP_DONE, OP_LIST, OP_LOG, OP_MARK_STEP, OP_RANDOM, OP_TRACK, OP_UNMARK_STEP, OP_UNTRACK, QUEST_TRACKER_REQUEST, QUEST_TRACKER_SUBSCRIBE, QUEST_TRACKER_UPDATE, QUEST_TRACKER_VERSION, QUEST_TRACKER_WIRE_VERSION,
-  buildRequest, buildSubscribe, parseQuestTrackerUpdate, type LogEntry, type QuestTrackerOp,
+  OP_CATALOG, OP_DONE, OP_LIST, OP_LOG, OP_MARK_STEP, OP_RANDOM, OP_STATUS, OP_TRACK, OP_UNMARK_STEP, OP_UNTRACK, QUEST_TRACKER_REQUEST, QUEST_TRACKER_SUBSCRIBE, QUEST_TRACKER_UPDATE, QUEST_TRACKER_VERSION, QUEST_TRACKER_WIRE_VERSION,
+  buildHashRequest, buildRequest, buildSubscribe, parseQuestTrackerUpdate, type LogEntry, type QuestTrackerOp,
 } from './questTracker.js';
 import { buildOpcodeMessage } from './feedMessage.js';
 import type { QuestTrackerStore } from './questTrackerStore.js';
+import { QuestCatalogClient, webCryptoDigest, type Digest } from './questCatalog.js';
+import { createCatalogCache, type CatalogCache } from './questCatalogCache.js';
 
 export interface QuestTrackerFeedDeps {
   store: QuestTrackerStore;
@@ -27,6 +29,10 @@ export interface QuestTrackerFeedDeps {
   nowMs?: () => number;
   /** Schedules a one-shot callback and returns its canceller. Defaults to setTimeout; tests inject a fake. Used to resume a stalled paged list. */
   schedule?: (fn: () => void, ms: number) => () => void;
+  /** Where the verified v3 catalog is kept between visits. Defaults to IndexedDB (memory when the page has none). */
+  catalogCache?: CatalogCache;
+  /** SHA-256 for the catalog hash check. Defaults to WebCrypto. */
+  digest?: Digest;
 }
 
 /** A paged list walk the limiter cuts short waits for the window and tries again this many times before it gives up (still reported stalled). */
@@ -58,8 +64,22 @@ export class QuestTrackerFeed {
   /** An in-flight requestList: 'v2' waits for the single op 8 reply; a paged assembly holds the pages so far. */
   private listing: { mode: 'v2' } | PagedListing | null = null;
   private cancelResume: (() => void) | null = null;
+  /** The v3 catalog and status client (idle until the Quest List is opened on a version 3 session). */
+  readonly catalog: QuestCatalogClient;
 
-  constructor(private readonly deps: QuestTrackerFeedDeps) {}
+  constructor(private readonly deps: QuestTrackerFeedDeps) {
+    this.catalog = new QuestCatalogClient({
+      cache: deps.catalogCache ?? createCatalogCache(deps.log),
+      digest: deps.digest ?? webCryptoDigest,
+      nowMs: () => (deps.nowMs ?? Date.now)(),
+      sendCatalogRequest: (hash) => this.requestHash(OP_CATALOG, hash),
+      sendStatusRequest: (hash) => this.requestHash(OP_STATUS, hash),
+      onEntries: (entries) => { deps.store.setListStalled(false); deps.store.setFullLog(entries); },
+      onFailed: () => deps.store.setListStalled(true),
+      log: deps.log,
+      schedule: (fn, ms) => (deps.schedule ?? scheduleTimeout)(fn, ms),
+    });
+  }
 
   get isSubscribed(): boolean { return this.subscribed; }
 
@@ -86,12 +106,21 @@ export class QuestTrackerFeed {
     const r = parseQuestTrackerUpdate(m.payload as Uint8Array);
     if (r.ok) {
       const msg = r.msg;
+      if (msg.kind === 'catalogState' || msg.kind === 'catalogChunk' || msg.kind === 'status') {
+        this.deps.store.noteWireVersion(msg.version);
+        if (msg.kind === 'catalogState') this.catalog.onCatalogState(msg);
+        else if (msg.kind === 'catalogChunk') this.catalog.onChunk(msg);
+        else this.catalog.onStatus(msg);
+        return true;
+      }
       // An op 8 reply is the whole catalog as page 0 of 1: it goes to fullLog only and never replaces the paged log state.
       if (msg.kind === 'log' && this.listing?.mode === 'v2' && isWholeCatalog(msg.page, msg.pages)) this.onLogReply(msg.page, msg.pages, msg.entries);
       else {
         this.deps.store.apply(msg);
         if (msg.kind === 'log') this.onLogReply(msg.page, msg.pages, msg.entries);
-        else if (msg.kind === 'disabled') this.dropList();
+        else if (msg.kind === 'disabled') { this.dropList(); this.catalog.disable(); }
+        // The character's state moved: the v3 list asks for a fresh status (at most once a second).
+        else if ((msg.kind === 'tracker' || msg.kind === 'started') && msg.version >= 3) this.catalog.requestStatus();
       }
     } else if (!this.errorLogged) {
       this.errorLogged = true;
@@ -122,6 +151,13 @@ export class QuestTrackerFeed {
    * abandoned (fullLog keeps its previous value), and the next requestList starts over.
    */
   requestList(): boolean {
+    if (this.deps.store.wireVersion === 3) {
+      // v3: the catalog comes from the cache and the server (op 9), the status from op 10; both through the catalog client.
+      if (!this.subscribed) return false;
+      this.dropList(); // clears listStalled: a Retry shows "Loading" again
+      void this.catalog.open();
+      return true;
+    }
     const v2 = this.deps.store.wireVersion === 2;
     this.dropList();
     const sent = v2 ? this.request(OP_LIST, 0, '') : this.request(OP_LOG, 0, '');
@@ -183,22 +219,36 @@ export class QuestTrackerFeed {
     this.deps.store.setListStalled(false);
   }
 
+  /** The Quest List window closed: stop status refreshes and retries (the verified catalog stays cached). */
+  closeList(): void { this.catalog.pause(); }
+
   /** The session ended (disconnect, logout, world exit): clear the store and re-arm the subscribe. */
   reset(): void {
     this.subscribed = false;
     this.errorLogged = false;
     this.sentAt.length = 0;
     this.dropList();
+    this.catalog.reset();
     this.deps.store.clear();
+  }
+
+  /** Op 9 or 10 with a hash tail. Never sent unless the negotiated version is 3: an older server drops them. */
+  private requestHash(op: typeof OP_CATALOG | typeof OP_STATUS, hash: string): boolean {
+    if (!this.subscribed || this.deps.store.wireVersion !== 3) return false;
+    return this.sendLimited(buildOpcodeMessage(QUEST_TRACKER_REQUEST, buildHashRequest(op, hash)), op);
   }
 
   private request(op: QuestTrackerOp, page: number, questId: string): boolean {
     if (!this.subscribed) return false;
+    return this.sendLimited(buildRequestMessage(op, page, questId), op);
+  }
+
+  private sendLimited(message: Uint8Array, op: QuestTrackerOp): boolean {
     const now = (this.deps.nowMs ?? Date.now)();
     while (this.sentAt.length > 0 && now - this.sentAt[0] >= REQUEST_WINDOW_MS) this.sentAt.shift();
     if (this.sentAt.length >= REQUEST_LIMIT) return false;
     try {
-      this.deps.send(buildRequestMessage(op, page, questId));
+      this.deps.send(message);
     } catch (e) {
       this.deps.log(`quest tracker: request ${op} failed: ${e instanceof Error ? e.message : String(e)}`);
       return false;

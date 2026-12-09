@@ -4,7 +4,7 @@
   "at": "2026-12-05T09:17:47.385Z",
   "hypothesis": "Double-sided opaque sub-meshes of overridden server objects (NPCs) force shader program and cull-state switches inside one object; emitting reversed-winding copies onto one front-side program cuts object program changes 141 -> 37 at the town view for +11.6% object triangles, pixels identical.",
   "evidence": [
-    "/home/danie/perf-lab/runs/town-40fps-2/ablate.json objects.hidden -4.95 ms (render.submit -4.675)",
+    "~/perf-lab/runs/town-40fps-2/ablate.json objects.hidden -4.95 ms (render.submit -4.675)",
     "tools/probe-one-program.ts on origin/perf/object-one-program b264fe18: main-pass program changes 333 -> 229, object draws 578 -> 564"
   ],
   "branch": "origin/perf/object-one-program",

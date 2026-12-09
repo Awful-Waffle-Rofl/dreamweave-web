@@ -7,7 +7,7 @@
  * The page must come from a build made with ACJS_THREE_COUNTERS=1 (tools/lib/three-counters.ts injects counters into three.module.js; window.__threeCounters
  * is its ring of the last 120 frames). A normal build has no such object and the probe refuses (exit 3). It attaches the way gl-call-census and perf-ablate
  * do (game-session's enterWorld, AC_ATTACH or --attach), reaches the scenario spot through perf-scenario's gotoScenarioTask, waits for --frames frames of
- * counters, and writes <out-dir>/three-census-<utc>.json (default /home/danie/perf-lab/probes) with the raw frames and the summary, plus a printed table.
+ * counters, and writes <out-dir>/three-census-<utc>.json (default ~/perf-lab/probes) with the raw frames and the summary, plus a printed table.
  * Counts are context, never cost (docs/perf-lab.md section 1): the hooks add work of their own, so a counter build's frame times mean nothing. Run two
  * sessions that differ in one `--param` (for example `objbatch=0` and the default) to compare what the flag changes.
  *

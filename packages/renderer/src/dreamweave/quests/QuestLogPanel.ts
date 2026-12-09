@@ -24,6 +24,12 @@ const MIN_W = 300;
 const MIN_H = 220;
 /** How long the whole-log request may stay unanswered before the paged page (if one arrived) is shown instead. */
 export const QUEST_LIST_WAIT_MS = 2500;
+/** The Quest List draws its first this many rows and appends another page each time the scroll comes near the end (a catalog is 1,000+ guides). */
+export const LIST_PAGE_ROWS = 60;
+/** How far from the end of the list (px) the next page is appended. */
+export const LIST_APPEND_MARGIN_PX = 300;
+/** A search keystroke is applied after this quiet time; Enter or an emptied box applies at once. */
+export const SEARCH_DEBOUNCE_MS = 120;
 
 /** What the list needs from the store: the whole log, the server clock, and the tracker's quest ('' none, undefined trust flags). */
 export interface ListSource { entries: readonly LogEntry[]; serverNowUnix: number; trackedId?: string }
@@ -51,6 +57,8 @@ export interface QuestLogPanelDeps {
   placeFor?(w: number, h: number): { x: number; y: number } | null;
   /** The shared window-opacity options (the two chat opacity options, present once set). Absent: fully opaque. */
   windowOpacity?(): ChatOpacityOptions;
+  /** The window closed (the x, the toggle, Disabled or the end of the session): the feed stops refreshing the v3 status. */
+  onClose?(): void;
 }
 
 function css(): string {
@@ -76,6 +84,9 @@ ${r} .dwql-pill.dwql-red{border-color:#8a3a30;background:rgba(138,58,48,.25);col
 ${r} .dwql-tracking{color:#e4cc83;font-size:12px;white-space:nowrap}
 ${r} .dwql-btn{background:#16140a;color:#e4cc83;border:1px solid #c9a04a;border-radius:6px;padding:3px 8px;font:inherit;font-size:12px;cursor:pointer}
 ${r} .dwql-btn:disabled{opacity:.4;cursor:default}
+${r} .dwql-rewards{margin-top:2px;color:#b9ae8a;font-size:11px}
+${r} .dwql-reward{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding-left:8px}
+${r} .dwql-reward-note,${r} .dwql-reward-hint{font-style:italic;padding-left:8px}
 ${r} .dwql-note{color:#b9ae8a;padding:6px 0}
 ${r} .dwql-tabs{display:flex;gap:4px;border-bottom:1px solid #2a2614}
 ${r} .dwql-tab{background:none;border:0;border-bottom:2px solid transparent;color:#b9ae8a;font:inherit;padding:3px 8px;cursor:pointer}
@@ -110,6 +121,11 @@ export class QuestLogPanel {
   private prefs: ListPrefs = { ...DEFAULT_LIST_PREFS };
   private showCompleted = false;
   private search = '';
+  private searchTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Rows drawn so far (the first page, grown by scrolling); reset by a new search, tab or filter. */
+  private renderLimit = LIST_PAGE_ROWS;
+  /** Row elements by quest id with the signature they were built from: a redraw reuses an element whose row did not change. */
+  private rowCache = new Map<string, { sig: string; el: HTMLElement }>();
   private listView: ListView | null = null;
   private grip: HTMLElement | null = null;
   private opacity: WindowOpacity | null = null;
@@ -154,6 +170,8 @@ export class QuestLogPanel {
     this.prefs = this.deps.loadPrefs?.() ?? { ...DEFAULT_LIST_PREFS };
     this.showCompleted = false;
     this.search = '';
+    this.renderLimit = LIST_PAGE_ROWS;
+    this.rowCache.clear();
     this.host.appendChild(root);
     this.root = root;
     // Background alpha only (text, buttons and borders stay opaque); hover and focus pick the active value.
@@ -175,6 +193,9 @@ export class QuestLogPanel {
   }
 
   close(): void {
+    if (this.root) this.deps.onClose?.();
+    if (this.searchTimer !== null) { clearTimeout(this.searchTimer); this.searchTimer = null; }
+    this.rowCache.clear(); // detached row trees would otherwise stay referenced until the next open
     this.root?.remove();
     this.root = null;
     this.opacity = null;
@@ -249,6 +270,7 @@ export class QuestLogPanel {
     this.render(build());
   }
 
+  private renderedRows = 0;
   private waitedOut = false;
   private stalled = false;
 
@@ -370,6 +392,7 @@ export class QuestLogPanel {
         if (this.prefs.tab === t) return;
         this.prefs = { ...this.prefs, tab: t };
         this.deps.savePrefs?.({ ...this.prefs });
+        this.renderLimit = LIST_PAGE_ROWS;
         this.redrawList();
       });
       return b;
@@ -381,12 +404,26 @@ export class QuestLogPanel {
     search.type = 'text';
     search.className = 'dwql-search';
     search.placeholder = 'Search quests';
-    search.addEventListener('input', () => { this.search = search.value; this.redrawList(); });
+    const applySearch = (): void => {
+      if (this.searchTimer !== null) { clearTimeout(this.searchTimer); this.searchTimer = null; }
+      if (this.search === search.value) return;
+      this.search = search.value;
+      this.renderLimit = LIST_PAGE_ROWS;
+      this.redrawList();
+    };
+    // Typing waits for a pause (a rebuild per keystroke is wasted work); emptying the box or pressing Enter applies at once.
+    search.addEventListener('input', () => {
+      if (this.searchTimer !== null) clearTimeout(this.searchTimer);
+      if (search.value === '') { applySearch(); return; }
+      this.searchTimer = setTimeout(applySearch, SEARCH_DEBOUNCE_MS);
+    });
+    search.addEventListener('keydown', (ev) => { if ((ev as KeyboardEvent).key === 'Enter') applySearch(); });
     const hide = this.doc.createElement('input');
     hide.type = 'checkbox';
     hide.addEventListener('change', () => {
       this.prefs = { ...this.prefs, hideAbove: hide.checked };
       this.deps.savePrefs?.({ ...this.prefs });
+      this.renderLimit = LIST_PAGE_ROWS;
       this.redrawList();
     });
     const check = this.el('label', 'dwql-check');
@@ -394,9 +431,26 @@ export class QuestLogPanel {
     const controls = this.el('div', 'dwql-controls');
     controls.append(search, check);
     const body = this.el('div', 'dwql-body');
+    // Near the end of the drawn rows: draw the next page (the rows already drawn are reused, so this only adds).
+    body.addEventListener('scroll', () => {
+      if (this.renderedRows >= this.totalRows()) return;
+      if (body.scrollTop + body.clientHeight < body.scrollHeight - LIST_APPEND_MARGIN_PX) return;
+      this.renderLimit += LIST_PAGE_ROWS;
+      this.redrawList();
+    });
+    // End jumps to the last match: draw every remaining page first, then scroll to the bottom.
+    body.addEventListener('keydown', (ev) => {
+      if ((ev as KeyboardEvent).key !== 'End' || (ev.target as HTMLElement).tagName === 'INPUT') return;
+      ev.preventDefault();
+      this.renderLimit = Math.max(this.renderLimit, this.totalRows());
+      this.redrawList();
+      body.scrollTop = body.scrollHeight;
+    });
     root.replaceChildren(this.titleBar(), head, tabRow, controls, body, this.gripEl());
     return { level, tabs, search, hide, body };
   }
+
+  private totalRows(): number { return this.listView ? this.listView.groups.reduce((n, g) => n + g.rows.length, 0) : 0; }
 
   private redrawList(): void {
     if (this.root && this.lastSrc) { this.lastSig = ''; this.renderList(this.root, this.lastSrc); }
@@ -409,7 +463,7 @@ export class QuestLogPanel {
       hideAbove: this.prefs.hideAbove, showCompleted: this.showCompleted, search: this.search,
     });
     this.listView = view;
-    const sig = JSON.stringify([view, this.prefs.tab, this.prefs.hideAbove]);
+    const sig = JSON.stringify([view, this.prefs.tab, this.prefs.hideAbove, this.renderLimit]);
     if (sig === this.lastSig && this.shell) return;
     this.lastSig = sig;
     const sh = this.shell ?? (this.shell = this.buildShell(root));
@@ -420,10 +474,24 @@ export class QuestLogPanel {
     sh.hide.checked = this.prefs.hideAbove;
     const scroll = sh.body.scrollTop;
     const nodes: HTMLElement[] = [];
+    const used = new Map<string, { sig: string; el: HTMLElement }>();
+    let budget = this.renderLimit;
     for (const g of view.groups) {
-      nodes.push(this.el('div', 'dwql-group', `${g.label}  ${g.count}`));
-      for (const r of g.rows) nodes.push(this.buildListRow(r));
+      let headed = false;
+      for (const r of g.rows) {
+        // Past the page, only the tracked quest's row is still drawn (with its group header), so the player always sees it.
+        if (budget <= 0 && !r.tracked) continue;
+        if (!headed) { nodes.push(this.el('div', 'dwql-group', `${g.label}  ${g.count}`)); headed = true; }
+        if (budget > 0) budget--;
+        const rsig = JSON.stringify(r);
+        const hit = this.rowCache.get(r.questId);
+        const entry = hit && hit.sig === rsig ? hit : { sig: rsig, el: this.buildListRow(r) };
+        used.set(r.questId, entry);
+        nodes.push(entry.el);
+      }
     }
+    this.rowCache = used;
+    this.renderedRows = this.renderLimit - budget; // rows drawn by budget; a tracked row drawn past the page is extra
     if (view.groups.length === 0 && view.completedCount === 0) nodes.push(this.el('div', 'dwql-note', LIST_EMPTY_TEXT));
     if (view.completedCount > 0) {
       const b = this.btn(this.showCompleted ? 'Hide completed' : `Show completed (${view.completedCount})`, () => {
@@ -433,8 +501,26 @@ export class QuestLogPanel {
       b.className = 'dwql-btn dwql-completed-toggle';
       nodes.push(b);
     }
+    // Moving nodes drops focus; a reused row keeps its button, so put focus back on it (keyboard navigation survives a refresh).
+    const active = this.doc.activeElement as HTMLElement | null;
+    const inBody = !!active && active !== this.doc.body && sh.body.contains(active);
+    const activeRowId = inBody ? (active!.closest('.dwql-row') as HTMLElement | null)?.dataset.questId : undefined;
+    const activeToggle = inBody && active!.classList.contains('dwql-completed-toggle');
     sh.body.replaceChildren(...nodes);
+    if (inBody && this.doc.activeElement !== active) {
+      // A reused element is focused again as it is; a rebuilt row or toggle gets focus on its matching control.
+      if (sh.body.contains(active!)) active!.focus();
+      else if (activeRowId !== undefined) {
+        const row = [...sh.body.querySelectorAll<HTMLElement>('.dwql-row')].find((r) => r.dataset.questId === activeRowId);
+        row?.querySelector<HTMLElement>('button')?.focus();
+      } else if (activeToggle) sh.body.querySelector<HTMLElement>('.dwql-completed-toggle')?.focus();
+    }
     sh.body.scrollTop = scroll;
+    // A page that does not overflow the box by the margin can never fire a scroll event: draw the next page until it does or all rows are drawn.
+    if (sh.body.clientHeight > 0 && this.renderedRows < this.totalRows() && sh.body.scrollHeight - sh.body.clientHeight < LIST_APPEND_MARGIN_PX) {
+      this.renderLimit += LIST_PAGE_ROWS;
+      this.redrawList();
+    }
   }
 
   private buildListRow(r: ListRowView): HTMLElement {
@@ -448,6 +534,13 @@ export class QuestLogPanel {
     if (r.exclusive) sub.appendChild(this.el('span', 'dwql-chip', 'Exclusive'));
     sub.appendChild(this.el('span', 'dwql-subtext', r.subText));
     info.appendChild(sub);
+    if (r.rewardLines.length > 0 || r.rewardNote) {
+      const rw = this.el('div', 'dwql-rewards');
+      for (const line of r.rewardLines) rw.appendChild(this.el('div', 'dwql-reward', line));
+      if (r.rewardNote) rw.appendChild(this.el('div', 'dwql-reward dwql-reward-note', r.rewardNote));
+      if (r.rewardHint) rw.appendChild(this.el('div', 'dwql-reward-hint', r.rewardHint));
+      info.appendChild(rw);
+    }
     row.appendChild(info);
     if (r.pillText) row.appendChild(this.el('span', r.pillRed ? 'dwql-pill dwql-red' : 'dwql-pill', r.pillText));
     if (r.tracked) row.appendChild(this.el('span', 'dwql-tracking', 'Tracking'));

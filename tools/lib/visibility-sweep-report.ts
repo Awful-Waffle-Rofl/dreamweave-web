@@ -3,8 +3,8 @@
  * asset, no script). Pure functions over SweepFile; tests/verify-visibility-sweep-lib.ts pins the shape.
  */
 import {
-  MS_PER_90_DRAWS, REASON, REASON_LABEL, REASON_NAMES, WASTE_CODES, WHY_NAMES,
-  type GpuInfo, type PassRecord, type PoseRecord, type ReasonName, type SweepAggregate, type SweepRound, type UnjudgedPass, type Why5Sample,
+  FLAG, MS_PER_90_DRAWS, REASON, TAGGED_ANY, comparePopulation, REASON_LABEL, REASON_NAMES, WASTE_CODES, WHY_NAMES,
+  type GpuInfo, type ObjectTable, type PassRecord, type PoseRecord, type ReasonName, type SweepAggregate, type SweepRound, type UnjudgedPass, type Why5Sample,
 } from './visibility-sweep-lib.ts';
 
 /** One pose as kept in the file: everything but the per-draw rows, which are optional (they dominate the size). */
@@ -83,7 +83,12 @@ export interface LocationResult {
   candidates: { tested: number; found: number; road: number };
   positionsUsed: number;
   teleportFailures: number;
-  /** Trust is decided here, per location: poses were captured, the location was not aborted, and at least TRUSTED_SHARE of the poses held every control. */
+  /**
+   * The location's own row: a town's or dungeon's is its OUTDOOR group, and `indoor` is a separate group beside it. A PINNED location has no outdoor group, so its row
+   * IS its indoor group: every field from `trusted` to `aggregateAll` below (and `candidates`, `positionsUsed`, `want`) reads the same as `indoor`'s, `aggregate` is the
+   * same object, and the two are NOT additive (16 poses, not 32). A reader that wants the outdoor numbers must skip `kind === 'pinned'` (or check that the location has
+   * outdoor poses): recovery-map summarize.js did. SweepFile.schema stays 1, because the shape is unchanged; only a pinned row's meaning changed.
+   */
   trusted: boolean;
   posesCaptured: number;
   posesTrusted: number;
@@ -173,6 +178,25 @@ function sideBySideHtml(trusted: SweepAggregate, all: SweepAggregate | undefined
 }
 
 /** Console lines for one location. */
+/**
+ * Footnotes every location group whose scene population differs from the baseline sweep file's (F6): two arms of an A/B must have looked at the same crowd, or their draw
+ * and GPU numbers say nothing about the switch. Notes land in the location's (or group's) own notes, so the summary and the HTML both carry them. Returns the notes added.
+ */
+export function applyPopulationBaseline(results: LocationResult[], baseline: SweepFile): string[] {
+  const added: string[] = [];
+  for (const l of results) {
+    const b = baseline.locations.find((x) => x.name === l.name);
+    if (!b) { const m = `${l.name}: not in the baseline file, the population was not compared`; l.notes.push(m); added.push(m); continue; }
+    const groups: Array<[string, SweepAggregate | undefined, SweepAggregate | undefined, string[]]> = [['', b.aggregate, l.aggregate, l.notes]];
+    if (l.indoor && b.indoor) groups.push(['indoor ', b.indoor.aggregate, l.indoor.aggregate, l.indoor.notes]);
+    for (const [label, ba, ca, notes] of groups) {
+      if (label === '' && l.kind === 'pinned') continue; // a pinned row IS its indoor group
+      for (const d of comparePopulation(ba?.population, ca?.population)) { const m = `${l.name}: POPULATION MISMATCH vs the baseline (${label}poses), arms are not comparable: ${d}`; notes.push(m); added.push(m); }
+    }
+  }
+  return added;
+}
+
 export function formatLocationSummary(l: LocationResult): string[] {
   const a = l.aggregate;
   const out: string[] = [];
@@ -291,11 +315,15 @@ function indoorConsole(l: LocationResult): string[] {
   if (!g) return [];
   const t = indoorTotals(l.poses);
   const out: string[] = [];
-  out.push(`-- indoor poses (inside env cells): ${g.trusted ? 'TRUSTED' : 'NOT TRUSTED'}${g.aborted ? ' (ABORTED: ' + g.aborted + ')' : ''}; ${g.posesTrusted}/${g.posesCaptured} trusted; ${g.positionsUsed} positions; env cells found ${g.candidates.found} of ${g.candidates.tested}; GPU time measured on ${t.gpuPoses} of ${t.poses} poses${t.gpuPoses === 0 ? ' (EXT_disjoint_timer_query_webgl2 unavailable or unanswered)' : ''}`);
+  const pinned = l.kind === 'pinned';
+  if (pinned) out.push(`-- indoor poses (inside env cells; the poses of the row above, whose trust and numbers are not repeated): GPU time measured on ${t.gpuPoses} of ${t.poses} poses${t.gpuPoses === 0 ? ' (EXT_disjoint_timer_query_webgl2 unavailable or unanswered)' : ''}`);
+  else out.push(`-- indoor poses (inside env cells): ${g.trusted ? 'TRUSTED' : 'NOT TRUSTED'}${g.aborted ? ' (ABORTED: ' + g.aborted + ')' : ''}; ${g.posesTrusted}/${g.posesCaptured} trusted; ${g.positionsUsed} positions; env cells found ${g.candidates.found} of ${g.candidates.tested}; GPU time measured on ${t.gpuPoses} of ${t.poses} poses${t.gpuPoses === 0 ? ' (EXT_disjoint_timer_query_webgl2 unavailable or unanswered)' : ''}`);
   for (const k of t.byKind) out.push(`   ${k.kind} passes: ${k.passes}, draws ${f1(k.draws / Math.max(1, t.poses))} and triangles ${f1(k.tris / Math.max(1, t.poses))} per pose, GPU ${msText(k.ms)} ms mean, judged ${k.judged} of ${k.passes}`);
   out.push(`   unjudged passes: ${t.unjudged.passes} (${t.unjudged.draws} draws, ${t.unjudged.tris} triangles of the game's own)${t.unjudged.reasons.length ? '; ' + t.unjudged.reasons.map(([r, n]) => `${n}x ${r}`).join('; ') : ''}`);
-  out.push(...sideBySideLines(g.aggregate, g.aggregateAll, '   '));
-  out.push(`   submitted draws per pose: mean ${f1(g.aggregate.drawsMean)}; wasted (zero in the final image): mean ${f1(g.aggregate.wastedMean)}, p90 ${f1(g.aggregate.wastedP90)}`);
+  if (!pinned) {
+    out.push(...sideBySideLines(g.aggregate, g.aggregateAll, '   '));
+    out.push(`   submitted draws per pose: mean ${f1(g.aggregate.drawsMean)}; wasted (zero in the final image): mean ${f1(g.aggregate.wastedMean)}, p90 ${f1(g.aggregate.wastedP90)}`);
+  }
   out.push('   | rank | pose | cell | GPU ms | draws | tris | wasted | unjudged draws | draws/tris by category |');
   rankIndoorPoses(l.poses, 10).forEach((r, i) => out.push(`   | ${i + 1} | pos ${r.pose.posIndex} yaw ${r.pose.yawDeg}${r.pose.trusted ? '' : ' UNTRUSTED'} | 0x${r.pose.cellId.toString(16)} | ${msText(r.ms, r.pose.gpu?.status)} | ${r.draws} | ${r.tris} | ${r.wasted} | ${r.unjudgedDraws} | ${catText(r.categories)} |`));
   for (const n of g.notes) out.push(`   note: ${n}`);
@@ -308,11 +336,15 @@ function indoorHtml(l: LocationResult): string {
   const t = indoorTotals(l.poses);
   const h: string[] = [];
   h.push(`<h3>Indoor poses: views from inside buildings</h3>`);
-  h.push(`<p>${g.trusted ? 'TRUSTED' : '<span class="bad">NOT TRUSTED' + (g.aborted ? ' (aborted: ' + esc(g.aborted) + ')' : '') + '</span>'}: ${g.posesTrusted} of ${g.posesCaptured} indoor poses trusted (${pct(g.trustedShare * 100)}), ${g.positionsUsed} positions x ${g.want.yaws} yaws; env cells with a standing point: ${g.candidates.found} of ${g.candidates.tested}. GPU time measured on ${t.gpuPoses} of ${t.poses} poses${t.gpuPoses === 0 ? ' (<b>unavailable</b>: EXT_disjoint_timer_query_webgl2 missing, disjoint or unanswered on this machine)' : ''}.</p>`);
-  h.push(`<p class="big">Submitted draws per indoor pose <b>${f1(g.aggregate.drawsMean)}</b>; zero in the final image <b>${f1(g.aggregate.wastedMean)}</b> on average (p50 ${f1(g.aggregate.wastedP50)}, p90 ${f1(g.aggregate.wastedP90)}), counted over the judged passes only.</p>`);
-  h.push(sideBySideHtml(g.aggregate, g.aggregateAll));
-  h.push(bucketChartSvg(g.aggregate));
-  h.push(table(['bucket', 'mean draws/pose', 'p50', 'p90', 'max', 'poses with any'], g.aggregate.buckets.map((b) => [b.label, f1(b.mean), f1(b.p50), f1(b.p90), f1(b.max), b.poses]), [1, 2, 3, 4, 5]));
+  // A pinned location's own row IS its indoor group (the same object), so the trust line, totals, chart and bucket table above would be printed twice: only what the headline lacks (passes, ranking) follows.
+  if (l.kind === 'pinned') h.push(`<p>GPU time measured on ${t.gpuPoses} of ${t.poses} poses${t.gpuPoses === 0 ? ' (<b>unavailable</b>: EXT_disjoint_timer_query_webgl2 missing, disjoint or unanswered on this machine)' : ''}.</p>`);
+  else {
+    h.push(`<p>${g.trusted ? 'TRUSTED' : '<span class="bad">NOT TRUSTED' + (g.aborted ? ' (aborted: ' + esc(g.aborted) + ')' : '') + '</span>'}: ${g.posesTrusted} of ${g.posesCaptured} indoor poses trusted (${pct(g.trustedShare * 100)}), ${g.positionsUsed} positions x ${g.want.yaws} yaws; env cells with a standing point: ${g.candidates.found} of ${g.candidates.tested}. GPU time measured on ${t.gpuPoses} of ${t.poses} poses${t.gpuPoses === 0 ? ' (<b>unavailable</b>: EXT_disjoint_timer_query_webgl2 missing, disjoint or unanswered on this machine)' : ''}.</p>`);
+    h.push(`<p class="big">Submitted draws per indoor pose <b>${f1(g.aggregate.drawsMean)}</b>; zero in the final image <b>${f1(g.aggregate.wastedMean)}</b> on average (p50 ${f1(g.aggregate.wastedP50)}, p90 ${f1(g.aggregate.wastedP90)}), counted over the judged passes only.</p>`);
+    h.push(sideBySideHtml(g.aggregate, g.aggregateAll));
+    h.push(bucketChartSvg(g.aggregate));
+    h.push(table(['bucket', 'mean draws/pose', 'p50', 'p90', 'max', 'poses with any'], g.aggregate.buckets.map((b) => [b.label, f1(b.mean), f1(b.p50), f1(b.p90), f1(b.max), b.poses]), [1, 2, 3, 4, 5]));
+  }
   h.push('<h4>Passes by kind (all indoor poses)</h4>');
   h.push(table(['pass kind', 'passes', 'draws per pose', 'triangles per pose', 'GPU ms (mean of measured)', 'judged'], t.byKind.map((k) => [k.kind, k.passes, f1(k.draws / Math.max(1, t.poses)), f1(k.tris / Math.max(1, t.poses)), msText(k.ms), `${k.judged} of ${k.passes}`]), [1, 2, 3, 4, 5]));
   h.push(`<h4>Unjudged passes</h4><p>${t.unjudged.passes} passes could not be replayed faithfully: ${t.unjudged.draws} draws and ${t.unjudged.tris} triangles the game drew in them, counted here and in the ranking, left out of every waste number${t.unjudged.reasons.length ? '. By reason: ' + esc(t.unjudged.reasons.map(([r, n]) => `${n}x ${r}`).join('; ')) : ''}.</p>`);
@@ -396,6 +428,27 @@ export function renderSweepHtml(file: SweepFile): string {
 // Pose summaries
 
 /** Fold a captured pose into its file form. `keepRows` keeps the raw draw rows. */
+/**
+ * A dry tag (userData.dwWouldCull: a draw some rule WOULD hide) on a draw that reached a pixel of the final image is a false cull of that rule. One note line for a
+ * group's poses, or null when there is none: the count, the poses, and the draws that are not LEQUAL precision suspects by name (a suspect is a draw the sweep read
+ * visible only through its precision rescue, so it is named as such and never hidden). `label` is the group's prefix ('indoor ' or '').
+ */
+export function describeFalseCulls(location: string, label: string, mine: readonly PoseRecord[], table: ObjectTable): string | null {
+  const tv: Array<{ pose: number; pass: number; name: string; sub: string; precision: boolean; detail: string }> = [];
+  for (const p of mine) for (const q of p.rounds) for (const row of q.rows) {
+    if (!(row[3] & TAGGED_ANY) || row[2] !== REASON.visible) continue;
+    const o = table.objects[row[0]];
+    // A mesh with no name of its own is still findable: its parent path, where it sits (world x y z) and how big its bound is, and its material.
+    const m = table.materials[row[1]];
+    const at = o ? o.pos.map((v) => Math.round(v * 10) / 10).join(' ') : '?';
+    const detail = o ? `path ${o.p.join('/') || '-'}, kind ${o.k}, at ${at}, radius ${row[5]}, material ${m ? m.type : '?'}` : 'no object entry';
+    tv.push({ pose: p.index, pass: q.pass?.index ?? 0, name: o ? (o.n || '(unnamed)') : '?', sub: o ? (table.subsystems[o.s] ?? '?') : '?', precision: (row[3] & FLAG.precision) !== 0, detail });
+  }
+  if (tv.length === 0) return null;
+  const hard = tv.filter((t) => !t.precision);
+  return `${location}: DRY TAGS ON VISIBLE DRAWS (false culls): ${tv.length} tagged draws reached a pixel of the final image, in ${new Set(tv.map((t) => t.pose)).size} of ${mine.length} ${label}poses; ${tv.length - hard.length} of them are LEQUAL precision suspects; ${hard.length ? `not suspects: ${hard.slice(0, 8).map((t) => `${t.name} [${t.sub}] pose ${t.pose} pass ${t.pass} (${t.detail})`).join(', ')}` : 'none else'}`;
+}
+
 export function summarizePose(p: PoseRecord, camera: PoseSummary['camera'], keepRows: boolean): PoseSummary {
   const r = p.rounds[0];
   const codes = new Array(REASON_NAMES.length).fill(0) as number[];

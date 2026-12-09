@@ -131,9 +131,10 @@ export async function runPrepTask(page: RealmPage, prep: readonly string[], log:
  * may not exist there, so `homeTeleport` (a full `@teleloc` command for a retail location) is sent afterwards, best effort and not verified. The chat tap is
  * removed on every path.
  */
-export async function restoreRealmTask(page: RealmPage, opts: { log?: (s: string) => void; homeTeleport?: string; switchTimeoutMs?: number; now?: () => number } = {}): Promise<RealmReading> {
+export async function restoreRealmTask(page: RealmPage, opts: { log?: (s: string) => void; homeTeleport?: string; switchTimeoutMs?: number; now?: () => number; /** Sent BEFORE `@attackable on`: what a combat scenario's prep changed beyond attackability (`@ungod`, combat-gate COMBAT_RESTORE). */ before?: readonly string[] } = {}): Promise<RealmReading> {
   const log = opts.log ?? (() => undefined);
   try {
+    if (opts.before?.length) await runPrepTask(page, opts.before, log);
     await runPrepTask(page, ['@attackable on'], log);
     const r = await enterRealmTask(page, 0, { log, switchTimeoutMs: opts.switchTimeoutMs, now: opts.now });
     if (opts.homeTeleport) { log(`[restore] ${opts.homeTeleport}`); await page.evaluate(sendJs(opts.homeTeleport)); await page.waitForTimeout(PREP_GAP_MS); }

@@ -26,9 +26,9 @@ import {
   DEFAULT_MIN_AA_PAIRS, MIN_BOOTSTRAP_ITERS, MIN_SESSIONS_PER_ARM, compareArms, diffOfMedians, median, mulberry32, noiseFloor, sessionMedians,
 } from './perf-stats.ts';
 import {
-  type FrameRecording, type RecordedFrame, costOf, gpuSummary, installFrameRecorderTask, readFrameRecorderTask, resetFrameRecorderTask, uninstallFrameRecorderTask,
+  type FrameRecorderOptions, type FrameRecording, type RecordedFrame, costOf, gpuSplitSummary, gpuSummary, installFrameRecorderTask, meanCost, readFrameRecorderTask, resetFrameRecorderTask, uninstallFrameRecorderTask,
 } from './perf-frame-recorder.ts';
-import { type Ablation, type ControlJudgement, type RestoreCheck, type SceneFingerprint, diffFingerprints, fingerprintTask, judgeControl, restoreCheck } from './ablations.ts';
+import { type Ablation, type ControlJudgement, type PageMeter, type RestoreCheck, type SceneFingerprint, diffFingerprints, fingerprintTask, judgeControl, restoreCheck } from './ablations.ts';
 import type { PerfPage } from './perf-scenario.ts';
 
 export const ABLATE_SCHEMA = 1;
@@ -70,6 +70,10 @@ export interface SliceRecord {
   observations: Record<string, number>;
   applyInfo?: unknown;
   revertInfo?: unknown;
+  /** Whole-slice page meter readings by meter name (an ablation's `meter`, or one the caller asked for in RunOptions.meters). Absent when the run has no meter. */
+  meters?: Record<string, Record<string, unknown> | null>;
+  /** What RunOptions.sliceProbe answered at the end of the slice (perf-ablate's combat engagement read). Absent without a probe. */
+  probe?: unknown;
   /** Touched nodes and patched handles, before apply against after revert: a mismatch refuses the row. */
   restore: RestoreCheck;
   /** Every scene node that differs between before-apply and after-revert (tolerant of nodes that came or went). INFORMATIONAL: never refuses. */
@@ -86,6 +90,19 @@ export interface RunOptions {
   settleMs: number;
   /** Ignore scene nodes that appeared or vanished (a live scene does that by itself); handles and shared nodes are still compared. */
   tolerantFingerprint: boolean;
+  /** Page meters to run over every slice besides the ones the ablations carry (perf-ablate's combat gate reads the chat-append meter in a run that does not ablate chat). */
+  meters?: readonly PageMeter[];
+  /** A node-side read taken at the end of every slice (after the recorder is read, before the controls): its answer rides in `SliceRecord.probe`. */
+  sliceProbe?: (page: PerfPage) => Promise<unknown>;
+  /** Recorder options (perf-frame-recorder.ts): the GPU-timer flush discriminators, off by default. */
+  recorder?: FrameRecorderOptions;
+}
+
+/** The meters a run installs: the ones the caller named and every ablation's own, one per name. */
+export function metersFor(ablations: readonly Ablation[], extra: readonly PageMeter[] = []): PageMeter[] {
+  const out = new Map<string, PageMeter>();
+  for (const m of [...extra, ...ablations.flatMap((a) => (a.meter ? [a.meter] : []))]) if (!out.has(m.name)) out.set(m.name, m);
+  return [...out.values()];
 }
 
 async function runSlice(page: PerfPage, step: SliceStep, abl: Ablation | undefined, ablations: readonly Ablation[], opts: RunOptions): Promise<SliceRecord> {
@@ -98,10 +115,25 @@ async function runSlice(page: PerfPage, step: SliceStep, abl: Ablation | undefin
   }
   await page.waitForTimeout(opts.settleMs);
   if (abl) appliedAgain = await page.evaluate(abl.apply); // spawns during the settle; the second answer lists every touched root
-  await page.evaluate(resetFrameRecorderTask());
-  await page.waitForTimeout(opts.sliceMs);
+  const meters = metersFor(ablations, opts.meters);
+  const installed: PageMeter[] = [];
+  let meterReads: Record<string, Record<string, unknown> | null> | undefined;
+  try {
+    for (const m of meters) { await page.evaluate(m.install); installed.push(m); }
+    await page.evaluate(resetFrameRecorderTask());
+    await page.waitForTimeout(opts.sliceMs);
+  } catch (e) {
+    for (const m of installed.reverse()) { try { await page.evaluate(m.read); } catch { /* the meter takes itself off in read; the page may be gone */ } }
+    throw e;
+  }
   const rec = (await page.evaluate(readFrameRecorderTask())) as FrameRecording | null;
+  if (meters.length) {
+    meterReads = {};
+    // Last installed, first taken off: the wrappers sit on the same prototypes.
+    for (const m of [...installed].reverse()) meterReads[m.name] = (await page.evaluate(m.read)) as Record<string, unknown> | null;
+  }
   if (!rec) throw new Error('the frame recorder vanished from the page during a slice');
+  const probe = opts.sliceProbe ? await opts.sliceProbe(page) : undefined;
   const observations: Record<string, number> = {};
   for (const a of abl ? [abl] : ablations) observations[a.name] = (await page.evaluate(a.control.observe)) as number;
   let revertInfo: unknown;
@@ -113,7 +145,7 @@ async function runSlice(page: PerfPage, step: SliceStep, abl: Ablation | undefin
     restore = restoreCheck(before, after, (appliedAgain as { touched?: string[] } | undefined)?.touched ? appliedAgain : applyInfo, revertInfo);
     sceneDiff = diffFingerprints(before, after, { tolerant: opts.tolerantFingerprint });
   }
-  return { step, frames: rec.frames, context: rec.context, observations, applyInfo, revertInfo, restore, sceneDiff };
+  return { step, frames: rec.frames, context: rec.context, observations, applyInfo, revertInfo, restore, sceneDiff, ...(meterReads ? { meters: meterReads } : {}), ...(opts.sliceProbe ? { probe } : {}) };
 }
 
 /**
@@ -125,7 +157,7 @@ export async function runSchedule(
 ): Promise<SliceRecord[]> {
   const byName = new Map(ablations.map((a) => [a.name, a]));
   const out: SliceRecord[] = [];
-  await page.evaluate(installFrameRecorderTask());
+  await page.evaluate(installFrameRecorderTask(opts.recorder));
   try {
     for (const step of schedule) {
       const abl = step.ablation ? byName.get(step.ablation) : undefined;
@@ -256,6 +288,21 @@ export interface AblationRow {
   attribution?: Attribution;
   /** Counts and apply info: context only, never cost. */
   context: Record<string, unknown>;
+  /** Present for an ablation that carries a page meter (a cost outside the frame loop): the meter and interval readings of the base arm beside the ablated arm. Not part of `work`. */
+  meter?: MeterRow;
+}
+
+/** The medians over slices of one meter key, base arm beside ablated arm. */
+export interface MeterKeyRow { base: number | null; ablated: number | null }
+export interface IntervalRow { p50: number | null; p95: number | null; frames: number }
+export interface MeterRow {
+  name: string;
+  /** Every numeric key the meter answered: the median over the slices of that arm (base = the base slice before each ablation slice, the same pairing as `work`). */
+  keys: Record<string, MeterKeyRow>;
+  /** Slices that answered a reading, per arm (a meter that answered null in a slice is skipped). */
+  slices: { base: number; ablated: number };
+  /** The recorder's rAF interval and begin-to-begin frame interval (ms) over every frame of the arm: the tail the per-frame work metric is blind to. */
+  intervals: Record<'rafIntervalMs' | 'frameIntervalMs', { base: IntervalRow; ablated: IntervalRow }>;
 }
 
 export interface AblateAnalysis {
@@ -269,6 +316,36 @@ export interface AblateAnalysis {
 function ctxMedian(frames: readonly RecordedFrame[], key: 'drawCalls' | 'drawCallsTotal' | 'triangles'): number | null {
   const v = frames.map((f) => f.context[key]).filter((x): x is number => typeof x === 'number');
   return v.length ? median(v) : null;
+}
+
+function quantile(sorted: readonly number[], q: number): number {
+  const i = (sorted.length - 1) * q; const lo = Math.floor(i); const hi = Math.ceil(i);
+  return sorted[lo] + (sorted[hi] - sorted[lo]) * (i - lo);
+}
+
+function intervalRow(frames: readonly RecordedFrame[], key: 'rafIntervalMs' | 'frameIntervalMs'): IntervalRow {
+  const v = frames.map((f) => f.cost[key]).filter((x): x is number => typeof x === 'number' && Number.isFinite(x) && x > 0).sort((a, b) => a - b);
+  return v.length ? { p50: quantile(v, 0.5), p95: quantile(v, 0.95), frames: v.length } : { p50: null, p95: null, frames: 0 };
+}
+
+/** The meter row of one ablation: median per slice of each numeric reading, base arm (the paired base slices) beside the ablated arm, plus the interval percentiles. Pure. */
+export function meterRowOf(name: string, pairedBase: readonly SliceRecord[], mine: readonly SliceRecord[]): MeterRow {
+  const read = (rs: readonly SliceRecord[]): Record<string, number>[] => rs.map((r) => r.meters?.[name]).filter((m): m is Record<string, unknown> => !!m)
+    .map((m) => Object.fromEntries(Object.entries(m).filter(([, v]) => typeof v === 'number' && Number.isFinite(v))) as Record<string, number>);
+  const b = read(pairedBase), a = read(mine);
+  const keys: Record<string, MeterKeyRow> = {};
+  for (const k of new Set([...b, ...a].flatMap((m) => Object.keys(m)))) {
+    const med = (xs: Record<string, number>[]): number | null => { const v = xs.map((m) => m[k]).filter((x): x is number => typeof x === 'number'); return v.length ? median(v) : null; };
+    keys[k] = { base: med(b), ablated: med(a) };
+  }
+  const bf = pairedBase.flatMap((r) => r.frames), af = mine.flatMap((r) => r.frames);
+  return {
+    name, keys, slices: { base: b.length, ablated: a.length },
+    intervals: {
+      rafIntervalMs: { base: intervalRow(bf, 'rafIntervalMs'), ablated: intervalRow(af, 'rafIntervalMs') },
+      frameIntervalMs: { base: intervalRow(bf, 'frameIntervalMs'), ablated: intervalRow(af, 'frameIntervalMs') },
+    },
+  };
 }
 
 function rowOf(r: StatResult): MetricRow {
@@ -318,11 +395,18 @@ export function analyze(records: readonly SliceRecord[], ablations: readonly Abl
       // Every render call of the frame summed (a frame that draws the scene twice reads twice), and the GPU time where the timer answered: ms null = unavailable, never 0.
       drawCallsTotal: { base: ctxMedian(baseFrames, 'drawCallsTotal'), ablated: ctxMedian(ablFrames, 'drawCallsTotal') },
       gpu: { base: gpuSummary(baseFrames), ablated: gpuSummary(ablFrames) },
+      // The MEAN GPU ms per frame beside the median above: a pass that runs on some frames only (the far shadow cascade, every 4th) is invisible to a median.
+      gpuMean: { base: meanCost(baseFrames, 'gpuMs'), ablated: meanCost(ablFrames, 'gpuMs') },
+      // Where the GPU timeline of a frame went (pre, shadow, gap, main; ms, mean and median over the frames whose stamps landed): null = unavailable, never 0. See perf-frame-recorder.ts.
+      gpuSplit: { base: gpuSplitSummary(baseFrames), ablated: gpuSplitSummary(ablFrames) },
+      // What the shadow pass handed the GPU per pass, from the caster rows' stub (null for every other row): see shadowTallySummary.
+      shadowTally: shadowTallySummary(mine.map((r) => (r.revertInfo as { tally?: unknown } | undefined)?.tally)),
     };
     const row: AblationRow = {
       refused: false,
       control: { ...judged, quantity: abl.control.quantity, base: baseObs, ablated: ablObs },
       restore, replacedByGame, mergedKeys, sceneDiff, slices: mine.length, context,
+      ...(abl.meter ? { meter: meterRowOf(abl.meter.name, pairedBase, mine) } : {}),
     };
     if (mine.length < opts.cycles) { row.refused = true; row.reason = `only ${mine.length} ablation slices recorded, expected ${opts.cycles}`; }
     // A revert that left things changed is the root cause of a later base slice's odd control reading, so these are reported before the control.
@@ -345,4 +429,30 @@ export function analyze(records: readonly SliceRecord[], ablations: readonly Abl
   }
   const baseWorkMs = median(sessionMedians(baseRecords.map((r) => metricSeries(r.frames, PRIMARY_METRIC))));
   return { noiseFloors, ablations: rows, baseSlices: baseRecords.length, baseWorkMs };
+}
+
+/** One class's per-pass numbers in a shadow tally: draws, instances, triangles, alpha-tested draws, and depth-material / geometry changes between consecutive draws. */
+export interface ShadowTallyClass { draws: number; instances: number; triangles: number; clip: number; matSwitches: number; geoSwitches: number; materials: number; maps: number }
+export interface ShadowTallySummary { passes: Record<string, number>; perPass: Record<string, Record<string, ShadowTallyClass>>; errors: number }
+
+/**
+ * The shadow tallies the caster rows' revert answered (one per ablated slice) pooled into per-pass means: passes per cascade, and for each cascade and class the draws,
+ * instances and triangles the pass ATTEMPTED per pass (the stub counts before a row drops anything). Null when no slice carried a tally. Context, never cost.
+ */
+export function shadowTallySummary(tallies: readonly unknown[]): ShadowTallySummary | null {
+  type Raw = { passes?: Record<string, number>; by?: Record<string, { d: number; i: number; t: number; clip: number; matSw: number; geoSw: number; matN?: number; mapN?: number }>; errors?: number };
+  const have = tallies.filter((t): t is Raw => !!t && typeof t === 'object');
+  if (have.length === 0) return null;
+  const passes: Record<string, number> = {}; const sums: Record<string, { d: number; i: number; t: number; clip: number; matSw: number; geoSw: number; matN: number; mapN: number }> = {}; let errors = 0;
+  for (const t of have) {
+    errors += t.errors ?? 0;
+    for (const [c, n] of Object.entries(t.passes ?? {})) passes[c] = (passes[c] ?? 0) + n;
+    for (const [k, v] of Object.entries(t.by ?? {})) { const a = (sums[k] ??= { d: 0, i: 0, t: 0, clip: 0, matSw: 0, geoSw: 0, matN: 0, mapN: 0 }); a.matN += v.matN ?? 0; a.mapN += v.mapN ?? 0; a.d += v.d; a.i += v.i; a.t += v.t; a.clip += v.clip; a.matSw += v.matSw; a.geoSw += v.geoSw; }
+  }
+  const perPass: ShadowTallySummary['perPass'] = {};
+  for (const [k, v] of Object.entries(sums)) {
+    const [cascade, cls] = k.split('|'); const n = passes[cascade] || 1;
+    (perPass[cascade] ??= {})[cls] = { draws: v.d / n, instances: v.i / n, triangles: v.t / n, clip: v.clip / n, matSwitches: v.matSw / n, geoSwitches: v.geoSw / n, materials: v.matN / n, maps: v.mapN / n };
+  }
+  return { passes, perPass, errors };
 }

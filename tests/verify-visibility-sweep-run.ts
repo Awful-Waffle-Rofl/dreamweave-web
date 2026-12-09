@@ -2,13 +2,13 @@
  * The visibility sweep's per-location run: the smoke gate (a location is abandoned after 5 consecutive untrusted poses), trust decided per location,
  * the share of trusted poses, and the exit code, driven through a fake page that answers each page task with a canned capture.
  */
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import {
   INDOOR_SHARE, INDOOR_YAWS, PINNED_LOCATIONS, pinnedCandidate, pinnedHeadings, planLocation, locationKind,
-  CAMERA_SIG_TASK, CAPTURE, DISPOSE_TASK, installTask, DOORWAY_TASK, EXIT_ABORTED, EXIT_UNTRUSTED, LOCATE_TASK, SMOKE_ABORT_POSES, parseArgs, repinCameraTask, runLocation, runSweep, setYawTask,
+  CAMERA_SIG_TASK, CAPTURE, DISPOSE_TASK, installTask, DOORWAY_TASK, EXIT_ABORTED, EXIT_REFUSED, EXIT_UNTRUSTED, LOCATE_TASK, SMOKE_ABORT_POSES, parseArgs, repinCameraTask, runLocation, runSweep, setYawTask,
   type SweepDeps,
 } from '../tools/visibility-sweep.ts';
 import { parseTeleport, readPinsJs, type PerfPage, type PerfScenario } from '../tools/lib/perf-scenario.ts';
@@ -330,7 +330,37 @@ describe('the pinned tent location', () => {
     expect(run.result.poses.every((p) => p.indoor && p.cellId === 0xa1a40165)).toBe(true);
     expect(run.result.poses[0].yawDeg).toBe(68.94);
     expect(run.result.indoor).toMatchObject({ trusted: true, posesCaptured: 16, posesTrusted: 16 });
-    expect(run.result).toMatchObject({ trusted: true, posesCaptured: 0 });
+    // the location's own row is the pinned poses, not an empty outdoor group (it used to read 0/0 poses, "0 positions" and n/a buckets while the poses sat in `indoor` only)
+    expect(run.result).toMatchObject({ trusted: true, posesCaptured: 16, posesTrusted: 16, trustedShare: 1, positionsUsed: 1, candidates: { tested: 1, found: 1 } });
+    expect(run.result.aggregate.posesOk).toBe(16);
+    expect(run.result.aggregate.drawsMean).toBeGreaterThan(0);
+    expect(run.result.aggregate).toBe(run.result.indoor!.aggregate);
+    const text = formatLocationSummary(run.result).join('\n');
+    expect(text).toContain('16/16 poses trusted');
+    expect(text).not.toContain('mean n/a');
+    expect(text).not.toContain('0 positions');
+    // printed once: the indoor section under the row keeps only what the row lacks (passes, ranking), not a second trust line, side-by-side block or draws summary
+    const count = (needle: string): number => text.split(needle).length - 1;
+    expect(count('trusted poses only:'), 'the side-by-side block').toBe(1);
+    expect(count('submitted draws per pose:'), 'the draws summary').toBe(1);
+    expect(count('| bucket |'), 'the bucket table').toBe(1);
+    expect(text).toContain('-- indoor poses');
+    expect(text).toContain('| rank | pose |');
+    expect(text).toContain('backdrop passes:');
+  });
+  it('a pinned location with 15 of 16 poses trusted is not trusted, and its row says so (93.75%, below the 95% bar), exactly as its indoor group does', async () => {
+    const lg = { captures: [] as number[], disposed: 0 };
+    const page = fakePage((n) => n === 3, lg, (_n, bad) => indoorCapture(bad ? 0 : null));
+    const run = await runLocation(page, tent, parseArgs(['--no-pixel']), deps([]));
+    expect(run.result.posesCaptured).toBe(16);
+    expect(run.result).toMatchObject({ trusted: false, posesCaptured: 16, posesTrusted: 15, trustedShare: 15 / 16 });
+    expect(run.result.indoor).toMatchObject({ trusted: false, posesCaptured: 16, posesTrusted: 15, trustedShare: 15 / 16 });
+    expect(run.result.posesCaptured, 'the row aliases the indoor group: the two are not additive').toBe(run.result.indoor!.posesCaptured);
+    expect(run.result.aggregate.posesOk, 'trusted poses only').toBe(15);
+    expect(run.untrusted).toHaveLength(1);
+    expect(run.untrusted[0]).toContain('1 of 16 indoor poses failed a control');
+    expect(run.untrusted[0]).toContain('93.8% of poses trusted, need 95%');
+    expect(formatLocationSummary(run.result).join('\n')).toContain('NOT TRUSTED; 15/16 poses trusted');
   });
 });
 
@@ -421,10 +451,84 @@ describe('an indoor-group abort exits 5 (T2)', () => {
       } as unknown as SweepDeps;
       const out = await runSweep({ ...opts(['--out-dir', dir]), locations: ['tent-a1a4'] }, d);
       expect(out.file!.locations[0].indoor!.aborted).toContain('5 consecutive untrusted poses');
-      expect(out.file!.locations[0].aborted, 'the location-level field is the outdoor group\'s: null').toBeNull();
+      expect(out.file!.locations[0].aborted, 'a pinned location has no outdoor group: its own row is the indoor group\'s, abort included').toBe(out.file!.locations[0].indoor!.aborted);
       expect(out.exitCode).toBe(EXIT_ABORTED);
       expect(out.path).not.toBeNull();
     } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+});
+
+describe('runSweep --baseline (F6)', () => {
+  const sweepDeps = (lines: string[], page: PerfPage, opened: { n: number }): SweepDeps => ({
+    ...deps(lines),
+    loadScenario: (n: string) => ({ ...scenario, name: n }),
+    openSession: async () => { opened.n++; return { page, close: async () => undefined }; },
+    closeOwnPages: async () => undefined,
+    runLive: async (fn: () => Promise<number>) => fn(),
+    now: () => new Date('2026-12-06T00:00:00Z'),
+  } as unknown as SweepDeps);
+  /** An outdoor frame whose one pass drew `objects` server-object draws (the crowd), as the page answers it. */
+  const crowdCapture = (objects: number): SweepCapture => {
+    const base = capture(false);
+    const round: SweepRound = { ...base.round, pass: { index: 0, kind: 'outdoor', group: 0, scissor: null, real: base.round.fidelity.real, draws: base.round.fidelity.real, tris: 100, bySub: [['server-object', objects, 100]], gpuMs: null } };
+    return { ...base, round, rounds: [round] };
+  };
+  const run = (dir: string, extra: string[], objects: number, lines: string[], opened: { n: number }) => {
+    const lg = { captures: [] as number[], disposed: 0 };
+    const o = { ...opts(['--out-dir', dir, ...extra]), locations: ['fake-town'] };
+    return runSweep(o, sweepDeps(lines, fakePage(() => false, lg, () => crowdCapture(objects)), opened));
+  };
+
+  it('a missing baseline file stops the run BEFORE any live work: EXIT_REFUSED, no session opened, nothing written', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'vs-base-missing-'));
+    try {
+      const lines: string[] = []; const opened = { n: 0 };
+      const out = await run(dir, ['--baseline', join(dir, 'nope.json')], 10, lines, opened);
+      expect(out.exitCode).toBe(EXIT_REFUSED);
+      expect(opened.n, 'no browser session was opened').toBe(0);
+      expect(out.file).toBeNull();
+      expect(readdirSync(dir)).toEqual([]);
+      expect(lines.join('\n')).toMatch(/--baseline .*nope\.json could not be read/);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+  it('a baseline that is not a sweep file is refused the same way', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'vs-base-bad-'));
+    try {
+      const bad = join(dir, 'bad.json'); writeFileSync(bad, '{"locations": 3}');
+      const opened = { n: 0 };
+      const out = await run(dir, ['--baseline', bad], 10, [], opened);
+      expect(out.exitCode).toBe(EXIT_REFUSED);
+      expect(opened.n).toBe(0);
+      const junk = join(dir, 'junk.json'); writeFileSync(junk, 'not json');
+      expect((await run(dir, ['--baseline', junk], 10, [], opened)).exitCode).toBe(EXIT_REFUSED);
+      expect(opened.n).toBe(0);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+  it('a valid baseline whose crowd drifted adds the POPULATION MISMATCH note to the location and leaves the exit code 0; a matching one adds none', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'vs-base-drift-'));
+    const baseDir = mkdtempSync(join(tmpdir(), 'vs-base-first-'));
+    try {
+      const first = await run(baseDir, [], 10, [], { n: 0 });
+      expect(first.exitCode).toBe(0);
+      expect(first.file!.locations[0].aggregate.population.serverObjectDrawsMean, 'the fake frames did carry a pass').toBe(10);
+
+      const matchLines: string[] = [];
+      const same = await run(dir, ['--baseline', first.path!], 10, matchLines, { n: 0 });
+      expect(same.exitCode).toBe(0);
+      expect(same.file!.locations[0].notes.filter((n) => n.includes('POPULATION MISMATCH'))).toEqual([]);
+      expect(matchLines.join('\n')).toContain('population outside the backdrop pass matches');
+
+      const driftLines: string[] = [];
+      const opened = { n: 0 };
+      const drift = await run(dir, ['--baseline', first.path!], 60, driftLines, opened);
+      expect(opened.n, 'a readable baseline lets the sweep run').toBe(1);
+      expect(drift.exitCode, 'a mismatch is a footnote, not an untrusted run').toBe(0);
+      const notes = drift.file!.locations[0].notes.filter((n) => n.includes('POPULATION MISMATCH'));
+      expect(notes.length).toBeGreaterThan(0);
+      expect(notes[0]).toContain('server-object draws per pose outside the backdrop pass: 10.0 in the baseline, 60.0 here');
+      expect(driftLines.join('\n')).toContain('POPULATION MISMATCH');
+      expect(driftLines.join('\n')).not.toContain('matches');
+    } finally { rmSync(dir, { recursive: true, force: true }); rmSync(baseDir, { recursive: true, force: true }); }
   });
 });
 
@@ -434,7 +538,7 @@ describe('--doorway dry puts every doorway rule dry, the planes stage included (
     const calls: string[] = [];
     const rec = (n: string) => (...a: unknown[]) => { calls.push(`${n}(${a.map(String).join(',')})`); return { ok: true }; };
     const acDebug: Record<string, unknown> = {};
-    for (const n of ['setDoorwayFlood', 'setDoorClose', 'setDoorwayQuery', 'setDoorwayPlanes', 'setDoorwayQuerySuspend']) acDebug[n] = rec(n);
+    for (const n of ['setDoorwayFlood', 'setDoorClose', 'setDoorwayQuery', 'setDoorwayPlanes', 'setBackdropClip', 'setDoorwayQuerySuspend']) acDebug[n] = rec(n);
     const win = { acDebug, __ac: { sceneManager: { renderer: {}, scene: {} } }, __visSweep: undefined as unknown };
     const fn = new Function('window', 'requestAnimationFrame', `return ${installTask({ naive: false, pixel: false, doorway })}`);
     try { await fn(win, (cb: () => void) => cb()); } catch { /* the sweep page itself is not built here */ }
@@ -446,17 +550,19 @@ describe('--doorway dry puts every doorway rule dry, the planes stage included (
     expect(dry).toContain('setDoorwayFlood(true,true)');
     expect(dry).toContain('setDoorClose(true,true)');
     expect(dry).toContain('setDoorwayQuery(true,true)');
+    expect(dry, 'the backdrop clip is on by default, so a false-cull sweep must make it dry too').toContain('setBackdropClip(true,true)');
     const keep = await run('keep');
-    expect(keep.filter((c) => c.startsWith('setDoorwayPlanes'))).toEqual([]);
+    expect(keep.filter((c) => c.startsWith('setDoorwayPlanes') || c.startsWith('setBackdropClip'))).toEqual([]);
   });
   it('dispose puts the planes override back to the page switch (null), like the other rules', () => {
     const calls: string[] = [];
     const acDebug: Record<string, unknown> = {};
-    for (const n of ['setDoorwayFlood', 'setDoorClose', 'setDoorwayQuery', 'setDoorwayPlanes', 'setDoorwayQuerySuspend']) acDebug[n] = (...a: unknown[]) => { calls.push(`${n}(${a.map(String).join(',')})`); };
+    for (const n of ['setDoorwayFlood', 'setDoorClose', 'setDoorwayQuery', 'setDoorwayPlanes', 'setBackdropClip', 'setDoorwayQuerySuspend']) acDebug[n] = (...a: unknown[]) => { calls.push(`${n}(${a.map(String).join(',')})`); };
     new Function('window', `return ${DISPOSE_TASK}`)({ acDebug });
     expect(calls).toContain('setDoorwayPlanes(null)');
+    expect(calls).toContain('setBackdropClip(null)');
   });
   it('the help text names the planes stage', () => {
-    expect(readFileSync(join(__dirname, '../tools/visibility-sweep.ts'), 'utf8')).toMatch(/dry: flood, rule 1, rule 2 and the planes stage only tag/);
+    expect(readFileSync(join(__dirname, '../tools/visibility-sweep.ts'), 'utf8')).toMatch(/dry: flood, rule 1, rule 2, the planes stage and the indoor backdrop clip only tag/);
   });
 });

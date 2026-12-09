@@ -8,7 +8,7 @@
  * page exposes window.__ac), reaches the scenario spot through perf-scenario's gotoScenarioTask, then wraps WebGLRenderer.renderBufferDirect for --frames
  * frames (tools/lib/material-audit-lib.ts AUDIT_CAPTURE_SRC), records every draw, and computes each rendered material's share key after the last frame
  * (SHARE_KEY_SRC). The analysis (distinct keys, duplicate groups, modelled refreshes) is pure Node code in the same library. It writes
- * <out-dir>/material-audit-<utc>.json (default /home/danie/perf-lab/probes) with the raw record and the analysis, and prints a summary.
+ * <out-dir>/material-audit-<utc>.json (default ~/perf-lab/probes) with the raw record and the analysis, and prints a summary.
  *
  * Counts, never costs: the wrapper adds work of its own to the frames it records. The refresh numbers after sharing are a MODEL (see countRefreshes),
  * not a measurement: build the shared-material change and run the census counters to measure it.

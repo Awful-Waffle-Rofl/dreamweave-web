@@ -4,7 +4,7 @@
   "at": "2026-12-05T09:42:27.594Z",
   "hypothesis": "Capping the Degrade Distance for creature parts at 20 m drops distant NPCs to lower dat degrade levels sooner, removing about 170 of 578 object draws at the town view (NPCs there are 64-136 m away, 5-12 px tall); a visible fidelity trade.",
   "evidence": [
-    "/home/danie/perf-lab/runs/town-40fps-2/ablate.json objects.hidden -4.95 ms (render.submit -4.675)",
+    "~/perf-lab/runs/town-40fps-2/ablate.json objects.hidden -4.95 ms (render.submit -4.675)",
     "tools/probe-npc-lod.ts on origin/perf/npc-lod-earlier 47ac1729: pass draws 1311 -> 1141 at cap 20 m"
   ],
   "branch": "origin/perf/npc-lod-earlier",

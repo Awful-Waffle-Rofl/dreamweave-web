@@ -1,0 +1,259 @@
+/**
+ * perf-pixel-twin - the live pixel proof for the DreamWeave perf switches: creature walk, offscreen objects and lodfast change the
+ * cost of a frame and nothing it shows.
+ *
+ *   npx tsx tools/perf-pixel-twin.ts [--scenario ml-fight-replay] [--frames 40] [--span-ms 60000] [--sweep-deg 360] [--warm 3]
+ *                                    [--time-of-day 0.5] [--settle-ms 8000] [--label L] [--runs-dir D] [--attended] [--param k=v]
+ *
+ * One login, the scenario (perf-ablate's session: same URL, account, goto, pins and crowd cleanup, under the same live lock and
+ * preflight, tools/lib/perf-preflight.ts runLive), then `--frames` samples spread over `--span-ms` while the character's yaw turns
+ * `--sweep-deg` at a steady rate (so creatures cross the screen edges both ways). Each sample is ONE synchronous page task that runs
+ * the game loop's own frame per arm with time, animation and camera held still and compares the canvases byte for byte (the
+ * mechanism, every arm and every control are described in tools/lib/pixel-twin-lib.ts). `--time-of-day` overrides the scenario's
+ * time pin (noon is 0.5: the sun shadows are live there; the pin check then holds the run to the override).
+ *
+ * Writes <runs-dir>/<label>/pixel-twin.json (every sample: per comparison differing pixels, max channel delta, box; per arm the
+ * switch states and the work they did). For every sample that differs (or whose repeat control differs) it saves the arms' PNGs and
+ * a diff PNG per nonzero comparison (frame-NN-<arm>.png, frame-NN-diff-<comparison>.png), and once, the first observed positive
+ * control (frame-NN-diff-injVsOff.png), so the report shows what a detected difference looks like.
+ *
+ * Exit codes: 0 every sample identical and trusted, and the positive control observed at least once; 4 a trusted sample differs;
+ * 3 untrusted (a sample's repeat control differed, a capture frame did not draw the world once, a switch did not take, the control
+ * was available and unobserved, or never available; also a software rasteriser, a teleport or pin that failed, or the game loop not
+ * found); 10 / 2 the preflight skipped / errored; 64 bad arguments; 75 another tool holds the account; 1 an unexpected failure.
+ */
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { DEFAULT_RUNS_DIR, defaultDeps, preflightPortsFlag, type PerfAblateDeps } from './perf-ablate.ts';
+import { EXIT_PREFLIGHT_ERROR, EXIT_PREFLIGHT_SKIP, idleOverrideProblem, type PreflightResult } from './lib/perf-preflight.ts';
+import { formatRenderer, readRenderer } from './lib/perf-renderer.ts';
+import { CrowdSpawnError, CrowdTargetError } from './lib/crowd-spawn.ts';
+import type { PerfScenario } from './lib/perf-scenario.ts';
+import {
+  ARMS, COMPARISONS, EXIT_UNTRUSTED, INJ_MIN_PIXELS, FINISH_INSTALL_JS, INSTALL_TWIN_JS, SWITCH_COMPARISONS, UNINSTALL_TWIN_JS,
+  armPngTask, diffPngTask, formatSampleRow, judgeRun, judgeSample, sampleTwinTask, type Arm, type SampleResult,
+} from './lib/pixel-twin-lib.ts';
+import { SH_FAR_EVERY } from '../packages/renderer/src/dreamweave/gfx/shadows/constants.ts';
+
+export const EXIT_USAGE = 64;
+export const DEFAULT_SCENARIO = 'ml-fight-replay';
+export const DEFAULT_FRAMES = 40;
+export const DEFAULT_SPAN_MS = 60_000;
+export const DEFAULT_SWEEP_DEG = 360;
+/** Warm frames per arm: warm + 1 renders per arm puts exactly one far-cascade render inside every arm (SH_FAR_EVERY 4). */
+export const DEFAULT_WARM = SH_FAR_EVERY - 1;
+export const DEFAULT_SETTLE_MS = 8000;
+/** After each yaw step, the hold before the sample (the camera's easing finishes; 1.5 s sufficed live after the sweep stopped). */
+export const DEFAULT_HOLD_MS = 2000;
+/** The yaw sweep's step period (ms): small steps, so the turn is slow and steady between samples. */
+export const SWEEP_STEP_MS = 50;
+
+export interface TwinOptions {
+  scenario: string; frames: number; spanMs: number; sweepDeg: number; warm: number; timeOfDay: number | null; settleMs: number; holdMs: number;
+  label: string; runsDir: string; attended: boolean;
+}
+
+export function parseArgs(argv: string[], now: () => Date = () => new Date()): TwinOptions {
+  const flags = new Map<string, string | true>();
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (!a.startsWith('--')) throw new Error(`unexpected argument '${a}'`);
+    const key = a.slice(2);
+    if (key === 'attended') { flags.set(key, true); continue; }
+    if (!['scenario', 'frames', 'span-ms', 'sweep-deg', 'warm', 'time-of-day', 'settle-ms', 'hold-ms', 'label', 'runs-dir', 'param', 'attach', 'preflight-ports'].includes(key)) throw new Error(`unknown flag '${a}'`);
+    const v = argv[i + 1];
+    if (key === 'attach') { if (v !== undefined && !v.startsWith('--')) i++; continue; }
+    if (v === undefined || v.startsWith('--')) throw new Error(`${a} needs a value`);
+    i++;
+    if (key === 'param' || key === 'preflight-ports') continue; // read by game-session's paramArgs / preflightPorts
+    flags.set(key, v);
+  }
+  const int = (k: string, dflt: number, min: number): number => {
+    const raw = flags.get(k);
+    if (raw === undefined) return dflt;
+    const n = Number(raw);
+    if (typeof raw !== 'string' || !Number.isInteger(n) || n < min) throw new Error(`--${k} must be an integer >= ${min}, got '${String(raw)}'`);
+    return n;
+  };
+  preflightPortsFlag(argv);
+  const scenario = typeof flags.get('scenario') === 'string' ? (flags.get('scenario') as string) : DEFAULT_SCENARIO;
+  const warm = int('warm', DEFAULT_WARM, 0);
+  if (warm + 1 < SH_FAR_EVERY) throw new Error(`--warm must be at least ${SH_FAR_EVERY - 1}: the far shadow cascade renders every ${SH_FAR_EVERY} renders, and an arm with fewer would capture the previous arm's far map`);
+  let timeOfDay: number | null = null;
+  const tod = flags.get('time-of-day');
+  if (tod !== undefined) {
+    const t = Number(tod);
+    if (typeof tod !== 'string' || !Number.isFinite(t) || t < 0 || t >= 1) throw new Error(`--time-of-day must be a day fraction in [0, 1), got '${String(tod)}'`);
+    timeOfDay = t;
+  }
+  const label = typeof flags.get('label') === 'string' ? (flags.get('label') as string) : `pixel-twin-${scenario}-${now().toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z')}`;
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(label)) throw new Error(`--label must be letters, digits, . _ - only, got '${label}'`);
+  const sweep = flags.get('sweep-deg');
+  const sweepDeg = sweep === undefined ? DEFAULT_SWEEP_DEG : Number(sweep);
+  if (!Number.isFinite(sweepDeg)) throw new Error(`--sweep-deg must be a number, got '${String(sweep)}'`);
+  return {
+    scenario, frames: int('frames', DEFAULT_FRAMES, 1), spanMs: int('span-ms', DEFAULT_SPAN_MS, 0), sweepDeg, warm, timeOfDay,
+    settleMs: int('settle-ms', DEFAULT_SETTLE_MS, 0), holdMs: int('hold-ms', DEFAULT_HOLD_MS, 0), label,
+    runsDir: typeof flags.get('runs-dir') === 'string' ? resolve(flags.get('runs-dir') as string) : DEFAULT_RUNS_DIR,
+    attended: flags.get('attended') === true,
+  };
+}
+
+/** The scenario with the time pin overridden (the goto applies it and the pin checks hold the run to it). */
+export function withTimeOfDay(s: PerfScenario, timeOfDay: number | null): PerfScenario {
+  return timeOfDay === null ? s : { ...s, pins: { ...s.pins, timeOfDay } };
+}
+
+/** Page task: turn the character's yaw from `startRad` by `sweepRad` over `spanMs`, in SWEEP_STEP_MS steps (a page interval). */
+export function startSweepTask(startRad: number, sweepRad: number, spanMs: number): string {
+  return `(() => {
+  if (window.__twinSweep) clearInterval(window.__twinSweep.id);
+  const t0 = performance.now(), span = ${Math.max(1, spanMs)};
+  const st = { id: 0, yaw: ${startRad} };
+  st.id = setInterval(() => { const f = Math.min(1, (performance.now() - t0) / span); st.yaw = ${startRad} + ${sweepRad} * f; window.acDebug.setPlayerYaw(st.yaw); }, ${SWEEP_STEP_MS});
+  window.__twinSweep = st;
+  return true;
+})()`;
+}
+const STOP_SWEEP_JS = `(() => { const s = window.__twinSweep; if (s) clearInterval(s.id); delete window.__twinSweep; return true; })()`;
+
+interface SavedPng { frame: number; file: string }
+export interface TwinResult {
+  schema: 1; kind: 'pixel-twin'; label: string; scenario: string; at: string; timeOfDay: number;
+  options: Omit<TwinOptions, 'runsDir' | 'label'>; attended: boolean; preflight: PreflightResult;
+  renderer: unknown; samples: Array<SampleResult & { i: number; yawDeg: number; atMs: number; verdict: string; reasons: string[] }>;
+  pngs: SavedPng[]; exitCode: number; summary: string;
+}
+
+const dataUrlToBytes = (u: unknown): Buffer | null => (typeof u === 'string' && u.startsWith('data:image/png;base64,') ? Buffer.from(u.slice(22), 'base64') : null);
+
+export async function runTwin(opts: TwinOptions, deps: PerfAblateDeps): Promise<number> {
+  let scenario: PerfScenario;
+  try { scenario = withTimeOfDay(deps.loadScenario(opts.scenario), opts.timeOfDay); } catch (e) { deps.log(`[pixel-twin] ${(e as Error).message}`); return EXIT_USAGE; }
+  return deps.runLive(async (pre) => {
+    let session: Awaited<ReturnType<PerfAblateDeps['openSession']>> | null = null;
+    try {
+      session = await deps.openSession(scenario);
+      return await sessionBody(opts, deps, scenario, pre, session.page);
+    } catch (e) {
+      if (e instanceof CrowdTargetError) { deps.log(`[pixel-twin] ${scenario.name}: refused: ${e.message}`); return EXIT_UNTRUSTED; }
+      throw e;
+    } finally {
+      try {
+        if (session) await session.page.evaluate(STOP_SWEEP_JS).catch(() => undefined);
+        if (session) await session.page.evaluate(UNINSTALL_TWIN_JS).catch(() => undefined);
+        if (session && deps.cleanup) await deps.cleanup(session.page, scenario).catch((e: unknown) => deps.log(`[pixel-twin] crowd cleanup failed: ${(e as Error).message}`));
+      } finally {
+        try { await session?.close(); } finally { await deps.closeOwnPages(); }
+      }
+    }
+  });
+}
+
+async function sessionBody(opts: TwinOptions, deps: PerfAblateDeps, scenario: PerfScenario, pre: PreflightResult, page: Awaited<ReturnType<PerfAblateDeps['openSession']>>['page']): Promise<number> {
+  const log = deps.log;
+  const r0 = await readRenderer(page);
+  log(`[pixel-twin] renderer ${formatRenderer(r0)}`);
+  if (r0.software) { log('[pixel-twin] software rasteriser: refused (attach a hardware-GPU browser)'); return EXIT_UNTRUSTED; }
+  let went;
+  try { went = await deps.goto(page, scenario); } catch (e) {
+    if (e instanceof CrowdSpawnError) { log(`[pixel-twin] ${scenario.name}: the spawn step failed: ${e.message}`); return EXIT_UNTRUSTED; }
+    throw e;
+  }
+  if (!went.arrived || !went.report) { log(`[pixel-twin] ${scenario.name}: ${went.realmError ? `the realm could not be entered: ${went.realmError}` : 'the teleport never reached its target'}`); return EXIT_UNTRUSTED; }
+  for (const c of went.report.checks.filter((x) => !x.ok)) log(`[pixel-twin] pin FAIL ${c.pin}: want ${JSON.stringify(c.want)} got ${JSON.stringify(c.got)}`);
+  if (!went.report.held) { log(`[pixel-twin] ${scenario.name}: a pin did not hold`); return EXIT_UNTRUSTED; }
+  const renderer = await readRenderer(page);
+  log(`[pixel-twin] time of day ${scenario.pins.timeOfDay}${opts.timeOfDay !== null ? ' (override)' : ' (scenario pin)'}; settling ${opts.settleMs} ms`);
+  await page.waitForTimeout(opts.settleMs);
+  const inst = await page.evaluate(INSTALL_TWIN_JS) as { ok: boolean; why?: string };
+  if (!inst.ok) { log(`[pixel-twin] ${inst.why}`); return EXIT_UNTRUSTED; }
+  await page.waitForTimeout(1500);
+  const fin = await page.evaluate(FINISH_INSTALL_JS) as { found: boolean; seen: number };
+  if (!fin.found) { log(`[pixel-twin] the game loop callback was not found (${fin.seen} world renders seen while watching)`); return EXIT_UNTRUSTED; }
+  log(`[pixel-twin] game loop found (${fin.seen} world renders while watching)`);
+  const startYaw = 0;
+  await page.evaluate(`window.acDebug.setPlayerYaw(${startYaw})`);
+  await page.waitForTimeout(2500); // the camera settles on the first heading
+  const dir = join(opts.runsDir, opts.label);
+  mkdirSync(dir, { recursive: true });
+  const task = sampleTwinTask({ warm: opts.warm });
+  const samples: TwinResult['samples'] = [];
+  const pngs: SavedPng[] = [];
+  // The sweep is stepped: between samples the yaw turns one step at a steady rate over `ramp`, then holds for `holdMs` so the
+  // camera's own easing (CameraController's viewer-frame stiffness) has finished before the sample: a sample taken while the
+  // camera still eases is not a still frame (the first live run, 2026-12-08: every sample during a continuous sweep failed the
+  // repeat control, every one after it passed).
+  const ramp = opts.frames > 0 ? opts.spanMs / opts.frames : 0;
+  const stepRad = opts.frames > 0 ? (opts.sweepDeg * Math.PI) / 180 / opts.frames : 0;
+  log(`[pixel-twin] ${opts.frames} samples, yaw sweep ${opts.sweepDeg} deg in steps of ${((stepRad * 180) / Math.PI).toFixed(1)} deg (each turned over ${Math.round(ramp)} ms, then held ${opts.holdMs} ms), ${opts.warm} warm frames + 1 capture per arm, arms ${ARMS.join(' ')}`);
+  log('  i     yaw  comparisons (px/max delta/box x0,y0,x1,y1 or 0)  | controls | ALL arm work  verdict');
+  const t0 = Date.now();
+  let savedControl = false;
+  const save = async (i: number, name: string, js: string): Promise<void> => {
+    const bytes = dataUrlToBytes(await page.evaluate(js));
+    if (!bytes) { log(`[pixel-twin] frame ${i}: ${name} could not be encoded`); return; }
+    const file = join(dir, `frame-${String(i).padStart(2, '0')}-${name}.png`);
+    writeFileSync(file, bytes); pngs.push({ frame: i, file });
+  };
+  for (let i = 0; i < opts.frames; i++) {
+    const yawRad = startYaw + stepRad * i;
+    if (i > 0) {
+      await page.evaluate(startSweepTask(yawRad - stepRad, stepRad, ramp));
+      await page.waitForTimeout(ramp + SWEEP_STEP_MS * 2);
+      await page.evaluate(STOP_SWEEP_JS);
+      await page.evaluate(`window.acDebug.setPlayerYaw(${yawRad})`);
+    }
+    await page.waitForTimeout(opts.holdMs);
+    const s = await page.evaluate(task) as SampleResult;
+    const yawDeg = (((yawRad ?? 0) * 180) / Math.PI) % 360;
+    const j = judgeSample(s);
+    samples.push({ ...s, i, yawDeg, atMs: Date.now() - t0, verdict: j.verdict, reasons: j.reasons });
+    log(formatSampleRow(i, yawDeg, s));
+    if (s.drift && ((s.drift.repeat?.pixels ?? 0) > 0 || (s.drift.consecutive?.pixels ?? 0) > 0)) for (const [k, d] of Object.entries(s.drift)) log(`      drift ${k}: ${JSON.stringify(d)}`);
+    const switchDiff = SWITCH_COMPARISONS.some((k) => (s.cmp[k]?.n ?? 0) > 0);
+    const repeatDiff = (s.cmp.repeat?.n ?? 0) > 0;
+    if (s.ok && (switchDiff || repeatDiff)) {
+      const arms = new Set<Arm>(['ALL', 'OFF']);
+      for (const [k, a, b] of COMPARISONS) if ((s.cmp[k]?.n ?? 0) > 0 && k !== 'injVsOff') { arms.add(a); arms.add(b); await save(i, `diff-${k}`, diffPngTask(a, b)); }
+      for (const a of arms) await save(i, a, armPngTask(a));
+    } else if (s.ok && !savedControl && s.injected && (s.cmp.injVsOff?.n ?? 0) >= INJ_MIN_PIXELS) {
+      savedControl = true;
+      await save(i, 'diff-injVsOff', diffPngTask('INJ', 'OFF'));
+    }
+  }
+  await page.evaluate(STOP_SWEEP_JS);
+  const endPins = await deps.readPins(page, scenario);
+  const run = judgeRun(samples);
+  let exitCode = run.exitCode;
+  if (!endPins.held) {
+    for (const c of endPins.checks.filter((x) => !x.ok)) log(`[pixel-twin] end pin FAIL ${c.pin}: want ${JSON.stringify(c.want)} got ${JSON.stringify(c.got)}`);
+    if (exitCode === 0) exitCode = EXIT_UNTRUSTED;
+  }
+  const { label, runsDir: _r, ...rest } = opts;
+  const result: TwinResult = {
+    schema: 1, kind: 'pixel-twin', label, scenario: scenario.name, at: deps.now().toISOString(), timeOfDay: scenario.pins.timeOfDay,
+    options: rest, attended: opts.attended, preflight: pre, renderer, samples, pngs, exitCode, summary: run.summary,
+  };
+  writeFileSync(join(dir, 'pixel-twin.json'), JSON.stringify(result, null, 2) + '\n');
+  log(`[pixel-twin] ${run.summary}; exit ${exitCode}`);
+  for (const p of pngs) log(`[pixel-twin] png ${p.file}`);
+  log(`[pixel-twin] wrote ${join(dir, 'pixel-twin.json')}`);
+  return exitCode;
+}
+
+export async function main(argv: string[], deps?: PerfAblateDeps): Promise<number> {
+  const log = (s: string): void => { console.error(s); };
+  let opts: TwinOptions;
+  try { opts = parseArgs(argv); } catch (e) { log(`[pixel-twin] ${(e as Error).message}`); return EXIT_USAGE; }
+  if (!opts.attended) { const bad = idleOverrideProblem(); if (bad) { log(`[pixel-twin] ${bad}`); return EXIT_USAGE; } }
+  return runTwin(opts, deps ?? defaultDeps(log, { argv, attended: opts.attended }));
+}
+
+if (process.argv[1] && /perf-pixel-twin\.ts$/.test(process.argv[1])) {
+  void main(process.argv.slice(2)).catch((e: unknown) => { console.error(`[pixel-twin] ${(e as Error).stack ?? String(e)}`); return 1; }).then(async (code) => {
+    if (code === EXIT_PREFLIGHT_ERROR || code === EXIT_PREFLIGHT_SKIP || code === EXIT_USAGE) process.exit(code);
+    const { exitAfterClosingOwnPages } = await import('./lib/game-session.ts');
+    await exitAfterClosingOwnPages(code);
+  });
+}

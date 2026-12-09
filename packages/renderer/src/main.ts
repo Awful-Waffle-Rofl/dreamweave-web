@@ -60,7 +60,7 @@ import { CameraController } from './scene/CameraController.js';
 import { CAMERA_DEFAULT_PIVOT_Z, CAMERA_IN_HEAD_Y, TRACK_TARGET_OFFSET_Z, blipResetsViewer, cameraPlayerTranslucency } from './scene/RetailCamera.js';
 import { surfaceViewerCell, surfaceViewerDistance, type SurfaceViewerWorld } from './scene/ViewerBoom.js';
 import { boomDistanceWithObjects, createViewerObjectSweep } from './scene/ViewerObjectSweep.js';
-import { cameraGateView, cellPortalGraph, outsidePortalPolygons, type IndoorViewContext, type PortalGraph, type PortalPolygon } from './scene/IndoorView.js';
+import { backdropTrace, cameraGateView, cellPortalGraph, outsidePortalPolygons, type IndoorViewContext, type PortalGraph, type PortalPolygon } from './scene/IndoorView.js';
 import { RetailCameraRig } from './scene/RetailCameraRig.js';
 import { RendererWarmup, PARALLEL_COMPILE_EXT, programSignature } from './scene/RendererWarmup.js';
 import { ancestryKind } from './scene/WarmupTimeline.js';
@@ -155,6 +155,7 @@ import { WorldSession } from './dreamweave/worldSession.js';
 import { frameSignals } from './dreamweave/frameSignals.js';
 import { buildReporters } from './dreamweave/buildReporters.js';
 import { installEnhancedGraphics, GFX_DEBUG_TOOLS } from './dreamweave/gfx/install.js';
+import type { GfxController } from './dreamweave/gfx/contract.js';
 import { createGfxWorldEnv, createReflectablesSource } from './dreamweave/gfx/env.js';
 import { createLandHeights } from './dreamweave/gfx/horizon/landHeights.js';
 import { recordTerrainMaterial } from './dreamweave/gfx/water/registry.js';
@@ -168,10 +169,11 @@ import { loadTierMeta } from './dreamweave/gfx/tierMeta.js';
 import { agentChatConsoleLine, automationChatHandled, connectScreenOrigin, guardBridgeListener, guardPairingChat, createAutoPlayDebugRun, createAutoPlayZoneGetter, guardStartAgent, guardStartAutoPlay, pluginSurfacesAllowed } from './dreamweave/automationEntry.js';
 import { dreamweaveWorld, loadDirectoryFor } from './dreamweave/world.js';
 import { createArrivalRing } from './dreamweave/world/ArrivalRing.js';
+import { BackdropClip, backdropClipDryOn, backdropClipHook, backdropClipOn, startWorldFrame, type WorldFrameSteps } from './dreamweave/world/backdropClip.js';
 import { DoorwayRectCull, cullCastersOn, cullCastersToggle, doorCloseDryOn, doorCloseOn, doorwayCullOn, doorwayFloodDryOn, doorwayFloodOn, doorwayPlanesDryOn, doorwayPlanesOn, doorwayQueryDryOn, doorwayQueryOn, doorwayQueryProxyOn, doorwayQuerySuspendOn, runDoorwayRectCull } from './dreamweave/world/doorwayRectCull.js';
 import { DoorwayQueries, applyQuerySuspension, wireQueryResets, type QueryGL } from './dreamweave/world/doorwayQuery.js';
 import type { DoorProbe } from './dreamweave/world/doorwayDoors.js';
-import { cullHiddenCasters, sunShadowsLive } from './dreamweave/gfx/shadows/live.js';
+import { cullHiddenCasters, nearCasterHook, nearCasterRecord, shadowPassGate, sunShadowsLive } from './dreamweave/gfx/shadows/live.js';
 import { furnitureClipOn, safeSyncFurnitureClip } from './dreamweave/world/furnitureClip.js';
 import { objectClipOn, objectClipRoots, safeSyncObjectClip } from './dreamweave/world/objectClip.js';
 import { wireActionRootMotion } from './dreamweave/world/actionRootMotion.js';
@@ -179,10 +181,19 @@ import { wireRemoteCorrection } from './dreamweave/world/remoteCorrection.js';
 import { wireSpellLightTint } from './dreamweave/gfx/lights/spellLightTint.js';
 import { createHudFirstBuild } from './dreamweave/ui/HudFirstBuild.js';
 import { createDrainSlicer, drainDebugReadings } from './dreamweave/perf/DrainSlice.js';
-import { drainSliceOn, warmCensusOn, warmSliceOn } from './dreamweave/perf/perfSwitch.js';
+import { blackFrameOn, drainSliceOn, warmCensusOn, warmSliceOn } from './dreamweave/perf/perfSwitch.js';
+import { createBlackFrameControl, type BlackFrameControl, type BlackFrameSceneHost } from './dreamweave/perf/blackFrameInstall.js';
 import { applyTerrainCull } from './dreamweave/perf/terrainCull.js';
 import { installActivityGate } from './dreamweave/perf/activityGate.js';
 import { installObjectBatch, objectBatchOn, type ObjectBatchRegistry } from './dreamweave/perf/objectBatch/index.js';
+import { creatureWalkOn, creatureWalkOverride, creatureWalkStats, setCreatureWalkOverride } from './dreamweave/perf/creatureWalk.js';
+import { lodFastOn, lodFastOverride, lodFastStats, setLodFastOverride } from './dreamweave/perf/lodFast.js';
+import {
+  offscreenObjectsOn, offscreenObjectsOverride, setOffscreenObjectsOverride,
+} from './dreamweave/perf/offscreenObjects.js';
+import { offscreenHoldsLight } from './dreamweave/perf/offscreenLightKeep.js';
+import { createOffscreenWiring } from './dreamweave/perf/offscreenWiring.js';
+import { refreshSubtree, setVisibleQuiet } from './scene/HiddenSubtreeMatrixSkip.js';
 import { perfViewChatHandled, readCaptureState } from './dreamweave/perf/scenarioCapture.js';
 import { applyStaffFlagsFromDesc, clearStaffFlags } from './dreamweave/staffFlags.js';
 import { installWarmCensus, type CensusRenderer } from './dreamweave/perf/WarmCensus.js';
@@ -1579,7 +1590,7 @@ async function main() {
   suppressPageContextMenu(document);
 
   runtimeConfig = await loadRuntimeConfig();
-  // DreamWeave fork: the edition, its feature switches and config.json's `doorwayCull: false` / `doorwayPlanes: false` kill switches, read once (dreamweave/edition.ts).
+  // DreamWeave fork: the edition, its feature switches and config.json's `doorwayCull: false` / `doorwayPlanes: false` / `backdropClip: false` kill switches, read once (dreamweave/edition.ts).
   setEdition(runtimeConfig);
   if (isDreamWeave()) document.title = 'DreamWeave';
   // Enhanced Graphics: track retail materials for a shader-extension change, before the first one exists.
@@ -3062,6 +3073,10 @@ async function main() {
   // acDebug.setDoorwayPlanes: the second stage (dreamweave/world/portalViews.ts), ON by default in DreamWeave (`?doorwayplanes=0` or config.json `doorwayPlanes: false` turn it off); null follows `?doorwayplanes=`, a boolean overrides it, `dry` tags and hides nothing.
   let doorwayPlanesDebug: boolean | null = null;
   let doorwayPlanesDry = false;
+  // acDebug.setBackdropClip (dreamweave/world/backdropClip.ts, Round 1 H): the indoor frame's landscape backdrop clipped to the openings the viewer sees; ON by default in DreamWeave (`?backdropclip=0` or config.json `backdropClip: false` turn it off), `dry` tags and acts on nothing.
+  const backdropClip = new BackdropClip();
+  // What a drawn world frame runs after the clip's reset (startWorldFrame): the closures are made once here, not per frame.
+  const worldFrameSteps: WorldFrameSteps = { updateIndoorView: () => updateIndoorView(), doorwayCull: () => { if (isDreamWeave()) applyDoorwayRectCull(); } };
   // Doorway occlusion (dreamweave/world/doorwayDoors.ts, doorwayQuery.ts), both on by default in the DreamWeave edition; acDebug.setDoorClose / setDoorwayQuery override the page switches, `dry` tags and hides nothing.
   let doorCloseDebug: boolean | null = null;
   let doorCloseDry = false;
@@ -3248,6 +3263,8 @@ async function main() {
       forEachPointLight: indoorViewLights,
       viewerCell: indoorViewCellId & 0xffff,
       portalGraph: indoorViewGraph ?? undefined,
+      // The backdrop clip is a DreamWeave perf stage (Round 1 H): the upstream edition gets no hook at all, so its indoor frame never calls `mode()`.
+      backdropClip: backdropClipHook(backdropClip),
     } : null;
   }
   /** Building + cell meshes per block (streamer-owned; the camera/collision raycast rebuild reads them). */
@@ -3466,6 +3483,23 @@ async function main() {
   const gameLoop = new GameLoop(10);
   gameLoop.setPlayerState(playerState);
   let playerModel: THREE.Group | null = null;
+  // DreamWeave perf (perf-lab lead 2, dreamweave/perf/offscreenObjects.ts, `?offscreenobjects=0` off): a server object outside the
+  // frustum skips the matrix walk, the draw descent, the object batch's walk and its DegradeLod update for the frame.
+  // The shadow expectation, the near-cascade volume and the shadow pass's safety net (nearCasterHook) are wired in
+  // dreamweave/perf/offscreenWiring.ts; a failing or removed net turns the feature off for the page.
+  const offscreenObjects = createOffscreenWiring({
+    scene: sceneManager.scene,
+    objects: () => serverObjectManager?.getAllObjects(),
+    excluded: (root) => root === playerModel,
+    hooks: { setVisibleQuiet, refreshSubtree },
+    holdsLight: offscreenHoldsLight,
+    sunShadowsLive,
+    shadowPassGate,
+    nearCasterRecord,
+    nearCasterHook,
+  });
+  /** The world draw, made once (offscreenObjects.draw runs it between the hide and the show). */
+  const renderWorld = (): void => { sceneManager.render(); };
   /** Bumped when the player's parts are rebuilt in place (same playerModel instance): the combat overlay re-measures the body height. */
   let playerModelRebuilds = 0;
   /** CORE.17.q.b — the light set the player model was last switched to (true = in a cell). */
@@ -4445,6 +4479,11 @@ async function main() {
   let autoPlayHud: AutoPlayHud | null = null;
   let reportIssueSender: ReportIssueSender | null = null; // for teardownWorldState (the const below is declared later)
   let gfxForReport: { get(): { active: string; chosen: string } } | null = null; // the Enhanced Graphics controller, for the Report Issue form's gfx tier
+  // The same controller and its pipeline, for the black-frame watcher's page probes (dreamweave/perf/blackFrameInstall.ts); read only.
+  let gfxForBlackFrame: GfxController | null = null;
+  let gfxPipelineForBlackFrame: { readonly allocEpoch: number } | null = null;
+  /** The black-frame watcher's control (built in a diagnostics build only; installs nothing until enabled). Read by acDebug, /perfview and `__ac.blackFrame`. */
+  let blackFrameControl: BlackFrameControl | null = null;
   // HandleKeyboardCommand's SendMovementEvent, at the input event itself
   // (CameraController.onMovementEvent): once in the world.
   cameraController.onMovementEvent = () => {
@@ -10083,6 +10122,7 @@ async function main() {
     savePrefs: (p) => { try { pageStorage('local').setItem(`dw-quest-list-prefs:${pinsPanelScope}`, JSON.stringify(p)); } catch { /* storage disabled: the choice lasts the session */ } },
     isDisabled: () => questTrackerStore.disabled,
     windowOpacity: questWindowOptions.windowOpacity,
+    onClose: () => questTrackerFeed.closeList(),
   });
   // The Quests & Pins window (window id 21): the tracked quest, its steps and Directions (the pins live in the Pins window, id 23). Its geometry (position and size
   // together) and choices are saved per character; the Quests HUD icon is shown only while the window is closed.
@@ -16775,6 +16815,10 @@ async function main() {
           location: window.location, buildId: (import.meta.env.VITE_ACJS_BUILD_ID as string | undefined) ?? DEV_BUILD_ID,
         }),
         now: () => new Date(),
+        blackFrames: () => {
+          const c = blackFrameControl;
+          return c ? { lines: c.summaryLines(), json: c.exportJson() } : null;
+        },
         download: (fileName, text) => {
           const url = URL.createObjectURL(new Blob([text], { type: 'application/json' }));
           const a = document.createElement('a');
@@ -16817,6 +16861,20 @@ async function main() {
         if (on === false) sceneManager.matrixInvariant = null;
         return stats;
       },
+      /** DreamWeave debug - the black-frame watcher (dreamweave/perf/blackFrameInstall.ts): `acDebug.blackFrame(true|false)` turns it on / off (no argument: read), returns its counters; `?blackframe=1` starts it with the page. */
+      blackFrame: (on?: boolean) => {
+        const c = blackFrameControl;
+        if (!c) return null;
+        if (on === true) c.enable();
+        else if (on === false) c.disable();
+        return { on: c.on, ...(c.stats() ?? {}) };
+      },
+      /** The black-frame watcher's incidents (each with the ring before it and the frames after), newest last. */
+      blackFrames: () => blackFrameControl?.incidents() ?? [],
+      /** The black-frame watcher's incidents, counters and events as ONE JSON string to copy (also `/perfview blackframes`, which downloads it). */
+      blackFramesExport: () => blackFrameControl?.exportJson() ?? null,
+      /** Forget the recorded black-frame incidents and events. */
+      blackFramesClear: () => { blackFrameControl?.clear(); },
       /** Clear the OPFS DAT cache so the next load re-downloads fresh DATs. */
       clearDatCache: async () => {
         await datCacheStore.clear();
@@ -18215,6 +18273,21 @@ async function main() {
         }
         return { on: doorwayPlanesDebug ?? doorwayPlanesOn(), override: doorwayPlanesDebug, dry: doorwayPlanesDry || doorwayPlanesDryOn(), ...doorwayRectCull.stats };
       },
+      // A probe's trace of the backdrop clip (tools/probe-backdrop-clip-pose.ts): `on` starts/stops recording (clear drops the frames); answers the last frames recorded (IndoorView.backdropTrace).
+      backdropClipTrace: (on?: boolean, clear?: boolean) => {
+        if (on !== undefined) backdropTrace.on = !!on;
+        if (clear) { backdropTrace.frames.length = 0; backdropTrace.cur = null; }
+        return { on: backdropTrace.on, frames: backdropTrace.frames };
+      },
+      /**
+       * DreamWeave perf (Round 1 H, dreamweave/world/backdropClip.ts): the indoor frame's landscape backdrop draws whose bounds lie outside every opening the viewer sees (outside portals, see-through cell
+       * surfaces, undrawn polygons) are hidden for that one render. ON by default in DreamWeave (`?backdropclip=0` or config.json `backdropClip: false` turn it off; the upstream edition never runs it: `backdropClipHook` gives it no hook); a value overrides the page switch, `null` follows it again, `dry`
+       * (second argument) tags what it would hide (userData.dwWouldCull) and hides nothing. No argument reports only.
+       */
+      setBackdropClip: (on?: boolean | null, dry?: boolean) => {
+        if (on !== undefined) { backdropClip.clipDebug = on === null ? null : !!on; backdropClip.clipDry = !!dry; }
+        return { on: backdropClip.clipDebug ?? backdropClipOn(), override: backdropClip.clipDebug, dry: backdropClip.clipDry || backdropClipDryOn(), ...backdropClip.stats };
+      },
       /**
        * DreamWeave perf (step 0 of the portal-planes design): why each clipped wall, furniture mesh and object part the doorway cull left in the draw list was kept, by kind and reason
        * (firstDraw, behindEye, noBound, casterKept, skinned, unionOverlap, noCell, floodFallback, roomOverlap, gateScope). `detail` true lists every kept mesh of the latest update
@@ -18285,6 +18358,38 @@ async function main() {
         if (t.reapply) applyDoorwayRectCull();
         // castersHidden: the shadow casters this update hid for the draw (what the toggle changes); shadowsLive: whether the effects in force carry shadows (the old rule only keeps a caster then).
         return { on: cullCastersDebugOn, ...doorwayRectCull.stats, castersHidden: cullHiddenCasters.length, shadowsLive: sunShadowsLive.on };
+      },
+      /**
+       * DreamWeave perf - A/B: server objects' owned matrix walk (dreamweave/perf/creatureWalk.ts; `?creaturewalk=0` is the page switch). true / false
+       * force it, null hands it back to the page switch, no argument reports only. `walks` counts owned-walk calls since the last report (the
+       * perf-lab `creature.walk.off` control reads it per frame).
+       */
+      setCreatureWalk: (on?: boolean | null) => {
+        if (on !== undefined) setCreatureWalkOverride(on === null ? null : !!on);
+        const walks = creatureWalkStats.walks;
+        creatureWalkStats.walks = 0;
+        return { on: creatureWalkOn(), override: creatureWalkOverride(), walks };
+      },
+      /**
+       * DreamWeave perf - A/B: server objects outside the frustum skip the draw-only work (dreamweave/perf/offscreenObjects.ts;
+       * `?offscreenobjects=0` is the page switch). true / false force it, null hands it back to the page switch, no argument reports
+       * only. The counters run since the last report (the perf-lab `creature.offscreen.off` control reads `skipped` per frame).
+       */
+      setOffscreenObjects: (on?: boolean | null) => {
+        if (on !== undefined) setOffscreenObjectsOverride(on === null ? null : !!on);
+        return { on: offscreenObjectsOn() && !offscreenObjects.hasFailed, failed: offscreenObjects.hasFailed, override: offscreenObjectsOverride(), suppressedNow: offscreenObjects.suppressedCount, ...offscreenObjects.readStats() };
+      },
+      /**
+       * DreamWeave perf - A/B: DegradeLod.updateParts tests each object once and evaluates its parts only when one could change level
+       * (dreamweave/perf/lodFast.ts; `?lodfast=0` is the page switch). true / false force it, null hands it back to the page switch, no
+       * argument reports only. `skipped` / `evaluated` count parts since the last report (the perf-lab `lod.fast.off` control reads
+       * `skipped` per frame).
+       */
+      setLodFast: (on?: boolean | null) => {
+        if (on !== undefined) setLodFastOverride(on === null ? null : !!on);
+        const skipped = lodFastStats.skipped, evaluated = lodFastStats.evaluated;
+        lodFastStats.skipped = 0; lodFastStats.evaluated = 0;
+        return { on: lodFastOn(), override: lodFastOverride(), skipped, evaluated, registered: degradeLod.partCount };
       },
       /** CORE.14.b.1 — deterministic camera yaw for perf/visual captures. */
       setPlayerYaw: (yaw: number) => {
@@ -23586,6 +23691,8 @@ async function main() {
     degradeLod.tick(dt);
     // BUG.chargen-preview-after-sweep — only the world scene's parts take the
     // world camera's distance; the UI viewports' own scenes stay at level 0.
+    // DreamWeave perf (offscreenObjects): this frame's camera is final; suppressed objects keep their degrade levels below.
+    offscreenObjects.decide(sceneManager.camera);
     degradeLod.updateParts(datLightViewerPos, sceneManager.scene);
     sceneryPool.updateLod(datLightViewerPos);
     staticsPool.updateLod(datLightViewerPos);
@@ -23620,10 +23727,10 @@ async function main() {
     // The opaque tunnel covers the canvas then, and a frame drawn under it
     // only competed with the portal-space gate's prefetch (the full sky's
     // layers held the warm login gate ~1.5 s on SwiftShader, 2026-10-05).
-    if ((!draw && !sceneManager.capturePending) || gameUI.worldHiddenByPortalSpace) sceneManager.skipDraw();
+    // Round 1 H: put the backdrop clip's state back (hides, shadow list, dry tags) before anything else this frame tags a mesh (the doorway cull's tags share the keys).
+    if ((!draw && !sceneManager.capturePending) || gameUI.worldHiddenByPortalSpace) { backdropClip.reset(); sceneManager.skipDraw(); }
     else {
-      updateIndoorView();
-      if (isDreamWeave()) applyDoorwayRectCull();
+      startWorldFrame(backdropClip, worldFrameSteps); // the clip's reset, then updateIndoorView(), then the doorway cull (dreamweave/world/backdropClip.ts)
       // webac#23 — the landscape detail UVs are taken relative to the camera's landblock.
       if (detailTexturing.landscapeAvailable) {
         const cp = sceneManager.camera.position;
@@ -23631,7 +23738,8 @@ async function main() {
       }
       const mem = firstDrawUploads ? sceneManager.renderer?.info.memory : undefined;
       const tex0 = mem ? mem.textures : 0, geo0 = mem ? mem.geometries : 0, r0 = mem ? performance.now() : 0;
-      sceneManager.render();
+      // DreamWeave perf (offscreenObjects): the suppressed roots are hidden for this draw only.
+      offscreenObjects.draw(sceneManager.camera, sceneManager.indoorView != null, renderWorld);
       if (isDreamWeave()) doorwayRectCull.afterRender();
       if (mem && firstDrawUploads) {
         firstDrawUploads.frame(now, gameUI.portalSpaceState, gameUI.portalSpaceCovering, { textures: tex0, geometries: geo0 },
@@ -23667,6 +23775,38 @@ async function main() {
     updateVividTargetIndicator();
     // After the camera update and the render, so the marker does not trail the canvas by a frame.
     questDirectionPlace(questDirMarker, sceneManager.camera, gameUI.hudViewWidth, gameUI.hudViewHeight);
+  }
+
+  // DreamWeave debug (dreamweave/perf/blackFrameInstall.ts): the black-frame watcher for the owner's irregular single black frame. The control is built only
+  // in a diagnostics build and installs NOTHING until `?blackframe=1` (blackFrameOn) or acDebug.blackFrame(true); off, no hook runs. It reads, never draws.
+  if (DW_DIAG_BUILD) {
+    const gpuName = (): string | null => {
+      try {
+        const gl = sceneManager.renderer?.getContext();
+        const ext = gl?.getExtension('WEBGL_debug_renderer_info');
+        return gl && ext ? String(gl.getParameter(ext.UNMASKED_RENDERER_WEBGL)) : null;
+      } catch { return null; }
+    };
+    blackFrameControl = createBlackFrameControl(sceneManager as unknown as BlackFrameSceneHost, {
+      worldHiddenByPortalSpace: () => gameUI.worldHiddenByPortalSpace,
+      portalSpaceCovering: () => gameUI.portalSpaceCovering,
+      portalTunnelRevealPending: () => gameUI.portalTunnelRevealPending,
+      teleportBusy: () => teleportBusy.value,
+      portalState: () => gameUI.portalSpaceState as number,
+      gfx: () => gfxForBlackFrame,
+      gfxAllocEpoch: () => gfxPipelineForBlackFrame?.allocEpoch ?? 0,
+      extraContext: () => ({
+        build: (import.meta.env.VITE_ACJS_BUILD_ID as string | undefined) ?? DEV_BUILD_ID, gpu: gpuName(), userAgent: navigator.userAgent,
+        dynamicResolution: sceneManager.dynamicResolution ? { ratio: sceneManager.dynamicResolution.ratio, scale: sceneManager.dynamicResolution.scale } : null,
+      }),
+    }, {
+      now: () => performance.now(),
+      microtask: (fn) => queueMicrotask(fn),
+      win: window,
+      doc: document as unknown as Parameters<typeof createBlackFrameControl>[2]['doc'],
+      overlay: { MutationObserver: typeof MutationObserver === 'function' ? (MutationObserver as unknown as NonNullable<Parameters<typeof createBlackFrameControl>[2]['overlay']['MutationObserver']>) : undefined, getComputedStyle: (el) => getComputedStyle(el as Element) },
+    });
+    if (blackFrameOn()) blackFrameControl.enable();
   }
 
   // DreamWeave perf W0 (dreamweave/perf/WarmCensus.ts): debug-only, off unless ?warmcensus=1. Before the first frame so no compile is missed.
@@ -23722,6 +23862,8 @@ async function main() {
     get drain() { return drainDebugReadings(drainSlicer); },
     /** DreamWeave perf (HUD prewarm at character select) - state and counts. */
     get hudPrewarm() { return hudPrewarm.readings; },
+    /** DreamWeave debug (black-frame watcher, dreamweave/perf/blackFrameInstall.ts): the control (on, enable, disable, incidents, exportJson, stats, recent, events, clear); null outside a diagnostics build. */
+    get blackFrame() { return blackFrameControl; },
     /** PERF.p1-warm-timeline - first uploads by the world's own draw (debug pages only). */
     firstDrawUploads,
     /** PERF.p1-warm-timeline - how much world there is, read on demand (one scene walk per read, never per frame). */
@@ -23761,6 +23903,8 @@ async function main() {
     spellEffects, physicsScriptPlayer,
     ambientSoundManager, combatController, inventoryController, magicController,
     get animController() { return animController; },
+    /** Perf lab (combat.overlay.off ablation): the combat overlay's wiring, null until it is built. Debug globals only (diag builds). */
+    get combatOverlay() { return combatOverlay; },
     serverObjectManager, selectionLighting, movementSync, layoutRenderer, skybox,
     get playerModel() { return playerModel; },
     /** Own character GUID (ACE mode) — lets live probes self-appraise for
@@ -23829,6 +23973,7 @@ async function main() {
     const gfxSoftware = () => dwSoftwareGpu;
     const gfx = createGfxSettings({ isSoftware: gfxSoftware });
     gfxForReport = gfx;
+    gfxForBlackFrame = gfx;
     // A preset change re-keys the render path (targets, MSAA, effects): every doorway answer is about the old one (doorwayQuery.ts, F8).
     wireQueryResets((fn) => gfx.subscribe(fn), () => doorwayQueries);
     (gameUI as { setGfxController?: (c: typeof gfx, s: () => boolean) => void }).setGfxController?.(gfx, gfxSoftware);
@@ -23852,7 +23997,7 @@ async function main() {
       terrainHost: () => terrainRenderer,
       landHeights: () => horizonLand,
     });
-    installEnhancedGraphics({ sceneManager, controller: gfx, debugBag: debugBag(), env });
+    gfxPipelineForBlackFrame = installEnhancedGraphics({ sceneManager, controller: gfx, debugBag: debugBag(), env }).pipeline;
     // The once-only slow prompt (armed until shown, off on Classic and on a software GPU) and the detection chat line.
     const tierStorage = (): Storage | null => { try { return localStorage; } catch { return null; } };
     const forcedPrompt = new URLSearchParams(window.location.search).get('gfxSlowPrompt') === '1';

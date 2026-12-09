@@ -350,7 +350,7 @@ const DOORS = [
   { name: 'server_7a9b401e_Door', px: [360, 540, 387, 568] },
   { name: 'server_7a9b401f_Door', px: [410, 542, 435, 568] },
 ];
-/** The 20 pixels of /home/danie/perf-lab/probes/rule1-triage-20261207/shots-town-40fps/rule1-shots.json (yTopLeft 167 and 162 of 708 rows), with their max deltas. */
+/** The 20 pixels of ~/perf-lab/probes/rule1-triage-20261207/shots-town-40fps/rule1-shots.json (yTopLeft 167 and 162 of 708 rows), with their max deltas. */
 const REAL_PIXELS = [
   ...Array.from({ length: 15 }, (_, i) => ({ x: 370 + i, y: 540, d: [4, 5, 5, 6, 7, 8, 9, 10, 10, 9, 8, 7, 6, 5, 4][i] })),
   ...Array.from({ length: 5 }, (_, i) => ({ x: 512 + i, y: 545, d: [9, 9, 10, 9, 9][i] })),

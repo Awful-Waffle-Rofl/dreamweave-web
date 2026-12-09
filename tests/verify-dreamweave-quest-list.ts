@@ -260,6 +260,7 @@ describe('QuestLogPanel as the Quest List (DOM)', () => {
     const search = root().querySelector('.dwql-search') as HTMLInputElement;
     search.value = 'FRE';
     search.dispatchEvent(new (root().ownerDocument.defaultView as Window & typeof globalThis).Event('input'));
+    search.dispatchEvent(new (root().ownerDocument.defaultView as Window & typeof globalThis).KeyboardEvent('keydown', { key: 'Enter' })); // typing is debounced; Enter applies at once
     expect([...root().querySelectorAll('.dwql-row')].map((x) => (x as HTMLElement).dataset.questId)).toEqual(['n']);
     expect(root().querySelector('.dwql-search')).toBe(search); // typing never rebuilds the box
     expect(root().querySelector('.dwql-tab')!.textContent).toBe('Permanent  1');

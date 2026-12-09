@@ -101,3 +101,12 @@ export function setElidePartsOverride(on: boolean | null): void { elidePartsOver
 
 /** `?elideparts=`: a server object's never-drawn parts are dormant (SetupModelRenderer.createSetupMeshWithOverrides `elideNeverDrawn`). */
 export const elidePartsOn: () => boolean = () => elidePartsOverride ?? elidePartsPage();
+
+/**
+ * `?blackframe=`: the black-frame watcher (dreamweave/perf/blackFrameInstall.ts), a debug tool for the owner's irregular single
+ * black frame. Off by default in every edition; `=1` is honoured only where URL overrides are (a dev server or a URL-overrides
+ * build, like every switch here), and main.ts builds it only behind DW_DIAG_BUILD, so a deployed bundle carries none of it.
+ * `acDebug.blackFrame(true)` turns it on at runtime on the same pages. Off: nothing is installed and no hook runs.
+ */
+export const BLACK_FRAME_DREAMWEAVE_DEFAULT = false;
+export const blackFrameOn: () => boolean = pagePerfSwitch('blackframe', BLACK_FRAME_DREAMWEAVE_DEFAULT);

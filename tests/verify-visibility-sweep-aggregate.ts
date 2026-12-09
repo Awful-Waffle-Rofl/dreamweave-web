@@ -4,10 +4,10 @@
  */
 import { describe, expect, it } from 'vitest';
 import {
-  FLAG, REASON, aggregateSweep, drawsToMs, percentile, selectPositions, yawHeadings, MS_PER_90_DRAWS,
+  FLAG, REASON, TAGGED_ANY, aggregateSweep, comparePopulation, populationOf, drawsToMs, percentile, selectPositions, yawHeadings, MS_PER_90_DRAWS,
   type Candidate, type ObjectTable, type PoseRecord, type SweepMaterial, type SweepObject, type SweepRound, type SweepRow,
 } from '../tools/lib/visibility-sweep-lib.ts';
-import { bucketChartSvg, formatLocationSummary, indoorTotals, rankIndoorPoses, renderSweepHtml, summarizePose, type LocationResult, type PoseSummary, type SweepFile } from '../tools/lib/visibility-sweep-report.ts';
+import { applyPopulationBaseline, bucketChartSvg, describeFalseCulls, formatLocationSummary, indoorTotals, rankIndoorPoses, renderSweepHtml, summarizePose, type LocationResult, type PoseSummary, type SweepFile } from '../tools/lib/visibility-sweep-report.ts';
 import type { PassRecord } from '../tools/lib/visibility-sweep-lib.ts';
 import { locationKind, parseArgs, planLocation, utcStamp } from '../tools/visibility-sweep.ts';
 
@@ -126,6 +126,17 @@ describe('aggregateSweep', () => {
     expect(g.topSetups.objects).toEqual([]);
     expect(g.neverVisible).toEqual([]);
     expect(g.objects.find((o) => o.key.includes('|B|'))!.taggedZero).toBe(2);
+  });
+  it('a caster-kept tag counts as tagged, in the rankings and the buckets; a 32-only row from an older sweep file does too (F1)', () => {
+    const t2 = table(['A', 'B', 'C']);
+    // current rows carry tagged AND casterKept (48); files written before the fix carry casterKept alone (32)
+    const g = aggregateSweep([pose(0, [R(0, 0, 1), R(1, REASON.objects, 0, FLAG.tagged | FLAG.casterKept), R(2, REASON.objects, 0, FLAG.casterKept)]), pose(1, [R(0, 0, 1), R(1, REASON.objects, 0, FLAG.tagged | FLAG.casterKept), R(2, REASON.objects, 0, FLAG.casterKept)])], t2);
+    expect(TAGGED_ANY).toBe(48);
+    expect(g.wastedMean).toBe(2);
+    expect(g.wastedUntaggedMean).toBe(0);
+    const obs = g.buckets.find((b) => b.name === 'objects')!;
+    expect([obs.mean, obs.taggedMean, obs.untaggedMean]).toEqual([2, 2, 0]);
+    expect(g.topObjects.objects).toEqual([]);
   });
   it('precision suspects are averaged over trusted poses', () => {
     const g = aggregateSweep([pose(0, [R(0, 0, 1)], { rounds: [round([R(0, 0, 1)], { suspects: 3 })] }), pose(1, [R(0, 0, 1)])], table(['A']));
@@ -339,6 +350,25 @@ describe('indoor frames in the aggregate and the report', () => {
     expect(c).toContain('GPU time measured on 0 of 2 poses (EXT_disjoint_timer_query_webgl2 unavailable or unanswered)');
     expect(c).toMatch(/\| 1 \| pos 0 yaw 0 \| 0xa1a40165 \| unavailable \|/);
   });
+  it('a pinned location, whose own row is its indoor group, prints the trust line, totals and bucket table once; a town keeps its indoor ones', () => {
+    const f = file([summary(0, 12), summary(1, 31.5)]);
+    const loc = f.locations[0];
+    loc.posesCaptured = 2; loc.posesTrusted = 2; loc.trustedShare = 1; loc.aggregate = loc.indoor!.aggregate; loc.aggregateAll = loc.indoor!.aggregateAll;
+    const count = (h: string, needle: string): number => h.split(needle).length - 1;
+    const h = renderSweepHtml(f);
+    expect(count(h, 'Submitted draws per pose <b>'), 'the headline').toBe(1);
+    expect(count(h, 'Submitted draws per indoor pose'), 'no second copy under the indoor heading').toBe(0);
+    expect(count(h, 'Reason buckets'), 'the headline bucket table').toBe(1);
+    expect(count(h, 'poses with any</th>'), 'one bucket table, the headline one').toBe(1);
+    expect(h).toContain('Indoor poses: views from inside buildings');
+    expect(h).toContain('Passes by kind');
+    expect(h).toContain('ranked by GPU frame time');
+    expect(h).toContain('GPU time measured on 2 of 2 poses');
+    loc.kind = 'town';
+    const t = renderSweepHtml(f);
+    expect(count(t, 'Submitted draws per indoor pose'), 'a town keeps its indoor group numbers').toBe(1);
+    expect(count(t, 'poses with any</th>')).toBe(2);
+  });
   it('a location with no indoor group prints no indoor section', () => {
     const f = file([]);
     f.locations[0].indoor = null;
@@ -438,3 +468,129 @@ describe('aggregateSweep subsystem matrix', () => {
   });
 });
 
+
+describe('describeFalseCulls: a dry tag on a draw that reached the final image', () => {
+  const t = table(['tree', 'rock', 'wall']);
+  it('names the tagged draws that read visible, apart from the precision suspects, and counts the poses', () => {
+    const poses = [
+      pose(0, [R(0, REASON.visible, 1, FLAG.tagged), R(1, REASON.terrain, 0, FLAG.tagged), R(2, REASON.visible, 1)]),
+      pose(1, [R(1, REASON.visible, 1, FLAG.tagged | FLAG.precision)]),
+      pose(2, [R(2, REASON.covered, 0, FLAG.tagged)]),
+    ];
+    const n = describeFalseCulls('L', 'indoor ', poses, t)!;
+    expect(n).toContain('2 tagged draws reached a pixel of the final image, in 2 of 3 indoor poses');
+    expect(n).toContain('1 of them are LEQUAL precision suspects');
+    expect(n).toContain('not suspects: tree [server] pose 0 pass 0');
+    expect(n).not.toContain('rock [server] pose');
+  });
+  it('an unnamed mesh is still identified: its path, position, bound and material are in the note', () => {
+    const tt: ObjectTable = { objects: [{ ...obj('', 'S', 0, 1), p: ['bldg_a9b4', 'mesh3'], pos: [4243.2, 2655, 12.5] }], subsystems: ['env-cell'], materials: [mat('MeshLambertMaterial')] };
+    const n = describeFalseCulls('L', 'indoor ', [pose(58, [[0, 0, REASON.visible, FLAG.tagged, 1, 294.8]])], tt)!;
+    expect(n).toContain('(unnamed) [env-cell] pose 58 pass 0 (path bldg_a9b4/mesh3, kind S, at 4243.2 2655 12.5, radius 294.8, material MeshLambertMaterial)');
+  });
+  it('a caster-kept tag (tagged | casterKept, and the 32-only rows of older files) is named too (F1)', () => {
+    const poses = [pose(0, [R(0, REASON.visible, 1, FLAG.tagged | FLAG.casterKept), R(1, REASON.visible, 1, FLAG.casterKept), R(2, REASON.visible, 1)])];
+    const n = describeFalseCulls('L', '', poses, t)!;
+    expect(n).toContain('2 tagged draws reached a pixel of the final image');
+    expect(n).toContain('tree [server] pose 0 pass 0');
+    expect(n).toContain('rock [server] pose 0 pass 0');
+    expect(n).not.toContain('wall [server] pose');
+  });
+  it('is null when every tagged draw is waste, and when nothing is tagged (a visible draw nobody tagged is not a false cull)', () => {
+    expect(describeFalseCulls('L', '', [pose(0, [R(0, REASON.terrain, 0, FLAG.tagged), R(1, REASON.visible, 1)])], t)).toBeNull();
+  });
+});
+
+describe('the per-arm population check (F6)', () => {
+  const pass = (kind: 'backdrop' | 'cell' | 'outdoor', draws: number, serverObjects: number): PassRecord => ({ index: 0, kind, group: 0, scissor: null, real: draws, draws, tris: 0, gpuMs: null, bySub: [['server-object', serverObjects, 0], ['terrain-base', draws - serverObjects, 0]], judged: true, reason: null, codes: null });
+  const withPasses = (i: number, passes: PassRecord[]) => pose(i, [R(0, 0, 1)], { indoor: true, passes });
+  // pose 0 has a backdrop (its 40 server-object draws are the backdrop's, which a clip may remove: not counted), poses 1 and 2 have none
+  const arm = (cellObjects: number, noBackdropObjects: number) => [
+    withPasses(0, [pass('backdrop', 100, 40), pass('cell', 20, cellObjects)]),
+    withPasses(1, [pass('cell', 20 + noBackdropObjects, noBackdropObjects)]),
+    withPasses(2, [pass('cell', 40 + noBackdropObjects, noBackdropObjects)]),
+  ];
+  it('counts server-object draws outside the backdrop pass and the draws of poses that have no backdrop', () => {
+    const p = populationOf(arm(6, 10));
+    expect(p.poses).toBe(3);
+    expect(p.serverObjectDrawsMean).toBeCloseTo((6 + 10 + 10) / 3);
+    expect(p.noBackdropPoses).toBe(2);
+    expect(p.noBackdropDrawsMean).toBe(40); // (30 + 50) / 2
+  });
+  it('a backdrop clip that removes only backdrop draws leaves the population unchanged', () => {
+    const off = populationOf(arm(6, 10));
+    const clipped = populationOf([withPasses(0, [pass('backdrop', 40, 10), pass('cell', 20, 6)]), ...arm(6, 10).slice(1)]);
+    expect(comparePopulation(off, clipped)).toEqual([]);
+  });
+  it('a crowd that came and went is named, and so is a baseline without the data', () => {
+    const notes = comparePopulation(populationOf(arm(6, 10)), populationOf(arm(6, 60)));
+    expect(notes.length).toBe(2);
+    expect(notes[0]).toMatch(/server-object draws per pose outside the backdrop pass: 8\.7 in the baseline, 42\.0 here/);
+    expect(notes[1]).toMatch(/draws per pose on poses with no backdrop pass: 40\.0 in the baseline, 90\.0 here/);
+    expect(comparePopulation(undefined, populationOf(arm(6, 10)))[0]).toMatch(/no population data/);
+    expect(comparePopulation(populationOf([]), populationOf([])), 'two empty arms agree').toEqual([]);
+  });
+  // a batched crowd (objbatch, the default) is recorded under 'objbatch-proxy': a few draws whose triangle count is the crowd's size
+  const batchPass = (kind: 'backdrop' | 'cell' | 'outdoor', draws: number, proxyTris: number): PassRecord => ({ index: 0, kind, group: 0, scissor: null, real: draws, draws, tris: proxyTris, gpuMs: null, bySub: [['objbatch-proxy', draws, proxyTris]], judged: true, reason: null, codes: null });
+  it('a batched crowd that grows 20x at the SAME draw count is named (objbatch-proxy triangles outside the backdrop pass)', () => {
+    const small = populationOf([withPasses(0, [batchPass('outdoor', 4, 2000)]), withPasses(1, [batchPass('outdoor', 4, 2000)])]);
+    const big = populationOf([withPasses(0, [batchPass('outdoor', 4, 40000)]), withPasses(1, [batchPass('outdoor', 4, 40000)])]);
+    expect(small.objectTrisMean).toBe(2000);
+    expect(big.objectTrisMean).toBe(40000);
+    expect(comparePopulation(small, big)).toEqual(['object (server-object and batched) triangles per pose outside the backdrop pass: 2000.0 in the baseline, 40000.0 here']);
+    expect(comparePopulation(small, populationOf([withPasses(0, [batchPass('outdoor', 4, 2050)]), withPasses(1, [batchPass('outdoor', 4, 2050)])])), 'inside 5 percent').toEqual([]);
+  });
+  it('a backdrop pass does not count toward the object triangles', () => {
+    const a = populationOf([withPasses(0, [batchPass('backdrop', 4, 90000), batchPass('cell', 4, 500)])]);
+    expect(a.objectTrisMean).toBe(500);
+  });
+  it('LIMIT, pinned: a crowd that changes only inside the backdrop pass is NOT seen (a clip and a backdrop-only crowd are indistinguishable here)', () => {
+    const before = populationOf([withPasses(0, [pass('backdrop', 20, 10), pass('cell', 20, 6)])]);
+    const after = populationOf([withPasses(0, [pass('backdrop', 244, 234), pass('cell', 20, 6)])]); // 224 more backdrop server-object draws
+    expect(comparePopulation(before, after), 'backdrop-only crowd change: the stat cannot tell, by design').toEqual([]);
+  });
+  it('a baseline written before the triangle count existed says so instead of passing the batched crowd unchecked', () => {
+    const { objectTrisMean: _gone, ...old } = populationOf(arm(6, 10));
+    void _gone;
+    const notes = comparePopulation(old, populationOf(arm(6, 10)));
+    expect(notes).toHaveLength(1);
+    expect(notes[0]).toMatch(/no object triangle count/);
+  });
+  it('the aggregate\'s population is over the trusted poses only (a failed pose does not speak for the crowd)', () => {
+    const t3 = table(['A']);
+    const good = [withPasses(0, [pass('cell', 20, 6)]), withPasses(1, [pass('cell', 20, 6)])];
+    const failed = { ...withPasses(2, [pass('cell', 200, 190)]), ok: false };
+    const a = aggregateSweep([...good, failed], t3);
+    expect(a.population.poses).toBe(2);
+    expect(a.population.serverObjectDrawsMean).toBe(6);
+    expect(aggregateSweep([...good, failed], t3, { all: true }).population.poses, 'opts.all keeps them').toBe(3);
+  });
+  it('a difference inside 5 percent (or 3 draws) passes', () => {
+    expect(comparePopulation(populationOf(arm(6, 10)), populationOf(arm(7, 11)))).toEqual([]);
+  });
+  it('applyPopulationBaseline footnotes the location and its indoor group, once each, and says when a location is missing', () => {
+    const t2 = table(['A']);
+    const mk = (cellObjects: number, noBackdropObjects: number, name = 'town-noon'): LocationResult => {
+      const a = aggregateSweep(arm(cellObjects, noBackdropObjects), t2);
+      return { name, kind: 'town', scenario: name, want: { poses: 3, positions: 1, yaws: 3 }, candidates: { tested: 1, found: 1, road: 0 }, positionsUsed: 1, teleportFailures: 0,
+        trusted: true, posesCaptured: 3, posesTrusted: 3, trustedShare: 1, aborted: null, aggregate: a, indoor: { want: { poses: 3, positions: 1, yaws: 3 }, candidates: { tested: 1, found: 1, road: 0 }, positionsUsed: 1, trusted: true, posesCaptured: 3, posesTrusted: 3, trustedShare: 1, aborted: null, aggregate: a, poses: [], notes: [] } as never, poses: [], notes: [], secondsPerPose: 1, wallSeconds: 1 };
+    };
+    const file = (l: LocationResult): SweepFile => ({ schema: 1, kind: 'visibility-sweep', at: '', label: null, buildId: '', renderer: null, options: {}, method: [], locations: [l], trusted: true, untrustedReasons: [], partial: false });
+    const same = mk(6, 10);
+    expect(applyPopulationBaseline([same], file(mk(6, 10)))).toEqual([]);
+    expect(same.notes).toEqual([]);
+    const drift = mk(6, 60);
+    const added = applyPopulationBaseline([drift], file(mk(6, 10)));
+    expect(added.length).toBe(4);
+    expect(drift.notes.length).toBe(2);
+    expect(drift.notes[0]).toContain('POPULATION MISMATCH');
+    expect(drift.indoor!.notes.length).toBe(2);
+    const other = mk(6, 10, 'other');
+    expect(applyPopulationBaseline([other], file(mk(6, 10)))[0]).toMatch(/not in the baseline file/);
+  });
+  it('parseArgs reads --baseline', () => {
+    expect(parseArgs([]).baseline).toBeNull();
+    expect(parseArgs(['--baseline', 'x/y.json']).baseline).toMatch(/x\/y\.json$/);
+    expect(() => parseArgs(['--baseline'])).toThrow();
+  });
+});

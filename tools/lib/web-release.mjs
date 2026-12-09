@@ -87,6 +87,8 @@ export function buildConfig(env) {
       ...(env.terrainCull === false ? { terrainCull: false } : {}),
       // The doorway planes stage is on by default: the kill switch key exists only when the env file says `"doorwayPlanes": false` (RuntimeConfig.ts doorwayPlanes).
       ...(env.doorwayPlanes === false ? { doorwayPlanes: false } : {}),
+      // The indoor backdrop clip is on by default: the kill switch key exists only when the env file says `"backdropClip": false` (RuntimeConfig.ts backdropClip).
+      ...(env.backdropClip === false ? { backdropClip: false } : {}),
     };
   }
   return {

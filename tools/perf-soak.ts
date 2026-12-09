@@ -24,7 +24,10 @@
  * minutes have passed (the nightly hour-long GPU run).
  *
  * Exit 2 when the docs/performance-budgets.md soak budget is breached.
- * Usage: npx tsx tools/perf-soak.ts [--stops N] [--minutes N] [--route-only] [--swiftshader]
+ * Usage: npx tsx tools/perf-soak.ts [--stops N] [--minutes N] [--route-only] [--swiftshader] [--blackframe] [--renderadapt]
+ * --renderadapt: load the page with ?renderAdapt=1 (dynamic resolution ON: automation turns it off, the owner's browser has it on; frame budgets then differ).
+ * --blackframe: load the page with ?blackframe=1 (the black-frame watcher), count its incidents at every sample, write its export into the
+ * soak JSON as `blackFrames` and print a summary (informational: never a budget breach). Needs a dev server or URL-overrides build.
  * Account: PERF_ACCOUNT (tools/lib/account-lock.ts; AC_ACCOUNT overrides). One live run at a time: the account lock refuses a second.
  * Exits (tools/lib/game-session.ts header): 75 = the account is held by another tool, 78 = the account is not
  * Developer / Admin (the line names the console command), 73 = the lock directory cannot be created, 64 = bad AC_ACCOUNT_WAIT.
@@ -34,8 +37,8 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { cpus, loadavg } from 'node:os';
 import { resolve } from 'node:path';
 import type { ConsoleMessage, Page } from 'playwright';
-import { REPO, adminCommand, enterWorld, healthSignals, sessionArgs } from './lib/game-session.ts';
-import { frameStats, hostSummary, sampleHost, sessionBudgetBreaches, soakCharacterName, attachedNotes, rssBreaches, soakOkLine, type FrameStats, type SampleHost } from './perf-soak-lib.ts';
+import { REPO, adminCommand, enterWorld, gameUrl, healthSignals, sessionArgs, withParams } from './lib/game-session.ts';
+import { BLACKFRAME_PARAM, RENDERADAPT_PARAM, blackFrameLines, frameStats, hostSummary, sampleHost, sessionBudgetBreaches, soakCharacterName, attachedNotes, rssBreaches, soakOkLine, type BlackFrameExport, type FrameStats, type SampleHost } from './perf-soak-lib.ts';
 import { hostContention, parsePs, processTree, type HostContention } from './gpu-queue-lib.mjs';
 
 const args = process.argv.slice(2);
@@ -48,6 +51,8 @@ const PANEL_KEYS = ['F12', 'F8', 'F9', 'F5', 'F6', 'F3', 'F4', 'F10', 'F11'];
 const MONSTER_WCID = 7;
 const MONSTER_NAME = 'Drudge Skulker';
 const GPU = !args.includes('--swiftshader');
+const BLACKFRAME = args.includes('--blackframe');
+const RENDERADAPT = args.includes('--renderadapt');
 const ROUTE = ['Holtburg', 'Shoushi', 'Yaraq', 'Arwic', 'Cragstone', 'Rithwic', 'Eastham', 'Lytelthorpe', 'Zaikhal', 'Sawato', 'Tufa', 'Nanto'];
 
 interface Sample {
@@ -59,6 +64,8 @@ interface Sample {
   frames: FrameStats;
   /** What else used the machine at this sample (hostContention). */
   host?: SampleHost;
+  /** `--blackframe`: incidents the watcher held at this sample (-1: no watcher in the page). */
+  blackFrames?: number;
 }
 
 /** RSS of `rootPid` and its descendants, MB (0 when ps fails or the pid is gone). */
@@ -92,7 +99,10 @@ async function settleTeleport(page: Page, cmd: string): Promise<void> {
 
 // A dedicated probe account on a fresh DB has no character yet.
 const ATTACHED = !!sessionArgs().attach;
-const { browser, page } = await enterWorld({ gpu: GPU, attach: sessionArgs().attach, createCharacter: soakCharacterName(process.env.AC_ACCOUNT), role: 'perf', needsStaff: true });
+const { browser, page } = await enterWorld({
+  gpu: GPU, attach: sessionArgs().attach, createCharacter: soakCharacterName(process.env.AC_ACCOUNT), role: 'perf', needsStaff: true,
+  ...(BLACKFRAME || RENDERADAPT ? { url: withParams(gameUrl({ role: 'perf' }), [...(BLACKFRAME ? [BLACKFRAME_PARAM] : []), ...(RENDERADAPT ? [RENDERADAPT_PARAM] : [])]) } : {}),
+});
 const cdp = await page.context().newCDPSession(page);
 await cdp.send('Performance.enable');
 // Our own browser process, asked of the browser itself. Picking "the"
@@ -120,10 +130,13 @@ async function sample(stop: string, phase: string): Promise<void> {
       serverObjects: a.serverObjectManager.getAllObjects().size, sceneChildren: a.sceneManager.scene.children.length, scripts: a.physicsScriptPlayer ? a.physicsScriptPlayer.activeCount : -1, fps: avg ? 1000 / avg : 0,
       canvasCreated: window.__soakCanvases || 0, domCanvases: [...document.querySelectorAll('canvas')].filter((c) => !c.closest('#hud-chat')).length, frameMs: f }); })()`) as string);
   const health = await healthSignals(page);
+  const bf = BLACKFRAME ? await page.evaluate('(() => { const c = window.__ac && window.__ac.blackFrame; const s = c && c.on ? c.stats() : null; return s ? s.incidents : -1; })()') as number : undefined;
+  if (bf !== undefined && bf > (samples.at(-1)?.blackFrames ?? 0)) console.log(`[soak] black-frame watcher holds ${bf} incident(s) at ${stop}/${phase}`);
   const { frameMs, ...rest } = s;
   samples.push({ t: Math.round(wall), stop, phase, heapMB: +(get('JSHeapUsedSize') / 1048576).toFixed(1), heapTotalMB: +(get('JSHeapTotalSize') / 1048576).toFixed(1), busy: +busy.toFixed(2),
     nodes: dom.nodes, listeners: dom.jsEventListeners, ...rest, fps: +s.fps.toFixed(1), procRssMB: ATTACHED ? null : processTreeRssMB(browserPid),
-    webglLost: health.webglLost, canvas2dLost: health.canvas2dLost, frames: frameStats(frameMs as number[]), host: ATTACHED ? undefined : sampleHost(hostNow(browserPid)) });
+    webglLost: health.webglLost, canvas2dLost: health.canvas2dLost, frames: frameStats(frameMs as number[]), host: ATTACHED ? undefined : sampleHost(hostNow(browserPid)),
+    ...(bf !== undefined ? { blackFrames: bf } : {}) });
 }
 
 /** Open and close every panel with its retail default key. */
@@ -203,7 +216,11 @@ await page.waitForTimeout(2000); await sample('end', 'after-gc');
 const renderer = await page.evaluate(`(() => { const gl = window.__ac.sceneManager.renderer.getContext(); const ext = gl.getExtension('WEBGL_debug_renderer_info'); return ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : 'unknown'; })()`);
 const outDir = resolve(REPO, 'verification/perf'); mkdirSync(outDir, { recursive: true });
 const file = resolve(outDir, `soak-${new Date().toISOString().replace(/[:.]/g, '-')}.json`);
-writeFileSync(file, JSON.stringify({ renderer, stops: STOPS, visited, minutes: MINUTES, session: SESSION, ...(ATTACHED ? { attached: true } : {}), samples }, null, 1) + '\n');
+// --blackframe: the watcher's own export (counters, constants in force, every incident with its ring), parsed once for the file and the summary.
+const blackFrames: BlackFrameExport | null = BLACKFRAME
+  ? JSON.parse((await page.evaluate('(() => { const c = window.__ac && window.__ac.blackFrame; return c ? c.exportJson() : "null"; })()')) as string)
+  : null;
+writeFileSync(file, JSON.stringify({ renderer, stops: STOPS, visited, minutes: MINUTES, session: SESSION, ...(ATTACHED ? { attached: true } : {}), ...(BLACKFRAME ? { blackFrames } : {}), samples }, null, 1) + '\n');
 const first = samples[0], last = samples[samples.length - 1];
 const keys: Array<keyof Sample> = ['heapMB', ...(ATTACHED ? [] : ['procRssMB' as const]), 'geometries', 'textures', 'programs', 'serverObjects', 'sceneChildren', 'scripts', 'nodes', 'listeners', 'domCanvases', 'canvasCreated', 'webglLost', 'canvas2dLost'];
 console.log(`renderer: ${renderer}   stops: ${STOPS}   samples: ${samples.length}`);
@@ -223,6 +240,11 @@ console.log(`running fps avg ${(run.reduce((a, s) => a + s.fps, 0) / Math.max(1,
 for (const n of attachedNotes(ATTACHED)) console.log(n);
 const host = ATTACHED ? null : hostSummary(samples);
 if (host) console.log(host);
+if (BLACKFRAME) {
+  const dynRes = await page.evaluate('!!(window.__ac && window.__ac.sceneManager && window.__ac.sceneManager.dynamicResolution)') as boolean;
+  for (const l of blackFrameLines(blackFrames, samples)) console.log(l);
+  console.log(`black frames: dynamic resolution ${dynRes ? 'ON' : 'OFF (an automated browser turns it off; --renderadapt exercises it)'}`);
+}
 console.log('wrote', file);
 // Budget (docs/performance-budgets.md): back at the first stop after the
 // sweep + GC, GPU textures and geometries within 25% of that stop's first

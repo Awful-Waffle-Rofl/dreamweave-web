@@ -1,0 +1,42 @@
+{
+ "id": 1,
+ "result": {
+  "gpu": {
+   "devices": [
+    {
+     "vendorId": 4318,
+     "deviceId": 9986,
+     "subSysId": 1360532578,
+     "revision": 161,
+     "vendorString": "",
+     "deviceString": "NVIDIA GeForce RTX 4080 SUPER",
+     "driverVendor": "NVIDIA",
+     "driverVersion": "32.0.16.1088"
+    },
+    {
+     "vendorId": 4098,
+     "deviceId": 5710,
+     "subSysId": 2115507298,
+     "revision": 194,
+     "vendorString": "",
+     "deviceString": "AMD Radeon(TM) Graphics",
+     "driverVendor": "",
+     "driverVersion": "32.0.11024.2"
+    },
+    {
+     "vendorId": 5140,
+     "deviceId": 140,
+     "subSysId": 0,
+     "revision": 0,
+     "vendorString": "",
+     "deviceString": "Microsoft Basic Render Driver",
+     "driverVendor": "",
+     "driverVersion": "10.0.26100.9818"
+    }
+   ]
+  },
+  "modelName": "",
+  "modelVersion": "",
+  "commandLine": "msedge.exe --headless=new --ignore-gpu-blocklist --use-angle=d3d11 --mute-audio --remote-debugging-port=9382 --user-data-dir=\"C:\\Users\\jdoe\\AppData\\Local\\Temp\\dw-altpc-fx\" --window-size=1280,800 --blink-settings=primaryPointerType=4,availablePointerTypes=4,primaryHoverType=2,availableHoverTypes=2 --noerrdialogs --no-first-run --flag-switches-begin --flag-switches-end"
+ }
+}

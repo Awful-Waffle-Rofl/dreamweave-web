@@ -5,7 +5,7 @@
   "hypothesis": "Idle (NonCombat Ready) creatures more than 20 m from the camera hold their pose instead of advancing animation; the owner expects distant breathing idles to be unnoticeable. Built at the owner's request although the microbenchmark predicts about 0.1-0.25 ms, likely neutral at the A/B floor; a visible fidelity trade.",
   "evidence": [
     "tools/bench-anim-idle.ts on origin/perf/anim-freeze-far f21edb8a: 4.21 us per NPC-frame, 0.088 ms for 21 NPCs",
-    "/home/danie/perf-lab/runs/town-40fps-1/ablate.json objects.anim work -0.60 ms, neutral"
+    "~/perf-lab/runs/town-40fps-1/ablate.json objects.anim work -0.60 ms, neutral"
   ],
   "branch": "origin/perf/anim-freeze-far",
   "pr": "Awful-Waffle-Rofl/dreamweave-web#221",

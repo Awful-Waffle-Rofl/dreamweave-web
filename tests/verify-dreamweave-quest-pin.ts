@@ -11,7 +11,7 @@ import {
   QUEST_PIN_COLOR, QUEST_PIN_UNREACHABLE_TEXT, QuestPinWatch, currentStepNpcWcid, effectiveQuestPin, npcHintGuids, parsePinHidden, questPinDecision, questPinLine,
 } from '../packages/renderer/src/dreamweave/quests/questPin.js';
 import {
-  PIN_BEAM_NAME, PIN_SLOT_COUNT, PinBeamOverlay, QUEST_BEAM_FAR_M, QUEST_BEAM_NEAR_INTENSITY, QUEST_BEAM_NEAR_M, QUEST_RING_INTENSITY, QUEST_RING_RADIUS, questBeamIntensity,
+  PIN_BEAM_NAME, PIN_SLOT_COUNT, PinBeamOverlay, QUEST_BEAM_FAR_M, QUEST_BEAM_NEAR_INTENSITY, QUEST_BEAM_NEAR_M, PIN_POOL_NAME, PIN_POOL_RADIUS, PLAYER_POOL_INTENSITY, QUEST_POOL_INTENSITY, questBeamIntensity,
 } from '../packages/renderer/src/dreamweave/pins/PinBeamOverlay.js';
 import { PIN_COLORS, pinWorld } from '../packages/renderer/src/dreamweave/pins/pinPlacement.js';
 import type { PinEntry } from '../packages/renderer/src/dreamweave/pins/pinWire.js';
@@ -143,7 +143,7 @@ describe('the quest pin beam pool entry', () => {
     for (let d = 0; d <= 200; d += 5) { const k = questBeamIntensity(d); expect(k).toBeGreaterThanOrEqual(prev); prev = k; }
   });
 
-  it('near the pin the quest beam colour is dimmed and the ring is smaller and half as bright; far, the beam is as bright as before; player pins are untouched', () => {
+  it('near the pin the quest beam colour is dimmed and the pool is half as bright; far, the beam is as bright as before; player pins are untouched', () => {
     const { scene, overlay, camera } = setup();
     const p = qpin();
     const w = pinWorld(p);
@@ -153,60 +153,58 @@ describe('the quest pin beam pool entry', () => {
     const playerColor = (overlay.beamOf(1)!.material as THREE.MeshBasicMaterial).color.getHexString();
     overlay.updateQuest(p, at(10), false, OUTDOOR, camera);
     const beam = overlay.beamOf(6)!.material as THREE.MeshBasicMaterial;
-    const ring = overlay.ringOf(6)!;
-    expect(ring.visible).toBe(true);
+    const pool = overlay.poolOf(6)!;
+    expect(pool.visible).toBe(true);
     expect(beam.color.r).toBeCloseTo(gold.r * 0.35, 5);
     expect(beam.color.g).toBeCloseTo(gold.g * 0.35, 5);
-    expect((ring.material as THREE.MeshBasicMaterial).color.g).toBeCloseTo(gold.g * QUEST_RING_INTENSITY, 5);
-    expect(ring.scale.x).toBe(QUEST_RING_RADIUS);
-    expect(beam).not.toBe(ring.material);
+    expect((pool.material as THREE.MeshBasicMaterial).color.g).toBeCloseTo(gold.g * QUEST_POOL_INTENSITY, 5);
+    expect(pool.scale.x).toBe(PIN_POOL_RADIUS);
+    expect(pool.name).toBe(PIN_POOL_NAME);
+    expect(beam).not.toBe(pool.material);
     overlay.updateQuest(p, at(300), false, OUTDOOR, camera);
     expect(beam.color.getHexString()).toBe(gold.getHexString());
     overlay.update([player(1)], at(10), false, camera);
     expect((overlay.beamOf(1)!.material as THREE.MeshBasicMaterial).color.getHexString()).toBe(playerColor);
-    expect(overlay.ringOf(1)!.scale.x).toBe(1.5);
+    expect(overlay.poolOf(1)!.scale.x).toBe(PIN_POOL_RADIUS);
+    const pp = overlay.poolOf(1)!.material as THREE.MeshBasicMaterial;
+    expect(pp.color.g).toBeCloseTo(new THREE.Color(PIN_COLORS[0]).g * PLAYER_POOL_INTENSITY, 5);
+    expect(pp).not.toBe(overlay.beamOf(1)!.material);
   });
 
-  it('the indoor marker keeps the column at full intensity and draws the ring at radius 1.0, half intensity', () => {
+  it('the indoor marker hides the beam (no column) and draws the pool at radius 1.6, half intensity', () => {
     const { overlay, camera } = setup();
     const p = qpin({ mode: 'indoor', cellId: INDOOR });
     const w = pinWorld(p);
     const gold = new THREE.Color(QUEST_PIN_COLOR);
-    // First dim the beam outdoors (near), so the indoor pass has to restore full intensity on the column.
+    // First draw the beam outdoors (near), so the indoor pass has to hide it.
     const outdoor = qpin();
     const wo = pinWorld(outdoor);
     camera.position.set(wo.x - 10, wo.y, wo.z);
     overlay.updateQuest(outdoor, { x: wo.x - 10, y: wo.y, z: wo.z }, false, OUTDOOR, camera);
-    expect((overlay.beamOf(6)!.material as THREE.MeshBasicMaterial).color.g).toBeCloseTo(gold.g * 0.35, 5);
+    expect(overlay.beamOf(6)!.visible).toBe(true);
     camera.position.set(w.x - 3, w.y, w.z);
     overlay.updateQuest(p, { x: w.x - 3, y: w.y, z: w.z }, true, INDOOR, camera);
-    const column = overlay.beamOf(6)!, ring = overlay.ringOf(6)!;
-    expect(column.visible && ring.visible).toBe(true);
-    expect((column.material as THREE.MeshBasicMaterial).color.getHexString()).toBe(gold.getHexString());
-    expect((ring.material as THREE.MeshBasicMaterial).color.g).toBeCloseTo(gold.g * QUEST_RING_INTENSITY, 5);
-    expect(ring.scale.x).toBe(QUEST_RING_RADIUS);
+    const column = overlay.beamOf(6)!, pool = overlay.poolOf(6)!;
+    expect(column.visible).toBe(false);
+    expect(pool.visible).toBe(true);
+    expect((pool.material as THREE.MeshBasicMaterial).color.g).toBeCloseTo(gold.g * QUEST_POOL_INTENSITY, 5);
+    expect(pool.scale.x).toBe(PIN_POOL_RADIUS);
   });
 
-  it('indoors the tall beam never draws; an IndoorMarker is a short column with a ring and a label', () => {
+  it('indoors the tall beam never draws; an IndoorMarker is a pool and a label with no beam', () => {
     const { overlay, camera } = setup();
     const beam = qpin();
     overlay.updateQuest(beam, far(beam), true, INDOOR, camera);
     expect(overlay.visibleCount).toBe(0);
     const ind = qpin({ mode: 'indoor', cellId: INDOOR });
     overlay.updateQuest(ind, far(ind), true, INDOOR, camera);
-    expect(overlay.beamOf(6)!.visible).toBe(true);
-    // The column is its own 3 m geometry now (scale 1), so the 2 m alpha ramp is not squashed.
-    const bm = overlay.beamOf(6)!;
-    bm.geometry.computeBoundingBox();
-    expect(bm.geometry.boundingBox!.max.y).toBeCloseTo(3);
-    expect(bm.scale.y).toBe(1);
-    // The overlay's own indoor column is full strength (old base 0.55) at 2 m, not dimmed by its 3 m top fade.
-    const pos = bm.geometry.getAttribute('position'), col = bm.geometry.getAttribute('color');
-    let at2 = NaN;
-    for (let i = 0; i < pos.count; i++) if (Math.abs(pos.getY(i) - 2) < 1e-6) { at2 = col.getX(i); break; }
-    expect(at2).toBeGreaterThanOrEqual(0.5 * 0.55);
-    expect(overlay.ringOf(6)!.visible).toBe(true);
+    expect(overlay.beamOf(6)!.visible).toBe(false);
+    expect(overlay.visibleCount).toBe(0);
+    expect(overlay.poolOf(6)!.visible).toBe(true);
     expect(overlay.labelOf(6)!.visible).toBe(true);
+    // The label keeps its old on-screen height: 3 m (the old column top) above the pin.
+    const w = pinWorld(ind);
+    expect(overlay.labelOf(6)!.position.y).toBeCloseTo(w.y + 3, 6);
     // Another landblock, or outdoors: nothing.
     overlay.updateQuest(ind, far(ind), true, 0x12340105, camera);
     expect(overlay.beamOf(6)!.visible).toBe(false);
@@ -214,17 +212,17 @@ describe('the quest pin beam pool entry', () => {
     expect(overlay.beamOf(6)!.visible).toBe(false);
   });
 
-  it('the quest slot swaps back to the 400 m geometry when the pin goes from an indoor marker to an outdoor beam', () => {
+  it('the quest slot shows the lifted 400 m beam again when the pin goes from an indoor marker to an outdoor beam', () => {
     const { overlay, camera } = setup();
     const ind = qpin({ mode: 'indoor', cellId: INDOOR });
     overlay.updateQuest(ind, far(ind), true, INDOOR, camera);
     const bm = overlay.beamOf(6)!;
-    bm.geometry.computeBoundingBox();
-    expect(bm.geometry.boundingBox!.max.y).toBeCloseTo(3);
+    expect(bm.visible).toBe(false);
     const beam = qpin();
     overlay.updateQuest(beam, far(beam), false, OUTDOOR, camera);
     expect(bm.visible).toBe(true);
     bm.geometry.computeBoundingBox();
+    expect(bm.geometry.boundingBox!.min.y).toBeCloseTo(2);
     expect(bm.geometry.boundingBox!.max.y).toBeCloseTo(400);
     expect(bm.scale.y).toBe(1);
   });
