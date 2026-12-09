@@ -732,7 +732,7 @@ describe('cut-out batch: the switch', () => {
 
 describe('cut-out batch: the foreign guard is local', () => {
   /** A world with a perspective camera at (0, 0, 10) looking down -z, a real guard wired as installObjectBatch wires it, and one clip batch member at `memberAt`. */
-  function localRig(memberAt = new THREE.Vector3(-4, 0, 0)) {
+  function localRig(memberAt: THREE.Vector3 | null = new THREE.Vector3(-4, 0, 0)) {
     const r = rig();
     const cam = new THREE.PerspectiveCamera(60, 1, 0.1, 1000);
     cam.position.set(0, 0, 10);
@@ -749,7 +749,7 @@ describe('cut-out batch: the foreign guard is local', () => {
     };
     const registry = track(new ObjectBatchRegistry({ scene: r.scene, roots: () => r.roots, isActive: () => true, materialBatch }));
     const member = part(clipMaterial());
-    addObject({ ...r, registry }, [member], memberAt);
+    if (memberAt) addObject({ ...r, registry }, [member], memberAt);
     /** A Translucent clip-map static (order-dependent), added to the scene at `at`. */
     const foreign = (at: THREE.Vector3, g: THREE.BufferGeometry = box()): THREE.Mesh => {
       const f = part(clipMaterial(TRANSLUCENT_CLIPMAP), g);
@@ -881,6 +881,171 @@ describe('cut-out batch: the foreign guard is local', () => {
     expect(d.calls).toBe(2);
     expect(d.workMsTotal).toBeGreaterThanOrEqual(0);
     expect(Number.isFinite(d.workMsMax)).toBe(true);
+  });
+
+  // ---- review fixes: matrices, camera, depth ordering, default slack, depth resolution, work budgets ----
+
+  /** A foreign static in FRONT of a view ray that a member at (-10, 0, -10) sits on, seen from the rig camera at (0, 0, 10): x / depth = -0.5 for both. */
+  const ON_RAY = new THREE.Vector3(-5, 0, 0);
+
+  it('a member never rendered (identity matrixWorld) is bounded where it draws, not at the origin', () => {
+    const L = localRig(null);
+    const root = new THREE.Group();
+    root.position.set(-10, 0, -10);
+    root.add(L.member);
+    L.r.scene.add(root);
+    L.r.roots.push({ mesh: root });
+    // No updateMatrixWorld anywhere on the member: its matrices are still identity, as for a part built this frame.
+    expect(L.member.matrixWorld.elements[12]).toBe(0);
+    L.foreign(ON_RAY);
+    L.registry.beginFrame();
+    expect(L.registry.isBatched(L.member)).toBe(false);
+    expect(L.registry.stats().clipForeign).toMatchObject({ mode: 'local', overlapping: 1 });
+    expect(L.registry.stats().clipForeign!.culprit).toContain('[overlap]');
+  });
+
+  it('a member that jumped far since its last rendered matrix (a position correction, a teleport) is bounded where it is now', () => {
+    const L = localRig(new THREE.Vector3(10, 0, -10)); // rendered here last frame (clear of the static's ray)
+    L.foreign(ON_RAY);
+    L.registry.beginFrame();
+    expect(L.registry.isBatched(L.member)).toBe(true);
+    L.member.parent!.parent!.position.set(-10, 0, -10); // corrected onto the ray; no matrix update yet
+    L.registry.beginFrame();
+    expect(L.registry.isBatched(L.member)).toBe(false);
+    expect(L.registry.stats().clipForeign!.culprit).toContain('[overlap]');
+  });
+
+  it('the camera matrices are current even when every candidate has frustumCulled = false', () => {
+    const L = localRig();
+    const f = L.foreign(new THREE.Vector3(0.6, 0, 1.9)); // on the member's view ray from (20, 0, 10), in front of it
+    f.frustumCulled = false;
+    L.cam.position.set(20, 0, 10);
+    L.cam.lookAt(0, 0, 0); // moved and turned, no updateMatrixWorld: matrixWorldInverse is still last frame's
+    L.registry.beginFrame();
+    expect(L.registry.isBatched(L.member)).toBe(false);
+    expect(L.registry.stats().clipForeign).toMatchObject({ mode: 'local', overlapping: 1 });
+  });
+
+  it('a static between two members on one ray is NOT behind them: the cell keeps the FARTHEST member depth', () => {
+    const L = localRig();
+    const near = part(clipMaterial()), far = part(clipMaterial());
+    near.position.set(-4, 0, 0); far.position.set(-12, 0, -20); // depth 10 and 30 on the ray x / depth = -0.4
+    for (const m of [near, far]) { L.r.scene.add(m); m.updateMatrixWorld(true); }
+    const members = { forEachShown: (fn: (m: THREE.Mesh) => void) => { fn(near); fn(far); } };
+    L.foreign(new THREE.Vector3(-8, 0, -10)); // depth 20: behind the near member, in front of the far one
+    expect(L.guard.conflict(L.r.scene, L.cam, members)).toBe(true);
+    L.guard.conflicting(L.r.scene, L.cam, []); // (prunes nothing: just exercises the plain form)
+    const beyond = L.foreign(new THREE.Vector3(-24, 0, -40)); // depth 50: behind both
+    beyond.visible = true;
+    // Only the far one is tracked-and-clear now: hide the in-between static and the beyond one is cleared.
+    for (const o of L.r.scene.children) if ((o as THREE.Mesh).isMesh && Math.abs(o.position.z + 10) < 1e-6) o.visible = false;
+    expect(L.guard.conflict(L.r.scene, L.cam, members)).toBe(false);
+  });
+
+  it('the default member slack is in force: a static just outside a member\'s raw sphere still conflicts, and does not with the slack off', () => {
+    const run = (memberSlack: number | undefined): boolean => {
+      const guard = new ClipOrderGuard({ grid: 256, foreignSlack: 0, ...(memberSlack === undefined ? {} : { memberSlack }) });
+      const un = installClipOrderGuard(guard);
+      const scene = new THREE.Scene();
+      const cam = new THREE.PerspectiveCamera(60, 1, 0.5, 500);
+      cam.position.set(0, 0, 10); cam.lookAt(0, 0, 0); cam.updateMatrixWorld(true);
+      const member = new THREE.Mesh(new THREE.SphereGeometry(1, 6, 4));
+      scene.add(member); member.updateMatrixWorld(true);
+      const f = part(clipMaterial(TRANSLUCENT_CLIPMAP), new THREE.SphereGeometry(1e-4, 3, 2));
+      f.position.set(1.5, 0, 0); scene.add(f); f.updateMatrixWorld(true); // 0.5 outside the member's sphere, at its depth
+      const v = guard.conflict(scene, cam, { forEachShown: (fn) => fn(member) });
+      un();
+      return v;
+    };
+    expect(run(undefined)).toBe(true);
+    expect(run(0)).toBe(false);
+  });
+
+  it('behind means behind by more than the depth buffer resolves: at depth 1500 a gap of 3 units conflicts, 30 clears, and close up 3 clears', () => {
+    const verdict = (memberZ: number, foreignZ: number): boolean => {
+      const guard = new ClipOrderGuard({ memberSlack: 0, foreignSlack: 0 });
+      const un = installClipOrderGuard(guard);
+      const scene = new THREE.Scene();
+      const cam = new THREE.PerspectiveCamera(60, 1, 0.1, 5000);
+      cam.updateMatrixWorld(true); // at the origin looking down -z
+      const member = new THREE.Mesh(new THREE.SphereGeometry(1, 6, 4));
+      member.position.set(0, 0, memberZ); scene.add(member); member.updateMatrixWorld(true);
+      const f = part(clipMaterial(TRANSLUCENT_CLIPMAP), new THREE.SphereGeometry(1e-4, 3, 2));
+      f.position.set(0, 0, foreignZ); scene.add(f); f.updateMatrixWorld(true);
+      const v = guard.conflict(scene, cam, { forEachShown: (fn) => fn(member) });
+      un();
+      return v;
+    };
+    expect(verdict(-1500, -1504)).toBe(true); // 3 units past the member's far side: inside 4 depth steps (about 5.4 units there)
+    expect(verdict(-1500, -1531)).toBe(false);
+    expect(verdict(-10, -14)).toBe(false); // the same 3 units at close range is many steps
+  });
+
+  it('a call past its cell budget falls back to the frame-wide suspension and says so, whether members or candidates run it out', () => {
+    // Members: one sphere's rectangle alone covers more cells than the budget.
+    const mk = (budget: number, memberR: number): { guard: ClipOrderGuard; scene: THREE.Scene; cam: THREE.PerspectiveCamera; member: THREE.Mesh } => {
+      const guard = new ClipOrderGuard({ cellBudget: budget, memberSlack: 0, foreignSlack: 0 });
+      afterGuard.push(installClipOrderGuard(guard));
+      const scene = new THREE.Scene();
+      const cam = new THREE.PerspectiveCamera(60, 1, 0.5, 500);
+      cam.position.set(0, 0, 10); cam.lookAt(0, 0, 0); cam.updateMatrixWorld(true);
+      const member = new THREE.Mesh(new THREE.SphereGeometry(memberR, 6, 4));
+      member.position.set(-4, 0, 0); scene.add(member); member.updateMatrixWorld(true);
+      return { guard, scene, cam, member };
+    };
+    const big = mk(20, 1);
+    const f1 = part(clipMaterial(TRANSLUCENT_CLIPMAP), box()); f1.position.set(4, 0, -20); big.scene.add(f1); f1.updateMatrixWorld(true);
+    expect(big.guard.conflict(big.scene, big.cam, { forEachShown: (fn) => fn(big.member) })).toBe(true);
+    expect(big.guard.diagnostics()).toMatchObject({ mode: 'fallback' });
+    expect(big.guard.diagnostics().culprit).toContain('[budget: cells]');
+    // Candidates: a small member (a few cells), then large far-away statics whose rectangles run the budget out although each would clear.
+    const small = mk(30, 0.05);
+    for (let i = 0; i < 4; i++) { const f = part(clipMaterial(TRANSLUCENT_CLIPMAP), new THREE.SphereGeometry(3, 6, 4)); f.position.set(6, 0, -20); small.scene.add(f); f.updateMatrixWorld(true); }
+    expect(small.guard.conflict(small.scene, small.cam, { forEachShown: (fn) => fn(small.member) })).toBe(true);
+    expect(small.guard.diagnostics().culprit).toContain('[budget: cells]');
+    expect(small.guard.diagnostics().cells).toBeLessThanOrEqual(30);
+    // The same scene with the default budget clears (the control: the budget, not the geometry, suspended it).
+    const ok = mk(65536, 0.05);
+    for (let i = 0; i < 4; i++) { const f = part(clipMaterial(TRANSLUCENT_CLIPMAP), new THREE.SphereGeometry(3, 6, 4)); f.position.set(6, 0, -20); ok.scene.add(f); f.updateMatrixWorld(true); }
+    expect(ok.guard.conflict(ok.scene, ok.cam, { forEachShown: (fn) => fn(ok.member) })).toBe(false);
+    expect(ok.guard.diagnostics().cells).toBeGreaterThan(30);
+  });
+
+  it('pool bounds rebuilds are budgeted: a huge pool conflicts, a second pool that would pass the per-call budget waits one call', () => {
+    const L = localRig();
+    const m4 = new THREE.Matrix4();
+    const pool = (n: number): THREE.InstancedMesh => {
+      const p = new THREE.InstancedMesh(box(), clipMaterial(TRANSLUCENT_CLIPMAP), n);
+      prepareSurfaceMesh(p, 0);
+      p.frustumCulled = false;
+      for (let i = 0; i < n; i++) p.setMatrixAt(i, m4.makeTranslation(8 + (i % 50) * 0.1, 0, -30));
+      p.instanceMatrix.needsUpdate = true;
+      L.r.scene.add(p); p.updateMatrixWorld(true);
+      return p;
+    };
+    const a = pool(10000), b = pool(10000);
+    L.registry.beginFrame();
+    expect(L.registry.isBatched(L.member)).toBe(false); // b's rebuild did not fit beside a's
+    expect(L.registry.stats().clipForeign!.culprit).toContain('[budget: pool 10000 instances]');
+    L.registry.beginFrame();
+    expect(L.registry.isBatched(L.member), L.registry.stats().clipForeign!.culprit ?? '').toBe(true); // both cached now: cleared
+    a.visible = false; b.visible = false;
+    const huge = pool(20000);
+    L.registry.beginFrame();
+    expect(L.registry.isBatched(L.member)).toBe(false);
+    expect(L.registry.stats().clipForeign!.culprit).toContain('[budget: pool 20000 instances]');
+    huge.visible = false;
+    L.registry.beginFrame();
+    expect(L.registry.isBatched(L.member)).toBe(true);
+  });
+
+  it('the culprit is formatted when read (the frame stores no string): it names the mesh as it is at the read', () => {
+    const L = localRig();
+    const f = L.foreign(new THREE.Vector3(-4, 0, 3));
+    L.registry.beginFrame();
+    expect(L.registry.stats().clipForeign!.culprit).not.toContain('late-name');
+    f.name = 'late-name';
+    expect(L.guard.diagnostics().culprit).toContain('late-name');
   });
 
   /**

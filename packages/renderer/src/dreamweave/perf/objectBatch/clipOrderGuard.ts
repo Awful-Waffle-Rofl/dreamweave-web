@@ -59,6 +59,8 @@ export interface ForeignDiagnostics {
   members: number;
   /** Instance projections spent this call. */
   instanceTests: number;
+  /** Grid cells visited this call (marking and testing; the budget is CELL_BUDGET). */
+  cells: number;
   /** Wall time of this call, in ms (0 when there was nothing to test). */
   workMs: number;
   /** The first overlapping mesh and why, as of the last call that found one (sticky): the live run's answer to "who suspends the clip batch". */
@@ -71,19 +73,39 @@ export interface ForeignDiagnostics {
   workMsTotal: number;
   workMsMax: number;
   instanceTestsTotal: number;
+  cellsTotal: number;
 }
 
 /** Occupancy grid resolution over the viewport (GRID x GRID cells). */
 const GRID = 32;
 
 /** Tunables (tests pin the projection with no slack and a fine grid; the page uses the defaults). */
-export interface ClipGuardOptions { grid?: number; memberSlack?: number; foreignSlack?: number }
-/** World units added to a member's sphere: its world matrix is the previous frame's when the pre-draw hook runs (about 1 s of motion at 60 u/s at 60 fps, and 10 u/s down to 10 fps). */
+export interface ClipGuardOptions { grid?: number; memberSlack?: number; foreignSlack?: number; cellBudget?: number }
+/** World units added to a member's sphere. Its world matrix is brought current before it is read (addMember), so this only covers a loosely fitted geometry sphere and rounding. */
 const MEMBER_SLACK = 1;
 /** World units added to a foreign sphere (statics do not move; this covers rounding and a slightly loose geometry sphere). */
 const FOREIGN_SLACK = 0.25;
 /** Instance projections per call; an instanced pool its aggregate bounds cannot clear and that is bigger than what is left counts as overlapping. */
 const INSTANCE_BUDGET = 4096;
+/** Grid cells visited per call (marking members plus testing candidates); past it the call falls back to the frame-wide suspension. */
+const CELL_BUDGET = 65536;
+/** Pool instance data folded into bounds per call (a rebuild after a republish); one pool is always built per call if it is within POOL_BUILD_MAX, a second that would pass the budget waits for the next call. */
+const POOL_REBUILD_BUDGET = 16384;
+/** A pool bigger than this is never folded into bounds: it conflicts whenever it is in the frustum. */
+const POOL_BUILD_MAX = 16384;
+/**
+ * The "behind" rule needs the foreign fragment's depth to be beyond the member's in the DEPTH BUFFER, not only in view distance. For a
+ * 24-bit buffer one step is about d^2 / (near * 2^24) world units at distance d (the usual perspective depth quantisation), so the rule
+ * demands a gap of BEHIND_STEPS steps at the foreign mesh's own (larger) distance. At the retail near plane (0.1) that is about 0.2 units at
+ * 500, 5 at 1500 and nothing at the ranges objects are drawn at close up. The margin follows the resolution instead of a fixed cutoff
+ * distance so the rule keeps working wherever it is sound; it assumes at most a 24-bit depth buffer and the conventional (not reversed or
+ * logarithmic) depth mapping, which this renderer uses.
+ */
+const BEHIND_STEPS = 4;
+const DEPTH_STEPS = 16777216;
+
+// What the last overlap found, kept as numbers (the culprit string is built when read, never per frame).
+const C_OVERLAP = 1, C_UNBOUNDED = 2, C_INSTANCE = 3, C_INSTANCE_BUDGET = 4, C_CELL_BUDGET = 5, C_POOL_BUDGET = 6, C_FB_ORTHO = 7, C_FB_MEMBER = 8;
 
 interface PoolBounds { version: number; count: number; local: Float32Array; cx: number; cy: number; cz: number; r: number }
 
@@ -127,11 +149,37 @@ export class ClipOrderGuard {
   }
 
   /** What the last `conflict` call measured (see ForeignDiagnostics). */
-  diagnostics(): ForeignDiagnostics { return { ...this.diag }; }
+  diagnostics(): ForeignDiagnostics { return { ...this.diag, culprit: this.culpritText() }; }
+
+  /** The sticky culprit: raw fields set by the frame, formatted only when read. */
+  private culpritRef: WeakRef<THREE.Mesh> | null = null;
+  private culpritCode = 0;
+  private culpritIndex = 0;
+  private culpritCount = 0;
+  private setCulprit(m: THREE.Mesh, code: number, index = 0, count = 0): void {
+    if (this.culpritRef?.deref() !== m) this.culpritRef = new WeakRef(m);
+    this.culpritCode = code; this.culpritIndex = index; this.culpritCount = count;
+  }
+  private culpritText(): string | null {
+    const m = this.culpritRef?.deref();
+    if (!m) return null;
+    const who = describeMesh(m);
+    switch (this.culpritCode) {
+      case C_OVERLAP: return `${who} [overlap]`;
+      case C_UNBOUNDED: return `${who} [unbounded]`;
+      case C_INSTANCE: return `${who} [overlap instance ${this.culpritIndex}/${this.culpritCount}]`;
+      case C_INSTANCE_BUDGET: return `${who} [instance-budget ${this.culpritCount} instances]`;
+      case C_CELL_BUDGET: return `${who} [budget: cells]`;
+      case C_POOL_BUDGET: return `${who} [budget: pool ${this.culpritCount} instances]`;
+      case C_FB_ORTHO: return `${who} [fallback: no perspective camera]`;
+      case C_FB_MEMBER: return `${who} [fallback: a batch member has no usable bounds]`;
+      default: return null;
+    }
+  }
 
   private readonly diag: ForeignDiagnostics = {
-    mode: 'none', inFrustum: 0, overlapping: 0, members: 0, instanceTests: 0, workMs: 0, culprit: null,
-    calls: 0, clears: 0, suspends: 0, workMsTotal: 0, workMsMax: 0, instanceTestsTotal: 0,
+    mode: 'none', inFrustum: 0, overlapping: 0, members: 0, instanceTests: 0, cells: 0, workMs: 0, culprit: null,
+    calls: 0, clears: 0, suspends: 0, workMsTotal: 0, workMsMax: 0, instanceTestsTotal: 0, cellsTotal: 0,
   };
   private readonly cand: THREE.Mesh[] = [];
   /** Per cell: the farthest depth of any member whose rectangle touches it, or -1 for none. */
@@ -139,11 +187,18 @@ export class ClipOrderGuard {
   private readonly memberSlack: number;
   private readonly foreignSlack: number;
   private readonly cellFar: Float32Array;
+  private readonly cellBudget: number;
+  private cellsLeft = 0;
+  private cellBlown = false;
+  private budgetHit = false;
+  private rebuildLeft = 0;
+  private rebuilt = false;
 
   constructor(opts: ClipGuardOptions = {}) {
     this.grid = Math.max(1, Math.floor(opts.grid ?? GRID));
     this.memberSlack = opts.memberSlack ?? MEMBER_SLACK;
     this.foreignSlack = opts.foreignSlack ?? FOREIGN_SLACK;
+    this.cellBudget = opts.cellBudget ?? CELL_BUDGET;
     this.cellFar = new Float32Array(this.grid * this.grid);
   }
   private readonly rect = new Float64Array(6);
@@ -154,7 +209,10 @@ export class ClipOrderGuard {
   private view: Float32Array | Float64Array | number[] = _m4.elements;
   private p00 = 1; private p11 = 1; private p02 = 0; private p12 = 0; private near = 0.1;
   private readonly addMember = (mesh: THREE.Mesh): void => {
-    if (this.memberUnbounded) return;
+    if (this.memberUnbounded || this.cellBlown) return;
+    // This frame's matrix: the hook runs before three updates the scene, the batch draws from the updated one, and a part that was never
+    // rendered (identity matrix) or jumped (a position correction, a teleport) would otherwise be bounded where it was, not where it draws.
+    mesh.updateWorldMatrix(true, false);
     if (!meshSphere(mesh, _sphere)) { this.memberUnbounded = true; return; }
     this.memberCount++;
     this.mark(_sphere.center.x, _sphere.center.y, _sphere.center.z, _sphere.radius + this.memberSlack);
@@ -163,7 +221,10 @@ export class ClipOrderGuard {
   private conflictLocal(scene: THREE.Object3D, camera: THREE.Camera | null | undefined, members: ClipMemberSource): boolean {
     const d = this.diag;
     d.calls++;
-    d.mode = 'none'; d.inFrustum = 0; d.overlapping = 0; d.members = 0; d.instanceTests = 0; d.workMs = 0;
+    d.mode = 'none'; d.inFrustum = 0; d.overlapping = 0; d.members = 0; d.instanceTests = 0; d.cells = 0; d.workMs = 0;
+    // The view matrix and projection the projection reads, current whatever the candidates' frustumCulled flags are.
+    camera?.updateWorldMatrix(true, false);
+    this.cellsLeft = this.cellBudget;
     const cand = this.cand;
     cand.length = 0;
     this.conflicting(scene, camera, cand);
@@ -174,7 +235,7 @@ export class ClipOrderGuard {
     const persp = camera && (camera as THREE.PerspectiveCamera).isPerspectiveCamera === true;
     if (!persp) {
       d.mode = 'fallback'; d.overlapping = cand.length;
-      d.culprit = `${describeMesh(cand[0])} [fallback: no perspective camera]`;
+      this.setCulprit(cand[0], C_FB_ORTHO);
       conflict = true;
     } else {
       conflict = this.evaluate(camera as THREE.PerspectiveCamera, members, cand);
@@ -183,6 +244,8 @@ export class ClipOrderGuard {
     d.workMsTotal += d.workMs;
     if (d.workMs > d.workMsMax) d.workMsMax = d.workMs;
     d.instanceTestsTotal += d.instanceTests;
+    d.cells = this.cellBudget - this.cellsLeft;
+    d.cellsTotal += d.cells;
     if (conflict) d.suspends++; else d.clears++;
     cand.length = 0;
     return conflict;
@@ -197,53 +260,58 @@ export class ClipOrderGuard {
     this.memberCount = 0;
     this.memberUnbounded = false;
     this.instanceLeft = INSTANCE_BUDGET;
+    this.cellsLeft = this.cellBudget;
+    this.cellBlown = false;
+    this.rebuildLeft = POOL_REBUILD_BUDGET;
+    this.rebuilt = false;
     members.forEachShown(this.addMember);
     d.members = this.memberCount;
     d.mode = 'local';
-    if (this.memberUnbounded) {
+    if (this.memberUnbounded || this.cellBlown) {
       d.mode = 'fallback'; d.overlapping = cand.length;
-      d.culprit = `${describeMesh(cand[0])} [fallback: a batch member has no usable bounds]`;
+      this.setCulprit(cand[0], this.memberUnbounded ? C_FB_MEMBER : C_CELL_BUDGET);
       return true;
     }
     if (this.memberCount === 0) return false;
-    let first: string | null = null;
     let hits = 0;
     for (let i = 0; i < cand.length; i++) {
-      const why = this.overlaps(cand[i]);
-      if (why === null) continue;
-      hits++;
-      if (first === null) first = `${describeMesh(cand[i])} [${why}]`;
+      const code = this.overlaps(cand[i]);
+      if (code === 0) continue;
+      if (hits++ === 0) this.setCulprit(cand[i], code, this.foundIndex, this.foundCount);
     }
     d.overlapping = hits;
-    if (hits === 0) return false;
-    d.culprit = first;
-    return true;
+    return hits > 0;
   }
 
-  /** null: the mesh cannot share a pixel with a member; else why it may. */
-  private overlaps(m: THREE.Mesh): string | null {
+  private foundIndex = 0;
+  private foundCount = 0;
+
+  /** 0: the mesh cannot share a pixel with a member; else the reason code it may (C_*; the detail in foundIndex / foundCount). */
+  private overlaps(m: THREE.Mesh): number {
     const behindOk = depthTestsNearest(m.material);
     const inst = m as THREE.InstancedMesh;
     if (inst.isInstancedMesh) return this.instancedOverlaps(inst, behindOk);
-    if (!meshSphere(m, _sphere)) return 'unbounded';
-    return this.hits(_sphere.center.x, _sphere.center.y, _sphere.center.z, _sphere.radius + this.foreignSlack, behindOk) ? 'overlap' : null;
+    if (!meshSphere(m, _sphere)) return C_UNBOUNDED;
+    return this.hits(_sphere.center.x, _sphere.center.y, _sphere.center.z, _sphere.radius + this.foreignSlack, behindOk) ? (this.budgetHit ? C_CELL_BUDGET : C_OVERLAP) : 0;
   }
 
-  private instancedOverlaps(m: THREE.InstancedMesh, behindOk: boolean): string | null {
+  private instancedOverlaps(m: THREE.InstancedMesh, behindOk: boolean): number {
     const count = Math.min(m.count, m.instanceMatrix?.count ?? 0);
-    if (count <= 0) return null;
-    if (!m.geometry) return 'unbounded';
+    if (count <= 0) return 0;
+    if (!m.geometry) return C_UNBOUNDED;
     const g = m.geometry;
     if (g.boundingSphere === null) g.computeBoundingSphere();
     const gs = g.boundingSphere;
-    if (!gs || !(gs.radius >= 0) || !Number.isFinite(gs.radius)) return 'unbounded';
+    if (!gs || !(gs.radius >= 0) || !Number.isFinite(gs.radius)) return C_UNBOUNDED;
     const b = this.poolBounds(m, gs, count);
+    if (b === null) { this.foundCount = count; return C_POOL_BUDGET; }
     const W = m.matrixWorld;
     const scale = W.getMaxScaleOnAxis();
     // The pool's aggregate sphere (from its own instance data, current for this instanceMatrix version) clears the whole pool first.
     _sphere.center.set(b.cx, b.cy, b.cz).applyMatrix4(W);
-    if (!this.hits(_sphere.center.x, _sphere.center.y, _sphere.center.z, b.r * scale + this.foreignSlack, behindOk)) return null;
-    if (count > this.instanceLeft) return `instance-budget ${count} instances`;
+    if (!this.hits(_sphere.center.x, _sphere.center.y, _sphere.center.z, b.r * scale + this.foreignSlack, behindOk)) return 0;
+    if (this.budgetHit) return C_CELL_BUDGET;
+    if (count > this.instanceLeft) { this.foundCount = count; return C_INSTANCE_BUDGET; }
     this.instanceLeft -= count;
     this.diag.instanceTests += count;
     const l = b.local;
@@ -253,16 +321,24 @@ export class ClipOrderGuard {
       const wx = e[0] * x + e[4] * y + e[8] * z + e[12];
       const wy = e[1] * x + e[5] * y + e[9] * z + e[13];
       const wz = e[2] * x + e[6] * y + e[10] * z + e[14];
-      if (this.hits(wx, wy, wz, l[i * 4 + 3] * scale + this.foreignSlack, behindOk)) return `overlap instance ${i}/${count}`;
+      if (this.hits(wx, wy, wz, l[i * 4 + 3] * scale + this.foreignSlack, behindOk)) {
+        if (this.budgetHit) return C_CELL_BUDGET;
+        this.foundIndex = i; this.foundCount = count;
+        return C_INSTANCE;
+      }
     }
-    return null;
+    return 0;
   }
 
   /** Per-instance local spheres (centre and radius in the pool's own space) and their aggregate, rebuilt when the pool's instance data changes. */
-  private poolBounds(m: THREE.InstancedMesh, gs: THREE.Sphere, count: number): PoolBounds {
+  private poolBounds(m: THREE.InstancedMesh, gs: THREE.Sphere, count: number): PoolBounds | null {
     const v = m.instanceMatrix.version;
     let b = this.pools.get(m);
     if (b && b.version === v && b.count === count) return b;
+    // A rebuild costs O(count): never for a huge pool, and a second one that would pass the per-call budget waits for the next call.
+    if (count > POOL_BUILD_MAX || (this.rebuilt && count > this.rebuildLeft)) return null;
+    this.rebuilt = true;
+    this.rebuildLeft -= count;
     const a = m.instanceMatrix.array;
     const local = new Float32Array(count * 4);
     let x0 = Infinity, y0 = Infinity, z0 = Infinity, x1 = -Infinity, y1 = -Infinity, z1 = -Infinity;
@@ -322,6 +398,9 @@ export class ClipOrderGuard {
   private mark(cx: number, cy: number, cz: number, r: number): void {
     if (!this.project(cx, cy, cz, r)) return;
     const R = this.rect, far = R[5];
+    const cells = (R[2] - R[0] + 1) * (R[3] - R[1] + 1);
+    if (cells > this.cellsLeft) { this.cellBlown = true; return; }
+    this.cellsLeft -= cells;
     for (let y = R[1]; y <= R[3]; y++) for (let x = R[0]; x <= R[2]; x++) {
       const i = y * this.grid + x;
       if (this.cellFar[i] < far) this.cellFar[i] = far;
@@ -330,12 +409,19 @@ export class ClipOrderGuard {
 
   /** Whether a foreign sphere may share a pixel with an occupied cell it is not provably behind. */
   private hits(cx: number, cy: number, cz: number, r: number, behindOk: boolean): boolean {
+    this.budgetHit = false;
     if (!this.project(cx, cy, cz, r)) return false;
     const R = this.rect, nearD = R[4];
+    const cells = (R[2] - R[0] + 1) * (R[3] - R[1] + 1);
+    // Out of cell budget: not tested, so it may overlap (the caller reports the budget as the reason).
+    if (cells > this.cellsLeft) { this.budgetHit = true; return true; }
+    this.cellsLeft -= cells;
+    // Behind by more than the depth buffer can resolve (see BEHIND_STEPS).
+    const behind = behindOk ? nearD - BEHIND_STEPS * nearD * nearD / (this.near * DEPTH_STEPS) : Infinity;
     for (let y = R[1]; y <= R[3]; y++) for (let x = R[0]; x <= R[2]; x++) {
       const f = this.cellFar[y * this.grid + x];
       if (f < 0) continue;
-      if (behindOk && nearD > f) continue;
+      if (behindOk && behind > f) continue;
       return true;
     }
     return false;
