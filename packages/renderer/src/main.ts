@@ -10096,6 +10096,7 @@ async function main() {
     requestPage: (page) => questTrackerFeed.log(page),
     track: (id) => { questTrackerFeed.track(id); questsPinsPanel.reveal(); },
     random: () => { questTrackerFeed.random(); questsPinsPanel.reveal(); },
+    say: (t) => gameUI.addSystemMessage(t, chatColorFor(ChatMessageType.System), ChatMessageType.System),
     requestList: () => questTrackerFeed.requestList(),
     playerLevel: () => playerState.level ?? 0,
     // The window's floaty state holds position and size together: each save keeps the other's half.

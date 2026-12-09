@@ -216,10 +216,10 @@ describe('locked rows in the panel (DOM)', () => {
     expect(row(root(), 'b')).toBeNull();
     expect(row(root(), 'c')).toBeNull();
     expect(row(root(), 'a')).toBeTruthy();
-    expect(prefs.at(-1)).toEqual({ tab: 'permanent', hideAbove: false, hideLocked: true });
+    expect(prefs.at(-1)).toEqual({ tab: 'permanent', hideAbove: false, hideLocked: true, rewardMask: 0 });
   });
   it('a saved Hide locked is restored on open', async () => {
-    const { panel, root, src, none } = await make({ loadPrefs: () => ({ tab: 'permanent', hideAbove: false, hideLocked: true }) });
+    const { panel, root, src, none } = await make({ loadPrefs: () => ({ tab: 'permanent', hideAbove: false, hideLocked: true, rewardMask: 0 }) });
     panel.open();
     panel.update(0, 1, none, false, src(chain()));
     expect(row(root(), 'b')).toBeNull();
