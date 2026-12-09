@@ -263,7 +263,7 @@ export async function machineInfo(argv: string[], deps: { browser?: LabBrowser; 
   ];
   const gpu = await resolveGpus(sources, deps.log);
   const host = deps.host ?? hostname();
-  if (!q.edge) throw new NoEdgeError(`no browser version could be read for the floor key (the installed msedge.exe through powershell${endpoint ? ` and the attached browser at ${endpoint}` : ', and no attached browser (--attach / AC_ATTACH)'} gave none). A key with an unknown browser would not change on a browser update, so no floor is written`);
+  if (!q.edge) throw new NoEdgeError(`no browser version could be read for the floor key (the installed ${browser === 'chrome' ? 'chrome.exe' : 'msedge.exe'} through powershell${endpoint ? ` and the attached browser at ${endpoint}` : ', and no attached browser (--attach / AC_ATTACH)'} gave none). A key with an unknown browser would not change on a browser update, so no floor is written`);
   const edge = browser === 'chrome' && !attachedUsed ? browserKeyString('chrome', q.edge, false) : q.edge;
   return { host, gpus: gpu.gpus, drivers: gpu.drivers, edge, fingerprint: machineFingerprint({ host, gpus: gpu.gpus, drivers: gpu.drivers, edge }), gpuSource: gpu.source };
 }
@@ -392,7 +392,8 @@ export async function main(argv: string[]): Promise<number> {
     if (e instanceof NoGpuError || e instanceof NoEdgeError || e instanceof BrowserMismatchError) { log(`[perf-ab] ${e.message}`); return 2; }
     throw e;
   }
-  log(`[perf-ab] machine ${m.fingerprint} (${m.host}; ${m.gpus.join(', ')}; driver ${m.drivers.join(', ') || '?'}; Edge ${m.edge}; GPU from ${m.gpuSource})`);
+  log(`[perf-ab] machine ${m.fingerprint} (${m.host}; ${m.gpus.join(', ')}; driver ${m.drivers.join(', ') || '?'}; ${browserFlag(argv) === 'chrome' ? 'Chrome' : 'Edge'} ${m.edge}; GPU from ${m.gpuSource})`);
+  if (browserFlag(argv) === 'chrome' && !attachEndpoint(argv)) log("[perf-ab] WARNING: --browser chrome without --attach: the key is labelled Chrome but the sessions run in Playwright's Chromium, not in the installed Chrome");
   let baseSha: string, candSha: string;
   try {
     baseSha = await resolveSha(o.base, { repoRoot, exec: realExec });

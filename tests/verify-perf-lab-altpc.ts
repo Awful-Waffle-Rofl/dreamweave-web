@@ -1013,6 +1013,54 @@ describe('the Edge launcher', () => {
     expect((await stopEdge(9345, 'dw-perf', blind.deps)).code).toBe(EXIT_PORT_BUSY);
     expect(blind.closes + blind.killedWin.length).toBe(0);
   });
+  it('CHROME record: every write (the pid:null one too) carries browser chrome, the REAL files round-trip it, an unknown browser reads as edge, and Edge writes never carry the field', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'perf-edge-chrome-rec-'));
+    try {
+      const real = realEdgeDeps(dir);
+      real.writeRecord({ ...OWNED_REC, browser: 'chrome' });
+      expect(real.readRecord(9345)).toEqual({ ...OWNED_REC, browser: 'chrome' });
+      writeFileSync(join(dir, '9348.json'), JSON.stringify({ ...OWNED_REC, port: 9348, browser: 'firefox' }));
+      expect(real.readRecord(9348), 'an unknown browser reads back with no browser key (edge, the strict side)').toEqual({ ...OWNED_REC, port: 9348 });
+      const writes: EdgeRecord[] = [];
+      const c = fakeEdge();
+      c.deps.writeRecord = (rec) => { writes.push(rec); c.records.set(rec.port, rec); };
+      expect((await startEdge(edgeOpts({ browser: 'chrome', edgeExe: CHROME_EXE_WSL }), c.deps)).code).toBe(EXIT_UP);
+      expect(writes.map((w) => w.pid === null)).toEqual([true, false]);
+      for (const w of writes) expect(w.browser, `pid ${w.pid}`).toBe('chrome');
+      const ew: EdgeRecord[] = [];
+      const e = fakeEdge();
+      e.deps.writeRecord = (rec) => { ew.push(rec); };
+      await startEdge(edgeOpts(), e.deps);
+      expect(ew.length).toBe(2);
+      for (const w of ew) expect('browser' in w).toBe(false);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+  it('--json names the browser for chrome and carries no browser key for Edge', async () => {
+    const lines: string[] = [];
+    expect(await edgeMain(['--machine', 'main', '--profile-root', 'C:\\T', '--browser', 'chrome', '--json'], fakeEdge().deps, (l) => lines.push(l))).toBe(EXIT_UP);
+    expect(JSON.parse(lines[0]!).browser).toBe('chrome');
+    const el: string[] = [];
+    expect(await edgeMain(['--machine', 'main', '--profile-root', 'C:\\T', '--json'], fakeEdge().deps, (l) => el.push(l))).toBe(EXIT_UP);
+    expect('browser' in JSON.parse(el[0]!)).toBe(false);
+  });
+  it('a slow-start CHROME (exit 3, pid null record) is stopped by a later stop through the REAL record files', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'perf-edge-chrome-slow-'));
+    try {
+      const real = realEdgeDeps(dir);
+      const f = fakeEdge({ upAtPoll: Infinity });
+      f.deps.writeRecord = real.writeRecord; f.deps.readRecord = real.readRecord; f.deps.removeRecord = real.removeRecord;
+      const r = await startEdge(edgeOpts({ browser: 'chrome', edgeExe: CHROME_EXE_WSL, waitS: 2 }), f.deps);
+      expect(r.code).toBe(EXIT_NO_CDP);
+      expect(real.readRecord(9345)).toMatchObject({ pid: null, browser: 'chrome' });
+      let alive = true;
+      f.deps.answers = async () => alive;
+      f.deps.closeBrowser = async () => { f.closes++; alive = false; };
+      f.commandLine = OWNED_CL.replace('"C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe"', '"C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe"');
+      const st = await stopEdge(9345, 'dw-perf', f.deps);
+      expect(st.code).toBe(EXIT_UP);
+      expect(f.closes).toBe(1);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
   it('the REAL launch-record files round-trip a null pid (a slow start) and a numeric one, and a slow-start Edge can then be stopped', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'perf-edge-rec-'));
     try {
