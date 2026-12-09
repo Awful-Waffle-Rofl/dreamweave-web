@@ -934,6 +934,51 @@ describe('cut-out batch: the foreign guard is local', () => {
     expect(jumped.registry.isBatched(jumped.member)).toBe(false);
   });
 
+  it('a static never rendered, or moved, whose OLD place is outside the frustum is still a candidate where it draws', () => {
+    // The camera looks along -x from (0, 0, 10): the origin (where an unrendered static sits) is 90 degrees off axis, outside the frustum.
+    const setup = () => {
+      const L = localRig(new THREE.Vector3(-30, 0, 10)); // the member, on the view axis at depth 30
+      L.cam.lookAt(-20, 0, 10); L.cam.updateMatrixWorld(true);
+      return L;
+    };
+    const IN_FRONT = new THREE.Vector3(-15, 0, 10); // on the axis at depth 15, between the camera and the member
+    const never = setup();
+    const f = part(clipMaterial(TRANSLUCENT_CLIPMAP), box());
+    f.position.copy(IN_FRONT);
+    never.r.scene.add(f); // identity matrixWorld: at the origin, outside the frustum
+    expect(never.guard.conflicting(never.r.scene, never.cam, null)).toBe(0); // the lagging matrix alone would drop it from the frustum pass
+    never.registry.beginFrame();
+    expect(never.registry.isBatched(never.member)).toBe(false);
+    expect(never.registry.stats().clipForeign).toMatchObject({ mode: 'local', inFrustum: 1, overlapping: 1 });
+    const moved = setup();
+    const g = moved.foreign(new THREE.Vector3(30, 0, 10)); // rendered behind the camera
+    moved.registry.beginFrame();
+    expect(moved.registry.isBatched(moved.member)).toBe(true);
+    g.position.copy(IN_FRONT); // moved into view; no matrix update yet
+    moved.registry.beginFrame();
+    expect(moved.registry.isBatched(moved.member)).toBe(false);
+  });
+
+  it('refreshing the tracked meshes is budgeted: past trackBudget shown tracked meshes the call falls back to the frame-wide suspension and says so', () => {
+    const run = (budget: number): { verdict: boolean; culprit: string | null } => {
+      const guard = new ClipOrderGuard({ trackBudget: budget });
+      const un = installClipOrderGuard(guard);
+      const scene = new THREE.Scene();
+      const cam = new THREE.PerspectiveCamera(60, 1, 0.5, 500);
+      cam.position.set(0, 0, 10); cam.lookAt(0, 0, 0); cam.updateMatrixWorld(true);
+      const member = new THREE.Mesh(new THREE.SphereGeometry(1, 6, 4));
+      member.position.set(-4, 0, 0); scene.add(member);
+      for (let i = 0; i < 3; i++) { const f = part(clipMaterial(TRANSLUCENT_CLIPMAP), box()); f.position.set(4, 0, -20 - i); scene.add(f); }
+      const verdict = guard.conflict(scene, cam, { forEachShown: (fn) => fn(member) });
+      un();
+      return { verdict, culprit: guard.diagnostics().culprit };
+    };
+    const over = run(2);
+    expect(over.verdict).toBe(true);
+    expect(over.culprit).toContain('[budget: 3 tracked meshes to refresh]');
+    expect(run(3).verdict).toBe(false); // the same scene within the budget clears: the budget, not the geometry, suspended it
+  });
+
   it('an instanced pool whose own matrix lags (never rendered, or moved) is bounded where it draws', () => {
     const L = localRig(new THREE.Vector3(-10, 0, -10));
     const pool = new THREE.InstancedMesh(box(), clipMaterial(TRANSLUCENT_CLIPMAP), 3);

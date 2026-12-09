@@ -80,7 +80,7 @@ export interface ForeignDiagnostics {
 const GRID = 32;
 
 /** Tunables (tests pin the projection with no slack and a fine grid; the page uses the defaults). */
-export interface ClipGuardOptions { grid?: number; memberSlack?: number; foreignSlack?: number; cellBudget?: number }
+export interface ClipGuardOptions { grid?: number; memberSlack?: number; foreignSlack?: number; cellBudget?: number; trackBudget?: number }
 /** World units added to a member's sphere. Its world matrix is brought current before it is read (addMember), so this only covers a loosely fitted geometry sphere and rounding. */
 const MEMBER_SLACK = 1;
 /** World units added to a foreign sphere (statics do not move; this covers rounding and a slightly loose geometry sphere). */
@@ -101,11 +101,13 @@ const POOL_BUILD_MAX = 16384;
  * distance so the rule keeps working wherever it is sound; it assumes at least a 24-bit depth buffer and the conventional (not reversed or
  * logarithmic) depth mapping, which this renderer uses.
  */
+/** Tracked meshes whose world matrix the local test refreshes before the frustum pass (live: 27 tracked); more than this and the call falls back to the frame-wide suspension. */
+const TRACK_BUDGET = 2048;
 const BEHIND_STEPS = 4;
 const DEPTH_STEPS = 16777216;
 
 // What the last overlap found, kept as numbers (the culprit string is built when read, never per frame).
-const C_OVERLAP = 1, C_UNBOUNDED = 2, C_INSTANCE = 3, C_INSTANCE_BUDGET = 4, C_CELL_BUDGET = 5, C_POOL_BUDGET = 6, C_FB_ORTHO = 7, C_FB_MEMBER = 8;
+const C_OVERLAP = 1, C_UNBOUNDED = 2, C_INSTANCE = 3, C_INSTANCE_BUDGET = 4, C_CELL_BUDGET = 5, C_POOL_BUDGET = 6, C_FB_ORTHO = 7, C_FB_MEMBER = 8, C_TRACK_BUDGET = 9;
 
 interface PoolBounds { version: number; count: number; local: Float32Array; cx: number; cy: number; cz: number; r: number }
 
@@ -173,6 +175,7 @@ export class ClipOrderGuard {
       case C_POOL_BUDGET: return `${who} [budget: pool ${this.culpritCount} instances]`;
       case C_FB_ORTHO: return `${who} [fallback: no perspective camera]`;
       case C_FB_MEMBER: return `${who} [fallback: a batch member has no usable bounds]`;
+      case C_TRACK_BUDGET: return `${who} [budget: ${this.culpritCount} tracked meshes to refresh]`;
       default: return null;
     }
   }
@@ -188,6 +191,12 @@ export class ClipOrderGuard {
   private readonly foreignSlack: number;
   private readonly cellFar: Float32Array;
   private readonly cellBudget: number;
+  private readonly trackBudget: number;
+  /** Set by the local test around its frustum pass: bring each shown candidate's world matrix current first (budgeted). */
+  private refreshing = false;
+  private refreshLeft = 0;
+  private refreshCount = 0;
+  private refreshOver: THREE.Mesh | null = null;
   private cellsLeft = 0;
   private cellBlown = false;
   private budgetHit = false;
@@ -199,6 +208,7 @@ export class ClipOrderGuard {
     this.memberSlack = opts.memberSlack ?? MEMBER_SLACK;
     this.foreignSlack = opts.foreignSlack ?? FOREIGN_SLACK;
     this.cellBudget = opts.cellBudget ?? CELL_BUDGET;
+    this.trackBudget = opts.trackBudget ?? TRACK_BUDGET;
     this.cellFar = new Float32Array(this.grid * this.grid);
   }
   private readonly rect = new Float64Array(6);
@@ -227,7 +237,19 @@ export class ClipOrderGuard {
     this.cellsLeft = this.cellBudget;
     const cand = this.cand;
     cand.length = 0;
+    // The frustum pass reads each tracked mesh's world matrix: bring it current first (a static never rendered sits at the origin; a moved one
+    // at its old place, and either could be wrongly in or out of the frustum), within a budget that falls back to the frame-wide suspension.
+    this.refreshing = true; this.refreshLeft = this.trackBudget; this.refreshCount = 0; this.refreshOver = null;
     this.conflicting(scene, camera, cand);
+    this.refreshing = false;
+    const over = this.refreshOver as THREE.Mesh | null;
+    if (over) {
+      d.mode = 'fallback'; d.inFrustum = cand.length; d.overlapping = cand.length;
+      this.setCulprit(over, C_TRACK_BUDGET, 0, this.refreshCount);
+      d.suspends++;
+      cand.length = 0;
+      return true;
+    }
     d.inFrustum = cand.length;
     if (cand.length === 0) return false;
     const t0 = typeof performance !== 'undefined' ? performance.now() : 0;
@@ -447,6 +469,11 @@ export class ClipOrderGuard {
         if (!m.layers.test(camera.layers)) continue;
         if ((m as THREE.InstancedMesh).isInstancedMesh && (m as THREE.InstancedMesh).count <= 0) continue;
         if (m.frustumCulled) {
+          if (this.refreshing) {
+            this.refreshCount++;
+            if (this.refreshLeft-- > 0) m.updateWorldMatrix(true, false);
+            else if (this.refreshOver === null) this.refreshOver = m;
+          }
           if (!frustum) frustum = this.frustumOf(camera);
           if (!frustum.intersectsObject(m)) continue;
         }
