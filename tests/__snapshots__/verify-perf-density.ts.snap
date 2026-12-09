@@ -1,8 +1,8 @@
 // Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
 
-exports[`--density-sql (densitySql) > is pinned: the first INSERT row of realm 101 and the last of 110 (golden text) 1`] = `"    (101, 0x715B37FF, 1002846, 0x15B3002F, 127.260000, 146.790000, 20.005000, 0.304900, 0.000000, 0.000000, -0.952400, 0) /* Drumtaken Sable Gromnie */"`;
+exports[`--density-sql (densitySql) > is pinned: the first INSERT row of realm 101 and the last of realm 112 (golden text) 1`] = `"    (101, 0x715B37FF, 1002846, 0x15B3002F, 127.260000, 146.790000, 20.005000, 0.304900, 0.000000, 0.000000, -0.952400, 0) /* Drumtaken Sable Gromnie */"`;
 
-exports[`--density-sql (densitySql) > is pinned: the first INSERT row of realm 101 and the last of 110 (golden text) 2`] = `"  , (112, 0x715B34F4, 1002846, 0x15B3002E, 120.060000, 124.690000, 18.406000, 0.950800, 0.000000, 0.000000, -0.309800, 0) /* Drumtaken Sable Gromnie */;"`;
+exports[`--density-sql (densitySql) > is pinned: the first INSERT row of realm 101 and the last of realm 112 (golden text) 2`] = `"  , (112, 0x715B34F4, 1002846, 0x15B3002E, 120.060000, 124.690000, 18.406000, 0.950800, 0.000000, 0.000000, -0.309800, 0) /* Drumtaken Sable Gromnie */;"`;
 
 exports[`densities 0-100 are frozen (110 and 120 APPEND) > densities 110 and 120 are pinned: counts and the 20 appended (wcid, band, spot) in order 1`] = `
 [

@@ -35,7 +35,7 @@
  * x2 near band is 3.5-17 m (the smallest whole-metre step that places all 98); the far band stays 20-55 m. Its own crowdId (ml-fight-replay-x2), shared by both x2 files. The x2 spots
  * are NOT spawnchecked (perf-lab/ml-fight-replay-spawncheck.json is x1 only): the first live run is the check.
  *
- * THE DENSITY REALMS (`ml-density-10` ... `ml-density-100`, tools only, LOCAL env): instead of spawning a crowd live (about 10 s per creature), a local ace_world holds eleven pre-populated realms (100 = the control with no extras),
+ * THE DENSITY REALMS (`ml-density-0` ... `ml-density-120`, tools only, LOCAL env): instead of spawning a crowd live (about 10 s per creature), a local ace_world holds thirteen pre-populated realms (100 = the control with no extras),
  * 101 = 10 extra creatures at the fight spot, 102 = 20, ... 112 = 120 (realm = 100 + N / 10). ONE layout: its first 100 creatures (the capture's counts scaled to 100 by largest remainder, ties to the
  * lower wcid; 69 near in 3.5-17 m, 31 far in 20-55 m: the x2 bands, which place all 100) is ordered once (densityOrder) and density N is its FIRST N creatures, so every step is a superset
  * of the one below it. THE ORDER: each wcid's creatures are interleaved by the key (j + 0.5) / count of that wcid (so a prefix holds each wcid in proportion to its share, within one
@@ -306,7 +306,7 @@ export function probeRows(points: readonly ReplayPoint[]): string[] {
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
-// The density realms: one 100-creature layout, density N = its first N creatures, as scenario files and as ace_world rows.
+// The density realms: one 120-creature layout (a frozen first 100, then 20 appended), density N = its first N creatures, as scenario files and as ace_world rows.
 
 /** The first 100 placements (densities 0-100) are frozen; 110 and 120 APPEND DENSITY_EXTRA more after them. */
 export const DENSITY_BASE_TOTAL = 100;
@@ -319,13 +319,13 @@ export const DENSITY_ALL: readonly number[] = [0, ...DENSITY_STEPS];
 /** Realm of density N: 100 + N / 10 (100 = control ... 112). */
 export const densityRealm = (n: number): number => 100 + n / 10;
 export const densityName = (n: number): string => `ml-density-${n}`;
-/** Creatures of the first 100 in the near band: the capture's 34 of 49, scaled and rounded (69). The appended 20 hold round(34 * 120 / 49) - 69 = 14 near. */
 /** The FIRST prep command of every density scenario: the server only learns new realms after `@reload-realms` (harmless when repeated; goto sends prep before the realm switch). */
 export const DENSITY_RELOAD_PREP = '@reload-realms';
 /** The appended block's near band: the first 100 fill 3.5-17 m, so its 14 near creatures cannot fit there (17, 18 and 19 m fail; 20 m is the smallest whole-metre outer radius that places all 20: they land at 19.4-19.9 m, the free ring at the band edge). The far band is unchanged. */
 export const DENSITY_EXTRA_NEAR_BAND_M: readonly [number, number] = [3.5, 20];
+/** Creatures of the first 100 in the near band: the capture's 34 of 49, scaled and rounded (69). The appended 20 hold round(34 * 120 / 49) - 69 = 14 near. */
 export const DENSITY_NEAR_COUNT = Math.round((NEAR_COUNT * DENSITY_BASE_TOTAL) / 49);
-/** The 100-creature layout: x2's bands (3.5-17 m near, 20-55 m far; the smallest whole-metre near step that places all 100, same as x2). */
+/** The layout of the first 100: x2's bands (3.5-17 m near, 20-55 m far; the smallest whole-metre near step that places all 100, same as x2). */
 export const LAYOUT_DENSITY: ReplayLayout = { name: 'ml-density-100', combatName: '', crowdId: '', synthetic: true, mult: 1, nearCount: DENSITY_NEAR_COUNT, nearBand: X2_NEAR_BAND_M, farBand: X2_FAR_BAND_M };
 
 /** The capture's counts scaled to `total` by largest remainder (ties to the lower wcid): the same rule as nearBandCounts, which is that function with a different total. */
@@ -335,7 +335,7 @@ export function scaledByWcid(byWcid: Readonly<Record<string, number>>, total: nu
 }
 
 /**
- * The 100 creatures in density order (see the header): density N is `densityOrder(points).slice(0, N)`. Pure. A wcid's j-th creature is keyed (j + 0.5) / count; inside a wcid the
+ * The creatures of one block in density order (see the header): density N is `densityOrder(points).slice(0, N)`. Pure. A wcid's j-th creature is keyed (j + 0.5) / count; inside a wcid the
  * near creatures (keyed (k + 0.5) / nearCount) and the far ones (keyed (k + 0.5) / farCount) are merged by key, near first on a tie, each band in placement order.
  */
 export function densityOrder(points: readonly ReplayPoint[]): ReplayPoint[] {
@@ -389,11 +389,17 @@ export function buildDensityScenario(n: number, dir = SCENARIO_DIR): PerfScenari
   const wcids = [...new Set(mine.map((p) => p.wcid))].sort((a, b) => a - b);
   const fixed: SpawnEntry[] | undefined = n === 0 ? undefined : wcids.map((wcid) => ({ wcid, offsets: mine.filter((p) => p.wcid === wcid).map((p) => ({ eastM: r2(p.spot.x - player.x), northM: r2(p.spot.y - player.y) })) }));
   const near = mine.filter((p) => p.band === 'near').length;
+  // Up to 100 the wording is the original (those files are pinned byte for byte); 110 and 120 say where the appended near creatures stand (19.4-19.9 m, the 20 m near band).
+  const nearFirst = mine.slice(0, DENSITY_BASE_TOTAL).filter((p) => p.band === 'near').length;
+  const bandsText = n <= DENSITY_BASE_TOTAL
+    ? `${near} within ${X2_NEAR_BAND_M[0]}-${X2_NEAR_BAND_M[1]} m of the player, ${n - near} at ${X2_FAR_BAND_M[0]}-${X2_FAR_BAND_M[1]} m`
+    : `${near} near: ${nearFirst} within ${X2_NEAR_BAND_M[0]}-${X2_NEAR_BAND_M[1]} m of the player and ${near - nearFirst} appended ones at 19.4-19.9 m (near band widened to ${DENSITY_EXTRA_NEAR_BAND_M[1]} m), ${n - near} far at ${X2_FAR_BAND_M[0]}-${X2_FAR_BAND_M[1]} m`;
+  const layoutText = n <= DENSITY_BASE_TOTAL ? '100-creature density layout' : `${DENSITY_TOTAL}-creature density layout (its first ${DENSITY_BASE_TOTAL} are frozen, the other ${DENSITY_EXTRA} are appended)`;
   const expect = x2.population.expect!;
   return {
     ...x2, name: densityName(n), realm: densityRealm(n), prep: [DENSITY_RELOAD_PREP, ...(x2.prep ?? [])],
     population: { mode: 'live', ...(fixed ? { fixed } : {}), expect: { radiusM: expect.radiusM, byWcid: countByWcid(mine), tolerancePct: expect.tolerancePct } },
-    notes: n === 0 ? `DENSITY CONTROL REALM ${densityRealm(n)}: the ml-fight spot with NO extra creatures (N=0): the local ace_world's realm-1 copy only, so the natural generator creatures every density realm also carries are measured as the baseline. Generated by tools/gen-ml-fight-replay.ts (do not edit by hand); teleport, heading, camera, preset, tier, pins, prep and measure are the ${X2_NAME} scenario's. population.expect is empty (no extras) but the realm copy carries realm 1's natural generator creatures, so do not run it with --settle-population; there is no population.fixed, so no stationarity gate arms. Restore with perf-crowd-restore --crowd ${densityName(n)} --restore. Needs the density realms in the local ace_world: tools/gen-ml-fight-replay.ts --density-sql. LOCAL server only.` : `DENSITY REALM ${densityRealm(n)}: the ml-fight pack at ${n} creatures (${near} within ${X2_NEAR_BAND_M[0]}-${X2_NEAR_BAND_M[1]} m of the player, ${n - near} at ${X2_FAR_BAND_M[0]}-${X2_FAR_BAND_M[1]} m), standing in the LOCAL ace_world as pre-populated world content (landblock_instance_realm, realm ${densityRealm(n)}), so nothing is spawned, ledgered or deleted. Generated by tools/gen-ml-fight-replay.ts (do not edit by hand): the first ${n} of the one 100-creature density layout, so each density is a superset of the one below; teleport, heading, camera, preset, tier, pins, prep and measure are the ${X2_NAME} scenario's. population.fixed lists the planned spots (metres east/north of the player); the stationarity gate takes as the crowd the objects of each wcid standing nearest a planned spot within 1 m (a natural creature of the same wcid is not the crowd). Each realm copy also carries realm 1's natural generator creatures of the same wcids within 60 m, which expect does not count, so do not run it with --settle-population. Restore with perf-crowd-restore --crowd ${densityName(n)} --restore (nothing to delete; it sends @attackable on and @telerealm 0). population.expect is this density's counts with the capture's radius and tolerance. Needs the density rows in the local ace_world: tools/gen-ml-fight-replay.ts --density-sql. Run it with realm ${densityRealm(n)} only on the LOCAL server.`,
+    notes: n === 0 ? `DENSITY CONTROL REALM ${densityRealm(n)}: the ml-fight spot with NO extra creatures (N=0): the local ace_world's realm-1 copy only, so the natural generator creatures every density realm also carries are measured as the baseline. Generated by tools/gen-ml-fight-replay.ts (do not edit by hand); teleport, heading, camera, preset, tier, pins, prep and measure are the ${X2_NAME} scenario's. population.expect is empty (no extras) but the realm copy carries realm 1's natural generator creatures, so do not run it with --settle-population; there is no population.fixed, so no stationarity gate arms. Restore with perf-crowd-restore --crowd ${densityName(n)} --restore. Needs the density realms in the local ace_world: tools/gen-ml-fight-replay.ts --density-sql. LOCAL server only.` : `DENSITY REALM ${densityRealm(n)}: the ml-fight pack at ${n} creatures (${bandsText}), standing in the LOCAL ace_world as pre-populated world content (landblock_instance_realm, realm ${densityRealm(n)}), so nothing is spawned, ledgered or deleted. Generated by tools/gen-ml-fight-replay.ts (do not edit by hand): the first ${n} of the one ${layoutText}, so each density is a superset of the one below; teleport, heading, camera, preset, tier, pins, prep and measure are the ${X2_NAME} scenario's. population.fixed lists the planned spots (metres east/north of the player); the stationarity gate takes as the crowd the objects of each wcid standing nearest a planned spot within 1 m (a natural creature of the same wcid is not the crowd). Each realm copy also carries realm 1's natural generator creatures of the same wcids within 60 m, which expect does not count, so do not run it with --settle-population. Restore with perf-crowd-restore --crowd ${densityName(n)} --restore (nothing to delete; it sends @attackable on and @telerealm 0). population.expect is this density's counts with the capture's radius and tolerance. Needs the density rows in the local ace_world: tools/gen-ml-fight-replay.ts --density-sql. Run it with realm ${densityRealm(n)} only on the LOCAL server.`,
   };
 }
 
@@ -406,10 +412,10 @@ export function densityScenarioFile(n: number, dir = SCENARIO_DIR): string {
 }
 
 export interface DensitySqlOpts {
-  /** The guid of creature index 0; later creatures are base + index (up) or base - index (down). Default DENSITY_GUID_BASE, down: slots 0x7FF ... 0x5DA of landblock prefix 0x715B3000. */
+  /** The guid of creature index 0; later creatures are base + index (up) or base - index (down). Default DENSITY_GUID_BASE, down: slots 0x7FF ... 0x4F4 of landblock prefix 0x715B3000 (780 guids; 0x4F4-0x5D9 verified free locally: no rows in ace_world landblock_instance, landblock_instance_realm or ace_shard biota). */
   guidBase?: number;
   guidDir?: 'up' | 'down';
-  /** `per-realm` (default): every row of every realm gets its own guid (550 in all; the PK is (realm_id, guid), so `shared` is also legal). `shared`: creature k has the same guid in every realm that holds it. */
+  /** `per-realm` (default): every row of every realm gets its own guid (780 in all; the PK is (realm_id, guid), so `shared` is also legal). `shared`: creature k has the same guid in every realm that holds it. */
   guidScope?: 'per-realm' | 'shared';
 }
 

@@ -93,7 +93,7 @@ describe('densities 0-100 are frozen (110 and 120 APPEND)', () => {
     expect(extra).toHaveLength(20);
     expect(countByWcid(extra)).toEqual(Object.fromEntries(Object.keys(byWcid).map((w) => [w, byWcid120[w] - byWcid[w]]).filter(([, c]) => (c as number) > 0)));
     expect(extra.filter((p) => p.band === 'near')).toHaveLength(14);
-    expect(extra.every((p, i) => p.order === 100 + [...extra].sort((a, b) => a.order - b.order).findIndex((q) => q === p))).toBe(true);
+    expect(extra.map((p) => p.order).sort((a, b) => a - b)).toEqual(Array.from({ length: 20 }, (_, k) => 100 + k));
     for (const a of extra) for (const b of first100) {
       expect(Math.hypot(a.spot.x - b.spot.x, a.spot.y - b.spot.y)).toBeGreaterThanOrEqual(body(a.wcid) + body(b.wcid) + 1 - 1e-9);
       expect(Math.hypot(a.stand.x - b.spot.x, a.stand.y - b.spot.y)).toBeGreaterThanOrEqual(body(b.wcid) + 1 - 1e-9);
@@ -324,7 +324,7 @@ describe('--density-sql (densitySql)', () => {
     for (let i = 1; i <= 12; i++) rows.filter((r) => r.realm === 100 + i).forEach((r, j) => expect(r.guid, `${i}/${j}`).toBe((0x715b3000 | (0x7ff - (5 * i * (i - 1) + j))) >>> 0));
     expect(Math.min(...rows.map((r) => r.guid))).toBe(0x715b34f4);
     expect(Math.max(...rows.map((r) => r.guid))).toBe(0x715b37ff);
-    // slot 0x7FF - 779 = 0x4F4: realm 112's last 12 creatures (j 108-119) sit in slots 0x4F4-0x4FF, BELOW the 0x500 floor the recon verified free down to 0x5DA only; the caller must check those 12 slots
+    // slot 0x7FF - 779 = 0x4F4 (realm 112, j 119). Slots 0x4F4-0x5D9 are free locally [obs 2026-12-09 mysql count query: 0 rows in ace_world.landblock_instance, landblock_instance_realm and ace_shard.biota for 0x715B34F4-0x715B35D9]
     expect(new Set(rows.map((r) => r.guid)).size).toBe(780);
     expect(rows.every((r) => r.cell >>> 16 === 0x15b3)).toBe(true);
   });
@@ -362,7 +362,7 @@ describe('--density-sql (densitySql)', () => {
     expect(tail).toContain("@teleloc");
     expect(tail).toContain("perf-crowd-restore --crowd <scenario> --restore");
   });
-  it('is pinned: the first INSERT row of realm 101 and the last of 110 (golden text)', () => {
+  it('is pinned: the first INSERT row of realm 101 and the last of realm 112 (golden text)', () => {
     expect(insertRows(text)[0]).toMatchSnapshot();
     expect(insertRows(text)[779]).toMatchSnapshot();
   });
