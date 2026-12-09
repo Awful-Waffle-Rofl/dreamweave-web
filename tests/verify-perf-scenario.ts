@@ -32,7 +32,8 @@ const SEEDS = ['a9b4-census', 'autoplay-fight', 'crowd-npcs', 'dungeon-1', 'holt
 const CROWD_MATRIX = ['crowd-ml-n0-day', 'crowd-ml-n0-night', 'crowd-ml-n20-day', 'crowd-ml-n20-night', 'crowd-ml-n40-day', 'crowd-ml-n40-night', 'crowd-exc-n0', 'crowd-exc-n20', 'crowd-exc-n40'];
 /** The eleven density-realm (control 0 and ten steps) scenarios tools/gen-ml-fight-replay.ts writes (tests/verify-perf-density.ts pins them). */
 const DENSITY = [0, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 110, 120].map((n) => `ml-density-${n}`);
-const ALL = [...SEEDS, ...CROWD_MATRIX, ...DENSITY].sort();
+const DENSITY_COMBAT = [50, 100, 120].map((n) => `ml-density-${n}-combat`);
+const ALL = [...SEEDS, ...CROWD_MATRIX, ...DENSITY, ...DENSITY_COMBAT].sort();
 const seed = (): PerfScenario => JSON.parse(readFileSync(join(SCENARIO_DIR, 'holtburg-town-view.json'), 'utf8')) as PerfScenario;
 const clone = <T,>(v: T): T => JSON.parse(JSON.stringify(v)) as T;
 const bad = (mut: (s: Record<string, any>) => void): string[] => { const s = clone(seed()) as unknown as Record<string, any>; mut(s); return validateScenario(s); };
@@ -69,7 +70,8 @@ describe('seeds', () => {
     expect(loadSet('nightly')).not.toContain('ml-fight-replay-combat');
     expect(loadSet('nightly')).not.toContain('ml-fight-replay-x2');
     expect(loadSet('nightly')).not.toContain('ml-fight-replay-x2-combat');
-    expect([...loadSet('nightly'), ...loadSet('crowd'), ...loadSet('pinned'), ...loadSet('captures'), ...loadSet('autoplay'), ...loadSet('crowd-matrix'), ...loadSet('density')].sort()).toEqual(ALL);
+    expect([...loadSet('nightly'), ...loadSet('crowd'), ...loadSet('pinned'), ...loadSet('captures'), ...loadSet('autoplay'), ...loadSet('crowd-matrix'), ...loadSet('density'), ...loadSet('density-combat')].sort()).toEqual(ALL);
+    expect(loadSet('density-combat')).toEqual(DENSITY_COMBAT);
     expect(loadSet('density')).toEqual(DENSITY);
     for (const n of DENSITY) expect(loadSet('nightly')).not.toContain(n);
     for (const n of loadSet('nightly')) expect(loadScenario(n).population.spawn, n).toBeUndefined();
@@ -258,7 +260,7 @@ describe('import and canonical form', () => {
   it('check passes on the shipped library and fails on a broken file; list prints scenarios and sets', () => {
     expect(cmdCheck('all')).toEqual([]);
     // eight sets: smoke, town, crowd, pinned, captures, autoplay, nightly, crowd-matrix
-    expect(cmdList().filter((l) => l.startsWith('set '))).toHaveLength(9);
+    expect(cmdList().filter((l) => l.startsWith('set '))).toHaveLength(10);
     const dir = mkdtempSync(join(tmpdir(), 'perf-scn-'));
     const s = clone(seed()) as any; s.pins.degmul = 9;
     writeFileSync(join(dir, 'holtburg-town-view.json'), JSON.stringify(s));
@@ -411,6 +413,53 @@ describe('the short-boom retry (the cameraDistance pin read 9.3366 and 8.8616 fo
     expect(whole).toBeLessThan(9.9); // 5 * 1.133^n: 8.86 then the next notch (10.04) is refused
     expect(exact).toBeGreaterThanOrEqual(9.9);
     expect(exact).toBeLessThanOrEqual(10);
+  });
+});
+
+describe('density combat: goto starts the fight after the arrival, restore undoes it', () => {
+  const dc = (): PerfScenario => loadScenario('ml-density-50-combat');
+  const t = (): { cell: number; x: number; y: number } => { const p = parseTeleport(dc().teleport); return { cell: p.cell, x: p.x, y: p.y }; };
+  async function withMarker<T>(fn: (marker: string) => Promise<T>): Promise<T> {
+    const dir = mkdtempSync(join(tmpdir(), 'god-owed-'));
+    const marker = join(dir, 'GOD-OWED');
+    const prev = process.env.PERF_GOD_OWED_FILE;
+    process.env.PERF_GOD_OWED_FILE = marker;
+    try { return await fn(marker); } finally { if (prev === undefined) delete process.env.PERF_GOD_OWED_FILE; else process.env.PERF_GOD_OWED_FILE = prev; }
+  }
+  const out = (calls: string[]): string[] => sends(calls).filter((c) => c !== '@realm');
+  it('goto sends @reload-realms, @attackable off, @god, the realm switch, the teleport, and ONLY THEN @attackable on (no spawn step); the GOD-OWED marker is written', async () => {
+    await withMarker(async (marker) => {
+      const r = realmWorld({ start: 0, ...t() });
+      const g = await gotoScenarioTask(r.page, dc(), { log: () => undefined });
+      expect(g.arrived).toBe(true);
+      const o = out(r.calls);
+      expect(o.slice(0, 3)).toEqual(['@reload-realms', '@god', '@attackable off']);
+      expect(o.indexOf('@god')).toBeLessThan(o.indexOf('@attackable on'));
+      expect(o[3]).toBe('@telerealm 105');
+      expect(o[4]).toBe(dc().teleport);
+      expect(o.filter((c) => c === '@attackable on')).toEqual(['@attackable on']);
+      expect(o.indexOf('@attackable on')).toBeGreaterThan(o.indexOf(dc().teleport));
+      expect(o).not.toContain('@createliveops');
+      expect(existsSync(marker)).toBe(true);
+    });
+  });
+  it('the standing density scenario never sends @attackable on or @god (only the reload prep and the realm)', async () => {
+    const r = realmWorld({ start: 0, ...t() });
+    await gotoScenarioTask(r.page, loadScenario('ml-density-50'), { log: () => undefined });
+    expect(out(r.calls).slice(0, 3)).toEqual(['@reload-realms', '@attackable off', '@telerealm 105']);
+    expect(out(r.calls)).not.toContain('@god');
+    expect(out(r.calls)).not.toContain('@attackable on');
+  });
+  it('perf-crowd-restore of a combat density scenario sends @ungod first, then @attackable on and @telerealm 0, enters nothing and deletes nothing', async () => {
+    await withMarker(async () => {
+      const r = realmWorld({ start: 105, lagWaits: 1 });
+      const calls: string[] = [];
+      const deps = { goto: async () => { calls.push('goto'); return { arrived: true }; }, cleanup: async () => { calls.push('cleanup'); return { remaining: 0 }; }, sweep: async () => { calls.push('sweep'); return { remaining: 0 }; }, log: () => undefined, err: () => undefined };
+      expect(restorable(dc())).toBe(true);
+      expect(await restoreSession(r.page, { crowds: ['ml-density-50-combat'], sweep: false, restore: true, home: 'town-noon' }, [dc()], null, deps)).toBe(0);
+      expect(calls).toEqual([]);
+      expect(out(r.calls)).toEqual(['@ungod', '@attackable on', '@telerealm 0']);
+    });
   });
 });
 

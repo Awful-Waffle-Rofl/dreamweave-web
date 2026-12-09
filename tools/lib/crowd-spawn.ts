@@ -811,9 +811,28 @@ export function fixedCrowdSnapshotOf(s: Pick<PerfScenario, 'teleport' | 'heading
   return { members, posHash: fingerprint(members, { x: o.wx, z: o.wz }, Number.POSITIVE_INFINITY).posHash, planned };
 }
 
+/**
+ * A COMBAT density scenario's members, remembered by guid. The pack walks to the character, so matching by planned spot (fixedCrowdMembers) would lose every creature that left its spot: the FIRST
+ * read of a run matches by spot and remembers the guids, every later read is those guids wherever they stand now. perf-ablate calls resetFixedCrowdMemory before its start read, so a scenario
+ * object reused by a second run starts over.
+ */
+const fixedCombatGuids = new WeakMap<object, Set<number>>();
+export function resetFixedCrowdMemory(s: object): void { fixedCombatGuids.delete(s); }
+
+/** The snapshot of a scenario with population.fixed: by planned spot for a standing crowd; for a combat one the first read by spot (and remembered), later reads by the remembered guids. */
+export function fixedSnapshotFor(s: PerfScenario, objects: readonly PopObject[]): CrowdSnapshot {
+  const first = fixedCrowdSnapshotOf(s, objects);
+  if (s.population.combat !== true) return first;
+  const known = fixedCombatGuids.get(s);
+  if (!known) { fixedCombatGuids.set(s, new Set(first.members.map((m) => m.guid >>> 0))); return first; }
+  const members = objects.filter((o) => known.has(o.guid >>> 0)).map((o) => ({ guid: o.guid >>> 0, wcid: o.wcid, x: o.x, z: o.z }));
+  const org = scenarioOrigin(s);
+  return { members, posHash: fingerprint(members, { x: org.wx, z: org.wz }, Number.POSITIVE_INFINITY).posHash, planned: first.planned };
+}
+
 /** Read the crowd now: the scenario's ledger members the client holds (page task), or the density creatures at their planned spots (population.fixed). Null for a scenario with neither. */
 export async function snapshotCrowdTask(page: PerfPage, s: PerfScenario, opts: { ledgerDir?: string; env?: NodeJS.ProcessEnv } = {}): Promise<CrowdSnapshot | null> {
-  if (hasFixedCrowd(s)) return fixedCrowdSnapshotOf(s, (await readPopulationTask(page)).objects);
+  if (hasFixedCrowd(s)) return fixedSnapshotFor(s, (await readPopulationTask(page)).objects);
   if (!hasCrowd(s)) return null;
   const dir = opts.ledgerDir ?? ledgerDirOf(opts.env ?? process.env);
   return crowdSnapshotOf(s, (await readPopulationTask(page)).objects, readLedger(ledgerNameOf(s), dir));

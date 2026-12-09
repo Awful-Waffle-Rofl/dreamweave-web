@@ -92,7 +92,7 @@ export interface ScenarioPopulation {
   expect?: { radiusM: number; byWcid: Record<string, number>; tolerancePct: number };
   /**
    * The spawned crowd FIGHTS the character for the whole measurement (perf-ablate's `ml-fight-replay-combat`): the stationarity gate does not apply (a fighting pack moves by design),
-   * and perf-ablate holds the run to a combat gate instead (tools/lib/combat-gate.ts: creatures engaged and chat lines appended in every slice). Needs `spawn`. The
+   * and perf-ablate holds the run to a combat gate instead (tools/lib/combat-gate.ts: creatures engaged and chat lines appended in every slice). Needs `spawn` or `fixed` (a density realm's static creatures: goto sends the fight start after the arrival). The
    * scenario's prep must make the character attackable and survivable, and the restore tool undoes it (COMBAT_PREP / COMBAT_RESTORE in the same file).
    */
   combat?: true;
@@ -326,7 +326,7 @@ export function validateScenario(raw: unknown): string[] {
     }
     if (pop.combat !== undefined) {
       if (pop.combat !== true) e.add('population.combat', 'must be true when present (omit it for a standing crowd)');
-      else if (pop.spawn === undefined) e.add('population.combat', 'needs population.spawn (a fight needs a crowd to fight)');
+      else if (pop.spawn === undefined && pop.fixed === undefined) e.add('population.combat', 'needs population.spawn or population.fixed (a fight needs a crowd to fight)');
     }
     if (pop.expect !== undefined) {
       if (!isObj(pop.expect)) e.add('population.expect', 'must be an object');
@@ -822,6 +822,9 @@ async function gotoScenarioInner(
     await step(page, s);
     // A COMBAT scenario's pack was created standing (its prep says `@attackable off`); the fight starts now, after the spawn step has walked the character from stand to stand and before the pins.
     if (s.population.combat === true) await runPrepTask(page, (await import('./combat-gate.ts')).COMBAT_START);
+  } else if (s.population.combat === true && s.population.fixed?.length) {
+    // A density realm's creatures are world content, already standing and already there when the character arrives: the fight starts the moment the character is in place (the prep said `@attackable off` for the realm switch and the teleport).
+    await runPrepTask(page, (await import('./combat-gate.ts')).COMBAT_START);
   }
   const applied = (await page.evaluate(applyPinsJs(s))) as PinState;
   const tierDeadline = Date.now() + (opts.settleTimeoutMs ?? GOTO_TIER_SETTLE_TIMEOUT_MS);

@@ -60,6 +60,11 @@
       "ml-density-100",
       "ml-density-110",
       "ml-density-120"
+    ],
+    "density-combat": [
+      "ml-density-50-combat",
+      "ml-density-100-combat",
+      "ml-density-120-combat"
     ]
   }
 }

@@ -7,11 +7,12 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
-  CREATURES, DENSITY_ALL, DENSITY_NEAR_COUNT, DENSITY_STEPS, DENSITY_GUID_BASE, DENSITY_COPY_LANDBLOCKS, densitySpawncheckRows, DENSITY_BASE_TOTAL, DENSITY_EXTRA_NEAR_BAND_M, DENSITY_RELOAD_PREP, DENSITY_TOTAL, LAYOUT_DENSITY, X2_NAME, buildDensityScenario, countByWcid, densityName, densityOrder, densityPoints, densityRealm, densityRows,
+  CREATURES, DENSITY_ALL, DENSITY_NEAR_COUNT, DENSITY_STEPS, DENSITY_GUID_BASE, DENSITY_COPY_LANDBLOCKS, densitySpawncheckRows, DENSITY_BASE_TOTAL, COMBAT_SETTLE_MS, DENSITY_COMBAT_STEPS, DENSITY_WAKE_RANGE_M, buildDensityCombatScenario, densityCombatName, densityCombatScenarioFile, DENSITY_EXTRA_NEAR_BAND_M, DENSITY_RELOAD_PREP, DENSITY_TOTAL, LAYOUT_DENSITY, X2_NAME, buildDensityScenario, countByWcid, densityName, densityOrder, densityPoints, densityRealm, densityRows,
   densityScenarioFile, densitySql, mlFightReplayFile, scaledByWcid,
 } from '../tools/gen-ml-fight-replay.ts';
 import { SCENARIO_DIR, loadScenario, loadSet, needsLocalOnly, parseTeleport, quatForCompass, validateScenario, type PerfScenario } from '../tools/lib/perf-scenario.ts';
-import { FIXED_MATCH_M, NEW_OBJECT_MATCH_M, crowdSnapshotOf, fixedCrowdMembers, fixedCrowdSnapshotOf, hasCrowd, hasFixedCrowd, judgeStationarity, planSpawns, scenarioOrigin } from '../tools/lib/crowd-spawn.ts';
+import { COMBAT_PREP, judgeCombat } from '../tools/lib/combat-gate.ts';
+import { fixedSnapshotFor, resetFixedCrowdMemory, FIXED_MATCH_M, NEW_OBJECT_MATCH_M, crowdSnapshotOf, fixedCrowdMembers, fixedCrowdSnapshotOf, hasCrowd, hasFixedCrowd, judgeStationarity, planSpawns, scenarioOrigin } from '../tools/lib/crowd-spawn.ts';
 import { groundZ } from '../tools/lib/ml-fight-terrain.ts';
 import type { PopObject } from '../tools/lib/population.ts';
 
@@ -382,5 +383,93 @@ describe('--density-spawncheck (densitySpawncheckRows)', () => {
     expect(Number(f[9])).toBeCloseTo(groundZ(Number(f[7]), Number(f[8])) + 0.005, 3);
     // the rows match the SQL rows one to one (same guids, same cells)
     expect(rows.map((r) => r.split('\t')[1])).toEqual(densityRows(points, player).map((r) => `0x${r.guid.toString(16).toUpperCase()}`));
+  });
+});
+
+describe('the density combat scenarios (ml-density-<N>-combat, N = 50, 100, 120)', () => {
+  const combat = (n: number): PerfScenario => loadScenario(densityCombatName(n));
+  it('exist for 50, 100 and 120 only, byte-identical to the generator; N = 0 has none (the combat gate has no planned creatures to key on)', () => {
+    expect(DENSITY_COMBAT_STEPS).toEqual([50, 100, 120]);
+    for (const n of DENSITY_COMBAT_STEPS) expect(readFileSync(join(SCENARIO_DIR, `${densityCombatName(n)}.json`), 'utf8'), String(n)).toBe(densityCombatScenarioFile(n));
+    expect(() => buildDensityCombatScenario(0)).toThrow(/has no combat scenario/);
+    expect(() => buildDensityCombatScenario(10)).toThrow(/has no combat scenario/);
+    expect(loadSet('density-combat')).toEqual(['ml-density-50-combat', 'ml-density-100-combat', 'ml-density-120-combat']);
+    for (const set of ['density', 'nightly', 'captures']) for (const n of DENSITY_COMBAT_STEPS) expect(loadSet(set)).not.toContain(densityCombatName(n));
+  });
+  it('are the standing density scenario with the fight on: realm 100 + N / 10, prep @reload-realms then the combat prep, combat true, fixed and expect unchanged, settleMs >= the combat settle, no spawn', () => {
+    for (const n of DENSITY_COMBAT_STEPS) {
+      const c = combat(n), d = loadScenario(densityName(n));
+      expect(c.realm).toBe(100 + n / 10);
+      expect(c.prep).toEqual(['@reload-realms', '@god', '@attackable off']);
+      expect(c.prep!.indexOf('@god')).toBeLessThan(c.prep!.findIndex((x) => x.startsWith('@attackable')));
+      expect(COMBAT_PREP).toContain('@god');
+      expect(c.population.combat).toBe(true);
+      expect(c.population.spawn).toBeUndefined();
+      expect(c.population.fixed).toEqual(d.population.fixed);
+      expect(c.population.expect).toEqual(d.population.expect);
+      expect(c.measure.settleMs).toBe(Math.max(d.measure.settleMs ?? 0, COMBAT_SETTLE_MS));
+      for (const k of ['teleport', 'heading', 'pitch', 'cameraDistance', 'preset', 'tier', 'pins', 'source'] as const) expect(c[k], `${n} ${k}`).toEqual(d[k]);
+      expect(needsLocalOnly(c)).toBe(true);
+    }
+  });
+  it('the notes carry the engagement estimate computed from the frozen spots, and the restore command', () => {
+    const within = (n: number, m: number): number => points.slice(0, n).filter((p) => Math.hypot(p.spot.x - player.x, p.spot.y - player.y) <= m).length;
+    expect([50, 100, 120].map((n) => within(n, DENSITY_WAKE_RANGE_M))).toEqual([11, 12, 12]);
+    expect([50, 100, 120].map((n) => within(n, 4))).toEqual([1, 1, 1]);
+    for (const n of DENSITY_COMBAT_STEPS) {
+      const notes = combat(n).notes!;
+      expect(notes).toContain(`${within(n, DENSITY_WAKE_RANGE_M)} of the ${n} spots are within ${DENSITY_WAKE_RANGE_M} m`);
+      expect(notes).toContain(`perf-crowd-restore --crowd ml-density-${n}-combat --restore`);
+      expect(notes).toContain('--settle-population');
+    }
+  });
+  it('validation: combat needs a spawn OR fixed; a density scenario with combat and no crowd is refused', () => {
+    const raw = (): Record<string, any> => JSON.parse(readFileSync(join(SCENARIO_DIR, 'ml-density-50-combat.json'), 'utf8'));
+    expect(validateScenario(raw())).toEqual([]);
+    const bad = raw(); delete bad.population.fixed;
+    expect(validateScenario(bad).join('\n')).toMatch(/needs population\.spawn or population\.fixed/);
+  });
+  describe('the gate follows the pack by guid once it moves', () => {
+    const d = combat(50);
+    const spots = planSpawns({ teleport: d.teleport, heading: d.heading, population: { ...d.population, spawn: d.population.fixed } });
+    const placed = (): PopObject[] => spots.map((sp, i) => ({ guid: 0x715b3000 + i, wcid: sp.wcid, x: sp.wx, z: sp.wz }));
+    const walked = (): PopObject[] => placed().map((o) => ({ ...o, x: o.x + 400, z: o.z - 300 })); // the whole pack walked far from every planned spot
+    it('the first read matches the planned spots; later reads are the same guids wherever they stand: 50 members, none lost', () => {
+      resetFixedCrowdMemory(d);
+      const start = fixedSnapshotFor(d, placed());
+      expect(start.members).toHaveLength(50);
+      const later = fixedSnapshotFor(d, walked());
+      expect(later.members).toHaveLength(50);
+      expect(later.members.map((m) => m.guid).sort()).toEqual(start.members.map((m) => m.guid).sort());
+      expect(later.planned).toBe(50);
+    });
+    it('a creature that is gone by the end is missing (not silently replaced by a natural one): the same guids, one fewer', () => {
+      resetFixedCrowdMemory(d);
+      const start = fixedSnapshotFor(d, placed());
+      const end = fixedSnapshotFor(d, [...walked().slice(1), { guid: 0x80000001, wcid: spots[0].wcid, x: spots[0].wx + 400, z: spots[0].wz - 300 }]);
+      expect(end.members).toHaveLength(49);
+      expect(start.members.filter((m) => !end.members.some((e) => e.guid === m.guid))).toHaveLength(1);
+    });
+    it('the STANDING scenario is unchanged: matching by planned spot, so the walked pack reads as 0 members', () => {
+      const standing = loadScenario('ml-density-50');
+      expect(fixedSnapshotFor(standing, placed()).members).toHaveLength(50);
+      expect(fixedSnapshotFor(standing, walked()).members).toHaveLength(0);
+    });
+    it('resetFixedCrowdMemory makes a reused scenario object start over', () => {
+      resetFixedCrowdMemory(d);
+      fixedSnapshotFor(d, placed());
+      resetFixedCrowdMemory(d);
+      expect(fixedSnapshotFor(d, walked()).members).toHaveLength(0); // matched by spot again, and the pack is not on its spots
+    });
+    it('judgeCombat on a fixed pack: 50 found at the start (= expect total) and engaged >= 5 in every slice passes; 49 found at the start fails on the planned size', () => {
+      const total = Object.values(d.population.expect!.byWcid).reduce((a, b) => a + b, 0);
+      expect(total).toBe(50);
+      const rec = (engaged: number) => ({ step: { kind: 'base', ablation: null }, probe: { members: 50, engaged, nearestM: 1 }, meters: { 'chat-append': { lines: 9 } } }) as any;
+      expect(judgeCombat([rec(8), rec(9)], { startCount: 50, endCount: 50, missing: [], maxMoveM: 9 }, 4, total).ok).toBe(true);
+      const short = judgeCombat([rec(8)], { startCount: 49, endCount: 49, missing: [], maxMoveM: 9 }, 4, total);
+      expect(short.ok).toBe(false);
+      expect(short.reasons.join(' ')).toMatch(/49 member\(s\) at the start, the scenario expects 50/);
+      expect(judgeCombat([rec(2)], { startCount: 50, endCount: 50, missing: [], maxMoveM: 9 }, 4, total).ok).toBe(false);
+    });
   });
 });
