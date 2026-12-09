@@ -3507,14 +3507,10 @@ export class ServerObjectManager {
     // whole-frame steps; worldX / Y / Z stay the simulated position.
     const draw = body.drawPosition();
     obj.mesh.position.set(draw.x, draw.z, draw.y);
-    if (animFastOn()) {
-      // dreamweave/perf/animFast.ts: acQuatToThree's components, written without the quaternion -> Euler sync.
-      const q = body.drawOrientation();
-      setQuaternionQuiet(obj.mesh.quaternion, -q.x, -q.z, -q.y, q.w);
-      return;
-    }
     const [qx, qy, qz, qw] = acQuatToThree(body.drawOrientation());
-    obj.mesh.quaternion.set(qx, qy, qz, qw);
+    // dreamweave/perf/animFast.ts: the same components, written without the quaternion -> Euler sync.
+    if (animFastOn()) setQuaternionQuiet(obj.mesh.quaternion, qx, qy, qz, qw);
+    else obj.mesh.quaternion.set(qx, qy, qz, qw);
   }
 
   /** BUG.ac1999-monster-jitter — `[AC:Move] correction` lines for far creature corrections. */

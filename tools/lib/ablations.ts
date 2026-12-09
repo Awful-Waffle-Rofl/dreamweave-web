@@ -1309,18 +1309,20 @@ const lodFastOff: Ablation = {
 
 /**
  * anim.fast.off: the A/B for the anim-fast candidate (packages/renderer/src/dreamweave/perf/animFast.ts, `?animfast=`). It ADDS work: with the
- * switch on (the DreamWeave default) the server-object animation update writes each posed part's and each root's quaternion without three's
- * quaternion -> Euler sync and reuses its per-frame scratch objects; the row puts the stock writes back through `acDebug.setAnimFast(false)`, so
+ * switch on (the DreamWeave default) every `applyPartTransforms` caller (server objects, animated statics, the local player, chargen and examine
+ * figures) writes each posed part's quaternion, and `syncBodyToMesh` each server-object root's, without three's quaternion -> Euler sync, and
+ * `updateAnimations` reuses its per-frame scratch objects; the row puts the stock writes back through `acDebug.setAnimFast(false)`, so
  * its delta (the anim phase) is the candidate's saving. Both paths give every node the same matrices, so the flip is safe live. Apply remembers
  * the override it found and revert puts it back. The control counts nodes posed through the fast path per frame (the report's `posed`, reset by
- * each read): above 0 on, 0 off. A page with no animated server object, or opened with ?animfast=0, reads 0 in base and the row is refused as vacuous.
+ * each read): above 0 on, 0 off. The counter is any animated node, not only server objects (a page with only animated statics or a figure still
+ * reads above 0), so the vacuous-page refusal fires only when nothing animates at all, or the page was opened with ?animfast=0.
  */
 const ANIM_FAST_NAME = 'anim.fast.off';
 
 const animFastOff: Ablation = {
   name: ANIM_FAST_NAME,
   addsWork: true,
-  describe: 'puts the stock animation writes back (acDebug.setAnimFast(false)): every posed part and every object root runs three\'s quaternion -> Euler sync again and updateAnimations allocates its per-frame scratch again (dreamweave/perf/animFast.ts); every node takes the same matrices either way, so the row\'s delta (the anim phase) is what the anim-fast candidate saves',
+  describe: 'puts the stock animation writes back (acDebug.setAnimFast(false)): every part any applyPartTransforms caller poses and every server-object root runs three\'s quaternion -> Euler sync again and updateAnimations allocates its per-frame scratch again (dreamweave/perf/animFast.ts); every node takes the same matrices either way, so the row\'s delta (the anim phase) is what the anim-fast candidate saves',
   apply: `(() => {
     const d = (${AC_DEBUG}); if (!d || typeof d.setAnimFast !== 'function') throw new Error(${JSON.stringify(ANIM_FAST_NAME)} + ': acDebug.setAnimFast is missing (renamed, or the page predates the candidate)');
     const S = (window.__perfAbl ||= {}); if (S[${JSON.stringify(ANIM_FAST_NAME)}]) return { already: true, touched: [] };
@@ -1336,7 +1338,7 @@ const animFastOff: Ablation = {
     return { restored: !!r && r.override === rec.was, replacedByGame: false, gameOwned: [] };
   })()`,
   control: {
-    quantity: 'nodes posed through the fast path per frame (acDebug.setAnimFast().posed)',
+    quantity: 'nodes posed through the quiet path per frame, from any applyPartTransforms caller (acDebug.setAnimFast().posed)',
     observe: `(async () => {
       ${FRAMES_JS}
       const d = (${AC_DEBUG}); if (!d || typeof d.setAnimFast !== 'function') throw new Error('observe: acDebug.setAnimFast is missing');

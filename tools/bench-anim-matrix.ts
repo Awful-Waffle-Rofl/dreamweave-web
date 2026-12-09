@@ -171,7 +171,7 @@ async function profiled<T>(label: string, fn: () => T): Promise<T> {
   let total = 0;
   for (let i = 0; i < samples.length; i++) {
     const n = nodesById.get(samples[i])!; const d = dts[i] ?? 0; total += d;
-    const k = `${n.callFrame.functionName || '(anon)'} ${n.callFrame.url.replace(/^.*\/dreamweave-web\/|^.*\/dw-web-wt-anim-recon\//, '').replace('file://', '')}:${n.callFrame.lineNumber + 1}`;
+    const k = `${n.callFrame.functionName || '(anon)'} ${n.callFrame.url.replace(/^.*\/dreamweave-web\//, '').replace('file://', '')}:${n.callFrame.lineNumber + 1}`;
     self.set(k, (self.get(k) ?? 0) + d);
   }
   const top = [...self].sort((a, b) => b[1] - a[1]).slice(0, 18);

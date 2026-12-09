@@ -26,7 +26,7 @@ const A = await enterWorld({ url: urlFor('testacjs2'), gpu: GPU });
 const a = A.page;
 await teleportAndSettle(a, '@telepoi Holtburg');
 const me = () => a.evaluate('JSON.stringify(window.acDebug.collisionState())').then((s) => JSON.parse(s as string));
-const objs = () => a.evaluate("JSON.stringify(window.acDebug.listServerObjects().map(o => { const so = window.__ac.serverObjectManager.getObject(o.guid); return { guid: o.guid, name: o.name, x: so?.worldX, z: so?.worldZ, yaw: so?.mesh ? so.mesh.rotation.y : null }; }))").then((s) => JSON.parse(s as string));
+const objs = () => a.evaluate("JSON.stringify(window.acDebug.listServerObjects().map(o => { const so = window.__ac.serverObjectManager.getObject(o.guid); return { guid: o.guid, name: o.name, x: so?.worldX, z: so?.worldZ, yaw: so?.mesh ? (q => Math.atan2(2 * (q.x * q.z + q.y * q.w), 1 - 2 * (q.x * q.x + q.y * q.y)))(so.mesh.quaternion) : null }; }))").then((s) => JSON.parse(s as string));
 const dist = (p: any, o: any) => Math.hypot(p.x - o.x, p.z - o.z);
 const out: Record<string, unknown> = {};
 

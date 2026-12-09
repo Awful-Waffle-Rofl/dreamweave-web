@@ -1,18 +1,22 @@
 /**
- * DreamWeave perf (anim fast, `?animfast=`, dreamweave/perf/animFast.ts): the server-object animation update with the switch on gives
- * the same matrices, local transforms and body state as with it off, bit for bit.
+ * DreamWeave perf (anim fast, `?animfast=`, dreamweave/perf/animFast.ts): the animation update with the switch on gives the same matrices,
+ * local transforms, body state and call arguments as with it off, bit for bit.
  *
  * What changes with the switch: `applyPartTransforms` and `ServerObjectManager.syncBodyToMesh` write a node's quaternion without three's
  * quaternion -> Euler sync (so the node's `.rotation` goes stale), and `updateAnimations` reuses its stepped set, motion frame and step info.
  *
  *  - Twin worlds on the real dat: the same eight creatures (the four ml-fight-replay Setups, half of them running so the physics step, the
  *    sequence offset and the draw lag all run) are built twice and driven with the same seeded frame times and body rotations, A with the
- *    switch off, B with it on. After every frame each node's position, quaternion, local and world matrix, and each body's position and
- *    orientation, must be identical (Object.is). The comparison itself is proven able to see a one-ulp difference.
+ *    switch off, B with it on. The drive includes seeded body turns (with a tilt), grounded UpdatePositions (the interpolation path, which
+ *    replaces the sequence offset's orientation), a hitch, a no-cell stretch, and a seeded non-zero sequence velocity and omega (the
+ *    harness's own cycles carry none). After every frame each node's position, quaternion, local and world matrix, and each body's
+ *    position and orientation, must be identical (Object.is), and the two seams the scratch reuse feeds (AnimatedEntity.update's motion
+ *    record, RemotePhysicsObject.update's offset and {steps, phase, epoch}) are logged per call and must agree call for call. The
+ *    comparison itself is proven able to see a one-ulp difference; the hand-run mutants are listed in the PR.
  *  - applyPartTransforms alone (no dats): random frames posed both ways give identical nodes.
- *  - The Euler is not read: every `.rotation` in packages/renderer/src is accounted for, and none belongs to a server object's part or root
- *    (the only server-object-adjacent one, main.ts's playerModel, is the local player's own group, which syncBodyToMesh never touches:
- *    the local player has no physics body there). A new `.rotation` use fails the scan until it is looked at.
+ *  - The Euler is not read: every `.rotation` line in packages/renderer/src and tools/ is listed with why it is not on a node the animation
+ *    update poses (the only server-object-adjacent one, main.ts's playerModel, is the local player's own group, which syncBodyToMesh never
+ *    touches: the local player has no physics body there). A new or reworded `.rotation` line fails the scan until it is looked at.
  */
 import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
@@ -27,6 +31,7 @@ import { SetupModelRenderer } from '../packages/renderer/src/models/SetupModelRe
 import { TextureManager } from '../packages/renderer/src/models/TextureManager.js';
 import { AppearanceManager } from '../packages/renderer/src/models/AppearanceManager.js';
 import { ServerObjectManager } from '../packages/renderer/src/world/ServerObjectManager.js';
+import { RemoteSequenceTable } from '../packages/renderer/src/world/RemoteSequenceTable.js';
 import { applyPartTransforms } from '../packages/renderer/src/animation/AnimatedEntity.js';
 import { animFastOn, animFastStats, setAnimFastOverride } from '../packages/renderer/src/dreamweave/perf/animFast.js';
 import { setCreatureWalkOverride } from '../packages/renderer/src/dreamweave/perf/creatureWalk.js';
@@ -146,62 +151,213 @@ describe('applyPartTransforms: the quiet write poses nodes exactly as the stock 
   });
 });
 
-describe('nothing reads a server-object node\'s Euler', () => {
-  /** Every `.rotation` property use under packages/renderer/src: file -> count, with why it is not a server-object part or root. */
-  const KNOWN: Record<string, { count: number; why: string }> = {
-    'dreamweave/autoplay/PatrolMarkerOverlay.ts': { count: 1, why: 'a marker mesh the overlay builds' },
-    'dreamweave/dungeon3d/Dungeon3DView.ts': { count: 1, why: 'the 3D view\'s own player marker' },
-    'dreamweave/frontdoor/preview/kit.ts': { count: 1, why: 'the front-door preview holder' },
-    'dreamweave/perf/objectBatch/eligibility.ts': { count: 1, why: 'a Texture.rotation (UV transform), not an Object3D' },
-    'dreamweave/quests/QuestMarkerOverlay.ts': { count: 1, why: 'a quest marker mesh' },
-    'effects/SkyboxRenderer.ts': { count: 2, why: 'sky meshes' },
-    'main.ts': { count: 1, why: 'playerModel.rotation.y: the local player\'s own group; its body is null, so syncBodyToMesh never writes its quaternion' },
-    'scene/CameraController.ts': { count: 1, why: 'the camera' },
-    'scene/RendererWarmup.ts': { count: 2, why: 'the warm-up camera' },
-    'terrain/TerrainRenderer.ts': { count: 2, why: 'a terrain alpha match record\'s rotation field, not an Object3D' },
-    'ui/BarberPanel.ts': { count: 1, why: 'the barber preview\'s model group (a figure built for the panel)' },
-    'ui/GameUI.ts': { count: 3, why: 'examine / paperdoll figure clones and their own model groups (clone() copies the quaternion through its onChange, so a clone\'s Euler is in sync)' },
-    'ui/goarrow/ArrowHud.ts': { count: 1, why: 'a 2D canvas particle field' },
-    'ui/maps/UbMaps.ts': { count: 9, why: 'the map widget\'s own number' },
+describe('nothing reads the Euler of a node the animation update poses', () => {
+  /**
+   * Every `.rotation` property use (a source line, trimmed, comments excluded) under packages/renderer/src and tools/, per file, with why
+   * it is not on a node `applyPartTransforms` / `syncBodyToMesh` poses. Keyed on the line text, so a swapped or reworded line fails with
+   * the line printed instead of passing on an unchanged count. tests/ is not scanned: it builds its own synthetic nodes, and a test that
+   * reads a posed node's Euler fails for itself.
+   */
+  const KNOWN: Record<string, { why: string; lines: string[] }> = {
+    "packages/renderer/src/dreamweave/autoplay/PatrolMarkerOverlay.ts": {
+      why: "a marker mesh the overlay builds",
+      lines: [
+        "m.rotation.x = -Math.PI / 2; // flat on the ground",
+      ],
+    },
+    "packages/renderer/src/dreamweave/dungeon3d/Dungeon3DView.ts": {
+      why: "the 3D view's own player marker",
+      lines: [
+        "this.player.rotation.y = -headingRad;",
+      ],
+    },
+    "packages/renderer/src/dreamweave/frontdoor/preview/kit.ts": {
+      why: "the front-door preview holder",
+      lines: [
+        "this.holder.rotation.set(0, (this.heading * Math.PI) / 180, 0);",
+      ],
+    },
+    "packages/renderer/src/dreamweave/perf/objectBatch/eligibility.ts": {
+      why: "a Texture.rotation (UV transform), not an Object3D",
+      lines: [
+        "if (tex.channel !== 0 || tex.offset.x !== 0 || tex.offset.y !== 0 || tex.repeat.x !== 1 || tex.repeat.y !== 1 || tex.rotation !== 0",
+      ],
+    },
+    "packages/renderer/src/dreamweave/quests/QuestMarkerOverlay.ts": {
+      why: "a quest marker mesh",
+      lines: [
+        "m.inner.rotation.y = face;",
+      ],
+    },
+    "packages/renderer/src/effects/SkyboxRenderer.ts": {
+      why: "sky meshes",
+      lines: [
+        "mesh.rotation.set(0, rotate * Math.PI / 180, 0);",
+        "mesh.rotation.set(0, 0, angle * Math.PI / 180);",
+      ],
+    },
+    "packages/renderer/src/main.ts": {
+      why: "playerModel.rotation.y: the local player's own group, whose body is null, so syncBodyToMesh never writes its quaternion (its parts ARE posed quietly: nothing reads their Euler)",
+      lines: [
+        "playerModel.rotation.y = cameraController.playerYaw + Math.PI; // face player's direction, not camera",
+      ],
+    },
+    "packages/renderer/src/scene/CameraController.ts": {
+      why: "the camera",
+      lines: [
+        "this.camera.rotation.set(this.appliedViewPitch, this.yaw, 0, 'YXZ');",
+      ],
+    },
+    "packages/renderer/src/scene/RendererWarmup.ts": {
+      why: "the warm-up camera",
+      lines: [
+        "if (i < WARM_HEADINGS) cam.rotation.set(0, (i / WARM_HEADINGS) * Math.PI * 2, 0, 'YXZ');",
+        "else cam.rotation.set(WARM_DOWN_PITCH, 0, 0, 'YXZ');",
+      ],
+    },
+    "packages/renderer/src/terrain/TerrainRenderer.ts": {
+      why: "a terrain alpha match record's rotation field, not an Object3D",
+      lines: [
+        "alphaResult.rotation, splitNWtoSE,",
+        "bucket, cx, cz, CELL_SIZE, hSW, hSE, hNW, hNE, match.rotation, splitNWtoSE,",
+      ],
+    },
+    "packages/renderer/src/ui/BarberPanel.ts": {
+      why: "the barber preview's model group, written, never read",
+      lines: [
+        "built.rotation.set(0, headingToModelYaw(m.view.heading), 0);",
+      ],
+    },
+    "packages/renderer/src/ui/GameUI.ts": {
+      why: "examine / paperdoll figure clones and their own model groups: written, never read. A clone() copies the quaternion through its onChange, so the clone's Euler starts in sync; its parts are then posed quietly like any other applyPartTransforms caller",
+      lines: [
+        "model.rotation.set(0, headingToModelYaw(EXAMINE_HEADING_DEG), 0);",
+        "model.rotation.set(0, cam.yaw, 0);",
+        "clone.rotation.set(0, paperdollFigureRotationY(), 0);",
+      ],
+    },
+    "packages/renderer/src/ui/goarrow/ArrowHud.ts": {
+      why: "a 2D canvas particle field",
+      lines: [
+        "ctx.rotate(p.rotation);",
+      ],
+    },
+    "packages/renderer/src/ui/maps/UbMaps.ts": {
+      why: "the map widget's own number",
+      lines: [
+        "this.rotation = 0;",
+        "return [this.map ? this.landblock : 0, this.manual, this.follow, this.showAll, this.drawZ.toFixed(1), this.scale.toFixed(2), this.rotation.toFixed(1),",
+        "this.drag = { x: e.clientX, y: e.clientY, ox: this.offsetX, oy: this.offsetY, rot: this.rotation, rotate: e.shiftKey };",
+        "this.rotation = d.rot + (d.x - clientX + d.y - clientY);",
+        "const r = (this.rotation * Math.PI) / 180;",
+        "if (following) this.rotation = me.heading;",
+        "const r = (this.rotation * Math.PI) / 180;",
+        "const rad = (this.rotation * Math.PI) / 180;",
+        "const r = ((-this.rotation) * Math.PI) / 180;",
+      ],
+    },
+    "tools/lib/material-audit-lib.ts": {
+      why: "a Texture.rotation, not an Object3D",
+      lines: [
+        ": 'o' + round([t.offset.x, t.offset.y, t.repeat.x, t.repeat.y, t.rotation, t.center.x, t.center.y]);",
+      ],
+    },
+    "tools/perf2-probe.ts": {
+      why: "the camera",
+      lines: [
+        "camYaw: cam ? Math.round(cam.rotation.y * 1000) / 1000 : null,",
+      ],
+    },
   };
 
-  /** `.rotation` property uses in a source text, comment lines excluded. */
-  function rotationUses(text: string): number {
-    let n = 0;
+  /** The trimmed lines of a source text that use the `.rotation` property, comment lines excluded. */
+  function rotationLines(text: string): string[] {
+    const out: string[] = [];
     for (const line of text.split(/\r?\n/)) {
       const t = line.trim();
       if (t.startsWith('//') || t.startsWith('*') || t.startsWith('/*')) continue;
-      n += (line.match(/\.rotation\b/g) ?? []).length;
+      if (/\.rotation\b/.test(line)) out.push(t);
     }
-    return n;
+    return out;
   }
   function walk(dir: string, out: string[]): void {
     for (const e of readdirSync(dir)) {
       const p = join(dir, e);
-      if (statSync(p).isDirectory()) { if (e !== 'node_modules') walk(p, out); } else if (p.endsWith('.ts')) out.push(p);
+      if (statSync(p).isDirectory()) { if (e !== 'node_modules' && e !== 'archive') walk(p, out); } else if (p.endsWith('.ts')) out.push(p);
     }
   }
 
-  it('the scan counts a use and ignores a comment (so a new read cannot hide)', () => {
-    expect(rotationUses('const e = part.rotation.x;\n// part.rotation.y\n * obj.rotation\nm.rotation = 1;')).toBe(2);
+  it('the scan lists a use, ignores a comment, and a swapped line in a known file would fail', () => {
+    expect(rotationLines('const e = part.rotation.x;\n// part.rotation.y\n * obj.rotation\n  m.rotation = 1;')).toEqual(['const e = part.rotation.x;', 'm.rotation = 1;']);
+    const known = KNOWN['packages/renderer/src/ui/GameUI.ts'].lines;
+    const swapped = [...known.slice(0, 2), 'so.mesh.rotation.y;'];
+    expect(swapped).not.toEqual(known);
+    expect(rotationLines(swapped.join('\n'))).toEqual(swapped);
   });
 
-  it('every `.rotation` use in packages/renderer/src is a known, non-server-object one', () => {
-    const root = join(REPO, 'packages/renderer/src');
-    const files: string[] = []; walk(root, files);
-    const found: Record<string, number> = {};
-    for (const f of files) { const n = rotationUses(readFileSync(f, 'utf8')); if (n > 0) found[relative(root, f).split('\\').join('/')] = n; }
-    expect(found, 'a new `.rotation` use: check it is not on a server object\'s part or root (their Euler is stale with ?animfast=), then list it in KNOWN').toEqual(Object.fromEntries(Object.entries(KNOWN).map(([k, v]) => [k, v.count])));
+  it('every `.rotation` use in packages/renderer/src and tools is a known one, not on a node the animation update poses', () => {
+    const found: Record<string, string[]> = {};
+    for (const rootDir of ['packages/renderer/src', 'tools']) {
+      const files: string[] = []; walk(join(REPO, rootDir), files);
+      for (const f of files) { const l = rotationLines(readFileSync(f, 'utf8')); if (l.length > 0) found[relative(REPO, f).split('\\').join('/')] = l; }
+    }
+    expect(found, 'a new or changed `.rotation` use: check it is not on a node applyPartTransforms / syncBodyToMesh poses (their Euler is stale with ?animfast=), then list its line in KNOWN').toEqual(Object.fromEntries(Object.entries(KNOWN).map(([k, v]) => [k, v.lines])));
   });
 });
 
 describe.skipIf(!existsSync(DAT_PATHS.portal))('anim fast on the real dat: twin worlds', () => {
   let portal: DatDatabase;
   beforeAll(() => { portal = openDat(DAT_PATHS.portal); setElidePartsOverride(true); });
-  afterEach(() => { setAnimFastOverride(null); setCreatureWalkOverride(null); });
+  const realPhysics = RemoteSequenceTable.prototype.physics;
+  afterEach(() => { setAnimFastOverride(null); setCreatureWalkOverride(null); RemoteSequenceTable.prototype.physics = realPhysics; });
 
-  it('eight creatures (half running) over 400 frames of seeded dt and body turns: every node and body identical to the switch-off twin', () => {
+  /**
+   * The ml-fight idle and run cycles carry no sequence velocity or omega in this harness (every call reads zero), so the scratch record's
+   * velocity / omega fields would go unchecked. The sequence's physics() is replaced, in both worlds alike, with a seeded non-zero pair
+   * that changes on each call of each table (fresh objects, as the real one returns clones).
+   */
+  function injectSequencePhysics(): void {
+    const calls = new WeakMap<object, number>();
+    RemoteSequenceTable.prototype.physics = function (this: RemoteSequenceTable) {
+      const c = (calls.get(this) ?? 0) + 1; calls.set(this, c);
+      return { velocity: { x: 0.04 * (c % 7), y: 0.3 + 0.01 * (c % 11), z: 0 }, omega: { x: 0, y: 0, z: 0.03 * (1 + (c % 5)) } };
+    };
+  }
+
+  /** A number as an exact string (-0 apart from 0), for the call logs. */
+  const fx = (x: number | null | undefined): string => (x === null || x === undefined ? 'null' : Object.is(x, -0) ? '-0' : String(x));
+  const fv = (v: { x: number; y: number; z: number }): string => `${fx(v.x)},${fx(v.y)},${fx(v.z)}`;
+  const fq = (q: { w: number; x: number; y: number; z: number }): string => `${fx(q.w)},${fx(q.x)},${fx(q.y)},${fx(q.z)}`;
+  type AnimLike = { update(dt: number, motion?: { frame: { origin: { x: number; y: number; z: number }; orientation: { w: number; x: number; y: number; z: number } }; velocity: { x: number; y: number; z: number }; omega: { x: number; y: number; z: number } }): void };
+
+  /**
+   * Record every call at the two seams the scratch reuse feeds: `AnimatedEntity.update(dt, motion)` (the motion record as it arrives: frame
+   * origin and orientation, velocity, omega) and `RemotePhysicsObject.update(dt, offset, env, now, step)` (the offset and the step info
+   * {steps, phase, epoch}), as exact number strings, so the two worlds' logs can be compared call for call.
+   */
+  function spy(w: { som: ServerObjectManager }, guids: number[], log: string[], tally: { nonZeroVelocity: number; nonZeroOmega: number; epochs: Set<number>; steps: number }): void {
+    const animated = (w.som as unknown as { animatedObjects: Map<number, AnimLike> }).animatedObjects;
+    for (const g of guids) {
+      const body = w.som.getObject(g)!.physics!;
+      const bu = body.update.bind(body);
+      (body as { update: unknown }).update = (dt: number, off: { origin: { x: number; y: number; z: number }; orientation: { w: number; x: number; y: number; z: number } } | null, env: never, now: number, step?: { steps: number; phase: number | null; epoch?: number }) => {
+        log.push(`P${g} dt=${fx(dt)} off=${off ? `${fv(off.origin)}|${fq(off.orientation)}` : 'null'} step=${step ? `${step.steps}/${fx(step.phase)}/${step.epoch}` : 'none'}`);
+        if (step) { tally.steps += step.steps; if (step.epoch !== undefined) tally.epochs.add(step.epoch); }
+        return bu(dt, off as never, env, now, step as never);
+      };
+      const an = animated.get(g)!;
+      const au = an.update.bind(an);
+      an.update = (dt, motion) => {
+        log.push(`M${g} dt=${fx(dt)} ${motion ? `fo=${fv(motion.frame.origin)} fq=${fq(motion.frame.orientation)} v=${fv(motion.velocity)} w=${fv(motion.omega)}` : 'none'}`);
+        if (motion) { if (motion.velocity.x || motion.velocity.y || motion.velocity.z) tally.nonZeroVelocity++; if (motion.omega.x || motion.omega.y || motion.omega.z) tally.nonZeroOmega++; }
+        au(dt, motion);
+      };
+    }
+  }
+
+  it('eight creatures (half running) over 400 frames of seeded dt, body turns and grounded position updates: every node, body and call log identical to the switch-off twin', () => {
     setCreatureWalkOverride(true);
+    injectSequencePhysics();
     const A = world(portal), B = world(portal);
     const rootsA: THREE.Object3D[] = [], rootsB: THREE.Object3D[] = [];
     const guids: number[] = [];
@@ -213,13 +369,19 @@ describe.skipIf(!existsSync(DAT_PATHS.portal))('anim fast on the real dat: twin 
       rootsA.push(create(A.som, c, guid, fwd));
       rootsB.push(create(B.som, c, guid, fwd));
     }
+    const logA: string[] = [], logB: string[] = [];
+    const tallyA = { nonZeroVelocity: 0, nonZeroOmega: 0, epochs: new Set<number>(), steps: 0 }, tallyB = { nonZeroVelocity: 0, nonZeroOmega: 0, epochs: new Set<number>(), steps: 0 };
+    spy(A, guids, logA, tallyA); spy(B, guids, logB, tallyB);
     const r = rng(7);
-    let rootWrites = 0, moved = 0;
+    let rootWrites = 0, moved = 0, positionUpdates = 0;
     const start = guids.map((g) => ({ ...A.som.getObject(g)!.physics!.pos }));
     for (let f = 0; f < 400; f++) {
-      // The same seeded frame time and (every 5th frame) body turn for both worlds.
+      // The same seeded frame time, body turn and position update for both worlds (drawn once, before either runs).
       const dt = f === 150 ? 0.3 : 1 / 120 + r() * (1 / 20);
       const turn = f % 5 === 2 ? { a: r() * 6.283, tilt: (r() - 0.5) * 0.4 } : null;
+      // A grounded UpdatePosition every 7th frame: a short hop and a new heading, which the interpolation manager walks toward (its
+      // adjustOffset REPLACES the offset's orientation, the case the motion scratch's frame must not carry into the next object).
+      const hop = f % 7 === 3 ? guids.map(() => ({ dx: (r() - 0.5) * 6, dy: (r() - 0.5) * 6, yaw: r() * 6.283 })) : null;
       for (const [w, fast] of [[A, false], [B, true]] as const) {
         setAnimFastOverride(fast);
         // Frames 120-199: one creature has no cell, so the first loop skips it and the catch-all loop advances its sequence (unless a stale
@@ -237,9 +399,23 @@ describe.skipIf(!existsSync(DAT_PATHS.portal))('anim fast on the real dat: twin 
           }
           if (w === A) rootWrites++;
         }
+        if (hop) {
+          for (const [k, g] of guids.entries()) {
+            const h = hop[k].yaw / 2;
+            w.som.updatePosition({
+              guid: g, flags: 0x4, landblock: 0x15b3002e, x: 131.68 + hop[k].dx, y: 128.4 + hop[k].dy, z: 20.6,
+              rw: Math.cos(h), rx: 0, ry: 0, rz: Math.sin(h),
+              instanceSequence: 1, positionSequence: 10 + f, teleportSequence: 1, forcePositionSequence: 1,
+            } as never);
+          }
+          if (w === A) positionUpdates++;
+        }
         w.som.updateAnimations(dt);
       }
       A.scene.updateMatrixWorld(); B.scene.updateMatrixWorld();
+      // The call logs so far agree entry for entry (the first difference is named, not the whole log).
+      expect(logB.length, `frame ${f}: call count`).toBe(logA.length);
+      for (let k = Math.max(0, logA.length - 64); k < logA.length; k++) if (logA[k] !== logB[k]) expect(logB[k], `frame ${f} call ${k}`).toBe(logA[k]);
       for (let i = 0; i < guids.length; i++) {
         const oa = A.som.getObject(guids[i])!, ob = B.som.getObject(guids[i])!;
         const pa = oa.physics!, pb = ob.physics!;
@@ -251,10 +427,18 @@ describe.skipIf(!existsSync(DAT_PATHS.portal))('anim fast on the real dat: twin 
         expect(firstNodeDifference(rootsA[i], rootsB[i]), `frame ${f} object ${i}`).toBeNull();
       }
     }
+    expect(logB).toEqual(logA);
     for (const [i, g] of guids.entries()) { const p = B.som.getObject(g)!.physics!.pos; moved += Math.hypot(p.x - start[i].x, p.y - start[i].y); }
-    // Not vacuous: the bodies were turned and the runners ran; a part's pose changed over the run; the fast path really ran in B only.
+    // Not vacuous: the bodies were turned, hopped (interpolation ran) and the runners ran; the logs saw steps, more than one node epoch,
+    // and a non-zero sequence velocity and omega arriving through the scratch record; the fast path really ran in B only.
     expect(rootWrites).toBeGreaterThan(50);
+    expect(positionUpdates).toBeGreaterThan(40);
     expect(moved).toBeGreaterThan(5);
+    expect(logA.length).toBeGreaterThan(8 * 400);
+    expect(tallyB.steps).toBeGreaterThan(100);
+    expect(tallyB.epochs.size).toBeGreaterThan(1);
+    expect(tallyB.nonZeroVelocity, 'a non-zero sequence velocity reached an anim.update').toBeGreaterThan(0);
+    expect(tallyB.nonZeroOmega, 'a non-zero sequence omega reached an anim.update').toBeGreaterThan(0);
     const parts = rootsB[0].children.filter((p) => /^part_/.test(p.name));
     const before = parts.map((p) => p.quaternion.clone());
     setAnimFastOverride(true); animFastStats.posed = 0;
