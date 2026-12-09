@@ -22,14 +22,13 @@
  * Both depend on the walk knowing where the body IS: AgentApi.walkTo reads the live body (AgentHost.bodyPosition), not
  * self(), which on the real host is the last position sent, about once a second (MovementSync.shouldSendPositionEvent).
  */
-import { RUN_TURN_FACTOR } from '@ac/shared';
+import { PLAYER_TURN_RATE_RAD_S, RUN_TURN_FACTOR } from '@ac/shared';
 
 /**
- * The player's turn rate at turn speed 1 (rad/s): the TurnRight cycle's omega z in the human motion table (0x09000001, every
- * stance's cycle 0x..000d has z = -1.5: read from client_portal.dat). The body turns by the sequence's omega times the motion's
- * speed (CSequence::apply_physics @ 00524ab0). CameraController BASE_TURN_RATE and MoveToManager PLAYER_TURN_OMEGA are the same number.
+ * The player's turn rate at turn speed 1 (rad/s): PLAYER_TURN_RATE_RAD_S in @ac/shared, the one constant CameraController's
+ * keyboard turn and MoveToManager's server turn use too (the TurnRight cycle's omega, CSequence::apply_physics @ 00524ab0).
  */
-export const TURN_RATE_RAD_S = 1.5;
+export const TURN_RATE_RAD_S = PLAYER_TURN_RATE_RAD_S;
 /**
  * The factor a Run hold key puts on a turn: CMotionInterp::apply_run_to_command @ 00527be0 multiplies TurnRight's speed by 1.5 when
  * the hold key is Run (HoldKey_Run = 2). CMotionInterp::adjust_motion @ 00528010 reaches it for a command sent with HoldKey_Invalid

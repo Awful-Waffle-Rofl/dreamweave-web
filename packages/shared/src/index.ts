@@ -21,6 +21,7 @@ export {
   getEncumbranceCapacity, getBurden, getBurdenMod, BACKWARDS_FACTOR, SIDESTEP_FACTOR,
   RUN_ANIM_SPEED, WALK_ANIM_SPEED, SIDESTEP_ANIM_SPEED, MAX_SIDESTEP_ANIM_RATE,
   RUN_TURN_FACTOR,
+  PLAYER_TURN_RATE_RAD_S,
 } from './physics/MovementSystem.js';
 export {
   physicsQuantumSteps, physicsQuantumDelta, smartBoxPhysicsSteps,

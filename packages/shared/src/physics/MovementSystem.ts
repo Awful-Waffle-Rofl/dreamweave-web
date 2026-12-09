@@ -28,7 +28,14 @@ export const WALK_ANIM_SPEED = 3.12;
 /** Sidestep animation speed */
 export const SIDESTEP_ANIM_SPEED = 1.25;
 
-/** Run turn factor */
+/**
+ * The player's turn rate at turn speed 1 (rad/s): the TurnRight cycle's omega z in the human motion table (0x09000001; every stance's
+ * cycle 0x..000d has z = -1.5, read from client_portal.dat). The body turns by the sequence's omega times the motion's speed
+ * (CSequence::apply_physics @ 00524ab0). One constant for the keyboard turn, the server MoveTo / TurnTo turn and the auto-play steer.
+ */
+export const PLAYER_TURN_RATE_RAD_S = 1.5;
+
+/** Run turn factor: a Run hold key multiplies TurnRight's speed (CMotionInterp::apply_run_to_command @ 00527be0) */
 export const RUN_TURN_FACTOR = 1.5;
 
 // ── ACE Run Speed Formula (MovementSystem.cs lines 20-28) ─────────

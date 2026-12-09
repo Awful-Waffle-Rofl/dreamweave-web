@@ -9,7 +9,7 @@ import {
 // ACE MotionInterp.cs speed constants — single source in @ac/shared.
 import {
   RUN_ANIM_SPEED, WALK_ANIM_SPEED, SIDESTEP_ANIM_SPEED, BACKWARDS_FACTOR,
-  SIDESTEP_FACTOR, MAX_SIDESTEP_ANIM_RATE, RUN_TURN_FACTOR,
+  SIDESTEP_FACTOR, MAX_SIDESTEP_ANIM_RATE, RUN_TURN_FACTOR, PLAYER_TURN_RATE_RAD_S,
 } from '@ac/shared';
 import { MotionCommand } from '../animation/MotionCommands.js';
 import { baseOfCode, mouseEventToCode, wheelEventToCode } from '../input/MouseControls.js';
@@ -37,7 +37,7 @@ export interface CameraControllerConfig {
 }
 
 // Base turn rate from MotionTable TurnRight cycle omega (z = -1.5 rad/s)
-const BASE_TURN_RATE = 1.5;
+const BASE_TURN_RATE = PLAYER_TURN_RATE_RAD_S;
 /** An agent steer target (steerYawToward) not renewed within this long (s) is dropped: the agent ticks about every 0.1 s. */
 const STEER_TARGET_TTL_S = 0.5;
 const TWO_PI = Math.PI * 2;
@@ -1541,10 +1541,10 @@ export class CameraController {
   clearYawSteer(): void { this.steerTarget = null; }
 
   /**
-   * A server MoveTo / TurnTo is driving the body (main.ts: MoveToManager.isMovingTo). Its turn is the retail MoveToManager's, at the
+   * A server MoveTo / TurnTo is turning the body (main.ts: serverMoveTurning, its turn command running). Its turn is the retail MoveToManager's, at the
    * wire speed (MoveToManager.ts), and main.ts adds it to the heading this update leaves; an agent steer target turned toward in the
-   * same frame would be a second turn on top of it, double the retail rate, so a target is dropped while one runs (the agent renews it
-   * on its next tick, once the server's move is over).
+   * same frame would be a second turn on top of it, double the retail rate, so a target is dropped while one turns (the agent renews it
+   * on its next tick, once the turn is over). A move that turns nothing (no ground contact, waiting on its target) leaves it alone.
    */
   serverMoveActive: (() => boolean) | null = null;
 

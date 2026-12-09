@@ -13802,7 +13802,7 @@ export class AgentApi {
       const now = this.host.now();
       const s = stepHeading(me.heading, want, steerDt(last, now), this.turnHoldRun());
       last = now;
-      // Hosts that turn on their own frames (AgentHost.steerYaw) are asked for the whole way at the standing rate and finish the
+      // Hosts that turn on their own frames (AgentHost.steerYaw) are asked for the whole way at the hold key's rate (turnHoldRun) and finish the
       // turn themselves: only a residue under FACE_SNAP_DEG is assigned, so the last 10 degrees are no one-frame jump. Hosts
       // without it step the heading here and snap the last FACE_WITHIN_DEG, as before.
       if (this.host.steerYaw) {

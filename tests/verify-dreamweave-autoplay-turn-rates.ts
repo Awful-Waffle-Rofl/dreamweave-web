@@ -16,15 +16,16 @@
  *    So the server's turn is 1.5 rad/s x speed x 1.5 (Run hold key). The body is not turned in one step unless a StickyManager
  *    (StickyManager::adjust_offset @ 00555430) sets the heading to face its target, which retail does as a whole-difference snap.
  */
+import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as THREE from 'three';
-import { RUN_TURN_FACTOR } from '@ac/shared';
+import { PLAYER_TURN_RATE_RAD_S, RUN_TURN_FACTOR } from '@ac/shared';
 import { AgentApi, compassToYaw, yawToCompass } from '../packages/renderer/src/agent/AgentApi.ts';
 import { mapCoordsText } from '../packages/renderer/src/agent/RoutineEngine.ts';
 import { CameraController } from '../packages/renderer/src/scene/CameraController.js';
 import { HOLD_RUN_TURN_FACTOR, TURN_RATE_RAD_S, turnRateDegPerS, turnRateRadPerS } from '../packages/renderer/src/dreamweave/autoplay/steer.ts';
 import { MoveToManager, MoveFlag, PLAYER_TURN_OMEGA, defaultMovementParams, type MoveToHost } from '../packages/renderer/src/controllers/MoveToManager.js';
-import { serverMoveBodyStep } from '../packages/renderer/src/player/ServerMoveBody.js';
+import { serverMoveBodyStep, serverMoveTurning } from '../packages/renderer/src/player/ServerMoveBody.js';
 import { adjustMotion, applyInterpretedMotion, removeInterpretedMotion, readyMotion, HoldKey } from '../packages/renderer/src/world/RemoteMotion.js';
 import { headingForYaw } from '../packages/renderer/src/world/Heading.js';
 import { DungeonCollision } from '../packages/renderer/src/world/DungeonCollision.js';
@@ -39,8 +40,9 @@ const FRAME_S = 1 / 60;
 
 describe('the retail numbers the auto-play steer is built on', () => {
   it('TurnRight omega 1.5 rad/s (motion table 0x09000001) and the Run hold key x1.5 (apply_run_to_command @ 00527be0)', () => {
-    expect(TURN_RATE_RAD_S).toBe(1.5);
-    expect(PLAYER_TURN_OMEGA).toBe(1.5);
+    expect(PLAYER_TURN_RATE_RAD_S).toBe(1.5);
+    expect(TURN_RATE_RAD_S).toBe(PLAYER_TURN_RATE_RAD_S); // one shared constant (the keyboard turn's BASE_TURN_RATE is it too)
+    expect(PLAYER_TURN_OMEGA).toBe(PLAYER_TURN_RATE_RAD_S);
     expect(HOLD_RUN_TURN_FACTOR).toBe(1.5);
     expect(RUN_TURN_FACTOR).toBe(1.5);
   });
@@ -153,8 +155,9 @@ describe('a server turn-for-action turns at 1.5 rad/s x the wire speed x the Run
     let now = 100;
     cam.clock = () => now;
     const st = readyMotion();
-    // main.ts: cameraController.serverMoveActive = () => playerMoveTo?.isMovingTo()
-    cam.serverMoveActive = () => mgr.isMovingTo();
+    const pending = { value: false };
+    // main.ts: cameraController.serverMoveActive = serverTurnRunning (serverMoveTurning over playerMoveTo and its motion)
+    cam.serverMoveActive = () => serverMoveTurning(mgr.isMovingTo(), st);
     const adjusted = (cmd: number, speed: number, hk: number) => adjustMotion(cmd, speed, hk, holdKeyNow, 1.635);
     const host: MoveToHost = {
       position: () => ({ x: 0, y: 0, z: 0 }),
@@ -164,7 +167,7 @@ describe('a server turn-for-action turns at 1.5 rad/s x the wire speed x the Run
       doMotion: (cmd, speed, hk) => { const a = adjusted(cmd, speed, hk); applyInterpretedMotion(st, a.motion, a.speed); return 0; },
       stopMotion: (cmd, speed, hk) => { removeInterpretedMotion(st, adjusted(cmd, speed, hk).motion); return 0; },
       stopCompletely: () => { Object.assign(st, readyMotion()); },
-      motionsPending: () => false, hasContact: () => true, target: () => null, now: () => now,
+      motionsPending: () => pending.value, hasContact: () => true, target: () => null, now: () => now,
     };
     const mgr = new MoveToManager(host);
     /** One page frame; `steer` (rad/s) is an agent steer target the agent renewed this frame. Returns the heading change, degrees. */
@@ -182,7 +185,7 @@ describe('a server turn-for-action turns at 1.5 rad/s x the wire speed x the Run
       }
       return (((cam.playerYaw - before) * 180) / Math.PI);
     };
-    return { cam, mgr, frame, st };
+    return { cam, mgr, frame, st, pending };
   }
   const turnTo = (r: ReturnType<typeof rig>, compass: number, speed: number): void => {
     r.mgr.turnToHeading({ ...defaultMovementParams(), flags: MoveFlag.StopCompletely, speed, desiredHeading: compass });
@@ -218,5 +221,32 @@ describe('a server turn-for-action turns at 1.5 rad/s x the wire speed x the Run
     const steps: number[] = [];
     for (let i = 0; i < 400 && r.mgr.isMovingTo(); i++) steps.push(Math.abs(r.frame(i % 6 === 0 ? { yaw: Math.PI * 0.95, rate: turnRateRadPerS(true) } : undefined)));
     for (const d of steps) expect(d).toBeLessThanOrEqual(perFrame + 1e-6);
+  });
+
+  it('a server move that turns nothing (waiting on the player\'s motions: no turn command up) leaves the steer in charge: the agent still turns the body', () => {
+    const r = rig(HoldKey.Run);
+    r.cam.playerYaw = 0;
+    // BeginTurnToHeading @ 00529b90 returns without a turn command while motions are pending (a stop link, a swing): the move is active, nothing turns.
+    r.pending.value = true;
+    turnTo(r, 10, 1);
+    expect(r.mgr.isMovingTo()).toBe(true);
+    expect(r.st.turn).toBe(0);
+    // Renewed every frame: serverTurnedBody (the MoveTo block's heading write) drops a target after the frame it turns, as on origin/main.
+    for (let i = 0; i < 60; i++) r.frame({ yaw: 2, rate: turnRateRadPerS(true) });
+    expect(r.mgr.isMovingTo()).toBe(true);
+    expect(r.st.turn).toBe(0);
+    expect(r.cam.playerYaw).toBeCloseTo(2, 6);
+  });
+
+  it('serverMoveTurning: only a running move with its turn command up', () => {
+    expect(serverMoveTurning(true, { turn: 0x6500000d })).toBe(true);
+    expect(serverMoveTurning(true, { turn: 0 })).toBe(false);
+    expect(serverMoveTurning(false, { turn: 0x6500000d })).toBe(false);
+  });
+
+  it('main.ts wires the camera gate through serverMoveTurning over our character\'s MoveToManager and its motion (source pin)', () => {
+    const src = readFileSync(new URL('../packages/renderer/src/main.ts', import.meta.url), 'utf8');
+    expect(src).toContain('const serverTurnRunning = (): boolean => serverMoveTurning(playerMoveTo?.isMovingTo() ?? false, playerMoveToMotion);');
+    expect(src).toContain('cameraController.serverMoveActive = serverTurnRunning;');
   });
 });
