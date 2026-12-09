@@ -24,6 +24,7 @@
  */
 import { spawn } from 'node:child_process';
 import { mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { grantHoldsLiveLocks, readSchedulerGrant, type GrantDeps } from './scheduler-grant.ts';
 import { ALT_PROBE_ARGS, gpuBusyMaxPctFrom, gpuBusyReason, parseAltProbe, parseGpuUtil, parseNetstatListeners, perfHostFrom, perfHostProblem, type PerfHost } from './perf-host.ts';
 
 export interface RunResult { code: number; stdout: string }
@@ -462,6 +463,9 @@ export interface LockOpts {
   /** Millisecond clock and sleep for the vitest-lock wait loop (a test injects a fake pair). Default Date.now and setTimeout. */
   now?: () => number;
   sleep?: (ms: number) => Promise<void>;
+  /** Environment and IO runLive reads a grant from an external scheduler through (tools/lib/scheduler-grant.ts). Default: process.env and the real file system. */
+  grantEnv?: NodeJS.ProcessEnv;
+  grantDeps?: GrantDeps;
 }
 export const LOCK_PROGRESS_MS = 60_000;
 
@@ -616,11 +620,31 @@ export async function runLive(fn: (pf: PreflightResult) => Promise<number>, opts
     throw e;
   }
 }
+/** What `fn` receives under a batch or soak grant, where no preflight runs: every fact is unmeasured (null), and nothing is a skip reason or an error. */
+export const NOT_MEASURED: PreflightResult = { ok: true, reasons: [], errors: [], facts: { bridgeSessions: null, otherSessions: null, idleSecs: null, acclientProcesses: null, busyPorts: null, psSession: null, interactiveSession: null, windowsCpuPct: null } };
 function runLiveLocked(fn: (pf: PreflightResult) => Promise<number>, opts: PreflightOpts & LockOpts): Promise<number> {
-  return withLiveLock(async () => {
+  const body = async (): Promise<number> => {
     const pf = await preflight(opts);
     if (pf.reasons.length) { console.error(`preflight: SKIP\n  ${pf.reasons.join('\n  ')}`); return EXIT_PREFLIGHT_SKIP; }
     if (pf.errors.length) { console.error(`preflight could not run:\n  ${pf.errors.join('\n  ')}`); return EXIT_PREFLIGHT_ERROR; }
     return fn(pf);
-  }, opts);
+  };
+  // A grant from an external scheduler that demonstrably holds the live locks: it holds them for this job, so the tool neither takes nor waits for
+  // them. Anything else (no grant, a stale or invalid one, one that does not cover) takes the normal locked path; this never runs unlocked on a guess.
+  const log = opts.log ?? defaultLog;
+  const g = readSchedulerGrant(opts.grantEnv, opts.grantDeps);
+  if (g.grant) {
+    const why = grantHoldsLiveLocks(g.grant, opts.flockFile ?? LIVE_STACK_LOCK, opts.vitestLockDir ?? VITEST_LOCK_DIR, opts.grantDeps);
+    if (why === null) {
+      log(`live-lock: held by an external scheduler (job ${g.grant.job}, class ${g.grant.class}); not taking it`);
+      // Deliberate: withLiveLock sets AC_ACCOUNT_WAIT=600 for its children, and this path does not. The scheduler owns the job's accounts
+      // (claimAccount returns a no-op claim for the ones the grant lists), so a tool must not sit 600 s on an account the grant does not list.
+      if (g.grant.class === 'exclusive') return body();
+      // Batch and soak run beside other jobs, so the machine-wide readings (owner input, other bridge sessions) would skip them for the wrong reason.
+      log(`preflight: not run under a ${g.grant.class} grant; readings are not measured`);
+      return fn({ ...NOT_MEASURED, reasons: [], errors: [], facts: { ...NOT_MEASURED.facts } });
+    }
+    log(`scheduler-grant: ignored (${why})`);
+  } else if (g.problem !== null) log(`scheduler-grant: ignored (${g.problem})`);
+  return withLiveLock(body, opts);
 }
