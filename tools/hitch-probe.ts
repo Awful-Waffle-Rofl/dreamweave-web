@@ -38,7 +38,9 @@
  *                      run (`autoPlayRun(false, true)`: the route walked, nothing fought; reported as mode `patrol`, combat false), kept for measuring pure
  *                      walking. WITH COMBAT ON THE FRAME STATISTICS INCLUDE FIGHTING (swings, spells, target and loot work, damage numbers), so they are NOT
  *                      comparable with earlier combat-off patrol runs: compare a `patrol` run only with another `patrol` run, and a combat-off run only with
- *                      `patrol-nocombat`. Each stop's report records `mode`, `combat`, `attack` and `nav` as sent (also printed on the stop's header line).
+ *                      `patrol-nocombat`. `turnOnCallMs` (how long the hook call took) also includes the loadout and weapon gather that combat-on Patrol does
+ *                      before it starts, so it is not comparable with combat-off runs either. The top-level JSON `autoplayMode` is `patrol`, `patrol-nocombat`
+ *                      or `fight`. Each stop's report records `mode`, `combat`, `attack` and `nav` as sent (also printed on the stop's header line).
  *                      `fight` is the HUD's Attack-only run (attack true, nav false: Auto Fight, no route), which needs hostile creatures
  *                      around (the perf-lab scenario autoplay-fight spawns some). The report adds, per stop (JSON `autoplay`, and printed):
  *                        - the "turn-on" set: every long task and Long Animation Frame overlapping the 2 s after the turn-on call (ends at or after it and starts
@@ -53,14 +55,19 @@
  *                        - per span: total ms beside the count (`totalMs`), and `tourTotalMs`, the sum of the ap:tour slices;
  *                        - the `ap:*` spans overlapping each turn-on long task and Long Animation Frame (top three printed, all in the JSON `spans`), and
  *                          for EVERY long task of 50 ms or more in the run (`longTasksOver50`), with times relative to turn-on;
- *                        - a death: the page's console line `[AC] Player died (ACE mode)` (main.ts checkPlayerDeath) is watched for the whole run; the first
- *                          one inside the stop's window is recorded in `death` (time after turn-on; the time is the tool's clock, so approximate). With combat
- *                          on, the character can die (in dungeon 0x0280 about 11 s after turn-on) and the server respawns it elsewhere a couple of seconds
- *                          later, which the position check sees as a jump: when a death was seen before the teleport was, the stop's `invalidCause` is
- *                          'death' (else 'teleport'), the run's `invalid.kind` is 'death' (when every teleporting stop's cause was a death, else 'teleport'),
- *                          the reason names the death and its time after turn-on, and the statistics are still cut at the last good sample, with the same
- *                          exit codes as a teleport (in the 2 s window exit 6, later 0). A death with no teleport after it is printed and recorded in `death`
- *                          only: the run is not invalid and the statistics are not cut (they include the dead time).
+ *                        - a death: the page's console line `[AC] Player died (ACE mode)` (main.ts checkPlayerDeath; the watcher and the line matcher are
+ *                          watchDeaths / isDeathLine in the lib) is watched for the whole run, and the first one inside the stop's window is recorded in `death`
+ *                          (time after turn-on; the time is the tool's clock, so approximate). ANY death in the window marks the run `invalid` with
+ *                          `kind: 'death'` whether or not a teleport follows: the auto-play run ends at a death (the routine stops with reason `died`), so the
+ *                          statistics are cut AT THE DEATH, at its time minus 500 ms for the clock (`statsWindow.cutAtDeath`), or at a teleport if that was
+ *                          earlier (the earlier of the two; `cutAtTeleport`). With combat on the character can die (in dungeon 0x0280 about 11 s after turn-on)
+ *                          and the server respawns it elsewhere about 2 s later. A teleport seen no more than 15 s after the death is named as its respawn in
+ *                          the same reason; a later one is reported as a separate teleport. Exit 6 when the death or its teleport is inside the 2 s turn-on
+ *                          window, else 0. `invalidity` ({ cause, reason, inTurnOnWindow }) is the stop's verdict.
+ *                        - a run that never ran: a patrol stop (either mode) with no `ap:*` span in its window and a character that moved under 3 m over a
+ *                          window of at least 5 s is marked `invalid` with `kind: 'not-running'` and exit 7. The debug hook answers ok even when the routine
+ *                          stops at once; with combat on the likely cause is no weapon equipped (the controller stops with no-weapon or a fault). Fight is not
+ *                          judged (it may idle with nothing to fight). The run's `kind` is 'mixed' when its invalid stops differ in cause.
  *                        - a teleport (a second LoginComplete after turn-on, or a position jump beyond TELEPORT_JUMP_BASE_M + MAX_RUN_SPEED_MPS * the sample gap,
  *                          tools/lib/autoplay-probe-lib.ts) is recorded in `teleport` with its time after turn-on; every statistic above is then cut to the window
  *                          BEFORE it (`statsWindow`), and the run is marked `invalid` with a teleport reason (the report is still written). A teleport after the
@@ -128,8 +135,9 @@
  * --start is ONE value applied to every stop: with more than one stop the probe warns that every stop starts at the same location, and each autoplay report
  * records the command actually used (`startUsed`, `--start` or `@telepoi <stop>`). A detected teleport also carries `jump.lastGood` and `jump.firstBad`, the raw
  * position samples on either side of the jump (the saved `path` keeps every fourth sample only).
- * Exit 6: a teleport inside the 2 s turn-on window of ANY stop of an --autoplay run (the report is still written, marked invalid). A teleport marks
- * `invalid` with `kind: 'teleport'` (or 'death', see above) and `stops` (a session fault has no `kind`): the auto-play statistics stand over `statsWindow`, but the whole-phase sections
+ * Exit 6: a death or teleport inside the 2 s turn-on window of ANY stop of an --autoplay run (the report is still written, marked invalid); exit 7: a patrol
+ * stop that never ran (see above), when no stop is in the 6 case. A teleport marks
+ * `invalid` with `kind: 'teleport'` ('death', 'not-running' or 'mixed' when the invalid stops differ, see above) and `stops` (a session fault has no `kind`): the auto-play statistics stand over `statsWindow`, but the whole-phase sections
  * (summaries, report, longTasks) include the part after the teleport, so perf-compare refuses the file. A LoginComplete time is the tool's clock (approximate,
  * `clock` says so); a position jump wins when both exist. Per stop, spans are read at the end of that stop (the next turn-on clears the page's stores).
  * Every run also records the WebGL renderer string (JSON `renderer`, printed once after login); that is one extra page.evaluate before the measured
@@ -143,8 +151,8 @@ import type { Page } from 'playwright';
 import { REPO, adminCommand, enterWorld, gameUrl, sessionArgs, watchSessionEvents } from './lib/game-session.ts';
 import { profileArea } from './lib/profile-area.ts';
 import { formatRenderer, readRenderer, type RendererRecord } from './lib/perf-renderer.ts';
-import { parseAutoplayMode, parseZoneWait, isDeathLine, zoneWaitDecision, type ZoneObservation, assembleHitchReport, buildAutoplayReport, startWarning, invalidMessage, teleportRunVerdict, runFlags, RIBBON_GRAPH_THRESHOLD_MS, type ApMeasure } from './lib/autoplay-probe-lib.ts';
-import { CONTENT_SIZE_JS, FIRST_DRAW_UPLOADS_JS, HITCH_PROBE_PAGE_SCRIPTS, INVALID_RUN_EXIT, classifySession, firstFatalSince, measureWindowOf, pageTimeOf, teleportWaitState, WARM_TIMELINE_JS, firstDrawInWindow, contentSizeInWindow, firstStateStart, overlapsContentRead, tagArg, timelineDropped, timelineInWindow, warmTimelineSummary, type ContentSize, type ContentSizeSample, type WarmTimelineDump } from './lib/perf-measure-lib.ts';
+import { parseAutoplayMode, parseZoneWait, watchDeaths, autoplayLabel, zoneWaitDecision, type ZoneObservation, assembleHitchReport, buildAutoplayReport, startWarning, invalidMessage, teleportRunVerdict, runFlags, RIBBON_GRAPH_THRESHOLD_MS, type ApMeasure } from './lib/autoplay-probe-lib.ts';
+import { CONTENT_SIZE_JS, FIRST_DRAW_UPLOADS_JS, HITCH_PROBE_PAGE_SCRIPTS, INVALID_RUN_EXIT, classifySession, firstFatalSince, measureWindowOf, teleportWaitState, WARM_TIMELINE_JS, firstDrawInWindow, contentSizeInWindow, firstStateStart, overlapsContentRead, tagArg, timelineDropped, timelineInWindow, warmTimelineSummary, type ContentSize, type ContentSizeSample, type WarmTimelineDump } from './lib/perf-measure-lib.ts';
 import { PORTAL_TUNNEL_FRAMES_JS, RENDERER_WARMUP_JS, STALL_PROBE_JS, compileTraceInWindow, numericStats, phaseWindow, stateDurations, throttleUsageError, warmupDelta, coverSplit, coveredCadence, localTargetError, longFrameStates, normalizeTunnelFrames, chooseProfileClock, mapProfileSamples, phaseAt, profileTimeToPage, stateRecordOf, tagLongFrame, tunnelCadence, type PhaseChange, type RafRecord, type StateRecord, type WarmupSample } from './lib/perf-measure-lib.ts';
 
 const STARTED_AT = new Date().toISOString();
@@ -192,8 +200,7 @@ const { browser, page } = await enterWorld({ ...sessionArgs(), role: 'perf', nee
 const cdp = await page.context().newCDPSession(page);
 const session = watchSessionEvents(page);
 // `--autoplay`: the wall-clock times of the page's `[AC] Player died (ACE mode)` console lines (a death is otherwise only seen as the respawn's position jump); mapped to page times after the run.
-const deathWalls: number[] = [];
-if (AUTOPLAY) page.on('console', (m) => { if (isDeathLine(m.text())) deathWalls.push(Date.now()); });
+const deaths = AUTOPLAY ? watchDeaths(page) : null;
 // The WebGL renderer this run measured on (every run, not only --autoplay): a frame number is meaningless without the GPU it came from.
 let rendererRecord: RendererRecord | null = null;
 try { rendererRecord = await readRenderer(page); console.log(`[hitch-probe] in world; renderer ${formatRenderer(rendererRecord)}`); }
@@ -441,7 +448,7 @@ const pageUrl = page.url().replace(/password=[^&]*/, 'password=…');
 const sessionEvents = await session.finish(page);
 // Read before the browser closes (the report is built after it).
 const deathOrigin = AUTOPLAY ? await page.evaluate('performance.timeOrigin').catch(() => null) as number | null : null;
-const deathPageTimes = deathWalls.map((w) => pageTimeOf(w, deathOrigin));
+const deathPageTimes = deaths ? deaths.pageTimes(deathOrigin) : [];
 const measureWindow = measureWindowOf({ startWall: measureStartWall, profilerStopWall });
 const measureEndWall = measureWindow.endWallMs;
 const sessionInvalid = classifySession(sessionEvents, measureWindow, loginCompleteTimeouts);
@@ -561,8 +568,8 @@ for (const a of autoplayReports) {
   console.log(`  teleport check: ${a.teleportStatus}; ${a.teleportCheck.positionSamples} position samples (largest gap ${a.teleportCheck.maxSampleGapMs ?? '-'} ms), ${a.teleportCheck.loginCompleteEvents} LoginComplete events${a.teleport && a.teleport.clock === 'tool-wall-approximate' ? '; the time is from the tool clock (approximate, includes event delivery latency)' : ''}`);
   const fs = a.frameStats;
   console.log(`  frames (rAF gaps over ${a.statsWindow.afterTurnOnMs} ms): ${fs.rafGapMs.count}, p50 ${f1(fs.rafGapMs.p50)} p95 ${f1(fs.rafGapMs.p95)} p99 ${f1(fs.rafGapMs.p99)} max ${f1(fs.rafGapMs.max)} ms; over 50 ms: ${fs.over50ms}, over 100 ms: ${fs.over100ms}`);
-  if (a.death && !a.teleport) console.warn(`  DEATH at +${a.death.afterTurnOnMs} ms after turn-on (the page's Player died line; approximate time) with no teleport seen: the statistics include the dead time, and are NOT cut`);
-  if (a.teleport) console.log(`  ${a.invalidCause === 'death' ? 'DEATH then respawn' : 'TELEPORT'} (${a.teleport.kind}) at +${a.teleport.afterTurnOnMs} ms after turn-on${a.teleport.inTurnOnWindow ? ' (INSIDE the turn-on window)' : ''}: every auto-play statistic above covers only the first ${a.statsWindow.afterTurnOnMs} ms`);
+  if (a.invalidity) console.warn(`  INVALID (${a.invalidity.cause}): ${a.invalidity.reason}`);
+  if (a.teleport) console.log(`  TELEPORT (${a.teleport.kind}) at +${a.teleport.afterTurnOnMs} ms after turn-on${a.teleport.inTurnOnWindow ? ' (INSIDE the turn-on window)' : ''}: every auto-play statistic above covers only the first ${a.statsWindow.afterTurnOnMs} ms`);
   console.log('  routine parts (ms per frame):   p50   p95   p99   max');
   for (const [n, d] of Object.entries(a.routineParts)) console.log(`    ${n.padEnd(15)} ${f1(d.p50).padStart(5)} ${f1(d.p95).padStart(5)} ${f1(d.p99).padStart(5)} ${f1(d.max).padStart(5)}`);
   if (a.spanStatsNote) console.log(`  NOTE ${a.spanStatsNote}: ${JSON.stringify(Object.fromEntries(Object.entries(a.droppedMeasures).filter(([, n]) => n > 0)))}`);
@@ -641,7 +648,7 @@ for (const [k, v] of Object.entries(arriveCadence)) console.log(`  ${k.padEnd(22
 console.log('\nlong frames per phase (>= ' + MIN_MS + ' ms):'); for (const [k, v] of perPhase) console.log(`  ${k.padEnd(22)} ${v.n}  max ${Math.round(v.max)} ms`);
 mkdirSync(resolve(REPO, 'verification/perf'), { recursive: true });
 const file = resolve(REPO, `verification/perf/hitch-${new Date().toISOString().replace(/[:.]/g, '-')}${TAG ? '-' + TAG : ''}.json`);
-writeFileSync(file, JSON.stringify(assembleHitchReport({ startedAt: STARTED_AT, renderer: rendererRecord, invalid, measureWindow: { start: new Date(measureStartWall).toISOString(), end: new Date(measureEndWall).toISOString() }, sessionEvents, loginCompleteTimeouts, phaseAttribution: 'start', frameAttribution: { rafGaps: 'start', frameStepPhases: 'end', positions: 'sample' }, profileMapping: clock.mapping, profileClockOffsetMs: +clock.offsetMs.toFixed(3), endTimeInBracket: clock.endTimeInBracket, profileSamplesClamped, profilerStartMs: +profilerStartMs.toFixed(1), settleMs: PROFILER_SETTLE_MS, startBracket: { t0Page, t1Page }, stopBracket, profileStartAnchorDeltaMs: +profileStartAnchorDeltaMs.toFixed(1), phaseChanges, stops: STOPS, minMs: MIN_MS, run: RUN_SECS, steady: STEADY_SECS, yaw: YAW_DEG, throttle: THROTTLE, drawDistance: DRAW_DISTANCE, pinAdapt: PIN_ADAPT, eval: EVAL ?? null, url: pageUrl, summaries, arrive, arriveCadence, arriveCoveredCadence, coverSplit: { all: coverSplit(report), perPhase: Object.fromEntries([...new Set(report.map((r) => r.phaseAtStart))].map((p) => [p, coverSplit(report.filter((r) => r.phaseAtStart === p))])) }, path: pos.filter((q, i) => i % 4 === 0).map((q) => ({ phase: q.phase, t: Math.round(q.t), x: Math.round(q.x), z: Math.round(q.z) })), longTasks: lt.map((e) => ({ phase: e.phase, phaseAtStart: e.phaseAtStart, start: Math.round(e.start), dur: Math.round(e.dur) })), report, progs }, AUTOPLAY, autoplayReports), null, 1) + '\n');
+writeFileSync(file, JSON.stringify(assembleHitchReport({ startedAt: STARTED_AT, renderer: rendererRecord, invalid, measureWindow: { start: new Date(measureStartWall).toISOString(), end: new Date(measureEndWall).toISOString() }, sessionEvents, loginCompleteTimeouts, phaseAttribution: 'start', frameAttribution: { rafGaps: 'start', frameStepPhases: 'end', positions: 'sample' }, profileMapping: clock.mapping, profileClockOffsetMs: +clock.offsetMs.toFixed(3), endTimeInBracket: clock.endTimeInBracket, profileSamplesClamped, profilerStartMs: +profilerStartMs.toFixed(1), settleMs: PROFILER_SETTLE_MS, startBracket: { t0Page, t1Page }, stopBracket, profileStartAnchorDeltaMs: +profileStartAnchorDeltaMs.toFixed(1), phaseChanges, stops: STOPS, minMs: MIN_MS, run: RUN_SECS, steady: STEADY_SECS, yaw: YAW_DEG, throttle: THROTTLE, drawDistance: DRAW_DISTANCE, pinAdapt: PIN_ADAPT, eval: EVAL ?? null, url: pageUrl, summaries, arrive, arriveCadence, arriveCoveredCadence, coverSplit: { all: coverSplit(report), perPhase: Object.fromEntries([...new Set(report.map((r) => r.phaseAtStart))].map((p) => [p, coverSplit(report.filter((r) => r.phaseAtStart === p))])) }, path: pos.filter((q, i) => i % 4 === 0).map((q) => ({ phase: q.phase, t: Math.round(q.t), x: Math.round(q.x), z: Math.round(q.z) })), longTasks: lt.map((e) => ({ phase: e.phase, phaseAtStart: e.phaseAtStart, start: Math.round(e.start), dur: Math.round(e.dur) })), report, progs }, AUTOPLAY ? autoplayLabel(AUTOPLAY, AUTOPLAY_COMBAT) : null, autoplayReports), null, 1) + '\n');
 console.log('wrote', file);
 if (invalid) {
   console.error(`[hitch-probe] ${invalidMessage(invalid, file)}`);

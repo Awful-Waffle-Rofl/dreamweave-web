@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { AP_SPAN_NAMES } from '../packages/renderer/src/dreamweave/autoplay/apSpans.js';
 import { ROUTINE_PHASES } from '../packages/renderer/src/telemetry/MainThreadCost.js';
 import { seriesOfFrames } from '../tools/lib/perf-ab-lib.js';
-import { loginCompletesIn, startWarning, assembleHitchReport, buildAutoplayReport, invalidMessage, positionCheck, spansMayBeMissing, teleportRunVerdict, type AutoplayReportInput, type HitchReportBase, detectTeleport, distStats, frameStats, longEntriesIn, selectFrameGaps, spansOverlapping, teleportJumpLimitM, teleportVerdict, TELEPORT_IN_WINDOW_EXIT, TELEPORT_JUMP_BASE_M, MAX_RUN_SPEED_MPS, parseAutoplayMode, parseZoneWait, zoneWaitDecision, ZONE_REFUSED_EXIT, ZONE_UNANSWERED_EXIT, withAutoplayKeys, percentile, ribbonGraphShare, ribbonStepShare, routinePartStats, runFlags, spanStats, turnOnSet, isDeathLine, detectDeath, teleportCause, DEATH_CLOCK_SLACK_MS } from '../tools/lib/autoplay-probe-lib.js';
+import { loginCompletesIn, startWarning, assembleHitchReport, buildAutoplayReport, invalidMessage, positionCheck, spansMayBeMissing, teleportRunVerdict, type AutoplayReportInput, type HitchReportBase, detectTeleport, distStats, frameStats, longEntriesIn, selectFrameGaps, spansOverlapping, teleportJumpLimitM, teleportVerdict, TELEPORT_IN_WINDOW_EXIT, TELEPORT_JUMP_BASE_M, MAX_RUN_SPEED_MPS, parseAutoplayMode, parseZoneWait, zoneWaitDecision, ZONE_REFUSED_EXIT, ZONE_UNANSWERED_EXIT, withAutoplayKeys, percentile, ribbonGraphShare, ribbonStepShare, routinePartStats, runFlags, spanStats, turnOnSet, isDeathLine, detectDeath, teleportCause, DEATH_CLOCK_SLACK_MS, DEATH_TELEPORT_MAX_GAP_MS, watchDeaths, deathCutAt, invalidityOf, notRunning, maxTravelM, NOT_RUNNING_MAX_TRAVEL_M, NOT_RUNNING_MIN_WINDOW_MS, NOT_RUNNING_EXIT, autoplayLabel } from '../tools/lib/autoplay-probe-lib.js';
 
 const ap = (o: Partial<Record<(typeof AP_SPAN_NAMES)[number], number>>): number[] => AP_SPAN_NAMES.map((n) => o[n] ?? 0);
 const routine = (o: Partial<Record<(typeof ROUTINE_PHASES)[number], number>>): number[] => ROUTINE_PHASES.map((n) => o[n] ?? 0);
@@ -244,7 +244,7 @@ describe('hitch-probe autoplay report', () => {
   });
 
   it('teleportRunVerdict: every teleporting stop is named; exit 6 when ANY stop is inside its turn-on window, in either order; none is null', () => {
-    const t = (stop: string, inWin: boolean | null) => ({ stop, teleport: inWin === null ? null : { inTurnOnWindow: inWin, reason: `r-${stop}` } });
+    const t = (stop: string, inWin: boolean | null) => ({ stop, invalidity: inWin === null ? null : { cause: 'teleport' as const, inTurnOnWindow: inWin, reason: `r-${stop}` } });
     expect(teleportRunVerdict([t('A', null), t('B', null)])).toBeNull();
     expect(teleportRunVerdict([t('A', false), t('B', true)])).toMatchObject({ exit: 6, kind: 'teleport', stops: ['A', 'B'] });
     expect(teleportRunVerdict([t('A', true), t('B', false)])?.exit).toBe(6);
@@ -282,7 +282,7 @@ describe('hitch-probe autoplay report', () => {
     const r = buildAutoplayReport(reportInput());
     expect(r.teleportStatus).toBe('detected');
     expect(r.teleport).toMatchObject({ kind: 'position-jump', at: 6000, afterTurnOnMs: 5000, inTurnOnWindow: false, exit: 0 });
-    expect(r.statsWindow).toEqual({ start: 900, end: 6000, afterTurnOnMs: 5000, lengthMs: 5100, cutAtTeleport: true });
+    expect(r.statsWindow).toEqual({ start: 900, end: 6000, afterTurnOnMs: 5000, lengthMs: 5100, cutAtTeleport: true, cutAtDeath: false });
     expect(r.turnOn.shownWindowMs).toBe(2000);
     expect(r.turnOn.longTasks.map((t) => t.start)).toEqual([990, 3000]); // 3000 is exactly the 2 s window edge (inside); 8000 and 20000 are past the cut
     expect(r.longTasksOver50.tasks.map((t) => t.start)).toEqual([990, 3000, 5990]); // the 5990 task starts before the cut
@@ -428,10 +428,29 @@ describe('hitch-probe autoplay report', () => {
     expect(runFlags('patrol', false)).toEqual({ attack: false, nav: true });
   });
 
-  it('isDeathLine: the page\'s Player died line (with its trailing text), nothing else', () => {
-    expect(isDeathLine('[AC] Player died (ACE mode) - server will handle respawn')).toBe(true);
+  // The line main.ts logs (checkPlayerDeath), copied from the saved 0x0280 run; the dash it carries is built here, never written as a literal.
+  const REAL_DEATH_LINE = `[AC] Player died (ACE mode) ${String.fromCharCode(0x2014)} server will handle respawn`;
+
+  it('isDeathLine: the REAL page line (with its em dash), nothing else', () => {
+    expect(REAL_DEATH_LINE).toMatch(/^\[AC\] Player died \(ACE mode\) \S server will handle respawn$/);
+    expect(isDeathLine(REAL_DEATH_LINE)).toBe(true);
     expect(isDeathLine('[Death] NumDeaths now 26')).toBe(false);
     expect(isDeathLine('[AC] Player revived')).toBe(false);
+  });
+
+  it('watchDeaths: records the wall time of each death line only, and maps them to page times (null before the time origin or without one)', () => {
+    let handler: ((m: { text(): string }) => void) | null = null;
+    let clock = 1000;
+    const w = watchDeaths({ on: (ev, fn) => { expect(ev).toBe('console'); handler = fn; } }, () => clock);
+    const say = (text: string, at: number) => { clock = at; handler!({ text: () => text }); };
+    say('[AC] Sent LoginComplete', 1500);
+    say(REAL_DEATH_LINE, 5000);
+    say('[AC] Player revived', 6000);
+    say(REAL_DEATH_LINE, 9000);
+    expect(w.walls).toEqual([5000, 9000]);
+    expect(w.pageTimes(4000)).toEqual([1000, 5000]);
+    expect(w.pageTimes(6000)).toEqual([null, 3000]); // 5000 is before the page's time origin
+    expect(w.pageTimes(null)).toEqual([null, null]);
   });
 
   it('detectDeath: the first death inside [turn-on, phase end]; null times, earlier and later deaths are ignored; the 2 s edge is inclusive', () => {
@@ -443,35 +462,67 @@ describe('hitch-probe autoplay report', () => {
     expect(detectDeath({ turnOnAt: 1000, phaseEnd: 9000, deathTimes: [1000, 9000] })).toMatchObject({ at: 1000 });
   });
 
+  it('deathCutAt: the death time minus the clock allowance, never before the turn-on', () => {
+    const d = (t: number) => detectDeath({ turnOnAt: 1000, phaseEnd: 99999, deathTimes: [t] })!;
+    expect(deathCutAt(d(4000), 1000)).toBe(4000 - DEATH_CLOCK_SLACK_MS);
+    expect(deathCutAt(d(1200), 1000)).toBe(1000);
+  });
+
   const jumpAt = (lastGood: number, firstBad: number) => detectTeleport({ turnOnAt: 1000, phaseEnd: 40000, loginCompleteTimes: [], positions: [{ t: lastGood, x: 0, z: 0 }, { t: firstBad, x: 5000, z: 0 }] });
   const deathAt = (t: number) => detectDeath({ turnOnAt: 1000, phaseEnd: 40000, deathTimes: [t] });
 
-  it('teleportCause: a death seen before the teleport makes it a death (judged at the jump\'s first bad sample, with the clock slack); a death after it, or none, leaves a teleport; no teleport is null', () => {
+  it('teleportCause: a death explains a teleport seen from DEATH_CLOCK_SLACK_MS before it up to DEATH_TELEPORT_MAX_GAP_MS after it; a death after it, a much later teleport, or no death is a plain teleport; no teleport is null', () => {
     const tp = jumpAt(12000, 14000); // last good 12000, seen at 14000
     expect(teleportCause(tp, deathAt(12100))).toBe('death'); // after the last good sample but before the jump was seen: the gap case
     expect(teleportCause(tp, deathAt(14000))).toBe('death');
     expect(teleportCause(tp, deathAt(14000 + DEATH_CLOCK_SLACK_MS))).toBe('death');
     expect(teleportCause(tp, deathAt(14000 + DEATH_CLOCK_SLACK_MS + 1))).toBe('teleport'); // a death after the teleport
+    const late = jumpAt(20000, 22000); // seen at 22000
+    expect(teleportCause(late, deathAt(22000 - DEATH_TELEPORT_MAX_GAP_MS))).toBe('death'); // exactly the limit
+    expect(teleportCause(late, deathAt(22000 - DEATH_TELEPORT_MAX_GAP_MS - 1))).toBe('teleport'); // a death too long before
+    expect(DEATH_TELEPORT_MAX_GAP_MS).toBeGreaterThan(2100); // the saved run's respawn came 2.1 s after the death
     expect(teleportCause(tp, null)).toBe('teleport');
-    expect(teleportCause(null, deathAt(12100))).toBeNull(); // a death with no teleport
+    expect(teleportCause(null, deathAt(12100))).toBeNull();
     expect(teleportCause(null, null)).toBeNull();
     const lc = detectTeleport({ turnOnAt: 1000, phaseEnd: 40000, loginCompleteTimes: [14000], positions: [] }); // a LoginComplete-only finding is judged at its own time
     expect(teleportCause(lc, deathAt(11100))).toBe('death');
-    expect(teleportCause(lc, deathAt(20000))).toBe('teleport');
+    expect(teleportCause(lc, deathAt(30000))).toBe('teleport');
   });
 
-  it('teleportVerdict: a death cause leads the reason with the death and its time after turn-on; the exit still follows the teleport window (6 in it, 0 after)', () => {
-    const late = teleportVerdict(jumpAt(12000, 14000), 11000, deathAt(11500));
-    expect(late?.reason).toMatch(/^death during auto-play: the character died \+10500 ms after turn-on .*respawned elsewhere \(a position jump/);
-    expect(late?.reason).toMatch(/\+11000 ms after turn-on; auto-play statistics cover only the 11000 ms before it$/);
-    expect(late?.exit).toBe(0);
-    const early = teleportVerdict(jumpAt(1500, 2500), 500, deathAt(1200));
-    expect(early?.reason).toMatch(/^death during auto-play: the character died \+200 ms after turn-on/);
-    expect(early?.exit).toBe(TELEPORT_IN_WINDOW_EXIT);
-    // a death that came after the teleport (or none) keeps the teleport wording
-    expect(teleportVerdict(jumpAt(12000, 14000), 11000, deathAt(30000))?.reason).toMatch(/^teleport during auto-play/);
-    expect(teleportVerdict(jumpAt(12000, 14000), 11000)?.reason).toMatch(/^teleport during auto-play/);
-    expect(teleportVerdict(null, 0, deathAt(5000))).toBeNull();
+  it('invalidityOf: a death wins and names its time; an explained teleport joins the reason, an unexplained one is named separately; the window flag is the death\'s or its teleport\'s; teleport alone and not-running follow; clean is null', () => {
+    const explained = invalidityOf({ teleport: jumpAt(12000, 14000), death: deathAt(11500), windowMs: 11000, notRunning: false });
+    expect(explained).toMatchObject({ cause: 'death', inTurnOnWindow: false });
+    expect(explained?.reason).toMatch(/^death during auto-play: the character died \+10500 ms after turn-on .*was then respawned elsewhere \(a position jump/);
+    expect(explained?.reason).toMatch(/\+11000 ms after turn-on; auto-play statistics cover only the 11000 ms before it$/);
+    const separate = invalidityOf({ teleport: jumpAt(30000, 31000), death: deathAt(5000), windowMs: 4500, notRunning: false });
+    expect(separate?.cause).toBe('death');
+    expect(separate?.reason).toMatch(/a separate teleport was also seen .* not explained by the death/);
+    const noTp = invalidityOf({ teleport: null, death: deathAt(12137), windowMs: 10600, notRunning: false });
+    expect(noTp).toMatchObject({ cause: 'death', inTurnOnWindow: false });
+    expect(noTp?.reason).not.toMatch(/teleport/);
+    expect(invalidityOf({ teleport: null, death: deathAt(2500), windowMs: 500, notRunning: false })?.inTurnOnWindow).toBe(true); // +1500 ms
+    expect(invalidityOf({ teleport: jumpAt(1500, 2500), death: deathAt(13000), windowMs: 500, notRunning: false })).toMatchObject({ cause: 'death', inTurnOnWindow: true }); // the teleport is inside the window
+    expect(invalidityOf({ teleport: jumpAt(12000, 14000), death: null, windowMs: 11000, notRunning: false })).toMatchObject({ cause: 'teleport', inTurnOnWindow: false });
+    expect(invalidityOf({ teleport: jumpAt(12000, 14000), death: null, windowMs: 11000, notRunning: false })?.reason).toMatch(/^teleport during auto-play/);
+    const idle = invalidityOf({ teleport: null, death: null, windowMs: 29000, notRunning: true, mode: 'patrol', combat: true });
+    expect(idle).toMatchObject({ cause: 'not-running', inTurnOnWindow: false });
+    expect(idle?.reason).toMatch(/with combat did not run.*no weapon equipped/);
+    expect(invalidityOf({ teleport: null, death: null, windowMs: 29000, notRunning: false })).toBeNull();
+  });
+
+  it('notRunning: only a patrol window of at least 5 s with at least two samples, no ap span and under 3 m of travel; fight, a short window, one sample, any span or 3 m of travel is not', () => {
+    const base = { mode: 'patrol' as const, spanCalls: 0, travelM: 0.5, samples: 20, windowMs: 29000 };
+    expect(notRunning(base)).toBe(true);
+    expect(notRunning({ ...base, mode: 'fight' })).toBe(false);
+    expect(notRunning({ ...base, spanCalls: 1 })).toBe(false);
+    expect(notRunning({ ...base, travelM: NOT_RUNNING_MAX_TRAVEL_M })).toBe(false);
+    expect(notRunning({ ...base, travelM: NOT_RUNNING_MAX_TRAVEL_M - 0.01 })).toBe(true);
+    expect(notRunning({ ...base, samples: 1 })).toBe(false);
+    expect(notRunning({ ...base, travelM: null })).toBe(false);
+    expect(notRunning({ ...base, windowMs: NOT_RUNNING_MIN_WINDOW_MS - 1 })).toBe(false);
+    expect(notRunning({ ...base, windowMs: NOT_RUNNING_MIN_WINDOW_MS })).toBe(true);
+    expect(maxTravelM([])).toBeNull();
+    expect(maxTravelM([{ t: 2, x: 3, z: 4 }, { t: 1, x: 0, z: 0 }, { t: 3, x: 0, z: 1 }])).toBe(5); // the farthest from the EARLIEST sample
   });
 
   it('buildAutoplayReport: the run records mode, combat, attack and nav as used', () => {
@@ -481,43 +532,78 @@ describe('hitch-probe autoplay report', () => {
     expect(off).toMatchObject({ mode: 'patrol', combat: false, attack: false, nav: true });
   });
 
-  it('buildAutoplayReport: death then respawn jump is a death (invalidCause, cut at the last good sample); a death with no teleport is recorded but not invalid or cut; a teleport with no death is a teleport; a death after the teleport stays a teleport', () => {
-    // the fixture jumps after the sample at 6000 (first bad 6500, +5000 ms)
-    const dead = buildAutoplayReport(reportInput({ deathTimes: [4000] }));
-    expect(dead.invalidCause).toBe('death');
-    expect(dead.death).toEqual({ at: 4000, afterTurnOnMs: 3000, inTurnOnWindow: false, clock: 'tool-wall-approximate' });
-    expect(dead.teleport?.reason).toMatch(/^death during auto-play: the character died \+3000 ms after turn-on/);
-    expect(dead.teleport).toMatchObject({ afterTurnOnMs: 5000, inTurnOnWindow: false, exit: 0 });
-    expect(dead.statsWindow).toMatchObject({ end: 6000, afterTurnOnMs: 5000, cutAtTeleport: true });
-    const early = buildAutoplayReport(reportInput({ deathTimes: [1200], positions: Array.from({ length: 60 }, (_, i) => ({ phase: 'S:autoplay', t: 1000 + i * 500, x: i * 3 + (1000 + i * 500 > 1500 ? 5000 : 0), z: 0 })) }));
-    expect(early).toMatchObject({ invalidCause: 'death', teleport: { inTurnOnWindow: true, exit: TELEPORT_IN_WINDOW_EXIT } });
-    const alone = buildAutoplayReport(reportInput({ deathTimes: [4000], positions: Array.from({ length: 60 }, (_, i) => ({ phase: 'S:autoplay', t: 1000 + i * 500, x: i * 3, z: 0 })), loginCompleteTimes: [] }));
-    expect(alone).toMatchObject({ teleport: null, invalidCause: null, teleportStatus: 'none', statsWindow: { cutAtTeleport: false, end: 31000 } });
-    expect(alone.death?.afterTurnOnMs).toBe(3000);
+  const walking = (jumpAfter: number | null = null) => Array.from({ length: 60 }, (_, i) => ({ phase: 'S:autoplay', t: 1000 + i * 500, x: i * 3 + (jumpAfter !== null && 1000 + i * 500 > jumpAfter ? 5000 : 0), z: 0 }));
+
+  it('buildAutoplayReport: ANY death is invalid kind death and cuts the statistics at the death minus the clock allowance, with or without a teleport; a teleport earlier than that cuts earlier', () => {
+    // 12 s style case: the death at +3000 and no teleport at all (the respawn would come after the phase)
+    const alone = buildAutoplayReport(reportInput({ deathTimes: [4000], positions: walking(), loginCompleteTimes: [] }));
+    expect(alone.teleport).toBeNull();
+    expect(alone.invalidity).toMatchObject({ cause: 'death', inTurnOnWindow: false });
+    expect(alone.death).toEqual({ at: 4000, afterTurnOnMs: 3000, inTurnOnWindow: false, clock: 'tool-wall-approximate' });
+    expect(alone.statsWindow).toMatchObject({ end: 4000 - DEATH_CLOCK_SLACK_MS, afterTurnOnMs: 2500, cutAtDeath: true, cutAtTeleport: false });
+    expect(alone.frameStats.rafGapMs.count).toBe(2); // the gaps at 1100 and 1200; the 5000 gap is after the cut
+    expect(alone.frameRows).toBe(1); // the row at 1100; 5900 is after the cut
+    // death, then the respawn jump 2 s later (first bad sample after 6000): the death cut is the earlier one
+    const respawn = buildAutoplayReport(reportInput({ deathTimes: [4000] }));
+    expect(respawn.invalidity).toMatchObject({ cause: 'death' });
+    expect(respawn.invalidity?.reason).toMatch(/respawned elsewhere/);
+    expect(respawn.statsWindow).toMatchObject({ end: 3500, cutAtDeath: true, cutAtTeleport: false });
+    // a teleport before the death's cut: the earlier of the two
+    const tpFirst = buildAutoplayReport(reportInput({ deathTimes: [9000], positions: walking(3000) }));
+    expect(tpFirst.invalidity?.cause).toBe('death');
+    expect(tpFirst.statsWindow).toMatchObject({ end: 3000, cutAtTeleport: true, cutAtDeath: false });
+    // a death inside the 2 s window is exit 6 territory
+    expect(buildAutoplayReport(reportInput({ deathTimes: [2500], positions: walking(), loginCompleteTimes: [] })).invalidity).toMatchObject({ cause: 'death', inTurnOnWindow: true });
+    // a death at the very start cuts to a zero window, not a negative one
+    expect(buildAutoplayReport(reportInput({ deathTimes: [1200], positions: walking(), loginCompleteTimes: [] })).statsWindow).toMatchObject({ end: 1000, afterTurnOnMs: 0 });
+    // a teleport with no death stays a teleport; a death before the turn-on is not counted
     const plain = buildAutoplayReport(reportInput());
-    expect(plain).toMatchObject({ invalidCause: 'teleport', death: null });
-    expect(plain.teleport?.reason).toMatch(/^teleport during auto-play/);
-    const after = buildAutoplayReport(reportInput({ deathTimes: [20000] }));
-    expect(after).toMatchObject({ invalidCause: 'teleport', death: { afterTurnOnMs: 19000 } });
-    expect(after.teleport?.reason).toMatch(/^teleport during auto-play/);
-    expect(buildAutoplayReport(reportInput({ deathTimes: [900] })).death).toBeNull(); // before the turn-on
+    expect(plain).toMatchObject({ death: null, invalidity: { cause: 'teleport' } });
+    expect(buildAutoplayReport(reportInput({ deathTimes: [900] })).death).toBeNull();
+    // a clean run
+    expect(buildAutoplayReport(reportInput({ positions: walking(), loginCompleteTimes: [] })).invalidity).toBeNull();
   });
 
-  it('teleportRunVerdict: the run is kind death only when every teleporting stop died; a mixed or plain run is teleport; the exit rule is unchanged', () => {
-    const t = (stop: string, inW: boolean | null, cause: 'death' | 'teleport' | null) => ({ stop, invalidCause: cause, teleport: inW === null ? null : { inTurnOnWindow: inW, reason: `r-${stop}` } });
-    expect(teleportRunVerdict([t('A', false, 'death')])).toMatchObject({ kind: 'death', exit: 0, stops: ['A'] });
-    expect(teleportRunVerdict([t('A', true, 'death')])).toMatchObject({ kind: 'death', exit: 6 });
-    expect(teleportRunVerdict([t('A', false, 'death'), t('B', false, 'teleport')])).toMatchObject({ kind: 'teleport', stops: ['A', 'B'] });
-    expect(teleportRunVerdict([t('A', false, 'death'), t('B', null, null)])).toMatchObject({ kind: 'death', stops: ['A'] });
-    expect(teleportRunVerdict([t('A', false, 'teleport')])?.kind).toBe('teleport');
-    expect(teleportRunVerdict([{ stop: 'A', teleport: { inTurnOnWindow: false, reason: 'x' } }])?.kind).toBe('teleport'); // no cause field
-    expect(teleportRunVerdict([t('A', null, null)])).toBeNull();
+  it('buildAutoplayReport: a patrol run with no ap span and a character that did not move is invalid not-running; any span or any movement is not; fight is never judged', () => {
+    const still = Array.from({ length: 60 }, (_, i) => ({ phase: 'S:autoplay', t: 1000 + i * 500, x: 100, z: 0 }));
+    const idle = buildAutoplayReport(reportInput({ positions: still, loginCompleteTimes: [], measures: [] }));
+    expect(idle.invalidity).toMatchObject({ cause: 'not-running', inTurnOnWindow: false });
+    expect(idle.teleportStatus).toBe('none');
+    expect(buildAutoplayReport(reportInput({ positions: still, loginCompleteTimes: [] })).invalidity).toBeNull(); // the fixture has ap spans
+    expect(buildAutoplayReport(reportInput({ positions: walking(), loginCompleteTimes: [], measures: [] })).invalidity).toBeNull(); // it moved
+    const fight = buildAutoplayReport(reportInput({ run: { stop: 'S', mode: 'fight', combat: true, attack: true, nav: false, turnOnAt: 1000, turnOnCallMs: 40, phase: 'S:autoplay' }, positions: still, loginCompleteTimes: [], measures: [] }));
+    expect(fight.invalidity).toBeNull();
   });
 
-  it('invalidMessage: a death says DEATH, gives no rerun advice and keeps the perf-compare refusal', () => {
+  it('autoplayLabel: the combat-free patrol is patrol-nocombat at the top level; patrol with combat and fight keep their names; the label is what withAutoplayKeys writes', () => {
+    expect(autoplayLabel('patrol', true)).toBe('patrol');
+    expect(autoplayLabel('patrol', false)).toBe('patrol-nocombat');
+    expect(autoplayLabel('fight', true)).toBe('fight');
+    expect(withAutoplayKeys({ a: 1 }, autoplayLabel('patrol', false), [])).toMatchObject({ autoplayMode: 'patrol-nocombat' });
+  });
+
+  it('teleportRunVerdict: the kind is the stops\' shared cause, mixed when they differ; exit 6 for any stop in its window, else 7 when a stop never ran, else 0', () => {
+    const inv = (cause: 'death' | 'teleport' | 'not-running', inTurnOnWindow = false) => ({ cause, reason: `r-${cause}`, inTurnOnWindow });
+    const st = (stop: string, i: ReturnType<typeof inv> | null) => ({ stop, invalidity: i });
+    expect(teleportRunVerdict([st('A', null), st('B', null)])).toBeNull();
+    expect(teleportRunVerdict([st('A', inv('death'))])).toMatchObject({ kind: 'death', exit: 0, stops: ['A'] });
+    expect(teleportRunVerdict([st('A', inv('death', true))])).toMatchObject({ kind: 'death', exit: 6 });
+    expect(teleportRunVerdict([st('A', inv('teleport')), st('B', inv('teleport', true))])).toMatchObject({ kind: 'teleport', exit: 6, stops: ['A', 'B'] });
+    expect(teleportRunVerdict([st('A', inv('death')), st('B', inv('teleport'))])).toMatchObject({ kind: 'mixed', exit: 0 });
+    expect(teleportRunVerdict([st('A', inv('death')), st('B', null)])).toMatchObject({ kind: 'death', stops: ['A'] });
+    expect(teleportRunVerdict([st('A', inv('not-running'))])).toMatchObject({ kind: 'not-running', exit: NOT_RUNNING_EXIT });
+    expect(teleportRunVerdict([st('A', inv('not-running')), st('B', inv('death', true))])).toMatchObject({ kind: 'mixed', exit: 6 });
+    expect(teleportRunVerdict([st('A', inv('death')), st('B', inv('teleport'))])?.reason).toBe('A: r-death | B: r-teleport');
+  });
+
+  it('invalidMessage: death, mixed and teleport say what still stands and give no rerun advice; not-running says nothing running was measured', () => {
     const m = invalidMessage({ reason: 'S: death during auto-play: x', kind: 'death' }, 'f.json');
     expect(m).toMatch(/^DEATH: S: death during auto-play/);
     expect(m).toMatch(/perf-compare refuses this file/);
     expect(m).not.toMatch(/rerun it on an account/);
+    expect(invalidMessage({ reason: 'x', kind: 'mixed' }, 'f.json')).toMatch(/^DEATH\/TELEPORT: x/);
+    const n = invalidMessage({ reason: 'S: did not run', kind: 'not-running' }, 'f.json');
+    expect(n).toMatch(/^NOT RUNNING: S: did not run/);
+    expect(n).not.toMatch(/rerun it on an account/);
   });
 });
