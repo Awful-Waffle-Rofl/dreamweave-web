@@ -57,7 +57,9 @@
       "ml-density-70",
       "ml-density-80",
       "ml-density-90",
-      "ml-density-100"
+      "ml-density-100",
+      "ml-density-110",
+      "ml-density-120"
     ]
   }
 }

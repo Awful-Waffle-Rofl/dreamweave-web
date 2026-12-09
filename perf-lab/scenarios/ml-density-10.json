@@ -4,6 +4,7 @@
   "teleport": "@teleloc 0x15B3002E [131.68 140.6 20.28] 0.8642 0 0 0.5031",
   "realm": 101,
   "prep": [
+    "@reload-realms",
     "@attackable off"
   ],
   "heading": 299.59,

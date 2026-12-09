@@ -36,7 +36,7 @@
  * are NOT spawnchecked (perf-lab/ml-fight-replay-spawncheck.json is x1 only): the first live run is the check.
  *
  * THE DENSITY REALMS (`ml-density-10` ... `ml-density-100`, tools only, LOCAL env): instead of spawning a crowd live (about 10 s per creature), a local ace_world holds eleven pre-populated realms (100 = the control with no extras),
- * 101 = 10 extra creatures at the fight spot, 102 = 20, ... 110 = 100 (realm = 100 + N / 10). ONE 100-creature layout (the capture's counts scaled to 100 by largest remainder, ties to the
+ * 101 = 10 extra creatures at the fight spot, 102 = 20, ... 112 = 120 (realm = 100 + N / 10). ONE layout: its first 100 creatures (the capture's counts scaled to 100 by largest remainder, ties to the
  * lower wcid; 69 near in 3.5-17 m, 31 far in 20-55 m: the x2 bands, which place all 100) is ordered once (densityOrder) and density N is its FIRST N creatures, so every step is a superset
  * of the one below it. THE ORDER: each wcid's creatures are interleaved by the key (j + 0.5) / count of that wcid (so a prefix holds each wcid in proportion to its share, within one
  * creature), ties to the lower wcid; within a wcid the near and far creatures are interleaved by the same rule, near first on a tie, so every prefix spreads near and far. The scenario files
@@ -185,33 +185,46 @@ function fits(c: Candidate, rM: number, placed: readonly { c: Candidate; rM: num
   return true;
 }
 
-/** Every creature of the replay in placement order (biggest body first, near band before far), each with its stand and spot. Pure and deterministic. */
-export function placeAll(byWcid: Readonly<Record<string, number>>, player: { x: number; y: number }, layout: ReplayLayout = LAYOUT_X1): ReplayPoint[] {
-  const near = nearBandCounts(byWcid, layout.nearCount);
+/** The greedy placer's carried state: what is standing and how far each band's R2 sequence has run (so a later block continues the sequence instead of restarting it). */
+export interface PlaceState { placed: { c: Candidate; rM: number }[]; counter: { near: number; far: number } }
+
+/** Place the creatures of `byWcid` (near-band share per `near`) on top of `state`, mutating it; returns the new points, numbered from `firstOrder`. Pure apart from `state`. */
+function placeBlock(byWcid: Readonly<Record<string, number>>, near: Readonly<Record<number, number>>, player: { x: number; y: number }, layout: ReplayLayout, state: PlaceState, firstOrder: number): ReplayPoint[] {
   const slots: { wcid: number; band: 'near' | 'far'; index: number }[] = [];
   for (const [w, count] of Object.entries(byWcid)) {
     const wcid = Number(w);
     if (!CREATURES[wcid]) throw new Error(`gen-ml-fight-replay: no creature facts for wcid ${wcid} (add it to CREATURES with its Setup, scale, state and spawncheck body radius)`);
-    for (let i = 0; i < count; i++) slots.push({ wcid, band: i < near[wcid] ? 'near' : 'far', index: i });
+    for (let i = 0; i < count; i++) slots.push({ wcid, band: i < (near[wcid] ?? 0) ? 'near' : 'far', index: i });
   }
   const order = (a: (typeof slots)[number], b: (typeof slots)[number]): number => CREATURES[b.wcid].bodyRadiusM - CREATURES[a.wcid].bodyRadiusM || a.wcid - b.wcid || a.index - b.index;
   const queue = [...slots.filter((s) => s.band === 'near').sort(order), ...slots.filter((s) => s.band === 'far').sort(order)];
-  const placed: { c: Candidate; rM: number }[] = [];
   const out: ReplayPoint[] = [];
-  const counter = { near: 0, far: 0 };
   for (const s of queue) {
     const rM = CREATURES[s.wcid].bodyRadiusM;
     const band = s.band === 'near' ? layout.nearBand : layout.farBand;
     let taken: Candidate | null = null;
     for (let tries = 0; tries < MAX_CANDIDATES && !taken; tries++) {
-      const c = candidateAt(counter[s.band]++, band, player);
-      if (c && fits(c, rM, placed, player)) taken = c;
+      const c = candidateAt(state.counter[s.band]++, band, player);
+      if (c && fits(c, rM, state.placed, player)) taken = c;
     }
     if (!taken) throw new Error(`gen-ml-fight-replay: no spot for wcid ${s.wcid} (${s.band} band) in ${MAX_CANDIDATES} candidates`);
-    placed.push({ c: taken, rM });
-    out.push({ wcid: s.wcid, band: s.band, order: out.length, stand: taken.stand, spot: taken.spot, distM: taken.distM });
+    state.placed.push({ c: taken, rM });
+    out.push({ wcid: s.wcid, band: s.band, order: firstOrder + out.length, stand: taken.stand, spot: taken.spot, distM: taken.distM });
   }
   return out;
+}
+
+/** Every creature of the replay in placement order (biggest body first, near band before far), each with its stand and spot. Pure and deterministic. */
+export function placeAll(byWcid: Readonly<Record<string, number>>, player: { x: number; y: number }, layout: ReplayLayout = LAYOUT_X1): ReplayPoint[] {
+  return placeBlock(byWcid, nearBandCounts(byWcid, layout.nearCount), player, layout, { placed: [], counter: { near: 0, far: 0 } }, 0);
+}
+
+/** `placeAll` for the first block, then a second block placed AFTER it on the same state (the first block's points are exactly what `placeAll(first)` returns). */
+export function placeAppended(first: Readonly<Record<string, number>>, firstLayout: ReplayLayout, extra: Readonly<Record<string, number>>, extraNear: number, player: { x: number; y: number }, layout: ReplayLayout): { first: ReplayPoint[]; extra: ReplayPoint[] } {
+  const state: PlaceState = { placed: [], counter: { near: 0, far: 0 } };
+  const a = placeBlock(first, nearBandCounts(first, firstLayout.nearCount), player, firstLayout, state, 0);
+  const b = placeBlock(extra, nearBandCounts(extra, extraNear), player, layout, state, a.length);
+  return { first: a, extra: b };
 }
 
 /** The spawn list: one entry per wcid (ascending), each with its stands in placement order. */
@@ -295,21 +308,28 @@ export function probeRows(points: readonly ReplayPoint[]): string[] {
 // ---------------------------------------------------------------------------------------------------------------------
 // The density realms: one 100-creature layout, density N = its first N creatures, as scenario files and as ace_world rows.
 
-export const DENSITY_TOTAL = 100;
-/** The densities, creatures per realm: 10, 20, ... 100. */
-export const DENSITY_STEPS: readonly number[] = [10, 20, 30, 40, 50, 60, 70, 80, 90, 100];
-/** The control density 0 (realm 100, no extra creatures: the baseline of the natural generator creatures every realm copy carries) and the ten steps. */
+/** The first 100 placements (densities 0-100) are frozen; 110 and 120 APPEND DENSITY_EXTRA more after them. */
+export const DENSITY_BASE_TOTAL = 100;
+export const DENSITY_EXTRA = 20;
+export const DENSITY_TOTAL = DENSITY_BASE_TOTAL + DENSITY_EXTRA;
+/** The densities, creatures per realm: 10, 20, ... 120 (110 and 120 append 20 placements after the frozen first 100). */
+export const DENSITY_STEPS: readonly number[] = [10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 110, 120];
+/** The control density 0 (realm 100, no extra creatures: the baseline of the natural generator creatures every realm copy carries) and the twelve steps. */
 export const DENSITY_ALL: readonly number[] = [0, ...DENSITY_STEPS];
-/** Realm of density N: 100 + N / 10 (100 = control ... 110). */
+/** Realm of density N: 100 + N / 10 (100 = control ... 112). */
 export const densityRealm = (n: number): number => 100 + n / 10;
 export const densityName = (n: number): string => `ml-density-${n}`;
-/** Creatures of the 100 in the near band: the capture's 34 of 49, scaled and rounded (69). */
-export const DENSITY_NEAR_COUNT = Math.round((NEAR_COUNT * DENSITY_TOTAL) / 49);
+/** Creatures of the first 100 in the near band: the capture's 34 of 49, scaled and rounded (69). The appended 20 hold round(34 * 120 / 49) - 69 = 14 near. */
+/** The FIRST prep command of every density scenario: the server only learns new realms after `@reload-realms` (harmless when repeated; goto sends prep before the realm switch). */
+export const DENSITY_RELOAD_PREP = '@reload-realms';
+/** The appended block's near band: the first 100 fill 3.5-17 m, so its 14 near creatures cannot fit there (17, 18 and 19 m fail; 20 m is the smallest whole-metre outer radius that places all 20: they land at 19.4-19.9 m, the free ring at the band edge). The far band is unchanged. */
+export const DENSITY_EXTRA_NEAR_BAND_M: readonly [number, number] = [3.5, 20];
+export const DENSITY_NEAR_COUNT = Math.round((NEAR_COUNT * DENSITY_BASE_TOTAL) / 49);
 /** The 100-creature layout: x2's bands (3.5-17 m near, 20-55 m far; the smallest whole-metre near step that places all 100, same as x2). */
 export const LAYOUT_DENSITY: ReplayLayout = { name: 'ml-density-100', combatName: '', crowdId: '', synthetic: true, mult: 1, nearCount: DENSITY_NEAR_COUNT, nearBand: X2_NEAR_BAND_M, farBand: X2_FAR_BAND_M };
 
 /** The capture's counts scaled to `total` by largest remainder (ties to the lower wcid): the same rule as nearBandCounts, which is that function with a different total. */
-export function scaledByWcid(byWcid: Readonly<Record<string, number>>, total: number = DENSITY_TOTAL): Record<string, number> {
+export function scaledByWcid(byWcid: Readonly<Record<string, number>>, total: number = DENSITY_BASE_TOTAL): Record<string, number> {
   const n = nearBandCounts(byWcid, total);
   return Object.fromEntries(Object.keys(byWcid).map((w) => [w, n[Number(w)]]).sort((a, b) => Number(a[0]) - Number(b[0])));
 }
@@ -332,14 +352,24 @@ export function densityOrder(points: readonly ReplayPoint[]): ReplayPoint[] {
   return keyed.sort((a, b) => a.key - b.key || a.p.wcid - b.p.wcid || a.p.order - b.p.order).map((k) => k.p);
 }
 
-/** The 100 creatures of the density layout in density order, from the committed capture in `dir`. */
-export function densityPoints(dir = SCENARIO_DIR): { points: ReplayPoint[]; byWcid: Record<string, number>; player: { x: number; y: number } } {
+/**
+ * The 120 creatures of the density layout in density order, from the committed capture in `dir`: the FIRST 100 are the frozen block of densities 0-100 (placed and ordered exactly as before
+ * 110 and 120 existed), then 20 APPENDED creatures (the capture's counts scaled to 120 by largest remainder, less the first block; placed on top of the first block by continuing the same greedy
+ * placer, near band share round(34 * 120 / 49) - 69 = 14, near band widened to DENSITY_EXTRA_NEAR_BAND_M), ordered among themselves by the same key rule. Density 110 = the first 100 + the first 10 appended; 120 = all of them.
+ * `byWcid` is the first block's table (as before), `byWcid120` the 120 table.
+ */
+export function densityPoints(dir = SCENARIO_DIR): { points: ReplayPoint[]; byWcid: Record<string, number>; byWcid120: Record<string, number>; player: { x: number; y: number } } {
   const cap = loadScenario(CAPTURE_NAME, dir);
   const t = parseTeleport(cap.teleport);
   if (t.cell >>> 16 !== ML_LANDBLOCK) throw new Error(`gen-ml-fight-replay: the capture is in landblock 0x${(t.cell >>> 16).toString(16)}, but the terrain table is for 0x${ML_LANDBLOCK.toString(16)}`);
-  const byWcid = scaledByWcid(cap.population.expect!.byWcid);
+  const byWcid = scaledByWcid(cap.population.expect!.byWcid, DENSITY_BASE_TOTAL);
+  const byWcid120 = scaledByWcid(cap.population.expect!.byWcid, DENSITY_TOTAL);
+  const extra = Object.fromEntries(Object.keys(byWcid).map((w) => [w, byWcid120[w] - byWcid[w]]));
+  for (const [w, c] of Object.entries(extra)) if (c < 0) throw new Error(`gen-ml-fight-replay: wcid ${w} has fewer creatures at 120 than at 100 (${byWcid120[w]} < ${byWcid[w]}); the appended block cannot be built`);
   const player = { x: t.x, y: t.y };
-  return { points: densityOrder(placeAll(byWcid, player, LAYOUT_DENSITY)), byWcid, player };
+  const extraNear = Math.round((NEAR_COUNT * DENSITY_TOTAL) / 49) - DENSITY_NEAR_COUNT;
+  const placed = placeAppended(byWcid, LAYOUT_DENSITY, extra, extraNear, player, { ...LAYOUT_DENSITY, nearBand: DENSITY_EXTRA_NEAR_BAND_M });
+  return { points: [...densityOrder(placed.first), ...densityOrder(placed.extra)], byWcid, byWcid120, player };
 }
 
 /** The wcid -> count table of a set of points, keys ascending. */
@@ -361,7 +391,7 @@ export function buildDensityScenario(n: number, dir = SCENARIO_DIR): PerfScenari
   const near = mine.filter((p) => p.band === 'near').length;
   const expect = x2.population.expect!;
   return {
-    ...x2, name: densityName(n), realm: densityRealm(n),
+    ...x2, name: densityName(n), realm: densityRealm(n), prep: [DENSITY_RELOAD_PREP, ...(x2.prep ?? [])],
     population: { mode: 'live', ...(fixed ? { fixed } : {}), expect: { radiusM: expect.radiusM, byWcid: countByWcid(mine), tolerancePct: expect.tolerancePct } },
     notes: n === 0 ? `DENSITY CONTROL REALM ${densityRealm(n)}: the ml-fight spot with NO extra creatures (N=0): the local ace_world's realm-1 copy only, so the natural generator creatures every density realm also carries are measured as the baseline. Generated by tools/gen-ml-fight-replay.ts (do not edit by hand); teleport, heading, camera, preset, tier, pins, prep and measure are the ${X2_NAME} scenario's. population.expect is empty (no extras) but the realm copy carries realm 1's natural generator creatures, so do not run it with --settle-population; there is no population.fixed, so no stationarity gate arms. Restore with perf-crowd-restore --crowd ${densityName(n)} --restore. Needs the density realms in the local ace_world: tools/gen-ml-fight-replay.ts --density-sql. LOCAL server only.` : `DENSITY REALM ${densityRealm(n)}: the ml-fight pack at ${n} creatures (${near} within ${X2_NEAR_BAND_M[0]}-${X2_NEAR_BAND_M[1]} m of the player, ${n - near} at ${X2_FAR_BAND_M[0]}-${X2_FAR_BAND_M[1]} m), standing in the LOCAL ace_world as pre-populated world content (landblock_instance_realm, realm ${densityRealm(n)}), so nothing is spawned, ledgered or deleted. Generated by tools/gen-ml-fight-replay.ts (do not edit by hand): the first ${n} of the one 100-creature density layout, so each density is a superset of the one below; teleport, heading, camera, preset, tier, pins, prep and measure are the ${X2_NAME} scenario's. population.fixed lists the planned spots (metres east/north of the player); the stationarity gate takes as the crowd the objects of each wcid standing nearest a planned spot within 1 m (a natural creature of the same wcid is not the crowd). Each realm copy also carries realm 1's natural generator creatures of the same wcids within 60 m, which expect does not count, so do not run it with --settle-population. Restore with perf-crowd-restore --crowd ${densityName(n)} --restore (nothing to delete; it sends @attackable on and @telerealm 0). population.expect is this density's counts with the capture's radius and tolerance. Needs the density rows in the local ace_world: tools/gen-ml-fight-replay.ts --density-sql. Run it with realm ${densityRealm(n)} only on the LOCAL server.`,
   };
@@ -409,7 +439,7 @@ export function densityRows(points: readonly ReplayPoint[], player: { x: number;
 }
 
 /**
- * The SQL for the LOCAL ace_world (never committed, never for stage or prod): one transaction that deletes realms 100-110 (instance rows first, then the realm rows), inserts the eleven
+ * The SQL for the LOCAL ace_world (never committed, never for stage or prod): one transaction that deletes realms 100-112 (instance rows first, then the realm rows), inserts the thirteen
  * `realm` rows, copies the realm-1 rows of the neighbourhood landblocks into every one of them, then inserts each density's extra creatures into landblock_instance_realm.
  */
 export function densitySql(points: readonly ReplayPoint[], player: { x: number; y: number }, o: DensitySqlOpts = {}): string {
@@ -422,7 +452,7 @@ export function densitySql(points: readonly ReplayPoint[], player: { x: number; 
   const lo = realms[0], hi = realms[realms.length - 1];
   const dir = (o.guidDir ?? 'down') === 'down' ? 'down' : 'up', scope = o.guidScope === 'shared' ? 'shared' : 'per-realm';
   const lines: string[] = [
-    `-- ml-density realms ${lo}-${hi}: the ml-fight pack at 10, 20, ... 100 extra creatures (realm 100 = the control, 0 extras), landblock 0x${ML_LANDBLOCK.toString(16).toUpperCase()}. GENERATED by tools/gen-ml-fight-replay.ts --density-sql; do not edit, do not commit.`,
+    `-- ml-density realms ${lo}-${hi}: the ml-fight pack at 10, 20, ... 120 extra creatures (realm 100 = the control, 0 extras), landblock 0x${ML_LANDBLOCK.toString(16).toUpperCase()}. GENERATED by tools/gen-ml-fight-replay.ts --density-sql; do not edit, do not commit.`,
     `-- LOCAL ace_world ONLY: never apply to stage or prod. Idempotent: one transaction that deletes realms ${lo}-${hi} (instance rows, then the realm rows), then rebuilds them.`,
     `-- extra-creature guids: base ${hex8(base)}, ${dir === 'up' ? 'bottom-up' : 'top-down'}, scope ${scope} (${hex8(Math.min(...guids))}-${hex8(Math.max(...guids))}, ${rows.length} rows). The realm-1 copy keeps realm 1's own guids (the PK is (realm_id, guid)).`,
     `START TRANSACTION;`,
@@ -455,8 +485,8 @@ export function densitySql(points: readonly ReplayPoint[], player: { x: number; 
   }
   lines.push(
     'COMMIT;', '',
-    `-- AFTER APPLYING: run \`/reload-realms\` (Developer) on the server so it reads the new realms and rows.`,
-    `-- ENTRY: from realm 0, \`@telerealm <100 + N / 10>\` (the scenario's realm: 100 = control, 101 = 10 extras ... 110 = 100) and then \`@teleloc\` to the scenario's spot; perf-lab goto does both. LEAVE with \`perf-crowd-restore --crowd <scenario> --restore\` (sends @attackable on and @telerealm 0; a density scenario has nothing to delete).`,
+    `-- AFTER APPLYING: run \`@reload-realms\` (Developer; every density scenario's first prep command does it) on the server so it reads the new realms and rows.`,
+    `-- ENTRY: from realm 0, \`@telerealm <100 + N / 10>\` (the scenario's realm: 100 = control, 101 = 10 extras ... 112 = 120) and then \`@teleloc\` to the scenario's spot; perf-lab goto does both. LEAVE with \`perf-crowd-restore --crowd <scenario> --restore\` (sends @attackable on and @telerealm 0; a density scenario has nothing to delete).`,
     '');
   return lines.join('\n');
 }

@@ -3,10 +3,11 @@
  * fixedCrowdMembers in tools/lib/crowd-spawn.ts, perf-lab/scenarios/ml-density-*.json). No browser, no server, no database.
  */
 import { describe, expect, it } from 'vitest';
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
-  CREATURES, DENSITY_ALL, DENSITY_NEAR_COUNT, DENSITY_STEPS, DENSITY_GUID_BASE, DENSITY_COPY_LANDBLOCKS, densitySpawncheckRows, DENSITY_TOTAL, LAYOUT_DENSITY, X2_NAME, buildDensityScenario, countByWcid, densityName, densityOrder, densityPoints, densityRealm, densityRows,
+  CREATURES, DENSITY_ALL, DENSITY_NEAR_COUNT, DENSITY_STEPS, DENSITY_GUID_BASE, DENSITY_COPY_LANDBLOCKS, densitySpawncheckRows, DENSITY_BASE_TOTAL, DENSITY_EXTRA_NEAR_BAND_M, DENSITY_RELOAD_PREP, DENSITY_TOTAL, LAYOUT_DENSITY, X2_NAME, buildDensityScenario, countByWcid, densityName, densityOrder, densityPoints, densityRealm, densityRows,
   densityScenarioFile, densitySql, mlFightReplayFile, scaledByWcid,
 } from '../tools/gen-ml-fight-replay.ts';
 import { SCENARIO_DIR, loadScenario, loadSet, needsLocalOnly, parseTeleport, quatForCompass, validateScenario, type PerfScenario } from '../tools/lib/perf-scenario.ts';
@@ -15,28 +16,51 @@ import { groundZ } from '../tools/lib/ml-fight-terrain.ts';
 import type { PopObject } from '../tools/lib/population.ts';
 
 const cap = (): PerfScenario => loadScenario('ml-fight');
-const { points, byWcid, player } = densityPoints();
+const { points, byWcid, byWcid120, player } = densityPoints();
+/** The frozen block: the first 100 placements, whose densities 0-100 may never change (110 and 120 append after them). */
+const first100 = points.slice(0, 100);
+const sha = (v: unknown): string => createHash('sha256').update(JSON.stringify(v)).digest('hex');
+/** sha256 of the JSON of the frozen block, computed from the generator at commit 57066604 (before 110 and 120 existed): the first 100 placements, each density 10-100's population.fixed / population.expect, and each realm's SQL extras (guid, wcid, cell, x, y, z, heading). Any change here means densities 0-100 moved. */
+const GOLDEN_POINTS_100 = '4f0d23e87f0ea9542b567c916a4f074318b8790f8a7cfe65f7732d91df304d32';
+const GOLDEN: Record<number, { fixed: string; expect: string; rows: string }> = {
+  10: { fixed: 'af50860874ee70d5e1040c0f031700060e8338c35009abdb47ca60607d0cbf4f', expect: 'b821a3db5b03915fe2a8a0a8ff19325d9fc80cb2efd7616cb4f821f7236f0c2b', rows: 'b8180422fd2947652da82a05c3f1843afad845eac02c63ce73bd828ead544be1' },
+  20: { fixed: '386d79d7e4b1eeb93a64a046318ea7bec77703d50a32fd9bbfa0e8c1bbf923e6', expect: '0a8303c0c87f8a372fec568efee65a18455d160c1cd1e6d4b8503669dc34afaf', rows: 'd089cc96498485945f8d4f07d9f13718fa4cc7a54db6413d4df22d69d01f6e66' },
+  30: { fixed: '3010b884b13ef517de99c759de65408e1f295fd309b5cfbe041e007586ee795a', expect: 'ded164eaecd78913222d4e9b5cac2de5086687a7b0a8e187426e67e7032c96c4', rows: 'ef4d3fefda851edde9734422e87009903e5c301f0178c505568e32655c902914' },
+  40: { fixed: '7fa5259d7ccf983f40b6434da43e329f3cd5ff0817345e93cd010b8bf0734df8', expect: '17df3a62c621fb873a25a21e608213463d58168dc87dce9f76797250c9af069f', rows: '548b6100d3c366b6ad0a5777c606c3ea1313a66152778dc15415e2bfa1a45c77' },
+  50: { fixed: '9395b031f573ee242331ba80ad385913d6a65c8d44a5f5278dd42fad9eb95264', expect: '77970ec39bfa2fcef5d35d23d0f2bf4d1fdef49d09ba7fbf69124292089256eb', rows: '0c0b7d9adfde10f8f5b26318ad305c0cf4f1325f9264193be278e45f1998d986' },
+  60: { fixed: '5824840ba57fedba9914944892c835439284cbddadd672c2a2dbdb7aeb291066', expect: 'b27bf9e95aafce31d3bdda7f084040704dda94e8657d0af66ca6e2a993444238', rows: 'f34878ea6a5cef4688e2e1317a6780b357c71e62e9bc2abe06eefd4c06d9aad7' },
+  70: { fixed: '2e402e919246a01601c5f26632698edaa1545223b5c8535836da104b5b26d42f', expect: 'cf9d7459193934b77641ce19d82a6628b8c6e2386a9fe4ebbb0e4a21dab20ccc', rows: '17817d556132ced4981d82eec76f87302a50f3c8b65b14835af41a380928dd12' },
+  80: { fixed: '37f64438756eefbae780633a3570b8cda6799fe0305890044c3638b66c0aafd2', expect: '773b00bccdb1f94bde959a0baef158de8133d2f666206acb9112afedacec7112', rows: '8a51d5c8a6224f88aae4defa1e10515bb667d8c23997bdd3fe603e938e870e53' },
+  90: { fixed: '5270438dad4e2ac1aad09ec78ac829dac65648d2c96f60dc35b516155d49cb96', expect: 'd67691de0de69a6ed12990231bfd6bab510fbaed3b48a992db53fe3e2685af61', rows: 'a3c16702a65c94f3a1d2739be49a76be3f762d0120d4b9eac8267f4759fb0146' },
+  100: { fixed: 'b96b15caff79ff8183ba6d406f14df0b84dc91c730f1d7272c524183e9892d46', expect: 'c4c3d0452816934043c1229177c1880544a632da59a6e5a964ecfcd872c30bf8', rows: '91cd8d64dc63a9cf9927ba92f56612942f1b0ee0fd43a41a840569be1c7c6c63' },
+};
+
 const CAPTURE_COUNTS = cap().population.expect!.byWcid;
 const body = (w: number): number => CREATURES[w].bodyRadiusM;
 
-describe('the 100-creature density layout', () => {
+describe('the 120-creature density layout (a frozen first 100 plus 20 appended)', () => {
   it('has the capture\'s 7 wcids scaled to 100 by largest remainder (ties to the lower wcid), pinned', () => {
     expect(scaledByWcid(CAPTURE_COUNTS)).toEqual({ '1002840': 12, '1002842': 14, '1002843': 8, '1002845': 2, '1002846': 27, '1003650': 16, '1003652': 21 });
-    expect(Object.values(byWcid).reduce((a, b) => a + b, 0)).toBe(DENSITY_TOTAL);
-    expect(countByWcid(points)).toEqual(byWcid);
-    expect(points).toHaveLength(100);
+    expect(Object.values(byWcid).reduce((a, b) => a + b, 0)).toBe(DENSITY_BASE_TOTAL);
+    expect(countByWcid(first100)).toEqual(byWcid);
+    expect(scaledByWcid(CAPTURE_COUNTS, DENSITY_TOTAL)).toEqual({ '1002840': 15, '1002842': 17, '1002843': 10, '1002845': 2, '1002846': 32, '1003650': 20, '1003652': 24 });
+    expect(byWcid120).toEqual(scaledByWcid(CAPTURE_COUNTS, 120));
+    expect(countByWcid(points)).toEqual(byWcid120);
+    expect(points).toHaveLength(120);
     expect(DENSITY_NEAR_COUNT).toBe(69);
-    expect(points.filter((p) => p.band === 'near')).toHaveLength(69);
+    expect(first100.filter((p) => p.band === 'near')).toHaveLength(69);
+    expect(points.filter((p) => p.band === 'near')).toHaveLength(83);
+    expect(DENSITY_EXTRA_NEAR_BAND_M).toEqual([3.5, 20]);
     expect(LAYOUT_DENSITY.nearBand).toEqual([3.5, 17]);
     expect(LAYOUT_DENSITY.farBand).toEqual([20, 55]);
   });
   it('is deterministic and every spot and stand is inside landblock 0x15B3 (1-191 m) and in its band', () => {
     expect(densityPoints().points.map((p) => [p.wcid, p.spot.x, p.spot.y])).toEqual(points.map((p) => [p.wcid, p.spot.x, p.spot.y]));
-    for (const p of points) {
+    points.forEach((p, i) => {
       for (const q of [p.spot, p.stand]) { expect(q.x).toBeGreaterThanOrEqual(1); expect(q.x).toBeLessThanOrEqual(191); expect(q.y).toBeGreaterThanOrEqual(1); expect(q.y).toBeLessThanOrEqual(191); expect(q.cell >>> 16).toBe(0x15b3); }
-      const [lo, hi] = p.band === 'near' ? LAYOUT_DENSITY.nearBand : LAYOUT_DENSITY.farBand;
+      const [lo, hi] = p.band === 'near' ? (i < 100 ? LAYOUT_DENSITY.nearBand : DENSITY_EXTRA_NEAR_BAND_M) : LAYOUT_DENSITY.farBand;
       expect(p.distM).toBeGreaterThanOrEqual(lo); expect(p.distM).toBeLessThanOrEqual(hi);
-    }
+    });
   });
   it('keeps the spacing rules: clear of the player and of every other spot by both body radii + 1 m, and no stand inside a standing creature', () => {
     for (const a of points) {
@@ -51,10 +75,42 @@ describe('the 100-creature density layout', () => {
   });
 });
 
+describe('densities 0-100 are frozen (110 and 120 APPEND)', () => {
+  it('the first 100 placements are byte-identical to the pre-110/120 generator (golden hash from commit 57066604)', () => {
+    expect(sha(first100)).toBe(GOLDEN_POINTS_100);
+  });
+  it('every density 10-100: population.fixed, population.expect and the realm\'s SQL rows (guids included) are unchanged', () => {
+    const rows = densityRows(points, player);
+    for (const n of DENSITY_STEPS.filter((x) => x <= 100)) {
+      const s = buildDensityScenario(n);
+      expect(sha(s.population.fixed), `${n} fixed`).toBe(GOLDEN[n].fixed);
+      expect(sha(s.population.expect), `${n} expect`).toBe(GOLDEN[n].expect);
+      expect(sha(rows.filter((r) => r.realm === 100 + n / 10).map((r) => [r.guid, r.point.wcid, r.cell, r.x, r.y, r.z, r.heading])), `${n} rows`).toBe(GOLDEN[n].rows);
+    }
+  });
+  it('the appended 20: counts are the 120 table less the first block, 14 near / 6 far, every spot clear of the frozen 100 (spacing and stand rules, checked pairwise)', () => {
+    const extra = points.slice(100);
+    expect(extra).toHaveLength(20);
+    expect(countByWcid(extra)).toEqual(Object.fromEntries(Object.keys(byWcid).map((w) => [w, byWcid120[w] - byWcid[w]]).filter(([, c]) => (c as number) > 0)));
+    expect(extra.filter((p) => p.band === 'near')).toHaveLength(14);
+    expect(extra.every((p, i) => p.order === 100 + [...extra].sort((a, b) => a.order - b.order).findIndex((q) => q === p))).toBe(true);
+    for (const a of extra) for (const b of first100) {
+      expect(Math.hypot(a.spot.x - b.spot.x, a.spot.y - b.spot.y)).toBeGreaterThanOrEqual(body(a.wcid) + body(b.wcid) + 1 - 1e-9);
+      expect(Math.hypot(a.stand.x - b.spot.x, a.stand.y - b.spot.y)).toBeGreaterThanOrEqual(body(b.wcid) + 1 - 1e-9);
+      expect(Math.hypot(b.stand.x - a.spot.x, b.stand.y - a.spot.y)).toBeGreaterThanOrEqual(body(a.wcid) + 1 - 1e-9);
+    }
+  });
+  it('densities 110 and 120 are pinned: counts and the 20 appended (wcid, band, spot) in order', () => {
+    expect(countByWcid(points.slice(0, 110))).toEqual({ '1002840': 14, '1002842': 16, '1002843': 9, '1002845': 2, '1002846': 29, '1003650': 18, '1003652': 22 });
+    expect(countByWcid(points)).toEqual({ '1002840': 15, '1002842': 17, '1002843': 10, '1002845': 2, '1002846': 32, '1003650': 20, '1003652': 24 });
+    expect(points.slice(100).map((p) => `${p.wcid}:${p.band}:${p.spot.x},${p.spot.y}`)).toMatchSnapshot();
+  });
+});
+
 describe('the density order', () => {
   const prefix = (n: number): ReturnType<typeof densityOrder> => points.slice(0, n);
   it('is a permutation of the placed creatures', () => {
-    expect(new Set(points.map((p) => p.order)).size).toBe(100);
+    expect(new Set(points.map((p) => p.order)).size).toBe(120);
   });
   it('makes every density a SUPERSET of the one below it (a prefix), by point identity', () => {
     for (let i = 1; i < DENSITY_STEPS.length; i++) {
@@ -63,14 +119,16 @@ describe('the density order', () => {
       expect(hi.length).toBe(lo.length + 10);
     }
   });
-  it('keeps each density near-proportional: every wcid count is within 1 of N * share (all 10 steps)', () => {
+  it('keeps each density near-proportional: every wcid count is within 1 of N * share for 10-100, within 1.5 for 110 and 120 (share of the 120 table)', () => {
     for (const n of DENSITY_STEPS) {
       const have = countByWcid(prefix(n));
-      for (const [w, c] of Object.entries(byWcid)) expect(Math.abs((have[w] ?? 0) - (n * c) / DENSITY_TOTAL), `${n} / ${w}`).toBeLessThanOrEqual(1);
+      const [table, total, tol] = n <= 100 ? [byWcid, DENSITY_BASE_TOTAL, 1] as const : [byWcid120, DENSITY_TOTAL, 1.5] as const;
+      for (const [w, c] of Object.entries(table)) expect(Math.abs((have[w] ?? 0) - (n * c) / total), `${n} / ${w}`).toBeLessThanOrEqual(tol);
     }
   });
-  it('spreads near and far: each density holds about 69% near (within 2 creatures of N * 69 / 100 + 1)', () => {
-    for (const n of DENSITY_STEPS) {
+  it('spreads near and far: each density holds about 69% near (within 2 creatures of N * 69 / 100 + 1); 110 and 120 about 69% of 110 / 120 (77 and 83 near)', () => {
+    expect(prefix(110).filter((p) => p.band === 'near')).toHaveLength(77);
+    for (const n of DENSITY_STEPS.filter((x) => x <= 100)) {
       const near = prefix(n).filter((p) => p.band === 'near').length;
       expect(Math.abs(near - (n * 69) / 100), `${n}`).toBeLessThanOrEqual(2.5);
       expect(n - near).toBeGreaterThanOrEqual(2);
@@ -80,7 +138,7 @@ describe('the density order', () => {
     expect(prefix(10).map((p) => `${p.wcid}:${p.band}:${p.spot.x},${p.spot.y}`)).toMatchSnapshot();
   });
   it('densityOrder is a pure function of the points (reversing the input order of equal placement gives the same order)', () => {
-    expect(densityOrder([...points].reverse()).map((p) => p.order)).toEqual(points.map((p) => p.order));
+    expect(densityOrder([...first100].reverse()).map((p) => p.order)).toEqual(first100.map((p) => p.order));
   });
 });
 
@@ -91,12 +149,14 @@ describe('the ml-density scenario files', () => {
       expect(readFileSync(join(SCENARIO_DIR, `${densityName(n)}.json`), 'utf8'), String(n)).toBe(densityScenarioFile(n));
       expect(loadScenario(densityName(n)).realm).toBe(100 + n / 10);
     }
-    expect(DENSITY_ALL.map(densityRealm)).toEqual([100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110]);
+    expect(DENSITY_ALL.map(densityRealm)).toEqual([100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112]);
   });
-  it('differ from ml-fight-replay-x2 only in name, realm, population and notes; no spawn, no crowdId, no combat', () => {
+  it('differ from ml-fight-replay-x2 only in name, realm, prep (@reload-realms FIRST, then the x2 prep), population and notes; no spawn, no crowdId, no combat', () => {
     for (const n of DENSITY_ALL) {
       const d = loadScenario(densityName(n)), x = x2();
-      for (const k of ['teleport', 'heading', 'pitch', 'cameraDistance', 'preset', 'tier', 'pins', 'measure', 'prep', 'source'] as const) expect(d[k], `${n} ${k}`).toEqual(x[k]);
+      for (const k of ['teleport', 'heading', 'pitch', 'cameraDistance', 'preset', 'tier', 'pins', 'measure', 'source'] as const) expect(d[k], `${n} ${k}`).toEqual(x[k]);
+      expect(d.prep, `${n} prep`).toEqual([DENSITY_RELOAD_PREP, ...x.prep!]);
+      expect(d.prep![0]).toBe('@reload-realms');
       expect(d.population.spawn).toBeUndefined();
       expect(d.population.crowdId).toBeUndefined();
       expect(d.population.combat).toBeUndefined();
@@ -121,7 +181,7 @@ describe('the ml-density scenario files', () => {
     const d = loadScenario('ml-density-100');
     const o = scenarioOrigin(d);
     const spots = planSpawns({ teleport: d.teleport, heading: d.heading, population: { ...d.population, spawn: d.population.fixed } });
-    const want = points.map((p) => `${p.wcid}:${(Math.round((p.spot.x - player.x) * 100) / 100).toFixed(2)},${(Math.round((p.spot.y - player.y) * 100) / 100).toFixed(2)}`).sort();
+    const want = first100.map((p) => `${p.wcid}:${(Math.round((p.spot.x - player.x) * 100) / 100).toFixed(2)},${(Math.round((p.spot.y - player.y) * 100) / 100).toFixed(2)}`).sort();
     const have = spots.map((s) => `${s.wcid}:${s.eastM.toFixed(2)},${s.northM.toFixed(2)}`).sort();
     expect(have).toEqual(want);
     expect(Math.abs(o.x - player.x)).toBeLessThan(1e-9);
@@ -230,29 +290,30 @@ describe('--density-sql (densitySql)', () => {
   const sql = (o: Parameters<typeof densitySql>[2] = {}): string => densitySql(points, player, o);
   const text = sql();
   const insertRows = (t: string): string[] => t.split('\n').filter((l) => /^ {2}[ ,] \(1\d\d, 0x/.test(l));
-  it('is ONE transaction: DELETE instance rows, DELETE realm rows, INSERT realms 100-110, the realm-1 copy, then the extras, in that order (FK: realm rows before instance rows)', () => {
+  it('is ONE transaction: DELETE instance rows, DELETE realm rows, INSERT realms 100-112, the realm-1 copy, then the extras, in that order (FK: realm rows before instance rows)', () => {
     const at = (needle: string): number => { const i = text.indexOf(needle); expect(i, needle).toBeGreaterThan(-1); return i; };
-    const order = [at('START TRANSACTION;'), at('DELETE FROM `landblock_instance_realm` WHERE `realm_id` BETWEEN 100 AND 110;'), at('DELETE FROM `realm` WHERE `id` BETWEEN 100 AND 110;'), at('INSERT INTO `realm` (`id`, `type`, `name`, `parent_realm_id`, `default_strip_statics`, `default_strip_encounters`) VALUES'), at('SELECT r.`id`, l.`guid`'), at('-- realm 101: 10 extra creatures'), at('COMMIT;')];
+    const order = [at('START TRANSACTION;'), at('DELETE FROM `landblock_instance_realm` WHERE `realm_id` BETWEEN 100 AND 112;'), at('DELETE FROM `realm` WHERE `id` BETWEEN 100 AND 112;'), at('INSERT INTO `realm` (`id`, `type`, `name`, `parent_realm_id`, `default_strip_statics`, `default_strip_encounters`) VALUES'), at('SELECT r.`id`, l.`guid`'), at('-- realm 101: 10 extra creatures'), at('COMMIT;')];
     expect([...order].sort((a, b) => a - b)).toEqual(order);
     expect(text.match(/START TRANSACTION;/g)).toHaveLength(1);
     expect(text).not.toMatch(/PLACEHOLDER/);
   });
-  it('inserts eleven realm rows (100 = control ... 110), type 1, no parent, both strip defaults on', () => {
+  it('inserts thirteen realm rows (100 = control ... 112), type 1, no parent, both strip defaults on', () => {
     const realmRows = text.split('\n').filter((l) => /^ {2}[ ,] \(1\d\d, 1, 'Perf Density \d+', NULL, b'1', b'1'\)$/.test(l));
-    expect(realmRows).toHaveLength(11);
+    expect(realmRows).toHaveLength(13);
     expect(realmRows[0]).toContain("(100, 1, 'Perf Density 0'");
     expect(realmRows[10]).toContain("(110, 1, 'Perf Density 100'");
+    expect(realmRows[12]).toContain("(112, 1, 'Perf Density 120'");
   });
   it('copies realm 1 into every density realm for the eight neighbourhood landblocks, never inserting the generated `landblock` column', () => {
     expect(DENSITY_COPY_LANDBLOCKS.map((b) => b.toString(16))).toEqual(['14b2', '14b3', '14b4', '15b2', '15b3', '15b4', '16b3', '16b4']);
-    expect(text).toContain('FROM `landblock_instance_realm` l JOIN `realm` r ON r.`id` BETWEEN 100 AND 110');
+    expect(text).toContain('FROM `landblock_instance_realm` l JOIN `realm` r ON r.`id` BETWEEN 100 AND 112');
     expect(text).toContain('WHERE l.`realm_id` = 1 AND l.`landblock` IN (0x14B2,0x14B3,0x14B4,0x15B2,0x15B3,0x15B4,0x16B3,0x16B4);');
     for (const m of text.matchAll(/INSERT INTO `landblock_instance_realm`\n\s+\(([^)]*)\)/g)) expect(m[1]).not.toMatch(/landblock`/);
-    expect(text.match(/INSERT INTO `landblock_instance_realm`/g)).toHaveLength(11); // the copy and ten realms of extras
+    expect(text.match(/INSERT INTO `landblock_instance_realm`/g)).toHaveLength(13); // the copy and twelve realms of extras
   });
-  it('has N extra rows for realm 100 + N / 10 (550 in all, none for the control), every row is_Link_Child 0 in cell 0x15B3....', () => {
+  it('has N extra rows for realm 100 + N / 10 (780 in all, none for the control), every row is_Link_Child 0 in cell 0x15B3....', () => {
     const rows = insertRows(text);
-    expect(rows).toHaveLength(550);
+    expect(rows).toHaveLength(780);
     expect(rows.filter((r) => r.includes('(100, '))).toHaveLength(0);
     for (const n of DENSITY_STEPS) expect(rows.filter((r) => r.includes(`(${densityRealm(n)}, `)), String(n)).toHaveLength(n);
     for (const r of rows) { expect(r).toMatch(/, 0\) \/\*/); expect(r).toMatch(/, 0x15B3[0-9A-F]{4}, /); }
@@ -260,10 +321,11 @@ describe('--density-sql (densitySql)', () => {
   it('uses the coordinator guid scheme by default: realm 100 + i, creature j -> 0x715B3000 | (0x7FF - (5 i (i - 1) + j))', () => {
     expect(DENSITY_GUID_BASE).toBe(0x715b37ff);
     const rows = densityRows(points, player);
-    for (let i = 1; i <= 10; i++) rows.filter((r) => r.realm === 100 + i).forEach((r, j) => expect(r.guid, `${i}/${j}`).toBe((0x715b3000 | (0x7ff - (5 * i * (i - 1) + j))) >>> 0));
-    expect(Math.min(...rows.map((r) => r.guid))).toBe(0x715b35da);
+    for (let i = 1; i <= 12; i++) rows.filter((r) => r.realm === 100 + i).forEach((r, j) => expect(r.guid, `${i}/${j}`).toBe((0x715b3000 | (0x7ff - (5 * i * (i - 1) + j))) >>> 0));
+    expect(Math.min(...rows.map((r) => r.guid))).toBe(0x715b34f4);
     expect(Math.max(...rows.map((r) => r.guid))).toBe(0x715b37ff);
-    expect(new Set(rows.map((r) => r.guid)).size).toBe(550);
+    // slot 0x7FF - 779 = 0x4F4: realm 112's last 12 creatures (j 108-119) sit in slots 0x4F4-0x4FF, BELOW the 0x500 floor the recon verified free down to 0x5DA only; the caller must check those 12 slots
+    expect(new Set(rows.map((r) => r.guid)).size).toBe(780);
     expect(rows.every((r) => r.cell >>> 16 === 0x15b3)).toBe(true);
   });
   it('writes the spot position, the ground z + 0.005, and a quaternion facing the player', () => {
@@ -281,11 +343,11 @@ describe('--density-sql (densitySql)', () => {
   it('respects the guid parameters: base, bottom-up, and shared scope (creature k keeps its guid in every realm)', () => {
     const up = densityRows(points, player, { guidBase: 0x7f000000, guidDir: 'up' });
     expect(up[0].guid).toBe(0x7f000000);
-    expect(Math.max(...up.map((r) => r.guid))).toBe(0x7f000000 + 549);
+    expect(Math.max(...up.map((r) => r.guid))).toBe(0x7f000000 + 779);
     expect(sql({ guidBase: 0x7f000000, guidDir: 'up' })).toContain('bottom-up');
     expect(text).toContain('top-down');
     const shared = densityRows(points, player, { guidBase: 0x7f000000, guidDir: 'up', guidScope: 'shared' });
-    expect(new Set(shared.map((r) => r.guid)).size).toBe(100);
+    expect(new Set(shared.map((r) => r.guid)).size).toBe(120);
     expect(shared.filter((r) => r.guid === 0x7f000003).map((r) => r.realm)).toEqual(DENSITY_STEPS.map(densityRealm));
   });
   it('refuses a guid band that leaves the 32-bit range, and a nonsense base', () => {
@@ -295,14 +357,14 @@ describe('--density-sql (densitySql)', () => {
   });
   it('ends with the operator notes: /reload-realms after applying, and the @telerealm then @teleloc entry', () => {
     const tail = text.slice(text.indexOf('COMMIT;'));
-    expect(tail).toContain('/reload-realms');
+    expect(tail).toContain('@reload-realms');
     expect(tail).toContain('@telerealm <100 + N / 10>');
     expect(tail).toContain("@teleloc");
     expect(tail).toContain("perf-crowd-restore --crowd <scenario> --restore");
   });
   it('is pinned: the first INSERT row of realm 101 and the last of 110 (golden text)', () => {
     expect(insertRows(text)[0]).toMatchSnapshot();
-    expect(insertRows(text)[549]).toMatchSnapshot();
+    expect(insertRows(text)[779]).toMatchSnapshot();
   });
   it('uses only ASCII', () => { expect(/^[\x09\x0a\x20-\x7e]*$/.test(text)).toBe(true); });
 });
@@ -310,7 +372,7 @@ describe('--density-sql (densitySql)', () => {
 describe('--density-spawncheck (densitySpawncheckRows)', () => {
   const rows = densitySpawncheckRows(points, player);
   it('has one tab-separated row per extra creature: realm, guid, wcid, setup, scale, state, cell, x, y, z, heading', () => {
-    expect(rows).toHaveLength(550);
+    expect(rows).toHaveLength(780);
     const f = rows[0].split('\t');
     expect(f).toHaveLength(11);
     expect(f.slice(0, 3)).toEqual(['101', '0x715B37FF', String(points[0].wcid)]);
