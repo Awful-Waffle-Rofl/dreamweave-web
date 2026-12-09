@@ -19,7 +19,32 @@ import {
 } from './questDirectionMath.js';
 
 export const QUEST_DIRECTION_ROOT_ID = 'dw-quest-direction';
-const MARKER_PX = 20;
+/** Marker sizes in CSS px: the in-view diamond and the edge arrow. The svg viewBox stays -10 -10 20 20, so each scales by size / 20. */
+export const QUEST_DIAMOND_PX = 30;
+export const QUEST_ARROW_PX = 32;
+/** The distance label's font size, and its gap below the larger icon. */
+export const QUEST_LABEL_FONT_PX = 13;
+const VIEWBOX = 20;
+/** Arrow nudge: slides toward the pointing direction and back. Applied to the path inside the rotated svg, in the arrow's own frame. */
+export const QUEST_ARROW_NUDGE_PX = 5;
+/** Diamond bob: rises and falls on screen y. */
+export const QUEST_DIAMOND_BOB_PX = 5;
+export const QUEST_ARROW_NUDGE_MS = 1200;
+export const QUEST_DIAMOND_BOB_MS = 1600;
+export const QUEST_ARROW_CLASS = 'dw-qd-nudge';
+export const QUEST_DIAMOND_CLASS = 'dw-qd-bob';
+// Transforms on an svg child are in user units, so the nudge (inside the scaled viewBox) is converted from screen px.
+const NUDGE_UNITS = Math.round((QUEST_ARROW_NUDGE_PX * VIEWBOX / QUEST_ARROW_PX) * 1000) / 1000;
+/**
+ * The marker's animation CSS (compositor-only: transform). Under prefers-reduced-motion nothing animates and the sizes still apply.
+ * Exported so tests can pin the generated rules.
+ */
+export const QUEST_DIRECTION_CSS =
+  `@keyframes dw-qd-nudge{0%,100%{transform:translateX(0)}50%{transform:translateX(${NUDGE_UNITS}px)}}`
+  + `@keyframes dw-qd-bob{0%,100%{transform:translateY(0)}50%{transform:translateY(-${QUEST_DIAMOND_BOB_PX}px)}}`
+  + `.${QUEST_ARROW_CLASS}{animation:dw-qd-nudge ${QUEST_ARROW_NUDGE_MS}ms ease-in-out infinite}`
+  + `.${QUEST_DIAMOND_CLASS}{animation:dw-qd-bob ${QUEST_DIAMOND_BOB_MS}ms ease-in-out infinite}`
+  + `@media (prefers-reduced-motion: reduce){.${QUEST_ARROW_CLASS},.${QUEST_DIAMOND_CLASS}{animation:none}}`;
 const OPACITY = '0.85';
 const OUTLINE = '#1a1206';
 const SVG_NS = 'http://www.w3.org/2000/svg';
@@ -94,27 +119,34 @@ export class QuestDirectionMarker {
     root.id = QUEST_DIRECTION_ROOT_ID;
     root.style.cssText = `position:absolute;left:0;top:0;width:0;height:0;pointer-events:none;z-index:${zLayer(ZLayer.QUEST_DIRECTION)};display:none;`
       + `opacity:${OPACITY};will-change:transform;user-select:none;`;
-    const mk = (path: string): SVGSVGElement => {
+    const style = d.createElement('style');
+    style.textContent = QUEST_DIRECTION_CSS;
+    root.appendChild(style);
+    const mk = (path: string, px: number, cls: string, animateSvg: boolean): SVGSVGElement => {
       const s = d.createElementNS(SVG_NS, 'svg');
       s.setAttribute('viewBox', '-10 -10 20 20');
-      s.setAttribute('width', String(MARKER_PX));
-      s.setAttribute('height', String(MARKER_PX));
-      s.style.cssText = `position:absolute;left:${-MARKER_PX / 2}px;top:${-MARKER_PX / 2}px;pointer-events:none;overflow:visible;display:none;`;
+      s.setAttribute('width', String(px));
+      s.setAttribute('height', String(px));
+      s.style.cssText = `position:absolute;left:${-px / 2}px;top:${-px / 2}px;pointer-events:none;overflow:visible;display:none;`;
+      // The arrow svg is rotated (inline transform), so its animation goes on the path inside it: the slide then follows the pointing direction.
+      // The diamond svg is never rotated, so it bobs as a whole, in screen px.
+      if (animateSvg) s.setAttribute('class', cls);
       const p = d.createElementNS(SVG_NS, 'path');
       p.setAttribute('d', path);
       p.setAttribute('fill', QUEST_PIN_COLOR);
       p.setAttribute('stroke', OUTLINE);
       p.setAttribute('stroke-width', '2');
       p.setAttribute('stroke-linejoin', 'round');
+      if (!animateSvg) p.setAttribute('class', cls);
       s.appendChild(p);
       root.appendChild(s);
       return s;
     };
-    this.diamond = mk('M0 -9 L7 0 L0 9 L-7 0 Z');
-    this.arrow = mk('M9 0 L-6 -8 L-2 0 L-6 8 Z');
+    this.diamond = mk('M0 -9 L7 0 L0 9 L-7 0 Z', QUEST_DIAMOND_PX, QUEST_DIAMOND_CLASS, true);
+    this.arrow = mk('M9 0 L-6 -8 L-2 0 L-6 8 Z', QUEST_ARROW_PX, QUEST_ARROW_CLASS, false);
     this.text = d.createElement('div');
-    this.text.style.cssText = `position:absolute;left:-40px;top:${MARKER_PX / 2 + 1}px;width:80px;text-align:center;`
-      + `font:600 11px/1.1 sans-serif;color:${QUEST_PIN_COLOR};text-shadow:0 0 2px ${OUTLINE},0 0 2px ${OUTLINE},1px 1px 1px ${OUTLINE};pointer-events:none;`;
+    this.text.style.cssText = `position:absolute;left:-40px;top:${QUEST_ARROW_PX / 2 + 1}px;width:80px;text-align:center;`
+      + `font:600 ${QUEST_LABEL_FONT_PX}px/1.1 sans-serif;color:${QUEST_PIN_COLOR};text-shadow:0 0 2px ${OUTLINE},0 0 2px ${OUTLINE},1px 1px 1px ${OUTLINE};pointer-events:none;`;
     root.appendChild(this.text);
     this.attach(root);
     this.root = root;

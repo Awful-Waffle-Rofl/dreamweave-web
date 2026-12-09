@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { RadarBlipShape, RADAR_BLIP_HOVER_DIST_SQ, type RadarDot } from '../packages/renderer/src/ui/RadarBlips.js';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { RadarBlipShape, RADAR_BLIP_HOVER_DIST_SQ, PIN_PING, resetPinPingMotionQuery, type RadarDot } from '../packages/renderer/src/ui/RadarBlips.js';
 import {
   SquareRadar, RADAR_STRIP_HEIGHT, RADAR_STRIP_TOP_FROM_BOTTOM, RADAR_ZOOM_STORAGE_KEY, RADAR_FRAME_WIDTH, type SquareRadarDeps, type SquareRadarFrame,
 } from '../packages/renderer/src/ui/radar/SquareRadar.js';
@@ -13,7 +13,7 @@ type Op = [string, ...unknown[]];
 
 class RecCtx {
   ops: Op[] = [];
-  fillStyle: unknown = ''; strokeStyle: unknown = ''; lineWidth = 1;
+  fillStyle: unknown = ''; strokeStyle: unknown = ''; lineWidth = 1; globalAlpha = 1;
   textAlign = ''; textBaseline = '';
   fontWrites: string[] = [];
   measureCalls = 0;
@@ -30,7 +30,7 @@ class RecCtx {
   moveTo(...a: unknown[]) { this.ops.push(['moveTo', ...a]); }
   lineTo(...a: unknown[]) { this.ops.push(['lineTo', ...a]); }
   arc(...a: unknown[]) { this.ops.push(['arc', ...a]); }
-  stroke() { this.ops.push(['stroke']); }
+  stroke() { this.ops.push(['stroke', this.globalAlpha, this.strokeStyle, this.lineWidth]); }
   setLineDash(...a: unknown[]) { this.ops.push(['setLineDash', ...a]); }
   drawImage(...a: unknown[]) { this.ops.push(['drawImage', ...a]); }
   fillText(...a: unknown[]) { this.ops.push(['fillText', ...a]); this.fillTextAligns.push(this.textAlign); }
@@ -885,5 +885,98 @@ describe('SquareRadar strip overlay and grip corner', () => {
     drag(h.radar.grip, [500, 300], [440, 300]);
     expect(h.radar.grip.style.bottom).toBe('0px');
     expect(h.radar.grip.style.top).toBe('');
+  });
+});
+
+describe('SquareRadar pin sonar ping', () => {
+  afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); resetPinPingMotionQuery(); });
+  const pin = () => dot({ guid: 0, dx: 20, dz: 0, color: '#33ccff', shape: RadarBlipShape.Pin });
+  const pings = (h: Harness) => h.ctx.of('arc').filter((o) => (o[3] as number) > 0 && h.ctx.of('arc').length > 0);
+
+  it('a pin dot gets a ring in its colour (1.5 px) starting at the marker half-width and growing to 2.4x, fading from 0.9', () => {
+    resetPinPingMotionQuery();
+    const h = build();
+    // Phase 0 and phase ~1 of the 2 s cycle; radii are retail px times the sprite scale (pin sprite = 11 retail px wide).
+    const now = vi.spyOn(performance, 'now');
+    now.mockReturnValue(0);
+    h.radar.draw(frame({ ringMeters: 0, dots: [pin()] }));
+    const sc = (h.ctx.of('drawImage')[0]![1] as { width: number }).width / 11;
+    const a0 = h.ctx.of('arc')[0]!;
+    const s0 = h.ctx.of('stroke').filter((o) => o[2] === '#33ccff')[0]!;
+    expect(a0[3]).toBeCloseTo(PIN_PING.startRadiusRetailPx * sc, 6);
+    expect(s0[1]).toBeCloseTo(0.9, 6);
+    expect(s0[2]).toBe('#33ccff');
+    expect(s0[3]).toBeCloseTo(1.5, 6); // 1.5 CSS px (the harness dpr is 1; the sprite scale is 2 per dpr)
+    h.ctx.ops.length = 0;
+    now.mockReturnValue(1999.9);
+    h.radar.draw(frame({ ringMeters: 0, dots: [pin()] }));
+    expect(h.ctx.of('arc')[0]![3]).toBeCloseTo(PIN_PING.startRadiusRetailPx * sc * 2.4, 1);
+    expect(h.ctx.of('stroke').filter((o) => o[2] === '#33ccff')[0]![1] as number).toBeLessThan(0.01);
+    expect(pings(h).length).toBe(1);
+  });
+
+  it('a non-pin dot gets no ping ring', () => {
+    const h = build();
+    h.radar.draw(frame({ ringMeters: 0, dots: [dot({ guid: 3, dx: 20, dz: 0 })] }));
+    expect(h.ctx.of('arc').length).toBe(0);
+  });
+
+  it('prefers-reduced-motion: no ring, the pin sprite is still drawn', () => {
+    vi.stubGlobal('matchMedia', (q: string) => ({ matches: q.includes('reduce'), media: q }));
+    resetPinPingMotionQuery();
+    const h = build();
+    h.radar.draw(frame({ ringMeters: 0, dots: [pin()] }));
+    expect(h.ctx.of('arc').length).toBe(0);
+    expect(h.ctx.of('drawImage').length).toBeGreaterThan(0);
+  });
+
+  it('the pin sprite is the 11-retail-px one, larger than the 7 px sprite of an NPC dot', () => {
+    const h = build();
+    h.radar.draw(frame({ ringMeters: 0, dots: [pin(), dot({ guid: 3, dx: -20, dz: 0 })] }));
+    const imgs = h.ctx.of('drawImage').map((o) => o[1] as { width: number });
+    const [a, b] = [imgs[0]!.width, imgs[1]!.width];
+    expect(Math.max(a, b) * 7).toBe(Math.min(a, b) * 11);
+  });
+
+  // size 180, dpr 1, scale 2 (see the frame cull test): an NPC's clearance is 5 + 3*2 = 11 px, a pin's is 5 + 5*2 = 15 px.
+  const ppm = 90 / 75;
+  const atPx = (px: number) => (px - 90) / ppm;
+  const drawnCount = (d: RadarDot): number => {
+    const h = build();
+    h.radar.draw(frame({ ringMeters: 0, dots: [d] }));
+    return (h.radar as unknown as { hits: unknown[] }).hits.length;
+  };
+
+  it('a pin uses its own, larger frame clearance: culled at x = 13 where an NPC dot is still drawn; drawn from x = 15', () => {
+    expect(drawnCount(dot({ guid: 2, dx: atPx(13), dz: 0 }))).toBe(1);
+    expect(drawnCount({ ...pin(), guid: 2, dx: atPx(13) })).toBe(0);
+    expect(drawnCount({ ...pin(), guid: 2, dx: atPx(15.5) })).toBe(1);
+  });
+
+  it('the pin sprite is drawn centred on the hit point (round(x*dpr) - 5 retail px) and the ping ring is centred on the sprite centre pixel', () => {
+    const h = build();
+    h.radar.draw(frame({ ringMeters: 0, dots: [{ ...pin(), guid: 2, dx: 20 }] })); // x = 90 + 24 = 114, y = 90
+    const img = h.ctx.of('drawImage').find((o) => (o[1] as { width: number }).width === 22)!;
+    expect(img[2]).toBe(114 - 10);
+    expect(img[3]).toBe(90 - 10);
+    const arc = h.ctx.of('arc')[0]!;
+    expect(arc[1]).toBe(114 + 1);
+    expect(arc[2]).toBe(90 + 1);
+  });
+
+  it('hovering a pin draws the ring around the whole pin (radius above its half-width) and the pick reach covers it', () => {
+    const h = build();
+    const f = frame({ ringMeters: 0, dots: [{ ...pin(), guid: 2, dx: 20 }] });
+    h.radar.draw(f);
+    h.radar.canvas.dispatchEvent(mouse('mousemove', 114 + 12, 90)); // 12 px away: past the old 9 px reach, inside the pin's 13
+    expect(h.radar.hoveredGuid).toBe(2);
+    h.ctx.ops.length = 0;
+    h.radar.draw(f);
+    const radii = h.ctx.of('arc').map((o) => o[3] as number);
+    expect(radii).toContain(5.5 * 2 + 2); // the hover ring: sprite half-width 11 device px plus 2
+    expect(Math.min(...radii.filter((r) => r > 12))).toBeGreaterThan(5.5 * 2);
+    h.radar.canvas.dispatchEvent(mouse('mousemove', 114 + 14, 90));
+    h.radar.draw(f);
+    expect(h.radar.hoveredGuid).toBe(0);
   });
 });
