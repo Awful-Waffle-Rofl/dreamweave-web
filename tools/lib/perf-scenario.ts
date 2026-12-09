@@ -575,7 +575,8 @@ export function judgePins(s: PerfScenario, st: PinState): PinReport {
   add('dayGroup', g, st.group, st.group?.pinned === true && (typeof g === 'number' ? st.group.index === g : st.group.name === g));
   const wantVisible = (total: number): number => (s.pins.skyEmitters === 'hidden' ? 0 : total);
   add('skyEmitters', s.pins.skyEmitters, st.sky, st.sky !== null && st.sky.visible === wantVisible(st.sky.total));
-  const boomOk = typeof st.boom === 'number' && st.boom >= s.cameraDistance - BOOM_TOLERANCE_M;
+  // The exact zoom lands on the boom, so a boom ABOVE it is a regression to overshoot (a different cull and draw set) and fails too. Not for the default-boom pins (0 / 2.87: the reset boom is 2.871).
+  const boomOk = typeof st.boom === 'number' && st.boom >= s.cameraDistance - BOOM_TOLERANCE_M && (s.cameraDistance <= BOOM_EXACT_FROM_M || st.boom <= s.cameraDistance + BOOM_UPPER_TOLERANCE_M);
   add('cameraDistance', s.cameraDistance, st.boom, boomOk, typeof st.boom === 'number' && s.cameraDistance > farLimitBoom((s.pitch * Math.PI) / 180) ? 'far-limit' : undefined);
   add('heading', s.heading, st.yaw, st.yaw !== null && Math.abs(wrapPi(st.yaw - yawForCompass(s.heading))) < 1e-3);
   add('pitch', s.pitch, st.pitch === null ? null : (st.pitch * 180) / Math.PI, st.pitch !== null && Math.abs((st.pitch * 180) / Math.PI - s.pitch) < 0.1);
@@ -669,6 +670,13 @@ export function rezoomJs(s: PerfScenario): string {
   return `(() => { const ac = window.__ac; try { ${cameraStepJs(s)} return null; } catch (e) { return String(e && e.message ? e.message : e); } })()`;
 }
 
+/** Above this a pinned boom is a zoomed one (the default boom is 2.871), and the exact zoom lands on it: the pin then also has an upper bound. */
+export const BOOM_EXACT_FROM_M = 3;
+export const BOOM_UPPER_TOLERANCE_M = 1e-3;
+
+/** How long goto waits for a density realm's creatures to be present on their spots before the fight starts (the pre-fight member read). */
+export const FIXED_SEED_WAIT_MS = 10_000;
+
 /** The boom retry: how many times and how far apart goto re-zooms and re-reads a boom that reads short (16 x 500 ms = 8 s). The tolerance is NOT loosened: it must hold. */
 export const BOOM_RETRY_ATTEMPTS = 16;
 export const BOOM_RETRY_INTERVAL_MS = 500;
@@ -754,7 +762,9 @@ async function repairOwedAccount(page: PerfPage, opts: { realm?: { switchTimeout
   const marker = restoreOwedPath();
   const godMarker = godOwedPath();
   const restoreOwed = existsSync(marker);
-  const godOwed = existsSync(godMarker) && (restoreOwed || !wantsGod(s));
+  // A scenario whose prep wants god keeps god on through the repair: no @ungod (the prep's @god would only be answered 'already a god') and no @attackable on before that @god is in place (the prep says @attackable off next).
+  const godWanted = wantsGod(s);
+  const godOwed = existsSync(godMarker) && !godWanted;
   if (!restoreOwed && !godOwed) return null;
   const log = opts.log ?? ((m: string) => console.log(`[perf-scenario] ${m}`));
   const what = [restoreOwed ? `RESTORE-OWED marker ${marker}` : '', godOwed ? `GOD-OWED marker ${godMarker}` : ''].filter(Boolean).join(' and ');
@@ -763,8 +773,8 @@ async function repairOwedAccount(page: PerfPage, opts: { realm?: { switchTimeout
     throw e;
   }
   const before = godOwed ? (await import('./combat-gate.ts')).COMBAT_RESTORE : undefined;
-  log(`${what} found: sending ${before ? `${before.join(', ')}, ` : ''}@attackable on and @telerealm 0 before the scenario`);
-  try { await restoreRealmTask(page, { log, ...(before ? { before } : {}), ...opts.realm }); } catch (e) {
+  log(`${what} found: sending ${godWanted ? '' : `${before ? 'then ' : ''}@attackable on `}@telerealm 0${before ? `, ${before.join(', ')}` : ''} before the scenario`);
+  try { await restoreRealmTask(page, { log, ...(before ? { afterRealm: before } : {}), ...(godWanted ? { skipAttackable: true } : {}), ...opts.realm }); } catch (e) {
     if (e instanceof RealmError) return `RESTORE-OWED repair: ${e.message} (the marker ${godOwed && !restoreOwed ? godMarker : marker} stays)`;
     throw e;
   }
@@ -824,6 +834,16 @@ async function gotoScenarioInner(
     if (s.population.combat === true) await runPrepTask(page, (await import('./combat-gate.ts')).COMBAT_START);
   } else if (s.population.combat === true && s.population.fixed?.length) {
     // A density realm's creatures are world content, already standing and already there when the character arrives: the fight starts the moment the character is in place (the prep said `@attackable off` for the realm switch and the teleport).
+    // The member set is fixed BEFORE the fight: every creature still stands on its planned spot now (matched within 1 m, guid remembered); after the settle the pack has walked to the character and could not be matched.
+    // The client may still be streaming the realm's creatures in, so the read is repeated for up to FIXED_SEED_WAIT_MS until the planned count is there; fewer than planned refuses the run before the fight starts.
+    const cs = await import('./crowd-spawn.ts');
+    const { readPopulationTask } = await import('./population.ts');
+    let seeded = cs.seedFixedCrowdMemory(s, (await readPopulationTask(page)).objects);
+    for (let waited = 0; seeded.members.length < (seeded.planned ?? 0) && waited < FIXED_SEED_WAIT_MS; waited += 1000) {
+      await page.waitForTimeout(1000);
+      seeded = cs.seedFixedCrowdMemory(s, (await readPopulationTask(page)).objects);
+    }
+    if (seeded.members.length < (seeded.planned ?? 0)) return { arrived: false, report: null, realmError: `pre-fight crowd read: only ${seeded.members.length} of the ${seeded.planned} planned creatures stand on their spots, the fight was not started` };
     await runPrepTask(page, (await import('./combat-gate.ts')).COMBAT_START);
   }
   const applied = (await page.evaluate(applyPinsJs(s))) as PinState;

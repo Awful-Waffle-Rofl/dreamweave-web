@@ -813,11 +813,17 @@ export function fixedCrowdSnapshotOf(s: Pick<PerfScenario, 'teleport' | 'heading
 
 /**
  * A COMBAT density scenario's members, remembered by guid. The pack walks to the character, so matching by planned spot (fixedCrowdMembers) would lose every creature that left its spot: the FIRST
- * read of a run matches by spot and remembers the guids, every later read is those guids wherever they stand now. perf-ablate calls resetFixedCrowdMemory before its start read, so a scenario
- * object reused by a second run starts over.
+ * read of a run matches by spot and remembers the guids, every later read is those guids wherever they stand now. goto seeds the memory (seedFixedCrowdMemory) right after the arrival and BEFORE the fight starts, while every creature still stands on its spot,
+ * and resets it first, so a scenario object reused by a second run starts over. A natural creature of the same wcid that wanders onto a vacated spot is never a member: only seeded guids count.
  */
 const fixedCombatGuids = new WeakMap<object, Set<number>>();
 export function resetFixedCrowdMemory(s: object): void { fixedCombatGuids.delete(s); }
+
+/** Seed (after a reset) the combat member set from `objects`, read BEFORE the fight: the planned spot within FIXED_MATCH_M -> guid. Returns the pre-fight snapshot. */
+export function seedFixedCrowdMemory(s: PerfScenario, objects: readonly PopObject[]): CrowdSnapshot {
+  resetFixedCrowdMemory(s);
+  return fixedSnapshotFor(s, objects);
+}
 
 /** The snapshot of a scenario with population.fixed: by planned spot for a standing crowd; for a combat one the first read by spot (and remembered), later reads by the remembered guids. */
 export function fixedSnapshotFor(s: PerfScenario, objects: readonly PopObject[]): CrowdSnapshot {

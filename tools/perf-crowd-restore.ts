@@ -90,10 +90,12 @@ export async function restoreSession(page: PerfPage, o: RestoreOptions, scenario
       // whatever `--crowd` name this restore was given: the combat and standing replays share one ledger) or a combat scenario in the list. Read AFTER the removals, whose goto may have sent `@god`.
       const godMarker = godOwedPath();
       const godOwed = existsSync(godMarker) || scenarios.some((s) => s.population.combat === true);
+      // A density combat scenario has no crowd to remove first: the character stands amid the awake pack in realm 10x, so it leaves the realm while still god, and only then `@ungod`, `@attackable on`.
+      const leaveFirst = scenarios.some((s) => s.population.combat === true && hasFixedCrowd(s));
       try {
-        const r = await restoreRealmTask(page, { log: d.log, homeTeleport: home?.teleport, ...(godOwed ? { before: COMBAT_RESTORE } : {}), ...d.realm });
+        const r = await restoreRealmTask(page, { log: d.log, homeTeleport: home?.teleport, ...(godOwed ? (leaveFirst ? { afterRealm: COMBAT_RESTORE } : { before: COMBAT_RESTORE }) : {}), ...d.realm });
         if (godOwed) { try { unlinkSync(godMarker); } catch (e) { if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e; } }
-        d.log(`restored: ${godOwed ? '@ungod, ' : ''}@attackable on, realm ${r.id} (${r.line})`);
+        d.log(`restored: ${leaveFirst ? `realm ${r.id} (${r.line}), @ungod, @attackable on` : `${godOwed ? '@ungod, ' : ''}@attackable on, realm ${r.id} (${r.line})`}`);
       }
       catch (e) { if (e instanceof RealmError) { d.err(`[perf-crowd-restore] realm 0 did not read back: ${e.message}`); } else { d.err(`[perf-crowd-restore] the restore failed: ${(e as Error).message}`); } code = 3; }
     }

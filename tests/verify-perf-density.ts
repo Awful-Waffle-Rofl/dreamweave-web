@@ -400,7 +400,8 @@ describe('the density combat scenarios (ml-density-<N>-combat, N = 50, 100, 120)
     for (const n of DENSITY_COMBAT_STEPS) {
       const c = combat(n), d = loadScenario(densityName(n));
       expect(c.realm).toBe(100 + n / 10);
-      expect(c.prep).toEqual(['@reload-realms', '@god', '@attackable off']);
+      expect(c.prep).toEqual(['@god', '@reload-realms', '@attackable off']); // owner rule: god FIRST
+      expect(c.prep!.indexOf('@god')).toBe(0);
       expect(c.prep!.indexOf('@god')).toBeLessThan(c.prep!.findIndex((x) => x.startsWith('@attackable')));
       expect(COMBAT_PREP).toContain('@god');
       expect(c.population.combat).toBe(true);

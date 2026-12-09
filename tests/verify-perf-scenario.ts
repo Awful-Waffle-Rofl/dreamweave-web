@@ -24,6 +24,9 @@ import { perfLoginUrl } from '../tools/lib/perf-login-url.ts';
 import { cmdCheck, cmdImport, cmdList } from '../tools/perf-scenario.ts';
 import { CrowdTargetError, SPAWN_FRONT_M, assertLocalCrowdTarget, godOwedPath, planSpawns, restoreOwedPath, scenarioOrigin, worldToCell } from '../tools/lib/crowd-spawn.ts';
 import { cameraZoomToJs } from '../tools/lib/camera-pins.ts';
+import { readPopulationJs, type PopObject } from '../tools/lib/population.ts';
+import { snapshotCrowdTask, resetFixedCrowdMemory } from '../tools/lib/crowd-spawn.ts';
+import { judgeCombat } from '../tools/lib/combat-gate.ts';
 import { farLimitBoom } from '../packages/renderer/src/dreamweave/perf/cameraFarLimit.ts';
 import { RealmError, parseRealmLine, restoreRealmTask } from '../tools/lib/perf-realm.ts';
 
@@ -198,7 +201,8 @@ describe('validateScenario rejects malformed files', () => {
     const base = runApply(seed(), fakeWindow());
     const boomCheck = (boom: number, got: number) => judgePins({ ...seed(), cameraDistance: boom }, { ...base, boom: got }).checks.find((c) => c.pin === 'cameraDistance')!;
     expect(validateScenario({ ...seed(), cameraDistance: 10 })).toEqual([]);
-    expect(boomCheck(10, 10.036250030825835).ok).toBe(true); // what the live zoom landed on
+    expect(boomCheck(10, 10).ok).toBe(true); // the exact zoom lands on it
+    expect(boomCheck(10, 10.036250030825835).ok).toBe(false); // the old whole-notch landing overshot: a different cull and draw set, now refused
     expect(validateScenario({ ...seed(), cameraDistance: 12 })).toHaveLength(1);
     const c = boomCheck(12, reach); // the live run: want 12, the zoom stopped at the far limit
     expect(c.ok).toBe(false);
@@ -289,8 +293,9 @@ function fakeWindow(over: FakeOpts = {}) {
   const emitters = [{ object3D: { visible: true } }, { object3D: { visible: true } }];
   const cameraController = {
     minPitch: -1.4, maxPitch: 1.4, pitch: 0, playerYaw: 0, cameraDistance: 5, viewPitch: 0,
-    resetZoom() { calls.push('resetZoom'); this.cameraDistance = 5; },
-    zoomBy() { calls.push('zoomBy'); this.cameraDistance += 1.5; },
+    resetZoom() { calls.push('resetZoom'); this.cameraDistance = 2.871; },
+    // retail's tick: boom *= 1 + k * n (k = 0.2 * 40 / fps), refused past the far limit at pitch 0 (10.44 m)
+    zoomBy(n: number) { calls.push('zoomBy'); const next = this.cameraDistance * (1 + (8 / 60) * n); if (next <= 10.44) this.cameraDistance = next; },
   };
   const prefs = { degradeDistance: 0, adaptiveDegradeBias: 0, adaptiveDegrade: false };
   const values = { textureFiltering: 0, landscapeTextureDetail: 3, environmentTextureDetail: 2 };
@@ -355,10 +360,10 @@ describe('the short-boom retry (the cameraDistance pin read 9.3366 and 8.8616 fo
     const s = scenario();
     const { w, resets } = shortBoomWindow(9.36, 3);
     const waits: number[] = [];
-    const r = await gotoScenarioTask(pageFor(w, (ms) => waits.push(ms)), s);
+    const r = await gotoScenarioTask(pageFor(w, (ms) => waits.push(ms)), s, { boomRetry: { attempts: BOOM_RETRY_ATTEMPTS, intervalMs: 777 } });
     expect(r.report?.held, JSON.stringify(r.report?.checks.filter((c) => !c.ok))).toBe(true);
     expect(resets()).toBe(4); // the first apply and 3 re-zooms; the 4th reset holds
-    expect(waits.filter((ms) => ms === BOOM_RETRY_INTERVAL_MS)).toHaveLength(4); // the 500 ms frames wait after the pins and 3 retry waits (the interval is 500 too)
+    expect(waits.filter((ms) => ms === 777)).toHaveLength(3); // an interval no other wait uses: 3 retry waits
     expect(r.report!.checks.find((c) => c.pin === 'cameraDistance')).toMatchObject({ want: 9.36, got: 9.36, ok: true });
   });
   it('the same window FAILS without the retry (attempts: 0): the pin reads short and the run is untrusted', async () => {
@@ -388,6 +393,21 @@ describe('the short-boom retry (the cameraDistance pin read 9.3366 and 8.8616 fo
     expect(resets()).toBe(1);
     expect(r.report!.checks.find((c) => c.pin === 'cameraDistance')!.reason).toBe('far-limit');
   });
+  it('the retry really re-zooms: a camera whose zoom is refused during the first apply (a transient) lands on the boom after a re-zoom, through zoomBy and not through the reset', async () => {
+    const w = fakeWindow();
+    const cc = w.ac.cameraController as any;
+    let refuse = true; let zooms = 0;
+    cc.frameRate = { fps: 30 };
+    cc.zoomBy = (n: number) => { zooms++; if (refuse) return; const next = cc.cameraDistance * (1 + (8 / 30) * n); if (next <= 10.44) cc.cameraDistance = next; };
+    const reset = cc.resetZoom;
+    let resets = 0;
+    cc.resetZoom = () => { reset.call(cc); if (++resets >= 2) refuse = false; }; // the transient ends before the first re-zoom
+    const r = await gotoScenarioTask(pageFor(w), scenario(), { boomRetry: { attempts: 4, intervalMs: 777 } });
+    expect(resets).toBe(2); // one apply, ONE re-zoom
+    expect(zooms).toBeGreaterThan(1);
+    expect(r.report?.held, JSON.stringify(r.report?.checks.filter((c) => !c.ok))).toBe(true);
+    expect(Math.abs(r.report!.checks.find((c) => c.pin === 'cameraDistance')!.got as number - 9.36)).toBeLessThan(1e-6);
+  });
   it('boomShort: short and reachable only', () => {
     const s = scenario();
     expect(boomShort(s, { boom: 9.3366 })).toBe(true);
@@ -395,24 +415,39 @@ describe('the short-boom retry (the cameraDistance pin read 9.3366 and 8.8616 fo
     expect(boomShort(s, { boom: 9.5 })).toBe(false);
     expect(boomShort(s, { boom: null })).toBe(false);
   });
-  it('rezoomJs re-applies only the camera (reset, zoom, pitch) and never touches yaw or the other pins', () => {
+  it('rezoomJs re-applies the camera script (reset first, then the zoom and pitch) and never touches yaw or the other pins (the live re-zoom is the test above)', () => {
     const w = fakeWindow();
     const s = scenario();
     expect(runInNewContext(rezoomJs(s), ctx(w))).toBeNull();
     expect(w.calls.filter((c) => /setPreset|setPlayerYaw|freezeTimeOfDay|pinDayGroup/.test(c))).toEqual([]);
     expect(w.calls[0]).toBe('resetZoom');
   });
-  it('the zoom JS with exact:true finishes with fractional notches and lands at or past the boom without passing the far limit; without it the whole-notch landing misses', () => {
-    const run = (exact: boolean): number => {
-      // a camera with retail\'s step: boom *= 1 + k * frac, refused past a limit of 10 m; the whole notch k is 0.133 (a 60 fps tick)
-      const cc: any = { cameraDistance: 5, minPitch: -1.4, maxPitch: 1.4, pitch: 0, resetZoom() { this.cameraDistance = 5; },
-        zoomBy(n: number) { const next = this.cameraDistance * (1 + 0.133 * n); if (next <= 10) this.cameraDistance = next; } };
-      return runInNewContext(cameraZoomToJs(9.9, 0, { exact }), { window: { __ac: { cameraController: cc } }, Math }) as number;
+  describe('exact zoom lands ON the boom at any frame rate (F4)', () => {
+    /** retail's tick: boom *= 1 + k * n with k = 0.2 * 40 / fps; a tick past the far limit (10.44 m at pitch 0) is refused. The frame meter does not move inside one synchronous page script (no frame is drawn between the ticks), so the fps is constant across a landing. */
+    const camera = (fps: number, drift = 0): any => { // drift stays 0: see above
+      let calls = 0;
+      return { cameraDistance: 2.871, minPitch: -1.4, maxPitch: 1.4, pitch: 0, resetZoom() { this.cameraDistance = 2.871; },
+        zoomBy(n: number) {
+          const f = fps * (1 + drift * Math.sin(calls++));
+          if (!(Math.abs(n) / f >= 0.0002)) return; // retail refuses a tick under F_EPSILON
+          const k = (8 / f) * Math.abs(n);
+          const next = this.cameraDistance * (n >= 0 ? 1 + k : 1 - k);
+          if (n >= 0 ? next <= 10.44 : next >= 0.5) this.cameraDistance = next;
+        } };
     };
-    const whole = run(false), exact = run(true);
-    expect(whole).toBeLessThan(9.9); // 5 * 1.133^n: 8.86 then the next notch (10.04) is refused
-    expect(exact).toBeGreaterThanOrEqual(9.9);
-    expect(exact).toBeLessThanOrEqual(10);
+    const land = (cc: any, want: number, exact: boolean): number => runInNewContext(cameraZoomToJs(want, 0, { exact }), { window: { __ac: { cameraController: cc } }, Math, isFinite }) as number;
+    for (const fps of [10, 15, 18.5, 25, 30, 40, 60]) {
+      it(`${fps} fps: the boom equals 9.36 within 1e-6 (not short, not overshooting)`, () => {
+        expect(Math.abs(land(camera(fps), 9.36, true) - 9.36), `${fps} fps`).toBeLessThan(1e-6);
+      });
+    }
+    it('mutation guard: the old whole-notch loop misses 9.36 at 18.5 fps by far more than the tolerance', () => {
+      expect(Math.abs(land(camera(18.5), 9.36, false) - 9.36)).toBeGreaterThan(0.05);
+    });
+    it('a boom past the far limit stays short (the controller refuses it) and a boom at or below the default boom is left alone', () => {
+      expect(land(camera(30), 12, true)).toBeLessThan(10.44 + 1e-9);
+      expect(land(camera(30), 2.87, true)).toBe(2.871);
+    });
   });
 });
 
@@ -427,13 +462,34 @@ describe('density combat: goto starts the fight after the arrival, restore undoe
     try { return await fn(marker); } finally { if (prev === undefined) delete process.env.PERF_GOD_OWED_FILE; else process.env.PERF_GOD_OWED_FILE = prev; }
   }
   const out = (calls: string[]): string[] => sends(calls).filter((c) => c !== '@realm');
-  it('goto sends @reload-realms, @attackable off, @god, the realm switch, the teleport, and ONLY THEN @attackable on (no spawn step); the GOD-OWED marker is written', async () => {
+  const spotsOf = (s: PerfScenario) => planSpawns({ teleport: s.teleport, heading: s.heading, population: { ...s.population, spawn: s.population.fixed } });
+  /** A density world: the page answers the population read from `objects`; the pack on its spots until `@attackable on`, then 10 members displaced (4 of them near the character) and a natural creature of the same wcid walks onto a vacated spot. */
+  function fightWorld(s: PerfScenario) {
+    const spots = spotsOf(s);
+    const onSpot: PopObject[] = spots.map((sp, i) => ({ guid: 0x715b3000 + i, wcid: sp.wcid, x: sp.wx, z: sp.wz }));
+    const org = scenarioOrigin(s);
+    const state = { objects: onSpot.map((o) => ({ ...o })), fightStarted: false };
+    const r = realmWorld({ start: 0, ...t() });
+    const send = r.w.win.acDebug.sendChat;
+    r.w.win.acDebug.sendChat = (m: string) => {
+      send(m);
+      if (m === '@attackable on') {
+        state.fightStarted = true;
+        state.objects = onSpot.map((o, i) => (i < 10 ? { ...o, x: org.wx + 1 + (i % 4), z: org.wz + 1 } : { ...o }));
+        state.objects.push({ guid: 0x80000001, wcid: onSpot[0].wcid, x: onSpot[0].x, z: onSpot[0].z }); // a natural creature of the same wcid on the vacated spot
+      }
+    };
+    const evaluate = r.page.evaluate;
+    r.page.evaluate = async (js: string) => (js === readPopulationJs() ? { center: null, objects: state.objects } : evaluate(js));
+    return { r, state, onSpot };
+  }
+  it('goto sends @god, @reload-realms, @attackable off, the realm switch, the teleport, and ONLY THEN @attackable on (no spawn step); the GOD-OWED marker is written', async () => {
     await withMarker(async (marker) => {
-      const r = realmWorld({ start: 0, ...t() });
+      const { r } = fightWorld(dc());
       const g = await gotoScenarioTask(r.page, dc(), { log: () => undefined });
       expect(g.arrived).toBe(true);
       const o = out(r.calls);
-      expect(o.slice(0, 3)).toEqual(['@reload-realms', '@god', '@attackable off']);
+      expect(o.slice(0, 3)).toEqual(['@god', '@reload-realms', '@attackable off']);
       expect(o.indexOf('@god')).toBeLessThan(o.indexOf('@attackable on'));
       expect(o[3]).toBe('@telerealm 105');
       expect(o[4]).toBe(dc().teleport);
@@ -443,6 +499,45 @@ describe('density combat: goto starts the fight after the arrival, restore undoe
       expect(existsSync(marker)).toBe(true);
     });
   });
+  describe('F1: the member set is fixed before the fight starts (the real call order)', () => {
+    it('goto seeds the guids BEFORE @attackable on: after the pack has moved, the start snapshot is the 50 seeded guids, the natural same-wcid creature on a vacated spot is NOT counted, and the combat gate passes', async () => {
+      await withMarker(async () => {
+      const s = dc();
+      const { r, state, onSpot } = fightWorld(s);
+      const g = await gotoScenarioTask(r.page, s, { log: () => undefined });
+      expect(g.arrived).toBe(true);
+      expect(state.fightStarted).toBe(true);
+      const snap = (await snapshotCrowdTask(r.page as any, s))!;
+      expect(snap.members).toHaveLength(50);
+      expect(snap.members.map((m) => m.guid).sort()).toEqual(onSpot.map((o) => o.guid).sort());
+      expect(snap.members.some((m) => m.guid === 0x80000001)).toBe(false);
+      const rec = (engaged: number) => ({ step: { kind: 'base', ablation: null }, probe: { members: 50, engaged, nearestM: 1 }, meters: { 'chat-append': { lines: 9 } } }) as any;
+      expect(judgeCombat([rec(8)], { startCount: snap.members.length, endCount: 50, missing: [], maxMoveM: 9 }, 4, 50).ok).toBe(true);
+      });
+    });
+    it('mutation guard: WITHOUT the pre-fight seeding (memory reset after goto) the first read happens after the pack moved and finds only the 40 that stayed on their spots', async () => {
+      await withMarker(async () => {
+      const s = dc();
+      const { r } = fightWorld(s);
+      await gotoScenarioTask(r.page, s, { log: () => undefined });
+      resetFixedCrowdMemory(s); // what perf-ablate used to do between goto and its first read
+      const snap = (await snapshotCrowdTask(r.page as any, s))!;
+      expect(snap.members.length).toBeLessThan(50);
+      });
+    });
+    it('a pre-fight read that finds fewer than the planned creatures refuses the run BEFORE the fight starts (no @attackable on)', async () => {
+      await withMarker(async () => {
+      const s = dc();
+      const { r } = fightWorld(s);
+      const evaluate = r.page.evaluate;
+      r.page.evaluate = async (js: string) => { const v = await evaluate(js); return js === readPopulationJs() ? { center: null, objects: (v as any).objects.slice(5) } : v; };
+      const g = await gotoScenarioTask(r.page, s, { log: () => undefined });
+      expect(g.arrived).toBe(false);
+      expect(g.realmError).toMatch(/pre-fight crowd read: only 45 of the 50 planned/);
+      expect(out(r.calls)).not.toContain('@attackable on');
+      });
+    });
+  });
   it('the standing density scenario never sends @attackable on or @god (only the reload prep and the realm)', async () => {
     const r = realmWorld({ start: 0, ...t() });
     await gotoScenarioTask(r.page, loadScenario('ml-density-50'), { log: () => undefined });
@@ -450,7 +545,7 @@ describe('density combat: goto starts the fight after the arrival, restore undoe
     expect(out(r.calls)).not.toContain('@god');
     expect(out(r.calls)).not.toContain('@attackable on');
   });
-  it('perf-crowd-restore of a combat density scenario sends @ungod first, then @attackable on and @telerealm 0, enters nothing and deletes nothing', async () => {
+  it('perf-crowd-restore of a combat density scenario leaves the realm FIRST (still god), then @ungod, then @attackable on; enters nothing and deletes nothing', async () => {
     await withMarker(async () => {
       const r = realmWorld({ start: 105, lagWaits: 1 });
       const calls: string[] = [];
@@ -458,7 +553,7 @@ describe('density combat: goto starts the fight after the arrival, restore undoe
       expect(restorable(dc())).toBe(true);
       expect(await restoreSession(r.page, { crowds: ['ml-density-50-combat'], sweep: false, restore: true, home: 'town-noon' }, [dc()], null, deps)).toBe(0);
       expect(calls).toEqual([]);
-      expect(out(r.calls)).toEqual(['@ungod', '@attackable on', '@telerealm 0']);
+      expect(out(r.calls)).toEqual(['@telerealm 0', '@ungod', '@attackable on']);
     });
   });
 });
@@ -1425,13 +1520,13 @@ describe('ml-fight-replay-combat (the same pack, fighting: population.combat, to
         expect(existsSync(marker)).toBe(false);
       }, false);
     });
-    it('a goto of a scenario that does NOT send @god repairs the debt first (@ungod, @attackable on, @telerealm 0), then runs its own commands and removes the marker', async () => {
+    it('a goto of a scenario that does NOT send @god repairs the debt first (leave the realm, then @ungod, then @attackable on), then runs its own commands and removes the marker', async () => {
       await withGodMarker(async (marker) => {
         const r = realmWorld({ start: 1, lagWaits: 1 });
         const s = realmScenario();
         const g = await gotoScenarioTask(r.page, s, { log: () => undefined });
         expect(g.arrived).toBe(true);
-        expect(out(r.calls)).toEqual(['@ungod', '@attackable on', '@telerealm 0', s.teleport]);
+        expect(out(r.calls)).toEqual(['@telerealm 0', '@ungod', '@attackable on', s.teleport]);
         expect(existsSync(marker)).toBe(false);
       });
     });
@@ -1444,7 +1539,7 @@ describe('ml-fight-replay-combat (the same pack, fighting: population.combat, to
         expect(existsSync(marker)).toBe(true);
       });
     });
-    it('both markers owed (RESTORE-OWED and GOD-OWED): one repair sends @ungod, @attackable on, @telerealm 0 and removes RESTORE-OWED; the scenario\'s own @god writes GOD-OWED again', async () => {
+    it('both markers owed and the scenario wants @god: the repair only leaves the realm (no @ungod, and NO @attackable on before the prep\'s @god), removes RESTORE-OWED; the scenario\'s own @god writes GOD-OWED again', async () => {
       await withGodMarker(async (godMarker) => {
         const dir = mkdtempSync(join(tmpdir(), 'owed-'));
         const owed = join(dir, 'RESTORE-OWED'); writeFileSync(owed, 'RESTORE OWED since test\n');
@@ -1452,7 +1547,10 @@ describe('ml-fight-replay-combat (the same pack, fighting: population.combat, to
         try {
           const r = realmWorld({ start: 1, lagWaits: 1 });
           await gotoScenarioTask(r.page, realmScenario({ prep: ['@god'] }), { log: () => undefined });
-          expect(out(r.calls).slice(0, 3)).toEqual(['@ungod', '@attackable on', '@telerealm 0']);
+          const o = out(r.calls);
+          expect(o.slice(0, 2)).toEqual(['@telerealm 0', '@god']);
+          expect(o).not.toContain('@ungod');
+          expect(o.indexOf('@god')).toBeLessThan(o.indexOf('@attackable on') === -1 ? Infinity : o.indexOf('@attackable on'));
           expect(existsSync(owed)).toBe(false);
           expect(existsSync(godMarker)).toBe(true);
         } finally { if (prev === undefined) delete process.env.PERF_RESTORE_OWED_FILE; else process.env.PERF_RESTORE_OWED_FILE = prev; }
