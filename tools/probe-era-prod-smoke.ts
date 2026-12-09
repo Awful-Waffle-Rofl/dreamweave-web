@@ -28,7 +28,7 @@ let failed = false;
 const check = (ok: boolean, what: string) => { console.log(`${ok ? 'PASS' : 'FAIL'} ${what}`); if (!ok) failed = true; };
 
 // Deleted at exit, on a signal or a thrown error (tools/lib/temp-profile.ts): it holds a ~1 GB DAT cache.
-const profile = createRunProfile('acjs-prod-smoke-', { tool: 'probe-era-prod-smoke' });
+const profile = createRunProfile('acjs-prod-smoke-', { tool: 'probe-era-prod-smoke', clean: true });
 const ctx = await chromium.launchPersistentContext(profile.dir, { args: SWIFTSHADER_ARGS, viewport: { width: 1280, height: 720 } });
 profile.setCloser(() => ctx.close());
 const page = ctx.pages()[0] ?? await ctx.newPage();

@@ -37,7 +37,7 @@ async function waitLine(page: Page, re: RegExp, ms: number): Promise<{ text: str
 
 async function main(): Promise<void> {
   mkdirSync(OUT, { recursive: true });
-  const admin = await enterWorld({ consoleFilter: /Allegiance/, url: gameUrl({ cb: 'alg-admin', env: { ...process.env, AC_ACCOUNT: 'testacjs', AC_PASSWORD: 'testacjs' } }) } as never);
+  const admin = await enterWorld({ clean: true, consoleFilter: /Allegiance/, url: gameUrl({ cb: 'alg-admin', env: { ...process.env, AC_ACCOUNT: 'testacjs', AC_PASSWORD: 'testacjs' } }) } as never);
   await admin.page.waitForTimeout(3000);
   await adminCommand(admin.page, '@teleloc 0xA9B40019 [85.0 20.5 94.0] 1 0 0 0');
   await admin.page.waitForTimeout(6000);
@@ -45,7 +45,7 @@ async function main(): Promise<void> {
   await admin.page.evaluate('window.__ac.gameUI.callbacks.onCharacterOptionToggle?.(0x18, true)');
   const patronGuid = await admin.page.evaluate('window.__ac.charGuid') as number;
 
-  let guest = await enterWorld({ createCharacter: GUEST_NAME, consoleFilter: /Allegiance/, url: guestUrl('alg-guest') } as never);
+  let guest = await enterWorld({ clean: true, createCharacter: GUEST_NAME, consoleFilter: /Allegiance/, url: guestUrl('alg-guest') } as never);
   await guest.page.waitForTimeout(3000);
   const guestGuid = await guest.page.evaluate('window.__ac.charGuid') as number;
   await adminCommand(admin.page, `@teletome ${GUEST_NAME}`);
@@ -69,7 +69,7 @@ async function main(): Promise<void> {
 
   // Login → "Obsprobe is logged in."
   await admin.page.waitForTimeout(8000);
-  guest = await enterWorld({ url: guestUrl('alg-guest2') } as never);
+  guest = await enterWorld({ clean: true, url: guestUrl('alg-guest2') } as never);
   const inn = await waitLine(admin.page, new RegExp(`^${GUEST_NAME} is logged in\\.$`), 30_000);
   console.log('login line:', JSON.stringify(inn));
   await shot(admin.page, `${OUT}/logged-in.png`);

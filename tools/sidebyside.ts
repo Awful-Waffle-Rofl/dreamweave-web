@@ -207,7 +207,7 @@ async function chargenTo(page: Page, base: number, target: number): Promise<void
 async function captureLive(rows: SideBySideScene[], args: SideBySideArgs): Promise<void> {
   const pre = rows.filter((r) => r.stage !== 'world').sort((x, y) => (x.stage === 'charselect' ? -1 : 0) - (y.stage === 'charselect' ? -1 : 0) || (x.chargenPage ?? 0) - (y.chargenPage ?? 0));
   const world = rows.filter((r) => r.stage === 'world');
-  const { browser, page } = await openSession({ ...sessionArgs(), consoleFilter: /\[AC\] (ACE|CharacterError)|pageerror/ });
+  const { browser, page } = await openSession({ clean: true, ...sessionArgs(), consoleFilter: /\[AC\] (ACE|CharacterError)|pageerror/ });
   const log = (s: string): void => console.log(`[sidebyside] ${s}`);
   try {
     if (pre.length) {

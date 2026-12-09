@@ -32,7 +32,7 @@ const t0 = Date.now();
 const stamp = () => ((Date.now() - t0) / 1000).toFixed(1) + 's';
 if (!url) { console.error('--url required'); process.exit(2); }
 
-const profile = createRunProfile('profile-at-', { tool: 'profile-at' });
+const profile = createRunProfile('profile-at-', { tool: 'profile-at', clean: true });
 const ctx = await chromium.launchPersistentContext(profile.dir, { headless: true, channel: 'chromium', args: GPU_ARGS, viewport: { ...DEFAULT_VIEWPORT } });
 profile.setCloser(() => ctx.close());
 try {

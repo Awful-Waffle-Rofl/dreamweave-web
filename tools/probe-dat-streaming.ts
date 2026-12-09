@@ -117,7 +117,7 @@ async function session(label: string, ctx: Awaited<ReturnType<typeof chromium.la
 async function main(): Promise<void> {
   mkdirSync(OUT, { recursive: true });
   // Deleted when the probe ends, on a signal or a crash (tools/lib/temp-profile.ts): it holds the OPFS DAT cache.
-  const profile = createRunProfile('acjs-stream-probe-', { tool: 'probe-dat-streaming' });
+  const profile = createRunProfile('acjs-stream-probe-', { tool: 'probe-dat-streaming', clean: true });
   const ctx = await chromium.launchPersistentContext(profile.dir, { headless: true, viewport: DEFAULT_VIEWPORT,
     ...(GPU ? { channel: 'chromium', args: GPU_ARGS } : { args: SWIFTSHADER_ARGS,
       // Cloud containers: the remote Chromium build.

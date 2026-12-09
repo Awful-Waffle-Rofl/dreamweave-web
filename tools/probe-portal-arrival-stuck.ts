@@ -9,7 +9,7 @@
  *
  *   BASE=http://localhost:3471/ ACCT=testacjs3 npx tsx tools/probe-portal-arrival-stuck.ts [walkin|teleloc]
  *
- * Its own deleted-at-exit browser profile (createRunProfile); deletes its spawns.
+ * The persistent profile of AC_BROWSER_PROFILE_DIR when set, else its own deleted-at-exit browser profile (createRunProfile); deletes its spawns.
  * Never run it on testacjs.
  */
 import { chromium } from 'playwright';

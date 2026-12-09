@@ -586,6 +586,8 @@ export function buildAutoplayReport(inp: AutoplayReportInput) {
 export interface HitchReportBase {
   startedAt: string;
   renderer: unknown;
+  /** How the browser profile was provided (`persistent` | `temp` | `attached`): a mode only, never a path (the repo is public). Warm and cold profiles measure differently. */
+  profile?: { mode: 'persistent' | 'temp' | 'attached' };
   invalid: { reason: string; kind?: string; stops?: string[] } | null;
   measureWindow: unknown; sessionEvents: unknown; loginCompleteTimeouts: unknown; phaseAttribution: unknown; frameAttribution: unknown; profileMapping: unknown;
   profileClockOffsetMs: unknown; endTimeInBracket: unknown; profileSamplesClamped: unknown; profilerStartMs: unknown; settleMs: unknown; startBracket: unknown;
@@ -595,7 +597,7 @@ export interface HitchReportBase {
 }
 
 /** The hitch report object (what hitch-probe writes), with the auto-play keys added only when a mode was requested. Every base key is written out here, so a dropped one shows in a test. */
-export function assembleHitchReport<R>(p: HitchReportBase, mode: AutoplayLabel | null, reports: R) {
+export function assembleHitchReport<R>(p: HitchReportBase, mode: AutoplayLabel | null, reports: R, requiredState?: unknown) {
   const base: HitchReportBase = {
     startedAt: p.startedAt, renderer: p.renderer, invalid: p.invalid, measureWindow: p.measureWindow, sessionEvents: p.sessionEvents, loginCompleteTimeouts: p.loginCompleteTimeouts,
     phaseAttribution: p.phaseAttribution, frameAttribution: p.frameAttribution, profileMapping: p.profileMapping, profileClockOffsetMs: p.profileClockOffsetMs,
@@ -605,5 +607,7 @@ export function assembleHitchReport<R>(p: HitchReportBase, mode: AutoplayLabel |
     arrive: p.arrive, arriveCadence: p.arriveCadence, arriveCoveredCadence: p.arriveCoveredCadence, coverSplit: p.coverSplit, path: p.path, longTasks: p.longTasks,
     report: p.report, progs: p.progs,
   };
-  return withAutoplayKeys(base, mode, reports);
+  // `requiredState` ({ before, after, applied }, tools/lib/required-state.ts) only when --require was given, so a run without it keeps exactly the old keys.
+  const withProfile = p.profile ? { ...base, profile: p.profile } : base;
+  return withAutoplayKeys(requiredState === undefined ? withProfile : { ...withProfile, requiredState }, mode, reports);
 }

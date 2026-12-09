@@ -28,7 +28,7 @@ import { createRunProfile } from './lib/temp-profile.js';
 import { shot, waitFor, chatLine, AT_CHAR_SELECT_JS, IN_CHARGEN_JS, IN_WORLD_JS, SWIFTSHADER_ARGS } from './lib/game-session.js';
 const out = process.argv[2]; const base = process.env.BASE ?? 'http://localhost:3021/'; const bridge = process.env.BRIDGE ?? 'ws://localhost:9192';
 // PROFILE=<dir> reuses (and keeps) a warm profile; otherwise a fresh one, deleted at exit / signal / crash.
-const profile = createRunProfile('acjs-infil-', { persistDir: process.env.PROFILE, tool: 'probe-classic-academy-portal' });
+const profile = createRunProfile('acjs-infil-', { persistDir: process.env.PROFILE, tool: 'probe-classic-academy-portal', clean: true }); // cold profile unless PROFILE is given (the components check needs a cold one)
 const browser = await chromium.launchPersistentContext(profile.dir, { args: SWIFTSHADER_ARGS, viewport: { width: 1280, height: 720 } });
 profile.setCloser(() => browser.close());
 const page = browser.pages()[0] ?? await browser.newPage();

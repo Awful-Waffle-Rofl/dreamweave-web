@@ -444,7 +444,7 @@ async function main(): Promise<void> {
   if (!process.env.AC_FIRST_HOUR_ACCOUNT) {
     // A new account has no characters, so the client lands on character
     // creation, not select: either screen means the login (and the account) exists.
-    const { browser, page: p } = await openSession();
+    const { browser, page: p } = await openSession({ clean: true });
     await p.goto(url(false), { waitUntil: 'domcontentloaded' });
     const ok = await waitFor(p, `(${AT_CHAR_SELECT_JS}) || (${IN_CHARGEN_JS})`, { timeoutMs: 120_000 } as never);
     await browser.close();
@@ -453,7 +453,7 @@ async function main(): Promise<void> {
     const lvl = mysql(`SELECT accessLevel FROM ace_auth.account WHERE accountName = '${ACCOUNT}'`);
     if (lvl !== '0') throw new Error(`account ${ACCOUNT} accessLevel is ${JSON.stringify(lvl)}, not 0`);
   }
-  const s = await enterWorld({ url: url(true), createCharacter: CHAR, settleMs: 8000, consoleFilter: /Use refused|Use suppressed|ViewContents|refus|PutItem|InventoryPut|Put \(|pickup|Pickup|WeenieError|inventory request/i } as never);
+  const s = await enterWorld({ clean: true, url: url(true), createCharacter: CHAR, settleMs: 8000, consoleFilter: /Use refused|Use suppressed|ViewContents|refus|PutItem|InventoryPut|Put \(|pickup|Pickup|WeenieError|inventory request/i } as never);
   page = s.page;
   try {
     if (process.env.AC_FIRST_HOUR_ONLY === 'death') throw new Blocked('skipped to the death check');
