@@ -13,7 +13,7 @@ import { TIER_ROWS } from '../packages/renderer/src/dreamweave/gfx/qualityTiers.
 import { presetEffects } from '../packages/renderer/src/dreamweave/gfx/GfxSettings.ts';
 import { acHeadingFromQuaternion } from '../packages/renderer/src/scene/AcHeading.ts';
 import {
-  SCENARIO_DIR, SETS_FILE, BOOM_RETRY_ATTEMPTS, BOOM_RETRY_INTERVAL_MS, applyPinsJs, boomShort, rezoomJs, applyPinsTask, gotoScenarioTask, judgePins, parseTeleport, readPinsJs, readPinsTask, listScenarioNames, loadScenario, loadSet, needsLocalOnly, parseScenario, readSets, quatForCompass,
+  SCENARIO_DIR, SETS_FILE, BOOM_RETRY_ATTEMPTS, BOOM_RETRY_INTERVAL_MS, applyPinsJs, boomShort, rezoomJs, applyPinsTask, gotoFailureText, gotoScenarioTask, judgePins, parseTeleport, readPinsJs, readPinsTask, listScenarioNames, loadScenario, loadSet, needsLocalOnly, parseScenario, readSets, quatForCompass,
   serializeScenario, telelocFor, validateScenario, yawForCompass, type PerfScenario, type PinState,
 } from '../tools/lib/perf-scenario.ts';
 import { crowdScenarioFiles } from '../tools/gen-crowd-scenarios.ts';
@@ -529,6 +529,25 @@ describe('density combat: goto starts the fight after the arrival, restore undoe
       const evaluate = r.page.evaluate;
       r.page.evaluate = async (js: string) => { const v = await evaluate(js); return js === readPopulationJs() ? { center: null, objects: (v as any).objects.slice(drop) } : v; };
     };
+    it('the seed wait stops one settled read after a tolerated shortfall (3 of 100 missing costs 1 wait, not 10), waits the full time for a shortfall beyond the tolerance, and does not wait when nothing is missing', async () => {
+      await withMarker(async () => {
+        const count = async (n: number, drop: number): Promise<number> => {
+          const s = loadScenario(`ml-density-${n}-combat`);
+          const { r } = fightWorld(s);
+          dropFirst(r, drop);
+          let seedWaits = 0; let started = false;
+          const wait = r.page.waitForTimeout;
+          r.page.waitForTimeout = async (ms: number) => { if (!started && ms === 1000) seedWaits++; return wait(ms); };
+          const send = r.w.win.acDebug.sendChat;
+          r.w.win.acDebug.sendChat = (m: string) => { if (m === '@attackable on') started = true; send(m); };
+          await gotoScenarioTask(r.page, s, { log: () => undefined });
+          return seedWaits;
+        };
+        const arrivalWaits = await count(100, 0); // the 1 s waits that are NOT the seed wait (the arrival poll)
+        expect((await count(100, 3)) - arrivalWaits).toBe(1);
+        expect((await count(100, 4)) - arrivalWaits).toBe(10);
+      });
+    });
     it('the tolerated shortfall at the boundary (100 planned: 3 missing proceeds with the empty spots logged, 4 refuses with its own text; 50 planned: 1 proceeds, 2 refuses)', async () => {
       await withMarker(async () => {
         expect(loadScenario('ml-density-100-combat').teleport).toBe(dc().teleport);
@@ -1478,10 +1497,18 @@ describe('ml-fight-replay-combat (the same pack, fighting: population.combat, to
     expect(calls).toEqual([]);
     expect(sends(r.calls).filter((c) => c !== '@realm')).toEqual(['@attackable on', '@telerealm 0']);
   });
-  it('restoreRealmTask: a `before` list goes first, in order; an unset list changes nothing', async () => {
-    const r = realmWorld({ start: 0 });
-    await restoreRealmTask(r.page, { before: ['@ungod'] });
-    expect(sends(r.calls).filter((c) => c !== '@realm')).toEqual(['@ungod', '@attackable on']);
+  it('restoreRealmTask: an `afterRealm` list goes after the realm is confirmed and before @attackable on; an unset list changes nothing', async () => {
+    const r = realmWorld({ start: 1, lagWaits: 1 });
+    await restoreRealmTask(r.page, { afterRealm: ['@ungod'] });
+    expect(sends(r.calls).filter((c) => c !== '@realm')).toEqual(['@telerealm 0', '@ungod', '@attackable on']);
+    const r2 = realmWorld({ start: 0 });
+    await restoreRealmTask(r2.page);
+    expect(sends(r2.calls).filter((c) => c !== '@realm')).toEqual(['@attackable on']);
+  });
+  it('gotoFailureText: a refusal prints its own text and never "the realm could not be entered"; a realm error and a missed teleport keep theirs', () => {
+    expect(gotoFailureText({ refusal: 'pre-fight crowd read: only 96 of 100' })).toBe('pre-fight crowd read: only 96 of 100');
+    expect(gotoFailureText({ realmError: 'x' })).toBe('the realm could not be entered: x');
+    expect(gotoFailureText({})).toMatch(/never reached its target/);
   });
   it('the combat scenario needs the local server like every spawning scenario (needsLocalOnly)', () => {
     expect(needsLocalOnly(combat())).toBe(true);

@@ -60,7 +60,7 @@ export interface RestoreDeps {
 /**
  * The work of one restore login, on a page that is already in the world. Order: the loopback check on the page (before any command, with or without a crowd: the
  * restore alone sends admin commands too), then each crowd removal, each in its own try/catch (a crowd that cannot be removed is logged and makes the exit non-zero, and
- * the next one still runs), then, with `--restore`, ALWAYS `@attackable on` and `@telerealm 0`: the restore is the last thing done whatever the removals did (except after a CrowdTargetError: the page stopped being local, so nothing more is sent to it). Returns the exit code
+ * the next one still runs), then, with `--restore`, ALWAYS `@telerealm 0` and `@attackable on` (and, when the character may be a god, `@ungod` AFTER the realm is left: see below): the restore is the last thing done whatever the removals did (except after a CrowdTargetError: the page stopped being local, so nothing more is sent to it). Returns the exit code
  * (0 all done, 3 something was not).
  */
 export async function restoreSession(page: PerfPage, o: RestoreOptions, scenarios: readonly PerfScenario[], home: PerfScenario | null, d: RestoreDeps): Promise<number> {
@@ -86,7 +86,7 @@ export async function restoreSession(page: PerfPage, o: RestoreOptions, scenario
     }
   } finally {
     if (o.restore && !notLocal) {
-      // `@ungod` goes first, before the usual `@attackable on` and realm 0, whenever the character may be a god: the GOD-OWED marker (a goto of a combat scenario writes it before it sends `@god`,
+      // `@ungod` comes AFTER the realm is left (and before `@attackable on`; the character stays god while it may stand amid an awake pack), whenever the character may be a god: the GOD-OWED marker (a goto of a combat scenario writes it before it sends `@god`,
       // whatever `--crowd` name this restore was given: the combat and standing replays share one ledger) or a combat scenario in the list. Read AFTER the removals, whose goto may have sent `@god`.
       const godMarker = godOwedPath();
       const godOwed = existsSync(godMarker) || scenarios.some((s) => s.population.combat === true);

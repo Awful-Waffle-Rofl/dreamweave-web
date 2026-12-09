@@ -706,6 +706,11 @@ export const GOTO_TIER_SETTLE_TIMEOUT_MS = 60_000;
 /** Frames pass between the last write and the judging read. */
 export const GOTO_FRAMES_MS = 500;
 
+/** What to print when goto did not arrive: a refusal after the arrival (its own text), the realm that could not be entered, or the teleport that never landed. One copy for every caller (four had drifted). */
+export function gotoFailureText(went: Pick<GotoResult, 'refusal' | 'realmError'>): string {
+  return went.refusal ?? (went.realmError ? `the realm could not be entered: ${went.realmError}` : 'the teleport never reached its target cell and position');
+}
+
 export interface GotoResult {
   arrived: boolean; report: PinReport | null;
   /** Why the run stopped before the teleport: the scenario's realm could not be entered or confirmed (arrived is false, nothing past the realm switch ran). */
@@ -842,7 +847,13 @@ async function gotoScenarioInner(
     const { readPopulationTask } = await import('./population.ts');
     let seeded = cs.seedFixedCrowdMemory(s, (await readPopulationTask(page)).objects);
     const tol = cs.maxMissingPlanned(seeded.planned ?? 0);
-    for (let waited = 0; (seeded.planned ?? 0) - seeded.members.length > 0 && waited < FIXED_SEED_WAIT_MS; waited += 1000) {
+    // Wait while creatures are still streaming in: stop at once when none is missing, or when the shortfall is within the tolerance and the next read (a second later) found the same count (settled), so a
+    // run with 1-3 permanently empty spots costs one extra second, not the whole FIXED_SEED_WAIT_MS. A shortfall beyond the tolerance keeps waiting the full time before it refuses.
+    let prevMissing = -1;
+    for (let waited = 0; waited < FIXED_SEED_WAIT_MS; waited += 1000) {
+      const miss = (seeded.planned ?? 0) - seeded.members.length;
+      if (miss <= 0 || (miss <= tol && miss === prevMissing)) break;
+      prevMissing = miss;
       await page.waitForTimeout(1000);
       seeded = cs.seedFixedCrowdMemory(s, (await readPopulationTask(page)).objects);
     }

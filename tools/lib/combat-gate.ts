@@ -22,8 +22,12 @@ export interface CombatSnapshot { members: ReadonlyArray<{ x: number; z: number 
 /** The part of crowd-spawn's StationarityVerdict the gate records. */
 export interface CombatStanding { maxMoveM: number; startCount: number; endCount: number; missing: readonly number[] }
 
-/** The same tolerance as crowd-spawn's maxMissingPlanned (kept here so this file stays free of crowd-spawn): max(1, floor(3 percent)) planned creatures may be missing. */
-export const combatMaxMissing = (planned: number): number => Math.max(1, Math.floor(planned * 0.03));
+/**
+ * The same tolerance as crowd-spawn's maxMissingPlanned (kept here so this file stays free of crowd-spawn): max(1, floor(3 percent)) expected creatures may be missing.
+ * Owner ruling 2026-12-09: about 2 percent missing does NOT invalidate a run. The ruling is GENERAL, not density-only, so it applies to every combat scenario with an expected count, spawn crowds included
+ * (tests/verify-perf-ablate.ts pins that on purpose: 6 of 7 passes, 5 of 7 refuses).
+ */
+export const combatMaxMissing = (planned: number): number => Math.max(1, Math.floor((planned * 3) / 100));
 
 export const COMBAT_PREP: readonly string[] = ['@attackable off', '@god'];
 export const COMBAT_START: readonly string[] = ['@attackable on'];

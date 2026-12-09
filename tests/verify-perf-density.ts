@@ -482,6 +482,7 @@ describe('the density combat scenarios (ml-density-<N>-combat, N = 50, 100, 120)
 describe('the tolerated shortfall of density creatures (owner ruling 2026-12-09: max(1, floor(3 percent)) missing is not an invalid run)', () => {
   it('maxMissingPlanned: 1 for 30 and 50, 3 for 100 and 120; the combat gate has the same numbers', () => {
     expect([30, 50, 100, 120].map(maxMissingPlanned)).toEqual([1, 1, 3, 3]);
+    expect([34, 66, 99, 120].map(maxMissingPlanned)).toEqual([1, 1, 2, 3]); // floor(3 percent): 1.02, 1.98, 2.97, 3.6
     expect([30, 50, 100, 120].map(combatMaxMissing)).toEqual([1, 1, 3, 3]);
   });
   const sc = (n: number): PerfScenario => loadScenario(`ml-density-${n}`);
@@ -502,6 +503,12 @@ describe('the tolerated shortfall of density creatures (owner ruling 2026-12-09:
     const w = judgeStationarity(bad, bad);
     expect(w.stationary).toBe(false);
     expect(w.reasons.join(' ')).toMatch(/only 96 of the 100 planned.*more than the 3 missing/);
+  });
+  it('120 planned: 3 missing passes, 4 refuse (floor(3.6) = 3)', () => {
+    const s = sc(120);
+    const three = fixedCrowdSnapshotOf(s, world(s, 3).objs), four = fixedCrowdSnapshotOf(s, world(s, 4).objs);
+    expect(judgeStationarity(three, three).stationary).toBe(true);
+    expect(judgeStationarity(four, four).stationary).toBe(false);
   });
   it('50 planned: 1 missing passes, 2 refuse (floor(3 percent) is 1)', () => {
     const s = sc(50);

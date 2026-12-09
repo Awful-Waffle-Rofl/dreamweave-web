@@ -43,7 +43,7 @@ import { settleAndGate, type Fingerprint, type SettleGateResult } from './lib/po
 import { CrowdSpawnError, CrowdTargetError, assertLocalCrowdTarget, cleanupCrowdIfAny, judgeStationarity, describeEmptySpots, maxMissingPlanned, scenarioOrigin, snapshotCrowdTask, type CrowdSnapshot, type StationarityVerdict } from './lib/crowd-spawn.ts';
 import { COMBAT_ENGAGE_M, judgeCombat, probeCombat, type CombatVerdict } from './lib/combat-gate.ts';
 import { CHAT_METER } from './lib/ablations.ts';
-import { gotoScenarioTask, needsLocalOnly, loadScenario, readPinsTask, type GotoResult, type PerfPage, type PerfScenario, type PinCheck, type PinReport } from './lib/perf-scenario.ts';
+import { gotoFailureText, gotoScenarioTask, needsLocalOnly, loadScenario, readPinsTask, type GotoResult, type PerfPage, type PerfScenario, type PinCheck, type PinReport } from './lib/perf-scenario.ts';
 
 export const DEFAULT_RUNS_DIR = join(homedir(), 'perf-lab', 'runs');
 export const DEFAULT_SLICES = 8;
@@ -312,7 +312,7 @@ async function sessionBody(opts: AblateOptions, deps: PerfAblateDeps, scenario: 
     throw e;
   }
   const { arrived, report } = went;
-  if (!arrived || !report) { deps.log(`[perf-ablate] ${scenario.name}: ${went.refusal ?? (went.realmError ? `the realm could not be entered: ${went.realmError}` : 'the teleport never reached its target cell and position')}`); return { result: null, exitCode: EXIT_REFUSED }; }
+  if (!arrived || !report) { deps.log(`[perf-ablate] ${scenario.name}: ${gotoFailureText(went)}`); return { result: null, exitCode: EXIT_REFUSED }; }
   for (const c of report.checks.filter((x) => !x.ok)) deps.log(`[perf-ablate] pin FAIL ${c.pin}: want ${JSON.stringify(c.want)} got ${JSON.stringify(c.got)}`);
   if (!report.held) { deps.log(`[perf-ablate] ${scenario.name}: a pin did not hold`); return { result: null, exitCode: EXIT_REFUSED }; }
   // Read again now that the teleport, the pins and the tier settle are done: the canvas size and pixel ratio can change with them (the tier rows, a resize).

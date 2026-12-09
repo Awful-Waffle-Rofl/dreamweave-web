@@ -1266,6 +1266,21 @@ describe('perf-ablate CLI', () => {
     expect(logs.join('\n')).toMatch(/crowd stationarity gate armed: 2 member\(s\)/);
     expect(logs.join('\n')).toMatch(/crowd stationarity: stationary \(2 member\(s\)/);
   });
+  it('a STANDING density crowd with a tolerated shortfall (97 of 100): exit 0, the log names the empty spots, and ablate.json carries found/planned/emptySpots; 4 missing refuses', async () => {
+    const empty = [0, 1, 2].map((i) => ({ index: i, wcid: 1008454, x: 10 + i, z: 20 }));
+    const mk = (n: number, empties: typeof empty): CrowdSnapshot => ({ members: Array.from({ length: n }, (_, i) => member(100 + i, i, 5)), posHash: 'h' + n, planned: 100, emptySpots: empties });
+    const w = createFakeWorld(FULL_WORLD);
+    const { d, logs } = crowdDeps(w, [mk(97, empty), mk(97, empty)]);
+    const r = await runAblate(opts(), d);
+    expect(r.exitCode).toBe(0);
+    expect(r.result!.crowd).toMatchObject({ stationary: true, found: 97, planned: 100 });
+    expect(r.result!.crowd!.emptySpots!.map((e) => e.index)).toEqual([0, 1, 2]);
+    expect(logs.join('\n')).toMatch(/97 of the 100 planned creatures found \(3 missing, at most 3 tolerated\)\. Empty spots: #0 wcid 1008454 at \(10\.00, 20\.00\); #1 .*#2 /);
+    const w2 = createFakeWorld(FULL_WORLD);
+    const bad = await runAblate(opts(), crowdDeps(w2, [mk(96, [...empty, { index: 3, wcid: 1008454, x: 13, z: 20 }]), mk(96, empty)]).d);
+    expect(bad.exitCode).toBe(3);
+    expect(bad.result!.crowd!.reasons.join(' ')).toMatch(/only 96 of the 100 planned.*more than the 3 missing/);
+  });
   it('a crowd member that walked 3 m during the run makes the run UNTRUSTED: exit 3 (EXIT_REFUSED), the result still carries the rows and names the member', async () => {
     const w = createFakeWorld(FULL_WORLD);
     const { d, logs } = crowdDeps(w, [crowdSnap([member(1, 10, 10), member(2, 20, 10)]), crowdSnap([member(1, 10, 10), member(2, 23, 10)])]);
@@ -1408,13 +1423,13 @@ describe('perf-ablate CLI', () => {
       expect(v.reasons.join('\n')).toMatch(/1 slice\(s\) read fewer than the 10 members/);
       expect(judgeCombat([rec(10), rec(10)], { maxMoveM: 3, startCount: 10, endCount: 10, missing: [] }).ok).toBe(true);
     });
-    it('an EMPTY crowd at the start refuses (nothing to fight), and so does a start count that is not the scenario\'s expected crowd size', async () => {
+    it('an EMPTY crowd at the start refuses (nothing to fight); a start count short of the expected crowd size by more than max(1, floor(3 percent)) refuses, and the owner\'s general ~2 percent tolerance (2026-12-09, spawn crowds included) lets 1 missing of 7 pass', async () => {
       const w = createFakeWorld(FIGHTING);
       const empty = withCombat(w, [crowdSnap([])]);
       const r = await runAblate(opts(), empty.d);
       expect(r.exitCode).toBe(EXIT_REFUSED);
       expect(r.result!.combat!.reasons.join('\n')).toMatch(/the crowd was empty at the start/);
-      const sized = { ...combatScenario, population: { ...(combatScenario as any).population, expect: { radiusM: 60, byWcid: { '1': 4, '2': 3 }, tolerancePct: 0 } } } as unknown as PerfScenario; // expects 7: 1 missing is tolerated, 2 are not
+      const sized = { ...combatScenario, population: { ...(combatScenario as any).population, expect: { radiusM: 60, byWcid: { '1': 4, '2': 3 }, tolerancePct: 0 } } } as unknown as PerfScenario; // expects 7: by the owner\'s general ruling (not density-only) 1 missing is tolerated, 2 are not
       const w2 = createFakeWorld(FIGHTING);
       const r2 = await runAblate(opts(), withCombat(w2, [crowdSnap(pack(5, 2))], { loadScenario: () => sized }).d);
       expect(r2.exitCode).toBe(EXIT_REFUSED);

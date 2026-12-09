@@ -726,7 +726,7 @@ export interface EmptySpot { index: number; wcid: number; x: number; z: number }
  * How many planned density creatures may be missing without invalidating a run (owner ruling 2026-12-09: about 2 percent missing is the world content's own state, not a broken run):
  * max(1, floor(3 percent of the plan)): 1 for 50, 3 for 100 and 120. More than that refuses (the realm is not the one the plan describes).
  */
-export function maxMissingPlanned(planned: number): number { return Math.max(1, Math.floor(planned * 0.03)); }
+export function maxMissingPlanned(planned: number): number { return Math.max(1, Math.floor((planned * 3) / 100)); }
 
 /** `index (wcid W at x, z)` for a log line. */
 export function describeEmptySpots(spots: readonly EmptySpot[]): string { return spots.map((e) => `#${e.index} wcid ${e.wcid} at (${e.x.toFixed(2)}, ${e.z.toFixed(2)})`).join('; '); }
