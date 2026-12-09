@@ -15,6 +15,8 @@ export interface GridEntry {
   seq: number;
   /** Grid cells this entry is filed under (null = unbounded, always returned). */
   gridCells: number[] | null;
+  /** The last queryBox that collected this entry: how one filed under several cells is told apart from a new one. `insert` starts it at 0, queryBox writes it. */
+  queryStamp?: number;
 }
 
 /** Grid pitch: one outdoor land cell (LandDefs square_length 24 m). */
@@ -27,6 +29,13 @@ function cellKey(ix: number, iz: number): number {
   return (ix + KEY_OFFSET) * 65536 + (iz + KEY_OFFSET);
 }
 
+/**
+ * The stamp of the latest queryBox, across every grid: a query stamps each entry it collects, and an entry already carrying
+ * its stamp is one it has met under another cell. One counter for all grids so an entry filed in two of them is never
+ * mistaken for already seen. A query runs start to finish without calling out, so two never overlap.
+ */
+let latestQueryStamp = 0;
+
 export class CollisionGrid<T extends GridEntry> {
   private readonly grid = new Map<number, Set<T>>();
   private readonly unbounded = new Set<T>();
@@ -36,6 +45,8 @@ export class CollisionGrid<T extends GridEntry> {
   /** File `entry` under the cells its XZ disc (cx, cz, radius) touches; non-finite discs are unbounded. */
   insert(entry: T, cx: number, cz: number, radius: number): void {
     this.remove(entry);
+    // Every entry gets the field here, with the others, so no entry changes shape the first time a query stamps it.
+    if (entry.queryStamp === undefined) entry.queryStamp = 0;
     if (!Number.isFinite(cx) || !Number.isFinite(cz) || !Number.isFinite(radius) || radius < 0) {
       entry.gridCells = null;
       this.unbounded.add(entry);
@@ -72,9 +83,19 @@ export class CollisionGrid<T extends GridEntry> {
     entry.gridCells = [];
   }
 
-  /** Entries whose cells touch the XZ box [xMin,xMax]×[zMin,zMax], in registration order. */
+  /**
+   * Entries whose cells touch the XZ box [xMin,xMax]×[zMin,zMax], in registration order, each once, in a new array the caller
+   * may keep or change.
+   *
+   * This is the hottest call of a collision query (a Patrol replay spent 21% of its self time here), so it allocates only the
+   * answer: no Set, no spread, no comparator closure unless the order needs fixing. It collects in the order the old Set did
+   * (the unbounded entries, then each cell's entries in cell order, an entry at its first sighting) and sorts by `seq` only
+   * when that order is not already non-decreasing; Array.sort is stable, so equal `seq` keep that collection order either way.
+   */
   queryBox(xMin: number, xMax: number, zMin: number, zMax: number): T[] {
-    const out = new Set<T>(this.unbounded);
+    const stamp = ++latestQueryStamp;
+    const out: T[] = [];
+    for (const e of this.unbounded) { e.queryStamp = stamp; out.push(e); }
     const x0 = Math.floor(xMin / this.size);
     const x1 = Math.floor(xMax / this.size);
     const z0 = Math.floor(zMin / this.size);
@@ -82,10 +103,13 @@ export class CollisionGrid<T extends GridEntry> {
     for (let ix = x0; ix <= x1; ix++) {
       for (let iz = z0; iz <= z1; iz++) {
         const set = this.grid.get(cellKey(ix, iz));
-        if (set) for (const e of set) out.add(e);
+        if (set) for (const e of set) if (e.queryStamp !== stamp) { e.queryStamp = stamp; out.push(e); }
       }
     }
-    return [...out].sort((a, b) => a.seq - b.seq);
+    for (let i = 1; i < out.length; i++) {
+      if (out[i - 1].seq > out[i].seq) return out.sort((a, b) => a.seq - b.seq);
+    }
+    return out;
   }
 
   /** Entries whose cells touch the XZ disc (x, z, radius), in registration order. */
