@@ -11,12 +11,16 @@
  * network worker, a random id written to localStorage and a trace id on the
  * relay URL.
  *
+ * (One exception since the web telemetry work: a DreamWeave page whose config.json says `"telemetry": true` and which has NOT asked for
+ * `?diag=1` runs the LIGHT world reporter, which sends one `first_minute` event through its own gate, worldTelemetryAllowed(). It builds
+ * none of the collectors below; see reporterMode().)
+ *
  * diagnosticsOn() is the one switch for that collection:
  *   - upstream (webAC edition): always true, so upstream behaviour is unchanged;
  *   - DreamWeave: false, unless the page URL carries `?diag=1`. That works on a
  *     DEPLOYED page (it is not one of the URL overrides, config/urlOverrides.ts):
  *     it opens no connection and sends nothing, because every transport stays
- *     behind telemetryAllowed(). What the reporters would have sent is written to
+ *     behind telemetryAllowed() (a `?diag=1` page runs the full reporters, never the light one, so it sends nothing either). What the reporters would have sent is written to
  *     the console instead, one `[dw-diag]` line per event (diagnosticLine).
  *
  * What it never turns off: error capture (ErrorReporter), the network counters,
@@ -74,9 +78,6 @@ function modeOf(dreamweave: boolean, worldTelemetry: boolean, diag: boolean): Re
 export function reporterMode(): ReporterMode {
   return modeOf(isDreamWeave(), worldTelemetryAllowed(), pageParam);
 }
-
-/** True when the light reporter is the one to build. */
-export function lightTelemetryOn(): boolean { return reporterMode() === 'light'; }
 
 /** THE diagnostics switch: the edition as it stands now, and the page's `?diag=1` as it was at load. */
 export function diagnosticsOn(): boolean {

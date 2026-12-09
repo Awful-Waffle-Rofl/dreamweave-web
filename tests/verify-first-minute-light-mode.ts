@@ -9,7 +9,7 @@ import { describe, it, expect, vi, afterEach } from 'vitest';
 import {
   WorldReporter, LIGHT_FIRST_MINUTE_KEYS, LIGHT_SOURCES, type WorldEvent, type HandlerCostMeter,
 } from '../packages/renderer/src/telemetry/WorldReporter';
-import { FRAME_PHASES } from '../packages/renderer/src/telemetry/MainThreadCost';
+import { FRAME_PHASES, ROUTINE_PHASES } from '../packages/renderer/src/telemetry/MainThreadCost';
 
 const CHROME_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
 
@@ -69,6 +69,28 @@ describe('light mode first_minute', () => {
       browser: 'chrome', browserMajor: 126, os: 'windows',
     });
     for (const s of [...Object.values(g.costly), g.probe, battery]) expect(s).not.toHaveBeenCalled();
+  });
+
+  it('phases and routine parts fed to a light reporter are never summed (the guard at the phase loop, not only the source allowlist)', () => {
+    // The spies above only prove the SOURCE allowlist. The frame phases arrive as an ARGUMENT, so only the guard in frame() keeps them out of the sums.
+    const g = lightRig();
+    g.r.enteredWorld();
+    const routine = new Float64Array(ROUTINE_PHASES.length).fill(1);
+    for (let i = 1; i <= 100; i++) { g.clock.t = i * 20; g.r.frame(g.clock.t, true, 5, phases(), routine); }
+    const inner = g.r as unknown as { phaseSum: number[]; routinePartSum: number[]; phaseFrames: number; compileSum: number; compileSumAfterCover: number };
+    expect(inner.phaseSum.length).toBe(FRAME_PHASES.length);
+    expect(inner.phaseSum.every((v) => v === 0)).toBe(true);
+    expect(inner.routinePartSum.every((v) => v === 0)).toBe(true);
+    expect([inner.phaseFrames, inner.compileSum, inner.compileSumAfterCover]).toEqual([0, 0, 0]);
+    // control: the same reporter class in full mode DOES sum them, so the zero above is the guard and not an unreachable field
+    const sent: string[] = [];
+    let t = 0;
+    const full = new WorldReporter({ endpoint: 'https://h/relay/client-preworld', build: 'b1', trace: 'abcdef0123456789', era: () => 'eor', server: () => null, now: () => t, send: (_u, b) => { sent.push(b); }, allowed: () => true });
+    full.enteredWorld();
+    for (let i = 1; i <= 100; i++) { t = i * 20; full.frame(t, true, 5, phases(), routine); }
+    const fi = full as unknown as { phaseSum: number[]; phaseFrames: number };
+    expect(fi.phaseFrames).toBe(100);
+    expect(fi.phaseSum.some((v) => v > 0)).toBe(true);
   });
 
   it('the key list is exactly the 43 the contract names, and LIGHT_SOURCES is the allowlist', () => {

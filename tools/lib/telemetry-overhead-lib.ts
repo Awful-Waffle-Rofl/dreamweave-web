@@ -51,8 +51,12 @@ export const READ_AT_MS = 65_000;
 /** A gate run has at least this many pairs and control pairs; a smaller run can fail but never pass. */
 export const MIN_PAIRS = 5;
 export const MIN_CONTROLS = 3;
-/** Common display refresh periods (ms): 120, 60, 30 and 20 Hz. An OFF cadence within VSYNC_NEAR_MS of one is vsync-bound. */
-export const REFRESH_PERIODS_MS = [8.33, 16.67, 33.33, 50] as const;
+/** Common display refresh periods (ms): 240, 165, 144, 120, 100, 90, 75, 60, 50, 30 and 20 Hz. An OFF cadence within VSYNC_NEAR_MS of one is vsync-bound. */
+export const REFRESH_PERIODS_MS = [4.17, 6.06, 6.94, 8.33, 10, 11.11, 13.33, 16.67, 20, 33.33, 50] as const;
+/** The derived period (the OFF arm's fastest intervals) counts a median as on a multiple within this share of the period, at most VSYNC_NEAR_MS. */
+export const DERIVED_NEAR_SHARE = 0.1;
+/** The most multiples of the derived period tried (a median above 12 x the fastest interval is not a locked cadence). */
+export const DERIVED_MAX_MULTIPLE = 12;
 export const VSYNC_NEAR_MS = 1;
 /** A control median band under this (ms) cannot resolve a sub-ms cost on a vsync-bound cadence. */
 export const VSYNC_BAND_MS = 0.05;
@@ -83,7 +87,11 @@ export function schedule(pairs = 5, controls = 3): ScheduleEntry[] {
   return out;
 }
 
-export interface FrameStats { n: number; medianMs: number; p95Ms: number; meanMs: number }
+export interface FrameStats {
+  n: number; medianMs: number; p95Ms: number; meanMs: number;
+  /** The 5th percentile (nearest-rank): the fastest frames, which a display-locked cadence pins to one refresh period. Absent in older data. */
+  p5Ms?: number;
+}
 
 /** Nearest-rank quantile of an ascending array: the value at rank ceil(q * n). */
 function nearestRank(sorted: readonly number[], q: number): number {
@@ -105,9 +113,9 @@ export function frameStats(stamps: readonly number[], enterAt: number, w: { sett
     const dt = b - a;
     if (dt > 0 && dt < GAP_MS) dts.push(dt);
   }
-  if (!dts.length) return { n: 0, medianMs: NaN, p95Ms: NaN, meanMs: NaN };
+  if (!dts.length) return { n: 0, medianMs: NaN, p95Ms: NaN, meanMs: NaN, p5Ms: NaN };
   const sorted = [...dts].sort((x, y) => x - y);
-  return { n: sorted.length, medianMs: nearestRank(sorted, 0.5), p95Ms: nearestRank(sorted, 0.95), meanMs: sorted.reduce((s, x) => s + x, 0) / sorted.length };
+  return { n: sorted.length, medianMs: nearestRank(sorted, 0.5), p95Ms: nearestRank(sorted, 0.95), p5Ms: nearestRank(sorted, 0.05), meanMs: sorted.reduce((s, x) => s + x, 0) / sorted.length };
 }
 
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -129,6 +137,15 @@ export function positiveControl(arm: Arm, posts: readonly unknown[]): string | n
   return null;
 }
 
+/**
+ * Why the pins were not in place when the window opened, or null. `pinsAtMs` is the page time (ms after the world entry) at which the pins were
+ * read back as held; after `w.settleMs` part of the measured window ran with the tier still moving, which is not the scene the arms compare.
+ */
+export function pinsLateReason(pinsAtMs: number, w: { settleMs: number } = WINDOW): string | null {
+  if (Number.isFinite(pinsAtMs) && pinsAtMs <= w.settleMs) return null;
+  return `the pins were confirmed ${Number.isFinite(pinsAtMs) ? `${Math.round(pinsAtMs)} ms after the world entry` : 'at an unknown time'}, after the window opened at ${w.settleMs} ms`;
+}
+
 /** One measured session. `positive` is positiveControl's answer, `invalid` the tool's own reason a session is not a measurement (null = valid). */
 export interface OverheadSession { kind: 'pair' | 'control'; index: number; arm: Arm; stats: FrameStats; positive: string | null; invalid: string | null }
 
@@ -143,6 +160,8 @@ export interface OverheadJudgement {
   bandMedian: number; bandP95: number;
   /** The OFF arm's cadence: mean over every OFF session (pairs and controls) of the median and the p95, ms. Says what the gate was measuring on. */
   offMedianMs: number; offP95Ms: number;
+  /** The OFF arm's fastest-5% interval (mean over OFF sessions), when every OFF session carried one: the derived refresh period. */
+  offP5Ms?: number;
   perPair: PairRow[]; perControl: ControlRow[];
   reasons: string[];
 }
@@ -152,13 +171,21 @@ const f = (n: number): string => (Number.isFinite(n) ? n.toFixed(3) : String(n))
 const mean = (xs: number[]): number => (xs.length ? xs.reduce((s, x) => s + x, 0) / xs.length : NaN);
 const maxOf = (xs: number[]): number => (xs.length ? Math.max(...xs) : NaN);
 
+/** k when `median` is a whole multiple k (1..DERIVED_MAX_MULTIPLE) of `period` within DERIVED_NEAR_SHARE of it (at most VSYNC_NEAR_MS), else null. */
+function multipleOf(median: number, period: number): number | null {
+  if (!(period >= 1) || !Number.isFinite(median)) return null;
+  const k = Math.round(median / period);
+  if (k < 1 || k > DERIVED_MAX_MULTIPLE) return null;
+  return Math.abs(median - k * period) <= Math.min(VSYNC_NEAR_MS, DERIVED_NEAR_SHARE * period) ? k : null;
+}
+
 /**
  * The verdict. dX is the mean over pairs of (ON - OFF); bandX the largest |a - b| over the OFF/OFF control pairs. Checked in this order:
  * 1. INCONCLUSIVE when any positive control failed, any session is invalid or has fewer than MIN_INTERVALS intervals or non-finite stats, a pair or
  *    control is incomplete, or there is no pair or no control: the data cannot be read.
  * 2. FAIL when dMedian > 0.2 or dP95 > 0.5 ms (the absolute limits need no noise floor, so a breach is never hidden by step 3).
- * 3. INCONCLUSIVE when the gate is blind: BOTH bands are 0 (everything locked to vsync), or the OFF median is within VSYNC_NEAR_MS of a refresh multiple
- *    while the median band is under VSYNC_BAND_MS. One band alone at 0 is not blind: that statistic then has to show no increase.
+ * 3. INCONCLUSIVE when the gate is blind: BOTH bands are 0 (everything locked to vsync), or the OFF median is within VSYNC_NEAR_MS of a refresh period on
+ *    the list (REFRESH_PERIODS_MS), or on a multiple of the period the OFF arm's own fastest intervals show (p5), while the median band is under VSYNC_BAND_MS. One band alone at 0 is not blind: that statistic then has to show no increase.
  * 4. Otherwise PASS iff dMedian <= bandMedian and dP95 <= bandP95, else FAIL.
  * Whether the run was big enough to be a gate run (MIN_PAIRS / MIN_CONTROLS) is the caller's business: this function judges the sessions it is given.
  */
@@ -202,9 +229,11 @@ export function judgeOverhead(sessions: readonly OverheadSession[]): OverheadJud
   const bandMedian = maxOf(perControl.map((c) => c.dMedian)), bandP95 = maxOf(perControl.map((c) => c.dP95));
   const offs = sessions.filter((x) => x.arm === 'off' && Number.isFinite(x.stats.medianMs) && Number.isFinite(x.stats.p95Ms));
   const offMedianMs = mean(offs.map((x) => x.stats.medianMs)), offP95Ms = mean(offs.map((x) => x.stats.p95Ms));
+  // The OFF arm's own period estimate: the mean of its fastest-5% intervals, only when EVERY OFF session has one.
+  const offP5Ms = offs.length && offs.every((x) => Number.isFinite(x.stats.p5Ms)) ? mean(offs.map((x) => x.stats.p5Ms as number)) : NaN;
   // A band within float noise of 0 is exactly 0 for the verdict too.
   const bm = bandMedian < ZERO_BAND_MS ? 0 : bandMedian, bp = bandP95 < ZERO_BAND_MS ? 0 : bandP95;
-  const base = { dMedian, dP95, bandMedian: bm, bandP95: bp, offMedianMs, offP95Ms, perPair, perControl };
+  const base = { dMedian, dP95, bandMedian: bm, bandP95: bp, offMedianMs, offP95Ms, ...(Number.isFinite(offP5Ms) ? { offP5Ms } : {}), perPair, perControl };
 
   // 1. A failed control, an invalid or incomplete session: the data cannot be read at all.
   if (problems.length) return { verdict: 'inconclusive', ...base, reasons: problems };
@@ -219,8 +248,14 @@ export function judgeOverhead(sessions: readonly OverheadSession[]): OverheadJud
   const blind: string[] = [];
   if (bm === 0 && bp === 0) blind.push('noise floor is 0 (both control bands are 0): the arms are locked to vsync and the gate cannot see a difference');
   const nearest = REFRESH_PERIODS_MS.reduce((a, b) => (Math.abs(b - offMedianMs) < Math.abs(a - offMedianMs) ? b : a));
-  if (Math.abs(offMedianMs - nearest) <= VSYNC_NEAR_MS && bm < VSYNC_BAND_MS) {
-    blind.push(`frame cadence vsync-bound: cannot see sub-ms cost (OFF median ${f(offMedianMs)} ms is within ${VSYNC_NEAR_MS} ms of the ${nearest} ms refresh and the control median band is ${f(bm)} ms, under ${VSYNC_BAND_MS} ms)`);
+  // Display-bound, by the list of common refresh rates, or by the period the OFF arm's own fastest intervals show (a refresh rate not on the list).
+  const k = Number.isFinite(offP5Ms) ? multipleOf(offMedianMs, offP5Ms) : null;
+  if (bm < VSYNC_BAND_MS) {
+    if (Math.abs(offMedianMs - nearest) <= VSYNC_NEAR_MS) {
+      blind.push(`frame cadence vsync-bound: cannot see sub-ms cost (OFF median ${f(offMedianMs)} ms is within ${VSYNC_NEAR_MS} ms of the ${nearest} ms refresh and the control median band is ${f(bm)} ms, under ${VSYNC_BAND_MS} ms)`);
+    } else if (k !== null) {
+      blind.push(`frame cadence vsync-bound: cannot see sub-ms cost (OFF median ${f(offMedianMs)} ms is ${k} x ${f(offP5Ms)} ms, the OFF arm's fastest intervals, and the control median band is ${f(bm)} ms, under ${VSYNC_BAND_MS} ms)`);
+    }
   }
   if (blind.length) return { verdict: 'inconclusive', ...base, reasons: blind };
 
@@ -282,7 +317,7 @@ export function parseOverheadArgs(argv: string[], env: NodeJS.ProcessEnv = proce
   return { ok: true, opts: { pairs, controls, label: name, scenario, runsDir, sensitivityMs } };
 }
 
-/** The page ring's capacity: 65 s at 240 Hz is 15600 stamps; a session that wraps the ring is invalid. */
+/** The page ring's capacity: the stamps since the world entry up to the read (READ_AT_MS, 65 s: 15600 at 240 Hz) plus margin; a session that wraps the ring is invalid. */
 export const RING_CAPACITY = 32_768;
 
 /**
@@ -312,7 +347,8 @@ export function recorderInitScript(capacity = RING_CAPACITY, burnMs = 0): string
       const a = args[0];
       if (typeof a === 'string' && a.indexOf('[AC] ') === 0 && a.slice(-' has entered the world.'.length) === ' has entered the world.') {
         st.enterLines++;
-        if (st.enterAt === null) st.enterAt = performance.now();
+        // The ring restarts at the FIRST world entry, so a long login (menus at 144 Hz) cannot wrap it before the measured minute.
+        if (st.enterAt === null) { st.enterAt = performance.now(); st.n = 0; }
       }
     } catch (e) { /* never into the page */ }
     return log.apply(this, args);

@@ -8,12 +8,13 @@
 import { afterAll, describe, expect, it } from 'vitest';
 import {
   EXIT_FAIL, EXIT_INCONCLUSIVE, EXIT_PASS, EXIT_USAGE, GAP_MS, MIN_INTERVALS, OVERHEAD_LIMITS, WINDOW,
-  MIN_CONTROLS, MIN_PAIRS, RING_CAPACITY, frameStats, judgeOverhead, parseOverheadArgs, positiveControl, recorderInitScript, schedule,
+  MIN_CONTROLS, MIN_PAIRS, READ_AT_MS, REFRESH_PERIODS_MS, RING_CAPACITY, frameStats, pinsLateReason, judgeOverhead, parseOverheadArgs, positiveControl, recorderInitScript, schedule,
   type OverheadSession,
 } from '../tools/lib/telemetry-overhead-lib.ts';
 import { FIRST_MINUTE_MS } from '../packages/renderer/src/telemetry/WorldReporter.ts';
 import { burnFor, main, parsePostBody, runtimeConfigFor, sessionUrl, summaryLine, type OverheadDeps, type OverheadReport, type SessionOutcome, type SessionTask } from '../tools/telemetry-overhead.ts';
 import { loadScenario } from '../tools/lib/perf-scenario.ts';
+import { AccountLockedError } from '../tools/lib/account-lock.ts';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, existsSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -27,6 +28,9 @@ function ticks(from: number, to: number, step: number): number[] {
 
 const stats = (medianMs: number, p95Ms: number, n = 2500) => ({ n, medianMs, p95Ms, meanMs: medianMs });
 
+/** The OFF cadence the fixtures sit on: 25 ms is more than 1 ms from every refresh period, so the vsync rule never applies to them. */
+const BASE = 25;
+
 /** A valid session; `posted` is what its positive control saw (null = passed). */
 function sess(kind: 'pair' | 'control', index: number, arm: 'on' | 'off', medianMs: number, p95Ms: number, over: Partial<OverheadSession> = {}): OverheadSession {
   return { kind, index, arm, stats: stats(medianMs, p95Ms), positive: null, invalid: null, ...over };
@@ -36,7 +40,7 @@ function sess(kind: 'pair' | 'control', index: number, arm: 'on' | 'off', median
  * Builds the sessions from per-pair differences and per-control differences: an ON session is the OFF one plus the difference.
  * Base values are well away from vsync so the numbers are not special.
  */
-function build(pairD: Array<[number, number]>, ctlD: Array<[number, number]>, base = 20): OverheadSession[] {
+function build(pairD: Array<[number, number]>, ctlD: Array<[number, number]>, base = BASE): OverheadSession[] {
   const out: OverheadSession[] = [];
   pairD.forEach(([dm, dp], i) => {
     out.push(sess('pair', i, 'off', base, base + 10), sess('pair', i, 'on', base + dm, base + 10 + dp));
@@ -133,6 +137,7 @@ describe('frameStats', () => {
     expect(st.n).toBe(20);
     expect(st.medianMs).toBe(10);
     expect(st.p95Ms).toBe(19);
+    expect(st.p5Ms).toBe(1); // rank ceil(0.05 * 20) = 1
     expect(st.meanMs).toBeCloseTo(10.5, 9);
   });
   it('no usable interval gives n 0 and NaN, never a plausible 0', () => {
@@ -302,8 +307,8 @@ describe('judgeOverhead', () => {
   });
   it('records the OFF median and p95 in the verdict (mean over every OFF session)', () => {
     const j = judgeOverhead(build(Array(5).fill([0.05, 0.05]), [[0.1, 0.1], [0.06, 0.06], [0.12, 0.12]]));
-    expect(j.offMedianMs).toBeCloseTo((20 * 5 + 20 * 3 + (20.1 + 20.06 + 20.12)) / 11, 9);
-    expect(j.offP95Ms).toBeCloseTo((30 * 5 + 30 * 3 + (30.1 + 30.06 + 30.12)) / 11, 9);
+    expect(j.offMedianMs).toBeCloseTo((BASE * 8 + (BASE + 0.1 + BASE + 0.06 + BASE + 0.12)) / 11, 9);
+    expect(j.offP95Ms).toBeCloseTo(((BASE + 10) * 8 + ((BASE + 10.1) + (BASE + 10.06) + (BASE + 10.12))) / 11, 9);
   });
   it('is inconclusive when the OFF cadence sits on a refresh multiple and the median band is tight: the gate cannot see sub-ms cost', () => {
     for (const hz of [8.33, 16.67, 33.33, 50]) {
@@ -323,6 +328,36 @@ describe('judgeOverhead', () => {
   it('a limit breach is a fail even on a vsync-bound cadence', () => {
     expect(judgeOverhead(build(Array(5).fill([0.5, 0.5]), [[0.01, 0.2], [0.02, 0.3], [0.03, 0.1]], 16.7)).verdict).toBe('fail');
   });
+  it.each([[4.17], [6.06], [6.94], [8.33], [10], [11.11], [13.33], [16.67], [20], [33.33], [50]])('a display-bound OFF cadence at %s ms with a tight band is inconclusive (the refresh list)', (period) => {
+    // both arms sit on the refresh period; the controls differ by a few microseconds, so the band is tiny but not 0
+    const j = judgeOverhead(build(Array(5).fill([0.002, 0.002]), [[0.003, 0.004], [0.001, 0.002], [0.004, 0.003]], period));
+    expect(j.bandMedian).toBeGreaterThan(0);
+    expect(j.bandMedian).toBeLessThan(0.05);
+    expect(j.verdict).toBe('inconclusive');
+    expect(j.reasons.join(' ')).toMatch(/vsync-bound: cannot see sub-ms cost/);
+  });
+  it('the refresh list covers 240, 165, 144, 120, 100, 90, 75, 60, 50, 30 and 20 Hz', () => {
+    expect([...REFRESH_PERIODS_MS]).toEqual([4.17, 6.06, 6.94, 8.33, 10, 11.11, 13.33, 16.67, 20, 33.33, 50]);
+  });
+  /** A session whose frame cadence has p5 (the fastest 5% of intervals) at `p5`: what a display-locked arm looks like. */
+  const withP5 = (s: OverheadSession[], p5: number): OverheadSession[] => s.map((x) => ({ ...x, stats: { ...x.stats, p5Ms: p5 } }));
+  it.each([[2.78], [30.58]])('a refresh period NOT in the list is found from the OFF arm: a median of %s ms sits on a multiple of its fastest intervals (p5 2.78 ms, 360 Hz)', (median) => {
+    // 2.78 ms is 1.39 ms from the nearest list entry, and 30.58 (11 x 2.78) is 2.7 ms from the nearest: only the derived period can see them
+    for (const r of REFRESH_PERIODS_MS) expect(Math.abs(median - r)).toBeGreaterThan(1);
+    const j = judgeOverhead(withP5(build(Array(5).fill([0.002, 0.002]), [[0.003, 0.004], [0.001, 0.002], [0.004, 0.003]], median), 2.78));
+    expect(j.verdict).toBe('inconclusive');
+    expect(j.reasons.join(' ')).toMatch(/vsync-bound: cannot see sub-ms cost/);
+    expect(j.reasons.join(' ')).toMatch(/fastest intervals/);
+  });
+  it('the derived period needs the median ON a multiple, and a tight band: a free-running cadence still passes', () => {
+    // median 25 ms with p5 18 ms: 25 is not near 18 or 36
+    expect(judgeOverhead(withP5(build(Array(5).fill([0.002, 0.002]), [[0.003, 0.004], [0.001, 0.002], [0.004, 0.003]]), 18)).verdict).toBe('pass');
+    // on a multiple but the band is wide enough to see sub-ms: not blind
+    expect(judgeOverhead(withP5(build(Array(5).fill([0.002, 0.002]), [[0.08, 0.1], [0.03, 0.05], [0.04, 0.03]], 30.58), 2.78)).verdict).toBe('pass');
+  });
+  it('a stats object without p5 (older data) leaves the derived rule off', () => {
+    expect(judgeOverhead(build(Array(5).fill([0.002, 0.002]), [[0.003, 0.004], [0.001, 0.002], [0.004, 0.003]], 25)).verdict).toBe('pass');
+  });
   it('is inconclusive with no control pair, or a pair missing a side', () => {
     expect(judgeOverhead(build(Array(5).fill([0, 0]), [])).verdict).toBe('inconclusive');
     const s = build(Array(5).fill([0, 0]), [[0.1, 0.1], [0.1, 0.1], [0.1, 0.1]]);
@@ -332,7 +367,17 @@ describe('judgeOverhead', () => {
   });
   it('perPair records both arms and the difference', () => {
     const j = judgeOverhead(build([[0.1, 0.2], [0.3, 0.4]], [[0.1, 0.1]]));
-    expect(j.perPair[1]).toMatchObject({ index: 1, offMedianMs: 20, onMedianMs: expect.closeTo(20.3, 9), dMedian: expect.closeTo(0.3, 9), dP95: expect.closeTo(0.4, 9) });
+    expect(j.perPair[1]).toMatchObject({ index: 1, offMedianMs: BASE, onMedianMs: expect.closeTo(BASE + 0.3, 9), dMedian: expect.closeTo(0.3, 9), dP95: expect.closeTo(0.4, 9) });
+  });
+});
+
+describe('pinsLateReason', () => {
+  it('pins confirmed by the time the window opens are fine; later is a reason; unknown is a reason', () => {
+    expect(pinsLateReason(1200)).toBeNull();
+    expect(pinsLateReason(WINDOW.settleMs)).toBeNull();
+    expect(pinsLateReason(WINDOW.settleMs + 1)).toMatch(/pins/);
+    expect(pinsLateReason(Number.NaN)).toMatch(/pins/);
+    expect(pinsLateReason(9000, { settleMs: 8000 })).toMatch(/8000/);
   });
 });
 
@@ -444,8 +489,26 @@ describe('recorder init script', () => {
     expect(burnFor('on', null)).toBe(0);
     expect(burnFor('off', null)).toBe(0);
   });
-  it('the default ring holds a whole session at 240 Hz', () => {
-    expect(RING_CAPACITY).toBeGreaterThan(65 * 240);
+  it('the ring restarts at the world entry: a long load phase before it cannot wrap the measured session', () => {
+    const r = rig(1000);
+    for (let t = 1; t <= 4000; t++) r.fire(t); // 4 s of menu frames at 1 kHz: wraps a 1000-slot ring four times
+    expect(r.st.n).toBe(4000);
+    r.setNow(4000.5);
+    r.con.log('[AC] Jdoe has entered the world.');
+    expect(r.st.n).toBe(0);
+    for (let t = 4001; t <= 4700; t++) r.fire(t);
+    expect(r.st.n).toBe(700);
+    expect(r.st.n).toBeLessThanOrEqual(r.st.cap);
+    expect(r.st.ring[0]).toBe(4001);
+    expect(r.st.ring[699]).toBe(4700);
+    // a second entry line (a resume) does not restart it again: that session is invalid anyway, and the stamps stay
+    r.con.log('[AC] Jdoe has entered the world.');
+    expect(r.st.n).toBe(700);
+    expect(r.st.enterLines).toBe(2);
+  });
+  it('the ring holds the read window since the world entry at 240 Hz, with margin', () => {
+    // n counts from the entry (see the restart test), so what must fit is the time until the read: READ_AT_MS
+    expect(RING_CAPACITY).toBeGreaterThanOrEqual((READ_AT_MS / 1000 + 10) * 240);
   });
 });
 
@@ -491,7 +554,7 @@ describe('telemetry-overhead main', () => {
       calls.push(task);
       const at = calls.length;
       if (opts.throwAt === at) throw new Error('boom');
-      let median = 20, p95 = 30;
+      let median = 25, p95 = 35;
       if (task.kind === 'control') {
         const k = seenControl.get(task.index) ?? 0;
         seenControl.set(task.index, k + 1);
@@ -507,8 +570,9 @@ describe('telemetry-overhead main', () => {
     };
     return { calls, runSession };
   }
+  const NO_CLAIM: Partial<OverheadDeps> = { claim: async () => null };
   const depsOf = (f: ReturnType<typeof fake>, over: Partial<OverheadDeps> = {}): Partial<OverheadDeps> => ({
-    runLive: async (fn) => fn({} as never), runSession: f.runSession, log: () => {}, now: () => new Date('2026-12-10T01:02:03.456Z'), ...over,
+    runLive: async (fn) => fn({} as never), runSession: f.runSession, log: () => {}, now: () => new Date('2026-12-10T01:02:03.456Z'), ...NO_CLAIM, ...over,
   });
   const read = (dir: string, label: string): OverheadReport => JSON.parse(readFileSync(join(dir, label, 'overhead.json'), 'utf8')) as OverheadReport;
 
@@ -527,7 +591,7 @@ describe('telemetry-overhead main', () => {
   });
   it('a preflight skip on the first session is passed through (10) and writes nothing', async () => {
     const dir = tmp();
-    expect(await main(['--runs-dir', dir, '--label', 'skipped'], { runLive: async () => 10, log: () => {} })).toBe(10);
+    expect(await main(['--runs-dir', dir, '--label', 'skipped'], { ...NO_CLAIM, runLive: async () => 10, log: () => {} })).toBe(10);
     expect(existsSync(join(dir, 'skipped'))).toBe(false);
   });
   it('runs the park session, then the schedule, in order, each under its own lock', async () => {
@@ -645,8 +709,8 @@ describe('telemetry-overhead main', () => {
     const f = fake({ extra: 0.6, ctlGap: 0.1 });
     const inner = f.runSession;
     const runSession: OverheadDeps['runSession'] = async (t, o, sc) => { seen.push(o.sensitivityMs); return inner(t, o, sc); };
-    const code = await main(['--runs-dir', dir, '--label', 'sens', '--sensitivity', '0.5', '--pairs', '1', '--controls', '1'], depsOf(f, { runSession }));
-    expect(code).toBe(0); // the injected cost is found (verdict fail): the gate can see 0.5 ms, and only then does a sensitivity run exit 0
+    const code = await main(['--runs-dir', dir, '--label', 'sens', '--sensitivity', '0.5'], depsOf(f, { runSession }));
+    expect(code).toBe(0); // the injected cost is found (verdict fail, dMedian >= half of it, a full-size run): only then does a sensitivity run exit 0
     const r = read(dir, 'sens');
     expect(r.verdict).toBe('fail');
     expect(r.run).toBe('sensitivity');
@@ -675,6 +739,32 @@ describe('telemetry-overhead main', () => {
     expect(r.reasons.join(' ')).toMatch(/sensitivity run did not fail: the gate is blind at \+0\.5 ms/);
     expect(lines.join('\n')).toMatch(/SENSITIVITY BLIND/);
     expect(lines.join('\n')).not.toMatch(/SENSITIVITY OK/);
+  });
+  it('a THIN sensitivity run (1 pair / 1 control) never reads as the gate seeing the cost, even when it fails: that can be noise', async () => {
+    const dir = tmp();
+    const code = await main(['--runs-dir', dir, '--label', 'sens-thin', '--sensitivity', '0.5', '--pairs', '1', '--controls', '1'], depsOf(fake({ extra: 0.6, ctlGap: 0.1 })));
+    expect(code).toBe(4);
+    const r = read(dir, 'sens-thin');
+    expect(r.verdict).toBe('inconclusive');
+    expect(r.reasons.join(' ')).toMatch(/fewer than 5 pairs \/ 3 controls/);
+    expect(r.gateRun).toBe(false);
+    // 5 pairs but 2 controls is thin too
+    expect(await main(['--runs-dir', dir, '--label', 'sens-thin2', '--sensitivity', '0.5', '--controls', '2'], depsOf(fake({ extra: 0.6, ctlGap: 0.1 })))).toBe(4);
+  });
+  it('a 5/3 sensitivity run whose fail is NOISE, not the injected cost, exits 4 (dMedian under half of the burn)', async () => {
+    const dir = tmp();
+    const lines: string[] = [];
+    // ON is only 0.05 ms slower than OFF against a 0.01 ms band: a band fail, but nowhere near +0.5 ms
+    const code = await main(['--runs-dir', dir, '--label', 'sens-noise', '--sensitivity', '0.5'], depsOf(fake({ extra: 0.05, ctlGap: 0.01 }), { log: (l) => lines.push(l) }));
+    expect(code).toBe(4);
+    const r = read(dir, 'sens-noise');
+    expect(r.verdict).toBe('inconclusive');
+    expect(r.reasons.join(' ')).toMatch(/not the injected cost/);
+    expect(lines.join('\n')).toMatch(/SENSITIVITY BLIND/);
+  });
+  it('a 5/3 sensitivity run that finds at least half of the burn is OK (the edge: exactly half)', async () => {
+    expect(await main(['--runs-dir', tmp(), '--label', 'sens-half', '--sensitivity', '0.5'], depsOf(fake({ extra: 0.25, ctlGap: 0.1 })))).toBe(0);
+    expect(await main(['--runs-dir', tmp(), '--label', 'sens-under', '--sensitivity', '0.5'], depsOf(fake({ extra: 0.2, ctlGap: 0.01 })))).toBe(4);
   });
   it('a sensitivity run says SENSITIVITY OK only when it failed', async () => {
     const lines: string[] = [];
@@ -715,17 +805,49 @@ describe('telemetry-overhead main', () => {
     const r = read(dir, 'plain');
     expect(r.run).toBe('gate');
     expect(r.sensitivityMs).toBeNull();
-    expect(r.offMedianMs).toBeGreaterThan(19);
-    expect(r.offP95Ms).toBeGreaterThan(29);
+    expect(r.offMedianMs).toBeGreaterThan(24);
+    expect(r.offP95Ms).toBeGreaterThan(34);
   });
   it('a lock that returns 0 without running the session is an error (exit 2), first or later', async () => {
     const dir = tmp();
-    expect(await main(['--runs-dir', dir, '--label', 'nores1'], { runLive: async () => 0, log: () => {} })).toBe(2);
+    expect(await main(['--runs-dir', dir, '--label', 'nores1'], { ...NO_CLAIM, runLive: async () => 0, log: () => {} })).toBe(2);
     const f = fake({ extra: 0.02 });
     let n = 0;
     const code = await main(['--runs-dir', dir, '--label', 'nores2'], depsOf(f, { runLive: async (fn) => (++n === 4 ? 0 : fn({} as never)) }));
     expect(code).toBe(2);
     expect(read(dir, 'nores2').aborted).toMatch(/no result/);
+  });
+  it('the account is claimed ONCE for the whole run and released at the end, however the run ends', async () => {
+    const dir = tmp();
+    let claims = 0, releases = 0;
+    const claim = async () => { claims++; return { release: () => { releases++; } }; };
+    expect(await main(['--runs-dir', dir, '--label', 'claim-ok'], depsOf(fake({ extra: 0.02, ctlGap: 0.1 }), { claim }))).toBe(0);
+    expect([claims, releases]).toEqual([1, 1]);
+    expect(await main(['--runs-dir', dir, '--label', 'claim-throw'], depsOf(fake({ throwAt: 3 }), { claim }))).toBe(2);
+    expect([claims, releases]).toEqual([2, 2]);
+  });
+  it('an account held by another tool at the start ends the run cleanly: exit 10, nothing run, nothing written', async () => {
+    const dir = tmp();
+    const f = fake();
+    const code = await main(['--runs-dir', dir, '--label', 'held'], depsOf(f, { claim: async () => { throw new AccountLockedError('account perfacjs is in use by a tool', null); } }));
+    expect(code).toBe(10);
+    expect(f.calls).toHaveLength(0);
+    expect(existsSync(join(dir, 'held'))).toBe(false);
+  });
+  it('a lock conflict raised mid-run (no process.exit) writes what finished as inconclusive and exits 10', async () => {
+    const dir = tmp();
+    const f = fake({ extra: 0.02 });
+    const inner = f.runSession;
+    const runSession: OverheadDeps['runSession'] = async (t, o, s) => {
+      if (f.calls.length === 4) throw new AccountLockedError('account perfacjs is in use by another tool', null);
+      return inner(t, o, s);
+    };
+    const code = await main(['--runs-dir', dir, '--label', 'midlock'], depsOf(f, { runSession }));
+    expect(code).toBe(10);
+    const r = read(dir, 'midlock');
+    expect(r.sessions).toHaveLength(3); // park + 3 measured finished; the 5th session start was refused
+    expect(r.verdict).toBe('inconclusive');
+    expect(r.aborted).toMatch(/in use by another tool/);
   });
   it('refuses to overwrite an existing overhead.json (exit 64) before any lock or session', async () => {
     const dir = tmp();

@@ -41,12 +41,13 @@
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { FIRST_MINUTE_MS } from '../packages/renderer/src/telemetry/WorldReporter.ts';
-import { runLive, type PreflightOpts, type PreflightResult } from './lib/perf-preflight.ts';
+import { EXIT_PREFLIGHT_SKIP, runLive, type PreflightOpts, type PreflightResult } from './lib/perf-preflight.ts';
 import { loadScenario, type PerfScenario } from './lib/perf-scenario.ts';
+import { AccountLockDirError, AccountLockedError } from './lib/account-lock.ts';
 import { preflightPorts } from './perf-ablate.ts';
 import {
   EXIT_FAIL, EXIT_INCONCLUSIVE, EXIT_PASS, EXIT_USAGE, MIN_CONTROLS, MIN_PAIRS, OVERHEAD_LIMITS, READ_AT_MS, RING_CAPACITY, USAGE, WINDOW,
-  frameStats, judgeOverhead, parseOverheadArgs, positiveControl, recorderInitScript, schedule,
+  frameStats, judgeOverhead, parseOverheadArgs, pinsLateReason, positiveControl, recorderInitScript, schedule,
   type Arm, type FrameStats, type OverheadJudgement, type OverheadOptions, type OverheadSession,
 } from './lib/telemetry-overhead-lib.ts';
 
@@ -75,6 +76,12 @@ export interface OverheadDeps {
   /** One browser session (default: liveSession). */
   runSession: (task: SessionTask, o: OverheadOptions, scenario: PerfScenario) => Promise<SessionOutcome>;
   loadScenario: (name: string) => PerfScenario;
+  /**
+   * Claims the game account ONCE for the whole run (default: account-lock's claimAccount, which does not exit the process). Every per-session claim
+   * inside this process then re-enters this one, so a lock conflict can only show at the start, or as an AccountLockedError the loop catches.
+   * Null = nothing to claim. A lock error here ends the run with exit 10 before any session.
+   */
+  claim: (scenario: PerfScenario) => Promise<{ release(): void } | null>;
   log: (line: string) => void;
   now: () => Date;
 }
@@ -109,6 +116,7 @@ export async function main(argv: string[] = process.argv.slice(2), depsIn: Parti
     runLive: (fn) => runLive(fn, liveOpts(argv)),
     runSession: liveSession,
     loadScenario: (name) => loadScenario(name),
+    claim: liveClaim,
     log: (l) => console.log(l),
     now: () => new Date(),
     ...depsIn,
@@ -123,6 +131,32 @@ export async function main(argv: string[] = process.argv.slice(2), depsIn: Parti
   const outFile = join(resolve(o.runsDir), o.label, 'overhead.json');
   if (existsSync(outFile)) { console.error(`telemetry-overhead: ${outFile} already exists; pick another --label (a gate result is never overwritten)`); return EXIT_USAGE; }
 
+  let held: { release(): void } | null = null;
+  try { held = await deps.claim(scenario); } catch (e) {
+    if (isLockError(e)) { console.error(`telemetry-overhead: ${(e as Error).message}\ntelemetry-overhead: nothing was run (exit ${EXIT_PREFLIGHT_SKIP}, the lab's skip: try again when the account is free)`); return EXIT_PREFLIGHT_SKIP; }
+    if (e instanceof UsageError) { console.error(`telemetry-overhead: ${e.message}`); return EXIT_USAGE; }
+    throw e;
+  }
+  try { return await execute(o, scenario, deps, outFile); } finally { held?.release(); }
+}
+
+/** A lock refusal from the account-lock module (held by another tool, or its directory cannot be made): the run stops, it does not crash. */
+function isLockError(e: unknown): boolean { return e instanceof AccountLockedError || e instanceof AccountLockDirError; }
+
+class UsageError extends Error {}
+
+/** The one account claim of a run. Not claimAccountOrExit: that calls process.exit (75 / 73 / 64), which would drop the sessions already finished. */
+async function liveClaim(sc: PerfScenario): Promise<{ release(): void } | null> {
+  const { claimAccount, accountOf, serverTargetOf, parseWaitSec } = await import('./lib/account-lock.ts');
+  const url = await sessionUrl(sc);
+  const account = accountOf(url)?.toLowerCase();
+  if (!account) return null;
+  const wait = parseWaitSec(process.env.AC_ACCOUNT_WAIT);
+  if (wait.error) throw new UsageError(`account-lock: ${wait.error}`);
+  return claimAccount({ account, target: serverTargetOf(url), tool: 'telemetry-overhead', waitSec: wait.sec });
+}
+
+async function execute(o: OverheadOptions, scenario: PerfScenario, deps: OverheadDeps, outFile: string): Promise<number> {
   const startedAt = deps.now().toISOString();
   const tasks: SessionTask[] = [{ kind: 'park', index: 0, arm: 'off' }, ...schedule(o.pairs, o.controls)];
   const sessions: OverheadReport['sessions'] = [];
@@ -138,6 +172,14 @@ export async function main(argv: string[] = process.argv.slice(2), depsIn: Parti
     try {
       code = await deps.runLive(async () => { box.out = await deps.runSession(task, o, scenario); return EXIT_PASS; });
     } catch (e) {
+      if (isLockError(e)) {
+        // another tool took the account mid-run (the one process.exit-free path): keep what finished, as inconclusive, exit 10
+        console.error(`telemetry-overhead: ${(e as Error).message}`);
+        if (!sessions.length) return EXIT_PREFLIGHT_SKIP;
+        aborted = `${tag}: ${(e as Error).message}`;
+        exitOverride = EXIT_PREFLIGHT_SKIP;
+        break;
+      }
       aborted = `${tag}: ${(e as Error).message}`;
       exitOverride = EXIT_ERROR;
       break;
@@ -174,6 +216,14 @@ export async function main(argv: string[] = process.argv.slice(2), depsIn: Parti
     if (verdict === 'pass') {
       verdict = 'inconclusive';
       reasons.push(`sensitivity run did not fail: the gate is blind at +${o.sensitivityMs} ms`);
+    } else if (verdict === 'fail' && (o.pairs < MIN_PAIRS || o.controls < MIN_CONTROLS)) {
+      // a thin run has one or two control bands: a fail there can be noise rather than the burn
+      verdict = 'inconclusive';
+      reasons.push(`fewer than ${MIN_PAIRS} pairs / ${MIN_CONTROLS} controls: a sensitivity fail on a thin run can be noise, not the injected cost`);
+    } else if (verdict === 'fail' && !(judgement.dMedian >= 0.5 * o.sensitivityMs)) {
+      // the gate failed, but not by finding the burn: ON - OFF is under half of what was injected
+      verdict = 'inconclusive';
+      reasons.push(`the fail is not the injected cost: ON - OFF median ${fmt(judgement.dMedian)} ms is under half of +${o.sensitivityMs} ms (noise or another cost)`);
     }
   // A pass from a run too small to be a gate run is held back (a fail stays a fail: a breach is a breach at any size).
   } else if (verdict === 'pass' && (o.pairs < MIN_PAIRS || o.controls < MIN_CONTROLS)) {
@@ -250,9 +300,7 @@ async function liveSession(task: SessionTask, o: OverheadOptions, sc: PerfScenar
   const bridge = process.env.AC_BRIDGE ?? 'ws://localhost:9090';
   const attached = !!gs.sessionArgs().attach;
 
-  const claim = await gs.claimAccountOrExit({ url });
   const { browser, page } = await gs.openSession({ ...gs.sessionArgs(), timing: true, viewport: { width: 1568, height: 775 }, initScript: recorderInitScript(RING_CAPACITY, burnFor(task.arm, o.sensitivityMs)) });
-  if (claim) browser.once('disconnected', () => claim.release());
   const unhook = gs.closeOwnPageWithBrowser(browser, page);
   const posts: unknown[] = [];
   const details: Record<string, unknown> = { arm: task.arm, measured: measure };
@@ -298,6 +346,10 @@ async function liveSession(task: SessionTask, o: OverheadOptions, sc: PerfScenar
       if (failed.length || !settled) details.pinsFailed = [...failed, ...(settled ? [] : ['tierSettled'])];
       if (!atTeleportTarget(sc.teleport, pins.state.position)) invalid = 'the character was not at the scenario spot after login';
       else if (failed.length || !settled) invalid = `pins did not hold before the window: ${(details.pinsFailed as string[]).join(', ')}`;
+      // The pins must have been CONFIRMED before the window opened, or part of the measured window ran with the tier still moving.
+      const pinsAtMs = (await pageNow()) - enterAt;
+      details.pinsAtMs = Math.round(pinsAtMs);
+      invalid ??= pinsLateReason(pinsAtMs);
 
       // Wait out the minute and the POST: read at enterAt + READ_AT_MS on the page clock.
       const left = enterAt + READ_AT_MS - (await pageNow());

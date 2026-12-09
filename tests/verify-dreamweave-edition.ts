@@ -200,9 +200,9 @@ describe('the DreamWeave CSP', () => {
     it('the FPS meter flag: written by the entrypoint only for an env file that says showFramerate true; no committed env file does', () => {
       // No shipped env starts the meter shown (stage stopped 2026-12-08); a scratch env file keeps the pass-through covered.
       const envDir = mkdtempSync(join(dir, 'env-'));
-      writeFileSync(join(envDir, 'fps-on.json'), JSON.stringify({ ...readJson('deploy/web/env/dreamweave-stage.json'), showFramerate: true }, null, 2) + '\n');
+      writeFileSync(join(envDir, 'fps-on.json'), JSON.stringify({ ...readJson('deploy/web/env/dreamweave.json'), showFramerate: true }, null, 2) + '\n');
       expect(run({ ACJS_ENV_DIR: envDir, ACJS_ENV: 'fps-on' }).config.showFramerate).toBe(true);
-      expect(run({ ACJS_ENV_DIR: envDir, ACJS_ENV: 'fps-on' }).raw).toMatch(/,"showFramerate":true(,"telemetry":true)?\}\n$/);
+      expect(run({ ACJS_ENV_DIR: envDir, ACJS_ENV: 'fps-on' }).raw).toMatch(/,"showFramerate":true\}\n$/);
       expect(run({ ACJS_ENV_DIR: envDir, ACJS_ENV: 'fps-on', SHOW_FRAMERATE: '0' }).config.showFramerate).toBe(true);
       expect(run({ ACJS_ENV: 'dreamweave-stage' }).config).not.toHaveProperty('showFramerate');
       expect(run({ ACJS_ENV: 'dreamweave' }).config).not.toHaveProperty('showFramerate');

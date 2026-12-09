@@ -2,7 +2,8 @@
  * DreamWeave fork: the edition switch.
  *
  * One source tree builds both editions. The DreamWeave edition shows the DreamWeave world only, says
- * "DreamWeave" where upstream says "webAC", and sends no telemetry. In-game automation is allowed here except
+ * "DreamWeave" where upstream says "webAC", and sends no telemetry except the light world reporter's one first_minute
+ * event, which only a `"telemetry": true` config (stage) turns on (worldTelemetryAllowed). In-game automation is allowed here except
  * inside Threads (owner ruling 2026-12-01), but upstream's wider automation surface (agent/MCP, pairing,
  * relay automation, routine sync, the plugin windows and their chat commands) stays off until a scoped release
  * turns a piece on, with a code change, never with a config value. `automationAllowed()` is the switch behind
@@ -139,8 +140,9 @@ export function equipAutoReplace(): boolean { return isDreamWeave(); }
 export function inventorySlotsViewOnly(): boolean { return isDreamWeave(); }
 
 /**
- * Whether the client may send telemetry (the error, pre-world, world, automation, portal, objsend, move-limiter and
- * refusal reporters, and the web-origin reports). Off in the DreamWeave edition until an owner-approved backend exists.
+ * Whether the client may send telemetry (the error, pre-world, automation, portal, objsend, move-limiter and refusal
+ * reporters, and the web-origin reports). Off in the DreamWeave edition. The WORLD reporter is not on this list: its
+ * light mode has its own switch, `worldTelemetryAllowed()` below.
  */
 export function telemetryAllowed(): boolean { return state().edition !== 'dreamweave'; }
 

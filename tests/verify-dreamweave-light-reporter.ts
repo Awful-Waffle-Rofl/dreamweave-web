@@ -6,7 +6,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { resolveRuntimeConfig } from '../packages/renderer/src/config/RuntimeConfig.js';
-import { resetEdition, setEdition } from '../packages/renderer/src/dreamweave/edition.js';
+import { resetEdition, setEdition, worldTelemetryAllowed } from '../packages/renderer/src/dreamweave/edition.js';
 import { reporterMode, resetDiagnosticsParam, setDiagnosticLineSink } from '../packages/renderer/src/dreamweave/diagnostics.js';
 import { buildLightWorldReporter, framePhaseTimerFor, reusableDrawStats } from '../packages/renderer/src/dreamweave/buildLightWorldReporter.js';
 import { buildReporters, type ReporterDeps } from '../packages/renderer/src/dreamweave/buildReporters.js';
@@ -47,11 +47,16 @@ describe('light reporter on a real page', () => {
     expect(f).toHaveBeenCalledTimes(1);
   });
 
-  it('telemetry absent: mode none (no reporter is built), and the world gate is shut', () => {
+  it('telemetry absent or false: reporterMode is none and the world send gate is shut', () => {
+    // What this holds: the mode function and the gate. That main.ts then builds no reporter for 'none' is a branch in main.ts, not tested here.
     dreamweave(undefined); resetDiagnosticsParam('');
     expect(reporterMode()).toBe('none');
+    expect(worldTelemetryAllowed()).toBe(false);
     dreamweave(false);
     expect(reporterMode()).toBe('none');
+    expect(worldTelemetryAllowed()).toBe(false);
+    dreamweave(true);
+    expect(worldTelemetryAllowed()).toBe(true);
   });
 
   it('?diag=1 + telemetry: mode full; the full reporter prints a [dw-diag] line and fetch is never called', () => {
@@ -102,7 +107,9 @@ describe('light reporter on a real page', () => {
     for (const k of ['browser', 'os', 'cores', 'memGb']) expect(ev, k).toHaveProperty(k);
   });
 
-  it('light mode asks nothing costly of the page: no handler meters read, no battery query', () => {
+  it('light mode never queries the battery (readBattery is a no-op on a light reporter)', () => {
+    // Only the battery is observed here. The other costly sources are held by tests/verify-first-minute-light-mode.ts (spies on every source outside the allowlist, and the phase sums).
+    
     dreamweave(true); resetDiagnosticsParam('');
     const getBattery = vi.fn(async () => ({}));
     const r = buildLightWorldReporter({ ...happyDom(), bridgeUrl: STAGE, build: 'b1', era: () => 'eor', server: () => null });

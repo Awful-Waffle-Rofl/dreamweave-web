@@ -153,9 +153,9 @@ TERRAIN_CULL_JSON=""
 DOORWAY_PLANES_JSON=""
 [ "${DOORWAY_PLANES_OFF:-}" != "1" ] || DOORWAY_PLANES_JSON=',"doorwayPlanes":false'
 BACKDROP_CLIP_JSON=""
+[ "${BACKDROP_CLIP_OFF:-}" != "1" ] || BACKDROP_CLIP_JSON=',"backdropClip":false'
 TELEMETRY_JSON=""
 [ "${TELEMETRY_ON:-}" != "1" ] || TELEMETRY_JSON=',"telemetry":true'
-[ "${BACKDROP_CLIP_OFF:-}" != "1" ] || BACKDROP_CLIP_JSON=',"backdropClip":false'
 [ "${ACJS_FRONT_DOOR:-}" != "1" ] || FRONT_DOOR_JSON=',"frontDoor":true'
 if [ "$EDITION" = "dreamweave" ]; then
   # DreamWeave fork: one world, no automation (features.automation false), no webAC site pages, and no game-data
