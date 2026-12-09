@@ -21,7 +21,7 @@ import { automationAllowed } from '../dreamweave/edition.js';
 import { skillKey, spellLineName } from './spellFamilies.js';
 import { BODY_RADIUS_M, PORTAL_REPORT_NEAR_M, STEP_CLEAR_M, avoidDisks, chordNeedsReport, portalGuard, portalStepThreat, type AvoidDisk } from './portalAvoid.js';
 import { PathSearch, SKIP_TAKEOFF_M, floorPlan, onGoalLevel, straightWalk, type JumpSearch, type NavPoint, type NavProbe, type NavStep, type PlanResult } from './navPlanner.js';
-import { StraightWalkMemo, disksSignature } from './straightWalkMemo.js';
+import { walkMemoOver } from './straightWalkMemo.js';
 import { BUFF_LOW_S, buffTimeText, compassPoint, filterInventory, isJunk, isSellable, MANA_STONE_CHARGING, PACK_SLOTS_LOW, unplacedText } from './format.ts';
 import { BODY_BITS, casterGap, equipSwapText, gearEmptyFacts, shieldRefusal } from './gear.ts';
 import { routineSuppliesMissing, supplyOf } from './macro/routineSupplies.ts';
@@ -11549,13 +11549,14 @@ export class AgentApi {
       return { ok: false, message: `stuck ${d.toFixed(1)} m short (${o.name} #${(o.guid >>> 0).toString(16)} stands in the doorway${at} (cell 0x${(o.cell! >>> 0).toString(16).toUpperCase().padStart(8, '0')}), and its body blocks the opening: the doorway route there goes only through that doorway, no other doorway leads there, and it is not a door a walk opens)${featText()}. ac_appraise or ac_look at it and at what else is in the room, or ac_map for the room and its exits; or try another target.` };
     };
     const plainProbe = rawProbe ? avoidDisks(rawProbe, fixedDisks) : undefined;
-    const probe = rawProbe ? avoidDisks(rawProbe, () => { const m = monsterDisks(); return m.length ? [...fixedDisks(), ...m] : fixedDisks(); }) : undefined;
-    // One tick's straight walks (walkStep runs between walkMemo.begin() and end()): `passed` walks here -> the next doorway, the
+    // The one list of disks the probe keeps out of; the walk memo's signature (below) reads the same function.
+    const allDisks = (): AvoidDisk[] => { const m = monsterDisks(); return m.length ? [...fixedDisks(), ...m] : fixedDisks(); };
+    const probe = rawProbe ? avoidDisks(rawProbe, allDisks) : undefined;
+    // One tick's straight walks (walkStep runs inside walkMemo.step): `passed` walks here -> the next doorway, the
     // route advances, and planLegs walks the same here -> aim again, so the second is answered from the first
     // (straightWalkMemo.ts). The walk's own collision cannot change inside the synchronous step; what can is the avoid disks the
     // probe is wrapped in (they refresh on a clock), so the memo asks for their signature at each walk and misses on any change.
-    const walkMemo = new StraightWalkMemo();
-    const walkWorld = (): string => { const m = monsterDisks(); return disksSignature(m.length ? [...fixedDisks(), ...m] : fixedDisks()); };
+    const { memo: walkMemo, world: walkWorld } = walkMemoOver(allDisks);
     // Monsters the way went round (avoid_monsters), and those it had to pass because no way kept clear of them.
     const skirted = new Map<number, string>();
     let avoidGaveUp: string | null = null;
@@ -13699,9 +13700,7 @@ export class AgentApi {
     this.rollHold = null;
     this.steerAt = null;
     return this.startTask(label, (now) => {
-      walkMemo.begin();
-      let r: AgentResult | null;
-      try { r = walkStep(now); } finally { walkMemo.end(); }
+      const r = walkMemo.step(() => walkStep(now));
       return r && !r.lostFellow && !r.rejoinFellow ? { ...after(r), afterApplied: true } : r;
     // (Also run when the walk finishes: a walk that ends leaves no steer target behind; a rolling arrival's next leg renews it at once.)
     }, () => { if (!this.rollHold) { release(); this.host.steerYaw?.(null); } }, {

@@ -18,7 +18,8 @@
 import { existsSync } from 'node:fs';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { straightWalk, type NavPoint, type NavProbe } from '../packages/renderer/src/agent/navPlanner.ts';
-import { StraightWalkMemo, disksSignature } from '../packages/renderer/src/agent/straightWalkMemo.ts';
+import { StraightWalkMemo, disksSignature, walkMemoOver } from '../packages/renderer/src/agent/straightWalkMemo.ts';
+import { avoidDisks, type AvoidDisk } from '../packages/renderer/src/agent/portalAvoid.ts';
 import { parseMapCoords } from '../packages/renderer/src/agent/AgentApi.ts';
 import { loadCellGraph } from '../packages/renderer/src/agent/cellPath.ts';
 import { dungeonPatrolPlan } from '../packages/renderer/src/dreamweave/autoplay/dungeonTour.ts';
@@ -204,6 +205,111 @@ describe('disksSignature', () => {
     expect(disksSignature([b, a])).not.toBe(base);
     expect(disksSignature([a])).not.toBe(base);
     expect(disksSignature([{ x: 1, y: 2, z: 3, r: 4 }, b])).not.toBe(base);
+  });
+});
+
+describe('walkMemoOver: the memo asks about the same disks the probe keeps out of (AgentApi wires both to one function)', () => {
+  /** The wiring as AgentApi has it: a raw probe counting its calls, wrapped by avoidDisks over `disks`, and the memo over the same list. */
+  function rig(): { disks: AvoidDisk[]; raw: () => number; probe: NavProbe; memo: StraightWalkMemo; world: () => string } {
+    const disks: AvoidDisk[] = [];
+    const c = corridor(1000);
+    const allDisks = (): AvoidDisk[] => disks;
+    const { memo, world } = walkMemoOver(allDisks);
+    return { disks, raw: c.calls, probe: avoidDisks(c.probe, allDisks), memo, world };
+  }
+  const from: NavPoint = { x: 1, y: 2, z: 0 };
+  const to = { x: 9, y: 2 };
+  const onTheLine: AvoidDisk = { x: 5, y: 2, z: 0, r: 1 };
+
+  it('nothing changed between the two walks: the second is a hit and the raw probe is not called again', () => {
+    const r = rig();
+    r.disks.push({ ...onTheLine });
+    r.memo.begin();
+    const first = r.memo.walk(r.probe, from, to, r.world);
+    const n = r.raw();
+    expect(first).toBe(false); // the disk stops the walk short: the probe really reads it
+    expect(r.memo.walk(r.probe, from, to, r.world)).toBe(false);
+    expect(r.raw()).toBe(n);
+    expect(r.memo.hits).toBe(1);
+  });
+
+  const changes: Array<[string, (d: AvoidDisk[]) => void, boolean]> = [
+    ['a disk appears on the line', (d) => { d.push({ ...onTheLine }); }, false],
+    ['a disk moves off the line', (d) => { d[0] = { ...onTheLine, y: 40 }; }, true],
+    ['a disk grows', (d) => { d[0] = { ...onTheLine, r: 1.5 }; }, false],
+    ['a disk goes away', (d) => { d.length = 0; }, true],
+  ];
+  for (const [name, change, arrives] of changes) {
+    it(`${name} between two identical walks in one tick: the second is a miss, the raw probe is called again, and it sees the change`, () => {
+      const r = rig();
+      if (name !== 'a disk appears on the line') r.disks.push({ ...onTheLine });
+      r.memo.begin();
+      r.memo.walk(r.probe, from, to, r.world);
+      const n = r.raw();
+      change(r.disks);
+      const second = r.memo.walk(r.probe, from, to, r.world);
+      expect(r.raw()).toBeGreaterThan(n);
+      expect(r.memo.hits).toBe(0);
+      expect(second).toBe(arrives); // and the answer is the one the changed disks give
+    });
+  }
+
+  it('a disk that changes while a walk runs: that walk is not remembered, so the next identical walk runs too', () => {
+    const r = rig();
+    r.memo.begin();
+    let calls = 0;
+    const flaky: NavProbe = (a, b) => { if (++calls === 3) r.disks.push({ x: 50, y: 50, z: 0, r: 1 }); return r.probe(a, b); };
+    r.memo.walk(flaky, from, to, r.world);
+    const n = calls;
+    r.memo.walk(flaky, from, to, r.world);
+    expect(calls).toBeGreaterThan(n);
+    expect(r.memo.hits).toBe(0);
+  });
+});
+
+describe('StraightWalkMemo.step: a tick is bracketed, and nothing outlives it, even when the walk step throws', () => {
+  const from: NavPoint = { x: 1, y: 2, z: 0 };
+  const to = { x: 7, y: 2 };
+
+  it('inside step an identical walk is a hit; the value of the step is returned', () => {
+    const c = corridor(100);
+    const memo = new StraightWalkMemo();
+    const out = memo.step(() => { memo.walk(c.probe, from, to, sig('w').fn); const n = c.calls(); memo.walk(c.probe, from, to, sig('w').fn); return [n, c.calls()]; });
+    expect(out[1]).toBe(out[0]);
+    expect(memo.hits).toBe(1);
+  });
+
+  it('after a step that returns, an identical walk is not answered from it (it is a plain straightWalk, the world never asked)', () => {
+    const c = corridor(100);
+    const memo = new StraightWalkMemo();
+    memo.step(() => memo.walk(c.probe, from, to, sig('w').fn));
+    const n = c.calls();
+    const idle = sig('w');
+    memo.walk(c.probe, from, to, idle.fn);
+    expect(c.calls()).toBe(2 * n);
+    expect(idle.asked()).toBe(0);
+    expect(memo.hits).toBe(0);
+  });
+
+  it('after a step that throws, the error is rethrown and the memo is empty and inactive: nothing is answered from the failed tick', () => {
+    const c = corridor(100);
+    const memo = new StraightWalkMemo();
+    expect(() => memo.step(() => { memo.walk(c.probe, from, to, sig('w').fn); throw new Error('host failed mid-step'); })).toThrow('host failed mid-step');
+    const n = c.calls();
+    const idle = sig('w');
+    memo.walk(c.probe, from, to, idle.fn);
+    memo.walk(c.probe, from, to, idle.fn);
+    expect(c.calls()).toBe(3 * n); // the failed tick's walk, then two plain walks
+    expect(idle.asked()).toBe(0);
+    expect(memo.hits).toBe(0);
+  });
+
+  it('a read outside any step never hits, however often it repeats', () => {
+    const c = corridor(100);
+    const memo = new StraightWalkMemo();
+    for (let i = 0; i < 3; i++) memo.walk(c.probe, from, to, sig('w').fn);
+    expect(c.calls()).toBe(3 * 10);
+    expect(memo.hits).toBe(0);
   });
 });
 

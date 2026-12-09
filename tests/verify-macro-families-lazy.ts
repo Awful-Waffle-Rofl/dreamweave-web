@@ -57,15 +57,19 @@ const SKILLS = [
   { id: 31, name: 'Creature Enchantment', training: 'trained' as const, base: 100, buffed: 100 },
 ];
 
-/** A small table with the spells the planners anchor on (ids as the end-of-retail table has them): enough to make every table non-trivial. */
+/**
+ * A small table made of the real end-of-retail rows of the spells the scenarios use (ids, names, descriptions, schools,
+ * categories, bitfields, mana and power as the DAT has them) plus two more buff rows, so every family table is
+ * non-trivial and the routine does the same things it does over the full table, with no DATs.
+ */
 const SMALL: Table = {
   spells: new Map([
-    [27, { name: 'Flame Bolt I', desc: 'Hurls a bolt of fire at the target.', category: 120, school: 1, bitfield: 0x1000, power: 1, baseMana: 10 }],
-    [6, { name: 'Heal Self I', desc: 'Heals you for 10 points of health.', category: 900, school: 2, bitfield: 0x8 | 0x4, power: 1, baseMana: 10 }],
-    [1307, { name: 'Strength Self I', desc: 'Increases your Strength by 10 points.', category: 4, school: 4, bitfield: 0x8 | 0x4, power: 1, duration: 1800, baseMana: 10 }],
-    [1308, { name: 'Strength Self II', desc: 'Increases your Strength by 20 points.', category: 4, school: 4, bitfield: 0x8 | 0x4, power: 2, duration: 1800, baseMana: 20 }],
-    [1309, { name: 'Life Magic Mastery Self I', desc: 'Increases your Life Magic skill by 10 points.', category: 33, school: 4, bitfield: 0x8 | 0x4, power: 1, duration: 1800, baseMana: 10 }],
-    [1310, { name: 'Imperil Other I', desc: 'Decreases the target\'s armor by 20 points.', category: 82, school: 4, bitfield: 0, power: 1, duration: 60, baseMana: 10 }],
+    [27, { name: 'Flame Bolt I', desc: 'Shoots a bolt of flame at the target.  The bolt does 16-31 points of fire damage to the first thing it hits.', category: 121, school: 1, bitfield: 3, power: 1, baseMana: 5 }],
+    [6, { name: 'Heal Self I', desc: 'Restores 10-25 points of the caster\'s Health.', category: 67, school: 2, bitfield: 12, power: 1, baseMana: 15 }],
+    [2, { name: 'Strength Self I', desc: 'Increases the caster\'s Strength by 10 points.', category: 1, school: 4, bitfield: 16396, power: 1, duration: 1800, baseMana: 15 }],
+    [3, { name: 'Strength Self II', desc: 'Increases the caster\'s Strength by 20 points.', category: 1, school: 4, bitfield: 16396, power: 2, duration: 1800, baseMana: 20 }],
+    [1309, { name: 'Life Magic Mastery Self I', desc: 'Increases the caster\'s Life Magic skill by 10 points.', category: 33, school: 4, bitfield: 16396, power: 1, duration: 1800, baseMana: 10 }],
+    [25, { name: 'Imperil Other I', desc: 'Decreases the target\'s natural armor by 20 points.', category: 116, school: 2, bitfield: 19, power: 25, duration: 60, baseMana: 10 }],
   ]),
 };
 
@@ -154,31 +158,41 @@ describe('VtMacro families: built when first read, from the table and skills see
 });
 
 /** From origin/main 26b33406, through the same `families()` path (the tables were plain properties then). */
-const GOLDEN_SMALL = { buff: 2106358523, recharge: 3100875340, combat: 2082567810, lens: [439, 22, 121] };
+const GOLDEN_SMALL = { buff: 3357207325, recharge: 2489271380, combat: 3140392429, lens: [436, 142, 224] };
 const GOLDEN_REAL = { buff: 4206391784, recharge: 3537886142, combat: 2344850914, lens: [143492, 31029, 11358], spells: 6266 };
-/** The actions the real routine sent over 3 s in each scenario, from origin/main 26b33406. */
-const GOLDEN_RUNS: Record<string, string[]> = {
+
+type Runs = Record<string, string[]>;
+/** [buff, recharge, combat] builder calls per scenario with the lazy tables (the eager build made [1, 1, 1] in every one). */
+type Built = Record<string, [number, number, number]>;
+
+/** The actions the real routine sent over 3 s in each scenario, over the real table, from origin/main 26b33406. */
+const GOLDEN_RUNS_REAL: Runs = {
   heal: ['mode magic', 'cast 6 self', 'cast 6 self'],
   autoplay: ['mode magic', 'cast 25 80005001', 'cast 25 80005001'],
   buffing: ['mode magic', 'cast 2 self', 'cast 2 self'],
   forced: ['mode magic', 'cast 2 self'],
 };
+const BUILT_REAL: Built = { heal: [0, 1, 0], autoplay: [0, 1, 1], buffing: [1, 1, 0], forced: [1, 1, 0] };
+/** The same four scenarios over the small synthetic table (no DATs, so CI runs them), from origin/main 26b33406. */
+const GOLDEN_RUNS_SMALL: Runs = {
+  heal: ['mode magic', 'cast 6 self', 'cast 6 self'],
+  autoplay: ['mode magic', 'cast 25 80005001', 'cast 25 80005001'],
+  buffing: ['mode magic', 'cast 2 self', 'cast 2 self'],
+  forced: ['mode magic', 'cast 2 self'],
+};
+const BUILT_SMALL: Built = BUILT_REAL;
 
-const haveDat = existsSync(DAT_PATHS.portal);
-
-describe.skipIf(!haveDat)('VtMacro families over the real end-of-retail spell table (DATs needed: skipped without them)', () => {
-  let table: Table;
-  beforeAll(async () => {
-    const { SpellTable } = await import('../packages/dat-parser/src/file-types/SpellTable.js');
-    const { DatReader } = await import('../packages/dat-parser/src/DatReader.js');
-    table = new SpellTable(new DatReader(openDat(DAT_PATHS.portal).getFileData(0x0e00000e)!)) as unknown as Table;
-  });
-
+/**
+ * The real routine (RoutineEngine + VtMacro + AgentApi over a FakeHost) in four scenarios over `getTable()`, 3 s each: the
+ * actions it sends are the ones the eager build sent, in the same order, and only the tables the scenario reads are built.
+ */
+function defineScenarios(getTable: () => Table, golden: Runs, built: Built): void {
   let host: FakeHost;
   let api: AgentApi;
   beforeEach(() => {
     reset();
     vi.useFakeTimers();
+    const table = getTable();
     host = new FakeHost();
     const id = (name: string): number => { const e = [...table.spells].find(([, s]) => s.name === name); if (!e) throw new Error(`no spell ${name}`); return e[0]; };
     const known = ['Heal Self I', 'Strength Self I', 'Imperil Other I', 'Flame Bolt I'].map(id);
@@ -199,29 +213,47 @@ describe.skipIf(!haveDat)('VtMacro families over the real end-of-retail spell ta
     };
   };
   const skulker = (): void => { host.add({ guid: 0x80005001, name: 'Drudge Skulker', itemType: 0x10, objectDescFlags: 0x10, x: 80, y: 35 }); };
-
-  it('the tables the planners get are the tables the eager build made (hash of the serialization, pinned from origin/main 26b33406)', () => {
-    const f = familiesOf(new VtMacro(api, () => host.t))!;
-    const got = { buff: fnv(ser(f.buff)), recharge: fnv(ser(f.recharge)), combat: fnv(ser(f.combat)), lens: [ser(f.buff).length, ser(f.recharge).length, ser(f.combat).length], spells: table.spells.size };
-    if (process.env.WALKFIX_CAPTURE) console.info(`CAPTURE_C real ${JSON.stringify(got)}`);
-    expect(got).toEqual(GOLDEN_REAL);
-  });
-
-  /** Scenario -> what the real routine sent in 3 s; the same actions as before, in the same order. */
   const scenarios: Record<string, () => Promise<string[]>> = {
     heal: async () => { host.me.health.current = Math.round(host.me.health.max * 0.3); api.routine.start(profile({ EnableBuffing: false })); await step(3000); return host.sent; },
     autoplay: async () => { skulker(); api.routine.start(profile({ EnableBuffing: false, EnableLooting: false }, ['I', 'A'])); await step(3000); return host.sent; },
     buffing: async () => { api.routine.start(profile({ EnableBuffing: true })); await step(3000); return host.sent; },
     forced: async () => { api.routine.start(profile({ EnableBuffing: false })); await step(300); api.routine.forceBuff(); await step(3000); return host.sent; },
   };
-  /** [buff, recharge, combat] builder calls per scenario with the lazy tables (the eager build made [1, 1, 1] in every one). */
-  const BUILT: Record<string, [number, number, number]> = { heal: [0, 1, 0], autoplay: [0, 1, 1], buffing: [1, 1, 0], forced: [1, 1, 0] };
   for (const name of Object.keys(scenarios)) {
     it(`${name}: the same actions in the same order as the eager build, and only the tables it reads are built`, async () => {
       const sent = await scenarios[name]();
       if (process.env.WALKFIX_CAPTURE) console.info(`CAPTURE_C run ${name} ${JSON.stringify(sent)} builds ${JSON.stringify(counts())}`);
-      expect(sent).toEqual(GOLDEN_RUNS[name]);
-      expect(counts()).toEqual(BUILT[name]);
+      expect(sent).toEqual(golden[name]);
+      expect(counts()).toEqual(built[name]);
     });
   }
+}
+
+describe('VtMacro actions over the small synthetic spell table (no DATs: runs everywhere)', () => {
+  defineScenarios(() => SMALL, GOLDEN_RUNS_SMALL, BUILT_SMALL);
+});
+
+const haveDat = existsSync(DAT_PATHS.portal);
+
+describe.skipIf(!haveDat)('VtMacro families over the real end-of-retail spell table (DATs needed: skipped without them)', () => {
+  let table: Table;
+  beforeAll(async () => {
+    const { SpellTable } = await import('../packages/dat-parser/src/file-types/SpellTable.js');
+    const { DatReader } = await import('../packages/dat-parser/src/DatReader.js');
+    table = new SpellTable(new DatReader(openDat(DAT_PATHS.portal).getFileData(0x0e00000e)!)) as unknown as Table;
+  });
+
+  it('the tables the planners get are the tables the eager build made (hash of the serialization, pinned from origin/main 26b33406)', () => {
+    reset();
+    const host = new FakeHost();
+    (host as unknown as { spellTableData: () => Table }).spellTableData = () => table;
+    (host as unknown as { skillList: () => unknown[] }).skillList = () => SKILLS;
+    const api = new AgentApi(host);
+    const f = familiesOf(new VtMacro(api, () => host.t))!;
+    const got = { buff: fnv(ser(f.buff)), recharge: fnv(ser(f.recharge)), combat: fnv(ser(f.combat)), lens: [ser(f.buff).length, ser(f.recharge).length, ser(f.combat).length], spells: table.spells.size };
+    if (process.env.WALKFIX_CAPTURE) console.info(`CAPTURE_C real ${JSON.stringify(got)}`);
+    expect(got).toEqual(GOLDEN_REAL);
+  });
+
+  defineScenarios(() => table, GOLDEN_RUNS_REAL, BUILT_REAL);
 });

@@ -16,6 +16,8 @@
  * The collision itself cannot change inside the synchronous walkStep (a door opening, a landblock load and the body moving
  * all arrive between ticks), so the memo lives from begin() to end() around one walkStep and is empty outside it: it never
  * outlives the tick, and an inactive memo is a plain straightWalk. Any difference misses and runs the walk as before.
+ * `step` is that bracket (end() in a `finally`, so a walkStep that throws leaves no live memo), and `walkMemoOver` makes the
+ * memo and its world signature from the SAME disks function the probe is wrapped in, so they cannot drift apart.
  */
 import { straightWalk, type NavGoal, type NavPoint, type NavProbe } from './navPlanner.js';
 
@@ -57,6 +59,12 @@ export class StraightWalkMemo {
     this.walked.length = 0;
   }
 
+  /** One tick's walkStep inside begin()/end(): the memo is empty again afterwards, whether `fn` returns or throws. */
+  step<T>(fn: () => T): T {
+    this.begin();
+    try { return fn(); } finally { this.end(); }
+  }
+
   /**
    * straightWalk(probe, from, to), answered from this tick's identical earlier walk when there is one. `world` is read
    * before and after a fresh walk and at every lookup; it is not called when the memo is not active.
@@ -75,4 +83,13 @@ export class StraightWalkMemo {
     if (world() === w) this.walked.push({ probe, world: w, fx: from.x, fy: from.y, fz: from.z, tx: to.x, ty: to.y, tz: to.z, tzTop: to.zTop, ok });
     return ok;
   }
+}
+
+/**
+ * The memo for one walk and the signature of the world it asks about, both read from `disks`: the function the walk's probe
+ * is wrapped in (avoidDisks). A disk the probe reads is then always a disk the signature sees; a second hand-written
+ * list could silently stop doing so.
+ */
+export function walkMemoOver(disks: () => ReadonlyArray<DiskLike>): { memo: StraightWalkMemo; world: () => string } {
+  return { memo: new StraightWalkMemo(), world: () => disksSignature(disks()) };
 }
