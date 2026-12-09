@@ -587,12 +587,12 @@ describe('the view: dispose', () => {
     root.append(view.el);
     view.update(stateOf(sessionOf()));
     expect(root.dataset.fit).toBe('fit');
-    expect(added.filter((t) => t === 'resize')).toHaveLength(1);
+    expect(added.filter((t) => t === 'resize')).toHaveLength(2); // the fit listener and the zoom warning's
     view.dispose?.();
     view.dispose?.(); // idempotent
     expect(p.disposed).toBe(1);
     expect(p.offs).toBe(1);
-    expect(removed.filter((t) => t === 'resize')).toHaveLength(1);
+    expect(removed.filter((t) => t === 'resize')).toHaveLength(2);
     expect(root.dataset.fit).toBeUndefined();
     p.emit({ state: 'loading' } as PreviewStatus); // a late event after dispose changes nothing
     view.update(stateOf(sessionOf({ username: 'late' })));
