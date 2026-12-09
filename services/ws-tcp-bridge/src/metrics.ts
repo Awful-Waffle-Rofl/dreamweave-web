@@ -187,7 +187,7 @@ export function makeHttpHandler(
       });
     };
     if (url.pathname === '/client-errors' && opts.clientErrors) return postRoute(CLIENT_ERROR_MAX_BODY, opts.clientErrors);
-    if (url.pathname === '/client-preworld' && opts.clientPreworld) return postRoute(CLIENT_PREWORLD_MAX_BODY, opts.clientPreworld);
+    if ((url.pathname === '/client-preworld' || url.pathname === '/relay/client-preworld') && opts.clientPreworld) return postRoute(CLIENT_PREWORLD_MAX_BODY, opts.clientPreworld);
     if (req.method !== 'GET' && req.method !== 'HEAD') return send(405, 'text/plain', 'method not allowed\n');
     if (url.pathname === '/healthz') {
       return send(200, 'application/json', JSON.stringify(healthzBody(snapshot())), cors);
