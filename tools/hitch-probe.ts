@@ -45,7 +45,7 @@
  *                      around (the perf-lab scenario autoplay-fight spawns some). The report adds, per stop (JSON `autoplay`, and printed):
  *                        - the "turn-on" set: every long task and Long Animation Frame overlapping the 2 s after the turn-on call (ends at or after it and starts
  *                          within 2 s; the call's own task is included and marked `begins before turn-on`), with durations;
- *                        - per `ap:*` span (ap:graph, ap:tour, ap:route, ap:ribbon-step, ap:lof, ap:probe; `performance.measure` entries from
+ *                        - per `ap:*` span (ap:graph, ap:tour, ap:route, ap:ribbon-step, ap:lof, ap:probe, plus the planner worker's ap:handoff and ap:need; `performance.measure` entries from
  *                          dreamweave/autoplay/apSpans.ts, each call one entry; tour slices are one entry each): count, p50, p95, p99 and max ms;
  *                        - per-frame p95 / p99 (and p50, max) of each routine part (scan, meta, plan, loot, nav, upkeep, other);
  *                        - the share of frames in which ap:ribbon-step + ap:graph exceeds 4 ms (an UPPER BOUND on the ribbon's cost: ap:graph also

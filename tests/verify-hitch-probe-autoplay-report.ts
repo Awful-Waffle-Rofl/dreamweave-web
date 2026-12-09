@@ -54,6 +54,17 @@ describe('hitch-probe autoplay report', () => {
     expect(Object.keys(s)).toEqual([...AP_SPAN_NAMES]);
   });
 
+  it('spanStats reports the planner worker spans ap:handoff and ap:need too (the printed report loops over every name)', () => {
+    const m = [
+      { name: 'ap:need', start: 10, dur: 2 }, { name: 'ap:need', start: 20, dur: 4 }, { name: 'ap:need', start: 30, dur: 3 },
+      { name: 'ap:handoff', start: 40, dur: 0.5 },
+    ];
+    const s = spanStats(m, 0, 1000);
+    expect(s['ap:need']).toEqual({ count: 3, p50: 3, p95: 4, p99: 4, max: 4, totalMs: 9 });
+    expect(s['ap:handoff']).toEqual({ count: 1, p50: 0.5, p95: 0.5, p99: 0.5, max: 0.5, totalMs: 0.5 });
+    expect(Object.keys(s).slice(-2)).toEqual(['ap:handoff', 'ap:need']);
+  });
+
   it('routinePartStats: per-frame percentiles of each routine part, in ROUTINE_PHASES order', () => {
     const rows = Array.from({ length: 100 }, (_, i) => ({ routine: routine({ plan: i + 1, scan: i === 99 ? 50 : 0 }), ap: ap({}) }));
     const s = routinePartStats(rows);

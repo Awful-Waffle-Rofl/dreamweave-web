@@ -7,7 +7,7 @@
  * Positions are agent global metres (x east, y north), the frame of AgentApi.self().pos and parseMapCoords.
  */
 import type { Route } from '@ac/shared';
-import { mapCoordsText } from '../../agent/RoutineEngine.js';
+import { mapCoordsText } from './mapCoords.js';
 import { AUTO_COPY } from './copy.js';
 
 /** How far from the anchor a monster may be fought (the hold anchor's metres). */
