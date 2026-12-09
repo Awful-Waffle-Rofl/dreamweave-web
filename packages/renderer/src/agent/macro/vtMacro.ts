@@ -1326,7 +1326,10 @@ export class VtMacro {
     // 2. Recharge.
     let r = planRecharge({
       vitals: { health: { cur: me.health.cur, max: me.health.max }, stamina: { cur: me.stamina.cur, max: me.stamina.max }, mana: { cur: me.mana.cur, max: me.mana.max } },
-      stance, hasTarget, settings, spells, skills, consumables: this.items(p.vtank.consumables), rechargeFamilies: fam.recharge,
+      stance, hasTarget, settings, spells, skills, consumables: this.items(p.vtank.consumables),
+      // A getter: the table is one pass over the whole spell table (about 9-12 ms at 4x CPU throttle in the first decide) and planRecharge
+      // reads it only to rank a spell or a caster item, so a decide with every vital above its level builds nothing. Never spread this object.
+      get rechargeFamilies() { return fam.recharge; },
       fellows: this.withNetFellows(this.api.fellowsNear(), snap.nearby, me.guid, net), boost: this.boostPoints(settings, stance),
       // Items-tab casters whose own spell recharges (wands, Healer's Heart): rechargePlan's caster items.
       // One whose use was just refused waits (itemHeld), so it isn't wielded and used again at every step.
