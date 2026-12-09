@@ -26,6 +26,8 @@ import type { AgentHost } from './AgentApi.js';
 /**
  * Host calls that cannot change what host.inventory() returns: they read, or they move the body, steer, aim, or send a
  * request whose answer arrives in a later network message (never inside the tick). Anything not here drops the memo.
+ * `appraise` and `spellNotKnown` are left OFF on purpose: the host's raw inventory() does not read appraisal or spellbook
+ * state today, but listing them would make that an unwritten invariant, and an appraise in a tick is rare.
  */
 export const HOST_READ_ONLY: ReadonlySet<string> = new Set([
   'now', 'wallClock', 'screen', 'self', 'serverSelfPosition', 'objects', 'wielded', 'object', 'isAttackable', 'isDying',
@@ -37,8 +39,11 @@ export const HOST_READ_ONLY: ReadonlySet<string> = new Set([
   'appraisalData', 'appraisal', 'inventoryPending', 'packs', 'itemSlots', 'spellComponents', 'spellTableData', 'charInt',
   'fellowship', 'fellowshipInfo', 'fellows', 'fellowshipXp', 'allegiance', 'route', 'routeBarrier', 'routeCutOff',
   'key', 'setYaw', 'steerYaw', 'stopMovingAction', 'stopMovingNeeded', 'attackPending', 'attacking', 'attackHeight', 'attackPower', 'keyBindings',
-  'spellNotKnown', 'magicNeedsCaster', 'combatModeRefusal', 'runIsDefault', 'skillSpellLine', 'playerOption', 'agentAttached',
-  'backgroundAppraisalAllowed', 'appraise',
+  'magicNeedsCaster', 'combatModeRefusal', 'runIsDefault', 'skillSpellLine', 'playerOption', 'agentAttached',
+  'backgroundAppraisalAllowed',
+  // Pure reads of page state (main.ts: vendor reads the open vendor window's data, bodyInAir a flag, lastPlacement the last sent
+  // placement, fallServer the wire flavour, serverSwitchPending the drain handover's own state): none touches the object table.
+  'vendor', 'bodyInAir', 'lastPlacement', 'fallServer', 'serverSwitchPending',
 ]);
 
 export class HostTickMemo {

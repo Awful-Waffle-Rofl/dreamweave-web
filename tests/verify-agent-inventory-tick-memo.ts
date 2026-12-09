@@ -3,17 +3,27 @@
  *
  * Two kinds of test:
  *  - GOLDEN: per-tick traces of the real engine (AgentApi + RoutineEngine + VtMacro + AutoPlayController on FakeHost) recorded
- *    from the code BEFORE the memo existed (origin/main 626b67f2: AgentApi.ts as it was there), compared with what the current code does. A trace holds what
- *    a decision could depend on: the actions sent, the route point, the history lines, self(), inventory(), the macro's
- *    wouldEngage answers and agentRangeInput. Re-record only with ACJS_RECORD_GOLDEN=1, and only from code that is known to be right.
+ *    from AgentApi.ts as it is on origin/main dbe4f26f, WITHOUT the memo (the recording is made with that file in place and the
+ *    diff of AgentApi.ts against origin/main empty), compared with what the current code does.
+ *    A trace holds decision fields only: the actions sent, the route point, the status line, the history lines (distances and
+ *    durations in them masked), the macro's wouldEngage answers, the engage range, self()'s vitals, combat mode and pack
+ *    slots, inventory() with its appraisal marks, and what the agent's own code reads inside the tick. It holds no position,
+ *    heading, coordinates or task text, so a steering change does not break it; a change to WHEN a decision is made does, and
+ *    then the file is re-recorded from the memo-free code (ACJS_RECORD_GOLDEN=1, only from code known to be right).
  *  - COUNTS: how many times the host's inventory() runs inside one tick, and what invalidates the memo.
+ *
+ * What the goldens drive: patrol and engage; a weapon swap the TEST makes between ticks; and `ladderHop`, where the engine
+ * itself acts (the routine's tick wields the pack spear) and the same tick reads the inventory again afterwards. Loot, vendor
+ * sell and give are not driven: those paths are async (the loot, vendor and trade helpers are awaited), so the reads that
+ * follow an action in them run after the tick has returned, outside the memo, and are fresh by construction; only their
+ * synchronous prefix runs inside a tick, and it acts through the same invalidating view.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { AgentApi } from '../packages/renderer/src/agent/AgentApi.ts';
 import type { AgentHost } from '../packages/renderer/src/agent/AgentApi.ts';
-import { HOST_READ_ONLY } from '../packages/renderer/src/agent/hostTickMemo.ts';
+import { HOST_READ_ONLY, HostTickMemo } from '../packages/renderer/src/agent/hostTickMemo.ts';
 import type { LoadoutInput } from '../packages/renderer/src/agent/macro/defaultLoadout.ts';
 import { agentRangeInput, createEngageFilter, currentEngageRangeM } from '../packages/renderer/src/dreamweave/autoplay/engage.ts';
 import { AutoPlayController } from '../packages/renderer/src/dreamweave/autoplay/controller.ts';
@@ -43,7 +53,7 @@ function frozenCopy<T>(v: T): T {
 
 type Rig = { obs: string[]; host: FakeHost; api: AgentApi; c: AutoPlayController; anchor: { x: number; y: number }; step: (ms: number) => Promise<void> };
 
-function rig(opts: { freeze?: boolean } = {}): Rig {
+function rig(opts: { freeze?: boolean; loadoutFromInv?: boolean } = {}): Rig {
   const host = new FakeHost();
   if (opts.freeze) host.inventory = () => frozenCopy(host.inv);
   const api = new AgentApi(host);
@@ -60,20 +70,23 @@ function rig(opts: { freeze?: boolean } = {}): Rig {
   host.me.x = 96;
   host.me.y = 96;
   const anchor = { x: OX + 96, y: OY + 96 };
-  const input = (): LoadoutInput => ({ items: [{ guid: SWORD, name: 'Yaoji', itemType: 0x1, ints: { 48: HEAVY } }], skills: api.skillList() });
+  const input = (): LoadoutInput => (opts.loadoutFromInv
+    ? { items: host.inv.map((i) => ({ guid: i.guid, name: i.name, ...(i.itemType !== undefined ? { itemType: i.itemType } : {}), ...(host.appraisalDatas.get(i.guid) ? { ints: host.appraisalDatas.get(i.guid)!.int } : {}) })), skills: api.skillList() }
+    : { items: [{ guid: SWORD, name: 'Yaoji', itemType: 0x1, ints: { 48: HEAVY } }], skills: api.skillList() });
   const engage = createEngageFilter({ lineOfFire: (g) => host.lineOfFire!(g), petOwner: () => 0, now: () => host.now(), rangeM: () => 8 });
   const c = new AutoPlayController({
     engageRangeM: () => 8, startRuntime: () => {}, routine: () => api.routine, loadout: async () => input(), threadState: () => 'outside', engage,
     say: () => {}, patrolPlan: async () => outdoorPatrolPlan(anchor),
   } as never);
-  // What the agent's own code sees when it asks for the inventory inside a tick: the first host.self() call of each tick (the
-  // tick reads self() before anything else; the snapshot's reads come later at the same clock value) asks the agent-side host
-  // (`api.host`: the raw host in the code before the memo, the memoized one after). A list older than the tick shows here.
+  // What the agent's own code sees when it asks for the inventory inside a tick: every host.self() call (the tick reads self()
+  // at its start and again after the routine has acted, and the snapshot reads it once more after the tick) asks the agent-side
+  // host (`api.host`: the raw host in the code before the memo, the memoized one after). A list older than the tick, or older
+  // than an action of the same tick, shows here; consecutive identical answers are one entry.
   const obs: string[] = [];
   const origSelf = host.self;
-  let obsAt = -1;
   host.self = () => {
-    if (obsAt !== host.t) { obsAt = host.t; obs.push((api as unknown as { host: AgentHost }).host.inventory().map((i) => `${i.name}:${i.where}`).join('|')); }
+    const rows = (api as unknown as { host: AgentHost }).host.inventory().map((i) => `${i.name}:${i.where}`).join('|');
+    if (obs[obs.length - 1] !== rows) obs.push(rows);
     return origSelf();
   };
   const step = async (ms: number) => { for (let t = 0; t < ms; t += 100) { if (host.pending) { host.pending = false; api.pushAttackDone(); } run(api, host, 100); await vi.advanceTimersByTimeAsync(100); } };
@@ -82,6 +95,8 @@ function rig(opts: { freeze?: boolean } = {}): Rig {
 
 const monster = (host: FakeHost, guid: number, x: number, y: number) => host.add({ guid, name: 'Drudge Skulker', itemType: 0x10, objectDescFlags: 0x10, x, y });
 const strip = (l: string) => l.replace(/^\d\d:\d\d:\d\d /, '');
+/** Distances and durations in a history line move with every steering change; the decision it states does not. */
+const unmeasured = (l: string) => l.replace(/\b\d+(\.\d+)? (m|s)\b/g, 'N $2');
 
 /** What a decision could depend on, read after each 100 ms tick (outside the tick, so the memo never serves these reads). */
 function snapshot(r: Rig, sentFrom: number): Record<string, unknown> {
@@ -97,11 +112,11 @@ function snapshot(r: Rig, sentFrom: number): Record<string, unknown> {
     acting: api.routine.status().acting ?? null,
     nav: api.routine.status().nav?.point ?? null,
     sent: host.sent.slice(sentFrom),
-    self: JSON.stringify(me),
+    self: JSON.stringify(me && { guid: me.guid, name: me.name, level: me.level, health: me.health, stamina: me.stamina, mana: me.mana, combatMode: me.combatMode, dead: me.dead, packSlots: me.packSlots }),
     inventory: JSON.stringify(api.inventory()),
     admits,
     engageRangeM: currentEngageRangeM(rangeInput),
-    history: api.routine.history().map(strip),
+    history: api.routine.history().map(strip).map(unmeasured),
     observed: r.obs.splice(0),
   };
 }
@@ -157,9 +172,66 @@ async function weaponSwap(opts: { freeze?: boolean } = {}): Promise<unknown[]> {
   return trace;
 }
 
-const SCENARIOS: Record<string, (opts?: { freeze?: boolean }) => Promise<unknown[]>> = { patrolEngage, weaponSwap };
+const SPEAR = 0x50000302;
+const SLOT_OF: Record<number, string> = { 0x1: 'MeleeWeapon', 0x100: 'MissileWeapon', 0x8000: 'Held' };
 
-describe('golden traces from the code before the tick memo (origin/main 626b67f2)', () => {
+/**
+ * The client moves an item at once when it is told to (the optimistic wield and pick-up): FakeHost only records the action, so
+ * these make its actions change `inv` the way the page's host does, and an agent action followed by a read in the same tick
+ * has a changed list to see.
+ */
+function clientLike(host: FakeHost): void {
+  const wield = host.wield;
+  host.wield = (g) => {
+    const ok = wield(g);
+    const it = host.inv.find((i) => i.guid === g);
+    const slot = SLOT_OF[it?.itemType ?? 0];
+    if (it && slot) host.inv = host.inv.map((i) => (i.guid === g ? { ...i, where: 'equipped', slot } : i.where === 'equipped' && i.slot === slot ? { ...i, where: 'main pack', slot: undefined } : i));
+    return ok;
+  };
+  const pickUp = host.pickUp;
+  host.pickUp = (g) => {
+    const ok = pickUp(g);
+    const o = host.objs.get(g);
+    if (o) { host.objs.delete(g); host.inv = [...host.inv, { guid: g, name: o.name, where: 'main pack', ...(o.stack ? { stack: o.stack } : {}) } as never]; }
+    return ok;
+  };
+}
+
+/**
+ * The engine itself acts and reads in one tick: a slashing sword wielded and a piercing spear in the pack, both trained, no weapon
+ * pick: VTank's ladder hops to the spear (tests/verify-dreamweave-autoplay-weapon.ts "control"). The hop is a host wield() from
+ * inside the routine's tick; the reads that follow it in the same tick (the macro's weapon checks, the end of the tick) must see the
+ * spear in hand.
+ */
+async function ladderHop(opts: { freeze?: boolean } = {}): Promise<unknown[]> {
+  const r = rig({ ...opts, loadoutFromInv: true });
+  const { host } = r;
+  clientLike(host);
+  host.inv = [
+    { guid: SWORD, name: 'Olthoi Voidclaw Sword', where: 'equipped', slot: 'MeleeWeapon', itemType: 0x1 },
+    { guid: SPEAR, name: 'Spear', where: 'main pack', itemType: 0x1 },
+  ] as never;
+  host.appraisalDatas.set(SWORD, { int: { 48: HEAVY, 45: 0x1 }, float: {}, string: {}, bool: {}, did: {}, spells: [] });
+  host.appraisalDatas.set(SPEAR, { int: { 48: HEAVY, 45: 0x2 }, float: {}, string: {}, bool: {}, did: {}, spells: [] });
+  host.appraised.push(SPEAR);
+  const trace: unknown[] = [];
+  let sentFrom = host.sent.length;
+  await r.c.setFight(true);
+  monster(host, 0x80003031, host.me.x + 3, host.me.y + 5);
+  for (let i = 0; i < 40; i++) {
+    await r.step(100);
+    if (i === 24) { host.objs.delete(0x80003031); monster(host, 0x80003032, host.me.x - 4, host.me.y + 5); }
+    trace.push(snapshot(r, sentFrom));
+    sentFrom = host.sent.length;
+  }
+  r.api.routine.stop();
+  return trace;
+}
+
+const SCENARIOS: Record<string, (opts?: { freeze?: boolean }) => Promise<unknown[]>> = { patrolEngage, weaponSwap, ladderHop };
+
+describe('golden traces from the code before the tick memo (origin/main dbe4f26f)', () => {
   beforeEach(() => { vi.useFakeTimers(); vi.setSystemTime(new Date('2026-12-09T12:00:00Z')); });
   afterEach(() => { vi.useRealTimers(); });
 
@@ -264,6 +336,42 @@ describe('the host inventory() is built once per agent tick', () => {
     expect(inTick(host, api, (h) => { h.inventory(); h.inventory(); h.self(); h.now(); h.objects(); h.screen(); h.key('KeyW', false); h.inventory(); })).toBe(1);
   });
 
+  it('the page reads the agent calls around its list (vendor, bodyInAir, lastPlacement, fallServer, serverSwitchPending) keep the memo', () => {
+    const host = new FakeHost();
+    const loose = host as unknown as Record<string, unknown>;
+    loose.bodyInAir = () => false;
+    host.lastPlacement = () => null;
+    host.fallFamily = 'ace';
+    loose.serverSwitchPending = () => false;
+    const api = new AgentApi(host);
+    expect(inTick(host, api, (h) => { h.inventory(); h.vendor(); h.bodyInAir?.(); h.lastPlacement?.(1); h.fallServer?.(); h.serverSwitchPending?.(); h.inventory(); })).toBe(1);
+  });
+
+  it('appraise and spellNotKnown are not read-only: a read after either builds again', () => {
+    const host = new FakeHost();
+    (host as unknown as Record<string, unknown>).spellNotKnown = () => false;
+    const api = new AgentApi(host);
+    expect(inTick(host, api, (h) => { h.inventory(); h.appraise(1, true); h.inventory(); h.spellNotKnown?.(1); h.inventory(); })).toBe(3);
+  });
+
+  // The memo's own resets, one at a time (a tick never nests, so these are the only places a single missing clear shows).
+  it('HostTickMemo: a nested enter() drops what the outer tick read', () => {
+    const m = new HostTickMemo();
+    m.enter();
+    m.read(() => [{ guid: 1, name: 'A', where: 'main pack' }] as never);
+    m.enter();
+    expect(m.read(() => [{ guid: 2, name: 'B', where: 'main pack' }] as never).map((i) => i.name)).toEqual(['B']);
+  });
+  it('HostTickMemo: leave() drops the list even while an outer tick is still open', () => {
+    const m = new HostTickMemo();
+    m.enter();
+    m.enter();
+    m.read(() => [{ guid: 1, name: 'A', where: 'main pack' }] as never);
+    m.leave();
+    expect(m.active).toBe(true);
+    expect(m.read(() => [{ guid: 2, name: 'B', where: 'main pack' }] as never).map((i) => i.name)).toEqual(['B']);
+  });
+
   it('an inventory-changing action between two reads in one tick makes the second read build again (2 builds)', () => {
     const host = new FakeHost();
     const api = new AgentApi(host);
@@ -314,7 +422,7 @@ describe('the host inventory() is built once per agent tick', () => {
   });
 
   it('the action list and the read-only list agree with the interface: no action is read-only, every read-only name is a host member', () => {
-    const actions = ['pickUp', 'drop', 'give', 'wield', 'wieldAt', 'use', 'useWithTarget', 'placeItem', 'splitStack', 'salvage', 'vendorBuy', 'vendorSell', 'vendorSellMany', 'trade', 'tradeAction', 'press', 'chat', 'answerDialog', 'cast', 'attack', 'setCombatMode', 'clientCommand', 'logout', 'enterCharacter', 'raise', 'trainSkill', 'select'];
+    const actions = ['pickUp', 'drop', 'give', 'wield', 'wieldAt', 'use', 'useWithTarget', 'placeItem', 'splitStack', 'salvage', 'vendorBuy', 'vendorSell', 'vendorSellMany', 'trade', 'tradeAction', 'press', 'chat', 'answerDialog', 'cast', 'attack', 'setCombatMode', 'clientCommand', 'logout', 'enterCharacter', 'raise', 'trainSkill', 'select', 'appraise', 'spellNotKnown'];
     for (const a of actions) expect(HOST_READ_ONLY.has(a), `${a} must not be read-only`).toBe(false);
     const src = readFileSync(resolve(__dirname, '../packages/renderer/src/agent/AgentApi.ts'), 'utf8');
     const start = src.indexOf('export interface AgentHost {');

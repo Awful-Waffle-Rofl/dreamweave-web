@@ -20302,6 +20302,8 @@ async function main() {
           const name = serverObjectManager?.getObject(openContainerGuid)?.name ?? '';
           return { guid: openContainerGuid >>> 0, name, corpse: /^Corpse of /i.test(name), items: openContainer.items().map((i) => ({ guid: i.guid >>> 0, name: i.name })) };
         },
+        // The raw host, not the agent API's view of it: this use does not drop the agent's per-tick inventory memo (agent/hostTickMemo.ts).
+        // Safe because UtilityBelt (the only caller, /ub close corpse|chest) ticks after AgentApi.tick has returned, and a container close changes no inventory.
         useNow: (guid) => agentHost.use(guid),
         exitGame: () => gameUI.callbacks.onExitGame?.(),
         evaluate: (expr) => runExpr(expr, metaHost),
