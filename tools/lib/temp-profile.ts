@@ -14,9 +14,30 @@
  *     skipped the cleanup), never one whose owner is alive;
  *   - a profile meant to persist (a warm DAT cache on purpose) is a fixed,
  *     caller-named directory that is reused, not one new directory per run.
+ *
+ * Live runs reuse ONE persistent profile: when AC_BROWSER_PROFILE_DIR is set, every tool that would
+ * make a temp profile uses that directory instead (the game files are imported once per profile and
+ * origin, about 1.8 GB, so a fresh profile per run re-imports them every time). A temp profile is
+ * then only for a tool that needs a cold profile (`clean: true`) or when the variable is unset, and
+ * it prints one line saying so. One browser process per profile directory: two tools running at once
+ * need two different persistent directories.
  */
+
+/** The environment variable naming the one persistent browser profile live runs reuse. */
+export const BROWSER_PROFILE_ENV = 'AC_BROWSER_PROFILE_DIR';
+
+/** The persistent profile directory from the environment, or undefined when it is unset or blank. */
+export function envProfileDir(env: NodeJS.ProcessEnv = process.env): string | undefined {
+  const v = env[BROWSER_PROFILE_ENV]?.trim();
+  return v ? v : undefined;
+}
+
+/** The one line printed when a run uses a temporary profile (the game files are then imported again). */
+export function tempProfileNotice(tool: string, why: string): string {
+  return `[temp-profile] ${tool}: using a TEMPORARY browser profile (${why}); it is deleted when the run ends. Set ${BROWSER_PROFILE_ENV} to a folder to reuse one persistent profile and skip the game-file import.`;
+}
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 
@@ -183,14 +204,16 @@ export interface TempProfile {
 
 /**
  * A browser profile for one run. With `persistDir` the caller's directory is
- * used as is and kept (it should be a fixed, reused path). Otherwise a fresh
+ * used as is and kept (it should be a fixed, reused path). Without one,
+ * AC_BROWSER_PROFILE_DIR (envProfileDir) is used the same way unless `clean`
+ * says the tool needs a cold profile. Otherwise a fresh
  * `$TMPDIR/<prefix>XXXXXX` is made, stale ones from dead runs are swept first,
  * and it is removed on exit, on SIGINT / SIGTERM / SIGHUP and on an uncaught
  * error. Call dispose() on the normal path after closing the browser.
  */
 export function createRunProfile(
   prefix: string,
-  opts: { persistDir?: string; tool?: string; quiet?: boolean; parent?: string } = {},
+  opts: { persistDir?: string; tool?: string; quiet?: boolean; parent?: string; /** the tool measures a COLD profile (empty cache): never the persistent one */ clean?: boolean; env?: NodeJS.ProcessEnv } = {},
 ): TempProfile {
   const clones = sweepChromeCodeSignClones();
   if (clones.length && !opts.quiet) console.error(`[temp-profile] removed ${clones.length} orphaned Chrome code-sign clone(s)`);
@@ -198,13 +221,16 @@ export function createRunProfile(
   const closeBrowser = async (): Promise<void> => {
     if (closer) { const c = closer; closer = null; await c().catch(() => {}); }
   };
-  if (opts.persistDir) {
-    return { dir: opts.persistDir, temporary: false, setCloser: (c) => { closer = c; }, dispose: closeBrowser };
+  const persistDir = opts.persistDir ?? (opts.clean ? undefined : envProfileDir(opts.env));
+  if (persistDir) {
+    mkdirSync(persistDir, { recursive: true });
+    return { dir: persistDir, temporary: false, setCloser: (c) => { closer = c; }, dispose: closeBrowser };
   }
   const parent = opts.parent ?? tmpdir();
   const swept = sweepStaleProfiles(prefix, { parent });
   if (swept.length && !opts.quiet) console.error(`[temp-profile] removed ${swept.length} stale ${prefix}* profile(s) left by dead runs`);
   const dir = mkdtempSync(join(parent, prefix));
+  if (!opts.quiet) console.error(tempProfileNotice(opts.tool ?? prefix, opts.clean ? 'this tool needs a cold profile' : `${BROWSER_PROFILE_ENV} is not set`));
   writeFileSync(join(dir, OWNER_FILE), JSON.stringify({ pid: process.pid, startedAt: new Date().toISOString(), tool: opts.tool ?? prefix }) + '\n');
   let removed = false;
   const removeNow = (): void => {

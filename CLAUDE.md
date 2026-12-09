@@ -314,6 +314,24 @@ with its NULs stripped as well. Rules live in `tools/privacy-scan-lib.mjs`.
   off such a surface, as `WATER_MIRROR_CLIP_LIFT_M` does (`packages/renderer/src/dreamweave/gfx/water/mirror.ts:645`)
   [obs PR #172 live probe runs].
 
+## Live runs: browser profile and character state
+
+- Live runs reuse ONE persistent browser profile, named by `AC_BROWSER_PROFILE_DIR` (a folder; `openSession` in
+  `tools/lib/game-session.ts` and `createRunProfile` in `tools/lib/temp-profile.ts` both read it). Never leave a
+  profile in the system temp folder: a fresh profile per run re-imports about 1.8 GB of game files each time, and a
+  few hundred leftover profiles filled a disk (245 of them, 120 GB) [obs scan of one machine's temp folder, 2026-12-09].
+  With the variable unset a tool uses a temp profile, prints one `[temp-profile]` line saying so, and deletes it on
+  exit. A tool that measures a COLD profile (the DAT streaming probes) passes `clean: true` to `createRunProfile`.
+- The game files are imported once per profile and per origin. A different dev-server port is a different origin and
+  imports again, so keep one port per profile [obs a live run's log, 2026-12-09].
+- One browser process per profile folder. Concurrent sessions each need their OWN persistent folder, never a shared one
+  and never a temp one.
+- A run that depends on character state passes `--require` (`tools/hitch-probe.ts`; the check is
+  `tools/lib/required-state.ts`): `god`, `wielded:<item name>`, `level>=N`. The test account is shared and another tool
+  can change god mode between two runs: seven runs once measured a level 1 character that died in 25 s because an
+  `@ungod` had arrived minutes earlier. The check reads the page once, repairs only `god` (one `@god`), and a run that
+  is still not in the state exits 8 without measuring. Other tools' god / ungod behaviour is not ours to block.
+
 ## Shell
 
 - `pkill -f <pattern>` from an agent's Bash tool can match and kill its own shell. Kill by PID.

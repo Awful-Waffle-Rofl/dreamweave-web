@@ -65,7 +65,7 @@ const ev = <T = unknown>(js: string) => page.evaluate(js) as Promise<T>;
 const snap = (name: string) => page.screenshot({ path: join(out, `${name}.png`) }).catch(() => {});
 const settle = (ms = 4000) => page.waitForTimeout(ms);
 
-const profile = createRunProfile('acjs-miss-sweep-', { tool: 'probe-stream-miss-sweep' }); // deleted at exit / signal / crash
+const profile = createRunProfile('acjs-miss-sweep-', { tool: 'probe-stream-miss-sweep', clean: true }); // deleted at exit / signal / crash
 const ctx = await chromium.launchPersistentContext(profile.dir, { args: SWIFTSHADER_ARGS, viewport: { width: 1280, height: 720 } });
 profile.setCloser(() => ctx.close());
 page = ctx.pages()[0] ?? await ctx.newPage();

@@ -61,7 +61,7 @@ async function boot(ctx: BrowserContext, label: string, query: string, setup?: (
 }
 
 async function main(): Promise<void> {
-  const profile = createRunProfile('probe-warm-boot-cache');
+  const profile = createRunProfile('probe-warm-boot-cache', { clean: true });
   const ctx = await chromium.launchPersistentContext(profile.dir, { headless: true, channel: 'chromium', viewport: { width: 1280, height: 800 } });
   profile.setCloser(() => ctx.close());
   try {

@@ -23,6 +23,10 @@
  *   AC_AUTOENTER  'false' → land on character select instead of the world
  *   AC_GPU        '1' → launch on the real GPU instead of SwiftShader (--gpu)
  *   AC_ATTACH     CDP endpoint to attach to instead of launching (--attach)
+ *   AC_BROWSER_PROFILE_DIR  a folder for ONE persistent browser profile that every launching tool reuses (openSession: a launch without an
+ *                 explicit userDataDir and without --attach). The game files (about 1.8 GB) are imported once per profile and origin, so a
+ *                 per-run temp profile re-imports them every run. Unset = a temporary profile, with one line saying so. One browser process
+ *                 per profile folder: concurrent sessions each need their own folder.
  *   --param k=v   (repeatable, argv) extra URL param on every gameUrl, e.g. `--param arrivalslice=1`: a query cannot ride on AC_BASE
  *                 because gameUrl appends `?ace&...` after it. account / password / bridge / ace / autoenter are refused.
  *                 `diag=1` is added unless the URL or a --param names `diag` (withToolDiagnostics): `--param diag=0`
@@ -57,6 +61,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSy
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { cameraZoomToJs } from './camera-pins.js';
+import { BROWSER_PROFILE_ENV, envProfileDir, tempProfileNotice } from './temp-profile.ts';
 import { execFileSync } from 'node:child_process';
 import { FIRST_RUN_SNAPSHOT_JS, browserDirFor, browserFilePaths, firstRunStep, newStallState, planGameFileImport, stallCheck, type FirstRunSnapshot } from './dw-game-files.ts';
 import { pageTimeOf, sessionEventKind, type SessionEvent } from './perf-measure-lib.ts';
@@ -392,6 +397,15 @@ export function closeOwnPageWithBrowser(browser: ClosableBrowser, page: Closable
   return () => { off(); browser.close = origClose; };
 }
 
+/** openSession's options with the persistent profile from AC_BROWSER_PROFILE_DIR filled in when the caller gave no userDataDir and is not attaching. */
+export function withEnvProfile(opts: SessionOptions, env: NodeJS.ProcessEnv = process.env): SessionOptions {
+  if (opts.attach || opts.userDataDir) return opts;
+  const dir = envProfileDir(env);
+  if (!dir) return opts;
+  mkdirSync(dir, { recursive: true });
+  return { ...opts, userDataDir: dir };
+}
+
 /** How openSession launches: over CDP (`attach`), in a persistent profile whenever `userDataDir` is set (door or URL path alike), else a fresh one. */
 export function launchModeOf(opts: Pick<SessionOptions, 'attach' | 'userDataDir'>): 'attach' | 'persistent' | 'fresh' {
   return opts.attach ? 'attach' : opts.userDataDir ? 'persistent' : 'fresh';
@@ -587,9 +601,10 @@ export async function openOwnAttachedPage<P extends ClosablePage>(browser: Attac
  * timeout, JS dialogs dismissed, optional console forwarding. With `attach`,
  * connects over CDP to a user-started Chrome (real GPU) instead.
  */
-export async function openSession(opts: SessionOptions = {}): Promise<{ browser: Browser; page: Page }> {
+export async function openSession(optsIn: SessionOptions = {}): Promise<{ browser: Browser; page: Page }> {
   let browser: Browser;
   let page: Page;
+  const opts = withEnvProfile(optsIn);
   const mode = launchModeOf(opts);
   if (mode === 'attach') {
     browser = await chromium.connectOverCDP(opts.attach!);
@@ -598,6 +613,7 @@ export async function openSession(opts: SessionOptions = {}): Promise<{ browser:
   } else if (mode === 'persistent') {
     ({ browser, page } = await launchPersistentSession(opts));
   } else {
+    console.error(tempProfileNotice(toolNameOf(), `${BROWSER_PROFILE_ENV} is not set`));
     browser = await launchBrowser(opts);
     page = await browser.newPage({ viewport: opts.viewport ?? DEFAULT_VIEWPORT, ...(opts.bypassCSP ? { bypassCSP: true } : {}) });
   }

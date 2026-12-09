@@ -79,7 +79,7 @@ async function main(): Promise<void> {
   console.log(`${worlds.length} worlds → ${out}`);
 
   // Each world fills the profile's OPFS DAT cache: a temp profile, removed at exit / signal / crash.
-  const profile = createRunProfile('acjs-world-access-profile-', { tool: 'probe-world-access' });
+  const profile = createRunProfile('acjs-world-access-profile-', { tool: 'probe-world-access', clean: true });
   const ctx = await chromium.launchPersistentContext(profile.dir, {
     headless: true, channel: 'chromium', args: GPU_ARGS, viewport: { ...DEFAULT_VIEWPORT },
   });
