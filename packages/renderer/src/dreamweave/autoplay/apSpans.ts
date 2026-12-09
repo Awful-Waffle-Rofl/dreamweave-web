@@ -8,6 +8,11 @@
  * timed, recorded as one `performance.measure` named for its span, and added to that span's sum for the current frame; the
  * frame recorder (tools/lib/perf-frame-recorder.ts) and the hitch probe read and reset the sums with `takeFrame()`.
  *
+ * Planner worker spans (dreamweave/autoplay/planner/plannerClient.ts, main-thread cost of the worker's traffic): `ap:handoff` is main's
+ * handling of a received `graph` message (its checks and the cache seed; the structured-clone deserialize happens before the message
+ * handler runs, so it is NOT inside the span: read it from the long task around it), and `ap:need` is each slice of a `need` answer
+ * (the dat reads and the post).
+ *
  * Spans nest and are not exclusive: `ap:graph` runs inside `ap:route` and inside the tour's first slice, so the span sums
  * must not be added to each other except where a report says so.
  */
@@ -16,7 +21,7 @@
 export const AP_MEASURE_CAP = 50000;
 
 /** The spans, in the order `takeFrame()` returns their sums. */
-export const AP_SPAN_NAMES = ['ap:graph', 'ap:tour', 'ap:route', 'ap:ribbon-step', 'ap:lof', 'ap:probe'] as const;
+export const AP_SPAN_NAMES = ['ap:graph', 'ap:tour', 'ap:route', 'ap:ribbon-step', 'ap:lof', 'ap:probe', 'ap:handoff', 'ap:need'] as const;
 export type ApSpanName = typeof AP_SPAN_NAMES[number];
 
 export interface ApSpansOptions {

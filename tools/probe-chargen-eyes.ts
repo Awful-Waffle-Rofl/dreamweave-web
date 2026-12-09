@@ -11,7 +11,7 @@ import { openSession, gameUrl, sessionArgs, waitForCharSelect } from './lib/game
 const NAME = `Eye Probe ${[0, 1, 2].map((i) => String.fromCharCode(97 + Math.floor(Date.now() / (1000 * 26 ** i)) % 26)).join('')}`;
 const sql = (q: string) => execFileSync('docker', ['exec', 'ace-db', 'mysql', '-uacedockeruser', '-p2020acEmulator2017', '-N', 'ace_shard', '-e', q], { encoding: 'utf8' }).trim();
 async function main(): Promise<void> {
-  const { browser, page } = await openSession({ ...sessionArgs(), viewport: { width: 1280, height: 800 } });
+  const { browser, page } = await openSession({ clean: true, ...sessionArgs(), viewport: { width: 1280, height: 800 } });
   await page.goto(gameUrl({ autoenter: false, cb: 'eyes' }), { waitUntil: 'domcontentloaded' });
   await waitForCharSelect(page, { timeoutMs: 240_000, pollMs: 1000, reloadEveryMs: 0 });
   await page.waitForTimeout(2000);
@@ -30,7 +30,7 @@ async function main(): Promise<void> {
   if (id) console.log(sql(`select type, lpad(hex(value),8,'0') from biota_properties_d_i_d where object_Id=${id} and type in (9,12,16) order by type`));
   // Clean up: soft-delete the probe character so auto-enter (most recent
   // login first) keeps landing on the account's real character.
-  const s2 = await openSession({ ...sessionArgs(), viewport: { width: 1280, height: 800 } });
+  const s2 = await openSession({ clean: true, ...sessionArgs(), viewport: { width: 1280, height: 800 } });
   await s2.page.goto(gameUrl({ autoenter: false, cb: 'eyes-cleanup' }), { waitUntil: 'domcontentloaded' });
   await waitForCharSelect(s2.page, { timeoutMs: 240_000, pollMs: 1000, reloadEveryMs: 0 });
   await s2.page.waitForTimeout(2000);

@@ -116,7 +116,7 @@ async function main(): Promise<void> {
   // Another era's local server: AC_URL (with &era=…) keeps its bridge= pointed at the relay.
   if (process.env.AC_URL) process.env.AC_URL = process.env.AC_URL.replace(/bridge=[^&]*/, `bridge=ws://localhost:${RELAY_PORT}`);
   await new Promise((r) => setTimeout(r, 500));
-  const { browser, page } = await openSession({ ...sessionArgs() });
+  const { browser, page } = await openSession({ clean: true, ...sessionArgs() });
   const lines: string[] = [];
   const allLines: string[] = [];
   page.on('console', (m) => { const t = m.text(); allLines.push(`${Date.now()} ${t}`); if (/\[AC:NET\]|\[AC\] ACE|ServerDied|resum|link_dead|client_suspended|server_silent|socket_closed/i.test(t)) { lines.push(t); console.log(`  [page] ${t.slice(0, 240)}`); } });

@@ -103,4 +103,23 @@ describe('apSpans', () => {
     expect(spans.takeFrame()[AP_SPAN_NAMES.indexOf('ap:tour')]).toBe(11);
     expect(spans.sliced('ap:tour', () => null)()).toBeNull();
   });
+
+  it('the planner worker spans ap:handoff and ap:need are named, after the Phase 0 six (their slots do not move), and record like any other', () => {
+    expect([...AP_SPAN_NAMES]).toEqual(['ap:graph', 'ap:tour', 'ap:route', 'ap:ribbon-step', 'ap:lof', 'ap:probe', 'ap:handoff', 'ap:need']);
+    const measures: Array<[string, number, number]> = [];
+    const spans = createApSpans({ enabled: true, now: stepClock(2), measure: (n, s, e) => { measures.push([n, s, e]); } });
+    spans.wrap('ap:handoff', () => 1)();
+    spans.wrap('ap:need', () => 2)();
+    spans.wrap('ap:need', () => 3)();
+    expect(measures.map((m) => m[0])).toEqual(['ap:handoff', 'ap:need', 'ap:need']);
+    const sums = spans.takeFrame();
+    expect(sums[AP_SPAN_NAMES.indexOf('ap:handoff')]).toBe(2);
+    expect(sums[AP_SPAN_NAMES.indexOf('ap:need')]).toBe(4);
+    expect(sums[AP_SPAN_NAMES.indexOf('ap:graph')]).toBe(0);
+    // off: the same names, and the wrapper is the function itself
+    const off = createApSpans({ enabled: false });
+    const f = (): number => 1;
+    expect(off.wrap('ap:handoff', f)).toBe(f);
+    expect(off.wrap('ap:need', f)).toBe(f);
+  });
 });

@@ -149,11 +149,12 @@ import { GameActions } from './network/GameActions.js';
 import { pageDebugToolsEnabled, harnessDegMulPin } from './utils/debugTools.js';
 import { autoPlayAllowed, automationAllowed, edition, equipAutoReplace, isDreamWeave, setEdition } from './dreamweave/edition.js';
 import { autoSortWieldOptions, runWearStep, wearReplaceRefusal } from './dreamweave/inventory/equipReplace.js';
-import { diagnosticsOn } from './dreamweave/diagnostics.js';
+import { diagnosticsOn, reporterMode } from './dreamweave/diagnostics.js';
 import { DW_DIAG_BUILD } from './dreamweave/diagBuild.js';
 import { WorldSession } from './dreamweave/worldSession.js';
 import { frameSignals } from './dreamweave/frameSignals.js';
 import { buildReporters } from './dreamweave/buildReporters.js';
+import { buildLightWorldReporter, framePhaseTimerFor, reusableDrawStats } from './dreamweave/buildLightWorldReporter.js';
 import { installEnhancedGraphics, GFX_DEBUG_TOOLS } from './dreamweave/gfx/install.js';
 import type { GfxController } from './dreamweave/gfx/contract.js';
 import { createGfxWorldEnv, createReflectablesSource } from './dreamweave/gfx/env.js';
@@ -188,6 +189,7 @@ import { installActivityGate } from './dreamweave/perf/activityGate.js';
 import { installObjectBatch, objectBatchOn, type ObjectBatchRegistry } from './dreamweave/perf/objectBatch/index.js';
 import { creatureWalkOn, creatureWalkOverride, creatureWalkStats, setCreatureWalkOverride } from './dreamweave/perf/creatureWalk.js';
 import { lodFastOn, lodFastOverride, lodFastStats, setLodFastOverride } from './dreamweave/perf/lodFast.js';
+import { cutoutBatchExact, cutoutBatchOn, cutoutBatchOverride, setCutoutBatchOverride, takeCutoutBatchStats } from './dreamweave/perf/cutoutBatch.js';
 import {
   offscreenObjectsOn, offscreenObjectsOverride, setOffscreenObjectsOverride,
 } from './dreamweave/perf/offscreenObjects.js';
@@ -202,6 +204,7 @@ import { HANDOFF_COPY, frontDoorHandoff, type LeaveOptions, hookDropSessionEvent
 import { returnFilesReady, returnHideBanner, returnLauncherShown, returnLoginAccepted, returnLoginFailed, returnPrefillAccount, returnRefreshBanner, returnTakeAutoLogin } from './dreamweave/return/wiring.js';
 import { AgentApi, agentApiEnabled, agentStopMovingNeeded, automationUiEnabled, doorFacing, fixtureReach, parseMapCoords, toGlobal as agentToGlobal, yawToCompass, type AgentHost, type AgentHostObject, type AgentPlacementSent } from './agent/AgentApi.js';
 import { createHostAttack } from './agent/hostAttack.js';
+import { slotNames } from './agent/slotNames.js';
 import { withPublicDescription, type AgentAppraisal, type PublicDescription } from './agent/itemRecord.js';
 import { skillKey, skillSpellLines, spellSkillMod } from './agent/spellFamilies.js';
 import { pluginLootSets } from './agent/pluginLootSets.js';
@@ -295,6 +298,7 @@ import { ReportIssueSender, collectDiagnostics } from './dreamweave/reportissue/
 import { buildHudIcons, closeReportIssueForm, setQuestsIconVisible, openReportIssueForm, openWebPagePanelExclusive } from './dreamweave/reportissue/ReportIssueForm.js';
 import { patrolPlanAt } from './dreamweave/autoplay/patrolRing.js';
 import { dungeonPatrolPlanAsync, portalSpots } from './dreamweave/autoplay/dungeonTour.js';
+import { createPlannerHolder, datsOf, planDungeonFromSelf } from './dreamweave/autoplay/planner/plannerWiring.js';
 import { createEngageFilter, createEngageRange } from './dreamweave/autoplay/engage.js';
 import { QuestStatusStore } from './dreamweave/quests/questStatusStore.js';
 import { QuestTrackerStore } from './dreamweave/quests/questTrackerStore.js';
@@ -382,7 +386,8 @@ import { ACFontRenderer } from './ui/ACFontRenderer.js';
 import { AC_COLORS, type WorldDropSource, type ItemListDropTarget } from './ui/GameUI.js';
 import { placeInBackpackPendingIndex, itemListDropPendingIndex } from './inventory/PendingPackItem.js';
 import { RadarDotFeed, RadarVisibility, selectBlipColor, RADAR_RGBA_DEFAULT, radarIsIndoors, radarRangeFor, radarHeadingRadians, type RadarFeedContext } from './ui/RadarBlips.js';
-import { VividTargetIndicatorView, loadVtiImageDids, objectBoundingStatus, vtiFrame, vtiInContainer, vtiShowsSelection, type VtiCamera } from './ui/VividTargetIndicator.js';
+import { installCanvasViewport } from './scene/CanvasViewport.js';
+import { VividTargetIndicatorView, loadVtiImageDids, vtiFrameInViewport, vtiInContainer, vtiShowsSelection, type VtiCamera } from './ui/VividTargetIndicator.js';
 import { iconRgbaToDataURL } from './ui/ItemIconComposite.js';
 import { zLayer, ZLayer } from './ui/ZIndexRegistry.js';
 import { isMirroredCamera } from './scene/WorldMirror.js';
@@ -392,7 +397,7 @@ import { clearWieldOnContainIn, containInLeavesPlayer, removeItemLeavingPlayer }
 import { dropDeletedOwnedItem, releaseOwnedItem } from './player/deletedOwnedItem.js';
 import { orderSidePacks } from './player/sidePackOrder.js';
 import { BODY_LIVE_MS, livePlace } from './agent/livePlace.js';
-import { serverMoveBodyStep, type MoveToDrive } from './player/ServerMoveBody.js';
+import { serverMoveBodyStep, wireServerTurnGate, type MoveToDrive } from './player/ServerMoveBody.js';
 import { stepPlayerMovement, stepMoveToMotion, type MovementServices, type MovementCreatureObstacles } from './player/OutdoorMovement.js';
 import { addCreatureObstacles } from './world/CreatureCollision.js';
 import { jumpLaunchVelocity } from './player/JumpLaunch.js';
@@ -606,7 +611,7 @@ import { createNetConnection } from './network/NetWorkerClient.js';
 import { ErrorReporter } from './telemetry/ErrorReporter.js';
 import { launcherConnectFailedReport, reportFromPage, worldListFailedReport } from './telemetry/WebReport.js';
 import { WorldReporter, classifyGpu, unmaskedRenderer, type WorldEndCause } from './telemetry/WorldReporter.js';
-import { FramePhaseTimer, PHASE, ProgramCreationCounter, ProgramKindLog, CompileTrace, netHandlerCost, streamHandlerCost, meteredDispatch, timedAgentTick, fnv1a, programKindLabel } from './telemetry/MainThreadCost.js';
+import { PHASE, ProgramCreationCounter, ProgramKindLog, CompileTrace, netHandlerCost, streamHandlerCost, meteredDispatch, timedAgentTick, fnv1a, programKindLabel } from './telemetry/MainThreadCost.js';
 import { AutomationReporter } from './telemetry/AutomationReporter.js';
 import { RefusalReporter, scrubNames, showServerText } from './telemetry/RefusalReporter.js';
 import { knownObjectNames, pendingRequestDetail, castRefusalDetail, selectionRefusalDetail, CastPressTracker, type RefusalDetail, type PlacedObject } from './telemetry/RefusalTemplates.js';
@@ -1598,6 +1603,8 @@ async function main() {
   // DreamWeave fork: the diagnostics switch (dreamweave/diagnostics.ts), read once. Off (the DreamWeave default, `?diag=1`
   // turns it on), the reporters below are never built: error capture stays, and everything that steers behaviour.
   const diagOn = diagnosticsOn();
+  // TELEM.web-client-telemetry: full (upstream, or `?diag=1`), light (DreamWeave with config `telemetry: true`: one first_minute event) or none (DreamWeave default: no world reporter at all).
+  const repMode = reporterMode();
   netHandlerCost.enabled = streamHandlerCost.enabled = diagOn;
   // Auto-play Phase 0: timed spans (ap:*) for the main-thread auto-play work; with diagnostics off every wrapper is the function itself (dreamweave/autoplay/apSpans.ts).
   const apOn = diagOn && autoPlayAllowed(); // no spans and no hook in the upstream edition
@@ -1616,7 +1623,7 @@ async function main() {
   errorReporter.install(window);
   errorReporter.watchCanvas(canvas);
   // DreamWeave fork: the other reporters only with diagnostics on; upstream's construction, unchanged, is in dreamweave/buildReporters.ts.
-  if (diagOn) {
+  if (repMode === 'full') {
     ({ preworldReporter, worldReporter, automationReporter, portalUseReporter, objsendReporter, moveLimiterReporter, refusalReporter } = buildReporters({
       win: window, doc: document, canvas, nav: navigator, bridgeUrl: runtimeConfig.bridgeUrl,
       build: (import.meta.env.VITE_ACJS_BUILD_ID as string | undefined) ?? DEV_BUILD_ID,
@@ -1631,6 +1638,12 @@ async function main() {
       scrub: (text) => scrubNames(text, knownObjectNames(playerState.name,
         serverObjectManager?.getAllObjects().values() ?? [], playerState.inventory.getAll(), playerState.equipment.getAll())),
     }));
+  } else if (repMode === 'light') {
+    worldReporter = buildLightWorldReporter({
+      win: window, doc: document, canvas, bridgeUrl: runtimeConfig.bridgeUrl,
+      build: (import.meta.env.VITE_ACJS_BUILD_ID as string | undefined) ?? DEV_BUILD_ID,
+      era: () => activeEra.id, server: () => preworldServer(),
+    });
   }
   // BUG.webgl-lost-no-notice — a game context the browser never gives back gets a notice with Reload.
   new ContextLostNotice(canvas, {
@@ -2395,10 +2408,8 @@ async function main() {
     renderScale: () => sceneManager.dynamicResolution?.scale ?? 1,
     msaaOff: () => !contextAntialias(),
     drawDistanceSteps: () => sceneManager.dynamicResolution?.distanceSteps ?? 0,
-    drawStats: () => {
-      const r = sceneManager.renderer?.info?.render;
-      return r ? { calls: r.calls, triangles: r.triangles } : null;
-    },
+    // One reused object (dreamweave/buildLightWorldReporter.ts): the light reporter reads this every drawn frame, so it must not allocate.
+    drawStats: reusableDrawStats(() => sceneManager.renderer?.info?.render),
     // PERF.slow-first-minute-diagnostics — programs created (hooked now, before the world's
     // materials compile), the renderer's live resources and the scene's size at the event.
     programsCreated: () => programCreations.sample(sceneManager.renderer?.info),
@@ -2458,8 +2469,16 @@ async function main() {
   };
 
   // No pointer lock — cursor stays visible (AC-style keyboard turning)
-  window.addEventListener('resize', () => sceneManager.resize(window.innerWidth, window.innerHeight));
-  sceneManager.resize(window.innerWidth, window.innerHeight);
+  // The 3D canvas's box, measured on events and never inside a frame (a per-frame getBoundingClientRect forces layout whenever
+  // the page was dirtied since the last read). The one resize listener resizes the scene first (the canvas takes its CSS size
+  // from renderer.setSize) and measures second; a ResizeObserver backs it up. See scene/CanvasViewport.ts.
+  const canvasViewport = installCanvasViewport({
+    win: window,
+    element: () => sceneManager.renderer?.domElement ?? null,
+    resizeScene: () => sceneManager.resize(window.innerWidth, window.innerHeight),
+    fallbackWidth: window.innerWidth, fallbackHeight: window.innerHeight,
+    ResizeObserverCtor: typeof ResizeObserver !== 'undefined' ? ResizeObserver : undefined,
+  }).viewport;
 
   // Texture/material pipeline
   // The world's textures, and the interface's (UITextureLoader, fonts,
@@ -4018,6 +4037,9 @@ async function main() {
   // loop turns into movement and the controller's input.
   const playerMoveToMotion = readyMotion();
   let playerMoveTo: MoveToManager | null = null;
+  // An agent steer target never turns the body while a server MoveTo / TurnTo does (CameraController.serverMoveActive): only while its
+  // turn command runs (playerMoveToMotion.turn, the one serverMoveBodyStep turns the body by), not in a stationary phase of the move.
+  wireServerTurnGate(cameraController, () => playerMoveTo, playerMoveToMotion);
   /** Our character's StickyManager (player/LocalSticky.ts): a server swing's / a charge's stick to its target. */
   let localSticky: LocalPlayerSticky | null = null;
   /**
@@ -4467,6 +4489,13 @@ async function main() {
   let patrolMarkersAt = -Infinity;
   // The dungeon cell graph the route ribbon's legs follow (set where the agent's graphs are built; null before).
   let patrolCellGraph: ((landblock: number) => CellGraph) | null = null;
+  // The auto-play planning worker (dreamweave/autoplay/planner): Patrol's dungeon tour and the ribbon's legs; null unless auto-play is allowed.
+  // The agent's cell graph cache (agentCellGraph, below); the planning worker hands a graph it built over when this has none.
+  const agentCellGraphs = new Map<number, CellGraph>();
+  const plannerHolder = createPlannerHolder({
+    dats: datsOf(cellDb, worldPortalDb), landHeightTable: () => landHeightTable,
+    graphs: { have: (lb) => agentCellGraphs.has(lb), seed: (lb, g) => { agentCellGraphs.set(lb, g); } }, spans: apSpans,
+  });
   /** The upper-left Automations icon (Fight toggle, circling light); shown in the world, hidden in portal space. */
   let autoPlayHud: AutoPlayHud | null = null;
   let reportIssueSender: ReportIssueSender | null = null; // for teardownWorldState (the const below is declared later)
@@ -5304,7 +5333,7 @@ async function main() {
   function hoverWorldAt(clientX: number, clientY: number, dragging: boolean): void {
     if (!gameStarted || !sceneManager.renderer) return;
 
-    const rect = sceneManager.renderer!.domElement.getBoundingClientRect();
+    const rect = canvasViewport;
     mouseNdc.x = ((clientX - rect.left) / rect.width) * 2 - 1;
     mouseNdc.y = -((clientY - rect.top) / rect.height) * 2 + 1;
     raycaster.setFromCamera(mouseNdc, sceneManager.camera);
@@ -7023,6 +7052,7 @@ async function main() {
     if (autoPlayAllowed()) threadZoneFeed.reset(); // auto-play's Thread zone is unknown again until the next session's answer
     commandList.onTeardown(); // the chat popup's server command list is the next session's to ask for
     autoPlay?.sessionEnded(); // DreamWeave fork: a held portal line is not said after a logout
+    plannerHolder.dispose(); // DreamWeave fork: so is the auto-play planning worker, ended with the session
     if (isDreamWeave()) { closeWebPagePanel(); closeReportIssueForm(); reportIssueSender?.reset(); } // DreamWeave fork: the previous character's signed-in market page and open report form go with the session
     // RELEASE.first-minute — every way out of the world comes through here; the call sites
     // name the exit first, so this only closes a session none of them named.
@@ -7411,11 +7441,7 @@ async function main() {
     drawn.updateWorldMatrix(true, false);
     drawn.localToWorld(vtiCenter);
     const radius = sel ? sel.radius * drawn.getWorldScale(vtiScale).y : 0.1;
-    const rect = sceneManager.renderer.domElement.getBoundingClientRect();
-    const status = objectBoundingStatus(vtiCenter, radius, vtiCamera, rect.width, rect.height);
-    const frame = vtiFrame(status, rect.width, rect.height);
-    if (frame.kind === 'onscreen') { frame.placement.x += rect.left; frame.placement.y += rect.top; }
-    else if (frame.kind === 'offscreen') { frame.x += rect.left; frame.y += rect.top; }
+    const frame = vtiFrameInViewport(vtiCenter, radius, vtiCamera, canvasViewport);
     const fellowship = gameUI.fellowship;
     vtiBlipInputs.blipColor = obj.radarColor;
     vtiBlipInputs.objectDescFlags = obj.objectDescFlags ?? 0;
@@ -10484,8 +10510,14 @@ async function main() {
     // DreamWeave perf (objbatch, DreamWeave default on, `?objbatch=0` off): eligible server-object parts draw through BatchedMeshes (dreamweave/perf/objectBatch).
     if (objectBatchOn()) {
       const som = serverObjectManager;
+      const localCharacterRoots: THREE.Object3D[] = []; // one array reused every frame
       (objectBatchRegistry as ObjectBatchRegistry | null)?.dispose();
-      objectBatchRegistry = installObjectBatch(sceneManager, () => som.getAllObjects().values());
+      // A character's order-dependent clip-band parts (a translucent cloak, a fade) draw after the clip batch instead of suspending it:
+      // remote players (server objects with the Player bit) and our own model, which is not a server object.
+      objectBatchRegistry = installObjectBatch(sceneManager, () => som.getAllObjects().values(), {
+        isCharacterRoot: (r) => (((r as { objectDescFlags?: number }).objectDescFlags ?? 0) & ObjectDescriptionFlag.Player) !== 0,
+        localRoots: () => { localCharacterRoots.length = 0; if (playerModel) localCharacterRoots.push(playerModel); return localCharacterRoots; },
+      });
       (globalThis as { __acObjectBatch?: ObjectBatchRegistry }).__acObjectBatch = objectBatchRegistry;
     }
     {
@@ -18383,6 +18415,35 @@ async function main() {
         lodFastStats.skipped = 0; lodFastStats.evaluated = 0;
         return { on: lodFastOn(), override: lodFastOverride(), skipped, evaluated, registered: degradeLod.partCount };
       },
+      /**
+       * DreamWeave perf - A/B: the cut-out batch (dreamweave/perf/cutoutBatch.ts; `?cutoutbatch=0` is the page switch, and with it off at
+       * install nothing is wired, `wired: false`). true / false force it, null hands it back to the page switch, no argument reports only;
+       * the flip takes effect on the next drawn frame. `instances` (clip + plain), `clipInstances`, `plainInstances`, `clipDrawingFrames`
+       * and `frames` count since the last report (the perf-lab `cutout.batch.off` control reads instances per frame; the pixel twin
+       * reads clip and plain apart).
+       */
+      setCutoutBatch: (on?: boolean | null) => {
+        if (on !== undefined) setCutoutBatchOverride(on === null ? null : !!on);
+        // Counters since the last call: instances = clip + plain parts shown in a drawing batch, summed over frames (the ablation
+        // control reads instances / frames); clipDrawingFraction = the share of frames the clip classes drew (guards and gate).
+        const { clipInstances, plainInstances, clipDrawingFrames, frames } = takeCutoutBatchStats();
+        const reg = objectBatchRegistry as ObjectBatchRegistry | null;
+        const st = reg ? reg.stats() : null;
+        return {
+          on: cutoutBatchOn(), override: cutoutBatchOverride(), wired: reg?.materialBatchWired === true, exact: cutoutBatchExact(undefined, sceneManager.renderer),
+          instances: clipInstances + plainInstances, clipInstances, plainInstances, clipDrawingFrames, frames,
+          clipDrawingFraction: frames > 0 ? clipDrawingFrames / frames : null,
+          stats: st ? {
+            clipDrawing: st.clipDrawing, clipClasses: st.clipClasses, clipBatched: st.clipBatched, clipBatchedVisible: st.clipBatchedVisible,
+            plainClasses: st.plainClasses, plainBatchedVisible: st.plainBatchedVisible, clipConflictFrames: st.clipConflictFrames,
+            clipForeignConflictFrames: st.clipForeignConflictFrames, clipInexactDraws: st.clipInexactDraws, clipLatched: st.clipLatched,
+            tracked: st.clipForeignTracked,
+            // The foreign guard's last frame and totals: foreign meshes in the frustum, how many could share a pixel with a shown clip
+            // member, the cost (workMs, instanceTests), and the culprit that last suspended the clip batch (named, with the reason).
+            foreign: st.clipForeign, characterParts: st.clipCharacterParts, characterAfter: st.clipCharacterAfter,
+          } : null,
+        };
+      },
       /** CORE.14.b.1 — deterministic camera yaw for perf/visual captures. */
       setPlayerYaw: (yaw: number) => {
         cameraController.playerYaw = yaw;
@@ -19442,7 +19503,6 @@ async function main() {
       agentStarted = true;
       const examined = new Map<number, string>();
       const EXAMINED_CAP = 500;
-      const agentCellGraphs = new Map<number, CellGraph>();
       // A landblock's cell graph for the agent's routes and map coordinates. One read while a streamed file was still in
       // flight may lack doors or floors: kept only when complete. The region's LandHeightTable: the terrain under each
       // outside doorway (which doors the landscape walks up to).
@@ -19666,7 +19726,6 @@ async function main() {
         carriedGuids: carried,
         inventory: () => {
           const packName = (id: number): string => (!id || id === aceCharGuid ? 'main pack' : playerState.inventory.getItem(id)?.name ?? `pack #${id.toString(16)}`);
-          const slotNames = (mask: number): string => Object.entries(EquipMask).filter(([, v]) => typeof v === 'number' && v && (v & (v - 1)) === 0 && (mask & v)).map(([k]) => k).join('+');
           // ACE ItemType bits (the automation's planners tell weapons, missile launchers and casters apart by them).
           const typeBits = (id: number): number | undefined => playerState.inventory.getItem(id)?.itemType ?? serverObjectManager?.getObject(id)?.itemType;
           // AmmoType from the public description (launchers and ammunition; the macro matches them by it).
@@ -20158,11 +20217,9 @@ async function main() {
       };
       // Patrol in a dungeon (dreamweave/autoplay/dungeonTour.ts): the tour from the character's cell over this landblock's
       // cell graph, kept clear of the portals standing in it.
-      // ap:tour (Phase 0 spans): each slice of the tour is one span; the first holds the graph build and the route search.
-      const dungeonPlan = apSpans.sliced('ap:tour', (isStale?: () => boolean, yieldFrame?: () => Promise<void>) => {
-        const s = agentHost.self();
-        if (!s) return null;
-        return dungeonPatrolPlanAsync(agentCellGraph(s.cell), s.cell, { x: s.x, y: s.y, z: s.z }, portalSpots(agentHost.objects(), s.cell), { isStale, yieldFrame });
+      const dungeonPlan = (isStale?: () => boolean) => planDungeonFromSelf({
+        client: plannerHolder.get(), spans: apSpans, isStale, self: () => agentHost.self(), portals: (cell) => portalSpots(agentHost.objects(), cell),
+        planLocal: (cell, start, portals, stale, yieldFrame) => dungeonPatrolPlanAsync(agentCellGraph(cell), cell, start, portals, { isStale: stale, yieldFrame }),
       });
       // Auto-play's weapon pick and status lines (dreamweave/autoplay/gear.ts): appraised inventory, the live item quick bar, recipes.
       const gear = createAutoGear({
@@ -20299,6 +20356,8 @@ async function main() {
           const name = serverObjectManager?.getObject(openContainerGuid)?.name ?? '';
           return { guid: openContainerGuid >>> 0, name, corpse: /^Corpse of /i.test(name), items: openContainer.items().map((i) => ({ guid: i.guid >>> 0, name: i.name })) };
         },
+        // The raw host, not the agent API's view of it: this use does not drop the agent's per-tick inventory memo (agent/hostTickMemo.ts).
+        // Safe because UtilityBelt (the only caller, /ub close corpse|chest) ticks after AgentApi.tick has returned, and a container close changes no inventory.
         useNow: (guid) => agentHost.use(guid),
         exitGame: () => gameUI.callbacks.onExitGame?.(),
         evaluate: (expr) => runExpr(expr, metaHost),
@@ -22221,15 +22280,6 @@ async function main() {
   // (outside the frame), and frame() is passed performance.now() too (the frame's `workStart`), never the rAF timestamp.
   if (isDreamWeave()) {
     const combatTmp = new THREE.Vector3(); // its own scratch: the nametag helpers' nametagTmp is not shared with this host
-    let combatViewport = { left: 0, top: 0, width: window.innerWidth, height: window.innerHeight };
-    const refreshCombatViewport = (): void => {
-      const el = sceneManager.renderer?.domElement;
-      if (!el) return;
-      const r = el.getBoundingClientRect();
-      combatViewport = { left: r.left, top: r.top, width: r.width, height: r.height };
-    };
-    refreshCombatViewport();
-    window.addEventListener('resize', refreshCombatViewport); // measured here, never inside frame()
     const combatSelfGuid = (): number => aceCharGuid ?? myPlayerGuid ?? 0;
     // Our own character is no ServerObject (see resolveDefaultScript): its height is its drawn model's. The parts are
     // rebuilt IN PLACE (the same playerModel instance) when its look or streamed files change, so the height is measured
@@ -22240,7 +22290,7 @@ async function main() {
     combatOverlay = new CombatOverlayWiring({
       document,
       camera: () => sceneManager.camera,
-      viewport: () => combatViewport,
+      viewport: () => canvasViewport,
       selfGuid: combatSelfGuid,
       selectedGuid: () => selectedObjectId(),
       isFirstPerson: () => cameraController.isFirstPerson,
@@ -22395,7 +22445,7 @@ async function main() {
     patrolMarkers.setPoints(count === patrolScratch.length ? patrolScratch : patrolScratch.slice(0, count), 0);
     updatePatrolRibbon(patrolPath, patrolMarkers, {
       route: patrolRoute, next: patrolNext, inDungeon, dungeonCellId: dungeonLandblockId, ctx, now,
-      feetX: playerWorldX, feetY: playerFeetY, feetZ: playerWorldZ, graph: (cell) => patrolCellGraph?.(cell) ?? null,
+      feetX: playerWorldX, feetY: playerFeetY, feetZ: playerWorldZ, graph: (cell) => patrolCellGraph?.(cell) ?? null, remote: plannerHolder.get(),
     });
   }
   let questMarkersAt = 0;
@@ -22448,7 +22498,7 @@ async function main() {
    * PERF.slow-first-minute-diagnostics — frameStep's time by phase (telemetry/MainThreadCost.ts
    * FRAME_PHASES): one performance.now() at the end of each phase, read by WorldReporter.frame.
    */
-  const framePhases = new FramePhaseTimer(undefined, diagOn); // DreamWeave fork: off with diagnostics off (no clock reads)
+  const framePhases = framePhaseTimerFor(repMode); // DreamWeave fork: enabled only for the full reporter; light and none make every mark a no-op (no clock reads)
   const frameMark = (phase: number): void => framePhases.mark(phase);
   /** PERF.routine-phase-split — the routine tick's parts (ROUTINE_PHASES), added to the frame's. */
   const frameRoutineParts = (ms: ArrayLike<number>): void => framePhases.addRoutine(ms);

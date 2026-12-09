@@ -136,7 +136,7 @@ async function main(): Promise<number> {
   const giveTables = loadGiveTables(args.era, roots);
   log(giveTables ? `give tables: ${giveTables.size} NPCs with Give emotes in the era's world data` : `give tables: none for ${args.era.key}`);
 
-  const profile = createRunProfile('acjs-playthrough-profile-', { tool: 'ac1999-playthrough', ...(args.profile ? { persistDir: args.profile } : {}) });
+  const profile = createRunProfile('acjs-playthrough-profile-', { tool: 'ac1999-playthrough', clean: true, ...(args.profile ? { persistDir: args.profile } : {}) });
   const ctx = await chromium.launchPersistentContext(profile.dir, {
     headless: !args.headed,
     viewport: DEFAULT_VIEWPORT,

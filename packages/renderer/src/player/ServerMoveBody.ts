@@ -47,6 +47,27 @@ export interface ServerMoveBodyResult {
   drive: MoveToDrive | null;
 }
 
+/**
+ * Whether a server MoveTo / TurnTo is turning the body this frame: one is running AND its turn command is up (the `st.turn` that
+ * serverMoveBodyStep turns the yaw by). A move that is active but turns nothing (no ground contact, waiting for its target or the
+ * player's motions, a straight leg) leaves the body to whatever else turns it, an agent steer target included.
+ */
+export function serverMoveTurning(movingTo: boolean, st: Pick<InterpretedMotion, 'turn'>): boolean {
+  return movingTo && st.turn !== 0;
+}
+
+/**
+ * main.ts's wiring of the camera's steer gate (CameraController.serverMoveActive): an agent steer target is dropped while a server
+ * turn runs (serverMoveTurning), reading the manager and the motion live each frame (the manager is created later than the camera).
+ */
+export function wireServerTurnGate(
+  camera: { serverMoveActive: (() => boolean) | null },
+  moveTo: () => { isMovingTo(): boolean } | null,
+  motion: Pick<InterpretedMotion, 'turn'>,
+): void {
+  camera.serverMoveActive = () => serverMoveTurning(moveTo()?.isMovingTo() ?? false, motion);
+}
+
 export function serverMoveBodyStep(a: {
   /** The interpreted state the MoveToManager's _DoMotion / _StopMotion drive. */
   st: InterpretedMotion;

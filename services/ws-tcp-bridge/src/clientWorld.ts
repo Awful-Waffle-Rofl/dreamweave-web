@@ -182,6 +182,9 @@ export interface ClientFirstMinuteEvent extends WorldIds {
   /** BUG.webgl-lost-no-notice (renderer ui/ContextLostNotice.ts): the lost-graphics notice showed / its Reload was pressed. */
   lostNoticeShown?: boolean | null;
   lostNoticeReload?: boolean | null;
+  /** Web client telemetry (light mode): the browser zoom percent 25..500, and the world-entry count 1..100000. */
+  zoomPct?: number | null;
+  entryIndex?: number | null;
 }
 
 /** TELEMETRY.context-restore — the WebGL loss / restore fields, each only when the page sent it (older pages send none). */
@@ -299,6 +302,8 @@ function perfFields(b: Record<string, unknown>): Partial<ClientFirstMinuteEvent>
   set('viewCellFound', bool(b.viewCellFound));
   set('cameraCell', match(b.cameraCell, /^[0-9a-f]{8}$/));
   set('visibleCells', uint(b.visibleCells, 100_000));
+  set('zoomPct', intIn(b.zoomPct, 25, 500));
+  set('entryIndex', intIn(b.entryIndex, 1, 100_000));
   return out;
 }
 
@@ -733,6 +738,11 @@ function bool(v: unknown): boolean | null {
 function pct(v: unknown): number | null {
   const n = uint(v, 100);
   return n !== null && n >= 1 ? n : null;
+}
+/** An integer in [lo, hi], else null. */
+function intIn(v: unknown, lo: number, hi: number): number | null {
+  const n = uint(v, hi);
+  return n !== null && n >= lo ? n : null;
 }
 /** A device pixel ratio in quarter steps, 0.25–8. */
 function dpr(v: unknown): number | null {

@@ -328,6 +328,22 @@ describe('CombatOverlay', () => {
     expect(xf(numbers()[0]).y).toBe(400 - 24);
   });
 
+  it('damage numbers and debuff rows carry the hit-test inert marker, and nothing inside either can be hit', () => {
+    overlay.spawn(1, ev(42), 0);
+    const store = new DebuffStore();
+    store.apply(snapshot(1, [[1, NO_EXPIRY], [2, NO_EXPIRY], [3, NO_EXPIRY], [4, NO_EXPIRY], [5, NO_EXPIRY], [6, NO_EXPIRY]]), 0);
+    overlay.frame(0, store, false);
+    expect(numbers().length).toBe(1);
+    expect(rowEls().length).toBe(1);
+    for (const el of [...numbers(), ...rowEls()]) {
+      expect(el.hasAttribute('data-ac-hit-inert')).toBe(true);
+      expect(el.style.pointerEvents).toBe('none');
+      // the marker is only valid while no descendant sets pointer-events back
+      for (const d of Array.from(el.querySelectorAll('*')) as HTMLElement[]) expect(d.style.pointerEvents === '' || d.style.pointerEvents === 'none').toBe(true);
+    }
+    expect((rowEls()[0].querySelector('[data-dw-chip]') as HTMLElement).style.pointerEvents).toBe('');
+  });
+
   it('a short row has no chip', () => {
     const store = new DebuffStore();
     store.apply(snapshot(1, [[1, NO_EXPIRY], [2, NO_EXPIRY]]), 0);

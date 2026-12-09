@@ -35,7 +35,7 @@ const twinCompare = new Function(`${COMPARE_JS}; return twinCompare;`)() as (a: 
 }
 
 // ---- the fake page -------------------------------------------------------------------------------------------------------------
-type Bug = 'none' | 'offscreen-hides' | 'walk-shifts' | 'drift' | 'control-blind' | 'camera-ease' | 'visibility-reset';
+type Bug = 'none' | 'offscreen-hides' | 'walk-shifts' | 'cut-recolours' | 'drift' | 'control-blind' | 'camera-ease' | 'visibility-reset';
 interface Creature { guid: number; name: string; itemType: number; mesh: { visible: boolean; parent: { visible: boolean; parent: null }; matrixWorld: { elements: number[] } }; rect: [number, number, number, number] }
 
 const W = 128, H = 64;
@@ -49,9 +49,9 @@ function fakePage(bug: Bug, opts: { behind?: boolean } = {}) {
   const creatures = [mk(1, 0.5, [20, 8, 36, 24]), mk(2, -1.5, [60, 40, 80, 56]), mk(3, 1.5, [100, 4, 120, 18])];
   creatures[0].mesh.matrixWorld.elements[14] = opts.behind ? 4 : -4;
   const fb = new Uint8Array(W * H * 4);
-  const sw: Record<'walk' | 'off' | 'lod', boolean | null> = { walk: null, off: null, lod: null };
-  const counters = { walks: 0, skipped: 0, evaluated: 0 };
-  const on = (k: 'walk' | 'off' | 'lod'): boolean => sw[k] ?? true;
+  const sw: Record<'walk' | 'off' | 'lod' | 'cut', boolean | null> = { walk: null, off: null, lod: null, cut: null };
+  const counters = { walks: 0, skipped: 0, evaluated: 0, clip: 0, plain: 0 };
+  const on = (k: 'walk' | 'off' | 'lod' | 'cut'): boolean => sw[k] ?? true;
   const raf: Array<(t: number) => void> = [];
   let drawn = 0;
   let M: Math = Math;
@@ -78,7 +78,9 @@ function fakePage(bug: Bug, opts: { behind?: boolean } = {}) {
         if (sm.hideForDraw === c) continue;
         const shift = bug === 'walk-shifts' && on('walk') && c === creatures[1] ? 1 : 0;
         const [x0, y0, x1, y1] = c.rect;
-        for (let y = y0; y < y1; y++) for (let x = x0 + shift; x < x1 + shift; x++) { const i = (y * W + x) * 4; fb[i] = 40 * c.guid; fb[i + 1] = 90; fb[i + 2] = 255 - 30 * c.guid; }
+        // An inexact batch: the cut-out switch changes one creature's colour by one level.
+        const tint = bug === 'cut-recolours' && on('cut') && c === creatures[2] ? 1 : 0;
+        for (let y = y0; y < y1; y++) for (let x = x0 + shift; x < x1 + shift; x++) { const i = (y * W + x) * 4; fb[i] = 40 * c.guid; fb[i + 1] = 90 + tint; fb[i + 2] = 255 - 30 * c.guid; }
       }
       if (on('walk')) counters.walks += creatures.length;
     },
@@ -91,6 +93,7 @@ function fakePage(bug: Bug, opts: { behind?: boolean } = {}) {
   function animate(_t: number): void {
     (g.window as { requestAnimationFrame(cb: (t: number) => void): number }).requestAnimationFrame(animate);
     if (on('lod')) counters.skipped += 2; else counters.evaluated += 2;
+    if (on('cut')) { counters.clip += 4; counters.plain += 2; }
     if (bug === 'camera-ease') sm.camera.position.v[0] += 1e-9; // the viewer frame still easing at dt 0
     if (bug === 'visibility-reset') for (const c of creatures) c.mesh.visible = true; // the frame step re-derives every root's visible (applyVisibility)
     if (bug === 'offscreen-hides' && on('off')) sm.hideForDraw = creatures[0];
@@ -100,6 +103,7 @@ function fakePage(bug: Bug, opts: { behind?: boolean } = {}) {
     setCreatureWalk: (v?: boolean | null) => { if (v !== undefined) sw.walk = v; const walks = counters.walks; counters.walks = 0; return { on: on('walk'), override: sw.walk, walks }; },
     setOffscreenObjects: (v?: boolean | null) => { if (v !== undefined && g.__throwSetOff) throw new Error('setOffscreenObjects threw'); if (v !== undefined) sw.off = v; return { on: on('off'), failed: false, override: sw.off, suppressedNow: on('off') ? 1 : 0 }; },
     setLodFast: (v?: boolean | null) => { if (v !== undefined) sw.lod = v; const r = { on: on('lod'), override: sw.lod, skipped: counters.skipped, evaluated: counters.evaluated }; counters.skipped = 0; counters.evaluated = 0; return r; },
+    setCutoutBatch: (v?: boolean | null) => { if (v !== undefined) sw.cut = v; const r = { on: on('cut'), override: sw.cut, wired: true, clipInstances: counters.clip, plainInstances: counters.plain, instances: counters.clip + counters.plain }; counters.clip = 0; counters.plain = 0; return r; },
     setPlayerYaw: () => 0,
   };
   const objects = new Map(creatures.map((c) => [c.guid, c]));
@@ -139,13 +143,14 @@ const rect = (c: Creature): [number, number, number, number] => [c.rect[0], H - 
   const realNow = p.perf.now, realRandom = p.M().random, renderBefore = p.sm.render;
   const s = p.run<SampleResult>(task);
   const j = judgeSample(s);
-  check('honest switches: every comparison is 0 and the sample is identical', s.ok && j.verdict === 'identical' && ['allVsOff', 'walkVsOff', 'offscreenVsOff', 'lodVsOff', 'repeat'].every((k) => s.cmp[k as 'repeat']!.n === 0), JSON.stringify({ cmp: s.cmp, why: s.why, j }));
+  check('honest switches: every comparison is 0 and the sample is identical', s.ok && j.verdict === 'identical' && ['allVsOff', 'walkVsOff', 'offscreenVsOff', 'lodVsOff', 'cutVsOff', 'repeat'].every((k) => s.cmp[k as 'repeat']!.n === 0), JSON.stringify({ cmp: s.cmp, why: s.why, j }));
   const c1 = p.creatures[0];
   const areaOf = (c: Creature): number => (c.rect[2] - c.rect[0]) * (c.rect[3] - c.rect[1]);
   check('honest switches: the positive control hid the on-screen creatures (nearest first, all three here) and saw exactly their pixels',
     s.injected?.guid === 1 && s.injected?.count === 3 && s.cmp.injVsOff!.n === p.creatures.reduce((a, c) => a + areaOf(c), 0) && s.cmp.injVsOff!.n >= INJ_MIN_PIXELS, JSON.stringify({ inj: s.injected, d: s.cmp.injVsOff, c1: c1.guid }));
   check('honest switches: each capture frame rendered the world once', Object.values(s.arms).every((a) => a!.renders === 1));
-  check('honest switches: the arms took their switch states and the work counters read the capture frame only', s.arms.ALL!.walks === 3 && s.arms.OFF!.walks === 0 && s.arms.LOD!.lodSkipped === 2 && s.arms.LOD!.lodEvaluated === 0 && s.arms.OFF!.lodEvaluated === 2 && s.arms.OFFSCREEN!.suppressed === 1, JSON.stringify(s.arms));
+  check('honest switches: the arms took their switch states and the work counters read the capture frame only', s.arms.ALL!.walks === 3 && s.arms.OFF!.walks === 0 && s.arms.LOD!.lodSkipped === 2 && s.arms.LOD!.lodEvaluated === 0 && s.arms.OFF!.lodEvaluated === 2 && s.arms.OFFSCREEN!.suppressed === 1
+    && s.arms.CUT!.cutClipInstances === 4 && s.arms.CUT!.cutPlainInstances === 2 && s.arms.OFF!.cutClipInstances === 0 && s.arms.OFF!.cutPlainInstances === 0 && s.arms.CUT!.cutOn && !s.arms.LOD!.cutOn, JSON.stringify(s.arms));
   check('the sample swallowed the loop\'s own re-registrations (still exactly one pending loop callback)', p.raf.length === queued, `${queued} -> ${p.raf.length}`);
   check('the sample put back the clock, the random stream, the switches and the hidden creature', p.perf.now === realNow && p.M().random === realRandom && p.sw.walk === null && p.sw.off === null && p.sw.lod === null && p.creatures.every((c) => c.mesh.visible) && p.sm.render === renderBefore && p.g.requestAnimationFrame === p.realRaf);
   check('judgeRun: identical samples with the control observed exit 0', judgeRun([s, s]).exitCode === 0, judgeRun([s, s]).summary);
@@ -169,6 +174,49 @@ const rect = (c: Creature): [number, number, number, number] => [c.rect[0], H - 
   const p = installed('walk-shifts');
   const s = p.run<SampleResult>(task);
   check('a switch that moves a creature by one pixel is caught in walkVsOff and allVsOff only', s.cmp.walkVsOff!.n > 0 && s.cmp.allVsOff!.n > 0 && s.cmp.offscreenVsOff!.n === 0 && s.cmp.lodVsOff!.n === 0 && judgeSample(s).verdict === 'differs', JSON.stringify(s.cmp));
+}
+
+{
+  // The CUT arm (acDebug.setCutoutBatch): an inexact cut-out batch recolours creature 3 by one level.
+  const p = installed('cut-recolours');
+  const s = p.run<SampleResult>(task);
+  const c3 = p.creatures[2], area = (c3.rect[2] - c3.rect[0]) * (c3.rect[3] - c3.rect[1]);
+  check('a cut-out batch that changes a creature by one level is caught in cutVsOff and allVsOff only, with its box',
+    s.cmp.cutVsOff!.n === area && s.cmp.allVsOff!.n === area && s.cmp.cutVsOff!.maxD === 1 && JSON.stringify(s.cmp.cutVsOff!.bbox) === JSON.stringify(rect(c3))
+      && s.cmp.walkVsOff!.n === 0 && s.cmp.offscreenVsOff!.n === 0 && s.cmp.lodVsOff!.n === 0 && judgeSample(s).verdict === 'differs', JSON.stringify(s.cmp));
+}
+
+{
+  // A page opened with ?cutoutbatch=0 (nothing wired): the CUT arm cannot differ, so the sample proves nothing about it.
+  const p = installed('none');
+  const real = (p.g.acDebug as { setCutoutBatch: (v?: boolean | null) => Record<string, unknown> }).setCutoutBatch;
+  (p.g.acDebug as { setCutoutBatch: (v?: boolean | null) => Record<string, unknown> }).setCutoutBatch = (v?: boolean | null) => ({ ...real(v), wired: false });
+  const j = judgeSample(p.run<SampleResult>(task));
+  check('a page without the cut-out batch wired is untrusted, naming it', j.verdict === 'untrusted' && /not wired/.test(j.reasons.join(' ')), JSON.stringify(j));
+}
+
+{
+  // Wired, but the batch drew nothing in the CUT arm's capture frame (Classic, a suspended frame): CUT == OFF proves nothing.
+  const p = installed('none');
+  const real = (p.g.acDebug as { setCutoutBatch: (v?: boolean | null) => Record<string, unknown> }).setCutoutBatch;
+  (p.g.acDebug as { setCutoutBatch: (v?: boolean | null) => Record<string, unknown> }).setCutoutBatch = (v?: boolean | null) => ({ ...real(v), clipInstances: 0, plainInstances: 0, instances: 0 });
+  const s = p.run<SampleResult>(task);
+  const j = judgeSample(s);
+  check('a CUT arm in which no cut-out batch drew is untrusted, naming it, and the run exits 3',
+    s.arms.CUT?.cutWired === true && s.arms.CUT?.cutClipInstances === 0 && j.verdict === 'untrusted' && /drew no clip batch and no plain batch/.test(j.reasons.join(' ')) && judgeRun([s]).exitCode === 3, JSON.stringify(j));
+}
+
+{
+  // Only the plain batch drew (the clip classes suspended or latched every frame): the clip batch, the order-dependent one, is unproven.
+  const p = installed('none');
+  const real = (p.g.acDebug as { setCutoutBatch: (v?: boolean | null) => Record<string, unknown> }).setCutoutBatch;
+  (p.g.acDebug as { setCutoutBatch: (v?: boolean | null) => Record<string, unknown> }).setCutoutBatch = (v?: boolean | null) => {
+    const r = real(v); return { ...r, clipInstances: 0, instances: r.plainInstances };
+  };
+  const s = p.run<SampleResult>(task);
+  const j = judgeSample(s);
+  check('a CUT arm in which only plain parts batched is untrusted, naming the clip batch, and the run exits 3',
+    s.arms.CUT?.cutClipInstances === 0 && (s.arms.CUT?.cutPlainInstances ?? 0) > 0 && j.verdict === 'untrusted' && /drew no clip batch \(only \d+ plain/.test(j.reasons.join(' ')) && judgeRun([s]).exitCode === 3, JSON.stringify(j));
 }
 
 {
@@ -198,13 +246,13 @@ const rect = (c: Creature): [number, number, number, number] => [c.rect[0], H - 
   // A sample that throws mid-arm (inside the INJ arm's draw, its creatures hidden) with overrides the page already had: everything the
   // task installed is put back, and the switches return to the page's own overrides, not to "none".
   const p = installed('none');
-  p.sw.walk = false; p.sw.off = true; p.sw.lod = null;
+  p.sw.walk = false; p.sw.off = true; p.sw.lod = null; p.sw.cut = false;
   const realNow = p.perf.now, realRandom = p.M().random;
   const s = p.run<SampleResult>(sampleTwinTask({ warm: DEFAULT_WARM, armHook: "(name) => { if (name === 'INJ') window.__throwInRender = true; }" }));
   p.g.__throwInRender = false;
   check('a sample that throws mid-arm reports failure and puts back the clock, the random stream, render, rAF, the hidden creatures and the page\'s own overrides',
     !s.ok && /the draw threw/.test(s.why ?? '') && p.perf.now === realNow && p.M().random === realRandom && p.sm.render === p.renderBefore
-      && p.g.requestAnimationFrame === p.realRaf && p.creatures.every((c) => c.mesh.visible) && p.sw.walk === false && p.sw.off === true && p.sw.lod === null,
+      && p.g.requestAnimationFrame === p.realRaf && p.creatures.every((c) => c.mesh.visible) && p.sw.walk === false && p.sw.off === true && p.sw.lod === null && p.sw.cut === false,
     JSON.stringify({ ok: s.ok, why: (s.why ?? '').slice(0, 80), sw: p.sw, vis: p.creatures.map((c) => c.mesh.visible) }));
 }
 

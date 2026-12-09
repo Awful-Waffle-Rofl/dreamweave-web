@@ -1,5 +1,5 @@
 /**
- * DreamWeave quest catalog client (wire v3 and v4, ACE Docs/WebClient/quest-tracker-v3.md and quest-tracker-v4.md): downloads the static guide catalog once per
+ * DreamWeave quest catalog client (wire v3 to v5, ACE Docs/WebClient/quest-tracker-v3.md to quest-tracker-v5.md): downloads the static guide catalog once per
  * hash, verifies it, caches it (questCatalogCache.ts) and keeps the per-character status next to it. Pure apart from the injected
  * senders, clock, digest, cache and timer, so tests drive it with fakes.
  *
@@ -78,7 +78,7 @@ export interface QuestCatalogDeps {
 }
 
 interface Pending { hash: string | null; at: number; asks: number }
-interface ChunkSet { chunkCount: number; totalGuides: number; wire: 3 | 4; parts: Map<number, QuestTrackerCatalogChunk> }
+interface ChunkSet { chunkCount: number; totalGuides: number; wire: 3 | 4 | 5; parts: Map<number, QuestTrackerCatalogChunk> }
 interface StatusBuffer { hash: string; total: number; records: (StatusRecord | undefined)[]; filled: number; serverNowUnix: number }
 
 export class QuestCatalogClient {
@@ -369,14 +369,14 @@ export class QuestCatalogClient {
  * Reads a cached entry run (every entry as sent) back into entries; null when it does not parse. `wire` is the version the record was saved
  * under (v4 entries carry the tail, v3 entries never do); a record from before the version was stored detects the tail per entry.
  */
-function parseRaw(raw: Uint8Array, wire?: 3 | 4): { entries: CatalogEntry[]; raw: Uint8Array[] } | null {
+function parseRaw(raw: Uint8Array, wire?: 3 | 4 | 5): { entries: CatalogEntry[]; raw: Uint8Array[] } | null {
   try {
     const dv = new DataView(raw.buffer, raw.byteOffset, raw.byteLength);
     const entries: CatalogEntry[] = [];
     const parts: Uint8Array[] = [];
     let pos = 0;
     while (pos < raw.length) {
-      const r = readCatalogEntry(dv, raw, pos, `cached entry ${entries.length}`, wire === 4 ? true : wire === 3 ? false : 'ifPresent');
+      const r = readCatalogEntry(dv, raw, pos, `cached entry ${entries.length}`, wire === 4 || wire === 5 ? true : wire === 3 ? false : 'ifPresent', wire === 5);
       entries.push(r.entry);
       parts.push(r.raw);
       pos = r.next;
@@ -397,6 +397,7 @@ export function mergeCatalogStatus(catalog: HeldCatalog, status: HeldStatus): Lo
       availableAtUnix: s?.availableAtUnix ?? 0, questId: c.questId, title: c.title, kind: s?.kind ?? 'unknown', maxSolvesReached: s?.maxSolvesReached ?? false,
       reward: c.reward, categories: c.categories, giverName: c.giverName, levelRec: c.levelRec, group: s?.group,
       ...(s?.locked !== undefined ? { locked: s.locked } : {}), ...(c.requiresGuides ? { requiresGuides: c.requiresGuides } : {}),
+      ...(c.season ? { season: c.season } : {}), ...(s?.outOfSeason !== undefined ? { outOfSeason: s.outOfSeason } : {}),
     };
   });
 }

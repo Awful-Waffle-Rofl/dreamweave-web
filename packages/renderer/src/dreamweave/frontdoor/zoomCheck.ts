@@ -16,6 +16,13 @@ export const ZOOM_STEPS: readonly number[] = [0.25, 0.33, 0.5, 0.67, 0.75, 0.8, 
 
 const NOT_100 = 0.05;
 const STEP_TOLERANCE = 0.015;
+/**
+ * zoomPctOf only: the snap tolerance also grows with the step, to this share of it (the larger of the two applies). A fixed window frame (a
+ * few px of non-client width in outerWidth) skews outer / inner by a CONSTANT share, about 1.3% at a 1280 px window, so at 3x the ratio reads
+ * 3.04 (0.038 off): an absolute 0.015 would round that to 305%, and 5.0625 at 5x to nothing. isZoomed keeps the absolute tolerance on purpose
+ * (a false positive on a docked panel is the worse failure there; the telemetry field only needs the nearest step).
+ */
+const STEP_REL_TOLERANCE = 0.015;
 /** Floating-point slack so a ratio exactly on a boundary (0.95, 1.235) is decided the same way everywhere. */
 const EPS = 1e-9;
 
@@ -34,6 +41,19 @@ export function isZoomed(est: number | null): boolean {
   if (est === null || !Number.isFinite(est)) return false;
   if (Math.abs(est - 1) < NOT_100 - EPS) return false;
   return ZOOM_STEPS.some((s) => Math.abs(est - s) <= STEP_TOLERANCE + EPS);
+}
+
+/**
+ * The browser zoom as an integer percent: a standard step's exact percent when the estimate sits within the step
+ * tolerance (the larger of 0.015 and 1.5% of the step), otherwise rounded to the nearest 5%. Null for a missing or non-finite estimate, or one outside 25..500.
+ */
+export function zoomPctOf(est: number | null): number | null {
+  if (est === null || !Number.isFinite(est)) return null;
+  let nearest = ZOOM_STEPS[0]!;
+  for (const s of ZOOM_STEPS) if (Math.abs(est - s) < Math.abs(est - nearest)) nearest = s;
+  const tolerance = Math.max(STEP_TOLERANCE, nearest * STEP_REL_TOLERANCE);
+  const pct = Math.abs(est - nearest) <= tolerance + EPS ? Math.round(nearest * 100) : Math.round(est * 20) * 5;
+  return pct >= 25 && pct <= 500 ? pct : null;
 }
 
 export interface ZoomWarning {

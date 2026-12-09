@@ -270,6 +270,12 @@ const hitStyle = (style: string | null | undefined): string =>
   (style ?? '').match(HIT_STYLE_PROPS)?.map((d) => d.replace(/^;/, '').replace(/\s+/g, '')).join(';') ?? '';
 
 /**
+ * Marks an element whose whole subtree is non-hittable (pointer-events:none all the way down): hudMutationsMayMoveMouseOver
+ * skips its attribute changes (a per-frame left/top/transform write never re-hit-tests). Opt-in only.
+ */
+export const HIT_INERT_ATTR = 'data-ac-hit-inert';
+
+/**
  * BUG.stale-hover-tooltip — whether a MutationObserver batch can change the
  * element under a still mouse (UIElement::OnVisibilityChanged's
  * m_bPerformMouseHitTest): an element added or removed, a class or `hidden`
@@ -283,6 +289,9 @@ export function hudMutationsMayMoveMouseOver(
   records: ArrayLike<Pick<MutationRecord, 'type' | 'target' | 'attributeName' | 'oldValue' | 'addedNodes' | 'removedNodes'>>,
 ): boolean {
   const isTooltip = (n: Node | null): boolean => !!(n as Element | null)?.closest?.('.ac-dat-tooltip');
+  // Opt-in marker: an element (and its whole subtree) that can never be the element under the mouse, so moving or restyling it
+  // never changes a hit-test. Never inferred from pointer-events: a pointer-events:none container can hold hittable children.
+  const SKIP_ATTR_TARGET = `.ac-dat-tooltip,[${HIT_INERT_ATTR}]`;
   for (let i = 0; i < records.length; i++) {
     const r = records[i];
     if (r.type === 'childList') {
@@ -291,7 +300,7 @@ export function hudMutationsMayMoveMouseOver(
       if (nodes.some((n) => n.nodeType === 1 && !(n as Element).classList?.contains('ac-dat-tooltip'))) return true;
       continue;
     }
-    if (r.type !== 'attributes' || isTooltip(r.target)) continue;
+    if (r.type !== 'attributes' || (r.target as Element | null)?.closest?.(SKIP_ATTR_TARGET)) continue;
     if (r.attributeName !== 'style') return true;
     const now = (r.target as Element).getAttribute?.('style');
     if (hitStyle(r.oldValue) !== hitStyle(now)) return true;

@@ -116,7 +116,11 @@ function beacon(url: string, body: string): boolean {
  */
 export function defaultTelemetrySend(url: string, body: string): void | Promise<unknown> {
   // DreamWeave fork: no telemetry in that edition (dreamweave/edition.ts). Resolved, so the outbox drops the event instead of holding it.
-  if (!telemetryAllowed()) return;
+  return telemetryAllowed() ? telemetryTransport(url, body) : undefined;
+}
+
+/** The browser transport with no gate: the caller (an outbox with its own gate) decides whether to send. */
+export function telemetryTransport(url: string, body: string): void | Promise<unknown> {
   const hasFetch = typeof fetch === 'function';
   const offline = browserOffline();
   if (pageLeaving() || !hasFetch) {
@@ -161,6 +165,8 @@ export class TelemetryOutbox {
     private readonly now: () => number,
     /** Add `lateMs` to a JSON object body when it goes again (the bridge's sanitizer must know the field). */
     private readonly stampLate = false,
+    /** The send gate. Default: the all-reporter switch; the light world reporter passes its own. */
+    private readonly allowed: () => boolean = telemetryAllowed,
   ) {}
 
   /** Events waiting for the network. */
@@ -173,7 +179,7 @@ export class TelemetryOutbox {
    */
   post(url: string, body: string): void {
     // DreamWeave fork: nothing is sent, so nothing is stamped or parsed either; with `?diag=1` the event is a console line instead.
-    if (!telemetryAllowed()) { diagnosticLine(url, body); return; }
+    if (!this.allowed()) { diagnosticLine(url, body); return; }
     const stamped = withEventId(body);
     this.attempt({ url, body: stamped, firstFailedAt: Number.NaN, kept: keptOutcome(stamped) });
   }
@@ -202,7 +208,7 @@ export class TelemetryOutbox {
   }
 
   private attempt(h: Held): void {
-    if (!telemetryAllowed()) return; // DreamWeave fork: kill switch ahead of ANY transport, including a reporter's custom send, and a held event is dropped
+    if (!this.allowed()) return; // DreamWeave fork: kill switch ahead of ANY transport, including a reporter's custom send, and a held event is dropped
     const retried = !Number.isNaN(h.firstFailedAt);
     const body = retried && this.stampLate ? withLate(h.body, Math.max(0, Math.round(this.now() - h.firstFailedAt))) : h.body;
     let r: unknown;

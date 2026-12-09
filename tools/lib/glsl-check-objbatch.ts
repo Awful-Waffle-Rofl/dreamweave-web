@@ -6,6 +6,10 @@
  * variants: plain retail, and with the Enhanced scaffold extension (fog, lights, shadows receiver hooks...).
  * 2 variants x 3 materials = 6 programs. (A part's own, un-batched program is the retail one the water provider and the
  * game already build; the batched program differs by USE_BATCHING and the array sample.)
+ * The cut-out batch's material-keyed classes (perf/cutoutBatch.ts) add, per variant: a clip-list part drawn with
+ * alpha-to-coverage, once with three's ramp and once with the centred ramp (DW_A2C_CENTERED, foliage/ramp.ts), and an opaque
+ * map-less part: 2 variants x 6 materials = 12 programs. Their batch material is a clone of the part's own (no array sample), so
+ * these differ from the part's program by USE_BATCHING only.
  */
 import * as THREE from 'three';
 import { applyRetailLighting, setRetailShaderExtension } from '../../packages/renderer/src/models/RetailLighting.js';
@@ -14,11 +18,46 @@ import { applySamplerBias } from '../../packages/renderer/src/models/TextureSamp
 import { createRetailShaderRegistry } from '../../packages/renderer/src/dreamweave/gfx/shaderRegistry.js';
 import { ObjectBatchRegistry } from '../../packages/renderer/src/dreamweave/perf/objectBatch/ObjectBatchRegistry.js';
 import { createStubRenderer } from '../../tests/_harness/stubGl.ts';
+import { CLIP_LIST_KEY } from '../../packages/renderer/src/models/RetailLighting.js';
+import { AUTO_ALPHA_REF_KEY, CLIP_LIST_RENDER_ORDER } from '../../packages/renderer/src/models/MaterialFactory.js';
+import { A2C_CENTERED_DEFINE, installCenteredRamp } from '../../packages/renderer/src/dreamweave/gfx/foliage/ramp.js';
 import type { GlslProgram, GlslProgramProvider } from './glsl-check.ts';
 
 const VARIANTS = ['retail', 'scaffold'] as const;
 
-function part(kind: 'lambert' | 'lambert-double' | 'basic'): THREE.Mesh {
+type Kind = 'lambert' | 'lambert-double' | 'basic' | 'clip-a2c' | 'clip-a2c-centered' | 'plain-nomap';
+const KINDS: readonly Kind[] = ['lambert', 'lambert-double', 'basic', 'clip-a2c', 'clip-a2c-centered', 'plain-nomap'];
+
+/** A clip-list part as MaterialFactory + the foliage sync leave it under the Enhanced cut-out edges (a2c on, ONE / ZERO). */
+function clipPart(centered: boolean): THREE.Mesh {
+  const data = new Uint8Array(8 * 8 * 4).fill(200);
+  const tex = new THREE.DataTexture(data, 8, 8, THREE.RGBAFormat);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.generateMipmaps = true;
+  tex.userData.acPaletted = true;
+  tex.needsUpdate = true;
+  const geo = new THREE.BoxGeometry();
+  geo.clearGroups();
+  const mat = applyRetailLighting(new THREE.MeshLambertMaterial({ map: tex }), 'object');
+  mat.transparent = true; mat.depthWrite = true; mat.alphaTest = 100 / 255;
+  mat.blending = THREE.CustomBlending; mat.blendSrc = THREE.OneFactor; mat.blendDst = THREE.ZeroFactor; mat.blendEquation = THREE.AddEquation;
+  mat.alphaToCoverage = true;
+  mat.userData[CLIP_LIST_KEY] = true;
+  mat.userData[AUTO_ALPHA_REF_KEY] = true;
+  if (centered) (mat as THREE.Material & { defines?: Record<string, unknown> }).defines = { [A2C_CENTERED_DEFINE]: '' };
+  const mesh = new THREE.Mesh(geo, markSharedMaterial(mat));
+  mesh.renderOrder = CLIP_LIST_RENDER_ORDER;
+  return mesh;
+}
+
+function part(kind: Kind): THREE.Mesh {
+  if (kind === 'clip-a2c' || kind === 'clip-a2c-centered') return clipPart(kind === 'clip-a2c-centered');
+  if (kind === 'plain-nomap') {
+    const geo = new THREE.BoxGeometry();
+    geo.clearGroups();
+    return new THREE.Mesh(geo, markSharedMaterial(applyRetailLighting(new THREE.MeshLambertMaterial({ color: 0x806040 }), 'object')));
+  }
   const data = new Uint8Array(8 * 8 * 4).fill(200);
   const tex = new THREE.DataTexture(data, 8, 8, THREE.RGBAFormat);
   tex.colorSpace = THREE.SRGBColorSpace;
@@ -35,10 +74,12 @@ function part(kind: 'lambert' | 'lambert-double' | 'basic'): THREE.Mesh {
 
 export function objbatchPrograms(): GlslProgram[] {
   const out: GlslProgram[] = [];
+  // DW_A2C_CENTERED selects the centred ramp only once three's alphatest chunk carries it (the foliage install patches it once).
+  installCenteredRamp();
   for (const variant of VARIANTS) {
     try {
       if (variant === 'scaffold') { const reg = createRetailShaderRegistry(); setRetailShaderExtension(reg.extension(), reg.cacheKey()); }
-      for (const kind of ['lambert', 'lambert-double', 'basic'] as const) {
+      for (const kind of KINDS) {
         const { renderer, stub } = createStubRenderer(64, 64);
         const sink: string[] = [];
         (stub.gl as unknown as { shaderSource: (s: unknown, src: string) => void }).shaderSource = (_s, src) => { sink.push(src); };
@@ -52,7 +93,8 @@ export function objbatchPrograms(): GlslProgram[] {
         const root = new THREE.Group();
         root.add(mesh);
         scene.add(root);
-        const registry = new ObjectBatchRegistry({ scene, roots: () => [{ mesh: root }], isActive: () => true });
+        const registry = new ObjectBatchRegistry({ scene, roots: () => [{ mesh: root }], isActive: () => true,
+          materialBatch: { switchOn: () => true, clipExact: () => true } });
         registry.beginFrame();
         if (!registry.isBatched(mesh)) throw new Error(`glsl-check objbatch: the ${kind} part was refused (${registry.reasonOf(mesh)})`);
         renderer.render(scene, camera);
@@ -71,6 +113,6 @@ export function objbatchPrograms(): GlslProgram[] {
 
 export const OBJBATCH_PROVIDER: GlslProgramProvider = {
   id: 'objbatch',
-  description: 'Object batch (objbatch): batched Lambert (front, double-sided) and Basic programs, retail and Enhanced scaffold',
+  description: 'Object batch (objbatch): batched Lambert (front, double-sided), Basic, cut-out clip (a2c, a2c centred) and plain map-less programs, retail and Enhanced scaffold',
   programs: objbatchPrograms,
 };

@@ -172,7 +172,11 @@ const GOLDEN_RUNS_REAL: Runs = {
   buffing: ['mode magic', 'cast 2 self', 'cast 2 self'],
   forced: ['mode magic', 'cast 2 self'],
 };
-const BUILT_REAL: Built = { heal: [0, 1, 0], autoplay: [0, 1, 1], buffing: [1, 1, 0], forced: [1, 1, 0] };
+/**
+ * The recharge table is handed to planRecharge as a getter now (first-tick tables, tests/verify-macro-recharge-lazy.ts), so only
+ * `heal` (a vital below its level) builds it; the other three had every vital above its level and built [x, 1, y] before.
+ */
+const BUILT_REAL: Built = { heal: [0, 1, 0], autoplay: [0, 0, 1], buffing: [1, 0, 0], forced: [1, 0, 0] };
 /** The same four scenarios over the small synthetic table (no DATs, so CI runs them), from origin/main 26b33406. */
 const GOLDEN_RUNS_SMALL: Runs = {
   heal: ['mode magic', 'cast 6 self', 'cast 6 self'],

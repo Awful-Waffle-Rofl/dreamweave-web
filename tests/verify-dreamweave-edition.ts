@@ -18,7 +18,7 @@ import { join, resolve } from 'node:path';
 // @ts-expect-error -- a plain .mjs tool without type declarations
 import { buildConfig, buildCsp, DREAMWEAVE_CONNECT_EXTRA, CHARGEN_CATALOG_HTTPS as RELEASE_HTTPS, CHARGEN_CATALOG_PATH as RELEASE_PATH, WORLD_MAP_PATH as RELEASE_WORLD_MAP } from '../tools/lib/web-release.mjs';
 import { resolveRuntimeConfig, datSetForEra, DEV_RUNTIME_CONFIG, CHARGEN_CATALOG_HTTPS, CHARGEN_CATALOG_PATH, WORLD_MAP_PATH } from '../packages/renderer/src/config/RuntimeConfig.js';
-import { automationAllowed, brandText, bridgeEventAllowed, isDreamWeave, resetEdition, resolveEdition, setEdition } from '../packages/renderer/src/dreamweave/edition.js';
+import { automationAllowed, brandText, bridgeEventAllowed, isDreamWeave, resetEdition, resolveEdition, setEdition, worldTelemetryAllowed } from '../packages/renderer/src/dreamweave/edition.js';
 import { brandKit } from '../packages/renderer/src/dreamweave/brandKit.js';
 import { DREAMWEAVE_WORLD_NAME, dreamweaveDirectory, loadDirectoryFor } from '../packages/renderer/src/dreamweave/world.js';
 import { agentApiEnabled, automationUiEnabled } from '../packages/renderer/src/agent/AgentApi.js';
@@ -200,7 +200,7 @@ describe('the DreamWeave CSP', () => {
     it('the FPS meter flag: written by the entrypoint only for an env file that says showFramerate true; no committed env file does', () => {
       // No shipped env starts the meter shown (stage stopped 2026-12-08); a scratch env file keeps the pass-through covered.
       const envDir = mkdtempSync(join(dir, 'env-'));
-      writeFileSync(join(envDir, 'fps-on.json'), JSON.stringify({ ...readJson('deploy/web/env/dreamweave-stage.json'), showFramerate: true }, null, 2) + '\n');
+      writeFileSync(join(envDir, 'fps-on.json'), JSON.stringify({ ...readJson('deploy/web/env/dreamweave.json'), showFramerate: true }, null, 2) + '\n');
       expect(run({ ACJS_ENV_DIR: envDir, ACJS_ENV: 'fps-on' }).config.showFramerate).toBe(true);
       expect(run({ ACJS_ENV_DIR: envDir, ACJS_ENV: 'fps-on' }).raw).toMatch(/,"showFramerate":true\}\n$/);
       expect(run({ ACJS_ENV_DIR: envDir, ACJS_ENV: 'fps-on', SHOW_FRAMERATE: '0' }).config.showFramerate).toBe(true);
@@ -210,6 +210,19 @@ describe('the DreamWeave CSP', () => {
       // An ambient SHOW_FRAMERATE in the container's environment must never reach a config.json (only the env file sets it).
       expect(run({ ACJS_ENV: 'dreamweave', SHOW_FRAMERATE: '1' }).config).not.toHaveProperty('showFramerate');
       expect(run({ ACJS_BRIDGE_URL: 'wss://bridge.example.org', ACJS_EDITION: 'dreamweave', SHOW_FRAMERATE: '1' }).config).not.toHaveProperty('showFramerate');
+    });
+
+    it('telemetry: written only for an env file saying "telemetry": true; stage yes, prod no, never ambient', () => {
+      expect(run({ ACJS_ENV: 'dreamweave-stage' }).config.telemetry).toBe(true);
+      expect(run({ ACJS_ENV: 'dreamweave-stage' }).raw).toMatch(/,"telemetry":true\}\n$/);
+      expect(run({ ACJS_ENV: 'dreamweave' }).config).not.toHaveProperty('telemetry');
+      expect(run({ ACJS_ENV: 'dreamweave', TELEMETRY_ON: '1' }).config).not.toHaveProperty('telemetry');
+      expect(run({ ACJS_BRIDGE_URL: 'wss://bridge.example.org', ACJS_EDITION: 'dreamweave' }).config).not.toHaveProperty('telemetry');
+      expect(readJson('deploy/web/env/dreamweave.json').telemetry).toBe(false);
+      expect(buildConfig(readJson('deploy/web/env/dreamweave-stage.json')).telemetry).toBe(true);
+      expect(buildConfig(readJson('deploy/web/env/dreamweave.json'))).not.toHaveProperty('telemetry');
+      setEdition(resolveRuntimeConfig(buildConfig(readJson('deploy/web/env/dreamweave.json')), '', false));
+      expect(worldTelemetryAllowed()).toBe(false);
     });
 
     it('the front door flag: absent by default, written when ACJS_FRONT_DOOR=1, identical to the static release; never for the upstream edition', () => {

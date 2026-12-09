@@ -21,7 +21,7 @@ import type { NavState } from '../nav/navStore.js';
 import { DIRECTIONS_ICON_ATTRS, DIRECTIONS_ICON_SHAPES, directionsLabel } from './directionsIcon.js';
 import { buildLegBox, type LegBoxView, type QuestDirections } from './questDirections.js';
 import {
-  TRACKER_COMPLETE_TEXT, TRACKER_EMPTY_TEXT, TRACKER_GUIDE_MISSING_TEXT, TRACKER_MARK_COMPLETE_TEXT, TRACKER_MARK_STEP_TEXT, TRACKER_SKIP_STEP_TEXT, TRACKER_UNMARK_STEP_TEXT, TRACKER_UNSKIP_STEP_TEXT, isSkippedGuided,
+  TRACKER_COMPLETE_TEXT, TRACKER_EMPTY_TEXT, TRACKER_GUIDE_MISSING_TEXT, TRACKER_MARK_COMPLETE_TEXT, TRACKER_SEASON_CLOSED_TEXT, TRACKER_MARK_STEP_TEXT, TRACKER_SKIP_STEP_TEXT, TRACKER_UNMARK_STEP_TEXT, TRACKER_UNSKIP_STEP_TEXT, isSkippedGuided,
   type TrackerRowView, type TrackerView,
 } from './questTrackerPanelModel.js';
 import {
@@ -645,6 +645,7 @@ export class QuestsPinsPanel {
     }
     if (view.complete) out.push(this.el('div', 'dwqp-status', TRACKER_COMPLETE_TEXT));
     if (view.guideMissing) out.push(this.el('div', 'dwqp-note', TRACKER_GUIDE_MISSING_TEXT));
+    if (view.seasonClosed) out.push(this.el('div', 'dwqp-note', TRACKER_SEASON_CLOSED_TEXT));
     if (view.rows.length > 0) out.push(...this.buildSteps(view));
     if (view.cooldownText && view.cooldownBrief) out.push(this.buildCooldown(view.cooldownText, view.cooldownBrief));
     // The credit text lives on the Source wiki button's tooltip; with no link to hang it on it sits on a bare "Source" label.
