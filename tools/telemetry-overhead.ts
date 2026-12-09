@@ -1,0 +1,291 @@
+/**
+ * telemetry-overhead - the live overhead gate for the light world reporter (spec 2026-12-09-web-client-telemetry-design.md "Overhead proof";
+ * the pure judgement is tools/lib/telemetry-overhead-lib.ts). perf-ab compares commits and perf-ablate needs `?diag=1`, but light mode only exists
+ * with diag OFF, so neither can measure it. This tool compares the same build with `telemetry` ON and OFF in the runtime config.
+ *
+ *   npx tsx tools/telemetry-overhead.ts [--pairs 5] [--controls 3] [--scenario town-40fps] [--label name] [--runs-dir dir] [--gpu] [--attach [endpoint]]
+ *
+ * Environment: AC_BASE (the served build; default http://localhost:3000/), AC_BRIDGE (the bridge the page connects to; default ws://localhost:9090),
+ * AC_ACCOUNT / AC_PASSWORD (default: the perf account), TELEMETRY_OVERHEAD_RUNS_DIR (default ~/perf-lab/runs). Local stack only; a staff account is needed
+ * (the re-park step sends the scenario's `@teleloc`).
+ *
+ * THE RUN: an unmeasured PARK session (log in, teleport to the scenario's spot, log out there), then `schedule(pairs, controls)`: pairs of sessions
+ * with telemetry ON and OFF in alternating order (ABBA), and control pairs of two OFF sessions spread over the start, middle and end. Each
+ * session takes the live-stack lock and a fresh preflight (runLive), logs in with `?diag=0&debug=1` (diag MUST be explicit: the tools add diag=1
+ * otherwise, which would turn the full collectors on), serves its own config.json (`telemetry: true|false`), stubs the client-preworld endpoint (captures the
+ * body, answers 204: nothing reaches a real relay), pins the scenario's tier, camera and clock WITHOUT teleporting, and records requestAnimationFrame
+ * stamps with one init-script recorder (the same text in both arms). The window is 15 s to 57 s after the world entry, which ends inside the
+ * reporter's first minute (the reporter stops watching frames at 60 s). The session then waits until 65 s, reads the stamps and the captured POSTs, and
+ * re-parks the character so the next login lands in the same scene.
+ *
+ * THE VERDICT (judgeOverhead): PASS iff ON - OFF (mean over pairs) is inside the OFF/OFF noise band AND under 0.2 ms (median) and 0.5 ms (p95).
+ * Every session has a positive control (ON must have sent exactly one light first_minute, OFF none). INCONCLUSIVE when a control failed, a session is
+ * invalid, or the noise floor is 0 (everything vsync-locked). Writes <runs-dir>/<label>/overhead.json.
+ *
+ * Exit codes (the perf lab's convention): 0 pass, 3 fail, 4 inconclusive, 10 preflight skip (also when a later session is skipped: the file is written
+ * with what ran and the verdict inconclusive), 2 error, 64 usage.
+ */
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { FIRST_MINUTE_MS } from '../packages/renderer/src/telemetry/WorldReporter.ts';
+import { runLive, type PreflightOpts, type PreflightResult } from './lib/perf-preflight.ts';
+import { loadScenario, type PerfScenario } from './lib/perf-scenario.ts';
+import { preflightPorts } from './perf-ablate.ts';
+import {
+  EXIT_FAIL, EXIT_INCONCLUSIVE, EXIT_PASS, EXIT_USAGE, OVERHEAD_LIMITS, READ_AT_MS, USAGE, WINDOW,
+  frameStats, judgeOverhead, parseOverheadArgs, positiveControl, recorderInitScript, schedule,
+  type Arm, type FrameStats, type OverheadJudgement, type OverheadOptions, type OverheadSession,
+} from './lib/telemetry-overhead-lib.ts';
+
+export { EXIT_USAGE };
+
+/** One session to run. `park` is the unmeasured first login that leaves the character at the scenario's spot. */
+export interface SessionTask { kind: 'pair' | 'control' | 'park'; index: number; arm: Arm }
+
+/** What one session produced. `reparked` false means the character may not be at the scenario's spot: the run stops. */
+export interface SessionOutcome {
+  stats: FrameStats;
+  /** The parsed bodies the page sent to the stubbed client-preworld endpoint. */
+  posts: unknown[];
+  /** Why this session is not a measurement (null = valid). */
+  invalid: string | null;
+  reparked: boolean;
+  /** Facts for the file (never a URL: it carries the account password). */
+  details: Record<string, unknown>;
+}
+
+export type LiveRunner = (fn: (pf: PreflightResult) => Promise<number>) => Promise<number>;
+
+export interface OverheadDeps {
+  /** The live-stack lock, then the preflight, then `fn` (default: perf-preflight's runLive over this run's busy-port list). */
+  runLive: LiveRunner;
+  /** One browser session (default: liveSession). */
+  runSession: (task: SessionTask, o: OverheadOptions, scenario: PerfScenario) => Promise<SessionOutcome>;
+  loadScenario: (name: string) => PerfScenario;
+  log: (line: string) => void;
+  now: () => Date;
+}
+
+const EXIT_ERROR = 2;
+
+/** Everything the file records, and the verdict. */
+export interface OverheadReport extends OverheadJudgement {
+  schema: 1;
+  tool: 'telemetry-overhead';
+  label: string;
+  startedAt: string;
+  scenario: string;
+  pairs: number; controls: number;
+  limits: typeof OVERHEAD_LIMITS;
+  window: typeof WINDOW;
+  firstMinuteMs: number;
+  /** Why the run stopped before the whole schedule ran (null = it ran to the end). */
+  aborted: string | null;
+  sessions: Array<OverheadSession & { details: Record<string, unknown> }>;
+}
+
+const fmt = (n: number): string => (Number.isFinite(n) ? n.toFixed(3) : 'n/a');
+
+export async function main(argv: string[] = process.argv.slice(2), depsIn: Partial<OverheadDeps> = {}): Promise<number> {
+  const deps: OverheadDeps = {
+    runLive: (fn) => runLive(fn, liveOpts(argv)),
+    runSession: liveSession,
+    loadScenario: (name) => loadScenario(name),
+    log: (l) => console.log(l),
+    now: () => new Date(),
+    ...depsIn,
+  };
+  const parsed = parseOverheadArgs(argv, process.env, deps.now);
+  if (!parsed.ok) { console.error(parsed.error === USAGE ? USAGE : `telemetry-overhead: ${parsed.error}\n${USAGE}`); return EXIT_USAGE; }
+  const o = parsed.opts;
+  try { preflightPorts(argv); } catch (e) { console.error(`telemetry-overhead: ${(e as Error).message}`); return EXIT_USAGE; }
+  let scenario: PerfScenario;
+  try { scenario = deps.loadScenario(o.scenario); } catch (e) { console.error(`telemetry-overhead: scenario '${o.scenario}': ${(e as Error).message}`); return EXIT_USAGE; }
+
+  const startedAt = deps.now().toISOString();
+  const tasks: SessionTask[] = [{ kind: 'park', index: 0, arm: 'off' }, ...schedule(o.pairs, o.controls)];
+  const sessions: OverheadReport['sessions'] = [];
+  let aborted: string | null = null;
+  let exitOverride: number | null = null;
+  const total = tasks.length;
+  for (let i = 0; i < tasks.length; i++) {
+    const task = tasks[i];
+    const tag = `${task.kind}${task.kind === 'park' ? '' : ` ${task.index}`} ${task.arm.toUpperCase()} (${i + 1}/${total})`;
+    // a holder object: TypeScript narrows a plain `let` assigned only inside the closure to null
+    const box: { out: SessionOutcome | null } = { out: null };
+    let code: number;
+    try {
+      code = await deps.runLive(async () => { box.out = await deps.runSession(task, o, scenario); return EXIT_PASS; });
+    } catch (e) {
+      aborted = `${tag}: ${(e as Error).message}`;
+      exitOverride = EXIT_ERROR;
+      break;
+    }
+    const out = box.out;
+    if (code !== EXIT_PASS || !out) {
+      if (!sessions.length && task.kind === 'park') return code; // nothing ran: a plain preflight skip or error, nothing to write
+      aborted = `${tag}: the live lock or preflight stopped the run (exit ${code})`;
+      exitOverride = code;
+      break;
+    }
+    const got = out;
+    deps.log(`[telemetry-overhead] ${tag}: ${got.invalid ? `INVALID: ${got.invalid}` : `n=${got.stats.n} median ${fmt(got.stats.medianMs)} ms p95 ${fmt(got.stats.p95Ms)} ms`}`);
+    if (task.kind !== 'park') {
+      sessions.push({ kind: task.kind, index: task.index, arm: task.arm, stats: got.stats, positive: positiveControl(task.arm, got.posts), invalid: got.invalid, details: got.details });
+    }
+    if (!got.reparked) { aborted = `${tag}: the character could not be re-parked at the scenario's spot, so the next session would be in another scene`; break; }
+  }
+
+  const judgement = judgeOverhead(sessions);
+  const reasons = [...judgement.reasons];
+  let verdict = judgement.verdict;
+  if (aborted) { verdict = 'inconclusive'; reasons.unshift(`the run stopped early: ${aborted}`); }
+  const report: OverheadReport = {
+    ...judgement, verdict, reasons, schema: 1, tool: 'telemetry-overhead', label: o.label, startedAt, scenario: scenario.name,
+    pairs: o.pairs, controls: o.controls, limits: OVERHEAD_LIMITS, window: WINDOW, firstMinuteMs: FIRST_MINUTE_MS, aborted, sessions,
+  };
+  const dir = join(resolve(o.runsDir), o.label);
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, 'overhead.json'), `${JSON.stringify(report, nullNaN, 2)}\n`);
+  deps.log(summaryLine(report));
+  for (const r of reasons) deps.log(`  - ${r}`);
+  deps.log(`[telemetry-overhead] wrote ${join(dir, 'overhead.json')}`);
+  if (exitOverride !== null) return exitOverride;
+  return verdict === 'pass' ? EXIT_PASS : verdict === 'fail' ? EXIT_FAIL : EXIT_INCONCLUSIVE;
+}
+
+/** JSON.stringify turns NaN into null on its own; this keeps that explicit and drops nothing else. */
+function nullNaN(_k: string, v: unknown): unknown { return typeof v === 'number' && !Number.isFinite(v) ? null : v; }
+
+export function summaryLine(r: Pick<OverheadReport, 'verdict' | 'dMedian' | 'dP95' | 'bandMedian' | 'bandP95'>): string {
+  return `telemetry-overhead: ${r.verdict.toUpperCase()}  median ON-OFF ${fmt(r.dMedian)} ms (band ${fmt(r.bandMedian)}, limit ${OVERHEAD_LIMITS.medianMs})  p95 ON-OFF ${fmt(r.dP95)} ms (band ${fmt(r.bandP95)}, limit ${OVERHEAD_LIMITS.p95Ms})`;
+}
+
+function liveOpts(argv: string[]): PreflightOpts {
+  return { ports: preflightPorts(argv) };
+}
+
+// ── the live session ───────────────────────────────────────────────────────────────────────────────────────────────
+
+/** Page-clock ms to wait for the tier settle after the pins are applied, from the world entry: it must be done before the window opens. */
+const SETTLE_BY_MS = WINDOW.settleMs - 2000;
+
+/** The runtime config body the page is served for `arm`. `features.automation: false` keeps the auto-play machinery out of both arms. */
+export function runtimeConfigFor(arm: Arm, bridgeUrl: string): string {
+  return JSON.stringify({ edition: 'dreamweave', features: { automation: false }, bridgeUrl, telemetry: arm === 'on' });
+}
+
+/** The URL of a session: diag=0 and debug=1 are explicit (see the header); degmul / renderAdapt come from the scenario, as perf-ab's sessions do. */
+export async function sessionUrl(sc: Pick<PerfScenario, 'pins'>): Promise<string> {
+  const { gameUrl } = await import('./lib/game-session.ts');
+  return gameUrl({ role: 'perf', cb: 'telem-overhead', params: [['diag', '0'], ['debug', '1'], ['degmul', String(sc.pins.degmul)], ['renderAdapt', String(sc.pins.renderAdapt)]] });
+}
+
+/** Parse a captured request body: JSON (an array is flattened), else the raw text. */
+export function parsePostBody(body: string | null): unknown[] {
+  if (body === null || body === '') return [];
+  try { const v = JSON.parse(body) as unknown; return Array.isArray(v) ? v : [v]; } catch { return [body]; }
+}
+
+async function liveSession(task: SessionTask, o: OverheadOptions, sc: PerfScenario): Promise<SessionOutcome> {
+  const gs = await import('./lib/game-session.ts');
+  const ps = await import('./lib/perf-scenario.ts');
+  const { accountOf, PERF_ACCOUNT } = await import('./lib/account-lock.ts');
+  const { textureTierSettledJs } = await import('./lib/gfx-ab-lib.ts');
+  const { classifySession, RESTORE_SETTLE_MS } = await import('./lib/perf-measure-lib.ts');
+  const { atTeleportTarget, applyPinsTask, readPinsJs, judgePins } = ps;
+  const measure = task.kind !== 'park';
+  const url = await sessionUrl(sc);
+  if (!/[?&]diag=0(&|$)/.test(url) || !/[?&]debug=1(&|$)/.test(url)) throw new Error('the session URL must carry diag=0 and debug=1 (an AC_URL that sets diag=1 would turn the full collectors on)');
+  const bridge = process.env.AC_BRIDGE ?? 'ws://localhost:9090';
+  const attached = !!gs.sessionArgs().attach;
+
+  const claim = await gs.claimAccountOrExit({ url });
+  const { browser, page } = await gs.openSession({ ...gs.sessionArgs(), timing: true, viewport: { width: 1568, height: 775 }, initScript: recorderInitScript() });
+  if (claim) browser.once('disconnected', () => claim.release());
+  const unhook = gs.closeOwnPageWithBrowser(browser, page);
+  const posts: unknown[] = [];
+  const details: Record<string, unknown> = { arm: task.arm, measured: measure };
+  try {
+    const watch = gs.watchSessionEvents(page);
+    await gs.routeRuntimeConfig(page, runtimeConfigFor(task.arm, bridge));
+    await page.route('**/client-preworld', async (route) => {
+      const req = route.request();
+      const origin = req.headers().origin;
+      const cors = { 'access-control-allow-origin': origin ?? '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': 'POST, OPTIONS', vary: 'origin' };
+      if (req.method() === 'POST') posts.push(...parsePostBody(req.postData()));
+      await route.fulfill({ status: 204, headers: cors });
+    });
+    await page.goto(url, { waitUntil: 'domcontentloaded' });
+    await gs.importDreamWeaveFilesIfRequested(page, { attached });
+    const onPoll = accountOf(url) === PERF_ACCOUNT ? gs.createCharacterIfNeeded(gs.PERF_CHARACTER) : undefined;
+    const ok = await gs.waitForWorld(page, { url, onPoll });
+    if (!ok) throw new Error('never entered the world within 360 s');
+    if (!measure) await gs.assertStaffAccount(page, accountOf(url) ?? '', browser);
+    const perfPage = { evaluate: (js: string) => page.evaluate(js), waitForTimeout: (ms: number) => page.waitForTimeout(ms) };
+
+    let invalid: string | null = null;
+    let stats: FrameStats = { n: 0, medianMs: NaN, p95Ms: NaN, meanMs: NaN };
+    if (measure) {
+      // The world entry on the PAGE clock: the console line main.ts logs in the same synchronous block as the reporter's own entry.
+      const pageNow = async (): Promise<number> => (await page.evaluate('performance.now()')) as number;
+      const rec0 = await page.evaluate('({ enterAt: window.__telemOverhead && window.__telemOverhead.enterAt })') as { enterAt: number | null };
+      if (rec0.enterAt === null) throw new Error('no "has entered the world" console line was seen (is this a build that logs it?)');
+      const enterAt = rec0.enterAt;
+      // The pins that do not teleport (the character is already at the spot): tier, day group, sky, clock, camera. Same text in both arms.
+      const applied = await applyPinsTask(perfPage, sc);
+      const settleDeadline = enterAt + SETTLE_BY_MS;
+      let settled = false;
+      for (;;) {
+        if ((await page.evaluate(textureTierSettledJs(sc.preset))) === true) { settled = true; break; }
+        if ((await pageNow()) >= settleDeadline) break;
+        await page.waitForTimeout(1000);
+      }
+      const pins = judgePins(sc, { ...(await page.evaluate(readPinsJs()) as Parameters<typeof judgePins>[1]), errors: applied.state.errors });
+      const failed = pins.checks.filter((c) => !c.ok).map((c) => c.pin);
+      details.pinsHeld = pins.held && settled;
+      if (failed.length || !settled) details.pinsFailed = [...failed, ...(settled ? [] : ['tierSettled'])];
+      if (!atTeleportTarget(sc.teleport, pins.state.position)) invalid = 'the character was not at the scenario spot after login';
+      else if (failed.length || !settled) invalid = `pins did not hold before the window: ${(details.pinsFailed as string[]).join(', ')}`;
+
+      // Wait out the minute and the POST: read at enterAt + READ_AT_MS on the page clock.
+      const left = enterAt + READ_AT_MS - (await pageNow());
+      if (left > 0) await page.waitForTimeout(left);
+      const wallAtRead = Date.now();
+      const nowAtRead = await pageNow();
+      const rec = await page.evaluate('(() => { const s = window.__telemOverhead; return { n: s.n, cap: s.cap, enterLines: s.enterLines, enterAt: s.enterAt, stamps: Array.from(s.ring.subarray(0, Math.min(s.n, s.cap))) }; })()') as { n: number; cap: number; enterLines: number; enterAt: number | null; stamps: number[] };
+      details.stampsRecorded = rec.n;
+      details.worldEntries = rec.enterLines;
+      if (rec.n > rec.cap) invalid ??= 'the stamp ring wrapped';
+      if (rec.enterLines !== 1 || rec.enterAt !== enterAt) invalid ??= `the world was entered ${rec.enterLines} times (a resume or a reload inside the run)`;
+      stats = frameStats(rec.stamps, enterAt);
+      details.windowMs = [WINDOW.settleMs, WINDOW.endMs];
+      // A world teardown or session end inside the window is not a measurement (another client on the account does this).
+      const events = await watch.finish(page);
+      const wall = (t: number): number => wallAtRead + (t - nowAtRead);
+      const bad = classifySession(events, { startWallMs: wall(enterAt + WINDOW.settleMs), endWallMs: wall(enterAt + WINDOW.endMs) });
+      if (bad) invalid ??= bad.reason;
+      details.posts = posts.length;
+    } else {
+      await watch.finish(page);
+    }
+
+    // Re-park: the next login (the next session, or the first measured one after the park session) must land in the same scene. Sent as the
+    // scenario's own @teleloc, then the character is given RESTORE_SETTLE_MS to be saved there before the page closes.
+    await gs.adminCommand(page, sc.teleport);
+    let reparked = false;
+    const deadline = Date.now() + ps.GOTO_ARRIVE_TIMEOUT_MS;
+    while (Date.now() < deadline) {
+      await page.waitForTimeout(1000);
+      const st = await page.evaluate(readPinsJs()) as Parameters<typeof judgePins>[1];
+      if (atTeleportTarget(sc.teleport, st.position)) { reparked = true; break; }
+    }
+    if (reparked) await page.waitForTimeout(RESTORE_SETTLE_MS);
+    return { stats, posts, invalid, reparked, details };
+  } finally {
+    unhook();
+    await browser.close().catch(() => undefined);
+  }
+}
+
+if (process.argv[1] && /telemetry-overhead\.ts$/.test(process.argv[1])) main().then((c) => process.exit(c), (e) => { console.error(e); process.exit(EXIT_ERROR); });
