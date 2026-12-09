@@ -1,5 +1,5 @@
 /**
- * The report math of `tools/hitch-probe.ts --autoplay patrol|fight` (auto-play Phase 0), as pure functions so a test can pin it with fixed inputs:
+ * The report math of `tools/hitch-probe.ts --autoplay patrol|patrol-nocombat|fight` (auto-play Phase 0), as pure functions so a test can pin it with fixed inputs:
  * the "turn-on" set (long tasks and Long Animation Frames that START within 2 s after auto-play is turned on), per-span percentiles over the
  * `ap:*` measures, per-frame percentiles of the routine parts, and the share of frames in which `ap:ribbon-step` + `ap:graph` exceeds 4 ms
  * (the scope doc's Phase 1 threshold, "more than 1% of frames").
@@ -174,17 +174,50 @@ export function detectTeleport(input: { turnOnAt: number; phaseEnd: number; logi
   return found.find((f) => f.kind === 'position-jump') ?? found.sort((x, y) => x.at - y.at)[0] ?? null;
 }
 
+/** A death the console reported during the auto-play phase (`[AC] Player died (ACE mode)`); `at` is the tool's wall clock mapped to the page clock, so approximate. */
+export interface DeathFinding { at: number; afterTurnOnMs: number; inTurnOnWindow: boolean; clock: 'tool-wall-approximate' }
+
+/** The console line main.ts logs when the player dies in ACE mode (checkPlayerDeath). The `[Death] NumDeaths now N` line is not used: it is skipped for a first death (oldDeaths 0). */
+export const DEATH_LINE_RE = /Player died \(ACE mode\)/;
+/** True for the console line that says the character died. */
+export function isDeathLine(text: string): boolean { return DEATH_LINE_RE.test(text); }
+
+/** A death line's time is the tool's clock (delivery latency, wall-to-page mapping); a death this much AFTER the teleport was first seen still counts as before it. */
+export const DEATH_CLOCK_SLACK_MS = 500;
+
+/** The first death of one stop's auto-play window [turnOnAt, phaseEnd] (null times ignored), or null. */
+export function detectDeath(input: { turnOnAt: number; phaseEnd: number; deathTimes: ReadonlyArray<number | null> }): DeathFinding | null {
+  const ts = input.deathTimes.filter((t): t is number => t !== null && t >= input.turnOnAt && t <= input.phaseEnd).sort((a, b) => a - b);
+  if (!ts.length) return null;
+  const afterTurnOnMs = Math.max(0, ts[0] - input.turnOnAt);
+  return { at: ts[0], afterTurnOnMs, inTurnOnWindow: afterTurnOnMs <= TURN_ON_WINDOW_MS, clock: 'tool-wall-approximate' };
+}
+
+/**
+ * Why a teleport happened: 'death' when a death was seen before the teleport was (the respawn moves the character; a position jump is seen at its
+ * first bad sample, a LoginComplete at its event time, DEATH_CLOCK_SLACK_MS allowed for the death line's clock), else 'teleport'. Null when there was no
+ * teleport: a death alone changes no cause (the caller reports it separately). A death AFTER the teleport is not its cause.
+ */
+export function teleportCause(t: TeleportFinding | null, death: DeathFinding | null): 'death' | 'teleport' | null {
+  if (!t) return null;
+  const seenAt = t.jump?.firstBad.t ?? t.at;
+  return death && death.at <= seenAt + DEATH_CLOCK_SLACK_MS ? 'death' : 'teleport';
+}
+
 /**
  * What a teleport does to the run: the `invalid` reason to write (the report is still written) and the exit code, 6 inside the turn-on window and 0
- * after it. Null for no teleport. `windowMs` is the length of the window the statistics were cut to.
+ * after it (the teleport's window, also when a death caused it). Null for no teleport. `windowMs` is the length of the window the statistics were cut to.
+ * With `death` given and the cause 'death', the reason leads with the death and its time after turn-on.
  */
-export function teleportVerdict(t: TeleportFinding | null, windowMs: number): { reason: string; exit: number } | null {
+export function teleportVerdict(t: TeleportFinding | null, windowMs: number, death: DeathFinding | null = null): { reason: string; exit: number } | null {
   if (!t) return null;
   const how = t.kind === 'login-complete' ? 'a second LoginComplete' : `a position jump (the character was teleported; in a dungeon this is usually a portal) of ${t.jump?.metres} m in ${t.jump?.dtMs} ms (limit ${t.jump?.limitM} m)`;
-  return {
-    reason: `teleport during auto-play: ${how}, +${Math.round(t.afterTurnOnMs)} ms after turn-on; auto-play statistics cover only the ${Math.round(windowMs)} ms before it`,
-    exit: t.inTurnOnWindow ? TELEPORT_IN_WINDOW_EXIT : 0,
-  };
+  const cover = `auto-play statistics cover only the ${Math.round(windowMs)} ms before it`;
+  const exit = t.inTurnOnWindow ? TELEPORT_IN_WINDOW_EXIT : 0;
+  if (teleportCause(t, death) === 'death' && death) {
+    return { reason: `death during auto-play: the character died +${Math.round(death.afterTurnOnMs)} ms after turn-on (the page's Player died line; its time is approximate) and was then respawned elsewhere (${how}), +${Math.round(t.afterTurnOnMs)} ms after turn-on; ${cover}`, exit };
+  }
+  return { reason: `teleport during auto-play: ${how}, +${Math.round(t.afterTurnOnMs)} ms after turn-on; ${cover}`, exit };
 }
 
 /** What a frame row of the probe carries for this report: the routine tick's ms by ROUTINE_PHASES part, and the ap span sums by AP_SPAN_NAMES. */
@@ -257,32 +290,42 @@ export function parseZoneWait(value: string | undefined): { ms: number; error?: 
   return { ms: n * 1000 };
 }
 
-/** Parses `--autoplay`: the mode, null when the flag is absent, or an error line for the usage exit. */
-export function parseAutoplayMode(value: string | undefined, present: boolean, runSecs: number): { mode: 'patrol' | 'fight' | null; error?: string } {
-  if (!present) return { mode: null };
-  if (value !== 'patrol' && value !== 'fight') return { mode: null, error: `--autoplay takes patrol or fight (got ${value ?? 'nothing'}). Usage: --autoplay patrol|fight --run SECS` };
-  if (!(runSecs > 0)) return { mode: null, error: '--autoplay needs --run SECS (the seconds auto-play stays on). Usage: --autoplay patrol|fight --run SECS' };
-  return { mode: value };
+/** The `--autoplay` modes: `patrol` runs the route WITH combat (the way a player gets Patrol), `patrol-nocombat` the route without it, `fight` Auto Fight. */
+export const AUTOPLAY_MODE_NAMES = 'patrol|patrol-nocombat|fight';
+
+/** Parses `--autoplay`: the mode (patrol or fight) and whether combat is on, null mode when the flag is absent, or an error line for the usage exit. */
+export function parseAutoplayMode(value: string | undefined, present: boolean, runSecs: number): { mode: 'patrol' | 'fight' | null; combat: boolean; error?: string } {
+  if (!present) return { mode: null, combat: false };
+  const usage = `Usage: --autoplay ${AUTOPLAY_MODE_NAMES} --run SECS`;
+  if (value !== 'patrol' && value !== 'patrol-nocombat' && value !== 'fight') return { mode: null, combat: false, error: `--autoplay takes patrol, patrol-nocombat or fight (got ${value ?? 'nothing'}). ${usage}` };
+  if (!(runSecs > 0)) return { mode: null, combat: false, error: `--autoplay needs --run SECS (the seconds auto-play stays on). ${usage}` };
+  return value === 'patrol-nocombat' ? { mode: 'patrol', combat: false } : { mode: value, combat: true };
 }
 
-/** The (attack, nav) pair the HUD's master button sends for each mode: Fight is Attack only, Patrol (nav only) is Nav only (controller.setRun). */
-export function runFlags(mode: 'patrol' | 'fight'): { attack: boolean; nav: boolean } {
-  return mode === 'fight' ? { attack: true, nav: false } : { attack: false, nav: true };
+/**
+ * The (attack, nav) pair the HUD's master button sends (controller.setRun): Fight is Attack only; Patrol is Attack and Nav (the route walked WITH combat);
+ * Patrol without combat is Nav only (the route walked, nothing fought).
+ */
+export function runFlags(mode: 'patrol' | 'fight', combat: boolean): { attack: boolean; nav: boolean } {
+  return mode === 'fight' ? { attack: true, nav: false } : { attack: combat, nav: true };
 }
 
-/** What the teleports of all stops do to the run: one `invalid` (kind 'teleport', every teleporting stop named) and the exit code, 6 when ANY stop's teleport is inside its turn-on window, else 0. */
-export function teleportRunVerdict(reports: ReadonlyArray<{ stop: string; teleport: { inTurnOnWindow: boolean; reason: string | null } | null }>): { reason: string; kind: 'teleport'; stops: string[]; exit: number } | null {
+/**
+ * What the teleports of all stops do to the run: one `invalid` (every teleporting stop named) and the exit code, 6 when ANY stop's teleport is inside its
+ * turn-on window, else 0. The kind is 'death' when every teleporting stop's cause was a death (`invalidCause`), else 'teleport'.
+ */
+export function teleportRunVerdict(reports: ReadonlyArray<{ stop: string; invalidCause?: 'death' | 'teleport' | null; teleport: { inTurnOnWindow: boolean; reason: string | null } | null }>): { reason: string; kind: 'teleport' | 'death'; stops: string[]; exit: number } | null {
   const hit = reports.filter((r) => r.teleport);
   if (!hit.length) return null;
   const anyIn = hit.some((r) => r.teleport!.inTurnOnWindow);
   const reason = hit.map((r) => `${r.stop}: ${r.teleport!.reason ?? 'teleport'}`).join(' | ');
-  return { reason, kind: 'teleport', stops: hit.map((r) => r.stop), exit: anyIn ? TELEPORT_IN_WINDOW_EXIT : 0 };
+  return { reason, kind: hit.every((r) => r.invalidCause === 'death') ? 'death' : 'teleport', stops: hit.map((r) => r.stop), exit: anyIn ? TELEPORT_IN_WINDOW_EXIT : 0 };
 }
 
-/** The stderr line for an invalid run: a session fault keeps the rerun advice; a teleport says what happened and what still stands. */
+/** The stderr line for an invalid run: a session fault keeps the rerun advice; a teleport or death says what happened and what still stands. */
 export function invalidMessage(inv: { reason: string; kind?: string }, file: string): string {
-  if (inv.kind === 'teleport') {
-    return `TELEPORT: ${inv.reason}. The whole-phase sections (summaries, report, longTasks) include the part after it, and perf-compare refuses this file (${file}).`;
+  if (inv.kind === 'teleport' || inv.kind === 'death') {
+    return `${inv.kind === 'death' ? 'DEATH' : 'TELEPORT'}: ${inv.reason}. The whole-phase sections (summaries, report, longTasks) include the part after it, and perf-compare refuses this file (${file}).`;
   }
   return `INVALID RUN: ${inv.reason} (${file}; not a measurement, rerun it on an account nothing else uses)`;
 }
@@ -308,7 +351,7 @@ export function positionCheck(positions: ReadonlyArray<{ t: number }>): { sample
 
 /** Everything one stop's report is built from (page-clock times throughout). */
 export interface AutoplayReportInput {
-  run: { stop: string; mode: 'patrol' | 'fight'; attack: boolean; nav: boolean; turnOnAt: number; turnOnCallMs: number; phase: string };
+  run: { stop: string; mode: 'patrol' | 'fight'; combat: boolean; attack: boolean; nav: boolean; turnOnAt: number; turnOnCallMs: number; phase: string };
   throttle: number;
   /** The autoplay phase's page-clock window. */
   window: { t0: number; t1: number };
@@ -322,6 +365,8 @@ export interface AutoplayReportInput {
   measures: readonly ApMeasure[];
   dropped: Readonly<Record<string, number>>;
   loginCompleteTimes: ReadonlyArray<number | null>;
+  /** Page times of the console's Player died lines (isDeathLine); null ones are ignored. */
+  deathTimes: ReadonlyArray<number | null>;
   /** The teleport command this stop was started with (`--start` or `@telepoi <stop>`). */
   startUsed?: string;
   /** Position samples of the whole run; the report keeps the autoplay phase's. */
@@ -342,6 +387,8 @@ export function buildAutoplayReport(inp: AutoplayReportInput) {
   // Both the LoginComplete signal and its count are scoped to THIS stop's window, so a later stop's arrival never counts against an earlier one.
   const lcInWindow = loginCompletesIn(inp.loginCompleteTimes, run.turnOnAt, w.t1);
   const teleport = detectTeleport({ turnOnAt: run.turnOnAt, phaseEnd: w.t1, loginCompleteTimes: lcInWindow, positions });
+  const death = detectDeath({ turnOnAt: run.turnOnAt, phaseEnd: w.t1, deathTimes: inp.deathTimes });
+  const cause = teleportCause(teleport, death);
   const end = teleport ? Math.min(w.t1, teleport.at) : w.t1;
   const statsWindowMs = Math.max(0, end - run.turnOnAt);
   const phaseWindowMs = Math.max(0, end - w.t0);
@@ -354,7 +401,7 @@ export function buildAutoplayReport(inp: AutoplayReportInput) {
   const bigTasks = longEntriesIn(inp.longTasks, w.t0, end).map((e) => ({ start: Math.round(e.start), afterTurnOnMs: rel(e.start), dur: Math.round(e.dur), ...spanInfo(e.start, e.dur) }));
   const spans = spanStats(inp.measures, w.t0, end);
   const frames = frameStats(selectFrameGaps(inp.frames.filter((f) => f.phase === run.phase), w.t0, end));
-  const verdict = teleportVerdict(teleport, statsWindowMs);
+  const verdict = teleportVerdict(teleport, statsWindowMs, death);
   const rate = (ms: number) => ({
     windowMs: Math.round(ms),
     spanCallsPerSec: Object.fromEntries(Object.entries(spans).map(([n, d]) => [n, perSec(d.count, ms)])),
@@ -365,11 +412,13 @@ export function buildAutoplayReport(inp: AutoplayReportInput) {
     over100msPerSec: perSec(frames.over100ms, ms),
   });
   return {
-    stop: run.stop, mode: run.mode, attack: run.attack, nav: run.nav, throttle: inp.throttle, turnOnAt: Math.round(run.turnOnAt), turnOnCallMs: Math.round(run.turnOnCallMs),
+    stop: run.stop, mode: run.mode, combat: run.combat, attack: run.attack, nav: run.nav, throttle: inp.throttle, turnOnAt: Math.round(run.turnOnAt), turnOnCallMs: Math.round(run.turnOnCallMs),
     window: { start: Math.round(w.t0), end: Math.round(w.t1) },
     startUsed: inp.startUsed ?? null,
     teleportStatus: (teleport ? 'detected' : check.samples === 0 ? 'unknown' : 'none') as 'detected' | 'unknown' | 'none',
     teleport: teleport ? { ...teleport, at: Math.round(teleport.at), afterTurnOnMs: Math.round(teleport.afterTurnOnMs), reason: verdict?.reason ?? null, exit: verdict?.exit ?? 0 } : null,
+    death: death ? { ...death, at: Math.round(death.at), afterTurnOnMs: Math.round(death.afterTurnOnMs) } : null,
+    invalidCause: cause,
     teleportCheck: { positionSamples: check.samples, maxSampleGapMs: check.maxGapMs, loginCompleteEvents: lcInWindow.length },
     statsWindow: { start: Math.round(w.t0), end: Math.round(end), afterTurnOnMs: Math.round(statsWindowMs), lengthMs: Math.round(phaseWindowMs), cutAtTeleport: teleport !== null },
     turnOn: { windowMs: TURN_ON_WINDOW_MS, shownWindowMs: Math.round(turnOnWindowMs), longTasks: tasks, longAnimationFrames: loafs },
