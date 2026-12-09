@@ -21,7 +21,7 @@ The look and every player-facing string come from the owner-approved design (`dw
 | `select/` | The character select screen (see "Character select" below) |
 | `creator/` | The one-screen character creator (see "The creator" below) |
 | `skillCopy.ts` | One-sentence skill descriptions by skill id for the creator's popover (all from the owner: the design and the 2026-11-29 skill-copy draft) |
-| `zoomCheck.ts` | The browser-zoom warning on Start and Character select: `estimateZoom` (outerWidth / innerWidth), `isZoomed` (5% off 100% and within 0.03 of a standard zoom step, so docked devtools do not trigger it) and `createZoomWarning`, an info line (in the DOM only while zoomed) re-checked on `resize`. Heuristic: Firefox can read ~1 (no warning, accepted); copy is `ZOOM_COPY` |
+| `zoomCheck.ts` | The browser-zoom warning on Start and Character select: `estimateZoom` (outerWidth / innerWidth), `isZoomed` (5% off 100% and within 0.015 of a standard zoom step, so docked devtools and side panels usually do not trigger it; a panel that lands the ratio within 1.5% of a step can) and `createZoomWarning`, an info line (in the DOM only while zoomed) re-checked on `resize`. Heuristic: Firefox can read ~1 (no warning, accepted); copy is `ZOOM_COPY` |
 | `frontDoor.ts` | The shell and the router/state API |
 | `serverStatus.ts` | The server status poller behind the header pill (see "Server status pill" below) |
 | `handoff.ts` | The hand-off to the engine: Play enters the world, logout / Exit Game come back to select (see "Hand-off" below) |
