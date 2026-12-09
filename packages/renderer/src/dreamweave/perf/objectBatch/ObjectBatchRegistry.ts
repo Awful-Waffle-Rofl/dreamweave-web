@@ -926,6 +926,9 @@ export class ObjectBatchRegistry {
     return e && e.cls ? { batch: e.cls.mesh, id: e.instanceId, layer: e.layer ? e.layer.index : -1 } : null;
   }
 
+  /** The kind of class `mesh` is registered in ('array' = the object batch, 'clip' / 'plain' = the cut-out batch), or null (the census hook). */
+  classKindOf(mesh: THREE.Mesh): 'array' | MaterialClassKind | null { return this.entries.get(mesh)?.cls?.kind ?? null; }
+
   /** The refusal reason of a part last classified, or null when batched / never seen. */
   reasonOf(mesh: THREE.Mesh): IneligibleReason | null { return this.entries.get(mesh)?.reason ?? null; }
 

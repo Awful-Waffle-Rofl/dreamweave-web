@@ -188,6 +188,7 @@ import { installActivityGate } from './dreamweave/perf/activityGate.js';
 import { installObjectBatch, objectBatchOn, type ObjectBatchRegistry } from './dreamweave/perf/objectBatch/index.js';
 import { creatureWalkOn, creatureWalkOverride, creatureWalkStats, setCreatureWalkOverride } from './dreamweave/perf/creatureWalk.js';
 import { lodFastOn, lodFastOverride, lodFastStats, setLodFastOverride } from './dreamweave/perf/lodFast.js';
+import { collectObjectCensus } from './dreamweave/perf/objectCensus.js';
 import { cutoutBatchExact, cutoutBatchOn, cutoutBatchOverride, setCutoutBatchOverride, takeCutoutBatchStats } from './dreamweave/perf/cutoutBatch.js';
 import {
   offscreenObjectsOn, offscreenObjectsOverride, setOffscreenObjectsOverride,
@@ -18410,6 +18411,8 @@ async function main() {
           } : null,
         };
       },
+      /** DreamWeave perf - read-only census of the server objects on screen: per root, parts drawn by the object batch, the cut-out batch, or themselves (with the refusal reason). tools/perf-object-census.ts. */
+      objectCensus: () => collectObjectCensus(serverObjectManager.getAllObjects().values(), objectBatchRegistry as ObjectBatchRegistry | null, sceneManager.camera),
       /** CORE.14.b.1 — deterministic camera yaw for perf/visual captures. */
       setPlayerYaw: (yaw: number) => {
         cameraController.playerYaw = yaw;
