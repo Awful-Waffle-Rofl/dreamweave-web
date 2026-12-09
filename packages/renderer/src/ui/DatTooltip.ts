@@ -291,7 +291,7 @@ export function hudMutationsMayMoveMouseOver(
   const isTooltip = (n: Node | null): boolean => !!(n as Element | null)?.closest?.('.ac-dat-tooltip');
   // Opt-in marker: an element (and its whole subtree) that can never be the element under the mouse, so moving or restyling it
   // never changes a hit-test. Never inferred from pointer-events: a pointer-events:none container can hold hittable children.
-  const isInert = (n: Node | null): boolean => !!(n as Element | null)?.closest?.(`[${HIT_INERT_ATTR}]`);
+  const SKIP_ATTR_TARGET = `.ac-dat-tooltip,[${HIT_INERT_ATTR}]`;
   for (let i = 0; i < records.length; i++) {
     const r = records[i];
     if (r.type === 'childList') {
@@ -300,7 +300,7 @@ export function hudMutationsMayMoveMouseOver(
       if (nodes.some((n) => n.nodeType === 1 && !(n as Element).classList?.contains('ac-dat-tooltip'))) return true;
       continue;
     }
-    if (r.type !== 'attributes' || isTooltip(r.target) || isInert(r.target)) continue;
+    if (r.type !== 'attributes' || (r.target as Element | null)?.closest?.(SKIP_ATTR_TARGET)) continue;
     if (r.attributeName !== 'style') return true;
     const now = (r.target as Element).getAttribute?.('style');
     if (hitStyle(r.oldValue) !== hitStyle(now)) return true;

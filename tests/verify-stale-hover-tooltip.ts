@@ -78,6 +78,10 @@ describe('hudMutationsMayMoveMouseOver — which DOM changes can move what is un
     const none = doc().createElement('div');
     none.setAttribute('style', 'left:12px;pointer-events:none;');
     expect(hudMutationsMayMoveMouseOver([styleRecord(none, 'left:10px;pointer-events:none;')])).toBe(true);
+    // a tooltip box (or anything inside one) moving never counts either: both skips share one selector
+    const tipBox = doc().createElement('div'); tipBox.className = 'ac-dat-tooltip';
+    tipBox.setAttribute('style', 'left:12px;');
+    expect(hudMutationsMayMoveMouseOver([styleRecord(tipBox, 'left:10px;')])).toBe(false);
     // a mixed batch still counts when any record is outside the inert subtree
     expect(hudMutationsMayMoveMouseOver([styleRecord(marked, 'left:1px;'), styleRecord(plain, 'left:1px;')])).toBe(true);
   });

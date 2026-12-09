@@ -207,7 +207,7 @@ describe('VividTargetIndicatorView (DOM)', () => {
   });
 });
 
-describe('vtiFrameInViewport — golden placements recorded from the inline code in main.ts before the extraction', () => {
+describe('vtiFrameInViewport - golden placements recorded from the inline code in main.ts before the extraction', () => {
   // Viewport with a non-zero page offset: the left/top are added to every placement.
   const vp = { left: 50, top: 30, width: 800, height: 600 };
   const GOLDEN: Record<string, { c: [number, number, number]; r: number; frame: unknown }> = {
@@ -237,7 +237,7 @@ describe('vtiFrameInViewport — golden placements recorded from the inline code
   });
 });
 
-describe('VividTargetIndicatorView — write on change, inert marker, stacking', () => {
+describe('VividTargetIndicatorView - write on change, inert marker, stacking', () => {
   const src = (): RgbaImage => ({ width: 1, height: 1, data: new Uint8Array([255, 255, 255, 255]) });
   const toUrl = () => 'data:x/1';
   const white = { r: 1, g: 1, b: 1, a: 1 };

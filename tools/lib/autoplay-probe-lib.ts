@@ -491,7 +491,7 @@ export interface AutoplayReportInput {
   /** The autoplay phase's page-clock window. */
   window: { t0: number; t1: number };
   longTasks: ReadonlyArray<{ start: number; dur: number }>;
-  /** `forcedMs`: the frame's summed script forcedStyleAndLayoutDuration (layout forced from script); absent counts as 0. */
+  /** `forcedMs`: the frame's summed script forcedStyleAndLayoutDuration (layout forced from script); absent when the browser does not report it. */
   loafs: ReadonlyArray<{ start: number; dur: number; block: number; forcedMs?: number }>;
   /** rAF records of the whole run; the report keeps the autoplay phase's. */
   frames: ReadonlyArray<{ phase: string; t: number; d: number }>;
@@ -538,7 +538,7 @@ export function buildAutoplayReport(inp: AutoplayReportInput) {
   const spanInfo = (start: number, dur: number) => ({ spans: spansOverlapping(inp.measures, start, dur, run.turnOnAt), spansMayBeMissing: spansMayBeMissing(inp.measures, inp.dropped, start + dur) });
   const turnOnWindowMs = Math.min(TURN_ON_WINDOW_MS, statsWindowMs);
   const tasks = turnOnSet(inp.longTasks, run.turnOnAt, turnOnWindowMs).map((e) => ({ start: Math.round(e.start), afterTurnOnMs: rel(e.start), beginsBefore: e.beginsBefore, dur: Math.round(e.dur), ...spanInfo(e.start, e.dur) }));
-  const loafs = turnOnSet(inp.loafs, run.turnOnAt, turnOnWindowMs).map((e) => ({ start: Math.round(e.start), afterTurnOnMs: rel(e.start), beginsBefore: e.beginsBefore, dur: Math.round(e.dur), blockingMs: Math.round(e.block), forcedMs: round1(e.forcedMs ?? 0), ...spanInfo(e.start, e.dur) }));
+  const loafs = turnOnSet(inp.loafs, run.turnOnAt, turnOnWindowMs).map((e) => ({ start: Math.round(e.start), afterTurnOnMs: rel(e.start), beginsBefore: e.beginsBefore, dur: Math.round(e.dur), blockingMs: Math.round(e.block), forcedMs: e.forcedMs === undefined ? null : round1(e.forcedMs), ...spanInfo(e.start, e.dur) }));
   const bigTasks = longEntriesIn(inp.longTasks, w.t0, end).map((e) => ({ start: Math.round(e.start), afterTurnOnMs: rel(e.start), dur: Math.round(e.dur), ...spanInfo(e.start, e.dur) }));
   const spans = spanStats(inp.measures, w.t0, end);
   const frames = frameStats(selectFrameGaps(inp.frames.filter((f) => f.phase === run.phase), w.t0, end));
@@ -548,7 +548,10 @@ export function buildAutoplayReport(inp: AutoplayReportInput) {
   const invalidity = invalidityOf({ teleport, death, windowMs: statsWindowMs, mode: run.mode, combat: run.combat, notRunning: notRunning({ mode: run.mode, walkingSpanCalls: walkingSpanCalls(inp.measures, run.turnOnAt, end), travelM: maxTravelM(walked), samples: walked.length, windowMs: statsWindowMs }) });
   const combatWarn = combatWarning({ attack: run.attack, attacks: combat.attacks, windowMs: statsWindowMs, neverRan: invalidity?.cause === 'not-running' });
   // Layout forced from script, summed over the long animation frames that start inside the statistics window.
-  const forcedLayoutMs = inp.loafs.filter((e) => e.start >= w.t0 && e.start <= end).reduce((a, e) => a + (e.forcedMs ?? 0), 0);
+  // null (not 0) when frames ran but none carries the figure: the browser lacks forcedStyleAndLayoutDuration, so a rate would be a false zero.
+  const loafsInWindow = inp.loafs.filter((e) => e.start >= w.t0 && e.start <= end);
+  const forcedKnown = loafsInWindow.length === 0 || loafsInWindow.some((e) => e.forcedMs !== undefined);
+  const forcedLayoutMs = loafsInWindow.reduce((a, e) => a + (e.forcedMs ?? 0), 0);
   const rate = (ms: number) => ({
     windowMs: Math.round(ms),
     spanCallsPerSec: Object.fromEntries(Object.entries(spans).map(([n, d]) => [n, perSec(d.count, ms)])),
@@ -557,7 +560,7 @@ export function buildAutoplayReport(inp: AutoplayReportInput) {
     framesPerSec: perSec(frames.rafGapMs.count, ms),
     over50msPerSec: perSec(frames.over50ms, ms),
     over100msPerSec: perSec(frames.over100ms, ms),
-    forcedLayoutMsPerSec: perSec(forcedLayoutMs, ms),
+    forcedLayoutMsPerSec: forcedKnown ? perSec(forcedLayoutMs, ms) : null,
   });
   return {
     stop: run.stop, mode: autoplayLabel(run.mode, run.combat), combat: run.combat, attack: run.attack, nav: run.nav, throttle: inp.throttle, turnOnAt: Math.round(run.turnOnAt), turnOnCallMs: Math.round(run.turnOnCallMs),

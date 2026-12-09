@@ -333,7 +333,13 @@ describe('hitch-probe autoplay report', () => {
     // the frames starting inside the 900..31000 window: 12.34 + 3 (+ 0 for the one that reports none); the one at 99999 is outside
     expect(r.perSecond.forcedLayoutMsPerSec).toBe(Math.round((15.34 / 30100) * 1e6) / 1000);
     const none = buildAutoplayReport(reportInput({ positions: [], loginCompleteTimes: [] }));
-    expect(none.perSecond.forcedLayoutMsPerSec).toBe(0);
+    // a browser without forcedStyleAndLayoutDuration: no frame carries the figure, so the rate is absent, never a false 0
+    expect(none.perSecond.forcedLayoutMsPerSec).toBeNull();
+    expect(none.turnOn.longAnimationFrames.every((l) => l.forcedMs === null)).toBe(true);
+    // a supporting browser with no long frame in the window reports a true 0
+    expect(buildAutoplayReport(reportInput({ positions: [], loginCompleteTimes: [], loafs: [] })).perSecond.forcedLayoutMsPerSec).toBe(0);
+    // a frame that reports 0 forced ms is a measured zero
+    expect(buildAutoplayReport(reportInput({ positions: [], loginCompleteTimes: [], loafs: [{ start: 990, dur: 310, block: 250, forcedMs: 0 }] })).perSecond.forcedLayoutMsPerSec).toBe(0);
   });
 
   it('buildAutoplayReport: rates over the window, and the may-be-missing marker per task', () => {
