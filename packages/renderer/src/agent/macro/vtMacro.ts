@@ -652,12 +652,16 @@ export class VtMacro {
   private noteGearLines(): void {
     const table = this.api.spellTableData();
     if (!table) return;
-    if (this.spellsByName?.table !== table) {
-      const byName = new Map<string, { id: number; category: number; power: number; duration: number }>();
-      for (const [id, sp] of table.spells) if (sp.duration && sp.duration > 0 && !byName.has(sp.name.toLowerCase())) byName.set(sp.name.toLowerCase(), { id, category: sp.category, power: sp.power, duration: sp.duration });
-      this.spellsByName = { table, byName };
-    }
-    const byName = this.spellsByName.byName;
+    // The index is one pass over the whole spell table (about 20-28 ms at 4x CPU throttle, inside the first decide), and only
+    // a cast or an expiry line on a worn item reads it: built by the first such line, kept per table object.
+    const index = (): Map<string, { id: number; category: number; power: number; duration: number }> => {
+      if (this.spellsByName?.table !== table) {
+        const built = new Map<string, { id: number; category: number; power: number; duration: number }>();
+        for (const [id, sp] of table.spells) if (sp.duration && sp.duration > 0 && !built.has(sp.name.toLowerCase())) built.set(sp.name.toLowerCase(), { id, category: sp.category, power: sp.power, duration: sp.duration });
+        this.spellsByName = { table, byName: built };
+      }
+      return this.spellsByName.byName;
+    };
     const now = this.now();
     let worn: ItemRef[] | null = null;
     const wornNamed = (n: string): ItemRef[] => {
@@ -670,15 +674,15 @@ export class VtMacro {
       const line = e.text.replace(/^\([a-z]+\) /i, '').trim();
       const ago = Math.max(0, now - e.t);
       const gone = /^The spell (.+?) on (.+?) has expired\.?$/i.exec(line);
-      if (gone) { const sp = byName.get(gone[1].toLowerCase()); if (sp) this.itemTimers.dropSpell(gone[2], sp.id); continue; }
+      if (gone) { const sp = index().get(gone[1].toLowerCase()); if (sp) this.itemTimers.dropSpell(gone[2], sp.id); continue; }
       const cast = /^You (?:quick)?cast (?:(?:delayed|extended|enchained|maximized|empowered) )*(.+?) on (.+?)(?:, (refreshing|surpassing|but it is surpassed by) (.+?))?\.?$/i.exec(line);
       if (!cast || /^yourself$/i.test(cast[2])) continue;
       const on = wornNamed(cast[2]);
       if (!on.length) continue;
-      const sp = byName.get(cast[1].toLowerCase());
+      const sp = index().get(cast[1].toLowerCase());
       if (sp) this.itemTimers.note(on, sp, ago);
       if (cast[3]?.toLowerCase() === 'but it is surpassed by') {
-        const over = byName.get(cast[4].toLowerCase());
+        const over = index().get(cast[4].toLowerCase());
         // Only where nothing times it already: a cast of it seen landing is exact, and this is only an upper bound.
         if (over) this.itemTimers.note(on.filter((w) => this.itemTimers.remainingOn(w, over.category, over.power) === null), over, ago);
       }
