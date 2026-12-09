@@ -34,8 +34,8 @@ export const COMBAT_RESTORE: readonly string[] = ['@ungod'];
 export const COMBAT_ENGAGE_M = 4;
 
 /**
- * The fewest creatures that must stand within COMBAT_ENGAGE_M at the end of EVERY slice for the pack to count as fighting. The standing layout holds 2 spots within 4 m of the character
- * (3.59 and 3.90 m of the 49 planned stands; a test pins it), so a pack that never aggroed can reach 2 and never 5; a fight surrounds the character (the live run on ab41b228 read at
+ * The fewest creatures that must stand within COMBAT_ENGAGE_M at the end of EVERY slice for the pack to count as fighting. The standing x1 layout holds 2 spots within 4 m of the character
+ * (3.59 and 3.90 m of the 49 planned stands; a test pins it) and the x2 layout holds 1 (98 stands), so a pack that never aggroed can reach 2 and never 5; a fight surrounds the character (the live run on ab41b228 read at
  * least 9 in every slice [obs combat gate log line, ml-fight-replay-combat-ab41b228-r1.log]). Beside it the chat check stays: any line at all in every base slice.
  */
 export const COMBAT_MIN_ENGAGED = 5;
@@ -102,7 +102,7 @@ export function judgeCombat(records: readonly SliceRecord[], standing: CombatSta
     reasons.push(`${memberCounts.filter((n) => n < start).length} slice(s) read fewer than the ${start} members the run started with (fewest ${membersMin})`);
   }
   const idle = engaged.filter((n) => n < COMBAT_MIN_ENGAGED).length;
-  if (idle) reasons.push(`${idle} of ${records.length} slice(s) ended with fewer than ${COMBAT_MIN_ENGAGED} creatures within ${rangeM} m of the character (fewest ${Math.min(...engaged)}; the standing layout holds at most 2 there): the pack is not fighting (did it aggro? is @attackable on?)`);
+  if (idle) reasons.push(`${idle} of ${records.length} slice(s) ended with fewer than ${COMBAT_MIN_ENGAGED} creatures within ${rangeM} m of the character (fewest ${Math.min(...engaged)}; the standing layouts hold at most 2 there, x1 2 and x2 1): the pack is not fighting (did it aggro? is @attackable on?)`);
   const baseLines = records.flatMap((r, i) => (r.step.kind === 'base' ? [lines[i]] : []));
   const baseAnswered = baseLines.filter((n): n is number => n !== null);
   if (baseAnswered.length === 0) reasons.push('no base slice answered the chat-append meter, so combat chat could not be seen');

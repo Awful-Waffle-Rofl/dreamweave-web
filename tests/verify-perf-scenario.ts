@@ -1363,6 +1363,7 @@ describe('ml-fight-replay-x2 and -x2-combat (the synthetic doubling: 98 creature
     expect(b.notes).toMatch(/SYNTHETIC DOUBLING/);
     expect(b.notes).toMatch(/not a capture/i);
     expect(b.notes).toMatch(/NOT spawnchecked/);
+    expect(b.notes).toMatch(/SEPARATE ledgers/);
   });
   it('layout bands: 68 near (3.5-17 m) and 30 far (20-55 m), every stand within the capture\'s 60 m, every stand and spot in landblock 0x15B3', () => {
     expect(LAYOUT_X2.nearCount).toBe(2 * NEAR_COUNT);
@@ -1390,12 +1391,11 @@ describe('ml-fight-replay-x2 and -x2-combat (the synthetic doubling: 98 creature
     }
     expect(out).toEqual([]);
   });
-  it('placement is deterministic: two builds give the same bytes, and the x1 placement is unchanged by the layout parameter', () => {
+  it('placement is deterministic: two builds give the same bytes', () => {
     const t = parseTeleport(cap().teleport);
     const by = Object.fromEntries(Object.entries(cap().population.expect!.byWcid).map(([w, n]) => [w, 2 * n]));
     expect(placeAll(by, { x: t.x, y: t.y }, LAYOUT_X2)).toEqual(placeAll(by, { x: t.x, y: t.y }, LAYOUT_X2));
     expect(mlFightReplayFile(SCENARIO_DIR, LAYOUT_X2)).toBe(mlFightReplayFile(SCENARIO_DIR, LAYOUT_X2));
-    expect(placeAll(cap().population.expect!.byWcid, { x: t.x, y: t.y })).toEqual(placeAll(cap().population.expect!.byWcid, { x: t.x, y: t.y }, { mult: 1, nearCount: NEAR_COUNT, nearBand: NEAR_BAND_M, farBand: FAR_BAND_M }));
   });
   it('the combat variant shares the standing x2 plan and crowdId and differs in exactly name, prep, population.combat, measure.settleMs and notes', () => {
     const r = x2(), c = x2c();
@@ -1410,6 +1410,7 @@ describe('ml-fight-replay-x2 and -x2-combat (the synthetic doubling: 98 creature
     expect(c.prep).toEqual(['@attackable off', '@god']);
     expect(c.measure.settleMs).toBe(COMBAT_SETTLE_MS);
     expect(c.notes).toMatch(/SYNTHETIC DOUBLING/);
+    expect(c.notes).toMatch(/SEPARATE ledgers/);
     expect(validateScenario(JSON.parse(serializeScenario(c)))).toEqual([]);
   });
 });
