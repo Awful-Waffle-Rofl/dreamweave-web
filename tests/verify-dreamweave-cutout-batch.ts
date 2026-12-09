@@ -727,3 +727,269 @@ describe('cut-out batch: the switch', () => {
     expect(c.layers.mask).toBe(1);
   });
 });
+
+// ---- the local foreign guard (clipOrderGuard.ts: an order-dependent static conflicts only where it could share a pixel) ----------
+
+describe('cut-out batch: the foreign guard is local', () => {
+  /** A world with a perspective camera at (0, 0, 10) looking down -z, a real guard wired as installObjectBatch wires it, and one clip batch member at `memberAt`. */
+  function localRig(memberAt = new THREE.Vector3(-4, 0, 0)) {
+    const r = rig();
+    const cam = new THREE.PerspectiveCamera(60, 1, 0.1, 1000);
+    cam.position.set(0, 0, 10);
+    cam.lookAt(0, 0, 0);
+    cam.updateMatrixWorld(true);
+    const guard = new ClipOrderGuard();
+    const uninstall = installClipOrderGuard(guard);
+    afterGuard.push(uninstall);
+    const gate = r.gate;
+    const materialBatch: MaterialBatchGate = {
+      switchOn: () => gate.on, clipExact: () => gate.exact,
+      foreignClipConflict: (members) => guard.conflict(r.scene, cam, members), foreignDiagnostics: () => guard.diagnostics(),
+      foreignTracked: () => guard.tracked,
+    };
+    const registry = track(new ObjectBatchRegistry({ scene: r.scene, roots: () => r.roots, isActive: () => true, materialBatch }));
+    const member = part(clipMaterial());
+    addObject({ ...r, registry }, [member], memberAt);
+    /** A Translucent clip-map static (order-dependent), added to the scene at `at`. */
+    const foreign = (at: THREE.Vector3, g: THREE.BufferGeometry = box()): THREE.Mesh => {
+      const f = part(clipMaterial(TRANSLUCENT_CLIPMAP), g);
+      f.position.copy(at);
+      r.scene.add(f);
+      f.updateMatrixWorld(true);
+      return f;
+    };
+    return { r, cam, guard, registry, member, foreign };
+  }
+  const afterGuard: Array<() => void> = [];
+  afterEach(() => { while (afterGuard.length) afterGuard.pop()!(); });
+
+  it('a far order-dependent static in the frustum, clear of every shown member on screen, no longer suspends the clip kind', () => {
+    const L = localRig();
+    const f = L.foreign(new THREE.Vector3(4, 0, -20));
+    expect(L.guard.conflicting(L.r.scene, L.cam, null)).toBe(1); // in the frustum: the old frame-wide test suspended every clip class for it
+    L.registry.beginFrame();
+    expect(L.registry.isBatched(L.member), L.registry.reasonOf(L.member) ?? '').toBe(true);
+    expect(L.registry.stats()).toMatchObject({ clipDrawing: true, clipForeignConflictFrames: 0 });
+    expect(L.registry.stats().clipForeign).toMatchObject({ mode: 'local', inFrustum: 1, overlapping: 0, members: 1, suspends: 0, clears: 1 });
+    expect(f.visible).toBe(true);
+  });
+
+  it('a static whose bounds can share a pixel with a shown member still suspends, and the report names it', () => {
+    const L = localRig();
+    const f = L.foreign(new THREE.Vector3(-4, 0, 3)); // between the camera and the member, overlapping it on screen
+    f.name = 'near-statue';
+    L.registry.beginFrame();
+    expect(L.registry.isBatched(L.member)).toBe(false);
+    expect(L.registry.stats().clipForeignConflictFrames).toBe(1);
+    const d = L.registry.stats().clipForeign!;
+    expect(d).toMatchObject({ mode: 'local', inFrustum: 1, overlapping: 1, suspends: 1 });
+    expect(d.culprit).toContain('near-statue');
+    expect(d.culprit).toContain('[overlap]');
+    // The static leaves the frustum: the batch draws again the next frame.
+    f.position.set(4, 0, 3); f.updateMatrixWorld(true);
+    L.registry.beginFrame();
+    expect(L.registry.isBatched(L.member)).toBe(true);
+  });
+
+  it('a static BEHIND every member on its pixels is cleared only while it depth-tests LESS / LEQUAL; in front, or without a depth test, it conflicts', () => {
+    const L = localRig();
+    const back = L.foreign(new THREE.Vector3(-20, 0, -40)); // on the member's view ray (x / depth = -0.4), 40 units farther than the member
+    expect(depthOk(back)).toBe(true);
+    L.registry.beginFrame();
+    expect(L.registry.isBatched(L.member)).toBe(true);
+    expect(L.registry.stats().clipForeign).toMatchObject({ inFrustum: 1, overlapping: 0 });
+    (back.material as THREE.Material).depthTest = false;
+    L.registry.beginFrame();
+    expect(L.registry.isBatched(L.member)).toBe(false);
+    expect(L.registry.stats().clipForeign!.overlapping).toBe(1);
+    (back.material as THREE.Material).depthTest = true;
+    const func = (back.material as THREE.Material).depthFunc; // what the factory gave it
+    (back.material as THREE.Material).depthFunc = THREE.AlwaysDepth;
+    L.registry.beginFrame();
+    expect(L.registry.isBatched(L.member)).toBe(false);
+    (back.material as THREE.Material).depthFunc = func;
+    L.registry.beginFrame();
+    expect(L.registry.isBatched(L.member)).toBe(true);
+    function depthOk(m: THREE.Mesh): boolean { const x = m.material as THREE.Material; return x.depthTest && (x.depthFunc === THREE.LessEqualDepth || x.depthFunc === THREE.LessDepth); }
+  });
+
+  it('an InstancedMesh pool: no instance on a member suspends nothing; moving one onto it suspends; a pool past the instance budget over a member suspends', () => {
+    const L = localRig();
+    const pool = new THREE.InstancedMesh(box(), clipMaterial(TRANSLUCENT_CLIPMAP), 5000);
+    prepareSurfaceMesh(pool, 0);
+    expect(pool.renderOrder).toBe(CLIP_LIST_RENDER_ORDER);
+    pool.frustumCulled = false;
+    const m4 = new THREE.Matrix4();
+    // 200 instances at x 1.5 .. 5, all clear of the member at x = -4 (their pool-level bounding sphere never touches its rectangle either).
+    pool.count = 200;
+    for (let i = 0; i < 200; i++) pool.setMatrixAt(i, m4.makeTranslation(1.5 + (i % 20) * 0.18, 0, -(i % 7) * 2));
+    pool.instanceMatrix.needsUpdate = true;
+    L.r.scene.add(pool); pool.updateMatrixWorld(true);
+    L.registry.beginFrame();
+    expect(L.registry.isBatched(L.member), L.registry.reasonOf(L.member) ?? '').toBe(true);
+    expect(L.registry.stats().clipForeign).toMatchObject({ inFrustum: 1, overlapping: 0 });
+    // One instance onto the member's view ray, nearer the camera: the pool's version moves, its bounds are rebuilt, and it suspends.
+    pool.setMatrixAt(137, m4.makeTranslation(-4, 0, 4));
+    pool.instanceMatrix.needsUpdate = true;
+    L.registry.beginFrame();
+    expect(L.registry.isBatched(L.member)).toBe(false);
+    expect(L.registry.stats().clipForeign!.culprit).toContain('overlap instance 137/200');
+    expect(L.registry.stats().clipForeign!.instanceTestsTotal).toBeGreaterThan(0);
+    // Back out of the way: it clears again.
+    pool.setMatrixAt(137, m4.makeTranslation(3, 0, 0));
+    pool.instanceMatrix.needsUpdate = true;
+    L.registry.beginFrame();
+    expect(L.registry.isBatched(L.member)).toBe(true);
+    // A pool bigger than the per-frame instance budget whose aggregate bounds cover the member cannot be cleared per instance: it conflicts.
+    pool.count = 5000;
+    for (let i = 200; i < 5000; i++) pool.setMatrixAt(i, m4.makeTranslation(8 + (i % 50) * 0.1, 0, -30));
+    pool.setMatrixAt(4999, m4.makeTranslation(-9, 0, -60));
+    pool.instanceMatrix.needsUpdate = true;
+    L.registry.beginFrame();
+    expect(L.registry.isBatched(L.member)).toBe(false);
+    expect(L.registry.stats().clipForeign!.culprit).toContain('instance-budget 5000');
+  });
+
+  it('with no shown members to test against, or no perspective camera, the old frame-wide rule holds', () => {
+    const L = localRig();
+    L.foreign(new THREE.Vector3(4, 0, -20));
+    expect(L.guard.conflict(L.r.scene, L.cam)).toBe(true); // no members given: any one in the frustum
+    const ortho = new THREE.OrthographicCamera(-10, 10, 10, -10, 0.1, 1000);
+    ortho.position.set(0, 0, 10); ortho.updateMatrixWorld(true);
+    expect(L.guard.conflict(L.r.scene, ortho, { forEachShown: (fn) => fn(L.member) })).toBe(true);
+    expect(L.guard.diagnostics()).toMatchObject({ mode: 'fallback', inFrustum: 1, overlapping: 1 });
+    expect(L.guard.diagnostics().culprit).toContain('fallback');
+  });
+
+  it('Classic is unchanged: with the gate closed no clip class is made whatever the guard says, and the guard still answers frame-wide without members', () => {
+    const L = localRig();
+    L.r.gate.exact = false;
+    L.foreign(new THREE.Vector3(4, 0, -20));
+    L.registry.beginFrame();
+    expect(L.registry.reasonOf(L.member)).toBe('clip-gate');
+    expect(L.registry.stats()).toMatchObject({ clipClasses: 0, clipDrawing: false, clipForeignConflictFrames: 0 });
+    expect(L.guard.diagnostics().calls).toBe(0); // the local test is not even reached
+  });
+
+  it('the cost is reported: calls, wall time and instance projections accumulate, and a frame with nothing in the frustum costs no test', () => {
+    const L = localRig();
+    L.registry.beginFrame();
+    expect(L.registry.stats().clipForeign).toMatchObject({ calls: 1, inFrustum: 0, workMs: 0, mode: 'none' });
+    L.foreign(new THREE.Vector3(4, 0, -20));
+    L.registry.beginFrame();
+    const d = L.registry.stats().clipForeign!;
+    expect(d.calls).toBe(2);
+    expect(d.workMsTotal).toBeGreaterThanOrEqual(0);
+    expect(Number.isFinite(d.workMsMax)).toBe(true);
+  });
+
+  /**
+   * Soundness of the projection and the grid, against brute force: for random member and foreign spheres, whenever sampled points of the
+   * two land on the same pixel and the foreign point is NOT behind the member's (so the ordering could change that pixel), the guard
+   * must report an overlap. Both a centred and an off-axis (setViewOffset) projection.
+   */
+  it('never clears a pair that shares a pixel in front of or level with a member (random spheres, centred and off-axis projections)', () => {
+    let seed = 0x9e3779b9;
+    const rnd = (): number => { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return seed / 4294967296; };
+    const W = 128;
+    for (const offAxis of [false, true]) {
+      const cam = new THREE.PerspectiveCamera(60, 1.5, 0.5, 500);
+      if (offAxis) cam.setViewOffset(1000, 1000, 100, 100, 500, 600);
+      cam.position.set(rnd() * 4, rnd() * 4, 12);
+      cam.lookAt(0, 0, 0);
+      cam.updateMatrixWorld(true);
+      cam.updateProjectionMatrix();
+      let sharedPairs = 0, cleared = 0;
+      for (let t = 0; t < 1000; t++) {
+        // No slack and a grid as fine as the brute-force pixels: the projection and the cell fill are what is under test.
+        const guard = new ClipOrderGuard({ grid: W, memberSlack: 0, foreignSlack: 0 });
+        const un = installClipOrderGuard(guard);
+        const scene = new THREE.Scene();
+        const sphere = (r: number): THREE.Mesh => { const m = part(clipMaterial(TRANSLUCENT_CLIPMAP), new THREE.SphereGeometry(r, 6, 4)); return m; };
+        const place = (m: THREE.Mesh, spread: number): void => {
+          m.position.set((rnd() - 0.5) * spread, (rnd() - 0.5) * spread, -rnd() * spread * 2 + 9.5);
+          m.scale.setScalar(0.4 + rnd() * 2.4);
+          m.updateMatrixWorld(true);
+        };
+        const f = sphere(0.5 + rnd());
+        place(f, 14);
+        scene.add(f);
+        const mem = [sphere(0.3 + rnd() * 0.5), sphere(0.3 + rnd() * 0.5)];
+        for (const m of mem) place(m, 14);
+        const members = { forEachShown: (fn: (m: THREE.Mesh) => void) => { for (const m of mem) fn(m); } };
+        const verdict = guard.conflict(scene, cam, members);
+        un();
+        // Brute force: sample points of each (the geometry sphere under the world matrix), bucket the members' by pixel with their depth.
+        const view = cam.matrixWorldInverse, proj = cam.projectionMatrix;
+        const pix = (p: THREE.Vector3): { x: number; y: number; d: number } | null => {
+          const v = p.clone().applyMatrix4(view); const d = -v.z; if (d < cam.near) return null;
+          const n = v.applyMatrix4(proj);
+          if (Math.abs(n.x) > 1 || Math.abs(n.y) > 1) return null;
+          return { x: Math.floor((n.x + 1) * 0.5 * W), y: Math.floor((n.y + 1) * 0.5 * W), d };
+        };
+        const pts = (m: THREE.Mesh): Array<{ x: number; y: number; d: number }> => {
+          const out: Array<{ x: number; y: number; d: number }> = [];
+          const gs = (m.geometry as THREE.SphereGeometry).parameters.radius;
+          for (let i = 0; i < 300; i++) {
+            const u = new THREE.Vector3(rnd() * 2 - 1, rnd() * 2 - 1, rnd() * 2 - 1);
+            if (u.lengthSq() > 1) { i--; continue; }
+            const p = pix(u.multiplyScalar(gs).applyMatrix4(m.matrixWorld));
+            if (p) out.push(p);
+          }
+          return out;
+        };
+        const fp = pts(f), mp = mem.flatMap(pts);
+        const byPixel = new Map<number, number>();
+        for (const p of mp) byPixel.set(p.y * W + p.x, Math.max(byPixel.get(p.y * W + p.x) ?? -1, p.d));
+        const shared = fp.some((p) => { const md = byPixel.get(p.y * W + p.x); return md !== undefined && p.d <= md; });
+        if (shared) { sharedPairs++; expect(verdict, `trial ${t} offAxis=${offAxis}: shares a pixel at or in front of a member`).toBe(true); }
+        if (!verdict) cleared++;
+      }
+      // The property is vacuous if nothing shared a pixel or nothing was ever cleared.
+      expect(sharedPairs).toBeGreaterThan(20);
+      expect(cleared).toBeGreaterThan(20);
+    }
+  });
+
+  /**
+   * The projection is conservative to the pixel: a point-sized order-dependent mesh at ANY point of a member's sphere that lands on the
+   * viewport (a point inside a sphere projects inside the sphere's footprint, and is not behind it) must conflict. Spheres reach the near
+   * plane and the viewport edges here, centred and off-axis.
+   */
+  it('a point inside a member sphere that is on screen always conflicts (no slack, pixel grid)', () => {
+    let seed = 0x1234567;
+    const rnd = (): number => { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return seed / 4294967296; };
+    const W = 96;
+    for (const offAxis of [false, true]) {
+      const cam = new THREE.PerspectiveCamera(70, 1.3, 0.5, 500);
+      if (offAxis) cam.setViewOffset(1000, 1000, 100, 50, 400, 700);
+      cam.position.set(1, 0.5, 8);
+      cam.lookAt(0, 0, 0);
+      cam.updateMatrixWorld(true);
+      cam.updateProjectionMatrix();
+      let checked = 0;
+      for (let t = 0; t < 1500; t++) {
+        const guard = new ClipOrderGuard({ grid: W, memberSlack: 0, foreignSlack: 0 });
+        const un = installClipOrderGuard(guard);
+        const scene = new THREE.Scene();
+        const member = new THREE.Mesh(new THREE.SphereGeometry(1, 6, 4));
+        member.position.set((rnd() - 0.5) * 8, (rnd() - 0.5) * 8, 7 - rnd() * 9);
+        member.scale.setScalar(0.5 + rnd() * 4);
+        member.updateMatrixWorld(true);
+        const p = new THREE.Vector3(rnd() * 2 - 1, rnd() * 2 - 1, rnd() * 2 - 1);
+        if (p.lengthSq() > 1) continue;
+        p.applyMatrix4(member.matrixWorld);
+        const v = p.clone().applyMatrix4(cam.matrixWorldInverse);
+        const n = v.clone().applyMatrix4(cam.projectionMatrix);
+        if (-v.z < cam.near || Math.abs(n.x) > 0.999 || Math.abs(n.y) > 0.999) continue; // not on the viewport
+        const f = part(clipMaterial(TRANSLUCENT_CLIPMAP), new THREE.SphereGeometry(1e-4, 3, 2));
+        f.position.copy(p); scene.add(f); f.updateMatrixWorld(true);
+        const verdict = guard.conflict(scene, cam, { forEachShown: (fn) => fn(member) });
+        un();
+        checked++;
+        expect(verdict, `trial ${t} offAxis=${offAxis} p=${p.toArray().map((x) => x.toFixed(2))}`).toBe(true);
+      }
+      expect(checked).toBeGreaterThan(100);
+    }
+  });
+});

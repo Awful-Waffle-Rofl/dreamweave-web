@@ -13,7 +13,8 @@
  *   - `cutoutBatchExact` must hold (the foliage effect on, its debug switch on, the retail-blend debug switch off, the canvas
  *     multisampled). Classic (the default tier) never holds it: there the clip list blends ONE / INVSRCALPHA in sorted order;
  *   - the clip classes are suspended for any frame in which an order-dependent clip-band draw is in the frame: a server-object part
- *     the registry walk meets (a faded copy, a Translucent clip-map surface), or one outside the server objects (clipOrderGuard.ts);
+ *     the registry walk meets (a faded copy, a Translucent clip-map surface), or one outside the server objects that could share a pixel
+ *     with a shown batch member (clipOrderGuard.ts: a local screen-overlap test; a far static elsewhere in view does not suspend them);
  *   - a clip batch draw that went out without alpha-to-coverage and ONE / ZERO latches the clip classes off, for CLIP_LATCH_FRAMES
  *     doubling on each repeat while the gate stays open (registry checkClipDraw, clipLatchFrames).
  * The opaque map-less ("plain") classes draw in the opaque list, where order changes a pixel only on an exact depth tie (the clone's

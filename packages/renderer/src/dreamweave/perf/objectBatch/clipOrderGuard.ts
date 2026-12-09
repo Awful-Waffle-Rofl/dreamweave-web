@@ -10,6 +10,24 @@
  * frame's draw: attached to the world scene with every ancestor visible, on a layer the camera renders, and inside the camera frustum
  * by three's own test (Frustum.intersectsObject, as projectObject culls). The clip classes are then suspended for the frame.
  *
+ * LOCAL conflict (Enhanced tiers; `conflict(scene, camera, members)`). One distant static in view used to suspend every clip class on
+ * every creature (the 100-creature density scene: clipForeignConflictFrames 1520 of 1520 frames). With the batch's shown members
+ * given, a foreign order-dependent mesh conflicts only if it could share a pixel with one of them. Framebuffer blending is per sample,
+ * so moving a member's draw ahead of a foreign draw can change a sample only where BOTH cover it. Each is bounded by a world sphere
+ * (members: the part's geometry sphere under its world matrix, plus MEMBER_SLACK for the matrices being the previous frame's when the
+ * pre-draw hook runs; foreign: its sphere, or per instance for an InstancedMesh, plus this.foreignSlack), projected to a screen rectangle
+ * (the exact extremes of x/d, y/d over the sphere's box in view space; a sphere reaching the near plane widens to the near plane) and
+ * rasterised outward onto a GRID x GRID occupancy grid of the viewport. A foreign sphere whose rectangle touches no occupied cell cannot
+ * share a pixel with any member. Where it does touch one, it is still cleared when it lies BEHIND every member there (its nearest
+ * possible depth beyond the cell's farthest member depth) and all its materials depth-test LESS / LEQUAL: where a member covers the
+ * sample the foreign fragment is depth-rejected if drawn after it, and overwritten by the member's ONE / ZERO write if drawn before,
+ * so the sample ends up the member's colour in both orders. That is the only distance rule; a cutoff by distance alone is NOT safe
+ * (a far static behind a creature on the view ray overlaps it on screen, and one in FRONT of it must stay ordered after it).
+ * Anything the test cannot bound (no perspective camera, no geometry sphere, a skinned or morphing mesh, an instanced pool over
+ * INSTANCE_BUDGET instances that its aggregate bounds cannot clear) counts as overlapping, i.e. today's frame-wide suspension.
+ * Cost per frame, when some foreign candidate is in the frustum: O(shown members) sphere projections + O(GRID^2) to clear the grid +
+ * O(candidates x cells under each rectangle) + at most INSTANCE_BUDGET instance projections; `diagnostics()` reports the measured time.
+ *
  * Meshes prepared before the guard was installed (the terrain, scenery and static pools are built before the object batch) are taken
  * in by one `backfill` walk of the world scene at install.
  *
@@ -23,6 +41,54 @@ import * as THREE from 'three';
 import { CLIP_LIST_RENDER_ORDER, clipBandMeshHooks } from '../../../models/MaterialFactory.js';
 import { CLIP_LIST_KEY } from '../../../models/RetailLighting.js';
 import { clipBandOrderFreeSlot } from './eligibility.js';
+
+/** The clip batch's shown members, as the registry offers them to the local test. */
+export interface ClipMemberSource {
+  forEachShown(fn: (mesh: THREE.Mesh) => void): void;
+}
+
+/** What the last `conflict` call measured, and running totals (the debug report; a live run reads the culprit from here). */
+export interface ForeignDiagnostics {
+  /** 'local': the screen-overlap test ran; 'fallback': it could not (any candidate in the frustum conflicts); 'none': no candidate in the frustum. */
+  mode: 'none' | 'local' | 'fallback';
+  /** Tracked order-dependent meshes that would be drawn this frame (in the frustum). */
+  inFrustum: number;
+  /** Of those, how many could share a pixel with a shown batch member (all of them in fallback mode). */
+  overlapping: number;
+  /** Shown batch members the grid was built from. */
+  members: number;
+  /** Instance projections spent this call. */
+  instanceTests: number;
+  /** Wall time of this call, in ms (0 when there was nothing to test). */
+  workMs: number;
+  /** The first overlapping mesh and why, as of the last call that found one (sticky): the live run's answer to "who suspends the clip batch". */
+  culprit: string | null;
+  calls: number;
+  /** Calls with candidates in the frustum and no overlap (the clip batch kept drawing). */
+  clears: number;
+  /** Calls that suspended the clip batch. */
+  suspends: number;
+  workMsTotal: number;
+  workMsMax: number;
+  instanceTestsTotal: number;
+}
+
+/** Occupancy grid resolution over the viewport (GRID x GRID cells). */
+const GRID = 32;
+
+/** Tunables (tests pin the projection with no slack and a fine grid; the page uses the defaults). */
+export interface ClipGuardOptions { grid?: number; memberSlack?: number; foreignSlack?: number }
+/** World units added to a member's sphere: its world matrix is the previous frame's when the pre-draw hook runs (about 1 s of motion at 60 u/s at 60 fps, and 10 u/s down to 10 fps). */
+const MEMBER_SLACK = 1;
+/** World units added to a foreign sphere (statics do not move; this covers rounding and a slightly loose geometry sphere). */
+const FOREIGN_SLACK = 0.25;
+/** Instance projections per call; an instanced pool its aggregate bounds cannot clear and that is bigger than what is left counts as overlapping. */
+const INSTANCE_BUDGET = 4096;
+
+interface PoolBounds { version: number; count: number; local: Float32Array; cx: number; cy: number; cz: number; r: number }
+
+const _sphere = new THREE.Sphere();
+const _m4 = new THREE.Matrix4();
 
 export class ClipOrderGuard {
   private refs: Array<WeakRef<THREE.Mesh>> = [];
@@ -50,9 +116,229 @@ export class ClipOrderGuard {
     });
   }
 
-  /** Whether a tracked order-dependent clip-band mesh would be drawn by `camera` in `scene` now. Prunes collected meshes. */
-  conflict(scene: THREE.Object3D, camera: THREE.Camera | null | undefined): boolean {
-    return this.conflicting(scene, camera, null) > 0;
+  /**
+   * Whether a tracked order-dependent clip-band mesh would be drawn by `camera` in `scene` now (prunes collected meshes), and, given the
+   * batch's shown `members`, could share a pixel with one of them (see the header). Without `members`, or when the local test cannot run,
+   * any such mesh in the frustum conflicts.
+   */
+  conflict(scene: THREE.Object3D, camera: THREE.Camera | null | undefined, members?: ClipMemberSource | null): boolean {
+    if (!members) return this.conflicting(scene, camera, null) > 0;
+    return this.conflictLocal(scene, camera, members);
+  }
+
+  /** What the last `conflict` call measured (see ForeignDiagnostics). */
+  diagnostics(): ForeignDiagnostics { return { ...this.diag }; }
+
+  private readonly diag: ForeignDiagnostics = {
+    mode: 'none', inFrustum: 0, overlapping: 0, members: 0, instanceTests: 0, workMs: 0, culprit: null,
+    calls: 0, clears: 0, suspends: 0, workMsTotal: 0, workMsMax: 0, instanceTestsTotal: 0,
+  };
+  private readonly cand: THREE.Mesh[] = [];
+  /** Per cell: the farthest depth of any member whose rectangle touches it, or -1 for none. */
+  private readonly grid: number;
+  private readonly memberSlack: number;
+  private readonly foreignSlack: number;
+  private readonly cellFar: Float32Array;
+
+  constructor(opts: ClipGuardOptions = {}) {
+    this.grid = Math.max(1, Math.floor(opts.grid ?? GRID));
+    this.memberSlack = opts.memberSlack ?? MEMBER_SLACK;
+    this.foreignSlack = opts.foreignSlack ?? FOREIGN_SLACK;
+    this.cellFar = new Float32Array(this.grid * this.grid);
+  }
+  private readonly rect = new Float64Array(6);
+  private readonly pools = new WeakMap<THREE.InstancedMesh, PoolBounds>();
+  private memberCount = 0;
+  private memberUnbounded = false;
+  private instanceLeft = 0;
+  private view: Float32Array | Float64Array | number[] = _m4.elements;
+  private p00 = 1; private p11 = 1; private p02 = 0; private p12 = 0; private near = 0.1;
+  private readonly addMember = (mesh: THREE.Mesh): void => {
+    if (this.memberUnbounded) return;
+    if (!meshSphere(mesh, _sphere)) { this.memberUnbounded = true; return; }
+    this.memberCount++;
+    this.mark(_sphere.center.x, _sphere.center.y, _sphere.center.z, _sphere.radius + this.memberSlack);
+  };
+
+  private conflictLocal(scene: THREE.Object3D, camera: THREE.Camera | null | undefined, members: ClipMemberSource): boolean {
+    const d = this.diag;
+    d.calls++;
+    d.mode = 'none'; d.inFrustum = 0; d.overlapping = 0; d.members = 0; d.instanceTests = 0; d.workMs = 0;
+    const cand = this.cand;
+    cand.length = 0;
+    this.conflicting(scene, camera, cand);
+    d.inFrustum = cand.length;
+    if (cand.length === 0) return false;
+    const t0 = typeof performance !== 'undefined' ? performance.now() : 0;
+    let conflict: boolean;
+    const persp = camera && (camera as THREE.PerspectiveCamera).isPerspectiveCamera === true;
+    if (!persp) {
+      d.mode = 'fallback'; d.overlapping = cand.length;
+      d.culprit = `${describeMesh(cand[0])} [fallback: no perspective camera]`;
+      conflict = true;
+    } else {
+      conflict = this.evaluate(camera as THREE.PerspectiveCamera, members, cand);
+    }
+    d.workMs = (typeof performance !== 'undefined' ? performance.now() : 0) - t0;
+    d.workMsTotal += d.workMs;
+    if (d.workMs > d.workMsMax) d.workMsMax = d.workMs;
+    d.instanceTestsTotal += d.instanceTests;
+    if (conflict) d.suspends++; else d.clears++;
+    cand.length = 0;
+    return conflict;
+  }
+
+  private evaluate(camera: THREE.PerspectiveCamera, members: ClipMemberSource, cand: THREE.Mesh[]): boolean {
+    const d = this.diag;
+    const pe = camera.projectionMatrix.elements;
+    this.view = camera.matrixWorldInverse.elements;
+    this.p00 = pe[0]; this.p11 = pe[5]; this.p02 = pe[8]; this.p12 = pe[9]; this.near = camera.near;
+    this.cellFar.fill(-1);
+    this.memberCount = 0;
+    this.memberUnbounded = false;
+    this.instanceLeft = INSTANCE_BUDGET;
+    members.forEachShown(this.addMember);
+    d.members = this.memberCount;
+    d.mode = 'local';
+    if (this.memberUnbounded) {
+      d.mode = 'fallback'; d.overlapping = cand.length;
+      d.culprit = `${describeMesh(cand[0])} [fallback: a batch member has no usable bounds]`;
+      return true;
+    }
+    if (this.memberCount === 0) return false;
+    let first: string | null = null;
+    let hits = 0;
+    for (let i = 0; i < cand.length; i++) {
+      const why = this.overlaps(cand[i]);
+      if (why === null) continue;
+      hits++;
+      if (first === null) first = `${describeMesh(cand[i])} [${why}]`;
+    }
+    d.overlapping = hits;
+    if (hits === 0) return false;
+    d.culprit = first;
+    return true;
+  }
+
+  /** null: the mesh cannot share a pixel with a member; else why it may. */
+  private overlaps(m: THREE.Mesh): string | null {
+    const behindOk = depthTestsNearest(m.material);
+    const inst = m as THREE.InstancedMesh;
+    if (inst.isInstancedMesh) return this.instancedOverlaps(inst, behindOk);
+    if (!meshSphere(m, _sphere)) return 'unbounded';
+    return this.hits(_sphere.center.x, _sphere.center.y, _sphere.center.z, _sphere.radius + this.foreignSlack, behindOk) ? 'overlap' : null;
+  }
+
+  private instancedOverlaps(m: THREE.InstancedMesh, behindOk: boolean): string | null {
+    const count = Math.min(m.count, m.instanceMatrix?.count ?? 0);
+    if (count <= 0) return null;
+    if (!m.geometry) return 'unbounded';
+    const g = m.geometry;
+    if (g.boundingSphere === null) g.computeBoundingSphere();
+    const gs = g.boundingSphere;
+    if (!gs || !(gs.radius >= 0) || !Number.isFinite(gs.radius)) return 'unbounded';
+    const b = this.poolBounds(m, gs, count);
+    const W = m.matrixWorld;
+    const scale = W.getMaxScaleOnAxis();
+    // The pool's aggregate sphere (from its own instance data, current for this instanceMatrix version) clears the whole pool first.
+    _sphere.center.set(b.cx, b.cy, b.cz).applyMatrix4(W);
+    if (!this.hits(_sphere.center.x, _sphere.center.y, _sphere.center.z, b.r * scale + this.foreignSlack, behindOk)) return null;
+    if (count > this.instanceLeft) return `instance-budget ${count} instances`;
+    this.instanceLeft -= count;
+    this.diag.instanceTests += count;
+    const l = b.local;
+    const e = W.elements;
+    for (let i = 0; i < count; i++) {
+      const x = l[i * 4], y = l[i * 4 + 1], z = l[i * 4 + 2];
+      const wx = e[0] * x + e[4] * y + e[8] * z + e[12];
+      const wy = e[1] * x + e[5] * y + e[9] * z + e[13];
+      const wz = e[2] * x + e[6] * y + e[10] * z + e[14];
+      if (this.hits(wx, wy, wz, l[i * 4 + 3] * scale + this.foreignSlack, behindOk)) return `overlap instance ${i}/${count}`;
+    }
+    return null;
+  }
+
+  /** Per-instance local spheres (centre and radius in the pool's own space) and their aggregate, rebuilt when the pool's instance data changes. */
+  private poolBounds(m: THREE.InstancedMesh, gs: THREE.Sphere, count: number): PoolBounds {
+    const v = m.instanceMatrix.version;
+    let b = this.pools.get(m);
+    if (b && b.version === v && b.count === count) return b;
+    const a = m.instanceMatrix.array;
+    const local = new Float32Array(count * 4);
+    let x0 = Infinity, y0 = Infinity, z0 = Infinity, x1 = -Infinity, y1 = -Infinity, z1 = -Infinity;
+    for (let i = 0; i < count; i++) {
+      const o = i * 16;
+      const sx = Math.hypot(a[o], a[o + 1], a[o + 2]), sy = Math.hypot(a[o + 4], a[o + 5], a[o + 6]), sz = Math.hypot(a[o + 8], a[o + 9], a[o + 10]);
+      const cx = a[o] * gs.center.x + a[o + 4] * gs.center.y + a[o + 8] * gs.center.z + a[o + 12];
+      const cy = a[o + 1] * gs.center.x + a[o + 5] * gs.center.y + a[o + 9] * gs.center.z + a[o + 13];
+      const cz = a[o + 2] * gs.center.x + a[o + 6] * gs.center.y + a[o + 10] * gs.center.z + a[o + 14];
+      const r = gs.radius * Math.max(sx, sy, sz);
+      local[i * 4] = cx; local[i * 4 + 1] = cy; local[i * 4 + 2] = cz; local[i * 4 + 3] = r;
+      if (cx - r < x0) x0 = cx - r; if (cx + r > x1) x1 = cx + r;
+      if (cy - r < y0) y0 = cy - r; if (cy + r > y1) y1 = cy + r;
+      if (cz - r < z0) z0 = cz - r; if (cz + r > z1) z1 = cz + r;
+    }
+    const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2, cz = (z0 + z1) / 2;
+    // A sphere around the box's centre holding every instance sphere (the box's half diagonal).
+    const r = Math.hypot(x1 - x0, y1 - y0, z1 - z0) / 2;
+    b = { version: v, count, local, cx, cy, cz, r };
+    this.pools.set(m, b);
+    return b;
+  }
+
+  /**
+   * Project a world sphere to the occupancy grid: fills `rect` with [gx0, gy0, gx1, gy1, nearDepth, farDepth] and returns true, or
+   * false when it draws nothing (wholly behind the near plane or off the viewport).
+   */
+  private project(cx: number, cy: number, cz: number, r: number): boolean {
+    const t = this.view;
+    const vx = t[0] * cx + t[4] * cy + t[8] * cz + t[12];
+    const vy = t[1] * cx + t[5] * cy + t[9] * cz + t[13];
+    const d = -(t[2] * cx + t[6] * cy + t[10] * cz + t[14]);
+    const far = d + r;
+    if (far < this.near) return false;
+    const nearD = Math.max(d - r, this.near);
+    // x / depth over the box [vx - r, vx + r] x [nearD, far] is monotone in each variable: its extremes are at the corners.
+    const fx0 = Math.min((vx - r) / nearD, (vx - r) / far), fx1 = Math.max((vx + r) / nearD, (vx + r) / far);
+    const fy0 = Math.min((vy - r) / nearD, (vy - r) / far), fy1 = Math.max((vy + r) / nearD, (vy + r) / far);
+    let nx0 = this.p00 * fx0 - this.p02, nx1 = this.p00 * fx1 - this.p02;
+    let ny0 = this.p11 * fy0 - this.p12, ny1 = this.p11 * fy1 - this.p12;
+    if (nx0 > nx1) { const s = nx0; nx0 = nx1; nx1 = s; }
+    if (ny0 > ny1) { const s = ny0; ny0 = ny1; ny1 = s; }
+    const R = this.rect;
+    if (!Number.isFinite(nx0 + nx1 + ny0 + ny1 + far)) {
+      // Not computable: occupy / test the whole viewport at depth 0 .. infinity (never provably behind).
+      R[0] = 0; R[1] = 0; R[2] = this.grid - 1; R[3] = this.grid - 1; R[4] = -Infinity; R[5] = Infinity;
+      return true;
+    }
+    if (nx1 < -1 || nx0 > 1 || ny1 < -1 || ny0 > 1) return false;
+    const G = this.grid;
+    R[0] = cellOf(nx0, G); R[1] = cellOf(ny0, G); R[2] = cellOf(nx1, G); R[3] = cellOf(ny1, G);
+    R[4] = d - r; R[5] = far;
+    return true;
+  }
+
+  /** Occupy the cells a member's sphere may touch, remembering the farthest member depth in each. */
+  private mark(cx: number, cy: number, cz: number, r: number): void {
+    if (!this.project(cx, cy, cz, r)) return;
+    const R = this.rect, far = R[5];
+    for (let y = R[1]; y <= R[3]; y++) for (let x = R[0]; x <= R[2]; x++) {
+      const i = y * this.grid + x;
+      if (this.cellFar[i] < far) this.cellFar[i] = far;
+    }
+  }
+
+  /** Whether a foreign sphere may share a pixel with an occupied cell it is not provably behind. */
+  private hits(cx: number, cy: number, cz: number, r: number, behindOk: boolean): boolean {
+    if (!this.project(cx, cy, cz, r)) return false;
+    const R = this.rect, nearD = R[4];
+    for (let y = R[1]; y <= R[3]; y++) for (let x = R[0]; x <= R[2]; x++) {
+      const f = this.cellFar[y * this.grid + x];
+      if (f < 0) continue;
+      if (behindOk && nearD > f) continue;
+      return true;
+    }
+    return false;
   }
 
   /** As `conflict`, but counts every such mesh (stopping at the first when `out` is null) and collects them into `out` (diagnostics). */
@@ -88,6 +374,44 @@ export class ClipOrderGuard {
     this.projScreen.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
     return this.frustum.setFromProjectionMatrix(this.projScreen, camera.coordinateSystem);
   }
+}
+
+/** The cell index (0 .. grid - 1) of an NDC coordinate, clamped to the viewport. */
+function cellOf(ndc: number, grid: number): number {
+  const c = Math.floor((ndc + 1) * 0.5 * grid);
+  return c < 0 ? 0 : c >= grid ? grid - 1 : c;
+}
+
+/** A mesh's world bounding sphere into `out`; false when it has none to trust (skinned, morphing, empty or non-finite geometry). */
+function meshSphere(m: THREE.Mesh, out: THREE.Sphere): boolean {
+  const g = m.geometry;
+  if (!g || (m as THREE.SkinnedMesh).isSkinnedMesh) return false;
+  if (m.morphTargetInfluences && m.morphTargetInfluences.length > 0) return false;
+  if (g.boundingSphere === null) g.computeBoundingSphere();
+  const s = g.boundingSphere;
+  if (!s || !(s.radius >= 0) || !Number.isFinite(s.radius) || !Number.isFinite(s.center.x + s.center.y + s.center.z)) return false;
+  out.copy(s).applyMatrix4(m.matrixWorld);
+  return Number.isFinite(out.radius);
+}
+
+/** Every material depth-tests LESS or LEQUAL (so a fragment behind an already drawn depth-writing one is rejected). */
+function depthTestsNearest(material: THREE.Material | THREE.Material[] | null | undefined): boolean {
+  if (!material) return false;
+  const list = Array.isArray(material) ? material : [material];
+  for (const x of list) {
+    if (!x) continue;
+    if (!x.depthTest || (x.depthFunc !== THREE.LessEqualDepth && x.depthFunc !== THREE.LessDepth)) return false;
+  }
+  return true;
+}
+
+/** A mesh's identity for the culprit report: its ancestor names (nearest first), instance count and world position. */
+function describeMesh(m: THREE.Mesh): string {
+  const chain: string[] = [];
+  for (let p: THREE.Object3D | null = m; p && chain.length < 6; p = p.parent) chain.push(p.name || p.type);
+  const inst = (m as THREE.InstancedMesh).isInstancedMesh ? ` x${(m as THREE.InstancedMesh).count}` : '';
+  const e = m.matrixWorld.elements;
+  return `${chain.join(' < ')}${inst} @(${e[12].toFixed(0)},${e[13].toFixed(0)},${e[14].toFixed(0)})`;
 }
 
 /** `o` is under `root` with every node on the way visible (three draws nothing below a hidden node). */

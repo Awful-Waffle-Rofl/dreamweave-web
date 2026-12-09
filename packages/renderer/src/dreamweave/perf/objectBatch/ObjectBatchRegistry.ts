@@ -43,6 +43,7 @@ import { CLIP_LIST_RENDER_ORDER, syncSurfaceAlphaRef } from '../../../models/Mat
 import { cutoutBatchStats } from '../cutoutBatch.js';
 import { OBJECT_BATCH_PROXY_LAYER, PROXY_ONLY_MASK, acquireProxyLayer, releaseProxyLayer } from './proxyLayer.js';
 import { MAX_REGISTRY_ARRAY_BYTES, TextureArrayGroup, startBytesFor, type LayerRecord } from './textureArrayGroup.js';
+import type { ClipMemberSource, ForeignDiagnostics } from './clipOrderGuard.js';
 
 /** A frame count: an entry not met for this many frames is released (its object is gone, or hidden for good). */
 export const RELEASE_AFTER_UNSEEN_FRAMES = 120;
@@ -67,8 +68,13 @@ export interface MaterialBatchGate {
    * too, so the Classic tier (no alpha-to-coverage) keeps today's draw path for every part.
    */
   clipExact: () => boolean;
-  /** An order-dependent clip-band draw outside the server objects would be in this frame's draw (clipOrderGuard.ts). */
-  foreignClipConflict?: () => boolean;
+  /**
+   * An order-dependent clip-band draw outside the server objects would be in this frame's draw and could share a pixel with one of the
+   * clip batch's shown members, given as `members` (clipOrderGuard.ts; a gate that ignores the argument conflicts frame-wide).
+   */
+  foreignClipConflict?: (members: ClipMemberSource) => boolean;
+  /** What the guard measured last frame (the debug report and the live diagnosis of a suspended clip batch). */
+  foreignDiagnostics?: () => ForeignDiagnostics;
   /** How many meshes that guard tracks (the debug report). */
   foreignTracked?: () => number;
 }
@@ -133,6 +139,8 @@ export interface ObjectBatchStats {
   clipLatched: boolean;
   /** Meshes the foreign clip-band guard tracks (0 without one). */
   clipForeignTracked: number;
+  /** The foreign guard's last measurement and running totals: in-frustum / overlapping counts, cost, and the culprit that suspended (null without a guard). */
+  clipForeign: ForeignDiagnostics | null;
 }
 
 /** One part Mesh the registry has looked at. */
@@ -553,7 +561,7 @@ export class ObjectBatchRegistry {
     if (draw && this.walkConflicts > 0) { draw = false; this.clipConflictFrames++; }
     if (draw && this.anyShown('clip')) {
       let foreign = false;
-      try { foreign = this.opts.materialBatch.foreignClipConflict?.() === true; } catch { foreign = true; }
+      try { foreign = this.opts.materialBatch.foreignClipConflict?.(this.clipMembers) === true; } catch { foreign = true; }
       if (foreign) { draw = false; this.clipForeignConflictFrames++; }
     }
     this.setKindOff('clip', !draw);
@@ -572,6 +580,16 @@ export class ObjectBatchRegistry {
     if (!this.kindOff.plain) cutoutBatchStats.plainInstances += plainN;
     cutoutBatchStats.frames++;
   }
+
+  /** The shown parts of the clip classes, for the foreign guard's local overlap test. */
+  private readonly clipMembers: ClipMemberSource = {
+    forEachShown: (fn) => {
+      for (const c of this.classes.values()) {
+        if (c.kind !== 'clip') continue;
+        for (const e of c.entries) if (e.shown) fn(e.mesh);
+      }
+    },
+  };
 
   private anyShown(kind: MaterialClassKind): boolean {
     for (const c of this.classes.values()) if (c.kind === kind && c.shownCount > 0) return true;
@@ -907,7 +925,7 @@ export class ObjectBatchRegistry {
       geometries, textureLayers: layers, textureArrays: this.groups.size, arrayBytes: bytes,
       clipClasses, clipBatched, clipBatchedVisible, plainClasses, plainBatchedVisible, clipDrawing: this.clipDrawing,
       clipConflictFrames: this.clipConflictFrames, clipForeignConflictFrames: this.clipForeignConflictFrames, clipInexactDraws: this.clipInexactDraws,
-      clipLatched: this.clipLatched, clipForeignTracked: this.foreignTracked(),
+      clipLatched: this.clipLatched, clipForeignTracked: this.foreignTracked(), clipForeign: this.foreignDiag(),
     };
   }
 
@@ -932,6 +950,10 @@ export class ObjectBatchRegistry {
   private readonly disposers: Array<() => void> = [];
   /** Run `fn` when the registry is disposed (the install's hooks). */
   onDispose(fn: () => void): void { this.disposers.push(fn); }
+
+  private foreignDiag(): ForeignDiagnostics | null {
+    try { return this.opts.materialBatch?.foreignDiagnostics?.() ?? null; } catch { return null; }
+  }
 
   private foreignTracked(): number {
     try { return this.opts.materialBatch?.foreignTracked?.() ?? 0; } catch { return 0; }

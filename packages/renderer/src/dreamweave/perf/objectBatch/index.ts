@@ -43,8 +43,8 @@ export function installObjectBatch(host: ObjectBatchHost, roots: () => Iterable<
     // The pools and landblocks built before this install never passed the hook: take in what the world scene already holds.
     guard.backfill(host.scene);
     materialBatch = {
-      switchOn: cutoutBatchOn, clipExact: () => cutoutBatchExact(undefined, host.renderer), foreignClipConflict: () => guard.conflict(host.scene, host.camera),
-      foreignTracked: () => guard.tracked,
+      switchOn: cutoutBatchOn, clipExact: () => cutoutBatchExact(undefined, host.renderer), foreignClipConflict: (members) => guard.conflict(host.scene, host.camera, members),
+      foreignTracked: () => guard.tracked, foreignDiagnostics: () => guard.diagnostics(),
     };
   }
   const registry = new ObjectBatchRegistry({ scene: host.scene, roots, isActive: () => host.indoorView === null || host.indoorView === undefined,

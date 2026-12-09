@@ -1336,7 +1336,7 @@ const cutoutBatchOff: Ablation = {
     const st = cur.stats || null;
     const base = { frames: cur.frames, clipInstances: cur.clipInstances, plainInstances: cur.plainInstances, clipDrawingFraction: cur.clipDrawingFraction, exact: cur.exact,
       stats: st && { clipClasses: st.clipClasses, clipBatchedVisible: st.clipBatchedVisible, plainClasses: st.plainClasses, plainBatchedVisible: st.plainBatchedVisible,
-        clipConflictFrames: st.clipConflictFrames, clipForeignConflictFrames: st.clipForeignConflictFrames, clipInexactDraws: st.clipInexactDraws, clipLatched: st.clipLatched, tracked: st.tracked } };
+        clipConflictFrames: st.clipConflictFrames, clipForeignConflictFrames: st.clipForeignConflictFrames, clipInexactDraws: st.clipInexactDraws, clipLatched: st.clipLatched, tracked: st.tracked, foreign: st.foreign ?? null } };
     return { was: cur.override, wasOn: cur.on, on: r.on, wired: r.wired, base, touched: [] };
   })()`,
   revert: `(() => {

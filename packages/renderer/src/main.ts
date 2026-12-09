@@ -18407,6 +18407,9 @@ async function main() {
             plainClasses: st.plainClasses, plainBatchedVisible: st.plainBatchedVisible, clipConflictFrames: st.clipConflictFrames,
             clipForeignConflictFrames: st.clipForeignConflictFrames, clipInexactDraws: st.clipInexactDraws, clipLatched: st.clipLatched,
             tracked: st.clipForeignTracked,
+            // The foreign guard's last frame and totals: foreign meshes in the frustum, how many could share a pixel with a shown clip
+            // member, the cost (workMs, instanceTests), and the culprit that last suspended the clip batch (named, with the reason).
+            foreign: st.clipForeign,
           } : null,
         };
       },

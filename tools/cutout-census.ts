@@ -141,7 +141,7 @@ const guard = new ClipOrderGuard();
 guard.backfill(world.sceneManager.scene);
 const registry = new ObjectBatchRegistry({
   scene: world.sceneManager.scene, roots: () => objs, isActive: () => true,
-  materialBatch: { switchOn: () => true, clipExact: () => true, foreignClipConflict: () => guard.conflict(world.sceneManager.scene, cam), foreignTracked: () => guard.tracked },
+  materialBatch: { switchOn: () => true, clipExact: () => true, foreignClipConflict: (members) => guard.conflict(world.sceneManager.scene, cam, members), foreignTracked: () => guard.tracked },
 });
 takeCutoutBatchStats();
 const FRAMES = 30;
@@ -183,7 +183,7 @@ for (const o of objs) {
 const guards = {
   frames: FRAMES, perFrame: { clipInstances: perFrame.clipInstances / FRAMES, plainInstances: perFrame.plainInstances / FRAMES },
   clipDrawingFraction: perFrame.clipDrawingFrames / FRAMES, walkConflictFrames: rs.clipConflictFrames, foreignConflictFrames: rs.clipForeignConflictFrames,
-  foreignTracked: guard.tracked, foreignInView: foreign.length, foreignMeshes: foreign.slice(0, 20).map(describe), walkMeshes: walkHits.slice(0, 20), otherTransparent: otherTransparent.slice(0, 20),
+  foreignTracked: guard.tracked, foreignInView: foreign.length, foreignGuard: guard.diagnostics(), foreignMeshes: foreign.slice(0, 20).map(describe), walkMeshes: walkHits.slice(0, 20), otherTransparent: otherTransparent.slice(0, 20),
 };
 const runtime = {
   clipClasses: rs.clipClasses, clipBatched: rs.clipBatched, clipBatchedVisible: rs.clipBatchedVisible, clipDrawing: rs.clipDrawing,
