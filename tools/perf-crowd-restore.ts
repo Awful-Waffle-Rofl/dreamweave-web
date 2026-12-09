@@ -16,7 +16,7 @@
 import { loadScenario, gotoScenarioTask, type PerfPage, type PerfScenario } from './lib/perf-scenario.ts';
 import { RealmError, restoreRealmTask } from './lib/perf-realm.ts';
 import { idleOverrideProblem, runLive } from './lib/perf-preflight.ts';
-import { CrowdTargetError, assertLocalCrowdPage, assertLocalCrowdTarget, cleanupCrowdTask, godOwedPath, hasCrowd, sweepCrowdTask } from './lib/crowd-spawn.ts';
+import { CrowdTargetError, assertLocalCrowdPage, assertLocalCrowdTarget, cleanupCrowdTask, godOwedPath, hasCrowd, hasFixedCrowd, sweepCrowdTask } from './lib/crowd-spawn.ts';
 import { existsSync, unlinkSync } from 'node:fs';
 import { resetLiveOpts } from './perf-world-reset.ts';
 import { perfLoginUrl } from './lib/perf-login-url.ts';
@@ -60,7 +60,7 @@ export interface RestoreDeps {
 /**
  * The work of one restore login, on a page that is already in the world. Order: the loopback check on the page (before any command, with or without a crowd: the
  * restore alone sends admin commands too), then each crowd removal, each in its own try/catch (a crowd that cannot be removed is logged and makes the exit non-zero, and
- * the next one still runs), then, with `--restore`, ALWAYS `@attackable on` and `@telerealm 0`: the restore is the last thing done whatever the removals did (except after a CrowdTargetError: the page stopped being local, so nothing more is sent to it). Returns the exit code
+ * the next one still runs), then, with `--restore`, ALWAYS `@telerealm 0` and `@attackable on` (and, when the character may be a god, `@ungod` AFTER the realm is left: see below): the restore is the last thing done whatever the removals did (except after a CrowdTargetError: the page stopped being local, so nothing more is sent to it). Returns the exit code
  * (0 all done, 3 something was not).
  */
 export async function restoreSession(page: PerfPage, o: RestoreOptions, scenarios: readonly PerfScenario[], home: PerfScenario | null, d: RestoreDeps): Promise<number> {
@@ -70,6 +70,9 @@ export async function restoreSession(page: PerfPage, o: RestoreOptions, scenario
   let notLocal = false;
   try {
     for (const s of scenarios) {
+      // A density scenario (population.fixed, or the control: a realm and no crowd at all) has no spawn and no ledger: nothing was created, so nothing is deleted, and it is NOT entered
+      // (that would teleport into the density realm just to leave it). The restore below (attackable on, realm 0) is the whole job.
+      if (!hasCrowd(s) && (hasFixedCrowd(s) || s.realm !== undefined)) { d.log(`${s.name}: no population.spawn (a density scenario), nothing to remove`); continue; }
       try {
         const { arrived, realmError } = await d.goto(s);
         if (!arrived) { d.err(`[perf-crowd-restore] ${s.name}: ${realmError ? `the realm could not be entered: ${realmError}` : 'the teleport never reached its target'}`); code = 3; continue; }
@@ -83,14 +86,16 @@ export async function restoreSession(page: PerfPage, o: RestoreOptions, scenario
     }
   } finally {
     if (o.restore && !notLocal) {
-      // `@ungod` goes first, before the usual `@attackable on` and realm 0, whenever the character may be a god: the GOD-OWED marker (a goto of a combat scenario writes it before it sends `@god`,
+      // `@ungod` comes AFTER the realm is left (and before `@attackable on`; the character stays god while it may stand amid an awake pack), whenever the character may be a god: the GOD-OWED marker (a goto of a combat scenario writes it before it sends `@god`,
       // whatever `--crowd` name this restore was given: the combat and standing replays share one ledger) or a combat scenario in the list. Read AFTER the removals, whose goto may have sent `@god`.
       const godMarker = godOwedPath();
       const godOwed = existsSync(godMarker) || scenarios.some((s) => s.population.combat === true);
+      // Whenever the character may be a god it leaves the realm FIRST (still god), and only then `@ungod`, `@attackable on`: a density combat run leaves it amid the awake pack in realm 10x, and a marker-only
+      // `--restore` (no --crowd) cannot know that, so the order does not depend on the scenario list.
       try {
-        const r = await restoreRealmTask(page, { log: d.log, homeTeleport: home?.teleport, ...(godOwed ? { before: COMBAT_RESTORE } : {}), ...d.realm });
+        const r = await restoreRealmTask(page, { log: d.log, homeTeleport: home?.teleport, ...(godOwed ? { afterRealm: COMBAT_RESTORE } : {}), ...d.realm });
         if (godOwed) { try { unlinkSync(godMarker); } catch (e) { if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e; } }
-        d.log(`restored: ${godOwed ? '@ungod, ' : ''}@attackable on, realm ${r.id} (${r.line})`);
+        d.log(`restored: ${godOwed ? `realm ${r.id} (${r.line}), @ungod, @attackable on` : `@attackable on, realm ${r.id} (${r.line})`}`);
       }
       catch (e) { if (e instanceof RealmError) { d.err(`[perf-crowd-restore] realm 0 did not read back: ${e.message}`); } else { d.err(`[perf-crowd-restore] the restore failed: ${(e as Error).message}`); } code = 3; }
     }
@@ -101,8 +106,11 @@ export async function restoreSession(page: PerfPage, o: RestoreOptions, scenario
 /** The restore login's URL: `perfLoginUrl` (diag=1, debug=1: see tools/lib/perf-login-url.ts for why the restore needs debug=1 on a production-shaped build). */
 export async function restoreGameUrl(env: NodeJS.ProcessEnv = process.env): Promise<string> { return perfLoginUrl('perf-crowd-restore', env); }
 
+/** Whether `--crowd` may name this scenario: one with a spawn (removed), a density scenario (population.fixed, or the control: a realm and nothing else; nothing to remove, the restore leaves the realm). */
+export function restorable(s: PerfScenario): boolean { return hasCrowd(s) || hasFixedCrowd(s) || s.realm !== undefined; }
+
 async function run(o: RestoreOptions): Promise<number> {
-  const scenarios = o.crowds.map((n) => { const s = loadScenario(n); if (!hasCrowd(s)) throw new Error(`scenario ${n} has no population.spawn`); return s; });
+  const scenarios = o.crowds.map((n) => { const s = loadScenario(n); if (!restorable(s)) throw new Error(`scenario ${n} has no population.spawn, no population.fixed and no realm`); return s; });
   const home = o.restore ? loadScenario(o.home) : null;
   const { closeOwnPageWithBrowser, enterWorld, sessionArgs } = await import('./lib/game-session.ts');
   const url = await restoreGameUrl();

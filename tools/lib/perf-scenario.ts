@@ -83,10 +83,16 @@ export interface ScenarioPopulation {
   crowdId?: string;
   /** Objects the session spawns after the teleport arrives and before the pins (mode must be 'live'); `expect.byWcid` then counts them too. */
   spawn?: SpawnEntry[];
+  /**
+   * Creatures that are ALREADY world content at planned spots (a density realm, tools/gen-ml-fight-replay.ts --density-sql): nothing is spawned, deleted or ledgered. Each entry is the
+   * `offsets` form of a spawn entry (metres east/north of the scenario position). Its only consumer is the stationarity gate (crowd-spawn fixedCrowdMembers): the members are the
+   * objects the client holds whose wcid matches and that stand nearest a planned spot of that wcid, within FIXED_MATCH_M (1 m). Mutually exclusive with `spawn`.
+   */
+  fixed?: SpawnEntry[];
   expect?: { radiusM: number; byWcid: Record<string, number>; tolerancePct: number };
   /**
    * The spawned crowd FIGHTS the character for the whole measurement (perf-ablate's `ml-fight-replay-combat`): the stationarity gate does not apply (a fighting pack moves by design),
-   * and perf-ablate holds the run to a combat gate instead (tools/lib/combat-gate.ts: creatures engaged and chat lines appended in every slice). Needs `spawn`. The
+   * and perf-ablate holds the run to a combat gate instead (tools/lib/combat-gate.ts: creatures engaged and chat lines appended in every slice). Needs `spawn` or `fixed` (a density realm's static creatures: goto sends the fight start after the arrival). The
    * scenario's prep must make the character attackable and survivable, and the restore tool undoes it (COMBAT_PREP / COMBAT_RESTORE in the same file).
    */
   combat?: true;
@@ -191,12 +197,12 @@ function section(e: Errors, root: Record<string, unknown>, key: string, keys: re
   return v;
 }
 
-function validateSpawn(e: Errors, spawn: unknown, mode: unknown): void {
-  if (!Array.isArray(spawn) || spawn.length === 0) { e.add('population.spawn', 'must be a non-empty list of { wcid, count, ring }, { wcid, offsets } or { wcid, stands }'); return; }
-  if (mode === 'hidden') e.add('population.spawn', 'needs population.mode "live" (a hidden population shows nothing to measure)');
+function validateSpawn(e: Errors, spawn: unknown, mode: unknown, field = 'population.spawn'): void {
+  if (!Array.isArray(spawn) || spawn.length === 0) { e.add(field, 'must be a non-empty list of { wcid, count, ring }, { wcid, offsets } or { wcid, stands }'); return; }
+  if (mode === 'hidden') e.add(field, 'needs population.mode "live" (a hidden population shows nothing to measure)');
   let total = 0;
   spawn.forEach((raw, i) => {
-    const p = `population.spawn[${i}]`;
+    const p = `${field}[${i}]`;
     if (!isObj(raw)) { e.add(p, 'must be an object'); return; }
     checkKeys(e, p, raw, ['wcid', 'count', 'ring', 'offsets', 'stands']);
     num(e, `${p}.wcid`, raw.wcid, 1, 0x7fffffff, true);
@@ -247,7 +253,7 @@ function validateSpawn(e: Errors, spawn: unknown, mode: unknown): void {
       });
     }
   });
-  if (total > MAX_SPAWN_TOTAL) e.add('population.spawn', `spawns ${total} objects; at most ${MAX_SPAWN_TOTAL}`);
+  if (total > MAX_SPAWN_TOTAL) e.add(field, `${field === 'population.spawn' ? 'spawns' : 'lists'} ${total} objects; at most ${MAX_SPAWN_TOTAL}`);
 }
 
 /** Every problem with `raw` as a schema-v1 scenario (empty = valid). */
@@ -306,16 +312,21 @@ export function validateScenario(raw: unknown): string[] {
     if (!((isNum(g) && Number.isInteger(g) && g >= 0) || (typeof g === 'string' && g.length > 0))) e.add('pins.dayGroup', 'must be a DAT index (integer >= 0) or a non-empty group name');
     if (pins.skyEmitters !== 'hidden' && pins.skyEmitters !== 'shown') e.add('pins.skyEmitters', 'must be "hidden" or "shown"');
   }
-  const pop = section(e, raw, 'population', ['mode', 'crowdId', 'spawn', 'expect', 'combat']);
+  const pop = section(e, raw, 'population', ['mode', 'crowdId', 'spawn', 'fixed', 'expect', 'combat']);
   if (pop) {
     if (pop.mode !== 'live' && pop.mode !== 'hidden') e.add('population.mode', 'must be "live" or "hidden"');
     if (pop.crowdId !== undefined) {
       if (typeof pop.crowdId !== 'string' || !NAME_RE.test(pop.crowdId)) e.add('population.crowdId', 'must be lowercase letters, digits and hyphens, starting with a letter or digit');
     }
     if (pop.spawn !== undefined) validateSpawn(e, pop.spawn, pop.mode);
+    if (pop.fixed !== undefined) {
+      validateSpawn(e, pop.fixed, pop.mode, 'population.fixed');
+      if (pop.spawn !== undefined) e.add('population.fixed', 'cannot be combined with population.spawn (fixed creatures are world content, spawned ones are the session\'s own)');
+      if (Array.isArray(pop.fixed)) pop.fixed.forEach((f: unknown, i: number) => { if (isObj(f) && f.offsets === undefined) e.add(`population.fixed[${i}]`, 'must use the "offsets" form (a planned spot, not a ring or a stand)'); });
+    }
     if (pop.combat !== undefined) {
       if (pop.combat !== true) e.add('population.combat', 'must be true when present (omit it for a standing crowd)');
-      else if (pop.spawn === undefined) e.add('population.combat', 'needs population.spawn (a fight needs a crowd to fight)');
+      else if (pop.spawn === undefined && pop.fixed === undefined) e.add('population.combat', 'needs population.spawn or population.fixed (a fight needs a crowd to fight)');
     }
     if (pop.expect !== undefined) {
       if (!isObj(pop.expect)) e.add('population.expect', 'must be an object');
@@ -381,6 +392,7 @@ export function serializeScenario(s: PerfScenario): string {
       mode: s.population.mode,
       ...(s.population.crowdId === undefined ? {} : { crowdId: s.population.crowdId }),
       ...(s.population.spawn === undefined ? {} : { spawn: s.population.spawn.map(serializeSpawnEntry) }),
+      ...(s.population.fixed === undefined ? {} : { fixed: s.population.fixed.map(serializeSpawnEntry) }),
       ...(s.population.combat === true ? { combat: true } : {}),
       ...(s.population.expect === undefined ? {} : { expect: { radiusM: s.population.expect.radiusM, byWcid: Object.fromEntries(Object.entries(s.population.expect.byWcid).sort(([a], [b]) => Number(a) - Number(b))), tolerancePct: s.population.expect.tolerancePct } }),
     },
@@ -505,6 +517,8 @@ export interface PinState {
   /** Sky emitters with an object3D: how many are visible, of how many. Null when the page has no emitter list. */
   sky: { visible: number; total: number } | null;
   boom: number | null;
+  /** The camera controller's measured frame rate (SceneTool::m_FramesPerSecond), for the short-boom reason; absent when the page does not expose it. */
+  fps?: number | null;
   yaw: number | null;
   /** CameraController.pitch (radians, + up), read after frames have run. */
   pitch: number | null;
@@ -561,7 +575,8 @@ export function judgePins(s: PerfScenario, st: PinState): PinReport {
   add('dayGroup', g, st.group, st.group?.pinned === true && (typeof g === 'number' ? st.group.index === g : st.group.name === g));
   const wantVisible = (total: number): number => (s.pins.skyEmitters === 'hidden' ? 0 : total);
   add('skyEmitters', s.pins.skyEmitters, st.sky, st.sky !== null && st.sky.visible === wantVisible(st.sky.total));
-  const boomOk = typeof st.boom === 'number' && st.boom >= s.cameraDistance - BOOM_TOLERANCE_M;
+  // The exact zoom lands on the boom, so a boom ABOVE it is a regression to overshoot (a different cull and draw set) and fails too. Not for the default-boom pins (0 / 2.87: the reset boom is 2.871).
+  const boomOk = typeof st.boom === 'number' && st.boom >= s.cameraDistance - BOOM_TOLERANCE_M && (s.cameraDistance <= BOOM_EXACT_FROM_M || st.boom <= s.cameraDistance + BOOM_UPPER_TOLERANCE_M);
   add('cameraDistance', s.cameraDistance, st.boom, boomOk, typeof st.boom === 'number' && s.cameraDistance > farLimitBoom((s.pitch * Math.PI) / 180) ? 'far-limit' : undefined);
   add('heading', s.heading, st.yaw, st.yaw !== null && Math.abs(wrapPi(st.yaw - yawForCompass(s.heading))) < 1e-3);
   add('pitch', s.pitch, st.pitch === null ? null : (st.pitch * 180) / Math.PI, st.pitch !== null && Math.abs((st.pitch * 180) / Math.PI - s.pitch) < 0.1);
@@ -600,6 +615,7 @@ const READ_PINS_FN_JS = `const readPins = () => {
     group: safe(() => { const g = dbg.dayGroup(); return { name: g.name, index: g.index, pinned: g.pinned }; }),
     sky: sky === null ? null : { visible: sky.filter((x) => x.object3D.visible).length, total: sky.length },
     boom: safe(() => ac.cameraController.cameraDistance),
+    fps: safe(() => ac.cameraController.frameRate.fps),
     yaw: safe(() => ac.cameraController.playerYaw),
     pitch: safe(() => ac.cameraController.pitch),
     viewPitch: safe(() => ac.cameraController.viewPitch),
@@ -637,11 +653,42 @@ export function applyPinsJs(s: PerfScenario): string {
   step('dayGroup', () => dbg.pinDayGroup(${JSON.stringify(s.pins.dayGroup)}));
   step('skyEmitters', () => pinSky(${JSON.stringify(s.pins.skyEmitters)}));
   step('timeOfDay', () => dbg.freezeTimeOfDay(${JSON.stringify(s.pins.timeOfDay)}));
-  step('camera', () => { ${cameraZoomToJs(s.cameraDistance, (s.pitch * Math.PI) / 180)}; const c = ac.cameraController;
-    c.pitch = Math.max(c.minPitch, Math.min(c.maxPitch, ${JSON.stringify((s.pitch * Math.PI) / 180)})); });
+  step('camera', () => { ${cameraStepJs(s)} });
   step('heading', () => dbg.setPlayerYaw(${JSON.stringify(yawForCompass(s.heading))}));
   const r = readPins(); r.errors = errors; return r;
 })()`;
+}
+
+/** The camera pin's page statements: reset, zoom to the boom (exact: fractional notches finish the approach), then the pitch. Shared by the first apply and every re-zoom. */
+function cameraStepJs(s: PerfScenario): string {
+  return `${cameraZoomToJs(s.cameraDistance, (s.pitch * Math.PI) / 180, { exact: true })}; const c = ac.cameraController;
+    c.pitch = Math.max(c.minPitch, Math.min(c.maxPitch, ${JSON.stringify((s.pitch * Math.PI) / 180)}));`;
+}
+
+/** The page expression that re-applies the camera pin alone (the boom read short after the settle). Answers null, or the message of what threw. */
+export function rezoomJs(s: PerfScenario): string {
+  return `(() => { const ac = window.__ac; try { ${cameraStepJs(s)} return null; } catch (e) { return String(e && e.message ? e.message : e); } })()`;
+}
+
+/** Above this a pinned boom is a zoomed one (the default boom is 2.871), and the exact zoom lands on it: the pin then also has an upper bound. */
+export const BOOM_EXACT_FROM_M = 3;
+export const BOOM_UPPER_TOLERANCE_M = 1e-3;
+
+/** How long goto waits for a density realm's creatures to be present on their spots before the fight starts (the pre-fight member read). */
+export const FIXED_SEED_WAIT_MS = 10_000;
+
+/** The boom retry: how many times and how far apart goto re-zooms and re-reads a boom that reads short (16 x 500 ms = 8 s). The tolerance is NOT loosened: it must hold. */
+export const BOOM_RETRY_ATTEMPTS = 16;
+export const BOOM_RETRY_INTERVAL_MS = 500;
+
+/** Whether the camera pin is short but reachable: the page read a boom below the pin (beyond the tolerance) for a boom retail's far limit allows at the pinned pitch. */
+export function boomShort(s: PerfScenario, st: Pick<PinState, 'boom'>): boolean {
+  return typeof st.boom === 'number' && st.boom < s.cameraDistance - BOOM_TOLERANCE_M && s.cameraDistance <= farLimitBoom((s.pitch * Math.PI) / 180);
+}
+
+/** The reason text of a boom that stayed short through every re-zoom: what was measured, and what it is NOT (camera collision does not touch this reading). */
+export function boomShortReason(want: number, got: number, rezooms: number, intervalMs: number, fps: number | null | undefined): string {
+  return `boom-short: still ${got} m after ${rezooms} re-zoom(s) over ${(rezooms * intervalMs) / 1000} s (wanted ${want} m, reachable under the far limit). The pin reads CameraController.cameraDistance, the COMMANDED zoom: camera collision (the boom sweep against terrain and server objects) is a separate render-time value and cannot shorten it, so this is not an obstruction. Each zoom notch scales the boom by a frame-rate-dependent factor${typeof fps === 'number' ? ` (measured ${fps.toFixed(1)} fps)` : ''}; the zoom is being refused or not reaching it`;
 }
 
 /** The page expression for the sky-emitter pin alone (it is re-applied after the settle: late-spawned emitters appear visible). Answers an error message or null. */
@@ -659,10 +706,17 @@ export const GOTO_TIER_SETTLE_TIMEOUT_MS = 60_000;
 /** Frames pass between the last write and the judging read. */
 export const GOTO_FRAMES_MS = 500;
 
+/** What to print when goto did not arrive: a refusal after the arrival (its own text), the realm that could not be entered, or the teleport that never landed. One copy for every caller (four had drifted). */
+export function gotoFailureText(went: Pick<GotoResult, 'refusal' | 'realmError'>): string {
+  return went.refusal ?? (went.realmError ? `the realm could not be entered: ${went.realmError}` : 'the teleport never reached its target cell and position');
+}
+
 export interface GotoResult {
   arrived: boolean; report: PinReport | null;
   /** Why the run stopped before the teleport: the scenario's realm could not be entered or confirmed (arrived is false, nothing past the realm switch ran). */
   realmError?: string;
+  /** Why the run was refused after the arrival, before the fight (a density combat scenario whose pre-fight crowd read found too few creatures). arrived is false. */
+  refusal?: string;
 }
 
 /**
@@ -715,7 +769,9 @@ async function repairOwedAccount(page: PerfPage, opts: { realm?: { switchTimeout
   const marker = restoreOwedPath();
   const godMarker = godOwedPath();
   const restoreOwed = existsSync(marker);
-  const godOwed = existsSync(godMarker) && (restoreOwed || !wantsGod(s));
+  // A scenario whose prep wants god keeps god on through the repair: no @ungod (the prep's @god would only be answered 'already a god') and no @attackable on before that @god is in place (the prep says @attackable off next).
+  const godWanted = wantsGod(s);
+  const godOwed = existsSync(godMarker) && !godWanted;
   if (!restoreOwed && !godOwed) return null;
   const log = opts.log ?? ((m: string) => console.log(`[perf-scenario] ${m}`));
   const what = [restoreOwed ? `RESTORE-OWED marker ${marker}` : '', godOwed ? `GOD-OWED marker ${godMarker}` : ''].filter(Boolean).join(' and ');
@@ -724,8 +780,8 @@ async function repairOwedAccount(page: PerfPage, opts: { realm?: { switchTimeout
     throw e;
   }
   const before = godOwed ? (await import('./combat-gate.ts')).COMBAT_RESTORE : undefined;
-  log(`${what} found: sending ${before ? `${before.join(', ')}, ` : ''}@attackable on and @telerealm 0 before the scenario`);
-  try { await restoreRealmTask(page, { log, ...(before ? { before } : {}), ...opts.realm }); } catch (e) {
+  log(`${what} found: sending ${godWanted ? '' : `${before ? 'then ' : ''}@attackable on `}@telerealm 0${before ? `, ${before.join(', ')}` : ''} before the scenario`);
+  try { await restoreRealmTask(page, { log, ...(before ? { afterRealm: before } : {}), ...(godWanted ? { skipAttackable: true } : {}), ...opts.realm }); } catch (e) {
     if (e instanceof RealmError) return `RESTORE-OWED repair: ${e.message} (the marker ${godOwed && !restoreOwed ? godMarker : marker} stays)`;
     throw e;
   }
@@ -747,6 +803,8 @@ async function gotoScenarioInner(
     realm?: { switchTimeoutMs?: number; now?: () => number };
     /** Where the RESTORE-OWED repair reports (default: console.log). */
     log?: (m: string) => void;
+    /** The short-boom retry (tests set attempts: 0 to see the pin without it). */
+    boomRetry?: { attempts: number; intervalMs: number };
   } = {},
 ): Promise<GotoResult> {
   // A scenario that spawns (and so sends @createliveops / @teleloc / @delete): the page must be connected to the LOCAL server before the first command, the
@@ -781,6 +839,28 @@ async function gotoScenarioInner(
     await step(page, s);
     // A COMBAT scenario's pack was created standing (its prep says `@attackable off`); the fight starts now, after the spawn step has walked the character from stand to stand and before the pins.
     if (s.population.combat === true) await runPrepTask(page, (await import('./combat-gate.ts')).COMBAT_START);
+  } else if (s.population.combat === true && s.population.fixed?.length) {
+    // A density realm's creatures are world content, already standing and already there when the character arrives: the fight starts the moment the character is in place (the prep said `@attackable off` for the realm switch and the teleport).
+    // The member set is fixed BEFORE the fight: every creature still stands on its planned spot now (matched within 1 m, guid remembered); after the settle the pack has walked to the character and could not be matched.
+    // The client may still be streaming the realm's creatures in, so the read is repeated for up to FIXED_SEED_WAIT_MS until the planned count is there; fewer than planned refuses the run before the fight starts.
+    const cs = await import('./crowd-spawn.ts');
+    const { readPopulationTask } = await import('./population.ts');
+    let seeded = cs.seedFixedCrowdMemory(s, (await readPopulationTask(page)).objects);
+    const tol = cs.maxMissingPlanned(seeded.planned ?? 0);
+    // Wait while creatures are still streaming in: stop at once when none is missing, or when the shortfall is within the tolerance and the next read (a second later) found the same count (settled), so a
+    // run with 1-3 permanently empty spots costs one extra second, not the whole FIXED_SEED_WAIT_MS. A shortfall beyond the tolerance keeps waiting the full time before it refuses.
+    let prevMissing = -1;
+    for (let waited = 0; waited < FIXED_SEED_WAIT_MS; waited += 1000) {
+      const miss = (seeded.planned ?? 0) - seeded.members.length;
+      if (miss <= 0 || (miss <= tol && miss === prevMissing)) break;
+      prevMissing = miss;
+      await page.waitForTimeout(1000);
+      seeded = cs.seedFixedCrowdMemory(s, (await readPopulationTask(page)).objects);
+    }
+    const missing = (seeded.planned ?? 0) - seeded.members.length;
+    if (missing > tol) return { arrived: false, report: null, refusal: `pre-fight crowd read: only ${seeded.members.length} of the ${seeded.planned} planned creatures stand on their spots (${missing} missing, at most ${tol} are tolerated), the fight was not started (empty: ${cs.describeEmptySpots(seeded.emptySpots ?? [])})` };
+    if (missing > 0) (opts.log ?? ((m: string) => console.log(`[perf-scenario] ${m}`)))(`pre-fight crowd read: ${seeded.members.length} of the ${seeded.planned} planned creatures found, ${missing} missing (tolerated, at most ${tol}); proceeding with the ${seeded.members.length} found. Empty spots: ${cs.describeEmptySpots(seeded.emptySpots ?? [])}`);
+    await runPrepTask(page, (await import('./combat-gate.ts')).COMBAT_START);
   }
   const applied = (await page.evaluate(applyPinsJs(s))) as PinState;
   const tierDeadline = Date.now() + (opts.settleTimeoutMs ?? GOTO_TIER_SETTLE_TIMEOUT_MS);
@@ -793,9 +873,25 @@ async function gotoScenarioInner(
   if (opts.settle !== false) await page.waitForTimeout(s.measure.settleMs);
   const skyErr = (await page.evaluate(skyPinJs(s))) as string | null;
   await page.waitForTimeout(GOTO_FRAMES_MS);
-  const read = (await page.evaluate(readPinsJs())) as PinState;
+  let read = (await page.evaluate(readPinsJs())) as PinState;
   read.errors = [...applied.errors, ...(skyErr ? [`skyEmitters: ${skyErr}`] : [])];
+  // A boom that reads short (9.34 or 8.86 for 9.36, seen under load) is re-zoomed and re-read every BOOM_RETRY_INTERVAL_MS until it holds, for up to BOOM_RETRY_ATTEMPTS tries. A boom past
+  // retail's far limit is not retried (it can never hold), and the tolerance is never loosened.
+  const retry = opts.boomRetry ?? { attempts: BOOM_RETRY_ATTEMPTS, intervalMs: BOOM_RETRY_INTERVAL_MS };
+  let rezooms = 0;
+  while (boomShort(s, read) && rezooms < retry.attempts) {
+    await page.waitForTimeout(retry.intervalMs);
+    await page.evaluate(rezoomJs(s));
+    rezooms++;
+    const again = (await page.evaluate(readPinsJs())) as PinState;
+    again.errors = read.errors;
+    read = again;
+  }
   const report = judgePins(s, read);
+  if (rezooms > 0 && boomShort(s, read)) {
+    const c = report.checks.find((x) => x.pin === 'cameraDistance');
+    if (c && !c.ok && c.reason === undefined) c.reason = boomShortReason(s.cameraDistance, read.boom as number, rezooms, retry.intervalMs, read.fps);
+  }
   report.checks.push({ pin: 'tierSettled', want: true, got: tierSettled, ok: tierSettled });
   // The realm is read back from the server again AFTER the arrival and the spawn: the teleport must not have left it.
   if (s.realm !== undefined) {

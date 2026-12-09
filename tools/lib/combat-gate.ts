@@ -22,6 +22,13 @@ export interface CombatSnapshot { members: ReadonlyArray<{ x: number; z: number 
 /** The part of crowd-spawn's StationarityVerdict the gate records. */
 export interface CombatStanding { maxMoveM: number; startCount: number; endCount: number; missing: readonly number[] }
 
+/**
+ * The same tolerance as crowd-spawn's maxMissingPlanned (kept here so this file stays free of crowd-spawn): max(1, floor(3 percent)) expected creatures may be missing.
+ * Owner ruling 2026-12-09: about 2 percent missing does NOT invalidate a run. The ruling is GENERAL, not density-only, so it applies to every combat scenario with an expected count, spawn crowds included
+ * (tests/verify-perf-ablate.ts pins that on purpose: 6 of 7 passes, 5 of 7 refuses).
+ */
+export const combatMaxMissing = (planned: number): number => Math.max(1, Math.floor((planned * 3) / 100));
+
 export const COMBAT_PREP: readonly string[] = ['@attackable off', '@god'];
 export const COMBAT_START: readonly string[] = ['@attackable on'];
 export const COMBAT_RESTORE: readonly string[] = ['@ungod'];
@@ -73,6 +80,9 @@ export interface CombatVerdict {
   baseLinesMin: number | null;
   /** The standing-crowd gate's own reading, recorded and NOT enforced: how far the pack moved over the run (a fight moves it). */
   movedM: number | null;
+  /** Found at the start / planned (the scenario's expected count), so a tolerated shortfall is on record. */
+  found: number | null;
+  planned: number | null;
   reasons: string[];
 }
 
@@ -93,7 +103,7 @@ export function judgeCombat(records: readonly SliceRecord[], standing: CombatSta
   if (standing === null) reasons.push('no crowd reading at the start, so the crowd size could not be judged');
   else {
     if (standing.startCount === 0) reasons.push('the crowd was empty at the start (nothing to fight)');
-    else if (expected !== undefined && standing.startCount !== expected) reasons.push(`the crowd had ${standing.startCount} member(s) at the start, the scenario expects ${expected}`);
+    else if (expected !== undefined && (standing.startCount > expected || expected - standing.startCount > combatMaxMissing(expected))) reasons.push(`the crowd had ${standing.startCount} member(s) at the start, the scenario expects ${expected} (at most ${combatMaxMissing(expected)} missing are tolerated)`);
     if (standing.missing.length > 0) reasons.push(`${standing.missing.length} crowd member(s) gone by the end of the run (${standing.startCount} at the start, ${standing.endCount} at the end)`);
   }
   const memberCounts = probes.flatMap((p) => (p && Number.isFinite(p.members) ? [p.members] : []));
@@ -111,6 +121,6 @@ export function judgeCombat(records: readonly SliceRecord[], standing: CombatSta
     mode: 'combat', ok: reasons.length === 0, rangeM, slices: records.length, engaged, lines,
     engagedMin: engaged.length ? Math.min(...engaged) : 0, startCount: start, endCount: standing ? standing.endCount : null, membersMin,
     baseLinesMin: baseAnswered.length ? Math.min(...baseAnswered) : null,
-    movedM: standing ? standing.maxMoveM : null, reasons,
+    movedM: standing ? standing.maxMoveM : null, found: start, planned: expected ?? null, reasons,
   };
 }

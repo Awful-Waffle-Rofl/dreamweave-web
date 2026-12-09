@@ -15,7 +15,7 @@
  * CUMULATIVE since the last reset and summing the reads counts the early draws again); and the last call's read (the recorder's `drawCalls`).
  * The scenario's realm and prep stay applied afterwards: restore with the night script's RESTORE_ONLY=1 (or perf-crowd-restore --restore) when the scenario has them.
  */
-import { loadScenario, gotoScenarioTask, needsLocalOnly, type PerfScenario } from './lib/perf-scenario.ts';
+import { loadScenario, gotoFailureText, gotoScenarioTask, needsLocalOnly, type PerfScenario } from './lib/perf-scenario.ts';
 import { assertLocalCrowdTarget, CrowdTargetError } from './lib/crowd-spawn.ts';
 import { idleOverrideProblem, runLive } from './lib/perf-preflight.ts';
 import { perfLoginUrl } from './lib/perf-login-url.ts';
@@ -119,8 +119,9 @@ async function run(s: PerfScenario, frames: number): Promise<number> {
   closeOwnPageWithBrowser(browser, page);
   try {
     const pp = { evaluate: (js: string) => page.evaluate(js), waitForTimeout: (ms: number) => page.waitForTimeout(ms) };
-    const { arrived, report, realmError } = await gotoScenarioTask(pp, s, { spawn: false });
-    if (!arrived || !report) { console.error(`[perf-drawcall-probe] ${s.name}: ${realmError ?? 'the teleport never reached its target'}`); return 3; }
+    const went = await gotoScenarioTask(pp, s, { spawn: false });
+    const { arrived, report } = went;
+    if (!arrived || !report) { console.error(`[perf-drawcall-probe] ${s.name}: ${gotoFailureText(went)}`); return 3; }
     await page.evaluate(installCensusJs());
     const want = frames + 2; // the first two frames after installing are warm-up and dropped
     for (let i = 0; i < 200 && (await page.evaluate(censusCountJs()) as number) < want; i++) await page.waitForTimeout(50);

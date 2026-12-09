@@ -28,7 +28,7 @@ import { DEFAULT_RUNS_DIR, defaultDeps, preflightPortsFlag, type PerfAblateDeps 
 import { EXIT_PREFLIGHT_ERROR, EXIT_PREFLIGHT_SKIP, idleOverrideProblem, type PreflightResult } from './lib/perf-preflight.ts';
 import { formatRenderer, readRenderer } from './lib/perf-renderer.ts';
 import { CrowdSpawnError, CrowdTargetError } from './lib/crowd-spawn.ts';
-import type { PerfScenario } from './lib/perf-scenario.ts';
+import { gotoFailureText, type PerfScenario } from './lib/perf-scenario.ts';
 import {
   ARMS, COMPARISONS, EXIT_UNTRUSTED, INJ_MIN_PIXELS, FINISH_INSTALL_JS, INSTALL_TWIN_JS, SWITCH_COMPARISONS, UNINSTALL_TWIN_JS,
   armPngTask, diffPngTask, formatSampleRow, judgeRun, judgeSample, sampleTwinTask, type Arm, type SampleResult,
@@ -160,7 +160,7 @@ async function sessionBody(opts: TwinOptions, deps: PerfAblateDeps, scenario: Pe
     if (e instanceof CrowdSpawnError) { log(`[pixel-twin] ${scenario.name}: the spawn step failed: ${e.message}`); return EXIT_UNTRUSTED; }
     throw e;
   }
-  if (!went.arrived || !went.report) { log(`[pixel-twin] ${scenario.name}: ${went.realmError ? `the realm could not be entered: ${went.realmError}` : 'the teleport never reached its target'}`); return EXIT_UNTRUSTED; }
+  if (!went.arrived || !went.report) { log(`[pixel-twin] ${scenario.name}: ${gotoFailureText(went)}`); return EXIT_UNTRUSTED; }
   for (const c of went.report.checks.filter((x) => !x.ok)) log(`[pixel-twin] pin FAIL ${c.pin}: want ${JSON.stringify(c.want)} got ${JSON.stringify(c.got)}`);
   if (!went.report.held) { log(`[pixel-twin] ${scenario.name}: a pin did not hold`); return EXIT_UNTRUSTED; }
   const renderer = await readRenderer(page);

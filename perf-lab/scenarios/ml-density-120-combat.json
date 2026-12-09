@@ -1,0 +1,574 @@
+{
+  "schema": 1,
+  "name": "ml-density-120-combat",
+  "teleport": "@teleloc 0x15B3002E [131.68 140.6 20.28] 0.8642 0 0 0.5031",
+  "realm": 112,
+  "prep": [
+    "@god",
+    "@reload-realms",
+    "@attackable off"
+  ],
+  "heading": 299.59,
+  "pitch": 0,
+  "cameraDistance": 9.36,
+  "preset": "high",
+  "tier": {
+    "landscapeDrawDistance": 15,
+    "degradeDistance": 100,
+    "adaptiveDegrade": true,
+    "adaptiveDegradeBias": 1
+  },
+  "pins": {
+    "degmul": 1,
+    "renderAdapt": 0,
+    "timeOfDay": 0.8647,
+    "dayGroup": 14,
+    "skyEmitters": "hidden"
+  },
+  "population": {
+    "mode": "live",
+    "fixed": [
+      {
+        "wcid": 1002840,
+        "offsets": [
+          {
+            "eastM": 4.94,
+            "northM": -5.57
+          },
+          {
+            "eastM": -19.71,
+            "northM": -21.77
+          },
+          {
+            "eastM": 8.92,
+            "northM": 0.88
+          },
+          {
+            "eastM": -13.64,
+            "northM": 9.93
+          },
+          {
+            "eastM": 34.99,
+            "northM": -33.67
+          },
+          {
+            "eastM": 8.42,
+            "northM": -11.42
+          },
+          {
+            "eastM": -12.85,
+            "northM": -5.76
+          },
+          {
+            "eastM": 25.07,
+            "northM": 24.51
+          },
+          {
+            "eastM": 14.06,
+            "northM": -0.53
+          },
+          {
+            "eastM": -3.48,
+            "northM": -13.52
+          },
+          {
+            "eastM": -35.33,
+            "northM": 38.43
+          },
+          {
+            "eastM": -8.96,
+            "northM": -14.38
+          },
+          {
+            "eastM": -7.59,
+            "northM": -18.33
+          },
+          {
+            "eastM": 26.05,
+            "northM": 11.2
+          },
+          {
+            "eastM": -16.2,
+            "northM": 11.26
+          }
+        ]
+      },
+      {
+        "wcid": 1002842,
+        "offsets": [
+          {
+            "eastM": 0,
+            "northM": -12.27
+          },
+          {
+            "eastM": 0,
+            "northM": -41.38
+          },
+          {
+            "eastM": 5.61,
+            "northM": -0.17
+          },
+          {
+            "eastM": 0.84,
+            "northM": 13.73
+          },
+          {
+            "eastM": -8.34,
+            "northM": 0.77
+          },
+          {
+            "eastM": 2.8,
+            "northM": 45.51
+          },
+          {
+            "eastM": -1.3,
+            "northM": -5.18
+          },
+          {
+            "eastM": 13.13,
+            "northM": -3.72
+          },
+          {
+            "eastM": -30.69,
+            "northM": 2.83
+          },
+          {
+            "eastM": 2.47,
+            "northM": 7.81
+          },
+          {
+            "eastM": -14.15,
+            "northM": 4.96
+          },
+          {
+            "eastM": -6.37,
+            "northM": -11.94
+          },
+          {
+            "eastM": -6.05,
+            "northM": -49.09
+          },
+          {
+            "eastM": 7.81,
+            "northM": 12.68
+          },
+          {
+            "eastM": 15.53,
+            "northM": -12.18
+          },
+          {
+            "eastM": 18.38,
+            "northM": -29.36
+          },
+          {
+            "eastM": -19.31,
+            "northM": 3.84
+          }
+        ]
+      },
+      {
+        "wcid": 1002843,
+        "offsets": [
+          {
+            "eastM": -8.47,
+            "northM": 5.57
+          },
+          {
+            "eastM": 9.51,
+            "northM": -7.14
+          },
+          {
+            "eastM": 35.86,
+            "northM": -5.54
+          },
+          {
+            "eastM": 7.14,
+            "northM": 6.98
+          },
+          {
+            "eastM": -10.86,
+            "northM": 11.81
+          },
+          {
+            "eastM": -8.9,
+            "northM": -7.69
+          },
+          {
+            "eastM": -40.08,
+            "northM": 8.73
+          },
+          {
+            "eastM": 2.77,
+            "northM": -3.41
+          },
+          {
+            "eastM": 7.83,
+            "northM": 17.94
+          },
+          {
+            "eastM": 44.83,
+            "northM": 26.2
+          }
+        ]
+      },
+      {
+        "wcid": 1002845,
+        "offsets": [
+          {
+            "eastM": 10.39,
+            "northM": 8.42
+          },
+          {
+            "eastM": -33.99,
+            "northM": 28.92
+          }
+        ]
+      },
+      {
+        "wcid": 1002846,
+        "offsets": [
+          {
+            "eastM": -4.42,
+            "northM": 6.19
+          },
+          {
+            "eastM": -5.72,
+            "northM": -22.84
+          },
+          {
+            "eastM": 13.77,
+            "northM": 8.05
+          },
+          {
+            "eastM": -3.6,
+            "northM": -1.82
+          },
+          {
+            "eastM": 5.58,
+            "northM": -11.95
+          },
+          {
+            "eastM": 43.57,
+            "northM": -12.33
+          },
+          {
+            "eastM": -5.35,
+            "northM": 13.56
+          },
+          {
+            "eastM": 11.04,
+            "northM": 3.23
+          },
+          {
+            "eastM": 9.15,
+            "northM": 28.93
+          },
+          {
+            "eastM": -0.91,
+            "northM": 3.51
+          },
+          {
+            "eastM": -12.75,
+            "northM": -2.88
+          },
+          {
+            "eastM": -46.39,
+            "northM": 16.26
+          },
+          {
+            "eastM": 16.92,
+            "northM": 0.65
+          },
+          {
+            "eastM": -2.95,
+            "northM": -16.59
+          },
+          {
+            "eastM": 11.31,
+            "northM": -12.1
+          },
+          {
+            "eastM": -12.9,
+            "northM": -33.49
+          },
+          {
+            "eastM": -14.16,
+            "northM": -8.43
+          },
+          {
+            "eastM": 2.14,
+            "northM": -16.17
+          },
+          {
+            "eastM": 48.62,
+            "northM": -20.47
+          },
+          {
+            "eastM": -16.16,
+            "northM": 1.34
+          },
+          {
+            "eastM": 4.73,
+            "northM": 15.41
+          },
+          {
+            "eastM": 16.92,
+            "northM": 36.98
+          },
+          {
+            "eastM": 13.97,
+            "northM": -7.85
+          },
+          {
+            "eastM": -10.59,
+            "northM": -11.9
+          },
+          {
+            "eastM": -2.33,
+            "northM": 16.67
+          },
+          {
+            "eastM": -20.53,
+            "northM": 10.16
+          },
+          {
+            "eastM": 2.05,
+            "northM": -8.14
+          },
+          {
+            "eastM": 5.05,
+            "northM": -19.27
+          },
+          {
+            "eastM": 3.38,
+            "northM": 19.41
+          },
+          {
+            "eastM": -18.91,
+            "northM": 34.77
+          },
+          {
+            "eastM": 18.15,
+            "northM": -7.4
+          },
+          {
+            "eastM": -11.62,
+            "northM": -15.91
+          }
+        ]
+      },
+      {
+        "wcid": 1003650,
+        "offsets": [
+          {
+            "eastM": -5.22,
+            "northM": 1.82
+          },
+          {
+            "eastM": -30.23,
+            "northM": -26.12
+          },
+          {
+            "eastM": 2.74,
+            "northM": 4.47
+          },
+          {
+            "eastM": -7.55,
+            "northM": 11.79
+          },
+          {
+            "eastM": 13.62,
+            "northM": -16.77
+          },
+          {
+            "eastM": -0.92,
+            "northM": 7.33
+          },
+          {
+            "eastM": -6.15,
+            "northM": -3.31
+          },
+          {
+            "eastM": -9.36,
+            "northM": -3.18
+          },
+          {
+            "eastM": 35.23,
+            "northM": 26.86
+          },
+          {
+            "eastM": 1.98,
+            "northM": 16.72
+          },
+          {
+            "eastM": 15.83,
+            "northM": -5.46
+          },
+          {
+            "eastM": -16.79,
+            "northM": 23.48
+          },
+          {
+            "eastM": -13.78,
+            "northM": -0.3
+          },
+          {
+            "eastM": -11.37,
+            "northM": -9.17
+          },
+          {
+            "eastM": -40.1,
+            "northM": -26.86
+          },
+          {
+            "eastM": 15.87,
+            "northM": 6.06
+          },
+          {
+            "eastM": 14.37,
+            "northM": 13.37
+          },
+          {
+            "eastM": 9.94,
+            "northM": -16.79
+          },
+          {
+            "eastM": -17.59,
+            "northM": 44.62
+          },
+          {
+            "eastM": -18.42,
+            "northM": -6.1
+          }
+        ]
+      },
+      {
+        "wcid": 1003652,
+        "offsets": [
+          {
+            "eastM": -16.14,
+            "northM": -2.53
+          },
+          {
+            "eastM": -21.16,
+            "northM": -39.66
+          },
+          {
+            "eastM": 6.22,
+            "northM": 3.65
+          },
+          {
+            "eastM": 8.08,
+            "northM": -13.99
+          },
+          {
+            "eastM": 25.9,
+            "northM": -14.86
+          },
+          {
+            "eastM": -8.45,
+            "northM": 14.38
+          },
+          {
+            "eastM": 5.55,
+            "northM": -15.66
+          },
+          {
+            "eastM": 25.61,
+            "northM": 41.61
+          },
+          {
+            "eastM": 14.41,
+            "northM": 3.34
+          },
+          {
+            "eastM": 12.27,
+            "northM": 11.76
+          },
+          {
+            "eastM": -29.63,
+            "northM": 19.51
+          },
+          {
+            "eastM": -15.88,
+            "northM": -5.54
+          },
+          {
+            "eastM": 16.79,
+            "northM": -2.57
+          },
+          {
+            "eastM": -30.19,
+            "northM": -42.93
+          },
+          {
+            "eastM": -6.06,
+            "northM": -15.77
+          },
+          {
+            "eastM": 7.62,
+            "northM": -4.18
+          },
+          {
+            "eastM": 32.25,
+            "northM": -24.19
+          },
+          {
+            "eastM": -5.59,
+            "northM": -6.42
+          },
+          {
+            "eastM": -3.29,
+            "northM": 11.07
+          },
+          {
+            "eastM": 13.9,
+            "northM": 17.39
+          },
+          {
+            "eastM": -10.53,
+            "northM": 8.43
+          },
+          {
+            "eastM": 0.56,
+            "northM": -19.44
+          },
+          {
+            "eastM": 18.61,
+            "northM": -39.84
+          },
+          {
+            "eastM": 19.63,
+            "northM": -3.52
+          }
+        ]
+      }
+    ],
+    "combat": true,
+    "expect": {
+      "radiusM": 60,
+      "byWcid": {
+        "1002840": 15,
+        "1002842": 17,
+        "1002843": 10,
+        "1002845": 2,
+        "1002846": 32,
+        "1003650": 20,
+        "1003652": 24
+      },
+      "tolerancePct": 10
+    }
+  },
+  "measure": {
+    "settleMs": 30000,
+    "secs": 20,
+    "throttle": 1,
+    "motion": "still"
+  },
+  "source": {
+    "capturedFrom": "local",
+    "buildId": "gen-ml-fight-replay",
+    "at": "2026-12-08T00:00:00.000Z"
+  },
+  "notes": "DENSITY COMBAT, realm 112: the ml-density-120 pack (120 pre-populated creatures, world content, nothing spawned) FIGHTING the character for the whole measurement. Generated by tools/gen-ml-fight-replay.ts (do not edit by hand). prep: @god FIRST (the character is never mortal and attackable amid the pack: survival: level 999, vitals about 94k, defence skills far above a monster's attack skill, so the character survives without acting; owner rule), then @reload-realms (the server only learns the density realms after it), then @attackable off (the character arrives unattackable). After the arrival goto sends @attackable on and the fight starts; settleMs 30000 gives the pack time to arrive. Static creatures wake only when the character is attackable inside their awareness range (about 8 m [rec: not read from the server]): 12 of the 120 spots are within 8 m of the character, 25 within 12 m, 1 within 4 m, and the combat gate needs at least 5 within 4 m at the end of every slice, so it holds only if the woken pack closes in: the first live run reads ablate.json combat.engaged. population.combat replaces perf-ablate's stationarity refusal with the combat gate; population.fixed gives it the planned size (expect total 120) and the members (matched to the planned spots at the start, followed by guid afterwards). The realm copy also carries realm 1's natural generator creatures, which fight too and are not counted: do not run it with --settle-population. Restore with perf-crowd-restore --crowd ml-density-120-combat --restore (nothing to delete; it sends @ungod, @attackable on and @telerealm 0). A combat number is NOT comparable with the standing ml-density-120. LOCAL server only."
+}

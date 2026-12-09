@@ -131,12 +131,15 @@ export async function runPrepTask(page: RealmPage, prep: readonly string[], log:
  * may not exist there, so `homeTeleport` (a full `@teleloc` command for a retail location) is sent afterwards, best effort and not verified. The chat tap is
  * removed on every path.
  */
-export async function restoreRealmTask(page: RealmPage, opts: { log?: (s: string) => void; homeTeleport?: string; switchTimeoutMs?: number; now?: () => number; /** Sent BEFORE `@attackable on`: what a combat scenario's prep changed beyond attackability (`@ungod`, combat-gate COMBAT_RESTORE). */ before?: readonly string[] } = {}): Promise<RealmReading> {
+export async function restoreRealmTask(page: RealmPage, opts: { log?: (s: string) => void; homeTeleport?: string; switchTimeoutMs?: number; now?: () => number; /** Sent AFTER the realm is confirmed, before `@attackable on` (which then also moves after the realm switch). */ afterRealm?: readonly string[]; /** Never send `@attackable on`. */ skipAttackable?: boolean; } = {}): Promise<RealmReading> {
   const log = opts.log ?? (() => undefined);
   try {
-    if (opts.before?.length) await runPrepTask(page, opts.before, log);
-    await runPrepTask(page, ['@attackable on'], log);
+    // `afterRealm` (a character that may stand amid an awake pack, a density combat scenario): leave the realm FIRST, still god and unattackable, then `afterRealm` (`@ungod`), then `@attackable on`.
+    // `skipAttackable`: a scenario whose own prep says `@attackable off` after `@god` follows (nothing may make the character attackable before that god).
+    if (!opts.afterRealm?.length && !opts.skipAttackable) await runPrepTask(page, ['@attackable on'], log);
     const r = await enterRealmTask(page, 0, { log, switchTimeoutMs: opts.switchTimeoutMs, now: opts.now });
+    if (opts.afterRealm?.length) await runPrepTask(page, opts.afterRealm, log);
+    if (opts.afterRealm?.length && !opts.skipAttackable) await runPrepTask(page, ['@attackable on'], log);
     if (opts.homeTeleport) { log(`[restore] ${opts.homeTeleport}`); await page.evaluate(sendJs(opts.homeTeleport)); await page.waitForTimeout(PREP_GAP_MS); }
     return r;
   } finally {

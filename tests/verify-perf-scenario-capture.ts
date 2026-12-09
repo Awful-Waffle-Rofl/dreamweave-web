@@ -373,7 +373,7 @@ describe('the boom pin at a negative pitch (F2)', () => {
     const dbg = { pinDayGroup: () => ({}), freezeTimeOfDay: () => ({}), setPlayerYaw: () => 0 };
     const w = { __ac: { cameraController: c, gfx: { setPreset: () => {} }, physicsScriptPlayer: { skyEmitters: [] } }, acDebug: dbg, location: { search: '' } };
     try { runInNewContext(applyPinsJs(s), { window: w, console }); } catch { /* the page fakes are partial: only the camera step matters here */ }
-    expect(c.cameraDistance).toBeGreaterThanOrEqual(14);
+    expect(Math.abs(c.cameraDistance - 14)).toBeLessThan(1e-6); // the exact zoom lands ON the boom
     expect(c.pitch).toBeCloseTo((-45 * Math.PI) / 180, 9);
   });
 });
@@ -446,7 +446,8 @@ describe('a boom retail could not reach at the captured pitch (F2 residual)', ()
     const near = { ...base, cameraDistance: 8, pitch: 0 };
     expect(cam(near, 6)).toMatchObject({ ok: false });
     expect('reason' in cam(near, 6)).toBe(false);
-    expect('reason' in cam(far, 14.7)).toBe(false); // held: no reason
+    expect('reason' in cam(far, 14.61)).toBe(false); // held (landed on the boom): no reason
+    expect(cam(far, 14.7).ok).toBe(false); // an overshoot fails too since the exact zoom lands on it
     expect('reason' in judgePins(far, { ...st(0), boom: null }).checks.find((c) => c.pin === 'cameraDistance')!).toBe(false); // unreadable boom: no reason
     expect(farLimitBoom(2)).toBe(farLimitBoom(Math.PI / 2 - 0.1)); // the pitch is clamped to the camera's limits, as the pin does
   });
