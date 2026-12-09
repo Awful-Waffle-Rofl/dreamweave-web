@@ -8,7 +8,7 @@ import { loadDomWindow } from './_harness/dom.js';
 import { qpDeps } from './_harness/questsPins.js';
 import type { TrackerQuest, TrackerStep } from '../packages/renderer/src/dreamweave/quests/questTracker.js';
 import type { TrackerState } from '../packages/renderer/src/dreamweave/quests/questTrackerStore.js';
-import { TRACKER_COMPLETE_TEXT, TRACKER_GUIDE_MISSING_TEXT, buildTrackerView } from '../packages/renderer/src/dreamweave/quests/questTrackerPanelModel.js';
+import { TRACKER_COMPLETE_TEXT, TRACKER_GUIDE_MISSING_TEXT, TRACKER_SEASON_CLOSED_TEXT, buildTrackerView } from '../packages/renderer/src/dreamweave/quests/questTrackerPanelModel.js';
 import {
   DONE_TIMEOUT_MS, QUESTS_PINS_ROOT_ID, QUEST_TOAST_ROOT_ID, STEP_MARK_TIMEOUT_MS, QuestsPinsPanel, type QuestsPinsDeps, type QuestsPinsInput,
 } from '../packages/renderer/src/dreamweave/quests/QuestsPinsPanel.js';
@@ -330,6 +330,16 @@ describe('Quests & Pins window DOM', () => {
     expect(root()!.textContent).toContain(TRACKER_COMPLETE_TEXT);
     expect(root()!.textContent).toContain(TRACKER_GUIDE_MISSING_TEXT);
     expect(btn(root()!, 'Source wiki')).not.toBeNull();
+  });
+  it('v5 SeasonClosed shows the NPCs-gone note in the HUD, and not on a complete quest', async () => {
+    const { panel, root } = await make();
+    panel.update(0, 1, 0, () => questView({ seasonClosed: true }, [step({ state: 'current' })]));
+    expect(root()!.textContent).toContain("Out of season: this quest's NPCs are gone until the event returns.");
+    expect(root()!.textContent).toContain(TRACKER_SEASON_CLOSED_TEXT);
+    panel.update(1000, 1, 0, () => questView({ seasonClosed: true, complete: true }, []));
+    expect(root()!.textContent).not.toContain(TRACKER_SEASON_CLOSED_TEXT);
+    panel.update(2000, 1, 0, () => questView({}, [step({ state: 'current' })]));
+    expect(root()!.textContent).not.toContain(TRACKER_SEASON_CLOSED_TEXT);
   });
   it('rebuilds once a second for a counting-down cooldown or moving pins, and redraws only when the result differs', async () => {
     const { panel, root } = await make();
