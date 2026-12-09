@@ -112,8 +112,12 @@
  *    A lost session also ends the run at once: the LoginComplete wait stops, the remaining stops are skipped, and the JSON is
  *    written from what was recorded. The window ends when the CPU profile stops (the page reads after it do not count).
  *    Another client logging into the same account does exactly this. tools/perf-compare.ts refuses a file marked invalid.
- * Exit 6: a teleport inside the 2 s turn-on window of an --autoplay run (the report is still written, marked invalid). Every run also records the WebGL
- * renderer string (JSON `renderer`, printed once after login).
+ * Exit 6: a teleport inside the 2 s turn-on window of ANY stop of an --autoplay run (the report is still written, marked invalid). A teleport marks
+ * `invalid` with `kind: 'teleport'` and `stops` (a session fault has no `kind`): the auto-play statistics stand over `statsWindow`, but the whole-phase sections
+ * (summaries, report, longTasks) include the part after the teleport, so perf-compare refuses the file. A LoginComplete time is the tool's clock (approximate,
+ * `clock` says so); a position jump wins when both exist. Per stop, spans are read at the end of that stop (the next turn-on clears the page's stores).
+ * Every run also records the WebGL renderer string (JSON `renderer`, printed once after login); that is one extra page.evaluate before the measured
+ * window in every run, the only other change to a run without --autoplay.
  * Exits (tools/lib/game-session.ts header): 75 = the account is held by another tool, 78 = the account is not
  * Developer / Admin (the line names the console command), 73 = the lock directory cannot be created, 64 = bad AC_ACCOUNT_WAIT.
  */
@@ -123,7 +127,7 @@ import type { Page } from 'playwright';
 import { REPO, adminCommand, enterWorld, gameUrl, sessionArgs, watchSessionEvents } from './lib/game-session.ts';
 import { profileArea } from './lib/profile-area.ts';
 import { formatRenderer, readRenderer, type RendererRecord } from './lib/perf-renderer.ts';
-import { parseAutoplayMode, parseZoneWait, zoneWaitDecision, type ZoneObservation, withAutoplayKeys, ribbonGraphShare, ribbonStepShare, routinePartStats, runFlags, spanStats, spansOverlapping, longEntriesIn, selectFrameGaps, frameStats, detectTeleport, teleportVerdict, turnOnSet, TURN_ON_WINDOW_MS, LONG_TASK_MIN_MS, RIBBON_GRAPH_THRESHOLD_MS, type ApFrameRow, type ApMeasure } from './lib/autoplay-probe-lib.ts';
+import { parseAutoplayMode, parseZoneWait, zoneWaitDecision, type ZoneObservation, assembleHitchReport, buildAutoplayReport, invalidMessage, teleportRunVerdict, runFlags, RIBBON_GRAPH_THRESHOLD_MS, type ApMeasure } from './lib/autoplay-probe-lib.ts';
 import { CONTENT_SIZE_JS, FIRST_DRAW_UPLOADS_JS, HITCH_PROBE_PAGE_SCRIPTS, INVALID_RUN_EXIT, classifySession, firstFatalSince, measureWindowOf, teleportWaitState, WARM_TIMELINE_JS, firstDrawInWindow, contentSizeInWindow, firstStateStart, overlapsContentRead, tagArg, timelineDropped, timelineInWindow, warmTimelineSummary, type ContentSize, type ContentSizeSample, type WarmTimelineDump } from './lib/perf-measure-lib.ts';
 import { PORTAL_TUNNEL_FRAMES_JS, RENDERER_WARMUP_JS, STALL_PROBE_JS, compileTraceInWindow, numericStats, phaseWindow, stateDurations, throttleUsageError, warmupDelta, coverSplit, coveredCadence, localTargetError, longFrameStates, normalizeTunnelFrames, chooseProfileClock, mapProfileSamples, phaseAt, profileTimeToPage, stateRecordOf, tagLongFrame, tunnelCadence, type PhaseChange, type RafRecord, type StateRecord, type WarmupSample } from './lib/perf-measure-lib.ts';
 
@@ -260,6 +264,8 @@ type FirstDrawDump = { frames: Array<{ t: number; textures: number; geometries: 
 interface ArriveCapture { stop: string; phase: string; t0: number; t1: number; warmBefore: WarmupSample | null; warmAfter: WarmupSample | null; compileFrames: Array<{ at: number }> | null; afterProbeMs: number | null; timeline: WarmTimelineDump | null; contentAfter: ContentSize | null; firstDraw: FirstDrawDump | null }
 const arriveCaptures: ArriveCapture[] = [];
 /** `--autoplay`: one entry per stop, written when auto-play was turned on (page clock). */
+/** `--autoplay`: each stop's `ap:*` measures and dropped counts, read at the end of that stop (the next turn-on resets the page's stores). */
+const apByStop = new Map<string, { measures: ApMeasure[]; dropped: Record<string, number> }>();
 const autoplayRuns: Array<{ stop: string; mode: 'patrol' | 'fight'; attack: boolean; nav: boolean; turnOnAt: number; turnOnCallMs: number; phase: string }> = [];
 async function captureArrive(stop: string, run: () => Promise<void>): Promise<void> {
   const warmBefore = await page.evaluate(RENDERER_WARMUP_JS) as WarmupSample | null;
@@ -339,6 +345,11 @@ for (const stop of STOPS) {
           if (THROTTLE > 1) await cdp.send('Emulation.setCPUThrottlingRate', { rate: 1 }).catch(() => {});
         }
       });
+      // This stop's span entries, read before the next stop's turn-on clears them from the page (apSpans.reset); the read lands outside the autoplay window.
+      apByStop.set(stop, {
+        measures: await page.evaluate(`performance.getEntriesByType('measure').filter((e) => e.name.startsWith('ap:')).map((e) => ({ name: e.name, start: e.startTime, dur: e.duration }))`) as ApMeasure[],
+        dropped: await page.evaluate('window.__ac.apSpans ? window.__ac.apSpans.dropped() : {}') as Record<string, number>,
+      });
       continue;
     }
     await timed(`${stop}:steady`, async () => {
@@ -398,10 +409,6 @@ const lt0 = await page.evaluate('window.__lt') as Array<{ phase: string; start: 
 const phaseChanges = await page.evaluate('window.__phaseChanges') as PhaseChange[];
 const frames0 = await page.evaluate('window.__frames') as Array<{ phase: string; t: number; d: number }>;
 const fps = await page.evaluate('window.__fp') as Array<{ phase: string; t: number; ms: number[]; routine?: number[]; ap?: number[] }>;
-// `--autoplay`: every ap:* performance.measure the page recorded (page clock), read before the browser closes.
-const apMeasures = AUTOPLAY ? await page.evaluate(`performance.getEntriesByType('measure').filter((e) => e.name.startsWith('ap:')).map((e) => ({ name: e.name, start: e.startTime, dur: e.duration }))`) as ApMeasure[] : [];
-/** Measures the page did not store because a span hit its cap (apSpans.ts AP_MEASURE_CAP); the sums still counted them. */
-const apDropped = AUTOPLAY ? await page.evaluate('window.__ac.apSpans ? window.__ac.apSpans.dropped() : {}') as Record<string, number> : {};
 const pos = await page.evaluate('window.__pos') as Array<{ phase: string; t: number; x: number; z: number }>;
 const stateFr = await page.evaluate('window.__fr') as RafRecord[];
 const contentSamples = await page.evaluate('window.__cs || null') as ContentSizeSample[] | null;
@@ -500,55 +507,33 @@ if (RUN_SECS > 0) {
 }
 
 // `--autoplay`: the turn-on set, the ap:* span stats, the routine parts per frame and the ribbon + graph share, per stop (tools/lib/autoplay-probe-lib.ts).
-const autoplayReports = autoplayRuns.map((run) => {
-  const w = phaseTimes.get(run.phase) ?? { t0: run.turnOnAt, t1: run.turnOnAt };
-  // A teleport during the phase (a second LoginComplete, or a position jump no run can make): every statistic below is cut to the window BEFORE it.
-  const teleport = detectTeleport({ turnOnAt: run.turnOnAt, phaseEnd: w.t1, loginCompleteTimes: sessionEvents.filter((e) => e.kind === 'login-complete').map((e) => e.t), positions: pos.filter((q) => q.phase === run.phase) });
-  const end = teleport ? Math.min(w.t1, teleport.at) : w.t1;
-  const statsWindowMs = Math.max(0, end - run.turnOnAt);
-  const rows: ApFrameRow[] = fps.filter((f) => f.phase === run.phase && f.t <= end).map((f) => ({ routine: f.routine ?? [], ap: f.ap ?? [] }));
-  const rel = (t: number): number => Math.round(t - run.turnOnAt);
-  const spanList = (start: number, dur: number) => spansOverlapping(apMeasures, start, dur, run.turnOnAt);
-  const turnOnWindowMs = Math.min(TURN_ON_WINDOW_MS, statsWindowMs);
-  const tasks = turnOnSet(lt0, run.turnOnAt, turnOnWindowMs).map((e) => ({ start: Math.round(e.start), afterTurnOnMs: rel(e.start), beginsBefore: e.beginsBefore, dur: Math.round(e.dur), spans: spanList(e.start, e.dur) }));
-  const loafs = turnOnSet(loaf0, run.turnOnAt, turnOnWindowMs).map((e) => ({ start: Math.round(e.start), afterTurnOnMs: rel(e.start), beginsBefore: e.beginsBefore, dur: Math.round(e.dur), blockingMs: Math.round(e.block), spans: spanList(e.start, e.dur) }));
-  const bigTasks = longEntriesIn(lt0, w.t0, end).map((e) => ({ start: Math.round(e.start), afterTurnOnMs: rel(e.start), dur: Math.round(e.dur), spans: spanList(e.start, e.dur) }));
-  const spans = spanStats(apMeasures, w.t0, end);
-  const verdict = teleportVerdict(teleport, statsWindowMs);
-  return {
-    stop: run.stop, mode: run.mode, attack: run.attack, nav: run.nav, throttle: THROTTLE, turnOnAt: Math.round(run.turnOnAt), turnOnCallMs: Math.round(run.turnOnCallMs),
-    window: { start: Math.round(w.t0), end: Math.round(w.t1) },
-    teleport: teleport ? { ...teleport, at: Math.round(teleport.at), afterTurnOnMs: Math.round(teleport.afterTurnOnMs), reason: verdict?.reason ?? null, exit: verdict?.exit ?? 0 } : null,
-    statsWindow: { start: Math.round(w.t0), end: Math.round(end), afterTurnOnMs: Math.round(statsWindowMs), cutAtTeleport: teleport !== null },
-    turnOn: { windowMs: TURN_ON_WINDOW_MS, shownWindowMs: Math.round(turnOnWindowMs), longTasks: tasks, longAnimationFrames: loafs },
-    longTasksOver50: { minMs: LONG_TASK_MIN_MS, tasks: bigTasks },
-    spans,
-    tourTotalMs: spans['ap:tour'].totalMs,
-    frameStats: { source: 'rAF gaps of the autoplay phase (the interval between animation frames, page clock)', ...frameStats(selectFrameGaps(frames0.filter((f) => f.phase === run.phase), w.t0, end)) },
-    routineParts: routinePartStats(rows),
-    ribbonGraph: { thresholdMs: RIBBON_GRAPH_THRESHOLD_MS, ...ribbonGraphShare(rows) },
-    ribbonStepAlone: { thresholdMs: RIBBON_GRAPH_THRESHOLD_MS, ...ribbonStepShare(rows) },
-    droppedMeasures: apDropped,
-    spanStatsNote: Object.values(apDropped).some((n) => n > 0) ? 'span percentiles are over the FIRST samples of each span that hit the cap (droppedMeasures); the frame sums and the share lines are complete' : null,
-    frameRows: rows.length,
-    framesWithoutApSums: rows.filter((r) => r.ap.length === 0).length,
-  };
-});
-// A teleport marks the run invalid (the report is still written). A session fault (classifySession) keeps its own reason and exit 4; otherwise the first teleport
-// gives the reason, and the exit is 6 for one inside the turn-on window and 0 for one after it.
-const teleportRun = autoplayReports.find((a) => a.teleport);
-const invalid = sessionInvalid ?? (teleportRun?.teleport?.reason ? { reason: teleportRun.teleport.reason } : null);
+const autoplayReports = autoplayRuns.map((run) => buildAutoplayReport({
+  run, throttle: THROTTLE, window: phaseTimes.get(run.phase) ? { t0: phaseTimes.get(run.phase)!.t0, t1: phaseTimes.get(run.phase)!.t1 } : { t0: run.turnOnAt, t1: run.turnOnAt },
+  longTasks: lt0, loafs: loaf0, frames: frames0, fps, measures: apByStop.get(run.stop)?.measures ?? [], dropped: apByStop.get(run.stop)?.dropped ?? {},
+  loginCompleteTimes: sessionEvents.filter((e) => e.kind === 'login-complete').map((e) => e.t), positions: pos,
+}));
+// A teleport marks the run invalid with kind 'teleport' (the report is still written). A session fault (classifySession) keeps its own reason and exit 4; otherwise
+// every teleporting stop is named, and the exit is 6 if ANY stop's teleport is inside its turn-on window, else 0.
+const teleportVerdictRun = teleportRunVerdict(autoplayReports);
+const invalid = sessionInvalid ?? (teleportVerdictRun ? { reason: teleportVerdictRun.reason, kind: teleportVerdictRun.kind, stops: teleportVerdictRun.stops } : null);
+for (const a of autoplayReports) if (a.teleportStatus === 'unknown') console.warn(`[hitch-probe] WARNING: ${a.stop}: no position samples in the auto-play phase, so a teleport could not be checked (teleport status unknown); only LoginComplete events were looked at.`);
 const f1 = (v: number | null): string => (v === null ? '-' : v.toFixed(2));
 for (const a of autoplayReports) {
   console.log(`\n##### auto-play ${a.mode} at ${a.stop} @${a.throttle}x: turned on at ${a.turnOnAt} ms (the call took ${a.turnOnCallMs} ms), ${a.frameRows} frame rows${a.framesWithoutApSums ? `, ${a.framesWithoutApSums} without ap sums (page not ?diag=1?)` : ''}`);
   console.log(`  turn-on set (overlaps the ${a.turnOn.windowMs} ms after turn-on): ${a.turnOn.longTasks.length} long tasks, ${a.turnOn.longAnimationFrames.length} long animation frames`);
-  const topSpans = (l: Array<{ name: string; dur: number; overlapMs: number }>): string => (l.length ? `  spans: ${l.slice(0, 3).map((x) => `${x.name} ${x.dur} ms (overlap ${x.overlapMs})`).join(', ')}${l.length > 3 ? `, +${l.length - 3} more` : ''}` : '  spans: none');
-  for (const t of a.turnOn.longTasks) console.log(`    long task  +${String(t.afterTurnOnMs).padStart(5)} ms  ${t.dur} ms${t.beginsBefore ? '  (begins before turn-on: the call\'s own task)' : ''}${topSpans(t.spans)}`);
-  for (const t of a.turnOn.longAnimationFrames) console.log(`    LoAF       +${String(t.afterTurnOnMs).padStart(5)} ms  ${t.dur} ms (blocking ${t.blockingMs})${t.beginsBefore ? '  (begins before turn-on: the call\'s own task)' : ''}${topSpans(t.spans)}`);
+  const topSpans = (e: { spans: Array<{ name: string; dur: number; overlapMs: number }>; spansMayBeMissing: string[] }): string => {
+    const l = e.spans;
+    const miss = e.spansMayBeMissing.length ? ` [${e.spansMayBeMissing.join(', ')} hit the page cap: may be missing]` : '';
+    return (l.length ? `  spans: ${l.slice(0, 3).map((x) => `${x.name} ${x.dur} ms (overlap ${x.overlapMs})`).join(', ')}${l.length > 3 ? `, +${l.length - 3} more` : ''}` : '  spans: none') + miss;
+  };
+  for (const t of a.turnOn.longTasks) console.log(`    long task  +${String(t.afterTurnOnMs).padStart(5)} ms  ${t.dur} ms${t.beginsBefore ? '  (begins before turn-on: the call\'s own task)' : ''}${topSpans(t)}`);
+  for (const t of a.turnOn.longAnimationFrames) console.log(`    LoAF       +${String(t.afterTurnOnMs).padStart(5)} ms  ${t.dur} ms (blocking ${t.blockingMs})${t.beginsBefore ? '  (begins before turn-on: the call\'s own task)' : ''}${topSpans(t)}`);
   console.log(`  long tasks >= ${a.longTasksOver50.minMs} ms in the run (JSON longTasksOver50, with every overlapping span): ${a.longTasksOver50.tasks.length}`);
   console.log('  ap spans (ms per call):  count   p50   p95   p99   max   total ms');
   for (const [n, d] of Object.entries(a.spans)) console.log(`    ${n.padEnd(15)} ${String(d.count).padStart(8)} ${f1(d.p50).padStart(5)} ${f1(d.p95).padStart(5)} ${f1(d.p99).padStart(5)} ${f1(d.max).padStart(5)} ${f1(d.totalMs).padStart(10)}`);
-  console.log(`  ap:tour total (sum of slice durations): ${f1(a.tourTotalMs)} ms`);
+  console.log(`  ap:tour total (sum of slice durations): ${f1(a.tourTotalMs)} ms (${f1(a.perSecond.tourTotalMsPerSec)} ms/s over the ${(a.statsWindow.lengthMs / 1000).toFixed(1)} s window)`);
+  console.log(`  per second over the ${(a.statsWindow.lengthMs / 1000).toFixed(1)} s window: span ms/s ${JSON.stringify(Object.fromEntries(Object.entries(a.perSecond.spanTotalMsPerSec).filter(([, v]) => v)))}, frames over 50 ms ${a.perSecond.over50msPerSec}/s, over 100 ms ${a.perSecond.over100msPerSec}/s`);
+  console.log(`  teleport check: ${a.teleportStatus}; ${a.teleportCheck.positionSamples} position samples (largest gap ${a.teleportCheck.maxSampleGapMs ?? '-'} ms), ${a.teleportCheck.loginCompleteEvents} LoginComplete events${a.teleport && a.teleport.clock === 'tool-wall-approximate' ? '; the time is from the tool clock (approximate, includes event delivery latency)' : ''}`);
   const fs = a.frameStats;
   console.log(`  frames (rAF gaps over ${a.statsWindow.afterTurnOnMs} ms): ${fs.rafGapMs.count}, p50 ${f1(fs.rafGapMs.p50)} p95 ${f1(fs.rafGapMs.p95)} p99 ${f1(fs.rafGapMs.p99)} max ${f1(fs.rafGapMs.max)} ms; over 50 ms: ${fs.over50ms}, over 100 ms: ${fs.over100ms}`);
   if (a.teleport) console.log(`  TELEPORT (${a.teleport.kind}) at +${a.teleport.afterTurnOnMs} ms after turn-on${a.teleport.inTurnOnWindow ? ' (INSIDE the turn-on window)' : ''}: every auto-play statistic above covers only the first ${a.statsWindow.afterTurnOnMs} ms`);
@@ -630,10 +615,10 @@ for (const [k, v] of Object.entries(arriveCadence)) console.log(`  ${k.padEnd(22
 console.log('\nlong frames per phase (>= ' + MIN_MS + ' ms):'); for (const [k, v] of perPhase) console.log(`  ${k.padEnd(22)} ${v.n}  max ${Math.round(v.max)} ms`);
 mkdirSync(resolve(REPO, 'verification/perf'), { recursive: true });
 const file = resolve(REPO, `verification/perf/hitch-${new Date().toISOString().replace(/[:.]/g, '-')}${TAG ? '-' + TAG : ''}.json`);
-writeFileSync(file, JSON.stringify(withAutoplayKeys({ startedAt: STARTED_AT, renderer: rendererRecord, invalid, measureWindow: { start: new Date(measureStartWall).toISOString(), end: new Date(measureEndWall).toISOString() }, sessionEvents, loginCompleteTimeouts, phaseAttribution: 'start', frameAttribution: { rafGaps: 'start', frameStepPhases: 'end', positions: 'sample' }, profileMapping: clock.mapping, profileClockOffsetMs: +clock.offsetMs.toFixed(3), endTimeInBracket: clock.endTimeInBracket, profileSamplesClamped, profilerStartMs: +profilerStartMs.toFixed(1), settleMs: PROFILER_SETTLE_MS, startBracket: { t0Page, t1Page }, stopBracket, profileStartAnchorDeltaMs: +profileStartAnchorDeltaMs.toFixed(1), phaseChanges, stops: STOPS, minMs: MIN_MS, run: RUN_SECS, steady: STEADY_SECS, yaw: YAW_DEG, throttle: THROTTLE, drawDistance: DRAW_DISTANCE, pinAdapt: PIN_ADAPT, eval: EVAL ?? null, url: pageUrl, summaries, arrive, arriveCadence, arriveCoveredCadence, coverSplit: { all: coverSplit(report), perPhase: Object.fromEntries([...new Set(report.map((r) => r.phaseAtStart))].map((p) => [p, coverSplit(report.filter((r) => r.phaseAtStart === p))])) }, path: pos.filter((q, i) => i % 4 === 0).map((q) => ({ phase: q.phase, t: Math.round(q.t), x: Math.round(q.x), z: Math.round(q.z) })), longTasks: lt.map((e) => ({ phase: e.phase, phaseAtStart: e.phaseAtStart, start: Math.round(e.start), dur: Math.round(e.dur) })), report, progs }, AUTOPLAY, autoplayReports), null, 1) + '\n');
+writeFileSync(file, JSON.stringify(assembleHitchReport({ startedAt: STARTED_AT, renderer: rendererRecord, invalid, measureWindow: { start: new Date(measureStartWall).toISOString(), end: new Date(measureEndWall).toISOString() }, sessionEvents, loginCompleteTimeouts, phaseAttribution: 'start', frameAttribution: { rafGaps: 'start', frameStepPhases: 'end', positions: 'sample' }, profileMapping: clock.mapping, profileClockOffsetMs: +clock.offsetMs.toFixed(3), endTimeInBracket: clock.endTimeInBracket, profileSamplesClamped, profilerStartMs: +profilerStartMs.toFixed(1), settleMs: PROFILER_SETTLE_MS, startBracket: { t0Page, t1Page }, stopBracket, profileStartAnchorDeltaMs: +profileStartAnchorDeltaMs.toFixed(1), phaseChanges, stops: STOPS, minMs: MIN_MS, run: RUN_SECS, steady: STEADY_SECS, yaw: YAW_DEG, throttle: THROTTLE, drawDistance: DRAW_DISTANCE, pinAdapt: PIN_ADAPT, eval: EVAL ?? null, url: pageUrl, summaries, arrive, arriveCadence, arriveCoveredCadence, coverSplit: { all: coverSplit(report), perPhase: Object.fromEntries([...new Set(report.map((r) => r.phaseAtStart))].map((p) => [p, coverSplit(report.filter((r) => r.phaseAtStart === p))])) }, path: pos.filter((q, i) => i % 4 === 0).map((q) => ({ phase: q.phase, t: Math.round(q.t), x: Math.round(q.x), z: Math.round(q.z) })), longTasks: lt.map((e) => ({ phase: e.phase, phaseAtStart: e.phaseAtStart, start: Math.round(e.start), dur: Math.round(e.dur) })), report, progs }, AUTOPLAY, autoplayReports), null, 1) + '\n');
 console.log('wrote', file);
 if (invalid) {
-  console.error(`[hitch-probe] INVALID RUN: ${invalid.reason} (${file}; not a measurement, rerun it on an account nothing else uses)`);
-  // A session fault exits 4 as before; a teleport exits 6 inside the turn-on window and 0 after it (the statistics before it stand).
-  process.exit(sessionInvalid ? INVALID_RUN_EXIT : (teleportRun?.teleport?.exit ?? 0));
+  console.error(`[hitch-probe] ${invalidMessage(invalid, file)}`);
+  // A session fault exits 4 as before; a teleport exits 6 if any stop's was inside its turn-on window and 0 otherwise (the statistics before it stand).
+  process.exit(sessionInvalid ? INVALID_RUN_EXIT : (teleportVerdictRun?.exit ?? 0));
 }

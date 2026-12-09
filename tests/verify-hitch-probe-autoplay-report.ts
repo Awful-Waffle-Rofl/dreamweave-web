@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { AP_SPAN_NAMES } from '../packages/renderer/src/dreamweave/autoplay/apSpans.js';
 import { ROUTINE_PHASES } from '../packages/renderer/src/telemetry/MainThreadCost.js';
 import { seriesOfFrames } from '../tools/lib/perf-ab-lib.js';
-import { detectTeleport, distStats, frameStats, longEntriesIn, selectFrameGaps, spansOverlapping, teleportJumpLimitM, teleportVerdict, TELEPORT_IN_WINDOW_EXIT, TELEPORT_JUMP_BASE_M, MAX_RUN_SPEED_MPS, parseAutoplayMode, parseZoneWait, zoneWaitDecision, ZONE_REFUSED_EXIT, ZONE_UNANSWERED_EXIT, withAutoplayKeys, percentile, ribbonGraphShare, ribbonStepShare, routinePartStats, runFlags, spanStats, turnOnSet } from '../tools/lib/autoplay-probe-lib.js';
+import { assembleHitchReport, buildAutoplayReport, invalidMessage, positionCheck, spansMayBeMissing, teleportRunVerdict, type AutoplayReportInput, type HitchReportBase, detectTeleport, distStats, frameStats, longEntriesIn, selectFrameGaps, spansOverlapping, teleportJumpLimitM, teleportVerdict, TELEPORT_IN_WINDOW_EXIT, TELEPORT_JUMP_BASE_M, MAX_RUN_SPEED_MPS, parseAutoplayMode, parseZoneWait, zoneWaitDecision, ZONE_REFUSED_EXIT, ZONE_UNANSWERED_EXIT, withAutoplayKeys, percentile, ribbonGraphShare, ribbonStepShare, routinePartStats, runFlags, spanStats, turnOnSet } from '../tools/lib/autoplay-probe-lib.js';
 
 const ap = (o: Partial<Record<(typeof AP_SPAN_NAMES)[number], number>>): number[] => AP_SPAN_NAMES.map((n) => o[n] ?? 0);
 const routine = (o: Partial<Record<(typeof ROUTINE_PHASES)[number], number>>): number[] => ROUTINE_PHASES.map((n) => o[n] ?? 0);
@@ -95,9 +95,7 @@ describe('hitch-probe autoplay report', () => {
   });
 
   it('withAutoplayKeys: a run without --autoplay keeps exactly the base key list; with a mode it adds autoplayMode and autoplay only', () => {
-    // The base key list of a no-autoplay report. `renderer` was added deliberately (the WebGL renderer string, every run): it is the ONE key a run without --autoplay gains.
-    const base = { startedAt: 'x', renderer: null, run: 60, summaries: [], report: [] };
-    expect(Object.keys(base)).toEqual(['startedAt', 'renderer', 'run', 'summaries', 'report']);
+    const base = { startedAt: 'x', run: 60, summaries: [], report: [] };
     expect(Object.keys(withAutoplayKeys(base, null, []))).toEqual(Object.keys(base));
     expect(Object.keys(withAutoplayKeys(base, 'fight', [{ a: 1 }]))).toEqual([...Object.keys(base), 'autoplayMode', 'autoplay']);
     expect(withAutoplayKeys(base, 'patrol', [])).toMatchObject({ autoplayMode: 'patrol', autoplay: [] });
@@ -193,9 +191,11 @@ describe('hitch-probe autoplay report', () => {
     expect(lc(3000)).toMatchObject({ afterTurnOnMs: 2000, inTurnOnWindow: true }); // exactly 2 s after turn-on
     expect(lc(3000.1)).toMatchObject({ inTurnOnWindow: false });
     expect(lc(1000.1)).toMatchObject({ inTurnOnWindow: true });
-    // a jump at 3000 (last good sample) is earlier than a LoginComplete at 4000
+    // both signals: the position jump wins (a page-clock time), even when the LoginComplete time is the earlier one; the LoginComplete is labelled approximate
     const both = detectTeleport({ turnOnAt: 1000, phaseEnd: 9000, loginCompleteTimes: [4000], positions: [{ t: 3000, x: 0, z: 0 }, { t: 3500, x: 5000, z: 0 }] });
-    expect(both).toMatchObject({ kind: 'position-jump', at: 3000 });
+    expect(both).toMatchObject({ kind: 'position-jump', at: 3000, clock: 'page' });
+    expect(detectTeleport({ turnOnAt: 1000, phaseEnd: 9000, loginCompleteTimes: [2000], positions: [{ t: 3000, x: 0, z: 0 }, { t: 3500, x: 5000, z: 0 }] })).toMatchObject({ kind: 'position-jump', at: 3000 });
+    expect(detectTeleport({ turnOnAt: 1000, phaseEnd: 9000, loginCompleteTimes: [4000, 3000], positions: [] })).toMatchObject({ kind: 'login-complete', at: 3000, clock: 'tool-wall-approximate' }); // no jump: the earliest LoginComplete
     // the jump that happened between two samples both before the turn-on is not this run's
     expect(detectTeleport({ turnOnAt: 1000, phaseEnd: 9000, loginCompleteTimes: [], positions: [{ t: 100, x: 0, z: 0 }, { t: 600, x: 5000, z: 0 }] })).toBeNull();
     expect(detectTeleport({ turnOnAt: 1000, phaseEnd: 9000, loginCompleteTimes: [], positions: [] })).toBeNull();
@@ -220,6 +220,123 @@ describe('hitch-probe autoplay report', () => {
     expect(jump?.exit).toBe(0);
     expect(TELEPORT_IN_WINDOW_EXIT).toBe(6);
     expect(new Set([TELEPORT_IN_WINDOW_EXIT, 2, 3, 4, 5, 64, 73, 75, 78]).size).toBe(9);
+  });
+
+  it('spansOverlapping: an overlap that rounds to 0.0 ms is not a row; 0.1 ms is', () => {
+    expect(spansOverlapping([{ name: 'ap:graph', start: 99.96, dur: 0.08 }], 100, 50, 0)).toEqual([]); // overlap 0.04 rounds to 0.0
+    expect(spansOverlapping([{ name: 'ap:graph', start: 99.94, dur: 0.12 }], 100, 50, 0).map((o) => o.overlapMs)).toEqual([0.1]); // overlap 0.06 rounds to 0.1
+  });
+
+  it('spansMayBeMissing: a capped name whose last stored entry starts before the task end is flagged; an uncapped name, or a task ending before the last stored entry, is not', () => {
+    const m = [{ name: 'ap:graph', start: 100, dur: 5 }, { name: 'ap:graph', start: 200, dur: 5 }, { name: 'ap:lof', start: 10, dur: 1 }];
+    expect(spansMayBeMissing(m, { 'ap:graph': 7, 'ap:lof': 0 }, 300)).toEqual(['ap:graph']);
+    expect(spansMayBeMissing(m, { 'ap:graph': 7 }, 200)).toEqual([]); // the task ends exactly at the last stored start: the cap had not hit yet
+    expect(spansMayBeMissing(m, { 'ap:graph': 7 }, 200.1)).toEqual(['ap:graph']);
+    expect(spansMayBeMissing([], { 'ap:probe': 1 }, 50)).toEqual(['ap:probe']); // capped with nothing stored
+    expect(spansMayBeMissing(m, {}, 300)).toEqual([]);
+  });
+
+  it('positionCheck: the sample count and the largest gap (null below two samples)', () => {
+    expect(positionCheck([])).toEqual({ samples: 0, maxGapMs: null });
+    expect(positionCheck([{ t: 5 }])).toEqual({ samples: 1, maxGapMs: null });
+    expect(positionCheck([{ t: 1500 }, { t: 1000 }, { t: 3200 }])).toEqual({ samples: 3, maxGapMs: 1700 });
+  });
+
+  it('teleportRunVerdict: every teleporting stop is named; exit 6 when ANY stop is inside its turn-on window, in either order; none is null', () => {
+    const t = (stop: string, inWin: boolean | null) => ({ stop, teleport: inWin === null ? null : { inTurnOnWindow: inWin, reason: `r-${stop}` } });
+    expect(teleportRunVerdict([t('A', null), t('B', null)])).toBeNull();
+    expect(teleportRunVerdict([t('A', false), t('B', true)])).toMatchObject({ exit: 6, kind: 'teleport', stops: ['A', 'B'] });
+    expect(teleportRunVerdict([t('A', true), t('B', false)])?.exit).toBe(6);
+    expect(teleportRunVerdict([t('A', false), t('B', null)])).toMatchObject({ exit: 0, stops: ['A'] });
+    expect(teleportRunVerdict([t('A', false), t('B', false)])?.reason).toBe('A: r-A | B: r-B');
+  });
+
+  it('invalidMessage: a teleport says the route left through a portal and what still stands, with no rerun advice; a session fault keeps the rerun advice', () => {
+    const tp = invalidMessage({ reason: 'A: teleport during auto-play: x', kind: 'teleport' }, 'f.json');
+    expect(tp).toMatch(/Patrol route left the dungeon through a portal/);
+    expect(tp).toMatch(/only the window before it/);
+    expect(tp).not.toMatch(/rerun it on an account/);
+    expect(invalidMessage({ reason: 'session-ended at +3 s' }, 'f.json')).toMatch(/INVALID RUN: session-ended at \+3 s .*rerun it on an account nothing else uses/);
+  });
+
+  const reportInput = (over: Partial<AutoplayReportInput> = {}): AutoplayReportInput => {
+    const phase = 'S:autoplay';
+    // turn-on at 1000; the phase is [900, 31000]; the character walks (3 m / sample) every 500 ms and jumps 5000 m after the sample at 6000 (a cut at 6000, +5000 ms)
+    const positions = Array.from({ length: 60 }, (_, i) => ({ phase, t: 1000 + i * 500, x: 100 + i * 3 + (1000 + i * 500 > 6000 ? 5000 : 0), z: 0 }));
+    return {
+      run: { stop: 'S', mode: 'patrol', attack: false, nav: true, turnOnAt: 1000, turnOnCallMs: 40, phase }, throttle: 4, window: { t0: 900, t1: 31000 },
+      longTasks: [{ start: 990, dur: 300 }, { start: 3000, dur: 60 }, { start: 5990, dur: 80 }, { start: 8000, dur: 90 }, { start: 20000, dur: 70 }],
+      loafs: [{ start: 990, dur: 310, block: 250 }, { start: 8000, dur: 95, block: 40 }],
+      frames: [{ phase, t: 1100, d: 16 }, { phase, t: 1200, d: 60 }, { phase, t: 5000, d: 120 }, { phase, t: 9000, d: 200 }, { phase: 'other', t: 2000, d: 500 }],
+      fps: [{ phase, t: 1100, routine: [], ap: [3, 0, 0, 2, 0, 0] }, { phase, t: 5900, routine: [], ap: [0, 0, 0, 9, 0, 0] }, { phase, t: 6100, routine: [], ap: [0, 0, 0, 9, 0, 0] }, { phase: 'other', t: 100, routine: [], ap: [] }],
+      measures: [{ name: 'ap:graph', start: 1000, dur: 200 }, { name: 'ap:tour', start: 1000, dur: 10 }, { name: 'ap:tour', start: 3000, dur: 20 }, { name: 'ap:graph', start: 8010, dur: 50 }, { name: 'ap:lof', start: 20010, dur: 5 }],
+      dropped: {}, loginCompleteTimes: [200], positions, ...over,
+    };
+  };
+
+  it('buildAutoplayReport: a teleport cuts the turn-on set, the long-task list, the span stats, the frame gaps and the frame rows to the window before it', () => {
+    const r = buildAutoplayReport(reportInput());
+    expect(r.teleportStatus).toBe('detected');
+    expect(r.teleport).toMatchObject({ kind: 'position-jump', at: 6000, afterTurnOnMs: 5000, inTurnOnWindow: false, exit: 0 });
+    expect(r.statsWindow).toEqual({ start: 900, end: 6000, afterTurnOnMs: 5000, lengthMs: 5100, cutAtTeleport: true });
+    expect(r.turnOn.shownWindowMs).toBe(2000);
+    expect(r.turnOn.longTasks.map((t) => t.start)).toEqual([990, 3000]); // 3000 is exactly the 2 s window edge (inside); 8000 and 20000 are past the cut
+    expect(r.longTasksOver50.tasks.map((t) => t.start)).toEqual([990, 3000, 5990]); // the 5990 task starts before the cut
+    expect(r.spans['ap:graph']).toMatchObject({ count: 1, totalMs: 200 }); // the 8010 graph is after the cut
+    expect(r.spans['ap:lof'].count).toBe(0);
+    expect(r.tourTotalMs).toBe(30);
+    expect(r.frameStats.rafGapMs.count).toBe(3); // 1100, 1200, 5000 (9000 is after the cut; 'other' is another phase)
+    expect(r.frameStats).toMatchObject({ over50ms: 2, over100ms: 1 });
+    expect(r.frameRows).toBe(2); // fps rows at 1100 and 5900; 6100 is after the cut
+    expect(r.ribbonStepAlone).toMatchObject({ frames: 2, over: 1 });
+    expect(r.turnOn.longAnimationFrames.map((t) => t.start)).toEqual([990]);
+    expect(r.teleportCheck).toEqual({ positionSamples: 60, maxSampleGapMs: 500, loginCompleteEvents: 1 });
+    expect(r.turnOn.longTasks[0].spans.map((x) => x.name)).toEqual(['ap:graph', 'ap:tour']);
+  });
+
+  it('buildAutoplayReport: a teleport inside the turn-on window shrinks the shown turn-on window; a run with no teleport keeps every statistic and the full window', () => {
+    const early = buildAutoplayReport(reportInput({ positions: [{ phase: 'S:autoplay', t: 1000, x: 0, z: 0 }, { phase: 'S:autoplay', t: 1500, x: 0, z: 0 }, { phase: 'S:autoplay', t: 2000, x: 9999, z: 0 }] }));
+    expect(early.teleport).toMatchObject({ at: 1500, inTurnOnWindow: true });
+    expect(early.turnOn.shownWindowMs).toBe(500);
+    expect(early.spans['ap:tour'].count).toBe(1); // the 3000 slice is after the cut
+    const clean = buildAutoplayReport(reportInput({ positions: Array.from({ length: 5 }, (_, i) => ({ phase: 'S:autoplay', t: 1000 + i * 500, x: i * 3, z: 0 })), loginCompleteTimes: [] }));
+    expect(clean.teleport).toBeNull();
+    expect(clean.teleportStatus).toBe('none');
+    expect(clean.statsWindow).toMatchObject({ end: 31000, cutAtTeleport: false, lengthMs: 30100 });
+    expect(clean.longTasksOver50.tasks.length).toBe(5);
+    expect(clean.spans['ap:lof'].count).toBe(1);
+  });
+
+  it('buildAutoplayReport: no position samples is teleport status unknown (not none); a LoginComplete alone still detects', () => {
+    expect(buildAutoplayReport(reportInput({ positions: [], loginCompleteTimes: [] }))).toMatchObject({ teleportStatus: 'unknown', teleport: null, teleportCheck: { positionSamples: 0, maxSampleGapMs: null } });
+    expect(buildAutoplayReport(reportInput({ positions: [], loginCompleteTimes: [4000] }))).toMatchObject({ teleportStatus: 'detected', teleport: { kind: 'login-complete', clock: 'tool-wall-approximate' } });
+  });
+
+  it('buildAutoplayReport: each stop is built from its own measures (a stop never sees another stop\'s spans)', () => {
+    const a = buildAutoplayReport(reportInput({ positions: [], loginCompleteTimes: [] }));
+    const b = buildAutoplayReport(reportInput({ positions: [], loginCompleteTimes: [], measures: [] }));
+    expect(a.spans['ap:graph'].count).toBe(2);
+    expect(b.spans['ap:graph'].count).toBe(0);
+    expect(b.turnOn.longTasks[0].spans).toEqual([]);
+  });
+
+  it('buildAutoplayReport: rates over the window, and the may-be-missing marker per task', () => {
+    const r = buildAutoplayReport(reportInput({ positions: [], loginCompleteTimes: [], dropped: { 'ap:graph': 4 } }));
+    expect(r.perSecond.windowMs).toBe(30100);
+    expect(r.perSecond.spanTotalMsPerSec['ap:tour']).toBe(Math.round((30 / 30100) * 1e6) / 1000);
+    expect(r.perSecond.spanCallsPerSec['ap:graph']).toBe(Math.round((2 / 30100) * 1e6) / 1000);
+    expect(r.perSecond.over50msPerSec).toBe(Math.round((3 / 30100) * 1e6) / 1000); // 60, 120, 200
+    expect(r.turnOn.longTasks[0].spansMayBeMissing).toEqual([]); // this task ends (1290) before the last stored graph starts (8010): it was not capped yet
+    expect(r.longTasksOver50.tasks.find((t) => t.start === 20000)?.spansMayBeMissing).toEqual(['ap:graph']); // ends after the last stored graph: a graph here may have been dropped
+  });
+
+  it('assembleHitchReport: every base key is written, renderer among them, in file order; a run without --autoplay has exactly those keys', () => {
+    const keys = ['startedAt', 'renderer', 'invalid', 'measureWindow', 'sessionEvents', 'loginCompleteTimeouts', 'phaseAttribution', 'frameAttribution', 'profileMapping', 'profileClockOffsetMs', 'endTimeInBracket', 'profileSamplesClamped', 'profilerStartMs', 'settleMs', 'startBracket', 'stopBracket', 'profileStartAnchorDeltaMs', 'phaseChanges', 'stops', 'minMs', 'run', 'steady', 'yaw', 'throttle', 'drawDistance', 'pinAdapt', 'eval', 'url', 'summaries', 'arrive', 'arriveCadence', 'arriveCoveredCadence', 'coverSplit', 'path', 'longTasks', 'report', 'progs'];
+    const p = Object.fromEntries(keys.map((k) => [k, k === 'renderer' ? { gpu: 'ANGLE (test)' } : k === 'invalid' ? null : `v-${k}`])) as unknown as HitchReportBase;
+    const plain = assembleHitchReport(p, null, []);
+    expect(Object.keys(plain)).toEqual(keys); // the pin: dropping `renderer` (or any key) from the assembly fails here
+    expect((plain as unknown as Record<string, unknown>).renderer).toEqual({ gpu: 'ANGLE (test)' });
+    expect(Object.keys(assembleHitchReport(p, 'patrol', [{ a: 1 }]))).toEqual([...keys, 'autoplayMode', 'autoplay']);
   });
 
   it('zoneWaitDecision: every branch, including the boundary at exactly the limit', () => {
