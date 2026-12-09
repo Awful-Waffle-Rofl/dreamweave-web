@@ -315,3 +315,8 @@ export const SELECT_COPY = {
 
 /** The hand-off's two banners live in handoff.ts (so main.ts does not pull this file into the main bundle). */
 export { HANDOFF_COPY } from './handoff.js';
+
+/** The browser-zoom warning on the Start and Character select screens (owner-approved wording, 2026-12-08). */
+export const ZOOM_COPY = {
+  warning: 'Your browser zoom is not 100%, so game text will look blurry. Press Ctrl+0 (Cmd+0 on Mac) to reset it.',
+} as const;

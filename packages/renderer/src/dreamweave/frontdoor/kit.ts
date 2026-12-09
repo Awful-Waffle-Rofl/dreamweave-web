@@ -155,6 +155,7 @@ html #${FRONT_DOOR_ROOT_ID} button.dwfd-tip-btn:not(:disabled),html #${FRONT_DOO
 .dwfd-msg[data-kind="ok"]{background:var(--dw-ok-bg);border:1px solid var(--dw-ok-border);color:var(--dw-ok-text)}
 .dwfd-msg[data-kind="error"]{background:var(--dw-err-bg);border:1px solid var(--dw-err-border);color:var(--dw-err-text)}
 .dwfd-msg[data-kind="info"]{background:var(--dw-surface-2);color:var(--dw-text-2)}
+.dwfd-msg.dwfd-zoom-warning{margin:0 0 20px;max-width:640px}
 .dwfd-note{margin:0;font-size:13px;line-height:1.5;color:var(--dw-text-5)}
 
 /* progress */
