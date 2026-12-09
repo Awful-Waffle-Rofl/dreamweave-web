@@ -13,8 +13,9 @@ import { resolve } from 'path';
 import {
   VTI_MIN_DIST, VtiImage, VividTargetIndicatorView, colorizeRGBA, loadVtiImageDids,
   objectBoundingStatus, offscreenAngleDeg, offscreenImageForAngle, offscreenPosition,
-  onScreenPlacement, vtiFrame, vtiInContainer, vtiShowsSelection, type RgbaImage, type VtiCamera,
+  onScreenPlacement, vtiFrame, vtiFrameInViewport, vtiInContainer, vtiShowsSelection, type RgbaImage, type VtiCamera,
 } from '../packages/renderer/src/ui/VividTargetIndicator.js';
+import { HIT_INERT_ATTR } from '../packages/renderer/src/ui/DatTooltip.js';
 import { openDat } from './_harness/dat.js';
 
 describe('VividTargetIndicator::OnDraw on-screen placement', () => {
@@ -203,6 +204,99 @@ describe('VividTargetIndicatorView (DOM)', () => {
     view.update({ kind: 'hidden' }, { r: 1, g: 1, b: 1, a: 1 });
     expect(view.onScreen.style.display).toBe('none');
     expect(view.offScreen.style.display).toBe('none');
+  });
+});
+
+describe('vtiFrameInViewport - golden placements recorded from the inline code in main.ts before the extraction', () => {
+  // Viewport with a non-zero page offset: the left/top are added to every placement.
+  const vp = { left: 50, top: 30, width: 800, height: 600 };
+  const GOLDEN: Record<string, { c: [number, number, number]; r: number; frame: unknown }> = {
+    onscreen: { c: [1, 10, 0.5], r: 1, frame: { kind: 'onscreen', placement: { x: 438, y: 273, w: 104, h: 84 } } },
+    N: { c: [0, 1, 10], r: 1, frame: { kind: 'offscreen', image: 6, x: 438, y: 38 } },
+    NE: { c: [10, 1, 10], r: 1, frame: { kind: 'offscreen', image: 7, x: 737, y: 38 } },
+    E: { c: [10, 1, 0], r: 1, frame: { kind: 'offscreen', image: 9, x: 818, y: 318 } },
+    SE: { c: [10, 1, -10], r: 1, frame: { kind: 'offscreen', image: 12, x: 818, y: 598 } },
+    S: { c: [0, 1, -10], r: 1, frame: { kind: 'offscreen', image: 11, x: 438, y: 598 } },
+    SW: { c: [-10, 1, -10], r: 1, frame: { kind: 'offscreen', image: 10, x: 138, y: 598 } },
+    W: { c: [-10, 1, 0], r: 1, frame: { kind: 'offscreen', image: 8, x: 58, y: 318 } },
+    NW: { c: [-10, 1, 10], r: 1, frame: { kind: 'offscreen', image: 5, x: 58, y: 38 } },
+    // A sphere bigger than the view: every edge clamps to min_dist inside the viewport.
+    clamp: { c: [0, 10, 0], r: 20, frame: { kind: 'onscreen', placement: { x: 58, y: 38, w: 784, h: 584 } } },
+  };
+  for (const [name, g] of Object.entries(GOLDEN)) {
+    it(`${name}: same frame as the old inline composition`, () => {
+      expect(vtiFrameInViewport({ x: g.c[0], y: g.c[1], z: g.c[2] }, g.r, testCamera(), vp)).toEqual(g.frame);
+    });
+  }
+
+  it('the viewport offset is added once, to the right fields', () => {
+    const at0 = vtiFrameInViewport({ x: 1, y: 10, z: 0.5 }, 1, testCamera(), { ...vp, left: 0, top: 0 });
+    const at = vtiFrameInViewport({ x: 1, y: 10, z: 0.5 }, 1, testCamera(), vp);
+    expect(at0).toEqual({ kind: 'onscreen', placement: { x: 388, y: 243, w: 104, h: 84 } });
+    expect(at).toEqual({ kind: 'onscreen', placement: { x: 438, y: 273, w: 104, h: 84 } });
+  });
+});
+
+describe('VividTargetIndicatorView - write on change, inert marker, stacking', () => {
+  const src = (): RgbaImage => ({ width: 1, height: 1, data: new Uint8Array([255, 255, 255, 255]) });
+  const toUrl = () => 'data:x/1';
+  const white = { r: 1, g: 1, b: 1, a: 1 };
+  /** Counts the style-attribute mutations of the given elements. */
+  function watch(els: HTMLElement[]): { count: () => number } {
+    let n = 0;
+    const mo = new MutationObserver((recs) => { n += recs.length; });
+    for (const el of els) mo.observe(el, { attributes: true, attributeFilter: ['style'] });
+    return { count: () => { n += mo.takeRecords().length; return n; } };
+  }
+
+  it('two identical update() calls leave the second one writing nothing', async () => {
+    document.body.innerHTML = '';
+    const view = new VividTargetIndicatorView(document.body, '1', src, toUrl);
+    const on = { kind: 'onscreen' as const, placement: { x: 10, y: 20, w: 100, h: 50 } };
+    view.update(on, white);
+    const w = watch([view.onScreen, view.offScreen]);
+    await new Promise((r) => setTimeout(r, 0));
+    const base = w.count();
+    view.update({ kind: 'onscreen', placement: { ...on.placement } }, white);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(w.count()).toBe(base);
+    view.update({ kind: 'onscreen', placement: { x: 11, y: 20, w: 100, h: 50 } }, white);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(w.count()).toBe(base + 1);
+    expect(view.onScreen.style.left).toBe('11px');
+  });
+
+  it('the off-screen arrow also writes only on change, and hide/show round-trips write the display', async () => {
+    document.body.innerHTML = '';
+    const view = new VividTargetIndicatorView(document.body, '1', src, toUrl);
+    const off = { kind: 'offscreen' as const, image: VtiImage.OffscreenW, x: 8, y: 288 };
+    view.update(off, white);
+    const w = watch([view.onScreen, view.offScreen]);
+    await new Promise((r) => setTimeout(r, 0));
+    const base = w.count();
+    view.update({ ...off }, white);
+    view.update({ kind: 'hidden' }, white);
+    view.update({ kind: 'hidden' }, white);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(w.count()).toBe(base + 1);
+    expect(view.offScreen.style.display).toBe('none');
+    view.update(off, white);
+    expect(view.offScreen.style.display).toBe('block');
+    expect(view.offScreen.style.left).toBe('8px');
+    expect(view.offScreen.style.top).toBe('288px');
+  });
+
+  it('both elements carry the inert marker and keep their stacking and pointer-events', () => {
+    document.body.innerHTML = '';
+    const view = new VividTargetIndicatorView(document.body, '77', src, toUrl);
+    for (const el of [view.onScreen, view.offScreen]) {
+      expect(el.hasAttribute(HIT_INERT_ATTR)).toBe(true);
+      expect(el.style.zIndex).toBe('77');
+      expect(el.style.pointerEvents).toBe('none');
+      expect(el.style.position).toBe('fixed');
+    }
+    // the marker covers the corners only because they inherit pointer-events:none from the group
+    for (const c of view.corners) expect(c.style.pointerEvents).toBe('');
   });
 });
 

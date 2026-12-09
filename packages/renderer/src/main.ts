@@ -383,7 +383,8 @@ import { ACFontRenderer } from './ui/ACFontRenderer.js';
 import { AC_COLORS, type WorldDropSource, type ItemListDropTarget } from './ui/GameUI.js';
 import { placeInBackpackPendingIndex, itemListDropPendingIndex } from './inventory/PendingPackItem.js';
 import { RadarDotFeed, RadarVisibility, selectBlipColor, RADAR_RGBA_DEFAULT, radarIsIndoors, radarRangeFor, radarHeadingRadians, type RadarFeedContext } from './ui/RadarBlips.js';
-import { VividTargetIndicatorView, loadVtiImageDids, objectBoundingStatus, vtiFrame, vtiInContainer, vtiShowsSelection, type VtiCamera } from './ui/VividTargetIndicator.js';
+import { installCanvasViewport } from './scene/CanvasViewport.js';
+import { VividTargetIndicatorView, loadVtiImageDids, vtiFrameInViewport, vtiInContainer, vtiShowsSelection, type VtiCamera } from './ui/VividTargetIndicator.js';
 import { iconRgbaToDataURL } from './ui/ItemIconComposite.js';
 import { zLayer, ZLayer } from './ui/ZIndexRegistry.js';
 import { isMirroredCamera } from './scene/WorldMirror.js';
@@ -2459,8 +2460,16 @@ async function main() {
   };
 
   // No pointer lock — cursor stays visible (AC-style keyboard turning)
-  window.addEventListener('resize', () => sceneManager.resize(window.innerWidth, window.innerHeight));
-  sceneManager.resize(window.innerWidth, window.innerHeight);
+  // The 3D canvas's box, measured on events and never inside a frame (a per-frame getBoundingClientRect forces layout whenever
+  // the page was dirtied since the last read). The one resize listener resizes the scene first (the canvas takes its CSS size
+  // from renderer.setSize) and measures second; a ResizeObserver backs it up. See scene/CanvasViewport.ts.
+  const canvasViewport = installCanvasViewport({
+    win: window,
+    element: () => sceneManager.renderer?.domElement ?? null,
+    resizeScene: () => sceneManager.resize(window.innerWidth, window.innerHeight),
+    fallbackWidth: window.innerWidth, fallbackHeight: window.innerHeight,
+    ResizeObserverCtor: typeof ResizeObserver !== 'undefined' ? ResizeObserver : undefined,
+  }).viewport;
 
   // Texture/material pipeline
   // The world's textures, and the interface's (UITextureLoader, fonts,
@@ -5308,7 +5317,7 @@ async function main() {
   function hoverWorldAt(clientX: number, clientY: number, dragging: boolean): void {
     if (!gameStarted || !sceneManager.renderer) return;
 
-    const rect = sceneManager.renderer!.domElement.getBoundingClientRect();
+    const rect = canvasViewport;
     mouseNdc.x = ((clientX - rect.left) / rect.width) * 2 - 1;
     mouseNdc.y = -((clientY - rect.top) / rect.height) * 2 + 1;
     raycaster.setFromCamera(mouseNdc, sceneManager.camera);
@@ -7415,11 +7424,7 @@ async function main() {
     drawn.updateWorldMatrix(true, false);
     drawn.localToWorld(vtiCenter);
     const radius = sel ? sel.radius * drawn.getWorldScale(vtiScale).y : 0.1;
-    const rect = sceneManager.renderer.domElement.getBoundingClientRect();
-    const status = objectBoundingStatus(vtiCenter, radius, vtiCamera, rect.width, rect.height);
-    const frame = vtiFrame(status, rect.width, rect.height);
-    if (frame.kind === 'onscreen') { frame.placement.x += rect.left; frame.placement.y += rect.top; }
-    else if (frame.kind === 'offscreen') { frame.x += rect.left; frame.y += rect.top; }
+    const frame = vtiFrameInViewport(vtiCenter, radius, vtiCamera, canvasViewport);
     const fellowship = gameUI.fellowship;
     vtiBlipInputs.blipColor = obj.radarColor;
     vtiBlipInputs.objectDescFlags = obj.objectDescFlags ?? 0;
@@ -22224,15 +22229,6 @@ async function main() {
   // (outside the frame), and frame() is passed performance.now() too (the frame's `workStart`), never the rAF timestamp.
   if (isDreamWeave()) {
     const combatTmp = new THREE.Vector3(); // its own scratch: the nametag helpers' nametagTmp is not shared with this host
-    let combatViewport = { left: 0, top: 0, width: window.innerWidth, height: window.innerHeight };
-    const refreshCombatViewport = (): void => {
-      const el = sceneManager.renderer?.domElement;
-      if (!el) return;
-      const r = el.getBoundingClientRect();
-      combatViewport = { left: r.left, top: r.top, width: r.width, height: r.height };
-    };
-    refreshCombatViewport();
-    window.addEventListener('resize', refreshCombatViewport); // measured here, never inside frame()
     const combatSelfGuid = (): number => aceCharGuid ?? myPlayerGuid ?? 0;
     // Our own character is no ServerObject (see resolveDefaultScript): its height is its drawn model's. The parts are
     // rebuilt IN PLACE (the same playerModel instance) when its look or streamed files change, so the height is measured
@@ -22243,7 +22239,7 @@ async function main() {
     combatOverlay = new CombatOverlayWiring({
       document,
       camera: () => sceneManager.camera,
-      viewport: () => combatViewport,
+      viewport: () => canvasViewport,
       selfGuid: combatSelfGuid,
       selectedGuid: () => selectedObjectId(),
       isFirstPerson: () => cameraController.isFirstPerson,

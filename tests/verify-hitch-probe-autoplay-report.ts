@@ -324,6 +324,24 @@ describe('hitch-probe autoplay report', () => {
     expect(b.turnOn.longTasks[0].spans).toEqual([]);
   });
 
+  it('buildAutoplayReport: forced layout is summed per long animation frame and as a per-second rate over the window', () => {
+    const r = buildAutoplayReport(reportInput({
+      positions: [], loginCompleteTimes: [],
+      loafs: [{ start: 990, dur: 310, block: 250, forcedMs: 12.34 }, { start: 8000, dur: 95, block: 40, forcedMs: 3 }, { start: 8100, dur: 60, block: 10 }, { start: 99999, dur: 60, block: 10, forcedMs: 500 }],
+    }));
+    expect(r.turnOn.longAnimationFrames.map((l) => l.forcedMs)).toEqual([12.3]); // the turn-on set is the first 2 s only
+    // the frames starting inside the 900..31000 window: 12.34 + 3 (+ 0 for the one that reports none); the one at 99999 is outside
+    expect(r.perSecond.forcedLayoutMsPerSec).toBe(Math.round((15.34 / 30100) * 1e6) / 1000);
+    const none = buildAutoplayReport(reportInput({ positions: [], loginCompleteTimes: [] }));
+    // a browser without forcedStyleAndLayoutDuration: no frame carries the figure, so the rate is absent, never a false 0
+    expect(none.perSecond.forcedLayoutMsPerSec).toBeNull();
+    expect(none.turnOn.longAnimationFrames.every((l) => l.forcedMs === null)).toBe(true);
+    // a supporting browser with no long frame in the window reports a true 0
+    expect(buildAutoplayReport(reportInput({ positions: [], loginCompleteTimes: [], loafs: [] })).perSecond.forcedLayoutMsPerSec).toBe(0);
+    // a frame that reports 0 forced ms is a measured zero
+    expect(buildAutoplayReport(reportInput({ positions: [], loginCompleteTimes: [], loafs: [{ start: 990, dur: 310, block: 250, forcedMs: 0 }] })).perSecond.forcedLayoutMsPerSec).toBe(0);
+  });
+
   it('buildAutoplayReport: rates over the window, and the may-be-missing marker per task', () => {
     const r = buildAutoplayReport(reportInput({ positions: [], loginCompleteTimes: [], dropped: { 'ap:graph': 4 } }));
     expect(r.perSecond.windowMs).toBe(30100);
