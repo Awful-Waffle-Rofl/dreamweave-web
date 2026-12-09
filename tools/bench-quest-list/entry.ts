@@ -14,6 +14,7 @@ const make = (round: number): LogEntry[] => Array.from({ length: N }, (_, i): Lo
   reward: { status: 'derived', random: i % 3 === 0, varies: false, partial: false, lines: ['1,000 XP', 'A Sword of Testing', 'One of 3: A, B, C', 'Plus 5 pyreals'] },
   // Every 10th open row is Locked behind the quest before it (v4), so the bench also measures the reason walk and the dimmed rows.
   ...(i % 10 === 3 && i % 5 !== 0 ? { locked: true, requiresGuides: [`quest_${i - 1}`] } : {}),
+  categories: (1 << (i % 29)) >>> 0 | (i % 3 === 0 ? 1 << ((i * 7) % 29) : 0), // a spread of reward bits so the Rewards filter has rows to keep and drop
   giverName: 'Giver', group: i % 5 === 0 ? 'complete' : (i + round) % 11 === 0 ? 'progress' : 'notStarted',
 }));
 
@@ -25,13 +26,15 @@ const settle = async (): Promise<void> => { await frame(); await frame(); };
   const first: number[] = [];
   const search: number[] = [];
   const status: number[] = [];
+  const rewards: number[] = [];
+  const rewardsRows: number[] = [];
   const firstPaint: number[] = [];
   for (let run = 0; run < 10; run++) {
     document.body.innerHTML = '';
     let entries = make(0);
     const panel = new QuestLogPanel(document, document.body, {
       requestPage: () => true, track: () => {}, random: () => {}, requestList: () => true, playerLevel: () => 60,
-      loadPosition: () => null, savePosition: () => {}, isDisabled: () => false, loadPrefs: () => ({ tab: 'permanent', hideAbove: false, hideLocked: false }),
+      loadPosition: () => null, savePosition: () => {}, isDisabled: () => false, loadPrefs: () => ({ tab: 'permanent', hideAbove: false, hideLocked: false, rewardMask: 0 }),
     });
     panel.open();
     let rev = 1;
@@ -62,10 +65,17 @@ const settle = async (): Promise<void> => { await frame(); await frame(); };
     update();
     status.push(performance.now() - t0);
     await settle();
+    // The Rewards filter: open the popover, turn three chips on (each click redraws the list) and time the three clicks together, then the painted frame.
+    (document.querySelector('.dwql-rewards-btn') as HTMLElement).click();
+    t0 = performance.now();
+    for (const bit of [0, 5, 20]) (document.querySelector(`.dwql-rchip[data-bit="${bit}"]`) as HTMLElement).click();
+    rewards.push(performance.now() - t0);
+    rewardsRows.push(document.querySelectorAll('.dwql-row').length);
+    await settle();
   }
   return {
     rows: document.querySelectorAll('.dwql-row').length,
-    firstRenderMs: median(first), firstRenderPaintedMs: median(firstPaint), searchApplyMs: median(search), statusRefreshMs: median(status),
-    all: { first, firstPaint, search, status },
+    firstRenderMs: median(first), firstRenderPaintedMs: median(firstPaint), searchApplyMs: median(search), statusRefreshMs: median(status), rewardsThreeChipsMs: median(rewards), rewardsRowsAfter: median(rewardsRows),
+    all: { first, firstPaint, search, status, rewards },
   };
 };
