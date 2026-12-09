@@ -13,7 +13,7 @@ import { TIER_ROWS } from '../packages/renderer/src/dreamweave/gfx/qualityTiers.
 import { presetEffects } from '../packages/renderer/src/dreamweave/gfx/GfxSettings.ts';
 import { acHeadingFromQuaternion } from '../packages/renderer/src/scene/AcHeading.ts';
 import {
-  SCENARIO_DIR, SETS_FILE, applyPinsJs, applyPinsTask, gotoScenarioTask, judgePins, parseTeleport, readPinsJs, readPinsTask, listScenarioNames, loadScenario, loadSet, needsLocalOnly, parseScenario, readSets, quatForCompass,
+  SCENARIO_DIR, SETS_FILE, BOOM_RETRY_ATTEMPTS, BOOM_RETRY_INTERVAL_MS, applyPinsJs, boomShort, rezoomJs, applyPinsTask, gotoScenarioTask, judgePins, parseTeleport, readPinsJs, readPinsTask, listScenarioNames, loadScenario, loadSet, needsLocalOnly, parseScenario, readSets, quatForCompass,
   serializeScenario, telelocFor, validateScenario, yawForCompass, type PerfScenario, type PinState,
 } from '../tools/lib/perf-scenario.ts';
 import { crowdScenarioFiles } from '../tools/gen-crowd-scenarios.ts';
@@ -23,6 +23,7 @@ import { parseRestoreArgs, restorable, restoreGameUrl, restoreSession } from '..
 import { perfLoginUrl } from '../tools/lib/perf-login-url.ts';
 import { cmdCheck, cmdImport, cmdList } from '../tools/perf-scenario.ts';
 import { CrowdTargetError, SPAWN_FRONT_M, assertLocalCrowdTarget, godOwedPath, planSpawns, restoreOwedPath, scenarioOrigin, worldToCell } from '../tools/lib/crowd-spawn.ts';
+import { cameraZoomToJs } from '../tools/lib/camera-pins.ts';
 import { farLimitBoom } from '../packages/renderer/src/dreamweave/perf/cameraFarLimit.ts';
 import { RealmError, parseRealmLine, restoreRealmTask } from '../tools/lib/perf-realm.ts';
 
@@ -335,6 +336,83 @@ const pageFor = (w: Fake, onWait?: (ms: number) => void) => ({
 });
 const runApply = (s: PerfScenario, w: Fake): PinState => runInNewContext(applyPinsJs(s), ctx(w)) as PinState;
 const failed = (r: { checks: { pin: string; ok: boolean }[] }): string[] => r.checks.filter((c) => !c.ok).map((c) => c.pin).sort();
+
+describe('the short-boom retry (the cameraDistance pin read 9.3366 and 8.8616 for 9.36 under load)', () => {
+  /** A camera whose boom is short until `shortFor` resets have happened (each apply and each re-zoom resets once): the transient the live runs saw. */
+  const shortBoomWindow = (want: number, shortFor: number, fps = 18.5) => {
+    const w = fakeWindow();
+    const cc = w.ac.cameraController as any;
+    let resets = 0;
+    cc.frameRate = { fps };
+    cc.resetZoom = () => { resets++; cc.cameraDistance = resets > shortFor ? want : want - 0.5; };
+    cc.zoomBy = () => { /* the fake zoom never moves it: the reset decides */ };
+    return { w, resets: () => resets };
+  };
+  const scenario = (): PerfScenario => { const s = clone(seed()); s.cameraDistance = 9.36; return s; };
+  it('a boom short for the first 3 applications holds after re-zooms: passes, the tolerance untouched', async () => {
+    const s = scenario();
+    const { w, resets } = shortBoomWindow(9.36, 3);
+    const waits: number[] = [];
+    const r = await gotoScenarioTask(pageFor(w, (ms) => waits.push(ms)), s);
+    expect(r.report?.held, JSON.stringify(r.report?.checks.filter((c) => !c.ok))).toBe(true);
+    expect(resets()).toBe(4); // the first apply and 3 re-zooms; the 4th reset holds
+    expect(waits.filter((ms) => ms === BOOM_RETRY_INTERVAL_MS)).toHaveLength(4); // the 500 ms frames wait after the pins and 3 retry waits (the interval is 500 too)
+    expect(r.report!.checks.find((c) => c.pin === 'cameraDistance')).toMatchObject({ want: 9.36, got: 9.36, ok: true });
+  });
+  it('the same window FAILS without the retry (attempts: 0): the pin reads short and the run is untrusted', async () => {
+    const { w } = shortBoomWindow(9.36, 3);
+    const r = await gotoScenarioTask(pageFor(w), scenario(), { boomRetry: { attempts: 0, intervalMs: 500 } });
+    expect(r.report?.held).toBe(false);
+    expect(failed(r.report!)).toEqual(['cameraDistance']);
+    expect(r.report!.checks.find((c) => c.pin === 'cameraDistance')!.got).toBeCloseTo(8.86, 9);
+  });
+  it('a boom that never holds fails after BOOM_RETRY_ATTEMPTS re-zooms (16 x 500 ms = 8 s) with a reason that names the commanded zoom, not an obstruction, and the fps', async () => {
+    const { w, resets } = shortBoomWindow(9.36, 1000);
+    const waits: number[] = [];
+    const r = await gotoScenarioTask(pageFor(w, (ms) => waits.push(ms)), scenario());
+    expect(BOOM_RETRY_ATTEMPTS * BOOM_RETRY_INTERVAL_MS).toBe(8000);
+    expect(r.report?.held).toBe(false);
+    expect(resets()).toBe(1 + BOOM_RETRY_ATTEMPTS);
+    const c = r.report!.checks.find((x) => x.pin === 'cameraDistance')!;
+    expect(c.ok).toBe(false);
+    expect(c.reason).toMatch(/^boom-short: still 8\.86 m after 16 re-zoom\(s\) over 8 s/);
+    expect(c.reason).toMatch(/not an obstruction/);
+    expect(c.reason).toMatch(/18\.5 fps/);
+  });
+  it('a boom past retail\'s far limit is never retried (it can not hold): one apply, the far-limit reason, no extra waits', async () => {
+    const s = scenario(); s.pitch = 0; s.cameraDistance = 12; // past the far limit at pitch 0 (about 10.44 m); validateScenario would refuse it, the page tasks do not
+    const { w, resets } = shortBoomWindow(12, 1000);
+    const r = await gotoScenarioTask(pageFor(w), s);
+    expect(resets()).toBe(1);
+    expect(r.report!.checks.find((c) => c.pin === 'cameraDistance')!.reason).toBe('far-limit');
+  });
+  it('boomShort: short and reachable only', () => {
+    const s = scenario();
+    expect(boomShort(s, { boom: 9.3366 })).toBe(true);
+    expect(boomShort(s, { boom: 9.36 })).toBe(false);
+    expect(boomShort(s, { boom: 9.5 })).toBe(false);
+    expect(boomShort(s, { boom: null })).toBe(false);
+  });
+  it('rezoomJs re-applies only the camera (reset, zoom, pitch) and never touches yaw or the other pins', () => {
+    const w = fakeWindow();
+    const s = scenario();
+    expect(runInNewContext(rezoomJs(s), ctx(w))).toBeNull();
+    expect(w.calls.filter((c) => /setPreset|setPlayerYaw|freezeTimeOfDay|pinDayGroup/.test(c))).toEqual([]);
+    expect(w.calls[0]).toBe('resetZoom');
+  });
+  it('the zoom JS with exact:true finishes with fractional notches and lands at or past the boom without passing the far limit; without it the whole-notch landing misses', () => {
+    const run = (exact: boolean): number => {
+      // a camera with retail\'s step: boom *= 1 + k * frac, refused past a limit of 10 m; the whole notch k is 0.133 (a 60 fps tick)
+      const cc: any = { cameraDistance: 5, minPitch: -1.4, maxPitch: 1.4, pitch: 0, resetZoom() { this.cameraDistance = 5; },
+        zoomBy(n: number) { const next = this.cameraDistance * (1 + 0.133 * n); if (next <= 10) this.cameraDistance = next; } };
+      return runInNewContext(cameraZoomToJs(9.9, 0, { exact }), { window: { __ac: { cameraController: cc } }, Math }) as number;
+    };
+    const whole = run(false), exact = run(true);
+    expect(whole).toBeLessThan(9.9); // 5 * 1.133^n: 8.86 then the next notch (10.04) is refused
+    expect(exact).toBeGreaterThanOrEqual(9.9);
+    expect(exact).toBeLessThanOrEqual(10);
+  });
+});
 
 describe('applyPinsTask', () => {
   it('applies every pin in the planned order and reports all held', async () => {

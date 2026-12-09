@@ -517,6 +517,8 @@ export interface PinState {
   /** Sky emitters with an object3D: how many are visible, of how many. Null when the page has no emitter list. */
   sky: { visible: number; total: number } | null;
   boom: number | null;
+  /** The camera controller's measured frame rate (SceneTool::m_FramesPerSecond), for the short-boom reason; absent when the page does not expose it. */
+  fps?: number | null;
   yaw: number | null;
   /** CameraController.pitch (radians, + up), read after frames have run. */
   pitch: number | null;
@@ -612,6 +614,7 @@ const READ_PINS_FN_JS = `const readPins = () => {
     group: safe(() => { const g = dbg.dayGroup(); return { name: g.name, index: g.index, pinned: g.pinned }; }),
     sky: sky === null ? null : { visible: sky.filter((x) => x.object3D.visible).length, total: sky.length },
     boom: safe(() => ac.cameraController.cameraDistance),
+    fps: safe(() => ac.cameraController.frameRate.fps),
     yaw: safe(() => ac.cameraController.playerYaw),
     pitch: safe(() => ac.cameraController.pitch),
     viewPitch: safe(() => ac.cameraController.viewPitch),
@@ -649,11 +652,35 @@ export function applyPinsJs(s: PerfScenario): string {
   step('dayGroup', () => dbg.pinDayGroup(${JSON.stringify(s.pins.dayGroup)}));
   step('skyEmitters', () => pinSky(${JSON.stringify(s.pins.skyEmitters)}));
   step('timeOfDay', () => dbg.freezeTimeOfDay(${JSON.stringify(s.pins.timeOfDay)}));
-  step('camera', () => { ${cameraZoomToJs(s.cameraDistance, (s.pitch * Math.PI) / 180)}; const c = ac.cameraController;
-    c.pitch = Math.max(c.minPitch, Math.min(c.maxPitch, ${JSON.stringify((s.pitch * Math.PI) / 180)})); });
+  step('camera', () => { ${cameraStepJs(s)} });
   step('heading', () => dbg.setPlayerYaw(${JSON.stringify(yawForCompass(s.heading))}));
   const r = readPins(); r.errors = errors; return r;
 })()`;
+}
+
+/** The camera pin's page statements: reset, zoom to the boom (exact: fractional notches finish the approach), then the pitch. Shared by the first apply and every re-zoom. */
+function cameraStepJs(s: PerfScenario): string {
+  return `${cameraZoomToJs(s.cameraDistance, (s.pitch * Math.PI) / 180, { exact: true })}; const c = ac.cameraController;
+    c.pitch = Math.max(c.minPitch, Math.min(c.maxPitch, ${JSON.stringify((s.pitch * Math.PI) / 180)}));`;
+}
+
+/** The page expression that re-applies the camera pin alone (the boom read short after the settle). Answers null, or the message of what threw. */
+export function rezoomJs(s: PerfScenario): string {
+  return `(() => { const ac = window.__ac; try { ${cameraStepJs(s)} return null; } catch (e) { return String(e && e.message ? e.message : e); } })()`;
+}
+
+/** The boom retry: how many times and how far apart goto re-zooms and re-reads a boom that reads short (16 x 500 ms = 8 s). The tolerance is NOT loosened: it must hold. */
+export const BOOM_RETRY_ATTEMPTS = 16;
+export const BOOM_RETRY_INTERVAL_MS = 500;
+
+/** Whether the camera pin is short but reachable: the page read a boom below the pin (beyond the tolerance) for a boom retail's far limit allows at the pinned pitch. */
+export function boomShort(s: PerfScenario, st: Pick<PinState, 'boom'>): boolean {
+  return typeof st.boom === 'number' && st.boom < s.cameraDistance - BOOM_TOLERANCE_M && s.cameraDistance <= farLimitBoom((s.pitch * Math.PI) / 180);
+}
+
+/** The reason text of a boom that stayed short through every re-zoom: what was measured, and what it is NOT (camera collision does not touch this reading). */
+export function boomShortReason(want: number, got: number, rezooms: number, intervalMs: number, fps: number | null | undefined): string {
+  return `boom-short: still ${got} m after ${rezooms} re-zoom(s) over ${(rezooms * intervalMs) / 1000} s (wanted ${want} m, reachable under the far limit). The pin reads CameraController.cameraDistance, the COMMANDED zoom: camera collision (the boom sweep against terrain and server objects) is a separate render-time value and cannot shorten it, so this is not an obstruction. Each zoom notch scales the boom by a frame-rate-dependent factor${typeof fps === 'number' ? ` (measured ${fps.toFixed(1)} fps)` : ''}; the zoom is being refused or not reaching it`;
 }
 
 /** The page expression for the sky-emitter pin alone (it is re-applied after the settle: late-spawned emitters appear visible). Answers an error message or null. */
@@ -759,6 +786,8 @@ async function gotoScenarioInner(
     realm?: { switchTimeoutMs?: number; now?: () => number };
     /** Where the RESTORE-OWED repair reports (default: console.log). */
     log?: (m: string) => void;
+    /** The short-boom retry (tests set attempts: 0 to see the pin without it). */
+    boomRetry?: { attempts: number; intervalMs: number };
   } = {},
 ): Promise<GotoResult> {
   // A scenario that spawns (and so sends @createliveops / @teleloc / @delete): the page must be connected to the LOCAL server before the first command, the
@@ -805,9 +834,25 @@ async function gotoScenarioInner(
   if (opts.settle !== false) await page.waitForTimeout(s.measure.settleMs);
   const skyErr = (await page.evaluate(skyPinJs(s))) as string | null;
   await page.waitForTimeout(GOTO_FRAMES_MS);
-  const read = (await page.evaluate(readPinsJs())) as PinState;
+  let read = (await page.evaluate(readPinsJs())) as PinState;
   read.errors = [...applied.errors, ...(skyErr ? [`skyEmitters: ${skyErr}`] : [])];
+  // A boom that reads short (9.34 or 8.86 for 9.36, seen under load) is re-zoomed and re-read every BOOM_RETRY_INTERVAL_MS until it holds, for up to BOOM_RETRY_ATTEMPTS tries. A boom past
+  // retail's far limit is not retried (it can never hold), and the tolerance is never loosened.
+  const retry = opts.boomRetry ?? { attempts: BOOM_RETRY_ATTEMPTS, intervalMs: BOOM_RETRY_INTERVAL_MS };
+  let rezooms = 0;
+  while (boomShort(s, read) && rezooms < retry.attempts) {
+    await page.waitForTimeout(retry.intervalMs);
+    await page.evaluate(rezoomJs(s));
+    rezooms++;
+    const again = (await page.evaluate(readPinsJs())) as PinState;
+    again.errors = read.errors;
+    read = again;
+  }
   const report = judgePins(s, read);
+  if (rezooms > 0 && boomShort(s, read)) {
+    const c = report.checks.find((x) => x.pin === 'cameraDistance');
+    if (c && !c.ok && c.reason === undefined) c.reason = boomShortReason(s.cameraDistance, read.boom as number, rezooms, retry.intervalMs, read.fps);
+  }
   report.checks.push({ pin: 'tierSettled', want: true, got: tierSettled, ok: tierSettled });
   // The realm is read back from the server again AFTER the arrival and the spawn: the teleport must not have left it.
   if (s.realm !== undefined) {
