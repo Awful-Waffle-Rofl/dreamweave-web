@@ -131,6 +131,10 @@ export interface FirstMinuteEvent {
    */
   lostNoticeShown: boolean;
   lostNoticeReload: boolean;
+  /** Light mode only: the browser zoom as a whole percent (25..500), else null (zoomPctOf). */
+  zoomPct?: number | null;
+  /** Light mode only: this page's world entries so far, 1 for the first. */
+  entryIndex?: number;
   gpu: GpuClass;
   /** devicePixelRatio to the nearest 0.25. */
   dpr: number | null;
@@ -417,6 +421,8 @@ export interface WorldReporterSources {
   drawStats?: () => { calls: number; triangles: number } | null;
   /** The player's landblock, 0xXXYY, or null. */
   landblock?: () => number | null;
+  /** Light mode: the browser zoom as a whole percent (zoomPctOf), or null; read once, at the event. */
+  zoomPct?: () => number | null;
   /** WebGL programs created so far, a running total (MainThreadCost ProgramCreationCounter); read per measured frame. */
   programsCreated?: () => number | null;
   /** TELEM.first-minute-cover-split — the renderer has KHR_parallel_shader_compile (renderer.extensions.has), read at the event. */
@@ -535,7 +541,29 @@ export interface WorldReporterOptions {
   send?: TelemetrySend;
   /** The CPU probe (tests swap it); cpuProbeMs by default. */
   cpuProbe?: () => number;
+  /**
+   * Light mode (DreamWeave edition): only the frame histograms, draw stats, device and GPU are kept, and
+   * only first_minute is sent. No phase timer, program tallies, handler meters, CPU probe, luma, longtask
+   * observer, battery or modal poll, and no world_left. Absent: the full reporter, unchanged.
+   */
+  light?: boolean;
+  /** The outbox's send gate (TelemetryOutbox's 4th parameter); absent: the all-reporter switch. */
+  allowed?: () => boolean;
 }
+
+/** The sources light mode reads; setSources drops every other key, so a costly collector can never be called. */
+export const LIGHT_SOURCES = ['dpr', 'canvas', 'hidden', 'renderScale', 'msaaOff', 'drawDistanceSteps', 'drawStats', 'landblock', 'zoomPct'] as const;
+
+/** The keys of a light first_minute event (the outbox adds eid, and lateMs on a resend); a drop adds endCause and closeCode. */
+export const LIGHT_FIRST_MINUTE_KEYS = [
+  'outcome', 'era', 'server', 'trace', 'build', 'exit', 'leftAfterMs', 'resumed', 'startedHidden', 'frames', 'worldFrames',
+  'frameMedianMs', 'frameP95Ms', 'frameMaxMs', 'frameMeanMs', 'workMedianMs', 'workP95Ms',
+  'contextLost', 'contextRestored', 'contextLossCount', 'restoreMs', 'lostForMs', 'lostNoticeShown', 'lostNoticeReload',
+  'gpu', 'gpuName', 'dpr', 'canvasW', 'canvasH', 'renderScalePct', 'msaaOff', 'drawDistanceSteps', 'worldDrawnMs', 'drawCalls', 'triangles',
+  'landblock', 'browser', 'browserMajor', 'os', 'cores', 'memGb', 'zoomPct', 'entryIndex',
+] as const;
+
+export type LightFirstMinuteEvent = Pick<FirstMinuteEvent, typeof LIGHT_FIRST_MINUTE_KEYS[number] | 'endCause' | 'closeCode'>;
 
 /**
  * The GPU class of an UNMASKED_RENDERER_WEBGL string (ANGLE wraps it:
@@ -635,6 +663,10 @@ function safe<T>(f: (() => T) | undefined, fallback: T): T {
 export class WorldReporter {
   private readonly now: () => number;
   private readonly outbox: TelemetryOutbox;
+  /** Light mode (WorldReporterOptions.light): fixed at construction. */
+  private readonly light: boolean;
+  /** World entries so far on this page (light mode's entryIndex). */
+  private entries = 0;
   private src: WorldReporterSources = {};
   private sent = 0;
   private gpu: GpuClass = 'unknown';
@@ -725,7 +757,8 @@ export class WorldReporter {
 
   constructor(private readonly opts: WorldReporterOptions) {
     this.now = opts.now ?? (() => (typeof performance !== 'undefined' ? performance.now() : Date.now()));
-    this.outbox = new TelemetryOutbox(opts.send ?? defaultTelemetrySend, this.now, true);
+    this.light = opts.light === true;
+    this.outbox = new TelemetryOutbox(opts.send ?? defaultTelemetrySend, this.now, true, opts.allowed);
   }
 
   /** Events the network refused, waiting to go again (TelemetryOutbox). */
@@ -733,11 +766,18 @@ export class WorldReporter {
 
   /** main.ts's state readers (set once the game objects exist). */
   setSources(src: WorldReporterSources): void {
+    if (this.light) {
+      const kept: Record<string, unknown> = {};
+      for (const k of LIGHT_SOURCES) if (k in src) kept[k] = (src as Record<string, unknown>)[k];
+      this.src = { ...this.src, ...kept as WorldReporterSources };
+      return;
+    }
     this.src = { ...this.src, ...src };
   }
 
   /** The server-message and streamed-DAT handler meters (MainThreadCost); reset at each world entry. */
   setHandlerMeters(net: HandlerCostMeter, stream: HandlerCostMeter): void {
+    if (this.light) return;
     this.meters = { net, stream };
   }
 
@@ -764,6 +804,7 @@ export class WorldReporter {
    * A missing API, a throw or a rejection leaves charging / batteryLevel null.
    */
   readBattery(nav: { getBattery?: () => Promise<unknown> } | null | undefined): void {
+    if (this.light) return;
     try {
       const get = nav?.getBattery;
       if (typeof get !== 'function') return;
@@ -837,6 +878,7 @@ export class WorldReporter {
     if (this.enterAt !== null) this.left('disconnected');
     const at = this.now();
     this.enterAt = at;
+    this.entries++;
     this.resumed = resumed;
     this.startedHidden = safe(this.src.hidden, false);
     if (this.startedHidden && this.hiddenSince === null) this.hiddenSince = at;
@@ -897,7 +939,7 @@ export class WorldReporter {
     this.keys = 0;
     this.modal = null;
     this.modalSince = at;
-    this.pollModal(at);
+    if (!this.light) this.pollModal(at);
     for (const f of this.starts) { try { f(); } catch { /* a listener never breaks the report */ } }
   }
 
@@ -914,7 +956,8 @@ export class WorldReporter {
     const coverLifting = worldDrawn && this.worldDrawnAt === null;
     const afterCover = worldDrawn || this.worldDrawnAt !== null;
     let created = false;
-    if (this.src.programsCreated) {
+    // Light mode: no program tally, kind log, phase sums or movement poll (each is a per-frame read or loop).
+    if (!this.light && this.src.programsCreated) {
       const total = safe(this.src.programsCreated, null);
       if (typeof total === 'number' && Number.isFinite(total)) {
         if (this.programsLast === null) { this.programsLast = total; this.programsAtEnter ??= total; }
@@ -925,12 +968,12 @@ export class WorldReporter {
       }
     }
     // TELEM.first-minute-after-cover-programs — this frame's programs by kind, counted from the same frame on.
-    if (this.src.programKinds) {
+    if (!this.light && this.src.programKinds) {
       let notes: ReadonlyArray<ProgramKindNote> = [];
       try { notes = this.src.programKinds(coverLifting); } catch { /* diagnostics never break a frame */ }
       if (afterCover) for (const n of notes) this.tallyKind(n);
     }
-    if (phases && phases.length === FRAME_PHASES.length) {
+    if (!this.light && phases && phases.length === FRAME_PHASES.length) {
       for (let i = 0; i < FRAME_PHASES.length; i++) {
         const v = phases[i];
         if (v > 0 && Number.isFinite(v)) this.phaseSum[i] += v;
@@ -970,10 +1013,10 @@ export class WorldReporter {
       this.worldFrames++;
       if (this.worldDrawnAt === null) {
         this.worldDrawnAt = now;
-        this.lumaNextAt = now + LUMA_FIRST_MS;
+        if (!this.light) this.lumaNextAt = now + LUMA_FIRST_MS;
       }
     }
-    if (this.firstMoveAt === null && this.src.moving) {
+    if (!this.light && this.firstMoveAt === null && this.src.moving) {
       let moving = false;
       try { moving = this.src.moving(); } catch { /* no movement */ }
       if (moving) this.firstMoveAt = now;
@@ -1035,6 +1078,11 @@ export class WorldReporter {
     if (this.enterAt === null) return;
     const at = this.now();
     this.lastBeatAt = at;
+    if (this.light) {
+      // Light mode: the 60 s mark only (no modal poll, CPU probe or luma sample).
+      if (!this.minuteSent && at - this.enterAt >= FIRST_MINUTE_MS) this.sendFirstMinute('still_in', at);
+      return;
+    }
     this.pollModal(at);
     if (!this.minuteSent && this.cpuSamples < CPU_PROBE_SAMPLES && at >= this.cpuNextAt) {
       this.cpuSamples++;
@@ -1108,7 +1156,7 @@ export class WorldReporter {
     const detail = exit === 'disconnected' ? dropFields(drop) : {};
     if (!this.minuteSent) {
       this.sendFirstMinute(exit, at, detail);
-    } else {
+    } else if (!this.light) {
       this.post({
         outcome: 'world_left', ...this.ids(), exit,
         sessionMs: Math.round(at - this.enterAt),
@@ -1141,14 +1189,16 @@ export class WorldReporter {
     doc.addEventListener('visibilitychange', () => {
       if (doc.visibilityState === 'hidden') { this.hidden(); this.outbox.retry(true); } else this.visible();
     });
-    this.freezeEventsSupported = 'onfreeze' in doc;
-    doc.addEventListener('freeze', () => this.frozen());
-    doc.addEventListener('resume', () => this.pageResumed());
-    doc.addEventListener('keydown', ((e: KeyboardEvent) => { if (!e.repeat) this.keyDown(); }) as EventListener, true);
-    canvas?.addEventListener('pointerdown', () => this.worldClick());
+    if (!this.light) {
+      this.freezeEventsSupported = 'onfreeze' in doc;
+      doc.addEventListener('freeze', () => this.frozen());
+      doc.addEventListener('resume', () => this.pageResumed());
+      doc.addEventListener('keydown', ((e: KeyboardEvent) => { if (!e.repeat) this.keyDown(); }) as EventListener, true);
+      canvas?.addEventListener('pointerdown', () => this.worldClick());
+    }
     canvas?.addEventListener('webglcontextlost', () => this.contextLostNow());
     canvas?.addEventListener('webglcontextrestored', () => this.contextRestoredNow());
-    this.installLongTasks();
+    if (!this.light) this.installLongTasks();
     this.outbox.install(win);
     win.setInterval(() => this.tick(), 1000);
   }
@@ -1183,6 +1233,7 @@ export class WorldReporter {
   private sendFirstMinute(exit: WorldExit, at: number, detail: Pick<FirstMinuteEvent, 'endCause' | 'closeCode' | 'net'> = {}): void {
     const enterAt = this.enterAt!;
     this.minuteSent = true;
+    if (this.light) { this.sendLightFirstMinute(exit, at, detail); return; }
     this.pollModal(at);
     const rel = (t: number | null): number | null => (t === null ? null : Math.max(0, Math.round(t - enterAt)));
     const screen = safe(this.src.screen, 'world' as WorldScreen);
@@ -1232,6 +1283,51 @@ export class WorldReporter {
       ...this.viewFields(enterAt),
       ...detail,
     });
+  }
+
+  /**
+   * Light mode's first_minute: LIGHT_FIRST_MINUTE_KEYS (and endCause / closeCode on a drop), nothing else.
+   * Built once per entry, from counters and the cheap sources only; never `net` (a drop's diagnostics).
+   */
+  private sendLightFirstMinute(exit: WorldExit, at: number, detail: Pick<FirstMinuteEvent, 'endCause' | 'closeCode' | 'net'>): void {
+    const enterAt = this.enterAt!;
+    const rel = (t: number | null): number | null => (t === null ? null : Math.max(0, Math.round(t - enterAt)));
+    const canvas = safe(this.src.canvas, null);
+    const dpr = safe(this.src.dpr, NaN);
+    const zoom = safe(this.src.zoomPct, null);
+    const ev: LightFirstMinuteEvent = {
+      outcome: 'first_minute', ...this.ids(), exit,
+      leftAfterMs: exit === 'still_in' ? null : rel(at),
+      resumed: this.resumed,
+      startedHidden: this.startedHidden,
+      frames: this.frames,
+      worldFrames: this.worldFrames,
+      frameMedianMs: histQuantile(this.hist, this.intervals, 0.5),
+      frameP95Ms: histQuantile(this.hist, this.intervals, 0.95),
+      frameMaxMs: this.intervals ? Math.round(this.maxFrame) : null,
+      frameMeanMs: this.intervals ? Math.round(this.intervalSum / this.intervals) : null,
+      workMedianMs: histQuantile(this.workHist, this.works, 0.5),
+      workP95Ms: histQuantile(this.workHist, this.works, 0.95),
+      contextLost: this.contextLost,
+      ...this.contextFields(at),
+      gpu: this.gpu,
+      gpuName: this.gpuName,
+      dpr: Number.isFinite(dpr) && dpr > 0 ? Math.min(8, Math.max(0.25, Math.round(dpr * 4) / 4)) : null,
+      canvasW: canvas ? Math.max(0, Math.floor(canvas.width / 100) * 100) : null,
+      canvasH: canvas ? Math.max(0, Math.floor(canvas.height / 100) * 100) : null,
+      renderScalePct: scalePct(safe(this.src.renderScale, 1)),
+      msaaOff: safe(this.src.msaaOff, false) === true,
+      drawDistanceSteps: Math.min(MAX_DRAW_DISTANCE_STEPS, Math.max(0, Math.floor(safe(this.src.drawDistanceSteps, 0)) || 0)),
+      worldDrawnMs: rel(this.worldDrawnAt),
+      drawCalls: this.drawSamples ? Math.round(this.drawCallSum / this.drawSamples) : null,
+      triangles: this.drawSamples ? Math.round(this.triangleSum / this.drawSamples) : null,
+      landblock: landblockHex(safe(this.src.landblock, null)),
+      ...this.device,
+      zoomPct: typeof zoom === 'number' && Number.isInteger(zoom) && zoom >= 25 && zoom <= 500 ? zoom : null,
+      entryIndex: this.entries,
+      ...(exit === 'disconnected' ? { endCause: detail.endCause ?? null, closeCode: detail.closeCode ?? null } : {}),
+    };
+    this.post(ev);
   }
 
   /** BUG.dungeon-login-black — what the canvas showed (the latest luma sample) and the indoor view at the event. */
@@ -1327,7 +1423,7 @@ export class WorldReporter {
     };
   }
 
-  private post(ev: WorldEvent): void {
+  private post(ev: WorldEvent | LightFirstMinuteEvent): void {
     if (!this.opts.endpoint || this.sent >= MAX_WORLD_EVENTS) return;
     this.sent++;
     this.outbox.post(this.opts.endpoint, JSON.stringify(ev));
