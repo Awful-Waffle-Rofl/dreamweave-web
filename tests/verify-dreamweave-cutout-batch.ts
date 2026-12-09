@@ -1009,19 +1009,16 @@ describe('cut-out batch: the foreign guard is local', () => {
   });
 
   it('a static between two members on one ray is NOT behind them: the cell keeps the FARTHEST member depth', () => {
-    const L = localRig();
-    const near = part(clipMaterial()), far = part(clipMaterial());
-    near.position.set(-4, 0, 0); far.position.set(-12, 0, -20); // depth 10 and 30 on the ray x / depth = -0.4
-    for (const m of [near, far]) { L.r.scene.add(m); m.updateMatrixWorld(true); }
-    const members = { forEachShown: (fn: (m: THREE.Mesh) => void) => { fn(near); fn(far); } };
-    L.foreign(new THREE.Vector3(-8, 0, -10)); // depth 20: behind the near member, in front of the far one
-    expect(L.guard.conflict(L.r.scene, L.cam, members)).toBe(true);
-    L.guard.conflicting(L.r.scene, L.cam, []); // (prunes nothing: just exercises the plain form)
-    const beyond = L.foreign(new THREE.Vector3(-24, 0, -40)); // depth 50: behind both
-    beyond.visible = true;
-    // Only the far one is tracked-and-clear now: hide the in-between static and the beyond one is cleared.
-    for (const o of L.r.scene.children) if ((o as THREE.Mesh).isMesh && Math.abs(o.position.z + 10) < 1e-6) o.visible = false;
-    expect(L.guard.conflict(L.r.scene, L.cam, members)).toBe(false);
+    const verdict = (foreignAt: THREE.Vector3): boolean => {
+      const L = localRig();
+      const near = part(clipMaterial()), far = part(clipMaterial());
+      near.position.set(-4, 0, 0); far.position.set(-12, 0, -20); // depth 10 and 30 on the ray x / depth = -0.4
+      for (const m of [near, far]) { L.r.scene.add(m); m.updateMatrixWorld(true); }
+      L.foreign(foreignAt);
+      return L.guard.conflict(L.r.scene, L.cam, { forEachShown: (fn) => { fn(near); fn(far); } });
+    };
+    expect(verdict(new THREE.Vector3(-8, 0, -10))).toBe(true); // depth 20 on the ray: behind the near member, in front of the far one
+    expect(verdict(new THREE.Vector3(-20, 0, -40))).toBe(false); // depth 50, ON the same ray (x / depth = -0.4): behind both
   });
 
   it('the default member slack is in force: a static just outside a member\'s raw sphere still conflicts, and does not with the slack off', () => {

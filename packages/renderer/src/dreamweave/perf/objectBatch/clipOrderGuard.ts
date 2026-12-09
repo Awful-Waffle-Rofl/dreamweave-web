@@ -243,6 +243,7 @@ export class ClipOrderGuard {
     this.conflicting(scene, camera, cand);
     this.refreshing = false;
     const over = this.refreshOver as THREE.Mesh | null;
+    this.refreshOver = null; // not held past the call
     if (over) {
       d.mode = 'fallback'; d.inFrustum = cand.length; d.overlapping = cand.length;
       this.setCulprit(over, C_TRACK_BUDGET, 0, this.refreshCount);
