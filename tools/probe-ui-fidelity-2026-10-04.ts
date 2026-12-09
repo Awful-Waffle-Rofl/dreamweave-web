@@ -37,7 +37,7 @@ const dialogText = (page: Page, el: number): Promise<string> => ev(page, `(() =>
   return [...d.querySelectorAll('[data-ac-line]')].map((l) => l.dataset.acLine).join(' ') || (d.textContent || ''); })()`);
 
 async function charSelect(): Promise<void> {
-  const { browser, page } = await enterCharSelect({ url: gameUrl({ cb: 'uifid-cs', autoenter: false, env }), settleMs: 3000 });
+  const { browser, page } = await enterCharSelect({ clean: true, url: gameUrl({ cb: 'uifid-cs', autoenter: false, env }), settleMs: 3000 });
   try {
     await shot(page, 'cs-0-select');
     // EXIT → the DAT Yes/No dialog (element 0x15); answer No.
@@ -77,7 +77,7 @@ async function charSelect(): Promise<void> {
 }
 
 async function world(): Promise<void> {
-  const { browser, page } = await enterWorld({ url: gameUrl({ cb: 'uifid-w', env }), settleMs: 6000 });
+  const { browser, page } = await enterWorld({ clean: true, url: gameUrl({ cb: 'uifid-w', env }), settleMs: 6000 });
   try {
     await adminCommand(page, '@teleloc 0xA9B40019 [85.0 20.5 94.0] 1 0 0 0');
     await page.waitForTimeout(8000);

@@ -65,7 +65,7 @@ async function sample(page: Page, label: string, fxIndex: number): Promise<Sampl
 
 async function main(): Promise<void> {
   const url = gameUrl({ cb: 'relog-leak' }) + '&agent';
-  const { browser, page } = await enterWorld({ ...sessionArgs(), url, settleMs: SETTLE_MS });
+  const { browser, page } = await enterWorld({ clean: true, ...sessionArgs(), url, settleMs: SETTLE_MS });
   try {
     const { FRAME_PHASES } = await import('../packages/renderer/src/telemetry/MainThreadCost.js');
     const fxIndex = FRAME_PHASES.indexOf('fx');

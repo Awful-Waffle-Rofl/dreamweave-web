@@ -586,6 +586,8 @@ export function buildAutoplayReport(inp: AutoplayReportInput) {
 export interface HitchReportBase {
   startedAt: string;
   renderer: unknown;
+  /** How the browser profile was provided (`persistent` | `temp` | `attached`): a mode only, never a path (the repo is public). Warm and cold profiles measure differently. */
+  profile?: { mode: 'persistent' | 'temp' | 'attached' };
   invalid: { reason: string; kind?: string; stops?: string[] } | null;
   measureWindow: unknown; sessionEvents: unknown; loginCompleteTimeouts: unknown; phaseAttribution: unknown; frameAttribution: unknown; profileMapping: unknown;
   profileClockOffsetMs: unknown; endTimeInBracket: unknown; profileSamplesClamped: unknown; profilerStartMs: unknown; settleMs: unknown; startBracket: unknown;
@@ -606,5 +608,6 @@ export function assembleHitchReport<R>(p: HitchReportBase, mode: AutoplayLabel |
     report: p.report, progs: p.progs,
   };
   // `requiredState` ({ before, after, applied }, tools/lib/required-state.ts) only when --require was given, so a run without it keeps exactly the old keys.
-  return withAutoplayKeys(requiredState === undefined ? base : { ...base, requiredState }, mode, reports);
+  const withProfile = p.profile ? { ...base, profile: p.profile } : base;
+  return withAutoplayKeys(requiredState === undefined ? withProfile : { ...withProfile, requiredState }, mode, reports);
 }

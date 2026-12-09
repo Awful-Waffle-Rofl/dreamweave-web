@@ -23,7 +23,7 @@ const LOG = process.env.CONSOLE_LOG!;
 const base = `${process.env.GDLE_BASE ?? 'http://localhost:3000/'}?ace&bridge=${process.env.GDLE_BRIDGE ?? 'ws://localhost:9092'}&account=${account}&password=${password}${process.env.PROBE_QUERY ? `&${process.env.PROBE_QUERY}` : ''}`;
 const log = (s: string) => { console.log(`[flow ${new Date().toISOString().slice(11, 19)}] ${s}`); appendFileSync(LOG, `### ${s}\n`); };
 
-const { browser, page } = await openSession({ gpu: process.env.GPU === '1', timeoutMs: 60_000, viewport: { width: Number(process.env.VW ?? 1280), height: Number(process.env.VH ?? 720) } });
+const { browser, page } = await openSession({ clean: true, gpu: process.env.GPU === '1', timeoutMs: 60_000, viewport: { width: Number(process.env.VW ?? 1280), height: Number(process.env.VH ?? 720) } });
 page.on('console', (m) => appendFileSync(LOG, `[${new Date().toISOString().slice(11, 23)}] ${m.type()} ${m.text()}\n`));
 let charListCount = 0;
 page.on('console', (m) => { if (m.text().includes('Got character list')) charListCount++; });

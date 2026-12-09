@@ -91,7 +91,7 @@
  *   --require REQ      (repeatable) the character state this run depends on, checked ONCE right after login and before any teleport or measurement
  *                      (tools/lib/required-state.ts; one page read, no round trips). REQ = `god` (level 999 and max health >= 90000), `wielded:<item name>`
  *                      (that item in a main-hand slot) or `level>=N`. A failed `god` is repaired once (`@god`, wait up to 10 s for the page to show it, re-check);
- *                      `wielded` and `level` are check-only. `@ungod` is never sent. The result is the JSON `requiredState` { before, after, applied } (absent
+ *                      `wielded` and `level` are check-only. `@ungod` is never sent, and a `god` repair is NOT recorded as owed: `--require god` leaves the character in god mode on purpose. A null / zero read or a not-yet-wielded item is polled for up to 5 s before judging, and `@god` is never sent on a null read. The result is the JSON `requiredState` { before, after, applied } (absent
  *                      without --require). Still not satisfied: nothing is measured, exit 8. The test account is shared, so another tool can change god mode
  *                      between runs: any run that depends on character state must pass --require. `--autoplay patrol` / `fight` (combat on) without
  *                      --require prints a warning. An unparseable REQ is a usage error (exit 2).
@@ -166,7 +166,7 @@ import { resolve } from 'node:path';
 import type { Page } from 'playwright';
 import { REPO, adminCommand, enterWorld, gameUrl, sessionArgs, watchSessionEvents } from './lib/game-session.ts';
 import { profileArea } from './lib/profile-area.ts';
-import { REQUIREMENT_USAGE, REQUIRED_STATE_EXIT, ensureRequiredState, formatStateResult, parseRequirements, type EnsureResult } from './lib/required-state.ts';
+import { REQUIREMENT_USAGE, REQUIRED_STATE_EXIT, ensureRequiredState, formatStateResult, parseRequirements, requiredStateReport, type EnsureResult } from './lib/required-state.ts';
 import { formatRenderer, readRenderer, type RendererRecord } from './lib/perf-renderer.ts';
 import { parseAutoplayMode, parseZoneWait, watchDeaths, watchCombat, autoplayLabel, zoneWaitDecision, type ZoneObservation, assembleHitchReport, buildAutoplayReport, startWarning, invalidMessage, teleportRunVerdict, runFlags, RIBBON_GRAPH_THRESHOLD_MS, type ApMeasure } from './lib/autoplay-probe-lib.ts';
 import { CONTENT_SIZE_JS, FIRST_DRAW_UPLOADS_JS, HITCH_PROBE_PAGE_SCRIPTS, INVALID_RUN_EXIT, classifySession, firstFatalSince, measureWindowOf, teleportWaitState, WARM_TIMELINE_JS, firstDrawInWindow, contentSizeInWindow, firstStateStart, overlapsContentRead, tagArg, timelineDropped, timelineInWindow, warmTimelineSummary, type ContentSize, type ContentSizeSample, type WarmTimelineDump } from './lib/perf-measure-lib.ts';
@@ -225,7 +225,7 @@ const targetErr = localTargetError(gameUrl({ role: 'perf' }));
 if (targetErr) console.warn(`[hitch-probe] WARNING: non-local target (${targetErr}). This tool sends admin commands (@telepoi, @create, soak chat) to that server.`);
 // The perf tools' own account (PERF_ACCOUNT; AC_ACCOUNT overrides), claimed before the login (tools/lib/account-lock.ts).
 // --attach / AC_ATTACH (sessionArgs): drive an already-running browser, e.g. Windows Edge on the real GPU from WSL.
-const { browser, page } = await enterWorld({ ...sessionArgs(), role: 'perf', needsStaff: true });
+const { browser, page, profileMode } = await enterWorld({ ...sessionArgs(), role: 'perf', needsStaff: true });
 const cdp = await page.context().newCDPSession(page);
 const session = watchSessionEvents(page);
 // `--autoplay`: the wall-clock times of the page's `[AC] Player died (ACE mode)` console lines (a death is otherwise only seen as the respawn's position jump); mapped to page times after the run.
@@ -243,7 +243,7 @@ if (REQUIREMENTS.length) {
   console.log(formatStateResult('before', requiredState.before));
   if (requiredState.applied.length) console.log(formatStateResult(`after ${requiredState.applied.join(' ')}`, requiredState.after));
   if (!requiredState.after.ok) {
-    console.error(`[hitch-probe] required state not satisfied after login; nothing was measured (exit ${REQUIRED_STATE_EXIT}). ${JSON.stringify({ requiredState: { before: requiredState.before, after: requiredState.after, applied: requiredState.applied } })}`);
+    console.error(`[hitch-probe] required state not satisfied after login; nothing was measured (exit ${REQUIRED_STATE_EXIT}). ${JSON.stringify({ requiredState: requiredStateReport(requiredState) })}`);
     await browser.close().catch(() => {});
     process.exit(REQUIRED_STATE_EXIT);
   }
@@ -694,7 +694,7 @@ for (const [k, v] of Object.entries(arriveCadence)) console.log(`  ${k.padEnd(22
 console.log('\nlong frames per phase (>= ' + MIN_MS + ' ms):'); for (const [k, v] of perPhase) console.log(`  ${k.padEnd(22)} ${v.n}  max ${Math.round(v.max)} ms`);
 mkdirSync(resolve(REPO, 'verification/perf'), { recursive: true });
 const file = resolve(REPO, `verification/perf/hitch-${new Date().toISOString().replace(/[:.]/g, '-')}${TAG ? '-' + TAG : ''}.json`);
-writeFileSync(file, JSON.stringify(assembleHitchReport({ startedAt: STARTED_AT, renderer: rendererRecord, invalid, measureWindow: { start: new Date(measureStartWall).toISOString(), end: new Date(measureEndWall).toISOString() }, sessionEvents, loginCompleteTimeouts, phaseAttribution: 'start', frameAttribution: { rafGaps: 'start', frameStepPhases: 'end', positions: 'sample' }, profileMapping: clock.mapping, profileClockOffsetMs: +clock.offsetMs.toFixed(3), endTimeInBracket: clock.endTimeInBracket, profileSamplesClamped, profilerStartMs: +profilerStartMs.toFixed(1), settleMs: PROFILER_SETTLE_MS, startBracket: { t0Page, t1Page }, stopBracket, profileStartAnchorDeltaMs: +profileStartAnchorDeltaMs.toFixed(1), phaseChanges, stops: STOPS, minMs: MIN_MS, run: RUN_SECS, steady: STEADY_SECS, yaw: YAW_DEG, throttle: THROTTLE, drawDistance: DRAW_DISTANCE, pinAdapt: PIN_ADAPT, eval: EVAL ?? null, url: pageUrl, summaries, arrive, arriveCadence, arriveCoveredCadence, coverSplit: { all: coverSplit(report), perPhase: Object.fromEntries([...new Set(report.map((r) => r.phaseAtStart))].map((p) => [p, coverSplit(report.filter((r) => r.phaseAtStart === p))])) }, path: pos.filter((q, i) => i % 4 === 0).map((q) => ({ phase: q.phase, t: Math.round(q.t), x: Math.round(q.x), z: Math.round(q.z) })), longTasks: lt.map((e) => ({ phase: e.phase, phaseAtStart: e.phaseAtStart, start: Math.round(e.start), dur: Math.round(e.dur) })), report, progs }, AUTOPLAY ? autoplayLabel(AUTOPLAY, AUTOPLAY_COMBAT) : null, autoplayReports, requiredState ? { before: requiredState.before, after: requiredState.after, applied: requiredState.applied } : undefined), null, 1) + '\n');
+writeFileSync(file, JSON.stringify(assembleHitchReport({ startedAt: STARTED_AT, renderer: rendererRecord, profile: { mode: profileMode }, invalid, measureWindow: { start: new Date(measureStartWall).toISOString(), end: new Date(measureEndWall).toISOString() }, sessionEvents, loginCompleteTimeouts, phaseAttribution: 'start', frameAttribution: { rafGaps: 'start', frameStepPhases: 'end', positions: 'sample' }, profileMapping: clock.mapping, profileClockOffsetMs: +clock.offsetMs.toFixed(3), endTimeInBracket: clock.endTimeInBracket, profileSamplesClamped, profilerStartMs: +profilerStartMs.toFixed(1), settleMs: PROFILER_SETTLE_MS, startBracket: { t0Page, t1Page }, stopBracket, profileStartAnchorDeltaMs: +profileStartAnchorDeltaMs.toFixed(1), phaseChanges, stops: STOPS, minMs: MIN_MS, run: RUN_SECS, steady: STEADY_SECS, yaw: YAW_DEG, throttle: THROTTLE, drawDistance: DRAW_DISTANCE, pinAdapt: PIN_ADAPT, eval: EVAL ?? null, url: pageUrl, summaries, arrive, arriveCadence, arriveCoveredCadence, coverSplit: { all: coverSplit(report), perPhase: Object.fromEntries([...new Set(report.map((r) => r.phaseAtStart))].map((p) => [p, coverSplit(report.filter((r) => r.phaseAtStart === p))])) }, path: pos.filter((q, i) => i % 4 === 0).map((q) => ({ phase: q.phase, t: Math.round(q.t), x: Math.round(q.x), z: Math.round(q.z) })), longTasks: lt.map((e) => ({ phase: e.phase, phaseAtStart: e.phaseAtStart, start: Math.round(e.start), dur: Math.round(e.dur) })), report, progs }, AUTOPLAY ? autoplayLabel(AUTOPLAY, AUTOPLAY_COMBAT) : null, autoplayReports, requiredState ? requiredStateReport(requiredState) : undefined), null, 1) + '\n');
 console.log('wrote', file);
 if (invalid) {
   console.error(`[hitch-probe] ${invalidMessage(invalid, file)}`);

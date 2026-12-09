@@ -31,7 +31,9 @@
  * One live session at a time (CLAUDE.md machine safety): `serve` refuses to
  * start when its port is taken. The console log is <out>/console.log.
  *
- * The browser profile is a fresh $TMPDIR/live-drive-profile-* per run and is
+ * The browser profile is the persistent folder named by AC_BROWSER_PROFILE_DIR when that is set (kept, shared with the other live tools; one
+ * browser process per folder, and whatever the page stores stays between runs), or `--profile <dir>`. With neither it is a fresh
+ * $TMPDIR/live-drive-profile-* per run and is
  * DELETED when the server stops (`stop`, Ctrl-C / SIGTERM, the browser
  * closing, any exit); profiles left by a crashed run are swept at the next
  * `serve` (tools/lib/temp-profile.ts). Each one fills with the game's OPFS

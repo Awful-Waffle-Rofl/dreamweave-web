@@ -107,26 +107,63 @@ export async function checkRequiredState(page: StatePage, reqs: readonly Require
   return evaluateRequirements(await readCharacterState(page), reqs);
 }
 
-export interface EnsureResult { before: StateResult; after: StateResult; applied: string[] }
+export interface EnsureResult { before: StateResult; after: StateResult; applied: string[]; settleMs: number; sendError?: string }
+
+/** How long a null / zero state read, or a not-yet-wielded item, may take to settle before the run is judged (CreateObjects keep arriving around LoginComplete). */
+export const SETTLE_MS = 5_000;
+export const SETTLE_POLL_MS = 250;
+
+/** A read that says nothing yet: no player state, or a level / max health of zero (PlayerDescription not applied). */
+export function isUnreadState(state: CharacterState | null): boolean {
+  return !state || !(state.level !== null && state.level > 0) || !(state.maxHealth !== null && state.maxHealth > 0);
+}
 
 /**
- * Check; for a failed `god` send `@god` ONCE, wait (bounded by `godWaitMs`, default 10 s) until the page shows it, then re-check.
- * `wielded` and `level` are never repaired. Never sends `@ungod`.
+ * Check, settle, repair god, re-check.
+ *  1. Read once and judge. A null / zero read, or a failing `wielded` check, is polled for up to `settleMs` (default 5 s, 250 ms steps): the
+ *     character's items and description arrive one message at a time after the in-world gate. A failing god or level on a real read is not polled.
+ *  2. For a failed `god` on a REAL read (never on a null or zero one: nothing is known about the character) send `@god` ONCE, wait up to
+ *     `godWaitMs` (default 10 s) for the page to show it, re-check. A throw from the send is recorded in `sendError`, not thrown.
+ *  3. `wielded` and `level` are never repaired. `@ungod` is never sent.
+ *
+ * `--require god` DELIBERATELY leaves the character in god mode and owes no `@ungod`: the owner wants the test character left that way, so this
+ * does not write the perf lab's god-owed marker (tools/lib/perf-scenario.ts markGodOwed). Other tools' god / ungod behaviour is theirs.
  */
-export async function ensureRequiredState(page: StatePage, reqs: readonly Requirement[], opts: { godWaitMs?: number; pollMs?: number } = {}): Promise<EnsureResult> {
-  const before = await checkRequiredState(page, reqs);
-  const godFailed = before.checks.some((c) => c.name === 'god' && !c.ok);
-  if (before.ok || !godFailed) return { before, after: before, applied: [] };
-  await page.evaluate(`window.acDebug.sendChat(${JSON.stringify('@god')})`);
+export async function ensureRequiredState(page: StatePage, reqs: readonly Requirement[], opts: { godWaitMs?: number; pollMs?: number; settleMs?: number } = {}): Promise<EnsureResult> {
+  const poll = opts.pollMs ?? SETTLE_POLL_MS;
+  const settleLimit = opts.settleMs ?? SETTLE_MS;
+  let state = await readCharacterState(page);
+  const before = evaluateRequirements(state, reqs);
+  let current = before;
+  const unsettled = (): boolean => !current.ok && (isUnreadState(state) || current.checks.some((c) => c.name.startsWith('wielded:') && !c.ok));
+  let settled = 0;
+  while (unsettled() && settled < settleLimit) {
+    await page.waitForTimeout(poll);
+    settled += poll;
+    state = await readCharacterState(page);
+    current = evaluateRequirements(state, reqs);
+  }
+  const godFailed = current.checks.some((c) => c.name === 'god' && !c.ok);
+  if (current.ok || !godFailed || isUnreadState(state)) return { before, after: current, applied: [], settleMs: settled };
+  try {
+    await page.evaluate(`window.acDebug.sendChat(${JSON.stringify('@god')})`);
+  } catch (e) {
+    return { before, after: current, applied: [], settleMs: settled, sendError: String((e as Error)?.message ?? e).split('\n')[0].slice(0, 200) };
+  }
   const godOnly = reqs.filter((r) => r.kind === 'god');
-  const limit = opts.godWaitMs ?? GOD_WAIT_MS, poll = opts.pollMs ?? 250;
+  const limit = opts.godWaitMs ?? GOD_WAIT_MS;
   let waited = 0;
   while (waited < limit) {
     await page.waitForTimeout(poll);
     waited += poll;
     if ((await checkRequiredState(page, godOnly)).ok) break;
   }
-  return { before, after: await checkRequiredState(page, reqs), applied: ['@god'] };
+  return { before, after: await checkRequiredState(page, reqs), applied: ['@god'], settleMs: settled };
+}
+
+/** The report / stderr shape of an ensure result: { before, after, applied, settleMs } plus `sendError` when the `@god` send threw. */
+export function requiredStateReport(r: EnsureResult): { before: StateResult; after: StateResult; applied: string[]; settleMs: number; sendError?: string } {
+  return { before: r.before, after: r.after, applied: r.applied, settleMs: r.settleMs, ...(r.sendError ? { sendError: r.sendError } : {}) };
 }
 
 /** One printable line per check, for the console. */

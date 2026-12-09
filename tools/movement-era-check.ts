@@ -20,7 +20,7 @@ const bridge = process.env.AC_BRIDGE ?? 'ws://localhost:9090';
 const url = `${base}?ace&bridge=${bridge}&account=${account}&password=${account}${era}&cb=mvera-${eraArg}`;
 const log = (m: string) => console.log(`[mvera ${eraArg}] ${m}`);
 
-const { browser, page } = await enterWorld({
+const { browser, page } = await enterWorld({ clean: true,
   url, gpu: process.env.AC_GPU === '1', settleMs: 6000,
   onPoll: createCharacterIfNeeded(character, { template: process.env.MVERA_TEMPLATE ?? (eraArg === 'ac1999-retail' ? 'Archer' : 'Bow Hunter') }),
 });

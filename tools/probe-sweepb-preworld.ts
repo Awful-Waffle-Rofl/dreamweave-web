@@ -70,7 +70,7 @@ async function main(): Promise<void> {
 
   const env = { ...process.env, AC_ACCOUNT: ACCOUNT, AC_PASSWORD: ACCOUNT };
   const url = gameUrl({ cb: 'sweepb-preworld', autoenter: false, env });
-  const { browser, page: P } = await openSession({});
+  const { browser, page: P } = await openSession({ clean: true,});
   const createSends: string[] = [];
   P.on('console', (m) => { const t = m.text(); if (/Sending CharacterCreate/.test(t)) createSends.push(t); });
   try {

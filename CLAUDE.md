@@ -319,18 +319,26 @@ with its NULs stripped as well. Rules live in `tools/privacy-scan-lib.mjs`.
 - Live runs reuse ONE persistent browser profile, named by `AC_BROWSER_PROFILE_DIR` (a folder; `openSession` in
   `tools/lib/game-session.ts` and `createRunProfile` in `tools/lib/temp-profile.ts` both read it). Never leave a
   profile in the system temp folder: a fresh profile per run re-imports about 1.8 GB of game files each time, and a
-  few hundred leftover profiles filled a disk (245 of them, 120 GB) [obs scan of one machine's temp folder, 2026-12-09].
-  With the variable unset a tool uses a temp profile, prints one `[temp-profile]` line saying so, and deletes it on
-  exit. A tool that measures a COLD profile (the DAT streaming probes) passes `clean: true` to `createRunProfile`.
+  few hundred leftover profiles (245, about 120 GB) once filled a disk [rec 2026-12-09 owner-side scan of one machine's temp folder].
+  With the variable unset a tool uses a temp profile, prints one `[temp-profile]` line saying so, and deletes it on exit.
+- A tool whose result depends on a FRESH profile (first-run or import screen, onboarding, chargen, a remembered world,
+  a cold cache) passes `clean: true` (`createRunProfile` or the `openSession` / `enterWorld` options) and always gets a
+  temp profile. When unsure, choose clean: it costs an import, nothing else. Perf reports record
+  `profile: {mode: persistent|temp|attached}` (never a path), because warm and cold profiles measure differently.
 - The game files are imported once per profile and per origin. A different dev-server port is a different origin and
-  imports again, so keep one port per profile [obs a live run's log, 2026-12-09].
+  imports again, so keep one port per profile [rec one live run's log, 2026-12-09].
 - One browser process per profile folder. Concurrent sessions each need their OWN persistent folder, never a shared one
-  and never a temp one.
+  and never a temp one. A persistent folder carries a lock file naming the tool and pid: a second tool fails fast with
+  a message to use its own folder, and a lock whose pid is dead is taken over. The temp-profile sweep never deletes the
+  folder named by the variable or any folder holding the lock.
 - A run that depends on character state passes `--require` (`tools/hitch-probe.ts`; the check is
   `tools/lib/required-state.ts`): `god`, `wielded:<item name>`, `level>=N`. The test account is shared and another tool
   can change god mode between two runs: seven runs once measured a level 1 character that died in 25 s because an
-  `@ungod` had arrived minutes earlier. The check reads the page once, repairs only `god` (one `@god`), and a run that
-  is still not in the state exits 8 without measuring. Other tools' god / ungod behaviour is not ours to block.
+  `@ungod` had arrived minutes earlier [rec one perf-lab run, 2026-12-09]. The check reads the page once (a null or zero
+  read, or a not-yet-wielded item, is polled for up to 5 s first), repairs only `god` (one `@god`, never on a null read),
+  and a run that is still not in the state exits 8 without measuring. `--require god` deliberately LEAVES the character
+  in god mode and owes no `@ungod` (it writes no god-owed marker; owner ruling 2026-12-09). Other tools' god / ungod
+  behaviour is not ours to block.
 
 ## Shell
 

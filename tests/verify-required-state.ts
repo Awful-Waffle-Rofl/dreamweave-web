@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { assembleHitchReport, type HitchReportBase } from '../tools/lib/autoplay-probe-lib.js';
 import {
-  GOD_MIN_MAX_HEALTH, MAIN_HAND_MASK, REQUIRED_STATE_EXIT, checkRequiredState, ensureRequiredState, evaluateRequirements, parseRequirements, type CharacterState,
+  GOD_MIN_MAX_HEALTH, MAIN_HAND_MASK, READ_STATE_JS, REQUIRED_STATE_EXIT, checkRequiredState, isUnreadState, requiredStateReport, ensureRequiredState, evaluateRequirements, parseRequirements, type CharacterState,
 } from '../tools/lib/required-state.js';
 
 const SWORD_SLOT = 0x00100000; // MeleeWeapon
@@ -160,6 +160,115 @@ describe('hitch-probe wiring (source scan: the probe is a script, so its wiring 
     expect(ensure).toBeLessThan(at('const measureStartWall'));
     expect(ensure).toBeLessThan(at('await settleTeleport(page'));
     expect(src).toContain('process.exit(REQUIRED_STATE_EXIT)');
-    expect(src).toContain('requiredState ? { before: requiredState.before, after: requiredState.after, applied: requiredState.applied } : undefined');
+    expect(src).toContain('requiredState ? requiredStateReport(requiredState) : undefined');
+  });
+});
+
+/** A fake page whose reads come from a script (one entry per read, the last repeating); `sendChat` can throw. */
+function seqPage(reads: Array<CharacterState | null>, opts: { sendThrows?: boolean; afterGod?: CharacterState } = {}) {
+  const log: string[] = [];
+  let i = 0;
+  let cur: CharacterState | null | undefined;
+  return {
+    log,
+    async evaluate(js: string): Promise<unknown> {
+      if (js.includes('sendChat')) { log.push(js); if (opts.sendThrows) throw new Error('window.acDebug is undefined\n    at stack'); if (opts.afterGod) { cur = opts.afterGod; reads = [opts.afterGod]; i = 0; } return undefined; }
+      log.push('read');
+      cur = reads[Math.min(i++, reads.length - 1)];
+      return cur;
+    },
+    async waitForTimeout(_ms: number): Promise<void> { /* instant */ },
+  };
+}
+const sends = (p: { log: string[] }): number => p.log.filter((l) => l.includes('sendChat')).length;
+const NO_WEAPON: CharacterState = { level: 999, maxHealth: 98999, worn: [] };
+
+describe('settle poll (F4)', () => {
+  it('a weapon that lands on the 3rd read passes with no @god', async () => {
+    const page = seqPage([NO_WEAPON, NO_WEAPON, GOD]);
+    const r = await ensureRequiredState(page, reqs('god', 'wielded:Long Sword'), { pollMs: 250 });
+    expect(r.after.ok).toBe(true);
+    expect(r.before.ok).toBe(false);
+    expect(sends(page)).toBe(0);
+    expect(r.settleMs).toBe(500);
+  });
+  it('a weapon that never lands fails after at most 5 s of polling (20 re-reads), still no @god', async () => {
+    const page = seqPage([NO_WEAPON]);
+    const r = await ensureRequiredState(page, reqs('wielded:Long Sword'));
+    expect(r.after.ok).toBe(false);
+    expect(r.settleMs).toBe(5000);
+    expect(page.log.filter((l) => l === 'read')).toHaveLength(21);
+    expect(sends(page)).toBe(0);
+  });
+  it('a null read never sends @god, however long it lasts; the settle is bounded', async () => {
+    const page = seqPage([null]);
+    const r = await ensureRequiredState(page, reqs('god'));
+    expect(sends(page)).toBe(0);
+    expect(r.after.ok).toBe(false);
+    expect(r.after.checks[0].got).toBe('no player state on the page');
+    expect(r.settleMs).toBe(5000);
+  });
+  it('a zero read that turns into a real god-off read: settles first, then one @god', async () => {
+    const page = seqPage([{ level: 0, maxHealth: 0, worn: [] }, UNGOD], { afterGod: GOD });
+    const r = await ensureRequiredState(page, reqs('god'), { pollMs: 250, godWaitMs: 1000 });
+    expect(sends(page)).toBe(1);
+    expect(r.applied).toEqual(['@god']);
+    expect(r.after.ok).toBe(true);
+  });
+  it('a zero read that never improves sends nothing', async () => {
+    const page = seqPage([{ level: 0, maxHealth: 0, worn: [] }]);
+    await ensureRequiredState(page, reqs('god'));
+    expect(sends(page)).toBe(0);
+  });
+  it('a real god-off read is NOT polled before the repair (no 5 s tax)', async () => {
+    const page = seqPage([UNGOD], { afterGod: GOD });
+    const r = await ensureRequiredState(page, reqs('god'), { godWaitMs: 1000 });
+    expect(r.settleMs).toBe(0);
+    expect(page.log.slice(0, 2)).toEqual(['read', expect.stringContaining('sendChat')]);
+  });
+  it('isUnreadState: null, zero level and zero health are unread; a real read is not', () => {
+    expect(isUnreadState(null)).toBe(true);
+    expect(isUnreadState({ level: 0, maxHealth: 30, worn: [] })).toBe(true);
+    expect(isUnreadState({ level: 1, maxHealth: 0, worn: [] })).toBe(true);
+    expect(isUnreadState({ level: null, maxHealth: 30, worn: [] })).toBe(true);
+    expect(isUnreadState(UNGOD)).toBe(false);
+  });
+});
+
+describe('a failing @god send (F7)', () => {
+  it('is recorded in sendError, never thrown; applied is empty and after is not ok', async () => {
+    const page = seqPage([UNGOD], { sendThrows: true });
+    const r = await ensureRequiredState(page, reqs('god'));
+    expect(r.applied).toEqual([]);
+    expect(r.after.ok).toBe(false);
+    expect(r.sendError).toBe('window.acDebug is undefined');
+    expect(requiredStateReport(r)).toMatchObject({ sendError: 'window.acDebug is undefined', applied: [] });
+  });
+  it('hitch-probe closes the browser and exits 8 with the JSON on a failed state', () => {
+    const src = readFileSync(new URL('../tools/hitch-probe.ts', import.meta.url), 'utf8');
+    const at = src.indexOf('if (!requiredState.after.ok)');
+    const block = src.slice(at, at + 700);
+    expect(block.indexOf('requiredStateReport(requiredState)')).toBeGreaterThan(-1);
+    expect(block.indexOf('browser.close()')).toBeGreaterThan(block.indexOf('requiredStateReport'));
+    expect(block.indexOf('process.exit(REQUIRED_STATE_EXIT)')).toBeGreaterThan(block.indexOf('browser.close()'));
+  });
+});
+
+describe('READ_STATE_JS executed against a stub page (F10)', () => {
+  const run = (win: unknown): unknown => {
+    const g = globalThis as unknown as { window?: unknown };
+    const had = 'window' in g, old = g.window;
+    g.window = win;
+    try { return (0, eval)(READ_STATE_JS); } finally { if (had) g.window = old; else delete g.window; }
+  };
+  const ps = { level: 999, health: { current: 1, max: 98999 }, equipment: { getAll: () => [{ name: 'Long Sword', slot: 0x00100000, extra: 1 }, { name: 'Doublet', slot: 0x200 }] } };
+  it('reads level, health.max and the worn items (name, slot) from window.__ac.playerState', () => {
+    expect(run({ __ac: { playerState: ps } })).toEqual({ level: 999, maxHealth: 98999, worn: [{ name: 'Long Sword', slot: 1048576 }, { name: 'Doublet', slot: 512 }] });
+  });
+  it('null without a player state; nulls and an empty list when the getters throw', () => {
+    expect(run({})).toBeNull();
+    expect(run({ __ac: {} })).toBeNull();
+    const boom = { get level(): number { throw new Error('x'); }, get health(): never { throw new Error('x'); }, equipment: { getAll: (): never => { throw new Error('x'); } } };
+    expect(run({ __ac: { playerState: boom } })).toEqual({ level: null, maxHealth: null, worn: [] });
   });
 });
