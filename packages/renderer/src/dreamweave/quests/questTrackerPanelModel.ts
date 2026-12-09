@@ -9,6 +9,8 @@ import { questPinLine } from './questPin.js';
 
 export const TRACKER_EMPTY_TEXT = 'No quest tracked';
 export const TRACKER_GUIDE_MISSING_TEXT = 'This quest has no step guide yet.';
+/** v5: shown while the tracked guide's event is not On and the quest is not complete (the retail NPCs are gone). Server wording, quest-tracker-v5.md. */
+export const TRACKER_SEASON_CLOSED_TEXT = "Out of season: this quest's NPCs are gone until the event returns.";
 export const TRACKER_COMPLETE_TEXT = 'Complete';
 export const TRACKER_HIDDEN_STEP_TEXT = '?';
 export const TRACKER_MARK_COMPLETE_TEXT = 'Mark complete';
@@ -52,6 +54,8 @@ export interface TrackerView {
   exclusive: boolean;
   complete: boolean;
   guideMissing: boolean;
+  /** v5 quest block bit7 and not complete: the tracked guide's event is not On, so the HUD shows TRACKER_SEASON_CLOSED_TEXT. */
+  seasonClosed: boolean;
   /** True while the guide finishes manually and is not complete: the overlay shows "Mark complete". */
   manualFinish: boolean;
   /** "Available again in 14h 5m" when the Cooldown flag is set, else null. */
@@ -72,7 +76,7 @@ export interface TrackerView {
 }
 
 const EMPTY_VIEW: TrackerView = {
-  mode: 'empty', title: '', questId: '', exclusive: false, complete: false, guideMissing: false, manualFinish: false,
+  mode: 'empty', title: '', questId: '', exclusive: false, complete: false, guideMissing: false, seasonClosed: false, manualFinish: false,
   cooldownText: null, cooldownBrief: null, attributionText: null, wikiUrl: '', rows: [], pinLine: null,
   levelMin: 0, kind: 'unknown', reward: { status: 'unknown', random: false, varies: false, partial: false, lines: [] },
 };
@@ -179,7 +183,7 @@ export function buildTrackerView(state: TrackerState | null, disabled: boolean, 
     if (passed) r.markable = false;
   });
   return {
-    mode: 'quest', title: q.title, questId: q.questId, exclusive: q.exclusive, complete: q.complete, guideMissing: q.guideMissing, manualFinish: q.manualFinish && !q.complete,
+    mode: 'quest', title: q.title, questId: q.questId, exclusive: q.exclusive, complete: q.complete, guideMissing: q.guideMissing, seasonClosed: q.seasonClosed === true && !q.complete, manualFinish: q.manualFinish && !q.complete,
     wikiUrl: safeWikiUrl(q.wikiUrl), rows, levelMin: q.levelMin, kind: q.kind, reward: q.reward, pinLine: questPinLine(state, disabled), ...questFlagsView(q, state, localNowMs),
   };
 }

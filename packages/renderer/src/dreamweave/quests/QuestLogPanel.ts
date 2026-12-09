@@ -594,7 +594,7 @@ export class QuestLogPanel {
     if (!this.prefs.rewardMask || !src) { this.deps.random(); return; }
     const id = pickFilteredRandom(src.entries, {
       playerLevel: this.deps.playerLevel?.() ?? 0, trackedId: src.trackedId, serverNowUnix: src.serverNowUnix, tab: this.prefs.tab,
-      hideAbove: this.prefs.hideAbove, hideLocked: this.prefs.hideLocked, rewardMask: this.prefs.rewardMask, showCompleted: this.showCompleted, search: this.search,
+      hideAbove: this.prefs.hideAbove, hideLocked: this.prefs.hideLocked, hideOutOfSeason: this.prefs.hideOutOfSeason, rewardMask: this.prefs.rewardMask, showCompleted: this.showCompleted, search: this.search,
     }, this.deps.rng);
     if (id === null) this.deps.say?.(NO_REWARD_MATCH_TEXT); else this.trackRow(id);
   }
@@ -609,10 +609,10 @@ export class QuestLogPanel {
     const lv = this.deps.playerLevel?.() ?? 0;
     const view = buildListView(src.entries, {
       playerLevel: lv, trackedId: src.trackedId, serverNowUnix: src.serverNowUnix, tab: this.prefs.tab,
-      hideAbove: this.prefs.hideAbove, hideLocked: this.prefs.hideLocked, rewardMask: this.prefs.rewardMask, showCompleted: this.showCompleted, search: this.search,
+      hideAbove: this.prefs.hideAbove, hideLocked: this.prefs.hideLocked, hideOutOfSeason: this.prefs.hideOutOfSeason, rewardMask: this.prefs.rewardMask, showCompleted: this.showCompleted, search: this.search,
     });
     this.listView = view;
-    const sig = JSON.stringify([view, this.prefs.tab, this.prefs.hideAbove, this.prefs.hideLocked, this.prefs.rewardMask, this.renderLimit]);
+    const sig = JSON.stringify([view, this.prefs.tab, this.prefs.hideAbove, this.prefs.hideLocked, this.prefs.hideOutOfSeason, this.prefs.rewardMask, this.renderLimit]);
     if (sig === this.lastSig && this.shell) return;
     this.lastSig = sig;
     const sh = this.shell ?? (this.shell = this.buildShell(root));
