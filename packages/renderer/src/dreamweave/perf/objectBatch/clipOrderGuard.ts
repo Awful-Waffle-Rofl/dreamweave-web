@@ -98,7 +98,7 @@ const POOL_BUILD_MAX = 16384;
  * 24-bit buffer one step is about d^2 / (near * 2^24) world units at distance d (the usual perspective depth quantisation), so the rule
  * demands a gap of BEHIND_STEPS steps at the foreign mesh's own (larger) distance. At the retail near plane (0.1) that is about 0.2 units at
  * 500, 5 at 1500 and nothing at the ranges objects are drawn at close up. The margin follows the resolution instead of a fixed cutoff
- * distance so the rule keeps working wherever it is sound; it assumes at most a 24-bit depth buffer and the conventional (not reversed or
+ * distance so the rule keeps working wherever it is sound; it assumes at least a 24-bit depth buffer and the conventional (not reversed or
  * logarithmic) depth mapping, which this renderer uses.
  */
 const BEHIND_STEPS = 4;
@@ -289,6 +289,10 @@ export class ClipOrderGuard {
   /** 0: the mesh cannot share a pixel with a member; else the reason code it may (C_*; the detail in foundIndex / foundCount). */
   private overlaps(m: THREE.Mesh): number {
     const behindOk = depthTestsNearest(m.material);
+    // This frame's world matrix, as for the members (the frustum pass that picked the candidate read the last rendered one): a static that
+    // was never rendered (identity) or moved is bounded where it draws. An InstancedMesh's pool matrix too; its per-instance data is
+    // current by instanceMatrix.version (poolBounds), so only the pool's own matrix could lag.
+    m.updateWorldMatrix(true, false);
     const inst = m as THREE.InstancedMesh;
     if (inst.isInstancedMesh) return this.instancedOverlaps(inst, behindOk);
     if (!meshSphere(m, _sphere)) return C_UNBOUNDED;

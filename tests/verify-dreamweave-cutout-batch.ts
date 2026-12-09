@@ -915,6 +915,43 @@ describe('cut-out batch: the foreign guard is local', () => {
     expect(L.registry.stats().clipForeign!.culprit).toContain('[overlap]');
   });
 
+  it('a static never rendered (identity matrixWorld), or one that moved since its last rendered matrix, is bounded where it draws', () => {
+    // Member on the ray x / depth = -0.5 at (-10, 0, -10); the static belongs at (-5, 0, 0) in front of it.
+    const never = localRig(new THREE.Vector3(-10, 0, -10));
+    const f = part(clipMaterial(TRANSLUCENT_CLIPMAP), box());
+    f.position.copy(ON_RAY);
+    never.r.scene.add(f); // no updateMatrixWorld: identity, i.e. at the origin, which is in the frustum and clear of the member
+    expect(f.matrixWorld.elements[12]).toBe(0);
+    never.registry.beginFrame();
+    expect(never.registry.isBatched(never.member)).toBe(false);
+    expect(never.registry.stats().clipForeign!.culprit).toContain('[overlap]');
+    const jumped = localRig(new THREE.Vector3(-10, 0, -10));
+    const g = jumped.foreign(new THREE.Vector3(5, 0, 0)); // rendered here, clear of the member
+    jumped.registry.beginFrame();
+    expect(jumped.registry.isBatched(jumped.member)).toBe(true);
+    g.position.copy(ON_RAY); // moved onto the ray, no matrix update yet
+    jumped.registry.beginFrame();
+    expect(jumped.registry.isBatched(jumped.member)).toBe(false);
+  });
+
+  it('an instanced pool whose own matrix lags (never rendered, or moved) is bounded where it draws', () => {
+    const L = localRig(new THREE.Vector3(-10, 0, -10));
+    const pool = new THREE.InstancedMesh(box(), clipMaterial(TRANSLUCENT_CLIPMAP), 3);
+    prepareSurfaceMesh(pool, 0);
+    pool.frustumCulled = false;
+    const m4 = new THREE.Matrix4();
+    for (let i = 0; i < 3; i++) pool.setMatrixAt(i, m4.makeTranslation(i * 0.3, 0, 0));
+    pool.instanceMatrix.needsUpdate = true;
+    pool.position.set(6, 0, 0); // clear of the member
+    L.r.scene.add(pool); pool.updateMatrixWorld(true);
+    L.registry.beginFrame();
+    expect(L.registry.isBatched(L.member)).toBe(true);
+    pool.position.copy(ON_RAY); // the pool moved onto the member's ray; its matrixWorld is last frame's
+    L.registry.beginFrame();
+    expect(L.registry.isBatched(L.member)).toBe(false);
+    expect(L.registry.stats().clipForeign!.culprit).toContain('overlap instance');
+  });
+
   it('the camera matrices are current even when every candidate has frustumCulled = false', () => {
     const L = localRig();
     const f = L.foreign(new THREE.Vector3(0.6, 0, 1.9)); // on the member's view ray from (20, 0, 10), in front of it
