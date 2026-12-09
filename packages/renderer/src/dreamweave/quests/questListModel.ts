@@ -159,13 +159,14 @@ export function remainingText(sec: number): string {
 export function buildListView(entries: readonly LogEntry[], o: ListOptions): ListView {
   const lvl = o.playerLevel;
   const above = (e: LogEntry): boolean => lvl > 0 && e.levelMin > lvl;
-  const visible = entries.filter((e) => matchesSearch(e.title, o.search) && !(o.hideAbove && above(e)) && !(o.hideLocked === true && isLockedRow(e)));
+  const trackedOf = (e: LogEntry): boolean => (o.trackedId === undefined ? e.primary : e.questId === o.trackedId);
+  // Hide locked never hides the tracked quest (a guide that locks while tracked is not auto-untracked, and the player must still see it).
+  const visible = entries.filter((e) => matchesSearch(e.title, o.search) && !(o.hideAbove && above(e)) && !(o.hideLocked === true && isLockedRow(e) && !trackedOf(e)));
   // The walk reads the whole catalog, not the filtered rows (a hidden or searched-out prerequisite still names the reason).
   const byId = new Map<string, LogEntry>();
   for (const e of entries) byId.set(e.questId.toLowerCase(), e);
   const isDaily = (e: LogEntry): boolean => e.kind === 'daily';
   const mine = visible.filter((e) => (o.tab === 'daily') === isDaily(e));
-  const trackedOf = (e: LogEntry): boolean => (o.trackedId === undefined ? e.primary : e.questId === o.trackedId);
 
   const rowOf = (e: LogEntry, g: GroupId): ListRowView => {
     const tracked = trackedOf(e);

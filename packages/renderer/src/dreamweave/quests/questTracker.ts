@@ -32,8 +32,9 @@ export const QUEST_TRACKER_VERSION = 1;
 export const QUEST_TRACKER_WIRE_VERSION = 4;
 export const MAX_STAMP_ROWS = 64;
 export const MAX_REWARD_LINES = 4;
-/** v4 entry tail: at most this many requiresGuides ids. */
+/** v4 entry tail: at most this many requiresGuides ids, each at most this many bytes. */
 export const MAX_REQUIRES_GUIDES = 4;
+export const MAX_REQUIRES_GUIDE_ID_BYTES = 48;
 
 export const MAX_TRACKER_STEPS = 32;
 export const MAX_LOG_ENTRIES = 256;
@@ -331,8 +332,9 @@ class Cursor {
   u16(): number { this.need(2); const v = this.dv.getUint16(this.pos, true); this.pos += 2; return v; }
   u32(): number { this.need(4); const v = this.dv.getUint32(this.pos, true); this.pos += 4; return v; }
   f32(): number { this.need(4); const v = this.dv.getFloat32(this.pos, true); this.pos += 4; return v; }
-  str(): string {
+  str(maxBytes = Infinity): string {
     const n = this.u16();
+    if (n > maxBytes) throw new Fail('entry', `${this.what}: string of ${n} bytes exceeds ${maxBytes}`);
     this.need(n);
     let s: string;
     try {
@@ -451,7 +453,7 @@ export function readCatalogEntry(dv: DataView, bytes: Uint8Array, pos: number, w
     const n = c.u8();
     if (n > MAX_REQUIRES_GUIDES) throw new Fail('entry', `${what}: requiresCount ${n} exceeds ${MAX_REQUIRES_GUIDES}`);
     requiresGuides = [];
-    for (let i = 0; i < n; i++) requiresGuides.push(c.str());
+    for (let i = 0; i < n; i++) requiresGuides.push(c.str(MAX_REQUIRES_GUIDE_ID_BYTES));
   }
   return {
     entry: {

@@ -91,8 +91,8 @@ ${r} .dwql-note{color:#b9ae8a;padding:6px 0}
 ${r} .dwql-tabs{display:flex;gap:4px;border-bottom:1px solid #2a2614}
 ${r} .dwql-tab{background:none;border:0;border-bottom:2px solid transparent;color:#b9ae8a;font:inherit;padding:3px 8px;cursor:pointer}
 ${r} .dwql-tab.dwql-on{color:#e4cc83;border-bottom-color:#c9a04a}
-${r} .dwql-controls{display:flex;gap:8px;align-items:center}
-${r} .dwql-search{flex:1;min-width:0;background:#0f0e07;color:#e9e1c8;border:1px solid #2a2614;border-radius:4px;padding:2px 6px;font:inherit;font-size:12px;user-select:text}
+${r} .dwql-controls{display:flex;flex-wrap:wrap;gap:4px 8px;align-items:center}
+${r} .dwql-search{flex:1 1 100%;min-width:0;background:#0f0e07;color:#e9e1c8;border:1px solid #2a2614;border-radius:4px;padding:2px 6px;font:inherit;font-size:12px;user-select:text}
 ${r} .dwql-check{display:flex;gap:4px;align-items:center;color:#b9ae8a;font-size:12px;white-space:nowrap;cursor:pointer}
 ${r} .dwql-group{margin-top:4px;color:#b9ae8a;font-size:11px;letter-spacing:.06em;text-transform:uppercase}
 ${r} .dwql-grip{position:absolute;right:1px;bottom:1px;width:14px;height:14px;cursor:nwse-resize;

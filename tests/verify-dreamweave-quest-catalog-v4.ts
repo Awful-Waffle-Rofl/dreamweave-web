@@ -6,7 +6,7 @@
  */
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   QUEST_TRACKER_WIRE_VERSION, buildSubscribe, parseQuestTrackerUpdate, type CatalogEntry, type LogEntry, type QuestTrackerCatalogChunk, type QuestTrackerCatalogState,
   type QuestTrackerStatus, type QuestTrackerUpdate,
@@ -15,6 +15,10 @@ import { catalogHashOf, mergeCatalogStatus, webCryptoDigest } from '../packages/
 import { buildListView, lockedReason, parseListPrefs, type ListOptions } from '../packages/renderer/src/dreamweave/quests/questListModel.js';
 import { QUEST_LOG_ROOT_ID, QuestLogPanel, type ListSource } from '../packages/renderer/src/dreamweave/quests/QuestLogPanel.js';
 import { buildLogView } from '../packages/renderer/src/dreamweave/quests/questLogPanelModel.js';
+import { createMemoryCatalogCache, type CatalogCache, type CachedCatalog } from '../packages/renderer/src/dreamweave/quests/questCatalogCache.js';
+import { QuestTrackerFeed } from '../packages/renderer/src/dreamweave/quests/questTrackerFeed.js';
+import { QuestTrackerStore } from '../packages/renderer/src/dreamweave/quests/questTrackerStore.js';
+import { QUEST_TRACKER_UPDATE } from '../packages/renderer/src/dreamweave/quests/questTracker.js';
 import { loadDomWindow } from './_harness/dom.js';
 
 const fromHex = (h: string): Uint8Array => Uint8Array.from(h.match(/../g) ?? [], (b) => parseInt(b, 16));
@@ -247,5 +251,110 @@ describe('locked rows in the panel (DOM)', () => {
     const back = row(root(), 'b')!;
     expect(back.className).not.toContain('dwql-dim');
     expect(back.querySelector('button')).toBeTruthy();
+  });
+});
+
+// ---- the feed and the catalog cache on a v4 session
+function rig(opts: { wire: 3 | 4; cache?: CatalogCache }) {
+  const sent: Uint8Array[] = [];
+  const store = new QuestTrackerStore(() => 1_000_000);
+  const cache = opts.cache ?? createMemoryCatalogCache();
+  const feed = new QuestTrackerFeed({
+    store, send: (b) => { sent.push(b); }, log: () => {}, nowMs: () => 1_000_000, catalogCache: cache,
+    schedule: () => () => {},
+  });
+  feed.subscribeOnce();
+  sent.length = 0;
+  store.noteWireVersion(opts.wire);
+  const deliver = (payload: Uint8Array): void => { feed.onConnectionEvent({ type: 'message', data: { type: 'direct', opcode: QUEST_TRACKER_UPDATE, payload } }); };
+  return { feed, store, sent, deliver, cache };
+}
+const settle = async (cond: () => boolean): Promise<void> => { await vi.waitFor(() => { if (!cond()) throw new Error('not yet'); }, { timeout: 5000, interval: 5 }); };
+const V3_HEX = readFileSync(resolve(__dirname, 'fixtures/dreamweave-quest-tracker-v3-golden.hex'), 'utf8');
+const V3_ENTRIES = fromHex(/entries: ([0-9a-f]+)/.exec(V3_HEX)![1]);
+const V3_HASH = '8d3c0b9c4ca092b4';
+const tails = (r: ReturnType<typeof rig>): Array<string[] | undefined> => r.feed.catalog.catalog!.entries.map((x) => x.requiresGuides);
+
+describe('the v4 feed and the catalog cache', () => {
+  it('a v4 session loads the list through op 9 and op 10 (not op 8 or the paged log)', async () => {
+    const r = rig({ wire: 4 });
+    void r.feed.requestList();
+    await settle(() => r.sent.length >= 1);
+    expect(r.sent.map((m) => m[8])).toEqual([9]);
+    r.deliver(G.catalogChunk);
+    await settle(() => r.feed.catalog.catalog?.hash === GOLDEN_HASH);
+    await settle(() => r.sent.some((m) => m[8] === 10));
+    const status = r.sent.find((m) => m[8] === 10)!;
+    expect(toHex(status.subarray(14))).toBe(GOLDEN_HASH);
+    expect(r.sent.some((m) => m[8] === 4 || m[8] === 8)).toBe(false);
+  });
+  it('a verified v4 download is cached with its wire version', async () => {
+    const r = rig({ wire: 4 });
+    void r.feed.requestList();
+    await settle(() => r.sent.length >= 1);
+    r.deliver(G.catalogChunk);
+    await settle(() => r.feed.catalog.catalog?.hash === GOLDEN_HASH);
+    await vi.waitFor(async () => { if ((await r.cache.load()) === null) throw new Error('not yet'); }, { timeout: 5000, interval: 5 });
+    expect(await r.cache.load()).toMatchObject({ hash: GOLDEN_HASH, wire: 4 });
+  });
+  it('a cached v4 catalog reads back with requiresGuides (a record saved with wire 4)', async () => {
+    const cache = createMemoryCatalogCache();
+    await cache.save({ hash: GOLDEN_HASH, guideCount: 2, raw: G.entries, wire: 4 });
+    const r = rig({ wire: 4, cache });
+    void r.feed.requestList();
+    await settle(() => r.feed.catalog.catalog !== null);
+    expect(tails(r)).toEqual([[], ['TrainingAcademy']]);
+    expect(toHex(r.sent[0].subarray(14))).toBe(GOLDEN_HASH); // op 9 presents the held hash
+  });
+  it('a cached record from before the wire field (no wire) still reads the tail per entry', async () => {
+    const cache = createMemoryCatalogCache();
+    await cache.save({ hash: GOLDEN_HASH, guideCount: 2, raw: G.entries });
+    const r = rig({ wire: 4, cache });
+    void r.feed.requestList();
+    await settle(() => r.feed.catalog.catalog !== null);
+    expect(tails(r)).toEqual([[], ['TrainingAcademy']]);
+  });
+  it('a cached v3 catalog has no tail; a stray trailing byte in a v3 entry is not read as one', async () => {
+    const cache = createMemoryCatalogCache();
+    await cache.save({ hash: V3_HASH, guideCount: 2, raw: V3_ENTRIES, wire: 3 });
+    const r = rig({ wire: 3, cache });
+    void r.feed.requestList();
+    await settle(() => r.feed.catalog.catalog !== null);
+    expect(tails(r)).toEqual([undefined, undefined]);
+    // The first v3 entry with one extra byte appended (length 0x95 -> 0x96): the same bytes as the v4 first entry's length, but wire 3 says no tail.
+    const stray = Uint8Array.from([0x96, 0, ...V3_ENTRIES.subarray(2, 2 + 0x95), 0x09]);
+    const hash = await catalogHashOf(webCryptoDigest, [stray]);
+    const cache2 = createMemoryCatalogCache();
+    await cache2.save({ hash, guideCount: 1, raw: stray, wire: 3 });
+    const r2 = rig({ wire: 3, cache: cache2 });
+    void r2.feed.requestList();
+    await settle(() => r2.feed.catalog.catalog !== null);
+    expect(tails(r2)).toEqual([undefined]);
+  });
+  it('a requiresGuides id over 48 bytes is refused; 48 is accepted', () => {
+    const u16 = (n: number): number[] => [n & 255, n >> 8];
+    const str = (t: string): number[] => [...u16(t.length), ...Array.from(new TextEncoder().encode(t))];
+    const entry = (id: string): number[] => {
+      const body = [0, 1, ...u16(0), ...u16(0), ...u16(0), 0, 0, 0, 0, ...str('g'), ...str('G'), ...str(''), 2, 0, 0, 0, 0, 0, 0, 1, ...str(id)];
+      return [...u16(body.length), ...body];
+    };
+    const chunk = (id: string): Uint8Array => Uint8Array.from([4, 0, 0, 0, 6, 0, 1, 0, 0xc0, 0x86, 0xfd, 0x6a, ...Array.from(fromHex(GOLDEN_HASH)), 0, 0, 1, 0, 1, 0, ...entry(id)]);
+    expect(ok(chunk('a'.repeat(48)))).toMatchObject({ kind: 'catalogChunk' });
+    expect(parseQuestTrackerUpdate(chunk('a'.repeat(49))).ok).toBe(false);
+  });
+});
+
+describe('list rules from the review round', () => {
+  it('a tracked quest stays visible under Hide locked, even when locked', () => {
+    const list = chain();
+    const v = buildListView(list, opts({ hideLocked: true, trackedId: 'c' }));
+    const rows = v.groups.flatMap((g) => g.rows);
+    expect(rows.map((r) => r.questId).sort()).toEqual(['a', 'c', 'd']);
+    expect(rows.find((r) => r.questId === 'c')).toMatchObject({ tracked: true, locked: true, canTrack: false });
+    expect(v.permanentCount).toBe(3);
+  });
+  it('a Complete repeatable that re-locked keeps its Track button (the server refuses it with a chat line)', () => {
+    const r = rowOf([e({ questId: 'r', title: 'R', complete: true, locked: true, kind: 'repeatable', group: 'repeatable', requiresGuides: ['a'] }), e({ questId: 'a', title: 'A' })], 'r')!;
+    expect(r).toMatchObject({ locked: false, dim: false, subText: 'Completed', canTrack: true });
   });
 });

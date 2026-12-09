@@ -78,7 +78,7 @@ export interface QuestCatalogDeps {
 }
 
 interface Pending { hash: string | null; at: number; asks: number }
-interface ChunkSet { chunkCount: number; totalGuides: number; parts: Map<number, QuestTrackerCatalogChunk> }
+interface ChunkSet { chunkCount: number; totalGuides: number; wire: 3 | 4; parts: Map<number, QuestTrackerCatalogChunk> }
 interface StatusBuffer { hash: string; total: number; records: (StatusRecord | undefined)[]; filled: number; serverNowUnix: number }
 
 export class QuestCatalogClient {
@@ -211,8 +211,8 @@ export class QuestCatalogClient {
     } else if (this.latestHash !== null && msg.hash !== this.latestHash) return; // a stale hash
     else if (this.latestHash === null) this.latestHash = msg.hash;
     let set = this.sets.get(msg.hash);
-    if (set && (set.chunkCount !== msg.chunkCount || set.totalGuides !== msg.totalGuides)) { this.sets.delete(msg.hash); set = undefined; }
-    if (!set) { set = { chunkCount: msg.chunkCount, totalGuides: msg.totalGuides, parts: new Map() }; this.sets.set(msg.hash, set); }
+    if (set && (set.chunkCount !== msg.chunkCount || set.totalGuides !== msg.totalGuides || set.wire !== msg.version)) { this.sets.delete(msg.hash); set = undefined; }
+    if (!set) { set = { chunkCount: msg.chunkCount, totalGuides: msg.totalGuides, wire: msg.version, parts: new Map() }; this.sets.set(msg.hash, set); }
     set.parts.set(msg.chunkIndex, msg);
     // A download that is making progress is not re-requested: the 6 s count from the last chunk.
     if (this.pending && (this.pending.hash === null || this.pending.hash === msg.hash)) { this.pending.hash = msg.hash; this.pending.at = this.deps.nowMs(); this.arm(); }
@@ -246,7 +246,7 @@ export class QuestCatalogClient {
         cancel();
         if (c === 'timeout') this.deps.log('quest catalog cache: load timed out; downloading without it');
         else if (c) {
-          const parsed = parseRaw(c.raw);
+          const parsed = parseRaw(c.raw, c.wire);
           if (parsed && (await catalogHashOf(this.deps.digest, parsed.raw)) === c.hash) this.held = { hash: c.hash, entries: parsed.entries };
           else this.deps.log('quest catalog cache: the cached copy did not verify; it is ignored');
         }
@@ -333,7 +333,7 @@ export class QuestCatalogClient {
     this.heldStatus = null; // a status of the previous catalog does not fit the new positions
     this.statusBuffer = null;
     this.verifyFailures.delete(hash);
-    try { await this.deps.cache.save({ hash, guideCount: entries.length, raw: concat(raw) }); }
+    try { await this.deps.cache.save({ hash, guideCount: entries.length, raw: concat(raw), wire: set.wire }); }
     catch (e) { this.deps.log(`quest catalog cache: save failed (${e instanceof Error ? e.message : String(e)})`); }
     if (epoch !== this.epoch) return;
     this.requestStatus();
@@ -365,15 +365,18 @@ export class QuestCatalogClient {
   }
 }
 
-/** Reads a cached entry run (every entry as sent) back into entries; null when it does not parse. */
-function parseRaw(raw: Uint8Array): { entries: CatalogEntry[]; raw: Uint8Array[] } | null {
+/**
+ * Reads a cached entry run (every entry as sent) back into entries; null when it does not parse. `wire` is the version the record was saved
+ * under (v4 entries carry the tail, v3 entries never do); a record from before the version was stored detects the tail per entry.
+ */
+function parseRaw(raw: Uint8Array, wire?: 3 | 4): { entries: CatalogEntry[]; raw: Uint8Array[] } | null {
   try {
     const dv = new DataView(raw.buffer, raw.byteOffset, raw.byteLength);
     const entries: CatalogEntry[] = [];
     const parts: Uint8Array[] = [];
     let pos = 0;
     while (pos < raw.length) {
-      const r = readCatalogEntry(dv, raw, pos, `cached entry ${entries.length}`, 'ifPresent');
+      const r = readCatalogEntry(dv, raw, pos, `cached entry ${entries.length}`, wire === 4 ? true : wire === 3 ? false : 'ifPresent');
       entries.push(r.entry);
       parts.push(r.raw);
       pos = r.next;
