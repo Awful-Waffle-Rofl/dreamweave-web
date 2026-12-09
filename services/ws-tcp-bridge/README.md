@@ -116,6 +116,7 @@ frozen page shows as a large `browserQuietMs` on a socket that never timed out.
 | `BRIDGE_EGRESS_SLOTS` | aws: discovered | Comma list of local IPv4s to bind sessions to. `aws` default: every secondary private IPv4 on every ENI of the instance (IMDSv2), never an ENI's primary address. Required for `static` |
 | `BRIDGE_EGRESS_DIR` | `/var/lib/webac/egress` | State shared by every bridge process on the host (both sides of a blue/green drain): lock files, the hash salt, the account sets. Must be writable by the bridge's user (uid 1000 in the image) |
 | `BRIDGE_EGRESS_GRACE_SECONDS` | 120 | How long a slot keeps its address after its last session ends (a new session inside it reuses the address) |
+| `BRIDGE_TELEMETRY_FILE` | unset | Absolute base path for the first-minute telemetry file. Each accepted `first_minute` event on `POST /client-preworld` (or `/relay/client-preworld`) appends one JSON line (the logged fields without `ip`, plus `t`, an ISO UTC timestamp with ms) to `<base>.<UTC yyyy-mm-dd>`, opened, appended and closed per line. A failed append logs `telemetry_file_error` at most once a minute and never changes the 204. Unset or empty = no file. A relative path or a `<...>` placeholder stops startup |
 | `BRIDGE_CAPTURE` | — | Append inbound datagrams to a replay-corpus file. **Refused when `NODE_ENV=production`** |
 | `BRIDGE_DEBUG` | off | Per-packet debug logs |
 | `BRIDGE_LATENCY_MS` / `BRIDGE_JITTER_MS` / `BRIDGE_LOSS_PCT` / `BRIDGE_IMPAIR_SEED` | off | Simulated network impairment (test harness) |
