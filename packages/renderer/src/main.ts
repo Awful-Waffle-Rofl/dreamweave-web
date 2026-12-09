@@ -202,6 +202,7 @@ import { HANDOFF_COPY, frontDoorHandoff, type LeaveOptions, hookDropSessionEvent
 import { returnFilesReady, returnHideBanner, returnLauncherShown, returnLoginAccepted, returnLoginFailed, returnPrefillAccount, returnRefreshBanner, returnTakeAutoLogin } from './dreamweave/return/wiring.js';
 import { AgentApi, agentApiEnabled, agentStopMovingNeeded, automationUiEnabled, doorFacing, fixtureReach, parseMapCoords, toGlobal as agentToGlobal, yawToCompass, type AgentHost, type AgentHostObject, type AgentPlacementSent } from './agent/AgentApi.js';
 import { createHostAttack } from './agent/hostAttack.js';
+import { slotNames } from './agent/slotNames.js';
 import { withPublicDescription, type AgentAppraisal, type PublicDescription } from './agent/itemRecord.js';
 import { skillKey, skillSpellLines, spellSkillMod } from './agent/spellFamilies.js';
 import { pluginLootSets } from './agent/pluginLootSets.js';
@@ -19666,7 +19667,6 @@ async function main() {
         carriedGuids: carried,
         inventory: () => {
           const packName = (id: number): string => (!id || id === aceCharGuid ? 'main pack' : playerState.inventory.getItem(id)?.name ?? `pack #${id.toString(16)}`);
-          const slotNames = (mask: number): string => Object.entries(EquipMask).filter(([, v]) => typeof v === 'number' && v && (v & (v - 1)) === 0 && (mask & v)).map(([k]) => k).join('+');
           // ACE ItemType bits (the automation's planners tell weapons, missile launchers and casters apart by them).
           const typeBits = (id: number): number | undefined => playerState.inventory.getItem(id)?.itemType ?? serverObjectManager?.getObject(id)?.itemType;
           // AmmoType from the public description (launchers and ammunition; the macro matches them by it).

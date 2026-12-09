@@ -652,12 +652,16 @@ export class VtMacro {
   private noteGearLines(): void {
     const table = this.api.spellTableData();
     if (!table) return;
-    if (this.spellsByName?.table !== table) {
-      const byName = new Map<string, { id: number; category: number; power: number; duration: number }>();
-      for (const [id, sp] of table.spells) if (sp.duration && sp.duration > 0 && !byName.has(sp.name.toLowerCase())) byName.set(sp.name.toLowerCase(), { id, category: sp.category, power: sp.power, duration: sp.duration });
-      this.spellsByName = { table, byName };
-    }
-    const byName = this.spellsByName.byName;
+    // The index is one pass over the whole spell table (about 20-28 ms at 4x CPU throttle, inside the first decide), and only
+    // a cast or an expiry line on a worn item reads it: built by the first such line, kept per table object.
+    const index = (): Map<string, { id: number; category: number; power: number; duration: number }> => {
+      if (this.spellsByName?.table !== table) {
+        const built = new Map<string, { id: number; category: number; power: number; duration: number }>();
+        for (const [id, sp] of table.spells) if (sp.duration && sp.duration > 0 && !built.has(sp.name.toLowerCase())) built.set(sp.name.toLowerCase(), { id, category: sp.category, power: sp.power, duration: sp.duration });
+        this.spellsByName = { table, byName: built };
+      }
+      return this.spellsByName.byName;
+    };
     const now = this.now();
     let worn: ItemRef[] | null = null;
     const wornNamed = (n: string): ItemRef[] => {
@@ -670,15 +674,15 @@ export class VtMacro {
       const line = e.text.replace(/^\([a-z]+\) /i, '').trim();
       const ago = Math.max(0, now - e.t);
       const gone = /^The spell (.+?) on (.+?) has expired\.?$/i.exec(line);
-      if (gone) { const sp = byName.get(gone[1].toLowerCase()); if (sp) this.itemTimers.dropSpell(gone[2], sp.id); continue; }
+      if (gone) { const sp = index().get(gone[1].toLowerCase()); if (sp) this.itemTimers.dropSpell(gone[2], sp.id); continue; }
       const cast = /^You (?:quick)?cast (?:(?:delayed|extended|enchained|maximized|empowered) )*(.+?) on (.+?)(?:, (refreshing|surpassing|but it is surpassed by) (.+?))?\.?$/i.exec(line);
       if (!cast || /^yourself$/i.test(cast[2])) continue;
       const on = wornNamed(cast[2]);
       if (!on.length) continue;
-      const sp = byName.get(cast[1].toLowerCase());
+      const sp = index().get(cast[1].toLowerCase());
       if (sp) this.itemTimers.note(on, sp, ago);
       if (cast[3]?.toLowerCase() === 'but it is surpassed by') {
-        const over = byName.get(cast[4].toLowerCase());
+        const over = index().get(cast[4].toLowerCase());
         // Only where nothing times it already: a cast of it seen landing is exact, and this is only an upper bound.
         if (over) this.itemTimers.note(on.filter((w) => this.itemTimers.remainingOn(w, over.category, over.power) === null), over, ago);
       }
@@ -730,7 +734,6 @@ export class VtMacro {
   private items(names?: string[], examine: string[] = []): PlanItem[] {
     const want = names ? new Set(names.map((n) => n.toLowerCase())) : null;
     const look = new Set(examine.map((n) => n.toLowerCase()));
-    const ids = this.spellIdsByName();
     // A carried item whose wield the client just refused for a full pack (or a taken slot) is left out until the packs or
     // gear change (AgentApi.equipHeld): the plan goes on with what is in hand rather than asking for it again every step
     // (BUG.autowield-full-pack-spam: the refusal pair ~105 times a minute for 7+ minutes).
@@ -740,7 +743,9 @@ export class VtMacro {
       // So are wielded melee weapons: their DamageType / AttackType / WeaponType set the power bar (attackPower.ts).
       const wantsData = want || look.has(i.name.toLowerCase()) || /MissileAmmo/.test(i.fits ?? i.slot ?? '') || ((i.itemType ?? 0) & 0x100) !== 0 || (i.where === 'equipped' && ((i.itemType ?? 0) & 0x1) !== 0);
       if (!d && wantsData && !this.asked.has(i.guid)) { this.asked.add(i.guid); void this.api.appraise(i.guid, { quiet: true }); }
-      // The examination's spells by id (a weapon's cast-on-strike, a grenade's; itemDebuffs.ts).
+      // The examination's spells by id (a weapon's cast-on-strike, a grenade's; itemDebuffs.ts). The id index is one pass over the
+      // whole spell table (about 13-16 ms at 4x CPU throttle in the first decide), so it is asked for only by an item that lists spells.
+      const ids = d?.spells?.length ? this.spellIdsByName() : null;
       const spells = d?.spells?.length && ids ? d.spells.flatMap((n) => { const id = ids.get(n.toLowerCase()); return id === undefined ? [] : [id]; }) : [];
       // Uses left (Structure 92) as the server last updated them (PublicUpdatePropertyInt after each summon, refill or kit
       // use), over the examination's: an essence examined at 50 charges read 50 forever, so its refill never came and a
@@ -1321,7 +1326,10 @@ export class VtMacro {
     // 2. Recharge.
     let r = planRecharge({
       vitals: { health: { cur: me.health.cur, max: me.health.max }, stamina: { cur: me.stamina.cur, max: me.stamina.max }, mana: { cur: me.mana.cur, max: me.mana.max } },
-      stance, hasTarget, settings, spells, skills, consumables: this.items(p.vtank.consumables), rechargeFamilies: fam.recharge,
+      stance, hasTarget, settings, spells, skills, consumables: this.items(p.vtank.consumables),
+      // A getter: the table is one pass over the whole spell table (about 9-12 ms at 4x CPU throttle in the first decide) and planRecharge
+      // reads it only to rank a spell or a caster item, so a decide with every vital above its level builds nothing. Never spread this object.
+      get rechargeFamilies() { return fam.recharge; },
       fellows: this.withNetFellows(this.api.fellowsNear(), snap.nearby, me.guid, net), boost: this.boostPoints(settings, stance),
       // Items-tab casters whose own spell recharges (wands, Healer's Heart): rechargePlan's caster items.
       // One whose use was just refused waits (itemHeld), so it isn't wielded and used again at every step.
