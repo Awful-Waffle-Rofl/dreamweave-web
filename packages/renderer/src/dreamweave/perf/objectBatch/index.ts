@@ -3,11 +3,11 @@
  */
 import type * as THREE from 'three';
 import { pagePerfSwitch } from '../perfSwitch.js';
-import { ObjectBatchRegistry, type BatchRoot, type MaterialBatchGate } from './ObjectBatchRegistry.js';
+import { ObjectBatchRegistry, type BatchRoot, type CharacterRule, type MaterialBatchGate } from './ObjectBatchRegistry.js';
 import { cutoutBatchExact, cutoutBatchOn } from '../cutoutBatch.js';
 import { ClipOrderGuard, installClipOrderGuard } from './clipOrderGuard.js';
 
-export { ObjectBatchRegistry, type BatchRoot, type ObjectBatchStats, type MaterialBatchGate } from './ObjectBatchRegistry.js';
+export { ObjectBatchRegistry, CLIP_AFTER_BATCH_RENDER_ORDER, type BatchRoot, type CharacterRule, type ObjectBatchStats, type MaterialBatchGate } from './ObjectBatchRegistry.js';
 export { OBJECT_BATCH_PROXY_LAYER, enableProxyLayer, restoreProxyLayers, isProxy } from './proxyLayer.js';
 
 /** Default ON in the DreamWeave edition after the live A/B (2026-12-05, RTX 4080 SUPER, 6 sessions per arm): town-40fps -0.70 ms
@@ -32,7 +32,7 @@ export interface ObjectBatchHost {
  * building cell that sees outside (SceneManager.indoorView null): that view draws the scene several times with top-level
  * children toggled between passes, which a batch cannot follow.
  */
-export function installObjectBatch(host: ObjectBatchHost, roots: () => Iterable<BatchRoot>): ObjectBatchRegistry {
+export function installObjectBatch(host: ObjectBatchHost, roots: () => Iterable<BatchRoot>, characters?: CharacterRule): ObjectBatchRegistry {
   // The cut-out batch (perf/cutoutBatch.ts) is wired only when its switch is on at install: `?cutoutbatch=0` constructs nothing (no gate,
   // no guard, no class), and the live override then cannot turn it on (acDebug.setCutoutBatch reports `wired`).
   let materialBatch: MaterialBatchGate | undefined;
@@ -43,7 +43,7 @@ export function installObjectBatch(host: ObjectBatchHost, roots: () => Iterable<
     // The pools and landblocks built before this install never passed the hook: take in what the world scene already holds.
     guard.backfill(host.scene);
     materialBatch = {
-      switchOn: cutoutBatchOn, clipExact: () => cutoutBatchExact(undefined, host.renderer), foreignClipConflict: (members) => guard.conflict(host.scene, host.camera, members),
+      switchOn: cutoutBatchOn, clipExact: () => cutoutBatchExact(undefined, host.renderer), foreignClipConflict: (members, exclude) => guard.conflict(host.scene, host.camera, members, exclude),
       foreignTracked: () => guard.tracked, foreignDiagnostics: () => guard.diagnostics(),
     };
   }
@@ -52,7 +52,7 @@ export function installObjectBatch(host: ObjectBatchHost, roots: () => Iterable<
       const r = host.renderer, cam = host.camera;
       if (r?.compileAsync && cam) void r.compileAsync(batch, cam, host.scene).catch(() => {});
     },
-    materialBatch,
+    materialBatch, characters,
   });
   if (uninstallGuard) registry.onDispose(uninstallGuard);
   host.preDrawHook = () => registry.beginFrame();

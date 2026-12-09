@@ -10486,7 +10486,12 @@ async function main() {
     if (objectBatchOn()) {
       const som = serverObjectManager;
       (objectBatchRegistry as ObjectBatchRegistry | null)?.dispose();
-      objectBatchRegistry = installObjectBatch(sceneManager, () => som.getAllObjects().values());
+      // A character's order-dependent clip-band parts (a translucent cloak, a fade) draw after the clip batch instead of suspending it:
+      // remote players (server objects with the Player bit) and our own model, which is not a server object.
+      objectBatchRegistry = installObjectBatch(sceneManager, () => som.getAllObjects().values(), {
+        isCharacterRoot: (r) => (((r as { objectDescFlags?: number }).objectDescFlags ?? 0) & ObjectDescriptionFlag.Player) !== 0,
+        localRoots: () => (playerModel ? [playerModel] : []),
+      });
       (globalThis as { __acObjectBatch?: ObjectBatchRegistry }).__acObjectBatch = objectBatchRegistry;
     }
     {
@@ -18409,7 +18414,7 @@ async function main() {
             tracked: st.clipForeignTracked,
             // The foreign guard's last frame and totals: foreign meshes in the frustum, how many could share a pixel with a shown clip
             // member, the cost (workMs, instanceTests), and the culprit that last suspended the clip batch (named, with the reason).
-            foreign: st.clipForeign,
+            foreign: st.clipForeign, characterParts: st.clipCharacterParts, characterAfter: st.clipCharacterAfter,
           } : null,
         };
       },

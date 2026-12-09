@@ -145,10 +145,16 @@ export class ClipOrderGuard {
    * batch's shown `members`, could share a pixel with one of them (see the header). Without `members`, or when the local test cannot run,
    * any such mesh in the frustum conflicts.
    */
-  conflict(scene: THREE.Object3D, camera: THREE.Camera | null | undefined, members?: ClipMemberSource | null): boolean {
-    if (!members) return this.conflicting(scene, camera, null) > 0;
-    return this.conflictLocal(scene, camera, members);
+  conflict(scene: THREE.Object3D, camera: THREE.Camera | null | undefined, members?: ClipMemberSource | null, exclude?: ((mesh: THREE.Mesh) => boolean) | null): boolean {
+    this.excluded = exclude ?? null;
+    try {
+      if (!members) return this.conflicting(scene, camera, null) > 0;
+      return this.conflictLocal(scene, camera, members);
+    } finally { this.excluded = null; }
   }
+
+  /** Meshes the registry manages itself (a character's parts draw after the clip batch): never candidates. Set around `conflict` only. */
+  private excluded: ((mesh: THREE.Mesh) => boolean) | null = null;
 
   /** What the last `conflict` call measured (see ForeignDiagnostics). */
   diagnostics(): ForeignDiagnostics { return { ...this.diag, culprit: this.culpritText() }; }
@@ -465,6 +471,7 @@ export class ClipOrderGuard {
       if (!m) continue;
       this.refs[w++] = this.refs[i];
       if ((hits > 0 && !out) || m.renderOrder !== CLIP_LIST_RENDER_ORDER || clipBandOrderFreeSlot(m.material)) continue;
+      if (this.excluded !== null && this.excluded(m)) continue;
       if (!shownUnder(m, scene)) continue;
       if (camera) {
         if (!m.layers.test(camera.layers)) continue;

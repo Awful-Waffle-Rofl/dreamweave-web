@@ -34,7 +34,7 @@ import {
 } from '../packages/renderer/src/dreamweave/perf/cutoutBatch.js';
 import { installObjectBatch } from '../packages/renderer/src/dreamweave/perf/objectBatch/index.js';
 import {
-  CLIP_BATCH_RENDER_ORDER, CLIP_LATCH_FRAMES, CLIP_LATCH_MAX_DOUBLINGS, ObjectBatchRegistry, clipLatchFrames, type MaterialBatchGate,
+  CLIP_AFTER_BATCH_RENDER_ORDER, CLIP_BATCH_RENDER_ORDER, CLIP_LATCH_FRAMES, CLIP_LATCH_MAX_DOUBLINGS, ObjectBatchRegistry, clipLatchFrames, type CharacterRule, type MaterialBatchGate,
 } from '../packages/renderer/src/dreamweave/perf/objectBatch/ObjectBatchRegistry.js';
 import { OBJECT_BATCH_PROXY_LAYER } from '../packages/renderer/src/dreamweave/perf/objectBatch/proxyLayer.js';
 import { clipBandOrderFree, materialClassVerdict, meshReason } from '../packages/renderer/src/dreamweave/perf/objectBatch/eligibility.js';
@@ -732,7 +732,7 @@ describe('cut-out batch: the switch', () => {
 
 describe('cut-out batch: the foreign guard is local', () => {
   /** A world with a perspective camera at (0, 0, 10) looking down -z, a real guard wired as installObjectBatch wires it, and one clip batch member at `memberAt`. */
-  function localRig(memberAt: THREE.Vector3 | null = new THREE.Vector3(-4, 0, 0)) {
+  function localRig(memberAt: THREE.Vector3 | null = new THREE.Vector3(-4, 0, 0), characters?: CharacterRule) {
     const r = rig();
     const cam = new THREE.PerspectiveCamera(60, 1, 0.1, 1000);
     cam.position.set(0, 0, 10);
@@ -744,10 +744,10 @@ describe('cut-out batch: the foreign guard is local', () => {
     const gate = r.gate;
     const materialBatch: MaterialBatchGate = {
       switchOn: () => gate.on, clipExact: () => gate.exact,
-      foreignClipConflict: (members) => guard.conflict(r.scene, cam, members), foreignDiagnostics: () => guard.diagnostics(),
+      foreignClipConflict: (members, exclude) => guard.conflict(r.scene, cam, members, exclude), foreignDiagnostics: () => guard.diagnostics(),
       foreignTracked: () => guard.tracked,
     };
-    const registry = track(new ObjectBatchRegistry({ scene: r.scene, roots: () => r.roots, isActive: () => true, materialBatch }));
+    const registry = track(new ObjectBatchRegistry({ scene: r.scene, roots: () => r.roots, isActive: () => true, materialBatch, characters }));
     const member = part(clipMaterial());
     if (memberAt) addObject({ ...r, registry }, [member], memberAt);
     /** A Translucent clip-map static (order-dependent), added to the scene at `at`. */
@@ -881,6 +881,109 @@ describe('cut-out batch: the foreign guard is local', () => {
     expect(d.calls).toBe(2);
     expect(d.workMsTotal).toBeGreaterThanOrEqual(0);
     expect(Number.isFinite(d.workMsMax)).toBe(true);
+  });
+
+  // ---- characters: an order-dependent part of a player draws AFTER the clip batch instead of suspending it ----------------
+
+  const PLAYER_BIT = 0x8; // ObjectDescriptionFlag.Player
+  const isPlayerRoot = (r: { mesh: THREE.Object3D | null }): boolean => (((r as { objectDescFlags?: number }).objectDescFlags ?? 0) & PLAYER_BIT) !== 0;
+
+  /** The local player's model as the world has it: a Group named player_* under the scene, NOT a server object, with one translucent clip-map part over `at`. */
+  function localPlayer(L: ReturnType<typeof localRig>, at: THREE.Vector3): { model: THREE.Group; part: THREE.Mesh } {
+    const model = new THREE.Group();
+    model.name = 'player_Tester';
+    const t = part(clipMaterial(TRANSLUCENT_CLIPMAP), box());
+    t.name = 'part_17';
+    model.add(t);
+    model.position.copy(at);
+    L.r.scene.add(model);
+    model.updateMatrixWorld(true);
+    return { model, part: t };
+  }
+
+  it('the local player\'s translucent part overlapping a member no longer suspends the clip batch, and draws after it while the batch is active', () => {
+    let model: THREE.Group | null = null;
+    const L = localRig(new THREE.Vector3(-4, 0, 0), { localRoots: () => (model ? [model] : []) });
+    const P = localPlayer(L, new THREE.Vector3(-4, 0, 3)); // between the camera and the member, overlapping it on screen
+    model = P.model;
+    expect(P.part.renderOrder).toBe(CLIP_LIST_RENDER_ORDER);
+    L.registry.beginFrame();
+    expect(L.registry.isBatched(L.member), L.registry.reasonOf(L.member) ?? '').toBe(true);
+    expect(P.part.renderOrder).toBe(CLIP_AFTER_BATCH_RENDER_ORDER);
+    expect(CLIP_AFTER_BATCH_RENDER_ORDER).toBeGreaterThan(CLIP_LIST_RENDER_ORDER);
+    expect(CLIP_AFTER_BATCH_RENDER_ORDER).toBeLessThan(0); // still ahead of the order-0 transparent draws
+    expect(L.registry.stats()).toMatchObject({ clipDrawing: true, clipForeignConflictFrames: 0, clipCharacterParts: 1, clipCharacterAfter: true });
+    expect(L.registry.stats().clipForeign).toMatchObject({ inFrustum: 0, overlapping: 0 }); // not a candidate
+    // Control: the same scene without the rule suspends (the part overlaps the member).
+    const C = localRig(new THREE.Vector3(-4, 0, 0));
+    const P2 = localPlayer(C, new THREE.Vector3(-4, 0, 3));
+    C.registry.beginFrame();
+    expect(C.registry.isBatched(C.member)).toBe(false);
+    expect(P2.part.renderOrder).toBe(CLIP_LIST_RENDER_ORDER);
+  });
+
+  it('the part keeps its original order whenever the batch is not drawing: Classic, the switch off, another conflict; it follows the batch back on', () => {
+    let model: THREE.Group | null = null;
+    const L = localRig(new THREE.Vector3(-4, 0, 0), { localRoots: () => (model ? [model] : []) });
+    const P = localPlayer(L, new THREE.Vector3(-4, 0, 3));
+    model = P.model;
+    L.r.gate.exact = false; // Classic: the clip gate never opens
+    L.registry.beginFrame();
+    expect(L.registry.isBatched(L.member)).toBe(false);
+    expect(P.part.renderOrder).toBe(CLIP_LIST_RENDER_ORDER);
+    expect(L.registry.stats()).toMatchObject({ clipCharacterAfter: false });
+    L.r.gate.exact = true;
+    L.registry.beginFrame();
+    expect(P.part.renderOrder).toBe(CLIP_AFTER_BATCH_RENDER_ORDER);
+    L.r.gate.on = false; // the switch off
+    L.registry.beginFrame();
+    expect(P.part.renderOrder).toBe(CLIP_LIST_RENDER_ORDER);
+    L.r.gate.on = true;
+    L.registry.beginFrame();
+    expect(P.part.renderOrder).toBe(CLIP_AFTER_BATCH_RENDER_ORDER);
+    // A non-character static overlapping a member still suspends the batch, and the character part is back on its own order that frame.
+    const wall = L.foreign(new THREE.Vector3(-2, 0, 5)); // on the member's view ray (x / depth = -0.4), nearer the camera
+    L.registry.beginFrame();
+    expect(L.registry.isBatched(L.member)).toBe(false);
+    expect(L.registry.stats().clipForeign!.culprit).not.toContain('part_17');
+    expect(P.part.renderOrder).toBe(CLIP_LIST_RENDER_ORDER);
+    wall.visible = false;
+    L.registry.beginFrame();
+    expect(L.registry.isBatched(L.member)).toBe(true);
+    expect(P.part.renderOrder).toBe(CLIP_AFTER_BATCH_RENDER_ORDER);
+    // Dispose gives the part its own order back.
+    L.registry.dispose();
+    expect(P.part.renderOrder).toBe(CLIP_LIST_RENDER_ORDER);
+  });
+
+  it('a remote player (a server object with the Player bit) is covered: its translucent part does not suspend the batch and draws after it; an NPC\'s still suspends', () => {
+    const run = (flags: number): { batched: boolean; order: number; conflictFrames: number } => {
+      const r = { scene: new THREE.Scene(), roots: [] as Array<{ mesh: THREE.Object3D }> } as unknown as Rig;
+      const registry = track(new ObjectBatchRegistry({ scene: r.scene, roots: () => r.roots, isActive: () => true,
+        materialBatch: { switchOn: () => true, clipExact: () => true }, characters: { isCharacterRoot: isPlayerRoot } }));
+      const member = part(clipMaterial());
+      addObject(r, [member], new THREE.Vector3(-4, 0, 0));
+      const t = part(clipMaterial(TRANSLUCENT_CLIPMAP), box());
+      addObject(r, [t], new THREE.Vector3(-4, 0, 3));
+      (r.roots[r.roots.length - 1] as { objectDescFlags?: number }).objectDescFlags = flags;
+      registry.beginFrame();
+      return { batched: registry.isBatched(member), order: t.renderOrder, conflictFrames: registry.stats().clipConflictFrames };
+    };
+    expect(run(PLAYER_BIT)).toEqual({ batched: true, order: CLIP_AFTER_BATCH_RENDER_ORDER, conflictFrames: 0 });
+    expect(run(0)).toEqual({ batched: false, order: CLIP_LIST_RENDER_ORDER, conflictFrames: 1 });
+  });
+
+  it('a character part whose material turns order-free (a fade ends) gets its own order back and is no longer managed', () => {
+    let model: THREE.Group | null = null;
+    const L = localRig(new THREE.Vector3(-4, 0, 0), { localRoots: () => (model ? [model] : []) });
+    const P = localPlayer(L, new THREE.Vector3(-4, 0, 3));
+    model = P.model;
+    L.registry.beginFrame();
+    expect(P.part.renderOrder).toBe(CLIP_AFTER_BATCH_RENDER_ORDER);
+    P.part.material = clipMaterial(); // an order-free shared clip surface
+    L.registry.beginFrame();
+    expect(P.part.renderOrder).toBe(CLIP_LIST_RENDER_ORDER);
+    expect(L.registry.stats().clipCharacterParts).toBe(0);
   });
 
   // ---- review fixes: matrices, camera, depth ordering, default slack, depth resolution, work budgets ----

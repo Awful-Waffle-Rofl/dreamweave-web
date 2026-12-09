@@ -59,6 +59,14 @@ const LAYER_TEX_WIDTH = 256;
  */
 export const CLIP_BATCH_RENDER_ORDER = CLIP_LIST_RENDER_ORDER - 1e-5;
 
+/**
+ * Where a CHARACTER's order-dependent clip-band part (a Translucent clip-map surface, a faded copy) draws while the clip batch is drawing:
+ * after the whole clip band (the plain clip parts at CLIP_LIST_RENDER_ORDER, a batch-ordered GfxObj's sub-meshes at up to a few 1e-2
+ * above it) and before the order-0 transparent draws, the order it keeps in the band's sort otherwise. A free slot: nothing else draws
+ * between -0.5 and 0 (terrain overlays are below -0.8, the sky below that, overlays and labels from 10 up).
+ */
+export const CLIP_AFTER_BATCH_RENDER_ORDER = CLIP_LIST_RENDER_ORDER + 0.25;
+
 /** The material-keyed classes' switches (perf/cutoutBatch.ts installs them). Absent: no material-keyed class is ever made. */
 export interface MaterialBatchGate {
   /** The cut-out batch switch (page switch / live override). False: no clip or plain class admits a part, and all are suspended. */
@@ -72,7 +80,7 @@ export interface MaterialBatchGate {
    * An order-dependent clip-band draw outside the server objects would be in this frame's draw and could share a pixel with one of the
    * clip batch's shown members, given as `members` (clipOrderGuard.ts; a gate that ignores the argument conflicts frame-wide).
    */
-  foreignClipConflict?: (members: ClipMemberSource) => boolean;
+  foreignClipConflict?: (members: ClipMemberSource, exclude: (mesh: THREE.Mesh) => boolean) => boolean;
   /** What the guard measured last frame (the debug report and the live diagnosis of a suspended clip batch). */
   foreignDiagnostics?: () => ForeignDiagnostics;
   /** How many meshes that guard tracks (the debug report). */
@@ -94,6 +102,17 @@ export interface BatchRoot {
   mesh: THREE.Object3D | null;
 }
 
+/**
+ * What is a CHARACTER for the clip band (see CLIP_AFTER_BATCH_RENDER_ORDER). The rule, exactly: a mesh in the clip band at CLIP_LIST_RENDER_ORDER
+ * whose material is order-dependent (clipBandOrderFree false) and that is drawn under (a) a server-object root `isCharacterRoot` accepts
+ * (a remote player: ObjectDescriptionFlag.Player), or (b) one of `localRoots` (our own model, which is not a server object). Held / worn
+ * items parented under such a root count; an NPC or monster does not.
+ */
+export interface CharacterRule {
+  isCharacterRoot?: (root: BatchRoot) => boolean;
+  localRoots?: () => Iterable<THREE.Object3D>;
+}
+
 export interface ObjectBatchOptions {
   /** Where the BatchedMeshes are added (the world scene). */
   scene: THREE.Object3D;
@@ -105,6 +124,8 @@ export interface ObjectBatchOptions {
   prewarm?: (batch: THREE.Object3D) => void;
   /** The material-keyed classes (the cut-out batch). Absent: none. */
   materialBatch?: MaterialBatchGate;
+  /** Which roots are characters: their order-dependent clip-band parts draw after the clip batch instead of suspending it. */
+  characters?: CharacterRule;
 }
 
 export interface ObjectBatchStats {
@@ -139,6 +160,9 @@ export interface ObjectBatchStats {
   clipLatched: boolean;
   /** Meshes the foreign clip-band guard tracks (0 without one). */
   clipForeignTracked: number;
+  /** Character parts (order-dependent clip-band meshes under a character root) the registry manages, and whether they draw after the batch right now. */
+  clipCharacterParts: number;
+  clipCharacterAfter: boolean;
   /** The foreign guard's last measurement and running totals: in-frustum / overlapping counts, cost, and the culprit that suspended (null without a guard). */
   clipForeign: ForeignDiagnostics | null;
 }
@@ -475,6 +499,11 @@ export class ObjectBatchRegistry {
   private clipForeignConflictFrames = 0;
   private clipInexactDraws = 0;
   private clipDrawing = false;
+  /** Character parts: the mesh -> the render order it keeps when the clip batch is not drawing, and the frame it was last met. */
+  private readonly charParts = new Map<THREE.Mesh, { orig: number; seen: number }>();
+  private charAfter = false;
+  private walkCharRoot = false;
+  private readonly isCharacterPart = (m: THREE.Mesh): boolean => this.charParts.has(m);
 
   constructor(opts: ObjectBatchOptions) {
     this.opts = opts;
@@ -503,7 +532,9 @@ export class ObjectBatchRegistry {
       if (this.suspended) this.resume();
       this.readMaterialGate();
       this.walkRoots();
+      this.walkLocalCharacters();
       this.resolveMaterialKinds();
+      this.applyCharacterOrder();
       this.sweep();
     } catch (err) {
       // Failed first: whatever else throws below, the registry never runs again.
@@ -511,6 +542,7 @@ export class ObjectBatchRegistry {
       this.wasActive = false;
       console.error('[dw] object batch failed; every part draws itself (further failures not logged)', err);
       try { this.releaseAll(); } catch { /* the last resort below */ }
+      try { this.restoreCharacterOrder(); } catch { /* nothing more to do */ }
       for (const e of this.live) e.mesh.layers.mask = e.origMask;
       try { for (const c of this.classes.values()) c.mesh.visible = false; } catch { /* nothing more to do */ }
     }
@@ -521,6 +553,7 @@ export class ObjectBatchRegistry {
    * texture layers and geometry stay, so coming back out costs a mask write per part and no rebuild.
    */
   private suspend(): void {
+    this.restoreCharacterOrder();
     for (const e of this.live) if (e.cls !== null) e.mesh.layers.mask = e.origMask;
     for (const c of this.classes.values()) c.mesh.visible = false;
     this.suspended = true;
@@ -561,7 +594,7 @@ export class ObjectBatchRegistry {
     if (draw && this.walkConflicts > 0) { draw = false; this.clipConflictFrames++; }
     if (draw && this.anyShown('clip')) {
       let foreign = false;
-      try { foreign = this.opts.materialBatch.foreignClipConflict?.(this.clipMembers) === true; } catch { foreign = true; }
+      try { foreign = this.opts.materialBatch.foreignClipConflict?.(this.clipMembers, this.isCharacterPart) === true; } catch { foreign = true; }
       if (foreign) { draw = false; this.clipForeignConflictFrames++; }
     }
     this.setKindOff('clip', !draw);
@@ -632,6 +665,8 @@ export class ObjectBatchRegistry {
       let rootShown = root.visible;
       for (let p = root.parent; p && rootShown; p = p.parent) rootShown = p.visible;
       const clipped = objectClipCellOf(root) !== null;
+      this.walkCharRoot = false;
+      if (this.opts.characters?.isCharacterRoot) { try { this.walkCharRoot = this.opts.characters.isCharacterRoot(r) === true; } catch { this.walkCharRoot = false; } }
       stack.length = 0; vis.length = 0; ord.length = 0;
       stack.push(root); vis.push(rootShown); ord.push(true);
       while (stack.length > 0) {
@@ -650,6 +685,55 @@ export class ObjectBatchRegistry {
     }
   }
 
+  /** The roots that are not server objects (our own model): its shown parts are noted like a character root's. */
+  private walkLocalCharacters(): void {
+    const local = this.opts.characters?.localRoots;
+    if (!local) return;
+    this.walkCharRoot = true;
+    try {
+      for (const root of local()) {
+        let shown = root.visible;
+        for (let p = root.parent; p && shown; p = p.parent) shown = p.visible;
+        if (!shown) continue;
+        root.traverseVisible((o) => { if ((o as THREE.Mesh).isMesh) this.noteCharacterPart(o as THREE.Mesh); });
+      }
+    } finally { this.walkCharRoot = false; }
+  }
+
+  /** A shown part under a character root: kept (with its own order) while it is an order-dependent clip-band mesh, let go once its material is order-free. */
+  private noteCharacterPart(mesh: THREE.Mesh): void {
+    const v = this.charParts.get(mesh);
+    const dependent = !clipBandOrderFreeSlot(mesh.material);
+    if (v === undefined) {
+      if (dependent && mesh.renderOrder === CLIP_LIST_RENDER_ORDER) this.charParts.set(mesh, { orig: mesh.renderOrder, seen: this.frame });
+    } else if (dependent) v.seen = this.frame;
+    // else: the material became order-free (a fade ended): it is an ordinary clip part again, so it gets its own order back (swept below).
+  }
+
+  /**
+   * After the frame's decision: while the clip batch draws (admitted, no conflict, with a shown member) every character part draws
+   * after the whole clip band; otherwise, and for a part not met this frame, its own order. Accepted pixel change, only while the batch
+   * draws: where a character's translucent part overlaps a clip-band draw it now composites after it, which also corrects the sort's
+   * per-object z order wherever that put the part first although it is nearer.
+   */
+  private applyCharacterOrder(): void {
+    const after = this.clipDrawing && this.anyShown('clip');
+    this.charAfter = after && this.charParts.size > 0;
+    for (const [m, v] of this.charParts) {
+      const keep = v.seen === this.frame; // noteCharacterPart refreshes `seen` only while the material is order-dependent
+      const target = keep && after ? CLIP_AFTER_BATCH_RENDER_ORDER : v.orig;
+      if (m.renderOrder !== target && (m.renderOrder === CLIP_AFTER_BATCH_RENDER_ORDER || m.renderOrder === v.orig)) m.renderOrder = target;
+      if (!keep) this.charParts.delete(m);
+    }
+  }
+
+  /** Every character part back on its own order and forgotten (indoor suspension, a failure, dispose). */
+  private restoreCharacterOrder(): void {
+    for (const [m, v] of this.charParts) if (m.renderOrder === CLIP_AFTER_BATCH_RENDER_ORDER) m.renderOrder = v.orig;
+    this.charParts.clear();
+    this.charAfter = false;
+  }
+
   private visit(mesh: THREE.Mesh, shown: boolean, clipped: boolean, groupOrderOk: boolean, root: THREE.Object3D): void {
     let e = this.entries.get(mesh);
     if (e === undefined) {
@@ -665,8 +749,10 @@ export class ObjectBatchRegistry {
     }
     e.seen = this.frame;
     e.root = root;
+    // A character's order-dependent part does not suspend the batch: it draws after it (applyCharacterOrder).
+    if (this.walkCharRoot && shown) this.noteCharacterPart(mesh);
     // An order-dependent draw in the clip band (a faded copy, a Translucent clip-map surface) may not share a frame with a clip batch.
-    if (shown && this.clipAdmit && mesh.renderOrder === CLIP_LIST_RENDER_ORDER && !clipBandOrderFreeSlot(mesh.material)) this.walkConflicts++;
+    if (shown && this.clipAdmit && mesh.renderOrder === CLIP_LIST_RENDER_ORDER && !clipBandOrderFreeSlot(mesh.material) && !this.charParts.has(mesh)) this.walkConflicts++;
     if (e.material !== mesh.material || e.geometry !== mesh.geometry || e.renderOrder !== mesh.renderOrder || e.clipped !== clipped
       || e.groupOrderOk !== groupOrderOk || this.mapChanged(e, mesh)
       || (e.reason === 'clip-gate' && this.clipAdmit) || (e.reason === 'plain-gate' && this.plainAdmit)) {
@@ -897,6 +983,7 @@ export class ObjectBatchRegistry {
 
   /** Every part draws itself again; every batch is hidden. */
   releaseAll(): void {
+    this.restoreCharacterOrder();
     for (const e of this.live) {
       if (e.cls !== null) this.unregister(e, true);
       else e.mesh.layers.mask = e.origMask;
@@ -926,6 +1013,7 @@ export class ObjectBatchRegistry {
       clipClasses, clipBatched, clipBatchedVisible, plainClasses, plainBatchedVisible, clipDrawing: this.clipDrawing,
       clipConflictFrames: this.clipConflictFrames, clipForeignConflictFrames: this.clipForeignConflictFrames, clipInexactDraws: this.clipInexactDraws,
       clipLatched: this.clipLatched, clipForeignTracked: this.foreignTracked(), clipForeign: this.foreignDiag(),
+      clipCharacterParts: this.charParts.size, clipCharacterAfter: this.charAfter,
     };
   }
 
