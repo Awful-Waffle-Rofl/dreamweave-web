@@ -1540,6 +1540,14 @@ export class CameraController {
   /** Drops the steer target: the agent assigned the heading (setYaw), or means to stop turning. */
   clearYawSteer(): void { this.steerTarget = null; }
 
+  /**
+   * A server MoveTo / TurnTo is driving the body (main.ts: MoveToManager.isMovingTo). Its turn is the retail MoveToManager's, at the
+   * wire speed (MoveToManager.ts), and main.ts adds it to the heading this update leaves; an agent steer target turned toward in the
+   * same frame would be a second turn on top of it, double the retail rate, so a target is dropped while one runs (the agent renews it
+   * on its next tick, once the server's move is over).
+   */
+  serverMoveActive: (() => boolean) | null = null;
+
   /** The heading the agent is turning the body toward, if any (radians). */
   get yawSteerTarget(): number | null { return this.steerTarget?.yaw ?? null; }
 
@@ -1621,7 +1629,7 @@ export class CameraController {
     // no key. The server turning the body is serverTurnedBody.)
     if (this.steerTarget) {
       const st = this.steerTarget;
-      if (keyTurnLeft || keyTurnRight || this.mouseTurn || this.clock() > st.until) this.steerTarget = null;
+      if (keyTurnLeft || keyTurnRight || this.mouseTurn || this.clock() > st.until || this.serverMoveActive?.()) this.steerTarget = null;
       else {
         const diff = ((((st.yaw - this.playerYaw) % TWO_PI) + TWO_PI + Math.PI) % TWO_PI) - Math.PI;
         const most = st.rate * dt;

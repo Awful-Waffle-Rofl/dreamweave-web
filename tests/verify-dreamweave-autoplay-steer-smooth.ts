@@ -282,10 +282,10 @@ describe('the real walk, the body turned a frame at a time (agent ticked every s
     }
     expect(res).toMatchObject({ ok: true });
     const steps = heads.slice(1).map((h, i) => Math.abs(turned(heads[i], h)));
-    // The standing rate a frame, plus the residue under FACE_SNAP_DEG that is assigned (never the old 10 degrees).
-    expect(Math.max(...steps)).toBeLessThanOrEqual(turnRateDegPerS(false) * FRAME_S + FACE_SNAP_DEG + 1e-6);
+    // The hold-run rate a frame (standing too: steer.ts HOLD_RUN_TURN_FACTOR), plus the residue under FACE_SNAP_DEG that is assigned (never the old 10 degrees).
+    expect(Math.max(...steps)).toBeLessThanOrEqual(turnRateDegPerS(true) * FRAME_S + FACE_SNAP_DEG + 1e-6);
     expect(Math.abs(turned(heads[heads.length - 1], 70))).toBeLessThan(FACE_SNAP_DEG + 0.5);
-    expect(steps.filter((d) => d > 0.1).length).toBeGreaterThan(30);
+    expect(steps.filter((d) => d > 0.1).length).toBeGreaterThan(25);
   });
 
   it('a rolling arrival then stopMoving(): no target is left to pull the body', async () => {
@@ -304,7 +304,7 @@ describe('the real walk, the body turned a frame at a time (agent ticked every s
     api.steerTurns = true;
     host.me.x = 96; host.me.y = 96;
     cam.playerYaw = host.me.yaw = compassToYaw(0);
-    host.add({ guid: 0x80004002, name: 'Drudge Skulker', itemType: 0x10, objectDescFlags: 0x10, x: 96 + 10 * Math.sin(70 * Math.PI / 180), y: 96 + 10 * Math.cos(70 * Math.PI / 180) });
+    host.add({ guid: 0x80004002, name: 'Drudge Skulker', itemType: 0x10, objectDescFlags: 0x10, x: 96 + 10 * Math.sin(160 * Math.PI / 180), y: 96 + 10 * Math.cos(160 * Math.PI / 180) });
     let live = true;
     let res: { ok: boolean; message: string } | null = null;
     void api.faceAtRate(0x80004002, () => live).then((r) => { res = r; });
@@ -322,7 +322,7 @@ describe('the real walk, the body turned a frame at a time (agent ticked every s
     expect(cam.yawSteerTarget).toBeNull();
   });
 
-  it('the rate it asks for is the client\'s own: 1.5 rad/s standing, x1.5 running', () => {
+  it('the rate it asks for is the client\'s own: 1.5 rad/s with the walk hold key, x1.5 with the Run hold key', () => {
     expect(turnRateRadPerS(false)).toBeCloseTo(1.5, 12);
     expect(turnRateRadPerS(true)).toBeCloseTo(2.25, 12);
   });

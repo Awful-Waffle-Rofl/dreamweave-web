@@ -4019,6 +4019,8 @@ async function main() {
   // loop turns into movement and the controller's input.
   const playerMoveToMotion = readyMotion();
   let playerMoveTo: MoveToManager | null = null;
+  // An agent steer target never turns the body while a server MoveTo / TurnTo does (CameraController.serverMoveActive).
+  cameraController.serverMoveActive = () => playerMoveTo?.isMovingTo() ?? false;
   /** Our character's StickyManager (player/LocalSticky.ts): a server swing's / a charge's stick to its target. */
   let localSticky: LocalPlayerSticky | null = null;
   /**
