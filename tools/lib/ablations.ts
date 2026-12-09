@@ -1338,14 +1338,15 @@ const cutoutBatchOff: Ablation = {
     return { restored: !!r && r.override === rec.was, replacedByGame: false, gameOwned: [] };
   })()`,
   control: {
-    quantity: 'clip-list parts a cut-out batch drew per frame (acDebug.setCutoutBatch().clipInstances / frames)',
+    quantity: 'parts a cut-out batch drew per frame, clip-list and plain (acDebug.setCutoutBatch().instances / frames)',
     observe: `(async () => {
       ${FRAMES_JS}
       const d = (${AC_DEBUG}); if (!d || typeof d.setCutoutBatch !== 'function') throw new Error('observe: acDebug.setCutoutBatch is missing');
       d.setCutoutBatch();
       const start = f0();
       await frames(${CONTROL_FRAMES});
-      return d.setCutoutBatch().clipInstances / ran(start);
+      const r = d.setCutoutBatch();
+      return (r.instances ?? r.clipInstances) / ran(start);
     })()`,
     expect: { kind: 'zero' },
   },

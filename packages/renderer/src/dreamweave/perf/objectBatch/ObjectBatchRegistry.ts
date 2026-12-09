@@ -39,7 +39,7 @@ import {
 } from './eligibility.js';
 import { createBatchMaterial, createMaterialBatchMaterial } from './batchShader.js';
 import { CLIP_LIST_KEY } from '../../../models/RetailLighting.js';
-import { CLIP_LIST_RENDER_ORDER } from '../../../models/MaterialFactory.js';
+import { CLIP_LIST_RENDER_ORDER, syncSurfaceAlphaRef } from '../../../models/MaterialFactory.js';
 import { cutoutBatchStats } from '../cutoutBatch.js';
 import { OBJECT_BATCH_PROXY_LAYER, PROXY_ONLY_MASK, acquireProxyLayer, releaseProxyLayer } from './proxyLayer.js';
 import { MAX_REGISTRY_ARRAY_BYTES, TextureArrayGroup, startBytesFor, type LayerRecord } from './textureArrayGroup.js';
@@ -62,11 +62,19 @@ export const CLIP_BATCH_RENDER_ORDER = CLIP_LIST_RENDER_ORDER - 1e-5;
 export interface MaterialBatchGate {
   /** The cut-out batch switch (page switch / live override). False: no clip or plain class admits a part, and all are suspended. */
   switchOn: () => boolean;
-  /** Clip draws are order-independent this frame (alpha-to-coverage with ONE / ZERO into a multisampled canvas). */
+  /**
+   * Clip draws are order-independent this frame (alpha-to-coverage with ONE / ZERO into a multisampled canvas). Plain classes follow it
+   * too, so the Classic tier (no alpha-to-coverage) keeps today's draw path for every part.
+   */
   clipExact: () => boolean;
   /** An order-dependent clip-band draw outside the server objects would be in this frame's draw (clipOrderGuard.ts). */
   foreignClipConflict?: () => boolean;
+  /** How many meshes that guard tracks (the debug report). */
+  foreignTracked?: () => number;
 }
+
+/** Frames an inexact-draw latch holds the clip classes off before they try again (also re-armed by the gate closing). */
+export const CLIP_LATCH_FRAMES = 120;
 
 type ClassKind = 'array' | MaterialClassKind;
 export interface BatchRoot {
@@ -112,8 +120,12 @@ export interface ObjectBatchStats {
   /** Frames the clip classes were suspended for an order-dependent clip-band draw: met in the walk / outside the server objects. */
   clipConflictFrames: number;
   clipForeignConflictFrames: number;
-  /** Clip batch draws that went out without alpha-to-coverage and ONE / ZERO (each latches the clip classes off until the gate re-arms). */
+  /** Clip batch draws that went out without alpha-to-coverage and ONE / ZERO (each latches the clip classes off for CLIP_LATCH_FRAMES). */
   clipInexactDraws: number;
+  /** The clip classes are latched off by an inexact draw right now. */
+  clipLatched: boolean;
+  /** Meshes the foreign clip-band guard tracks (0 without one). */
+  clipForeignTracked: number;
 }
 
 /** One part Mesh the registry has looked at. */
@@ -203,6 +215,8 @@ export class BatchClass {
   readonly kind: ClassKind;
   readonly mesh: THREE.BatchedMesh;
   readonly material: THREE.Material;
+  /** The shared material the class was made from (a material-keyed class draws a clone of it). */
+  readonly rep: THREE.Material;
   /** The texture array (array classes only). */
   readonly group: TextureArrayGroup | null;
   readonly entries: Entry[] = [];
@@ -224,6 +238,7 @@ export class BatchClass {
   constructor(key: string, rep: THREE.Material, group: TextureArrayGroup | null, program: { ok: boolean }, private readonly frameOf: () => number,
     kind: ClassKind = 'array') {
     this.key = key;
+    this.rep = rep;
     this.kind = group ? 'array' : kind;
     this.group = group;
     if (group) {
@@ -436,8 +451,9 @@ export class ObjectBatchRegistry {
   private plainAdmit = false;
   /** Order-dependent clip-band server-object parts the walk met shown this frame. */
   private walkConflicts = 0;
-  /** A clip draw went out inexact: clip classes stay off until the gate is seen closed and open again. */
+  /** A clip draw went out inexact: clip classes stay off for CLIP_LATCH_FRAMES, or until the gate is seen closed and open again. */
   private clipLatched = false;
+  private clipLatchedFrame = 0;
   private clipConflictFrames = 0;
   private clipForeignConflictFrames = 0;
   private clipInexactDraws = 0;
@@ -508,9 +524,11 @@ export class ObjectBatchRegistry {
     if (!g) { this.clipAdmit = this.plainAdmit = false; return; }
     const on = g.switchOn();
     const exact = on && g.clipExact();
-    // The inexact-draw latch re-arms only once the gate has been seen closed (a tier change, the switch, a debug flip).
-    if (!exact) this.clipLatched = false;
-    this.plainAdmit = on;
+    // The inexact-draw latch re-arms once the gate has been seen closed (a tier change, the switch, a debug flip), or after
+    // CLIP_LATCH_FRAMES (a transient cause: the next inexact draw latches again, at most one draw per CLIP_LATCH_FRAMES).
+    if (!exact || (this.clipLatched && this.frame - this.clipLatchedFrame >= CLIP_LATCH_FRAMES)) this.clipLatched = false;
+    // Plain classes take the same gate as clip (not the latch: that is about the clip draws' blend): Classic keeps today's draw path.
+    this.plainAdmit = exact;
     this.clipAdmit = exact && !this.clipLatched;
     // Suspend before the walk what may not draw at all, so a part reclassified in the walk never lands on the proxy layer.
     if (!this.plainAdmit) this.setKindOff('plain', true);
@@ -530,11 +548,18 @@ export class ObjectBatchRegistry {
     }
     this.setKindOff('clip', !draw);
     this.clipDrawing = draw;
-    if (draw) {
-      let n = 0;
-      for (const c of this.classes.values()) if (c.kind === 'clip') n += c.shownCount;
-      cutoutBatchStats.clipInstances += n;
+    let clipN = 0, plainN = 0;
+    for (const c of this.classes.values()) {
+      if (c.kind === 'clip') {
+        clipN += c.shownCount;
+        // The shared original no longer draws in the colour pass once its parts are batched, so its own per-draw alpha-ref sync stops;
+        // the shadow caster's depth material copies its alphaTest. Keep it current (a texture swap paletted <-> DXT moves the ref).
+        syncSurfaceAlphaRef(c.rep);
+      } else if (c.kind === 'plain') plainN += c.shownCount;
     }
+    // Shown instances (the batch's own frustum cull may still skip some): an on/off control, not a draw count.
+    if (draw) { cutoutBatchStats.clipInstances += clipN; cutoutBatchStats.clipDrawingFrames++; }
+    if (!this.kindOff.plain) cutoutBatchStats.plainInstances += plainN;
     cutoutBatchStats.frames++;
   }
 
@@ -547,8 +572,12 @@ export class ObjectBatchRegistry {
   private setKindOff(kind: MaterialClassKind, off: boolean): void {
     if (this.kindOff[kind] === off) return;
     this.kindOff[kind] = off;
-    for (const e of this.live) if (e.cls !== null && e.cls.kind === kind) e.mesh.layers.mask = off ? e.origMask : PROXY_ONLY_MASK;
-    for (const c of this.classes.values()) if (c.kind === kind) c.mesh.visible = !off && c.entries.length > 0;
+    // The kind's own entries (its classes' lists), not every registered part: a flip costs a mask write per part of that kind.
+    for (const c of this.classes.values()) {
+      if (c.kind !== kind) continue;
+      for (const e of c.entries) e.mesh.layers.mask = off ? e.origMask : PROXY_ONLY_MASK;
+      c.mesh.visible = !off && c.entries.length > 0;
+    }
   }
 
   /** A clip batch just drew: anything but alpha-to-coverage with ONE / ZERO was an inexact draw (latch the clip classes off). */
@@ -557,7 +586,8 @@ export class ObjectBatchRegistry {
     this.clipInexactDraws++;
     if (!this.clipLatched) {
       this.clipLatched = true;
-      console.warn('[dw] cut-out batch drew without alpha-to-coverage / ONE-ZERO; clip classes off until the gate re-arms');
+      this.clipLatchedFrame = this.frame;
+      if (this.clipInexactDraws === 1) console.warn(`[dw] cut-out batch drew without alpha-to-coverage / ONE-ZERO; clip classes off for ${CLIP_LATCH_FRAMES} frames or until the gate re-arms (further latches not logged)`);
     }
   }
 
@@ -786,7 +816,8 @@ export class ObjectBatchRegistry {
       // The material's own per-draw sync (alpha-to-coverage, blend) ran just before this draw: check what it actually drew with.
       const prevAfter = bm.onAfterRender;
       bm.onAfterRender = (...a: Parameters<THREE.BatchedMesh['onAfterRender']>) => {
-        if (a[1] !== null) this.checkClipDraw(cls.material);
+        // The draw's own material (an override-material pass draws with its own, not the class's).
+        if (a[1] !== null) this.checkClipDraw((a[4] as THREE.Material | null | undefined) ?? cls.material);
         return prevAfter.apply(bm, a);
       };
     }
@@ -865,6 +896,7 @@ export class ObjectBatchRegistry {
       geometries, textureLayers: layers, textureArrays: this.groups.size, arrayBytes: bytes,
       clipClasses, clipBatched, clipBatchedVisible, plainClasses, plainBatchedVisible, clipDrawing: this.clipDrawing,
       clipConflictFrames: this.clipConflictFrames, clipForeignConflictFrames: this.clipForeignConflictFrames, clipInexactDraws: this.clipInexactDraws,
+      clipLatched: this.clipLatched, clipForeignTracked: this.foreignTracked(),
     };
   }
 
@@ -889,6 +921,10 @@ export class ObjectBatchRegistry {
   private readonly disposers: Array<() => void> = [];
   /** Run `fn` when the registry is disposed (the install's hooks). */
   onDispose(fn: () => void): void { this.disposers.push(fn); }
+
+  private foreignTracked(): number {
+    try { return this.opts.materialBatch?.foreignTracked?.() ?? 0; } catch { return 0; }
+  }
 
   /** Whether the cut-out batch's material-keyed classes are wired (a `materialBatch` gate was given). */
   get materialBatchWired(): boolean { return this.opts.materialBatch !== undefined; }

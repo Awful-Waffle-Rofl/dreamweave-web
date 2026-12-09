@@ -24,17 +24,17 @@ import { SceneManager } from '../packages/renderer/src/scene/SceneManager.js';
 import { CULL_NONE_DEFINE, SCRIPT_MATERIAL_KEY, applyRetailLighting } from '../packages/renderer/src/models/RetailLighting.js';
 import { markSharedMaterial } from '../packages/renderer/src/models/MaterialOwnership.js';
 import {
-  CLIP_LIST_RENDER_ORDER, applySurfaceMaterialState, clipBandMeshHooks, prepareSurfaceMesh, surfaceMaterialHooks, surfaceMaterialState,
+  CLIP_LIST_RENDER_ORDER, alphaTestRefFor, applySurfaceMaterialState, clipBandMeshHooks, prepareSurfaceMesh, surfaceMaterialHooks, surfaceMaterialState,
 } from '../packages/renderer/src/models/MaterialFactory.js';
 import { setPartTranslucency } from '../packages/renderer/src/models/ObjectTranslucency.js';
 import { setObjectClipCell } from '../packages/renderer/src/dreamweave/world/furnitureClip.js';
 import { perfSwitchOn } from '../packages/renderer/src/dreamweave/perf/perfSwitch.js';
 import {
-  CUTOUT_BATCH_DREAMWEAVE_DEFAULT, cutoutBatchExact, cutoutBatchStats, setCutoutBatchOverride,
+  CUTOUT_BATCH_DREAMWEAVE_DEFAULT, canvasMultisampled, cutoutBatchExact, cutoutBatchStats, setCutoutBatchOverride, takeCutoutBatchStats,
 } from '../packages/renderer/src/dreamweave/perf/cutoutBatch.js';
 import { installObjectBatch } from '../packages/renderer/src/dreamweave/perf/objectBatch/index.js';
 import {
-  CLIP_BATCH_RENDER_ORDER, ObjectBatchRegistry, type MaterialBatchGate,
+  CLIP_BATCH_RENDER_ORDER, CLIP_LATCH_FRAMES, ObjectBatchRegistry, type MaterialBatchGate,
 } from '../packages/renderer/src/dreamweave/perf/objectBatch/ObjectBatchRegistry.js';
 import { OBJECT_BATCH_PROXY_LAYER } from '../packages/renderer/src/dreamweave/perf/objectBatch/proxyLayer.js';
 import { clipBandOrderFree, materialClassVerdict, meshReason } from '../packages/renderer/src/dreamweave/perf/objectBatch/eligibility.js';
@@ -197,19 +197,21 @@ describe('cut-out batch: admission', () => {
     setObjectClipCell(clippedRoot, null);
   });
 
-  it('a clip part met while the gate is closed is refused as clip-gate and joins the frame the gate opens; plain parts follow the switch alone', () => {
+  it('a part met while the gate is closed (Classic) is refused, clip and plain alike, and joins the frame the gate opens', () => {
     const r = rig();
     r.gate.exact = false; // Classic, or the foliage debug switch off
     const c = part(clipMaterial()), p = part(plainMaterial());
     addObject(r, [c, p]);
     r.registry.beginFrame();
     expect(r.registry.reasonOf(c)).toBe('clip-gate');
+    expect(r.registry.reasonOf(p)).toBe('plain-gate');
     expect(c.layers.mask).toBe(1);
-    expect(r.registry.isBatched(p)).toBe(true);
-    expect(r.registry.stats().clipClasses).toBe(0); // nothing built for a closed gate
+    expect(p.layers.mask).toBe(1);
+    expect(r.registry.stats()).toMatchObject({ clipClasses: 0, plainClasses: 0 }); // nothing built on Classic
     r.gate.exact = true;
     r.registry.beginFrame();
     expect(r.registry.isBatched(c)).toBe(true);
+    expect(r.registry.isBatched(p)).toBe(true);
     expect(c.layers.mask).toBe(PROXY);
     r.gate.on = false;
     r.registry.beginFrame();
@@ -235,11 +237,13 @@ describe('cut-out batch: the gate suspends and resumes in the same frame', () =>
     expect(clipBatch.visible).toBe(false);
     expect(r.registry.isBatched(c)).toBe(false);
     expect(r.registry.instanceOf(c)!.id).toBe(id);
-    expect(r.registry.isBatched(p)).toBe(true); // the plain class is not order-dependent: it stays
+    expect(r.registry.isBatched(p)).toBe(false); // the plain class takes the same gate: Classic keeps today's draw path
+    expect(p.layers.mask).toBe(1);
     expect(r.registry.stats().clipDrawing).toBe(false);
     r.gate.exact = true;
     r.registry.beginFrame();
     expect(c.layers.mask).toBe(PROXY);
+    expect(p.layers.mask).toBe(PROXY);
     expect(clipBatch.visible).toBe(true);
     expect(r.registry.instanceOf(c)!.id).toBe(id);
   });
@@ -286,6 +290,25 @@ describe('cut-out batch: the gate suspends and resumes in the same frame', () =>
     r.registry.beginFrame();
     expect(r.registry.isBatched(a)).toBe(false);
     expect(r.registry.stats().clipForeignConflictFrames).toBe(1);
+  });
+
+  it('Guard B backfill: a Translucent clip-map static prepared BEFORE the install, in the frustum, still suspends the clip classes', () => {
+    setCutoutBatchOverride(true);
+    foliageOn();
+    const w = worldRig();
+    expect(clipBandMeshHooks.noted).toBeNull();
+    const early = part(clipMaterial(TRANSLUCENT_CLIPMAP)); // a pool / landblock built before installObjectBatch: the hook was not there
+    w.sm.scene.add(early);
+    const c = part(clipMaterial());
+    const root = new THREE.Group(); root.add(c); w.sm.scene.add(root);
+    const registry = track(installObjectBatch(w.sm, () => [{ mesh: root as THREE.Object3D }]));
+    expect(registry.stats().clipForeignTracked).toBe(1);
+    w.sm.render();
+    expect(registry.isBatched(c)).toBe(false);
+    expect(registry.stats().clipForeignConflictFrames).toBeGreaterThan(0);
+    early.visible = false;
+    w.sm.render();
+    expect(registry.isBatched(c)).toBe(true);
   });
 
   it('ClipOrderGuard: notes order-dependent clip-band meshes from prepareSurfaceMesh and reports one only when three would draw it', () => {
@@ -439,7 +462,7 @@ describe('cut-out batch: the batch material and the draw', () => {
     const warn = console.warn; let warned = 0; console.warn = () => { warned++; };
     try {
       w.sm.render();
-      expect(registry.stats().clipInexactDraws).toBe(1);
+      expect(registry.stats()).toMatchObject({ clipInexactDraws: 1, clipLatched: true });
       expect(warned).toBe(1);
       w.drawn.length = 0;
       w.sm.render();
@@ -450,18 +473,75 @@ describe('cut-out batch: the batch material and the draw', () => {
       cutoutA2cState.effect = false; w.sm.render();
       cutoutA2cState.effect = true; w.sm.render();
       expect(registry.stats().clipInexactDraws).toBe(2);
+      expect(warned).toBe(1); // logged once per registry
     } finally { console.warn = warn; }
   });
 
-  it('the cut-out batch counters: clip parts drawn per frame while drawing, nothing while suspended', () => {
+  it('the latch re-arms by itself after CLIP_LATCH_FRAMES, and judges the material the draw actually used', () => {
     const r = rig();
-    addObject(r, [part(clipMaterial()), part(clipMaterial())]);
-    cutoutBatchStats.clipInstances = 0; cutoutBatchStats.frames = 0;
-    r.registry.beginFrame(); r.registry.beginFrame();
-    expect(cutoutBatchStats).toEqual({ clipInstances: 4, frames: 2 });
-    r.gate.exact = false;
+    const c = part(clipMaterial());
+    addObject(r, [c]);
     r.registry.beginFrame();
-    expect(cutoutBatchStats).toEqual({ clipInstances: 4, frames: 3 });
+    const batch = r.registry.instanceOf(c)!.batch;
+    const exactMat = new THREE.MeshLambertMaterial(); exactMat.alphaToCoverage = true; exactMat.blendDst = THREE.ZeroFactor;
+    const inexactMat = new THREE.MeshLambertMaterial(); inexactMat.alphaToCoverage = false;
+    const drew = (m: THREE.Material) => batch.onAfterRender({} as THREE.WebGLRenderer, r.scene, new THREE.Camera(), batch.geometry, m, null as never);
+    // The class's own clone has no a2c here (no foliage sync ran): judged by the draw's material, an exact draw passes.
+    drew(exactMat);
+    expect(r.registry.stats()).toMatchObject({ clipInexactDraws: 0, clipLatched: false });
+    // A shadow-style call (no scene) is never judged.
+    batch.onAfterRender({} as THREE.WebGLRenderer, null as never, new THREE.Camera(), batch.geometry, inexactMat, null as never);
+    expect(r.registry.stats().clipInexactDraws).toBe(0);
+    const warn = console.warn; console.warn = () => {};
+    try {
+      drew(inexactMat);
+      expect(r.registry.stats()).toMatchObject({ clipInexactDraws: 1, clipLatched: true });
+      for (let i = 0; i < CLIP_LATCH_FRAMES - 1; i++) r.registry.beginFrame();
+      expect(r.registry.isBatched(c)).toBe(false);
+      r.registry.beginFrame();
+      expect(r.registry.isBatched(c)).toBe(true);
+      expect(r.registry.stats().clipLatched).toBe(false);
+    } finally { console.warn = warn; }
+  });
+
+  it('a lost context (null attributes) closes the gate for now and is asked again, never cached', () => {
+    let attrs: { antialias: boolean } | null = null;
+    const renderer = { getContext: () => ({ getContextAttributes: () => attrs }) };
+    expect(canvasMultisampled(renderer)).toBe(false);
+    attrs = { antialias: true };
+    expect(canvasMultisampled(renderer)).toBe(true);
+    attrs = { antialias: false };
+    expect(canvasMultisampled(renderer)).toBe(true); // cached once read
+  });
+
+  it('the batched shared original keeps its alpha ref current (the shadow caster copies it), across a paletted -> DXT swap', () => {
+    const r = rig();
+    const shared = clipMaterial();
+    addObject(r, [part(shared), part(shared)]);
+    r.registry.beginFrame();
+    shared.alphaTest = 0.123; // stale
+    r.registry.beginFrame();
+    expect(shared.alphaTest).toBeCloseTo(100 / 255, 9);
+    shared.map!.userData.acPaletted = false; // the same Texture now a DXT image
+    r.registry.beginFrame();
+    expect(shared.alphaTest).toBe(alphaTestRefFor(shared.map));
+    expect(shared.alphaTest).not.toBeCloseTo(100 / 255, 9);
+  });
+
+  it('the cut-out batch counters: clip and plain parts shown per frame while drawing, the clip-drawing frames, nothing while suspended', () => {
+    const r = rig();
+    addObject(r, [part(clipMaterial()), part(clipMaterial()), part(plainMaterial())]);
+    takeCutoutBatchStats();
+    r.registry.beginFrame(); r.registry.beginFrame();
+    expect(cutoutBatchStats).toEqual({ clipInstances: 4, plainInstances: 2, clipDrawingFrames: 2, frames: 2 });
+    r.gate.foreign = true; // clip suspended, plain draws
+    r.registry.beginFrame();
+    expect(cutoutBatchStats).toEqual({ clipInstances: 4, plainInstances: 3, clipDrawingFrames: 2, frames: 3 });
+    r.gate.foreign = false;
+    r.gate.exact = false; // Classic: neither
+    r.registry.beginFrame();
+    expect(takeCutoutBatchStats()).toEqual({ clipInstances: 4, plainInstances: 3, clipDrawingFrames: 2, frames: 4 });
+    expect(cutoutBatchStats).toEqual({ clipInstances: 0, plainInstances: 0, clipDrawingFrames: 0, frames: 0 });
   });
 });
 

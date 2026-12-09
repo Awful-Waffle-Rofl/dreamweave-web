@@ -188,7 +188,7 @@ import { installActivityGate } from './dreamweave/perf/activityGate.js';
 import { installObjectBatch, objectBatchOn, type ObjectBatchRegistry } from './dreamweave/perf/objectBatch/index.js';
 import { creatureWalkOn, creatureWalkOverride, creatureWalkStats, setCreatureWalkOverride } from './dreamweave/perf/creatureWalk.js';
 import { lodFastOn, lodFastOverride, lodFastStats, setLodFastOverride } from './dreamweave/perf/lodFast.js';
-import { cutoutBatchExact, cutoutBatchOn, cutoutBatchOverride, cutoutBatchStats, setCutoutBatchOverride } from './dreamweave/perf/cutoutBatch.js';
+import { cutoutBatchExact, cutoutBatchOn, cutoutBatchOverride, setCutoutBatchOverride, takeCutoutBatchStats } from './dreamweave/perf/cutoutBatch.js';
 import {
   offscreenObjectsOn, offscreenObjectsOverride, setOffscreenObjectsOverride,
 } from './dreamweave/perf/offscreenObjects.js';
@@ -18392,17 +18392,20 @@ async function main() {
        */
       setCutoutBatch: (on?: boolean | null) => {
         if (on !== undefined) setCutoutBatchOverride(on === null ? null : !!on);
-        const clipInstances = cutoutBatchStats.clipInstances, frames = cutoutBatchStats.frames;
-        cutoutBatchStats.clipInstances = 0; cutoutBatchStats.frames = 0;
+        // Counters since the last call: instances = clip + plain parts shown in a drawing batch, summed over frames (the ablation
+        // control reads instances / frames); clipDrawingFraction = the share of frames the clip classes drew (guards and gate).
+        const { clipInstances, plainInstances, clipDrawingFrames, frames } = takeCutoutBatchStats();
         const reg = objectBatchRegistry as ObjectBatchRegistry | null;
         const st = reg ? reg.stats() : null;
         return {
           on: cutoutBatchOn(), override: cutoutBatchOverride(), wired: reg?.materialBatchWired === true, exact: cutoutBatchExact(undefined, sceneManager.renderer),
-          clipInstances, frames,
+          instances: clipInstances + plainInstances, clipInstances, plainInstances, clipDrawingFrames, frames,
+          clipDrawingFraction: frames > 0 ? clipDrawingFrames / frames : null,
           stats: st ? {
             clipDrawing: st.clipDrawing, clipClasses: st.clipClasses, clipBatched: st.clipBatched, clipBatchedVisible: st.clipBatchedVisible,
             plainClasses: st.plainClasses, plainBatchedVisible: st.plainBatchedVisible, clipConflictFrames: st.clipConflictFrames,
-            clipForeignConflictFrames: st.clipForeignConflictFrames, clipInexactDraws: st.clipInexactDraws,
+            clipForeignConflictFrames: st.clipForeignConflictFrames, clipInexactDraws: st.clipInexactDraws, clipLatched: st.clipLatched,
+            tracked: st.clipForeignTracked,
           } : null,
         };
       },

@@ -14,8 +14,11 @@
  *     multisampled). Classic (the default tier) never holds it: there the clip list blends ONE / INVSRCALPHA in sorted order;
  *   - the clip classes are suspended for any frame in which an order-dependent clip-band draw is in the frame: a server-object part
  *     the registry walk meets (a faded copy, a Translucent clip-map surface), or one outside the server objects (clipOrderGuard.ts);
- *   - a clip batch draw that went out without alpha-to-coverage and ONE / ZERO latches the clip classes off (registry checkClipDraw).
- * The opaque map-less ("plain") classes draw in the opaque list, where order never changes a pixel: they follow the switch alone.
+ *   - a clip batch draw that went out without alpha-to-coverage and ONE / ZERO latches the clip classes off for CLIP_LATCH_FRAMES
+ *     (registry checkClipDraw).
+ * The opaque map-less ("plain") classes draw in the opaque list, where order changes a pixel only on an exact depth tie (the clone's
+ * material id and the batch's own instance sort can change which coplanar part wins). They take the same gate, so Classic keeps
+ * today's draw path for every part.
  */
 import { pagePerfSwitch } from './perfSwitch.js';
 import { cutoutA2cActive, cutoutA2cState, type CutoutA2cState } from '../gfx/foliage/a2c.js';
@@ -40,7 +43,9 @@ export function canvasMultisampled(renderer: object | null | undefined): boolean
   let ms = canvasMsaa.get(renderer);
   if (ms === undefined) {
     const attrs = (renderer as ContextOwner).getContext?.()?.getContextAttributes?.();
-    ms = attrs ? attrs.antialias === true : false;
+    // A lost context answers null: closed for now, asked again next frame (never cached).
+    if (!attrs) return false;
+    ms = attrs.antialias === true;
     canvasMsaa.set(renderer, ms);
   }
   return ms;
@@ -56,7 +61,16 @@ export function cutoutBatchExact(s: Readonly<CutoutA2cState> = cutoutA2cState, r
 }
 
 /**
- * Counters since the last read (acDebug.setCutoutBatch resets them): `clipInstances` sums the clip parts a batch drew over the
- * frames it drew (the perf-lab control quantity is clipInstances / frames), `frames` counts registry frames with the cut-out batch wired.
+ * Counters since the last read (acDebug.setCutoutBatch resets them). `clipInstances` / `plainInstances` sum the parts shown in a
+ * drawing clip / plain batch over the frames (shown instances: the batch's own frustum cull may still skip some, so an on/off control
+ * rather than a draw count; the perf-lab control quantity is (clip + plain) / frames). `clipDrawingFrames` counts frames the clip
+ * classes drew, `frames` the registry frames with the cut-out batch wired.
  */
-export const cutoutBatchStats = { clipInstances: 0, frames: 0 };
+export const cutoutBatchStats = { clipInstances: 0, plainInstances: 0, clipDrawingFrames: 0, frames: 0 };
+
+/** Read and reset the counters. */
+export function takeCutoutBatchStats(): typeof cutoutBatchStats {
+  const out = { ...cutoutBatchStats };
+  cutoutBatchStats.clipInstances = 0; cutoutBatchStats.plainInstances = 0; cutoutBatchStats.clipDrawingFrames = 0; cutoutBatchStats.frames = 0;
+  return out;
+}

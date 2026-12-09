@@ -105,7 +105,7 @@ export interface ArmRecord {
   walkOn: boolean; offscreenOn: boolean; lodOn: boolean; cutOn: boolean; offscreenFailed: boolean;
   /** The cut-out batch is wired on the page (false: opened with ?cutoutbatch=0, its arm cannot differ). */
   cutWired: boolean;
-  /** Work the switches did in the capture frame: owned walks, roots suppressed, lod parts skipped / evaluated by the fast path, clip parts a cut-out batch drew. */
+  /** Work the switches did in the capture frame: owned walks, roots suppressed, lod parts skipped / evaluated by the fast path, parts a cut-out batch drew (clip + plain). */
   walks: number; suppressed: number; lodSkipped: number; lodEvaluated: number; cutInstances: number;
 }
 
@@ -281,7 +281,7 @@ export function sampleTwinTask(o: SampleOptions): string {
         if (fp2) { const d = drift(fpAll, fp2, T.bufs.ALL, buf); if (out.drift) out.drift.repeat = d; else out.drift = { repeat: d }; }
         out.arms[name] = { renders: n, walkOn: !!cw.on, offscreenOn: !!off.on, lodOn: !!lf2.on, cutOn: !!cut.on, offscreenFailed: !!off.failed,
           cutWired: !!cut.wired, walks: cw.walks | 0, suppressed: off.suppressedNow | 0, lodSkipped: lf2.skipped | 0, lodEvaluated: lf2.evaluated | 0,
-          cutInstances: cut.clipInstances | 0 };
+          cutInstances: (cut.instances ?? cut.clipInstances) | 0 };
       } finally { hidden = []; }
     }
     const PAIRS = ${JSON.stringify(COMPARISONS)};
@@ -363,6 +363,9 @@ export function judgeSample(s: SampleResult): FrameJudgement {
     if (r.offscreenFailed) reasons.push(`arm ${arm}: the offscreen feature reports failed (its safety net turned it off)`);
     if (!r.cutWired) reasons.push(`arm ${arm}: the cut-out batch is not wired on this page (?cutoutbatch=0): the CUT arm cannot differ`);
   }
+  // A CUT arm in which no cut-out batch drew (Classic, a suspended frame, a latched batch, no batched part in view) cannot differ:
+  // its identical verdict would prove nothing about the batch.
+  if (s.arms.CUT && s.arms.CUT.cutWired && s.arms.CUT.cutInstances === 0) reasons.push('the CUT arm drew no cut-out batch (Classic tier, a suspended or latched frame, or no batched part in view): it cannot differ');
   for (const [k] of COMPARISONS) if (!s.cmp[k]) reasons.push(`comparison ${k} is missing`);
   if (s.cmp.repeat && s.cmp.repeat.n > 0) reasons.push(`the repeat control differs (${s.cmp.repeat.n} px, ALL vs ALL2): the frame was not still`);
   if (s.injected && s.cmp.injVsOff && s.cmp.injVsOff.n < INJ_MIN_PIXELS) reasons.push(`the positive control was not observed: hiding ${s.injected.name || s.injected.guid} changed ${s.cmp.injVsOff.n} px (< ${INJ_MIN_PIXELS})`);

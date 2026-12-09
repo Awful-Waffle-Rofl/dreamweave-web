@@ -103,7 +103,7 @@ function fakePage(bug: Bug, opts: { behind?: boolean } = {}) {
     setCreatureWalk: (v?: boolean | null) => { if (v !== undefined) sw.walk = v; const walks = counters.walks; counters.walks = 0; return { on: on('walk'), override: sw.walk, walks }; },
     setOffscreenObjects: (v?: boolean | null) => { if (v !== undefined && g.__throwSetOff) throw new Error('setOffscreenObjects threw'); if (v !== undefined) sw.off = v; return { on: on('off'), failed: false, override: sw.off, suppressedNow: on('off') ? 1 : 0 }; },
     setLodFast: (v?: boolean | null) => { if (v !== undefined) sw.lod = v; const r = { on: on('lod'), override: sw.lod, skipped: counters.skipped, evaluated: counters.evaluated }; counters.skipped = 0; counters.evaluated = 0; return r; },
-    setCutoutBatch: (v?: boolean | null) => { if (v !== undefined) sw.cut = v; const r = { on: on('cut'), override: sw.cut, wired: true, clipInstances: counters.clip }; counters.clip = 0; return r; },
+    setCutoutBatch: (v?: boolean | null) => { if (v !== undefined) sw.cut = v; const r = { on: on('cut'), override: sw.cut, wired: true, clipInstances: counters.clip, plainInstances: 0, instances: counters.clip }; counters.clip = 0; return r; },
     setPlayerYaw: () => 0,
   };
   const objects = new Map(creatures.map((c) => [c.guid, c]));
@@ -193,6 +193,17 @@ const rect = (c: Creature): [number, number, number, number] => [c.rect[0], H - 
   (p.g.acDebug as { setCutoutBatch: (v?: boolean | null) => Record<string, unknown> }).setCutoutBatch = (v?: boolean | null) => ({ ...real(v), wired: false });
   const j = judgeSample(p.run<SampleResult>(task));
   check('a page without the cut-out batch wired is untrusted, naming it', j.verdict === 'untrusted' && /not wired/.test(j.reasons.join(' ')), JSON.stringify(j));
+}
+
+{
+  // Wired, but the batch drew nothing in the CUT arm's capture frame (Classic, a suspended frame): CUT == OFF proves nothing.
+  const p = installed('none');
+  const real = (p.g.acDebug as { setCutoutBatch: (v?: boolean | null) => Record<string, unknown> }).setCutoutBatch;
+  (p.g.acDebug as { setCutoutBatch: (v?: boolean | null) => Record<string, unknown> }).setCutoutBatch = (v?: boolean | null) => ({ ...real(v), clipInstances: 0, instances: 0 });
+  const s = p.run<SampleResult>(task);
+  const j = judgeSample(s);
+  check('a CUT arm in which no cut-out batch drew is untrusted, naming it, and the run exits 3',
+    s.arms.CUT?.cutWired === true && s.arms.CUT?.cutInstances === 0 && j.verdict === 'untrusted' && /drew no cut-out batch/.test(j.reasons.join(' ')) && judgeRun([s]).exitCode === 3, JSON.stringify(j));
 }
 
 {

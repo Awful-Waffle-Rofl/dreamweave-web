@@ -10,11 +10,16 @@
  * frame's draw: attached to the world scene with every ancestor visible, on a layer the camera renders, and inside the camera frustum
  * by three's own test (Frustum.intersectsObject, as projectObject culls). The clip classes are then suspended for the frame.
  *
- * Not seen: a mesh built outside prepareSurfaceMesh, and a mesh whose material became order-dependent after it was prepared (a fade on
- * a non-server object). Both are noted in the PR as residual risks.
+ * Meshes prepared before the guard was installed (the terrain, scenery and static pools are built before the object batch) are taken
+ * in by one `backfill` walk of the world scene at install.
+ *
+ * Not seen: a mesh built outside prepareSurfaceMesh; a mesh prepared before the install and out of the scene at that moment (a cached
+ * template added later); and a mesh whose material became order-dependent after it was prepared (a fade on a non-server object).
+ * All three are noted in the PR as residual risks.
  */
 import * as THREE from 'three';
 import { CLIP_LIST_RENDER_ORDER, clipBandMeshHooks } from '../../../models/MaterialFactory.js';
+import { CLIP_LIST_KEY } from '../../../models/RetailLighting.js';
 import { clipBandOrderFreeSlot } from './eligibility.js';
 
 export class ClipOrderGuard {
@@ -31,6 +36,16 @@ export class ClipOrderGuard {
     if (this.seen.has(mesh) || clipBandOrderFreeSlot(mesh.material)) return;
     this.seen.add(mesh);
     this.refs.push(new WeakRef(mesh));
+  }
+
+  /** Note every clip-band mesh already under `root` (prepareSurfaceMesh's test: a clip-list material), for those prepared before the install. */
+  backfill(root: THREE.Object3D): void {
+    root.traverse((o) => {
+      const m = o as THREE.Mesh;
+      if (!m.isMesh) return;
+      const list = Array.isArray(m.material) ? m.material : [m.material];
+      if (list.some((x) => x?.userData?.[CLIP_LIST_KEY] === true)) this.note(m);
+    });
   }
 
   /** Whether a tracked order-dependent clip-band mesh would be drawn by `camera` in `scene` now. Prunes collected meshes. */
