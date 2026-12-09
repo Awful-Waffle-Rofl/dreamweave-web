@@ -149,11 +149,12 @@ import { GameActions } from './network/GameActions.js';
 import { pageDebugToolsEnabled, harnessDegMulPin } from './utils/debugTools.js';
 import { autoPlayAllowed, automationAllowed, edition, equipAutoReplace, isDreamWeave, setEdition } from './dreamweave/edition.js';
 import { autoSortWieldOptions, runWearStep, wearReplaceRefusal } from './dreamweave/inventory/equipReplace.js';
-import { diagnosticsOn } from './dreamweave/diagnostics.js';
+import { diagnosticsOn, reporterMode } from './dreamweave/diagnostics.js';
 import { DW_DIAG_BUILD } from './dreamweave/diagBuild.js';
 import { WorldSession } from './dreamweave/worldSession.js';
 import { frameSignals } from './dreamweave/frameSignals.js';
 import { buildReporters } from './dreamweave/buildReporters.js';
+import { buildLightWorldReporter, framePhaseTimerFor, reusableDrawStats } from './dreamweave/buildLightWorldReporter.js';
 import { installEnhancedGraphics, GFX_DEBUG_TOOLS } from './dreamweave/gfx/install.js';
 import type { GfxController } from './dreamweave/gfx/contract.js';
 import { createGfxWorldEnv, createReflectablesSource } from './dreamweave/gfx/env.js';
@@ -610,7 +611,7 @@ import { createNetConnection } from './network/NetWorkerClient.js';
 import { ErrorReporter } from './telemetry/ErrorReporter.js';
 import { launcherConnectFailedReport, reportFromPage, worldListFailedReport } from './telemetry/WebReport.js';
 import { WorldReporter, classifyGpu, unmaskedRenderer, type WorldEndCause } from './telemetry/WorldReporter.js';
-import { FramePhaseTimer, PHASE, ProgramCreationCounter, ProgramKindLog, CompileTrace, netHandlerCost, streamHandlerCost, meteredDispatch, timedAgentTick, fnv1a, programKindLabel } from './telemetry/MainThreadCost.js';
+import { PHASE, ProgramCreationCounter, ProgramKindLog, CompileTrace, netHandlerCost, streamHandlerCost, meteredDispatch, timedAgentTick, fnv1a, programKindLabel } from './telemetry/MainThreadCost.js';
 import { AutomationReporter } from './telemetry/AutomationReporter.js';
 import { RefusalReporter, scrubNames, showServerText } from './telemetry/RefusalReporter.js';
 import { knownObjectNames, pendingRequestDetail, castRefusalDetail, selectionRefusalDetail, CastPressTracker, type RefusalDetail, type PlacedObject } from './telemetry/RefusalTemplates.js';
@@ -1602,6 +1603,8 @@ async function main() {
   // DreamWeave fork: the diagnostics switch (dreamweave/diagnostics.ts), read once. Off (the DreamWeave default, `?diag=1`
   // turns it on), the reporters below are never built: error capture stays, and everything that steers behaviour.
   const diagOn = diagnosticsOn();
+  // TELEM.web-client-telemetry: full (upstream, or `?diag=1`), light (DreamWeave with config `telemetry: true`: one first_minute event) or none (DreamWeave default: no world reporter at all).
+  const repMode = reporterMode();
   netHandlerCost.enabled = streamHandlerCost.enabled = diagOn;
   // Auto-play Phase 0: timed spans (ap:*) for the main-thread auto-play work; with diagnostics off every wrapper is the function itself (dreamweave/autoplay/apSpans.ts).
   const apOn = diagOn && autoPlayAllowed(); // no spans and no hook in the upstream edition
@@ -1620,7 +1623,7 @@ async function main() {
   errorReporter.install(window);
   errorReporter.watchCanvas(canvas);
   // DreamWeave fork: the other reporters only with diagnostics on; upstream's construction, unchanged, is in dreamweave/buildReporters.ts.
-  if (diagOn) {
+  if (repMode === 'full') {
     ({ preworldReporter, worldReporter, automationReporter, portalUseReporter, objsendReporter, moveLimiterReporter, refusalReporter } = buildReporters({
       win: window, doc: document, canvas, nav: navigator, bridgeUrl: runtimeConfig.bridgeUrl,
       build: (import.meta.env.VITE_ACJS_BUILD_ID as string | undefined) ?? DEV_BUILD_ID,
@@ -1635,6 +1638,12 @@ async function main() {
       scrub: (text) => scrubNames(text, knownObjectNames(playerState.name,
         serverObjectManager?.getAllObjects().values() ?? [], playerState.inventory.getAll(), playerState.equipment.getAll())),
     }));
+  } else if (repMode === 'light') {
+    worldReporter = buildLightWorldReporter({
+      win: window, doc: document, canvas, bridgeUrl: runtimeConfig.bridgeUrl,
+      build: (import.meta.env.VITE_ACJS_BUILD_ID as string | undefined) ?? DEV_BUILD_ID,
+      era: () => activeEra.id, server: () => preworldServer(),
+    });
   }
   // BUG.webgl-lost-no-notice — a game context the browser never gives back gets a notice with Reload.
   new ContextLostNotice(canvas, {
@@ -2399,10 +2408,8 @@ async function main() {
     renderScale: () => sceneManager.dynamicResolution?.scale ?? 1,
     msaaOff: () => !contextAntialias(),
     drawDistanceSteps: () => sceneManager.dynamicResolution?.distanceSteps ?? 0,
-    drawStats: () => {
-      const r = sceneManager.renderer?.info?.render;
-      return r ? { calls: r.calls, triangles: r.triangles } : null;
-    },
+    // One reused object (dreamweave/buildLightWorldReporter.ts): the light reporter reads this every drawn frame, so it must not allocate.
+    drawStats: reusableDrawStats(() => sceneManager.renderer?.info?.render),
     // PERF.slow-first-minute-diagnostics — programs created (hooked now, before the world's
     // materials compile), the renderer's live resources and the scene's size at the event.
     programsCreated: () => programCreations.sample(sceneManager.renderer?.info),
@@ -22491,7 +22498,7 @@ async function main() {
    * PERF.slow-first-minute-diagnostics — frameStep's time by phase (telemetry/MainThreadCost.ts
    * FRAME_PHASES): one performance.now() at the end of each phase, read by WorldReporter.frame.
    */
-  const framePhases = new FramePhaseTimer(undefined, diagOn); // DreamWeave fork: off with diagnostics off (no clock reads)
+  const framePhases = framePhaseTimerFor(repMode); // DreamWeave fork: enabled only for the full reporter; light and none make every mark a no-op (no clock reads)
   const frameMark = (phase: number): void => framePhases.mark(phase);
   /** PERF.routine-phase-split — the routine tick's parts (ROUTINE_PHASES), added to the frame's. */
   const frameRoutineParts = (ms: ArrayLike<number>): void => framePhases.addRoutine(ms);

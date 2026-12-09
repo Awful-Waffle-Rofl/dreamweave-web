@@ -2,7 +2,8 @@
  * DreamWeave fork: the edition switch.
  *
  * One source tree builds both editions. The DreamWeave edition shows the DreamWeave world only, says
- * "DreamWeave" where upstream says "webAC", and sends no telemetry. In-game automation is allowed here except
+ * "DreamWeave" where upstream says "webAC", and sends no telemetry except the light world reporter's one first_minute
+ * event, which only a `"telemetry": true` config (stage) turns on (worldTelemetryAllowed). In-game automation is allowed here except
  * inside Threads (owner ruling 2026-12-01), but upstream's wider automation surface (agent/MCP, pairing,
  * relay automation, routine sync, the plugin windows and their chat commands) stays off until a scoped release
  * turns a piece on, with a code change, never with a config value. `automationAllowed()` is the switch behind
@@ -59,6 +60,7 @@ let doorwayCullOff = false;
 let terrainCullOff = false;
 let doorwayPlanesOff = false;
 let backdropClipOff = false;
+let worldTelemetryOn = false;
 const state = (): EditionState => current ?? resolveEdition(null);
 
 /**
@@ -66,16 +68,17 @@ const state = (): EditionState => current ?? resolveEdition(null);
  * `doorwayCull: false` (RuntimeConfig.ts: the key exists only when it is false, and only in the DreamWeave edition) is the deployment kill switch of the doorway
  * cull; it rides this call so main.ts needs no second line (a test cannot read main.ts, and a second call is one more thing to forget).
  */
-export function setEdition(cfg: { edition: Edition; features: EditionFeatures; doorwayCull?: boolean; terrainCull?: boolean; doorwayPlanes?: boolean; backdropClip?: boolean }): void {
+export function setEdition(cfg: { edition: Edition; features: EditionFeatures; doorwayCull?: boolean; terrainCull?: boolean; doorwayPlanes?: boolean; backdropClip?: boolean; telemetry?: boolean }): void {
   current = { edition: cfg.edition, features: { automation: cfg.edition !== 'dreamweave' && cfg.features.automation } };
   doorwayCullOff = cfg.doorwayCull === false;
   terrainCullOff = cfg.edition === 'dreamweave' && cfg.terrainCull === false;
   doorwayPlanesOff = cfg.edition === 'dreamweave' && cfg.doorwayPlanes === false;
   backdropClipOff = cfg.edition === 'dreamweave' && cfg.backdropClip === false;
+  worldTelemetryOn = cfg.edition === 'dreamweave' && cfg.telemetry === true;
 }
 
 /** Test hook: back to what the build define alone says (and the doorway cull's config kill switch released). */
-export function resetEdition(): void { current = null; doorwayCullOff = false; terrainCullOff = false; doorwayPlanesOff = false; backdropClipOff = false; }
+export function resetEdition(): void { current = null; doorwayCullOff = false; terrainCullOff = false; doorwayPlanesOff = false; backdropClipOff = false; worldTelemetryOn = false; }
 
 /**
  * config.json `"doorwayCull": false` was handed to `setEdition`: the whole doorway cull (union cull, doorway walk, rule 1, rule 2) stands down for this deployment, with no
@@ -137,10 +140,18 @@ export function equipAutoReplace(): boolean { return isDreamWeave(); }
 export function inventorySlotsViewOnly(): boolean { return isDreamWeave(); }
 
 /**
- * Whether the client may send telemetry (the error, pre-world, world, automation, portal, objsend, move-limiter and
- * refusal reporters, and the web-origin reports). Off in the DreamWeave edition until an owner-approved backend exists.
+ * Whether the client may send telemetry (the error, pre-world, automation, portal, objsend, move-limiter and refusal
+ * reporters, and the web-origin reports). Off in the DreamWeave edition. The WORLD reporter is not on this list: its
+ * light mode has its own switch, `worldTelemetryAllowed()` below.
  */
 export function telemetryAllowed(): boolean { return state().edition !== 'dreamweave'; }
+
+/**
+ * Whether the light world reporter may send. Upstream: always. DreamWeave: only when config.json `"telemetry": true` was handed to `setEdition`
+ * (RuntimeConfig.ts); false before `setEdition` runs and after `resetEdition`. Separate from `telemetryAllowed()` on purpose: that one also gates the
+ * error and web-origin reports and stays off in DreamWeave.
+ */
+export function worldTelemetryAllowed(): boolean { return state().edition !== 'dreamweave' || worldTelemetryOn; }
 
 /** The product name the launcher shows: "webAC" upstream, "DreamWeave" in the DreamWeave edition. */
 export function productName(): string { return isDreamWeave() ? 'DreamWeave' : 'webAC'; }
