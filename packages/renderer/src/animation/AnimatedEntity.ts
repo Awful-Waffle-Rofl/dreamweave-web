@@ -4,6 +4,7 @@ import type { Frame } from '@ac/dat-parser/file-types/Frame.js';
 import { MotionManager } from './MotionManager.js';
 import type { SequenceMotion } from './SequenceFrame.js';
 import { setPartHost, type PartHost } from '../models/ElidedParts.js';
+import { animFastOn, animFastStats, setQuaternionQuiet } from '../dreamweave/perf/animFast.js';
 
 /**
  * Collect a setup group's DIRECT `part_N` children, indexed by N (holes are
@@ -36,6 +37,20 @@ export function collectPartObjects(group: THREE.Object3D): (THREE.Object3D | nul
  */
 export function applyPartTransforms(partObjects: readonly (THREE.Object3D | null)[], transforms: readonly Frame[]): void {
   const count = Math.min(transforms.length, partObjects.length);
+  if (animFastOn()) {
+    // dreamweave/perf/animFast.ts: the same values, written without three's quaternion -> Euler sync.
+    let posed = 0;
+    for (let i = 0; i < count; i++) {
+      const obj = partObjects[i];
+      const frame = transforms[i];
+      if (!obj || !frame) continue;
+      obj.position.set(frame.origin.x, frame.origin.z, frame.origin.y);
+      setQuaternionQuiet(obj.quaternion, -frame.orientation.x, -frame.orientation.z, -frame.orientation.y, frame.orientation.w);
+      posed++;
+    }
+    animFastStats.posed += posed;
+    return;
+  }
   for (let i = 0; i < count; i++) {
     const obj = partObjects[i];
     const frame = transforms[i];

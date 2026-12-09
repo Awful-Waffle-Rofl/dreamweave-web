@@ -188,6 +188,7 @@ import { installActivityGate } from './dreamweave/perf/activityGate.js';
 import { installObjectBatch, objectBatchOn, type ObjectBatchRegistry } from './dreamweave/perf/objectBatch/index.js';
 import { creatureWalkOn, creatureWalkOverride, creatureWalkStats, setCreatureWalkOverride } from './dreamweave/perf/creatureWalk.js';
 import { lodFastOn, lodFastOverride, lodFastStats, setLodFastOverride } from './dreamweave/perf/lodFast.js';
+import { animFastOn, animFastOverride, animFastStats, setAnimFastOverride } from './dreamweave/perf/animFast.js';
 import {
   offscreenObjectsOn, offscreenObjectsOverride, setOffscreenObjectsOverride,
 } from './dreamweave/perf/offscreenObjects.js';
@@ -18382,6 +18383,18 @@ async function main() {
         const skipped = lodFastStats.skipped, evaluated = lodFastStats.evaluated;
         lodFastStats.skipped = 0; lodFastStats.evaluated = 0;
         return { on: lodFastOn(), override: lodFastOverride(), skipped, evaluated, registered: degradeLod.partCount };
+      },
+      /**
+       * DreamWeave perf - A/B: the server-object animation update writes part and root quaternions without three's Euler sync and reuses its
+       * per-frame scratch (dreamweave/perf/animFast.ts; `?animfast=0` is the page switch). true / false force it, null hands it back to the page
+       * switch, no argument reports only. `posed` counts nodes posed through the fast path since the last report (the perf-lab `anim.fast.off`
+       * control reads it per frame).
+       */
+      setAnimFast: (on?: boolean | null) => {
+        if (on !== undefined) setAnimFastOverride(on === null ? null : !!on);
+        const posed = animFastStats.posed;
+        animFastStats.posed = 0;
+        return { on: animFastOn(), override: animFastOverride(), posed };
       },
       /** CORE.14.b.1 — deterministic camera yaw for perf/visual captures. */
       setPlayerYaw: (yaw: number) => {

@@ -5,7 +5,7 @@
  * client's own path exactly as tools/bench-creature-walk.ts builds the 49-creature x1 pack (ServerObjectManager.createObject, the
  * census world, the owned matrix walk installed, the motion table's idle). `--scenario x1` builds the 49 spawnchecked creatures.
  *
- *   npx tsx tools/bench-anim-matrix.ts [--frames 2000] [--mode all|anim|walk|changed|variants|offscreen|walkfloor|walkvariants] [--profile <dir>] [--json out.json]
+ *   npx tsx tools/bench-anim-matrix.ts [--frames 2000] [--mode all|anim|walk|changed|variants|offscreen|walkfloor|walkvariants|animfast] [--profile <dir>] [--json out.json]
  *
  * Modes (each isolates one path; the other paths still advance state between frames but are not timed):
  *   anim         the client's per-frame creature update: `som.updateAnimations(dt)` (activity gate off, as in the census world), timed
@@ -20,6 +20,7 @@
  *   variants     applyPartTransforms against a copy that writes the quaternion's components without three's onChange (the Euler sync),
  *                on the same transforms, paired and interleaved (A B / B A). Both write identical values; not a shipped path.
  *   offscreen    how many creatures offscreenObjects.ts would suppress at the scenario's camera and at four turned headings.
+ *   animfast     the shipped `?animfast=` switch: `updateAnimations` off against on, paired and interleaved, with an A/A control.
  *   walkfloor    the owned walk against flat-array compose / multiply / copy of the same nodes (the arithmetic floor), paired.
  *   walkvariants copies of walkOwned with the delegates check / identity-leaf check / identity write removed one at a time (names the cost of each guard).
  * `--nolod` skips DegradeLod between frames in the anim modes (so a profile of them holds only the animation path).
@@ -392,6 +393,25 @@ if (want('walkvariants')) {
   for (let i = 0; i < FRAMES; i++) { upkeep(); for (let j = 0; j < arms.length; j++) { const k = (i + j) % arms.length; T[k].push(run(k)); } }
   result.walkvariants = Object.fromEntries(arms.map(([name], k) => [name + 'Us', r2(med(T[k]))]));
   for (const r of roots) mini.remove(r);
+}
+
+if (want('animfast')) {
+  // The shipped switch (dreamweave/perf/animFast.ts, `?animfast=`): `som.updateAnimations` with it off against on, paired and interleaved
+  // (A B / B A). The census world runs in no edition, so the page switch reads off: every other mode here measures the stock path.
+  const af = await import('../packages/renderer/src/dreamweave/perf/animFast.js');
+  const arm = (on: boolean): number => { af.setAnimFastOverride(on); clock.advance(FRAME_MS); const t0 = hr(); som.updateAnimations(dt); const t = hr() - t0; lod.tick(dt); lod.updateParts(viewer, world.sceneManager.scene); return t; };
+  for (let i = 0; i < 300; i++) { arm(false); arm(true); }
+  const a: number[] = [], b: number[] = [], d: number[] = [];
+  for (let i = 0; i < FRAMES; i++) {
+    let ta, tb;
+    if (i % 2 === 0) { ta = arm(false); tb = arm(true); } else { tb = arm(true); ta = arm(false); }
+    a.push(ta); b.push(tb); d.push(tb - ta);
+  }
+  // A/A control: the same arm against itself, so the pair method's own noise is on the page.
+  const c: number[] = [];
+  for (let i = 0; i < FRAMES; i++) { const x = arm(true), y = arm(true); c.push(y - x); }
+  af.setAnimFastOverride(null);
+  result.animfast = { offUs: r2(med(a)), onUs: r2(med(b)), pairedDeltaUs: r2(med(d)), pairedDeltaPct: r2((100 * med(d)) / med(a)), aaControlDeltaUs: r2(med(c)) };
 }
 
 console.log = log;

@@ -21,6 +21,7 @@ import {
   appliedMotion, contactAllowsMove, leaveGroundVelocity,
 } from './RemoteMotion.js';
 import { identityFrame, type SeqV3 } from '../animation/SequenceFrame.js';
+import { animFastOn, setQuaternionQuiet } from '../dreamweave/perf/animFast.js';
 import { DegradeLod } from '../models/DegradeLod.js';
 import { subPaletteScale } from '../models/AppearanceOverrides.js';
 import { createObjectAnimFrame, heldCopiesUnder, heldCopyGuidAt, rescaleHeldCopiesForHolder, serverObjectPlacement } from '../models/WieldedItemVisual.js';
@@ -3376,7 +3377,10 @@ export class ServerObjectManager {
     if (deltaTime > HUGE_QUANTUM) return;
     const now = performance.now() / 1000;
     const env = this.physicsEnv;
-    const stepped = new Set<number>();
+    // dreamweave/perf/animFast.ts: one set (and one motion / step scratch below) for every frame instead of new ones per frame and object.
+    const fast = animFastOn();
+    const stepped = fast ? this.steppedScratch : new Set<number>();
+    if (fast) stepped.clear();
     // dreamweave/perf/activityGate.ts: the player's position, read once (null = the gate is off, or there is no player yet).
     const gateMe = this.activityGate ? this.localPlayerPosition?.() ?? null : null;
     let inactive = 0;
@@ -3408,13 +3412,16 @@ export class ServerObjectManager {
         const mm = anim.motionManager;
         const seq = this.syncRemoteSequence(obj, mm);
         const physics = seq ? seq.physics() : sequencePhysicsFor(mm.activeMotionTable, mm.currentStyleId, this.appliedMotionState(obj));
-        const motion = { frame: identityFrame(), velocity: physics.velocity, omega: physics.omega };
+        const motion = fast ? this.motionScratch(physics.velocity, physics.omega) : { frame: identityFrame(), velocity: physics.velocity, omega: physics.omega };
         // MOVE.chunked-motion-judder — how the sequence stepped, for the draw lag.
         const player = mm.animationPlayer as AnimationPlayer | undefined;
         player?.takeSteps();
         anim.update(deltaTime, motion);
         offset = motion.frame;
-        if (player) seqStep = { steps: player.takeSteps(), phase: player.stepPhase, epoch: player.nodeEpoch };
+        if (player) {
+          if (fast) { const st = this.stepScratch; st.steps = player.takeSteps(); st.phase = player.stepPhase; st.epoch = player.nodeEpoch; seqStep = st; }
+          else seqStep = { steps: player.takeSteps(), phase: player.stepPhase, epoch: player.nodeEpoch };
+        }
         stepped.add(obj.guid);
       }
       body.update(deltaTime, offset, env, now, seqStep);
@@ -3444,6 +3451,26 @@ export class ServerObjectManager {
       anim.update(deltaTime);
     }
     this.inactiveLastFrame = inactive;
+  }
+
+  /** animFast scratch: the set of objects already stepped this frame, the sequence-motion frame handed to one object at a time, and its step info. */
+  private readonly steppedScratch = new Set<number>();
+  private readonly stepScratch: SequenceStepInfo = { steps: 0, phase: null, epoch: 0 };
+  private readonly motionOrigin = { x: 0, y: 0, z: 0 };
+  private readonly motionOrient = { w: 1, x: 0, y: 0, z: 0 };
+  private readonly motionHolder = { frame: identityFrame(), velocity: { x: 0, y: 0, z: 0 }, omega: { x: 0, y: 0, z: 0 } };
+  /**
+   * The motion record for ONE object's update, reused. Its frame is put back to the identity by pointing it at this manager's own origin
+   * and orientation objects, reset in place: physics (RemotePhysics.update, the interpolation manager) REPLACES `frame.origin` /
+   * `frame.orientation` with objects it made itself, so the previous call's are never reset or reused. velocity and omega are the table's.
+   */
+  private motionScratch(velocity: { x: number; y: number; z: number }, omega: { x: number; y: number; z: number }): { frame: ReturnType<typeof identityFrame>; velocity: { x: number; y: number; z: number }; omega: { x: number; y: number; z: number } } {
+    const h = this.motionHolder, o = this.motionOrigin, q = this.motionOrient;
+    o.x = 0; o.y = 0; o.z = 0;
+    q.w = 1; q.x = 0; q.y = 0; q.z = 0;
+    h.frame.origin = o; h.frame.orientation = q;
+    h.velocity = velocity; h.omega = omega;
+    return h;
   }
 
   /**
@@ -3480,6 +3507,12 @@ export class ServerObjectManager {
     // whole-frame steps; worldX / Y / Z stay the simulated position.
     const draw = body.drawPosition();
     obj.mesh.position.set(draw.x, draw.z, draw.y);
+    if (animFastOn()) {
+      // dreamweave/perf/animFast.ts: acQuatToThree's components, written without the quaternion -> Euler sync.
+      const q = body.drawOrientation();
+      setQuaternionQuiet(obj.mesh.quaternion, -q.x, -q.z, -q.y, q.w);
+      return;
+    }
     const [qx, qy, qz, qw] = acQuatToThree(body.drawOrientation());
     obj.mesh.quaternion.set(qx, qy, qz, qw);
   }
