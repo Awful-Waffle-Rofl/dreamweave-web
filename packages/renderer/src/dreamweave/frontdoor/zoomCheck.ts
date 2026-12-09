@@ -36,6 +36,18 @@ export function isZoomed(est: number | null): boolean {
   return ZOOM_STEPS.some((s) => Math.abs(est - s) <= STEP_TOLERANCE + EPS);
 }
 
+/**
+ * The browser zoom as an integer percent: a standard step's exact percent when the estimate sits within the step
+ * tolerance, otherwise rounded to the nearest 5%. Null for a missing or non-finite estimate, or one outside 25..500.
+ */
+export function zoomPctOf(est: number | null): number | null {
+  if (est === null || !Number.isFinite(est)) return null;
+  let nearest = ZOOM_STEPS[0]!;
+  for (const s of ZOOM_STEPS) if (Math.abs(est - s) < Math.abs(est - nearest)) nearest = s;
+  const pct = Math.abs(est - nearest) <= STEP_TOLERANCE + EPS ? Math.round(nearest * 100) : Math.round(est * 20) * 5;
+  return pct >= 25 && pct <= 500 ? pct : null;
+}
+
 export interface ZoomWarning {
   /** A permanent `role=status` holder (so a screen reader announces the change): empty at 100% zoom, holding the info line while zoomed. */
   el: HTMLElement;

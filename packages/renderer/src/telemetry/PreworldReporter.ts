@@ -534,7 +534,7 @@ export function reportConnectAttempts<C extends { connect(account: string, passw
 
 const PRE_WORLD = new Set<PreworldScreen>(['boot', 'server-select', 'connecting', 'resuming', 'char-select', 'chargen', 'portal-space', 'disconnected']);
 
-function randomTrace(): string {
+export function randomTrace(): string {
   const bytes = new Uint8Array(8);
   // Every browser that runs the client has Web Crypto; without it the trace
   // only needs to tell this page's lines apart, so the clock serves.
