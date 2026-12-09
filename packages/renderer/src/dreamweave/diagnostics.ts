@@ -27,7 +27,7 @@
  * The URL is read once, when this module loads, so a later history rewrite of
  * the query (main.ts strips `?world=` once it is read) cannot flip the switch mid-session.
  */
-import { isDreamWeave } from './edition.js';
+import { isDreamWeave, worldTelemetryAllowed } from './edition.js';
 
 /** The query parameter, and the one value that turns diagnostics on in the DreamWeave edition. */
 export const DIAG_PARAM = 'diag';
@@ -54,6 +54,25 @@ let pageParam: boolean = diagParamOn(pageSearch());
 export function diagnosticsFor(dreamweave: boolean, search: string | null | undefined): boolean {
   return !dreamweave || diagParamOn(search);
 }
+
+export type ReporterMode = 'full' | 'light' | 'none';
+
+/**
+ * Which world reporter a page runs. Upstream: full. DreamWeave: full only with `?diag=1` (console-only, nothing is sent), else light when the world
+ * send switch is on, else none. Pure, for tests and for callers that already hold all three.
+ */
+export function reporterModeFor(dreamweave: boolean, worldTelemetry: boolean, search: string | null | undefined): ReporterMode {
+  if (!dreamweave || diagParamOn(search)) return 'full';
+  return worldTelemetry ? 'light' : 'none';
+}
+
+/** The reporter mode as things stand now (edition, config switch, and the page's `?diag=1` as it was at load). */
+export function reporterMode(): ReporterMode {
+  return !isDreamWeave() || pageParam ? 'full' : worldTelemetryAllowed() ? 'light' : 'none';
+}
+
+/** True when the light reporter is the one to build. */
+export function lightTelemetryOn(): boolean { return reporterMode() === 'light'; }
 
 /** THE diagnostics switch: the edition as it stands now, and the page's `?diag=1` as it was at load. */
 export function diagnosticsOn(): boolean {

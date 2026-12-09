@@ -88,6 +88,11 @@ export interface RuntimeConfig {
    */
   showFramerate?: boolean;
   /**
+   * DreamWeave fork: let the light world reporter send its first-minute event (dreamweave/edition.ts `worldTelemetryAllowed`). config.json `"telemetry": true`
+   * only, no URL override; absent = off. Present only when true, so upstream's config objects stay key for key.
+   */
+  telemetry?: true;
+  /**
    * DreamWeave fork: the doorway cull's deployment kill switch (dreamweave/edition.ts, handed over by setEdition and read by dreamweave/world/doorwayRectCull.ts). config.json `"doorwayCull": false` turns the whole cull off,
    * the doorway walk and both occlusion rules with it (the same as `?doorwaycull=0` for every player). Present only when false, so a config without it, and upstream's, stay key for key.
    */
@@ -223,6 +228,7 @@ export function resolveRuntimeConfig(file: unknown, search: string, allowOverrid
     if (dreamweave && typeof catalog === 'string' && isChargenCatalogUrl(catalog)) cfg.chargenCatalogUrl = catalog;
     if (dreamweave && (file as Record<string, unknown>).frontDoor === true) cfg.frontDoor = true;
     if (dreamweave && (file as Record<string, unknown>).showFramerate === true) cfg.showFramerate = true;
+    if (dreamweave && (file as Record<string, unknown>).telemetry === true) cfg.telemetry = true;
     if (dreamweave && (file as Record<string, unknown>).doorwayCull === false) cfg.doorwayCull = false;
     if (dreamweave && (file as Record<string, unknown>).terrainCull === false) cfg.terrainCull = false;
     if (dreamweave && (file as Record<string, unknown>).doorwayPlanes === false) cfg.doorwayPlanes = false;
