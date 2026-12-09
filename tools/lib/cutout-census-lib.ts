@@ -22,7 +22,7 @@ export interface MeshClass {
   classKey: string;
 }
 
-/** Stable per-process ids for material identity (a Material's own `id` is process-unique but not obvious in output). */
+/** The geometry signature of a part (null when the batch cannot hold it). */
 export function geometrySig(g: THREE.BufferGeometry): string | null {
   const v = geometryVerdict(g);
   return v.reason ? null : v.sig;
@@ -45,7 +45,7 @@ export function classifyMesh(mesh: THREE.Mesh, groupOrderOk = true): MeshClass {
     if (retailLightingKindOf(m) !== 'object') return refuse('lighting-kind');
     const gs = geometrySig(mesh.geometry);
     if (gs === null) return refuse(geometryVerdict(mesh.geometry).reason ?? 'geometry');
-    return { category: 'cutout-candidate', reason: null, classKey: `mat#${m.id}|${gs}` };
+    return { category: 'cutout-candidate', reason: null, classKey: `mat#${m.uuid}|${gs}` };
   }
   if (m.transparent) return { category: 'other-transparent', reason: null, classKey: '' };
   // Whole-mesh object-batch verdict, as the registry would give it (a mesh not in a doorway clip root, every Group above at order 0).
@@ -59,7 +59,7 @@ export function classifyMesh(mesh: THREE.Mesh, groupOrderOk = true): MeshClass {
   }
   if (mv.reason === 'no-map' && isSharedMaterial(m) && m.isMeshLambertMaterial && !m.transparent && m.alphaTest === 0) {
     const gs = geometrySig(mesh.geometry);
-    if (gs !== null && mesh.renderOrder === 0) return { category: 'opaque-no-map', reason: null, classKey: `mat#${m.id}|${gs}` };
+    if (gs !== null && mesh.renderOrder === 0) return { category: 'opaque-no-map', reason: null, classKey: `mat#${m.uuid}|${gs}` };
     return { category: 'other', reason: gs === null ? 'geometry' : 'render-order', classKey: '' };
   }
   return { category: 'other', reason: mv.reason, classKey: '' };
