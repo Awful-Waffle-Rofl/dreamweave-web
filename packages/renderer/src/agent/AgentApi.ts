@@ -18,6 +18,7 @@
  * = yaw + 180° (tools/lib/cell-path.ts yawToward).
  */
 import { automationAllowed } from '../dreamweave/edition.js';
+import { HostTickMemo, memoizedHost } from './hostTickMemo.js';
 import { skillKey, spellLineName } from './spellFamilies.js';
 import { BODY_RADIUS_M, PORTAL_REPORT_NEAR_M, STEP_CLEAR_M, avoidDisks, chordNeedsReport, portalGuard, portalStepThreat, type AvoidDisk } from './portalAvoid.js';
 import { PathSearch, SKIP_TAKEOFF_M, floorPlan, onGoalLevel, straightWalk, type JumpSearch, type NavPoint, type NavProbe, type NavStep, type PlanResult } from './navPlanner.js';
@@ -1770,7 +1771,13 @@ export class AgentApi {
 
   readonly routine: RoutineEngine;
 
-  constructor(private readonly host: AgentHost) {
+  /** The host as the agent sees it: inventory() built once per tick (hostTickMemo.ts), every other call passed through. */
+  private readonly host: AgentHost;
+  private readonly tickMemo = new HostTickMemo();
+
+  constructor(rawHost: AgentHost) {
+    const host = memoizedHost(rawHost, this.tickMemo);
+    this.host = host;
     this.routine = new RoutineEngine(this, {
       activeSpells: () => host.activeSpells(),
       freePackSlots: () => host.freePackSlots(),
@@ -16440,6 +16447,12 @@ export class AgentApi {
    * tick, so the frame's phase timing (telemetry/MainThreadCost.ts) can tell the routine's time from the rest.
    */
   tick(marks?: AgentTickMarks): void {
+    // The host's inventory() is built once for the whole tick (hostTickMemo.ts) and dropped when the tick ends, throws included.
+    this.tickMemo.enter();
+    try { this.tickBody(marks); } finally { this.tickMemo.leave(); }
+  }
+
+  private tickBody(marks?: AgentTickMarks): void {
     const on = this.agentRunning();
     if (on !== this.running) {
       this.running = on;
