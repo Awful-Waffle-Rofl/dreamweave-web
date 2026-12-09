@@ -1,5 +1,5 @@
 /**
- * DreamWeave quest catalog client (wire v3, ACE Docs/WebClient/quest-tracker-v3.md): downloads the static guide catalog once per
+ * DreamWeave quest catalog client (wire v3 and v4, ACE Docs/WebClient/quest-tracker-v3.md and quest-tracker-v4.md): downloads the static guide catalog once per
  * hash, verifies it, caches it (questCatalogCache.ts) and keeps the per-character status next to it. Pure apart from the injected
  * senders, clock, digest, cache and timer, so tests drive it with fakes.
  *
@@ -373,7 +373,7 @@ function parseRaw(raw: Uint8Array): { entries: CatalogEntry[]; raw: Uint8Array[]
     const parts: Uint8Array[] = [];
     let pos = 0;
     while (pos < raw.length) {
-      const r = readCatalogEntry(dv, raw, pos, `cached entry ${entries.length}`);
+      const r = readCatalogEntry(dv, raw, pos, `cached entry ${entries.length}`, 'ifPresent');
       entries.push(r.entry);
       parts.push(r.raw);
       pos = r.next;
@@ -393,6 +393,7 @@ export function mergeCatalogStatus(catalog: HeldCatalog, status: HeldStatus): Lo
       exclusive: c.exclusive, eligible: s?.eligible ?? false, tier: c.tier, levelMin: c.levelMin, levelMax: c.levelMax,
       availableAtUnix: s?.availableAtUnix ?? 0, questId: c.questId, title: c.title, kind: s?.kind ?? 'unknown', maxSolvesReached: s?.maxSolvesReached ?? false,
       reward: c.reward, categories: c.categories, giverName: c.giverName, levelRec: c.levelRec, group: s?.group,
+      ...(s?.locked !== undefined ? { locked: s.locked } : {}), ...(c.requiresGuides ? { requiresGuides: c.requiresGuides } : {}),
     };
   });
 }

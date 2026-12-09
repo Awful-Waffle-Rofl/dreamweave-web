@@ -16,15 +16,15 @@ export const LIST_LOADING_TEXT = 'Loading quests...';
 export const LIST_STALLED_TEXT = 'Still loading - the server is busy';
 export const LIST_EMPTY_TEXT = 'No quests to show.';
 
-export interface ListPrefs { tab: ListTab; hideAbove: boolean }
-export const DEFAULT_LIST_PREFS: ListPrefs = { tab: 'permanent', hideAbove: false };
+export interface ListPrefs { tab: ListTab; hideAbove: boolean; hideLocked: boolean }
+export const DEFAULT_LIST_PREFS: ListPrefs = { tab: 'permanent', hideAbove: false, hideLocked: false };
 
 /** A saved choice, read defensively. */
 export function parseListPrefs(raw: string | null): ListPrefs {
   try {
     const o = raw ? JSON.parse(raw) as Record<string, unknown> : null;
     if (!o || typeof o !== 'object') return { ...DEFAULT_LIST_PREFS };
-    return { tab: o.tab === 'daily' ? 'daily' : 'permanent', hideAbove: o.hideAbove === true };
+    return { tab: o.tab === 'daily' ? 'daily' : 'permanent', hideAbove: o.hideAbove === true, hideLocked: o.hideLocked === true };
   } catch { return { ...DEFAULT_LIST_PREFS }; }
 }
 
@@ -37,6 +37,8 @@ export interface ListOptions {
   serverNowUnix: number;
   tab: ListTab;
   hideAbove: boolean;
+  /** Leave out rows the server marked Locked (a Complete row is never locked). Absent: false. */
+  hideLocked?: boolean;
   showCompleted: boolean;
   search: string;
 }
@@ -53,12 +55,52 @@ export interface ListRowView {
   dim: boolean;
   onCooldown: boolean;
   canTrack: boolean;
+  /** v4: Locked for this character (and not Complete); the row is dimmed, shows its reason and has no Track button. */
+  locked: boolean;
   /** v3 only: the guide's reward lines (at most 4), shown under the row. Empty on v1/v2. */
   rewardLines: string[];
   /** v3 only: a short note from the reward flags ('Chance', 'Pick one', ...), or null. */
   rewardHint: string | null;
   /** v3 only: what to say instead of lines when the summary is Pending ('Reward being worked out') or Unknown ('Reward not listed'); null otherwise. */
   rewardNote: string | null;
+}
+
+/** The depth cap of the first-open walk (the server's QuestPrerequisites.MaxDepth). */
+export const MAX_PREREQ_DEPTH = 8;
+/** Sub text of a locked row that has no requiresGuides link in the catalog. */
+export const LOCKED_NO_LINK_TEXT = 'Locked';
+
+/** A locked row: the server said so (status bit6) and the quest is not Complete; a finished quest is never shown as locked. */
+export const isLockedRow = (e: LogEntry): boolean => e.locked === true && !e.complete;
+
+/**
+ * The reason a locked row shows (design 4.1): `Requires: <direct title>`, plus ` - start with <first open title>` when the first open link
+ * is further back than the direct one. Mirrors the server walk (QuestPrerequisites.cs) over the whole catalog: file order, skip missing /
+ * visited / Complete, recurse into Locked, depth cap 8. The client never recomputes Locked: it reads each entry's `locked` flag.
+ */
+export function lockedReason(e: LogEntry, byId: ReadonlyMap<string, LogEntry>): string {
+  const find = (id: string): LogEntry | undefined => byId.get(id.toLowerCase());
+  const linked = (x: LogEntry): LogEntry[] => (x.requiresGuides ?? []).map(find).filter((p): p is LogEntry => p !== undefined);
+  const inCatalog = linked(e);
+  const direct = inCatalog.find((p) => !p.complete) ?? inCatalog[0];
+  if (!direct) return LOCKED_NO_LINK_TEXT;
+  const firstOpen = (x: LogEntry, visited: ReadonlySet<string>, depth: number): LogEntry | null => {
+    if (depth >= MAX_PREREQ_DEPTH) return null;
+    for (const p of linked(x)) {
+      const pid = p.questId.toLowerCase();
+      if (visited.has(pid) || p.complete) continue;
+      if (p.locked === true) {
+        const r = firstOpen(p, new Set(visited).add(pid), depth + 1);
+        if (r) return r;
+        continue;
+      }
+      return p;
+    }
+    return null;
+  };
+  const first = firstOpen(e, new Set([e.questId.toLowerCase()]), 0);
+  const base = `Requires: ${direct.title}`;
+  return first && first.questId.toLowerCase() !== direct.questId.toLowerCase() ? `${base} - start with ${first.title}` : base;
 }
 
 export const REWARD_PENDING_TEXT = 'Reward being worked out';
@@ -117,7 +159,10 @@ export function remainingText(sec: number): string {
 export function buildListView(entries: readonly LogEntry[], o: ListOptions): ListView {
   const lvl = o.playerLevel;
   const above = (e: LogEntry): boolean => lvl > 0 && e.levelMin > lvl;
-  const visible = entries.filter((e) => matchesSearch(e.title, o.search) && !(o.hideAbove && above(e)));
+  const visible = entries.filter((e) => matchesSearch(e.title, o.search) && !(o.hideAbove && above(e)) && !(o.hideLocked === true && isLockedRow(e)));
+  // The walk reads the whole catalog, not the filtered rows (a hidden or searched-out prerequisite still names the reason).
+  const byId = new Map<string, LogEntry>();
+  for (const e of entries) byId.set(e.questId.toLowerCase(), e);
   const isDaily = (e: LogEntry): boolean => e.kind === 'daily';
   const mine = visible.filter((e) => (o.tab === 'daily') === isDaily(e));
   const trackedOf = (e: LogEntry): boolean => (o.trackedId === undefined ? e.primary : e.questId === o.trackedId);
@@ -127,15 +172,17 @@ export function buildListView(entries: readonly LogEntry[], o: ListOptions): Lis
     const left = e.availableAtUnix - o.serverNowUnix;
     const onCooldown = e.cooldown && (e.availableAtUnix <= 0 || left > 0);
     const isAbove = above(e);
+    const locked = isLockedRow(e);
     let subText: string;
     if (onCooldown) subText = e.availableAtUnix <= 0 ? 'On cooldown' : `Available again in ${remainingText(left)}`;
     else if (e.complete) subText = 'Completed';
+    else if (locked) subText = lockedReason(e, byId);
     else if (isAbove) subText = `Requires level ${e.levelMin}`;
     else subText = 'Ready to start';
     return {
       questId: e.questId, title: e.title, tracked, exclusive: e.exclusive, subText,
-      pillText: e.levelMin > 0 ? `Lv ${e.levelMin}+` : null, pillRed: isAbove, dim: isAbove, onCooldown,
-      canTrack: !tracked && g !== 'complete' && !onCooldown && !isAbove,
+      pillText: e.levelMin > 0 ? `Lv ${e.levelMin}+` : null, pillRed: isAbove, dim: isAbove || locked, onCooldown, locked,
+      canTrack: !tracked && g !== 'complete' && !onCooldown && !isAbove && !locked,
       rewardLines: e.reward && e.reward.status === 'derived' ? e.reward.lines.slice(0, 4) : [],
       rewardHint: e.reward ? rewardHintOf(e.reward) : null,
       rewardNote: e.reward?.status === 'pending' ? REWARD_PENDING_TEXT : e.reward?.status === 'unknown' ? REWARD_UNKNOWN_TEXT : null,
@@ -145,7 +192,7 @@ export function buildListView(entries: readonly LogEntry[], o: ListOptions): Lis
   const buckets = new Map<GroupId, LogEntry[]>(GROUP_ORDER.map((g) => [g, []]));
   for (const e of mine) buckets.get(groupOf(e))!.push(e);
   const cmp = (a: LogEntry, b: LogEntry): number =>
-    Number(trackedOf(b)) - Number(trackedOf(a)) || Number(b.eligible) - Number(a.eligible) || a.levelMin - b.levelMin
+    Number(trackedOf(b)) - Number(trackedOf(a)) || Number(isLockedRow(a)) - Number(isLockedRow(b)) || Number(b.eligible) - Number(a.eligible) || a.levelMin - b.levelMin
     || (a.title < b.title ? -1 : a.title > b.title ? 1 : 0);
   const groups: ListGroupView[] = [];
   for (const g of GROUP_ORDER) {

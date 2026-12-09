@@ -101,7 +101,7 @@ ${r} .dwql-grip{position:absolute;right:1px;bottom:1px;width:14px;height:14px;cu
 }
 
 type Mode = 'list' | 'loading' | 'paged';
-interface Shell { level: HTMLElement; tabs: Record<ListTab, HTMLButtonElement>; search: HTMLInputElement; hide: HTMLInputElement; body: HTMLElement }
+interface Shell { level: HTMLElement; tabs: Record<ListTab, HTMLButtonElement>; search: HTMLInputElement; hide: HTMLInputElement; hideLocked: HTMLInputElement; body: HTMLElement }
 
 export class QuestLogPanel {
   private root: HTMLElement | null = null;
@@ -428,8 +428,18 @@ export class QuestLogPanel {
     });
     const check = this.el('label', 'dwql-check');
     check.append(hide, this.doc.createTextNode('Hide above my level'));
+    const hideLocked = this.doc.createElement('input');
+    hideLocked.type = 'checkbox';
+    hideLocked.addEventListener('change', () => {
+      this.prefs = { ...this.prefs, hideLocked: hideLocked.checked };
+      this.deps.savePrefs?.({ ...this.prefs });
+      this.renderLimit = LIST_PAGE_ROWS;
+      this.redrawList();
+    });
+    const checkLocked = this.el('label', 'dwql-check');
+    checkLocked.append(hideLocked, this.doc.createTextNode('Hide locked'));
     const controls = this.el('div', 'dwql-controls');
-    controls.append(search, check);
+    controls.append(search, check, checkLocked);
     const body = this.el('div', 'dwql-body');
     // Near the end of the drawn rows: draw the next page (the rows already drawn are reused, so this only adds).
     body.addEventListener('scroll', () => {
@@ -447,7 +457,7 @@ export class QuestLogPanel {
       body.scrollTop = body.scrollHeight;
     });
     root.replaceChildren(this.titleBar(), head, tabRow, controls, body, this.gripEl());
-    return { level, tabs, search, hide, body };
+    return { level, tabs, search, hide, hideLocked, body };
   }
 
   private totalRows(): number { return this.listView ? this.listView.groups.reduce((n, g) => n + g.rows.length, 0) : 0; }
@@ -460,10 +470,10 @@ export class QuestLogPanel {
     const lv = this.deps.playerLevel?.() ?? 0;
     const view = buildListView(src.entries, {
       playerLevel: lv, trackedId: src.trackedId, serverNowUnix: src.serverNowUnix, tab: this.prefs.tab,
-      hideAbove: this.prefs.hideAbove, showCompleted: this.showCompleted, search: this.search,
+      hideAbove: this.prefs.hideAbove, hideLocked: this.prefs.hideLocked, showCompleted: this.showCompleted, search: this.search,
     });
     this.listView = view;
-    const sig = JSON.stringify([view, this.prefs.tab, this.prefs.hideAbove, this.renderLimit]);
+    const sig = JSON.stringify([view, this.prefs.tab, this.prefs.hideAbove, this.prefs.hideLocked, this.renderLimit]);
     if (sig === this.lastSig && this.shell) return;
     this.lastSig = sig;
     const sh = this.shell ?? (this.shell = this.buildShell(root));
@@ -472,6 +482,7 @@ export class QuestLogPanel {
     sh.tabs.daily.textContent = `Daily  ${view.dailyCount}`;
     for (const t of ['permanent', 'daily'] as const) sh.tabs[t].classList.toggle('dwql-on', this.prefs.tab === t);
     sh.hide.checked = this.prefs.hideAbove;
+    sh.hideLocked.checked = this.prefs.hideLocked;
     const scroll = sh.body.scrollTop;
     const nodes: HTMLElement[] = [];
     const used = new Map<string, { sig: string; el: HTMLElement }>();

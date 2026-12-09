@@ -2,7 +2,7 @@
  * DreamWeave quest tracker feed: the session glue between the wire (questTracker.ts) and the store
  * (questTrackerStore.ts). Pure apart from the injected `send` and `log`; main.ts hands it every connection event.
  *
- *  - subscribeOnce(): sends QuestTrackerSubscribe (opcode + buildSubscribe(3), the highest version this client parses) once per session; reset() re-arms it
+ *  - subscribeOnce(): sends QuestTrackerSubscribe (opcode + buildSubscribe(4), the highest version this client parses) once per session; reset() re-arms it
  *    (a disconnect or a teardown), so a reconnect or a relog subscribes again.
  *  - onConnectionEvent(): feed it messages IN SESSION ORDER; a generic 'message' event with the 0x4457000D opcode is
  *    parsed and applied. A parse error keeps the state and is logged once per session. A disconnect resets.
@@ -151,7 +151,7 @@ export class QuestTrackerFeed {
    * abandoned (fullLog keeps its previous value), and the next requestList starts over.
    */
   requestList(): boolean {
-    if (this.deps.store.wireVersion === 3) {
+    if (this.deps.store.wireVersion === 3 || this.deps.store.wireVersion === 4) {
       // v3: the catalog comes from the cache and the server (op 9), the status from op 10; both through the catalog client.
       if (!this.subscribed) return false;
       this.dropList(); // clears listStalled: a Retry shows "Loading" again
@@ -234,7 +234,7 @@ export class QuestTrackerFeed {
 
   /** Op 9 or 10 with a hash tail. Never sent unless the negotiated version is 3: an older server drops them. */
   private requestHash(op: typeof OP_CATALOG | typeof OP_STATUS, hash: string): boolean {
-    if (!this.subscribed || this.deps.store.wireVersion !== 3) return false;
+    if (!this.subscribed || (this.deps.store.wireVersion ?? 0) < 3) return false;
     return this.sendLimited(buildOpcodeMessage(QUEST_TRACKER_REQUEST, buildHashRequest(op, hash)), op);
   }
 
