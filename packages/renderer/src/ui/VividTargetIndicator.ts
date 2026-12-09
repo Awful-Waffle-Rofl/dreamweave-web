@@ -30,6 +30,7 @@
 
 import { readDidMapper } from '@ac/dat-parser/file-types/DidMapper.js';
 import { DatReader } from '@ac/dat-parser/DatReader.js';
+import { HIT_INERT_ATTR } from './DatTooltip.js';
 import { datMissEpoch, noDatMissSince } from '@ac/dat-parser/streaming/DatMiss.js';
 
 /** DBObj::GetByEnum's master enum for the twelve indicator images. */
@@ -328,6 +329,23 @@ export function objectBoundingStatus(
   return { kind: 'offscreen', angleDeg: offscreenAngleDeg(dot(cam.right), dot(cam.forward), dot(cam.up)) };
 }
 
+/** The 3D canvas's box in client (page) coordinates. */
+export interface VtiViewport { left: number; top: number; width: number; height: number }
+
+/**
+ * The whole placement composition for one frame: the selection sphere's
+ * bounding status inside the viewport's own size, then the viewport's page
+ * offset added to the result (the elements are position:fixed). Pure: the
+ * caller passes a cached viewport, so no layout read happens per frame.
+ */
+export function vtiFrameInViewport(center: VtiVec3, radius: number, cam: VtiCamera, vp: VtiViewport): VtiFrame {
+  const status = objectBoundingStatus(center, radius, cam, vp.width, vp.height);
+  const frame = vtiFrame(status, vp.width, vp.height);
+  if (frame.kind === 'onscreen') { frame.placement.x += vp.left; frame.placement.y += vp.top; }
+  else if (frame.kind === 'offscreen') { frame.x += vp.left; frame.y += vp.top; }
+  return frame;
+}
+
 /** Anything that turns image pixels into a CSS url. */
 export type ImageUrlFn = (img: RgbaImage) => string | null;
 
@@ -342,6 +360,10 @@ export class VividTargetIndicatorView {
   private colorKey = '';
   private offImage = 0;
   private offColorKey = '';
+  // The last value written to each style property (write-on-change: an unchanged frame touches no style, so the document
+  // records no mutation and invalidates no layout). Keyed by property name, one record per element.
+  private readonly onWritten: Record<string, string> = {};
+  private readonly offWritten: Record<string, string> = {};
 
   constructor(
     parent: HTMLElement,
@@ -355,6 +377,7 @@ export class VividTargetIndicatorView {
     });
     this.onScreen = doc.createElement('div');
     this.onScreen.id = 'vivid-target-indicator';
+    this.onScreen.setAttribute(HIT_INERT_ATTR, ''); // pointer-events:none, and so are its four corners (they inherit it)
     layer(this.onScreen);
     const anchors: Array<Partial<CSSStyleDeclaration>> = [
       { left: '0', top: '0' }, { right: '0', top: '0' }, { left: '0', bottom: '0' }, { right: '0', bottom: '0' },
@@ -367,6 +390,7 @@ export class VividTargetIndicatorView {
     });
     this.offScreen = doc.createElement('div');
     this.offScreen.id = 'vivid-target-indicator-offscreen';
+    this.offScreen.setAttribute(HIT_INERT_ATTR, ''); // pointer-events:none, no children
     layer(this.offScreen);
     Object.assign(this.offScreen.style, { width: `${VTI_OFFSCREEN_SIZE}px`, height: `${VTI_OFFSCREEN_SIZE}px` });
     parent.appendChild(this.onScreen);
@@ -376,6 +400,15 @@ export class VividTargetIndicatorView {
   private imageUrl(row: number, color: Rgba01): string | null {
     const img = this.source(row);
     return img ? this.toUrl(colorizeRGBA(img, color)) : null;
+  }
+
+  /** Write only the properties whose value differs from the last one written to this element. */
+  private static write(el: HTMLElement, last: Record<string, string>, props: Record<string, string>): void {
+    for (const k in props) {
+      if (last[k] === props[k]) continue;
+      last[k] = props[k];
+      (el.style as unknown as Record<string, string>)[k] = props[k];
+    }
   }
 
   /** Apply one frame's decision in `color` (the selection's blip colour). */
@@ -396,11 +429,11 @@ export class VividTargetIndicatorView {
         this.colorKey = painted && noDatMissSince(missEpoch) ? key : '';
       }
       const p = frame.placement;
-      Object.assign(this.onScreen.style, { left: `${p.x}px`, top: `${p.y}px`, width: `${p.w}px`, height: `${p.h}px`, display: 'block' });
-      this.offScreen.style.display = 'none';
+      VividTargetIndicatorView.write(this.onScreen, this.onWritten, { left: `${p.x}px`, top: `${p.y}px`, width: `${p.w}px`, height: `${p.h}px`, display: 'block' });
+      VividTargetIndicatorView.write(this.offScreen, this.offWritten, { display: 'none' });
       return;
     }
-    this.onScreen.style.display = 'none';
+    VividTargetIndicatorView.write(this.onScreen, this.onWritten, { display: 'none' });
     if (frame.kind === 'offscreen') {
       if (frame.image !== this.offImage || key !== this.offColorKey) {
         const missEpoch = datMissEpoch();
@@ -410,9 +443,9 @@ export class VividTargetIndicatorView {
         this.offImage = painted ? frame.image : 0;
         this.offColorKey = painted ? key : '';
       }
-      Object.assign(this.offScreen.style, { left: `${frame.x}px`, top: `${frame.y}px`, display: 'block' });
+      VividTargetIndicatorView.write(this.offScreen, this.offWritten, { left: `${frame.x}px`, top: `${frame.y}px`, display: 'block' });
       return;
     }
-    this.offScreen.style.display = 'none';
+    VividTargetIndicatorView.write(this.offScreen, this.offWritten, { display: 'none' });
   }
 }

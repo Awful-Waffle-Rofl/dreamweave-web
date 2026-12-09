@@ -15,7 +15,7 @@
  */
 import { describe, it, expect, beforeAll, afterAll, beforeEach } from 'vitest';
 import { loadDomWindow, installDomGlobals, restoreDomGlobals } from './_harness/dom.js';
-import { hudMutationsMayMoveMouseOver, DEFAULT_TOOLTIP_DURATION_SECONDS } from '../packages/renderer/src/ui/DatTooltip.js';
+import { hudMutationsMayMoveMouseOver, DEFAULT_TOOLTIP_DURATION_SECONDS, HIT_INERT_ATTR } from '../packages/renderer/src/ui/DatTooltip.js';
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const domWindow: any = await loadDomWindow({ innerWidth: 1568, innerHeight: 775 });
@@ -59,6 +59,27 @@ describe('hudMutationsMayMoveMouseOver — which DOM changes can move what is un
     expect(hudMutationsMayMoveMouseOver([{ type: 'childList', target: el, attributeName: null, oldValue: null, addedNodes: [text] as unknown as NodeList, removedNodes: none }])).toBe(false);
     const tip = doc().createElement('div'); tip.className = 'ac-dat-tooltip';
     expect(hudMutationsMayMoveMouseOver([{ type: 'childList', target: doc().body, attributeName: null, oldValue: null, addedNodes: [tip] as unknown as NodeList, removedNodes: [tip] as unknown as NodeList }])).toBe(false);
+  });
+
+  it('an opt-in inert element (or one inside it) moving never counts; the same move on an unmarked element does', () => {
+    const marked = doc().createElement('div');
+    marked.setAttribute(HIT_INERT_ATTR, '');
+    marked.setAttribute('style', 'left:12px;top:5px;display:block;transform:translate(3px, 4px);');
+    const inside = doc().createElement('div');
+    marked.appendChild(inside);
+    inside.setAttribute('style', 'left:7px;');
+    expect(hudMutationsMayMoveMouseOver([styleRecord(marked, 'left:10px;top:5px;display:block;transform:translate(1px, 4px);')])).toBe(false);
+    expect(hudMutationsMayMoveMouseOver([styleRecord(marked, 'left:12px;top:5px;display:none;')])).toBe(false);
+    expect(hudMutationsMayMoveMouseOver([styleRecord(inside, 'left:6px;')])).toBe(false);
+    const plain = doc().createElement('div');
+    plain.setAttribute('style', 'left:12px;top:5px;');
+    expect(hudMutationsMayMoveMouseOver([styleRecord(plain, 'left:10px;top:5px;')])).toBe(true);
+    // never inferred from pointer-events: a none container can hold hittable children
+    const none = doc().createElement('div');
+    none.setAttribute('style', 'left:12px;pointer-events:none;');
+    expect(hudMutationsMayMoveMouseOver([styleRecord(none, 'left:10px;pointer-events:none;')])).toBe(true);
+    // a mixed batch still counts when any record is outside the inert subtree
+    expect(hudMutationsMayMoveMouseOver([styleRecord(marked, 'left:1px;'), styleRecord(plain, 'left:1px;')])).toBe(true);
   });
 });
 
@@ -175,5 +196,26 @@ describe('GameUI — a tooltip goes with its element (DoMouseUpdate after a visi
     inv.panel.style.display = 'none';
     await settle();
     expect(hitTests).toBe(idle);
+  });
+
+  it('with the mouse in the window, left/top/transform writes on an inert-marked element queue no hit test; an unmarked one does', async () => {
+    const marked = domWindow.document.createElement('div') as HTMLElement;
+    marked.setAttribute(HIT_INERT_ATTR, '');
+    marked.setAttribute('style', 'position:fixed;left:0px;top:0px;pointer-events:none;');
+    const unmarked = domWindow.document.createElement('div') as HTMLElement;
+    unmarked.setAttribute('style', 'position:fixed;left:0px;top:0px;pointer-events:none;');
+    domWindow.document.body.appendChild(marked);
+    domWindow.document.body.appendChild(unmarked);
+    await settle();
+    const before = hitTests;
+    marked.style.left = '40px';
+    marked.style.top = '50px';
+    marked.style.transform = 'translate(3px, 4px)';
+    marked.style.display = 'block';
+    await settle();
+    expect(hitTests).toBe(before);
+    unmarked.style.left = '40px';
+    await settle();
+    expect(hitTests).toBeGreaterThan(before);
   });
 });

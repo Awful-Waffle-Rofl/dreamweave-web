@@ -296,7 +296,7 @@ const measureStartWall = Date.now();
 await page.evaluate(`(() => { window.__loaf = []; window.__lt = []; window.__phase = 'start'; window.__phaseChanges = [{ name: 'start', t: performance.now() }]; window.__frames = []; window.__fp = []; window.__pos = [];
   new PerformanceObserver((l) => { for (const e of l.getEntries()) window.__loaf.push({ phase: window.__phase, start: e.startTime, dur: e.duration, block: e.blockingDuration,
     renderStart: e.renderStart, style: e.styleAndLayoutStart,
-    scripts: (e.scripts || []).map((s) => ({ inv: s.invoker, type: s.invokerType, fn: s.sourceFunctionName, url: (s.sourceURL || '').replace(/^.*\\/(src|deps)\\//, '$1/').replace(/\\?.*$/, ''), pos: s.sourceCharPosition, dur: s.duration })) }); })
+    scripts: (e.scripts || []).map((s) => ({ inv: s.invoker, type: s.invokerType, fn: s.sourceFunctionName, forced: s.forcedStyleAndLayoutDuration, url: (s.sourceURL || '').replace(/^.*\\/(src|deps)\\//, '$1/').replace(/\\?.*$/, ''), pos: s.sourceCharPosition, dur: s.duration })) }); })
     .observe({ type: 'long-animation-frame', buffered: false });
   new PerformanceObserver((l) => { for (const e of l.getEntries()) window.__lt.push({ phase: window.__phase, start: e.startTime, dur: e.duration }); })
     .observe({ type: 'longtask', buffered: false });
@@ -476,7 +476,7 @@ const { profile } = await cdp.send('Profiler.stop') as { profile: { startTime: n
 const profilerStopWall = Date.now();
 const stopAfter = await page.evaluate('performance.now()') as number;
 const progs = await page.evaluate('window.__progs') as Array<{ phase: string; t: number; op: string; id: number; name: string; key: string }>;
-const loaf0 = await page.evaluate('window.__loaf') as Array<{ phase: string; renderStart: number; start: number; dur: number; block: number; scripts: Array<{ inv: string; type: string; fn: string; url: string; dur: number }> }>;
+const loaf0 = await page.evaluate('window.__loaf') as Array<{ phase: string; renderStart: number; start: number; dur: number; block: number; scripts: Array<{ inv: string; type: string; fn: string; forced?: number; url: string; dur: number }> }>;
 const lt0 = await page.evaluate('window.__lt') as Array<{ phase: string; start: number; dur: number }>;
 const phaseChanges = await page.evaluate('window.__phaseChanges') as PhaseChange[];
 const frames0 = await page.evaluate('window.__frames') as Array<{ phase: string; t: number; d: number }>;
@@ -585,7 +585,7 @@ if (RUN_SECS > 0) {
 // `--autoplay`: the turn-on set, the ap:* span stats, the routine parts per frame and the ribbon + graph share, per stop (tools/lib/autoplay-probe-lib.ts).
 const autoplayReports = autoplayRuns.map((run) => buildAutoplayReport({
   run, throttle: THROTTLE, window: phaseTimes.get(run.phase) ? { t0: phaseTimes.get(run.phase)!.t0, t1: phaseTimes.get(run.phase)!.t1 } : { t0: run.turnOnAt, t1: run.turnOnAt },
-  longTasks: lt0, loafs: loaf0, frames: frames0, fps, measures: apByStop.get(run.stop)?.measures ?? [], dropped: apByStop.get(run.stop)?.dropped ?? {},
+  longTasks: lt0, loafs: loaf0.map((e) => ({ ...e, forcedMs: e.scripts.reduce((a, sc) => a + (sc.forced ?? 0), 0) })), frames: frames0, fps, measures: apByStop.get(run.stop)?.measures ?? [], dropped: apByStop.get(run.stop)?.dropped ?? {},
   loginCompleteTimes: sessionEvents.filter((e) => e.kind === 'login-complete').map((e) => e.t), deathTimes: deathPageTimes, combatEvents: combatPageEvents, positions: pos, startUsed: START ?? '@telepoi ' + run.stop,
 }));
 // A teleport marks the run invalid with kind 'teleport' (the report is still written). A session fault (classifySession) keeps its own reason and exit 4; otherwise
@@ -603,12 +603,12 @@ for (const a of autoplayReports) {
     return (l.length ? `  spans: ${l.slice(0, 3).map((x) => `${x.name} ${x.dur} ms (overlap ${x.overlapMs})`).join(', ')}${l.length > 3 ? `, +${l.length - 3} more` : ''}` : '  spans: none') + miss;
   };
   for (const t of a.turnOn.longTasks) console.log(`    long task  +${String(t.afterTurnOnMs).padStart(5)} ms  ${t.dur} ms${t.beginsBefore ? '  (begins before turn-on: the call\'s own task)' : ''}${topSpans(t)}`);
-  for (const t of a.turnOn.longAnimationFrames) console.log(`    LoAF       +${String(t.afterTurnOnMs).padStart(5)} ms  ${t.dur} ms (blocking ${t.blockingMs})${t.beginsBefore ? '  (begins before turn-on: the call\'s own task)' : ''}${topSpans(t)}`);
+  for (const t of a.turnOn.longAnimationFrames) console.log(`    LoAF       +${String(t.afterTurnOnMs).padStart(5)} ms  ${t.dur} ms (blocking ${t.blockingMs}, forced layout ${t.forcedMs})${t.beginsBefore ? '  (begins before turn-on: the call\'s own task)' : ''}${topSpans(t)}`);
   console.log(`  long tasks >= ${a.longTasksOver50.minMs} ms in the run (JSON longTasksOver50, with every overlapping span): ${a.longTasksOver50.tasks.length}`);
   console.log('  ap spans (ms per call):  count   p50   p95   p99   max   total ms');
   for (const [n, d] of Object.entries(a.spans)) console.log(`    ${n.padEnd(15)} ${String(d.count).padStart(8)} ${f1(d.p50).padStart(5)} ${f1(d.p95).padStart(5)} ${f1(d.p99).padStart(5)} ${f1(d.max).padStart(5)} ${f1(d.totalMs).padStart(10)}`);
   console.log(`  ap:tour total (sum of slice durations): ${f1(a.tourTotalMs)} ms (${f1(a.perSecond.tourTotalMsPerSec)} ms/s over the ${(a.statsWindow.lengthMs / 1000).toFixed(1)} s window)`);
-  console.log(`  per second over the ${(a.statsWindow.lengthMs / 1000).toFixed(1)} s window: span ms/s ${JSON.stringify(Object.fromEntries(Object.entries(a.perSecond.spanTotalMsPerSec).filter(([, v]) => v)))}, frames over 50 ms ${a.perSecond.over50msPerSec}/s, over 100 ms ${a.perSecond.over100msPerSec}/s`);
+  console.log(`  per second over the ${(a.statsWindow.lengthMs / 1000).toFixed(1)} s window: span ms/s ${JSON.stringify(Object.fromEntries(Object.entries(a.perSecond.spanTotalMsPerSec).filter(([, v]) => v)))}, frames over 50 ms ${a.perSecond.over50msPerSec}/s, over 100 ms ${a.perSecond.over100msPerSec}/s, layout forced from script ${f1(a.perSecond.forcedLayoutMsPerSec)} ms/s`);
   console.log(`  teleport check: ${a.teleportStatus}; ${a.teleportCheck.positionSamples} position samples (largest gap ${a.teleportCheck.maxSampleGapMs ?? '-'} ms), ${a.teleportCheck.loginCompleteEvents} LoginComplete events${a.teleport && a.teleport.clock === 'tool-wall-approximate' ? '; the time is from the tool clock (approximate, includes event delivery latency)' : ''}`);
   const fs = a.frameStats;
   console.log(`  frames (rAF gaps over ${a.statsWindow.afterTurnOnMs} ms): ${fs.rafGapMs.count}, p50 ${f1(fs.rafGapMs.p50)} p95 ${f1(fs.rafGapMs.p95)} p99 ${f1(fs.rafGapMs.p99)} max ${f1(fs.rafGapMs.max)} ms; over 50 ms: ${fs.over50ms}, over 100 ms: ${fs.over100ms}`);

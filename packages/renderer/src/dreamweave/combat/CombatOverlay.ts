@@ -12,6 +12,7 @@
  */
 import * as THREE from 'three';
 import { NAMETAG_FONT_FACE } from '../../scene/Nametags.js';
+import { HIT_INERT_ATTR } from '../../ui/DatTooltip.js';
 import { ZLayer } from '../../ui/ZIndexRegistry.js';
 import {
   CHOOSE_INTERVAL_MS, CT_COLOR, CT_CRIT_KEYS_MS, CT_CRIT_PX, CT_CRIT_SHAKE_PX, CT_CRIT_STAMP_SCALE, CT_FONT_PX, CT_HIT_PX,
@@ -449,6 +450,7 @@ export class CombatOverlay {
     if (pooled) return pooled;
     const el = this.make('div');
     el.setAttribute('data-dw-ct', '');
+    el.setAttribute(HIT_INERT_ATTR, ''); // pointer-events:none, a text-only leaf
     const s = el.style;
     s.position = 'absolute';
     s.left = '0'; s.top = '0';
@@ -578,6 +580,7 @@ export class CombatOverlay {
     if (pooled) return pooled;
     const el = this.make('div');
     el.setAttribute('data-dw-row', '');
+    el.setAttribute(HIT_INERT_ATTR, ''); // pointer-events:none on the row; its chip and icons inherit it (none sets it back)
     const s = el.style;
     s.position = 'absolute';
     s.left = '0'; s.top = '0';
