@@ -96,6 +96,7 @@ export interface RechargeInput {
   skills: PlanSkill[];
   /** The Consumables-tab items you carry (examined props when known). Nothing else is used. */
   consumables: PlanItem[];
+  /** Read only to rank a spell or a caster item (bestSpell / bestItem), so the caller may hand a getter that builds it on first read. */
   rechargeFamilies: RechargeFamilies;
   /** Fellows the Helper may help (VTank: fellowship panel open / VI2 fellows). */
   fellows?: HelperTarget[];

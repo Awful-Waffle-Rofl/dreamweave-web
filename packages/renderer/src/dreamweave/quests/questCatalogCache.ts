@@ -17,6 +17,8 @@ export interface CachedCatalog {
   guideCount: number;
   /** Every entry as sent, in catalog order. */
   raw: Uint8Array;
+  /** The wire version the entries were received under (3: no entry tail, 4: requiresGuides tail). Absent on a record written before v4: the reader then detects the tail per entry. */
+  wire?: 3 | 4;
 }
 
 export interface CatalogCache {
@@ -102,7 +104,7 @@ export function createIndexedDbCatalogCache(factory: IDBFactory, nowMs: () => nu
         const d = await handle();
         const rows = (await request(d.transaction(STORE, 'readonly').objectStore(STORE).getAll())) as unknown[];
         const best = rows.filter(valid).sort((a, b) => b.savedAt - a.savedAt)[0];
-        return best ? { hash: best.hash, guideCount: best.guideCount, raw: best.raw } : null;
+        return best ? { hash: best.hash, guideCount: best.guideCount, raw: best.raw, ...(best.wire === 3 || best.wire === 4 ? { wire: best.wire } : {}) } : null;
       } catch (e) {
         fail('load', e);
         return memory.load();

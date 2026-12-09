@@ -10,8 +10,13 @@ import { ICONS, button, card, checkbox, h, message, setButtonBusy, textField, ti
 import type { FrontDoorState } from './state.js';
 import { createFilesPanel } from './filesPanel.js';
 import type { ViewHandle } from './frontDoor.js';
+import { createZoomWarning, type WidthSource } from './zoomCheck.js';
 
-export interface StartDeps { doc: Document; account: AccountFlow; files: FilesFlow }
+export interface StartDeps {
+  doc: Document; account: AccountFlow; files: FilesFlow;
+  /** The window the zoom check reads; absent = the document's own. A test passes a fake. */
+  win?: (WidthSource & Pick<Window, 'addEventListener' | 'removeEventListener'>) | null;
+}
 
 export function createStartView(d: StartDeps): ViewHandle {
   const { doc } = d;
@@ -20,6 +25,8 @@ export function createStartView(d: StartDeps): ViewHandle {
     h(doc, 'h1', 'dwfd-h1', C.heading),
     h(doc, 'p', 'dwfd-lead', C.intro),
   );
+  const zoom = createZoomWarning(doc, d.win === undefined ? doc.defaultView : d.win);
+  root.append(zoom.el);
   const grid = h(doc, 'div', 'dwfd-grid');
   root.append(grid, h(doc, 'p', 'dwfd-fine', C.footer, ' ', h(doc, 'span', 'dwfd-source-offer', C.sourceOffer)));
 
@@ -96,6 +103,6 @@ export function createStartView(d: StartDeps): ViewHandle {
   return {
     el: root,
     update(s) { syncAccount(s); syncFiles(s); },
-    dispose() { for (const t of tips) t.dispose(); },
+    dispose() { zoom.dispose(); for (const t of tips) t.dispose(); },
   };
 }

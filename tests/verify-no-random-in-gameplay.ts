@@ -89,6 +89,8 @@ describe('FAITHFUL.216 — server-authoritative gameplay (no client Math.random 
         textPattern: /Random damage type|input\.random \?\? Math\.random/ },
       { dir: 'packages/renderer/src/agent/macro/vtMacro.ts', reason: "VirindiTank's RandomHelperBuffs — the player's macro picking which nearby player and which protection to cast; the server resolves the cast",
         textPattern: /random: \(\) => number = Math\.random/ },
+      { dir: 'packages/renderer/src/dreamweave/quests/questListModel.ts', reason: "the Quest List's Random under a reward filter - the player's own pick of which quest to track, sent as an ordinary Track request the server validates; not a game rule",
+        textPattern: /rng: \(\) => number = Math\.random/ },
     ];
     const uses = findRandomUses(resolve(REPO, 'packages'));
     const violations = uses.filter(u => !APPROVED_DIRS.some(d =>

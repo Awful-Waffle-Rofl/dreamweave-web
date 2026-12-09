@@ -43,7 +43,7 @@ if [ -n "${ACJS_ENV:-}" ]; then
   [ -n "${ACJS_WORLD_MAP_URL:-}" ] || ACJS_WORLD_MAP_URL="$(env_str "$ENV_FILE" worldMapUrl)"
   # The front door is opt-in: `"frontDoor": true` in the env file (ACJS_FRONT_DOOR=1 also turns it on).
   [ -n "${ACJS_FRONT_DOOR:-}" ] || { grep -q '^ *"frontDoor": *true' "$ENV_FILE" && ACJS_FRONT_DOOR=1 || true; }
-  # The FPS meter starts shown only where the env file says `"showFramerate": true` (the stage env); no ACJS_* variable.
+  # The FPS meter starts shown only where the env file says `"showFramerate": true` (none of the committed ones does); no ACJS_* variable.
   grep -q '^ *"showFramerate": *true' "$ENV_FILE" && SHOW_FRAMERATE=1 || true
   # The doorway cull's deployment kill switch: only an env file saying `"doorwayCull": false` writes it (no ACJS_* variable, so an ambient setting can never reach a config.json).
   grep -q '^ *"doorwayCull": *false' "$ENV_FILE" && DOORWAY_CULL_OFF=1 || true

@@ -21,6 +21,7 @@ import { automationAllowed } from '../dreamweave/edition.js';
 import { skillKey, spellLineName } from './spellFamilies.js';
 import { BODY_RADIUS_M, PORTAL_REPORT_NEAR_M, STEP_CLEAR_M, avoidDisks, chordNeedsReport, portalGuard, portalStepThreat, type AvoidDisk } from './portalAvoid.js';
 import { PathSearch, SKIP_TAKEOFF_M, floorPlan, onGoalLevel, straightWalk, type JumpSearch, type NavPoint, type NavProbe, type NavStep, type PlanResult } from './navPlanner.js';
+import { walkMemoOver } from './straightWalkMemo.js';
 import { BUFF_LOW_S, buffTimeText, compassPoint, filterInventory, isJunk, isSellable, MANA_STONE_CHARGING, PACK_SLOTS_LOW, unplacedText } from './format.ts';
 import { BODY_BITS, casterGap, equipSwapText, gearEmptyFacts, shieldRefusal } from './gear.ts';
 import { routineSuppliesMissing, supplyOf } from './macro/routineSupplies.ts';
@@ -11548,7 +11549,14 @@ export class AgentApi {
       return { ok: false, message: `stuck ${d.toFixed(1)} m short (${o.name} #${(o.guid >>> 0).toString(16)} stands in the doorway${at} (cell 0x${(o.cell! >>> 0).toString(16).toUpperCase().padStart(8, '0')}), and its body blocks the opening: the doorway route there goes only through that doorway, no other doorway leads there, and it is not a door a walk opens)${featText()}. ac_appraise or ac_look at it and at what else is in the room, or ac_map for the room and its exits; or try another target.` };
     };
     const plainProbe = rawProbe ? avoidDisks(rawProbe, fixedDisks) : undefined;
-    const probe = rawProbe ? avoidDisks(rawProbe, () => { const m = monsterDisks(); return m.length ? [...fixedDisks(), ...m] : fixedDisks(); }) : undefined;
+    // The one list of disks the probe keeps out of; the walk memo's signature (below) reads the same function.
+    const allDisks = (): AvoidDisk[] => { const m = monsterDisks(); return m.length ? [...fixedDisks(), ...m] : fixedDisks(); };
+    const probe = rawProbe ? avoidDisks(rawProbe, allDisks) : undefined;
+    // One tick's straight walks (walkStep runs inside walkMemo.step): `passed` walks here -> the next doorway, the
+    // route advances, and planLegs walks the same here -> aim again, so the second is answered from the first
+    // (straightWalkMemo.ts). The walk's own collision cannot change inside the synchronous step; what can is the avoid disks the
+    // probe is wrapped in (they refresh on a clock), so the memo asks for their signature at each walk and misses on any change.
+    const { memo: walkMemo, world: walkWorld } = walkMemoOver(allDisks);
     // Monsters the way went round (avoid_monsters), and those it had to pass because no way kept clear of them.
     const skirted = new Map<number, string>();
     let avoidGaveUp: string | null = null;
@@ -11653,7 +11661,7 @@ export class AgentApi {
         return;
       }
       stretch = null;
-      if (aim.drop === undefined && straightWalk(probe, from, aim)) { this.trace(`walk leg straight ${far.toFixed(1)} m to (${aim.x.toFixed(1)}, ${aim.y.toFixed(1)}), ${route.length} doorway(s) ahead`); return; }
+      if (aim.drop === undefined && walkMemo.walk(probe, from, aim, walkWorld)) { this.trace(`walk leg straight ${far.toFixed(1)} m to (${aim.x.toFixed(1)}, ${aim.y.toFixed(1)}), ${route.length} doorway(s) ahead`); return; }
       // The goal itself reached at its reach (`within` from its centre): the middle of a portal is inside the disk the walk
       // keeps out of portals, and a lifestone's or statue's inside its own collision, so the straight probe to the middle
       // always stops short and every last leg to one stood searching. Bulwark's walk_to the Al-Jalima Portal to Town
@@ -13381,7 +13389,7 @@ export class AgentApi {
       const passed = (pt: { x: number; y: number }, next: { x: number; y: number; z?: number } | undefined, onIt: number): boolean => {
         const dd = Math.hypot(pt.x - me.g.x, pt.y - me.g.y);
         if (dd < onIt || segmentDistance(pt, from, me.g) < onIt) return true;
-        return dd < 2.5 && !!next && !!probe && straightWalk(probe, here, next);
+        return dd < 2.5 && !!next && !!probe && walkMemo.walk(probe, here, next, walkWorld);
       };
       // A jump's take-off is reached on it (0.5 m), never passed by a straight walk on: the landing is no walk.
       // A step round creatures is reached on it: the probe (which leaves them out) would call the goal straight on at once.
@@ -13692,7 +13700,7 @@ export class AgentApi {
     this.rollHold = null;
     this.steerAt = null;
     return this.startTask(label, (now) => {
-      const r = walkStep(now);
+      const r = walkMemo.step(() => walkStep(now));
       return r && !r.lostFellow && !r.rejoinFellow ? { ...after(r), afterApplied: true } : r;
     // (Also run when the walk finishes: a walk that ends leaves no steer target behind; a rolling arrival's next leg renews it at once.)
     }, () => { if (!this.rollHold) { release(); this.host.steerYaw?.(null); } }, {

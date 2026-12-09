@@ -13,6 +13,7 @@
  * size at every zoom (they scale with devicePixelRatio only).
  */
 import {
+  PIN_OUTLINE_RADIUS, PIN_PING, pinPingAlpha, pinPingEnabled, pinPingPhase, pinPingScale,
   RadarBlipShape, RADAR_BLIP_HOVER_DIST_SQ, RADAR_PLAYER_MARKER_CSS, type RadarDot,
 } from '../RadarBlips.js';
 import { clampWindowPosition, type FloatyWindowState } from '../FloatyWindowModel.js';
@@ -122,7 +123,7 @@ function clamp(v: number, lo: number, hi: number): number {
   return Math.min(hi, Math.max(lo, v));
 }
 
-interface Hit { x: number; y: number; guid: number; name: string }
+interface Hit { x: number; y: number; guid: number; name: string; /** Half the sprite's width in retail px (3.5 for the 7 px sprites, more for a pin). */ half: number }
 
 /** Draw mode for a dot: `visible` = projects inside the square and clear of the frame band. Only edge dots escape the cull. */
 export function shouldDrawBlip(edge: boolean, visible: boolean): 'blip' | 'arrow' | 'cull' {
@@ -451,17 +452,19 @@ export class SquareRadar {
   /** The blip nearest (mx, my) in canvas CSS px within the pick reach, which grows with the dots; hover and click share it. */
   private pickAt(mx: number, my: number, namedOnly: boolean): Hit | null {
     const hits = this.hits;
-    const dotHalfCss = (this.sprites.size / 2) / (this.backingDpr > 0 ? this.backingDpr : 1);
-    const reach = Math.max(Math.sqrt(RADAR_BLIP_HOVER_DIST_SQ), dotHalfCss + 2);
+    const cssPerRetail = (this.sprites.size / 7) / (this.backingDpr > 0 ? this.backingDpr : 1);
+    const baseReach = Math.sqrt(RADAR_BLIP_HOVER_DIST_SQ);
     let best: Hit | null = null;
-    let bestD = reach * reach;
+    let bestD = Infinity;
     for (let i = 0; i < hits.length; i++) {
       const h = hits[i]!;
       if (namedOnly && !h.name) continue;
       const dx = mx - h.x;
       const dy = my - h.y;
       const d = dx * dx + dy * dy;
-      if (d < bestD) { bestD = d; best = h; }
+      // Each dot's own reach: its sprite's half-width (a pin's is larger) plus 2 px, never under the base reach.
+      const reach = Math.max(baseReach, h.half * cssPerRetail + 2);
+      if (d < reach * reach && d < bestD) { bestD = d; best = h; }
     }
     return best;
   }
@@ -679,6 +682,12 @@ export class SquareRadar {
     const inner = RADAR_FRAME_WIDTH + off / dpr;
     const proj = this.proj;
     const sprites = this.sprites;
+    // Pin sonar ping: one phase per frame, read from the clock (no timer, no allocation); none under reduced motion.
+    const ping = pinPingEnabled();
+    const pingPhase = ping ? pinPingPhase(performance.now()) : 0;
+    const pingR = PIN_PING.startRadiusRetailPx * scale * pinPingScale(pingPhase);
+    const pingAlpha = pinPingAlpha(pingPhase);
+    const pinOff = PIN_OUTLINE_RADIUS * scale;
     for (let i = 0; i < dots.length; i++) {
       const dot = dots[i]!;
       const inSquare = projectBlipRotatedInto(proj, dot.dx, dot.dz, cosH, sinH, ppm, half);
@@ -686,7 +695,9 @@ export class SquareRadar {
       const y = proj.y;
       // Dots whose sprite would reach the frame band are not drawn, hovered or clickable (the frame sits above the
       // canvas, so a sprite there would show cut off). The sprite spans 3 retail px left/up and 4 right/down.
-      const clear = inSquare && !(x < inner || x > size - inner - scale / dpr || y < inner || y > size - inner - scale / dpr);
+      const isPin = dot.shape === RadarBlipShape.Pin;
+      const dotInner = isPin ? RADAR_FRAME_WIDTH + pinOff / dpr : inner; // the pin sprite reaches further than the 7x7 ones
+      const clear = inSquare && !(x < dotInner || x > size - dotInner - scale / dpr || y < dotInner || y > size - dotInner - scale / dpr);
       const mode = shouldDrawBlip(dot.edge === true, clear);
       if (mode === 'cull') continue;
       if (mode === 'arrow') {
@@ -694,15 +705,25 @@ export class SquareRadar {
         continue;
       }
       const dy = dot.dy ?? 0;
-      const dx = Math.round(x * dpr) - off;
-      const dyp = Math.round(y * dpr) - off;
+      const o = isPin ? pinOff : off;
+      const dx = Math.round(x * dpr) - o;
+      const dyp = Math.round(y * dpr) - o;
       ctx.drawImage(sprites.blip(dot.color, dot.shape ?? RadarBlipShape.Default, dy) as CanvasImageSource, dx, dyp);
+      if (isPin && ping) {
+        ctx.globalAlpha = pingAlpha;
+        ctx.strokeStyle = dot.color;
+        ctx.lineWidth = PIN_PING.lineWidthCssPx * dpr;
+        ctx.beginPath();
+        ctx.arc(dx + o + scale / 2, dyp + o + scale / 2, pingR, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.globalAlpha = 1;
+      }
       if (sel !== 0 && dot.guid === sel) {
         ctx.drawImage(sprites.selectedBox(dot.color, dy) as CanvasImageSource, dx, dyp);
       }
       let h = hits[nHits];
-      if (h === undefined) { h = { x: 0, y: 0, guid: 0, name: '' }; hits[nHits] = h; }
-      h.x = x; h.y = y; h.guid = dot.guid; h.name = dot.name ?? '';
+      if (h === undefined) { h = { x: 0, y: 0, guid: 0, name: '', half: 3.5 }; hits[nHits] = h; }
+      h.x = x; h.y = y; h.guid = dot.guid; h.name = dot.name ?? ''; h.half = isPin ? PIN_OUTLINE_RADIUS + 0.5 : 3.5;
       nHits++;
     }
     hits.length = nHits;
@@ -761,10 +782,10 @@ export class SquareRadar {
 
   private drawHover(ctx: CanvasRenderingContext2D, h: Hit, dpr: number, scale: number): void {
     ctx.save();
-    // The sprite's centre: it is drawn from round(x*dpr) - 3 retail px and is 7 retail px wide.
+    // The sprite's centre: it is drawn from round(x*dpr) minus its centre offset (3 retail px, a pin's is larger).
     const x = Math.round(h.x * dpr) + scale / 2;
     const y = Math.round(h.y * dpr) + scale / 2;
-    const r = 3.5 * scale + 2 * dpr;
+    const r = h.half * scale + 2 * dpr; // h.half: 3.5 retail px for the 7 px sprites, wider for a pin
     ctx.lineWidth = Math.max(1, 1.5 * dpr);
     ctx.strokeStyle = 'rgba(0,0,0,0.8)';
     ctx.beginPath();

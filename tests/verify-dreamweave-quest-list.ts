@@ -148,10 +148,10 @@ describe('quest list model: sub-line and Track rules', () => {
 
 describe('quest list prefs', () => {
   it('parse defensively', () => {
-    expect(parseListPrefs('{"tab":"daily","hideAbove":true}')).toEqual({ tab: 'daily', hideAbove: true });
-    expect(parseListPrefs('{"tab":"x","hideAbove":"y"}')).toEqual({ tab: 'permanent', hideAbove: false });
-    expect(parseListPrefs('nope')).toEqual({ tab: 'permanent', hideAbove: false });
-    expect(parseListPrefs(null)).toEqual({ tab: 'permanent', hideAbove: false });
+    expect(parseListPrefs('{"tab":"daily","hideAbove":true}')).toEqual({ tab: 'daily', hideAbove: true, hideLocked: false, rewardMask: 0 });
+    expect(parseListPrefs('{"tab":"x","hideAbove":"y"}')).toEqual({ tab: 'permanent', hideAbove: false, hideLocked: false, rewardMask: 0 });
+    expect(parseListPrefs('nope')).toEqual({ tab: 'permanent', hideAbove: false, hideLocked: false, rewardMask: 0 });
+    expect(parseListPrefs(null)).toEqual({ tab: 'permanent', hideAbove: false, hideLocked: false, rewardMask: 0 });
   });
 });
 
@@ -241,8 +241,8 @@ describe('QuestLogPanel as the Quest List (DOM)', () => {
     panel.update(0, 1, none, false, src(list));
     click(root().querySelector('.dwql-tab[data-tab="daily"]'));
     expect([...root().querySelectorAll('.dwql-row')].map((x) => (x as HTMLElement).dataset.questId)).toEqual(['d']);
-    expect(log.prefs.at(-1)).toEqual({ tab: 'daily', hideAbove: false });
-    const again = await make({ loadPrefs: () => ({ tab: 'daily', hideAbove: true }) });
+    expect(log.prefs.at(-1)).toEqual({ tab: 'daily', hideAbove: false, hideLocked: false, rewardMask: 0 });
+    const again = await make({ loadPrefs: () => ({ tab: 'daily', hideAbove: true, hideLocked: false, rewardMask: 0 }) });
     again.panel.open();
     again.panel.update(0, 1, again.none, false, again.src(list));
     expect(again.root().querySelector('.dwql-tab.dwql-on')!.textContent).toBe('Daily  1');
@@ -256,7 +256,7 @@ describe('QuestLogPanel as the Quest List (DOM)', () => {
     box.checked = true;
     box.dispatchEvent(new (root().ownerDocument.defaultView as Window & typeof globalThis).Event('change'));
     expect(root().querySelector('[data-quest-id="hi"]')).toBeNull();
-    expect(log.prefs.at(-1)).toEqual({ tab: 'permanent', hideAbove: true });
+    expect(log.prefs.at(-1)).toEqual({ tab: 'permanent', hideAbove: true, hideLocked: false, rewardMask: 0 });
     const search = root().querySelector('.dwql-search') as HTMLInputElement;
     search.value = 'FRE';
     search.dispatchEvent(new (root().ownerDocument.defaultView as Window & typeof globalThis).Event('input'));

@@ -5,7 +5,7 @@
  * color|shape|brightness key, so per-frame drawing is a single drawImage.
  */
 import {
-  blipBrightness, blipPixels, PIN_BLIP_OUTLINE_CSS, pinOutlinePixels, RADAR_BLIP_DIM_FACTOR, RadarBlipShape, scaleBlipColor, selectedPixels,
+  blipBrightness, blipPixels, PIN_BLIP_OUTLINE_CSS, PIN_OUTLINE_RADIUS, PIN_SPRITE_RETAIL_PX, pinOutlinePixels, RADAR_BLIP_DIM_FACTOR, RadarBlipShape, scaleBlipColor, selectedPixels,
 } from '../RadarBlips.js';
 
 type Sprite = CanvasImageSource & { width: number; height: number };
@@ -39,9 +39,14 @@ export class RadarSprites {
     this.cache.clear();
   }
 
-  /** Sprite side length in device pixels. */
+  /** Sprite side length in device pixels (every shape but the pin, whose sprite is larger: pinSize). */
   get size(): number {
     return SPRITE_RETAIL_PX * this.scale;
+  }
+
+  /** Pin sprite side length in device pixels (the pin diamond and its outline, PIN_SPRITE_RETAIL_PX retail px). */
+  get pinSize(): number {
+    return PIN_SPRITE_RETAIL_PX * this.scale;
   }
 
   blip(color: string, shape: RadarBlipShape, dy: number): Sprite {
@@ -70,17 +75,18 @@ export class RadarSprites {
       row = new Array<Sprite | undefined>(SLOTS).fill(undefined);
       this.cache.set(color, row);
     }
+    const isPin = shape === RadarBlipShape.Pin;
+    const c = isPin ? PIN_OUTLINE_RADIUS : CENTER;
     const pixels = shape < 0
       ? selectedPixels(CENTER, CENTER)
-      : blipPixels(shape as RadarBlipShape, CENTER, CENTER);
-    const outline = shape === RadarBlipShape.Pin ? pinOutlinePixels(CENTER, CENTER) : null;
-    const sprite = this.paint(scaleBlipColor(color, dim ? RADAR_BLIP_DIM_FACTOR : 1), pixels, outline);
+      : blipPixels(shape as RadarBlipShape, c, c);
+    const outline = isPin ? pinOutlinePixels(c, c) : null;
+    const sprite = this.paint(scaleBlipColor(color, dim ? RADAR_BLIP_DIM_FACTOR : 1), pixels, outline, isPin ? this.pinSize : this.size);
     row[slot] = sprite;
     return sprite;
   }
 
-  private paint(color: string, pixels: readonly (readonly [number, number])[], outline: readonly (readonly [number, number])[] | null = null): Sprite {
-    const size = this.size;
+  private paint(color: string, pixels: readonly (readonly [number, number])[], outline: readonly (readonly [number, number])[] | null = null, size: number = this.size): Sprite {
     const canvas = this.makeCanvas(size, size);
     const ctx = canvas.getContext('2d') as CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D | null;
     if (!ctx) throw new Error('RadarSprites: getContext(2d) returned null');

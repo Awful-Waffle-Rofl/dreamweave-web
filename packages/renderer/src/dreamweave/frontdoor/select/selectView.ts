@@ -19,6 +19,7 @@ import type { LookOptions, LookOwner, PreviewStatus } from '../preview/index.js'
 import { buildCards, pickSelection, slotsFull, type CardVm } from './model.js';
 import { installSelectStyle } from './css.js';
 import type { SelectionMemory } from './remember.js';
+import { createZoomWarning, type ZoomWarning } from '../zoomCheck.js';
 
 /** The slice of the preview kit's LookPreview the view drives (a test passes a fake). */
 export interface LookPreviewLike {
@@ -88,6 +89,7 @@ class SelectView {
   private winCleanup: (() => void) | null = null;
 
   private noticeEl!: HTMLElement;
+  private zoom!: ZoomWarning;
   private canvas!: HTMLCanvasElement; private silhouette!: SVGElement;
   private focusedOnce = false;
   private cardsBox!: HTMLElement;
@@ -190,7 +192,8 @@ class SelectView {
     const stage = h(d, 'section', 'dwfs-stage', doll, foot);
     stage.setAttribute('aria-label', C.stageLabel);
 
-    this.el.append(h1, this.noticeEl, h(d, 'div', 'dwfs-cols', list, stage));
+    this.zoom = createZoomWarning(d, this.win());
+    this.el.append(h1, this.noticeEl, this.zoom.el, h(d, 'div', 'dwfs-cols', list, stage));
     this.attachPreview(canvas);
     const w = this.win();
     if (w) { const on = (): void => this.applyFit(); w.addEventListener('resize', on); this.winCleanup = () => w.removeEventListener('resize', on); }
@@ -202,6 +205,7 @@ class SelectView {
     this.disposed = true;
     this.winCleanup?.();
     this.winCleanup = null;
+    this.zoom.dispose();
     this.previewOff?.();
     this.previewOff = null;
     try { this.preview?.dispose(); } catch { /* already gone */ }

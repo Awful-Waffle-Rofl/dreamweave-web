@@ -197,15 +197,19 @@ describe('the DreamWeave CSP', () => {
       expect(resolveRuntimeConfig({ edition: 'dreamweave', chargenCatalogUrl: '//x.example/c' }, '', false).chargenCatalogUrl).toBeUndefined();
     });
 
-    it('the FPS meter flag: written by the entrypoint only for an env file that says showFramerate true (the stage one), never for prod', () => {
-      expect(run({ ACJS_ENV: 'dreamweave-stage' }).config.showFramerate).toBe(true);
-      expect(run({ ACJS_ENV: 'dreamweave-stage' }).raw).toMatch(/,"showFramerate":true\}\n$/);
+    it('the FPS meter flag: written by the entrypoint only for an env file that says showFramerate true; no committed env file does', () => {
+      // No shipped env starts the meter shown (stage stopped 2026-12-08); a scratch env file keeps the pass-through covered.
+      const envDir = mkdtempSync(join(dir, 'env-'));
+      writeFileSync(join(envDir, 'fps-on.json'), JSON.stringify({ ...readJson('deploy/web/env/dreamweave-stage.json'), showFramerate: true }, null, 2) + '\n');
+      expect(run({ ACJS_ENV_DIR: envDir, ACJS_ENV: 'fps-on' }).config.showFramerate).toBe(true);
+      expect(run({ ACJS_ENV_DIR: envDir, ACJS_ENV: 'fps-on' }).raw).toMatch(/,"showFramerate":true\}\n$/);
+      expect(run({ ACJS_ENV_DIR: envDir, ACJS_ENV: 'fps-on', SHOW_FRAMERATE: '0' }).config.showFramerate).toBe(true);
+      expect(run({ ACJS_ENV: 'dreamweave-stage' }).config).not.toHaveProperty('showFramerate');
       expect(run({ ACJS_ENV: 'dreamweave' }).config).not.toHaveProperty('showFramerate');
       expect(run({ ACJS_BRIDGE_URL: 'wss://bridge.example.org', ACJS_EDITION: 'dreamweave' }).config).not.toHaveProperty('showFramerate');
       // An ambient SHOW_FRAMERATE in the container's environment must never reach a config.json (only the env file sets it).
       expect(run({ ACJS_ENV: 'dreamweave', SHOW_FRAMERATE: '1' }).config).not.toHaveProperty('showFramerate');
       expect(run({ ACJS_BRIDGE_URL: 'wss://bridge.example.org', ACJS_EDITION: 'dreamweave', SHOW_FRAMERATE: '1' }).config).not.toHaveProperty('showFramerate');
-      expect(run({ ACJS_ENV: 'dreamweave-stage', SHOW_FRAMERATE: '0' }).config.showFramerate).toBe(true);
     });
 
     it('the front door flag: absent by default, written when ACJS_FRONT_DOOR=1, identical to the static release; never for the upstream edition', () => {

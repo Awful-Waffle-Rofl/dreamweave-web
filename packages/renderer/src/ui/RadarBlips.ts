@@ -376,8 +376,8 @@ export function blipPixels(shape: RadarBlipShape, x: number, y: number): BlipPix
       return [[x, y], [x - 1, y + 1], [x, y + 1], [x + 1, y + 1]];
     case RadarBlipShape.Fellowship:       // DrawInvertedTriangle: apex + the row above
       return [[x, y], [x - 1, y - 1], [x, y - 1], [x + 1, y - 1]];
-    case RadarBlipShape.Pin:              // DreamWeave pin: a filled diamond, radius 2 (13 px); the outline is pinOutlinePixels
-      return diamondPixels(x, y, 0, 2);
+    case RadarBlipShape.Pin:              // DreamWeave pin: a filled diamond, radius PIN_FILL_RADIUS (9 retail px across); the outline is pinOutlinePixels
+      return diamondPixels(x, y, 0, PIN_FILL_RADIUS);
     default:                              // Undef/Circle — never reaches the surface
       return [];
   }
@@ -393,11 +393,57 @@ function diamondPixels(x: number, y: number, lo: number, hi: number): BlipPixel[
   return out;
 }
 
-/** The dark outline round a Pin blip (the ring just outside its diamond): 7 retail px across, against 3 for a creature or NPC cross. */
+/** Pin diamond: fill radius 4 (9 retail px across) plus a one-pixel dark outline ring at radius 5, 11 across in all; a creature or NPC cross is 3. */
+export const PIN_FILL_RADIUS = 4;
+export const PIN_OUTLINE_RADIUS = PIN_FILL_RADIUS + 1;
+/** Retail pixels per side of the pin sprite (outline included); the centre pixel is PIN_OUTLINE_RADIUS. */
+export const PIN_SPRITE_RETAIL_PX = PIN_OUTLINE_RADIUS * 2 + 1;
+
+/** The dark outline round a Pin blip (the ring just outside its diamond): 11 retail px across, against 3 for a creature or NPC cross. */
 export const PIN_BLIP_OUTLINE_CSS = '#000000';
 export function pinOutlinePixels(x: number, y: number): BlipPixel[] {
-  return diamondPixels(x, y, 3, 3);
+  return diamondPixels(x, y, PIN_OUTLINE_RADIUS, PIN_OUTLINE_RADIUS);
 }
+
+/**
+ * Sonar ping round a pin marker: a thin ring in the pin colour that grows from the marker's size to `endScale` times it and fades,
+ * every `periodMs`. Driven from the clock by the radar's own per-frame draw (both radars redraw every frame), so it needs no timer and
+ * no extra redraw. Radii are in retail pixels (the circular radar's pixels; the square radar multiplies by its device scale).
+ */
+export const PIN_PING = {
+  periodMs: 2000,
+  /** Ring radius at phase 0: the marker's half-width, outline included. */
+  startRadiusRetailPx: PIN_OUTLINE_RADIUS + 0.5,
+  endScale: 2.4,
+  maxAlpha: 0.9,
+  lineWidthCssPx: 1.5,
+} as const;
+
+/** Position in the ping cycle, 0..1, for a clock reading in ms. */
+export function pinPingPhase(nowMs: number): number {
+  const p = (nowMs % PIN_PING.periodMs) / PIN_PING.periodMs;
+  return p < 0 ? p + 1 : p;
+}
+/** Ring radius multiplier (1 .. endScale), ease-out cubic. */
+export function pinPingScale(phase: number): number {
+  const e = 1 - (1 - phase) * (1 - phase) * (1 - phase);
+  return 1 + (PIN_PING.endScale - 1) * e;
+}
+/** Ring opacity: maxAlpha at phase 0 fading to 0 at phase 1. */
+export function pinPingAlpha(phase: number): number {
+  return PIN_PING.maxAlpha * (1 - phase);
+}
+
+let reducedMotionQuery: MediaQueryList | null | undefined;
+/** False while the user prefers reduced motion (no ping then; the larger marker still shows). The query is made once. */
+export function pinPingEnabled(): boolean {
+  if (reducedMotionQuery === undefined) {
+    reducedMotionQuery = typeof matchMedia === 'function' ? matchMedia('(prefers-reduced-motion: reduce)') : null;
+  }
+  return !(reducedMotionQuery && reducedMotionQuery.matches);
+}
+/** Test hook: drop the cached query so a stubbed matchMedia is picked up. */
+export function resetPinPingMotionQuery(): void { reducedMotionQuery = undefined; }
 
 /**
  * gmRadarUI::DrawSelected @ 004d7fe0 — four 5-pixel runs at ±3, forming a

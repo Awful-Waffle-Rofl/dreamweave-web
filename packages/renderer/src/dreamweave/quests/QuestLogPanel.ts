@@ -12,7 +12,8 @@ import type { ChatOpacityOptions } from '../../ui/FloatyChatModel.js';
 import { WindowOpacity, windowBackgroundAlpha } from '../ui/windowOpacity.js';
 import { LOG_EMPTY_TEXT, LOG_LOADING_TEXT, LOG_RETRY_TEXT, type LogRowView, type LogView } from './questLogPanelModel.js';
 import {
-  DEFAULT_LIST_PREFS, LIST_EMPTY_TEXT, LIST_LOADING_TEXT, LIST_STALLED_TEXT, buildListView, type ListPrefs, type ListRowView, type ListTab, type ListView,
+  DEFAULT_LIST_PREFS, LIST_EMPTY_TEXT, LIST_LOADING_TEXT, LIST_STALLED_TEXT, NO_REWARD_MATCH_TEXT, REWARD_GROUPS, REWARD_MASK_ALL, bitMask, buildListView, groupMask,
+  pickFilteredRandom, rewardMaskCount, type ListPrefs, type ListRowView, type ListTab, type ListView,
 } from './questListModel.js';
 import type { LogEntry } from './questTracker.js';
 
@@ -39,6 +40,10 @@ export interface QuestLogPanelDeps {
   requestPage(page: number): boolean;
   track(questId: string): void;
   random(): void;
+  /** A system chat line (the empty-pick message of a filtered Random). Absent: the message is dropped. */
+  say?(text: string): void;
+  /** Uniform pick for the filtered Random, [0, 1). Absent: the model's default generator. */
+  rng?(): number;
   loadPosition(): { x: number; y: number } | null;
   savePosition(p: { x: number; y: number }): void;
   isDisabled(): boolean;
@@ -91,9 +96,20 @@ ${r} .dwql-note{color:#b9ae8a;padding:6px 0}
 ${r} .dwql-tabs{display:flex;gap:4px;border-bottom:1px solid #2a2614}
 ${r} .dwql-tab{background:none;border:0;border-bottom:2px solid transparent;color:#b9ae8a;font:inherit;padding:3px 8px;cursor:pointer}
 ${r} .dwql-tab.dwql-on{color:#e4cc83;border-bottom-color:#c9a04a}
-${r} .dwql-controls{display:flex;gap:8px;align-items:center}
-${r} .dwql-search{flex:1;min-width:0;background:#0f0e07;color:#e9e1c8;border:1px solid #2a2614;border-radius:4px;padding:2px 6px;font:inherit;font-size:12px;user-select:text}
+${r} .dwql-controls{display:flex;flex-wrap:wrap;gap:4px 8px;align-items:center}
+${r} .dwql-search{flex:1 1 100%;min-width:0;background:#0f0e07;color:#e9e1c8;border:1px solid #2a2614;border-radius:4px;padding:2px 6px;font:inherit;font-size:12px;user-select:text}
 ${r} .dwql-check{display:flex;gap:4px;align-items:center;color:#b9ae8a;font-size:12px;white-space:nowrap;cursor:pointer}
+${r} .dwql-btn.dwql-on{background:#2a2614;color:#f1dc9a}
+${r} .dwql-pop{position:absolute;left:8px;right:8px;z-index:2;box-sizing:border-box;max-height:min(70vh,360px);overflow-y:auto;padding:6px 8px;background:#16140a;border:1px solid #c9a04a;border-radius:6px;
+  box-shadow:0 6px 18px rgba(0,0,0,.7);display:flex;flex-direction:column;gap:4px}
+${r} .dwql-pop[hidden]{display:none}
+${r} .dwql-pop-head{display:flex;justify-content:space-between;align-items:center;color:#b9ae8a;font-size:12px}
+${r} .dwql-pop-group{display:flex;flex-direction:column;gap:2px}
+${r} .dwql-pop-title{align-self:flex-start;background:none;border:0;padding:0;color:#b9ae8a;font:inherit;font-size:11px;letter-spacing:.06em;text-transform:uppercase;cursor:pointer}
+${r} .dwql-pop-chips{display:flex;flex-wrap:wrap;gap:3px}
+${r} .dwql-rchip{background:#16140a;color:#b9ae8a;border:1px solid #2a2614;border-radius:10px;padding:1px 7px;font:inherit;font-size:11px;cursor:pointer}
+${r} .dwql-rchip[aria-pressed="true"]{border-color:#c9a04a;color:#e4cc83;background:#2a2614}
+${r} .dwql-pop button:focus-visible,${r} .dwql-rewards-btn:focus-visible{outline:1px solid #e4cc83;outline-offset:1px}
 ${r} .dwql-group{margin-top:4px;color:#b9ae8a;font-size:11px;letter-spacing:.06em;text-transform:uppercase}
 ${r} .dwql-grip{position:absolute;right:1px;bottom:1px;width:14px;height:14px;cursor:nwse-resize;
   background:linear-gradient(135deg,transparent 50%,#c9a04a 50%,#c9a04a 58%,transparent 58%,transparent 72%,#c9a04a 72%,#c9a04a 80%,transparent 80%)}
@@ -101,7 +117,7 @@ ${r} .dwql-grip{position:absolute;right:1px;bottom:1px;width:14px;height:14px;cu
 }
 
 type Mode = 'list' | 'loading' | 'paged';
-interface Shell { level: HTMLElement; tabs: Record<ListTab, HTMLButtonElement>; search: HTMLInputElement; hide: HTMLInputElement; body: HTMLElement }
+interface Shell { level: HTMLElement; tabs: Record<ListTab, HTMLButtonElement>; search: HTMLInputElement; hide: HTMLInputElement; hideLocked: HTMLInputElement; body: HTMLElement; rewardsBtn: HTMLButtonElement; pop: HTMLElement; chips: Map<number, HTMLButtonElement>; titles: HTMLButtonElement[] }
 
 export class QuestLogPanel {
   private root: HTMLElement | null = null;
@@ -129,6 +145,8 @@ export class QuestLogPanel {
   private listView: ListView | null = null;
   private grip: HTMLElement | null = null;
   private opacity: WindowOpacity | null = null;
+  /** Removes the outside-click and Escape listeners of an open Rewards popover. */
+  private popCleanup: (() => void) | null = null;
 
   constructor(private readonly doc: Document, private readonly host: HTMLElement, private readonly deps: QuestLogPanelDeps) {}
 
@@ -167,7 +185,7 @@ export class QuestLogPanel {
       const c = clampWindowPosition(pos.x, pos.y, width, 200, vw, vh);
       root.style.left = `${c.x}px`; root.style.top = `${c.y}px`; root.style.marginLeft = '0';
     }
-    this.prefs = this.deps.loadPrefs?.() ?? { ...DEFAULT_LIST_PREFS };
+    this.prefs = { ...DEFAULT_LIST_PREFS, ...this.deps.loadPrefs?.() };
     this.showCompleted = false;
     this.search = '';
     this.renderLimit = LIST_PAGE_ROWS;
@@ -195,6 +213,7 @@ export class QuestLogPanel {
   close(): void {
     if (this.root) this.deps.onClose?.();
     if (this.searchTimer !== null) { clearTimeout(this.searchTimer); this.searchTimer = null; }
+    this.closeRewards(false);
     this.rowCache.clear(); // detached row trees would otherwise stay referenced until the next open
     this.root?.remove();
     this.root = null;
@@ -281,7 +300,7 @@ export class QuestLogPanel {
     this.opacity?.apply(); // a redraw can remove the focused child: re-read hover and focus
     const src = this.lastSrc;
     const mode: Mode = src ? 'list' : (this.deps.requestList && !(this.waitedOut && view.loaded)) ? 'loading' : 'paged';
-    if (mode !== this.mode) { this.mode = mode; this.shell = null; this.lastSig = ''; }
+    if (mode !== this.mode) { this.closeRewards(false); this.mode = mode; this.shell = null; this.lastSig = ''; }
     if (mode === 'list') this.renderList(root, src!);
     else this.renderPaged(root, view, mode);
   }
@@ -382,7 +401,7 @@ export class QuestLogPanel {
   private buildShell(root: HTMLElement): Shell {
     const level = this.el('span', 'dwql-level-head');
     const head = this.el('div', 'dwql-head');
-    head.append(level, this.btn('Random', () => this.deps.random()));
+    head.append(level, this.btn('Random', () => this.randomClick()));
     const mkTab = (t: ListTab): HTMLButtonElement => {
       const b = this.doc.createElement('button');
       b.type = 'button';
@@ -428,8 +447,23 @@ export class QuestLogPanel {
     });
     const check = this.el('label', 'dwql-check');
     check.append(hide, this.doc.createTextNode('Hide above my level'));
+    const hideLocked = this.doc.createElement('input');
+    hideLocked.type = 'checkbox';
+    hideLocked.addEventListener('change', () => {
+      this.prefs = { ...this.prefs, hideLocked: hideLocked.checked };
+      this.deps.savePrefs?.({ ...this.prefs });
+      this.renderLimit = LIST_PAGE_ROWS;
+      this.redrawList();
+    });
+    const checkLocked = this.el('label', 'dwql-check');
+    checkLocked.append(hideLocked, this.doc.createTextNode('Hide locked'));
+    const rewardsBtn = this.btn('Rewards', () => this.toggleRewards());
+    rewardsBtn.classList.add('dwql-rewards-btn');
+    rewardsBtn.setAttribute('aria-haspopup', 'true');
+    rewardsBtn.setAttribute('aria-expanded', 'false');
     const controls = this.el('div', 'dwql-controls');
-    controls.append(search, check);
+    controls.append(search, check, checkLocked, rewardsBtn);
+    const { pop, chips, titles } = this.buildRewardsPopover();
     const body = this.el('div', 'dwql-body');
     // Near the end of the drawn rows: draw the next page (the rows already drawn are reused, so this only adds).
     body.addEventListener('scroll', () => {
@@ -446,8 +480,123 @@ export class QuestLogPanel {
       this.redrawList();
       body.scrollTop = body.scrollHeight;
     });
-    root.replaceChildren(this.titleBar(), head, tabRow, controls, body, this.gripEl());
-    return { level, tabs, search, hide, body };
+    root.replaceChildren(this.titleBar(), head, tabRow, controls, pop, body, this.gripEl());
+    return { level, tabs, search, hide, hideLocked, body, rewardsBtn, pop, chips, titles };
+  }
+
+  // ---- the reward-type filter
+
+  private setRewardMask(mask: number): void {
+    const next = (mask & REWARD_MASK_ALL) >>> 0;
+    if (next === this.prefs.rewardMask) return;
+    this.prefs = { ...this.prefs, rewardMask: next };
+    this.deps.savePrefs?.({ ...this.prefs });
+    this.renderLimit = LIST_PAGE_ROWS;
+    this.redrawList();
+  }
+
+  private buildRewardsPopover(): { pop: HTMLElement; chips: Map<number, HTMLButtonElement>; titles: HTMLButtonElement[] } {
+    const pop = this.el('div', 'dwql-pop');
+    pop.hidden = true;
+    pop.setAttribute('role', 'group');
+    pop.setAttribute('aria-label', 'Reward types');
+    const chips = new Map<number, HTMLButtonElement>();
+    const titles: HTMLButtonElement[] = [];
+    const head = this.el('div', 'dwql-pop-head');
+    const clear = this.btn('Clear', () => this.setRewardMask(0));
+    clear.classList.add('dwql-pop-clear');
+    head.append(this.el('span', '', 'Show quests rewarding'), clear);
+    pop.appendChild(head);
+    for (const g of REWARD_GROUPS) {
+      const box = this.el('div', 'dwql-pop-group');
+      const gm = groupMask(g);
+      const title = this.el('button', 'dwql-pop-title', g.label) as HTMLButtonElement;
+      title.type = 'button';
+      title.dataset.group = g.id;
+      title.title = `Toggle all ${g.label.toLowerCase()}`;
+      // All on turns the group off; otherwise every chip of the group turns on.
+      title.addEventListener('click', () => this.setRewardMask(((this.prefs.rewardMask & gm) >>> 0) === gm ? (this.prefs.rewardMask & ~gm) >>> 0 : (this.prefs.rewardMask | gm) >>> 0));
+      titles.push(title);
+      const row = this.el('div', 'dwql-pop-chips');
+      for (const c of g.chips) {
+        const b = this.el('button', 'dwql-rchip', c.label) as HTMLButtonElement;
+        b.type = 'button';
+        b.dataset.bit = String(c.bit);
+        b.setAttribute('aria-pressed', 'false');
+        b.addEventListener('click', () => this.setRewardMask((this.prefs.rewardMask ^ bitMask(c.bit)) >>> 0));
+        chips.set(c.bit, b);
+        row.appendChild(b);
+      }
+      box.append(title, row);
+      pop.appendChild(box);
+    }
+    return { pop, chips, titles };
+  }
+
+  private toggleRewards(): void {
+    if (this.popCleanup) this.closeRewards(true); else this.openRewards();
+  }
+
+  private openRewards(): void {
+    const sh = this.shell;
+    const root = this.root;
+    if (!sh || !root || this.popCleanup) return;
+    sh.pop.hidden = false;
+    sh.rewardsBtn.setAttribute('aria-expanded', 'true');
+    sh.pop.style.top = `${sh.rewardsBtn.offsetTop + sh.rewardsBtn.offsetHeight + 2}px`;
+    const onDown = (ev: Event): void => {
+      const t = ev.target as Node | null;
+      if (t && (sh.pop.contains(t) || sh.rewardsBtn.contains(t))) return;
+      this.closeRewards(false);
+    };
+    const onKey = (ev: Event): void => {
+      if ((ev as KeyboardEvent).key !== 'Escape') return;
+      ev.stopPropagation();
+      this.closeRewards(true);
+    };
+    this.doc.addEventListener('mousedown', onDown, true);
+    this.doc.addEventListener('keydown', onKey, true);
+    this.popCleanup = () => { this.doc.removeEventListener('mousedown', onDown, true); this.doc.removeEventListener('keydown', onKey, true); };
+    this.syncRewards();
+    (sh.pop.querySelector('.dwql-rchip') as HTMLElement | null)?.focus();
+  }
+
+  /** `refocus`: put focus back on the Rewards button (keyboard close); an outside click leaves focus where the player put it. */
+  private closeRewards(refocus: boolean): void {
+    if (!this.popCleanup) return;
+    this.popCleanup();
+    this.popCleanup = null;
+    const sh = this.shell;
+    if (!sh) return;
+    sh.pop.hidden = true;
+    sh.rewardsBtn.setAttribute('aria-expanded', 'false');
+    if (refocus) sh.rewardsBtn.focus();
+  }
+
+  /** The button label, its on state and every chip follow the saved mask. */
+  private syncRewards(): void {
+    const sh = this.shell;
+    if (!sh) return;
+    const mask = this.prefs.rewardMask;
+    const n = rewardMaskCount(mask);
+    sh.rewardsBtn.textContent = n > 0 ? `Rewards (${n})` : 'Rewards';
+    sh.rewardsBtn.classList.toggle('dwql-on', n > 0);
+    for (const [bit, b] of sh.chips) b.setAttribute('aria-pressed', ((mask & bitMask(bit)) >>> 0) !== 0 ? 'true' : 'false');
+    REWARD_GROUPS.forEach((g, i) => { sh.titles[i].setAttribute('aria-pressed', ((mask & groupMask(g)) >>> 0) === groupMask(g) ? 'true' : 'false'); });
+  }
+
+  /**
+   * Random in the list. With no reward filter the server picks (unchanged). With one, the pick is made here among the rows that pass every active
+   * filter and could be tracked, and goes through the Track button's path (deps.track also reveals the tracker, as the server's Random does).
+   */
+  private randomClick(): void {
+    const src = this.lastSrc;
+    if (!this.prefs.rewardMask || !src) { this.deps.random(); return; }
+    const id = pickFilteredRandom(src.entries, {
+      playerLevel: this.deps.playerLevel?.() ?? 0, trackedId: src.trackedId, serverNowUnix: src.serverNowUnix, tab: this.prefs.tab,
+      hideAbove: this.prefs.hideAbove, hideLocked: this.prefs.hideLocked, rewardMask: this.prefs.rewardMask, showCompleted: this.showCompleted, search: this.search,
+    }, this.deps.rng);
+    if (id === null) this.deps.say?.(NO_REWARD_MATCH_TEXT); else this.trackRow(id);
   }
 
   private totalRows(): number { return this.listView ? this.listView.groups.reduce((n, g) => n + g.rows.length, 0) : 0; }
@@ -460,10 +609,10 @@ export class QuestLogPanel {
     const lv = this.deps.playerLevel?.() ?? 0;
     const view = buildListView(src.entries, {
       playerLevel: lv, trackedId: src.trackedId, serverNowUnix: src.serverNowUnix, tab: this.prefs.tab,
-      hideAbove: this.prefs.hideAbove, showCompleted: this.showCompleted, search: this.search,
+      hideAbove: this.prefs.hideAbove, hideLocked: this.prefs.hideLocked, rewardMask: this.prefs.rewardMask, showCompleted: this.showCompleted, search: this.search,
     });
     this.listView = view;
-    const sig = JSON.stringify([view, this.prefs.tab, this.prefs.hideAbove, this.renderLimit]);
+    const sig = JSON.stringify([view, this.prefs.tab, this.prefs.hideAbove, this.prefs.hideLocked, this.prefs.rewardMask, this.renderLimit]);
     if (sig === this.lastSig && this.shell) return;
     this.lastSig = sig;
     const sh = this.shell ?? (this.shell = this.buildShell(root));
@@ -472,6 +621,8 @@ export class QuestLogPanel {
     sh.tabs.daily.textContent = `Daily  ${view.dailyCount}`;
     for (const t of ['permanent', 'daily'] as const) sh.tabs[t].classList.toggle('dwql-on', this.prefs.tab === t);
     sh.hide.checked = this.prefs.hideAbove;
+    sh.hideLocked.checked = this.prefs.hideLocked;
+    this.syncRewards();
     const scroll = sh.body.scrollTop;
     const nodes: HTMLElement[] = [];
     const used = new Map<string, { sig: string; el: HTMLElement }>();
