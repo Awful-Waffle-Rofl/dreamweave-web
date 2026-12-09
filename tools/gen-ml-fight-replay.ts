@@ -35,17 +35,26 @@
  * x2 near band is 3.5-17 m (the smallest whole-metre step that places all 98); the far band stays 20-55 m. Its own crowdId (ml-fight-replay-x2), shared by both x2 files. The x2 spots
  * are NOT spawnchecked (perf-lab/ml-fight-replay-spawncheck.json is x1 only): the first live run is the check.
  *
+ * THE DENSITY REALMS (`ml-density-10` ... `ml-density-100`, tools only, LOCAL env): instead of spawning a crowd live (about 10 s per creature), a local ace_world holds eleven pre-populated realms (100 = the control with no extras),
+ * 101 = 10 extra creatures at the fight spot, 102 = 20, ... 110 = 100 (realm = 100 + N / 10). ONE 100-creature layout (the capture's counts scaled to 100 by largest remainder, ties to the
+ * lower wcid; 69 near in 3.5-17 m, 31 far in 20-55 m: the x2 bands, which place all 100) is ordered once (densityOrder) and density N is its FIRST N creatures, so every step is a superset
+ * of the one below it. THE ORDER: each wcid's creatures are interleaved by the key (j + 0.5) / count of that wcid (so a prefix holds each wcid in proportion to its share, within one
+ * creature), ties to the lower wcid; within a wcid the near and far creatures are interleaved by the same rule, near first on a tie, so every prefix spreads near and far. The scenario files
+ * carry no population.spawn: the creatures are world content, listed under population.fixed (planned spots) so the stationarity gate can find them. `--density-sql` writes the local ace_world rows.
+ *
  * Usage:  npx tsx tools/gen-ml-fight-replay.ts                 write perf-lab/scenarios/ml-fight-replay.json and ml-fight-replay-combat.json (and the two x2 files)
+ *         npx tsx tools/gen-ml-fight-replay.ts --density-sql [out.sql] [--guid-base 0x...] [--guid-dir up|down] [--guid-scope per-realm|shared]   (default guids 0x715B37FF counting down; default out: verification/density/ml-density-realms.sql, gitignored)
+ *         npx tsx tools/gen-ml-fight-replay.ts --density-spawncheck [same guid flags]   one TSV row per extra creature (realm, guid, wcid, setup, scale, state, cell, x, y, z, heading)
  *         npx tsx tools/gen-ml-fight-replay.ts --check         exit 1 when any of the four committed files differs from what the generator makes
  *         npx tsx tools/gen-ml-fight-replay.ts --probes        print one TSV row per spot: the arguments of the spawncheck that verifies it (see perf-lab/ml-fight-replay-notes.md)
  */
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { CROWD_PREP, CROWD_REALM } from './gen-crowd-scenarios.ts';
 import { COMBAT_PREP } from './lib/combat-gate.ts';
 import { groundZ, ML_LANDBLOCK, outdoorCell } from './lib/ml-fight-terrain.ts';
-import { SCENARIO_DIR, loadScenario, parseScenario, parseTeleport, serializeScenario, telelocFor, type PerfScenario, type SpawnEntry } from './lib/perf-scenario.ts';
+import { SCENARIO_DIR, loadScenario, parseScenario, parseTeleport, quatForCompass, serializeScenario, telelocFor, type PerfScenario, type SpawnEntry } from './lib/perf-scenario.ts';
 
 export const REPLAY_NAME = 'ml-fight-replay';
 export const CAPTURE_NAME = 'ml-fight';
@@ -283,13 +292,221 @@ export function probeRows(points: readonly ReplayPoint[]): string[] {
   });
 }
 
+// ---------------------------------------------------------------------------------------------------------------------
+// The density realms: one 100-creature layout, density N = its first N creatures, as scenario files and as ace_world rows.
+
+export const DENSITY_TOTAL = 100;
+/** The densities, creatures per realm: 10, 20, ... 100. */
+export const DENSITY_STEPS: readonly number[] = [10, 20, 30, 40, 50, 60, 70, 80, 90, 100];
+/** The control density 0 (realm 100, no extra creatures: the baseline of the natural generator creatures every realm copy carries) and the ten steps. */
+export const DENSITY_ALL: readonly number[] = [0, ...DENSITY_STEPS];
+/** Realm of density N: 100 + N / 10 (100 = control ... 110). */
+export const densityRealm = (n: number): number => 100 + n / 10;
+export const densityName = (n: number): string => `ml-density-${n}`;
+/** Creatures of the 100 in the near band: the capture's 34 of 49, scaled and rounded (69). */
+export const DENSITY_NEAR_COUNT = Math.round((NEAR_COUNT * DENSITY_TOTAL) / 49);
+/** The 100-creature layout: x2's bands (3.5-17 m near, 20-55 m far; the smallest whole-metre near step that places all 100, same as x2). */
+export const LAYOUT_DENSITY: ReplayLayout = { name: 'ml-density-100', combatName: '', crowdId: '', synthetic: true, mult: 1, nearCount: DENSITY_NEAR_COUNT, nearBand: X2_NEAR_BAND_M, farBand: X2_FAR_BAND_M };
+
+/** The capture's counts scaled to `total` by largest remainder (ties to the lower wcid): the same rule as nearBandCounts, which is that function with a different total. */
+export function scaledByWcid(byWcid: Readonly<Record<string, number>>, total: number = DENSITY_TOTAL): Record<string, number> {
+  const n = nearBandCounts(byWcid, total);
+  return Object.fromEntries(Object.keys(byWcid).map((w) => [w, n[Number(w)]]).sort((a, b) => Number(a[0]) - Number(b[0])));
+}
+
+/**
+ * The 100 creatures in density order (see the header): density N is `densityOrder(points).slice(0, N)`. Pure. A wcid's j-th creature is keyed (j + 0.5) / count; inside a wcid the
+ * near creatures (keyed (k + 0.5) / nearCount) and the far ones (keyed (k + 0.5) / farCount) are merged by key, near first on a tie, each band in placement order.
+ */
+export function densityOrder(points: readonly ReplayPoint[]): ReplayPoint[] {
+  const keyed: { p: ReplayPoint; key: number }[] = [];
+  for (const wcid of [...new Set(points.map((p) => p.wcid))]) {
+    const mine = points.filter((p) => p.wcid === wcid).sort((a, b) => a.order - b.order);
+    const near = mine.filter((p) => p.band === 'near'), far = mine.filter((p) => p.band === 'far');
+    const merged = [
+      ...near.map((p, k) => ({ p, k: (k + 0.5) / near.length, far: 0 })),
+      ...far.map((p, k) => ({ p, k: (k + 0.5) / far.length, far: 1 })),
+    ].sort((a, b) => a.k - b.k || a.far - b.far);
+    merged.forEach((m, j) => keyed.push({ p: m.p, key: (j + 0.5) / mine.length }));
+  }
+  return keyed.sort((a, b) => a.key - b.key || a.p.wcid - b.p.wcid || a.p.order - b.p.order).map((k) => k.p);
+}
+
+/** The 100 creatures of the density layout in density order, from the committed capture in `dir`. */
+export function densityPoints(dir = SCENARIO_DIR): { points: ReplayPoint[]; byWcid: Record<string, number>; player: { x: number; y: number } } {
+  const cap = loadScenario(CAPTURE_NAME, dir);
+  const t = parseTeleport(cap.teleport);
+  if (t.cell >>> 16 !== ML_LANDBLOCK) throw new Error(`gen-ml-fight-replay: the capture is in landblock 0x${(t.cell >>> 16).toString(16)}, but the terrain table is for 0x${ML_LANDBLOCK.toString(16)}`);
+  const byWcid = scaledByWcid(cap.population.expect!.byWcid);
+  const player = { x: t.x, y: t.y };
+  return { points: densityOrder(placeAll(byWcid, player, LAYOUT_DENSITY)), byWcid, player };
+}
+
+/** The wcid -> count table of a set of points, keys ascending. */
+export function countByWcid(points: readonly { wcid: number }[]): Record<string, number> {
+  const out: Record<number, number> = {};
+  for (const p of points) out[p.wcid] = (out[p.wcid] ?? 0) + 1;
+  return Object.fromEntries(Object.entries(out).sort(([a], [b]) => Number(a) - Number(b)));
+}
+
+/** The density-N scenario: every field but the realm, the name, the population and the notes is the x2 scenario's (so the camera, pins, prep and measure cannot disagree with it). */
+export function buildDensityScenario(n: number, dir = SCENARIO_DIR): PerfScenario {
+  if (!DENSITY_ALL.includes(n)) throw new Error(`gen-ml-fight-replay: density ${n} is not one of ${DENSITY_ALL.join(', ')}`);
+  const x2 = buildMlFightReplay(dir, LAYOUT_X2);
+  const { points, player } = densityPoints(dir);
+  const mine = points.slice(0, n);
+  const t = parseTeleport(x2.teleport);
+  const wcids = [...new Set(mine.map((p) => p.wcid))].sort((a, b) => a - b);
+  const fixed: SpawnEntry[] | undefined = n === 0 ? undefined : wcids.map((wcid) => ({ wcid, offsets: mine.filter((p) => p.wcid === wcid).map((p) => ({ eastM: r2(p.spot.x - player.x), northM: r2(p.spot.y - player.y) })) }));
+  const near = mine.filter((p) => p.band === 'near').length;
+  const expect = x2.population.expect!;
+  return {
+    ...x2, name: densityName(n), realm: densityRealm(n),
+    population: { mode: 'live', ...(fixed ? { fixed } : {}), expect: { radiusM: expect.radiusM, byWcid: countByWcid(mine), tolerancePct: expect.tolerancePct } },
+    notes: n === 0 ? `DENSITY CONTROL REALM ${densityRealm(n)}: the ml-fight spot with NO extra creatures (N=0): the local ace_world's realm-1 copy only, so the natural generator creatures every density realm also carries are measured as the baseline. Generated by tools/gen-ml-fight-replay.ts (do not edit by hand); teleport, heading, camera, preset, tier, pins, prep and measure are the ${X2_NAME} scenario's. population.expect is empty (no extras); there is no population.fixed, so no stationarity gate arms. Needs the density realms in the local ace_world: tools/gen-ml-fight-replay.ts --density-sql. LOCAL server only.` : `DENSITY REALM ${densityRealm(n)}: the ml-fight pack at ${n} creatures (${near} within ${X2_NEAR_BAND_M[0]}-${X2_NEAR_BAND_M[1]} m of the player, ${n - near} at ${X2_FAR_BAND_M[0]}-${X2_FAR_BAND_M[1]} m), standing in the LOCAL ace_world as pre-populated world content (landblock_instance_realm, realm ${densityRealm(n)}), so nothing is spawned, ledgered or deleted. Generated by tools/gen-ml-fight-replay.ts (do not edit by hand): the first ${n} of the one 100-creature density layout, so each density is a superset of the one below; teleport, heading, camera, preset, tier, pins, prep and measure are the ${X2_NAME} scenario's. population.fixed lists the planned spots (metres east/north of the player); the stationarity gate takes as the crowd the objects of each wcid standing nearest a planned spot within 6 m (a natural creature of the same wcid is not the crowd). population.expect is this density's counts with the capture's radius and tolerance. Needs the density rows in the local ace_world: tools/gen-ml-fight-replay.ts --density-sql. Run it with realm ${densityRealm(n)} only on the LOCAL server.`,
+  };
+}
+
+/** The canonical file text of the density-N scenario (validated by parsing it back). */
+export function densityScenarioFile(n: number, dir = SCENARIO_DIR): string {
+  const s = buildDensityScenario(n, dir);
+  const text = serializeScenario(s);
+  parseScenario(text, `${s.name} (generated)`);
+  return text;
+}
+
+export interface DensitySqlOpts {
+  /** The guid of creature index 0; later creatures are base + index (up) or base - index (down). Default DENSITY_GUID_BASE, down: slots 0x7FF ... 0x5DA of landblock prefix 0x715B3000. */
+  guidBase?: number;
+  guidDir?: 'up' | 'down';
+  /** `per-realm` (default): every row of every realm gets its own guid (550 in all; the PK is (realm_id, guid), so `shared` is also legal). `shared`: creature k has the same guid in every realm that holds it. */
+  guidScope?: 'per-realm' | 'shared';
+}
+
+/** Realm 100 + i, creature j: guid 0x715B3000 | (0x7FF - (5 i (i - 1) + j)), i.e. base 0x715B37FF counting down (verified free locally by the ACE recon). */
+export const DENSITY_GUID_BASE = 0x715b37ff;
+/** The landblocks whose realm-1 rows every density realm copies (the Marae Lassel neighbourhood the capture's scene loads). */
+export const DENSITY_COPY_LANDBLOCKS: readonly number[] = [0x14b2, 0x14b3, 0x14b4, 0x15b2, 0x15b3, 0x15b4, 0x16b3, 0x16b4];
+
+const hex8 = (v: number): string => `0x${(v >>> 0).toString(16).toUpperCase().padStart(8, '0')}`;
+const f6 = (v: number): string => (Math.round(v * 1e6) / 1e6 + 0).toFixed(6);
+
+/** The (guid, point) rows of every density realm, in realm then density order. */
+export function densityRows(points: readonly ReplayPoint[], player: { x: number; y: number }, o: DensitySqlOpts = {}): { realm: number; guid: number; point: ReplayPoint; cell: number; x: number; y: number; z: number; heading: number }[] {
+  const rows: ReturnType<typeof densityRows> = [];
+  const sign = (o.guidDir ?? 'down') === 'down' ? -1 : 1;
+  const base = o.guidBase ?? DENSITY_GUID_BASE;
+  let offset = 0;
+  for (const n of DENSITY_STEPS) {
+    points.slice(0, n).forEach((point, k) => {
+      // The creature faces the player: compass bearing spot -> player, 0.1 degree (the same rounding as the stand headings).
+      const heading = r1(((Math.atan2(player.x - point.spot.x, player.y - point.spot.y) * 180) / Math.PI + 360) % 360);
+      rows.push({ realm: densityRealm(n), guid: base + sign * ((o.guidScope === 'shared' ? 0 : offset) + k), point, cell: point.spot.cell, x: point.spot.x, y: point.spot.y, z: Math.round((groundZ(point.spot.x, point.spot.y) + 0.005) * 1000) / 1000, heading });
+    });
+    offset += n;
+  }
+  return rows;
+}
+
+/**
+ * The SQL for the LOCAL ace_world (never committed, never for stage or prod): one transaction that deletes realms 100-110 (instance rows first, then the realm rows), inserts the eleven
+ * `realm` rows, copies the realm-1 rows of the neighbourhood landblocks into every one of them, then inserts each density's extra creatures into landblock_instance_realm.
+ */
+export function densitySql(points: readonly ReplayPoint[], player: { x: number; y: number }, o: DensitySqlOpts = {}): string {
+  const base = o.guidBase ?? DENSITY_GUID_BASE;
+  if (!Number.isInteger(base) || base < 1 || base > 0xffffffff) throw new Error(`gen-ml-fight-replay: guid base ${base} is not a guid`);
+  const rows = densityRows(points, player, o);
+  const guids = rows.map((r) => r.guid);
+  if (Math.min(...guids) < 1 || Math.max(...guids) > 0xffffffff) throw new Error('gen-ml-fight-replay: the guid band runs out of the 32-bit range (lower the base or flip --guid-dir)');
+  const realms = DENSITY_ALL.map(densityRealm);
+  const lo = realms[0], hi = realms[realms.length - 1];
+  const dir = (o.guidDir ?? 'down') === 'down' ? 'down' : 'up', scope = o.guidScope === 'shared' ? 'shared' : 'per-realm';
+  const lines: string[] = [
+    `-- ml-density realms ${lo}-${hi}: the ml-fight pack at 10, 20, ... 100 extra creatures (realm 100 = the control, 0 extras), landblock 0x${ML_LANDBLOCK.toString(16).toUpperCase()}. GENERATED by tools/gen-ml-fight-replay.ts --density-sql; do not edit, do not commit.`,
+    `-- LOCAL ace_world ONLY: never apply to stage or prod. Idempotent: one transaction that deletes realms ${lo}-${hi} (instance rows, then the realm rows), then rebuilds them.`,
+    `-- extra-creature guids: base ${hex8(base)}, ${dir === 'up' ? 'bottom-up' : 'top-down'}, scope ${scope} (${hex8(Math.min(...guids))}-${hex8(Math.max(...guids))}, ${rows.length} rows). The realm-1 copy keeps realm 1's own guids (the PK is (realm_id, guid)).`,
+    `START TRANSACTION;`,
+    ``,
+    `DELETE FROM \`landblock_instance_realm\` WHERE \`realm_id\` BETWEEN ${lo} AND ${hi};`,
+    `DELETE FROM \`realm\` WHERE \`id\` BETWEEN ${lo} AND ${hi};`,
+    ``,
+    `INSERT INTO \`realm\` (\`id\`, \`type\`, \`name\`, \`parent_realm_id\`, \`default_strip_statics\`, \`default_strip_encounters\`) VALUES`,
+    ...DENSITY_ALL.map((n, i) => `  ${i === 0 ? ' ' : ','} (${densityRealm(n)}, 1, 'Perf Density ${n}', NULL, b'1', b'1')`),
+    `;`,
+    ``,
+    `-- The realm-1 copy: every density realm holds realm 1's rows of the neighbourhood landblocks (\`landblock\` is a generated column and is never inserted).`,
+    `INSERT INTO \`landblock_instance_realm\``,
+    `  (\`realm_id\`, \`guid\`, \`weenie_Class_Id\`, \`obj_Cell_Id\`, \`origin_X\`, \`origin_Y\`, \`origin_Z\`, \`angles_W\`, \`angles_X\`, \`angles_Y\`, \`angles_Z\`, \`is_Link_Child\`)`,
+    `SELECT r.\`id\`, l.\`guid\`, l.\`weenie_Class_Id\`, l.\`obj_Cell_Id\`, l.\`origin_X\`, l.\`origin_Y\`, l.\`origin_Z\`, l.\`angles_W\`, l.\`angles_X\`, l.\`angles_Y\`, l.\`angles_Z\`, l.\`is_Link_Child\``,
+    `FROM \`landblock_instance_realm\` l JOIN \`realm\` r ON r.\`id\` BETWEEN ${lo} AND ${hi}`,
+    `WHERE l.\`realm_id\` = 1 AND l.\`landblock\` IN (${DENSITY_COPY_LANDBLOCKS.map((b) => '0x' + b.toString(16).toUpperCase()).join(',')});`,
+    ``,
+  ];
+  for (const n of DENSITY_STEPS) {
+    const mine = rows.filter((r) => r.realm === densityRealm(n));
+    lines.push(`-- realm ${densityRealm(n)}: ${n} extra creatures`);
+    lines.push('INSERT INTO `landblock_instance_realm`', '  (`realm_id`, `guid`, `weenie_Class_Id`, `obj_Cell_Id`, `origin_X`, `origin_Y`, `origin_Z`, `angles_W`, `angles_X`, `angles_Y`, `angles_Z`, `is_Link_Child`)', 'VALUES');
+    mine.forEach((r, i) => {
+      const q = quatForCompass(r.heading);
+      lines.push(`  ${i === 0 ? ' ' : ','} (${r.realm}, ${hex8(r.guid)}, ${r.point.wcid}, ${hex8(r.cell)}, ${f6(r.x)}, ${f6(r.y)}, ${f6(r.z)}, ${f6(q.qw)}, ${f6(q.qx)}, ${f6(q.qy)}, ${f6(q.qz)}, 0) /* ${CREATURES[r.point.wcid].name} */`);
+    });
+    lines[lines.length - 1] += ';';
+    lines.push('');
+  }
+  lines.push(
+    'COMMIT;', '',
+    `-- AFTER APPLYING: run \`/reload-realms\` (Developer) on the server so it reads the new realms and rows.`,
+    `-- ENTRY: from realm 0, \`@telerealm <100 + N / 10>\` (the scenario's realm: 100 = control, 101 = 10 extras ... 110 = 100) and then \`@teleloc\` to the scenario's spot; perf-lab goto does both, and perf-crowd-restore leaves with \`@telerealm 0\`.`,
+    '');
+  return lines.join('\n');
+}
+
+/** One TSV row per extra creature, mirroring --probes: the arguments of the spawncheck that verifies its Z (realm, guid, wcid, setup, scale, state, spot cell, x, y, z, heading). */
+export function densitySpawncheckRows(points: readonly ReplayPoint[], player: { x: number; y: number }, o: DensitySqlOpts = {}): string[] {
+  return densityRows(points, player, o).map((r) => {
+    const c = CREATURES[r.point.wcid];
+    return [r.realm, hex8(r.guid), r.point.wcid, `0x${c.setup.toString(16).toUpperCase().padStart(8, '0')}`, c.scale, c.state, `0x${r.cell.toString(16).toUpperCase()}`, r.x, r.y, r.z, r.heading].join('\t');
+  });
+}
+
+/** The default `--density-sql` output: under verification/density/, which .gitignore holds back. */
+export const DEFAULT_DENSITY_SQL = join('verification', 'density', 'ml-density-realms.sql');
+
 function main(): number {
   const files: Array<{ name: string; text: string }> = [
     { name: REPLAY_NAME, text: mlFightReplayFile() },
     { name: COMBAT_NAME, text: mlFightReplayCombatFile() },
     { name: X2_NAME, text: mlFightReplayFile(SCENARIO_DIR, LAYOUT_X2) },
     { name: X2_COMBAT_NAME, text: mlFightReplayCombatFile(SCENARIO_DIR, LAYOUT_X2) },
+    ...DENSITY_ALL.map((n) => ({ name: densityName(n), text: densityScenarioFile(n) })),
   ];
+  const argv = process.argv;
+  const flag = (name: string): string | undefined => { const i = argv.indexOf(name); return i >= 0 && i + 1 < argv.length && !argv[i + 1].startsWith('--') ? argv[i + 1] : undefined; };
+  const densityOpts = (): DensitySqlOpts | null => {
+    const base = flag('--guid-base');
+    if (base !== undefined && !/^(0x[0-9a-fA-F]+|\d+)$/.test(base)) { console.error('[gen-ml-fight-replay] --guid-base must be a number (0x... allowed)'); return null; }
+    const dir = flag('--guid-dir') ?? 'down', scope = flag('--guid-scope') ?? 'per-realm';
+    if (dir !== 'up' && dir !== 'down') { console.error('[gen-ml-fight-replay] --guid-dir must be up or down'); return null; }
+    if (scope !== 'per-realm' && scope !== 'shared') { console.error('[gen-ml-fight-replay] --guid-scope must be per-realm or shared'); return null; }
+    return { ...(base === undefined ? {} : { guidBase: Number(base) }), guidDir: dir, guidScope: scope };
+  };
+  if (argv.includes('--density-spawncheck')) {
+    const o = densityOpts();
+    if (!o) return 2;
+    const { points, player } = densityPoints();
+    for (const row of densitySpawncheckRows(points, player, o)) console.log(row);
+    return 0;
+  }
+  if (argv.includes('--density-sql')) {
+    const o = densityOpts();
+    if (!o) return 2;
+    const out = flag('--density-sql') ?? DEFAULT_DENSITY_SQL;
+    const { points, player } = densityPoints();
+    mkdirSync(dirname(out), { recursive: true });
+    writeFileSync(out, densitySql(points, player, o));
+    console.log(`[gen-ml-fight-replay] wrote ${out}`);
+    return 0;
+  }
   if (process.argv.includes('--probes')) {
     const cap = loadScenario(CAPTURE_NAME);
     const t = parseTeleport(cap.teleport);

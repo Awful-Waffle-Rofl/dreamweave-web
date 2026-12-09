@@ -45,6 +45,19 @@
       "crowd-exc-n0",
       "crowd-exc-n20",
       "crowd-exc-n40"
+    ],
+    "density": [
+      "ml-density-0",
+      "ml-density-10",
+      "ml-density-20",
+      "ml-density-30",
+      "ml-density-40",
+      "ml-density-50",
+      "ml-density-60",
+      "ml-density-70",
+      "ml-density-80",
+      "ml-density-90",
+      "ml-density-100"
     ]
   }
 }

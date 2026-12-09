@@ -29,7 +29,9 @@ import { RealmError, parseRealmLine, restoreRealmTask } from '../tools/lib/perf-
 const SEEDS = ['a9b4-census', 'autoplay-fight', 'crowd-npcs', 'dungeon-1', 'holtburg-away', 'holtburg-town-view', 'ml-fight', 'ml-fight-replay', 'ml-fight-replay-combat', 'ml-fight-replay-x2', 'ml-fight-replay-x2-combat', 'tent-a1a4', 'town-40fps', 'town-noon'];
 /** The nine scenarios tools/gen-crowd-scenarios.ts writes (the crowd perf matrix); every per-scenario check below runs over them too. */
 const CROWD_MATRIX = ['crowd-ml-n0-day', 'crowd-ml-n0-night', 'crowd-ml-n20-day', 'crowd-ml-n20-night', 'crowd-ml-n40-day', 'crowd-ml-n40-night', 'crowd-exc-n0', 'crowd-exc-n20', 'crowd-exc-n40'];
-const ALL = [...SEEDS, ...CROWD_MATRIX].sort();
+/** The eleven density-realm (control 0 and ten steps) scenarios tools/gen-ml-fight-replay.ts writes (tests/verify-perf-density.ts pins them). */
+const DENSITY = [0, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100].map((n) => `ml-density-${n}`);
+const ALL = [...SEEDS, ...CROWD_MATRIX, ...DENSITY].sort();
 const seed = (): PerfScenario => JSON.parse(readFileSync(join(SCENARIO_DIR, 'holtburg-town-view.json'), 'utf8')) as PerfScenario;
 const clone = <T,>(v: T): T => JSON.parse(JSON.stringify(v)) as T;
 const bad = (mut: (s: Record<string, any>) => void): string[] => { const s = clone(seed()) as unknown as Record<string, any>; mut(s); return validateScenario(s); };
@@ -66,7 +68,9 @@ describe('seeds', () => {
     expect(loadSet('nightly')).not.toContain('ml-fight-replay-combat');
     expect(loadSet('nightly')).not.toContain('ml-fight-replay-x2');
     expect(loadSet('nightly')).not.toContain('ml-fight-replay-x2-combat');
-    expect([...loadSet('nightly'), ...loadSet('crowd'), ...loadSet('pinned'), ...loadSet('captures'), ...loadSet('autoplay'), ...loadSet('crowd-matrix')].sort()).toEqual(ALL);
+    expect([...loadSet('nightly'), ...loadSet('crowd'), ...loadSet('pinned'), ...loadSet('captures'), ...loadSet('autoplay'), ...loadSet('crowd-matrix'), ...loadSet('density')].sort()).toEqual(ALL);
+    expect(loadSet('density')).toEqual(DENSITY);
+    for (const n of DENSITY) expect(loadSet('nightly')).not.toContain(n);
     for (const n of loadSet('nightly')) expect(loadScenario(n).population.spawn, n).toBeUndefined();
     expect(() => loadSet('nope')).toThrow(/no set/);
   });
@@ -253,7 +257,7 @@ describe('import and canonical form', () => {
   it('check passes on the shipped library and fails on a broken file; list prints scenarios and sets', () => {
     expect(cmdCheck('all')).toEqual([]);
     // eight sets: smoke, town, crowd, pinned, captures, autoplay, nightly, crowd-matrix
-    expect(cmdList().filter((l) => l.startsWith('set '))).toHaveLength(8);
+    expect(cmdList().filter((l) => l.startsWith('set '))).toHaveLength(9);
     const dir = mkdtempSync(join(tmpdir(), 'perf-scn-'));
     const s = clone(seed()) as any; s.pins.degmul = 9;
     writeFileSync(join(dir, 'holtburg-town-view.json'), JSON.stringify(s));

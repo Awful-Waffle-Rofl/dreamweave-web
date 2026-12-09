@@ -711,6 +711,8 @@ export interface CrowdSnapshot {
   members: PopObject[];
   /** population.ts's position hash over the members, relative to the scenario position (1 m rounding). Recorded for the log; the verdict below is the exact displacement. */
   posHash: string;
+  /** Only for a density scenario (population.fixed): how many creatures the plan lists. A snapshot that found fewer is judged not stationary (the realm is not the one the plan describes). */
+  planned?: number;
 }
 
 export interface StationarityVerdict {
@@ -760,6 +762,7 @@ export function judgeStationarity(start: CrowdSnapshot, end: CrowdSnapshot, tolM
   moved.sort((x, y) => y.distM - x.distM);
   const reasons: string[] = [];
   if (start.members.length === 0) reasons.push('the crowd was empty at the start (nothing to judge)');
+  else if (start.planned !== undefined && start.members.length < start.planned) reasons.push(`only ${start.members.length} of the ${start.planned} planned density creatures were found at the start (is the density realm loaded?)`);
   if (moved.length) reasons.push(`${moved.length} member(s) moved more than ${tolM} m (largest ${moved[0].distM.toFixed(2)} m, guid 0x${moved[0].guid.toString(16)})`);
   if (missing.length) reasons.push(`${missing.length} member(s) gone since the start`);
   if (added.length) reasons.push(`${added.length} member(s) appeared since the start`);
@@ -769,8 +772,46 @@ export function judgeStationarity(start: CrowdSnapshot, end: CrowdSnapshot, tolM
   };
 }
 
-/** Read the crowd now: the scenario's ledger members the client holds (page task). Null for a scenario with no spawn. */
+/** Whether a scenario's creatures are fixed world content (population.fixed): a density realm, no spawn and no ledger. */
+export const hasFixedCrowd = (s: { population: { fixed?: unknown[] } }): boolean => (s.population.fixed?.length ?? 0) > 0;
+
+/**
+ * The density creatures among `objects`: the stationarity gate's members for a scenario with `population.fixed`. They are static world content, so there is no ledger and no guid band
+ * to go by; a natural creature of the same wcid stands within a few metres of a planned spot (the pack's own generator), so wcid and count alone are not enough. Each planned spot takes the
+ * NEAREST object of its wcid within NEW_OBJECT_MATCH_M, one object per spot: all (spot, object) pairs of one wcid are sorted by distance and taken greedily, so a density creature
+ * standing on its spot always beats a natural one a few metres off. Spots with no object in reach match nothing (the snapshot's `planned` then exceeds its members). Pure.
+ */
+export function fixedCrowdMembers(s: Pick<PerfScenario, 'teleport' | 'heading' | 'population'>, objects: readonly PopObject[]): PopObject[] {
+  const spots = planSpawns({ teleport: s.teleport, heading: s.heading, population: { ...s.population, spawn: s.population.fixed } });
+  const pairs: { spot: number; obj: number; d: number }[] = [];
+  spots.forEach((sp, i) => objects.forEach((o, j) => {
+    if (o.wcid !== sp.wcid) return;
+    const d = Math.hypot(o.x - sp.wx, o.z - sp.wz);
+    if (d <= NEW_OBJECT_MATCH_M) pairs.push({ spot: i, obj: j, d });
+  }));
+  pairs.sort((a, b) => a.d - b.d || a.spot - b.spot || a.obj - b.obj);
+  const spotDone = new Set<number>(), objDone = new Set<number>();
+  const out: PopObject[] = [];
+  for (const p of pairs) {
+    if (spotDone.has(p.spot) || objDone.has(p.obj)) continue;
+    spotDone.add(p.spot); objDone.add(p.obj);
+    const o = objects[p.obj];
+    out.push({ guid: o.guid >>> 0, wcid: o.wcid, x: o.x, z: o.z });
+  }
+  return out;
+}
+
+/** The density crowd of `s` in `objects` as a snapshot (members by planned position, `planned` = the plan's size). Pure. */
+export function fixedCrowdSnapshotOf(s: Pick<PerfScenario, 'teleport' | 'heading' | 'population'>, objects: readonly PopObject[]): CrowdSnapshot {
+  const members = fixedCrowdMembers(s, objects);
+  const o = scenarioOrigin(s);
+  const planned = (s.population.fixed ?? []).reduce((n, e) => n + (e.offsets?.length ?? 0), 0);
+  return { members, posHash: fingerprint(members, { x: o.wx, z: o.wz }, Number.POSITIVE_INFINITY).posHash, planned };
+}
+
+/** Read the crowd now: the scenario's ledger members the client holds (page task), or the density creatures at their planned spots (population.fixed). Null for a scenario with neither. */
 export async function snapshotCrowdTask(page: PerfPage, s: PerfScenario, opts: { ledgerDir?: string; env?: NodeJS.ProcessEnv } = {}): Promise<CrowdSnapshot | null> {
+  if (hasFixedCrowd(s)) return fixedCrowdSnapshotOf(s, (await readPopulationTask(page)).objects);
   if (!hasCrowd(s)) return null;
   const dir = opts.ledgerDir ?? ledgerDirOf(opts.env ?? process.env);
   return crowdSnapshotOf(s, (await readPopulationTask(page)).objects, readLedger(ledgerNameOf(s), dir));

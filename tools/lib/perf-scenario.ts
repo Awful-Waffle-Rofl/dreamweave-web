@@ -83,6 +83,12 @@ export interface ScenarioPopulation {
   crowdId?: string;
   /** Objects the session spawns after the teleport arrives and before the pins (mode must be 'live'); `expect.byWcid` then counts them too. */
   spawn?: SpawnEntry[];
+  /**
+   * Creatures that are ALREADY world content at planned spots (a density realm, tools/gen-ml-fight-replay.ts --density-sql): nothing is spawned, deleted or ledgered. Each entry is the
+   * `offsets` form of a spawn entry (metres east/north of the scenario position). Its only consumer is the stationarity gate (crowd-spawn fixedCrowdMembers): the members are the
+   * objects the client holds whose wcid matches and that stand nearest a planned spot of that wcid, within NEW_OBJECT_MATCH_M. Mutually exclusive with `spawn`.
+   */
+  fixed?: SpawnEntry[];
   expect?: { radiusM: number; byWcid: Record<string, number>; tolerancePct: number };
   /**
    * The spawned crowd FIGHTS the character for the whole measurement (perf-ablate's `ml-fight-replay-combat`): the stationarity gate does not apply (a fighting pack moves by design),
@@ -191,12 +197,12 @@ function section(e: Errors, root: Record<string, unknown>, key: string, keys: re
   return v;
 }
 
-function validateSpawn(e: Errors, spawn: unknown, mode: unknown): void {
-  if (!Array.isArray(spawn) || spawn.length === 0) { e.add('population.spawn', 'must be a non-empty list of { wcid, count, ring }, { wcid, offsets } or { wcid, stands }'); return; }
-  if (mode === 'hidden') e.add('population.spawn', 'needs population.mode "live" (a hidden population shows nothing to measure)');
+function validateSpawn(e: Errors, spawn: unknown, mode: unknown, field = 'population.spawn'): void {
+  if (!Array.isArray(spawn) || spawn.length === 0) { e.add(field, 'must be a non-empty list of { wcid, count, ring }, { wcid, offsets } or { wcid, stands }'); return; }
+  if (mode === 'hidden') e.add(field, 'needs population.mode "live" (a hidden population shows nothing to measure)');
   let total = 0;
   spawn.forEach((raw, i) => {
-    const p = `population.spawn[${i}]`;
+    const p = `${field}[${i}]`;
     if (!isObj(raw)) { e.add(p, 'must be an object'); return; }
     checkKeys(e, p, raw, ['wcid', 'count', 'ring', 'offsets', 'stands']);
     num(e, `${p}.wcid`, raw.wcid, 1, 0x7fffffff, true);
@@ -247,7 +253,7 @@ function validateSpawn(e: Errors, spawn: unknown, mode: unknown): void {
       });
     }
   });
-  if (total > MAX_SPAWN_TOTAL) e.add('population.spawn', `spawns ${total} objects; at most ${MAX_SPAWN_TOTAL}`);
+  if (total > MAX_SPAWN_TOTAL) e.add(field, `${field === 'population.spawn' ? 'spawns' : 'lists'} ${total} objects; at most ${MAX_SPAWN_TOTAL}`);
 }
 
 /** Every problem with `raw` as a schema-v1 scenario (empty = valid). */
@@ -306,13 +312,18 @@ export function validateScenario(raw: unknown): string[] {
     if (!((isNum(g) && Number.isInteger(g) && g >= 0) || (typeof g === 'string' && g.length > 0))) e.add('pins.dayGroup', 'must be a DAT index (integer >= 0) or a non-empty group name');
     if (pins.skyEmitters !== 'hidden' && pins.skyEmitters !== 'shown') e.add('pins.skyEmitters', 'must be "hidden" or "shown"');
   }
-  const pop = section(e, raw, 'population', ['mode', 'crowdId', 'spawn', 'expect', 'combat']);
+  const pop = section(e, raw, 'population', ['mode', 'crowdId', 'spawn', 'fixed', 'expect', 'combat']);
   if (pop) {
     if (pop.mode !== 'live' && pop.mode !== 'hidden') e.add('population.mode', 'must be "live" or "hidden"');
     if (pop.crowdId !== undefined) {
       if (typeof pop.crowdId !== 'string' || !NAME_RE.test(pop.crowdId)) e.add('population.crowdId', 'must be lowercase letters, digits and hyphens, starting with a letter or digit');
     }
     if (pop.spawn !== undefined) validateSpawn(e, pop.spawn, pop.mode);
+    if (pop.fixed !== undefined) {
+      validateSpawn(e, pop.fixed, pop.mode, 'population.fixed');
+      if (pop.spawn !== undefined) e.add('population.fixed', 'cannot be combined with population.spawn (fixed creatures are world content, spawned ones are the session\'s own)');
+      if (Array.isArray(pop.fixed)) pop.fixed.forEach((f: unknown, i: number) => { if (isObj(f) && f.offsets === undefined) e.add(`population.fixed[${i}]`, 'must use the "offsets" form (a planned spot, not a ring or a stand)'); });
+    }
     if (pop.combat !== undefined) {
       if (pop.combat !== true) e.add('population.combat', 'must be true when present (omit it for a standing crowd)');
       else if (pop.spawn === undefined) e.add('population.combat', 'needs population.spawn (a fight needs a crowd to fight)');
@@ -381,6 +392,7 @@ export function serializeScenario(s: PerfScenario): string {
       mode: s.population.mode,
       ...(s.population.crowdId === undefined ? {} : { crowdId: s.population.crowdId }),
       ...(s.population.spawn === undefined ? {} : { spawn: s.population.spawn.map(serializeSpawnEntry) }),
+      ...(s.population.fixed === undefined ? {} : { fixed: s.population.fixed.map(serializeSpawnEntry) }),
       ...(s.population.combat === true ? { combat: true } : {}),
       ...(s.population.expect === undefined ? {} : { expect: { radiusM: s.population.expect.radiusM, byWcid: Object.fromEntries(Object.entries(s.population.expect.byWcid).sort(([a], [b]) => Number(a) - Number(b))), tolerancePct: s.population.expect.tolerancePct } }),
     },
