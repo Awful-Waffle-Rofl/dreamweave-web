@@ -16,7 +16,7 @@ describe('web telemetry relay fields', () => {
     expect(fm({ ...base, zoomPct: 25 }).zoomPct).toBe(25);
     expect(fm({ ...base, zoomPct: 500 }).zoomPct).toBe(500);
     for (const z of [24, 501, 110.5, '110', true, null]) expect(fm({ ...base, zoomPct: z }).zoomPct).toBeNull();
-    for (const e of [0, -1, 1.5, '1', 100_001]) expect(fm({ ...base, entryIndex: e }).entryIndex).toBeNull();
+    for (const e of [0, -1, 1.5, '1', 100_001, true, null]) expect(fm({ ...base, entryIndex: e }).entryIndex).toBeNull();
     expect(fm({ ...base, entryIndex: 100_000 }).entryIndex).toBe(100_000);
     expect(sanitizeClientWorld(base)).not.toHaveProperty('zoomPct');
     expect(sanitizeClientWorld(base)).not.toHaveProperty('entryIndex');

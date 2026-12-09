@@ -51,6 +51,7 @@ import {
   WsLiveness, WS_PING_INTERVAL_MS,
 } from './bridgeUtil.js';
 import { type Logger, makeLogger, rateLimitedLog } from './log.js';
+import { TelemetryFileSink } from './telemetryFile.js';
 import { AbuseMeter, KeyedCounter, SlidingWindowCounter, TokenBucket, clientIp, isLoopbackAddress, trustedClientIpHeader } from './limits.js';
 import { BridgeMetrics, type BridgeSnapshot, makeHttpHandler } from './metrics.js';
 import type { ServerRegistry } from './serverList.js';
@@ -289,6 +290,9 @@ export function createBridgeServer(config: BridgeConfig, deps: BridgeDeps = {}):
     capture = fs.createWriteStream(config.capturePath, { flags: 'a' });
     log('warn', 'capture_on', { path: config.capturePath });
   }
+  // TELEMETRY.web-first-minute-file — one NDJSON line per accepted first_minute event, for ACE to ingest.
+  const telemetrySink = config.telemetryFile ? new TelemetryFileSink(config.telemetryFile, log, now) : null;
+  log('info', 'telemetry_file', { enabled: telemetrySink !== null });
   const captureFrame = (frame: Buffer) => {
     if (!capture) return;
     const prefix = Buffer.alloc(4);
@@ -422,7 +426,9 @@ export function createBridgeServer(config: BridgeConfig, deps: BridgeDeps = {}):
         if (!wev) return 400;
         if (recentEventIds.repeat(wev.eid)) return 204;
         metrics.clientPreworldEvent(wev.outcome);
-        log('info', 'client_world', { ip, ...Object.fromEntries(Object.entries(wev).filter(([, v]) => v !== null)) });
+        const wfields = Object.fromEntries(Object.entries(wev).filter(([, v]) => v !== null));
+        log('info', 'client_world', { ip, ...wfields });
+        if (wev.outcome === 'first_minute') telemetrySink?.write(wfields, now());
         return 204;
       }
       const ev = sanitizeClientPreworld(body);
