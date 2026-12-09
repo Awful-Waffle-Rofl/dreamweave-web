@@ -39,11 +39,152 @@ export function turnOnSet<T extends { start: number; dur: number }>(items: reado
 /** One `performance.measure` entry read back from the page. */
 export interface ApMeasure { name: string; start: number; dur: number }
 
+/** A span's stats plus `totalMs`, the sum of the entries' durations (0.01 ms resolution). Spans nest, so totals of different spans must not be added up (ap:graph sits inside ap:route). */
+export type SpanStats = DistStats & { totalMs: number };
+
 /** Per-span stats of the `ap:*` measures that START inside [from, to] (the autoplay phase's window), for every span name (count 0 when a span never ran). */
-export function spanStats(measures: readonly ApMeasure[], from: number, to: number): Record<string, DistStats> {
-  const out: Record<string, DistStats> = {};
-  for (const name of AP_SPAN_NAMES) out[name] = distStats(measures.filter((m) => m.name === name && m.start >= from && m.start <= to).map((m) => m.dur));
+export function spanStats(measures: readonly ApMeasure[], from: number, to: number): Record<string, SpanStats> {
+  const out: Record<string, SpanStats> = {};
+  for (const name of AP_SPAN_NAMES) {
+    const durs = measures.filter((m) => m.name === name && m.start >= from && m.start <= to).map((m) => m.dur);
+    out[name] = { ...distStats(durs), totalMs: Math.round(durs.reduce((a, b) => a + b, 0) * 100) / 100 };
+  }
   return out;
+}
+
+/** One `ap:*` span entry that overlaps a long task or frame, with times relative to the turn-on. */
+export interface SpanOverlap { name: string; afterTurnOnMs: number; dur: number; overlapMs: number }
+
+/** Times and durations are written to 0.1 ms. */
+const r1 = (v: number): number => Math.round(v * 10) / 10;
+
+/**
+ * The `ap:*` measures that overlap [start, start + dur] by more than 0.05 ms (rounds to at least 0.1; an entry that only touches the edge, ending exactly at `start` or starting
+ * exactly at the end, does not overlap), largest overlap first (ties: earlier start first). `afterTurnOnMs` is the entry's start minus `turnOnAt`.
+ * This is what matches a span (one ap:graph build) to the long task that contains it.
+ */
+export function spansOverlapping(measures: readonly ApMeasure[], start: number, dur: number, turnOnAt: number): SpanOverlap[] {
+  const end = start + dur;
+  const out: Array<SpanOverlap & { s: number }> = [];
+  for (const m of measures) {
+    const overlap = Math.min(m.start + m.dur, end) - Math.max(m.start, start);
+    // An entry whose overlap rounds to 0.0 ms is timer noise (long-task times are coarser than measure times), not a row.
+    if (overlap > 0 && r1(overlap) > 0) out.push({ name: m.name, afterTurnOnMs: r1(m.start - turnOnAt), dur: r1(m.dur), overlapMs: r1(overlap), s: m.start });
+  }
+  out.sort((a, b) => b.overlapMs - a.overlapMs || a.s - b.s);
+  return out.map(({ s: _s, ...rest }) => rest);
+}
+
+/**
+ * The span names whose entries the page stopped storing (`dropped[name] > 0`, the per-name cap) and whose LAST stored entry starts before `end`: a span of that name
+ * running inside a task ending at `end` may exist only in the frame sums, so "no overlap" for it cannot be told from "dropped". Sorted by name.
+ */
+export function spansMayBeMissing(measures: readonly ApMeasure[], dropped: Readonly<Record<string, number>>, end: number): string[] {
+  const out: string[] = [];
+  for (const [name, n] of Object.entries(dropped)) {
+    if (!(n > 0)) continue;
+    let last = -Infinity;
+    for (const m of measures) if (m.name === name && m.start > last) last = m.start;
+    if (last < end) out.push(name);
+  }
+  return out.sort();
+}
+
+/** Long tasks of at least this long, ms: the whole-run span-overlap list takes every one of them (the browser's own long-task floor is the same 50 ms). */
+export const LONG_TASK_MIN_MS = 50;
+
+/** The entries (page-clock `start`, `dur`) that are `minMs` or longer and START inside [from, to], in start order. */
+export function longEntriesIn<T extends { start: number; dur: number }>(items: readonly T[], from: number, to: number, minMs: number = LONG_TASK_MIN_MS): T[] {
+  return items.filter((e) => e.dur >= minMs && e.start >= from && e.start <= to).sort((a, b) => a.start - b.start);
+}
+
+/**
+ * The animation-frame gaps (ms) of the rAF records `{ t, d }` (t = the frame's timestamp, d = the gap since the previous frame, so the gap STARTED at
+ * t - d) whose gap starts at or after `from` and ends at or before `to`. These are the intervals between animation frames: what the player sees as
+ * frame time, not the cost of the page's own work in the frame.
+ */
+export function selectFrameGaps(frames: ReadonlyArray<{ t: number; d: number }>, from: number, to: number): number[] {
+  return frames.filter((f) => f.t - f.d >= from && f.t <= to).map((f) => f.d);
+}
+
+/** Frame-gap thresholds, ms (strictly over). */
+export const FRAME_OVER_A_MS = 50;
+export const FRAME_OVER_B_MS = 100;
+
+/**
+ * Frame statistics from rAF gaps: `rafGapMs` = DistStats (p50 / p95 / p99 by the probe's percentile), and the counts of gaps STRICTLY over 50 ms and
+ * over 100 ms (a gap of exactly 50 or 100 ms is not over). The field is named for its source: a rAF gap is a true frame interval, but it is
+ * quantised to the display's refresh and says nothing about which part of the frame cost it.
+ */
+export function frameStats(gaps: readonly number[]): { rafGapMs: DistStats; over50ms: number; over100ms: number } {
+  return { rafGapMs: distStats(gaps), over50ms: gaps.filter((g) => g > FRAME_OVER_A_MS).length, over100ms: gaps.filter((g) => g > FRAME_OVER_B_MS).length };
+}
+
+// --- a teleport during the run (a portal on the route, a server-side move): the statistics stop at it ---
+
+/** The fastest the character legitimately moves, world units (metres) per second. The saved patrol runs top out at 6.5 m/s; this is more than double. */
+export const MAX_RUN_SPEED_MPS = 15;
+/** Slack added to the distance a run can cover between two position samples, metres. */
+export const TELEPORT_JUMP_BASE_M = 50;
+/** Exit code: a teleport inside the turn-on window (the run measured nothing usable). A teleport after the window exits 0 with `invalid` set in the JSON. */
+export const TELEPORT_IN_WINDOW_EXIT = 6;
+
+/** The farthest the character may move between two samples `dtMs` apart without it counting as a jump: slack plus top speed times the gap. A move of exactly this is not a jump. */
+export function teleportJumpLimitM(dtMs: number): number {
+  return TELEPORT_JUMP_BASE_M + (MAX_RUN_SPEED_MPS * Math.max(0, dtMs)) / 1000;
+}
+
+export interface TeleportFinding {
+  kind: 'login-complete' | 'position-jump';
+  /** Where `at` was read: the page clock (a position jump: the sample times), or the tool's own wall clock minus the page's time origin (a LoginComplete: approximate, it includes the console event's delivery latency). */
+  clock: 'page' | 'tool-wall-approximate';
+  /** The page time the statistics stop at: the LoginComplete event's time, or the LAST position sample before the jump. */
+  at: number;
+  /** ms after the turn-on (0 when `at` is before it). */
+  afterTurnOnMs: number;
+  /** `afterTurnOnMs` is within the turn-on window (inclusive). */
+  inTurnOnWindow: boolean;
+  /** The jump (position-jump only): metres moved, the limit it passed, and the samples' gap. */
+  jump?: { metres: number; limitM: number; dtMs: number; lastGood: { t: number; x: number; z: number }; firstBad: { t: number; x: number; z: number } };
+}
+
+/**
+ * The first teleport of an auto-play phase, or null. Two signals, the earlier wins: a LoginComplete event after the turn-on (a second one means the
+ * client went through another teleport tunnel), and a position jump between consecutive samples beyond teleportJumpLimitM (the character moved
+ * farther than a run can); the jump wins when both exist (see below). `loginCompleteTimes` are page times (null ones are ignored); `positions` are the samples of the auto-play phase.
+ * A pair counts when its later sample is after the turn-on and its earlier (last good) sample is within the phase: the jump can fall in the gap that
+ * straddles the phase end, and the statistics then stop at the last good sample.
+ */
+export function detectTeleport(input: { turnOnAt: number; phaseEnd: number; loginCompleteTimes: ReadonlyArray<number | null>; positions: ReadonlyArray<{ t: number; x: number; z: number }> }): TeleportFinding | null {
+  const { turnOnAt, phaseEnd } = input;
+  const found: TeleportFinding[] = [];
+  const mk = (kind: TeleportFinding['kind'], at: number, jump?: TeleportFinding['jump']): TeleportFinding => {
+    const afterTurnOnMs = Math.max(0, at - turnOnAt);
+    return { kind, clock: kind === 'login-complete' ? 'tool-wall-approximate' : 'page', at, afterTurnOnMs, inTurnOnWindow: afterTurnOnMs <= TURN_ON_WINDOW_MS, ...(jump ? { jump } : {}) };
+  };
+  for (const t of input.loginCompleteTimes) if (t !== null && t > turnOnAt && t <= phaseEnd) found.push(mk('login-complete', t));
+  const ps = [...input.positions].sort((a, b) => a.t - b.t);
+  for (let i = 1; i < ps.length; i++) {
+    const a = ps[i - 1], b = ps[i];
+    if (b.t <= turnOnAt || a.t > phaseEnd) continue; // the jump may sit in the last gap, so a pair counts while its LAST GOOD sample is still inside the phase
+    const metres = Math.hypot(b.x - a.x, b.z - a.z), dtMs = b.t - a.t, limitM = teleportJumpLimitM(dtMs);
+    if (metres > limitM) { found.push(mk('position-jump', a.t, { metres: r1(metres), limitM: r1(limitM), dtMs: Math.round(dtMs), lastGood: { t: Math.round(a.t), x: r1(a.x), z: r1(a.z) }, firstBad: { t: Math.round(b.t), x: r1(b.x), z: r1(b.z) } })); break; }
+  }
+  // The position jump's time is a page-clock reading; a LoginComplete time is approximate and comes after the teleport: the jump wins when both exist.
+  return found.find((f) => f.kind === 'position-jump') ?? found.sort((x, y) => x.at - y.at)[0] ?? null;
+}
+
+/**
+ * What a teleport does to the run: the `invalid` reason to write (the report is still written) and the exit code, 6 inside the turn-on window and 0
+ * after it. Null for no teleport. `windowMs` is the length of the window the statistics were cut to.
+ */
+export function teleportVerdict(t: TeleportFinding | null, windowMs: number): { reason: string; exit: number } | null {
+  if (!t) return null;
+  const how = t.kind === 'login-complete' ? 'a second LoginComplete' : `a position jump (the character was teleported; in a dungeon this is usually a portal) of ${t.jump?.metres} m in ${t.jump?.dtMs} ms (limit ${t.jump?.limitM} m)`;
+  return {
+    reason: `teleport during auto-play: ${how}, +${Math.round(t.afterTurnOnMs)} ms after turn-on; auto-play statistics cover only the ${Math.round(windowMs)} ms before it`,
+    exit: t.inTurnOnWindow ? TELEPORT_IN_WINDOW_EXIT : 0,
+  };
 }
 
 /** What a frame row of the probe carries for this report: the routine tick's ms by ROUTINE_PHASES part, and the ap span sums by AP_SPAN_NAMES. */
@@ -127,4 +268,148 @@ export function parseAutoplayMode(value: string | undefined, present: boolean, r
 /** The (attack, nav) pair the HUD's master button sends for each mode: Fight is Attack only, Patrol (nav only) is Nav only (controller.setRun). */
 export function runFlags(mode: 'patrol' | 'fight'): { attack: boolean; nav: boolean } {
   return mode === 'fight' ? { attack: true, nav: false } : { attack: false, nav: true };
+}
+
+/** What the teleports of all stops do to the run: one `invalid` (kind 'teleport', every teleporting stop named) and the exit code, 6 when ANY stop's teleport is inside its turn-on window, else 0. */
+export function teleportRunVerdict(reports: ReadonlyArray<{ stop: string; teleport: { inTurnOnWindow: boolean; reason: string | null } | null }>): { reason: string; kind: 'teleport'; stops: string[]; exit: number } | null {
+  const hit = reports.filter((r) => r.teleport);
+  if (!hit.length) return null;
+  const anyIn = hit.some((r) => r.teleport!.inTurnOnWindow);
+  const reason = hit.map((r) => `${r.stop}: ${r.teleport!.reason ?? 'teleport'}`).join(' | ');
+  return { reason, kind: 'teleport', stops: hit.map((r) => r.stop), exit: anyIn ? TELEPORT_IN_WINDOW_EXIT : 0 };
+}
+
+/** The stderr line for an invalid run: a session fault keeps the rerun advice; a teleport says what happened and what still stands. */
+export function invalidMessage(inv: { reason: string; kind?: string }, file: string): string {
+  if (inv.kind === 'teleport') {
+    return `TELEPORT: ${inv.reason}. The whole-phase sections (summaries, report, longTasks) include the part after it, and perf-compare refuses this file (${file}).`;
+  }
+  return `INVALID RUN: ${inv.reason} (${file}; not a measurement, rerun it on an account nothing else uses)`;
+}
+
+/** The LoginComplete times that fall inside ONE stop's auto-play window: at or after its turn-on and up to its phase end (null times are unknown and not counted). A later stop's arrival is outside it. */
+export function loginCompletesIn(times: ReadonlyArray<number | null>, turnOnAt: number, phaseEnd: number): number[] {
+  return times.filter((t): t is number => t !== null && t >= turnOnAt && t <= phaseEnd);
+}
+
+/** The warning for `--start` with more than one stop (the one value is applied to every stop), or null. */
+export function startWarning(stops: readonly string[], start: string | undefined): string | null {
+  if (start === undefined || stops.length < 2) return null;
+  return `--start is one value applied to EVERY stop (${stops.join(', ')}): every stop starts at the same location (${start}), so the stop labels do not say where the character was. Each report records the start used (startUsed).`;
+}
+
+/** The position-sample facts of a phase: how many rows there are and the largest gap between neighbours (null with fewer than two). */
+export function positionCheck(positions: ReadonlyArray<{ t: number }>): { samples: number; maxGapMs: number | null } {
+  const ts = positions.map((p) => p.t).sort((a, b) => a - b);
+  let maxGapMs: number | null = null;
+  for (let i = 1; i < ts.length; i++) { const g = ts[i] - ts[i - 1]; if (maxGapMs === null || g > maxGapMs) maxGapMs = g; }
+  return { samples: ts.length, maxGapMs: maxGapMs === null ? null : Math.round(maxGapMs) };
+}
+
+/** Everything one stop's report is built from (page-clock times throughout). */
+export interface AutoplayReportInput {
+  run: { stop: string; mode: 'patrol' | 'fight'; attack: boolean; nav: boolean; turnOnAt: number; turnOnCallMs: number; phase: string };
+  throttle: number;
+  /** The autoplay phase's page-clock window. */
+  window: { t0: number; t1: number };
+  longTasks: ReadonlyArray<{ start: number; dur: number }>;
+  loafs: ReadonlyArray<{ start: number; dur: number; block: number }>;
+  /** rAF records of the whole run; the report keeps the autoplay phase's. */
+  frames: ReadonlyArray<{ phase: string; t: number; d: number }>;
+  /** frameStep rows of the whole run (`t` = the rAF time of the row); the report keeps the autoplay phase's. */
+  fps: ReadonlyArray<{ phase: string; t: number; routine?: readonly number[]; ap?: readonly number[] }>;
+  /** THIS stop's `ap:*` measures and dropped counts, read before the next stop's turn-on cleared them. */
+  measures: readonly ApMeasure[];
+  dropped: Readonly<Record<string, number>>;
+  loginCompleteTimes: ReadonlyArray<number | null>;
+  /** The teleport command this stop was started with (`--start` or `@telepoi <stop>`). */
+  startUsed?: string;
+  /** Position samples of the whole run; the report keeps the autoplay phase's. */
+  positions: ReadonlyArray<{ phase: string; t: number; x: number; z: number }>;
+}
+
+const perSec = (v: number, ms: number): number | null => (ms > 0 ? Math.round((v / ms) * 1000 * 1000) / 1000 : null);
+
+/**
+ * One stop's auto-play report. A teleport (detectTeleport) cuts EVERY statistic to the window before it: the turn-on set, the long-task lists, the span stats,
+ * the frame rows and the rAF gaps. `statsWindow` says how long that window is; `perSecond` gives the counts and totals as rates over it, so runs with
+ * different windows compare.
+ */
+export function buildAutoplayReport(inp: AutoplayReportInput) {
+  const { run, window: w } = inp;
+  const positions = inp.positions.filter((q) => q.phase === run.phase);
+  const check = positionCheck(positions);
+  // Both the LoginComplete signal and its count are scoped to THIS stop's window, so a later stop's arrival never counts against an earlier one.
+  const lcInWindow = loginCompletesIn(inp.loginCompleteTimes, run.turnOnAt, w.t1);
+  const teleport = detectTeleport({ turnOnAt: run.turnOnAt, phaseEnd: w.t1, loginCompleteTimes: lcInWindow, positions });
+  const end = teleport ? Math.min(w.t1, teleport.at) : w.t1;
+  const statsWindowMs = Math.max(0, end - run.turnOnAt);
+  const phaseWindowMs = Math.max(0, end - w.t0);
+  const rows: ApFrameRow[] = inp.fps.filter((f) => f.phase === run.phase && f.t <= end).map((f) => ({ routine: f.routine ?? [], ap: f.ap ?? [] }));
+  const rel = (t: number): number => Math.round(t - run.turnOnAt);
+  const spanInfo = (start: number, dur: number) => ({ spans: spansOverlapping(inp.measures, start, dur, run.turnOnAt), spansMayBeMissing: spansMayBeMissing(inp.measures, inp.dropped, start + dur) });
+  const turnOnWindowMs = Math.min(TURN_ON_WINDOW_MS, statsWindowMs);
+  const tasks = turnOnSet(inp.longTasks, run.turnOnAt, turnOnWindowMs).map((e) => ({ start: Math.round(e.start), afterTurnOnMs: rel(e.start), beginsBefore: e.beginsBefore, dur: Math.round(e.dur), ...spanInfo(e.start, e.dur) }));
+  const loafs = turnOnSet(inp.loafs, run.turnOnAt, turnOnWindowMs).map((e) => ({ start: Math.round(e.start), afterTurnOnMs: rel(e.start), beginsBefore: e.beginsBefore, dur: Math.round(e.dur), blockingMs: Math.round(e.block), ...spanInfo(e.start, e.dur) }));
+  const bigTasks = longEntriesIn(inp.longTasks, w.t0, end).map((e) => ({ start: Math.round(e.start), afterTurnOnMs: rel(e.start), dur: Math.round(e.dur), ...spanInfo(e.start, e.dur) }));
+  const spans = spanStats(inp.measures, w.t0, end);
+  const frames = frameStats(selectFrameGaps(inp.frames.filter((f) => f.phase === run.phase), w.t0, end));
+  const verdict = teleportVerdict(teleport, statsWindowMs);
+  const rate = (ms: number) => ({
+    windowMs: Math.round(ms),
+    spanCallsPerSec: Object.fromEntries(Object.entries(spans).map(([n, d]) => [n, perSec(d.count, ms)])),
+    spanTotalMsPerSec: Object.fromEntries(Object.entries(spans).map(([n, d]) => [n, perSec(d.totalMs, ms)])),
+    tourTotalMsPerSec: perSec(spans['ap:tour'].totalMs, ms),
+    framesPerSec: perSec(frames.rafGapMs.count, ms),
+    over50msPerSec: perSec(frames.over50ms, ms),
+    over100msPerSec: perSec(frames.over100ms, ms),
+  });
+  return {
+    stop: run.stop, mode: run.mode, attack: run.attack, nav: run.nav, throttle: inp.throttle, turnOnAt: Math.round(run.turnOnAt), turnOnCallMs: Math.round(run.turnOnCallMs),
+    window: { start: Math.round(w.t0), end: Math.round(w.t1) },
+    startUsed: inp.startUsed ?? null,
+    teleportStatus: (teleport ? 'detected' : check.samples === 0 ? 'unknown' : 'none') as 'detected' | 'unknown' | 'none',
+    teleport: teleport ? { ...teleport, at: Math.round(teleport.at), afterTurnOnMs: Math.round(teleport.afterTurnOnMs), reason: verdict?.reason ?? null, exit: verdict?.exit ?? 0 } : null,
+    teleportCheck: { positionSamples: check.samples, maxSampleGapMs: check.maxGapMs, loginCompleteEvents: lcInWindow.length },
+    statsWindow: { start: Math.round(w.t0), end: Math.round(end), afterTurnOnMs: Math.round(statsWindowMs), lengthMs: Math.round(phaseWindowMs), cutAtTeleport: teleport !== null },
+    turnOn: { windowMs: TURN_ON_WINDOW_MS, shownWindowMs: Math.round(turnOnWindowMs), longTasks: tasks, longAnimationFrames: loafs },
+    longTasksOver50: { minMs: LONG_TASK_MIN_MS, tasks: bigTasks },
+    spans,
+    tourTotalMs: spans['ap:tour'].totalMs,
+    perSecond: rate(phaseWindowMs),
+    frameStats: { source: 'rAF gaps of the autoplay phase (the interval between animation frames, page clock)', ...frames },
+    routineParts: routinePartStats(rows),
+    ribbonGraph: { thresholdMs: RIBBON_GRAPH_THRESHOLD_MS, ...ribbonGraphShare(rows) },
+    ribbonStepAlone: { thresholdMs: RIBBON_GRAPH_THRESHOLD_MS, ...ribbonStepShare(rows) },
+    droppedMeasures: inp.dropped,
+    spanStatsNote: Object.values(inp.dropped).some((n) => n > 0) ? 'span percentiles are over the FIRST samples of each span that hit the cap (droppedMeasures); the frame sums and the share lines are complete' : null,
+    frameRows: rows.length,
+    framesWithoutApSums: rows.filter((r) => r.ap.length === 0).length,
+  };
+}
+
+/** The base fields of the hitch report, in file order: `renderer` is a required one. A run without --autoplay writes exactly these keys. */
+export interface HitchReportBase {
+  startedAt: string;
+  renderer: unknown;
+  invalid: { reason: string; kind?: string; stops?: string[] } | null;
+  measureWindow: unknown; sessionEvents: unknown; loginCompleteTimeouts: unknown; phaseAttribution: unknown; frameAttribution: unknown; profileMapping: unknown;
+  profileClockOffsetMs: unknown; endTimeInBracket: unknown; profileSamplesClamped: unknown; profilerStartMs: unknown; settleMs: unknown; startBracket: unknown;
+  stopBracket: unknown; profileStartAnchorDeltaMs: unknown; phaseChanges: unknown; stops: unknown; minMs: unknown; run: unknown; steady: unknown; yaw: unknown;
+  throttle: unknown; drawDistance: unknown; pinAdapt: unknown; eval: unknown; url: unknown; summaries: unknown; arrive: unknown; arriveCadence: unknown;
+  arriveCoveredCadence: unknown; coverSplit: unknown; path: unknown; longTasks: unknown; report: unknown; progs: unknown;
+}
+
+/** The hitch report object (what hitch-probe writes), with the auto-play keys added only when a mode was requested. Every base key is written out here, so a dropped one shows in a test. */
+export function assembleHitchReport<R>(p: HitchReportBase, mode: 'patrol' | 'fight' | null, reports: R) {
+  const base: HitchReportBase = {
+    startedAt: p.startedAt, renderer: p.renderer, invalid: p.invalid, measureWindow: p.measureWindow, sessionEvents: p.sessionEvents, loginCompleteTimeouts: p.loginCompleteTimeouts,
+    phaseAttribution: p.phaseAttribution, frameAttribution: p.frameAttribution, profileMapping: p.profileMapping, profileClockOffsetMs: p.profileClockOffsetMs,
+    endTimeInBracket: p.endTimeInBracket, profileSamplesClamped: p.profileSamplesClamped, profilerStartMs: p.profilerStartMs, settleMs: p.settleMs, startBracket: p.startBracket,
+    stopBracket: p.stopBracket, profileStartAnchorDeltaMs: p.profileStartAnchorDeltaMs, phaseChanges: p.phaseChanges, stops: p.stops, minMs: p.minMs, run: p.run,
+    steady: p.steady, yaw: p.yaw, throttle: p.throttle, drawDistance: p.drawDistance, pinAdapt: p.pinAdapt, eval: p.eval, url: p.url, summaries: p.summaries,
+    arrive: p.arrive, arriveCadence: p.arriveCadence, arriveCoveredCadence: p.arriveCoveredCadence, coverSplit: p.coverSplit, path: p.path, longTasks: p.longTasks,
+    report: p.report, progs: p.progs,
+  };
+  return withAutoplayKeys(base, mode, reports);
 }
