@@ -188,6 +188,7 @@ import { installActivityGate } from './dreamweave/perf/activityGate.js';
 import { installObjectBatch, objectBatchOn, type ObjectBatchRegistry } from './dreamweave/perf/objectBatch/index.js';
 import { creatureWalkOn, creatureWalkOverride, creatureWalkStats, setCreatureWalkOverride } from './dreamweave/perf/creatureWalk.js';
 import { lodFastOn, lodFastOverride, lodFastStats, setLodFastOverride } from './dreamweave/perf/lodFast.js';
+import { cutoutBatchExact, cutoutBatchOn, cutoutBatchOverride, setCutoutBatchOverride, takeCutoutBatchStats } from './dreamweave/perf/cutoutBatch.js';
 import {
   offscreenObjectsOn, offscreenObjectsOverride, setOffscreenObjectsOverride,
 } from './dreamweave/perf/offscreenObjects.js';
@@ -10502,8 +10503,14 @@ async function main() {
     // DreamWeave perf (objbatch, DreamWeave default on, `?objbatch=0` off): eligible server-object parts draw through BatchedMeshes (dreamweave/perf/objectBatch).
     if (objectBatchOn()) {
       const som = serverObjectManager;
+      const localCharacterRoots: THREE.Object3D[] = []; // one array reused every frame
       (objectBatchRegistry as ObjectBatchRegistry | null)?.dispose();
-      objectBatchRegistry = installObjectBatch(sceneManager, () => som.getAllObjects().values());
+      // A character's order-dependent clip-band parts (a translucent cloak, a fade) draw after the clip batch instead of suspending it:
+      // remote players (server objects with the Player bit) and our own model, which is not a server object.
+      objectBatchRegistry = installObjectBatch(sceneManager, () => som.getAllObjects().values(), {
+        isCharacterRoot: (r) => (((r as { objectDescFlags?: number }).objectDescFlags ?? 0) & ObjectDescriptionFlag.Player) !== 0,
+        localRoots: () => { localCharacterRoots.length = 0; if (playerModel) localCharacterRoots.push(playerModel); return localCharacterRoots; },
+      });
       (globalThis as { __acObjectBatch?: ObjectBatchRegistry }).__acObjectBatch = objectBatchRegistry;
     }
     {
@@ -18400,6 +18407,35 @@ async function main() {
         const skipped = lodFastStats.skipped, evaluated = lodFastStats.evaluated;
         lodFastStats.skipped = 0; lodFastStats.evaluated = 0;
         return { on: lodFastOn(), override: lodFastOverride(), skipped, evaluated, registered: degradeLod.partCount };
+      },
+      /**
+       * DreamWeave perf - A/B: the cut-out batch (dreamweave/perf/cutoutBatch.ts; `?cutoutbatch=0` is the page switch, and with it off at
+       * install nothing is wired, `wired: false`). true / false force it, null hands it back to the page switch, no argument reports only;
+       * the flip takes effect on the next drawn frame. `instances` (clip + plain), `clipInstances`, `plainInstances`, `clipDrawingFrames`
+       * and `frames` count since the last report (the perf-lab `cutout.batch.off` control reads instances per frame; the pixel twin
+       * reads clip and plain apart).
+       */
+      setCutoutBatch: (on?: boolean | null) => {
+        if (on !== undefined) setCutoutBatchOverride(on === null ? null : !!on);
+        // Counters since the last call: instances = clip + plain parts shown in a drawing batch, summed over frames (the ablation
+        // control reads instances / frames); clipDrawingFraction = the share of frames the clip classes drew (guards and gate).
+        const { clipInstances, plainInstances, clipDrawingFrames, frames } = takeCutoutBatchStats();
+        const reg = objectBatchRegistry as ObjectBatchRegistry | null;
+        const st = reg ? reg.stats() : null;
+        return {
+          on: cutoutBatchOn(), override: cutoutBatchOverride(), wired: reg?.materialBatchWired === true, exact: cutoutBatchExact(undefined, sceneManager.renderer),
+          instances: clipInstances + plainInstances, clipInstances, plainInstances, clipDrawingFrames, frames,
+          clipDrawingFraction: frames > 0 ? clipDrawingFrames / frames : null,
+          stats: st ? {
+            clipDrawing: st.clipDrawing, clipClasses: st.clipClasses, clipBatched: st.clipBatched, clipBatchedVisible: st.clipBatchedVisible,
+            plainClasses: st.plainClasses, plainBatchedVisible: st.plainBatchedVisible, clipConflictFrames: st.clipConflictFrames,
+            clipForeignConflictFrames: st.clipForeignConflictFrames, clipInexactDraws: st.clipInexactDraws, clipLatched: st.clipLatched,
+            tracked: st.clipForeignTracked,
+            // The foreign guard's last frame and totals: foreign meshes in the frustum, how many could share a pixel with a shown clip
+            // member, the cost (workMs, instanceTests), and the culprit that last suspended the clip batch (named, with the reason).
+            foreign: st.clipForeign, characterParts: st.clipCharacterParts, characterAfter: st.clipCharacterAfter,
+          } : null,
+        };
       },
       /** CORE.14.b.1 — deterministic camera yaw for perf/visual captures. */
       setPlayerYaw: (yaw: number) => {

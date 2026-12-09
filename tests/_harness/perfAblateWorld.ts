@@ -252,6 +252,12 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
   const lodFastLive = (): boolean => lodFastOverride ?? true;
   let creatureWalks = 0;
   const creatureWalkLive = (): boolean => creatureWalkOverride ?? true;
+  // acDebug.setCutoutBatch (main.ts, dreamweave/perf/cutoutBatch.ts): the DreamWeave page default is on; `clipInstances` counts three clip parts per
+  // visible server root per frame while on (the registry's cutoutBatchStats), `frames` the registry frames, both reset by each report.
+  let cutoutBatchOverride: boolean | null = null;
+  let cutoutClipInstances = 0;
+  let cutoutFrames = 0;
+  const cutoutBatchLive = (): boolean => cutoutBatchOverride ?? true;
   // The doorway flood's candidates: meshes of a punch-held cell group (PortalPunch.ts setCellStencilClip tags the group). The flood is off by default (main.ts doorwayFloodDebug null,
   // `?doorwayflood=` off); with it on the second half is unseen by the walk and hidden for the draw (DoorwayRectCull.update), shown again after it (afterRender).
   const floodRoomMeshes: THREE.Mesh[] = [];
@@ -526,6 +532,12 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
         const skipped = offscreenSkipped; offscreenSkipped = 0;
         return { on: offscreenLive(), override: offscreenOverride, skipped };
       },
+      setCutoutBatch: (on?: boolean | null) => {
+        if (on !== undefined) cutoutBatchOverride = on === null ? null : !!on;
+        const clipInstances = cutoutClipInstances, frames = cutoutFrames; cutoutClipInstances = 0; cutoutFrames = 0;
+        return { on: cutoutBatchLive(), override: cutoutBatchOverride, wired: true, exact: true, instances: clipInstances, clipInstances, plainInstances: 0, frames,
+          clipDrawingFraction: frames > 0 ? (clipInstances > 0 ? 1 : 0) : null, stats: null };
+      },
       setLodFast: (on?: boolean | null) => {
         if (on !== undefined) lodFastOverride = on === null ? null : !!on;
         const skipped = lodFastSkipped; lodFastSkipped = 0;
@@ -628,6 +640,8 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
     // The owned walk runs once per visible server root inside the render's scene walk (HiddenSubtreeMatrixSkip skips a hidden root).
     if (creatureWalkLive()) for (const c of scene.children) if (c.name.startsWith('server_') && c.visible) creatureWalks++;
     if (lodFastLive()) for (const c of scene.children) if (c.name.startsWith('server_') && c.visible) lodFastSkipped += 2;
+    cutoutFrames++;
+    if (cutoutBatchLive()) for (const c of scene.children) if (c.name.startsWith('server_') && c.visible) cutoutClipInstances += 3;
     if (offscreenLive()) { let k = 0; for (const c of scene.children) if (c.name.startsWith('server_') && c.visible && (k++ & 1) === 1) offscreenSkipped++; }
     for (const m of floodHidden) m.visible = true;
     for (const m of queryHidden) m.visible = true;

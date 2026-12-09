@@ -30,8 +30,13 @@
  *
  * It also makes the COMBAT variant `ml-fight-replay-combat` from the same placement (buildMlFightReplayCombat): same spots, pins and crowd ledger, the pack fights.
  *
- * Usage:  npx tsx tools/gen-ml-fight-replay.ts                 write perf-lab/scenarios/ml-fight-replay.json and ml-fight-replay-combat.json
- *         npx tsx tools/gen-ml-fight-replay.ts --check         exit 1 when either committed file differs from what the generator makes
+ * THE x2 VARIANT (`ml-fight-replay-x2`, `ml-fight-replay-x2-combat`): a SYNTHETIC doubling, not a capture, for a world-event-scale crowd (98 creatures in frame). Counts are the capture's
+ * x2 per wcid, 68 near and 30 far, placed by the same formula and rules. The x1 near band (3.5-15 m) cannot hold 68 bodies (placeAll fails on the 1002846 spots; 16 m fails too), so the
+ * x2 near band is 3.5-17 m (the smallest whole-metre step that places all 98); the far band stays 20-55 m. Its own crowdId (ml-fight-replay-x2), shared by both x2 files. The x2 spots
+ * are NOT spawnchecked (perf-lab/ml-fight-replay-spawncheck.json is x1 only): the first live run is the check.
+ *
+ * Usage:  npx tsx tools/gen-ml-fight-replay.ts                 write perf-lab/scenarios/ml-fight-replay.json and ml-fight-replay-combat.json (and the two x2 files)
+ *         npx tsx tools/gen-ml-fight-replay.ts --check         exit 1 when any of the four committed files differs from what the generator makes
  *         npx tsx tools/gen-ml-fight-replay.ts --probes        print one TSV row per spot: the arguments of the spawncheck that verifies it (see perf-lab/ml-fight-replay-notes.md)
  */
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
@@ -55,10 +60,23 @@ export const COMBAT_NAME = 'ml-fight-replay-combat';
 export const COMBAT_SETTLE_MS = 30_000;
 /** The replay's own ledger (~/perf-lab/crowd/ml-fight-replay.json): it shares nothing with the crowd-ml / crowd-exc matrix. */
 export const REPLAY_CROWD_ID = 'ml-fight-replay';
+/** The doubled variant (synthetic, NOT a capture): every wcid's count of the capture x2 (98 creatures), a world-event-scale crowd. Its own ledger, shared by its standing and combat files. */
+export const X2_NAME = 'ml-fight-replay-x2';
+export const X2_COMBAT_NAME = 'ml-fight-replay-x2-combat';
+export const X2_CROWD_ID = 'ml-fight-replay-x2';
 /** Creatures in the near band (spot 3.5-15 m from the player); the rest of the capture's count is the far band (20-55 m). */
 export const NEAR_COUNT = 34;
 export const NEAR_BAND_M: readonly [number, number] = [3.5, 15];
 export const FAR_BAND_M: readonly [number, number] = [20, 55];
+
+/** One layout of the pack: the multiplier of the capture's counts, the near-band size and the two bands. */
+export interface ReplayLayout { mult: number; nearCount: number; nearBand: readonly [number, number]; farBand: readonly [number, number] }
+/** x1: the capture's own counts, byte-identical to the files committed before the x2 variant existed. */
+export const LAYOUT_X1: ReplayLayout = { mult: 1, nearCount: NEAR_COUNT, nearBand: NEAR_BAND_M, farBand: FAR_BAND_M };
+/** x2: counts x2, near count 2 x NEAR_COUNT (68). The x1 bands do not hold 68: the near band's outer radius is 17 m (16 m fails too, 17 is the smallest whole-metre step that places all 98), the far band is unchanged. */
+export const X2_NEAR_BAND_M: readonly [number, number] = [3.5, 17];
+export const X2_FAR_BAND_M: readonly [number, number] = [20, 55];
+export const LAYOUT_X2: ReplayLayout = { mult: 2, nearCount: 2 * NEAR_COUNT, nearBand: X2_NEAR_BAND_M, farBand: X2_FAR_BAND_M };
 /** How far ahead of the character `@createliveops` puts a creature (crowd-spawn SPAWN_FRONT_M; repeated here so the generator needs no import of the live tooling). */
 export const FRONT_M = 5;
 const R2_A1 = 0.7548776662466927;
@@ -159,8 +177,8 @@ function fits(c: Candidate, rM: number, placed: readonly { c: Candidate; rM: num
 }
 
 /** Every creature of the replay in placement order (biggest body first, near band before far), each with its stand and spot. Pure and deterministic. */
-export function placeAll(byWcid: Readonly<Record<string, number>>, player: { x: number; y: number }): ReplayPoint[] {
-  const near = nearBandCounts(byWcid);
+export function placeAll(byWcid: Readonly<Record<string, number>>, player: { x: number; y: number }, layout: ReplayLayout = LAYOUT_X1): ReplayPoint[] {
+  const near = nearBandCounts(byWcid, layout.nearCount);
   const slots: { wcid: number; band: 'near' | 'far'; index: number }[] = [];
   for (const [w, count] of Object.entries(byWcid)) {
     const wcid = Number(w);
@@ -174,7 +192,7 @@ export function placeAll(byWcid: Readonly<Record<string, number>>, player: { x: 
   const counter = { near: 0, far: 0 };
   for (const s of queue) {
     const rM = CREATURES[s.wcid].bodyRadiusM;
-    const band = s.band === 'near' ? NEAR_BAND_M : FAR_BAND_M;
+    const band = s.band === 'near' ? layout.nearBand : layout.farBand;
     let taken: Candidate | null = null;
     for (let tries = 0; tries < MAX_CANDIDATES && !taken; tries++) {
       const c = candidateAt(counter[s.band]++, band, player);
@@ -193,25 +211,31 @@ export function spawnEntries(points: readonly ReplayPoint[]): SpawnEntry[] {
   return wcids.map((wcid) => ({ wcid, stands: points.filter((p) => p.wcid === wcid).map((p) => ({ teleloc: p.stand.teleloc, heading: p.stand.heading })) }));
 }
 
-/** The replay scenario, built from the committed capture in `dir`. */
-export function buildMlFightReplay(dir = SCENARIO_DIR): PerfScenario {
+/** The replay scenario, built from the committed capture in `dir` (x1 by default; `layout` LAYOUT_X2 makes the synthetic doubling). */
+export function buildMlFightReplay(dir = SCENARIO_DIR, layout: ReplayLayout = LAYOUT_X1): PerfScenario {
   const cap = loadScenario(CAPTURE_NAME, dir);
   const t = parseTeleport(cap.teleport);
   if (t.cell >>> 16 !== ML_LANDBLOCK) throw new Error(`gen-ml-fight-replay: the capture is in landblock 0x${(t.cell >>> 16).toString(16)}, but the terrain table is for 0x${ML_LANDBLOCK.toString(16)}`);
   if (!cap.population.expect) throw new Error('gen-ml-fight-replay: the capture has no population.expect to replay');
   const expect = cap.population.expect;
-  const points = placeAll(expect.byWcid, { x: t.x, y: t.y });
+  const x2 = layout.mult !== 1;
+  const byWcid = Object.fromEntries(Object.entries(expect.byWcid).map(([w, c]) => [w, c * layout.mult]));
+  const points = placeAll(byWcid, { x: t.x, y: t.y }, layout);
   const near = points.filter((p) => p.band === 'near').length;
+  const bandText = (b: readonly [number, number]): string => `${b[0]}-${b[1]} m`;
+  const notes = x2
+    ? `SYNTHETIC DOUBLING of the ml-fight capture, NOT a capture: the same 7 wcids at 2x the capture's counts (${points.length} creatures), standing on the LOCAL server (realm 1, landblock 0x15B3) around the capture's spot, to price a world-event-scale crowd (about 100 creatures in frame). ${near} within ${bandText(layout.nearBand)} of the player and ${points.length - near} at ${bandText(layout.farBand)}: the near band's outer radius is 17 m instead of ${NEAR_BAND_M[1]} m because the x1 band cannot hold ${layout.nearCount} bodies (16 m fails, 17 m places all ${points.length}); the far band is unchanged. Generated by tools/gen-ml-fight-replay.ts (do not edit by hand) by the same fixed formula as ${REPLAY_NAME}; every other field (teleport, heading, camera, pins, measure) is copied from perf-lab/scenarios/ml-fight.json. population.expect is the capture's counts x2 with the capture's radius and tolerance. These spots are NOT spawnchecked (the spawncheck evidence covers ${REPLAY_NAME} only): the first live run is the check. The pack stands still (prep @attackable off). Natural generator creatures of the same wcids can add extras within 60 m that the crowdId ledger does not count, so do not run it with --settle-population. The crowd has its own ledger (crowdId ${X2_CROWD_ID}), shared with ${X2_COMBAT_NAME}; it is in sets.json as captures only.`
+    : `Replay of the ml-fight capture on the LOCAL server (realm 1, landblock 0x15B3): ${points.length} creatures of ${Object.keys(expect.byWcid).length} wcids, the capture's counts, ${near} within 3.5-15 m of the player and ${points.length - near} at 20-55 m. Generated by tools/gen-ml-fight-replay.ts (do not edit by hand): everything the capture knows (teleport, heading, camera, pins, measure, population.expect) is copied from perf-lab/scenarios/ml-fight.json; the POSITIONS are invented (the capture has counts only) by a fixed formula, see the generator header and perf-lab/ml-fight-replay-notes.md, which also holds the spawncheck evidence. The pack stands still: prep @attackable off makes monsters ignore the character, so this is a standing pack, not an animated fight (no attack animations, spell effects or hit particles). Natural generator creatures of the same wcids (landblock_instance_realm generator 1002922, 17 in the block) can add a few extras within 60 m that the crowdId ledger does not count, so population.expect can overshoot by that many; do not run it with --settle-population. The crowd has its own ledger (crowdId ${REPLAY_CROWD_ID}); it is in sets.json as captures only.`;
   return {
-    schema: 1, name: REPLAY_NAME,
+    schema: 1, name: x2 ? X2_NAME : REPLAY_NAME,
     teleport: cap.teleport, realm: CROWD_REALM, prep: [...CROWD_PREP],
     heading: cap.heading, pitch: cap.pitch, cameraDistance: cap.cameraDistance, preset: cap.preset, tier: { ...cap.tier }, pins: { ...cap.pins },
     population: {
-      mode: 'live', crowdId: REPLAY_CROWD_ID, spawn: spawnEntries(points),
-      expect: { radiusM: expect.radiusM, byWcid: { ...expect.byWcid }, tolerancePct: expect.tolerancePct },
+      mode: 'live', crowdId: x2 ? X2_CROWD_ID : REPLAY_CROWD_ID, spawn: spawnEntries(points),
+      expect: { radiusM: expect.radiusM, byWcid, tolerancePct: expect.tolerancePct },
     },
     measure: { ...cap.measure }, source: { ...SOURCE },
-    notes: `Replay of the ml-fight capture on the LOCAL server (realm 1, landblock 0x15B3): ${points.length} creatures of ${Object.keys(expect.byWcid).length} wcids, the capture's counts, ${near} within 3.5-15 m of the player and ${points.length - near} at 20-55 m. Generated by tools/gen-ml-fight-replay.ts (do not edit by hand): everything the capture knows (teleport, heading, camera, pins, measure, population.expect) is copied from perf-lab/scenarios/ml-fight.json; the POSITIONS are invented (the capture has counts only) by a fixed formula, see the generator header and perf-lab/ml-fight-replay-notes.md, which also holds the spawncheck evidence. The pack stands still: prep @attackable off makes monsters ignore the character, so this is a standing pack, not an animated fight (no attack animations, spell effects or hit particles). Natural generator creatures of the same wcids (landblock_instance_realm generator 1002922, 17 in the block) can add a few extras within 60 m that the crowdId ledger does not count, so population.expect can overshoot by that many; do not run it with --settle-population. The crowd has its own ledger (crowdId ${REPLAY_CROWD_ID}); it is in sets.json as captures only.`,
+    notes,
   };
 }
 
@@ -220,28 +244,31 @@ export function buildMlFightReplay(dir = SCENARIO_DIR): PerfScenario {
  * fields: name, prep (COMBAT_PREP: `@attackable off` for the spawn, `@god` for survival), population.combat (the fight starts after the spawn with `@attackable on`, and the
  * stationarity refusal is replaced by the combat gate), measure.settleMs (COMBAT_SETTLE_MS) and the notes.
  */
-export function buildMlFightReplayCombat(dir = SCENARIO_DIR): PerfScenario {
-  const base = buildMlFightReplay(dir);
+export function buildMlFightReplayCombat(dir = SCENARIO_DIR, layout: ReplayLayout = LAYOUT_X1): PerfScenario {
+  const base = buildMlFightReplay(dir, layout);
+  const x2 = layout.mult !== 1;
+  const baseName = x2 ? X2_NAME : REPLAY_NAME;
+  const combatName = x2 ? X2_COMBAT_NAME : COMBAT_NAME;
   const near = base.population.spawn!.reduce((n, e) => n + (e.stands?.length ?? 0), 0);
   return {
-    ...base, name: COMBAT_NAME, prep: [...COMBAT_PREP],
+    ...base, name: combatName, prep: [...COMBAT_PREP],
     population: { ...base.population, combat: true },
     measure: { ...base.measure, settleMs: Math.max(base.measure.settleMs, COMBAT_SETTLE_MS) },
-    notes: `The ${REPLAY_NAME} crowd (same ${near} creatures at the same spots, same realm, pins, camera and crowdId ledger, so the two cannot both be standing at once) but the pack FIGHTS the character for the whole measurement. Generated by tools/gen-ml-fight-replay.ts (do not edit by hand). prep: @attackable off (the pack is created standing, as for the replay) and @god (survival: level 999, vitals about 94k, defence skills far above a monster's attack skill, so the character survives without acting; the swings mostly read as evades, not damage). After the spawn step goto sends @attackable on and the fight starts; settleMs ${COMBAT_SETTLE_MS} covers the far band's arrival. population.combat replaces perf-ablate's stationarity refusal with the combat gate (creatures within melee range and chat lines appended in every slice). Restore with perf-crowd-restore --crowd ${COMBAT_NAME} --restore (sends @ungod, @attackable on, realm 0). A combat number is NOT comparable with the standing replay: see perf-lab/ml-fight-replay-notes.md.`,
+    notes: `${x2 ? 'SYNTHETIC DOUBLING of the capture, not a capture, and its spots are NOT spawnchecked (the first live run is the check). ' : ''}The ${baseName} crowd (same ${near} creatures at the same spots, same realm, pins, camera and crowdId ledger, so the two cannot both be standing at once) but the pack FIGHTS the character for the whole measurement. Generated by tools/gen-ml-fight-replay.ts (do not edit by hand). prep: @attackable off (the pack is created standing, as for the replay) and @god (survival: level 999, vitals about 94k, defence skills far above a monster's attack skill, so the character survives without acting; the swings mostly read as evades, not damage). After the spawn step goto sends @attackable on and the fight starts; settleMs ${COMBAT_SETTLE_MS} covers the far band's arrival. population.combat replaces perf-ablate's stationarity refusal with the combat gate (creatures within melee range and chat lines appended in every slice). Restore with perf-crowd-restore --crowd ${combatName} --restore (sends @ungod, @attackable on, realm 0). A combat number is NOT comparable with the standing replay: see perf-lab/ml-fight-replay-notes.md.`,
   };
 }
 
 /** The canonical file text of the combat variant (validated by parsing it back). */
-export function mlFightReplayCombatFile(dir = SCENARIO_DIR): string {
-  const s = buildMlFightReplayCombat(dir);
+export function mlFightReplayCombatFile(dir = SCENARIO_DIR, layout: ReplayLayout = LAYOUT_X1): string {
+  const s = buildMlFightReplayCombat(dir, layout);
   const text = serializeScenario(s);
   parseScenario(text, `${s.name} (generated)`);
   return text;
 }
 
 /** The canonical file text (validated by parsing it back). */
-export function mlFightReplayFile(dir = SCENARIO_DIR): string {
-  const s = buildMlFightReplay(dir);
+export function mlFightReplayFile(dir = SCENARIO_DIR, layout: ReplayLayout = LAYOUT_X1): string {
+  const s = buildMlFightReplay(dir, layout);
   const text = serializeScenario(s);
   parseScenario(text, `${s.name} (generated)`);
   return text;
@@ -259,6 +286,8 @@ function main(): number {
   const files: Array<{ name: string; text: string }> = [
     { name: REPLAY_NAME, text: mlFightReplayFile() },
     { name: COMBAT_NAME, text: mlFightReplayCombatFile() },
+    { name: X2_NAME, text: mlFightReplayFile(SCENARIO_DIR, LAYOUT_X2) },
+    { name: X2_COMBAT_NAME, text: mlFightReplayCombatFile(SCENARIO_DIR, LAYOUT_X2) },
   ];
   if (process.argv.includes('--probes')) {
     const cap = loadScenario(CAPTURE_NAME);

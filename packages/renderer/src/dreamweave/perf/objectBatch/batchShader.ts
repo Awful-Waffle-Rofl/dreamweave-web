@@ -101,3 +101,27 @@ export function createBatchMaterial(rep: THREE.Material, uniforms: BatchUniforms
   clone.needsUpdate = true;
   return { material: clone, sameProgram };
 }
+
+/**
+ * The batch material for a material-keyed class (the cut-out batch, perf/cutoutBatch.ts): a clone of the part's shared Lambert
+ * `object` material wearing the same retail patch, with NOTHING swapped in. It keeps the original's `map` Texture object, so:
+ *   - the per-draw Material.prototype hook (MaterialFactory) reads the same texture for the alpha-test ref (100/255 for a
+ *     paletted texture; a 1x1 placeholder would give the 200/255 DDS ref) and syncs the same coverage mips (foliage/mipCoverage.ts);
+ *   - the clip list's userData tags travel with Material.clone(), so the foliage alpha-to-coverage sync drives the clone's
+ *     alphaToCoverage, blendDst and DW_A2C_CENTERED define exactly as it drives the original's.
+ * The only program difference is three's own USE_BATCHING. `sameProgram` is false when the clone's program key differs from the
+ * original's (a patch the clone did not inherit): the class is then refused.
+ */
+export function createMaterialBatchMaterial(rep: THREE.Material): BatchMaterial {
+  const clone = rep.clone() as THREE.MeshLambertMaterial & { defines?: Record<string, unknown> };
+  clone.userData = { ...rep.userData };
+  // Material.copy does not carry `defines` (MeshLambertMaterial has none of its own): the original's go along, so a define set on
+  // it (the foliage sync's DW_A2C_CENTERED) is in the clone's program too until the clone's own per-draw sync takes over.
+  const repDefines = (rep as THREE.Material & { defines?: Record<string, unknown> }).defines;
+  if (repDefines) clone.defines = { ...repDefines };
+  applyRetailLighting(clone, 'object');
+  const sameProgram = clone.customProgramCacheKey() === rep.customProgramCacheKey()
+    && (clone as THREE.MeshLambertMaterial).map === (rep as THREE.MeshLambertMaterial).map;
+  clone.needsUpdate = true;
+  return { material: clone, sameProgram };
+}
