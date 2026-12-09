@@ -40,7 +40,7 @@ import { DEFAULT_PORTS, EXIT_PREFLIGHT_ERROR, EXIT_PREFLIGHT_SKIP, idleOverrideP
 import { MIN_SESSIONS_PER_ARM } from './lib/perf-stats.ts';
 import { formatRenderer, readRenderer, rendererChanges, type RendererRecord } from './lib/perf-renderer.ts';
 import { settleAndGate, type Fingerprint, type SettleGateResult } from './lib/population.ts';
-import { CrowdSpawnError, CrowdTargetError, assertLocalCrowdTarget, cleanupCrowdIfAny, judgeStationarity, scenarioOrigin, snapshotCrowdTask, type CrowdSnapshot, type StationarityVerdict } from './lib/crowd-spawn.ts';
+import { CrowdSpawnError, CrowdTargetError, assertLocalCrowdTarget, cleanupCrowdIfAny, judgeStationarity, describeEmptySpots, maxMissingPlanned, scenarioOrigin, snapshotCrowdTask, type CrowdSnapshot, type StationarityVerdict } from './lib/crowd-spawn.ts';
 import { COMBAT_ENGAGE_M, judgeCombat, probeCombat, type CombatVerdict } from './lib/combat-gate.ts';
 import { CHAT_METER } from './lib/ablations.ts';
 import { gotoScenarioTask, needsLocalOnly, loadScenario, readPinsTask, type GotoResult, type PerfPage, type PerfScenario, type PinCheck, type PinReport } from './lib/perf-scenario.ts';
@@ -312,7 +312,7 @@ async function sessionBody(opts: AblateOptions, deps: PerfAblateDeps, scenario: 
     throw e;
   }
   const { arrived, report } = went;
-  if (!arrived || !report) { deps.log(`[perf-ablate] ${scenario.name}: ${went.realmError ? `the realm could not be entered: ${went.realmError}` : 'the teleport never reached its target cell and position'}`); return { result: null, exitCode: EXIT_REFUSED }; }
+  if (!arrived || !report) { deps.log(`[perf-ablate] ${scenario.name}: ${went.refusal ?? (went.realmError ? `the realm could not be entered: ${went.realmError}` : 'the teleport never reached its target cell and position')}`); return { result: null, exitCode: EXIT_REFUSED }; }
   for (const c of report.checks.filter((x) => !x.ok)) deps.log(`[perf-ablate] pin FAIL ${c.pin}: want ${JSON.stringify(c.want)} got ${JSON.stringify(c.got)}`);
   if (!report.held) { deps.log(`[perf-ablate] ${scenario.name}: a pin did not hold`); return { result: null, exitCode: EXIT_REFUSED }; }
   // Read again now that the teleport, the pins and the tier settle are done: the canvas size and pixel ratio can change with them (the tier rows, a resize).
@@ -330,6 +330,8 @@ async function sessionBody(opts: AblateOptions, deps: PerfAblateDeps, scenario: 
   }
   const crowdStart = deps.crowdSnapshot ? await deps.crowdSnapshot(session.page, scenario) : null;
   const combatRun = scenario.population?.combat === true;
+  // A tolerated shortfall of the density crowd (maxMissingPlanned): which planned spots were empty, so the number can be read with it.
+  if (crowdStart?.planned !== undefined && crowdStart.members.length < crowdStart.planned) deps.log(`[perf-ablate] ${scenario.name}: ${crowdStart.members.length} of the ${crowdStart.planned} planned creatures found (${crowdStart.planned - crowdStart.members.length} missing, at most ${maxMissingPlanned(crowdStart.planned)} tolerated). Empty spots: ${describeEmptySpots(crowdStart.emptySpots ?? [])}`);
   if (crowdStart) deps.log(combatRun
     ? `[perf-ablate] COMBAT scenario: the stationarity refusal is off, the combat gate is armed (${crowdStart.members.length} member(s), engaged = within ${COMBAT_ENGAGE_M} m of the character, read at the end of every slice)`
     : `[perf-ablate] crowd stationarity gate armed: ${crowdStart.members.length} member(s), position hash ${crowdStart.posHash}`);

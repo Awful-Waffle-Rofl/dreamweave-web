@@ -525,6 +525,34 @@ describe('density combat: goto starts the fight after the arrival, restore undoe
       expect(snap.members.length).toBeLessThan(50);
       });
     });
+    const dropFirst = (r: ReturnType<typeof fightWorld>['r'], drop: number): void => {
+      const evaluate = r.page.evaluate;
+      r.page.evaluate = async (js: string) => { const v = await evaluate(js); return js === readPopulationJs() ? { center: null, objects: (v as any).objects.slice(drop) } : v; };
+    };
+    it('the tolerated shortfall at the boundary (100 planned: 3 missing proceeds with the empty spots logged, 4 refuses with its own text; 50 planned: 1 proceeds, 2 refuses)', async () => {
+      await withMarker(async () => {
+        expect(loadScenario('ml-density-100-combat').teleport).toBe(dc().teleport);
+        const run = async (n: number, drop: number) => {
+          const s = loadScenario(`ml-density-${n}-combat`);
+          const { r } = fightWorld(s);
+          dropFirst(r, drop);
+          const logs: string[] = [];
+          const g = await gotoScenarioTask(r.page, s, { log: (m) => logs.push(m) });
+          return { g, logs, calls: out(r.calls) };
+        };
+        const ok3 = await run(100, 3);
+        expect(ok3.g.arrived).toBe(true);
+        expect(ok3.calls).toContain('@attackable on');
+        expect(ok3.logs.join('\n')).toMatch(/97 of the 100 planned creatures found, 3 missing \(tolerated, at most 3\).*#0 wcid \d+ at \(.*#1 .*#2 /);
+        const bad4 = await run(100, 4);
+        expect(bad4.g.arrived).toBe(false);
+        expect(bad4.g.refusal).toMatch(/only 96 of the 100 planned creatures stand on their spots \(4 missing, at most 3 are tolerated\).*empty: #0 /);
+        expect(bad4.g.realmError).toBeUndefined();
+        expect(bad4.calls).not.toContain('@attackable on');
+        expect((await run(50, 1)).g.arrived).toBe(true);
+        expect((await run(50, 2)).g.arrived).toBe(false);
+      });
+    });
     it('a pre-fight read that finds fewer than the planned creatures refuses the run BEFORE the fight starts (no @attackable on)', async () => {
       await withMarker(async () => {
       const s = dc();
@@ -533,9 +561,20 @@ describe('density combat: goto starts the fight after the arrival, restore undoe
       r.page.evaluate = async (js: string) => { const v = await evaluate(js); return js === readPopulationJs() ? { center: null, objects: (v as any).objects.slice(5) } : v; };
       const g = await gotoScenarioTask(r.page, s, { log: () => undefined });
       expect(g.arrived).toBe(false);
-      expect(g.realmError).toMatch(/pre-fight crowd read: only 45 of the 50 planned/);
+      expect(g.refusal).toMatch(/pre-fight crowd read: only 45 of the 50 planned/);
+      expect(g.realmError).toBeUndefined();
       expect(out(r.calls)).not.toContain('@attackable on');
       });
+    });
+  });
+  it('a marker-only --restore (no --crowd, nothing in the scenario list) after a density combat run leaves the realm FIRST: @telerealm 0, @ungod, @attackable on', async () => {
+    await withMarker(async (marker) => {
+      writeFileSync(marker, 'GOD OWED since test\n');
+      const r = realmWorld({ start: 105, lagWaits: 1 });
+      const deps = { goto: async () => ({ arrived: true }), cleanup: async () => ({ remaining: 0 }), sweep: async () => ({ remaining: 0 }), log: () => undefined, err: () => undefined };
+      expect(await restoreSession(r.page, { crowds: [], sweep: false, restore: true, home: 'town-noon' }, [], null, deps)).toBe(0);
+      expect(out(r.calls)).toEqual(['@telerealm 0', '@ungod', '@attackable on']);
+      expect(existsSync(marker)).toBe(false);
     });
   });
   it('the standing density scenario never sends @attackable on or @god (only the reload prep and the realm)', async () => {
@@ -1419,12 +1458,12 @@ describe('ml-fight-replay-combat (the same pack, fighting: population.combat, to
     await gotoScenarioTask(page2, loadScenario('crowd-npcs'), { spawn: async () => undefined });
     expect(plain.some((j) => j.includes('@attackable on'))).toBe(false);
   });
-  it('perf-crowd-restore --restore sends @ungod BEFORE @attackable on and @telerealm 0 when a combat scenario is in the list, and exactly the old commands when none is', async () => {
+  it('perf-crowd-restore --restore leaves the realm, then sends @ungod and @attackable on when a combat scenario is in the list, and exactly the old commands when none is', async () => {
     const r = realmWorld({ start: 1, lagWaits: 1 });
     const noRestoreDeps = { goto: async () => ({ arrived: true }), cleanup: async () => ({ remaining: 0 }), sweep: async () => ({ remaining: 0 }), log: () => undefined, err: () => undefined };
     const o = { crowds: ['ml-fight-replay-combat'], sweep: false, restore: true, home: 'town-noon' };
     expect(await restoreSession(r.page, o, [combat()], null, noRestoreDeps)).toBe(0);
-    expect(sends(r.calls).filter((c) => c !== '@realm')).toEqual(['@ungod', '@attackable on', '@telerealm 0']);
+    expect(sends(r.calls).filter((c) => c !== '@realm')).toEqual(['@telerealm 0', '@ungod', '@attackable on']);
     const r2 = realmWorld({ start: 1, lagWaits: 1 });
     expect(await restoreSession(r2.page, { ...o, crowds: ['ml-fight-replay'] }, [replay()], null, noRestoreDeps)).toBe(0);
     expect(sends(r2.calls).filter((c) => c !== '@realm')).toEqual(['@attackable on', '@telerealm 0']);
@@ -1499,7 +1538,7 @@ describe('ml-fight-replay-combat (the same pack, fighting: population.combat, to
       await withGodMarker(async (marker) => {
         const r = realmWorld({ start: 1, lagWaits: 1 });
         expect(await restoreSession(r.page, restoreOpts('ml-fight-replay'), [replay()], null, noRestoreDeps)).toBe(0);
-        expect(out(r.calls)).toEqual(['@ungod', '@attackable on', '@telerealm 0']);
+        expect(out(r.calls)).toEqual(['@telerealm 0', '@ungod', '@attackable on']);
         expect(existsSync(marker)).toBe(false);
       });
     });
@@ -1508,7 +1547,7 @@ describe('ml-fight-replay-combat (the same pack, fighting: population.combat, to
         const r = realmWorld({ start: 1, ignoreTelerealm: true });
         let t = 0;
         expect(await restoreSession(r.page, restoreOpts('ml-fight-replay'), [replay()], null, { ...noRestoreDeps, realm: { switchTimeoutMs: 6000, now: () => (t += 3000) } })).toBe(3);
-        expect(out(r.calls)).toContain('@ungod');
+        expect(out(r.calls)).not.toContain('@ungod'); // the realm never confirmed, so the character stays god (never mortal amid the pack) and the debt stays
         expect(existsSync(marker)).toBe(true);
       });
     });

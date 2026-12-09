@@ -715,7 +715,21 @@ export interface CrowdSnapshot {
   posHash: string;
   /** Only for a density scenario (population.fixed): how many creatures the plan lists. A snapshot that found fewer is judged not stationary (the realm is not the one the plan describes). */
   planned?: number;
+  /** Only for a density scenario: the planned spots no creature of the right wcid stands on (index into the plan, wcid, world x / z): what a tolerated shortfall was. */
+  emptySpots?: EmptySpot[];
 }
+
+/** A planned density spot with nobody on it. */
+export interface EmptySpot { index: number; wcid: number; x: number; z: number }
+
+/**
+ * How many planned density creatures may be missing without invalidating a run (owner ruling 2026-12-09: about 2 percent missing is the world content's own state, not a broken run):
+ * max(1, floor(3 percent of the plan)): 1 for 50, 3 for 100 and 120. More than that refuses (the realm is not the one the plan describes).
+ */
+export function maxMissingPlanned(planned: number): number { return Math.max(1, Math.floor(planned * 0.03)); }
+
+/** `index (wcid W at x, z)` for a log line. */
+export function describeEmptySpots(spots: readonly EmptySpot[]): string { return spots.map((e) => `#${e.index} wcid ${e.wcid} at (${e.x.toFixed(2)}, ${e.z.toFixed(2)})`).join('; '); }
 
 export interface StationarityVerdict {
   stationary: boolean;
@@ -731,6 +745,10 @@ export interface StationarityVerdict {
   missing: number[];
   added: number[];
   maxMoveM: number;
+  /** Density scenarios: how many of the plan's creatures were found at the start and how many the plan lists (found < planned is a tolerated shortfall, see maxMissingPlanned), and the empty spots. */
+  found?: number;
+  planned?: number;
+  emptySpots?: EmptySpot[];
   reasons: string[];
 }
 
@@ -764,13 +782,14 @@ export function judgeStationarity(start: CrowdSnapshot, end: CrowdSnapshot, tolM
   moved.sort((x, y) => y.distM - x.distM);
   const reasons: string[] = [];
   if (start.members.length === 0) reasons.push('the crowd was empty at the start (nothing to judge)');
-  else if (start.planned !== undefined && start.members.length < start.planned) reasons.push(`only ${start.members.length} of the ${start.planned} planned density creatures were found at the start (is the density realm loaded?)`);
+  else if (start.planned !== undefined && start.planned - start.members.length > maxMissingPlanned(start.planned)) reasons.push(`only ${start.members.length} of the ${start.planned} planned density creatures were found at the start, more than the ${maxMissingPlanned(start.planned)} missing that are tolerated (is the density realm loaded?)`);
   if (moved.length) reasons.push(`${moved.length} member(s) moved more than ${tolM} m (largest ${moved[0].distM.toFixed(2)} m, guid 0x${moved[0].guid.toString(16)})`);
   if (missing.length) reasons.push(`${missing.length} member(s) gone since the start`);
   if (added.length) reasons.push(`${added.length} member(s) appeared since the start`);
   return {
     stationary: reasons.length === 0, startCount: start.members.length, endCount: end.members.length, startHash: start.posHash, endHash: end.posHash,
-    hashesEqual: start.posHash === end.posHash, moved, missing, added, maxMoveM, reasons,
+    hashesEqual: start.posHash === end.posHash, moved, missing, added, maxMoveM,
+    ...(start.planned !== undefined ? { found: start.members.length, planned: start.planned, emptySpots: start.emptySpots ?? [] } : {}), reasons,
   };
 }
 
@@ -783,7 +802,10 @@ export const hasFixedCrowd = (s: { population: { fixed?: unknown[] } }): boolean
  * NEAREST object of its wcid within NEW_OBJECT_MATCH_M, one object per spot: all (spot, object) pairs of one wcid are sorted by distance and taken greedily, so a density creature
  * standing on its spot always beats a natural one a few metres off. Spots with no object in reach match nothing (the snapshot's `planned` then exceeds its members). Pure.
  */
-export function fixedCrowdMembers(s: Pick<PerfScenario, 'teleport' | 'heading' | 'population'>, objects: readonly PopObject[]): PopObject[] {
+export function fixedCrowdMembers(s: Pick<PerfScenario, 'teleport' | 'heading' | 'population'>, objects: readonly PopObject[]): PopObject[] { return fixedCrowdMatch(s, objects).members; }
+
+/** fixedCrowdMembers plus the planned spots nobody was matched to. Pure. */
+export function fixedCrowdMatch(s: Pick<PerfScenario, 'teleport' | 'heading' | 'population'>, objects: readonly PopObject[]): { members: PopObject[]; empty: EmptySpot[] } {
   const spots = planSpawns({ teleport: s.teleport, heading: s.heading, population: { ...s.population, spawn: s.population.fixed } });
   const pairs: { spot: number; obj: number; d: number }[] = [];
   spots.forEach((sp, i) => objects.forEach((o, j) => {
@@ -800,15 +822,16 @@ export function fixedCrowdMembers(s: Pick<PerfScenario, 'teleport' | 'heading' |
     const o = objects[p.obj];
     out.push({ guid: o.guid >>> 0, wcid: o.wcid, x: o.x, z: o.z });
   }
-  return out;
+  const empty = spots.flatMap((sp, i) => (spotDone.has(i) ? [] : [{ index: i, wcid: sp.wcid, x: sp.wx, z: sp.wz }]));
+  return { members: out, empty };
 }
 
 /** The density crowd of `s` in `objects` as a snapshot (members by planned position, `planned` = the plan's size). Pure. */
 export function fixedCrowdSnapshotOf(s: Pick<PerfScenario, 'teleport' | 'heading' | 'population'>, objects: readonly PopObject[]): CrowdSnapshot {
-  const members = fixedCrowdMembers(s, objects);
+  const { members, empty } = fixedCrowdMatch(s, objects);
   const o = scenarioOrigin(s);
   const planned = (s.population.fixed ?? []).reduce((n, e) => n + (e.offsets?.length ?? 0), 0);
-  return { members, posHash: fingerprint(members, { x: o.wx, z: o.wz }, Number.POSITIVE_INFINITY).posHash, planned };
+  return { members, posHash: fingerprint(members, { x: o.wx, z: o.wz }, Number.POSITIVE_INFINITY).posHash, planned, emptySpots: empty };
 }
 
 /**
@@ -817,7 +840,8 @@ export function fixedCrowdSnapshotOf(s: Pick<PerfScenario, 'teleport' | 'heading
  * and resets it first, so a scenario object reused by a second run starts over. A natural creature of the same wcid that wanders onto a vacated spot is never a member: only seeded guids count.
  */
 const fixedCombatGuids = new WeakMap<object, Set<number>>();
-export function resetFixedCrowdMemory(s: object): void { fixedCombatGuids.delete(s); }
+const fixedCombatEmpty = new WeakMap<object, EmptySpot[]>();
+export function resetFixedCrowdMemory(s: object): void { fixedCombatGuids.delete(s); fixedCombatEmpty.delete(s); }
 
 /** Seed (after a reset) the combat member set from `objects`, read BEFORE the fight: the planned spot within FIXED_MATCH_M -> guid. Returns the pre-fight snapshot. */
 export function seedFixedCrowdMemory(s: PerfScenario, objects: readonly PopObject[]): CrowdSnapshot {
@@ -830,10 +854,10 @@ export function fixedSnapshotFor(s: PerfScenario, objects: readonly PopObject[])
   const first = fixedCrowdSnapshotOf(s, objects);
   if (s.population.combat !== true) return first;
   const known = fixedCombatGuids.get(s);
-  if (!known) { fixedCombatGuids.set(s, new Set(first.members.map((m) => m.guid >>> 0))); return first; }
+  if (!known) { fixedCombatGuids.set(s, new Set(first.members.map((m) => m.guid >>> 0))); fixedCombatEmpty.set(s, first.emptySpots ?? []); return first; }
   const members = objects.filter((o) => known.has(o.guid >>> 0)).map((o) => ({ guid: o.guid >>> 0, wcid: o.wcid, x: o.x, z: o.z }));
   const org = scenarioOrigin(s);
-  return { members, posHash: fingerprint(members, { x: org.wx, z: org.wz }, Number.POSITIVE_INFINITY).posHash, planned: first.planned };
+  return { members, posHash: fingerprint(members, { x: org.wx, z: org.wz }, Number.POSITIVE_INFINITY).posHash, planned: first.planned, emptySpots: fixedCombatEmpty.get(s) ?? [] };
 }
 
 /** Read the crowd now: the scenario's ledger members the client holds (page task), or the density creatures at their planned spots (population.fixed). Null for a scenario with neither. */

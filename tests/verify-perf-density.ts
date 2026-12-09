@@ -11,8 +11,8 @@ import {
   densityScenarioFile, densitySql, mlFightReplayFile, scaledByWcid,
 } from '../tools/gen-ml-fight-replay.ts';
 import { SCENARIO_DIR, loadScenario, loadSet, needsLocalOnly, parseTeleport, quatForCompass, validateScenario, type PerfScenario } from '../tools/lib/perf-scenario.ts';
-import { COMBAT_PREP, judgeCombat } from '../tools/lib/combat-gate.ts';
-import { fixedSnapshotFor, resetFixedCrowdMemory, FIXED_MATCH_M, NEW_OBJECT_MATCH_M, crowdSnapshotOf, fixedCrowdMembers, fixedCrowdSnapshotOf, hasCrowd, hasFixedCrowd, judgeStationarity, planSpawns, scenarioOrigin } from '../tools/lib/crowd-spawn.ts';
+import { COMBAT_PREP, combatMaxMissing, judgeCombat } from '../tools/lib/combat-gate.ts';
+import { maxMissingPlanned, fixedSnapshotFor, resetFixedCrowdMemory, FIXED_MATCH_M, NEW_OBJECT_MATCH_M, crowdSnapshotOf, fixedCrowdMembers, fixedCrowdSnapshotOf, hasCrowd, hasFixedCrowd, judgeStationarity, planSpawns, scenarioOrigin } from '../tools/lib/crowd-spawn.ts';
 import { groundZ } from '../tools/lib/ml-fight-terrain.ts';
 import type { PopObject } from '../tools/lib/population.ts';
 
@@ -254,15 +254,16 @@ describe('the stationarity gate on a density crowd (fixedCrowdMembers)', () => {
     expect(judgeStationarity(snap, snap).reasons.join(' ')).toMatch(/only 28 of the 30 planned/);
   });
   it('a missing density creature is NOT filled by a natural same-wcid creature 4 m away: the planned count is short and the gate fails (reviewer F2)', () => {
-    const objs = placed().slice(1); // creature 0 never loaded
+    const objs = placed().slice(2); // creatures 0 and 1 never loaded: 2 missing of 30, more than the 1 that is tolerated (max(1, floor(3 percent)))
     const natural: PopObject = { guid: 0x80003000, wcid: spots[0].wcid, x: spots[0].wx + 4, z: spots[0].wz };
     const snap = fixedCrowdSnapshotOf(d, [...objs, natural]);
     expect(FIXED_MATCH_M).toBe(1);
-    expect(snap.members).toHaveLength(29);
+    expect(snap.members).toHaveLength(28);
     expect(snap.planned).toBe(30);
+    expect(snap.emptySpots!.map((e) => e.index)).toEqual([0, 1]);
     const v = judgeStationarity(snap, snap);
     expect(v.stationary).toBe(false);
-    expect(v.reasons.join(' ')).toMatch(/only 29 of the 30 planned/);
+    expect(v.reasons.join(' ')).toMatch(/only 28 of the 30 planned/);
     // with the old 6 m radius the natural creature would have filled the empty spot (the mutation this test exists to catch)
     expect(Math.hypot(natural.x - spots[0].wx, natural.z - spots[0].wz)).toBeLessThanOrEqual(NEW_OBJECT_MATCH_M);
   });
@@ -462,15 +463,63 @@ describe('the density combat scenarios (ml-density-<N>-combat, N = 50, 100, 120)
       resetFixedCrowdMemory(d);
       expect(fixedSnapshotFor(d, walked()).members).toHaveLength(0); // matched by spot again, and the pack is not on its spots
     });
-    it('judgeCombat on a fixed pack: 50 found at the start (= expect total) and engaged >= 5 in every slice passes; 49 found at the start fails on the planned size', () => {
+    it('judgeCombat on a fixed pack: 50 found at the start (= expect total) and engaged >= 5 in every slice passes; 49 found is a tolerated shortfall, 48 fails on the planned size', () => {
       const total = Object.values(d.population.expect!.byWcid).reduce((a, b) => a + b, 0);
       expect(total).toBe(50);
       const rec = (engaged: number) => ({ step: { kind: 'base', ablation: null }, probe: { members: 50, engaged, nearestM: 1 }, meters: { 'chat-append': { lines: 9 } } }) as any;
       expect(judgeCombat([rec(8), rec(9)], { startCount: 50, endCount: 50, missing: [], maxMoveM: 9 }, 4, total).ok).toBe(true);
       const short = judgeCombat([rec(8)], { startCount: 49, endCount: 49, missing: [], maxMoveM: 9 }, 4, total);
-      expect(short.ok).toBe(false);
-      expect(short.reasons.join(' ')).toMatch(/49 member\(s\) at the start, the scenario expects 50/);
+      expect(short.ok).toBe(true); // 1 missing of 50 is tolerated (max(1, floor(3 percent)) = 1)
+      expect(short.found).toBe(49); expect(short.planned).toBe(50);
+      const tooShort = judgeCombat([rec(8)], { startCount: 48, endCount: 48, missing: [], maxMoveM: 9 }, 4, total);
+      expect(tooShort.ok).toBe(false);
+      expect(tooShort.reasons.join(' ')).toMatch(/48 member\(s\) at the start, the scenario expects 50/);
       expect(judgeCombat([rec(2)], { startCount: 50, endCount: 50, missing: [], maxMoveM: 9 }, 4, total).ok).toBe(false);
     });
+  });
+});
+
+describe('the tolerated shortfall of density creatures (owner ruling 2026-12-09: max(1, floor(3 percent)) missing is not an invalid run)', () => {
+  it('maxMissingPlanned: 1 for 30 and 50, 3 for 100 and 120; the combat gate has the same numbers', () => {
+    expect([30, 50, 100, 120].map(maxMissingPlanned)).toEqual([1, 1, 3, 3]);
+    expect([30, 50, 100, 120].map(combatMaxMissing)).toEqual([1, 1, 3, 3]);
+  });
+  const sc = (n: number): PerfScenario => loadScenario(`ml-density-${n}`);
+  const world = (s: PerfScenario, drop: number): { objs: PopObject[]; planned: number } => {
+    const sp = planSpawns({ teleport: s.teleport, heading: s.heading, population: { ...s.population, spawn: s.population.fixed } });
+    return { objs: sp.slice(drop).map((p, i) => ({ guid: 0x715b3000 + drop + i, wcid: p.wcid, x: p.wx, z: p.wz })), planned: sp.length };
+  };
+  it('the standing stationarity gate at the boundary: 100 planned, 3 missing passes (found/planned and the empty spot indices recorded), 4 missing refuses', () => {
+    const s = sc(100);
+    const ok = fixedCrowdSnapshotOf(s, world(s, 3).objs);
+    expect(ok.planned).toBe(100);
+    const v = judgeStationarity(ok, ok);
+    expect(v.stationary).toBe(true);
+    expect([v.found, v.planned]).toEqual([97, 100]);
+    expect(v.emptySpots!.map((e) => e.index)).toEqual([0, 1, 2]);
+    expect(v.emptySpots![0]).toMatchObject({ index: 0, wcid: expect.any(Number), x: expect.any(Number), z: expect.any(Number) });
+    const bad = fixedCrowdSnapshotOf(s, world(s, 4).objs);
+    const w = judgeStationarity(bad, bad);
+    expect(w.stationary).toBe(false);
+    expect(w.reasons.join(' ')).toMatch(/only 96 of the 100 planned.*more than the 3 missing/);
+  });
+  it('50 planned: 1 missing passes, 2 refuse (floor(3 percent) is 1)', () => {
+    const s = sc(50);
+    const one = fixedCrowdSnapshotOf(s, world(s, 1).objs), two = fixedCrowdSnapshotOf(s, world(s, 2).objs);
+    expect(judgeStationarity(one, one).stationary).toBe(true);
+    expect(judgeStationarity(two, two).stationary).toBe(false);
+  });
+  it('a scenario that lists no density plan records no found/planned (ablate.json of a spawn crowd is unchanged)', () => {
+    const v = judgeStationarity({ members: [{ guid: 1, wcid: 1, x: 0, z: 0 }], posHash: 'a' }, { members: [{ guid: 1, wcid: 1, x: 0, z: 0 }], posHash: 'a' });
+    expect('found' in v).toBe(false);
+  });
+  it('the combat verdict at the boundary: 120 expected, 117 found passes and records 117/120, 116 refuses', () => {
+    const rec = (e: number) => ({ step: { kind: 'base', ablation: null }, probe: { members: 117, engaged: e, nearestM: 1 }, meters: { 'chat-append': { lines: 9 } } }) as any;
+    const ok = judgeCombat([rec(8)], { startCount: 117, endCount: 117, missing: [], maxMoveM: 5 }, 4, 120);
+    expect(ok.ok).toBe(true); expect([ok.found, ok.planned]).toEqual([117, 120]);
+    const bad = judgeCombat([rec(8)], { startCount: 116, endCount: 116, missing: [], maxMoveM: 5 }, 4, 120);
+    expect(bad.ok).toBe(false);
+    expect(bad.reasons.join(' ')).toMatch(/116 member\(s\) at the start, the scenario expects 120 \(at most 3 missing/);
+    expect(judgeCombat([rec(8)], { startCount: 121, endCount: 121, missing: [], maxMoveM: 5 }, 4, 120).ok).toBe(false); // more than planned is not a shortfall
   });
 });

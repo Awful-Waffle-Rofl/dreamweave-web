@@ -1414,11 +1414,15 @@ describe('perf-ablate CLI', () => {
       const r = await runAblate(opts(), empty.d);
       expect(r.exitCode).toBe(EXIT_REFUSED);
       expect(r.result!.combat!.reasons.join('\n')).toMatch(/the crowd was empty at the start/);
-      const sized = { ...combatScenario, population: { ...(combatScenario as any).population, expect: { radiusM: 60, byWcid: { '1': 4, '2': 3 }, tolerancePct: 0 } } } as unknown as PerfScenario; // expects 7, has 6
+      const sized = { ...combatScenario, population: { ...(combatScenario as any).population, expect: { radiusM: 60, byWcid: { '1': 4, '2': 3 }, tolerancePct: 0 } } } as unknown as PerfScenario; // expects 7: 1 missing is tolerated, 2 are not
       const w2 = createFakeWorld(FIGHTING);
-      const r2 = await runAblate(opts(), withCombat(w2, [crowdSnap(pack(6, 2))], { loadScenario: () => sized }).d);
+      const r2 = await runAblate(opts(), withCombat(w2, [crowdSnap(pack(5, 2))], { loadScenario: () => sized }).d);
       expect(r2.exitCode).toBe(EXIT_REFUSED);
-      expect(r2.result!.combat!.reasons.join('\n')).toMatch(/the crowd had 6 member\(s\) at the start, the scenario expects 7/);
+      expect(r2.result!.combat!.reasons.join('\n')).toMatch(/the crowd had 5 member\(s\) at the start, the scenario expects 7/);
+      const w2b = createFakeWorld(FIGHTING);
+      const r2b = await runAblate(opts(), withCombat(w2b, [crowdSnap(pack(6, 2))], { loadScenario: () => sized }).d);
+      expect(r2b.exitCode).toBe(0);
+      expect([r2b.result!.combat!.found, r2b.result!.combat!.planned]).toEqual([6, 7]);
       const w3 = createFakeWorld(FIGHTING);
       const ok = await runAblate(opts(), withCombat(w3, [crowdSnap(pack(7, 2))], { loadScenario: () => sized }).d);
       expect(ok.exitCode).toBe(0);

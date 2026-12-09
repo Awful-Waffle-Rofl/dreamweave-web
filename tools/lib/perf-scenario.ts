@@ -710,6 +710,8 @@ export interface GotoResult {
   arrived: boolean; report: PinReport | null;
   /** Why the run stopped before the teleport: the scenario's realm could not be entered or confirmed (arrived is false, nothing past the realm switch ran). */
   realmError?: string;
+  /** Why the run was refused after the arrival, before the fight (a density combat scenario whose pre-fight crowd read found too few creatures). arrived is false. */
+  refusal?: string;
 }
 
 /**
@@ -839,11 +841,14 @@ async function gotoScenarioInner(
     const cs = await import('./crowd-spawn.ts');
     const { readPopulationTask } = await import('./population.ts');
     let seeded = cs.seedFixedCrowdMemory(s, (await readPopulationTask(page)).objects);
-    for (let waited = 0; seeded.members.length < (seeded.planned ?? 0) && waited < FIXED_SEED_WAIT_MS; waited += 1000) {
+    const tol = cs.maxMissingPlanned(seeded.planned ?? 0);
+    for (let waited = 0; (seeded.planned ?? 0) - seeded.members.length > 0 && waited < FIXED_SEED_WAIT_MS; waited += 1000) {
       await page.waitForTimeout(1000);
       seeded = cs.seedFixedCrowdMemory(s, (await readPopulationTask(page)).objects);
     }
-    if (seeded.members.length < (seeded.planned ?? 0)) return { arrived: false, report: null, realmError: `pre-fight crowd read: only ${seeded.members.length} of the ${seeded.planned} planned creatures stand on their spots, the fight was not started` };
+    const missing = (seeded.planned ?? 0) - seeded.members.length;
+    if (missing > tol) return { arrived: false, report: null, refusal: `pre-fight crowd read: only ${seeded.members.length} of the ${seeded.planned} planned creatures stand on their spots (${missing} missing, at most ${tol} are tolerated), the fight was not started (empty: ${cs.describeEmptySpots(seeded.emptySpots ?? [])})` };
+    if (missing > 0) (opts.log ?? ((m: string) => console.log(`[perf-scenario] ${m}`)))(`pre-fight crowd read: ${seeded.members.length} of the ${seeded.planned} planned creatures found, ${missing} missing (tolerated, at most ${tol}); proceeding with the ${seeded.members.length} found. Empty spots: ${cs.describeEmptySpots(seeded.emptySpots ?? [])}`);
     await runPrepTask(page, (await import('./combat-gate.ts')).COMBAT_START);
   }
   const applied = (await page.evaluate(applyPinsJs(s))) as PinState;
