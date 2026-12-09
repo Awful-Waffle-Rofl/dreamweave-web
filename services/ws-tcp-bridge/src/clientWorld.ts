@@ -302,8 +302,8 @@ function perfFields(b: Record<string, unknown>): Partial<ClientFirstMinuteEvent>
   set('viewCellFound', bool(b.viewCellFound));
   set('cameraCell', match(b.cameraCell, /^[0-9a-f]{8}$/));
   set('visibleCells', uint(b.visibleCells, 100_000));
-  set('zoomPct', typeof b.zoomPct === 'number' && Number.isInteger(b.zoomPct) && b.zoomPct >= 25 && b.zoomPct <= 500 ? b.zoomPct : null);
-  set('entryIndex', typeof b.entryIndex === 'number' && Number.isInteger(b.entryIndex) && b.entryIndex >= 1 && b.entryIndex <= 100_000 ? b.entryIndex : null);
+  set('zoomPct', intIn(b.zoomPct, 25, 500));
+  set('entryIndex', intIn(b.entryIndex, 1, 100_000));
   return out;
 }
 
@@ -738,6 +738,11 @@ function bool(v: unknown): boolean | null {
 function pct(v: unknown): number | null {
   const n = uint(v, 100);
   return n !== null && n >= 1 ? n : null;
+}
+/** An integer in [lo, hi], else null. */
+function intIn(v: unknown, lo: number, hi: number): number | null {
+  const n = uint(v, hi);
+  return n !== null && n >= lo ? n : null;
 }
 /** A device pixel ratio in quarter steps, 0.25–8. */
 function dpr(v: unknown): number | null {

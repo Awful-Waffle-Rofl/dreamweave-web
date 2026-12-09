@@ -290,8 +290,8 @@ export function createBridgeServer(config: BridgeConfig, deps: BridgeDeps = {}):
     capture = fs.createWriteStream(config.capturePath, { flags: 'a' });
     log('warn', 'capture_on', { path: config.capturePath });
   }
-  // TELEMETRY.web-first-minute-file — one NDJSON line per accepted first_minute event, for ACE to ingest.
-  const telemetrySink = config.telemetryFile ? new TelemetryFileSink(config.telemetryFile, log, now) : null;
+  // TELEMETRY.web-first-minute-file: one NDJSON line per accepted first_minute event, for ACE to ingest.
+  const telemetrySink = config.telemetryFile ? new TelemetryFileSink(config.telemetryFile, log) : null;
   log('info', 'telemetry_file', { enabled: telemetrySink !== null });
   const captureFrame = (frame: Buffer) => {
     if (!capture) return;

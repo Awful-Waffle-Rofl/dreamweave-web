@@ -51,8 +51,10 @@ describe('BRIDGE_TELEMETRY_FILE sink', () => {
     expect(await post({ outcome: 'world_left', exit: 'logout', eid: 'cccccccccccc' })).toBe(204); // never written
     expect(await post({ outcome: 'first_minute', exit: 'still_in' })).toBe(204); // no eid: logged, not written
     expect(await post({ outcome: 'first_minute', exit: 'still_in', eid: 'aaaaaaaaaaaa' })).toBe(204); // repeat: neither
-    await new Promise((r) => setTimeout(r, 150)); // in-flight appends land before the negative checks
     await vi.waitFor(() => expect(readdirSync(dir).sort()).toEqual(['first-minute.ndjson.2026-12-09', 'first-minute.ndjson.2026-12-10']));
+    // A file can exist before its write lands: wait for both lines, then let any stray append land before the negative checks.
+    await vi.waitFor(() => { for (const d of ['2026-12-09', '2026-12-10']) expect(readFileSync(`${base}.${d}`, 'utf8').endsWith('\n')).toBe(true); });
+    await new Promise((r) => setTimeout(r, 150));
     const d1 = readFileSync(`${base}.2026-12-09`, 'utf8');
     expect(d1.endsWith('\n')).toBe(true);
     expect(d1.trim().split('\n')).toHaveLength(1);
