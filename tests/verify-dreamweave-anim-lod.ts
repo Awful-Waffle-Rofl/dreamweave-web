@@ -17,7 +17,7 @@ import {
   ANIM_LOD_DREAMWEAVE_DEFAULT_M, ANIM_LOD_ENGAGED_HOLD_S, ANIM_LOD_HYSTERESIS_M, animLodDistance, animLodEngaged, animLodFrozen,
   animLodStats, animLodThawDistance, freezePoseNodes, parseAnimLodParam, readAnimLodStats, setAnimLodOverride, thawPoseNodes,
 } from '../packages/renderer/src/dreamweave/perf/animLod.js';
-import { ownObjectWalk, walkOwned } from '../packages/renderer/src/dreamweave/perf/creatureWalk.js';
+import { ownObjectWalk, setCreatureWalkOverride, walkOwned } from '../packages/renderer/src/dreamweave/perf/creatureWalk.js';
 import { setPoseBlend } from '../packages/renderer/src/animation/AnimationPlayer.js';
 import { PhysicsState, ObjectDescriptionFlag } from '@ac/shared';
 import { MotionCommand } from '../packages/renderer/src/animation/MotionCommands.js';
@@ -542,5 +542,147 @@ describe('animLodDistance - the live lever', () => {
     setAnimLodOverride(0); expect(animLodDistance()).toBe(0);
     setAnimLodOverride(-1); expect(animLodDistance()).toBe(0);
     setAnimLodOverride(NaN); expect(animLodDistance()).toBe(0);
+  });
+});
+
+/**
+ * The matrix work a held (frozen) subtree costs the per-frame walk. Counted on Matrix4's own methods, so the test sees the work the walk
+ * does, not a stand-in. Shape: the ml-fight Setup 0x02000A95 creature (tools/bench-creature-walk.ts --census: 49 nodes, 24 groups and 25
+ * identity mesh leaves).
+ */
+describe('held subtrees: the walk does not redo their matrices', () => {
+  function creature(offsetLeaf = false): THREE.Group {
+    const root = new THREE.Group();
+    for (let p = 0; p < 23; p++) {
+      const g = new THREE.Group();
+      g.position.set(p * 0.1, 0.2, p * 0.05);
+      g.quaternion.setFromAxisAngle(new THREE.Vector3(0, 1, 0), p * 0.1);
+      root.add(g);
+      for (let k = 0; k < (p === 0 ? 2 : p < 21 ? 1 : 2); k++) g.add(new THREE.Mesh());
+      if (offsetLeaf && p === 5) g.children[0].position.set(0.5, 0.25, 0); // a leaf with a real local transform: it is multiplied, not copied
+    }
+    return root;
+  }
+  const work = { compose: 0, mul: 0, copy: 0 };
+  beforeEach(() => {
+    const oc = THREE.Matrix4.prototype.compose, om = THREE.Matrix4.prototype.multiplyMatrices, ocp = THREE.Matrix4.prototype.copy;
+    vi.spyOn(THREE.Matrix4.prototype, 'compose').mockImplementation(function (this: THREE.Matrix4, ...a: Parameters<typeof oc>) { work.compose++; return oc.apply(this, a); });
+    vi.spyOn(THREE.Matrix4.prototype, 'multiplyMatrices').mockImplementation(function (this: THREE.Matrix4, ...a: Parameters<typeof om>) { work.mul++; return om.apply(this, a); });
+    vi.spyOn(THREE.Matrix4.prototype, 'copy').mockImplementation(function (this: THREE.Matrix4, ...a: Parameters<typeof ocp>) { work.copy++; return ocp.apply(this, a); });
+    setCreatureWalkOverride(true);
+  });
+  afterEach(() => { vi.restoreAllMocks(); setCreatureWalkOverride(null); });
+  const measure = (fn: () => void): { compose: number; mul: number; copy: number } => {
+    work.compose = work.mul = work.copy = 0;
+    fn();
+    return { ...work };
+  };
+  const owned = (): THREE.Group => { const r = creature(); ownObjectWalk(r); r.updateMatrixWorld(true); return r; };
+  const worlds = (r: THREE.Object3D): number[][] => { const out: number[][] = []; r.traverse((n) => out.push([...n.matrixWorld.elements])); return out; };
+
+  it('a frozen creature whose root stands still costs the walk nothing', () => {
+    const r = owned();
+    freezePoseNodes(r);
+    r.updateMatrixWorld(false); // the first walk after the freeze computes the root and captures it
+    expect(measure(() => { for (let i = 0; i < 10; i++) r.updateMatrixWorld(false); })).toEqual({ compose: 0, mul: 0, copy: 0 });
+  });
+
+  it('an unfrozen one pays every frame (the baseline the held one is measured against)', () => {
+    const r = owned();
+    const w = measure(() => r.updateMatrixWorld(false));
+    expect(w.compose).toBe(24);
+    expect(w.mul).toBe(23);
+  });
+
+  it('a frozen creature whose root moves: one compose (the root), the part multiplies, no part recompose', () => {
+    const r = owned();
+    freezePoseNodes(r);
+    r.updateMatrixWorld(false);
+    const w = measure(() => { r.position.x += 1; r.updateMatrixWorld(false); });
+    expect(w.compose).toBe(1);
+    expect(w.mul).toBe(23); // one per part group; the 25 identity leaves copy their parent's world matrix
+    expect(w.copy).toBeGreaterThanOrEqual(25);
+  });
+
+  it('the world matrices are the ones the stock walk gives: root moving, then still, then turning', () => {
+    const held = creature(true), stock = creature(true);
+    ownObjectWalk(held); held.updateMatrixWorld(true);
+    freezePoseNodes(held);
+    for (let f = 0; f < 6; f++) {
+      for (const r of [held, stock]) { if (f < 3) r.position.x += 0.7; if (f >= 4) r.rotation.y += 0.3; }
+      held.updateMatrixWorld(false); stock.updateMatrixWorld(false);
+      const a = worlds(held), b = worlds(stock);
+      expect(a.length).toBe(b.length);
+      for (let i = 0; i < a.length; i++) for (let k = 0; k < 16; k++) expect(a[i][k]).toBeCloseTo(b[i][k], 9);
+    }
+  });
+
+  it('a node added under a frozen, standing creature is placed on the next walk', () => {
+    const r = owned();
+    freezePoseNodes(r);
+    r.updateMatrixWorld(false);
+    const held = new THREE.Group(); held.position.set(3, 0, 0);
+    r.children[2].add(held);
+    r.updateMatrixWorld(false);
+    expect(held.matrixWorld.elements[12]).toBeCloseTo(new THREE.Vector3(3, 0, 0).applyMatrix4(r.children[2].matrixWorld).x, 9);
+  });
+
+  it('the page walks a creature under a scene that hands it force every frame: a standing frozen one still costs nothing', () => {
+    const scene = new THREE.Scene(); // its own compose sets matrixWorldNeedsUpdate, so three hands every child force, every frame
+    const r = owned(); scene.add(r);
+    freezePoseNodes(r);
+    scene.updateMatrixWorld(); scene.updateMatrixWorld();
+    const w = measure(() => { for (let i = 0; i < 10; i++) scene.updateMatrixWorld(); });
+    expect(w.compose).toBe(10); // the scene's own, one a frame
+    expect(w.mul).toBe(0);
+    const unfrozen = owned(); const scene2 = new THREE.Scene(); scene2.add(unfrozen); scene2.updateMatrixWorld();
+    expect(measure(() => scene2.updateMatrixWorld()).mul).toBeGreaterThan(20); // the same walk over an unfrozen one re-multiplies every part
+  });
+
+  it('a held creature follows its parent when the parent moves (the force is not trusted blindly: the parent world is compared)', () => {
+    const scene = new THREE.Scene();
+    const parent = new THREE.Group(); scene.add(parent);
+    const r = owned(); parent.add(r);
+    freezePoseNodes(r);
+    scene.updateMatrixWorld(); scene.updateMatrixWorld();
+    parent.position.set(40, 0, 0);
+    scene.updateMatrixWorld();
+    expect(r.children[4].children[0].matrixWorld.elements[12]).toBeCloseTo(40 + r.children[4].position.x, 9);
+  });
+
+  it('thawed, it composes again and the stand-still shortcut is gone', () => {
+    const r = owned();
+    const nodes = freezePoseNodes(r);
+    r.updateMatrixWorld(false);
+    thawPoseNodes(nodes, r);
+    r.children[1].position.y = 5;
+    const w = measure(() => r.updateMatrixWorld(false));
+    expect(w.compose).toBe(24);
+    expect(r.children[1].matrixWorld.elements[13]).toBeCloseTo(5, 9);
+  });
+
+  it('a frozen looping static costs the scene walk nothing while it is held, and walks again after the thaw', () => {
+    setPoseBlend(false);
+    const scene = new THREE.Scene();
+    const node = new THREE.Group();
+    for (let i = 0; i < 6; i++) { const p = new THREE.Group(); p.add(new THREE.Mesh()); node.add(p); }
+    node.position.set(120, 0, 0);
+    scene.add(node);
+    scene.updateMatrixWorld(true);
+    const view = { x: 0, y: 0, z: 0 };
+    tagStaticDefaultAnimation(node, 0x02000493, 0x03000001);
+    const driver = new StaticAnimationDriver({ loadAnimation: () => fakeAnim(4), lodDistance: () => 80, viewer: () => view });
+    driver.attach(node);
+    driver.update(1 / 30 + 1e-6); // far: frozen
+    scene.updateMatrixWorld(); // settles the freeze compose
+    // the scene composes itself each frame (compose 10, one copy to its own world) and hands every child force: the held static adds nothing
+    expect(measure(() => { for (let i = 0; i < 10; i++) scene.updateMatrixWorld(); })).toEqual({ compose: 10, mul: 0, copy: 10 });
+    expect(node.matrixWorldAutoUpdate).toBe(false);
+    view.x = 120; // right beside it: thawed
+    driver.update(1 / 30 + 1e-6);
+    expect(node.matrixAutoUpdate).toBe(true);
+    expect(node.matrixWorldAutoUpdate).toBe(true);
+    expect(measure(() => scene.updateMatrixWorld()).mul).toBeGreaterThan(10);
+    setPoseBlend(true);
   });
 });

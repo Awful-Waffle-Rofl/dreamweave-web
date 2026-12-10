@@ -34,6 +34,7 @@
  */
 import * as THREE from 'three';
 import { isDreamWeave } from '../edition.js';
+import { holdOwnedRoot, markFrozenIdentityLeaf } from './creatureWalk.js';
 import { urlOverridesEnabled } from '../../config/urlOverrides.js';
 
 /** The DreamWeave default lever, metres. The owner tunes it; do not change it without them. */
@@ -146,28 +147,56 @@ export function animLodEngaged(s: EngagedSignals): boolean {
  * even if the last walk was skipped, e.g. a hidden subtree), then stop recomposing it. The root keeps its own auto-update. Returns the nodes
  * to hand to thawPoseNodes. A node added later is not in the list and keeps three's default.
  */
-export function freezePoseNodes(root: THREE.Object3D): THREE.Object3D[] {
+export function freezePoseNodes(root: THREE.Object3D, opts?: { self?: boolean; world?: boolean }): THREE.Object3D[] {
   const nodes: THREE.Object3D[] = [];
+  const hold = (c: THREE.Object3D): void => {
+    if (!c.matrixAutoUpdate) return;
+    c.updateMatrix();
+    c.matrixAutoUpdate = false;
+    nodes.push(c);
+    if (c.children.length === 0 && isIdentityMatrix(c.matrix)) markFrozenIdentityLeaf(c, true);
+  };
   const visit = (n: THREE.Object3D): void => {
     for (let i = 0, l = n.children.length; i < l; i++) {
-      const c = n.children[i];
-      if (c.matrixAutoUpdate) {
-        c.updateMatrix();
-        c.matrixAutoUpdate = false;
-        nodes.push(c);
-      }
-      visit(c);
+      hold(n.children[i]);
+      visit(n.children[i]);
     }
   };
   visit(root);
+  if (opts?.self === true) hold(root);
+  holdOwnedRoot(root, true);
+  if (opts?.world === true) {
+    // The root never moves (a placed static): compute every world matrix once, then keep the walk from multiplying them again. The page's
+    // scene hands three's walk force every frame, which re-multiplies every node whose matrixAutoUpdate is off; matrixWorldAutoUpdate off is what
+    // skips the multiply (the same flag freezeStaticTransform uses).
+    root.updateMatrixWorld(true);
+    const all = opts.self === true ? nodes : [...nodes];
+    for (let i = 0; i < all.length; i++) {
+      const n = all[i] as THREE.Object3D & { [WORLD_HELD]?: true };
+      if (n.matrixWorldAutoUpdate === true) { n.matrixWorldAutoUpdate = false; n[WORLD_HELD] = true; }
+    }
+  }
   return nodes;
 }
 
+const WORLD_HELD: unique symbol = Symbol('dwAnimLodWorldHeld');
+
+function isIdentityMatrix(m: THREE.Matrix4): boolean {
+  const e = m.elements;
+  return e[0] === 1 && e[5] === 1 && e[10] === 1 && e[15] === 1
+    && e[1] === 0 && e[2] === 0 && e[3] === 0 && e[4] === 0 && e[6] === 0 && e[7] === 0
+    && e[8] === 0 && e[9] === 0 && e[11] === 0 && e[12] === 0 && e[13] === 0 && e[14] === 0;
+}
+
 /** Undo freezePoseNodes: the next walk recomposes the nodes from their (re-posed) local transforms. */
-export function thawPoseNodes(nodes: readonly THREE.Object3D[]): void {
+export function thawPoseNodes(nodes: readonly THREE.Object3D[], root?: THREE.Object3D): void {
   for (let i = 0; i < nodes.length; i++) {
     const n = nodes[i];
     n.matrixAutoUpdate = true;
     n.matrixWorldNeedsUpdate = true;
+    markFrozenIdentityLeaf(n, false);
+    const h = n as THREE.Object3D & { [WORLD_HELD]?: true };
+    if (h[WORLD_HELD]) { n.matrixWorldAutoUpdate = true; delete h[WORLD_HELD]; }
   }
+  if (root) holdOwnedRoot(root, false);
 }

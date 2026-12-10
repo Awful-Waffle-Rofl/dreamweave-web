@@ -116,7 +116,7 @@ export class StaticAnimationDriver {
     if (this.running.size === 0 && this.pending.size === 0 && this.arrived.size === 0) return stopped;
     root.traverse(node => {
       const r = this.running.get(node);
-      if (r?.frozen) thawPoseNodes(r.frozenNodes);
+      if (r?.frozen) thawPoseNodes(r.frozenNodes, node);
       if (this.running.delete(node)) stopped.push(node);
       this.pending.delete(node);
       this.arrived.delete(node);
@@ -139,8 +139,8 @@ export class StaticAnimationDriver {
       if (me !== null || r.frozen) {
         const f = me !== null && this.frozenByDistance(node, r.frozen, me, lever);
         if (f !== r.frozen) {
-          if (f) { r.frozenNodes = freezePoseNodes(node); animLodStats.freezes++; }
-          else { thawPoseNodes(r.frozenNodes); r.frozenNodes = []; animLodStats.thaws++; }
+          if (f) { r.frozenNodes = freezePoseNodes(node, { self: true, world: true }); animLodStats.freezes++; }
+          else { thawPoseNodes(r.frozenNodes, node); r.frozenNodes = []; animLodStats.thaws++; }
           r.frozen = f;
         }
       }

@@ -3562,7 +3562,7 @@ export class ServerObjectManager {
   }
 
   private animLodThaw(r: AnimLodRecord): void {
-    thawPoseNodes(r.nodes);
+    thawPoseNodes(r.nodes, r.mesh ?? undefined);
     r.nodes = [];
     r.frozen = false;
     animLodStats.thaws++;
