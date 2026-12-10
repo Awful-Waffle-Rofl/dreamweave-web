@@ -16,7 +16,7 @@ import { QUESTS_PINS_DEFAULT_DX, QUESTS_PINS_DEFAULT_DY } from '../ui/snap/snapM
 import { placePanel, wireSnapPanelDrag } from '../ui/snap/snapPanelDrag.js';
 import type { ChatOpacityOptions } from '../../ui/FloatyChatModel.js';
 import { WindowOpacity } from '../ui/windowOpacity.js';
-import type { QuestStarted } from './questTracker.js';
+import { subStepPage, type QuestStarted } from './questTracker.js';
 import type { NavState } from '../nav/navStore.js';
 import { DIRECTIONS_ICON_ATTRS, DIRECTIONS_ICON_SHAPES, directionsLabel } from './directionsIcon.js';
 import { buildLegBox, type LegBoxView, type QuestDirections } from './questDirections.js';
@@ -148,6 +148,8 @@ ${r} .dwqp-text{flex:1;min-width:0;user-select:text}
 ${r} .dwqp-count{flex:none;color:#b9ae8a;font-size:12px}
 ${r} .dwqp-step.dwqp-done .dwqp-text{opacity:.7;text-decoration:line-through;color:#7fc47f}
 ${r} .dwqp-step.dwqp-skipped .dwqp-text{opacity:.7;text-decoration:line-through;color:#8a8470}
+${r} .dwqp-step.dwqp-sub{margin-left:14px}
+${r} .dwqp-sub-caption{margin:0 0 1px 14px;font-size:11px;color:#b9ae8a}
 ${r} .dwqp-step.dwqp-current .dwqp-text{color:#e4cc83;font-weight:600}
 ${r} .dwqp-step.dwqp-todo .dwqp-text,${r} .dwqp-step.dwqp-hidden .dwqp-text{opacity:.55}
 ${r} .dwqp-stamppill{display:inline-flex;align-items:center;gap:3px;color:#e4cc83}
@@ -737,11 +739,18 @@ export class QuestsPinsPanel {
     const shown = visibleSteps(view, s, expanded);
     if (shown.length > 0) {
       const list = this.el('div', 'dwqp-steps');
+      // A wrapped step with a current sub-step hands its Directions button and legs to that sub-row (legs there read 3b.1, 3b.2).
+      const subCurrent = view.sub !== null && view.sub.parent === s.currentIndex && view.sub.current >= 0;
       for (const v of shown) {
-        const dirs = v.index === s.currentIndex && !view.complete && view.pinLine !== null && this.directionsAvailable();
-        list.appendChild(this.buildStep(v.row, v.index, v.number, view.questId, view.complete, dirs, view.pinLine?.text ?? ''));
-        // The route's legs sit right under the step the pin belongs to (the current one): 2a, 2b, 2c ...
-        if (v.index === s.currentIndex && !view.complete) { const legs = this.buildLegs(v.number); if (legs) list.appendChild(legs); }
+        const atPin = v.index === s.currentIndex && !view.complete;
+        const dirs = atPin && view.pinLine !== null && this.directionsAvailable() && (v.sub ? v.sub.current : !subCurrent);
+        list.appendChild(this.buildStep(v.row, v.index, v.number, view.questId, view.complete, dirs, view.pinLine?.text ?? '', v.sub));
+        if (!v.sub && view.sub && v.index === view.sub.parent) list.appendChild(this.el('div', 'dwqp-sub-caption', view.sub.title));
+        // The route's legs sit right under the row the pin belongs to: the current step (2a, 2b, 2c ...) or its current sub-row (3b.1, 3b.2 ...).
+        if (atPin && (v.sub ? v.sub.current : !subCurrent)) {
+          const legs = v.sub ? this.buildLegs(v.sub.label, 'number') : this.buildLegs(String(v.number), 'letter');
+          if (legs) list.appendChild(legs);
+        }
       }
       out.push(list);
     }
@@ -751,20 +760,22 @@ export class QuestsPinsPanel {
     return out;
   }
 
-  private buildStep(r: TrackerRowView, index: number, n: number, questId: string, complete: boolean, dirs: boolean, pinText: string): HTMLElement {
+  private buildStep(r: TrackerRowView, index: number, n: number, questId: string, complete: boolean, dirs: boolean, pinText: string, sub?: { subIndex: number; label: string }): HTMLElement {
     const skipped = isSkippedGuided(r);
-    const row = this.el('div', `dwqp-step dwqp-${skipped ? 'skipped' : r.mark}`);
-    row.dataset.step = String(index);
-    row.append(this.stepText(`${n}. `, r.text));
+    const row = this.el('div', `dwqp-step${sub ? ' dwqp-sub' : ''} dwqp-${skipped ? 'skipped' : r.mark}`);
+    if (sub) row.dataset.sub = String(sub.subIndex); else row.dataset.step = String(index);
+    // A v6 sub-row is marked through its own page (the wrapped step's index and the sub-step's); the server decides whether it accepts it.
+    const markPage = sub ? subStepPage(index, sub.subIndex) : index;
+    row.append(this.stepText(sub ? `${sub.label} ` : `${n}. `, r.text));
     if (r.earnsStamp && r.mark !== 'done') row.appendChild(this.stampIcon());
     if (r.optional) row.appendChild(this.el('span', 'dwqp-tag', 'optional'));
     if (skipped) row.appendChild(this.el('span', 'dwqp-tag', 'skipped'));
     if (r.manual) row.appendChild(this.el('span', 'dwqp-tag', 'manual'));
     if (r.counterText) row.appendChild(this.el('span', 'dwqp-count', r.counterText));
-    if (dirs) row.appendChild(this.buildDirectionsButton(index, questId, pinText));
+    if (dirs) row.appendChild(this.buildDirectionsButton(index, questId, pinText, sub ? sub.subIndex : -1));
     // Markable and Marked are never set on a hidden row (the model clears them), a complete quest offers neither, and a marked step is not also offered Mark done.
     if (!complete && (r.marked || r.markable)) {
-      const b = this.btn(r.marked ? (r.guided ? TRACKER_UNSKIP_STEP_TEXT : TRACKER_UNMARK_STEP_TEXT) : (r.guided ? TRACKER_SKIP_STEP_TEXT : TRACKER_MARK_STEP_TEXT), () => this.sendStepMark(index, questId, !r.marked), this.stepBusy, 'dwqp-btn dwqp-step-btn');
+      const b = this.btn(r.marked ? (r.guided ? TRACKER_UNSKIP_STEP_TEXT : TRACKER_UNMARK_STEP_TEXT) : (r.guided ? TRACKER_SKIP_STEP_TEXT : TRACKER_MARK_STEP_TEXT), () => this.sendStepMark(markPage, questId, !r.marked), this.stepBusy, 'dwqp-btn dwqp-step-btn');
       row.appendChild(b);
     }
     return row;
@@ -777,31 +788,31 @@ export class QuestsPinsPanel {
   }
 
   /** The signpost button on the step that has the quest pin: builds the sub-steps under it and moves the gold pin along them, or turns that off. */
-  private buildDirectionsButton(index: number, questId: string, pinText: string): HTMLButtonElement {
+  private buildDirectionsButton(index: number, questId: string, pinText: string, subIndex: number): HTMLButtonElement {
     const dir = this.deps.directions!;
     const at = dir.step;
-    const active = !!at && at.questId === questId && at.stepIndex === index;
+    const active = !!at && at.questId === questId && at.stepIndex === index && at.subIndex === subIndex;
     const b = this.doc.createElement('button');
     b.type = 'button';
     b.className = `dwqp-dir${active ? ' dwqp-on' : ''}`;
-    b.dataset.directions = String(index);
+    b.dataset.directions = subIndex >= 0 ? `${index}.${subIndex}` : String(index);
     const label = directionsLabel(active, pinText.replace(/^Pin: /, '') || 'this step');
     b.title = label;
     b.setAttribute('aria-label', label);
     b.setAttribute('aria-pressed', active ? 'true' : 'false');
     b.appendChild(this.svg(DIRECTIONS_ICON_ATTRS as Array<[string, string]>, DIRECTIONS_ICON_SHAPES as Array<[string, Array<[string, string]>]>));
-    b.addEventListener('click', () => { dir.toggle(questId, index); this.lastSig = ''; this.redraw(); });
+    b.addEventListener('click', () => { dir.toggle(questId, index, subIndex); this.lastSig = ''; this.redraw(); });
     return b;
   }
 
   /** The route's legs under the step: "2a Take Portal to Town Network 64 m", the current one highlighted, finished ones struck; or the planning line / a no-route note. */
-  private buildLegs(stepNumber: number): HTMLElement | null {
+  private buildLegs(stepLabel: string, legStyle: 'letter' | 'number'): HTMLElement | null {
     const nav = this.deps.nav?.state();
-    const box: LegBoxView | null = nav ? buildLegBox(stepNumber, nav) : null;
+    const box: LegBoxView | null = nav ? buildLegBox(stepLabel, nav, legStyle) : null;
     // The sub-steps and the planning line belong to a live Directions request; a no-route note is only text, so it shows regardless.
     if (!box || (box.kind !== 'note' && !this.deps.directions?.active)) return null;
     const wrap = this.el('div', `dwqp-legs${box.kind === 'route' ? '' : ' dwqp-legs-note'}`);
-    wrap.dataset.legs = String(stepNumber);
+    wrap.dataset.legs = stepLabel;
     if (box.kind !== 'route') { wrap.textContent = box.text; return wrap; }
     for (const r of box.rows) {
       const st = this.el('div', `dwqp-leg${r.state === 'done' ? ' dwqp-leg-done' : r.state === 'current' ? ' dwqp-leg-cur' : ''}`);
