@@ -116,7 +116,21 @@ export interface PreflightOpts {
   gpuMaxSamples?: number;
   /** Pause between GPU readings; default setTimeout (a test injects an instant one). */
   sleep?: (ms: number) => Promise<void>;
+  /**
+   * Checks (by name) whose FAILURE TO RUN is logged as unavailable instead of being an error: a reading they find still skips the run. Set only by runLive under an
+   * exclusive scheduler grant (see SCHEDULER_ADVISORY_CHECKS), never by a tool's own flags.
+   */
+  advisoryChecks?: readonly string[];
 }
+
+/**
+ * The checks a scheduler-granted exclusive run takes as advisory. They read the MAIN PC's own Windows session (the console session id, tasklist.exe, Get-NetTCPConnection), and a
+ * machine the scheduler runs the job on as a standard user in Windows session 0 over SSH denies all three (exit 1, empty output, "PowerShell session 0 is not the active console
+ * session"). The scheduler has already held the machine exclusively and cleared its own quiet gate (owner idle, two quiet probes) before the grant, so a check that cannot run
+ * there is not a reason to refuse the run; a check that runs and finds acclient.exe or a busy port still skips it. Everything else (bridge health, ss ports, the idle reading)
+ * stays fail-closed.
+ */
+export const SCHEDULER_ADVISORY_CHECKS: readonly string[] = ['session check', 'acclient.exe check', 'Windows port check'];
 
 /** A check that gets no time limit of its own is cut off after this long (powershell.exe cold start can take a few seconds). */
 export const DEFAULT_CHECK_TIMEOUT_MS = 20_000;
@@ -159,6 +173,8 @@ export interface PreflightFacts {
   host?: PerfHost;
   gpuBusyPct?: number | null;
   freeRamGb?: number | null;
+  /** Under a scheduler grant only (absent otherwise): the advisory checks that could not run on this host (SCHEDULER_ADVISORY_CHECKS). */
+  advisoryUnavailable?: string[];
 }
 export interface PreflightResult { ok: boolean; reasons: string[]; errors: string[]; facts: PreflightFacts }
 
@@ -426,6 +442,11 @@ export async function preflight(opts: PreflightOpts = {}): Promise<PreflightResu
       log(`preflight check ${name}: ok (${secs()} s)`);
     } catch (e) {
       if (name === 'Windows CPU') { log(`preflight check ${name}: UNAVAILABLE (${(e as Error).message}; a fact for the record only, not an error)`); return; }
+      if (opts.advisoryChecks?.includes(name)) {
+        log(`preflight check ${name}: UNAVAILABLE on this host (${(e as Error).message}); advisory under a scheduler grant, whose own quiet gate stands in`);
+        (facts.advisoryUnavailable ??= []).push(name);
+        return;
+      }
       log(`preflight check ${name}: ${/timed out/.test((e as Error).message) ? `TIMED OUT after ${secs()} s (limit ${to / 1000} s)` : `FAILED after ${secs()} s: ${(e as Error).message}`}`);
       throw e;
     } finally { running.delete(name); }
@@ -437,7 +458,7 @@ export async function preflight(opts: PreflightOpts = {}): Promise<PreflightResu
   clearTimeout(capTimer);
   if (first === 'cap') {
     const stuck = [...running];
-    for (const name of stuck) if (name !== 'Windows CPU') errors.push(`${name}: preflight overall cap of ${overallMs / 1000} s exceeded while this check was still running`);
+    for (const name of stuck) if (name !== 'Windows CPU' && !opts.advisoryChecks?.includes(name)) errors.push(`${name}: preflight overall cap of ${overallMs / 1000} s exceeded while this check was still running`);
     log(`preflight: OVERALL CAP of ${overallMs / 1000} s hit; still running: ${stuck.join(', ')}`);
   } else {
     (first as PromiseSettledResult<void>[]).forEach((r, i) => { if (r.status === 'rejected' && checkNames[i] !== 'Windows CPU') errors.push(`${checkNames[i]}: ${(r.reason as Error).message}`); });
@@ -623,8 +644,8 @@ export async function runLive(fn: (pf: PreflightResult) => Promise<number>, opts
 /** What `fn` receives under a batch or soak grant, where no preflight runs: every fact is unmeasured (null), and nothing is a skip reason or an error. */
 export const NOT_MEASURED: PreflightResult = { ok: true, reasons: [], errors: [], facts: { bridgeSessions: null, otherSessions: null, idleSecs: null, acclientProcesses: null, busyPorts: null, psSession: null, interactiveSession: null, windowsCpuPct: null } };
 function runLiveLocked(fn: (pf: PreflightResult) => Promise<number>, opts: PreflightOpts & LockOpts): Promise<number> {
-  const body = async (): Promise<number> => {
-    const pf = await preflight(opts);
+  const body = async (advisory?: readonly string[]): Promise<number> => {
+    const pf = await preflight(advisory ? { ...opts, advisoryChecks: advisory } : opts);
     if (pf.reasons.length) { console.error(`preflight: SKIP\n  ${pf.reasons.join('\n  ')}`); return EXIT_PREFLIGHT_SKIP; }
     if (pf.errors.length) { console.error(`preflight could not run:\n  ${pf.errors.join('\n  ')}`); return EXIT_PREFLIGHT_ERROR; }
     return fn(pf);
@@ -639,12 +660,15 @@ function runLiveLocked(fn: (pf: PreflightResult) => Promise<number>, opts: Prefl
       log(`live-lock: held by an external scheduler (job ${g.grant.job}, class ${g.grant.class}); not taking it`);
       // Deliberate: withLiveLock sets AC_ACCOUNT_WAIT=600 for its children, and this path does not. The scheduler owns the job's accounts
       // (claimAccount returns a no-op claim for the ones the grant lists), so a tool must not sit 600 s on an account the grant does not list.
-      if (g.grant.class === 'exclusive') return body();
+      if (g.grant.class === 'exclusive') {
+        log(`preflight: scheduler-granted exclusive run; ${SCHEDULER_ADVISORY_CHECKS.join(', ')} are advisory here (a reading still skips the run; a check this host cannot run does not)`);
+        return body(SCHEDULER_ADVISORY_CHECKS);
+      }
       // Batch and soak run beside other jobs, so the machine-wide readings (owner input, other bridge sessions) would skip them for the wrong reason.
       log(`preflight: not run under a ${g.grant.class} grant; readings are not measured`);
       return fn({ ...NOT_MEASURED, reasons: [], errors: [], facts: { ...NOT_MEASURED.facts } });
     }
     log(`scheduler-grant: ignored (${why})`);
   } else if (g.problem !== null) log(`scheduler-grant: ignored (${g.problem})`);
-  return withLiveLock(body, opts);
+  return withLiveLock(() => body(), opts);
 }

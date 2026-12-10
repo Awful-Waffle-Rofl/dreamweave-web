@@ -71,6 +71,7 @@ import {
   staffSetupProblem, staffUnknownLine, targetOfHost,
   type AccountClaim, type AccountRole,
 } from './account-lock.ts';
+import { queueCharacterName, queueContext, queueStaffRefusal } from './queue-context.ts';
 export { PERF_ACCOUNT, PERF_CHARACTER, type AccountRole } from './account-lock.ts';
 
 /** Mask `password=` values (a game URL carries the account password) before a URL or an error text is printed. */
@@ -196,7 +197,8 @@ export async function readStaff(page: Page): Promise<boolean | null> {
 export async function assertStaffAccount(page: Page, account: string, browser?: Browser): Promise<void> {
   const staff = await readStaff(page);
   if (staff === null) { console.error(staffUnknownLine(account)); return; }
-  const problem = staffSetupProblem(account, staff);
+  const q = staff === false ? queueContext() : null;
+  const problem = q ? queueStaffRefusal(account, q) : staffSetupProblem(account, staff);
   if (!problem) return;
   console.error(problem);
   await browser?.close().catch(() => {});
@@ -930,7 +932,12 @@ export async function enterWorld(opts: EnterOptions = {}): Promise<{ browser: Br
   const claim = await claimAccountOrExit(opts.launcher ? { account: opts.launcher.account, target: targetOfHost(opts.launcher.bridge) } : { url });
   const { browser, page, profileMode } = await openSession(opts);
   if (claim) browser.once('disconnected', () => claim.release());
-  if (opts.role === 'perf' && opts.createCharacter === undefined && accountOf(url) === PERF_ACCOUNT) opts = { ...opts, createCharacter: PERF_CHARACTER };
+  if (opts.role === 'perf' && opts.createCharacter === undefined) {
+    const acct = accountOf(url);
+    // The perf account gets its own character; inside a scheduler job (a valid grant) the account was chosen by the scheduler and carries no seeded character, so any account gets one.
+    if (acct === PERF_ACCOUNT) opts = { ...opts, createCharacter: PERF_CHARACTER };
+    else if (acct && queueContext()) opts = { ...opts, createCharacter: queueCharacterName(acct) };
+  }
   await page.goto(url, { waitUntil: 'domcontentloaded' });
   await importDreamWeaveFilesIfRequested(page, { attached: !!opts.attach }).catch(async (e) => { await browser.close().catch(() => {}); throw e; });
   const t0 = Date.now(); // after the import: `ms` is the login, not the minutes-long file copy

@@ -9,9 +9,11 @@
  * teleport is sent afterwards (default town-noon), because the crowd's coordinates may not exist in realm 0. A COMBAT scenario among the `--crowd`s (population.combat) also
  * sends `@ungod` first (tools/lib/combat-gate.ts COMBAT_RESTORE): its prep left the character in god mode.
  *
- * `--skip-unrestorable`: a `--crowd` scenario that changed nothing (no population.spawn, no population.fixed, no realm, no prep: a tent census, a plain
- * standing pose) is dropped with a log line instead of refused, and when no scenario is left and the only other work would be the restore of a run that
- * touched nothing, the tool exits 0 without logging in. A wrapper's EXIT step passes it so a probe scenario without a population leaves no RESTORE-FAILED marker.
+ * A `--crowd` scenario that changed nothing (no population.spawn, no population.fixed, no realm, no prep: a tent census, a plain standing pose) is always dropped
+ * with a log line, never refused, and when no scenario is left and the only other work would be the restore of a run that touched nothing (and no GOD-OWED marker
+ * is waiting), the tool exits 0 without logging in. A scenario with a prep or a realm but no spawn (nothing to remove) is not entered: only the restore below
+ * applies (`@attackable on`, realm 0). `--skip-unrestorable` is still accepted and means the same as leaving it out: skipping is the only behaviour, so a wrapper's
+ * EXIT step (or a queue job's second command) never leaves a RESTORE-FAILED marker for a probe scenario that has no population.
  *
  * Exit codes (the perf-lab convention): 0 everything asked for was done; 3 a crowd object is still listed, a scenario was not reached, or realm 0 did not read
  * back (the spawns expire after their lifespan; run it again); 2 usage or an error; 10 the preflight skipped (retry later); 75 another tool holds the account.
@@ -74,9 +76,9 @@ export async function restoreSession(page: PerfPage, o: RestoreOptions, scenario
   let notLocal = false;
   try {
     for (const s of scenarios) {
-      // A density scenario (population.fixed, or the control: a realm and no crowd at all) has no spawn and no ledger: nothing was created, so nothing is deleted, and it is NOT entered
-      // (that would teleport into the density realm just to leave it). The restore below (attackable on, realm 0) is the whole job.
-      if (!hasCrowd(s) && (hasFixedCrowd(s) || s.realm !== undefined)) { d.log(`${s.name}: no population.spawn (a density scenario), nothing to remove`); continue; }
+      // A scenario with no spawn (a density scenario: population.fixed, or the control: a realm and no crowd at all; or a plain one with only a prep) has no ledger: nothing was
+      // created, so nothing is deleted, and it is NOT entered (that would teleport into the density realm just to leave it). The restore below (attackable on, realm 0) is the whole job.
+      if (!hasCrowd(s)) { d.log(`${s.name}: no population.spawn (${hasFixedCrowd(s) ? 'a density scenario' : s.realm !== undefined ? 'a realm scenario' : 'nothing spawned'}), nothing to remove`); continue; }
       try {
         const { arrived, realmError } = await d.goto(s);
         if (!arrived) { d.err(`[perf-crowd-restore] ${s.name}: ${realmError ? `the realm could not be entered: ${realmError}` : 'the teleport never reached its target'}`); code = 3; continue; }
@@ -117,18 +119,18 @@ export function restorable(s: PerfScenario): boolean { return hasCrowd(s) || has
 export function nothingToRestore(s: PerfScenario): boolean { return !restorable(s) && (s.prep ?? []).length === 0; }
 
 /**
- * `--skip-unrestorable`: the options with every scenario that changed nothing removed, and whether the whole restore login can be skipped (no scenario left, and the
- * restore it was asked for belongs to scenarios that changed nothing). `skipped` names what was dropped, for the log.
+ * The options with every scenario that changed nothing removed (always: see the header), and whether the whole restore login can be skipped (no scenario left, and the
+ * restore it was asked for belongs to scenarios that changed nothing). `skipped` names what was dropped, for the log. `godOwed` (a GOD-OWED marker is waiting, or the caller
+ * says so) keeps the login: the character may still be a god, and only a login can `@ungod` it.
  */
-export function dropUnrestorable(o: RestoreOptions, load: (name: string) => PerfScenario = loadScenario): { options: RestoreOptions; skipped: string[]; skipLogin: boolean } {
-  if (!o.skipUnrestorable) return { options: o, skipped: [], skipLogin: false };
+export function dropUnrestorable(o: RestoreOptions, load: (name: string) => PerfScenario = loadScenario, godOwed = false): { options: RestoreOptions; skipped: string[]; skipLogin: boolean } {
   const skipped: string[] = [];
   const crowds = o.crowds.filter((n) => { if (nothingToRestore(load(n))) { skipped.push(n); return false; } return true; });
-  return { options: { ...o, crowds }, skipped, skipLogin: skipped.length > 0 && crowds.length === 0 };
+  return { options: { ...o, crowds }, skipped, skipLogin: skipped.length > 0 && crowds.length === 0 && !godOwed };
 }
 
 async function run(o: RestoreOptions): Promise<number> {
-  const scenarios = o.crowds.map((n) => { const s = loadScenario(n); if (!restorable(s)) throw new Error(`scenario ${n} has no population.spawn, no population.fixed and no realm`); return s; });
+  const scenarios = o.crowds.map((n) => loadScenario(n));
   const home = o.restore ? loadScenario(o.home) : null;
   const { closeOwnPageWithBrowser, enterWorld, sessionArgs } = await import('./lib/game-session.ts');
   const url = await restoreGameUrl();
@@ -155,7 +157,7 @@ async function main(): Promise<number> {
   try { o = parseRestoreArgs(argv); } catch (e) { console.error(`perf-crowd-restore: ${(e as Error).message}`); return 2; }
   try {
     for (const n of [...o.crowds, ...(o.restore ? [o.home] : [])]) loadScenario(n); // a bad name fails before the preflight and the lock
-    const { options, skipped, skipLogin } = dropUnrestorable(o);
+    const { options, skipped, skipLogin } = dropUnrestorable(o, loadScenario, existsSync(godOwedPath()));
     for (const n of skipped) console.log(`[perf-crowd-restore] ${n}: nothing to restore (no population.spawn, no population.fixed, no realm, no prep); skipped`);
     if (skipLogin) return 0;
     return await runLive(() => run(options), resetLiveOpts());
