@@ -27,7 +27,7 @@
  */
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { REPO, adminCommand, enterWorld, gameUrl, sessionArgs } from './lib/game-session.ts';
+import { REPO, adminCommand, enterWorld, gameUrl, launchOnlySessionArgs } from './lib/game-session.ts';
 import { assertLocalTarget, chatBurstProduced, keepConsistentSamples, perFrameDeltas, refuseAttach, type BracketedSample } from './lib/perf-measure-lib.ts';
 
 const args = process.argv.slice(2);
@@ -40,7 +40,7 @@ const TAG = arg('tag');
 const FRAME_WAIT_MS = 5000;
 refuseAttach('perf-chat-layout', args);
 if (!Number.isFinite(LINES) || LINES <= 0) { console.error(`[perf-chat-layout] --lines must be a positive number, got ${arg('lines')}`); process.exit(1); }
-const sess = sessionArgs(args);
+const sess = launchOnlySessionArgs(args);
 const TARGET_URL = gameUrl({ cb: 'chatlayout', role: 'perf' });
 assertLocalTarget('perf-chat-layout', TARGET_URL);
 

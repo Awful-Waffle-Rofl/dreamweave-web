@@ -1,0 +1,37 @@
+{
+  "schema": 1,
+  "name": "tent-a1a4-h96",
+  "teleport": "@teleloc 0xA1A40165 [83.365036 84.962059 55.700001] 0.6691 0 0 -0.7431",
+  "heading": 96,
+  "pitch": 0,
+  "cameraDistance": 0,
+  "preset": "high",
+  "tier": {
+    "landscapeDrawDistance": 15,
+    "degradeDistance": 100,
+    "adaptiveDegrade": true,
+    "adaptiveDegradeBias": 1
+  },
+  "pins": {
+    "degmul": 1,
+    "renderAdapt": 0,
+    "timeOfDay": 0.5,
+    "dayGroup": 0,
+    "skyEmitters": "hidden"
+  },
+  "population": {
+    "mode": "live"
+  },
+  "measure": {
+    "settleMs": 15000,
+    "secs": 20,
+    "throttle": 1,
+    "motion": "still"
+  },
+  "source": {
+    "capturedFrom": "local",
+    "buildId": "seed",
+    "at": "2026-12-10T00:00:00.000Z"
+  },
+  "notes": "tent-a1a4 at compass 96: the doorway has just left the frustum (outside portal 1.5% of the screen): the neighbour cell's back portal into the viewer cell is an opening again (tools/probe-indoor-backdrop.ts census, 2026-12-10). Same cell and position as tent-a1a4, only the heading differs. Standing inside, realm 0, nothing to restore."
+}

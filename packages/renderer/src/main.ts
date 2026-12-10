@@ -60,7 +60,7 @@ import { CameraController } from './scene/CameraController.js';
 import { CAMERA_DEFAULT_PIVOT_Z, CAMERA_IN_HEAD_Y, TRACK_TARGET_OFFSET_Z, blipResetsViewer, cameraPlayerTranslucency } from './scene/RetailCamera.js';
 import { surfaceViewerCell, surfaceViewerDistance, type SurfaceViewerWorld } from './scene/ViewerBoom.js';
 import { boomDistanceWithObjects, createViewerObjectSweep } from './scene/ViewerObjectSweep.js';
-import { backdropTrace, cameraGateView, cellPortalGraph, outsidePortalPolygons, type IndoorViewContext, type PortalGraph, type PortalPolygon } from './scene/IndoorView.js';
+import { backdropTrace, cameraGateView, cellPortalGraph, floodIndoorView, openingStats, outsidePortalPolygons, type IndoorViewContext, type PortalGraph, type PortalPolygon } from './scene/IndoorView.js';
 import { RetailCameraRig } from './scene/RetailCameraRig.js';
 import { RendererWarmup, PARALLEL_COMPILE_EXT, programSignature } from './scene/RendererWarmup.js';
 import { ancestryKind } from './scene/WarmupTimeline.js';
@@ -171,7 +171,7 @@ import { loadTierMeta } from './dreamweave/gfx/tierMeta.js';
 import { agentChatConsoleLine, automationChatHandled, connectScreenOrigin, guardBridgeListener, guardPairingChat, createAutoPlayDebugRun, createAutoPlayZoneGetter, guardStartAgent, guardStartAutoPlay, pluginSurfacesAllowed } from './dreamweave/automationEntry.js';
 import { dreamweaveWorld, loadDirectoryFor } from './dreamweave/world.js';
 import { createArrivalRing } from './dreamweave/world/ArrivalRing.js';
-import { BackdropClip, backdropClipDryOn, backdropClipHook, backdropClipOn, startWorldFrame, type WorldFrameSteps } from './dreamweave/world/backdropClip.js';
+import { BackdropClip, backdropClipDryOn, backdropClipHook, backdropClipOn, backdropBackPortalsOn, backdropSkipEmptyOn, startWorldFrame, type WorldFrameSteps } from './dreamweave/world/backdropClip.js';
 import { DoorwayRectCull, cullCastersOn, cullCastersToggle, doorCloseDryOn, doorCloseOn, doorwayCullOn, doorwayFloodDryOn, doorwayFloodOn, doorwayPlanesDryOn, doorwayPlanesOn, doorwayQueryDryOn, doorwayQueryOn, doorwayQueryProxyOn, doorwayQuerySuspendOn, runDoorwayRectCull } from './dreamweave/world/doorwayRectCull.js';
 import { DoorwayQueries, applyQuerySuspension, wireQueryResets, type QueryGL } from './dreamweave/world/doorwayQuery.js';
 import type { DoorProbe } from './dreamweave/world/doorwayDoors.js';
@@ -198,6 +198,7 @@ import { cutoutBatchExact, cutoutBatchOn, cutoutBatchOverride, setCutoutBatchOve
 import {
   offscreenObjectsOn, offscreenObjectsOverride, setOffscreenObjectsOverride,
 } from './dreamweave/perf/offscreenObjects.js';
+import { UnreachedFlood, createDungeonCameraCell, envCellOf, setUnreachedObjectsOverride, unreachedObjectsOn, unreachedObjectsOverride } from './dreamweave/perf/unreachedCells.js';
 import { offscreenHoldsLight } from './dreamweave/perf/offscreenLightKeep.js';
 import { createOffscreenWiring } from './dreamweave/perf/offscreenWiring.js';
 import { refreshSubtree, setVisibleQuiet } from './scene/HiddenSubtreeMatrixSkip.js';
@@ -552,7 +553,7 @@ import { accountEndCause, accountRefusalRoute, characterErrorRoute, disconnected
 import { characterRestoreRefusalText } from './session/CharacterRestore.js';
 import { CharacterError, runExpr } from '@ac/shared';
 import { ac1999LightCaps, DatLightBudget, lightPoolRanksFromOwner, deviceLightLimit, DEFAULT_FILLER_STEP } from './effects/DatLightBudget.js';
-import { createViewerLight, setViewerLightLevel, updateViewerLight, viewerLightActive } from './effects/ViewerLight.js';
+import { createViewerLight, setViewerLightLevel, updateViewerLight, viewerLightActive, viewerLightForFrame } from './effects/ViewerLight.js';
 import { enableRetailExtensionTracking, lightColourRule, pointLightRule, setCellLighting } from './models/RetailLighting.js';
 import type { MovementState, PlayerPosition } from './network/MovementSync.js';
 import { parsePlayerDescription } from './network/PlayerDescriptionParser.js';
@@ -3161,6 +3162,8 @@ async function main() {
     for (const block of surfaceCellRegistry.values()) for (const mesh of block.meshes.values()) setCellStencilClip(mesh, false);
   }
   const surfaceCamPos = new THREE.Vector3();
+  /** The boom's start this frame (THREE world), for surfaceViewerCell's transition walk (BUG.camera-door-threshold); NaN until the first boom (no path). */
+  const surfaceViewerPivot = new THREE.Vector3(NaN, NaN, NaN);
   const surfacePvs = new Set<number>();
   const surfaceView: SurfaceView = {
     // BUG.doorway-pvs-over-terrain — the camera alone (scene/IndoorView.ts cameraGateView).
@@ -3263,7 +3266,7 @@ async function main() {
       const cam = sceneManager.camera;
       cam.updateMatrixWorld();
       cam.getWorldPosition(surfaceCamPos);
-      camCell = surfaceViewerCell(surfaceViewerWorld, currentSurfaceCellId, surfaceCamPos);
+      camCell = surfaceViewerCell(surfaceViewerWorld, currentSurfaceCellId, surfaceCamPos, surfaceViewerPivot);
       if ((camCell & 0xffff) < 0x100) camCell = 0;
     }
     if (camCell !== indoorViewCellId) {
@@ -3539,11 +3542,25 @@ async function main() {
   // frustum skips the matrix walk, the draw descent, the object batch's walk and its DegradeLod update for the frame.
   // The shadow expectation, the near-cascade volume and the shadow pass's safety net (nearCasterHook) are wired in
   // dreamweave/perf/offscreenWiring.ts; a failing or removed net turns the feature off for the page.
+  // DreamWeave perf (perf/indoor-unreached-hide, dreamweave/perf/unreachedCells.ts, `?unreachedobjects=0` off): in a dungeon a root in an env cell the portal
+  // flood from the CAMERA's cell does not reach is suppressed too, though the PVS-only dungeon draw keeps it (the rooms behind a wall). Null = judge by the frustum alone.
+  const unreachedFlood = new UnreachedFlood({
+    cameraCell: createDungeonCameraCell({
+      inDungeon: () => playerInDungeon && !!dungeonCollision,
+      findCell: (a, b, c, lb) => dungeonCollision!.findCellContaining(a, b, c, lb),
+      landblockId: () => dungeonLandblockId,
+    }),
+    visibleCells: (cell) => envCellRenderer.loadEnvCell(cell)?.visibleCells ?? null,
+    cellData: (id) => envCellRenderer.getCellCollisionData(id),
+  });
   const offscreenObjects = createOffscreenWiring({
     scene: sceneManager.scene,
     objects: () => serverObjectManager?.getAllObjects(),
     excluded: (root) => root === playerModel,
     hooks: { setVisibleQuiet, refreshSubtree },
+    floodCells: (cam) => unreachedFlood.reachedCells(cam),
+    // The cell updateInteriorVisibility stamped on the root this frame (ServerObjectManager.ts), before decide runs.
+    cellOf: envCellOf,
     holdsLight: offscreenHoldsLight,
     sunShadowsLive,
     shadowPassGate,
@@ -18381,6 +18398,21 @@ async function main() {
         return { on: backdropClip.clipDebug ?? backdropClipOn(), override: backdropClip.clipDebug, dry: backdropClip.clipDry || backdropClipDryOn(), ...backdropClip.stats };
       },
       /**
+       * DreamWeave perf (perf/indoor-backdrop-skip) - A/B: the clip's two refinements, each on by default in DreamWeave and only live while the clip is. `skipEmpty`: a bounded indoor
+       * frame with no opening at all draws no landscape (`?backdropskipempty=0` is the page switch). `backPortals`: a closed-side portal whose twin the flood looked through is not an
+       * opening (`?backdropbackportals=0`). Each takes true / false to force it, null to hand it back to the page switch, undefined to leave it; no argument reports only.
+       * `framesEmpty` counts frames the empty skip acted on and `backPortalsSkipped` the portals the second rule dropped, both since the page loaded.
+       */
+      setBackdropSkips: (o?: { skipEmpty?: boolean | null; backPortals?: boolean | null }) => {
+        if (o && o.skipEmpty !== undefined) backdropClip.skipEmptyDebug = o.skipEmpty === null ? null : !!o.skipEmpty;
+        if (o && o.backPortals !== undefined) backdropClip.backPortalsDebug = o.backPortals === null ? null : !!o.backPortals;
+        return {
+          skipEmpty: backdropClip.skipEmptyDebug ?? backdropSkipEmptyOn(), skipEmptyOverride: backdropClip.skipEmptyDebug,
+          backPortals: backdropClip.backPortalsDebug ?? backdropBackPortalsOn(), backPortalsOverride: backdropClip.backPortalsDebug,
+          clipOn: backdropClip.clipDebug ?? backdropClipOn(), framesEmpty: backdropClip.stats.framesEmpty, backPortalsSkipped: openingStats.backPortalsSkipped, seen: backdropClip.stats.seen,
+        };
+      },
+      /**
        * DreamWeave perf (step 0 of the portal-planes design): why each clipped wall, furniture mesh and object part the doorway cull left in the draw list was kept, by kind and reason
        * (firstDraw, behindEye, noBound, casterKept, skinned, unionOverlap, noCell, floodFallback, roomOverlap, gateScope). `detail` true lists every kept mesh of the latest update
        * (name, reason, cell) and keeps listing until called with false; the list fills on the next update, which this call re-applies at once.
@@ -18481,6 +18513,15 @@ async function main() {
         const walks = creatureWalkStats.walks;
         creatureWalkStats.walks = 0;
         return { on: creatureWalkOn(), override: creatureWalkOverride(), walks };
+      },
+      /**
+       * DreamWeave perf - A/B: in a dungeon, server objects in env cells the camera's portal flood does not reach are hidden for the draw too (dreamweave/perf/unreachedCells.ts;
+       * `?unreachedobjects=0` is the page switch). true / false force it, null hands it back to the page switch, no argument reports only. The suppressed count rides in
+       * setOffscreenObjects().unreached (per report window); `floods` and `graphBuilds` are the flood's own work since the page loaded.
+       */
+      setUnreachedObjects: (on?: boolean | null) => {
+        if (on !== undefined) setUnreachedObjectsOverride(on === null ? null : !!on);
+        return { on: unreachedObjectsOn(), override: unreachedObjectsOverride(), floods: unreachedFlood.floods, graphBuilds: unreachedFlood.graphBuilds, buildMs: unreachedFlood.buildMs, maxBuildMs: unreachedFlood.maxBuildMs, pvsCells: unreachedFlood.lastPvsCells, portalVerts: unreachedFlood.portalVerts };
       },
       /**
        * DreamWeave perf - A/B: server objects outside the frustum skip the draw-only work (dreamweave/perf/offscreenObjects.ts;
@@ -23415,6 +23456,7 @@ async function main() {
       let cameraScale = 1;
       if (followDist > 0.01 && soughtDist > 0.01) {
         const pPos = collisionProbePos.set(playerDrawX, pivotY, playerDrawZ);
+        surfaceViewerPivot.copy(pPos);
         // BUG.bunker-camera-in-head — from a surface env cell the land cells
         // (terrain, shells, scenery) clip the boom only out through the
         // cell's outside portals (scene/ViewerBoom.ts).
@@ -23434,6 +23476,7 @@ async function main() {
         agentCameraBoom.max = Math.max(agentCameraBoom.max, cameraDist);
       } else {
         camPos.copy(sought);
+        surfaceViewerPivot.copy(sought);
       }
       cameraRig.commit(camPos);
       sceneManager.camera.quaternion.copy(cameraRig.soughtQuaternion);
@@ -23480,11 +23523,12 @@ async function main() {
       // viewer draws under Render::useSunlightSet(1) with the sun as the
       // only hardware light (SmartBox::RenderNormalMode @ 00453aa0), so no
       // pool light — the player light included — reaches outdoor draws.
-      // BUG.bunker-camera-in-head — it is the VIEWER's (camera's) cell that
-      // RenderNormalMode reads: a camera out through the doorway of the
-      // player's cell draws outdoors (scene/ViewerBoom.ts surfaceViewerCell).
-      viewerLight.visible = viewerLightOverride ?? (playerInDungeon
-        || viewerLightActive(surfaceViewerCell(surfaceViewerWorld, currentSurfaceCellId, camPos)));
+      // BUG.camera-door-threshold - the light is registered in the PLAYER's cell (SmartBox::set_viewer
+      // @ 00452c40: Render::add_dynamic_light(&viewer_light, player->m_position.objcell_id, ...)), which
+      // PView::DrawCells draws with useSunlightSet(0) + restore_all_lighting even when the viewer is
+      // outdoors looking in through a doorway (PView::DrawPortal): never keyed on the camera's cell
+      // (effects/ViewerLight.ts viewerLightOn).
+      viewerLight.visible = viewerLightForFrame(viewerLightOverride, playerInDungeon, currentSurfaceCellId);
       // CORE.17.q.b — the player's parts draw in the pass its cell decides:
       // PView::DrawCells' useSunlightSet(0) span inside any env cell (no
       // sun, the pool lights), the sun-only landscape pass outdoors.
@@ -24044,6 +24088,27 @@ async function main() {
     /** Own character GUID (ACE mode) — lets live probes self-appraise for
      *  last-appraised admin commands (@modifyattr etc.). */
     get charGuid() { return aceCharGuid; },
+    /**
+     * PERF probe (perf/indoor-waste): the retail portal flood from the CAMERA's dungeon cell (scene/IndoorView.ts floodIndoorView, the same walk the surface indoor view runs),
+     * as the cells it reaches and the viewer's PVS. The game itself draws a dungeon by the PVS alone (DungeonRenderer.applyPortalVisibility); this says what a flood would keep.
+     * Null outside a dungeon or before the cell's data is loaded. Read on demand, never per frame.
+     */
+    cellVisibility: () => {
+      if (!gameStarted || !playerInDungeon || !dungeonCollision) return null;
+      const cam = sceneManager.camera; cam.updateMatrixWorld();
+      const p = cam.getWorldPosition(new THREE.Vector3());
+      const camCell = dungeonCollision.findCellContaining(p.x, p.z, p.y, dungeonLandblockId) >>> 0;
+      if (!camCell) return { camCell: 0, pvs: [], flood: [], graphCells: 0 };
+      const env = envCellRenderer.loadEnvCell(camCell);
+      if (!env) return null;
+      const prefix = camCell & 0xffff0000;
+      const pvs = [camCell & 0xffff, ...env.visibleCells.filter((c: number) => c !== (camCell & 0xffff))];
+      const graph = cellPortalGraph(pvs.map((c) => (prefix | c) >>> 0), (id) => envCellRenderer.getCellCollisionData(id));
+      if (!graph) return { camCell, pvs, flood: null, graphCells: 0 };
+      const out = new Map<number, { x0: number; y0: number; x1: number; y1: number }>();
+      floodIndoorView(camCell & 0xffff, graph, cam, out);
+      return { camCell, pvs, flood: [...out.keys()], graphCells: graph.size };
+    },
     teleportPlayer: (x: number, z: number) => { playerWorldX = x; playerWorldZ = z; },
     /** CORE.18.b.a.a.a — the floor-normal sources and the server-correction path, for live checks. */
     outdoorCollision,
