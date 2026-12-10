@@ -11,8 +11,8 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { existsSync } from 'node:fs';
 import * as THREE from 'three';
-import { DungeonCellFlood, setDungeonCellFloodOverride } from '../packages/renderer/src/dreamweave/perf/dungeonCellFlood.js';
-import { UnreachedFlood, setUnreachedObjectsOverride } from '../packages/renderer/src/dreamweave/perf/unreachedCells.js';
+import { DungeonCellFlood, OncePerFrame, cellDrawnWithFlood, setDungeonCellFloodOverride, trackDungeonCell } from '../packages/renderer/src/dreamweave/perf/dungeonCellFlood.js';
+import { HOLD_CAMERA_CELL_FRAMES, UnreachedFlood, createDungeonCameraCell, setUnreachedObjectsOverride } from '../packages/renderer/src/dreamweave/perf/unreachedCells.js';
 import type { CellPortalData } from '../packages/renderer/src/scene/IndoorView.js';
 import { DAT_PATHS, openDat } from './_harness/dat.js';
 
@@ -178,10 +178,13 @@ describe('DungeonCellFlood: what the world draw sees', () => {
   });
 });
 
-/** What three.js would collect from a root: the drawables and the lights under visible ancestors (Object3D.traverseVisible). */
+/** What three.js would collect from a root: every drawable (mesh, instanced mesh, line, points, sprite) and the lights under visible ancestors (Object3D.traverseVisible). */
 function collect(root: THREE.Object3D): { meshes: THREE.Object3D[]; lights: THREE.Object3D[] } {
   const meshes: THREE.Object3D[] = [], lights: THREE.Object3D[] = [];
-  root.traverseVisible((o) => { if ((o as THREE.Mesh).isMesh) meshes.push(o); else if ((o as THREE.Light).isLight) lights.push(o); });
+  root.traverseVisible((o) => {
+    const f = o as THREE.Object3D & { isMesh?: boolean; isLine?: boolean; isPoints?: boolean; isSprite?: boolean; isLight?: boolean };
+    if (f.isMesh || f.isLine || f.isPoints || f.isSprite) meshes.push(o); else if (f.isLight) lights.push(o);
+  });
   return { meshes, lights };
 }
 /** A stab object: a mesh and, for a lamp, a point light, as EnvCellRenderer builds them. */
@@ -256,6 +259,182 @@ describe('DungeonCellFlood: lights in hidden cells', () => {
     expect(() => frame(r, cameraIn('away'), () => { throw new Error('draw'); })).toThrow('draw');
     expect(lamp.mesh.visible).toBe(true);
     expect(other.mesh.visible).toBe(false);
+  });
+});
+
+
+describe('DungeonCellFlood: drawable kinds, writes inside the window, the page wiring', () => {
+  /** One of each drawable kind under a stab object of a lamp cell, as an emitter / debug line / batch would be. */
+  function allKinds(g: THREE.Object3D): { kinds: THREE.Object3D[]; light: THREE.PointLight } {
+    const obj = new THREE.Group(); g.add(obj);
+    const mesh = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1));
+    const line = new THREE.Line(new THREE.BufferGeometry());
+    const points = new THREE.Points(new THREE.BufferGeometry());
+    const sprite = new THREE.Sprite();
+    const batch = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), undefined, 4);
+    const light = new THREE.PointLight(0xffffff, 1, 10); light.userData.datLight = true;
+    obj.add(mesh, line, points, sprite, light); g.add(batch);
+    return { kinds: [mesh, line, points, sprite, batch], light };
+  }
+
+  it('a hidden lamp cell hides a mesh, a line, points, a sprite and an instanced batch, keeps its light, and restore puts all five back', () => {
+    const r = rig();
+    const { kinds, light } = allKinds(r.cells.get(LB | D)!);
+    r.rule.apply(cameraIn('away'));
+    const d = collect(r.cells.get(LB | D)!);
+    expect([d.meshes.length, d.lights]).toEqual([0, [light]]);
+    for (const k of kinds) expect(k.visible, k.type).toBe(false);
+    r.rule.restore();
+    for (const k of kinds) expect(k.visible, k.type).toBe(true);
+    expect(collect(r.cells.get(LB | D)!).meshes.length).toBe(5);
+  });
+
+  it('restore leaves a flag alone when it was written inside the window: the next frame\'s PVS pass and a LOD publish are not overwritten with stale values', () => {
+    const r = rig({ pvsHidden: [B] });
+    const lamp = stab(r.cells.get(LB | D)!, 'lamp', true);
+    r.rule.apply(cameraIn('toward'));                  // B shown (the PVS hid it), D's furniture hidden
+    expect(r.cells.get(LB | B)!.visible).toBe(true);
+    r.cells.get(LB | B)!.visible = false;              // the next frame's applyPortalVisibility: hidden again by the PVS
+    lamp.mesh.visible = true;                          // somebody re-showed the lamp's mesh
+    r.rule.restore();
+    expect(r.cells.get(LB | B)!.visible).toBe(false);  // not put back to the stale "hidden" by coincidence of value, and not forced visible
+    expect(lamp.mesh.visible).toBe(true);
+    // a hidden plain group the PVS pass re-showed in the meantime stays shown
+    const r2 = rig();
+    r2.rule.apply(cameraIn('away'));
+    expect(r2.cells.get(LB | D)!.visible).toBe(false);
+    r2.cells.get(LB | D)!.visible = true;
+    r2.rule.restore();
+    expect(r2.cells.get(LB | D)!.visible).toBe(true);
+  });
+
+  it('a batch the furniture LOD re-shows after apply is hidden again by reassert, and an empty batch the pool hid is not forced visible by restore', () => {
+    const r = rig();
+    const lamp = stab(r.cells.get(LB | D)!, 'lamp', true);
+    const batch = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), undefined, 8);
+    r.cells.get(LB | D)!.add(batch);
+    r.rule.apply(cameraIn('away'));                    // the first apply sees the batch: child count changed, list rebuilt
+    expect(batch.visible).toBe(false);
+    batch.count = 3; batch.visible = true;             // SceneryInstancePool.publish: count > 0
+    expect(collect(r.cells.get(LB | D)!).meshes).toContain(batch);   // the leak reassert exists to close
+    r.rule.reassert();
+    expect(collect(r.cells.get(LB | D)!).meshes).toEqual([]);
+    expect(collect(r.cells.get(LB | D)!).lights).toEqual([lamp.light]);
+    batch.count = 0; batch.visible = false;            // publish(mesh, 0)
+    r.rule.restore();
+    expect(batch.visible).toBe(false);                 // no empty draw call left behind
+    expect(lamp.mesh.visible).toBe(true);
+    // a batch with instances is restored to visible
+    const r2 = rig();
+    stab(r2.cells.get(LB | D)!, 'lamp', true);
+    const b2 = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), undefined, 8); b2.count = 5;
+    r2.cells.get(LB | D)!.add(b2);
+    r2.rule.apply(cameraIn('away'));
+    r2.rule.restore();
+    expect(b2.visible).toBe(true);
+  });
+
+  it('reassert does not touch what apply showed (a PVS-hidden cell the flood reaches keeps the LOD\'s flag)', () => {
+    const r = rig({ pvsHidden: [B] });
+    r.rule.apply(cameraIn('toward'));
+    r.cells.get(LB | B)!.visible = true;
+    r.rule.reassert();
+    expect(r.cells.get(LB | B)!.visible).toBe(true);
+    r.rule.restore();
+  });
+
+  it('run applies, calls the draw, and restores even when the draw throws or the flood throws; the error propagates', () => {
+    const r = rig();
+    const seen: number[][] = [];
+    r.rule.run(cameraIn('away'), () => { seen.push(visibleIds(r.cells)); });
+    expect(seen).toEqual([[A]]);
+    expect(visibleIds(r.cells)).toEqual([A, B, C, D]);
+    expect(() => r.rule.run(cameraIn('away'), () => { throw new Error('draw'); })).toThrow('draw');
+    expect(visibleIds(r.cells)).toEqual([A, B, C, D]);
+    const boom = rig({ reached: () => { throw new Error('flood'); } });
+    expect(() => boom.rule.run(cameraIn('away'), () => undefined)).toThrow('flood');
+    expect(visibleIds(boom.cells)).toEqual([A, B, C, D]);
+  });
+
+  it('a lamp added UNDER an existing stab object of a cell cached as unlit is noticed within refreshFrames: the group is then kept visible, not hidden whole', () => {
+    const cells = cellGroups();
+    const hallStab = stab(cells.get(LB | D)!, 'crate', false);
+    const rule = new DungeonCellFlood({ cells: () => cells, reached: () => new Set([A]), active: () => true, playerCell: () => LB | A, refreshFrames: 3 });
+    rule.apply(cameraIn('away')); rule.restore();
+    expect(cells.get(LB | D)!.visible).toBe(true);
+    const deep = new THREE.PointLight(0xffffff, 1, 10); hallStab.obj.add(deep);   // deeper than the group's direct children: its child count is unchanged
+    let kept = -1;
+    for (let i = 0; i < 40 && kept < 0; i++) {
+      rule.apply(cameraIn('away'));
+      if (cells.get(LB | D)!.visible) kept = i;      // group stays visible = the lamp cell path
+      expect(collect(cells.get(LB | D)!).meshes).toEqual([]);
+      rule.restore();
+    }
+    expect(kept).toBeGreaterThanOrEqual(0);
+    expect(kept).toBeLessThanOrEqual(3 + 32);       // refreshFrames plus the stagger
+  });
+});
+
+describe('the page wiring helpers', () => {
+  it('cellDrawnWithFlood: a PVS-hidden cell the last flood reached draws; undefined and drawn answers stay', () => {
+    expect(cellDrawnWithFlood(false, true)).toBe(true);
+    expect(cellDrawnWithFlood(false, false)).toBe(false);
+    expect(cellDrawnWithFlood(true, false)).toBe(true);
+    expect(cellDrawnWithFlood(true, true)).toBe(true);
+    expect(cellDrawnWithFlood(undefined, true)).toBeUndefined();
+    expect(cellDrawnWithFlood(undefined, false)).toBeUndefined();
+  });
+  it('trackDungeonCell: a found different cell moves the player cell, the same cell and a failed lookup (0) keep it', () => {
+    expect(trackDungeonCell(0x59500130, 0x5950012d)).toBe(0x59500130);
+    expect(trackDungeonCell(0x5950012d, 0x5950012d)).toBe(0x5950012d);
+    expect(trackDungeonCell(0, 0x5950012d)).toBe(0x5950012d);
+    expect(trackDungeonCell(0x59500130, 0)).toBe(0x59500130);
+  });
+  it('OncePerFrame computes once per tick for any number of consumers, and again after tick()', () => {
+    const f = new OncePerFrame<number>();
+    let n = 0;
+    expect([f.get(() => ++n), f.get(() => ++n), f.get(() => ++n)]).toEqual([1, 1, 1]);
+    f.tick();
+    expect([f.get(() => ++n), f.get(() => ++n)]).toEqual([2, 2]);
+    f.tick(); f.tick();
+    expect(f.get(() => ++n)).toBe(3);
+  });
+  it('a null answer is also taken once per frame (a failing flood is not retried by the second consumer)', () => {
+    const f = new OncePerFrame<ReadonlySet<number> | null>();
+    let n = 0;
+    const compute = (): null => { n++; return null; };
+    f.get(compute); f.get(compute);
+    expect(n).toBe(1);
+  });
+});
+
+describe('createDungeonCameraCell: the held camera cell across a teleport', () => {
+  const mk = () => {
+    const st = { lb: 0x59500000 | A, found: A, inDungeon: true };
+    const cam = new THREE.PerspectiveCamera();
+    const cell = createDungeonCameraCell({ inDungeon: () => st.inDungeon, findCell: () => st.found, landblockId: () => st.lb });
+    return { st, cam, cell };
+  };
+  it('holds the last cell while the lookup misses, across a player cell change inside the landblock', () => {
+    const { st, cam, cell } = mk();
+    expect(cell(cam)).toBe(A);
+    st.found = 0; st.lb = 0x59500000 | B;
+    expect(cell(cam)).toBe(A);
+  });
+  it('reset() forgets the hold: after a teleport inside the landblock a missed lookup answers 0, not the cell held from before; a hit after it still resolves', () => {
+    const { st, cam, cell } = mk();
+    expect(cell(cam)).toBe(A);
+    cell.reset();
+    st.found = 0; st.lb = 0x59500000 | D;
+    expect(cell(cam)).toBe(0);
+    st.found = D;
+    expect(cell(cam)).toBe(D);
+  });
+  it('the hold still ends by itself after HOLD_CAMERA_CELL_FRAMES misses', () => {
+    const { st, cam, cell } = mk();
+    cell(cam); st.found = 0;
+    for (let i = 0; i < HOLD_CAMERA_CELL_FRAMES; i++) expect(cell(cam)).toBe(A);
+    expect(cell(cam)).toBe(0);
   });
 });
 
