@@ -20,6 +20,7 @@ import {
 import { ownObjectWalk, walkOwned } from '../packages/renderer/src/dreamweave/perf/creatureWalk.js';
 import { setPoseBlend } from '../packages/renderer/src/animation/AnimationPlayer.js';
 import { PhysicsState, ObjectDescriptionFlag } from '@ac/shared';
+import { MotionCommand } from '../packages/renderer/src/animation/MotionCommands.js';
 import type { CreateObjectData } from '@ac/network';
 import type { Animation } from '@ac/dat-parser/file-types/Animation.js';
 
@@ -236,18 +237,39 @@ describe('ServerObjectManager.updateAnimations - the distance freeze', () => {
     expect(far.obj.animLod?.frozen).toBe(true);
   });
 
-  it('frozen is position-only: the body still updates every frame, with no sequence offset, and the mesh follows it', () => {
+  it('frozen keeps its position: the body still updates every frame (a standing one with no offset), and the mesh follows it', () => {
     const r = rig(); r.st.d = 120; r.run(1); r.bodyUpdate.mockClear();
     r.run(30);
     expect(r.calls.length).toBe(0);
     expect(r.bodyUpdate).toHaveBeenCalledTimes(30);
-    for (const c of r.bodyUpdate.mock.calls) expect(c[1]).toBeNull(); // motionOffset: none
+    for (const c of r.bodyUpdate.mock.calls) expect(c[1]).toBeNull(); // standing: no root motion
     // a position the server sends reaches the mesh through the body, exactly as for an animated creature
     const before = r.obj.mesh!.position.clone();
     r.obj.physics!.pos.x += 3;
     r.bodyUpdate.mockImplementation(() => {});
     (r.som as unknown as { syncBodyToMesh(o: unknown): void }).syncBodyToMesh(r.obj);
     expect(r.obj.mesh!.position.x).not.toBe(before.x);
+  });
+
+  it('frozen and moving: the motion state\'s sequence velocity and omega are its root motion (a standing one gets none), so it covers the ground an animated one does', () => {
+    const r = rig(); r.st.d = 150; r.run(2);
+    const table = { defaultStyle: STYLE };
+    r.mm.activeMotionTable = table as never;
+    const seq = { table, style: STYLE, allowsMove: true, applyState: () => {}, physics: () => ({ velocity: { x: 0, y: 4, z: 0 }, omega: { x: 0, y: 0, z: 1.5 } }) };
+    (r.obj as unknown as { seqTable: unknown }).seqTable = seq;
+    const seen: Array<{ origin: { x: number; y: number; z: number }; orientation: { w: number; x: number; y: number; z: number } } | null> = [];
+    r.bodyUpdate.mockImplementation(((_dt: number, off: unknown) => { seen.push(off === null ? null : JSON.parse(JSON.stringify(off))); }) as never);
+    // standing (Ready): no offset at all
+    r.run(1);
+    expect(seen[0]).toBeNull();
+    // running forward: velocity * dt along the local forward axis, and the omega turns it
+    r.obj.motionState = { forward: MotionCommand.RunForward, forwardSpeed: 1, sidestep: 0, sidestepSpeed: 1, turn: 0, turnSpeed: 1 };
+    (seq as { allowsMove: boolean }).allowsMove = (r.som as unknown as { contactAllows(o: unknown, f: number): boolean }).contactAllows(r.obj, MotionCommand.RunForward);
+    r.run(1);
+    expect(seen[1]!.origin.y).toBeCloseTo(4 * DT, 9);
+    expect(seen[1]!.origin.x).toBe(0);
+    expect(Math.abs(seen[1]!.orientation.z)).toBeGreaterThan(0); // 1.5 rad/s turns the frame
+    expect(r.calls.length).toBe(0); // and still no sequence step
   });
 
   it('the part matrices stop recomposing while frozen, and the root still moves them', () => {
@@ -373,15 +395,20 @@ describe('ServerObjectManager.updateAnimations - the distance freeze', () => {
     expect(r.obj.animLod).toBeUndefined();
   });
 
-  it('a rebuilt appearance is a new mesh: it starts unfrozen and the old nodes are not touched again', () => {
+  it('a rebuilt appearance is a new mesh: it is held on its own (never inherits the old mesh\'s state) and the old nodes are not touched again', () => {
     const r = rig(); r.st.d = 300; r.run(5);
-    const rec = r.obj.animLod!;
-    expect(rec.frozen).toBe(true);
+    const old = r.obj.mesh!;
+    expect(r.obj.animLod!.frozen).toBe(true);
     r.obj.mesh = creatureMesh();
-    r.st.d = 5; // in range: no freeze this frame
+    r.run(2); // still far: the new mesh is frozen afresh
+    expect(r.obj.animLod!.frozen).toBe(true);
+    expect(r.obj.mesh.children[0].matrixAutoUpdate).toBe(false);
+    r.st.d = 5; // in range: thawed, and only the new mesh's nodes are handed back
+    old.children[0].matrixAutoUpdate = false; // a sentinel on the old mesh
     r.run(1);
     expect(r.obj.animLod!.frozen).toBe(false);
     expect(r.obj.mesh.children[0].matrixAutoUpdate).toBe(true);
+    expect(old.children[0].matrixAutoUpdate).toBe(false);
   });
 
   it('beyond the 96 m activity gate it stays inert as before, and its matrices freeze too', () => {

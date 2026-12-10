@@ -20,7 +20,7 @@ import {
   sequencePhysicsFor, adjustedMaxSpeed, maxSpeed, HoldKey, type InterpretedMotion,
   appliedMotion, contactAllowsMove, leaveGroundVelocity,
 } from './RemoteMotion.js';
-import { identityFrame, type SeqV3 } from '../animation/SequenceFrame.js';
+import { applySequencePhysics, identityFrame, type SeqV3, type SequenceFrame } from '../animation/SequenceFrame.js';
 import { DegradeLod } from '../models/DegradeLod.js';
 import { subPaletteScale } from '../models/AppearanceOverrides.js';
 import { createObjectAnimFrame, heldCopiesUnder, heldCopyGuidAt, rescaleHeldCopiesForHolder, serverObjectPlacement } from '../models/WieldedItemVisual.js';
@@ -3421,12 +3421,14 @@ export class ServerObjectManager {
         continue;
       }
       if (lodOn) {
-        // Frozen by distance: the MoveTo step and the physics step still run (the body goes on interpolating toward the server's
-        // positions, with no root motion from a sequence that is not stepped), the sequence and the pose do not.
+        // Frozen by distance: the MoveTo step and the physics step still run, the sequence and the pose do not. A creature that is
+        // moving keeps the sequence's velocity / omega as its root motion (applySequencePhysics, what the stepped sequence adds per
+        // node; the cycle's own pos-frames, which a run or walk cycle does not carry, are skipped), so it covers the same ground as an
+        // animated one; the server's position nodes still interpolate it. A standing one has no offset.
         if (obj.checkEthereal) this.setEthereal(obj, false);
         obj.moveTo?.useTime();
         stepped.add(obj.guid);
-        body.update(deltaTime, null, env, now);
+        body.update(deltaTime, this.frozenRootMotion(obj, deltaTime), env, now);
         this.syncBodyToMesh(obj);
         continue;
       }
@@ -3544,6 +3546,19 @@ export class ServerObjectManager {
       out.push({ guid: obj.guid, d, frozen: obj.animLod?.frozen === true, engaged: (obj.animLod?.engagedUntil ?? 0) > this.animationTime, gated: !physicsActive(d * d) });
     }
     return out;
+  }
+
+  /** The root motion a frozen creature keeps: its motion state's sequence velocity and omega for this frame; null when it stands still. */
+  private frozenRootMotion(obj: ServerObject, dt: number): SequenceFrame | null {
+    const ms = obj.motionState;
+    const anim = this.animatedObjects.get(obj.guid);
+    if (!ms || !anim || (ms.forward === MotionCommand.Ready && ms.sidestep === 0 && ms.turn === 0)) return null;
+    const mm = anim.motionManager;
+    const seq = this.syncRemoteSequence(obj, mm);
+    const physics = seq ? seq.physics() : sequencePhysicsFor(mm.activeMotionTable, mm.currentStyleId, this.appliedMotionState(obj));
+    const frame = identityFrame();
+    applySequencePhysics(frame, physics, dt, dt);
+    return frame;
   }
 
   private animLodThaw(r: AnimLodRecord): void {
