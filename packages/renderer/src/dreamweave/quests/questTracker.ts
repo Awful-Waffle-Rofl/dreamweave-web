@@ -650,6 +650,7 @@ function parseStamps(dv: DataView, bytes: Uint8Array, count: number, serverNowUn
   return { version, kind: 'stamps', serverNowUnix, stamps: { ownCount, accountTotal, highWater, enabled, rows } };
 }
 
+// An other-realm target arrives as mode 'unreachable' with otherRealm true (label 'In another realm'), never as a beam or indoor pin.
 function readPin(c: Cursor): TrackerPin | null {
   const mode = PIN_MODES[c.u8()];
   const flags = c.u8();

@@ -584,7 +584,8 @@ describe('QuestPinWatch with directions', () => {
 });
 
 describe('QuestDirections: the quest target is in another realm', () => {
-  const OTHER: TrackerPin = { ...BASE, otherRealm: true, realmId: 2 };
+  // The server's shape for a target in another realm (QuestPinResolver: Unreachable + OtherRealm).
+  const OTHER: TrackerPin = { ...BASE, mode: 'unreachable', otherRealm: true, label: 'In another realm', realmId: 1 };
   it('a pin in another realm with Directions on and a live route shows the current leg, advancing leg by leg', () => {
     const { d, setNav } = rig();
     d.toggle('Q', 1);
@@ -602,6 +603,22 @@ describe('QuestDirections: the quest target is in another realm', () => {
     expect(d.pinFor(OTHER, 'Q', 1)).not.toBeNull();
     setNav({ kind: 'cleared', indicator: 0, reason: NavClearReason.Stopped });
     expect(d.pinFor(OTHER, 'Q', 1)).toBeNull();
+  });
+  it('a plain unreachable pin (not other-realm) is still never replaced by a leg', () => {
+    const { d, setNav } = rig();
+    const U: TrackerPin = { ...BASE, mode: 'unreachable', label: 'Use a portal gem or recall' };
+    d.toggle('Q', 1);
+    setNav(route(0, 1));
+    expect(d.pinFor(U, 'Q', 1)).toBe(U);
+  });
+  it('a hidden pin does not return a retained leg while the route re-plans (Pending)', () => {
+    const { d, setNav } = rig();
+    d.toggle('Q', 1);
+    setNav(route(0, 1));
+    expect(d.pinFor(OTHER, 'Q', 1)).not.toBeNull(); // lastPin is now retained
+    setNav({ kind: 'pending', indicator: 0 });
+    expect(d.pinFor(OTHER, 'Q', 1)).not.toBeNull(); // shown: Pending keeps the leg
+    expect(d.pinFor(null, 'Q', 1)).toBeNull(); // hidden or disabled: base is null, no leg
   });
   it('Directions off, no route yet or a changed step: null, as before', () => {
     const off = rig();

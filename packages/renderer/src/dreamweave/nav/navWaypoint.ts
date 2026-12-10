@@ -5,7 +5,7 @@
  * the portal to walk into, the NPC, or (the final Walk) the target. A Recall's is where the player stood and the step is flagged
  * NoWaypoint. `distance` is the walk from the previous landing to that place. So the marker sits at the current step's own cell/xyz for
  * every kind, with no target lookup (hiding the quest pin cannot hide it). Realm: a step in another realm than the player's draws nothing;
- * `playerRealm` null means the client does not know it, so no step is filtered. A route can cross realms (a Portal into another realm, then a Walk there), so a later step can be in another realm than the player until the portal is taken; the quest route's gold pin (questDirections.ts) is not realm-filtered, only this gray marker is.
+ * `playerRealm` null means the client does not know it, so no step is filtered. A route can cross realms (a Portal into another realm, then a Walk there), so a later step can be in another realm than the player until the portal is taken; the quest route's gold pin (questDirections.ts) is not realm-filtered. The gray marker is filtered only when the caller supplies a realm; main.ts currently passes null.
  */
 import { NavStepFlag, type NavStep } from './navWire.js';
 import type { NavState } from './navStore.js';

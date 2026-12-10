@@ -93,8 +93,8 @@ export function questPinDecision(pin: TrackerPin | null, viewerIndoors: boolean,
  * even behind a wall", so it shows for an indoor pin seen from OUTSIDE in the same landblock (an NPC inside a building you stand
  * outside of) and for a beam pin seen from inside a building (not a dungeon) in a different landblock. The one thing that must hold is
  * a shared coordinate frame: a dungeon viewer only sees pins in its own landblock, and an indoor pin in another landblock is a
- * dungeon-frame position that means nothing from here. Unreachable pins never show (other realm, disabled, hidden and untracked
- * never reach here: effectiveQuestPin returns null).
+ * dungeon-frame position that means nothing from here. Unreachable pins never show (disabled, hidden and untracked never reach here:
+ * effectiveQuestPin returns null; an other-realm target shows only as the current route leg while Directions are on).
  */
 export function questDirectionMarkerVisible(pin: TrackerPin | null, playerInDungeon: boolean, viewerCellId: number): boolean {
   if (!pin || pin.mode === 'unreachable') return false;
