@@ -150,8 +150,9 @@ Options:
   --no-gpu                  SwiftShader instead of the real GPU (no GPU timer, frame times are not comparable)
   --attach [endpoint]       attach to a running Chrome over CDP (game-session); on the DreamWeave edition AC_DW_FILES_DIR (+ AC_DW_FILES_DIR_BROWSER)
                             feeds the first-run screen over raw CDP
-  --own-browser             let the tool launch its own headless Chromium (SwiftShader software rendering, in-memory profile: the
-                            game-file import can run out of space and the numbers are not real-GPU). Without it, an attach endpoint
+  --own-browser             let the tool launch its own headless Chromium (usually software rendering, SwiftShader or llvmpipe, and a
+                            temporary profile unless AC_BROWSER_PROFILE_DIR is set: the game-file import can run out of space and the
+                            numbers are not real-GPU). Without it, an attach endpoint
                             (--attach or AC_ATTACH) is required.
   -h, --help                this text
 
@@ -162,15 +163,16 @@ export class UsageError extends Error {}
 /**
  * gfx-ab exists for real-GPU A/B captures, so it refuses to start without an attach endpoint (`--attach` or `AC_ATTACH`, resolved by
  * game-session's sessionArgs and passed in as `attach`) unless `--own-browser` asks for a self-launched browser. Called before any browser
- * launch or account claim. A self-launched headless Chromium renders in software and has a temporary in-memory profile on which the
+ * launch or account claim. A self-launched headless Chromium usually renders in software and, without AC_BROWSER_PROFILE_DIR, uses a temporary profile on which the
  * 1.3 GB game-file import died with "not enough storage space" (cost a live-check agent about 25 minutes).
  */
 export function requireAttachEndpoint(opts: Pick<Options, 'ownBrowser'>, attach: string | undefined): void {
   if (attach || opts.ownBrowser) return;
   throw new UsageError('no attach endpoint: gfx-ab needs a real-GPU browser to attach to. Pass `--attach http://127.0.0.1:<port>` or set AC_ATTACH '
     + '(see CLAUDE.md, "Live gfx-ab against a local stack", steps 3-4: Windows Edge headless on the real GPU). '
-    + 'Without one the tool would launch its own headless Chromium, which renders in SOFTWARE (SwiftShader) with a temporary in-memory profile '
-    + '(the game-file import can die with "not enough storage space"). Pass --own-browser only if you really want that.');
+    + 'Without one the tool would launch its own headless Chromium, which usually renders in SOFTWARE (SwiftShader or llvmpipe on WSL) '
+    + 'and, without AC_BROWSER_PROFILE_DIR, uses a temporary profile (the game-file import can die with "not enough storage space"). '
+    + 'Pass --own-browser only if you really want that.');
 }
 
 const num = (flag: string, v: string | undefined, min: number, max: number, int = false): number => {
