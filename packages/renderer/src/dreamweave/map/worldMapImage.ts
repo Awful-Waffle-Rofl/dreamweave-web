@@ -79,12 +79,7 @@ export class WorldMapImageStore {
 
   /** Change the injected pieces (the base URL once RuntimeConfig is read; tests). Takes effect on the next load. */
   configure(deps: Partial<WorldMapImageDeps>): void {
-    const baseChanged = deps.baseUrl !== undefined && deps.baseUrl !== this.deps.baseUrl;
     this.deps = { ...this.deps, ...deps };
-    // A warm store holds pictures of the OLD base: drop them (and reload when a view is still open).
-    if (baseChanged && this.st !== 'idle') {
-      if (this.refs === 0) this.dispose(); else this.start();
-    }
   }
 
   get state(): WorldMapImageState { return this.st; }
@@ -101,10 +96,10 @@ export class WorldMapImageStore {
 
   acquire(): void {
     this.refs++;
-    if (this.refs !== 1) return;
     this.clearKeepAlive();
-    // 'ready' / 'loading' (kept warm): reuse what is there. 'idle' / 'unavailable': load, so a reopen after a failure retries.
-    if (this.st === 'idle' || this.st === 'unavailable') this.start();
+    // 'ready' / 'loading' (kept warm): reuse what is there. 'idle' always loads (also after dispose()); a first
+    // view reopening an 'unavailable' store retries it.
+    if (this.st === 'idle' || (this.st === 'unavailable' && this.refs === 1)) this.start();
   }
 
   release(): void {
@@ -112,10 +107,10 @@ export class WorldMapImageStore {
     this.refs--;
     if (this.refs !== 0) return;
     // A failed store holds nothing worth keeping: drop it so the next open retries as before.
-    if (this.st === 'unavailable') this.dispose(); else this.startKeepAlive();
+    if (this.st === 'unavailable') this.dispose(); else if (this.st !== 'idle') this.startKeepAlive();
   }
 
-  /** Close everything now and return to 'idle', whatever the keep-alive says (a base URL change; tests). */
+  /** Close everything now and return to 'idle', whatever the keep-alive says (tests). */
   dispose(): void {
     this.clearKeepAlive();
     this.stop();

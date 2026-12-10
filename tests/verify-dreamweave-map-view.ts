@@ -384,6 +384,42 @@ describe('WorldMapImageStore lifecycle', () => {
       expect(bitmaps[0]!.close).not.toHaveBeenCalled();
     });
 
+    it('release during a load that then fails: idle, nothing pending', async () => {
+      const gate = deferred();
+      const { store, bitmaps } = makeStore({ [imageUrl(POINTER.overview.hash)]: () => ({ status: 404 }) }, { [imageUrl(POINTER.overview.hash)]: gate.promise });
+      store.acquire();
+      await settle();
+      store.release();
+      expect(vi.getTimerCount()).toBe(1); // loading: kept warm
+      gate.resolve();
+      await settle();
+      expect(store.state).toBe('idle');
+      expect(vi.getTimerCount()).toBe(0);
+      expect(bitmaps).toHaveLength(0);
+    });
+
+    it('releasing an already-unavailable store: idle, nothing pending', async () => {
+      const { store } = makeStore({ [pointerUrl('')]: () => ({ status: 404 }) });
+      store.acquire();
+      await settle();
+      expect(store.state).toBe('unavailable');
+      store.release();
+      expect(store.state).toBe('idle');
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it('acquire, dispose, acquire: the second acquire loads again', async () => {
+      const { store, requested } = makeStore();
+      store.acquire();
+      await settle();
+      store.dispose();
+      expect(store.state).toBe('idle');
+      store.acquire();
+      await settle();
+      expect(requested.filter((u) => u === pointerUrl('')).length).toBe(2);
+      expect(store.state).toBe('ready');
+    });
+
     it('reacquire after unavailable still restarts the load', async () => {
       let ok = false;
       const { store, requested } = makeStore({ [pointerUrl('')]: () => (ok ? { status: 200, body: POINTER_JSON } : { status: 404 }) });
@@ -397,24 +433,13 @@ describe('WorldMapImageStore lifecycle', () => {
       expect(requested.filter((u) => u === pointerUrl('')).length).toBe(2);
       expect(store.state).toBe('ready');
     });
-
-    it('a base URL change drops a warm store at once', async () => {
-      const { store, bitmaps } = makeStore();
-      store.acquire();
-      await settle();
-      store.release();
-      store.configure({ baseUrl: '/other/' });
-      expect(store.state).toBe('idle');
-      expect(bitmaps[0]!.close).toHaveBeenCalledTimes(1);
-      expect(vi.getTimerCount()).toBe(0);
-    });
   });
 
   describe('timers', () => {
     beforeEach(() => { vi.useFakeTimers(); });
     afterEach(() => { vi.useRealTimers(); });
 
-    it('closing the store after keep-alive cancels the pending idle timer', async () => {
+    it('dispose() cancels the pending full-picture idle timer at once', async () => {
       const { store } = makeStore();
       store.acquire();
       await settle();
@@ -423,8 +448,7 @@ describe('WorldMapImageStore lifecycle', () => {
       await settle();
       store.setNeedsFull(owner, false);
       expect(vi.getTimerCount()).toBe(1);
-      store.release();
-      vi.advanceTimersByTime(KEEP_ALIVE_MS);
+      store.dispose();
       expect(vi.getTimerCount()).toBe(0);
     });
   });
