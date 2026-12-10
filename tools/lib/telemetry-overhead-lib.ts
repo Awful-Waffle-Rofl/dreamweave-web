@@ -62,6 +62,8 @@ export const VSYNC_NEAR_MS = 1;
 export const VSYNC_BAND_MS = 0.05;
 /** The largest cost `--sensitivity` accepts (ms): it exists to be seen, not to wreck the machine. */
 export const MAX_SENSITIVITY_MS = 20;
+/** The largest `--throttle` rate accepted (a 20x slowdown); 1 means no throttling. */
+export const MAX_THROTTLE = 20;
 
 export type Arm = 'on' | 'off';
 export interface ScheduleEntry { kind: 'pair' | 'control'; index: number; arm: Arm }
@@ -270,12 +272,14 @@ export interface OverheadOptions {
   pairs: number; controls: number; label: string; scenario: string; runsDir: string;
   /** A sensitivity run: the ON arm busy-waits this many ms inside every rAF callback (null = a normal run). */
   sensitivityMs: number | null;
+  /** CPU throttling rate applied (CDP Emulation.setCPUThrottlingRate) to every measured session, 1 to MAX_THROTTLE; 1 = none. */
+  throttle: number;
 }
 export type ParsedArgs = { ok: true; opts: OverheadOptions } | { ok: false; error: string };
 
-export const USAGE = 'usage: telemetry-overhead [--pairs 5] [--controls 3] [--scenario town-40fps] [--label <name>] [--runs-dir <dir>] [--sensitivity <ms>] [--gpu] [--attach [endpoint]] [--preflight-ports <a,b|none>]  (env: AC_BRIDGE, AC_BASE, AC_ACCOUNT, TELEMETRY_OVERHEAD_RUNS_DIR)';
+export const USAGE = 'usage: telemetry-overhead [--pairs 5] [--controls 3] [--scenario town-40fps] [--label <name>] [--runs-dir <dir>] [--sensitivity <ms>] [--throttle <rate 1-20>] [--gpu] [--attach [endpoint]] [--preflight-ports <a,b|none>]  (env: AC_BRIDGE, AC_BASE, AC_ACCOUNT, TELEMETRY_OVERHEAD_RUNS_DIR)';
 
-const VALUE_FLAGS = new Set(['pairs', 'controls', 'scenario', 'label', 'runs-dir', 'preflight-ports', 'sensitivity']);
+const VALUE_FLAGS = new Set(['pairs', 'controls', 'scenario', 'label', 'runs-dir', 'preflight-ports', 'sensitivity', 'throttle']);
 /** Flags game-session's sessionArgs and perf-ablate's preflightPorts read from process.argv themselves. */
 const PASSTHROUGH = new Set(['gpu', 'attach']);
 
@@ -309,12 +313,18 @@ export function parseOverheadArgs(argv: string[], env: NodeJS.ProcessEnv = proce
     if (!/^\d+(\.\d+)?$/.test(sens) || !(Number(sens) > 0) || Number(sens) > MAX_SENSITIVITY_MS) return { ok: false, error: `--sensitivity must be a number of ms above 0 and at most ${MAX_SENSITIVITY_MS} (got '${sens}')` };
     sensitivityMs = Number(sens);
   }
+  let throttle = 1;
+  const thr = vals.get('throttle');
+  if (thr !== undefined) {
+    if (!/^\d+(\.\d+)?$/.test(thr) || Number(thr) < 1 || Number(thr) > MAX_THROTTLE) return { ok: false, error: `--throttle must be a number from 1 to ${MAX_THROTTLE} (got '${thr}')` };
+    throttle = Number(thr);
+  }
   const name = vals.get('label') ?? `telemetry-${sensitivityMs === null ? 'overhead' : 'sensitivity'}-${now().toISOString().replace(/[-:]/g, '').replace(/\..*$/, '').replace('T', '-')}`;
   if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(name)) return { ok: false, error: `--label must be letters, digits, '.', '_' and '-' only (got '${name}')` };
   const scenario = vals.get('scenario') ?? 'town-40fps';
   if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(scenario)) return { ok: false, error: `--scenario must be a scenario name (got '${scenario}')` };
   const runsDir = vals.get('runs-dir') ?? env.TELEMETRY_OVERHEAD_RUNS_DIR ?? join(homedir(), 'perf-lab', 'runs');
-  return { ok: true, opts: { pairs, controls, label: name, scenario, runsDir, sensitivityMs } };
+  return { ok: true, opts: { pairs, controls, label: name, scenario, runsDir, sensitivityMs, throttle } };
 }
 
 /** The page ring's capacity: the stamps since the world entry up to the read (READ_AT_MS, 65 s: 15600 at 240 Hz) plus margin; a session that wraps the ring is invalid. */

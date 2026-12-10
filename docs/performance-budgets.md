@@ -61,7 +61,7 @@ one of those runs the narrowest tool once:
 
 | change | run |
 |---|---|
-| new or changed shader, new GPU pass, gfx effect | `tools/gfx-ab.ts --skip-ab --scenes holtburg-noon --presets <touched> --frames 120 --rounds 1` |
+| new or changed shader, new GPU pass, gfx effect (needs `--attach <endpoint>` or `AC_ATTACH`) | `tools/gfx-ab.ts --skip-ab --scenes holtburg-noon --presets <touched> --frames 120 --rounds 1` |
 | per-frame game-code JS | `tools/perf-profile.ts --secs 6 --throttle 4 --yaw 210` |
 | hitches, streaming, loading | `tools/hitch-probe.ts` at the one POI the change touches |
 | memory, caches, disposal | `tools/perf-soak.ts --stops 3` |
@@ -676,6 +676,7 @@ admin account (the scenes use `@teleloc`); without the controller it stops with 
 
 ```
 npx tsx tools/gfx-ab.ts --help
+# every run below needs --attach <endpoint> or AC_ATTACH (a real-GPU browser); without one gfx-ab refuses to start (--own-browser overrides)
 npx tsx tools/gfx-ab.ts --label p0-accept --skip-cost --expect-identical          # Phase 0 acceptance
 npx tsx tools/gfx-ab.ts --label p1-cost --skip-ab --frames 300 [--throttle 4] [--scale 0.5]
 ```
