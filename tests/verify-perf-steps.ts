@@ -810,7 +810,7 @@ describe('the account is reset whenever the runner loses its scenario state (F1)
   });
 
   it('the same scenario twice does not reset; the reset is done once, not on every later step', async () => {
-    const r = await run([realmStep, realmStep, plainStep, plainStep], {});
+    const r = await run([realmStep, realmStep, plainStep, { scenario: dungeon, spawns: false }], {});
     expect(r.log.filter((l) => l.startsWith('resetAccount'))).toEqual(['resetAccount realm-11']);
   });
 
