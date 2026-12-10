@@ -517,7 +517,7 @@ describe('StaticAnimationDriver - the distance freeze', () => {
   });
 
   it('an unknown position (matrixWorld never walked) never freezes; detach thaws', () => {
-    const view = { x: 0, y: 0, z: 0 };
+    const view = { x: 1000, y: 0, z: 0 }; // far from the unwalked identity matrix, so only the unknown-position rule can keep it animating
     const driver = new StaticAnimationDriver({ loadAnimation: () => fakeAnim(4), lodDistance: () => 80, viewer: () => view });
     const g = new THREE.Group();
     g.add(new THREE.Object3D(), new THREE.Object3D());
@@ -527,6 +527,7 @@ describe('StaticAnimationDriver - the distance freeze', () => {
     driver.update(1 / 30 + 1e-6);
     expect(g.children[0].matrixAutoUpdate).toBe(true);
     g.updateMatrixWorld(true);
+    view.x = 0; // and once walked, 500 m from the viewer, it freezes
     driver.update(1 / 30 + 1e-6);
     expect(g.children[0].matrixAutoUpdate).toBe(false);
     driver.detach(g);
