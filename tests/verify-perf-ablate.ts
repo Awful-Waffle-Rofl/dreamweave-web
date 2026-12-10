@@ -46,7 +46,7 @@ describe('catalog', () => {
   it('has the v1 entries, each with apply, revert and a control', () => {
     expect(ABLATION_NAMES).toEqual(expect.arrayContaining([
       'objects.anim', 'objects.anim.remote', 'objects.hidden', 'buildings.hidden', 'scenery.hidden', 'terrain.hidden', 'particles.hidden', 'sky.hidden', 'hud.hidden', 'shadows.off', 'render.null',
-      'objects.cullcasters-off', 'doorway.flood', 'doorway.query', 'doorway.doorclose', 'doorway.planes', 'terrain.cull', 'terrain.overlayarray', 'draw.opaquesort', 'indoor.backdropclip',
+      'objects.cullcasters-off', 'doorway.flood', 'doorway.query', 'doorway.doorclose', 'doorway.planes', 'terrain.cull', 'terrain.overlayarray', 'draw.opaquesort', 'indoor.backdropclip', 'interiors.far',
       'lights.weapons.off', 'lights.setup.off', 'lights.all.off', 'lights.total8', 'lights.filler.skip.off', 'shadows+lights.off', 'creature.walk.off', 'creature.offscreen.off', 'objects.unreached.cull.off', 'dungeoncells.flood.off',
       'lod.fast.off', 'anim.lod.off', 'cutout.batch.off', 'indoor.backdrop.skipempty.off', 'indoor.backdrop.backportals.off',
     ]));
@@ -611,6 +611,49 @@ describe('controls', () => {
     await expect(none.page.evaluate(ablationByName('doorway.planes').apply)).rejects.toThrow(/culled nothing at this spot/);
     expect(none.page.win.acDebug.setDoorwayPlanes().override).toBe(null);
     expect(none.page.win.__perfAbl?.['doorway.planes']).toBeUndefined();
+  });
+  it('interiors.far: the rule is on by default, so the base arm opens with ?farinterior=0; the control (doorway gates open and not closed by the rule) drops once it is on, and apply, a second apply and revert keep the override record', async () => {
+    const a = ablationByName('interiors.far');
+    expect(a.baseParams).toEqual([['farinterior', '0']]);
+    expect(a.addsWork).toBeUndefined();
+    const w = rowWorld('interiors.far');
+    const dbg = w.page.win.acDebug;
+    dbg.setFarInterior(false);
+    const base = (await w.page.evaluate(a.control.observe)) as number;
+    expect(base).toBeGreaterThan(0);
+    const info = (await w.page.evaluate(a.apply)) as { was: boolean | null; on: boolean; closedGates: number };
+    expect([info.was, info.on]).toEqual([false, true]);
+    expect(info.closedGates).toBeGreaterThan(0);
+    await w.page.evaluate(a.apply);
+    const abl = (await w.page.evaluate(a.control.observe)) as number;
+    expect(judgeControl(a.control.expect, [base], [abl]).ok).toBe(true);
+    const rev = (await w.page.evaluate(a.revert)) as { restored: boolean; farStats: { closedGates: number } };
+    expect(rev.restored).toBe(true);
+    expect(rev.farStats.closedGates).toBeGreaterThan(0); // read BEFORE the switch-off
+    expect(dbg.setFarInterior().override).toBe(false);
+    expect(((await w.page.evaluate(a.revert)) as { restored: boolean }).restored).toBe(false);
+  });
+  it('interiors.far: the fingerprint carries the switch as one scalar handle, so an apply the revert did not undo fails the restore check', async () => {
+    const a = ablationByName('interiors.far');
+    const w = rowWorld('interiors.far');
+    const before = await fp(w);
+    expect(before.handles['acDebug.farInterior']).toBe('null');
+    const info = await w.page.evaluate(a.apply);
+    const during = await fp(w);
+    expect(during.handles['acDebug.farInterior']).toBe('true');
+    expect(restoreCheck(before, during, info, null).mismatched).toEqual(['handle acDebug.farInterior: null -> true']);
+    await w.page.evaluate(a.revert);
+    expect(restoreCheck(before, await fp(w), info, null).mismatched).toEqual([]);
+  });
+  it('interiors.far: a page with the rule already on (no ?farinterior=0) refuses at apply, and a spot where it closes no gate refuses too; both leave the override as found', async () => {
+    const on = createFakeWorld(FULL_WORLD); // a page opened without ?farinterior=0
+    await expect(on.page.evaluate(ablationByName('interiors.far').apply)).rejects.toThrow(/already on in the base arm/);
+    expect(on.page.win.__perfAbl?.['interiors.far']).toBeUndefined();
+    expect(on.page.win.acDebug.setFarInterior().override).toBe(null);
+    const none = rowWorld('interiors.far', { ...FULL_WORLD, farInteriorCloses: false });
+    await expect(none.page.evaluate(ablationByName('interiors.far').apply)).rejects.toThrow(/closed no doorway gate at this spot/);
+    expect(none.page.win.acDebug.setFarInterior().override).toBe(null);
+    expect(none.page.win.__perfAbl?.['interiors.far']).toBeUndefined();
   });
   for (const [name, setter, flag] of [['indoor.backdropclip', 'setBackdropClip', 'pageBackdropClip']] as const) {
     it(`${name}: the switch is on by default, so the base arm opens with ?backdropclip=0; apply turns it on, a second apply keeps the first record, revert puts back the override and dry flag it found`, async () => {
