@@ -258,6 +258,15 @@ describe('far building interior: a Setup building built from synthetic parts', (
     expect([off.cx, off.cy, off.cz].map((v) => Math.round(v * 1e3) / 1e3)).toEqual([192 * 3 + 102, 192 * 5 + 203, 16]);
   });
 
+  it('the record holds Float32 values (the pool measures from Float32 centres, so the gate must too): a building turned 37 degrees, with a world offset, hands the gate Float32-exact cx, cy, cz and invScale', () => {
+    const lod = resolveBuildingInteriorLod(building(37), 192 * 3, 192 * 5, depsFor(makeChain(), P0))!;
+    for (const v of [lod.cx, lod.cy, lod.cz, lod.invScale]) expect(v).toBe(Math.fround(v));
+    // control: the same point in double precision is off the Float32 grid, so the assertion above can fail
+    const c = Math.cos((37 * Math.PI) / 180), sn = Math.sin((37 * Math.PI) / 180);
+    const exact = 3 * c + 2 * sn + 100 + 192 * 3;
+    expect(exact).not.toBe(Math.fround(exact));
+  });
+
   it('a Setup whose part 0 is NOT the doorway part gets no record (retail draws part 0 only, and its level 0 has no portal node: the gates stay unlimited)', () => {
     expect(resolveBuildingInteriorLod(building(0), 0, 0, depsFor(makeChain(), P1))).toBeNull();
     // and with the doorway in part 0 the record names part 0's levels only: [true, false, false] (level 1 has none, the null level never does)
@@ -293,5 +302,31 @@ describe('far building interior: a Setup building built from synthetic parts', (
       expect(shell0).toBeGreaterThan(50);
       expect(far).toBeGreaterThan(50);
     }
+  });
+
+  it('setPartDistanceOnly(false) restores the land-cell pick (so a screenshot can show the old switch distance), and setPartDistanceOnly(true) puts the shared rule back', () => {
+    const chain = makeChain();
+    const record = resolveBuildingInteriorLod(building(37), 192, 192 * 2, depsFor(chain, P0))!;
+    const lod = new DegradeLod(null);
+    lod.setChain(P0, chain); lod.setChain(P0L1, null); lod.setChain(P1, null);
+    lod.setPrefs({ degradeDistance: 50, adaptiveDegrade: false, adaptiveDegradeBias: 1 });
+    const mesh = (): THREE.Group => { const g = new THREE.Group(); g.add(new THREE.Mesh(new THREE.BoxGeometry(1, 2, 1), new THREE.MeshLambertMaterial())); return g; };
+    const pool = new SceneryInstancePool(new SceneryInstancer({ createMesh: mesh }, { loadSetupModel }), 'bldginst', () => {}, () => {}, { lod, partDistanceOnly: true });
+    const h = (37 * Math.PI) / 360;
+    pool.addBlock(1, [{ objId: SETUP, matrix: new THREE.Matrix4().compose(new THREE.Vector3(192 + 100, 10, 192 * 2 + 200), new THREE.Quaternion(0, -Math.sin(h), 0, Math.cos(h)), new THREE.Vector3(1, 1, 1)) }]);
+    const level0At = (r: number): boolean => {
+      pool.updateLod(new THREE.Vector3(record.cx + r, record.cz + 1.7, record.cy));
+      return pool.levelCensusFor(P0)![0] === 1;
+    };
+    const ring = (): boolean[] => { const out: boolean[] = []; for (let r = 80; r <= 120; r += 0.25) out.push(level0At(r)); return out; };
+    expect(pool.partDistanceOnlyOn).toBe(true);
+    const shared = ring();
+    pool.setPartDistanceOnly(false);
+    expect(pool.partDistanceOnlyOn).toBe(false);
+    const landCell = ring();
+    // the land-cell rule measures from the cell centre, not the part: the two rules switch at different distances on this line
+    expect(landCell.filter((v, i) => v !== shared[i]).length).toBeGreaterThan(2);
+    pool.setPartDistanceOnly(true);
+    expect(ring()).toEqual(shared);
   });
 });

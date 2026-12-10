@@ -105,6 +105,15 @@ export class SceneryInstancePool {
     this.partDistanceOnly = options.partDistanceOnly ?? false;
   }
 
+  /** Debug / A-B: turn the part-distance-only pick (see the constructor option) on or off; every instance re-picks on the next updateLod. */
+  setPartDistanceOnly(on: boolean): void {
+    if (on === this.partDistanceOnly) return;
+    this.partDistanceOnly = on;
+    this.lastViewer.set(NaN, NaN, NaN);
+  }
+
+  get partDistanceOnlyOn(): boolean { return this.partDistanceOnly; }
+
   /**
    * Contribute one landblock's placements to the pool. A block already in
    * the pool is replaced (defensive — the streaming paths load each block
