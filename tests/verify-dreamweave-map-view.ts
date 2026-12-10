@@ -8,7 +8,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { loadDomWindow, installDomGlobals, restoreDomGlobals } from './_harness/dom.js';
 import { DAT_PINS } from '../packages/renderer/src/dreamweave/files/pins.ts';
 import { MapView, DRAG_START_PX, TOWN_SPRITE_PATHS, type MapViewDeps } from '../packages/renderer/src/dreamweave/map/MapView.ts';
-import { FULL_IDLE_MS, RETRY_MIN_MS, WorldMapImageStore } from '../packages/renderer/src/dreamweave/map/worldMapImage.ts';
+import { FULL_IDLE_MS, KEEP_ALIVE_MS, RETRY_MIN_MS, WorldMapImageStore } from '../packages/renderer/src/dreamweave/map/worldMapImage.ts';
 import { imageUrl, pointerUrl, serializeWorldMapPointer, type WorldMapPointer } from '../packages/renderer/src/dreamweave/map/worldMapFormat.ts';
 import { cellToScreen, coordsToCell, screenToGid, type ViewContext } from '../packages/renderer/src/dreamweave/map/mapViewModel.ts';
 import type { LandscapeMarker } from '../packages/renderer/src/ui/maps/landscapeMapModel.ts';
@@ -196,7 +196,9 @@ describe('WorldMapImageStore', () => {
     });
   });
 
-  it('counts acquire and release; the last release closes everything and returns to idle', async () => {
+  it('counts acquire and release; the last release closes everything after KEEP_ALIVE_MS and returns to idle', async () => {
+    vi.useFakeTimers();
+    try {
     const { store, bitmaps } = makeStore();
     store.acquire();
     store.acquire();
@@ -208,56 +210,99 @@ describe('WorldMapImageStore', () => {
     expect(bitmaps[0]!.close).not.toHaveBeenCalled();
     store.release();
     expect(store.refCount).toBe(0);
+    expect(store.state).toBe('ready');
+    expect(bitmaps[0]!.close).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(KEEP_ALIVE_MS);
     expect(store.state).toBe('idle');
     expect(bitmaps[0]!.close).toHaveBeenCalledTimes(1);
     store.release(); // an extra release is harmless
     expect(store.refCount).toBe(0);
+    expect(vi.getTimerCount()).toBe(0);
+    } finally { vi.useRealTimers(); }
   });
 
-  it('a release during a load discards the late image', async () => {
+  it('a release during a load keeps the late image until keep-alive ends, then discards it', async () => {
+    vi.useFakeTimers();
+    try {
     const { store, bitmaps } = makeStore();
     store.acquire();
     store.release();
     await settle();
+    expect(store.state).toBe('ready');
+    vi.advanceTimersByTime(KEEP_ALIVE_MS);
     expect(store.state).toBe('idle');
     expect(store.bitmapFor('overview')).toBeNull();
     for (const b of bitmaps) expect(b.close).toHaveBeenCalled();
+    } finally { vi.useRealTimers(); }
   });
 });
 
 describe('WorldMapImageStore lifecycle', () => {
-  it('closes a late overview that lands after the last release', async () => {
-    const gate = deferred();
-    const { store, bitmaps } = makeStore({}, { [imageUrl(POINTER.overview.hash)]: gate.promise });
-    store.acquire();
-    await settle();
-    store.release();
-    gate.resolve();
-    await settle();
-    expect(bitmaps).toHaveLength(1);
-    expect(bitmaps[0]!.close).toHaveBeenCalledTimes(1);
-    expect(store.bitmapFor('overview')).toBeNull();
-    expect(store.state).toBe('idle');
+  it('an overview that lands during keep-alive lands normally, and is closed when the timer fires', async () => {
+    vi.useFakeTimers();
+    try {
+      const gate = deferred();
+      const { store, bitmaps } = makeStore({}, { [imageUrl(POINTER.overview.hash)]: gate.promise });
+      store.acquire();
+      await settle();
+      store.release();
+      gate.resolve();
+      await settle();
+      expect(bitmaps).toHaveLength(1);
+      expect(bitmaps[0]!.close).not.toHaveBeenCalled();
+      expect(store.state).toBe('ready');
+      expect(store.bitmapFor('overview')).toBe(bitmaps[0]);
+      vi.advanceTimersByTime(KEEP_ALIVE_MS);
+      expect(bitmaps[0]!.close).toHaveBeenCalledTimes(1);
+      expect(store.bitmapFor('overview')).toBeNull();
+      expect(store.state).toBe('idle');
+    } finally { vi.useRealTimers(); }
   });
 
-  it('closes a late full image that lands after the last release', async () => {
-    const gate = deferred();
-    const { store, bitmaps } = makeStore({}, { [imageUrl(POINTER.full.hash)]: gate.promise });
-    store.acquire();
-    await settle();
-    store.setNeedsFull({}, true);
-    await settle();
-    expect(bitmaps).toHaveLength(1); // the full fetch is held open
-    store.release();
-    gate.resolve();
-    await settle();
-    expect(bitmaps).toHaveLength(2);
-    expect(bitmaps[1]!.close).toHaveBeenCalledTimes(1);
-    expect(store.hasFull()).toBe(false);
-    expect(store.bitmapFor('full')).toBeNull();
+  it('release during loading, then reacquire: the load keeps going and is reused', async () => {
+    vi.useFakeTimers();
+    try {
+      const gate = deferred();
+      const { store, bitmaps, requested } = makeStore({}, { [imageUrl(POINTER.overview.hash)]: gate.promise });
+      store.acquire();
+      await settle();
+      store.release();
+      store.acquire();
+      expect(store.state).toBe('loading');
+      gate.resolve();
+      await settle();
+      expect(store.state).toBe('ready');
+      expect(bitmaps).toHaveLength(1);
+      expect(requested.filter((u) => u === pointerUrl('')).length).toBe(1);
+      vi.advanceTimersByTime(KEEP_ALIVE_MS * 2);
+      expect(bitmaps[0]!.close).not.toHaveBeenCalled(); // the reacquire cancelled the timer
+    } finally { vi.useRealTimers(); }
   });
 
-  it('aborts the in-flight fetches of a released generation', async () => {
+  it('a full image that lands during keep-alive is closed when the timer fires', async () => {
+    vi.useFakeTimers();
+    try {
+      const gate = deferred();
+      const { store, bitmaps } = makeStore({}, { [imageUrl(POINTER.full.hash)]: gate.promise });
+      store.acquire();
+      await settle();
+      store.setNeedsFull({}, true);
+      await settle();
+      expect(bitmaps).toHaveLength(1); // the full fetch is held open
+      store.release();
+      gate.resolve();
+      await settle();
+      expect(bitmaps).toHaveLength(2);
+      expect(store.hasFull()).toBe(true);
+      vi.advanceTimersByTime(KEEP_ALIVE_MS);
+      expect(bitmaps[0]!.close).toHaveBeenCalledTimes(1);
+      expect(bitmaps[1]!.close).toHaveBeenCalledTimes(1);
+      expect(store.hasFull()).toBe(false);
+      expect(store.bitmapFor('full')).toBeNull();
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('aborts the in-flight fetches of a generation dropped by dispose()', async () => {
     const gate = deferred();
     const { store, inits } = makeStore({}, { [imageUrl(POINTER.overview.hash)]: gate.promise });
     store.acquire();
@@ -266,16 +311,135 @@ describe('WorldMapImageStore lifecycle', () => {
     expect(signals.length).toBe(2);
     expect(signals.every((sg) => sg !== undefined && !sg.aborted)).toBe(true);
     store.release();
+    expect(signals.every((sg) => !sg!.aborted)).toBe(true); // kept warm
+    store.dispose();
     expect(signals.every((sg) => sg!.aborted)).toBe(true);
     gate.resolve();
     await settle();
+    expect(store.state).toBe('idle');
+  });
+
+  describe('keep-alive', () => {
+    beforeEach(() => { vi.useFakeTimers(); });
+    afterEach(() => { vi.useRealTimers(); });
+
+    it('a reopen inside the window reuses the pictures: no fetch, same bitmap, nothing closed', async () => {
+      const { store, requested, bitmaps } = makeStore();
+      store.acquire();
+      await settle();
+      const bm = store.bitmapFor('overview');
+      const before = requested.length;
+      store.release();
+      expect(store.state).toBe('ready');
+      vi.advanceTimersByTime(KEEP_ALIVE_MS - 1);
+      store.acquire();
+      expect(store.state).toBe('ready');
+      expect(store.bitmapFor('overview')).toBe(bm);
+      await settle();
+      expect(requested.length).toBe(before);
+      expect(bitmaps[0]!.close).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(KEEP_ALIVE_MS * 2);
+      expect(store.state).toBe('ready'); // a held view keeps it
+    });
+
+    it('when the timer fires everything closes and the next acquire fetches again', async () => {
+      const { store, requested, bitmaps } = makeStore();
+      store.acquire();
+      await settle();
+      store.release();
+      vi.advanceTimersByTime(KEEP_ALIVE_MS);
+      expect(bitmaps[0]!.close).toHaveBeenCalledTimes(1);
+      expect(store.state).toBe('idle');
+      expect(store.bitmapFor('overview')).toBeNull();
+      store.acquire();
+      await settle();
+      expect(requested.filter((u) => u === pointerUrl('')).length).toBe(2);
+      expect(store.state).toBe('ready');
+      expect(bitmaps).toHaveLength(2);
+    });
+
+    it('reacquire cancels the pending timer (clearTimer called, no timer left)', async () => {
+      const cleared: unknown[] = [];
+      const { store } = makeStore();
+      store.configure({ clearTimer: (h) => { cleared.push(h); clearTimeout(h as ReturnType<typeof setTimeout>); } });
+      store.acquire();
+      await settle();
+      store.release();
+      expect(vi.getTimerCount()).toBe(1);
+      store.acquire();
+      expect(cleared).toHaveLength(1);
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it('a stale timer firing while a view holds the store does nothing', async () => {
+      let fire: (() => void) | null = null;
+      const { store, bitmaps } = makeStore();
+      store.configure({ setTimer: (fn) => { fire = fn; return 1; }, clearTimer: () => undefined });
+      store.acquire();
+      await settle();
+      store.release();
+      store.acquire();
+      fire!();
+      expect(store.state).toBe('ready');
+      expect(bitmaps[0]!.close).not.toHaveBeenCalled();
+    });
+
+    it('release during a load that then fails: idle, nothing pending', async () => {
+      const gate = deferred();
+      const { store, bitmaps } = makeStore({ [imageUrl(POINTER.overview.hash)]: () => ({ status: 404 }) }, { [imageUrl(POINTER.overview.hash)]: gate.promise });
+      store.acquire();
+      await settle();
+      store.release();
+      expect(vi.getTimerCount()).toBe(1); // loading: kept warm
+      gate.resolve();
+      await settle();
+      expect(store.state).toBe('idle');
+      expect(vi.getTimerCount()).toBe(0);
+      expect(bitmaps).toHaveLength(0);
+    });
+
+    it('releasing an already-unavailable store: idle, nothing pending', async () => {
+      const { store } = makeStore({ [pointerUrl('')]: () => ({ status: 404 }) });
+      store.acquire();
+      await settle();
+      expect(store.state).toBe('unavailable');
+      store.release();
+      expect(store.state).toBe('idle');
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it('acquire, dispose, acquire: the second acquire loads again', async () => {
+      const { store, requested } = makeStore();
+      store.acquire();
+      await settle();
+      store.dispose();
+      expect(store.state).toBe('idle');
+      store.acquire();
+      await settle();
+      expect(requested.filter((u) => u === pointerUrl('')).length).toBe(2);
+      expect(store.state).toBe('ready');
+    });
+
+    it('reacquire after unavailable still restarts the load', async () => {
+      let ok = false;
+      const { store, requested } = makeStore({ [pointerUrl('')]: () => (ok ? { status: 200, body: POINTER_JSON } : { status: 404 }) });
+      store.acquire();
+      await settle();
+      expect(store.state).toBe('unavailable');
+      store.release();
+      ok = true;
+      store.acquire();
+      await settle();
+      expect(requested.filter((u) => u === pointerUrl('')).length).toBe(2);
+      expect(store.state).toBe('ready');
+    });
   });
 
   describe('timers', () => {
     beforeEach(() => { vi.useFakeTimers(); });
     afterEach(() => { vi.useRealTimers(); });
 
-    it('the last release cancels the pending idle timer', async () => {
+    it('dispose() cancels the pending full-picture idle timer at once', async () => {
       const { store } = makeStore();
       store.acquire();
       await settle();
@@ -284,7 +448,7 @@ describe('WorldMapImageStore lifecycle', () => {
       await settle();
       store.setNeedsFull(owner, false);
       expect(vi.getTimerCount()).toBe(1);
-      store.release();
+      store.dispose();
       expect(vi.getTimerCount()).toBe(0);
     });
   });
@@ -304,6 +468,7 @@ describe('WorldMapImageStore lifecycle', () => {
     expect(bitmaps[0]!.close).not.toHaveBeenCalled();
     // a fresh generation forgets the failure
     store.release();
+    store.dispose();
     store.acquire();
     await settle();
     store.setNeedsFull(owner, true);
