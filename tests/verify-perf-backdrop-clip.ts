@@ -12,10 +12,10 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import * as THREE from 'three';
 import {
-  BACKDROP_CLIP_PAD, backdropTrace, boxNdcRect, FULL_VIEW, materialSeesThrough, mergeOpenings, PASS_OUTSIDE, renderIndoorView, seeThroughBoxes,
+  BACKDROP_CLIP_PAD, backdropTrace, boxNdcRect, FULL_VIEW, materialSeesThrough, mergeOpenings, openingStats, PASS_OUTSIDE, renderIndoorView, seeThroughBoxes,
   type BackdropClipFrame, type CellPortalView, type ClipRect, type IndoorViewContext, type PortalGraph,
 } from '../packages/renderer/src/scene/IndoorView.js';
-import { BackdropClip, WOULD_CULL_KEY, backdropClipHook, cullableMesh, meshWorldSphere, startWorldFrame } from '../packages/renderer/src/dreamweave/world/backdropClip.js';
+import { BackdropClip, WOULD_CULL_KEY, backdropClipHook, cullableMesh, meshWorldSphere, modeIndex, startWorldFrame } from '../packages/renderer/src/dreamweave/world/backdropClip.js';
 import { resetEdition, setEdition } from '../packages/renderer/src/dreamweave/edition.js';
 import { cullHiddenCasters, sunShadowsLive } from '../packages/renderer/src/dreamweave/gfx/shadows/live.js';
 import { EnvCellRenderer, finishHoleBoxes, HOLE_BOX_CAP } from '../packages/renderer/src/world/EnvCellRenderer.js';
@@ -206,7 +206,8 @@ describe('the draw cull (?backdropclip=)', () => {
     const c102 = new THREE.Group(); c102.name = 'envcell_00010102'; c102.userData.envCellId = 0x00010102;
     w.scene.add(c102);
     const clip = new BackdropClip(); clip.clipDebug = true;
-    const g = new Map([[0x101, [squarePortal(0xffff, -4), closed]], [0x102, []]]) as PortalGraph;
+    // 0x102 even holds the open twin of the viewer's closed-side portal (the same doorway seen from 0x102's side): the viewer's cell is still never the one the rule skips.
+    const g = new Map([[0x101, [squarePortal(0xffff, -4), closed]], [0x102, [squarePortal(0x101, -4, 2.5)]]]) as PortalGraph;
     // 0x102 is in `cells` only because the test says so; the flood does not reach it through a closed-side portal, so it is not in the cell pass.
     const { seen } = frame(w, clip, { cells: new Set([0x101, 0x102]), portalGraph: g });
     expect(sorted(seen[0].visible)).toEqual(['A', 'B', 'D', 'E']);
@@ -231,7 +232,7 @@ describe('the draw cull (?backdropclip=)', () => {
     const w = world();
     const clip = new BackdropClip(); clip.clipDebug = true;
     const kids = w.scene.children;
-    const f: BackdropClipFrame = { scene: w.scene, camera: cam(), kids, shown: kids.map(() => true), pass: kids.map((k) => (k === w.cell ? -1 : PASS_OUTSIDE)), pvs: kids.map(() => false), openings: [{ x0: -0.1, y0: -0.1, x1: 0.1, y1: 0.1 }], mode: { clip: 1 } };
+    const f: BackdropClipFrame = { scene: w.scene, camera: cam(), kids, shown: kids.map(() => true), pass: kids.map((k) => (k === w.cell ? -1 : PASS_OUTSIDE)), pvs: kids.map(() => false), openings: [{ x0: -0.1, y0: -0.1, x1: 0.1, y1: 0.1 }], mode: { clip: 1, skipEmpty: false, backPortals: false } };
     w.scene.updateMatrixWorld();
     const run = clip.begin(f);
     expect(w.backdrop.B.visible).toBe(false);
@@ -403,7 +404,7 @@ describe('the cull never hides what a sampled pixel inside an opening shows (ran
       scene.updateMatrixWorld();
       const clip = new BackdropClip(); clip.clipDebug = true; clip.clipDry = true;
       const kids = scene.children;
-      const f: BackdropClipFrame = { scene, camera, kids, shown: kids.map(() => true), pass: kids.map(() => PASS_OUTSIDE), pvs: kids.map(() => false), openings, mode: { clip: 2 } };
+      const f: BackdropClipFrame = { scene, camera, kids, shown: kids.map(() => true), pass: kids.map(() => PASS_OUTSIDE), pvs: kids.map(() => false), openings, mode: { clip: 2, skipEmpty: false, backPortals: false } };
       const run = clip.begin(f);
       const culled = meshes.filter((m) => m.userData[WOULD_CULL_KEY] === true);
       run.end();
@@ -447,9 +448,9 @@ describe('live and dry agree on one scene (randomised, several disjoint openings
       scene.updateMatrixWorld();
       const kids = scene.children;
       const base = { scene, camera, kids, shown: kids.map(() => true), pass: kids.map(() => PASS_OUTSIDE), pvs: kids.map(() => false), openings };
-      const live = new BackdropClip(); const runL = live.begin({ ...base, mode: { clip: 1 } });
+      const live = new BackdropClip(); const runL = live.begin({ ...base, mode: { clip: 1, skipEmpty: false, backPortals: false } });
       const hidden = meshes.filter((m) => !m.visible).map((m) => m.id); runL.end();
-      const dry = new BackdropClip(); dry.begin({ ...base, mode: { clip: 2 } });
+      const dry = new BackdropClip(); dry.begin({ ...base, mode: { clip: 2, skipEmpty: false, backPortals: false } });
       const tagClip = meshes.filter((m) => m.userData[WOULD_CULL_KEY] === true).map((m) => m.id); dry.expire();
       expect(hidden.sort()).toEqual(tagClip.sort());
       tagged += tagClip.length; kept += meshes.length - tagClip.length;
@@ -462,7 +463,7 @@ describe('live and dry agree on one scene (randomised, several disjoint openings
 describe('review round (#327): F2 to F5 and the spanning union', () => {
   const kidsOf = (w: World): BackdropClipFrame => {
     const kids = w.scene.children;
-    return { scene: w.scene, camera: cam(), kids, shown: kids.map(() => true), pass: kids.map((k) => (k === w.cell ? -1 : PASS_OUTSIDE)), pvs: kids.map(() => false), openings: [{ x0: -0.1, y0: -0.1, x1: 0.1, y1: 0.1 }], mode: { clip: 1 } };
+    return { scene: w.scene, camera: cam(), kids, shown: kids.map(() => true), pass: kids.map((k) => (k === w.cell ? -1 : PASS_OUTSIDE)), pvs: kids.map(() => false), openings: [{ x0: -0.1, y0: -0.1, x1: 0.1, y1: 0.1 }], mode: { clip: 1, skipEmpty: false, backPortals: false } };
   };
 
   it('F2: a throw inside begin() puts back the meshes it already hid, and the error still surfaces', () => {
@@ -493,7 +494,7 @@ describe('review round (#327): F2 to F5 and the spanning union', () => {
     expect(w.backdrop.B.visible).toBe(true);
     expect(cullHiddenCasters).toHaveLength(0);
     const dry = new BackdropClip();
-    const f = kidsOf(w); f.mode = { clip: 2 };
+    const f = kidsOf(w); f.mode = { clip: 2, skipEmpty: false, backPortals: false };
     dry.begin(f);
     expect(w.backdrop.B.userData[WOULD_CULL_KEY]).toBe(true);
     dry.reset();
@@ -505,7 +506,7 @@ describe('review round (#327): F2 to F5 and the spanning union', () => {
       const w = world();
       w.scene.updateMatrixWorld();
       const clip = new BackdropClip();
-      const f = kidsOf(w); f.openings = []; f.mode = { clip: clipMode };
+      const f = kidsOf(w); f.openings = []; f.mode = { clip: clipMode, skipEmpty: false, backPortals: false };
       clip.begin(f).end();
       expect(Object.values(w.backdrop).every((m) => m.visible), `mode ${clipMode}: nothing hidden`).toBe(true);
       expect(Object.values(w.backdrop).some((m) => WOULD_CULL_KEY in m.userData), `mode ${clipMode}: nothing tagged`).toBe(false);
@@ -536,7 +537,7 @@ describe('review round (#327): F2 to F5 and the spanning union', () => {
     sunShadowsLive.on = true;
     w.scene.updateMatrixWorld();
     const clip = new BackdropClip();
-    const f = kidsOf(w); f.mode = { clip: 2 };
+    const f = kidsOf(w); f.mode = { clip: 2, skipEmpty: false, backPortals: false };
     clip.begin(f);
     expect(w.backdrop.C.userData[WOULD_CULL_KEY], 'the clip tagged C itself').toBe(true);
     clip.expire();
@@ -710,7 +711,7 @@ describe('PVS cells the flood did not reach are interior geometry, not landscape
       run(w, clip, over);
       const withClip = calls;
       calls = 0;
-      run(w, { mode: () => ({ clip: 0 }), begin: () => ({ end: () => undefined }) }, over);
+      run(w, { mode: () => ({ clip: 0, skipEmpty: false, backPortals: false }), begin: () => ({ end: () => undefined }) }, over);
       expect(withClip).toBe(1);
       expect(calls).toBe(1);
     });
@@ -771,3 +772,154 @@ describe('review round 2 (#327): F3 frame ordering and hook wiring, F4 no per-fr
   });
 });
 
+
+// ---------------------------------------------------------------------------------------------------------------------------------------------------
+// perf/indoor-backdrop-skip: the two refinements (`?backdropskipempty=`, `?backdropbackportals=`). Tent tent-a1a4, 2026-12-10: a bounded frame with no opening at all drew
+// the whole landscape (881 draws against a 369-draw floor), and the doorway the flood came through was an opening again from the neighbour's side.
+
+describe('the empty-backdrop skip (skipEmpty)', () => {
+  /** `backdropVisible` sees an outside portal ahead, but the graph's own outside portal is behind the eye: it has no image, so the frame is bounded with no opening. */
+  const emptyCtx = (): Partial<IndoorViewContext> => ({ portalGraph: new Map([[0x101, [squarePortal(0xffff, 4)]]]) as PortalGraph });
+
+  it('on: a bounded frame with no opening hides every landscape mesh it can bound, for the backdrop render only; off: it draws them all, as before', () => {
+    const on = new BackdropClip(); on.clipDebug = true; on.skipEmptyDebug = true;
+    const w = world();
+    const a = frame(w, on, emptyCtx());
+    expect(sorted(a.seen[0].visible), 'D has a child and E is frustum-culling-off: the rule cannot bound them, so they stay').toEqual(['D', 'E']);
+    expect(Object.values(w.backdrop).every((m) => m.visible), 'restored after the render').toBe(true);
+    expect(on.stats).toMatchObject({ framesBounded: 1, openings: 0, framesEmpty: 1, culled: 4 });
+    const off = new BackdropClip(); off.clipDebug = true; off.skipEmptyDebug = false;
+    const b = frame(world(), off, emptyCtx());
+    expect(sorted(b.seen[0].visible)).toEqual(['A', 'B', 'C', 'D', 'E', 'F']);
+    expect(off.stats.framesEmpty).toBe(0);
+  });
+
+  it('a frame WITH openings is unchanged by the switch, and an unbounded frame (no portal data) is never empty', () => {
+    for (const se of [true, false]) {
+      const clip = new BackdropClip(); clip.clipDebug = true; clip.skipEmptyDebug = se;
+      expect(sorted(frame(world(), clip).seen[0].visible), `skipEmpty ${se}`).toEqual(['A', 'D', 'E']);
+      expect(clip.stats.framesEmpty).toBe(0);
+      const c2 = new BackdropClip(); c2.clipDebug = true; c2.skipEmptyDebug = se;
+      expect(sorted(frame(world(), c2, { portalGraph: undefined }).seen[0].visible), `no portal data, skipEmpty ${se}`).toEqual(['A', 'B', 'C', 'D', 'E', 'F']);
+    }
+  });
+
+  it('the dry twin tags exactly what the live skip hides and hides nothing', () => {
+    const live = new BackdropClip(); live.clipDebug = true; live.skipEmptyDebug = true;
+    const l = frame(world(), live, emptyCtx()).seen[0];
+    const dry = new BackdropClip(); dry.clipDebug = true; dry.clipDry = true; dry.skipEmptyDebug = true;
+    const d = frame(world(), dry, emptyCtx()).seen[0];
+    expect(sorted(d.visible), 'dry hides nothing').toEqual(['A', 'B', 'C', 'D', 'E', 'F']);
+    expect(sorted(d.tagged)).toEqual(sorted(['A', 'B', 'C', 'D', 'E', 'F'].filter((n) => !l.visible.includes(n))));
+  });
+
+  it('a hidden shadow caster stays on the shadow pass\'s list for that render, and the PVS cells the flood did not reach stay drawn', () => {
+    const w = world();
+    w.backdrop.A.castShadow = true;
+    sunShadowsLive.on = true;
+    const clip = new BackdropClip(); clip.clipDebug = true; clip.skipEmptyDebug = true;
+    const { seen } = frame(w, clip, emptyCtx());
+    expect(seen[0].casters).toEqual(['A']);
+    expect(cullHiddenCasters).toHaveLength(0);
+  });
+
+  it('the PVS cell the flood did not reach (and the object standing in it) is interior geometry: it stays', () => {
+    const clip = new BackdropClip(); clip.clipDebug = true; clip.skipEmptyDebug = true;
+    const w = world();
+    const g = new THREE.Group(); g.name = 'envcell_00010102'; g.userData.envCellId = 0x00010102;
+    const p = box('P', 6, 0, -10); g.add(p); w.scene.add(g); w.backdrop.P = p;
+    const { seen } = frame(w, clip, { ...emptyCtx(), cells: new Set([0x101, 0x102]) });
+    expect(sorted(seen[0].visible)).toEqual(['D', 'E', 'P']);
+    expect(clip.stats.pvsKept).toBe(1);
+  });
+});
+
+describe('back portals (backPortals)', () => {
+  /**
+   * The viewer's cell 0x101 has an outside portal ahead and a portal into 0x102 on the left (open), through which the flood reaches 0x102. 0x102's own portal back into 0x101 is the same
+   * doorway: the viewer is on its closed side. Backdrop mesh L sits behind the doorway's screen rectangle.
+   */
+  function twinWorld(): { w: World; ctx: Partial<IndoorViewContext> } {
+    const w = world();
+    w.backdrop.L = box('L', -6, 0, -10); w.scene.add(w.backdrop.L);
+    const c102 = new THREE.Group(); c102.name = 'envcell_00010102'; c102.userData.envCellId = 0x00010102;
+    const plane = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.MeshBasicMaterial()); plane.frustumCulled = false; c102.add(plane);
+    w.scene.add(c102);
+    const back = squarePortal(0x101, -4, -2.5);
+    back.requirePositive = false; // the viewer is on the +z side of the plane: this portal needs the other side
+    const graph = new Map([[0x101, [squarePortal(0xffff, -4), squarePortal(0x102, -4, -2.5)]], [0x102, [back]]]) as PortalGraph;
+    return { w, ctx: { cells: new Set([0x101, 0x102]), portalGraph: graph } };
+  }
+
+  it('off: the neighbour\'s closed-side portal into the viewer\'s cell is an opening, so what lies behind the doorway draws; on: it is the doorway the flood came through, and it is not', () => {
+    const off = twinWorld();
+    const c0 = new BackdropClip(); c0.clipDebug = true; c0.backPortalsDebug = false;
+    expect(sorted(frame(off.w, c0, off.ctx).seen[0].visible)).toEqual(['A', 'D', 'E', 'L']);
+    expect(c0.stats.openings).toBe(2);
+    const on = twinWorld();
+    const before = openingStats.backPortalsSkipped;
+    const c1 = new BackdropClip(); c1.clipDebug = true; c1.backPortalsDebug = true;
+    expect(sorted(frame(on.w, c1, on.ctx).seen[0].visible)).toEqual(['A', 'D', 'E']);
+    expect(c1.stats.openings).toBe(1);
+    expect(openingStats.backPortalsSkipped - before).toBe(1);
+  });
+
+  it('a neighbour with no drawn group of its own keeps its back portal as an opening: what lies behind the doorway is not drawn there', () => {
+    const t = twinWorld();
+    t.w.scene.remove(t.w.scene.getObjectByName('envcell_00010102')!);
+    const clip = new BackdropClip(); clip.clipDebug = true; clip.backPortalsDebug = true;
+    const before = openingStats.backPortalsSkipped;
+    expect(sorted(frame(t.w, clip, t.ctx).seen[0].visible)).toEqual(['A', 'D', 'E', 'L']);
+    expect(openingStats.backPortalsSkipped - before).toBe(0);
+  });
+
+  it('the viewer\'s own closed-side portal stays an opening with the rule on (it looks out of the cell), and so does one whose twin is not open or not flooded', () => {
+    const closed = squarePortal(0x102, -4, 2.5);
+    closed.requirePositive = false;
+    const w = world();
+    const c102 = new THREE.Group(); c102.name = 'envcell_00010102'; c102.userData.envCellId = 0x00010102;
+    w.scene.add(c102);
+    const clip = new BackdropClip(); clip.clipDebug = true; clip.backPortalsDebug = true;
+    const g = new Map([[0x101, [squarePortal(0xffff, -4), closed]], [0x102, []]]) as PortalGraph;
+    expect(sorted(frame(w, clip, { cells: new Set([0x101, 0x102]), portalGraph: g }).seen[0].visible)).toEqual(['A', 'B', 'D', 'E']);
+    // A flooded neighbour's closed-side portal into another flooded cell that has NO open portal back into it: no twin, so it stays an opening (what lies behind it draws).
+    const t = twinWorld();
+    const c103 = new THREE.Group(); c103.name = 'envcell_00010103'; c103.userData.envCellId = 0x00010103;
+    const plane3 = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.MeshBasicMaterial()); plane3.frustumCulled = false; c103.add(plane3);
+    t.w.scene.add(c103);
+    const toY = squarePortal(0x103, -4, -2.5);
+    toY.requirePositive = false;
+    const noTwin = new Map([
+      [0x101, [squarePortal(0xffff, -4), squarePortal(0x102, -4, -2.5), squarePortal(0x103, -4, 2.5)]],
+      [0x102, [toY]],
+      [0x103, []],
+    ]) as PortalGraph;
+    const c2 = new BackdropClip(); c2.clipDebug = true; c2.backPortalsDebug = true;
+    const seen = frame(t.w, c2, { cells: new Set([0x101, 0x102, 0x103]), portalGraph: noTwin }).seen[0].visible;
+    expect(sorted(seen), 'L stays: the portal into 0x103 has no open twin; B is behind the open portal into 0x103, which draws there').toEqual(['A', 'D', 'E', 'L']);
+  });
+});
+
+describe('the switches and modes', () => {
+  it('mode() carries the two refinements: one shared frozen object per (clip, skipEmpty, backPortals), and the off mode ignores them', () => {
+    const clip = new BackdropClip();
+    clip.clipDebug = false;
+    const off = clip.mode();
+    clip.skipEmptyDebug = true; clip.backPortalsDebug = true;
+    expect(clip.mode()).toBe(off);
+    expect(off).toEqual({ clip: 0, skipEmpty: false, backPortals: false });
+    clip.clipDebug = true;
+    const seen = new Set<unknown>();
+    for (const se of [false, true]) for (const bp of [false, true]) for (const dry of [false, true]) {
+      clip.skipEmptyDebug = se; clip.backPortalsDebug = bp; clip.clipDry = dry;
+      const m = clip.mode();
+      expect(m).toEqual({ clip: dry ? 2 : 1, skipEmpty: se, backPortals: bp });
+      expect(clip.mode()).toBe(m);
+      expect(Object.isFrozen(m)).toBe(true);
+      seen.add(m);
+    }
+    expect(seen.size).toBe(8);
+    expect(modeIndex(1, false, false)).toBe(1);
+    expect(modeIndex(2, true, true)).toBe(8);
+  });
+});

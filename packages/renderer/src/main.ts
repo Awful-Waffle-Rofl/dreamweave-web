@@ -60,7 +60,7 @@ import { CameraController } from './scene/CameraController.js';
 import { CAMERA_DEFAULT_PIVOT_Z, CAMERA_IN_HEAD_Y, TRACK_TARGET_OFFSET_Z, blipResetsViewer, cameraPlayerTranslucency } from './scene/RetailCamera.js';
 import { surfaceViewerCell, surfaceViewerDistance, type SurfaceViewerWorld } from './scene/ViewerBoom.js';
 import { boomDistanceWithObjects, createViewerObjectSweep } from './scene/ViewerObjectSweep.js';
-import { backdropTrace, cameraGateView, cellPortalGraph, outsidePortalPolygons, type IndoorViewContext, type PortalGraph, type PortalPolygon } from './scene/IndoorView.js';
+import { backdropTrace, cameraGateView, cellPortalGraph, openingStats, outsidePortalPolygons, type IndoorViewContext, type PortalGraph, type PortalPolygon } from './scene/IndoorView.js';
 import { RetailCameraRig } from './scene/RetailCameraRig.js';
 import { RendererWarmup, PARALLEL_COMPILE_EXT, programSignature } from './scene/RendererWarmup.js';
 import { ancestryKind } from './scene/WarmupTimeline.js';
@@ -171,7 +171,7 @@ import { loadTierMeta } from './dreamweave/gfx/tierMeta.js';
 import { agentChatConsoleLine, automationChatHandled, connectScreenOrigin, guardBridgeListener, guardPairingChat, createAutoPlayDebugRun, createAutoPlayZoneGetter, guardStartAgent, guardStartAutoPlay, pluginSurfacesAllowed } from './dreamweave/automationEntry.js';
 import { dreamweaveWorld, loadDirectoryFor } from './dreamweave/world.js';
 import { createArrivalRing } from './dreamweave/world/ArrivalRing.js';
-import { BackdropClip, backdropClipDryOn, backdropClipHook, backdropClipOn, startWorldFrame, type WorldFrameSteps } from './dreamweave/world/backdropClip.js';
+import { BackdropClip, backdropClipDryOn, backdropClipHook, backdropClipOn, backdropBackPortalsOn, backdropSkipEmptyOn, startWorldFrame, type WorldFrameSteps } from './dreamweave/world/backdropClip.js';
 import { DoorwayRectCull, cullCastersOn, cullCastersToggle, doorCloseDryOn, doorCloseOn, doorwayCullOn, doorwayFloodDryOn, doorwayFloodOn, doorwayPlanesDryOn, doorwayPlanesOn, doorwayQueryDryOn, doorwayQueryOn, doorwayQueryProxyOn, doorwayQuerySuspendOn, runDoorwayRectCull } from './dreamweave/world/doorwayRectCull.js';
 import { DoorwayQueries, applyQuerySuspension, wireQueryResets, type QueryGL } from './dreamweave/world/doorwayQuery.js';
 import type { DoorProbe } from './dreamweave/world/doorwayDoors.js';
@@ -18379,6 +18379,21 @@ async function main() {
       setBackdropClip: (on?: boolean | null, dry?: boolean) => {
         if (on !== undefined) { backdropClip.clipDebug = on === null ? null : !!on; backdropClip.clipDry = !!dry; }
         return { on: backdropClip.clipDebug ?? backdropClipOn(), override: backdropClip.clipDebug, dry: backdropClip.clipDry || backdropClipDryOn(), ...backdropClip.stats };
+      },
+      /**
+       * DreamWeave perf (perf/indoor-backdrop-skip) - A/B: the clip's two refinements, each on by default in DreamWeave and only live while the clip is. `skipEmpty`: a bounded indoor
+       * frame with no opening at all draws no landscape (`?backdropskipempty=0` is the page switch). `backPortals`: a closed-side portal whose twin the flood looked through is not an
+       * opening (`?backdropbackportals=0`). Each takes true / false to force it, null to hand it back to the page switch, undefined to leave it; no argument reports only.
+       * `framesEmpty` counts frames the empty skip acted on and `backPortalsSkipped` the portals the second rule dropped, both since the page loaded.
+       */
+      setBackdropSkips: (o?: { skipEmpty?: boolean | null; backPortals?: boolean | null }) => {
+        if (o && o.skipEmpty !== undefined) backdropClip.skipEmptyDebug = o.skipEmpty === null ? null : !!o.skipEmpty;
+        if (o && o.backPortals !== undefined) backdropClip.backPortalsDebug = o.backPortals === null ? null : !!o.backPortals;
+        return {
+          skipEmpty: backdropClip.skipEmptyDebug ?? backdropSkipEmptyOn(), skipEmptyOverride: backdropClip.skipEmptyDebug,
+          backPortals: backdropClip.backPortalsDebug ?? backdropBackPortalsOn(), backPortalsOverride: backdropClip.backPortalsDebug,
+          clipOn: backdropClip.clipDebug ?? backdropClipOn(), framesEmpty: backdropClip.stats.framesEmpty, backPortalsSkipped: openingStats.backPortalsSkipped, seen: backdropClip.stats.seen,
+        };
       },
       /**
        * DreamWeave perf (step 0 of the portal-planes design): why each clipped wall, furniture mesh and object part the doorway cull left in the draw list was kept, by kind and reason

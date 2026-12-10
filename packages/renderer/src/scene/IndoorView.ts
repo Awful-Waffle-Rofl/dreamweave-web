@@ -99,7 +99,13 @@ export interface IndoorViewContext {
 
 /** 0 off, 1 live, 2 dry (the rule tags what it would do and does nothing). */
 export type BackdropClipSwitch = 0 | 1 | 2;
-export interface BackdropClipMode { clip: BackdropClipSwitch }
+export interface BackdropClipMode {
+  clip: BackdropClipSwitch;
+  /** A frame whose openings are KNOWN to be none (bounded, empty) draws no landscape at all (dreamweave/world/backdropClip.ts, `?backdropskipempty=`). Only read while `clip` is not 0. */
+  skipEmpty: boolean;
+  /** A portal seen from its closed side whose twin the flood looked through is not an opening (openingsFor, `?backdropbackportals=`). Only read while `clip` is not 0. */
+  backPortals: boolean;
+}
 
 /**
  * What a hook is given for one backdrop pass: the frame's openings (NDC rectangles, unpadded) and the passes of the scene's top-level children.
@@ -578,7 +584,7 @@ export interface OpeningTraceItem {
   open: boolean | null;
   rect: ClipRect;
 }
-export interface PortalTraceItem { cell: number; other: number; d: number | null; open: boolean; floodedOther: boolean; drawnOther: boolean; result: 'skipped-flooded' | 'opening' | 'no-image' }
+export interface PortalTraceItem { cell: number; other: number; d: number | null; open: boolean; floodedOther: boolean; drawnOther: boolean; result: 'skipped-flooded' | 'skipped-twin' | 'opening' | 'no-image' }
 export interface TaggedTraceItem {
   path: string;
   root: string;
@@ -642,6 +648,21 @@ export function mergeOpenings(r: ClipRect[], n: number): number {
   return n;
 }
 
+/** What openingsFor dropped: back portals skipped because their twin is open and flooded (acDebug.setBackdropSkips reads it; a perf-ablate control counts it). */
+export const openingStats = { backPortalsSkipped: 0 };
+
+/** Whether `portals` holds a portal into `target` that the eye (AC x, y, z) sees from its open side. */
+function hasOpenPortalTo(portals: readonly CellPortalView[] | undefined, target: number, ex: number, ey: number, ez: number): boolean {
+  if (!portals) return false;
+  for (const q of portals) {
+    if (q.other !== target) continue;
+    if (!q.plane) return true;
+    const dq = q.plane.nx * ex + q.plane.ny * ey + q.plane.nz * ez + q.plane.d;
+    if (q.requirePositive ? dq >= -PORTAL_PLANE_EPSILON : dq <= PORTAL_PLANE_EPSILON) return true;
+  }
+  return false;
+}
+
 /**
  * This frame's backdrop openings (see above). `kids` and `pass` are the scene's top-level children and their passes: the viewer's cells' groups (pass >= 0 with
  * `userData.envCellId`) contribute their see-through surfaces and their untextured non-portal polygons (`userData.holeBoxes`, EnvCellRenderer).
@@ -649,7 +670,7 @@ export function mergeOpenings(r: ClipRect[], n: number): number {
  * every other portal is, clipped to the rectangle its cell is seen in. The frame is not bounded (false) without portal data, without a flood, with an
  * unresolved cell, or when the near plane leaves the eye's cell (a wall cut by it shows the landscape where no opening is).
  */
-export function openingsFor(ctx: IndoorViewContext, camera: THREE.Camera, kids: ArrayLike<THREE.Object3D>, pass: ArrayLike<number>, out: ClipRect[]): boolean {
+export function openingsFor(ctx: IndoorViewContext, camera: THREE.Camera, kids: ArrayLike<THREE.Object3D>, pass: ArrayLike<number>, out: ClipRect[], backPortals = false): boolean {
   const graph = ctx.portalGraph, clips = ctx.cellClip;
   const tr = backdropTrace.on ? traceStart(ctx.viewerCell) : null;
   if (!graph || !clips || ctx.viewerCell === undefined || !graph.has(ctx.viewerCell) || !ctx.outsidePortals) { if (tr) tr.why = 'no portal data / flood'; return false; }
@@ -680,8 +701,16 @@ export function openingsFor(ctx: IndoorViewContext, camera: THREE.Camera, kids: 
         open = p.requirePositive ? d >= -PORTAL_PLANE_EPSILON : d <= PORTAL_PLANE_EPSILON;
       }
       // The flood looked through this portal into a cell it reached: that cell's own pass draws there.
-      const skip = p.other !== 0xffff && open && clips.has(p.other) && openDrawn.has(p.other);
-      const pt: PortalTraceItem | null = tr ? { cell, other: p.other, d: p.plane ? d : null, open, floodedOther: clips.has(p.other), drawnOther: openDrawn.has(p.other), result: skip ? 'skipped-flooded' : 'opening' } : null;
+      let skip = p.other !== 0xffff && open && clips.has(p.other) && openDrawn.has(p.other);
+      // A portal of a neighbouring flooded cell that the viewer sees from its closed side is the doorway the flood came through, seen from the other cell: the viewer stands in `other`,
+      // whose own portal into this cell (its twin) is open and flooded this cell; the pixels behind the polygon are this cell's interior, which its pass draws. (Not for the viewer's own
+      // cell, whose closed-side portal looks out of it: nothing draws there.)
+      let twin = false;
+      if (!skip && backPortals && !open && cell !== ctx.viewerCell && p.other !== 0xffff && clips.has(p.other) && openDrawn.has(p.other) && openDrawn.has(cell)) {
+        twin = hasOpenPortalTo(graph.get(p.other), cell, ex, ey, ez);
+        if (twin) { skip = true; openingStats.backPortalsSkipped++; }
+      }
+      const pt: PortalTraceItem | null = tr ? { cell, other: p.other, d: p.plane ? d : null, open, floodedOther: clips.has(p.other), drawnOther: openDrawn.has(p.other), result: skip ? (twin ? 'skipped-twin' : 'skipped-flooded') : 'opening' } : null;
       if (pt) tr!.portals.push(pt);
       if (skip) continue;
       const o = nextOpening();
@@ -955,7 +984,8 @@ export function renderIndoorView(
       // built and measured at the tent on 2026-12-08: no GPU saving, and a 1 px change at a cell-polygon seam, so it was dropped.)
       const hook = ctx.backdropClip;
       const mode = hook ? hook.mode() : null;
-      if (hook && mode && mode.clip !== 0 && openingsFor(ctx, camera, kids, pass, openingsScratch) && openingsScratch.length > 0) {
+      // A bounded frame with no opening at all (openingsFor true, empty) shows no landscape: with `skipEmpty` the hook hides every landscape mesh, as for a frame with openings it hides the ones wholly outside them.
+      if (hook && mode && mode.clip !== 0 && openingsFor(ctx, camera, kids, pass, openingsScratch, mode.backPortals) && (openingsScratch.length > 0 || mode.skipEmpty)) {
         const pvs = pvsScratch;
         pvs.length = n;
         // The un-flooded context: `viewCtx.cells` is the whole PVS (the flooded `ctx.cells` only holds the cells the flood reached).
@@ -1012,7 +1042,7 @@ const pvsScratch: boolean[] = [];
 const cellScratch: number[] = [];
 const EMPTY_ARRAY: readonly never[] = [];
 /** The one frame object every backdrop clip begin is handed (a hook reads it synchronously and keeps no reference): no per-frame literal. Cleared after each begin so it holds no scene. */
-const frameScratch: BackdropClipFrame = { scene: null as unknown as THREE.Scene, camera: null as unknown as THREE.Camera, kids: EMPTY_ARRAY, shown: EMPTY_ARRAY, pass: EMPTY_ARRAY, pvs: EMPTY_ARRAY, openings: EMPTY_ARRAY, mode: { clip: 0 } };
+const frameScratch: BackdropClipFrame = { scene: null as unknown as THREE.Scene, camera: null as unknown as THREE.Camera, kids: EMPTY_ARRAY, shown: EMPTY_ARRAY, pass: EMPTY_ARRAY, pvs: EMPTY_ARRAY, openings: EMPTY_ARRAY, mode: { clip: 0, skipEmpty: false, backPortals: false } };
 /** NDC every opening grows by (the doorway cull's DOORWAY_CULL_MARGIN_NDC): raster snapping, float32 against float64, MSAA sample positions. */
 export const BACKDROP_CLIP_PAD = 0.02;
 
