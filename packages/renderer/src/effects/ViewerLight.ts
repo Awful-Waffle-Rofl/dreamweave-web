@@ -86,6 +86,9 @@ export function viewerLightActive(viewerCellId: number): boolean {
  * the moment the boom passed the doorway (BUG.camera-door-threshold). And it
  * is off for an outdoor player whose camera is back in a doorway: the light
  * is not in the camera's cell, so no cell drawn from there holds it.
+ * The light is one scene PointLight, so what keeps it off the landscape pass of that frame is the
+ * material class, not this flag: only the cell kinds (envcell, cellobject) run the point-light loop
+ * (RetailLighting GLSL_POINT_GUARD); landscape and object materials are sun-only (useSunlightSet(1)).
  * `playerInDungeon`: a dungeon is all env cells.
  */
 export function viewerLightOn(playerInDungeon: boolean, playerCellId: number): boolean {

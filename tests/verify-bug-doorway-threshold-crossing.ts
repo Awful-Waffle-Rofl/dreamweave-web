@@ -38,7 +38,6 @@
  */
 import { beforeAll, describe, expect, it } from 'vitest';
 import { existsSync } from 'node:fs';
-import { resolve } from 'node:path';
 import * as THREE from 'three';
 import { DatReader } from '../packages/dat-parser/src/DatReader.js';
 import { EnvCellFlags } from '../packages/dat-parser/src/file-types/EnvCell.js';
@@ -49,8 +48,7 @@ import { DungeonCollision } from '../packages/renderer/src/world/DungeonCollisio
 import { surfaceViewerCell } from '../packages/renderer/src/scene/ViewerBoom.js';
 import { cameraGateView, cellPortalGraph, floodIndoorView, type CellPortalView } from '../packages/renderer/src/scene/IndoorView.js';
 import { mirrorCameraX } from '../packages/renderer/src/scene/WorldMirror.js';
-
-const REPO = resolve(__dirname, '..');
+import { dataPath } from './_harness/dat.js';
 
 interface World {
   block: number;
@@ -71,8 +69,8 @@ async function loadWorld(portal: string, cell: string, ac1999: boolean, block: n
   const { ModelRenderer } = await import('../packages/renderer/src/models/ModelRenderer.js');
   const { SetupModelRenderer } = await import('../packages/renderer/src/models/SetupModelRenderer.js');
   const { EnvCellRenderer } = await import('../packages/renderer/src/world/EnvCellRenderer.js');
-  const portalDb = new DatDatabase(new FileDatBytes(resolve(REPO, portal)));
-  const cellDb = new DatDatabase(new FileDatBytes(resolve(REPO, cell)));
+  const portalDb = new DatDatabase(new FileDatBytes(dataPath(portal)));
+  const cellDb = new DatDatabase(new FileDatBytes(dataPath(cell)));
   if (ac1999) { portalDb.setOverlay(ac1999PortalOverlay()); cellDb.setOverlay(ac1999CellOverlay()); }
   const mf = new MaterialFactory(portalDb, new TextureManager(portalDb));
   const mr = new ModelRenderer(portalDb, mf);
@@ -222,7 +220,7 @@ function checkFrames(frames: Frame[], cellar: number[]): void {
 }
 
 for (const c of CASES) {
-  const have = existsSync(resolve(REPO, c.portal)) && existsSync(resolve(REPO, c.cell));
+  const have = existsSync(dataPath(c.portal)) && existsSync(dataPath(c.cell));
   describe.skipIf(!have)(`BUG.doorway-pvs-over-terrain threshold — ${c.era}, Holtburg 0xA9B4 0x${c.doorway.toString(16)}`, () => {
     let w: World;
     let all: Frame[] = [];

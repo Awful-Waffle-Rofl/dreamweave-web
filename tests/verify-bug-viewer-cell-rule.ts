@@ -28,7 +28,6 @@
  */
 import { beforeAll, describe, expect, it } from 'vitest';
 import { existsSync } from 'node:fs';
-import { resolve } from 'node:path';
 import * as THREE from 'three';
 import { TerrainCollision, viewerTerrainStepCollides } from '../packages/shared/src/physics/TerrainCollision.js';
 import { DungeonCollision, collisionKey } from '../packages/renderer/src/world/DungeonCollision.js';
@@ -36,7 +35,8 @@ import { viewerBeginsIndoors, viewerLandFrom } from '../packages/renderer/src/sc
 import { surfaceViewerCell, surfaceViewerDistance, type SurfaceViewerWorld } from '../packages/renderer/src/scene/ViewerBoom.js';
 import { viewerLightForFrame, viewerLightOn } from '../packages/renderer/src/effects/ViewerLight.js';
 import { outsidePortalPolygons } from '../packages/renderer/src/scene/IndoorView.js';
-import { DAT_PATHS, openDat } from './_harness/dat.js';
+import { GLSL_POINT_GUARD, patchLambertVertex, type RetailLightingKind } from '../packages/renderer/src/models/RetailLighting.js';
+import { DAT_PATHS, dataPath, openDat } from './_harness/dat.js';
 
 const R = DungeonCollision.VIEWER_SPHERE_RADIUS;
 
@@ -277,6 +277,31 @@ describe('viewerLightOn (SmartBox::set_viewer @ 00452c40 registers the light in 
   });
 });
 
+// The viewer light is one three.js PointLight in the scene, on for a whole frame whenever the PLAYER is in an env cell, even with the
+// viewer outdoors. What keeps it off the landscape pass is the material class: only the cell kinds (envcell, cellobject: PView::DrawCells'
+// useSunlightSet(0) span) run the point-light loop; landscape and object materials (useSunlightSet(1): the sun alone) compile it out.
+describe('the viewer light reaches the cell kinds only (material class, useSunlightSet)', () => {
+  /** Does the point-light loop run in `kind`'s vertex shader? Evaluates the guard the shader carries against the defines it starts with. */
+  function pointLoopRuns(kind: RetailLightingKind): boolean {
+    const vs = patchLambertVertex(THREE.ShaderLib.lambert.vertexShader, kind);
+    const defs = new Set([...vs.matchAll(/^#define (\w+)/gm)].map((m) => m[1]));
+    const guardAt = vs.indexOf(GLSL_POINT_GUARD);
+    const loopAt = vs.indexOf('acSum += acPointLight( pointLights[ i ], mvPosition.xyz, acN );');
+    expect(guardAt, `${kind}: the guard is in the shader`).toBeGreaterThan(-1);
+    expect(loopAt, `${kind}: the loop is inside it`).toBeGreaterThan(guardAt);
+    expect(vs.indexOf('acSum += acPointLight(', loopAt + 1), `${kind}: one loop`).toBe(-1);
+    const expr = GLSL_POINT_GUARD.replace(/^#if /, '')
+      .replace(/NUM_POINT_LIGHTS/g, '1').replace(/defined\( (\w+) \)/g, (_m, n: string) => (defs.has(n) ? 'true' : 'false'));
+    return new Function(`return !!(${expr});`)() as boolean;
+  }
+  it('the landscape pass kinds (landscape, object, sky) take no point light, so the viewer light never reaches exterior objects', () => {
+    for (const kind of ['landscape', 'object', 'sky'] as const) expect(pointLoopRuns(kind), kind).toBe(false);
+  });
+  it('the cell kinds (the objects and geometry DrawCells draws) take it', () => {
+    for (const kind of ['envcell', 'cellobject'] as const) expect(pointLoopRuns(kind), kind).toBe(true);
+  });
+});
+
 // ── The walk itself, over a fake collision world (cells are x ranges along the boom) ──
 
 describe('surfaceViewerCell: the walk past gaps, and the paths it does not make', () => {
@@ -424,8 +449,8 @@ async function cameraWorld(BX: number, BY: number, dats: { portal: string; cell:
 }
 
 const CLASSIC = {
-  portal: resolve(__dirname, '..', 'dat/sets/classic-dereth/client_portal.dat'),
-  cell: resolve(__dirname, '..', 'dat/sets/classic-dereth/client_cell_1.dat'),
+  portal: dataPath('dat/sets/classic-dereth/client_portal.dat'),
+  cell: dataPath('dat/sets/classic-dereth/client_cell_1.dat'),
 };
 
 describe.skipIf(!existsSync(CLASSIC.portal) || !existsSync(CLASSIC.cell))('the classic Holtburg bunker\'s stairs (A9B4 0x187, Dark Majesty DATs)', () => {
