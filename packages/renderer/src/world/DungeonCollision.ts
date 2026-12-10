@@ -243,7 +243,7 @@ function landKey(key: CollisionKey): boolean {
  * An outside portal's plane, cell-local. `inside` is the sign of the plane distance on the cell's side
  * (1 / -1; 0 when the cell BSP could not tell), so a point beyond the doorway reads as outside.
  */
-interface OutsidePortalPlane {
+export interface OutsidePortalPlane {
   nx: number; ny: number; nz: number; d: number; inside?: 1 | -1 | 0;
   /** The portal polygon's vertices, cell-local, flattened x, y, z (viewerReachesLandFrom measures to its area). */
   verts?: readonly number[];
@@ -281,25 +281,32 @@ function portalPlane(cellStruct: CellStruct, polygonId: number): OutsidePortalPl
 }
 
 /**
- * The distance from the cell-local point (px, py, pz) to a portal polygon's AREA (its plane's projection inside the
- * polygon: the plane distance; else the nearest edge), for the polygon `pl.verts` wound with `pl`'s normal.
+ * The distance from the cell-local point (px, py, pz) to a portal polygon's AREA (the plane distance when the point's
+ * projection on the plane is inside the polygon; else the nearest edge), for the polygon `pl.verts` lying in `pl`'s plane.
+ * The inside test is an even-odd ray cast in the plane's dominant-axis projection, so it does not depend on the polygon's
+ * winding or on which way `pl`'s normal (taken from the polygon's first three vertices) points, and it holds for a
+ * concave polygon, including one whose first corner is reflex.
  */
-function distanceToPortalPolygon(pl: OutsidePortalPlane, px: number, py: number, pz: number): number {
+export function distanceToPortalPolygon(pl: OutsidePortalPlane, px: number, py: number, pz: number): number {
   const v = pl.verts!;
   const n = v.length / 3;
   const off = pl.nx * px + pl.ny * py + pl.nz * pz + pl.d;
   const qx = px - pl.nx * off, qy = py - pl.ny * off, qz = pz - pl.nz * off;
-  let inside = true;
+  // Drop the axis the normal points along most: the polygon's projection on the other two keeps its shape.
+  const ax = Math.abs(pl.nx) >= Math.abs(pl.ny) && Math.abs(pl.nx) >= Math.abs(pl.nz) ? 0 : Math.abs(pl.ny) >= Math.abs(pl.nz) ? 1 : 2;
+  const iu = ax === 0 ? 1 : 0, iv = ax === 2 ? 1 : 2;
+  const qu = ax === 0 ? qy : qx, qv = ax === 2 ? qy : qz;
+  let inside = false;
   let best = Infinity;
   for (let i = 0; i < n; i++) {
     const j = (i + 1) % n;
-    const ax = v[i * 3], ay = v[i * 3 + 1], az = v[i * 3 + 2];
-    const ex = v[j * 3] - ax, ey = v[j * 3 + 1] - ay, ez = v[j * 3 + 2] - az;
-    const wx = qx - ax, wy = qy - ay, wz = qz - az;
-    if ((ey * wz - ez * wy) * pl.nx + (ez * wx - ex * wz) * pl.ny + (ex * wy - ey * wx) * pl.nz < -1e-9) inside = false;
+    const ax0 = v[i * 3], ay0 = v[i * 3 + 1], az0 = v[i * 3 + 2];
+    const ex = v[j * 3] - ax0, ey = v[j * 3 + 1] - ay0, ez = v[j * 3 + 2] - az0;
+    const au = i * 3 + iu, av = i * 3 + iv, bu = j * 3 + iu, bv = j * 3 + iv;
+    if ((v[av] > qv) !== (v[bv] > qv) && qu < v[au] + ((qv - v[av]) / (v[bv] - v[av])) * (v[bu] - v[au])) inside = !inside;
     const len2 = ex * ex + ey * ey + ez * ez;
-    const t = len2 === 0 ? 0 : Math.max(0, Math.min(1, ((px - ax) * ex + (py - ay) * ey + (pz - az) * ez) / len2));
-    const dx = px - (ax + ex * t), dy = py - (ay + ey * t), dz = pz - (az + ez * t);
+    const t = len2 === 0 ? 0 : Math.max(0, Math.min(1, ((px - ax0) * ex + (py - ay0) * ey + (pz - az0) * ez) / len2));
+    const dx = px - (ax0 + ex * t), dy = py - (ay0 + ey * t), dz = pz - (az0 + ez * t);
     best = Math.min(best, Math.sqrt(dx * dx + dy * dy + dz * dz));
   }
   return inside ? Math.abs(off) : best;

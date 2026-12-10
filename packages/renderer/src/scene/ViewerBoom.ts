@@ -17,7 +17,7 @@
 import type * as THREE from 'three';
 import type { TerrainCollision } from '@ac/shared';
 import { DungeonCollision } from '../world/DungeonCollision.js';
-import { viewerBeginsIndoors, viewerLandFrom } from './RetailCamera.js';
+import { CAMERA_FAR_LIMIT, CAMERA_MAX_ELEVATION, viewerBeginsIndoors, viewerLandFrom } from './RetailCamera.js';
 
 /** What the sweep reads: the surface collision world (shells, cells, land objects), the terrain, each cell's SeenOutside flag. */
 export interface SurfaceViewerWorld {
@@ -137,7 +137,12 @@ export function surfaceViewerCell(
   return held !== 0 ? held : playerCellId;
 }
 
-/** A boom longer than this (metres) is no viewer path: the camera's boom is a few metres at most. */
-const MAX_VIEWER_PATH = 16;
-/** The most radius-steps a viewer path is walked in (MAX_VIEWER_PATH / the 0.3 m viewer radius is 54). */
-const MAX_VIEWER_STEPS = 64;
+/**
+ * The longest pivot-to-camera path (metres) that is a boom: the farthest zoom CameraController.zoomTick allows is
+ * CAMERA_FAR_LIMIT of horizontal distance, so at the steepest elevation the boom is held at (CAMERA_MAX_ELEVATION) the
+ * boom itself is CAMERA_FAR_LIMIT / cos(elevation), about 100 m, plus a metre of margin (level it is 10 m). A pivot that a
+ * teleport left farther behind than this is no path.
+ */
+export const MAX_VIEWER_PATH = CAMERA_FAR_LIMIT / Math.cos(CAMERA_MAX_ELEVATION) + 1;
+/** The most radius-steps a viewer path is walked in (MAX_VIEWER_PATH over the 0.3 m viewer radius: about 340). */
+const MAX_VIEWER_STEPS = Math.ceil(MAX_VIEWER_PATH / DungeonCollision.VIEWER_SPHERE_RADIUS);
