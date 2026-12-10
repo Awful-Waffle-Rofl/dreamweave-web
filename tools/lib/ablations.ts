@@ -1478,6 +1478,60 @@ const animLodOff: Ablation = {
 };
 
 /**
+ * particles.cull.off and particles.freeze.off: the A/Bs for the particle cull (packages/renderer/src/dreamweave/perf/particleCull.ts), one row per switch. Both ADD work: with
+ * the switch on (the DreamWeave default) the candidate saves, and the row puts the old behaviour back through acDebug, so its delta is the candidate's saving.
+ *  - particles.cull.off (`?particlecull=`, acDebug.setParticleCull): every emitter mesh is frustum-culled against the sphere of its own instances at draw time; off, every emitter
+ *    draw is submitted every frame again. The control counts meshes given a draw-time sphere per frame (the report's `bounded`): above 0 on, 0 off. Reads 0 in base and is refused as
+ *    vacuous when no emitter has an instance to draw.
+ *  - particles.freeze.off (`?particlefreeze=`, acDebug.setParticleViewFreeze): an outdoor emitter whose parent's 24 m land cell is outside the camera frustum takes retail's frozen
+ *    path (CPhysicsObj::ShouldDrawParticles @ 0050fe60 + CLandCell::IsInView @ 00532cb0): no particle update, no instance write, no draw; off, it updates and writes as before. The
+ *    control counts emitter updates that took the frozen path for the view per frame (`frozenView`): above 0 on, 0 off. It reads 0 in base and is refused as vacuous when every
+ *    emitter's cell is in view (a pose facing the crowd): run it with the emitters behind the camera.
+ * Both flips are safe live: no scene graph is rebuilt, a frozen emitter resumes where it stopped, and the apply remembers the override it found (revert puts it back).
+ */
+function particleLeverOff(name: string, setter: 'setParticleCull' | 'setParticleViewFreeze', stat: 'bounded' | 'frozenView', describe: string, quantity: string): Ablation {
+  const N = JSON.stringify(name);
+  return {
+    name,
+    addsWork: true,
+    describe,
+    apply: `(() => {
+    const d = (${AC_DEBUG}); if (!d || typeof d.${setter} !== 'function') throw new Error(${N} + ': acDebug.${setter} is missing (renamed, or the page predates the candidate)');
+    const S = (window.__perfAbl ||= {}); if (S[${N}]) return { already: true, touched: [] };
+    const cur = d.${setter}();
+    S[${N}] = { was: cur.override };
+    const r = d.${setter}(false);
+    return { was: cur.override, wasOn: cur.on, on: r.on, touched: [] };
+  })()`,
+    revert: `(() => {
+    const S = window.__perfAbl; const rec = S && S[${N}]; if (!rec) return { restored: false, replacedByGame: false, gameOwned: [] };
+    const d = (${AC_DEBUG}); const r = d && typeof d.${setter} === 'function' ? d.${setter}(rec.was) : null;
+    delete S[${N}];
+    return { restored: !!r && r.override === rec.was, replacedByGame: false, gameOwned: [] };
+  })()`,
+    control: {
+      quantity,
+      observe: `(async () => {
+      ${FRAMES_JS}
+      const d = (${AC_DEBUG}); if (!d || typeof d.${setter} !== 'function') throw new Error('observe: acDebug.${setter} is missing');
+      d.${setter}();
+      const start = f0();
+      await frames(${CONTROL_FRAMES});
+      return d.${setter}().${stat} / ran(start);
+    })()`,
+      expect: { kind: 'zero' },
+    },
+  };
+}
+
+const particlesCullOff = particleLeverOff('particles.cull.off', 'setParticleCull', 'bounded',
+  'submits every emitter draw every frame again (acDebug.setParticleCull(false)): the instanced meshes of the particle emitters lose their draw-time sphere and frustumCulled goes back to false (dreamweave/perf/particleCull.ts), so the renderer no longer skips the draws of emitters outside the camera; nothing drawn changes; the row\'s delta is what the draw-time cull saves',
+  'emitter meshes given a draw-time sphere per frame (acDebug.setParticleCull().bounded)');
+const particlesFreezeOff = particleLeverOff('particles.freeze.off', 'setParticleViewFreeze', 'frozenView',
+  'turns retail\'s in-view freeze of outdoor emitters off (acDebug.setParticleViewFreeze(false)): an emitter whose parent\'s land cell is outside the camera frustum updates, simulates and writes its instances again instead of taking the frozen path (CPhysicsObj::ShouldDrawParticles @ 0050fe60, CLandCell::IsInView @ 00532cb0); nothing in view changes; the row\'s delta is what the freeze saves, and it needs emitters behind the camera (a facing-the-crowd pose reads 0 and is refused as vacuous)',
+  'emitter updates that took the frozen path because their cell was out of view, per frame (acDebug.setParticleViewFreeze().frozenView)');
+
+/**
  * cutout.batch.off: the A/B for perf-lab candidate cutout-batch (packages/renderer/src/dreamweave/perf/cutoutBatch.ts, `?cutoutbatch=`). It ADDS
  * work: with the switch on (the DreamWeave default) server-object parts in retail's clip list (and opaque map-less parts) draw through one
  * BatchedMesh per shared material, while the Enhanced cut-out edges (alpha-to-coverage, ONE / ZERO) make that draw order-independent; the row
@@ -1877,6 +1931,8 @@ export const ABLATIONS: readonly Ablation[] = [
   lodFastOff,
   animLodOff,
   cutoutBatchOff,
+  particlesCullOff,
+  particlesFreezeOff,
   ...SHADOW_ROWS,
 ];
 
@@ -1925,6 +1981,8 @@ export function fingerprintTask(): string {
       'acDebug.lodFast': dbg && typeof dbg.setLodFast === 'function' ? String(dbg.setLodFast().override) : 'none',
       'acDebug.animLod': dbg && typeof dbg.setAnimLod === 'function' ? String(dbg.setAnimLod().override) : 'none',
       'acDebug.cutoutBatch': dbg && typeof dbg.setCutoutBatch === 'function' ? String(dbg.setCutoutBatch().override) : 'none',
+      'acDebug.particleCull': dbg && typeof dbg.setParticleCull === 'function' ? String(dbg.setParticleCull().override) : 'none',
+      'acDebug.particleViewFreeze': dbg && typeof dbg.setParticleViewFreeze === 'function' ? String(dbg.setParticleViewFreeze().override) : 'none',
       // perf/draw-merge: the overlay array merge and the opaque program sort (terrain.overlayarray, draw.opaquesort).
       'acDebug.overlayArray': dbg && typeof dbg.setOverlayArray === 'function' ? String(dbg.setOverlayArray().override) : 'none',
       'acDebug.opaqueSort': dbg && typeof dbg.setOpaqueProgramSort === 'function' ? String(dbg.setOpaqueProgramSort().override) : 'none',

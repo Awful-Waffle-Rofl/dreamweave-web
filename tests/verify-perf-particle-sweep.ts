@@ -58,7 +58,7 @@ describe('the particle sweep scenarios', () => {
   it('differ between poses only by heading, teleport quaternion and name: away is the face heading turned 180 degrees, the position is the same', () => {
     for (const r of sweepRealms()) {
       const face = buildSweepScenario(r, 'face'), away = buildSweepScenario(r, 'away');
-      expect(Math.abs(((away.heading - face.heading + 540) % 360) - 180)).toBeLessThan(0.01);
+      expect(Math.abs(((away.heading - face.heading + 540) % 360) - 180)).toBeCloseTo(180, 1);
       const a = parseTeleport(face.teleport), b = parseTeleport(away.teleport);
       expect([b.cell, b.x, b.y, b.z]).toEqual([a.cell, a.x, a.y, a.z]);
       expect({ ...away, name: '', heading: 0, teleport: '', notes: '' }).toEqual({ ...face, name: '', heading: 0, teleport: '', notes: '' });
