@@ -959,6 +959,97 @@ const terrainCull: Ablation = {
 };
 
 /**
+ * terrain.overlayarray (perf/draw-merge, candidate 2, dreamweave/perf/overlayArray.ts): the overlay pool's blend and road buckets folded into one texture-array draw per rank and texture class.
+ * ON by default in DreamWeave, so the row opens the page with ?overlayarray=0 (baseParams: the base arm draws one mesh per bucket) and apply turns it ON through acDebug.setOverlayArray, which
+ * regroups the pool at once. Revert hands the switch back to the page (null), so the row ends where it began. The control counts the terrain pool's draws per frame, which fall by about two thirds.
+ */
+const TERRAIN_OVERLAYARRAY_NAME = 'terrain.overlayarray';
+const TERRAIN_OVERLAYARRAY_CONTROL_DROP = 0.2;
+
+const terrainOverlayArray: Ablation = {
+  name: TERRAIN_OVERLAYARRAY_NAME,
+  describe: 'folds the terrain overlay buckets (blend layers and alpha roads) into one texture-array draw per rank and texture class (acDebug.setOverlayArray(true); the page is opened with ?overlayarray=0, the switch being on by default): the same pixels from far fewer draws and program uniform uploads; water-type overlays and the opaque road are not folded',
+  baseParams: [['overlayarray', '0']],
+  apply: `(() => {
+    const d = (${AC_DEBUG}); if (!d || typeof d.setOverlayArray !== 'function') throw new Error(${JSON.stringify(TERRAIN_OVERLAYARRAY_NAME)} + ': acDebug.setOverlayArray is missing (renamed, or the page predates the candidate)');
+    const S = (window.__perfAbl ||= {}); if (S[${JSON.stringify(TERRAIN_OVERLAYARRAY_NAME)}]) { d.setOverlayArray(true); return { already: true, touched: [] }; }
+    const cur = d.setOverlayArray();
+    if (cur.on) throw new Error(${JSON.stringify(TERRAIN_OVERLAYARRAY_NAME)} + ': the overlay array merge is already on in the base arm (it is on by default), so the row would measure nothing: open the page with ?overlayarray=0 (perf-ablate adds it unless --param overlayarray= says otherwise)');
+    S[${JSON.stringify(TERRAIN_OVERLAYARRAY_NAME)}] = { was: cur.override };
+    const r = d.setOverlayArray(true);
+    return { was: cur.override, on: r.on, groups: r.groups, arrays: r.arrays, layers: r.layers, touched: [] };
+  })()`,
+  revert: `(() => {
+    const S = window.__perfAbl; const rec = S && S[${JSON.stringify(TERRAIN_OVERLAYARRAY_NAME)}]; if (!rec) return { restored: false, replacedByGame: false, gameOwned: [] };
+    const d = (${AC_DEBUG}); const r = d && typeof d.setOverlayArray === 'function' ? d.setOverlayArray(rec.was) : null;
+    delete S[${JSON.stringify(TERRAIN_OVERLAYARRAY_NAME)}];
+    return { restored: !!r && r.override === rec.was, replacedByGame: false, gameOwned: [] };
+  })()`,
+  control: {
+    quantity: 'world draws per frame of the terrain pool meshes (base, road and blend overlays, merged or not)',
+    observe: `(async () => {
+      ${FRAMES_JS}
+      const r = window.__ac.sceneManager.renderer;
+      const pool = new Set((${TERRAIN_ROOTS_JS})());
+      const own = Object.prototype.hasOwnProperty.call(r, 'renderBufferDirect'); const orig = r.renderBufferDirect; let n = 0;
+      r.renderBufferDirect = function (camera, scene, geometry, material, object, group) {
+        if (scene !== null && pool.has(object)) n++;
+        return orig.call(this, camera, scene, geometry, material, object, group);
+      };
+      const start = f0();
+      try { await frames(${CONTROL_FRAMES}); } finally { if (own) r.renderBufferDirect = orig; else delete r.renderBufferDirect; }
+      return n / ran(start);
+    })()`,
+    expect: { kind: 'dropBy', frac: TERRAIN_OVERLAYARRAY_CONTROL_DROP },
+  },
+};
+
+/**
+ * draw.opaquesort (perf/draw-merge, step 2, dreamweave/perf/opaqueProgramSort.ts): the opaque list sorted by shader program before material id. ON by default in DreamWeave, so the row opens the
+ * page with ?opaquesort=0 and apply installs the sort through acDebug.setOpaqueProgramSort. The control counts the program changes between neighbouring world draws per frame (the program each
+ * material drew with last frame), which fall by more than half.
+ */
+const DRAW_OPAQUESORT_NAME = 'draw.opaquesort';
+const DRAW_OPAQUESORT_CONTROL_DROP = 0.2;
+
+const drawOpaqueSort: Ablation = {
+  name: DRAW_OPAQUESORT_NAME,
+  describe: 'sorts the opaque draw list by shader program before material id (acDebug.setOpaqueProgramSort(true); the page is opened with ?opaquesort=0, the switch being on by default): the draws are the same and the sub-meshes of one object keep their order, so the pixels are the same and the program changes fall; transparent and clip-band order is untouched',
+  baseParams: [['opaquesort', '0']],
+  apply: `(() => {
+    const d = (${AC_DEBUG}); if (!d || typeof d.setOpaqueProgramSort !== 'function') throw new Error(${JSON.stringify(DRAW_OPAQUESORT_NAME)} + ': acDebug.setOpaqueProgramSort is missing (renamed, or the page predates the candidate)');
+    const S = (window.__perfAbl ||= {}); if (S[${JSON.stringify(DRAW_OPAQUESORT_NAME)}]) { d.setOpaqueProgramSort(true); return { already: true, touched: [] }; }
+    const cur = d.setOpaqueProgramSort();
+    if (cur.on) throw new Error(${JSON.stringify(DRAW_OPAQUESORT_NAME)} + ': the opaque program sort is already on in the base arm (it is on by default), so the row would measure nothing: open the page with ?opaquesort=0 (perf-ablate adds it unless --param opaquesort= says otherwise)');
+    S[${JSON.stringify(DRAW_OPAQUESORT_NAME)}] = { was: cur.override };
+    const r = d.setOpaqueProgramSort(true);
+    return { was: cur.override, on: r.on, touched: [] };
+  })()`,
+  revert: `(() => {
+    const S = window.__perfAbl; const rec = S && S[${JSON.stringify(DRAW_OPAQUESORT_NAME)}]; if (!rec) return { restored: false, replacedByGame: false, gameOwned: [] };
+    const d = (${AC_DEBUG}); const r = d && typeof d.setOpaqueProgramSort === 'function' ? d.setOpaqueProgramSort(rec.was) : null;
+    delete S[${JSON.stringify(DRAW_OPAQUESORT_NAME)}];
+    return { restored: !!r && r.override === rec.was, replacedByGame: false, gameOwned: [] };
+  })()`,
+  control: {
+    quantity: 'program changes per frame between neighbouring world draws (the program each material last drew with)',
+    observe: `(async () => {
+      ${FRAMES_JS}
+      const r = window.__ac.sceneManager.renderer;
+      const own = Object.prototype.hasOwnProperty.call(r, 'renderBufferDirect'); const orig = r.renderBufferDirect; let n = 0, prev = -1;
+      r.renderBufferDirect = function (camera, scene, geometry, material, object, group) {
+        if (scene !== null) { const p = r.properties.get(material); const id = p && p.currentProgram ? p.currentProgram.id : 0; if (prev !== -1 && id !== prev) n++; prev = id; }
+        return orig.call(this, camera, scene, geometry, material, object, group);
+      };
+      const start = f0();
+      try { await frames(${CONTROL_FRAMES}); } finally { if (own) r.renderBufferDirect = orig; else delete r.renderBufferDirect; }
+      return n / ran(start);
+    })()`,
+    expect: { kind: 'dropBy', frac: DRAW_OPAQUESORT_CONTROL_DROP },
+  },
+};
+
+/**
  * indoor.backdropclip: Round 1 H (dreamweave/world/backdropClip.ts), the indoor frame's landscape backdrop clipped to the openings the viewer sees.
  * The clip is ON by default in DreamWeave (owner ruling 2026-12-08), so the row opens the page with ?backdropclip=0 (baseParams: off in the base arm, and the config kill switch cannot turn it on), apply turns it ON through acDebug and
  * revert puts the override back. (A scissor row, indoor.backdropscissor, was dropped on 2026-12-08 with the scissor switch: no GPU saving at the tent, and a 1 px change.) Run it at an indoor pin that sees outside (tent-a1a4): at an outdoor spot the backdrop pass does not exist and the control refuses the row.
@@ -1694,6 +1785,8 @@ export const ABLATIONS: readonly Ablation[] = [
   doorwayQuery,
   doorwayDoorclose,
   terrainCull,
+  terrainOverlayArray,
+  drawOpaqueSort,
   doorwayPlanes,
   indoorBackdropClip,
   remoteTransitionOff,
@@ -1751,6 +1844,9 @@ export function fingerprintTask(): string {
       'acDebug.offscreenObjects': dbg && typeof dbg.setOffscreenObjects === 'function' ? String(dbg.setOffscreenObjects().override) : 'none',
       'acDebug.lodFast': dbg && typeof dbg.setLodFast === 'function' ? String(dbg.setLodFast().override) : 'none',
       'acDebug.cutoutBatch': dbg && typeof dbg.setCutoutBatch === 'function' ? String(dbg.setCutoutBatch().override) : 'none',
+      // perf/draw-merge: the overlay array merge and the opaque program sort (terrain.overlayarray, draw.opaquesort).
+      'acDebug.overlayArray': dbg && typeof dbg.setOverlayArray === 'function' ? String(dbg.setOverlayArray().override) : 'none',
+      'acDebug.opaqueSort': dbg && typeof dbg.setOpaqueProgramSort === 'function' ? String(dbg.setOpaqueProgramSort().override) : 'none',
       'renderer.shadowMap.render': sm.renderer.shadowMap ? (own(sm.renderer.shadowMap, 'render') ? idOf(sm.renderer.shadowMap.render) : 'proto') : 'none',
       'renderer.renderBufferDirect': own(sm.renderer, 'renderBufferDirect') ? idOf(sm.renderer.renderBufferDirect) : 'proto',
       'terrainPool.frustumCulled': ac.terrainRenderer && typeof ac.terrainRenderer.poolMeshes === 'function' ? (ac.terrainRenderer.poolMeshes().some((m) => m.frustumCulled) ? 'on' : 'off') : 'none', // a scalar: pool meshes come and go while streaming, so a per-mesh string would refuse every row's restore check

@@ -185,6 +185,8 @@ import { createDrainSlicer, drainDebugReadings } from './dreamweave/perf/DrainSl
 import { blackFrameOn, drainSliceOn, warmCensusOn, warmSliceOn } from './dreamweave/perf/perfSwitch.js';
 import { createBlackFrameControl, type BlackFrameControl, type BlackFrameSceneHost } from './dreamweave/perf/blackFrameInstall.js';
 import { applyTerrainCull } from './dreamweave/perf/terrainCull.js';
+import { applyOverlayArray, overlayArrayOn } from './dreamweave/perf/overlayArray.js';
+import { applyOpaqueProgramSort, setOpaqueProgramSort, opaqueProgramSortOn } from './dreamweave/perf/opaqueProgramSort.js';
 import { installActivityGate } from './dreamweave/perf/activityGate.js';
 import { installObjectBatch, objectBatchOn, type ObjectBatchRegistry } from './dreamweave/perf/objectBatch/index.js';
 import { creatureWalkOn, creatureWalkOverride, creatureWalkStats, setCreatureWalkOverride } from './dreamweave/perf/creatureWalk.js';
@@ -2374,6 +2376,9 @@ async function main() {
     fogFar: 1800,
   });
   sceneManager.initRenderer(canvas);
+  // DreamWeave perf (draw-merge, step 2): opaque draws sorted by program before material; on by default in DreamWeave (`?opaquesort=0` turns it off; dreamweave/perf/opaqueProgramSort.ts).
+  let opaqueSortOverride: boolean | null = null;
+  applyOpaqueProgramSort(sceneManager);
   // CORE.17.h.g.c — the Anisotropic filtering choice runs at the device cap
   // (retail leaves D3DSAMP_MAXANISOTROPY at the driver value).
   if (sceneManager.renderer) {
@@ -2782,6 +2787,9 @@ async function main() {
   // DreamWeave perf (visibility sweep item A): frustum culling for the pooled terrain meshes; on by default in DreamWeave (`?terraincull=0` or config.json `terrainCull: false` turn it off), and with it on
   // rebuilt pool meshes reach the warm-up (dreamweave/perf/terrainCull.ts). After the `let` above: the warm-up is built later, and the hook reads it per call.
   applyTerrainCull(terrainRenderer, () => rendererWarmup);
+  // DreamWeave perf (draw-merge, candidate 2): the overlay pool folds its blend and road buckets into texture-array draws; on by default in DreamWeave (`?overlayarray=0` turns it off; dreamweave/perf/overlayArray.ts).
+  applyOverlayArray(terrainRenderer);
+  let overlayArrayOverride: boolean | null = null;
   /** The faded copy of each server-object surface the warm compiled (one per base material). */
   const fadedVariants = new WeakMap<THREE.Material, THREE.Material>();
   // VISUAL.dat-static-default-scripts — DAT statics (landblock objects, cell
@@ -18296,6 +18304,29 @@ async function main() {
           applyDoorwayRectCull();
         }
         return { on: doorwayPlanesDebug ?? doorwayPlanesOn(), override: doorwayPlanesDebug, dry: doorwayPlanesDry || doorwayPlanesDryOn(), ...doorwayRectCull.stats };
+      },
+      /**
+       * DreamWeave perf (draw-merge, candidate 2, dreamweave/perf/overlayArray.ts): the overlay pool's texture-array merge of the blend and road buckets. ON by default in DreamWeave (`?overlayarray=0` turns it off);
+       * a value regroups the pool at once (an A/B handle: the probe and the perf-ablate row), `null` follows the page switch again. No argument reports only: `groups` is the merged meshes in the scene, `arrays`/`layers` the texture arrays built.
+       */
+      setOverlayArray: (on?: boolean | null) => {
+        if (on !== undefined) {
+          overlayArrayOverride = on === null ? null : !!on;
+          terrainRenderer.setOverlayArrayMerge(overlayArrayOverride ?? overlayArrayOn());
+        }
+        const pool = terrainRenderer.overlayMergePool;
+        return { on: pool.arrayMergeOn, override: overlayArrayOverride, groups: Object.keys(pool.groupMembership()).length, ...pool.arrayStats() };
+      },
+      /**
+       * DreamWeave perf (draw-merge, step 2, dreamweave/perf/opaqueProgramSort.ts): the opaque draw list sorted by program before material. ON by default in DreamWeave (`?opaquesort=0` turns it off);
+       * a value installs or removes the sort at once (an A/B handle: the probe and the perf-ablate row), `null` follows the page switch again. No argument reports only.
+       */
+      setOpaqueProgramSort: (on?: boolean | null) => {
+        if (on !== undefined) {
+          opaqueSortOverride = on === null ? null : !!on;
+          setOpaqueProgramSort(sceneManager, opaqueSortOverride ?? opaqueProgramSortOn());
+        }
+        return { on: opaqueSortOverride ?? opaqueProgramSortOn(), override: opaqueSortOverride };
       },
       // A probe's trace of the backdrop clip (tools/probe-backdrop-clip-pose.ts): `on` starts/stops recording (clear drops the frames); answers the last frames recorded (IndoorView.backdropTrace).
       backdropClipTrace: (on?: boolean, clear?: boolean) => {
