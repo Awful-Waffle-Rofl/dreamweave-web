@@ -340,7 +340,8 @@ import { Ac1999PatchProgress } from './era/Ac1999PatchProgress.js';
 import { eraPortalOverlay, eraStreamPlan, eraUnavailableText, forgetImportedEraFiles, eraSwitchReloadUrl, planEraDats, loadDatFromSource, rangedSplashUrl, resolveBootEra, stashEraSwitch, takeEraSwitch, type DatSource, type EraDatPlan, type EraStreamPlan, type EraSwitch } from './era/EraBoot.js';
 import { EnvCellRenderer } from './world/EnvCellRenderer.js';
 import {
-  applySurfaceCellVisibility, objectCellDrawn, type SurfaceView, type SurfaceCellClip} from './world/buildingCells.js';
+  applySurfaceCellVisibility, interiorLodStats, objectCellDrawn, type SurfaceView, type SurfaceCellClip} from './world/buildingCells.js';
+import { farInteriorOn } from './dreamweave/world/farBuildingInterior.js';
 import { setCellStencilClip } from './world/PortalPunch.js';
 import { DungeonRenderer } from './world/DungeonRenderer.js';
 import { placementFrameOf, PLACEMENT_RESTING } from './models/SetupModelGroup.js';
@@ -2733,7 +2734,7 @@ async function main() {
     buildingInstancer, 'bldginst',
     m => { sceneManager.add(m); pooledBuildingMeshes.add(m); pooledBuildingVersion++; outdoorCollisionDirty = true; },
     m => { sceneManager.scene.remove(m); pooledBuildingMeshes.delete(m); pooledBuildingVersion++; outdoorCollisionDirty = true; },
-    { materialFor: m => detailTexturing.variantOf(m, 'building'), lod: degradeLod },
+    { materialFor: m => detailTexturing.variantOf(m, 'building'), lod: degradeLod, partDistanceOnly: true },
   );
   /**
    * Landblock streaming failures (unreadable DAT entries, models that fail to
@@ -3170,6 +3171,10 @@ async function main() {
     viewpoints: [{ x: 0, y: 0, z: 0 }],
     frustum: Array.from({ length: 6 }, () => ({ nx: 0, ny: 0, nz: 0, d: 0 })),
   };
+  // DreamWeave perf (retail gap 7, dreamweave/world/farBuildingInterior.ts): a building's interior draws from outside only while its current
+  // degrade level has doorway polygons. `?farinterior=` (on by default in DreamWeave) or acDebug.setFarInterior; the level pick is every part's.
+  let farInteriorDebug: boolean | null = null;
+  const farInteriorLevel: NonNullable<SurfaceView['interiorLevel']> = (chain, distance) => degradeLod.levelFor(chain, distance);
 
   /**
    * Per-frame surface interior visibility (retail CObjCell::draw_visible).
@@ -3235,6 +3240,7 @@ async function main() {
     const cam = sceneManager.camera;
     cam.updateMatrixWorld();
     cameraGateView(cam, surfaceView);
+    surfaceView.interiorLevel = (farInteriorDebug ?? farInteriorOn()) ? farInteriorLevel : undefined;
     surfaceCellClip.enabled = surfaceCellClipEnabled;
     applySurfaceCellVisibility(surfaceCellRegistry, playerBlockKey, surfacePvs,
       surfacePortalGatingEnabled ? surfaceView : undefined, surfaceCellClip);
@@ -18284,6 +18290,23 @@ async function main() {
           // CORE.14.b.1 — per-portal doorway gates
           gateCount, alwaysOpenGates,
         };
+      },
+      /**
+       * DreamWeave perf (retail gap 7): the building exterior pool's level pick. true (the shipped default) = part 0's own sort-centre distance as retail's DrawBuilding;
+       * false = the land-cell / object-origin pick the pool used before (A/B screenshots of the shell's switch distance). No argument reports.
+       */
+      setBuildingPartDistance: (on?: boolean) => {
+        if (on !== undefined) buildingsPool.setPartDistanceOnly(!!on);
+        return { on: buildingsPool.partDistanceOnlyOn, levels: buildingsPool.lodCensus() };
+      },
+      /**
+       * DreamWeave perf (retail gap 7, dreamweave/world/farBuildingInterior.ts): a building's interior draws from outside only while its current degrade level has doorway polygons.
+       * ON by default in DreamWeave (`?farinterior=0` turns it off); a boolean overrides the page switch, `null` follows it again. No argument reports only: `gates` is the doorway gates the
+       * rule judged in the last surface-cell pass, `closedGates` / `closedCells` what it closed that the side and frustum tests would have left open.
+       */
+      setFarInterior: (on?: boolean | null) => {
+        if (on !== undefined) farInteriorDebug = on === null ? null : !!on;
+        return { on: farInteriorDebug ?? farInteriorOn(), override: farInteriorDebug, ...interiorLodStats };
       },
       /** CORE.14.b.1 — A/B toggle for the doorway-gate rule (verification). */
       setPortalGating: (on: boolean) => { surfacePortalGatingEnabled = !!on; return surfacePortalGatingEnabled; },
