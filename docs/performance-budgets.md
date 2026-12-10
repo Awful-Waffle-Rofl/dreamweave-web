@@ -37,7 +37,7 @@ creature therefore never glides on frozen legs. Hysteresis is 5 m. `acDebug.setA
 `anim.lod.off`. Retail has no such rule for statics (`animate_static_object` has no distance gate).
 
 The off-screen animation rate (`dreamweave/perf/offscreenAnim.ts`, `?offscreenanimhz=<n>`, `0` / `off` turns it off, a number is
-clamped to 10-60 and honoured only where URL overrides are) caps how often a creature nobody can see is stepped. Retail
+clamped to 10-60 and honoured only where URL overrides are; the default is OFF until the live A/B has measured a rate) caps how often a creature nobody can see is stepped. Retail
 steps its objects at most 30 times a second (`CPhysics::UseTime` gates the update pass on MIN_QUANTUM = 1/30 s, and
 `update_object` then runs the whole elapsed time), so 30 Hz is the retail rate and anything lower is the owner-allowed
 tradeoff (ruling 2026-12-10). "Off screen" is exactly the rule `offscreenObjects` uses, exemptions included (indoor view,

@@ -36,8 +36,11 @@
 import { isDreamWeave } from '../edition.js';
 import { urlOverridesEnabled } from '../../config/urlOverrides.js';
 
-/** The DreamWeave default rate, Hz (retail's own cap; the owner tunes anything lower). */
-export const OFFSCREEN_ANIM_DREAMWEAVE_DEFAULT_HZ = 30;
+/**
+ * The DreamWeave default rate, Hz. 0 = OFF until the live A/B (perf-lab `anim.offscreen.hz*`) has measured what a rate saves and costs; retail's own
+ * cap is 30 and is the likely first value. Opt in with `?offscreenanimhz=<n>` (a dev server or a URL-overrides build).
+ */
+export const OFFSCREEN_ANIM_DREAMWEAVE_DEFAULT_HZ = 0;
 /**
  * The lowest rate the URL lever and `setOffscreenAnimHzOverride` honour. Below 30 Hz the costs grow with the interval (sounds fire in clumps at
  * the step edge, a server-driven mover's body lumps, off-screen part poses go stale): 10 Hz is the floor until live data says a lower rate is

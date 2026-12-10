@@ -47,8 +47,8 @@ const ID = { w: 1, x: 0, y: 0, z: 0 };
 
 describe('parseOffscreenAnimHzParam - the switch', () => {
   const base = { dreamWeave: true, urlOverrides: true };
-  it('the DreamWeave default (retail\'s own 30 Hz cap), off upstream', () => {
-    expect(OFFSCREEN_ANIM_DREAMWEAVE_DEFAULT_HZ).toBe(30);
+  it('the default is OFF everywhere until the live A/B has measured a rate (an explicit number opts in)', () => {
+    expect(OFFSCREEN_ANIM_DREAMWEAVE_DEFAULT_HZ).toBe(0);
     expect(parseOffscreenAnimHzParam({ ...base, search: '' })).toBe(OFFSCREEN_ANIM_DREAMWEAVE_DEFAULT_HZ);
     expect(parseOffscreenAnimHzParam({ ...base, dreamWeave: false, search: '' })).toBe(0);
   });

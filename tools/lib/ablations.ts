@@ -1457,7 +1457,7 @@ const animLodOff: Ablation = {
 
 /**
  * anim.offscreen.off and anim.offscreen.hz<N>: the A/B for the off-screen animation rate (packages/renderer/src/dreamweave/perf/offscreenAnim.ts,
- * `?offscreenanimhz=<n>`, default 30 in DreamWeave). A creature that offscreenObjects.ts suppressed steps its animation and body at most n times a
+ * `?offscreenanimhz=<n>`, default off until measured; anim.offscreen.off needs the page opened with `--param offscreenanimhz=<n>`). A creature that offscreenObjects.ts suppressed steps its animation and body at most n times a
  * second with the skipped frames' time carried into the step (so hooks, root motion and the pose on waking stay exact); on-screen creatures are not
  * touched, so nothing drawn changes and the flip is safe live. Two shapes, the doorway rows' pattern:
  *   - `anim.offscreen.off` ADDS work: the base arm is the page's own rate (the default, or `--param offscreenanimhz=N`), the row puts every frame
@@ -1508,7 +1508,7 @@ function offscreenAnimObserve(field: 'skipped' | 'steps'): string {
 const animOffscreenOff: Ablation = {
   name: ANIM_OFFSCREEN_OFF_NAME,
   addsWork: true,
-  describe: 'steps every off-screen creature every frame again (acDebug.setOffscreenAnimHz(0)) in place of the page\'s capped rate (dreamweave/perf/offscreenAnim.ts, default 30 Hz); on-screen creatures, hooks, root motion and the pose on waking are the same either way, so the row\'s delta is what the cap saves at the rate the base arm runs',
+  describe: 'steps every off-screen creature every frame again (acDebug.setOffscreenAnimHz(0)) in place of the page\'s capped rate (dreamweave/perf/offscreenAnim.ts; the page must be opened with ?offscreenanimhz=<n>, the default is off); on-screen creatures, hooks, root motion and the pose on waking are the same either way, so the row\'s delta is what the cap saves at the rate the base arm runs',
   apply: offscreenAnimApply(ANIM_OFFSCREEN_OFF_NAME, 0, true),
   revert: offscreenAnimRevert(ANIM_OFFSCREEN_OFF_NAME),
   control: {

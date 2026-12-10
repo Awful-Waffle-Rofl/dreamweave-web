@@ -66,7 +66,7 @@ export interface WorldSpec {
    * rectangles hide rooms the retail portal walk does not reach. Default 0.
    */
   floodRooms?: number;
-  /** The page's off-screen animation rate in Hz (`?offscreenanimhz=`): default 30, the DreamWeave edition's; 0 = every frame. */
+  /** The page's off-screen animation rate in Hz (`?offscreenanimhz=`): default 30 here = a page opened with `?offscreenanimhz=30` (the shipped default is 0 = every frame, until the live A/B). */
   offscreenAnimPageHz?: number;
   /** The page switches `?doorwayflood=`, `?doorwayquery=`, `?doorclose=` as the page was opened (default ON for all three, as the DreamWeave edition ships them, so a test can see a rule leaking into a row; `pageFlagsFor` gives the flags of a page a perf-ablate row opens). */
   pageFlood?: boolean; pageQuery?: boolean; pageDoorclose?: boolean;
