@@ -20,15 +20,16 @@ import {
   OVERRIDE_SETTERS, handleLeaks, handleResetJs, needsAccountReset, planTransition, sceneKey, type SessionState,
 } from '../tools/lib/perf-step-prep.ts';
 import {
-  EXIT_STEPS_SKIPPED, RESIZE_SETTLE_MS, StepUsageError, parseInlineStep, parseStepFile, runSteps, stepLabels, tokenize, urlKey,
+  DEFAULT_UNKNOWN_EST_S, EXIT_STEPS_SKIPPED, RESIZE_SETTLE_MS, StepUsageError, parseInlineStep, parseStepFile, runSteps, stepLabels, tokenize, urlKey,
   type ParsedStep, type StepHost, type StepRunContext, type StepSession, type StepSpec,
 } from '../tools/lib/perf-steps-lib.ts';
-import { parseStepsArgs, planFlags } from '../tools/perf-steps.ts';
+import { installStopSignal, parseStepsArgs, planFlags, resetAccountVia, restoreCoverageGap } from '../tools/perf-steps.ts';
 import { parseAll, stepTools } from '../tools/lib/perf-step-tools.ts';
 import { NOT_MEASURED } from '../tools/lib/perf-preflight.ts';
-import { EXIT_RESTORE_FAILED, parseWithRestoreArgs, withRestore, type WithRestoreDeps } from '../tools/perf-with-restore.ts';
+import { EXIT_RESTORE_FAILED, RESTORE_CROWDS_ENV, parseWithRestoreArgs, runCommandWithDeadline, withRestore, type WithRestoreDeps } from '../tools/perf-with-restore.ts';
+import { EventEmitter } from 'node:events';
 import { INJ_MIN_PIXELS, ARMS, COMPARISONS, FINISH_INSTALL_JS, INSTALL_TWIN_JS, sampleTwinTask, type ArmRecord, type SampleResult } from '../tools/lib/pixel-twin-lib.ts';
-import { RETRY_WAIT_MS, isRetriableUntrusted, parseRetries, retrySummary, withProbeRetries } from '../tools/lib/perf-pixel-retry.ts';
+import { DEFAULT_PROBE_RETRIES, RETRY_WAIT_MS, isRetriableUntrusted, parseRetries, retrySummary, withProbeRetries } from '../tools/lib/perf-pixel-retry.ts';
 import { shotTask, shotsOnSession, untrustedReasons, type ShotResult } from '../tools/probe-indoor-shots.ts';
 import { readRendererJs } from '../tools/lib/perf-renderer.ts';
 import { DEFAULT_WARM, parseArgs as parseTwinArgs, twinOnSession } from '../tools/perf-pixel-twin.ts';
@@ -88,6 +89,8 @@ describe('step parsing', () => {
     expect(parseStepsArgs(['plan', '--steps', 'x.json', '--crowd-flags'], {}, () => new Date(0), read).plan).toBe('crowd-flags');
     expect(() => parseStepsArgs(['--steps', 'x.json', '--budget-s', '100'], {}, () => new Date(0), read)).toThrow(/no room for the restore reserve/);
     expect(() => parseStepsArgs(['--steps', 'x.json', '--bogus'], {}, () => new Date(0), read)).toThrow(/unknown argument/);
+    // a top-level --param applied to no step: refused, not swallowed (a page param goes in the step's own args)
+    expect(() => parseStepsArgs(['--steps', 'x.json', '--param', 'doorwayflood=0'], {}, () => new Date(0), read)).toThrow(/unknown argument '--param'/);
     expect(() => parseStepsArgs([], {}, () => new Date(0), read)).toThrow(/give the steps/);
     expect(() => parseStepsArgs(['--steps', 'x.json', '--step', 'ablate a'], {}, () => new Date(0), read)).toThrow(/not both/);
     expect(parseStepsArgs(['--step', 'ablate drift-hub-wall', '--step', 'pixel-twin tent-a1a4-h96'], {}, () => new Date(0), read).steps.map((s) => s.tool)).toEqual(['ablate', 'pixel-twin']);
@@ -194,6 +197,9 @@ interface FakeOpts {
   /** acDebug scripts that put a handle back: when the page evaluates one of these, readHandles answers `afterReset`. */
   afterReset?: Record<string, string>;
   applyThrows?: boolean;
+  /** the account reset's answer (default true); `resetThrows` makes it throw. */
+  resetOk?: boolean;
+  resetThrows?: boolean;
   aliveAfter?: (n: number) => boolean;
 }
 
@@ -223,7 +229,7 @@ function fakeHost(log: string[], o: FakeOpts = {}): StepHost & { sessions: numbe
     },
     async crowdHash(_p: PerfPage, s: PerfScenario): Promise<string | null> { return s.population.spawn?.length ? (o.hash ? o.hash() : 'h1') : null; },
     removeCrowd: async (_p: PerfPage, s: PerfScenario) => { log.push(`removeCrowd ${s.name}`); },
-    resetAccount: async (_p: PerfPage, left: PerfScenario) => { log.push(`resetAccount ${left.name}`); return true; },
+    resetAccount: async (_p: PerfPage, left: PerfScenario) => { log.push(`resetAccount ${left.name}`); if (o.resetThrows) throw new Error('reset blew up'); return o.resetOk ?? true; },
     alive: async () => (o.aliveAfter ? o.aliveAfter(++aliveCalls) : true),
   };
   return host;
@@ -238,6 +244,7 @@ function fakeParsed(log: string[], f: FakeStep, name: string): { spec: StepSpec;
     scenario: f.scenario, spawns: f.spawns ?? true, viewport: f.viewport ?? { width: 1568, height: 775 },
     url: async () => f.url ?? 'http://h/?degmul=1&cb=x',
     async run(ctx: StepRunContext): Promise<number> {
+      log.push(`marker ${name} ${ctx.marker.prepKind} opened=${ctx.marker.pageOpenedThisStep} byRunner=${ctx.marker.scenarioPreparedByRunner} idx=${ctx.marker.stepIndex}`);
       if (ctx.prepared) log.push(`run ${name} prepared`);
       else {
         log.push(`run ${name} own-prep`);
@@ -526,8 +533,10 @@ describe('the untrusted-heading retry', () => {
     expect(n).toBe(1);
   });
 
-  it('parseRetries: default 2, 0 to 10, anything else a usage error; retrySummary counts recovered and still-untrusted', () => {
-    expect(parseRetries(undefined)).toBe(2);
+  it('parseRetries: the standalone default is 0 (the old verdicts), a step defaults to 2, 0 to 10, anything else a usage error; retrySummary counts recovered and still-untrusted', () => {
+    expect(parseRetries(undefined)).toBe(0);
+    expect(parseRetries(undefined, DEFAULT_PROBE_RETRIES)).toBe(2);
+    expect(parseRetries('3', DEFAULT_PROBE_RETRIES)).toBe(3);
     expect(parseRetries('0')).toBe(0);
     expect(() => parseRetries('11')).toThrow();
     expect(() => parseRetries('x')).toThrow();
@@ -639,6 +648,87 @@ describe('the untrusted-heading retry', () => {
     expect(b.samples).toBe(1);
     expect(b.code).toBe(3);
   });
+
+  // ---- review round (#396): F6 (step default retries) and F7 (the marker)
+  it('each step receives its position, how its scenario was reached and whether the page was warm', async () => {
+    const r = await run([{ scenario: hub }, { scenario: hub }, { scenario: tent, spawns: false }]);
+    expect(r.log.filter((l) => l.startsWith('marker'))).toEqual([
+      'marker s1 fresh opened=true byRunner=false idx=1',
+      'marker s2 reuse opened=false byRunner=true idx=2',
+      'marker s3 move opened=false byRunner=false idx=3',
+    ]);
+  });
+
+  const hubDeps = { log: () => undefined, now: () => new Date(0), readPins: async () => ({ held: true, checks: [], state: {} }) } as unknown as PerfAblateDeps;
+  const marker = { runner: 'perf-steps', stepIndex: 2, prepKind: 'reuse', pageOpenedThisStep: false, scenarioPreparedByRunner: true } as const;
+  const ctxFor = (page: PerfPage): StepRunContext => ({
+    session: { page, setViewport: async () => undefined, close: async () => undefined }, pre: NOT_MEASURED,
+    prepared: { rendererAtLogin: {} as never, report: {} as never }, onPrepared: async () => undefined, marker, log: () => undefined,
+  });
+  function twinPage(counter: { n: number }): PerfPage {
+    const task = sampleTwinTask({ warm: DEFAULT_WARM });
+    return {
+      evaluate: async (js: string) => {
+        if (js === readRendererJs()) return { gpu: 'GPU', canvas: { width: 4, height: 4 }, dpr: 1, pixelRatio: 1 };
+        if (js === INSTALL_TWIN_JS) return { ok: true };
+        if (js === FINISH_INSTALL_JS) return { found: true, seen: 1 };
+        if (js === task) { counter.n++; return sample(2); }
+        return null;
+      },
+      waitForTimeout: async () => undefined,
+    };
+  }
+  const twinArgs = ['--frames', '1', '--span-ms', '0', '--settle-ms', '0', '--hold-ms', '0'];
+
+  it('a pixel-twin step retries by default (1 + 2 attempts) and writes the marker; --retries in the step wins; the standalone parse defaults to 0', async () => {
+    const dir = tmp();
+    const tools = stepTools({ deps: hubDeps, env: {} });
+    const step = (args: string[]): StepSpec => ({ tool: 'pixel-twin', scenario: 'drift-hub-wall', args });
+    const a = { n: 0 };
+    await tools.get('pixel-twin')!.parse(step(twinArgs), { label: 'tw1', runDir: dir, attended: false }).run(ctxFor(twinPage(a)));
+    expect(a.n).toBe(3);
+    const j = JSON.parse(readFileSync(join(dir, 'tw1', 'pixel-twin.json'), 'utf8')) as { stepSession: unknown; options: Record<string, unknown> };
+    expect(j.stepSession).toEqual(marker);
+    expect(j.options.stepSession).toBeUndefined();
+    const b = { n: 0 };
+    await tools.get('pixel-twin')!.parse(step([...twinArgs, '--retries', '0']), { label: 'tw2', runDir: dir, attended: false }).run(ctxFor(twinPage(b)));
+    expect(b.n).toBe(1);
+    expect(parseTwinArgs(['--scenario', 'drift-hub-wall', '--label', 'x', '--runs-dir', dir]).retries).toBe(0);
+  });
+
+  it('an indoor-shots step retries by default and writes the marker; a standalone run (no marker) writes none', async () => {
+    const dir = tmp();
+    const task = shotTask('ON()', 'OFF()', 4);
+    let calls = 0;
+    const page: PerfPage = {
+      evaluate: async (js: string) => { if (js === INSTALL_TWIN_JS) return { ok: true }; if (js === FINISH_INSTALL_JS) return { found: true, seen: 1 }; if (js === task) { calls++; return blind(); } return null; },
+      waitForTimeout: async () => undefined,
+    };
+    const tools = stepTools({ deps: hubDeps, env: {} });
+    const ps = tools.get('indoor-shots')!.parse({ tool: 'indoor-shots', scenario: 'drift-hub-wall', args: ['--on', 'ON()', '--off', 'OFF()', '--headings', '90'] }, { label: 'sh', runDir: dir, attended: false });
+    await ps.run(ctxFor(page));
+    expect(calls).toBe(3);
+    const j = JSON.parse(readFileSync(join(dir, 'sh', 'pixel-shots.json'), 'utf8')) as { stepSession?: unknown; retries: number };
+    expect(j.stepSession).toEqual(marker);
+    expect(j.retries).toBe(2);
+    const alone = tmp();
+    await shotsOnSession(shotsPage([resultFor()]).page, hub, { headings: [90], onJs: 'ON()', offJs: 'OFF()', warm: 1, settleMs: 0, retries: 0 }, alone, shotsDeps, { rendererAtLogin: {} as never, report: {} as never });
+    expect((JSON.parse(readFileSync(join(alone, 'pixel-shots.json'), 'utf8')) as { stepSession?: unknown }).stepSession).toBeUndefined();
+  });
+
+  it('perf-ablate writes the marker into ablate.json only when it ran as a step', async () => {
+    const world = createFakeWorld(FULL_WORLD);
+    const held: PinReport = { held: true, checks: [], state: {} as never };
+    const scn = { name: 'fake-view', population: {} } as PerfScenario;
+    const deps = { runLive: async () => 0, closeOwnPages: async () => undefined, settle: async () => ({ ok: true, settled: true, reads: 1, reasons: [], fingerprint: null }), openSession: async () => ({ page: world.page, close: async () => undefined }), loadScenario: () => scn, goto: async () => ({ arrived: true, report: held }), readPins: async () => held, now: () => new Date(0), log: () => undefined } as unknown as PerfAblateDeps;
+    const base: AblateOptions = { scenario: 'fake-view', ablate: ['objects.anim'], slices: 6, sliceMs: 500, settleMs: 100, seed: 11, label: 'm', runsDir: tmp(), json: false, settlePopulation: false, attended: false };
+    const prepared: PreparedScenario = { rendererAtLogin: { gpu: 'GPU', canvas: { width: 1, height: 1 }, dpr: 1, pixelRatio: 1, software: false }, report: held };
+    await ablateOnSession({ ...base, stepSession: marker }, deps, scn, NOT_MEASURED, { page: world.page, close: async () => undefined }, prepared);
+    expect((JSON.parse(readFileSync(join(base.runsDir, 'm', 'ablate.json'), 'utf8')) as { stepSession?: unknown }).stepSession).toEqual(marker);
+    const alone = { ...base, label: 'm2' };
+    await ablateOnSession(alone, deps, scn, NOT_MEASURED, { page: world.page, close: async () => undefined }, prepared);
+    expect((JSON.parse(readFileSync(join(base.runsDir, 'm2', 'ablate.json'), 'utf8')) as { stepSession?: unknown }).stepSession).toBeUndefined();
+  });
 });
 
 describe('ablateOnSession: the prep handover', () => {
@@ -682,5 +772,177 @@ describe('ablateOnSession: the prep handover', () => {
     expect(called).toBe(0);
     expect(out.result?.rendererAtLogin.gpu).toBe('GPU');
     expect(readFileSync(join(dir, 'unit', 'ablate.json'), 'utf8')).toContain('objects.anim');
+  });
+});
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Review round (#396): the account stays clean whenever scenario state is lost, a failed reset stops the list, the budget guard, the wrapper's crowd list, the markers.
+
+describe('the account is reset whenever the runner loses its scenario state (F1)', () => {
+  const realmStep = { scenario: realm11, spawns: false };
+  const plainStep = { scenario: tent, spawns: false };
+
+  it('another page URL (the session is closed and reopened): the realm scenario\'s account state is still undone before the next scenario', async () => {
+    const r = await run([{ ...realmStep, url: 'http://h/?a=1' }, { ...plainStep, url: 'http://h/?a=1&x=2' }]);
+    expect(r.host.sessions).toBe(2);
+    expect(r.log.filter((l) => l.startsWith('resetAccount'))).toEqual(['resetAccount realm-11']);
+    // the reset goes out before the second step's tool runs its own prep
+    expect(r.log.indexOf('resetAccount realm-11')).toBeLessThan(r.log.indexOf('run s2 own-prep'));
+    expect(r.summary.steps[1]!.prep.accountReset).toBe(true);
+  });
+
+  it('a tool that failed before its prep finished: the next scenario still resets the account', async () => {
+    const r = await run([{ ...realmStep, skipPrep: true, code: 3 }, plainStep]);
+    expect(r.summary.steps.map((s) => s.exitCode)).toEqual([3, 0]);
+    expect(r.log.filter((l) => l.startsWith('resetAccount'))).toEqual(['resetAccount realm-11']);
+  });
+
+  it('a dead page: the next scenario, on a new login, still resets the account', async () => {
+    const r = await run([realmStep, plainStep], { aliveAfter: (n) => n > 1 });
+    expect(r.host.sessions).toBe(2);
+    expect(r.log.filter((l) => l.startsWith('resetAccount'))).toEqual(['resetAccount realm-11']);
+  });
+
+  it('a leaked switch that cannot be put back reopens the page: the account reset still comes', async () => {
+    const r = await run([realmStep, { ...plainStep }], { handles: [{ 'renderer.render': 'proto' }, { 'renderer.render': 'fn7' }, { 'renderer.render': 'fn7' }, { 'renderer.render': 'proto' }] });
+    expect(r.summary.steps[1]!.isolation.reopened).toBe(true);
+    expect(r.log.filter((l) => l.startsWith('resetAccount'))).toEqual(['resetAccount realm-11']);
+  });
+
+  it('the same scenario twice does not reset; the reset is done once, not on every later step', async () => {
+    const r = await run([realmStep, realmStep, plainStep, plainStep], {});
+    expect(r.log.filter((l) => l.startsWith('resetAccount'))).toEqual(['resetAccount realm-11']);
+  });
+
+  it('a scenario that sets the same prep again needs no reset between the two', async () => {
+    const other: PerfScenario = { ...realm11, name: 'realm-11b', teleport: tent.teleport };
+    const r = await run([realmStep, { scenario: other, spawns: false }]);
+    expect(r.log.some((l) => l.startsWith('resetAccount'))).toBe(false);
+  });
+});
+
+describe('a failed account reset stops the list (F2)', () => {
+  const steps: FakeStep[] = [{ scenario: realm11, spawns: false }, { scenario: tent, spawns: false }, { scenario: tent, spawns: false }];
+
+  it('the step is an error (exit 1) and not run, the rest are not run, and the run still ends cleanly for the restore', async () => {
+    const r = await run(steps, { resetOk: false });
+    expect(r.summary.steps.map((s) => s.status)).toEqual(['ok', 'error', 'skipped']);
+    expect(r.summary.steps[1]!.note).toMatch(/account reset did not hold/);
+    expect(r.summary.steps[2]!.note).toMatch(/^not run: the account reset before 02/);
+    expect(r.log.some((l) => l.startsWith('run s2'))).toBe(false);
+    expect(r.log.some((l) => l.startsWith('run s3'))).toBe(false);
+    expect(r.summary.exitCode).toBe(1);
+    expect(r.summary.complete).toBe(false);
+    expect(r.log.filter((l) => l === 'close')).toHaveLength(1);
+    expect(r.log.filter((l) => l.startsWith('resetAccount'))).toHaveLength(1);
+  });
+
+  it('a reset that throws is the same failure', async () => {
+    const r = await run(steps, { resetThrows: true });
+    expect(r.summary.steps.map((s) => s.status)).toEqual(['ok', 'error', 'skipped']);
+  });
+
+  it('and perf-with-restore still restores exactly once afterwards', async () => {
+    const restores: string[][] = [];
+    const d: WithRestoreDeps = { runCommand: async () => (await run(steps, { resetOk: false })).summary.exitCode, runRestore: async (a) => { restores.push(a); return 0; }, sleep: async () => undefined, log: () => undefined };
+    expect(await withRestore(parseWithRestoreArgs(['--crowd', 'realm-11', '--crowd', 'tent-a1a4-h96', '--', 'x']), d)).toBe(1);
+    expect(restores).toHaveLength(1);
+  });
+});
+
+describe('the budget guard (F4)', () => {
+  it('a step with no estS is not started in the last margin (a default estimate stands in)', async () => {
+    const clock = { t: 0 };
+    const log: string[] = [];
+    const host = fakeHost(log);
+    const b = [fakeParsed(log, { scenario: hub }, 's1'), fakeParsed(log, { scenario: hub }, 's2')];
+    const original = b[0]!.parsed.run;
+    b[0]!.parsed.run = async (ctx) => { clock.t += 569_000; return original(ctx); };
+    const steps = b.map((x) => x.spec);
+    const s = await runSteps(steps, b.map((x) => x.parsed), stepLabels(steps), host, NOT_MEASURED, { label: 'b', outRoot: tmp(), attended: false, deadlineMs: 600_000, now: () => clock.t, sleep: async () => undefined, log: () => undefined });
+    expect(s.steps.map((x) => x.status)).toEqual(['ok', 'skipped']);
+    expect(s.steps[1]!.note).toMatch(/no estS: assumed/);
+    expect(DEFAULT_UNKNOWN_EST_S).toBeGreaterThan(30);
+  });
+
+  it('after a step has finished, the longest finished step is the estimate for the next one without estS', async () => {
+    const clock = { t: 0 };
+    const log: string[] = [];
+    const host = fakeHost(log);
+    const b = [fakeParsed(log, { scenario: hub }, 's1'), fakeParsed(log, { scenario: hub }, 's2'), fakeParsed(log, { scenario: hub }, 's3')];
+    const original = b[0]!.parsed.run;
+    b[0]!.parsed.run = async (ctx) => { clock.t += 300_000; return original(ctx); };
+    const steps = b.map((x) => x.spec);
+    // 300 s used by step 1; step 2 (est 300 s from step 1) ends at 600 s of 1000 s, step 3 would end at 900 s > 1000 - 30
+    const o2 = b[1]!.parsed.run;
+    b[1]!.parsed.run = async (ctx) => { clock.t += 300_000; return o2(ctx); };
+    const s = await runSteps(steps, b.map((x) => x.parsed), stepLabels(steps), host, NOT_MEASURED, { label: 'b2', outRoot: tmp(), attended: false, deadlineMs: 1_000_000, now: () => clock.t, sleep: async () => undefined, log: () => undefined });
+    expect(s.steps.map((x) => x.status)).toEqual(['ok', 'ok', 'skipped']);
+  });
+
+  it('the step in flight is on disk as `running` before it runs, so a killed run names where it died', async () => {
+    const out = tmp();
+    const log: string[] = [];
+    const host = fakeHost(log);
+    const b = [fakeParsed(log, { scenario: hub }, 's1')];
+    let onDisk = '';
+    const original = b[0]!.parsed.run;
+    b[0]!.parsed.run = async (ctx) => { onDisk = readFileSync(join(out, 'fl', 'steps.json'), 'utf8'); return original(ctx); };
+    const steps = b.map((x) => x.spec);
+    await runSteps(steps, b.map((x) => x.parsed), stepLabels(steps), host, NOT_MEASURED, { label: 'fl', outRoot: out, attended: false, deadlineMs: null, now: () => 0, sleep: async () => undefined, log: () => undefined });
+    expect((JSON.parse(onDisk) as { steps: Array<{ status: string; startedAt: string | null }> }).steps[0]).toMatchObject({ status: 'running' });
+    expect((JSON.parse(readFileSync(join(out, 'fl', 'steps.json'), 'utf8')) as { steps: Array<{ status: string }> }).steps[0]!.status).toBe('ok');
+  });
+});
+
+describe('the wrapper\'s crowd list against the step list (F5)', () => {
+  it('withRestore tells the command which scenarios it will restore, and a real child sees it', async () => {
+    const seen: Array<NodeJS.ProcessEnv | undefined> = [];
+    const d: WithRestoreDeps = { runCommand: async (_c, _d, env) => { seen.push(env); return 0; }, runRestore: async () => 0, sleep: async () => undefined, log: () => undefined };
+    await withRestore(parseWithRestoreArgs(['--crowd', 'a', '--crowd', 'b', '--', 'x']), d);
+    expect(seen[0]).toEqual({ [RESTORE_CROWDS_ENV]: 'a,b' });
+    const code = await runCommandWithDeadline([process.execPath, '-e', `process.exit(process.env.${RESTORE_CROWDS_ENV} === 'a,b' ? 7 : 1)`], null, () => undefined, () => undefined, 500, seen[0]);
+    expect(code).toBe(7);
+  });
+
+  it('a list that uses a scenario the wrapper does not name is refused; a superset, no wrapper, and a repeated scenario are fine', () => {
+    expect(restoreCoverageGap({ [RESTORE_CROWDS_ENV]: 'a' }, ['a', 'b', 'b'])).toEqual(['b']);
+    expect(restoreCoverageGap({ [RESTORE_CROWDS_ENV]: '' }, ['a'])).toEqual(['a']);
+    expect(restoreCoverageGap({ [RESTORE_CROWDS_ENV]: 'a,b,c' }, ['a', 'b'])).toEqual([]);
+    expect(restoreCoverageGap({}, ['a', 'b'])).toEqual([]);
+  });
+});
+
+describe('the SIGTERM handler and the real host wiring (F9)', () => {
+  it('SIGTERM sets the stop flag, dispose removes the listener, and a stop request starts no further step', async () => {
+    const proc = new EventEmitter() as unknown as Pick<NodeJS.Process, 'on' | 'off'> & EventEmitter;
+    const sig = installStopSignal(proc);
+    expect(sig.stopped()).toBe(false);
+    expect(proc.listenerCount('SIGTERM')).toBe(1);
+    const log: string[] = [];
+    const host = fakeHost(log);
+    const b = [fakeParsed(log, { scenario: hub }, 's1'), fakeParsed(log, { scenario: hub }, 's2')];
+    const original = b[0]!.parsed.run;
+    b[0]!.parsed.run = async (ctx) => { proc.emit('SIGTERM'); return original(ctx); };
+    const steps = b.map((x) => x.spec);
+    const s = await runSteps(steps, b.map((x) => x.parsed), stepLabels(steps), host, NOT_MEASURED, { label: 'sg', outRoot: tmp(), attended: false, deadlineMs: null, now: () => 0, sleep: async () => undefined, log: () => undefined, shouldStop: () => sig.stopped() });
+    expect(s.steps.map((x) => x.status)).toEqual(['ok', 'skipped']);
+    expect(sig.stopped()).toBe(true);
+    sig.dispose();
+    expect(proc.listenerCount('SIGTERM')).toBe(0);
+  });
+
+  it('the account reset hands restoreSession the restore-only arguments, the scenario that left state, no home scenario, and answers its exit code', async () => {
+    const calls: unknown[][] = [];
+    const fakeRestore = (async (...a: unknown[]) => { calls.push(a); return calls.length === 1 ? 0 : 2; }) as never;
+    const page = { evaluate: async () => null, waitForTimeout: async () => undefined } as PerfPage;
+    const noop = async (): Promise<void> => undefined;
+    expect(await resetAccountVia(fakeRestore, page, realm11, () => undefined, noop, noop, noop)).toBe(true);
+    expect(await resetAccountVia(fakeRestore, page, realm11, () => undefined, noop, noop, noop)).toBe(false);
+    const [pg, o, scenarios, home] = calls[0]!;
+    expect(pg).toBe(page);
+    expect(o).toMatchObject({ crowds: [], sweep: false, restore: true });
+    expect((scenarios as PerfScenario[]).map((x) => x.name)).toEqual(['realm-11']);
+    expect(home).toBeNull();
   });
 });

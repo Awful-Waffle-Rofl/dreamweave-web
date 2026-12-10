@@ -3,7 +3,7 @@
  * cost of a frame and nothing it shows.
  *
  *   npx tsx tools/perf-pixel-twin.ts [--scenario ml-fight-replay] [--frames 40] [--span-ms 60000] [--sweep-deg 360] [--warm 3]
- *                                    [--time-of-day 0.5] [--settle-ms 8000] [--retries 2] [--label L] [--runs-dir D] [--attended] [--param k=v]
+ *                                    [--time-of-day 0.5] [--settle-ms 8000] [--retries N] [--label L] [--runs-dir D] [--attended] [--param k=v]
  *
  * One login, the scenario (perf-ablate's session: same URL, account, goto, pins and crowd cleanup, under the same live lock and
  * preflight, tools/lib/perf-preflight.ts runLive), then `--frames` samples spread over `--span-ms` while the character's yaw turns
@@ -29,7 +29,7 @@ import { EXIT_PREFLIGHT_ERROR, EXIT_PREFLIGHT_SKIP, idleOverrideProblem, type Pr
 import { formatRenderer, readRenderer } from './lib/perf-renderer.ts';
 import { CrowdSpawnError, CrowdTargetError } from './lib/crowd-spawn.ts';
 import { gotoFailureText, type PerfScenario } from './lib/perf-scenario.ts';
-import type { PreparedScenario } from './lib/perf-step-prep.ts';
+import type { PreparedScenario, StepSessionMarker } from './lib/perf-step-prep.ts';
 import { RETRY_WAIT_MS, parseRetries, retrySummary, withProbeRetries, type AttemptRecord } from './lib/perf-pixel-retry.ts';
 import {
   ARMS, COMPARISONS, EXIT_UNTRUSTED, INJ_MIN_PIXELS, FINISH_INSTALL_JS, INSTALL_TWIN_JS, SWITCH_COMPARISONS, UNINSTALL_TWIN_JS,
@@ -53,6 +53,8 @@ export const SWEEP_STEP_MS = 50;
 export interface TwinOptions {
   scenario: string; frames: number; spanMs: number; sweepDeg: number; warm: number; timeOfDay: number | null; settleMs: number; holdMs: number;
   label: string; runsDir: string; attended: boolean;
+  /** Set by the perf-steps runner only: recorded in pixel-twin.json (top level) so a warm, reused session is visible. */
+  stepSession?: StepSessionMarker;
   /** Extra attempts for a sample whose positive control could not hide its target (perf-pixel-retry.ts). */
   retries: number;
 }
@@ -124,8 +126,8 @@ const STOP_SWEEP_JS = `(() => { const s = window.__twinSweep; if (s) clearInterv
 
 interface SavedPng { frame: number; file: string }
 export interface TwinResult {
-  schema: 1; kind: 'pixel-twin'; label: string; scenario: string; at: string; timeOfDay: number;
-  options: Omit<TwinOptions, 'runsDir' | 'label'>; attended: boolean; preflight: PreflightResult;
+  schema: 1; kind: 'pixel-twin'; label: string; scenario: string; at: string; timeOfDay: number; stepSession?: StepSessionMarker;
+  options: Omit<TwinOptions, 'runsDir' | 'label' | 'stepSession'>; attended: boolean; preflight: PreflightResult;
   renderer: unknown; samples: Array<SampleResult & { i: number; yawDeg: number; atMs: number; verdict: string; reasons: string[]; attempts: number; earlierUntrusted: AttemptRecord[] }>;
   pngs: SavedPng[]; exitCode: number; summary: string;
 }
@@ -264,9 +266,9 @@ async function twinBody(
     for (const c of endPins.checks.filter((x) => !x.ok)) log(`[pixel-twin] end pin FAIL ${c.pin}: want ${JSON.stringify(c.want)} got ${JSON.stringify(c.got)}`);
     if (exitCode === 0) exitCode = EXIT_UNTRUSTED;
   }
-  const { label, runsDir: _r, ...rest } = opts;
+  const { label, runsDir: _r, stepSession, ...rest } = opts;
   const result: TwinResult = {
-    schema: 1, kind: 'pixel-twin', label, scenario: scenario.name, at: deps.now().toISOString(), timeOfDay: scenario.pins.timeOfDay,
+    schema: 1, kind: 'pixel-twin', label, scenario: scenario.name, at: deps.now().toISOString(), timeOfDay: scenario.pins.timeOfDay, ...(stepSession ? { stepSession } : {}),
     options: rest, attended: opts.attended, preflight: pre, renderer, samples, pngs, exitCode, summary: run.summary,
   };
   writeFileSync(join(dir, 'pixel-twin.json'), JSON.stringify(result, null, 2) + '\n');

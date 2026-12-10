@@ -21,7 +21,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { PerfPage, PerfScenario, PinReport } from './perf-scenario.ts';
 import type { PreflightResult } from './perf-preflight.ts';
-import { handleLeaks, handleResetJs, hasSpawn, planTransition, type PreparedScenario, type SessionState, type Transition } from './perf-step-prep.ts';
+import { handleLeaks, handleResetJs, hasSpawn, leavesAccountState, needsAccountReset, planTransition, type PreparedScenario, type SessionState, type StepSessionMarker, type Transition } from './perf-step-prep.ts';
 
 export const STEPS_SCHEMA = 1;
 export const EXIT_USAGE = 64;
@@ -31,6 +31,8 @@ export const EXIT_STEPS_SKIPPED = 5;
 export const RESIZE_SETTLE_MS = 1500;
 /** The time kept before the command deadline for a step to wind down: a step whose estimate does not fit is not started (ms). */
 export const START_MARGIN_MS = 30_000;
+/** What a step with no `estS` is assumed to need when no step has finished yet (s): the budget guard needs SOME estimate, or a step with none starts in the last margin and is cut. */
+export const DEFAULT_UNKNOWN_EST_S = 120;
 
 export type StepToolName = 'ablate' | 'indoor-shots' | 'pixel-twin';
 export const STEP_TOOLS: readonly StepToolName[] = ['ablate', 'indoor-shots', 'pixel-twin'];
@@ -160,6 +162,8 @@ export interface StepRunContext {
   prepared: PreparedScenario | null;
   /** The tool calls this once its own prep succeeded (a step without `prepared`). */
   onPrepared(p: PreparedScenario): Promise<void>;
+  /** What the tool writes into its own result JSON (`stepSession`): the step's position, how its scenario was reached, whether the page was warm. */
+  marker: StepSessionMarker;
   log(line: string): void;
 }
 
@@ -191,7 +195,8 @@ export interface StepRecord {
   scenario: string;
   /** null = not run (skipped). */
   exitCode: number | null;
-  status: 'ok' | 'failed' | 'skipped' | 'error';
+  /** `running` is only ever on disk while the step is in flight: a run killed mid-step leaves it in steps.json, naming the step it died in. */
+  status: 'ok' | 'failed' | 'skipped' | 'error' | 'running';
   startedAt: string | null;
   durationS: number | null;
   dir: string;
@@ -260,6 +265,17 @@ export async function runSteps(
   let baseline = null as Record<string, string> | null;
   let state: SessionState | null = null;
   let stop = false;
+  /**
+   * The scenario whose prep left CHARACTER state (a realm, prep commands, a god-mode fight) on the account and that has not been undone yet. This is a server-side fact, so it
+   * outlives `state` and the page: a session reopened for another URL, a tool that failed before its prep finished and a dead page all null `state`, and the next step must still
+   * reset the account when it does not set the same things itself. Set BEFORE a step's own prep runs (a goto that fails halfway has still sent its commands); cleared only by a
+   * reset that held.
+   */
+  let dirty: PerfScenario | null = null;
+  /** Why the rest of the list is not run (a failed account reset: every later measurement would be taken in the wrong realm or as a god), or null. */
+  let halted: string | null = null;
+  /** Seconds the longest finished step took: the estimate for a step that gave none. */
+  let longestS = 0;
 
   const closeSession = async (): Promise<void> => {
     const s = session; session = null; sessionUrl = null; viewport = null; baseline = null;
@@ -283,13 +299,16 @@ export async function runSteps(
       summary.steps.push(rec);
       // Not started: a stop was asked, an earlier step failed under --stop-on-fail, or the budget cannot fit this step.
       const elapsed = o.now() - t0;
-      const why = stop || o.shouldStop?.() ? 'stopped (a signal, or an earlier step failed with --stop-on-fail)'
-        : o.deadlineMs !== null && elapsed + (step.estS ?? 0) * 1000 > o.deadlineMs - START_MARGIN_MS ? `not started: ${Math.round(elapsed / 1000)} s of the command's ${Math.round(o.deadlineMs / 1000)} s are used${step.estS ? `, the step needs about ${step.estS} s` : ''} and the restore reserve must stay free`
+      const estS = step.estS ?? (longestS > 0 ? Math.ceil(longestS) : DEFAULT_UNKNOWN_EST_S);
+      const why = halted ? `not run: ${halted}`
+        : stop || o.shouldStop?.() ? 'stopped (a signal, or an earlier step failed with --stop-on-fail)'
+        : o.deadlineMs !== null && elapsed + estS * 1000 > o.deadlineMs - START_MARGIN_MS ? `not started: ${Math.round(elapsed / 1000)} s of the command's ${Math.round(o.deadlineMs / 1000)} s are used, the step needs about ${estS} s${step.estS ? '' : ' (no estS: assumed)'} and the restore reserve must stay free`
           : null;
       if (why) { rec.note = why; o.log(`[perf-steps] ${label}: skipped, ${why}`); flush(); continue; }
 
       rec.startedAt = new Date(o.now()).toISOString();
       const tStep = o.now();
+      rec.status = 'running'; flush(); // a run killed mid-step still names the step it died in
       o.log(`[perf-steps] ${label}: start (${step.tool} on ${step.scenario})`);
       try {
         const url = urlKey(await p.url());
@@ -346,19 +365,31 @@ export async function runSteps(
             tr = { kind: 'reprep', reason: `${tr.kind} assertion failed: ${bad}`, resetAccount: false, removeCrowd: true };
           }
         }
-        if (tr.kind === 'move' || tr.kind === 'reprep') {
-          const left = state?.scenario ?? null;
-          rec.prep.crowdRemoved = await dropState(tr.removeCrowd);
-          if (tr.kind === 'move' && tr.resetAccount) {
-            rec.prep.accountReset = left ? await host.resetAccount(session.page, left) : null;
-            if (rec.prep.accountReset === false) o.log(`[perf-steps] ${label}: the account reset did not hold; the step's own prep goes on and the final restore decides`);
+        if (tr.kind === 'move' || tr.kind === 'reprep') rec.prep.crowdRemoved = await dropState(tr.removeCrowd);
+        // The account: whatever an earlier scenario's prep left on the character is undone here when this scenario does not set the same things itself, whatever happened to the page since.
+        if (!prepared) {
+          if (dirty && needsAccountReset(dirty, p.scenario)) {
+            let held = false;
+            try { held = await host.resetAccount(session.page, dirty); } catch (e) { o.log(`[perf-steps] ${label}: the account reset threw: ${(e as Error).message}`); }
+            rec.prep.accountReset = held;
+            if (held) dirty = null;
+            else {
+              // Not run: this step, and every later one, would measure in the wrong realm or as a god and still exit 0. The final restore decides what the character ends as.
+              halted = `the account reset before ${label} did not hold (the earlier scenario ${dirty.name} left realm, prep or god state on the character); the remaining steps are not run and the restore goes first`;
+              rec.status = 'error'; rec.exitCode = 1; rec.note = 'account reset did not hold: step not run'; rec.prep.kind = tr.kind; rec.prep.reason = tr.reason;
+              state = null;
+              o.log(`[perf-steps] ${label}: ${halted}`);
+              continue;
+            }
           }
+          if (leavesAccountState(p.scenario)) dirty = p.scenario;
         }
         rec.prep.kind = tr.kind; rec.prep.reason = tr.reason;
         // 4. The step.
         let justPrepared: PreparedScenario | null = null, hash: string | null = null;
         const ctx: StepRunContext = {
           session, pre, prepared, log: o.log,
+          marker: { runner: 'perf-steps', stepIndex: i + 1, prepKind: tr.kind, pageOpenedThisStep: rec.prep.sessionOpened, scenarioPreparedByRunner: prepared !== null },
           onPrepared: async (pp) => {
             justPrepared = pp;
             hash = await host.crowdHash(session!.page, p.scenario).catch(() => null);
@@ -385,6 +416,7 @@ export async function runSteps(
         await closeSession().catch(() => undefined);
       } finally {
         rec.durationS = (o.now() - tStep) / 1000;
+        if (rec.status !== 'running' && rec.exitCode !== null && rec.durationS > longestS) longestS = rec.durationS;
         if (rec.exitCode !== null && rec.exitCode !== 0 && o.stopOnFail) stop = true;
         flush();
         o.log(`[perf-steps] ${label}: ${rec.status}${rec.exitCode === null ? '' : ` (exit ${rec.exitCode})`} in ${rec.durationS.toFixed(0)} s`);

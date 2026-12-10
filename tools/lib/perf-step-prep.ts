@@ -9,6 +9,19 @@ import type { PerfScenario, PinReport } from './perf-scenario.ts';
 import type { RendererRecord } from './perf-renderer.ts';
 
 /** What a tool's own scenario prep established; handed back to the next step on the same scenario so it does not repeat the login read and the goto. */
+/** What a tool records in its own result JSON when it ran as a step: so a reused (warm) session is told apart from a standalone run. Absent in a standalone run. */
+export interface StepSessionMarker {
+  runner: 'perf-steps';
+  /** 1-based position in the step list. */
+  stepIndex: number;
+  /** How the scenario was reached: fresh (the step's own prep), reuse, repin, move or reprep. */
+  prepKind: string;
+  /** True when this step logged in; false = the page was already open and warm from an earlier step. */
+  pageOpenedThisStep: boolean;
+  /** True when the runner re-applied the pins instead of the tool's own teleport + settle (the tool got `prepared`). */
+  scenarioPreparedByRunner: boolean;
+}
+
 export interface PreparedScenario { rendererAtLogin: RendererRecord; report: PinReport }
 
 /** The runner's record of the session's scenario state between steps. */

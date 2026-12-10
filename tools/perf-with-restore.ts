@@ -33,6 +33,8 @@ export const DEFAULT_TRIES = 3;
 export const DEFAULT_GAP_S = 20;
 /** Seconds kept for the restore inside the job's budget. */
 export const DEFAULT_RESTORE_RESERVE_S = 240;
+/** Set by withRestore in the command's environment: the `--crowd` scenario names it will restore, comma separated (empty = none named). Absent when the command runs without the wrapper. */
+export const RESTORE_CROWDS_ENV = 'PERF_RESTORE_CROWDS';
 /** Seconds the command gets between SIGTERM and SIGKILL at its deadline. */
 export const KILL_GRACE_S = 20;
 /**
@@ -96,7 +98,7 @@ export function restoreArgs(o: Pick<WithRestoreOptions, 'crowds' | 'home'>): str
 
 export interface WithRestoreDeps {
   /** Runs the command, answers its exit code (128 + n for a signal). `deadlineMs`: stop it (SIGTERM, then SIGKILL) when it is still running after that many ms; null = no deadline. */
-  runCommand: (command: string[], deadlineMs: number | null) => Promise<number>;
+  runCommand: (command: string[], deadlineMs: number | null, env?: NodeJS.ProcessEnv) => Promise<number>;
   /** Runs one restore attempt with perf-crowd-restore's arguments, answers its exit code. */
   runRestore: (args: string[]) => Promise<number>;
   sleep: (ms: number) => Promise<void>;
@@ -107,7 +109,8 @@ export interface WithRestoreDeps {
 export async function withRestore(o: WithRestoreOptions, d: WithRestoreDeps): Promise<number> {
   const deadlineMs = commandDeadlineMs(o);
   if (deadlineMs === null) d.log('[perf-with-restore] no budget known (no --budget-s, no SIM_BUDGET_S): the command has no internal deadline; leave the restore reserve in the job\'s own budget');
-  const cmdCode = await d.runCommand(o.command, deadlineMs);
+  // The command is told which scenarios this wrapper will restore, so a multi-scenario tool (perf-steps) can refuse a list the restore would not cover.
+  const cmdCode = await d.runCommand(o.command, deadlineMs, { [RESTORE_CROWDS_ENV]: o.crowds.join(',') });
   // The command never began a scenario: a restore would log in only to meet the same refusal, and its failure would hide the command's own, more useful, code.
   if (NOTHING_RAN_CODES.includes(cmdCode)) { d.log(`[perf-with-restore] the command exited ${cmdCode} (it ended before it began a scenario); nothing to restore`); return cmdCode; }
   d.log(`[perf-with-restore] the command exited ${cmdCode}; restoring${o.crowds.length ? ` (${o.crowds.join(', ')})` : ''}`);
@@ -132,10 +135,10 @@ export function signalGroup(child: ChildProcess, sig: NodeJS.Signals): void {
  * Spawn the command (stdio inherited) and wait for it. With a deadline, SIGTERM it when it is still running after `deadlineMs`, and SIGKILL it `KILL_GRACE_S` later; either way the
  * promise answers the exit code (128 + n for a signal, 127 when it cannot start). `onChild` hands the child out so the caller can forward its own signals to it.
  */
-export function runCommandWithDeadline(command: string[], deadlineMs: number | null, onChild: (c: ChildProcess) => void = () => {}, log: (l: string) => void = () => {}, killGraceMs = KILL_GRACE_S * 1000): Promise<number> {
+export function runCommandWithDeadline(command: string[], deadlineMs: number | null, onChild: (c: ChildProcess) => void = () => {}, log: (l: string) => void = () => {}, killGraceMs = KILL_GRACE_S * 1000, env?: NodeJS.ProcessEnv): Promise<number> {
   return new Promise<number>((res) => {
     // Its own process group (detached): `npx tsx tool.ts` is a chain (npx, node, the browser), and a signal to the direct child alone can leave the rest running.
-    const child = spawn(command[0]!, command.slice(1), { stdio: 'inherit', detached: true });
+    const child = spawn(command[0]!, command.slice(1), { stdio: 'inherit', detached: true, ...(env ? { env: { ...process.env, ...env } } : {}) });
     onChild(child);
     let term: NodeJS.Timeout | undefined, kill: NodeJS.Timeout | undefined;
     if (deadlineMs !== null) {
@@ -158,8 +161,8 @@ function realDeps(): WithRestoreDeps {
   process.on('SIGINT', forward('SIGINT'));
   const here = dirname(fileURLToPath(import.meta.url));
   return {
-    runCommand: (command, deadlineMs) => {
-      const r = runCommandWithDeadline(command, deadlineMs, (c) => { child = c; }, (l) => console.error(l));
+    runCommand: (command, deadlineMs, env) => {
+      const r = runCommandWithDeadline(command, deadlineMs, (c) => { child = c; }, (l) => console.error(l), undefined, env);
       return r;
     },
     runRestore: async (args) => {

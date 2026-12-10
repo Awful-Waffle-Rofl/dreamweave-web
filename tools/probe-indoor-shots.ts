@@ -2,7 +2,7 @@
  * probe-indoor-shots - the pixel proof for an indoor perf switch: at each heading of a scenario, the frame with the switch ON and with it OFF, byte for byte.
  *
  *   npx tsx tools/probe-indoor-shots.ts --scenario drift-hub-wall --on "window.acDebug.setUnreachedObjects(true)" --off "window.acDebug.setUnreachedObjects(false)"
- *       [--headings 0,45,90,...] [--warm 4] [--settle-ms 2500] [--retries 2] [--out <dir>] [--label L] [--attended]
+ *       [--headings 0,45,90,...] [--warm 4] [--settle-ms 2500] [--retries N] [--out <dir>] [--label L] [--attended]
  *
  * One login (perf account, under runLive), the scenario's own goto, then for each heading (compass degrees; default every 15 deg) ONE synchronous page task, built on
  * the pixel twin's still frame (tools/lib/pixel-twin-lib.ts: clocks stopped, one seeded Math.random stream replayed before every frame, the game loop's own frame run
@@ -11,7 +11,7 @@
  * INJ_MIN_PIXELS, or the capture cannot see what a wrong hide would change). `--on` / `--off` are page expressions that put the switch in that state (run before the
  * arm's warm frames). The state before the run is not restored by this tool: put the page back with your own `--off`/`--on` pair or reload.
  *
- * A heading whose positive control could not hide its target is asked again, up to `--retries` more times (default 2, 0 = off; tools/lib/perf-pixel-retry.ts), before it is
+ * A heading whose positive control could not hide its target is asked again, up to `--retries` more times (default 0 = off here; a perf-steps step defaults to 2; tools/lib/perf-pixel-retry.ts), before it is
  * reported untrusted; the row records the attempts and why each earlier one was untrusted. Any other untrusted reason (a repeat control that differs, a frame that rendered twice) is never retried.
  *
  * Writes <out>/<label>/pixel-shots.json (per heading: differing pixels, max channel delta, box, the controls, attempts), `h<NNN>-on.png` and `h<NNN>-off.png` for every heading,
@@ -31,7 +31,7 @@ import { resetLiveOpts } from './perf-world-reset.ts';
 import { COMPARE_JS, FINISH_INSTALL_JS, INJ_COUNT, INJ_MIN_PIXELS, INSTALL_TWIN_JS, UNINSTALL_TWIN_JS } from './lib/pixel-twin-lib.ts';
 import { diffMap, diffPixels, regionsOf, topDown, triptych, type Frame } from './probe-doorway-rule1-shots.ts';
 import { PNG } from 'pngjs';
-import type { PreparedScenario } from './lib/perf-step-prep.ts';
+import type { PreparedScenario, StepSessionMarker } from './lib/perf-step-prep.ts';
 import { RETRY_WAIT_MS, parseRetries, retrySummary, withProbeRetries } from './lib/perf-pixel-retry.ts';
 
 export const EXIT_DIFFERS = 4;
@@ -171,7 +171,7 @@ export function writeHeading(dir: string, tag: string, s: ShotResult): { diff: n
 const argv = process.argv.slice(2);
 const arg = (k: string): string | undefined => { const i = argv.indexOf(k); return i >= 0 ? argv[i + 1] : undefined; };
 
-export interface ShotsOptions { headings: number[]; onJs: string; offJs: string; warm: number; settleMs: number; retries: number }
+export interface ShotsOptions { headings: number[]; onJs: string; offJs: string; warm: number; settleMs: number; retries: number; stepSession?: StepSessionMarker }
 /** What the shots tool needs from outside the page: the scenario entry (the real one is gotoScenarioTask without the crowd spawn) and a log. */
 export interface ShotsDeps { goto: (page: PerfPage, s: PerfScenario) => Promise<GotoResult>; log: (s: string) => void }
 
@@ -221,7 +221,7 @@ export async function shotsOnSession(
   } finally {
     await page.evaluate(UNINSTALL_TWIN_JS).catch(() => undefined);
   }
-  writeFileSync(join(dir, 'pixel-shots.json'), JSON.stringify({ scenario: s.name, on: o.onJs, off: o.offJs, warm: o.warm, retries: o.retries, rows }, null, 1));
+  writeFileSync(join(dir, 'pixel-shots.json'), JSON.stringify({ scenario: s.name, on: o.onJs, off: o.offJs, warm: o.warm, retries: o.retries, ...(o.stepSession ? { stepSession: o.stepSession } : {}), rows }, null, 1));
   console.log(`[probe-indoor-shots] ${o.headings.length} headings: ${o.headings.length - differs - untrusted} identical, ${differs} differ, ${untrusted} untrusted; ${retrySummary(attemptRows)}; wrote ${dir}`);
   return differs > 0 ? EXIT_DIFFERS : untrusted > 0 ? EXIT_UNTRUSTED : 0;
 }

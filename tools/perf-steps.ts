@@ -24,7 +24,7 @@ import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { liveRunner, preflightPorts, defaultDeps } from './perf-ablate.ts';
-import { commandDeadlineMs, DEFAULT_RESTORE_RESERVE_S } from './perf-with-restore.ts';
+import { commandDeadlineMs, DEFAULT_RESTORE_RESERVE_S, RESTORE_CROWDS_ENV } from './perf-with-restore.ts';
 import { idleOverrideProblem } from './lib/perf-preflight.ts';
 import { assertLocalCrowdTarget, cleanupCrowdIfAny, cleanupCrowdTask, CrowdTargetError, snapshotCrowdTask, sweepCrowdTask } from './lib/crowd-spawn.ts';
 import { applyPinsAndSettle, gotoScenarioTask, needsLocalOnly, sceneFlagFor, type PerfPage, type PerfScenario } from './lib/perf-scenario.ts';
@@ -68,7 +68,7 @@ export function parseStepsArgs(argv: string[], env: NodeJS.ProcessEnv = process.
     if (a === '--scene-flags') { plan = 'scene-flags'; continue; }
     if (a === '--crowd-flags') { plan = 'crowd-flags'; continue; }
     if (a === '--attach') { if (args[i + 1] !== undefined && !args[i + 1]!.startsWith('--')) i++; continue; } // read by game-session's sessionArgs
-    if (!['--steps', '--step', '--out', '--label', '--budget-s', '--restore-reserve-s', '--preflight-ports', '--param'].includes(a)) throw new StepUsageError(`unknown argument '${a}'`);
+    if (!['--steps', '--step', '--out', '--label', '--budget-s', '--restore-reserve-s', '--preflight-ports'].includes(a)) throw new StepUsageError(`unknown argument '${a}'`);
     const v = args[++i];
     if (v === undefined || (v.startsWith('--') && a !== '--step')) throw new StepUsageError(`${a} needs a value`);
     if (a === '--steps') file = v;
@@ -77,7 +77,7 @@ export function parseStepsArgs(argv: string[], env: NodeJS.ProcessEnv = process.
     else if (a === '--label') label = v;
     else if (a === '--budget-s') budgetS = whole(a, v);
     else if (a === '--restore-reserve-s') reserveS = whole(a, v);
-    // --preflight-ports and --param: read by preflightPorts / paramArgs from process.argv
+    // --preflight-ports: read by preflightPorts from process.argv. There is no top-level --param: a page param belongs in the step's own args (each step builds its own URL).
   }
   if (file !== null && inline.length) throw new StepUsageError('give --steps <file> or --step "<tool> <scenario> ..." (repeatable), not both');
   if (file === null && inline.length === 0) throw new StepUsageError('give the steps: --steps <file> or --step "<tool> <scenario> [tool args...]" (repeatable)');
@@ -93,6 +93,36 @@ export function parseStepsArgs(argv: string[], env: NodeJS.ProcessEnv = process.
 export function planFlags(scenarios: readonly Pick<PerfScenario, 'name' | 'teleport' | 'realm'>[]): { scene: string[]; crowd: string[] } {
   const byName = new Map(scenarios.map((s) => [s.name, s]));
   return { scene: [...new Set([...byName.values()].map((s) => sceneFlagFor(s)))], crowd: [...byName.keys()] };
+}
+
+/**
+ * The scenarios of this list that the wrapping perf-with-restore does NOT name with `--crowd` (so its restore would not sweep their crowd or teleport home from them), or an empty
+ * list. `env[RESTORE_CROWDS_ENV]` is set only by perf-with-restore; without it (a standalone run) nothing is checked. Extra names in the wrapper are harmless and not reported.
+ */
+export function restoreCoverageGap(env: NodeJS.ProcessEnv, scenarios: readonly string[]): string[] {
+  const named = env[RESTORE_CROWDS_ENV];
+  if (named === undefined) return [];
+  const have = new Set(named.split(',').map((x) => x.trim()).filter(Boolean));
+  return [...new Set(scenarios)].filter((n) => !have.has(n));
+}
+
+/** What perf-with-restore's SIGTERM (the command's own deadline) does here: stop starting steps. The step in flight runs on; the wrapper's SIGKILL follows its grace. */
+export function installStopSignal(proc: Pick<NodeJS.Process, 'on' | 'off'> = process): { stopped(): boolean; dispose(): void } {
+  let stopped = false;
+  const onTerm = (): void => { stopped = true; };
+  proc.on('SIGTERM', onTerm);
+  return { stopped: () => stopped, dispose: () => { proc.off('SIGTERM', onTerm); } };
+}
+
+/** The account reset between scenarios: the restore's own session body, without a login (the home teleport is not sent, the next step's goto teleports). Takes the pieces so a test can pin the arguments. */
+export async function resetAccountVia(
+  restore: typeof restoreSession, page: PerfPage, left: PerfScenario, log: (s: string) => void,
+  gotoFn: (s: PerfScenario) => Promise<unknown>, cleanup: (s: PerfScenario) => Promise<unknown>, sweep: (s: PerfScenario) => Promise<unknown>,
+): Promise<boolean> {
+  const code = await restore(page, { crowds: [], sweep: false, restore: true, home: 'town-noon' }, [left], null, {
+    goto: gotoFn as never, cleanup: cleanup as never, sweep: sweep as never, log: (m) => log(`[perf-steps] ${m}`), err: (m) => console.error(m),
+  });
+  return code === 0;
 }
 
 function realHost(log: (s: string) => void): StepHost {
@@ -111,16 +141,14 @@ function realHost(log: (s: string) => void): StepHost {
     readHandles: async (page) => ((await page.evaluate(fingerprintTask())) as { handles: Record<string, string> }).handles,
     crowdHash: async (page, s) => (s.population.spawn?.length ? (await snapshotCrowdTask(page, s))?.posHash ?? null : null),
     removeCrowd: async (page, s) => { await cleanupCrowdIfAny(page, s, (m) => log(`[perf-steps] ${m}`)); },
-    resetAccount: async (page, left) => {
-      // The restore's own session body, without a login: realm 0, `@attackable on`, `@ungod` when the character may be a god. The home teleport is not sent: the next step's goto teleports.
-      const code = await restoreSession(page, { crowds: [], sweep: false, restore: true, home: 'town-noon' }, [left], null, {
-        goto: (s) => gotoScenarioTask(page, s, { settle: false, spawn: false }),
-        cleanup: (s) => cleanupCrowdTask(page, s, { log }), sweep: (s) => sweepCrowdTask(page, s, { log }),
-        log: (m) => log(`[perf-steps] ${m}`), err: (m) => console.error(m),
-      });
-      return code === 0;
+    resetAccount: (page, left) => resetAccountVia(
+      restoreSession, page, left, log,
+      (s) => gotoScenarioTask(page, s, { settle: false, spawn: false }), (s) => cleanupCrowdTask(page, s, { log }), (s) => sweepCrowdTask(page, s, { log }),
+    ),
+    alive: async (page) => {
+      let timer: NodeJS.Timeout | undefined;
+      try { await Promise.race([page.evaluate('1'), new Promise((_r, rej) => { timer = setTimeout(() => rej(new Error('timeout')), 15_000); })]); return true; } catch { return false; } finally { if (timer) clearTimeout(timer); }
     },
-    alive: async (page) => { try { await Promise.race([page.evaluate('1'), new Promise((_r, rej) => setTimeout(() => rej(new Error('timeout')), 15_000))]); return true; } catch { return false; } },
   };
 }
 
@@ -147,6 +175,9 @@ export async function main(argv: string[]): Promise<number> {
       }
       return 0;
     }
+    // Under perf-with-restore the restore sweeps and goes home only for the scenarios named with --crowd: a list that uses another one would leave its crowd standing after a kill.
+    const gap = restoreCoverageGap(process.env, parsed.map((x) => x.scenario.name));
+    if (gap.length) { log(`[perf-steps] the wrapping perf-with-restore does not name ${gap.map((n) => `--crowd ${n}`).join(' ')}: its restore would skip ${gap.length === 1 ? 'that scenario' : 'those scenarios'}. Add the flag${gap.length === 1 ? '' : 's'} (perf-steps plan --crowd-flags prints them). Nothing ran.`); return EXIT_USAGE; }
     // A scenario that sends admin commands must not run on a non-local server: refuse before the lock, before any login.
     for (let i = 0; i < parsed.length; i++) if (needsLocalOnly(parsed[i]!.scenario)) assertLocalCrowdTarget(await parsed[i]!.url());
   } catch (e) {
@@ -155,22 +186,20 @@ export async function main(argv: string[]): Promise<number> {
     throw e;
   }
   const host = realHost(logLine);
-  let stopped = false;
-  const onTerm = (): void => { stopped = true; };
-  process.on('SIGTERM', onTerm);
+  const stop = installStopSignal();
   const deadlineMs = commandDeadlineMs(o);
   const started = Date.now();
   const run = liveRunner({ ports: preflightPorts(argv, process.env), ...(o.attended ? { idleMinSecs: 0 } : {}) });
   const code = await run(async (pre) => {
     const summary = await runSteps(o.steps, parsed, labels, host, pre, {
       label: o.label, outRoot: o.out, attended: o.attended, deadlineMs, now: () => Date.now(), sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
-      log: logLine, shouldStop: () => stopped, stopOnFail: o.stopOnFail,
+      log: logLine, shouldStop: () => stop.stopped(), stopOnFail: o.stopOnFail,
     });
     for (const l of summaryLines(summary)) console.log(l);
     console.log(`[perf-steps] wrote ${join(o.out, o.label, 'steps.json')} (${Math.round((Date.now() - started) / 1000)} s)`);
     return summary.exitCode;
   });
-  process.off('SIGTERM', onTerm);
+  stop.dispose();
   return code;
 }
 

@@ -43,7 +43,7 @@ import { settleAndGate, type Fingerprint, type SettleGateResult } from './lib/po
 import { CrowdSpawnError, CrowdTargetError, assertLocalCrowdTarget, cleanupCrowdIfAny, judgeStationarity, describeEmptySpots, maxMissingPlanned, scenarioOrigin, snapshotCrowdTask, type CrowdSnapshot, type StationarityVerdict } from './lib/crowd-spawn.ts';
 import { COMBAT_CHAT_RULE_TEXT, COMBAT_ENGAGE_M, judgeCombat, probeCombat, type CombatVerdict } from './lib/combat-gate.ts';
 import { CHAT_METER } from './lib/ablations.ts';
-import type { PreparedScenario } from './lib/perf-step-prep.ts';
+import type { PreparedScenario, StepSessionMarker } from './lib/perf-step-prep.ts';
 import { gotoFailureText, gotoScenarioTask, needsLocalOnly, loadScenario, readPinsTask, type GotoResult, type PerfPage, type PerfScenario, type PinCheck, type PinReport } from './lib/perf-scenario.ts';
 
 export const DEFAULT_RUNS_DIR = join(homedir(), 'perf-lab', 'runs');
@@ -73,6 +73,8 @@ export interface AblateOptions {
   gpuFlushAtBegin?: boolean;
   /** --gpu-flush-after-shadow: gl.flush() after every real shadowMap.render call. Absent = off. */
   gpuFlushAfterShadow?: boolean;
+  /** Set by the perf-steps runner only: recorded in ablate.json so a warm, reused session is visible in the result. */
+  stepSession?: StepSessionMarker;
 }
 
 export const EXIT_USAGE = 64;
@@ -209,6 +211,8 @@ export function parseArgs(argv: string[], now: () => Date = () => new Date()): A
 }
 
 export interface AblateResult {
+  /** Present only when the tool ran as a perf-steps step: whether the page and scenario were warm from an earlier step. */
+  stepSession?: StepSessionMarker;
   schema: typeof ABLATE_SCHEMA;
   kind: 'ablate';
   label: string;
@@ -391,7 +395,7 @@ export async function ablateOnSession(
   const result: AblateResult = {
     schema: ABLATE_SCHEMA, kind: 'ablate', label: opts.label, scenario: scenario.name, at: deps.now().toISOString(),
     options: { ablate: opts.ablate, slices: opts.slices, sliceMs: opts.sliceMs, settleMs: opts.settleMs, seed: opts.seed, settlePopulation: opts.settlePopulation, ...(opts.gpuFlushAtBegin ? { gpuFlushAtBegin: true } : {}), ...(opts.gpuFlushAfterShadow ? { gpuFlushAfterShadow: true } : {}) },
-    attended: opts.attended, renderer, rendererAtLogin, notes: NOTES, primaryMetric: PRIMARY_METRIC, preflight: pre, population, pins: report, pinsHeldAtEnd: endPins.held, endPinFailures: endPins.checks.filter((c) => !c.ok),
+    attended: opts.attended, ...(opts.stepSession ? { stepSession: opts.stepSession } : {}), renderer, rendererAtLogin, notes: NOTES, primaryMetric: PRIMARY_METRIC, preflight: pre, population, pins: report, pinsHeldAtEnd: endPins.held, endPinFailures: endPins.checks.filter((c) => !c.ok),
     noiseFloors: analysis.noiseFloors, baseSlices: analysis.baseSlices, baseWorkMs: analysis.baseWorkMs, crowd, ...(combat ? { combat } : {}), ablations: rows,
   };
   writeFileSync(join(dir, 'ablate.json'), JSON.stringify(result, null, 2) + '\n');

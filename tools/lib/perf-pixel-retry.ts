@@ -3,12 +3,16 @@
  *
  * A heading whose POSITIVE control could not hide its target proves nothing: the capture cannot see what a wrong hide would change. That is often the scene at that
  * moment (no creature on screen, the victim behind the camera), not the capture, so the probe asks again before it gives up: up to `retries` more attempts
- * (default 2, `--retries N`, 0 = the old behaviour), each a fresh synchronous page task a moment later. ONLY that one reason retries: a repeat control that differs (the frame
+ * (`--retries N`; the standalone CLIs default to 0, the old behaviour, so their verdicts do not change; the step runner (perf-steps) defaults its probe steps to
+ * DEFAULT_PROBE_RETRIES), each a fresh synchronous page task a moment later. ONLY that one reason retries: a repeat control that differs (the frame
  * was not still), a frame that rendered twice or a failed task are reported as they are, so a retry never papers over a capture that is actually wrong.
  * The attempts are part of the output: the row says how many it took and why each earlier one was untrusted. The last attempt is the answer.
  */
 
+/** What a probe step in a perf-steps list retries by default (an explicit `--retries` in the step's args wins). */
 export const DEFAULT_PROBE_RETRIES = 2;
+/** What the standalone CLIs (probe-indoor-shots, perf-pixel-twin) retry by default: nothing, as before the retry existed. */
+export const STANDALONE_PROBE_RETRIES = 0;
 /** The wait before an attempt after the first (ms): the scene moves a little, so the positive control may find a victim now. */
 export const RETRY_WAIT_MS = 1000;
 
@@ -53,9 +57,9 @@ export async function withProbeRetries<T>(
   return { value, reasons, attempts: n, earlier };
 }
 
-/** `--retries N` from probe argv: a whole number 0..10, DEFAULT_PROBE_RETRIES when absent. Throws a one-line message otherwise. */
-export function parseRetries(raw: string | undefined): number {
-  if (raw === undefined) return DEFAULT_PROBE_RETRIES;
+/** `--retries N` from probe argv: a whole number 0..10, `fallback` (STANDALONE_PROBE_RETRIES) when absent. Throws a one-line message otherwise. */
+export function parseRetries(raw: string | undefined, fallback: number = STANDALONE_PROBE_RETRIES): number {
+  if (raw === undefined) return fallback;
   if (!/^\d+$/.test(raw) || Number(raw) > 10) throw new Error(`--retries must be a whole number 0 to 10, got '${raw}'`);
   return Number(raw);
 }
