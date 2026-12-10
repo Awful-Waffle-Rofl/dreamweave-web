@@ -30,7 +30,11 @@ export function setUnreachedObjectsOverride(on: boolean | null): void { override
 export function unreachedObjectsOverride(): boolean | null { return override; }
 export function unreachedObjectsOn(): boolean { return override ?? unreachedPage(); }
 
-/** Graphs kept per camera cell (a dungeon walk touches a few dozen cells); the oldest is dropped first. Size: see `portalVerts` (one THREE.Vector3 per portal vertex). */
+/**
+ * Graphs kept per camera cell (a dungeon walk touches a few dozen cells); the oldest is dropped first. A graph holds one THREE.Vector3 per portal vertex of every PVS cell, so it is
+ * tens of KB to a few hundred KB, not a few KB: measured live (acDebug.setUnreachedObjects) a first visit to the Drift hub builds a graph of 183 PVS cells and 1760 portal vertices
+ * in 0.8 ms, a first visit to a small dungeon one of 44 cells and 712 vertices in 1.0 ms (at an estimated 50-60 B per Vector3 that is about 100 KB and 40 KB).
+ */
 export const GRAPH_CACHE_MAX = 64;
 /** Frames a camera cell whose graph could not be built (a PVS cell's data is not loaded) waits before the next attempt. */
 export const RETRY_FRAMES = 30;
