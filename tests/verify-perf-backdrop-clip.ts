@@ -206,8 +206,7 @@ describe('the draw cull (?backdropclip=)', () => {
     const c102 = new THREE.Group(); c102.name = 'envcell_00010102'; c102.userData.envCellId = 0x00010102;
     w.scene.add(c102);
     const clip = new BackdropClip(); clip.clipDebug = true;
-    // 0x102 even holds the open twin of the viewer's closed-side portal (the same doorway seen from 0x102's side): the viewer's cell is still never the one the rule skips.
-    const g = new Map([[0x101, [squarePortal(0xffff, -4), closed]], [0x102, [squarePortal(0x101, -4, 2.5)]]]) as PortalGraph;
+    const g = new Map([[0x101, [squarePortal(0xffff, -4), closed]], [0x102, []]]) as PortalGraph;
     // 0x102 is in `cells` only because the test says so; the flood does not reach it through a closed-side portal, so it is not in the cell pass.
     const { seen } = frame(w, clip, { cells: new Set([0x101, 0x102]), portalGraph: g });
     expect(sorted(seen[0].visible)).toEqual(['A', 'B', 'D', 'E']);
@@ -878,10 +877,16 @@ describe('back portals (backPortals)', () => {
     closed.requirePositive = false;
     const w = world();
     const c102 = new THREE.Group(); c102.name = 'envcell_00010102'; c102.userData.envCellId = 0x00010102;
+    const plane2 = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.MeshBasicMaterial()); plane2.frustumCulled = false; c102.add(plane2); // a drawn group, like twinWorld's
     w.scene.add(c102);
     const clip = new BackdropClip(); clip.clipDebug = true; clip.backPortalsDebug = true;
-    const g = new Map([[0x101, [squarePortal(0xffff, -4), closed]], [0x102, []]]) as PortalGraph;
+    // The flood reaches 0x102 through an open portal at x = -2.5, so 0x102 is flooded and drawn, and it holds the open twin of the viewer's closed-side portal (the same doorway seen from 0x102's side):
+    // the closed-side portal is the only thing the rule could (wrongly) skip, and the viewer's own cell must never be skipped.
+    const g = new Map([[0x101, [squarePortal(0xffff, -4), squarePortal(0x102, -4, -2.5), closed]], [0x102, [squarePortal(0x101, -4, 2.5)]]]) as PortalGraph;
+    const skippedBefore = openingStats.backPortalsSkipped;
     expect(sorted(frame(w, clip, { cells: new Set([0x101, 0x102]), portalGraph: g }).seen[0].visible)).toEqual(['A', 'B', 'D', 'E']);
+    expect(clip.stats.openings, 'the outside portal and the closed-side portal').toBe(2);
+    expect(openingStats.backPortalsSkipped - skippedBefore).toBe(0);
     // A flooded neighbour's closed-side portal into another flooded cell that has NO open portal back into it: no twin, so it stays an opening (what lies behind it draws).
     const t = twinWorld();
     const c103 = new THREE.Group(); c103.name = 'envcell_00010103'; c103.userData.envCellId = 0x00010103;
