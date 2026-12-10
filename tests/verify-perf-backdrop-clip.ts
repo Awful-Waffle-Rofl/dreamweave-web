@@ -12,8 +12,8 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import * as THREE from 'three';
 import {
-  BACKDROP_CLIP_PAD, backdropTrace, boxNdcRect, FULL_VIEW, materialSeesThrough, mergeOpenings, openingStats, PASS_OUTSIDE, renderIndoorView, seeThroughBoxes,
-  type BackdropClipFrame, type CellPortalView, type ClipRect, type IndoorViewContext, type PortalGraph,
+  BACKDROP_CLIP_PAD, backdropTrace, boxNdcRect, cellPortalGraph, FULL_VIEW, materialSeesThrough, mergeOpenings, openingStats, PASS_OUTSIDE, renderIndoorView, seeThroughBoxes,
+  type BackdropClipFrame, type CellPortalData, type CellPortalView, type ClipRect, type IndoorViewContext, type PortalGraph,
 } from '../packages/renderer/src/scene/IndoorView.js';
 import { BackdropClip, WOULD_CULL_KEY, backdropClipHook, cullableMesh, meshWorldSphere, modeIndex, startWorldFrame } from '../packages/renderer/src/dreamweave/world/backdropClip.js';
 import { resetEdition, setEdition } from '../packages/renderer/src/dreamweave/edition.js';
@@ -902,6 +902,94 @@ describe('back portals (backPortals)', () => {
     const c2 = new BackdropClip(); c2.clipDebug = true; c2.backPortalsDebug = true;
     const seen = frame(t.w, c2, { cells: new Set([0x101, 0x102, 0x103]), portalGraph: noTwin }).seen[0].visible;
     expect(sorted(seen), 'L stays: the portal into 0x103 has no open twin; B is behind the open portal into 0x103, which draws there').toEqual(['A', 'D', 'E', 'L']);
+  });
+});
+
+describe('back portals: which portal is the twin', () => {
+  const group = (w: World, id: number): void => {
+    const g = new THREE.Group(); g.name = `envcell_0001${id.toString(16).padStart(4, '0')}`; g.userData.envCellId = 0x00010000 | id;
+    const m = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.MeshBasicMaterial()); m.frustumCulled = false; g.add(m);
+    w.scene.add(g);
+  };
+  const closedInto = (other: number, z: number, x: number, otherPortalId?: number): CellPortalView => {
+    const p = squarePortal(other, z, x);
+    p.requirePositive = false; // the viewer is on the +z side of the plane: this portal needs the other side
+    if (otherPortalId !== undefined) p.otherPortalId = otherPortalId;
+    return p;
+  };
+  /** Runs one frame with the rule on; answers L's visibility, the opening count and how many back portals it dropped. */
+  function run(cells: number[], graph: Map<number, CellPortalView[]>, noGroup: number[] = []): { l: boolean; openings: number; skipped: number } {
+    const w = world();
+    w.backdrop.L = box('L', -6, 0, -10); w.scene.add(w.backdrop.L);
+    for (const c of cells) if (c !== 0x101 && !noGroup.includes(c)) group(w, c);
+    const clip = new BackdropClip(); clip.clipDebug = true; clip.backPortalsDebug = true;
+    const before = openingStats.backPortalsSkipped;
+    const seen = frame(w, clip, { cells: new Set(cells), portalGraph: graph as PortalGraph }).seen[0].visible;
+    return { l: seen.includes('L'), openings: clip.stats.openings, skipped: openingStats.backPortalsSkipped - before };
+  }
+  const out = (): CellPortalView => squarePortal(0xffff, -4);
+  const toBack = (x = -2.5): CellPortalView => squarePortal(0x102, -4, x); // 0x101's open portal into 0x102 (the flood goes through it)
+
+  it('the dat link names the twin: OtherPortalId pointing at the open portal into this cell drops the back portal', () => {
+    const r = run([0x101, 0x102], new Map([[0x101, [out(), toBack()]], [0x102, [closedInto(0x101, -4, -2.5, 1)]]]));
+    expect(r).toEqual({ l: false, openings: 1, skipped: 1 });
+  });
+
+  it('a link that points at a portal into another cell, or at nothing, is no twin: the back portal stays an opening', () => {
+    for (const link of [0, 7]) {
+      const r = run([0x101, 0x102], new Map([[0x101, [out(), toBack()]], [0x102, [closedInto(0x101, -4, -2.5, link)]]]));
+      expect(r, `link ${link}`).toEqual({ l: true, openings: 2, skipped: 0 });
+    }
+  });
+
+  it('with two portals between the pair, the LINKED one decides: a twin that is closed-side for the eye keeps the opening, though the other portal into the cell is open', () => {
+    const graph = (link: number): Map<number, CellPortalView[]> => new Map([
+      [0x101, [out(), toBack(), closedInto(0x102, -4, 2.5)]], // index 1 is open for the eye, index 2 is closed-side
+      [0x102, [closedInto(0x101, -4, -2.5, link)]],
+    ]);
+    expect(run([0x101, 0x102], graph(1))).toMatchObject({ l: false, skipped: 1 });
+    expect(run([0x101, 0x102], graph(2))).toMatchObject({ l: true, skipped: 0 });
+  });
+
+  it('without the link (a hand-built graph) the other cell needs an open portal INTO THIS cell: one into a third cell, or one that is closed-side, is no twin', () => {
+    // 0x102's closed portal into 0x103 (the doorway where L sits); 0x103 is flooded through the viewer's open portal at x = 2.5.
+    const graph = (back103: CellPortalView[]): Map<number, CellPortalView[]> => new Map([
+      [0x101, [out(), toBack(), squarePortal(0x103, -4, 2.5)]],
+      [0x102, [closedInto(0x103, -4, -2.5)]],
+      [0x103, back103],
+    ]);
+    const cells = [0x101, 0x102, 0x103];
+    expect(run(cells, graph([squarePortal(0x101, -4, 2.5)])), 'an open portal into a third cell').toMatchObject({ l: true, skipped: 0 });
+    expect(run(cells, graph([closedInto(0x102, -4, -2.5)])), 'a portal into this cell that is closed-side for the eye').toMatchObject({ l: true, skipped: 0 });
+    expect(run(cells, graph([squarePortal(0x102, -4, -2.5)])), 'an open portal into this cell: the twin').toMatchObject({ l: false, skipped: 1 });
+  });
+
+  it('both cells of the pair must have a drawn group: a flooded neighbour with none (or with no portal list at all) keeps the back portal an opening', () => {
+    // 0x102's closed portal into 0x103, whose open portal back into 0x102 would be the twin; 0x103 is flooded through the viewer's open portal at x = 2.5.
+    const graph = (): Map<number, CellPortalView[]> => new Map([
+      [0x101, [out(), toBack(), squarePortal(0x103, -4, 2.5)]],
+      [0x102, [closedInto(0x103, -4, -2.5)]],
+      [0x103, [squarePortal(0x102, -4, -2.5)]],
+    ]);
+    const cells = [0x101, 0x102, 0x103];
+    expect(run(cells, graph()), 'control: both drawn').toMatchObject({ l: false, skipped: 1 });
+    expect(run(cells, graph(), [0x103]), '0x103 flooded but with no drawn group').toMatchObject({ l: true, skipped: 0 });
+    const noList = graph(); noList.delete(0x103);
+    expect(run(cells, noList), '0x103 has no portal list').toMatchObject({ l: true, skipped: 0 });
+  });
+
+  it('cellPortalGraph carries the dat\'s OtherPortalId onto each portal view (and leaves it undefined when the dat has none)', () => {
+    const cell = (portals: { flags: number; polygonId: number; otherCellId: number; otherPortalId?: number }[]): CellPortalData => ({
+      cellStruct: { vertexArray: { vertices: new Map([[0, { origin: { x: 0, y: 0, z: 0 } }], [1, { origin: { x: 1, y: 0, z: 0 } }], [2, { origin: { x: 0, y: 1, z: 0 } }]]) }, polygons: new Map([[0, { vertexIndices: [0, 1, 2] }]]) },
+      position: { origin: { x: 0, y: 0, z: 0 }, orientation: { w: 1, x: 0, y: 0, z: 0 } }, outsidePortalPolygonIds: [], cellPortals: portals,
+    } as unknown as CellPortalData);
+    const data: Record<number, CellPortalData> = {
+      0x00010101: cell([{ flags: 0, polygonId: 0, otherCellId: 0x102, otherPortalId: 3 }]),
+      0x00010102: cell([{ flags: 0, polygonId: 0, otherCellId: 0x101 }]),
+    };
+    const g = cellPortalGraph([0x00010101, 0x00010102], (id) => data[id] ?? null)!;
+    expect(g.get(0x101)![0].otherPortalId).toBe(3);
+    expect(g.get(0x102)![0].otherPortalId).toBeUndefined();
   });
 });
 

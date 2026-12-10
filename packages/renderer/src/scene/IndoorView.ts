@@ -156,6 +156,8 @@ export interface CellPortalView {
   requirePositive: boolean;
   /** The polygon in three world coordinates; empty when unresolved (the portal is then always open). */
   verts: readonly THREE.Vector3[];
+  /** CCellPortal::OtherPortalId: the index, in the OTHER cell's portal list, of this doorway's twin (the same polygon seen from the far side). Absent on a hand-built graph. */
+  otherPortalId?: number;
 }
 
 /** Each cell's portals, by cell index (low 16 bits). */
@@ -163,7 +165,7 @@ export type PortalGraph = ReadonlyMap<number, readonly CellPortalView[]>;
 
 /** The cell data cellPortalGraph reads: outsidePortalPolygons' plus the cell's CellPortals. */
 export interface CellPortalData extends OutsidePortalCellData {
-  cellPortals: readonly { flags: number; polygonId: number; otherCellId: number }[];
+  cellPortals: readonly { flags: number; polygonId: number; otherCellId: number; otherPortalId?: number }[];
 }
 
 /**
@@ -202,6 +204,7 @@ export function cellPortalGraph(
         plane: gate?.plane ?? null,
         requirePositive: (cp.flags & 2) !== 0,
         verts: gate ? ac.map((v) => new THREE.Vector3(v.x, v.z, v.y)) : [],
+        otherPortalId: cp.otherPortalId,
       });
     }
     out.set(cellId & 0xffff, portals);
@@ -651,15 +654,27 @@ export function mergeOpenings(r: ClipRect[], n: number): number {
 /** What openingsFor dropped: back portals skipped because their twin is open and flooded (acDebug.setBackdropSkips reads it; a perf-ablate control counts it). */
 export const openingStats = { backPortalsSkipped: 0 };
 
-/** Whether `portals` holds a portal into `target` that the eye (AC x, y, z) sees from its open side. */
-function hasOpenPortalTo(portals: readonly CellPortalView[] | undefined, target: number, ex: number, ey: number, ez: number): boolean {
-  if (!portals) return false;
-  for (const q of portals) {
-    if (q.other !== target) continue;
-    if (!q.plane) return true;
-    const dq = q.plane.nx * ex + q.plane.ny * ey + q.plane.nz * ez + q.plane.d;
-    if (q.requirePositive ? dq >= -PORTAL_PLANE_EPSILON : dq <= PORTAL_PLANE_EPSILON) return true;
+/** Whether the eye (AC x, y, z) sees `q` from its open side. */
+function portalOpenFor(q: CellPortalView, ex: number, ey: number, ez: number): boolean {
+  if (!q.plane) return true;
+  const dq = q.plane.nx * ex + q.plane.ny * ey + q.plane.nz * ez + q.plane.d;
+  return q.requirePositive ? dq >= -PORTAL_PLANE_EPSILON : dq <= PORTAL_PLANE_EPSILON;
+}
+
+/**
+ * Whether the portal `p` of `cell` has an open twin: the same doorway seen from `p.other`, which the eye sees from its open side. The dat names the twin exactly
+ * (OtherPortalId, an index into the other cell's portal list: all 1.85 million non-outside portals of client_cell_1.dat resolve to a portal back into the source cell);
+ * a graph built by hand without the link falls back to "any open portal of the other cell into this one" (the two differ only for the 0.19% of cell pairs joined by
+ * more than one portal).
+ */
+function hasOpenTwin(graph: PortalGraph, p: CellPortalView, cell: number, ex: number, ey: number, ez: number): boolean {
+  const back = graph.get(p.other);
+  if (!back) return false;
+  if (p.otherPortalId !== undefined) {
+    const q = back[p.otherPortalId];
+    return q !== undefined && q.other === cell && portalOpenFor(q, ex, ey, ez);
   }
+  for (const q of back) if (q.other === cell && portalOpenFor(q, ex, ey, ez)) return true;
   return false;
 }
 
@@ -705,9 +720,10 @@ export function openingsFor(ctx: IndoorViewContext, camera: THREE.Camera, kids: 
       // A portal of a neighbouring flooded cell that the viewer sees from its closed side is the doorway the flood came through, seen from the other cell: the viewer stands in `other`,
       // whose own portal into this cell (its twin) is open and flooded this cell; the pixels behind the polygon are this cell's interior, which its pass draws. (Not for the viewer's own
       // cell, whose closed-side portal looks out of it: nothing draws there.)
+      // (`!open` and `p.other !== 0xffff` need no test here: an open portal into a flooded, drawn cell was skipped on the line above, and the flood never holds the outside, 0xffff.)
       let twin = false;
-      if (!skip && backPortals && !open && cell !== ctx.viewerCell && p.other !== 0xffff && clips.has(p.other) && openDrawn.has(p.other) && openDrawn.has(cell)) {
-        twin = hasOpenPortalTo(graph.get(p.other), cell, ex, ey, ez);
+      if (!skip && backPortals && cell !== ctx.viewerCell && clips.has(p.other) && openDrawn.has(p.other) && openDrawn.has(cell)) {
+        twin = hasOpenTwin(graph, p, cell, ex, ey, ez);
         if (twin) { skip = true; openingStats.backPortalsSkipped++; }
       }
       const pt: PortalTraceItem | null = tr ? { cell, other: p.other, d: p.plane ? d : null, open, floodedOther: clips.has(p.other), drawnOther: openDrawn.has(p.other), result: skip ? (twin ? 'skipped-twin' : 'skipped-flooded') : 'opening' } : null;
