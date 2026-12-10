@@ -256,7 +256,8 @@ export async function runSteps(
   let session: StepSession | null = null;
   let sessionUrl: string | null = null;
   let viewport: { width: number; height: number } | null = null;
-  let baseline: Record<string, string> | null = null;
+  /** The acDebug switch readings right after the last scenario prep: what a later step must find again (null until a prep has run on this page). */
+  let baseline = null as Record<string, string> | null;
   let state: SessionState | null = null;
   let stop = false;
 
@@ -295,13 +296,12 @@ export async function runSteps(
         // 1. The session: the page URL carries the page switches (an ablation's base params, --param): another URL is another page.
         if (session && sessionUrl !== url) {
           o.log(`[perf-steps] ${label}: the step needs another page URL (its pins, base params or --param differ): closing the session and logging in again`);
-          await dropState(true); rec.prep.crowdRemoved = true;
+          rec.prep.crowdRemoved = await dropState(true);
           await closeSession();
         }
         if (!session) {
           session = await host.openSession({ url: await p.url(), viewport: p.viewport, scenario: p.scenario });
           sessionUrl = url; viewport = p.viewport; rec.prep.sessionOpened = true;
-          baseline = await host.readHandles(session.page);
           state = null;
         } else if (!sameViewport(viewport, p.viewport)) {
           await session.setViewport(p.viewport); viewport = p.viewport; rec.prep.resized = true;
@@ -323,11 +323,10 @@ export async function runSteps(
             else {
               rec.isolation.handleReset = `could not put back (${after.join('; ')}): page reopened`;
               o.log(`[perf-steps] ${label}: isolation: a previous step left ${after.join('; ')}; reopening the page`);
-              await dropState(true); rec.prep.crowdRemoved = true;
+              rec.prep.crowdRemoved = await dropState(true);
               await closeSession();
               session = await host.openSession({ url: await p.url(), viewport: p.viewport, scenario: p.scenario });
               sessionUrl = url; viewport = p.viewport; rec.prep.sessionOpened = true; rec.isolation.reopened = true;
-              baseline = await host.readHandles(session.page);
             }
           }
         }
@@ -335,7 +334,7 @@ export async function runSteps(
         let tr = planTransition(state, p.scenario, p.spawns);
         let prepared: PreparedScenario | null = null;
         if (tr.kind === 'reuse' || tr.kind === 'repin') {
-          const st = state!;
+          const st: SessionState = state!;
           const rep = await host.applyPins(session.page, p.scenario);
           const hash = st.crowdHash === null ? null : await host.crowdHash(session.page, p.scenario);
           rec.isolation.pinsHeld = rep.held;
@@ -360,7 +359,12 @@ export async function runSteps(
         let justPrepared: PreparedScenario | null = null, hash: string | null = null;
         const ctx: StepRunContext = {
           session, pre, prepared, log: o.log,
-          onPrepared: async (pp) => { justPrepared = pp; hash = await host.crowdHash(session!.page, p.scenario).catch(() => null); },
+          onPrepared: async (pp) => {
+            justPrepared = pp;
+            hash = await host.crowdHash(session!.page, p.scenario).catch(() => null);
+            // The switch readings of the freshly prepared scenario (pins applied, nothing ablated yet) are what every later step must find again.
+            baseline = await host.readHandles(session!.page).catch(() => null);
+          },
         };
         let code: number;
         try { code = await p.run(ctx); } catch (e) { code = 1; rec.status = 'error'; rec.note = `threw: ${(e as Error).message}`.slice(0, 300); o.log(`[perf-steps] ${label}: ${(e as Error).stack ?? String(e)}`); }

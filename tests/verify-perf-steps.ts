@@ -24,6 +24,7 @@ import {
   type ParsedStep, type StepHost, type StepRunContext, type StepSession, type StepSpec,
 } from '../tools/lib/perf-steps-lib.ts';
 import { parseStepsArgs, planFlags } from '../tools/perf-steps.ts';
+import { parseAll, stepTools } from '../tools/lib/perf-step-tools.ts';
 import { NOT_MEASURED } from '../tools/lib/perf-preflight.ts';
 import { EXIT_RESTORE_FAILED, parseWithRestoreArgs, withRestore, type WithRestoreDeps } from '../tools/perf-with-restore.ts';
 import { INJ_MIN_PIXELS, ARMS, COMPARISONS, FINISH_INSTALL_JS, INSTALL_TWIN_JS, sampleTwinTask, type ArmRecord, type SampleResult } from '../tools/lib/pixel-twin-lib.ts';
@@ -31,7 +32,9 @@ import { RETRY_WAIT_MS, isRetriableUntrusted, parseRetries, retrySummary, withPr
 import { shotTask, shotsOnSession, untrustedReasons, type ShotResult } from '../tools/probe-indoor-shots.ts';
 import { readRendererJs } from '../tools/lib/perf-renderer.ts';
 import { DEFAULT_WARM, parseArgs as parseTwinArgs, twinOnSession } from '../tools/perf-pixel-twin.ts';
-import type { PerfAblateDeps } from '../tools/perf-ablate.ts';
+import { ablateOnSession, type AblateOptions, type PerfAblateDeps } from '../tools/perf-ablate.ts';
+import { FULL_WORLD, createFakeWorld } from './_harness/perfAblateWorld.ts';
+import type { PreparedScenario } from '../tools/lib/perf-step-prep.ts';
 
 const tmps: string[] = [];
 const tmp = (): string => { const d = mkdtempSync(join(tmpdir(), 'perf-steps-')); tmps.push(d); return d; };
@@ -43,6 +46,7 @@ afterAll(() => { for (const d of tmps) rmSync(d, { recursive: true, force: true 
 const hub = loadScenario('drift-hub-wall');
 const hubWithPins = (over: Partial<PerfScenario['pins']>): PerfScenario => ({ ...hub, pins: { ...hub.pins, ...over } });
 const tent = loadScenario('tent-a1a4-h96');
+const dungeon = loadScenario('dungeon-1');
 const withCrowd = (s: PerfScenario, name: string): PerfScenario => ({ ...s, name, population: { ...s.population, spawn: [{ wcid: 1, count: 3, ring: { radiusM: 8 } }] } });
 const crowdA = withCrowd(tent, 'crowd-a');
 const combat: PerfScenario = { ...crowdA, name: 'combat-a', prep: ['@god'], population: { ...crowdA.population, combat: true } };
@@ -100,12 +104,46 @@ describe('step parsing', () => {
   });
 });
 
+describe('the real tools as steps', () => {
+  const tools = stepTools({ deps: {} as never, env: {} });
+  const where = { runDir: '/out/run', attended: false };
+  const parse = (steps: StepSpec[]) => parseAll(steps, stepLabels(steps), tools, where);
+
+  it('the shipped step files parse with every tool\'s own parser', () => {
+    for (const f of ['hub-chain.json', 'two-scenes.json']) {
+      const steps = parseStepFile(readFileSync(join(__dirname, '..', 'perf-lab', 'steps', f), 'utf8'), f);
+      const parsed = parse(steps);
+      expect(parsed.map((p) => p.scenario.name)).toEqual(steps.map((s) => s.scenario));
+    }
+  });
+  it('each tool says what it spawns and which window it wants', () => {
+    const [a, s, t] = parse([
+      { tool: 'ablate', scenario: 'drift-hub-wall', args: ['--ablate', 'objects.anim'] },
+      { tool: 'indoor-shots', scenario: 'drift-hub-wall', args: ['--on', 'A()', '--off', 'B()'] },
+      { tool: 'pixel-twin', scenario: 'drift-hub-wall', args: ['--time-of-day', '0.25'] },
+    ]);
+    expect([a!.spawns, s!.spawns, t!.spawns]).toEqual([true, false, true]);
+    expect(a!.viewport).toEqual({ width: 1568, height: 775 });
+    expect(s!.viewport).toEqual({ width: 1280, height: 800 });
+    expect(t!.scenario.pins.timeOfDay).toBe(0.25);
+    // the pixel twin's override is another pin set on the same scene: a re-pin, not a move
+    expect(planTransition({ scenario: a!.scenario, prepared: {} as never, spawned: false, crowdHash: null }, t!.scenario, true).kind).toBe('repin');
+  });
+  it('a bad step names its position and tool: an unknown ablation, a missing --on, an unknown shots flag, an unknown scenario, a repeated id', () => {
+    expect(() => parse([{ tool: 'ablate', scenario: 'drift-hub-wall', args: ['--ablate', 'nope'] }])).toThrow(/step 1 \(ablate drift-hub-wall\): .*unknown ablation/);
+    expect(() => parse([{ tool: 'indoor-shots', scenario: 'drift-hub-wall', args: ['--off', 'B()'] }])).toThrow(/--on .* required/);
+    expect(() => parse([{ tool: 'indoor-shots', scenario: 'drift-hub-wall', args: ['--on', 'A()', '--off', 'B()', '--bogus', '1'] }])).toThrow(/unknown flag '--bogus'/);
+    expect(() => parse([{ tool: 'pixel-twin', scenario: 'no-such-scenario', args: [] }])).toThrow(/step 1/);
+    expect(() => parse([{ tool: 'pixel-twin', scenario: 'drift-hub-wall', args: ['--retries', '99'] }])).toThrow(/--retries/);
+  });
+});
+
 describe('planTransition', () => {
   const state = (s: PerfScenario, spawned = false, crowdHash: string | null = null): SessionState => ({ scenario: s, prepared: { rendererAtLogin: {} as never, report: {} as never }, spawned, crowdHash });
   it('no state: fresh', () => { expect(planTransition(null, hub, true).kind).toBe('fresh'); });
   it('the same scenario: reuse; the same scene with other pins: repin (no teleport)', () => {
     expect(planTransition(state(hub), hub, true).kind).toBe('reuse');
-    expect(planTransition(state(hub), hubWithPins({ timeOfDay: 0.5 }), true).kind).toBe('repin');
+    expect(planTransition(state(hub), hubWithPins({ timeOfDay: 0.123 }), true).kind).toBe('repin');
   });
   it('another scene: move, removing the old crowd only when one stands', () => {
     expect(planTransition(state(hub), tent, true)).toMatchObject({ kind: 'move', removeCrowd: false });
@@ -118,7 +156,8 @@ describe('planTransition', () => {
     expect(planTransition(state(crowdA, true), crowdA, true).kind).toBe('reuse');
   });
   it('the account is reset between scenarios only when the old one left state the new one does not set again', () => {
-    expect(needsAccountReset(hub, tent)).toBe(false);
+    expect(needsAccountReset(tent, dungeon)).toBe(false);
+    expect(needsAccountReset(hub, tent)).toBe(true); // the hub's prep says `@attackable off` and the tent does not say it again
     expect(needsAccountReset(realm11, tent)).toBe(true);
     expect(needsAccountReset(realm11, { ...tent, realm: 12 })).toBe(false);
     expect(needsAccountReset(combat, crowdA)).toBe(true);
@@ -252,9 +291,9 @@ describe('runSteps: sequencing', () => {
   });
 
   it('the time-of-day override is a re-pin of the same scene: pins applied for the new scenario, no second own-prep', async () => {
-    const r = await run([{ scenario: hub }, { scenario: hubWithPins({ timeOfDay: 0.5 }) }]);
+    const r = await run([{ scenario: hub }, { scenario: hubWithPins({ timeOfDay: 0.123 }) }]);
     expect(r.summary.steps.map((s) => s.prep.kind)).toEqual(['fresh', 'repin']);
-    expect(r.log).toContain('applyPins drift-hub-wall tod 0.5');
+    expect(r.log).toContain('applyPins drift-hub-wall tod 0.123');
     expect(r.log.filter((l) => l.endsWith('own-prep'))).toHaveLength(1);
   });
 
@@ -548,7 +587,7 @@ describe('the untrusted-heading retry', () => {
     const want: Record<string, [boolean, boolean, boolean, boolean]> = { ALL: [true, true, true, true], ALL2: [true, true, true, true], WALK: [true, false, false, false], OFFSCREEN: [false, true, false, false], LOD: [false, false, true, false], CUT: [false, false, false, true] };
     for (const a of ARMS) { const w = want[a] ?? [false, false, false, false]; arms[a] = { ...arm(), walkOn: w[0], offscreenOn: w[1], lodOn: w[2], cutOn: w[3] }; }
     const cmp: SampleResult['cmp'] = {};
-    for (const [k] of COMPARISONS) cmp[k] = { n: k === 'injVsOff' ? inj : 0, maxD: 0, bbox: null };
+    for (const [k] of COMPARISONS) cmp[k] = k === 'injVsOff' ? { n: inj, maxD: 9, bbox: [0, 0, 1, 1] } : { n: 0, maxD: 0, bbox: null };
     return { ok: true, w: 4, h: 4, arms, cmp, injected: { guid: 1, name: 'drudge', ndc: [0, 0], depth: 1 } };
   };
 
@@ -587,5 +626,49 @@ describe('the untrusted-heading retry', () => {
     const b = await twin([sample(2)], 0);
     expect(b.samples).toBe(1);
     expect(b.code).toBe(3);
+  });
+});
+
+describe('ablateOnSession: the prep handover', () => {
+  const held: PinReport = { held: true, checks: [{ pin: 'preset', want: 'high', got: 'high', ok: true }], state: {} as never };
+  const scenario = { name: 'fake-view', population: {} } as PerfScenario;
+  function build(gotos: string[]) {
+    const world = createFakeWorld(FULL_WORLD);
+    const logs: string[] = [];
+    const deps = {
+      runLive: async () => 0, closeOwnPages: async () => undefined,
+      settle: async () => ({ ok: true, settled: true, reads: 1, reasons: [], fingerprint: null }),
+      openSession: async () => ({ page: world.page, close: async () => undefined }),
+      loadScenario: () => scenario,
+      goto: async () => { gotos.push('goto'); return { arrived: true, report: held }; },
+      readPins: async () => held, now: () => new Date(0), log: (m: string) => logs.push(m),
+    } as unknown as PerfAblateDeps;
+    const dir = tmp();
+    const opts: AblateOptions = { scenario: 'fake-view', ablate: ['objects.anim'], slices: 6, sliceMs: 500, settleMs: 100, seed: 11, label: 'unit', runsDir: dir, json: false, settlePopulation: false, attended: false };
+    return { world, deps, opts, logs, dir };
+  }
+
+  it('unprepared: the tool\'s own goto runs once and what it established is handed to onPrepared', async () => {
+    const gotos: string[] = [];
+    const { world, deps, opts } = build(gotos);
+    let got: PreparedScenario | null = null;
+    const out = await ablateOnSession(opts, deps, scenario, { ok: true, reasons: [], errors: [], facts: {} as never }, { page: world.page, close: async () => undefined }, undefined, async (p) => { got = p; });
+    expect(gotos).toEqual(['goto']);
+    expect(got).not.toBeNull();
+    expect(got!.report).toBe(held);
+    expect(got!.rendererAtLogin.gpu).toMatch(/NVIDIA/);
+    expect(out.result).not.toBeNull();
+  });
+
+  it('prepared: no goto and no onPrepared, the measurement still runs and writes its own directory', async () => {
+    const gotos: string[] = [];
+    const { world, deps, opts, dir } = build(gotos);
+    const prepared: PreparedScenario = { rendererAtLogin: { gpu: 'GPU', canvas: { width: 1, height: 1 }, dpr: 1, pixelRatio: 1, software: false }, report: held };
+    let called = 0;
+    const out = await ablateOnSession(opts, deps, scenario, { ok: true, reasons: [], errors: [], facts: {} as never }, { page: world.page, close: async () => undefined }, prepared, async () => { called++; });
+    expect(gotos).toEqual([]);
+    expect(called).toBe(0);
+    expect(out.result?.rendererAtLogin.gpu).toBe('GPU');
+    expect(readFileSync(join(dir, 'unit', 'ablate.json'), 'utf8')).toContain('objects.anim');
   });
 });

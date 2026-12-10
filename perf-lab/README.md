@@ -80,6 +80,56 @@ What differs on a queue run, so a number is read correctly:
 - The tool's own preflight is replaced by the queue's quiet gate for the checks only the main PC's Windows session can make (console session, `tasklist.exe`, `Get-NetTCPConnection`): on another PC they cannot run, and the run logs `UNAVAILABLE on this host` for each instead of failing. A reading that does run (idle input, bridge sessions on the JOB's own bridge, `ss` ports, acclient.exe when it can be listed) still skips the run.
 - The character comes from the account the queue gave the job, and the tool creates one named from the account when it has none. Crowd scenarios (`population.spawn`) still refuse unless the page's bridge is loopback, as everywhere.
 
+## Step lists: several tools on one login (perf-steps)
+
+Each tool on its own pays a login, a scenario prep and a restore, and a queue wait before the next one (about 65 s of fixed cost per extra step, measured on the shsk chain). `tools/perf-steps.ts` runs a list of steps as ONE job: one browser session, one login, the scenario prepared once per scenario, the tools run back to back, one restore at the end. Nothing about a measurement changes: every step calls the tool's own on-session entry point (`ablateOnSession`, `twinOnSession`, `shotsOnSession`), the same code its CLI runs, with the same slices and probes. The CLIs are unchanged apart from `--retries` (below).
+
+A step is a tool, a scenario and the tool's own arguments:
+
+```
+[
+  { "tool": "ablate",       "scenario": "drift-hub-wall", "args": ["--ablate", "objects.anim", "--slices", "8"], "estS": 300 },
+  { "tool": "indoor-shots", "scenario": "drift-hub-wall", "args": ["--on", "window.acDebug.setUnreachedObjects(true)", "--off", "window.acDebug.setUnreachedObjects(false)"] },
+  { "tool": "pixel-twin",   "scenario": "drift-hub-wall", "args": ["--frames", "24", "--time-of-day", "0.5"], "id": "twin-noon" }
+]
+```
+
+Tools: `ablate` (perf-ablate), `indoor-shots` (probe-indoor-shots), `pixel-twin` (perf-pixel-twin). `args` is exactly what that CLI takes, minus the flags the runner owns (`--scenario --label --runs-dir --out --attach --preflight-ports --attended`: naming one is a usage error, exit 64). `--step "<tool> <scenario> [args...]"` (repeatable, quotes group words) is the same thing inline. `estS` (optional) is the step's run time estimate: a step that cannot fit before the command's own deadline is not started.
+
+How a step gets its scenario (`steps.json` records the kind and the reason per step):
+- **fresh** (the first step, or after the page was reopened): the step's own tool prepares the scenario with its own goto, byte for byte what it does alone. What it established is kept.
+- **reuse** (the same scenario again): no teleport, no spawn, no 15 s settle. The runner re-applies the scenario's pins (preset with the gfx overrides cleared, tier rows, clock, camera pose, heading), waits for the tier, and ASSERTS: every pin holds and the crowd's position hash is the one the prep left. An assertion that fails turns the step into a re-prep (`reprep`), never a run on a drifted scene.
+- **repin** (the same scene with other pins: a step's `--time-of-day` override): the pins are applied for the new scenario, no teleport.
+- **move** (another scenario): the old crowd is removed, the account is reset (realm 0, `@attackable on`, `@ungod`: the restore's own session body) only when the old scenario left character state that the new one does not set again, then the new step's tool does its own goto (realm switch and teleport are what moves).
+- **reprep**: a combat scenario is never reused (its fight moved the pack); a step that wants the crowd when the last one did not spawn it (or the reverse) re-preps too.
+
+Isolation between steps, before every step after the first:
+- the window size is set to the tool's own (perf-ablate and the pixel twin 1568x775, indoor-shots 1280x800);
+- a step that needs another page URL (an ablation row's base `?param`s, a `--param`) gets a new login, because those are read once at page load;
+- the `acDebug` switch readings (the ablation fingerprint's handles) are compared with the ones taken right after login. A switch a step left set (an `--on`/`--off` expression's last state) is put back and verified by reading the handles again; one that cannot be put back (a patched function) reopens the page. The reopen is the isolation guarantee and is logged (`page REOPENED for isolation`);
+- the pins are re-applied and asserted (above), which also puts the camera pose back;
+- each step writes under `<out>/<label>/<NN>-<id>/` (the runner picks the tool's label and runs dir, so two steps cannot write the same file), and `<out>/<label>/steps.json` (rewritten after every step) holds each step's exit code, duration, prep kind, isolation findings and note.
+
+Failures: a step that fails (a gate refusal, a throw) is recorded and the next one still runs (`--stop-on-fail` stops instead); the session is closed and the crowd removed on every way out. The runner exits with the FIRST non-zero step code, 5 when every step that ran was 0 but some were skipped for the budget, and 64 for a bad step file or a scenario that must run on the local server only. A step the runner did not start is `skipped` in `steps.json`.
+
+Restore: perf-steps does NOT restore the character. Wrap it in `perf-with-restore` once for the whole list: it restores after the last step whatever the steps ended with (the runner always returns, so the restore always gets to run), with the same budget and reserve rules as any single command. Name every scenario of the list with `--crowd` (a scenario that left nothing is skipped by the restore, so naming it is always safe) and give the job one `--scene` flag per place (`perf-scenario.ts scene a b` prints them). `perf-steps plan --steps steps.json` (no browser) prints the step directories and both sets of flags (`--scene-flags` and `--crowd-flags` print just one, for `$(...)`; a session whose guard refuses direct live tools refuses `plan` too, so spell the flags out as below):
+
+```
+SHA=$(git rev-parse HEAD); F=perf-lab/steps/two-scenes.json
+timeout -k 30 2520 sim run --class exclusive $(npx tsx tools/perf-scenario.ts scene drift-hub-wall tent-a1a4-h96) --source commit:$SHA --repo dreamweave-web \
+  --budget 25m --max-wait 15m --label two-scenes --pull runs-out -- \
+  npx tsx tools/perf-with-restore.ts --budget-s 1500 --crowd drift-hub-wall --crowd tent-a1a4-h96 -- \
+  npx tsx tools/perf-steps.ts --steps $F --out runs-out --label two-scenes --budget-s 1500
+```
+
+(`--budget-s` goes to BOTH: perf-with-restore stops the command at budget minus the reserve, and perf-steps will not start a step whose `estS` does not fit before that. `--out runs-out` puts the outputs where `--pull runs-out` fetches them. `perf-lab/steps/` holds the two lists used to smoke-test the runner.)
+
+What a step list does not do: it never reuses a scenario across a combat fight; it does not carry one page across steps that need different page URLs (each such step logs in again, so the saving there is the restore and the queue wait only); and its indoor-shots step runs in the pins' page (`degmul` and `renderAdapt` set, like the pixel twin's session) instead of the bare page the standalone `probe-indoor-shots` opens, so a shots step is not byte-comparable with a standalone shots run taken before this runner.
+
+### The untrusted-heading retry (pixel probes)
+
+A heading (probe-indoor-shots) or sample (perf-pixel-twin) whose positive control could not hide its target proves nothing, and that is often the scene at that moment (nothing on screen for the control to hide), not the capture. Both probes now ask again before they report it untrusted: `--retries N` (default 2, `0` = the old behaviour), one second after the previous attempt. ONLY that one reason retries: a repeat control that differs (the frame was not still), a frame that rendered the world twice and a failed task are reported as they are. The output says what happened: the heading's line shows `attempts N`, each untrusted attempt is logged with its reason, the JSON rows carry `attempts` and `earlierUntrusted`, and the summary line ends with `retries: M of K retried (...), R recovered, U still untrusted`. The measurement itself (the arms, the controls, the thresholds) is unchanged.
+
 ## Spawned crowds (population.spawn)
 
 A scenario can ask the session to create server objects (NPCs) around its position: `population.spawn` is a list of `{ wcid, count, ring: { radiusM, jitterM?, arcDeg? } }` or `{ wcid, offsets: [{ eastM, northM }] }`, with `population.mode` `live`. A ring puts `count` objects `radiusM` +- `jitterM` from the player, spread over `arcDeg` degrees (default 360) centred on the scenario `heading`; the spots are a pure function of the scenario (an index-and-hash jitter, no random draw, never closer than 2 m to each other). `population.expect.byWcid` counts the spawned objects too. The schema version stays 1 (the field is optional).
