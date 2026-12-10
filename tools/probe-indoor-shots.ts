@@ -35,13 +35,13 @@ export const EXIT_UNTRUSTED = 3;
 
 /** The flood rule's phase-2 counters (acDebug.setDungeonCellFlood()) at one instant. */
 export interface FloodCounters { applied: number; hideFrames: number; hideMsTotal: number; hideMsMax: number; hideMsLast: number; litKeptLast: number; hiddenLast: number }
-export interface FloodCost { frames: number; meanMs: number | null; maxMs: number; litKeptLast: number; hiddenLast: number }
-/** What phase 2 cost over a live window: the frames it ran in (frames with lit hidden cells), its mean per such frame, and the worst frame seen so far on the page. */
+export interface FloodCost { frames: number; meanMs: number | null; maxMsSincePageLoad: number; litKeptLast: number; hiddenLast: number }
+/** What phase 2 cost over a live window: the frames it ran in (frames with lit hidden cells), its mean per such frame, and the worst frame since the page loaded (a lifetime maximum, not a window one). */
 export function floodCostBetween(a: FloodCounters, b: FloodCounters): FloodCost {
-  const frames = b.hideFrames - a.hideFrames;
-  return { frames, meanMs: frames > 0 ? (b.hideMsTotal - a.hideMsTotal) / frames : null, maxMs: b.hideMsMax, litKeptLast: b.litKeptLast, hiddenLast: b.hiddenLast };
+  const frames = Math.max(0, b.hideFrames - a.hideFrames);   // a counter that went backwards (the page reloaded inside the window) reads as an empty window
+  return { frames, meanMs: frames > 0 ? (b.hideMsTotal - a.hideMsTotal) / frames : null, maxMsSincePageLoad: b.hideMsMax, litKeptLast: b.litKeptLast, hiddenLast: b.hiddenLast };
 }
-const READ_FLOOD_JS = `(() => { const f = window.acDebug && typeof window.acDebug.setDungeonCellFlood === 'function' ? window.acDebug.setDungeonCellFlood() : null; return f ? { applied: f.applied, hideFrames: f.hideFrames || 0, hideMsTotal: f.hideMsTotal || 0, hideMsMax: f.hideMsMax || 0, hideMsLast: f.hideMsLast || 0, litKeptLast: f.litKeptLast || 0, hiddenLast: f.hiddenLast || 0 } : null; })()`;
+export const READ_FLOOD_JS = `(() => { const f = window.acDebug && typeof window.acDebug.setDungeonCellFlood === 'function' ? window.acDebug.setDungeonCellFlood() : null; return f ? { applied: f.applied, hideFrames: f.hideFrames || 0, hideMsTotal: f.hideMsTotal || 0, hideMsMax: f.hideMsMax || 0, hideMsLast: f.hideMsLast || 0, litKeptLast: f.litKeptLast || 0, hiddenLast: f.hiddenLast || 0 } : null; })()`;
 
 export interface ShotResult {
   ok: boolean; why?: string; w: number; h: number;
@@ -197,7 +197,7 @@ async function run(name: string, headings: number[], onJs: string, offJs: string
     const flood1 = await page.evaluate(READ_FLOOD_JS) as FloodCounters | null;
     if (flood0 && flood1) {
       floodCost = floodCostBetween(flood0, flood1);
-      console.log(`  flood phase 2 over ${LIVE_WINDOW_MS} ms of live frames: ${floodCost.frames} frames with lit hidden cells, mean ${floodCost.meanMs === null ? 'n/a' : floodCost.meanMs.toFixed(4) + ' ms'}, worst ${floodCost.maxMs.toFixed(4)} ms, ${floodCost.litKeptLast} lit cells kept, ${floodCost.hiddenLast} cell groups hidden`);
+      console.log(`  flood phase 2 over ${LIVE_WINDOW_MS} ms of live frames: ${floodCost.frames} frames with lit hidden cells, mean ${floodCost.meanMs === null ? 'n/a' : floodCost.meanMs.toFixed(4) + ' ms'}, worst since page load ${floodCost.maxMsSincePageLoad.toFixed(4)} ms, ${floodCost.litKeptLast} lit cells kept, ${floodCost.hiddenLast} cell groups hidden`);
     }
     const inst = await page.evaluate(INSTALL_TWIN_JS) as { ok: boolean; why?: string };
     if (!inst.ok) { console.error(`[probe-indoor-shots] ${inst.why}`); return EXIT_UNTRUSTED; }
