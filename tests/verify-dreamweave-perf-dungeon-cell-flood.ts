@@ -11,10 +11,14 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { existsSync } from 'node:fs';
 import * as THREE from 'three';
-import { DungeonCellFlood, OncePerFrame, cellDrawnWithFlood, setDungeonCellFloodOverride, trackDungeonCell } from '../packages/renderer/src/dreamweave/perf/dungeonCellFlood.js';
+import { DungeonCellFlood, OncePerFrame, cellDrawnWithFlood, objectFloodCell, playerCellForFlood, setDungeonCellFloodOverride, trackDungeonCell } from '../packages/renderer/src/dreamweave/perf/dungeonCellFlood.js';
 import { HOLD_CAMERA_CELL_FRAMES, UnreachedFlood, createDungeonCameraCell, setUnreachedObjectsOverride } from '../packages/renderer/src/dreamweave/perf/unreachedCells.js';
 import type { CellPortalData } from '../packages/renderer/src/scene/IndoorView.js';
 import { DAT_PATHS, openDat } from './_harness/dat.js';
+import { DegradeLod, INVALID_DID, type DegradeChain } from '../packages/renderer/src/models/DegradeLod.js';
+import { SceneryInstancer } from '../packages/renderer/src/terrain/SceneryInstancer.js';
+import { SceneryInstancePool } from '../packages/renderer/src/terrain/SceneryInstancePool.js';
+import type { GfxObjLOD } from '@ac/dat-parser';
 
 /** The landblock prefix is 0 here: cellPortalGraph offsets portal positions by the cell id's landblock bytes, and the fixture's positions are plain. */
 const LB = 0;
@@ -197,14 +201,16 @@ function stab(g: THREE.Object3D, name: string, lamp: boolean): { obj: THREE.Grou
   return { obj, mesh, light };
 }
 
+/** The two phases as the page runs them: the group pass, then (after the LODs) the lit cells' drawables. */
+function bothPhases(r: Rig, cam: THREE.Camera): void { r.rule.apply(cam); r.rule.hideLitDrawables(); }
+
 describe('DungeonCellFlood: lights in hidden cells', () => {
   it('a hidden cell that carries a lamp keeps its lights and loses its drawables; a hidden cell without lights is hidden as a group; both come back', () => {
     const r = rig();
     const lamp = stab(r.cells.get(LB | D)!, 'lamp', true);        // D: not reached from A facing away, has a lamp
     const plain = stab(r.cells.get(LB | C)!, 'crate', false);     // C: not reached facing away, no light
     const here = stab(r.cells.get(LB | A)!, 'hall', true);        // A: the camera cell, drawn
-    // what the draw receives, per cell root
-    r.rule.apply(cameraIn('away'));
+    bothPhases(r, cameraIn('away'));
     const dDraw = collect(r.cells.get(LB | D)!), cDraw = collect(r.cells.get(LB | C)!), aDraw = collect(r.cells.get(LB | A)!);
     expect(dDraw.lights).toEqual([lamp.light]);   // the lamp still lights what is drawn
     expect(dDraw.meshes).toEqual([]);              // its furniture is not drawn
@@ -219,10 +225,24 @@ describe('DungeonCellFlood: lights in hidden cells', () => {
     expect(collect(r.cells.get(LB | D)!).meshes).toEqual([lamp.mesh]);
   });
 
+  it('apply alone leaves a lamp cell\'s drawables alone (the LODs run before phase 2); hideLitDrawables hides them; without apply it does nothing', () => {
+    const r = rig();
+    const lamp = stab(r.cells.get(LB | D)!, 'lamp', true);
+    r.rule.hideLitDrawables();                        // no apply yet: nothing is lit-hidden
+    expect(lamp.mesh.visible).toBe(true);
+    r.rule.apply(cameraIn('away'));
+    expect(collect(r.cells.get(LB | D)!).meshes).toEqual([lamp.mesh]);
+    r.rule.hideLitDrawables();
+    expect(collect(r.cells.get(LB | D)!).meshes).toEqual([]);
+    r.rule.restore();
+    r.rule.hideLitDrawables();                        // after restore: the list is empty again
+    expect(lamp.mesh.visible).toBe(true);
+  });
+
   it('a lamp cell the PVS already hid stays hidden whole (nothing of it is drawn or lit) and restore leaves it so', () => {
     const r = rig({ pvsHidden: [D] });
     const lamp = stab(r.cells.get(LB | D)!, 'lamp', true);
-    r.rule.apply(cameraIn('away'));
+    bothPhases(r, cameraIn('away'));
     expect(r.cells.get(LB | D)!.visible).toBe(false);
     expect(collect(r.cells.get(LB | D)!)).toEqual({ meshes: [], lights: [] });
     r.rule.restore();
@@ -233,37 +253,21 @@ describe('DungeonCellFlood: lights in hidden cells', () => {
   it('a lamp cell the flood reaches draws everything (mesh and light)', () => {
     const r = rig();
     const lamp = stab(r.cells.get(LB | B)!, 'lamp', true);
-    r.rule.apply(cameraIn('toward'));
+    bothPhases(r, cameraIn('toward'));
     const d = collect(r.cells.get(LB | B)!);
     expect([d.meshes, d.lights]).toEqual([[lamp.mesh], [lamp.light]]);
     r.rule.restore();
   });
 
-  it('a drawable added to a lamp cell after the first frame (a furniture batch) is hidden from the next frame, not drawn', () => {
-    const r = rig();
-    const lamp = stab(r.cells.get(LB | D)!, 'lamp', true);
-    frame(r, cameraIn('away'));
-    const batch = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1)); batch.name = 'batch';
-    r.cells.get(LB | D)!.add(batch);
-    r.rule.apply(cameraIn('away'));
-    expect(collect(r.cells.get(LB | D)!).meshes).toEqual([]);
-    expect(collect(r.cells.get(LB | D)!).lights).toEqual([lamp.light]);
-    r.rule.restore();
-    expect(batch.visible && lamp.mesh.visible).toBe(true);
-  });
-
   it('restores the drawables of a lamp cell when the draw throws, and a drawable the page had hidden stays hidden', () => {
     const r = rig();
     const lamp = stab(r.cells.get(LB | D)!, 'lamp', true);
-    const other = stab(r.cells.get(LB | D)!, 'ghost', false); other.mesh.visible = false; // hidden by something else (a doorway cull tag)
-    expect(() => frame(r, cameraIn('away'), () => { throw new Error('draw'); })).toThrow('draw');
+    const other = stab(r.cells.get(LB | D)!, 'ghost', false); other.mesh.visible = false; // hidden by something else
+    expect(() => r.rule.run(cameraIn('away'), () => { r.rule.hideLitDrawables(); throw new Error('draw'); })).toThrow('draw');
     expect(lamp.mesh.visible).toBe(true);
     expect(other.mesh.visible).toBe(false);
   });
-});
 
-
-describe('DungeonCellFlood: drawable kinds, writes inside the window, the page wiring', () => {
   /** One of each drawable kind under a stab object of a lamp cell, as an emitter / debug line / batch would be. */
   function allKinds(g: THREE.Object3D): { kinds: THREE.Object3D[]; light: THREE.PointLight } {
     const obj = new THREE.Group(); g.add(obj);
@@ -280,7 +284,7 @@ describe('DungeonCellFlood: drawable kinds, writes inside the window, the page w
   it('a hidden lamp cell hides a mesh, a line, points, a sprite and an instanced batch, keeps its light, and restore puts all five back', () => {
     const r = rig();
     const { kinds, light } = allKinds(r.cells.get(LB | D)!);
-    r.rule.apply(cameraIn('away'));
+    bothPhases(r, cameraIn('away'));
     const d = collect(r.cells.get(LB | D)!);
     expect([d.meshes.length, d.lights]).toEqual([0, [light]]);
     for (const k of kinds) expect(k.visible, k.type).toBe(false);
@@ -289,60 +293,162 @@ describe('DungeonCellFlood: drawable kinds, writes inside the window, the page w
     expect(collect(r.cells.get(LB | D)!).meshes.length).toBe(5);
   });
 
-  it('flags written inside the window end as the page left them when the writes agree with the record: a PVS re-hide of a shown group, a re-shown lamp mesh, a re-shown plain group', () => {
-    const r = rig({ pvsHidden: [B] });
-    const lamp = stab(r.cells.get(LB | D)!, 'lamp', true);
-    r.rule.apply(cameraIn('toward'));                  // B shown (the PVS hid it), D's furniture hidden
-    expect(r.cells.get(LB | B)!.visible).toBe(true);
-    r.cells.get(LB | B)!.visible = false;              // the next frame's applyPortalVisibility: hidden again by the PVS
-    lamp.mesh.visible = true;                          // somebody re-showed the lamp's mesh
-    r.rule.restore();
-    expect(r.cells.get(LB | B)!.visible).toBe(false);
-    expect(lamp.mesh.visible).toBe(true);
-    // a hidden plain group the PVS pass re-showed in the meantime stays shown
-    const r2 = rig();
-    r2.rule.apply(cameraIn('away'));
-    expect(r2.cells.get(LB | D)!.visible).toBe(false);
-    r2.cells.get(LB | D)!.visible = true;
-    r2.rule.restore();
-    expect(r2.cells.get(LB | D)!.visible).toBe(true);
-  });
-
-  it('a batch the furniture LOD re-shows after apply is hidden again by reassert, and an empty batch the pool hid is not forced visible by restore', () => {
+  it('a drawable added to a lamp cell, directly or below a stab object, after the first frame is hidden by the next phase 2 (no cache holds it)', () => {
     const r = rig();
     const lamp = stab(r.cells.get(LB | D)!, 'lamp', true);
-    const batch = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), undefined, 8);
-    r.cells.get(LB | D)!.add(batch);
-    r.rule.apply(cameraIn('away'));                    // the first apply sees the batch: child count changed, list rebuilt
-    expect(batch.visible).toBe(false);
-    batch.count = 3; batch.visible = true;             // SceneryInstancePool.publish: count > 0
-    expect(collect(r.cells.get(LB | D)!).meshes).toContain(batch);   // the leak reassert exists to close
-    r.rule.reassert();
+    bothPhases(r, cameraIn('away')); r.rule.restore();
+    const batch = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1)); r.cells.get(LB | D)!.add(batch);   // direct child
+    const deep = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1)); lamp.obj.add(deep);                 // below the stab object: no child count of the group changes
+    bothPhases(r, cameraIn('away'));
     expect(collect(r.cells.get(LB | D)!).meshes).toEqual([]);
     expect(collect(r.cells.get(LB | D)!).lights).toEqual([lamp.light]);
-    batch.count = 0; batch.visible = false;            // publish(mesh, 0)
     r.rule.restore();
-    expect(batch.visible).toBe(false);                 // no empty draw call left behind
-    expect(lamp.mesh.visible).toBe(true);
-    // a batch with instances is restored to visible
-    const r2 = rig();
-    stab(r2.cells.get(LB | D)!, 'lamp', true);
-    const b2 = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), undefined, 8); b2.count = 5;
-    r2.cells.get(LB | D)!.add(b2);
-    r2.rule.apply(cameraIn('away'));
-    r2.rule.restore();
-    expect(b2.visible).toBe(true);
+    expect(batch.visible && deep.visible && lamp.mesh.visible).toBe(true);
   });
 
-  it('reassert does not touch what apply showed (a PVS-hidden cell the flood reaches keeps the LOD\'s flag)', () => {
-    const r = rig({ pvsHidden: [B] });
-    r.rule.apply(cameraIn('toward'));
-    r.cells.get(LB | B)!.visible = true;
-    r.rule.reassert();
-    expect(r.cells.get(LB | B)!.visible).toBe(true);
+  it('a light added as a direct child of a cell cached as unlit is noticed on the very next frame (the child count changed): the group is kept, not hidden whole', () => {
+    const r = rig();
+    const crate = stab(r.cells.get(LB | D)!, 'crate', false);
+    bothPhases(r, cameraIn('away'));
+    expect(r.cells.get(LB | D)!.visible).toBe(false);          // unlit: hidden whole
     r.rule.restore();
+    const lamp = new THREE.PointLight(0xffffff, 1, 10); r.cells.get(LB | D)!.add(lamp);
+    bothPhases(r, cameraIn('away'));
+    expect(r.cells.get(LB | D)!.visible).toBe(true);            // now lit: the group stays, so the lamp stays collected
+    expect(collect(r.cells.get(LB | D)!)).toEqual({ meshes: [], lights: [lamp] });
+    r.rule.restore();
+    expect(crate.mesh.visible).toBe(true);
   });
 
+  it('a lamp added UNDER an existing stab object of a cell cached as unlit is noticed within refreshFrames: the group is then kept visible, not hidden whole', () => {
+    const cells = cellGroups();
+    const hallStab = stab(cells.get(LB | D)!, 'crate', false);
+    const rule = new DungeonCellFlood({ cells: () => cells, reached: () => new Set([A]), active: () => true, playerCell: () => LB | A, refreshFrames: 3 });
+    rule.apply(cameraIn('away')); rule.hideLitDrawables(); rule.restore();
+    expect(cells.get(LB | D)!.visible).toBe(true);
+    const deep = new THREE.PointLight(0xffffff, 1, 10); hallStab.obj.add(deep);   // deeper than the group's direct children: its child count is unchanged
+    let kept = -1;
+    for (let i = 0; i < 40 && kept < 0; i++) {
+      rule.apply(cameraIn('away')); rule.hideLitDrawables();
+      if (cells.get(LB | D)!.visible) kept = i;      // group stays visible = the lamp cell path
+      expect(collect(cells.get(LB | D)!).meshes).toEqual([]);
+      rule.restore();
+    }
+    expect(kept).toBeGreaterThanOrEqual(0);
+    expect(kept).toBeLessThanOrEqual(3 + 32);       // refreshFrames plus the stagger
+  });
+});
+
+describe('DungeonCellFlood: writes by the furniture LODs between the phases', () => {
+  it('a mesh the LOD hid keeps its flag after restore; a holder created inside the window and an unrecorded batch published visible are hidden for the draw and visible again after', () => {
+    const r = rig();
+    const lamp = stab(r.cells.get(LB | D)!, 'lamp', true);
+    const oldLevel = lamp.mesh;
+    const batch = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), undefined, 8); batch.count = 0; batch.visible = false;   // an empty pool batch
+    r.cells.get(LB | D)!.add(batch);
+    r.rule.apply(cameraIn('away'));
+    // the LODs run: level change (DegradeLod.applyLevel / SceneryInstancePool.commit)
+    oldLevel.visible = false;
+    const holder = new THREE.Group(); const lvl1 = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1)); holder.add(lvl1); lamp.obj.add(holder);
+    batch.count = 2; batch.visible = true;
+    r.rule.hideLitDrawables();
+    expect(collect(r.cells.get(LB | D)!).meshes).toEqual([]);             // nothing of the lamp cell is drawn, whatever the LODs wrote
+    expect(collect(r.cells.get(LB | D)!).lights).toEqual([lamp.light]);
+    r.rule.restore();
+    expect(oldLevel.visible).toBe(false);                                 // the LOD's decision stands (P1)
+    expect(holder.visible && lvl1.visible).toBe(true);                    // the new level is drawn from the next frame on (P2)
+    expect(batch.visible && batch.count === 2).toBe(true);                // P3
+  });
+
+  it('an empty batch the pool hid (count 0, visible false) stays hidden after restore', () => {
+    const r = rig();
+    stab(r.cells.get(LB | D)!, 'lamp', true);
+    const batch = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), undefined, 8); batch.count = 0; batch.visible = false;
+    r.cells.get(LB | D)!.add(batch);
+    bothPhases(r, cameraIn('away'));
+    r.rule.restore();
+    expect(batch.visible).toBe(false);
+  });
+
+  // A real DegradeLod and a real SceneryInstancePool write the flags, in the order the page runs them.
+  const lodEntry = (gfxObjId: number, min: number, ideal: number, max: number): GfxObjLOD => ({ gfxObjId, degradeMode: 1, minDist: min, idealDist: ideal, maxDist: max });
+  const PLANT = 0x01000aaa, PLANT_L1 = 0x01000aab;
+  const PLANT_CHAIN: DegradeChain = {
+    infoId: 0x11000aaa,
+    degrades: [lodEntry(PLANT, 0, 10, 20), lodEntry(PLANT_L1, 10, 20, 40), lodEntry(INVALID_DID, 3.4e38, 3.4e38, 3.4e38)],
+    levelIds: [PLANT, PLANT_L1, INVALID_DID],
+    sortCenter: new THREE.Vector3(),
+  };
+  const box = (): THREE.Group => { const g = new THREE.Group(); g.add(new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1))); return g; };
+  const newLod = (): DegradeLod => {
+    const lod = new DegradeLod(null);
+    lod.setPrefs({ degradeDistance: 0, adaptiveDegrade: false, adaptiveDegradeBias: 0 });
+    lod.setChain(PLANT, PLANT_CHAIN);
+    return lod;
+  };
+
+  it('a real DegradeLod level change inside a lamp cell: the level-0 mesh the LOD hid stays hidden, the new level\'s holder (built inside the window) is not drawn and shows afterwards', () => {
+    const r = rig();
+    const lamp = stab(r.cells.get(LB | D)!, 'lamp', true);
+    const scene = new THREE.Scene();
+    const part = new THREE.Group(); const base = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1)); part.add(base);
+    lamp.obj.add(part);
+    scene.add(r.cells.get(LB | D)!);
+    scene.updateMatrixWorld(true);
+    const lod = newLod();
+    expect(lod.attachPart(part, PLANT, () => box(), lamp.obj)).toBe(true);
+    const frame = (viewerX: number): { drawn: THREE.Object3D[]; lights: THREE.Object3D[] } => {
+      let seen = { drawn: [] as THREE.Object3D[], lights: [] as THREE.Object3D[] };
+      r.rule.run(cameraIn('away'), () => {
+        lod.updateParts(new THREE.Vector3(viewerX, 0, 0), scene);
+        r.rule.hideLitDrawables();
+        const c = collect(r.cells.get(LB | D)!); seen = { drawn: c.meshes, lights: c.lights };
+      });
+      return seen;
+    };
+    lamp.obj.position.set(0, 0, 0);
+    expect(frame(-5)).toEqual({ drawn: [], lights: [lamp.light] });     // level 0 (5 m)
+    expect(base.visible).toBe(true);
+    expect(frame(-15)).toEqual({ drawn: [], lights: [lamp.light] });    // level 1 (15 m): the holder is built inside this window
+    const holder = part.children.find((c) => c.name === 'lod_1');
+    expect(holder, 'the level-1 holder exists below the stab object').toBeTruthy();
+    expect(base.visible, 'the LOD hid the level-0 mesh; restore must not bring it back').toBe(false);
+    expect(holder!.visible, 'the new level shows after the frame').toBe(true);
+    // the next frame, still level 1: nothing of the cell is drawn, the flags are the LOD's
+    expect(frame(-15)).toEqual({ drawn: [], lights: [lamp.light] });
+    expect([base.visible, holder!.visible]).toEqual([false, true]);
+    // outside the window the cell shows the LOD's state: the lamp's own mesh and the level-1 holder's mesh, not the level-0 base
+    const shown = collect(r.cells.get(LB | D)!).meshes;
+    expect(shown).toContain(holder!.children[0]);
+    expect(shown).not.toContain(base);
+  });
+
+  it('a real SceneryInstancePool level change inside a lamp cell: the new level\'s batch is not drawn in the frame and is visible afterwards, the old one stays empty and hidden', () => {
+    const r = rig();
+    const lamp = stab(r.cells.get(LB | D)!, 'lamp', true);
+    const group = r.cells.get(LB | D)!;
+    const lod = newLod();
+    const inst = new SceneryInstancer({ createMesh: () => box() }, { loadSetupModel: () => null });
+    const pool = new SceneryInstancePool(inst, 'scn', (m) => group.add(m), (m) => group.remove(m), { lod, landCells: false });
+    pool.updateLod(new THREE.Vector3(10, 0, 0));
+    pool.addBlock(1, [{ objId: PLANT, matrix: new THREE.Matrix4().makeTranslation(15, 0, 0) }]);
+    const frame = (viewerX: number): THREE.Object3D[] => {
+      let drawn: THREE.Object3D[] = [];
+      r.rule.run(cameraIn('away'), () => { pool.updateLod(new THREE.Vector3(viewerX, 0, 0)); r.rule.hideLitDrawables(); drawn = collect(group).meshes; });
+      return drawn;
+    };
+    expect(frame(10)).toEqual([]);                       // 5 m: level 0
+    const levelOf = (): Record<string, number> => Object.fromEntries([...group.children].filter((c) => (c as THREE.InstancedMesh).isInstancedMesh).map((c) => [c.name, (c as THREE.InstancedMesh).visible ? (c as THREE.InstancedMesh).count : -1]));
+    const before = levelOf();
+    expect(Object.values(before).some((n) => n > 0)).toBe(true);
+    expect(frame(0)).toEqual([]);                        // 15 m: level 1 publishes inside the window
+    const after = Object.values(levelOf());
+    expect(after.filter((n) => n > 0).length).toBe(1);   // exactly one batch drawn afterwards: the new level
+    expect(lamp.light!.visible).toBe(true);
+  });
+});
+
+describe('DungeonCellFlood.run', () => {
   it('run applies, calls the draw, and restores even when the draw throws or the flood throws; the error propagates', () => {
     const r = rig();
     const seen: number[][] = [];
@@ -355,27 +461,15 @@ describe('DungeonCellFlood: drawable kinds, writes inside the window, the page w
     expect(() => boom.rule.run(cameraIn('away'), () => undefined)).toThrow('flood');
     expect(visibleIds(boom.cells)).toEqual([A, B, C, D]);
   });
-
-  it('a lamp added UNDER an existing stab object of a cell cached as unlit is noticed within refreshFrames: the group is then kept visible, not hidden whole', () => {
-    const cells = cellGroups();
-    const hallStab = stab(cells.get(LB | D)!, 'crate', false);
-    const rule = new DungeonCellFlood({ cells: () => cells, reached: () => new Set([A]), active: () => true, playerCell: () => LB | A, refreshFrames: 3 });
-    rule.apply(cameraIn('away')); rule.restore();
-    expect(cells.get(LB | D)!.visible).toBe(true);
-    const deep = new THREE.PointLight(0xffffff, 1, 10); hallStab.obj.add(deep);   // deeper than the group's direct children: its child count is unchanged
-    let kept = -1;
-    for (let i = 0; i < 40 && kept < 0; i++) {
-      rule.apply(cameraIn('away'));
-      if (cells.get(LB | D)!.visible) kept = i;      // group stays visible = the lamp cell path
-      expect(collect(cells.get(LB | D)!).meshes).toEqual([]);
-      rule.restore();
-    }
-    expect(kept).toBeGreaterThanOrEqual(0);
-    expect(kept).toBeLessThanOrEqual(3 + 32);       // refreshFrames plus the stagger
-  });
 });
 
 describe('the page wiring helpers', () => {
+  it('playerCellForFlood: the live dungeon cell while in a dungeon, 0 otherwise (a stale id exempts nothing)', () => {
+    expect(playerCellForFlood(true, 0x59500131)).toBe(0x59500131);
+    expect(playerCellForFlood(false, 0x59500131)).toBe(0);
+    expect(objectFloodCell(0x131, playerCellForFlood(false, 0x59500131))).toBe(0x131);   // not in a dungeon: the object keeps its cell
+    expect(objectFloodCell(0x131, playerCellForFlood(true, 0x59500131))).toBe(0);
+  });
   it('cellDrawnWithFlood: a PVS-hidden cell the last flood reached draws; undefined and drawn answers stay', () => {
     expect(cellDrawnWithFlood(false, true)).toBe(true);
     expect(cellDrawnWithFlood(false, false)).toBe(false);

@@ -198,7 +198,7 @@ import { cutoutBatchExact, cutoutBatchOn, cutoutBatchOverride, setCutoutBatchOve
 import {
   offscreenObjectsOn, offscreenObjectsOverride, setOffscreenObjectsOverride,
 } from './dreamweave/perf/offscreenObjects.js';
-import { DungeonCellFlood, OncePerFrame, cellDrawnWithFlood, dungeonCellFloodOn, dungeonCellFloodOverride, objectFloodCell, setDungeonCellFloodOverride, trackDungeonCell } from './dreamweave/perf/dungeonCellFlood.js';
+import { DungeonCellFlood, OncePerFrame, cellDrawnWithFlood, dungeonCellFloodOn, dungeonCellFloodOverride, objectFloodCell, playerCellForFlood, setDungeonCellFloodOverride, trackDungeonCell } from './dreamweave/perf/dungeonCellFlood.js';
 import { UnreachedFlood, createDungeonCameraCell, envCellOf, setUnreachedObjectsOverride, unreachedObjectsOn, unreachedObjectsOverride } from './dreamweave/perf/unreachedCells.js';
 import { offscreenHoldsLight } from './dreamweave/perf/offscreenLightKeep.js';
 import { createOffscreenWiring } from './dreamweave/perf/offscreenWiring.js';
@@ -3575,7 +3575,7 @@ async function main() {
     hooks: { setVisibleQuiet, refreshSubtree },
     floodCells: (cam) => (unreachedObjectsOn() ? floodOncePerFrame(cam) : null),
     // The cell updateInteriorVisibility stamped on the root this frame (ServerObjectManager.ts), before decide runs.
-    cellOf: (root) => objectFloodCell(envCellOf(root), playerInDungeon ? dungeonLandblockId : 0), // the player's own cell is never judged by the flood
+    cellOf: (root) => objectFloodCell(envCellOf(root), playerCellForFlood(playerInDungeon, dungeonLandblockId)), // the player's own cell is never judged by the flood
     holdsLight: offscreenHoldsLight,
     sunShadowsLive,
     shadowPassGate,
@@ -23915,8 +23915,8 @@ async function main() {
     // stream / portal-visibility pass above, so a cell that just reappeared
     // is partitioned on the frame it shows).
     envCellRenderer.updateFurnitureLod(datLightViewerPos);
-    // The furniture LOD may have re-shown a batch of a lamp cell apply() hid (its group stays visible): hide it again for the draw.
-    dungeonCellFlood.reassert();
+    // Phase 2, after the last LOD writer: a lamp cell's drawables (its group stays visible for the lights) are hidden for the draw.
+    dungeonCellFlood.hideLitDrawables();
 
     // GAP.2 / CORE.17.h.g.c.c.b — DAT light budget: rebuild retail's
     // distance-sorted static / dynamic light lists from the player position

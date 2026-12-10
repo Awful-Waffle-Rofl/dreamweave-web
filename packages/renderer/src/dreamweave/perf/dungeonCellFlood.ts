@@ -9,16 +9,18 @@
  * This module is the draw-time rule. Each frame, once the camera is final and before the cell furniture's LOD update, `apply(camera)` sets every streamed cell
  * group's `visible` to "the camera cell's portal flood reached it, or it is the player's own cell" (dreamweave/perf/unreachedCells.ts answers the flood), and
  * `restore()` puts back what it changed right after the world draw. The page runs the pair through `run()` (try / finally), so a throwing frame restores too and no stale
- * record can meet the next frame's DungeonRenderer.applyPortalVisibility (a visible flag is a boolean: a restore that skipped flags "written since" could not tell a stale
- * value from a fresh one, so the guarantee is the finally, not a check). A cell the flood reached but the PVS had hidden is shown for the frame, so the camera's neighbour cells draw.
+ * record can meet the next frame's DungeonRenderer.applyPortalVisibility. A cell the flood reached but the PVS had hidden is shown for the frame, so the camera's neighbour cells draw.
  *
  * Lights: a cell's DAT point lights are children of its stab objects, and three.js collects only the lights under visible ancestors. The light pool
  * (DatLightBudget) is retail's `visible_cell_table` list, which this rule does not change, and a lamp in a cell the camera cannot see still lights the
  * surfaces that are drawn (measured at the Drift hub: hiding such a cell's whole group dimmed the walls beside it by up to 100 of 255). So a cell that
- * carries a light is not hidden as a group: its group stays visible and only its drawables (meshes, lines, points, sprites) are hidden, the lights stay. The furniture LOD
- * update may re-show an instanced batch of such a cell after `apply()`, so the page calls `reassert()` once after it. The drawable list is cached per group and rebuilt
- * when the group's direct child count changes, and at the latest every `refreshFrames` frames (a producer that adds a drawable or a light deeper than the group's direct
- * children, which no code does today, is then picked up within that many frames).
+ * carries a light is not hidden as a group: its group stays visible and its drawables (meshes, lines, points, sprites) are hidden instead, the lights stay.
+ *
+ * Two phases, because the cell furniture is written by LODs inside the frame (DegradeLod.updateParts hides and shows level holders and creates new ones below a stab
+ * object, SceneryInstancePool publishes instanced batches): `apply()` does the group pass before the LOD updates (a hidden unlit group makes the furniture LOD skip
+ * it), and `hideLitDrawables()`, called after the last LOD writer, walks the lit hidden cells' CURRENT subtree and hides what is visible then. What it records is
+ * what the LODs decided, so `restore()` puts back exactly that and no cache of drawables is needed (the walk also sees a holder created this frame). Only the
+ * "does this cell carry a light" answer is cached per group (rebuilt when the group's direct child count changes and at the latest every `refreshFrames` frames).
  *
  * Safe by construction: it changes nothing without a dungeon, with the switch off, without a flood answer (any missing input: the camera cell unknown for longer
  * than its hold, a cell's data not loaded), with an empty answer, or when applying it would leave no streamed cell drawn (a black frame is never the outcome).
@@ -76,6 +78,11 @@ export function objectFloodCell(cell: number, playerCell: number): number {
   return (cell & 0xffff) === (playerCell & 0xffff) ? 0 : cell;
 }
 
+/** The player's cell as the flood's object rule sees it: the live dungeon cell while in a dungeon, 0 otherwise (a stale id from a past visit must not exempt anything). */
+export function playerCellForFlood(inDungeon: boolean, dungeonCellId: number): number {
+  return inDungeon ? dungeonCellId : 0;
+}
+
 /** A value computed at most once per tick: the flood answer is shared by two consumers within a frame, and its retry / hold counters count frames, not calls. */
 export class OncePerFrame<T> {
   private tickNo = 0;
@@ -89,9 +96,9 @@ export class OncePerFrame<T> {
   }
 }
 
-/** The drawables of a cell group and whether it carries a light; valid while the group's direct child count is `n` and until frame `until`. */
-interface CellParts { n: number; until: number; hasLight: boolean; drawables: THREE.Object3D[] }
-type Flagged = THREE.Object3D & { isMesh?: boolean; isLine?: boolean; isPoints?: boolean; isSprite?: boolean; isLight?: boolean; isInstancedMesh?: boolean; count?: number };
+/** Whether a cell group carries a light; valid while the group's direct child count is `n` and until frame `until`. */
+interface CellParts { n: number; until: number; hasLight: boolean }
+type Flagged = THREE.Object3D & { isMesh?: boolean; isLine?: boolean; isPoints?: boolean; isSprite?: boolean; isLight?: boolean; };
 
 export class DungeonCellFlood {
   /** Counters since the page loaded (acDebug.setDungeonCellFlood). `hiddenLast` / `shownLast`: the last applied frame. */
@@ -110,6 +117,9 @@ export class DungeonCellFlood {
   private readonly objs: (THREE.Object3D | null)[] = [];
   private readonly was: boolean[] = [];
   private count = 0;
+  /** The lit hidden groups of this frame, waiting for `hideLitDrawables` (reused array, `litCount` in use). */
+  private readonly litGroups: (THREE.Object3D | null)[] = [];
+  private litCount = 0;
   private frames = 0;
   private lastReachedSet: ReadonlySet<number> | null = null;
   private lastReachedValid = false;
@@ -130,23 +140,18 @@ export class DungeonCellFlood {
     this.objs[this.count] = o; this.was[this.count] = was; this.count++;
   }
 
-  /** The group's drawables and whether it holds a light: rebuilt when its direct child count changed (a furniture pool adds and removes batches there) or the entry expired. */
-  private partsOf(g: THREE.Object3D, idx: number): CellParts {
+  /** Whether the group holds a light: rebuilt when its direct child count changed (a furniture pool adds and removes batches there) or the entry expired. */
+  private carriesLight(g: THREE.Object3D, idx: number): boolean {
     let p = this.parts.get(g);
-    if (p && p.n === g.children.length && this.frames < p.until) return p;
+    if (p && p.n === g.children.length && this.frames < p.until) return p.hasLight;
     const refresh = Math.max(1, this.d.refreshFrames ?? DEFAULT_REFRESH_FRAMES);
-    if (!p) { p = { n: 0, until: 0, hasLight: false, drawables: [] }; this.parts.set(g, p); }
+    if (!p) { p = { n: 0, until: 0, hasLight: false }; this.parts.set(g, p); }
     p.n = g.children.length;
     p.until = this.frames + refresh + (idx % 32);
     p.hasLight = false;
-    p.drawables.length = 0;
     const out = p;
-    g.traverse((o) => {
-      const f = o as Flagged;
-      if (f.isLight) out.hasLight = true;
-      else if (f.isMesh || f.isLine || f.isPoints || f.isSprite) out.drawables.push(o);
-    });
-    return p;
+    g.traverse((o) => { if ((o as Flagged).isLight) out.hasLight = true; });
+    return p.hasLight;
   }
 
   private readonly countWanted = (_g: THREE.Object3D, id: number): void => {
@@ -161,11 +166,9 @@ export class DungeonCellFlood {
       return;
     }
     if (!g.visible) return;
-    const parts = this.partsOf(g, idx);
-    if (parts.hasLight) {
-      // The lamps keep lighting what is drawn: only the drawables go.
-      const ds = parts.drawables;
-      for (let i = 0; i < ds.length; i++) { const d = ds[i]; if (d.visible) { this.record(d, true); d.visible = false; } }
+    if (this.carriesLight(g, idx)) {
+      // The lamps keep lighting what is drawn: the group stays visible and `hideLitDrawables` hides its drawables after the LODs ran.
+      this.litGroups[this.litCount++] = g;
       this.lit++;
     } else {
       this.record(g, true);
@@ -206,27 +209,34 @@ export class DungeonCellFlood {
   }
 
   /**
-   * Hides again what a writer inside the window re-showed: the cell furniture's LOD update publishes an instanced batch's visibility (`count > 0`) after `apply`, and a
-   * lamp cell's group stays visible, so a batch `apply` hid could be drawn again. Call once after that update and before the draw.
+   * Phase 2: hides the drawables of the lit hidden cells. Call once after the last writer of the furniture's `visible` flags (DegradeLod.updateParts, the pool LODs,
+   * `updateFurnitureLod`) and before the draw. It walks each cell's current subtree, hides every drawable that is visible NOW and records it, so `restore()` writes back
+   * what the LODs decided: a level the LOD hid stays hidden, a holder created this frame is hidden for the draw and visible again afterwards. A subtree hidden at its
+   * root is not entered (nothing below it draws).
    */
-  reassert(): void {
-    for (let i = 0; i < this.count; i++) {
-      if (!this.was[i]) continue; // an entry apply SHOWED stays as the LOD left it
-      const o = this.objs[i]!;
-      if (o.visible) o.visible = false;
+  hideLitDrawables(): void {
+    for (let i = 0; i < this.litCount; i++) this.hideUnder(this.litGroups[i]!);
+  }
+
+  private hideUnder(o: THREE.Object3D): void {
+    const cs = o.children;
+    for (let i = 0; i < cs.length; i++) {
+      const c = cs[i];
+      if (!c.visible) continue;
+      const f = c as Flagged;
+      if (f.isMesh || f.isLine || f.isPoints || f.isSprite) { this.record(c, true); c.visible = false; }
+      else if (!f.isLight) this.hideUnder(c);
     }
   }
 
-  /** Puts back what `apply` changed (also what a throwing draw left), except an empty instanced batch the pool hid on purpose. Safe to call twice. */
+  /** Puts back what `apply` and `hideLitDrawables` changed (also what a throwing draw left). Safe to call twice. */
   restore(): void {
     for (let i = 0; i < this.count; i++) {
-      const o = this.objs[i]!;
-      const was = this.was[i];
+      this.objs[i]!.visible = this.was[i];
       this.objs[i] = null;
-      const f = o as Flagged;
-      if (was && f.isInstancedMesh && f.count === 0) continue; // an empty batch the pool hid on purpose stays hidden (no empty draw call)
-      o.visible = was;
     }
     this.count = 0;
+    for (let i = 0; i < this.litCount; i++) this.litGroups[i] = null;
+    this.litCount = 0;
   }
 }
