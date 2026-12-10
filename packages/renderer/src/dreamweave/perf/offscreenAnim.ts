@@ -114,6 +114,8 @@ export function readOffscreenAnimStats(): typeof offscreenAnimStats & { hz: numb
 export interface AnimThrottle {
   /** Seconds of skipped frames not yet stepped. */
   acc: number;
+  /** The mesh this record was last registered for (a rebuilt appearance is a new mesh: it registers again). */
+  mesh: object | null;
 }
 
 /**

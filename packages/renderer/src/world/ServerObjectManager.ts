@@ -3441,9 +3441,12 @@ export class ServerObjectManager {
       const owed = obj.animThrottle;
       const eligible = this.offscreenAnimThrottled(obj);
       if (eligible || (owed !== undefined && owed.acc > 0)) {
-        const rec = owed ?? (obj.animThrottle = { acc: 0 });
+        const rec = owed ?? (obj.animThrottle = { acc: 0, mesh: null });
         dt = throttleStep(rec, deltaTime, offHz, eligible);
-        if (eligible) { offThrottled++; this.throttledMeshes.set(obj.mesh, obj); }
+        if (eligible) {
+          offThrottled++;
+          if (rec.mesh !== obj.mesh) { rec.mesh = obj.mesh; this.throttledMeshes.set(obj.mesh, obj); }
+        }
         if (dt === 0) { offscreenAnimStats.skipped++; stepped.add(obj.guid); continue; }
         if (eligible) offscreenAnimStats.steps++;
       }

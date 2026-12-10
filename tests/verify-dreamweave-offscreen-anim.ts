@@ -71,7 +71,7 @@ describe('parseOffscreenAnimHzParam - the switch', () => {
 describe('throttleStep - the carried time', () => {
   it('cadence at 60 fps: 30 Hz steps every second frame, 15 every fourth, 10 every sixth, 5 every twelfth', () => {
     for (const [hz, every] of [[30, 2], [15, 4], [10, 6], [5, 12]] as const) {
-      const rec = { acc: 0 };
+      const rec = { acc: 0, mesh: null };
       const steps: number[] = [];
       for (let f = 1; f <= 120; f++) if (throttleStep(rec, DT, hz, true) > 0) steps.push(f);
       expect(steps.length, `${hz} Hz`).toBe(120 / every);
@@ -80,12 +80,12 @@ describe('throttleStep - the carried time', () => {
   });
   it('a rate at or above the frame rate, and the off value, step every frame', () => {
     for (const hz of [0, 60, 144]) {
-      const rec = { acc: 0 };
+      const rec = { acc: 0, mesh: null };
       for (let f = 0; f < 10; f++) expect(throttleStep(rec, DT, hz, true), `${hz}`).toBeCloseTo(DT, 12);
     }
   });
   it('not throttled: every frame steps, and carries whatever was owed', () => {
-    const rec = { acc: 0 };
+    const rec = { acc: 0, mesh: null };
     expect(throttleStep(rec, DT, 5, true)).toBe(0);
     expect(throttleStep(rec, DT, 5, true)).toBe(0);
     expect(throttleStep(rec, DT, 5, false)).toBeCloseTo(3 * DT, 12);
@@ -96,7 +96,7 @@ describe('throttleStep - the carried time', () => {
     let seed = 20261210;
     const rnd = (): number => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; };
     for (const hz of [30, 15, 10, 5, 2]) {
-      const rec = { acc: 0 };
+      const rec = { acc: 0, mesh: null };
       let framesTotal = 0, stepsTotal = 0;
       for (let f = 0; f < 3000; f++) {
         const dt = 0.004 + rnd() * 0.05; // 4 - 54 ms frames: a jittery frame rate
@@ -107,7 +107,7 @@ describe('throttleStep - the carried time', () => {
     }
   });
   it('no step is longer than a rate\'s interval plus a frame, so it stays inside the 0.2 s max quantum at 5 Hz and above', () => {
-    const rec = { acc: 0 };
+    const rec = { acc: 0, mesh: null };
     let longest = 0;
     for (let f = 0; f < 2000; f++) longest = Math.max(longest, throttleStep(rec, DT, 5, true));
     expect(longest).toBeLessThanOrEqual(0.2 + DT);
