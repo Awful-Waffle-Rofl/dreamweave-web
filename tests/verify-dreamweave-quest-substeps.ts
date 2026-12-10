@@ -14,7 +14,7 @@ import { QUESTS_PINS_ROOT_ID, QuestsPinsPanel, type QuestsPinsInput } from '../p
 import { QuestDirections, buildLegBox } from '../packages/renderer/src/dreamweave/quests/questDirections.js';
 import { QuestPinWatch, currentSubIndexOfState } from '../packages/renderer/src/dreamweave/quests/questPin.js';
 import { buildTrackerView } from '../packages/renderer/src/dreamweave/quests/questTrackerPanelModel.js';
-import { DEFAULT_QP_UI } from '../packages/renderer/src/dreamweave/quests/questsPinsModel.js';
+import { DEFAULT_QP_UI, buildStepsView, visibleSteps } from '../packages/renderer/src/dreamweave/quests/questsPinsModel.js';
 import { subStepPage, type TrackerQuest, type TrackerStep, type TrackerSubSteps } from '../packages/renderer/src/dreamweave/quests/questTracker.js';
 import type { TrackerState } from '../packages/renderer/src/dreamweave/quests/questTrackerStore.js';
 
@@ -161,6 +161,26 @@ describe('sub-steps in the Quests & Pins window', () => {
     q('.dwqp-sub[data-sub="1"] .dwqp-step-btn')[0]!.click();
     expect(sent).toEqual([[0x0202, QID]]);
     expect(subStepPage(2, 1)).toBe(0x0202);
+  });
+});
+
+describe('sub-step labels and a wrapped step with no current sub-step', () => {
+  it('a 27th sub-row is labelled 3aa, after 3z', () => {
+    const steps = Array.from({ length: 27 }, (_, i) => step({ text: `Sub ${i}` }));
+    const view = buildTrackerView(wrapped({ ...SUB, currentSub: 26, steps }), false, 0);
+    const subs = visibleSteps(view, buildStepsView(view, true), true).filter((v) => v.sub);
+    expect(subs).toHaveLength(27);
+    expect(subs[25]!.sub!.label).toBe('3z');
+    expect(subs[26]!.sub!.label).toBe('3aa');
+  });
+
+  it('collapsed with no current sub-step shows only the wrapper step, and the Directions button stays on it', async () => {
+    const { redraw, q } = await make(false);
+    redraw(wrapped({ ...SUB, currentSub: null, steps: [step({ text: 'A' }), step({ text: 'B' }), step({ text: 'C' })] }));
+    expect(q('.dwqp-step').map(rowKey)).toEqual(['2']);
+    const btns = q('[data-directions]');
+    expect(btns).toHaveLength(1);
+    expect(btns[0]!.closest('.dwqp-step')?.getAttribute('data-step')).toBe('2');
   });
 });
 
