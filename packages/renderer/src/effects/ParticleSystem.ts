@@ -711,7 +711,6 @@ export class ParticleSystem {
    *    grow, last emit time/offset move), then StopEmitter.
    */
   private updateDegradedOut(deltaTime: number): void {
-    const info = this.emitterInfo;
     this.drawRoot.visible = false;
     // FX.relog-leak — the parent is gone: retail destroyed this emitter with
     // its object (~CPhysicsObj → ParticleManager), and the live particles we
@@ -724,7 +723,7 @@ export class ParticleSystem {
       this.particles.length = 0;
       return;
     }
-    if (info.totalParticles <= 0 && info.totalSeconds <= 0) {
+    if (this.isPersistent()) {
       for (const p of this.particles) p.birth += deltaTime;
       return;
     }
@@ -1105,7 +1104,7 @@ export class ParticleSystem {
   /**
    * CPhysicsObj::ShouldDrawParticles @ 0050fe60, as the reason it says no (null = draw): the particle object's viewer distance (its land
    * cell's 2-D distance beyond MAX_CELL_2D_DEGRADE_DISTANCE outdoors) must be within the emitter's degrade distance ('distance'), AND its
-   * cell must be in view ('view': CLandCell::IsInView @ 00532cb0, dreamweave/perf/particleCull.ts). Always null without a view.
+   * cell must be in view ('view': CLandCell::IsInView @ 00532cb0, dreamweave/perf/particleCull.ts; persistent emitters only). Always null without a view.
    */
   private freezeReason(): 'distance' | 'view' | null {
     const viewer = this.viewerInSystem();
@@ -1115,7 +1114,14 @@ export class ParticleSystem {
     const cellDist = landCell ? landCellViewerDistance(emitter, viewer, ParticleSystem.tmpHeadingSrc) : 0;
     const cyPt = cellDist > MAX_CELL_2D_DEGRADE_DISTANCE ? cellDist : emitter.distanceTo(viewer);
     if (cyPt > this.maxDegradeDistance) return 'distance';
-    return landCell && !this.parentCellInView() ? 'view' : null;
+    // Only a persistent emitter freezes for the view: a bounded one (spell hit, sparkle) keeps being created, so turning around within its
+    // lifespan still shows it (particleCull.ts, the retail deviation). The distance half above is retail's, for both kinds.
+    return landCell && this.isPersistent() && !this.parentCellInView() ? 'view' : null;
+  }
+
+  /** No time or count bound: the emitter lives until its owner stops it (UpdateParticles' freeze case, as against the bounded ageing case). */
+  private isPersistent(): boolean {
+    return this.emitterInfo.totalParticles <= 0 && this.emitterInfo.totalSeconds <= 0;
   }
 
   /**

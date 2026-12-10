@@ -20,12 +20,17 @@
  *    emitter stops drawing (SetNoDraw) and freezes, which ParticleSystem.updateDegradedOut already ports for the distance half.
  *    An attached emitter gets its cell from its parent: CPhysicsObj::set_parent @ 00515b50 calls change_cell(this, parent->cell),
  *    and the parent's later moves carry the child along (UpdateChild + recalc_cross_cells), so the emitter's cell IS its parent's.
- *    This port tests the parent's 24 m land cell (a box from CELL_BELOW_M under to CELL_ABOVE_M over the parent) against the
- *    camera frustum, grown by IN_VIEW_SLACK_M, each frame in ParticleSystem.freezeReason.
+ *    This port tests the parent's 24 m land cell (a box from CELL_BELOW_M under to CELL_ABOVE_M over the parent, sized from the
+ *    DAT's tallest block, MAX_BLOCK_Z_RANGE_M) against the camera frustum, grown by IN_VIEW_SLACK_M, each frame in ParticleSystem.freezeReason.
+ *
+ *    ONLY PERSISTENT emitters freeze for the view (no total-seconds or total-particles bound). Retail freezes every emitter whose cell is
+ *    out of view and, for a bounded one (a spell hit, a quest sparkle), counts the emission without making the particle; this port keeps
+ *    creating a bounded emitter's particles, so turning around within the effect's lifespan still shows it (the owner's rule: no visible
+ *    change). Bounded effects are short-lived and the draw-time cull already skips their draws. The distance half is unchanged.
  *
  *    Differences from retail, each on the side of drawing MORE (so never a visible change): retail clips the cell prism (the
  *    landblock's own height range) against the portal views the frame is built from; this tests the camera frustum alone, which
- *    includes everything a portal view could show. The slack covers the one frame between the check and the draw (retail also
+ *    includes everything a portal view could show, and a bounded emitter is never frozen for the view. The slack covers the one frame between the check and the draw (retail also
  *    reads the previous frame's in_view).
  */
 import * as THREE from 'three';
@@ -56,9 +61,19 @@ export const particleCullStats = { bounded: 0, frozenView: 0, frozenDistance: 0,
 
 /** LandDefs square_length: the outdoor cell edge (m), the same constant as models/DegradeLod.ts LAND_CELL_SIZE (kept here so this module is a leaf). */
 export const LAND_CELL_M = 24;
-/** The cell box reaches this far under and over the parent's origin (m): at least the retail block's own height range for any terrain a creature stands on. */
-export const CELL_BELOW_M = 40;
-export const CELL_ABOVE_M = 60;
+/**
+ * The largest (max z - min z) over every outdoor landblock of the cell DAT (m), measured by tools/probe-block-z-range.ts over all 65025 blocks:
+ * 416.0 m (block 0x106ffff, z 0..416; the whole DAT spans z 0..670; 7461 blocks are taller than 100 m, 20692 taller than 40 m).
+ * Retail clips each cell prism over its own block's [min_zval, max_zval] (LScape::landcell_check @ 005050a0 hands both to Render::block_check);
+ * this port does not read block heights, so its box must cover the tallest block.
+ */
+export const MAX_BLOCK_Z_RANGE_M = 416;
+/**
+ * The cell box reaches this far under and over the parent's origin (m). A parent stands inside its block's z range, so a box MAX_BLOCK_Z_RANGE_M
+ * (plus 4 m of margin) either way holds the retail prism for any block (the old 40 / 60 m did not: half the DAT's blocks are taller than 40 m).
+ */
+export const CELL_BELOW_M = MAX_BLOCK_Z_RANGE_M + 4;
+export const CELL_ABOVE_M = CELL_BELOW_M;
 /** Every frustum plane is moved out by this much (m) for the in-view test: one frame of a fast camera turn at a long range. */
 export const IN_VIEW_SLACK_M = 4;
 
