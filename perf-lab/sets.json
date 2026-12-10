@@ -84,6 +84,23 @@
       "ml-density-100-combat-r113",
       "ml-density-100-combat-r114",
       "ml-density-100-combat-r115"
+    ],
+    "realm-scenes": [
+      "crowd-npcs-realm",
+      "autoplay-fight-realm",
+      "crowd-exc-n20-realm",
+      "crowd-exc-n40-realm",
+      "crowd-ml-n20-day-realm",
+      "crowd-ml-n20-night-realm",
+      "crowd-ml-n40-day-realm",
+      "crowd-ml-n40-night-realm",
+      "ml-fight-replay-realm",
+      "ml-fight-replay-combat-realm",
+      "ml-fight-replay-x2-realm",
+      "ml-fight-replay-x2-combat-realm"
+    ],
+    "realm-scenes-setup": [
+      "realm-reload"
     ]
   }
 }
