@@ -1825,6 +1825,9 @@ export const SHADOW_ROW_NAMES: readonly string[] = SHADOW_ROWS.map((a) => a.name
 // (scene/IndoorView.ts floodIndoorView: portals on screen, clipped to the view so far). The "unreached" rows act on what the flood does not reach, which is the
 // set a retail-style cull would drop; they refuse (throw at apply) outside a dungeon or before portal data is loaded. The set is taken at apply and
 // stays for the slice (the camera stands still in these scenarios). They are measurements of a saving, never shipping code.
+// NOTE: once the default-on `unreachedobjects` fix (perf/indoor-unreached-hide) is in the base, the game already hides these objects and emitters for the draw, so
+// `objects.unreached.hidden` and `particles.unreached.hidden` read about 0 on it: they measure a base WITHOUT the fix. To price the fix itself, run the base with
+// `?unreachedobjects=0` (or use that PR's `unreachedobjects` row, which turns it off). The anim and update rows are not covered by the fix and stay meaningful.
 
 /** Page prelude shared by the unreached rows: `flood`, `low`, `objCell`, `inFrustum` and the helpers that list the unreached objects and emitters. */
 const UNREACHED_PRELUDE = `
