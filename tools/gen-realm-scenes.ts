@@ -95,10 +95,10 @@ export interface CliDeps {
 
 export const realCliDeps = (): CliDeps => ({
   readConfig: () => readWorldDbConfig(process.env),
-  makeRunner: (cfg) => deps.makeRunner(cfg),
+  makeRunner: (cfg) => mysqlRunner(cfg),
   env: process.env,
-  log: (l) => deps.log(l),
-  err: (l) => deps.err(l),
+  log: (l) => console.log(l),
+  err: (l) => console.error(l),
   writeFile: (p, text) => writeFileSync(p, text),
   mkdirp: (d) => { mkdirSync(d, { recursive: true }); },
 });

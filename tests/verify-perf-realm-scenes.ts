@@ -2,11 +2,11 @@
  * perf-lab realm-baked scenarios (tools/lib/realm-scenes.ts plan and SQL, tools/lib/realm-scenes-db.ts apply, tools/gen-realm-scenes.ts, tools/lib/perf-terrain.ts, the twelve
  * perf-lab/scenarios/*-realm.json files). No browser, no server, no database: the apply is driven against a fake `mysql` runner and a fake spawn.
  */
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { DEFAULT_SQL_OUT, SHIPPING_CONTENT_DIRS, bakedFiles, plansFrom, runCli, sqlOutProblem, tableLines, type CliDeps } from '../tools/gen-realm-scenes.ts';
+import { DEFAULT_SQL_OUT, SHIPPING_CONTENT_DIRS, bakedFiles, plansFrom, realCliDeps, runCli, sqlOutProblem, tableLines, type CliDeps } from '../tools/gen-realm-scenes.ts';
 import {
   CREATURE_WEENIE_TYPE, GUID_BLOCK_OFFSET, GUID_BLOCK_SIZE, REALM_RANGE, REALM_SCENES, STATEFUL_WEENIE_TYPES, allGuids, bakeSpots, bakedName, bakedScenario, bandBase, guidBlockEnd, guidBlockStart, guidProblems,
   guidsInRanges, isStatefulWeenieType, parseGuidRegistryRow, planRealms, realmCopy, realmSql, tableProblems, type RealmSceneDef,
@@ -630,5 +630,23 @@ describe('the command line (what a real invocation does, with the database and t
     expect(r.written.map((w) => w.path.split('/').pop())).toEqual(REALM_SCENES.map((d) => `${bakedName(d.source)}.json`));
     const files = bakedFiles();
     for (const w of r.written) expect(w.text).toBe(files.get(w.path.split('/').pop()!.replace(/\.json$/, '')));
+  });
+  it('the real dependencies are the console, the process environment, the file system and the mysql runner (the fakes above never touch them)', () => {
+    const d = realCliDeps();
+    expect(d.env).toBe(process.env);
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {}), err = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      d.log('out line'); d.err('err line');
+      expect(log).toHaveBeenCalledWith('out line');
+      expect(err).toHaveBeenCalledWith('err line');
+    } finally { log.mockRestore(); err.mockRestore(); }
+    const dir = mkdtempSync(join(tmpdir(), 'rs-real-'));
+    try {
+      d.mkdirp(join(dir, 'a', 'b'));
+      d.writeFile(join(dir, 'a', 'b', 'x.sql'), 'SELECT 1;');
+      expect(readFileSync(join(dir, 'a', 'b', 'x.sql'), 'utf8')).toBe('SELECT 1;');
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+    expect(typeof d.makeRunner(worldDbConfigFrom(CFG('127.0.0.1', 'ace_world'), 'cfg'))).toBe('function');
+    expect(typeof d.readConfig).toBe('function'); // not called: it would read this machine's own Config.js
   });
 });
