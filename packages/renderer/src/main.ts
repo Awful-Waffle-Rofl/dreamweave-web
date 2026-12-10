@@ -191,6 +191,7 @@ import { setOverlayArrayMaxLayers } from './terrain/OverlayArrayMerge.js';
 import { applyOpaqueProgramSort, setOpaqueProgramSort, opaqueProgramSortOn } from './dreamweave/perf/opaqueProgramSort.js';
 import { installActivityGate } from './dreamweave/perf/activityGate.js';
 import { animLodDistance, animLodOverride, installAnimLodExempt, readAnimLodStats, setAnimLodOverride } from './dreamweave/perf/animLod.js';
+import { readOffscreenAnimStats, setOffscreenAnimHzOverride } from './dreamweave/perf/offscreenAnim.js';
 import { installObjectBatch, objectBatchOn, type ObjectBatchRegistry } from './dreamweave/perf/objectBatch/index.js';
 import { creatureWalkOn, creatureWalkOverride, creatureWalkStats, setCreatureWalkOverride } from './dreamweave/perf/creatureWalk.js';
 import { lodFastOn, lodFastOverride, lodFastStats, setLodFastOverride } from './dreamweave/perf/lodFast.js';
@@ -3545,6 +3546,7 @@ async function main() {
     excluded: (root) => root === playerModel,
     hooks: { setVisibleQuiet, refreshSubtree },
     holdsLight: offscreenHoldsLight,
+    onWake: (root) => serverObjectManager?.flushThrottledAnimation(root),
     sunShadowsLive,
     shadowPassGate,
     nearCasterRecord,
@@ -18460,6 +18462,17 @@ async function main() {
       setAnimLod: (m?: number | null) => {
         if (m !== undefined) setAnimLodOverride(m);
         return { override: animLodOverride(), ...readAnimLodStats() };
+      },
+      /**
+       * DreamWeave perf - A/B: the off-screen animation step rate (dreamweave/perf/offscreenAnim.ts; `?offscreenanimhz=<n>` is the page
+       * setting, 0 / off steps every frame). A number sets the rate live (Hz; 0 = every frame), null hands it back to the page, no argument
+       * reports only. `throttled` is the last frame's gauge of off-screen creatures on the throttle; `skipped` (frames a throttled creature
+       * did not step), `steps` (steps it took) and `flushes` (owed steps taken at a wake or before a server motion) count since the last
+       * report (the perf-lab `anim.offscreen.*` controls read `skipped` per frame).
+       */
+      setOffscreenAnimHz: (hz?: number | null) => {
+        if (hz !== undefined) setOffscreenAnimHzOverride(hz);
+        return readOffscreenAnimStats();
       },
       /** The distance of every animated creature and looping static from the player, with the freeze and engaged flags (the perf-lab anim-lod census). */
       animLodCensus: () => {

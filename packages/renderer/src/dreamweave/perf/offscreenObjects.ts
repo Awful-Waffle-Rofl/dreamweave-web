@@ -15,12 +15,14 @@
  *     pre-draw walk meets none of its parts (its instances are hidden, never drawn at a stale pose);
  *   - DegradeLod.updateParts leaves its parts at their last level (it reads isOffscreenSuppressed like its draw gate);
  *   - picking skips it (a ray through the screen cannot meet geometry outside the frustum; its part matrices are stale).
- * The animation is NOT skipped: hooks, sounds, emitter spawns and root motion need the sequence, and every local
+ * The animation is NOT skipped here (offscreenAnim.ts, `?offscreenanimhz=`, caps its step rate on top of this verdict, with the skipped
+ * time carried): hooks, sounds, emitter spawns and root motion need the sequence, and every local
  * transform staying current keeps getWorldPosition / updateWorldMatrix(true, ...) exact for the readers that compose
  * from locals (held-item range checks, emitter anchors, beam and missile ends, nametags, combat text).
  *
- * Catch-up: the frame an object stops being suppressed (`wake`), its subtree is brought up to date at once (a forced
- * update, which also clears the hidden-subtree skip's stale mark) before DegradeLod or anything else reads it.
+ * Catch-up: the frame an object stops being suppressed (`wake`), `onWake` runs first (offscreenAnim.ts: an off-screen creature steps at
+ * a capped rate and takes the step it owes there), then its subtree is brought up to date at once (a forced update, which also clears
+ * the hidden-subtree skip's stale mark) before DegradeLod or anything else reads it.
  *
  * Reach while suppressed: a suppressed root is measured again too (its turn every REMEASURE_FRAMES, at most
  * SUPPRESSED_MEASURE_BUDGET such roots per decide, out of the same MEASURE_BUDGET), without waking it. A pose or held item
@@ -141,6 +143,12 @@ export interface OffscreenOptions {
   holdsLight?: (root: THREE.Object3D) => boolean;
   /** Whether the shadow pass's safety net (`shadowPass`, through live.ts nearCasterHook) is still installed; false turns the feature off (`fail`). */
   shadowNetLive?: () => boolean;
+  /**
+   * A suppressed root is being woken (it is about to be drawn): called after it is shown and before its subtree is refreshed, so the owner
+   * can bring the root's animation up to date first (offscreenAnim.ts: an off-screen creature steps at a lower rate and owes the time it skipped).
+   * A throw is logged and ignored: the wake itself must finish.
+   */
+  onWake?: (root: THREE.Object3D) => void;
 }
 
 interface RootState {
@@ -454,6 +462,9 @@ export class OffscreenObjects {
     root[SUPPRESSED] = false;
     const h = this.hidden.indexOf(root);
     if (h >= 0) { this.hidden.splice(h, 1); root[HIDDEN] = false; this.hooks.setVisibleQuiet(root, true); }
+    if (this.opts.onWake) {
+      try { this.opts.onWake(root); } catch (err) { console.error('[dw] offscreen objects: onWake failed', err); }
+    }
     this.hooks.refreshSubtree(root);
     this.stats.woken++;
   }

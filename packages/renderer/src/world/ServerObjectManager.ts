@@ -40,6 +40,7 @@ import { physicsActive } from '../dreamweave/perf/activityGate.js';
 import { animLodDistance, animLodDisplaced, animLodEngaged, animLodMoving, newMoveAnchor, type MoveAnchor, type EngagedSignals, animLodFrozen, animLodStats, ANIM_LOD_ENGAGED_HOLD_S, freezePoseNodes, thawPoseNodes } from '../dreamweave/perf/animLod.js';
 import { ownObjectWalk } from '../dreamweave/perf/creatureWalk.js';
 import { isOffscreenSuppressed } from '../dreamweave/perf/offscreenObjects.js';
+import { offscreenAnimEligible, offscreenAnimHz, offscreenAnimStats, throttleStep, type AnimThrottle, type ThrottleSignals } from '../dreamweave/perf/offscreenAnim.js';
 import { enableProxyLayer, proxyLayerInUse } from '../dreamweave/perf/objectBatch/proxyLayer.js';
 import { setPartHost, type PartHost } from '../models/ElidedParts.js';
 import type { DatDatabase } from '@ac/dat-parser/DatDatabase.js';
@@ -359,6 +360,8 @@ export interface ServerObject {
   moveTo?: MoveToManager;
   /** dreamweave/perf/animLod.ts: the distance freeze of a creature's animation (absent until its first test). */
   animLod?: AnimLodRecord;
+  /** dreamweave/perf/offscreenAnim.ts: time owed to this off-screen creature's next step (absent until it was first throttled). */
+  animThrottle?: AnimThrottle;
   collisionRadius: number; // from SetupModel.radius (0 = no collision)
   /** The radius the object BLOCKS our character with — its Setup cylspheres/spheres × scale (world/CreatureCollision.ts); 0 = walk-through. */
   blockRadius: number;
@@ -2427,6 +2430,8 @@ export class ServerObjectManager {
       // still playing (a lifestone recall frozen while this client sat in
       // portal space) is dropped, not resumed on arrival
       // (BUG.recall-replays-on-arrival).
+      const owing = this.objects.get(guid);
+      if (owing) this.flushObjectThrottle(owing);
       this.animatedObjects.get(guid)?.motionManager.removeAllLinkAnimations();
     }
   }
@@ -3068,6 +3073,10 @@ export class ServerObjectManager {
    * of waiting for their next live motion broadcast).
    */
   private applyParsedMotion(guid: number, animated: AnimatedEntity, parsed: ParsedMovementData, live = false): void {
+    // dreamweave/perf/offscreenAnim.ts: an off-screen creature owes its sequence the time it skipped; take that step on the node it is
+    // playing now, so the new motion starts at its own time zero and not with the old node's skipped frames on it.
+    const owing = this.objects.get(guid);
+    if (owing) this.flushObjectThrottle(owing);
     const styleIndex = parsed.styleIndex;
     const forwardCmd = parsed.forwardCommand;
     const sidestepCmd = parsed.sidestepCommand;
@@ -3393,8 +3402,10 @@ export class ServerObjectManager {
     this.animationTime += this.animationFrameDt;
     if (deltaTime > HUGE_QUANTUM) return;
     const now = performance.now() / 1000;
-    const env = this.physicsEnv;
     const stepped = new Set<number>();
+    // dreamweave/perf/offscreenAnim.ts: the off-screen step rate (0 = off), read once.
+    const offHz = offscreenAnimHz();
+    let offThrottled = 0;
     // dreamweave/perf/activityGate.ts: the player's position, read once (null = the gate is off, or there is no player yet).
     // dreamweave/perf/animLod.ts: the lever (0 = off) and the player's position, read once.
     const lever = animLodDistance();
@@ -3424,40 +3435,20 @@ export class ServerObjectManager {
         stepped.add(obj.guid); // the catch-all loop below must not advance its sequence either
         continue;
       }
-      if (lodOn) {
-        // Frozen by distance: the MoveTo step and the physics step still run, the sequence and the pose do not. Only a creature that is
-        // standing is frozen (animLodUpdate: a motion state that is not idle, or a body being moved by the server, keeps it animating),
-        // so the sequence would add no root motion; the server's position nodes still interpolate the body.
-        if (obj.checkEthereal) this.setEthereal(obj, false);
-        obj.moveTo?.useTime();
-        stepped.add(obj.guid);
-        body.update(deltaTime, null, env, now);
-        this.syncBodyToMesh(obj);
-        continue;
+      // dreamweave/perf/offscreenAnim.ts: an off-screen creature steps at most offHz times a second; the frames between are carried.
+      let dt = deltaTime;
+      const owed = obj.animThrottle;
+      if (owed || offHz > 0) {
+        const eligible = offHz > 0 && this.offscreenAnimThrottled(obj);
+        if (eligible || (owed !== undefined && owed.acc > 0)) {
+          const rec = owed ?? (obj.animThrottle = { acc: 0 });
+          dt = throttleStep(rec, deltaTime, offHz, eligible);
+          if (eligible) { offThrottled++; this.throttledMeshes.set(obj.mesh, obj); }
+          if (dt === 0) { offscreenAnimStats.skipped++; stepped.add(obj.guid); continue; }
+          if (eligible) offscreenAnimStats.steps++;
+        }
       }
-      // UpdateObjectInternal @ 005156b0: a held object (CHECK_ETHEREAL)
-      // tries set_ethereal(0) again before it moves.
-      if (obj.checkEthereal) this.setEthereal(obj, false);
-      obj.moveTo?.useTime();
-      const anim = this.animatedObjects.get(obj.guid);
-      let offset = null;
-      let seqStep: SequenceStepInfo | undefined;
-      if (anim && obj.guid !== this.localPlayerGuid) {
-        const mm = anim.motionManager;
-        const seq = this.syncRemoteSequence(obj, mm);
-        const physics = seq ? seq.physics() : sequencePhysicsFor(mm.activeMotionTable, mm.currentStyleId, this.appliedMotionState(obj));
-        const motion = { frame: identityFrame(), velocity: physics.velocity, omega: physics.omega };
-        // MOVE.chunked-motion-judder — how the sequence stepped, for the draw lag.
-        const player = mm.animationPlayer as AnimationPlayer | undefined;
-        player?.takeSteps();
-        anim.update(deltaTime, motion);
-        if ((obj.itemType & ItemType.Creature) !== 0) lodAnimated++;
-        offset = motion.frame;
-        if (player) seqStep = { steps: player.takeSteps(), phase: player.stepPhase, epoch: player.nodeEpoch };
-        stepped.add(obj.guid);
-      }
-      body.update(deltaTime, offset, env, now, seqStep);
-      this.syncBodyToMesh(obj);
+      if (this.stepObject(obj, body, dt, dt > deltaTime * 1.5, lodOn, now, stepped)) lodAnimated++;
     }
 
     // Update projectile physics (velocity + gravity + rotation)
@@ -3485,7 +3476,106 @@ export class ServerObjectManager {
     this.inactiveLastFrame = inactive;
     animLodStats.frozenCreatures = lodFrozen;
     animLodStats.animatedCreatures = lodAnimated;
+    offscreenAnimStats.throttled = offThrottled;
   }
+
+  /**
+   * One object's step with `dt` seconds (the frame's, or the summed time of the frames a throttled creature skipped): the part of
+   * updateAnimations that runs per object once the activity gate has passed it. `lodOn`: frozen by the animation LOD (the MoveTo step and
+   * the physics step run, the sequence and the pose do not). `longStep`: `dt` covers more than one frame, so the drawn position is put on
+   * the simulated one (the draw-lag smoothing models whole-frame steps). Returns whether a creature's sequence was stepped. `stepped`
+   * receives the guid of an object whose sequence the catch-all loop must not advance again (null for a flush).
+   */
+  private stepObject(
+    obj: ServerObject, body: RemotePhysicsObject, dt: number, longStep: boolean, lodOn: boolean, now: number, stepped: Set<number> | null,
+  ): boolean {
+    const env = this.physicsEnv;
+    if (lodOn) {
+      // Frozen by distance: the MoveTo step and the physics step still run, the sequence and the pose do not. Only a creature that is
+      // standing is frozen (animLodUpdate: a motion state that is not idle, or a body being moved by the server, keeps it animating),
+      // so the sequence would add no root motion; the server's position nodes still interpolate the body.
+      if (obj.checkEthereal) this.setEthereal(obj, false);
+      obj.moveTo?.useTime();
+      stepped?.add(obj.guid);
+      body.update(dt, null, env, now);
+      if (longStep) body.resetDraw();
+      this.syncBodyToMesh(obj);
+      return false;
+    }
+    // UpdateObjectInternal @ 005156b0: a held object (CHECK_ETHEREAL)
+    // tries set_ethereal(0) again before it moves.
+    if (obj.checkEthereal) this.setEthereal(obj, false);
+    obj.moveTo?.useTime();
+    const anim = this.animatedObjects.get(obj.guid);
+    let offset = null;
+    let seqStep: SequenceStepInfo | undefined;
+    let animated = false;
+    if (anim && obj.guid !== this.localPlayerGuid) {
+      const mm = anim.motionManager;
+      const seq = this.syncRemoteSequence(obj, mm);
+      const physics = seq ? seq.physics() : sequencePhysicsFor(mm.activeMotionTable, mm.currentStyleId, this.appliedMotionState(obj));
+      const motion = { frame: identityFrame(), velocity: physics.velocity, omega: physics.omega };
+      // MOVE.chunked-motion-judder — how the sequence stepped, for the draw lag.
+      const player = mm.animationPlayer as AnimationPlayer | undefined;
+      player?.takeSteps();
+      anim.update(dt, motion);
+      animated = (obj.itemType & ItemType.Creature) !== 0;
+      offset = motion.frame;
+      if (player) seqStep = { steps: player.takeSteps(), phase: player.stepPhase, epoch: player.nodeEpoch };
+      stepped?.add(obj.guid);
+    }
+    body.update(dt, offset, env, now, seqStep);
+    if (longStep) body.resetDraw();
+    this.syncBodyToMesh(obj);
+    return animated;
+  }
+
+  /** Off-screen roots that were throttled, to the object they belong to (OffscreenObjects wakes a root, not an object). */
+  private readonly throttledMeshes = new WeakMap<THREE.Object3D, ServerObject>();
+  private readonly throttleSignals: ThrottleSignals = { suppressed: false, creature: false, self: false, player: false, exempt: false, animated: false, acting: false, checkEthereal: false };
+
+  /** dreamweave/perf/offscreenAnim.ts: whether this object's step may be throttled this frame (off screen, and nothing that needs it timely). */
+  private offscreenAnimThrottled(obj: ServerObject): boolean {
+    const mesh = obj.mesh;
+    if (!mesh || !isOffscreenSuppressed(mesh)) return false;
+    const anim = this.animatedObjects.get(obj.guid);
+    const mm = anim?.motionManager;
+    const s = this.throttleSignals;
+    s.suppressed = true;
+    s.creature = (obj.itemType & ItemType.Creature) !== 0;
+    s.animated = anim !== undefined;
+    s.self = obj.guid === this.localPlayerGuid || obj.guid === this.playerGuid;
+    s.player = (obj.objectDescFlags & ObjectDescriptionFlag.Player) !== 0;
+    s.exempt = this.animLodExempt?.(obj.guid) === true;
+    s.acting = mm !== undefined && (mm.motionsPending || mm.isHoldingForAnimation || mm.animationMissed || mm.isDead);
+    s.checkEthereal = obj.checkEthereal === true;
+    return offscreenAnimEligible(s);
+  }
+
+  /**
+   * dreamweave/perf/offscreenAnim.ts: take the step a throttled off-screen creature owes, now. OffscreenObjects calls it (`onWake`) the
+   * frame the creature stops being suppressed, before its parts are refreshed or anything draws it, so it shows the pose, position and
+   * hooks of a creature stepped every frame. Nothing is owed (and nothing runs) for a creature that was not throttled.
+   */
+  flushThrottledAnimation(root: THREE.Object3D): void {
+    const obj = this.throttledMeshes.get(root);
+    if (obj) this.flushObjectThrottle(obj);
+  }
+
+  /** The owed step of one object, with the time it owes; nothing for a gated or placed-by-its-parent object (updateAnimations skips those too). */
+  private flushObjectThrottle(obj: ServerObject): void {
+    const rec = obj.animThrottle;
+    if (!rec || !(rec.acc > 0)) return;
+    const dt = rec.acc;
+    rec.acc = 0;
+    const body = obj.physics;
+    if (!obj.mesh || obj.lostCell || obj.outOfWorld || !body || !body.inCell || obj.wielderId) return;
+    const me = this.activityGate ? this.localPlayerPosition?.() ?? null : null;
+    if (me && this.beyondActivityRange(obj, body, me)) return;
+    offscreenAnimStats.flushes++;
+    this.stepObject(obj, body, dt, true, obj.animLod?.frozen === true, performance.now() / 1000, null);
+  }
+
 
   /**
    * dreamweave/perf/animLod.ts: whether an object is exempt from the distance freeze because the player selected or targets it
