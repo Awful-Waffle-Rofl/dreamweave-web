@@ -8,15 +8,16 @@
 import { afterAll, describe, expect, it } from 'vitest';
 import {
   EXIT_FAIL, EXIT_INCONCLUSIVE, EXIT_PASS, EXIT_USAGE, GAP_MS, MIN_INTERVALS, OVERHEAD_LIMITS, WINDOW,
-  MIN_CONTROLS, MIN_PAIRS, READ_AT_MS, REFRESH_PERIODS_MS, RING_CAPACITY, frameStats, pinsLateReason, judgeOverhead, parseOverheadArgs, positiveControl, recorderInitScript, schedule,
+  MIN_CONTROLS, MIN_PAIRS, READ_AT_MS, REFRESH_PERIODS_MS, RING_CAPACITY, USAGE, frameStats, pinsLateReason, judgeOverhead, parseOverheadArgs, positiveControl, recorderInitScript, schedule,
   type OverheadSession,
 } from '../tools/lib/telemetry-overhead-lib.ts';
 import { FIRST_MINUTE_MS } from '../packages/renderer/src/telemetry/WorldReporter.ts';
-import { burnFor, main, parsePostBody, runtimeConfigFor, sessionUrl, summaryLine, type OverheadDeps, type OverheadReport, type SessionOutcome, type SessionTask } from '../tools/telemetry-overhead.ts';
+import { burnFor, cpuThrottle, main, parsePostBody, runtimeConfigFor, sessionUrl, summaryLine, type OverheadDeps, type OverheadReport, type SessionOutcome, type SessionTask } from '../tools/telemetry-overhead.ts';
 import { loadScenario } from '../tools/lib/perf-scenario.ts';
 import { AccountLockedError } from '../tools/lib/account-lock.ts';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, existsSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
+import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
 
 /** Stamps every `step` ms from `from` to `to` (inclusive). */
@@ -408,6 +409,20 @@ describe('parseOverheadArgs', () => {
     }
     expect(parseOverheadArgs(['--sensitivity'], {}).ok).toBe(false);
   });
+  it('--throttle: default 1, accepts 1 to 20 with decimals, refuses the rest', () => {
+    expect(ok([]).throttle).toBe(1);
+    expect(ok(['--throttle', '4']).throttle).toBe(4);
+    expect(ok(['--throttle', '2.5']).throttle).toBe(2.5);
+    expect(ok(['--throttle', '1']).throttle).toBe(1);
+    expect(ok(['--throttle', '20']).throttle).toBe(20);
+    for (const bad of ['0', '21', 'abc', '', '0.9', '-2', '1e1']) {
+      const r = parseOverheadArgs(['--throttle', bad], {});
+      expect(r.ok, bad).toBe(false);
+      if (!r.ok) expect(r.error).not.toMatch(/\n/);
+    }
+    expect(parseOverheadArgs(['--throttle'], {}).ok).toBe(false);
+    expect(USAGE).toMatch(/--throttle/);
+  });
   it('the minimum gate size is 5 pairs and 3 controls', () => {
     expect([MIN_PAIRS, MIN_CONTROLS]).toEqual([5, 3]);
   });
@@ -703,6 +718,21 @@ describe('telemetry-overhead main', () => {
     expect(await main(['--runs-dir', dir, '--label', 'zerobreach'], depsOf(fake({ extra: 5, ctlGap: 0 })))).toBe(3);
     expect(read(dir, 'zerobreach').verdict).toBe('fail');
   });
+  it('--throttle reaches every session (park included as an option, applied only to measured ones by liveSession) and is recorded in the file', async () => {
+    const dir = tmp();
+    const seen: number[] = [];
+    const f = fake({ extra: 0, ctlGap: 0.1 });
+    const inner = f.runSession;
+    const runSession: OverheadDeps['runSession'] = async (t, o, sc) => { seen.push(o.throttle); return inner(t, o, sc); };
+    const lines: string[] = [];
+    await main(['--runs-dir', dir, '--label', 'thr', '--throttle', '4'], depsOf(f, { runSession, log: (l) => lines.push(l) }));
+    expect(seen.length).toBeGreaterThan(10);
+    expect(new Set(seen)).toEqual(new Set([4]));
+    expect(read(dir, 'thr').throttle).toBe(4);
+    expect(lines.join('\n')).toMatch(/CPU throttle 4x/);
+    await main(['--runs-dir', dir, '--label', 'nothr'], depsOf(fake({ extra: 0, ctlGap: 0.1 })));
+    expect(read(dir, 'nothr').throttle).toBe(1);
+  });
   it('a sensitivity run is labelled, hands the burn to the sessions, and is not a gate run', async () => {
     const dir = tmp();
     const seen: Array<number | null> = [];
@@ -873,5 +903,48 @@ describe('telemetry-overhead main', () => {
     expect(summaryLine({ ...r, verdict: 'fail' })).toMatch(/SENSITIVITY OK \(gate saw \+0\.5 ms\)/);
     expect(summaryLine({ ...r, verdict: 'inconclusive' })).toMatch(/SENSITIVITY BLIND/);
     expect(summaryLine({ ...r, verdict: 'pass' })).toMatch(/SENSITIVITY BLIND/);
+  });
+});
+
+describe('cpuThrottle', () => {
+  const fakeCdp = (log: Array<[string, unknown]>, failSend = false) => ({ send: async (m: string, p?: Record<string, unknown>) => { log.push([m, p]); if (failSend) throw new Error('target closed'); } });
+  it('sends Emulation.setCPUThrottlingRate with the rate only when it is above 1', async () => {
+    const log: Array<[string, unknown]> = [];
+    let opened = 0;
+    const t = cpuThrottle(async () => { opened++; return fakeCdp(log); }, 4);
+    await t.apply();
+    expect(log).toEqual([['Emulation.setCPUThrottlingRate', { rate: 4 }]]);
+    const none: Array<[string, unknown]> = [];
+    const t1 = cpuThrottle(async () => fakeCdp(none), 1);
+    await t1.apply(); await t1.reset();
+    expect(none).toEqual([]);
+    expect(opened).toBe(1);
+  });
+  it('reset sends rate 1 after an error in the session, and never throws', async () => {
+    const log: Array<[string, unknown]> = [];
+    const t = cpuThrottle(async () => fakeCdp(log), 2.5);
+    await expect((async () => { try { await t.apply(); throw new Error('session failed'); } finally { await t.reset(); } })()).rejects.toThrow('session failed');
+    expect(log).toEqual([['Emulation.setCPUThrottlingRate', { rate: 2.5 }], ['Emulation.setCPUThrottlingRate', { rate: 1 }]]);
+    // the browser is gone: reset swallows it
+    const t2 = cpuThrottle(async () => fakeCdp([], true), 3);
+    await expect(t2.apply()).rejects.toThrow('target closed');
+    await expect(t2.reset()).resolves.toBeUndefined();
+  });
+  it('reset is a no-op when apply never ran, and runs once', async () => {
+    const log: Array<[string, unknown]> = [];
+    const t = cpuThrottle(async () => fakeCdp(log), 3);
+    await t.reset();
+    expect(log).toEqual([]);
+    await t.apply(); await t.reset(); await t.reset();
+    expect(log.length).toBe(2);
+  });
+  it('liveSession wires it: the park session is never throttled, apply is before the window, reset is in the finally', () => {
+    const src = readFileSync(fileURLToPath(new URL('../tools/telemetry-overhead.ts', import.meta.url)), 'utf8');
+    expect(src).toContain('measure ? o.throttle : 1)');
+    const apply = src.indexOf('await throttle.apply()');
+    expect(apply).toBeGreaterThan(src.indexOf('applyPinsTask(perfPage'));
+    expect(apply).toBeLessThan(src.indexOf('details.pinsAtMs'));
+    const fin = src.indexOf('} finally {', src.indexOf('async function liveSession'));
+    expect(src.indexOf('await throttle.reset()', fin)).toBeGreaterThan(fin);
   });
 });

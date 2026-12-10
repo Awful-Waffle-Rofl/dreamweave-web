@@ -3,7 +3,7 @@
  * the pure judgement is tools/lib/telemetry-overhead-lib.ts). perf-ab compares commits and perf-ablate needs `?diag=1`, but light mode only exists
  * with diag OFF, so neither can measure it. This tool compares the same build with `telemetry` ON and OFF in the runtime config.
  *
- *   npx tsx tools/telemetry-overhead.ts [--pairs 5] [--controls 3] [--scenario town-40fps] [--label name] [--runs-dir dir] [--gpu] [--attach [endpoint]]
+ *   npx tsx tools/telemetry-overhead.ts [--pairs 5] [--controls 3] [--scenario town-40fps] [--label name] [--runs-dir dir] [--throttle rate] [--gpu] [--attach [endpoint]]
  *
  * Environment: AC_BASE (the served build; default http://localhost:3000/), AC_BRIDGE (the bridge the page connects to; default ws://localhost:9090),
  * AC_ACCOUNT / AC_PASSWORD (default: the perf account), TELEMETRY_OVERHEAD_RUNS_DIR (default ~/perf-lab/runs). Local stack only; a staff account is needed
@@ -31,6 +31,13 @@
  * EXIT CONTRACT: a sensitivity run exits 0 ONLY when its verdict is `fail` ("SENSITIVITY OK (gate saw +<ms> ms)"). A pass is rewritten to inconclusive with
  * the reason "sensitivity run did not fail: the gate is blind at +<ms> ms" and exits 4 ("SENSITIVITY BLIND"), as does an inconclusive; an early stop keeps its
  * own code (10 / 2). So `sens-run && ship` can never read a blind gate as success. The file says `run: "sensitivity"` and `gateRun: false`; it is never a gate result.
+ *
+ * CPU THROTTLE (`--throttle <rate>`, 1 to 20, default 1 = none): on a vsync-locked machine every frame is the refresh period and the gate is blind
+ * (a +0.5 ms sensitivity run came back with median 0.000 and band 0.000). With a rate above 1 every MEASURED session (ON, OFF and control; not the
+ * park session) sends CDP `Emulation.setCPUThrottlingRate` after login and the pins and before the window opens, and resets it to 1 when the session
+ * ends, errors included. That pushes frame time off the refresh lock so the gate can see a cost. The reported ms are THROTTLED ms, and the reporter's
+ * own JS cost is multiplied by roughly the same factor, so a pass under throttle is the stricter result. The `--sensitivity` busy-wait stays on the
+ * wall clock, so its injected cost is the stated ms. The rate is recorded in overhead.json as `throttle` and printed in the summary line.
  *
  * A run with fewer than 5 pairs or 3 controls is never a gate run: a would-be pass is turned into inconclusive (it can still fail).
  * The tool refuses to overwrite an existing <runs-dir>/<label>/overhead.json (exit 64).
@@ -95,6 +102,8 @@ export interface OverheadReport extends OverheadJudgement {
   /** 'sensitivity' = the ON arm carried a known cost (`sensitivityMs`); such a file is not a gate result. */
   run: 'gate' | 'sensitivity';
   sensitivityMs: number | null;
+  /** The CPU throttling rate every measured session ran under (1 = none). The reported ms are throttled ms. */
+  throttle: number;
   /** At least MIN_PAIRS pairs and MIN_CONTROLS controls, and not a sensitivity run: the only kind of run a pass verdict counts for. */
   gateRun: boolean;
   label: string;
@@ -231,7 +240,7 @@ async function execute(o: OverheadOptions, scenario: PerfScenario, deps: Overhea
     reasons.push(`fewer than ${MIN_PAIRS} pairs / ${MIN_CONTROLS} controls: not a gate run`);
   }
   const report: OverheadReport = {
-    ...judgement, verdict, reasons, schema: 1, tool: 'telemetry-overhead', run: o.sensitivityMs === null ? 'gate' : 'sensitivity', sensitivityMs: o.sensitivityMs, gateRun, label: o.label, startedAt, scenario: scenario.name,
+    ...judgement, verdict, reasons, schema: 1, tool: 'telemetry-overhead', run: o.sensitivityMs === null ? 'gate' : 'sensitivity', sensitivityMs: o.sensitivityMs, throttle: o.throttle, gateRun, label: o.label, startedAt, scenario: scenario.name,
     pairs: o.pairs, controls: o.controls, limits: OVERHEAD_LIMITS, window: WINDOW, firstMinuteMs: FIRST_MINUTE_MS, aborted, sessions,
   };
   mkdirSync(join(resolve(o.runsDir), o.label), { recursive: true });
@@ -253,9 +262,9 @@ async function execute(o: OverheadOptions, scenario: PerfScenario, deps: Overhea
 /** JSON.stringify turns NaN into null on its own; this keeps that explicit and drops nothing else. */
 function nullNaN(_k: string, v: unknown): unknown { return typeof v === 'number' && !Number.isFinite(v) ? null : v; }
 
-export function summaryLine(r: Pick<OverheadReport, 'verdict' | 'dMedian' | 'dP95' | 'bandMedian' | 'bandP95'> & { sensitivityMs?: number | null }): string {
+export function summaryLine(r: Pick<OverheadReport, 'verdict' | 'dMedian' | 'dP95' | 'bandMedian' | 'bandP95'> & { sensitivityMs?: number | null; throttle?: number }): string {
   const tag = r.sensitivityMs ? (r.verdict === 'fail' ? `SENSITIVITY OK (gate saw +${r.sensitivityMs} ms) ` : `SENSITIVITY BLIND (the gate did not fail +${r.sensitivityMs} ms) `) : '';
-  return `telemetry-overhead: ${tag}${r.verdict.toUpperCase()}  median ON-OFF ${fmt(r.dMedian)} ms (band ${fmt(r.bandMedian)}, limit ${OVERHEAD_LIMITS.medianMs})  p95 ON-OFF ${fmt(r.dP95)} ms (band ${fmt(r.bandP95)}, limit ${OVERHEAD_LIMITS.p95Ms})`;
+  return `telemetry-overhead: ${tag}${r.verdict.toUpperCase()}  median ON-OFF ${fmt(r.dMedian)} ms (band ${fmt(r.bandMedian)}, limit ${OVERHEAD_LIMITS.medianMs})  p95 ON-OFF ${fmt(r.dP95)} ms (band ${fmt(r.bandP95)}, limit ${OVERHEAD_LIMITS.p95Ms})${r.throttle !== undefined && r.throttle > 1 ? `  [CPU throttle ${r.throttle}x: throttled ms]` : ''}`;
 }
 
 function liveOpts(argv: string[]): PreflightOpts {
@@ -266,6 +275,30 @@ function liveOpts(argv: string[]): PreflightOpts {
 
 /** Page-clock ms to wait for the tier settle after the pins are applied, from the world entry: it must be done before the window opens. */
 const SETTLE_BY_MS = WINDOW.settleMs - 2000;
+
+/** The slice of a CDP session the throttle needs. */
+export interface CdpLike { send(method: string, params?: Record<string, unknown>): Promise<unknown> }
+
+/**
+ * CPU throttling for one session. `apply` sends Emulation.setCPUThrottlingRate only when the rate is above 1; `reset` sends rate 1 only if a rate was
+ * applied (or an apply was attempted), and never throws, so it is safe in a finally that must not hide the session's own error.
+ */
+export function cpuThrottle(open: () => Promise<CdpLike>, rate: number): { apply(): Promise<void>; reset(): Promise<void> } {
+  let touched = false;
+  return {
+    async apply() {
+      if (!(rate > 1)) return;
+      touched = true;
+      const cdp = await open();
+      await cdp.send('Emulation.setCPUThrottlingRate', { rate });
+    },
+    async reset() {
+      if (!touched) return;
+      touched = false;
+      try { const cdp = await open(); await cdp.send('Emulation.setCPUThrottlingRate', { rate: 1 }); } catch { /* the browser is gone: nothing left to reset */ }
+    },
+  };
+}
 
 /** The busy-wait (ms) the recorder runs in each rAF callback of this arm: only the ON arm of a sensitivity run burns. */
 export function burnFor(arm: Arm, sensitivityMs: number | null): number { return arm === 'on' && sensitivityMs !== null ? sensitivityMs : 0; }
@@ -304,6 +337,7 @@ async function liveSession(task: SessionTask, o: OverheadOptions, sc: PerfScenar
   const unhook = gs.closeOwnPageWithBrowser(browser, page);
   const posts: unknown[] = [];
   const details: Record<string, unknown> = { arm: task.arm, measured: measure };
+  const throttle = cpuThrottle(() => page.context().newCDPSession(page), measure ? o.throttle : 1);
   try {
     const watch = gs.watchSessionEvents(page);
     await gs.routeRuntimeConfig(page, runtimeConfigFor(task.arm, bridge));
@@ -340,6 +374,9 @@ async function liveSession(task: SessionTask, o: OverheadOptions, sc: PerfScenar
         if ((await pageNow()) >= settleDeadline) break;
         await page.waitForTimeout(1000);
       }
+      // CPU throttle: after login and the pins (and the tier settle), before the window opens at settleMs. Same rate in every measured session.
+      await throttle.apply();
+      details.throttle = o.throttle;
       const pins = judgePins(sc, { ...(await page.evaluate(readPinsJs()) as Parameters<typeof judgePins>[1]), errors: applied.state.errors });
       const failed = pins.checks.filter((c) => !c.ok).map((c) => c.pin);
       details.pinsHeld = pins.held && settled;
@@ -386,6 +423,7 @@ async function liveSession(task: SessionTask, o: OverheadOptions, sc: PerfScenar
     if (reparked) await page.waitForTimeout(RESTORE_SETTLE_MS);
     return { stats, posts, invalid, reparked, details };
   } finally {
+    await throttle.reset();
     unhook();
     await browser.close().catch(() => undefined);
   }
