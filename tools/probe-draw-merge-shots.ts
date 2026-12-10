@@ -43,6 +43,8 @@ const EXPECT_IDENTICAL = process.env.EXPECT_IDENTICAL === '1';
 
 const SCENARIOS = (process.env.SCENARIOS ?? 'town-noon town-40fps a9b4-census holtburg-town-view holtburg-away tent-a1a4').split(/\s+/).filter(Boolean);
 const YAWS = Number(process.env.YAWS ?? 8);
+/** Real time to let the camera settle after a turn (it eases frame by frame; a pose grabbed mid-turn fails the A vs A2 control). */
+const YAW_WAIT_MS = Number(process.env.YAW_WAIT_MS ?? 6000);
 const OUT = process.env.OUT ?? join(homedir(), 'perf-lab', 'probes', `draw-merge-${SWITCH.replace(/,/g, '-')}-shots`);
 
 export function shotTask(swName = SWITCH): string {
@@ -68,8 +70,9 @@ export function shotTask(swName = SWITCH): string {
     const pool = sw.counted();
     const r = sm.renderer; const own = Object.prototype.hasOwnProperty.call(r, 'renderBufferDirect'); const orig = r.renderBufferDirect; let n = 0, all = 0, sw2 = 0, prev = -1;
     r.renderBufferDirect = function (camera, scene, geometry, material, object, group) { if (scene !== null) { all++; if (pool && pool.has(object)) n++; const pr = r.properties.get(material); const id = pr && pr.currentProgram ? pr.currentProgram.id : 0; if (prev !== -1 && id !== prev) sw2++; prev = id; } return orig.call(this, camera, scene, geometry, material, object, group); };
-    try { render(); } finally { if (own) r.renderBufferDirect = orig; else delete r.renderBufferDirect; }
-    return { n, all, sw: sw2 };
+    try { render(); render(); } finally { if (own) r.renderBufferDirect = orig; else delete r.renderBufferDirect; }
+    // Two consecutive renders, averaged: the water mirror renders every 2nd frame, so one frame alone swings the totals by about 80 draws.
+    return { n: n / 2, all: all / 2, sw: sw2 / 2 };
   };
   const was0 = sw.was(); const was = was0.override, wasOn = was0.on;
   try {
@@ -101,7 +104,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
       for (let k = 0; k < YAWS; k++) {
         const heading = Math.round((sc.heading + (360 / YAWS) * k) % 360);
         await page.evaluate(`window.acDebug.setPlayerYaw(${JSON.stringify(yawForCompass(heading))})`);
-        await page.waitForTimeout(1500);
+        await page.waitForTimeout(YAW_WAIT_MS);
         for (const swName of SWITCH_LIST) {
         const r = await page.evaluate(shotTask(swName)) as { w: number; h: number; wasOn: boolean; poolMeshes: number; drawsA: number; drawsB: number; allA: number; allB: number; swA: number; swB: number; noise: number; a: string; b: string };
         const A = new Uint8Array(Buffer.from(r.a, 'base64')), B = new Uint8Array(Buffer.from(r.b, 'base64'));
