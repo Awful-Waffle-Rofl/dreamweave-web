@@ -358,6 +358,14 @@ describe('apply (against a fake mysql)', () => {
     expect(w).toHaveLength(2);
     expect(w[0]).toBe(w[1]);
   });
+  it('the clash check against other realms leaves out the realms being rebuilt (so a re-apply does not refuse itself) and asks about exactly the guids handed out', () => {
+    const db = fakeDb();
+    preflight(plans(), db.run);
+    const q = db.log.find((s) => /FROM `landblock_instance_realm` WHERE `guid` IN/.test(s))!;
+    expect(q).toContain(`AND \`realm_id\` NOT IN (${REALM_SCENES.map((d) => d.realm).join(', ')})`);
+    const asked = /`guid` IN \(([^)]*)\)/.exec(q)![1]!.split(',').map((x) => Number(x.trim()));
+    expect(asked.sort((a, b) => a - b)).toEqual(allGuids(plans()).sort((a, b) => a - b));
+  });
   it('a check that fails refuses the apply and nothing is written: another realm in the range, a guid already used by base content or by another realm', () => {
     for (const [opts, re] of [
       [{ existing: [[134, 'Somebody else\'s realm']] }, /realm 134 already exists and is not a perf scene realm/],
