@@ -8,9 +8,9 @@
  *
  * This module is the draw-time rule. Each frame, once the camera is final and before the cell furniture's LOD update, `apply(camera)` sets every streamed cell
  * group's `visible` to "the camera cell's portal flood reached it, or it is the player's own cell" (dreamweave/perf/unreachedCells.ts answers the flood), and
- * `restore()` puts back what it changed right after the world draw. The page runs the pair through `run()` (try / finally), so a throwing frame restores too. `restore()` writes
- * a flag back only while it still holds the value `apply()` left it at: a write made inside the window (the furniture LOD publishing an instanced batch, the next
- * frame's DungeonRenderer.applyPortalVisibility) is never overwritten with a stale value. A cell the flood reached but the PVS had hidden is shown for the frame, so the camera's neighbour cells draw.
+ * `restore()` puts back what it changed right after the world draw. The page runs the pair through `run()` (try / finally), so a throwing frame restores too and no stale
+ * record can meet the next frame's DungeonRenderer.applyPortalVisibility (a visible flag is a boolean: a restore that skipped flags "written since" could not tell a stale
+ * value from a fresh one, so the guarantee is the finally, not a check). A cell the flood reached but the PVS had hidden is shown for the frame, so the camera's neighbour cells draw.
  *
  * Lights: a cell's DAT point lights are children of its stab objects, and three.js collects only the lights under visible ancestors. The light pool
  * (DatLightBudget) is retail's `visible_cell_table` list, which this rule does not change, and a lamp in a cell the camera cannot see still lights the
@@ -97,7 +97,7 @@ export class DungeonCellFlood {
   litKeptLast = 0;
   litKeptTotal = 0;
   private readonly parts = new WeakMap<THREE.Object3D, CellParts>();
-  /** What `apply` changed, as parallel arrays reused across frames (no per-frame allocation): the object, the value it had, and `count` entries in use. A change always flips the value, so the value left behind is `!was`. */
+  /** What `apply` changed, as parallel arrays reused across frames (no per-frame allocation): the object, the value it had, and `count` entries in use (a change always flips the value). */
   private readonly objs: (THREE.Object3D | null)[] = [];
   private readonly was: boolean[] = [];
   private count = 0;
@@ -208,13 +208,12 @@ export class DungeonCellFlood {
     }
   }
 
-  /** Puts back what `apply` changed, only where the flag still holds the value `apply` left (also what a throwing draw left). Safe to call twice. */
+  /** Puts back what `apply` changed (also what a throwing draw left), except an empty instanced batch the pool hid on purpose. Safe to call twice. */
   restore(): void {
     for (let i = 0; i < this.count; i++) {
       const o = this.objs[i]!;
       const was = this.was[i];
       this.objs[i] = null;
-      if (o.visible !== !was) continue; // written since by someone else (the LOD, the next frame's PVS pass): theirs stands
       const f = o as Flagged;
       if (was && f.isInstancedMesh && f.count === 0) continue; // an empty batch the pool hid on purpose stays hidden (no empty draw call)
       o.visible = was;

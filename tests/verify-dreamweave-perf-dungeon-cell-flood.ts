@@ -289,7 +289,7 @@ describe('DungeonCellFlood: drawable kinds, writes inside the window, the page w
     expect(collect(r.cells.get(LB | D)!).meshes.length).toBe(5);
   });
 
-  it('restore leaves a flag alone when it was written inside the window: the next frame\'s PVS pass and a LOD publish are not overwritten with stale values', () => {
+  it('flags written inside the window end as the page left them when the writes agree with the record: a PVS re-hide of a shown group, a re-shown lamp mesh, a re-shown plain group', () => {
     const r = rig({ pvsHidden: [B] });
     const lamp = stab(r.cells.get(LB | D)!, 'lamp', true);
     r.rule.apply(cameraIn('toward'));                  // B shown (the PVS hid it), D's furniture hidden
@@ -297,7 +297,7 @@ describe('DungeonCellFlood: drawable kinds, writes inside the window, the page w
     r.cells.get(LB | B)!.visible = false;              // the next frame's applyPortalVisibility: hidden again by the PVS
     lamp.mesh.visible = true;                          // somebody re-showed the lamp's mesh
     r.rule.restore();
-    expect(r.cells.get(LB | B)!.visible).toBe(false);  // not put back to the stale "hidden" by coincidence of value, and not forced visible
+    expect(r.cells.get(LB | B)!.visible).toBe(false);
     expect(lamp.mesh.visible).toBe(true);
     // a hidden plain group the PVS pass re-showed in the meantime stays shown
     const r2 = rig();
