@@ -1,0 +1,182 @@
+/**
+ * perf/indoor-shadow-skip - the cover warm compiles the in-cell variant of a transparent or clip-map part.
+ *
+ * At the High preset the sun-shadow receiver is left out of the program of a delayed-list material inside a building (RetailLighting cellDelayedVariantOf), so the first such part to
+ * walk into a cell draws a program nobody has linked. These tests drive the REAL RendererWarmup through a REAL three.js WebGLRenderer on the recording stub context and assert on what
+ * the first in-cell frame creates and links (the consumer), on both the sliced path (no KHR_parallel_shader_compile) and the KHR batch path.
+ */
+import { describe, it, expect, afterEach } from 'vitest';
+import * as THREE from 'three';
+import { RendererWarmup, PARALLEL_COMPILE_EXT } from '../packages/renderer/src/scene/RendererWarmup.js';
+import { createStubRenderer } from './_harness/stubGl.js';
+import { ShadowFrame } from '../packages/renderer/src/dreamweave/gfx/shadows/pass.js';
+import { createShadowsStep } from '../packages/renderer/src/dreamweave/gfx/shadows/receiver.js';
+import { createRetailShaderRegistry } from '../packages/renderer/src/dreamweave/gfx/shaderRegistry.js';
+import { presetEffects } from '../packages/renderer/src/dreamweave/gfx/GfxSettings.js';
+import { applyRetailLighting, cellDelayedVariantForWarmup, cellObjectVariantOf, setCellLighting, setRetailShaderExtension } from '../packages/renderer/src/models/RetailLighting.js';
+import { markSharedMaterial } from '../packages/renderer/src/models/MaterialOwnership.js';
+import { fadedMaterialVariant, PHYSICS_STATE_KEY } from '../packages/renderer/src/models/ObjectTranslucency.js';
+
+const FRAME_MS = 16;
+const settle = () => new Promise<void>((res) => setImmediate(res));
+
+afterEach(() => setRetailShaderExtension(null));
+
+function install(preset: 'medium' | 'high' | null): void {
+  if (preset === null) { setRetailShaderExtension(null); return; }
+  const reg = createRetailShaderRegistry();
+  reg.add(createShadowsStep(new ShadowFrame().uniforms, () => true));
+  reg.setCompiled(presetEffects(preset));
+  setRetailShaderExtension(reg.extension(), reg.cacheKey());
+}
+
+function tex(): THREE.DataTexture {
+  const t = new THREE.DataTexture(new Uint8Array(4), 1, 1);
+  t.needsUpdate = true;
+  return t;
+}
+
+interface Built { scene: THREE.Scene; camera: THREE.PerspectiveCamera; players: THREE.Group[]; glass: THREE.MeshLambertMaterial; foliage: THREE.MeshLambertMaterial; opaque: THREE.MeshLambertMaterial }
+
+/** A small lit world and `n` server objects (creatures) sharing one glass surface (transparent), one foliage surface (clip-map) and one opaque surface. */
+function build(n: number): Built {
+  const scene = new THREE.Scene();
+  scene.fog = new THREE.Fog(0x808080, 10, 500);
+  const camera = new THREE.PerspectiveCamera(55, 16 / 9, 0.1, 2000);
+  camera.position.set(10, 2, 10);
+  camera.updateMatrixWorld(true);
+  for (let i = 0; i < 4; i++) { const l = new THREE.PointLight(0xffffff, i === 0 ? 1 : 0, 10, 1); l.position.set(i, 1, 0); scene.add(l); }
+  scene.add(new THREE.DirectionalLight(0xffffff, 1), new THREE.AmbientLight(0x404040));
+  const glass = markSharedMaterial(applyRetailLighting(new THREE.MeshLambertMaterial({ map: tex(), transparent: true, opacity: 0.6, side: THREE.DoubleSide }), 'object'));
+  const foliage = markSharedMaterial(applyRetailLighting(new THREE.MeshLambertMaterial({ map: tex(), alphaTest: 0.5 }), 'object'));
+  foliage.userData.acClipList = true;
+  const opaque = markSharedMaterial(applyRetailLighting(new THREE.MeshLambertMaterial({ color: 0x884422 }), 'object'));
+  const players: THREE.Group[] = [];
+  for (let k = 0; k < n; k++) {
+    const root = new THREE.Group();
+    root.name = `creature_${k}`;
+    root.userData[PHYSICS_STATE_KEY] = 0;
+    [glass, foliage, opaque].forEach((m, i) => {
+      const part = new THREE.Group(); part.name = `part_${i}`;
+      part.add(new THREE.Mesh(new THREE.BoxGeometry(), m));
+      root.add(part);
+    });
+    root.position.set(k * 2, 0, 0);
+    scene.add(root);
+    players.push(root);
+  }
+  return { scene, camera, players, glass, foliage, opaque };
+}
+
+const isServer = (o: THREE.Object3D): boolean => { for (let q: THREE.Object3D | null = o; q; q = q.parent) if (q.userData[PHYSICS_STATE_KEY] !== undefined) return true; return false; };
+
+/** Warm under the cover with the main.ts hooks, lift it, draw once, then walk every creature into a cell and draw: what the walk-in frame creates. */
+async function warmThenEnterCell(opts: { khr: boolean; preset: 'medium' | 'high' | null; cellHook: boolean; fadedHook?: boolean; creatures?: number }) {
+  install(opts.preset);
+  const clock = { ms: 0 };
+  const { renderer, stub } = createStubRenderer(64, 64, { extensions: opts.khr ? [PARALLEL_COMPILE_EXT] : [] });
+  const w = build(opts.creatures ?? 2);
+  const env = { covered: true };
+  const faded = new WeakMap<THREE.Material, THREE.Material>();
+  const warm = new RendererWarmup(renderer, w.scene, w.camera, {
+    isCovered: () => env.covered, contentVersion: () => 1, clock: () => clock.ms,
+    ...(opts.fadedHook ? {
+      variantFor: (o: THREE.Object3D, m: THREE.Material) => {
+        if (!isServer(o) || !(m instanceof THREE.MeshLambertMaterial)) return null;
+        let v = faded.get(m);
+        if (!v) { v = fadedMaterialVariant(m, (o as THREE.Mesh).geometry); faded.set(m, v); }
+        return v;
+      },
+    } : {}),
+    ...(opts.cellHook ? { cellVariantFor: (o: THREE.Object3D, m: THREE.Material) => (isServer(o) ? cellDelayedVariantForWarmup(m) : null) } : {}),
+    coverBatches: opts.khr,
+  });
+  for (let i = 0; i < 800; i++) {
+    clock.ms += FRAME_MS;
+    warm.tick(clock.ms);
+    await settle();
+    if (i > 5 && !warm.busy && warm.stats.sweepRenders > 0) break;
+  }
+  env.covered = false;
+  renderer.render(w.scene, w.camera); // the world draws outdoors
+  const created0 = stub.log.programsCreated, links0 = stub.log.linkWaits;
+  for (const p of w.players) setCellLighting(p, true);
+  renderer.render(w.scene, w.camera); // the first in-cell frame
+  return { warm, w, created: stub.log.programsCreated - created0, links: stub.log.linkWaits - links0 };
+}
+
+for (const khr of [false, true]) {
+  describe(`warm-up of the in-cell variant (${khr ? 'KHR batch path' : 'sliced path'})`, () => {
+    it('control: without the hook, the first in-cell frame at High creates and links the variants\' programs (the transparent and the clip-map surface)', async () => {
+      const r = await warmThenEnterCell({ khr, preset: 'high', cellHook: false });
+      expect(r.created).toBeGreaterThanOrEqual(2);
+      expect(r.links).toBeGreaterThanOrEqual(2);
+    });
+
+    it('with the hook, the cover warm compiled them: the first in-cell frame creates and links nothing', async () => {
+      const r = await warmThenEnterCell({ khr, preset: 'high', cellHook: true });
+      expect(r.created).toBe(0);
+      expect(r.links).toBe(0);
+      expect(r.warm.stats.variantsCompiled).toBeGreaterThanOrEqual(2);
+    });
+
+    it('one compile per surface however many creatures wear it (one programSignature)', async () => {
+      const few = await warmThenEnterCell({ khr, preset: 'high', cellHook: true, creatures: 1 });
+      const many = await warmThenEnterCell({ khr, preset: 'high', cellHook: true, creatures: 5 });
+      expect(many.warm.stats.variantsCompiled).toBe(few.warm.stats.variantsCompiled);
+      expect(many.created).toBe(0);
+    });
+
+    it('a creature with both a faded and an in-cell variant gets both compiled', async () => {
+      const both = await warmThenEnterCell({ khr, preset: 'high', cellHook: true, fadedHook: true });
+      const faded = await warmThenEnterCell({ khr, preset: 'high', cellHook: false, fadedHook: true });
+      const cell = await warmThenEnterCell({ khr, preset: 'high', cellHook: true, fadedHook: false });
+      expect(both.warm.stats.variantsCompiled).toBe(faded.warm.stats.variantsCompiled + cell.warm.stats.variantsCompiled);
+      expect(both.created).toBe(0);
+    });
+
+    it('Medium (the receiver is not compiled): no in-cell program of its own, so nothing to warm and nothing created on entry', async () => {
+      const r = await warmThenEnterCell({ khr, preset: 'medium', cellHook: true });
+      expect(r.warm.stats.variantsCompiled).toBe(0);
+      expect(r.created).toBe(0);
+    });
+
+    it('no shader extension (Classic, the upstream edition): nothing queued', async () => {
+      const r = await warmThenEnterCell({ khr, preset: null, cellHook: true });
+      expect(r.warm.stats.variantsCompiled).toBe(0);
+      expect(r.created).toBe(0);
+    });
+  });
+}
+
+describe('cellDelayedVariantForWarmup', () => {
+  it('answers the instance setCellLighting swaps in, only for a delayed-list object material at a preset that skips cells', () => {
+    install('high');
+    const w = build(1);
+    const v = cellDelayedVariantForWarmup(w.glass);
+    expect(v).not.toBeNull();
+    expect(v).not.toBe(w.glass);
+    expect(cellObjectVariantOf(w.glass)).toBe(v); // the same instance: warming it warms what the swap draws
+    expect(cellDelayedVariantForWarmup(w.foliage)).not.toBeNull();
+    expect(cellDelayedVariantForWarmup(w.opaque)).toBeNull();
+    expect(cellDelayedVariantForWarmup(v as THREE.Material)).toBeNull(); // a variant has no variant
+    expect(cellDelayedVariantForWarmup(new THREE.MeshBasicMaterial({ transparent: true }))).toBeNull();
+    install('medium');
+    expect(cellDelayedVariantForWarmup(w.glass)).toBeNull();
+    install(null);
+    expect(cellDelayedVariantForWarmup(w.glass)).toBeNull();
+  });
+
+  it('a forced re-swap into a cell while already in it keeps the one variant (never a variant of a variant) and leaving still restores the base', () => {
+    install('high');
+    const w = build(1);
+    const mesh = new THREE.Mesh(new THREE.BoxGeometry(), w.glass);
+    const root = new THREE.Group(); root.add(mesh);
+    setCellLighting(root, true);
+    const v = mesh.material;
+    setCellLighting(root, true, true);
+    expect(mesh.material).toBe(v);
+    setCellLighting(root, false);
+    expect(mesh.material).toBe(w.glass);
+  });
+});

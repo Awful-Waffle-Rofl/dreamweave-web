@@ -555,7 +555,7 @@ import { characterRestoreRefusalText } from './session/CharacterRestore.js';
 import { CharacterError, runExpr } from '@ac/shared';
 import { ac1999LightCaps, DatLightBudget, lightPoolRanksFromOwner, deviceLightLimit, DEFAULT_FILLER_STEP } from './effects/DatLightBudget.js';
 import { createViewerLight, setViewerLightLevel, updateViewerLight, viewerLightActive, viewerLightForFrame } from './effects/ViewerLight.js';
-import { enableRetailExtensionTracking, lightColourRule, pointLightRule, setCellLighting } from './models/RetailLighting.js';
+import { cellDelayedVariantForWarmup, enableRetailExtensionTracking, lightColourRule, pointLightRule, setCellLighting } from './models/RetailLighting.js';
 import type { MovementState, PlayerPosition } from './network/MovementSync.js';
 import { parsePlayerDescription } from './network/PlayerDescriptionParser.js';
 import { buildContractRows, applyContractTracker, applyContractTrackerTable, type TimedContractEntry } from './network/contractRows.js';
@@ -2900,6 +2900,11 @@ async function main() {
   const arrivalLoad = (bx: number, by: number, worldX: number, worldZ: number, sealed = false) => arrivalRing.arrive(bx, by, worldX, worldZ, performance.now(), sealed);
   // ...and every arrival's EndTeleportAnimation: the ring's tunnel deadline counts from CONTINUE's start.
   const endArrivalTunnel = () => arrivalRing.endArrival(performance.now(), () => gameUI.endPortalSpace());
+  /** A node under a server object (a creature, the player, an item): the objects that change cell state at run time, so the ones with variants to warm. */
+  const isServerObjectNode = (node: THREE.Object3D): boolean => {
+    for (let o: THREE.Object3D | null = node; o; o = o.parent) if (o.userData[PHYSICS_STATE_KEY] !== undefined) return true;
+    return false;
+  };
   // PERF.4 — renderer warm-up: textures, shader programs and a 1×1 sweep
   // behind the portal-space cover (scene/RendererWarmup.ts).
   if (sceneManager.renderer) {
@@ -2911,15 +2916,14 @@ async function main() {
       // compiled under the cover too, once per surface.
       variantFor: (object, material) => {
         if (!(material instanceof THREE.MeshLambertMaterial || material instanceof THREE.MeshBasicMaterial)) return null;
-        let server = false;
-        for (let o: THREE.Object3D | null = object; o; o = o.parent) {
-          if (o.userData[PHYSICS_STATE_KEY] !== undefined) { server = true; break; }
-        }
-        if (!server) return null;
+        if (!isServerObjectNode(object)) return null;
         let v = fadedVariants.get(material);
         if (!v) { v = fadedMaterialVariant(material, (object as THREE.Mesh).geometry); fadedVariants.set(material, v); }
         return v;
       },
+      // perf/indoor-shadow-skip — a server object's transparent or clip-map part draws an in-cell material of its own when it walks into a building (the sun-shadow
+      // receiver is left out of its program at the High preset): compiled under the cover too, so the first in-cell frame links nothing. Null where the program is the same.
+      cellVariantFor: (object, material) => (isServerObjectNode(object) ? cellDelayedVariantForWarmup(material) : null),
       // DreamWeave W1 (?warmslice=, on by default in DreamWeave; =0 turns it off): the cover warm compiles in budgeted batches.
       coverBatches: isDreamWeave() && warmSliceOn(),
     });

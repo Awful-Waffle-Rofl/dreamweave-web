@@ -144,6 +144,12 @@ export interface RendererWarmupOptions {
    */
   variantFor?: (object: THREE.Object3D, material: THREE.Material) => THREE.Material | null;
   /**
+   * The material `object` will draw with after it walks into a building cell, for `material` (main.ts: a server object's transparent or clip-map part has an in-cell variant whose program
+   * leaves the sun-shadow receiver out, RetailLighting cellDelayedVariantForWarmup), or null when it draws the program it already has. Queued and compiled exactly like `variantFor`'s
+   * (one per programSignature, on the object, after the scene itself), so the first in-cell frame links nothing.
+   */
+  cellVariantFor?: (object: THREE.Object3D, material: THREE.Material) => THREE.Material | null;
+  /**
    * DreamWeave W1 (`?warmslice=`, dreamweave/perf/perfSwitch.ts warmSliceOn): with KHR_parallel_shader_compile,
    * the cover warm's start frame only queues the scene's drawables and textures (phase 'batching', not
    * 'slicing': the tunnel's hold is unchanged); each covered frame then compileAsyncs one batch sized to
@@ -1218,8 +1224,9 @@ export class RendererWarmup {
    * skipped: the same faded program serves it).
    */
   private queueVariants(objects: readonly THREE.Object3D[]): void {
-    const variantFor = this.opts.variantFor;
-    if (!variantFor) return;
+    // Two kinds of variant, each queued once per programSignature: the faded copy (key = signature) and the in-cell copy (key = signature + '|cell').
+    const fns = [this.opts.variantFor, this.opts.cellVariantFor];
+    if (!fns[0] && !fns[1]) return;
     for (const o of objects) {
       // A material is queued once, by the first object that has a variant
       // for it (a static prop sharing it has none).
@@ -1234,21 +1241,28 @@ export class RendererWarmup {
           signature = programSignature(o, material);
           tl.signature(performance.now() - t0);
         } else signature = programSignature(o, material);
-        if (this.variantSignatures.has(signature)) {
-          this.variantQueued.add(material);
-          this.stats.variantsSkippedBySignature++;
-          this.signatureWaiters.get(signature)?.push({ object: o, material });
-          continue;
+        let queued = false;
+        for (let i = 0; i < fns.length; i++) {
+          const fn = fns[i];
+          if (!fn) continue;
+          const key = i === 0 ? signature : signature + '|cell';
+          if (this.variantSignatures.has(key)) {
+            queued = true;
+            this.stats.variantsSkippedBySignature++;
+            this.signatureWaiters.get(key)?.push({ object: o, material });
+            continue;
+          }
+          let variant: THREE.Material | null = null;
+          const t1 = tl ? performance.now() : 0;
+          try { variant = fn(o, material); } catch { variant = null; }
+          if (tl) tl.variantFor(performance.now() - t1);
+          if (!variant) continue;
+          queued = true;
+          this.variantSignatures.add(key);
+          this.signatureWaiters.set(key, []);
+          this.pendingExtras.push({ object: o, material, variant, signature: key });
         }
-        let variant: THREE.Material | null = null;
-        const t1 = tl ? performance.now() : 0;
-        try { variant = variantFor(o, material); } catch { variant = null; }
-        if (tl) tl.variantFor(performance.now() - t1);
-        if (!variant) continue;
-        this.variantQueued.add(material);
-        this.variantSignatures.add(signature);
-        this.signatureWaiters.set(signature, []);
-        this.pendingExtras.push({ object: o, material, variant, signature });
+        if (queued) this.variantQueued.add(material);
       }
     }
     this.stats.variantQueueMax = Math.max(this.stats.variantQueueMax, this.pendingExtras.length);
@@ -1400,6 +1414,8 @@ export class RendererWarmup {
         // Despawned before its batch: the next material with its signature queues it again.
         if (!attachedTo(unit.object, this.scene)) { this.variantSignatureDropped(unit.signature); continue; }
         const m = unit.object as THREE.Mesh;
+        // One variant per mesh per batch: a mesh with both a faded and an in-cell variant waits its second unit for the next batch (swapping it now would replace the first, uncompiled).
+        if (originals.has(m) && !Array.isArray(m.material)) { this.pendingExtras.unshift(unit); break; }
         if (!originals.has(m)) originals.set(m, m.material);
         const cur = m.material;
         m.material = Array.isArray(cur) ? cur.map(x => (x === unit.material ? unit.variant : x)) : unit.variant;
