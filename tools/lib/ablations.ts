@@ -1092,6 +1092,58 @@ const indoorBackdropClip: Ablation = backdropRow(BACKDROP_CLIP_NAME, 'setBackdro
   'turns the indoor backdrop clip ON (acDebug.setBackdropClip(true, false); the page is opened with ?backdropclip=0, the clip being on by default): the landscape pass of an indoor frame stops drawing the meshes whose bounds lie wholly outside every opening the viewer sees (outside portals, see-through cell surfaces, undrawn polygons); the cell pass is untouched; it refuses when the switch is already on in the page or in dry mode, and the control needs an indoor view with a backdrop pass (a viewer in a building cell that sees outside)',
   { quantity: 'draw calls per frame, whole scene (both passes of an indoor frame)', observe: observeDrawsJs(`() => [${SCENE}]`), expect: { kind: 'dropBy', frac: BACKDROP_CLIP_CONTROL_DROP } });
 
+/**
+ * indoor.backdrop.skipempty.off / indoor.backdrop.backportals.off: the A/Bs for perf/indoor-backdrop-skip (dreamweave/world/backdropClip.ts, scene/IndoorView.ts openingsFor).
+ * Both refinements of the backdrop clip are ON by default in DreamWeave, so each row ADDS work: apply turns ONE of them off through `acDebug.setBackdropSkips`
+ * and the delta is that refinement's saving; the clip itself stays on in both arms (these rows are meaningful only where the page's own default has it on, the
+ * DreamWeave edition without ?backdropclip=0). skipempty: a bounded indoor frame with no opening at all draws no landscape (the tent at compass 189-195). backportals: a
+ * neighbouring cell's closed-side portal into the cell the flood came through is not an opening (the tent at compass 96). Apply remembers each override it found and revert puts it
+ * back. The control counts, per frame, the frames the empty skip acted on (`framesEmpty`) or the portals the second rule dropped (`backPortalsSkipped`): above 0 on, 0 off. A pose
+ * where the rule never fires reads 0 in base and the row is refused as vacuous.
+ */
+function backdropSkipRow(name: string, key: 'skipEmpty' | 'backPortals', stat: 'framesEmpty' | 'backPortalsSkipped', describe: string, quantity: string): Ablation {
+  const N = JSON.stringify(name);
+  return {
+    name,
+    addsWork: true,
+    describe,
+    apply: `(() => {
+      const d = (${AC_DEBUG}); if (!d || typeof d.setBackdropSkips !== 'function') throw new Error(${N} + ': acDebug.setBackdropSkips is missing (renamed, or the page predates the candidate)');
+      const S = (window.__perfAbl ||= {}); if (S[${N}]) return { already: true, touched: [] };
+      const cur = d.setBackdropSkips();
+      if (!cur.clipOn) throw new Error(${N} + ': the backdrop clip itself is off on this page (?backdropclip=0), so the refinement is not live and the row would measure nothing');
+      S[${N}] = { was: cur.${key}Override };
+      const r = d.setBackdropSkips({ ${key}: false });
+      return { was: cur.${key}Override, wasOn: cur.${key}, on: r.${key}, touched: [] };
+    })()`,
+    revert: `(() => {
+      const S = window.__perfAbl; const rec = S && S[${N}]; if (!rec) return { restored: false, replacedByGame: false, gameOwned: [] };
+      const d = (${AC_DEBUG}); const r = d && typeof d.setBackdropSkips === 'function' ? d.setBackdropSkips({ ${key}: rec.was }) : null;
+      delete S[${N}];
+      return { restored: !!r && r.${key}Override === rec.was, replacedByGame: false, gameOwned: [] };
+    })()`,
+    control: {
+      quantity,
+      observe: `(async () => {
+        ${FRAMES_JS}
+        const d = (${AC_DEBUG}); if (!d || typeof d.setBackdropSkips !== 'function') throw new Error('observe: acDebug.setBackdropSkips is missing');
+        const a = d.setBackdropSkips().${stat};
+        const start = f0();
+        await frames(${CONTROL_FRAMES});
+        return (d.setBackdropSkips().${stat} - a) / ran(start);
+      })()`,
+      expect: { kind: 'zero' },
+    },
+  };
+}
+
+const backdropSkipEmptyOff = backdropSkipRow('indoor.backdrop.skipempty.off', 'skipEmpty', 'framesEmpty',
+  'draws the whole landscape backdrop again in an indoor frame whose openings are known to be none (acDebug.setBackdropSkips({ skipEmpty: false }); the clip stays on), in place of hiding every landscape mesh it can bound',
+  'indoor frames per frame whose empty backdrop was skipped (acDebug.setBackdropSkips().framesEmpty delta)');
+const backdropBackPortalsOff = backdropSkipRow('indoor.backdrop.backportals.off', 'backPortals', 'backPortalsSkipped',
+  'counts a neighbouring cell\'s closed-side portal into the flooded cell as a backdrop opening again (acDebug.setBackdropSkips({ backPortals: false }); the clip stays on), so the landscape behind the doorway draws as before',
+  'back portals dropped per frame as openings (acDebug.setBackdropSkips().backPortalsSkipped delta)');
+
 // ---------------------------------------------------------------------------------------------------------------------
 // Fight rows (PR: perf-lab/fight-combat-rows). Four costs the standing ml-fight-replay crowd cannot show, because they exist only while creatures
 // move, attack, chat and cast.
@@ -1899,6 +1951,8 @@ export const ABLATIONS: readonly Ablation[] = [
   lodFastOff,
   animLodOff,
   cutoutBatchOff,
+  backdropSkipEmptyOff,
+  backdropBackPortalsOff,
   ...SHADOW_ROWS,
 ];
 
@@ -1938,6 +1992,7 @@ export function fingerprintTask(): string {
       'acDebug.doorwayFlood': dbg && typeof dbg.setDoorwayFlood === 'function' ? String(dbg.setDoorwayFlood().override) : 'none',
       'acDebug.doorClose': dbg && typeof dbg.setDoorClose === 'function' ? String(dbg.setDoorClose().override) + '/' + String(!!dbg.setDoorClose().dry) : 'none',
       'acDebug.doorwayQuery': dbg && typeof dbg.setDoorwayQuery === 'function' ? String(dbg.setDoorwayQuery().override) + '/' + String(!!dbg.setDoorwayQuery().dry) : 'none',
+      'acDebug.backdropSkips': dbg && typeof dbg.setBackdropSkips === 'function' ? String(dbg.setBackdropSkips().skipEmptyOverride) + '/' + String(dbg.setBackdropSkips().backPortalsOverride) : 'none',
       'acDebug.backdropClip': dbg && typeof dbg.setBackdropClip === 'function' ? String(dbg.setBackdropClip().override) + '/' + String(!!dbg.setBackdropClip().dry) : 'none',
       'acDebug.doorwayPlanes': dbg && typeof dbg.setDoorwayPlanes === 'function' ? String(dbg.setDoorwayPlanes().override) + '/' + String(!!dbg.setDoorwayPlanes().dry) : 'none',
       // The perf-lab candidate switches (creature.walk.off, creature.offscreen.off, lod.fast.off, anim.lod.off, cutout.batch.off). A no-argument call reports the override; it also
