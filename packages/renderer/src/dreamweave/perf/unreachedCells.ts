@@ -59,22 +59,25 @@ export interface DungeonCameraDeps {
  * whole frame to the old rule and waking every suppressed root (the surface path holds its viewer cell the same way). Leaving the dungeon or changing
  * landblock forgets it.
  */
-export function createDungeonCameraCell(d: DungeonCameraDeps): (camera: THREE.Camera) => number {
+export function createDungeonCameraCell(d: DungeonCameraDeps): ((camera: THREE.Camera) => number) & { reset: () => void } {
   const pos = new THREE.Vector3();
   let last = 0, lastLb = -1, misses = 0;
-  return (camera) => {
+  const cell = (camera: THREE.Camera): number => {
     if (!d.inDungeon()) { last = 0; lastLb = -1; misses = 0; return 0; }
     const lb = d.landblockId();
     // `landblockId` is the page's live cell id (it changes on every player cell change), so only its landblock half (high 16 bits) decides when the hold is forgotten;
-    // the full id still goes to findCell as the preferred-cell hint.
+    // the full id still goes to findCell as the preferred-cell hint. A teleport inside the landblock is not seen by that test: the page calls `reset()` there.
     const block = lb >>> 16;
     if (block !== lastLb) { last = 0; lastLb = block; misses = 0; }
     camera.getWorldPosition(pos);
-    const cell = d.findCell(pos.x, pos.z, pos.y, lb) >>> 0;
-    if (cell !== 0) { last = cell; misses = 0; return cell; }
+    const found = d.findCell(pos.x, pos.z, pos.y, lb) >>> 0;
+    if (found !== 0) { last = found; misses = 0; return found; }
     if (last !== 0 && ++misses <= HOLD_CAMERA_CELL_FRAMES) return last;
     return 0;
   };
+  /** Forgets the held cell (a teleport inside the same landblock: the cell held from before is not this place's, a lookup that misses must not flood from it). */
+  cell.reset = (): void => { last = 0; misses = 0; };
+  return cell;
 }
 
 export interface UnreachedDeps {
@@ -84,6 +87,8 @@ export interface UnreachedDeps {
   visibleCells: (cellId: number) => readonly number[] | null;
   /** A cell's collision / portal data (EnvCellRenderer.getCellCollisionData); null while it is not loaded. */
   cellData: (cellId: number) => CellPortalData | null;
+  /** Whether the flood runs at all this frame; default `unreachedObjectsOn` (the objects switch). The page passes "objects or dungeon cells on": two consumers share one flood. */
+  enabled?: () => boolean;
 }
 
 export class UnreachedFlood {
@@ -112,7 +117,7 @@ export class UnreachedFlood {
 
   /** The cells (low 16 bits) the flood from the camera's cell reaches, or null (see the file header). */
   reachedCells(camera: THREE.Camera): ReadonlySet<number> | null {
-    if (!unreachedObjectsOn()) return null;
+    if (!(this.deps.enabled ?? unreachedObjectsOn)()) return null;
     this.frame++;
     const cell = this.deps.cameraCell(camera) >>> 0;
     if ((cell & 0xffff) < 0x100) {

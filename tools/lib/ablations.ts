@@ -1578,6 +1578,49 @@ const unreachedCullOff: Ablation = {
 };
 
 /**
+ * dungeoncells.flood.off: the A/B for perf/dungeon-cell-flood (dreamweave/perf/dungeonCellFlood.ts, `?dungeoncellflood=`). It ADDS work: with the switch on (the DreamWeave
+ * default) the dungeon's streamed cell groups draw only when the portal flood from the camera's cell reaches them (plus the player's own cell), so the rooms behind a wall
+ * and their baked furniture are not submitted; a cell the player's PVS lacks but the camera sees is drawn. The row turns the rule off through
+ * `acDebug.setDungeonCellFlood(false)` (the draw falls back to the player cell's PVS), so its delta is the rule's saving. Apply remembers the override it found and revert
+ * puts it back. The control counts the cell groups the rule hid or showed, per frame (the report's hiddenTotal + shownTotal): above 0 on, 0 off. A pose where every
+ * streamed cell is reached, or a page outside a dungeon, reads 0 in base and the row is refused as vacuous.
+ */
+const DUNGEON_CELLS_FLOOD_NAME = 'dungeoncells.flood.off';
+
+const dungeonCellsFloodOff: Ablation = {
+  name: DUNGEON_CELLS_FLOOD_NAME,
+  addsWork: true,
+  describe: 'draws the dungeon cell groups of the player cell\'s PVS again (acDebug.setDungeonCellFlood(false)) in place of only the cells the portal flood from the camera cell reaches (dreamweave/perf/dungeonCellFlood.ts), so the rooms behind a wall and their baked furniture are submitted and depth-tested away again; the delta is the rule\'s saving',
+  apply: `(() => {
+    const d = (${AC_DEBUG}); if (!d || typeof d.setDungeonCellFlood !== 'function') throw new Error(${JSON.stringify(DUNGEON_CELLS_FLOOD_NAME)} + ': acDebug.setDungeonCellFlood is missing (renamed, or the page predates the candidate)');
+    const S = (window.__perfAbl ||= {}); if (S[${JSON.stringify(DUNGEON_CELLS_FLOOD_NAME)}]) return { already: true, touched: [] };
+    const cur = d.setDungeonCellFlood();
+    S[${JSON.stringify(DUNGEON_CELLS_FLOOD_NAME)}] = { was: cur.override };
+    const r = d.setDungeonCellFlood(false);
+    return { was: cur.override, wasOn: cur.on, on: r.on, touched: [] };
+  })()`,
+  revert: `(() => {
+    const S = window.__perfAbl; const rec = S && S[${JSON.stringify(DUNGEON_CELLS_FLOOD_NAME)}]; if (!rec) return { restored: false, replacedByGame: false, gameOwned: [] };
+    const d = (${AC_DEBUG}); const r = d && typeof d.setDungeonCellFlood === 'function' ? d.setDungeonCellFlood(rec.was) : null;
+    delete S[${JSON.stringify(DUNGEON_CELLS_FLOOD_NAME)}];
+    return { restored: !!r && r.override === rec.was, replacedByGame: false, gameOwned: [] };
+  })()`,
+  control: {
+    quantity: 'dungeon cell groups the flood rule hid or showed, per frame (acDebug.setDungeonCellFlood().hiddenTotal + shownTotal)',
+    observe: `(async () => {
+      ${FRAMES_JS}
+      const d = (${AC_DEBUG}); if (!d || typeof d.setDungeonCellFlood !== 'function') throw new Error('observe: acDebug.setDungeonCellFlood is missing');
+      const t = () => { const r = d.setDungeonCellFlood(); return r.hiddenTotal + r.shownTotal; };
+      const before = t();
+      const start = f0();
+      await frames(${CONTROL_FRAMES});
+      return (t() - before) / ran(start);
+    })()`,
+    expect: { kind: 'zero' },
+  },
+};
+
+/**
  * lod.fast.off: the A/B for perf-lab lead 4 (packages/renderer/src/dreamweave/perf/lodFast.ts, `?lodfast=`). It ADDS work: with the switch on
  * (the DreamWeave default) DegradeLod.updateParts tests each server object once per frame against the range of its distance over which none
  * of its parts can change degrade level, and evaluates the parts only when it left that range (or a degrade parameter changed); the row puts
@@ -2232,6 +2275,7 @@ export const ABLATIONS: readonly Ablation[] = [
   creatureWalkOff,
   creatureOffscreenOff,
   unreachedCullOff,
+  dungeonCellsFloodOff,
   lodFastOff,
   animLodOff,
   cutoutBatchOff,
@@ -2289,6 +2333,7 @@ export function fingerprintTask(): string {
       'acDebug.creatureWalk': dbg && typeof dbg.setCreatureWalk === 'function' ? String(dbg.setCreatureWalk().override) : 'none',
       'acDebug.offscreenObjects': dbg && typeof dbg.setOffscreenObjects === 'function' ? String(dbg.setOffscreenObjects().override) : 'none',
       'acDebug.unreachedObjects': dbg && typeof dbg.setUnreachedObjects === 'function' ? String(dbg.setUnreachedObjects().override) : 'none',
+      'acDebug.dungeonCellFlood': dbg && typeof dbg.setDungeonCellFlood === 'function' ? String(dbg.setDungeonCellFlood().override) : 'none',
       'acDebug.lodFast': dbg && typeof dbg.setLodFast === 'function' ? String(dbg.setLodFast().override) : 'none',
       'acDebug.animLod': dbg && typeof dbg.setAnimLod === 'function' ? String(dbg.setAnimLod().override) : 'none',
       'acDebug.cutoutBatch': dbg && typeof dbg.setCutoutBatch === 'function' ? String(dbg.setCutoutBatch().override) : 'none',

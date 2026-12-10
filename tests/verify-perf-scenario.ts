@@ -30,7 +30,7 @@ import { judgeCombat } from '../tools/lib/combat-gate.ts';
 import { farLimitBoom } from '../packages/renderer/src/dreamweave/perf/cameraFarLimit.ts';
 import { RealmError, parseRealmLine, restoreRealmTask } from '../tools/lib/perf-realm.ts';
 
-const SEEDS = ['a9b4-census', 'far-interior-hill-classic', 'autoplay-fight', 'crowd-npcs', 'drift-hub-east', 'drift-hub-wall', 'dungeon-1', 'holtburg-away', 'holtburg-town-view', 'inn-a9b4', 'ml-fight', 'ml-fight-replay', 'ml-fight-replay-combat', 'ml-fight-replay-x2', 'ml-fight-replay-x2-combat', 'tent-a1a4', 'tent-a1a4-h120', 'tent-a1a4-h195', 'tent-a1a4-h345', 'tent-a1a4-h96', 'town-40fps', 'town-noon'];
+const SEEDS = ['a9b4-census', 'far-interior-hill-classic', 'autoplay-fight', 'crowd-npcs', 'drift-hub-east', 'drift-hub-wall', 'dungeon-1', 'holtburg-away', 'holtburg-town-view', 'inn-a9b4', 'ml-fight', 'ml-fight-replay', 'ml-fight-replay-combat', 'ml-fight-replay-x2', 'ml-fight-replay-x2-combat', 'tent-a1a4', 'tent-a1a4-h120', 'tent-a1a4-h195', 'tent-a1a4-h345', 'tent-a1a4-h96', 'tower-5950', 'town-40fps', 'town-noon'];
 /** The nine scenarios tools/gen-crowd-scenarios.ts writes (the crowd perf matrix); every per-scenario check below runs over them too. */
 const CROWD_MATRIX = ['crowd-ml-n0-day', 'crowd-ml-n0-night', 'crowd-ml-n20-day', 'crowd-ml-n20-night', 'crowd-ml-n40-day', 'crowd-ml-n40-night', 'crowd-exc-n0', 'crowd-exc-n20', 'crowd-exc-n40'];
 /** The eleven density-realm (control 0 and ten steps) scenarios tools/gen-ml-fight-replay.ts writes (tests/verify-perf-density.ts pins them). */
@@ -65,7 +65,7 @@ describe('seeds', () => {
     expect(loadSet('classic')).toEqual(['far-interior-hill-classic']);
     expect(loadSet('nightly')).not.toContain('far-interior-hill-classic');
     // the Drift hub pair (indoor hidden-object investigation 2026-12-10): wall = facing the NPC niches, east = facing the empty wall; in no nightly set (realm 1 on the local server, restored after)
-    expect(loadSet('drift-hub')).toEqual(['drift-hub-wall', 'drift-hub-east']);
+    expect(loadSet('drift-hub')).toEqual(['drift-hub-wall', 'drift-hub-east', 'tower-5950']);
     // the four tent headings the indoor backdrop work prices (2026-12-10): same cell and position as tent-a1a4, run by name, in no nightly set
     expect(loadSet('tent-poses')).toEqual(['tent-a1a4-h96', 'tent-a1a4-h120', 'tent-a1a4-h195', 'tent-a1a4-h345', 'inn-a9b4']);
     expect(loadSet('nightly')).not.toContain('tent-a1a4');
