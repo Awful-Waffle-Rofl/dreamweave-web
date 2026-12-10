@@ -78,7 +78,7 @@ export async function restoreSession(page: PerfPage, o: RestoreOptions, scenario
     for (const s of scenarios) {
       // A scenario with no spawn (a density scenario: population.fixed, or the control: a realm and no crowd at all; or a plain one with only a prep) has no ledger: nothing was
       // created, so nothing is deleted, and it is NOT entered (that would teleport into the density realm just to leave it). The restore below (attackable on, realm 0) is the whole job.
-      if (!hasCrowd(s)) { d.log(`${s.name}: no population.spawn (${hasFixedCrowd(s) ? 'a density scenario' : s.realm !== undefined ? 'a realm scenario' : 'nothing spawned'}), nothing to remove`); continue; }
+      if (!hasCrowd(s) && (hasFixedCrowd(s) || s.realm !== undefined || (s.prep ?? []).length > 0)) { d.log(`${s.name}: no population.spawn (${hasFixedCrowd(s) ? 'a density scenario' : s.realm !== undefined ? 'a realm scenario' : 'a prep-only scenario'}), nothing to remove`); continue; }
       try {
         const { arrived, realmError } = await d.goto(s);
         if (!arrived) { d.err(`[perf-crowd-restore] ${s.name}: ${realmError ? `the realm could not be entered: ${realmError}` : 'the teleport never reached its target'}`); code = 3; continue; }

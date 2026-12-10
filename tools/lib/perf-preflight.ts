@@ -645,7 +645,11 @@ export async function runLive(fn: (pf: PreflightResult) => Promise<number>, opts
 export const NOT_MEASURED: PreflightResult = { ok: true, reasons: [], errors: [], facts: { bridgeSessions: null, otherSessions: null, idleSecs: null, acclientProcesses: null, busyPorts: null, psSession: null, interactiveSession: null, windowsCpuPct: null } };
 function runLiveLocked(fn: (pf: PreflightResult) => Promise<number>, opts: PreflightOpts & LockOpts): Promise<number> {
   const body = async (advisory?: readonly string[]): Promise<number> => {
-    const pf = await preflight(advisory ? { ...opts, advisoryChecks: advisory } : opts);
+    // Under a scheduler grant the bridge that matters is the job's own (AC_BRIDGE), not the fixed 9090 of the main PC's long-lived one: a machine the scheduler runs the job on
+    // has no such bridge (the port can belong to anything, and a listener that never answers `health` made the check time out), and a session on the job's own bridge IS another tool on its slot.
+    const own = (opts.grantEnv ?? process.env).AC_BRIDGE;
+    const jobBridge = advisory && !opts.health && own && /^wss?:\/\//.test(own) ? makeHealthProbe(own) : undefined;
+    const pf = await preflight(advisory ? { ...opts, advisoryChecks: advisory, ...(jobBridge ? { health: jobBridge } : {}) } : opts);
     if (pf.reasons.length) { console.error(`preflight: SKIP\n  ${pf.reasons.join('\n  ')}`); return EXIT_PREFLIGHT_SKIP; }
     if (pf.errors.length) { console.error(`preflight could not run:\n  ${pf.errors.join('\n  ')}`); return EXIT_PREFLIGHT_ERROR; }
     return fn(pf);

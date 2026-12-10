@@ -925,6 +925,17 @@ export async function importDreamWeaveFilesIfRequested(page: Page, opts: { env?:
   }
 }
 
+/**
+ * The character a perf login creates when the account has none: the caller's explicit choice wins; else the perf account gets PERF_CHARACTER; else, inside a scheduler job
+ * (a valid grant), any account gets a name derived from it (queueCharacterName), because the scheduler picks the account and seeds no character on it. Undefined = create nothing.
+ */
+export function characterToCreate(role: AccountRole | undefined, explicit: string | undefined, account: string | null, env: NodeJS.ProcessEnv = process.env): string | undefined {
+  if (explicit !== undefined) return explicit;
+  if (role !== 'perf' || !account) return undefined;
+  if (account === PERF_ACCOUNT) return PERF_CHARACTER;
+  return queueContext(env) ? queueCharacterName(account) : undefined;
+}
+
 /** Launch, log in and wait for world entry. Throws if the world never comes up. */
 export async function enterWorld(opts: EnterOptions = {}): Promise<{ browser: Browser; page: Page; url: string; ms: number; profileMode: ProfileMode }> {
   const url = opts.url ?? gameUrl({ cb: opts.cb, role: opts.role });
@@ -932,12 +943,8 @@ export async function enterWorld(opts: EnterOptions = {}): Promise<{ browser: Br
   const claim = await claimAccountOrExit(opts.launcher ? { account: opts.launcher.account, target: targetOfHost(opts.launcher.bridge) } : { url });
   const { browser, page, profileMode } = await openSession(opts);
   if (claim) browser.once('disconnected', () => claim.release());
-  if (opts.role === 'perf' && opts.createCharacter === undefined) {
-    const acct = accountOf(url);
-    // The perf account gets its own character; inside a scheduler job (a valid grant) the account was chosen by the scheduler and carries no seeded character, so any account gets one.
-    if (acct === PERF_ACCOUNT) opts = { ...opts, createCharacter: PERF_CHARACTER };
-    else if (acct && queueContext()) opts = { ...opts, createCharacter: queueCharacterName(acct) };
-  }
+  const makeCharacter = characterToCreate(opts.role, opts.createCharacter, accountOf(url));
+  if (makeCharacter !== undefined && opts.createCharacter === undefined) opts = { ...opts, createCharacter: makeCharacter };
   await page.goto(url, { waitUntil: 'domcontentloaded' });
   await importDreamWeaveFilesIfRequested(page, { attached: !!opts.attach }).catch(async (e) => { await browser.close().catch(() => {}); throw e; });
   const t0 = Date.now(); // after the import: `ms` is the login, not the minutes-long file copy
