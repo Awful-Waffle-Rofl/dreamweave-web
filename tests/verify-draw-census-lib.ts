@@ -9,7 +9,8 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { parseArgs } from '../tools/draw-census.js';
 import * as THREE from 'three';
 import { createStubRenderer } from './_harness/stubGl.js';
 import { installHiddenSubtreeMatrixSkip } from '../packages/renderer/src/scene/HiddenSubtreeMatrixSkip.js';
@@ -567,5 +568,41 @@ describe('calibration age: by time on HEAD, never by ancestry (squash-proof)', (
     expect(calibrationAgeWarn(null, t)).toMatch(/could not count/);
     expect(calibrationAgeWarn(0, null)).toMatch(/no readable/);
     expect(calibrationAgeWarn(3, t)).toBeNull();
+  });
+});
+
+describe('draw-census parseArgs: the overlay merge flags', () => {
+  /** parseArgs prints usage and exits 2 on a refused combination: turn the exit into a throw and capture the message. */
+  function refused(argv: string[]): { code: number; message: string } {
+    const errors: string[] = [];
+    const exit = vi.spyOn(process, 'exit').mockImplementation(((code?: number) => { throw new Error(`exit ${code}`); }) as never);
+    const err = vi.spyOn(console, 'error').mockImplementation((m?: unknown) => { errors.push(String(m)); });
+    try {
+      parseArgs(argv);
+      return { code: 0, message: '' };
+    } catch (e) {
+      return { code: Number(/exit (\d+)/.exec((e as Error).message)?.[1] ?? -1), message: errors.join('\n') };
+    } finally {
+      exit.mockRestore();
+      err.mockRestore();
+    }
+  }
+
+  it('--no-overlay-array changes the counts by design: it exits 2 with --check and with --update-baseline', () => {
+    for (const mode of ['--check', '--update-baseline']) {
+      const r = refused(['--no-overlay-array', mode]);
+      expect(r.code, mode).toBe(2);
+      expect(r.message, mode).toContain('--no-overlay-array changes the counts by design');
+    }
+  });
+
+  it('the default and the explicit on form are accepted with --check and --update-baseline, and --no-overlay-array alone parses', () => {
+    for (const mode of ['--check', '--update-baseline']) {
+      expect(refused([mode]).code, mode).toBe(0);
+      expect(refused(['--overlay-array', mode]).code, mode).toBe(0);
+    }
+    expect(parseArgs(['--no-overlay-array']).overlayArray).toBe(false);
+    expect(parseArgs(['--overlay-array']).overlayArray).toBe(true);
+    expect(parseArgs([]).overlayArray).toBeNull();
   });
 });
