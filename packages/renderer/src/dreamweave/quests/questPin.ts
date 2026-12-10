@@ -11,8 +11,6 @@ import type { TrackerState } from './questTrackerStore.js';
 export const QUEST_PIN_COLOR = '#ffd24a';
 /** The tracker overlay's line for an Unreachable pin. */
 export const QUEST_PIN_UNREACHABLE_TEXT = 'Not reachable from here';
-/** Indoor marker label height above the pin, metres (there is no column; the marker is a ground pool and a label). */
-export const QUEST_PIN_INDOOR_COLUMN = 3;
 
 /** The saved Pin show/hide choice is the string "1" when hidden. Anything else is shown. */
 export function parsePinHidden(raw: string | null | undefined): boolean {
@@ -50,7 +48,7 @@ export type QuestPinMapKind = 'dot' | 'x';
 export interface QuestPinDecision {
   /** The tall light beam (outdoors, mode Beam). */
   beam: boolean;
-  /** Ground pool and label, no column (mode IndoorMarker, viewer indoors in the pin's landblock). */
+  /** Ground pool only, no column (mode IndoorMarker, viewer indoors in the pin's landblock). */
   indoorMarker: boolean;
   radar: boolean;
   /** A gold diamond at the pin, an X at an unreachable target, or nothing. */

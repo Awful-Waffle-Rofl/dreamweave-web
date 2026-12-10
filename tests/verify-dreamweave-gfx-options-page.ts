@@ -101,4 +101,24 @@ describe('GameUI Options: tier buttons gate and no-persist config opener', () =>
     expect(savedTab()).toBe('config');
     H.ui.toggleOptionsPanel();
   });
+  it('the Distant Terrain Detail row is listed in the tier rows, shows the stored value, and a bulk apply reaches the host', () => {
+    gate.open = true;
+    const seen: unknown[] = [];
+    H.ui.setUIHost({ setFarTerrainDetail: (v: unknown) => { seen.push(v); return true; } });
+    H.ui.optionsSettings.farTerrainDetail = 0;
+    H.ui.showOptionsConfigPage(false);
+    const row = H.ui.optionsPanel!.querySelector('[data-option-key="farTerrainDetail"]') as HTMLElement | null;
+    expect(row).toBeTruthy();
+    expect(row!.dataset.optionValue).toBe('Retail');
+    expect(seen.at(-1)).toBe(0); // opening applies the stored value
+    H.ui.applyOptionsBulk({ farTerrainDetail: 2 }, false);
+    expect(H.ui.optionsSettings.farTerrainDetail).toBe(2);
+    expect(seen.at(-1)).toBe(2);
+    H.ui.toggleOptionsPanel();
+    H.ui.showOptionsConfigPage(false);
+    const row2 = H.ui.optionsPanel!.querySelector('[data-option-key="farTerrainDetail"]') as HTMLElement;
+    expect(row2.dataset.optionValue).toBe(configString('high'));
+    H.ui.toggleOptionsPanel();
+    H.ui.optionsSettings.farTerrainDetail = 0;
+  });
 });

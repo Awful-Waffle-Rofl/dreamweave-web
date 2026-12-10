@@ -5,10 +5,10 @@ import { eraClientRules } from '../packages/renderer/src/era/EraFeatures.js';
 import { EOR_ERA_ID, eraProfile } from '../packages/renderer/src/era/EraProfiles.js';
 import { AC1999_WORLD_RULES, EOR_WORLD_RULES } from '../packages/renderer/src/era/EraWorldRules.js';
 import { eraOptionsStoreKey } from '../packages/renderer/src/ui/EraOptionPrefs.js';
-import { readDetectionBlob, runFirstVisitDetection, type FirstVisitDeps } from '../packages/renderer/src/dreamweave/gfx/firstVisit.js';
+import { migrateFarTerrainDetail, readDetectionBlob, runFirstVisitDetection, runFirstVisitStartup, type FirstVisitDeps } from '../packages/renderer/src/dreamweave/gfx/firstVisit.js';
 import { GFX_STORAGE_KEY } from '../packages/renderer/src/dreamweave/gfx/GfxSettings.js';
 import { TIER_META_KEY } from '../packages/renderer/src/dreamweave/gfx/tierMeta.js';
-import { TIER_ROWS, tierRowValues, untouchedValues, visibleTierRows, type TierRowKey } from '../packages/renderer/src/dreamweave/gfx/qualityTiers.js';
+import { TIER_ROWS, deriveTier, tierRowValues, untouchedValues, visibleTierRows, type TierRowKey } from '../packages/renderer/src/dreamweave/gfx/qualityTiers.js';
 
 class MemStorage implements Storage {
   private m = new Map<string, string>();
@@ -25,9 +25,9 @@ class ThrowingStorage extends MemStorage {
 }
 
 const ALL: TierRowKey[] = ['landscapeTextureDetail', 'environmentTextureDetail', 'textureFiltering', 'landscapeDrawDistance',
-  'buildingDetailTextures', 'landscapeDetailTextures', 'adaptiveDegrade', 'adaptiveDegradeBias', 'degradeDistance'];
+  'buildingDetailTextures', 'landscapeDetailTextures', 'adaptiveDegrade', 'adaptiveDegradeBias', 'degradeDistance', 'farTerrainDetail'];
 const DEFAULTS = { landscapeTextureDetail: 2, environmentTextureDetail: 1, textureFiltering: 0, landscapeDrawDistance: 8,
-  buildingDetailTextures: false, landscapeDetailTextures: false, adaptiveDegrade: false, adaptiveDegradeBias: 0, degradeDistance: 50 };
+  buildingDetailTextures: false, landscapeDetailTextures: false, adaptiveDegrade: false, adaptiveDegradeBias: 0, degradeDistance: 50, farTerrainDetail: 0 };
 const untouched = untouchedValues(DEFAULTS, { landscapeDrawDistance: 3, adaptiveDegrade: true });
 const visible = new Set<TierRowKey>(ALL.filter((k) => k !== 'degradeDistance'));
 
@@ -174,5 +174,116 @@ describe('detection reads the per-era option stores too', () => {
     const ls = new MemStorage();
     ls.setItem(eraOptionsStoreKey('ac1999-retail'), '{not json');
     expect(run(ls).out).toBe('high');
+  });
+});
+
+describe('migrateFarTerrainDetail: players saved before the far-terrain row existed', () => {
+  /** A saved graphics choice plus a saved options blob (the tier rows a Medium or High player would have written before the row). */
+  function saved(chosen: string | null, blob: Record<string, unknown> | null) {
+    const store = new MemStorage();
+    if (chosen !== null) store.setItem(GFX_STORAGE_KEY, JSON.stringify({ chosen, overrides: {} }));
+    const written: Record<string, unknown>[] = [];
+    const deps = {
+      storage: () => store as Storage | null,
+      visibleRows: visible,
+      readBlob: () => blob,
+      persistRows: (p: Record<string, number | boolean>) => { written.push(p); blob = { ...(blob ?? {}), ...p }; },
+    };
+    return { deps, written, blob: () => blob };
+  }
+  const without = (t: 'medium' | 'high') => { const r = { ...tierRowValues(t, visible) }; delete r.farTerrainDetail; return r; };
+
+  it.each([['medium', 1], ['high', 2]] as const)('chosen %s with no farTerrainDetail key persists the tier value once, so the tier derives and is not Custom', (chosen, want) => {
+    const s = saved(chosen, without(chosen));
+    expect(deriveTier({ ...without(chosen), farTerrainDetail: 0 }, chosen, visible)).toBe('custom'); // the bug being fixed
+    expect(migrateFarTerrainDetail(s.deps)).toBe(true);
+    expect(s.written).toEqual([{ farTerrainDetail: want }]);
+    expect(deriveTier(s.blob()!, chosen, visible)).toBe(chosen);
+    expect(migrateFarTerrainDetail(s.deps)).toBe(false); // idempotent: the key is there now
+    expect(s.written.length).toBe(1);
+  });
+  it('a blob with no tier rows at all (only the choice saved) also gets the tier value', () => {
+    const s = saved('high', null);
+    expect(migrateFarTerrainDetail(s.deps)).toBe(true);
+    expect(s.written).toEqual([{ farTerrainDetail: 2 }]);
+  });
+  it('a present key is never overwritten, whatever its value', () => {
+    for (const v of [0, 1, 2]) {
+      const s = saved('high', { ...without('high'), farTerrainDetail: v });
+      expect(migrateFarTerrainDetail(s.deps)).toBe(false);
+      expect(s.written).toEqual([]);
+    }
+  });
+  it('classic, low, an unknown choice, no saved choice and unreadable storage are left alone', () => {
+    for (const chosen of ['classic', 'low', 'custom', 'ultra', '', null]) {
+      const s = saved(chosen, without('high'));
+      expect(migrateFarTerrainDetail(s.deps), String(chosen)).toBe(false);
+      expect(s.written).toEqual([]);
+    }
+    const bad = saved('high', without('high'));
+    bad.deps.storage = () => new ThrowingStorage();
+    expect(migrateFarTerrainDetail(bad.deps)).toBe(false);
+    const corrupt = saved('high', without('high'));
+    (corrupt.deps.storage() as MemStorage).setItem(GFX_STORAGE_KEY, '{not json');
+    expect(migrateFarTerrainDetail(corrupt.deps)).toBe(false);
+    expect(corrupt.written).toEqual([]);
+  });
+  it('a row the era does not offer is not written', () => {
+    const s = saved('high', without('high'));
+    s.deps.visibleRows = new Set([...visible].filter((k) => k !== 'farTerrainDetail'));
+    expect(migrateFarTerrainDetail(s.deps)).toBe(false);
+  });
+  it('after a first-visit detection the key is already there, so migration adds nothing', () => {
+    const { store, persisted, deps } = setup();
+    expect(runFirstVisitDetection(deps)).toBe('high');
+    expect(migrateFarTerrainDetail({ storage: deps.storage, visibleRows: visible, readBlob: () => persisted[0], persistRows: () => { throw new Error('must not write'); } })).toBe(false);
+    expect(store.getItem(GFX_STORAGE_KEY)).not.toBeNull();
+  });
+});
+
+describe('runFirstVisitStartup: the boot step main.ts runs', () => {
+  const without = (t: 'medium' | 'high') => { const r = { ...tierRowValues(t, visible) }; delete r.farTerrainDetail; return r; };
+  /** A returning High player: untouched-looking storage would be eligible, so give them a saved choice and a touched blob. */
+  function returning(chosen: string, blob: Record<string, unknown>) {
+    const { store, persisted, deps } = setup({ blob });
+    store.setItem(GFX_STORAGE_KEY, JSON.stringify({ chosen, overrides: {} }));
+    return { store, persisted, deps };
+  }
+  it('an existing High player (not eligible for detection) gets the tier value, after detection declined', () => {
+    const { persisted, deps } = returning('high', without('high'));
+    expect(runFirstVisitStartup(deps)).toEqual({ tier: null, migrated: true });
+    expect(persisted).toEqual([{ farTerrainDetail: 2 }]);
+  });
+  it('a first visit is detected and written once; the upgrade then finds the key and adds nothing', () => {
+    const { store, persisted, deps } = setup();
+    let blob: Record<string, unknown> | null = null;
+    deps.readBlob = () => blob;
+    deps.persistRows = (p) => { persisted.push(p); blob = { ...(blob ?? {}), ...p }; };
+    expect(runFirstVisitStartup(deps)).toEqual({ tier: 'high', migrated: false });
+    expect(persisted).toEqual([tierRowValues('high', visible)]);
+    expect(JSON.parse(store.getItem(GFX_STORAGE_KEY)!).chosen).toBe('high');
+  });
+  it('a returning Medium player is upgraded to Medium, and a Low player is left alone', () => {
+    const med = returning('medium', without('medium'));
+    expect(runFirstVisitStartup(med.deps).migrated).toBe(true);
+    expect(med.persisted).toEqual([{ farTerrainDetail: 1 }]);
+    const low = returning('low', without('medium'));
+    expect(runFirstVisitStartup(low.deps)).toEqual({ tier: null, migrated: false });
+    expect(low.persisted).toEqual([]);
+  });
+  it('runs detection before the upgrade over the same deps (the upgrade sees what detection wrote)', () => {
+    const { store, deps } = setup();
+    const order: string[] = [];
+    let blob: Record<string, unknown> | null = null;
+    deps.readBlob = () => { order.push('read'); return blob; };
+    deps.persistRows = (p) => { order.push('persist'); blob = { ...(blob ?? {}), ...p }; };
+    runFirstVisitStartup(deps);
+    expect(store.getItem(GFX_STORAGE_KEY)).not.toBeNull();
+    expect(order).toEqual(['read', 'persist', 'read']); // detection reads then writes; the upgrade's read follows and finds the key
+  });
+  it('is best-effort: unreadable storage returns nothing and throws nothing', () => {
+    const { deps } = setup();
+    deps.storage = () => new ThrowingStorage();
+    expect(runFirstVisitStartup(deps)).toEqual({ tier: null, migrated: false });
   });
 });

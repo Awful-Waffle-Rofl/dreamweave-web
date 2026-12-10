@@ -4,8 +4,8 @@
  * PIN_BEAM_LIFT_M metres above the pin (so it never runs through the NPC or player standing there), fades in from
  * nothing over the next PIN_BEAM_FADE_M metres, then rises PIN_BEAM_HEIGHT metres, fading to nothing at the top, with a
  * thin brighter core. Within PIN_LABEL_RANGE metres a soft ground light pool (a disc with a radial falloff and no hard
- * edge, drawn depth-tested so an opaque model covers it) and a "<label> <distance>" sprite appear too. The quest pin's
- * indoor marker is the pool and the label only.
+ * edge, drawn depth-tested so an opaque model covers it) appears too, and for a player pin a "<label> <distance>" sprite. The
+ * quest pin has no world label (QuestDirectionMarker shows its distance, the tracker its step); its indoor marker is the pool only.
  *
  * Every object is a top-level scene child (so the indoor two-pass draw can place it by its position) with
  * userData.indoorAnchor, raycast disabled (never under the mouse) and fog off. Beams never draw while the viewer is
@@ -16,7 +16,7 @@
 import * as THREE from 'three';
 import { nametagTextCanvas, nametagTextureFromCanvas, type NametagTextureFactory } from '../../scene/Nametags.js';
 import type { PinEntry } from './pinWire.js';
-import { QUEST_PIN_COLOR, QUEST_PIN_INDOOR_COLUMN, questPinDecision } from '../quests/questPin.js';
+import { QUEST_PIN_COLOR, questPinDecision } from '../quests/questPin.js';
 import type { TrackerPin } from '../quests/questTracker.js';
 import { PIN_COLORS, beamPlacement, beamVisible, formatPinDistance, pinWorld, type Vec3 } from './pinPlacement.js';
 
@@ -45,14 +45,22 @@ export const PIN_BEAM_RADIUS = 0.5;
 export const PIN_BEAM_RADIUS_PER_METRE = 0.003;
 /** The core's radius as a fraction of the outer beam's. */
 const CORE_FRACTION = 0.3;
-/** Radius of the ground light pool (player and quest pins), metres. */
-export const PIN_POOL_RADIUS = 1.6;
+/** Radius of the ground light pool (player and quest pins), metres. The falloff (pinPoolFalloff) is near zero over the outer
+ * fifth, so the visible glow is about 1.6 m in radius (as the old 1.6 m pool with its linear ramp). */
+export const PIN_POOL_RADIUS = 2.0;
 /** Pool colour scale: a player pin's, and the quest pin's (the gold light on an NPC read as too intense). */
 export const PLAYER_POOL_INTENSITY = 0.6;
 export const QUEST_POOL_INTENSITY = 0.5;
-/** Pool vertex colours: 1 at the centre, POOL_MID_K at POOL_MID_FRACTION of the radius, 0 at the edge. */
-export const POOL_MID_FRACTION = 0.55;
-export const POOL_MID_K = 0.45;
+/** Rings of pool vertices between the centre and the edge (evenly spaced in radius). */
+export const POOL_RINGS = 10;
+/**
+ * The pool's vertex colour at `r` (0 centre, 1 edge): (1 - r^2)^3, which reaches 0 at the edge with a zero slope. A linear ramp to 0
+ * read as a hard rim: the sRGB output brightens the faint last stretch, so the glow seemed to stop at a line. Pure.
+ */
+export function pinPoolFalloff(r: number): number {
+  const t = 1 - Math.min(1, Math.max(0, r)) ** 2;
+  return t * t * t;
+}
 /** The quest beam's intensity: QUEST_BEAM_NEAR_INTENSITY at or inside QUEST_BEAM_NEAR_M, eased to full at QUEST_BEAM_FAR_M and beyond. */
 export const QUEST_BEAM_NEAR_INTENSITY = 0.35;
 export const QUEST_BEAM_NEAR_M = 20;
@@ -138,25 +146,27 @@ export function pinBeamGeometry(height: number = PIN_BEAM_HEIGHT, ramp = true): 
 }
 
 /**
- * A flat disc of radius 1 in the XZ plane for the ground light pool: three rings of vertices (centre, POOL_MID_FRACTION, edge)
- * with vertex colours 1, POOL_MID_K and 0, so additive blending gives a soft glow with no visible edge.
+ * A flat disc of radius 1 in the XZ plane for the ground light pool: a centre vertex and POOL_RINGS rings with vertex colours
+ * pinPoolFalloff(r), so additive blending gives a soft glow with no visible edge.
  */
 export function pinPoolGeometry(): THREE.BufferGeometry {
   const segs = 48;
   const pos: number[] = [0, 0, 0], col: number[] = [1, 1, 1], idx: number[] = [];
-  const rings: [number, number][] = [[POOL_MID_FRACTION, POOL_MID_K], [1, 0]];
-  for (const [r, k] of rings) {
+  for (let ring = 1; ring <= POOL_RINGS; ring++) {
+    const r = ring / POOL_RINGS, k = pinPoolFalloff(r);
     for (let i = 0; i < segs; i++) {
       const a = (i / segs) * Math.PI * 2;
       pos.push(Math.cos(a) * r, 0, Math.sin(a) * r);
       col.push(k, k, k);
     }
   }
-  const mid = 1, edge = 1 + segs;
-  for (let i = 0; i < segs; i++) {
-    const n = (i + 1) % segs;
-    idx.push(0, mid + i, mid + n);
-    idx.push(mid + i, edge + i, edge + n, mid + i, edge + n, mid + n);
+  for (let i = 0; i < segs; i++) idx.push(0, 1 + i, 1 + ((i + 1) % segs));
+  for (let ring = 0; ring < POOL_RINGS - 1; ring++) {
+    const inner = 1 + ring * segs, outer = inner + segs;
+    for (let i = 0; i < segs; i++) {
+      const n = (i + 1) % segs;
+      idx.push(inner + i, outer + i, outer + n, inner + i, outer + n, inner + n);
+    }
   }
   const g = new THREE.BufferGeometry();
   g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
@@ -308,7 +318,7 @@ export class PinBeamOverlay {
   /**
    * Each frame: the quest pin in its own pooled entry (gold; it never takes a player slot). `pin` is the EFFECTIVE pin (questPin.ts
    * effectiveQuestPin: null when disabled, untracked, hidden by the player; an other-realm target shows only as the current route leg while Directions are on). Mode Beam draws the tall beam
-   * like a player pin (outdoors only); IndoorMarker draws a ground pool and a label (no column) while the viewer is indoors in the
+   * like a player pin (outdoors only); IndoorMarker draws a ground pool (no column, no label) while the viewer is indoors in the
    * pin's landblock; Unreachable draws nothing in the world. `viewerCellId` is the radar's viewer cell.
    */
   updateQuest(pin: TrackerPin | null, viewer: Vec3, viewerIndoors: boolean, viewerCellId: number, camera: THREE.PerspectiveCamera): void {
@@ -319,18 +329,14 @@ export class PinBeamOverlay {
     this.hide(s);
   }
 
-  /** The pool and the label at an indoor pin: always shown (no range gate), never far; the beam is hidden. */
+  /** The pool at an indoor pin: always shown (no range gate), never far; the beam is hidden. */
   private placeIndoor(s: Slot, e: PinPoint, viewer: Vec3, camera: THREE.PerspectiveCamera): void {
     if (s.entry !== e) { s.entry = e; s.world = pinWorld(e); }
     const p = beamPlacement(viewer, s.world, camera.far);
-    const cp = camera.position;
-    const camDist = Math.hypot(p.x - cp.x, p.y - cp.y, p.z - cp.z);
     s.beam.visible = false;
     s.pool.position.set(p.x, p.y + POOL_LIFT, p.z);
     this.show(s.pool, true);
-    const at = this.indoorAt;
-    at.x = p.x; at.y = p.y + QUEST_PIN_INDOOR_COLUMN - LABEL_LIFT; at.z = p.z; at.distance = p.distance;
-    this.label(s, e, at, camDist, true);
+    s.label.visible = false; // the quest pin has no world label: the direction marker shows its distance, the tracker its step
   }
 
   /** Writes the quest slot's beam colour when its intensity changed (no allocation, no geometry rebuild). */
@@ -356,19 +362,17 @@ export class PinBeamOverlay {
     if (close) {
       s.pool.position.set(p.x, p.y + POOL_LIFT, p.z);
       this.show(s.pool, true);
-      this.label(s, e, p, camDist);
+      if (s.quest) s.label.visible = false; // as placeIndoor: no world label for the quest pin
+      else this.label(s, e, p, camDist);
     } else {
       s.pool.visible = false;
       s.label.visible = false;
     }
   }
 
-  /** Reused label anchor of the indoor marker (no per-frame object). */
-  private readonly indoorAt = { x: 0, y: 0, z: 0, distance: 0 };
-
-  /** `fine`: under 10 m the distance reads in whole metres (an indoor marker is close, "0 m" says nothing). */
-  private label(s: Slot, e: PinPoint, p: { x: number; y: number; z: number; distance: number }, camDist: number, fine = false): void {
-    const dist10 = fine && p.distance < 10 ? Math.round(p.distance) : Math.round(p.distance / 10) * 10;
+  /** A player pin's "<label> <distance>" sprite (the quest pin has none). */
+  private label(s: Slot, e: PinPoint, p: { x: number; y: number; z: number; distance: number }, camDist: number): void {
+    const dist10 = Math.round(p.distance / 10) * 10;
     const mat = s.label.material;
     if (dist10 !== s.labelDist10 || e.label !== s.labelName) {
       s.labelDist10 = dist10;
