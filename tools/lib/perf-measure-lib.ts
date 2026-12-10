@@ -21,11 +21,24 @@
  *   bracket as check and fallback). analysisBasis / basisMismatch: refuse to compare result files with different bases.
  */
 
+import { queueContext } from './queue-context.ts';
+import type { GrantDeps } from './scheduler-grant.ts';
+
 const LOOPBACK = new Set(['localhost', '127.0.0.1', '[::1]', '::1']);
 
-/** Exit non-zero when --attach or AC_ATTACH is present (unmuted CDP path). */
-export function refuseAttach(tool: string, argv: string[] = process.argv.slice(2), env: NodeJS.ProcessEnv = process.env): void {
-  if (argv.includes('--attach') || env.AC_ATTACH) {
+/**
+ * Exit non-zero when --attach or AC_ATTACH is present (unmuted CDP path). Two environments set AC_ATTACH without the caller choosing an unmuted browser: a scheduler
+ * job (a valid SIM_GRANT: its browser is launched with --mute-audio by the scheduler) is let through when only the ENVIRONMENT names the browser; an explicit
+ * `--attach` flag is still refused everywhere. The tool then launches its own muted Chromium and ignores AC_ATTACH (it says so), so a tool that needs the scheduler's
+ * real-GPU browser must read AC_ATTACH itself (game-session's sessionArgs) instead of calling this.
+ */
+export function refuseAttach(tool: string, argv: string[] = process.argv.slice(2), env: NodeJS.ProcessEnv = process.env, deps: GrantDeps = {}): void {
+  const flag = argv.includes('--attach');
+  if (!flag && env.AC_ATTACH && queueContext(env, deps)) {
+    console.error(`[${tool}] AC_ATTACH is set by the scheduler's job and is muted; this tool launches its own muted Chromium and ignores it.`);
+    return;
+  }
+  if (flag || env.AC_ATTACH) {
     console.error(`[${tool}] --attach / AC_ATTACH is not supported: an attached Chrome is not launched with --mute-audio. This tool launches its own muted Chromium.`);
     process.exit(1);
   }

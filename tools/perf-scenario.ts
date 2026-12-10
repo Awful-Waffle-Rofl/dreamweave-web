@@ -4,6 +4,7 @@
  *   npx tsx tools/perf-scenario.ts list                     scenarios and sets
  *   npx tsx tools/perf-scenario.ts check [<name>|--all]     validate scenario files (default --all) and sets.json; no browser
  *   npx tsx tools/perf-scenario.ts import <file>            validate a captured dwscene-<name>.json, write perf-lab/scenarios/<name>.json
+ *   npx tsx tools/perf-scenario.ts scene <name>...          the `--scene <realm>:0x<LLLL>` flags a scheduler job for these scenarios needs (sim run --class exclusive ...); no browser
  *   npx tsx tools/perf-scenario.ts goto <name>              LIVE: log in, teleport to the scenario, (spawn its crowd,) apply its pins, report each pin, remove the crowd
  *
  * Exit codes: 0 ok; 2 bad arguments or an invalid file; 3 (goto) the teleport never landed, a spawn failed (CrowdSpawnError) or a pin did not hold;
@@ -13,7 +14,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { basename, dirname, resolve } from 'node:path';
 import {
-  SCENARIO_DIR, SETS_FILE, readPinsTask, gotoScenarioTask, listScenarioNames, loadScenario, loadSet, parseScenario, readSets, scenarioPath, serializeScenario,
+  SCENARIO_DIR, SETS_FILE, readPinsTask, sceneFlagFor, gotoScenarioTask, listScenarioNames, loadScenario, loadSet, parseScenario, readSets, scenarioPath, serializeScenario,
   type PinReport,
 } from './lib/perf-scenario.ts';
 import { perfLoginUrl } from './lib/perf-login-url.ts';
@@ -31,6 +32,11 @@ export function cmdList(dir = SCENARIO_DIR, setsFile = SETS_FILE): string[] {
   const sets = readSets(setsFile).sets;
   for (const k of Object.keys(sets)) lines.push(`set ${k}: ${loadSet(k, setsFile, dir).join(', ')}`);
   return lines;
+}
+
+/** The distinct `--scene` flags (in first-seen order) for these scenarios, one string ready to paste into a `sim run`/`sim submit` line. Throws for an unknown scenario. */
+export function cmdScene(names: string[], dir = SCENARIO_DIR): string {
+  return [...new Set(names.map((n) => sceneFlagFor(loadScenario(n, dir))))].join(' ');
 }
 
 /** Validate scenarios (all, or one) and the sets file. Returns the problem lines (empty = clean). */
@@ -106,6 +112,11 @@ async function main(argv: string[]): Promise<number> {
       out(problems.length ? `check: ${problems.length} problem(s)` : 'check: ok');
       return problems.length ? 2 : 0;
     }
+    if (cmd === 'scene') {
+      if (rest.length === 0) { console.error('usage: perf-scenario scene <name>...'); return 2; }
+      out(cmdScene(rest));
+      return 0;
+    }
     if (cmd === 'import') {
       if (!rest[0]) { console.error('usage: perf-scenario import <dwscene-name.json>'); return 2; }
       out(`wrote ${cmdImport(resolve(rest[0]))}`);
@@ -116,7 +127,7 @@ async function main(argv: string[]): Promise<number> {
       return await cmdGoto(rest[0]);
     }
   } catch (err) { console.error((err as Error).message); return 2; }
-  console.error('usage: perf-scenario list | check [name|--all] | import <file> | goto <name>');
+  console.error('usage: perf-scenario list | check [name|--all] | scene <name>... | import <file> | goto <name>');
   return 2;
 }
 

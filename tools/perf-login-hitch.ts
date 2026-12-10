@@ -74,10 +74,11 @@
  */
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { DOOR_MARKS_JS, PERF_CHARACTER, loadRuntimeConfigBody, prepareDoorPage, REPO, adminCommand, claimAccountOrExit, createCharacterIfNeeded, doorUrl, driveDoor, readStaff, gameUrl, importDreamWeaveFilesIfRequested, openSession, sessionArgs, waitForWorld, watchSessionEvents } from './lib/game-session.ts';
+import { DOOR_MARKS_JS, PERF_CHARACTER, loadRuntimeConfigBody, prepareDoorPage, REPO, adminCommand, claimAccountOrExit, createCharacterIfNeeded, doorUrl, driveDoor, readStaff, gameUrl, importDreamWeaveFilesIfRequested, openSession, launchOnlySessionArgs, waitForWorld, watchSessionEvents } from './lib/game-session.ts';
 import { PERF_ACCOUNT, accountOf, staffSetupProblem, staffUnknownLine } from './lib/account-lock.ts';
 import { WARM_CENSUS_JS, doorArgs, doorPasswordError } from './lib/perf-measure-lib.ts';
 import { profileArea } from './lib/profile-area.ts';
+import { refuseLocalOnly } from './lib/queue-context.ts';
 import { FIRST_DRAW_UPLOADS_JS, HUD_PRESENCE_JS, hudPanels, expectModelsArg, parkMismatch, INVALID_RUN_EXIT, RESTORE_SETTLE_MS, SETTLED_WAIT_MS, classifySession, measureWindowOf, loginHitchInitScript, restoreLocArg, WARM_TIMELINE_JS, contentSizeInWindow, firstStateStart, overlapsContentRead, worstVisibleExcludingReads, tagArg, timelineDropped, warmTimelineSummary, type ContentSizeSample, type WarmTimelineDump } from './lib/perf-measure-lib.ts';
 import { PORTAL_TUNNEL_FRAMES_JS, STALL_PROBE_JS, assertLocalTarget, coverFields, coverSplit, coveredCadence, longFrameStates, chooseProfileClock, mapProfileSamples, normalizeTunnelFrames, profileTimeToPage, refuseAttach, stateRecordOf, tagLongFrame, tunnelCadence, type StateRecord } from './lib/perf-measure-lib.ts';
 
@@ -93,8 +94,9 @@ const expectModels = expectModelsArg(args);
 if (expectModels.error) { console.error(`[perf-login-hitch] ${expectModels.error}`); process.exit(2); }
 const restore = restoreLocArg(args);
 if (restore.error) { console.error(`[perf-login-hitch] ${restore.error}`); process.exit(2); }
+refuseLocalOnly('perf-login-hitch'); // a cold login only means something on a fresh browser start: local only, never a queue job
 refuseAttach('perf-login-hitch', args);
-const sess = sessionArgs(args);
+const sess = launchOnlySessionArgs(args);
 const door = doorArgs(args);
 if (door.error) { console.error(`[perf-login-hitch] ${door.error}`); process.exit(2); }
 // The URL-login URL: in --door mode it is only read for the account, its password and the lock's server target (it is never opened).

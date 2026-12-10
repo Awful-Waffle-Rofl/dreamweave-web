@@ -21,14 +21,14 @@
  */
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { REPO, adminCommand, enterWorld, gameUrl, sessionArgs } from './lib/game-session.ts';
+import { REPO, adminCommand, enterWorld, gameUrl, launchOnlySessionArgs } from './lib/game-session.ts';
 import { assertLocalTarget, refuseAttach } from './lib/perf-measure-lib.ts';
 
 const args = process.argv.slice(2);
 const tagI = args.indexOf('--tag');
 const TAG = tagI > -1 ? args[tagI + 1] : undefined;
 refuseAttach('perf-material-census', args);
-const sess = sessionArgs(args);
+const sess = launchOnlySessionArgs(args);
 const TARGET_URL = gameUrl({ role: 'perf' });
 assertLocalTarget('perf-material-census', TARGET_URL);
 
