@@ -1786,6 +1786,38 @@ describe('re-review R1: a fade or flash written to a delayed-list part survives 
     expect(out.userData.acAuthoredAlpha).not.toBe(inCell.userData.acAuthoredAlpha);
   });
 
+  it('a fade that only turns transparent on (alphaTest unchanged) still marks the target for a program lookup', () => {
+    // three bumps `version` itself when alphaTest crosses zero, so only a transparent-only change pins the explicit mark
+    const { root, mesh } = partOf(sharedClip());
+    setCellLighting(root, true);
+    ownMeshMaterials(mesh);
+    const inCell = matOf(mesh);
+    inCell.transparent = true;
+    const target = cellObjectBaseOf(inCell) as THREE.MeshLambertMaterial;
+    expect(target.transparent).toBe(false);
+    const before = target.version;
+    setCellLighting(root, false);
+    expect(matOf(mesh)).toBe(target);
+    expect(target.transparent).toBe(true);
+    expect(target.alphaTest).toBe(0.5);
+    expect(target.version).toBeGreaterThan(before);
+  });
+
+  it('P4: a stale restore record on the target is dropped when the source has none', () => {
+    const { root, mesh } = partOf(sharedTransparent());
+    setCellLighting(root, true);
+    ownMeshMaterials(mesh);
+    const variant = matOf(mesh);
+    setCellLighting(root, false);
+    const own = matOf(mesh);
+    expect(own).not.toBe(variant);
+    expect(own.userData.acAuthoredAlpha).toBeUndefined();
+    variant.userData.acAuthoredAlpha = { opacity: 0.1, transparent: true, depthWrite: false, alphaTest: 0, blending: THREE.NormalBlending };
+    setCellLighting(root, true); // from = the own material (no record) -> to = the cached variant (stale record)
+    expect(matOf(mesh)).toBe(variant);
+    expect(variant.userData.acAuthoredAlpha).toBeUndefined();
+  });
+
   it('P2: the cached variant of an owned base is refreshed on every entry, not reused stale', () => {
     const { root, mesh } = partOf(sharedTransparent());
     ownMeshMaterials(mesh); // faded outside first
