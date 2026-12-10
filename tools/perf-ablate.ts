@@ -14,8 +14,8 @@
  * not restore the scene, is REFUSED: it carries the evidence and no deltas.
  *
  * Refusal drop (default on, `--no-refusal-drop` runs the fixed schedule of `--slices` cycles): after each complete cycle a row whose REFUSAL is already settled (a base quantity of 0, a control that did not take
- * effect, a revert that did not restore: each only gets truer with more slices) loses its ablation slice from the remaining cycles and is refused with the reason the full run gives, so a vacuous row no longer
- * burns the ablation slices it would be refused after. Only ablation slices are dropped: every base slice still runs, so the noise floor and the verdict of every measured row are the full run's. A row that is
+ * effect, a revert that did not restore: each only gets truer with more slices) loses its ablation slice from the remaining cycles and is refused with the same class of reason the full run gives (a vacuous row waits for a second cycle first), so a vacuous row no longer
+ * burns the ablation slices it would be refused after. Only ablation slices are dropped: every base slice still runs, so the noise floor of every measured row is built from the same base slices as the full run's. A row that is
  * still measured always runs every cycle: no verdict is decided early and the measurement quantity is not reduced. A run in which every row has been dropped ends there.
  * ablate.json `refusalDrop` says which rows were dropped, after which cycle and why, and how many slices ran. Replay stored runs offline with tools/perf-ablate-replay.ts.
  *

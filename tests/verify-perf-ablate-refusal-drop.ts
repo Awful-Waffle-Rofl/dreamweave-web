@@ -3,18 +3,19 @@
  * against the same fake game page the rest of the perf-ablate tests use (tests/_harness/perfAblateWorld.ts). What these pin: the dropped row is refused with the reason the full run gives, a row that is
  * measured is NEVER dropped and runs every cycle (no verdict is decided early), the rows that stay keep interleaved, balanced arms, and ablate.json says what was dropped where.
  */
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it, vi } from 'vitest';
 import { ablationByName, type Ablation } from '../tools/lib/ablations.ts';
 import {
-  analyze, buildSchedule, cycleSteps, decideDrops, runAdaptive, runSchedule, simulateRefusalDrop,
+  MIN_CYCLES_BEFORE_VACUOUS_DROP, analyze, buildSchedule, cycleSteps, decideDrops, runAdaptive, runSchedule, simulateRefusalDrop,
   type AdaptiveRun, type RefusalDropOptions, type SliceRecord,
 } from '../tools/lib/perf-ablate-lib.ts';
 import { EXIT_REFUSED, formatSummary, parseArgs, runAblate, type AblateOptions, type PerfAblateDeps } from '../tools/perf-ablate.ts';
 import type { PreflightResult } from '../tools/lib/perf-preflight.ts';
 import type { PerfScenario, PinReport, PinState } from '../tools/lib/perf-scenario.ts';
+import { outcomeOf, replayRun, main as replayMain, type Stored } from '../tools/perf-ablate-replay.ts';
 import { FULL_WORLD, createFakeWorld, type WorldSpec } from './_harness/perfAblateWorld.ts';
 
 const RUN = { sliceMs: 500, settleMs: 100, tolerantFingerprint: false };
@@ -39,14 +40,14 @@ describe('refusal drop: a refusal that is already settled', () => {
   const spec = { ...FULL_WORLD, buildings: 0 }; // no building to hide: vacuous from the first base slice
   const names = ['buildings.hidden', 'hud.hidden'];
 
-  it('a vacuous row is dropped after its first cycle and refused with the reason the full run gives; the other row keeps its verdict', async () => {
+  it('a vacuous row is dropped after its second cycle and refused with the reason the full run gives; the other row keeps its verdict', async () => {
     const full = await fixed(spec, names, 6);
     const run = await adaptive(spec, names, plan(6));
-    expect(run.stops['buildings.hidden']).toMatchObject({ cycles: 1, why: 'refused' });
-    expect(ablationCount(run.records, 'buildings.hidden'), 'the dropped row gets no slice after cycle 1').toBe(1);
+    expect(run.stops['buildings.hidden']).toMatchObject({ cycles: MIN_CYCLES_BEFORE_VACUOUS_DROP, why: 'refused' });
+    expect(ablationCount(run.records, 'buildings.hidden'), 'the dropped row gets no slice after cycle 2').toBe(2);
     expect(run.records.length, 'fewer slices than the fixed schedule').toBeLessThan(full.records.length);
     const early = analyze(run.records, run.ablations, { cycles: 6, seed: SEED, stops: run.stops }).ablations;
-    expect(early['buildings.hidden']).toMatchObject({ refused: true, vacuous: true, droppedEarly: { cycles: 1 } });
+    expect(early['buildings.hidden']).toMatchObject({ refused: true, vacuous: true, droppedEarly: { cycles: 2 } });
     expect(full.rows['buildings.hidden']).toMatchObject({ refused: true, vacuous: true });
     expect(early['buildings.hidden'].reason).toBe(full.rows['buildings.hidden'].reason);
     expect(early['hud.hidden'].refused).toBe(false);
@@ -67,13 +68,160 @@ describe('refusal drop: a refusal that is already settled', () => {
     expect(early['objects.hidden'].work!.verdict).toBe(full.rows['objects.hidden'].work!.verdict);
   });
 
-  it('when every row is refused the run ends after the first cycle, and the analysis still reports every row', async () => {
+  it('when every row is refused the run ends once the last of them is dropped, and the analysis still reports every row', async () => {
     const empty = { ...FULL_WORLD, buildings: 0, statics: 0 };
     const run = await adaptive(empty, ['buildings.hidden', 'statics.hidden'], plan(6));
-    expect(run.records.length, 'one cycle of B A B A B').toBe(5);
+    expect(run.records.length, 'two cycles of B A B A B (a vacuous row waits for its second cycle)').toBe(10);
     const a = analyze(run.records, run.ablations, { cycles: 6, seed: SEED, stops: run.stops });
     expect(Object.values(a.ablations).every((r) => r.refused && r.vacuous)).toBe(true);
     expect(a.noiseFloors).toEqual({}); // no measured row, so no floor was built
+  });
+});
+
+describe('refusal drop: each refusal cause, decided on hand-edited slices of a real fake-page run', () => {
+  const names = ['buildings.hidden', 'hud.hidden'];
+  const ablations = names.map(ablationByName);
+  const base = async (): Promise<SliceRecord[]> => structuredClone((await fixed(FULL_WORLD, names, 6)).records);
+  const ofRow = (rs: SliceRecord[], row: string, cycle: number): SliceRecord => rs.find((r) => r.step.kind === 'ablation' && r.step.ablation === row && r.step.cycle === cycle)!;
+  const upTo = (rs: SliceRecord[], done: number): SliceRecord[] => rs.filter((r) => r.step.cycle < done);
+  /** The reason the full analysis (all 6 cycles, nothing dropped) gives the row, against the one the drop gives it from the cycles it ran. */
+  const reasons = (rs: SliceRecord[], row: string, stop: { cycles: number }): { full: string | undefined; dropped: string | undefined; vacuous: boolean | undefined } => ({
+    full: analyze(rs, ablations, { cycles: 6, seed: SEED }).ablations[row].reason,
+    dropped: analyze(rs.filter((r) => r.step.cycle < stop.cycles), ablations, { cycles: 6, seed: SEED, stops: { [row]: stop } }).ablations[row].reason,
+    vacuous: analyze(rs.filter((r) => r.step.cycle < stop.cycles), ablations, { cycles: 6, seed: SEED, stops: { [row]: stop } }).ablations[row].vacuous,
+  });
+
+  it('keys merged back into a swapped map (mergedKeys) drop the row after the cycle that shows them, with the full run\'s reason', async () => {
+    const rs = await base();
+    ofRow(rs, 'buildings.hidden', 0).revertInfo = { ...(ofRow(rs, 'buildings.hidden', 0).revertInfo as object), mergedKeys: 3 };
+    const drops = decideDrops(upTo(rs, 1), ablations, names, 1, plan(6));
+    expect(Object.keys(drops)).toEqual(['buildings.hidden']);
+    expect(drops['buildings.hidden']).toMatchObject({ cycles: 1, why: 'refused' });
+    expect(drops['buildings.hidden'].detail).toMatch(/3 key\(s\) were added to the swapped maps/);
+    const r = reasons(rs, 'buildings.hidden', drops['buildings.hidden']);
+    expect(r.dropped).toBe(r.full);
+    expect(r.vacuous).toBeUndefined();
+  });
+
+  it('a revert that did not restore what the ablation touched (restore.mismatched) drops the row after that cycle, with the full run\'s reason', async () => {
+    const rs = await base();
+    ofRow(rs, 'hud.hidden', 0).restore = { touched: 4, mismatched: ['node hud.root: visible true -> false'] };
+    const drops = decideDrops(upTo(rs, 1), ablations, names, 1, plan(6));
+    expect(Object.keys(drops)).toEqual(['hud.hidden']);
+    expect(drops['hud.hidden'].detail).toMatch(/^revert did not restore what the ablation touched: node hud\.root/);
+    const r = reasons(rs, 'hud.hidden', drops['hud.hidden']);
+    expect(r.dropped).toBe(r.full);
+    expect(r.vacuous).toBeUndefined();
+  });
+
+  it('a stub the game replaced mid-slice (replacedByGame) drops the row after that cycle', async () => {
+    const rs = await base();
+    ofRow(rs, 'hud.hidden', 1).revertInfo = { ...(ofRow(rs, 'hud.hidden', 1).revertInfo as object), replacedByGame: true };
+    expect(decideDrops(upTo(rs, 1), ablations, names, 1, plan(6)), 'nothing yet after cycle 1').toEqual({});
+    const drops = decideDrops(upTo(rs, 2), ablations, names, 2, plan(6));
+    expect(drops['hud.hidden']).toMatchObject({ cycles: 2, why: 'refused' });
+    expect(drops['hud.hidden'].detail).toMatch(/^the game replaced the stubbed property mid-slice/);
+    const r = reasons(rs, 'hud.hidden', drops['hud.hidden']);
+    expect(r.dropped).toBe(r.full);
+  });
+
+  it('these refusals outrank a vacuous base reading, exactly as in analyze: a row with both is dropped after cycle 1 as a NON-vacuous refusal', async () => {
+    const rs = await base();
+    for (const r of rs.filter((x) => x.step.kind === 'base')) r.observations['buildings.hidden'] = 0;
+    ofRow(rs, 'buildings.hidden', 0).restore = { touched: 2, mismatched: ['node b: x'] };
+    const drops = decideDrops(upTo(rs, 1), ablations, names, 1, plan(6));
+    expect(drops['buildings.hidden'].detail).toMatch(/^revert did not restore/);
+    const a = analyze(upTo(rs, 1), ablations, { cycles: 6, seed: SEED, stops: { 'buildings.hidden': { cycles: 1 } } }).ablations['buildings.hidden'];
+    expect(a.vacuous).toBeUndefined();
+  });
+
+  it('a vacuous row waits for its second cycle: a 0 base reading seen only in the first cycle does not drop it after cycle 1, and does after cycle 2', async () => {
+    const rs = await base();
+    for (const r of rs.filter((x) => x.step.kind === 'base' && x.step.cycle === 0)) r.observations['buildings.hidden'] = 0;
+    expect(decideDrops(upTo(rs, 1), ablations, names, 1, plan(6))).toEqual({});
+    const drops = decideDrops(upTo(rs, 2), ablations, names, 2, plan(6));
+    expect(drops['buildings.hidden']).toMatchObject({ cycles: 2, why: 'refused' });
+    expect(drops['buildings.hidden'].detail).toMatch(/^control failed: vacuous/);
+    const r = reasons(rs, 'buildings.hidden', drops['buildings.hidden']);
+    expect(r.vacuous).toBe(true);
+    expect(r.dropped).toBe(r.full);
+  });
+
+  it('a base reading of 0 that first appears in the second cycle is caught after cycle 2 (the case a one-cycle rule would have called measurable and dropped nothing)', async () => {
+    const rs = await base();
+    for (const r of rs.filter((x) => x.step.kind === 'base' && x.step.cycle === 1)) r.observations['buildings.hidden'] = 0;
+    expect(decideDrops(upTo(rs, 1), ablations, names, 1, plan(6))).toEqual({});
+    expect(decideDrops(upTo(rs, 2), ablations, names, 2, plan(6))['buildings.hidden']).toMatchObject({ cycles: 2, why: 'refused' });
+  });
+
+  it('a dead control is not held back: it is dropped after cycle 1', async () => {
+    const rs = await base();
+    ofRow(rs, 'buildings.hidden', 0).observations['buildings.hidden'] = 9999;
+    expect(decideDrops(upTo(rs, 1), ablations, names, 1, plan(6))['buildings.hidden']).toMatchObject({ cycles: 1, why: 'refused' });
+  });
+
+  it('analyze refuses a stops entry for a row that is not refused (only a refused row can be dropped)', async () => {
+    const rs = await base();
+    expect(() => analyze(rs, ablations, { cycles: 6, seed: SEED, stops: { 'hud.hidden': { cycles: 3 } } })).toThrow(/not refused/);
+  });
+});
+
+describe('refusal drop: tools/perf-ablate-replay.ts on a small stored run', () => {
+  const names = ['buildings.hidden', 'hud.hidden'];
+  const tmp: string[] = [];
+  afterAll(() => { for (const d of tmp) rmSync(d, { recursive: true, force: true }); });
+  /** A stored run as perf-ablate writes it: ablate.json's fields the replay reads, and records.json, round-tripped through JSON. */
+  async function stored(): Promise<{ meta: Stored; records: SliceRecord[] }> {
+    const f = await fixed({ ...FULL_WORLD, buildings: 0 }, names, 6);
+    return { meta: JSON.parse(JSON.stringify({ options: { ablate: names, slices: 6, seed: SEED }, ablations: f.rows })) as Stored, records: JSON.parse(JSON.stringify(f.records)) as SliceRecord[] };
+  }
+
+  it('replays the run: the vacuous row is dropped after cycle 2 with the same outcome, the measured row is unchanged, and slices are saved', async () => {
+    const { meta, records } = await stored();
+    const r = replayRun('fixture', meta, records);
+    expect(r.skipped).toBeUndefined();
+    expect(r.todaySlices).toBe(6 * 5);
+    expect(r.earlySlices).toBe(6 * 5 - 4);
+    const byRow = Object.fromEntries(r.rowReplays.map((x) => [x.row, x]));
+    expect(byRow['buildings.hidden']).toMatchObject({ droppedAfter: 2, today: 'refused:vacuous', early: 'refused:vacuous', reasonSame: true, changed: false });
+    expect(byRow['hud.hidden']).toMatchObject({ droppedAfter: null, today: 'improved', early: 'improved', changed: false });
+    expect(byRow['hud.hidden'].deltaToday).toBe(byRow['hud.hidden'].deltaEarly);
+  });
+
+  it('skips, with a reason, a run whose stored result the current analysis does not reproduce, and a run recorded with the drop on', async () => {
+    const { meta, records } = await stored();
+    const tampered = structuredClone(meta);
+    tampered.ablations['hud.hidden'].refused = true;
+    expect(replayRun('tampered', tampered, records).skipped).toMatch(/does not replicate the stored result for hud\.hidden/);
+    const wrongVerdict = structuredClone(meta);
+    wrongVerdict.ablations['hud.hidden'].work!.verdict = 'neutral';
+    expect(replayRun('wrong-verdict', wrongVerdict, records).skipped).toMatch(/does not replicate/);
+    const dropped = structuredClone(meta);
+    dropped.refusalDrop = { rows: { 'buildings.hidden': { cycles: 2 } } };
+    expect(replayRun('already-dropped', dropped, records).skipped).toMatch(/recorded with the refusal drop on/);
+  });
+
+  it('outcomeOf compares refusals by class: the numbers in a reason are masked, vacuous is its own class', () => {
+    const dead = (n: number): Parameters<typeof outcomeOf>[0] => ({ refused: true, reason: `control failed: the ablation did not take effect: ablated quantity reached ${n}, limit 102.2 (base >= 127.75)` });
+    expect(outcomeOf(dead(120.75))).toBe(outcomeOf(dead(130)));
+    expect(outcomeOf({ refused: true, vacuous: true, reason: 'x' })).toBe('refused:vacuous');
+    expect(outcomeOf({ refused: false, work: { verdict: 'improved' } as never })).toBe('improved');
+    expect(outcomeOf(dead(1))).not.toBe('refused:vacuous');
+  });
+
+  it('main reads a runs directory, replays each run and prints the totals', async () => {
+    const { meta, records } = await stored();
+    const dir = mkdtempSync(join(tmpdir(), 'perf-ablate-replay-'));
+    tmp.push(dir);
+    mkdirSync(join(dir, 'fixture'));
+    writeFileSync(join(dir, 'fixture', 'ablate.json'), JSON.stringify(meta));
+    writeFileSync(join(dir, 'fixture', 'records.json'), JSON.stringify(records));
+    const out: string[] = [];
+    const spy = vi.spyOn(console, 'log').mockImplementation((...a: unknown[]) => { out.push(a.join(' ')); });
+    try { expect(replayMain(['--runs-dir', dir, '--list-changes'])).toBe(0); } finally { spy.mockRestore(); }
+    expect(out[0]).toMatch(/runs read 1, replayed 1, skipped 0; rows 2 \(dropped 1: refusal reason identical 1, outcome identical 1; measured 1: verdict identical 1, changed 0\)/);
+    expect(out[1]).toMatch(/slices 30 -> 26 \(13\.3% saved\); runs with a dropped row 1/);
+    expect(out.filter((l) => l.includes('CHANGED'))).toEqual([]);
   });
 });
 
@@ -186,9 +334,10 @@ describe('refusal drop: the rows that stay keep interleaved, balanced arms and e
     const stored = await fixed(spec, names, 6);
     const sim = simulateRefusalDrop(stored.records, stored.ablations, plan(6));
     expect(Object.keys(sim.stops).sort()).toEqual(['buildings.hidden', 'scenery.hidden']);
-    expect(sim.stops['buildings.hidden']).toMatchObject({ cycles: 1, why: 'refused' });
+    expect(sim.stops['buildings.hidden']).toMatchObject({ cycles: 2, why: 'refused' });
+    expect(sim.stops['scenery.hidden']).toMatchObject({ cycles: 1, why: 'refused' });
     const lost = stored.records.length - sim.records.length;
-    expect(lost, 'one ablation slice per dropped row per later cycle').toBe(2 * 5);
+    expect(lost, 'one ablation slice per dropped row per later cycle (scenery after 1, buildings after 2)').toBe(5 + 4);
     expect(sim.records.filter((r) => r.step.kind === 'base').length).toBe(stored.records.filter((r) => r.step.kind === 'base').length);
     for (let i = 0; i < sim.records.length; i++) {
       expect(sim.records[i].step.index).toBe(i);
@@ -235,11 +384,11 @@ describe('refusal drop: perf-ablate CLI and ablate.json', () => {
     const { result } = await runAblate(o, deps(createFakeWorld({ ...FULL_WORLD, buildings: 0 })));
     expect(result!.options.refusalDrop).toBe(true);
     expect(result!.refusalDrop).toMatchObject({ enabled: true, plannedSlices: 30 });
-    expect(result!.refusalDrop.rows['buildings.hidden']).toMatchObject({ cycles: 1, why: 'refused' });
+    expect(result!.refusalDrop.rows['buildings.hidden']).toMatchObject({ cycles: 2, why: 'refused' });
     expect(Object.keys(result!.refusalDrop.rows)).toEqual(['buildings.hidden']);
     expect(result!.refusalDrop.runSlices).toBeLessThan(30);
-    expect(result!.ablations['buildings.hidden']).toMatchObject({ refused: true, vacuous: true, droppedEarly: { cycles: 1 } });
-    expect(formatSummary(result!)[0]).toMatch(/rows dropped once refused: buildings\.hidden after cycle 1/);
+    expect(result!.ablations['buildings.hidden']).toMatchObject({ refused: true, vacuous: true, droppedEarly: { cycles: 2 } });
+    expect(formatSummary(result!)[0]).toMatch(/rows dropped once refused: buildings\.hidden after cycle 2/);
     expect(result!.ablations['objects.anim']).toMatchObject({ refused: false, slices: 6 });
     expect(result!.ablations['objects.anim'].droppedEarly).toBeUndefined();
     const onDisk = JSON.parse(readFileSync(join(o.runsDir, o.label, 'ablate.json'), 'utf8'));
@@ -254,10 +403,10 @@ describe('refusal drop: perf-ablate CLI and ablate.json', () => {
     expect(result!.ablations['buildings.hidden']).toMatchObject({ refused: true, vacuous: true, slices: 6 });
   });
 
-  it('a session whose every row is vacuous still ends in exit 3, after one cycle instead of all of them', async () => {
+  it('a session whose every row is vacuous still ends in exit 3, after two cycles instead of all of them', async () => {
     const { result, exitCode } = await runAblate(opts({ ablate: ['buildings.hidden', 'statics.hidden'] }), deps(createFakeWorld({ ...FULL_WORLD, buildings: 0, statics: 0 })));
     expect(exitCode).toBe(EXIT_REFUSED);
-    expect(result!.refusalDrop.runSlices).toBe(5);
+    expect(result!.refusalDrop.runSlices).toBe(10);
     expect(Object.values(result!.ablations).every((r) => r.refused && r.vacuous)).toBe(true);
   });
 });

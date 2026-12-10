@@ -17,7 +17,7 @@ import { join, resolve } from 'node:path';
 import { ablationByName, type Ablation } from './lib/ablations.ts';
 import { analyze, simulateRefusalDrop, type AblationRow, type SliceRecord } from './lib/perf-ablate-lib.ts';
 
-interface Stored { options: { ablate: string[]; slices: number; seed: number }; ablations: Record<string, { refused: boolean; vacuous?: boolean; reason?: string; work?: { verdict: string; deltaMs: number } }> }
+export interface Stored { options: { ablate: string[]; slices: number; seed: number }; refusalDrop?: { rows?: Record<string, unknown> }; ablations: Record<string, { refused: boolean; vacuous?: boolean; reason?: string; work?: { verdict: string; deltaMs: number } }> }
 
 /** A row's outcome as one comparable token: its verdict, or `refused:vacuous` / `refused:<its reason with the numbers masked>`. */
 export function outcomeOf(row: Pick<AblationRow, 'refused' | 'vacuous' | 'reason' | 'work'>): string {
@@ -36,6 +36,8 @@ export function replayRun(label: string, stored: Stored, records: SliceRecord[])
     try { return ablationByName(n); } catch { stub = true; return { name: n, control: { expect: { kind: 'zero' }, quantity: 'stub', observe: '' } } as unknown as Ablation; }
   });
   const base: RunReplay = { run: label, cycles, rows: ablations.length, stub, todaySlices: records.length, earlySlices: records.length, rowReplays: [] };
+  // A run recorded with the drop on holds partial records for its dropped rows: there is no full run in it to compare with.
+  if (stored.refusalDrop?.rows && Object.keys(stored.refusalDrop.rows).length > 0) return { ...base, skipped: 'recorded with the refusal drop on (nothing to replay)' };
   let today;
   try { today = analyze(records, ablations, { cycles, seed: stored.options.seed }); } catch (e) { return { ...base, skipped: `today's analysis failed: ${String((e as Error).message).slice(0, 80)}` }; }
   // Replication gate: today's analysis of the stored slices must give the stored result, or the replay says nothing.

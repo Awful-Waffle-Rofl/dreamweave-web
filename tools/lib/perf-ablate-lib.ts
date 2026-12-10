@@ -47,7 +47,7 @@ export interface SliceStep {
 
 /**
  * One cycle of the schedule: B A B A ... B over ALL the rows, the order rotated by `cycle` places (counterbalances position in the cycle). A row in `dropped` (its refusal is already settled) loses its
- * ablation slice and nothing else: every base slice of the full schedule is still run, so the base slices the noise floor is built from are exactly the ones the full run has. An ablation slice therefore
+ * ablation slice and nothing else: every base slice of the full schedule is still run, so the noise floor is built from the same base slices as the full run's. An ablation slice therefore
  * still has a base slice on both sides, and no two ablation slices are ever adjacent; a dropped row leaves a base/base pair (the cycle boundary already has one) where its slice was. Numbering starts at `firstIndex`.
  */
 export function cycleSteps(names: readonly string[], cycle: number, firstIndex: number, dropped: ReadonlySet<string> = new Set()): SliceStep[] {
@@ -473,27 +473,27 @@ export function analyze(records: readonly SliceRecord[], ablations: readonly Abl
 function analyzeCore(records: readonly SliceRecord[], ablations: readonly Ablation[], opts: AnalyzeOptions): AblateAnalysis {
   const keys = METRIC_KEYS;
   const allBase = records.filter((r) => r.step.kind === 'base');
-  // The floor of arms of `k` slices, from the base slices of the first k cycles (all of them for the configured count). Built once per k, only when a measured row needs it.
-  const floorCache = new Map<number, { floors: Map<string, NoiseFloor>; reported: AblateAnalysis['noiseFloors'] }>();
-  const floorsAt = (k: number, baseRecords: readonly SliceRecord[]): { floors: Map<string, NoiseFloor>; reported: AblateAnalysis['noiseFloors'] } => {
-    const hit = floorCache.get(k);
-    if (hit) return hit;
+  // The floor of arms of `opts.cycles` slices from every base slice: built once, and only when a measured row needs it. Rows named in `stops` are refused rows (decideDrops drops nothing else), which never get a floor.
+  type Made = { floors: Map<string, NoiseFloor>; reported: AblateAnalysis['noiseFloors'] };
+  const cache: { made: Made | null } = { made: null };
+  const floorsOf = (): Made => {
+    if (cache.made) return cache.made;
     const floors = new Map<string, NoiseFloor>();
     const reported: AblateAnalysis['noiseFloors'] = {};
     for (const key of keys) {
-      const f = floorOf(baseRecords.map((r) => metricSeries(r.frames, key)), k, opts.seed + keys.indexOf(key) * 1009);
+      const f = floorOf(allBase.map((r) => metricSeries(r.frames, key)), opts.cycles, opts.seed + keys.indexOf(key) * 1009);
       floors.set(key, f);
       reported[key] = { value: f.value, pairs: f.pairs, sessionsPerArm: f.sessionsPerArm };
     }
-    const made = { floors, reported };
-    floorCache.set(k, made);
-    return made;
+    cache.made = { floors, reported };
+    return cache.made;
   };
   // No row dropped: the floor is built up front, as it always was (a run whose rows are all refused still reports it).
-  if (!opts.stops || Object.keys(opts.stops).length === 0) floorsAt(opts.cycles, allBase);
+  if (!opts.stops || Object.keys(opts.stops).length === 0) floorsOf();
   const rows: Record<string, AblationRow> = {};
   for (const abl of ablations) {
     const stop = opts.stops?.[abl.name];
+    // A dropped row is refused on the cycles it was measured for (its control was not read after that), so its evidence window is the first `k` cycles; a row not dropped has the whole run.
     const k = stop ? stop.cycles : opts.cycles;
     const recs = stop && k < opts.cycles ? records.filter((r) => r.step.cycle < k) : records;
     const baseRecords = recs.filter((r) => r.step.kind === 'base');
@@ -529,8 +529,9 @@ function analyzeCore(records: readonly SliceRecord[], ablations: readonly Ablati
     };
     if (mine.length < k) { row.refused = true; row.reason = `only ${mine.length} ablation slices recorded, expected ${k}`; }
     else if (ev.refusal) { row.refused = true; row.reason = ev.refusal.reason; if (ev.refusal.vacuous) row.vacuous = true; }
+    if (stop && !row.refused) throw new Error(`analyze: '${abl.name}' is in stops but is not refused (only a refused row can be dropped)`);
     if (!row.refused) {
-      const { floors } = floorsAt(k, baseRecords);
+      const { floors } = floorsOf();
       const phases: Record<string, MetricRow> = {};
       for (const key of keys) {
         const i = keys.indexOf(key);
@@ -545,16 +546,18 @@ function analyzeCore(records: readonly SliceRecord[], ablations: readonly Ablati
     rows[abl.name] = row;
   }
   const baseWorkMs = median(sessionMedians(allBase.map((r) => metricSeries(r.frames, PRIMARY_METRIC))));
-  // The floor of the longest arms any measured row used (the configured one unless every row was dropped); nothing when no row was measured.
-  const longest = [...floorCache.keys()].sort((a, b) => b - a)[0];
-  return { noiseFloors: longest === undefined ? {} : (floorCache.get(longest) as { reported: AblateAnalysis['noiseFloors'] }).reported, ablations: rows, baseSlices: allBase.length, baseWorkMs };
+  return { noiseFloors: cache.made ? cache.made.reported : {}, ablations: rows, baseSlices: allBase.length, baseWorkMs };
 }
+
+/** A vacuous refusal (a base quantity of 0) needs this many complete cycles before the row is dropped: the first cycle's base slices can read 0 while the scene is still settling, and a second cycle shows whether the 0 is the place or the warm-up. */
+export const MIN_CYCLES_BEFORE_VACUOUS_DROP = 2;
 
 /**
  * Which rows to drop after `done` complete cycles: those whose refusal the slices so far already settle (a base quantity of 0, a control that did not take effect, keys merged back, a stub the game replaced,
  * a revert that did not restore). The test is `rowEvidence`, the one analyze refuses with. Each of those only gets truer as slices accrue (a base reading of 0 stays the minimum, an ablated reading above
- * the limit stays the maximum), so the row is refused whatever the later cycles would hold, and its remaining slices could change nothing about it. The reason is the one the full run would give from these
- * slices. Measured rows are never touched: no verdict is ever decided early. Every base slice of the full schedule still runs, so the noise floor of the rows that stay is the full run's. Pure; returns just the new drops.
+ * the limit stays the maximum), so the row is refused whatever the later cycles would hold, and its remaining slices could change nothing about it. The reason is the one `analyze` gives from these
+ * slices (the same CLASS of refusal; the numbers in the wording are those of the cycles run, and a later cycle can in principle turn one refusal into another that outranks it, which is why a vacuous row waits for
+ * MIN_CYCLES_BEFORE_VACUOUS_DROP cycles). Measured rows are never touched: no verdict is ever decided early. Every base slice of the full schedule still runs, so the noise floor of the rows that stay is built from the full run's base slices. Pure; returns just the new drops.
  */
 export function decideDrops(
   records: readonly SliceRecord[], ablations: readonly Ablation[], active: readonly string[], done: number, plan: RefusalDropOptions,
@@ -565,7 +568,7 @@ export function decideDrops(
   const baseRecords = records.filter((r) => r.step.kind === 'base');
   for (const name of active) {
     const ev = rowEvidence(byName.get(name) as Ablation, records.filter((r) => r.step.ablation === name), baseRecords);
-    if (ev.refusal) out[name] = { cycles: done, why: 'refused', detail: ev.refusal.reason };
+    if (ev.refusal && !(ev.refusal.vacuous && done < MIN_CYCLES_BEFORE_VACUOUS_DROP)) out[name] = { cycles: done, why: 'refused', detail: ev.refusal.reason };
   }
   return out;
 }
