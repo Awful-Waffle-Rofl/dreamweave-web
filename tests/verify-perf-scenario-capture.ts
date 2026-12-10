@@ -452,3 +452,55 @@ describe('a boom retail could not reach at the captured pitch (F2 residual)', ()
     expect(farLimitBoom(2)).toBe(farLimitBoom(Math.PI / 2 - 0.1)); // the pitch is clamped to the camera's limits, as the pin does
   });
 });
+
+describe('far-terrain detail in a captured scenario', () => {
+  const tierOf = (over: Record<string, unknown>) => (buildScenario({ ...state(over), name: 'v', at: AT }) as { tier: Record<string, unknown> }).tier;
+  const pinState = (farTerrainDetail?: number | null): PinState => ({
+    preset: null, chosenEffects: null, degrade: null, ldd: null, tex: null, detail: null, highResMounted: null, degMulPinned: null, urlRenderAdapt: null, urlDegmul: null,
+    tod: null, group: null, sky: null, boom: null, yaw: null, pitch: null, viewPitch: null, position: null, errors: [],
+    ...(farTerrainDetail === undefined ? {} : { farTerrainDetail }),
+  });
+  const scenarioWith = (farTerrainDetail: number | undefined) => parseScenario(JSON.stringify(buildScenario({ ...state(farTerrainDetail === undefined ? {} : { farTerrainDetail }), name: 'v', at: AT })));
+
+  it('records the row in the tier section only when the page reported it, and the file validates and round-trips', () => {
+    expect('farTerrainDetail' in tierOf({})).toBe(false);
+    expect(tierOf({ farTerrainDetail: 2 }).farTerrainDetail).toBe(2);
+    expect(tierOf({ farTerrainDetail: 9 }).farTerrainDetail).toBe(2); // clamped to the three schemes
+    const text = JSON.stringify(buildScenario({ ...state({ farTerrainDetail: 1 }), name: 'v', at: AT }), null, 2) + '\n';
+    expect(validateScenario(JSON.parse(text))).toEqual([]);
+    expect(serializeScenario(parseScenario(text))).toBe(text);
+    const bad = JSON.parse(text); bad.tier.farTerrainDetail = 3;
+    expect(validateScenario(bad).join('\n')).toMatch(/tier\.farTerrainDetail/);
+  });
+  it('readCaptureState reads the stored row as a scheme index (garbage reads as Retail); an older page without the dep omits it', () => {
+    const base = (): CaptureReadDeps => ({
+      gameStarted: () => true,
+      movementSync: { peekFrame: (p) => ({ cellId: 0xa9b40019, x: 84.5, y: 7.25, z: p.groundY }) },
+      syncPositionNow: () => PLAYER_POSITION,
+      camera: new CameraController(new THREE.PerspectiveCamera()),
+      gfx: { get: () => ({ chosen: 'high', active: 'high' }) },
+      degradeLod: { prefs: DEGRADE_PREFS },
+      landblockObjects: { loadRadius: 15 },
+      skybox: { currentTimeOfDay: 0.5, dayGroupIndex: 2 },
+      serverObjects: { getAllObjects: () => SERVER_OBJECTS },
+      viewer: () => VIEWER, location: { search: '?diag=1', hostname: 'localhost' }, buildId: 'dev',
+    });
+    expect(readCaptureState({ ...base(), farTerrainDetail: () => 2 })!.farTerrainDetail).toBe(2);
+    expect(readCaptureState({ ...base(), farTerrainDetail: () => 1 })!.farTerrainDetail).toBe(1);
+    expect(readCaptureState({ ...base(), farTerrainDetail: () => 'high' })!.farTerrainDetail).toBe(0);
+    expect(readCaptureState({ ...base(), farTerrainDetail: () => undefined })!.farTerrainDetail).toBe(0);
+    expect('farTerrainDetail' in readCaptureState(base())!).toBe(false);
+  });
+  it('replay: the pinned rows carry the captured scheme, and judgePins checks it only for a scenario that sets it', () => {
+    const s = scenarioWith(2);
+    expect(applyPinsJs(s)).toContain('"farTerrainDetail":2');
+    const pin = (st: PinState, sc = s) => judgePins(sc, st).checks.find((c) => c.pin === 'farTerrainDetail');
+    expect(pin(pinState(2))).toMatchObject({ ok: true, want: 2, got: 2 });
+    expect(pin(pinState(0))).toMatchObject({ ok: false });
+    expect(pin(pinState(null))).toMatchObject({ ok: false, got: null });
+    expect(pin(pinState(), s)).toMatchObject({ ok: false }); // a page that does not expose the row cannot hold the pin
+    const none = scenarioWith(undefined);
+    expect(pin(pinState(2), none)).toBeUndefined();
+    expect(applyPinsJs(none)).toContain('"farTerrainDetail":2'); // the preset's own row (high = 2) still applies
+  });
+});
