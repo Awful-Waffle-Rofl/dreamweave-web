@@ -194,6 +194,9 @@ import { animLodDistance, animLodOverride, installAnimLodExempt, readAnimLodStat
 import { installObjectBatch, objectBatchOn, type ObjectBatchRegistry } from './dreamweave/perf/objectBatch/index.js';
 import { creatureWalkOn, creatureWalkOverride, creatureWalkStats, setCreatureWalkOverride } from './dreamweave/perf/creatureWalk.js';
 import { lodFastOn, lodFastOverride, lodFastStats, setLodFastOverride } from './dreamweave/perf/lodFast.js';
+import {
+  BlockZRanges, particleCullStats, particleDrawCullOn, particleDrawCullOverride, particleViewFreezeOn, particleViewFreezeOverride, setParticleDrawCullOverride, setParticleViewFreezeOverride, updateViewFrustum,
+} from './dreamweave/perf/particleCull.js';
 import { cutoutBatchExact, cutoutBatchOn, cutoutBatchOverride, setCutoutBatchOverride, takeCutoutBatchStats } from './dreamweave/perf/cutoutBatch.js';
 import {
   offscreenObjectsOn, offscreenObjectsOverride, setOffscreenObjectsOverride,
@@ -3022,6 +3025,17 @@ async function main() {
   const spellEffects = new SpellEffects(sceneManager.scene);
   const particleView: import('./effects/ParticleSystem.js').ParticleView = { viewer: new THREE.Vector3() };
   spellEffects.setParticleView(particleView);
+  /** DreamWeave perf (dreamweave/perf/particleCull.ts): the world camera's frustum, refreshed each frame for the in-view half of ShouldDrawParticles. */
+  const particleViewFrustum = new THREE.Frustum();
+  // DreamWeave perf (particle freeze): each landblock's own terrain z range for the in-view cell box (TerrainManager.readBlock reads without loading or caching a block).
+  const particleBlockZ = new BlockZRanges({
+    readBlock: (bx, by) => {
+      const r = terrainManager.readBlock(TerrainManager.blockToFileId(bx, by));
+      return r.kind === 'data' ? { kind: 'data', heights: r.data.heights } : { kind: r.kind };
+    },
+    heightTable: () => terrainManager.getLandHeightTable(),
+  });
+  particleView.blockZRange = (bx, by) => particleBlockZ.lookup(bx, by);
 
   // SWEEP1006B — DAT statics (cell stabs, landblock objects, scenery) loop
   // their Setup DefaultAnimation (CPartArray::InitDefaults →
@@ -18595,6 +18609,28 @@ async function main() {
         return { on: lodFastOn(), override: lodFastOverride(), skipped, evaluated, registered: degradeLod.partCount };
       },
       /**
+       * DreamWeave perf - A/B: the draw-time frustum cull of particle emitter draws (dreamweave/perf/particleCull.ts; `?particlecull=0` is the page switch).
+       * true / false force it, null hands it back to the page switch, no argument reports only. `bounded` counts the instanced meshes given a draw-time sphere since the
+       * last report (every report resets it).
+       */
+      setParticleCull: (on?: boolean | null) => {
+        if (on !== undefined) setParticleDrawCullOverride(on === null ? null : !!on);
+        const bounded = particleCullStats.bounded;
+        particleCullStats.bounded = 0;
+        return { on: particleDrawCullOn(), override: particleDrawCullOverride(), bounded, emitters: spellEffects.activeCount };
+      },
+      /**
+       * DreamWeave perf - A/B: retail's in-view freeze of outdoor emitters (dreamweave/perf/particleCull.ts; `?particlefreeze=0` is the page switch). true / false force it,
+       * null hands it back to the page switch, no argument reports only. `frozenView` counts the emitter updates that took the frozen path because their parent's land cell was
+       * out of view since the last report, `frozenDistance` those beyond their degrade distance, `updates` all emitter updates (every report resets all three).
+       */
+      setParticleViewFreeze: (on?: boolean | null) => {
+        if (on !== undefined) setParticleViewFreezeOverride(on === null ? null : !!on);
+        const { frozenView, frozenDistance, updates } = particleCullStats;
+        particleCullStats.frozenView = 0; particleCullStats.frozenDistance = 0; particleCullStats.updates = 0;
+        return { on: particleViewFreezeOn(), override: particleViewFreezeOverride(), frozenView, frozenDistance, updates, emitters: spellEffects.activeCount };
+      },
+      /**
        * DreamWeave perf - A/B: the cut-out batch (dreamweave/perf/cutoutBatch.ts; `?cutoutbatch=0` is the page switch, and with it off at
        * install nothing is wired, `wired: false`). true / false force it, null hands it back to the page switch, no argument reports only;
        * the flip takes effect on the next drawn frame. `instances` (clip + plain), `clipInstances`, `plainInstances`, `clipDrawingFrames`
@@ -23593,6 +23629,9 @@ async function main() {
       particleView.particleDistance2dSq = degradeLod.controller.particleDistance2dSq;
       particleView.forceLevel = degradeLod.forceLevel;
       particleView.disabled = degradeLod.disabled;
+      // DreamWeave perf (particle cull, `?particlefreeze=0` off): an outdoor emitter whose parent's land cell is outside this frustum takes retail's frozen path.
+      particleView.frustum = particleViewFreezeOn() ? updateViewFrustum(particleViewFrustum, sceneManager.camera) : undefined;
+      particleBlockZ.beginFrame();
       // ...and no CPhysics::UseTime (physics scripts, particle systems) either.
       if (!cellsBlocking) {
         spellEffects.update(dt);

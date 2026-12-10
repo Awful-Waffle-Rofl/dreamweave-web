@@ -275,6 +275,14 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
   let animLodOverride: number | null = null;
   const animLodLever = (): number => animLodOverride ?? 80;
   let animLodFrozen = 0;
+  // acDebug.setParticleCull / setParticleViewFreeze (main.ts, dreamweave/perf/particleCull.ts): both DreamWeave page defaults are on. `bounded` counts one mesh per visible emitter
+  // per frame while the draw cull is on; `frozenView` counts every other visible emitter per frame while the freeze is on (the fake camera sees half of them). Each report resets its counter.
+  let particleCullOverride: boolean | null = null;
+  let particleBounded = 0;
+  const particleCullLive = (): boolean => particleCullOverride ?? true;
+  let particleFreezeOverride: boolean | null = null;
+  let particleFrozenView = 0;
+  const particleFreezeLive = (): boolean => particleFreezeOverride ?? true;
   let creatureWalks = 0;
   const creatureWalkLive = (): boolean => creatureWalkOverride ?? true;
   // acDebug.setCutoutBatch (main.ts, dreamweave/perf/cutoutBatch.ts): the DreamWeave page default is on; `clipInstances` counts three clip parts per
@@ -621,6 +629,16 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
         return { on: cutoutBatchLive(), override: cutoutBatchOverride, wired: true, exact: true, instances: clipInstances, clipInstances, plainInstances: 0, frames,
           clipDrawingFraction: frames > 0 ? (clipInstances > 0 ? 1 : 0) : null, stats: null };
       },
+      setParticleCull: (on?: boolean | null) => {
+        if (on !== undefined) particleCullOverride = on === null ? null : !!on;
+        const bounded = particleBounded; particleBounded = 0;
+        return { on: particleCullLive(), override: particleCullOverride, bounded, emitters: 0 };
+      },
+      setParticleViewFreeze: (on?: boolean | null) => {
+        if (on !== undefined) particleFreezeOverride = on === null ? null : !!on;
+        const frozenView = particleFrozenView; particleFrozenView = 0;
+        return { on: particleFreezeLive(), override: particleFreezeOverride, frozenView, frozenDistance: 0, updates: 0, emitters: 0 };
+      },
       setLodFast: (on?: boolean | null) => {
         if (on !== undefined) lodFastOverride = on === null ? null : !!on;
         const skipped = lodFastSkipped; lodFastSkipped = 0;
@@ -747,6 +765,8 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
     animLodFrozen = 0;
     if (animLodLever() > 0) for (const c of scene.children) if (c.name.startsWith('server_') && c.visible) animLodFrozen++;
     if (lodFastLive()) for (const c of scene.children) if (c.name.startsWith('server_') && c.visible) lodFastSkipped += 2;
+    if (particleCullLive()) for (const c of scene.children) if (c.name.startsWith('particles_') && c.visible) particleBounded++;
+    if (particleFreezeLive()) { let k = 0; for (const c of scene.children) if (c.name.startsWith('particles_') && c.visible && (k++ & 1) === 1) particleFrozenView++; }
     cutoutFrames++;
     if (cutoutBatchLive()) for (const c of scene.children) if (c.name.startsWith('server_') && c.visible) cutoutClipInstances += 3;
     if (offscreenLive()) { let k = 0; for (const c of scene.children) if (c.name.startsWith('server_') && c.visible && (k++ & 1) === 1) offscreenSkipped++; }
