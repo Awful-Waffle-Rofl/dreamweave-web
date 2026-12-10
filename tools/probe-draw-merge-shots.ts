@@ -37,15 +37,17 @@ const SWITCHES: Record<string, { set: string; was: string; counted: string }> = 
   },
 };
 const SWITCH = process.env.SWITCH ?? 'overlay';
+/** SWITCH may list several (`overlay,sort`): each pose is rendered once per switch, in one session. */
+const SWITCH_LIST = SWITCH.split(',').map((x) => x.trim()).filter(Boolean);
 const EXPECT_IDENTICAL = process.env.EXPECT_IDENTICAL === '1';
 
 const SCENARIOS = (process.env.SCENARIOS ?? 'town-noon town-40fps a9b4-census holtburg-town-view holtburg-away tent-a1a4').split(/\s+/).filter(Boolean);
 const YAWS = Number(process.env.YAWS ?? 8);
-const OUT = process.env.OUT ?? join(homedir(), 'perf-lab', 'probes', `draw-merge-${SWITCH}-shots`);
+const OUT = process.env.OUT ?? join(homedir(), 'perf-lab', 'probes', `draw-merge-${SWITCH.replace(/,/g, '-')}-shots`);
 
 export function shotTask(swName = SWITCH): string {
   const def = SWITCHES[swName];
-  return `(() => {
+  return `(async () => {
   const SW_tr = window.__ac.terrainRenderer; const tr = SW_tr;
   const SW = { set: ${def.set}, was: ${def.was}, counted: ${def.counted} };
   const sm = window.__ac.sceneManager, gl = sm.renderer.getContext();
@@ -54,7 +56,10 @@ export function shotTask(swName = SWITCH): string {
   const t0 = realNow(), d0 = realDate();
   let seed = 0; const reseed = () => { seed = 0x9e3779b9; };
   const seeded = () => { seed = (seed + 0x6d2b79f5) | 0; let t = seed; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
-  Object.defineProperty(perf, 'now', { value: () => t0, configurable: true, writable: true }); Date.now = () => d0; Math.random = seeded;
+  // The clocks stay frozen for the whole task, and the task yields to the page between a switch flip and a grab: asynchronous program compiles (the water mirror gates its proxies on them) need real time to settle, and with the clocks frozen the page's own loop advances nothing meanwhile. The A vs A2 count below proves that.
+  const freeze = () => { Object.defineProperty(perf, 'now', { value: () => t0, configurable: true, writable: true }); Date.now = () => d0; Math.random = seeded; };
+  const thaw = () => { if (Object.prototype.hasOwnProperty.call(perf, 'now')) delete perf.now; Date.now = realDate; Math.random = realRandom; };
+  const settle = (ms) => new Promise((res) => setTimeout(res, ms));
   const render = () => { reseed(); sm.render(); };
   const grab = () => { for (let i = 0; i < 3; i++) render(); render(); const px = new Uint8Array(w * h * 4); gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, px); return px; };
   const b64 = (u8) => { let s = ''; for (let i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000)); return btoa(s); };
@@ -68,18 +73,21 @@ export function shotTask(swName = SWITCH): string {
   };
   const was0 = sw.was(); const was = was0.override, wasOn = was0.on;
   try {
-    sw.set(true); grab(); sw.set(false); grab(); // warm both sides
-    sw.set(false); const A = grab(); const cA = countPool();
-    sw.set(true); const B = grab(); const cB = countPool();
-    return { w, h, wasOn, poolMeshes: 0, drawsA: cA.n, drawsB: cB.n, allA: cA.all, allB: cB.all, swA: cA.sw, swB: cB.sw, a: b64(A), b: b64(B) };
-  } finally { sw.set(was); if (Object.prototype.hasOwnProperty.call(perf, 'now')) delete perf.now; Date.now = realDate; Math.random = realRandom; }
+    freeze();
+    const SETTLE = ${process.env.SETTLE_MS ?? 2500};
+    sw.set(false); await settle(SETTLE); const A = grab(); const cA = countPool();
+    sw.set(true); await settle(SETTLE); const B = grab(); const cB = countPool();
+    // Determinism control: render the OFF side again. A nonzero A vs A2 count is renderer noise (not the switch).
+    sw.set(false); await settle(SETTLE); const A2 = grab(); let noise = 0; for (let i = 0; i < A.length; i += 4) if (A[i] !== A2[i] || A[i + 1] !== A2[i + 1] || A[i + 2] !== A2[i + 2]) noise++;
+    return { w, h, wasOn, poolMeshes: 0, drawsA: cA.n, drawsB: cB.n, allA: cA.all, allB: cB.all, swA: cA.sw, swB: cB.sw, noise, a: b64(A), b: b64(B) };
+  } finally { thaw(); sw.set(was); }
 })()`;
 }
 
 const top = (px: Uint8Array, w: number, h: number, y: number): number => (h - 1 - y) * w * 4;
 
 if (import.meta.url === `file://${process.argv[1]}`) {
-  mkdirSync(OUT, { recursive: true });
+  for (const n of SWITCH_LIST) mkdirSync(join(OUT, n), { recursive: true });
   const first = loadScenario(SCENARIOS[0]);
   const { browser, page } = await enterWorld({ gpu: true, attach: sessionArgs().attach, timeoutMs: 420000, url: pinnedSessionUrl(first) });
   const summary: unknown[] = [];
@@ -94,7 +102,8 @@ if (import.meta.url === `file://${process.argv[1]}`) {
         const heading = Math.round((sc.heading + (360 / YAWS) * k) % 360);
         await page.evaluate(`window.acDebug.setPlayerYaw(${JSON.stringify(yawForCompass(heading))})`);
         await page.waitForTimeout(1500);
-        const r = await page.evaluate(shotTask()) as { w: number; h: number; wasOn: boolean; poolMeshes: number; drawsA: number; drawsB: number; allA: number; allB: number; swA: number; swB: number; a: string; b: string };
+        for (const swName of SWITCH_LIST) {
+        const r = await page.evaluate(shotTask(swName)) as { w: number; h: number; wasOn: boolean; poolMeshes: number; drawsA: number; drawsB: number; allA: number; allB: number; swA: number; swB: number; noise: number; a: string; b: string };
         const A = new Uint8Array(Buffer.from(r.a, 'base64')), B = new Uint8Array(Buffer.from(r.b, 'base64'));
         const { w, h } = r;
         const ab = new PNG({ width: w * 2 + 12, height: h }), dm = new PNG({ width: w, height: h });
@@ -108,13 +117,14 @@ if (import.meta.url === `file://${process.argv[1]}`) {
           if (d > 0) { diff++; maxD = Math.max(maxD, d); dm.data[o] = 255; dm.data[o + 1] = 0; dm.data[o + 2] = 255; } else { dm.data[o] = Math.round(A[s] * 0.3); dm.data[o + 1] = Math.round(A[s + 1] * 0.3); dm.data[o + 2] = Math.round(A[s + 2] * 0.3); }
           dm.data[o + 3] = 255;
         }
-        const stem = `${name}-h${String(heading).padStart(3, '0')}`;
+        const stem = `${swName}/${name}-h${String(heading).padStart(3, '0')}`;
         writeFileSync(join(OUT, `${stem}-AB.png`), PNG.sync.write(ab));
         if (diff > 0) writeFileSync(join(OUT, `${stem}-diff.png`), PNG.sync.write(dm));
-        const row = { scenario: name, heading, width: w, height: h, diffPixels: diff, maxChannelDelta: maxD, categoryDrawsOff: r.drawsA, categoryDrawsOn: r.drawsB, totalDrawsOff: r.allA, totalDrawsOn: r.allB, programChangesOff: r.swA, programChangesOn: r.swB, pageFlagWasOn: r.wasOn };
+        const row = { switch: swName, scenario: name, heading, width: w, height: h, diffPixels: diff, maxChannelDelta: maxD, categoryDrawsOff: r.drawsA, categoryDrawsOn: r.drawsB, totalDrawsOff: r.allA, totalDrawsOn: r.allB, noiseDiffPixels: r.noise, programChangesOff: r.swA, programChangesOn: r.swB, pageFlagWasOn: r.wasOn };
         summary.push(row);
-        console.log(`[draw-merge-${SWITCH}] ${stem}: diff ${diff} px (max ${maxD}/255), category draws off ${r.drawsA} on ${r.drawsB}, total draws off ${r.allA} on ${r.allB}, program changes off ${r.swA} on ${r.swB}${r.wasOn ? ' (switch was on at start)' : ''}`);
+        console.log(`[draw-merge-${swName}] ${stem}: diff ${diff} px (max ${maxD}/255), category draws off ${r.drawsA} on ${r.drawsB}, total draws off ${r.allA} on ${r.allB}, program changes off ${r.swA} on ${r.swB}, A-vs-A2 noise ${r.noise} px${r.wasOn ? ' (switch was on at start)' : ''}`);
         if (EXPECT_IDENTICAL && diff > 0) code = 1;
+        }
       }
     }
     writeFileSync(join(OUT, 'summary.json'), JSON.stringify({ at: new Date().toISOString(), switch: SWITCH, scenarios: SCENARIOS, yaws: YAWS, poses: summary }, null, 1));
