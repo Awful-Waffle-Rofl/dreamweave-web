@@ -30,9 +30,9 @@ describe('the particle sweep layout', () => {
 
   it('every count is a superset of the one below: the offsets of N are the first N of the 100', () => {
     const offsets = (name: string): unknown[] => loadScenario(name).population.fixed![0].offsets!;
-    const full = offsets('particles-moarsman-n100-face');
+    const full = offsets('particles-spiral-n100-face');
     expect(full).toHaveLength(100);
-    for (const n of [10, 25, 50]) expect(offsets(`particles-moarsman-n${n}-face`)).toEqual(full.slice(0, n));
+    for (const n of [10, 25, 50]) expect(offsets(`particles-spiral-n${n}-face`)).toEqual(full.slice(0, n));
   });
 
   it('spreads the first ten over the depth of the wedge rather than the first rows (an R2 ranking, not row order)', () => {
@@ -102,9 +102,9 @@ describe('the particle sweep SQL', () => {
   });
 
   it('puts each realm\'s rows at the positions its scenario plans (cell, x, y)', () => {
-    const real = sweepRealms().find((r) => r.variant?.tag === 'moarsman' && r.count === 25)!;
+    const real = sweepRealms().find((r) => r.variant?.tag === 'spiral' && r.count === 25)!;
     const mine = rows.filter((r) => r.realm === real.realm);
     expect(mine).toHaveLength(25);
-    expect(mine.map((r) => r.m.eastM)).toEqual(loadScenario('particles-moarsman-n25-face').population.fixed![0].offsets!.map((o) => o.eastM));
+    expect(mine.map((r) => r.m.eastM)).toEqual(loadScenario('particles-spiral-n25-face').population.fixed![0].offsets!.map((o) => o.eastM));
   });
 });

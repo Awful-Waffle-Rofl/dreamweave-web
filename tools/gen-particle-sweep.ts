@@ -1,11 +1,12 @@
 /**
  * gen-particle-sweep: the particle-cost sweep's scenarios and local-database rows, from ONE place.
  *
- * WHAT IT MEASURES. Frame cost against the number of PARTICLE-BEARING creatures, with no combat: realms holding 0, 10, 25, 50 and 100 copies of one creature whose weenie plays a
- * physics script (DefaultScript, PropertyDataId 30) that spawns DAT particle emitters, standing still in a wedge in front of the character. The character is unattackable
+ * WHAT IT MEASURES. Frame cost against the number of PARTICLE-BEARING objects, with no combat: realms holding 0, 10, 25, 50 and 100 copies of one object whose Setup plays a default
+ * script that spawns DAT particle emitters as soon as it is created (the Weave Spiral), standing still in a wedge in front of the character. The character is unattackable
  * (`@attackable off`), so nothing aggroes. Each realm has TWO scenarios, one per pose:
  *   - `-face`: the character faces the wedge, so every emitter is in the frame;
  *   - `-away`: the same spot turned 180 degrees, so every emitter is behind the camera (the cost of emitters nobody can see).
+ * The other variants (a portal; three creatures whose emitters belong to an attack animation, so they bear none while standing) are single 100-count realms.
  *
  * THE REALMS. They are world content in the LOCAL ace_world (landblock_instance_realm), like the ml-density realms (tools/gen-ml-fight-replay.ts): each realm copies realm 1's rows of
  * the Marae Lassel neighbourhood and adds its creatures, so nothing is spawned, ledgered or deleted. Realm 120 is the control (no extras). `--sql` writes the SQL (default
@@ -55,16 +56,19 @@ export interface Variant {
   counts: readonly number[];
 }
 /**
- * The creatures. The PRIMARY variant gets the whole count ladder; the others a single 100-count realm, to see whether another emitter kind costs differently per body.
- * `source` is where the emitters come from: PhysicsScript = PropertyDataId 30 (DefaultScript), VisualEffectScript = PropertyDataId 9000, `setup` = emitters baked into the Setup.
+ * The objects. The PRIMARY variant (the first) gets the whole count ladder; the others a single 100-count realm. `source` says where the emitters come from, and
+ * it decides whether the variant can show a particle cost at all: only a Setup default script (CPhysicsObj::makeObject -> InitDefaults -> play_script_internal) runs
+ * as soon as the object is created. The PhysicsDesc DefaultScript (PropertyDataId 30, a PlayScript key through the object's PhysicsEffectTable) plays only when an
+ * animation's DefaultScript hook fires, so a creature that merely stands there bears no emitter; the first sweep run measured exactly that for the Moarsman
+ * (the emitter census did not grow with 100 of them). Those three stay as single 100-count realms: the control that shows what 100 bodies cost without emitters.
  * Not generators: Grulsk the Doorwright (1000083) and the White Rabbit (2568) are.
  */
 export const VARIANTS: readonly Variant[] = [
-  { tag: 'moarsman', wcid: 1000160, name: 'Drift-Touched Moarsman', source: 'PhysicsScript 84 (flame)', counts: [10, 25, 50, 100] },
-  { tag: 'legionary', wcid: 1000045, name: 'Driftmaw Legionary', source: 'PhysicsScript 86 (acid)', counts: [100] },
-  { tag: 'eclipse', wcid: 1002628, name: 'The Blackwing Eclipse', source: 'PhysicsScript 87', counts: [100] },
-  { tag: 'spiral', wcid: 1002638, name: 'Weave Spiral', source: 'VisualEffectScript 0x3300xxxx (9000)', counts: [100] },
-  { tag: 'portal', wcid: 24037, name: 'Portal', source: 'Setup-baked portal vortex', counts: [100] },
+  { tag: 'spiral', wcid: 1002638, name: 'Weave Spiral', source: 'Setup 0x020019E4 default script 0x3300126D (steady emitter)', counts: [10, 25, 50, 100] },
+  { tag: 'portal', wcid: 24037, name: 'Portal', source: 'Setup 0x02000EF6 default script 0x33000D94 (steady portal vortex)', counts: [100] },
+  { tag: 'moarsman', wcid: 1000160, name: 'Drift-Touched Moarsman', source: 'PhysicsDesc DefaultScript PlayScript 84 (BreatheFlame), played by an animation hook only; no Setup default script', counts: [100] },
+  { tag: 'legionary', wcid: 1000045, name: 'Driftmaw Legionary', source: 'PhysicsDesc DefaultScript PlayScript 86 (BreatheAcid), animation hook only; no Setup default script', counts: [100] },
+  { tag: 'eclipse', wcid: 1002628, name: 'The Blackwing Eclipse', source: 'PhysicsDesc DefaultScript PlayScript 87 (BreatheLightning), animation hook only; no Setup default script', counts: [100] },
 ];
 export const POSES = ['face', 'away'] as const;
 export type Pose = (typeof POSES)[number];
@@ -178,7 +182,7 @@ export function sweepSql(dir = SCENARIO_DIR): string {
   if (Math.max(...guids) >= SWEEP_ORIGINAL_BAND_LO || Math.min(...guids) < 1) throw new Error('gen-particle-sweep: the guid band overlaps the density realms or runs out of range');
   const cols = '(`realm_id`, `guid`, `weenie_Class_Id`, `obj_Cell_Id`, `origin_X`, `origin_Y`, `origin_Z`, `angles_W`, `angles_X`, `angles_Y`, `angles_Z`, `is_Link_Child`)';
   const lines: string[] = [
-    `-- particle-sweep realms ${lo}-${hi}: 0 / 10 / 25 / 50 / 100 particle-bearing creatures, landblock 0x${ML_LANDBLOCK.toString(16).toUpperCase()}. GENERATED by tools/gen-particle-sweep.ts --sql; do not edit, do not commit.`,
+    `-- particle-sweep realms ${lo}-${hi}: 0 / 10 / 25 / 50 / 100 particle-bearing objects, landblock 0x${ML_LANDBLOCK.toString(16).toUpperCase()}. GENERATED by tools/gen-particle-sweep.ts --sql; do not edit, do not commit.`,
     `-- LOCAL ace_world ONLY: never apply to stage or prod. Idempotent: one transaction that deletes realms ${lo}-${hi} (instance rows, then the realm rows), then rebuilds them. Realms 100-115 are untouched.`,
     `-- creature guids: ${hex8(Math.min(...guids))}-${hex8(Math.max(...guids))} (${rows.length} rows), below the density duplicates' lowest guid ${hex8(SWEEP_ORIGINAL_BAND_LO)}.`,
     `START TRANSACTION;`, ``,
