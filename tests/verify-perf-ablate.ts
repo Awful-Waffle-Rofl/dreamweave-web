@@ -46,7 +46,7 @@ describe('catalog', () => {
     expect(ABLATION_NAMES).toEqual(expect.arrayContaining([
       'objects.anim', 'objects.anim.remote', 'objects.hidden', 'buildings.hidden', 'scenery.hidden', 'terrain.hidden', 'particles.hidden', 'sky.hidden', 'hud.hidden', 'shadows.off', 'render.null',
       'objects.cullcasters-off', 'doorway.flood', 'doorway.query', 'doorway.doorclose', 'doorway.planes', 'terrain.cull', 'terrain.overlayarray', 'draw.opaquesort', 'indoor.backdropclip',
-      'lights.weapons.off', 'lights.setup.off', 'lights.all.off', 'shadows+lights.off', 'creature.walk.off', 'creature.offscreen.off',
+      'lights.weapons.off', 'lights.setup.off', 'lights.all.off', 'lights.total8', 'shadows+lights.off', 'creature.walk.off', 'creature.offscreen.off',
       'lod.fast.off', 'anim.lod.off', 'cutout.batch.off',
     ]));
     expect(new Set(ABLATION_NAMES).size).toBe(ABLATION_NAMES.length);
@@ -3565,5 +3565,53 @@ describe('gpuSplitLine: where the GPU timeline of a frame went, printed beside t
     expect(gpuSplitUnavailableLine(rows({ gpuSplitTimer: true, gpuSplitWhy: 'ok' }))).toBeNull();
     expect(gpuSplitUnavailableLine(rows(undefined))).toBeNull();
     expect(gpuSplitUnavailableLine({ ablations: {} })).toBeNull();
+  });
+});
+
+describe('lights.total8 (the cost upper bound for retail\'s per-object 8-light pick)', () => {
+  const a = ablationByName('lights.total8');
+  const pool = { statics: 70, dynamics: 4, loopMsPerLight: 0.05 };
+  const observe = async (w: ReturnType<typeof createFakeWorld>): Promise<number> => (await w.page.evaluate(a.control.observe)) as number;
+  it('removes work (it is not an addsWork row) and its control is a drop, not a zero', () => {
+    expect(a.addsWork).toBeUndefined();
+    expect(a.control.expect).toEqual({ kind: 'dropBy', frac: 0.5 });
+  });
+  it('the control reads the real budget\'s total (78) in base and 8 applied, judges ok, and revert puts the override and the reading back', async () => {
+    const w = createFakeWorld({ ...FULL_WORLD, lightPool: pool });
+    const base = await observe(w);
+    expect(base).toBe(78);
+    const info = (await w.page.evaluate(a.apply)) as { was: number | null; totalBefore: number; forced: number };
+    expect(info).toMatchObject({ was: null, totalBefore: 78, forced: 8 });
+    expect(w.page.win.__ac.datLightBudget.totalOverride).toBe(8);
+    const forced = await observe(w);
+    expect(forced).toBe(8);
+    expect(judgeControl(a.control.expect, [base], [forced]).ok).toBe(true);
+    const rev = (await w.page.evaluate(a.revert)) as { restored: boolean };
+    expect(rev.restored).toBe(true);
+    expect(w.page.win.__ac.datLightBudget.totalOverride).toBeNull();
+    expect(await observe(w)).toBe(78);
+  });
+  it('apply is idempotent and revert hands back an override the page already held', async () => {
+    const w = createFakeWorld({ ...FULL_WORLD, lightPool: pool });
+    w.page.win.__ac.datLightBudget.totalOverride = 20;
+    await w.page.evaluate(a.apply);
+    await w.page.evaluate(a.apply);
+    await w.page.evaluate(a.revert);
+    expect(w.page.win.__ac.datLightBudget.totalOverride).toBe(20);
+  });
+  it('a page whose budget has no totalOverride refuses at apply, naming the missing hook', async () => {
+    const w = createFakeWorld(FULL_WORLD);
+    delete w.page.win.__ac.datLightBudget.totalOverride;
+    await expect(w.page.evaluate(a.apply)).rejects.toThrow(/datLightBudget\.totalOverride is missing/);
+  });
+  it('end to end: the row measures the loop it removes (70 lights at loopMsPerLight, in the render phase)', async () => {
+    const { records, ablations } = await record({ ...FULL_WORLD, lightPool: pool }, ['lights.total8'], CYCLES);
+    const an = analyze(records, ablations, { cycles: CYCLES, seed: 7 });
+    const row = an.ablations['lights.total8'];
+    expect(row.refused).toBe(false);
+    expect(row.work!.deltaMs).toBeCloseTo(-pool.loopMsPerLight * (78 - 8), 1);
+    expect(row.work!.ci95[1]).toBeLessThan(0);
+    expect(row.phases!.render.deltaMs).toBeCloseTo(-pool.loopMsPerLight * 70, 1);
+    expect(row.phases!.anim.verdict).toBe('neutral');
   });
 });

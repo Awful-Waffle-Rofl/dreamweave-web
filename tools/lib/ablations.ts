@@ -857,6 +857,48 @@ const lightsAllOff: Ablation = {
   control: { quantity: 'weapon lights held plus Setup lights enabled', observe: lightsInfoJs('l.weapons + l.setup', 'weapons + setup'), expect: { kind: 'zero' } },
 };
 
+/**
+ * lights.total8: a COST UPPER BOUND for retail's per-object light cap (Render::minimize_object_lighting @ 0054d480 picks at most 8 lights per object, dynamic
+ * first; `curLightUsage[8]`). dw-web instead pads the scene's point-light total to one constant (caps 60 + 10 plus a reserve of 8) and every lit vertex of a
+ * cell (envcell / cellobject kinds, models/RetailLighting.ts GLSL_POINT_GUARD) loops over all of them. The row forces the total three.js sees to 8
+ * (`datLightBudget.totalOverride`, effects/DatLightBudget.ts): the nearest 8 DAT lights minus the viewer light, dynamic first, padded with fillers to 8, so the
+ * per-vertex loop runs 8 iterations instead of 78. It REMOVES work, and it changes the picture on purpose (far lights go dark), so its delta is the most any
+ * 8-light scheme could save, not what retail-faithful selection would save. `lights.setup.off` does NOT measure this: it keeps the loop (fillers hold the total).
+ * The first ablated slice also pays the one-off recompile of every lit program at the new light count; the report's per-slice medians absorb it.
+ */
+const LIGHTS_TOTAL8_NAME = 'lights.total8';
+const LIGHTS_TOTAL8 = 8;
+const LIGHT_BUDGET = `(window.__ac && window.__ac.datLightBudget)`;
+
+const lightsTotal8: Ablation = {
+  name: LIGHTS_TOTAL8_NAME,
+  describe: `forces the scene's point-light total to ${LIGHTS_TOTAL8} (datLightBudget.totalOverride): the nearest ${LIGHTS_TOTAL8} DAT lights minus the viewer light, dynamic first, padded with fillers to ${LIGHTS_TOTAL8}, so every lit cell vertex loops over ${LIGHTS_TOTAL8} point lights instead of the fixed total (about 78); a cost UPPER BOUND for retail's per-object 8-light pick (minimize_object_lighting), not a faithful selection (far lights go dark); lights.setup.off keeps the loop and does not measure this; the first ablated slice recompiles the lit programs`,
+  apply: `(() => {
+    const b = ${LIGHT_BUDGET}; if (!b || !('totalOverride' in b) || typeof b.census !== 'function') throw new Error(${JSON.stringify(LIGHTS_TOTAL8_NAME)} + ': __ac.datLightBudget.totalOverride is missing (renamed, or the page predates the hook)');
+    const S = (window.__perfAbl ||= {}); if (S[${JSON.stringify(LIGHTS_TOTAL8_NAME)}]) return { already: true, touched: [] };
+    const before = b.census();
+    S[${JSON.stringify(LIGHTS_TOTAL8_NAME)}] = { was: b.totalOverride };
+    b.totalOverride = ${LIGHTS_TOTAL8};
+    return { was: S[${JSON.stringify(LIGHTS_TOTAL8_NAME)}].was, totalBefore: before.total, enabledBefore: before.staticActive + before.dynamicActive, fillersBefore: before.fillers, caps: before.caps, forced: ${LIGHTS_TOTAL8}, touched: [] };
+  })()`,
+  revert: `(() => {
+    const S = window.__perfAbl; const rec = S && S[${JSON.stringify(LIGHTS_TOTAL8_NAME)}]; if (!rec) return { restored: false, replacedByGame: false, gameOwned: [] };
+    const b = ${LIGHT_BUDGET}; if (b) b.totalOverride = rec.was;
+    delete S[${JSON.stringify(LIGHTS_TOTAL8_NAME)}];
+    return { restored: !!b && b.totalOverride === rec.was, replacedByGame: false, gameOwned: [] };
+  })()`,
+  control: {
+    quantity: 'point lights the budget hands three.js (datLightBudget.census().total: enabled DAT lights + fillers + external lights)',
+    observe: `(async () => {
+      ${FRAMES_JS}
+      const b = ${LIGHT_BUDGET}; if (!b || typeof b.census !== 'function') throw new Error('observe: __ac.datLightBudget.census is missing');
+      await frames(${CONTROL_FRAMES});
+      return b.census().total;
+    })()`,
+    expect: { kind: 'dropBy', frac: 0.5 },
+  },
+};
+
 /** Shadow caster draws per frame plus the two light sources, read once per frame: a composite that is 0 only when the sun pass AND both light sources are off. Base reads 0 (vacuous: refused) when either half is 0 on its own. */
 const OBSERVE_SHADOWS_AND_LIGHTS_JS = `(async () => {
     ${FRAMES_JS}
@@ -1834,6 +1876,7 @@ export const ABLATIONS: readonly Ablation[] = [
   lightsWeaponsOff,
   lightsSetupOff,
   lightsAllOff,
+  lightsTotal8,
   shadowsLightsOff,
   renderNull,
   objectsCullCastersOff,
@@ -1917,6 +1960,8 @@ export function fingerprintTask(): string {
       // The two light switches (gfxDebug weaponLights / setupLights) are module state, not scene state: the report is the only place they can be read.
       'gfxDebug.weaponLights': lightsRep ? String(lightsRep.weaponsEnabled) : 'none',
       'gfxDebug.setupLights': lightsRep ? String(lightsRep.setupEnabled) : 'none',
+      // lights.total8: the budget's forced total (a property of the DatLightBudget instance).
+      'datLightBudget.totalOverride': ac.datLightBudget && 'totalOverride' in ac.datLightBudget ? String(ac.datLightBudget.totalOverride) : 'none',
       // shadow-rows: how the receiver's shared dwShOn uniform holds its value (shadows.receive.off swaps the data property for an accessor).
       'shadowReceiver.dwShOn': (() => { const u = (${SHADOW_RECEIVER_FIND_JS})(sm.scene, sm.renderer); if (!u) return 'none'; const d = Object.getOwnPropertyDescriptor(u, 'value'); return d && typeof d.get === 'function' ? 'accessor' : 'data'; })(),
     };

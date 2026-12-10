@@ -261,3 +261,64 @@ describe('CORE.17.h.g.c.c.b — the viewer light is active only inside a cell (u
     expect(vl.visible).toBe(true);
   });
 });
+
+describe('perf-lab totalOverride (the lights.total8 cost upper bound)', () => {
+  function pool(nStatic: number, nDynamic: number): { root: THREE.Group; statics: THREE.PointLight[]; dynamics: THREE.PointLight[]; viewer: THREE.PointLight } {
+    const root = new THREE.Group();
+    const statics = Array.from({ length: nStatic }, (_, i) => datLight(i + 1, { parent: root }));
+    const dynamics = Array.from({ length: nDynamic }, (_, i) => datLight(100 + i, { parent: root, dynamic: true }));
+    const viewer = new THREE.PointLight(0xffffff, 1, 10, 1);
+    root.add(viewer);
+    root.updateMatrixWorld(true);
+    return { root, statics, dynamics, viewer };
+  }
+  const MAX = { maxStaticLights: 60, maxDynamicLights: 10 };
+
+  it('off by default: the fixed total is the caps plus the reserve, whatever the pool holds', () => {
+    const { root, viewer } = pool(70, 4);
+    const budget = new DatLightBudget(root, { fixedLightCount: true });
+    budget.registerExternalLight(viewer);
+    budget.update(new THREE.Vector3(), 0, MAX);
+    expect(budget.totalOverride).toBeNull();
+    expect(budget.census().total).toBe(60 + 10 + 8);
+    expect(budget.census()).toMatchObject({ staticActive: 60, dynamicActive: 4 });
+  });
+
+  it('forced to 8: the three.js-visible total is 8, the viewer light keeps its slot, dynamic lights first, then the nearest statics', () => {
+    const { root, statics, dynamics, viewer } = pool(70, 4);
+    const budget = new DatLightBudget(root, { fixedLightCount: true });
+    budget.registerExternalLight(viewer);
+    budget.totalOverride = 8;
+    budget.update(new THREE.Vector3(0, 0, 0), 0, MAX);
+    // what three.js counts: every visible point light under the root
+    let seen = 0; root.traverseVisible((o) => { if ((o as THREE.PointLight).isPointLight) seen++; });
+    expect(seen).toBe(8);
+    expect(budget.census()).toMatchObject({ staticActive: 3, dynamicActive: 4, total: 8 });
+    expect(dynamics.every((l) => l.visible)).toBe(true);
+    expect(statics.map((l) => l.visible)).toEqual(statics.map((_, i) => i < 3)); // the 3 nearest
+    // lifting the override puts the full pool and the old total back
+    budget.totalOverride = null;
+    budget.update(new THREE.Vector3(0, 0, 0), 1, MAX);
+    expect(budget.census().total).toBe(78);
+    expect(budget.activeCount).toBe(64);
+  });
+
+  it('forced total below what the externals already take leaves no DAT light and still pads to the forced total', () => {
+    const { root, viewer } = pool(5, 2);
+    const budget = new DatLightBudget(root, { fixedLightCount: true });
+    budget.registerExternalLight(viewer);
+    budget.totalOverride = 1;
+    budget.update(new THREE.Vector3(), 0, MAX);
+    expect(budget.activeCount).toBe(0);
+    expect(budget.census().total).toBe(1);
+  });
+
+  it('forced to a total ABOVE the pool pads with fillers up to it (the total is the forced number, not the pool size)', () => {
+    const { root, viewer } = pool(3, 0);
+    const budget = new DatLightBudget(root, { fixedLightCount: true });
+    budget.registerExternalLight(viewer);
+    budget.totalOverride = 8;
+    budget.update(new THREE.Vector3(), 0, MAX);
+    expect(budget.census()).toMatchObject({ staticActive: 3, dynamicActive: 0, fillers: 4, total: 8 });
+  });
+});

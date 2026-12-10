@@ -216,6 +216,8 @@ export interface DatLightBudgetCensus {
   staticActive: number;
   dynamicActive: number;
   fillers: number;
+  /** DAT lights enabled + fillers + external lights: the point-light count three.js compiles its programs for (under fixedLightCount). */
+  total: number;
   caps: LightCaps;
   deviceMaxLights: number;
 }
@@ -260,6 +262,14 @@ export class DatLightBudget {
   private _pooled = 0;
   /** Probe hook: when set, replaces the caps passed to update() (A/B captures). */
   capsOverride: LightCaps | null = null;
+  /**
+   * Perf-lab hook (the `lights.total8` ablation, a COST UPPER BOUND, never a shipping path): when set to N, the scene's enabled point-light
+   * total is forced to N. The enabled DAT lights are the nearest N minus the viewer light and the other external lights (dynamic first,
+   * as ever), and under fixedLightCount the pad is N instead of the caps' total, so three.js sees N point lights and every lit program's
+   * per-vertex loop runs N iterations. The retail per-object pick takes at most 8 (`minimize_object_lighting`), so 8 is the loop length a
+   * per-object cap could not go below.
+   */
+  totalOverride: number | null = null;
   /**
    * Rank each light by its owner's origin (the placed object / the carrier's object) instead of the
    * light's own position: both clients' insertion (end of retail `insert_light` @ 0054d1b0 /
@@ -345,6 +355,7 @@ export class DatLightBudget {
       staticActive: this._staticActive,
       dynamicActive: this._dynamicActive,
       fillers: this.fillerCount,
+      total: this.totalLights,
       caps: { ...this.lastCaps },
       deviceMaxLights: this.deviceMaxLights,
     };
@@ -407,6 +418,7 @@ export class DatLightBudget {
     dynamics.sort(byDist2);
     // Dynamic lights take their slots first (minimize_object_lighting's order).
     let budget = this.deviceMaxLights;
+    if (this.totalOverride !== null) budget = Math.min(budget, Math.max(0, Math.floor(this.totalOverride) - this.countExternal()));
     const dynN = setupLightsOn ? Math.min(dynamics.length, Math.max(0, caps.maxDynamicLights), budget) : 0;
     budget -= dynN;
     const staN = setupLightsOn ? Math.min(statics.length, Math.max(0, caps.maxStaticLights), budget) : 0;
@@ -424,7 +436,9 @@ export class DatLightBudget {
         maxStaticLights: Math.max(caps.maxStaticLights, RETAIL_MAX_LIGHT_CAPS.maxStaticLights),
         maxDynamicLights: Math.max(caps.maxDynamicLights, RETAIL_MAX_LIGHT_CAPS.maxDynamicLights),
       };
-      const total = fixedPointLightTotal(sized, this.reservedExternalLights, this.deviceMaxLights);
+      const total = this.totalOverride !== null
+        ? Math.max(0, Math.floor(this.totalOverride))
+        : fixedPointLightTotal(sized, this.reservedExternalLights, this.deviceMaxLights);
       // Counted every update, not from the 2 s gather: an effect light that
       // appears between gathers (a portal burst, a projectile glow) would
       // otherwise push the total past the constant for up to REFRESH_MS and
@@ -437,13 +451,24 @@ export class DatLightBudget {
       // registers itself (main.ts), and gather() adds any other it meets,
       // so the count is the old walk's while the scene's only external
       // light is the viewer light (every other PointLight is a DAT light).
-      let external = 0;
-      for (const light of this.externals) if (visibleUnder(light, this.root)) external++;
-      this._external = external;
+      const external = this.countExternal();
       this.setFillers(Math.max(0, total - (dynN + staN) - external));
     } else {
       this.applyFillers(dynN + staN);
     }
+  }
+
+  /** The enabled non-budget point lights, counted the way three.js collects lights; also stored for `externalCount`. */
+  private countExternal(): number {
+    let external = 0;
+    for (const light of this.externals) if (visibleUnder(light, this.root)) external++;
+    this._external = external;
+    return external;
+  }
+
+  /** Point lights three.js is handed from this budget: the enabled DAT lights, the visible fillers and the external lights counted by the last update. */
+  get totalLights(): number {
+    return this.activeCount + this.fillerCount + this._external;
   }
 
   private gather(): void {

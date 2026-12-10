@@ -32,6 +32,7 @@ import { runInNewContext } from 'node:vm';
 import * as THREE from 'three';
 import { installHiddenSubtreeMatrixSkip } from '../../packages/renderer/src/scene/HiddenSubtreeMatrixSkip.ts';
 import { DOOR_CLOSE_AFTER_FRAMES } from '../../packages/renderer/src/dreamweave/world/doorwayDoors.ts';
+import { DatLightBudget, RETAIL_MAX_LIGHT_CAPS } from '../../packages/renderer/src/effects/DatLightBudget.ts';
 import { FramePhaseTimer, PHASE } from '../../packages/renderer/src/telemetry/MainThreadCost.ts';
 import { matrixWalkVisits } from '../../tools/lib/draw-census-lib.ts';
 import { mulberry32 } from '../../tools/lib/perf-stats.ts';
@@ -104,6 +105,12 @@ export interface WorldSpec {
    * Absent = no gfxDebug handle at all (a Classic page).
    */
   lights?: { weapons: number; setup: number };
+  /**
+   * The scene's DAT light pool (`__ac.datLightBudget`, effects/DatLightBudget.ts: the REAL class over a light group of its own, not under the scene). Default 70 static lights
+   * and 4 dynamic ones, fixedLightCount on like main.ts, the viewer light registered as the one external light. `loopMsPerLight` (default 0, so the older rows' numbers are
+   * unchanged) charges the render phase that many ms per point light the budget hands three.js, the per-vertex loop's cost model.
+   */
+  lightPool?: { statics?: number; dynamics?: number; loopMsPerLight?: number };
   /**
    * The fight-only work (rows remote.transition.off, chat.append.off, combat.overlay.off, particles.update.off). Absent = a world with the DEFAULT activity below and every cost 0, so
    * the older rows' numbers are unchanged; `idle: true` is the standing ml-fight-replay crowd (nothing moves, no line is appended, the overlay is off, no emitter is live).
@@ -541,6 +548,20 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
     }),
   } : undefined;
   const framePhases = new FramePhaseTimer(() => clock, true);
+  const lightRoot = new THREE.Group();
+  const datLightBudget = new DatLightBudget(lightRoot, { fixedLightCount: true });
+  {
+    const pool = spec.lightPool ?? {};
+    const mk = (i: number, dynamic: boolean): void => {
+      const l = new THREE.PointLight(0xffffff, 1, 10, 1);
+      l.position.set(i * 3, 0, 0); l.userData.datLight = true; if (dynamic) l.userData.datLightDynamic = true; l.visible = false; lightRoot.add(l);
+    };
+    for (let i = 0; i < (pool.statics ?? 70); i++) mk(i, false);
+    for (let i = 0; i < (pool.dynamics ?? 4); i++) mk(i, true);
+    const viewer = new THREE.PointLight(0xffffff, 1, 10, 1); lightRoot.add(viewer);
+    datLightBudget.registerExternalLight(viewer);
+  }
+  const lightOrigin = new THREE.Vector3();
   const win: Record<string, any> = {
     devicePixelRatio: spec.dpr ?? 1,
     // main.ts acDebug.setCullCasters: no argument reports only.
@@ -616,7 +637,7 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
     __fakeQueryStats: queryStatsFake, // a test sets watchdog / suspendedDraws here
     __fakeDoorStats: doorFake, // a test sets the gates a closed door blocks here
     __ac: {
-      framePhases, sceneManager, serverObjectManager: som, gameUI, get playerModel() { return objects.get(ME)!.mesh; }, combatOverlay, spellEffects, ...(gfxDebug ? { gfxDebug } : {}),
+      framePhases, sceneManager, datLightBudget, serverObjectManager: som, gameUI, get playerModel() { return objects.get(ME)!.mesh; }, combatOverlay, spellEffects, ...(gfxDebug ? { gfxDebug } : {}),
       landblockObjects: { loadedBuildingMeshes: new Map([[0xa8b4, buildingFallbacks]]) },
       // Like the pools: a new mesh takes the current flag; `undefined` keeps the hook, and the hook is called only while culling is on.
       terrainRenderer: {
@@ -668,6 +689,8 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
     if (queryLive()) for (const m of queryHidden) m.visible = false;
     if (doorOn()) doorRuns++;   // one cull update per frame
     if (doorEngaged()) for (const m of doorHidden) m.visible = false;
+    datLightBudget.update(lightOrigin, clock, RETAIL_MAX_LIGHT_CAPS); // main.ts: the light budget, before the draw
+    if (spec.lightPool?.loopMsPerLight) advance(spec.lightPool.loopMsPerLight * datLightBudget.totalLights); // the per-vertex light loop, in the render phase
     sceneManager.render();
     // The owned walk runs once per visible server root inside the render's scene walk (HiddenSubtreeMatrixSkip skips a hidden root).
     if (creatureWalkLive()) for (const c of scene.children) if (c.name.startsWith('server_') && c.visible) creatureWalks++;
