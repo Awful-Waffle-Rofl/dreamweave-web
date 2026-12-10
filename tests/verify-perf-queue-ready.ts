@@ -14,13 +14,13 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
-import { LOGIN_REFUSED_RE, queueCharacterName, queueContext, queueStaffRefusal } from '../tools/lib/queue-context.ts';
-import { assertStaffAccount, characterToCreate, loginRefusal, loginStallDiagnostic } from '../tools/lib/game-session.ts';
+import { LOGIN_REFUSED_RE, queueCharacterName, queueContext, queueStaffRefusal, refuseLocalOnly } from '../tools/lib/queue-context.ts';
+import { assertStaffAccount, characterToCreate, launchOnlySessionArgs, loginRefusal, loginStallDiagnostic, redactSecrets, sessionArgs } from '../tools/lib/game-session.ts';
 import { PERF_ACCOUNT, PERF_CHARACTER, ACCOUNT_SETUP_EXIT } from '../tools/lib/account-lock.ts';
 import { refuseAttach } from '../tools/lib/perf-measure-lib.ts';
 import { SCHEDULER_ADVISORY_CHECKS, runLive, type HealthProbe, type LockOpts, type PreflightOpts, type Runner } from '../tools/lib/perf-preflight.ts';
-import { dropUnrestorable, parseRestoreArgs, restoreSession } from '../tools/perf-crowd-restore.ts';
-import { EXIT_RESTORE_FAILED, parseWithRestoreArgs, restoreArgs, withRestore, type WithRestoreDeps } from '../tools/perf-with-restore.ts';
+import { dropUnrestorable, nothingToRestore, parseRestoreArgs, restorePreflightOpts, restoreSession, standsIndoors } from '../tools/perf-crowd-restore.ts';
+import { EXIT_RESTORE_FAILED, NOTHING_RAN_CODES, commandDeadlineMs, parseWithRestoreArgs, restoreArgs, runCommandWithDeadline, withRestore, type WithRestoreDeps } from '../tools/perf-with-restore.ts';
 import { loadScenario, sceneFlagFor, type PerfScenario } from '../tools/lib/perf-scenario.ts';
 import { cmdScene } from '../tools/perf-scenario.ts';
 
@@ -48,8 +48,8 @@ describe('queueContext', () => {
     expect(queueContext({ AC_ATTACH: 'http://127.0.0.1:9' }, { readFile: boom })).toBeNull();
   });
   it('a valid grant: the job, the machine from SIM_MACHINE and the class', () => {
-    expect(queueContext(grantEnv(tmp()))).toEqual({ job: 'job-q1', machine: 'box-x', cls: 'exclusive' });
-    expect(queueContext(grantEnv(tmp(), { class: 'batch' }, { SIM_MACHINE: '' }))).toEqual({ job: 'job-q1', machine: null, cls: 'batch' });
+    expect(queueContext(grantEnv(tmp()))).toEqual({ job: 'job-q1', machine: 'box-x', cls: 'exclusive', accounts: ['acct-q'] });
+    expect(queueContext(grantEnv(tmp(), { class: 'batch' }, { SIM_MACHINE: '' }))).toEqual({ job: 'job-q1', machine: null, cls: 'batch', accounts: ['acct-q'] });
   });
   it('a stale grant (expired, dead scheduler, token mismatch, missing file) is not a queue run', () => {
     expect(queueContext(grantEnv(tmp(), { expires_at: '2000-01-01T00:00:00.000Z' }))).toBeNull();
@@ -89,6 +89,10 @@ describe('characterToCreate (which character a login creates when the account ha
     expect(characterToCreate('shared', undefined, 'acct-q', inQueue())).toBeUndefined();
     expect(characterToCreate('perf', undefined, null, inQueue())).toBeUndefined();
   });
+  it('only an account the grant names (case-insensitive): another account in the same job gets no character', () => {
+    expect(characterToCreate('perf', undefined, 'other-acct', inQueue())).toBeUndefined();
+    expect(characterToCreate('perf', undefined, 'ACCT-Q', inQueue())).toBe('Acctq Bench');
+  });
 });
 
 describe('assertStaffAccount: a granted account that is not staff', () => {
@@ -116,17 +120,30 @@ describe('assertStaffAccount: a granted account that is not staff', () => {
     expect(errs.join('\n')).toMatch(/^account-setup: account 'acct-q' is not Developer or Admin/);
     expect(errs.join('\n')).not.toMatch(/queue-account-refused/);
   });
-  it('a staff account (true) and an unreadable one (null) do not exit, in or out of a queue job', async () => {
-    for (const [k, v] of Object.entries(grantEnv(tmp()))) vi.stubEnv(k, v as string);
+  it('a staff account (true) does not exit; an unreadable flag (null) does not exit outside a queue job (one warning line)', async () => {
+    const d = tmp();
+    for (const [k, v] of Object.entries(grantEnv(d))) vi.stubEnv(k, v as string);
     const errs = stubErr();
     const exit = exitThrows();
     await assertStaffAccount(fakePage(true), 'acct-q');
+    expect(exit).not.toHaveBeenCalled();
+    for (const k of ['SIM_GRANT', 'SIM_GRANT_FILE']) vi.stubEnv(k, '');
     await assertStaffAccount(fakePage(null), 'acct-q');
     expect(exit).not.toHaveBeenCalled();
     expect(errs.join('\n')).not.toMatch(/queue-account-refused/);
   });
+  it('inside a queue job an UNREADABLE staff flag is refused: exit 78 with reason=staff-unreadable (F9c)', async () => {
+    for (const [k, v] of Object.entries(grantEnv(tmp()))) vi.stubEnv(k, v as string);
+    const errs = stubErr();
+    const exit = exitThrows();
+    const close = vi.fn(async () => undefined);
+    await expect(assertStaffAccount(fakePage(null), 'acct-q', { close } as never)).rejects.toThrow('exit 78');
+    expect(exit).toHaveBeenCalledWith(78);
+    expect(close).toHaveBeenCalled();
+    expect(errs.join('\n').split('\n')[0]).toBe('queue-account-refused: reason=staff-unreadable account=acct-q machine=box-x job=job-q1');
+  });
   it('queueStaffRefusal names the exit code the tools use', () => {
-    expect(queueStaffRefusal('a', { job: 'j', machine: null, cls: 'exclusive' })).toMatch(/machine=unknown job=j/);
+    expect(queueStaffRefusal('a', { job: 'j', machine: null, cls: 'exclusive', accounts: [] })).toMatch(/machine=unknown job=j/);
     expect(ACCOUNT_SETUP_EXIT).toBe(78);
   });
 });
@@ -312,21 +329,32 @@ describe('perf-crowd-restore: a scenario with nothing to restore is skipped, not
     expect(cleaned).toBe(0);
     expect(logs.join('\n')).toMatch(/prepped: no population\.spawn \(a prep-only scenario\), nothing to remove/);
   });
+  it('restoreSession does not enter an indoor scenario either (the restore itself teleports home)', async () => {
+    const page = { evaluate: async (js: string) => (js.includes('__aceConnection') ? { bridge: 'ws://127.0.0.1:9090', href: 'http://127.0.0.1:3000/' } : null), waitForTimeout: async () => undefined };
+    let entered = 0;
+    const logs: string[] = [];
+    await restoreSession(page as never, { crowds: ['dungeon-1'], sweep: false, restore: false, home: 'town-noon' }, [loadScenario('dungeon-1')], null, {
+      goto: async () => { entered++; return { arrived: true }; }, cleanup: async () => ({ remaining: 0 }), sweep: async () => ({ remaining: 0 }),
+      log: (m) => logs.push(m), err: () => undefined,
+    });
+    expect(entered).toBe(0);
+    expect(logs.join('\n')).toMatch(/dungeon-1: no population\.spawn \(an indoor scenario\), nothing to remove/);
+  });
 });
 
 // -- perf-with-restore -----------------------------------------------------------------------------------------------------------------------------
 
 describe('perf-with-restore', () => {
-  const opts = (over: Partial<ReturnType<typeof parseWithRestoreArgs>> = {}): ReturnType<typeof parseWithRestoreArgs> => ({ crowds: ['a', 'b'], home: null, tries: 3, gapS: 20, command: ['tool', '--x'], ...over });
-  function deps(cmdCode: number, restoreCodes: number[]): { d: WithRestoreDeps; order: string[]; sleeps: number[]; logs: string[] } {
-    const order: string[] = [], sleeps: number[] = [], logs: string[] = [];
+  const opts = (over: Partial<ReturnType<typeof parseWithRestoreArgs>> = {}): ReturnType<typeof parseWithRestoreArgs> => ({ crowds: ['a', 'b'], home: null, tries: 3, gapS: 20, budgetS: null, reserveS: 240, command: ['tool', '--x'], ...over });
+  function deps(cmdCode: number, restoreCodes: number[]): { d: WithRestoreDeps; order: string[]; sleeps: number[]; logs: string[]; deadlines: Array<number | null> } {
+    const order: string[] = [], sleeps: number[] = [], logs: string[] = [], deadlines: Array<number | null> = [];
     let i = 0;
     const d: WithRestoreDeps = {
-      runCommand: async (c) => { order.push(`cmd ${c.join(' ')}`); return cmdCode; },
+      runCommand: async (c, dl) => { order.push(`cmd ${c.join(' ')}`); deadlines.push(dl); return cmdCode; },
       runRestore: async (a) => { order.push(`restore ${a.join(' ')}`); return restoreCodes[Math.min(i++, restoreCodes.length - 1)]!; },
       sleep: async (ms) => { sleeps.push(ms); }, log: (l) => logs.push(l),
     };
-    return { d, order, sleeps, logs };
+    return { d, order, sleeps, logs, deadlines };
   }
   it('runs the command, then the restore with every --crowd and --restore, and returns the command\'s exit code', async () => {
     const x = deps(3, [0]);
@@ -334,26 +362,71 @@ describe('perf-with-restore', () => {
     expect(x.order).toEqual(['cmd tool --x', 'restore --crowd a --crowd b --restore']);
   });
   it('the restore runs even when the command failed with a preflight, gate or kill code, and passes --home through', async () => {
-    for (const code of [1, 2, 3, 10, 75, 143]) {
+    for (const code of [1, 2, 3, 4, 143]) {
       const x = deps(code, [0]);
       expect(await withRestore(opts({ crowds: ['a'], home: 'town-40fps' }), x.d)).toBe(code);
       expect(x.order[1]).toBe('restore --crowd a --restore --home town-40fps');
     }
   });
-  it('a command that ended with usage (64) or not-staff (78) sent nothing to the game: no restore login at all, and its code is returned', async () => {
-    for (const code of [64, 78]) {
+  it('a command that never began a scenario (10 preflight skip, 64 usage, 75 account held, 78 not staff) gets no restore login at all, and its code passes through (F1)', async () => {
+    expect([...NOTHING_RAN_CODES].sort((a, b) => a - b)).toEqual([10, 64, 75, 78]);
+    for (const code of [10, 64, 75, 78]) {
       const x = deps(code, [0]);
       expect(await withRestore(opts(), x.d)).toBe(code);
       expect(x.order).toEqual(['cmd tool --x']);
       expect(x.logs.join('\n')).toMatch(/nothing to restore/);
     }
   });
-  it('a restore that is itself refused as not-staff (78) is not retried and does not turn the command\'s code into 4', async () => {
-    const x = deps(3, [78]);
-    expect(await withRestore(opts(), x.d)).toBe(3);
-    expect(x.order.filter((o) => o.startsWith('restore'))).toHaveLength(1);
-    expect(x.sleeps).toEqual([]);
+  it('a restore that is refused as not-staff (78) AFTER the command ran is a restore failure, retried, ending in the restore-failed code with a RESTORE-FAILED line (F5)', async () => {
+    for (const cmd of [0, 3]) {
+      const x = deps(cmd, [78]);
+      expect(await withRestore(opts({ tries: 2 }), x.d)).toBe(EXIT_RESTORE_FAILED);
+      expect(x.order.filter((o) => o.startsWith('restore'))).toHaveLength(2);
+      expect(x.logs.join('\n')).toMatch(new RegExp(`RESTORE-FAILED: .*last 78.*the command's code was ${cmd}`));
+    }
   });
+  it('the restore-failed code is 79, a code no wrapped tool uses (F2)', () => {
+    expect(EXIT_RESTORE_FAILED).toBe(79);
+    // The codes the wrapped tools already give a RESULT: 0 ok, 1/2 errors, 3 untrusted or gate refusal, 4 images differ / mismatch / already filed, 10 skipped, 64, 75, 78, and the signals 128+n.
+    for (const used of [0, 1, 2, 3, 4, 10, 64, 75, 78, 124, 137, 143]) expect(EXIT_RESTORE_FAILED).not.toBe(used);
+  });
+  it('a command that exits 4 (probe: the images differ) is restored and keeps 4; only a failed restore changes it', async () => {
+    const ok = deps(4, [0]);
+    expect(await withRestore(opts(), ok.d)).toBe(4);
+    const bad = deps(4, [3]);
+    expect(await withRestore(opts({ tries: 1 }), bad.d)).toBe(79);
+  });
+  it('a budget gives the command a deadline of budget minus the reserve, and the restore still runs after the command is stopped at it (F4)', async () => {
+    const x = deps(143, [0]); // the command ended at its deadline: killed by SIGTERM
+    expect(await withRestore(opts({ budgetS: 1200, reserveS: 240 }), x.d)).toBe(143);
+    expect(x.deadlines).toEqual([960_000]);
+    expect(x.order).toEqual(['cmd tool --x', 'restore --crowd a --crowd b --restore']);
+    const none = deps(0, [0]);
+    await withRestore(opts(), none.d);
+    expect(none.deadlines).toEqual([null]);
+    expect(none.logs.join('\n')).toMatch(/no budget known/);
+  });
+  it('commandDeadlineMs: null with no budget; a budget with no room for the reserve is an error', () => {
+    expect(commandDeadlineMs({ budgetS: null, reserveS: 240 })).toBeNull();
+    expect(commandDeadlineMs({ budgetS: 300, reserveS: 240 })).toBe(60_000);
+    expect(() => commandDeadlineMs({ budgetS: 240, reserveS: 240 })).toThrow(/no room for the restore reserve/);
+  });
+  it('runCommandWithDeadline really stops a command that is still running at its deadline (SIGTERM, then SIGKILL), and answers 128+signal', async () => {
+    const t0 = Date.now();
+    const logs: string[] = [];
+    const code = await runCommandWithDeadline([process.execPath, '-e', 'setInterval(() => {}, 1000)'], 400, () => {}, (l) => logs.push(l), 500);
+    expect(code).toBe(143);
+    expect(Date.now() - t0).toBeLessThan(8000);
+    expect(logs.join('\n')).toMatch(/still running at its deadline/);
+  }, 15_000);
+  it('runCommandWithDeadline: SIGKILLs a command that ignores SIGTERM after the grace, and leaves a command that finishes in time alone', async () => {
+    const stubborn = await runCommandWithDeadline([process.execPath, '-e', "process.on('SIGTERM', () => {}); setInterval(() => {}, 1000)"], 400, () => {}, () => {}, 500);
+    expect(stubborn).toBe(137);
+    const quick = await runCommandWithDeadline([process.execPath, '-e', 'process.exit(5)'], 5000);
+    expect(quick).toBe(5);
+    const missing = await runCommandWithDeadline(['definitely-not-a-command-qr'], null);
+    expect(missing).toBe(127);
+  }, 20_000);
   it('a restore that fails is retried after the gap, and a late success keeps the command\'s code', async () => {
     const x = deps(0, [3, 10, 0]);
     expect(await withRestore(opts({ gapS: 7 }), x.d)).toBe(0);
@@ -371,10 +444,17 @@ describe('perf-with-restore', () => {
   });
   it('parse: everything before -- is ours, everything after is the command verbatim (including flags that look like ours)', () => {
     const o = parseWithRestoreArgs(['--crowd', 'a', '--tries', '2', '--gap-s', '5', '--', 'npx', 'tsx', 'tools/perf-ablate.ts', '--crowd', 'zzz', '--tries', '9']);
-    expect(o).toEqual({ crowds: ['a'], home: null, tries: 2, gapS: 5, command: ['npx', 'tsx', 'tools/perf-ablate.ts', '--crowd', 'zzz', '--tries', '9'] });
+    expect(o).toEqual({ crowds: ['a'], home: null, tries: 2, gapS: 5, budgetS: null, reserveS: 240, command: ['npx', 'tsx', 'tools/perf-ablate.ts', '--crowd', 'zzz', '--tries', '9'] });
     expect(restoreArgs({ crowds: [], home: null })).toEqual(['--restore']);
   });
+  it('parse: --budget-s and --restore-reserve-s, and SIM_BUDGET_S from the environment (a flag wins)', () => {
+    expect(parseWithRestoreArgs(['--budget-s', '1200', '--restore-reserve-s', '300', '--', 'x'], {})).toMatchObject({ budgetS: 1200, reserveS: 300 });
+    expect(parseWithRestoreArgs(['--', 'x'], { SIM_BUDGET_S: '900' })).toMatchObject({ budgetS: 900, reserveS: 240 });
+    expect(parseWithRestoreArgs(['--budget-s', '600', '--', 'x'], { SIM_BUDGET_S: '900' })).toMatchObject({ budgetS: 600 });
+  });
   it.each([
+    [['--budget-s', '200', '--', 'x'], /no room for the restore reserve/],
+    [['--budget-s', 'soon', '--', 'x'], /whole number/],
     [['--crowd', 'a'], /after `--`/],
     [['--crowd', 'a', '--'], /after `--`/],
     [['--bogus', '--', 'x'], /unknown argument/],
@@ -452,5 +532,87 @@ describe('login refused before the world', () => {
     expect(r.queue).toBe(false);
     expect(r.text).toMatch(/^login refused by the game server for 'acct-q'/);
     expect(r.text).not.toContain('hunter2');
+  });
+});
+
+// -- review fixes: launch-only browsers, local-only tools, redaction, restore preflight, indoor scenarios ------------------------------------------------
+
+describe('a tool that launches its own browser never attaches to the scheduler\'s (F3)', () => {
+  const env = { AC_ATTACH: 'http://127.0.0.1:9345', AC_GPU: '1' } as NodeJS.ProcessEnv;
+  it('sessionArgs reads AC_ATTACH; launchOnlySessionArgs drops it and keeps the gpu choice', () => {
+    expect(sessionArgs([], env).attach).toBe('http://127.0.0.1:9345');
+    expect(launchOnlySessionArgs([], env)).toEqual({ gpu: true, attach: undefined });
+    expect(launchOnlySessionArgs([], {})).toEqual({ gpu: false, attach: undefined });
+  });
+  it('refuseLocalOnly (perf-login-hitch): inside a queue job it prints the local-only text and exits 64; outside one it does nothing', () => {
+    const errs = stubErr();
+    const exit = vi.fn(((c: number) => { throw new Error(`exit ${c}`); }) as (c: number) => never);
+    expect(() => refuseLocalOnly('perf-login-hitch', grantEnv(tmp()), {}, exit)).toThrow('exit 64');
+    expect(exit).toHaveBeenCalledWith(64);
+    expect(errs.join('\n')).toMatch(/^perf-login-hitch: refused inside the queue job job-q1 on box-x .*COLD login.*Run it directly on a PC you hold/);
+    errs.length = 0;
+    refuseLocalOnly('perf-login-hitch', {}, {}, exit);
+    refuseLocalOnly('perf-login-hitch', { SIM_GRANT: 'stale.token' }, {}, exit);
+    expect(exit).toHaveBeenCalledTimes(1);
+    expect(errs).toEqual([]);
+  });
+});
+
+describe('redactSecrets: every shape of a password, and the literal one the queue handed this job (F6)', () => {
+  const none = {} as NodeJS.ProcessEnv;
+  it.each([
+    ['url', 'http://h/?ace&account=a&password=hunter2&cb=1', 'hunter2'],
+    ['url, encoded', 'http://h/?x=1&password%3Dhunter2%26y', 'hunter2'],
+    ['json', 'login {"account":"a1","password":"hunter2"}', 'hunter2'],
+    ['json, single quotes', "login {'password': 'hunter2'}", 'hunter2'],
+    ['colon', 'auth failed Password: hunter2 for account x', 'hunter2'],
+    ['equals with spaces', 'password = hunter2;', 'hunter2'],
+  ])('%s', (_n, text, secret) => {
+    const r = redactSecrets(text, none);
+    expect(r).not.toContain(secret);
+    expect(r).toContain('***');
+  });
+  it('the literal AC_PASSWORD (plain and URL-encoded) is masked wherever it appears, even with no password= label', () => {
+    const env = { AC_PASSWORD: 'p@ss w0rd!' } as NodeJS.ProcessEnv;
+    const r = redactSecrets('bridge said p@ss w0rd! and p%40ss%20w0rd! twice', env);
+    expect(r).toBe('bridge said *** and *** twice');
+    expect(redactSecrets('short abc here', { AC_PASSWORD: 'abc' } as NodeJS.ProcessEnv)).toBe('short abc here'); // under 4 characters: too likely to be ordinary text
+  });
+  it('ordinary text is unchanged, including the server\'s own refusal sentence', () => {
+    const t = "You have been booted from Asheron's Call because the password entered for this account was not correct.";
+    expect(redactSecrets(t, none)).toBe(t);
+    expect(redactSecrets('plain text', none)).toBe('plain text');
+  });
+});
+
+describe('the restore is cleanup, not a measurement (F7)', () => {
+  it('restorePreflightOpts turns the owner-idle reading off and never trips the GPU-busy ceiling, and keeps the ports of resetLiveOpts', () => {
+    const o = restorePreflightOpts([], {});
+    expect(o.idleMinSecs).toBe(0);
+    expect(o.gpuBusyMaxPct).toBe(100);
+    expect(o.ports).toEqual(restorePreflightOpts(['--x'], {}).ports);
+  });
+  it('through runLive with an exclusive grant: an owner who just gave input (idle 5 s) does not skip a restore (exit 0), but still skips a measurement (exit 10)', async () => {
+    const mk = (): Rig => { const r = rig(tmp(), { healthy: true }); const base = r.lo.run!; r.lo.run = async (c, a, t) => ((a?.[2] ?? '').includes('GetLastInputInfo') ? { code: 0, stdout: '5\r\n' } : base(c, a, t)); return r; };
+    const meas = mk();
+    expect(await runLive(async () => 0, { ...meas.lo, idleMinSecs: 1200 })).toBe(10);
+    const rest = mk();
+    expect(await runLive(async () => 0, { ...rest.lo, ...restorePreflightOpts([], {}) })).toBe(0);
+  });
+});
+
+describe('a scenario that leaves the character indoors still gets the restore teleport home (F8)', () => {
+  it('standsIndoors: the low 16 bits of the cell are 0x0100 or more', () => {
+    expect(standsIndoors({ teleport: '@teleloc 0x86020115 [1 2 3] 1 0 0 0' })).toBe(true);
+    expect(standsIndoors({ teleport: '@teleloc 0x000700FF [1 2 3] 1 0 0 0' })).toBe(false);
+    expect(standsIndoors({ teleport: '@teleloc 0xA8B5000B [1 2 3] 1 0 0 0' })).toBe(false);
+  });
+  it('dungeon-1 (a plain interior scenario) is NOT dropped as nothing-to-restore; an outdoor plain scenario still is', () => {
+    expect(nothingToRestore(loadScenario('dungeon-1'))).toBe(false);
+    expect(nothingToRestore(loadScenario('holtburg-town-view'))).toBe(true);
+    const r = dropUnrestorable(parseRestoreArgs(['--crowd', 'dungeon-1', '--crowd', 'holtburg-town-view', '--restore']), loadScenario);
+    expect(r.options.crowds).toEqual(['dungeon-1']);
+    expect(r.skipped).toEqual(['holtburg-town-view']);
+    expect(r.skipLogin).toBe(false);
   });
 });

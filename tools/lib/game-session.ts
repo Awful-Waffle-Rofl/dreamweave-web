@@ -74,9 +74,19 @@ import {
 import { LOGIN_REFUSED_RE, queueCharacterName, queueContext, queueLoginRefusal, queueStaffRefusal } from './queue-context.ts';
 export { PERF_ACCOUNT, PERF_CHARACTER, type AccountRole } from './account-lock.ts';
 
-/** Mask `password=` values (a game URL carries the account password) before a URL or an error text is printed. */
-export function redactSecrets(text: string): string {
-  return text.replace(/(password=)[^&\s"')]*/gi, '$1***');
+/**
+ * Mask a password before a URL, a console line or an error text is printed: `password=` in any form (query string, form encoded `password%3D`, `password: x`, `"password":"x"`),
+ * and every literal occurrence of the AC_PASSWORD this process was handed (the queue gives each job its account password in the environment), plain and URL-encoded.
+ */
+export function redactSecrets(text: string, env: NodeJS.ProcessEnv = process.env): string {
+  let t = text
+    .replace(/(["']?password["']?\s*[:=]\s*)"[^"]*"/gi, '$1"***"')
+    .replace(/(["']?password["']?\s*[:=]\s*)'[^']*'/gi, "$1'***'")
+    .replace(/(password%3D)[^&\s"')]*/gi, '$1***')
+    .replace(/(password\s*[:=]\s*)[^&\s"',;)}\]]+/gi, '$1***');
+  const pw = (env.AC_PASSWORD ?? '').trim();
+  if (pw.length >= 4) for (const v of new Set([pw, encodeURIComponent(pw)])) t = t.split(v).join('***');
+  return t;
 }
 
 /** Repo root (tools/lib/ → ../..). */
@@ -196,9 +206,10 @@ export async function readStaff(page: Page): Promise<boolean | null> {
  */
 export async function assertStaffAccount(page: Page, account: string, browser?: Browser): Promise<void> {
   const staff = await readStaff(page);
-  if (staff === null) { console.error(staffUnknownLine(account)); return; }
-  const q = staff === false ? queueContext() : null;
-  const problem = q ? queueStaffRefusal(account, q) : staffSetupProblem(account, staff);
+  const q = staff === true ? null : queueContext();
+  // Inside a queue job an unreadable flag is a refusal too: the run (and its restore) would otherwise end 0 on an account whose admin commands may all be ignored.
+  if (staff === null && !q) { console.error(staffUnknownLine(account)); return; }
+  const problem = q ? queueStaffRefusal(account, q, staff === null ? 'staff-unreadable' : 'not-staff') : staffSetupProblem(account, staff);
   if (!problem) return;
   console.error(problem);
   await browser?.close().catch(() => {});
@@ -314,6 +325,14 @@ export function sessionArgs(argv: string[] = process.argv.slice(2), env: NodeJS.
     ? (argv[i + 1] && !argv[i + 1].startsWith('--') ? argv[i + 1] : 'http://localhost:9222')
     : env.AC_ATTACH || undefined;
   return { gpu, attach };
+}
+
+/**
+ * `sessionArgs` for a tool that launches its OWN browser (the ones that call refuseAttach): the same flags with `attach` always dropped, so a scheduler's AC_ATTACH that
+ * refuseAttach let through is never used to connect to the scheduler's long-lived browser. An explicit `--attach` flag never gets here (refuseAttach exits first).
+ */
+export function launchOnlySessionArgs(argv: string[] = process.argv.slice(2), env: NodeJS.ProcessEnv = process.env): Pick<SessionOptions, 'gpu' | 'attach'> {
+  return { ...sessionArgs(argv, env), attach: undefined };
 }
 
 /** Launch Chromium (SwiftShader by default, the real GPU with gpu: true). */
@@ -933,7 +952,9 @@ export function characterToCreate(role: AccountRole | undefined, explicit: strin
   if (explicit !== undefined) return explicit;
   if (role !== 'perf' || !account) return undefined;
   if (account === PERF_ACCOUNT) return PERF_CHARACTER;
-  return queueContext(env) ? queueCharacterName(account) : undefined;
+  const q = queueContext(env);
+  // Only an account the grant names: a tool run with an explicit AC_URL for some other account inside a job must not create a character on it.
+  return q && q.accounts.includes(account.toLowerCase()) ? queueCharacterName(account) : undefined;
 }
 
 /** What a stuck login looks like from the page: the GameUI screen, whether the connecting screen is up, the character-select mode, and a collision-state summary. Page-side source string (no tsx helpers). */

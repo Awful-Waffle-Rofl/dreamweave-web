@@ -78,7 +78,7 @@ export async function restoreSession(page: PerfPage, o: RestoreOptions, scenario
     for (const s of scenarios) {
       // A scenario with no spawn (a density scenario: population.fixed, or the control: a realm and no crowd at all; or a plain one with only a prep) has no ledger: nothing was
       // created, so nothing is deleted, and it is NOT entered (that would teleport into the density realm just to leave it). The restore below (attackable on, realm 0) is the whole job.
-      if (!hasCrowd(s) && (hasFixedCrowd(s) || s.realm !== undefined || (s.prep ?? []).length > 0)) { d.log(`${s.name}: no population.spawn (${hasFixedCrowd(s) ? 'a density scenario' : s.realm !== undefined ? 'a realm scenario' : 'a prep-only scenario'}), nothing to remove`); continue; }
+      if (!hasCrowd(s) && (hasFixedCrowd(s) || s.realm !== undefined || (s.prep ?? []).length > 0 || standsIndoors(s))) { d.log(`${s.name}: no population.spawn (${hasFixedCrowd(s) ? 'a density scenario' : s.realm !== undefined ? 'a realm scenario' : (s.prep ?? []).length > 0 ? 'a prep-only scenario' : 'an indoor scenario'}), nothing to remove`); continue; }
       try {
         const { arrived, realmError } = await d.goto(s);
         if (!arrived) { d.err(`[perf-crowd-restore] ${s.name}: ${realmError ? `the realm could not be entered: ${realmError}` : 'the teleport never reached its target'}`); code = 3; continue; }
@@ -115,8 +115,17 @@ export async function restoreGameUrl(env: NodeJS.ProcessEnv = process.env): Prom
 /** Whether `--crowd` may name this scenario: one with a spawn (removed), a density scenario (population.fixed, or the control: a realm and nothing else; nothing to remove, the restore leaves the realm). */
 export function restorable(s: PerfScenario): boolean { return hasCrowd(s) || hasFixedCrowd(s) || s.realm !== undefined; }
 
-/** A scenario a run leaves nothing of to restore: not restorable (restorable) and no prep commands (a prep such as `@attackable off` WOULD be left behind, and keeps the refusal). */
-export function nothingToRestore(s: PerfScenario): boolean { return !restorable(s) && (s.prep ?? []).length === 0; }
+/** Whether the scenario's teleport lands in an interior or dungeon cell (the low 16 bits of the cell id are 0x0100 or more): a run leaves the character standing THERE, so the restore still teleports it home. */
+export function standsIndoors(s: Pick<PerfScenario, 'teleport'>): boolean {
+  const m = /^@teleloc 0x[0-9A-Fa-f]{4}([0-9A-Fa-f]{4}) /.exec(s.teleport);
+  return m !== null && parseInt(m[1]!, 16) >= 0x0100;
+}
+
+/**
+ * A scenario a run leaves nothing of to restore: not restorable (restorable), no prep commands (a prep such as `@attackable off` WOULD be left behind, and keeps the refusal),
+ * and not indoors (a character left in a dungeon is stranded there until the restore teleports it home).
+ */
+export function nothingToRestore(s: PerfScenario): boolean { return !restorable(s) && (s.prep ?? []).length === 0 && !standsIndoors(s); }
 
 /**
  * The options with every scenario that changed nothing removed (always: see the header), and whether the whole restore login can be skipped (no scenario left, and the
@@ -150,6 +159,11 @@ async function run(o: RestoreOptions): Promise<number> {
   }
 }
 
+/** The preflight options of a restore: `resetLiveOpts()` with the idle reading off (idleMinSecs 0) and the alt-mode GPU-busy ceiling raised to never fire. */
+export function restorePreflightOpts(args: string[] = argv, env: NodeJS.ProcessEnv = process.env): ReturnType<typeof resetLiveOpts> {
+  return { ...resetLiveOpts(args, env), idleMinSecs: 0, gpuBusyMaxPct: 100 };
+}
+
 async function main(): Promise<number> {
   const idleBad = idleOverrideProblem();
   if (idleBad) { console.error(`perf-crowd-restore: ${idleBad}`); return 2; }
@@ -160,7 +174,9 @@ async function main(): Promise<number> {
     const { options, skipped, skipLogin } = dropUnrestorable(o, loadScenario, existsSync(godOwedPath()));
     for (const n of skipped) console.log(`[perf-crowd-restore] ${n}: nothing to restore (no population.spawn, no population.fixed, no realm, no prep); skipped`);
     if (skipLogin) return 0;
-    return await runLive(() => run(options), resetLiveOpts());
+    // A restore is cleanup, not a measurement: the owner-idle reading and the GPU-busy reading (which only gate a run whose numbers a busy PC would spoil) must not
+    // block it, or a run long enough for the owner to sit down leaves the character unrestored. The bridge, port and account checks stay.
+    return await runLive(() => run(options), restorePreflightOpts());
   } catch (e) {
     if (e instanceof CrowdTargetError) { console.error(`perf-crowd-restore: refused: ${e.message}`); return 2; }
     throw e;

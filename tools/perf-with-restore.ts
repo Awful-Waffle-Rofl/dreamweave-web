@@ -1,7 +1,7 @@
 /**
  * perf-with-restore - run one live perf command, then ALWAYS restore the character it may have changed, inside the same queue job.
  *
- *   npx tsx tools/perf-with-restore.ts --crowd <scenario> [--crowd <scenario>]... [--home <scenario>] [--tries 3] [--gap-s 20] -- <command> [args...]
+ *   npx tsx tools/perf-with-restore.ts --crowd <scenario> [--crowd <scenario>]... [--home <scenario>] [--tries 3] [--gap-s 20] [--budget-s N] [--restore-reserve-s 240] -- <command> [args...]
  *
  * Why it exists. A scenario's prep (`@attackable off`, `@god`, a realm switch, a spawned crowd and its ledger under ~/perf-lab/crowd) changes the character and the machine
  * the run happened on. Under a scheduler the next job may get another machine and another account, so a restore run as a SEPARATE job restores the wrong character
@@ -12,34 +12,56 @@
  * `--gap-s` seconds apart until it exits 0. A scenario that changed nothing (no spawn, realm or prep) is skipped by perf-crowd-restore itself, so any scenario name is safe here.
  * SIGTERM / SIGINT are forwarded to the command, which is waited for, and the restore still runs (it cannot if the scheduler follows the signal with a kill before the command ends).
  *
- * A command that exits 64 (usage) or 78 (the account is not staff) sent nothing to the game, so no restore runs; a restore that itself exits 78 is not retried.
- * Exit code: the command's own code, UNLESS the restore never reached 0, which wins with EXIT_RESTORE_FAILED (4) and a RESTORE-FAILED line on stderr naming the scenarios and the
+ * The queue ends a job with `timeout -k 30 <budget>`: at the budget everything gets SIGTERM and 30 s later SIGKILL, so a restore that only starts then is killed before it can log in.
+ * To keep the restore inside the budget this tool stops the COMMAND itself earlier: `--budget-s N` (or the SIM_BUDGET_S environment variable, when the queue sets one) is the job's
+ * budget in seconds, and the command is sent SIGTERM at N minus `--restore-reserve-s` (default 240 s, enough for the restore's login, cleanup and teleport home plus one retry), then SIGKILL
+ * after 20 s. With no budget given there is no internal deadline (a log line says so), and the README's rule applies: leave the restore reserve in the job's own `--budget`.
+ *
+ * A command that exits 10 (the tool's preflight skipped it), 64 (usage), 75 (the account is held) or 78 (the account is not staff) never began a scenario, so no restore runs and the
+ * command's code passes through. Any other code (including a failure or a kill) restores. A restore that exits 78 after the command ran is a FAILURE like any other non-zero code.
+ * Exit code: the command's own code, UNLESS the restore never reached 0, which wins with EXIT_RESTORE_FAILED (79) and a RESTORE-FAILED line on stderr naming the scenarios and the
  * command's code (the character may still be god or unattackable, or in a density realm; run perf-crowd-restore by hand). A command killed by a signal exits 128 + the signal number.
- * 64 is bad arguments (nothing ran).
+ * 64 is bad arguments (nothing ran). 79 is used by no other perf tool (probe-indoor-shots and perf-compare use 4, perf-lab uses 4 for "already filed").
  */
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-export const EXIT_RESTORE_FAILED = 4;
+export const EXIT_RESTORE_FAILED = 79;
 export const EXIT_USAGE = 64;
 export const DEFAULT_TRIES = 3;
 export const DEFAULT_GAP_S = 20;
-/** Bad arguments (EX_USAGE) and an account that is not staff (ACCOUNT_SETUP_EXIT): the command ended before it sent anything to the game, and a restore login would meet the same refusal. */
-export const NOTHING_RAN_CODES: readonly number[] = [64, 78];
+/** Seconds kept for the restore inside the job's budget. */
+export const DEFAULT_RESTORE_RESERVE_S = 240;
+/** Seconds the command gets between SIGTERM and SIGKILL at its deadline. */
+export const KILL_GRACE_S = 20;
+/**
+ * Exit codes of a command that ended BEFORE it began a scenario, so nothing needs restoring and a restore login would only meet the same refusal: 10 (the tool's own preflight
+ * skipped the run: retry later), 64 (bad arguments), 75 (the account is held by another tool) and 78 (the account is not staff, or the server refused its login). 2 is not here: it is also a mid-run error.
+ */
+export const NOTHING_RAN_CODES: readonly number[] = [10, 64, 75, 78];
 
-export interface WithRestoreOptions { crowds: string[]; home: string | null; tries: number; gapS: number; command: string[] }
+export interface WithRestoreOptions { crowds: string[]; home: string | null; tries: number; gapS: number; budgetS: number | null; reserveS: number; command: string[] }
+
+/** The command's own deadline in ms from the job's start, or null when no budget is known. Throws when the budget leaves no room for the reserve. */
+export function commandDeadlineMs(o: Pick<WithRestoreOptions, 'budgetS' | 'reserveS'>): number | null {
+  if (o.budgetS === null) return null;
+  if (o.budgetS <= o.reserveS) throw new Error(`the budget (${o.budgetS} s) leaves no room for the restore reserve (${o.reserveS} s): raise the job's --budget or lower --restore-reserve-s`);
+  return (o.budgetS - o.reserveS) * 1000;
+}
 
 /** Parse argv (everything before the first `--` is ours, everything after is the command). Throws a one-line message on bad input. */
-export function parseWithRestoreArgs(argv: string[]): WithRestoreOptions {
+export function parseWithRestoreArgs(argv: string[], env: NodeJS.ProcessEnv = process.env): WithRestoreOptions {
   const cut = argv.indexOf('--');
   if (cut < 0 || cut === argv.length - 1) throw new Error('give the command after `--`');
   const own = argv.slice(0, cut), command = argv.slice(cut + 1);
   const crowds: string[] = [];
-  let home: string | null = null, tries = DEFAULT_TRIES, gapS = DEFAULT_GAP_S;
+  let home: string | null = null, tries = DEFAULT_TRIES, gapS = DEFAULT_GAP_S, budgetS: number | null = null, reserveS = DEFAULT_RESTORE_RESERVE_S;
+  const envBudget = (env.SIM_BUDGET_S ?? '').trim();
+  if (envBudget !== '') { if (!/^\d+$/.test(envBudget) || Number(envBudget) < 1) throw new Error(`SIM_BUDGET_S must be a whole number of seconds, got '${envBudget}'`); budgetS = Number(envBudget); }
   for (let i = 0; i < own.length; i++) {
     const a = own[i]!;
-    if (!['--crowd', '--home', '--tries', '--gap-s'].includes(a)) throw new Error(`unknown argument '${a}'`);
+    if (!['--crowd', '--home', '--tries', '--gap-s', '--budget-s', '--restore-reserve-s'].includes(a)) throw new Error(`unknown argument '${a}'`);
     const v = own[++i];
     if (v === undefined || v.startsWith('--')) throw new Error(`${a} needs a value`);
     if (a === '--crowd') crowds.push(v);
@@ -47,11 +69,16 @@ export function parseWithRestoreArgs(argv: string[]): WithRestoreOptions {
     else {
       const n = Number(v);
       if (!/^\d+$/.test(v) || !Number.isInteger(n)) throw new Error(`${a} must be a whole number, got '${v}'`);
-      if (a === '--tries') { if (n < 1 || n > 10) throw new Error('--tries must be 1 to 10'); tries = n; } else gapS = n;
+      if (a === '--tries') { if (n < 1 || n > 10) throw new Error('--tries must be 1 to 10'); tries = n; }
+      else if (a === '--budget-s') { if (n < 1) throw new Error('--budget-s must be at least 1'); budgetS = n; }
+      else if (a === '--restore-reserve-s') reserveS = n;
+      else gapS = n;
     }
   }
   if (new Set(crowds).size !== crowds.length) throw new Error('--crowd names a scenario twice');
-  return { crowds, home, tries, gapS, command };
+  const o = { crowds, home, tries, gapS, budgetS, reserveS, command };
+  commandDeadlineMs(o); // a budget with no room for the reserve is a usage error now, not a surprise later
+  return o;
 }
 
 /** The `perf-crowd-restore` arguments for these options. With no --crowd it is a marker/realm-only restore (`--restore` alone). */
@@ -60,8 +87,8 @@ export function restoreArgs(o: Pick<WithRestoreOptions, 'crowds' | 'home'>): str
 }
 
 export interface WithRestoreDeps {
-  /** Runs the command, answers its exit code (128 + n for a signal). */
-  runCommand: (command: string[]) => Promise<number>;
+  /** Runs the command, answers its exit code (128 + n for a signal). `deadlineMs`: stop it (SIGTERM, then SIGKILL) when it is still running after that many ms; null = no deadline. */
+  runCommand: (command: string[], deadlineMs: number | null) => Promise<number>;
   /** Runs one restore attempt with perf-crowd-restore's arguments, answers its exit code. */
   runRestore: (args: string[]) => Promise<number>;
   sleep: (ms: number) => Promise<void>;
@@ -70,15 +97,15 @@ export interface WithRestoreDeps {
 
 /** The whole flow; returns the process exit code. */
 export async function withRestore(o: WithRestoreOptions, d: WithRestoreDeps): Promise<number> {
-  const cmdCode = await d.runCommand(o.command);
-  // Nothing was sent to the game: a restore would log in only to be refused the same way, and its failure would hide the command's own, more useful, code.
-  if (NOTHING_RAN_CODES.includes(cmdCode)) { d.log(`[perf-with-restore] the command exited ${cmdCode} (it ended before sending anything to the game); nothing to restore`); return cmdCode; }
+  const deadlineMs = commandDeadlineMs(o);
+  if (deadlineMs === null) d.log('[perf-with-restore] no budget known (no --budget-s, no SIM_BUDGET_S): the command has no internal deadline; leave the restore reserve in the job\'s own budget');
+  const cmdCode = await d.runCommand(o.command, deadlineMs);
+  // The command never began a scenario: a restore would log in only to meet the same refusal, and its failure would hide the command's own, more useful, code.
+  if (NOTHING_RAN_CODES.includes(cmdCode)) { d.log(`[perf-with-restore] the command exited ${cmdCode} (it ended before it began a scenario); nothing to restore`); return cmdCode; }
   d.log(`[perf-with-restore] the command exited ${cmdCode}; restoring${o.crowds.length ? ` (${o.crowds.join(', ')})` : ''}`);
   let restoreCode = -1;
   for (let attempt = 1; attempt <= o.tries; attempt++) {
     restoreCode = await d.runRestore(restoreArgs(o));
-    // The account cannot send admin commands (ACCOUNT_SETUP_EXIT): the command could not have changed the character either, so there is nothing to restore and retrying cannot help.
-    if (restoreCode === 78) { d.log(`[perf-with-restore] the restore login was refused as not staff (78); the command's changes, if any, could not have been made by this account`); return cmdCode; }
     if (restoreCode === 0) { d.log(`[perf-with-restore] restored (attempt ${attempt})`); return cmdCode; }
     d.log(`[perf-with-restore] restore attempt ${attempt} of ${o.tries} exited ${restoreCode}`);
     if (attempt < o.tries) await d.sleep(o.gapS * 1000);
@@ -87,18 +114,45 @@ export async function withRestore(o: WithRestoreOptions, d: WithRestoreDeps): Pr
   return EXIT_RESTORE_FAILED;
 }
 
+/** Send a signal to the child's whole process group (it was spawned detached); falls back to the child alone. */
+export function signalGroup(child: ChildProcess, sig: NodeJS.Signals): void {
+  try { if (child.pid !== undefined) process.kill(-child.pid, sig); else child.kill(sig); } catch { try { child.kill(sig); } catch { /* already gone */ } }
+}
+
+/**
+ * Spawn the command (stdio inherited) and wait for it. With a deadline, SIGTERM it when it is still running after `deadlineMs`, and SIGKILL it `KILL_GRACE_S` later; either way the
+ * promise answers the exit code (128 + n for a signal, 127 when it cannot start). `onChild` hands the child out so the caller can forward its own signals to it.
+ */
+export function runCommandWithDeadline(command: string[], deadlineMs: number | null, onChild: (c: ChildProcess) => void = () => {}, log: (l: string) => void = () => {}, killGraceMs = KILL_GRACE_S * 1000): Promise<number> {
+  return new Promise<number>((res) => {
+    // Its own process group (detached): `npx tsx tool.ts` is a chain (npx, node, the browser), and a signal to the direct child alone can leave the rest running.
+    const child = spawn(command[0]!, command.slice(1), { stdio: 'inherit', detached: true });
+    onChild(child);
+    let term: NodeJS.Timeout | undefined, kill: NodeJS.Timeout | undefined;
+    if (deadlineMs !== null) {
+      term = setTimeout(() => {
+        log(`[perf-with-restore] the command is still running at its deadline (${Math.round(deadlineMs / 1000)} s): SIGTERM, so the restore fits inside the job's budget`);
+        signalGroup(child, 'SIGTERM');
+        kill = setTimeout(() => { if (child.exitCode === null && child.signalCode === null) signalGroup(child, 'SIGKILL'); }, killGraceMs);
+      }, deadlineMs);
+    }
+    const done = (code: number): void => { if (term) clearTimeout(term); if (kill) clearTimeout(kill); res(code); };
+    child.once('error', (e) => { console.error(`[perf-with-restore] cannot start '${command[0]}': ${e.message}`); done(127); });
+    child.once('exit', (code, sig) => done(code ?? (sig ? 128 + (({ SIGINT: 2, SIGTERM: 15, SIGKILL: 9, SIGHUP: 1 } as Record<string, number>)[sig] ?? 0) : 1)));
+  });
+}
+
 function realDeps(): WithRestoreDeps {
   let child: ChildProcess | null = null;
-  const forward = (sig: NodeJS.Signals) => () => { if (child && child.exitCode === null && child.signalCode === null) child.kill(sig); };
+  const forward = (sig: NodeJS.Signals) => () => { if (child && child.exitCode === null && child.signalCode === null) signalGroup(child, sig); };
   process.on('SIGTERM', forward('SIGTERM'));
   process.on('SIGINT', forward('SIGINT'));
   const here = dirname(fileURLToPath(import.meta.url));
   return {
-    runCommand: (command) => new Promise<number>((res) => {
-      child = spawn(command[0]!, command.slice(1), { stdio: 'inherit' });
-      child.once('error', (e) => { console.error(`[perf-with-restore] cannot start '${command[0]}': ${e.message}`); res(127); });
-      child.once('exit', (code, sig) => res(code ?? (sig ? 128 + (({ SIGINT: 2, SIGTERM: 15, SIGKILL: 9, SIGHUP: 1 } as Record<string, number>)[sig] ?? 0) : 1)));
-    }),
+    runCommand: (command, deadlineMs) => {
+      const r = runCommandWithDeadline(command, deadlineMs, (c) => { child = c; }, (l) => console.error(l));
+      return r;
+    },
     runRestore: async (args) => {
       const r = spawnSync('npx', ['tsx', join(here, 'perf-crowd-restore.ts'), ...args], { stdio: 'inherit', cwd: resolve(here, '..') });
       return r.status ?? 1;
@@ -111,7 +165,7 @@ function realDeps(): WithRestoreDeps {
 async function main(): Promise<number> {
   let o: WithRestoreOptions;
   try { o = parseWithRestoreArgs(process.argv.slice(2)); } catch (e) {
-    console.error(`perf-with-restore: ${(e as Error).message}\nusage: perf-with-restore --crowd <scenario>... [--home <scenario>] [--tries 3] [--gap-s 20] -- <command> [args...]`);
+    console.error(`perf-with-restore: ${(e as Error).message}\nusage: perf-with-restore --crowd <scenario>... [--home <scenario>] [--tries 3] [--gap-s 20] [--budget-s N] [--restore-reserve-s 240] -- <command> [args...]`);
     return EXIT_USAGE;
   }
   return withRestore(o, realDeps());
