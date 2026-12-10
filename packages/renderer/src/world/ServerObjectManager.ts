@@ -198,6 +198,8 @@ export interface AnimLodRecord {
   engagedUntil: number;
   /** Where the body stood when it was last seen standing still (animLodDisplaced). */
   anchor: MoveAnchor;
+  /** The creature was dead on the last frame it was tested (the death itself is one engaged moment: justDied). */
+  deathSeen: boolean;
 }
 
 export interface ServerObject {
@@ -3516,21 +3518,29 @@ export class ServerObjectManager {
     const sig = this.animLodSignals; // one scratch object: no allocation per creature per frame
     sig.isPlayer = (obj.objectDescFlags & ObjectDescriptionFlag.Player) !== 0;
     sig.selected = this.animLodExempt?.(obj.guid) === true;
-    // A death with no link into Dead sets neither motionsPending nor the hold (MotionManager.playDeath), and a streamed animation that
-    // missed is only put on the player by its retry: a frozen creature would show neither.
-    sig.motionsPending = mm.motionsPending || mm.isHoldingForAnimation || mm.animationMissed || mm.isDead;
+    const r = rec ?? (obj.animLod = { frozen: false, mesh: obj.mesh, nodes: [], engagedUntil: 0, anchor: newMoveAnchor(body.pos, body.orient), deathSeen: false });
+    // A death with no link into Dead sets neither motionsPending nor the hold (MotionManager.playDeath), so the moment the creature
+    // turns dead is a signal of its own (the 3 s tail then covers the fall and the Dead cycle's first frame); once that has played, a
+    // dead creature that lingers may freeze again. A streamed animation that missed is only put on the player by its retry.
+    const justDied = mm.isDead && !r.deathSeen;
+    r.deathSeen = mm.isDead;
+    sig.motionsPending = mm.motionsPending || mm.isHoldingForAnimation || mm.animationMissed || justDied;
     // A style other than NonCombat and the table's own default (peace stance: a creature's table may default to another style).
     sig.combatStance = style !== 0 && style !== MotionStance.NonCombat && style !== (table?.defaultStyle ?? MotionStance.NonCombat);
     // Owner ruling 2026-12-10: a creature that begins acting thaws: its motion state is not idle, or a server position update is
     // translating or turning it (a held creature would slide on frozen legs). An attack or a cast on ANYONE reaches us as the
     // creature's own action motion (motionsPending above), whoever the target is.
-    sig.moving = animLodMoving(obj.motionState, MotionCommand.Ready);
-    const r = rec ?? (obj.animLod = { frozen: false, mesh: obj.mesh, nodes: [], engagedUntil: 0, anchor: newMoveAnchor(body.pos, body.orient) });
-    sig.displaced = animLodDisplaced(r.anchor, body.pos, body.orient);
+    // Beyond the 96 m activity gate nothing of it is stepped, so neither a move nor a displacement shows: they do not thaw it (the anchor
+    // still follows the body, so a creature that crosses back in has no stale displacement to report).
+    const dx = me.x - body.pos.x, dy = me.z - body.pos.y, dz = (me.y ?? body.pos.z) - body.pos.z;
+    const distSq = dx * dx + dy * dy + dz * dz;
+    const stepped = !this.activityGate || physicsActive(distSq);
+    const displaced = animLodDisplaced(r.anchor, body.pos, body.orient);
+    sig.moving = stepped && animLodMoving(obj.motionState);
+    sig.displaced = stepped && displaced;
     const engaged = animLodEngaged(sig);
     if (engaged) r.engagedUntil = this.animationTime + ANIM_LOD_ENGAGED_HOLD_S;
-    const dx = me.x - body.pos.x, dy = me.z - body.pos.y, dz = (me.y ?? body.pos.z) - body.pos.z;
-    const frozen = r.engagedUntil <= this.animationTime && animLodFrozen(r.frozen, dx * dx + dy * dy + dz * dz, animLodDistance());
+    const frozen = r.engagedUntil <= this.animationTime && animLodFrozen(r.frozen, distSq, animLodDistance());
     if (frozen === r.frozen) return frozen;
     if (frozen) { r.nodes = freezePoseNodes(obj.mesh); r.frozen = true; animLodStats.freezes++; }
     else this.animLodThaw(r);

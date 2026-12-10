@@ -95,13 +95,14 @@ describe('animLodFrozen / animLodEngaged - the rules', () => {
 
 describe('animLodMoving / animLodDisplaced - the pure rules of the owner ruling', () => {
   const Y0 = { w: 1, x: 0, y: 0, z: 0 };
-  it('animLodMoving: Ready with no sidestep and no turn is idle; a forward, a sidestep or a turn alone is moving; no state is idle', () => {
+  it('animLodMoving: locomotion (walk, run, backwards, a sidestep or a turn in motion) is moving; Ready and held postures are standing; no state is idle', () => {
     const R = MotionCommand.Ready;
-    expect(animLodMoving({ forward: R, sidestep: 0, turn: 0 }, R)).toBe(false);
-    expect(animLodMoving({ forward: MotionCommand.WalkForward, sidestep: 0, turn: 0 }, R)).toBe(true);
-    expect(animLodMoving({ forward: R, sidestep: MotionCommand.SideStepRight, turn: 0 }, R)).toBe(true);
-    expect(animLodMoving({ forward: R, sidestep: 0, turn: MotionCommand.TurnRight }, R)).toBe(true);
-    expect(animLodMoving(undefined, R)).toBe(false);
+    expect(animLodMoving({ forward: R, sidestep: 0, turn: 0 })).toBe(false);
+    for (const f of [MotionCommand.WalkForward, MotionCommand.WalkBackwards, MotionCommand.RunForward]) expect(animLodMoving({ forward: f, sidestep: 0, turn: 0 }), String(f)).toBe(true);
+    for (const f of [MotionCommand.Sitting, MotionCommand.Sleeping, MotionCommand.Crouch, MotionCommand.Hover, MotionCommand.Dead]) expect(animLodMoving({ forward: f, sidestep: 0, turn: 0 }), String(f)).toBe(false);
+    expect(animLodMoving({ forward: R, sidestep: MotionCommand.SideStepRight, turn: 0 })).toBe(true);
+    expect(animLodMoving({ forward: R, sidestep: 0, turn: MotionCommand.TurnRight })).toBe(true);
+    expect(animLodMoving(undefined)).toBe(false);
   });
 
   it('animLodDisplaced: noise below 5 cm and 0.04 rad is standing; a bigger step reports once, then the anchor is there (a stop stops reporting)', () => {
@@ -698,6 +699,7 @@ describe('held subtrees: the walk does not redo their matrices', () => {
 
 const NC = 0x8000003d;
 const READY = 0x41000003, WALK = 0x45000005, DEAD = 0x40000011, SLASH = 0x1000005b;
+const POSTURES = [0x41000013 /* Sitting */, 0x41000014 /* Sleeping */, 0x41000012 /* Crouch */];
 const READY_ANIM = 0x03000a01, DEAD_ANIM = 0x03000a02, WALK_ANIM = 0x03000a03, SLASH_ANIM = 0x03000a04; // WALK_ANIM is not in the cache unless a test says: a streamed miss
 
 function poseAnim(id: number): Animation {
@@ -716,6 +718,7 @@ function creatureTable(): MotionTable {
       [MotionManager.compositeKey(NC, READY), md(READY_ANIM, 10)],
       [MotionManager.compositeKey(NC, DEAD), md(DEAD_ANIM, 0)],
       [MotionManager.compositeKey(NC, WALK), md(WALK_ANIM, 10)],
+      ...POSTURES.map((c): [number, MotionData] => [MotionManager.compositeKey(NC, c), md(READY_ANIM, 10)]),
     ]),
     modifiers: new Map(),
     // a swing: the link Ready -> SlashHigh (an action; the substate stays Ready)
@@ -742,7 +745,7 @@ function posUpdate(guid: number, x: number, seq: number, yaw = 0, teleport = 1) 
 }
 
 /** The rig of the tests above with a real AnimatedEntity (and so a real MotionManager) in the fake's place. */
-function realRig(opts: { walkResident?: boolean } = {}) {
+function realRig(opts: { walkResident?: boolean; gate?: boolean } = {}) {
   setAnimLodOverride(80);
   const som = newManager();
   createAt(som, GUID, 0x10);
@@ -759,14 +762,15 @@ function realRig(opts: { walkResident?: boolean } = {}) {
   expect(mm.setDefaultStance()).toBe(true);
   som.registerAnimatedEntity(GUID, ent as never);
   const obj = som.getObject(GUID)!;
-  som.localPlayerPosition = () => ({ x: obj.worldX + 150, z: obj.worldZ, y: obj.worldY, radius: 0.45, height: 1.8 });
-  som.activityGate = false;
+  const st = { d: 150 };
+  som.localPlayerPosition = () => ({ x: obj.worldX + st.d, z: obj.worldZ, y: obj.worldY, radius: 0.45, height: 1.8 });
+  som.activityGate = opts.gate === true;
   const update = vi.spyOn(ent, 'update');
   const run = (n: number) => { for (let i = 0; i < n; i++) som.updateAnimations(DT); };
   run(5); // far and standing: held
   expect(obj.animLod?.frozen).toBe(true);
   update.mockClear();
-  return { som, obj, mm, ent, update, run };
+  return { som, obj, mm, ent, update, run, st };
 }
 
 describe('the distance freeze against a real MotionManager (review F1, F2)', () => {
@@ -785,6 +789,25 @@ describe('the distance freeze against a real MotionManager (review F1, F2)', () 
     expect(r.update).toHaveBeenCalledTimes(1);
     // the Dead cycle is what the player holds
     expect(r.mm.animationPlayer.currentAnimation?.id).toBe(DEAD_ANIM);
+  });
+
+  it('N3: once the death has played (the moment of dying plus its 3 s tail) a dead creature that lingers freezes again; reviving thaws the next death too', () => {
+    const r = realRig();
+    r.mm.playDeath(DEAD & 0xffff);
+    r.run(ANIM_LOD_ENGAGED_HOLD_S * 60 - 20);
+    expect(r.obj.animLod?.frozen).toBe(false); // the death is still playing out inside the tail
+    r.run(60);
+    expect(r.obj.animLod?.frozen).toBe(true);
+    expect(r.mm.isDead).toBe(true);
+    expect(r.mm.animationPlayer.currentAnimation?.id).toBe(DEAD_ANIM); // it holds the Dead pose
+    r.update.mockClear();
+    r.run(60);
+    expect(r.update).not.toHaveBeenCalled();
+    r.mm.revive();
+    r.run(1);
+    r.mm.playDeath(DEAD & 0xffff); // a second death: seen again
+    r.run(1);
+    expect(r.obj.animLod?.frozen).toBe(false);
   });
 
   it('F2: a streamed animation that missed (waiting for its retry) thaws the creature, so the retry shows', () => {
@@ -961,6 +984,49 @@ describe('a held creature thaws when it begins acting (owner ruling 2026-12-10),
     expect(r.update).not.toHaveBeenCalled();
   });
 
+  it('N1: a held posture (Sitting, Sleeping, Crouch) is standing: a far creature holding one freezes and stays frozen', () => {
+    for (const posture of POSTURES) {
+      const r = realRig();
+      r.som.handleMovementEvent(moveEvent(GUID, posture) as never);
+      expect(r.obj.motionState?.forward, String(posture)).toBe(posture);
+      expect(r.mm.motionsPending).toBe(false);
+      expect(r.mm.isHoldingForAnimation).toBe(false);
+      expect(r.mm.animationMissed).toBe(false);
+      r.run(ANIM_LOD_ENGAGED_HOLD_S * 60 + 30); // the tail of whatever the change itself engaged runs out
+      expect(r.obj.animLod?.frozen, String(posture)).toBe(true);
+      r.update.mockClear();
+      r.run(60);
+      expect(r.update, String(posture)).not.toHaveBeenCalled();
+    }
+  });
+
+  it('N2: beyond the 96 m activity gate a walk motion and a position update do not thaw it; crossing back in, it thaws only for a real move and refreezes after it', () => {
+    const r = realRig({ walkResident: true, gate: true });
+    r.st.d = 150;
+    r.som.handleMovementEvent(moveEvent(GUID, WALK) as never);
+    r.som.updatePosition({ ...posUpdate(GUID, 103, 2), flags: 0x4 } as never);
+    expect(sawThaw(r, 60)).toBe(false);
+    expect(r.update).not.toHaveBeenCalled();
+    // it crosses back inside the gate (90 m: still past the 80 m lever) still walking: it thaws
+    r.st.d = 90;
+    r.run(2);
+    expect(r.obj.animLod?.frozen).toBe(false);
+    // it stops: the tail runs out and it refreezes
+    r.som.handleMovementEvent(moveEvent(GUID, READY) as never);
+    r.run(ANIM_LOD_ENGAGED_HOLD_S * 60 + 30);
+    expect(r.obj.animLod?.frozen).toBe(true);
+  });
+
+  it('N2: a creature moved beyond the gate and then standing when it crosses back in has no stale displacement to report', () => {
+    const r = realRig({ gate: true });
+    r.st.d = 150;
+    r.som.updatePosition({ ...posUpdate(GUID, 103, 2), flags: 0x4 } as never);
+    r.run(30);
+    expect(r.obj.animLod?.frozen).toBe(true);
+    r.st.d = 90;
+    expect(sawThaw(r, 60)).toBe(false);
+  });
+
   it('a walk motion thaws it on the very next frame, with nothing else pending (only the motion state says it moves)', () => {
     const r = realRig({ walkResident: true });
     r.som.handleMovementEvent(moveEvent(GUID, WALK) as never);
@@ -1056,6 +1122,15 @@ describe('a held creature thaws when it begins acting (owner ruling 2026-12-10),
     const r = realRig();
     r.som.updatePosition(posUpdate(GUID, 100.01, 2) as never);
     expect(sawThaw(r, 60)).toBe(false);
+  });
+
+  it('an attack arriving on the wire (a 0xF74C movement event with an action-class command), whoever the target, thaws it', () => {
+    const r = realRig();
+    r.som.handleMovementEvent(moveEvent(GUID, SLASH) as never);
+    expect(r.mm.motionsPending).toBe(true);
+    r.run(1);
+    expect(r.obj.animLod?.frozen).toBe(false);
+    expect(r.update).toHaveBeenCalledTimes(1);
   });
 
   it('an attack (an action motion queued: a swing, a cast), whoever the target, thaws it: the creature\'s own motion is the signal', () => {

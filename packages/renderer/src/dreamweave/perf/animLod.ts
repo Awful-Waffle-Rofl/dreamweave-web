@@ -33,6 +33,7 @@
  * frozen when it goes to 0 thaws on its next update.
  */
 import * as THREE from 'three';
+import { MotionCommand } from '../../animation/MotionCommands.js';
 import { isDreamWeave } from '../edition.js';
 import { holdOwnedRoot, markFrozenIdentityLeaf } from './creatureWalk.js';
 import { urlOverridesEnabled } from '../../config/urlOverrides.js';
@@ -139,7 +140,7 @@ export interface EngagedSignals {
   motionsPending: boolean;
   /** The object is in a combat stance (a style other than the table default and NonCombat). */
   combatStance: boolean;
-  /** The object's motion state is not idle: a forward motion other than Ready, a sidestep or a turn (animLodMoving). */
+  /** The object's motion state is locomotion: a walk or run, a sidestep or a turn (animLodMoving); a held posture is not. */
   moving: boolean;
   /** The object's body translated or turned since the last time it was seen standing (animLodDisplaced): a server position update. */
   displaced: boolean;
@@ -172,9 +173,15 @@ export function animLodDisplaced(a: MoveAnchor, pos: { x: number; y: number; z: 
   return true;
 }
 
-/** Any non-idle forward / sidestep / turn motion state. `ready` is MotionCommand.Ready. */
-export function animLodMoving(ms: { forward: number; sidestep: number; turn: number } | undefined, ready: number): boolean {
-  return ms !== undefined && (ms.forward !== ready || ms.sidestep !== 0 || ms.turn !== 0);
+/** The forward commands that carry a creature somewhere: not a held posture (Sitting, Sleeping, Crouch ...) or any other standing substate. */
+const LOCOMOTION: ReadonlySet<number> = new Set([
+  MotionCommand.WalkForward, MotionCommand.WalkBackwards, MotionCommand.RunForward,
+  MotionCommand.SideStepRight, MotionCommand.SideStepLeft, MotionCommand.TurnRight, MotionCommand.TurnLeft,
+]);
+
+/** Locomotion: a walk / run forward or backward, or a sidestep or a turn in motion. A creature holding a posture is standing. */
+export function animLodMoving(ms: { forward: number; sidestep: number; turn: number } | undefined): boolean {
+  return ms !== undefined && (LOCOMOTION.has(ms.forward) || ms.sidestep !== 0 || ms.turn !== 0);
 }
 
 /**
