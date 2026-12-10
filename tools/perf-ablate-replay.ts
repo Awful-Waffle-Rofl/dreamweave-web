@@ -1,5 +1,5 @@
 /**
- * perf-ablate-replay - re-analyse STORED perf-ablate runs as if the refused-row drop had been on, with the code the live run uses (tools/lib/perf-ablate-lib.ts: decideStops, simulateEarlyStop, analyze).
+ * perf-ablate-replay - re-analyse STORED perf-ablate runs as if the refusal drop had been on, with the code the live run uses (tools/lib/perf-ablate-lib.ts: decideDrops, simulateRefusalDrop, analyze).
  * No browser, no live run: it reads <runs-dir>/<label>/{ablate.json,records.json}.
  *
  *   npx tsx tools/perf-ablate-replay.ts [--runs-dir D] [--run <label regex>] [--list-changes] [--json out.json]
@@ -7,15 +7,15 @@
  * For each run it analyses the full stored slices (today's verdicts, which must reproduce ablate.json: a run that does not is counted and left out), replays the cycles dropping each row whose refusal is settled,
  * and compares row by row. Two claims are checked:
  *   1. a DROPPED row ends with the same refusal today's full run gives it (same vacuous flag, same reason class);
- *   2. a row that is still measured keeps its verdict. Its slices are real, but its noise floor now comes from fewer base slices (the dropped row's are gone), so its verdict is an estimate of what a live run
- *      would give; a verdict that moves is listed.
+ *   2. a row that is still measured keeps its verdict, and in fact its whole analysis: only the dropped row's ablation slices are removed, every base slice stays, so the floor, delta and CI of a measured row are
+ *      the full run's. Any measured row whose outcome moves is listed as CHANGED (there should be none).
  * A row ablation that no longer exists in the catalog gets a stub control (zero expected): its verdict replicates, its refusal wording may not, so the run is marked `stub`.
  */
 import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { ablationByName, type Ablation } from './lib/ablations.ts';
-import { analyze, simulateEarlyStop, type AblationRow, type SliceRecord } from './lib/perf-ablate-lib.ts';
+import { analyze, simulateRefusalDrop, type AblationRow, type SliceRecord } from './lib/perf-ablate-lib.ts';
 
 interface Stored { options: { ablate: string[]; slices: number; seed: number }; ablations: Record<string, { refused: boolean; vacuous?: boolean; reason?: string; work?: { verdict: string; deltaMs: number } }> }
 
@@ -45,13 +45,13 @@ export function replayRun(label: string, stored: Stored, records: SliceRecord[])
     if (!s) return { ...base, skipped: `row ${a.name} missing in ablate.json` };
     if (s.refused !== t.refused || (!s.refused && s.work?.verdict !== t.work?.verdict) || (s.refused && !!s.vacuous !== !!t.vacuous)) return { ...base, skipped: `does not replicate the stored result for ${a.name}` };
   }
-  const sim = simulateEarlyStop(records, ablations, { cycles, earlyStop: true });
+  const sim = simulateRefusalDrop(records, ablations, { cycles, refusalDrop: true });
   let early;
   try { early = analyze(sim.records, ablations, { cycles, seed: stored.options.seed, stops: sim.stops }); } catch (e) { return { ...base, skipped: `early analysis failed: ${String((e as Error).message).slice(0, 80)}` }; }
   const rowReplays = ablations.map((a): RowReplay => {
     const t = today.ablations[a.name]; const e = early.ablations[a.name]; const st = sim.stops[a.name];
     const to = outcomeOf(t); const eo = outcomeOf(e);
-    return { run: label, row: a.name, today: to, early: eo, droppedAfter: st ? st.cycles : null, reasonSame: st ? e.reason === t.reason : null, deltaToday: t.work?.deltaMs ?? null, deltaEarly: e.work?.deltaMs ?? null, changed: to !== eo };
+    return { run: label, row: a.name, today: to, early: eo, droppedAfter: st ? st.cycles : null, reasonSame: st ? e.reason === t.reason : null, deltaToday: t.work?.deltaMs ?? null, deltaEarly: e.work?.deltaMs ?? null, changed: to !== eo || (!st && (t.work?.deltaMs !== e.work?.deltaMs || t.work?.floorMs !== e.work?.floorMs || JSON.stringify(t.work?.ci95) !== JSON.stringify(e.work?.ci95))) };
   });
   return { ...base, earlySlices: sim.records.length, rowReplays };
 }

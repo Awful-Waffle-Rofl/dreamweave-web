@@ -46,15 +46,16 @@ export interface SliceStep {
 }
 
 /**
- * One cycle of the schedule over the ablations still being measured: B A B A ... B, the order rotated by `cycle` places (counterbalances position in the cycle).
- * Every ablation slice has a base slice on both sides, so an arm never gets a run of consecutive slices however many rows have dropped out. Slice numbering starts at `firstIndex`.
+ * One cycle of the schedule: B A B A ... B over ALL the rows, the order rotated by `cycle` places (counterbalances position in the cycle). A row in `dropped` (its refusal is already settled) loses its
+ * ablation slice and nothing else: every base slice of the full schedule is still run, so the base slices the noise floor is built from are exactly the ones the full run has. An ablation slice therefore
+ * still has a base slice on both sides, and no two ablation slices are ever adjacent; a dropped row leaves a base/base pair (the cycle boundary already has one) where its slice was. Numbering starts at `firstIndex`.
  */
-export function cycleSteps(active: readonly string[], cycle: number, firstIndex: number): SliceStep[] {
+export function cycleSteps(names: readonly string[], cycle: number, firstIndex: number, dropped: ReadonlySet<string> = new Set()): SliceStep[] {
   const out: SliceStep[] = [];
   const push = (s: Omit<SliceStep, 'index'>): void => { out.push({ ...s, index: firstIndex + out.length }); };
-  const r = active.length === 0 ? 0 : cycle % active.length;
-  const order = [...active.slice(r), ...active.slice(0, r)];
-  for (const a of order) { push({ cycle, kind: 'base' }); push({ cycle, kind: 'ablation', ablation: a }); }
+  const r = names.length === 0 ? 0 : cycle % names.length;
+  const order = [...names.slice(r), ...names.slice(0, r)];
+  for (const a of order) { push({ cycle, kind: 'base' }); if (!dropped.has(a)) push({ cycle, kind: 'ablation', ablation: a }); }
   push({ cycle, kind: 'base' });
   return out;
 }
@@ -197,37 +198,37 @@ export async function runSchedule(
 }
 
 /** A row dropped from the remaining cycles because its refusal was already settled by the slices so far: the complete cycles it was measured for, and the reason it is refused with. */
-export interface RowStop { cycles: number; why: 'refused'; detail: string }
+export interface RowDrop { cycles: number; why: 'refused'; detail: string }
 
-export interface EarlyStopOptions {
+export interface RefusalDropOptions {
   /** The configured cycle count (the plan; a row that never stops gets exactly this many). */
   cycles: number;
   /** False = the fixed schedule of today: no row is ever dropped. */
-  earlyStop: boolean;
+  refusalDrop: boolean;
 }
 
-export interface AdaptiveRun { records: SliceRecord[]; stops: Record<string, RowStop>; plannedSlices: number }
+export interface AdaptiveRun { records: SliceRecord[]; stops: Record<string, RowDrop>; plannedSlices: number }
 
 /**
- * The same session as runSchedule, one cycle at a time: after each complete cycle `decideStops` may drop rows whose refusal is already settled from the remaining cycles. The rows still measured keep the B A B A ... B shape, so base and ablation arms stay interleaved. With `earlyStop` false it runs exactly buildSchedule's schedule.
+ * The same session as runSchedule, one cycle at a time: after each complete cycle `decideDrops` may drop rows whose refusal is already settled from the remaining cycles. A dropped row loses its ablation slice only: every base slice still runs, so the noise floor of the rows still measured is built from exactly the base slices the full run has, and no ablation arm gets consecutive slices. With `refusalDrop` false it runs exactly buildSchedule's schedule.
  */
 export async function runAdaptive(
-  page: PerfPage, ablations: readonly Ablation[], plan: EarlyStopOptions, opts: RunOptions, log: (s: string) => void = () => {},
+  page: PerfPage, ablations: readonly Ablation[], plan: RefusalDropOptions, opts: RunOptions, log: (s: string) => void = () => {},
 ): Promise<AdaptiveRun> {
   if (ablations.length === 0) throw new Error('runAdaptive: no ablations');
   const byName = new Map(ablations.map((a) => [a.name, a]));
   const out: SliceRecord[] = [];
-  const stops: Record<string, RowStop> = {};
+  const stops: Record<string, RowDrop> = {};
   const plannedSlices = plan.cycles * (2 * ablations.length + 1);
   await page.evaluate(installFrameRecorderTask(opts.recorder));
   try {
     for (let c = 0; c < plan.cycles; c++) {
       const active = ablations.filter((a) => !(a.name in stops));
       if (active.length === 0) break;
-      for (const step of cycleSteps(active.map((a) => a.name), c, out.length)) await runStep(page, step, byName, ablations, active, opts, out, `${plannedSlices} planned`, log);
-      if (plan.earlyStop) {
-        const fresh = decideStops(out, ablations, active.map((a) => a.name), c + 1, plan);
-        for (const [n, st] of Object.entries(fresh)) { stops[n] = st; log(`[perf-ablate] ${n}: stops after cycle ${st.cycles} of ${plan.cycles} (${st.why}): ${st.detail}`); }
+      for (const step of cycleSteps(ablations.map((a) => a.name), c, out.length, new Set(Object.keys(stops)))) await runStep(page, step, byName, ablations, active, opts, out, `${plannedSlices} planned`, log);
+      if (plan.refusalDrop) {
+        const fresh = decideDrops(out, ablations, active.map((a) => a.name), c + 1, plan);
+        for (const [n, st] of Object.entries(fresh)) { stops[n] = st; log(`[perf-ablate] ${n}: dropped from the remaining cycles after cycle ${st.cycles} of ${plan.cycles}, refused: ${st.detail}`); }
       }
     }
   } finally {
@@ -339,8 +340,8 @@ export interface AblationRow {
   /** Whole-scene node differences before apply against after revert, across the ablation slices. INFORMATIONAL: never refuses. */
   sceneDiff: string[];
   slices: number;
-  /** Present when the row stopped being measured before the configured cycle count (perf-ablate's early stop): the complete cycles it was measured for. Its numbers are those cycles' alone. */
-  stoppedEarly?: { cycles: number };
+  /** Present when the row stopped being measured before the configured cycle count (perf-ablate's refusal drop): the complete cycles it was measured for. Its numbers are those cycles' alone. */
+  droppedEarly?: { cycles: number };
   /** Primary metric (work), present unless refused. */
   work?: MetricRow;
   /** Every other metric: phases and the render split. */
@@ -421,7 +422,7 @@ export interface AnalyzeOptions {
   cycles: number;
   seed: number;
   /**
-   * Rows that stopped early (RowStop.cycles = the complete cycles they were measured for). Such a row is analysed on the first `cycles` cycles only: its base arm, its noise floor (arms of that many slices)
+   * Rows dropped early (RowDrop.cycles = the complete cycles they were measured for). Such a row is analysed on the first `cycles` cycles only: its base arm, its noise floor (arms of that many slices)
    * and its control all come from those cycles, which is exactly what the stop decision saw. A row not listed here must have `cycles` ablation slices or it is refused.
    */
   stops?: Readonly<Record<string, { cycles: number }>>;
@@ -488,7 +489,7 @@ function analyzeCore(records: readonly SliceRecord[], ablations: readonly Ablati
     floorCache.set(k, made);
     return made;
   };
-  // No early stop: the floor is built up front, as it always was (a run whose rows are all refused still reports it).
+  // No row dropped: the floor is built up front, as it always was (a run whose rows are all refused still reports it).
   if (!opts.stops || Object.keys(opts.stops).length === 0) floorsAt(opts.cycles, allBase);
   const rows: Record<string, AblationRow> = {};
   for (const abl of ablations) {
@@ -524,7 +525,7 @@ function analyzeCore(records: readonly SliceRecord[], ablations: readonly Ablati
       control: { ...ev.judged, quantity: abl.control.quantity, base: ev.baseObs, ablated: ev.ablObs },
       restore: ev.restore, replacedByGame: ev.replacedByGame, mergedKeys: ev.mergedKeys, sceneDiff: ev.sceneDiff, slices: mine.length, context,
       ...(abl.meter ? { meter: meterRowOf(abl.meter.name, pairedBase, mine) } : {}),
-      ...(stop ? { stoppedEarly: { cycles: k } } : {}),
+      ...(stop ? { droppedEarly: { cycles: k } } : {}),
     };
     if (mine.length < k) { row.refused = true; row.reason = `only ${mine.length} ablation slices recorded, expected ${k}`; }
     else if (ev.refusal) { row.refused = true; row.reason = ev.refusal.reason; if (ev.refusal.vacuous) row.vacuous = true; }
@@ -544,7 +545,7 @@ function analyzeCore(records: readonly SliceRecord[], ablations: readonly Ablati
     rows[abl.name] = row;
   }
   const baseWorkMs = median(sessionMedians(allBase.map((r) => metricSeries(r.frames, PRIMARY_METRIC))));
-  // The floor of the longest arms any measured row used (the configured one unless every measured row stopped early); nothing when no row was measured.
+  // The floor of the longest arms any measured row used (the configured one unless every row was dropped); nothing when no row was measured.
   const longest = [...floorCache.keys()].sort((a, b) => b - a)[0];
   return { noiseFloors: longest === undefined ? {} : (floorCache.get(longest) as { reported: AblateAnalysis['noiseFloors'] }).reported, ablations: rows, baseSlices: allBase.length, baseWorkMs };
 }
@@ -553,14 +554,13 @@ function analyzeCore(records: readonly SliceRecord[], ablations: readonly Ablati
  * Which rows to drop after `done` complete cycles: those whose refusal the slices so far already settle (a base quantity of 0, a control that did not take effect, keys merged back, a stub the game replaced,
  * a revert that did not restore). The test is `rowEvidence`, the one analyze refuses with. Each of those only gets truer as slices accrue (a base reading of 0 stays the minimum, an ablated reading above
  * the limit stays the maximum), so the row is refused whatever the later cycles would hold, and its remaining slices could change nothing about it. The reason is the one the full run would give from these
- * slices. Measured rows are never touched: no verdict is ever decided early. The rows that stay have at least 2*cycles base slices in the end (each cycle has a base slice on both sides of every ablation
- * slice), so their configured noise floor stays buildable. Pure; returns just the new drops.
+ * slices. Measured rows are never touched: no verdict is ever decided early. Every base slice of the full schedule still runs, so the noise floor of the rows that stay is the full run's. Pure; returns just the new drops.
  */
-export function decideStops(
-  records: readonly SliceRecord[], ablations: readonly Ablation[], active: readonly string[], done: number, plan: EarlyStopOptions,
-): Record<string, RowStop> {
-  const out: Record<string, RowStop> = {};
-  if (!plan.earlyStop || done >= plan.cycles) return out;
+export function decideDrops(
+  records: readonly SliceRecord[], ablations: readonly Ablation[], active: readonly string[], done: number, plan: RefusalDropOptions,
+): Record<string, RowDrop> {
+  const out: Record<string, RowDrop> = {};
+  if (!plan.refusalDrop || done >= plan.cycles) return out;
   const byName = new Map(ablations.map((a) => [a.name, a]));
   const baseRecords = records.filter((r) => r.step.kind === 'base');
   for (const name of active) {
@@ -571,23 +571,21 @@ export function decideStops(
 }
 
 /**
- * What an early-stopping run WOULD have recorded, from the slices of a stored full run: replays the cycles in order, drops a stopped row's slice and the base slice after it from every later cycle
- * (B A1 B A2 B with A2 gone reads B A1 B), renumbers, and asks `decideStops` after each cycle, exactly as `runAdaptive` does live. The kept slices are real measurements, but a live run would have
- * measured fresh ones, so the remaining rows' verdicts here are an estimate of theirs (their floors come from fewer base slices). Pure.
+ * What a refusal-dropping run WOULD have recorded, from the slices of a stored full run: replays the cycles in order, removes a dropped row's ablation slice from every later cycle (B A1 B A2 B with A2 gone reads
+ * B A1 B B; every base slice stays), renumbers, and asks `decideDrops` after each cycle, exactly as `runAdaptive` does live. The kept slices are the run's own measurements, base slices included, so a measured row's
+ * analysis is the full run's, to the digit. Pure.
  */
-export function simulateEarlyStop(stored: readonly SliceRecord[], ablations: readonly Ablation[], plan: EarlyStopOptions): { records: SliceRecord[]; stops: Record<string, RowStop> } {
+export function simulateRefusalDrop(stored: readonly SliceRecord[], ablations: readonly Ablation[], plan: RefusalDropOptions): { records: SliceRecord[]; stops: Record<string, RowDrop> } {
   const out: SliceRecord[] = [];
-  const stops: Record<string, RowStop> = {};
+  const stops: Record<string, RowDrop> = {};
   for (let c = 0; c < plan.cycles; c++) {
     const active = ablations.filter((a) => !(a.name in stops)).map((a) => a.name);
     if (active.length === 0) break;
-    let skipBase = false;
     for (const r of stored.filter((x) => x.step.cycle === c)) {
-      if (r.step.kind === 'ablation' && r.step.ablation && !active.includes(r.step.ablation)) { skipBase = true; continue; }
-      if (r.step.kind === 'base' && skipBase) { skipBase = false; continue; }
+      if (r.step.kind === 'ablation' && r.step.ablation && !active.includes(r.step.ablation)) continue; // the dropped row's slice only: every base slice stays
       out.push({ ...r, step: { ...r.step, index: out.length } });
     }
-    for (const [n, st] of Object.entries(decideStops(out, ablations, active, c + 1, plan))) stops[n] = st;
+    for (const [n, st] of Object.entries(decideDrops(out, ablations, active, c + 1, plan))) stops[n] = st;
   }
   return { records: out, stops };
 }
