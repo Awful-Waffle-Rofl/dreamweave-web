@@ -12,7 +12,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import * as THREE from 'three';
 import {
-  BACKDROP_CLIP_PAD, backdropTrace, boxNdcRect, cellPortalGraph, FULL_VIEW, materialSeesThrough, mergeOpenings, openingStats, PASS_OUTSIDE, renderIndoorView, seeThroughBoxes,
+  BACKDROP_CLIP_PAD, backdropTrace, boxNdcRect, cellPortalGraph, FULL_VIEW, materialSeesThrough, mergeOpenings, openingsFor, openingStats, PASS_OUTSIDE, renderIndoorView, seeThroughBoxes,
   type BackdropClipFrame, type CellPortalData, type CellPortalView, type ClipRect, type IndoorViewContext, type PortalGraph,
 } from '../packages/renderer/src/scene/IndoorView.js';
 import { BackdropClip, WOULD_CULL_KEY, backdropClipHook, cullableMesh, meshWorldSphere, modeIndex, startWorldFrame } from '../packages/renderer/src/dreamweave/world/backdropClip.js';
@@ -976,6 +976,31 @@ describe('back portals: which portal is the twin', () => {
     expect(run(cells, graph(), [0x103]), '0x103 flooded but with no drawn group').toMatchObject({ l: true, skipped: 0 });
     const noList = graph(); noList.delete(0x103);
     expect(run(cells, noList), '0x103 has no portal list').toMatchObject({ l: true, skipped: 0 });
+  });
+
+  it('the neighbour must also be flooded: a drawn group of a cell the flood did not reach is no proof (openingsFor called with that state)', () => {
+    const w = world();
+    const g2 = new THREE.Group(); g2.userData.envCellId = 0x00010102;
+    const g3 = new THREE.Group(); g3.userData.envCellId = 0x00010103;
+    const kids = [w.cell, g2, g3];
+    const graph = new Map([
+      [0x101, [out(), toBack()]],
+      [0x102, [closedInto(0x103, -4, -2.5)]], // the doorway the rule might drop
+      [0x103, [squarePortal(0x102, -4, -2.5)]], // 0x103's open twin back into 0x102
+    ]) as PortalGraph;
+    const clip = new BackdropClip(); clip.clipDebug = true;
+    const ctx = ctxOf(clip, { portalGraph: graph, cells: new Set([0x101, 0x102]), cellClip: new Map([[0x101, FULL_VIEW], [0x102, FULL_VIEW]]) });
+    const openings: ClipRect[] = [];
+    const before = openingStats.backPortalsSkipped;
+    expect(openingsFor(ctx, cam(), kids, [0, 0, 0], openings, true)).toBe(true);
+    expect(openings.length, 'the outside portal and 0x102\'s portal into the unflooded 0x103').toBe(2);
+    expect(openingStats.backPortalsSkipped - before).toBe(0);
+    // Control: with 0x103 flooded as well the same portal is the doorway the flood came through and drops.
+    const flooded = ctxOf(clip, { portalGraph: graph, cells: new Set([0x101, 0x102, 0x103]), cellClip: new Map([[0x101, FULL_VIEW], [0x102, FULL_VIEW], [0x103, FULL_VIEW]]) });
+    const open2: ClipRect[] = [];
+    expect(openingsFor(flooded, cam(), kids, [0, 0, 0], open2, true)).toBe(true);
+    expect(open2.length).toBe(1);
+    expect(openingStats.backPortalsSkipped - before).toBe(1);
   });
 
   it('cellPortalGraph carries the dat\'s OtherPortalId onto each portal view (and leaves it undefined when the dat has none)', () => {
