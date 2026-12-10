@@ -176,6 +176,7 @@ import { DoorwayRectCull, cullCastersOn, cullCastersToggle, doorCloseDryOn, door
 import { DoorwayQueries, applyQuerySuspension, wireQueryResets, type QueryGL } from './dreamweave/world/doorwayQuery.js';
 import type { DoorProbe } from './dreamweave/world/doorwayDoors.js';
 import { cullHiddenCasters, nearCasterHook, nearCasterRecord, shadowPassGate, sunShadowsLive } from './dreamweave/gfx/shadows/live.js';
+import { indoorBackdropSource } from './dreamweave/gfx/shadows/indoorSkip.js';
 import { furnitureClipOn, safeSyncFurnitureClip } from './dreamweave/world/furnitureClip.js';
 import { objectClipOn, objectClipRoots, safeSyncObjectClip } from './dreamweave/world/objectClip.js';
 import { wireActionRootMotion } from './dreamweave/world/actionRootMotion.js';
@@ -24194,6 +24195,8 @@ async function main() {
       skybox, setupModels: setupModelRenderer, serverObjects: () => serverObjectManager,
       playerRoot: () => playerModel, equipment: () => playerState.equipment,
       indoorView: () => sceneManager.indoorView, terrain: () => terrainManager,
+      // perf/indoor-shadow-skip: whether this frame's indoor view draws the landscape backdrop (dreamweave/gfx/shadows/indoorSkip.ts), null with no indoor view.
+      indoorBackdrop: indoorBackdropSource(sceneManager),
       reflectables: createReflectablesSource(terrainRenderer, {
         meshes: pooledBuildingMeshes, get version() { return pooledBuildingVersion; },
       }),

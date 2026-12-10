@@ -73,6 +73,13 @@ export interface GfxWorldEnv {
   weatherEnabled(): boolean;
   /** The indoor-view multipass is drawing (SceneManager.indoorView is non-null), including its outside backdrop pass. */
   indoorView(): boolean;
+  /**
+   * False only while the indoor-view multipass is drawing and its landscape backdrop pass will not run this frame (retail's gate: no outside portal of the viewer's cells is
+   * in view and the near plane stays in the viewer's cell, scene/IndoorView.ts backdropVisible): then the frame draws the viewer's cells and what stands in them and nothing
+   * else, and the sun reaches none of it (`envcell` and `cellobject` are the no-sun kinds). True outdoors, in a sealed interior and whenever the backdrop draws. It reads this frame's
+   * camera, so call it after the camera's matrices are current; it is not free (a portal frustum test, nine cell lookups), so ask once per frame.
+   */
+  outdoorSurfacesInView(): boolean;
   /** The world ambient light (SkyboxRenderer.ambient), or null when there is none. */
   ambient(): THREE.AmbientLight | null;
   /** The fallback sky gradient's colours, or null before the sky exists. */
@@ -148,6 +155,7 @@ export const NULL_ENV: GfxWorldEnv = Object.freeze({
   absoluteDay: () => 0,
   weatherEnabled: () => true,
   indoorView: () => false,
+  outdoorSurfacesInView: () => true,
   ambient: () => null,
   skyColors: () => null,
   terrainBlocks: () => EMPTY_BLOCKS,
@@ -185,6 +193,8 @@ export interface GfxWorldEnvSources {
   equipment: () => { getAll(): ReadonlyArray<{ id: number; uiEffects?: number }> } | null | undefined;
   /** SceneManager (its indoorView field). Absent: never indoors. */
   indoorView?: () => unknown;
+  /** Whether this frame's indoor view draws the landscape backdrop (backdropVisible), or null with no indoor view. Absent: never indoors. */
+  indoorBackdrop?: () => boolean | null;
   /** TerrainManager. Absent: no blocks. */
   terrain?: () => {
     getLoadedMeshes(): ReadonlyMap<number, GfxTerrainBlock>; getLoadRadius(): number;
@@ -245,6 +255,7 @@ export function createGfxWorldEnv(src: GfxWorldEnvSources): GfxWorldEnv {
     worldFogActive: () => src.skybox.worldFogActive ?? true,
     ownItemUiEffects: (guid) => src.equipment()?.getAll().find((e) => e.id === guid)?.uiEffects,
     indoorView: () => src.indoorView?.() != null,
+    outdoorSurfacesInView: () => src.indoorBackdrop?.() !== false,
     ambient: () => src.skybox.ambient ?? null,
     skyColors: () => (src.skybox.horizonColor && src.skybox.skyColor
       ? { horizon: src.skybox.horizonColor, zenith: src.skybox.skyColor } : null),

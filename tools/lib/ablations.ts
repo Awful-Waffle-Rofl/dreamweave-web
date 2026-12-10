@@ -885,6 +885,51 @@ const shadowsLightsOff: Ablation = {
 };
 
 /**
+ * shadows.indoorskip.off: the A/B for perf/indoor-shadow-skip (packages/renderer/src/dreamweave/gfx/shadows/indoorSkip.ts, `?shadowindoorskip=`). It ADDS work: with the
+ * switch on (the DreamWeave default) the sun shadow pass is skipped on an indoor frame that draws no landscape (the viewer is in a surface building, no outside portal is
+ * in view and the near plane stays in the viewer's cell), because no `landscape` or `object` receiver is in that frame; the row puts the pass back through
+ * `__ac.gfxDebug.set('shadowIndoorSkip', false)`, so its delta is the candidate's saving at the pose. Apply remembers where the switch was (the report's `indoorSkip`) and revert
+ * puts it back. The control counts, per frame, the frames the skip held the pass off (`info().shadows.indoorSkipped` delta): above 0 on, 0 off. Outdoors, in a dungeon (the gate is
+ * already off there: sealed interior) and at a doorway heading the skip never fires, base reads 0 and the row is refused as vacuous. The page needs Enhanced graphics with
+ * shadows (High); a page without the `shadowIndoorSkip` switch (predates the candidate) throws instead of measuring nothing.
+ */
+const SHADOW_INDOOR_SKIP_NAME = 'shadows.indoorskip.off';
+
+const shadowsIndoorSkipOff: Ablation = {
+  name: SHADOW_INDOOR_SKIP_NAME,
+  addsWork: true,
+  describe: 'puts the sun shadow caster pass back on indoor frames that draw no landscape (gfxDebug shadowIndoorSkip off): the pass is otherwise skipped there (dreamweave/gfx/shadows/indoorSkip.ts), because only the no-sun cell kinds are drawn and no map is read; the row\'s delta is what the indoor shadow skip saves at the pose, and it reads 0 in base (refused as vacuous) outdoors, in a dungeon or with a doorway in view',
+  apply: `(() => {
+    const g = window.__ac.gfxDebug; if (!g || typeof g.set !== 'function' || typeof g.info !== 'function') throw new Error(${JSON.stringify(SHADOW_INDOOR_SKIP_NAME)} + ': __ac.gfxDebug is missing (Enhanced graphics is not installed on this page)');
+    const S = (window.__perfAbl ||= {}); if (S[${JSON.stringify(SHADOW_INDOOR_SKIP_NAME)}]) return { already: true, touched: [] };
+    const rep = g.info().shadows; if (!rep || typeof rep.indoorSkip !== 'boolean') throw new Error(${JSON.stringify(SHADOW_INDOOR_SKIP_NAME)} + ': gfxDebug.info().shadows.indoorSkip is missing (the page predates the candidate)');
+    S[${JSON.stringify(SHADOW_INDOOR_SKIP_NAME)}] = { was: rep.indoorSkip };
+    if (g.set('shadowIndoorSkip', false) !== true) { delete S[${JSON.stringify(SHADOW_INDOOR_SKIP_NAME)}]; throw new Error(${JSON.stringify(SHADOW_INDOOR_SKIP_NAME)} + ': gfxDebug.set(shadowIndoorSkip) is not a known switch'); }
+    return { wasOn: rep.indoorSkip, on: g.info().shadows.indoorSkip, touched: [] };
+  })()`,
+  revert: `(() => {
+    const S = window.__perfAbl; const rec = S && S[${JSON.stringify(SHADOW_INDOOR_SKIP_NAME)}]; if (!rec) return { restored: false, replacedByGame: false, gameOwned: [] };
+    const g = window.__ac.gfxDebug; let ok = false;
+    if (g) { g.set('shadowIndoorSkip', rec.was); const r = g.info().shadows; ok = !!r && r.indoorSkip === rec.was; }
+    delete S[${JSON.stringify(SHADOW_INDOOR_SKIP_NAME)}];
+    return { restored: ok, replacedByGame: !ok, gameOwned: [] };
+  })()`,
+  control: {
+    quantity: 'frames per frame the indoor shadow skip held the sun pass off (gfxDebug.info().shadows.indoorSkipped delta)',
+    observe: `(async () => {
+      ${FRAMES_JS}
+      const g = window.__ac.gfxDebug; if (!g || typeof g.info !== 'function') throw new Error('observe: __ac.gfxDebug is missing (Enhanced graphics is not installed on this page)');
+      const rd = () => { const r = g.info().shadows; if (!r || typeof r.indoorSkipped !== 'number') throw new Error('observe: gfxDebug.info().shadows.indoorSkipped is missing (the page predates the candidate)'); return r.indoorSkipped; };
+      const a = rd();
+      const start = f0();
+      await frames(${CONTROL_FRAMES});
+      return (rd() - a) / ran(start);
+    })()`,
+    expect: { kind: 'zero' },
+  },
+};
+
+/**
  * interiors.hidden: the interior cell groups (envcell_*, with their batched furniture and stabs) are hidden for the duration of every renderer.render call.
  * Writing `visible = false` once is NOT enough: the frame loop rewrites each cell mesh's `visible` every frame (main.ts updateSurfaceCellVisibility ->
  * applySurfaceCellVisibility, buildingCells.ts:368 and :373), the same trap objects.hidden documents. So the stub wraps `renderer.render`: it hides the groups
@@ -2096,6 +2141,7 @@ export const ABLATIONS: readonly Ablation[] = [
   drawOpaqueSort,
   doorwayPlanes,
   indoorBackdropClip,
+  shadowsIndoorSkipOff,
   remoteTransitionOff,
   chatAppendOff,
   combatOverlayOff,
@@ -2176,6 +2222,8 @@ export function fingerprintTask(): string {
       // The two light switches (gfxDebug weaponLights / setupLights) are module state, not scene state: the report is the only place they can be read.
       'gfxDebug.weaponLights': lightsRep ? String(lightsRep.weaponsEnabled) : 'none',
       'gfxDebug.setupLights': lightsRep ? String(lightsRep.setupEnabled) : 'none',
+      // perf/indoor-shadow-skip: the indoor skip switch (shadows.indoorskip.off) is module state too; the shadows report is where it reads.
+      'gfxDebug.shadowIndoorSkip': ac.gfxDebug && typeof ac.gfxDebug.info === 'function' && ac.gfxDebug.info().shadows ? String(ac.gfxDebug.info().shadows.indoorSkip) : 'none',
       // shadow-rows: how the receiver's shared dwShOn uniform holds its value (shadows.receive.off swaps the data property for an accessor).
       'shadowReceiver.dwShOn': (() => { const u = (${SHADOW_RECEIVER_FIND_JS})(sm.scene, sm.renderer); if (!u) return 'none'; const d = Object.getOwnPropertyDescriptor(u, 'value'); return d && typeof d.get === 'function' ? 'accessor' : 'data'; })(),
     };

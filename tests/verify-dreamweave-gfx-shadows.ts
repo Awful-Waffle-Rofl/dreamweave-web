@@ -15,7 +15,9 @@ import { OBJECT_BATCH_PROXY_LAYER, acquireProxyLayer, releaseProxyLayer } from '
 import { ShadowFrame, type ShadowUniforms } from '../packages/renderer/src/dreamweave/gfx/shadows/pass.js';
 import { createShadowsStep, receiverShadow, SHADOWS_FRAGMENT_LIGHT, SHADOWS_FRAGMENT_PARS, type ShadowTap } from '../packages/renderer/src/dreamweave/gfx/shadows/receiver.js';
 import { createShadowsPhase, installShadows, installSunAim, SHADOW_CASTER_HOOK } from '../packages/renderer/src/dreamweave/gfx/shadows/index.js';
-import { sunShadowsLive } from '../packages/renderer/src/dreamweave/gfx/shadows/live.js';
+import { shadowPassGate, sunShadowsLive } from '../packages/renderer/src/dreamweave/gfx/shadows/live.js';
+import { indoorBackdropSource, indoorShadowSkip, SHADOW_INDOOR_SKIP_DEBUG_SWITCH } from '../packages/renderer/src/dreamweave/gfx/shadows/indoorSkip.js';
+import type { IndoorViewContext, PortalPolygon } from '../packages/renderer/src/scene/IndoorView.js';
 import {
   aimSunDirection, addSunAimHook, blendAim, discDirection, findSunDisc, SUN_AIM_DEBUG_SWITCH, SUN_AIM_END_RAMP, SUN_AIM_FLOOR_DEG, SUN_AIM_HOOK_ID, sunAimWeight,
 } from '../packages/renderer/src/dreamweave/gfx/shadows/sunAim.js';
@@ -32,7 +34,7 @@ import {
 } from '../packages/renderer/src/dreamweave/gfx/shadows/constants.js';
 import { NO_EFFECTS, type GfxEffects } from '../packages/renderer/src/dreamweave/gfx/contract.js';
 import type { GfxFrameContext } from '../packages/renderer/src/dreamweave/gfx/GfxPipeline.js';
-import { NULL_ENV, type GfxWorldEnv } from '../packages/renderer/src/dreamweave/gfx/env.js';
+import { createGfxWorldEnv, NULL_ENV, type GfxWorldEnv } from '../packages/renderer/src/dreamweave/gfx/env.js';
 import { createRetailShaderRegistry } from '../packages/renderer/src/dreamweave/gfx/shaderRegistry.js';
 import { installEnhancedGraphics, GFX_DEBUG_TOOLS, type GfxDebugTools } from '../packages/renderer/src/dreamweave/gfx/install.js';
 import { presetEffects } from '../packages/renderer/src/dreamweave/gfx/GfxSettings.js';
@@ -1321,5 +1323,199 @@ describe('sunShadowsLive: whether the caster pass can draw (gfx/shadows/live.ts)
       phase.effects(NO_EFFECTS);
       expect(sunShadowsLive.on).toBe(false);
     } finally { phase.effects(NO_EFFECTS); }
+  });
+});
+
+// ---------------------------------------------------------------- perf/indoor-shadow-skip
+
+describe('perf/indoor-shadow-skip: an indoor frame with no landscape draws no sun pass (gfx/shadows/indoorSkip.ts)', () => {
+  /** An env whose indoor view draws the backdrop (`backdrop` true), does not (false), or has no indoor view (outdoors: also true); counts every question. */
+  function indoorEnv(state: { backdrop: boolean; asked: number }, over: Partial<GfxWorldEnv> = {}, sunLight: THREE.DirectionalLight | null = sun(0.8)): GfxWorldEnv {
+    return env({ outdoorSurfacesInView: () => { state.asked++; return state.backdrop; }, ...over }, sunLight);
+  }
+  const phaseOf = (page = true) => createShadowsPhase({ indoorSkipPage: () => page });
+
+  it('no landscape in an indoor frame: no cascade is drawn, the receiver reads off through every world render, and the frame is counted; with the landscape the same frame draws both', () => {
+    const state = { backdrop: false, asked: 0 };
+    const r = stubRenderer();
+    const phase = phaseOf();
+    const scene = worldScene();
+    const camera = new THREE.PerspectiveCamera(90, 1.8, 0.1, 4000);
+    const e = indoorEnv(state);
+    const a = runFrame(phase, r, ctxFor(r, 1, { env: e, scene, camera }));
+    expect([r.shadowCalls.length, phase.frame.passes, a.onDuringDraw, phase.frame.allocated]).toEqual([0, 0, [0, 0, 0], false]);
+    expect(shadowPassGate.on).toBe(false);
+    expect([phase.frame.report().active, phase.frame.report().indoorSkipped]).toEqual([false, 1]);
+    state.backdrop = true;
+    const b = runFrame(phase, r, ctxFor(r, 2, { env: e, scene, camera }));
+    expect(r.shadowCalls.flatMap((c) => c.lights)).toEqual(['dwShadow.near', 'dwShadow.far']);
+    expect([phase.frame.passes, b.onDuringDraw, shadowPassGate.on, phase.frame.report().indoorSkipped]).toEqual([1, [1, 1, 1], true, 1]);
+  });
+
+  it('the switch decides: off draws the pass with no landscape in view, the debug override beats the page switch both ways, and nothing is asked while it is off', () => {
+    const cases: Array<[string, boolean, boolean | null, boolean]> = [
+      // name, page switch, debug override, whether the pass is skipped
+      ['page on', true, null, true],
+      ['page off', false, null, false],
+      ['debug off beats page on', true, false, false],
+      ['debug on beats page off', false, true, true],
+    ];
+    for (const [name, page, debug, skipped] of cases) {
+      const state = { backdrop: false, asked: 0 };
+      const r = stubRenderer();
+      const phase = phaseOf(page);
+      phase.frame.indoorSkipDebug = debug;
+      runFrame(phase, r, ctxFor(r, 1, { env: indoorEnv(state) }));
+      const inForce = debug ?? page;
+      expect([name, r.shadowCalls.length > 0, phase.frame.report().indoorSkip]).toEqual([name, !skipped, inForce]);
+      if (!inForce) expect([name, state.asked]).toEqual([name, 0]); // the costly question is not asked while the switch is off
+    }
+  });
+
+  it('the debug switch is registered as gfxDebug.set(shadowIndoorSkip) and reports through info().shadows.indoorSkip', () => {
+    const bag: Record<string, unknown> = {};
+    const host = { scene: new THREE.Scene(), camera: new THREE.PerspectiveCamera(), frameHook: null, frameShed: null };
+    const inst = installEnhancedGraphics({ sceneManager: host, controller: fixedController({ ...presetEffects('high') }), setShaderExtension: () => {}, debugBag: bag, features: [installShadows] });
+    const dbg = bag[GFX_DEBUG_TOOLS] as GfxDebugTools;
+    const rep = (): { indoorSkip: boolean; indoorSkipped: number } => dbg.info().shadows as never;
+    const page = rep().indoorSkip; // the page default (the edition decides; a test page is not DreamWeave)
+    expect(dbg.set(SHADOW_INDOOR_SKIP_DEBUG_SWITCH, !page)).toBe(true);
+    expect(rep().indoorSkip).toBe(!page);
+    expect(dbg.set(SHADOW_INDOOR_SKIP_DEBUG_SWITCH, page)).toBe(true);
+    expect([rep().indoorSkip, rep().indoorSkipped]).toEqual([page, 0]);
+    inst.uninstall();
+  });
+
+  it('the env is asked at most once per frame (the receiver step and the frame hook both ask the gate), and never when the gate is already off or the skip is off', () => {
+    const state = { backdrop: true, asked: 0 };
+    const f = new ShadowFrame({ indoorSkipPage: () => true });
+    const r = stubRenderer();
+    const c1 = ctxFor(r, 1, { env: indoorEnv(state) });
+    f.gate(c1); f.gate(c1); f.gate(c1);
+    expect(state.asked).toBe(1);
+    f.gate(ctxFor(r, 2, { env: indoorEnv(state) }));
+    expect(state.asked).toBe(2);
+    const gateOff: Array<[string, NonNullable<Parameters<typeof ctxFor>[2]>]> = [
+      ['sealed', { env: indoorEnv(state, { sealedInterior: () => true }) }],
+      ['night', { env: indoorEnv(state, {}, sun(-0.4)) }],
+      ['effect off', { env: indoorEnv(state), effects: { ...NO_EFFECTS, lights: true } }],
+      ['no sun', { env: indoorEnv(state, {}, null) }],
+    ];
+    for (const [name, over] of gateOff) {
+      const before = state.asked;
+      const g = new ShadowFrame({ indoorSkipPage: () => true });
+      g.gate(ctxFor(r, 1, over));
+      expect([name, state.asked - before, g.report().indoorSkipped]).toEqual([name, 0, 0]);
+    }
+    const off = new ShadowFrame({ indoorSkipPage: () => false });
+    const before = state.asked;
+    off.gate(ctxFor(r, 1, { env: indoorEnv(state) }));
+    expect(state.asked).toBe(before);
+  });
+
+  it('resume: the first frame back draws BOTH cascades fresh from that frame\'s camera, so no map from before the skip is read (no flicker); the far cadence then resumes', () => {
+    const state = { backdrop: true, asked: 0 };
+    const r = stubRenderer();
+    const phase = phaseOf();
+    const scene = worldScene();
+    const camera = new THREE.PerspectiveCamera(90, 1.8, 0.1, 4000);
+    const e = indoorEnv(state);
+    const frame = (n: number, x: number): { lights: string[]; on: number[] } => {
+      camera.position.set(x, 1.5, 0);
+      r.shadowCalls.length = 0;
+      const { onDuringDraw } = runFrame(phase, r, ctxFor(r, n, { env: e, scene, camera }));
+      return { lights: r.shadowCalls.flatMap((c) => c.lights), on: onDuringDraw };
+    };
+    expect(frame(1, 0).lights).toEqual(['dwShadow.near', 'dwShadow.far']);
+    expect(frame(2, 0).lights).toEqual(['dwShadow.near']); // cadence: the far map is held
+    const heldFar = phase.frame.cascades.far.stored.clone();
+    state.backdrop = false;
+    for (let n = 3; n <= 5; n++) expect(frame(n, 40 * n)).toEqual({ lights: [], on: [0, 0, 0] }); // skipped while the camera walks away
+    state.backdrop = true;
+    const back = frame(6, 200);
+    expect(back.lights).toEqual(['dwShadow.near', 'dwShadow.far']); // both, although the cadence alone would have held the far map
+    expect(back.on).toEqual([1, 1, 1]);
+    const c = phase.frame.cascades;
+    expect(c.far.stored.equals(heldFar)).toBe(false); // not the map from before the skip
+    expect(c.far.stored.equals(r.matrices['dwShadow.far'])).toBe(true);
+    expect(c.near.stored.equals(r.matrices['dwShadow.near'])).toBe(true);
+    expect(phase.frame.uniforms.dwShMat.value[1].equals(new THREE.Matrix4().multiplyMatrices(c.far.stored, camera.matrixWorld))).toBe(true);
+    expect(frame(7, 200).lights).toEqual(['dwShadow.near']); // cadence back to every SH_FAR_EVERY frames
+  });
+
+  it('the receiver step follows the skip: the retail light line while no landscape is in view, the direct share with it', () => {
+    const state = { backdrop: false, asked: 0 };
+    const f = new ShadowFrame({ indoorSkipPage: () => true });
+    const reg = createRetailShaderRegistry();
+    reg.add(createShadowsStep(f.uniforms, (ctx) => f.gate(ctx)));
+    reg.setCompiled(presetEffects('high'));
+    const r = stubRenderer();
+    const e = indoorEnv(state);
+    reg.updateScaffold(ctxFor(r, 1, { env: e }));
+    expect([reg.scaffold.dwRawLight.value, reg.scaffold.dwDirectOn.value]).toEqual([0, 0]);
+    state.backdrop = true;
+    reg.updateScaffold(ctxFor(r, 2, { env: e }));
+    expect([reg.scaffold.dwRawLight.value, reg.scaffold.dwDirectOn.value]).toEqual([1, 1]);
+  });
+
+  it('indoorShadowSkip is on only for the switch AND no landscape, and does not ask the env while the switch is off', () => {
+    let asked = 0;
+    const q = (v: boolean) => () => { asked++; return v; };
+    expect([indoorShadowSkip(true, q(false)), indoorShadowSkip(true, q(true)), asked]).toEqual([true, false, 2]);
+    expect([indoorShadowSkip(false, q(false)), asked]).toEqual([false, 2]);
+  });
+
+  describe('through the real backdrop gate (scene/IndoorView.ts backdropVisible), the env and the pass', () => {
+    const SHOP = 0x7d640105;
+    const doorway = (z: number): PortalPolygon => [new THREE.Vector3(-1, -1, z), new THREE.Vector3(1, -1, z), new THREE.Vector3(1, 2, z), new THREE.Vector3(-1, 2, z)];
+    const view = (over: Partial<IndoorViewContext> = {}): IndoorViewContext => ({ blockKey: 0x7d64, cells: new Set([0x105]), playerCellId: SHOP, cellAt: () => SHOP, outsidePortals: [doorway(-4)], ...over });
+    const sm = (indoorView: IndoorViewContext | null, camera: THREE.Camera | null): { indoorView: IndoorViewContext | null; camera: THREE.Camera | null } => ({ indoorView, camera });
+    const cam = (): THREE.PerspectiveCamera => { const c = new THREE.PerspectiveCamera(60, 1, 0.1, 1000); c.updateMatrixWorld(); return c; };
+    const sourceEnv = (m: ReturnType<typeof sm>): GfxWorldEnv => ({
+      ...env(), ...createGfxWorldEnv({
+        skybox: { directionalLight: sun(0.8), isSealedInterior: false }, setupModels: { loadSetupModel: () => null }, serverObjects: () => null, playerRoot: () => null, equipment: () => null,
+        indoorBackdrop: indoorBackdropSource(m),
+      }),
+    });
+
+    it('the source answers backdropVisible on the scene manager\'s own context and camera: a doorway ahead draws it, one behind does not, the near plane leaving the cell does, no portal data always does, no indoor view is null', () => {
+      const c = cam();
+      expect(indoorBackdropSource(sm(view(), c))()).toBe(true); // a doorway ahead of the camera
+      expect(indoorBackdropSource(sm(view({ outsidePortals: [doorway(4)] }), c))()).toBe(false); // behind it
+      let n = 0;
+      expect(indoorBackdropSource(sm(view({ outsidePortals: [doorway(4)], cellAt: () => (n++ === 0 ? SHOP : SHOP + 1) }), c))()).toBe(true); // the near plane cuts the wall
+      expect(indoorBackdropSource(sm(view({ outsidePortals: undefined }), c))()).toBe(true); // no portal data yet
+      expect(indoorBackdropSource(sm(null, c))()).toBeNull();
+      expect(indoorBackdropSource(sm(view(), null))()).toBeNull();
+    });
+
+    it('createGfxWorldEnv.outdoorSurfacesInView is false only for a frame whose indoor view draws no backdrop; NULL_ENV and an env with no source are always true', () => {
+      const c = cam();
+      expect(sourceEnv(sm(view({ outsidePortals: [doorway(4)] }), c)).outdoorSurfacesInView()).toBe(false);
+      expect(sourceEnv(sm(view(), c)).outdoorSurfacesInView()).toBe(true);
+      expect(sourceEnv(sm(null, c)).outdoorSurfacesInView()).toBe(true); // outdoors
+      expect(NULL_ENV.outdoorSurfacesInView()).toBe(true);
+      const bare = createGfxWorldEnv({ skybox: { directionalLight: null, isSealedInterior: false }, setupModels: { loadSetupModel: () => null }, serverObjects: () => null, playerRoot: () => null, equipment: () => null });
+      expect(bare.outdoorSurfacesInView()).toBe(true);
+    });
+
+    it('turning the camera from the doorway to the wall turns the pass off in the same frame, with the camera matrices brought current by the gate (no stale view)', () => {
+      const c = cam();
+      const m = sm(view(), c);
+      const e = sourceEnv(m);
+      const r = stubRenderer();
+      const phase = phaseOf();
+      const scene = worldScene();
+      runFrame(phase, r, ctxFor(r, 1, { env: e, scene, camera: c }));
+      expect(r.shadowCalls.length).toBe(2); // looking at the doorway: both cascades
+      c.rotation.y = Math.PI; // the doorway is now behind; NOT updateMatrixWorld-ed here
+      r.shadowCalls.length = 0;
+      runFrame(phase, r, ctxFor(r, 2, { env: e, scene, camera: c }));
+      expect([r.shadowCalls.length, phase.frame.report().indoorSkipped]).toEqual([0, 1]);
+      c.rotation.y = 0;
+      r.shadowCalls.length = 0;
+      runFrame(phase, r, ctxFor(r, 3, { env: e, scene, camera: c }));
+      expect(r.shadowCalls.flatMap((x) => x.lights)).toEqual(['dwShadow.near', 'dwShadow.far']); // back to the doorway: drawn at once
+    });
   });
 });

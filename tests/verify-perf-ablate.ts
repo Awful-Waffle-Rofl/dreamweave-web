@@ -47,7 +47,7 @@ describe('catalog', () => {
       'objects.anim', 'objects.anim.remote', 'objects.hidden', 'buildings.hidden', 'scenery.hidden', 'terrain.hidden', 'particles.hidden', 'sky.hidden', 'hud.hidden', 'shadows.off', 'render.null',
       'objects.cullcasters-off', 'doorway.flood', 'doorway.query', 'doorway.doorclose', 'doorway.planes', 'terrain.cull', 'terrain.overlayarray', 'draw.opaquesort', 'indoor.backdropclip',
       'lights.weapons.off', 'lights.setup.off', 'lights.all.off', 'shadows+lights.off', 'creature.walk.off', 'creature.offscreen.off', 'objects.unreached.cull.off',
-      'lod.fast.off', 'anim.lod.off', 'cutout.batch.off', 'indoor.backdrop.skipempty.off', 'indoor.backdrop.backportals.off',
+      'lod.fast.off', 'anim.lod.off', 'cutout.batch.off', 'indoor.backdrop.skipempty.off', 'indoor.backdrop.backportals.off', INDOOR_SKIP_ROW,
     ]));
     expect(new Set(ABLATION_NAMES).size).toBe(ABLATION_NAMES.length);
     for (const a of ABLATIONS) {
@@ -65,7 +65,9 @@ describe('catalog', () => {
 
 /** The page a perf-ablate session opens for a row: the doorway rules are ON by default (the fake too), and Ablation.baseParams holds the ones the row is not measuring OFF; the generic loops below start every world that way, as the night run does. */
 const rowWorld = (name: string, spec: WorldSpec = FULL_WORLD): ReturnType<typeof createFakeWorld> => createFakeWorld({ ...pageFlagsFor(ablationBaseParams([name])), ...spec });
-const forAblation = (a: { name: string }, spec: WorldSpec): ReturnType<typeof createFakeWorld> => createFakeWorld({ ...spec, ...pageFlagsFor(ablationBaseParams([a.name])) });
+/** shadows.indoorskip.off measures an indoor pose with a shadow pass the skip can hold off (the fake's `indoorShadowSkip`); every other row's world is as given. */
+const INDOOR_SKIP_ROW = 'shadows.indoorskip.off';
+const forAblation = (a: { name: string }, spec: WorldSpec): ReturnType<typeof createFakeWorld> => createFakeWorld({ ...spec, ...(a.name === INDOOR_SKIP_ROW ? { shadows: true, indoorShadowSkip: true } : {}), ...pageFlagsFor(ablationBaseParams([a.name])) });
 
 describe('apply then revert', () => {
   for (const a of ABLATIONS) {
@@ -2502,7 +2504,7 @@ describe('Classic (frameHook null) world (F11)', () => {
     expect(diffFingerprints(before, await fp(w))).toEqual([]);
   });
   // The ablations whose control needs the shadow pass have their own Classic cases above.
-  for (const a of ABLATIONS.filter((x) => x.name !== 'shadows.off' && x.name !== 'objects.cullcasters-off' && x.name !== 'shadows+lights.off' && !SHADOW_ROW_NAMES.includes(x.name))) {
+  for (const a of ABLATIONS.filter((x) => x.name !== 'shadows.off' && x.name !== 'objects.cullcasters-off' && x.name !== 'shadows+lights.off' && x.name !== INDOOR_SKIP_ROW && !SHADOW_ROW_NAMES.includes(x.name))) {
     it(`${a.name}: apply/revert restores the fingerprint and the control passes without a gfx hook`, async () => {
       const w = forAblation(a, { ...FULL_WORLD, classic: true });
       const before = await fp(w);
@@ -2723,6 +2725,93 @@ describe('objects.hidden holds against the game\'s per-frame visibility pass (fi
     await expect(runSchedule(w.page, buildSchedule(['objects.hidden'], 3), [ablationByName('objects.hidden')], RUN)).rejects.toThrow(/applyVisibility is missing/);
     expect(Object.keys(w.page.win.__perfAbl ?? {})).toEqual([]);
     expect(servers(w).filter((o) => !o.hiddenByGame).every((o) => o.mesh.visible)).toBe(true); // the roots the apply hid before it threw are shown again
+  });
+});
+
+describe('shadows.indoorskip.off (perf/indoor-shadow-skip)', () => {
+  const a = ablationByName(INDOOR_SKIP_ROW);
+  const world = (spec: Partial<WorldSpec> = {}): ReturnType<typeof createFakeWorld> => createFakeWorld({ ...FULL_WORLD, shadows: true, indoorShadowSkip: true, ...spec });
+  const observe = async (w: ReturnType<typeof createFakeWorld>): Promise<number> => (await w.page.evaluate(a.control.observe)) as number;
+  const report = (w: ReturnType<typeof createFakeWorld>): { indoorSkip: boolean; indoorSkipped: number } => w.page.win.__ac.gfxDebug.info().shadows;
+
+  it('adds work, needs no page parameter, and sits before the shadow rows (they stay the tail of the catalog)', () => {
+    expect(a.addsWork).toBe(true);
+    expect(a.baseParams).toBeUndefined();
+    expect(ablationAddsWork(INDOOR_SKIP_ROW)).toBe(true);
+    expect(ABLATION_NAMES.indexOf(INDOOR_SKIP_ROW)).toBeLessThan(ABLATION_NAMES.length - SHADOW_ROW_NAMES.length);
+  });
+
+  it('the control reads 1 skipped frame per frame on, 0 off, and the sun pass draws only while the skip is off (the draws are the pass, not a flag)', async () => {
+    const w = world();
+    const casters = (): number => w.drawsByPrefix('held_caster_', 3);
+    expect(await observe(w)).toBe(1);
+    expect(casters()).toBe(0); // skipped: nothing drew a shadow caster
+    expect(report(w).indoorSkip).toBe(true);
+    await w.page.evaluate(a.apply);
+    expect(report(w).indoorSkip).toBe(false);
+    expect(await observe(w)).toBe(0);
+    expect(casters()).toBeGreaterThan(0); // the pass is back
+    const reverted = (await w.page.evaluate(a.revert)) as { restored: boolean };
+    expect(reverted.restored).toBe(true);
+    expect(report(w).indoorSkip).toBe(true);
+    expect(await observe(w)).toBe(1);
+  });
+
+  it('a switch that was already off goes back off (revert restores what apply found, not "on")', async () => {
+    const w = world();
+    w.page.win.__ac.gfxDebug.set('shadowIndoorSkip', false);
+    await w.page.evaluate(a.apply);
+    const reverted = (await w.page.evaluate(a.revert)) as { restored: boolean };
+    expect(reverted.restored).toBe(true);
+    expect(report(w).indoorSkip).toBe(false);
+  });
+
+  it('apply and revert change the scene fingerprint (the switch is in it) and restore it; a second apply keeps the first record', async () => {
+    const w = world();
+    const before = await fp(w);
+    await w.page.evaluate(a.apply);
+    await w.page.evaluate(a.apply);
+    expect(diffFingerprints(before, await fp(w))).toEqual(['handle gfxDebug.shadowIndoorSkip: true -> false']);
+    await w.page.evaluate(a.revert);
+    expect(diffFingerprints(before, await fp(w))).toEqual([]);
+  });
+
+  it('a pose the skip never fires at (outdoors, a dungeon, a doorway in view) reads 0 in base and the row is refused as vacuous', async () => {
+    const w = world({ indoorShadowSkip: false });
+    const base = await observe(w);
+    await w.page.evaluate(a.apply);
+    const abl = await observe(w);
+    expect([base, abl]).toEqual([0, 0]);
+    const j = judgeControl(a.control.expect, [base], [abl]);
+    expect(j.ok).toBe(false);
+    expect(j.reason).toMatch(/vacuous/);
+  });
+
+  it('a page without the report or the switch refuses at apply, naming the missing handle, and records nothing', async () => {
+    const noReport = createFakeWorld({ ...FULL_WORLD }); // a gfxDebug with lights only: no shadows report
+    await expect(noReport.page.evaluate(a.apply)).rejects.toThrow(/info\(\)\.shadows\.indoorSkip is missing/);
+    expect(Object.keys(noReport.page.win.__perfAbl ?? {})).toEqual([]);
+    const w = world();
+    w.page.win.__ac.gfxDebug.set = () => false; // not a known switch
+    await expect(w.page.evaluate(a.apply)).rejects.toThrow(/not a known switch/);
+    expect(Object.keys(w.page.win.__perfAbl ?? {})).toEqual([]);
+    const classic = createFakeWorld({ ...FULL_WORLD, classic: true }); delete classic.page.win.__ac.gfxDebug;
+    await expect(classic.page.evaluate(a.apply)).rejects.toThrow(/__ac\.gfxDebug is missing/);
+  });
+
+  it('a Classic page (no gfx hook, so no pass and no skip) reads 0 in base: refused as vacuous, never a pass', async () => {
+    const w = world({ classic: true });
+    const base = await observe(w);
+    await w.page.evaluate(a.apply);
+    expect(judgeControl(a.control.expect, [base], [await observe(w)]).vacuous).toBe(true);
+  });
+
+  it('through analyze: not refused, the control base carries the 1 and the ablated arm 0', async () => {
+    const { records, ablations } = await record({ ...FULL_WORLD, shadows: true, indoorShadowSkip: true }, [INDOOR_SKIP_ROW, 'hud.hidden']);
+    const r = analyze(records, ablations, { cycles: CYCLES, seed: 5 }).ablations[INDOOR_SKIP_ROW];
+    expect(r.refused, r.reason).toBe(false);
+    expect(Math.min(...r.control.base)).toBe(1);
+    expect(Math.max(...r.control.ablated)).toBe(0);
   });
 });
 

@@ -33,6 +33,7 @@ import {
 } from './cascade.js';
 import { blendAim, sunAimFor } from './sunAim.js';
 import { callNearCasterHook, cullHiddenCasters, publishNearCaster, shadowPassGate } from './live.js';
+import { indoorShadowSkip, shadowIndoorSkipOn } from './indoorSkip.js';
 import { enableProxyLayer, proxyLayerInUse } from '../../perf/objectBatch/proxyLayer.js';
 
 const SUN_KEY_HYSTERESIS_RAD = (SH_SUN_KEY_HYSTERESIS_DEG * Math.PI) / 180;
@@ -65,6 +66,10 @@ export interface CascadeReport { size: number; calls: number; triangles: number;
 
 export interface ShadowReport {
   active: boolean;
+  /** The indoor skip (indoorSkip.ts) is in force: the switch, page default or the debug override. */
+  indoorSkip: boolean;
+  /** Frames the indoor skip held the pass off (the gate would otherwise have been on), since the page loaded. */
+  indoorSkipped: number;
   strength: number;
   allocated: boolean;
   near: CascadeReport;
@@ -140,6 +145,8 @@ export interface ShadowFrameOptions {
   now?: () => number;
   sizes?: { near: number; far: number };
   farEvery?: number;
+  /** The page switch for the indoor skip (indoorSkip.ts; tests inject). Default: the page's `?shadowindoorskip=` / edition default. */
+  indoorSkipPage?: () => boolean;
 }
 
 export class ShadowFrame {
@@ -161,6 +168,11 @@ export class ShadowFrame {
   sunKeyChanges = 0;
   /** The `sunAim` debug switch: false keeps retail's direction for the cascades, the strength and the world draw. */
   aimEnabled = true;
+  /** The `shadowIndoorSkip` debug switch (null: the page switch decides). */
+  indoorSkipDebug: boolean | null = null;
+  /** Frames the indoor skip turned an otherwise live gate off. */
+  indoorSkipped = 0;
+  private readonly indoorSkipPage: () => boolean;
   private readonly clearColor = new THREE.Color();
   private readonly now: () => number;
   private readonly farEvery: number;
@@ -196,6 +208,7 @@ export class ShadowFrame {
     this.far = new Cascade(sizes.far, 'far');
     this.now = opts.now ?? (() => performance.now());
     this.farEvery = Math.max(1, Math.floor(opts.farEvery ?? SH_FAR_EVERY));
+    this.indoorSkipPage = opts.indoorSkipPage ?? shadowIndoorSkipOn;
     this.uniforms = {
       dwShOn: { value: 0 },
       dwShStrength: { value: 0 },
@@ -247,9 +260,21 @@ export class ShadowFrame {
     this.aimOn = aimW > 0;
     const persp = (ctx.camera as THREE.PerspectiveCamera).isPerspectiveCamera === true;
     this.strength = strength;
-    this.gateOn = persp && shadowsActive(ctx.effects.shadows, ctx.env.sealedInterior(), strength);
+    let on = persp && shadowsActive(ctx.effects.shadows, ctx.env.sealedInterior(), strength);
+    // An indoor frame with no landscape in it has no receiver (indoorSkip.ts): the same state as the gate off, so the maps are not drawn and the receiver reads off.
+    if (on && indoorShadowSkip(this.indoorSkipEnabled, () => this.outdoorInView(ctx))) { on = false; this.indoorSkipped++; }
+    this.gateOn = on;
     shadowPassGate.on = this.gateOn;
     return this.gateOn;
+  }
+
+  /** Whether the indoor skip is in force (the debug override, else the page switch). */
+  get indoorSkipEnabled(): boolean { return this.indoorSkipDebug ?? this.indoorSkipPage(); }
+
+  /** env.outdoorSurfacesInView reads the camera's matrices: bring them current first (the pass does the same once the gate is on). */
+  private outdoorInView(ctx: GfxFrameContext): boolean {
+    (ctx.camera as THREE.PerspectiveCamera).updateMatrixWorld();
+    return ctx.env.outdoorSurfacesInView();
   }
 
   /**
@@ -437,7 +462,7 @@ export class ShadowFrame {
 
   /** `gfxDebug.info().shadows`. */
   report(): ShadowReport {
-    return { active: this.gateOn, strength: this.strength, allocated: this.allocated, near: { ...this.near.report }, far: { ...this.far.report } };
+    return { active: this.gateOn, indoorSkip: this.indoorSkipEnabled, indoorSkipped: this.indoorSkipped, strength: this.strength, allocated: this.allocated, near: { ...this.near.report }, far: { ...this.far.report } };
   }
 
   /** Tests: the private lights and their stored matrices. */
