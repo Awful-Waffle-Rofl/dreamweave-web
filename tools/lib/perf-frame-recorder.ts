@@ -42,8 +42,8 @@
  * does the world render's scene walk (projectObject, sort) between the shadow pass and the first main draw; other hooks' `before` passes that draw between them (the water mirror) also land in it.
  * Only installed when the extension has queryCounterEXT and TIMESTAMP_EXT reports counter bits; `context.gpuSplitTimer` says whether it did and `context.gpuSplitWhy` names the first missing piece (no-extension, no-queryCounterEXT, no-TIMESTAMP_EXT, counter-bits-N, probe-threw, or ok). Costs 5 to 8 stamps and one wrapper on renderBufferDirect.
  *
- * `window.__perfRec.gpuOff = true` (set from the page at any time) makes sceneManager.render skip the TIME_ELAPSED query from the next frame on, so a tool can compare frame intervals with the timer on and off
- * inside one session (tools/combat-recon.ts); frames recorded while it is set carry no `gpuMs`.
+ * `window.__perfRec.gpuOff = true` (set from the page at any time) makes sceneManager.render bypass the whole GPU-timer wrapper from the next frame on: no TIME_ELAPSED query and no split stamps, so frames
+ * recorded while it is set carry neither `gpuMs` nor `gpuSplit`. A tool can compare frame intervals with the timer on and off inside one session (tools/combat-recon.ts).
  *
  * Flush options (a discriminator for the GPU timer, off by default): `installFrameRecorderTask({ flushAtBegin: true })` calls gl.flush() right after the whole-frame query begins, and
  * `{ flushAfterShadow: true }` calls it after every real shadowMap.render call (so after the last one of the frame). Both are recorded in `context.flushAtBegin` / `flushAfterShadow`.

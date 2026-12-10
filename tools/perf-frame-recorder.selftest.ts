@@ -332,6 +332,19 @@ eq('GPU timer present and landed: frames carry gpuMs in ms (ns / 1e6), never 0; 
   eq('flushAfterShadow works without timestamp support (the wrapper does not need the stamps), and no split is recorded', [noTs.calls.filter((c) => c === 'flush').length, noTs.ctx.gpuSplitTimer], [2, false]);
   const both = run3({ flushAtBegin: true, flushAfterShadow: true }, true);
   eq('both options: 2 flushes per frame', both.calls.filter((c) => c === 'flush').length, 4);
+  // gpuOff (set from the page): the sm.render wrapper is bypassed, so no query and no split stamps are issued and the frame carries neither gpuMs nor gpuSplit; clearing it resumes both.
+  const wOff = mk({ gl: (ts) => fakeGl({ gpuNs: Array.from({ length: 400 }, () => 7e6), ts }) });
+  const callsLen = (): number => wOff.gl.calls.length;
+  const frames = (n: number): number => { const c0 = callsLen(); for (let i = 0; i < n; i++) { wOff.frame(); wOff.tick(10); } return callsLen() - c0; };
+  const onCalls = frames(2);
+  wOff.run('window.__perfRec.gpuOff = true');
+  const offCalls = frames(3);
+  wOff.run('window.__perfRec.gpuOff = false');
+  const resumedCalls = frames(2);
+  eq('gpuOff: GL calls are issued with the timer on, none while it is set (query and split stamps skipped), and they resume when cleared', [onCalls > 0, offCalls, resumedCalls > 0], [true, 0, true]);
+  const offFrames = (wOff.run(readFrameRecorderTask()) as FrameRecording).frames;
+  const has = offFrames.map((f) => typeof f.cost.gpuMs === 'number' || 'gpuSplit' in f);
+  eq('gpuOff: the 3 frames recorded while set carry neither gpuMs nor gpuSplit; the frames before and after do', has, [true, true, false, false, false, true, true]);
 }
 }
 if (fail) { console.error(`${fail} check(s) failed`); process.exit(1); }

@@ -11,9 +11,13 @@
  *
  * Needs the live stack (perf-lab convention, see CLAUDE.md). Selftest of the page-side scripts' syntax: npx tsx tools/combat-recon.selftest.ts
  *
- * It runs under `runLive` like perf-ablate (live-stack lock, preflight, the scenario's own goto, the combat gate's probe at the end of every arm) and writes a directory of raw
- * JSON (frames.json, census-draw.json, census-matrix.json, trace.json, host-cpu.txt, session.json); the analysis is done offline from those files.
- * Exit codes: 0 ok, 3 the teleport never landed or a pin did not hold, 10 preflight skip (the perf-lab convention), 1 an unexpected failure.
+ * It runs under `runLive` like perf-ablate (live-stack lock, preflight, the scenario's own goto, the combat gate's probe, logged at 5 points: start, after-base, after-trace, after-ab, end) and writes a directory of raw
+ * JSON (frames.json, census-draw.json, census-matrix.json, trace.json, session.json); the analysis is done offline from those files.
+ * A combat scenario is JUDGED: every probe after the start must read at least COMBAT_MIN_ENGAGED creatures within COMBAT_ENGAGE_M of the character, else the files are still written (session.json
+ * carries `combat: { ok, reasons }`) and the exit code is 3, so a standing crowd is never mistaken for a fight.
+ * CAVEAT, matrix census: while it is installed Object3D.prototype.updateMatrixWorld is wrapped, which defeats HiddenSubtreeMatrixSkip (the skip tests that the method is the unwrapped base), so
+ * hidden top-level roots are walked too. census-matrix.json says so (`skipDefeated: true`, `hiddenRootVisits` per walk, `hiddenRoots`); drop the hidden roots' visits (`roots[i].vis === false`) before reading visits per frame.
+ * Exit codes: 0 ok, 3 the teleport never landed, a pin did not hold or the fight was not a fight, 10 preflight skip (the perf-lab convention), 64 usage, 1 an unexpected failure.
  */
 import { createWriteStream, mkdirSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -24,7 +28,8 @@ import { ablateGameUrl, defaultDeps } from './perf-ablate.ts';
 import { installFrameRecorderTask, readFrameRecorderTask } from './lib/perf-frame-recorder.ts';
 import { gotoFailureText, needsLocalOnly, type PerfPage, type PerfScenario } from './lib/perf-scenario.ts';
 import { CrowdSpawnError, CrowdTargetError, assertLocalCrowdTarget, scenarioOrigin } from './lib/crowd-spawn.ts';
-import { COMBAT_ENGAGE_M, probeCombat } from './lib/combat-gate.ts';
+import { COMBAT_ENGAGE_M, COMBAT_MIN_ENGAGED, probeCombat } from './lib/combat-gate.ts';
+import { idleOverrideProblem } from './lib/perf-preflight.ts';
 import { formatRenderer, readRenderer } from './lib/perf-renderer.ts';
 import type { Browser, CDPSession } from 'playwright';
 
@@ -132,17 +137,17 @@ const matrixCensusJs = (frames: number): string => `(async () => {
   const rootIdx = new Map(); scene.children.forEach((c, i) => rootIdx.set(c, i));
   const roots = scene.children.map((c, i) => { let desc = 0; c.traverse(() => { desc++; }); return { i, n: c.name || '', t: c.type, cn: c.constructor && c.constructor.name, ch: c.children.length, desc, vis: c.visible, auto: c.matrixAutoUpdate, wauto: c.matrixWorldAutoUpdate, ud: Object.keys(c.userData || {}).slice(0, 8) }; });
   let sceneTotal = 0; scene.traverse(() => { sceneTotal++; });
-  const orig = proto.updateMatrixWorld; const walks = []; let walk = null; let depth = 0; let curRoot = -1; let frameNo = 0; let rdepth = 0;
+  const orig = proto.updateMatrixWorld; const walks = []; let walk = null; let depth = 0; let curRoot = -1; let curHidden = false; let frameNo = 0; let rdepth = 0;
   const tmp = new Float64Array(16); const samples = []; let f0 = 1e9;
-  const sceneOwn = Object.prototype.hasOwnProperty.call(scene, 'updateMatrixWorld'); const sceneFn = scene.updateMatrixWorld;
+  const sceneOwn = Object.prototype.hasOwnProperty.call(scene, 'updateMatrixWorld');
   const rr = sm.renderer; const rOwn = Object.prototype.hasOwnProperty.call(rr, 'render'); const rFn = rr.render;
   rr.render = function () { rdepth++; try { return rFn.apply(this, arguments); } finally { rdepth--; } };
   const fp = ac.framePhases; const bOwn = Object.prototype.hasOwnProperty.call(fp, 'begin'); const bFn = fp.begin;
   fp.begin = function () { frameNo++; return bFn.apply(this, arguments); };
   proto.updateMatrixWorld = function (force) {
     depth++;
-    if (depth === 1) { walk = { f: frameNo, scene: this === scene, name: this === scene ? 'scene' : (this.name || this.type || '?'), inRender: rdepth > 0, t0: performance.now(), v: 0, rc: 0, comp: 0, ch: 0, big: 0, nan: 0, byRoot: {} }; walks.push(walk); }
-    else if (depth === 2 && walk.scene) { const x = rootIdx.get(this); curRoot = x === undefined ? -2 : x; }
+    if (depth === 1) { curHidden = false; walk = { f: frameNo, scene: this === scene, name: this === scene ? 'scene' : (this.name || this.type || '?'), inRender: rdepth > 0, t0: performance.now(), v: 0, rc: 0, comp: 0, ch: 0, big: 0, nan: 0, hiddenRootVisits: 0, byRoot: {} }; walks.push(walk); }
+    else if (depth === 2 && walk.scene) { const x = rootIdx.get(this); curRoot = x === undefined ? -2 : x; curHidden = this.visible === false; }
     const w = walk;
     const need = this.matrixWorldNeedsUpdate; const auto = this.matrixAutoUpdate; const e = this.matrixWorld.elements;
     for (let i = 0; i < 16; i++) tmp[i] = e[i];
@@ -152,7 +157,7 @@ const matrixCensusJs = (frames: number): string => `(async () => {
       if (ch && samples.length < 80 && depth <= 2 && (frameNo - f0) === 2) samples.push({ n: this.name || this.type, p: this.parent && (this.parent.name || this.parent.type), maxd, need, auto, force: force === true, depth, par: this.parent ? this.parent.matrixWorldNeedsUpdate : null });
       const key = depth === 1 ? -9 : (walk.scene ? curRoot : -4);
       const b = w.byRoot[key] || (w.byRoot[key] = [0, 0, 0, 0, 0, 0]);
-      b[0]++; w.v++; if (need || force === true) { b[1]++; w.rc++; } if (auto) { b[2]++; w.comp++; } if (ch) { b[3]++; w.ch++; } if (big) { b[4]++; w.big = (w.big || 0) + 1; } if (nan) { b[5]++; w.nan = (w.nan || 0) + 1; }
+      b[0]++; w.v++; if (depth > 1 && walk.scene && curHidden) w.hiddenRootVisits++; if (need || force === true) { b[1]++; w.rc++; } if (auto) { b[2]++; w.comp++; } if (ch) { b[3]++; w.ch++; } if (big) { b[4]++; w.big = (w.big || 0) + 1; } if (nan) { b[5]++; w.nan = (w.nan || 0) + 1; }
       if (depth === 1) w.ms = performance.now() - w.t0;
       depth--;
     }
@@ -165,11 +170,20 @@ const matrixCensusJs = (frames: number): string => `(async () => {
     if (bOwn) fp.begin = bFn; else delete fp.begin;
     if (rOwn) rr.render = rFn; else delete rr.render;
   }
-  return { walks, roots, samples, sceneTotal, frames: frameNo, isolated: !!window.crossOriginIsolated, sceneOwnUMW: sceneOwn };
+  return { skipDefeated: true, note: 'the census wraps Object3D.prototype.updateMatrixWorld, which defeats HiddenSubtreeMatrixSkip: hidden top-level roots (roots[i].vis === false) are walked here and are not in a normal run; subtract hiddenRootVisits or drop those roots from byRoot', hiddenRoots: roots.filter((r) => r.vis === false).map((r) => r.i), walks, roots, samples, sceneTotal, frames: frameNo, isolated: !!window.crossOriginIsolated, sceneOwnUMW: sceneOwn };
 })()`;
 
 /** The page-side scripts, for the syntax check in tools/combat-recon.selftest.ts (new vm.Script over each). */
 export const pageScripts = (): Record<string, string> => ({ logger: INSTALL_LOGGER_JS, sync: SYNC_MARK_JS, readAll: readAll(), draw: drawCensusJs(3), matrix: matrixCensusJs(3) });
+
+/** The fight verdict over the session's probes: every probe after 'start' must have at least COMBAT_MIN_ENGAGED members within COMBAT_ENGAGE_M (the probes were read with that range). Pure. */
+export function judgeProbes(probes: ReadonlyArray<{ tag?: string; engaged?: number; members?: number }>, minEngaged: number = COMBAT_MIN_ENGAGED): { ok: boolean; reasons: string[] } {
+  const later = probes.filter((p) => p.tag !== 'start');
+  const reasons: string[] = [];
+  if (later.length === 0) reasons.push('no probe after the start');
+  for (const p of later) if ((p.engaged ?? 0) < minEngaged) reasons.push(`probe ${p.tag}: ${p.engaged ?? 0} creature(s) within ${COMBAT_ENGAGE_M} m of the character (need ${minEngaged}); members ${p.members ?? 0}`);
+  return { ok: reasons.length === 0, reasons };
+}
 
 async function collectTrace(bs: CDPSession, file: string): Promise<{ bytes: number }> {
   const done = new Promise<{ stream?: string }>((res) => (bs as unknown as { once(e: string, f: (x: { stream?: string }) => void): void }).once('Tracing.tracingComplete', res));
@@ -196,6 +210,7 @@ async function main(): Promise<number> {
   mkdirSync(out, { recursive: true });
   const baseSecs = num('--base-secs', 20), traceSecs = num('--trace-secs', 25), abCycles = num('--ab-cycles', 4), abSecs = num('--ab-secs', 8), censusFrames = num('--census-frames', 20);
   const attended = argv.includes('--attended');
+  if (!attended) { const bad = idleOverrideProblem(); if (bad) { console.error(`[combat-recon] ${bad}`); return 64; } }
   const gpuOffAll = argv.includes('--gpu-off-all'); // the frame recorder's GPU timer off for the whole session (a second run of the interleaved A/B)
   const burnCycles = num('--burn-cycles', 0), burnProcs = num('--burn-procs', 12), burnSecs = num('--burn-secs', 8); // CPU contention A/B: idle arm, then an arm with N busy node processes
   const traceFirst = !argv.includes('--no-trace');
@@ -210,7 +225,7 @@ async function main(): Promise<number> {
     if (needsLocalOnly(s)) assertLocalCrowdTarget(url);
     let browser: Browser | null = null; let page: PerfPage | null = null;
     try {
-      const w = await enterWorld({ url, role: 'perf', cb: 'combat-recon', needsStaff: true, timing: true, viewport: { width: 1568, height: 775 }, ...sessionArgs() });
+      const w = await enterWorld({ url, role: 'perf', needsStaff: true, timing: true, viewport: { width: 1568, height: 775 }, ...sessionArgs() });
       browser = w.browser; closeOwnPageWithBrowser(w.browser, w.page);
       const pg = w.page; page = { evaluate: (js: string) => pg.evaluate(js), waitForTimeout: (ms: number) => pg.waitForTimeout(ms) };
       const rendererRec = await readRenderer(page);
@@ -224,7 +239,7 @@ async function main(): Promise<number> {
       log(`[combat-recon] crowd ${crowd0 ? crowd0.members.length : 0} members${crowd0?.planned !== undefined ? ` of ${crowd0.planned} planned` : ''}`);
       const probe = async (tag: string): Promise<unknown> => {
         const snap = deps.crowdSnapshot ? await deps.crowdSnapshot(page as PerfPage, s) : null;
-        const p = combat ? probeCombat(snap, { wx: scenarioOrigin(s).wx, wz: scenarioOrigin(s).wz }) : { members: snap?.members.length ?? 0 };
+        const p = combat ? probeCombat(snap, { wx: scenarioOrigin(s).wx, wz: scenarioOrigin(s).wz }, COMBAT_ENGAGE_M) : { members: snap?.members.length ?? 0 };
         log(`[combat-recon] probe ${tag}: ${JSON.stringify(p)}`); return { tag, at: new Date().toISOString(), ...(p as object) };
       };
       await page.evaluate(installFrameRecorderTask());
@@ -246,12 +261,19 @@ async function main(): Promise<number> {
       let syncT = 0; let syncWall = 0;
       if (traceFirst && traceSecs > 0) {
         const bs = await (browser as Browser).newBrowserCDPSession();
-        await (bs as unknown as { send(m: string, p?: unknown): Promise<unknown> }).send('Tracing.start', { transferMode: 'ReturnAsStream', streamFormat: 'json', traceConfig: { recordMode: 'recordAsMuchAsPossible', includedCategories: TRACE_CATEGORIES } });
-        syncT = (await page.evaluate(SYNC_MARK_JS)) as number; syncWall = Date.now();
-        await arm(`trace-${gtag}`, traceSecs, { gpuOff: gpuOffAll });
-        const tr = await collectTrace(bs, join(out, 'trace.json'));
-        log(`[combat-recon] trace written (${(tr.bytes / 1e6).toFixed(1)} MB)`);
-        await (bs as unknown as { detach(): Promise<void> }).detach().catch(() => undefined);
+        const bsx = bs as unknown as { send(m: string, p?: unknown): Promise<unknown>; detach(): Promise<void> };
+        await bsx.send('Tracing.start', { transferMode: 'ReturnAsStream', streamFormat: 'json', traceConfig: { recordMode: 'recordAsMuchAsPossible', includedCategories: TRACE_CATEGORIES } });
+        let ended = false;
+        try {
+          syncT = (await page.evaluate(SYNC_MARK_JS)) as number; syncWall = Date.now();
+          await arm(`trace-${gtag}`, traceSecs, { gpuOff: gpuOffAll });
+          ended = true;
+          const tr = await collectTrace(bs, join(out, 'trace.json'));
+          log(`[combat-recon] trace written (${(tr.bytes / 1e6).toFixed(1)} MB)`);
+        } finally {
+          if (!ended) await bsx.send('Tracing.end').catch(() => undefined);
+          await bsx.detach().catch(() => undefined);
+        }
         probes.push(await probe('after-trace'));
       }
       // 3. GPU timer A/B, interleaved: off, on, off, on ... (skipped when the whole session has the timer off)
@@ -282,7 +304,9 @@ async function main(): Promise<number> {
       writeFileSync(join(out, 'census-matrix.json'), JSON.stringify(mc) + '\n');
       log('[combat-recon] matrix census written');
       probes.push(await probe('end'));
-      writeFileSync(join(out, 'session.json'), JSON.stringify({ label, scenario: s.name, at: new Date().toISOString(), renderer: rendererRec, preflight: pre, options: { baseSecs, traceSecs, abCycles, abSecs, censusFrames, gpuOffAll, burnCycles, burnProcs, burnSecs }, traceSync: { pageT: syncT, wall: syncWall }, phases: phaseLog, probes, categories: TRACE_CATEGORIES }, null, 1) + '\n');
+      const verdict = combat ? judgeProbes(probes as Array<{ tag?: string; engaged?: number; members?: number }>) : { ok: true, reasons: [] as string[] };
+      writeFileSync(join(out, 'session.json'), JSON.stringify({ label, combat: { judged: combat, ...verdict }, scenario: s.name, at: new Date().toISOString(), renderer: rendererRec, preflight: pre, options: { baseSecs, traceSecs, abCycles, abSecs, censusFrames, gpuOffAll, burnCycles, burnProcs, burnSecs }, traceSync: { pageT: syncT, wall: syncWall }, phases: phaseLog, probes, categories: TRACE_CATEGORIES }, null, 1) + '\n');
+      if (!verdict.ok) { for (const r of verdict.reasons) log(`[combat-recon] NOT A FIGHT: ${r}`); return 3; }
       return 0;
     } catch (e) {
       if (e instanceof CrowdTargetError) { log(`[combat-recon] refused: ${e.message}`); return 3; }
