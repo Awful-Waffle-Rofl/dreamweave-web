@@ -329,13 +329,14 @@ describe('an off-screen creature steps at the capped rate, with the skipped time
   });
 
   it('the pose on the frame it wakes: the part transforms, the world matrices and the body are the every-frame creature\'s, before anything draws', () => {
-    // 17 frames: not on a step edge at any rate here, so the wake frame owes a partial interval
+    // 16 frames then the wake frame = 17: on no step edge at any rate here (and not on a whole 0.1 s the animation could flip a frame on by float
+    // rounding), so the wake frame owes a partial interval
     setOffscreenAnimHzOverride(0);
     const ref = rig({ walk: true });
     start(ref, 'away');
     ref.som.handleMovementEvent(moveEvent(GUID, WALK) as never);
     ref.mm.update(0); // (the event applied; nothing stepped)
-    for (let i = 0; i < 17; i++) ref.frame();
+    for (let i = 0; i < 16; i++) ref.frame();
     ref.look('it'); ref.frame();
     ref.obj.mesh!.updateMatrixWorld(true);
     for (const hz of [30, 10, 5]) {
@@ -344,7 +345,7 @@ describe('an off-screen creature steps at the capped rate, with the skipped time
       start(r, 'away');
       r.som.handleMovementEvent(moveEvent(GUID, WALK) as never);
       r.mm.update(0);
-      for (let i = 0; i < 17; i++) r.frame();
+      for (let i = 0; i < 16; i++) r.frame();
       const before = r.ent.group.children.map((c) => c.position.clone());
       r.look('it'); r.frame(); // decide wakes it; onWake takes the owed step, then the subtree refresh
       expect(isOffscreenSuppressed(r.obj.mesh!)).toBe(false);
@@ -490,6 +491,22 @@ describe('what is never throttled', () => {
     expect(r.updates.length).toBe(0);
     r.look('it'); r.frame();
     expect(r.updates.length).toBe(0);
+  });
+
+  it('time owed when the creature drops out of the 96 m gate is not stepped by a wake (it would run an inactive creature)', () => {
+    setOffscreenAnimHzOverride(5);
+    const r = rig();
+    r.som.activityGate = true;
+    let away = 0;
+    r.som.localPlayerPosition = () => ({ x: r.obj.worldX + away, z: r.obj.worldZ, y: r.obj.worldY, radius: 0.45, height: 1.8 });
+    start(r, 'away');
+    for (let i = 0; i < 7; i++) r.frame(); // owes 7 frames: 12 are needed for a step
+    expect(r.obj.animThrottle!.acc).toBeGreaterThan(0);
+    away = 200; // the player is now far away: the creature is gated
+    const flushes = readOffscreenAnimStats().flushes;
+    r.look('it'); r.frame();
+    expect(r.updates.length).toBe(0);
+    expect(readOffscreenAnimStats().flushes).toBe(flushes);
   });
 });
 

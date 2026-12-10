@@ -745,9 +745,10 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
 }
 
 /** The page flags of the page a perf-ablate session opens for these base params (`?doorwayflood=0` -> pageFlood false, ...): what Ablation.baseParams asks for, as a fake-world spec. */
-export function pageFlagsFor(params: ReadonlyArray<readonly [string, string]>): Pick<WorldSpec, 'pageFlood' | 'pageQuery' | 'pageDoorclose' | 'pagePlanes' | 'pageBackdropClip' | 'pageOverlayArray' | 'pageOpaqueSort'> {
-  const out: { pageFlood?: boolean; pageQuery?: boolean; pageDoorclose?: boolean; pagePlanes?: boolean; pageBackdropClip?: boolean; pageOverlayArray?: boolean; pageOpaqueSort?: boolean } = {};
+export function pageFlagsFor(params: ReadonlyArray<readonly [string, string]>): Pick<WorldSpec, 'pageFlood' | 'pageQuery' | 'pageDoorclose' | 'pagePlanes' | 'pageBackdropClip' | 'pageOverlayArray' | 'pageOpaqueSort' | 'offscreenAnimPageHz'> {
+  const out: { offscreenAnimPageHz?: number; pageFlood?: boolean; pageQuery?: boolean; pageDoorclose?: boolean; pagePlanes?: boolean; pageBackdropClip?: boolean; pageOverlayArray?: boolean; pageOpaqueSort?: boolean } = {};
   for (const [k, v] of params) {
+    if (k === 'offscreenanimhz') { out.offscreenAnimPageHz = Number(v) || 0; continue; }
     const on = !['0', 'false', 'off', 'no'].includes(v.toLowerCase());
     if (k === 'doorwayflood') out.pageFlood = on; else if (k === 'doorwayquery') out.pageQuery = on; else if (k === 'doorclose') out.pageDoorclose = on; else if (k === 'doorwayplanes') out.pagePlanes = on; else if (k === 'backdropclip') out.pageBackdropClip = on; else if (k === 'overlayarray') out.pageOverlayArray = on; else if (k === 'opaquesort') out.pageOpaqueSort = on;
   }
