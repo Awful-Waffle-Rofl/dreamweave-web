@@ -140,10 +140,18 @@ describe('boxOutsideFrustum / landCellInView', () => {
     level.position.set(12, 3, -200); level.lookAt(12, 3, 0); level.updateMatrixWorld(true);
     expect(landCellInView(frustumOf(level), 12, 3, 12, { min: -5, max: 9 })).toBe(true);
   });
-  it('the parent\'s own height stays inside the cell box even outside its block\'s terrain range (an emitter on a roof): the box only grows', () => {
-    const roof = new THREE.PerspectiveCamera(60, 16 / 9, 0.5, 2000);
-    roof.position.set(12, 80, -200); roof.lookAt(12, 80, 0); roof.updateMatrixWorld(true);
-    expect(landCellInView(frustumOf(roof), 12, 80, 12, { min: -5, max: 9 })).toBe(true);
+  it('the parent\'s own height stays inside the cell box even outside its block\'s terrain range (a tower, a pit): the box only grows', () => {
+    const range = { min: -5, max: 9 };
+    // The camera looks level at 400 m up: the 14 m block alone is nowhere near its view, a parent standing on a tower 420 m up is in it.
+    const tower = new THREE.PerspectiveCamera(60, 16 / 9, 0.5, 2000);
+    tower.position.set(12, 420, -200); tower.lookAt(12, 420, 0); tower.updateMatrixWorld(true);
+    expect(landCellInView(frustumOf(tower), 12, 420, 12, range)).toBe(true);
+    expect(landCellInView(frustumOf(tower), 12, 3, 12, range), 'a parent at the ground is not in that view').toBe(false);
+    // ...and the same 420 m down, under the block.
+    const pit = new THREE.PerspectiveCamera(60, 16 / 9, 0.5, 2000);
+    pit.position.set(12, -420, -200); pit.lookAt(12, -420, 0); pit.updateMatrixWorld(true);
+    expect(landCellInView(frustumOf(pit), 12, -420, 12, range)).toBe(true);
+    expect(landCellInView(frustumOf(pit), 12, 3, 12, range)).toBe(false);
   });
   it('a mirrored world camera (CORE.18 mirrorCameraX) gives the same answers as the plain one for boxes and cells in all directions', () => {
     const plain = new THREE.PerspectiveCamera(60, 16 / 9, 0.5, 2000);
